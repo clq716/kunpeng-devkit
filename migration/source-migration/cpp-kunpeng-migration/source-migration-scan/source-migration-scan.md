@@ -26,14 +26,10 @@ AI_MIGRATION_BIN=""
 if [[ -n "${AI_MIGRATION_DIR:-}" && -f "$AI_MIGRATION_DIR/ai-migration" ]]; then
   AI_MIGRATION_BIN="$AI_MIGRATION_DIR/ai-migration"
 else
-  # 2. DevKit 安装目录中的 AI Migration Tool
-  AI_MIGRATION_BIN=$(find /opt/huawei/devkit -maxdepth 3 -type f \
-    -path '*/DevKit-AI-Migration-Tool-*-Linux-Kunpeng/ai-migration' 2>/dev/null | head -1 || true)
-  # 3. 本次工作目录中的 AI Migration Tool
-  if [[ -z "$AI_MIGRATION_BIN" ]]; then
-    AI_MIGRATION_BIN=$(find "$WORK_DIR" -maxdepth 3 -type f \
-      -path '*/DevKit-AI-Migration-Tool-*-Linux-Kunpeng/ai-migration' 2>/dev/null | head -1 || true)
-  fi
+  # 2. 本次工作目录中的 Kunpeng AI Migration Tool；多版本时优先取最高版本
+  AI_MIGRATION_BIN=$(find "$WORK_DIR" -maxdepth 3 -type f \
+    -path '*/DevKit-AI-Migration-Tool-*-Linux-Kunpeng/ai-migration' 2>/dev/null \
+    | sort -Vr | head -1 || true)
   [[ -n "$AI_MIGRATION_BIN" ]] && AI_MIGRATION_DIR=$(dirname "$AI_MIGRATION_BIN")
 fi
 ```
