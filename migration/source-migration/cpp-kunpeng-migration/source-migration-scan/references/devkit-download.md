@@ -18,25 +18,7 @@
 按以下顺序查找 `ai-migration`，匹配任意已安装版本，不受下载版本配置限制：
 
 1. 用户明确提供的 `AI_MIGRATION_DIR`，要求 `${AI_MIGRATION_DIR}/ai-migration` 存在；如缺少执行位，先尝试 `chmod +x` 后再验证。
-2. Kunpeng DevKit 安装目录：`/opt/huawei/devkit/DevKit-AI-Migration-Tool-*-Linux-Kunpeng/ai-migration`。
-3. 本次迁移工作目录：`$WORK_DIR/DevKit-AI-Migration-Tool-*-Linux-Kunpeng/ai-migration`。
-
-示例检查命令：
-
-```bash
-AI_MIGRATION_BIN=""
-if [[ -n "${AI_MIGRATION_DIR:-}" && -f "$AI_MIGRATION_DIR/ai-migration" ]]; then
-  AI_MIGRATION_BIN="$AI_MIGRATION_DIR/ai-migration"
-else
-  AI_MIGRATION_BIN=$(find /opt/huawei/devkit -maxdepth 3 -type f \
-    -path '*/DevKit-AI-Migration-Tool-*-Linux-Kunpeng/ai-migration' 2>/dev/null | head -1 || true)
-  if [[ -z "$AI_MIGRATION_BIN" ]]; then
-    AI_MIGRATION_BIN=$(find "$WORK_DIR" -maxdepth 3 -type f \
-      -path '*/DevKit-AI-Migration-Tool-*-Linux-Kunpeng/ai-migration' 2>/dev/null | head -1 || true)
-  fi
-  [[ -n "$AI_MIGRATION_BIN" ]] && AI_MIGRATION_DIR=$(dirname "$AI_MIGRATION_BIN")
-fi
-```
+2. 本次迁移工作目录中名称匹配 `DevKit-AI-Migration-Tool-*-Linux-Kunpeng` 的工具包。存在多个版本时按版本号降序选择，并将命中的 `ai-migration` 所在目录设为 `AI_MIGRATION_DIR`。
 
 定位成功后先验证，再写入工作目录持久化文件：
 
@@ -54,7 +36,7 @@ printf 'AI_MIGRATION_DIR=%q\nAI_MIGRATION_BIN=%q\n' \
 
 ## 3. 本地找不到时的下载配置
 
-本地定位失败后，先按默认配置自动尝试一次直链下载（下载命令自身的重试不计为多次决策），不先等待用户确认。配置名和默认值与 Docker 镜像迁移 `references/config_reference.md` 第 9 节保持一致。源码迁移不依赖 Docker Skill 文件本身，值由任务上下文或同名环境变量提供，环境变量未提供时使用以下默认值：
+本地定位失败后，先按默认配置自动尝试一次直链下载（下载命令自身的重试不计为多次决策），不先等待用户确认。配置值由任务上下文或同名环境变量提供，环境变量未提供时使用以下默认值：
 
 ```bash
 AI_MIGRATION_TOOL_VERSION="${AI_MIGRATION_TOOL_VERSION:-26.2.T5}"
