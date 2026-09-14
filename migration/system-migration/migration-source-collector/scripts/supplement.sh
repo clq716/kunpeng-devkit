@@ -134,6 +134,7 @@ record_supplement_artifact() {
   case "$record_category" in
     application) record_classification=candidate; record_component=java-application ;;
     config) record_classification=supplemental_config; record_component=unresolved ;;
+    frontend) record_classification=supplemental_frontend; record_component=unresolved ;;
     *) record_classification=supplemental; record_component=unresolved ;;
   esac
   case "$record_target" in
@@ -204,7 +205,7 @@ while IFS="$TAB" read -r action category source_path reason || [ -n "${action:-}
     continue
     ;;
   esac
-  case "$category" in application|config|source|component|business_data|service|log) ;; *)
+  case "$category" in application|config|frontend|source|component|business_data|service|log) ;; *)
     append_audit "$action" "${source_path:-}" '' skipped "category not allowed"
     continue
     ;;
@@ -247,6 +248,7 @@ while IFS="$TAB" read -r action category source_path reason || [ -n "${action:-}
   case "$category" in
     application) target_category=applications/candidate ;;
     config) target_category=configs/supplemental ;;
+    frontend) target_category=frontend ;;
     source) target_category=sources ;;
     component) target_category=components ;;
     business_data) target_category=business-data ;;

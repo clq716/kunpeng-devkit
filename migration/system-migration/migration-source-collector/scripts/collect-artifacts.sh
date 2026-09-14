@@ -135,7 +135,8 @@ LIST_SEQUENCE=0
 [ -f "$PROCESS_ARGS" ] || die "Process argument scan result is missing" 2
 [ -f "$FILE_INDEX" ] || die "File index is missing" 2
 mkdir -p "$ARTIFACTS/applications/primary" "$ARTIFACTS/applications/primary_exploded" \
-  "$ARTIFACTS/applications/candidate" "$ARTIFACTS/configs" || die "Cannot create artifact directories" 3
+  "$ARTIFACTS/applications/candidate" "$ARTIFACTS/configs" "$ARTIFACTS/frontend" \
+  || die "Cannot create artifact directories" 3
 
 MIN_FREE=$(config_get MIN_FREE_SPACE_BYTES "$CONFIG" 10737418240)
 MAX_TOTAL=$(config_get MAX_TOTAL_PACKAGE_BYTES "$CONFIG" 32212254720)
@@ -320,6 +321,86 @@ package_directory_artifact() {
   append_audit auto_collect "$artifact_source" "$artifact_target" success "primary_exploded: $artifact_basis"
 }
 
+is_frontend_dir() {
+  fe_dir=$1
+  [ -d "$fe_dir" ] || return 1
+  fe_list=$(next_list_file)
+  fe_found=
+  if has_cmd find || has_cmd busybox; then
+    run_find "$fe_dir" -maxdepth 5 -type f \
+      \( -iname '*.html' -o -iname '*.css' -o -iname '*.js' \) -print 2>/dev/null > "$fe_list"
+    if [ -s "$fe_list" ]; then
+      fe_found=1
+    fi
+  fi
+  rm -f "$fe_list"
+  [ -n "$fe_found" ]
+}
+
+package_frontend_artifact() {
+  fe_component=$1
+  fe_source=$2
+  fe_confidence=$3
+  fe_basis=$4
+  fe_classification=${5:-active}
+
+  [ -d "$fe_source" ] || return 1
+  already_collected "$fe_source" && return 0
+  source_size=$(dir_size "$fe_source")
+  case "$source_size" in ''|*[!0-9]*) source_size=0 ;; esac
+  if [ "$source_size" -gt "$MAX_TOTAL" ] || ! within_limits "$source_size"; then
+    append_record frontend "$fe_classification" "$fe_component" "$fe_source" '' \
+      "$source_size" '' "$fe_confidence" "$fe_basis; size limit reached" skipped
+    return 1
+  fi
+  if has_cmd tar; then
+    archive_provider=tar
+  elif has_cmd busybox; then
+    archive_provider=busybox
+  else
+    append_record frontend "$fe_classification" "$fe_component" "$fe_source" '' \
+      "$source_size" '' "$fe_confidence" "$fe_basis; archive provider unavailable" skipped
+    return 1
+  fi
+
+  artifact_id=$(path_id "$fe_source")
+  artifact_base=$(safe_name "$(basename "$fe_source")")
+  artifact_dir="$ARTIFACTS/frontend/$artifact_id"
+  artifact_target="$artifact_dir/$artifact_base.tar.gz"
+  mkdir -p "$artifact_dir" || return 1
+  if [ "$archive_provider" = tar ]; then
+    tar -czf "$artifact_target" -C "$(dirname "$fe_source")" "$(basename "$fe_source")" 2>/dev/null || return 1
+  else
+    busybox tar -czf "$artifact_target" -C "$(dirname "$fe_source")" "$(basename "$fe_source")" 2>/dev/null || return 1
+  fi
+  artifact_size=$(file_size "$artifact_target")
+  artifact_hash=$(hash_file "$artifact_target")
+  artifact_relative=$(relative_to_run "$artifact_target")
+  append_record frontend "$fe_classification" "$fe_component" "$fe_source" \
+    "$artifact_relative" "$artifact_size" "$artifact_hash" "$fe_confidence" "$fe_basis" collected
+  append_audit auto_collect "$fe_source" "$artifact_target" success "frontend: $fe_basis"
+}
+
+extract_nginx_roots() {
+  nginx_cfg=$1
+  sed 's/#.*//' "$nginx_cfg" 2>/dev/null |
+    grep -Eo '(^|[[:space:]])[[:space:]]*(root|alias)[[:space:]]+[^;]*;' |
+    sed -E 's/^.*[[:space:]](root|alias)[[:space:]]+//; s/^(root|alias)[[:space:]]+//; s/[[:space:]]*;.*$//' |
+    grep -E '^/'
+}
+
+collect_frontend_around() {
+  fe_base=$1
+  [ -d "$fe_base" ] || return 0
+  for fe_name in static public dist web frontend html ui portal; do
+    fe_candidate="$fe_base/$fe_name"
+    [ -d "$fe_candidate" ] || continue
+    is_frontend_dir "$fe_candidate" || continue
+    package_frontend_artifact java-application "$fe_candidate" medium \
+      "frontend resource directory beside deployed Java application ($fe_base)" candidate || true
+  done
+}
+
 next_list_file() {
   LIST_SEQUENCE=$((LIST_SEQUENCE + 1))
   printf '%s.%s' "$LIST_PREFIX" "$LIST_SEQUENCE"
@@ -489,6 +570,29 @@ collect_nginx_config() {
   grep -Fxq "$nginx_config" "$PARSED_NGINX" 2>/dev/null && return 0
   printf '%s\n' "$nginx_config" >> "$PARSED_NGINX"
   copy_file_artifact config "$nginx_classification" nginx "$nginx_config" "$nginx_confidence" "$nginx_basis" || true
+
+  # Nginx root/alias 指令指向的静态资源目录属于迁移范围，采集其前端资源。
+  if has_cmd grep && has_cmd sed; then
+    nginx_root_list=$(next_list_file)
+    extract_nginx_roots "$nginx_config" > "$nginx_root_list"
+    while IFS= read -r nginx_root; do
+      case "$nginx_root" in ''|*'$'*) continue ;; esac
+      case "$nginx_root" in
+        /*) resolved_root=$nginx_root ;;
+        *) resolved_root="$(dirname "$nginx_config")/$nginx_root" ;;
+      esac
+      resolved_root=${resolved_root%/}
+      [ -d "$resolved_root" ] || continue
+      case "$resolved_root" in
+        /|/proc/*|/sys/*|/dev/*|/run/*|/boot/*) continue ;;
+      esac
+      is_frontend_dir "$resolved_root" || continue
+      package_frontend_artifact nginx "$resolved_root" high \
+        "Nginx root/alias served frontend resource directory ($nginx_config)" active || true
+    done < "$nginx_root_list"
+    rm -f "$nginx_root_list"
+  fi
+
   [ "$nginx_depth" -lt 3 ] || return 0
 
   include_list=$(next_list_file)
@@ -609,6 +713,9 @@ while IFS="$TAB" read -r arg_pid arg_index arg_value || [ -n "${arg_pid:-}" ]; d
         arg_component=$(component_for_pid "$arg_pid")
         copy_file_artifact application primary "$arg_component" "$arg_path" high \
           "referenced by running process pid=$arg_pid argument=$arg_index" || true
+        if [ "$arg_component" = java-application ]; then
+          collect_frontend_around "$(dirname "$arg_path")" || true
+        fi
       fi
       ;;
   esac
@@ -694,6 +801,16 @@ while IFS="$TAB" read -r arg_pid arg_index arg_value || [ -n "${arg_pid:-}" ]; d
     dm:*.ini)
       config_path=$(resolve_path "$arg_value" "$arg_cwd")
       copy_file_artifact config active_config dm "$config_path" high "dmserver config argument for pid=$arg_pid" || true
+      ;;
+    java-application:*web.resources.static-locations=file:*)
+      java_static_dirs=$(printf '%s' "${arg_value#*=}" | tr ',' '\n' | sed -n 's/^file://p')
+      while IFS= read -r java_static_dir; do
+        java_static_dir=${java_static_dir%/}
+        [ -d "$java_static_dir" ] || continue
+        is_frontend_dir "$java_static_dir" || continue
+        package_frontend_artifact java-application "$java_static_dir" high \
+          "Spring external static resource location for pid=$arg_pid" active || true
+      done
       ;;
     *:-Dcatalina.base=*) collect_tomcat_base "${arg_value#*=}" ;;
     *:-Dcatalina.home=*) collect_tomcat_base "${arg_value#*=}" ;;
@@ -846,7 +963,8 @@ trap - 0 1 2 15
 PRIMARY_COUNT=$(awk -F '\t' 'NR > 1 && $1 == "application" && $2 ~ /^primary/ && $10 == "collected" { count++ } END { print count+0 }' "$COLLECTED_INDEX")
 CANDIDATE_TOTAL=$(awk -F '\t' 'NR > 1 && $1 == "application" && $2 == "candidate" && $10 == "collected" { count++ } END { print count+0 }' "$COLLECTED_INDEX")
 CONFIG_TOTAL=$(awk -F '\t' 'NR > 1 && $1 == "config" && $10 == "collected" { count++ } END { print count+0 }' "$COLLECTED_INDEX")
-printf 'primary_application_packages=%s\ncandidate_application_packages=%s\nmiddleware_config_files=%s\n' \
-  "$PRIMARY_COUNT" "$CANDIDATE_TOTAL" "$CONFIG_TOTAL" > "$SCAN_RESULTS/artifact-summary.env"
+FRONTEND_COUNT=$(awk -F '\t' 'NR > 1 && $1 == "frontend" && $10 == "collected" { count++ } END { print count+0 }' "$COLLECTED_INDEX")
+printf 'primary_application_packages=%s\ncandidate_application_packages=%s\nmiddleware_config_files=%s\nfrontend_resource_dirs=%s\n' \
+  "$PRIMARY_COUNT" "$CANDIDATE_TOTAL" "$CONFIG_TOTAL" "$FRONTEND_COUNT" > "$SCAN_RESULTS/artifact-summary.env"
 append_audit auto_collect "$SCAN_RESULTS" "$COLLECTED_INDEX" success \
-  "primary=$PRIMARY_COUNT candidate=$CANDIDATE_TOTAL configs=$CONFIG_TOTAL"
+  "primary=$PRIMARY_COUNT candidate=$CANDIDATE_TOTAL configs=$CONFIG_TOTAL frontend=$FRONTEND_COUNT"

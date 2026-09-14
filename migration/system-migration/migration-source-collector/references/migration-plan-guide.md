@@ -346,7 +346,35 @@ SOURCE_COMPONENT
 
 根据应用组件实际授权要求填写，通常为 `false`。
 
-应用对象只允许 `id`、`classification`、`product`、`version`、`install_location`、`packages[]`、`application_sql_migration` 这些正式字段。`native_replacements`、`archive_mutations`、`java_compile` 不写入 `migration-plan.json`：归档条目变更属于单个 JAR/WAR 组件的运行时数据，编译参数由 Java 迁移流程自动确定。
+#### `frontend_resources`
+
+可选字段，描述随 Java 应用采集的前端静态资源（HTML/CSS/JS 等）。未采集到前端资源时字段整体留空或删除。每个对象对应一个源端前端资源目录。
+
+##### `frontend_resources[].id`
+
+必须唯一且稳定。
+
+##### `frontend_resources[].source_path`
+
+填写源端前端资源目录的绝对路径（如 Nginx `root`/`alias` 指向的目录、Spring `web.resources.static-locations` 指定的 `file:` 目录，或 Java 应用部署目录旁的前端目录）。
+
+##### `frontend_resources[].local_path`
+
+填写前端资源归档在采集交付中的真实存放路径，不允许为空，优先使用相对路径（`details/artifacts/frontend/<id>/<name>.tar.gz`）。
+
+##### `frontend_resources[].served_by`
+
+前端资源由哪个组件对外提供，固定为：
+
+```text
+nginx | java-application
+```
+
+##### `frontend_resources[].description`
+
+可选，简要说明资源用途或来源。
+
+应用对象只允许 `id`、`classification`、`product`、`version`、`install_location`、`packages[]`、`application_sql_migration`、`frontend_resources[]` 这些正式字段。`native_replacements`、`archive_mutations`、`java_compile` 不写入 `migration-plan.json`：归档条目变更属于单个 JAR/WAR 组件的运行时数据，编译参数由 Java 迁移流程自动确定。
 
 #### `application_sql_migration`
 

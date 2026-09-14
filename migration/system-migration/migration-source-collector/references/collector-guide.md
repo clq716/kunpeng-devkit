@@ -29,7 +29,10 @@
 配置文件和应用包复制到 `details/artifacts/`，并把相对路径写入：
 
 - 中间件、数据库：`source.artifact_paths[]`；
-- Java应用：`packages[].local_path`。
+- Java应用：`packages[].local_path`；
+- 前端资源：`frontend_resources[].local_path`。
+
+前端资源指 Java 应用对外提供或依赖的静态资源目录（HTML/CSS/JS 等），包括 Nginx `root`/`alias` 指向的目录、Spring `web.resources.static-locations` 指定的 `file:` 目录，以及 Java 应用部署目录旁的 `static`/`public`/`dist`/`web`/`frontend`/`html`/`ui`/`portal` 等目录。采集脚本将前端资源目录打包为 `details/artifacts/frontend/<id>/<name>.tar.gz`，在 `collected-artifacts.tsv` 中记录为 `frontend` 类别，并写入 `frontend_resources[]`（`served_by` 为 `nginx` 或 `java-application`）。未检测到前端资源时不写该字段。
 
 目标组件包规划写入组件 `packages[]`。`source_type` 仅允许 `SYSTEM_REPOSITORY`、`OFFICIAL`、`MANUAL`：系统仓库安装使用 `SYSTEM_REPOSITORY`；从明确 HTTPS 地址下载使用 `OFFICIAL`；仅当用户选择自定义版本且在镜像仓和官网均未找到对应安装包时使用 `MANUAL`。`SYSTEM_REPOSITORY` 不要求本地安装包，但仍要填写 `download_url` 作为备用来源；无法精确匹配时使用同一目标产品的最高具体版本。`OFFICIAL` 必须给出 `download_url`，`MANUAL` 必须给出预期 `local_path`。目标环境无网络时的下载和上传提示由目标检查阶段处理，本 Skill 不因此默认使用 `MANUAL`。
 
@@ -38,7 +41,7 @@
 ## 6. Java应用与SQL
 
 每个纳入系统迁移的Java应用都必须采集实际运行或交付使用的JAR/WAR组件并写入 `packages[]`；至少包含一个JAR/WAR组件，且 `packages[].local_path` 不允许为空。`install_location` 记录源端应用安装/部署位置，仅作为部署上下文参考；`packages[].local_path` 记录JAR/WAR组件在采集交付中的实际存放地址，Java应用迁移只通过该字段定位输入组件。
-系统迁移直接基于采集到的JAR/WAR组件执行应用迁移，不采集源码目录。数据库产品发生变化或SQL方言需要适配时，将
+系统迁移直接基于采集到的JAR/WAR组件执行应用迁移，不采集源码目录。Java应用若存在对外提供的前端静态资源（HTML/CSS/JS 等），随应用一并采集：应用以 Nginx 转发静态资源时按 §5 采集 Nginx `root`/`alias` 目录；应用内嵌或外置静态目录时采集 Spring `web.resources.static-locations` 指定的 `file:` 目录及部署目录旁的前端目录，写入 `frontend_resources[]`。数据库产品发生变化或SQL方言需要适配时，将
 `application_sql_migration.requires_sql_adaptation` 设为 `true`，并记录 `selected_route`。
 
 ## 7. 打包要求
