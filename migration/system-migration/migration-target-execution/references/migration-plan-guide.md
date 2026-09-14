@@ -281,10 +281,13 @@ MISSING
 - `packages[]`
 - `application_sql_migration.selected_route`
 - `application_sql_migration.requires_sql_adaptation`
+- `frontend_resources[]`（若源端采集到前端静态资源）
 
 `install_location` 仅作为源端应用安装/部署位置参考，不用于定位JAR/WAR组件。每个应用至少包含一个 JAR/WAR 组件；每个组件的 `packages[].local_path` 必须为非空路径，并作为Java迁移定位JAR/WAR组件的唯一计划字段。Java迁移按 `packages[]` 逐组件执行并形成独立工作目录与结果。Java迁移直接使用既有SQL迁移决策执行。应用组件或SQL路线不可用时，应报告阻塞或发起计划变更，不在正式迁移过程中静默改写计划。
 
-`route.application[]` 仅允许 `id`、`classification`、`product`、`version`、`install_location`、`packages[]`、`application_sql_migration`。`native_replacements`、`archive_mutations`、`java_compile` 均不属于计划字段；归档变更位于单个组件运行目录，编译参数由迁移流程确定。
+`frontend_resources[]` 为源端成分采集阶段写入的可选只读信息，用于描述随应用采集的 HTML/CSS/JS 等前端静态资源。执行端接受并校验该节点，但当前 Java JAR/WAR 迁移流程不将其作为 JAR/WAR 定位条件。每项允许字段为 `id`、`source_path`、`local_path`、`served_by`、`description`；其中 `source_path`、`local_path`、`served_by` 必填，`served_by` 仅允许 `nginx` 或 `java-application`。
+
+`route.application[]` 仅允许 `id`、`classification`、`product`、`version`、`install_location`、`packages[]`、`application_sql_migration`、`frontend_resources[]`。`native_replacements`、`archive_mutations`、`java_compile` 均不属于计划字段；归档变更位于单个组件运行目录，编译参数由迁移流程确定。
 
 ---
 

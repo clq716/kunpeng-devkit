@@ -8,10 +8,10 @@
 #   3. 定位或下载 DevKit（调用 download_devkit.sh，写 reports/devkit_path.txt）
 #   4. 若 assets/db-connection.json 的 target_db_conn.flag=true，定位或下载 JDK
 #      （调用 download_jdk.sh，写 reports/jdk_path.txt）
-#   5. 调用 DevKit 内部 sql_migration.py 执行迁移主流程，透传全部参数与退出码
+#   5. 调用 DevKit 随包提供的 ai-migration sql-migration migrate 执行迁移主流程，透传退出码
 #
-# DevKit 内部代码（sql_migration.py / sql_context.py / stages/* 等）假设环境已就绪，
-# 不再包含 DevKit/JDK 的定位或下载逻辑。
+# 迁移主流程已封装在 DevKit 随包提供的 ai-migration 二进制中，假设环境已就绪，
+# 不负责 DevKit/JDK 的定位或下载。
 #
 # 用法：
 #   bash scripts/sql_migration.sh \
@@ -22,7 +22,7 @@
 #     [--reset]
 
 #
-# 退出码：透传 sql_migration.py 的退出码；环境准备阶段失败按 download_devkit.sh /
+# 退出码：透传 ai-migration 的退出码；环境准备阶段失败按 download_devkit.sh /
 # download_jdk.sh 的退出码返回。
 
 set -euo pipefail
@@ -83,7 +83,7 @@ done
 
 PROJECT_PATH="$(cd "$PROJECT_PATH" 2>/dev/null && pwd)" || fail 1 "--project-path 不是有效目录：$PROJECT_PATH"
 
-# --- 3. 确定 WORK_DIR（与 sql_migration.py:resolve_work_dir 规则一致）---
+# --- 3. 确定 WORK_DIR（与 ai-migration 主流程的默认规则一致）---
 if [[ -n "$WORK_DIR_ARG" ]]; then
     WORK_DIR="$WORK_DIR_ARG"
 else
@@ -92,7 +92,7 @@ fi
 mkdir -p "$WORK_DIR"
 WORK_DIR="$(cd "$WORK_DIR" && pwd)"
 
-# 把确定的 WORK_DIR 显式传给 sql_migration.py，避免默认值计算不一致
+# 把确定的 WORK_DIR 显式传给 ai-migration，避免默认值计算不一致
 PY_ARGS+=(--work-dir "$WORK_DIR")
 
 log "PROJECT_PATH=$PROJECT_PATH"

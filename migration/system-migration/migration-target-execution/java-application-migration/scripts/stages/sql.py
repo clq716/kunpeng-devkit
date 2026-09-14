@@ -70,7 +70,7 @@ def run(plan_path: Path, application_id: str, package_id: str) -> int:
                 "action_required": {
                     "type": "RUN_SQL_MIGRATION",
                     "skill": "sql-migration",
-                    "entry": "sql-migration/scripts/sql_migration.py",
+                    "entry": "sql-migration/scripts/sql_migration.sh",
                     "input": skill_input,
                     "after_completion": "RESUME_CURRENT_COMPONENT",
                     "resume_must_check_sql_result": True,

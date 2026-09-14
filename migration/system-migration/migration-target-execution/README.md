@@ -46,10 +46,6 @@ migration-target-execution/
 ├── prompt.md
 ├── references/
 │   └── migration-plan-guide.md
-├── assets/
-│   └── schemas/
-│       ├── operation-plan.schema.json
-│       └── migration-approval.schema.json
 ├── scripts/
 │   ├── system-migration.sh           # 顶层控制命令
 │   ├── migration_control.py
