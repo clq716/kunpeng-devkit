@@ -62,32 +62,56 @@ emit_result() {
     "$(clean_tsv "${13}")" "$(clean_tsv "${14}")" "$(clean_tsv "${15}")"
 }
 
+# Download timeout parameters (seconds)
+DL_CONNECT_TIMEOUT=10      # TCP connection timeout
+DL_SPEED_LIMIT=10240        # min bytes/sec before stall detection
+DL_SPEED_TIME=30            # stall duration before abort
+DL_MAX_TIME=600             # absolute download deadline
+DL_RETRY=1                  # retry attempts on transient errors
+
 download_file() {
   download_url=$1
   download_target=$2
   download_tmp="$download_target.part.$$"
   rm -f "$download_tmp"
   mkdir -p "$(dirname "$download_target")" || return 1
+  download_start=$(date +%s 2>/dev/null || echo 0)
   if has_cmd curl; then
-    curl -fL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 10 \
+    curl -fL --proto '=https' --proto-redir '=https' \
+      --retry "$DL_RETRY" --connect-timeout "$DL_CONNECT_TIMEOUT" \
+      --speed-limit "$DL_SPEED_LIMIT" --speed-time "$DL_SPEED_TIME" \
+      --max-time "$DL_MAX_TIME" \
       -o "$download_tmp" "$download_url" >/dev/null 2>&1 || {
         download_status=$?
+        download_end=$(date +%s 2>/dev/null || echo 0)
+        printf '[prepare] download FAILED: %s (%ds, curl exit %d)\n' \
+          "$download_url" "$((download_end - download_start))" "$download_status" >&2
         rm -f "$download_tmp"
         return "$download_status"
       }
   elif has_cmd wget; then
-    wget -q --https-only -O "$download_tmp" "$download_url" || {
-      download_status=$?
-      rm -f "$download_tmp"
-      return "$download_status"
-    }
+    wget -q --https-only --timeout="$DL_SPEED_TIME" --tries=$((DL_RETRY + 1)) \
+      -O "$download_tmp" "$download_url" || {
+        download_status=$?
+        download_end=$(date +%s 2>/dev/null || echo 0)
+        printf '[prepare] download FAILED: %s (%ds, wget exit %d)\n' \
+          "$download_url" "$((download_end - download_start))" "$download_status" >&2
+        rm -f "$download_tmp"
+        return "$download_status"
+      }
   else
     return 127
   fi
   [ -s "$download_tmp" ] || {
+    download_end=$(date +%s 2>/dev/null || echo 0)
+    printf '[prepare] download EMPTY: %s (%ds)\n' \
+      "$download_url" "$((download_end - download_start))" >&2
     rm -f "$download_tmp"
     return 1
   }
+  download_end=$(date +%s 2>/dev/null || echo 0)
+  printf '[prepare] download OK: %s (%ds)\n' \
+    "$download_url" "$((download_end - download_start))" >&2
   mv "$download_tmp" "$download_target"
 }
 
