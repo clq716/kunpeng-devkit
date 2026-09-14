@@ -10,6 +10,7 @@
 
 - 采集操作系统、服务、端口、组件、版本、部署位置等系统事实。
 - 采集中间件、JDK/JRE、数据库及 Java JAR/WAR 应用组件。
+- 采集 Java 应用随附的前端静态资源（Nginx `root`/`alias` 目录、Spring 外部静态目录、部署目录旁的前端目录），归档到 `details/artifacts/frontend/`。
 - 支持本机采集和 SSH 远程采集。
 - 远程采集使用加密凭据存储，密码不写入配置、日志、报告或命令参数。
 - 根据迁移路线参考文件生成目标产品、目标版本和安装包候选。
@@ -23,6 +24,7 @@
 - 需要对现有 x86 Linux 主机进行迁移前成分采集。
 - 需要形成后续鲲鹏 ARM64 系统迁移的正式输入计划。
 - 需要盘点服务器中的数据库、中间件、JDK/JRE 和 Java 应用。
+- Java 应用存在对外提供的前端静态资源，需要随应用一并迁移。
 - 需要提前确认目标迁移产品、版本、安装包来源和 License 要求。
 - Java应用需要基于实际 JAR/WAR 制品迁移，并提前确认是否进行 SQL 方言适配。
 
@@ -57,7 +59,7 @@ migration-source-collector/
     ├── remote-collect.sh             # SSH远程采集与清理
     ├── collect-versions.sh           # 组件版本补充
     ├── supplement.sh                 # 服务/端口/关系补充
-    ├── collect-artifacts.sh          # 配置与JAR/WAR等制品采集
+    ├── collect-artifacts.sh          # 配置、JAR/WAR与前端资源等制品采集
     ├── export-db.sh                  # 数据库补充导出能力
     ├── credential-askpass.sh         # SSH凭据辅助
     ├── migration_plan.py             # migration-plan初始化/更新/校验
@@ -71,7 +73,7 @@ migration-source-collector/
 本机采集示例：
 
 ```text
-请使用 migration-source-collector 采集当前 x86 Linux 主机，完成系统成分、数据库、中间件、JDK/JRE 和 Java 应用 JAR/WAR 采集，并生成 migration-plan.json 和最终采集包。
+请使用 migration-source-collector 采集当前 x86 Linux 主机，完成系统成分、数据库、中间件、JDK/JRE、Java 应用 JAR/WAR 及其前端静态资源采集，并生成 migration-plan.json 和最终采集包。
 ```
 
 远程采集示例：
@@ -94,7 +96,7 @@ SSH密码不应直接写入调用提示词；凭据缺失时按 Skill 的安全�
         ↓
 版本、服务、端口和应用关系补充
         ↓
-配置、数据库信息和JAR/WAR制品采集
+配置、数据库信息和JAR/WAR及前端资源采集
         ↓
 确认迁移范围
         ↓
@@ -102,7 +104,7 @@ SSH密码不应直接写入调用提示词；凭据缺失时按 Skill 的安全�
         ↓
 确认目标版本和安装包来源
         ↓
-确认Java应用JAR/WAR及SQL适配策略
+确认Java应用JAR/WAR、前端资源及SQL适配策略
         ↓
 生成collection-report.md
 和architecture-summary.json

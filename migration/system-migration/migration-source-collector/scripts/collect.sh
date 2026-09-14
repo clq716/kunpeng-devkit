@@ -194,6 +194,7 @@ for output_path in \
   "$ARTIFACTS/applications/primary_exploded" \
   "$ARTIFACTS/applications/candidate" \
   "$ARTIFACTS/configs" \
+  "$ARTIFACTS/frontend" \
   "$ARTIFACTS/sources" \
   "$ARTIFACTS/components" \
   "$ARTIFACTS/services" \
@@ -422,6 +423,7 @@ FILE_CANDIDATES=$((INDEX_LINES > 0 ? INDEX_LINES - 1 : 0))
 PRIMARY_PACKAGES=$(awk -F= '$1=="primary_application_packages" {print $2}' "$SCAN_RESULTS/artifact-summary.env" 2>/dev/null || true)
 CANDIDATE_PACKAGES=$(awk -F= '$1=="candidate_application_packages" {print $2}' "$SCAN_RESULTS/artifact-summary.env" 2>/dev/null || true)
 CONFIG_FILES=$(awk -F= '$1=="middleware_config_files" {print $2}' "$SCAN_RESULTS/artifact-summary.env" 2>/dev/null || true)
+FRONTEND_DIRS=$(awk -F= '$1=="frontend_resource_dirs" {print $2}' "$SCAN_RESULTS/artifact-summary.env" 2>/dev/null || true)
 {
   echo '# Source scan summary'
   echo "host: $HOSTNAME_VALUE"
@@ -431,6 +433,7 @@ CONFIG_FILES=$(awk -F= '$1=="middleware_config_files" {print $2}' "$SCAN_RESULTS
   echo "primary_application_packages: ${PRIMARY_PACKAGES:-0}"
   echo "candidate_application_packages: ${CANDIDATE_PACKAGES:-0}"
   echo "middleware_config_files: ${CONFIG_FILES:-0}"
+  echo "frontend_resource_dirs: ${FRONTEND_DIRS:-0}"
   echo
   echo '## likely runtime processes'
   grep -Ei 'java|tomcat|catalina|resin|tongweb|nginx|redis|mysql|mariadb|oracle|pmon|tnslsnr|dmserver|rabbit|elastic' "$SCAN_RESULTS/processes.txt" 2>/dev/null | head -n 200 || true

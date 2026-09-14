@@ -97,7 +97,7 @@ sh scripts/collect-versions.sh --run-dir <RUN_DIR>
 - 读取：`process-details.tsv`、`process-args.tsv`（阶段 2 产出）
 - 写入：`component-versions.tsv`
 
-**2. `collect-artifacts.sh`**——`file-index.tsv` 更新后重跑，重新采集配置和 JAR/WAR 组件：
+**2. `collect-artifacts.sh`**——`file-index.tsv` 更新后重跑，重新采集配置、JAR/WAR 组件和前端资源：
 
 ```bash
 sh scripts/collect-artifacts.sh --config <collector.env> --run-dir <RUN_DIR>
@@ -105,6 +105,7 @@ sh scripts/collect-artifacts.sh --config <collector.env> --run-dir <RUN_DIR>
 
 - 读取：`component-versions.tsv`、`file-index.tsv`（两者必须存在）
 - 覆盖写入：`collected-artifacts.tsv`、`artifact-summary.env`，复制文件到 `details/artifacts/`
+- 前端资源：Nginx `root`/`alias` 指向的静态目录、Spring `web.resources.static-locations` 指定的 `file:` 目录、Java 应用部署目录旁的 `static`/`public`/`dist` 等前端目录，打包为 `details/artifacts/frontend/` 下的归档，并在 `collected-artifacts.tsv` 记录为 `frontend` 类别
 
 **3. `supplement.sh`**——按补充计划采集额外文件（配置、日志、归档等自动采集遗漏项）：
 
@@ -149,6 +150,7 @@ sh scripts/supplement.sh --config <collector.env> --run-dir <RUN_DIR> --plan <su
 - 对每个 Java 应用，通过调用运行环境的交互式提问工具确认并写入可迁移的 JAR/WAR 组件及 SQL 适配决策：
    - `packages[]`：至少包含一个实际采集到的 JAR/WAR 组件；
    - `packages[].local_path`：必须填写组件在采集交付中的真实路径，不允许为空；
+   - `frontend_resources[]`：应用存在采集到的前端静态资源（HTML/CSS/JS 等）时，确认并写入随应用迁移的前端资源（来源、归档路径与 `served_by`，按 [references/migration-plan-guide.md](references/migration-plan-guide.md) 填写）；未采集到前端资源时不写该字段；
    - `application_sql_migration.requires_sql_adaptation`：是否调用 SQL 改造流程；
    - `application_sql_migration.selected_route`：需要 SQL 改造时，先通过调用运行环境的交互式提问工具确认应用使用的源数据库，再按以下规则交互并填写用户确认的 `<源数据库> -> <目标数据库>`：
      - `route.database` 非空时，把与该应用对应的数据库迁移目标作为默认推荐，同时展示 [references/migration-route-reference.md](references/migration-route-reference.md) 中该源数据库的其他候选，并允许用户自定义输入；

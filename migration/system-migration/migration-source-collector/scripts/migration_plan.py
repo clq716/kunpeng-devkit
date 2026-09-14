@@ -251,7 +251,7 @@ def validate_migration_plan(plan: Any, *, phase: str = "collector") -> list[str]
         app = _object(app, label, errors)
         allowed_app_fields = {
             "id", "classification", "product", "version", "install_location",
-            "packages", "application_sql_migration",
+            "packages", "application_sql_migration", "frontend_resources",
         }
         unsupported_app_fields = sorted(set(app) - allowed_app_fields)
         if unsupported_app_fields:
@@ -295,6 +295,27 @@ def validate_migration_plan(plan: Any, *, phase: str = "collector") -> list[str]
             errors.append(f"{label}.application_sql_migration.requires_sql_adaptation must be boolean")
         if sql.get("requires_sql_adaptation") is True:
             _text(sql.get("selected_route"), f"{label}.application_sql_migration.selected_route", errors)
+        frontend_resources = app.get("frontend_resources")
+        if frontend_resources is not None:
+            fe_list = _array(frontend_resources, f"{label}.frontend_resources", errors)
+            fe_ids: set[str] = set()
+            for fe_index, fe in enumerate(fe_list):
+                fe_label = f"{label}.frontend_resources[{fe_index}]"
+                fe = _object(fe, fe_label, errors)
+                fe_id = _id(fe.get("id"), f"{fe_label}.id", errors)
+                if fe_id in fe_ids:
+                    errors.append(f"duplicate frontend resource id in {label}: {fe_id}")
+                fe_ids.add(fe_id)
+                for field in ("source_path", "local_path", "served_by"):
+                    if field not in fe:
+                        errors.append(f"{fe_label}.{field} is required")
+                _text(fe.get("source_path"), f"{fe_label}.source_path", errors)
+                _text(fe.get("local_path"), f"{fe_label}.local_path", errors)
+                if fe.get("served_by") not in {"nginx", "java-application"}:
+                    errors.append(f"{fe_label}.served_by must be nginx or java-application")
+                unsupported_fe = sorted(set(fe) - {"id", "source_path", "local_path", "served_by", "description"})
+                if unsupported_fe:
+                    errors.append(f"{fe_label} contains unsupported fields: {', '.join(unsupported_fe)}")
 
     if "ai-migration" not in declared_tool_names:
         errors.append("target_environment.migration_tools must declare tool: ai-migration")
