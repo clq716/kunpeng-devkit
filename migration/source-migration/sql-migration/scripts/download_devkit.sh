@@ -257,28 +257,33 @@ else
     # ===== 模式1：下载并解压 =====
     DEVKIT_DIR="$WORK_DIR/sql-analysis"
     mkdir -p "$DEVKIT_DIR"
-    for cmd in wget stat; do
+    for cmd in curl stat; do
       command -v "$cmd" >/dev/null 2>&1 || fail 1 "缺少依赖命令：$cmd（下载模式需要）"
     done
 
     CLI_PKG="$ARCHIVE_NAME"
-    MAX_RETRY=3
     log "下载固定版本 ${DEVKIT_VERSION}: ${DOWNLOAD_URL}"
 
-    # 下载（断点续传 + 重试）
+    # 下载（原子写入 + 连接超时10s + 重试1次 + 速率<10KB/s持续30s中断 + 总时长10min限制）
     TARGET="$DOWNLOAD_DIR/$CLI_PKG"
-    DL_RC=0
-    for i in $(seq 1 "$MAX_RETRY"); do
-      if wget -c --tries=3 --timeout=60 --read-timeout=60 \
-              "$DOWNLOAD_URL" -O "$TARGET"; then
+    TARGET_PART="${TARGET}.part.$$"
+    rm -f "$TARGET_PART"
+    DL_RC=1
+    if curl -fL --proto '=https' --proto-redir '=https' --connect-timeout 10 --retry 1 \
+            --max-time 600 --speed-limit 10240 --speed-time 30 \
+            -o "$TARGET_PART" "$DOWNLOAD_URL" 2>/dev/null; then
         DL_RC=0
-        break
-      fi
-      DL_RC=$?
-      warn "下载失败（第 ${i}/${MAX_RETRY} 次，exit=${DL_RC}），重试中..."
-      sleep 2
-    done
-    [[ $DL_RC -eq 0 ]] || fail 3 "下载失败：$DOWNLOAD_URL"
+    fi
+    if [[ $DL_RC -ne 0 ]]; then
+        rm -f "$TARGET_PART"
+        fail 3 "下载失败（exit=${DL_RC}）：$DOWNLOAD_URL"
+    fi
+    # 非空校验后原子移动
+    if [[ ! -s "$TARGET_PART" ]]; then
+        rm -f "$TARGET_PART"
+        fail 3 "下载文件为空：$DOWNLOAD_URL"
+    fi
+    mv "$TARGET_PART" "$TARGET"
 
     SIZE=$(stat -c%s "$TARGET" 2>/dev/null || stat -f%z "$TARGET" 2>/dev/null || echo 0)
     if [[ "$SIZE" -lt "$MIN_PKG_BYTES" ]]; then

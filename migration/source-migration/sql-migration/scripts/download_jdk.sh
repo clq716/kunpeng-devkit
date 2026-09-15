@@ -6,7 +6,7 @@
 # 定位顺序（找到且版本 >=21 即返回，不下载）：
 #   1. $WORK_DIR/reports/jdk_path.txt 已记录的 JAVA_HOME
 #   2. /opt, /home, /usr/lib, $WORK_DIR 下的 bin/javac
-#   3. 未定位到则从华为云镜像站下载毕昇 JDK 21（备选标准 OpenJDK）
+#   3. 未定位到则从华为云镜像站下载毕昇 JDK 21
 # 注：通过 JDK_URL/JDK_VERSION 显式指定下载源时跳过定位，直接下载。
 #
 # 用法：
@@ -139,9 +139,6 @@ log "未定位到可用 JDK，进入下载流程"
 # 包名格式为 bisheng-jdk-{version}-linux-aarch64.tar.gz（部分版本含构建号后缀，如 -b12）
 # 仅支持 Kunpeng/aarch64 架构
 MIRROR_BASE="https://mirrors.huaweicloud.com/kunpeng/archive/compiler/bisheng_jdk"
-# 标准 OpenJDK 备选下载源
-OPENJDK_MIRROR_BASE="https://mirrors.huaweicloud.com/openjdk"
-MAX_RETRY=3
 MIN_PKG_BYTES=104857600  # 100MB，低于此值视为下载不完整
 
 # 默认版本
@@ -152,7 +149,6 @@ else
 fi
 
 ARCH_SUFFIX="linux-aarch64"
-OPENJDK_ARCH="linux-aarch64_bin"
 log "包名后缀: $ARCH_SUFFIX"
 
 # --- 1. 确定下载 URL ---
@@ -166,19 +162,18 @@ else
     #   1. bisheng-jdk-{version}-{arch}.tar.gz（如 21.0.3, 21.0.4, 21.0.5）
     #   2. bisheng-jdk-{version}-b{build}-{arch}.tar.gz（如 21.0.6-b12, 21.0.7-b12）
     # 先尝试不带构建号的包名，404时再尝试带构建号的包名
-    JDK_MAJOR=$(echo "${VERSION}" | cut -d'.' -f1)
-    
+
     # 尝试方式1：不带构建号
     ARCHIVE_NAME="bisheng-jdk-${VERSION}-${ARCH_SUFFIX}.tar.gz"
     DOWNLOAD_URL="${MIRROR_BASE}/${ARCHIVE_NAME}"
     
     # 检查URL是否有效
-    HTTP_CODE=$(curl -sI --max-time 15 -o /dev/null -w "%{http_code}" "$DOWNLOAD_URL" 2>/dev/null || echo "000")
+    HTTP_CODE=$(curl -sI --connect-timeout 10 --max-time 15 -o /dev/null -w "%{http_code}" "$DOWNLOAD_URL" 2>/dev/null || echo "000")
     
     if [[ "$HTTP_CODE" != "200" ]]; then
         # 尝试方式2：带构建号，从镜像站目录页爬取匹配的包名
         log "不带构建号的包不存在(HTTP $HTTP_CODE)，查询镜像站匹配带构建号的包..."
-        LISTING=$(curl -fsSL --max-time 30 "$MIRROR_BASE/" 2>/dev/null || true)
+        LISTING=$(curl -fsSL --connect-timeout 10 --max-time 30 "$MIRROR_BASE/" 2>/dev/null || true)
         if [[ -n "$LISTING" ]]; then
             # 匹配 bisheng-jdk-{version}-b*-{arch}.tar.gz
             MATCHED_PKG=$(printf '%s\n' "$LISTING" \
@@ -190,15 +185,7 @@ else
                 DOWNLOAD_URL="${MIRROR_BASE}/${ARCHIVE_NAME}"
                 log "匹配到带构建号的包: $ARCHIVE_NAME"
             else
-                # 尝试方式3：标准 OpenJDK 作为备选
-                log "毕昇 JDK ${VERSION} 未找到，尝试标准 OpenJDK..."
-                ARCHIVE_NAME="openjdk-${JDK_MAJOR}_linux-x64_bin.tar.gz"
-                DOWNLOAD_URL="${OPENJDK_MIRROR_BASE}/${JDK_MAJOR}/${ARCHIVE_NAME}"
-                HTTP_CODE=$(curl -sI --max-time 15 -o /dev/null -w "%{http_code}" "$DOWNLOAD_URL" 2>/dev/null || echo "000")
-                if [[ "$HTTP_CODE" != "200" ]]; then
-                    fail 2 "镜像站未找到毕昇 JDK ${VERSION} 或标准 OpenJDK ${JDK_MAJOR}（HTTP $HTTP_CODE）"
-                fi
-                log "使用标准 OpenJDK: $ARCHIVE_NAME"
+                fail 2 "镜像站未找到毕昇 JDK ${VERSION}（不带构建号和带构建号的包均不存在）"
             fi
         else
             fail 2 "镜像站不可达：$MIRROR_BASE/"
@@ -207,20 +194,26 @@ else
     log "下载版本 ${VERSION}: ${DOWNLOAD_URL}"
 fi
 
-# --- 2. 下载（断点续传 + 重试）---
+# --- 2. 下载（原子写入 + 连接超时10s + 重试1次 + 速率<10KB/s持续30s中断 + 总时长10min限制）---
 TARGET="$DOWNLOAD_DIR/$ARCHIVE_NAME"
-DL_RC=0
-for i in $(seq 1 "$MAX_RETRY"); do
-  if wget -c --tries=3 --timeout=60 --read-timeout=60 \
-          "$DOWNLOAD_URL" -O "$TARGET"; then
+TARGET_PART="${TARGET}.part.$$"
+rm -f "$TARGET_PART"
+DL_RC=1
+if curl -fL --proto '=https' --proto-redir '=https' --connect-timeout 10 --retry 1 \
+        --max-time 600 --speed-limit 10240 --speed-time 30 \
+        -o "$TARGET_PART" "$DOWNLOAD_URL" 2>/dev/null; then
     DL_RC=0
-    break
-  fi
-  DL_RC=$?
-  warn "下载失败（第 ${i}/${MAX_RETRY} 次，exit=${DL_RC}），重试中..."
-  sleep 2
-done
-[[ $DL_RC -eq 0 ]] || fail 3 "下载失败：$DOWNLOAD_URL"
+fi
+if [[ $DL_RC -ne 0 ]]; then
+    rm -f "$TARGET_PART"
+    fail 3 "下载失败（exit=${DL_RC}）：$DOWNLOAD_URL"
+fi
+# 非空校验后原子移动
+if [[ ! -s "$TARGET_PART" ]]; then
+    rm -f "$TARGET_PART"
+    fail 3 "下载文件为空：$DOWNLOAD_URL"
+fi
+mv "$TARGET_PART" "$TARGET"
 
 # 完整性校验：文件须大于阈值
 SIZE=$(stat -c%s "$TARGET" 2>/dev/null || stat -f%z "$TARGET" 2>/dev/null || echo 0)
