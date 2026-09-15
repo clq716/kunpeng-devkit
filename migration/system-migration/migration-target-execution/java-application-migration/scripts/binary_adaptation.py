@@ -161,7 +161,25 @@ def git_changes(patch_root: Path, log_dir: Path) -> list[dict[str, str]]:
     # SQL patches may add new Java/resource files. Ask Git to enumerate
     # untracked files individually; the default collapses a new directory to
     # ``?? path/`` and incremental compilation would otherwise miss the files.
+    # New migrations create the baseline in DECOMPILE. For old interrupted runs
+    # we can safely recover only when the recorded SQL patch was empty.
+    if not (patch_root / ".git").is_dir():
+        marker = patch_root.parent / ".sql-patch-applied"
+        marker_value = load_json(marker) if marker.is_file() else {}
+        if marker_value.get("applied") is True and marker_value.get("empty") is True:
+            run(["git", "init"], log_dir / "git.log", cwd=patch_root)
+            run(["git", "config", "user.email", "migration-agent@local"], log_dir / "git.log", cwd=patch_root)
+            run(["git", "config", "user.name", "migration-agent"], log_dir / "git.log", cwd=patch_root)
+            run(["git", "add", "-A"], log_dir / "git.log", cwd=patch_root)
+            run(["git", "commit", "--allow-empty", "-m", "recovered migration baseline"], log_dir / "git.log", cwd=patch_root)
+        else:
+            raise MigrationError(
+                "GIT_BASELINE_MISSING",
+                "patch-root has no Git baseline; rerun DECOMPILE before applying a non-empty SQL patch",
+            )
     proc = run(["git", "status", "--porcelain", "--untracked-files=all"], log_dir / "git.log", cwd=patch_root, check=False)
+    if proc.returncode != 0:
+        raise MigrationError("GIT_STATUS_FAILED", f"cannot read patch-root Git status; see {log_dir / 'git.log'}")
     changes: list[dict[str, str]] = []
     for line in (proc.stdout or "").splitlines():
         if len(line) < 4:

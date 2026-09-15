@@ -141,6 +141,7 @@ reason_code = VERIFY_APPLICATION_STARTUP
 ### 启动与验证
 
 - WAR 使用目标 Servlet 容器/应用服务器的真实部署方式，不使用 `java -jar`；
+- 当 `action_required.runtime_database_adaptation.required=true` 时，**SQL Skill 的 SUCCESS 只代表 SQL 兼容性完成，不代表运行时 datasource 已迁移**。该规则由 `application_sql_migration.selected_route` 动态解析出的 `source_db`/`target_db` 驱动，与具体数据库产品无关。启动候选应用前必须把实际生效的数据源 URL/driver/profile/外部配置切换到 `target_db`，并准备目标数据库 JDBC Driver；验证结果只有在真实连接该路线的目标数据库成功后才能写 `SUCCESS`；
 - 可执行 JAR 结合 MANIFEST、实际 service/script 和部署配置启动；
 - 非独立 JAR 按真实宿主或加载方式验证。
 
@@ -161,6 +162,10 @@ Agent 只写：
   "status": "SUCCESS | NEEDS_AGENT_FIX | BLOCKED",
   "summary": "验证结论",
   "evidence": [],
+  "runtime_database": {
+    "actual_db": "<target_db>",
+    "connected": true
+  },
   "missing_dependencies": [],
   "failed_checks": [],
   "unverified_checks": []
@@ -168,6 +173,8 @@ Agent 只写：
 ```
 
 写完后执行组件 `workflow.resume`。程序生成 `reports/application-verification.md` 并更新 `migration-result.json` 和 `migration_completion.target_environment_verification`；Agent 不直接修改核心状态 JSON。
+
+当 `selected_route` 的源数据库产品与目标数据库产品不同时，`SUCCESS` 结果必须包含 `runtime_database.connected=true` 且 `runtime_database.actual_db` 与动态解析出的 `target_db` 一致，否则结果不会被消费为成功。比较逻辑只做通用的大小写、标点和尾随版本归一化，不维护任何数据库产品专用别名，因此不会把迁移路线写死为某一组数据库。
 
 结果映射：
 

@@ -356,7 +356,7 @@ SOURCE_COMPONENT
 
 ##### `frontend_resources[].source_path`
 
-填写源端前端资源目录的绝对路径（如 Nginx `root`/`alias` 指向的目录、Spring `web.resources.static-locations` 指定的 `file:` 目录，或 Java 应用部署目录旁的前端目录）。
+填写源端前端资源目录的绝对路径（如 Nginx `root`/`alias` 指向的目录、Spring `web.resources.static-locations` 指定的 `file:` 目录，或 Java 应用部署目录旁的前端目录）。目标端确定性部署时直接使用该路径，不新增独立目标路径字段。
 
 ##### `frontend_resources[].local_path`
 

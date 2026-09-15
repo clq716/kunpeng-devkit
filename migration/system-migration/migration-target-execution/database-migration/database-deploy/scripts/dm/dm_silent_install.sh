@@ -105,10 +105,15 @@ preflight_check() {
     [ "$(uname -m)" = "aarch64" ] || die "仅支持aarch64鲲鹏架构"
     require_cmd unzip; require_cmd timeout; require_cmd envsubst
     # 强制核对数据库必需运行库（glibc/libaio/zlib），任一缺失即环境检查不通过
-    local _entry _soname _name _missing_libs=""
+    local _entry _soname _name _missing_libs="" _ldconfig_cache
+    # Do not pipe `ldconfig -p` directly into `grep -q` while pipefail is enabled.
+    # grep -q may close the pipe immediately after a match; ldconfig can then exit
+    # with SIGPIPE (141), making an existing library look missing nondeterministically.
+    _ldconfig_cache="$(ldconfig -p 2>/dev/null || true)"
     for _entry in libc.so.6:glibc libaio.so.1:libaio libz.so.1:zlib; do
         _soname="${_entry%%:*}"; _name="${_entry##*:}"
-        ldconfig -p 2>/dev/null | grep -q "$_soname" || _missing_libs="$_missing_libs $_name"
+        printf '%s\n' "$_ldconfig_cache" | grep -F "$_soname" >/dev/null 2>&1 \
+            || _missing_libs="$_missing_libs $_name"
     done
     [ -z "$_missing_libs" ] || die "缺少必需运行库:$_missing_libs"
     [ -n "$PACKAGE" ] && [ -f "$PACKAGE" ] || die "安装包不存在: ${PACKAGE:-未指定}"

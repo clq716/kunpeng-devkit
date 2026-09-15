@@ -15,6 +15,7 @@ import json
 import os
 import re
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -45,6 +46,49 @@ WORK_SUBDIRS = (
     "middleware", "middleware/reports", "middleware/downloads", "middleware/state", "middleware/tmp",
     "applications", "tmp", "tmp/atomic",
 )
+
+_DATABASE_VERSION_SUFFIX = re.compile(
+    r"\s+(?:(?:version|ver)\s*|v)?\d[0-9A-Za-z._+\-]*(?:\s+.*)?$",
+    flags=re.IGNORECASE,
+)
+
+
+def database_product_label(value: Any) -> str:
+    """Normalize a route endpoint without knowing any database product names.
+
+    Only a whitespace-delimited version suffix is removed. No MySQL/DM/Oracle/etc.
+    alias table is maintained, so custom and future database products use the same rule.
+    """
+    text = unicodedata.normalize("NFKC", str(value or "")).strip()
+    if not text:
+        return ""
+    stripped = _DATABASE_VERSION_SUFFIX.sub("", text).strip()
+    return stripped or text
+
+
+def database_product_identity(value: Any) -> str:
+    """Return a product-agnostic comparison key for a database product label."""
+    label = database_product_label(value).casefold()
+    return "".join(ch for ch in label if ch.isalnum())
+
+
+def parse_database_route(value: Any) -> tuple[str, str]:
+    """Parse '<source> -> <target>' without constraining either database product."""
+    text = unicodedata.normalize("NFKC", str(value or "")).strip()
+    for sep in ("→", "->", "=>"):
+        if sep in text:
+            left, right = text.split(sep, 1)
+            source = database_product_label(left)
+            target = database_product_label(right)
+            if source and target:
+                return source, target
+    raise ValueError("INPUT_INCOMPLETE: selected_route must contain source and target database")
+
+
+def database_route_requires_runtime_switch(value: Any) -> bool:
+    """Return whether a confirmed SQL route changes the runtime database product."""
+    source, target = parse_database_route(value)
+    return database_product_identity(source) != database_product_identity(target)
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -462,6 +506,8 @@ def validate_migration_plan(
                     if field not in fe:
                         errors.append(f"{fe_label}.{field} is required")
                 _text(fe.get("source_path"), f"{fe_label}.source_path", errors)
+                if str(fe.get("source_path") or "").strip() and not Path(str(fe.get("source_path"))).is_absolute():
+                    errors.append(f"{fe_label}.source_path must be an absolute path")
                 _text(fe.get("local_path"), f"{fe_label}.local_path", errors)
                 if fe.get("served_by") not in {"nginx", "java-application"}:
                     errors.append(f"{fe_label}.served_by must be nginx or java-application")

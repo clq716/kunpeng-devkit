@@ -9,15 +9,38 @@ from __future__ import annotations
 
 import json
 import time
+import sys
 from pathlib import Path
 from typing import Any
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+TARGET_SCRIPTS_DIR = SCRIPT_DIR.parents[1] / "scripts"
+if str(TARGET_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TARGET_SCRIPTS_DIR))
+
 from migration_common import load_json, write_json
+from migration_plan import database_product_identity
 
 RESULT_NAME = "application-verification-result.json"
 CONSUMED_NAME = "application-verification-result.consumed.json"
 REPORT_NAME = "application-verification.md"
 ALLOWED_STATUSES = {"SUCCESS", "NEEDS_AGENT_FIX", "BLOCKED"}
+
+
+
+def _validate_runtime_database_success(payload: dict[str, Any], result: dict[str, Any]) -> None:
+    expected = result.get("runtime_database_adaptation") if isinstance(result.get("runtime_database_adaptation"), dict) else {}
+    if not expected.get("required"):
+        return
+    runtime = payload.get("runtime_database") if isinstance(payload.get("runtime_database"), dict) else {}
+    expected_target = str(expected.get("target_db") or "").strip()
+    actual = str(runtime.get("actual_db") or runtime.get("database") or "").strip()
+    connected = runtime.get("connected") is True
+    if not connected or not actual or database_product_identity(actual) != database_product_identity(expected_target):
+        raise ValueError(
+            "application verification SUCCESS requires runtime_database.connected=true and "
+            f"actual_db matching target database {expected_target or '<unknown>'}"
+        )
 
 
 def _as_list(value: Any) -> list[Any]:
@@ -108,6 +131,8 @@ def consume(result_path: Path, work_dir: Path) -> bool:
         raise ValueError("application verification result can only be consumed at the application verification boundary")
     if str(result.get("stage") or "").upper() != "APPLICATION_VERIFICATION":
         raise ValueError("application verification result requires stage=APPLICATION_VERIFICATION")
+    if status == "SUCCESS":
+        _validate_runtime_database_success(payload, result)
 
     previous_action = result.get("action_required") if isinstance(result.get("action_required"), dict) else {}
     resume = previous_action.get("resume") if isinstance(previous_action, dict) else None
@@ -152,6 +177,14 @@ def consume(result_path: Path, work_dir: Path) -> bool:
     })
 
     if status == "SUCCESS":
+        if isinstance(result.get("runtime_database_adaptation"), dict) and result["runtime_database_adaptation"].get("required"):
+            runtime = payload.get("runtime_database") if isinstance(payload.get("runtime_database"), dict) else {}
+            result["runtime_database_adaptation"].update({
+                "status": "SUCCESS",
+                "actual_db": str(runtime.get("actual_db") or runtime.get("database") or ""),
+                "connected": runtime.get("connected") is True,
+                "verified_at": now,
+            })
         completion["target_environment_verification"] = {
             "status": "SUCCESS", "verified_at": now, "report": report_rel,
         }

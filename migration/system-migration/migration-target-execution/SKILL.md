@@ -2,7 +2,7 @@
 name: migration-target-execution
 description: 读取采集 Skill 生成的 migration-plan.json，在鲲鹏目标环境完成预检、目标变更确认、数据库、中间件、Java 应用迁移和验收汇总。
 metadata:
-  version: "5.4.0"
+  version: "1.0.0"
 ---
 
 # 鲲鹏目标环境迁移主控 Skill
@@ -52,7 +52,14 @@ sh migration-precheck/scripts/run-precheck.sh \
   --plan "$MIGRATION_PLAN_PATH"
 ```
 
-预检负责目标环境检查、组件包和迁移工具准备、License 检查及允许范围内的计划更新。有阻塞项时停止在本阶段。
+预检负责目标环境检查、组件包和迁移工具准备、License 检查及允许范围内的计划更新。前端资源不是 Java 应用迁移的固定必经步骤：仅当 `migration-plan.json` 的任一 `route.application[].frontend_resources[]` 非空时，额外执行：
+
+```bash
+python3 scripts/frontend_resources.py check \
+  --migration-plan "$MIGRATION_PLAN_PATH"
+```
+
+若所有应用均未包含 `frontend_resources` 或该数组为空，则跳过前端资源检查与部署，不生成前端部署结果。存在前端资源时，归档解析必须是确定性的，禁止在执行阶段通过 `find`/`glob` 重新搜索前端资源。有阻塞项时停止在本阶段。
 
 ## 阶段 2：目标变更确认
 
@@ -88,11 +95,20 @@ sh scripts/system-migration.sh verify \
 |---|---|
 | `route.database` | [database-migration/database-migration.md](database-migration/database-migration.md) |
 | `route.middleware` | [middleware-migration/middleware-migration.md](middleware-migration/middleware-migration.md) |
+| `route.application[].frontend_resources`（仅非空时） | `python3 scripts/frontend_resources.py deploy --migration-plan "$MIGRATION_PLAN_PATH"` |
 | `route.application` | [java-application-migration/java-application-migration.md](java-application-migration/java-application-migration.md) |
 
-对应路由为空时直接跳过。子模块的具体命令、暂停状态、用户确认和恢复方式以其文档及运行结果为准。
+前端部署是由迁移计划数据条件触发的可选步骤，而不是 Java 应用迁移的固定流程约束：只有任一应用的 `frontend_resources[]` 非空时，才在该应用启动验证前执行固定脚本部署；若计划未包含该字段或数组为空，则完全跳过前端部署。存在前端资源时，部署目标直接使用 `source_path`，归档只使用 `local_path`，禁止重新搜索同名目录/文件，部署结果写入 `$MIGRATION_WORK_DIR/reports/frontend-resources-deployment.json`。
 
-Java 组件的输入制品由其入口根据 `packages[].local_path` 确定性解析；调用方不使用 `find` / `glob` 重新选择同名制品。Java 组件请求独立 SQL Skill 或 Agent 验证时，完成外部动作后必须先按该组件 `workflow.resume` 恢复，由 Java 迁移程序消费结果并决定下一状态。
+对应路由或条件数据为空时直接跳过。中间件阶段无论直接成功还是经过 handoff，结束前都必须执行：
+
+```bash
+python3 middleware-migration/scripts/reconcile_state.py --work-dir "$MIGRATION_WORK_DIR"
+```
+
+根流程后续只读取 `middleware/reports/middleware-effective-status.json`，不再直接以旧 `batch_migration_summary.json` 或 `state/*.status` 判断最终状态。子模块的具体命令、暂停状态、用户确认和恢复方式以其文档及运行结果为准。
+
+Java 组件的输入制品由其入口根据 `packages[].local_path` 确定性解析；调用方不使用 `find` / `glob` 重新选择同名制品。Java 组件请求独立 SQL Skill 或 Agent 验证时，完成外部动作后必须先按该组件 `workflow.resume` 恢复，由 Java 迁移程序消费结果并决定下一状态。 当 `application_sql_migration.selected_route` 的源/目标数据库产品不同，SQL Skill 成功后仍必须验证应用实际 datasource 已连接该路线的动态 `target_db`；该判断不得绑定任何固定数据库组合。
 
 ## 阶段 6：验收汇总
 
@@ -102,8 +118,21 @@ Java 组件的输入制品由其入口根据 `packages[].local_path` 确定性�
 |---|---|
 | 目标预检 | `precheck/migration-plan-report.md` |
 | 数据库 | 数据库子 Skill 的部署、迁移和验证结果 |
-| 中间件 | `middleware/reports/batch_migration_summary.json`、`batch_migration_summary.md` |
-| Java 应用 | 各组件 `migration-result.json`、`reports/application-verification.md` |
+| 中间件 | `middleware/reports/middleware-effective-status.json`（最终权威状态），原始 `batch_migration_summary.*` 与 handoff 文件仅作审计证据 |
+| Java 应用 | 各组件 `migration-result.json`、`reports/application-verification.md`；有前端资源时还必须有 `reports/frontend-resources-deployment.json` |
+| 浏览器外部访问（有前端资源时） | `reports/browser-access-acceptance.json`，必须为 `SUCCESS` |
+
+当任一 `route.application[].frontend_resources[]` 非空时，Phase 6 **必须**执行浏览器外部访问验收，不能仅以 `127.0.0.1` 或目标机自身访问 `primary_ip` 成功作为浏览器可访问证据：
+
+```bash
+python3 scripts/browser_access_acceptance.py \
+  --migration-plan "$MIGRATION_PLAN_PATH" \
+  --ensure-firewall
+```
+
+该验收对 nginx 承载的前端同时检查：活动 nginx 配置实际 `root` 指向已部署前端目录、HTTP/HTTPS 监听不是仅绑定 `127.0.0.1`、返回的首页内容与已部署 `index.html` 一致，以及 firewalld 激活时对应监听端口/服务已在目标主 IP 所属 zone 放行。**本机 loopback 200 或目标机 curl 自身 IP 200 均不是单独的成功条件**，因为这两种访问可能绕过外部入站防火墙。
+
+`--ensure-firewall` 只在现有 `operation-plan.json` / `migration-approval.json` 仍通过 `verify` 时允许补充 firewalld 规则；若执行了端口放行，脚本会将 `firewall_changes[]` 和 `user_notices[]` 写入验收报告。最终迁移结果必须逐项向用户明确说明修改的端口、zone、永久规则及 reload，禁止静默修改后只报告“SUCCESS”。若外部监听、真实前端内容或防火墙放行任一条件未满足，整体迁移不得宣布成功。
 
 Java 应用只有静态迁移和目标环境验证都满足成功条件时才能归并为完全成功。统计时区分：
 

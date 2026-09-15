@@ -9,6 +9,30 @@ from migration_common import EXIT_FAILED, EXIT_OK, MigrationError, load_json, wr
 from component_context import env_paths, require_context, save, sql_adaptation_enabled
 
 
+
+
+def _ensure_git_baseline(patch_root: Path, logs: Path) -> None:
+    """Create the deterministic Git baseline required by later SQL/compile/repackage stages."""
+    git_log = logs / "git.log"
+    probe = _run_command(["git", "rev-parse", "--is-inside-work-tree"], git_log, cwd=patch_root, check=False)
+    if probe.returncode != 0:
+        _run_command(["git", "init"], git_log, cwd=patch_root)
+    # Use repository-local identity only; do not depend on host-global Git config.
+    _run_command(["git", "config", "user.email", "migration-agent@local"], git_log, cwd=patch_root)
+    _run_command(["git", "config", "user.name", "migration-agent"], git_log, cwd=patch_root)
+    head = _run_command(["git", "rev-parse", "--verify", "HEAD"], git_log, cwd=patch_root, check=False)
+    if head.returncode != 0:
+        _run_command(["git", "add", "-A"], git_log, cwd=patch_root)
+        _run_command(["git", "commit", "--allow-empty", "-m", "migration baseline"], git_log, cwd=patch_root)
+    # A pre-existing repo is allowed only if the working tree is clean at the baseline boundary.
+    status = _run_command(["git", "status", "--porcelain", "--untracked-files=all"], git_log, cwd=patch_root, check=False)
+    if status.returncode != 0:
+        raise MigrationError("GIT_BASELINE_UNAVAILABLE", f"cannot inspect Git baseline; see {git_log}")
+    if (status.stdout or "").strip():
+        _run_command(["git", "add", "-A"], git_log, cwd=patch_root)
+        _run_command(["git", "commit", "-m", "refresh migration baseline"], git_log, cwd=patch_root)
+
+
 def _file_state(path: Path) -> dict[str, Any]:
     stat_result = path.stat()
     return {
@@ -208,6 +232,7 @@ def run(plan_path: Path, application_id: str, package_id: str) -> int:
             ],
         }
         write_json(patch_root / "mapping.json", mapping)
+        _ensure_git_baseline(patch_root, logs)
         context.update({
             "unpacked": str(unpacked),
             "layout": layout,

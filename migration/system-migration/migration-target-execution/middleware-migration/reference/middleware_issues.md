@@ -31,7 +31,7 @@
 | JAVA_HOME 路径 | 更新 setenv.sh 配置 |
 | 内存泄漏检查 | 调整 JVM 参数 |
 | 验证阶段 HTTP 探测失败但服务实际正常 | Java 中间件启动较慢，start_service 通过 wait_service_ready 轮询服务状态与端口（最长 120s），就绪后才进入验证 |
-| 验证 `curl 127.0.0.1:8080` 失败但服务 active | 源端 server.xml 因端口被占用把 HTTP Connector 改为非 8080 端口（如 18080），恢复配置后服务监听该端口，与 registry 验证探测端口 8080 不一致。registry 已修复：functional 验证命令从 server.xml 动态解析 Connector port，不再硬编码 8080 |
+| 验证 `curl 127.0.0.1:8080` 失败但服务 active | 源端 server.xml 因端口被占用把 HTTP Connector 改为非 8080 端口（如 18080），恢复配置后服务监听该端口，与 registry 验证探测端口 8080 不一致。registry 已修复：functional 验证命令只从 server.xml 的 HTTP Connector 动态解析端口；解析失败直接判验证失败，不再使用 `${PORT:-8080}` 回退值 |
 
 ## Elasticsearch
 

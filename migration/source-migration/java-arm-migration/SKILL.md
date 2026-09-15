@@ -2,7 +2,7 @@
 name: java-arm-migration
 description: 将本地有源码 Java 项目迁移到 ARM64，完成源码兼容扫描、按明确路由执行 SQL 迁移、构建、制品扫描和架构验证。
 metadata:
-  version: "2.3.0"
+  version: "1.0.0"
 ---
 
 # Java ARM64 迁移

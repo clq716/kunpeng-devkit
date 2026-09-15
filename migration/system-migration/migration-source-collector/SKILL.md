@@ -2,7 +2,7 @@
 name: migration-source-collector
 description: X86 Linux 系统源端成分采集与迁移方案规划技能。提供源端系统成分采集、迁移范围确认、目标路线规划、Java应用识别与 SQL 适配决策能力，直接生成 migration-plan.json 及采集包。在需要将 X86 Linux 系统迁移至鲲鹏（aarch64）平台、需先在源端完成事实采集与迁移方案规划时触发。适用于 X86 Linux 系统的中间件、数据库、Java 应用及 JDK/JRE 成分采集；不用于目标端预检、迁移执行。
 metadata:
-  version: "3.9.2"
+  version: "1.0.0"
 ---
 
 # X86系统成分采集
@@ -150,7 +150,7 @@ sh scripts/supplement.sh --config <collector.env> --run-dir <RUN_DIR> --plan <su
 - 对每个 Java 应用，通过调用运行环境的交互式提问工具确认并写入可迁移的 JAR/WAR 组件及 SQL 适配决策：
    - `packages[]`：至少包含一个实际采集到的 JAR/WAR 组件；
    - `packages[].local_path`：必须填写组件在采集交付中的真实路径，不允许为空；
-   - `frontend_resources[]`：应用存在采集到的前端静态资源（HTML/CSS/JS 等）时，确认并写入随应用迁移的前端资源（来源、归档路径与 `served_by`，按 [references/migration-plan-guide.md](references/migration-plan-guide.md) 填写）；未采集到前端资源时不写该字段；
+   - `frontend_resources[]`：应用存在采集到的前端静态资源（HTML/CSS/JS 等）时，确认并写入随应用迁移的前端资源（`source_path`、归档 `local_path` 与 `served_by`，按 [references/migration-plan-guide.md](references/migration-plan-guide.md) 填写）；未采集到前端资源时不写该字段，目标端也不进入前端检查/部署流程；
    - `application_sql_migration.requires_sql_adaptation`：是否调用 SQL 改造流程；
    - `application_sql_migration.selected_route`：需要 SQL 改造时，先通过调用运行环境的交互式提问工具确认应用使用的源数据库，再按以下规则交互并填写用户确认的 `<源数据库> -> <目标数据库>`：
      - `route.database` 非空时，把与该应用对应的数据库迁移目标作为默认推荐，同时展示 [references/migration-route-reference.md](references/migration-route-reference.md) 中该源数据库的其他候选，并允许用户自定义输入；

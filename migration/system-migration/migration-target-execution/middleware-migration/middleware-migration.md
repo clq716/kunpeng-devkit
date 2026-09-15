@@ -13,6 +13,8 @@ cp "$REPO_MW_DIR"/scripts/lib/*.py "$MW_PKG_DIR/scripts/lib/"
 cp -r "$REPO_MW_DIR"/config "$MW_PKG_DIR"/
 cp -r "$REPO_MW_DIR"/reference "$MW_PKG_DIR"/
 bash "$MW_PKG_DIR/scripts/run_migration.sh" "$MIGRATION_PLAN_PATH"
+# run_migration 或 handoff 闭环后，必须统一生成唯一最终状态
+python3 "$REPO_MW_DIR/scripts/reconcile_state.py" --work-dir "$MIGRATION_WORK_DIR"
 ```
 
 `<devkit_id>` 取自 plan（`migration_tools` 中声明 `ai-migration` 的 DevKit 包 `id`）；`<devkit_pkg>` 为该包解压后的顶层目录名（`ls "$MIGRATION_WORK_DIR/tools/unpacked/<devkit_id>/expanded/"` 取唯一顶层目录）；`MIGRATION_WORK_DIR` 由主 Skill 的 `python3 <migration-target-execution>/scripts/migration_plan.py work-dir --plan "$MIGRATION_PLAN_PATH"` 解析（返回 `<migration_work_dir>/<migration_id>`，与预检一致）。调用方只需传入 `migration-plan.json`，内部脚本完成解析、排序（JDK 优先）、安装、配置恢复、服务切换与验证、汇总。详细策略见 `config/middleware_registry.json`。
@@ -23,12 +25,12 @@ bash "$MW_PKG_DIR/scripts/run_migration.sh" "$MIGRATION_PLAN_PATH"
 
 | 退出码 | 含义 | 必须执行的后续动作 |
 |---|---|---|
-| 0 | 全部成功 | 流程结束 |
+| 0 | 全部成功 | 执行 `reconcile_state.py` 生成 `middleware-effective-status.json` 后结束 |
 | 1 | 存在失败项且无 handoff、无阻塞 | 读 `batch_migration_summary.json` 排查，按需重试 |
 | 2 | 冲突待确认或 License 阻塞 | 读 `middleware-action-required.json`，向用户确认后重跑 |
-| 3 | 有 Agent 接管项 | **必须**执行 `run_handoff.sh` 补完（见下方"迁移失败与 Agent 接管"） |
+| 3 | 有 Agent 接管项 | **必须**执行 `run_handoff.sh` 补完，再执行 `reconcile_state.py` 生成唯一最终状态（见下方“迁移失败与 Agent 接管”） |
 
-退出码 3 时 `run_migration.sh` 会在 stderr 打印 `[NEXT]` 指令与完整命令，直接照执行即可。生成 `middleware-agent-handoff.json` 不代表流程结束，只有 `run_handoff.sh` 产出的 `middleware-agent-handoff-result.json` 才标志闭环完成。
+退出码 3 时 `run_migration.sh` 会在 stderr 打印 `[NEXT]` 指令与完整命令，直接照执行即可。生成 `middleware-agent-handoff.json` 不代表流程结束，只有 `run_handoff.sh` 产出的 `middleware-agent-handoff-result.json` 才标志 handoff 完成；随后必须执行 `scripts/reconcile_state.py`，以生成唯一权威的 `middleware-effective-status.json`。
 
 ## 关键约束
 
@@ -101,12 +103,21 @@ Agent 执行 `run_handoff.sh` 补完后输出（标志闭环完成）：
 middleware/reports/middleware-agent-handoff-result.json
 ```
 
+最终统一状态固定输出：
+
+```text
+middleware/reports/middleware-effective-status.json
+```
+
+完成 handoff 后，`batch_migration_summary.json`、`middleware-agent-handoff*.json`、`state/*.status` 均保留为审计证据，不再各自作为最终事实源；根 Skill 和最终验收只读取 `middleware-effective-status.json`。
+
 单项失败不阻止其他可执行项，批次最终状态和退出码反映整体结果。
 
 ## 本仓库维护文件
 
 ```text
 scripts/
+├── reconcile_state.py       # 合并 batch/handoff/legacy state，生成唯一权威最终状态
 └── lib/
     ├── transform_plan.py     # 将 migration-plan.json 转换为内部统一格式，含产品名标准化
     └── registry_query.py     # registry 查询工具，解析 middleware_registry.json

@@ -4,7 +4,7 @@ description: "sql-migration Skill 主调度文件。用于将项目源码中嵌�
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit
-  version: "2.0.0"
+  version: "1.0.0"
 ---
 
 # SQL迁移

@@ -79,7 +79,7 @@
         ],
         "functional": [
           {
-            "command": "PORT=$(grep '<Connector' ${DEPLOY_DIR}/conf/server.xml 2>/dev/null | grep -oP 'port=\"\\K[0-9]+' | head -1); curl -sf http://127.0.0.1:${PORT:-8080}"
+            "command": "PORT=$(grep -E '<Connector[^>]+protocol=\"(HTTP/1\\.1|org\\.apache\\.coyote\\.http11)' ${DEPLOY_DIR}/conf/server.xml 2>/dev/null | grep -oP 'port=\"\\K[0-9]+' | head -1); [ -n \"$PORT\" ] && curl -sf \"http://127.0.0.1:${PORT}/\""
           }
         ]
       }

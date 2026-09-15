@@ -164,15 +164,7 @@
                     "selected_route": "",
                     "requires_sql_adaptation": false
                 },
-                "frontend_resources": [
-                    {
-                        "id": "",
-                        "source_path": "",
-                        "local_path": "",
-                        "served_by": "",
-                        "description": ""
-                    }
-                ]
+                "frontend_resources": []
             }
         ]
     }

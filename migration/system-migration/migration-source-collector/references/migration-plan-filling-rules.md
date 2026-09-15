@@ -78,7 +78,7 @@
 
 - 随 Java 应用采集的前端静态资源（HTML/CSS/JS 等）写入 `frontend_resources[]`
 - 来源包括：Nginx `root`/`alias` 指向的静态目录、Spring `web.resources.static-locations` 指定的 `file:` 目录、Java 应用部署目录旁的前端目录
-- 每个对象填写 `id` / `source_path` / `local_path` / `served_by`（`nginx` 或 `java-application`），`description` 可选
+- 每个对象填写 `id` / `source_path` / `local_path` / `served_by`（`nginx` 或 `java-application`）；`source_path` 同时作为目标端确定性部署路径，`description` 可选
 - `local_path` 指向采集交付中 `details/artifacts/frontend/` 下的前端资源归档
 - 未采集到前端资源时不写该字段
 

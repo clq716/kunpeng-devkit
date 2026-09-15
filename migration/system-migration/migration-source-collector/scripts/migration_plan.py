@@ -310,6 +310,8 @@ def validate_migration_plan(plan: Any, *, phase: str = "collector") -> list[str]
                     if field not in fe:
                         errors.append(f"{fe_label}.{field} is required")
                 _text(fe.get("source_path"), f"{fe_label}.source_path", errors)
+                if str(fe.get("source_path") or "").strip() and not Path(str(fe.get("source_path"))).is_absolute():
+                    errors.append(f"{fe_label}.source_path must be an absolute path")
                 _text(fe.get("local_path"), f"{fe_label}.local_path", errors)
                 if fe.get("served_by") not in {"nginx", "java-application"}:
                     errors.append(f"{fe_label}.served_by must be nginx or java-application")

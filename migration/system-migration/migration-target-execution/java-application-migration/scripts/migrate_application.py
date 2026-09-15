@@ -29,6 +29,7 @@ from migration_common import (
     load_json,
 )
 from component_context import base_result, save
+from migration_plan import database_product_identity
 from stages import compile as compile_stage
 from stages import compatibility as compatibility_stage
 from stages import decompile as decompile_stage
@@ -142,6 +143,32 @@ def _mark_agent_verification_boundary(
     output_package = str(result.get("output_package") or "")
     artifact_report = result.get("artifact_change_report") or {}
     app_context = input_data.get("application") or {}
+    sql_context = input_data.get("sql_migration") or {}
+    source_db = str(sql_context.get("source_db") or "").strip()
+    target_db = str(sql_context.get("target_db") or "").strip()
+    runtime_db_required = (
+        bool(sql_context.get("enabled"))
+        and bool(source_db and target_db)
+        and database_product_identity(source_db) != database_product_identity(target_db)
+    )
+    runtime_database_adaptation = {
+        "required": runtime_db_required,
+        "source_db": source_db,
+        "target_db": target_db,
+        "status": "PENDING_VERIFICATION" if runtime_db_required else "NOT_REQUIRED",
+        "rule": "SQL migration SUCCESS only covers SQL compatibility; target startup SUCCESS additionally requires the live datasource to use the target database.",
+    }
+    result["runtime_database_adaptation"] = runtime_database_adaptation
+    required_checks = [
+        "TARGET_ARCHITECTURE",
+        "DEPLOYMENT_METHOD",
+        "APPLICATION_STARTUP",
+        "PROCESS_OR_SERVICE",
+        "PORT_OR_HEALTH",
+        "STARTUP_LOG",
+    ]
+    if runtime_db_required:
+        required_checks.append("RUNTIME_DATABASE_ADAPTATION")
     result.update({
         "status": "WAITING_FOR_AGENT",
         "stage": "APPLICATION_VERIFICATION",
@@ -165,15 +192,16 @@ def _mark_agent_verification_boundary(
                 "version": app_context.get("version"),
                 "install_location": app_context.get("install_location"),
             },
-            "required_checks": [
-                "TARGET_ARCHITECTURE",
-                "DEPLOYMENT_METHOD",
-                "APPLICATION_STARTUP",
-                "PROCESS_OR_SERVICE",
-                "PORT_OR_HEALTH",
-                "STARTUP_LOG",
-            ],
+            "required_checks": required_checks,
             "conditional_checks": ["DATABASE_CONNECTIVITY_OR_SQL_SMOKE"],
+            "runtime_database_adaptation": {
+                "required": runtime_db_required,
+                "source_db": source_db,
+                "target_db": target_db,
+                "must_switch_datasource_before_success": runtime_db_required,
+                "must_prepare_target_jdbc_driver": runtime_db_required,
+                "verification_result_field": "runtime_database",
+            },
             "success_condition": "Application starts successfully on the target ARM64 environment and startup evidence is recorded.",
             "verification_result_file": "reports/application-verification-result.json",
             "verification_result_statuses": ["SUCCESS", "NEEDS_AGENT_FIX", "BLOCKED"],

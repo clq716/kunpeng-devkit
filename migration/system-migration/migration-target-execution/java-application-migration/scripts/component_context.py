@@ -18,6 +18,7 @@ if str(TARGET_SCRIPTS_DIR) not in sys.path:
 
 from migration_plan import (
     application_sql_enabled,
+    parse_database_route,
     load_json as load_plan_json,
     migration_work_dir,
     require_valid_migration_plan,
@@ -194,15 +195,7 @@ def _tool_under(root: Path, relative: str, *, executable: bool = False) -> Path:
 
 
 def _selected_route(value: Any) -> tuple[str, str]:
-    text = str(value or "").strip()
-    for sep in ("→", "->", "=>"):
-        if sep in text:
-            left, right = text.split(sep, 1)
-            clean = lambda v: re.sub(r"\s+(?:v?\d)[0-9A-Za-z._+\-]*.*$", "", v.strip(), flags=re.I).strip() or v.strip()
-            source, target = clean(left), clean(right)
-            if source and target:
-                return source, target
-    raise ValueError("INPUT_INCOMPLETE: selected_route must contain source and target database")
+    return parse_database_route(value)
 
 
 def binary_execution_context(plan_path: Path, application_id: str, package_id: str) -> dict[str, Any]:

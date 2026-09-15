@@ -19,6 +19,7 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 from migration_plan import (
+    database_route_requires_runtime_switch,
     execution_issues,
     load_json,
     migration_plan_digest,
@@ -85,6 +86,16 @@ def load_plan(path: Path, *, execution: bool) -> dict[str, Any]:
             details = "; ".join(f"{item.get('code')}: {item.get('description') or ''}" for item in blocking)
             raise ValueError("target precheck is not ready: " + details)
     return plan
+
+
+def frontend_resource_count(plan: dict[str, Any]) -> int:
+    route = plan.get("route") or {}
+    count = 0
+    for app in route.get("application") or []:
+        if not isinstance(app, dict):
+            continue
+        count += sum(1 for item in app.get("frontend_resources") or [] if isinstance(item, dict))
+    return count
 
 
 def active_modules(plan: dict[str, Any]) -> list[dict[str, Any]]:
@@ -173,11 +184,50 @@ def build_operations(plan: dict[str, Any]) -> list[dict[str, Any]]:
     for item in route.get("application") or []:
         if not isinstance(item, dict):
             continue
-        operations.append({
+        operation = {
             "module": "application",
             "migration_content": operation_object_name(item, "application"),
             "migration_route": operation_migration_route(item, "application"),
-        })
+        }
+        frontend = []
+        for resource in item.get("frontend_resources") or []:
+            if not isinstance(resource, dict):
+                continue
+            source_path = str(resource.get("source_path") or "").strip()
+            frontend.append({
+                "id": str(resource.get("id") or ""),
+                "served_by": str(resource.get("served_by") or ""),
+                "source_path": source_path,
+                "local_path": str(resource.get("local_path") or ""),
+            })
+        if frontend:
+            operation["frontend_resources"] = frontend
+            operation["browser_external_access_validation"] = {
+                "required": True,
+                "primary_ip": str((plan.get("target_environment") or {}).get("primary_ip") or ""),
+                "acceptance_rule": (
+                    "最终验收必须验证迁移前端真实内容、对外监听和入站防火墙；"
+                    "localhost/self-IP curl 成功不能单独作为浏览器可访问结论。"
+                ),
+                "firewall_change_policy": (
+                    "若 firewalld 激活且承载前端的实际监听端口未放行，验收阶段可在批准摘要有效时补充永久端口规则并 reload；"
+                    "任何防火墙修改必须写入最终迁移结果并明确提示用户。"
+                ),
+            }
+        sql = item.get("application_sql_migration") or {}
+        selected_route = str(sql.get("selected_route") or "").strip()
+        if sql.get("requires_sql_adaptation") is True and selected_route:
+            runtime_switch_required = database_route_requires_runtime_switch(selected_route)
+            operation["runtime_database_adaptation"] = {
+                "required": runtime_switch_required,
+                "selected_route": selected_route,
+                "note": (
+                    "SQL兼容成功不代表运行时数据源已切换；应用启动验证必须确认实际数据源为路线目标数据库。"
+                    if runtime_switch_required
+                    else "源/目标数据库产品一致，不要求切换 datasource 产品；仍按 SQL 适配结果验证应用启动。"
+                ),
+            }
+        operations.append(operation)
 
     return operations
 
@@ -196,12 +246,24 @@ def command_inspect(args: argparse.Namespace) -> int:
     plan = load_plan(plan_path, execution=False)
     work_dir = migration_work_dir(plan, create=True)
     ensure_plan_same_filesystem(plan_path, work_dir)
+    frontend_count = frontend_resource_count(plan)
     result = {
         "migration_plan": str(plan_path),
         "migration_work_dir": str(work_dir),
         "migration_id": str(plan.get("migration_id") or ""),
         "migration_plan_digest": migration_plan_digest(plan),
         "modules": active_modules(plan),
+        "conditional_steps": {
+            "frontend_resources": {
+                "required": frontend_count > 0,
+                "count": frontend_count,
+                "action": (
+                    "run frontend_resources.py check before approval and deploy before Java application verification"
+                    if frontend_count > 0
+                    else "skip frontend resource check and deployment"
+                ),
+            }
+        },
         "next": "run migration-precheck/migration-precheck.md",
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -216,7 +278,7 @@ def command_prepare(args: argparse.Namespace) -> int:
     control = control_dir(work_dir)
 
     operation_plan = {
-        "schema_version": "4.2",
+        "schema_version": "4.4",
         "migration_plan": str(plan_path),
         "migration_plan_digest": migration_plan_digest(plan),
         "generated_at": now(),
