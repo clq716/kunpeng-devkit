@@ -98,7 +98,14 @@ ai-migration porting pkg-mig ... -r csv
 ## 制品与验证
 
 - 最终 JAR/WAR 必须执行 `pkg-mig -r csv`。
-- `pkg-mig` 非 0 时只使用 `*_zh.csv` 作为处理依据。
+- `pkg-mig` 使用软件迁移评估语义，与 `src-mig` 的“规则项/建议项”处理严格分离：
+  - `returncode=0`：直接 `SUCCESS`，不解析 CSV；
+  - `returncode!=0`：只解析 `*_zh.csv`；报告缺失或无法识别分析结果时失败；
+  - `已兼容`：无需处理；
+  - `可兼容`：必须按照“处理建议”优化，Java 项目优先替换对应 JAR/依赖或调整依赖版本，完成后从 `build` 重新构建并再次执行 `pkg-mig`；
+  - `待确认`：仅作为后续 ARM64 运行验证提示，不自动修改，也不单独阻塞迁移；
+  - `不兼容`（若工具版本输出）：仅在最终结果中展示风险提示，不自动修改，也不阻塞整体迁移流程。
+- package scan 的 `action_required` 只要求处理 `adaptable_items`；`pending_confirm_items` 作为后续验证提示保留；`incompatible_items` 仅进入最终结果展示，不进入修复 action，Agent 不得自动修改，也不得因此阻塞整体流程。
 - verify 固定执行 `uname -m`；`aarch64/arm64` 视为当前执行环境架构验证成功。
 
 ## 状态与输出

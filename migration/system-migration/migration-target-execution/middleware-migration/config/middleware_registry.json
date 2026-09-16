@@ -79,7 +79,7 @@
         ],
         "functional": [
           {
-            "command": "PORT=$(grep -E '<Connector[^>]+protocol=\"(HTTP/1\\.1|org\\.apache\\.coyote\\.http11)' ${DEPLOY_DIR}/conf/server.xml 2>/dev/null | grep -oP 'port=\"\\K[0-9]+' | head -1); [ -n \"$PORT\" ] && curl -sf \"http://127.0.0.1:${PORT}/\""
+            "command": "PORT=$(python3 -c 'import sys,xml.etree.ElementTree as ET; r=ET.parse(sys.argv[1]).getroot(); ps=[e.get(\"port\",\"\") for e in r.iter(\"Connector\") if e.get(\"protocol\",\"\")==\"HTTP/1.1\" or e.get(\"protocol\",\"\").startswith(\"org.apache.coyote.http11\")]; print(next((p for p in ps if p.isdigit()), \"\"))' ${DEPLOY_DIR}/conf/server.xml 2>/dev/null); [ -n \"$PORT\" ] && curl -sf \"http://127.0.0.1:${PORT}/\""
           }
         ]
       }

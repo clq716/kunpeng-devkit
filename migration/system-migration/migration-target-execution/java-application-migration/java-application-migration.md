@@ -4,7 +4,7 @@
 
 - 每个 JAR/WAR 组件统一通过 `migrate_application.py --stage auto` 执行和恢复。
 - 输入制品只根据 `packages[].local_path` 确定性解析，`install_location` 仅作为部署参考，不使用 `find` / `glob` 重新选择同名制品。
-- 迁移按 **prepare → compatibility → decompile → sql → compile → repackage** 串行推进；DevKit 只对迁移前输入组件执行一次。
+- 迁移按 **prepare → compatibility → decompile → sql → compile → repackage** 串行推进；`compatibility` 固定执行 DevKit `pkg-mig -r csv`。`pkg-mig` 使用软件迁移评估语义：`已兼容`无需处理，`可兼容`按“处理建议”优化（Java 场景优先替换对应 JAR/依赖），`待确认`仅保留提示并进入后续目标环境验证，不自动修改。
 - 等待 SQL Skill、用户确认或 Agent 处理时，以组件返回的 `workflow.resume` 恢复。
 - SQL `COMPLETED_WITH_ACTIONS` 必须取得用户真实决定后才能继续；候选制品生成不等于目标环境启动验证成功。
 
@@ -39,13 +39,24 @@ python3 java-application-migration/scripts/migrate_application.py \
 | 阶段 | 行为 |
 |---|---|
 | `prepare` | 解析应用和组件，确定输入 JAR/WAR，创建组件工作目录。 |
-| `compatibility` | 对输入组件执行一次 DevKit `porting pkg-mig`；需要人工修复时返回 `NEEDS_AGENT_FIX / FIX_PACKAGE_COMPATIBILITY`。 |
+| `compatibility` | 对工作 JAR/WAR 执行 DevKit `porting pkg-mig -r csv`。`returncode=0` 直接判定扫描通过且不解析 CSV；非 0 时只解析 `*_zh.csv`，按软件迁移评估的 `已兼容` / `可兼容` / `待确认`（以及工具版本可能输出的 `不兼容`）处理。`可兼容`必须按“处理建议”完成依赖/JAR 替换并重新扫描，`待确认`仅提示、不自动修改，`不兼容`仅在最终结果中展示且不阻塞流程。 |
 | `decompile` | 仅在需要 SQL 适配时解包、反编译并准备 SQL 工作区。 |
 | `sql` | 调用独立 SQL Skill，消费其结果并按需进入用户确认。 |
 | `compile` | 重新编译发生修改的 Java 源码；无法自动处理时返回 `NEEDS_AGENT_FIX / FIX_DECOMPILED_SOURCE_COMPILE`。 |
 | `repackage` | 重建 JAR/WAR，生成候选制品、源码变化统计和制品变化报告。 |
 
-候选制品不再执行第二次 DevKit 分析。脚本阶段返回 `NEEDS_AGENT_FIX` 时，Agent 只处理 `action_required` 指定的问题，完成后执行 `workflow.resume`。
+候选制品不再执行第二次 DevKit 分析。`pkg-mig` 处理严格使用软件迁移评估语义，不复用 `src-mig` 的“规则项/建议项”模型：
+
+- `pkg-mig` 固定使用 `-r csv`；JSON 不作为兼容性判定依据；
+- `returncode=0`：直接 `SUCCESS`，不解析 CSV；
+- `returncode!=0`：必须存在可解析的 `*_zh.csv`，否则以报告缺失/无效失败；
+- `已兼容`：无需处理；
+- `可兼容`：进入 `NEEDS_AGENT_FIX / FIX_PACKAGE_COMPATIBILITY`，严格按照该行“处理建议”优化；Java 依赖优先使用报告提供的下载链接/推荐版本替换 JAR 或依赖，并通过 `compatibility-archive-mutations.json` 记录实际制品修改；
+- `待确认`：仅保存为后续目标环境验证提示，不自动修改，也不单独阻塞流程；
+- `不兼容`（若当前 DevKit 版本输出）：仅在最终结果中展示风险提示，不自动修改，也不阻塞整体迁移流程；
+- 无法识别“分析结果”的明细行按报告无效处理，不允许推断为兼容。
+
+每次兼容性扫描报告保存在独立的 `reports/devkit-package/attempt-NNN/` 目录。脚本返回 `NEEDS_AGENT_FIX` 时，Agent 只处理 `action_required.adaptable_items`；`pending_confirm_items` 作为后续验证提示保留，`incompatible_items` 仅进入最终结果展示，不进入修复 action，也不阻塞整体迁移。
 
 ## SQL 适配与用户确认
 
@@ -111,7 +122,18 @@ python3 java-application-migration/scripts/sql_decision.py \
 - `source_change_summary` 表示 Patch 工作区实际变化的源码文件；
 - `artifact_change_report.summary` 表示最终 JAR/WAR 制品层变化条目。
 
-二者不得混用。完成后进入：
+二者不得混用。候选制品生成后，先检查当前应用是否声明 `frontend_resources[]`：
+
+- 未声明或数组为空：直接进入应用启动验证边界；
+- 非空：根 Skill 必须先执行 `scripts/frontend_resources.py deploy`。在 `$MIGRATION_WORK_DIR/reports/frontend-resources-deployment.json` 为 `SUCCESS`、当前应用所有资源均为 `DEPLOYED` 且目标 `source_path` 已存在之前，控制器保持：
+
+```text
+status = WAITING_FOR_AGENT
+stage = FRONTEND_DEPLOYMENT
+reason_code = DEPLOY_FRONTEND_RESOURCES_BEFORE_APPLICATION_VERIFICATION
+```
+
+完成正式前端部署并按 `workflow.resume` 恢复后，才进入：
 
 ```text
 status = WAITING_FOR_AGENT
@@ -119,7 +141,7 @@ stage = APPLICATION_VERIFICATION
 reason_code = VERIFY_APPLICATION_STARTUP
 ```
 
-此时 `migration_completion.static_migration.status = SUCCESS`，只表示候选制品已生成，不表示应用启动成功。
+不得先手工 `tar`/`unzip` 前端资源并开始 Java 启动/API 联调，最后再补跑 `frontend_resources.py deploy` 生成报告。此时 `migration_completion.static_migration.status = SUCCESS` 只表示候选制品已生成，不表示前端部署或应用启动验证已经成功。
 
 ## 目标环境启动验证
 

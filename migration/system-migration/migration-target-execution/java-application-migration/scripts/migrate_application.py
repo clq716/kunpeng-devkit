@@ -132,6 +132,114 @@ STAGE_FUNCTIONS = {
 }
 
 
+def _frontend_deployment_state(input_data: dict[str, Any]) -> dict[str, Any]:
+    app = input_data.get("application") or {}
+    resources = [item for item in (app.get("frontend_resources") or []) if isinstance(item, dict)]
+    if not resources:
+        return {"required": False, "ready": True, "reason": "NO_FRONTEND_RESOURCES", "report": ""}
+
+    migration_work_dir = Path(str(input_data.get("migration_work_dir") or "")).expanduser()
+    report_path = migration_work_dir / "reports" / "frontend-resources-deployment.json"
+    state: dict[str, Any] = {
+        "required": True,
+        "ready": False,
+        "reason": "FRONTEND_DEPLOYMENT_REPORT_MISSING",
+        "report": str(report_path),
+    }
+    if not report_path.is_file():
+        return state
+    try:
+        report = load_json(report_path)
+    except Exception as exc:
+        state["reason"] = "FRONTEND_DEPLOYMENT_REPORT_INVALID"
+        state["detail"] = str(exc)
+        return state
+    if str(report.get("status") or "").upper() != "SUCCESS" or str(report.get("mode") or "").lower() != "deploy":
+        state["reason"] = "FRONTEND_DEPLOYMENT_NOT_SUCCESS"
+        return state
+    expected_plan = str(input_data.get("migration_plan") or "")
+    if expected_plan and str(report.get("migration_plan") or "") != expected_plan:
+        state["reason"] = "FRONTEND_DEPLOYMENT_REPORT_PLAN_MISMATCH"
+        return state
+
+    application_id = str(input_data.get("application_id") or "")
+    actual_items = [
+        item for item in (report.get("items") or [])
+        if isinstance(item, dict) and str(item.get("application_id") or "") == application_id
+    ]
+    missing: list[dict[str, str]] = []
+    for expected in resources:
+        expected_id = str(expected.get("id") or "")
+        expected_source = str(expected.get("source_path") or "")
+        expected_local = str(expected.get("local_path") or "")
+        match = next((
+            item for item in actual_items
+            if str(item.get("resource_id") or "") == expected_id
+            and str(item.get("source_path") or "") == expected_source
+            and str(item.get("local_path") or "") == expected_local
+            and str(item.get("status") or "").upper() == "DEPLOYED"
+        ), None)
+        target = Path(expected_source).expanduser() if expected_source else Path()
+        if match is None or not expected_source or not target.is_dir():
+            missing.append({
+                "id": expected_id,
+                "source_path": expected_source,
+                "local_path": expected_local,
+            })
+    if missing:
+        state["reason"] = "FRONTEND_RESOURCES_NOT_DEPLOYED"
+        state["missing"] = missing
+        return state
+
+    state["ready"] = True
+    state["reason"] = "FRONTEND_DEPLOYED"
+    return state
+
+
+def _mark_frontend_deployment_boundary(
+    plan_path: Path,
+    application_id: str,
+    package_id: str,
+    result_path: Path,
+    frontend_state: dict[str, Any],
+) -> None:
+    result = load_json(result_path)
+    output_package = str(result.get("output_package") or "")
+    result.update({
+        "status": "WAITING_FOR_AGENT",
+        "stage": "FRONTEND_DEPLOYMENT",
+        "reason_code": "DEPLOY_FRONTEND_RESOURCES_BEFORE_APPLICATION_VERIFICATION",
+        "verification": {"status": "NOT_STARTED", "scope": "TARGET_APPLICATION_STARTUP", "evidence": []},
+        "frontend_deployment": frontend_state,
+        "action_required": {
+            "type": "DEPLOY_FRONTEND_RESOURCES",
+            "orchestrator": "ROOT_SKILL",
+            "instruction_source": "migration-target-execution/SKILL.md#阶段-3～5执行迁移模块",
+            "plan": str(plan_path.resolve()),
+            "application_id": application_id,
+            "package_id": package_id,
+            "entry": "scripts/frontend_resources.py",
+            "arguments": {
+                "command": "deploy",
+                "migration_plan": str(plan_path.resolve()),
+            },
+            "report": frontend_state.get("report"),
+            "success_condition": (
+                "frontend-resources-deployment.json must be SUCCESS and every frontend resource for this application "
+                "must be DEPLOYED before target application startup verification begins."
+            ),
+            "after_deployment": "RESUME_CURRENT_COMPONENT",
+        },
+    })
+    completion = result.get("migration_completion")
+    if not isinstance(completion, dict):
+        completion = {}
+        result["migration_completion"] = completion
+    completion.setdefault("static_migration", {"status": "SUCCESS", "artifact_ready": bool(output_package)})
+    completion["target_environment_verification"] = {"status": "NOT_VERIFIED"}
+    save(result_path, result)
+
+
 def _mark_agent_verification_boundary(
     plan_path: Path,
     application_id: str,
@@ -275,6 +383,26 @@ def run_stage(stage: str, plan_path: Path, application_id: str, package_id: str)
 
     code = STAGE_FUNCTIONS[stage](plan_path, application_id, package_id)
     if stage == "repackage" and code == EXIT_OK:
+        frontend_state = _frontend_deployment_state(input_data)
+        if frontend_state.get("required") and not frontend_state.get("ready"):
+            _mark_frontend_deployment_boundary(
+                plan_path, application_id, package_id, result_path, frontend_state
+            )
+            resume = _resume_context(plan_path, application_id, package_id, "")
+            waiting_result = load_json(result_path)
+            action_required = waiting_result.get("action_required") or {}
+            action_required["resume"] = resume
+            waiting_result["action_required"] = action_required
+            save(result_path, waiting_result)
+            _save_workflow(
+                result_path,
+                current_stage="FRONTEND_DEPLOYMENT",
+                next_stage="",
+                waiting_for="FRONTEND_DEPLOYMENT",
+                completed=True,
+                resume=resume,
+            )
+            return EXIT_WAITING_FOR_AGENT
         _mark_agent_verification_boundary(plan_path, application_id, package_id, result_path)
         code = EXIT_WAITING_FOR_AGENT
 
@@ -325,6 +453,7 @@ def _result_summary(result: dict[str, Any], result_path: Path) -> dict[str, Any]
         "output_package": result.get("output_package"),
         "artifact_change_report": result.get("artifact_change_report") or {},
         "source_change_summary": result.get("source_change_summary") or {},
+        "frontend_deployment": result.get("frontend_deployment") or {},
         "migration_completion": result.get("migration_completion") or {},
         "result_file": str(result_path),
     }
@@ -337,6 +466,36 @@ def run_auto(plan_path: Path, application_id: str, package_id: str) -> int:
     result = load_json(result_path) if result_path.is_file() else base_result(input_data)
     if not result_path.is_file():
         save(result_path, result)
+    if (
+        str(result.get("stage") or "").upper() == "FRONTEND_DEPLOYMENT"
+        and str(result.get("status") or "").upper() == "WAITING_FOR_AGENT"
+    ):
+        frontend_state = _frontend_deployment_state(input_data)
+        if not frontend_state.get("ready"):
+            result["frontend_deployment"] = frontend_state
+            save(result_path, result)
+            print(json.dumps(_result_summary(result, result_path), ensure_ascii=False, indent=2))
+            return EXIT_WAITING_FOR_AGENT
+        _mark_agent_verification_boundary(plan_path, application_id, package_id, result_path)
+        resume = _resume_context(plan_path, application_id, package_id, "")
+        result = load_json(result_path)
+        result["frontend_deployment"] = frontend_state
+        action_required = result.get("action_required") or {}
+        action_required["resume"] = resume
+        result["action_required"] = action_required
+        save(result_path, result)
+        _save_workflow(
+            result_path,
+            current_stage="APPLICATION_VERIFICATION",
+            next_stage="",
+            waiting_for="AGENT_VERIFICATION",
+            completed=True,
+            resume=resume,
+        )
+        result = load_json(result_path)
+        print(json.dumps(_result_summary(result, result_path), ensure_ascii=False, indent=2))
+        return EXIT_WAITING_FOR_AGENT
+
     if (
         str(result.get("stage") or "").upper() == "APPLICATION_VERIFICATION"
         and str(result.get("status") or "").upper() in {"WAITING_FOR_AGENT", "NEEDS_AGENT_FIX", "BLOCKED"}

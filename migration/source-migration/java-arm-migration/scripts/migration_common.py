@@ -741,26 +741,171 @@ def _read_ai_migration_csv(report_path: Path) -> list[list[str]]:
     return rows
 
 
+def _normalize_pkg_result(value: str) -> str:
+    text = re.sub(r"[\s（）()：:_-]", "", str(value or "").strip().lower())
+    mapping = {
+        "已兼容": "COMPATIBLE",
+        "compatible": "COMPATIBLE",
+        "可兼容": "ADAPTABLE",
+        "adaptable": "ADAPTABLE",
+        "adaptableforcompatibility": "ADAPTABLE",
+        "tobemodified": "ADAPTABLE",
+        "待修改": "ADAPTABLE",
+        "待确认": "TO_BE_CONFIRMED",
+        "tobeconfirmed": "TO_BE_CONFIRMED",
+        "tobeverified": "TO_BE_CONFIRMED",
+        "不兼容": "INCOMPATIBLE",
+        "incompatible": "INCOMPATIBLE",
+    }
+    return mapping.get(text, "UNKNOWN")
+
+
+def _pkg_detail_header(row: list[str]) -> dict[str, int] | None:
+    aliases = {
+        "result": {
+            "分析结果", "兼容性", "兼容性结果", "迁移评估结果", "评估结果", "分析状态",
+            "result", "analysisresult", "compatibility", "compatibilityresult", "compatibilitystatus",
+        },
+        "file": {"文件名", "依赖文件", "依赖库文件", "依赖库名称", "文件", "filename", "dependencyfile", "dependency"},
+        "file_type": {"文件类型", "类型", "filetype", "type"},
+        "path": {"依赖文件存放路径", "文件路径", "存放路径", "路径", "filepath", "path", "location"},
+        "package": {"软件包", "软件包名", "包名", "package", "packagename"},
+        "version": {"版本", "当前版本", "version", "currentversion"},
+        "recommended_version": {"推荐版本", "建议版本", "recommendedversion"},
+        "suggestion": {"处理建议", "迁移建议", "修改建议", "建议", "suggestion", "recommendation", "handlingrecommendation"},
+        "url": {"下载链接", "下载地址", "下载url", "链接", "url", "downloadurl", "downloadlink"},
+        "replacement_status": {"替换状态", "replacementstatus"},
+    }
+    normalized = [_normalize_csv_header(cell) for cell in row]
+    indexes: dict[str, int] = {}
+    for field, names in aliases.items():
+        normalized_names = {_normalize_csv_header(name) for name in names}
+        for idx, value in enumerate(normalized):
+            if value in normalized_names:
+                indexes[field] = idx
+                break
+    if "result" not in indexes:
+        return None
+    if not any(field in indexes for field in ("file", "path", "package", "suggestion", "url")):
+        return None
+    return indexes
+
+
+def _pkg_scan_item(report_path: Path, header_row: list[str], row: list[str], indexes: dict[str, int]) -> dict[str, Any]:
+    result_text = _row_value(row, indexes, "result")
+    item: dict[str, Any] = {
+        "report": str(report_path),
+        "analysis_result": result_text,
+        "classification": _normalize_pkg_result(result_text),
+        "file": _row_value(row, indexes, "file"),
+        "file_type": _row_value(row, indexes, "file_type"),
+        "path": _row_value(row, indexes, "path"),
+        "package": _row_value(row, indexes, "package"),
+        "version": _row_value(row, indexes, "version"),
+        "recommended_version": _row_value(row, indexes, "recommended_version"),
+        "suggestion": _row_value(row, indexes, "suggestion"),
+        "download_url": _row_value(row, indexes, "url"),
+        "replacement_status": _row_value(row, indexes, "replacement_status"),
+    }
+    details: dict[str, str] = {}
+    for idx, header in enumerate(header_row):
+        key = str(header or "").strip()
+        value = str(row[idx] or "").strip() if idx < len(row) else ""
+        if key and value:
+            details[key] = value
+    if details:
+        item["details"] = details
+    return {key: value for key, value in item.items() if value not in ("", None, {})}
+
+
 def inspect_ai_migration_csv_reports(paths: list[Path]) -> dict[str, Any]:
-    """Validate Chinese DevKit CSV reports without interpreting scan semantics."""
+    """Parse Chinese pkg-mig CSV using software migration assessment results.
+
+    pkg-mig semantics are 已兼容 / 可兼容 / 待确认 (and, on releases that
+    emit it, 不兼容). This function intentionally does not reuse src-mig's
+    规则项/建议项 model.
+    """
     if not paths:
         raise MigrationError(
             "AI_MIGRATION_ZH_CSV_REPORT_MISSING",
-            "No *_zh.csv ai-migration report was generated for the non-zero scan result.",
+            "No *_zh.csv ai-migration package report was generated for the non-zero scan result.",
         )
+
     analyzed: list[str] = []
+    compatible: list[dict[str, Any]] = []
+    adaptable: list[dict[str, Any]] = []
+    pending: list[dict[str, Any]] = []
+    incompatible: list[dict[str, Any]] = []
+    unknown: list[dict[str, Any]] = []
+    detail_headers_found = 0
+
     for report_path in paths:
         if not re.search(r"_zh\.csv$", report_path.name, flags=re.I):
             continue
-        _read_ai_migration_csv(report_path)
+        rows = _read_ai_migration_csv(report_path)
         analyzed.append(str(report_path))
+        indexes: dict[str, int] | None = None
+        header_row: list[str] = []
+        for row in rows:
+            possible_header = _pkg_detail_header(row)
+            if possible_header is not None:
+                indexes = possible_header
+                header_row = list(row)
+                detail_headers_found += 1
+                continue
+            if indexes is None:
+                continue
+            raw_result = _row_value(row, indexes, "result")
+            if not raw_result:
+                if not any(str(cell or "").strip() for cell in row):
+                    indexes = None
+                    header_row = []
+                continue
+            item = _pkg_scan_item(report_path, header_row, row, indexes)
+            kind = str(item.get("classification") or "UNKNOWN")
+            if kind == "COMPATIBLE":
+                item["type"] = "PACKAGE_COMPATIBLE"
+                compatible.append(item)
+            elif kind == "ADAPTABLE":
+                item["type"] = "PACKAGE_ADAPTABLE"
+                adaptable.append(item)
+            elif kind == "TO_BE_CONFIRMED":
+                item["type"] = "PACKAGE_TO_BE_CONFIRMED"
+                pending.append(item)
+            elif kind == "INCOMPATIBLE":
+                item["type"] = "PACKAGE_INCOMPATIBLE"
+                incompatible.append(item)
+            else:
+                item["type"] = "PACKAGE_RESULT_UNCLASSIFIED"
+                unknown.append(item)
+
     if not analyzed:
         raise MigrationError(
             "AI_MIGRATION_ZH_CSV_REPORT_MISSING",
-            "No *_zh.csv ai-migration report was generated for the non-zero scan result.",
+            "No *_zh.csv ai-migration package report was generated for the non-zero scan result.",
         )
+    if detail_headers_found == 0:
+        raise MigrationError(
+            "AI_MIGRATION_PACKAGE_CSV_RESULT_INVALID",
+            "pkg-mig returned non-zero but the *_zh.csv report contains no recognizable analysis-result detail table.",
+        )
+    if unknown:
+        values = sorted({str(item.get("analysis_result") or "") for item in unknown})
+        raise MigrationError(
+            "AI_MIGRATION_PACKAGE_CSV_RESULT_UNKNOWN",
+            "Unrecognized pkg-mig analysis result(s): %s" % ", ".join(values),
+        )
+
     return {
-        "findings": [],
+        "findings": adaptable,
+        "compatible_items": compatible,
+        "adaptable_items": adaptable,
+        "pending_confirm_items": pending,
+        "incompatible_items": incompatible,
+        "compatible_count": len(compatible),
+        "adaptable_count": len(adaptable),
+        "pending_confirm_count": len(pending),
+        "incompatible_count": len(incompatible),
         "report_count": len(analyzed),
         "analyzed_reports": analyzed,
     }

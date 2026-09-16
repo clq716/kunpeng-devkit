@@ -354,9 +354,9 @@ def validate_explicit_stage_entry(stage: str, work_dir: Path, result: dict[str, 
 
     if stage == "verify":
         _require_stage_prerequisite(
-            str(package_scan.get("status") or "").upper() == "SUCCESS" and bool(artifacts),
+            str(package_scan.get("status") or "").upper() in {"SUCCESS", "SUCCESS_WITH_WARNINGS"} and bool(artifacts),
             "STAGE_PACKAGE_SCAN_NOT_READY",
-            "--stage verify requires a successful package scan and recorded final artifacts first.",
+            "--stage verify requires a passed package scan (SUCCESS or SUCCESS_WITH_WARNINGS) and recorded final artifacts first.",
         )
 
 

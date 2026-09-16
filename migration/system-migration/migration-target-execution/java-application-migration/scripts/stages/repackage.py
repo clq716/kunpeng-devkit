@@ -115,6 +115,18 @@ def run(plan_path: Path, application_id: str, package_id: str) -> int:
                     "status": "SUCCESS" if str(artifact_report.get("status") or "").upper() in {"SUCCESS", "SKIPPED"} else "FAILED",
                     "artifact_ready": True,
                     "compatibility_analysis_status": str((result.get("devkit") or {}).get("status") or ""),
+                    "compatibility_notices": {
+                        "pending_confirm_count": int((result.get("devkit") or {}).get("pending_confirm_count") or 0),
+                        "pending_confirm_items": (result.get("devkit") or {}).get("pending_confirm_items") or [],
+                        "incompatible_count": int((result.get("devkit") or {}).get("incompatible_count") or 0),
+                        "incompatible_items": (result.get("devkit") or {}).get("incompatible_items") or [],
+                        "message": (
+                            "pkg-mig 待确认/不兼容项仅在最终结果中提示，不自动修改且不阻塞整体流程。"
+                            if (int((result.get("devkit") or {}).get("pending_confirm_count") or 0)
+                                or int((result.get("devkit") or {}).get("incompatible_count") or 0))
+                            else ""
+                        ),
+                    },
                     "artifact_change_report_status": str(artifact_report.get("status") or ""),
                 },
                 "target_environment_verification": {"status": "NOT_VERIFIED"},

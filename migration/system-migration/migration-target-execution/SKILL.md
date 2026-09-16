@@ -10,13 +10,13 @@ metadata:
 ## 核心原则
 
 - 全流程使用采集阶段交付的同一份 `migration-plan.json`，后续通过固定的 `MIGRATION_PLAN_PATH` 传递。
-- 目标预检和用户批准完成后，按 **数据库 → 中间件 → Java 应用** 顺序执行；空路由跳过。
+- 目标预检和用户批准完成后，按 **数据库 → 中间件 → Java 应用静态迁移 → 前端资源部署（仅存在时） → Java 目标启动验证** 顺序执行；空路由/空前端资源直接跳过。
 - 任何目标环境修改前必须通过 `verify`；未取得用户批准不得执行目标变更。
 - 子模块按自身状态和 `workflow.resume` 执行与恢复，主控不重建其内部状态或迁移路线。
 
 ## 整体流程
 
-> **迁移计划检查与预检 → 目标变更确认 → 数据库迁移（按需） → 中间件迁移（按需） → Java 应用迁移（按需） → 验收汇总**
+> **迁移计划检查与预检 → 目标变更确认 → 数据库迁移（按需） → 中间件迁移（按需） → Java 静态迁移（按需） → 前端正式部署（仅存在时） → Java 目标启动验证 → 验收汇总**
 
 子模块返回等待状态时立即停止当前执行轮，按其状态契约完成外部 Skill、用户确认或 Agent 操作后，再从 `workflow.resume` 恢复。
 
@@ -89,16 +89,21 @@ sh scripts/system-migration.sh verify \
   --migration-plan "$MIGRATION_PLAN_PATH"
 ```
 
-按顺序调用：
+按以下顺序执行，**不得把前端正式部署推迟到 Java 启动验证之后再补跑**：
 
-| 路由 | 子模块 |
-|---|---|
-| `route.database` | [database-migration/database-migration.md](database-migration/database-migration.md) |
-| `route.middleware` | [middleware-migration/middleware-migration.md](middleware-migration/middleware-migration.md) |
-| `route.application[].frontend_resources`（仅非空时） | `python3 scripts/frontend_resources.py deploy --migration-plan "$MIGRATION_PLAN_PATH"` |
-| `route.application` | [java-application-migration/java-application-migration.md](java-application-migration/java-application-migration.md) |
+1. `route.database`：执行 [database-migration/database-migration.md](database-migration/database-migration.md)。
+2. `route.middleware`：执行 [middleware-migration/middleware-migration.md](middleware-migration/middleware-migration.md)。
+3. `route.application`：先执行 [java-application-migration/java-application-migration.md](java-application-migration/java-application-migration.md) 的静态迁移，直到组件生成候选制品。
+4. 若该应用 `frontend_resources[]` 非空，**在进行任何 Java 目标启动/端口/API/数据库联调验证之前**执行：
 
-前端部署是由迁移计划数据条件触发的可选步骤，而不是 Java 应用迁移的固定流程约束：只有任一应用的 `frontend_resources[]` 非空时，才在该应用启动验证前执行固定脚本部署；若计划未包含该字段或数组为空，则完全跳过前端部署。存在前端资源时，部署目标直接使用 `source_path`，归档只使用 `local_path`，禁止重新搜索同名目录/文件，部署结果写入 `$MIGRATION_WORK_DIR/reports/frontend-resources-deployment.json`。
+```bash
+python3 scripts/frontend_resources.py deploy \
+  --migration-plan "$MIGRATION_PLAN_PATH"
+```
+
+5. 前端部署报告为 `SUCCESS` 且该应用每项资源均为 `DEPLOYED` 后，才执行 Java 目标启动验证，并按组件 `workflow.resume` 恢复。
+
+前端部署是由迁移计划数据条件触发的可选步骤，而不是所有 Java 应用的固定流程：若计划未包含 `frontend_resources` 或数组为空，则完全跳过，不生成前端部署结果。存在前端资源时，部署目标直接使用 `source_path`，归档只使用 `local_path`，禁止手工 `tar`/`unzip` 先行部署后再补正式脚本，也禁止通过 `find`/`glob` 重新搜索同名目录/文件。正式部署结果写入 `$MIGRATION_WORK_DIR/reports/frontend-resources-deployment.json`。Java 控制器在进入 `APPLICATION_VERIFICATION` 前会硬校验该报告；报告缺失、失败、资源项未 `DEPLOYED` 或目标 `source_path` 不存在时，组件停在 `FRONTEND_DEPLOYMENT`，不得开始应用启动验收。
 
 对应路由或条件数据为空时直接跳过。中间件阶段无论直接成功还是经过 handoff，结束前都必须执行：
 

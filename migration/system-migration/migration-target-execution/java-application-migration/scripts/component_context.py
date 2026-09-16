@@ -245,6 +245,8 @@ def binary_execution_context(plan_path: Path, application_id: str, package_id: s
     return {
         "application_id": application_id,
         "package_id": package_id,
+        "migration_plan": str(plan_path.resolve()),
+        "migration_work_dir": str(migration_work_dir(plan)),
         "work_dir": str(work_dir),
         "input_package": str(input_package),
         "target_environment": dict(plan.get("target_environment") or {}),
@@ -254,6 +256,9 @@ def binary_execution_context(plan_path: Path, application_id: str, package_id: s
             "product": app.get("product"),
             "version": app.get("version"),
             "install_location": app.get("install_location"),
+            "frontend_resources": [
+                dict(item) for item in (app.get("frontend_resources") or []) if isinstance(item, dict)
+            ],
         },
         "devkit": {"required": True, "fail_on_findings": True},
         "sql_migration": sql,

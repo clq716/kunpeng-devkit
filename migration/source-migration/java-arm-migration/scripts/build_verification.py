@@ -94,8 +94,7 @@ def scan_package(ai_migration: list[str], artifact: Path, report_dir: Path, log_
     ]
     proc = run_command(command, cwd=work_source, log_path=log_path, check=False, timeout=3660)
 
-    # DevKit package scan status is determined strictly by returncode.
-    # A zero exit code means the artifact scan passed; report files are not parsed.
+    # pkg-mig contract: exit 0 is authoritative success. Do not parse CSV.
     if proc.returncode == 0:
         success_reports = zh_csv_reports(report_dir)
         return {
@@ -107,10 +106,17 @@ def scan_package(ai_migration: list[str], artifact: Path, report_dir: Path, log_
             "reports": [str(x) for x in success_reports],
             "analyzed_reports": [],
             "findings": [],
+            "compatible_items": [],
+            "adaptable_items": [],
+            "pending_confirm_items": [],
+            "incompatible_items": [],
+            "compatible_count": 0,
+            "adaptable_count": 0,
+            "pending_confirm_count": 0,
+            "incompatible_count": 0,
         }
 
-    # Non-zero means the package contains compatibility items. Only the Chinese
-    # *_zh.csv result is authoritative; English reports are intentionally ignored.
+    # Non-zero means pkg-mig has assessment items. Only *_zh.csv is authoritative.
     reports = zh_csv_reports(report_dir)
     if not reports:
         return {
@@ -136,17 +142,32 @@ def scan_package(ai_migration: list[str], artifact: Path, report_dir: Path, log_
             "reports": [str(x) for x in reports],
             "findings": [],
         }
-    findings = inspection["findings"]
+
+    adaptable = inspection.get("adaptable_items") or []
+    incompatible = inspection.get("incompatible_items") or []
+    pending = inspection.get("pending_confirm_items") or []
+    blocking = adaptable
+    status = "NEEDS_FIX" if blocking else ("SUCCESS_WITH_WARNINGS" if pending else "SUCCESS")
+    reason_code = "AI_MIGRATION_PACKAGE_FIX_REQUIRED" if blocking else ""
     return {
-        "status": "NEEDS_FIX",
-        "reason_code": "AI_MIGRATION_PACKAGE_FIX_REQUIRED",
+        "status": status,
+        "reason_code": reason_code,
         "exit_code": proc.returncode,
         "artifact": str(artifact),
         "report_dir": str(report_dir),
         "reports": [str(x) for x in reports],
         "analyzed_reports": inspection.get("analyzed_reports") or [],
-        "findings": findings,
+        "findings": inspection.get("findings") or [],
+        "compatible_items": inspection.get("compatible_items") or [],
+        "adaptable_items": adaptable,
+        "pending_confirm_items": pending,
+        "incompatible_items": incompatible,
+        "compatible_count": int(inspection.get("compatible_count") or 0),
+        "adaptable_count": len(adaptable),
+        "pending_confirm_count": len(pending),
+        "incompatible_count": len(incompatible),
     }
+
 
 def sql_completion_action(result: dict[str, Any]) -> dict[str, Any] | None:
     sql = result.get("sql_migration") if isinstance(result.get("sql_migration"), dict) else {}
@@ -261,6 +282,7 @@ def stage_package_scan(work_dir: Path, work_source: Path, result_path: Path, res
     failure_reason_codes: list[str] = []
     failed = False
     needs_fix = False
+    has_warnings = False
     for index, item in enumerate(copied, 1):
         artifact = Path(item["output"])
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", artifact.stem) or ("artifact-%d" % index)
@@ -270,6 +292,8 @@ def stage_package_scan(work_dir: Path, work_source: Path, result_path: Path, res
         all_findings.extend(scan.get("findings") or [])
         if scan.get("status") == "NEEDS_FIX":
             needs_fix = True
+        if scan.get("status") == "SUCCESS_WITH_WARNINGS":
+            has_warnings = True
         if scan.get("status") == "FAILED":
             failed = True
             reason_code = str(scan.get("reason_code") or "AI_MIGRATION_PACKAGE_SCAN_FAILED")
@@ -278,7 +302,7 @@ def stage_package_scan(work_dir: Path, work_source: Path, result_path: Path, res
     result["artifacts"] = copied
     result["package_scan"] = {
         "attempt": scan_attempt,
-        "status": "FAILED" if failed else ("NEEDS_FIX" if needs_fix else "SUCCESS"),
+        "status": "FAILED" if failed else ("NEEDS_FIX" if needs_fix else ("SUCCESS_WITH_WARNINGS" if has_warnings else "SUCCESS")),
         "results": scan_results,
         "findings": all_findings,
         "failure_reason_codes": failure_reason_codes,
@@ -305,23 +329,52 @@ def stage_package_scan(work_dir: Path, work_source: Path, result_path: Path, res
         write_json(result_path, result)
         return EXIT_FAILED
     if needs_fix:
+        adaptable_items = [
+            detail
+            for scan in scan_results
+            for detail in (scan.get("adaptable_items") or [])
+        ]
+        pending_confirm_items = [
+            detail
+            for scan in scan_results
+            for detail in (scan.get("pending_confirm_items") or [])
+        ]
         result.update({
             "status": "NEEDS_AGENT_FIX",
             "stage": "PACKAGE_SCAN",
             "reason_code": "AI_MIGRATION_PACKAGE_FIX_REQUIRED",
-            "message": "ai-migration package scan returned a non-zero code. Fix source code or dependencies according to the Chinese CSV package scan report, rebuild, and rerun.",
+            "message": (
+                "pkg-mig found 可兼容 dependencies that require adaptation. Handle only 可兼容 items according to the CSV 处理建议 "
+                "(normally replace the JAR/dependency with the Kunpeng-compatible version), rebuild, and rerun package_scan. "
+                "待确认 and 不兼容 items are informational only: do not modify them automatically and do not block migration."
+            ),
             "action_required": {
                 "type": "FIX_PACKAGE_COMPATIBILITY",
                 "resume_stage": "build",
+                "finding_policy": "PKG_MIG_SOFTWARE_ASSESSMENT",
                 "artifacts": copied,
                 "scan_results": [item for item in scan_results if item.get("status") == "NEEDS_FIX"],
-                "findings": all_findings,
+                "findings": adaptable_items,
+                "adaptable_items": adaptable_items,
+                "pending_confirm_items": pending_confirm_items,
+                "repair_policy": (
+                    "For 可兼容 items, follow 处理建议/download URL and prefer replacing the affected JAR/dependency in the source project "
+                    "(for example dependency version, vendored JAR, or local library), then rebuild. "
+                    "Do not auto-modify 待确认 items; retain them as verification notices."
+                ),
             },
         })
         write_json(result_path, result)
         return EXIT_NEEDS_FIX
     clear_current_error(result)
-    result.update({"status": "IN_PROGRESS", "stage": "PACKAGE_SCAN"})
+    result.update({
+        "status": "IN_PROGRESS",
+        "stage": "PACKAGE_SCAN",
+        "message": (
+            "pkg-mig contains 待确认 items; they are retained as notices and do not require package modification or block migration."
+            if has_warnings else ""
+        ),
+    })
     write_json(result_path, result)
     return EXIT_OK
 
@@ -413,11 +466,36 @@ def stage_verify(work_dir: Path, work_source: Path, result_path: Path, result: d
             "actions": actions,
         }
     result["patches"] = patches
+    package_scan = result.get("package_scan") if isinstance(result.get("package_scan"), dict) else {}
+    package_pending = [
+        detail
+        for scan in (package_scan.get("results") or [])
+        if isinstance(scan, dict)
+        for detail in (scan.get("pending_confirm_items") or [])
+    ]
+    package_incompatible = [
+        detail
+        for scan in (package_scan.get("results") or [])
+        if isinstance(scan, dict)
+        for detail in (scan.get("incompatible_items") or [])
+    ]
+    package_scan_notice = {
+        "status": package_scan.get("status") or "",
+        "pending_confirm_count": len(package_pending),
+        "pending_confirm_items": package_pending,
+        "incompatible_count": len(package_incompatible),
+        "incompatible_items": package_incompatible,
+        "message": (
+            "pkg-mig 待确认/不兼容项仅在最终结果中提示，不自动修改且不阻塞整体流程。"
+            if (package_pending or package_incompatible) else ""
+        ),
+    }
     result["result_summary"] = {
         "source_compatibility_patch": patches["source_compatibility"].get("path") or "",
         "sql_source_patch": patches["sql_source_changes"].get("path") or "",
         "final_source_patch": patches["final_source_changes"].get("path") or "",
         "source_scan_advisories": source_scan_notice,
+        "package_scan_notices": package_scan_notice,
         "artifacts": [item.get("output") for item in artifacts if isinstance(item, dict) and item.get("output")],
     }
     result.update({
