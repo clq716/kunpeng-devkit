@@ -7,6 +7,7 @@ Supports resume from existing .part files and automatic retry.
 import os
 import sys
 import threading
+import time
 from urllib.request import Request, urlopen
 
 USER_AGENT = 'curl/7.81.0'
@@ -14,6 +15,10 @@ CHUNK_SIZE = 65536
 CONNECT_TIMEOUT = int(os.environ.get('DL_CONNECT_TIMEOUT', '10'))
 MAX_TIME = int(os.environ.get('DL_MAX_TIME', '600'))
 READ_TIMEOUT = max(MAX_TIME, 300)
+
+# Global download deadline (monotonic seconds). Set in main(), checked in
+# download_chunk() so a slow mirror cannot run past MAX_TIME.
+DEADLINE: float = 0.0
 
 
 def get_content_length(url):
@@ -34,6 +39,10 @@ def download_chunk(url, start, end, part_path, results, chunk_id):
         with urlopen(req, timeout=READ_TIMEOUT) as resp:
             with open(part_path, 'wb') as f:
                 while True:
+                    if DEADLINE and time.monotonic() >= DEADLINE:
+                        print(f'  [chunk {chunk_id}] deadline reached, aborting', file=sys.stderr)
+                        results[chunk_id] = None
+                        return
                     data = resp.read(CHUNK_SIZE)
                     if not data:
                         break
@@ -45,12 +54,16 @@ def download_chunk(url, start, end, part_path, results, chunk_id):
 
 
 def main():
+    global DEADLINE
     if len(sys.argv) < 3:
         print('Usage: parallel_download.py <url> <output> [connections=6]', file=sys.stderr)
         sys.exit(2)
     url = sys.argv[1]
     output = sys.argv[2]
     connections = int(sys.argv[3]) if len(sys.argv) > 3 else 6
+
+    # Whole-download deadline: a slow mirror cannot run past MAX_TIME seconds.
+    DEADLINE = time.monotonic() + MAX_TIME
 
     total = get_content_length(url)
     if total == 0:
@@ -111,17 +124,21 @@ def main():
     # Wait and show progress
     for t in threads:
         while t.is_alive():
+            if DEADLINE and time.monotonic() >= DEADLINE:
+                print('\n  deadline reached, stopping wait for remaining chunks', file=sys.stderr)
+                break
             downloaded = existing
             for i in range(len(ranges)):
                 part_path = f'{output}.chunk{i}'
                 if os.path.exists(part_path):
                     downloaded += os.path.getsize(part_path)
             pct = downloaded * 100 // total
-            print(f'\r  Progress: {downloaded}/{total} bytes ({pct}%)',
-                  end='', file=sys.stderr, flush=True)
+            print(f'\r  Progress: {downloaded}/{total} bytes ({pct}%)', end='', file=sys.stderr, flush=True)
             t.join(timeout=5)
-        t.join()
-    print(file=sys.stderr)
+        else:
+            continue
+        # deadline reached: stop waiting remaining threads
+        break
 
     # Merge completed chunks
     merged = 0

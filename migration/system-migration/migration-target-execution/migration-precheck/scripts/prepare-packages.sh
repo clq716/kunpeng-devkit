@@ -64,11 +64,11 @@ emit_result() {
 
 # Download timeout parameters (seconds)
 DL_CONNECT_TIMEOUT=10      # TCP connection timeout
-DL_SPEED_LIMIT=10240        # min bytes/sec before stall detection
-DL_SPEED_TIME=30            # stall duration before abort
-DL_MAX_TIME=600             # absolute download deadline per attempt
-DL_RETRY=1                  # retry attempts on transient errors
-DL_PARALLEL_CONNECTIONS=6   # parallel connections for slow mirrors
+DL_SPEED_LIMIT=102400      # min bytes/sec before stall detection (100 KB/s)
+DL_SPEED_TIME=20           # stall duration before abort
+DL_MAX_TIME=600            # absolute download deadline per attempt
+DL_RETRY=1                 # retry attempts on transient errors
+DL_PARALLEL_CONNECTIONS=6  # parallel connections for slow mirrors
 
 download_file() {
   download_url=$1
@@ -118,9 +118,10 @@ download_file() {
       break
     }
     if [ "$attempt" -le "$DL_RETRY" ]; then
-      printf '[prepare] download RETRY (attempt %d failed with %d): %s\n' \
-        "$attempt" "$download_status" "$download_url" >&2
-      sleep 2
+      backoff=$((1 << attempt))  # 2, 4, 8... exponential backoff
+      printf '[prepare] download RETRY (attempt %d failed with %d, backoff %ds): %s\n' \
+        "$attempt" "$download_status" "$backoff" "$download_url" >&2
+      sleep "$backoff"
     fi
   done
 
