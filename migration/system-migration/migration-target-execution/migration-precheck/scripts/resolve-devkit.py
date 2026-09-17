@@ -84,12 +84,14 @@ def is_archive(path: Path) -> bool:
     return path.name.lower().endswith(ARCHIVE_SUFFIXES)
 
 
-def expand_package(archive: Path, package_root: Path) -> Path:
+def expand_package(archive: Path, package_root: Path) -> tuple[Path, bool]:
+    """Extract the archive; return (expanded_dir, reused) where reused means the
+    existing expanded dir matched the archive hash and was kept as-is."""
     expanded = package_root / "expanded"
     marker = expanded / ".package-source.sha256"
     archive_hash = file_sha256(archive)
     if marker.is_file() and marker.read_text(encoding="utf-8").strip() == archive_hash:
-        return expanded.resolve()
+        return expanded.resolve(), True
     package_root.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix="expanded-", dir=package_root))
     moved = False
@@ -100,7 +102,8 @@ def expand_package(archive: Path, package_root: Path) -> Path:
             shutil.rmtree(expanded)
         staging.replace(expanded)
         moved = True
-        return expanded.resolve()
+        print(f"[devkit] expanded rebuilt: {expanded}", file=sys.stderr)
+        return expanded.resolve(), False
     finally:
         if not moved and staging.exists():
             shutil.rmtree(staging)
@@ -256,7 +259,7 @@ def main() -> int:
             blocked = True
             continue
         try:
-            expanded = expand_package(archive, package_root)
+            expanded, expanded_reused = expand_package(archive, package_root)
             package_roots = expand_nested_archives(expanded, package_root)
             for tool_name in declared_tool_names(package):
                 tool_search_roots.setdefault(tool_name, []).extend(package_roots)
@@ -266,6 +269,7 @@ def main() -> int:
                 "type": "ARCHIVE",
                 "archive": str(archive),
                 "expanded": str(expanded),
+                "expanded_reused": expanded_reused,
                 "search_roots": [str(path) for path in package_roots],
             })
         except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile) as exc:

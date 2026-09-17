@@ -66,53 +66,97 @@ emit_result() {
 DL_CONNECT_TIMEOUT=10      # TCP connection timeout
 DL_SPEED_LIMIT=10240        # min bytes/sec before stall detection
 DL_SPEED_TIME=30            # stall duration before abort
-DL_MAX_TIME=600             # absolute download deadline
+DL_MAX_TIME=600             # absolute download deadline per attempt
 DL_RETRY=1                  # retry attempts on transient errors
+DL_PARALLEL_CONNECTIONS=6   # parallel connections for slow mirrors
 
 download_file() {
   download_url=$1
   download_target=$2
-  download_tmp="$download_target.part.$$"
-  rm -f "$download_tmp"
+  download_tmp="$download_target.part"
   mkdir -p "$(dirname "$download_target")" || return 1
   download_start=$(date +%s 2>/dev/null || echo 0)
-  if has_cmd curl; then
-    curl -fL --proto '=https' --proto-redir '=https' \
-      --retry "$DL_RETRY" --connect-timeout "$DL_CONNECT_TIMEOUT" \
-      --speed-limit "$DL_SPEED_LIMIT" --speed-time "$DL_SPEED_TIME" \
-      --max-time "$DL_MAX_TIME" \
-      -o "$download_tmp" "$download_url" >/dev/null 2>&1 || {
-        download_status=$?
-        download_end=$(date +%s 2>/dev/null || echo 0)
-        printf '[prepare] download FAILED: %s (%ds, curl exit %d)\n' \
-          "$download_url" "$((download_end - download_start))" "$download_status" >&2
-        rm -f "$download_tmp"
-        return "$download_status"
-      }
-  elif has_cmd wget; then
-    wget -q --https-only --timeout="$DL_SPEED_TIME" --tries=$((DL_RETRY + 1)) \
-      -O "$download_tmp" "$download_url" || {
-        download_status=$?
-        download_end=$(date +%s 2>/dev/null || echo 0)
-        printf '[prepare] download FAILED: %s (%ds, wget exit %d)\n' \
-          "$download_url" "$((download_end - download_start))" "$download_status" >&2
-        rm -f "$download_tmp"
-        return "$download_status"
-      }
-  else
-    return 127
+  download_status=0
+
+  # Phase 1: try curl single-stream resume with retry
+  attempt=0
+  while [ "$attempt" -le "$DL_RETRY" ]; do
+    attempt=$((attempt + 1))
+    if [ -s "$download_tmp" ]; then
+      printf '[prepare] download RESUME (attempt %d/%d): %s\n' \
+        "$attempt" "$((DL_RETRY + 1))" "$download_url" >&2
+    else
+      printf '[prepare] download START (attempt %d/%d): %s\n' \
+        "$attempt" "$((DL_RETRY + 1))" "$download_url" >&2
+    fi
+    if has_cmd curl; then
+      curl -fL --proto '=https' --proto-redir '=https' \
+        --connect-timeout "$DL_CONNECT_TIMEOUT" \
+        --speed-limit "$DL_SPEED_LIMIT" --speed-time "$DL_SPEED_TIME" \
+        --max-time "$DL_MAX_TIME" \
+        -C - \
+        -o "$download_tmp" "$download_url" </dev/null >/dev/null 2>&1 && {
+          download_status=0
+          break
+        }
+      download_status=$?
+    elif has_cmd wget; then
+      wget -q --https-only --timeout="$DL_SPEED_TIME" \
+        -c \
+        -O "$download_tmp" "$download_url" </dev/null && {
+          download_status=0
+          break
+        }
+      download_status=$?
+    else
+      printf '[prepare] download FAILED: no curl or wget available\n' >&2
+      return 127
+    fi
+    # curl exit 416 = file already complete
+    [ "$download_status" -eq 416 ] && {
+      download_status=0
+      break
+    }
+    if [ "$attempt" -le "$DL_RETRY" ]; then
+      printf '[prepare] download RETRY (attempt %d failed with %d): %s\n' \
+        "$attempt" "$download_status" "$download_url" >&2
+      sleep 2
+    fi
+  done
+
+  # Phase 2: if single-stream failed after all retries, try parallel download
+  if [ "$download_status" -ne 0 ] && has_cmd python3 \
+    && [ -f "$(dirname "$0")/parallel_download.py" ]; then
+    printf '[prepare] download PARALLEL: %s (single-stream failed, falling back to %d connections)\n' \
+      "$download_url" "$DL_PARALLEL_CONNECTIONS" >&2
+    DL_CONNECT_TIMEOUT="$DL_CONNECT_TIMEOUT" DL_MAX_TIME="$DL_MAX_TIME" \
+    python3 "$(dirname "$0")/parallel_download.py" \
+      "$download_url" "$download_tmp" "$DL_PARALLEL_CONNECTIONS" </dev/null >/dev/null 2>&1
+    download_status=$?
+    [ "$download_status" -eq 0 ] && [ -s "$download_tmp" ] && {
+      printf '[prepare] download OK (parallel): %s\n' "$download_url" >&2
+      mv "$download_tmp" "$download_target"
+      return 0
+    }
   fi
-  [ -s "$download_tmp" ] || {
-    download_end=$(date +%s 2>/dev/null || echo 0)
-    printf '[prepare] download EMPTY: %s (%ds)\n' \
-      "$download_url" "$((download_end - download_start))" >&2
-    rm -f "$download_tmp"
-    return 1
-  }
+
   download_end=$(date +%s 2>/dev/null || echo 0)
-  printf '[prepare] download OK: %s (%ds)\n' \
+  if [ -s "$download_tmp" ]; then
+    if [ "$download_status" -eq 0 ] || [ "$download_status" -eq 416 ]; then
+      printf '[prepare] download OK: %s (%ds)\n' \
+        "$download_url" "$((download_end - download_start))" >&2
+      mv "$download_tmp" "$download_target"
+      return 0
+    fi
+    partial_size=$(stat -c '%s' "$download_tmp" 2>/dev/null || echo 0)
+    printf '[prepare] download PARTIAL: %s (%ds, %d bytes, exit %d)\n' \
+      "$download_url" "$((download_end - download_start))" "$partial_size" "$download_status" >&2
+    return "$download_status"
+  fi
+  printf '[prepare] download EMPTY: %s (%ds)\n' \
     "$download_url" "$((download_end - download_start))" >&2
-  mv "$download_tmp" "$download_target"
+  rm -f "$download_tmp"
+  return 1
 }
 
 MANIFEST=
@@ -239,7 +283,7 @@ while IFS="$TAB" read -r package_id component_id package_kind product target_ver
     package_status=NOT_REQUIRED
     local_path=
     note="package file is not required; target middleware migration will use the system repository"
-  elif [ -s "$local_path" ]; then
+  elif [ -s "$local_path" ] && [ ! -f "$local_path.part" ]; then
     package_status=PRESENT
     note="package already exists at prepared_path"
   elif [ "$source_type" = MANUAL ]; then

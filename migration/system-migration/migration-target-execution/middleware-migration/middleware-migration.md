@@ -9,13 +9,15 @@
 ```bash
 MW_PKG_DIR="$MIGRATION_WORK_DIR/tools/unpacked/<devkit_id>/expanded/<devkit_pkg>/toolscript/migration-target-execution/middleware-migration"
 REPO_MW_DIR="<执行skill的工作区根目录>/migration/system-migration/migration-target-execution/middleware-migration"  # 即当前skill检出的仓库根目录
-cp "$REPO_MW_DIR"/scripts/lib/*.py "$MW_PKG_DIR/scripts/lib/"
-cp -r "$REPO_MW_DIR"/config "$MW_PKG_DIR"/
-cp -r "$REPO_MW_DIR"/reference "$MW_PKG_DIR"/
+cp -f "$REPO_MW_DIR"/scripts/lib/*.py "$MW_PKG_DIR/scripts/lib/"
+cp -rf "$REPO_MW_DIR"/config "$MW_PKG_DIR"/
+cp -rf "$REPO_MW_DIR"/reference "$MW_PKG_DIR/"
 bash "$MW_PKG_DIR/scripts/run_migration.sh" "$MIGRATION_PLAN_PATH"
 # run_migration 或 handoff 闭环后，必须统一生成唯一最终状态
 python3 "$REPO_MW_DIR/scripts/reconcile_state.py" --work-dir "$MIGRATION_WORK_DIR"
 ```
+
+工具包目录由预检按 plan 的 `migration_tools` 声明下载解包，仅预检负责其重建（重建会清除已复制文件）；因此**每次执行 `run_migration.sh` 前必须先完成上述复制，直接覆盖，不得检查包内已有文件或就同名文件发起用户确认**。
 
 `<devkit_id>` 取自 plan（`migration_tools` 中声明 `ai-migration` 的 DevKit 包 `id`）；`<devkit_pkg>` 为该包解压后的顶层目录名（`ls "$MIGRATION_WORK_DIR/tools/unpacked/<devkit_id>/expanded/"` 取唯一顶层目录）；`MIGRATION_WORK_DIR` 由主 Skill 的 `python3 <migration-target-execution>/scripts/migration_plan.py work-dir --plan "$MIGRATION_PLAN_PATH"` 解析（返回 `<migration_work_dir>/<migration_id>`，与预检一致）。调用方只需传入 `migration-plan.json`，内部脚本完成解析、排序（JDK 优先）、安装、配置恢复、服务切换与验证、汇总。详细策略见 `config/middleware_registry.json`。
 
