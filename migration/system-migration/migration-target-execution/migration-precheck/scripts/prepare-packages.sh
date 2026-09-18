@@ -125,11 +125,19 @@ download_file() {
     fi
   done
 
-  # Phase 2: if single-stream failed after all retries, try parallel download
+  # Phase 2: if single-stream failed after all retries, try parallel download.
+  # parallel_download.py always re-splits [0, total) into deterministic
+  # .chunkN files for resume; any partial .part from curl is discarded.
+  # If parallel download fails, .chunkN files are preserved for the next run.
   if [ "$download_status" -ne 0 ] && has_cmd python3 \
     && [ -f "$(dirname "$0")/parallel_download.py" ]; then
-    printf '[prepare] download PARALLEL: %s (single-stream failed, falling back to %d connections)\n' \
-      "$download_url" "$DL_PARALLEL_CONNECTIONS" >&2
+    if ls "${download_tmp}".chunk* >/dev/null 2>&1; then
+      printf '[prepare] download PARALLEL RESUME: %s (using existing .chunkN files)\n' \
+        "$download_url" >&2
+    else
+      printf '[prepare] download PARALLEL: %s (single-stream failed, falling back to %d connections)\n' \
+        "$download_url" "$DL_PARALLEL_CONNECTIONS" >&2
+    fi
     DL_CONNECT_TIMEOUT="$DL_CONNECT_TIMEOUT" DL_MAX_TIME="$DL_MAX_TIME" \
     python3 "$(dirname "$0")/parallel_download.py" \
       "$download_url" "$download_tmp" "$DL_PARALLEL_CONNECTIONS" </dev/null >/dev/null 2>&1
@@ -152,6 +160,14 @@ download_file() {
     partial_size=$(stat -c '%s' "$download_tmp" 2>/dev/null || echo 0)
     printf '[prepare] download PARTIAL: %s (%ds, %d bytes, exit %d)\n' \
       "$download_url" "$((download_end - download_start))" "$partial_size" "$download_status" >&2
+    # If .chunkN files exist, the .part is from an incomplete parallel
+    # download and may be misaligned. Remove .part to prevent curl -C -
+    # resume from a corrupted offset; .chunkN files are kept for the next
+    # parallel_download run.
+    if ls "${download_tmp}".chunk* >/dev/null 2>&1; then
+      printf '[prepare] removing partial .part (parallel chunks preserved for resume)\n' >&2
+      rm -f "$download_tmp"
+    fi
     return "$download_status"
   fi
   printf '[prepare] download EMPTY: %s (%ds)\n' \
