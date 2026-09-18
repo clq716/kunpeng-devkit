@@ -37,7 +37,7 @@ metadata:
 ```bash
 PROJECT_ROOT=<项目绝对路径>
 WORK_DIR="$(dirname $PROJECT_ROOT)/$(basename $PROJECT_ROOT)-arm-migration"
-mkdir -p $WORK_DIR/{reports,output,downloads,build,logs,devkit}
+mkdir -p $WORK_DIR/{reports,output,downloads,build,logs}
 ```
 
 | 目录 | 用途 |
@@ -47,7 +47,6 @@ mkdir -p $WORK_DIR/{reports,output,downloads,build,logs,devkit}
 | `downloads/` | 依赖源码包、Kunpeng 预编译库下载 |
 | `build/` | 第三方库临时编译安装目录 |
 | `logs/` | 每轮编译日志（`build_1.log`、`build_2.log`…） |
-| `devkit/` | DevKit CLI 包解压安装目录（`devkit` 可执行文件所在） |
 
 ---
 
@@ -214,7 +213,7 @@ options:
 >
 > **不可并行的原因**：DevKit 扫描结果对后续修改有**直接指导作用**——它会定位需要修改的源文件、指出问题类型（内联汇编 / intrinsics / 头文件 / 类型大小等）、给出修改建议。如果先修改再扫描，可能遗漏问题或做重复/冲突修改。因此**必须先等扫描结束、拿到报告，再开始源码和构建适配**。
 >
-> 阶段 4 开始前必须先定位包含 `ai-migration` 可执行文件的 Kunpeng AI Migration Tool 工具包：优先检查用户提供的 `AI_MIGRATION_DIR`，再检查 `$WORK_DIR/DevKit-AI-Migration-Tool-*-Linux-Kunpeng/ai-migration`；均未找到时，先按 `source-migration-scan.md` 4.1.1 的默认配置自动尝试直链下载，只有下载、解压或校验失败后才进入确认流程，请求用户提供路径、确认重试/手动下载或中止。定位成功后将工具包目录记录为 `AI_MIGRATION_DIR`，所有 `source-migration` 子命令统一使用 `${AI_MIGRATION_DIR}/ai-migration`，不直接查找或调用 Skill 目录下的脚本。
+> 阶段 4 开始前必须先定位包含 `ai-migration` 可执行文件的 Kunpeng AI Migration Tool 工具包：优先检查用户提供的 `AI_MIGRATION_DIR`，再检查 `$WORK_DIR/DevKit-AI-Migration-Tool-*-Linux-Kunpeng/ai-migration`；均未找到时，先按 `source-migration-scan.md` 4.1.1 的默认配置自动尝试直链下载，只有下载、解压或校验失败后才进入确认流程，请求用户提供路径、确认重试/手动下载或中止。定位成功后将工具包目录记录为 `AI_MIGRATION_DIR`，源码扫描直接使用 `${AI_MIGRATION_DIR}/ai-migration porting src-mig`，报告汇总、摘要读取和 KSL 安装使用工具包提供的 `source-migration` 原子命令；无需额外下载扫描组件，也不调用 Skill 目录下的脚本。
 >
 > 阶段 4 只做源码迁移扫描与适配——依赖分支切换已在阶段 3 末尾完成，此处不再切换。
 >
@@ -263,7 +262,7 @@ options:
 |----------|----------|------|
 | `environment-prepare` | [environment-prepare.md](environment-prepare/environment-prepare.md) | 阶段 1 子 Skill：环境检测与编译环境准备（含输入/输出契约、待确认项格式） |
 | `dependency-analysis` | [dependency-analysis.md](dependency-analysis/dependency-analysis.md) | 阶段 2 子 Skill：依赖分析与 Kunpeng 兼容性探测（含输入/输出契约、待确认项/待切换清单格式） |
-| `source-migration-scan` | [source-migration-scan.md](source-migration-scan/source-migration-scan.md) | 阶段 4 子 Skill：源码迁移扫描与适配（含输入/输出契约、DevKit 下载与扫描流程） |
+| `source-migration-scan` | [source-migration-scan.md](source-migration-scan/source-migration-scan.md) | 阶段 4 子 Skill：源码迁移扫描与适配（含输入/输出契约、AI Migration Tool 获取与扫描流程） |
 | `sourcecode-build-verify` | [sourcecode-build-verify.md](sourcecode-build-verify/sourcecode-build-verify.md) | 阶段 5 子 Skill：编译验证与循环修复（含 build-error-quickfix 速查表、migration-cases 案例库） |
 | `migration-summary` | [migration-summary.md](migration-summary/migration-summary.md) | 阶段 6 子 Skill：迁移总结报告生成与 patch 导出（含各阶段时长统计、修改文件清单、重要提示、patch 生成排除二进制） |
 
