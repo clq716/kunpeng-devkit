@@ -8,7 +8,7 @@
 
 - 采集目标机架构、系统、权限、磁盘、包管理器、Java 和网络等环境事实；
 - 准备数据库、中间件目标包以及 `migration_tools[]` 中声明的全部工具包；
-- 检查 License，解析 DevKit、迁移 JDK/Vineflower 和 SQL Analysis；
+- 检查 License，解析 DevKit、迁移 JDK 和 SQL Analysis；
 - 按 `references/migration-plan-guide.md` 的目标预检白名单更新原计划；
 - 生成 `$MIGRATION_WORK_DIR/precheck/migration-plan-report.md`。
 

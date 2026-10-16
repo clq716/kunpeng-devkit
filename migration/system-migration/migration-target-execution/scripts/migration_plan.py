@@ -532,8 +532,6 @@ def validate_migration_plan(
     if sql_adaptation_required and not any(name.startswith("sql-analysis") for name in declared_tool_names):
         errors.append("SQL adaptation requires migration_tools to declare a tool name starting with: sql-analysis")
     if route.get("application") or []:
-        if not any("vineflower" in name for name in declared_tool_names):
-            errors.append("Java application migration requires a Vineflower tool entry")
         required_jdk_tools = {"java", "javac", "jar"}
         if not required_jdk_tools.issubset(declared_tool_names):
             missing = ", ".join(sorted(required_jdk_tools - declared_tool_names))
@@ -875,12 +873,8 @@ def execution_issues(plan: dict[str, Any], plan_path: Path, *, check_files: bool
             "code": "DEVKIT_NOT_READY_UNDER_TOOLS", "blocking": True,
             "description": "migration_tools声明的DevKit尚未在tools目录解析完成。",
         })
+    # 仅校验 JDK（bin/vineflower-java）是否就位
     if any("vineflower" in name for name in declared_names):
-        if not _tool_reference_ready(plan, "lib/vineflower-1.12.jar"):
-            issues.append({
-                "code": "VINEFLOWER_NOT_READY_UNDER_TOOLS", "blocking": True,
-                "description": "migration_tools声明的Vineflower 1.12尚未在tools目录解析完成。",
-            })
         if not _tool_reference_ready(plan, "bin/vineflower-java", executable=True):
             issues.append({
                 "code": "VINEFLOWER_JAVA_NOT_READY_UNDER_TOOLS", "blocking": True,
