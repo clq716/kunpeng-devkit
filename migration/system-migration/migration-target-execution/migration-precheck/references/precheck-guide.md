@@ -22,7 +22,7 @@ migration-precheck/scripts/run-precheck.sh
 → 合并准备状态
 → License 检查
 → DevKit 解析
-→ JDK/Vineflower 解析
+→ JDK 解析
 → SQL Analysis 解析
 → 最终校验与报告
 ```
@@ -56,7 +56,7 @@ tmp/            临时文件
 预检只从计划声明并已准备的工具包中解析工具：
 
 - AI Migration Tool → `tools/bin/ai-migration`；
-- JDK/Vineflower → `tools/runtime/jdk`、`tools/lib/vineflower-1.12.jar`、`tools/bin/vineflower-java`；
+- JDK → `tools/runtime/jdk`、`tools/bin/vineflower-java`；
 - SQL Analysis → `tools/lib/sql-analysis.jar`。
 
 Java 应用迁移需要的 JDK 必须来自 `migration_tools[]`，不使用系统 PATH、`JAVA_HOME` 或中间件阶段安装的 JDK 代替。

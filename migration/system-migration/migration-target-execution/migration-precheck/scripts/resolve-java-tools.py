@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve Vineflower 1.12 and the application-migration JDK strictly from tools/."""
+"""Resolve the application-migration JDK strictly from tools/."""
 from __future__ import annotations
 
 import argparse
@@ -66,12 +66,6 @@ def java_major_version(java_command: Path) -> tuple[int | None, str]:
         return None, output
 
 
-def validate_vineflower_jar(path: Path) -> bool:
-    if not path.is_file() or not os.access(path, os.R_OK) or path.stat().st_size <= 0:
-        return False
-    return zipfile.is_zipfile(path)
-
-
 def declared_tool_roots(plan: dict[str, Any], tools_root: Path) -> list[Path]:
     unpacked_root = (tools_root / "unpacked").resolve()
     packages_root = (tools_root / "packages").resolve()
@@ -114,18 +108,6 @@ def declared_jdk_roots(plan: dict[str, Any], tools_root: Path) -> list[Path]:
         if within(unpacked_root, package_root) and package_root.is_dir():
             roots.append(package_root)
     return roots
-
-def find_vineflower_jar(search_roots: list[Path]) -> Path | None:
-    pattern = re.compile(r"^vineflower[-_.]?1\.12(?:\.\d+)?(?:[-_.].*)?\.jar$", re.IGNORECASE)
-    candidates: set[Path] = set()
-    for root in search_roots:
-        candidates.update(
-            path.resolve()
-            for path in root.rglob("*.jar")
-            if path.is_file() and pattern.match(path.name) and validate_vineflower_jar(path)
-        )
-    return sorted(candidates, key=lambda path: (len(path.parts), str(path)))[0] if candidates else None
-
 
 def ensure_archive_target(root: Path, target: Path, name: str) -> None:
     if not within(root, target):
@@ -238,7 +220,7 @@ def install_reference(source: Path, reference: Path) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Resolve Vineflower 1.12 and migration JDK from tools")
+    parser = argparse.ArgumentParser(description="Resolve the application-migration JDK from tools")
     parser.add_argument("--plan", required=True)
     parser.add_argument("--work-dir", required=True)
     args = parser.parse_args()
@@ -255,32 +237,16 @@ def main() -> int:
         for item in (package.get("tools") or [])
         if isinstance(item, dict) and str(item.get("name") or "").strip()
     }
-    vineflower_declared = any("vineflower" in name for name in declared_names)
     jdk_declared = {"java", "javac", "jar"}.issubset(declared_names)
-    if not vineflower_declared and not jdk_declared:
+    if not jdk_declared:
         print(json.dumps({"status": "READY", "resolved": []}, ensure_ascii=False))
         return 0
-    if vineflower_declared and not jdk_declared:
-        print(json.dumps({"status": "BLOCKED", "reason": "MIGRATION_JDK_NOT_DECLARED"}, ensure_ascii=False, indent=2))
-        return 20
 
-    jar_reference = tools_root / "lib" / "vineflower-1.12.jar"
     java_reference = tools_root / "bin" / "vineflower-java"
     jdk_reference = tools_root / "runtime" / "jdk"
-    for reference in (jar_reference, java_reference, jdk_reference):
+    for reference in (java_reference, jdk_reference):
         if reference.is_symlink():
             reference.unlink()
-
-    search_roots = declared_tool_roots(plan, tools_root)
-    jar = find_vineflower_jar(search_roots)
-    if jar is None:
-        print(json.dumps({
-            "status": "BLOCKED",
-            "reason": "VINEFLOWER_1_12_NOT_FOUND_UNDER_TOOLS",
-            "tools_root": str(tools_root),
-            "action": "ensure a declared migration tool package contains Vineflower 1.12",
-        }, ensure_ascii=False, indent=2))
-        return 20
 
     jdk_roots = declared_jdk_roots(plan, tools_root)
     jdk_home, major, checked = find_compatible_jdk(jdk_roots)
@@ -308,38 +274,13 @@ def main() -> int:
         }, ensure_ascii=False, indent=2))
         return 20
 
-    try:
-        probe = subprocess.run(
-            [str(jdk_home / "bin" / "java"), "-jar", str(jar), "--help"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-    except Exception as exc:
-        print(json.dumps({"status": "BLOCKED", "reason": "VINEFLOWER_RUNTIME_PROBE_FAILED", "message": repr(exc)}, ensure_ascii=False, indent=2))
-        return 20
-    if probe.returncode != 0:
-        print(json.dumps({
-            "status": "BLOCKED",
-            "reason": "VINEFLOWER_RUNTIME_INCOMPATIBLE",
-            "java": str(jdk_home / "bin" / "java"),
-            "jar": str(jar),
-            "output": (probe.stdout or "")[-4000:],
-        }, ensure_ascii=False, indent=2))
-        return 20
-
-    install_reference(jar, jar_reference)
     install_reference(jdk_home, jdk_reference)
     install_reference(jdk_reference / "bin" / "java", java_reference)
     print(json.dumps({
         "status": "READY",
-        "jar": str(jar_reference),
         "java": str(java_reference),
         "migration_jdk": str(jdk_reference),
         "java_major": major,
-        "resolved_jar": str(jar),
         "resolved_jdk": str(jdk_home),
     }, ensure_ascii=False, indent=2))
     return 0

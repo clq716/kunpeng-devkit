@@ -127,7 +127,6 @@ def _run_kernel(
     work_dir: Path,
     devkit_cmd: str,
     tools_root: Path | None = None,
-    vineflower_jar: str = "",
     vineflower_java: str = "",
 ) -> dict[str, Any]:
     """Invoke the decompile core via CLI subprocess."""
@@ -145,8 +144,6 @@ def _run_kernel(
     ]
     if tools_root is not None:
         command.extend(["--tools-root", str(tools_root)])
-    if vineflower_jar:
-        command.extend(["--vineflower-jar", vineflower_jar])
     if vineflower_java:
         command.extend(["--vineflower-java", vineflower_java])
     proc = _run_command(command, logs / "decompiler-kernel.log", check=False)
@@ -199,7 +196,6 @@ def run(plan_path: Path, application_id: str, package_id: str) -> int:
             work_dir,
             str(input_data["tools"]["devkit_command"]),
             tools_root=work_dir.parent.parent / "tools" if (work_dir.parent.parent / "tools").is_dir() else None,
-            vineflower_jar=str(input_data["tools"].get("vineflower_jar", "")),
             vineflower_java=str(input_data["tools"].get("vineflower_java", "")),
         )
         nested_modules = kernel.get("nested_modules") or []

@@ -330,8 +330,6 @@ def validate_migration_plan(plan: Any, *, phase: str = "collector") -> list[str]
     if sql_adaptation_required and not any(name.startswith("sql-analysis") for name in declared_tool_names):
         errors.append("SQL adaptation requires migration_tools to declare a tool name starting with: sql-analysis")
     if route.get("application") or []:
-        if not any("vineflower" in name for name in declared_tool_names):
-            errors.append("Java application migration requires a Vineflower tool entry")
         required_jdk_tools = {"java", "javac", "jar"}
         if not required_jdk_tools.issubset(declared_tool_names):
             missing = ", ".join(sorted(required_jdk_tools - declared_tool_names))

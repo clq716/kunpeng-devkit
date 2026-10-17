@@ -120,7 +120,7 @@
 - `download_url`：已确认的HTTPS下载地址；
 - `local_path`：仅表示用户提供的原始本地工具包来源；预检复制或下载后的工作副本固定在 `$MIGRATION_WORK_DIR/tools/packages/<package-id>/<file_name>`，不回写该字段；
 - `status`：工具包准备状态，只允许 `PENDING_DOWNLOAD/PENDING_UPLOAD/URL_REQUIRED/READY`；
-- `tools`：工具包内包含的工具提示清单，每项只允许 `name`。名称可包含必要版本信息，例如 `Vineflower 1.12`。该字段不表达依赖关系，也不保存命令、路径或运行参数。
+- `tools`：工具包内包含的工具提示清单，每项只允许 `name`。名称可包含必要版本信息，例如 `java`、`javac`、`jar`。该字段不表达依赖关系，也不保存命令、路径或运行参数。
 
 `tool_name/package/command/jar/java_runtime/runtime_dir` 属于旧的单工具模型，不再支持。`type` 现用于描述工具包是 `ARCHIVE` 还是 `FILE`。`migration_tools[]` 中出现的全部工具包都进入预检manifest并必须满足准备与解析要求，不再按迁移路线筛选。预检只更新 `status`，`download_url/local_path/tools[].name` 均保持只读，工具运行入口固定在 `tools` 内形成，不写入迁移计划。
 
