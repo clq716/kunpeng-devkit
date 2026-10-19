@@ -13,7 +13,7 @@
 本文件已按 12 个问题领域打 tag。Agent 检索必须遵循：
 
 ```
-1. read_file(offset=27, limit=139)    # 读检索目录（tag 分组 + §章号 + grep 关键词，无行号）
+1. read_file(offset=27, limit=151)    # 读检索目录（tag 分组 + §章号 + grep 关键词，无行号）
 2. grep -n "<关键词>" <本文件>      # 从目录选定关键词，取正文标题行命中（目录区命中忽略）
 3. read_file(offset=行号-2, limit=60)  # 只读该条目；读整章则 grep "^## <章号>." 定位后续读
 ```
@@ -22,7 +22,7 @@
 - grep 命中若落在目录区（行号 < 正文起始行），是目录自身含关键词所致，忽略，以正文标题行命中为准。
 - 条目超过 60 行未读完时，对下一个标题行号续读；仍不完整时按章读。
 - 兜底：目录与 grep 均未命中 → grep -n "^## <章号>" 读整章；再失败才允许按需分段读全文。
-- **禁止**：直接 read_file 读取全文（2397 行 ≈ 10 万 token）。
+- **禁止**：直接 read_file 读取全文（2409 行 ≈ 10 万 token）。
 
 ## 检索目录
 
@@ -30,136 +30,148 @@
 > 要读整章时 grep "^## <章号>\."。新增条目只需在此补关键词，无需维护行号。
 
 **[network]** 网络连通性（DNS 解析失败 / 不可达 / 超时 / 下载失败）
-  §2: 镜像拉取优先级
-  §3: SSL handshake failed
-  §4: bootstrap
-  §7: wget 404 | SDKMAN | services.gradle.org
-  §8: npmmirror | NVM 安装脚本
-  §12: error: failed to fetch | static.rust-lang.org | cargo fetch | cargo test
-  §13: Gem::RemoteFetcher::FetchError
-  §14: could not read Username
-  §16: Mysql2::Error | 辅助工具下载失败
-  §20: network=host
-  §20.1: Temporary failure in name resolution
-  §24: Server error | tarball 缺少目录
-  §27: keyserver receive failed | ha.pool.sks-keyservers.net | GPG 端点不可用
-  §33: GitHub / 外网不可达 | gosu | git+ssh
-  §40: 克隆深度
+
+- §2: 镜像拉取优先级
+- §3: SSL handshake failed
+- §4: bootstrap
+- §7: wget 404 | SDKMAN | services.gradle.org
+- §8: npmmirror | NVM 安装脚本
+- §12: error: failed to fetch | static.rust-lang.org | cargo fetch | cargo test
+- §13: Gem::RemoteFetcher::FetchError
+- §14: could not read Username
+- §16: Mysql2::Error | 辅助工具下载失败
+- §20: network=host
+- §20.1: Temporary failure in name resolution
+- §24: Server error | tarball 缺少目录
+- §27: keyserver receive failed | ha.pool.sks-keyservers.net | GPG 端点不可用
+- §33: GitHub / 外网不可达 | gosu | git+ssh
+- §40: 克隆深度
 
 **[mirror]** 镜像源替换（apt 源 / 语言包源 / registry / PPA / EOL 归档源）
-  §2: 镜像拉取优先级 | 操作系统 apt 源 | 语言包源
-  §3: E: Unable to locate package | Release file does not have a Release | No system certificates available | apt 源被 nodesou | SSL handshake failed
-  §7: wget 404
-  §8: apt 源被重置
-  §12: error: failed to fetch | static.rust-lang.org | cargo fetch
-  §13: Gem::RemoteFetcher::FetchError
-  §15: PHP 旧版本
-  §16: content at
-  §26: TUNA | 未在同一层
-  §39: security 源 404 | buster EOL
+
+- §2: 镜像拉取优先级 | 操作系统 apt 源 | 语言包源
+- §3: E: Unable to locate package | Release file does not have a Release | No system certificates available | apt 源被 nodesou | SSL handshake failed
+- §7: wget 404
+- §8: apt 源被重置
+- §12: error: failed to fetch | static.rust-lang.org | cargo fetch
+- §13: Gem::RemoteFetcher::FetchError
+- §15: PHP 旧版本
+- §16: content at
+- §26: TUNA | 未在同一层
+- §39: security 源 404 | buster EOL
 
 **[proxy]** 企业代理干扰（407 认证 / HTTP_PROXY 残留 / build-arg 代理）
-  §8: E407 | UNABLE_TO_VERIFY_LEAF_SIGNATURE
-  §20: build-arg | 内网代理清理
+
+- §8: E407 | UNABLE_TO_VERIFY_LEAF_SIGNATURE
+- §20: build-arg | 内网代理清理
 
 **[tls]** TLS/SSL 证书（自签证书 / CA 缺失 / GPG / keyserver）
-  §3: No system certificates available | SSL handshake failed
-  §8: UNABLE_TO_VERIFY_LEAF_SIGNATURE
-  §25: SSL certificate verify failed
-  §27: keyserver receive failed | ha.pool.sks-keyservers.net | GPG 端点不可用
+
+- §3: No system certificates available | SSL handshake failed
+- §8: UNABLE_TO_VERIFY_LEAF_SIGNATURE
+- §25: SSL certificate verify failed
+- §27: keyserver receive failed | ha.pool.sks-keyservers.net | GPG 端点不可用
 
 **[native-module]** 原生模块与架构二进制（ELF / .so / esbuild / node-gyp / wheel）
-  §4: zstandard
-  §5: CUDA / GPU 包处理
-  §6: ELF 二进制识别
-  §7: aapt2
-  §8: Snapshot mismatched | node_modules | linux-x64 | node-sass | .css | deasync
-  §13: prism | atomic_reference | vendor/cache
-  §16: 浏览器二进制与目标架构不匹配
-  §18: C 扩展 / native
-  §40: apt 等效包
-  §41: x86 编译产物清理
-  §43: iptables
+
+- §4: zstandard
+- §5: CUDA / GPU 包处理
+- §6: ELF 二进制识别
+- §7: aapt2
+- §8: Snapshot mismatched | node_modules | linux-x64 | node-sass | .css | deasync
+- §13: prism | atomic_reference | vendor/cache
+- §16: 浏览器二进制与目标架构不匹配
+- §18: C 扩展 / native
+- §40: apt 等效包
+- §41: x86 编译产物清理
+- §43: iptables
 
 **[rebuild]** 依赖重建（npm/pip/bundle/composer install / 缓存清理 / lock 文件）
-  §4: externally-managed-environment | break-system-packages | could not find a version that satisfies  | pip install -e | deadsnakes PPA | bootstrap | 无 wheel | zstandard | pyenv
-  §7: Source option | Detected Maven Version | wget 404 | java.lang.IllegalStateExceptio | com.sun.tools.javac | aapt2 | Build daemon disappeared unexpectedly | 测试未执行 | application not found | Gradle / Maven | Failed to create Kotlin daemon | SDKMAN | Maven GPG 插件签名 | services.gradle.org
-  §8: apt 源被重置 | deepEqual | Snapshot mismatched | Test timed out in 30000ms | npmmirror | yarn | NVM 安装脚本 | E407 | UNABLE_TO_VERIFY_LEAF_SIGNATURE | 版本不满足 | engines.npm | node_modules | linux-x64 | ignore-scripts | JavaScript heap out of memory | node-sass | .css | deasync
-  §12: error: failed to fetch | static.rust-lang.org | cargo fetch | cargo test | Cargo.lock | cimg/rust
-  §13: sqlite3 | ffi requires | 版本约束不满足 | prism | Gem::RemoteFetcher::FetchError | x.x.x | atomic_reference | vendor/cache
-  §15: ext-gd | PHP 旧版本 | Composer: Do not run Composer as root/su | ext-intl
-  §28: .beam | OpenSSL 版本降级 | 999
-  §42: glide
+
+- §4: externally-managed-environment | break-system-packages | could not find a version that satisfies  | pip install -e | deadsnakes PPA | bootstrap | 无 wheel | zstandard | pyenv
+- §7: Source option | Detected Maven Version | wget 404 | java.lang.IllegalStateExceptio | com.sun.tools.javac | aapt2 | Build daemon disappeared unexpectedly | 测试未执行 | application not found | Gradle / Maven | Failed to create Kotlin daemon | SDKMAN | Maven GPG 插件签名 | services.gradle.org
+- §8: apt 源被重置 | deepEqual | Snapshot mismatched | Test timed out in 30000ms | npmmirror | yarn | NVM 安装脚本 | E407 | UNABLE_TO_VERIFY_LEAF_SIGNATURE | 版本不满足 | engines.npm | node_modules | linux-x64 | ignore-scripts | JavaScript heap out of memory | node-sass | .css | deasync
+- §12: error: failed to fetch | static.rust-lang.org | cargo fetch | cargo test | Cargo.lock | cimg/rust
+- §13: sqlite3 | ffi requires | 版本约束不满足 | prism | Gem::RemoteFetcher::FetchError | x.x.x | atomic_reference | vendor/cache
+- §15: ext-gd | PHP 旧版本 | Composer: Do not run Composer as root/su | ext-intl
+- §28: .beam | OpenSSL 版本降级 | 999
+- §42: glide
 
 **[runtime-version]** 语言与工具链版本约束（engines / requires / Version Bump / EOL）
-  §4: could not find a version that satisfies  | deadsnakes PPA | 无 wheel | pyenv
-  §7: Source option | Detected Maven Version | SDKMAN
-  §8: npmmirror | NVM 安装脚本 | 版本不满足 | engines.npm | node-sass
-  §12: Cargo.lock
-  §13: sqlite3 | ffi requires | 版本约束不满足 | x.x.x
-  §14: CMake 3.23
-  §15: PHP 旧版本
-  §28: OpenSSL 版本降级
-  §38: 识别方式 | 升级解锁 ARM64 的案例
-  §42: go.mod
+
+- §4: could not find a version that satisfies  | deadsnakes PPA | 无 wheel | pyenv
+- §7: Source option | Detected Maven Version | SDKMAN
+- §8: npmmirror | NVM 安装脚本 | 版本不满足 | engines.npm | node-sass
+- §12: Cargo.lock
+- §13: sqlite3 | ffi requires | 版本约束不满足 | x.x.x
+- §14: CMake 3.23
+- §15: PHP 旧版本
+- §28: OpenSSL 版本降级
+- §38: 识别方式 | 升级解锁 ARM64 的案例
+- §42: go.mod
 
 **[base-image]** 基础镜像（FROM / 多阶段构建 / 镜像族映射 / 发行版选择）
-  §2: 镜像拉取优先级
-  §4: pyenv
-  §8: 版本不满足
-  §12: cimg/rust
-  §28: .beam | OpenSSL 版本降级 | 999
-  §29: FROM --platform
-  §30: 多阶段构建
-  §31: 业务二进制替换：使用官方 a
-  §34: multi-stage 构建
-  §37: 替代策略优先级 | 闭源 → 开源 | 失败边界
-  §39: gnupg 与 gpgv | security 源 404 | buster EOL
-  §40: QtWebKit
-  §42: go.mod | eclipse-temurin | glide
-  §43: etcd | iptables | locale
+
+- §2: 镜像拉取优先级
+- §4: pyenv
+- §8: 版本不满足
+- §12: cimg/rust
+- §28: .beam | OpenSSL 版本降级 | 999
+- §29: FROM --platform
+- §30: 多阶段构建
+- §31: 业务二进制替换：使用官方 a
+- §34: multi-stage 构建
+- §37: 替代策略优先级 | 闭源 → 开源 | 失败边界
+- §39: gnupg 与 gpgv | security 源 404 | buster EOL
+- §40: QtWebKit
+- §42: go.mod | eclipse-temurin | glide
+- §43: etcd | iptables | locale
 
 **[build-tool]** 构建工具链错误（apt / Maven / Gradle / Cargo / CMake / 编译器）
-  §3: E: Unable to locate package | Release file does not have a Release | No system certificates available | apt 源被 nodesou | SSL handshake failed
-  §7: Source option | Detected Maven Version | wget 404 | java.lang.IllegalStateExceptio | com.sun.tools.javac | aapt2 | Build daemon disappeared unexpectedly | 测试未执行 | application not found | Gradle / Maven | Failed to create Kotlin daemon | SDKMAN | Maven GPG 插件签名 | services.gradle.org
-  §14: CMake 3.23 | ambiguous template instantiation | could not read Username
-  §39: gnupg 与 gpgv
-  §44: .NET Core 2.0 | .NET Framework
+
+- §3: E: Unable to locate package | Release file does not have a Release | No system certificates available | apt 源被 nodesou | SSL handshake failed
+- §7: Source option | Detected Maven Version | wget 404 | java.lang.IllegalStateExceptio | com.sun.tools.javac | aapt2 | Build daemon disappeared unexpectedly | 测试未执行 | application not found | Gradle / Maven | Failed to create Kotlin daemon | SDKMAN | Maven GPG 插件签名 | services.gradle.org
+- §14: CMake 3.23 | ambiguous template instantiation | could not read Username
+- §39: gnupg 与 gpgv
+- §44: .NET Core 2.0 | .NET Framework
 
 **[test-verify]** 测试与验证（快照不匹配 / 浮点精度 / 超时 / 测试分层策略）
-  §7: 测试未执行
-  §8: deepEqual | Snapshot mismatched | Test timed out in 30000ms
-  §9: 浮点精度差异
-  §10: 修复：受控更新并复验快照
-  §11: 区分构建超时与测试用例超时 | 测试超时修复
-  §12: cargo test
-  §16: no-sandbox
-  §21: 运行时测试分层策略
+
+- §7: 测试未执行
+- §8: deepEqual | Snapshot mismatched | Test timed out in 30000ms
+- §9: 浮点精度差异
+- §10: 修复：受控更新并复验快照
+- §11: 区分构建超时与测试用例超时 | 测试超时修复
+- §12: cargo test
+- §16: no-sandbox
+- §21: 运行时测试分层策略
 
 **[docker]** Docker/容器环境（daemon / 磁盘 / OOM / 层缓存 / 语法 / 权限）
-  §7: Build daemon disappeared unexpectedly
-  §8: JavaScript heap out of memory
-  §16: invalid character '#' | content at | 145 | Docker daemon | no-sandbox | 浏览器二进制与目标架构不匹配 | Mysql2::Error | groupadd: group already exists | 工具安装目录权限不足 | Java 工具或 Selen | 辅助工具下载失败 | docker cp | Permission denied
-  §17: 缺失工具 | Go 项目常用工具 | provision
-  §22: 增量 patch 镜像
-  §23: 磁盘管理
-  §24: Server error | tarball 缺少目录
-  §26: 未在同一层
-  §28: 999
-  §29: chmod | FROM --platform
-  §32: microdnf | 其他 QEMU 下已知慢操作
-  §33: gosu
-  §36: 行末尾
+
+- §7: Build daemon disappeared unexpectedly
+- §8: JavaScript heap out of memory
+- §16: invalid character '#' | content at | 145 | Docker daemon | no-sandbox | 浏览器二进制与目标架构不匹配 | Mysql2::Error | groupadd: group already exists | 工具安装目录权限不足 | Java 工具或 Selen | 辅助工具下载失败 | docker cp | Permission denied
+- §17: 缺失工具 | Go 项目常用工具 | provision
+- §22: 增量 patch 镜像
+- §23: 磁盘管理
+- §24: Server error | tarball 缺少目录
+- §26: 未在同一层
+- §28: 999
+- §29: chmod | FROM --platform
+- §32: microdnf | 其他 QEMU 下已知慢操作
+- §33: gosu
+- §36: 行末尾
 
 **[strategy]** 迁移策略与通用模式（决策树 / Dockerfile 原则 / 速查 / 源码注入）
-  §1: 快速失败判定
-  §19: 层结构顺序 | 最小化缓存破坏 | 管道过滤与退出码 | 内网包保护 | 版本强制覆盖
-  §20: build-arg | 内网代理清理 | network=host
-  §21: 运行时测试分层策略
-  §35: 决策树
-  §37: 替代策略优先级 | 闭源 → 开源 | 失败边界
-  §40: 克隆深度 | add-architecture i386 | apt 等效包 | QtWebKit
-  §41: DIRECT_CP | 种子镜像增量复用 | x86 编译产物清理
+
+- §1: 快速失败判定
+- §19: 层结构顺序 | 最小化缓存破坏 | 管道过滤与退出码 | 内网包保护 | 版本强制覆盖
+- §20: build-arg | 内网代理清理 | network=host
+- §21: 运行时测试分层策略
+- §35: 决策树
+- §37: 替代策略优先级 | 闭源 → 开源 | 失败边界
+- §40: 克隆深度 | add-architecture i386 | apt 等效包 | QtWebKit
+- §41: DIRECT_CP | 种子镜像增量复用 | x86 编译产物清理
 
 > 附录：failure_reason 枚举 — grep "^## 附录" 定位。
 > 未打 tag 的 `###`（如「识别」「修复」「场景」）为章节骨架子节，读所在章节即可。
