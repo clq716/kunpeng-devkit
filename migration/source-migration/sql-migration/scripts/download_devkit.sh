@@ -15,9 +15,12 @@
 #
 # 压缩包格式（26.2.RC1+）：
 #   DevKit-AI-Migration-Tool-<ver>-Linux-Kunpeng.tar.gz  单层结构
-#   解压即得 DevKit-AI-Migration-Tool-<ver>-Linux-Kunpeng/ 目录，
-#   jar 位于其下 sql_analysis/sql-analysis-<ver>.jar，config 位于 sql_analysis/config/，
-#   内嵌 JRE 位于 sql_analysis/jre/。
+#   解压即得 DevKit-AI-Migration-Tool-<ver>-Linux-Kunpeng/ 目录：
+#   旧版：jar 位于 sql_analysis/sql-analysis-<ver>.jar，config/ 与内嵌 jre/
+#         位于 sql_analysis/ 下
+#   新版：jar 位于 command/source_migration/sql_migration_sql_analysis/，
+#         config/ 与 jre/ 随 jar 同目录；ai-migration 与 command/ 位于解压根目录
+#   两种结构脚本均兼容（jar 按文件名递归定位，ai-migration 向上查找）。
 #
 # 用法：
 #   WORK_DIR=<工作目录> bash download_devkit.sh
@@ -79,23 +82,39 @@ DEVKIT_SEARCH_ROOTS=(
 #
 # 定位时校验 jar 和 ai-migration 二进制，避免命中只有 jar 而无 ai-migration
 # 的旧版包（会导致后续入口定位失败）。
+
+# 从目录（通常是 jar 所在目录）向上查找含 ai-migration 二进制的祖先目录
+# （最多 4 层）。兼容两种压缩包结构：
+#   旧：jar 位于 <根>/sql_analysis/，ai-migration 在其直接上级（上 1 层）
+#   新：jar 位于 <根>/command/source_migration/sql_migration_sql_analysis/，
+#       ai-migration 在解压根目录（上 3 层）
+# 输出：找到则打印该祖先目录（返回 0）；未找到返回 1。
+find_ai_migration_dir() {
+    local dir="$1"
+    for _ in 1 2 3 4; do
+        dir=$(dirname "$dir")
+        if [[ -f "$dir/ai-migration" ]]; then
+            echo "$dir"
+            return 0
+        fi
+    done
+    return 1
+}
+
 locate_existing_devkit() {
     for root in "${DEVKIT_SEARCH_ROOTS[@]}"; do
         [[ -d "$root" ]] || continue
         # 找到所有 jar 候选，按版本号降序排列，逐个校验是否含 ai-migration 二进制，取第一个命中的
         while IFS= read -r found_jar; do
             [[ -n "$found_jar" ]] || continue
-            # DevKit 工具根目录 = jar 所在 sql_analysis 目录的上级
-            local jar_dir devkit_root ai_migration_entry
-            jar_dir=$(dirname "$found_jar")
-            devkit_root=$(dirname "$jar_dir")
-            ai_migration_entry="$devkit_root/ai-migration"
-            if [[ -f "$ai_migration_entry" ]]; then
-                echo "$found_jar"
-                return 0
+            # 向上查找 ai-migration 所在目录（兼容新旧两种压缩包结构）
+            if ! find_ai_migration_dir "$(dirname "$found_jar")" >/dev/null; then
+                log "跳过（无 ai-migration 二进制）：$found_jar"
+                continue
             fi
-            log "跳过（无 ai-migration 二进制）：$found_jar"
-        done < <(find "$root" -maxdepth 5 -type f -name "sql-analysis-*.jar" 2>/dev/null | sort -Vr || true)
+            echo "$found_jar"
+            return 0
+        done < <(find "$root" -maxdepth 7 -type f -name "sql-analysis-*.jar" 2>/dev/null | sort -Vr || true)
     done
     return 1
 }
@@ -106,11 +125,13 @@ write_devkit_path() {
     local jar_dir
     jar_dir=$(dirname "$jar_file")
 
-    # DevKit 工具根目录 = jar 所在 sql_analysis 目录的上级。
-    # ai-migration launcher 位于此根目录下，需在 jar_dir 被 config 回退逻辑
-    # 修改之前提前固定，避免误算到 sql_analysis/ai-migration。
+    # DevKit 工具根目录 = ai-migration 所在目录（自 jar 所在目录向上查找，
+    # 兼容新旧两种压缩包结构）。
+    # 需在 jar_dir 被 config 回退逻辑修改之前提前固定，避免误算。
     local devkit_root
-    devkit_root=$(dirname "$jar_dir")
+    if ! devkit_root=$(find_ai_migration_dir "$jar_dir"); then
+        devkit_root=$(dirname "$jar_dir")
+    fi
 
     # 定位 config 目录
     local config_dir="${jar_dir}/config"
@@ -161,8 +182,8 @@ write_devkit_path() {
     local config_complete="true"
     [[ ${#missing_configs[@]} -eq 0 ]] || config_complete="false"
 
-    # 定位 ai-migration 二进制：launcher 位于 devkit_root 下（即 jar 所在
-    # sql_analysis 目录的上级）。locate_existing_devkit 已用相同算法预校验过；
+    # 定位 ai-migration 二进制：launcher 位于 devkit_root（ai-migration 所在
+    # 目录）下。locate_existing_devkit 已用相同算法预校验过；
     # 这里再次校验文件存在并 chmod +x，缺失时回退 ABSOLUTE 模式。
     local ai_migration_path="${devkit_root}/ai-migration"
     if [[ -f "$ai_migration_path" ]]; then
@@ -297,9 +318,12 @@ fi
 # 压缩包结构（26.2.RC1+）：
 #   DevKit-AI-Migration-Tool-<ver>-Linux-Kunpeng.tar.gz
 #     -> DevKit-AI-Migration-Tool-<ver>-Linux-Kunpeng/
-#       -> sql_analysis/sql-analysis-<ver>.jar + config/ + jre/
+#       -> sql_analysis/sql-analysis-<ver>.jar + config/ + jre/（旧版结构）
+#       -> command/source_migration/sql_migration_sql_analysis/...（新版结构，
+#          ai-migration 与 command/ 在解压根目录）
 #
-# 解压后目录即为 DevKit 工具根目录，jar 位于 sql_analysis/ 子目录下。
+# 解压后目录即为 DevKit 工具根目录，jar 无论位于哪种子目录层级，
+# 均通过 find 递归定位。
 if [ "$SKIP_EXTRACT" = "true" ]; then
     log "跳过解压（已检测到已解压的 DevKit）"
 else
@@ -333,10 +357,12 @@ JAR_FILE=$(find "$DEVKIT_DIR" -type f -name "sql-analysis-*.jar" 2>/dev/null | h
 [[ -n "$JAR_FILE" ]] || fail 5 "解压后未找到 sql-analysis-*.jar 文件"
 
 JAR_DIR=$(dirname "$JAR_FILE")
-# DevKit 工具根目录 = jar 所在 sql_analysis 目录的上级。
-# ai-migration launcher 位于此根目录下，需在 JAR_DIR 被 config 回退逻辑
-# 修改之前提前固定，避免误算到 sql_analysis/ai-migration。
-DEVKIT_ROOT=$(dirname "$JAR_DIR")
+# DevKit 工具根目录 = ai-migration 所在目录（自 jar 所在目录向上查找，
+# 兼容新旧两种压缩包结构）。
+# 需在 JAR_DIR 被 config 回退逻辑修改之前提前固定，避免误算。
+if ! DEVKIT_ROOT=$(find_ai_migration_dir "$JAR_DIR"); then
+    DEVKIT_ROOT=$(dirname "$JAR_DIR")
+fi
 log "找到 jar 文件: $JAR_FILE"
 
 # --- 4. 定位 Java（若包内含 JDK）---
@@ -385,8 +411,8 @@ fi
 PATH_FILE="$REPORT_DIR/devkit_path.txt"
 CONFIG_COMPLETE=$(if [ ${#MISSING_CONFIGS[@]} -eq 0 ]; then echo "true"; else echo "false"; fi)
 
-# 定位 ai-migration 二进制：launcher 位于 DEVKIT_ROOT 下（即 jar 所在
-# sql_analysis 目录的上级）。chmod +x 确保 launcher 可执行。
+# 定位 ai-migration 二进制：launcher 位于 DEVKIT_ROOT（ai-migration 所在
+# 目录）下。chmod +x 确保 launcher 可执行。
 # .pyc 文件按目录结构摆放在 launcher 同级目录下（sql_migration.pyc、stages/*.pyc、
 # tools/*.pyc、common/*.pyc 等），launcher 启动 Python 解释器执行对应 .pyc。
 AI_MIGRATION_PATH="${DEVKIT_ROOT}/ai-migration"
