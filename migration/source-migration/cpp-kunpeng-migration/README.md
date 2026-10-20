@@ -20,6 +20,7 @@
 - [输出产物](#输出产物)
 - [常见问题](#常见问题)
 - [Skill 目录结构](#skill-目录结构)
+- [参考资源](#参考资源)
 
 ---
 
@@ -265,6 +266,8 @@ cpp-kunpeng-migration/
 ├── SKILL.md                                          # 主控入口（六阶段流程编排）
 ├── README.md                                         # 使用说明
 ├── prompt.md                                         # 提示词模板
+├── assets/
+│   └── migration-state-template.json                 # 迁移状态文件模板（migration-state.json）
 ├── environment-prepare/                              # 阶段 1 子 Skill：环境检测与准备
 │   ├── environment-prepare.md
 │   ├── references/

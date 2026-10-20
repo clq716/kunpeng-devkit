@@ -40,6 +40,9 @@ while true:
     执行编译命令并将输出保存到 $WORK_DIR/logs/build_${ATTEMPT}.log，
     通过执行工具获取编译命令自身的退出码判断成败
 
+    每次编译后更新 $WORK_DIR/migration-state.json 中 phase 5 的 detail
+    （累计编译次数、失败报错数），保证压缩后可凭文件恢复进度
+
     ┌─────────────────────────────────────────┐
     │  判断编译结果                           │
     └─────────────────────────────────────────┘
@@ -156,7 +159,7 @@ question:
 退出码为 0 且日志中无真实 `error:` 行才算成功（部分构建系统即使编译失败也返回 0，故需双重判断）：
 
 ```bash
-REAL_ERRORS=$(grep -cE "^ERROR |: error:|error: " $LOG_FILE 2>/dev/null || echo 0)
+REAL_ERRORS=$(grep -cE "^ERROR |: error:|error: " "$WORK_DIR/logs/build_${ATTEMPT}.log" 2>/dev/null || echo 0)
 # BUILD_EXIT_CODE -eq 0 且 REAL_ERRORS -eq 0 -> 编译成功，进入第 7 节收尾
 # 否则进入第 4 节提取错误、第 5 节修复
 ```
@@ -252,7 +255,7 @@ echo "ARM 编译成功（第 ${ATTEMPT} 次）：$(date)" >> $WORK_DIR/reports/b
 
 编译成功后还需向用户提示：
 
-- **x86 双架构验证**：提示用户在 x86 机器上验证编译未被破坏--方式1 用项目构建脚本（若已加架构自动检测，x86 上自动走 x86 路径）。
+- **x86 双架构验证**：提示用户在 x86 机器上验证编译未被破坏——用项目构建脚本验证（若已加架构自动检测，x86 上自动走 x86 路径）。
 
 ---
 
@@ -268,4 +271,4 @@ echo "ARM 编译成功（第 ${ATTEMPT} 次）：$(date)" >> $WORK_DIR/reports/b
 - [ ] 每次修复均已记录到 `fix_history.txt`
 - [ ] 最终编译成功（退出码 0，无 `error:` 行）
 - [ ] 已提示进行 x86 双架构兼容性验证
-- [ ] 已记录阶段 5 结束时间戳到 timeline.log
+- [ ] 已更新 migration-state.json：phase 5 的 detail 与实际编译进度一致（累计次数、失败报错数）

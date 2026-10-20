@@ -22,17 +22,11 @@
 
 ## 1. 收集各阶段执行时长
 
-读取 `$WORK_DIR/reports/timeline.log`（由主 agent 在各阶段边界记录），计算各阶段时长。
+读取 `$WORK_DIR/migration-state.json`（由主 agent 在各阶段边界更新），计算各阶段时长。
 
-timeline.log 格式（每行一条）：
-```
-PHASE_1_START|2024-01-01 10:00:00
-PHASE_1_END|2024-01-01 10:15:30
-PHASE_2_START|2024-01-01 10:16:00
-...
-```
+migration-state.json 中：`timeline[]` 按阶段原编号 1-6 记录全部阶段的起止时间，每项含 `start_time` / `end_time`，构成完整时长数据。
 
-**时长计算**：对每个阶段，END 时间戳 - START 时间戳。若某阶段因人工介入未正常结束（记录了 `PHASE_X_ABORT`），标注"未完成"。
+**时长计算**：对每个阶段，`end_time` - `start_time`。若阶段 4-6 对应 phase 的 `status` 为 `aborted`（人工介入未正常结束），标注"未完成"。
 
 输出到报告的"各阶段执行时长"表格：
 
@@ -43,6 +37,7 @@ PHASE_2_START|2024-01-01 10:16:00
 | 3 | 用户确认与切换 | <时间> | <时间> | <XX分XX秒> |
 | 4 | 源码迁移扫描与适配 | <时间> | <时间> | <XX分XX秒> |
 | 5 | 编译验证循环 | <时间> | <时间> | <XX分XX秒> |
+| 6 | 迁移总结报告 | <时间> | <时间> | <XX分XX秒> |
 | **合计** | | | | <总时长> |
 
 ---
@@ -212,7 +207,7 @@ $WORK_DIR/output/migration_summary_report.md
 
 **填充说明**：
 - 各段数据来源：各阶段时长←第1节；修改统计←第2节；建议关注/本次迁移产出←第5节；产物路径←各节产出（编译产物与编译命令←第4节）。
-- 某阶段因人工介入未正常结束（`PHASE_X_ABORT`），【各阶段时长】对应行标注"未完成"。
+- 某阶段因人工介入未正常结束（migration-state.json 中对应 phase 的 `status` 为 `aborted`），【各阶段时长】对应行标注"未完成"。
 - 「建议关注」中 x86 双架构兼容性验证放在首位（build-verify 第7节已提，收尾再强化--这是迁移后最易漏、代价最高的动作）。
 - 各段无内容则省略该段，不留空壳。
 
@@ -222,7 +217,7 @@ $WORK_DIR/output/migration_summary_report.md
 
 阶段 6 完成后，确认以下所有项均已完成：
 
-- [ ] timeline.log 已读取，各阶段时长已计算
+- [ ] migration-state.json 已读取，timeline[] 各阶段时长已计算
 - [ ] git diff 已执行，修改文件完整列表已获取
 - [ ] fix_history.txt 已读取，修改点描述已汇总
 - [ ] 重要提示与建议已从各阶段报告中提取

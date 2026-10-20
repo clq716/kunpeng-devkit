@@ -1,0 +1,45 @@
+{
+  "work_dir": "<WORK_DIR 绝对路径>",
+  "overall_goal": {
+    "description": "<用一句话描述本次迁移任务，须注明要编译的主要产物作为目标，如：将 foo-1.2.3 从 x86_64 迁移到鲲鹏 aarch64，实现双架构兼容构建，aarch64 下编译产出 foo 可执行文件与 libfoo.so>"
+  },
+  "skill": {
+    "main_skill_md": "migration/source-migration/cpp-kunpeng-migration/SKILL.md",
+    "expected_phase_count": 3
+  },
+  "timeline": [
+    { "id": 1, "name": "环境检测与准备", "start_time": "<YYYY-MM-DD HH:MM:SS，未开始时为 null>", "end_time": "<YYYY-MM-DD HH:MM:SS，未结束时为 null>" },
+    { "id": 2, "name": "依赖分析与 Kunpeng 兼容性探测", "start_time": null, "end_time": null },
+    { "id": 3, "name": "汇总待确认项与用户确认", "start_time": null, "end_time": null },
+    { "id": 4, "name": "源码迁移扫描与适配", "start_time": null, "end_time": null },
+    { "id": 5, "name": "编译验证循环", "start_time": null, "end_time": null },
+    { "id": 6, "name": "迁移总结报告", "start_time": null, "end_time": null }
+  ],
+  "phases": [
+    {
+      "id": 4,
+      "name": "源码迁移扫描与适配",
+      "goal": "<运行 DevKit 扫描发现 x86 专属问题，扫描结束后完成构建配置适配与源码修改>",
+      "skill_md": "migration/source-migration/cpp-kunpeng-migration/source-migration-scan/source-migration-scan.md",
+      "status": "pending",
+      "detail": null
+    },
+    {
+      "id": 5,
+      "name": "编译验证循环",
+      "goal": "<循环编译验证直到 aarch64 编译成功或转人工介入>",
+      "skill_md": "migration/source-migration/cpp-kunpeng-migration/sourcecode-build-verify/sourcecode-build-verify.md",
+      "status": "pending",
+      "detail": null,
+      "steps": []
+    },
+    {
+      "id": 6,
+      "name": "迁移总结报告",
+      "goal": "<生成 migration_summary_report.md 与 migration.patch>",
+      "skill_md": "migration/source-migration/cpp-kunpeng-migration/migration-summary/migration-summary.md",
+      "status": "pending",
+      "detail": null
+    }
+  ]
+}

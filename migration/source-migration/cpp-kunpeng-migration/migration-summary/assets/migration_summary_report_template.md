@@ -60,7 +60,7 @@
 | 修复历史 | $WORK_DIR/reports/fix_history.txt |
 | DevKit 扫描报告 | $WORK_DIR/reports/devkit-<时间戳>/ |
 | 用户决策记录 | $WORK_DIR/reports/user_decisions.txt |
-| 时间线日志 | $WORK_DIR/reports/timeline.log |
+| 迁移状态文件 | $WORK_DIR/migration-state.json |
 | 编译日志 | $WORK_DIR/logs/build_<N>.log |
 | 迁移 patch | $WORK_DIR/output/migration.patch（源码+构建配置，排除二进制） |
 | 二进制改动清单 | $WORK_DIR/reports/binary_changes.txt |
