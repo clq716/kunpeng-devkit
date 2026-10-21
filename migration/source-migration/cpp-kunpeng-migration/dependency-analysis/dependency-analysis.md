@@ -31,63 +31,6 @@
 
 ## 使用流程
 
-先运行脚本完成依赖收集、引用判断、兼容性探测及报告生成，再根据标准输出的 JSON 摘要返回结论。有待确认项时交阶段 3 统一处理；分析范围不完整或需要核对结果时，按需读取相关报告、参考文档或工程源码。参数不明确时先查看 `--help`；执行失败先检查错误摘要和相关报告、日志，仅在怀疑实现问题时查看对应脚本源码。
-
-引用状态分为 `referenced`（已引用）、`unused`（当前分析范围内明确未引用）和 `unknown`（无法确定）。`unused` 保留记录并跳过兼容性探测，`unknown` 继续探测，不作为未引用依赖排除。
-
-### 固定分析脚本
-
-直接执行以下命令：
-
-```bash
-python3 "$SKILL_DIR/dependency-analysis/scripts/analyze_dependencies.py" \
-  --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
-  --targets <主编译目标...> --build-config <构建配置>
-```
-
-- **前置条件**：工程目录必须存在，工作目录与工程目录互不包含。若已有 `reports/environment_result.json`，须属于当前工程且 `execution_status=completed`，否则返回退出码 2，需先完成对应工程的环境检查；显式指定 `--build-system` 不跳过此校验。无环境报告时，脚本自行识别构建系统。
-- **参数说明**：
-  - `--targets`：用户提示词中的主编译目标（如 `app` 或 `//app:app`）；未指定时省略，脚本对 CMake、Bazel、Blade 选取已解析的非测试目标，无非测试目标时尝试全部目标。Make、SCons 按全量依赖保守探测。
-  - `--build-config`：已知的构建配置（如 `Release`、`opt`）；未指定时省略。脚本仅做静态分析，不执行构建配置求值。
-  - `--build-system <bazel|blade|cmake|make|scons>`：覆盖自动识别或环境报告中的构建系统。
-  - `--include-tests`：允许分析所选目标及其依赖链中的测试目标；默认关闭，不会自动选取全部测试目标。
-  - `--offline`：跳过私有 Git 来源的远端分支探测，仍执行本地分析；默认关闭。
-  - `--timeout <秒>`：单条 Git 探测命令的超时，默认 `10`，须为正整数。
-  - `--max-files <数量>`：文件遍历上限，默认不限制；须为正整数，超过上限时报错，不返回截断结果。
-- **退出码**：`0` 分析完成且报告已落盘；`2` 参数、路径或环境报告错误；`1` 运行异常。
-- **失败处理**：非 0 退出时，stdout 为 `{"execution_status":"failed","error":"错误原因"}`。先处理 `error`，不要将已有报告作为本次成功结果；有效路径确认后的分析失败还会在 `dependency_result.json` 中写入 `previous_reports_valid=false`，修复后重跑。
-- **标准输出 JSON 摘要格式**：
-  ```json
-  {
-    "execution_status": "completed",
-    "stage_complete": true,
-    "needs_detail": false,
-    "dependency_count": 3,
-    "reference_counts": {"referenced": 2, "unused": 1, "unknown": 0},
-    "unused_dependencies": ["ZLIB"],
-    "pending_count": 0,
-    "switch_count": 0,
-    "major_issues": [],
-    "incomplete_reasons": [],
-    "next_action": "依赖分析完成，无待确认项；输出引用统计、分析范围限制及报告位置。",
-    "output_files": {
-      "result": "$WORK_DIR/reports/dependency_result.json",
-      "report": "$WORK_DIR/reports/dependency_analysis_<项目名>.md",
-      "pending": "$WORK_DIR/reports/stage_2_pending_items.md",
-      "switch_list": "$WORK_DIR/reports/stage_2_switch_list.md"
-    }
-  }
-  ```
-
-- **状态说明**：`execution_status=completed` 表示脚本执行完成；`stage_complete=true` 仅表示无待确认项，仍可能存在待切换依赖或无法确定的引用关系。返回结论时结合 `reference_counts`、`incomplete_reasons` 和 `switch_count` 说明。
-- `major_issues` 最多展示 5 条，`incomplete_reasons` 最多展示 3 条；完整内容分别见待确认项清单和 JSON 中的 `reference_scope.incomplete_reasons`。
-
----
-
-### 补充分析参考流程
-
-以下第 1～4 节用于脚本报错或结果需要补充核对的情况，按问题选择对应步骤；脚本已完成的部分可直接复用。
-
 ### 1. 从环境检测报告读取构建系统
 
 > **从阶段 1 环境检测报告中读取**，不再重复检测。
@@ -149,7 +92,7 @@ cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
 
 ### 4. 生成报告（写入文件 + 输出到客户端）
 
-> **输出方式**：报告以 Markdown 格式**写入** `$WORK_DIR/reports/dependency_analysis_<项目名>.md`，向客户端返回结论摘要、主要问题及文件位置；完整内容按需读取。
+> **输出方式**：报告以 Markdown 格式**写入** `$WORK_DIR/reports/dependency_analysis_<项目名>.md`，同时将完整内容**输出到客户端对话界面**。
 >
 > ```bash
 > # 报告写入路径
@@ -193,7 +136,7 @@ cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
 - **子仓库协调优先级**：基础通信/IO 库（P0）> 核心基础设施客户端库（P1）> 业务模块专用 SDK（P2）> 通用工具类库（P3）
 - **开源免查分支名**：`github.com`/`gitlab.com` 等公开平台的依赖默认跳过 分支名分析（开源项目通常在主分支支持 ARM，无独立 ARM 分支），但仍执行提交历史检查
 - **私有对象存储地址**（如组织内部 S3/OSS）：需要在私有网络环境中访问，报告中需注明
-- **输出方式**：报告以 Markdown 格式写入 `$WORK_DIR/reports/dependency_analysis_<项目名>.md`，对话只返回摘要和文件位置
+- **输出方式**：报告以 Markdown 格式写入 `$WORK_DIR/reports/dependency_analysis_<项目名>.md`，同时输出到客户端对话界面
 
 ---
 

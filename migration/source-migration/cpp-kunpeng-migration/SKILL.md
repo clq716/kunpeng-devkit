@@ -25,8 +25,6 @@ metadata:
 > 阶段 1（环境检测与准备，子 agent）→ 阶段 2（依赖分析，子 agent）→ 阶段 3（汇总待确认项，等待用户回复）→ 阶段 4 → 阶段 5 → 阶段 6
 
 > **关键约束**：
-> - **脚本调用**：阶段 1、2、4 按对应阶段文档调用脚本，优先使用标准输出中的 JSON 摘要。参数不明先查看 `--help`，失败先看错误摘要和对应日志；需要核对脚本实现时，再读取相关源码。
-> - **结果交接**：阶段 1、2 的报告与清单由脚本生成。返回摘要时保留待确认项数量和文件位置；阶段 3 从清单读取完整内容。
 > - 阶段 3 确认闸门：待确认项汇总后暂停等待用户回复，**未获得用户明确确认前不进入阶段 4**
 > - 阶段 4 内部**严格串行**：必须先完成 DevKit 扫描并拿到报告，再开始源码/构建修改，**不可并行**
 > - 阶段 4 和 5 的所有修改均需有**架构宏保护**，确保 x86 编译不受影响
@@ -130,8 +128,6 @@ mkdir -p $WORK_DIR/{reports,output,downloads,build,logs}
 
 **本阶段目标**：确认 Kunpeng 环境具备编译条件，输出环境检测报告到 `$WORK_DIR/reports/environment_check_report.md`，并输出待确认项清单到 `$WORK_DIR/reports/stage_1_pending_items.md`。
 
-调用 `environment-prepare/scripts/check_environment.py`，根据摘要返回检查结论和报告位置。`needs_detail=true` 时，按阶段文档处理对应问题；需要用户决策的项留待阶段 3 确认，修复后重跑检查。
-
 **阶段 1 执行边界**：主 agent 拉起子 agent 前写入 `timeline[]` 阶段 1 的 `start_time`；**阶段 1 完成后**（子 agent 返回）写入 `end_time`，读取待确认项清单，直接进入阶段 2（待确认项在阶段 3 统一提问）。
 
 **待确认项场景**（每个冲突项 = 一条待确认项，子 agent 写入中间文件而非直接提问）：
@@ -151,8 +147,6 @@ mkdir -p $WORK_DIR/{reports,output,downloads,build,logs}
 > 以子 agent 模式执行 [dependency-analysis.md](dependency-analysis/dependency-analysis.md)（`description: "阶段2-依赖分析与ARM兼容性探测"`）；调起方式、路径变量传入、子 agent 边界统一见文末「调起约定与跨助手适配」。冲突项写入 `$WORK_DIR/reports/stage_2_pending_items.md`；命中 `kunpeng_confirmed.md` 的依赖写入 `$WORK_DIR/reports/stage_2_switch_list.md` 待切换清单（格式见「子 agent 待确认项输出契约」），**不在本阶段提问**。
 
 **本阶段目标**：全面分析项目所有外部依赖，评估每个依赖的 Kunpeng 兼容性，输出依赖分析报告，并输出待确认项清单与待切换清单。
-
-调用 `dependency-analysis/scripts/analyze_dependencies.py`，通过 `--targets`、`--build-config` 传入已知的主编译目标和构建配置。脚本收集依赖、判断引用关系、探测兼容性并生成报告。明确未引用的依赖保留记录并跳过兼容性探测；无法确定引用关系的依赖继续探测。返回摘要时说明引用统计、分析范围限制及待确认项。
 
 **阶段 2 执行边界**：主 agent 拉起子 agent 前写入 `timeline[]` 阶段 2 的 `start_time`；**阶段 2 完成后**（子 agent 返回）写入 `end_time`，读取待确认项清单与待切换清单，进入阶段 3（待确认项在阶段 3 统一提问，待切换清单在阶段 3.4 经用户确认后切换）。
 
@@ -183,8 +177,6 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 ```
 
 合并去重后形成统一待确认清单。每条待确认项含 `id`、`category`（环境检测 / 依赖分析）、`question`、`options`。
-
-脚本生成的清单作为事实依据；提交问题前，主 agent 按上述措辞要求补充用途、已知引用范围及选项后果，不改变待确认项 ID 和选项含义。报告未确定的用途或引用关系如实说明，不自行推断为已引用。
 
 ### 3.2 向用户提问（强制）
 
@@ -230,13 +222,24 @@ options:
 
 > 进入本阶段前，执行「压缩检测闸门」：读 migration-state.json、核验 phase 结构、打印状态头（当前阶段 4/6），并把 phase 4 置为 `in_progress`、写入 `timeline[]` 阶段 4 的 `start_time`。
 
-读取 [source-migration-scan.md](source-migration-scan/source-migration-scan.md)，执行以下流程：
+> **必须立即读取文件 `source-migration-scan.md` 获取完整执行步骤。**
 
-1. 通过 `ai_migration_tool.py ensure` 定位、下载并校验工具，再用 `scan` 完成扫描和报告汇总。
-2. 扫描成功后，按报告类别读取对应适配说明，修改源码和构建配置；保留 x86 路径，不在本阶段重复切换依赖分支。
-3. 对照报告核对处理结果，将报告路径、修改清单及既定构建范围交给阶段 5。
+**本阶段目标**：先运行 DevKit 扫描发现源码 x86 专属问题，**扫描结束后**再根据报告结果完成构建系统配置适配与源码修改。
 
-扫描完成前不修改源码或构建配置。工具定位/下载失败时按阶段文档向用户确认处理方式；不为获取调用参数而默认读取脚本源码。DevKit 报告保存在 `$WORK_DIR/reports/devkit-*/`，也是阶段 5 修复的优先参考。
+> **硬性约束（严格串行，不可并行）**：
+>
+> 阶段 4 内部分为**两个不可并行的子步骤**：
+>
+> 1. **4.1 DevKit 扫描**（门控步骤）：必须先完成 DevKit 扫描并生成报告，**在此期间不得进行任何源码或构建配置修改**
+> 2. **4.2 构建配置 + 源码适配**：**必须等待 4.1 扫描结束后**，根据扫描报告的指导再开始修改。扫描报告会明确指出哪些文件存在 x86 专属问题及修改建议，直接指导 4.2 的修改范围和优先级
+>
+> **不可并行的原因**：DevKit 扫描结果对后续修改有**直接指导作用**——它会定位需要修改的源文件、指出问题类型（内联汇编 / intrinsics / 头文件 / 类型大小等）、给出修改建议。如果先修改再扫描，可能遗漏问题或做重复/冲突修改。因此**必须先等扫描结束、拿到报告，再开始源码和构建适配**。
+>
+> 阶段 4 开始前必须先定位包含 `ai-migration` 可执行文件的 Kunpeng AI Migration Tool 工具包：优先检查用户提供的 `AI_MIGRATION_DIR`，再检查 `$WORK_DIR/DevKit-AI-Migration-Tool-*-Linux-Kunpeng/ai-migration`；均未找到时，先按 `source-migration-scan.md` 4.1.1 的默认配置自动尝试直链下载，只有下载、解压或校验失败后才进入确认流程，请求用户提供路径、确认重试/手动下载或中止。定位成功后将工具包目录记录为 `AI_MIGRATION_DIR`，源码扫描直接使用 `${AI_MIGRATION_DIR}/ai-migration porting src-mig`，报告汇总、摘要读取和 KSL 安装使用工具包提供的 `source-migration` 原子命令；无需额外下载扫描组件，也不调用 Skill 目录下的脚本。
+>
+> 阶段 4 只做源码迁移扫描与适配——依赖分支切换已在阶段 3 末尾完成，此处不再切换。
+>
+> **DevKit 扫描报告是阶段 5 错误修复的最高优先级参考依据，路径 `$WORK_DIR/reports/devkit-*/`。**
 
 **阶段 4 完成后**，把 phase 4 置为 `completed`、写入 `timeline[]` 阶段 4 的 `end_time`，进入阶段 5。
 ---
@@ -245,7 +248,7 @@ options:
 
 > 进入本阶段前，执行「压缩检测闸门」：读 migration-state.json、核验 phase 结构、打印状态头（当前阶段 5/6 及编译进度），并把 phase 5 置为 `in_progress`、写入 `timeline[]` 阶段 5 的 `start_time`。phase 5 每次编译后更新 `detail`（累计编译次数、失败报错数）；`steps[]` 字段保留用于承载编译循环内部子步骤，具体子步骤划分暂不启用。
 
-> 读取 [sourcecode-build-verify.md](sourcecode-build-verify/sourcecode-build-verify.md)，按阶段 4 交接的构建目标和配置执行验证。
+> **必须立即读取文件 `sourcecode-build-verify.md` 获取完整执行步骤。**
 
 **本阶段目标**：循环执行编译验证，直到编译成功或人工介入。
 
@@ -263,7 +266,7 @@ options:
 
 > 进入本阶段前，执行「压缩检测闸门」：读 migration-state.json、核验 phase 结构、打印状态头（当前阶段 6/6），并把 phase 6 置为 `in_progress`、写入 `timeline[]` 阶段 6 的 `start_time`。
 
-> 读取 [migration-summary.md](migration-summary/migration-summary.md) 生成报告与 patch。
+> **必须立即读取文件 `migration-summary.md` 获取完整执行步骤。**
 
 **本阶段目标**：汇总整个迁移过程，生成结构化总结报告，各阶段执行时长**从 migration-state.json 的 `timeline[]` 各项 `start_time`/`end_time` 读取**，报告还包含修改文件清单及修改点描述、重要提示与建议；并生成 patch 文件（含源码 + 构建配置改动，排除 `.so`/`.a` 等二进制文件）供归档与跨环境应用。
 

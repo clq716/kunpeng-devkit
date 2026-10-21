@@ -21,50 +21,6 @@
 
 # 使用流程
 
-按下方命令执行脚本，先看标准输出中的 JSON 摘要。`stage_complete=true` 时返回检查结论和报告位置；`needs_detail=true` 时，按问题读取对应报告或参考文档。参数不明确时先查看 `--help`；执行失败先检查错误摘要和相关报告、日志，仅在怀疑实现问题时查看对应脚本源码。已有有效结果的检查无需重复执行。
-
-## 固定检查脚本
-
-首先直接执行以下命令：
-
-```bash
-python3 "$SKILL_DIR/environment-prepare/scripts/check_environment.py" \
-  --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"
-```
-
-- **路径要求**：工程目录必须存在；工作目录与工程目录互不包含，脚本可创建工作目录及报告、日志子目录。
-- **可选参数**：
-  - `--build-system <bazel|cmake|make|blade|scons>`：指定构建系统，省略时自动识别。
-  - `--toolchain-path <PATH>`：工具链目录或 CMake 工具链文件，路径必须存在。
-  - `--target-arch <aarch64|arm64|x86_64|amd64>`：目标架构，默认 `aarch64`。
-  - `--timeout <秒>`：单条检查命令的超时，默认 `10`，须大于 0。
-  - `--max-files <数量>`：文件遍历上限，默认不限制；须大于 0，超过上限时报错，不返回截断结果。
-- **退出码**：`0` 检查完成；`2` 参数或路径错误；`1` 运行异常。
-- **失败处理**：非 0 退出时，stdout 为 `{"execution_status":"failed","error":"错误原因"}`。先处理 `error`，不要将已有报告作为本次成功结果；修复后重跑。
-- **标准输出 JSON 摘要格式**：
-  ```json
-  {
-    "execution_status": "completed",
-    "stage_complete": true,
-    "needs_detail": false,
-    "build_system": "cmake",
-    "issue_count": 0,
-    "pending_count": 0,
-    "replacement_scope": "fixed_checks_only",
-    "scope_review_count": 0,
-    "major_issues": [],
-    "next_action": "固定检查完成，无待确认项；输出检查结论及报告位置。",
-    "reports": {
-      "json": "$WORK_DIR/reports/environment_result.json",
-      "environment": "$WORK_DIR/reports/environment_check_report.md",
-      "pending": "$WORK_DIR/reports/stage_1_pending_items.md"
-    }
-  }
-  ```
-- **产物落盘**：脚本生成 `$WORK_DIR/reports/environment_check_report.md`、`$WORK_DIR/reports/stage_1_pending_items.md` 和 `$WORK_DIR/reports/environment_result.json`。
-- **状态说明**：`execution_status=completed` 表示脚本执行完成；`stage_complete=true` 表示已选定构建系统，且固定检查无待确认项、无范围复核项，不代表项目已编译通过。
-- `major_issues` 最多展示 5 条问题，完整问题见待确认项清单。配置文件读取不完整时，查看 JSON 中的 `build_system.unresolved`；其他问题按下文第 1～5 节处理，需要用户决策的项留待阶段 3 确认，修复后重跑检查。
-
 ## 1. 收集系统环境信息
 
 在 **鲲鹏目标环境** 收集基线信息：gcc 版本、glibc 版本、内核版本、操作系统发行版并记录。
