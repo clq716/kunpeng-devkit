@@ -251,7 +251,7 @@ Skill 会在 workspace 根目录同级创建专用工作目录（不污染源码
 
 ### Q: AI Migration Tool 未安装怎么办？
 
-阶段 4 扫描前会先检查用户提供的 `AI_MIGRATION_DIR`，再查找工作目录中的 Kunpeng 工具包。均未找到时，Skill 会先按默认配置自动尝试 AI Migration Tool 直链下载；只有直链下载、解压或校验失败后，才通过 `AskUserQuestion` 让你选择：手动提供已有路径 / 重试或手动下载工具包 / 中止。工具包就绪后，直接通过 `${AI_MIGRATION_DIR}/ai-migration porting src-mig` 执行源码扫描，不再执行额外的扫描组件下载步骤。
+阶段 4 扫描前由 `source-migration-scan/scripts/ai_migration_tool.py ensure` 依次检查用户提供的目录、`AI_MIGRATION_DIR` 和工作目录中的 Kunpeng 工具包。均未找到时，脚本会按默认配置自动尝试 AI Migration Tool 直链下载并校验；只有下载、解压或校验失败后，才通过 `AskUserQuestion` 让你选择重试或手动下载工具包 / 中止；已有工具包目录可通过 Other/其他的自定义输入提供。也可提前把工具包目录设为 `AI_MIGRATION_DIR`，或把下载好的 `.tar.gz` 交给 Skill（脚本 `--archive` 参数）。工具包就绪后，通过 `ai_migration_tool.py scan` 执行源码扫描与报告汇总。
 
 ### Q: 私有仓库依赖无 ARM 版本怎么办？
 
@@ -270,6 +270,8 @@ cpp-kunpeng-migration/
 │   └── migration-state-template.json                 # 迁移状态文件模板（migration-state.json）
 ├── environment-prepare/                              # 阶段 1 子 Skill：环境检测与准备
 │   ├── environment-prepare.md
+│   ├── scripts/
+│   │   └── check_environment.py                      # 环境及构建工具检查脚本
 │   ├── references/
 │   │   ├── build-tools-reference.md                  # 构建工具下载链接
 │   │   ├── bazel-handling.md                         # Bazel 构建系统处理
@@ -280,6 +282,8 @@ cpp-kunpeng-migration/
 │       └── pending-items-template.md                 # 待确认项模板
 ├── dependency-analysis/                              # 阶段 2 子 Skill：依赖分析与 ARM 兼容性探测
 │   ├── dependency-analysis.md                        # 依赖分析子 Skill 主控
+│   ├── scripts/
+│   │   └── analyze_dependencies.py                   # 依赖收集、实际引用判断与兼容性探测脚本
 │   ├── references/
 │   │   ├── repo-analysis-flow.md                     # 单仓库分析闭环步骤
 │   │   ├── compat-and-binary-detect.md               # 通用 Kunpeng 兼容性探测 + 预编译二进制识别
@@ -289,9 +293,10 @@ cpp-kunpeng-migration/
 │       ├── kunpeng_confirmed_template.md             # ARM 适配确认清单模板（首次使用复制到 $WORK_DIR 作可写实例）
 │       └── report-template-example.md                # 报告输出模板
 ├── source-migration-scan/                            # 阶段 4 子 Skill：源码迁移扫描与适配
-│   ├── source-migration-scan.md                      # 完整扫描 + 适配流程
+│   ├── source-migration-scan.md                      # 扫描入口，按问题类别读取适配说明
+│   ├── scripts/
+│   │   └── ai_migration_tool.py                      # AI Migration Tool 查找、下载、校验与调用脚本
 │   ├── references/
-│   │   ├── ai-migration-tool.md                      # AI Migration Tool 获取与调用说明
 │   │   ├── build-system-flags.md                     # 构建系统编译标志适配
 │   │   ├── inline-asm-migration.md                   # 内联汇编迁移
 │   │   ├── intrinsics-migration.md                   # intrinsics 指令迁移
