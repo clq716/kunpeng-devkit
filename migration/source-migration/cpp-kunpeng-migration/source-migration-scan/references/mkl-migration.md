@@ -152,14 +152,14 @@ endif
 3. **无需修改函数调用**：参考案例 2，仅切换链接库
 4. **按 `MKL_STRATEGY` 应用案例 3**：KML 或 OpenBLAS 对应构建系统配置
 5. **检查 MKL 专有扩展**：若代码使用 `mkl_malloc` 等扩展，按上表替换
-6. **验证**：双架构编译通过（参考 [source-migration-scan.md](source-migration-scan.md) 4.3 节）
+6. **验证**：双架构编译通过（参考 [阶段 5 编译验证](../../sourcecode-build-verify/sourcecode-build-verify.md)）
 
 ## 失败处置
 
 | 现象 | 处置 |
 |------|------|
 | 链接报 `undefined reference to cblas_sgemm` | 确认 `-L` 路径正确；KML 检查 `libkml_blas.so` 是否安装；OpenBLAS 检查 `libopenblas.so` |
-| KML 头文件找不到 | 检查 4.2.5.1(a) 是否成功安装；KML 默认路径 `/usr/local/kml/include/` |
+| KML 头文件找不到 | 核对本页 KML 安装步骤及实际 include 路径 |
 | OpenBLAS 头文件找不到 | 包管理器安装路径通常在 `/usr/include/aarch64-linux-gnu/`；源码安装则在 `/usr/local/openblas/include/` |
 | x86 侧编译报 `cblas_sgemm` 未定义 | 检查 `__aarch64__` 分支是否正确隔离，x86 侧应仍链接 `-lmkl_rt` |
 | 使用了 `mkl_malloc` 等专有扩展 | 参考「MKL 专有扩展接口处理」表手动替换 |

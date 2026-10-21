@@ -7,18 +7,20 @@
 | 方向 | 项 | 说明 |
 |------|----|------|
 | 输入 | DevKit 报告条目 | `PortingCategory.INTRINSICS` 或 `INTRINSICS_LIBRARY` + 文件路径 + 行号 + 函数名 |
-| 输入 | `AVX_STRATEGY` | 阶段 2 用户决策（`ksl` / `neon` / `disable`） |
+| 输入 | `AVX_STRATEGY` | 阶段 3 用户决策（`ksl` / `neon` / `disable`） |
 | 输出 | 源码修改 | x86 侧保留；鲲鹏侧按策略分支 |
 
 ## 三种策略与 `AVX_STRATEGY` 的对应关系
 
 | `AVX_STRATEGY` | 推荐策略 | 适用场景 |
 |----------------|---------|---------|
-| `ksl` | 4.2.3.1(a) avx2ki 兼容层 | 改造成本最低，KSL 覆盖大多数 `_mm*` 函数 |
-| `neon` | 4.2.3.1(b) NEON 手写 + 4.2.3.2 策略 A | 性能最优，无 KSL 依赖 |
-| `disable` | 4.2.3.2 策略 C | 仅适用于可选的性能优化路径，核心功能不可用此策略 |
+| `ksl` | 案例 1：avx2ki 兼容层 | 改造成本最低，KSL 覆盖大多数 `_mm*` 函数 |
+| `neon` | 案例 2：NEON 手写；案例 4：策略 A | 无 KSL 依赖，性能取决于实现 |
+| `disable` | 案例 4：策略 C | 仅适用于可选的性能优化路径，核心功能不可用此策略 |
 
 ## 案例 1：avx2ki 兼容层（`AVX_STRATEGY=ksl`）
+
+报告含相关 Rule 且用户选择 ksl 时，先按 [工具调用：安装 KSL](../source-migration-scan.md#安装-ksl) 安装并读取 `reports/ksl_path.txt`，再用实际 KSL_INCLUDE / KSL_LIB 配置 aarch64 侧的头文件路径和 `-lavx2ki -lm` 链接选项。没有相关条目时不安装。
 
 avx2ki.h 是鲲鹏 KSL 提供的 x86 intrinsics 到 ARM NEON 的映射头文件，大多数 `_mm*` 函数均有对应映射。**原有 `_mm*` 调用代码无需修改**，仅切换头文件：
 
@@ -43,6 +45,16 @@ void process(const float* a, const float* b, float* out, int n) {
 ## 案例 2：手写 NEON 实现（`AVX_STRATEGY=neon`）
 
 不使用 avx2ki，改为引入 `<arm_neon.h>` 并将 `_mm*` 调用手动改写为 NEON `v*` intrinsics。
+
+NEON 头文件随 aarch64 GCC/Clang 工具链提供，无需安装 KSL。用项目实际编译器及目标参数，确认包含 `arm_neon.h` 的简单 NEON 运算可以编译。下面仅以本机 aarch64 `cc` 为例；项目使用编译器包装器或交叉编译参数时，沿用项目的实际调用方式：
+
+```bash
+printf '%s\n' '#include <arm_neon.h>' \
+  'float32x4_t test(float32x4_t a, float32x4_t b) { return vaddq_f32(a, b); }' \
+  | cc -x c - -c -o /dev/null
+```
+
+NEON 方案不添加 avx2ki 链接选项；256 位 AVX 通常需拆为两组 128 位运算。
 
 ### 常见映射对照
 
@@ -171,7 +183,7 @@ void register_simd_optimizer() {
    - `neon` → 案例 2
    - 函数不在 avx2ki 覆盖范围 → 案例 3
 4. **如需完整策略选择** → 案例 4（A/B/C 三选一）
-5. **验证**：双架构编译通过（参考 [source-migration-scan.md](source-migration-scan.md) 4.3 节）
+5. **验证**：双架构编译通过（参考 [阶段 5 编译验证](../../sourcecode-build-verify/sourcecode-build-verify.md)）
 
 ## 失败处置
 
