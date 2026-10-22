@@ -1,4 +1,6 @@
 {
+  "task_id": "<TASK_ID，如 myproj-20261022-153000>",
+  "source_root": "<原始源码目录绝对路径>",
   "work_dir": "<WORK_DIR 绝对路径>",
   "overall_goal": {
     "description": "<用一句话描述本次迁移任务，须注明要编译的主要产物作为目标，如：将 foo-1.2.3 从 x86_64 迁移到鲲鹏 aarch64，实现双架构兼容构建，aarch64 下编译产出 foo 可执行文件与 libfoo.so>"

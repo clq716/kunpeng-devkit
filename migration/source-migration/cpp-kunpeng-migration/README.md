@@ -232,7 +232,7 @@ Skill 启动后会自动按六阶段流程执行。**关键交互点在阶段 3*
 
 ## 输出产物
 
-Skill 会在 workspace 根目录同级创建专用工作目录（不污染源码树），目录名为 `<workspace>-arm-migration`。迁移完成后，最终交付物保存在其中的 `output/` 下：
+Skill 使用固定任务根目录 `/opt/kunpeng-migration/source-migration/cpp-kunpeng-migration/tasks`，每次迁移按 `<项目名>-<YYYYMMDD-HHMMSS>` 新建独立 taskId 子目录，启动时先把源码目录完整复制到该任务下的 `source/`，迁移全程只在副本上进行（原始源码目录不改动）。中断后可选择继续原 taskId 或新建任务。迁移完成后，最终交付物保存在任务目录的 `output/` 下：
 
 | 文件 | 说明 |
 |------|------|
