@@ -110,6 +110,7 @@ cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
 | 系统通用包（gflags、zlib、openssl、lz4、zstd、curl、leveldb、pthread 等）通过 `find_package`/`yum`/`apt` 安装 | 主流 Linux ARM 发行版均有对应包 |
 | 仓库内置二进制确认全部为**测试数据**（仅被测试框架引用，不链接进生产代码） | 不影响移植 |
 | 通用跨平台工具脚本（Perl/Python 脚本，如 lcov）确认无二进制依赖 | 脚本类工具无架构绑定 |
+| 存放在 `thirdparty`/`third_party` 等工程目录下，但未被项目构建配置加载和引用的闲置依赖包 | 不参与实际构建，无需迁移 |
 
 **只要符合上述任意一条，对应依赖在报告的所有章节中完全不出现。**
 

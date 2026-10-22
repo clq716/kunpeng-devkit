@@ -112,6 +112,8 @@ CMake 通过以下命令声明外部依赖，每种对应不同的来源类型�
 | `FetchContent_Declare` | `NAME`、`GIT_REPOSITORY`/`URL`、`GIT_TAG`/`URL_HASH` | 定位仓库地址和版本 |
 | `ExternalProject_Add` | `NAME`、`URL`/`GIT_REPOSITORY`、`CONFIGURE_COMMAND`、`BUILD_COMMAND` | 同上 + 检查构建命令架构标志 |
 
+> 注意：`third_party/`、`deps/` 等目录下若存在未被 `CMakeLists.txt` 或 `.cmake` 模块加载的闲置组件目录，直接忽略。
+
 ---
 
 ## 识别预编译二进制依赖
@@ -252,6 +254,8 @@ ls <项目根目录>/thirdparty/
 cat <项目根目录>/thirdparty/<组件名>/BUILD
 ```
 
+> 注意：`thirdparty/` 目录下常存放大量公共组件库，扫描时结合项目构建文件与源码引用情况，跳过未被项目实际加载和引用的闲置组件。
+
 Blade thirdparty 依赖的三种模式：
 
 | 模式 | BUILD 特征 | 依赖来源 | ARM 适配方式 |
@@ -370,6 +374,8 @@ Bazel 通过 `WORKSPACE` 文件声明外部依赖，三种规则对应不同来�
 | `git_repository` | `name`, `remote`, `tag`/`commit` | 定位依赖名称和版本 |
 | `http_archive` | `name`, `url`, `sha256` | 定位下载地址和完整性校验 |
 | `new_local_repository` | `name`, `path` | 定位本地路径 |
+
+> 注意：`thirdparty/`、`third_party/` 等工程目录下未被项目构建配置加载的本地依赖包属于闲置目录，直接忽略。
 
 ---
 

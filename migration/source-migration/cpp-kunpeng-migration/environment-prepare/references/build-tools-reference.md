@@ -80,7 +80,7 @@ scons --version  # 验证
 
 毕昇 JDK 是华为基于 OpenJDK 定制的高性能 OpenJDK 发行版，在 ARM 架构上进行了性能优化和稳定性增强，适用于 arm64 目标环境。毕昇 JDK 支持 JDK 8/11/17/21 四个 LTS 版本，支持 Linux/AArch64 和 Linux/x86_64 平台（本节仅列出 arm64 架构链接）。
 
-> **注意**：毕昇 JDK 要求系统 glibc 版本不低于 2.18。安装前请使用 `ldd --version` 确认系统 glibc 版本满足要求。
+> **注意**：毕昇 JDK 要求系统 glibc 版本不低于 2.18。安装前请结合 `environment_result.json` 中的 `environment.libc.version`（或执行 `ldd --version`）确认系统 glibc 版本满足要求。
 
 ### 下载链接
 
