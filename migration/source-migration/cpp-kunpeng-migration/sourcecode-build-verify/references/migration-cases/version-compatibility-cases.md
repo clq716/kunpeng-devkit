@@ -175,9 +175,6 @@ nm -D <主产物>.so | grep "__cxx11" | head -3   # 应与依赖库的 ABI 一�
 ldd <可执行文件>  # 确认无 undefined symbol
 ```
 
-**扫描规则：**
-（V 系列不填写扫描规则）
-
 ---
 
 ### V-02：protobuf 版本不兼容（protoc 与预生成 .pb.h 版本不一致）
@@ -219,9 +216,6 @@ C/C++ 项目使用 protobuf 且源码中包含预生成的 .pb.cc/.pb.h 文件�
 protoc --version
 # 确认版本与项目 .pb.cc 文件生成时使用的版本一致
 ```
-
-**扫描规则：**
-（V 系列不填写扫描规则）
 
 ---
 
@@ -302,9 +296,6 @@ grep -rn "%pure-parser\|YYLEX_PARAM\|%name-prefix\|%error-verbose" --include="*.
 grep -rn "void \* yyscanner" --include="*.ll" .
 ```
 
-**扫描规则：**
-（V 系列不填写扫描规则）
-
 ---
 
 ### V-04：Python 2 → 3 语法不兼容（`raise Exception, args` 旧语法报 SyntaxError）
@@ -336,9 +327,6 @@ raise Exception('message with %s' % var)
 grep -rn "raise [A-Z][A-Za-z]*," --include="*.py" <builder>/
 2to3 -w -f raise <builder>/
 ```
-
-**扫描规则：**
-（V 系列不填写扫描规则）
 
 ---
 
@@ -375,9 +363,6 @@ export PATH="$BAZEL_ENV_ROOT/bazel_env/bin:$PATH"
 npm install -g @bazel/bazelisk
 # 之后所有 bazel 命令自动使用 .bazelversion 指定的版本
 ```
-
-**扫描规则：**
-（V 系列不填写扫描规则）
 
 ---
 
@@ -447,9 +432,6 @@ AskUserQuestion({
 - ✅ 必须：执行所有可用的自动检测命令后，若仍有歧义，立即调用 `AskUserQuestion`
 - ✅ 必须：在询问中提供已检测到的信息，帮助用户做出准确判断
 
-**扫描规则：**
-（V 系列不填写扫描规则）
-
 ---
 
 ### V-07：Bazel `_solib_k8` 目录名硬编码，ARM 下为 `_solib_aarch64` 导致软链接/路径失效
@@ -513,9 +495,6 @@ grep -rn "_solib_k8\|k8-fastbuild\|k8-dbg\|k8-opt" --include="*.sh" --include="M
 ls bazel-bin/ | grep "_solib"
 # 期望：_solib_aarch64（ARM）或 _solib_k8（x86）
 ```
-
-**扫描规则：**
-（V 系列不填写扫描规则）
 
 ---
 
@@ -584,9 +563,6 @@ g++ -std=c++11 -I<build_envs>/latest/include -c memory_monitor.cc -o memory_moni
  #include <glog/logging.h>
 ```
 
-**扫描规则：**
-（V 系列不填写扫描规则）
-
 ---
 
 ### V-09：OpenSSL 1.0.x vs 1.1.x API 重命名导致链接失败
@@ -641,9 +617,6 @@ nm -D /usr/lib64/libcrypto.so.10 | grep "sk_num"
 相关改动涉及文件：
 - `.bazelrc`
 
-**扫描规则：**
-（V 系列不填写扫描规则）
-
 ---
 
 ### V-10：找不到 ARM 平台目标（`no such target '//platforms:is_aarch64'`）
@@ -694,8 +667,6 @@ config_setting(
 )
 ```
 
-> 平台定义通用模板另见 [bazel-dual-arch-pattern.md](../bazel-dual-arch-pattern.md) 层1。
-
 **快速排查：**
 ```bash
 # 确认项目内 config_setting 的定义与引用位置
@@ -710,9 +681,6 @@ grep -rn "is_aarch64\|config_setting" --include="BUILD" --include="*.bzl" .
 bazel query '//platforms:all'
 # 期望：输出包含 //platforms:linux_aarch64 和 //platforms:is_aarch64
 ```
-
-**扫描规则：**
-（V 系列不填写扫描规则）
 
 ---
 
