@@ -251,7 +251,7 @@ Skill 会在 workspace 根目录同级创建专用工作目录（不污染源码
 
 ### Q: AI Migration Tool 未安装怎么办？
 
-阶段 4 扫描前会先检查用户提供的 `AI_MIGRATION_DIR`，再查找工作目录中的 Kunpeng 工具包。均未找到时，Skill 会先按默认配置自动尝试 AI Migration Tool 直链下载；只有直链下载、解压或校验失败后，才通过 `AskUserQuestion` 让你选择：手动提供已有路径 / 重试或手动下载工具包 / 中止。工具包就绪后，直接通过 `${AI_MIGRATION_DIR}/ai-migration porting src-mig` 执行源码扫描，不再执行额外的扫描组件下载步骤。
+阶段 4 扫描前通过 `scripts/ai_migration_tool.sh` 定位工具包：先检查用户提供的 `AI_MIGRATION_DIR`，再查找工作目录中的 Kunpeng 工具包；均未找到时按默认配置自动尝试直链下载，只有直链下载、解压或校验失败后，才通过 `AskUserQuestion` 让你选择：手动提供已有路径 / 重试或手动下载工具包 / 中止。工具包就绪后，直接通过 `${AI_MIGRATION_DIR}/ai-migration porting src-mig` 执行源码扫描，不再执行额外的扫描组件下载步骤。
 
 ### Q: 私有仓库依赖无 ARM 版本怎么办？
 
@@ -275,6 +275,8 @@ cpp-kunpeng-migration/
 │   │   ├── bazel-handling.md                         # Bazel 构建系统处理
 │   │   ├── blade-handling.md                         # Blade 构建系统处理
 │   │   └── protobuf-version-check.md                 # protobuf 版本核对
+│   ├── scripts/
+│   │   └── check_environment.py                      # 环境及构建工具检测脚本
 │   └── assets/
 │       ├── environment-check-report-template.md      # 环境检测报告模板
 │       └── pending-items-template.md                 # 待确认项模板
@@ -290,8 +292,9 @@ cpp-kunpeng-migration/
 │       └── report-template-example.md                # 报告输出模板
 ├── source-migration-scan/                            # 阶段 4 子 Skill：源码迁移扫描与适配
 │   ├── source-migration-scan.md                      # 完整扫描 + 适配流程
+│   ├── scripts/
+│   │   └── ai_migration_tool.sh                      # AI Migration Tool 定位与下载脚本
 │   ├── references/
-│   │   ├── ai-migration-tool.md                      # AI Migration Tool 获取与调用说明
 │   │   ├── build-system-flags.md                     # 构建系统编译标志适配
 │   │   ├── inline-asm-migration.md                   # 内联汇编迁移
 │   │   ├── intrinsics-migration.md                   # intrinsics 指令迁移

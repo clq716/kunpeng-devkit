@@ -124,6 +124,8 @@ find "$REPO_PATH" -not -path "*/.git/*" -type f -executable \
   ! -name "*.sh" ! -name "*.py" ! -name "*.pl" | sort
 ```
 
+> `thirdparty/`、`third_party/` 等工程目录下未被项目构建配置加载和引用的闲置组件包，其中的二进制文件直接跳过，不进入架构检查与源码溯源。
+
 ---
 
 ## 2.2 判断二进制文件的目标架构
