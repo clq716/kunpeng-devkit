@@ -12,7 +12,7 @@ metadata:
 
 - **双架构兼容**：所有修改必须使项目**同时**支持 x86 和 鲲鹏架构 编译。通过 `#if defined(__aarch64__)` 宏或构建系统 `select()` 分支区隔，**不破坏原有 x86 能力**
 - **最小侵入**：优先修改构建配置而非源码；源码修改必须有架构宏保护
-- **非侵入式工作目录**：所有临时产物放到项目目录之外的专用工作目录，不污染源码树
+- **源码副本隔离**：先把用户指定的源码目录完整拷贝到固定工作目录，所有迁移操作只在副本上进行，原始源码目录不做任何修改
 - **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主 agent 在阶段 3 统一提问
 - **一次性信息收集**：所有需要用户提供的信息**在阶段 3 一次性问清楚**，不在后续流程中反复打断用户
 - **子仓库优先**：存在私有仓库依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
@@ -33,31 +33,39 @@ metadata:
 
 ## 工作目录约定
 
-**在开始任何操作前，先确定并创建统一工作目录**。工作目录放在 **project 根目录的同级**（不是项目子目录），不污染源码树。
+**在开始任何操作前，先确定任务目录并创建统一工作目录**。任务根目录固定为 `/opt/kunpeng-migration/source-migration/cpp-kunpeng-migration/tasks`，每次新建迁移都在这之下创建独立的 `taskId` 子目录；迁移全程只在任务目录内进行，原始源码目录不做任何修改。
 
 ```bash
-PROJECT_ROOT=<项目绝对路径>
-WORK_DIR="$(dirname $PROJECT_ROOT)/$(basename $PROJECT_ROOT)-arm-migration"
-mkdir -p $WORK_DIR/{reports,output,downloads,build,logs}
+TASKS_ROOT=/opt/kunpeng-migration/source-migration/cpp-kunpeng-migration/tasks
+SOURCE_ROOT=<用户给定源码目录绝对路径>
+TASK_ID="$(basename $SOURCE_ROOT)-$(date +%Y%m%d-%H%M%S)"   # 同名目录已存在时追加 -2、-3
+WORK_DIR="$TASKS_ROOT/$TASK_ID"
+mkdir -p $WORK_DIR/{source,reports,output,downloads,build,logs}
+PROJECT_ROOT="$WORK_DIR/source/$(basename $SOURCE_ROOT)"   # 后续阶段统一在副本上执行
 ```
+
+> `taskId` 规则：`<源码目录名>-<YYYYMMDD-HHMMSS>`；同一秒重复时追加 `-2`、`-3` 兜底，保证每个项目、每次迁移的目录都不同。`taskId` 同时写入 `migration-state.json` 的 `task_id` 字段，压缩恢复或中断重跑时以它为准。
 
 | 目录 | 用途 |
 |------|------|
+| `source/` | 用户指定源码目录的完整副本，**真正的迁移目录**（`PROJECT_ROOT` 指向此处） |
 | `reports/` | DevKit 扫描报告、依赖分析报告、修改清单 |
 | `output/` | 最终展示产物：总结报告、迁移 patch |
 | `downloads/` | 依赖源码包、Kunpeng 预编译库下载 |
 | `build/` | 第三方库临时编译安装目录 |
 | `logs/` | 每轮编译日志（`build_1.log`、`build_2.log`…） |
-| `backup/` | 源码备份压缩包（可选，启动时用户确认后创建） |
 
 ---
 
-## 源码备份（启动时询问，可选）
+## 任务复用（启动时检查）
 
-迁移流程启动时（工作目录创建后、阶段 1 开始前），主 agent 询问用户：「是否需要备份源码目录 `<源码目录绝对路径>`？」（地址不对时，用户可通过自定义输入给出正确的文件夹地址）
+源码拷贝前，扫描 `$TASKS_ROOT/*/migration-state.json`：若存在 `source_root` 与本次源码目录相同、且仍有 phase 未 `completed` 的任务，询问用户「继续 taskId=`<id>`（保留已有进度）/ 新建任务」。选择继续时沿用该 `taskId` 与 `WORK_DIR`，跳过源码拷贝直接恢复阶段；选择新建时按上述规则生成新 `taskId`。
 
-- **需要**：先创建 `$WORK_DIR/backup/`，再将源码目录整体打包压缩到该目录（tar.gz 或 zip，按运行环境选择），命名 `<源码目录名>-backup-YYYYMMDDHHMMSS`。完成后向用户输出备份文件路径；若 `$WORK_DIR` 位于源码目录内，须先将 `backup/` 排除（或改输出到源码目录外），避免递归打包。
-- **不需要**：直接进入阶段 1。
+---
+
+## 源码拷贝（启动时执行）
+
+迁移流程启动时（工作目录创建后、阶段 1 开始前），主 agent 把用户指定的源码目录 `<源码目录绝对路径>`（地址不对时，用户可通过自定义输入给出正确的文件夹地址）完整复制到 `$WORK_DIR/source/<源码目录名>`，复制时须保留隐藏文件（含 `.git`）、符号链接与权限，复制完成后将 `PROJECT_ROOT` 指向该副本。原始源码目录保持原样、不做任何修改，即天然备份；未复制 `.git` 会导致阶段 4/6 的 `git diff` 无法统计改动。
 
 ---
 
@@ -67,6 +75,8 @@ mkdir -p $WORK_DIR/{reports,output,downloads,build,logs}
 
 结构（JSON）：
 
+- `task_id`：本次迁移任务目录名（创建时填入，任务复用与压缩恢复时以此定位 `WORK_DIR`）
+- `source_root`：用户指定的原始源码目录绝对路径（用于识别同一项目的未完成任务）
 - `work_dir`：工作目录绝对路径（创建时填入）
 - `overall_goal`：`description`（一句话描述本次迁移任务，须注明要编译的主要产物作为目标，创建时从用户任务描述提炼）
 - `skill`：`main_skill_md`（主 SKILL 路径）/ `expected_phase_count: 3`
