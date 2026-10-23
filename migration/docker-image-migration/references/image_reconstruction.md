@@ -357,7 +357,7 @@ docker manifest inspect <BASE_IMAGE>
 ```
 
 - 有 `linux/arm64`：保存 tag/digest 与命令输出，进入 1.6.2。
-- 明确无 `linux/arm64`：先检索 [build_knowledge_reference.md](references/build_knowledge_reference.md) 的替代或版本升级方案；无方案时使用 `FAILED(NO_ARM64_SUPPORT)`。
+- 明确无 `linux/arm64`：先检索 [build_knowledge_reference.md](references/build_knowledge_reference.md) 的替代或版本升级方案（检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取）；无方案时使用 `FAILED(NO_ARM64_SUPPORT)`。
 - 认证失败、超时或 Registry 不可达：属于证据缺失，不得等同于“不支持 ARM64”。
 
 官方镜像族的最小构建探测边界统一见 `references/build_knowledge_reference.md`；最终报告仍需 manifest 或等价平台证据。
@@ -370,7 +370,7 @@ docker manifest inspect <BASE_IMAGE>
 | ---------------------------------------- | --------------- | ------------------------------------------------------------ |
 | 明确出现 `FROM <image>`                  | 基础镜像候选    | 记录为补充证据，并按 1.6.1 验证；不要假定 history 必然含 FROM |
 | `apt-get install -y <pkgs>`              | 系统包          | 提取包名，构建时替换 apt 源后重建                            |
-| `pip install <pkgs>`                     | Python 包       | 提取版本，查 [build_knowledge_reference.md](references/build_knowledge_reference.md) 检查兼容性 |
+| `pip install <pkgs>`                     | Python 包       | 提取版本，查 [build_knowledge_reference.md](references/build_knowledge_reference.md) 检查兼容性（检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取） |
 | `git clone <url>`                        | 源码下载        | 按 `GIT_HOSTS`、主 Skill 全局执行红线中的启动门禁第 4 项（软件包源）和 `AIRGAP_MODE` 决定重新拉取；不可达时再进入 阶段 3 提取 |
 | `WORKDIR` / `ENV` / `CMD` / `ENTRYPOINT` | 元信息          | 记录，完整还原                                               |
 | `COPY / ADD <src> <dst>`                 | 文件拷贝        | 标记来源，需从 x86 镜像提取或重新获取                        |
@@ -662,7 +662,7 @@ docker build --platform linux/arm64 \
 
 **失败处理**：
 
-1. 出现失败或准备判定 `FAILED(...)` 前，必须先按 `failure_reason` 检索 `references/build_knowledge_reference.md` 对应章节，并记录命中章节号。
+1. 出现失败或准备判定 `FAILED(...)` 前，必须先按 `failure_reason` 检索 `references/build_knowledge_reference.md` 对应章节，并记录命中章节号。检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取。
 2. 仅当“检索无可用方案”或“已按方案尝试仍失败”时，才允许写 `FAILED(...)` 结论。
 3. 每次失败结论必须在报告中最少记录：失败命令与退出码、关键日志、检索章节、已尝试修复动作。
 
