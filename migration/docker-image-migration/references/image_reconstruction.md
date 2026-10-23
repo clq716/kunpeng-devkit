@@ -16,10 +16,10 @@
 
 **输出**：
 
-- `COLLECTED_DATA` 指向的 manifest/history/layer；
-- `arm_builds_<YYYYMMDD>/analysis/<project>/decision_matrix.md`；
-- `arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.arm64`；
-- `build_reports/<project>.json`。
+- 单镜像采集产物、决策矩阵：`arm_builds_<YYYYMMDD>/analysis/<project>/`；批量 Worker：`tasks/<task_id>/analysis/`
+- 单镜像 Dockerfile：`arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.arm64`；批量 Worker：`tasks/<task_id>/dockerfiles/Dockerfile.arm64`
+- 单镜像报告：`build_reports/<project>.json`；批量 Worker：`tasks/<task_id>/build_reports/<task_id>.json`
+- 批量 Worker 仅在确需离线提取时把资源写入 `tasks/<task_id>/build_context/offline_resources/`，并从构建上下文根下用相对路径引用；控制器复制的输入上下文位于 `build_context/`
 
 **阶段顺序**：
 
@@ -69,7 +69,8 @@ COLLECTED_DATA:
 
 ```text
 检查用户是否提供了以下采集产物（每个镜像一个子目录，子目录名为 `safe_name`，见 1.5）：
-  <output_dir>/<safe_image_name>/
+<analysis_dir>/<safe_image_name>/
+单镜像 `<analysis_dir>` 对应 `arm_builds_<date>/analysis/<project>`；批量 Worker 使用 `tasks/<task_id>/analysis`。
     manifest.json        ← 镜像 manifest（架构/OS/ENV/CMD/layers）
     history.json         ← 构建层历史（每层 RUN/COPY 命令）
     layer.json           ← 容器内环境成分（pip 包/apt 包/系统信息等）
@@ -496,7 +497,7 @@ ${AI_MIGRATION_DIR}/ai-migration image-migration layout \
 docker image inspect <SOURCE_IMAGE> >/dev/null 2>&1 || \
   docker pull --platform linux/amd64 <SOURCE_IMAGE>
 CID=$(docker create --platform linux/amd64 <SOURCE_IMAGE>)
-docker cp $CID:<CONTAINER_PATH> <LOCAL_BUILD_CONTEXT_PATH>
+docker cp $CID:<CONTAINER_PATH> <OFFLINE_RESOURCES_DIR>
 docker rm $CID
 # 仅当该镜像由本次任务拉取且未被其他任务使用时，才可清理：docker rmi <SOURCE_IMAGE>
 ```
@@ -579,7 +580,7 @@ ENV DISPLAY=:99 JAVA_HOME=/usr/lib/jvm/... <其他>
 
 # [COPY-FROM-X86] 内网资源（阶段 3 提取）
 WORKDIR <工作目录>
-COPY _build_context/<project>/ ./<project>/
+COPY offline_resources/<相对资源路径> ./<project>/
 
 # [FIX-TORCH] CPU-only（来自 layer.python.installed_packages）
 # [DELETE-CUDA-PKG] 删除 nvidia-* 等
@@ -621,10 +622,24 @@ CMD ["<原始启动命令>"]
 
 ### 4.5 输出路径
 
+单镜像：
+
 ```text
 arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.arm64
 arm_builds_<YYYYMMDD>/analysis/<project>/decision_matrix.md
+build_reports/<project>.json
 ```
+
+批量 Worker：
+
+```text
+tasks/<task_id>/dockerfiles/Dockerfile.arm64
+tasks/<task_id>/analysis/decision_matrix.md
+tasks/<task_id>/build_reports/<task_id>.json
+tasks/<task_id>/build_context/offline_resources/  # 仅存在需离线提取资源时
+```
+
+Worker 的离线资源路径必须位于 `build_context/offline_resources/`，该路径位于任务 Docker build context 内；归档 Dockerfile 写入 `dockerfiles/Dockerfile.arm64` 并在构建前同步为 `build_context/Dockerfile.arm64`，其 COPY 源路径须与离线资源相对路径一致。
 
 ---
 

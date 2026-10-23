@@ -8,9 +8,51 @@
 
 知识条目应尽量包含：**症状、适用条件、原因、修复、验证、风险/回退**。示例中的版本、镜像站和下载地址必须结合当前环境验证，不得直接视为长期有效事实。
 
-6. 检索本文件必须遵循「检索协议（3 步）」：先读检索目录，再 grep 定位，最后只读条目；禁止全文读取。
+## 目录
 
-本文件已按 12 个问题领域打 tag。Agent 检索必须遵循：
+- [1. 快速失败判定（直接跳过，不修复）](#1-快速失败判定)
+- [2. 镜像源替换（必做）](#2-镜像源替换)
+- [3. apt / 系统包错误](#3-apt--系统包错误)
+- [4. pip / Python 错误](#4-pip--python-错误)
+- [5. CUDA / GPU 包处理](#5-cuda--gpu-包处理)
+- [6. 架构关键词与 native 库](#6-架构关键词与-native-库)
+- [7. Java / Maven / Gradle 错误](#7-java--maven--gradle-错误)
+- [8. Node.js / npm 错误](#8-nodejs--npm-错误)
+- [9. 浮点精度差异（ARM64 特有）](#9-浮点精度差异)
+- [10. 测试快照不匹配](#10-测试快照不匹配)
+- [11. 测试/构建超时（ARM64 性能差异）](#11-测试构建超时)
+- [12. Rust / Cargo 错误](#12-rust--cargo-错误)
+- [13. Ruby / Gem 错误](#13-ruby--gem-错误)
+- [14. C++ / CMake 错误](#14-c--cmake-错误)
+- [15. PHP / Composer 错误](#15-php--composer-错误)
+- [16. Docker / 环境错误](#16-docker--环境错误)
+- [16.1 docker-container Builder 运行镜像不可用](#161-docker-container-builder-运行镜像不可用)
+- [17. 系统工具缺失](#17-系统工具缺失)
+- [18. C 扩展 / native 库降级](#18-c-扩展--native-库降级)
+- [19. Dockerfile 编写原则](#19-dockerfile-编写原则)
+- [20. 构建命令速查](#20-构建命令速查)
+- [20.1 容器 DNS 解析失败](#201-容器-dns-解析失败)
+- [21. 运行时测试分层策略](#21-运行时测试分层策略)
+- [22. 增量 patch 镜像（避免全量重建）](#22-增量-patch-镜像)
+- [23. 磁盘管理](#23-磁盘管理)
+- [24. 大文件下载失败 / 构建容器 OOM](#24-大文件下载失败--构建容器-oom（exit-code-8--137）)
+- [25. ca-certificates 缺失 / apt HTTPS 源兜底](#25-ca-certificates-缺失--apt-https-源兜底)
+- [26. apt 镜像源替换不成功](#26-apt-镜像源替换不成功（403--404--不可用）)
+- [27. keyserver 不可达 / GPG 密钥获取失败](#27-keyserver-不可达--gpg-密钥获取失败)
+- [28. Erlang / RabbitMQ 兼容性](#28-erlang--rabbitmq-兼容性)
+- [29. Docker 18.09 兼容性约束](#29-docker-1809-兼容性约束)
+- [30. 多阶段构建：替换 JDK / Erlang 运行时](#30-多阶段构建：替换架构依赖的-jdk--erlang--语言运行时)
+- [31. 业务二进制替换：官方 aarch64 发行版](#31-业务二进制替换：使用官方-aarch64-发行版替换整个应用)
+- [32. QEMU 模拟性能陷阱](#32-qemu-模拟性能陷阱)
+- [33. 网络隔离环境下的二进制获取](#33-网络隔离环境下的二进制获取)
+- [34. multi-stage：处理不透明 COPY 层](#34-multi-stage-构建模式：处理不透明-copy-层的-jdk-依赖)
+- [35. 构建修复决策树（速查）](#35-总结：image_reconstruction-构建修复决策树)
+- [36. Dockerfile 语法陷阱](#36-dockerfile-语法陷阱)
+- [37. 闭源软件 ARM64 替代方案模式](#37-闭源软件-arm64-替代方案模式)
+- [38. 版本升级解锁 ARM64 支持](#38-版本升级解锁-arm64-支持（version-bump-strategy）)
+- [39. Debian 发行版兼容性问题](#39-debian-发行版兼容性问题)
+- [40. 构建策略优化](#40-构建策略优化)
+- [附录：failure_reason 枚举](#附录：failure_reason-枚举)
 
 ```
 1. grep -n "^## 检索目录" <本文件>   # 定位并读目录区（至下一个 "^## "；tag 分组 + §章号 + grep 关键词，无行号）
@@ -177,7 +219,7 @@
 > 未打 tag 的 `###`（如「识别」「修复」「场景」）为章节骨架子节，读所在章节即可。
 ---
 
-## 1. 快速失败判定 [strategy]
+## 1. 快速失败判定
 
 > **STEP 0: 在应用以下快速失败规则前，必须先检索本文档其余章节**，确认报错条件是否有已知修复方案：
 >
@@ -200,9 +242,9 @@
 
 ---
 
-## 2. 镜像源替换 [mirror]
+## 2. 镜像源替换
 
-### [network][mirror][base-image]2.1 镜像拉取优先级
+### 2.1 镜像拉取优先级
 
 **基础镜像（FROM 行）** 按以下顺序尝试，第一个成功则停止：
 
@@ -216,7 +258,7 @@
 
 **每个 ARM64 Dockerfile 的第一个 RUN 层必须替换语言/系统包源**，否则下载速度不可接受。
 
-### [mirror]2.2 操作系统 apt 源
+### 2.2 操作系统 apt 源
 
 | OS                       | 必须替换为                                                   |
 | ------------------------ | ------------------------------------------------------------ |
@@ -265,7 +307,7 @@ RUN echo "deb https://mirrors.aliyun.com/debian-archive/debian buster main contr
     && echo "Acquire::Check-Valid-Until false;" > /etc/apt/apt.conf.d/99no-check-valid
 ```
 
-### [mirror]2.3 语言包源
+### 2.3 语言包源
 
 | 语言                 | 镜像源                                                       |
 | -------------------- | ------------------------------------------------------------ |
@@ -274,7 +316,6 @@ RUN echo "deb https://mirrors.aliyun.com/debian-archive/debian buster main contr
 | Rust (cargo)         | `sparse+https://rsproxy.cn/index/`                           |
 | PHP (Composer)       | `https://mirrors.aliyun.com/composer/`                       |
 | Java (Maven)         | 阿里云 central mirror（见本节模板）                          |
-| Go (module)          | `https://goproxy.cn,direct`（Go 1.12 仅支持单 URL，无 fallback） |
 | Ruby (gem)           | `https://mirrors.aliyun.com/rubygems/`                       |
 | DevKit RPM (Kunpeng) | `https://mirrors.huaweicloud.com/kunpeng/archive/DevKit/Packages/Kunpeng_DevKit/` |
 
@@ -308,24 +349,11 @@ RUN mkdir -p ~/.m2 && cat > ~/.m2/settings.xml << 'EOF'
 EOF
 ```
 
-**Go GOPROXY 模板**：
-
-```dockerfile
-# Go 1.13+（支持逗号分隔 fallback）
-ENV GOPROXY=https://goproxy.cn,direct
-ENV GOSUMDB=off
-
-# Go 1.12（仅支持单 URL，不支持 fallback）
-ENV GOPROXY=https://goproxy.cn
-```
-
-> 若 goproxy.cn 的校验和与官方 sumdb 不一致，需 `GONOSUMCHECK=*` 或删除 go.sum 重新生成。
-
 ---
 
-## 3. apt / 系统包错误 [build-tool][mirror]
+## 3. apt / 系统包错误
 
-### [mirror][build-tool]`E: Unable to locate package`
+### `E: Unable to locate package`
 
 - **原因**：包名含 `:amd64` 后缀，或使用了 x86_64 专属包名
 - **修复**：去掉 `:amd64` 后缀；`binutils-x86-64-linux-gnu` → `binutils`
@@ -340,19 +368,19 @@ gcc-N-base:amd64          → gcc
 libasan5:amd64            → libasan8（或对应 arm 版本）
 ```
 
-### [mirror][build-tool]`Release file does not have a Release` / `404 Not Found` (apt update)
+### `Release file does not have a Release` / `404 Not Found` (apt update)
 
 - **原因 A**：Debian buster EOL，默认源已下线
 - **修复 A**：换阿里云归档源 + `Acquire::Check-Valid-Until false`（见 2.1 模板）
 - **原因 B**：Debian bullseye security 源失效
 - **修复 B**：`sed -i '/security/d' /etc/apt/sources.list`
 
-### [mirror][tls][build-tool]`No system certificates available` (apt update HTTPS 源)
+### `No system certificates available` (apt update HTTPS 源)
 
 - **原因**：容器初始无 ca-certificates，HTTPS 源不可用
 - **修复**：先用 `http://` 源安装 ca-certificates，再换 HTTPS
 
-### [mirror][build-tool]apt 源被 nodesource 脚本重置
+### apt 源被 nodesource 脚本重置
 
 - **原因**：安装 Node.js 时 nodesource 脚本重写 apt 源
 - **修复**：不用 nodesource 脚本，直接从 npmmirror 镜像站下载官方 arm64 tar 包（国内访问快）：
@@ -367,7 +395,7 @@ RUN curl -fsSL --max-time 300 --retry 3 \
     && rm /tmp/node.tar.gz && node --version
 ```
 
-### [network][mirror][tls][build-tool]Docker CE 安装 SSL 握手失败（`SSL handshake failed` / `GPG key fetch failed`）
+### Docker CE 安装 SSL 握手失败（`SSL handshake failed` / `GPG key fetch failed`）
 
 - **原因**：国内网络访问 `download.docker.com` 或 `get.docker.com` TLS 握手失败
 - **修复**：改用 `docker.io`（Ubuntu 官方 apt 源内置包），功能完全等价：
@@ -383,9 +411,9 @@ RUN apt-get update && apt-get install -y docker.io docker-compose \
 
 ---
 
-## 4. pip / Python 错误 [rebuild]
+## 4. pip / Python 错误
 
-### [rebuild]`error: externally-managed-environment`
+### `error: externally-managed-environment`
 
 - **原因**：PEP 668，Debian bookworm 上系统 Python 受保护
 - **修复**：加 `--break-system-packages`；或改用 venv：
@@ -394,17 +422,17 @@ RUN apt-get update && apt-get install -y docker.io docker-compose \
 RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install ...
 ```
 
-### [rebuild]`no such option: --break-system-packages`
+### `no such option: --break-system-packages`
 
 - **原因**：pip 版本 < 22.1
 - **修复**：去掉该选项；或先 `pip install --upgrade pip`
 
-### [rebuild][runtime-version]`could not find a version that satisfies the requirement`
+### `could not find a version that satisfies the requirement`
 
 - **原因**：pip 包无 ARM64 wheel
 - **修复**：`--no-binary :all:` 从源码构建；或降/升版本找有 aarch64 wheel 的版本
 
-### [rebuild]`pip install -e .` 导致大依赖重新解析（耗时数十分钟）
+### `pip install -e .` 导致大依赖重新解析（耗时数十分钟）
 
 - **修复**：先单独安装大包，再用 `--no-deps` 只注册包：
 
@@ -413,7 +441,7 @@ RUN pip3 install "torch==2.6.0" ...   # 先单独安装
 RUN pip3 install -e . --no-deps       # 只注册，不重新解析
 ```
 
-### [rebuild][runtime-version]`deadsnakes PPA` 不支持 ARM64（Python 3.7-3.12）
+### `deadsnakes PPA` 不支持 ARM64（Python 3.7-3.12）
 
 - **原因**：`ppa:deadsnakes/ppa` 仅发布 x86_64 deb，ARM64 无法通过 apt 安装非系统默认版本
 - **修复方案 A**（推荐）：使用系统自带 Python 版本（Ubuntu 22.04 → python3.10，Ubuntu 24.04 → python3.12）
@@ -429,7 +457,7 @@ RUN wget -O python.tar.xz "https://www.python.org/ftp/python/${PYTHON_VERSION%%[
 
 > 源码编译耗时 **10-20 分钟**，仅在必须使用特定版本时采用
 
-### [network][rebuild]Poetry / pip bootstrap 脚本超时（`install.python-poetry.org` / `bootstrap.pypa.io`）
+### Poetry / pip bootstrap 脚本超时（`install.python-poetry.org` / `bootstrap.pypa.io`）
 
 - **原因**：官方 bootstrap 脚本依赖特定 CDN，网络不稳定时易超时
 - **修复**：
@@ -443,35 +471,9 @@ RUN python3.7 -m ensurepip && python3.7 -m pip install --upgrade pip \
     -i https://mirrors.aliyun.com/pypi/simple/
 ```
 
-### [rebuild][runtime-version]requirements.txt 锁定版本在 ARM64 无 wheel（版本解锁）
-
-- **症状**：旧版 `requirements.txt` 锁定的版本仅提供 x86 wheel（如 `cryptography==2.4.2`），ARM64 上安装失败或被强制源码编译
-- **修复**：解除版本锁定（删除版本号），让 pip 为 ARM64 选择兼容版本：
-
-```text
-- cryptography==2.4.2
-+ cryptography
-```
-
-- **注意**：跨大版本升级（如 cryptography 2.x → 47.x）需同步升级 pyOpenSSL、cffi 等关联依赖；属依赖基线变更，须保存 diff 并验证
-
-### [native-module][rebuild]C 扩展包编译失败（`zstandard` / `psycopg2` 等需要 C 编译器）
-
-- **原因**：包无 ARM64 wheel，需源码编译，但基础镜像缺少编译链
-- **修复**：
-
-```dockerfile
-RUN apt-get install -y build-essential python3-dev libpq-dev
-```
-
-### [rebuild][runtime-version][base-image]pyenv 安装的旧版 Python（3.6 等）在 ARM64 不可用
-
-- **症状**：源镜像通过 pyenv 安装 Python 3.6，ARM64 上无对应预编译二进制
-- **修复**：迁移到系统 Python（Ubuntu 22.04 → 3.10/3.11）并重新验证；必须使用特定版本时参考上文源码编译方案
-
 ---
 
-## 5. CUDA / GPU 包处理 [native-module]
+## 5. CUDA / GPU 包处理
 
 **默认鲲鹏 CPU 场景不使用 NVIDIA GPU，以下包按配置移除**：
 
@@ -512,9 +514,9 @@ LD_LIBRARY_PATH 中含 cuda 路径 → 删整行
 
 ---
 
-## 6. 架构关键词与 native 库 [native-module]
+## 6. 架构关键词与 native 库
 
-### [native-module]x86 native `.so` / ELF 二进制识别
+### x86 native `.so` / ELF 二进制识别
 
 以下情形判定为「深度绑定 x86 的 native 库」：
 
@@ -549,24 +551,24 @@ zip -j <jar_path> <aarch64_so_files>
 
 ---
 
-## 7. Java / Maven / Gradle 错误 [build-tool][rebuild]
+## 7. Java / Maven / Gradle 错误
 
-### [rebuild][runtime-version][build-tool]`Source option 6 is no longer supported. Use 7 or later`
+### `Source option 6 is no longer supported. Use 7 or later`
 
 - **原因**：pom.xml 中 `maven.compiler.source=1.6`，但 JDK 11+ 最低支持 Java 7
 - **修复**：`./mvnw install -Dmaven.compiler.source=8 -Dmaven.compiler.target=8 -DskipTests -q`
 
-### [rebuild][runtime-version][build-tool]`Detected Maven Version: 3.6.3 is not in the allowed range [3.9.0,)`
+### `Detected Maven Version: 3.6.3 is not in the allowed range [3.9.0,)`
 
 - **原因**：apt 默认安装的 Maven 版本过旧
 - **修复**：从阿里云镜像手动下载 Maven 3.9.x：`mirrors.aliyun.com/apache/maven/maven-3/3.9.x/`
 
-### [network][mirror][rebuild][build-tool]`wget 404`（Maven 下载）
+### `wget 404`（Maven 下载）
 
 - **原因**：阿里云 Apache Maven 镜像路径不对
 - **修复**：改用 `https://archive.apache.org/dist/maven/maven-3/...` 直接下载
 
-### [rebuild][build-tool]`java.lang.IllegalStateException: Cannot define class using reflection`
+### `java.lang.IllegalStateException: Cannot define class using reflection`
 
 - **原因**：Mockito 2.x 等老版本使用 `Unsafe.defineClass`，JDK 11+ 抛出异常
 - **修复**：安装 JDK 8 Temurin ARM64：
@@ -580,22 +582,22 @@ RUN curl -sL https://api.adoptium.net/v3/binary/latest/8/ga/linux/aarch64/jdk/ho
 ENV JAVA_HOME=/opt/java8
 ```
 
-### [rebuild][build-tool]`package com.sun.tools.javac does not exist` / `com.sun:tools` 依赖
+### `package com.sun.tools.javac does not exist` / `com.sun:tools` 依赖
 
 - **原因**：JDK 9+ 移除了 `tools.jar`
 - **修复**：同上，安装 JDK 8 Temurin ARM64（tools.jar 在 JDK 8 中可用）
 
-### [native-module][rebuild][build-tool]Android Build Tools（`aapt2`/`d8`/`R8`）host 架构不匹配
+### Android Build Tools（`aapt2`/`d8`/`R8`）host 架构不匹配
 
 - **原因**：项目锁定的 Build Tools 可能只提供与当前构建机不兼容的 host 二进制。
 - **处理**：先检查当前版本的实际制品、可升级版本和远程/原生构建方案；只有必需工具仍无可执行 ARM64 版本且无替代构建路径时，才使用 `status=FAILED, failure_reason=ARCH_INCOMPATIBILITY`。
 
-### [rebuild][build-tool][docker]Gradle daemon OOM（`Build daemon disappeared unexpectedly`）
+### Gradle daemon OOM（`Build daemon disappeared unexpectedly`）
 
 - **原因**：大型 Gradle 项目，Docker VM 内存有限，Kotlin 编译进程 OOM
 - **修复**：减少并发 `--parallel --max-workers=2`；排除不需要的模块 `-x :module:test`
 
-### [rebuild][build-tool][test-verify]构建成功但实为 mvn 失败（`exit 0` 但测试未执行）
+### 构建成功但实为 mvn 失败（`exit 0` 但测试未执行）
 
 - **原因**：使用了 `./mvnw install 2>&1 | tail -20`，管道吞掉退出码
 - **修复**：去掉管道，改用 `-q` 安静模式：
@@ -608,12 +610,12 @@ RUN ./mvnw install 2>&1 | tail -20
 RUN ./mvnw install -DskipTests -T 2C -q
 ```
 
-### [rebuild][build-tool]`application not found`（dotnet restore）
+### `application not found`（dotnet restore）
 
 - **原因**：`global.json` 锁定的 SDK 在目标环境不可用。
 - **修复**：先安装匹配 SDK，或在项目允许时调整 `global.json` 的版本/rollForward 策略并保存 diff。删除 `global.json` 会改变 SDK 选择规则，禁止作为默认修复。
 
-### [rebuild][build-tool]Gradle / Maven 构建缓存清理（避免 ARM64 跨架构缓存污染）
+### Gradle / Maven 构建缓存清理（避免 ARM64 跨架构缓存污染）
 
 - **原因**：宿主机 x86 构建产生的 Gradle/Maven 缓存被 COPY 到镜像内，ARM64 构建时读取导致二进制不兼容
 - **修复**：在 Dockerfile 中清除跨架构缓存：
@@ -628,7 +630,7 @@ RUN find ~/.m2/repository -name "_maven.repositories" -delete \
     && find ~/.m2/repository -name "*.lastUpdated" -delete 2>/dev/null || true
 ```
 
-### [rebuild][build-tool]Gradle Kotlin 编译器 `Failed to create Kotlin daemon`
+### Gradle Kotlin 编译器 `Failed to create Kotlin daemon`
 
 - **原因**：Kotlin daemon 在 ARM64 容器中 JVM 内存配置不足或守护进程超时
 - **修复**：
@@ -638,59 +640,30 @@ ENV GRADLE_OPTS="-Dorg.gradle.daemon=false -Dkotlin.daemon.jvm.options=-Xmx512m"
 RUN ./gradlew build -x test --no-daemon
 ```
 
-### [network][rebuild][runtime-version][build-tool]SDKMAN 安装的 JDK 在 ARM64 不可用（SDKMAN API 不可达）
-
-- **症状**：源镜像通过 SDKMAN 安装 x86 JDK，ARM64 环境下 SDKMAN API 无法访问
-- **修复**：改用 apt 安装等价 JDK：
-
-```dockerfile
-RUN apt-get install -y openjdk-17-jdk-headless
-# 或 openjdk-11-jdk / openjdk-8-jdk
-```
-
-> SDKMAN 网络不可达时，若该层与测试无关可直接跳过整层，勿在 ARM64 镜像中重试安装。
-
-### [rebuild][build-tool]Maven GPG 插件签名失败（无密钥）
-
-- **症状**：mvn 构建失败，GPG 插件尝试签名但环境无密钥
-- **修复**：`mvn test -Dgpg.skip=true`
-
-### [network][rebuild][build-tool]Gradle 依赖下载超时（`services.gradle.org` 重定向 GitHub Release）
-
-- **症状**：Gradle wrapper 发行版下载重定向到 GitHub Release 导致超时
-- **修复**：从 x86 源镜像提取 `~/.gradle/wrapper/dists` 中的 Gradle 发行版与依赖缓存复制到 ARM64 镜像（JAR 跨平台），仅删除 native `.so` 文件，Gradle 运行时会按平台重新提取：
-
-```dockerfile
-# 复用 x86 Gradle 缓存时仅删除 native 部分，保留 JAR 缓存
-RUN rm -rf ~/.gradle/caches/*/linux-amd64
-```
-
-> 与上文「Gradle / Maven 构建缓存清理」的区别：该条目适用于网络可达但缓存被污染的场景（删除问题文件后重新解析下载）；本条目适用于网络隔离场景（复用跨平台 JAR，仅删 native）。
-
 ---
 
-## 8. Node.js / npm 错误 [rebuild]
+## 8. Node.js / npm 错误
 
-### [mirror][rebuild]nodesource 安装后 apt 源被重置
+### nodesource 安装后 apt 源被重置
 
 - **修复**：绕过 nodesource，直接下载 arm64 tar 包（见 3 末尾模板）
 
-### [rebuild][test-verify]`deepEqual` 比较失败但数据"看起来完全相同"
+### `deepEqual` 比较失败但数据"看起来完全相同"
 
 - **原因**：ARM64 与 x86 浮点计算精度不同，末位数字有微小差异
 - **修复**：使用 `REGEN=1` 重新生成测试预期值（见 9）
 
-### [native-module][rebuild][test-verify]`Snapshot mismatched`（esbuild / bundler 跨架构差异）
+### `Snapshot mismatched`（esbuild / bundler 跨架构差异）
 
 - **原因**：esbuild 等工具在 ARM64 和 x86 上代码生成策略不同
 - **修复**：见 10
 
-### [rebuild][test-verify]`Test timed out in 30000ms`（ARM64 编译性能差异）
+### `Test timed out in 30000ms`（ARM64 编译性能差异）
 
 - **原因**：ARM64 上 WASM 编译等操作比 x86 慢 2-3 倍
 - **修复**：见 11
 
-### [network][rebuild][runtime-version]Node.js 各版本 ARM64 下载模板（npmmirror 加速）
+### Node.js 各版本 ARM64 下载模板（npmmirror 加速）
 
 `nodejs.org` 直连极慢，统一改用 `npmmirror.com`：
 
@@ -711,7 +684,7 @@ RUN curl -fsSL --max-time 300 --retry 3 \
     && rm /tmp/node.tar.gz && node --version
 ```
 
-### [rebuild]`npm install -g yarn` 在 Node 12 ARM64 失败（exit 1）
+### `npm install -g yarn` 在 Node 12 ARM64 失败（exit 1）
 
 - **原因**：Node 12 EOL，npm 5/6 在 ARM64 下安装全局包存在 path 问题
 - **修复**：从 yarnpkg.com 直接下载 tar 包安装：
@@ -726,7 +699,7 @@ RUN curl -L -o /tmp/yarn.tar.gz \
     && yarn --version
 ```
 
-### [network][rebuild][runtime-version]NVM 安装脚本（GitHub）在网络隔离环境下失败
+### NVM 安装脚本（GitHub）在网络隔离环境下失败
 
 - **原因**：`raw.githubusercontent.com` 或 `github.com` 不可达，`curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/vX/install.sh | bash` 卡死
 - **修复**：绕过 NVM，直接解压 Node tar 包到 `$NVM_DIR/versions/node/v$VERSION/` 并设置软链：
@@ -745,7 +718,7 @@ ENV PATH=${NVM_DIR}/versions/node/v${NODE_VERSION}/bin:${PATH}
 
 > `nvm use` 命令仍然可用；`node`/`npm` 命令通过 `PATH` 直接指向已解压的 bin 目录。
 
-### [proxy][rebuild]`npm ERR! code E407` / `407 Proxy Authentication Required`（构建容器内 npm install）
+### `npm ERR! code E407` / `407 Proxy Authentication Required`（构建容器内 npm install）
 
 - **症状**：`docker build` 的 `RUN npm install` 经 `${BUILD_PROXY_ARGS}` 注入的代理访问 registry 时返回 `407 Proxy Authentication Required`，而同一代理对 `pip` / `apt` / `curl` 正常。
 
@@ -785,7 +758,7 @@ ENV PATH=${NVM_DIR}/versions/node/v${NODE_VERSION}/bin:${PATH}
 
 - **适用条件**：仅当 `BUILD_PROXY` 非空且 npm 报 407 时适用；npm 直连镜像源无此问题。方案 A 中含 native 模块（如 `node-canvas`/`bcrypt`）的项目须在目标架构环境安装，否则二进制不兼容。
 
-### [proxy][tls][rebuild]`npm ERR! code UNABLE_TO_VERIFY_LEAF_SIGNATURE` / `SELF_SIGNED_CERT_IN_CHAIN`（企业代理 TLS 证书）
+### `npm ERR! code UNABLE_TO_VERIFY_LEAF_SIGNATURE` / `SELF_SIGNED_CERT_IN_CHAIN`（企业代理 TLS 证书）
 
 - **症状**：`docker build` 的 `RUN npm install` 报 `UNABLE_TO_VERIFY_LEAF_SIGNATURE` 或 `SELF_SIGNED_CERT_IN_CHAIN`，而 `pip` / `apt` / `curl` 经同一代理正常。
 
@@ -818,107 +791,9 @@ ENV PATH=${NVM_DIR}/versions/node/v${NODE_VERSION}/bin:${PATH}
 
 - **适用条件**：仅当 `BUILD_PROXY` 非空（企业代理环境）且 npm 报 TLS 证书错误时适用；npm 直连公网镜像源无此问题。优先 B（保持校验），无 CA 证书时用 A，native 模块项目用 C。
 
-### [rebuild][runtime-version][base-image]Node.js `engines` 版本不满足（package.json 要求高于镜像 Node）
-
-- **症状**：package.json `engines` 要求 `node >=20.10.0`，但基础镜像仅提供 Node 16，`npm install` 报 `EBADENGINE`
-- **修复**：升级 Node（npmmirror 下载模板见上文），或替换基础镜像（见 §42）
-- **联动修复**：升级 Node 后 npm 版本随之变化（Node 20 → npm 10.x）；若 package.json 还有 `engines.npm` 约束需同步处理
-
-### [rebuild][runtime-version]`engines.npm` 约束与自带 npm 版本冲突
-
-- **症状**：package.json 声明 `engines.npm: ">=6.9.0 <7"`，但 Node 16 自带 npm 8.19.4 不满足约束，`npm install` 失败
-- **修复**（按优先级）：
-  1. 修改 package.json：删除或放宽 npm 约束
-  2. 添加 `.npmrc`：`engine-strict=false`
-  3. 降级 npm：`npm install -g npm@6.14.11`（仅旧项目需要时）
-- **风险**：降级 npm 可能与新版 Node API 不兼容，优先方案 1；属依赖声明变更，保存 diff
-
-### [native-module][rebuild]源码携带 x86 `node_modules`（含原生二进制）
-
-- **症状**：COPY 的源码包含 x86 预构建 `node_modules`（esbuild、swc 等原生二进制），ARM64 上执行失败
-- **修复**：
-
-```dockerfile
-RUN rm -rf node_modules
-RUN npm install --legacy-peer-deps
-# 或 pnpm
-RUN pnpm install --frozen-lockfile
-```
-
-### [native-module][rebuild]esbuild 平台二进制在 ARM64 无法执行（`@esbuild/linux-x64`）
-
-- **症状**：esbuild 报二进制格式错误或静默失败
-- **修复**：
-
-```bash
-# 直接替换二进制文件
-npm install @esbuild/linux-arm64 --no-save
-cp node_modules/@esbuild/linux-arm64/bin/esbuild node_modules/esbuild/bin/esbuild
-
-# 或从镜像 CDN 下载
-curl -sL "https://registry.npmmirror.com/@esbuild/linux-arm64/-/linux-arm64-{version}.tgz" | tar xz
-```
-
-### [rebuild]`--ignore-scripts` 后 husky / patch-package / lerna 未执行
-
-- **症状**：为绕过网络/权限问题使用 `--ignore-scripts` 安装后，postinstall 步骤缺失导致构建失败
-- **修复**：分步安装：
-
-```dockerfile
-RUN npm install --ignore-scripts  # 先安装依赖
-RUN npm rebuild                    # 编译原生模块
-RUN npx patch-package              # 执行补丁
-RUN npm run build:packages         # 构建 monorepo 内部依赖
-```
-
-### [rebuild][docker]`JavaScript heap out of memory`（大型 monorepo 构建堆溢出）
-
-- **症状**：大型 monorepo（如 WordPress Gutenberg）构建时 V8 堆耗尽
-- **修复**：
-
-```bash
-NODE_OPTIONS=--max-old-space-size=4096 npm run build
-```
-
-### [native-module][rebuild][runtime-version]`node-sass` 不支持 ARM64（`Node Sass does not yet support your current environment`）
-
-- **症状**：`node-sass@4.x` 报 `Unsupported architecture (arm64)`
-- **修复方案 A — 替换为 dart-sass**（推荐）：
-
-```text
-# package.json
-- "node-sass": "4.14.1"
-+ "sass": "^1.54.0"
-
-# 修改引用
-- const sass = require('node-sass');
-+ const sass = require('sass');
-```
-
-- **修复方案 B — 源码编译**（仅方案 A 不可行时）：
-
-```dockerfile
-RUN apt-get install -y python3 make g++
-RUN ln -s /usr/bin/python3 /usr/bin/python    # node-gyp 需要 python
-RUN npm rebuild node-sass
-```
-
-- **风险**：node-sass 4.x 的 C++ 代码使用旧版 V8 API（nan），与 Node 16+ 不兼容；Node 18 后必须用方案 A
-
-### [native-module][rebuild]dart-sass 拒绝 `.css` 文件中的 SCSS 语法
-
-- **症状**：迁移到 dart-sass 后，`.css` 文件中的 `darken()` 等 SCSS 函数报错
-- **原因**：dart-sass 将 `.css` 扩展名视为纯 CSS
-- **修复**：将 `.css` 重命名为 `.scss`，或在 webpack 配置中强制用 sass-loader 处理；属代码修补，保存 diff
-
-### [native-module][rebuild]`deasync` 原生模块编译失败（旧 nan V8 API）
-
-- **症状**：`deasync@0.1.x` 在 Node 18+ 编译失败
-- **修复**：创建 polyfill（仅实现同步回调部分）或跳过 postcss/rtlcss 处理；属代码修补，保存 diff
-
 ---
 
-## 9. 浮点精度差异 [test-verify]
+## 9. 浮点精度差异
 
 > **背景**：ARM64（ARMv8 NEON）与 x86-64（x87/AVX）FPU 实现不同，超越函数（`Math.log`、`Math.sin`、地理坐标计算等）在末位精度（ULP）上有微小差异。这是 IEEE 754 标准允许的行为，不是 Bug。
 
@@ -967,7 +842,7 @@ assert math.isclose(result, 2.0, rel_tol=1e-10)
 
 ---
 
-## 10. 测试快照不匹配 [test-verify]
+## 10. 测试快照不匹配
 
 ### 识别
 
@@ -978,7 +853,7 @@ assert math.isclose(result, 2.0, rel_tol=1e-10)
 症状: 1 snapshot failed
 ```
 
-### [test-verify]修复：受控更新并复验快照
+### 修复：受控更新并复验快照
 
 先确认差异只来自预期的平台无关输出变化，且用户允许更新测试基线。更新命令必须保留退出码，随后用不带更新参数的测试重新验证：
 
@@ -998,16 +873,16 @@ RUN cd /testbed \
 
 ---
 
-## 11. 测试/构建超时 [test-verify]
+## 11. 测试/构建超时
 
 > **背景**：跨架构模拟、构建机资源和实现差异都可能改变耗时。超时是待诊断信号，不能直接归因于 ARM64 性能。
 
-### [test-verify]区分构建超时与测试用例超时
+### 区分构建超时与测试用例超时
 
 - 整体构建超过 `BUILD_TIMEOUT_MIN`：保存当前步骤、资源使用和最后日志，按 `SKILL.md` 的失败判定红线使用 `status=FAILED, failure_reason=TIMEOUT`；不要写死另一套分钟阈值。
 - 单个测试超时：先判断死锁、外部服务、模拟开销或资源不足；只有测试本身预期会更慢且上限有依据时才调整超时。
 
-### [test-verify]测试超时修复
+### 测试超时修复
 
 对配置文件做结构化或精确修改，修改失败必须中断；修改后同时运行目标测试和原测试入口：
 
@@ -1028,14 +903,14 @@ RUN node -e "
 
 ---
 
-## 12. Rust / Cargo 错误 [rebuild]
+## 12. Rust / Cargo 错误
 
-### [network][mirror][rebuild]`error: failed to fetch` / 下载速度 < 10 bytes/sec
+### `error: failed to fetch` / 下载速度 < 10 bytes/sec
 
 - **原因**：crates.io 在国内访问慢
 - **修复**：配置 rsproxy 镜像（见 2.2 cargo 模板）
 
-### [network][mirror][rebuild]Rust 安装极慢：`static.rust-lang.org` 连接超时
+### Rust 安装极慢：`static.rust-lang.org` 连接超时
 
 - **原因**：`rustup-init` 默认从 `static.rust-lang.org` 下载工具链，国内访问极慢
 - **修复**：在 `curl | sh` **之前**设置镜像环境变量：
@@ -1052,7 +927,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- \
 
 > 环境变量必须在 `curl | sh` 之前声明；rsproxy 镜像速度通常比默认源快百倍以上。
 
-### [network][mirror][rebuild]`cargo fetch` 极慢：crates.io-index 下载卡死
+### `cargo fetch` 极慢：crates.io-index 下载卡死
 
 - **原因**：crates.io 默认使用 git 协议克隆索引（几百 MB），国内网络不稳定时极慢
 - **修复**：配置 sparse 索引（与 2.2 cargo 模板相同）：
@@ -1070,7 +945,7 @@ EOF
 
 > **sparse 协议只下载所需的依赖元数据**，相比 git clone 全量索引快得多。
 
-### [network][rebuild][test-verify]`cargo test` 下载外部数据超时
+### `cargo test` 下载外部数据超时
 
 - **适用条件**：集成测试在运行时下载外部数据，且迁移验收允许先验证离线单元测试。
 - **修复**：仅运行 library 单元测试，跳过依赖网络的集成测试：
@@ -1081,38 +956,27 @@ CMD ["cargo", "test", "--lib", "--", "--nocapture"]
 
 - **验证**：记录被跳过的测试范围；不得用该结果宣称完整测试通过。
 
-### [rebuild][runtime-version]`Cargo.lock` 使用 v4 格式，旧版 Rust 无法解析
-
-- **症状**：`error: failed to parse lock file`，提示 lock file version 4 requires `-Znext-lockfile-bump`
-- **原因**：Cargo.lock 由新版 Cargo（Rust 1.78+）生成，旧版工具链无法解析
-- **修复**：升级 Rust 工具链至 1.78+
-
-### [rebuild][base-image]`cimg/rust` 镜像无官方 ARM64 版本
-
-- **症状**：CircleCI 的 `cimg/rust:1.65.0` 无官方 linux/arm64 tag
-- **修复**：改用官方 `rust:1.75.0` 多架构镜像（其他 cimg/* 系列同理：优先替换为官方多架构镜像，或基于官方镜像重建）
-
 ---
 
-## 13. Ruby / Gem 错误 [rebuild]
+## 13. Ruby / Gem 错误
 
-### [rebuild][runtime-version]`sqlite3 >= 1.6 requires ruby >= 2.7`
+### `sqlite3 >= 1.6 requires ruby >= 2.7`
 
 - **处理**：优先升级 Ruby 或选择项目声明支持的 sqlite3 版本。`force_ruby_platform` 只改变制品选择，不能解决语言版本约束；不得默认删除 `Gemfile.lock`。所有支持组合均不可用时才使用 `status=FAILED, failure_reason=VERSION_INCOMPATIBILITY`。
 
-### [rebuild][runtime-version]`ffi requires Ruby >= 3.0`
+### `ffi requires Ruby >= 3.0`
 
 - **处理**：读取 Gemfile/Gemfile.lock 和上游兼容矩阵，选择项目支持的 Ruby 升级或 ffi 版本。禁止用不解析语法的 `sed` 直接改依赖声明。
 
-### [rebuild][runtime-version]Gemfile Ruby 版本约束不满足（如 `ruby '3.2.2'`）
+### Gemfile Ruby 版本约束不满足（如 `ruby '3.2.2'`）
 
 - **处理**：使用满足约束的 ARM64 Ruby 基础镜像；只有项目维护者确认约束过严时才修改声明。删除版本约束不是默认迁移修复。
 
-### [native-module][rebuild]`prism` / `psych` native 扩展编译失败
+### `prism` / `psych` native 扩展编译失败
 
 - **处理**：从错误日志确认缺失头文件或工具链，再安装对应开发包（例如 `libyaml-dev`）并用原 lockfile 重试。只有依赖解析本身需要变更时才评估更新 lockfile。
 
-### [network][mirror][rebuild]`Gem::RemoteFetcher::FetchError`（rubygems.org 下载超时）
+### `Gem::RemoteFetcher::FetchError`（rubygems.org 下载超时）
 
 - **修复**：配置国内 Gem 镜像：
 
@@ -1122,7 +986,7 @@ RUN gem sources --add https://mirrors.aliyun.com/rubygems/ \
     && bundle config mirror.https://rubygems.org https://mirrors.aliyun.com/rubygems/
 ```
 
-### [rebuild][runtime-version]Bundler 版本不兼容（`Your Gemfile requires Bundler version x.x.x`）
+### Bundler 版本不兼容（`Your Gemfile requires Bundler version x.x.x`）
 
 - **修复**：安装 lockfile 要求的精确 Bundler 版本并验证；不要在失败后静默安装任意最新版。
 
@@ -1133,7 +997,7 @@ RUN gem install bundler -v <locked_version> \
 
 删除 `Gemfile.lock` 会重解析全部依赖，属于依赖基线变更，只能在用户确认后执行并保存完整 diff。
 
-### [native-module][rebuild]`cannot load such file -- atomic_reference`（Ruby C 扩展）
+### `cannot load such file -- atomic_reference`（Ruby C 扩展）
 
 - **原因**：依赖可能加载了与目标架构不兼容的预编译扩展。
 - **修复候选**：升级到提供 ARM64 制品的版本、从源码重编译，或在上游明确支持时启用纯 Ruby 实现。
@@ -1146,28 +1010,11 @@ RUN bundle exec ruby -e "require 'concurrent'" \
 
 禁止通过删除相关测试文件来获得通过结果。
 
-### [native-module][rebuild]vendor/cache 携带 x86_64 预编译 `.so`（nokogiri / pg / ffi）
-
-- **症状**：`bundle install` 后原生扩展加载失败（ELF 格式错误 / undefined symbol）
-- **原因**：`vendor/bundle` 或 `vendor/cache` 中缓存了 x86_64 预编译的 native `.so`
-- **修复**：
-
-```bash
-# 清除 x86 原生扩展后重装
-rm -rf vendor/bundle
-bundle install --local          # 优先用本地缓存（gem 包跨架构）
-
-# 若无缓存，需配置 gem 源
-bundle config mirror.https://rubygems.org https://mirrors.aliyun.com/rubygems
-```
-
-- **依赖**：编译原生扩展需 `build-essential`、`libpq-dev`、`libxml2-dev`、`libxslt1-dev`、`zlib1g-dev`
-
 ---
 
-## 14. C++ / CMake 错误 [build-tool]
+## 14. C++ / CMake 错误
 
-### [runtime-version][build-tool]`CMake 3.23 or higher is required. You are running version 3.16.3`
+### `CMake 3.23 or higher is required. You are running version 3.16.3`
 
 - **原因**：Ubuntu 20.04 apt 源 cmake 版本过旧
 - **修复**：从 Kitware 下载 ARM64 安装包：
@@ -1179,21 +1026,21 @@ RUN wget -q https://cmake.org/files/v3.28/cmake-3.28.6-linux-aarch64.sh \
     && rm cmake-3.28.6-linux-aarch64.sh
 ```
 
-### [build-tool]`ambiguous template instantiation` / 符号冲突
+### `ambiguous template instantiation` / 符号冲突
 
 - **原因**：手动安装的子依赖版本与项目期望版本不匹配
 - **修复**：使用 `git clone --recursive`，让项目自管理子模块
 
-### [network][build-tool]`fatal: could not read Username for 'https://github.com'`
+### `fatal: could not read Username for 'https://github.com'`
 
 - **原因**：Docker BuildKit 网络隔离，旧基础镜像无法访问外网
 - **修复**：加 `--network=host`（由 `${BUILD_NET_ARG}` 注入，见 §20.1）；仍失败则判定 FAILED
 
 ---
 
-## 15. PHP / Composer 错误 [rebuild]
+## 15. PHP / Composer 错误
 
-### [rebuild]`ext-bcmath * is missing` / `ext-gd * is missing`
+### `ext-bcmath * is missing` / `ext-gd * is missing`
 
 - **修复**：
 
@@ -1202,7 +1049,7 @@ RUN apt-get install -y libgd-dev \
     && docker-php-ext-install bcmath gd
 ```
 
-### [mirror][rebuild][runtime-version]PHP 旧版本（7.4 / 8.0 / 8.1）ARM64 安装
+### PHP 旧版本（7.4 / 8.0 / 8.1）ARM64 安装
 
 官方 `php:7.4` Docker 镜像无 ARM64 manifest，需通过 `ppa:ondrej/php` 安装：
 
@@ -1216,7 +1063,7 @@ RUN add-apt-repository ppa:ondrej/php \
 
 > ondrej PPA 支持 Ubuntu 20.04/22.04 ARM64。查证：`apt-cache policy php7.4`
 
-### [rebuild]`Composer: Do not run Composer as root/super user!`
+### `Composer: Do not run Composer as root/super user!`
 
 - **原因**：部分 Composer 版本在 root 用户下拒绝运行
 - **修复**：
@@ -1226,39 +1073,36 @@ ENV COMPOSER_ALLOW_SUPERUSER=1
 RUN composer install --no-interaction
 ```
 
-### [rebuild]composer.lock 要求的 PHP 扩展缺失（`ext-intl` / `ext-bcmath` 等，apt 方式）
-
-- **症状**：`composer install` 报 `ext-intl * is missing` 等，但镜像非官方 php 基础镜像（无 `docker-php-ext-install`）
-- **修复**：用发行版包安装对应扩展：
-
-```dockerfile
-RUN apt-get install -y php8.3-intl php8.3-bcmath php8.3-dom php8.3-xml
-```
-
-> 与上文 `docker-php-ext-install` 二选一：官方 php 镜像用后者，Ubuntu/Debian 系统 php 用前者。
-
 ---
 
-## 16. Docker / 环境错误 [docker]
+## 16. Docker / 环境错误
 
-### [docker]`invalid character '#'`（config.json 警告）
+### `invalid character '#'`（config.json 警告）
 
 - **修复**：`~/.docker/config.json` 中删除以 `#` 开头的行
 
-### [mirror][docker]`content at ... not found`（前缀方式镜像仓内容缺失）
+### `content at ... not found`（前缀方式镜像仓内容缺失）
 
 - **修复**：改用 `daemon.json` 的 `registry-mirrors` 配置
 
-### [docker]`exit code 145`（SIGTERM）
+### `exit code 145`（SIGTERM）
 
 - **原因**：旧的 kill 或超时命令杀掉了进程
 - **修复**：等进程完全退出后再启动新构建；用 `kill -- -$pid` 杀整个进程树
 
-### [docker]Docker daemon 无响应
+### docker-container Builder 运行镜像不可用
+
+- **症状**：`docker buildx build` 停在 `booting buildkit`，日志显示拉取 BuildKit 镜像；或 Builder 未能启动。
+- **原因**：`docker-container` driver 需要独立的 BuildKit 运行镜像。该镜像不在本地且当前选用的 Registry 不可达、无权限或镜像不存在时，构建启动无法完成。
+- **处理**：将该镜像作为 `dependency_acquisition_plan` 的 `buildkit_runtime` 项，由业务 Agent 声明用户许可的候选来源顺序。控制器依次检查本地存在性，再仅对远程候选执行 manifest 预检；用户确认预检计划后由控制器拉取最终选中来源，并记录尝试顺序、返回状态、脱敏错误及最终 tag/digest。不得假定 Docker Hub 或任意固定镜像站，Worker 也不得隐式拉取。
+- **严格本地闭包**：仅当计划未声明远程候选时，BuildKit 运行镜像必须本地可用；缺失时在派发 Worker 前失败，不执行 DNS、curl、manifest 或 pull。
+- **验证**：Builder 创建成功后，执行计划中的一次最小真实构建；若仍失败，保留 Builder 创建命令、退出码和构建日志。
+
+### Docker daemon 无响应
 
 - **处理**：先保存当前构建/容器证据并检查 daemon 状态、磁盘和并发任务。重启 Docker 或终止 daemon 会影响其他工作负载，必须获得用户确认；禁止默认执行 `kill -9`。
 
-### [test-verify][docker]Chrome 在 root 用户下无法启动（`--no-sandbox` 缺失）
+### Chrome 在 root 用户下无法启动（`--no-sandbox` 缺失）
 
 ```dockerfile
 RUN node -e "
@@ -1278,17 +1122,17 @@ RUN node -e "
 "
 ```
 
-### [native-module][docker]浏览器二进制与目标架构不匹配
+### 浏览器二进制与目标架构不匹配
 
 - **识别**：项目指定的浏览器包、driver 或固定下载 URL 只提供源架构制品。
 - **处理**：检查当前指定版本的实际制品和目标发行版仓库；存在可接受的 Chromium/Firefox 或供应商 ARM64 版本时再替换，并同步更新 driver、启动参数和测试配置。
 - **验证**：执行 `--version`、无头启动和相关 UI/自动化测试。浏览器替换会改变渲染与兼容性，必须记录为行为变更，不能只凭名称相近认定等价。
 
-### [network][docker]`Mysql2::Error` / `Connection refused`（外部服务依赖）
+### `Mysql2::Error` / `Connection refused`（外部服务依赖）
 
 先区分“服务未启动/配置错误”和“迁移后不可用”。能够在测试环境启动依赖服务时，应恢复真实集成测试；无法提供外部服务时使用 `test_status=skip` 并记录缺口。只有外部服务是必需验收条件且无法提供时，才使用 `status=FAILED, failure_reason=EXTERNAL_SERVICE`；不按固定测试比例自动排除用例。
 
-### [docker]`groupadd: group already exists` / `useradd: user already exists`
+### `groupadd: group already exists` / `useradd: user already exists`
 
 - **原因**：基础镜像内已有同名用户/组，或 UID/GID 被其他主体占用。
 - **修复**：分别验证名称和 UID/GID，避免依赖 `&&`/`||` 混合优先级：
@@ -1305,7 +1149,7 @@ RUN set -eu; \
     fi
 ```
 
-### [docker]工具安装目录权限不足
+### 工具安装目录权限不足
 
 - **原因**：Dockerfile 已切换到普通用户，但安装动作仍写入 `/usr/local/bin` 等系统目录。
 - **修复**：在最小范围内切回 `USER root`，安装经验证的 ARM64 制品并校验完整性/可执行性，然后恢复原用户。禁止创建“始终成功”的 stub 冒充必需工具。
@@ -1319,11 +1163,11 @@ RUN curl -fL --max-time 60 --retry 2 -o /usr/local/bin/<tool> "<verified-arm64-u
 USER <original-user>
 ```
 
-### [docker]Java 工具或 Selenium JAR
+### Java 工具或 Selenium JAR
 
 JAR 本身通常由 JVM 执行，但其依赖的浏览器、driver、JNI 库和外部文件可能与架构相关。确认 JRE 为目标架构，并分别验证 JAR 启动及所有 native/driver 依赖。下载失败时，必需组件必须中断；只有项目证据确认组件可选且用户允许功能缺失时才可跳过。
 
-### [network][docker]辅助工具下载失败
+### 辅助工具下载失败
 
 先从 ENTRYPOINT、启动脚本、健康检查和测试路径判断工具是否必需：
 
@@ -1331,35 +1175,9 @@ JAR 本身通常由 JVM 执行，但其依赖的浏览器、driver、JNI 库和�
 - **可选工具**：仅在用户允许对应功能缺失时跳过，记录 `[WARN-OPTIONAL-TOOL-MISSING]` 并覆盖相关运行验证。
 - **禁止**：使用 `|| true` 隐藏必需工具安装失败，或生成无真实功能的成功 stub。
 
-### [docker]`docker cp` 后文件 owner 变为 root（`detected dubious ownership`）
-
-- **症状**：注入源码后 git 操作报 `fatal: detected dubious ownership in repository at '/testbed'`
-- **原因**：`docker cp` 保留了 x86 镜像的 UID/GID 或以 root 写入，与当前用户不一致
-- **修复**：
-
-```bash
-git config --global --add safe.directory /testbed
-# 或修正 ownership
-chown -R <user>:<group> /testbed
-```
-
-### [docker]容器内构建报错 `Permission denied`
-
-- **症状**：`docker cp` 后构建写入文件失败
-- **修复**：
-
-```dockerfile
-# docker cp 后重置写权限
-RUN chmod -R u+w /testbed
-
-# 若需要切换用户执行构建
-USER <user>
-WORKDIR /testbed
-```
-
 ---
 
-## 17. 系统工具缺失 [docker]
+## 17. 系统工具缺失
 
 ### 识别
 
@@ -1369,7 +1187,7 @@ WORKDIR /testbed
 症状: vim: command not found
 ```
 
-### [docker]修复：在 apt 层追加缺失工具
+### 修复：在 apt 层追加缺失工具
 
 ```dockerfile
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
@@ -1378,27 +1196,15 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 ```
 
-### [docker]Go 项目常用工具
+### Go 项目常用工具
 
 - `TalosProvisioner` / `KindProvisioner` → 需要 `kmod`、`sudo`
 - `EditorResolver` → 需要 `vim`、`nano`
 - Root 用户权限检查失效（`TestLoadConfigFromFilePermissionError`）→ 记录 `TEST_FAILURE`，不强制修复
 
-### [docker]provision 脚本依赖的系统服务包（预装清单）
-
-- **症状**：provision/启动脚本报缺少 systemd、openssh-server、chrony 等（区别于上文单工具缺失，此处为系统服务组件）
-- **修复**：在 Dockerfile 的 FROM 之后添加：
-
-```dockerfile
-RUN apt-get update && apt-get install -y \
-    systemd systemd-sysv openssh-server sudo chrony \
-    linuxptp socat curl passwd ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-```
-
 ---
 
-## 18. C 扩展 / native 库降级 [native-module]
+## 18. C 扩展 / native 库降级
 
 ### 识别
 
@@ -1424,9 +1230,9 @@ RUN pip install --no-binary :all: <package>
 
 ---
 
-## 19. Dockerfile 编写原则 [strategy]
+## 19. Dockerfile 编写原则
 
-### [strategy]层结构顺序（从上到下缓存命中率递减）
+### 层结构顺序（从上到下缓存命中率递减）
 
 ```dockerfile
 FROM <base>                          # 缓存最稳定
@@ -1439,7 +1245,7 @@ WORKDIR /testbed
 CMD ["<test_cmd>"]                   # 频繁改，放最后
 ```
 
-### [strategy]最小化缓存破坏
+### 最小化缓存破坏
 
 ```text
 只缺少组件 → 在 git clone 之前新增独立 RUN 层（不改原有层）
@@ -1447,7 +1253,7 @@ CMD ["<test_cmd>"]                   # 频繁改，放最后
 依赖冲突   → 合并到同一 apt-get install 层
 ```
 
-### [strategy]管道过滤与退出码
+### 管道过滤与退出码
 
 ```dockerfile
 # 错误：管道吞掉退出码
@@ -1457,14 +1263,14 @@ RUN ./mvnw install 2>&1 | tail -20
 RUN ./mvnw install -DskipTests -T 2C -q
 ```
 
-### [strategy]内网包保护（失败时不中断构建）
+### 内网包保护（失败时不中断构建）
 
 ```dockerfile
 RUN pip3 install "internal-package==x.y.z" -i http://<INTERNAL_PYPI>/simple \
     || echo "WARNING: internal-package not available, skipping"
 ```
 
-### [strategy]版本强制覆盖（末尾追加层）
+### 版本强制覆盖（末尾追加层）
 
 ```dockerfile
 RUN pip3 install "networkx>=2.6" --quiet
@@ -1480,7 +1286,7 @@ RUN pip3 install "networkx>=2.6" --quiet
 
 ---
 
-## 20. 构建命令速查 [strategy]
+## 20. 构建命令速查
 
 > **构建网络与代理**：`docker build` 的 `RUN` 步骤运行在独立容器网络命名空间，其 DNS 解析器（daemon.json 的 `dns`）在该命名空间未必可达——典型表现是 `docker pull` 正常但 `pip install` / `npm install` / `apt-get` 报 `Temporary failure in name resolution`。构建命令统一使用启动门禁生成的 `BUILD_NET_CTX`：
 >
@@ -1515,7 +1321,7 @@ df -h / | awk 'NR==2 {print $5}'
 docker system df
 ```
 
-### [proxy][strategy]Dockerfile 接收代理 build-arg 模板
+### Dockerfile 接收代理 build-arg 模板
 
 当 `${BUILD_PROXY_ARGS}` 非空时，Dockerfile 必须声明对应 `ARG` 才能让 `RUN` 步骤中的包管理器识别代理（pip/npm/curl/apt 均自动读取 `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` 环境变量）：
 
@@ -1528,20 +1334,7 @@ ARG NO_PROXY
 
 > 这些 `ARG` 仅在构建阶段生效，不会写入最终镜像的环境变量，无需担心泄漏到运行时。
 
-### [proxy][strategy]源镜像内网代理清理（HTTP_PROXY 不可达）
-
-- **症状**：x86 源镜像 ENV 固化了内网代理（如 `HTTP_PROXY=http://10.x.x.x`），ARM64 构建机不可达该代理，包管理器全部超时
-- **修复**：在 Dockerfile.arm64 顶部清理代理环境变量后再执行网络操作：
-
-```dockerfile
-ENV HTTP_PROXY=
-ENV HTTPS_PROXY=
-ENV NO_PROXY=
-```
-
-- **验证**：`docker run --rm <image> env | grep -i proxy` 确认无残留内网代理。
-
-### [network][strategy]构建 `--network=host` 注意事项
+### 构建 `--network=host` 注意事项
 
 - `--network=host` 让构建容器共享宿主机网络栈，绕开默认 bridge 网络中 DNS 不可达的问题，是「`docker pull` 正常但构建 RUN 报 DNS 解析失败」的首选修复。
 - BuildKit/buildx 的 `docker build` 支持 `--network=host`；若使用极旧 Docker（如 18.09 的 legacy builder）不支持，退回到修复 daemon.json 的 `dns` 为容器网络路径可达的解析器（优先宿主机实际使用的内网 DNS，见下方条目），改后 `systemctl restart docker`。
@@ -1549,9 +1342,9 @@ ENV NO_PROXY=
 
 ---
 
-## 20.1 容器 DNS 解析失败 [network]
+## 20.1 容器 DNS 解析失败
 
-### [network]`Temporary failure in name resolution` / `Could not resolve host`（构建容器内）
+### `Temporary failure in name resolution` / `Could not resolve host`（构建容器内）
 
 - **症状**：`docker build` 的 `RUN pip install` / `npm install` / `apt-get update` 报 `Errno -3 Temporary failure in name resolution` 或 `Could not resolve host`；但同一台机器 `docker pull` / `docker manifest inspect` 正常。
 
@@ -1574,7 +1367,7 @@ ENV NO_PROXY=
 
 ---
 
-## 21. 运行时测试分层策略 [test-verify][strategy]
+## 21. 运行时测试分层策略
 
 **按层次依次验证，前一层失败则不进入下一层**：
 
@@ -1642,7 +1435,7 @@ done
 
 ---
 
-## 22. 增量 patch 镜像 [docker]
+## 22. 增量 patch 镜像
 
 运行时发现的 bug，**不重新全量构建**，使用增量 patch 镜像（速度极快，只添加一层）：
 
@@ -1675,7 +1468,7 @@ RUN sed -i '/env\.seed(req\.seed)/d' /workspace/server.py
 
 ---
 
-## 23. 磁盘管理 [docker]
+## 23. 磁盘管理
 
 ### 前置检查
 
@@ -1698,9 +1491,9 @@ DISK_USAGE=$(df -h / | awk 'NR==2 {gsub(/%/,""); print $5}')
 
 ---
 
-## 24. 大文件下载失败 / 构建容器 OOM（exit code 8 / 137） [docker]
+## 24. 大文件下载失败 / 构建容器 OOM（exit code 8 / 137）
 
-### [network][docker]`wget/curl exit code 8 (Server error)` 或 `exit code 137 (SIGKILL)`
+### `wget/curl exit code 8 (Server error)` 或 `exit code 137 (SIGKILL)`
 
 - **原因 A**：构建容器内 `wget`/`curl` 下载大文件（>100MB），网络不稳定导致超时或 OOM
 
@@ -1721,7 +1514,7 @@ RUN tar -xzf /opt/big.tar.gz && rm /opt/big.tar.gz
 
 > 适用场景：Elasticsearch aarch64 tarball（1.2GB）、Grafana arm64 tarball（329MB）、MySQL arm64 tarball（800MB+）等大文件。
 
-### [network][docker]预下载后 aarch64 tarball 缺少目录
+### 预下载后 aarch64 tarball 缺少目录
 
 - **症状**：`chown: cannot access 'data': No such file or directory`
 - **原因**：官方 aarch64 tar.gz 不包含所有运行时目录（如 `data/`、`logs/` 等），这些在 Dockerfile 中通过 `mkdir` 创建
@@ -1734,9 +1527,9 @@ RUN tar -xzf /opt/elasticsearch.tar.gz -C /opt/ \
     && chown -R esuser:root /opt/elasticsearch
 ```
 
-## 25. ca-certificates 缺失 / apt HTTPS 源兜底 [tls]
+## 25. ca-certificates 缺失 / apt HTTPS 源兜底
 
-### [tls]`SSL certificate verify failed` 或 `The certificate is not trusted`
+### `SSL certificate verify failed` 或 `The certificate is not trusted`
 
 - **原因**：基础镜像（如 `debian:trixie`）初始不包含 `ca-certificates` 包，无法访问 HTTPS apt 源
 - **修复方案 A（推荐）**：先用 HTTP 源安装 ca-certificates，再改 HTTPS
@@ -1753,9 +1546,9 @@ RUN echo "deb http://mirrors.aliyun.com/debian trixie main" > /etc/apt/sources.l
 
 > Alpine 基础镜像通常已包含 `ca-certificates-bundle`，无此问题。
 
-## 26. apt 镜像源替换不成功（403 / 404 / 不可用） [mirror]
+## 26. apt 镜像源替换不成功（403 / 404 / 不可用）
 
-### [mirror]`HTTP 403 Forbidden` (TUNA / 清华源)
+### `HTTP 403 Forbidden` (TUNA / 清华源)
 
 - **症状**：TUNA 镜像（`mirrors.tuna.tsinghua.edu.cn`）返回 403
 - **原因**：TUNA 对某些 IP 段 / User-Agent 有限制
@@ -1767,7 +1560,7 @@ RUN sed -i 's|mirrors.tuna.tsinghua.edu.cn|mirrors.aliyun.com|g' \
     /etc/apt/sources.list.d/debian.sources
 ```
 
-### [mirror][docker]`apt-get update` 未在同一层执行导致 `apt-get install` 失败
+### `apt-get update` 未在同一层执行导致 `apt-get install` 失败
 
 - **症状**：`E: Unable to locate package` 或 `Package has no installation candidate`
 - **原因**：`apt-get update` 在前一个 RUN 层执行，当前层 apt lists 为空（分层构建，每层 `rm -rf /var/lib/apt/lists/*` 是常见优化模式）
@@ -1784,9 +1577,9 @@ RUN apt-get update && apt-get install -y curl gnupg \
     && rm -rf /var/lib/apt/lists/*
 ```
 
-## 27. keyserver 不可达 / GPG 密钥获取失败 [network][tls]
+## 27. keyserver 不可达 / GPG 密钥获取失败
 
-### [network][tls]`keyserver receive failed: Connection timed out`
+### `keyserver receive failed: Connection timed out`
 
 - **原因**：中国网络访问 `keyserver.ubuntu.com` 不稳定，`gpg --recv-keys` 超时
 - **修复方案 A（推荐）**：从 x86 镜像提取 GPG 密钥文件
@@ -1802,7 +1595,7 @@ RUN gpg --batch --import /tmp/key.gpg && rm /tmp/key.gpg
 
 - **密钥仍不可得时**：停止使用该来源。优先选择带固定校验和/签名的可信制品、组织内部制品库或发行版软件包。不得用 HTTPS 可达替代签名验证，也不得在无人确认时加入跳过校验的 Dockerfile 片段。
 
-### [network][tls]`ha.pool.sks-keyservers.net` keyserver 已永久关闭
+### `ha.pool.sks-keyservers.net` keyserver 已永久关闭
 
 - **症状**：`gpg: keyserver receive failed: General error`
 - **原因**：SKS keyserver pool 已全面关停。该 keyserver 广泛出现在老旧 Dockerfile 中
@@ -1816,14 +1609,14 @@ gpg --keyserver ha.pool.sks-keyservers.net --recv-keys ABCD...
 gpg --keyserver keyserver.ubuntu.com --recv-keys ABCD...
 ```
 
-### [network][tls]第三方仓库 GPG 端点不可用或需要额外授权
+### 第三方仓库 GPG 端点不可用或需要额外授权
 
 - **症状**：密钥下载返回 `401/402/403` 或持续不可达。
 - **处理**：不要跳过 GPG 校验。改用发行版已签名软件包、可信内部镜像，或从供应方官方渠道获取并校验固定密钥；仍无法建立信任链时停止该安装路径。
 
-## 28. Erlang / RabbitMQ 兼容性 [base-image][rebuild]
+## 28. Erlang / RabbitMQ 兼容性
 
-### [rebuild][base-image]Erlang ABI 不匹配：`.beam` 文件无法加载
+### Erlang ABI 不匹配：`.beam` 文件无法加载
 
 - **症状**：`Failed to start Elixir` 或 `{bad_dispatch, ...}` 运行时错误
 - **原因**：RabbitMQ `.beam` 字节文件在 x86_64 上通过特定 Erlang/OTP 版本（如 OTP 26）编译，apt 仓库的 arm64 Erlang 是不同版本（如 OTP 25），ABI 不兼容
@@ -1840,12 +1633,12 @@ ENV PATH=/usr/local/lib/erlang/bin:$PATH
 # ... COPY RabbitMQ 安装文件，启动服务
 ```
 
-### [rebuild][runtime-version][base-image]OpenSSL 版本降级（3.1.x → 3.0.x）
+### OpenSSL 版本降级（3.1.x → 3.0.x）
 
 - **原因**：Erlang 26 官方镜像使用 OpenSSL 3.0，而原镜像自编译了 OpenSSL 3.1；使用 apt 系统包会产生版本差异
 - **修复候选**：可评估发行版提供的 `libssl3`，但必须验证 Erlang NIF/ABI、TLS 功能和安全策略；不得直接宣称完全等价或无风险
 
-### [rebuild][base-image][docker]GID 冲突（`GID '999' already exists`）
+### GID 冲突（`GID '999' already exists`）
 
 - **原因**：某些 apt 包（如 erlang）安装时会创建系统用户/组，占用了 GID 999
 - **修复**：在 `groupadd -g 999` 前检查 GID 是否已占用：
@@ -1860,9 +1653,9 @@ RUN if getent group 999; then \
 
 > 或使用多阶段构建（Erlang 在 stage 1，不会污染最终镜像的 GID 空间）。
 
-## 29. Docker 18.09 兼容性约束 [docker]
+## 29. Docker 18.09 兼容性约束
 
-### [docker]旧版 builder 不支持 `COPY --chmod`
+### 旧版 builder 不支持 `COPY --chmod`
 
 - **原因**：可用性取决于 Dockerfile frontend、BuildKit 和 daemon 版本；不要仅凭 Docker CLI 主版本推断
 - **修复**：拆分为 `COPY --chown` + `RUN chmod`：
@@ -1876,11 +1669,11 @@ COPY --chown=root:root entrypoint.sh /usr/local/bin/
 RUN chmod 555 /usr/local/bin/entrypoint.sh
 ```
 
-### [base-image][docker]原生 ARM64 环境中的 `FROM --platform`
+### 原生 ARM64 环境中的 `FROM --platform`
 
 - **原则**：本 Skill 保留显式 `--platform=linux/arm64`；只有旧 builder 不支持且执行环境已固定时才评估省略。
 
-## 30. 多阶段构建：替换架构依赖的 JDK / Erlang / 语言运行时 [base-image]
+## 30. 多阶段构建：替换架构依赖的 JDK / Erlang / 语言运行时
 
 ### 适用场景
 
@@ -1910,7 +1703,7 @@ ENV PATH=$JAVA_HOME/bin:$PATH
 > - **RabbitMQ**：`COPY --from=erlang:26 /usr/local/lib/erlang` 替换 x86_64 Erlang/OTP
 > - **Elasticsearch**：`COPY --from=elasticsearch:8.11.1-arm64 /usr/share/elasticsearch` 替换整个 x86 发行版
 
-## 31. 业务二进制替换：使用官方 aarch64 发行版替换整个应用 [base-image]
+## 31. 业务二进制替换：使用官方 aarch64 发行版替换整个应用
 
 ### 适用场景
 
@@ -1941,9 +1734,9 @@ RUN tar -xzf /opt/app-${VERSION}-linux-aarch64.tar.gz -C /opt/ \
 
 > aarch64 tar.gz 可能缺少特定的运行时目录（如 ES 的 `data/`），参考 24。
 
-## 32. QEMU 模拟性能陷阱 [docker]
+## 32. QEMU 模拟性能陷阱
 
-### [docker]`microdnf` / `dnf` / `yum` 在 QEMU 下极慢
+### `microdnf` / `dnf` / `yum` 在 QEMU 下极慢
 
 - **症状**：`microdnf install xxx` 卡在 "Downloading metadata" 阶段，数分钟无进展
 - **原因**：QEMU 用户态对 RPM 数据库操作（`rpmdb` + `sqlite3`）模拟性能极差
@@ -1967,7 +1760,7 @@ RUN ldconfig
 # 完全跳过 microdnf / yum / dnf 操作
 ```
 
-### [docker]其他 QEMU 下已知慢操作
+### 其他 QEMU 下已知慢操作
 
 | 操作                         | 速度       | 建议                                                   |
 | ---------------------------- | ---------- | ------------------------------------------------------ |
@@ -1977,9 +1770,9 @@ RUN ldconfig
 | `git clone`                  | 较慢       | 预下载或 COPY                                          |
 | Go 程序（如 git-lfs）运行时  | 偶发 crash | **不要信任 QEMU 下的 crash 日志**，以原生 ARM 运行为准 |
 
-## 33. 网络隔离环境下的二进制获取 [network]
+## 33. 网络隔离环境下的二进制获取
 
-### [network]GitHub / 外网不可达时
+### GitHub / 外网不可达时
 
 | 缺失资源            | 获取方式                                                     |
 | ------------------- | ------------------------------------------------------------ |
@@ -1989,7 +1782,7 @@ RUN ldconfig
 | 架构无关的脚本/配置 | 从 x86 镜像提取（`docker cp` entrypoint.sh / config.conf 等） |
 | Node.js / JDK       | 通过 DaoCloud 镜像拉取官方 ARM64 镜像                        |
 
-### [network][docker]`gosu` 下载失败的兜底
+### `gosu` 下载失败的兜底
 
 ```dockerfile
 # 方案 A：apt 安装（推荐）
@@ -2002,20 +1795,7 @@ COPY _build_context/gosu /usr/local/bin/gosu
 RUN chmod +x /usr/local/bin/gosu
 ```
 
-### [network]git+ssh 依赖在离线环境阻塞（协议替换）
-
-- **症状**：`git clone git@github.com:...` 或 `git://` 协议卡死（SSH 端口被封）
-- **修复**：全局替换为 HTTPS 协议：
-
-```bash
-git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
-git config --global url."https://github.com/".insteadOf "git@github.com:"
-git config --global url."https://github.com/".insteadOf "git://github.com/"
-```
-
-- **package.json 依赖**：将 `git://` 和 `github:` 形式的依赖替换为 npm registry 版本；属依赖声明变更，保存 diff
-
-## 34. multi-stage 构建模式：处理不透明 COPY 层的 JDK 依赖 [base-image]
+## 34. multi-stage 构建模式：处理不透明 COPY 层的 JDK 依赖
 
 ### 场景
 
@@ -2044,7 +1824,7 @@ COPY _build_context/jenkins.sh /usr/local/bin/jenkins.sh
 > - `jenkins-plugin-manager.jar` 同理
 > - JDK 是唯一的架构相关的大文件
 
-## 35. 总结：IMAGE_RECONSTRUCTION 构建修复决策树 [strategy]
+## 35. 总结：IMAGE_RECONSTRUCTION 构建修复决策树
 
 ```text
 构建失败
@@ -2070,9 +1850,9 @@ COPY _build_context/jenkins.sh /usr/local/bin/jenkins.sh
    └─ Erlang/OTP 版本        → 28 (多阶段构建 + 官方 erlang 镜像)
 ```
 
-## 36. Dockerfile 语法陷阱 [docker]
+## 36. Dockerfile 语法陷阱
 
-### [docker]FROM 行末尾的 `#` 注释导致 `docker build` 解析失败
+### FROM 行末尾的 `#` 注释导致 `docker build` 解析失败
 
 - **症状**：`ERROR: dockerfile parse error on line N: FROM requires either one or three arguments`
 - **原因**：部分 Docker 版本将 `FROM` 行末尾的 `#` 当作额外参数解析
@@ -2089,11 +1869,11 @@ FROM --platform=linux/arm64 alpine:latest
 
 > 此规则同样适用于多阶段构建中的其他 `FROM` 指令及 `COPY --from=` 行。
 
-## 37. 闭源软件 ARM64 替代方案模式 [base-image][strategy]
+## 37. 闭源软件 ARM64 替代方案模式
 
 > **通用原则**：当 x86_64-only 的闭源/商业软件在 ARM64 上无官方构建时，按以下优先级寻找替代。
 
-### [base-image][strategy]37.1 替代策略优先级
+### 37.1 替代策略优先级
 
 | 优先级 | 策略                                                         | 示例                                                  |
 | ------ | ------------------------------------------------------------ | ----------------------------------------------------- |
@@ -2102,7 +1882,7 @@ FROM --platform=linux/arm64 alpine:latest
 | 3      | pip/npm 等语言包管理器提供的 ARM64 wheel                     | `yubikey-neo-manager` → `pip install yubikey-manager` |
 | 4      | 标记 `status=FAILED, failure_reason=PROPRIETARY`，不能自动处理 | Skype、Slack、Zoom（纯闭源无替代）                    |
 
-### [base-image][strategy]37.2 常见闭源 → 开源/原生 ARM64 替代映射
+### 37.2 常见闭源 → 开源/原生 ARM64 替代映射
 
 | x86_64 原软件          | ARM64 替代      | 安装方式                      |
 | ---------------------- | --------------- | ----------------------------- |
@@ -2112,7 +1892,7 @@ FROM --platform=linux/arm64 alpine:latest
 | yubikey-neo-manager    | yubikey-manager | `pip install yubikey-manager` |
 | Firefox (特定版本 tar) | firefox-esr     | `apt-get install firefox-esr` |
 
-### [base-image][strategy]37.3 闭源软件的失败边界
+### 37.3 闭源软件的失败边界
 
 下列名称仅作为历史示例，供应商支持可能变化，Agent 必须检查本次指定版本和当前制品。确认没有 ARM64 版本、可接受替代或远程服务方案，且该功能为必需时，才标记 `status=FAILED, failure_reason=PROPRIETARY`：
 
@@ -2120,11 +1900,11 @@ FROM --platform=linux/arm64 alpine:latest
 - 已停更的商业服务：Plex Home Theater（PPA 仅 amd64）
 - x86 虚拟化软件：VirtualBox（依赖 VT-x/AMD-V 硬件特性）
 
-## 38. 版本升级解锁 ARM64 支持（Version Bump Strategy） [runtime-version]
+## 38. 版本升级解锁 ARM64 支持（Version Bump Strategy）
 
 > **通用原则**：旧版本软件无 ARM64 构建不代表所有版本都没有。在放弃前先检查上游是否在更新版本或 alpha/beta 通道中首次发布了 ARM64。
 
-### [runtime-version]38.1 识别方式
+### 38.1 识别方式
 
 ```text
 Step 1  当前版本构建失败（无 ARM64 binary / x86 toolchain 依赖）
@@ -2133,7 +1913,7 @@ Step 3  检查新版本的 assets 列表中是否出现 linux_arm64 / linux-aarc
 Step 4  有 → 升级到该版本；无 → 按 37 找替代方案或标记 FAILED
 ```
 
-### [runtime-version]38.2 已知可通过升级解锁 ARM64 的案例
+### 38.2 已知可通过升级解锁 ARM64 的案例
 
 | 软件         | 旧版本（无 ARM）          | 新版本（有 ARM）              | 升级方式                   |
 | ------------ | ------------------------- | ----------------------------- | -------------------------- |
@@ -2143,9 +1923,9 @@ Step 4  有 → 升级到该版本；无 → 按 37 找替代方案或标记 FAI
 
 > alpha/beta 版本也可用于迁移，在 Dockerfile 中注释说明，待 stable 发布后只需改版本号。
 
-## 39. Debian 发行版兼容性问题 [base-image]
+## 39. Debian 发行版兼容性问题
 
-### [base-image][build-tool]39.1 Debian bullseye 中 gnupg 与 gpgv 版本冲突
+### 39.1 Debian bullseye 中 gnupg 与 gpgv 版本冲突
 
 - **症状**：`gnupg : Depends: gpgv (< 2.2.27-2+deb11u2.1~) but 2.2.27-2+deb11u3 is to be installed`
 - **原因**：bullseye 更新通道中 gpgv 版本已超过 gnupg 的依赖上限
@@ -2160,19 +1940,19 @@ RUN apt-get update && apt-get install -y gpgv=2.2.27-2+deb11u3 gnupg \
 # apt-get install -y <其他包>  # 不装 gnupg
 ```
 
-### [mirror][base-image]39.2 Debian bullseye security 源 404
+### 39.2 Debian bullseye security 源 404
 
 - **症状**：`404 Not Found` on `security.debian.org` for bullseye
 - **修复**：`sed -i '/bullseye-security/d; /security.debian.org/d' /etc/apt/sources.list`
 - 详见 3 已有覆盖；此处作为 bullseye 专项聚合
 
-### [mirror][base-image]39.3 Debian buster EOL（归档源）
+### 39.3 Debian buster EOL（归档源）
 
 - 详见 2.1 / 3 已有覆盖；此处作为发行版生命周期聚合索引
 
-## 40. 构建策略优化 [strategy]
+## 40. 构建策略优化
 
-### [network][strategy]40.1 大体积 git clone → 优化克隆深度
+### 40.1 大体积 git clone → 优化克隆深度
 
 - **症状**：`git clone` 大仓库（Linux kernel、Chromium 等 2GB+）超时或 OOM
 - **修复**：使用 `--depth 1` 浅克隆减少传输体积：
@@ -2189,7 +1969,7 @@ RUN git clone --depth 1 --branch v5.4 https://git.kernel.org/pub/scm/linux/kerne
 > 2. 增加 depth 使目标 commit 落在范围内：`git clone --depth 200 --branch <tag> <repo>`（当目标 commit 距 branch tip 不远时）
 > 3. 放弃浅克隆，做全量克隆并接受大体积（最后手段）
 
-### [strategy]40.2 `dpkg --add-architecture i386` 在 ARM64 上不可行
+### 40.2 `dpkg --add-architecture i386` 在 ARM64 上不可行
 
 - **症状**：Wine/Docker 等镜像尝试添加 i386 架构失败
 - **原因**：ARM64 不存在 32 位 x86 指令集支持，`dpkg --add-architecture i386` 无意义
@@ -2208,7 +1988,7 @@ RUN git clone --depth 1 https://github.com/ptitSeb/box64 && cd box64 \
     && make -j$(nproc) && make install
 ```
 
-### [native-module][strategy]40.3 特定版本 x86_64 二进制下载 → apt 等效包
+### 40.3 特定版本 x86_64 二进制下载 → apt 等效包
 
 - **症状**：Dockerfile 中 `wget/curl` 下载特定版本的 x86_64 二进制（如 Firefox、Cura 等）
 - **修复**：优先用 apt 官方源安装 ARM64 版本：
@@ -2221,7 +2001,7 @@ RUN wget https://ftp.mozilla.org/.firefox-60.0.tar.bz2
 RUN apt-get install -y firefox-esr
 ```
 
-### [base-image][strategy]40.4 QtWebKit 在 Debian bullseye+ 上已移除
+### 40.4 QtWebKit 在 Debian bullseye+ 上已移除
 
 - **症状**：`ModuleNotFoundError: No module named 'PyQt5.QtWebKit'`
 - **原因**：QtWebKit 已从 Debian bullseye 及以上版本移除（上游停止维护）
@@ -2230,158 +2010,6 @@ RUN apt-get install -y firefox-esr
   2. 将代码迁移到 QtWebEngine — 改动大
   3. 标记为 `BUILD_OK_RUNTIME_DEGRADED`，报告中记录为已知残缺功能
 - **判断**：若为长期无人维护的废弃项目（如 scudcloud，2016 年停更），优先选方案 3
-
-## 41. 源码注入与种子镜像复用 [strategy]
-
-> 从 120 条 Docker/容器策略变更 + 72 条基础镜像变更中提炼的跨项目模式；与 §33（从镜像提取二进制）互补，本节侧重源码与整镜像复用策略
-
-### [strategy]41.1 DIRECT_CP 源码注入
-
-**症状**：构建需要从 x86 源镜像获取源码，但 `git clone` 不可达或 git remote 不可用。
-
-**适用场景**：网络隔离环境；GitHub 不可达；种子镜像与目标镜像有相同 FROM。
-
-**修复**：
-
-```bash
-# 从 x86 源镜像提取 /testbed 源码
-docker create --name src x86_source_image
-docker cp src:/testbed $TMPDIR/_testbed_new
-docker rm src
-
-# 将源码注入种子 ARM64 容器
-docker cp $TMPDIR/_testbed_new seed_container:/testbed
-```
-
-**关键点**：
-- docker cp 默认合并目录，若新旧版本文件结构差异大（如 SCSS 变量重命名），需先 `rm -rf /testbed` 再 cp
-- 注入后必须执行 `git config --global --add safe.directory /testbed`，否则 git 报 dubious ownership（见 §16）
-- 若 docker cp 保留了 x86 的 UID/GID，可能需要 `chown -R <user>:<group> /testbed`
-
-### [strategy]41.2 种子镜像增量复用
-
-**症状**：同项目不同 commit 的迁移任务，基础工具链完全相同。
-
-**修复**：直接复用已构建的种子 ARM64 镜像（如 `seed-arm64-xxx`），仅替换 `/testbed` 源码层（见 §41.1）。种子镜像中的 apt 系统包、语言运行时、工具链均保留不变。
-
-**验证**：`docker history` 确认种子镜像的 FROM/RUN 层未变化；仅 COPY/REPLACE 层更新。
-
-### [native-module][strategy]41.3 x86 编译产物清理
-
-**症状**：COPY 源码时误将 x86 的 `node_modules`、`/go/pkg/linux_amd64`、`.gradle` 缓存等带入 ARM64 镜像。
-
-**修复**：
-
-```bash
-# Go 项目
-rm -rf /go/pkg/linux_amd64 /usr/local/gocache /go/bin
-
-# Node 项目（详见 §8）
-rm -rf /testbed/node_modules
-
-# 复用 Gradle 缓存时（详见 §7）
-rm -rf ~/.gradle/caches/*/linux-amd64   # 仅删除 native .so，保留 JAR 缓存
-```
-
-## 42. 基础镜像替换与语言运行时版本适配 [base-image]
-### [runtime-version][base-image]42.1 语言镜像版本升级（go.mod / engines 要求高于镜像）
-
-**症状**：源镜像使用旧版语言镜像（如 `golang:1.19`），但源码声明了更高版本要求（如 go.mod 要求 `go 1.24`），构建报版本不匹配。
-
-**修复**：在 Dockerfile.arm64 中直接升级 FROM：
-
-```dockerfile
-# golang:1.19 → golang:1.24
-FROM golang:1.24 AS builder
-```
-
-升级后执行：
-
-```bash
-go mod tidy          # 重新生成 go.sum（如需）
-go mod download      # 预下载依赖
-```
-
-**风险**：升级语言版本可能引入 breaking changes，需验证：
-- Go：`go mod tidy` 是否成功；go.sum 是否需要重新生成
-- Node.js：旧 npm 包是否兼容新版 Node API（见 §8 engines 条目）
-- 注意镜像 tag 必须真实存在（如 `golang:1.25-bookworm` 不存在，见 §19 已知版本兼容性问题表）
-
-### [base-image]42.2 eclipse-temurin 等官方多架构镜像
-
-**症状**：Java 项目使用 `eclipse-temurin:11-jdk` 等镜像。
-
-**修复**：这些镜像官方支持多架构（完整镜像族列表见 §1），ARM64 版本可直接 pull；若本地已有缓存则优先使用。多阶段替换运行时的做法见 §30/§34。
-
-**注意**：同一 tag 下 x86 与 arm64 的基础 OS 版本可能不同（如 x86 用 Ubuntu 24.04，arm64 用 26.04），需测试兼容性。
-
-### [rebuild][base-image]42.3 glide / GOPATH 模式旧项目
-
-**症状**：项目使用 glide（无 go.mod），需要 `GOPATH` 模式构建。
-
-**修复**：从 x86 源镜像提取含 vendor 的完整 GOPATH 工作区，在 ARM64 容器内创建相同路径的 symlink。
-
-## 43. 架构特有环境变量 [base-image]
-### [base-image]43.1 etcd
-
-**症状**：etcd 在 ARM64 上报错 `unsupported architecture`。
-
-**修复**：
-
-```dockerfile
-ENV ETCD_UNSUPPORTED_ARCH=arm64
-```
-
-### [native-module][base-image]43.2 iptables / xtables
-
-**症状**：iptables 扩展库路径错误（默认路径为 x86_64）。
-
-**修复**：
-
-```dockerfile
-ENV XTABLES_LIBDIR=/usr/lib/aarch64-linux-gnu/xtables
-```
-
-### [base-image]43.3 locale 设置
-
-**症状**：多语言数据（如韩文 SQL）在 POSIX locale 下乱码，测试断言失败。
-
-**修复**：
-
-```dockerfile
-ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
-ENV JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF-8
-```
-
-## 44. .NET / C# 目标框架 [build-tool]
-
-> .NET 项目在 ARM64 上的典型目标框架（TargetFramework）问题；SDK 版本锁定（global.json）见 §7 dotnet restore 条目
-
-### [build-tool]44.1 .NET Core 2.0 无 ARM64 运行时
-
-**症状**：`.csproj` 目标框架为 `netcoreapp2.0`，但 ARM64 的 dotnet/sdk 镜像不包含 .NET Core 2.0 运行时。
-
-**修复**：升级目标框架：
-
-```xml
-<!-- netcoreapp2.0 → netcoreapp3.1 -->
-<TargetFramework>netcoreapp3.1</TargetFramework>
-```
-
-> 属构建声明变更，保存 diff 并重新运行完整测试。
-
-### [build-tool]44.2 .NET Framework（net461 等 Windows-only）目标移除
-
-**症状**：`.csproj` 多目标包含 `net461`（Windows-only .NET Framework），Linux/ARM64 不可用。
-
-**修复**：从多目标中移除 Windows-only 框架：
-
-```xml
-<!-- 原: <TargetFrameworks>net6.0;net461</TargetFrameworks> -->
-<TargetFrameworks>net6.0</TargetFrameworks>
-```
-
-> 移除目标会缩减制品覆盖范围，须确认业务上无 Windows .NET Framework 交付需求后再执行。
 
 ## 附录：failure_reason 枚举
 
