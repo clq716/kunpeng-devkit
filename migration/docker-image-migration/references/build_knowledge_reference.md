@@ -12,6 +12,50 @@
 
 本文件已按 12 个问题领域打 tag。Agent 检索必须遵循：
 
+- [1. 快速失败判定（直接跳过，不修复）](#1-快速失败判定)
+- [2. 镜像源替换（必做）](#2-镜像源替换)
+- [3. apt / 系统包错误](#3-apt--系统包错误)
+- [4. pip / Python 错误](#4-pip--python-错误)
+- [5. CUDA / GPU 包处理](#5-cuda--gpu-包处理)
+- [6. 架构关键词与 native 库](#6-架构关键词与-native-库)
+- [7. Java / Maven / Gradle 错误](#7-java--maven--gradle-错误)
+- [8. Node.js / npm 错误](#8-nodejs--npm-错误)
+- [9. 浮点精度差异（ARM64 特有）](#9-浮点精度差异)
+- [10. 测试快照不匹配](#10-测试快照不匹配)
+- [11. 测试/构建超时（ARM64 性能差异）](#11-测试构建超时)
+- [12. Rust / Cargo 错误](#12-rust--cargo-错误)
+- [13. Ruby / Gem 错误](#13-ruby--gem-错误)
+- [14. C++ / CMake 错误](#14-c--cmake-错误)
+- [15. PHP / Composer 错误](#15-php--composer-错误)
+- [16. Docker / 环境错误](#16-docker--环境错误)
+- [16.1 docker-container Builder 运行镜像不可用](#161-docker-container-builder-运行镜像不可用)
+- [17. 系统工具缺失](#17-系统工具缺失)
+- [18. C 扩展 / native 库降级](#18-c-扩展--native-库降级)
+- [19. Dockerfile 编写原则](#19-dockerfile-编写原则)
+- [20. 构建命令速查](#20-构建命令速查)
+- [20.1 容器 DNS 解析失败](#201-容器-dns-解析失败)
+- [21. 运行时测试分层策略](#21-运行时测试分层策略)
+- [22. 增量 patch 镜像（避免全量重建）](#22-增量-patch-镜像)
+- [23. 磁盘管理](#23-磁盘管理)
+- [24. 大文件下载失败 / 构建容器 OOM](#24-大文件下载失败--构建容器-oom（exit-code-8--137）)
+- [25. ca-certificates 缺失 / apt HTTPS 源兜底](#25-ca-certificates-缺失--apt-https-源兜底)
+- [26. apt 镜像源替换不成功](#26-apt-镜像源替换不成功（403--404--不可用）)
+- [27. keyserver 不可达 / GPG 密钥获取失败](#27-keyserver-不可达--gpg-密钥获取失败)
+- [28. Erlang / RabbitMQ 兼容性](#28-erlang--rabbitmq-兼容性)
+- [29. Docker 18.09 兼容性约束](#29-docker-1809-兼容性约束)
+- [30. 多阶段构建：替换 JDK / Erlang 运行时](#30-多阶段构建：替换架构依赖的-jdk--erlang--语言运行时)
+- [31. 业务二进制替换：官方 aarch64 发行版](#31-业务二进制替换：使用官方-aarch64-发行版替换整个应用)
+- [32. QEMU 模拟性能陷阱](#32-qemu-模拟性能陷阱)
+- [33. 网络隔离环境下的二进制获取](#33-网络隔离环境下的二进制获取)
+- [34. multi-stage：处理不透明 COPY 层](#34-multi-stage-构建模式：处理不透明-copy-层的-jdk-依赖)
+- [35. 构建修复决策树（速查）](#35-总结：image_reconstruction-构建修复决策树)
+- [36. Dockerfile 语法陷阱](#36-dockerfile-语法陷阱)
+- [37. 闭源软件 ARM64 替代方案模式](#37-闭源软件-arm64-替代方案模式)
+- [38. 版本升级解锁 ARM64 支持](#38-版本升级解锁-arm64-支持（version-bump-strategy）)
+- [39. Debian 发行版兼容性问题](#39-debian-发行版兼容性问题)
+- [40. 构建策略优化](#40-构建策略优化)
+- [附录：failure_reason 枚举](#附录：failure_reason-枚举)
+
 ```
 1. read_file(offset=27, limit=151)    # 读检索目录（tag 分组 + §章号 + grep 关键词，无行号）
 2. grep -n "<关键词>" <本文件>      # 从目录选定关键词，取正文标题行命中（目录区命中忽略）
@@ -1254,7 +1298,15 @@ RUN apt-get install -y php8.3-intl php8.3-bcmath php8.3-dom php8.3-xml
 - **原因**：旧的 kill 或超时命令杀掉了进程
 - **修复**：等进程完全退出后再启动新构建；用 `kill -- -$pid` 杀整个进程树
 
-### [docker]Docker daemon 无响应
+### docker-container Builder 运行镜像不可用
+
+- **症状**：`docker buildx build` 停在 `booting buildkit`，日志显示拉取 BuildKit 镜像；或 Builder 未能启动。
+- **原因**：`docker-container` driver 需要独立的 BuildKit 运行镜像。该镜像不在本地且当前选用的 Registry 不可达、无权限或镜像不存在时，构建启动无法完成。
+- **处理**：将该镜像作为 `dependency_acquisition_plan` 的 `buildkit_runtime` 项，由业务 Agent 声明用户许可的候选来源顺序。控制器依次检查本地存在性，再仅对远程候选执行 manifest 预检；用户确认预检计划后由控制器拉取最终选中来源，并记录尝试顺序、返回状态、脱敏错误及最终 tag/digest。不得假定 Docker Hub 或任意固定镜像站，Worker 也不得隐式拉取。
+- **严格本地闭包**：仅当计划未声明远程候选时，BuildKit 运行镜像必须本地可用；缺失时在派发 Worker 前失败，不执行 DNS、curl、manifest 或 pull。
+- **验证**：Builder 创建成功后，执行计划中的一次最小真实构建；若仍失败，保留 Builder 创建命令、退出码和构建日志。
+
+### Docker daemon 无响应
 
 - **处理**：先保存当前构建/容器证据并检查 daemon 状态、磁盘和并发任务。重启 Docker 或终止 daemon 会影响其他工作负载，必须获得用户确认；禁止默认执行 `kill -9`。
 
