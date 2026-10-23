@@ -14,6 +14,7 @@
 - 用户名: <root>
 - 密码: <密码>
 - 源 OS: <openEuler 22.03 LTS SP4>
+- 源 RPM 仓库 URL: <如 https://repo.openeuler.com/openEuler-22.03-LTS-SP4/everything/aarch64/Packages/>
 - 目标 OS: <openEuler 24.03 LTS>
 - 待验证包: <包名1, 包名2, ...>  (留空则验证全部)
 
@@ -26,32 +27,14 @@
 使用 rpm-consistency-analysis 技能, 在本机 QEMU 虚拟机上验证 RPM 包兼容性:
 
 - 源 OS: <openEuler 22.03 LTS SP4>
+- 源 RPM 仓库 URL: <如 https://repo.openeuler.com/openEuler-22.03-LTS-SP4/everything/aarch64/Packages/>
 - 目标 OS: <openEuler 24.03 LTS>
 - 待验证包: <包名1, 包名2, ...>
 
 请先启动虚拟机, 再执行验证并生成报告。
 ```
 
-## 模板 3: 指定源仓库 + 自定义版本组合
-
-```
-使用 rpm-consistency-analysis 技能, 验证 <源版本> 的 RPM 包在 <目标版本> 上的兼容性:
-
-- 远端服务器: <IP 地址>
-- SSH 端口: <22>
-- 用户名: <root>
-- 密码: <密码>
-- 源 OS: <如 openEuler 22.03 LTS SP3>
-- 源 RPM 仓库 URL: <如 https://repo.openeuler.com/openEuler-22.03-LTS-SP3/everything/aarch64/Packages/>
-- 目标 OS: <如 openEuler 24.03 LTS>
-- 待验证包: <包名1, 包名2, ...>
-
-请生成 Markdown 验证报告。
-```
-
-
-
-## 模板 4: 全量批量验证 (仓库所有包)
+## 模板 3: 全量批量验证 (仓库所有包)
 
 ```
 使用 rpm-consistency-analysis 技能, 对源 OS 仓库中的全部 RPM 包执行跨版本兼容性全量验证:
@@ -61,12 +44,13 @@
 - 用户名: <root>
 - 密码: <密码>
 - 源 OS: <openEuler 22.03 LTS SP4>
+- 源 RPM 仓库 URL: <如 https://repo.openeuler.com/openEuler-22.03-LTS-SP4/everything/aarch64/Packages/>
 - 目标 OS: <openEuler 24.03 LTS>
 
 先抓取仓库包列表, 再逐包验证, 最后生成汇总报告。
 ```
 
-## 模板 5: 本地 RPM 目录验证 (上传本地 *.rpm 到 VM 或远端服务器)
+## 模板 4: 本地 RPM 目录验证 (上传本地 *.rpm 到 VM 或远端服务器)
 
 ```
 使用 rpm-consistency-analysis 技能, 验证本地 RPM 目录中的安装包能否在目标 OS 上正确安装并功能可用:

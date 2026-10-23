@@ -55,7 +55,7 @@ OUT_LIMIT = 3000        # max chars of captured output kept per step
 # 核心系统类库依赖 -> 目标 OS 仓库可安装的替代包
 # 当源版本 RPM 依赖核心类库低版本时, 先从目标 OS 默认源安装高版本替代,
 # 再安装待测 RPM (高版本通常向下兼容低版本符号, 如 GLIBCXX_3.4.29)。
-# 格式: (依赖模式子串, [24.03 可安装的包名])
+# 格式: (依赖模式子串, [目标 OS 仓库中的安装包名])
 CORE_DEP_INSTALL_MAP = [
     ("python(abi) = 3.9", ["python3", "python3-libs"]),
     ("libpython3.9", ["python3-libs"]),
@@ -343,7 +343,7 @@ def verify_target(target):
     pre = _run("rpm -q " + " ".join(pkg_names) + " >/dev/null 2>&1; echo $?", 30)
     result["precheck_installed"] = pre["stdout"].strip() == "0"
 
-    # 2.5 Detect & install core system library deps from 24.03 repos
+    # 2.5 Detect & install core system library deps from target OS repositories
 # 若编排器未提供 compat_deps, 从 RPM requires 自动检测核心系统类库依赖,
 # 映射到目标 OS 仓库可安装的包名, 在安装 RPM 前先预装。
     # 逐个安装 (鲁棒: 某些包目标 OS 仓库可能不存在, 不影响其它包)。
@@ -384,7 +384,7 @@ def verify_target(target):
             }
             compat_installed_pkgs = dep_pkgs
 
-    # 3. Install with dnf (resolves deps from the 24.03 repos)
+    # 3. Install with dnf (resolves deps from the target OS repositories)
     # local_files 模式: local_files 已指向临时目录中的副本, 直接安装。
     install_cmd = "dnf install -y " + " ".join(local_files)
     inst = _run(install_cmd, INSTALL_TIMEOUT)

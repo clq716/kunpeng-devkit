@@ -529,15 +529,15 @@ def build_target(item, catalog_idx):
         if rn and rn not in real_names:
             real_names.append(rn)
     pkg_names = real_names or item["pkg_names"]
-    # 检测核心系统类库依赖, 预装 24.03 系统库
+    # 检测核心系统类库依赖，预装目标 OS 仓库中的兼容包
     all_requires = []
     for rpm_file in item["rpms"]:
         meta = catalog_idx.get(rpm_file, {})
         all_requires.extend(meta.get("requires") or [])
     compat_deps = reg.get_compat_install_pkgs(all_requires)
     if compat_deps:
-        print("[compat] %s: 检测到核心系统类库依赖, 将预装 24.03 系统库: %s"
-              % (name, ", ".join(compat_deps)))
+        print("[compat] %s: 检测到核心系统类库依赖, 将从目标 OS (%s) 配置的 DNF 仓库预装兼容包: %s"
+              % (name, TARGET_OS["name"], ", ".join(compat_deps)))
     return {
         "name": name,
         "category": category,
@@ -765,7 +765,8 @@ def generate_report(result, env_info):
     compat_inst = r.get("compat_install") or {}
     if compat:
         L.append("")
-        L.append("**兼容依赖预装** (从 24.03 默认仓库安装核心系统类库):")
+        target_name = env_info.get("pretty") or TARGET_OS["name"]
+        L.append("**兼容依赖预装** (从验证目标 %s 配置的 DNF 仓库安装核心系统类库):" % target_name)
         L.append("")
         L.append("| 安装包 | 结果 | 耗时 |")
         L.append("|---|---|---|")
