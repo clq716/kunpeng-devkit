@@ -26,7 +26,11 @@
   "project": "<project>",
   "status": "SUCCESS|FAILED",
   "failure_reason": "<成功时省略；枚举见 references/build_knowledge_reference.md 附录>",
-  "image": "<OUTPUT_TAG_PREFIX>-<project>:latest",
+"target_image": "<OUTPUT_TAG_PREFIX>-<project>:latest",
+"platform": "linux/arm64"
+  "dockerfile_path": "<任务私有目录内 Dockerfile.arm64 的绝对路径>",
+  "build_log_path": "<任务私有目录内构建日志的绝对路径>",
+  "startup_log_path": "<任务私有目录内启动日志的绝对路径>",
   "build_status": "success|fail",
   "docker_version": "<docker --version 输出；不可用时说明>",
   "buildkit_enabled": true,
