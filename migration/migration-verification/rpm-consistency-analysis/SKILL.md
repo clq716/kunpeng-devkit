@@ -125,7 +125,7 @@ OE_VM_MODE=local_vm python3 verify_all.py
 
 ### 3.3 输出阶段
 
-报告输出到**工作目录下的时间戳目录 `reports_YYYYMMDD_HHMM/`**（精确到分，用于区分不同批次的验证结果；而非技能目录）。`fetch_packages.py` 每次抓取新建一个时间戳目录，`verify_all.py` / `verify_all_files.py` / `verify_local_dir.py` / `gen_summary.py` 默认复用该目录；可用 `--new-run` 强制新建目录（并从上一会话拷贝数据文件），也可用环境变量 `OE_REPORTS_DIR` 显式覆盖：
+报告输出到**工作目录下的时间戳目录 `reports_YYYYMMDD_HHMM/`**（精确到分，用于区分不同批次的验证结果；而非技能目录）。`fetch_packages.py` 每次抓取新建一个时间戳目录，`verify_all.py` / `verify_all_files.py` / `verify_local_dir.py` / `gen_summary.py` 默认复用该目录；可用 `--new-run` 强制新建目录（并从上一会话拷贝数据文件）。工作目录默认取启动命令继承的 `PWD`，若运行时目录落在 skill 安装目录则回退至用户主目录；可用 `OE_WORK_DIR` 显式指定工作目录，或用 `OE_REPORTS_DIR` 显式指定报告路径：
 
 - `reports_<时间戳>/report_<包名>.md` / `report_<file_stem>.md` — Markdown 报告；
 - `reports_<时间戳>/results_<包名>.json` / `results_<file_stem>.json` — 原始 JSON；
