@@ -40,10 +40,12 @@ metadata:
 
 - **有证据才判定**：所有失败判定都必须附证据，失败前必须先检索 `references/build_knowledge_reference.md`
 
+- **批量调度边界**：批量模式只能由 `scripts/batch_migrate.py` 创建和管理 Worker 执行单元。每个 Worker 在运行期间只绑定一个镜像任务和一个短生命周期执行单元（Agent CLI 进程）；任务结束、失败、超时或取消后，该执行单元必须退出，控制器完成报告校验后该 Worker 才能处理下一个任务。Skill 与任务内 Agent 均不得自行将多个镜像交给同一执行单元处理，也不得自行创建跨任务执行单元。
+
 ## 全局执行红线
 
-- **阶段记录与恢复**：若已存在该任务的完整阶段记录文件，则直接跳过；若仅有中间阶段记录，则从"最后一个完整阶段"之后继续；单任务超过 `WORKER_STALL_TIMEOUT_MIN` 仍无进展，标记为 `status=FAILED` 且 `failure_reason=STALLED`。
-- **并发写入边界**：任务执行器（worker/子 Agent）只能写入本任务输出文件；汇总文件与知识库统一由主 Agent 串行写入，避免并发覆盖。
+- **阶段记录与恢复**：若已存在该任务的完整阶段记录文件，则直接跳过；若仅有中间阶段记录，则从"最后一个完整阶段"之后继续；单任务超过 `WORKER_STALL_TIMEOUT_MIN` 且 stdout/stderr、阶段记录、任务运行记录、BuildKit 状态与任务容器状态均无变化，标记为 `status=FAILED` 且 `failure_reason=STALLED`。任务 Agent 必须把阶段、测试容器及 Docker 动态分配的实际端口持续写入 `task-execution-status.json`。
+- **并发输出隔离**：并行任务的执行 Agent 仅可写入各自的任务私有目录；批次状态、汇总报告和知识库由控制器或主 Agent 在任务完成后串行写入。这是目录与文件的归属约束，不限制任务在其私有目录内记录构建、测试和诊断证据。
 
 ## 执行质量约束
 
@@ -61,7 +63,9 @@ metadata:
 
 ## 整体流程
 
-> **迁移场景选择** → **启动门禁检查** → **操作准备** → **注入任务上下文信息** → **场景阶段执行** → **报告生成与知识沉淀**
+> **迁移场景选择** → **批量分流判断** → **启动门禁检查** → **执行策略选择** → **操作准备** → **注入任务上下文信息** → **场景阶段执行** → **报告生成与知识沉淀**
+
+批量任务的受理、统一前置门禁、参数确认、控制器调度与恢复流程见 [references/batch_migration.md](references/batch_migration.md)。批量 Worker 接收控制器编译的单任务计划后，仍遵守本文件的单镜像迁移规则与上述全局红线。
 
 ## 迁移场景选择
 
@@ -70,7 +74,7 @@ metadata:
 最小输入清单：
 
 - 必填：待迁移镜像（可多镜像）与目标输出镜像名 + 镜像tag
-- 可选：Registry / Git / 软件源访问凭据（仅在需要认证时提供）
+- 条件必填：依赖获取计划。逐项记录源镜像、FROM 基础镜像、构建阶段镜像/缓存、软件包源、测试镜像的本地/远程来源和端点；远程来源还须确认认证已经由 Docker credential helper、docker login 或 CI Secret 安全配置。不得收集或记录明文凭据。
 - 场景必填（二选一）：
     - 有 Dockerfile 场景：Dockerfile 路径 + 构建上下文路径
     - 无 Dockerfile 场景：已采集产物路径（manifest/history/layer）；若未提供采集产物，需提供可访问源镜像以便自动采集
@@ -84,6 +88,49 @@ metadata:
 
 ***
 
+## 批量分流判断
+
+迁移场景选择完成后，必须按以下条件判断是否进入批量流程：
+
+| 条件 | 流程 |
+| --- | --- |
+| 用户提供了 **2 个及以上** 待迁移镜像，或提示‘多个’、‘批量’、‘全部’等且检查出来镜像数量>1 | **必须进入批量流程**，读取 [references/batch_migration.md](references/batch_migration.md) |
+| 仅 1 个待迁移镜像| 单镜像流程，按选定场景文件执行 |
+
+> ⚠️ **关键**：当用户提供多个镜像时，当前执行 Agent **不得** 逐个串行走单镜像流程，**必须** 进入批量流程。批量流程**必须** 由 `scripts/batch_migrate.py` 控制器执行，禁止自行变更流程、跳过控制器、或绕过批量调度逻辑。控制器负责统一门禁、依赖预检、执行策略选择和 Worker 调度，避免重复门禁和资源冲突。
+
+***
+
+## 执行策略选择
+
+批量流程中，当前执行 Agent（主 Agent）**必须** 按以下优先级确定 Worker 执行方式，并将结果记录到 `agent_preference` 字段。**所有优先级的决策由主 Agent 完成**，脚本控制器仅在主 Agent 确认有可用 CLI 时被调用：
+
+| 优先级 | 策略 | 条件 | 主 Agent 动作 |
+| --- | --- | --- | --- |
+| 1 | **用户指定 CLI** | 用户在确认时明确指定了 Agent CLI 二进制文件路径或类型（如 `opencode`、`devkitai`） | 使用或安装后使用用户指定的 CLI → 调用脚本控制器 |
+| 2 | **探测本机 CLI** | 用户未指定，但本机存在可用的 Agent CLI（`opencode`、`devkitai` 等） | 使用 `resolve_adapter()` 探测本机 `PATH`，使用首个可用的 CLI → 调用脚本控制器 |
+| 3 | **使用当前 Agent 的子 Agent** | 本机无可用的 Agent CLI，但当前执行 Agent 支持子 Agent 调度 | 通过当前 Agent 的子 Agent 接口派发 Worker，每个子 Agent 独立会话、独立工作目录；**不调用脚本控制器** |
+| 4 | **串行执行** | 既无 Agent CLI，也无子 Agent 支持 | 当前会话顺序执行每个任务，`WORKER_COUNT` 强制为 1；**不调用脚本控制器** |
+
+**CLI 探测步骤**（优先级 2 时执行）：
+
+```bash
+# 探测 opencode CLI
+which opencode 2>/dev/null && opencode --version
+# 探测 devkitai CLI
+which devkitai 2>/dev/null && devkitai --version
+```
+
+> ⚠️ **禁止假设 CLI 不存在**：在未执行探测前，不得判断「本机没有 Agent CLI」。必须先执行探测命令，根据探测结果决定策略。探测结果（CLI 路径、版本、可用性）必须记录到确认记录的 `agent_preference` 字段。
+>
+> ⚠️ **禁止自行降级**：如果探测到本机有可用的 Agent CLI（`opencode`、`devkitai` 等），**必须** 使用 CLI 执行 Worker，不得自行降级为子 Agent 模式或串行执行。只有当本机确实无可用 CLI 且用户不指定 CLI 且询问用户经用户同意后，才允许降级到子 Agent（优先级 3）或串行（优先级 4）。
+>
+> ⚠️ **禁止绕过批量控制器**：当使用优先级 1/2（有可用 CLI）时，批量迁移**必须** 通过 `scripts/batch_migrate.py` 控制器执行，不得自行逐个调用单镜像流程、跳过门禁检查、或绕过 Worker 调度。优先级 3/4 由主 Agent 侧直接执行，不经过脚本控制器。
+
+**子 Agent / 串行降级**（优先级 3 / 4）：当主 Agent 探测无可用 CLI 时，不调用脚本控制器，由主 Agent 侧决定降级策略。优先级 3 由主 Agent 通过自身子 Agent 接口为每个任务创建独立子 Agent，子 Agent 接收 `task-execution-plan.json`，在隔离工作目录中执行单镜像迁移，遵守本 Skill 的全部规则；尽量使生成的文件结构与脚本控制器执行时一致。优先级 4 由主 Agent 当前会话顺序执行每个任务（`WORKER_COUNT` 强制为 1）。脚本控制器不实现优先级 3/4。第三方实现 `AgentAdapter` 接口后，在 `ADAPTER_REGISTRY` 注册即可接入控制器。
+
+***
+
 ## 启动门禁检查
 
 所有门禁按顺序执行，每个门禁记录「输入、检查结果、后续决策」并注入任务上下文。任一门禁未通过时不得进入后续阶段。
@@ -93,7 +140,7 @@ metadata:
 | 检查     | 通过条件                                                     | 未通过时                                                     |
 | -------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | 任务输入 | 场景已在迁移场景选择中确定，输入信息齐备                     | 请求缺失信息，不推测路径或凭据                               |
-| 配置文件 | `GIT_HOSTS`、`INTERNAL_REGISTRIES`、`WORKER_COUNT` 等不含未替换的 `<...>` | 按 `references/config_reference.md` 的参数说明补齐配置后重试 |
+| 配置文件 | `--prepare-intake` 时自动生成到 `<run-dir>/config/batch-migration.yaml`；用户确认/微调后生效；不含未替换的 `<...>` | 按 `references/config_reference.md` 的参数说明补齐配置后重试 |
 | 隔离模式 | `AIRGAP_MODE=true` 时已配置内网源                            | 停止公网访问动作并请求补充配置                               |
 
 > 配置参数的完整说明见 `references/config_reference.md`。
@@ -118,7 +165,7 @@ metadata:
 
 ### 3. Registry 与镜像源
 
-使用 `curl` 或 Docker manifest 命令探测端点，生成 `NETWORK_CTX`：
+仅探测依赖获取计划中声明且任务实际会访问的 Registry/镜像端点，生成 `NETWORK_CTX`；不得默认探测 Docker Hub、公司 Registry 或其他未声明服务。对同一依赖存在多个已许可候选来源时，按计划顺序探测并记录每次结果和最终选用来源；业务 Agent 应在派发 Worker 前完成探测、汇总并与用户确认：
 
 | 响应                                              | 判定                                                         |
 | ------------------------------------------------- | ------------------------------------------------------------ |
@@ -127,7 +174,7 @@ metadata:
 | `manifest unknown` / `not found` / `name unknown` | 镜像不存在：必须暂停并交互提示用户确认镜像名和 tag，或提供替代镜像；未确认前不得继续迁移 |
 | 超时 / 连接失败 / 持续 `5xx`                      | 不可达                                                       |
 
-探测对象：Docker Hub、`INTERNAL_REGISTRIES` 以及配置中的备用镜像站。
+探测对象：仅限本次任务依赖获取计划中列出的源镜像 Registry、构建/测试镜像 Registry，以及用户明确确认可访问的备用镜像站。
 
 ```yaml
 NETWORK_CTX:
@@ -138,7 +185,7 @@ NETWORK_CTX:
   mirrors_checked: []
 ```
 
-> 不要把镜像站路径拼接规则当作通用事实；只有在目标镜像站已验证支持该路径时才改写镜像名。
+> 不要把镜像站路径拼接规则当作通用事实；只有在目标镜像站已验证支持该路径时才改写镜像名。每次来源切换均须记录原始引用、候选端点、探测时间、脱敏结果、最终镜像 tag/digest 或包版本，并写入任务外部服务证据和迁移报告，保证后续复检。
 
 ### 4. 软件包源
 
@@ -260,7 +307,7 @@ BUILD_NET_CTX:
 
 ## 注入任务上下文信息
 
-门禁检查与操作准备完成后，多 Agent 模式下，主 Agent 在下发任务时必须同时下发：TASK_CTX、核心原则、全局执行红线、执行质量约束；子 Agent 在进入场景阶段前必须先读取并确认这些规则，未确认前不得开始执行，执行过程中不得违背。
+门禁检查与操作准备完成后，控制器必须将已确认输入编译为任务私有的 `task-execution-plan.json` 并下发给 Worker。计划须包含专属 builder、实际 Dockerfile/构建上下文、已选依赖来源、构建命令和验证要求。Worker 只执行该计划并写本任务工件；不得重新执行来源预检、重新选择来源或读取全局 Skill/参考文件后才开始构建。主 Skill 的全局边界由控制器在计划编译时落实。
 
 ```yaml
 TASK_CTX:
@@ -286,12 +333,13 @@ TASK_CTX:
 
 1. 按选定场景文件的阶段顺序执行，不跨阶段写最终结论
 2. 每个阶段完成后写阶段记录文件，并输出统一日志：`[{worker_id}] 阶段 {阶段} DONE target={target} elapsed={seconds}s`
-3. 调度模式：
-    - `WORKER_COUNT = 1`：主 Agent 串行执行所有镜像任务
-    - `WORKER_COUNT >= 2`：主 Agent 启动 `WORKER_COUNT` 数量的子 Agent 并发执行，每个子 Agent 按主 Skill 的执行步骤独立完成各自分配的容器镜像迁移，并且只能写入各自任务的输出文件；汇总文件由主 Agent 在所有子 Agent 完成后串行写入
-    - 当平台不支持子 Agent 时，退化为单会话顺序执行，不改变阶段顺序和阶段记录格式
-4. 告警处理、重试、超时、失败判定和会话恢复统一遵守 `SKILL.md`
-5. 失败判定遵循"有证据才判定"（见核心原则）；`NO_ARM64_SUPPORT` 需提供 manifest 或同等平台证明
+3. 单镜像模式由当前会话执行一个任务；批量模式由主 Agent 按执行策略派发 Worker：
+    - **Agent CLI 策略**（优先级 1/2）：主 Agent 调用脚本控制器，控制器启动 Agent CLI 进程（如 `opencode run`），每个进程只处理其 Prompt 中指定的唯一任务。控制器在进程退出并校验任务报告后，才可为下一任务创建全新进程；不得复用旧进程。
+    - **子 Agent 策略**（优先级 3，主 Agent 侧执行）：主 Agent 通过自身子 Agent 接口创建独立子 Agent，每个子 Agent 只处理一个任务。子 Agent 完成并校验报告后，才可为下一任务创建新子 Agent。不经过脚本控制器。
+    - **串行策略**（优先级 4，主 Agent 侧执行）：主 Agent 当前会话顺序执行每个任务，不创建新进程或子 Agent；此时 `WORKER_COUNT` 强制为 1。不经过脚本控制器。
+4. 批量 Worker 仅可写入各自的 `tasks/<task_id>/` 私有目录：Dockerfile 和决策表放在 `dockerfiles/`，无 Dockerfile 场景的采集产物和分析结果放在 `analysis/`，离线提取的内网资源放在 `build_context/offline_resources/`（如有），报告放在 `build_reports/<task_id>.json`；控制器复制的原始构建上下文位于 `build_context/`；该目录同时是批量 Docker build context。Worker 将用户输入文件视为只读；生成的 ARM64 Dockerfile 归档在 `dockerfiles/Dockerfile.arm64`，并须同步到 `build_context/Dockerfile.arm64` 后由 BuildKit 使用。镜像重构场景的离线资源（如有）位于 `build_context/offline_resources/`，Dockerfile 内 COPY 路径必须相对于该 build context 可解析。阶段记录、Agent stdout/stderr 和构建/启动/功能验证证据分别放在 `stages/`、`logs/`、`validation/`。`analysis/` 专供无 Dockerfile 场景的采集和分析，不与通用验证证据目录合并。共享状态、批次汇总和知识库由控制器串行、加锁、原子写入。
+5. 告警处理、重试、超时、失败判定和会话恢复统一遵守 `SKILL.md`；批量重试必须创建全新执行单元（新 CLI 进程，或主 Agent 侧新子 Agent）。
+6. 失败判定遵循"有证据才判定"（见核心原则）；`NO_ARM64_SUPPORT` 需提供 manifest 或同等平台证明
 
 ***
 
@@ -299,7 +347,7 @@ TASK_CTX:
 
 1. **阶段内记录证据**：每个阶段完成后，记录关键命令、输出路径、失败重试信息
 
-2. **单项目报告落盘**：任务结束立即写 `build_reports/<project>.json`，不得延后到批次结束
+2. **单项目报告落盘**：批量任务结束后立即按场景模板写入 `tasks/<task_id>/build_reports/<task_id>.json`，不得延后到本次运行结束；批量 Worker 的 `task_id` 对应报告字段 `project`。
 
 3. **状态一致性自检**：
 
@@ -315,4 +363,4 @@ TASK_CTX:
     - 知识沉淀条件：修复同时满足以下三项时进入知识沉淀流程——(1) `status=SUCCESS`；(2) 修复方式在 `references/build_knowledge_reference.md` 中无已有记录（即 NOVEL）；(3) 具备复用价值（适用于同类型镜像或通用构建场景）
     - 未经用户确认，不直接改写知识库
 
-> 报告字段结构以场景模板为准：`templates/dockerfile_migration_report_template.md` 与 `templates/image_reconstruction_report_template.md`。
+> 报告字段结构以场景模板为准：`templates/dockerfile_migration_report_template.md` 与 `templates/image_reconstruction_report_template.md`。批量模式还必须满足控制器对 `tasks/<task_id>/build_reports/<task_id>.json` 的目标镜像、ARM64 架构、构建、启动、测试状态及动态端口记录的校验。
