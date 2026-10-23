@@ -40,7 +40,7 @@
 
 - **双场景路由**：自动识别有 Dockerfile与无 Dockerfile两类场景，按对应子 Skill 流程执行
 - **启动门禁检查**：迁移前依次校验输入与配置、Docker、Registry 与镜像源、软件包源四类门禁，任一未通过不得跳过
-- **受控并发执行**：默认支持 1-8 的并发任务调度
+- **受控并发执行**：支持1-5 的并发任务调度，主 Agent 串行写入汇总文件与知识库，避免并发覆盖
 - **DevKit pkg-mig 集成**：调用鲲鹏 DevKit 工具对 native 库进行结构化扫描，识别 x86_64 不兼容文件
 - **失败自动修复**：基于知识库驱动错误修复，未收录的修复标记 待人工复核
 - **知识沉淀与中断恢复**：阶段记录文件支持断点续跑；已成功且具备复用价值的修复可沉淀进知识库（需用户确认）
@@ -79,20 +79,12 @@
 ```
 docker-image-migration/
 ├── SKILL.md                                          # 主控入口（场景路由 + 启动门禁 + 全局执行红线）
-├── scripts/
-│   ├── batch_migrate.py                              # 批量迁移控制器核心脚本
-│   └── agent_adapter.py                              # Agent 适配器扩展接口与内置实现
 ├── templates/
-│   ├── batch-migration-config.example.yaml            # 批量迁移配置示例
-│   ├── batch-task-intake.template.txt                 # 批量任务导入 Prompt 模板
-│   ├── confirmed-tasks.example.json                   # 已确认任务清单示例
-│   ├── single-image-agent-prompt.template.txt          # 单任务 Agent Prompt 模板
 │   ├── dockerfile_migration_report_template.md       # 单项目报告 + 总览报告 JSON 模板（dockerfile-migration 场景）
 │   └── image_reconstruction_report_template.md       # 单项目报告 + 总览报告 JSON 模板（image-reconstruction 场景）
 ├── asserts/
 │   └── decision_matrix.md                        # 逆向分析决策矩阵模板
 └── references/
-    ├── batch_migration.md                              # 批量迁移专项参考
     ├── build_knowledge_reference.md                  # 构建错误知识库
     ├── config_reference.md                           # 配置参数说明与默认值（用户可自定义配置参数）
     ├── devkit_pkg_mig_reference.md                   # DevKit pkg-mig 工具可用性检查与扫描规范
@@ -273,7 +265,7 @@ Skill 启动后会自动按流程执行。**关键交互点**包括：
 ┌──────────────────────────────────────────────────────────────────┐
 │  阶段 5：报告生成与知识沉淀                                           │
 │  单项目报告 build_reports/<project>.json 完成后立即写入               │
-│  全部任务完成后写 build_reports/summary.json + summary.md               │
+│  全部项目完成后写 _summary.json（主 Agent 串行汇总）                   │
 │  已成功且具复用价值的 NOVEL 修复经用户确认后纳入知识库                    │ 
 └──────────────────────────────────────────────────────────────────┘
 ```
@@ -283,30 +275,18 @@ Skill 启动后会自动按流程执行。**关键交互点**包括：
 Skill 会在执行目录下生成专用工作目录：
 
 ```
-arm_builds_<YYYYMMDD>/                 # 单镜像工作目录
-├── dockerfiles/<project>/             # Dockerfile.arm64、原文件备份、决策表
-├── analysis/<project>/                # 无 Dockerfile 场景采集产物与决策矩阵
-└── build_reports/<project>.json       # 单镜像报告
-
-<run-dir>/tasks/<task_id>/             # 批量单任务目录；独立工件根
-├── dockerfiles/                       # Dockerfile.arm64 归档、Dockerfile.x86_orig、decision_table.md
-├── analysis/                          # 无 Dockerfile 场景（仅该场景创建）
-├── build_reports/<task_id>.json       # 单项目迁移报告
-├── build_context/                     # 控制器复制的原始输入上下文和实际 Docker build context
-│   ├── Dockerfile                      # 原始输入（有 Dockerfile 场景）
-│   ├── Dockerfile.arm64                # 从 dockerfiles/ 同步的构建副本
-│   └── offline_resources/              # 仅无 Dockerfile 场景确有阶段 3 离线资源时创建
-├── stages/、logs/、validation/       # 阶段记录、Agent 日志、构建/启动/功能验证记录与证据
-└── task-execution-plan.json           # 控制器编译的执行计划
-
-<run-dir>/build_reports/               # 批次级 summary.json 与 summary.md
+arm_builds_<YYYYMMDD>/
+├── dockerfiles/<project>/    # 生成的 Dockerfile.arm64 + 原文件备份
+├── analysis/<project>/       # 无 Dockerfile 场景的采集产物（manifest/history/layer）+ 决策矩阵
+├── build_reports/            # 单项目报告 <project>.json + 总览报告 _summary.json
+└── _build_context/<project>/ # 离线提取的内网资源（docker cp 产物）
 ```
 
 ---
 
 ## 输出产物
 
-迁移完成后，工作目录的下会生成以下关键产物：
+迁移完成后，工作目录的 `arm_builds_<YYYYMMDD>/` 下会生成以下关键产物：
 
 | 文件                                            | 阶段     | 说明                                      |
 | ----------------------------------------------- | -------- | ----------------------------------------- |
@@ -314,9 +294,8 @@ arm_builds_<YYYYMMDD>/                 # 单镜像工作目录
 | `Dockerfile.x86_orig`                           | 场景阶段 | 原 Dockerfile 备份（有 Dockerfile 场景）  |
 | `manifest.json` / `history.json` / `layer.json` | 采集     | 无 Dockerfile 场景的镜像元数据采集产物    |
 | `decision_matrix.md`                            | 决策     | 无 Dockerfile 场景的分析决策矩阵          |
-| `build_reports/<project>.json`                  | 报告     | 单镜像单项目迁移报告（状态、变更、警告、证据） |
-| `build_reports/summary.json`                    | 汇总     | 批次汇总（任务数、各终态数量、任务状态） |
-| `build_reports/summary.md`                      | 汇总     | 人类可读的批次 Markdown 报告 |
+| `build_reports/<project>.json`                  | 报告     | 单项目迁移报告（状态、变更、警告、证据）  |
+| `build_reports/_summary.json`                   | 汇总     | 批次总览报告（成功率、干预记录、耗时）    |
 
 ---
 

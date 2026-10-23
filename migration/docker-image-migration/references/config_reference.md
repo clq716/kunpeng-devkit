@@ -8,12 +8,12 @@
 
 | 配置                              | 类型         | 默认值                                                       | 必填条件              | 说明                                                         |
 | --------------------------------- | ------------ | ------------------------------------------------------------ | --------------------- | ------------------------------------------------------------ |
-| `WORKER_COUNT`                    | integer      | `3`（未计算/资源计算失败时的默认）                              | 否                    | 并发执行单元数；默认由由统一前置门禁基于实际资源计算，计算失败时回退为 3；         |
-| `WORKER_STALL_TIMEOUT_MIN`        | integer      | `20`                                                         | 否                    | 单任务无进展限时（分钟）：stdout/stderr、阶段记录、运行记录、BuildKit 和任务容器状态均无变化才判定停滞；批量控制器复用本参数并在内部换算为秒 |
+| `WORKER_COUNT`                    | integer      | `3`                                                          | 否                    | 并发执行单元数，取值 1-5；1=单任务模式，2-5=并发模式         |
+| `WORKER_STALL_TIMEOUT_MIN`        | integer      | `20`                                                         | 否                    | 子 Agent 无进展等待时间（分钟），建议为 `BUILD_TIMEOUT_MIN` 的 1/3 |
 | `OUTPUT_TAG_PREFIX`               | string       | `arm64`                                                      | 否                    | 生成镜像的 tag 前缀，格式 `<prefix>-<project>:latest`        |
 | `OUTPUT_DOCKERFILE_DIR`           | string       | `arm_builds_{date}/dockerfiles/{project}`                    | 否                    | 生成 Dockerfile 的存储目录，`{date}`/`{project}` 自动替换    |
 | `REPORT_DIR`                      | string       | `arm_builds_{date}/build_reports`                            | 否                    | 构建报告输出目录，`{date}` 自动替换                          |
-| `MAX_RETRY`                       | integer      | `3`                                                          | 否                    | 单次构建最大重试次数，超出标记 `FAILED(EXCEEDED_ATTEMPTS)`   |
+| `MAX_RETRY`                       | integer      | `5`                                                          | 否                    | 单次构建最大重试次数，超出标记 `FAILED(EXCEEDED_ATTEMPTS)`   |
 | `BUILD_TIMEOUT_MIN`               | integer      | `60`                                                         | 否                    | 单次构建超时时间（分钟），超出标记 `FAILED(TIMEOUT)`         |
 | `GIT_HOSTS`                       | list[string] | 无                                                           | 是                    | ARM 执行机可直连的内网 Git 域名                              |
 | `INTERNAL_REGISTRIES`             | list[string] | 无                                                           | 是                    | ARM 执行机可直连的内网 Docker 镜像仓库域名                   |
@@ -28,8 +28,6 @@
 | `X86_HOST`                        | string       | 无                                                           | 远程采集时必填        | x86_64 采集机 SSH 地址，格式 `<user>@<host>`                 |
 | `AI_MIGRATION_TOOL_VERSION`       | string       | `26.2.T5`                                                    | 否                    | ai-migration 工具包版本号，用于拼装下载 URL（下载路径与文件名均含此版本号）；定位步骤用 `*` 通配，不受此值约束 |
 | `AI_MIGRATION_TOOL_DOWNLOAD_BASE` | string       | `https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit` | 否                    | 工具包下载基址（OBS 根目录，不含版本号）。下载 URL = `${AI_MIGRATION_TOOL_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${AI_MIGRATION_TOOL_VERSION}/DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-<arch>.tar.gz`（ARM64 用 `Kunpeng`，x86_64 用 `x86-64`） |
-| `agent_preference`                 | string       | 无                                                           | 否                    | 用户指定的 Agent CLI 类型（`opencode` / `devkitai`）；未指定时控制器按优先级自动探测 |
-| `execution_strategy`               | string       | 自动探测                                                     | 否                    | 批量 Worker 执行策略；主 Agent 在调用脚本前完成策略决策：有可用 CLI 时调用脚本控制器（`cli`），无可用 CLI 时主 Agent 侧走子 Agent 或串行（不调用脚本）；串行时 WORKER_COUNT 强制为 1 |
 
 ## 目录
 
@@ -59,7 +57,7 @@
 | `OUTPUT_TAG_PREFIX`     | `"arm64"`                                   |
 | `OUTPUT_DOCKERFILE_DIR` | `"arm_builds_{date}/dockerfiles/{project}"` |
 | `REPORT_DIR`            | `"arm_builds_{date}/build_reports"`         |
-| `MAX_RETRY`             | `3`                                         |
+| `MAX_RETRY`             | `5`                                         |
 | `BUILD_TIMEOUT_MIN`     | `60`（分钟）                                |
 
 ---
@@ -155,8 +153,6 @@ X86_AI_MIGRATION_DIR=/home/user/arm_builds_20260831/DevKit-AI-Migration-Tool-${A
 
 > 工具包版本号与下载基址在此集中维护。**定位步骤一律用 `*` 通配**（`ls /opt/huawei/devkit/DevKit-AI-Migration-Tool-*/ai-migration`、`ls <工作目录>/DevKit-AI-Migration-Tool-*/ai-migration`），匹配任意已安装版本，**不依赖本节版本号**；本节版本号仅用于拼装下载 URL。
 
-### 9.1 ai-migration 工具包
-
 | 配置                              | 默认值                                                       | 说明                                                         |
 | --------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | `AI_MIGRATION_TOOL_VERSION`       | `26.2.T5`                                                    | ai-migration 工具包版本号，下载路径与文件名均含此版本号，下游下载步骤经 `${AI_MIGRATION_TOOL_VERSION}` 引用 |
@@ -173,25 +169,6 @@ curl -LO ${AI_MIGRATION_TOOL_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${AI_MIGRATION_TO
 ```
 
 > 定位与获取的完整优先级（`/opt/huawei/devkit` → 工作目录 → 下载 → 跨机传输 → 请求用户）见 SKILL.md「工具定位」与 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md) 步骤 2/2.1。下载属系统环境变更，执行前须按 SKILL.md「系统环境变更确认」请求用户确认。若上述直链失效（如版本目录调整），可在 DevKit 下载门户 `https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew` 手动查找对应架构与版本的工具包。
-### 9.2 DevKitAI 工具包
-
-> DevKit AI是鲲鹏DevKit的AI增强解决方案，通过深度融合鲲鹏领域知识库与鲲鹏DevKit原子化工具能力，构建一个智能化、高效化的迁移、开发、诊断调优服务，**仅支持 Linux ARM64（鲲鹏）架构**
-
-| 配置                              | 默认值                                                       | 说明                                                         |
-| --------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| `DEVKITAI_VERSION`                | `26.2.RC1`                                                   | DevKitAI 版本号，下载路径与文件名均含此版本号 |
-| `DEVKITAI_DOWNLOAD_BASE`          | `https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit` | DevKitAI 下载基址（OBS 根目录，不含版本号）。下载 URL = `${DEVKITAI_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${DEVKITAI_VERSION}/DevKit-AI-${DEVKITAI_VERSION}-Linux-Kunpeng.tar.gz` |
-
-**下载 URL 示例**：
-
-```bash
-# DevKitAI 仅支持 Linux ARM64
-curl -LO ${DEVKITAI_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${DEVKITAI_VERSION}/DevKit-AI-${DEVKITAI_VERSION}-Linux-Kunpeng.tar.gz
-```
-
-> ⚠️ **DevKitAI 仅支持 Linux ARM64**：不存在 x86_64、macOS 或 Windows 版本。当前运行环境为 x86_64 或非 Linux 时，不得尝试下载或启用 DevKitAI 适配器，或在docker中测试使用。
-
-若上述直链失效（如版本目录调整），可在 DevKit 下载门户 `https://www.hikunpeng.com/zh/developer/devkit/downloadNew` 查找对应架构与版本的工具包。
 
 ---
 

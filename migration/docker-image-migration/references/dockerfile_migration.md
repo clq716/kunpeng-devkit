@@ -10,10 +10,9 @@
 
 **输出**：
 
-- 单镜像：`arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.arm64`；批量归档：`tasks/<task_id>/dockerfiles/Dockerfile.arm64`，构建副本：`tasks/<task_id>/build_context/Dockerfile.arm64`
-- 原 Dockerfile 备份 `Dockerfile.x86_orig` 与决策表 `decision_table.md`，同处对应的 `dockerfiles/` 目录
-- 单镜像报告：`build_reports/<project>.json`；批量 Worker 报告：`tasks/<task_id>/build_reports/<task_id>.json`
-- 批量 Worker 的原始 Dockerfile 和上下文副本位于 `tasks/<task_id>/build_context/`；ARM64 Dockerfile 归档在 `tasks/<task_id>/dockerfiles/Dockerfile.arm64`，构建前控制器同步为 context 根下的 `Dockerfile.arm64`；单镜像路径和构建流程不变
+- `arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.arm64`
+- 原 Dockerfile 备份与决策表
+- `build_reports/<project>.json`
 
 **阶段顺序**：
 
@@ -284,11 +283,8 @@ RUN pip3 install "networkx>=2.6" -i <PIP_INDEX_URL> --quiet
 ### 3.4 输出路径
 
 ```text
-arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.arm64    ← 单镜像生成文件
+arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.arm64    ← 生成文件
 arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.x86_orig ← 原文件备份
-批量 Worker 归档：tasks/<task_id>/dockerfiles/{Dockerfile.arm64,Dockerfile.x86_orig,decision_table.md}
-批量 Worker 原始输入：tasks/<task_id>/build_context/Dockerfile
-批量 Worker 构建副本：tasks/<task_id>/build_context/Dockerfile.arm64
 ```
 
 ---
