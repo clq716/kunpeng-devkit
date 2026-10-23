@@ -280,8 +280,8 @@ def generate(rows, env, skipped):
     dep_freq = {}
     for r in failed:
         for dep in _missing_deps(r):
-            dep_simple = re.sub(r"\(.*?\)", "", dep).strip()
-            dep_freq[dep_simple] = dep_freq.get(dep_simple, 0) + 1
+            dep_name = dep.strip()
+            dep_freq[dep_name] = dep_freq.get(dep_name, 0) + 1
     if dep_freq:
         L.append("### 缺失依赖 TOP 15")
         L.append("")
@@ -452,11 +452,35 @@ def generate(rows, env, skipped):
     L.append("")
     L.append("### 建议")
     L.append("")
-    L.append("1. **依赖缺失类**: 需在目标 OS 仓库中补充对应版本的依赖库 (如 `python(abi)=3.9`、`libisl.so.15`、`libperl.so.5.34` 等), 或升级包到兼容目标 OS 的版本。")
-    L.append("2. **版本链互锁**: gcc-toolset-12、openresty 等组件存在内部版本强绑定, 需整体迁移而非单独安装。")
-    L.append("3. **内核强绑定**: kernel-tools、perf、bpftool 等包需匹配目标 OS 内核版本, 源版本的对应包无法直接安装。")
-    L.append("4. **跳过包**: 源码包 (.src.rpm) 和 debuginfo 包已跳过验证, 如需验证源码包可用 `rpmbuild --rebuild` 编译后单独安装测试。")
-    L.append("5. 每个包的 RPM 元数据、依赖、安装输出、功能用例表见对应 `report_<包名>.md` (成功安装的包保留在目标系统上, 不执行卸载)。")
+    if failed:
+        if fail_cats.get("依赖缺失"):
+            observed_deps = []
+            for r in fail_cats["依赖缺失"]:
+                for dep in _missing_deps(r):
+                    if dep not in observed_deps:
+                        observed_deps.append(dep)
+            if observed_deps:
+                L.append("- **依赖缺失**：本次失败输出中实际缺失的依赖为 %s。请检查目标系统配置的 DNF 仓库是否提供这些 capability/版本；若目标仓库不提供，评估补齐匹配依赖或重建/升级对应 RPM。" % ", ".join("`%s`" % dep for dep in observed_deps[:10]))
+            else:
+                L.append("- **依赖缺失**：检查对应逐包报告中的 DNF 安装输出，确认实际缺失的依赖及版本约束，再决定补充目标仓库或重建/升级 RPM。")
+        suggestion_by_category = {
+            "安装超时": "检查目标仓库响应、网络和安装耗时；必要时在网络稳定后重试。",
+            "文件冲突": "根据冲突文件及提供该文件的已安装 RPM 判断包归属，确认版本策略后再处理，不要盲目覆盖系统文件。",
+            "已安装(版本冲突)": "核对目标机已安装包的 NEVRA 与待测 RPM；在隔离目标上确认升级/降级策略后重试。",
+            "架构不兼容": "核对 RPM 架构与验证目标架构，使用匹配架构的构建产物重新验证。",
+            "脚本执行失败": "检查逐包报告中的 PREIN/POSTIN 等 scriptlet 输出及目标系统条件，确认脚本失败是否由环境差异导致。",
+            "磁盘空间不足": "释放验证目标磁盘空间后重新执行验证。",
+            "其他": "查看逐包报告中的完整 DNF 输出，根据实际错误进一步定位；当前日志未匹配到已知失败类型。",
+        }
+        for cat in sorted(fail_cats, key=lambda key: -len(fail_cats[key])):
+            if cat == "依赖缺失":
+                continue
+            L.append("- **%s**：%s" % (cat, suggestion_by_category.get(cat, "查看对应逐包报告，按实际错误信息处理。")))
+    else:
+        L.append("- 本次没有安装失败项，无需针对安装失败采取额外处理。")
+    if skipped:
+        L.append("- **跳过项**：源码包和调试包未执行安装验证；如需覆盖这类包，请为其准备适用的构建或调试验证流程。")
+    L.append("- 逐包报告包含 RPM 元数据、依赖、安装输出和功能用例详情；成功安装的包会保留在验证目标上。")
     L.append("")
     L.append("---")
     L.append("")
@@ -466,7 +490,7 @@ def generate(rows, env, skipped):
 
 def _cat_description(cat):
     descs = {
-        "依赖缺失": "目标系统缺少所需版本的依赖库 (如 python(abi)=3.9、libisl.so.15 等)",
+        "依赖缺失": "安装输出指出目标系统仓库未能满足 RPM 声明的依赖或版本约束",
         "安装超时": "安装过程中 dnf 解析或下载依赖超时",
         "架构不兼容": "包的架构要求与目标系统不匹配",
         "文件冲突": "与已安装包的文件存在冲突",

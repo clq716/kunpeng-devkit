@@ -125,7 +125,7 @@ OE_VM_MODE=local_vm python3 verify_all.py
 
 ### 3.3 输出阶段
 
-报告输出到**工作目录下的时间戳目录 `reports_YYYYMMDD_HHMM/`**（精确到分，用于区分不同批次的验证结果；而非技能目录）。`fetch_packages.py` 每次抓取新建一个时间戳目录，`verify_all.py` / `verify_all_files.py` / `verify_local_dir.py` / `gen_summary.py` 默认复用该目录；可用 `--new-run` 强制新建目录（并从上一会话拷贝数据文件），也可用环境变量 `OE_REPORTS_DIR` 显式覆盖：
+报告输出到**工作目录下的时间戳目录 `reports_YYYYMMDD_HHMM/`**（精确到分，用于区分不同批次的验证结果；而非技能目录）。`fetch_packages.py` 每次抓取新建一个时间戳目录，`verify_all.py` / `verify_all_files.py` / `verify_local_dir.py` / `gen_summary.py` 默认复用该目录；可用 `--new-run` 强制新建目录（并从上一会话拷贝数据文件）。工作目录默认取启动命令继承的 `PWD`，若运行时目录落在 skill 安装目录则回退至用户主目录；可用 `OE_WORK_DIR` 显式指定工作目录，或用 `OE_REPORTS_DIR` 显式指定报告路径：
 
 - `reports_<时间戳>/report_<包名>.md` / `report_<file_stem>.md` — Markdown 报告；
 - `reports_<时间戳>/results_<包名>.json` / `results_<file_stem>.json` — 原始 JSON；
@@ -153,7 +153,10 @@ OE_VM_MODE=local_vm python3 verify_all.py
 ## 5. 测试用例编写约定
 
 - 在 `scripts/test_registry.py` 的 `SPECIFIC` 字典中按包名 key 增删手写用例，未列入的包由编排器自动生成通用用例。
+- 对 RPM 元数据文件清单中包含 `/usr/bin/`、`/usr/sbin/` 等可执行文件的包，优先结合包摘要、RPM 文件清单及可用的帮助/手册信息，利用 LLM 设计有实际功能断言的测试用例，而不只检查 `command -v`。用例须确认该程序确实由待测包提供；需要查命令参数时可先检查 `--help`/`--version` 等只读信息，再确定安全、可重复的输入。
+- 将审核后的 LLM 用例加入 `SPECIFIC`，使用与普通手写用例相同的 schema，由编排器在安装成功后执行。通用用例仍作为未注册包的基础回退；LLM 不可用或无法确认安全用法时，不猜测破坏性命令，保留通用检查并注明局限。
 - 每个用例的 `cmd` 必须在**通过时返回 exit 0**：用 `grep -q`/`test -f`/`command -v` 等收敛判定，避免依赖人工判读输出。
+- 测试命令必须非交互、可重复且无破坏性副作用；不得删除/覆盖用户数据、修改系统配置或启动长期驻留服务。对网络、root 权限、外部服务有依赖的场景应避免或明确隔离。
 - 长运行命令加 `timeout N` 并在 `timeout` 字段填秒数。
 - 编译类测试：把源码放进 `scripts/tests/`，在 `assets` 字段列出，编排器自动 SCP 上传到验证目标的 `/tmp/oe_verify_assets/`，命令里引用该路径即可。
 
