@@ -38,7 +38,7 @@ metadata:
   确认时须向用户展示：① 拟执行的具体命令 ② 变更影响范围 ③ 不执行的后果。用户可选择：确认执行 / 拒绝并手动处理 / 跳过（接受相应功能受限）。
   **以下操作不视为系统环境变更，无需单独确认**：Docker 容器内操作（`docker run`/`docker build`/`docker cp` 等产生的容器内变更）、Skill 工作目录下的文件读写（报告、Dockerfile、采集产物等）。
 
-- **有证据才判定**：所有失败判定都必须附证据，失败前必须先检索 `references/build_knowledge_reference.md`
+- **有证据才判定**：所有失败判定都必须附证据，失败前必须先检索 `references/build_knowledge_reference.md`。检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取。
 
 ## 全局执行红线
 
@@ -243,7 +243,7 @@ BUILD_NET_CTX:
 **触发条件**：仅当以下条件同时满足时执行：
 
 1. 当前机器为 ARM64（`uname -m` = `aarch64` 或 `arm64`）
-2. 迁移场景需要采集 x86_64 镜像的 manifest + history、采集 layer 或执行 inspect（ARM64 机器无法 `docker pull`/`docker history` x86_64 镜像，manifest + history 本地采集须在 x86_64 采集机执行）
+2. 迁移场景需要采集 x86_64 镜像的 manifest + history、采集 layer 或执行 inspect
 3. 用户已提供 x86_64 采集机的 SSH 地址
 
 若当前机器为 x86_64，或无需远程采集，**跳过本节**。
