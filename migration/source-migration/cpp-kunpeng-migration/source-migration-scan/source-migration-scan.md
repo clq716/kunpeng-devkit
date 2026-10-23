@@ -20,16 +20,14 @@
 bash "$SKILL_DIR/source-migration-scan/scripts/ai_migration_tool.sh" --work-dir "$WORK_DIR"
 ```
 
-脚本按 `AI_MIGRATION_DIR` 环境变量 → `$WORK_DIR` 下已有的 `DevKit-AI-Migration-Tool-*-Linux-Kunpeng/ai-migration`（多版本取最高版本）→ 默认直链下载的顺序定位工具包，校验 `porting src-mig --help` 可用后将路径写入 `$WORK_DIR/reports/ai_migration_path.txt`，并向 stdout 输出一行 JSON 摘要：
+脚本按 `/opt/kunpeng-migration/tools` → `$WORK_DIR`（多版本取最高版本）→ `source-migration-scan/assets/migration-tools.json` 中的 `download_url` 直链下载的顺序定位工具包，校验 `porting src-mig --help` 可用后将路径写入 `$WORK_DIR/reports/ai_migration_path.txt`，并向 stdout 输出一行 JSON 摘要：
 
 ```json
 // 成功（exit 0）
-{"execution_status":"ready","source":"<user|env|work_dir|archive|download>","ai_migration_dir":"<工具包目录绝对路径>","binary":"<ai-migration可执行文件绝对路径>","path_file":"<ai_migration_path.txt绝对路径>"}
+{"execution_status":"ready","source":"<opt_tools|work_dir|download|user|archive>","ai_migration_dir":"<工具包目录绝对路径>","binary":"<ai-migration可执行文件绝对路径>","path_file":"<ai_migration_path.txt绝对路径>"}
 // 失败（exit 非 0）
 {"execution_status":"failed","error_code":"<退出码>","error":"<失败原因说明>","portal":"<DevKit下载门户URL>"}
 ```
-
-下载版本解析：优先使用 `--version` 或环境变量 `AI_MIGRATION_TOOL_VERSION` 指定的版本；未指定时按脚本内置候选版本列表（从新到旧，当前为 `26.2.RC1`）逐个向远端 HEAD 探测，下载第一个存在的版本。DevKit 发布新版本后，在候选列表头部追加版本号即可跟随升级。
 
 后续步骤调用前先加载路径配置：
 
@@ -40,7 +38,7 @@ source "$WORK_DIR/reports/ai_migration_path.txt"
 默认直链下载、解压或校验失败时（脚本返回非 0 并输出失败原因），向用户说明原因并提问：
 
 ```
-question: "默认 AI Migration Tool 直链下载失败，如何继续阶段 4 扫描？（若本地已有工具包，请选 Other/其他，在自定义输入中给出工具包目录地址）"
+question: "默认 AI Migration Tool 直链下载失败，如何继续阶段 4 扫描？（若本地已有工具包目录或压缩包，请选 Other/其他，在自定义输入中给出路径）"
 options:
   - id: download       label: "确认重试或手动下载 AI Migration Tool"
   - id: abort          label: "中止阶段 4"
@@ -48,8 +46,8 @@ options:
 
 按用户选择处理：
 
-- **provide\_path**（自定义输入）：用户给出包含 `ai-migration` 的目录后，传入 `--tool-dir <目录>` 重新执行脚本完成校验与路径写入；校验失败则回到本提问。
-- **download**：用户确认重试时重新执行脚本；若用户从 DevKit 下载门户 `https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew` 手动下载了 `Linux-Kunpeng` 工具包，传入 `--archive <tar.gz路径>` 执行脚本完成解压与校验，就绪后进入 4.1.2。
+- **provide\_path**（自定义输入）：用户提供包含 `ai-migration` 的目录或 `.tar.gz` 压缩包后，传入 `--tool-dir <目录>` 或 `--archive <tar.gz路径>` 重新执行脚本，脚本将其保存到 `/opt/kunpeng-migration/tools` 下并完成校验与路径写入；校验失败则回到本提问。
+- **download**：用户确认重试时重新执行脚本；若用户从 DevKit 下载门户 `https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew` 手动下载了 `Linux-Kunpeng` 工具包，传入 `--archive <tar.gz路径>` 执行脚本，解压保存到 `/opt/kunpeng-migration/tools` 下并完成校验，就绪后进入 4.1.2。
 - **abort**：终止阶段 4，不进入 4.2。
 
 #### 4.1.1.1 AI Migration Tool 命令接口

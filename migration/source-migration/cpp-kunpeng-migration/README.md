@@ -251,7 +251,7 @@ Skill 使用固定任务根目录 `/opt/kunpeng-migration/source-migration/cpp-k
 
 ### Q: AI Migration Tool 未安装怎么办？
 
-阶段 4 扫描前通过 `scripts/ai_migration_tool.sh` 定位工具包：先检查用户提供的 `AI_MIGRATION_DIR`，再查找工作目录中的 Kunpeng 工具包；均未找到时按默认配置自动尝试直链下载，只有直链下载、解压或校验失败后，才通过 `AskUserQuestion` 让你选择：手动提供已有路径 / 重试或手动下载工具包 / 中止。工具包就绪后，直接通过 `${AI_MIGRATION_DIR}/ai-migration porting src-mig` 执行源码扫描，不再执行额外的扫描组件下载步骤。
+阶段 4 扫描前通过 `scripts/ai_migration_tool.sh` 定位工具包：先检查 `/opt/kunpeng-migration/tools`，再检索工作目录 `$WORK_DIR`；均未找到时按 `source-migration-scan/assets/migration-tools.json` 中的地址自动直链下载。若下载或校验失败，再通过 `AskUserQuestion` 让你选择：手动提供工具包（将保存到 `/opt/kunpeng-migration/tools` 下）/ 重试或手动下载工具包 / 中止。工具包就绪后，直接通过 `${AI_MIGRATION_DIR}/ai-migration porting src-mig` 执行源码扫描，不再执行额外的扫描组件下载步骤。
 
 ### Q: 私有仓库依赖无 ARM 版本怎么办？
 
@@ -292,9 +292,11 @@ cpp-kunpeng-migration/
 │       └── report-template-example.md                # 报告输出模板
 ├── source-migration-scan/                            # 阶段 4 子 Skill：源码迁移扫描与适配
 │   ├── source-migration-scan.md                      # 完整扫描 + 适配流程
+│   ├── assets/
+│   │   └── migration-tools.json                      # AI Migration Tool 下载地址配置
 │   ├── scripts/
 │   │   └── ai_migration_tool.sh                      # AI Migration Tool 定位与下载脚本
-│   ├── references/
+│   └── references/
 │   │   ├── build-system-flags.md                     # 构建系统编译标志适配
 │   │   ├── inline-asm-migration.md                   # 内联汇编迁移
 │   │   ├── intrinsics-migration.md                   # intrinsics 指令迁移
