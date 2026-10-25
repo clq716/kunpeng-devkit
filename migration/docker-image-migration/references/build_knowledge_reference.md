@@ -931,7 +931,7 @@ RUN composer install --no-interaction
 
 - **症状**：`docker buildx build` 停在 `booting buildkit`，日志显示拉取 BuildKit 镜像；或 Builder 未能启动。
 - **原因**：`docker-container` driver 需要独立的 BuildKit 运行镜像。该镜像不在本地且当前选用的 Registry 不可达、无权限或镜像不存在时，构建启动无法完成。
-- **处理**：将该镜像作为 `dependency_acquisition_plan` 的 `buildkit_runtime` 项，由业务 Agent 声明用户许可的候选来源顺序。控制器依次检查本地存在性，再仅对远程候选执行 manifest 预检；用户确认预检计划后由控制器拉取最终选中来源，并记录尝试顺序、返回状态、脱敏错误及最终 tag/digest。不得假定 Docker Hub 或任意固定镜像站，Worker 也不得隐式拉取。
+- **处理**：将该镜像作为 `dependency_acquisition_plan` 的 `buildkit_runtime` 项，声明用户许可的候选来源顺序。控制器依次检查本地存在性，再仅对远程候选执行 manifest 预检；用户确认预检计划后由控制器拉取最终选中来源，并记录尝试顺序、返回状态、脱敏错误及最终 tag/digest。不得假定 Docker Hub 或任意固定镜像站，Worker 也不得隐式拉取。
 - **严格本地闭包**：仅当计划未声明远程候选时，BuildKit 运行镜像必须本地可用；缺失时在派发 Worker 前失败，不执行 DNS、curl、manifest 或 pull。
 - **验证**：Builder 创建成功后，执行计划中的一次最小真实构建；若仍失败，保留 Builder 创建命令、退出码和构建日志。
 

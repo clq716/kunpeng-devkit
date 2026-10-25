@@ -54,7 +54,7 @@ A. 含 INTERNAL_REGISTRIES 域名（内网镜像）
    → 所有候选均无效：
        - 能从原镜像 metadata 和应用依赖确定等价公开基础镜像时，生成 [FALLBACK-TO-PUBLIC-BASE] 候选；
          基础镜像语义可能变化时必须先获得用户确认
-       - 无法证明等价时标记 FAILED(INTERNAL_IMAGE_UNAVAILABLE)，由主 Agent 汇总待确认项
+       - 无法证明等价时标记 FAILED(INTERNAL_IMAGE_UNAVAILABLE)，汇总待确认项
 
 B. 公开镜像（Docker Hub / 官方）
    → 先验证目标 tag 存在 `linux/arm64` manifest
@@ -158,7 +158,7 @@ E. 构建上下文中的 JAR/WAR/EAR、.tar.gz/.zip 归档、RPM 包（无论文
     → Dockerfile 原行改为 COPY，行上方加：# [FIX-RESOURCE-FROM-X86]
     → 标记 [FIXED-RESOURCE-EXTRACTED-X86]
 
-(3) 均失败 → [WARN-MISSING-COPY-SRC]，写失败报告并结束当前 target；主 Agent 在汇总中集中列出待补资源
+(3) 均失败 → [WARN-MISSING-COPY-SRC]，写失败报告并结束当前 target；在汇总中集中列出待补资源
 ```
 
 ### 1.7 资源原生库兼容性检查（进入决策表前必做）
@@ -387,6 +387,6 @@ docker build --platform linux/arm64 \
 
 提交前自检：报告内所有 native 相关标记（`WARN-X86-NATIVE-SO` / `FIXED-SO-REPLACED-AARCH64`）的条目必须带非空 `evidence_source`；缺失任何一条即回到 1.4/1.7 补齐证据后重写，不得提交。
 
-### 5.4 主 Agent 总览报告（`_summary.json`）
+### 5.4 总览报告（`_summary.json`）
 
 > 格式见 [templates/dockerfile_migration_report_template.md](templates/dockerfile_migration_report_template.md) 总览报告。

@@ -45,7 +45,7 @@ metadata:
 ## 全局执行红线
 
 - **阶段记录与恢复**：若已存在该任务的完整阶段记录文件，则直接跳过；若仅有中间阶段记录，则从"最后一个完整阶段"之后继续；单任务超过 `WORKER_STALL_TIMEOUT_MIN` 且 stdout/stderr、阶段记录、任务运行记录、BuildKit 状态与任务容器状态均无变化，标记为 `status=FAILED` 且 `failure_reason=STALLED`。任务 Agent 必须把阶段、测试容器及 Docker 动态分配的实际端口持续写入 `task-execution-status.json`。
-- **并发输出隔离**：并行任务的执行 Agent 仅可写入各自的任务私有目录；批次状态、汇总报告和知识库由控制器或主 Agent 在任务完成后串行写入。这是目录与文件的归属约束，不限制任务在其私有目录内记录构建、测试和诊断证据。
+- **并发输出隔离**：并行任务的 Worker 仅可写入各自的任务私有目录；批次状态、汇总报告和知识库在任务完成后串行写入。这是目录与文件的归属约束，不限制任务在其私有目录内记录构建、测试和诊断证据。
 
 ## 执行质量约束
 
@@ -97,19 +97,19 @@ metadata:
 | 用户提供了 **2 个及以上** 待迁移镜像，或提示‘多个’、‘批量’、‘全部’等且检查出来镜像数量>1 | **必须进入批量流程**，读取 [references/batch_migration.md](references/batch_migration.md) |
 | 仅 1 个待迁移镜像| 单镜像流程，按选定场景文件执行 |
 
-> ⚠️ **关键**：当用户提供多个镜像时，当前执行 Agent **不得** 逐个串行走单镜像流程，**必须** 进入批量流程。批量流程**必须** 由 `scripts/batch_migrate.py` 控制器执行，禁止自行变更流程、跳过控制器、或绕过批量调度逻辑。控制器负责统一门禁、依赖预检、执行策略选择和 Worker 调度，避免重复门禁和资源冲突。
+> ⚠️ **关键**：当用户提供多个镜像时，**不得** 逐个串行走单镜像流程，**必须** 进入批量流程。批量流程**必须** 由 `scripts/batch_migrate.py` 控制器执行，禁止自行变更流程、跳过控制器、或绕过批量调度逻辑。控制器负责统一门禁、依赖预检、执行策略选择和 Worker 调度，避免重复门禁和资源冲突。
 
 ***
 
 ## 执行策略选择
 
-批量流程中，当前执行 Agent（主 Agent）**必须** 按以下优先级确定 Worker 执行方式，并将结果记录到 `agent_preference` 字段。**所有优先级的决策由主 Agent 完成**，脚本控制器仅在主 Agent 确认有可用 CLI 时被调用：
+批量流程中，**必须** 按以下优先级确定 Worker 执行方式，并将结果记录到 `agent_preference` 字段。脚本控制器仅在确认本机有可用 CLI 时被调用：
 
-| 优先级 | 策略 | 条件 | 主 Agent 动作 |
+| 优先级 | 策略 | 条件 | 执行动作 |
 | --- | --- | --- | --- |
 | 1 | **用户指定 CLI** | 用户在确认时明确指定了 Agent CLI 二进制文件路径或类型（如 `opencode`、`devkitai`） | 使用或安装后使用用户指定的 CLI → 调用脚本控制器 |
 | 2 | **探测本机 CLI** | 用户未指定，但本机存在可用的 Agent CLI（`opencode`、`devkitai` 等） | 使用 `resolve_adapter()` 探测本机 `PATH`，使用首个可用的 CLI → 调用脚本控制器 |
-| 3 | **使用当前 Agent 的子 Agent** | 本机无可用的 Agent CLI，但当前执行 Agent 支持子 Agent 调度 | 通过当前 Agent 的子 Agent 接口派发 Worker，每个子 Agent 独立会话、独立工作目录；**不调用脚本控制器** |
+| 3 | **使用子 Agent** | 本机无可用的 Agent CLI，但当前环境支持子 Agent 调度 | 通过子 Agent 接口派发 Worker，每个子 Agent 独立会话、独立工作目录；**不调用脚本控制器** |
 | 4 | **串行执行** | 既无 Agent CLI，也无子 Agent 支持 | 当前会话顺序执行每个任务，`WORKER_COUNT` 强制为 1；**不调用脚本控制器** |
 
 **CLI 探测步骤**（优先级 2 时执行）：
@@ -125,9 +125,11 @@ which devkitai 2>/dev/null && devkitai --version
 >
 > ⚠️ **禁止自行降级**：如果探测到本机有可用的 Agent CLI（`opencode`、`devkitai` 等），**必须** 使用 CLI 执行 Worker，不得自行降级为子 Agent 模式或串行执行。只有当本机确实无可用 CLI 且用户不指定 CLI 且询问用户经用户同意后，才允许降级到子 Agent（优先级 3）或串行（优先级 4）。
 >
-> ⚠️ **禁止绕过批量控制器**：当使用优先级 1/2（有可用 CLI）时，批量迁移**必须** 通过 `scripts/batch_migrate.py` 控制器执行，不得自行逐个调用单镜像流程、跳过门禁检查、或绕过 Worker 调度。优先级 3/4 由主 Agent 侧直接执行，不经过脚本控制器。
+> ⚠️ **禁止绕过批量控制器**：当使用优先级 1/2（有可用 CLI）时，批量迁移**必须** 通过 `scripts/batch_migrate.py` 控制器执行，不得自行逐个调用单镜像流程、跳过门禁检查、或绕过 Worker 调度。优先级 3/4 直接在当前环境中执行，不经过脚本控制器。
+>
+> ⚠️ **同工具 Worker LLM 模型与密钥对齐（当当前环境与 Worker CLI 为同一 Agent 工具时）**：若当前运行环境与选定的 Worker CLI 为同一工具（例如同为 OpenCode），子进程默认读取的全局配置模型可能与当前会话使用的模型不一致（例如当前会话使用有密钥的 `g4`，而 CLI 默认落入无密钥的 `d4`）。在调用控制器前，**必须** 主动检查并确保 `<run-dir>/config/batch-migration.yaml` 中 `agent.adapters.<selected>.command` 的模型参数（如 `--model <当前模型>`）或该 CLI 工具的配置文件与当前正在使用的可用 LLM 模型一致；若为不同 Agent 工具，检查目标 Worker CLI 默认配置的 LLM 是否可用，不可用或无法确认时提示用户确认其模型及密钥已正确配置。
 
-**子 Agent / 串行降级**（优先级 3 / 4）：当主 Agent 探测无可用 CLI 时，不调用脚本控制器，由主 Agent 侧决定降级策略。优先级 3 由主 Agent 通过自身子 Agent 接口为每个任务创建独立子 Agent，子 Agent 接收 `task-execution-plan.json`，在隔离工作目录中执行单镜像迁移，遵守本 Skill 的全部规则；尽量使生成的文件结构与脚本控制器执行时一致。优先级 4 由主 Agent 当前会话顺序执行每个任务（`WORKER_COUNT` 强制为 1）。脚本控制器不实现优先级 3/4。第三方实现 `AgentAdapter` 接口后，在 `ADAPTER_REGISTRY` 注册即可接入控制器。
+**子 Agent / 串行降级**（优先级 3 / 4）：当探测无可用 CLI 时，不调用脚本控制器。优先级 3 通过子 Agent 接口为每个任务创建独立子 Agent，子 Agent 接收 `task-execution-plan.json`，在隔离工作目录中执行单镜像迁移，遵守本 Skill 的全部规则；尽量使生成的文件结构与脚本控制器执行时一致。优先级 4 在当前会话顺序执行每个任务（`WORKER_COUNT` 强制为 1）。脚本控制器不实现优先级 3/4。第三方实现 `AgentAdapter` 接口后，在 `ADAPTER_REGISTRY` 注册即可接入控制器。
 
 ***
 
@@ -165,7 +167,7 @@ which devkitai 2>/dev/null && devkitai --version
 
 ### 3. Registry 与镜像源
 
-仅探测依赖获取计划中声明且任务实际会访问的 Registry/镜像端点，生成 `NETWORK_CTX`；不得默认探测 Docker Hub、公司 Registry 或其他未声明服务。对同一依赖存在多个已许可候选来源时，按计划顺序探测并记录每次结果和最终选用来源；业务 Agent 应在派发 Worker 前完成探测、汇总并与用户确认：
+仅探测依赖获取计划中声明且任务实际会访问的 Registry/镜像端点，生成 `NETWORK_CTX`；不得默认探测 Docker Hub、公司 Registry 或其他未声明服务。对同一依赖存在多个已许可候选来源时，按计划顺序探测并记录每次结果和最终选用来源；应在派发 Worker 前完成探测、汇总并与用户确认：
 
 | 响应                                              | 判定                                                         |
 | ------------------------------------------------- | ------------------------------------------------------------ |
@@ -333,12 +335,12 @@ TASK_CTX:
 
 1. 按选定场景文件的阶段顺序执行，不跨阶段写最终结论
 2. 每个阶段完成后写阶段记录文件，并输出统一日志：`[{worker_id}] 阶段 {阶段} DONE target={target} elapsed={seconds}s`
-3. 单镜像模式由当前会话执行一个任务；批量模式由主 Agent 按执行策略派发 Worker：
-    - **Agent CLI 策略**（优先级 1/2）：主 Agent 调用脚本控制器，控制器启动 Agent CLI 进程（如 `opencode run`），每个进程只处理其 Prompt 中指定的唯一任务。控制器在进程退出并校验任务报告后，才可为下一任务创建全新进程；不得复用旧进程。
-    - **子 Agent 策略**（优先级 3，主 Agent 侧执行）：主 Agent 通过自身子 Agent 接口创建独立子 Agent，每个子 Agent 只处理一个任务。子 Agent 完成并校验报告后，才可为下一任务创建新子 Agent。不经过脚本控制器。
-    - **串行策略**（优先级 4，主 Agent 侧执行）：主 Agent 当前会话顺序执行每个任务，不创建新进程或子 Agent；此时 `WORKER_COUNT` 强制为 1。不经过脚本控制器。
+3. 单镜像模式由当前会话执行一个任务；批量模式按执行策略派发 Worker：
+    - **Agent CLI 策略**（优先级 1/2）：调用脚本控制器，控制器启动 Agent CLI 进程（如 `opencode run`），每个进程只处理其 Prompt 中指定的唯一任务。控制器在进程退出并校验任务报告后，才可为下一任务创建全新进程；不得复用旧进程。
+    - **子 Agent 策略**（优先级 3）：通过子 Agent 接口创建独立子 Agent，每个子 Agent 只处理一个任务。子 Agent 完成并校验报告后，才可为下一任务创建新子 Agent。不经过脚本控制器。
+    - **串行策略**（优先级 4）：当前会话顺序执行每个任务，不创建新进程或子 Agent；此时 `WORKER_COUNT` 强制为 1。不经过脚本控制器。
 4. 批量 Worker 仅可写入各自的 `tasks/<task_id>/` 私有目录：Dockerfile 和决策表放在 `dockerfiles/`，无 Dockerfile 场景的采集产物和分析结果放在 `analysis/`，离线提取的内网资源放在 `build_context/offline_resources/`（如有），报告放在 `build_reports/<task_id>.json`；控制器复制的原始构建上下文位于 `build_context/`；该目录同时是批量 Docker build context。Worker 将用户输入文件视为只读；生成的 ARM64 Dockerfile 归档在 `dockerfiles/Dockerfile.arm64`，并须同步到 `build_context/Dockerfile.arm64` 后由 BuildKit 使用。镜像重构场景的离线资源（如有）位于 `build_context/offline_resources/`，Dockerfile 内 COPY 路径必须相对于该 build context 可解析。阶段记录、Agent stdout/stderr 和构建/启动/功能验证证据分别放在 `stages/`、`logs/`、`validation/`。`analysis/` 专供无 Dockerfile 场景的采集和分析，不与通用验证证据目录合并。共享状态、批次汇总和知识库由控制器串行、加锁、原子写入。
-5. 告警处理、重试、超时、失败判定和会话恢复统一遵守 `SKILL.md`；批量重试必须创建全新执行单元（新 CLI 进程，或主 Agent 侧新子 Agent）。
+5. 告警处理、重试、超时、失败判定和会话恢复统一遵守 `SKILL.md`；批量重试必须创建全新执行单元（新 CLI 进程或新子 Agent）。
 6. 失败判定遵循"有证据才判定"（见核心原则）；`NO_ARM64_SUPPORT` 需提供 manifest 或同等平台证明
 
 ***
@@ -359,7 +361,7 @@ TASK_CTX:
 
 4. **批次汇总与知识沉淀**
 
-    - 全部项目完成后再写 `build_reports/_summary.json`，主 Agent 统一汇总
+    - 全部项目完成后统一汇总写入 `build_reports/_summary.json`
     - 知识沉淀条件：修复同时满足以下三项时进入知识沉淀流程——(1) `status=SUCCESS`；(2) 修复方式在 `references/build_knowledge_reference.md` 中无已有记录（即 NOVEL）；(3) 具备复用价值（适用于同类型镜像或通用构建场景）
     - 未经用户确认，不直接改写知识库
 

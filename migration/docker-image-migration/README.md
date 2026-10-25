@@ -40,7 +40,7 @@
 
 - **双场景路由**：自动识别有 Dockerfile与无 Dockerfile两类场景，按对应子 Skill 流程执行
 - **启动门禁检查**：迁移前依次校验输入与配置、Docker、Registry 与镜像源、软件包源四类门禁，任一未通过不得跳过
-- **受控并发执行**：支持按cpu/内存/硬盘综合判断合适的并发数，主 Agent 串行写入汇总文件与知识库，避免并发覆盖
+- **受控并发执行**：支持按cpu/内存/硬盘综合判断合适的并发数，串行写入汇总文件与知识库，避免并发覆盖
 - **DevKit pkg-mig 集成**：调用鲲鹏 DevKit 工具对 native 库进行结构化扫描，识别 x86_64 不兼容文件
 - **失败自动修复**：基于知识库驱动错误修复，未收录的修复标记 待人工复核
 - **知识沉淀与中断恢复**：阶段记录文件支持断点续跑；已成功且具备复用价值的修复可沉淀进知识库（需用户确认）
@@ -85,7 +85,6 @@ docker-image-migration/
 ├── templates/
 │   ├── batch-migration-config.example.yaml            # 批量迁移配置示例
 │   ├── batch-task-intake.template.txt                 # 批量任务导入 Prompt 模板
-│   ├── confirmed-tasks.example.json                   # 已确认任务清单示例
 │   ├── single-image-agent-prompt.template.txt          # 单任务 Agent Prompt 模板
 │   ├── dockerfile_migration_report_template.md       # 单项目报告 + 总览报告 JSON 模板（dockerfile-migration 场景）
 │   └── image_reconstruction_report_template.md       # 单项目报告 + 总览报告 JSON 模板（image-reconstruction 场景）
@@ -337,7 +336,7 @@ native 库扫描阶段若未检测到 `devkit`，Skill 会通过 `AskUserQuestio
 
 ### Q: 私有内网镜像无 ARM64 版本怎么办？
 
-阶段 1 会探测内网镜像的 ARM64 tag 候选（`-arm64`/`_arm64`/`-aarch64` 等）。所有候选均无效时：能从原镜像 metadata 确定等价公开基础镜像时生成 `[FALLBACK-TO-PUBLIC-BASE]` 候选（语义可能变化时需用户确认）；无法证明等价时标记 `FAILED(INTERNAL_IMAGE_UNAVAILABLE)`，由主 Agent 汇总待确认项。
+阶段 1 会探测内网镜像的 ARM64 tag 候选（`-arm64`/`_arm64`/`-aarch64` 等）。所有候选均无效时：能从原镜像 metadata 确定等价公开基础镜像时生成 `[FALLBACK-TO-PUBLIC-BASE]` 候选（语义可能变化时需用户确认）；无法证明等价时标记 `FAILED(INTERNAL_IMAGE_UNAVAILABLE)`，汇总待确认项。
 
 ### Q: 无 Dockerfile 场景下 ARM64 主机无法采集 layer 怎么办？
 
