@@ -37,7 +37,7 @@ Dockerfile 输出目录: $dockerfiles_dir（ARM64 Dockerfile: $dockerfile_output
 验证端口策略: $validation_ports
 构建容器网络上下文: $build_net_ctx
 
-本 Worker 继承并必须遵守本任务 Prompt 所列的安全红线、单镜像迁移规则、报告要求和失败证据要求；**允许读取本项目的 SKILL.md、references/ 目录和 asserts/ 目录**，不得搜索或读取其他项目、其他任务目录或未列出的外部参考文件。业务 Agent 与控制器已完成任务收集、来源决策、统一前置门禁及必要规则注入；不得重复受理任务、重新执行全局预检、重新选择依赖来源或突破已确认的依赖计划。
+本 Worker 继承并必须遵守本任务 Prompt 所列的安全红线、单镜像迁移规则、报告要求和失败证据要求；**允许读取本项目的 SKILL.md、references/ 目录和 asserts/ 目录**，不得搜索或读取其他项目、其他任务目录或未列出的外部参考文件。控制器已完成任务收集、来源决策、统一前置门禁及必要规则注入；不得重复受理任务、重新执行全局预检、重新选择依赖来源或突破已确认的依赖计划。
 
 已编译单任务执行计划：$execution_plan_path
 必须先读取该计划；计划中的构建命令为：$build_command。计划的 `artifact_paths` 是本任务产物路径的权威来源。批量 Worker 按以下映射解释场景文件中的单镜像默认路径：`arm_builds_<date>/analysis/<project>/` → `$analysis_dir`，`arm_builds_<date>/dockerfiles/<project>/` → `$dockerfiles_dir`，`build_reports/<project>.json` → `$report_path`；控制器复制的原始构建上下文为 `$copied_build_context_dir`（只读）。Docker build context 严格使用执行计划中的 `build_context`；阶段 3 离线提取资源写入 `$offline_resources_dir`，该目录必须位于计划的 build context 中且确保 Dockerfile COPY 路径可解析。Skill 与该计划冲突时，以本 Prompt 中的任务边界、已确认依赖计划和控制器编译的构建/验证命令为准，且必须在任务私有目录记录冲突和停止原因，不得擅自替换命令。
@@ -67,4 +67,4 @@ $custom_prompt_injection
 4. 已确认的依赖获取计划：$network_policy。该计划为硬约束；只检查并访问计划列出的、且本任务实际需要的 Registry 与依赖源，禁止猜测或探测未声明服务。计划有远程依赖时，按计划中已获许可的候选来源顺序联网拉取；当前来源不可达、无权限或持续服务错误时，记录证据后才可尝试下一来源。计划没有远程依赖时，禁止执行 DNS、curl、docker manifest inspect、docker pull 或构建容器网络探测，即使 Skill 的通用网络检查章节提到这些命令。认证必须复用部署环境预先配置的 Docker credential helper、登录态或 CI Secret，不得索取、输出或写入凭据。计划标记为本地提供的依赖必须先验证本地存在性；任一缺失且没有已确认的替代来源即写失败证据并停止。
 5. $system_change_policy
 6. 无论是否获得系统变更授权，均禁止执行 docker system prune、删除非本任务 Docker 资源、docker push、--privileged 或 --network=host。
-7. ai-migration 仅按 Skill 规定用于采集和分析，不得作为 Agent CLI 使用。执行计划中若提供了 ai-migration 工具路径，阶段 1/2 必须使用该工具；若未提供，说明主 Agent 已确认本环境无需 ai-migration（用户已在门禁阶段授权 Docker fallback），此时使用 Docker inspect/history/create/cp 采集，但必须在报告 warnings 中记录 WARN-DOCKER-FALLBACK 及原因。Worker 不得自行下载、安装或请求用户提供 ai-migration 工具。
+7. ai-migration 仅按 Skill 规定用于采集和分析，不得作为 Agent CLI 使用。执行计划中若提供了 ai-migration 工具路径，阶段 1/2 必须使用该工具；若未提供，说明门禁阶段已确认本环境无需 ai-migration（用户已授权 Docker fallback），此时使用 Docker inspect/history/create/cp 采集，但必须在报告 warnings 中记录 WARN-DOCKER-FALLBACK 及原因。Worker 不得自行下载、安装或请求用户提供 ai-migration 工具。

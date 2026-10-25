@@ -1,6 +1,6 @@
 ## 1. 报告写入规则
 
-- 单项目完成后立即写 `build_reports/<project>.json`；主 Agent 最后写 `_summary.json`。
+- 单项目完成后立即写 `build_reports/<project>.json`；最后写 `_summary.json`。
 - 报告只记录实际执行结果；建议、候选动作和未执行命令不得写入 `changes_applied`。
 - JSON 必须可解析，数值和布尔值不得写成字符串。
 - 路径使用任务实际路径；时间使用 ISO 8601。
@@ -127,4 +127,4 @@
 - `total = success + failed`。
 - `projects` 数量等于 `total`。
 - 每个项目状态来自对应单项目报告，不根据日志重新推断。
-- `interventions` 只记录实际发生的主 Agent 干预；无干预时写 `[]`。
+- `interventions` 只记录实际发生的外部干预；无干预时写 `[]`。

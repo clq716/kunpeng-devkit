@@ -29,7 +29,7 @@
 | `AI_MIGRATION_TOOL_VERSION`       | string       | `26.2.T5`                                                    | 否                    | ai-migration 工具包版本号，用于拼装下载 URL（下载路径与文件名均含此版本号）；定位步骤用 `*` 通配，不受此值约束 |
 | `AI_MIGRATION_TOOL_DOWNLOAD_BASE` | string       | `https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit` | 否                    | 工具包下载基址（OBS 根目录，不含版本号）。下载 URL = `${AI_MIGRATION_TOOL_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${AI_MIGRATION_TOOL_VERSION}/DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-<arch>.tar.gz`（ARM64 用 `Kunpeng`，x86_64 用 `x86-64`） |
 | `agent_preference`                 | string       | 无                                                           | 否                    | 用户指定的 Agent CLI 类型（`opencode` / `devkitai`）；未指定时控制器按优先级自动探测 |
-| `execution_strategy`               | string       | 自动探测                                                     | 否                    | 批量 Worker 执行策略；主 Agent 在调用脚本前完成策略决策：有可用 CLI 时调用脚本控制器（`cli`），无可用 CLI 时主 Agent 侧走子 Agent 或串行（不调用脚本）；串行时 WORKER_COUNT 强制为 1 |
+| `execution_strategy`               | string       | 自动探测                                                     | 否                    | 批量 Worker 执行策略；在调用脚本前完成策略决策：有可用 CLI 时调用脚本控制器（`cli`），无可用 CLI 时走子 Agent 或串行（不调用脚本）；串行时 WORKER_COUNT 强制为 1 |
 
 ## 目录
 
@@ -66,7 +66,7 @@
 
 ## 3. 内网仓库地址（必填）
 
-> **启动前必须确认**：以下三项中所有 `<...>` 占位符已替换为实际值，否则主 Agent 启动校验不通过。
+> **启动前必须确认**：以下三项中所有 `<...>` 占位符已替换为实际值，否则启动校验不通过。
 
 | 配置                  | 默认值 |
 | --------------------- | ------ |

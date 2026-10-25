@@ -24,7 +24,7 @@ scheduler:
   HARD_MEMORY_AVAILABLE_MB: 4096
   HARD_DISK_FREE_MB: 10240
 
-# 依赖获取方式由业务 Agent 针对每项源镜像、基础镜像、构建/测试镜像和软件包源在确认记录中收集并预检，不能简单二分为在线或离线。
+# 依赖获取方式针对每项源镜像、基础镜像、构建/测试镜像和软件包源在确认记录中收集并预检，不能简单二分为在线或离线。
 # Registry 认证由 Docker credential helper、docker login 或 CI Secret 等部署环境机制预先完成；配置与确认记录不得保存凭据。
 
 # 仅列出预检识别出的、可能需要用户逐项授权的宿主机变更；控制器不会自行执行。
@@ -40,6 +40,7 @@ agent:
       # 仅支持本机 CLI：auto 优先使用标准 command，configured_command 用于已验证的本机受控命令数组。
       mode: auto
       # 标准 OpenCode CLI 参数须由部署环境验证后填写；以参数数组运行，不经 Shell 解析。
+      # 当当前环境与 Worker 均为 OpenCode 时，可在此命令数组中加入 "--model", "<当前模型>" 以对齐可用模型与密钥。
       command:
         - opencode
         - run

@@ -223,17 +223,7 @@ class OpenCodeProcessBackend(OpenCodeBackend):
         self.executable = self.command[0]  # 可执行文件路径（命令数组首元素）
 
     def check(self) -> AdapterCheckResult:
-        """探测 CLI 可执行文件是否可用并校验版本。
-
-        检查步骤：
-        1. 解析可执行文件路径（绝对路径直接使用，否则在 PATH 中查找）
-        2. 校验可执行权限
-        3. 确认 command 中包含 {prompt_path} 占位符（保证单任务 Prompt 注入）
-        4. 执行 --version 探测版本信息，10 秒超时
-
-        Returns:
-            AdapterCheckResult 标识可用性、后端名和版本证据
-        """
+        """探测 CLI 可执行文件是否可用并校验版本与模型配置。"""
         # 解析可执行文件路径：绝对路径直接使用，相对路径在 PATH 中查找
         executable = self.executable if os.path.isabs(self.executable) else shutil.which(self.executable)
         if not executable or not os.access(executable, os.X_OK):
@@ -252,25 +242,14 @@ class OpenCodeProcessBackend(OpenCodeBackend):
         return AdapterCheckResult(True, "opencode", self.name, "{}: {}".format(executable, evidence))
 
     def submit(self, task: Any, prompt_path: Path, task_dir: Path, worker_id: int) -> ExecutionHandle:
-        """启动 CLI 子进程执行单镜像迁移任务。
-
-        流程：
-        1. 将 command 模板中的占位符替换为实际路径和任务 ID
-        2. 创建日志目录，打开 stdout/stderr 日志文件（权限 0o600 防止其他用户读取）
-        3. 以 start_new_session=True 启动子进程（独立进程组，便于整组终止）
-        4. 返回 ExecutionHandle 供控制器追踪
-
-        Args:
-            task: 单镜像任务对象，需有 task_id 和 attempts 属性
-            prompt_path: 单镜像迁移 Prompt 文件路径
-            task_dir: 任务隔离工作目录
-            worker_id: Worker 编号
-
-        Returns:
-            包含子进程引用的 ExecutionHandle
-        """
+        """启动 CLI 子进程执行单镜像迁移任务。"""
+        placeholders = {
+            "{prompt_path}": str(prompt_path),
+            "{task_dir}": str(task_dir),
+            "{task_id}": task.task_id,
+        }
         # 占位符替换：将 {prompt_path}、{task_dir}、{task_id} 替换为实际值
-        arguments = [replace_command_placeholders(arg, {"{prompt_path}": str(prompt_path), "{task_dir}": str(task_dir), "{task_id}": task.task_id}) for arg in self.command]
+        arguments = [replace_command_placeholders(arg, placeholders) for arg in self.command]
         # 准备日志目录和文件路径
         logs = task_dir / "logs"
         logs.mkdir(parents=True, exist_ok=True)
