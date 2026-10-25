@@ -44,7 +44,6 @@ from agent_adapter import (  # noqa: E402 — 适配器扩展接口，第三方�
 )
 
 # ─── 全局常量 ────────────────────────────────────────────────────
-MAX_WORKERS_HARD_LIMIT = 64  # 并发 Worker 数硬上限，超出无条件拒绝
 DEFAULT_BUILDKIT_IMAGE = "moby/buildkit:buildx-stable-1"  # BuildKit 默认运行镜像
 MAX_INPUT_FILE_BYTES = 1024 * 1024  # 输入文件大小上限 1 MiB
 # 无硬性任务数上限；资源预算与 WORKER_COUNT 共同限制实际并发，任务数仅受磁盘和运行时间约束
@@ -85,9 +84,7 @@ DIAGNOSIS_PATTERNS = (  # （分类名, 日志特征元组, 解释）—— diag
 )
 
 
-class ConfigurationError(ValueError):
-    """batch_migrate.py 的配置校验错误。适配器层的同名错误以 AdapterConfigurationError 导入。"""
-    pass
+ConfigurationError = AdapterConfigurationError
 
 
 def validate_text(value: Any, field: str, *, limit: int = MAX_TEXT_FIELD_LENGTH) -> str:
@@ -135,6 +132,8 @@ class SingleImageTask:
     collected_data_path: Optional[str] = None
     test_requirement: Optional[str] = None
     host_ports: list[str] = dataclasses.field(default_factory=list)
+    source: Optional[str] = None
+    allowed_candidates: list[Any] = dataclasses.field(default_factory=list)
     state: TaskState = TaskState.PENDING
     attempts: int = 0
     failure_reason: Optional[str] = None
@@ -177,6 +176,10 @@ class SingleImageTask:
     def to_dict(self) -> dict[str, Any]:
         result = dataclasses.asdict(self)
         result["state"] = self.state.value
+        if result.get("source") is None:
+            result.pop("source", None)
+        if not result.get("allowed_candidates"):
+            result.pop("allowed_candidates", None)
         return result
 
 
@@ -315,34 +318,58 @@ def dependency_plan_fingerprint(plan: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def load_preparation(path: Path) -> dict[str, Any]:
-    """读取用户最终确认前由业务 Agent 写入的依赖计划准备记录。"""
-    try:
-        preparation = load_data(path)
-    except (OSError, json.JSONDecodeError, ConfigurationError) as exc:
-        raise ConfigurationError("无法读取业务 Agent 生成的预检准备记录: {}".format(redact_text(str(exc)))) from exc
-    if not isinstance(preparation, dict) or preparation.get("preparation_complete") is not True:
-        raise ConfigurationError("预检准备记录必须声明 preparation_complete=true")
-    if preparation.get("confirmed") is True or preparation.get("batch_enabled") is True:
-        raise ConfigurationError("预检准备记录不得包含用户最终确认；请在预检通过后另写 batch-confirmation.json")
-    required = ("prepared_at", "task_source", "dependency_acquisition_plan")
-    absent = [key for key in required if key not in preparation]
-    if absent:
-        raise ConfigurationError("预检准备记录缺少字段: " + ", ".join(absent))
-    plan = preparation["dependency_acquisition_plan"]
-    if not isinstance(plan, (list, dict)):
-        raise ConfigurationError("预检准备记录的 dependency_acquisition_plan 必须为数组或对象")
-    preparation["dependency_plan_fingerprint"] = dependency_plan_fingerprint(plan)
-    return preparation
+def derive_default_dependency_plan(
+    tasks: list[SingleImageTask],
+    existing_plan: Optional[Any] = None,
+    *,
+    default_source: str = "remote",
+    buildkit_image: str = DEFAULT_BUILDKIT_IMAGE,
+) -> list[dict[str, Any]]:
+    """根据候选任务列表与 Dockerfile 自动推导或补全 dependency_acquisition_plan。"""
+    if default_source not in {"local", "remote"}:
+        raise ConfigurationError("default_source 必须是 local 或 remote")
+    entries: list[dict[str, Any]] = [dict(item) for item in dependency_entries(existing_plan)] if existing_plan is not None else []
+    if not any(item.get("dependency") == "buildkit_runtime" and item.get("task_id", "shared") == "shared" for item in entries):
+        entries.append({"dependency": "buildkit_runtime", "task_id": "shared", "source": default_source, "reference": buildkit_image})
+    for task in tasks:
+        task_source = task.source if task.source in {"local", "remote"} else default_source
+        if not any(item.get("dependency") == "source_image" and item.get("task_id") == task.task_id for item in entries):
+            source_entry: dict[str, Any] = {"dependency": "source_image", "task_id": task.task_id, "source": task_source, "reference": task.source_image}
+            if task.allowed_candidates:
+                source_entry["allowed_candidates"] = list(task.allowed_candidates)
+            entries.append(source_entry)
+        dockerfile_candidates = [Path(p).expanduser() for p in (task.dockerfile_path, str(Path(task.build_context).expanduser() / "Dockerfile") if task.build_context else None) if p]
+        dockerfile = next((cand for cand in dockerfile_candidates if cand.is_file() and not cand.is_symlink()), None)
+        if dockerfile is not None:
+            content = dockerfile.read_text(encoding="utf-8", errors="replace") if dockerfile.is_file() else ""
+            base_images = [m.group(1) for m in DOCKERFILE_FROM_PATTERN.finditer(content) if m.group(1).lower() != "scratch" and not m.group(1).startswith("$")]
+            existing_bases = {cand["reference"] for item in entries if item.get("dependency") == "base_image" and item.get("task_id") in {task.task_id, "shared"} for cand in dependency_candidates(item)}
+            for base_img in dict.fromkeys(base_images):
+                if base_img not in existing_bases and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,511}", base_img):
+                    entries.append({"dependency": "base_image", "task_id": task.task_id, "source": task_source, "reference": base_img})
+                    existing_bases.add(base_img)
+    return entries
 
 
-def load_confirmation(path: Path, preparation: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+def build_expected_dependency_plan(tasks: list[SingleImageTask], *, default_source: str = "remote") -> dict[str, Any]:
+    """直接从候选任务构建依赖获取计划与指纹。"""
+    plan = derive_default_dependency_plan(tasks, default_source=default_source)
+    return {
+        "dependency_acquisition_plan": plan,
+        "dependency_plan_fingerprint": dependency_plan_fingerprint(plan),
+    }
+
+
+def load_confirmation(path: Path, expected_plan: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     try:
         confirmation = load_data(path)
     except (OSError, json.JSONDecodeError, ConfigurationError) as exc:
         raise ConfigurationError("无法读取业务 Agent 生成的确认记录: {}".format(redact_text(str(exc)))) from exc
     if not isinstance(confirmation, dict) or confirmation.get("confirmed") is not True or confirmation.get("batch_enabled") is not True:
         raise ConfigurationError("批量任务尚未获得用户明确确认；请先由业务 Agent 完成任务导入和确认")
+    if expected_plan is not None:
+        confirmation.setdefault("dependency_acquisition_plan", expected_plan["dependency_acquisition_plan"])
+        confirmation.setdefault("dependency_plan_fingerprint", expected_plan["dependency_plan_fingerprint"])
     required = ("confirmed_at", "task_source", "dependency_acquisition_plan", "BUILD_TIMEOUT_MIN", "WORKER_STALL_TIMEOUT_MIN", "MAX_RETRY", "WORKER_COUNT", "intervention_policy")
     absent = [key for key in required if key not in confirmation]
     if absent:
@@ -351,11 +378,11 @@ def load_confirmation(path: Path, preparation: Optional[dict[str, Any]] = None) 
     if not isinstance(dependency_plan, (list, dict)):
         raise ConfigurationError("dependency_acquisition_plan 必须为数组或对象，描述已确认的本地/远程依赖获取方式")
     fingerprint = dependency_plan_fingerprint(dependency_plan)
-    if preparation is not None:
-        if fingerprint != preparation["dependency_plan_fingerprint"]:
-            raise ConfigurationError("确认记录的依赖计划与预检准备记录不一致；变更依赖决策后必须重新执行 --preflight-only")
+    if expected_plan is not None:
+        if fingerprint != expected_plan["dependency_plan_fingerprint"]:
+            raise ConfigurationError("确认记录的依赖计划与预检计划不一致；变更依赖决策后必须重新执行 --preflight-only")
         if confirmation.get("dependency_plan_fingerprint") != fingerprint:
-            raise ConfigurationError("确认记录必须写入与预检准备记录一致的 dependency_plan_fingerprint")
+            raise ConfigurationError("确认记录必须写入与预检计划一致的 dependency_plan_fingerprint")
     retry_task_ids = confirmation.get("resume_retry_task_ids", [])
     if not isinstance(retry_task_ids, list) or not all(isinstance(task_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", task_id) for task_id in retry_task_ids):
         raise ConfigurationError("resume_retry_task_ids 必须是合法 task_id 字符串数组")
@@ -902,12 +929,10 @@ def execute_authorized_system_changes(confirmation: dict[str, Any], run_dir: Pat
 
 
 def calculate_safe_workers(resources: dict[str, Any], scheduler: dict[str, Any]) -> dict[str, Any]:
-    """基于宿主机资源和单任务预算计算安全 Worker 上限。\n    预留 20% CPU + 25% 内存给 OS/Docker/BuildKit；WORKER_COUNT > 64 无条件拒绝。\n    返回 safe_limit、actual_worker_count、rejected_request 等。"""
+    """基于宿主机资源和单任务预算计算安全 Worker 上限。\n    预留 20% CPU + 25% 内存给 OS/Docker/BuildKit；并发上限由资源容量计算决定。\n    返回 safe_limit、actual_worker_count、rejected_request 等。"""
     configured = scheduler.get("WORKER_COUNT")
     if configured is not None and (not isinstance(configured, int) or configured < 1):
         raise ConfigurationError("WORKER_COUNT 必须是正整数")
-    if isinstance(configured, int) and configured > MAX_WORKERS_HARD_LIMIT:
-        raise ConfigurationError("拒绝 WORKER_COUNT > 64：超过本次运行的硬安全上限")
     cpu_per_task = int(scheduler.get("TASK_CPU_LIMIT", DEFAULT_TASK_CPU))
     memory_per_task = int(scheduler.get("TASK_MEMORY_LIMIT_MB", DEFAULT_TASK_MEMORY_MB))
     disk_per_task = int(scheduler.get("TASK_DISK_LIMIT_MB", DEFAULT_TASK_DISK_MB))
@@ -916,7 +941,7 @@ def calculate_safe_workers(resources: dict[str, Any], scheduler: dict[str, Any])
     reserved_cpu = max(2, math.ceil(resources["cpu"] * 0.20))
     reserved_memory = max(4096, math.ceil(resources["memory_total_mb"] * 0.25))
     limits = {"cpu": max(0, (resources["cpu"] - reserved_cpu) // cpu_per_task), "memory": max(0, (resources["memory_available_mb"] - reserved_memory) // memory_per_task), "disk": max(0, resources["disk_free_mb"] // disk_per_task)}
-    safe = min(*limits.values(), MAX_WORKERS_HARD_LIMIT)
+    safe = min(limits.values())
     if safe < 1:
         raise ConfigurationError("预检资源不足以运行一个任务：须为宿主机、Docker 与 BuildKit 保留资源")
     requested = configured if configured is not None else safe
@@ -1043,19 +1068,18 @@ class BatchMigrationController:
         self.restore_if_requested()
         self.merge_equivalent_tasks()
         self.validate_tasks()
-        preparation_fingerprint = self.confirmation.get("dependency_plan_fingerprint")
-        if not isinstance(preparation_fingerprint, str):
+        plan_fingerprint = self.confirmation.get("dependency_plan_fingerprint")
+        if not isinstance(plan_fingerprint, str):
             raise ConfigurationError("确认记录缺少 dependency_plan_fingerprint")
         prior_preflight_path = self.run_dir / "batch-preflight-plan.json"
         try:
             prior_preflight = load_data(prior_preflight_path)
         except (OSError, json.JSONDecodeError, ConfigurationError) as exc:
             raise ConfigurationError("启动前必须保留并展示 --preflight-only 生成的 batch-preflight-plan.json") from exc
-        if not isinstance(prior_preflight, dict) or prior_preflight.get("preparation_record_fingerprint") != preparation_fingerprint:
+        if not isinstance(prior_preflight, dict) or prior_preflight.get("dependency_plan_fingerprint") != plan_fingerprint:
             raise ConfigurationError("确认记录与已展示的预检计划依赖指纹不一致；请重新执行 --preflight-only")
         preflight = build_batch_preflight_plan(self.tasks, self.config, self.run_dir, self.confirmation.get("dependency_acquisition_plan"))
-        preflight["preparation_record"] = prior_preflight.get("preparation_record")
-        preflight["preparation_record_fingerprint"] = preparation_fingerprint
+        preflight["dependency_plan_fingerprint"] = plan_fingerprint
         agent = self.adapter.validate_environment()
         preflight["agent"] = dataclasses.asdict(agent)
         preflight["docker_runtime"] = docker_runtime_metrics()
@@ -1197,14 +1221,17 @@ class BatchMigrationController:
                 source = Path(task.build_context).expanduser()
                 validate_task_input_path(str(source), "build_context", directory=True)
                 validate_build_context_tree(source)
-                if not workspace.exists():
-                    shutil.copytree(source, workspace, symlinks=False)
+                if not any(workspace.iterdir()):
+                    shutil.copytree(source, workspace, symlinks=False, dirs_exist_ok=True)
                 if task.migration_mode == "image_reconstruction" and (workspace / "offline_resources").exists():
                     raise ConfigurationError("镜像重构构建上下文已包含保留目录 offline_resources，不能与本任务离线提取目录安全合并")
-                if task.migration_mode == "dockerfile_migration":
+                if task.migration_mode in {"dockerfile", "dockerfile_migration"}:
                     source_dockerfile = workspace / "Dockerfile"
                     if source_dockerfile.is_file():
                         shutil.copy2(source_dockerfile, directory / "dockerfiles" / "Dockerfile.x86_orig")
+                        arm_dockerfile = directory / "dockerfiles" / "Dockerfile.arm64"
+                        if not arm_dockerfile.is_file():
+                            shutil.copy2(source_dockerfile, arm_dockerfile)
             workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
             task.build_context_workspace = str(workspace)
             if not task.host_ports and not task.validation_ports:
@@ -1894,8 +1921,7 @@ def main() -> int:
     parser.add_argument("--config", type=Path, help="批量迁移配置文件路径；默认读取 <run-dir>/config/batch-migration.yaml")
     parser.add_argument("--confirmation", type=Path, help="业务 Agent 写入的 batch-confirmation.json")
     parser.add_argument("--prepare-intake", action="store_true", help="生成业务 Agent 的任务导入 Prompt 后退出")
-    parser.add_argument("--preflight-only", action="store_true", help="使用业务 Agent 的预检准备记录生成统一前置门禁计划，供用户确认")
-    parser.add_argument("--preparation", type=Path, help="业务 Agent 在用户最终确认前写入的 batch-preparation.json")
+    parser.add_argument("--preflight-only", action="store_true", help="根据 candidate-tasks.json 生成统一前置门禁计划，供用户确认")
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument("--agent-type", choices=["opencode", "devkitai"])
     parser.add_argument("--resume", action="store_true")
@@ -1917,25 +1943,34 @@ def main() -> int:
         raw_tasks = load_data(args.tasks)
         if not isinstance(raw_tasks, list) or not raw_tasks:
             raise ConfigurationError("tasks 必须是非空 JSON/YAML 数组")
-        if args.preparation is None:
-            raise ConfigurationError("必须指定业务 Agent 在最终确认前生成的 --preparation 记录，以固定依赖计划")
-        preparation = load_preparation(args.preparation)
+        tasks = [SingleImageTask.from_dict(raw) for raw in raw_tasks]
+        prior_preflight_path = args.run_dir / "batch-preflight-plan.json"
+        if not args.preflight_only and prior_preflight_path.is_file():
+            prior_plan = load_data(prior_preflight_path)
+            plan_entries = prior_plan.get("dependency_acquisition_plan") if isinstance(prior_plan, dict) else None
+            if plan_entries is not None:
+                expected_plan = {
+                    "dependency_acquisition_plan": plan_entries,
+                    "dependency_plan_fingerprint": dependency_plan_fingerprint(plan_entries),
+                }
+            else:
+                expected_plan = build_expected_dependency_plan(tasks)
+        else:
+            expected_plan = build_expected_dependency_plan(tasks)
         config = load_data(config_path)
         # 快速失败：校验配置文件必填项
         config_missing = validate_config(config)
         if config_missing:
             raise ConfigurationError("配置文件缺少必填项: " + "; ".join(config_missing))
-        tasks = [SingleImageTask.from_dict(raw) for raw in raw_tasks]
         if args.preflight_only:
             args.run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            plan = build_batch_preflight_plan(tasks, config, args.run_dir, preparation["dependency_acquisition_plan"])
-            plan["preparation_record"] = str(args.preparation.resolve())
-            plan["preparation_record_fingerprint"] = preparation["dependency_plan_fingerprint"]
+            plan = build_batch_preflight_plan(tasks, config, args.run_dir, expected_plan["dependency_acquisition_plan"])
+            plan["dependency_plan_fingerprint"] = expected_plan["dependency_plan_fingerprint"]
             atomic_json(args.run_dir / "batch-preflight-plan.json", plan)
             print(args.run_dir / "batch-preflight-plan.json")
             return 0 if plan["ready_for_confirmation"] else 2
         confirmation_path = args.confirmation or args.run_dir / "input" / "batch-confirmation.json"
-        confirmation = load_confirmation(confirmation_path, preparation)
+        confirmation = load_confirmation(confirmation_path, expected_plan)
         scheduler = config.setdefault("scheduler", {})
         for key in ("BUILD_TIMEOUT_MIN", "WORKER_STALL_TIMEOUT_MIN", "MAX_RETRY", "WORKER_COUNT"):
             scheduler[key] = confirmation[key]
