@@ -4,7 +4,7 @@
 
 - 工具定位与命令前缀约定见 [image_collector_cli_reference.md](references/image_collector_cli_reference.md)「通用约定」
 - ARM64 + 远程 x86_64 拆分采集流程见 [image_collector_cli_reference.md](references/image_collector_cli_reference.md)「拆分采集流程」
-- 远程采集配置参数（`X86_HOST`、`X86_AI_MIGRATION_DIR`）见 [config_reference.md](references/config_reference.md) 第 8 节
+- 远程采集配置参数（`X86_HOST`）见 [config_reference.md](references/config_reference.md) 第 8 节；`X86_AI_MIGRATION_DIR` 由依赖准备脚本返回，不由用户配置
 
 ## 目录
 
@@ -30,21 +30,19 @@
 
 ## 脚本目录结构
 
-x86 工具包（`DevKit-AI-Migration-Tool-<version>-Linux-x86-64`）优先复用 x86_64 采集机上 DevKit 安装目录 `/opt/huawei/devkit` 下的工具包；无则放置在工作目录中。`ai-migration` 是 PyInstaller 打包的**预编译可执行文件**，镜像采集相关的 `docker_image_migration` 代码（含 `x86_remote_collector/`、`.sh` 内层脚本）已**嵌入二进制内部的 `_internal/`**。所有操作通过 `${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>` 调用，**禁止** 用 `python3` 直接运行脚本。
+固定场景根目录为 `/opt/kunpeng-migration/docker_image_migration`。ARM64 与 x86_64 两端都只使用各自机器上的同一 `SCENE_ROOT/packages/` 路径；ARM 主控端管理原始包，远程 x86 包由 ARM 端通过 SCP 传输，远端不自行下载。
 
 ```text
-<AI_MIGRATION_DIR>/            ← 优先 /opt/huawei/devkit/DevKit-AI-Migration-Tool-<version>-Linux-x86-64；无则 <工作目录>/DevKit-AI-Migration-Tool-<version>-Linux-x86-64
-  ai-migration                 ← 统一入口可执行文件
-  _internal/                   ← Python 运行时 + 嵌入的 docker_image_migration 包（含 x86_remote_collector/、.sh 内层脚本）
-  modules/                     ← 模块
-  subcommand/                  ← 外部子命令（source-migration 等）
-  toolscript/                  ← 工具脚本
+/opt/kunpeng-migration/docker_image_migration/
+├── packages/
+│   ├── DevKit-AI-Migration-Tool-26.2.T5-Linux-Kunpeng.tar.gz
+│   ├── DevKit-AI-Migration-Tool-26.2.T5-Linux-Kunpeng/ai-migration
+│   ├── DevKit-AI-Migration-Tool-26.2.T5-Linux-x86-64.tar.gz
+│   └── DevKit-AI-Migration-Tool-26.2.T5-Linux-x86-64/ai-migration
+└── tasks/<task-id>/
 ```
 
-> x86 工具包为预编译可执行文件（PyInstaller 打包），自带 Python 运行时，不依赖系统 Python3。采集所需代码已随二进制嵌入 `_internal/`，运行时由 `ai-migration` 自动加载（调用方式与 python3 禁令见上方「脚本目录结构」）。
-
----
-
+`ai-migration` 是原有预编译可执行文件，采集相关代码仍嵌入 `_internal/`。所有采集、分析和扫描操作继续通过 `${X86_AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>` 调用；不得用 `python3` 直接运行内部采集脚本。
 ## 环境检查与自动配置
 
 > 以下检查按顺序执行。每步失败时遵循两个原则：
@@ -67,64 +65,17 @@ ssh -o ConnectTimeout=10 <user>@<host> "echo OK"
 | ✗ Permission denied            | 提示用户检查：SSH 密钥是否已部署（`ssh-copy-id`）或密码是否正确；不可自动修复，暂停等待用户处理 |
 | ✗ Host key verification failed | 提示用户确认是否信任该主机指纹，确认后执行 `ssh-keyscan <host> >> ~/.ssh/known_hosts` 并重试 |
 
-### 步骤 2：x86 工具包定位检查
+### 步骤 2：固定目录中的 x86 工具包准备
 
-> x86 工具包（`DevKit-AI-Migration-Tool-<version>-Linux-x86-64`）优先在 x86_64 采集机的 **DevKit 安装目录 `/opt/huawei/devkit`** 下定位（经 RPM 安装的 DevKit 会把工具包解压到此）；若不存在，再在**工作目录**下定位；仍无则按步骤 2.1 下载或获取工具包到工作目录。
+SSH 连通性通过后，在 ARM64 主控端执行：
 
 ```bash
-# 1. 优先检查 DevKit 安装目录
-ssh <user>@<host> "ls /opt/huawei/devkit/DevKit-AI-Migration-Tool-*-Linux-x86-64/ai-migration"
-
-# 2. 工作目录下定位
-ssh <user>@<host> "ls <工作目录>/DevKit-AI-Migration-Tool-*-Linux-x86-64/ai-migration"
+python3 "$SKILL_DIR/scripts/prepare_tools.py" --x86-host "$X86_HOST"
 ```
 
-> `<工作目录>` 为 x86_64 采集机上本次迁移的工作目录（与采集产物输出目录同级）。若用户已指定工具包实际安装路径，可直接用该路径替代上述定位路径。
+脚本读取本场景的 `assets/migration-plan-tool.json`。ARM 主控端固定 `packages/` 中已有可用 x86 原始包时直接复用；没有可用包时，按 JSON 中的完整 HTTPS 地址下载到该目录。随后由 ARM 主控端通过 SCP 将原始 `.tar.gz` 传至 x86 采集机相同的固定 `packages/` 路径，并在远端解压。远端不自行下载，也不查 `/opt/huawei/devkit`、用户当前目录或其他目录。
 
-| 结果     | 处置                                                         |
-| -------- | ------------------------------------------------------------ |
-| ✓ 已找到 | 记录 `AI_MIGRATION_DIR`（x86_64 采集机上工具包目录的绝对路径），继续步骤 3 |
-| ✗ 未找到 | 进入步骤 2.1 获取工具包到工作目录后重新定位                  |
-
-### 步骤 2.1：获取 x86 工具包到工作目录
-
-> 仅当步骤 2 在 `/opt/huawei/devkit` 和工作目录均未定位到工具包时执行本步。获取到的工具包放置在**工作目录**下（解压后即用，不写入系统目录）。
->
-> ⚠️ **系统环境变更**：下载工具包需占用磁盘与网络带宽，须经用户确认后方可执行（遵照 SKILL.md「系统环境变更确认」原则，须展示：① 拟执行的具体命令 ② 变更影响范围 ③ 不执行的后果）。
-
-获取优先级依次为：
-
-1. **本机下载**：x86_64 采集机网络正常时，从华为云镜像下载并解压到工作目录（版本号 `${AI_MIGRATION_TOOL_VERSION}`、下载基址 `${AI_MIGRATION_TOOL_DOWNLOAD_BASE}` 在 `config_reference.md` §9 集中维护）
-
-   ```bash
-   # 下载地址（文件名形如 DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-x86-64.tar.gz）
-   ssh <user>@<host> "cd <工作目录> && \
-     curl -LO ${AI_MIGRATION_TOOL_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${AI_MIGRATION_TOOL_VERSION}/DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-x86-64.tar.gz && \
-     tar -xzf DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-x86-64.tar.gz"
-   ```
-
-2. **从另一台机器下载后传输**：x86_64 采集机网络不可用时，由网络正常的 **ARM64 主控端**（或反之）下载 x86 工具包，再 scp 传到 x86_64 采集机工作目录
-
-   ```bash
-   # 在网络正常的机器（如 ARM64 主控端）下载
-   cd <ARM64 工作目录>
-   curl -LO ${AI_MIGRATION_TOOL_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${AI_MIGRATION_TOOL_VERSION}/DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-x86-64.tar.gz
-   # 传输到 x86_64 采集机并解压
-   scp DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-x86-64.tar.gz <user>@<host>:<工作目录>/
-   ssh <user>@<host> "cd <工作目录> && tar -xzf DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-x86-64.tar.gz"
-   ```
-
-3. **请求用户上传或提供路径**：两台机器网络均不可用、且 `/opt/huawei/devkit` 与工作目录下均无工具包时，**必须暂停并交互式请求用户**二选一：
-
-   - 用户上传 x86 工具包到 x86_64 采集机工作目录（或 ARM64 主控端工作目录后由 Skill 传输过去），Skill 解压并重新定位；
-   - 用户提供工具包已有路径，Skill 校验该路径下 `ai-migration` 可执行后记录为 `AI_MIGRATION_DIR`。
-
-   未得到用户确认前不得继续执行。
-
-> 默认按 `${AI_MIGRATION_TOOL_VERSION}`（见 `config_reference.md` §9）下载；若该版本直链失效（如版本目录调整），可在 DevKit 下载门户 `https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew` 手动查找对应架构与版本的工具包，下载后按本步骤放到工作目录，并在任务记录中留存实际下载的文件名与版本。
-
-获取完成后回到步骤 2 重新定位。
-
+下载失败或离线缺包时，脚本会打印全局 TOOLS 目录 `/opt/kunpeng-migration/tools/<file_name>` 的上传路径（手工上传唯一出口）。用户将完整 `.tar.gz` 上传到该路径后重新执行即可。远端工具目录由准备结果的 `remote.tool_dir` 记录为 `TASK_CTX.x86_ai_migration_dir`；后续仍使用原有 `ai-migration image-migration <subcommand>` 调用方式。
 ### 步骤 3：Docker 检查
 
 ```bash
@@ -230,20 +181,20 @@ ssh <user>@<host> "docker image inspect <image> >/dev/null 2>&1 && echo OK"
 
 ```bash
 # 验证主流程采集子命令（collect-x86 采 manifest+history）与 env（采 layer）
-ssh <user>@<host> "${AI_MIGRATION_DIR}/ai-migration image-migration collect-x86 --help"
-ssh <user>@<host> "${AI_MIGRATION_DIR}/ai-migration image-migration env --help"
+ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration collect-x86 --help"
+ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration env --help"
 ```
 
-> x86_64 采集机的工具包目录在此文档记为 `${AI_MIGRATION_DIR}`；在拆分采集流程文档中亦作 `${X86_AI_MIGRATION_DIR}`（与 ARM64 主控端的 `${AI_MIGRATION_DIR}` 区分），二者指同一个 x86 工具包目录。
+> x86_64 采集机的工具包目录统一记为 `${X86_AI_MIGRATION_DIR}`，由依赖准备脚本的 `remote.tool_dir` 返回并记录到 `TASK_CTX`；它不是用户输入项。
 
 | 结果                   | 处置                                                         |
 | ---------------------- | ------------------------------------------------------------ |
-| ✓ 成功（输出帮助信息） | 记录 `AI_MIGRATION_DIR`（x86_64 采集机上的工具包安装目录）到任务上下文，后续采集通过 SSH 远程调用 |
-| ✗ 命令未找到           | 返回步骤 2.1 获取 x86 工具包                                 |
-| ✗ Permission denied    | 执行 `ssh <user>@<host> "chmod +x ${AI_MIGRATION_DIR}/ai-migration"` 后重新验证 |
+| ✓ 成功（输出帮助信息） | 确认 `TASK_CTX.x86_ai_migration_dir` 指向远端固定包仓中的工具目录，后续采集通过 SSH 远程调用 |
+| ✗ 命令未找到           | 返回步骤 2，由 ARM 主控端检查固定包仓、下载原始包并通过 SCP 重新准备 |
+| ✗ Permission denied    | 执行 `ssh <user>@<host> "chmod +x ${X86_AI_MIGRATION_DIR}/ai-migration"` 后重新验证 |
 | ✗ 其他错误             | 输出完整错误信息，暂停等待用户处理                           |
 
-> 远程清理时只删除采集输出文件（如 `/tmp/layer_<project>.json`、`/tmp/layout_<project>.json`），**不要删除工具包目录**，后续 `layout`（阶段 1.7）和 `docker cp`（阶段 3）仍需使用。
+> 远程清理时只删除采集输出文件（如 `${X86_WORK_DIR}/tmp/layer_<project>.json`、`${X86_WORK_DIR}/tmp/layout_<project>.json`），**不要删除工具包目录**，后续 `layout`（阶段 1.7）和 `docker cp`（阶段 3）仍需使用。
 
 ---
 
@@ -251,7 +202,7 @@ ssh <user>@<host> "${AI_MIGRATION_DIR}/ai-migration image-migration env --help"
 
 | 步骤                            | 最大重试次数 | 超限处置                                                     |
 | ------------------------------- | ------------ | ------------------------------------------------------------ |
-| 步骤 2.1（x86 工具包下载/获取） | 2            | 标记该任务为 `status=FAILED`、`failure_reason=EXCEEDED_ATTEMPTS`，继续处理其余任务 |
+| 步骤 2（固定目录工具包准备/SCP） | 2            | 标记该任务为 `status=FAILED`、`failure_reason=EXCEEDED_ATTEMPTS`，继续处理其余任务 |
 | 步骤 3.1（Docker 安装）         | 2            | 同上                                                         |
 | 步骤 6（镜像拉取）              | 1（每镜像）  | 同上                                                         |
 

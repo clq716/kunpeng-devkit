@@ -1,3 +1,5 @@
+> 执行前先由主 Skill 创建并进入本次 `WORK_DIR`。本参考中的扫描报告和解压临时文件均写入 `${WORK_DIR}/tmp/`，不要使用系统级 `/tmp` 作为任务产物目录。
+
 ## 1. 可用性检查与安装决策
 
 先做工具定位（由 Skill 自动执行），不要让用户手动查下载路径：
@@ -52,13 +54,13 @@ options:
 ## 2. 结构化扫描
 
 ```bash
-mkdir -p /tmp/pkg_mig_reports
+mkdir -p ${WORK_DIR}/tmp/pkg_mig_reports
 devkit porting pkg-mig \
   -i <JAR_WAR_ARCHIVE_or_DIR> \
   -t openeuler22.03 \
   -r json \
   -l 3 \
-  -o /tmp/pkg_mig_reports
+  -o ${WORK_DIR}/tmp/pkg_mig_reports
 ```
 
 | 参数 | 含义 |
@@ -71,7 +73,7 @@ devkit porting pkg-mig \
 
 Agent 解析 `dependency_packages → porting_level → bin_detail_info`，至少读取 `is_aarch64`、`path_ext`、`type`、`libname` 和可用的 `so_info`。
 
-对 1.4 命中的每个归档/JAR/RPM 候选分别执行并记录 JSON 输出路径；JSON 路径必须回填到决策表与报告的 `evidence_source`（如 `devkit-pkg-mig:/tmp/pkg_mig_reports/<name>.json`），不得只记录结论文本。
+对 1.4 命中的每个归档/JAR/RPM 候选分别执行并记录 JSON 输出路径；JSON 路径必须回填到决策表与报告的 `evidence_source`（如 `devkit-pkg-mig:${WORK_DIR}/tmp/pkg_mig_reports/<name>.json`），不得只记录结论文本。
 
 ## 3. DevKit 不可用时的 fallback
 
@@ -92,11 +94,11 @@ find <resource_path> -type f \( -name '*.so' -o -name '*.so.*' -o -name '*.a' \)
 unzip -l <path>.jar | grep -Ei '\.(so|dll|dylib)(\.|$)|linux|x86_64|aarch64|arm64'
 
 # 3) 解压后逐个 file，输出才可作为判定证据
-mkdir -p /tmp/pkg_extract
-unzip -o -j <path>.jar '<上一步定位到的 native 路径>' -d /tmp/pkg_extract   # JAR/ZIP
-tar -xzf <path>.tar.gz -C /tmp/pkg_extract                                # tar.gz
-rpm2cpio <pkg>.rpm | cpio -idmv -D /tmp/pkg_extract                       # RPM
-find /tmp/pkg_extract -type f -exec file {} +
+mkdir -p ${WORK_DIR}/tmp/pkg_extract
+unzip -o -j <path>.jar '<上一步定位到的 native 路径>' -d ${WORK_DIR}/tmp/pkg_extract   # JAR/ZIP
+tar -xzf <path>.tar.gz -C ${WORK_DIR}/tmp/pkg_extract                                # tar.gz
+rpm2cpio <pkg>.rpm | cpio -idmv -D ${WORK_DIR}/tmp/pkg_extract                       # RPM
+find ${WORK_DIR}/tmp/pkg_extract -type f -exec file {} +
 ```
 
 | 证据 | 初筛结论 |

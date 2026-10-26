@@ -311,7 +311,7 @@ load_host() {
   IDENTITY_FILE=$(host_get "$HOST_ID" identity_file "$HOSTS_FILE" '')
   CREDENTIAL_ID=$(host_get "$HOST_ID" credential_id "$HOSTS_FILE" '')
   REMOTE_PRIVILEGE=$(host_get "$HOST_ID" privilege "$HOSTS_FILE" direct)
-  REMOTE_STAGING_ROOT=$(host_get "$HOST_ID" remote_staging_root "$HOSTS_FILE" /opt/kunpeng-migration/collection/remote)
+  REMOTE_STAGING_ROOT=$(host_get "$HOST_ID" remote_staging_root "$HOSTS_FILE" /opt/kunpeng-migration/system_migration/collection/remote)
   CREDENTIAL_STORE=$(global_get CREDENTIAL_STORE "$HOSTS_FILE" '')
   CREDENTIAL_GPG_RECIPIENT=$(global_get CREDENTIAL_GPG_RECIPIENT "$HOSTS_FILE" '')
 

@@ -30,7 +30,7 @@
 **核心设计原则**：
 
 - **单一事实来源**：全局调度、告警和失败规则以 `SKILL.md` 为准；场景文件只定义该场景特有的阶段和动作，不重复定义调度与重试策略
-- **非侵入式探测**：不在 x86_64 机器上执行系统级变更（安装系统软件、修改系统配置、改写软件源等）；需要运行 x86_64 容器的采集/扫描操作统一通过工作目录中的 `ai-migration` 预编译二进制经 SSH 远程调用（`${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`），不用 `python3` 直接运行脚本；需要系统级变更时必须先获得用户明确确认
+- **非侵入式探测**：不在 x86_64 机器上执行系统级变更（安装系统软件、修改系统配置、改写软件源等）；需要运行 x86_64 容器的采集/扫描操作统一通过场景包仓（或全局 TOOLS 来源）解压目录中的 `ai-migration` 预编译二进制经 SSH 远程调用（`${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`），不用 `python3` 直接运行脚本；需要系统级变更时必须先获得用户明确确认
 - **系统环境变更确认**：任何对宿主机（ARM64 主控端或 x86_64 远程采集机）系统环境的变更（安装/升级软件、修改配置、启停服务、修改用户组等），执行前必须交互式请求用户确认，未确认前不得执行；容器内操作和工作目录文件读写不在此列
 - **有证据才判定**：所有失败判定都必须附证据，失败前必须先检索 `references/build_knowledge_reference.md`（检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取），只有「已检索且无可用方案」时才能进入失败判定
 
@@ -68,8 +68,9 @@
 | Docker                    | CLI 与 daemon 可用，具备构建权限，建议启用 BuildKit          |
 | Docker Buildx             | 建议安装，优先用于获取 manifest 与 history                   |
 | DevKit                    | 鲲鹏 DevKit 已安装（native 库扫描所需，`which devkit` 可查） |
-| `ai-migration` 可执行文件 | 镜像采集与分析的统一命令入口（**预编译二进制**），子命令格式 `ai-migration image-migration <subcommand>`（提供 `collect-x86` / `collect` / `analyze` / `diff` / `env` / `layout` / `get-safe-name` 子命令）。ARM 工具包（`DevKit-AI-Migration-Tool-<version>-Linux-Kunpeng`）和 x86 工具包（`...-Linux-x86-64`）在 ARM64 主控端和 x86_64 采集机上按优先级定位：先查 DevKit 安装目录 `/opt/huawei/devkit`（`ls /opt/huawei/devkit/DevKit-AI-Migration-Tool-*/ai-migration`），无则查**工作目录**（`ls <工作目录>/DevKit-AI-Migration-Tool-*/ai-migration`），仍无则下载。采集相关代码已随二进制嵌入 `_internal/`，**不存在可直接运行的 `collect.py`、`analyze.py` 等 Python 脚本**，所有机器禁止用 `python3` 直接调用采集/分析/扫描命令。`/opt/huawei/devkit` 与工作目录均无时，从 `${AI_MIGRATION_TOOL_DOWNLOAD_BASE}` 下载对应架构工具包（版本号 `${AI_MIGRATION_TOOL_VERSION}`，二者在 `config_reference.md` §9 集中维护）到工作目录，本机网络不通时由另一台机器下载后传输，两台机器网络均不可用且两处均无工具包时请求用户上传或提供路径。详细定位与获取方法见 [image_collector_cli_reference.md](references/image_collector_cli_reference.md)「工具定位」 |
-| x86_64 采集机             | 无 Dockerfile 逆向重构场景的采集主力（manifest + history + layer 均在 x86_64 采集机采集）；需要采集 x86_64 镜像的 manifest + history、采集 layer 或执行 inspect 时必需。要求一台可 SSH 的 x86_64 机器，可获取 x86 工具包（`ai-migration` 可执行文件，优先复用 `/opt/huawei/devkit` 安装目录，无则置入工作目录）+ Docker 可用。有 Dockerfile 的直接迁移场景无需此机器 |
+| `ai-migration` 可执行文件 | 镜像采集与分析的原预编译二进制，命令入口仍为 `ai-migration image-migration <subcommand>`。依赖声明位于 `assets/migration-plan-tool.json`，由 `scripts/prepare_tools.py` 读取。获取顺序：全局 TOOLS 手工上传区 `/opt/kunpeng-migration/tools/`（用户自建；上传与 JSON `file_name` 同名的原始包；目录不存在时自动跳过）→ 固定包仓 `/opt/kunpeng-migration/docker_image_migration/packages/`（本机缺包时下载到该处）→ JSON 下载地址；需要远程 x86 时由 ARM 主控按同一顺序备 x86 原包并 SCP 到远端相同路径。**不做任意目录搜索，仅上述固定路径。** 采集代码仍嵌入二进制 `_internal/`，禁止用 Python 直接调用内部采集脚本。 |
+| x86_64 采集机 | 无 Dockerfile 逆向重构场景的采集主力；需要采集 x86_64 镜像的 manifest + history、layer 或执行 inspect 时使用。要求可 SSH 的 x86_64 机器与可用 Docker。工具包由 ARM 主控端准备并通过 SCP 传输，远端不自行下载。 |
+| Python 3.8+               | 仅用于主控端依赖准备脚本，使用标准库；采集与分析仍由原预编译二进制执行 |
 | CatPaw IDE                | 版本 ≥ 3.3.21（如使用 CatPaw IDE 运行 Skill）                |
 
 ---
@@ -79,9 +80,14 @@
 ```
 docker-image-migration/
 ├── SKILL.md                                          # 主控入口（场景路由 + 启动门禁 + 全局执行红线）
+├── assets/
+│   └── migration-plan-tool.json                      # ARM/x86 工具包下载声明
 ├── scripts/
 │   ├── batch_migrate.py                              # 批量迁移控制器核心脚本
-│   └── agent_adapter.py                              # Agent 适配器扩展接口与内置实现
+│   ├── agent_adapter.py                              # Agent 适配器扩展接口与内置实现
+│   └── prepare_tools.py                              # 固定包仓的依赖准备与 x86 SCP
+├── tests/
+│   └── test_prepare_tools.py                         # 依赖准备脚本的单元测试
 ├── templates/
 │   ├── batch-migration-config.example.yaml            # 批量迁移配置示例
 │   ├── batch-task-intake.template.txt                 # 批量任务导入 Prompt 模板
@@ -281,8 +287,13 @@ Skill 启动后会自动按流程执行。**关键交互点**包括：
 
 ### 工作目录
 
-Skill 会在执行目录下生成专用工作目录：
+容器迁移使用固定场景根目录 `/opt/kunpeng-migration/docker_image_migration/`，不依赖用户从哪个目录启动 Skill。共享工具包和每次任务的产物分开存放：
 
+```text
+/opt/kunpeng-migration/docker_image_migration/
+├── packages/                 # ARM/x86 原始包与解压后的工具目录，共享复用
+└── tasks/
+    └── <task-id>/            # 每次迁移独立目录，原有 arm_builds_<date>/ 等相对产物放在这里
 ```
 arm_builds_<YYYYMMDD>/                 # 单镜像工作目录
 ├── dockerfiles/<project>/             # Dockerfile.arm64、原文件备份、决策表
@@ -302,6 +313,9 @@ arm_builds_<YYYYMMDD>/                 # 单镜像工作目录
 
 <run-dir>/build_reports/               # 批次级 summary.json 与 summary.md
 ```
+批量模式的 `<run-dir>` 由用户通过 `batch_migrate.py --run-dir` 指定，与场景根相互独立；单镜像模式的任务目录仍位于场景根 `tasks/<task-id>`。
+
+恢复任务时复用原 `task-id` 和 `WORK_DIR`，不重新创建任务目录。远程 x86 采集机使用同一场景根路径和同一 `task-id`；其工具包通过 ARM 主控端 SCP 传输。
 
 ---
 
@@ -344,7 +358,7 @@ native 库扫描阶段若未检测到 `devkit`，Skill 会通过 `AskUserQuestio
 
 ARM64 主机无法运行 x86_64 容器，也无法 `docker pull`/`docker history` x86_64 镜像，因此 manifest + history + layer 均需在 x86_64 采集机采集。可通过两种方式处理：
 
-1. **远程 x86_64 采集机（推荐）**：x86_64 采集机上定位 x86 工具包（优先 `/opt/huawei/devkit` 安装目录，无则工作目录，仍无则按下载/跨机传输/请求用户的优先级获取），通过 SSH 远程调用预编译二进制采集：`collect-x86` 采集 manifest+history（`${X86_AI_MIGRATION_DIR}/ai-migration image-migration collect-x86 --mode base <image> --output <dir>`）、`env` 采集 layer。采用流程：x86_64 采集 manifest+history+layer → scp 回传 ARM64 → `analyze` 分析并打包。详细流程见 [image_collector_cli_reference.md](references/image_collector_cli_reference.md)「拆分采集流程」和 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md)。
+1. **远程 x86_64 采集机（推荐）**：ARM 主控端读取本场景 JSON 声明，准备 x86 原始工具包并通过 SCP 传至远端固定 `packages/` 路径；远端不自行下载。通过 SSH 调用原预编译二进制采集：`collect-x86` 采集 manifest+history、`env` 采集 layer。采用流程仍为：x86_64 采集 manifest+history+layer → SCP 回传 ARM64 → `analyze` 分析并打包。详细流程见 [image_collector_cli_reference.md](references/image_collector_cli_reference.md)「拆分采集流程」和 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md)。
 2. **跳过 layer 采集**：无远程 x86_64 采集机时，Skill 会交互式提示："无法采集 layer 层信息，是否继续迁移？继续后构建镜像可能不完整。建议先在 x86_64 机器采集 layer 并上传后再迁移。" 用户确认继续后，ARM64 端用 `collect`（仅 registry 元数据）采集 manifest + registry history，记录 `LAYER_NOT_COLLECTED` 并继续；不继续则停止迁移等待用户上传手动采集产物。
 
 ### Q: 当前环境不能执行 ARM64 构建怎么办？

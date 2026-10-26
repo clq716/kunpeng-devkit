@@ -12,7 +12,7 @@ metadata:
 - **唯一业务输出**：以 `assets/migration-plan-init.json` 为初始化文件生成 `migration-plan.json`，不生成 `migration-source.json` 或其他迁移计划副本
 - **事实采集与方案规划**：在源端完成事实采集和迁移方案规划；采集阶段只写采集事实和路线候选，不替用户决策
 - **强制交互门禁**：主流程阶段 4 至 7 是四个独立的强制交互门禁，每一步都必须收到用户针对本阶段的明确答复后才能进入下一阶段；模型只负责整理、分析和展示候选项，不得代替用户选择、不得将推荐项视为已确认、不得沿用历史答复或使用默认值代答、不得合并跳过任一阶段
-- **非侵入式工作目录**：所有临时产物统一放到专用工作目录，不得在当前目录、`/tmp` 或 `/opt/kunpeng-migration/collection` 之外创建 Agent 端或源端的配置、执行文件、日志和采集结果
+- **非侵入式工作目录**：所有临时产物统一放到专用工作目录，不得在当前目录、`/tmp` 或 `/opt/kunpeng-migration/system_migration/collection` 之外创建 Agent 端或源端的配置、执行文件、日志和采集结果
 - **计划填写规范**：新增或修改 `migration-plan.json` 字段前必须先读取 [references/migration-plan-guide.md](references/migration-plan-guide.md)；不得增加旧版本字段或另建 Schema、JSON 示例计划文件
 - **广覆盖发现而非产品白名单**：先采集进程、端口、服务、软件包与文件事实，再聚合候选并由 LLM 分批识别。自动版本探测不是最终产品识别器；停止服务、自定义目录、未知产品和不支持迁移的产品都不得静默丢弃
 - **容器内部署不采集**：容器（Docker/Podman/containerd/Kubernetes 等）运行时存储内的镜像层与可写层文件（`/var/lib/docker`、`/var/lib/containerd`、`/var/lib/containers`、`/var/run/docker` 等）不进行文件索引与制品采集，由采集器显式排除并记录为 `excluded`；容器清单 `containers.tsv` 仅作为宿主机事实保留，不生成迁移候选；容器内运行的应用与中间件不纳入候选识别与迁移计划。宿主机直接部署、以及容器挂载到宿主机的卷（bind mount）属于宿主机真实文件，仍按正常范围采集
@@ -37,10 +37,10 @@ metadata:
 
 ## 工作目录约定
 
-**开始任务时固定设置 `WORK_DIR=/opt/kunpeng-migration/collection`**，并创建以下目录；任务过程中不得更换。所有新建目录、日志、过程文件和输出信息统一放在该工作目录下。
+**开始任务时固定设置 `WORK_DIR=/opt/kunpeng-migration/system_migration/collection`**，并创建以下目录；任务过程中不得更换。所有新建目录、日志、过程文件和输出信息统一放在该工作目录下。
 
 ```bash
-WORK_DIR=/opt/kunpeng-migration/collection
+WORK_DIR=/opt/kunpeng-migration/system_migration/collection
 mkdir -p $WORK_DIR/{work,logs,credentials,runs}
 ```
 
@@ -51,7 +51,7 @@ mkdir -p $WORK_DIR/{work,logs,credentials,runs}
 | `credentials/` | Linux 上的加密 SSH 凭据 |
 | `runs/` | RUN_DIR、migration-plan.json 和最终采集包 |
 
-将 `remote-hosts.conf`、`collector.env` 和补充采集计划放在 `$WORK_DIR/work`；每次执行脚本时使用 `> $WORK_DIR/logs/<步骤名>.log 2>&1` 保存完整输出，命令结束后从该日志读取结果，不得只保留在前端终端。设置 `OUTPUT_DIR=$WORK_DIR/runs`、`--local-output $WORK_DIR/runs` 和 Linux 下的 `CREDENTIAL_STORE=$WORK_DIR/credentials`。SSH 源端暂存根目录固定为 `/opt/kunpeng-migration/collection/remote`。不得在当前目录、`/tmp` 或 `/opt/kunpeng-migration/collection` 之外创建 Agent 端或源端的配置、执行文件、日志和采集结果。
+将 `remote-hosts.conf`、`collector.env` 和补充采集计划放在 `$WORK_DIR/work`；每次执行脚本时使用 `> $WORK_DIR/logs/<步骤名>.log 2>&1` 保存完整输出，命令结束后从该日志读取结果，不得只保留在前端终端。设置 `OUTPUT_DIR=$WORK_DIR/runs`、`--local-output $WORK_DIR/runs` 和 Linux 下的 `CREDENTIAL_STORE=$WORK_DIR/credentials`。SSH 源端暂存根目录固定为 `/opt/kunpeng-migration/system_migration/collection/remote`。不得在当前目录、`/tmp` 或 `/opt/kunpeng-migration/system_migration/collection` 之外创建 Agent 端或源端的配置、执行文件、日志和采集结果。
 
 ---
 
@@ -95,7 +95,8 @@ python3 scripts/migration_plan.py init \
 
 ### 阶段 2：源端系统成分采集
 
-- 执行 `scripts/collect.sh` 或 `scripts/remote-collect.sh`，默认要求采集文件系统保留 10 GiB 可用空间。SSH 远程采集必须通过 `--local-output /opt/kunpeng-migration/collection/runs` 指定 Agent 端目录，不得使用当前工作目录推导输出位置；远端用户非 root 且无免密 sudo 权限时给出警告并终止，结果回传后必须通过 SHA-256 一致性校验。本条命令执行需按「命令执行约定」设置至少 30 分钟的 bash 超时。密码凭据预检无需 TTY；凭据缺失时，Agent 必须调用运行环境的交互式提问工具发起单项问题，让用户通过自定义答案（Other/Type something）输入密码，不得以普通文本要求用户回复密码并结束当前执行。取得输入后通过标准输入传给 `credential-set --password-stdin`，加密保存成功后自动继续采集；`remote-collect.sh` 内部已统一使用 `printf '%s\n' "$PASSWORD" | sshpass -d 0 ssh/scp` 传递临时密码，Agent 不得另起 `-p` 参数或明文文件等输入方式。`--credential` 必须与主机配置中的 `credential_id` 一致；不得复述密码或将其写入配置、报告、环境变量、命令参数及临时明文文件。
+- 执行 `scripts/collect.sh` 或 `scripts/remote-collect.sh`，默认要求采集文件系统保留 10 GiB 可用空间。SSH 远程采集必须通过 `--local-output /opt/kunpeng-migration/system_migration/collection/runs` 指定 Agent 端目录，不得使用当前工作目录推导输出位置；远端用户非 root 且无免密 sudo 权限时给出警告并终止，结果回传后必须通过 SHA-256 一致性校验。本条命令执行需按「命令执行约定」设置至少 30 分钟的 bash 超时。密码凭据预检无需 TTY；凭据缺失时，Agent 必须调用运行环境的交互式提问工具发起单项问题，让用户通过自定义答案（Other/Type something）输入密码，不得以普通文本要求用户回复密码并结束当前执行。取得输入后通过标准输入传给 `credential-set --password-stdin`，加密保存成功后自动继续采集。`remote-collect.sh` 内部已统一使用 `printf '%s
+' "$PASSWORD" | sshpass -d 0 ssh/scp` 传递临时密码，Agent 不得另起 `-p` 参数或明文文件等输入方式。`--credential` 必须与主机配置中的 `credential_id` 一致；不得复述密码或将其写入配置、报告、环境变量、命令参数及临时明文文件。
 
 ### 阶段 3：候选聚合、LLM 分批识别与受限补采
 
@@ -204,7 +205,7 @@ sh scripts/supplement.sh --config <collector.env> --run-dir <RUN_DIR> --plan <su
 - Agent 使用现有模板生成 `collection-report.md` 的原七节基础内容和 `details/internal/architecture-summary.json` 的 components/relations（关系必须有证据），仅利用 overview、批次和 evidence 限量输出；不得读取全量 state/JSONL 手动复制候选或计算 hash。禁止将发现候选明细表、排除项全量表、扫描缺口等 DISCOVERY 自动区域写入 `collection-report.md`；候选、排除、unknown/unsupported、缺口与真实确认等明细仅保留在 `details/` 归档与内部持久状态中。
 - 基础内容完成、真实确认持久化后，执行 `python3 scripts/discovery.py render --run-dir <RUN_DIR>`。render 保留 Agent 原七节和架构 components/relations，仅确定性刷新架构 discovery 结构、报告自动区域及指纹，完整保留所有候选、排除、unknown/unsupported、缺口和确认。自动区域不由模型填写或改写。架构 discovery.budget 映射 state.build_budget，预算持久状态字段统一为 build_budget。
 - 顺序必须为基础报告/架构 → render → `python3 scripts/discovery.py validate --run-dir <RUN_DIR> --final` → cleanup（远程）→ package。render 不替代真实用户确认或 final 校验。
-- SSH 远程采集必须等最后一次补采与同步完成，重新 build、处理新 revision 并通过 `discovery.py validate --final` 后才允许 cleanup。cleanup 还会做最后一次同步、保留预算的 build、final 和完整交付校验（报告/架构一致性、计划 collector 契约、计划引用路径、全部已采制品存在性及 size/SHA-256）；只校验门禁在这些检查全部完成后才退出，无归档创建或业务计划回写。缺失、损坏制品或契约错误时保留源端；候选 revision、确认或缺口变化导致报告过期时也必须返回，不删除源端，回到阶段 3/4 并重新生成报告。报告过期后由 `render --run-dir <RUN_DIR>` 自动刷新 discovery/报告自动区域和指纹，再 validate；不得让 LLM 读取全量状态、复制全部候选或手动 hash。不能提前删除。打包前执行 `scripts/remote-collect.sh cleanup --hosts /opt/kunpeng-migration/collection/work/remote-hosts.conf --run-dir <RUN_DIR>`，删除源端本次采集结果和暂存目录；本机采集无需执行。清理失败时不得忽略或继续打包。
+- SSH 远程采集必须等最后一次补采与同步完成，重新 build、处理新 revision 并通过 `discovery.py validate --final` 后才允许 cleanup。cleanup 还会做最后一次同步、保留预算的 build、final 和完整交付校验（报告/架构一致性、计划 collector 契约、计划引用路径、全部已采制品存在性及 size/SHA-256）；只校验门禁在这些检查全部完成后才退出，无归档创建或业务计划回写。缺失、损坏制品或契约错误时保留源端；候选 revision、确认或缺口变化导致报告过期时也必须返回，不删除源端，回到阶段 3/4 并重新生成报告。报告过期后由 `render --run-dir <RUN_DIR>` 自动刷新 discovery/报告自动区域和指纹，再 validate；不得让 LLM 读取全量状态、复制全部候选或手动 hash。不能提前删除。打包前执行 `scripts/remote-collect.sh cleanup --hosts /opt/kunpeng-migration/system_migration/collection/work/remote-hosts.conf --run-dir <RUN_DIR>`，删除源端本次采集结果和暂存目录；本机采集无需执行。清理失败时不得忽略或继续打包。
 
 ### 阶段 9：打包与最终校验
 

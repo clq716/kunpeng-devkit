@@ -53,6 +53,28 @@ hash_file() {
   fi
 }
 
+# 全局 TOOLS 归档结构自检：只探测"能否作为压缩包打开"（tar -t 列目录不解压），
+# 与四场景 TOOLS 有效性标准对齐。探测失败（坏包/传输半包）返回非 0，
+# 调用方按 WARN 降级（视为未命中，继续工作副本/下载），不中断流程。
+# 未知后缀不做结构探测，保持原有放行行为。
+tools_archive_valid() {
+  valid_target=$1
+  case "$valid_target" in
+    *.tar.gz|*.tgz) tar -tzf "$valid_target" >/dev/null 2>&1 ;;
+    *.tar.bz2)      tar -tjf "$valid_target" >/dev/null 2>&1 ;;
+    *.tar.xz)       tar -tJf "$valid_target" >/dev/null 2>&1 ;;
+    *.tar)          tar -tf "$valid_target" >/dev/null 2>&1 ;;
+    *.zip)
+      if has_cmd unzip; then
+        unzip -qq -t "$valid_target" >/dev/null 2>&1
+      else
+        python3 -m zipfile -t "$valid_target" >/dev/null 2>&1
+      fi
+      ;;
+    *) return 0 ;;
+  esac
+}
+
 emit_result() {
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$(clean_tsv "$1")" "$(clean_tsv "$2")" "$(clean_tsv "$3")" \
@@ -181,6 +203,10 @@ PLAN=
 MIGRATION_WORK_DIR=
 ALLOW_DOWNLOAD=true
 DOWNLOAD_DEPENDENCIES=false
+# Global hand-upload directory for the AI-Migration tool package. It is
+# user-managed: only searched (fixed path, exact file name), never created here.
+SHARED_TOOLS_DIR="/opt/kunpeng-migration/tools"
+AI_MIGRATION_TOOL_ID="devKit-ai-migration-tool"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -245,6 +271,33 @@ while IFS="$TAB" read -r package_id component_id package_kind product target_ver
   fi
   default_local_path="$component_dir/$file_name"
   local_path=$default_local_path
+
+  # AI-Migration tool package: the global TOOLS upload directory is searched
+  # first (SE chain: TOOLS -> prepared work copy -> download). Every other
+  # package keeps its original preparation channel unchanged.
+  tools_hint=
+  tools_hit=false
+  if [ "$component_id" = "$AI_MIGRATION_TOOL_ID" ]; then
+    tools_hint="; or place the package in $SHARED_TOOLS_DIR (create the directory if missing)"
+    shared_path="$SHARED_TOOLS_DIR/$file_name"
+    if [ ! -d "$SHARED_TOOLS_DIR" ]; then
+      printf '[tools-lookup] global TOOLS directory not found, skipped: %s\n' "$SHARED_TOOLS_DIR" >&2
+    elif [ -f "$shared_path" ] && [ ! -L "$shared_path" ] && [ -s "$shared_path" ]; then
+      if tools_archive_valid "$shared_path"; then
+        mkdir -p "$component_dir" || die "Cannot create component package directory" 3
+        if ! cmp -s "$shared_path" "$default_local_path" 2>/dev/null; then
+          cp -f "$shared_path" "$default_local_path" || die "Cannot copy package from global TOOLS: $shared_path" 3
+        fi
+        rm -f "$default_local_path.part" "$default_local_path".part.chunk*
+        tools_hit=true
+        printf '[tools-lookup] TOOLS hit, prefer the global tool package: %s\n' "$shared_path" >&2
+      else
+        printf '[tools-lookup] WARN: TOOLS archive is not a readable archive, treated as a miss: %s\n' "$shared_path" >&2
+      fi
+    else
+      printf '[tools-lookup] TOOLS has no %s, continue with the prepared work copy or download\n' "$file_name" >&2
+    fi
+  fi
   input_local_path=
   if [ -n "$planned_local_path" ]; then
     case "$planned_local_path" in
@@ -252,7 +305,8 @@ while IFS="$TAB" read -r package_id component_id package_kind product target_ver
       *) input_local_path="$PLAN_DIR/$planned_local_path" ;;
     esac
   fi
-  if [ -n "$input_local_path" ] && [ -s "$input_local_path" ]; then
+  # TOOLS 已命中时不再接受计划 local_path 覆盖，保证"TOOLS 优先"与结果 note 一致。
+  if [ -n "$input_local_path" ] && [ -s "$input_local_path" ] && [ "$tools_hit" != true ]; then
     # Copy every declared local package into its unified working directory.
     mkdir -p "$component_dir" || die "Cannot create component package directory" 3
     if [ "$input_local_path" != "$default_local_path" ]; then
@@ -302,23 +356,27 @@ while IFS="$TAB" read -r package_id component_id package_kind product target_ver
     note="package file is not required; target middleware migration will use the system repository"
   elif [ -s "$local_path" ] && [ ! -f "$local_path.part" ]; then
     package_status=PRESENT
-    note="package already exists at prepared_path"
+    if [ "$tools_hit" = true ]; then
+      note="package copied from the global TOOLS directory into prepared_path"
+    else
+      note="package already exists at prepared_path"
+    fi
   elif [ "$source_type" = MANUAL ]; then
     package_status=PENDING_UPLOAD
-    note="manual package source; upload the package to prepared_path"
+    note="manual package source; upload the package to prepared_path$tools_hint"
   elif [ "$source_type" = OFFICIAL ]; then
     if [ -z "$download_url" ]; then
       package_status=URL_REQUIRED
       note="download_url is required for the selected package source"
     elif ! is_true "$ALLOW_DOWNLOAD"; then
       package_status=PENDING_UPLOAD
-      note="automatic download is disabled; upload the package to prepared_path"
+      note="automatic download is disabled; upload the package to prepared_path$tools_hint"
     elif download_file "$download_url" "$local_path"; then
       package_status=DOWNLOADED
       note="downloaded from the configured package source"
     else
       package_status=PENDING_UPLOAD
-      note="automatic download failed; upload the package to prepared_path"
+      note="automatic download failed; upload the package to prepared_path$tools_hint"
     fi
   else
     die "Unhandled source_type: $source_type" 2

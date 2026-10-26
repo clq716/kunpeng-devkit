@@ -27,6 +27,8 @@
 
 ---
 
+> 执行前先由主 Skill 创建并进入本次 `WORK_DIR`。本参考中的资源清单、临时文件和构建产物均归属本任务目录，不写入系统级 `/tmp`。
+
 ## 阶段 1. 解析 x86 Dockerfile
 
 ### 1.1 读取配置
@@ -148,8 +150,8 @@ E. 构建上下文中的 JAR/WAR/EAR、.tar.gz/.zip 归档、RPM 包（无论文
     docker pull --platform linux/amd64 <原 FROM 镜像> || { echo "[ERROR] pull x86 image failed"; exit 1; }
     CID=$(docker create --platform linux/amd64 --name _x86_tmp_$(date +%s) <镜像>) \
         || { echo "[ERROR] docker create failed"; exit 1; }
-    docker export $CID | tar -t | grep -E "<资源文件名关键词>" > /tmp/resource_list.txt
-    if [ ! -s /tmp/resource_list.txt ]; then
+    docker export $CID | tar -t | grep -E "<资源文件名关键词>" > ${WORK_DIR}/tmp/resource_list.txt
+    if [ ! -s ${WORK_DIR}/tmp/resource_list.txt ]; then
         echo "[ERROR] 资源未在镜像中找到"; docker rm $CID; exit 1
     fi
     docker cp $CID:<容器内路径> <本地构建上下文路径> \

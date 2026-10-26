@@ -12,7 +12,8 @@ metadata:
 ## 核心原则
 
 - **数据库类型禁止推断（强制约束，优先于一切执行逻辑）**：`SOURCE_DB` / `TARGET_DB` 必须由用户明确提供，任一缺失立即停止执行并向用户询问，不得使用默认值或假设；
-- **统一入口**：首次执行与断点恢复只通过 `sql_migration.sh` 进入；重复迁移按 `reset_command` 直接调用 `ai-migration sql-migration migrate --reset`，PREPARE 阶段从 `reports/devkit_path.txt` 复用已就绪的 DevKit/JDK 缓存，跳过环境定位/下载步骤（见「统一入口」与「重复迁移决策」）；
+- **统一入口**：首次执行与断点恢复只通过 `sql_migration.sh` 进入；重复迁移按 `reset_command` 直接调用 `ai-migration sql-migration migrate --reset`，PREPARE 阶段复用已就绪的 DevKit/JDK 缓存，跳过环境定位/下载步骤（见「统一入口」与「重复迁移决策」）；
+- **SQL 场景依赖固定目录**：共享包只存放在 `/opt/kunpeng-migration/source_migration/sql-migration/packages/`；默认任务产物放在同级 `tasks/<任务目录>/`。依赖版本和下载地址由本场景的 `assets/migration-plan-tool.json` 声明；包获取按三级顺序：全局 TOOLS 手工上传区 `/opt/kunpeng-migration/tools/`（用户自建并上传与 JSON `file_name` 同名的原始包，目录不存在时安静跳过；有包时优先使用 TOOLS 中的包，脚本对 TOOLS 只读）→ 固定包仓复用 → 按 JSON 地址下载到固定包仓；失败时提示用户上传到全局 TOOLS 目录。
 - **AI 与程序职责分离**：AI 只做语义判断与源码修改，不直接写规则库、不生成 Patch、不手工维护分类 JSON；校验、验证与沉淀全部由确定性程序完成（见「AI处理边界」）；
 - **不改变源码语义**：只改写 SQL 方言（函数、语法、分页等），严禁修改变量名、控制流和业务逻辑。
 
@@ -31,7 +32,7 @@ SQL Skill 对外只接收以下参数：
 | `PROJECT_PATH` | 待迁移源码目录 | 是 |
 | `SOURCE_DB` | 源数据库类型（必须由用户提供，禁止推断，见核心原则） | 是 |
 | `TARGET_DB` | 目标数据库类型（必须由用户提供，禁止推断，见核心原则） | 是 |
-| `WORK_DIR` | SQL迁移工作目录；省略时使用 `$PROJECT_PATH/.devkit-sql-migration/` | 否 |
+| `WORK_DIR` | SQL 迁移任务目录；省略时在 `/opt/kunpeng-migration/source_migration/sql-migration/tasks/` 下创建独立目录 | 否 |
 
 **动态验证（可选能力）**：`assets/db-connection.json` 的 `source_db_conn.flag`/`target_db_conn.flag` 设 `true` 启用对应库 EXPLAIN 动态验证，未启用则静态分析。**迁移启动前，Agent 先读取当前 flag，再询问用户启用方式（三选项：「已启用，直接开始」期望 flag=true、「启用，需配置」引导用户编辑设 flag=true 并填连接信息、「静态分析」期望 flag=false；Agent 不代编辑敏感信息）。对「已启用」「静态分析」两项，若期望 flag 与当前配置不一致，Agent 必须再次提问确认：「按配置文件执行」（沿用当前 flag 开始）或「修改配置文件」（引导用户编辑 `assets/db-connection.json` 改 flag 至期望值后开始）；一致则直接开始。**（配置方式见该文件内 `_comment`）。迁移结果含 `source_validation_enabled`/`target_validation_enabled` 字段，Agent 展示结果时必须告知实际验证模式，若与用户选择不符需明确提示。SQL Analysis、Java 和内部工具不作为调用参数。
 

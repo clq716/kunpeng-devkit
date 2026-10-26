@@ -25,30 +25,31 @@
 
 ## 工具定位
 
-> **所有采集/分析命令执行前必须完成本步**，否则命令将因找不到可执行文件而失败。
+所有采集、分析和扫描命令执行前，先由主 Skill 创建并进入本次 `WORK_DIR`，再准备对应架构的工具包。固定场景根目录为 `/opt/kunpeng-migration/docker_image_migration`，工具包按「全局 TOOLS 手工上传区 `/opt/kunpeng-migration/tools/`（可选，用户手工创建，脚本只读，命中仅作解压来源）→ 场景包仓 `packages/`」两级获取，场景包仓结构如下：
 
-`ai-migration` 是镜像采集与分析的**预编译可执行文件**（非 Python 脚本），所有子命令通过 `ai-migration image-migration <subcommand>` 调用。ARM 工具包（`DevKit-AI-Migration-Tool-<version>-Linux-Kunpeng`）和 x86 工具包（`...-Linux-x86-64`）在 **ARM64 主控端**和 **x86_64 采集机**上的定位顺序为：优先检查 DevKit 安装目录 `/opt/huawei/devkit`（经 RPM 安装的 DevKit 会把工具包解压到此），无则放置在**工作目录**中，采集相关代码已随二进制嵌入 `_internal/`。**不存在** 可直接运行的 `collect.py`、`analyze.py` 等 Python 脚本文件，禁止尝试用 `python3` 直接运行任何采集/分析/扫描命令。
-
-按以下顺序定位工具包目录（在对应机器上执行）：
-
-```bash
-# 1. 优先检查 DevKit 安装目录（经 RPM 安装的 DevKit 会把工具包解压到此）
-ls /opt/huawei/devkit/DevKit-AI-Migration-Tool-*/ai-migration
-
-# 2. 工作目录下定位
-ls <工作目录>/DevKit-AI-Migration-Tool-*/ai-migration
+```text
+packages/
+├── <file_name>.tar.gz                 # 原始包
+└── <file_name 去掉 .tar.gz 后缀>/     # 解压目录，内含 ai-migration
 ```
 
-定位成功后，将 `AI_MIGRATION_DIR` 记录到 `TASK_CTX`（工具包目录的绝对路径），后续所有命令中的 `./ai-migration` 替换为 `${AI_MIGRATION_DIR}/ai-migration`。`/opt/huawei/devkit` 与工作目录均无工具包时，按以下优先级获取工具包到工作目录：
+本场景的完整下载地址和文件名声明在 `assets/migration-plan-tool.json`，由 `scripts/prepare_tools.py` 读取。脚本先查全局 TOOLS，再查固定 `packages/` 包仓；均无可用包时才按 JSON 声明地址下载。不得继续搜索 `/opt/huawei/devkit`、用户当前目录、其他场景目录或任意版本目录，也不得让用户填写内部 `AI_MIGRATION_DIR` 路径。
 
-1. **本机下载**：本机网络正常时，从 `${AI_MIGRATION_TOOL_DOWNLOAD_BASE}` 下载对应架构工具包（ARM64 用 `DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-Kunpeng`，x86_64 用 `...-Linux-x86-64`）并解压到工作目录。版本号与下载基址在 `config_reference.md` §9 集中维护；
-2. **从另一台机器下载后传输**：本机网络不可用时，由网络正常的另一台机器下载后 scp 传到本机工作目录；
-3. **请求用户上传或提供路径**：两台机器网络均不可用、且 `/opt/huawei/devkit` 与工作目录均无工具包时，**暂停并交互式请求用户**上传工具包或提供已有路径，未确认前不得继续执行。
+本机准备命令：
 
-> x86_64 采集机的工具包获取详细步骤见 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md) 步骤 2/2.1。下载属系统环境变更，执行前须按 SKILL.md「系统环境变更确认」原则请求用户确认。
+```bash
+python3 "$SKILL_DIR/scripts/prepare_tools.py"
+```
 
----
+ARM64 主控端需要远程 x86_64 采集时，确认 SSH 可连通后执行：
 
+```bash
+python3 "$SKILL_DIR/scripts/prepare_tools.py" --x86-host "$X86_HOST"
+```
+
+该命令由 ARM 主控端准备 x86 原始包，并通过 SCP 传至远端相同的 `SCENE_ROOT/packages/` 路径；远端不自行下载。网络不可用、缺包或下载失败时，按脚本提示将原始 `.tar.gz` 包上传到全局 TOOLS 目录 `/opt/kunpeng-migration/tools/<file_name>`（手工上传唯一出口）后重试。
+
+准备结果中的本机 `tool_dir` 写入 `TASK_CTX.ai_migration_dir`；远端 `remote.tool_dir` 写入 `TASK_CTX.x86_ai_migration_dir`。`ai-migration` 仍是原预编译二进制，所有业务操作继续调用 `${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`，不得用 Python 直接运行内部采集脚本。
 ## 脚本能力与执行位置分类
 
 | 脚本能力                                       | 需要运行 x86_64 容器                                        | 执行位置      | 调用方式                                       |
@@ -64,7 +65,7 @@ ls <工作目录>/DevKit-AI-Migration-Tool-*/ai-migration
 > **⚠️ 关键区分 — ARM64 主控端 vs x86_64 远程采集机**：
 >
 > - **ARM64 主控端**：`analyze` / `diff` 统一通过 `${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>` 调用；`collect` 仅在 registry 可达、仅需 manifest+registry history 时作为备选用。
-> - **x86_64 远程采集机**：`collect-x86`（manifest + history）、`env`（layer 采集）、`layout`（inspect 扫描）、`get-safe-name`（镜像名映射）统一通过 `${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>` 调用。
+> - **x86_64 远程采集机**：`collect-x86`（manifest + history）、`env`（layer 采集）、`layout`（inspect 扫描）、`get-safe-name`（镜像名映射）统一通过 `${X86_AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>` 调用。
 >
 > 两端均**禁止** 用 `python3` 直接运行采集/分析脚本（禁令见上方「工具定位」，不存在可直接运行的 `.py`）。
 >
@@ -240,9 +241,9 @@ ARM64（aarch64）主控端的 `collect` 只能采 registry 元数据（manifest
 **调用方式**：在 x86_64 采集机上运行。
 
 ```bash
-# x86_64 采集机上运行
-${AI_MIGRATION_DIR}/ai-migration image-migration env --image <image> --output /tmp/layer.json
-${AI_MIGRATION_DIR}/ai-migration image-migration env --image <image> --output /tmp/layer.json --timeout 300
+# x86_64 采集机上运行（变量取 TASK_CTX 的 x86_ai_migration_dir 与远端工作目录，非用户填写项）
+${X86_AI_MIGRATION_DIR}/ai-migration image-migration env --image <image> --output ${X86_WORK_DIR}/tmp/layer.json
+${X86_AI_MIGRATION_DIR}/ai-migration image-migration env --image <image> --output ${X86_WORK_DIR}/tmp/layer.json --timeout 300
 ```
 
 > env 模块的默认单容器超时为 120 秒，可通过 `--timeout` 参数控制。
@@ -387,21 +388,21 @@ ARM64 + 远程 x86_64 采集机环境下采用"采集→回传→分析"的流�
 ```bash
 # ── 步骤 1：x86_64 采集机采集 manifest + history（collect-x86，目标镜像须先 docker pull 到 x86 本地） ──
 ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration collect-x86 \
-  --mode base <image> --output /tmp/collect_<project>"
+  --mode base <image> --output ${X86_WORK_DIR}/collection/collect_<project>"
 # 回传 manifest + history 采集产物到 ARM64 主控端
-scp -r <user>@<host>:/tmp/collect_<project> \
+scp -r <user>@<host>:${X86_WORK_DIR}/collection/collect_<project> \
   arm_builds_<date>/analysis/<project>
 # 清理远程临时产物（不删除工具包目录）
-ssh <user>@<host> "rm -rf /tmp/collect_<project>"
+ssh <user>@<host> "rm -rf ${X86_WORK_DIR}/collection/collect_<project>"
 
 # ── 步骤 2：x86_64 采集机采集 layer ──
 ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration env \
-  --image <image> --output /tmp/layer_<project>.json"
+  --image <image> --output ${X86_WORK_DIR}/tmp/layer_<project>.json"
 # 回传 layer 采集产物到 ARM64 主控端
-scp <user>@<host>:/tmp/layer_<project>.json \
+scp <user>@<host>:${X86_WORK_DIR}/tmp/layer_<project>.json \
   arm_builds_<date>/analysis/<project>/<safe_image_name>/layer.json
 # 清理远程临时产物
-ssh <user>@<host> "rm -f /tmp/layer_<project>.json"
+ssh <user>@<host> "rm -f ${X86_WORK_DIR}/tmp/layer_<project>.json"
 
 # ── 步骤 3：ARM64 端分析 + 打包（刷新 _status.json，运行 Analyzer，写汇总和打包） ──
 ${AI_MIGRATION_DIR}/ai-migration image-migration analyze \
@@ -409,17 +410,17 @@ ${AI_MIGRATION_DIR}/ai-migration image-migration analyze \
 
 # ── inspect 扫描（按需触发，见 references/image_reconstruction.md 1.7） ──
 ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration layout \
-  <image> --mode full --depth 3 --output /tmp/layout_<project>.json --pretty"
+  <image> --mode full --depth 3 --output ${X86_WORK_DIR}/tmp/layout_<project>.json --pretty"
 
 # 回传 inspect 结果
-scp <user>@<host>:/tmp/layout_<project>.json \
+scp <user>@<host>:${X86_WORK_DIR}/tmp/layout_<project>.json \
   arm_builds_<date>/analysis/<project>/<safe_image_name>/layout.json
 
 # 清理远程临时产物
-ssh <user>@<host> "rm -f /tmp/layout_<project>.json"
+ssh <user>@<host> "rm -f ${X86_WORK_DIR}/tmp/layout_<project>.json"
 ```
 
-> 远程清理时只删除采集输出文件（如 `/tmp/layer_<project>.json`、`/tmp/layout_<project>.json`），**不要删除脚本目录**，后续 `inspect`（阶段 1.7）和 `docker cp`（阶段 3）仍需使用。
+> 远程清理时只删除采集输出文件（如 `${X86_WORK_DIR}/tmp/layer_<project>.json`、`${X86_WORK_DIR}/tmp/layout_<project>.json`），**不要删除脚本目录**，后续 `inspect`（阶段 1.7）和 `docker cp`（阶段 3）仍需使用。
 
 ---
 

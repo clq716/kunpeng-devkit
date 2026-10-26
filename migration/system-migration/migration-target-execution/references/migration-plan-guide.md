@@ -102,7 +102,7 @@
 
 ### `target_environment.migration_work_dir`
 
-保存统一工作目录的绝对基础路径。初始化模板默认值为 `/opt/kunpeng-migration/work`；目标执行各模块只从计划读取，不通过命令行参数或环境变量覆盖。执行期完整目录为该字段下的 `<migration_id>` 子目录。该字段在目标预检和后续执行阶段只读。
+保存统一工作目录的绝对基础路径。初始化模板默认值为 `/opt/kunpeng-migration/system_migration/work`；目标执行各模块只从计划读取，不通过命令行参数或环境变量覆盖。执行期完整目录为该字段下的 `<migration_id>` 子目录。该字段在目标预检和后续执行阶段只读。
 
 ### `target_environment.free_space_bytes`
 
@@ -118,13 +118,13 @@
 - `type`：工具包类型，只允许 `ARCHIVE` 或 `FILE`。`ARCHIVE` 需要展开，`FILE` 直接作为工具文件使用；
 - `file_name`：工具包文件名；
 - `download_url`：已确认的HTTPS下载地址；
-- `local_path`：仅表示用户提供的原始本地工具包来源；预检复制或下载后的工作副本固定在 `$MIGRATION_WORK_DIR/tools/packages/<package-id>/<file_name>`，不回写该字段；
+- `local_path`：仅表示用户提供的原始本地工具包来源（仅其他工具包如 JDK 使用）；AI-Migration 工具包（`id=devKit-ai-migration-tool`）不填写该字段，其手工上传统一放全局 TOOLS 目录 `/opt/kunpeng-migration/tools/`（用户自建，预检只查找、不创建，目录不存在时跳过该层）；预检复制或下载后的工作副本固定在 `$MIGRATION_WORK_DIR/tools/packages/<package-id>/<file_name>`，不回写该字段；
 - `status`：工具包准备状态，只允许 `PENDING_DOWNLOAD/PENDING_UPLOAD/URL_REQUIRED/READY`；
 - `tools`：工具包内包含的工具提示清单，每项只允许 `name`。名称可包含必要版本信息，例如 `java`、`javac`、`jar`。该字段不表达依赖关系，也不保存命令、路径或运行参数。
 
 `tool_name/package/command/jar/java_runtime/runtime_dir` 属于旧的单工具模型，不再支持。`type` 现用于描述工具包是 `ARCHIVE` 还是 `FILE`。`migration_tools[]` 中出现的全部工具包都进入预检manifest并必须满足准备与解析要求，不再按迁移路线筛选。预检只更新 `status`，`download_url/local_path/tools[].name` 均保持只读，工具运行入口固定在 `tools` 内形成，不写入迁移计划。
 
-工具是否必须准备由 `migration_tools[]` 的声明本身决定：凡出现在该数组中的工具包都必须达到 `READY` 并完成工具解析；业务路线只决定是否要求某类工具必须出现在计划中，不再决定已声明工具是否跳过准备。`ARCHIVE` 类型从 `tools/unpacked` 的展开内容解析，`FILE` 类型直接从 `tools/packages/<package-id>/` 的工作副本解析。工具包工作副本固定从 `tools/packages/<package-id>/<file_name>` 定位，`local_path` 始终保留原始来源，不作为运行时工作副本路径。缺少工具时直接阻塞，不从系统PATH、环境变量、目标JDK或其它目录补充，也不下载清单外工具包。
+工具是否必须准备由 `migration_tools[]` 的声明本身决定：凡出现在该数组中的工具包都必须达到 `READY` 并完成工具解析；业务路线只决定是否要求某类工具必须出现在计划中，不再决定已声明工具是否跳过准备。`ARCHIVE` 类型从 `tools/unpacked` 的展开内容解析，`FILE` 类型直接从 `tools/packages/<package-id>/` 的工作副本解析。工具包工作副本固定从 `tools/packages/<package-id>/<file_name>` 定位，`local_path` 始终保留原始来源，不作为运行时工作副本路径。AI-Migration 工具包准备时先查全局 TOOLS 目录 `/opt/kunpeng-migration/tools/<file_name>`，命中即复制为工作副本。缺少工具时直接阻塞，不从系统PATH、环境变量、目标JDK或其它目录补充，也不下载清单外工具包。
 
 ---
 

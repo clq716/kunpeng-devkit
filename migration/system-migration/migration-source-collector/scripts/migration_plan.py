@@ -158,7 +158,7 @@ def validate_migration_plan(plan: Any, *, phase: str = "collector") -> List[str]
         unsupported = sorted(set(tool) - tool_package_fields)
         if unsupported:
             errors.append(f"{label} contains unsupported fields: {', '.join(unsupported)}")
-        for field in ("package_name", "version", "type", "file_name", "download_url", "local_path", "status", "tools"):
+        for field in ("package_name", "version", "type", "file_name", "download_url", "status", "tools"):
             if field not in tool:
                 errors.append(f"{label}.{field} is required")
         _text(tool.get("package_name"), f"{label}.package_name", errors)
@@ -357,7 +357,10 @@ def initialize_plan(init_data: Dict[str, Any]) -> Dict[str, Any]:
     for tool in tools:
         if not isinstance(tool, dict):
             continue
-        tool["local_path"] = None
+        # The AI-Migration tool package no longer carries local_path (manual
+        # uploads go to the global TOOLS dir); other tool packages keep theirs.
+        if "local_path" in tool:
+            tool["local_path"] = None
         tool["status"] = "PENDING_DOWNLOAD" if tool.get("download_url") else "PENDING_UPLOAD"
     target["migration_tools"] = tools
     plan["route"] = {"middleware": [], "database": [], "application": []}

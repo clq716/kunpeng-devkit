@@ -1,5 +1,7 @@
 ## 无 Dockerfile 场景镜像迁移执行规范
 
+> 执行前先由主 Skill 创建并进入本次 `WORK_DIR`。ARM 主控端的相对采集/分析输出保存在该任务目录；远程 x86 输出统一写入同一 `SCENE_ROOT/tasks/<task-id>/` 下的 `X86_WORK_DIR`，回传后仍放入当前任务的 `arm_builds_<date>/` 目录。
+
 本文件定义无 Dockerfile 场景的端到端执行规范：覆盖采集分析、决策矩阵、离线提取、Dockerfile 重建、构建验证和运行测试。用于指导 Agent 在信息不完整情况下保持”证据优先、最小变更、可追溯报告”的稳定流程。调度/重试/失败判定以主 Skill 为准。
 
 ## 1. 场景执行说明
@@ -61,7 +63,7 @@ COLLECTED_DATA:
 > 采集工具：`./ai-migration image-migration collect`。manifest 与 history 均从 registry 获取（buildx/skopeo，跨架构可用，不依赖本地镜像）；layer 需要运行容器，可能触发本地 pull。ARM64 主机上 `collect` 跳过 layer 采集。
 > 以下命令中的 `./ai-migration` 是简写，执行前需替换为 `ai-migration` 的实际绝对路径，或先 `cd` 到安装目录。定位方法、工具说明与采集边界见 [image_collector_cli_reference.md](references/image_collector_cli_reference.md)「工具定位」「采集边界」。
 >
-> ⚠️ **所有机器禁止 `python3` 直接调用采集/分析脚本**：不存在可直接运行的 `collect.py`、`analyze.py` 等 Python 脚本，ARM64 主控端和 x86_64 采集机均必须使用 `${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>` 调用。
+> ⚠️ **所有机器禁止 `python3` 直接调用采集/分析脚本**：不存在可直接运行的 `collect.py`、`analyze.py` 等 Python 脚本，ARM64 主控端使用 `${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`、x86_64 采集机使用 `${X86_AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`（两者均由准备脚本输出写入 TASK_CTX）调用。
 
 ---
 
@@ -122,7 +124,7 @@ ARM64 主机无法运行 x86_64 容器，因此无法本地采集 layer。
 有远程 x86_64 采集机 → 环境 B：manifest/history/layer 全部在 x86_64 采集机上通过其工具包预编译二进制远程采集（collect-x86 采 manifest+history，env 采 layer），回传 ARM64 后只做 analyze。
             已获得远程信息时：
               1. 检查 x86_64 采集机前置条件（Docker 可用）；
-              2. 在 x86_64 采集机上定位 x86 工具包（优先 `/opt/huawei/devkit` 安装目录，无则工作目录，仍无则下载或获取，见 references/x86_remote_setup_reference.md 步骤 2/2.1）；
+              2. 通过主 Skill 的固定目录依赖准备步骤获取 x86 工具包：ARM 主控端读取 JSON、缺包时下载并通过 SCP 传输，不在远端自行下载或搜索其他目录（见 references/x86_remote_setup_reference.md 步骤 2）；
               3. 验证预编译二进制子命令可执行；
               4. 远程执行采集命令（collect-x86 采 manifest+history，env 采 layer）；
               5. 回传并校验采集产物；
@@ -138,7 +140,7 @@ ARM64 主机无法运行 x86_64 容器，因此无法本地采集 layer。
                               报告中记录 `LAYER_NOT_COLLECTED`。
 ```
 
-> 不在 x86_64 机器上执行系统级变更；需要运行 x86_64 容器的采集/扫描操作统一通过工具包的预编译二进制经 SSH 远程调用（`${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`），工具包优先复用 `/opt/huawei/devkit` 安装目录，无则工作目录。python3 禁令同 1.1。
+> 不在 x86_64 机器上执行系统级变更；需要运行 x86_64 容器的采集/扫描操作统一通过工具包的预编译二进制经 SSH 远程调用（`${X86_AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`）。工具包只使用固定 `SCENE_ROOT/packages/` 路径，由 ARM 主控端准备并通过 SCP 传输；python3 禁令同 1.1。
 
 ### 1.4 执行采集
 
@@ -170,20 +172,20 @@ ARM64 主机无法运行 x86_64 容器，因此无法本地采集 layer。
 
   # 步骤 1：在 x86_64 采集机采集 manifest + history（collect-x86，目标镜像须先 docker pull 到 x86 本地）
   ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration collect-x86 \
-    --mode base <SOURCE_IMAGE> --output /tmp/collect_<project>"
+    --mode base <SOURCE_IMAGE> --output ${X86_WORK_DIR}/collection/collect_<project>"
   # 回传 manifest + history 采集产物
-  scp -r <user>@<host>:/tmp/collect_<project> \
+  scp -r <user>@<host>:${X86_WORK_DIR}/collection/collect_<project> \
     arm_builds_<date>/analysis/<project>
-  ssh <user>@<host> "rm -rf /tmp/collect_<project>"
+  ssh <user>@<host> "rm -rf ${X86_WORK_DIR}/collection/collect_<project>"
 
   # 步骤 2：在 x86_64 采集机远程采集 layer（需要 docker run 目标容器）
   ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration env \
-    --image <SOURCE_IMAGE> --output /tmp/layer_<project>.json"
+    --image <SOURCE_IMAGE> --output ${X86_WORK_DIR}/tmp/layer_<project>.json"
   # 回传 layer 采集产物
-  scp <user>@<host>:/tmp/layer_<project>.json \
+  scp <user>@<host>:${X86_WORK_DIR}/tmp/layer_<project>.json \
     arm_builds_<date>/analysis/<project>/<safe_image_name>/layer.json
   # 清理远程临时产物，不删除工具包目录（后续 inspect/docker cp 仍需使用）
-  ssh <user>@<host> "rm -f /tmp/layer_<project>.json"
+  ssh <user>@<host> "rm -f ${X86_WORK_DIR}/tmp/layer_<project>.json"
 
   # 步骤 3：ARM64 端分析 + 打包（刷新 _status.json，运行 Analyzer，写汇总和打包）
   ${AI_MIGRATION_DIR}/ai-migration image-migration analyze \
@@ -245,10 +247,10 @@ ${AI_MIGRATION_DIR}/ai-migration image-migration analyze \
 
 # 步骤 1：x86_64 采集机采集基础镜像 manifest + history（collect-x86），回传 ARM64
 ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration collect-x86 \
-  --mode base --images-file <base_images.txt> --output /tmp/collect_base"
-scp -r <user>@<host>:/tmp/collect_base \
+  --mode base --images-file <base_images.txt> --output ${X86_WORK_DIR}/collection/collect_base"
+scp -r <user>@<host>:${X86_WORK_DIR}/collection/collect_base \
   arm_builds_<date>/analysis/<project>/base
-ssh <user>@<host> "rm -rf /tmp/collect_base"
+ssh <user>@<host> "rm -rf ${X86_WORK_DIR}/collection/collect_base"
 
 # 步骤 2：x86_64 采集机远程采集基础镜像 layer
 # 使用 get-safe-name 子命令获取 safe_name，避免在 shell 中内嵌复杂 Python 代码
@@ -256,11 +258,11 @@ ssh <user>@<host> "rm -rf /tmp/collect_base"
 while IFS=$'\t' read -r image safe_name; do
   [ -z "$image" ] && continue
   ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration env \
-    --image '$image' --output /tmp/layer_${safe_name}.json"
-  scp <user>@<host>:/tmp/layer_${safe_name}.json \
+    --image '$image' --output ${X86_WORK_DIR}/tmp/layer_${safe_name}.json"
+  scp <user>@<host>:${X86_WORK_DIR}/tmp/layer_${safe_name}.json \
     arm_builds_<date>/analysis/<project>/base/${safe_name}/layer.json
-  ssh <user>@<host> "rm -f /tmp/layer_${safe_name}.json"
-done < <(ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration get-safe-name --scan-dir /tmp/collect_base")
+  ssh <user>@<host> "rm -f ${X86_WORK_DIR}/tmp/layer_${safe_name}.json"
+done < <(ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration get-safe-name --scan-dir ${X86_WORK_DIR}/collection/collect_base")
 
 # 步骤 3：ARM64 端分析基础镜像（生成含 _layer_data 的 _base_index.json）+ 打包
 ${AI_MIGRATION_DIR}/ai-migration image-migration analyze \
@@ -270,21 +272,21 @@ ${AI_MIGRATION_DIR}/ai-migration image-migration analyze \
 
 # 步骤 4：x86_64 采集机采集业务镜像 manifest + history（collect-x86），回传 ARM64
 ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration collect-x86 \
-  --mode biz --images-file <biz_images.txt> --output /tmp/collect_biz"
-scp -r <user>@<host>:/tmp/collect_biz \
+  --mode biz --images-file <biz_images.txt> --output ${X86_WORK_DIR}/collection/collect_biz"
+scp -r <user>@<host>:${X86_WORK_DIR}/collection/collect_biz \
   arm_builds_<date>/analysis/<project>
-ssh <user>@<host> "rm -rf /tmp/collect_biz"
+ssh <user>@<host> "rm -rf ${X86_WORK_DIR}/collection/collect_biz"
 
 # 步骤 5：x86_64 采集机远程采集业务镜像 layer
 # 使用 get-safe-name 子命令获取 safe_name（同步骤 2 的方式）
 while IFS=$'\t' read -r image safe_name; do
   [ -z "$image" ] && continue
   ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration env \
-    --image '$image' --output /tmp/layer_${safe_name}.json"
-  scp <user>@<host>:/tmp/layer_${safe_name}.json \
+    --image '$image' --output ${X86_WORK_DIR}/tmp/layer_${safe_name}.json"
+  scp <user>@<host>:${X86_WORK_DIR}/tmp/layer_${safe_name}.json \
     arm_builds_<date>/analysis/<project>/${safe_name}/layer.json
-  ssh <user>@<host> "rm -f /tmp/layer_${safe_name}.json"
-done < <(ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration get-safe-name --scan-dir /tmp/collect_biz")
+  ssh <user>@<host> "rm -f ${X86_WORK_DIR}/tmp/layer_${safe_name}.json"
+done < <(ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration get-safe-name --scan-dir ${X86_WORK_DIR}/collection/collect_biz")
 
 # 步骤 6：ARM64 端分析业务镜像（生成 diff.json，刷新 _status.json）+ 打包
 ${AI_MIGRATION_DIR}/ai-migration image-migration analyze \
@@ -444,15 +446,15 @@ docker manifest inspect <BASE_IMAGE>
 
 ```bash
 # 通过 ai-migration 统一入口运行 inspect
-ssh <user>@<host> "${AI_MIGRATION_DIR}/ai-migration image-migration layout \
-  <SOURCE_IMAGE> --mode full --depth 3 --output /tmp/layout_<project>.json --pretty"
+ssh <user>@<host> "${X86_AI_MIGRATION_DIR}/ai-migration image-migration layout \
+  <SOURCE_IMAGE> --mode full --depth 3 --output ${X86_WORK_DIR}/tmp/layout_<project>.json --pretty"
 
 # 回传结果到 ARM64 主控端的采集产物目录
-scp <user>@<host>:/tmp/layout_<project>.json \
+scp <user>@<host>:${X86_WORK_DIR}/tmp/layout_<project>.json \
   arm_builds_<date>/analysis/<project>/<safe_image_name>/layout.json
 
 # 仅清理远程临时产物，不删除脚本目录
-ssh <user>@<host> "rm -f /tmp/layout_<project>.json"
+ssh <user>@<host> "rm -f ${X86_WORK_DIR}/tmp/layout_<project>.json"
 ```
 
 > `inspect` 使用 `--output` 写入单文件，不会像 `collect` 那样自动生成 `.tar.gz`，因此直接 scp 单个 JSON 文件即可。
