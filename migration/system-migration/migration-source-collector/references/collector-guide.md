@@ -14,6 +14,8 @@
 
 进程、端口、systemd、软件包、可执行文件、软件目录和 Java 启动命令需要相互印证。阶段 2 保留 `collect.sh` 原事实采集，广覆盖扫描不以固定产品白名单或运行中进程为边界。原 `primary/likely/candidate` 仅是制品采集提示，不是最终识别或迁移选择。停止服务、自定义软件目录、unknown 和 unsupported 都必须成为可追溯候选；JDK/JRE 统一归入中间件。只有用户二次确认且具备真实执行输入的项目进入 `migration-plan.json`。
 
+版本事实优先来自可执行文件版本、包归属和产品元数据；仍无法获取时，从部署目录名兜底提取版本并记录 `detection_method=directory-name-fallback` 及来源目录。目录名没有可识别版本模式时保持 unknown，不得凭产品名猜测版本。
+
 Java 应用必须按启动入口与部署归属聚合，禁止把 classpath（cp）、dependencies 或每条 artifact 当作不同应用。主类启动形成部署根目录候选，cp JAR 仅作关联证据；同一部署可有多个包，不同 cwd 或入口仍保留各自实例。旧 `java-classpath` 的 `application/candidate` 记录也不能重新解释为独立业务应用。
 
 ### 3.1 Agent 分批识别闭环

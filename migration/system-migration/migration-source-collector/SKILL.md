@@ -17,7 +17,7 @@ metadata:
 - **广覆盖发现而非产品白名单**：先采集进程、端口、服务、软件包与文件事实，再聚合候选并由 LLM 分批识别。自动版本探测不是最终产品识别器；停止服务、自定义目录、未知产品和不支持迁移的产品都不得静默丢弃
 - **容器内部署不采集**：容器（Docker/Podman/containerd/Kubernetes 等）运行时存储内的镜像层与可写层文件（`/var/lib/docker`、`/var/lib/containerd`、`/var/lib/containers`、`/var/run/docker` 等）不进行文件索引与制品采集，由采集器显式排除并记录为 `excluded`；容器清单 `containers.tsv` 仅作为宿主机事实保留，不生成迁移候选；容器内运行的应用与中间件不纳入候选识别与迁移计划。宿主机直接部署、以及容器挂载到宿主机的卷（bind mount）属于宿主机真实文件，仍按正常范围采集
 - **事实与判定分离**：源端仅执行受限 shell 采集，不要求 Python；`scripts/discovery.py` 仅在 Agent 端运行。内部发现状态不是第二份迁移计划，`migration-plan.json` Schema 不变
-- **证据预算与未知保留**：模型只读取 overview 和有界候选批次，不读取全量文件索引、软件包清单或配置。证据不足保持 unknown，路线不支持保持 unsupported；两者都保留在候选、架构和报告中，不得伪造版本、排除依据或用户确认
+- **证据预算与未知保留**：模型只读取 overview 和有界候选批次，不读取全量文件索引、软件包清单或配置。证据不足保持 unknown，路线不支持保持 unsupported；两者都保留在候选、架构和报告中，不得伪造版本、排除依据或用户确认。版本探测无法获取版本时，可从部署目录名中的明确版本模式兜底提取，并在判定理由中注明目录来源；目录名无可识别版本模式时仍保持 unknown
 - **Java 应用以部署归属识别**：禁止把 classpath（cp）、dependencies 或每条 artifact 记录当作不同应用；一个应用可关联多个 `packages[]`，必须结合启动入口、部署根目录和用户确认建立归属。中间件的库、plugins/modules/bin 工具不是业务应用，库带 `Main-Class` 也不改变该归属。
 - **migration_id 唯一复用**：初始化正式 `migration-plan.json` 时生成一次 `migration_id`，作为本次系统迁移的唯一标识；后续采集、目标预检和迁移执行均复用该值，不重新生成
 - **汇总报告不含明细区**：`collection-report.md` 是采集汇总报告，只保留第 70 行之前的七节基础内容（采集概览、部署架构、已确认迁移范围、应用迁移方式、已确认迁移路线、已采集制品、目标侧待处理事项）；禁止将第 70 行之后的内容（发现候选明细表、排除项全量表、扫描缺口等 DISCOVERY 自动区域）写入报告。候选、排除、unknown/unsupported、缺口与真实确认等明细只保留在 `details/` 归档与内部持久状态中
@@ -130,6 +130,7 @@ sh scripts/collect-versions.sh --run-dir <RUN_DIR>
 
 - 读取：`process-details.tsv`、`process-args.tsv`（阶段 2 产出）
 - 写入：`component-versions.tsv`
+- 版本探测顺序为可执行文件版本、包归属版本、产品元数据；均未命中时从部署目录名兜底提取版本（`detection_method=directory-name-fallback`，`raw_output` 记录来源目录），目录名无可识别版本时保持 `UNKNOWN`，不得凭产品名猜版本
 
 **2. `collect-artifacts.sh`**——`file-index.tsv` 更新后重跑，重新采集配置、JAR/WAR 组件和前端资源：
 

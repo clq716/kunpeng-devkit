@@ -56,6 +56,77 @@ home_for_component() {
   fi
   printf '%s' "$home_value"
 }
+component_directory_aliases() {
+  case "$1" in
+    nginx) printf 'nginx' ;;
+    redis) printf 'redis' ;;
+    rabbitmq) printf 'rabbitmq|rabbit' ;;
+    elasticsearch) printf 'elasticsearch' ;;
+    tomcat) printf 'tomcat|catalina|apache-tomcat' ;;
+    jboss-wildfly) printf 'jboss|wildfly' ;;
+    weblogic) printf 'weblogic' ;;
+    resin) printf 'resin' ;;
+    tongweb) printf 'tongweb' ;;
+    nacos) printf 'nacos' ;;
+    rocketmq) printf 'rocketmq|mqbroker|mqnamesrv' ;;
+    mysql) printf 'mysql' ;;
+    mariadb) printf 'mariadb' ;;
+    oracle) printf 'oracle' ;;
+    dm) printf 'dm|dameng' ;;
+    java-runtime) printf 'jdk|jre|openjdk|java' ;;
+    docker) printf 'docker' ;;
+    podman) printf 'podman' ;;
+    containerd) printf 'containerd' ;;
+    *) printf '' ;;
+  esac
+}
+version_from_basename() {
+  vb_name=$1
+  vb_aliases=$2
+  case "$vb_name" in *[A-Za-z]*) ;; *) return 1 ;; esac
+  vb_version=$(printf '%s\n' "$vb_name" | grep -Eo '[0-9]+(\.[0-9]+)+(_[0-9A-Za-z]+)*' | awk 'NR == 1 {print; exit}')
+  if [ -z "$vb_version" ] && [ -n "$vb_aliases" ]; then
+    vb_lower=$(printf '%s' "$vb_name" | tr 'A-Z' 'a-z')
+    vb_match=$(printf '%s\n' "$vb_lower" | grep -Eo "(^|[^a-z0-9])($vb_aliases)([._-][a-z][a-z-]*)*[._-]?v?[0-9][0-9]?[0-9]?([^0-9]|$)" | awk 'NR == 1 {print; exit}')
+    if [ -n "$vb_match" ]; then
+      vb_version=$(printf '%s\n' "$vb_match" | grep -Eo '[0-9]+' | awk 'NR == 1 {print; exit}')
+    fi
+  fi
+  [ -n "$vb_version" ] || return 1
+  printf '%s\n' "$vb_version"
+}
+version_from_directory() {
+  vd_path=$1
+  vd_aliases=${2:-}
+  [ -n "$vd_path" ] || return 1
+  case "$vd_path" in /*) ;; *) return 1 ;; esac
+  if [ -d "$vd_path" ]; then
+    vd_directory=$vd_path
+  else
+    vd_directory=$(dirname "$vd_path")
+  fi
+  case "$(basename "$vd_directory")" in
+    bin|sbin|libexec) vd_directory=$(dirname "$vd_directory") ;;
+  esac
+  vd_depth=0
+  while [ -n "$vd_directory" ] && [ "$vd_directory" != "/" ] && [ "$vd_depth" -lt 2 ]; do
+    vd_parent=$(dirname "$vd_directory")
+    # A bare user home directory is not a product installation directory.
+    case "$vd_parent" in
+      /home|/root) return 1 ;;
+    esac
+    if vd_version=$(version_from_basename "$(basename "$vd_directory")" "$vd_aliases"); then
+      printf '%s\n%s\n' "$vd_version" "$vd_directory"
+      return 0
+    fi
+    case "$vd_parent" in
+      /|/opt|/usr|/usr/local|/home|/root|/srv|/app|/apps|/data|/var|/var/opt|/etc) return 1 ;;
+    esac
+    vd_directory=$vd_parent
+    vd_depth=$((vd_depth + 1))
+  done
+  return 1
+}
 emit_result() {
   result_status=UNKNOWN
   [ -z "$VERSION" ] || result_status=DETECTED
@@ -149,6 +220,18 @@ probe_instance() {
   fi
   [ "${3:-unknown}" != application-candidate ] || return 0
   [ -n "$VERSION" ] || probe_metadata "$probe_home" || true
+  if [ -z "$VERSION" ]; then
+    directory_aliases=$(component_directory_aliases "${3:-unknown}")
+    for directory_hint in "$probe_home" "$1"; do
+      [ -n "$directory_hint" ] || continue
+      directory_result=$(version_from_directory "$directory_hint" "$directory_aliases") || continue
+      VERSION=$(printf '%s\n' "$directory_result" | awk 'NR == 1 {print; exit}')
+      SOURCE=$(printf '%s\n' "$directory_result" | awk 'NR == 2 {print; exit}')
+      METHOD=directory-name-fallback
+      RAW="version inferred from deployment directory name $SOURCE; not reported by product"
+      break
+    done
+  fi
 }
 
 RUN_DIR=
