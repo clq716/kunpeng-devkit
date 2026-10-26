@@ -17,7 +17,7 @@
 **输出**：
 
 - 单镜像采集产物、决策矩阵：`arm_builds_<YYYYMMDD>/analysis/<project>/`；批量 Worker：`tasks/<task_id>/analysis/`
-- 单镜像 Dockerfile：`arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.arm64`；批量 Worker：`tasks/<task_id>/dockerfiles/Dockerfile.arm64`
+- 单镜像 Dockerfile：`arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.arm64`；批量 Worker：`<run-dir>/dockerfiles/<task_id>/Dockerfile.arm64`（`<run-dir>` 默认 `arm_builds_<YYYYMMDD>`）
 - 单镜像报告：`build_reports/<project>.json`；批量 Worker：`tasks/<task_id>/build_reports/<task_id>.json`
 - 批量 Worker 仅在确需离线提取时把资源写入 `tasks/<task_id>/build_context/offline_resources/`，并从构建上下文根下用相对路径引用；控制器复制的输入上下文位于 `build_context/`
 
@@ -633,13 +633,13 @@ build_reports/<project>.json
 批量 Worker：
 
 ```text
-tasks/<task_id>/dockerfiles/Dockerfile.arm64
+<run-dir>/dockerfiles/<task_id>/Dockerfile.arm64
 tasks/<task_id>/analysis/decision_matrix.md
 tasks/<task_id>/build_reports/<task_id>.json
 tasks/<task_id>/build_context/offline_resources/  # 仅存在需离线提取资源时
 ```
 
-Worker 的离线资源路径必须位于 `build_context/offline_resources/`，该路径位于任务 Docker build context 内；归档 Dockerfile 写入 `dockerfiles/Dockerfile.arm64` 并在构建前同步为 `build_context/Dockerfile.arm64`，其 COPY 源路径须与离线资源相对路径一致。
+Worker 的离线资源路径必须位于 `build_context/offline_resources/`，该路径位于任务 Docker build context 内；归档 Dockerfile 写入 `<run-dir>/dockerfiles/<task_id>/Dockerfile.arm64`，并在构建前同步为 `build_context/Dockerfile.arm64`，其 COPY 源路径须与离线资源相对路径一致。
 
 ---
 

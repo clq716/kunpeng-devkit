@@ -6,14 +6,17 @@
 无需修改 batch_migrate.py 本体。
 
 实现步骤：
-1. 创建 AgentAdapter 子类，设置 agent_type 类属性
-2. 实现 validate_environment / submit / poll / cancel / collect_artifacts 五个方法
-3. 在配置文件 agent.adapters 下注册适配器名称和配置
-4. 在 batch_migrate.py 的 ADAPTER_REGISTRY 字典中注册适配器类
+1. 创建 AgentAdapter 子类，实现 validate_environment / submit / poll / cancel / collect_artifacts 五个方法
+2. 在配置文件 agent.adapters.<名称> 下声明 implementation
+3. implementation 为 command 时使用通用 CommandAdapter，填写 command / probe_command
+4. implementation 为 模块名:类名 时，模块须位于 agent.adapter_extension_dir 授权目录，类须为 AgentAdapter 子类
 
-已提供的内置适配器：
-- OpenCodeAdapter：通过 opencode CLI 进程执行任务
+已提供的内置实现：
+- CommandAdapter：通用本地命令实现，标准 CLI 优先使用
+- OpenCodeAdapter：OpenCode CLI 封装（保留 mode/configured_command 选择），内部复用 CommandAdapter
 - DevKitAIAdapter：通过 DevKitAI HTTP API (/upload → /run → /download) 执行任务
+
+工具标识由配置键名注入，不再需要修改本文件注册适配器类。
 
 执行策略决策流程：
 - 主 Agent 在调用脚本控制器前完成优先级 1-4 的完整决策：
@@ -27,11 +30,13 @@ from __future__ import annotations
 
 import abc
 import dataclasses
+import importlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.error as urllib_error
@@ -45,8 +50,8 @@ from typing import Any, Optional
 class AdapterCheckResult:
     """适配器环境探测结果，由 validate_environment() 返回。"""
     available: bool  # 当前环境是否支持此适配器
-    adapter_type: str  # 适配器类型标识（'opencode'/'devkitai'）
-    backend: str  # 后端名称（'cli'/'configured_command'/'http_api'/'detect_command'）
+    adapter_type: str  # 适配器类型标识（配置中选中的 agent.adapters 键名）
+    backend: str  # 后端名称（'command'/'cli'/'configured_command'/'http_api'/'none'）
     evidence: str  # 探测证据文本，用于日志和诊断
     limitations: list[str] = dataclasses.field(default_factory=list)  # 已知限制列表
 
@@ -59,8 +64,8 @@ class ExecutionHandle:
     """
     task_id: str  # 关联的镜像任务 ID（如 'mysql:8.0'）
     worker_id: int  # Worker 编号（1-based）
-    adapter_type: str  # 适配器类型（'opencode'/'devkitai'）
-    backend: str  # 后端名称（'cli'/'configured_command'/'http_api'）
+    adapter_type: str  # 适配器类型（配置中选中的 agent.adapters 键名）
+    backend: str  # 后端名称（'command'/'cli'/'configured_command'/'http_api'）
     submitted_at: float  # 提交时刻 time.monotonic()，用于超时计算
     command_redacted: list[str]  # 脱敏后的命令参数列表
     pid: Optional[int] = None  # 本地子进程 PID
@@ -95,6 +100,16 @@ class AgentAdapter(abc.ABC):
     """
     agent_type: str
 
+    def __init__(self, name: str, config: dict[str, Any]):
+        """注入选中工具标识与专属配置，保证探测结果和执行记录的身份一致。
+
+        Args:
+            name: 配置 agent.adapters 下的选中键名
+            config: 该键下的专属配置字典
+        """
+        self.agent_type = name
+        self.config = dict(config or {})
+
     @abc.abstractmethod
     def validate_environment(self) -> AdapterCheckResult: ...
 
@@ -115,7 +130,7 @@ class AgentAdapter(abc.ABC):
 
 
 class ConfigurationError(ValueError):
-    """适配器配置错误（非法命令、未注册类型、服务不可达等）。"""
+    """适配器配置错误（非法命令、实现入口非法、模块越界、服务不可达等）。"""
 
 
 # 命令模板中允许的占位符集合。submit() 时将占位符替换为实际值。
@@ -123,6 +138,27 @@ class ConfigurationError(ValueError):
 # {task_dir}   → 任务隔离工作目录路径
 # {task_id}    → 镜像任务标识符
 VALID_COMMAND_PLACEHOLDERS = {"{prompt_path}", "{task_dir}", "{task_id}"}
+
+
+def _validate_argv(argv: Any, label: str, *, allow_placeholders: bool) -> list[str]:
+    """校验参数数组：非空字符串、无 Shell 控制符、无提权命令；按需校验占位符。"""
+    if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and arg for arg in argv):
+        raise ConfigurationError("{} 必须是非空字符串数组，禁止 Shell 命令片段".format(label))
+    for arg in argv:
+        # Shell 控制符注入防护：禁止换行、空字符和 Shell 运算符
+        if "\n" in arg or "\x00" in arg or any(token in arg for token in (";", "&&", "||", "`", "$()")):
+            raise ConfigurationError("{} 参数含 Shell 控制符".format(label))
+        # 提权防护：禁止通过控制器间接执行特权提升命令
+        if Path(arg).name.lower() in {"sudo", "su", "doas", "pkexec"}:
+            raise ConfigurationError("禁止通过控制器执行提权命令")
+        placeholders = re.findall(r"\{[^}]+\}", arg)
+        if not allow_placeholders and placeholders:
+            raise ConfigurationError("{} 不允许占位符".format(label))
+        # 占位符白名单校验：只允许 {prompt_path}、{task_dir}、{task_id}
+        for placeholder in placeholders:
+            if placeholder not in VALID_COMMAND_PLACEHOLDERS:
+                raise ConfigurationError("不允许的命令占位符: " + placeholder)
+    return argv
 
 
 def validate_command(command: Any) -> list[str]:
@@ -143,21 +179,7 @@ def validate_command(command: Any) -> list[str]:
     Raises:
         ConfigurationError: 命令不合法时抛出
     """
-    # 类型与非空校验：command 必须是 list[str]，每个元素为非空字符串
-    if not isinstance(command, list) or not command or not all(isinstance(arg, str) and arg for arg in command):
-        raise ConfigurationError("Agent command 必须是非空字符串数组，禁止 Shell 命令片段")
-    for arg in command:
-        # Shell 控制符注入防护：禁止换行、空字符和 Shell 运算符
-        if "\n" in arg or "\x00" in arg or any(token in arg for token in (";", "&&", "||", "`", "$()")):
-            raise ConfigurationError("command 参数含 Shell 控制符")
-        # 提权防护：禁止通过控制器间接执行特权提升命令
-        if Path(arg).name.lower() in {"sudo", "su", "doas", "pkexec"}:
-            raise ConfigurationError("禁止通过控制器执行提权命令")
-        # 占位符白名单校验：只允许 {prompt_path}、{task_dir}、{task_id}
-        for placeholder in re.findall(r"\{[^}]+\}", arg):
-            if placeholder not in VALID_COMMAND_PLACEHOLDERS:
-                raise ConfigurationError("不允许的命令占位符: " + placeholder)
-    return command
+    return _validate_argv(command, "Agent command", allow_placeholders=True)
 
 
 # 脱敏正则：匹配 key=value / Bearer / URL 内嵌密码等敏感模式
@@ -185,61 +207,67 @@ def replace_command_placeholders(argument: str, mapping: dict[str, str]) -> str:
     return argument
 
 
-# ─── OpenCode 适配器 ─────────────────────────────────────────────
+# ─── 通用命令适配器 ──────────────────────────────────────────────
 
 
-class OpenCodeBackend(abc.ABC):
-    """OpenCode 后端抽象基类。适配器按优先级选择首个可用的后端。"""
-    name: str  # 后端标识名（'cli'/'configured_command'）
+class CommandAdapter(AgentAdapter):
+    """通用本地命令适配器，标准 CLI 优先使用该实现。
 
-    @abc.abstractmethod
-    def check(self) -> AdapterCheckResult: ...  # 探测是否可用
+    适用条件：CLI 可非交互执行任务、可接收任务 Prompt 文件、在任务私有目录执行并产生产物，
+    且进程生命周期代表任务生命周期。仅支持标准输入、远端任务协议或提交后转后台的场景
+    应实现专属 Adapter，不套用本实现。
+    """
 
-    @abc.abstractmethod
-    def submit(self, task: Any, prompt_path: Path, task_dir: Path, worker_id: int) -> ExecutionHandle: ...  # 启动执行单元
-
-    @abc.abstractmethod
-    def poll(self, handle: ExecutionHandle) -> Optional[int]: ...  # None=运行中, int=退出码
-
-    @abc.abstractmethod
-    def cancel(self, handle: ExecutionHandle) -> dict[str, Any]: ...  # 请求取消
-
-    @abc.abstractmethod
-    def collect_artifacts(self, handle: ExecutionHandle, task_dir: Path) -> None: ...  # 收集产物
-
-
-class OpenCodeProcessBackend(OpenCodeBackend):
-    """标准 CLI 与部署侧受控命令数组均使用该后端，不经 Shell 解析。"""
-
-    def __init__(self, config: dict[str, Any], name: str):
-        """初始化 CLI 进程后端。
+    def __init__(self, name: str, config: dict[str, Any], backend: str = "command"):
+        """初始化命令适配器。
 
         Args:
-            config: 适配器配置字典，需包含 'command' 字段（字符串数组）
-            name: 后端标识名（'cli' 或 'configured_command'）
+            name: 配置 agent.adapters 下的选中键名，用作执行记录身份
+            config: 适配器配置字典，必须包含 command
+            backend: 后端标识，用于探测结果与执行句柄（默认 command）
         """
-        self.name = name
+        super().__init__(name, config)
+        self.backend = backend
         self.command = validate_command(config.get("command", []))  # 安全校验 + 占位符白名单
         self.executable = self.command[0]  # 可执行文件路径（命令数组首元素）
+        self.probe_command = self._validate_probe_command(config.get("probe_command"))
+        try:
+            self.probe_timeout_sec = float(config.get("probe_timeout_sec", 10))
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError("probe_timeout_sec 必须为数字") from exc
+        if self.probe_timeout_sec <= 0:
+            raise ConfigurationError("probe_timeout_sec 必须大于 0")
 
-    def check(self) -> AdapterCheckResult:
-        """探测 CLI 可执行文件是否可用并校验版本与模型配置。"""
+    @staticmethod
+    def _validate_probe_command(value: Any) -> Optional[list[str]]:
+        """校验可选探测命令：参数数组、不含占位符与 Shell 控制符。"""
+        if not value:
+            return None
+        return _validate_argv(value, "probe_command", allow_placeholders=False)
+
+    def validate_environment(self) -> AdapterCheckResult:
+        """检查可执行文件、Prompt 占位符与可选探测命令。
+
+        未配置 probe_command 时不执行版本探测，也不因缺少 --version 支持而判定失败。
+        """
         # 解析可执行文件路径：绝对路径直接使用，相对路径在 PATH 中查找
         executable = self.executable if os.path.isabs(self.executable) else shutil.which(self.executable)
         if not executable or not os.access(executable, os.X_OK):
-            return AdapterCheckResult(False, "opencode", self.name, "未找到可执行文件: " + self.executable)
+            return AdapterCheckResult(False, self.agent_type, self.backend, "未找到可执行文件: " + self.executable)
         # 强制校验：command 必须包含 {prompt_path}，确保每个 Worker 独立注入 Prompt
         if "{prompt_path}" not in " ".join(self.command):
-            return AdapterCheckResult(False, "opencode", self.name, "command 未包含 {prompt_path}，无法保证单任务 Prompt")
-        # 执行 --version 探测，获取版本信息作为可用性证据
+            return AdapterCheckResult(False, self.agent_type, self.backend, "command 未包含 {prompt_path}，无法保证单任务 Prompt")
+        if not self.probe_command:
+            # 文件存在且可执行只是基础可用性，不等于认证或迁移能力已验证
+            return AdapterCheckResult(True, self.agent_type, self.backend, "{}: 已找到可执行文件（未配置 probe_command，未执行探测）".format(executable))
         try:
-            result = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=10)
+            result = subprocess.run(self.probe_command, capture_output=True, text=True, timeout=self.probe_timeout_sec)
         except (OSError, subprocess.TimeoutExpired) as exc:
-            return AdapterCheckResult(False, "opencode", self.name, "CLI 探测异常: {}".format(exc))
+            return AdapterCheckResult(False, self.agent_type, self.backend, "探测命令异常: {}".format(exc))
         evidence = (result.stdout or result.stderr).strip()[:500]  # 截断至 500 字符防止异常输出
         if result.returncode != 0:
-            return AdapterCheckResult(False, "opencode", self.name, "版本探测失败: " + evidence)
-        return AdapterCheckResult(True, "opencode", self.name, "{}: {}".format(executable, evidence))
+            return AdapterCheckResult(False, self.agent_type, self.backend, "探测命令失败: " + evidence)
+        return AdapterCheckResult(True, self.agent_type, self.backend, "{}: {}".format(executable, evidence))
 
     def submit(self, task: Any, prompt_path: Path, task_dir: Path, worker_id: int) -> ExecutionHandle:
         """启动 CLI 子进程执行单镜像迁移任务。"""
@@ -263,7 +291,7 @@ class OpenCodeProcessBackend(OpenCodeBackend):
         # 启动子进程：start_new_session=True 创建独立进程组，控制器可整组终止
         process = subprocess.Popen(arguments, cwd=task_dir, stdout=stdout, stderr=stderr, text=True, start_new_session=True)
         # pid 和 process_group_id 均为子进程 PID（因 start_new_session 使其成为进程组组长）
-        return ExecutionHandle(task.task_id, worker_id, "opencode", self.name, time.monotonic(), redact(arguments), process.pid, process.pid, stdout_path=str(stdout_path), stderr_path=str(stderr_path), process=process)
+        return ExecutionHandle(task.task_id, worker_id, self.agent_type, self.backend, time.monotonic(), redact(arguments), process.pid, process.pid, stdout_path=str(stdout_path), stderr_path=str(stderr_path), process=process)
 
     def poll(self, handle: ExecutionHandle) -> Optional[int]:
         """检查 CLI 子进程是否已完成。
@@ -284,27 +312,27 @@ class OpenCodeProcessBackend(OpenCodeBackend):
 
         本地进程组的终止由控制器通过 terminate_process_group() 执行，
         不在适配器内直接操作信号，避免竞态条件和信号处理不一致。
-        控制器调用 cancel 前应先尝试 terminate_process_group。
 
         Raises:
             NotImplementedError: 始终抛出，提示应通过控制器侧的 cancel_with_evidence 调用
         """
-        raise NotImplementedError("OpenCodeProcessBackend.cancel 需控制器侧 terminate_process_group 支持；请通过 BatchMigrationController.cancel_with_evidence 调用")
+        raise NotImplementedError("CommandAdapter.cancel 需控制器侧 terminate_process_group 支持；请通过 BatchMigrationController.cancel_with_evidence 调用")
 
     def collect_artifacts(self, handle: ExecutionHandle, task_dir: Path) -> None:
-        """收集 CLI 执行产物。
+        """收集命令执行产物。
 
-        OpenCode 进程后端的产物（Dockerfile、替换文件等）直接写入 task_dir，
-        无需额外收集步骤。
+        CLI 的产物（Dockerfile、替换文件等）直接写入 task_dir，无需额外收集步骤。
         """
         return None
 
 
-class OpenCodeAdapter(AgentAdapter):
-    """OpenCode CLI 适配器。"""
-    agent_type = "opencode"
+# ─── OpenCode 适配器 ─────────────────────────────────────────────
 
-    def __init__(self, config: dict[str, Any]):
+
+class OpenCodeAdapter(AgentAdapter):
+    """OpenCode CLI 适配器，保留 mode/configured_command 选择，进程管理复用 CommandAdapter。"""
+
+    def __init__(self, name: str, config: dict[str, Any]):
         """初始化 OpenCode 适配器，根据 mode 配置加载后端候选列表。
 
         mode 取值：
@@ -313,54 +341,55 @@ class OpenCodeAdapter(AgentAdapter):
         - 'configured_command'：仅加载预配置命令后端
 
         Args:
+            name: 配置 agent.adapters 下的选中键名
             config: 适配器配置字典，包含 mode、command、configured_command 等字段
         """
+        super().__init__(name, config)
         mode = config.get("mode", "auto")
-        self.backends: list[OpenCodeBackend] = []
+        self.backends: list[CommandAdapter] = []
         # 标准CLI后端：使用 config 中的 command 字段
         if mode in {"auto", "cli"}:
-            self.backends.append(OpenCodeProcessBackend(config, "cli"))
+            self.backends.append(CommandAdapter(name, config, backend="cli"))
         # 预配置命令后端：使用 configured_command 字段覆盖 command，用于定制化部署
         if mode in {"auto", "configured_command"} and config.get("configured_command"):
             configured = dict(config)
             configured["command"] = config["configured_command"]
-            self.backends.append(OpenCodeProcessBackend(configured, "configured_command"))
-        self.backend: Optional[OpenCodeBackend] = None  # validate_environment 后绑定的选中后端
+            self.backends.append(CommandAdapter(name, configured, backend="configured_command"))
+        self.selected_backend: Optional[CommandAdapter] = None  # validate_environment 后绑定的选中后端
 
     def validate_environment(self) -> AdapterCheckResult:
         """按优先级逐一探测后端候选，绑定首个可用的后端。
 
         探测顺序与 self.backends 列表顺序一致（auto 模式下 cli 优先于 configured_command）。
-        选中的后端绑定到 self.backend，后续 submit/poll/cancel 均委托给它。
 
         Returns:
             首个可用后端的 AdapterCheckResult；全部不可用时返回失败结果
         """
-        checks = [backend.check() for backend in self.backends]
+        checks = [backend.validate_environment() for backend in self.backends]
         # 选取首个可用的后端
         available = next((check for check in checks if check.available), None)
         if available:
-            self.backend = next(backend for backend in self.backends if backend.name == available.backend)
+            self.selected_backend = next(backend for backend in self.backends if backend.backend == available.backend)
             return available
         # 全部后端不可用，汇总所有探测证据用于诊断
-        return AdapterCheckResult(False, "opencode", "none", "; ".join(check.evidence for check in checks) or "未配置 OpenCode 后端")
+        return AdapterCheckResult(False, self.agent_type, "none", "; ".join(check.evidence for check in checks) or "未配置 OpenCode 后端")
 
-    def _backend(self) -> OpenCodeBackend:
+    def _backend(self) -> CommandAdapter:
         """获取已绑定的后端实例，若未绑定则触发探测。
 
         延迟初始化模式：控制器可能在 validate_environment 之前直接调用 submit，
         此方法确保后端已绑定。
 
         Returns:
-            已绑定的 OpenCodeBackend 实例
+            已绑定的 CommandAdapter 实例
 
         Raises:
             ConfigurationError: 探测后仍无可用后端时抛出
         """
-        if not self.backend and not self.validate_environment().available:
+        if not self.selected_backend and not self.validate_environment().available:
             raise ConfigurationError("OpenCode 不可用")
-        assert self.backend
-        return self.backend
+        assert self.selected_backend
+        return self.selected_backend
 
     def submit(self, task: Any, prompt_path: Path, task_dir: Path, worker_id: int) -> ExecutionHandle:
         """委托给选中后端创建执行单元。"""
@@ -396,18 +425,19 @@ class DevKitAIAdapter(AgentAdapter):
         agent:
           adapters:
             devkitai:
+              implementation: agent_adapter:DevKitAIAdapter
               base_url: "http://127.0.0.1:8000"
               auth_key: ""              # 可选，Bearer token
               instruction_template: ""  # 可选，覆盖默认 instruction 模板
               run_timeout_sec: 3600     # 单次 /run 流超时（秒）
               poll_interval_sec: 2      # /run 流内轮询间隔
     """
-    agent_type = "devkitai"
 
-    def __init__(self, config: dict[str, Any]):
+    def __init__(self, name: str, config: dict[str, Any]):
         """初始化 DevKitAI 适配器。
 
         Args:
+            name: 配置 agent.adapters 下的选中键名
             config: 适配器配置字典，支持以下字段：
                 base_url: DevKitAI 服务地址（如 http://127.0.0.1:8000）
                 auth_key: Bearer token 认证密钥（可选）
@@ -415,6 +445,7 @@ class DevKitAIAdapter(AgentAdapter):
                 run_timeout_sec: 单次 /run 流式请求超时秒数（默认 3600）
                 poll_interval_sec: /run 流内轮询间隔秒数（默认 2）
         """
+        super().__init__(name, config)
         self.base_url = config.get("base_url", "").rstrip("/")  # 去除末尾斜杠，防止拼接时出现双斜杠
         self.auth_key = config.get("auth_key", "")
         self.instruction_template = config.get("instruction_template", "")
@@ -722,74 +753,144 @@ class DevKitAIAdapter(AgentAdapter):
             pass  # 下载失败不阻塞任务完成状态判定
 
 
-# ─── 适配器注册表 ────────────────────────────────────────────────
+# ─── 实现加载 ────────────────────────────────────────────────────
 
-# 内置适配器注册表。第三方实现新的适配器后，在此注册。
-# key: agent_type（对应配置文件 agent.adapters 下的键名）
-# value: 适配器类
-ADAPTER_REGISTRY: dict[str, type[AgentAdapter]] = {
-    "opencode": OpenCodeAdapter,
-    "devkitai": DevKitAIAdapter,
-}
+# implementation 的两种入口：通用本地命令，或 模块名:类名 的专属实现。
+IMPLEMENTATION_COMMAND = "command"
+_IMPLEMENTATION_PATTERN = re.compile(r"^(?:[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)*\s*:\s*[A-Za-z_]\w*$")
+BUILTIN_MODULE = Path(__file__).stem
+
+
+def validate_implementation(implementation: Any, selected: str) -> str:
+    """校验 implementation 形式，不导入任何模块。"""
+    if implementation == IMPLEMENTATION_COMMAND:
+        return implementation
+    if isinstance(implementation, str) and _IMPLEMENTATION_PATTERN.match(implementation):
+        return implementation
+    raise ConfigurationError(
+        "agent.adapters.{} 的 implementation 必须为 'command' 或 '模块名:类名'".format(selected)
+    )
+
+
+def validate_adapter_config(config: dict[str, Any], selected: str) -> tuple[dict[str, Any], str]:
+    """校验选中工具的配置结构与实现入口，不导入未知插件。
+
+    Returns:
+        (该工具的专属配置, 已校验的 implementation)
+    """
+    adapters = config.get("agent", {}).get("adapters", {})
+    if not isinstance(adapters, dict) or selected not in adapters:
+        raise ConfigurationError("未找到 agent.adapters.{}，请补充执行配置".format(selected))
+    adapter_config = adapters.get(selected) or {}
+    if not isinstance(adapter_config, dict):
+        raise ConfigurationError("agent.adapters.{} 必须是配置对象".format(selected))
+    implementation = validate_implementation(adapter_config.get("implementation"), selected)
+    return adapter_config, implementation
+
+
+def _require_extension_dir(config: dict[str, Any]) -> Path:
+    """返回显式授权、已存在的本地扩展目录；未授权时拒绝加载第三方模块。"""
+    raw = config.get("agent", {}).get("adapter_extension_dir")
+    if not raw:
+        raise ConfigurationError("加载第三方 Adapter 需要配置 agent.adapter_extension_dir（授权扩展目录）")
+    extension_dir = Path(str(raw)).expanduser()
+    if not extension_dir.is_absolute():
+        raise ConfigurationError("agent.adapter_extension_dir 必须是绝对路径")
+    if not extension_dir.is_dir():
+        raise ConfigurationError("agent.adapter_extension_dir 不存在或不是目录: " + str(extension_dir))
+    return extension_dir.resolve()
+
+
+def _resolve_module(module_name: str, config: dict[str, Any]):
+    """导入内置模块或授权目录中的模块，并校验模块文件来源。"""
+    if module_name in {BUILTIN_MODULE, __name__}:
+        return sys.modules[__name__]
+    extension_dir = _require_extension_dir(config)
+    if str(extension_dir) not in sys.path:
+        sys.path.insert(0, str(extension_dir))
+    try:
+        module = importlib.import_module(module_name)
+    except Exception as exc:
+        raise ConfigurationError("无法导入 Adapter 模块 {}: {}".format(module_name, exc)) from exc
+    module_file = getattr(module, "__file__", None)
+    if not module_file:
+        raise ConfigurationError("Adapter 模块没有文件来源，拒绝加载: " + module_name)
+    resolved = Path(module_file).resolve()
+    try:
+        resolved.relative_to(extension_dir)
+    except ValueError as exc:
+        raise ConfigurationError("Adapter 模块不在授权扩展目录内: {}".format(resolved)) from exc
+    return module
+
+
+def load_adapter_class(implementation: str, config: dict[str, Any]) -> type[AgentAdapter]:
+    """按 模块名:类名 加载实现，并校验其为 AgentAdapter 子类。"""
+    module_name, _, class_name = implementation.partition(":")
+    module = _resolve_module(module_name.strip(), config)
+    class_name = class_name.strip()
+    adapter_cls = getattr(module, class_name, None)
+    if adapter_cls is None:
+        raise ConfigurationError("Adapter 模块 {} 中不存在类 {}".format(module_name, class_name))
+    if not isinstance(adapter_cls, type) or not issubclass(adapter_cls, AgentAdapter):
+        raise ConfigurationError("Adapter 类必须是 AgentAdapter 子类: {}:{}".format(module_name, class_name))
+    return adapter_cls
 
 
 def build_adapter(config: dict[str, Any], selected: str) -> AgentAdapter:
-    """根据类型名和配置创建适配器实例。支持内置和第三方注册的适配器。
+    """按选中名称对应的配置加载实现；不再依赖内置名称注册表。
 
     Args:
         config: 全局配置字典，需包含 agent.adapters 节点
-        selected: 适配器类型名（如 'opencode'、'devkitai'）
+        selected: agent.adapters 下的选中键名
 
     Returns:
-        已初始化的 AgentAdapter 实例
+        已初始化的 AgentAdapter 实例，身份与 selected 一致
 
     Raises:
-        ConfigurationError: 指定的适配器类型未注册时抛出
+        ConfigurationError: 配置缺失、实现入口非法、模块越界或类不符合接口时抛出
     """
-    adapters = config.get("agent", {}).get("adapters", {})
-    adapter_cls = ADAPTER_REGISTRY.get(selected)
-    if adapter_cls is None:
-        raise ConfigurationError("未注册的 Agent 类型: {}（已注册: {}）".format(selected, ", ".join(sorted(ADAPTER_REGISTRY.keys()))))
-    return adapter_cls(adapters.get(selected, {}))  # 从配置中提取对应适配器的子配置并实例化
+    adapter_config, implementation = validate_adapter_config(config, selected)
+    adapter_cls = CommandAdapter if implementation == IMPLEMENTATION_COMMAND else load_adapter_class(implementation, config)
+    try:
+        adapter = adapter_cls(selected, adapter_config)
+    except TypeError as exc:
+        raise ConfigurationError("Adapter 构造失败，构造器需接受 (name, config) 两个参数: {}".format(exc)) from exc
+    if not isinstance(adapter, AgentAdapter):
+        raise ConfigurationError("Adapter 实现必须继承 AgentAdapter: " + implementation)
+    actual_type = getattr(adapter, "agent_type", None)
+    if actual_type != selected:
+        raise ConfigurationError("Adapter 实例身份与选中名称不一致: {} != {}".format(actual_type, selected))
+    return adapter
 
 
 def resolve_adapter(config: dict[str, Any], user_preference: Optional[str] = None) -> list[dict[str, Any]]:
-    """探测本机可用 Agent CLI 适配器，返回探测结果列表供主 Agent 决策。
+    """探测配置中声明的适配器，返回结果列表供主 Agent 决策。
 
-    主 Agent 在调用脚本控制器**前**完成执行策略的完整决策（优先级 1-4）：
-    1. 用户指定 CLI → 使用或安装后使用
-    2. 自动探测本机 CLI → 使用首个可用的
-    3. 无可用 CLI 但支持子 Agent → 主 Agent 通过子 Agent 接口派发（不调用脚本控制器）
-    4. 既无 CLI 也无子 Agent → 主 Agent 当前会话串行执行（不调用脚本控制器）
+    控制器不调用本函数做自动选择，避免绕过已确认的工具选择。
 
-    此函数仅执行 CLI 探测（优先级 1/2），不降级、不报错、不做策略决策。
-    返回值按探测优先级排序（用户指定 → default_type → 其他已注册类型），
+    探测顺序：用户指定 → default_type → agent.adapters 其余键。
     每项包含 adapter_type / available / evidence / adapter（可用时）字段。
-    主 Agent 根据返回值决定是否调用脚本控制器（有可用 CLI 时），
-    还是自行走子 Agent / 串行路径（无可用 CLI 时）。
 
     Args:
         config: 全局配置字典，需包含 agent.adapters 节点
-        user_preference: 用户指定的 Agent CLI 类型（如 'opencode'、'devkitai'），可选
+        user_preference: 用户指定的 Agent 类型（agent.adapters 键名），可选
 
     Returns:
-        探测结果列表，按优先级排序。每项为 dict：
-        - adapter_type: 适配器类型名
-        - available: 是否可用
-        - evidence: 探测结果描述
-        - adapter: 可用时的适配器实例，不可用时为 None
+        探测结果列表，按优先级排序
     """
     adapters = config.get("agent", {}).get("adapters", {})  # 提取适配器配置节
-    # 构建探测顺序：用户指定优先 → default_type → 其他已注册类型
+    if not isinstance(adapters, dict):
+        adapters = {}
+    # 构建探测顺序：用户指定优先 → default_type → 配置中其他适配器
     probe_order: list[str] = []
     if user_preference and user_preference not in probe_order:
         probe_order.append(user_preference)  # 优先级 1：用户指定
     default_type = config.get("agent", {}).get("default_type", "opencode")  # 读取默认适配器类型
     if default_type not in probe_order:
         probe_order.append(default_type)  # 优先级 2：默认类型
-    for adapter_type in ADAPTER_REGISTRY:
+    for adapter_type in adapters:
         if adapter_type not in probe_order:
-            probe_order.append(adapter_type)  # 追加其他已注册类型
+            probe_order.append(adapter_type)  # 追加配置中的其他适配器
     # 逐一探测，返回所有结果供主 Agent 决策
     results: list[dict[str, Any]] = []
     for adapter_type in probe_order:
