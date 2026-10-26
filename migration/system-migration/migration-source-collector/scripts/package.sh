@@ -4,6 +4,7 @@ umask 077
 
 usage() {
   echo "Usage: sh scripts/package.sh --config <file> --run-dir <dir>"
+  echo "       sh scripts/package.sh --run-dir <dir> --validate-discovery-only"
 }
 
 die() {
@@ -94,17 +95,21 @@ validate_collected_path() {
 }
 
 CONFIG=
+VALIDATE_DISCOVERY_ONLY=false
 RUN_DIR=
 while [ $# -gt 0 ]; do
   case "$1" in
     --config) CONFIG=${2-}; shift 2 ;;
     --run-dir) RUN_DIR=${2-}; shift 2 ;;
+    --validate-discovery-only) VALIDATE_DISCOVERY_ONLY=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown argument: $1" 2 ;;
   esac
 done
 
-[ -r "$CONFIG" ] || die "Config file is required and must be readable" 2
+if [ "$VALIDATE_DISCOVERY_ONLY" != true ]; then
+  [ -r "$CONFIG" ] || die "Config file is required and must be readable" 2
+fi
 [ -d "$RUN_DIR/details" ] || die "Invalid run directory" 2
 
 REPORT="$RUN_DIR/collection-report.md"
@@ -133,13 +138,108 @@ for report_heading in \
 done
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+DISCOVERY_DIR="$INTERNAL_DIR/scan-results/discovery"
+if [ -e "$DISCOVERY_DIR" ]; then
+  [ -d "$DISCOVERY_DIR" ] || die "Discovery state is not a directory" 3
+  [ -r "$SCRIPT_DIR/discovery.py" ] || die "Agent discovery tool is missing" 3
+  python3 "$SCRIPT_DIR/discovery.py" validate --run-dir "$RUN_DIR" --final >/dev/null ||
+    die "Discovery final validation failed; unresolved candidates or unaccepted gaps remain" 3
+  # The report and architecture must be rendered from persisted state, not from
+  # transient model output. Keep this outside migration-plan.json's schema.
+  for discovery_heading in '### 全部发现候选' '### 排除项与依据' '### 扫描缺口与用户确认'; do
+    require_text "$REPORT" "$discovery_heading" "Required discovery report heading"
+  done
+  python3 - "$DISCOVERY_DIR" "$ARCHITECTURE_SUMMARY" "$REPORT" <<'PYDISCOVERY' ||
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+root, summary_path, report_path = map(Path, sys.argv[1:])
+try:
+    summary = json.loads(summary_path.read_text(encoding='utf-8-sig'))
+    candidates = [json.loads(line) for line in
+                  (root / 'candidates.jsonl').read_text(encoding='utf-8').splitlines()
+                  if line.strip()]
+    state = json.loads((root / 'analysis/state.json').read_text(encoding='utf-8'))
+    expected = {(item['candidate_id'], item['revision']) for item in candidates}
+    if candidates != state['candidates']:
+        raise ValueError('exported candidates differ from authoritative state')
+    rendered = summary['discovery']['candidates']
+    actual = {(item['candidate_id'], item['revision']) for item in rendered}
+    if actual != expected or len(rendered) != len(expected):
+        raise ValueError('architecture candidate inventory is stale or incomplete')
+    for item in rendered:
+        persisted = state['analyses'][item['candidate_id']]
+        for field in ('revision', 'category', 'product', 'version', 'disposition', 'evidence_refs', 'reason', 'requested_evidence'):
+            if item.get(field) != persisted.get(field):
+                raise ValueError('architecture differs from persisted analysis: ' + field)
+        if item['disposition'] not in ('recognized', 'excluded', 'needs_evidence', 'needs_confirmation'):
+            raise ValueError('invalid architecture disposition')
+        if not isinstance(item['evidence_refs'], list) or not item.get('reason'):
+            raise ValueError('architecture lacks evidence references or disposition reason')
+    discovery = summary['discovery']
+    if discovery['generation'] != state['generation']:
+        raise ValueError('architecture discovery generation is stale')
+    excluded = [{key: item[key] for key in ('candidate_id', 'revision', 'reason', 'evidence_refs')}
+                for item in rendered if item['disposition'] == 'excluded']
+    if discovery['excluded_candidates'] != excluded:
+        raise ValueError('architecture exclusions do not match current analyses')
+    for rendered_key, state_key, default in (
+            ('scan_gaps', 'coverage_gaps', []),
+            ('user_confirmations', 'confirmations', {}),
+            ('gap_acceptance', 'gap_acceptance', None),
+            ('budget', 'build_budget', {})):
+        if discovery[rendered_key] != state.get(state_key, default):
+            raise ValueError('architecture differs from persisted state: ' + state_key)
+    confirmations = state.get('confirmations', {})
+    if not isinstance(confirmations, dict) or not isinstance(state.get('coverage_gaps'), list):
+        raise ValueError('invalid confirmations or gaps state')
+    budget = state.get('build_budget')
+    if (not isinstance(budget, dict) or any(type(budget.get(key)) is not int or budget[key] <= 0
+            for key in ('batch_size', 'max_batch_chars', 'max_card_chars'))):
+        raise ValueError('persisted input budget is missing or invalid')
+    if state['coverage_gaps']:
+        acceptance = state.get('gap_acceptance')
+        if (not isinstance(acceptance, dict) or not acceptance.get('reason', '').strip() or
+                not state.get('gap_fingerprint') or
+                acceptance.get('gap_fingerprint') != state['gap_fingerprint']):
+            raise ValueError('current gaps lack matching explicit acceptance')
+    for item in rendered:
+        if item['disposition'] == 'needs_confirmation':
+            confirmation = confirmations.get(item['candidate_id'], {})
+            if (confirmation.get('revision') != item['revision'] or
+                    type(confirmation.get('in_scope')) is not bool or
+                    not confirmation.get('reason', '').strip()):
+                raise ValueError('candidate lacks explicit current scope confirmation')
+    projection = {key: state.get(key) for key in
+                  ('generation', 'candidates', 'analyses', 'coverage_gaps',
+                   'gap_acceptance', 'confirmations', 'build_budget')}
+    fingerprint = hashlib.sha256(json.dumps(projection, ensure_ascii=False,
+                              sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+    if discovery['state_sha256'] != fingerprint:
+        raise ValueError('architecture state fingerprint is stale')
+    marker = 'discovery-state-sha256: ' + fingerprint
+    if marker not in report_path.read_text(encoding='utf-8-sig').splitlines():
+        raise ValueError('report is not rendered from current discovery state')
+    if summary['discovery']['state_ref'] != 'scan-results/discovery/':
+        raise ValueError('architecture must reference persisted discovery state')
+except (OSError, ValueError, KeyError, TypeError) as exc:
+    print('ERROR: Invalid persisted discovery architecture: ' + str(exc), file=sys.stderr)
+    sys.exit(1)
+PYDISCOVERY
+    die "Architecture summary must be generated from current persisted discovery state" 3
+fi
+
 PLAN_TOOL="$SCRIPT_DIR/migration_plan.py"
 [ -r "$PLAN_TOOL" ] || die "Collector migration plan tool is missing: $PLAN_TOOL" 3
 python3 "$PLAN_TOOL" validate --plan "$PLAN_JSON" --phase collector >/dev/null ||
   die "migration-plan.json failed collector contract validation" 3
 
 PATH_LIST="$RUN_DIR/details/.migration-plan-paths.$$"
-python3 - "$PLAN_JSON" > "$PATH_LIST" <<'PYPLAN'
+trap 'rm -f "$PATH_LIST"' 0 1 2 15
+python3 - "$PLAN_JSON" > "$PATH_LIST" <<'PYPLAN' ||
+path_list_failed=true
 import json,sys
 plan=json.load(open(sys.argv[1],encoding='utf-8-sig'))
 route=plan.get('route') or {}
@@ -153,7 +253,12 @@ for app in route.get('application') or []:
         value=package.get('local_path') if isinstance(package,dict) else None
         if isinstance(value,str) and value and not value.startswith('/'):
             print(value)
+    for resource in app.get('frontend_resources') or []:
+        value=resource.get('local_path') if isinstance(resource,dict) else None
+        if isinstance(value,str) and value:
+            print(value)
 PYPLAN
+[ "${path_list_failed:-false}" != true ] || die "Cannot read migration plan artifact paths" 3
 while IFS= read -r main_collected_path || [ -n "$main_collected_path" ]; do
   validate_collected_path "$main_collected_path"
 done < "$PATH_LIST"
@@ -209,7 +314,7 @@ if [ -d "$INTERNAL_DIR" ]; then
       die "Collected artifact size does not match its scan index: $artifact_collected" 3
     if [ -n "$artifact_hash" ]; then
       actual_hash=$(hash_file "$RUN_DIR/$artifact_collected")
-      [ -z "$actual_hash" ] || [ "$actual_hash" = "$artifact_hash" ] ||
+      [ -n "$actual_hash" ] && [ "$actual_hash" = "$artifact_hash" ] ||
         die "Collected artifact checksum does not match its scan index: $artifact_collected" 3
     fi
   done < "$ARTIFACT_INDEX"
@@ -223,6 +328,10 @@ else
       die "Existing source scan details archive lacks architecture-summary.json" 3
   fi
 fi
+
+# Cleanup gate: validate the plan, all referenced paths and collected artifacts
+# before returning. Do not create archives, append audit entries or rewrite plans.
+[ "$VALIDATE_DISCOVERY_ONLY" != true ] || exit 0
 
 WORK_DIR=$(config_get WORK_DIR "$CONFIG" '')
 [ -n "$WORK_DIR" ] || die "WORK_DIR must be configured as an absolute path" 2

@@ -5,8 +5,6 @@ Owned by migration-source-collector. It initializes the handoff plan, validates
 collector-side contract structure, and records source package metadata. It has
 no runtime dependency on migration-target-execution.
 """
-from __future__ import annotations
-
 import argparse
 import json
 import os
@@ -15,7 +13,7 @@ import tempfile
 import uuid
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 ROOT_KEYS = {"source_environment", "target_environment", "route"}
@@ -40,7 +38,7 @@ URL_RE = re.compile(r"https://[^\s`|]+")
 PRODUCT_ALIASES = {"dm8": "dm", "达梦": "dm"}
 
 
-def load_json(path: Path) -> dict[str, Any]:
+def load_json(path: Path) -> Dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -63,21 +61,21 @@ def write_json_atomic(path: Path, value: Any) -> None:
             os.unlink(name)
 
 
-def _object(value: Any, label: str, errors: list[str]) -> dict[str, Any]:
+def _object(value: Any, label: str, errors: List[str]) -> Dict[str, Any]:
     if not isinstance(value, dict):
         errors.append(f"{label} must be an object")
         return {}
     return value
 
 
-def _array(value: Any, label: str, errors: list[str]) -> list[Any]:
+def _array(value: Any, label: str, errors: List[str]) -> List[Any]:
     if not isinstance(value, list):
         errors.append(f"{label} must be an array")
         return []
     return value
 
 
-def _text(value: Any, label: str, errors: list[str], *, nullable: bool = False) -> str | None:
+def _text(value: Any, label: str, errors: List[str], *, nullable: bool = False) -> Optional[str]:
     if value is None and nullable:
         return None
     if not isinstance(value, str) or not value.strip():
@@ -86,16 +84,16 @@ def _text(value: Any, label: str, errors: list[str], *, nullable: bool = False) 
     return value
 
 
-def _id(value: Any, label: str, errors: list[str]) -> str:
+def _id(value: Any, label: str, errors: List[str]) -> str:
     text = str(value or "")
     if not ID_RE.fullmatch(text):
         errors.append(f"{label} is invalid: {text!r}")
     return text
 
 
-def validate_migration_plan(plan: Any, *, phase: str = "collector") -> list[str]:
+def validate_migration_plan(plan: Any, *, phase: str = "collector") -> List[str]:
     """Validate the collector-owned handoff contract without target runtime checks."""
-    errors: list[str] = []
+    errors: List[str] = []
     if not isinstance(plan, dict):
         return ["migration-plan.json must contain an object"]
 
@@ -145,8 +143,8 @@ def validate_migration_plan(plan: Any, *, phase: str = "collector") -> list[str]
         errors.append("target_environment.migration_work_dir must be an absolute path")
 
     migration_tools = _array(target.get("migration_tools"), "target_environment.migration_tools", errors)
-    migration_tool_ids: set[str] = set()
-    declared_tool_names: set[str] = set()
+    migration_tool_ids: Set[str] = set()
+    declared_tool_names: Set[str] = set()
     tool_package_fields = {
         "id", "package_name", "version", "type", "file_name", "download_url", "local_path", "status", "tools"
     }
@@ -200,8 +198,8 @@ def validate_migration_plan(plan: Any, *, phase: str = "collector") -> list[str]
     for key in ROUTE_KEYS:
         _array(route.get(key), f"route.{key}", errors)
 
-    component_ids: set[str] = set()
-    package_ids: set[str] = set()
+    component_ids: Set[str] = set()
+    package_ids: Set[str] = set()
     for group in ("middleware", "database"):
         for index, component in enumerate(route.get(group) or []):
             label = f"route.{group}[{index}]"
@@ -245,7 +243,7 @@ def validate_migration_plan(plan: Any, *, phase: str = "collector") -> list[str]
                 if not isinstance(package.get("license_required"), bool):
                     errors.append(f"{p_label}.license_required must be boolean")
 
-    app_ids: set[str] = set()
+    app_ids: Set[str] = set()
     for index, app in enumerate(route.get("application") or []):
         label = f"route.application[{index}]"
         app = _object(app, label, errors)
@@ -269,7 +267,7 @@ def validate_migration_plan(plan: Any, *, phase: str = "collector") -> list[str]
         packages = _array(app.get("packages"), f"{label}.packages", errors)
         if not packages:
             errors.append(f"{label}.packages must contain at least one JAR or WAR")
-        app_package_ids: set[str] = set()
+        app_package_ids: Set[str] = set()
         for p_index, package in enumerate(packages):
             p_label = f"{label}.packages[{p_index}]"
             package = _object(package, p_label, errors)
@@ -298,7 +296,7 @@ def validate_migration_plan(plan: Any, *, phase: str = "collector") -> list[str]
         frontend_resources = app.get("frontend_resources")
         if frontend_resources is not None:
             fe_list = _array(frontend_resources, f"{label}.frontend_resources", errors)
-            fe_ids: set[str] = set()
+            fe_ids: Set[str] = set()
             for fe_index, fe in enumerate(fe_list):
                 fe_label = f"{label}.frontend_resources[{fe_index}]"
                 fe = _object(fe, fe_label, errors)
@@ -342,7 +340,7 @@ def require_valid_migration_plan(plan: Any, *, phase: str = "collector") -> None
     errors = validate_migration_plan(plan, phase=phase)
     if errors:
         raise ValueError("invalid migration-plan.json: " + "; ".join(errors))
-def initialize_plan(init_data: dict[str, Any]) -> dict[str, Any]:
+def initialize_plan(init_data: Dict[str, Any]) -> Dict[str, Any]:
     plan = deepcopy(init_data)
     plan["migration_id"] = str(uuid.uuid4())
     source = plan.setdefault("source_environment", {})
@@ -406,14 +404,14 @@ def normalize_product(value: Any) -> str:
     return PRODUCT_ALIASES.get(product, product)
 
 
-def route_version_key(value: str) -> tuple[int, ...]:
+def route_version_key(value: str) -> Tuple[int, ...]:
     """Sort concrete route versions numerically for SYSTEM_REPOSITORY fallback."""
     numbers = tuple(int(part) for part in re.findall(r"\d+", value))
     return numbers or (-1,)
 
 
-def load_route_urls(path: Path) -> list[tuple[str, str, str]]:
-    routes: list[tuple[str, str, str]] = []
+def load_route_urls(path: Path) -> List[Tuple[str, str, str]]:
+    routes: List[Tuple[str, str, str]] = []
     lines = path.read_text(encoding="utf-8-sig").splitlines()
     for line in lines:
         if not line.lstrip().startswith("|"):
@@ -477,7 +475,8 @@ def command_resolve_urls(args: argparse.Namespace) -> int:
 
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(description="source collector migration-plan.json helper")
-    commands = root.add_subparsers(dest="command", required=True)
+    commands = root.add_subparsers(dest="command")
+    commands.required = True
 
     init = commands.add_parser("init")
     init.add_argument("--init-file", required=True)
