@@ -42,7 +42,11 @@ Dockerfile 输出目录: $dockerfiles_dir（ARM64 Dockerfile: $dockerfile_output
 已编译单任务执行计划：$execution_plan_path
 必须先读取该计划；计划中的构建命令为：$build_command。计划的 `artifact_paths` 是本任务产物路径的权威来源。批量 Worker 按以下映射解释场景文件中的单镜像默认路径：`arm_builds_<date>/analysis/<project>/` → `$analysis_dir`，`arm_builds_<date>/dockerfiles/<project>/` → `$dockerfiles_dir`，`build_reports/<project>.json` → `$report_path`；控制器复制的原始构建上下文为 `$copied_build_context_dir`（只读）。Docker build context 严格使用执行计划中的 `build_context`；阶段 3 离线提取资源写入 `$offline_resources_dir`，该目录必须位于计划的 build context 中且确保 Dockerfile COPY 路径可解析。Skill 与该计划冲突时，以本 Prompt 中的任务边界、已确认依赖计划和控制器编译的构建/验证命令为准，且必须在任务私有目录记录冲突和停止原因，不得擅自替换命令。
 
-执行顺序：读取 Skill 和执行计划后，按迁移方式的阶段定义顺序执行，每完成一个阶段立即写入该阶段状态文件。
+执行顺序：读取 Skill 和执行计划后，按迁移方式的阶段定义顺序执行，每完成一个阶段立即写入对应阶段状态文件。阶段状态文件必须使用下列固定名称，全部位于任务私有目录的 `stages/` 下，不得改名，也不得写入 `$dockerfiles_dir`、`$analysis_dir` 或 `build_context/`：
+- `migration_mode=image_reconstruction`：`stages/stage1-collect.json`、`stages/stage2-decision-matrix.json`、`stages/stage3-offline-extract.json`、`stages/stage4-rebuild-dockerfile.json`、`stages/stage5-build.json`、`stages/stage6-runtime-test.json`
+- `migration_mode=dockerfile_migration`：`stages/stage1-dockerfile-parse.json`、`stages/stage2-decision-table.json`、`stages/stage3-generate-dockerfile.json`、`stages/stage4-build.json`、`stages/stage5-runtime-test.json`
+
+验证证据统一写入 `$validation_dir`；实际端口必须写入 `$validation_dir/actual_host_ports.txt`，每行一个端口，顺序与报告 `actual_host_ports` 一致。构建日志与启动日志允许按重试次数自行命名（如 `build-attempt2.log`），但必须在报告 `build_log_path`、`startup_log_path` 中给出真实路径。
 
 若 `migration_mode=dockerfile_migration`：以 `$source_dockerfile_path` 为输入，在 `$dockerfiles_dir` 保存原 Dockerfile 备份和决策表，将迁移后的 Dockerfile 写到 `$dockerfile_output_path`；构建前按执行计划同步到 `$context_dockerfile_path`（构建 context 根下的副本），不得只更新归档副本；读取计划中的 `build_command` 原样执行构建，构建成功后执行验证要求，按 `$report_path` 写入报告并退出。
 

@@ -49,6 +49,8 @@ DEFAULT_TASK_CPU = 4  # 单任务默认 CPU 核数预算
 DEFAULT_TASK_MEMORY_MB = 8192  # 单任务默认内存限额 (MiB)
 DEFAULT_TASK_DISK_MB = 20480  # 单任务默认磁盘预算 (MiB)
 DEFAULT_TASK_PIDS = 512  # 单任务默认 PID 上限
+BACKEND_PROBE_BASE_SEC = 10  # 后端探活（BuildKit / 任务容器状态）初始间隔
+BACKEND_PROBE_MAX_SEC = 60  # 后端探活指数退避上限
 PROMPT_TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "templates" / "single-image-agent-prompt.template.txt"  # 单任务 Prompt 模板
 INTAKE_TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "templates" / "batch-task-intake.template.txt"  # 批量任务导入 Prompt 模板
 BATCH_CONFIG_TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "templates" / "batch-migration-config.example.yaml"  # 带注释的批量配置模板
@@ -1173,6 +1175,9 @@ class BatchMigrationController:
         self.paused = False
         self.lock_file: Optional[Any] = None
         self.progress_fingerprints: dict[str, str] = {}
+        self.backend_probe_at: dict[str, float] = {}
+        self.backend_probe_interval: dict[str, float] = {}
+        self.merged_duplicates: list[dict[str, str]] = []
         self.task_resource_peaks: dict[str, dict[str, Any]] = {}
         self.task_container_peaks: dict[str, dict[str, dict[str, Any]]] = {}
         self.task_resource_events: dict[str, list[dict[str, Any]]] = {}
@@ -1245,7 +1250,7 @@ class BatchMigrationController:
                 raise ConfigurationError("config.snapshot.json 必须是普通文件，禁止符号链接")
             snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
             prior = snapshot.get("confirmation", {})
-            immutable = ("task_source", "dependency_acquisition_plan", "allow_test_skip", "BUILD_TIMEOUT_MIN", "WORKER_STALL_TIMEOUT_MIN", "MAX_RETRY", "WORKER_COUNT", "intervention_policy", "agent_preference")
+            immutable = ("task_source", "dependency_acquisition_plan", "allow_test_skip", "build_net_ctx", "BUILD_TIMEOUT_MIN", "WORKER_STALL_TIMEOUT_MIN", "MAX_RETRY", "WORKER_COUNT", "intervention_policy", "agent_preference")
             changed = [key for key in immutable if prior.get(key) != self.confirmation.get(key)]
             if changed:
                 raise ConfigurationError("断点恢复的确认参数已变化，拒绝继续: " + ", ".join(changed))
@@ -1302,27 +1307,29 @@ class BatchMigrationController:
         atomic_json(self.run_dir / "batch-preflight-plan.json", preflight)
 
     def merge_equivalent_tasks(self) -> None:
-        """完全相同迁移输入仅保留首项，避免同一镜像被重复构建。"""
+        """完全相同迁移输入仅保留首项，避免同一镜像被重复构建；被合并的任务写入控制器日志和批次汇总。"""
         unique: dict[tuple[Any, ...], SingleImageTask] = {}
         for task in self.tasks:
             key = (task.source_image, task.target_image, task.migration_mode, task.dockerfile_path, task.build_context, task.collected_data_path)
-            if key not in unique:
-                unique[key] = task
+            if key in unique:
+                kept_task_id = unique[key].task_id
+                self.merged_duplicates.append({"kept_task_id": kept_task_id, "merged_task_id": task.task_id})
+                append_jsonl(self.run_dir / "logs" / "controller.log", {"event": "duplicate_task_merged", "kept_task_id": kept_task_id, "merged_task_id": task.task_id, "timestamp": time.time()})
+                continue
+            unique[key] = task
         self.tasks = list(unique.values())
 
     def validate_tasks(self) -> None:
-        """校验任务间互斥性：task_id/target_image 不重复、固定端口不冲突。"""
+        """校验任务间互斥性：task_id/target_image 不重复、固定端口不冲突、目标镜像不得覆盖源镜像。"""
         ids: set[str] = set()
         targets: set[str] = set()
-        contexts: set[str] = set()
         ports: set[str] = set()
         for task in self.tasks:
             if task.task_id in ids or task.target_image in targets:
                 raise ConfigurationError("task_id 或 target_image 重复，批量任务必须互斥")
+            if task.target_image == task.source_image:
+                raise ConfigurationError("任务 {} 的目标镜像与源镜像相同，构建会覆盖源镜像；请指定不同的 target_image".format(task.task_id))
             ids.add(task.task_id); targets.add(task.target_image)
-            if task.build_context:
-                context = str(Path(task.build_context).expanduser().resolve())
-                contexts.add(context)
             overlap = ports.intersection(task.host_ports)
             if overlap:
                 raise ConfigurationError("多个任务声明相同固定宿主机端口: " + ", ".join(sorted(overlap)))
@@ -1345,7 +1352,9 @@ class BatchMigrationController:
                 validate_task_input_path(str(source), "build_context", directory=True)
                 validate_build_context_tree(source)
                 if not any(workspace.iterdir()):
-                    shutil.copytree(source, workspace, symlinks=False, dirs_exist_ok=True)
+                    # Python 3.7 没有 shutil.copytree(dirs_exist_ok=)，先移除已创建的空目录再复制
+                    workspace.rmdir()
+                    shutil.copytree(source, workspace, symlinks=False)
                 if task.migration_mode == "image_reconstruction" and (workspace / "offline_resources").exists():
                     raise ConfigurationError("镜像重构构建上下文已包含保留目录 offline_resources，不能与本任务离线提取目录安全合并")
                 if task.migration_mode in {"dockerfile", "dockerfile_migration"}:
@@ -1568,7 +1577,8 @@ class BatchMigrationController:
             if isinstance(value, (int, float)):
                 target = "min_" + field
                 peak[target] = value if peak[target] is None else min(peak[target], value)
-        if event:
+        # 逐次资源采样已写入 metrics/resource-metrics.jsonl，任务事件只保留生命周期与水位变化，避免同一份数据存两处
+        if event and event != "resource_sample":
             self.task_resource_events.setdefault(task_id, []).append({"event": event, "level": level, "timestamp": time.time()})
 
     def record_resource_event_for_running_tasks(self, event: str, level: str, resource: dict[str, Any]) -> None:
@@ -1703,33 +1713,37 @@ class BatchMigrationController:
             handle_payload = handle.to_dict()
             if handle.pid:
                 handle_payload["cgroup"] = cgroup_apply(handle.pid, self.task_dir(task), self.scheduler)
-            # 尝试从 Agent 日志中提取 session ID；刚启动时日志可能尚未写入，
-            # 首次提取可能为 None，后续在 reap/finalize 时再次补充。
-            session_id = extract_agent_session_id(handle)
-            if session_id:
-                handle.agent_session_id = session_id
-                handle_payload["agent_session_id"] = session_id
             atomic_json(self.task_dir(task) / AGENT_EXECUTION_HANDLE_FILE, handle_payload)
             atomic_json(self.task_dir(task) / TASK_EXECUTION_STATUS_FILE, {"task_id": task.task_id, "attempt": task.attempts, "state": "AGENT_STARTED", "updated_at": time.time(), "validation_port_strategy": "fixed" if task.host_ports else "docker_dynamic_at_container_start", "actual_host_ports": []})
             append_jsonl(self.run_dir / "logs" / "controller.log", {"event": "task_started", "task_id": task.task_id, "attempt": task.attempts, "handle": handle_payload, "timestamp": time.time()})
             started += 1
 
     def task_has_progress(self, task: SingleImageTask, handle: ExecutionHandle, previous: float) -> bool:
-        """日志、阶段文件、Agent 运行记录、BuildKit 和任务标签容器任一变化均视为进展。"""
+        """日志、阶段文件、Agent 运行记录任一变化即视为进展；BuildKit 与任务容器状态按指数退避探活。"""
         paths = [Path(path) for path in (handle.stdout_path, handle.stderr_path) if path]
         directory = self.task_dir(task)
         # OpenCode 会在长时间的 shell 命令结束后才刷新自身 JSON 事件流；真实 buildx 输出
         # 则会持续写入任务私有 logs/。将其纳入进展判定，避免正常的联网包安装被误判为无进展。
         paths.extend([directory / "stages", directory / "logs", directory / TASK_EXECUTION_STATUS_FILE])
-        file_progress = any(latest_mtime(path) > previous for path in paths)
+        if any(latest_mtime(path) > previous for path in paths):
+            # 文件已证明有进展，重置退避并顺延后端探活，避免高频调用 Docker 推高宿主负载。
+            self.backend_probe_interval[task.task_id] = float(BACKEND_PROBE_BASE_SEC)
+            self.backend_probe_at[task.task_id] = time.time() + BACKEND_PROBE_BASE_SEC
+            return True
+        now = time.time()
+        if now < self.backend_probe_at.get(task.task_id, 0.0):
+            return False
         buildkit_evidence = ""
         if task.builder_name:
             _, buildkit_evidence = command_output(["docker", "buildx", "inspect", task.builder_name], timeout=10)
         _, containers = command_output(["docker", "ps", "--filter", "label=image-migration.task_id={}".format(task.task_id), "--format", "{{.ID}} {{.Status}}"], timeout=10)
         fingerprint = "|".join((buildkit_evidence[-500:], containers[-500:]))
-        backend_progress = fingerprint != self.progress_fingerprints.get(task.task_id, "")
+        previous_fingerprint = self.progress_fingerprints.get(task.task_id, "")
         self.progress_fingerprints[task.task_id] = fingerprint
-        return file_progress or backend_progress
+        interval = self.backend_probe_interval.get(task.task_id, float(BACKEND_PROBE_BASE_SEC))
+        self.backend_probe_interval[task.task_id] = min(interval * 2, float(BACKEND_PROBE_MAX_SEC))
+        self.backend_probe_at[task.task_id] = now + interval
+        return fingerprint != previous_fingerprint
 
     def reap(self, timeout: int, stall_timeout: int, retry_limit: int) -> None:
         """回收已退出/超时/停滞的 Worker 进程：收集工件、校验报告、诊断原因、finalize 任务。"""
@@ -1794,13 +1808,11 @@ class BatchMigrationController:
         try:
             handle_payload = json.loads((self.task_dir(task) / AGENT_EXECUTION_HANDLE_FILE).read_text(encoding="utf-8"))
             agent_cgroup = handle_payload.get("cgroup", {"applied": False, "reason": "执行句柄没有 cgroup 记录"})
-            persisted_session_id = handle_payload.get("agent_session_id")
         except (OSError, json.JSONDecodeError):
             agent_cgroup = {"applied": False, "reason": "执行句柄不可读，无法确认 cgroup 状态"}
-            persisted_session_id = None
-        # 优先使用已持久化的 session ID，否则从当前日志实时提取
-        agent_session_id = persisted_session_id or handle.agent_session_id or extract_agent_session_id(handle)
-        if agent_session_id and not handle.agent_session_id:
+        # 会话 ID 在提交时尚未产生，不写入执行句柄；以 Agent 日志提取结果写入报告与汇总
+        agent_session_id = handle.agent_session_id or extract_agent_session_id(handle)
+        if agent_session_id:
             handle.agent_session_id = agent_session_id
         return {"requested": requested, "validation_container": {"actual": validation_actual, "verification": validation_check}, "buildkit": {"actual": buildkit.get("actual_resources"), "requested_limits_matched": buildkit.get("requested_limits_matched"), "mismatches": buildkit.get("mismatches", []), "limitations": buildkit.get("limitations", [])}, "agent_cgroup": agent_cgroup, "agent_session_id": agent_session_id, "container_runtime_peaks": self.task_container_peaks.get(task.task_id, {}), "host_runtime_peak": self.task_resource_peaks.get(task.task_id, {}), "budget_suggestion": self.resource_budget_suggestion(task.task_id)}
 
@@ -1821,6 +1833,7 @@ class BatchMigrationController:
     def finalize(self, task: SingleImageTask, handle: ExecutionHandle, state: TaskState, reason: Optional[str], retryable: bool, retry_limit: int, diagnosis: Optional[dict[str, Any]] = None) -> None:
         """任务终态处理：回收 Worker、采集资源峰值、写入诊断和人工交接文件、决定重试/阻塞/跳过。"""
         self.running.pop(task.task_id, None); self.started.pop(task.task_id, None); self.progress_at.pop(task.task_id, None)
+        self.backend_probe_at.pop(task.task_id, None); self.backend_probe_interval.pop(task.task_id, None)
         self.observe_task_containers(task)
         self.task_resource_events.setdefault(task.task_id, []).append({"event": "task_finalized", "state": state.value, "reason": reason, "timestamp": time.time()})
         self.enrich_report_with_resource_attestation(task, handle)
@@ -1912,14 +1925,7 @@ class BatchMigrationController:
                 agent_session_id = report.get("agent_session_id")
             except (OSError, json.JSONDecodeError):
                 pass
-            # 回退到 agent-execution-handle.json
-            if not agent_session_id:
-                try:
-                    handle_payload = json.loads((task_dir / AGENT_EXECUTION_HANDLE_FILE).read_text(encoding="utf-8"))
-                    agent_session_id = handle_payload.get("agent_session_id")
-                except (OSError, json.JSONDecodeError):
-                    pass
-            # 最后回退到实时从 stdout 日志提取
+            # 执行句柄不保存会话 ID；回退到从 Agent stdout 日志提取
             if not agent_session_id:
                 try:
                     handle_payload = json.loads((task_dir / AGENT_EXECUTION_HANDLE_FILE).read_text(encoding="utf-8"))
@@ -1930,12 +1936,14 @@ class BatchMigrationController:
                     pass
             if agent_session_id:
                 item["agent_session_id"] = agent_session_id
+            # 逐次资源采样见 sampling_series 指向的 metrics 文件，此处只保留生命周期与水位事件
             item["resource_observation"] = {
                 "scope": "宿主机运行期间可观察的资源快照；容器峰值来自 docker stats，未采样到时会明确记录而不推断。",
                 "peak": self.task_resource_peaks.get(task.task_id, {}),
                 "container_peaks": self.task_container_peaks.get(task.task_id, {}),
                 "budget_suggestion": self.resource_budget_suggestion(task.task_id),
                 "events": self.task_resource_events.get(task.task_id, []),
+                "sampling_series": str(self.run_dir / "metrics" / "resource-metrics.jsonl"),
             }
             # 失败/阻塞/取消/超时任务的归档信息：指向人工交接文件、日志和诊断
             if task.state != TaskState.SUCCESS and task.state.terminal:
@@ -1943,7 +1951,7 @@ class BatchMigrationController:
                 archive = {"manual_intervention_guide": str(task_dir / MANUAL_INTERVENTION_HANDOFF_FILE) if (task_dir / MANUAL_INTERVENTION_HANDOFF_FILE).is_file() else None, "task_final_result": str(task_dir / TASK_FINAL_RESULT_FILE) if (task_dir / TASK_FINAL_RESULT_FILE).is_file() else None, "logs": {"stdout": str(task_dir / "logs" / "agent-attempt-{}.stdout.log".format(task.attempts)), "stderr": str(task_dir / "logs" / "agent-attempt-{}.stderr.log".format(task.attempts))}, "validation_dir": str(task_dir / "validation") if (task_dir / "validation").is_dir() else None}
                 item["archive"] = archive
             projects.append(item)
-        summary_data = {"total": len(self.tasks), "states": counters, "projects": projects, "timestamp": time.time()}
+        summary_data = {"total": len(self.tasks), "states": counters, "projects": projects, "merged_duplicates": self.merged_duplicates, "timestamp": time.time()}
         (self.run_dir / "build_reports").mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_json(self.run_dir / "build_reports" / "summary.json", summary_data)
         self.write_summary_report_markdown(summary_data)
@@ -1958,6 +1966,8 @@ class BatchMigrationController:
         lines.append("| 指标 | 数量 |")
         lines.append("|------|------|")
         lines.append("| 总任务数 | {} |".format(total))
+        if summary_data.get("merged_duplicates"):
+            lines.append("| 已合并重复任务（不计入总数） | {} |".format(len(summary_data["merged_duplicates"])))
         for state_name, count in sorted(states.items()):
             lines.append("| {} | {} |".format(state_name, count))
         lines.append("")

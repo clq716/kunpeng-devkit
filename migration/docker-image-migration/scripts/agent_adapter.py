@@ -81,7 +81,7 @@ class ExecutionHandle:
         return {
             field.name: getattr(self, field.name)
             for field in dataclasses.fields(self)
-            if field.name != "process"
+            if field.name not in {"process", "agent_session_id"}
         }
 
 
