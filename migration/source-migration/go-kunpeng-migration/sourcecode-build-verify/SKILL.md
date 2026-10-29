@@ -1,0 +1,372 @@
+---
+name: sourcecode-build-verify
+description: Go 鲲鹏迁移的编译验证子 Skill。作为 go-kunpeng-migration 阶段 5 被调用，或用户需要在鲲鹏（aarch64）环境编译 Go 项目、排查编译错误或查询鲲鹏迁移案例时使用。负责执行编译（原生编译或交叉编译）、提取关键错误，并依次查询 build-error-quickfix 速查表和 migration-cases 案例库完成修复与重试，直至编译成功。不负责前置环境准备、依赖分析和源码迁移扫描与适配。
+license: MulanPSL-2.0
+metadata:
+  author: Kunpeng DevKit
+---
+
+# 编译验证与循环修复功能描述
+
+本阶段用于循环执行鲲鹏编译验证，分析编译错误，查阅案例库，修复后重试，直到编译成功。
+
+**执行方式**：作为 go-kunpeng-migration 主 Skill 的阶段5 子 Skill 调用。
+
+**前置条件**：阶段 4 完成，DevKit 扫描问题已处理，构建配置已适配。
+
+**输入参数**：
+
+本子 Skill 接收以下三个路径变量作为输入：
+
+- `<项目绝对路径>` -> `PROJECT_ROOT`
+- `<工作目录绝对路径>` -> `WORK_DIR`
+- `<skill目录绝对路径>` -> `SKILL_DIR`（go-kunpeng-migration skill 目录）
+
+- `SKILL_DIR`：本 skill 自知（go-kunpeng-migration 目录 = 本子 skill 目录的上一层）。
+- `PROJECT_ROOT`、`WORK_DIR`：主编排调用时由主编排传入；独立调用时优先从用户提示词取，未提供则向用户提问获取。
+
+---
+
+# 使用流程
+
+## 1. 确定编译命令
+
+在第一次编译前，先查阅项目的 README、`Makefile`、`build.sh` 等构建脚本确定正确的编译命令和编译目标，不要盲目猜测。
+
+### go mod 项目（Go 原生）
+
+**ARM 原生编译**（在鲲鹏服务器上）：
+
+```bash
+# 确认架构
+uname -m  # 应输出 aarch64
+
+# 确认 Go 可用
+go version
+
+# 纯 Go 编译
+COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=0 go build -o <output> ./..."
+
+# 含 CGO 编译（ARM 原生）
+COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 go build -o <output> ./..."
+
+# 指定主编译目标（如 cmd/app）
+COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 go build -o bin/app ./cmd/app"
+```
+
+**交叉编译**（在 x86 上编译 arm64）：
+
+```bash
+# 纯 Go 交叉编译（无需 C 交叉编译器）
+COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o <output> ./..."
+
+# 含 CGO 交叉编译（需 C 交叉编译器）
+COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ go build -o <output> ./..."
+```
+
+> **编译目标来源**：来自阶段 1 environment-prepare/SKILL.md 的检测结果（通常在 Makefile 或 build.sh 中），或用户在阶段 3 确认的目标名。
+
+### Bazel 项目
+
+```bash
+# 确认架构
+ARCH=$(uname -m)
+
+# 确认 Bazel 可用
+bazel version 2>&1 | head -3
+
+# 编译命令（ARM 配置）
+COMPILE_CMD="cd $PROJECT_ROOT && bazel build //<主编译目标> --verbose_failures --config=linux_arm64"
+
+# 若使用 build.sh 封装
+COMPILE_CMD="bash $PROJECT_ROOT/build.sh"
+```
+
+### Make 项目
+
+```bash
+# 确认 Makefile 中的 arm64 目标
+grep -E "arm64|aarch64" $PROJECT_ROOT/Makefile
+
+COMPILE_CMD="cd $PROJECT_ROOT && make build-arm64 2>&1"
+# 或直接使用 go build
+COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app 2>&1"
+```
+
+### Blade 项目
+
+```bash
+# 确认 blade 可用（版本需 >= 3.0 以支持 arm64）
+blade --version 2>/dev/null
+
+COMPILE_CMD="cd $PROJECT_ROOT && blade build <目标> 2>&1"
+```
+
+---
+
+## 2. 循环编译修复主流程
+
+```
+ATTEMPT = 1
+
+while true:
+
+    ┌─────────────────────────────────────────┐
+    │  执行编译，输出重定向到日志              │
+    └─────────────────────────────────────────┘
+
+    LOG_FILE = $WORK_DIR/logs/build_${ATTEMPT}.log
+    执行 $COMPILE_CMD 并 tee 到 $LOG_FILE
+    BUILD_EXIT_CODE = $?
+
+    ┌─────────────────────────────────────────┐
+    │  判断编译结果                           │
+    └─────────────────────────────────────────┘
+
+    if BUILD_EXIT_CODE == 0 && 日志中无 "error:" 行:
+        → 编译成功，跳到第 7 节收尾
+
+    ┌─────────────────────────────────────────┐
+    │  提取关键错误信息                       │
+    └─────────────────────────────────────────┘
+
+    current_errors = 第 4 节的错误提取方法
+
+    ┌─────────────────────────────────────────┐
+    │  代码仓权限问题检测（特殊分支）         │
+    └─────────────────────────────────────────┘
+
+    if current_errors 命中代码仓权限问题关键字（见 2.1 节）:
+        → 跳到 2.1 节权限问题处理（向用户提问）
+        → 用户提供代码仓路径后，更新构建配置并继续编译
+        → ATTEMPT += 1，继续循环
+
+    ┌─────────────────────────────────────────┐
+    │  分析错误并修复（两级查询）             │
+    └─────────────────────────────────────────┘
+
+    【第1级】查 build-error-quickfix.md 速查表
+    路径：references/build-error-quickfix.md（扁平关键字表，扫描快）
+    若速查表命中 → 按「修复」列描述修复
+
+    【第2级】速查表未命中 → 查 migration-cases 案例库（详细兜底）
+    路由：references/migration-cases/ 下 01/02/03 路由索引 → G/V/P-cases 案例库
+    若案例库命中 → 按案例修复方法修复
+
+    每次执行第2级案例库查询时，必须在交互界面输出醒目标识（格式见第 5 节）
+
+    记录修复操作到 $WORK_DIR/reports/fix_history.txt
+
+    ATTEMPT += 1
+```
+
+---
+
+## 2.1. 代码仓权限问题处理（向用户提问分支）
+
+> **硬性约束**：遇到代码仓无权限访问时，**严禁在服务器其他目录查找相关代码仓**，**必须**向用户提问，由用户提供已下载好的代码仓路径。
+
+### 2.1.1. 权限错误关键字识别
+
+编译日志中出现以下任一关键字时，判定为代码仓权限问题：
+
+| 关键字 | 典型场景 |
+|--------|---------|
+| `Permission denied (publickey)` | SSH 密钥未授权 |
+| `could not read Username` / `Authentication failed` | HTTPS 仓库鉴权失败 |
+| `Access denied` / `Repository not found` | 无仓库访问权限 |
+| `fatal: unable to access` + `403`/`401` | HTTP 鉴权失败 |
+| `ERROR: error cloning` + 权限相关字样 | Bazel `git_repository` 拉取失败 |
+| `go: downloading` + `unexpected EOF` / `403` | go mod 拉取私有模块失败 |
+| `fatal: could not clone` + 权限相关字样 | submodule 拉取失败 |
+
+### 2.1.2. 向用户提问流程
+
+检测到权限问题后，**立即停止自动修复**，**必须**向用户提问：
+
+```
+question:
+  header: "代码仓权限"
+  question: "编译过程中检测到代码仓 <仓库名/URL> 无访问权限（错误：<错误摘要>）。请提供已下载好的代码仓本地路径，或选择处理方式："
+  options:
+    - label: "提供本地路径"
+      description: "我已在本地下载好该代码仓，将在后续提供路径"
+    - label: "跳过该依赖"
+      description: "暂不处理该依赖，继续编译其他目标（可能导致后续链接错误）"
+    - label: "中止迁移"
+      description: "中止整个迁移流程"
+  multiSelect: false
+```
+
+### 2.1.3. 用户提供路径后的处理
+
+1. **校验路径**：确认用户提供的路径存在且包含代码仓内容（检查 `.git` 目录或关键文件如 `go.mod` / `WORKSPACE` / `Makefile`）
+2. **更新构建配置**：
+   - **go mod**：在 `go.mod` 中添加 `replace` 指令指向本地路径
+     ```
+     replace <模块名> => /本地/路径
+     ```
+   - **Bazel**：`git_repository` → `local_repository`，或修改 `url` 为 `file://` 本地路径
+   - **Make/Blade**：更新依赖路径变量指向本地目录
+3. **记录到修复历史**：在 `$WORK_DIR/reports/fix_history.txt` 记录权限问题、用户提供的路径、配置变更
+4. **继续编译循环**：`ATTEMPT += 1`，重新执行编译
+
+---
+
+## 3. 执行编译命令（详细）
+
+```bash
+ATTEMPT=1  # 每次循环递增
+
+LOG_FILE="$WORK_DIR/logs/build_${ATTEMPT}.log"
+mkdir -p $WORK_DIR/logs
+
+echo "=== 第 ${ATTEMPT} 次编译 [$(date)] ===" | tee -a $WORK_DIR/reports/fix_history.txt
+
+cd $PROJECT_ROOT
+
+# 执行编译（go mod 原生编译示例）
+CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app \
+  2>&1 | tee $LOG_FILE
+
+BUILD_EXIT_CODE=${PIPESTATUS[0]}
+```
+
+### 判断编译成功的标准
+
+退出码为 0 且日志中无真实 `error:` 行才算成功：
+
+```bash
+REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null || echo 0)
+# BUILD_EXIT_CODE -eq 0 且 REAL_ERRORS -eq 0 -> 编译成功，进入第 7 节收尾
+# 否则进入第 4 节提取错误、第 5 节修复
+```
+
+> **Go 编译错误特征**：Go 编译器错误通常以 `# package/path` 开头，后跟具体错误行。链接错误包含 `undefined reference` 或 `cannot find -l<lib>`。
+
+---
+
+## 4. 提取关键错误信息
+
+每次编译失败后，从 `$WORK_DIR/logs/build_${ATTEMPT}.log` 提取关键错误。日志可能很大，不要整篇读，按以下策略定位：
+
+- **第一个 `: error:` 通常是根因**：后续错误常是连锁反应。定位第一个错误行，看其前后上下文。
+- **Go 编译器错误格式**：`# package/path\n文件名:行号:列号: 错误信息`
+- **CGO 编译错误**：CGO 编译失败时错误格式类似 C 编译器（`文件名:行号:列号: error: 信息`）
+- **链接错误**：`undefined reference to '符号'` 或 `cannot find -l<库名>`
+- **Bazel 的 FAILED 摘要在日志末尾**：Bazel 会在最后汇总失败目标和原因。
+- **过滤误报**：含 `is error`/`no error`/`zero error` 的描述性文字不是真实错误。
+- **退出码为 0 也要查**：部分构建系统即使编译失败也返回 0。
+
+---
+
+## 5. 错误修复查询（两级）
+
+**首要依据**：先核对 `$WORK_DIR/reports/devkit-*/` 的扫描建议，再按下方速查表 → 案例库顺序修复。
+
+**Go Plan9 专项引用**：错误涉及 Go 手写汇编指令、操作数、栈帧、参数/返回值或 ABI 时，修复前**必须读取** [共享汇编迁移参考](../references/go-plan9-asm-amd64-to-arm64-reference.md) 的 §2、对应 §6 示例及 §8～§9。实际路径为 `$SKILL_DIR/references/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 是 `go-kunpeng-migration` 根目录。该参考仅补充技术依据，不替代 DevKit/速查表/案例库；规则有冲突时以实际工具链、目标内核官方定义核对，不机械套用。无相关问题时不加载，CGO GAS 汇编不适用。
+
+> **修复优先级（两级查询）**：
+> 1. **第1级 — 速查表**：查 [build-error-quickfix.md](references/build-error-quickfix.md)（扁平关键字表，扫描快）；命中则按「修复」列描述修复
+> 2. **第2级 — 案例库**：速查表未命中时，查 [migration-cases/](references/migration-cases/) 案例库（结构化教案，详细兜底）；命中则按案例修复方法修复
+>
+> **醒目标识要求（强制）**：每次执行第2级案例库查询时，**必须**在 agent 交互界面输出醒目标识。无论命中与否都要输出，格式如下：
+>
+> ```
+> [案例库查询] 错误关键字：<从日志提取的关键字>
+>    查询路由：<generic-index / version-index / project-index> → <generic-cases / version-cases / project-cases>
+>    查询结果：<命中 GENERIC-XX / VERSION-XX / PROJECT-XX，将按案例修复> 或 <未命中，尝试推理修复>
+> ```
+
+### 第1级：速查表
+
+速查表已独立为 [build-error-quickfix.md](references/build-error-quickfix.md)，按错误类别分表（Go 汇编 / CGO 编译 / 链接错误 / build tags / 模块依赖），扁平关键字匹配，扫描快。命中即按「修复」列描述修复，未命中进入第2级。
+
+### 第2级：案例库路由查询流程
+
+案例库位于 `references/migration-cases/`，按错误类别分三系列，每系列有「路由索引 + 案例库」两文件：
+
+| 系列 | 路由索引文件 | 案例库文件 | 适用错误 |
+|------|------------|----------|---------|
+| 通用 ARM 适配 | [generic-kunpeng-migration-index.md](references/migration-cases/generic-kunpeng-migration-index.md) | [generic-kunpeng-migration-cases.md](references/migration-cases/generic-kunpeng-migration-cases.md) | 通用 ARM 适配（Go 汇编指令、CGO intrinsics、build tags 等架构无关问题） |
+| 版本兼容性 | [version-compatibility-index.md](references/migration-cases/version-compatibility-index.md) | [version-compatibility-cases.md](references/migration-cases/version-compatibility-cases.md) | 版本兼容性（Go 版本、依赖模块版本、CGO 库版本冲突） |
+| 项目特有 | [project-specific-index.md](references/migration-cases/project-specific-index.md) | [project-specific-cases.md](references/migration-cases/project-specific-cases.md) | 项目特有（部署流水线、manifest、so 路径等项目级问题） |
+
+**查询步骤**：
+
+1. 从编译错误日志提取关键字
+2. 按错误类别选路由索引文件，扫描「摘要」列匹配关键字 → 定位案例 ID
+3. 跳到对应案例库文件，按 ID 查看完整修复方法
+4. **输出醒目标识**（见上方格式），命中与否都要输出
+5. 命中 → 按案例修复方法执行；未命中 → 基于错误信息与 ARM 迁移知识推理修复，继续循环
+
+> **类别判定速查**：
+> - 错误含 Go 汇编指令 / CGO intrinsics / build tags → **通用 ARM 适配系列**
+> - 错误含 Go 版本 / 依赖模块版本 / CGO 库版本不一致 → **版本兼容性系列**
+> - 错误含部署 / manifest / so 路径 / 流水线 → **项目特有系列**
+
+---
+
+## 6. 记录修复历史
+
+每次修复后，立即追加记录到修复历史文件：
+
+```bash
+FIX_LOG="$WORK_DIR/reports/fix_history.txt"
+
+cat >> $FIX_LOG << EOF
+=== 第 ${ATTEMPT} 次尝试 ===
+时间：$(date)
+错误摘要：<错误类型，如 "asm: unknown instruction MOVD in foo_arm64.s">
+错误根因：<根因分析，如 "arm64 汇编使用了错误的指令助记符">
+修复操作：<具体修改，如 "在 src/math/foo_arm64.s:23 将 MOVD 改为 MOVD ">
+参考案例：<速查表表名 / migration-cases 案例ID / 共享汇编参考章节，若有>
+修改文件：<文件路径>
+修改范围：<行号>
+
+EOF
+```
+
+---
+
+## 7. 编译成功后收尾
+
+### 7.1 Go 汇编专项验证（条件执行）
+
+先读取 `$WORK_DIR/reports/fix_history.txt` 的阶段 4 改造记录并核对实际源码。涉及 Go 汇编迁移（含纯 Go 替代）时，**必须读取** [共享汇编迁移参考](../references/go-plan9-asm-amd64-to-arm64-reference.md) 的 §7～§8；原子/向量补读 §2 对应小节，syscall 补读 §4～§6。
+
+- 按项目命令完成 linux/amd64 与 linux/arm64 构建，适用时执行目标平台 `go vet` 的 asmdecl 检查；交叉编译测试二进制不等于执行测试。
+- 在可用的鲲鹏目标机执行单元/差分、边界输入与 amd64 回归测试；原子增加内存序审查与并发压力测试，向量增加尾部和 CPU 回退验证，syscall 增加错误/中断/结构体/runtime 边界验证。
+- 性能关键路径在目标鲲鹏 CPU 上执行基准测试。`-race` 仅作补充，不能保证覆盖全部手写汇编访问。
+- 分别记录双架构构建、目标机运行、专项验证、性能结果与日志到 `$WORK_DIR/reports/fix_history.txt`，供阶段 6 总结。缺少目标机或未执行的测试标记“待验证”，不得用“交叉编译通过”宣称迁移已完全验证；测试失败则修复后重新构建/验证，无法解决时记录人工介入。
+
+### 7.2 通用收尾
+
+编译成功后还需向用户提示：
+
+- **x86 双架构验证**：提示用户在 x86 机器上验证编译未被破坏——执行 `cd $PROJECT_ROOT && go build -o /tmp/test_x86 ./...`（或项目的 x86 构建命令），确认 x86 编译不受影响。
+- **产物架构确认**：确认编译产物为 aarch64 架构——`file bin/app` 应输出 `ELF 64-bit LSB executable, ARM aarch64`。
+
+```bash
+# 确认产物架构
+file $PROJECT_ROOT/bin/<产物名>
+# 期望输出：ELF 64-bit LSB executable, ARM aarch64
+```
+
+---
+
+## 8. 快速检查清单
+
+编译验证阶段完成后，确认以下所有项均已完成：
+
+- [ ] 已确定正确的编译命令（含 GOOS=linux GOARCH=arm64 或等效参数）
+- [ ] 第 1 次编译已执行，日志已保存到 `$WORK_DIR/logs/build_1.log`
+- [ ] 若失败，已提取并分析关键错误信息
+- [ ] 遇到代码仓权限问题时，已向用户提供本地路径（未在服务器其他目录查找代码仓）
+- [ ] 已查询速查表 / migration-cases 案例库匹配已知问题（两级查询）
+- [ ] 每次修复均已记录到 `fix_history.txt`
+- [ ] 最终编译成功（退出码 0，无 `error:` 行）
+- [ ] 产物架构已确认为 aarch64（`file` 命令验证）
+- [ ] 已提示进行 x86 双架构兼容性验证
+- [ ] 涉及 Go 汇编迁移时，已完成或明确标记待验证的双架构运行/专项/性能检查，未将交叉编译通过等同于迁移完全验证
+- [ ] 已记录阶段 5 结束时间戳到 timeline.log
