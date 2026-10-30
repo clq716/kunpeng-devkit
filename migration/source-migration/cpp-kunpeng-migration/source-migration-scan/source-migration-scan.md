@@ -14,74 +14,43 @@
 
 源码扫描及配套原子能力均已集成在包含 `ai-migration` 可执行文件的 Kunpeng AI Migration Tool 中。本节统一通过 `${AI_MIGRATION_DIR}/ai-migration` 调用，不再定位、下载或维护独立扫描组件。
 
-阶段 4 开始前按以下顺序定位 AI Migration Tool：
+阶段 4 开始前运行工具包定位脚本：
 
 ```bash
-AI_MIGRATION_BIN=""
-
-# 1. 用户已提供的工具包目录
-if [[ -n "${AI_MIGRATION_DIR:-}" && -f "$AI_MIGRATION_DIR/ai-migration" ]]; then
-  AI_MIGRATION_BIN="$AI_MIGRATION_DIR/ai-migration"
-else
-  # 2. 本次工作目录中的 Kunpeng AI Migration Tool；多版本时优先取最高版本
-  AI_MIGRATION_BIN=$(find "$WORK_DIR" -maxdepth 3 -type f \
-    -path '*/DevKit-AI-Migration-Tool-*-Linux-Kunpeng/ai-migration' 2>/dev/null \
-    | sort -Vr | head -1 || true)
-  [[ -n "$AI_MIGRATION_BIN" ]] && AI_MIGRATION_DIR=$(dirname "$AI_MIGRATION_BIN")
-fi
+bash "$SKILL_DIR/source-migration-scan/scripts/ai_migration_tool.sh" --work-dir "$WORK_DIR"
 ```
 
-找到后，将 `ai-migration` 所在目录记录为 `AI_MIGRATION_DIR`，写入本次任务上下文，并验证源码迁移命令入口：
+脚本按 `/opt/kunpeng-migration/tools` → `$WORK_DIR`（多版本取最高版本）→ `source-migration-scan/assets/migration-tools.json` 中的 `download_url` 直链下载的顺序定位工具包，校验 `porting src-mig --help` 可用后将路径写入 `$WORK_DIR/reports/ai_migration_path.txt`，并向 stdout 输出一行 JSON 摘要：
+
+```json
+// 成功（exit 0）
+{"execution_status":"ready","source":"<opt_tools|work_dir|download|user|archive>","ai_migration_dir":"<工具包目录绝对路径>","binary":"<ai-migration可执行文件绝对路径>","path_file":"<ai_migration_path.txt绝对路径>"}
+// 失败（exit 非 0）
+{"execution_status":"failed","error_code":"<退出码>","error":"<失败原因说明>","portal":"<DevKit下载门户URL>"}
+```
+
+后续步骤调用前先加载路径配置：
 
 ```bash
-[[ -n "${AI_MIGRATION_DIR:-}" && -f "$AI_MIGRATION_DIR/ai-migration" ]] || exit 1
-chmod +x "${AI_MIGRATION_DIR}/ai-migration" 2>/dev/null || true
-"${AI_MIGRATION_DIR}/ai-migration" porting src-mig --help
-export AI_MIGRATION_DIR
-mkdir -p "$WORK_DIR/reports"
-printf 'AI_MIGRATION_DIR=%q\nAI_MIGRATION_BIN=%q\n' \
-  "$AI_MIGRATION_DIR" "$AI_MIGRATION_DIR/ai-migration" \
-  > "$WORK_DIR/reports/ai_migration_path.txt"
+source "$WORK_DIR/reports/ai_migration_path.txt"
 ```
 
-后续步骤若发现 `AI_MIGRATION_DIR` 未设置，先执行 `source "$WORK_DIR/reports/ai_migration_path.txt"`，再调用 `${AI_MIGRATION_DIR}/ai-migration`。
-
-若本地没有工具包，先使用下方默认配置自动尝试一次直链下载（下载命令自身的重试不计为多次决策），不先打断用户确认。配置值由任务上下文或同名环境变量提供，环境变量未提供时使用以下默认值：
-
-```bash
-AI_MIGRATION_TOOL_VERSION="${AI_MIGRATION_TOOL_VERSION:-26.2.T5}"
-AI_MIGRATION_TOOL_DOWNLOAD_BASE="${AI_MIGRATION_TOOL_DOWNLOAD_BASE:-https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit}"
-```
-
-ARM64 工具包下载 URL 为：
-
-```text
-${AI_MIGRATION_TOOL_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${AI_MIGRATION_TOOL_VERSION}/DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-Kunpeng.tar.gz
-```
-
-其中 `AI_MIGRATION_TOOL_VERSION` **仅用于拼装下载 URL**；本地定位必须使用 `*` 通配，不因配置版本号排除已经安装的其他版本。按 `$SKILL_DIR/source-migration-scan/references/ai-migration-tool.md` 第 3 节的步骤直接尝试配置版本直链；直链下载、解压或校验失败后，才向用户说明失败原因和影响并提问。用户确认后，才可重试直链或到 DevKit 下载门户 `https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew` 手动选择对应架构与版本，并记录实际文件名和版本。
-
-默认直链失败后，必须先向用户提问：
+默认直链下载、解压或校验失败时（脚本返回非 0 并输出失败原因），向用户说明原因并提问：
 
 ```
-question: "默认 AI Migration Tool 直链下载失败，如何继续阶段 4 扫描？"
+question: "默认 AI Migration Tool 直链下载失败，如何继续阶段 4 扫描？（若本地已有工具包目录或压缩包，请选 Other/其他，在自定义输入中给出路径）"
 options:
-  - id: provide_path   label: "我知道路径，手动提供 AI Migration Tool 路径"
   - id: download       label: "确认重试或手动下载 AI Migration Tool"
   - id: abort          label: "中止阶段 4"
 ```
 
 按用户选择处理：
 
-- **provide\_path**：用户给出包含 `ai-migration` 的工具包目录后，设置 `AI_MIGRATION_DIR`，先验证 `porting src-mig --help`，验证成功后再写入 `$WORK_DIR/reports/ai_migration_path.txt`；验证失败则回到本提问。
-- **download**：读取 `$SKILL_DIR/source-migration-scan/references/ai-migration-tool.md`，按用户确认重试默认直链，或指导用户从下载门户取得 `Linux-Kunpeng` 工具包后放入工作目录，再按其中步骤解压和校验；工具包就绪后直接进入 4.1.2。
+- **provide\_path**（自定义输入）：用户提供包含 `ai-migration` 的目录或 `.tar.gz` 压缩包后，传入 `--tool-dir <目录>` 或 `--archive <tar.gz路径>` 重新执行脚本，脚本将其保存到 `/opt/kunpeng-migration/tools` 下并完成校验与路径写入；校验失败则回到本提问。
+- **download**：用户确认重试时重新执行脚本；若用户从 DevKit 下载门户 `https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew` 手动下载了 `Linux-Kunpeng` 工具包，传入 `--archive <tar.gz路径>` 执行脚本，解压保存到 `/opt/kunpeng-migration/tools` 下并完成校验，就绪后进入 4.1.2。
 - **abort**：终止阶段 4，不进入 4.2。
 
-#### 4.1.1.1 AI Migration Tool 下载与校验
-
-本步骤只负责获取并验证**包含 `ai-migration` 的 Linux-Kunpeng 工具包**。工具包就绪后即可直接执行 `porting src-mig`，无需额外下载扫描组件。报告汇总、摘要读取和 KSL 安装继续使用工具包提供的 `source-migration` 原子命令。
-
-#### 4.1.1.2 AI Migration Tool 命令接口
+#### 4.1.1.1 AI Migration Tool 命令接口
 
 源码扫描调用格式：
 
@@ -253,7 +222,7 @@ SCAN_RC=${PIPESTATUS[0]}
 > 1. 4.2.0-prelude（确定 AVX/MKL 替代策略）— 须最先完成，读取阶段 2 用户决策，确定后续 4.2.0~4.2.5 采用的替代方案
 > 2. 4.2.0（安装 avx2ki KSL 库）— **仅当报告中存在 `INTRINSICS_LIBRARY`（avx2ki_option）或 `INTRINSICS` 类型的 Rule 级别问题，且用户在阶段 2 选择鲲鹏方案 KSL/avx2ki 时执行**；若用户选择开源 NEON 方案则跳过 KSL 安装，改走 4.2.0-alt
 > 3. 4.2.1（aarch64 全局编译选项）— 编译前必做基础配置
-> 4. 4.2.2 ~ 4.2.9 按 DevKit 扫描报告逐条处理源码问题（Rule 级别优先）
+> 4. 4.2.2 ~ 4.2.7 按 DevKit 扫描报告逐条处理源码问题（Rule 级别优先）
 
 ***
 

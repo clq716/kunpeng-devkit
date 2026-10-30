@@ -22,7 +22,7 @@ migration-precheck/scripts/run-precheck.sh
 → 合并准备状态
 → License 检查
 → DevKit 解析
-→ JDK/Vineflower 解析
+→ JDK 解析
 → SQL Analysis 解析
 → 最终校验与报告
 ```
@@ -49,6 +49,8 @@ tmp/            临时文件
 - `OFFICIAL`：从计划中的 HTTPS `download_url` 下载；
 - `MANUAL`：只检查 `local_path`，缺失时返回待上传状态。
 
+AI-Migration 工具包（`devKit-ai-migration-tool`）在上述准备之前先查全局 TOOLS 手工上传目录 `/opt/kunpeng-migration/tools/<file_name>`（固定路径精确文件名匹配）：命中即复制到 `tools/packages/<package-id>/` 作为工作副本；目录由用户手工创建和维护，预检只查找、不创建；目录不存在时跳过该层。离线或下载失败时，预检提示用户把包放入该目录后重新执行预检。其他工具包与目标组件不使用该目录，保持原有准备方式。
+
 工具包中的 `ARCHIVE` 类型展开到 `tools/unpacked/<package-id>/`；`FILE` 类型直接从 `tools/packages/<package-id>/` 使用。工作副本路径不回写计划。
 
 ## 工具解析
@@ -56,7 +58,7 @@ tmp/            临时文件
 预检只从计划声明并已准备的工具包中解析工具：
 
 - AI Migration Tool → `tools/bin/ai-migration`；
-- JDK/Vineflower → `tools/runtime/jdk`、`tools/lib/vineflower-1.12.jar`、`tools/bin/vineflower-java`；
+- JDK → `tools/runtime/jdk`、`tools/bin/vineflower-java`；
 - SQL Analysis → `tools/lib/sql-analysis.jar`。
 
 Java 应用迁移需要的 JDK 必须来自 `migration_tools[]`，不使用系统 PATH、`JAVA_HOME` 或中间件阶段安装的 JDK 代替。

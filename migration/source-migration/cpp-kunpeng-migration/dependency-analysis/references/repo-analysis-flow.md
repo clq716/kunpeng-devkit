@@ -60,6 +60,8 @@ grep -rn "wget\|curl" "$REPO_PATH"/*.sh "$REPO_PATH"/scripts/ 2>/dev/null
 grep -rn "yum install\|apt-get install\|apt install" "$REPO_PATH"/*.sh "$REPO_PATH"/scripts/ 2>/dev/null
 ```
 
+> `thirdparty/`、`third_party/`、`deps/` 等工程目录下常遗留未被构建配置加载、源码也未引用的闲置依赖包，将其从 `deps_list` 中剔除，不进入后续探测与报告。
+
 ---
 
 ### Step 3：对 deps_list 执行 ARM 兼容性探测
@@ -79,7 +81,7 @@ grep -rn "yum install\|apt-get install\|apt install" "$REPO_PATH"/*.sh "$REPO_PA
 
 加载 [compat-and-binary-detect.md](compat-and-binary-detect.md) 第二部分，对 `$REPO_PATH` 执行：
 
-1. 扫描仓库内置 `.so`/`.a`/可执行文件
+1. 扫描仓库内置 `.so`/`.a`/可执行文件（排除 `thirdparty/` 等目录下未被构建配置加载的闲置组件包）
 2. `file` 命令判断架构（x86-64 / aarch64 / ARM32 等）
 3. 对所有 x86 架构二进制执行四级源码溯源
 4. 同时检查脚本下载的 RPM 包是否有对应 `.spec` 文件（`find $REPO_PATH -name "*.spec"`）

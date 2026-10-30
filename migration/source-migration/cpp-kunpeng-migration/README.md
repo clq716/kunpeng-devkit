@@ -20,6 +20,7 @@
 - [输出产物](#输出产物)
 - [常见问题](#常见问题)
 - [Skill 目录结构](#skill-目录结构)
+- [参考资源](#参考资源)
 
 ---
 
@@ -231,7 +232,7 @@ Skill 启动后会自动按六阶段流程执行。**关键交互点在阶段 3*
 
 ## 输出产物
 
-Skill 会在 workspace 根目录同级创建专用工作目录（不污染源码树），目录名为 `<workspace>-arm-migration`。迁移完成后，最终交付物保存在其中的 `output/` 下：
+Skill 使用固定任务根目录 `/opt/kunpeng-migration/source-migration/cpp-kunpeng-migration/tasks`，每次迁移按 `<项目名>-<YYYYMMDD-HHMMSS>` 新建独立 taskId 子目录，启动时先把源码目录完整复制到该任务下的 `source/`，迁移全程只在副本上进行（原始源码目录不改动）。中断后可选择继续原 taskId 或新建任务。迁移完成后，最终交付物保存在任务目录的 `output/` 下：
 
 | 文件 | 说明 |
 |------|------|
@@ -250,7 +251,7 @@ Skill 会在 workspace 根目录同级创建专用工作目录（不污染源码
 
 ### Q: AI Migration Tool 未安装怎么办？
 
-阶段 4 扫描前会先检查用户提供的 `AI_MIGRATION_DIR`，再查找工作目录中的 Kunpeng 工具包。均未找到时，Skill 会先按默认配置自动尝试 AI Migration Tool 直链下载；只有直链下载、解压或校验失败后，才通过 `AskUserQuestion` 让你选择：手动提供已有路径 / 重试或手动下载工具包 / 中止。工具包就绪后，直接通过 `${AI_MIGRATION_DIR}/ai-migration porting src-mig` 执行源码扫描，不再执行额外的扫描组件下载步骤。
+阶段 4 扫描前通过 `scripts/ai_migration_tool.sh` 定位工具包：先检查 `/opt/kunpeng-migration/tools`，再检索工作目录 `$WORK_DIR`；均未找到时按 `source-migration-scan/assets/migration-tools.json` 中的地址自动直链下载。若下载或校验失败，再通过 `AskUserQuestion` 让你选择：手动提供工具包（将保存到 `/opt/kunpeng-migration/tools` 下）/ 重试或手动下载工具包 / 中止。工具包就绪后，直接通过 `${AI_MIGRATION_DIR}/ai-migration porting src-mig` 执行源码扫描，不再执行额外的扫描组件下载步骤。
 
 ### Q: 私有仓库依赖无 ARM 版本怎么办？
 
@@ -265,6 +266,8 @@ cpp-kunpeng-migration/
 ├── SKILL.md                                          # 主控入口（六阶段流程编排）
 ├── README.md                                         # 使用说明
 ├── prompt.md                                         # 提示词模板
+├── assets/
+│   └── migration-state-template.json                 # 迁移状态文件模板（migration-state.json）
 ├── environment-prepare/                              # 阶段 1 子 Skill：环境检测与准备
 │   ├── environment-prepare.md
 │   ├── references/
@@ -272,6 +275,8 @@ cpp-kunpeng-migration/
 │   │   ├── bazel-handling.md                         # Bazel 构建系统处理
 │   │   ├── blade-handling.md                         # Blade 构建系统处理
 │   │   └── protobuf-version-check.md                 # protobuf 版本核对
+│   ├── scripts/
+│   │   └── check_environment.py                      # 环境及构建工具检测脚本
 │   └── assets/
 │       ├── environment-check-report-template.md      # 环境检测报告模板
 │       └── pending-items-template.md                 # 待确认项模板
@@ -287,8 +292,11 @@ cpp-kunpeng-migration/
 │       └── report-template-example.md                # 报告输出模板
 ├── source-migration-scan/                            # 阶段 4 子 Skill：源码迁移扫描与适配
 │   ├── source-migration-scan.md                      # 完整扫描 + 适配流程
-│   ├── references/
-│   │   ├── ai-migration-tool.md                      # AI Migration Tool 获取与调用说明
+│   ├── assets/
+│   │   └── migration-tools.json                      # AI Migration Tool 下载地址配置
+│   ├── scripts/
+│   │   └── ai_migration_tool.sh                      # AI Migration Tool 定位与下载脚本
+│   └── references/
 │   │   ├── build-system-flags.md                     # 构建系统编译标志适配
 │   │   ├── inline-asm-migration.md                   # 内联汇编迁移
 │   │   ├── intrinsics-migration.md                   # intrinsics 指令迁移

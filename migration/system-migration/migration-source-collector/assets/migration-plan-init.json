@@ -22,17 +22,16 @@
             "status": "UNKNOWN",
             "probe_url": ""
         },
-        "migration_work_dir": "/opt/kunpeng-migration/work",
+        "migration_work_dir": "/opt/kunpeng-migration/system_migration/work",
         "free_space_bytes": 0,
         "migration_tools": [
             {
                 "id": "devKit-ai-migration-tool",
                 "package_name": "DevKit AI Migration Tool",
-                "version": "26.1.RC1",
+                "version": "26.3.T1",
                 "type": "ARCHIVE",
-                "file_name": "DevKit-AI-Migration-Tool-26.2.RC1-Linux-Kunpeng.tar.gz",
+                "file_name": "DevKit-AI-Migration-Tool-26.3.T1-Linux-Kunpeng.tar.gz",
                 "download_url": "https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit/Kunpeng%20DevKit%2026.2.T5/DevKit-AI-Migration-Tool-26.2.T5-Linux-Kunpeng.tar.gz",
-                "local_path": null,
                 "tools": [
                     {
                         "name": "ai-migration"
@@ -44,21 +43,7 @@
                 "status": "PENDING_DOWNLOAD"
             },
             {
-                "id": "vineflower",
-                "package_name": "Vineflower",
-                "version": "1.12.0",
-                "type": "FILE",
-                "file_name": "vineflower-1.12.0.jar",
-                "download_url": "https://repo1.maven.org/maven2/org/vineflower/vineflower/1.12.0/vineflower-1.12.0.jar",
-                "local_path": null,
-                "tools": [
-                    {
-                        "name": "Vineflower 1.12"
-                    }
-                ],
-                "status": "PENDING_DOWNLOAD"
-            },
-            {
+
                 "id": "jdk",
                 "package_name": "JDK",
                 "version": "17",

@@ -7,7 +7,7 @@
 `run_migration.sh` 等全部 `.sh` 脚本（含 `scripts/lib/common.sh`、`scripts/run_handoff.sh`）均部署在 DevKit 工具包内（预检按 plan 的 `migration_tools` 下载解包，完整路径见下方命令）；本仓库 `middleware-migration/` 只维护 `scripts/lib/*.py`、`config/`、`reference/`（见文末"本仓库维护文件"），运行前复制到包内对应位置：
 
 ```bash
-MW_PKG_DIR="$MIGRATION_WORK_DIR/tools/unpacked/<devkit_id>/expanded/<devkit_pkg>/toolscript/migration-target-execution/middleware-migration"
+MW_PKG_DIR="$MIGRATION_WORK_DIR/tools/unpacked/<devkit_id>/expanded/<devkit_pkg>/script/system_migration/migration-target-execution/middleware-migration"
 REPO_MW_DIR="<执行skill的工作区根目录>/migration/system-migration/migration-target-execution/middleware-migration"  # 即当前skill检出的仓库根目录
 cp -f "$REPO_MW_DIR"/scripts/lib/*.py "$MW_PKG_DIR/scripts/lib/"
 cp -rf "$REPO_MW_DIR"/config "$MW_PKG_DIR"/

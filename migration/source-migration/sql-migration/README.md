@@ -26,6 +26,13 @@
 
 源数据库和目标数据库必须由用户明确提供，不能根据源码、依赖或 JDBC 配置自行推断。
 
+## SQL 场景目录
+
+- 固定共享包仓：`/opt/kunpeng-migration/source_migration/sql-migration/packages/`，用于复用 DevKit/JDK 下载包和展开目录。
+- 全局 TOOLS 手工上传区：`/opt/kunpeng-migration/tools/`（用户自建；上传与 JSON `file_name` 同名的原始包；目录不存在时准备脚本安静跳过该层）。
+- 默认任务目录：`/opt/kunpeng-migration/source_migration/sql-migration/tasks/<任务目录>/`，存放本次迁移的工作文件与报告。
+- 依赖版本和下载地址维护在 `assets/migration-plan-tool.json`。准备脚本按"全局 TOOLS → 固定包仓 → JSON 下载地址"三级获取，下载落固定包仓；下载失败会提示全局 TOOLS 目录的上传路径。
+
 ## 主要输出
 
 - `sql-migration-result.json`：SQL 迁移结果。

@@ -53,7 +53,7 @@
       "type": "WARN-X86-NATIVE-SO",
       "file": "libs/librender_x86_64.so",
       "original_cmd": "COPY libs/librender_x86_64.so /usr/lib/librender.so",
-      "evidence_source": "devkit-pkg-mig:/tmp/pkg_mig_reports/<name>.json 或 fallback-file:<file输出摘要>",
+      "evidence_source": "devkit-pkg-mig:${WORK_DIR}/tmp/pkg_mig_reports/<name>.json 或 fallback-file:<file输出摘要>",
       "impact": "x86_64 native .so 未迁移，相关功能不可用",
       "action_required": "提供 aarch64 版本并更新 COPY 路径"
     }

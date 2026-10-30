@@ -311,7 +311,7 @@ load_host() {
   IDENTITY_FILE=$(host_get "$HOST_ID" identity_file "$HOSTS_FILE" '')
   CREDENTIAL_ID=$(host_get "$HOST_ID" credential_id "$HOSTS_FILE" '')
   REMOTE_PRIVILEGE=$(host_get "$HOST_ID" privilege "$HOSTS_FILE" direct)
-  REMOTE_STAGING_ROOT=$(host_get "$HOST_ID" remote_staging_root "$HOSTS_FILE" /opt/kunpeng-migration/collection/remote)
+  REMOTE_STAGING_ROOT=$(host_get "$HOST_ID" remote_staging_root "$HOSTS_FILE" /opt/kunpeng-migration/system_migration/collection/remote)
   CREDENTIAL_STORE=$(global_get CREDENTIAL_STORE "$HOSTS_FILE" '')
   CREDENTIAL_GPG_RECIPIENT=$(global_get CREDENTIAL_GPG_RECIPIENT "$HOSTS_FILE" '')
 
@@ -658,6 +658,8 @@ run_ssh() {
       -o StrictHostKeyChecking=accept-new \
       -o PreferredAuthentications=password,keyboard-interactive \
       -o PubkeyAuthentication=no \
+      -o NumberOfPasswordPrompts=1 \
+      -o ConnectTimeout=30 \
       "$REMOTE_USER@$REMOTE_ADDRESS" "$remote_command"
   elif [ -n "$IDENTITY_FILE" ]; then
     ssh -p "$REMOTE_PORT" \
@@ -696,6 +698,8 @@ run_scp() {
       -o StrictHostKeyChecking=accept-new \
       -o PreferredAuthentications=password,keyboard-interactive \
       -o PubkeyAuthentication=no \
+      -o NumberOfPasswordPrompts=1 \
+      -o ConnectTimeout=30 \
       "$local_source" "$REMOTE_USER@$REMOTE_ADDRESS:$remote_target"
   elif [ -n "$IDENTITY_FILE" ]; then
     scp -P "$REMOTE_PORT" \
@@ -762,6 +766,70 @@ write_remote_state() {
   chmod 600 "$state_file" 2>/dev/null || true
 }
 
+# Only source-side shell modules are distributed; discovery.py runs on the Agent.
+source_shell_modules() {
+  printf '%s\n' collect.sh collect-artifacts.sh collect-versions.sh supplement.sh export-db.sh
+  # New raw-fact collectors must use this prefix (or be added to the list above).
+  for source_module in "$SCRIPT_DIR"/collect-*.sh; do
+    [ -f "$source_module" ] || continue
+    case "${source_module##*/}" in collect-artifacts.sh|collect-versions.sh) continue ;; esac
+    printf '%s\n' "${source_module##*/}"
+  done
+  for source_module in component-rules.sh component-rules.tsv; do
+    [ ! -e "$SCRIPT_DIR/$source_module" ] || printf '%s\n' "$source_module"
+  done
+}
+
+# summary remains the legacy sentinel; integrity is checked on the entire snapshot.
+validate_raw_facts() {
+  facts_run=$1
+  [ -s "$facts_run/details/internal/scan-results/summary.txt" ] &&
+    [ ! -L "$facts_run/details/internal/scan-results/summary.txt" ]
+}
+
+validate_sync_archive() {
+  python3 - "$1" "$2" <<'PYARCHIVE'
+import sys
+import tarfile
+from pathlib import PurePosixPath
+try:
+    with tarfile.open(sys.argv[1], 'r:gz') as archive:
+        for member in archive:
+            path = PurePosixPath(member.name)
+            if (path.is_absolute() or '..' in path.parts or not path.parts or
+                    path.parts[0] != sys.argv[2] or
+                    not (member.isfile() or member.isdir())):
+                raise ValueError('unsafe archive member: ' + member.name)
+except (OSError, ValueError, tarfile.TarError) as exc:
+    print(str(exc), file=sys.stderr)
+    sys.exit(1)
+PYARCHIVE
+}
+
+# A supplement sync must not replace Agent-owned interpretation or the business plan.
+# Preserve only for the same live session, never for a new collect/import run.
+preserve_agent_state() {
+  previous_run=$1
+  incoming_run=$2
+  for local_parent in "$previous_run" "$previous_run/details" \
+    "$previous_run/details/internal" "$previous_run/details/internal/scan-results"; do
+    [ ! -L "$local_parent" ] || return 1
+  done
+  for agent_path in migration-plan.json collection-report.md \
+    details/internal/architecture-summary.json details/internal/scan-results/discovery; do
+    # Source data is never authoritative for Agent-owned paths, even when no
+    # previous local copy exists. Incoming archives have already rejected links.
+    rm -rf "$incoming_run/$agent_path" || return 1
+    [ ! -L "$previous_run/$agent_path" ] || return 1
+    [ -e "$previous_run/$agent_path" ] || continue
+    if [ -d "$previous_run/$agent_path" ]; then
+      [ -z "$(find "$previous_run/$agent_path" -type l -print)" ] || return 1
+    fi
+    mkdir -p "$(dirname "$incoming_run/$agent_path")" || return 1
+    cp -R "$previous_run/$agent_path" "$incoming_run/$agent_path" || return 1
+  done
+}
+
 state_get() {
   state_key=$1
   state_file=$2
@@ -789,26 +857,46 @@ sync_remote_run() {
   mkdir -p "$sync_temp_root" || die "Cannot create temporary sync directory" 5
   prefix=$(privilege_prefix)
   sync_parent=${sync_remote_run%/*}
-  remote_sha256=$(run_ssh "${prefix}tar -czf - -C $sync_parent $sync_run_name | if command -v sha256sum >/dev/null 2>&1; then sha256sum | awk '{print \$1}'; elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 | awk '{print \$NF}'; elif command -v shasum >/dev/null 2>&1; then shasum -a 256 | awk '{print \$1}'; else exit 127; fi") || {
+  # Hash and transfer the SAME immutable archive, not two separately generated
+  # streams (gzip timestamps and live fact updates can differ between streams).
+  sync_remote_archive="$sync_parent/.${sync_run_name}.sync.$$.tar.gz"
+  remote_sha256=$(run_ssh "umask 077; ${prefix}tar -czf $sync_remote_archive -C $sync_parent $sync_run_name && if command -v sha256sum >/dev/null 2>&1; then ${prefix}sha256sum $sync_remote_archive | awk '{print \$1}'; elif command -v openssl >/dev/null 2>&1; then ${prefix}openssl dgst -sha256 $sync_remote_archive | awk '{print \$NF}'; elif command -v shasum >/dev/null 2>&1; then ${prefix}shasum -a 256 $sync_remote_archive | awk '{print \$1}'; else exit 127; fi") || {
     remove_local_managed_path "$sync_temp_root" "$sync_local_output"
+    run_ssh "${prefix}rm -f $sync_remote_archive" >/dev/null 2>&1 || true
     die "Cannot calculate remote result SHA-256" 5
   }
-  if ! run_ssh "${prefix}tar -czf - -C $sync_parent $sync_run_name" > "$sync_archive"; then
+  if ! run_ssh "${prefix}cat $sync_remote_archive" > "$sync_archive"; then
+    run_ssh "${prefix}rm -f $sync_remote_archive" >/dev/null 2>&1 || true
     remove_local_managed_path "$sync_temp_root" "$sync_local_output"
     die "Remote result transfer failed" 5
   fi
+  run_ssh "${prefix}rm -f $sync_remote_archive" >/dev/null || {
+    remove_local_managed_path "$sync_temp_root" "$sync_local_output"
+    die "Cannot remove remote transfer snapshot" 5
+  }
   local_sha256=$(hash_file "$sync_archive")
   if [ -z "$local_sha256" ] || [ "$remote_sha256" != "$local_sha256" ]; then
     remove_local_managed_path "$sync_temp_root" "$sync_local_output"
     die "Remote result SHA-256 verification failed" 5
   fi
-  if ! tar -xzf "$sync_archive" -C "$sync_temp_root"; then
+  if ! validate_sync_archive "$sync_archive" "$sync_run_name" ||
+     ! tar -xzf "$sync_archive" -C "$sync_temp_root"; then
     remove_local_managed_path "$sync_temp_root" "$sync_local_output"
     die "Transferred result extraction failed" 5
   fi
-  if [ ! -s "$sync_temp_run/details/internal/scan-results/summary.txt" ]; then
+  if ! validate_raw_facts "$sync_temp_run"; then
     remove_local_managed_path "$sync_temp_root" "$sync_local_output"
     die "Transferred result is incomplete" 5
+  fi
+  if [ "${PRESERVE_AGENT_STATE:-false}" = true ]; then
+    if [ -L "$sync_local_run" ]; then
+      remove_local_managed_path "$sync_temp_root" "$sync_local_output"
+      die "Local run must not be a symlink" 5
+    fi
+    preserve_agent_state "$sync_local_run" "$sync_temp_run" || {
+      remove_local_managed_path "$sync_temp_root" "$sync_local_output"
+      die "Cannot preserve Agent discovery state before synchronization" 5
+    }
   fi
   if [ -e "$sync_local_run" ]; then
     mv "$sync_local_run" "$sync_backup" || {
@@ -840,8 +928,9 @@ collect_remote() {
   has_cmd tar || die "tar is required on the control host" 3
   preflight_remote
 
-  for required_script in collect.sh collect-artifacts.sh collect-versions.sh supplement.sh export-db.sh; do
-    [ -r "$SCRIPT_DIR/$required_script" ] || die "Missing required script: $required_script" 3
+  for required_script in $(source_shell_modules); do
+    [ -r "$SCRIPT_DIR/$required_script" ] && [ ! -L "$SCRIPT_DIR/$required_script" ] ||
+      die "Missing or symlink source module: $required_script" 3
   done
   local_arch=$(uname -m 2>/dev/null || echo unknown)
   REMOTE_STAGING_DIR="$REMOTE_STAGING_ROOT/$HOST_ID"
@@ -868,7 +957,7 @@ collect_remote() {
 
   prefix=$(privilege_prefix)
   run_ssh "${prefix}rm -rf $REMOTE_STAGING_DIR && ${prefix}mkdir -p $REMOTE_STAGING_DIR/work $REMOTE_STAGING_DIR/logs $REMOTE_STAGING_DIR/runs && ${prefix}chown -R $REMOTE_USER $REMOTE_STAGING_DIR && chmod 700 $REMOTE_STAGING_DIR" >/dev/null || die "Cannot create remote staging directory" 4
-  for upload_script in collect.sh collect-artifacts.sh collect-versions.sh supplement.sh export-db.sh; do
+  for upload_script in $(source_shell_modules); do
     run_scp "$SCRIPT_DIR/$upload_script" "$REMOTE_STAGING_DIR/work/$upload_script" >/dev/null || die "Cannot upload $upload_script" 4
   done
   run_scp "$temp_root/collector.env" "$REMOTE_STAGING_DIR/work/collector.env" >/dev/null || die "Cannot upload collector config" 4
@@ -914,7 +1003,7 @@ supplement_remote() {
   run_scp "$PLAN_FILE" "$REMOTE_STAGING_DIR/work/supplement-plan.tsv" >/dev/null || die "Cannot upload supplement plan" 4
   prefix=$(privilege_prefix)
   run_ssh "${prefix}sh $REMOTE_STAGING_DIR/work/supplement.sh --config $REMOTE_STAGING_DIR/work/collector.env --run-dir $REMOTE_RUN_DIR --plan $REMOTE_STAGING_DIR/work/supplement-plan.tsv" >/dev/null || die "Remote supplemental collection failed" 5
-  synced_run=$(sync_remote_run "$REMOTE_RUN_DIR" "$LOCAL_OUTPUT") || exit $?
+  synced_run=$(PRESERVE_AGENT_STATE=true sync_remote_run "$REMOTE_RUN_DIR" "$LOCAL_OUTPUT") || exit $?
   [ "$synced_run" = "$RUN_DIR" ] || die "Session local path does not match synchronized path" 5
   write_remote_state "$RUN_DIR" "$REMOTE_RUN_DIR" "$REMOTE_STAGING_DIR" "$LOCAL_OUTPUT"
   AUTH_PASSWORD=
@@ -926,7 +1015,7 @@ sync_session() {
   require_hosts_file
   require_work_path "$RUN_DIR" runs "Local run directory"
   load_session_host
-  synced_run=$(sync_remote_run "$REMOTE_RUN_DIR" "$LOCAL_OUTPUT") || exit $?
+  synced_run=$(PRESERVE_AGENT_STATE=true sync_remote_run "$REMOTE_RUN_DIR" "$LOCAL_OUTPUT") || exit $?
   [ "$synced_run" = "$RUN_DIR" ] || die "Session local path does not match synchronized path" 5
   write_remote_state "$RUN_DIR" "$REMOTE_RUN_DIR" "$REMOTE_STAGING_DIR" "$LOCAL_OUTPUT"
   AUTH_PASSWORD=
@@ -947,6 +1036,22 @@ cleanup_remote() {
   esac
   [ "${REMOTE_RUN_DIR%/*}" = "$REMOTE_STAGING_DIR/runs" ] ||
     die "Remote run directory is outside the managed staging directory" 2
+  # Final transfer must succeed before deleting source evidence. This also catches
+  # a previous supplement that succeeded remotely but failed during transfer.
+  synced_run=$(PRESERVE_AGENT_STATE=true sync_remote_run "$REMOTE_RUN_DIR" "$LOCAL_OUTPUT") || exit $?
+  [ "$synced_run" = "$RUN_DIR" ] || die "Cleanup synchronization path mismatch" 5
+  write_remote_state "$RUN_DIR" "$REMOTE_RUN_DIR" "$REMOTE_STAGING_DIR" "$LOCAL_OUTPUT"
+  if [ -d "$RUN_DIR/details/internal/scan-results/discovery" ]; then
+    [ -r "$SCRIPT_DIR/discovery.py" ] || die "Agent discovery tool is missing" 3
+    python3 "$SCRIPT_DIR/discovery.py" build --run-dir "$RUN_DIR" >/dev/null ||
+      die "Cannot rebuild discovery after the final source synchronization" 3
+    python3 "$SCRIPT_DIR/discovery.py" validate --run-dir "$RUN_DIR" --final >/dev/null ||
+      die "Discovery must be rebuilt, analyzed and confirmed after the final sync before cleanup" 3
+  fi
+  # Also protect legacy runs: the source is retained until plan/path/size/hash
+  # validation succeeds, not merely until discovery interpretation is complete.
+  sh "$SCRIPT_DIR/package.sh" --run-dir "$RUN_DIR" --validate-discovery-only >/dev/null ||
+    die "Pre-cleanup delivery validation failed; preserve source evidence and repair local results" 3
   prefix=$(privilege_prefix)
   run_ssh "${prefix}rm -rf $REMOTE_RUN_DIR $REMOTE_STAGING_DIR" >/dev/null ||
     die "Cannot clean remote collection directories" 5
@@ -960,7 +1065,7 @@ cleanup_remote() {
 
 import_readable() {
   [ -d "$SOURCE_RUN_DIR" ] || die "--source-run-dir must be readable" 2
-  [ -s "$SOURCE_RUN_DIR/details/internal/scan-results/summary.txt" ] || die "Source run directory is incomplete" 2
+  validate_raw_facts "$SOURCE_RUN_DIR" || die "Source run directory is incomplete" 2
   [ -n "$LOCAL_OUTPUT" ] || die "--local-output is required" 2
   case "$LOCAL_OUTPUT" in /*) ;; *) die "--local-output must be an absolute Agent-side directory" 2 ;; esac
   prepare_work_dir_from_output
@@ -976,11 +1081,14 @@ import_readable() {
   import_backup="$LOCAL_OUTPUT/.${source_name}.previous.$$"
   [ ! -e "$import_temp_root" ] || remove_local_managed_path "$import_temp_root" "$LOCAL_OUTPUT"
   mkdir -p "$import_temp_root" || die "Cannot create temporary import directory" 3
-  if ! tar -cf - -C "$source_parent" "$source_name" | tar -xf - -C "$import_temp_root"; then
+  import_archive="$import_temp_root/$source_name.tar.gz"
+  if ! COPYFILE_DISABLE=1 tar -czf "$import_archive" -C "$source_parent" "$source_name" ||
+     ! validate_sync_archive "$import_archive" "$source_name" ||
+     ! tar -xzf "$import_archive" -C "$import_temp_root"; then
     remove_local_managed_path "$import_temp_root" "$LOCAL_OUTPUT"
     die "Readable result import failed" 3
   fi
-  [ -s "$import_temp_run/details/internal/scan-results/summary.txt" ] || {
+  validate_raw_facts "$import_temp_run" || {
     remove_local_managed_path "$import_temp_root" "$LOCAL_OUTPUT"
     die "Imported result is incomplete" 3
   }

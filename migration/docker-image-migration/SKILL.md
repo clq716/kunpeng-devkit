@@ -24,7 +24,7 @@ metadata:
 
 - **单一事实来源**：全局调度、告警和失败规则以 `SKILL.md` 为准；场景文件只定义该场景特有的阶段和动作
 
-- **非侵入式探测**：不在 x86_64 机器上执行系统级变更（安装系统软件、修改系统配置、改写软件源等）；需要运行 x86_64 容器的采集/扫描操作统一通过工作目录中的 `ai-migration` 预编译二进制经 SSH 远程调用（`${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`），**不用 `python3` 直接运行脚本**；需要系统级变更时必须先获得用户明确确认
+- **非侵入式探测**：不在 x86_64 机器上执行系统级变更（安装系统软件、修改系统配置、改写软件源等）；需要运行 x86_64 容器的采集/扫描操作统一通过场景包仓（或全局 TOOLS 来源）解压目录中的 `ai-migration` 预编译二进制经 SSH 远程调用（`${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`），**不用 `python3` 直接运行脚本**；需要系统级变更时必须先获得用户明确确认
 
 - **系统环境变更确认**：任何对宿主机（ARM64 主控端或 x86_64 远程采集机）系统环境的变更操作，**执行前必须交互式请求用户确认，未确认前不得执行**。包括但不限于：
 
@@ -38,7 +38,7 @@ metadata:
   确认时须向用户展示：① 拟执行的具体命令 ② 变更影响范围 ③ 不执行的后果。用户可选择：确认执行 / 拒绝并手动处理 / 跳过（接受相应功能受限）。
   **以下操作不视为系统环境变更，无需单独确认**：Docker 容器内操作（`docker run`/`docker build`/`docker cp` 等产生的容器内变更）、Skill 工作目录下的文件读写（报告、Dockerfile、采集产物等）。
 
-- **有证据才判定**：所有失败判定都必须附证据，失败前必须先检索 `references/build_knowledge_reference.md`
+- **有证据才判定**：所有失败判定都必须附证据，失败前必须先检索 `references/build_knowledge_reference.md`。检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取。
 
 - **批量调度边界**：批量模式只能由 `scripts/batch_migrate.py` 创建和管理 Worker 执行单元。每个 Worker 在运行期间只绑定一个镜像任务和一个短生命周期执行单元（Agent CLI 进程）；任务结束、失败、超时或取消后，该执行单元必须退出，控制器完成报告校验后该 Worker 才能处理下一个任务。Skill 与任务内 Agent 均不得自行将多个镜像交给同一执行单元处理，也不得自行创建跨任务执行单元。
 
@@ -283,37 +283,68 @@ BUILD_NET_CTX:
 
 ## 操作准备
 
-门禁全部通过后，按本节完成工具定位和远程采集机准备，为场景阶段执行建立操作条件。
+门禁全部通过后，先确定固定场景根目录和本次任务目录，再完成工具准备，为场景阶段执行建立操作条件。
+
+### 固定工作目录
+
+容器迁移的固定场景根目录为 `/opt/kunpeng-migration/docker_image_migration`，不得使用用户启动 Skill 时所在的目录，也不得改查 `/opt/huawei/devkit`、`/opt`、`/home` 等其他位置。共享工具包放在 `SCENE_ROOT/packages/`，每次新迁移任务使用 `SCENE_ROOT/tasks/<task-id>/`，任务报告、采集结果和临时文件均放在本次 `WORK_DIR` 内。
+
+首次执行时创建任务目录并进入它：
+
+```bash
+SCENE_ROOT=/opt/kunpeng-migration/docker_image_migration
+mkdir -p "$SCENE_ROOT/packages" "$SCENE_ROOT/tasks"
+WORK_DIR=$(mktemp -d "$SCENE_ROOT/tasks/task-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX") || exit 1
+TASK_ID=$(basename "$WORK_DIR")
+mkdir -p "$WORK_DIR/collection" "$WORK_DIR/tmp"
+cd "$WORK_DIR" || exit 1
+```
+
+创建目录后立即将真实的 `TASK_ID` 和 `WORK_DIR` 写入 `TASK_CTX`，后续命令使用这两个已记录的值，不得在每个阶段重复创建任务目录。如果执行器为每条命令启动独立 Shell，则每条命令都必须根据 `TASK_CTX` 重新设置所需变量并进入 `WORK_DIR`，不得依赖上一条命令的环境变量或当前目录仍然存在。恢复已有任务时，不得重新创建任务目录；应复用 `TASK_CTX.task_id`、`TASK_CTX.work_dir` 和 `TASK_CTX.x86_work_dir`，并重新进入已有 `WORK_DIR`。执行用户必须对固定场景目录有写权限；权限不足时明确报错，不自动修改系统权限。
 
 ### 工具定位
 
 > **所有采集/分析命令执行前必须完成本步**，否则命令将因找不到可执行文件而失败。
 
-定位 `ai-migration` 工具包目录，将 `AI_MIGRATION_DIR` 记录到 `TASK_CTX`。工具包按「**DevKit 安装目录（`/opt/huawei/devkit`）→ 工作目录 → 本机下载 → 从另一台机器下载后传输 → 请求用户上传或提供路径**」的优先级定位与获取：先检查 DevKit 产品安装目录 `/opt/huawei/devkit` 下是否已存在工具包（经 RPM 安装的 DevKit 会把工具包解压到此），有则直接复用；无则在**工作目录**中定位；仍无则从 `${AI_MIGRATION_TOOL_DOWNLOAD_BASE}` 下载对应架构工具包（ARM/x86，版本号取 `${AI_MIGRATION_TOOL_VERSION}`）到工作目录。版本号与下载基址在 `references/config_reference.md` §9 集中维护。ARM64 主控端和 x86_64 采集机均需完成工具包定位；`/opt/huawei/devkit` 与工作目录均无工具包、且两台机器网络均不可用时，必须暂停并交互式请求用户上传工具包或提供已有路径，未确认前不得继续执行。
+工具包声明唯一来源为本 Skill 的 `assets/migration-plan-tool.json`，实际下载和解压由 `scripts/prepare_tools.py` 执行。不得继续搜索 `/opt/huawei/devkit`、用户当前目录、其他场景目录或任意版本目录；不得让用户提供内部 `AI_MIGRATION_DIR` 路径，也不得在脚本中手工拼接下载 URL。执行前，`SKILL_DIR` 必须指向当前加载的 `docker-image-migration` Skill 根目录的真实绝对路径；若运行环境没有自动提供该变量，应从当前 Skill 文件的实际位置解析后再设置，禁止猜测路径。
 
-> ⚠️ **所有机器禁止直接 `python3` 调用采集/分析脚本**：
->
-> - ARM64 主控端和 x86_64 采集机的所有操作均统一通过 `${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>` 调用。**不存在** 可直接运行的 `collect.py`、`analyze.py` 等 Python 脚本，**禁止** 尝试 `python3 xxx.py` 或类似命令。
+```bash
+# 在 ARM64 主控端或 x86_64 本机执行；脚本按本机架构选择对应包。
+python3 "$SKILL_DIR/scripts/prepare_tools.py"
+```
 
-> 详细定位与获取步骤、脚本能力与执行位置分类表见 `references/image_collector_cli_reference.md`「工具定位」与「脚本能力与执行位置分类」。下载工具包属系统环境变更，执行前须按本节「系统环境变更确认」原则请求用户确认。
+脚本按三级顺序获取原始包：先查全局 TOOLS 手工上传区 `/opt/kunpeng-migration/tools/`（与各场景目录同级，由用户手工创建并上传与 JSON `file_name` 完全同名的 `.tar.gz` 原始包；目录不存在时安静跳过、不报错、不自动创建；TOOLS 中有可用包时优先使用 TOOLS 中的包，脚本对 TOOLS 只读），再查固定 `SCENE_ROOT/packages/`：找到可用工具或可用归档则复用；仍找不到或原包不可用时，读取 JSON 中的完整 HTTPS 地址下载到 `SCENE_ROOT/packages/`，再解压到同级工具目录。已验证可用的解压工具直接复用，不重复解压。网络不可用、缺包或下载失败时，脚本会报出全局 TOOLS 上传路径 `/opt/kunpeng-migration/tools/<file_name>`，请求用户上传原始 `.tar.gz` 包（TOOLS 为手工上传的唯一正式出口）；上传后重新执行即可。依赖下载只写入约定的迁移工作目录，不安装系统软件；安装软件、启停服务或修改系统配置仍须遵守原有确认规则。
+
+`ai-migration` 仍是原预编译可执行文件；所有采集、分析和扫描操作继续通过 `${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>` 调用。禁止用 Python 直接运行不存在的 `collect.py`、`analyze.py` 等内部脚本。准备结果中的 `tool_dir` 写入 `TASK_CTX.ai_migration_dir`，而不是由用户输入；后续命令使用该绝对路径作为 `AI_MIGRATION_DIR`。如果调用时返回 `Permission denied`，只对固定包目录内的 `ai-migration` 执行 `chmod +x` 后重试，不重新下载、不搜索其他目录。
 
 ### x86_64 远程采集机准备
 
 **触发条件**：仅当以下条件同时满足时执行：
 
 1. 当前机器为 ARM64（`uname -m` = `aarch64` 或 `arm64`）
-2. 迁移场景需要采集 x86_64 镜像的 manifest + history、采集 layer 或执行 inspect（ARM64 机器无法 `docker pull`/`docker history` x86_64 镜像，manifest + history 本地采集须在 x86_64 采集机执行）
+2. 迁移场景需要采集 x86_64 镜像的 manifest + history、采集 layer 或执行 inspect
 3. 用户已提供 x86_64 采集机的 SSH 地址
 
 若当前机器为 x86_64，或无需远程采集，**跳过本节**。
 
-> x86_64 采集机需定位 x86 工具包（包含 `ai-migration` 可执行文件 + `x86_remote_collector/`），优先复用 `/opt/huawei/devkit` 安装目录，无则工作目录，仍无则下载/获取并验证后所有操作通过 `${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>` 调用。
->
-> 环境检查（SSH/Docker/磁盘/镜像存在性）、工具包定位与获取（工作目录定位 / 下载 / 跨机传输 / 请求用户）、验证的完整步骤见 `references/x86_remote_setup_reference.md`。
->
-> ARM64 + 远程 x86_64 拆分采集流程的完整命令序列见 `references/image_collector_cli_reference.md`「拆分采集流程」。
+远程 x86_64 采集机不自行下载工具包。SSH 连通性确认后，在 ARM64 主控端执行：
 
-> 远程清理时只删除采集输出文件（如 `/tmp/layer_<project>.json`），**不要删除工具包目录**，后续 inspect 和 docker cp 仍需使用。
+```bash
+python3 "$SKILL_DIR/scripts/prepare_tools.py" --x86-host "$X86_HOST"
+```
+
+脚本在 ARM 主控端按同一三级顺序（全局 TOOLS → `packages/` → JSON 下载）准备 x86 原始包，通过 SCP 传输到 x86 采集机相同的 `SCENE_ROOT/packages/` 路径，并在远端解压。远端工具目录由脚本输出的 `remote.tool_dir` 记录为 `TASK_CTX.x86_ai_migration_dir`。远端采集产物放在 `X86_WORK_DIR=$SCENE_ROOT/tasks/$TASK_ID`，不得写入共享包目录。首次执行远程采集时，先创建本次任务的远端产物目录：
+
+```bash
+SCENE_ROOT=/opt/kunpeng-migration/docker_image_migration
+TASK_ID="<使用 TASK_CTX.task_id 的实际值>"
+X86_WORK_DIR="$SCENE_ROOT/tasks/$TASK_ID"
+ssh "$X86_HOST" "mkdir -p $X86_WORK_DIR/collection $X86_WORK_DIR/tmp" || exit 1
+```
+
+环境检查（SSH/Docker/磁盘/镜像存在性）及依赖准备细节见 `references/x86_remote_setup_reference.md`；ARM64 + 远程 x86_64 拆分采集流程见 `references/image_collector_cli_reference.md`「拆分采集流程」。
+
+> 远程清理时只删除本任务的采集输出文件（如 `${X86_WORK_DIR}/tmp/layer_<project>.json`），**不要删除共享工具包目录**，后续 inspect 和 docker cp 仍需使用。
 
 ***
 
@@ -324,8 +355,13 @@ BUILD_NET_CTX:
 ```yaml
 TASK_CTX:
   config_path: references/config_reference.md
-  ai_migration_dir: "<AI_MIGRATION_DIR>"  # ai-migration 安装目录的绝对路径（ARM64 主控端）
-  x86_ai_migration_dir: "<X86_AI_MIGRATION_DIR>"  # x86_64 采集机上 ai-migration 安装目录的绝对路径，仅远程采集时存在
+  tool_manifest: assets/migration-plan-tool.json
+  scene_root: /opt/kunpeng-migration/docker_image_migration
+  task_id: "<TASK_ID>"
+  work_dir: "<WORK_DIR>"  # 本次任务目录：scene_root/tasks/<task-id>
+  x86_work_dir: "<X86_WORK_DIR>"  # 仅远程采集时存在，与主控端使用相同 scene_root/tasks/<task-id>
+  ai_migration_dir: "<AI_MIGRATION_DIR>"  # 从准备脚本输出读取，不由用户提供
+  x86_ai_migration_dir: "<X86_AI_MIGRATION_DIR>"  # 从准备脚本 remote.tool_dir 读取，仅远程采集时存在
   x86_host: "<user>@<host>"  # x86_64 采集机 SSH 地址，仅远程采集时存在
   x86_env: {}  # x86_64 采集机环境检查结果，仅远程采集时存在；字段结构见 references/x86_remote_setup_reference.md「环境检查结果结构」
   network_ctx: "<NETWORK_CTX>"

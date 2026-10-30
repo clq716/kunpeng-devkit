@@ -1,41 +1,13 @@
 #!/usr/bin/env bash
 # download_devkit.sh
-# DevKit 环境准备脚本（定位优先，下载兜底）
-#
-# 职责：定位或下载 DevKit，输出 devkit_path.txt 供后续阶段读取。
-#
-# 流程：
-#   1. 定位已解压的 jar（找到即返回，不下载、不解压），搜索 DEVKIT_SEARCH_ROOTS（从小到大）：
-#        a. 工作目录 work_dir（含 sql-analysis/ 子目录）
-#        b. 系统目录 /opt, /home
-#   2. 未定位到 jar 时，按以下来源取得压缩包并解压：
-#        a. DEVKIT_PACKAGE_PATH（用户提供压缩包，仅解压）
-#        b. DEVKIT_SEARCH_ROOTS 里已缓存的压缩包（含 work_dir/downloads/；命中且 size≥10MB 则复用，跳过下载）
-#        c. 从指定地址下载固定版本（26.2.T5）
-#
-# 压缩包格式（26.2.RC1+）：
-#   DevKit-AI-Migration-Tool-<ver>-Linux-Kunpeng.tar.gz  单层结构
-#   解压即得 DevKit-AI-Migration-Tool-<ver>-Linux-Kunpeng/ 目录，
-#   jar 位于其下 sql_analysis/sql-analysis-<ver>.jar，config 位于 sql_analysis/config/，
-#   内嵌 JRE 位于 sql_analysis/jre/。
-#
-# 用法：
-#   WORK_DIR=<工作目录> bash download_devkit.sh
-#   可选参数：
-#     DEVKIT_PACKAGE_PATH=<压缩包> 跳过下载，仅解压用户提供的压缩包
-#
-# 输出：
-#   成功时 stdout 打印 JSON 结果，含 devkit_tool_path / jar_file / config_dir / config_complete / java_home
-#   同时将结果写入 $WORK_DIR/reports/devkit_path.txt
-#
-# 退出码：
-#   0  成功
-#   1  参数/环境校验失败
-#   3  下载失败或文件不完整
-#   4  解压失败
-#   5  未找到 sql-analysis-*.jar
-#   6  配置文件校验失败
-#   7  写入结果文件失败
+# SQL 场景 DevKit 准备：先查全局 TOOLS 手工上传区，再查 SQL 场景固定包仓；均无可用归档时按 JSON 下载。
+# 包仓：/opt/kunpeng-migration/source_migration/sql-migration/packages/
+# 任务报告仍写入 $WORK_DIR/reports/devkit_path.txt。
+# 压缩包结构兼容（新旧两种）：旧版 jar 位于 <根>/sql_analysis/，config/ 与内嵌 jre/ 同在
+# 该目录；新版 jar 位于 <根>/command/source_migration/sql_migration_sql_analysis/，config/
+# 与 jre/ 随 jar 同目录。ai-migration 启动器两种结构均位于解压根目录，工具根目录按其
+# 位置反推（见 find_ai_migration_dir）。
+# 下载失败时，日志会指明全局 TOOLS 目录的上传路径（手工上传唯一出口）。
 
 set -euo pipefail
 
@@ -47,57 +19,80 @@ fail() { log "ERROR: $2"; exit "$1"; }
 [[ -n "${WORK_DIR:-}" ]] || fail 1 "环境变量 WORK_DIR 未设置"
 [[ -d  "$WORK_DIR"    ]] || fail 1 "WORK_DIR 不是目录：$WORK_DIR"
 
-for cmd in tar find; do
+for cmd in tar find stat python3; do
   command -v "$cmd" >/dev/null 2>&1 || fail 1 "缺少依赖命令：$cmd"
 done
 
-DOWNLOAD_DIR="$WORK_DIR/downloads"
 REPORT_DIR="$WORK_DIR/reports"
 LOG_DIR="$WORK_DIR/logs"
-mkdir -p "$REPORT_DIR" "$DOWNLOAD_DIR" "$LOG_DIR"
-
-# 压缩包完整性下限（10MB）：缓存复用与下载校验共用
-MIN_PKG_BYTES=10485760
-
-# 固定版本与下载地址
-DEVKIT_VERSION="26.2.T5"
-ARCHIVE_NAME="DevKit-AI-Migration-Tool-${DEVKIT_VERSION}-Linux-Kunpeng.tar.gz"
-DOWNLOAD_URL="https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit/Kunpeng%20DevKit%20${DEVKIT_VERSION}/${ARCHIVE_NAME}"
-
-# 脚本所在目录（用于推断 DevKit 内置场景）
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCENE_ROOT="/opt/kunpeng-migration/source_migration/sql-migration"
+PACKAGE_DIR="$SCENE_ROOT/packages"
+MANIFEST="$SCRIPT_DIR/../assets/migration-plan-tool.json"
+mkdir -p "$PACKAGE_DIR" "$REPORT_DIR" "$LOG_DIR"
 
-# DevKit 搜索根目录：locate_existing_devkit（找 jar）与 locate_cached_devkit_package
-# （找压缩包）共用，单一数据源便于维护。按数组顺序先命中先返回（从小到大）。
-DEVKIT_SEARCH_ROOTS=(
-    "${WORK_DIR}"    # 工作目录（含 sql-analysis/ 的 jar 与 downloads/ 的压缩包）
-    "/opt"
-    "/home"
+PACKAGE_META=()
+mapfile -t PACKAGE_META < <(MANIFEST="$MANIFEST" python3 - <<'PY'
+import json, os, sys
+try:
+    with open(os.environ["MANIFEST"], encoding="utf-8") as stream:
+        data = json.load(stream)
+    if data.get("schema_version") != "1.0" or data.get("scene") != "sql-migration":
+        raise ValueError("schema_version 或 scene 不匹配")
+    packages = data.get("packages")
+    if not isinstance(packages, list):
+        raise ValueError("packages 必须为数组")
+    package = next((item for item in packages
+                    if isinstance(item, dict) and item.get("name") == "ai-migration"), None)
+    if package is None:
+        raise ValueError("packages 中缺少 name 为 ai-migration 的条目")
+    for key in ("version", "file_name", "download_url", "min_bytes"):
+        value = package[key]
+        if not isinstance(value, (str, int)) or not str(value):
+            raise ValueError("包声明缺少 " + key)
+    if not package["download_url"].startswith("https://"):
+        raise ValueError("download_url 必须使用 HTTPS")
+    print(package["version"])
+    print(package["file_name"])
+    print(package["download_url"])
+    print(package["min_bytes"])
+except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+    print(error, file=sys.stderr)
+    raise SystemExit(1)
+PY
 )
+[[ "${#PACKAGE_META[@]}" -eq 4 ]] || fail 1 "读取 DevKit JSON 声明失败或字段不完整：$MANIFEST"
+DEVKIT_VERSION="${PACKAGE_META[0]}"
+ARCHIVE_NAME="${PACKAGE_META[1]}"
+DOWNLOAD_URL="${PACKAGE_META[2]}"
+MIN_PKG_BYTES="${PACKAGE_META[3]}"
+[[ "$ARCHIVE_NAME" == *.tar.gz ]] || fail 1 "DevKit file_name 必须是 .tar.gz：$ARCHIVE_NAME"
+DEVKIT_DIR="$PACKAGE_DIR/${ARCHIVE_NAME%.tar.gz}"
 
-# --- 0.5 定位优先：在 DEVKIT_SEARCH_ROOTS 搜索已存在的 DevKit ---
-#
-# 定位时校验 jar 和 ai-migration 二进制，避免命中只有 jar 而无 ai-migration
-# 的旧版包（会导致后续入口定位失败）。
-locate_existing_devkit() {
-    for root in "${DEVKIT_SEARCH_ROOTS[@]}"; do
-        [[ -d "$root" ]] || continue
-        # 找到所有 jar 候选，按版本号降序排列，逐个校验是否含 ai-migration 二进制，取第一个命中的
-        while IFS= read -r found_jar; do
-            [[ -n "$found_jar" ]] || continue
-            # DevKit 工具根目录 = jar 所在 sql_analysis 目录的上级
-            local jar_dir devkit_root ai_migration_entry
-            jar_dir=$(dirname "$found_jar")
-            devkit_root=$(dirname "$jar_dir")
-            ai_migration_entry="$devkit_root/ai-migration"
-            if [[ -f "$ai_migration_entry" ]]; then
-                echo "$found_jar"
-                return 0
-            fi
-            log "跳过（无 ai-migration 二进制）：$found_jar"
-        done < <(find "$root" -maxdepth 5 -type f -name "sql-analysis-*.jar" 2>/dev/null | sort -Vr || true)
+# 从目录（通常是 jar 所在目录）向上查找含 ai-migration 二进制的祖先目录（最多 4 层），
+# 兼容新旧两种压缩包结构：旧版 jar 位于 <根>/sql_analysis/（上跳 1 层命中）；
+# 新版位于 <根>/command/source_migration/sql_migration_sql_analysis/（上跳 3 层命中）。
+# 找到则打印该祖先目录（返回 0）；未找到返回 1。
+find_ai_migration_dir() {
+    local dir="$1"
+    for _ in 1 2 3 4; do
+        dir=$(dirname "$dir")
+        if [[ -f "$dir/ai-migration" ]]; then
+            echo "$dir"
+            return 0
+        fi
     done
     return 1
+}
+
+# 只在 JSON 声明对应的固定包目录内查找，不扫描其他系统目录或任务目录。
+locate_existing_devkit() {
+    [[ -d "$DEVKIT_DIR" ]] || return 1
+    local found_jar
+    found_jar=$(find "$DEVKIT_DIR" -type f -name "sql-analysis-*.jar" -print -quit 2>/dev/null || true)
+    [[ -n "$found_jar" && -f "$DEVKIT_DIR/ai-migration" ]] || return 1
+    echo "$found_jar"
+    return 0
 }
 
 # 校验找到的 jar 并写 devkit_path.txt
@@ -106,11 +101,12 @@ write_devkit_path() {
     local jar_dir
     jar_dir=$(dirname "$jar_file")
 
-    # DevKit 工具根目录 = jar 所在 sql_analysis 目录的上级。
-    # ai-migration launcher 位于此根目录下，需在 jar_dir 被 config 回退逻辑
-    # 修改之前提前固定，避免误算到 sql_analysis/ai-migration。
+    # DevKit 工具根目录 = ai-migration 所在目录（自 jar 所在目录向上查找，兼容
+    # 新旧两种压缩包结构）。需在 jar_dir 被 config 回退逻辑修改之前提前固定。
     local devkit_root
-    devkit_root=$(dirname "$jar_dir")
+    if ! devkit_root=$(find_ai_migration_dir "$jar_dir"); then
+        devkit_root=$(dirname "$jar_dir")
+    fi
 
     # 定位 config 目录
     local config_dir="${jar_dir}/config"
@@ -200,143 +196,91 @@ EOF
     exit 0
 }
 
-# 在 DEVKIT_SEARCH_ROOTS 里查找已缓存的 DevKit 压缩包，命中且完整性合格则输出路径。
-# 仅在未定位到 jar、未指定 DEVKIT_PACKAGE_PATH 时由调用方触发。
-# 不限版本，多个匹配时取版本最高且完整性合格的；按搜索根顺序先命中先返回。
-locate_cached_devkit_package() {
-    local pattern="DevKit-AI-Migration-Tool-*-Linux-Kunpeng.tar.gz"
-    local root found size
-    for root in "${DEVKIT_SEARCH_ROOTS[@]}"; do
-        [[ -d "$root" ]] || continue
-        while IFS= read -r found; do
-            [[ -n "$found" ]] || continue
-            size=$(stat -c%s "$found" 2>/dev/null || stat -f%z "$found" 2>/dev/null || echo 0)
-            if [[ "$size" -lt "$MIN_PKG_BYTES" ]]; then
-                warn "缓存压缩包过小（${size} 字节），跳过：$found"
-                continue
-            fi
-            echo "$found"
-            return 0
-        done < <(find "$root" -maxdepth 5 -type f -name "$pattern" 2>/dev/null | sort -Vr || true)
-    done
-    return 1
+# --- 2. 归档可用性判定与路径声明 ---
+TARGET="$PACKAGE_DIR/$ARCHIVE_NAME"
+TOOLS_DIR="/opt/kunpeng-migration/tools"
+TOOLS_ARCHIVE="$TOOLS_DIR/$ARCHIVE_NAME"
+UPLOAD_HINT="请将完整原始包上传到全局 TOOLS 目录：$TOOLS_ARCHIVE"
+archive_is_usable() {
+    local path="$1" size
+    [[ -f "$path" && ! -L "$path" ]] || return 1
+    size=$(stat -c%s "$path" 2>/dev/null || stat -f%z "$path" 2>/dev/null || echo 0)
+    [[ "$size" -ge "$MIN_PKG_BYTES" ]]
 }
 
-# 尝试定位已存在的 DevKit
-EXISTING_JAR=""
-if [[ -z "${DEVKIT_PACKAGE_PATH:-}" ]]; then
-    EXISTING_JAR=$(locate_existing_devkit || true)
-fi
-if [[ -n "$EXISTING_JAR" ]]; then
-    write_devkit_path "$EXISTING_JAR"
-fi
-
-# --- 1. 未定位到，进入下载或解压流程 ---
-log "未定位到已有 DevKit，进入下载/解压流程"
-SKIP_EXTRACT=false
-
-if [ -n "${DEVKIT_PACKAGE_PATH:-}" ]; then
-    # ===== 模式2：仅解压 =====
-    [[ -f "$DEVKIT_PACKAGE_PATH" ]] || fail 1 "DEVKIT_PACKAGE_PATH 文件不存在：$DEVKIT_PACKAGE_PATH"
-    TARGET="$DEVKIT_PACKAGE_PATH"
-    DEVKIT_DIR=$(dirname "$TARGET")
-    log "模式：仅解压（用户提供压缩包：$DEVKIT_PACKAGE_PATH）"
-    # 先在压缩包所在目录查找已解压的 jar，避免重复解压
-    EXISTING_JAR=$(find "$DEVKIT_DIR" -type f -name "sql-analysis-*.jar" 2>/dev/null | sort -Vr | head -1 || true)
-    if [ -n "$EXISTING_JAR" ]; then
-        SKIP_EXTRACT=true
-        log "检测到已解压的 DevKit，跳过解压：$EXISTING_JAR"
-    fi
-elif CACHED_PKG=$(locate_cached_devkit_package); then
-    # ===== 模式2：复用 downloads/ 缓存压缩包（跳过下载）=====
-    TARGET="$CACHED_PKG"
-    DEVKIT_DIR="$WORK_DIR/sql-analysis"
-    mkdir -p "$DEVKIT_DIR"
-    log "模式：复用缓存压缩包（跳过下载）：$TARGET"
+# --- 2a. 全局 TOOLS 归档检查（用户手工上传区，只读；目录不存在时安静跳过） ---
+TOOLS_HIT=false
+if [[ ! -d "$TOOLS_DIR" ]]; then
+    echo "[tools-lookup] 全局 TOOLS 目录不存在，跳过: $TOOLS_DIR" >&2
+elif archive_is_usable "$TOOLS_ARCHIVE"; then
+    echo "[tools-lookup] TOOLS 命中，优先使用全局工具包: $TOOLS_ARCHIVE" >&2
+    TARGET="$TOOLS_ARCHIVE"
+    TOOLS_HIT=true
+elif [[ -e "$TOOLS_ARCHIVE" || -L "$TOOLS_ARCHIVE" ]]; then
+    echo "[tools-lookup] WARN: TOOLS 中的归档不可用（小于 ${MIN_PKG_BYTES} 字节或非普通文件），视为未命中: $TOOLS_ARCHIVE" >&2
 else
-    # ===== 模式1：下载并解压 =====
-    DEVKIT_DIR="$WORK_DIR/sql-analysis"
-    mkdir -p "$DEVKIT_DIR"
-    for cmd in curl stat; do
-      command -v "$cmd" >/dev/null 2>&1 || fail 1 "缺少依赖命令：$cmd（下载模式需要）"
-    done
+    echo "[tools-lookup] TOOLS 目录中未找到 $ARCHIVE_NAME，继续固定包仓查找: $TOOLS_ARCHIVE" >&2
+fi
 
-    CLI_PKG="$ARCHIVE_NAME"
-    log "下载固定版本 ${DEVKIT_VERSION}: ${DOWNLOAD_URL}"
+# ---- 1b. 解压成果复用：TOOLS 检查先行；命中且成果有效时直接复用，不重复解压 ----
+if [[ "$TOOLS_HIT" == "true" ]]; then
+    EXISTING_JAR="$(locate_existing_devkit || true)"
+    if [[ -n "$EXISTING_JAR" ]]; then
+        echo "[tools-lookup] TOOLS 命中，包仓解压成果可用，直接复用" >&2
+        write_devkit_path "$EXISTING_JAR"
+    fi
+else
+    EXISTING_JAR="$(locate_existing_devkit || true)"
+    if [[ -n "$EXISTING_JAR" ]]; then
+        write_devkit_path "$EXISTING_JAR"
+    fi
+fi
 
-    # 下载（原子写入 + 连接超时10s + 重试1次 + 速率<10KB/s持续30s中断 + 总时长10min限制）
-    TARGET="$DOWNLOAD_DIR/$CLI_PKG"
+# --- 2b. 归档获取：TOOLS 命中用 TOOLS 归档；未命中走 固定包仓归档 → JSON 下载 ---
+if [[ "$TOOLS_HIT" == true ]]; then
+    :
+elif ! archive_is_usable "$TARGET"; then
+    if [[ -e "$TARGET" ]]; then
+        warn "固定包仓中的归档不完整，将重新下载：$TARGET"
+        rm -f "$TARGET"
+    fi
+    command -v curl >/dev/null 2>&1 || fail 3 "缺少依赖命令 curl；$UPLOAD_HINT"
     TARGET_PART="${TARGET}.part.$$"
     rm -f "$TARGET_PART"
-    DL_RC=1
-    if curl -fL --proto '=https' --proto-redir '=https' --connect-timeout 10 --retry 1 \
+    log "下载 SQL 场景 DevKit ${DEVKIT_VERSION}：$DOWNLOAD_URL"
+    if ! curl -fL --proto '=https' --proto-redir '=https' --connect-timeout 10 --retry 1 \
             --max-time 600 --speed-limit 10240 --speed-time 30 \
-            -o "$TARGET_PART" "$DOWNLOAD_URL" 2>/dev/null; then
-        DL_RC=0
-    fi
-    if [[ $DL_RC -ne 0 ]]; then
+            -o "$TARGET_PART" "$DOWNLOAD_URL"; then
         rm -f "$TARGET_PART"
-        fail 3 "下载失败（exit=${DL_RC}）：$DOWNLOAD_URL"
+        fail 3 "下载失败：$DOWNLOAD_URL；$UPLOAD_HINT"
     fi
-    # 非空校验后原子移动
-    if [[ ! -s "$TARGET_PART" ]]; then
+    if ! archive_is_usable "$TARGET_PART"; then
         rm -f "$TARGET_PART"
-        fail 3 "下载文件为空：$DOWNLOAD_URL"
+        fail 3 "下载文件不完整；$UPLOAD_HINT"
     fi
     mv "$TARGET_PART" "$TARGET"
-
-    SIZE=$(stat -c%s "$TARGET" 2>/dev/null || stat -f%z "$TARGET" 2>/dev/null || echo 0)
-    if [[ "$SIZE" -lt "$MIN_PKG_BYTES" ]]; then
-        fail 3 "下载文件过小（${SIZE} 字节），疑似不完整：$TARGET"
-    fi
-    log "下载完成，文件大小: $SIZE 字节"
-fi
-
-# --- 2. 解压（DevKit 安装包为单层 tar.gz）---
-#
-# 压缩包结构（26.2.RC1+）：
-#   DevKit-AI-Migration-Tool-<ver>-Linux-Kunpeng.tar.gz
-#     -> DevKit-AI-Migration-Tool-<ver>-Linux-Kunpeng/
-#       -> sql_analysis/sql-analysis-<ver>.jar + config/ + jre/
-#
-# 解压后目录即为 DevKit 工具根目录，jar 位于 sql_analysis/ 子目录下。
-if [ "$SKIP_EXTRACT" = "true" ]; then
-    log "跳过解压（已检测到已解压的 DevKit）"
 else
-    log "解压到 $DEVKIT_DIR"
-    if [ -n "${DEVKIT_PACKAGE_PATH:-}" ]; then
-        mkdir -p "$DEVKIT_DIR"
-    else
-        rm -rf "$DEVKIT_DIR" && mkdir -p "$DEVKIT_DIR"
-    fi
-
-    case "$TARGET" in
-      *.tar.gz)
-        if ! tar -xzf "$TARGET" -C "$DEVKIT_DIR"; then
-          fail 4 "解压失败：$TARGET（文件可能损坏）"
-        fi
-        ;;
-      *.zip)
-        if ! unzip -o "$TARGET" -d "$DEVKIT_DIR" >/dev/null; then
-          fail 4 "解压失败：$TARGET（文件可能损坏）"
-        fi
-        ;;
-      *)
-        fail 1 "不支持的压缩格式：$TARGET（仅支持 .tar.gz / .zip）"
-        ;;
-    esac
-    log "解压完成"
+    log "复用固定包仓中的 DevKit 归档：$TARGET"
 fi
+
+# --- 3. 解压到固定包仓，供后续 SQL 任务共享 ---
+rm -rf "$DEVKIT_DIR"
+mkdir -p "$PACKAGE_DIR"
+if ! tar -xzf "$TARGET" -C "$PACKAGE_DIR"; then
+    fail 4 "解压失败：$TARGET；请检查归档或重新上传到固定路径"
+fi
+log "解压完成：$DEVKIT_DIR"
 
 # --- 3. 定位 sql-analysis-*.jar ---
 JAR_FILE=$(find "$DEVKIT_DIR" -type f -name "sql-analysis-*.jar" 2>/dev/null | head -1 || true)
 [[ -n "$JAR_FILE" ]] || fail 5 "解压后未找到 sql-analysis-*.jar 文件"
 
 JAR_DIR=$(dirname "$JAR_FILE")
-# DevKit 工具根目录 = jar 所在 sql_analysis 目录的上级。
-# ai-migration launcher 位于此根目录下，需在 JAR_DIR 被 config 回退逻辑
-# 修改之前提前固定，避免误算到 sql_analysis/ai-migration。
-DEVKIT_ROOT=$(dirname "$JAR_DIR")
+# DevKit 工具根目录 = ai-migration 所在目录（自 jar 所在目录向上查找，兼容
+# 新旧两种压缩包结构）。需在 JAR_DIR 被 config 回退逻辑修改之前提前固定。
+if ! DEVKIT_ROOT=$(find_ai_migration_dir "$JAR_DIR"); then
+    DEVKIT_ROOT=$(dirname "$JAR_DIR")
+fi
 log "找到 jar 文件: $JAR_FILE"
 
 # --- 4. 定位 Java（若包内含 JDK）---

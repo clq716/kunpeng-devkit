@@ -25,7 +25,6 @@
 | `CUDA_PACKAGES_SKIP`              | list[string] | 见 6                                                         | 否                    | 按前缀匹配删除 CUDA 相关包                                   |
 | `TORCH_VERSION_MAP`               | map          | 见 6                                                         | 否                    | CUDA 版 torch → CPU-only 版本映射                            |
 | `FORCE_VERSION_OVERRIDES`         | map          | `networkx>=2.6`                                              | 否                    | 在 Dockerfile 末尾追加 `pip install` 覆盖指定包版本          |
-| `X86_AI_MIGRATION_DIR`            | string       | 无                                                           | 远程采集时必填        | x86_64 采集机上 ai-migration 工具包目录的绝对路径（优先 `/opt/huawei/devkit` 安装目录，无则工作目录） |
 | `X86_HOST`                        | string       | 无                                                           | 远程采集时必填        | x86_64 采集机 SSH 地址，格式 `<user>@<host>`                 |
 | `AI_MIGRATION_TOOL_VERSION`       | string       | `26.2.T5`                                                    | 否                    | ai-migration 工具包版本号，用于拼装下载 URL（下载路径与文件名均含此版本号）；定位步骤用 `*` 通配，不受此值约束 |
 | `AI_MIGRATION_TOOL_DOWNLOAD_BASE` | string       | `https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit` | 否                    | 工具包下载基址（OBS 根目录，不含版本号）。下载 URL = `${AI_MIGRATION_TOOL_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${AI_MIGRATION_TOOL_VERSION}/DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-<arch>.tar.gz`（ARM64 用 `Kunpeng`，x86_64 用 `x86-64`） |
@@ -42,7 +41,7 @@
 - [6. CUDA / GPU 包处理](#6-cuda--gpu-包处理)
 - [7. 版本强制覆盖](#7-版本强制覆盖)
 - [8. x86_64 远程采集配置](#8-x86_64-远程采集配置)
-- [9. 工具包版本与下载](#9-工具包版本与下载)
+- [9. 工具包声明与获取](#9-工具包声明与获取)
 - [10. 默认常量（不可配）](#10-默认常量不可配)
 - [11. 批量迁移配置（batch-migration.yaml）](#11-批量迁移配置batch-migrationyaml)
 
@@ -135,46 +134,23 @@
 
 ## 8. x86_64 远程采集配置
 
-> 仅当当前机器为 ARM64 且需要远程 x86_64 采集机时生效。完整环境检查流程见 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md)。
+> 仅当 ARM64 主控端需要远程 x86_64 采集机时生效。完整环境检查流程见 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md)。
 
-| 配置                   | 默认值     | 说明                                                         |
-| ---------------------- | ---------- | ------------------------------------------------------------ |
-| `X86_HOST`             | 无（必填） | x86_64 采集机 SSH 地址，格式 `<user>@<host>`                 |
-| `X86_AI_MIGRATION_DIR` | 无（必填） | x86_64 采集机上 ai-migration 工具包目录的绝对路径（优先为 DevKit 安装目录 `/opt/huawei/devkit` 下，如 `/opt/huawei/devkit/DevKit-AI-Migration-Tool-<version>-Linux-x86-64`；无则工作目录下，如 `<工作目录>/DevKit-AI-Migration-Tool-<version>-Linux-x86-64`；工具包获取方式见 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md) 步骤 2/2.1） |
+| 配置 | 默认值 | 说明 |
+| --- | --- | --- |
+| `X86_HOST` | 无（远程采集时必填） | x86_64 采集机 SSH 地址，格式 `<user>@<host>` 或已配置的 SSH 别名 |
 
-**使用示例**：
-
-```bash
-X86_HOST=user@192.168.1.100
-X86_AI_MIGRATION_DIR=/home/user/arm_builds_20260831/DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-x86-64
-```
-
-> x86_64 采集机上的所有操作通过 `${X86_AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>` 调用。
+`X86_AI_MIGRATION_DIR` 是依赖准备脚本返回的内部路径，不是用户配置项。ARM 主控端通过 `python3 "$SKILL_DIR/scripts/prepare_tools.py" --x86-host "$X86_HOST"` 准备并传输 x86 原始包，远端工具目录从返回结果的 `remote.tool_dir` 写入 `TASK_CTX`。
 
 ---
 
-## 9. 工具包版本与下载
+## 9. 工具包声明与获取
 
-> 工具包版本号与下载基址在此集中维护。**定位步骤一律用 `*` 通配**（`ls /opt/huawei/devkit/DevKit-AI-Migration-Tool-*/ai-migration`、`ls <工作目录>/DevKit-AI-Migration-Tool-*/ai-migration`），匹配任意已安装版本，**不依赖本节版本号**；本节版本号仅用于拼装下载 URL。
+本场景的工具包下载地址统一声明在 `assets/migration-plan-tool.json`。JSON 为 ARM64 与 x86_64 分别记录完整 `download_url` 和原始包 `file_name`；脚本直接读取完整地址，不在 Shell 或 Markdown 中拼装 URL，也不搜索 `/opt/huawei/devkit`、用户当前目录或其他版本目录。
 
-### 9.1 ai-migration 工具包
+固定目录为 `/opt/kunpeng-migration/docker_image_migration/packages/`。ARM64 本机缺少工具时，下载并解压对应架构的包；需要远程 x86_64 采集时，由 ARM 主控端准备 x86 原始包并通过 SCP 传到远端同一路径。下载失败或离线缺包时，脚本提示准确的原始包上传路径。
 
-| 配置                              | 默认值                                                       | 说明                                                         |
-| --------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| `AI_MIGRATION_TOOL_VERSION`       | `26.2.T5`                                                    | ai-migration 工具包版本号，下载路径与文件名均含此版本号，下游下载步骤经 `${AI_MIGRATION_TOOL_VERSION}` 引用 |
-| `AI_MIGRATION_TOOL_DOWNLOAD_BASE` | `https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit` | 工具包下载基址（OBS 根目录，不含版本号）。下载 URL = `${AI_MIGRATION_TOOL_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${AI_MIGRATION_TOOL_VERSION}/DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-<arch>.tar.gz`（ARM64 用 `Kunpeng`，x86_64 用 `x86-64`） |
-
-**使用示例**：
-
-```bash
-# 下载 URL 拼装（ARM64 主控端）
-curl -LO ${AI_MIGRATION_TOOL_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${AI_MIGRATION_TOOL_VERSION}/DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-Kunpeng.tar.gz
-
-# 下载 URL 拼装（x86_64 采集机）
-curl -LO ${AI_MIGRATION_TOOL_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${AI_MIGRATION_TOOL_VERSION}/DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-x86-64.tar.gz
-```
-
-> 定位与获取的完整优先级（`/opt/huawei/devkit` → 工作目录 → 下载 → 跨机传输 → 请求用户）见 SKILL.md「工具定位」与 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md) 步骤 2/2.1。下载属系统环境变更，执行前须按 SKILL.md「系统环境变更确认」请求用户确认。若上述直链失效（如版本目录调整），可在 DevKit 下载门户 `https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew` 手动查找对应架构与版本的工具包。
+更换版本时，只更新本场景 JSON 中相应架构的文件名和完整下载地址，并确认两者匹配；不增加动态版本发现或备用镜像回退逻辑。
 ### 9.2 DevKitAI 工具包
 
 > DevKit AI是鲲鹏DevKit的AI增强解决方案，通过深度融合鲲鹏领域知识库与鲲鹏DevKit原子化工具能力，构建一个智能化、高效化的迁移、开发、诊断调优服务，**仅支持 Linux ARM64（鲲鹏）架构**

@@ -23,24 +23,38 @@
 
 ## 1. 收集系统环境信息
 
-在 **鲲鹏目标环境** 收集基线信息：gcc 版本、glibc 版本、内核版本、操作系统发行版并记录。
+在 **鲲鹏目标环境** 执行环境检测脚本，收集系统基线信息（操作系统发行版、内核版本、架构、glibc 版本、gcc/g++ 版本）、检查项目磁盘空间、识别构建系统并查询对应构建工具版本：
 
+```bash
+python3 "$SKILL_DIR/environment-prepare/scripts/check_environment.py" \
+  --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"
+```
+
+脚本将完整结果写入 `$WORK_DIR/reports/environment_result.json`，并向 stdout 输出一行 JSON 摘要，格式如下：
+
+```json
+{
+  "execution_status": "<completed|failed>",
+  "build_system": "<唯一识别出的构建系统名称，多候选或未识别时为 null>",
+  "build_system_candidates": ["<识别到的构建系统候选列表>"],
+  "tools": {"<工具名>": "<已安装版本号，未安装为 null>"},
+  "disk": {
+    "mount_point": "<项目所在分区挂载点>",
+    "project_size_mb": "<项目代码大小(MB)>",
+    "free_mb": "<分区可用空间(MB)>",
+    "free_gb": "<分区可用空间(GB)>",
+    "required_mb": "<估算所需空间(MB)>",
+    "required_gb": "<估算所需空间(GB)>",
+    "shortfall_mb": "<不足差额(MB)，达标时为 0>",
+    "sufficient": "<true|false>"
+  },
+  "result_file": "<environment_result.json 完整路径>"
+}
+```
 
 ### 1.1 检查磁盘可用空间
 
-在 **鲲鹏目标环境** 检查项目根目录所在分区的可用磁盘空间。迁移过程涉及依赖源码签出、子模块更新、构建工具下载、编译产物和编译日志写入，空间不足会导致中途失败。所需空间与项目代码规模相关，需先统计代码大小再动态估算阈值。
-
-```bash
-# 统计项目代码文件大小（排除 .git、构建产物等），单位 MB
-du -sm --exclude=.git --exclude=build --exclude=out $PROJECT_ROOT | awk '{print $1}'
-
-# 检查项目根目录所在分区可用空间
-df -h $PROJECT_ROOT
-```
-
-**空间阈值估算规则**：
-
-基于项目代码大小动态估算所需可用空间，公式如下：
+第 1 节脚本已统计项目代码大小（排除 `.git`、`build`、`out` 等目录）并检查项目根目录所在分区的可用空间，结果保存在 `disk` 字段中。空间阈值估算公式如下：
 
 | 组成 | 估算 | 说明 |
 |------|------|------|
@@ -53,13 +67,13 @@ df -h $PROJECT_ROOT
 
 **判定规则**：
 
-- 可用空间**低于估算阈值**时，作为待确认项写入 `$WORK_DIR/reports/stage_1_pending_items.md`，由主 agent 在阶段 3 统一向用户提问
-- 待确认项需注明：代码大小、估算所需空间、当前可用空间、不足差额，供用户判断是更改产物落盘地址还是中止
+- 当 `disk.sufficient` 为 `false`（可用空间低于估算阈值）时，作为待确认项写入 `$WORK_DIR/reports/stage_1_pending_items.md`，由主 agent 在阶段 3 统一向用户提问
+- 待确认项需注明：代码大小（`project_size_mb`）、估算所需空间（`required_gb`）、当前可用空间（`free_gb`）、不足差额（`shortfall_mb`），供用户判断是更改产物落盘地址还是中止
 - **严禁**自行删除项目或系统文件释放空间，也**不向用户提问**，一律写入待确认项文件
 
 ## 2. 识别构建系统
 
-扫描项目根目录，识别项目使用的构建系统。查找以下标志文件：
+第 1 节脚本已按以下标志文件扫描项目并输出 `build_system`：
 
 | 标志文件                              | 构建系统  |
 | --------------------------------- | ----- |
@@ -69,11 +83,14 @@ df -h $PROJECT_ROOT
 | `BLADE_ROOT`、`BUILD`、`BLADE`      | Blade |
 | `SConstruct`、`SConscript`         | SCons |
 
-如果检测到多个构建系统，根据根目录级别的文件判断主构建系统。
+唯一候选时直接使用 `build_system`（或 `environment_result.json` 中的 `build_system.selected`）；检测到多个候选（`build_system_candidates`）时，根据根目录级别的文件判断主构建系统（无法判断时列为待确认项，在阶段 3 确认），确认后如需补查对应工具版本可传入 `--build-system <系统>` 重跑脚本。
 
 ## 3. 检查构建工具版本和可用性
 
-在 **鲲鹏目标环境** 检查构建工具版本。**不强制检查所有工具**，而是根据第 2 节识别出的项目构建系统，按需检查对应工具的版本（如 Make、CMake、Bazel、SCons）；若项目依赖 JDK，确认是否为毕昇 JDK 及其版本。
+第 1 节脚本已按识别出的构建系统查询对应工具（Make、CMake、Bazel、Blade/python3、SCons）及 `gcc`/`g++` 的当前安装版本，结果记录在 `environment_result.json` 的 `tools` 字段。在此基础上：
+
+1. 从项目构建配置中检查工具版本要求（如 `CMakeLists.txt` 的 `cmake_minimum_required`、`.bazelversion` 等），与 `tools` 中的已安装版本比对；
+2. 若项目依赖 JDK，确认是否为毕昇 JDK 及其版本。
 
 如果构建工具未安装或版本不满足要求，**自动尝试安装**（安装流程见第 4 节对应构建系统的参考文档），安装时按 [build-tools-reference.md](references/build-tools-reference.md) 中的链接选取规则下载：优先使用内部定制版下载链接，若无内部定制版，使用官方下载链接
 
@@ -94,7 +111,7 @@ df -h $PROJECT_ROOT
 
 ## 6 生成环境检测与修复报告
 
-完成以上所有检查和修复后，生成汇总报告。
+完成以上所有检查和修复后，汇总 `environment_result.json` 中的环境基线、工具版本及各节检查与修复结果，生成汇总报告。
 
 **报告模板**
 

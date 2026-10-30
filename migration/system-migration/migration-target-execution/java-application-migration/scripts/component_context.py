@@ -223,11 +223,9 @@ def binary_execution_context(plan_path: Path, application_id: str, package_id: s
     sql: dict[str, Any] = {"enabled": sql_enabled, "mode": "AGENT_SKILL" if sql_enabled else "DISABLED"}
     tools: dict[str, Any] = {"devkit_command": str(devkit)}
 
-    vineflower_jar = tools_root / "lib" / "vineflower-1.12.jar"
+    # 仅组装 JDK 解析的 vineflower_java
     vineflower_java = tools_root / "bin" / "vineflower-java"
     java_fallback = jdk / "bin" / "java"
-    if vineflower_jar.is_file():
-        tools["vineflower_jar"] = str(vineflower_jar)
     if vineflower_java.is_file():
         tools["vineflower_java"] = str(vineflower_java)
     elif java_fallback.is_file():

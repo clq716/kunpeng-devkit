@@ -30,15 +30,9 @@ grep -r "bazel" --include="*.yml" --include="*.yaml" --include="Jenkinsfile" --i
 3. CI/CD 配置中使用的版本
 4. 如果以上均未找到，使用系统当前安装的 Bazel 版本
 
-## Step 2：检查系统 Bazel 版本
+## Step 2：确认系统已安装的 Bazel 版本
 
-在 **鲲鹏目标环境** 上：
-
-```bash
-bazel --version
-```
-
-如果 Bazel 未安装，输出类似 `bazel: command not found`，需要安装。
+从阶段 1 `environment_result.json` 的 `tools.bazel` 字段读取当前安装的 Bazel 版本（`available=false` 或 `version=null` 表示未安装，需要安装）。
 
 ## Step 3：安装或切换 Bazel 版本
 

@@ -1,0 +1,98 @@
+# =============================================================================
+# openEuler 软件包跨版本兼容性验证 —— 验证环境配置
+#
+# 本文件是 skill 的唯一验证环境配置来源, 被 scripts/ 下各脚本读取:
+#   - vm_exec.py / verify_all.py / verify_all_files.py:
+#       读取 `mode` 选择验证方式, 读取 `ssh` 段连接验证目标,
+#       读取 `mirror_base`/`source.mirror_base` 作为 RPM 源仓库;
+#   - vm_ctl.py: 仅 local_vm 模式使用, 读取 `vm` 段启动/停止/查询 QEMU 虚拟机。
+#
+# 验证方式 (mode, 二选一):
+#   local_vm : 本机 QEMU 虚拟机验证。ssh 段连接由 vm_ctl.py 启动的本机 VM
+#              (hostfwd 端口转发), vm 段定义 QEMU 参数;
+#   remote   : SSH 直连远端服务器验证 (默认)。把 ssh 段改成一台已装好目标 OS 的服务器
+#              连接信息即可, 无需本机 VM (vm 段被忽略, vm_ctl.py 不参与)。
+#
+# 配置优先级 (高 → 低):
+#   1. 环境变量 OE_VM_MODE / OE_VM_HOST / OE_VM_PORT / OE_VM_USER / OE_VM_PASS /
+#      OE_VM_KEY —— 分别覆盖验证方式与 ssh 段对应字段;
+#   2. 本 YAML 文件;
+#   3. vm_config.py 内置默认值 (与本文件一致)。
+#
+# 环境变量 OE_VM_CONFIG 可指向替代的 YAML 配置文件路径。
+# =============================================================================
+
+# ---- 验证方式 ----------------------------------------------------------------
+# local_vm : 本机 QEMU 虚拟机验证 (由 vm_ctl.py 管理, 见 vm 段)
+# remote   : SSH 直连远端服务器验证 (默认, ssh 段填服务器信息, 无需本机 VM)
+#
+# remote 模式使用示例:
+#   方式 A (改 yaml): 把 mode 改为 remote, ssh 段填目标服务器连接信息
+#   方式 B (环境变量, 不改 yaml):
+#     OE_VM_MODE=remote OE_VM_HOST=10.0.0.8 OE_VM_PORT=22 OE_VM_USER=root OE_VM_PASS=xxx \
+#       python3 verify_all.py
+mode: remote
+
+# ---- 源/目标 OS 定义 (供报告/跳过规则/依赖检测使用) ------------------------
+# source: 待验证 RPM 包的来源 OS (如 openEuler 22.03 LTS SP4)
+# target: 验证虚拟机上运行的 OS (如 openEuler 24.03 LTS)
+#
+# RPM 来源二选一:
+#   A. 仓库模式 (默认): 从 mirror_base 指向的源仓库下载 RPM (fetch_packages.py
+#      抓取包清单, remote_runner 在验证目标上 curl 下载);
+#   B. 本地目录模式: 配置 source.local_dir 指向本机一个存有 *.rpm 的目录,
+#      用 verify_local_dir.py 把本地 RPM 直接上传到验证目标后安装验证
+#      (无需联网抓包, 适合验证本地构建/拷贝的包)。可用 OE_LOCAL_DIR 覆盖。
+source:
+  name: "openEuler 22.03 LTS SP4"
+  mirror_base: "https://repo.openeuler.com/openEuler-22.03-LTS-SP4/everything/aarch64/Packages/"
+  # local_dir: "/path/to/local/rpms"   # 本地 RPM 目录 (verify_local_dir.py 使用)
+target:
+  name: "openEuler 24.03 LTS"
+
+# ---- SSH 连接 (本机 → 验证目标) ---------------------------------------------
+# local_vm 模式: 连接 vm_ctl.py 启动的本机 QEMU 虚拟机,
+#   port 同时是 QEMU hostfwd 的宿主机端口 (tcp::port-:22), 修改时两处自动同步;
+# remote 模式: 直接填远端服务器的 host/port/user/password/key。
+ssh:
+  host: 127.0.0.1
+  port: 10023
+  user: root
+  password: "Catpaw@123456"
+  # 首次连接后自动安装到 VM 的专用 SSH 密钥 (免密 + ControlMaster 复用)
+  key: "~/.ssh/id_ed25519_oe"
+  # 密钥认证开关 (仅 remote 模式生效):
+  #   true  (默认): 首次用密码安装公钥到远端, 后续用密钥认证 (性能更好, 连接复用)
+  #   false : 跳过密钥安装, 每次用密码认证 (更简单, 不修改远端 ~/.ssh/authorized_keys)
+  #           适合不方便修改远端服务器配置的场景 (如共享测试服务器)
+  # 可用环境变量 OE_VM_KEY_AUTH 覆盖 (true/false)
+  key_auth: true
+
+# ---- QEMU 虚拟机 (宿主机上的 aarch64 客户机, 仅 local_vm 模式使用) ----------
+# 对应 vm_ctl.py start 生成的 qemu-system-aarch64 命令行; remote 模式忽略本段。
+vm:
+  qemu_bin: qemu-system-aarch64
+  memory: "16G"            # 客户机内存
+  smp: 8                   # 客户机 vCPU 数
+  machine: virt
+  cpu: max
+  # EDK2/QEMU_EFI 固件 (aarch64 GPT+EFI 引导)。来源: dnf install edk2-aarch64
+  bios: /data/wbhz_chenjiahao/rpm_compatibility/QEMU_EFI.fd
+  # 系统盘镜像 (目标 OS, 如 openEuler 24.03 LTS aarch64)
+  image: /data/wbhz_chenjiahao/rpm_compatibility/openEuler-24.03-LTS-aarch64.qcow2
+  # VNC 显示号 (:N 监听端口 5900+N)
+  vnc_display: 23
+  # 串口输出日志 (观察客户机启动进度, 出现 "login:" 表示系统就绪)
+  serial_log: /data/wbhz_chenjiahao/rpm_compatibility/vm_serial.log
+  # QEMU monitor unix socket (status / system_powerdown / quit)
+  monitor_sock: /data/wbhz_chenjiahao/rpm_compatibility/qemu-monitor.sock
+  pid_file: /data/wbhz_chenjiahao/rpm_compatibility/vm.pid
+  # 附加 -device 参数 (显示/USB, 供 VNC 交互)
+  extra_devices:
+    - virtio-gpu-pci
+    - nec-usb-xhci
+    - usb-kbd
+    - usb-tablet
+
+# ---- RPM 源仓库 URL (向后兼容, 优先级低于 source.mirror_base) ---------------
+mirror_base: "https://repo.openeuler.com/openEuler-22.03-LTS-SP4/everything/aarch64/Packages/"

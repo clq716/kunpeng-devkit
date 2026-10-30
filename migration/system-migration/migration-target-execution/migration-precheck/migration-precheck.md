@@ -8,7 +8,7 @@
 
 - 采集目标机架构、系统、权限、磁盘、包管理器、Java 和网络等环境事实；
 - 准备数据库、中间件目标包以及 `migration_tools[]` 中声明的全部工具包；
-- 检查 License，解析 DevKit、迁移 JDK/Vineflower 和 SQL Analysis；
+- 检查 License，解析 DevKit、迁移 JDK 和 SQL Analysis；
 - 按 `references/migration-plan-guide.md` 的目标预检白名单更新原计划；
 - 生成 `$MIGRATION_WORK_DIR/precheck/migration-plan-report.md`。
 
@@ -33,7 +33,7 @@ sh migration-precheck/scripts/run-precheck.sh \
 - `OFFICIAL`：使用计划中的 HTTPS `download_url`；
 - `MANUAL`：仅检查计划中的 `local_path`。
 
-迁移工具包全部准备到受控 `tools/` 目录，并按声明解析后续实际使用的工具。目标机现有 Java 仅作为环境事实，不替代计划声明的迁移 JDK。
+迁移工具包全部准备到受控 `tools/` 目录，并按声明解析后续实际使用的工具。其中 AI-Migration 工具包（`devKit-ai-migration-tool`）先查全局 TOOLS 手工上传目录 `/opt/kunpeng-migration/tools/<file_name>`：命中即复制为工作副本；该目录由用户手工创建，预检只查找、不创建，目录不存在时跳过；离线或下载失败时提示用户把包放入该目录后重新执行预检。目标机现有 Java 仅作为环境事实，不替代计划声明的迁移 JDK。
 
 `license_required=true` 的数据库或中间件包从 `$MIGRATION_WORK_DIR/licenses/<component-id>/<package-id>/` 检查 License。未上传时生成非阻断待办。
 

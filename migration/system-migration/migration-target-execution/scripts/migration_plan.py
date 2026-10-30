@@ -38,6 +38,10 @@ LEGACY_ROOT_FIELDS = {
 LEGACY_ROUTE_FIELDS = {"java_runtime", "migration_tools", "confirmed", "confirmed_at", "type"}
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SKILL_ROOT = Path(__file__).resolve().parent.parent
+# Hand-upload directory for the AI-Migration tool package; user-managed, only
+# searched, never created by the skill.
+SHARED_TOOLS_DIR = "/opt/kunpeng-migration/tools"
+AI_MIGRATION_TOOL_ID = "devKit-ai-migration-tool"
 WORK_SUBDIRS = (
     "control", "precheck", "packages", "licenses", "tools", "tools/packages",
     "tools/unpacked", "tools/runtime", "tools/bin", "tools/lib",
@@ -339,7 +343,7 @@ def validate_migration_plan(
         unsupported = sorted(set(tool) - tool_package_fields)
         if unsupported:
             errors.append(f"{label} contains unsupported fields: {', '.join(unsupported)}")
-        for field in ("package_name", "version", "type", "file_name", "download_url", "local_path", "status", "tools"):
+        for field in ("package_name", "version", "type", "file_name", "download_url", "status", "tools"):
             if field not in tool:
                 errors.append(f"{label}.{field} is required")
         _text(tool.get("package_name"), f"{label}.package_name", errors)
@@ -532,8 +536,6 @@ def validate_migration_plan(
     if sql_adaptation_required and not any(name.startswith("sql-analysis") for name in declared_tool_names):
         errors.append("SQL adaptation requires migration_tools to declare a tool name starting with: sql-analysis")
     if route.get("application") or []:
-        if not any("vineflower" in name for name in declared_tool_names):
-            errors.append("Java application migration requires a Vineflower tool entry")
         required_jdk_tools = {"java", "javac", "jar"}
         if not required_jdk_tools.issubset(declared_tool_names):
             missing = ", ".join(sorted(required_jdk_tools - declared_tool_names))
@@ -726,12 +728,18 @@ def merge_package_status(plan: dict[str, Any], rows: list[dict[str, str]]) -> li
             normalized = _normalized_prepared_status(raw_status, migration_tool=True)
             tool["status"] = normalized
             if normalized != "READY":
-                actions.append({
+                action = {
                     "type": "MIGRATION_TOOL_PACKAGE_REQUIRED",
                     "package_id": package_id,
                     "expected_path": prepared_path,
                     "status": normalized,
-                })
+                }
+                if str(tool.get("id") or "") == AI_MIGRATION_TOOL_ID:
+                    action["expected_path"] = f"{SHARED_TOOLS_DIR}/{tool.get('file_name')}"
+                    action["note"] = (
+                        f"创建共享目录 {SHARED_TOOLS_DIR}（如不存在）并将 {tool.get('file_name')} 放入后重新执行预检"
+                    )
+                actions.append(action)
             continue
 
         package = index.get(package_id)
@@ -863,24 +871,32 @@ def execution_issues(plan: dict[str, Any], plan_path: Path, *, check_files: bool
         if ready and check_files:
             ready = prepared_path.is_file() and os.access(prepared_path, os.R_OK) and prepared_path.stat().st_size > 0
         if not ready:
-            issues.append({
-                "code": "MIGRATION_TOOL_PACKAGE_NOT_READY", "blocking": True,
-                "package_id": package.get("id"), "expected_path": str(prepared_path),
-                "status": package.get("status"),
-                "description": f"迁移工具包尚未就绪：{package.get('package_name') or index + 1}。",
-            })
+            if str(package.get("id") or "") == AI_MIGRATION_TOOL_ID:
+                issues.append({
+                    "code": "MIGRATION_TOOL_PACKAGE_NOT_READY", "blocking": True,
+                    "package_id": package.get("id"),
+                    "expected_path": f"{SHARED_TOOLS_DIR}/{package.get('file_name')}",
+                    "status": package.get("status"),
+                    "description": (
+                        f"迁移工具包尚未就绪：{package.get('package_name') or index + 1}。"
+                        f"请创建共享目录 {SHARED_TOOLS_DIR}（如不存在）并将 {package.get('file_name')} 放入后重新执行预检。"
+                    ),
+                })
+            else:
+                issues.append({
+                    "code": "MIGRATION_TOOL_PACKAGE_NOT_READY", "blocking": True,
+                    "package_id": package.get("id"), "expected_path": str(prepared_path),
+                    "status": package.get("status"),
+                    "description": f"迁移工具包尚未就绪：{package.get('package_name') or index + 1}。",
+                })
 
     if "ai-migration" in declared_names and not _tool_reference_ready(plan, "bin/ai-migration", executable=True):
         issues.append({
             "code": "DEVKIT_NOT_READY_UNDER_TOOLS", "blocking": True,
             "description": "migration_tools声明的DevKit尚未在tools目录解析完成。",
         })
+    # 仅校验 JDK（bin/vineflower-java）是否就位
     if any("vineflower" in name for name in declared_names):
-        if not _tool_reference_ready(plan, "lib/vineflower-1.12.jar"):
-            issues.append({
-                "code": "VINEFLOWER_NOT_READY_UNDER_TOOLS", "blocking": True,
-                "description": "migration_tools声明的Vineflower 1.12尚未在tools目录解析完成。",
-            })
         if not _tool_reference_ready(plan, "bin/vineflower-java", executable=True):
             issues.append({
                 "code": "VINEFLOWER_JAVA_NOT_READY_UNDER_TOOLS", "blocking": True,

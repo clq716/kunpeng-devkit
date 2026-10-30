@@ -27,6 +27,8 @@
 
 ---
 
+> 执行前先由主 Skill 创建并进入本次 `WORK_DIR`。本参考中的资源清单、临时文件和构建产物均归属本任务目录，不写入系统级 `/tmp`。
+
 ## 阶段 1. 解析 x86 Dockerfile
 
 ### 1.1 读取配置
@@ -59,7 +61,7 @@ A. 含 INTERNAL_REGISTRIES 域名（内网镜像）
 B. 公开镜像（Docker Hub / 官方）
    → 先验证目标 tag 存在 `linux/arm64` manifest
    → 验证通过：加 `--platform=linux/arm64`，标记 [KEEP-FROM-PUBLIC]
-   → 验证失败：检索 `references/build_knowledge_reference.md` 的替代或升级方案；无方案时按主 Skill 全局执行红线失败
+   → 验证失败：检索 `references/build_knowledge_reference.md` 的替代或升级方案（检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取）；无方案时按主 Skill 全局执行红线失败
 ```
 
 ### 1.3 RUN 指令分类
@@ -148,8 +150,8 @@ E. 构建上下文中的 JAR/WAR/EAR、.tar.gz/.zip 归档、RPM 包（无论文
     docker pull --platform linux/amd64 <原 FROM 镜像> || { echo "[ERROR] pull x86 image failed"; exit 1; }
     CID=$(docker create --platform linux/amd64 --name _x86_tmp_$(date +%s) <镜像>) \
         || { echo "[ERROR] docker create failed"; exit 1; }
-    docker export $CID | tar -t | grep -E "<资源文件名关键词>" > /tmp/resource_list.txt
-    if [ ! -s /tmp/resource_list.txt ]; then
+    docker export $CID | tar -t | grep -E "<资源文件名关键词>" > ${WORK_DIR}/tmp/resource_list.txt
+    if [ ! -s ${WORK_DIR}/tmp/resource_list.txt ]; then
         echo "[ERROR] 资源未在镜像中找到"; docker rm $CID; exit 1
     fi
     docker cp $CID:<容器内路径> <本地构建上下文路径> \
@@ -194,6 +196,8 @@ zip -j <path>.jar <aarch64_libxxx.so>
 
 在给出任何失败结论前，必须先查 `references/build_knowledge_reference.md`，确认是否已有可复用修复方案。
 只有“已检索且无可用方案”时，才能进入失败判定。
+
+检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取。
 
 对应检索建议：
 
@@ -312,7 +316,7 @@ docker build --platform linux/arm64 \
 
 **失败处理**：
 
-1. 出现失败或准备判定 `FAILED(...)` 前，必须先按 `failure_reason` 检索 `references/build_knowledge_reference.md` 对应章节，并记录命中章节号。
+1. 出现失败或准备判定 `FAILED(...)` 前，必须先按 `failure_reason` 检索 `references/build_knowledge_reference.md` 对应章节，并记录命中章节号。检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取。
 2. 仅当“检索无可用方案”或“已按方案尝试仍失败”时，才允许写 `FAILED(...)` 结论。
 3. 每次失败结论必须在报告中最少记录：失败命令与退出码、关键日志、检索章节、已尝试修复动作。
 

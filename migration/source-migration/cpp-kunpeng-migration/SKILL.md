@@ -12,10 +12,11 @@ metadata:
 
 - **双架构兼容**：所有修改必须使项目**同时**支持 x86 和 鲲鹏架构 编译。通过 `#if defined(__aarch64__)` 宏或构建系统 `select()` 分支区隔，**不破坏原有 x86 能力**
 - **最小侵入**：优先修改构建配置而非源码；源码修改必须有架构宏保护
-- **非侵入式工作目录**：所有临时产物放到项目目录之外的专用工作目录，不污染源码树
+- **源码副本隔离**：先把用户指定的源码目录完整拷贝到固定工作目录，所有迁移操作只在副本上进行，原始源码目录不做任何修改
 - **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主 agent 在阶段 3 统一提问
 - **一次性信息收集**：所有需要用户提供的信息**在阶段 3 一次性问清楚**，不在后续流程中反复打断用户
 - **子仓库优先**：存在私有仓库依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
+- **压缩恢复**：上下文被压缩（compact）后，立即重新读取本 SKILL.md 与 `$WORK_DIR/migration-state.json`，再读取当前阶段的执行文档（阶段 4/5/6 直接取 `phases[].skill_md`；阶段 1/2 按「子 Skill」表定位入口文档；阶段 3 无子 Skill，按本 SKILL.md 阶段 3 章节执行），再继续执行——防止压缩丢失阶段状态与执行细节
 
 ---
 
@@ -32,16 +33,22 @@ metadata:
 
 ## 工作目录约定
 
-**在开始任何操作前，先确定并创建统一工作目录**。工作目录放在 **project 根目录的同级**（不是项目子目录），不污染源码树。
+**在开始任何操作前，先确定任务目录并创建统一工作目录**。任务根目录固定为 `/opt/kunpeng-migration/source-migration/cpp-kunpeng-migration/tasks`，每次新建迁移都在这之下创建独立的 `taskId` 子目录；迁移全程只在任务目录内进行，原始源码目录不做任何修改。
 
 ```bash
-PROJECT_ROOT=<项目绝对路径>
-WORK_DIR="$(dirname $PROJECT_ROOT)/$(basename $PROJECT_ROOT)-arm-migration"
-mkdir -p $WORK_DIR/{reports,output,downloads,build,logs}
+TASKS_ROOT=/opt/kunpeng-migration/source-migration/cpp-kunpeng-migration/tasks
+SOURCE_ROOT=<用户给定源码目录绝对路径>
+TASK_ID="$(basename $SOURCE_ROOT)-$(date +%Y%m%d-%H%M%S)"   # 同名目录已存在时追加 -2、-3
+WORK_DIR="$TASKS_ROOT/$TASK_ID"
+mkdir -p $WORK_DIR/{source,reports,output,downloads,build,logs}
+PROJECT_ROOT="$WORK_DIR/source/$(basename $SOURCE_ROOT)"   # 后续阶段统一在副本上执行
 ```
+
+> `taskId` 规则：`<源码目录名>-<YYYYMMDD-HHMMSS>`；同一秒重复时追加 `-2`、`-3` 兜底，保证每个项目、每次迁移的目录都不同。`taskId` 同时写入 `migration-state.json` 的 `task_id` 字段，压缩恢复或中断重跑时以它为准。
 
 | 目录 | 用途 |
 |------|------|
+| `source/` | 用户指定源码目录的完整副本，**真正的迁移目录**（`PROJECT_ROOT` 指向此处） |
 | `reports/` | DevKit 扫描报告、依赖分析报告、修改清单 |
 | `output/` | 最终展示产物：总结报告、迁移 patch |
 | `downloads/` | 依赖源码包、Kunpeng 预编译库下载 |
@@ -50,19 +57,37 @@ mkdir -p $WORK_DIR/{reports,output,downloads,build,logs}
 
 ---
 
-## 阶段时间戳记录
+## 任务复用（启动时检查）
 
-主 agent 在每个阶段的开始和结束时，向时间线日志追加记录，供阶段 6 生成时长统计：
+源码拷贝前，扫描 `$TASKS_ROOT/*/migration-state.json`：若存在 `source_root` 与本次源码目录相同、且仍有 phase 未 `completed` 的任务，询问用户「继续 taskId=`<id>`（保留已有进度）/ 新建任务」。选择继续时沿用该 `taskId` 与 `WORK_DIR`，跳过源码拷贝直接恢复阶段；选择新建时按上述规则生成新 `taskId`。
 
-```bash
-# 阶段开始时
-echo "PHASE_1_START|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.log
+---
 
-# 阶段结束时
-echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.log
-```
+## 源码拷贝（启动时执行）
 
-阶段编号：1 / 2 / 3 / 4 / 5 / 6。若某阶段因人工介入未正常结束，记录 `PHASE_X_ABORT|<时间戳>`。
+迁移流程启动时（工作目录创建后、阶段 1 开始前），主 agent 把用户指定的源码目录 `<源码目录绝对路径>`（地址不对时，用户可通过自定义输入给出正确的文件夹地址）完整复制到 `$WORK_DIR/source/<源码目录名>`，复制时须保留隐藏文件（含 `.git`）、符号链接与权限，复制完成后将 `PROJECT_ROOT` 指向该副本。原始源码目录保持原样、不做任何修改，即天然备份；未复制 `.git` 会导致阶段 4/6 的 `git diff` 无法统计改动。
+
+---
+
+## 迁移状态文件（migration-state.json）
+
+迁移流程启动时（工作目录创建后、阶段 1 开始前），主 agent 创建 `$WORK_DIR/migration-state.json`，此后作为整个迁移流程的唯一状态载体（目标保存 + 阶段跟踪 + 时长统计来源 + 压缩恢复依据）。**创建时必须以 [assets/migration-state-template.json](assets/migration-state-template.json) 为模板**，status 取值：`pending` / `in_progress` / `completed` / `aborted`。
+
+结构（JSON）：
+
+- `task_id`：本次迁移任务目录名（创建时填入，任务复用与压缩恢复时以此定位 `WORK_DIR`）
+- `source_root`：用户指定的原始源码目录绝对路径（用于识别同一项目的未完成任务）
+- `work_dir`：工作目录绝对路径（创建时填入）
+- `overall_goal`：`description`（一句话描述本次迁移任务，须注明要编译的主要产物作为目标，创建时从用户任务描述提炼）
+- `skill`：`main_skill_md`（主 SKILL 路径）/ `expected_phase_count: 3`
+- `timeline[]`：全部 6 个阶段的起止时间记录，每项含 `id`（阶段编号 1-6）、`name`、`start_time`、`end_time`，时间字段统一在此结构体维护
+- `phases[]`：仅跟踪阶段 4、5、6，每个 phase 含 `id`（与 `timeline[]` 阶段编号一致：4 / 5 / 6）、`name`、`goal`、`skill_md`（该阶段子 Skill 入口文档路径）、`status`、`detail`；仅 phase 5（编译验证循环）另含 `steps[]` 字段预留（承载编译循环内部子步骤，暂不启用），phase 4、6 无此字段
+
+时间记录：所有 `start_time` / `end_time` 格式均为 `YYYY-MM-DD HH:MM:SS`，未开始/未结束时为 `null`。阶段 1-6 各阶段开始/结束时，写入 `timeline[]` 对应项（`id` 即阶段编号）的起止时间。
+
+更新规则：阶段 4-6 每个 phase 开始/结束时更新 `status`；阶段 5 每次编译后更新 `detail`（累计次数、失败报错数）。若某 phase 因人工介入中止，`status` 记为 `aborted`。
+
+**压缩检测闸门（每个 phase 开始前强制执行）**：主 agent 读取 migration-state.json 并核验两项——`phases` 数量与 `expected_phase_count` 一致、当前待执行 phase 与 SKILL.md 阶段定义对应。任一不符即判定上下文已被压缩，**必须重新读取 SKILL.md 及对应子 Skill 文档后再继续，不得凭记忆执行**。核验通过后，将当前阶段名、步骤、累计进度打印到输出头部，再执行阶段操作。
 
 ---
 
@@ -80,20 +105,23 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 ### 待确认项格式（YAML 风格代码块）
 
-每条待确认项为一个 YAML 代码块，便于主 agent 解析：
+每条待确认项为一个 YAML 代码块，便于主 agent 解析。**问题措辞面向非专业用户**，question 必须回答三件事：这个库/工具是干什么的、项目是否真的在用（哪个模块用到）、检测到了什么情况；options 每项说明选择后的后果和工作量，并标注推荐项：
 
 ```yaml
 - id: env_bazel_version            # 全局唯一，env_ 前缀=阶段1，dep_ 前缀=阶段2
   category: 环境检测                # 环境检测 / 依赖分析
-  question: "Bazel 项目需要 4.0.0，ARM 已安装 5.0.0，如何处理？"
+  question: "Bazel 是本项目的构建工具（被整个项目使用，无法绕过）。检测到项目要求 4.0.0，鲲鹏环境已装 5.0.0，版本不一致可能导致构建失败。如何处理？"
   options:
     - id: install_required
-      label: "安装项目指定版本 4.0.0"
+      label: "安装项目指定版本 4.0.0（推荐）"
+      description: "严格匹配项目要求，最稳妥；需要额外下载安装，耗时几分钟"
     - id: use_installed
       label: "使用已安装版本 5.0.0"
+      description: "无需安装、立即开始；若项目用了旧版独有语法则构建会失败，失败后仍需回头装 4.0.0"
     - id: abort
       label: "中止"
-  context: "项目 .bazelversion 指定 4.0.0；arm64 bazel --version 输出 5.0.0"  # 可选，决策依据
+      description: "终止迁移流程，不做任何修改"
+  context: "决策依据：项目 .bazelversion 指定 4.0.0；arm64 bazel --version 输出 5.0.0。该工具是项目的构建入口，所有模块编译都经过它，不处理则无法进入编译阶段"
   priority: P1                      # 可选，仅阶段2，P0/P1/P2/P3
 ```
 
@@ -110,16 +138,16 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 **本阶段目标**：确认 Kunpeng 环境具备编译条件，输出环境检测报告到 `$WORK_DIR/reports/environment_check_report.md`，并输出待确认项清单到 `$WORK_DIR/reports/stage_1_pending_items.md`。
 
-**阶段 1 完成后**：读取待确认项清单，直接进入阶段 2（待确认项在阶段 3 统一提问）。
+**阶段 1 执行边界**：主 agent 拉起子 agent 前写入 `timeline[]` 阶段 1 的 `start_time`；**阶段 1 完成后**（子 agent 返回）写入 `end_time`，读取待确认项清单，直接进入阶段 2（待确认项在阶段 3 统一提问）。
 
 **待确认项场景**（每个冲突项 = 一条待确认项，子 agent 写入中间文件而非直接提问）：
 
 | 检测场景 | 问题示例 |
 |---|---|
-| Bazel 项目要求 X.Y，Kunpeng 已装 X'.Y' | `"Bazel 项目需要 X.Y，ARM 已安装 X'.Y'，如何处理？"` 选项：安装项目指定版本 / 使用已安装版本 / 中止 |
-| protoc 版本与项目 protobuf 版本不匹配 | `"ARM 上 protoc 为 X，项目使用 protobuf Y，如何处理？"` 选项：为 ARM 重新编译匹配版 protoc / 中止 |
-| Blade 版本不支持 arm64 | `"Blade 版本过旧不支持 arm64，需要升级，是否确认？"` 选项：确认升级 / 中止 |
-| 磁盘可用空间低于阈值 | `"项目代码 X MB，估算所需空间 Y GB，当前可用 Z GB，如何处理？"` 选项：更改产物落盘地址到空间充足的分区 / 中止 |
+| Bazel 项目要求 X.Y，Kunpeng 已装 X'.Y' | `"Bazel 是本项目的构建工具（整个项目编译都要经过它，无法绕过）。项目要求 X.Y，鲲鹏环境已装 X'.Y'，版本不一致可能导致构建失败。如何处理？"` 选项：安装项目指定版本（推荐） / 使用已安装版本 / 中止 |
+| protoc 版本与项目 protobuf 版本不匹配 | `"protoc 是 protobuf 的代码生成工具（项目用 protobuf 传输数据，编译时必须用它）。鲲鹏上 protoc 为 X，与项目使用的 protobuf Y 不匹配，生成的代码可能不兼容。如何处理？"` 选项：为 ARM 重新编译匹配版 protoc（推荐） / 中止 |
+| Blade 版本不支持 arm64 | `"Blade 是本项目的构建工具（整个项目编译都要经过它）。当前版本过旧、不支持 ARM 平台，不升级无法在鲲鹏上编译。是否确认升级？"` 选项：确认升级（推荐） / 中止 |
+| 磁盘可用空间低于阈值 | `"迁移过程需要临时占用磁盘空间存放代码和编译产物。项目代码 X MB，估算共需 Y GB，当前可用仅 Z GB，空间不足会中途失败。如何处理？"` 选项：更改产物落盘地址到空间充足的分区（推荐） / 中止 |
 | 所有工具版本均一致 | 追加一条"确认继续"总项即可 |
 
 ---
@@ -130,15 +158,15 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 **本阶段目标**：全面分析项目所有外部依赖，评估每个依赖的 Kunpeng 兼容性，输出依赖分析报告，并输出待确认项清单与待切换清单。
 
-**阶段 2 完成后**：读取待确认项清单与待切换清单，进入阶段 3（待确认项在阶段 3 统一提问，待切换清单在阶段 3.4 经用户确认后切换）。
+**阶段 2 执行边界**：主 agent 拉起子 agent 前写入 `timeline[]` 阶段 2 的 `start_time`；**阶段 2 完成后**（子 agent 返回）写入 `end_time`，读取待确认项清单与待切换清单，进入阶段 3（待确认项在阶段 3 统一提问，待切换清单在阶段 3.4 经用户确认后切换）。
 
 **待确认项场景**（每个冲突项 = 一条待确认项，子 agent 写入中间文件而非直接提问）：
 
 | 检测场景 | 问题示例 |
 |---|---|
-| 私有库无 Kunpeng 预编译包 | `"libXXX 无 Kunpeng 版本，如何处理？"` 选项：从源码编译 / 提供已有包路径 / 禁用该模块 |
-| 私有库有 ARM 分支但不确定是否可用 | `"@xxx ARM 分支 arm64 是否可用？"` 选项：可用 / 不确定请等待 / 跳过 |
-| 依赖版本冲突（项目需求 A.B， Kunpeng 环境只有 A'.B'） | `"XXX 项目需求版本 A.B，Kunpeng 环境已有 A'.B'，如何处理？"` 选项：使用 A'.B' / 升级 / 中止 |
+| 私有库无 Kunpeng 预编译包 | `"libXXX 是项目使用的内部通信库（被 xx 模块引用），当前只提供 x86 预编译包，在鲲鹏上无法直接使用。如何处理？"` 选项：从源码重新编译（推荐）/ 提供已有鲲鹏版本包路径 / 禁用该模块（相关功能将不可用） |
+| 私有库有 ARM 分支但不确定是否可用 | `"依赖库 xxx 的仓库里已有 ARM 适配分支 arm64，但无法自动验证该分支是否完整可用。是否切换？"` 选项：切换（推荐，前提是该分支已适配完成）/ 暂不处理 / 中止 |
+| 依赖版本冲突（项目需求 A.B， Kunpeng 环境只有 A'.B'） | `"项目声明需要 XXX A.B，鲲鹏环境只装了 A'.B'，版本不一致可能导致编译失败。如何处理？"` 选项：用已装的 A'.B' 先试编译 / 安装项目要求的 A.B / 中止 |
 | x86 专属 AVX 指令在 ARM 是否保留 | `"AVX 加速指令在 ARM 如何替代？"` 选项：使用鲲鹏加速库 KSL / 使用 NEON 替代 AVX / 禁用 |
 | x86 专属 Intel 数学库 MKL 在 ARM 是否保留 | `"Intel 数学库 MKL 在 ARM 如何替代？"` 选项：使用鲲鹏数学库 KML 替代 MKL / 使用 OpenBLAS 替代 MKL / 禁用 |
 | 所有依赖均已确认 | 追加一条"确认开始迁移"总项 |
@@ -162,7 +190,7 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 
 ### 3.2 向用户提问（强制）
 
-> 「向用户提问」= 调用交互式提问工具提交结构化 question（含 `id`/`prompt`/`options`）并阻塞，**不是在回复正文里打问句**（详见文末「调起约定与跨助手适配」）。
+> 「向用户提问」= 调用交互式提问工具提交结构化 question（含 `id`/`prompt`/`options`）并阻塞，**不是在回复正文里打问句**（详见文末「调起约定与跨助手适配」）。所有提问措辞面向不熟悉迁移的用户：用白话说明问题背景和影响，不堆术语；必须出现术语时（如 GLIBCXX、AVX），用括号一句话解释它是什么、对用户意味着什么。
 
 **每个独立决策点 = 一个 question 条目**。即使全部可自动推断，也要至少追加：
 
@@ -194,11 +222,15 @@ options:
 
 > **分支切换必须用户确认**：清单记录的 ARM 分支未必与当前项目实际一致，切错会导致编译错误极难排查、迁移成本陡增——未获用户逐项确认不得执行任何切换命令。切换在阶段 3 末尾完成，阶段 4 不再涉及分支切换。
 
-**校验通过后**，阶段 3 结束，进入阶段 4。
+**阶段 3 执行边界**：进入本阶段时写入 `timeline[]` 阶段 3 的 `start_time`。
+
+**校验通过后**，核对 migration-state.json 的 `overall_goal.description` 与阶段 3 确认结果一致（用户确认改变了迁移目标时同步更新），随后写入 `timeline[]` 阶段 3 的 `end_time`，阶段 3 结束，进入阶段 4。
 
 ---
 
 ## 阶段 4：源码迁移扫描与适配（严格串行）
+
+> 进入本阶段前，执行「压缩检测闸门」：读 migration-state.json、核验 phase 结构、打印状态头（当前阶段 4/6），并把 phase 4 置为 `in_progress`、写入 `timeline[]` 阶段 4 的 `start_time`。
 
 > **必须立即读取文件 `source-migration-scan.md` 获取完整执行步骤。**
 
@@ -213,36 +245,40 @@ options:
 >
 > **不可并行的原因**：DevKit 扫描结果对后续修改有**直接指导作用**——它会定位需要修改的源文件、指出问题类型（内联汇编 / intrinsics / 头文件 / 类型大小等）、给出修改建议。如果先修改再扫描，可能遗漏问题或做重复/冲突修改。因此**必须先等扫描结束、拿到报告，再开始源码和构建适配**。
 >
-> 阶段 4 开始前必须先定位包含 `ai-migration` 可执行文件的 Kunpeng AI Migration Tool 工具包：优先检查用户提供的 `AI_MIGRATION_DIR`，再检查 `$WORK_DIR/DevKit-AI-Migration-Tool-*-Linux-Kunpeng/ai-migration`；均未找到时，先按 `source-migration-scan.md` 4.1.1 的默认配置自动尝试直链下载，只有下载、解压或校验失败后才进入确认流程，请求用户提供路径、确认重试/手动下载或中止。定位成功后将工具包目录记录为 `AI_MIGRATION_DIR`，源码扫描直接使用 `${AI_MIGRATION_DIR}/ai-migration porting src-mig`，报告汇总、摘要读取和 KSL 安装使用工具包提供的 `source-migration` 原子命令；无需额外下载扫描组件，也不调用 Skill 目录下的脚本。
+> 阶段 4 开始前通过 `source-migration-scan/scripts/ai_migration_tool.sh` 定位并校验包含 `ai-migration` 可执行文件的 Kunpeng AI Migration Tool 工具包（依次查找 `/opt/kunpeng-migration/tools` 和 `$WORK_DIR`，均未找到时按 `source-migration-scan/assets/migration-tools.json` 中的 `download_url` 自动直链下载；下载或校验失败后向用户确认，用户提供的包将保存到 `/opt/kunpeng-migration/tools` 下，详见 `source-migration-scan.md` 4.1.1）。定位成功后将工具包目录记录为 `AI_MIGRATION_DIR`，源码扫描直接使用 `${AI_MIGRATION_DIR}/ai-migration porting src-mig`，报告汇总、摘要读取和 KSL 安装使用工具包提供的 `source-migration` 原子命令，无需额外下载扫描组件。
 >
 > 阶段 4 只做源码迁移扫描与适配——依赖分支切换已在阶段 3 末尾完成，此处不再切换。
 >
 > **DevKit 扫描报告是阶段 5 错误修复的最高优先级参考依据，路径 `$WORK_DIR/reports/devkit-*/`。**
 
-**阶段 4 完成后**，进入阶段 5。
+**阶段 4 完成后**，把 phase 4 置为 `completed`、写入 `timeline[]` 阶段 4 的 `end_time`，进入阶段 5。
 ---
 
 ## 阶段 5：编译验证循环
+
+> 进入本阶段前，执行「压缩检测闸门」：读 migration-state.json、核验 phase 结构、打印状态头（当前阶段 5/6 及编译进度），并把 phase 5 置为 `in_progress`、写入 `timeline[]` 阶段 5 的 `start_time`。phase 5 每次编译后更新 `detail`（累计编译次数、失败报错数）；`steps[]` 字段保留用于承载编译循环内部子步骤，具体子步骤划分暂不启用。
 
 > **必须立即读取文件 `sourcecode-build-verify.md` 获取完整执行步骤。**
 
 **本阶段目标**：循环执行编译验证，直到编译成功或人工介入。
 
-**错误修复优先级（两级查询，详见 sourcecode-build-verify.md 5.2/5.5 节）**：
+**错误修复优先级（两级查询，详见 sourcecode-build-verify.md 第 5 节）**：
 - **第1级**：查 [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md) 速查表（扁平关键字表，扫描快），命中则按「修复」列描述修复
-- **第2级**：速查表未命中时，查 [migration-cases/](sourcecode-build-verify/references/migration-cases/) 案例库（generic/version/project 路由索引 → 详细案例，结构化教案兜底），命中则按案例修复；**每次查询须在交互界面输出醒目标识**（格式见 sourcecode-build-verify.md 5.5 节）
+- **第2级**：速查表未命中时，查 [migration-cases/](sourcecode-build-verify/references/migration-cases/) 案例库（generic/version/project 路由索引 → 详细案例，结构化教案兜底），命中则按案例修复；**每次查询须在交互界面输出醒目标识**（格式见 sourcecode-build-verify.md 第 5 节）
 - **阻塞性问题**：遇到代码仓权限、依赖库版本严重不符、编译环境严重不符等阻塞性问题时，停止自动修复并**必须向用户提问**，请用户选择处理方案（详见 sourcecode-build-verify.md 2.1 节）
 - **报告目录不存在**：回到阶段 4 重新执行 DevKit 扫描，不得跳过
 
-**阶段 5 编译成功后**，进入阶段 6。
+**阶段 5 编译成功后**，把 phase 5 置为 `completed`、写入 `timeline[]` 阶段 5 的 `end_time`，进入阶段 6。
 
 ---
 
 ## 阶段 6：迁移总结报告
 
+> 进入本阶段前，执行「压缩检测闸门」：读 migration-state.json、核验 phase 结构、打印状态头（当前阶段 6/6），并把 phase 6 置为 `in_progress`、写入 `timeline[]` 阶段 6 的 `start_time`。
+
 > **必须立即读取文件 `migration-summary.md` 获取完整执行步骤。**
 
-**本阶段目标**：汇总整个迁移过程，生成结构化总结报告，包含各阶段执行时长、修改文件清单及修改点描述、重要提示与建议；并生成 patch 文件（含源码 + 构建配置改动，排除 `.so`/`.a` 等二进制文件）供归档与跨环境应用。
+**本阶段目标**：汇总整个迁移过程，生成结构化总结报告，各阶段执行时长**从 migration-state.json 的 `timeline[]` 各项 `start_time`/`end_time` 读取**，报告还包含修改文件清单及修改点描述、重要提示与建议；并生成 patch 文件（含源码 + 构建配置改动，排除 `.so`/`.a` 等二进制文件）供归档与跨环境应用。
 
 **触发条件**：
 - 阶段 5 编译成功 → 正常生成完整总结报告
@@ -250,7 +286,7 @@ options:
 **报告保存路径**：`$WORK_DIR/output/migration_summary_report.md`
 **patch 保存路径**：`$WORK_DIR/output/migration.patch`（排除二进制文件）
 
-**报告生成后**：向用户醒目展示报告中的"建议关注"项。
+**报告生成后**：把 phase 6 置为 `completed`、写入 `timeline[]` 阶段 6 的 `end_time`（全流程 closed），向用户醒目展示报告中的"建议关注"项。
 
 ---
 

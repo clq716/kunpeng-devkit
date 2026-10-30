@@ -110,6 +110,7 @@ cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
 | 系统通用包（gflags、zlib、openssl、lz4、zstd、curl、leveldb、pthread 等）通过 `find_package`/`yum`/`apt` 安装 | 主流 Linux ARM 发行版均有对应包 |
 | 仓库内置二进制确认全部为**测试数据**（仅被测试框架引用，不链接进生产代码） | 不影响移植 |
 | 通用跨平台工具脚本（Perl/Python 脚本，如 lcov）确认无二进制依赖 | 脚本类工具无架构绑定 |
+| 存放在 `thirdparty`/`third_party` 等工程目录下，但未被项目构建配置加载和引用的闲置依赖包 | 不参与实际构建，无需迁移 |
 
 **只要符合上述任意一条，对应依赖在报告的所有章节中完全不出现。**
 
@@ -120,7 +121,7 @@ cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
 **只要存在任何待确认项，此章节不可省略**
 
 > 强制要求：
-> - 所有 标记的依赖**必须**出现在此清单中
+> - 所有兼容性状态为「未知，需确认」的依赖**必须**出现在此清单中
 > - 「配置与 `kunpeng_confirmed.md` 不一致」的依赖也**必须**在此清单中提示
 > - 建议按依赖深度标注优先级（P0 = 基础通信/IO 库，P1 = 核心基础设施客户端，P2 = 通用工具类库）
 
@@ -162,11 +163,12 @@ cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
 ```yaml
 - id: dep_<依赖名>          # dep_ 前缀
   category: 依赖分析
-  question: "<具体问题>"
+  question: "<具体问题，必须回答三件事：①该库是干什么的（一句白话）②项目是否在用、哪个模块用到（仅测试用/核心功能用/未发现引用要如实说）③检测到的情况（白话），最后问如何处理>"
   options:
     - id: <选项id>
-      label: "<选项标签>"
-  context: "<决策依据>"
+      label: "<选项标签，推荐项标注（推荐）>"
+      description: "<选择后的后果 + 工作量，白话描述；如'禁用'须说明哪些功能会不可用>"
+  context: "<依赖用途 + 被项目哪个模块引用 + 不处理的后果>"
   priority: P0/P1/P2/P3    # 依赖优先级
 ```
 
