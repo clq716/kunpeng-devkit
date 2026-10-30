@@ -13,7 +13,7 @@
 在派发任务前，**必须** 按 SKILL.md「执行策略选择」章节的优先级确定 Worker 执行方式。脚本控制器仅在确认本机有可用 CLI 时被调用：
 
 1. **用户指定 CLI**：用户在确认时明确指定了 Agent CLI 路径或类型 → 使用或安装后使用 → 调用脚本控制器
-2. **探测本机 CLI**：用户未指定，自动探测本机可用的 Agent CLI（opencode、devkitai 及其他实现 `AgentAdapter` 的适配器）→ 使用首个可用的 → 调用脚本控制器
+2. **探测本机 CLI**：用户未指定，按配置中声明的 `agent.adapters` 候选探测可用的 Agent 执行入口（如 opencode、devkitai 或客户自有 Adapter）→ 使用首个可用的 → 调用脚本控制器
 3. **使用子 Agent**：本机无可用 CLI，但当前环境支持子 Agent 调度 → 通过子 Agent 接口派发 Worker，全权控制整体流程，生成的文件保持与控制器脚本执行生成的文件结构一致；**不调用脚本控制器**
 4. **串行执行**：既无 CLI 也无子 Agent → 当前会话顺序执行，`WORKER_COUNT` 强制为 1；**不调用脚本控制器**
 
@@ -49,15 +49,15 @@
 
 控制器只使用本机已验证的 Agent CLI 调度接口。每个 Worker 在任一时刻只运行一个短生命周期执行单元（Agent CLI 进程）；任务完成、失败、超时或取消后，执行单元必须退出。控制器校验该任务报告后，才能为下一个任务创建新的执行单元补位；不得复用旧进程，也不得由任务执行单元自行创建跨任务 CLI 进程。优先级 3/4（子 Agent / 串行）直接执行，不经过脚本控制器。
 
-每个任务执行器仅可写入 `tasks/<task_id>/`。目录约定：`dockerfiles/` 保存生成的 Dockerfile、原文件备份和决策表；`analysis/` 保存无 Dockerfile 场景的采集产物与分析；`build_reports/<task_id>.json` 保存单项目报告；`build_context/` 是控制器复制的原始构建上下文，同时作为批量 Docker build context；生成的 ARM64 Dockerfile 归档在 `dockerfiles/Dockerfile.arm64`，构建前同步到 `build_context/Dockerfile.arm64`；镜像重构场景确需离线资源时在 `build_context/offline_resources/` 创建；`stages/`、`logs/`、`validation/` 分别保留阶段记录、Agent stdout/stderr 和构建/启动/功能验证记录及证据；`analysis/` 只用于无 Dockerfile 场景的采集分析，不与通用验证记录合并。不要创建通用 `output/` 或 `workspace/` 目录。批次状态、批次汇总和知识库串行、加锁、原子写入。
+每个任务执行器仅可写入 `tasks/<task_id>/` 与 `<run-dir>/dockerfiles/<task_id>/`。目录约定：`<run-dir>/dockerfiles/<task_id>/` 按单镜像布局保存生成的 Dockerfile、原文件备份和决策表；`tasks/<task_id>/analysis/` 保存无 Dockerfile 场景的采集产物与分析；`tasks/<task_id>/build_reports/<task_id>.json` 保存单项目报告；`tasks/<task_id>/build_context/` 是控制器复制的原始构建上下文，同时作为批量 Docker build context；生成的 ARM64 Dockerfile 归档在 `<run-dir>/dockerfiles/<task_id>/Dockerfile.arm64`，构建前同步到 `tasks/<task_id>/build_context/Dockerfile.arm64`；镜像重构场景确需离线资源时在 `build_context/offline_resources/` 创建；`stages/`、`logs/`、`validation/` 分别保留阶段记录、Agent stdout/stderr 和构建/启动/功能验证记录及证据；`analysis/` 只用于无 Dockerfile 场景的采集分析，不与通用验证记录合并。不要创建通用 `output/` 或 `workspace/` 目录。批次状态、批次汇总和知识库串行、加锁、原子写入。
 
-控制器生成的 `task-execution-plan.json` 必须包含任务专属 builder、`dockerfiles/Dockerfile.arm64` 归档路径、`build_context/Dockerfile.arm64` 构建副本路径、`build_context/`、`analysis/`、`build_context/offline_resources/`、`build_reports/<task_id>.json` 等工件路径、已选依赖来源、构建命令和验证要求。Worker 必须读取并遵守项目 Skill，但读取计划后必须直接执行控制器编译的命令，不得重新选择来源或绕过预检。
+控制器生成的 `task-execution-plan.json` 必须包含任务专属 builder、`<run-dir>/dockerfiles/<task_id>/Dockerfile.arm64` 归档路径、`tasks/<task_id>/build_context/Dockerfile.arm64` 构建副本路径、`build_context/`、`analysis/`、`build_context/offline_resources/`、`build_reports/<task_id>.json` 等工件路径、已选依赖来源、构建命令和验证要求。Worker 必须读取并遵守项目 Skill，但读取计划后必须直接执行控制器编译的命令，不得重新选择来源或绕过预检。
 
 未声明固定端口的验证容器由 Docker 动态分配端口；Worker 必须记录实际端口，控制器不得提前探测或预留端口。
 
 ## 5. 启动、恢复与人工交接
 
-1. 运行 `scripts/batch_migrate.py --prepare-intake --run-dir <run-dir>`。控制器自动探测本机环境（CPU/内存/磁盘/Docker），生成默认配置到 `<run-dir>/config/batch-migration.yaml`（已存在时不覆盖）；如需指定其他配置可用 `--config <path>`。若当前环境与 Worker CLI 为同一 Agent 工具（如均为 OpenCode），检查并更新 `batch-migration.yaml` 中 `agent.adapters.<type>.command`（例如加上 `--model <当前模型>`），确保 Worker 复用当前可用的 LLM 模型；展示配置供用户确认/微调，然后获取任务受理 Prompt。
+1. 运行 `scripts/batch_migrate.py --prepare-intake --run-dir <run-dir>`。`--run-dir` 由 Skill 按 `arm_builds_<YYYYMMDD>` 命名后传入。控制器自动探测本机环境（CPU/内存/磁盘/Docker），生成默认配置到 `<run-dir>/config/batch-migration.yaml`（已存在时不覆盖）；如需指定其他配置可用 `--config <path>`。若当前环境与 Worker CLI 为同一 Agent 工具（如均为 OpenCode），检查并更新 `batch-migration.yaml` 中 `agent.adapters.<type>.command`（例如加上 `--model <当前模型>`），确保 Worker 复用当前可用的 LLM 模型；展示配置供用户确认/微调，然后获取任务受理 Prompt。
 2. 写入 `input/candidate-tasks.json`（可在任务项内直接附带可选字段 `source` 和 `allowed_candidates`），再以 `--tasks <run-dir>/input/candidate-tasks.json --preflight-only --run-dir <run-dir>` 生成统一门禁计划 `batch-preflight-plan.json`。
 3. 用户确认后，写入 `input/batch-confirmation.json`。确认记录至少包含 `confirmed`、`confirmed_at`、`batch_enabled`、`preflight_plan_confirmed`、`task_source`、`WORKER_COUNT`、`BUILD_TIMEOUT_MIN`、`WORKER_STALL_TIMEOUT_MIN`、`MAX_RETRY`、`intervention_policy`、`agent_preference` 与 `execution_strategy`（`dependency_acquisition_plan` 与 `dependency_plan_fingerprint` 可省略，由控制器自动继承预检计划并校验）。
 4. 仅当 `confirmed=true`、`batch_enabled=true`、`preflight_plan_confirmed=true` 且确认记录与预检计划的依赖指纹一致时，才可启动控制器。控制器将确认记录、配置和预检结果固化为 `config.snapshot.json`，并将经校验的最终任务清单固化为 `input/confirmed-tasks.json`。总并发仅由 `WORKER_COUNT` 控制；资源水位只暂停/恢复新的 Worker 派发，不引入构建或验证阶段级并发参数。

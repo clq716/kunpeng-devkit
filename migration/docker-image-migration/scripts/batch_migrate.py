@@ -30,16 +30,13 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agent_adapter import (  # noqa: E402 — 适配器扩展接口，第三方可实现
-    ADAPTER_REGISTRY,
-    AdapterCheckResult,
     AgentAdapter,
     ConfigurationError as AdapterConfigurationError,
     ExecutionHandle,
     build_adapter,
     redact,
     redact_text,
-    replace_command_placeholders,
-    resolve_adapter,
+    validate_adapter_config,
     validate_command,
 )
 
@@ -52,8 +49,11 @@ DEFAULT_TASK_CPU = 4  # 单任务默认 CPU 核数预算
 DEFAULT_TASK_MEMORY_MB = 8192  # 单任务默认内存限额 (MiB)
 DEFAULT_TASK_DISK_MB = 20480  # 单任务默认磁盘预算 (MiB)
 DEFAULT_TASK_PIDS = 512  # 单任务默认 PID 上限
+BACKEND_PROBE_BASE_SEC = 10  # 后端探活（BuildKit / 任务容器状态）初始间隔
+BACKEND_PROBE_MAX_SEC = 60  # 后端探活指数退避上限
 PROMPT_TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "templates" / "single-image-agent-prompt.template.txt"  # 单任务 Prompt 模板
 INTAKE_TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "templates" / "batch-task-intake.template.txt"  # 批量任务导入 Prompt 模板
+BATCH_CONFIG_TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "templates" / "batch-migration-config.example.yaml"  # 带注释的批量配置模板
 VALID_COMMAND_PLACEHOLDERS = {"{prompt_path}", "{task_dir}", "{task_id}"}  # 命令模板允许的占位符白名单
 RETRYABLE_PATTERNS = ("429", "408", "500", "502", "503", "504", "connection reset", "connection timed out", "timeout")  # 可重试的 Registry/网络错误特征
 RETRY_AFTER_PATTERN = re.compile(r"(?im)(?:^|[\{,\s\"]+)retry-after\"?\s*[:=]\s*\"?([^\s,;}\"]+)")  # 从 HTTP 响应头/JSON 提取 Retry-After 值
@@ -227,67 +227,43 @@ def load_data(path: Path) -> Any:
     if path.suffix.lower() == ".json":
         return json.loads(content)
     try:
-        import yaml  # type: ignore
+        import yaml  # type: ignore  # noqa: F401
     except ImportError as exc:
-        raise ConfigurationError("YAML 配置需要 PyYAML；或使用 JSON 配置") from exc
+        raise ConfigurationError("YAML 配置需要 PyYAML：pip install pyyaml") from exc
     return yaml.safe_load(content) or {}
 
 
 def generate_default_config(run_dir: Path) -> Path:
-    """根据本机环境探测结果生成默认配置文件，写到 <run-dir>/config/batch-migration.yaml。
+    """按本机资源渲染带注释的配置模板，写到 <run-dir>/config/batch-migration.yaml。
     业务 Agent 可在此基础上让用户微调后确认；不覆盖已有配置。"""
     config_dir = run_dir / "config"
     config_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     config_path = config_dir / "batch-migration.yaml"
     if config_path.is_file():
         return config_path  # 不覆盖用户已有配置
+    try:
+        import yaml  # type: ignore  # noqa: F401
+    except ImportError as exc:
+        raise ConfigurationError("YAML 配置需要 PyYAML：pip install pyyaml") from exc
+    if not BATCH_CONFIG_TEMPLATE_PATH.is_file():
+        raise ConfigurationError("批量配置模板不存在: " + str(BATCH_CONFIG_TEMPLATE_PATH))
     resources = detect_resources(run_dir)
     cpu = resources["cpu"]
     mem_mb = resources["memory_total_mb"]
     # 根据机器规格推荐参数
-    worker_count = max(1, min(3, cpu // 4))
     task_mem = min(8192, max(2048, mem_mb // 4))
-    pause_mem = max(4096, mem_mb // 4)
-    hard_mem = max(2048, mem_mb // 8)
-    try:
-        import yaml  # type: ignore
-    except ImportError:
-        yaml = None
-    config = {
-        "scheduler": {
-            "WORKER_COUNT": worker_count,
-            "BUILD_TIMEOUT_MIN": 60,
-            "WORKER_STALL_TIMEOUT_MIN": 20,
-            "MAX_RETRY": 3,
-            "TERMINATION_GRACE_SEC": 30,
-            "RESOURCE_RECOVERY_SAMPLES": 3,
-            "TASK_CPU_LIMIT": 4,
-            "TASK_MEMORY_LIMIT_MB": task_mem,
-            "TASK_MEMORY_SWAP_MB": task_mem,
-            "TASK_DISK_LIMIT_MB": 20480,
-            "TASK_PIDS_LIMIT": 512,
-            "POLL_INTERVAL_SEC": 2,
-            "PAUSE_MEMORY_AVAILABLE_MB": pause_mem,
-            "PAUSE_DISK_FREE_MB": 20480,
-            "HARD_MEMORY_AVAILABLE_MB": hard_mem,
-            "HARD_DISK_FREE_MB": 10240,
-        },
-        "preflight": {"network_endpoints": [], "proposed_system_changes": []},
-        "agent": {
-            "default_type": "opencode",
-            "adapters": {
-                "opencode": {
-                    "mode": "auto",
-                    "command": ["opencode", "run", "--auto", "--format", "json", "请阅读附件中的单镜像迁移任务 Prompt 并严格执行。", "--dir", "{task_dir}", "--file", "{prompt_path}"],
-                },
-                "devkitai": {"enabled": False},
-            },
-        },
+    values = {
+        "WORKER_COUNT": str(max(1, min(3, cpu // 4))),
+        "TASK_MEMORY_LIMIT_MB": str(task_mem),
+        "TASK_MEMORY_SWAP_MB": str(task_mem),
+        "PAUSE_MEMORY_AVAILABLE_MB": str(max(4096, mem_mb // 4)),
+        "HARD_MEMORY_AVAILABLE_MB": str(max(2048, mem_mb // 8)),
     }
-    if yaml:
-        config_path.write_text(yaml.dump(config, default_flow_style=False, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    else:
-        config_path.write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
+    try:
+        rendered = string.Template(BATCH_CONFIG_TEMPLATE_PATH.read_text(encoding="utf-8")).substitute(values)
+    except (KeyError, ValueError) as exc:
+        raise ConfigurationError("批量配置模板格式非法: {}".format(exc)) from exc
+    config_path.write_text(rendered, encoding="utf-8")
     os.chmod(config_path, 0o600)
     return config_path
 
@@ -479,82 +455,215 @@ def docker_runtime_metrics() -> dict[str, Any]:
     return {"running_containers": len([line for line in output.splitlines() if line]) if code == 0 else None, "buildkit_cache": cache}
 
 
+CGROUP_MOUNT_FALLBACK = Path("/sys/fs/cgroup")
+CGROUP_DIR_PREFIX = "image-migration-"
+CGROUP_REQUIRED_CONTROLLERS = ("cpu", "memory", "pids")
+
+
+def cgroup_v2_mount() -> Optional[Path]:
+    """从 /proc/self/mountinfo 找出 cgroup2 挂载点；无法确认时回退 /sys/fs/cgroup。"""
+    try:
+        for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
+            left, separator, right = line.partition(" - ")
+            if not separator or not right.startswith("cgroup2 "):
+                continue
+            fields = left.split()
+            if len(fields) >= 5:
+                return Path(fields[4].replace("\\040", " "))
+    except OSError:
+        pass
+    if (CGROUP_MOUNT_FALLBACK / "cgroup.controllers").is_file():
+        return CGROUP_MOUNT_FALLBACK
+    return None
+
+
+def cgroup_capabilities(scheduler: dict[str, Any]) -> dict[str, Any]:
+    """检测 cgroup v2 控制器、父组下放情况和写权限，不修改系统。
+
+    CGROUP_BASE 默认取 cgroup2 挂载点；非 root 部署可指向 systemd/上层平台
+    已委派的可写子树。
+    """
+    mount = cgroup_v2_mount()
+    capabilities: dict[str, Any] = {
+        "version": "none",
+        "mount": None,
+        "base": None,
+        "controllers": [],
+        "subtree_control": [],
+        "missing_controllers": list(CGROUP_REQUIRED_CONTROLLERS),
+        "disabled_controllers": list(CGROUP_REQUIRED_CONTROLLERS),
+        "writable": False,
+        "swap_limit_supported": False,
+        "applied_possible": False,
+        "reason": "cgroup v2 未启用或 /sys/fs/cgroup 不可用",
+    }
+    if mount is None:
+        return capabilities
+    capabilities.update({"version": "v2", "mount": str(mount)})
+    base = Path(str(scheduler.get("CGROUP_BASE") or mount)).expanduser()
+    if not base.is_absolute():
+        capabilities["reason"] = "CGROUP_BASE 必须是绝对路径"
+        return capabilities
+    try:
+        base = base.resolve()
+        mount = mount.resolve()
+        base.relative_to(mount)
+    except (OSError, ValueError):
+        capabilities["reason"] = "CGROUP_BASE 必须位于 cgroup2 挂载点 {} 之内".format(mount)
+        return capabilities
+    capabilities["base"] = str(base)
+    controllers_file = base / "cgroup.controllers"
+    if not base.is_dir() or not controllers_file.is_file():
+        capabilities["reason"] = "CGROUP_BASE 不存在或不是 cgroup v2 目录: {}".format(base)
+        return capabilities
+    try:
+        controllers = controllers_file.read_text(encoding="utf-8").split()
+        subtree_control = (base / "cgroup.subtree_control").read_text(encoding="utf-8").split()
+    except OSError as exc:
+        capabilities["reason"] = "无法读取 cgroup 接口文件: {}".format(exc)
+        return capabilities
+    # 读取 cgroup.subtree_control 时内核返回空格分隔的控制器名；兼容带 "+" 的写法
+    enabled = {item.lstrip("+") for item in subtree_control if item.strip()}
+    missing = [name for name in CGROUP_REQUIRED_CONTROLLERS if name not in controllers]
+    disabled = [name for name in CGROUP_REQUIRED_CONTROLLERS if name not in enabled]
+    capabilities.update({
+        "controllers": controllers,
+        "subtree_control": subtree_control,
+        "missing_controllers": missing,
+        "disabled_controllers": disabled,
+        "writable": os.access(base, os.W_OK),
+        "swap_limit_supported": (base / "memory.swap.max").is_file(),
+    })
+    if missing:
+        capabilities["reason"] = "cgroup 缺少控制器: " + ", ".join(missing)
+    elif disabled:
+        capabilities["reason"] = "父组未下放控制器（cgroup.subtree_control）: " + ", ".join(disabled)
+    elif not capabilities["writable"]:
+        capabilities["reason"] = "当前用户对 {} 无写权限；需 root，或由 systemd/上层平台委派可写子树".format(base)
+    else:
+        capabilities["applied_possible"] = True
+        capabilities["reason"] = ""
+    return capabilities
+
+
 def cgroup_apply(pid: int, task_dir: Path, scheduler: dict[str, Any]) -> dict[str, Any]:
-    """将 Agent CLI 进程纳入任务 cgroup v2，设置 CPU/内存/Swap/PID 限制。\n    无 cgroup 委派时返回降级证据，不得声称已实施硬限制。"""
-    root = Path("/sys/fs/cgroup")
-    controllers = root / "cgroup.controllers"
-    if not controllers.is_file() or not os.access(root, os.W_OK):
-        return {"applied": False, "reason": "cgroup v2 未启用或当前用户无委派写权限"}
-    name = "image-migration-{}".format(task_dir.name)
-    group = root / name
+    """将 Agent CLI 进程纳入任务 cgroup v2，设置 CPU/内存/Swap/PID 限制。
+
+    无法实施硬限制时返回降级证据（含缺失控制器/未下放/权限原因），不得声称已限流。
+    """
+    capabilities = cgroup_capabilities(scheduler)
+    if not capabilities["applied_possible"]:
+        return {"applied": False, "reason": capabilities["reason"], "base": capabilities["base"], "capabilities": capabilities}
+    base = Path(capabilities["base"])
+    group = base / "{}{}".format(CGROUP_DIR_PREFIX, task_dir.name)
+    limits = {
+        # CPU 格式为 "quota period"，如 "400000 100000" = 4 核
+        "cpu.max": "{} 100000".format(int(scheduler.get("TASK_CPU_LIMIT", DEFAULT_TASK_CPU)) * 100000),
+        "memory.max": str(int(scheduler.get("TASK_MEMORY_LIMIT_MB", DEFAULT_TASK_MEMORY_MB)) * 1024 * 1024),
+        "pids.max": str(int(scheduler.get("TASK_PIDS_LIMIT", DEFAULT_TASK_PIDS))),
+    }
     try:
         group.mkdir(exist_ok=True)
-        (group / "cpu.max").write_text("{} 100000".format(int(scheduler.get("TASK_CPU_LIMIT", DEFAULT_TASK_CPU)) * 100000), encoding="utf-8")
-        (group / "memory.max").write_text(str(int(scheduler.get("TASK_MEMORY_LIMIT_MB", DEFAULT_TASK_MEMORY_MB)) * 1024 * 1024), encoding="utf-8")
-        (group / "memory.swap.max").write_text(str(int(scheduler.get("TASK_MEMORY_SWAP_MB", DEFAULT_TASK_MEMORY_MB)) * 1024 * 1024), encoding="utf-8")
-        (group / "pids.max").write_text(str(int(scheduler.get("TASK_PIDS_LIMIT", DEFAULT_TASK_PIDS))), encoding="utf-8")
-        (group / "cgroup.procs").write_text(str(pid), encoding="utf-8")
-        return {"applied": True, "path": str(group)}
+        for name, value in limits.items():
+            (group / name).write_text(value, encoding="utf-8")
     except OSError as exc:
-        return {"applied": False, "reason": str(exc)}
-
-
-def cgroup_remove(task_dir: Path) -> dict[str, Any]:
-    """清理任务 cgroup v2 目录：将残留进程移回根 cgroup 后 rmdir。\n\n    cgroup v2 要求组内无进程时才能删除。本函数将残留进程移回根 cgroup，\n    然后删除任务 cgroup 目录。如果进程已退出（常见情况），目录内无进程，\n    直接 rmdir 即可。"""
-    result = {"requested": True, "removed": False, "path": None}
-    root = Path("/sys/fs/cgroup")
-    name = "image-migration-{}".format(task_dir.name)
-    group = root / name
-    result["path"] = str(group)
-    if not group.is_dir():
-        result["removed"] = True  # 不存在视为已清理
-        result["reason"] = "cgroup 目录不存在"
-        return result
+        try:
+            os.rmdir(str(group))
+        except OSError:
+            pass
+        return {"applied": False, "reason": "写入 cgroup 限制失败: {}".format(exc), "base": str(base), "path": str(group), "capabilities": capabilities}
+    warnings = []
+    if capabilities["swap_limit_supported"]:
+        try:
+            (group / "memory.swap.max").write_text(str(int(scheduler.get("TASK_MEMORY_SWAP_MB", DEFAULT_TASK_MEMORY_MB)) * 1024 * 1024), encoding="utf-8")
+        except OSError as exc:
+            # Swap 限制是可选能力；失败时保留其余硬限制并留下证据
+            warnings.append("memory.swap.max 未生效: {}".format(exc))
+    else:
+        warnings.append("内核未提供 memory.swap.max，Swap 限制未生效")
     try:
-        # 将残留进程移回根 cgroup，使任务 cgroup 可删除
-        procs_path = group / "cgroup.procs"
-        if procs_path.is_file():
-            pids = procs_path.read_text(encoding="utf-8").strip().splitlines()
-            for pid_str in pids:
-                if pid_str.strip():
-                    try:
-                        (root / "cgroup.procs").write_text(pid_str, encoding="utf-8")
-                    except (OSError, PermissionError):
-                        pass  # 进程可能已退出，忽略
-        # 删除任务 cgroup 目录（rmdir 要求目录为空且无子组）
+        (group / "cgroup.procs").write_text(str(pid), encoding="utf-8")
+    except OSError as exc:
+        try:
+            os.rmdir(str(group))
+        except OSError:
+            pass
+        return {"applied": False, "reason": "无法将进程移入 cgroup: {}".format(exc), "base": str(base), "path": str(group), "capabilities": capabilities}
+    result = {"applied": True, "path": str(group), "base": str(base), "warnings": warnings}
+    return result
+
+
+def _evacuate_cgroup_procs(group: Path, targets: list[Optional[str]]) -> list[str]:
+    """将任务 cgroup 内残留进程尽量迁出；返回未能迁移的 PID 列表。"""
+    procs_path = group / "cgroup.procs"
+    try:
+        pids = [line.strip() for line in procs_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except OSError:
+        return []
+    remaining = []
+    for pid_str in pids:
+        moved = False
+        for target in targets:
+            if not target:
+                continue
+            try:
+                (Path(target) / "cgroup.procs").write_text(pid_str, encoding="utf-8")
+                moved = True
+                break
+            except OSError:
+                continue  # 目标组可能有控制器限制或权限不足，尝试下一个
+        if not moved:
+            remaining.append(pid_str)
+    return remaining
+
+
+def _remove_cgroup_dir(group: Path, capabilities: dict[str, Any]) -> dict[str, Any]:
+    """迁移残留进程后删除任务 cgroup 目录；无法迁移或删除时记录证据。"""
+    remaining = _evacuate_cgroup_procs(group, [capabilities.get("mount"), capabilities.get("base")])
+    result: dict[str, Any] = {"path": str(group), "removed": False}
+    try:
         os.rmdir(str(group))
         result["removed"] = True
     except OSError as exc:
         result["reason"] = str(exc)  # EBUSY=仍有进程或子组，记录但不阻塞
+    if remaining:
+        result["remaining_pids"] = remaining
     return result
 
 
-def cgroup_cleanup_all() -> list[dict[str, Any]]:
-    """清理所有 image-migration- 前缀的残留 cgroup 目录。\n\n    在控制器退出时调用，确保不因异常退出泄漏 cgroup 目录。"""
-    root = Path("/sys/fs/cgroup")
-    results = []
-    if not root.is_dir():
-        return results
-    for entry in sorted(root.iterdir()):
-        if entry.name.startswith("image-migration-") and entry.is_dir():
-            procs_path = entry / "cgroup.procs"
-            try:
-                pids = procs_path.read_text(encoding="utf-8").strip().splitlines() if procs_path.is_file() else []
-            except OSError:
-                pids = []
-            # 将残留进程移回根 cgroup
-            for pid_str in pids:
-                if pid_str.strip():
-                    try:
-                        (root / "cgroup.procs").write_text(pid_str, encoding="utf-8")
-                    except (OSError, PermissionError):
-                        pass
-            try:
-                os.rmdir(str(entry))
-                results.append({"path": str(entry), "removed": True})
-            except OSError as exc:
-                results.append({"path": str(entry), "removed": False, "reason": str(exc)})
-    return results
+def cgroup_remove(task_dir: Path, scheduler: dict[str, Any]) -> dict[str, Any]:
+    """清理任务 cgroup v2 目录：迁移残留进程后 rmdir。
+
+    cgroup v2 要求组内无进程时才能删除。优先把残留进程迁回 cgroup2 根组，
+    再尝试 CGROUP_BASE；仍失败则保留目录并记录原因，不阻塞任务收尾。
+    """
+    capabilities = cgroup_capabilities(scheduler)
+    base = capabilities.get("base")
+    if not base:
+        return {"requested": True, "removed": False, "path": None, "reason": capabilities.get("reason") or "cgroup v2 不可用，跳过清理"}
+    group = Path(base) / "{}{}".format(CGROUP_DIR_PREFIX, task_dir.name)
+    if not group.is_dir():
+        return {"requested": True, "removed": True, "path": str(group), "reason": "cgroup 目录不存在"}
+    result = _remove_cgroup_dir(group, capabilities)
+    result["requested"] = True
+    return result
+
+
+def cgroup_cleanup_all(scheduler: dict[str, Any]) -> list[dict[str, Any]]:
+    """清理 CGROUP_BASE 下所有 image-migration- 前缀的残留 cgroup 目录。
+
+    在控制器退出时调用，确保不因异常退出泄漏 cgroup 目录；只扫描已配置的
+    基础目录，避免触碰无关 cgroup。
+    """
+    capabilities = cgroup_capabilities(scheduler)
+    base = capabilities.get("base")
+    if not base or not Path(base).is_dir():
+        return []
+    return [
+        _remove_cgroup_dir(entry, capabilities)
+        for entry in sorted(Path(base).iterdir())
+        if entry.name.startswith(CGROUP_DIR_PREFIX) and entry.is_dir()
+    ]
 
 
 def docker_inspect_host_config(container_id: str) -> dict[str, Any]:
@@ -899,7 +1008,21 @@ def build_batch_preflight_plan(tasks: list[SingleImageTask], config: dict[str, A
         if not isinstance(change, dict) or not isinstance(change.get("command"), list):
             raise ConfigurationError("每个 proposed_system_changes 项必须包含 command 参数数组")
         validate_command(change["command"])
-    return {"created_at": time.time(), "dependency_acquisition_plan": dependency_plan, "dependency_plan_fingerprint": dependency_plan_fingerprint(dependency_plan), "docker": docker, "buildkit_runtime": buildkit_runtime, "resources": resources, "capacity": capacity, "network": network, "cgroup_delegated": Path("/sys/fs/cgroup/cgroup.controllers").is_file() and os.access("/sys/fs/cgroup", os.W_OK), "tasks": task_results, "proposed_system_changes": changes, "ready_for_confirmation": all(item["eligible"] for item in task_results) and all(item["ok"] for item in docker.values()) and not capacity["rejected_request"]}
+    cgroup = cgroup_capabilities(config.get("scheduler", {}))
+    return {
+        "created_at": time.time(),
+        "dependency_acquisition_plan": dependency_plan,
+        "dependency_plan_fingerprint": dependency_plan_fingerprint(dependency_plan),
+        "docker": docker,
+        "buildkit_runtime": buildkit_runtime,
+        "resources": resources,
+        "capacity": capacity,
+        "network": network,
+        "cgroup": cgroup,
+        "tasks": task_results,
+        "proposed_system_changes": changes,
+        "ready_for_confirmation": all(item["eligible"] for item in task_results) and all(item["ok"] for item in docker.values()) and not capacity["rejected_request"],
+    }
 
 
 def execute_authorized_system_changes(confirmation: dict[str, Any], run_dir: Path) -> list[dict[str, Any]]:
@@ -1052,6 +1175,9 @@ class BatchMigrationController:
         self.paused = False
         self.lock_file: Optional[Any] = None
         self.progress_fingerprints: dict[str, str] = {}
+        self.backend_probe_at: dict[str, float] = {}
+        self.backend_probe_interval: dict[str, float] = {}
+        self.merged_duplicates: list[dict[str, str]] = []
         self.task_resource_peaks: dict[str, dict[str, Any]] = {}
         self.task_container_peaks: dict[str, dict[str, dict[str, Any]]] = {}
         self.task_resource_events: dict[str, list[dict[str, Any]]] = {}
@@ -1124,7 +1250,7 @@ class BatchMigrationController:
                 raise ConfigurationError("config.snapshot.json 必须是普通文件，禁止符号链接")
             snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
             prior = snapshot.get("confirmation", {})
-            immutable = ("task_source", "dependency_acquisition_plan", "allow_test_skip", "BUILD_TIMEOUT_MIN", "WORKER_STALL_TIMEOUT_MIN", "MAX_RETRY", "WORKER_COUNT", "intervention_policy", "agent_preference")
+            immutable = ("task_source", "dependency_acquisition_plan", "allow_test_skip", "build_net_ctx", "BUILD_TIMEOUT_MIN", "WORKER_STALL_TIMEOUT_MIN", "MAX_RETRY", "WORKER_COUNT", "intervention_policy", "agent_preference")
             changed = [key for key in immutable if prior.get(key) != self.confirmation.get(key)]
             if changed:
                 raise ConfigurationError("断点恢复的确认参数已变化，拒绝继续: " + ", ".join(changed))
@@ -1181,27 +1307,29 @@ class BatchMigrationController:
         atomic_json(self.run_dir / "batch-preflight-plan.json", preflight)
 
     def merge_equivalent_tasks(self) -> None:
-        """完全相同迁移输入仅保留首项，避免同一镜像被重复构建。"""
+        """完全相同迁移输入仅保留首项，避免同一镜像被重复构建；被合并的任务写入控制器日志和批次汇总。"""
         unique: dict[tuple[Any, ...], SingleImageTask] = {}
         for task in self.tasks:
             key = (task.source_image, task.target_image, task.migration_mode, task.dockerfile_path, task.build_context, task.collected_data_path)
-            if key not in unique:
-                unique[key] = task
+            if key in unique:
+                kept_task_id = unique[key].task_id
+                self.merged_duplicates.append({"kept_task_id": kept_task_id, "merged_task_id": task.task_id})
+                append_jsonl(self.run_dir / "logs" / "controller.log", {"event": "duplicate_task_merged", "kept_task_id": kept_task_id, "merged_task_id": task.task_id, "timestamp": time.time()})
+                continue
+            unique[key] = task
         self.tasks = list(unique.values())
 
     def validate_tasks(self) -> None:
-        """校验任务间互斥性：task_id/target_image 不重复、固定端口不冲突。"""
+        """校验任务间互斥性：task_id/target_image 不重复、固定端口不冲突、目标镜像不得覆盖源镜像。"""
         ids: set[str] = set()
         targets: set[str] = set()
-        contexts: set[str] = set()
         ports: set[str] = set()
         for task in self.tasks:
             if task.task_id in ids or task.target_image in targets:
                 raise ConfigurationError("task_id 或 target_image 重复，批量任务必须互斥")
+            if task.target_image == task.source_image:
+                raise ConfigurationError("任务 {} 的目标镜像与源镜像相同，构建会覆盖源镜像；请指定不同的 target_image".format(task.task_id))
             ids.add(task.task_id); targets.add(task.target_image)
-            if task.build_context:
-                context = str(Path(task.build_context).expanduser().resolve())
-                contexts.add(context)
             overlap = ports.intersection(task.host_ports)
             if overlap:
                 raise ConfigurationError("多个任务声明相同固定宿主机端口: " + ", ".join(sorted(overlap)))
@@ -1212,8 +1340,10 @@ class BatchMigrationController:
         atomic_json(self.run_dir / "input" / "confirmed-tasks.json", [task.to_dict() for task in self.tasks])
         for task in self.tasks:
             directory = self.task_dir(task)
-            for child in ("stages", "logs", "validation", "dockerfiles", "build_reports", "build_context"):
+            dockerfiles_dir = self.task_dockerfiles_dir(task)
+            for child in ("stages", "logs", "validation", "build_reports", "build_context"):
                 (directory / child).mkdir(parents=True, exist_ok=True, mode=0o700)
+            dockerfiles_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             if task.migration_mode == "image_reconstruction":
                 (directory / "analysis").mkdir(parents=True, exist_ok=True, mode=0o700)
             workspace = directory / "build_context"
@@ -1222,14 +1352,16 @@ class BatchMigrationController:
                 validate_task_input_path(str(source), "build_context", directory=True)
                 validate_build_context_tree(source)
                 if not any(workspace.iterdir()):
-                    shutil.copytree(source, workspace, symlinks=False, dirs_exist_ok=True)
+                    # Python 3.7 没有 shutil.copytree(dirs_exist_ok=)，先移除已创建的空目录再复制
+                    workspace.rmdir()
+                    shutil.copytree(source, workspace, symlinks=False)
                 if task.migration_mode == "image_reconstruction" and (workspace / "offline_resources").exists():
                     raise ConfigurationError("镜像重构构建上下文已包含保留目录 offline_resources，不能与本任务离线提取目录安全合并")
                 if task.migration_mode in {"dockerfile", "dockerfile_migration"}:
                     source_dockerfile = workspace / "Dockerfile"
                     if source_dockerfile.is_file():
-                        shutil.copy2(source_dockerfile, directory / "dockerfiles" / "Dockerfile.x86_orig")
-                        arm_dockerfile = directory / "dockerfiles" / "Dockerfile.arm64"
+                        shutil.copy2(source_dockerfile, dockerfiles_dir / "Dockerfile.x86_orig")
+                        arm_dockerfile = dockerfiles_dir / "Dockerfile.arm64"
                         if not arm_dockerfile.is_file():
                             shutil.copy2(source_dockerfile, arm_dockerfile)
             workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1330,6 +1462,10 @@ class BatchMigrationController:
     def task_dir(self, task: SingleImageTask) -> Path:
         return self.run_dir / "tasks" / task.task_id
 
+    def task_dockerfiles_dir(self, task: SingleImageTask) -> Path:
+        """任务 Dockerfile 归档目录，与单镜像的 dockerfiles/<project>/ 布局一致。"""
+        return self.run_dir / "dockerfiles" / task.task_id
+
     def task_report_path(self, task: SingleImageTask) -> Path:
         return self.task_dir(task) / TASK_REPORT_DIR / TASK_REPORT_FILE_TEMPLATE.format(task.task_id)
 
@@ -1345,13 +1481,14 @@ class BatchMigrationController:
         validation_resource_limits = self.requested_resource_limits()
         net_ctx = self.build_net_ctx()
         task_directory = self.task_dir(task)
+        dockerfiles_dir = self.task_dockerfiles_dir(task)
         report_path = self.task_report_path(task)
         artifact_paths = {
-            "dockerfiles_dir": str(task_directory / "dockerfiles"),
-            "dockerfile_path": str(task_directory / "dockerfiles" / "Dockerfile.arm64"),
+            "dockerfiles_dir": str(dockerfiles_dir),
+            "dockerfile_path": str(dockerfiles_dir / "Dockerfile.arm64"),
             "context_dockerfile_path": str(task_directory / "build_context" / "Dockerfile.arm64"),
-            "original_dockerfile_backup_path": str(task_directory / "dockerfiles" / "Dockerfile.x86_orig"),
-            "decision_table_path": str(task_directory / "dockerfiles" / "decision_table.md"),
+            "original_dockerfile_backup_path": str(dockerfiles_dir / "Dockerfile.x86_orig"),
+            "decision_table_path": str(dockerfiles_dir / "decision_table.md"),
             "analysis_dir": str(task_directory / "analysis"),
             "validation_dir": str(task_directory / "validation"),
             "build_context_dir": str(task_directory / "build_context"),
@@ -1415,7 +1552,8 @@ class BatchMigrationController:
         if not isinstance(custom_injection, str):
             custom_injection = ""
         net_ctx_text = json.dumps(plan.get("build_net_ctx", {}), ensure_ascii=False)
-        values = {"task_id": task.task_id, "source_image": task.source_image, "target_image": task.target_image, "migration_mode": task.migration_mode, "dockerfile_path": task.dockerfile_path or "未提供", "build_context": plan["build_context"], "collected_data_path": task.collected_data_path or "未提供", "task_dir": str(directory), "dockerfiles_dir": str(directory / "dockerfiles"), "dockerfile_output_path": str(directory / "dockerfiles" / "Dockerfile.arm64"), "context_dockerfile_path": str(directory / "build_context" / "Dockerfile.arm64"), "source_dockerfile_path": str(Path(task.build_context_workspace) / "Dockerfile") if task.build_context_workspace and (Path(task.build_context_workspace) / "Dockerfile").is_file() else task.dockerfile_path or "未提供", "original_dockerfile_backup_path": str(directory / "dockerfiles" / "Dockerfile.x86_orig"), "decision_table_path": str(directory / "dockerfiles" / "decision_table.md"), "analysis_dir": str(directory / "analysis"), "validation_dir": str(directory / "validation"), "build_context_dir": plan["build_context"], "copied_build_context_dir": str(directory / "build_context"), "offline_resources_dir": str(directory / "build_context" / "offline_resources"), "report_path": str(self.task_report_path(task)), "task_execution_status_path": str(directory / TASK_EXECUTION_STATUS_FILE), "external_service_retry_evidence_path": str(directory / EXTERNAL_SERVICE_RETRY_EVIDENCE_FILE), "execution_plan_path": str(plan_path), "build_command": build_command_text, "system_change_policy": system_change_policy, "network_policy": json.dumps(plan["dependency_acquisition_plan"], ensure_ascii=False), "builder_name": task.builder_name or "未提供", "validation_ports": port_policy, "validation_resource_limits": json.dumps(plan["validation_resource_limits"], ensure_ascii=False), "build_net_ctx": net_ctx_text, "custom_prompt_injection": custom_injection}
+        dockerfiles_dir = self.task_dockerfiles_dir(task)
+        values = {"task_id": task.task_id, "source_image": task.source_image, "target_image": task.target_image, "migration_mode": task.migration_mode, "dockerfile_path": task.dockerfile_path or "未提供", "build_context": plan["build_context"], "collected_data_path": task.collected_data_path or "未提供", "task_dir": str(directory), "dockerfiles_dir": str(dockerfiles_dir), "dockerfile_output_path": str(dockerfiles_dir / "Dockerfile.arm64"), "context_dockerfile_path": str(directory / "build_context" / "Dockerfile.arm64"), "source_dockerfile_path": str(Path(task.build_context_workspace) / "Dockerfile") if task.build_context_workspace and (Path(task.build_context_workspace) / "Dockerfile").is_file() else task.dockerfile_path or "未提供", "original_dockerfile_backup_path": str(dockerfiles_dir / "Dockerfile.x86_orig"), "decision_table_path": str(dockerfiles_dir / "decision_table.md"), "analysis_dir": str(directory / "analysis"), "validation_dir": str(directory / "validation"), "build_context_dir": plan["build_context"], "copied_build_context_dir": str(directory / "build_context"), "offline_resources_dir": str(directory / "build_context" / "offline_resources"), "report_path": str(self.task_report_path(task)), "task_execution_status_path": str(directory / TASK_EXECUTION_STATUS_FILE), "external_service_retry_evidence_path": str(directory / EXTERNAL_SERVICE_RETRY_EVIDENCE_FILE), "execution_plan_path": str(plan_path), "build_command": build_command_text, "system_change_policy": system_change_policy, "network_policy": json.dumps(plan["dependency_acquisition_plan"], ensure_ascii=False), "builder_name": task.builder_name or "未提供", "validation_ports": port_policy, "validation_resource_limits": json.dumps(plan["validation_resource_limits"], ensure_ascii=False), "build_net_ctx": net_ctx_text, "custom_prompt_injection": custom_injection}
         try:
             rendered = string.Template(PROMPT_TEMPLATE_PATH.read_text(encoding="utf-8")).substitute(values)
         except (KeyError, ValueError) as exc:
@@ -1439,7 +1577,8 @@ class BatchMigrationController:
             if isinstance(value, (int, float)):
                 target = "min_" + field
                 peak[target] = value if peak[target] is None else min(peak[target], value)
-        if event:
+        # 逐次资源采样已写入 metrics/resource-metrics.jsonl，任务事件只保留生命周期与水位变化，避免同一份数据存两处
+        if event and event != "resource_sample":
             self.task_resource_events.setdefault(task_id, []).append({"event": event, "level": level, "timestamp": time.time()})
 
     def record_resource_event_for_running_tasks(self, event: str, level: str, resource: dict[str, Any]) -> None:
@@ -1537,7 +1676,7 @@ class BatchMigrationController:
                 time.sleep(float(self.scheduler.get("POLL_INTERVAL_SEC", 2)))
         finally:
             # 清理所有残留 cgroup 目录，确保异常退出不泄漏
-            cgroup_results = cgroup_cleanup_all()
+            cgroup_results = cgroup_cleanup_all(self.scheduler)
             if cgroup_results:
                 append_jsonl(self.run_dir / "logs" / "controller.log", {"event": "cgroup_cleanup", "results": cgroup_results, "timestamp": time.time()})
             self.write_summary()
@@ -1574,33 +1713,37 @@ class BatchMigrationController:
             handle_payload = handle.to_dict()
             if handle.pid:
                 handle_payload["cgroup"] = cgroup_apply(handle.pid, self.task_dir(task), self.scheduler)
-            # 尝试从 Agent 日志中提取 session ID；刚启动时日志可能尚未写入，
-            # 首次提取可能为 None，后续在 reap/finalize 时再次补充。
-            session_id = extract_agent_session_id(handle)
-            if session_id:
-                handle.agent_session_id = session_id
-                handle_payload["agent_session_id"] = session_id
             atomic_json(self.task_dir(task) / AGENT_EXECUTION_HANDLE_FILE, handle_payload)
             atomic_json(self.task_dir(task) / TASK_EXECUTION_STATUS_FILE, {"task_id": task.task_id, "attempt": task.attempts, "state": "AGENT_STARTED", "updated_at": time.time(), "validation_port_strategy": "fixed" if task.host_ports else "docker_dynamic_at_container_start", "actual_host_ports": []})
             append_jsonl(self.run_dir / "logs" / "controller.log", {"event": "task_started", "task_id": task.task_id, "attempt": task.attempts, "handle": handle_payload, "timestamp": time.time()})
             started += 1
 
     def task_has_progress(self, task: SingleImageTask, handle: ExecutionHandle, previous: float) -> bool:
-        """日志、阶段文件、Agent 运行记录、BuildKit 和任务标签容器任一变化均视为进展。"""
+        """日志、阶段文件、Agent 运行记录任一变化即视为进展；BuildKit 与任务容器状态按指数退避探活。"""
         paths = [Path(path) for path in (handle.stdout_path, handle.stderr_path) if path]
         directory = self.task_dir(task)
         # OpenCode 会在长时间的 shell 命令结束后才刷新自身 JSON 事件流；真实 buildx 输出
         # 则会持续写入任务私有 logs/。将其纳入进展判定，避免正常的联网包安装被误判为无进展。
         paths.extend([directory / "stages", directory / "logs", directory / TASK_EXECUTION_STATUS_FILE])
-        file_progress = any(latest_mtime(path) > previous for path in paths)
+        if any(latest_mtime(path) > previous for path in paths):
+            # 文件已证明有进展，重置退避并顺延后端探活，避免高频调用 Docker 推高宿主负载。
+            self.backend_probe_interval[task.task_id] = float(BACKEND_PROBE_BASE_SEC)
+            self.backend_probe_at[task.task_id] = time.time() + BACKEND_PROBE_BASE_SEC
+            return True
+        now = time.time()
+        if now < self.backend_probe_at.get(task.task_id, 0.0):
+            return False
         buildkit_evidence = ""
         if task.builder_name:
             _, buildkit_evidence = command_output(["docker", "buildx", "inspect", task.builder_name], timeout=10)
         _, containers = command_output(["docker", "ps", "--filter", "label=image-migration.task_id={}".format(task.task_id), "--format", "{{.ID}} {{.Status}}"], timeout=10)
         fingerprint = "|".join((buildkit_evidence[-500:], containers[-500:]))
-        backend_progress = fingerprint != self.progress_fingerprints.get(task.task_id, "")
+        previous_fingerprint = self.progress_fingerprints.get(task.task_id, "")
         self.progress_fingerprints[task.task_id] = fingerprint
-        return file_progress or backend_progress
+        interval = self.backend_probe_interval.get(task.task_id, float(BACKEND_PROBE_BASE_SEC))
+        self.backend_probe_interval[task.task_id] = min(interval * 2, float(BACKEND_PROBE_MAX_SEC))
+        self.backend_probe_at[task.task_id] = now + interval
+        return fingerprint != previous_fingerprint
 
     def reap(self, timeout: int, stall_timeout: int, retry_limit: int) -> None:
         """回收已退出/超时/停滞的 Worker 进程：收集工件、校验报告、诊断原因、finalize 任务。"""
@@ -1665,13 +1808,11 @@ class BatchMigrationController:
         try:
             handle_payload = json.loads((self.task_dir(task) / AGENT_EXECUTION_HANDLE_FILE).read_text(encoding="utf-8"))
             agent_cgroup = handle_payload.get("cgroup", {"applied": False, "reason": "执行句柄没有 cgroup 记录"})
-            persisted_session_id = handle_payload.get("agent_session_id")
         except (OSError, json.JSONDecodeError):
             agent_cgroup = {"applied": False, "reason": "执行句柄不可读，无法确认 cgroup 状态"}
-            persisted_session_id = None
-        # 优先使用已持久化的 session ID，否则从当前日志实时提取
-        agent_session_id = persisted_session_id or handle.agent_session_id or extract_agent_session_id(handle)
-        if agent_session_id and not handle.agent_session_id:
+        # 会话 ID 在提交时尚未产生，不写入执行句柄；以 Agent 日志提取结果写入报告与汇总
+        agent_session_id = handle.agent_session_id or extract_agent_session_id(handle)
+        if agent_session_id:
             handle.agent_session_id = agent_session_id
         return {"requested": requested, "validation_container": {"actual": validation_actual, "verification": validation_check}, "buildkit": {"actual": buildkit.get("actual_resources"), "requested_limits_matched": buildkit.get("requested_limits_matched"), "mismatches": buildkit.get("mismatches", []), "limitations": buildkit.get("limitations", [])}, "agent_cgroup": agent_cgroup, "agent_session_id": agent_session_id, "container_runtime_peaks": self.task_container_peaks.get(task.task_id, {}), "host_runtime_peak": self.task_resource_peaks.get(task.task_id, {}), "budget_suggestion": self.resource_budget_suggestion(task.task_id)}
 
@@ -1692,11 +1833,12 @@ class BatchMigrationController:
     def finalize(self, task: SingleImageTask, handle: ExecutionHandle, state: TaskState, reason: Optional[str], retryable: bool, retry_limit: int, diagnosis: Optional[dict[str, Any]] = None) -> None:
         """任务终态处理：回收 Worker、采集资源峰值、写入诊断和人工交接文件、决定重试/阻塞/跳过。"""
         self.running.pop(task.task_id, None); self.started.pop(task.task_id, None); self.progress_at.pop(task.task_id, None)
+        self.backend_probe_at.pop(task.task_id, None); self.backend_probe_interval.pop(task.task_id, None)
         self.observe_task_containers(task)
         self.task_resource_events.setdefault(task.task_id, []).append({"event": "task_finalized", "state": state.value, "reason": reason, "timestamp": time.time()})
         self.enrich_report_with_resource_attestation(task, handle)
         self.remove_task_builder(task)
-        cgroup_remove(self.task_dir(task))  # 清理任务 cgroup 目录，防止资源泄漏
+        cgroup_remove(self.task_dir(task), self.scheduler)  # 清理任务 cgroup 目录，防止资源泄漏
         if diagnosis:
             atomic_json(self.task_dir(task) / "task-termination-diagnosis-attempt-{}.json".format(task.attempts), diagnosis)
         task.failure_reason = reason
@@ -1752,12 +1894,16 @@ class BatchMigrationController:
             actual_ports = runtime.get("actual_host_ports")
             if not isinstance(actual_ports, list) or not actual_ports:
                 return False
-        for field in ("dockerfile_path", "build_log_path", "startup_log_path"): 
-            if field in report:
-                try:
-                    Path(report[field]).resolve().relative_to(self.task_dir(task).resolve())
-                except (ValueError, TypeError):
-                    return False
+        allowed_roots = (str(self.task_dir(task).resolve()), str(self.task_dockerfiles_dir(task).resolve()))
+        for field in ("dockerfile_path", "build_log_path", "startup_log_path"):
+            if field not in report:
+                continue
+            try:
+                resolved = str(Path(report[field]).resolve())
+            except (TypeError, OSError):
+                return False
+            if not any(resolved == root or resolved.startswith(root + os.sep) for root in allowed_roots):
+                return False
         return True
 
     def save_state(self) -> None:
@@ -1779,14 +1925,7 @@ class BatchMigrationController:
                 agent_session_id = report.get("agent_session_id")
             except (OSError, json.JSONDecodeError):
                 pass
-            # 回退到 agent-execution-handle.json
-            if not agent_session_id:
-                try:
-                    handle_payload = json.loads((task_dir / AGENT_EXECUTION_HANDLE_FILE).read_text(encoding="utf-8"))
-                    agent_session_id = handle_payload.get("agent_session_id")
-                except (OSError, json.JSONDecodeError):
-                    pass
-            # 最后回退到实时从 stdout 日志提取
+            # 执行句柄不保存会话 ID；回退到从 Agent stdout 日志提取
             if not agent_session_id:
                 try:
                     handle_payload = json.loads((task_dir / AGENT_EXECUTION_HANDLE_FILE).read_text(encoding="utf-8"))
@@ -1797,12 +1936,14 @@ class BatchMigrationController:
                     pass
             if agent_session_id:
                 item["agent_session_id"] = agent_session_id
+            # 逐次资源采样见 sampling_series 指向的 metrics 文件，此处只保留生命周期与水位事件
             item["resource_observation"] = {
                 "scope": "宿主机运行期间可观察的资源快照；容器峰值来自 docker stats，未采样到时会明确记录而不推断。",
                 "peak": self.task_resource_peaks.get(task.task_id, {}),
                 "container_peaks": self.task_container_peaks.get(task.task_id, {}),
                 "budget_suggestion": self.resource_budget_suggestion(task.task_id),
                 "events": self.task_resource_events.get(task.task_id, []),
+                "sampling_series": str(self.run_dir / "metrics" / "resource-metrics.jsonl"),
             }
             # 失败/阻塞/取消/超时任务的归档信息：指向人工交接文件、日志和诊断
             if task.state != TaskState.SUCCESS and task.state.terminal:
@@ -1810,7 +1951,7 @@ class BatchMigrationController:
                 archive = {"manual_intervention_guide": str(task_dir / MANUAL_INTERVENTION_HANDOFF_FILE) if (task_dir / MANUAL_INTERVENTION_HANDOFF_FILE).is_file() else None, "task_final_result": str(task_dir / TASK_FINAL_RESULT_FILE) if (task_dir / TASK_FINAL_RESULT_FILE).is_file() else None, "logs": {"stdout": str(task_dir / "logs" / "agent-attempt-{}.stdout.log".format(task.attempts)), "stderr": str(task_dir / "logs" / "agent-attempt-{}.stderr.log".format(task.attempts))}, "validation_dir": str(task_dir / "validation") if (task_dir / "validation").is_dir() else None}
                 item["archive"] = archive
             projects.append(item)
-        summary_data = {"total": len(self.tasks), "states": counters, "projects": projects, "timestamp": time.time()}
+        summary_data = {"total": len(self.tasks), "states": counters, "projects": projects, "merged_duplicates": self.merged_duplicates, "timestamp": time.time()}
         (self.run_dir / "build_reports").mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_json(self.run_dir / "build_reports" / "summary.json", summary_data)
         self.write_summary_report_markdown(summary_data)
@@ -1825,6 +1966,8 @@ class BatchMigrationController:
         lines.append("| 指标 | 数量 |")
         lines.append("|------|------|")
         lines.append("| 总任务数 | {} |".format(total))
+        if summary_data.get("merged_duplicates"):
+            lines.append("| 已合并重复任务（不计入总数） | {} |".format(len(summary_data["merged_duplicates"])))
         for state_name, count in sorted(states.items()):
             lines.append("| {} | {} |".format(state_name, count))
         lines.append("")
@@ -1883,7 +2026,7 @@ BATCH_SUMMARY_REPORT_TEMPLATE = Path(__file__).resolve().parents[1] / "templates
 CONFIG_REQUIRED_FIELDS = [
     ("scheduler", True, "调度参数节（WORKER_COUNT/BUILD_TIMEOUT_MIN 等）"),
     ("agent", True, "Agent 配置节（default_type/adapters）"),
-    ("agent.default_type", True, "默认 Agent 类型（opencode 或 devkitai）；"),
+    ("agent.default_type", True, "默认 Agent 类型（agent.adapters 中的键名）；"),
     ("agent.adapters", True, "Agent 适配器配置"),
 ]
 
@@ -1904,14 +2047,11 @@ def validate_config(config: dict[str, Any]) -> list[str]:
             obj = obj[part]
         if not found:
             missing.append("{}.{}".format(path, description) if description else path)
-    # agent.adapters.opencode.command 是 OpenCode 适配器的必填项
-    adapters = config.get("agent", {}).get("adapters", {})
-    default_type = config.get("agent", {}).get("default_type", "opencode")
-    if default_type == "opencode" or "opencode" in adapters:
-        opencode_cfg = adapters.get("opencode", {})
-        cmd = opencode_cfg.get("command", [])
-        if not isinstance(cmd, list) or not cmd:
-            missing.append("agent.adapters.opencode.command: OpenCode CLI 命令数组（非空）")
+    # 通用结构检查：agent.adapters 必须是对象；具体工具的必填项由选中 Adapter 自行校验
+    agent = config.get("agent")
+    adapters = agent.get("adapters") if isinstance(agent, dict) else None
+    if adapters is not None and not isinstance(adapters, dict):
+        missing.append("agent.adapters: 必须为对象（键名即 Agent 类型）")
     return missing
 
 
@@ -1922,8 +2062,8 @@ def main() -> int:
     parser.add_argument("--confirmation", type=Path, help="业务 Agent 写入的 batch-confirmation.json")
     parser.add_argument("--prepare-intake", action="store_true", help="生成业务 Agent 的任务导入 Prompt 后退出")
     parser.add_argument("--preflight-only", action="store_true", help="根据 candidate-tasks.json 生成统一前置门禁计划，供用户确认")
-    parser.add_argument("--run-dir", required=True, type=Path)
-    parser.add_argument("--agent-type", choices=["opencode", "devkitai"])
+    parser.add_argument("--run-dir", type=Path, required=True, help="运行目录；由 Skill 按 arm_builds_<YYYYMMDD> 命名后传入")
+    parser.add_argument("--agent-type", help="Agent 类型（agent.adapters 中的键名）；合法性由配置与实现加载判断")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--intervention-policy", choices=["block", "retry", "skip"], default="block")
     parser.add_argument("--yes", action="store_true", help="仅在上层已完成用户确认时使用")
@@ -1963,6 +2103,12 @@ def main() -> int:
         if config_missing:
             raise ConfigurationError("配置文件缺少必填项: " + "; ".join(config_missing))
         if args.preflight_only:
+            # 预检阶段尚无确认记录：显式参数必须校验；默认工具仅在配置中存在时校验，
+            # 避免尚未完成工具确认的第三方配置被默认值误拦截（运行阶段仍会再次校验选中项）
+            configured_adapters = config.get("agent", {}).get("adapters", {})
+            preflight_selected = args.agent_type or config.get("agent", {}).get("default_type", "opencode")
+            if args.agent_type or (isinstance(configured_adapters, dict) and preflight_selected in configured_adapters):
+                validate_adapter_config(config, preflight_selected)
             args.run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             plan = build_batch_preflight_plan(tasks, config, args.run_dir, expected_plan["dependency_acquisition_plan"])
             plan["dependency_plan_fingerprint"] = expected_plan["dependency_plan_fingerprint"]
@@ -1978,7 +2124,11 @@ def main() -> int:
         if intervention_policy not in {"block", "retry", "skip"}:
             raise ConfigurationError("确认记录中的 intervention_policy 非法")
         # 主 Agent 在调用脚本前已完成执行策略决策（优先级 1-4），确保有可用 CLI 才会调用本脚本
-        selected = args.agent_type or confirmation.get("agent_preference") or config.get("agent", {}).get("default_type", "opencode")
+        explicit_type = args.agent_type
+        confirmed_type = confirmation.get("agent_preference")
+        if explicit_type and confirmed_type and explicit_type != confirmed_type:
+            raise ConfigurationError("显式 --agent-type={} 与确认记录 agent_preference={} 不一致；请重新确认后再执行".format(explicit_type, confirmed_type))
+        selected = explicit_type or confirmed_type or config.get("agent", {}).get("default_type", "opencode")
         adapter = build_adapter(config, selected)
         # 防御性校验：主 Agent 已确认有可用 CLI，此处再次验证；若不可用则快速失败而非静默进入错误状态
         check = adapter.validate_environment()
