@@ -15,6 +15,7 @@
 | `REPORT_DIR`                      | string       | `arm_builds_{date}/build_reports`                            | 否                    | 构建报告输出目录，`{date}` 自动替换                          |
 | `MAX_RETRY`                       | integer      | `3`                                                          | 否                    | 单次构建最大重试次数，超出标记 `FAILED(EXCEEDED_ATTEMPTS)`   |
 | `BUILD_TIMEOUT_MIN`               | integer      | `60`                                                         | 否                    | 单次构建超时时间（分钟），超出标记 `FAILED(TIMEOUT)`         |
+| `CGROUP_BASE`                     | string       | cgroup2 挂载点（通常 `/sys/fs/cgroup`）                      | 否                    | 批量控制器创建任务 cgroup 的基础目录；非 root 部署需指向已委派的可写子树，且父组需在 `cgroup.subtree_control` 中下放 `cpu`/`memory`/`pids` |
 | `GIT_HOSTS`                       | list[string] | 无                                                           | 是                    | ARM 执行机可直连的内网 Git 域名                              |
 | `INTERNAL_REGISTRIES`             | list[string] | 无                                                           | 是                    | ARM 执行机可直连的内网 Docker 镜像仓库域名                   |
 | `INTERNAL_PYPI_HOSTS`             | list[string] | `[]`                                                         | `AIRGAP_MODE=true` 时 | ARM 执行机可直连的内网 PyPI 地址；无则设 `[]`                |
@@ -25,7 +26,9 @@
 | `TORCH_VERSION_MAP`               | map          | 见 6                                                         | 否                    | CUDA 版 torch → CPU-only 版本映射                            |
 | `FORCE_VERSION_OVERRIDES`         | map          | `networkx>=2.6`                                              | 否                    | 在 Dockerfile 末尾追加 `pip install` 覆盖指定包版本          |
 | `X86_HOST`                        | string       | 无                                                           | 远程采集时必填        | x86_64 采集机 SSH 地址，格式 `<user>@<host>`                 |
-| `agent_preference`                 | string       | 无                                                           | 否                    | 用户指定的 Agent CLI 类型（`opencode` / `devkitai`）；未指定时控制器按优先级自动探测 |
+| `AI_MIGRATION_TOOL_VERSION`       | string       | `26.2.T5`                                                    | 否                    | ai-migration 工具包版本号，用于拼装下载 URL（下载路径与文件名均含此版本号）；定位步骤用 `*` 通配，不受此值约束 |
+| `AI_MIGRATION_TOOL_DOWNLOAD_BASE` | string       | `https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit` | 否                    | 工具包下载基址（OBS 根目录，不含版本号）。下载 URL = `${AI_MIGRATION_TOOL_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${AI_MIGRATION_TOOL_VERSION}/DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-<arch>.tar.gz`（ARM64 用 `Kunpeng`，x86_64 用 `x86-64`） |
+| `agent_preference`                 | string       | 无                                                           | 否                    | 用户指定的 Agent 类型（`agent.adapters` 中的键名，如 `opencode` / `devkitai` / 客户工具名）；未指定时使用 `agent.default_type` |
 | `execution_strategy`               | string       | 自动探测                                                     | 否                    | 批量 Worker 执行策略；在调用脚本前完成策略决策：有可用 CLI 时调用脚本控制器（`cli`），无可用 CLI 时走子 Agent 或串行（不调用脚本）；串行时 WORKER_COUNT 强制为 1 |
 
 ## 目录
@@ -40,6 +43,7 @@
 - [8. x86_64 远程采集配置](#8-x86_64-远程采集配置)
 - [9. 工具包声明与获取](#9-工具包声明与获取)
 - [10. 默认常量（不可配）](#10-默认常量不可配)
+- [11. 批量迁移配置（batch-migration.yaml）](#11-批量迁移配置batch-migrationyaml)
 
 ---
 
@@ -180,3 +184,14 @@ curl -LO ${DEVKITAI_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${DEVKITAI_VERSION}/DevKit
 | `APACHE_MIRROR`         | `https://archive.apache.org`                                 | Apache 归档镜像                    | `references/build_knowledge_reference.md` |
 | `DOCKERHUB_OFFICIAL`    | `https://registry-1.docker.io/v2/`                           | DockerHub 官方 registry            | 主 Skill 全局约束                         |
 | `DOCKERHUB_MIRROR_LIST` | `mirror.ccs.tencentyun.com`, `docker.mirrors.ustc.edu.cn`, `hub-mirror.c.163.com`, `registry.cn-hangzhou.aliyuncs.com`, `mirrors.huaweicloud.com` | DockerHub 国产镜像站探测顺序       | 主 Skill 全局约束                         |
+
+---
+
+## 11. 批量迁移配置（batch-migration.yaml）
+
+- **文件位置**：`<run-dir>/config/batch-migration.yaml`；`--prepare-intake` 时自动生成，已存在则不覆盖。
+- **生成方式**：控制器读取 `templates/batch-migration-config.example.yaml`，把 `${WORKER_COUNT}` 等占位符替换为本机资源推荐值后写入，**逐字段注释原样保留**。修改模板即同时修改生成结果与字段说明，不要在控制器里另写一份结构。
+- **依赖**：YAML 为唯一格式，需要 PyYAML（`pip install pyyaml`）；缺失时 `--prepare-intake` 和加载配置都会直接报错，不会改写为 JSON。
+- **结构约束**：`scheduler` 与 `agent` 两节必填，`preflight` 可省略；`agent.adapters.<名称>` 的键名即 Agent 类型。
+- **命令约束**：`command` / `configured_command` / `probe_command` 必须是参数数组，不经 Shell；`command` 必须包含 `{prompt_path}`，可用 `{task_dir}`、`{task_id}`；不可写入明文凭据、`--privileged` 或任意 Shell 片段。
+- **逐字段含义、类型与默认值**：见 `templates/batch-migration-config.example.yaml` 的注释；单位与确认方式见 `references/batch_migration.md` 第 3 节。
