@@ -103,16 +103,26 @@ metadata:
 
 ## 执行策略选择
 
-批量流程中，**必须** 按以下优先级确定 Worker 执行方式，并将结果记录到 `agent_preference` 字段。脚本控制器仅在确认本机有可用 CLI 时被调用：
+批量流程中，**必须** 按以下优先级确定 Worker 执行方式，并将结果记录到 `agent_preference` 字段。脚本控制器仅在确认本机存在可被独立调用的 Agent（本地 CLI 进程或 API）时被调用：
 
 | 优先级 | 策略 | 条件 | 执行动作 |
 | --- | --- | --- | --- |
-| 1 | **用户指定 CLI** | 用户在确认时明确指定了 Agent CLI 二进制文件路径或类型（如 `opencode`、`devkitai`） | 使用或安装后使用用户指定的 CLI → 调用脚本控制器 |
-| 2 | **探测本机 CLI** | 用户未指定，但本机存在可用的 Agent CLI（`opencode`、`devkitai` 等） | 使用 `resolve_adapter()` 探测本机 `PATH`，使用首个可用的 CLI → 调用脚本控制器 |
-| 3 | **使用子 Agent** | 本机无可用的 Agent CLI，但当前环境支持子 Agent 调度 | 通过子 Agent 接口派发 Worker，每个子 Agent 独立会话、独立工作目录；**不调用脚本控制器** |
+| 1 | **用户指定 Agent** | 用户在确认时明确指定了 Agent 二进制文件路径或类型（如 `opencode`、`devkitai`） | 使用或安装后使用用户指定的 Agent → 调用脚本控制器 |
+| 2 | **同Agent工具优先 + 探测本机 Agent** | 用户未指定 | 先判断当前会话所在的 Agent 是否支持独立调用（能被py脚本以本地 CLI 进程或 API 调用），支持则 Worker 使用此 Agent；不支持或无法确认时按 `agent.adapters` 声明顺序（`opencode` → `devkitai` → 其他）探测首个可独立调用的 Agent → 调用脚本控制器 |
+| 3 | **使用子 Agent** | 本机无可用的 Agent ，但当前环境支持子 Agent 调度 | 通过子 Agent 接口派发 Worker，每个子 Agent 独立会话、独立工作目录；**不调用脚本控制器** |
 | 4 | **串行执行** | 既无 Agent CLI，也无子 Agent 支持 | 当前会话顺序执行每个任务，`WORKER_COUNT` 强制为 1；**不调用脚本控制器** |
 
-**CLI 探测步骤**（优先级 2 时执行）：
+**宿主同工具优先（优先级 2 的第一步）**：即使用户没有指定 Worker，也**不得**默认使用 `agent.default_type`。判断分两步：
+
+1. **确认当前会话运行在哪个 Agent**（如 `devkitai`、`opencode`）。
+2. **确认该 Agent 支持独立调用**：存在可被py脚本直接启动的 CLI 可执行文件，或提供可调用的 API（如 DevKitAI 的 `base_url`），且该类型已在 `agent.adapters` 中声明。
+
+两步都满足时 Worker 使用同名类型，并把该类型写入确认记录 `agent_preference`。例如当前会话是 `devkitai`、本机同时装有 `opencode` 且 devkitai 服务可达 → Worker 用 `devkitai`。当前会话所用的 Agent 只能交互、无法被控制器独立调用时**不得**选它，改为按 `agent.adapters` 声明顺序探测，并把首个可独立调用的类型写入 `agent_preference`。
+
+- 判断依据采用可验证证据：进程命令行与工具自身环境变量（如 `DEVKITAI_*`、`OPENCODE_*`）确认宿主 Agent 身份；CLI 可执行文件可运行、或 API 端点可达，确认其可被独立调用。部署可用环境变量 `HOST_AGENT_TYPE=<agent.adapters 键名>` 直接声明宿主 Agent。
+- **禁止猜测**：不得依据模型自述、品牌名或界面外观判断"用户使用的是哪个 CLI"；证据不足且用户未指定时必须交互询问用户，不得直接套用默认值。
+
+**CLI 探测步骤**（优先级 2 中无法确认宿主工具时执行）：
 
 ```bash
 # 探测 opencode CLI

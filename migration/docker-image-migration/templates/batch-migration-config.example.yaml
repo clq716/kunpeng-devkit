@@ -79,9 +79,6 @@ agent:
     devkitai:
       implementation: agent_adapter:DevKitAIAdapter
       # DevKitAI HTTP API 适配器：通过 /upload → /run → /download 完成单镜像迁移。
-      # DevKitAI 是 Agent CLI，不是 ai-migration；二者职责不同，不可混用。
-      # 预留标记：false 表示尚未完成端到端验证。控制器当前不读取该字段，仅作人工判断依据。
-      enabled: false
       # DevKitAI 服务根地址（含协议、主机、端口），与部署一致。
       base_url: "http://127.0.0.1:8000"
       # 可选 Bearer 认证密钥；为空时不带 Authorization 头。建议留空并由部署侧注入，避免明文落盘。
