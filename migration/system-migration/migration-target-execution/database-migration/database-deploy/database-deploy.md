@@ -8,7 +8,7 @@
 - 阶段1已执行完成，`install_env.conf` 参数文件已生成且校验通过
 - 数据库安装包已由目标预检准备到 `$MIGRATION_WORK_DIR/packages/<database-id>/<file_name>`；`packages[].local_path` 保留原始来源，安装阶段直接使用工作目录中的 `READY` 文件
 - `license_required=true` 时使用目标预检二次校验后写入 `packages[].license_path` 的 `DB_LICENSE_PATH`；未记录时不猜测其他文件
-- 数据库专属 OS 用户（如 kingbase/mysql/dmdba）已由前置流程创建；安装脚本以 root 入口运行，install.bin 与数据库进程由脚本内部 su 切换至专属 OS 用户执行
+- 数据库专属 OS 用户（如 kingbase/mysql/dmdba/omm）已由前置流程创建；安装脚本以 root 入口运行，install.bin 与数据库进程由脚本内部 su 切换至专属 OS 用户执行
 - 用户选择跳过 License 不作为阶段前置阻塞。厂商安装器运行时确实强制要求License 时，停止该数据库的安装并记录 `DEFERRED_LICENSE`，继续后续流程。
 
 ## 目标数据库已存在检测与确认（安装前强制）
@@ -51,10 +51,11 @@ case $DB_TYPE in
     dm)     DB_USER=dmdba ;;
     kingbase) DB_USER=kingbase ;;
     mysql)  DB_USER=mysql ;;
+    opengauss) DB_USER=omm; DB_GROUP=dbgrp ;;
 esac
 
-sudo groupadd -f $DB_USER
-sudo id $DB_USER &>/dev/null || sudo useradd -g $DB_USER -m $DB_USER
+sudo groupadd -f ${DB_GROUP:-$DB_USER}
+sudo id $DB_USER &>/dev/null || sudo useradd -g ${DB_GROUP:-$DB_USER} -m $DB_USER
 ```
 
 #### 1.2 目录创建与权限分配
@@ -133,13 +134,14 @@ kill $TAIL_PID
 > | 达梦 DM | `SYSDBA` | `SYSDBA001` |
 > | 金仓 Kingbase | `system` | `Kingbase123` |
 > | MySQL | `root` | `MySQL_123!` |
+> | openGauss | `omm`（初始用户与 OS 用户同名） | `openGauss_123` |
 >
 > 此规则**优先于**"密码不明文"的整体迁移流程约束以及本文件下方"JSON 不写入密码"的常规约束。子流程不得以任何"密码不展示"理由屏蔽默认密码的明文展示，以确保用户能感知到使用了默认密码这一安全风险。非默认密码（用户自定义）仍按常规约束不展示，仅记录于权限 600 的独立密码文件。
 
 #### 安装报告 JSON 摘要字段定义
 ```json
 {
-  "db_type": "dm | kingbase | mysql",
+  "db_type": "dm | kingbase | mysql | opengauss",
   "db_version": "<实际安装版本号>",
   "arch": "aarch64",
   "os": "<操作系统发行版与版本>",
@@ -179,6 +181,7 @@ kill $TAIL_PID
 - **达梦**：`bash database-migration/database-deploy/scripts/dm/dm_cleanup.sh`（停服务、杀进程、官方卸载、删目录、删用户）
 - **金仓**：`bash database-migration/database-deploy/scripts/kingbase/kingbase_cleanup.sh`（停服务、杀进程、卸ISO残留、删目录、还原limits.conf、删用户）
 - **MySQL**：`bash database-migration/database-deploy/scripts/mysql/mysql_cleanup.sh`（停服务、杀进程、删目录、移除/etc/my.cnf、还原limits.conf、删用户）
+- **openGauss**：`bash database-migration/database-deploy/scripts/opengauss/opengauss_cleanup.sh`（停服务、杀进程、官方卸载、删目录、删用户）
 
 ## 异常处理
 - 安装脚本执行失败：自动执行回滚，删除安装目录、移除用户与服务，输出错误日志

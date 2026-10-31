@@ -17,10 +17,20 @@
 | DM | 8 | 是 | `https://mirrors.huaweicloud.com/kunpeng/archive/Kunpeng_Middleware/dm8_20240517_HWarm_centos7_64.zip` | CentOS 7 |
 | KINGBASE | V008R006C008B0020 | 是 | `https://mirrors.huaweicloud.com/kunpeng/archive/Kunpeng_Middleware/kingbase_install.zip` | 需授权安装包 |
 | MySQL | 8.0 | 否 | `https://dev.mysql.com/get/Downloads/MySQL-8.0/mysql-8.0.46-linux-glibc2.28-aarch64.tar.xz` | 官方 ARM64 安装包 |
+| OPENGAUSS | 7.0.0 | 否 | `https://opengauss.obs.cn-south-1.myhuaweicloud.com/7.0.0/openEuler24.03/arm/openGauss-All-7.0.0-openEuler24.03-aarch64.tar.gz` | 开源企业版（ARM64，当前 LTS），无需 License；openEuler 24.03（glibc ≥ 2.38）目标机使用 |
+| OPENGAUSS | 7.0.0 | 否 | `https://opengauss.obs.cn-south-1.myhuaweicloud.com/7.0.0/openEuler22.03/arm/openGauss-All-7.0.0-openEuler22.03-aarch64.tar.gz` | 开源企业版（ARM64）无需 License；openEuler 22.03（glibc 2.34）目标机使用 |
+| OPENGAUSS | 7.0.0 | 否 | `https://opengauss.obs.cn-south-1.myhuaweicloud.com/7.0.0/openEuler20.03/arm/openGauss-All-7.0.0-openEuler20.03-aarch64.tar.gz` | 开源企业版（ARM64）无需 License；glibc ≥ 2.28 且 < 2.34 目标机使用（如麒麟 V10；缺 readline 7 时由部署阶段按「麒麟 V10 目标机部署路线」自动补装——内部处理项，不向用户展示） |
 
-不得根据源数据库产品自主推断目标数据库。用户未说明数据库目标路线时，先询问同产品迁移或国产化迁移：同产品迁移展示与源产品相同且本表支持的候选；国产化迁移展示 DM、Vastbase 候选。只在用户明确选择后写入目标产品和版本，不能因为源库是 MySQL 就默认选择 DM。
+不得根据源数据库产品自主推断目标数据库。用户未说明数据库目标路线时，先询问同产品迁移或国产化迁移：同产品迁移展示与源产品相同且本表支持的候选；国产化迁移展示 DM、openGauss、Vastbase 候选。只在用户明确选择后写入目标产品和版本，不能因为源库是 MySQL 就默认选择 DM。
 
 同一目标数据库存在多个目标 OS 安装包时（如 DM8 同时提供 Kylin 10 与 CentOS 7 包），推荐项必须按目标迁移机器的操作系统匹配：目标机 OS 已知时直接匹配对应包做推荐；未知时不提供推荐直接展示可选包。不得把表中排列顺序（Kylin 包在前）当作默认推荐，也不得在未确认目标机 OS 的情况下替用户推荐。
+
+**openGauss 专属规则（仅适用于 openGauss，其他产品沿用上方通用流程不变）**：openGauss 7.0.0 同时提供 openEuler 24.03、22.03 与 20.03 构建，不适用上方候选展示流程，改为自动探测匹配：
+
+- **探测方式**：静默执行，不向用户展示命令与输出，不得要求用户查询或口述 glibc/OS。本机为鲲鹏目标机（`uname -m` 为 aarch64）时，本地执行 `cat /etc/os-release` 与 `ldd --version | head -1` 读取目标机 OS 与 glibc 版本；不得以源机环境替代目标机环境。
+- **匹配规则**：优先按目标机 OS 名称/版本匹配构建——OM 安装器内置 OS 支持列表并硬性校验版本，glibc 向后兼容不能绕过该校验：openEuler 24.03 → 24.03 构建；openEuler 22.03 → 22.03 构建；麒麟 V10 等 glibc ≥ 2.28 且 < 2.34 目标机 → 20.03 构建。探测到的 OS 无法唯一命中任一行时不得强行匹配，按回退规则展示候选并说明原因。
+- **展示约束**：向用户只展示目标产品、版本与自动选定的安装包文件名，作为唯一推荐取得确认；备注中的 glibc 区间、readline 7 补装等技术细节不向用户展示，readline 7 等依赖补装由部署阶段按部署指南自动处理，用户无感知。
+- **回退**：仅当无法探测目标机环境（本机非 aarch64 目标机且目标机不可达）或探测结果无法唯一匹配时，才退回候选包列表请用户选择，并说明无法自动匹配的原因。
 
 ### 应用 SQL 改造默认路线
 
@@ -28,6 +38,7 @@
 |---|---|
 | MySQL | DM |
 | MySQL | Vastbase |
+| MySQL | openGauss |
 | Oracle | MySQL |
 | Oracle | GoldenDB |
 | DB2 | GoldenDB |
@@ -95,7 +106,7 @@ Tomcat 有多个目标产品；有国产化要求时提供 TongWeb、BES 候选�
 1. 数据库先由用户选择目标产品，再匹配安装路线；中间件（包括JDK/JRE）按 `classification → 源产品 → 源版本` 匹配表格。
 2. 仅有一个明确目标时生成待确认的推荐路线；有多个候选时列出实际产品和版本，不得只写“待选版本”。
 3. 未命中、源版本未知、目标版本未定义、占位映射或跨大版本迁移时，标记 `ROUTE_CONFIRM_REQUIRED`，先向用户确认源端真实版本（必要时确认是否接受降级/跨主版本迁移），不得臆测版本，也不得把路线表中其他源版本行强行套用到未命中版本上生成候选。
-4. 用户明确确认目标产品、目标版本、License、ARM/aarch64 安装包来源和目标 OS 后，再写入 `migration-plan.json`。
+4. 用户明确确认目标产品、目标版本、License、ARM/aarch64 安装包来源和目标 OS 后，再写入 `migration-plan.json`。openGauss 的目标 OS 构建包按第 2 节 openGauss 专属规则自动探测选定并随推荐一并确认，不单独向用户询问目标 OS；其他产品保持原流程。
 5. `detection_method` 为 `rpm-owner`、`rpm-package`、`deb-owner` 或 `deb-package` 的系统包安装组件不要求用户确认版本；无论本表是否有对应版本或只列URL，都必须把目标系统仓库安装作为第一项和默认推荐，同时允许用户改选表中的URL下载路线。选择系统仓库时写入 `SYSTEM_REPOSITORY`，优先回填精确匹配的版本和URL，无法精确匹配时回填同一目标产品的最高具体版本及URL作为备用来源；选择URL时写入 `OFFICIAL`。
 
 最小输出示例：
