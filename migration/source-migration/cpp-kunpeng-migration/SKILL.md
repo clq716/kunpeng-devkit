@@ -33,10 +33,10 @@ metadata:
 
 ## 工作目录约定
 
-**在开始任何操作前，先确定任务目录并创建统一工作目录**。任务根目录固定为 `/opt/kunpeng-migration/source-migration/cpp-kunpeng-migration/tasks`，每次新建迁移都在这之下创建独立的 `taskId` 子目录；迁移全程只在任务目录内进行，原始源码目录不做任何修改。
+**在开始任何操作前，先确定任务目录并创建统一工作目录**。任务根目录固定为 `/opt/kunpeng-migration/source_migration/cpp-kunpeng-migration/tasks`，每次新建迁移都在这之下创建独立的 `taskId` 子目录；迁移全程只在任务目录内进行，原始源码目录不做任何修改。
 
 ```bash
-TASKS_ROOT=/opt/kunpeng-migration/source-migration/cpp-kunpeng-migration/tasks
+TASKS_ROOT=/opt/kunpeng-migration/source_migration/cpp-kunpeng-migration/tasks
 SOURCE_ROOT=<用户给定源码目录绝对路径>
 TASK_ID="$(basename $SOURCE_ROOT)-$(date +%Y%m%d-%H%M%S)"   # 同名目录已存在时追加 -2、-3
 WORK_DIR="$TASKS_ROOT/$TASK_ID"
