@@ -11,6 +11,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import urllib.parse
@@ -315,6 +316,7 @@ def build_environment(work_dir: Path) -> dict[str, str]:
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 MIGRATION_TOOLS_CONFIG = SKILL_ROOT / "assets" / "migration-tools.json"
+TOOLS_DIR = Path("/opt/kunpeng-migration/tools")
 AI_MIGRATION_TOOL_NAME = "devKit-ai-migration-tool"
 AI_MIGRATION_EXECUTABLE = "ai-migration"
 ARCHIVE_SUFFIXES = (".tar.gz", ".zip", ".tar")
@@ -365,17 +367,31 @@ def _load_migration_tool_entry() -> dict[str, str]:
         if str(item.get("name") or "").strip() != AI_MIGRATION_TOOL_NAME:
             continue
         download_url = str(item.get("download_url") or "").strip()
-        local_path = str(item.get("local_path") or "").strip()
-        if local_path and not Path(local_path).is_absolute():
+        file_name = str(item.get("file_name") or "").strip()
+        if not file_name:
             raise MigrationError(
-                "AI_MIGRATION_LOCAL_PATH_NOT_ABSOLUTE",
-                "local_path must be a complete absolute path in %s: %s" % (MIGRATION_TOOLS_CONFIG, local_path),
+                "AI_MIGRATION_FILE_NAME_MISSING",
+                "file_name is required for %s in %s (used for the global TOOLS lookup)" % (AI_MIGRATION_TOOL_NAME, MIGRATION_TOOLS_CONFIG),
                 status="BLOCKED",
+            )
+        if Path(file_name).name != file_name or "\\" in file_name or "/" in file_name:
+            raise MigrationError(
+                "AI_MIGRATION_FILE_NAME_INVALID",
+                "file_name must be a plain archive file name in %s: %s" % (MIGRATION_TOOLS_CONFIG, file_name),
+                status="BLOCKED",
+            )
+        _require_supported_archive_name(file_name, "file_name")
+        if str(item.get("local_path") or "").strip():
+            # local_path is removed: manual uploads go to the global TOOLS dir.
+            print(
+                "[tools-lookup] WARN: local_path 已废弃并被忽略，手工上传请使用全局 TOOLS 目录: %s"
+                % TOOLS_DIR,
+                file=sys.stderr,
             )
         return {
             "name": AI_MIGRATION_TOOL_NAME,
             "download_url": download_url,
-            "local_path": local_path,
+            "file_name": file_name,
         }
     raise MigrationError(
         "AI_MIGRATION_TOOL_CONFIG_MISSING",
@@ -529,101 +545,89 @@ def _write_tool_metadata(cache_root: Path, signature: dict[str, Any], executable
         "acquired_at": now_iso(),
     })
 
-def _materialize_local_tool(local_path: str, work_dir: Path) -> Path:
-    source = Path(local_path)
-    if not source.is_absolute():
-        raise MigrationError(
-            "AI_MIGRATION_LOCAL_PATH_NOT_ABSOLUTE",
-            "local_path must be a complete absolute path: %s" % local_path,
-            status="BLOCKED",
-        )
-    source = source.resolve()
-    if not source.exists():
-        raise MigrationError(
-            "AI_MIGRATION_LOCAL_PATH_NOT_FOUND",
-            "Configured local_path does not exist: %s" % source,
-            status="BLOCKED",
-        )
-
-    cache_root = work_dir / "tools" / AI_MIGRATION_TOOL_NAME
-
-    if source.is_dir():
-        if not _find_ai_migration(source):
-            raise MigrationError(
-                "AI_MIGRATION_EXECUTABLE_NOT_FOUND",
-                "Local ai-migration tool directory does not contain ai-migration: %s" % source,
-                status="BLOCKED",
-            )
-
-        # Local directories deliberately do not use fingerprint/cache-change
-        # detection. Every resolution starts from a clean copy so stale cached
-        # files cannot survive between runs.
-        if cache_root.exists():
-            shutil.rmtree(cache_root)
-        payload = cache_root / "payload"
-        try:
-            shutil.copytree(source, payload, symlinks=True)
-        except OSError as exc:
-            raise MigrationError(
-                "AI_MIGRATION_LOCAL_COPY_FAILED",
-                "Failed to copy local ai-migration tool directory %s: %s" % (source, exc),
-                status="BLOCKED",
-            )
-        tool = _find_ai_migration(payload)
-        if not tool:
-            raise MigrationError(
-                "AI_MIGRATION_EXECUTABLE_NOT_FOUND",
-                "Copied local ai-migration tool directory does not contain ai-migration: %s" % source,
-                status="BLOCKED",
-            )
-        tool = _ensure_executable(tool)
-        _write_tool_metadata(
-            cache_root,
-            {
-                "source_type": "local_path_directory",
-                "source": str(source),
-                "refresh_policy": "always_recopy",
-            },
-            tool,
-        )
-        return tool
-
-    if not source.is_file():
-        raise MigrationError(
-            "UNSUPPORTED_AI_MIGRATION_PACKAGE",
-            "local_path must point to a directory or a .zip, .tar, or .tar.gz package: %s" % source,
-            status="BLOCKED",
-        )
-
-    _require_supported_archive_name(source.name, "local_path")
-    signature = _tool_cache_signature("local_path_archive", str(source), source)
-    cached = _cached_tool(cache_root, signature)
-    if cached:
-        return cached
-    if cache_root.exists():
-        shutil.rmtree(cache_root)
-    payload = cache_root / "payload"
-    payload.mkdir(parents=True, exist_ok=True)
+def _tools_archive_valid(candidate: Path) -> bool:
+    """Cheap structural check using the same standard as downloaded packages."""
+    if not _archive_suffix(candidate.name):
+        return False
     try:
-        archive_copy = cache_root / source.name
-        shutil.copy2(source, archive_copy)
-        _extract_tool_archive(archive_copy, payload)
-    except MigrationError:
+        lower = candidate.name.lower()
+        if lower.endswith(".zip"):
+            with zipfile.ZipFile(candidate) as zf:
+                return len(zf.infolist()) > 0
+        mode = "r:gz" if lower.endswith(".tar.gz") else "r:"
+        with tarfile.open(candidate, mode=mode) as tf:
+            return len(tf.getmembers()) > 0
+    except (OSError, tarfile.TarError, zipfile.BadZipFile, EOFError):
+        return False
+
+
+def _lookup_tools_archive(tool: dict[str, str]) -> Path | None:
+    """Return the user-uploaded package in the global TOOLS dir, or None."""
+    if not TOOLS_DIR.is_dir():
+        print("[tools-lookup] 全局 TOOLS 目录不存在，跳过: %s" % TOOLS_DIR, file=sys.stderr)
+        return None
+    candidate = TOOLS_DIR / tool["file_name"]
+    if not candidate.is_file() or candidate.is_symlink():
+        print("[tools-lookup] TOOLS 目录中未找到声明的工具包，继续 JSON 下载地址: %s" % candidate, file=sys.stderr)
+        return None
+    if not _tools_archive_valid(candidate):
+        print("[tools-lookup] WARN: TOOLS 中的工具包不可用，视为未命中: %s" % candidate, file=sys.stderr)
+        return None
+    print("[tools-lookup] TOOLS 命中，优先使用全局工具包: %s" % candidate, file=sys.stderr)
+    return candidate
+
+
+def _commit_cache(staging: Path, cache_root: Path) -> None:
+    """Atomically swap a fully staged cache directory into place.
+
+    The previous cache (if any) is moved aside first and restored when the
+    swap fails, so a partially prepared staging never destroys a working cache.
+    """
+    backup = None
+    if cache_root.exists():
+        backup = Path(tempfile.mkdtemp(prefix=cache_root.name + ".old-", dir=str(cache_root.parent)))
+        backup.rmdir()  # mkdtemp reserved the name; free it for the rename
+        cache_root.rename(backup)
+    try:
+        staging.rename(cache_root)
+    except OSError:
+        if backup is not None and not cache_root.exists():
+            backup.rename(cache_root)
         raise
-    except OSError as exc:
-        raise MigrationError(
-            "AI_MIGRATION_LOCAL_COPY_FAILED",
-            "Failed to materialize ai-migration tool from %s: %s" % (source, exc),
-            status="BLOCKED",
-        )
-    tool = _find_ai_migration(payload)
-    if not tool:
-        raise MigrationError(
-            "AI_MIGRATION_EXECUTABLE_NOT_FOUND",
-            "Local ai-migration tool package does not contain ai-migration: %s" % source,
-            status="BLOCKED",
-        )
-    tool = _ensure_executable(tool)
+    if backup is not None and backup.is_dir():
+        shutil.rmtree(backup, ignore_errors=True)
+
+
+def _materialize_tools_archive(source: Path, cache_root: Path, signature: dict[str, Any]) -> Path:
+    """Extract the read-only TOOLS archive into this task's tool cache.
+
+    The TOOLS upload area itself is never modified. The archive is first
+    extracted and verified in a staging directory; only after full success is
+    it atomically swapped into place, so a bad archive never destroys an
+    already working cache.
+    """
+    cache_root.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=cache_root.name + ".staging-", dir=str(cache_root.parent)))
+    try:
+        payload = staging / "payload"
+        payload.mkdir(parents=True, exist_ok=True)
+        _extract_tool_archive(source, payload)
+        staged_tool = _find_ai_migration(payload)
+        if not staged_tool:
+            raise MigrationError(
+                "AI_MIGRATION_EXECUTABLE_NOT_FOUND",
+                "TOOLS tool package does not contain ai-migration: %s" % source,
+                status="BLOCKED",
+            )
+        # Capture the relative location before _ensure_executable resolves
+        # symlinks, so the final path stays lexically inside cache_root.
+        relative_tool = staged_tool.relative_to(staging)
+        _ensure_executable(staged_tool)
+        _commit_cache(staging, cache_root)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    tool = cache_root / relative_tool
     _write_tool_metadata(cache_root, signature, tool)
     return tool
 
@@ -642,61 +646,87 @@ def _download_ai_migration(download_url: str, work_dir: Path) -> Path:
     cached = _cached_tool(cache_root, signature)
     if cached:
         return cached
-    if cache_root.exists():
-        shutil.rmtree(cache_root)
-    payload = cache_root / "payload"
-    payload.mkdir(parents=True, exist_ok=True)
-    download_dir = cache_root / "download"
-    download_dir.mkdir(parents=True, exist_ok=True)
-    downloaded = download_dir / filename
-    partial = downloaded.with_suffix(downloaded.suffix + ".part")
+    cache_root.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=cache_root.name + ".staging-", dir=str(cache_root.parent)))
     try:
-        request = urllib.request.Request(download_url)
-        with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as out:
-            shutil.copyfileobj(response, out)
-        partial.replace(downloaded)
-    except Exception as exc:
+        payload = staging / "payload"
+        payload.mkdir(parents=True, exist_ok=True)
+        download_dir = staging / "download"
+        download_dir.mkdir(parents=True, exist_ok=True)
+        downloaded = download_dir / filename
+        partial = downloaded.with_suffix(downloaded.suffix + ".part")
         try:
-            partial.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise MigrationError(
-            "AI_MIGRATION_DOWNLOAD_FAILED",
-            "Failed to download ai-migration tool from %s: %s" % (download_url, exc),
-            status="BLOCKED",
-        )
-    if downloaded.stat().st_size <= 0:
-        raise MigrationError(
-            "AI_MIGRATION_DOWNLOAD_EMPTY",
-            "Downloaded ai-migration tool package is empty: %s" % download_url,
-            status="BLOCKED",
-        )
-    _extract_tool_archive(downloaded, payload)
-    tool = _find_ai_migration(payload)
-    if not tool:
-        raise MigrationError(
-            "AI_MIGRATION_EXECUTABLE_NOT_FOUND",
-            "Downloaded tool package does not contain ai-migration: %s" % download_url,
-            status="BLOCKED",
-        )
-    tool = _ensure_executable(tool)
+            request = urllib.request.Request(download_url)
+            with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as out:
+                shutil.copyfileobj(response, out)
+            partial.replace(downloaded)
+        except Exception as exc:
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise MigrationError(
+                "AI_MIGRATION_DOWNLOAD_FAILED",
+                "Failed to download ai-migration tool from %s: %s; upload the original package to the global TOOLS dir %s instead" % (download_url, exc, TOOLS_DIR),
+                status="BLOCKED",
+            )
+        if downloaded.stat().st_size <= 0:
+            raise MigrationError(
+                "AI_MIGRATION_DOWNLOAD_EMPTY",
+                "Downloaded ai-migration tool package is empty: %s" % download_url,
+                status="BLOCKED",
+            )
+        _extract_tool_archive(downloaded, payload)
+        staged_tool = _find_ai_migration(payload)
+        if not staged_tool:
+            raise MigrationError(
+                "AI_MIGRATION_EXECUTABLE_NOT_FOUND",
+                "Downloaded tool package does not contain ai-migration: %s" % download_url,
+                status="BLOCKED",
+            )
+        relative_tool = staged_tool.relative_to(staging)
+        _ensure_executable(staged_tool)
+        _commit_cache(staging, cache_root)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    tool = cache_root / relative_tool
     _write_tool_metadata(cache_root, signature, tool)
     return tool
 
 def resolve_ai_migration(work_dir: Path) -> list[str]:
-    """Resolve ai-migration only from assets/migration-tools.json."""
+    """Resolve ai-migration from assets/migration-tools.json and the global TOOLS dir.
+
+    Lookup order: global TOOLS manual-upload dir first, then this task's
+    fingerprinted cache, then the JSON download_url (which reuses its own
+    cache). Already-materialized, verified tools are reused without
+    re-extraction.
+    """
     tool = _load_migration_tool_entry()
     download_url = tool["download_url"]
-    local_path = tool["local_path"]
-    if download_url:
-        return [str(_download_ai_migration(download_url, work_dir))]
-    if local_path:
-        return [str(_materialize_local_tool(local_path, work_dir))]
-    raise MigrationError(
-        "AI_MIGRATION_TOOL_SOURCE_EMPTY",
-        "Both download_url and local_path are empty for %s in %s" % (AI_MIGRATION_TOOL_NAME, MIGRATION_TOOLS_CONFIG),
-        status="BLOCKED",
-    )
+    cache_root = work_dir / "tools" / AI_MIGRATION_TOOL_NAME
+    tools_archive = _lookup_tools_archive(tool)
+    if tools_archive is not None:
+        signature = _tool_cache_signature("tools_archive", str(tools_archive), tools_archive)
+        cached = _cached_tool(cache_root, signature)
+        if cached:
+            return [str(cached)]
+        try:
+            return [str(_materialize_tools_archive(tools_archive, cache_root, signature))]
+        except MigrationError as exc:
+            print(
+                "[tools-lookup] WARN: TOOLS 中的工具包物化失败，降级走 JSON 下载地址: %s（%s）"
+                % (tools_archive, exc),
+                file=sys.stderr,
+            )
+    if not download_url:
+        raise MigrationError(
+            "AI_MIGRATION_TOOL_SOURCE_EMPTY",
+            "download_url is empty for %s in %s; upload the original package to the global TOOLS dir %s instead"
+            % (AI_MIGRATION_TOOL_NAME, MIGRATION_TOOLS_CONFIG, TOOLS_DIR),
+            status="BLOCKED",
+        )
+    return [str(_download_ai_migration(download_url, work_dir))]
 
 
 def zh_csv_reports(root: Path) -> list[Path]:

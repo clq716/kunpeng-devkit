@@ -24,7 +24,7 @@ metadata:
 
 - **单一事实来源**：全局调度、告警和失败规则以 `SKILL.md` 为准；场景文件只定义该场景特有的阶段和动作
 
-- **非侵入式探测**：不在 x86_64 机器上执行系统级变更（安装系统软件、修改系统配置、改写软件源等）；需要运行 x86_64 容器的采集/扫描操作统一通过工作目录中的 `ai-migration` 预编译二进制经 SSH 远程调用（`${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`），**不用 `python3` 直接运行脚本**；需要系统级变更时必须先获得用户明确确认
+- **非侵入式探测**：不在 x86_64 机器上执行系统级变更（安装系统软件、修改系统配置、改写软件源等）；需要运行 x86_64 容器的采集/扫描操作统一通过场景包仓（或全局 TOOLS 来源）解压目录中的 `ai-migration` 预编译二进制经 SSH 远程调用（`${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`），**不用 `python3` 直接运行脚本**；需要系统级变更时必须先获得用户明确确认
 
 - **系统环境变更确认**：任何对宿主机（ARM64 主控端或 x86_64 远程采集机）系统环境的变更操作，**执行前必须交互式请求用户确认，未确认前不得执行**。包括但不限于：
 
@@ -63,7 +63,7 @@ metadata:
 
 ## 整体流程
 
-> **迁移场景选择** → **批量分流判断** → **启动门禁检查** → **执行策略选择** → **操作准备** → **注入任务上下文信息** → **场景阶段执行** → **报告生成与知识沉淀**
+> **迁移场景选择** → **批量分流判断** → **执行策略选择** → **启动门禁检查** → **操作准备** → **注入任务上下文信息** → **场景阶段执行** → **报告生成与知识沉淀**
 
 批量任务的受理、统一前置门禁、参数确认、控制器调度与恢复流程见 [references/batch_migration.md](references/batch_migration.md)。批量 Worker 接收控制器编译的单任务计划后，仍遵守本文件的单镜像迁移规则与上述全局红线。
 
@@ -103,16 +103,26 @@ metadata:
 
 ## 执行策略选择
 
-批量流程中，**必须** 按以下优先级确定 Worker 执行方式，并将结果记录到 `agent_preference` 字段。脚本控制器仅在确认本机有可用 CLI 时被调用：
+批量流程中，**必须** 按以下优先级确定 Worker 执行方式，并将结果记录到 `agent_preference` 字段。脚本控制器仅在确认本机存在可被独立调用的 Agent（本地 CLI 进程或 API）时被调用：
 
 | 优先级 | 策略 | 条件 | 执行动作 |
 | --- | --- | --- | --- |
-| 1 | **用户指定 CLI** | 用户在确认时明确指定了 Agent CLI 二进制文件路径或类型（如 `opencode`、`devkitai`） | 使用或安装后使用用户指定的 CLI → 调用脚本控制器 |
-| 2 | **探测本机 CLI** | 用户未指定，但本机存在可用的 Agent CLI（`opencode`、`devkitai` 等） | 使用 `resolve_adapter()` 探测本机 `PATH`，使用首个可用的 CLI → 调用脚本控制器 |
-| 3 | **使用子 Agent** | 本机无可用的 Agent CLI，但当前环境支持子 Agent 调度 | 通过子 Agent 接口派发 Worker，每个子 Agent 独立会话、独立工作目录；**不调用脚本控制器** |
+| 1 | **用户指定 Agent** | 用户在确认时明确指定了 Agent 二进制文件路径或类型（如 `opencode`、`devkitai`） | 使用或安装后使用用户指定的 Agent → 调用脚本控制器 |
+| 2 | **同Agent工具优先 + 探测本机 Agent** | 用户未指定 | 先判断当前会话所在的 Agent 是否支持独立调用（能被py脚本以本地 CLI 进程或 API 调用），支持则 Worker 使用此 Agent；不支持或无法确认时按 `agent.adapters` 声明顺序（`opencode` → `devkitai` → 其他）探测首个可独立调用的 Agent → 调用脚本控制器 |
+| 3 | **使用子 Agent** | 本机无可用的 Agent ，但当前环境支持子 Agent 调度 | 通过子 Agent 接口派发 Worker，每个子 Agent 独立会话、独立工作目录；**不调用脚本控制器** |
 | 4 | **串行执行** | 既无 Agent CLI，也无子 Agent 支持 | 当前会话顺序执行每个任务，`WORKER_COUNT` 强制为 1；**不调用脚本控制器** |
 
-**CLI 探测步骤**（优先级 2 时执行）：
+**宿主同工具优先（优先级 2 的第一步）**：即使用户没有指定 Worker，也**不得**默认使用 `agent.default_type`。判断分两步：
+
+1. **确认当前会话运行在哪个 Agent**（如 `devkitai`、`opencode`）。
+2. **确认该 Agent 支持独立调用**：存在可被py脚本直接启动的 CLI 可执行文件，或提供可调用的 API（如 DevKitAI 的 `base_url`），且该类型已在 `agent.adapters` 中声明。
+
+两步都满足时 Worker 使用同名类型，并把该类型写入确认记录 `agent_preference`。例如当前会话是 `devkitai`、本机同时装有 `opencode` 且 devkitai 服务可达 → Worker 用 `devkitai`。当前会话所用的 Agent 只能交互、无法被控制器独立调用时**不得**选它，改为按 `agent.adapters` 声明顺序探测，并把首个可独立调用的类型写入 `agent_preference`。
+
+- 判断依据采用可验证证据：进程命令行与工具自身环境变量（如 `DEVKITAI_*`、`OPENCODE_*`）确认宿主 Agent 身份；CLI 可执行文件可运行、或 API 端点可达，确认其可被独立调用。部署可用环境变量 `HOST_AGENT_TYPE=<agent.adapters 键名>` 直接声明宿主 Agent。
+- **禁止猜测**：不得依据模型自述、品牌名或界面外观判断"用户使用的是哪个 CLI"；证据不足且用户未指定时必须交互询问用户，不得直接套用默认值。
+
+**CLI 探测步骤**（优先级 2 中无法确认宿主工具时执行）：
 
 ```bash
 # 探测 opencode CLI
@@ -121,7 +131,7 @@ which opencode 2>/dev/null && opencode --version
 which devkitai 2>/dev/null && devkitai --version
 ```
 
-> ⚠️ **禁止假设 CLI 不存在**：在未执行探测前，不得判断「本机没有 Agent CLI」。必须先执行探测命令，根据探测结果决定策略。探测结果（CLI 路径、版本、可用性）必须记录到确认记录的 `agent_preference` 字段。
+> ⚠️ **禁止假设 CLI 不存在**：在未执行探测前，不得判断「本机没有 Agent CLI」。必须先执行探测命令，根据探测结果决定策略。探测结果（CLI 路径、版本、可用性）必须在回复中展示；确认记录的 `agent_preference` 只写 Agent 类型（即 `agent.adapters` 的键名），不得写入路径或版本。
 >
 > ⚠️ **禁止自行降级**：如果探测到本机有可用的 Agent CLI（`opencode`、`devkitai` 等），**必须** 使用 CLI 执行 Worker，不得自行降级为子 Agent 模式或串行执行。只有当本机确实无可用 CLI 且用户不指定 CLI 且询问用户经用户同意后，才允许降级到子 Agent（优先级 3）或串行（优先级 4）。
 >
@@ -129,7 +139,7 @@ which devkitai 2>/dev/null && devkitai --version
 >
 > ⚠️ **同工具 Worker LLM 模型与密钥对齐（当当前环境与 Worker CLI 为同一 Agent 工具时）**：若当前运行环境与选定的 Worker CLI 为同一工具（例如同为 OpenCode），子进程默认读取的全局配置模型可能与当前会话使用的模型不一致（例如当前会话使用有密钥的 `g4`，而 CLI 默认落入无密钥的 `d4`）。在调用控制器前，**必须** 主动检查并确保 `<run-dir>/config/batch-migration.yaml` 中 `agent.adapters.<selected>.command` 的模型参数（如 `--model <当前模型>`）或该 CLI 工具的配置文件与当前正在使用的可用 LLM 模型一致；若为不同 Agent 工具，检查目标 Worker CLI 默认配置的 LLM 是否可用，不可用或无法确认时提示用户确认其模型及密钥已正确配置。
 
-**子 Agent / 串行降级**（优先级 3 / 4）：当探测无可用 CLI 时，不调用脚本控制器。优先级 3 通过子 Agent 接口为每个任务创建独立子 Agent，子 Agent 接收 `task-execution-plan.json`，在隔离工作目录中执行单镜像迁移，遵守本 Skill 的全部规则；尽量使生成的文件结构与脚本控制器执行时一致。优先级 4 在当前会话顺序执行每个任务（`WORKER_COUNT` 强制为 1）。脚本控制器不实现优先级 3/4。第三方实现 `AgentAdapter` 接口后，在 `ADAPTER_REGISTRY` 注册即可接入控制器。
+**子 Agent / 串行降级**（优先级 3 / 4）：当探测无可用 CLI 时，不调用脚本控制器。优先级 3 通过子 Agent 接口为每个任务创建独立子 Agent，子 Agent 接收 `task-execution-plan.json`，在隔离工作目录中执行单镜像迁移，遵守本 Skill 的全部规则；尽量使生成的文件结构与脚本控制器执行时一致。优先级 4 在当前会话顺序执行每个任务（`WORKER_COUNT` 强制为 1）。脚本控制器不实现优先级 3/4。第三方接入时，在 `agent.adapters.<名称>` 下声明 `implementation` 即可，无需修改控制器：标准 CLI 用 `implementation: command` 并填写 `command`；专属协议用 `implementation: 模块名:类名`，模块须位于 `agent.adapter_extension_dir` 授权目录。
 
 ***
 
@@ -145,7 +155,7 @@ which devkitai 2>/dev/null && devkitai --version
 | 配置文件 | `--prepare-intake` 时自动生成到 `<run-dir>/config/batch-migration.yaml`；用户确认/微调后生效；不含未替换的 `<...>` | 按 `references/config_reference.md` 的参数说明补齐配置后重试 |
 | 隔离模式 | `AIRGAP_MODE=true` 时已配置内网源                            | 停止公网访问动作并请求补充配置                               |
 
-> 配置参数的完整说明见 `references/config_reference.md`。
+> 批量配置的逐字段说明与默认值见 `templates/batch-migration-config.example.yaml`（生成时按本机资源渲染并保留注释）；通用参数见 `references/config_reference.md`。
 
 ### 2. Docker、架构与磁盘
 
@@ -273,19 +283,39 @@ BUILD_NET_CTX:
 
 ## 操作准备
 
-门禁全部通过后，按本节完成工具定位和远程采集机准备，为场景阶段执行建立操作条件。
+门禁全部通过后，先确定固定场景根目录和本次任务目录，再完成工具准备，为场景阶段执行建立操作条件。
+
+### 固定工作目录
+
+容器迁移的固定场景根目录为 `/opt/kunpeng-migration/docker_image_migration`，不得使用用户启动 Skill 时所在的目录，也不得改查 `/opt/huawei/devkit`、`/opt`、`/home` 等其他位置。共享工具包放在 `SCENE_ROOT/packages/`，每次新迁移任务使用 `SCENE_ROOT/tasks/<task-id>/`，任务报告、采集结果和临时文件均放在本次 `WORK_DIR` 内。
+
+首次执行时创建任务目录并进入它：
+
+```bash
+SCENE_ROOT=/opt/kunpeng-migration/docker_image_migration
+mkdir -p "$SCENE_ROOT/packages" "$SCENE_ROOT/tasks"
+WORK_DIR=$(mktemp -d "$SCENE_ROOT/tasks/task-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX") || exit 1
+TASK_ID=$(basename "$WORK_DIR")
+mkdir -p "$WORK_DIR/collection" "$WORK_DIR/tmp"
+cd "$WORK_DIR" || exit 1
+```
+
+创建目录后立即将真实的 `TASK_ID` 和 `WORK_DIR` 写入 `TASK_CTX`，后续命令使用这两个已记录的值，不得在每个阶段重复创建任务目录。如果执行器为每条命令启动独立 Shell，则每条命令都必须根据 `TASK_CTX` 重新设置所需变量并进入 `WORK_DIR`，不得依赖上一条命令的环境变量或当前目录仍然存在。恢复已有任务时，不得重新创建任务目录；应复用 `TASK_CTX.task_id`、`TASK_CTX.work_dir` 和 `TASK_CTX.x86_work_dir`，并重新进入已有 `WORK_DIR`。执行用户必须对固定场景目录有写权限；权限不足时明确报错，不自动修改系统权限。
 
 ### 工具定位
 
 > **所有采集/分析命令执行前必须完成本步**，否则命令将因找不到可执行文件而失败。
 
-定位 `ai-migration` 工具包目录，将 `AI_MIGRATION_DIR` 记录到 `TASK_CTX`。工具包按「**DevKit 安装目录（`/opt/huawei/devkit`）→ 工作目录 → 本机下载 → 从另一台机器下载后传输 → 请求用户上传或提供路径**」的优先级定位与获取：先检查 DevKit 产品安装目录 `/opt/huawei/devkit` 下是否已存在工具包（经 RPM 安装的 DevKit 会把工具包解压到此），有则直接复用；无则在**工作目录**中定位；仍无则从 `${AI_MIGRATION_TOOL_DOWNLOAD_BASE}` 下载对应架构工具包（ARM/x86，版本号取 `${AI_MIGRATION_TOOL_VERSION}`）到工作目录。版本号与下载基址在 `references/config_reference.md` §9 集中维护。ARM64 主控端和 x86_64 采集机均需完成工具包定位；`/opt/huawei/devkit` 与工作目录均无工具包、且两台机器网络均不可用时，必须暂停并交互式请求用户上传工具包或提供已有路径，未确认前不得继续执行。
+工具包声明唯一来源为本 Skill 的 `assets/migration-plan-tool.json`，实际下载和解压由 `scripts/prepare_tools.py` 执行。不得继续搜索 `/opt/huawei/devkit`、用户当前目录、其他场景目录或任意版本目录；不得让用户提供内部 `AI_MIGRATION_DIR` 路径，也不得在脚本中手工拼接下载 URL。执行前，`SKILL_DIR` 必须指向当前加载的 `docker-image-migration` Skill 根目录的真实绝对路径；若运行环境没有自动提供该变量，应从当前 Skill 文件的实际位置解析后再设置，禁止猜测路径。
 
-> ⚠️ **所有机器禁止直接 `python3` 调用采集/分析脚本**：
->
-> - ARM64 主控端和 x86_64 采集机的所有操作均统一通过 `${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>` 调用。**不存在** 可直接运行的 `collect.py`、`analyze.py` 等 Python 脚本，**禁止** 尝试 `python3 xxx.py` 或类似命令。
+```bash
+# 在 ARM64 主控端或 x86_64 本机执行；脚本按本机架构选择对应包。
+python3 "$SKILL_DIR/scripts/prepare_tools.py"
+```
 
-> 详细定位与获取步骤、脚本能力与执行位置分类表见 `references/image_collector_cli_reference.md`「工具定位」与「脚本能力与执行位置分类」。下载工具包属系统环境变更，执行前须按本节「系统环境变更确认」原则请求用户确认。
+脚本按三级顺序获取原始包：先查全局 TOOLS 手工上传区 `/opt/kunpeng-migration/tools/`（与各场景目录同级，由用户手工创建并上传与 JSON `file_name` 完全同名的 `.tar.gz` 原始包；目录不存在时安静跳过、不报错、不自动创建；TOOLS 中有可用包时优先使用 TOOLS 中的包，脚本对 TOOLS 只读），再查固定 `SCENE_ROOT/packages/`：找到可用工具或可用归档则复用；仍找不到或原包不可用时，读取 JSON 中的完整 HTTPS 地址下载到 `SCENE_ROOT/packages/`，再解压到同级工具目录。已验证可用的解压工具直接复用，不重复解压。网络不可用、缺包或下载失败时，脚本会报出全局 TOOLS 上传路径 `/opt/kunpeng-migration/tools/<file_name>`，请求用户上传原始 `.tar.gz` 包（TOOLS 为手工上传的唯一正式出口）；上传后重新执行即可。依赖下载只写入约定的迁移工作目录，不安装系统软件；安装软件、启停服务或修改系统配置仍须遵守原有确认规则。
+
+`ai-migration` 仍是原预编译可执行文件；所有采集、分析和扫描操作继续通过 `${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>` 调用。禁止用 Python 直接运行不存在的 `collect.py`、`analyze.py` 等内部脚本。准备结果中的 `tool_dir` 写入 `TASK_CTX.ai_migration_dir`，而不是由用户输入；后续命令使用该绝对路径作为 `AI_MIGRATION_DIR`。如果调用时返回 `Permission denied`，只对固定包目录内的 `ai-migration` 执行 `chmod +x` 后重试，不重新下载、不搜索其他目录。
 
 ### x86_64 远程采集机准备
 
@@ -297,13 +327,24 @@ BUILD_NET_CTX:
 
 若当前机器为 x86_64，或无需远程采集，**跳过本节**。
 
-> x86_64 采集机需定位 x86 工具包（包含 `ai-migration` 可执行文件 + `x86_remote_collector/`），优先复用 `/opt/huawei/devkit` 安装目录，无则工作目录，仍无则下载/获取并验证后所有操作通过 `${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>` 调用。
->
-> 环境检查（SSH/Docker/磁盘/镜像存在性）、工具包定位与获取（工作目录定位 / 下载 / 跨机传输 / 请求用户）、验证的完整步骤见 `references/x86_remote_setup_reference.md`。
->
-> ARM64 + 远程 x86_64 拆分采集流程的完整命令序列见 `references/image_collector_cli_reference.md`「拆分采集流程」。
+远程 x86_64 采集机不自行下载工具包。SSH 连通性确认后，在 ARM64 主控端执行：
 
-> 远程清理时只删除采集输出文件（如 `/tmp/layer_<project>.json`），**不要删除工具包目录**，后续 inspect 和 docker cp 仍需使用。
+```bash
+python3 "$SKILL_DIR/scripts/prepare_tools.py" --x86-host "$X86_HOST"
+```
+
+脚本在 ARM 主控端按同一三级顺序（全局 TOOLS → `packages/` → JSON 下载）准备 x86 原始包，通过 SCP 传输到 x86 采集机相同的 `SCENE_ROOT/packages/` 路径，并在远端解压。远端工具目录由脚本输出的 `remote.tool_dir` 记录为 `TASK_CTX.x86_ai_migration_dir`。远端采集产物放在 `X86_WORK_DIR=$SCENE_ROOT/tasks/$TASK_ID`，不得写入共享包目录。首次执行远程采集时，先创建本次任务的远端产物目录：
+
+```bash
+SCENE_ROOT=/opt/kunpeng-migration/docker_image_migration
+TASK_ID="<使用 TASK_CTX.task_id 的实际值>"
+X86_WORK_DIR="$SCENE_ROOT/tasks/$TASK_ID"
+ssh "$X86_HOST" "mkdir -p $X86_WORK_DIR/collection $X86_WORK_DIR/tmp" || exit 1
+```
+
+环境检查（SSH/Docker/磁盘/镜像存在性）及依赖准备细节见 `references/x86_remote_setup_reference.md`；ARM64 + 远程 x86_64 拆分采集流程见 `references/image_collector_cli_reference.md`「拆分采集流程」。
+
+> 远程清理时只删除本任务的采集输出文件（如 `${X86_WORK_DIR}/tmp/layer_<project>.json`），**不要删除共享工具包目录**，后续 inspect 和 docker cp 仍需使用。
 
 ***
 
@@ -314,8 +355,13 @@ BUILD_NET_CTX:
 ```yaml
 TASK_CTX:
   config_path: references/config_reference.md
-  ai_migration_dir: "<AI_MIGRATION_DIR>"  # ai-migration 安装目录的绝对路径（ARM64 主控端）
-  x86_ai_migration_dir: "<X86_AI_MIGRATION_DIR>"  # x86_64 采集机上 ai-migration 安装目录的绝对路径，仅远程采集时存在
+  tool_manifest: assets/migration-plan-tool.json
+  scene_root: /opt/kunpeng-migration/docker_image_migration
+  task_id: "<TASK_ID>"
+  work_dir: "<WORK_DIR>"  # 本次任务目录：scene_root/tasks/<task-id>
+  x86_work_dir: "<X86_WORK_DIR>"  # 仅远程采集时存在，与主控端使用相同 scene_root/tasks/<task-id>
+  ai_migration_dir: "<AI_MIGRATION_DIR>"  # 从准备脚本输出读取，不由用户提供
+  x86_ai_migration_dir: "<X86_AI_MIGRATION_DIR>"  # 从准备脚本 remote.tool_dir 读取，仅远程采集时存在
   x86_host: "<user>@<host>"  # x86_64 采集机 SSH 地址，仅远程采集时存在
   x86_env: {}  # x86_64 采集机环境检查结果，仅远程采集时存在；字段结构见 references/x86_remote_setup_reference.md「环境检查结果结构」
   network_ctx: "<NETWORK_CTX>"
@@ -339,7 +385,7 @@ TASK_CTX:
     - **Agent CLI 策略**（优先级 1/2）：调用脚本控制器，控制器启动 Agent CLI 进程（如 `opencode run`），每个进程只处理其 Prompt 中指定的唯一任务。控制器在进程退出并校验任务报告后，才可为下一任务创建全新进程；不得复用旧进程。
     - **子 Agent 策略**（优先级 3）：通过子 Agent 接口创建独立子 Agent，每个子 Agent 只处理一个任务。子 Agent 完成并校验报告后，才可为下一任务创建新子 Agent。不经过脚本控制器。
     - **串行策略**（优先级 4）：当前会话顺序执行每个任务，不创建新进程或子 Agent；此时 `WORKER_COUNT` 强制为 1。不经过脚本控制器。
-4. 批量 Worker 仅可写入各自的 `tasks/<task_id>/` 私有目录：Dockerfile 和决策表放在 `dockerfiles/`，无 Dockerfile 场景的采集产物和分析结果放在 `analysis/`，离线提取的内网资源放在 `build_context/offline_resources/`（如有），报告放在 `build_reports/<task_id>.json`；控制器复制的原始构建上下文位于 `build_context/`；该目录同时是批量 Docker build context。Worker 将用户输入文件视为只读；生成的 ARM64 Dockerfile 归档在 `dockerfiles/Dockerfile.arm64`，并须同步到 `build_context/Dockerfile.arm64` 后由 BuildKit 使用。镜像重构场景的离线资源（如有）位于 `build_context/offline_resources/`，Dockerfile 内 COPY 路径必须相对于该 build context 可解析。阶段记录、Agent stdout/stderr 和构建/启动/功能验证证据分别放在 `stages/`、`logs/`、`validation/`。`analysis/` 专供无 Dockerfile 场景的采集和分析，不与通用验证证据目录合并。共享状态、批次汇总和知识库由控制器串行、加锁、原子写入。
+4. 批量 Worker 仅可写入各自的任务私有路径 `tasks/<task_id>/` 与 `<run-dir>/dockerfiles/<task_id>/`：Dockerfile 和决策表按单镜像布局放在 `<run-dir>/dockerfiles/<task_id>/`，无 Dockerfile 场景的采集产物和分析结果放在 `tasks/<task_id>/analysis/`，离线提取的内网资源放在 `tasks/<task_id>/build_context/offline_resources/`（如有），报告放在 `tasks/<task_id>/build_reports/<task_id>.json`；控制器复制的原始构建上下文位于 `tasks/<task_id>/build_context/`；该目录同时是批量 Docker build context。Worker 将用户输入文件视为只读；生成的 ARM64 Dockerfile 归档在 `<run-dir>/dockerfiles/<task_id>/Dockerfile.arm64`，并须同步到 `build_context/Dockerfile.arm64` 后由 BuildKit 使用。镜像重构场景的离线资源（如有）位于 `build_context/offline_resources/`，Dockerfile 内 COPY 路径必须相对于该 build context 可解析。阶段记录、Agent stdout/stderr 和构建/启动/功能验证证据分别放在 `stages/`、`logs/`、`validation/`。`analysis/` 专供无 Dockerfile 场景的采集和分析，不与通用验证证据目录合并。共享状态、批次汇总和知识库由控制器串行、加锁、原子写入。
 5. 告警处理、重试、超时、失败判定和会话恢复统一遵守 `SKILL.md`；批量重试必须创建全新执行单元（新 CLI 进程或新子 Agent）。
 6. 失败判定遵循"有证据才判定"（见核心原则）；`NO_ARM64_SUPPORT` 需提供 manifest 或同等平台证明
 

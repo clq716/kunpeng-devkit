@@ -10,10 +10,10 @@
 
 **输出**：
 
-- 单镜像：`arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.arm64`；批量归档：`tasks/<task_id>/dockerfiles/Dockerfile.arm64`，构建副本：`tasks/<task_id>/build_context/Dockerfile.arm64`
-- 原 Dockerfile 备份 `Dockerfile.x86_orig` 与决策表 `decision_table.md`，同处对应的 `dockerfiles/` 目录
+- 单镜像：`arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.arm64`；批量归档：`<run-dir>/dockerfiles/<task_id>/Dockerfile.arm64`，构建副本：`tasks/<task_id>/build_context/Dockerfile.arm64`
+- 原 Dockerfile 备份 `Dockerfile.x86_orig` 与决策表 `decision_table.md`，同处对应的 `dockerfiles/<project|task_id>/` 目录
 - 单镜像报告：`build_reports/<project>.json`；批量 Worker 报告：`tasks/<task_id>/build_reports/<task_id>.json`
-- 批量 Worker 的原始 Dockerfile 和上下文副本位于 `tasks/<task_id>/build_context/`；ARM64 Dockerfile 归档在 `tasks/<task_id>/dockerfiles/Dockerfile.arm64`，构建前控制器同步为 context 根下的 `Dockerfile.arm64`；单镜像路径和构建流程不变
+- 批量 Worker 的原始 Dockerfile 和上下文副本位于 `tasks/<task_id>/build_context/`；ARM64 Dockerfile 归档在 `<run-dir>/dockerfiles/<task_id>/Dockerfile.arm64`，构建前控制器同步为 context 根下的 `Dockerfile.arm64`；单镜像路径和构建流程不变
 
 **阶段顺序**：
 
@@ -26,6 +26,8 @@
 ```
 
 ---
+
+> 执行前先由主 Skill 创建并进入本次 `WORK_DIR`。本参考中的资源清单、临时文件和构建产物均归属本任务目录，不写入系统级 `/tmp`。
 
 ## 阶段 1. 解析 x86 Dockerfile
 
@@ -148,8 +150,8 @@ E. 构建上下文中的 JAR/WAR/EAR、.tar.gz/.zip 归档、RPM 包（无论文
     docker pull --platform linux/amd64 <原 FROM 镜像> || { echo "[ERROR] pull x86 image failed"; exit 1; }
     CID=$(docker create --platform linux/amd64 --name _x86_tmp_$(date +%s) <镜像>) \
         || { echo "[ERROR] docker create failed"; exit 1; }
-    docker export $CID | tar -t | grep -E "<资源文件名关键词>" > /tmp/resource_list.txt
-    if [ ! -s /tmp/resource_list.txt ]; then
+    docker export $CID | tar -t | grep -E "<资源文件名关键词>" > ${WORK_DIR}/tmp/resource_list.txt
+    if [ ! -s ${WORK_DIR}/tmp/resource_list.txt ]; then
         echo "[ERROR] 资源未在镜像中找到"; docker rm $CID; exit 1
     fi
     docker cp $CID:<容器内路径> <本地构建上下文路径> \
@@ -288,7 +290,7 @@ RUN pip3 install "networkx>=2.6" -i <PIP_INDEX_URL> --quiet
 ```text
 arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.arm64    ← 单镜像生成文件
 arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.x86_orig ← 原文件备份
-批量 Worker 归档：tasks/<task_id>/dockerfiles/{Dockerfile.arm64,Dockerfile.x86_orig,decision_table.md}
+批量 Worker 归档：<run-dir>/dockerfiles/<task_id>/{Dockerfile.arm64,Dockerfile.x86_orig,decision_table.md}
 批量 Worker 原始输入：tasks/<task_id>/build_context/Dockerfile
 批量 Worker 构建副本：tasks/<task_id>/build_context/Dockerfile.arm64
 ```

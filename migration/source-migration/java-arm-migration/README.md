@@ -29,3 +29,29 @@
 - 源码兼容性和最终源码变更 Patch。
 - SQL 迁移结果（适用时）。
 - ARM64 构建制品和验证结果。
+
+## 工作目录与工具包
+
+默认使用 root，在 `/opt/kunpeng-migration/source_migration/java-arm-migration` 下按需创建目录。
+项目的源码副本、`workspace.json`、状态、日志、报告和工具缓存放在 `work/<时间戳>-<路径指纹>`，
+同一源码路径重复运行可恢复原任务，输入源码目录保持不变。
+
+Java 工具缓存继续按项目隔离，路径为：
+
+```text
+work/<时间戳>-<路径指纹>/tools/devKit-ai-migration-tool/
+├── download/
+├── payload/
+└── acquisition.json
+```
+
+工具声明继续位于 `assets/migration-tools.json`（含 `file_name` 与 `download_url`；`local_path` 字段已废弃移除）。
+取包三级顺序：全局 TOOLS 手工上传区 `/opt/kunpeng-migration/tools/`（用户自建并上传与 JSON
+`file_name` 同名的原始包，目录不存在时自动跳过；有包时优先使用 TOOLS 中的包，脚本对 TOOLS
+只读）→ 当前项目缓存复用 → 按 `download_url` 下载；下载、解压、入口查找和缓存复用继续沿用原有逻辑。
+Java 不创建跨项目共享的 `packages` 包仓，也不扫描其他迁移场景目录。
+旧 `~/.java-arm-migration/work/` 的历史工作区保留在原位置，不自动恢复、搬迁或删除；
+如需继续旧任务，应先单独完成工作区迁移。
+
+Java 交给 SQL Skill 的 `WORK_DIR` 必须作为 SQL 命令的显式 `--work-dir` 参数；
+SQL finalize 和 Java 恢复控制器继续在同一任务路径交接结果。

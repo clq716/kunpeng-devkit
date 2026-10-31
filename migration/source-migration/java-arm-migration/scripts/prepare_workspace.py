@@ -51,8 +51,20 @@ def project_id(source: Path) -> str:
     return f"{safe_name(source)}-{digest}"
 
 
+def resolve_work_dir(source: Path, work_base: Path) -> Path:
+    # 目录名 = 创建时间戳 + 路径指纹（评审要求目录名可读，不使用项目名段）。
+    # 同一项目路径永远得到同一指纹；定位按指纹后缀匹配，因此历史目录
+    # （<项目名>-<指纹> 旧格式）与新格式（<时间戳>-<指纹>）都能继续复用。
+    digest = hashlib.sha256(str(source).encode("utf-8")).hexdigest()[:12]
+    matches = sorted(p for p in work_base.glob(f"*-{digest}") if p.is_dir())
+    if matches:
+        return matches[-1].resolve()
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return (work_base / f"{stamp}-{digest}").resolve()
+
+
 def resolve_work_base() -> Path:
-    base = (Path.home() / ".java-arm-migration" / "work").resolve()
+    base = Path("/opt/kunpeng-migration/source_migration/java-arm-migration/work").resolve()
     if base == Path("/").resolve():
         fail("Work base must not be the filesystem root")
     return base
@@ -138,7 +150,7 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
 def prepare(source_value: str, emit: bool = True) -> dict[str, Any]:
     source = validate_source(source_value)
     work_base = resolve_work_base()
-    work_dir = (work_base / project_id(source)).resolve()
+    work_dir = resolve_work_dir(source, work_base)
     try:
         work_dir.relative_to(work_base)
     except ValueError:

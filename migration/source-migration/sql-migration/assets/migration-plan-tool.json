@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0",
+  "scene": "sql-migration",
+  "packages": [
+    {
+      "name": "ai-migration",
+      "version": "26.3.T1",
+      "file_name": "DevKit-AI-Migration-Tool-26.3.T1-Linux-Kunpeng.tar.gz",
+      "download_url": "https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit/Kunpeng%20DevKit%2026.2.T5/DevKit-AI-Migration-Tool-26.2.T5-Linux-Kunpeng.tar.gz",
+      "min_bytes": 10485760
+    },
+    {
+      "name": "bisheng-jdk",
+      "version": "21.0.6",
+      "arch": "aarch64",
+      "file_name": "bisheng-jdk-21.0.6-b12-linux-aarch64.tar.gz",
+      "download_url": "https://mirrors.huaweicloud.com/kunpeng/archive/compiler/bisheng_jdk/bisheng-jdk-21.0.6-b12-linux-aarch64.tar.gz",
+      "entry": "bin/java",
+      "min_bytes": 104857600
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "packages": [
+    {
+      "arch": "aarch64",
+      "name": "devKit-ai-migration-tool",
+      "file_name": "DevKit-AI-Migration-Tool-26.3.T1-Linux-Kunpeng.tar.gz",
+      "download_url": "https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit/Kunpeng%20DevKit%2026.2.T5/DevKit-AI-Migration-Tool-26.2.T5-Linux-Kunpeng.tar.gz"
+    },
+    {
+      "arch": "x86_64",
+      "name": "devKit-ai-migration-tool",
+      "file_name": "DevKit-AI-Migration-Tool-26.3.T1-Linux-x86-64.tar.gz",
+      "download_url": "https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit/Kunpeng%20DevKit%2026.2.T5/DevKit-AI-Migration-Tool-26.2.T5-Linux-x86-64.tar.gz"
+    }
+  ]
+}

@@ -7,6 +7,7 @@
 - `{version}`、`{major}`、`{os}`：分别替换为目标版本、主版本和目标操作系统。
 - `*` 表示构建号等无法确认的文件名片段。把该模式原样写入 `packages[].file_name` 和 HTTPS `download_url`，状态使用 `PENDING_DOWNLOAD`；目标预检从 URL 父目录解析唯一匹配，零个或多个匹配都不得猜测。
 - `目标版本=待确认` 或 `0` 时，输出 `ROUTE_CONFIRM_REQUIRED`，不得自动确定路线。
+- 源版本未命中路线表（无匹配行或仅命中「版本未知或未命中」兜底行）时，一律标记 `ROUTE_CONFIRM_REQUIRED`，先向用户确认源端真实版本（必要时确认是否接受降级/跨主版本迁移）再决定候选；不得把表中其他版本的路线硬套到未命中版本上（例如 RocketMQ 5.3.4→5.2.0、5.1.0→5.2.0 这类降级/跨主版本候选），不得生成虚假待选版本。
 
 ## 2. 数据库迁移路线
 
@@ -95,7 +96,7 @@
 | Resin | 4.x | Resin | 4.0.58 | 否 | `https://www.caucho.com/download/resin-4.0.58.tar.gz` | GPL 版官方包，Java 包跨架构通用 |
 | Nacos | 2.4.x | Nacos | 2.4.0 | 否 | `https://github.com/alibaba/nacos/releases/download/2.4.0/nacos-server-2.4.0.tar.gz` | 官方 GitHub Release，Java 包跨架构通用 |
 | RocketMQ | 5.2.x | RocketMQ | 5.2.0 | 否 | `https://archive.apache.org/dist/rocketmq/5.2.0/rocketmq-all-5.2.0-bin-release.zip` | Apache 官方归档，Java 包跨架构通用 |
-| Nacos / RocketMQ | 版本未知或未命中 | 原产品 | — | 否 | — | 先向用户确认源版本，不得生成虚假待选版本 |
+| Nacos / RocketMQ | 版本未知或未命中 | 原产品 | 待确认 | 否 | — | 标记 `ROUTE_CONFIRM_REQUIRED`；先向用户确认源端真实版本（必要时明确是否接受降级/跨主版本迁移），不得仅凭未命中的源版本强行套用表中其他版本路线或生成虚假待选版本 |
 | CustomDirectory / JavaMiddleware | 0 | 原产品 | 0 | 待确认 | — | 占位映射，不代表已有兼容路线 |
 
 Tomcat 有多个目标产品；有国产化要求时提供 TongWeb、BES 候选，否则优先保持 Tomcat。JDK/JRE 默认保持 Java 主版本，跨大版本升级必须确认。
@@ -104,7 +105,7 @@ Tomcat 有多个目标产品；有国产化要求时提供 TongWeb、BES 候选�
 
 1. 数据库先由用户选择目标产品，再匹配安装路线；中间件（包括JDK/JRE）按 `classification → 源产品 → 源版本` 匹配表格。
 2. 仅有一个明确目标时生成待确认的推荐路线；有多个候选时列出实际产品和版本，不得只写“待选版本”。
-3. 未命中、源版本未知、目标版本未定义、占位映射或跨大版本迁移时，标记 `ROUTE_CONFIRM_REQUIRED`，先补充源版本或用户选择，不得臆测版本。
+3. 未命中、源版本未知、目标版本未定义、占位映射或跨大版本迁移时，标记 `ROUTE_CONFIRM_REQUIRED`，先向用户确认源端真实版本（必要时确认是否接受降级/跨主版本迁移），不得臆测版本，也不得把路线表中其他源版本行强行套用到未命中版本上生成候选。
 4. 用户明确确认目标产品、目标版本、License、ARM/aarch64 安装包来源和目标 OS 后，再写入 `migration-plan.json`。openGauss 的目标 OS 构建包按第 2 节 openGauss 专属规则自动探测选定并随推荐一并确认，不单独向用户询问目标 OS；其他产品保持原流程。
 5. `detection_method` 为 `rpm-owner`、`rpm-package`、`deb-owner` 或 `deb-package` 的系统包安装组件不要求用户确认版本；无论本表是否有对应版本或只列URL，都必须把目标系统仓库安装作为第一项和默认推荐，同时允许用户改选表中的URL下载路线。选择系统仓库时写入 `SYSTEM_REPOSITORY`，优先回填精确匹配的版本和URL，无法精确匹配时回填同一目标产品的最高具体版本及URL作为备用来源；选择URL时写入 `OFFICIAL`。
 

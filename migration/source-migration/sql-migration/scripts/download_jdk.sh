@@ -1,34 +1,9 @@
 #!/usr/bin/env bash
 # download_jdk.sh
-# 毕昇 JDK 21 定位/下载脚本（定位优先，下载兜底）
-#
-# 职责：定位或下载 JDK，输出 jdk_path.txt 供后续阶段读取。
-# 定位顺序（找到且版本 >=21 即返回，不下载）：
-#   1. $WORK_DIR/reports/jdk_path.txt 已记录的 JAVA_HOME
-#   2. /opt, /home, /usr/lib, $WORK_DIR 下的 bin/javac
-#   3. 未定位到则从华为云镜像站下载毕昇 JDK 21
-# 注：通过 JDK_URL/JDK_VERSION 显式指定下载源时跳过定位，直接下载。
-#
-# 用法：
-#   WORK_DIR=<工作目录> bash download_jdk.sh
-#
-# 可选参数：
-#   JDK_VERSION=<版本号>  指定下载版本，默认 21.0.6（跳过定位直接下载）
-#   JDK_URL=<下载URL>     直接指定下载URL（优先于版本号，跳过定位直接下载）
-#
-# 输出：
-#   成功时 stdout 打印 `JAVA_HOME=<绝对路径>`，供后续阶段读取。
-#   同时将结果写入 $WORK_DIR/reports/jdk_path.txt。
-#
-# 退出码：
-#   0  成功
-#   1  参数/环境校验失败
-#   2  镜像站不可达或未匹配到包
-#   3  下载失败或文件不完整
-#   4  解压失败
-#   5  解压后未找到 JDK
-#   6  Java 版本验证失败
-#   7  写入结果文件失败
+# SQL 场景 JDK 准备：先查全局 TOOLS 手工上传区，再在 SQL 场景固定包仓复用；均无可用归档时按 JSON 中的固定地址下载。
+# 共享归档位于 /opt/kunpeng-migration/source_migration/sql-migration/packages/。
+# 每次任务的 jdk_path.txt 仍写入该任务自己的 $WORK_DIR/reports/。
+# 下载失败时，日志会指明全局 TOOLS 目录的上传路径（手工上传唯一出口）。
 
 set -euo pipefail
 
@@ -40,45 +15,91 @@ fail() { log "ERROR: $2"; exit "$1"; }
 [[ -n "${WORK_DIR:-}" ]] || fail 1 "环境变量 WORK_DIR 未设置"
 [[ -d  "$WORK_DIR"    ]] || fail 1 "WORK_DIR 不是目录：$WORK_DIR"
 
-for cmd in curl wget tar find stat; do
+for cmd in curl wget tar find stat python3; do
   command -v "$cmd" >/dev/null 2>&1 || fail 1 "缺少依赖命令：$cmd"
 done
 
-DOWNLOAD_DIR="$WORK_DIR/downloads"
-JDK_DIR="$WORK_DIR/bisheng-jdk"
 REPORT_DIR="$WORK_DIR/reports"
 LOG_DIR="$WORK_DIR/logs"
-mkdir -p "$REPORT_DIR" "$DOWNLOAD_DIR" "$JDK_DIR" "$LOG_DIR"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCENE_ROOT="/opt/kunpeng-migration/source_migration/sql-migration"
+PACKAGE_DIR="$SCENE_ROOT/packages"
+MANIFEST="$SCRIPT_DIR/../assets/migration-plan-tool.json"
+mkdir -p "$PACKAGE_DIR" "$REPORT_DIR" "$LOG_DIR"
 
-# --- 0.5 定位优先：在已知位置搜索已存在的 JDK ---
-#
-# 搜索顺序（找到且满足版本要求即返回，不下载）：
-#   1. $WORK_DIR/reports/jdk_path.txt（之前已下载/定位的 JDK 路径记录）
-#   2. /opt, /home, /usr/lib, $WORK_DIR 下的 bin/javac
-# 仅当未通过 JDK_URL/JDK_VERSION 显式指定下载源时才尝试定位。
+PACKAGE_META=()
+mapfile -t PACKAGE_META < <(MANIFEST="$MANIFEST" python3 - <<'PY'
+import json, os, sys
+try:
+    with open(os.environ["MANIFEST"], encoding="utf-8") as stream:
+        data = json.load(stream)
+    if data.get("schema_version") != "1.0" or data.get("scene") != "sql-migration":
+        raise ValueError("schema_version 或 scene 不匹配")
+    packages = data.get("packages")
+    if not isinstance(packages, list):
+        raise ValueError("packages 必须为数组")
+    package = next((item for item in packages
+                    if isinstance(item, dict) and item.get("name") == "bisheng-jdk"), None)
+    if package is None:
+        raise ValueError("packages 中缺少 name 为 bisheng-jdk 的条目")
+    for key in ("version", "arch", "file_name", "download_url", "entry", "min_bytes"):
+        value = package[key]
+        if not isinstance(value, (str, int)) or not str(value):
+            raise ValueError("包声明缺少 " + key)
+    if not package["download_url"].startswith("https://"):
+        raise ValueError("download_url 必须使用 HTTPS")
+    for key in ("version", "arch", "file_name", "download_url", "entry", "min_bytes"):
+        print(package[key])
+except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+    print(error, file=sys.stderr)
+    raise SystemExit(1)
+PY
+)
+[[ "${#PACKAGE_META[@]}" -eq 6 ]] || fail 1 "读取 JDK JSON 声明失败或字段不完整：$MANIFEST"
+JDK_VERSION="${PACKAGE_META[0]}"
+JDK_ARCH="${PACKAGE_META[1]}"
+ARCHIVE_NAME="${PACKAGE_META[2]}"
+DOWNLOAD_URL="${PACKAGE_META[3]}"
+MIN_PKG_BYTES="${PACKAGE_META[5]}"
+TARGET="$PACKAGE_DIR/$ARCHIVE_NAME"
+TOOLS_DIR="/opt/kunpeng-migration/tools"
+TOOLS_ARCHIVE="$TOOLS_DIR/$ARCHIVE_NAME"
+JDK_DIR="$PACKAGE_DIR/${ARCHIVE_NAME%.tar.gz}.expanded"
+mkdir -p "$JDK_DIR"
+
+upload_hint() {
+    printf '请将完整原始包上传到全局 TOOLS 目录：%s。' "$TOOLS_ARCHIVE"
+}
+
+archive_is_usable() {
+    local path="$1" size
+    [[ -f "$path" && ! -L "$path" ]] || return 1
+    size=$(stat -c%s "$path" 2>/dev/null || stat -f%z "$path" 2>/dev/null || echo 0)
+    [[ "$size" -ge "$MIN_PKG_BYTES" ]]
+}
+
+# 只检查固定包仓中当前 JSON 声明对应的展开目录，不扫描系统目录或任务目录。
 locate_existing_jdk() {
-    # 1. 已有路径记录
     local report_file="$REPORT_DIR/jdk_path.txt"
     if [[ -f "$report_file" ]]; then
         local recorded_home
         recorded_home=$(grep -E '^JAVA_HOME=' "$report_file" 2>/dev/null | head -1 | cut -d= -f2- || true)
-        if [[ -n "$recorded_home" && -x "${recorded_home}/bin/javac" ]]; then
-            echo "${recorded_home}/bin/javac"
-            return 0
-        fi
+        case "$recorded_home" in
+            "$JDK_DIR"/*)
+                if [[ -x "$recorded_home/bin/javac" ]]; then
+                    echo "$recorded_home/bin/javac"
+                    return 0
+                fi
+                ;;
+        esac
     fi
 
-    # 2. 搜索系统常见目录与工作目录
-    local search_roots=("/opt" "/home" "/usr/lib" "$WORK_DIR")
-    for root in "${search_roots[@]}"; do
-        [[ -d "$root" ]] || continue
-        local found_javac
-        found_javac=$(find "$root" -maxdepth 6 -type f -name "javac" 2>/dev/null | head -1 || true)
-        if [[ -n "$found_javac" && -x "$found_javac" ]]; then
-            echo "$found_javac"
-            return 0
-        fi
-    done
+    local found_javac
+    found_javac=$(find "$JDK_DIR" -type f -name "javac" -perm -111 2>/dev/null | head -1 || true)
+    if [[ -n "$found_javac" && -x "$found_javac" ]]; then
+        echo "$found_javac"
+        return 0
+    fi
     return 1
 }
 
@@ -124,109 +145,67 @@ EOF
     exit 0
 }
 
-EXISTING_JAVAC=""
-if [[ -z "${JDK_URL:-}" && -z "${JDK_VERSION:-}" ]]; then
-    EXISTING_JAVAC=$(locate_existing_jdk || true)
-fi
-if [[ -n "$EXISTING_JAVAC" ]]; then
-    write_jdk_path "$EXISTING_JAVAC" || EXISTING_JAVAC=""
-fi
-
-log "未定位到可用 JDK，进入下载流程"
-
-# 毕昇 JDK 下载源
-# 毕昇 JDK 位于 kunpeng/archive/compiler/bisheng_jdk/ 目录下
-# 包名格式为 bisheng-jdk-{version}-linux-aarch64.tar.gz（部分版本含构建号后缀，如 -b12）
-# 仅支持 Kunpeng/aarch64 架构
-MIRROR_BASE="https://mirrors.huaweicloud.com/kunpeng/archive/compiler/bisheng_jdk"
-MIN_PKG_BYTES=104857600  # 100MB，低于此值视为下载不完整
-
-# 默认版本
-if [ -n "${JDK_VERSION:-}" ]; then
-    VERSION="${JDK_VERSION}"
+# --- 2a. 全局 TOOLS 归档检查（用户手工上传区，只读；目录不存在时安静跳过） ---
+TOOLS_HIT=false
+if [[ ! -d "$TOOLS_DIR" ]]; then
+    echo "[tools-lookup] 全局 TOOLS 目录不存在，跳过: $TOOLS_DIR" >&2
+elif archive_is_usable "$TOOLS_ARCHIVE"; then
+    echo "[tools-lookup] TOOLS 命中，优先使用全局工具包: $TOOLS_ARCHIVE" >&2
+    TARGET="$TOOLS_ARCHIVE"
+    TOOLS_HIT=true
+elif [[ -e "$TOOLS_ARCHIVE" || -L "$TOOLS_ARCHIVE" ]]; then
+    echo "[tools-lookup] WARN: TOOLS 中的归档不可用（小于 ${MIN_PKG_BYTES} 字节或非普通文件），视为未命中: $TOOLS_ARCHIVE" >&2
 else
-    VERSION="21.0.6"
+    echo "[tools-lookup] TOOLS 目录中未找到 $ARCHIVE_NAME，继续固定包仓查找: $TOOLS_ARCHIVE" >&2
 fi
 
-ARCH_SUFFIX="linux-aarch64"
-log "包名后缀: $ARCH_SUFFIX"
-
-# --- 1. 确定下载 URL ---
-if [ -n "${JDK_URL:-}" ]; then
-    DOWNLOAD_URL="${JDK_URL}"
-    ARCHIVE_NAME=$(basename "${DOWNLOAD_URL}")
-    log "使用指定URL: ${DOWNLOAD_URL}"
-else
-    # 根据版本构建下载URL
-    # 毕昇 JDK 包名格式有两种：
-    #   1. bisheng-jdk-{version}-{arch}.tar.gz（如 21.0.3, 21.0.4, 21.0.5）
-    #   2. bisheng-jdk-{version}-b{build}-{arch}.tar.gz（如 21.0.6-b12, 21.0.7-b12）
-    # 先尝试不带构建号的包名，404时再尝试带构建号的包名
-
-    # 尝试方式1：不带构建号
-    ARCHIVE_NAME="bisheng-jdk-${VERSION}-${ARCH_SUFFIX}.tar.gz"
-    DOWNLOAD_URL="${MIRROR_BASE}/${ARCHIVE_NAME}"
-    
-    # 检查URL是否有效
-    HTTP_CODE=$(curl -sI --connect-timeout 10 --max-time 15 -o /dev/null -w "%{http_code}" "$DOWNLOAD_URL" 2>/dev/null || echo "000")
-    
-    if [[ "$HTTP_CODE" != "200" ]]; then
-        # 尝试方式2：带构建号，从镜像站目录页爬取匹配的包名
-        log "不带构建号的包不存在(HTTP $HTTP_CODE)，查询镜像站匹配带构建号的包..."
-        LISTING=$(curl -fsSL --connect-timeout 10 --max-time 30 "$MIRROR_BASE/" 2>/dev/null || true)
-        if [[ -n "$LISTING" ]]; then
-            # 匹配 bisheng-jdk-{version}-b*-{arch}.tar.gz
-            MATCHED_PKG=$(printf '%s\n' "$LISTING" \
-              | grep -oE "bisheng-jdk-${VERSION}-b[0-9]+-${ARCH_SUFFIX}\.tar\.gz" \
-              | sort -V \
-              | tail -1 || true)
-            if [[ -n "$MATCHED_PKG" ]]; then
-                ARCHIVE_NAME="$MATCHED_PKG"
-                DOWNLOAD_URL="${MIRROR_BASE}/${ARCHIVE_NAME}"
-                log "匹配到带构建号的包: $ARCHIVE_NAME"
-            else
-                fail 2 "镜像站未找到毕昇 JDK ${VERSION}（不带构建号和带构建号的包均不存在）"
-            fi
-        else
-            fail 2 "镜像站不可达：$MIRROR_BASE/"
-        fi
+# ---- 1b. 解压成果复用：TOOLS 检查先行；命中且成果有效时直接复用，不重复解压 ----
+if [[ "$TOOLS_HIT" == "true" ]]; then
+    EXISTING_JAVAC="$(locate_existing_jdk || true)"
+    if [[ -n "$EXISTING_JAVAC" ]]; then
+        echo "[tools-lookup] TOOLS 命中，包仓解压成果可用，直接复用" >&2
+        write_jdk_path "$EXISTING_JAVAC" || EXISTING_JAVAC=""
     fi
-    log "下载版本 ${VERSION}: ${DOWNLOAD_URL}"
+else
+    EXISTING_JAVAC="$(locate_existing_jdk || true)"
+    if [[ -n "$EXISTING_JAVAC" ]]; then
+        write_jdk_path "$EXISTING_JAVAC" || EXISTING_JAVAC=""
+    fi
 fi
 
-# --- 2. 下载（原子写入 + 连接超时10s + 重试1次 + 速率<10KB/s持续30s中断 + 总时长10min限制）---
-TARGET="$DOWNLOAD_DIR/$ARCHIVE_NAME"
-TARGET_PART="${TARGET}.part.$$"
-rm -f "$TARGET_PART"
-DL_RC=1
-if curl -fL --proto '=https' --proto-redir '=https' --connect-timeout 10 --retry 1 \
-        --max-time 600 --speed-limit 10240 --speed-time 30 \
-        -o "$TARGET_PART" "$DOWNLOAD_URL" 2>/dev/null; then
-    DL_RC=0
-fi
-if [[ $DL_RC -ne 0 ]]; then
+log "固定包仓中未找到可用 JDK，检查已下载归档：$TARGET"
+
+# --- 2. 复用固定包仓归档；没有可用归档时按 JSON 固定地址下载 ---
+if [[ "$TOOLS_HIT" == true ]]; then
+    :
+elif ! archive_is_usable "$TARGET"; then
+    if [[ -e "$TARGET" ]]; then
+        warn "固定包仓中的 JDK 归档不完整，将重新下载：$TARGET"
+        rm -f "$TARGET"
+    fi
+    TARGET_PART="${TARGET}.part.$$"
     rm -f "$TARGET_PART"
-    fail 3 "下载失败（exit=${DL_RC}）：$DOWNLOAD_URL"
+    log "下载 SQL 场景毕昇 JDK ${JDK_VERSION}：$DOWNLOAD_URL"
+    if ! curl -fL --proto '=https' --proto-redir '=https' --connect-timeout 10 --retry 1 \
+            --max-time 600 --speed-limit 10240 --speed-time 30 \
+            -o "$TARGET_PART" "$DOWNLOAD_URL"; then
+        rm -f "$TARGET_PART"
+        fail 3 "下载失败：$DOWNLOAD_URL；$(upload_hint)"
+    fi
+    if ! archive_is_usable "$TARGET_PART"; then
+        rm -f "$TARGET_PART"
+        fail 3 "下载文件不完整：$DOWNLOAD_URL；$(upload_hint)"
+    fi
+    mv "$TARGET_PART" "$TARGET"
+else
+    log "复用固定包仓中的 JDK 归档：$TARGET"
 fi
-# 非空校验后原子移动
-if [[ ! -s "$TARGET_PART" ]]; then
-    rm -f "$TARGET_PART"
-    fail 3 "下载文件为空：$DOWNLOAD_URL"
-fi
-mv "$TARGET_PART" "$TARGET"
 
-# 完整性校验：文件须大于阈值
-SIZE=$(stat -c%s "$TARGET" 2>/dev/null || stat -f%z "$TARGET" 2>/dev/null || echo 0)
-if [[ "$SIZE" -lt "$MIN_PKG_BYTES" ]]; then
-  fail 3 "下载文件过小（${SIZE} 字节），疑似不完整：$TARGET"
-fi
-log "下载完成，文件大小: $SIZE 字节"
-
-# --- 3. 解压（清理后重解，确保无残留）---
+# --- 3. 解压到固定包仓的版本目录 ---
 log "解压到 $JDK_DIR"
 rm -rf "$JDK_DIR" && mkdir -p "$JDK_DIR"
 if ! tar -xzf "$TARGET" -C "$JDK_DIR"; then
-  fail 4 "解压失败：$TARGET（文件可能损坏，请删除后重试）"
+    fail 4 "解压失败：$TARGET；$(upload_hint)"
 fi
 
 # --- 4. 定位 JDK ---

@@ -9,6 +9,14 @@ metadata:
 
 输入一个本地 Java 项目目录。所有修改仅发生在隔离工作副本中，不修改原项目。
 
+默认由 root 执行，场景根目录为 `/opt/kunpeng-migration/source_migration/java-arm-migration`，按需创建 `work/<时间戳>-<路径指纹>`。
+
+- `work/<时间戳>-<路径指纹>/workspace/source`：独立源码副本；保留 Git baseline、`workspace.json`、状态文件和恢复流程。
+- `work/<时间戳>-<路径指纹>/tools/devKit-ai-migration-tool`：当前项目自己的 AI-Migration 下载、解压和缓存目录。
+- `work/<时间戳>-<路径指纹>/logs`、`reports`、`output` 和 `cache`：当前项目的工作产物。
+
+重复执行相同 `--source` 时，按路径指纹（后缀 12 位哈希）匹配并恢复已有工作空间（目录名时间戳段不同不影响）；原始项目仍保留在输入路径。工具获取按"全局 TOOLS 手工上传区 `/opt/kunpeng-migration/tools/`（用户自建，不存在即跳过）→ 项目缓存 → Java 自己的 `assets/migration-tools.json` 下载地址"三级，不扫描其他场景目录或启动目录。旧用户主目录中的历史工作区不自动迁移；如需继续旧任务，应先单独完成工作区迁移。
+
 ## 执行
 
 ```bash
@@ -57,6 +65,8 @@ SOURCE_DB=<source_db>
 TARGET_DB=<target_db>
 ```
 
+调用 SQL 脚本时必须显式传入 `--work-dir "$WORK_DIR"`；这个路径优先于 SQL Skill 独立执行时的默认 `tasks` 目录，不得另建目录后让 Java 等待原路径。
+
 `sql_resume_controller.py` 只负责等待 SQL finalize 结果并恢复 Java `--stage build`，**不会替代调用方执行 SQL Skill**。因此：
 
 ```text
@@ -76,7 +86,7 @@ SQL finalize 为 `SUCCESS` 或 `COMPLETED_WITH_ACTIONS` 后允许继续。`COMPL
 
 - 自动识别 Maven、Gradle 或 Ant；baseline 必须成功后才能进入 compatibility。
 - final build 使用 baseline 记录的同一构建方式。
-- DevKit 只从 `assets/migration-tools.json` 获取；`download_url` 优先，否则使用绝对 `local_path`。两者都为空时 `BLOCKED / AI_MIGRATION_TOOL_SOURCE_EMPTY`。
+- DevKit 获取按三级顺序：全局 TOOLS 手工上传区 `/opt/kunpeng-migration/tools/`（用户自建并上传与 JSON `file_name` 同名的原始包，目录不存在时安静跳过；有包时优先使用 TOOLS 中的包，脚本对 TOOLS 只读）→ 当前项目 `work/<时间戳>-<路径指纹>/tools` 缓存复用 → `assets/migration-tools.json` 的 `download_url` 下载；均无可用来源时 `BLOCKED / AI_MIGRATION_TOOL_SOURCE_EMPTY`（`local_path` 字段已废弃移除，手工上传统一走全局 TOOLS）。工具物化、解压和缓存均位于当前项目的 `work/<时间戳>-<路径指纹>/tools` 下。
 - 源码和制品扫描统一使用 CSV：
 
 ```text

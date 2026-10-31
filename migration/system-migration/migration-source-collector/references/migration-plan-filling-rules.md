@@ -88,7 +88,7 @@
 
 **声明位置**：目标迁移辅助工具包统一声明在 `target_environment.migration_tools[]`
 
-**包字段**：`id` / `package_name` / `version` / `type` / `file_name` / `download_url` / `local_path` / `status` / `tools`
+**包字段**：`id` / `package_name` / `version` / `type` / `file_name` / `download_url` / `local_path` / `status` / `tools`。其中 AI-Migration 工具包（`id=devKit-ai-migration-tool`）不再填写 `local_path`：手工上传统一放全局 TOOLS 目录 `/opt/kunpeng-migration/tools/`（用户自建，目标端只查找不创建）；其他工具包（如 JDK）仍可填写 `local_path` 作为手工包来源。
 
 **`tools[]` 规则**：
 
@@ -97,6 +97,7 @@
 
 **目标预检处理**：
 
+- AI-Migration 工具包先查全局 TOOLS 目录 `/opt/kunpeng-migration/tools/<file_name>`，命中即复制到 `tools/packages`；目录不存在时跳过该层
 - 本地工具包复制、下载工具包保存到 `tools/packages`
 - `type=ARCHIVE` 的工具包展开到 `tools/unpacked`
 - `type=FILE` 的条目直接作为工具文件使用

@@ -42,7 +42,11 @@ Dockerfile 输出目录: $dockerfiles_dir（ARM64 Dockerfile: $dockerfile_output
 已编译单任务执行计划：$execution_plan_path
 必须先读取该计划；计划中的构建命令为：$build_command。计划的 `artifact_paths` 是本任务产物路径的权威来源。批量 Worker 按以下映射解释场景文件中的单镜像默认路径：`arm_builds_<date>/analysis/<project>/` → `$analysis_dir`，`arm_builds_<date>/dockerfiles/<project>/` → `$dockerfiles_dir`，`build_reports/<project>.json` → `$report_path`；控制器复制的原始构建上下文为 `$copied_build_context_dir`（只读）。Docker build context 严格使用执行计划中的 `build_context`；阶段 3 离线提取资源写入 `$offline_resources_dir`，该目录必须位于计划的 build context 中且确保 Dockerfile COPY 路径可解析。Skill 与该计划冲突时，以本 Prompt 中的任务边界、已确认依赖计划和控制器编译的构建/验证命令为准，且必须在任务私有目录记录冲突和停止原因，不得擅自替换命令。
 
-执行顺序：读取 Skill 和执行计划后，按迁移方式的阶段定义顺序执行，每完成一个阶段立即写入该阶段状态文件。
+执行顺序：读取 Skill 和执行计划后，按迁移方式的阶段定义顺序执行，每完成一个阶段立即写入对应阶段状态文件。阶段状态文件必须使用下列固定名称，全部位于任务私有目录的 `stages/` 下，不得改名，也不得写入 `$dockerfiles_dir`、`$analysis_dir` 或 `build_context/`：
+- `migration_mode=image_reconstruction`：`stages/stage1-collect.json`、`stages/stage2-decision-matrix.json`、`stages/stage3-offline-extract.json`、`stages/stage4-rebuild-dockerfile.json`、`stages/stage5-build.json`、`stages/stage6-runtime-test.json`
+- `migration_mode=dockerfile_migration`：`stages/stage1-dockerfile-parse.json`、`stages/stage2-decision-table.json`、`stages/stage3-generate-dockerfile.json`、`stages/stage4-build.json`、`stages/stage5-runtime-test.json`
+
+验证证据统一写入 `$validation_dir`；实际端口必须写入 `$validation_dir/actual_host_ports.txt`，每行一个端口，顺序与报告 `actual_host_ports` 一致。构建日志与启动日志允许按重试次数自行命名（如 `build-attempt2.log`），但必须在报告 `build_log_path`、`startup_log_path` 中给出真实路径。
 
 若 `migration_mode=dockerfile_migration`：以 `$source_dockerfile_path` 为输入，在 `$dockerfiles_dir` 保存原 Dockerfile 备份和决策表，将迁移后的 Dockerfile 写到 `$dockerfile_output_path`；构建前按执行计划同步到 `$context_dockerfile_path`（构建 context 根下的副本），不得只更新归档副本；读取计划中的 `build_command` 原样执行构建，构建成功后执行验证要求，按 `$report_path` 写入报告并退出。
 
@@ -54,7 +58,7 @@ Dockerfile 输出目录: $dockerfiles_dir（ARM64 Dockerfile: $dockerfile_output
 - 阶段 5：构建验证。严格按执行计划中的 `build_context` 和 `build_command` 构建，使用 `$dockerfile_output_path` 作为 Dockerfile、使用任务专属 builder 执行真实 ARM64 构建。若计划给出 `build_command` 则原样执行；否则命令参数必须包含 `--file $dockerfile_output_path`、`--builder $builder_name` 和 `--platform linux/arm64`。失败时按 references/build_knowledge_reference.md 检索修复方案。
 - 阶段 6：运行测试与固化报告。按验证要求启动测试容器，写入 `$report_path`；报告 `project` 字段填写 `$task_id`。
 
-阶段门禁：进入构建（阶段 5）前，任务私有目录下必须存在阶段 1–4 的状态文件、`$dockerfile_output_path` 和 `$context_dockerfile_path`；缺任一项不得进入构建，先写失败证据并按 `$report_path` 写报告。
+阶段门禁：进入构建（阶段 5）前，任务私有目录与 Dockerfile 归档目录下必须存在阶段 1–4 的状态文件、`$dockerfile_output_path` 和 `$context_dockerfile_path`；缺任一项不得进入构建，先写失败证据并按 `$report_path` 写报告。
 
 若任一步无法执行，立即在对应目录写入失败证据、状态，并按 `$report_path` 写报告后退出。报告写入完成即为任务结束：不得继续阅读参考资料、解释执行过程、生成可选文档或做额外探测。
 
@@ -62,7 +66,7 @@ $custom_prompt_injection
 
 约束：
 1. 仅处理本 Prompt 指定的源镜像和目标镜像，不得扫描、读取或8操作其他任务目录。
-2. 只允许在任务私有目录写入阶段记录、日志、证据和报告；正式产物分别写入 `$dockerfiles_dir`、`$analysis_dir`（仅无 Dockerfile 场景）、`$offline_resources_dir`（确有离线资源时）、`$validation_dir` 和 `$report_path`。所有构建日志、启动日志、功能验证输出及相关证据写入 `$validation_dir`；阶段状态仍写入阶段状态文件。`$copied_build_context_dir` 是控制器复制的只读构建输入，Worker 不得改写或清理；构建 context 严格使用执行计划指定的 `build_context`，不得擅自扩大或缩小。不得删除任务输入、已确认交付物、任务目录外路径、其他任务目录或任何非本任务 Docker 资源。清理自建临时文件前必须确认目标为任务私有目录的真实子路径且不存在符号链接。
+2. 只允许在任务私有目录与 Dockerfile 归档目录写入阶段记录、日志、证据和报告；正式产物分别写入 `$dockerfiles_dir`、`$analysis_dir`（仅无 Dockerfile 场景）、`$offline_resources_dir`（确有离线资源时）、`$validation_dir` 和 `$report_path`。所有构建日志、启动日志、功能验证输出及相关证据写入 `$validation_dir`；阶段状态仍写入阶段状态文件。`$copied_build_context_dir` 是控制器复制的只读构建输入，Worker 不得改写或清理；构建 context 严格使用执行计划指定的 `build_context`，不得擅自扩大或缩小。不得删除任务输入、已确认交付物、任务目录外路径、其他任务目录或任何非本任务 Docker 资源。清理自建临时文件前必须确认目标为任务私有目录的真实子路径且不存在符号链接。
 3. 必须执行计划指定的真实 ARM64 构建、启动和约定测试；构建必须使用任务专属 builder。测试容器必须带标签 `image-migration.task_id=$task_id`，且必须原样使用执行计划给出的测试容器资源限制（`--cpus`、`--memory`、`--memory-swap`、`--pids-limit`），不得省略、放宽或改为 Docker 默认值：$validation_resource_limits。使用动态端口时不得预探测或手工指定宿主机端口，必须由 Docker 分配并记录实际端口；将实际端口组成字符串数组写入 `$task_execution_status_path` 顶层 `actual_host_ports`，并把相同数组写入 `$report_path` 顶层 `actual_host_ports`。动态端口模式下该数组必须非空。不得只把端口放在 `test_container.actual_host_port` 等嵌套字段。迁移阶段切换、builder、测试容器 ID/名称和实际端口都必须写入"任务执行状态文件"；外部 Registry 或依赖服务失败时，必须写入"外部服务重试证据文件"（尝试顺序、访问目标、HTTP/命令状态、Retry-After、脱敏错误、最终选用来源及镜像 tag/digest 或包版本）。迁移结果报告必须引用该证据，以保证最终产物来源可复检。完成后按 `$report_path` 写入合法的迁移结果报告并退出。
 4. 已确认的依赖获取计划：$network_policy。该计划为硬约束；只检查并访问计划列出的、且本任务实际需要的 Registry 与依赖源，禁止猜测或探测未声明服务。计划有远程依赖时，按计划中已获许可的候选来源顺序联网拉取；当前来源不可达、无权限或持续服务错误时，记录证据后才可尝试下一来源。计划没有远程依赖时，禁止执行 DNS、curl、docker manifest inspect、docker pull 或构建容器网络探测，即使 Skill 的通用网络检查章节提到这些命令。认证必须复用部署环境预先配置的 Docker credential helper、登录态或 CI Secret，不得索取、输出或写入凭据。计划标记为本地提供的依赖必须先验证本地存在性；任一缺失且没有已确认的替代来源即写失败证据并停止。
 5. $system_change_policy

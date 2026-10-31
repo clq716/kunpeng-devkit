@@ -1,7 +1,10 @@
 # 批量迁移控制器配置。不得填写任意 Shell 片段、明文凭据或 Docker 特权参数。
+# 本文件是 --prepare-intake 使用的模板：${...} 占位符由控制器按本机资源替换后写入
+# <run-dir>/config/batch-migration.yaml，逐字段注释会原样保留。
+# 字段含义、类型与默认值见 references/config_reference.md。
 scheduler:
   # 默认由统一前置门禁基于实际资源计算，计算失败时回退为 3；启动前必须由用户确认。
-  WORKER_COUNT: 3
+  WORKER_COUNT: ${WORKER_COUNT}
   # 以下参数均由用户在 batch-confirmation.json 中确认，控制器会覆盖此示例值；名称、单位和默认值与 config_reference.md 保持一致。
   BUILD_TIMEOUT_MIN: 60
   # stdout/stderr、阶段记录、任务 task-execution-status.json、BuildKit 状态、带任务标签的容器状态均无变化才触发；大镜像只要底层构建仍变化就不会误判停滞。
@@ -9,19 +12,26 @@ scheduler:
   MAX_RETRY: 3
   # 本地 CLI 收到 SIGTERM 后的优雅退出宽限期；超期才发送 SIGKILL。
   TERMINATION_GRACE_SEC: 30
+  # 资源水位连续正常多少个采样周期后，才恢复派发新任务。
   RESOURCE_RECOVERY_SAMPLES: 3
+  # 单任务资源限额。CPU/内存/PID 会写入任务 cgroup，并作为验证容器的 docker run 限制。
   TASK_CPU_LIMIT: 4
-  TASK_MEMORY_LIMIT_MB: 8192
-  # TASK_MEMORY_SWAP_MB: 容器内存+Swap 总量限额（MiB），对应 docker run --memory-swap 参数。
-  # 含义：--memory-swap = TASK_MEMORY_LIMIT_MB + TASK_MEMORY_SWAP_MB，即 TASK_MEMORY_SWAP_MB 是允许容器使用的额外 Swap 空间。
-  # 设为 0 表示不允许 Swap（--memory-swap 等于 --memory，容器无 Swap）；设为 -1 表示不限制 Swap。
-  TASK_MEMORY_SWAP_MB: 0
+  TASK_MEMORY_LIMIT_MB: ${TASK_MEMORY_LIMIT_MB}
+  # 直接作为容器 --memory-swap 传入（Docker 语义：内存+Swap 总量，MiB）；0 = 不允许 Swap，-1 = 不限制。
+  # 启用 cgroup 时同一数值写入 memory.swap.max（该接口语义为额外 Swap）。
+  TASK_MEMORY_SWAP_MB: ${TASK_MEMORY_SWAP_MB}
   TASK_DISK_LIMIT_MB: 20480
   TASK_PIDS_LIMIT: 512
+  # 任务 cgroup 的父目录。默认取 cgroup2 挂载点；非 root 部署需指向已委派的可写子树。
+  # 需要 cpu、memory、pids 控制器已在父组 cgroup.subtree_control 中下放，否则控制器记录降级证据。
+  CGROUP_BASE: /sys/fs/cgroup
+  # 控制器主循环轮询间隔（秒）：采样资源、回收已退出进程、补位派发新任务。
   POLL_INTERVAL_SEC: 2
-  PAUSE_MEMORY_AVAILABLE_MB: 8192
+  # 可用内存/磁盘低于以下值时暂停派发新任务（MiB），已在运行的任务继续。
+  PAUSE_MEMORY_AVAILABLE_MB: ${PAUSE_MEMORY_AVAILABLE_MB}
   PAUSE_DISK_FREE_MB: 20480
-  HARD_MEMORY_AVAILABLE_MB: 4096
+  # 可用内存/磁盘低于以下值时取消所有运行中任务（MiB）。
+  HARD_MEMORY_AVAILABLE_MB: ${HARD_MEMORY_AVAILABLE_MB}
   HARD_DISK_FREE_MB: 10240
 
 # 依赖获取方式针对每项源镜像、基础镜像、构建/测试镜像和软件包源在确认记录中收集并预检，不能简单二分为在线或离线。
@@ -34,12 +44,20 @@ preflight:
   proposed_system_changes: []
 
 agent:
+  # 未通过 agent_preference 指定时使用的适配器键名。
   default_type: opencode
+  # 第三方 Adapter 代码目录。仅当 implementation 引用“模块名:类名”时需要，必须为绝对路径；
+  # 控制器只加载该目录内的模块，不扫描其他位置。
+  # adapter_extension_dir: /opt/customer-agent/adapters
   adapters:
     opencode:
-      # 仅支持本机 CLI：auto 优先使用标准 command，configured_command 用于已验证的本机受控命令数组。
+      # implementation 决定执行实现：command 为通用本地命令；模块名:类名为专属 Adapter。
+      implementation: agent_adapter:OpenCodeAdapter
+      # auto：command 与 configured_command 都作为候选，探测时 command 优先；
+      # cli：只使用 command；configured_command：只使用 configured_command。
       mode: auto
       # 标准 OpenCode CLI 参数须由部署环境验证后填写；以参数数组运行，不经 Shell 解析。
+      # 命令必须包含 {prompt_path}，可用 {task_dir}、{task_id}。
       # 当当前环境与 Worker 均为 OpenCode 时，可在此命令数组中加入 "--model", "<当前模型>" 以对齐可用模型与密钥。
       command:
         - opencode
@@ -59,12 +77,11 @@ agent:
       #   - --input
       #   - "{prompt_path}"
     devkitai:
+      implementation: agent_adapter:DevKitAIAdapter
       # DevKitAI HTTP API 适配器：通过 /upload → /run → /download 完成单镜像迁移。
-      # DevKitAI 是 Agent CLI，不是 ai-migration；二者职责不同，不可混用。
-      enabled: false
       # DevKitAI 服务根地址（含协议、主机、端口），与部署一致。
       base_url: "http://127.0.0.1:8000"
-      # 可选 Bearer 认证密钥；为空时不带 Authorization 头。
+      # 可选 Bearer 认证密钥；为空时不带 Authorization 头。建议留空并由部署侧注入，避免明文落盘。
       auth_key: ""
       # 可选：覆盖默认 instruction 模板。{prompt} 和 {project_path} 会被替换。
       # instruction_template: "project_path={project_path}\n\n{prompt}"
@@ -73,9 +90,18 @@ agent:
       # /run 流内轮询间隔（秒）。
       poll_interval_sec: 2
     other_agent:
-      # 第三方 Agent 适配器扩展点。仅供第三方实现 AgentAdapter 接口参考。
-      # 第三方实现 AgentAdapter 接口后注册即可接入控制器。
-      # adapter_type: custom
-      # 可选：用于 validate_environment 的探测命令
-      # detect_command:
-      #   - /path/to/detect-agent.sh
+      # 第三方 Agent 接入示例（二选一）。键名即 Agent 类型，无需修改控制器代码。
+      # 方式一：标准 CLI 使用通用命令实现。command 必须包含 {prompt_path}。
+      # implementation: command
+      # command:
+      #   - /opt/customer-agent/bin/customer-agent
+      #   - execute
+      #   - --prompt-file
+      #   - "{prompt_path}"
+      # 可选探测命令；不配置则不执行版本探测，也不会因缺少 --version 判失败。
+      # probe_command:
+      #   - /opt/customer-agent/bin/customer-agent
+      #   - version
+      # probe_timeout_sec: 10
+      # 方式二：专属协议实现模块，模块须位于 agent.adapter_extension_dir。
+      # implementation: customer_agent_adapter:CustomerAgentAdapter

@@ -5,6 +5,13 @@
   "components": [
     {
       "id": "{{component_id}}",
+      "candidate_id": "{{candidate_id}}",
+      "revision": "{{candidate_revision}}",
+      "category": "{{component_category}}",
+      "disposition": "{{component_disposition}}",
+      "evidence_refs": [],
+      "reason": "{{component_identification_reason}}",
+      "migration_support": "{{supported_unsupported_or_unknown}}",
       "product": "{{component_product}}",
       "version": null,
       "source_location": "{{component_source_location}}",
@@ -24,7 +31,12 @@
       "collection_refs": []
     }
   ],
+  "discovery": {},
   "supporting_refs": [
+    "scan-results/discovery/overview.json",
+    "scan-results/discovery/candidates.jsonl",
+    "scan-results/discovery/evidence.jsonl",
+    "scan-results/discovery/analysis/",
     "scan-results/process-details.tsv",
     "scan-results/process-args.tsv",
     "scan-results/component-versions.tsv",

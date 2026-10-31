@@ -4,7 +4,7 @@
 #
 # 职责：
 #   1. 校验必填参数（PROJECT_PATH / SOURCE_DB / TARGET_DB）
-#   2. 确定并初始化 WORK_DIR（未传入则默认 $PROJECT_PATH/.devkit-sql-migration）
+#   2. 确定并初始化 WORK_DIR（未传入则在 SQL 场景固定目录的 tasks/ 下创建独立任务目录）
 #   3. 定位或下载 DevKit（调用 download_devkit.sh，写 reports/devkit_path.txt）
 #   4. 若 assets/db-connection.json 的 target_db_conn.flag=true，定位或下载 JDK
 #      （调用 download_jdk.sh，写 reports/jdk_path.txt）
@@ -83,11 +83,22 @@ done
 
 PROJECT_PATH="$(cd "$PROJECT_PATH" 2>/dev/null && pwd)" || fail 1 "--project-path 不是有效目录：$PROJECT_PATH"
 
-# --- 3. 确定 WORK_DIR（与 ai-migration 主流程的默认规则一致）---
+# --- 3. 确定任务 WORK_DIR；共享包仓与任务产物分开 ---
+SCENE_ROOT="/opt/kunpeng-migration/source_migration/sql-migration"
 if [[ -n "$WORK_DIR_ARG" ]]; then
+    # 保留既有显式 --work-dir 接口，兼容上游调用方。
     WORK_DIR="$WORK_DIR_ARG"
 else
-    WORK_DIR="$PROJECT_PATH/.devkit-sql-migration"
+    mkdir -p "$SCENE_ROOT/tasks"
+    # 任务目录整体以时间戳命名（评审要求：目录名让人看得懂）；同秒重名时
+    # 追加序号保证唯一。项目与数据库信息记录在任务目录内的 sql-task.json。
+    TASK_STAMP="$(date +%Y%m%d_%H%M%S)"
+    WORK_DIR="$SCENE_ROOT/tasks/$TASK_STAMP"
+    n=1
+    while [[ -e "$WORK_DIR" ]]; do
+        n=$((n + 1))
+        WORK_DIR="$SCENE_ROOT/tasks/${TASK_STAMP}_$n"
+    done
 fi
 mkdir -p "$WORK_DIR"
 WORK_DIR="$(cd "$WORK_DIR" && pwd)"
