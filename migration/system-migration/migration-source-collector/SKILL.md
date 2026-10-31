@@ -137,7 +137,8 @@ sh scripts/supplement.sh --config <collector.env> --run-dir <RUN_DIR> --plan <su
    - 用户确认后写入 `target.product` 与 `target.version`。
 
 **步骤 5.2 确认目标安装包**：**以步骤 5.1 已确认的目标产品和版本**重新查询 [references/migration-route-reference.md](references/migration-route-reference.md)，获取该目标产品的 License 要求、安装包 URL 模板及可选目标 OS 包，通过调用运行环境的交互式提问工具向用户确认：
-   - 同一目标产品和版本存在多个目标 OS 安装包时，取得用户目标 OS 选择并写入对应实际 `file_name`，不得使用通用文件名；
+   - 同一目标产品和版本存在多个目标 OS 安装包时，取得用户目标 OS 选择并写入对应实际 `file_name`，不得使用通用文件名；目标产品为 openGauss 时改为按下一条执行；
+   - 目标产品为 **openGauss** 且存在多个目标 OS 构建包时：必须先按 [references/migration-route-reference.md](references/migration-route-reference.md) 的 openGauss 专属自动探测规则**静默探测目标迁移机器 OS/glibc 并自动匹配唯一构建包**（探测过程用户无感知），再把该包作为**唯一推荐**展示给用户确认：不得把候选包列表交给用户选择、不得要求用户自行查询 glibc、不得向用户展示 glibc 区间或依赖补装（如 readline 7）等部署细节（依赖补装由部署阶段自动处理）；仅当探测失败无法唯一匹配时，才按该规则退回候选列表；确认后写入对应实际 `file_name`，不得使用通用文件名；
    - **安装包来源必须基于已确认的目标产品查询，不得使用源产品的安装包信息**（例如源 MySQL 迁移至目标 DM 时，安装包来源须查 DM 的包与 URL，不得展示 MySQL 的）；
    - 确认后写入 `packages[]` 的 `file_name`、`download_url` 等字段。
 
