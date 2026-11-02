@@ -120,6 +120,12 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 
 扫描完成后，按以下顺序进行源码与构建配置适配。所有修改须遵循**双架构兼容**原则：修改后 x86 和 kunpeng 均能正常编译，不删除任何原有的 x86 实现。
 
+**先按来源分流（仅在命中时执行）**：核对阶段 2 报告与实际源码，发现独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，必须读取 [Native 迁移参考](references/native-loader-migration.md) §2～§4。独立 C/C++（含 Native 生成链）限域委托 `cpp-kunpeng-migration`；仅涉及 Native 生成链时，在源码适配结果合入后，按固定提交从远程仓库获取 BoostKit Sonic 工具，原 JIT 使用 JIT、原静态使用 SL，重新生成并集成 arm64 Native 产物。Native 以 NEON 保底；仅对已有可用的专属 SVE 源码、接口和生成链的入口生成 SVE，运行时该 SVE 产物已生成且 CPU 支持其全部所需特性时优先选择，否则选择 NEON。来源不明、源码或工具缺失时记录阻塞，不把生成物转交手写 Plan9 或 CGO 流程。
+
+**沿用源头代码风格**：本次新增或修改的包、目录、文件、方法、函数、变量和类型均沿用目标项目原有组织与命名。已有 `avx` / `avx2` / `sse` 分层时，在同层增加 `neon` 和按需 `sve`，同一入口对外接口同名；同包架构实现沿用已有内部标识方式，不为迁移强制拆包或重命名无关代码。委托输出、生成模板和集成代码都遵循这一约束。
+
+下列既有 CGO 与手写 Plan9 方法继续用于原有范围；Native 生成链不继承其中的纯 Go 替代或 CGO `SIMD_STRATEGY=disable` 决策，不擅自互换 JIT/SL。委托范围、实际 Native 改造、生成链与模式、重新生成命令及产物、集成与分发变更和未解决项按专用参考记入现有 `fix_history.txt` / `source_changes.txt`，供阶段 5 按来源排错、阶段 6 条件汇总。
+
 > **修改顺序**：
 > 1. 4.2.0-prelude（确定 SIMD/CGO 替代策略）— 须最先完成，读取阶段 2 用户决策
 > 2. 4.2.1（arm64 构建配置）— 编译前必做基础配置
@@ -213,7 +219,7 @@ go_binary(
 
 #### 4.2.2.1 Go 汇编迁移方法
 
-**按需必读**：报告或源码核查发现待迁移的 amd64 Go 手写 Plan9 汇编（如 `TEXT ... (SB)`、`*_amd64.s`）时，选择方案或改写前**必须读取** [Go Plan9 汇编迁移参考](../references/go-plan9-asm-amd64-to-arm64-reference.md)。实际路径为 `$SKILL_DIR/references/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 指本子 Skill 上一级的 `go-kunpeng-migration` 目录，不是项目目录。
+**按需必读（阶段 4）**：报告或源码核查发现待迁移的 amd64 Go 手写 Plan9 汇编（如 `TEXT ... (SB)`、`*_amd64.s`）时，选择方案或改写前**必须读取** [Go Plan9 汇编迁移参考](references/go-plan9-asm-amd64-to-arm64-reference.md)。实际路径为 `$SKILL_DIR/source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 指本子 Skill 上一级的 `go-kunpeng-migration` 目录，不是项目目录。阶段 5 反馈需补充技术核查的汇编问题时，也回到本节读取对应内容并更新改造记录。
 
 - 先读取适用范围、§1～§3、§9；手写 arm64 时按 ABI/原子/向量/syscall 场景读取 §4～§6。两种方案均须读取 §7～§8：本阶段完成适配与静态风险核查，记录验证计划；最终双架构编译、运行、专项与性能验证由阶段 5 执行。
 - 先从 `$WORK_DIR/reports/user_decisions.txt` 读取逐项 Go 汇编决策；缺失则回到用户确认流程，不自行假定，不继承 CGO 的 `SIMD_STRATEGY`。用户已确认的方案优先于下方通用建议。
@@ -438,6 +444,8 @@ var size int64 = 0x7FFFFFFF
 
 ## 4.3 修改完整性验证
 
+独立 C/C++ 委托结果先按 [Native 迁移参考](references/native-loader-migration.md) §4～§5 核对修改范围；涉及 Native 生成物时，进一步核对源头命名、JIT/SL 模式、架构、生成元数据及构建/分发选择，确认 NEON 保底与各入口实际可用的 SVE 产物。下方 CGO 残留检查与手写汇编文件配对仍按原范围执行。不能因 JIT 产物没有同名 `_arm64.s` 而改写为手写汇编或纯 Go，也不能因 SL 产物是 `.s` 而手工改写；其完整性由原生源码与生成链记录判断。
+
 全部报告条目处理完毕后，执行以下检查，确认没有遗漏：
 
 ### 4.3.1 残留 x86 专属代码检查
@@ -462,6 +470,8 @@ done
 ```
 
 ### 4.3.2 记录修改清单
+
+本次实际修改、重新生成或集成 Native 时，在既有 `fix_history.txt` / `source_changes.txt` 中保存对应源文件/入口、原模式与命名、NEON/按需 SVE 生成记录、产物路径、集成和分发变更及验证状态；不能只用 diff 统计代替这些证据，也不把仅识别到 Native 记为已改造。
 
 ```bash
 # 将本阶段的所有修改记录到工作目录
@@ -491,4 +501,5 @@ git -C $PROJECT_ROOT diff --stat 2>/dev/null \
 
 - [ ] 残留检查通过（`grep` 无遗漏的未保护 x86 代码）
 - [ ] 修改清单已记录到 `$WORK_DIR/reports/source_changes.txt`
+- [ ] 实际发生 Native 变更时，已记录源头风格、原 JIT/SL 模式、NEON/按需 SVE 的改造、重新生成和集成证据
 - [ ] 确认所有修改中 x86 代码路径未被删除（最小侵入原则）

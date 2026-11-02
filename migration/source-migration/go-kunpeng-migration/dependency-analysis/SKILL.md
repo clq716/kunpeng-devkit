@@ -71,6 +71,8 @@ cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
 
 将免检清单的内容缓存在上下文中，供后续兼容性探测时比对。
 
+> **Native 免检边界**：应用下方免检规则前，先检查当前项目及实际选用的模块源码（含 vendor、replace）是否存在独立 C/C++、Native 生成脚本、Sonic Loader JIT 入口或工具生成的静态 Native。发现时按需读取 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §1；免检记录只免重复兼容性调查，仍须核对当前版本、目标架构与 JIT/SL 生成链，不能因产物是 Go 字节数组而跳过，也不能把生成的 `.s` 归入手写 Plan9。
+
 > **在清单中命中的依赖，已知 ARM 适配方案**：在报告中**展示一条**并标注「已知 ARM 适配，待阶段 3 末尾切换」，把区块记录的 ARM 分支/commit/URL/备注记下供阶段 3 末尾切换，不再探测、不再询问用户。
 
 ---
@@ -94,6 +96,8 @@ grep "^exclude" $PROJECT_ROOT/go.mod
 ```
 
 #### 3.2 Go 模块依赖兼容性判定
+
+**先按来源分类**：独立 C/C++（含 Native 源码）标记为阶段 4 委托 `cpp-kunpeng-migration`；Sonic Loader JIT 机器码及包装、工具生成的静态 Native 分别标记原有 JIT/SL 模式，进入专用生成链，不因 `.s` 后缀误归手写 Plan9，也不因没有 `import "C"` / `*.s` 将字节数组判为纯 Go。按实际 modules/vendor/replace 源码，在现有依赖分析报告中记录源码、生成器、模式、调用入口、产物、版本和架构对应关系；同时记录源头包/目录与标识命名、各入口是否已有可用的专属 SVE 源码、接口和生成链，供阶段 4 采用 NEON 保底、按需 SVE。不能仅凭 `+sve` 编译参数判定已有 SVE 实现。生成链不明或工具缺失写入待确认项，不建议擅自改变 JIT/SL 模式；本阶段只记录，不迁移或生成。以下常规纯 Go 判定和 CGO/汇编检查只适用于已排除上述 Native 路径的代码。
 
 Go 模块依赖（纯 Go 库）的 ARM 兼容性判定规则：
 
@@ -177,9 +181,11 @@ grep -rn '#include.*<immintrin\|#include.*<emmintrin\|#include.*<xmmintrin\|#inc
 
 ### 5. 分析 Go 汇编文件（*.s）
 
+**生成物分流**：先依据专用参考 §1 的来源规则区分手写汇编与 Native 编译/转换生成物；Sonic Loader JIT 与工具生成的静态 Native 均按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §1 评估，记录原 JIT/SL 模式，不进入下方手写 Plan9 的方案选择与纯 Go 回退流程。Go 文件内嵌 CGO 和手写 Plan9 的现有实现方式不变。
+
 Go 汇编文件是平台特定的，需为 arm64 提供等价汇编或纯 Go 实现。先结合 Go 声明、`TEXT ... (SB)`、文件后缀和构建约束确认类型，不能仅凭 `.s` 判断；依赖模块和实际参与构建的 vendor 源码也须检查。
 
-**条件引用（仅评估）**：发现待迁移的 amd64 Go 手写 Plan9 汇编，尤其仅有 amd64 实现时，**必须读取** [Go Plan9 汇编迁移参考](../references/go-plan9-asm-amd64-to-arm64-reference.md) 的适用范围、§1～§3、§9。实际读取 `$SKILL_DIR/references/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 为 `go-kunpeng-migration` 根目录。无相关问题时不加载，CGO GNU/GAS 汇编不使用该参考。
+**阶段边界（仅评估）**：发现待迁移的 amd64 Go 手写 Plan9 汇编，尤其仅有 amd64 实现时，本阶段记录来源、现有实现与待确认项；汇编迁移技术参考由阶段 4「源码迁移扫描与适配」的 4.2.2 在选择方案或改写前读取，本阶段不加载。
 
 - 按文件/函数记录已有 arm64 或纯 Go 回退、符号/签名、build 约束、ABI/原子/向量/syscall 风险及推荐方案依据，写入依赖分析报告。
 - 缺少可用实现时，生成逐项待确认项（手写 arm64 / 纯 Go 替代 / 禁用该功能），注明纯 Go 替代或功能降级是否可行及影响，由阶段 3 统一确认；Go 汇编决策与 CGO SIMD 决策独立。
@@ -307,6 +313,8 @@ find $PROJECT_ROOT -name "BUILD" | xargs grep 'go_library\|go_binary' 2>/dev/nul
 > **输出方式**：报告以 Markdown 格式**写入** `$WORK_DIR/reports/dependency_analysis_<项目名>.md`，同时将完整内容**输出到客户端对话界面**。
 
 #### 10.1 报告精简
+
+独立 C/C++ 与 Native 生成物（JIT/SL）不适用下方“纯 Go 模块”省略规则；即使没有 CGO 或 `.s` 文件，也保留其来源分类、委托/生成路径及未解决项。已知 ARM 适配信息不能替代当前实际构建版本的源码与生成链核对。
 
 以下情况判定为「必定兼容」，从整个报告的所有章节中**完全省略**：
 

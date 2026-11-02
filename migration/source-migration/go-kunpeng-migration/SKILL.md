@@ -18,7 +18,9 @@ metadata:
 - **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主编排在阶段 3 统一提问
 - **一次性信息收集**：所有需要用户提供的信息**在阶段 3 一次性问清楚**，不在后续流程中反复打断用户
 - **子仓库优先**：存在私有模块依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
-- **Go Plan9 参考按需加载**：[共享汇编迁移参考](references/go-plan9-asm-amd64-to-arm64-reference.md) 由阶段 2 做风险评估、阶段 4 的 4.2.2 在改写前必读、阶段 5 在专项排错/验证时读取；主控启动不加载全文。路径基于 `SKILL_DIR`（本目录），各阶段直接读取单一来源。
+- **独立 C/C++ 与 Native 生成物按来源分流**：独立 C/C++ 源码（含 Native 生成链）委托 [cpp-kunpeng-migration](../cpp-kunpeng-migration/SKILL.md)；Sonic Loader JIT 与工具生成的静态 Native 均走 BoostKit Sonic 工具适配链，原 JIT 保持 JIT、原静态保持 SL，不擅自互换。Native 以 NEON 保底；仅当对应入口具备可用的专属 SVE 源码、接口和生成链时生成 SVE，运行时该产物已生成且 CPU 支持其全部所需特性才优先选择，否则使用 NEON；按需读取 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md)，阶段 2 读取 §1，阶段 4 读取 §2～§4，阶段 5 读取 §5。Go 文件内嵌 CGO 与手写 Plan9 汇编继续使用原有流程，Native 不继承 CGO 禁用策略。
+- **沿用源头代码风格**：本次新增或修改的包、目录、文件、方法、函数、变量和类型均遵循目标项目原有组织与命名。已有 `avx` / `avx2` / `sse` 分层时，在同层增加 `neon` 和按需 `sve`，同一入口对外接口同名；原本在同一包内区分架构时沿用其内部标识方式，不强制拆包，不重命名无关代码。
+- **Go Plan9 参考由阶段 4 按需加载**：汇编迁移参考归属 [源码迁移扫描与适配](source-migration-scan/SKILL.md)，由其 4.2.2 在选择方案或改写前读取；主控启动和阶段 2 不加载全文，阶段 5 使用阶段 4 的改造记录与验证计划，需要补充技术核查时返回 4.2.2。
 
 ---
 
@@ -136,6 +138,8 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 **本阶段目标**：全面分析项目所有外部依赖（Go 模块依赖 + CGO 的 C 依赖 + Go 汇编 + 预编译二进制），评估每个依赖的 Kunpeng 兼容性，输出依赖分析报告，并输出待确认项清单与待切换清单。
 
+识别到独立 C/C++ 或 Native 生成物时，核对实际选用的模块、vendor 和 replace 源码，在报告中记录 Native 源码、JIT/SL 模式、生成器、调用入口与产物的对应关系，以及源头命名和各入口可用的 SVE 实现；不能因没有 `import "C"` 或 `*.s` 就按纯 Go 依赖免检。下方普通 Go 汇编方案选项仅适用于原有手写汇编；Native 生成链不明确或缺少可用工具时记录阻塞项，不转入手写汇编或 CGO 处理。
+
 **阶段 2 完成后**：读取待确认项清单与待切换清单，进入阶段 3（待确认项在阶段 3 统一提问，待切换清单在阶段 3.4 经用户确认后切换）。
 
 **待确认项场景**（每个冲突项 = 一条待确认项，子 agent 写入中间文件而非直接提问）：
@@ -211,6 +215,8 @@ options:
 
 **本阶段目标**：先运行 DevKit 扫描发现源码 x86 专属问题，**扫描结束后**再根据报告结果完成构建系统配置适配与源码修改。
 
+涉及独立 C/C++ 或 Native 生成物时，扫描后按 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §2～§4 完成限域委托；仅涉及 Native 生成链时，遵循源头代码风格并保持原 JIT/SL 模式，生成、集成 NEON 与按入口可用的 SVE 产物，将实际 Native 改造、重新生成和集成证据写入既有 `fix_history.txt` / `source_changes.txt`。其余 CGO、手写 Plan9 及构建适配继续使用原流程。
+
 > **硬性约束（严格串行，不可并行）**：
 >
 > 阶段 4 内部分为**两个不可并行的子步骤**：
@@ -240,6 +246,8 @@ options:
 - **ARM 原生编译**：在鲲鹏服务器上直接 `go build`（GOARCH=arm64 原生）
 - **交叉编译**：在 x86 上 `GOOS=linux GOARCH=arm64 go build`（纯 Go 可直接交叉编译；CGO 需 C 交叉编译器）
 
+涉及独立 C/C++ 或 Native 生成链（JIT/SL）的错误，先按阶段 4 的来源记录和 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §5 回到对应委托或生成步骤，并续写实际改造、重新生成和集成证据；下方通用错误修复不得撤销该分流、擅自切换生成模式或以性能降级绕过问题。
+
 **错误修复优先级（两级查询，详见 sourcecode-build-verify/SKILL.md 5.2/5.5 节）**：
 - **第1级**：查 [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md) 速查表（扁平关键字表，扫描快），命中则按「修复」列描述修复
 - **第2级**：速查表未命中时，查 [migration-cases/](sourcecode-build-verify/references/migration-cases/) 案例库（generic/version/project 路由索引 → 详细案例，结构化教案兜底），命中则按案例修复；**每次查询须在交互界面输出醒目标识**（格式见 sourcecode-build-verify/SKILL.md 5.5 节）
@@ -259,6 +267,8 @@ options:
 **触发条件**：
 - 阶段 5 编译成功且适用专项验证通过 → 正常生成完整总结报告
 - 编译成功但目标机验证未执行 → 生成包含“待验证”状态、未执行项和后续要求的总结，不宣称迁移已完全验证；专项失败未解决不满足正常完成条件
+
+仅当本次实际发生 Native 源码改造、重新生成或集成变更时，按阶段 6 子 Skill 的条件报告要求汇总对应证据；只有识别记录或无需修改时不伪造 Native 改造结果。
 
 **报告保存路径**：`$WORK_DIR/reports/migration_summary_report.md`
 **patch 保存路径**：`$WORK_DIR/reports/migration.patch`（排除二进制文件）

@@ -61,7 +61,7 @@ PHASE_2_START|2024-01-01 10:16:00
 从以下来源汇总修改信息：
 
 1. **git diff**：执行 `git -C $PROJECT_ROOT diff --stat` 和 `git -C $PROJECT_ROOT diff --name-only` 获取完整修改文件列表
-2. **fix_history.txt**：读取阶段 5 每次修复的文件路径、修改范围、根因描述
+2. **fix_history.txt**：读取阶段 4/5 的文件路径、修改范围、根因描述，以及实际执行的 Native 源码改造、重生成或集成记录
 3. **DevKit 扫描报告**：读取 `$WORK_DIR/reports/devkit-*/` 中的扫描结果，获取阶段 4 源码修改记录
 4. **dependency-analysis 报告**：读取阶段 2 报告中的依赖切换记录（go.mod、BUILD 等构建配置文件修改）
 
@@ -117,8 +117,11 @@ patch 文件保存到：`$WORK_DIR/reports/migration.patch`
 | 阶段 2 依赖报告 | 需手动确认的依赖、无法自动探测 ARM 兼容性的私有库/CGO 依赖 |
 | 阶段 3 用户决策 | 用户选择"跳过"的依赖及降级方案、用户确认切换的分支/版本 |
 | 阶段 4 DevKit 报告 | 仍有潜在风险但未修改的扫描项、需人工验证的适配点 |
+| 阶段 4/5 `fix_history.txt`、`source_changes.txt` | 本次实际执行的 Native 源码改造、重生成或集成及其结果，用于判断是否输出 Native 平台提醒 |
 | 阶段 5 编译日志 | x86 双架构兼容性验证提示、编译尝试次数、交叉编译 vs 原生编译 |
 | `$WORK_DIR/kunpeng_confirmed.md` | 本次迁移新增登记的 ARM 适配依赖（供后续项目复用） |
+
+**Native 平台提醒（条件输出）**：根据本次阶段 4/5 记录中的具体 Native 文件/函数、实际操作及结果，确认执行了 Native 生成链的源码改造、重生成或集成时，在报告和最终回复的“建议关注”中加入以下固定提醒：“Native迁移优化仅支持鲲鹏平台运行。此说明仅针对本次新增或更新的 arm64 Native 优化路径，原有 x86 分支保持原来的运行支持范围。”仅识别依赖、读取文档或准备工具不触发；不得仅因出现 Native 关键词或存在历史任务记录而输出。未执行时省略整条提醒。
 
 ### 报告中的提示格式
 
@@ -130,6 +133,7 @@ patch 文件保存到：`$WORK_DIR/reports/migration.patch`
 - [ ] <其他必须用户手动执行的步骤>
 
 ### 建议关注
+- <满足上述 Native 条件时填入固定平台提醒；未执行则省略>
 - <依赖名> 的 ARM 兼容性未完全验证，建议在生产环境部署前进行完整功能测试
 - <文件名> 中的 <函数名> 使用纯 Go 替代汇编实现，性能可能下降，建议后续优化为 arm64 汇编
 - CGO 依赖 <库名> 的 arm64 版本为源码编译，建议后续推动上游提供官方 arm64 预编译包
@@ -153,7 +157,7 @@ patch 文件保存到：`$WORK_DIR/reports/migration.patch`
 | 2 依赖分析 | Go 模块依赖总数、CGO 依赖数、Go 汇编文件数、命中免检清单数、待确认数 | `$WORK_DIR/reports/dependency_analysis_<项目名>.md` + `stage_2_pending_items.md` + `stage_2_switch_list.md` |
 | 3 用户确认 | 确认项数、切换依赖数 | `$WORK_DIR/reports/user_decisions.txt` + `stage_2_switch_list.md` |
 | 4 源码迁移扫描 | 扫描问题数、已修复数、按类型分布 | `$WORK_DIR/reports/devkit_summary.json`（`categories` 字段）+ `source_changes.txt` |
-| 5 编译验证 | 编译尝试次数、修复错误数、最终结果（成功）、编译方式 | `$WORK_DIR/reports/fix_history.txt`（尝试次数=条目数）；最终结果=成功（阶段6前置条件已保证） |
+| 5 编译验证 | 编译尝试次数、修复错误数、最终结果（成功）、编译方式 | `$WORK_DIR/reports/fix_history.txt` 中本次阶段 5 的实际编译尝试记录，并与对应 `logs/build_<N>.log` 核对；Native 改造、生成、集成及说明条目不计入编译次数；最终结果=成功（阶段6前置条件已保证） |
 
 ### 5.1 编译命令与编译产物路径（直接获取）
 
@@ -210,6 +214,7 @@ $WORK_DIR/reports/migration_summary_report.md
 - [ ] <其他必须用户手动执行的步骤，无则省略>
 
 【建议关注】
+- <按第 4 节条件填入 Native 固定平台提醒；未执行则省略>
 - <依赖名> ARM 兼容性未完全验证，部署前建议完整功能测试
 - <文件:函数> 纯 Go 替代汇编，性能可能下降，建议后续 arm64 汇编优化
 - 无则省略本段
