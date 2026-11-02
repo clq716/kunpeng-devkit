@@ -106,6 +106,8 @@ COMPILE_CMD="cd $PROJECT_ROOT && blade build <目标> 2>&1"
 
 ## 2. 循环编译修复主流程
 
+涉及独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，先读取阶段 4 的来源/委托记录及 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5，再按下方循环处理。Sonic Native 仅按已识别的存在性与 JIT/SL 模式确定工具参数，排错也不得分析生成代码具体逻辑，所有生成及重新生成必须且只能通过 `asm2arm_tool`。普通 Go 文件内嵌 CGO、手写 Plan9 和其他错误继续走原有两级查询；生成物的文件后缀不能改变其来源分类，原 JIT/SL 模式不得因报错擅自互换。
+
 ```
 ATTEMPT = 1
 
@@ -140,6 +142,13 @@ while true:
         → 跳到 2.1 节权限问题处理（向用户提问）
         → 用户提供代码仓路径后，更新构建配置并继续编译
         → ATTEMPT += 1，继续循环
+
+    依据阶段 4 记录核对报错来源；未记录的新错误先补查来源
+    if current_errors 涉及独立 C/C++ 或 Native 生成链（JIT/SL）:
+        → 独立 C/C++ 错误按原委托范围交给 cpp-kunpeng-migration 修复并回传
+        → Loader/静态生成物错误按专用参考 §5 修复源码、工具或集成配置，保持原模式重新生成
+        → 来源不明或阻塞未解决时记录并停止该项自动修复，交主编排处理，不进入下方通用修复
+        → 在 fix_history.txt / source_changes.txt 续写实际改造、重新生成与集成证据，ATTEMPT += 1，继续循环
 
     ┌─────────────────────────────────────────┐
     │  分析错误并修复（两级查询）             │
@@ -262,9 +271,11 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 ## 5. 错误修复查询（两级）
 
+**来源路由优先**：独立 C/C++ 与 Native 生成链（JIT/SL）先按阶段 4 记录和 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 回到原委托或生成流程；未记录来源的新错误先补查来源。仅涉及 Native 生成链时，只依据工具/构建日志修正输入配置、参数或集成代码，再通过 `asm2arm_tool` 重新生成；不得分析生成代码具体逻辑或手改生成机器码、静态汇编、元数据，不得用通用案例擅自互换 JIT/SL，或以新增纯 Go、CGO、标量实现规避 Native 适配；CGO 的 `disable` 决策不适用于该链。Native 修复继续沿用源头命名和 NEON 保底；当前 CPU 支持 SVE 时，重新生成也须添加 `--features=+sve` 的 SVE 生成轮，后续同时保留 NEON/SVE 两条路线与运行时分发条件。下方速查表、案例库和 Plan9 专项排错继续用于其原有代码范围。
+
 **首要依据**：先核对 `$WORK_DIR/reports/devkit-*/` 的扫描建议，再按下方速查表 → 案例库顺序修复。
 
-**Go Plan9 专项引用**：错误涉及 Go 手写汇编指令、操作数、栈帧、参数/返回值或 ABI 时，修复前**必须读取** [共享汇编迁移参考](../references/go-plan9-asm-amd64-to-arm64-reference.md) 的 §2、对应 §6 示例及 §8～§9。实际路径为 `$SKILL_DIR/references/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 是 `go-kunpeng-migration` 根目录。该参考仅补充技术依据，不替代 DevKit/速查表/案例库；规则有冲突时以实际工具链、目标内核官方定义核对，不机械套用。无相关问题时不加载，CGO GAS 汇编不适用。
+**Go Plan9 专项排错**：错误涉及 Go 手写汇编指令、操作数、栈帧、参数/返回值或 ABI 时，先核对 `$WORK_DIR/reports/fix_history.txt` 中阶段 4 的方案、技术依据和风险记录；需补充技术核查时返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 的 4.2.2，由该阶段读取迁移参考并更新修复与验证要求，再继续本阶段编译循环。原有 DevKit/速查表/案例库查询顺序不变，CGO GAS 汇编不适用此分支。
 
 > **修复优先级（两级查询）**：
 > 1. **第1级 — 速查表**：查 [build-error-quickfix.md](references/build-error-quickfix.md)（扁平关键字表，扫描快）；命中则按「修复」列描述修复
@@ -309,7 +320,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 ## 6. 记录修复历史
 
-每次修复后，立即追加记录到修复历史文件：
+每次修复后，立即追加记录到修复历史文件。实际涉及 Native 改造、重新生成或集成变更时，同时续写既有 `source_changes.txt`，保留源文件/入口、JIT/SL 模式、NEON/按需 SVE 产物、生成命令、集成与分发变更和验证状态，供阶段 6 按条件汇总；仅识别或未执行的工作如实记录：
 
 ```bash
 FIX_LOG="$WORK_DIR/reports/fix_history.txt"
@@ -320,7 +331,7 @@ cat >> $FIX_LOG << EOF
 错误摘要：<错误类型，如 "asm: unknown instruction MOVD in foo_arm64.s">
 错误根因：<根因分析，如 "arm64 汇编使用了错误的指令助记符">
 修复操作：<具体修改，如 "在 src/math/foo_arm64.s:23 将 MOVD 改为 MOVD ">
-参考案例：<速查表表名 / migration-cases 案例ID / 共享汇编参考章节，若有>
+参考案例：<速查表表名 / migration-cases 案例ID / 阶段 4 汇编技术核查记录，若有>
 修改文件：<文件路径>
 修改范围：<行号>
 
@@ -331,13 +342,16 @@ EOF
 
 ## 7. 编译成功后收尾
 
+涉及 Native 生成链（JIT/SL）时，先按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 通过工具记录、构建结果及黑盒测试验证实际 Loader/静态调用路径与目标平台行为，不分析生成代码具体逻辑。当前 CPU 支持 SVE 时，后续同时保留并验证 NEON/SVE 两条路线；核对 NEON 保底及“对应 SVE 产物已生成且运行 CPU 支持全部所需特性才选择 SVE”的分发配置，并确认 x86 逻辑未改。将实际重新生成、集成和验证证据及未执行项写入 `fix_history.txt` / `source_changes.txt`；编译成功不能证明性能无劣化。下方 §7.1 继续验证原有手写 Plan9（含其纯 Go 替代），不把工具生成的静态 Native 当作手写汇编；§7.2 通用收尾仍执行。
+
 ### 7.1 Go 汇编专项验证（条件执行）
 
-先读取 `$WORK_DIR/reports/fix_history.txt` 的阶段 4 改造记录并核对实际源码。涉及 Go 汇编迁移（含纯 Go 替代）时，**必须读取** [共享汇编迁移参考](../references/go-plan9-asm-amd64-to-arm64-reference.md) 的 §7～§8；原子/向量补读 §2 对应小节，syscall 补读 §4～§6。
+先读取 `$WORK_DIR/reports/fix_history.txt` 的阶段 4 改造记录并核对实际源码。涉及 Go 汇编迁移（含纯 Go 替代）时，执行阶段 4 记录的验证计划和下列检查；原子、向量、syscall 等专项依据或验证要求缺失时，返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 的 4.2.2 补充技术核查与记录，不跳过适用验证。
 
 - 按项目命令完成 linux/amd64 与 linux/arm64 构建，适用时执行目标平台 `go vet` 的 asmdecl 检查；交叉编译测试二进制不等于执行测试。
-- 在可用的鲲鹏目标机执行单元/差分、边界输入与 amd64 回归测试；原子增加内存序审查与并发压力测试，向量增加尾部和 CPU 回退验证，syscall 增加错误/中断/结构体/runtime 边界验证。
-- 性能关键路径在目标鲲鹏 CPU 上执行基准测试。`-race` 仅作补充，不能保证覆盖全部手写汇编访问。
+- 在可用的鲲鹏目标机执行单元/差分、边界输入与 amd64 回归测试；原子增加内存序审查与并发压力测试，向量增加尾部和 CPU 回退验证，syscall 增加错误/中断/结构体/runtime 边界验证。`-race` 可补充并发验证，但无法覆盖所有手写汇编访问。
+- 按[逐入口验证](../source-migration-scan/references/plan9-operator-workflow.md#阶段-5-及-6)核对本轮匹配结果、已生成候选与实际接入的 ISA。缺少可行的 SVE 候选时返回阶段 4 补齐，包括需要 `WORD` 的版本。
+- 所有迁移入口做功能验证。每个接入的算子候选都必须在同一个真实入口参加性能比较。SVE 候选先执行功能差分、实际分派及链接后指令编码核验，通过后在目标机与基线及其他候选实测。缺少 benchmark 时按入口补齐。未接入的可行 SVE、缺证据或缺目标机的比较均保留“待验证”。确认只有兼容或原子迁移的入口写“无需性能测试”。
 - 分别记录双架构构建、目标机运行、专项验证、性能结果与日志到 `$WORK_DIR/reports/fix_history.txt`，供阶段 6 总结。缺少目标机或未执行的测试标记“待验证”，不得用“交叉编译通过”宣称迁移已完全验证；测试失败则修复后重新构建/验证，无法解决时记录人工介入。
 
 ### 7.2 通用收尾
@@ -365,6 +379,7 @@ file $PROJECT_ROOT/bin/<产物名>
 - [ ] 遇到代码仓权限问题时，已向用户提供本地路径（未在服务器其他目录查找代码仓）
 - [ ] 已查询速查表 / migration-cases 案例库匹配已知问题（两级查询）
 - [ ] 每次修复均已记录到 `fix_history.txt`
+- [ ] 实际发生 Native 变更时，已在既有记录中保留原 JIT/SL 模式、NEON/按需 SVE 改造、重新生成、集成与分发验证证据
 - [ ] 最终编译成功（退出码 0，无 `error:` 行）
 - [ ] 产物架构已确认为 aarch64（`file` 命令验证）
 - [ ] 已提示进行 x86 双架构兼容性验证

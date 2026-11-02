@@ -1,0 +1,5 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+VSHL ${{complement}}, {{word}}.S4, {{low}}.S4
+VUSHR ${{complement}}, {{low}}.S4, {{low}}.S4
+VUSHR ${{split}}, {{word}}.S4, {{high}}.S4

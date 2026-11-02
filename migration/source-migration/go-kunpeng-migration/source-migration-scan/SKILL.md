@@ -108,7 +108,7 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 
 | 问题类型 | 修改级别 | 说明 |
 |----------|---------|------|
-| Go 汇编中使用 x86 专属指令 | **Rule（必须）** | 需为 arm64 提供等价汇编实现或纯 Go 替代 |
+| Go 汇编中使用 x86 专属指令 | **Rule（必须）** | 按 §4.2.2 评估并生成可行的 arm64 性能候选 |
 | CGO 代码中使用 x86 intrinsics（`_mm*` 等） | **Rule（必须）** | 必须用 NEON 替代或架构宏隔离 |
 | CGO 代码中使用 x86 内联汇编 | **Rule（必须）** | 必须用 ARM 等价指令或 GCC 内置函数替代 |
 | CGO 代码引用 x86 专属头文件 | **Rule（必须）** | 必须用架构条件编译保护 |
@@ -119,6 +119,12 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 ## 4.2 源码/构建适配修改
 
 扫描完成后，按以下顺序进行源码与构建配置适配。所有修改须遵循**双架构兼容**原则：修改后 x86 和 kunpeng 均能正常编译，不删除任何原有的 x86 实现。
+
+**先按来源分流（仅在命中时执行）**：核对阶段 2 报告，发现独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，必须读取 [Native 迁移参考](references/native-loader-migration.md) §2～§4。独立 C/C++（含 Native 生成链的非生成源码）限域委托 `cpp-kunpeng-migration`；对 Sonic Native 仅识别是否存在及原 JIT/SL 模式，用于 `asm2arm_tool` 参数选择，所有阶段及委托子任务均不得分析生成的 Native 代码具体逻辑。按固定提交获取工具，所有 Native 产物仅由 `asm2arm_tool` 按原模式生成并集成。Native 以 NEON 保底；当前 CPU 支持 SVE 时，额外使用配套 SVE 输入和 `--features=+sve` 参数生成 SVE，后续同时保留 NEON/SVE 两条路线；运行时该 SVE 产物已生成且 CPU 支持全部所需特性才选择 SVE，否则选择 NEON。来源不明、必需输入或工具缺失时记录阻塞，不把生成物转交手写 Plan9 或 CGO 流程。
+
+**沿用源头代码风格**：本次新增或修改的包、目录、文件、方法、函数、变量和类型均沿用目标项目原有组织与命名。已有 `avx` / `avx2` / `sse` 分层时，在同层增加 `neon` 和按需 `sve`，同一入口对外接口同名；同包架构实现沿用已有内部标识方式，不为迁移强制拆包或重命名无关代码。委托输出、生成模板和集成代码都遵循这一约束。
+
+下列既有 CGO 与手写 Plan9 方法继续用于原有范围；Native 生成链不继承其中的纯 Go 替代或 CGO `SIMD_STRATEGY=disable` 决策，不擅自互换 JIT/SL。委托范围、实际 Native 改造、生成链与模式、重新生成命令及产物、集成与分发变更和未解决项按专用参考记入现有 `fix_history.txt` / `source_changes.txt`，供阶段 5 按来源排错、阶段 6 条件汇总。
 
 > **修改顺序**：
 > 1. 4.2.0-prelude（确定 SIMD/CGO 替代策略）— 须最先完成，读取阶段 2 用户决策
@@ -207,23 +213,23 @@ go_binary(
 
 ### 4.2.2 处理 Go 汇编文件（Rule 级别）
 
-> **Rule（必须）**：Go 汇编文件（`*.s`）是平台特定的，使用 x86 专属指令的汇编文件必须为 arm64 提供等价实现。
+> 阶段 3 确认范围内可达的 x86 汇编业务入口必须在 arm64 上具有等价实现。按构建条件与实际分派核对入口覆盖。
 
-**问题定位**：DevKit 报告给出了使用 x86 专属指令的汇编文件路径和行号。
+在 DevKit 扫描完成后，对已确认迁移的普通 Plan 9 执行[属性图、原子规则及算子生成流程](references/plan9-operator-workflow.md)。同一入口有可达且契约等价的 SSE2、AVX、AVX2、AVX-512 等源向量版本时，优先参考其实际向量工作区域。任何可行的 SVE 方案都必须生成候选，包括从标量源循环归纳的方案。按项目 Go 的实际支持逐形式使用助记符或经独立核验的 `WORD`，接入真实入口并保留适用回退。阶段 5 先验证差分与分派，再按同入口实测选型。
 
 #### 4.2.2.1 Go 汇编迁移方法
 
-**按需必读**：报告或源码核查发现待迁移的 amd64 Go 手写 Plan9 汇编（如 `TEXT ... (SB)`、`*_amd64.s`）时，选择方案或改写前**必须读取** [Go Plan9 汇编迁移参考](../references/go-plan9-asm-amd64-to-arm64-reference.md)。实际路径为 `$SKILL_DIR/references/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 指本子 Skill 上一级的 `go-kunpeng-migration` 目录，不是项目目录。
+**按需必读（阶段 4）**：报告或源码核查发现待迁移的 amd64 Go 手写 Plan9 汇编（如 `TEXT ... (SB)`、`*_amd64.s`）时，选择方案或改写前**必须读取** [Go Plan9 汇编迁移参考](references/go-plan9-asm-amd64-to-arm64-reference.md)。实际路径为 `$SKILL_DIR/source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 指本子 Skill 上一级的 `go-kunpeng-migration` 目录，不是项目目录。阶段 5 反馈需补充技术核查的汇编问题时，也回到本节读取对应内容并更新改造记录。
 
 - 先读取适用范围、§1～§3、§9；手写 arm64 时按 ABI/原子/向量/syscall 场景读取 §4～§6。两种方案均须读取 §7～§8：本阶段完成适配与静态风险核查，记录验证计划；最终双架构编译、运行、专项与性能验证由阶段 5 执行。
-- 先从 `$WORK_DIR/reports/user_decisions.txt` 读取逐项 Go 汇编决策；缺失则回到用户确认流程，不自行假定，不继承 CGO 的 `SIMD_STRATEGY`。用户已确认的方案优先于下方通用建议。
+- 先从 `$WORK_DIR/reports/user_decisions.txt` 读取阶段 3 的确认记录，核对迁移范围和基线路径。Go 汇编独立于 CGO 的 `SIMD_STRATEGY`。已确认范围内按性能优先规则生成候选。
 - 纯 Go 替代仍保留 amd64 能力，并隔离函数声明和实现，避免重复定义。记录文件/函数、方案、风险和验证要求到 `$WORK_DIR/reports/fix_history.txt`，供阶段 5 使用。
 - 仅凭 `.s` 后缀不能判断类型；CGO 的 GNU/GAS 汇编、C 内联汇编、编译器生成汇编不适用该参考。无相关问题时不加载。
 - 仍须遵循“扫描完成 → 读取用户决策和相关参考 → 源码适配”的顺序；参考不替代扫描、确认或目标机验证。
 
 **方法一：创建 arm64 对应的汇编文件**
 
-Go 汇编文件通常通过文件名后缀区分架构（如 `foo_amd64.s` / `foo_arm64.s`）。需为每个 amd64 汇编文件创建对应的 arm64 版本：
+Go 汇编文件可通过架构后缀或构建标签隔离。以业务入口和实际契约组织 arm64 实现，契约一致的多个源变体可共用一个内核。以下是单个入口按文件后缀隔离的示例。
 
 ```
 # 原有文件
@@ -237,7 +243,7 @@ src/math/byteswap_arm64.s   // ARM 汇编实现
 
 **方法二：使用纯 Go 替代**
 
-如果汇编仅用于性能优化，可用纯 Go 实现替代（性能可能下降但保证正确性）：
+可用等价纯 Go 实现作为功能参考、实测基线或运行回退。具体编译隔离如下。
 
 ```go
 // 原有：使用汇编的 byteswap
@@ -258,7 +264,7 @@ func Bswap64(v uint64) uint64 {
 }
 ```
 
-> **迁移建议**：未确认方案时优先推荐纯 Go 替代；执行时遵循阶段 3 的逐项用户决策。上例仅在 arm64 编译，原 amd64 汇编函数的无函数体声明需限制为 amd64，避免与 arm64 的 Go 函数体重复声明。仅在性能关键路径且用户选择手写汇编时使用方法一。
+> 上例仅在 arm64 编译，原汇编函数的无函数体声明须限制为 amd64。对已确认迁移的入口继续生成和测试可行的向量候选，由阶段 5 实测选型。
 
 #### 4.2.2.2 确保 build tags 正确
 
@@ -438,6 +444,8 @@ var size int64 = 0x7FFFFFFF
 
 ## 4.3 修改完整性验证
 
+独立 C/C++ 委托结果先按 [Native 迁移参考](references/native-loader-migration.md) §4～§5 核对修改范围；涉及 Native 生成物时，仅核对工具生成记录、产物存在性、接口声明及构建/分发配置，不分析生成代码逻辑或元数据内部含义。确认 NEON 保底，且当前 CPU 支持 SVE 时已通过工具额外生成并接入 SVE 路线。下方 CGO 残留检查与普通 Plan 9 入口核对各自使用已确认的源码范围，排除 Native 生成物。不能因 JIT 产物没有同名 `_arm64.s` 而改写为手写汇编或纯 Go，也不能因 SL 产物是 `.s` 而手工改写；其完整性由工具记录与后续构建、黑盒测试结果判断。
+
 全部报告条目处理完毕后，执行以下检查，确认没有遗漏：
 
 ### 4.3.1 残留 x86 专属代码检查
@@ -452,16 +460,13 @@ grep -rn '_mm\|_mm256\|_mm512\|__m128\|__m256\|__m512' \
 grep -rn '__asm__\|asm volatile' --include="*.go" $PROJECT_ROOT \
   | grep -v '__x86_64__\|__aarch64__\|#if'
 
-# 检查是否有 amd64 汇编文件缺少 arm64 对应版本
-for f in $(find $PROJECT_ROOT -name "*_amd64.s" -not -path "*/vendor/*"); do
-    arm64_file="${f%_amd64.s}_arm64.s"
-    if [ ! -f "$arm64_file" ]; then
-        echo "缺少 arm64 版本: $f"
-    fi
-done
 ```
 
+普通 Plan 9 按阶段 2 登记的实际入口和已确认范围核对 arm64 的 Go 声明、源文件构建条件、调用路径和回退。对每个源符号标明对应的 arm64 实现、共用的内核或待补证项。实际选中的文件和真实分派由阶段 5 验证。
+
 ### 4.3.2 记录修改清单
+
+本次实际修改、重新生成或集成 Native 时，在既有 `fix_history.txt` / `source_changes.txt` 中保存对应源文件/入口、原模式与命名、NEON/按需 SVE 生成记录、产物路径、集成和分发变更及验证状态；不能只用 diff 统计代替这些证据，也不把仅识别到 Native 记为已改造。
 
 ```bash
 # 将本阶段的所有修改记录到工作目录
@@ -477,7 +482,7 @@ git -C $PROJECT_ROOT diff --stat 2>/dev/null \
 
 - [ ] **4.2.0-prelude** 已读取 `user_decisions.txt` 并确定 `SIMD_STRATEGY`（neon/ksl/disable）
 - [ ] **4.2.1** arm64 构建配置已添加（go mod 环境变量 / Bazel 配置段 / Blade 版本）
-- [ ] **4.2.2** 所有 Go 汇编文件的 x86 专属指令已处理（创建 arm64 版本或纯 Go 替代）
+- [ ] **4.2.2** 已评估迁移范围内各 Plan 9 入口，已生成并接入可行的 SVE 候选，已将候选和基线交给阶段 5。仍待补齐的技术证据随入口记录。
 - [ ] **4.2.3** 所有 CGO 代码中的 x86 intrinsics 已按 `SIMD_STRATEGY` 处理（NEON 替代 / avx2ki 兼容层 / 禁用）
 - [ ] **4.2.4** 所有 CGO 代码中的 x86 内联汇编已用 ARM 等价或 GCC 内置函数替代
 
@@ -491,4 +496,5 @@ git -C $PROJECT_ROOT diff --stat 2>/dev/null \
 
 - [ ] 残留检查通过（`grep` 无遗漏的未保护 x86 代码）
 - [ ] 修改清单已记录到 `$WORK_DIR/reports/source_changes.txt`
+- [ ] 实际发生 Native 变更时，已记录源头风格、原 JIT/SL 模式、NEON/按需 SVE 的改造、重新生成和集成证据
 - [ ] 确认所有修改中 x86 代码路径未被删除（最小侵入原则）

@@ -47,9 +47,11 @@ cp src/math/byteswap_amd64.s src/math/byteswap_arm64.s
 #include "textflag.h"
 ```
 
-**方法二：纯 Go 替代（简单优先）**
+**纯 Go 基线或回退**
 
-1. 删除或保留 amd64 汇编文件（不删除以保持 x86 性能）
+已有可行 SVE 方案时，继续按[算子迁移流程](../../../source-migration-scan/references/plan9-operator-workflow.md)生成和实测。
+
+1. 保留 amd64 汇编文件
 2. 创建跨平台的纯 Go 实现文件（无 build tags 或 `//go:build !amd64`）：
 
 ```go

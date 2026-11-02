@@ -1,0 +1,14 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// Original template implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+
+package {{PACKAGE}}
+
+// {{FUNCTION}} copies min(len(dst), len(src)) bytes into dst with ASCII A-Z
+// mapped to a-z. All other bytes and the remaining destination are preserved.
+// Source and destination must be disjoint or start at the same address.
+//
+//go:noescape
+func {{FUNCTION}}(dst, src []byte)

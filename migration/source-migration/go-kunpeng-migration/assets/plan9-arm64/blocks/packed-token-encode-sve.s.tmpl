@@ -1,0 +1,64 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+ADD $32, {{scratch}}, {{lengths}}
+{{label}}_batch:
+CBZ {{n}}, {{label}}_exit
+MOVD $8, {{lanes}}
+CMP {{n}}, {{lanes}}
+CSEL LO, {{lanes}}, {{n}}, {{lanes}}
+MOVD ZR, {{lane}}
+// SVE: whilelo {{active_p}}.s, {{lane_x}}, {{lanes_x}}
+// SVE: cntp {{lanes_x}}, {{active_p}}, {{active_p}}.s
+// SVE: ld1w { {{e_z}}.s }, {{active_p}}/z, [{{src_x}}]
+// SVE: mov {{a_z}}.d, {{e_z}}.d
+// SVE: and {{a_z}}.s, {{a_z}}.s, #{{literal_index_mask}}
+// SVE: ld1w { {{a_z}}.s }, {{active_p}}/z, [{{table_x}}, {{a_z}}.s, uxtw #2]
+// SVE: lsr {{c_z}}.s, {{e_z}}.s, #{{distance_index_shift}}
+// SVE: and {{c_z}}.s, {{c_z}}.s, #{{distance_index_mask}}
+// SVE: ld1w { {{c_z}}.s }, {{active_p}}/z, [{{dist_x}}, {{c_z}}.s, uxtw #2]
+// SVE: lsr {{b_z}}.s, {{a_z}}.s, #{{literal_shift}}
+// SVE: and {{a_z}}.s, {{a_z}}.s, #{{literal_mask}}
+// SVE: lsr {{d_z}}.s, {{c_z}}.s, #24
+// SVE: lsr {{f_z}}.s, {{c_z}}.s, #16
+// SVE: and {{f_z}}.s, {{f_z}}.s, #0xff
+// SVE: and {{c_z}}.s, {{c_z}}.s, #0xffff
+// SVE: lsr {{e_z}}.s, {{e_z}}.s, #{{extra_shift}}
+// SVE: lsl {{e_z}}.s, {{active_p}}/m, {{e_z}}.s, {{d_z}}.s
+// SVE: orr {{c_z}}.d, {{c_z}}.d, {{e_z}}.d
+// SVE: lsl {{c_z}}.s, {{active_p}}/m, {{c_z}}.s, {{b_z}}.s
+// SVE: orr {{a_z}}.d, {{a_z}}.d, {{c_z}}.d
+// SVE: add {{b_z}}.s, {{b_z}}.s, {{d_z}}.s
+// SVE: add {{b_z}}.s, {{b_z}}.s, {{f_z}}.s
+// SVE: cmphi {{invalid_p}}.s, {{active_p}}/z, {{b_z}}.s, #32
+// SVE: ptest {{active_p}}, {{invalid_p}}.b
+BNE {{fallback}}
+// SVE: st1w { {{a_z}}.s }, {{active_p}}, [{{scratch_x}}]
+// SVE: st1w { {{b_z}}.s }, {{active_p}}, [{{lengths_x}}]
+{{label}}_serialize:
+MOVWU ({{scratch}})({{lane}}<<2), {{code}}
+MOVWU ({{lengths}})({{lane}}<<2), {{length}}
+MOVD $1, {{group}}
+ADD $1, {{lane}}, {{tmp}}
+CMP {{lanes}}, {{tmp}}
+BHS {{label}}_write
+// With fewer than 8 output bytes, commit individual lanes up to the exact capacity boundary.
+CMP $8, {{available}}
+BLO {{label}}_write
+MOVWU ({{scratch}})({{tmp}}<<2), {{shift}}
+LSL {{length}}, {{shift}}, {{shift}}
+ORR {{shift}}, {{code}}, {{code}}
+MOVWU ({{lengths}})({{tmp}}<<2), {{shift}}
+ADD {{shift}}, {{length}}, {{length}}
+MOVD $2, {{group}}
+{{label}}_write:
+{{ORDERED_WRITER}}
+CBZ {{consumed}}, {{label}}_exit
+ADD {{written}}, {{dst}}, {{dst}}
+SUB {{written}}, {{available}}, {{available}}
+ADD {{group}}, {{lane}}, {{lane}}
+SUB {{group}}, {{n}}, {{n}}
+ADD {{group}}<<2, {{src}}, {{src}}
+CMP {{lanes}}, {{lane}}
+BLO {{label}}_serialize
+B {{label}}_batch
+{{label}}_exit:

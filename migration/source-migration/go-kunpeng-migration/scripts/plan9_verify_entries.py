@@ -1,0 +1,647 @@
+#!/usr/bin/env python3
+"""Run functional checks on migrated entries and compare only installed operator variants."""
+
+import argparse
+from collections import defaultdict
+import hashlib
+import json
+from math import comb
+from pathlib import Path
+import re
+import statistics
+import subprocess
+import tempfile
+from plan9_linked import verify_linked
+
+NAME = re.compile(r"[A-Za-z0-9_.-]+")
+TEST = re.compile(r"Test[A-Z0-9_]\w*(?:/[\w.-]+)*")
+BENCH = re.compile(r"Benchmark[A-Z0-9_]\w*(?:/[\w.=-]+)*")
+RESULT = re.compile(r"^(Benchmark\S+?)(?:-\d+)?\s+\d+\s+([\d.eE+-]+)\s+ns/op(?:\s|$)")
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def inside(root, name):
+    target = (root / name).resolve()
+    if not target.is_relative_to(root.resolve()):
+        raise ValueError(f"{name} escapes {root}")
+    return target
+
+
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_variant(root, entry, row, baseline=False):
+    tree = (root / row["tree"]).resolve(strict=True)
+    package = inside(tree, entry["package_dir"])
+    options = row.get("tags", [])
+    check(all(re.fullmatch(r"[A-Za-z0-9_.]+", s) for s in options), "Invalid Go build tag")
+    trace_tags = row.get("dispatch_tags", [])
+    check(
+        isinstance(trace_tags, list)
+        and all(isinstance(t, str) and re.fullmatch(r"[A-Za-z0-9_.]+", t) for t in trace_tags),
+        "Invalid dispatch-only Go build tag",
+    )
+    args = ["-tags=" + ",".join(options)] if options else []
+    variant = dict(
+        id=row["id"],
+        package=package,
+        flags=args,
+        tests=row.get("dispatch_tests", []),
+        components=[],
+        migration="baseline" if baseline else row.get("migration"),
+    )
+    variant["dispatch_flags"] = (
+        ["-tags=" + ",".join(dict.fromkeys(options + trace_tags))] if options or trace_tags else []
+    )
+    check(NAME.fullmatch(variant["id"]), "Invalid candidate ID")
+    if not baseline and row.get("manifest"):
+        path = (root / row["manifest"]).resolve(strict=True)
+        manifest = read(path)
+        check(
+            manifest["entry"] == entry["entry"]
+            and manifest["candidate_id"] == row["id"]
+            and manifest["state"] == "generated",
+            "Manifest belongs to another entry or candidate",
+        )
+        installed = inside(tree, row.get("install_dir", entry["package_dir"]))
+        for name, digest in manifest["outputs"].items():
+            check(
+                sha(inside(installed, name)) == digest,
+                f"Generated candidate is not installed at {installed / name}",
+            )
+        variant.update(
+            components=manifest["components"],
+            encoding=manifest["encoding"]["mode"],
+            manifest=str(path),
+            manifest_sha256=sha(path),
+            reference=manifest["reference"],
+            dispatch=manifest["dispatch"],
+            baseline_description=manifest.get("baseline"),
+            function_id=manifest.get("function_id"),
+            cpg_sha256=manifest.get("cpg_sha256"),
+            object_sha256=manifest["encoding"].get("object_sha256"),
+            features=manifest.get("features", []),
+        )
+        if any(c["kind"] in ("operator", "fusion") for c in variant["components"]):
+            variant["migration"] = "operator"
+            check(variant["tests"], "Record an actual-path dispatch test for an installed operator candidate")
+        else:
+            variant["migration"] = (
+                "atom-only" if any(c["kind"] == "atom" for c in variant["components"]) else "compatibility"
+            )
+    else:
+        check(
+            baseline or row.get("migration") in ("compatibility", "atom-only", "unapplied"),
+            "Specify an installed manifest or a functional-only migration",
+        )
+    return variant
+
+
+def prepare(root, spec):
+    check(spec.get("schema_version") == 1, "Unsupported verification schema")
+    entries = []
+    seen = set()
+    for e in spec["entries"]:
+        key = e["package_dir"], e["entry"]
+        check(key not in seen and e["entry"].strip(), "Use one record per package and real entry")
+        seen.add(key)
+        variants = [load_variant(root, e, v) for v in e["candidates"]]
+        check(variants and len({v["id"] for v in variants}) == len(variants), "Missing or repeated candidate")
+        perf = [
+            v["id"] for v in variants if any(c["kind"] in ("operator", "fusion") for c in v["components"])
+        ]
+        base = load_variant(root, e, e["baseline"], True) if perf else None
+        check(not base or base["id"] not in {v["id"] for v in variants}, "Baseline and candidate IDs collide")
+        check(
+            isinstance(e["tests"], list)
+            and e["tests"]
+            and all(
+                TEST.fullmatch(t)
+                for t in e["tests"] + [t for v in variants + ([base] if base else []) for t in v["tests"]]
+            ),
+            "Provide actual named functional tests",
+        )
+        benches = e.get("benchmarks", []) if perf else []
+        check(
+            not perf
+            or (benches and len(benches) == len(set(benches)) and all(BENCH.fullmatch(b) for b in benches)),
+            "Installed operator variants require named entry benchmarks",
+        )
+        entries.append(
+            dict(
+                entry=e["entry"],
+                package_dir=e["package_dir"],
+                baseline=base,
+                candidates=variants,
+                tests=e["tests"],
+                benchmarks=benches,
+                performance=perf,
+            )
+        )
+    return entries
+
+
+def go_test(go, variant, flags, path):
+    argv = [go, "test", *variant["flags"], *flags, "."]
+    result = subprocess.run(argv, cwd=variant["package"], capture_output=True, text=True)
+    path.write_text(result.stdout + result.stderr, encoding="utf-8")
+    check(result.returncode == 0, f"go test failed; see {path}")
+    return result.stdout
+
+
+def functional(go, variant, names, directory, records):
+    tasks = [(n, variant["flags"]) for n in dict.fromkeys(names)]
+    for n in dict.fromkeys(variant["tests"]):
+        task = (n, variant["dispatch_flags"])
+        if task not in tasks:
+            tasks.append(task)
+    for i, (name, flags) in enumerate(tasks):
+        pattern = "/".join("^" + re.escape(s) + "$" for s in name.split("/"))
+        log = directory / f"{variant['id']}-test-{i}.jsonl"
+        item = {
+            "test": name,
+            "dispatch": name in variant["tests"] and flags == variant["dispatch_flags"],
+            "flags": flags,
+            "log": str(log),
+            "status": "failed",
+        }
+        records.append(item)
+        output = go_test(go, {**variant, "flags": flags}, ["-json", "-count=1", "-run", pattern], log)
+        events = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+        check(
+            any(e.get("Test") == name and e["Action"] == "pass" for e in events),
+            f"Required test did not run to completion: {name}; see {log}",
+        )
+        item["status"] = "passed"
+
+
+def benchmark_groups(names):
+    # Go matches each slash-delimited component separately. Combine siblings
+    # only, so two unrelated paths never turn into a cross-product of workloads.
+    selected = set(names)
+    groups = defaultdict(list)
+    for name in names:
+        parts = name.split("/")
+        if any("/".join(parts[:i]) in selected for i in range(1, len(parts))):
+            continue
+        groups[tuple(parts[:-1])].append(parts[-1])
+    for parent, children in groups.items():
+        prefix = ["^" + re.escape(s) + "$" for s in parent]
+        leaf = "^(" + "|".join(re.escape(s) for s in children) + ")$"
+        yield "/".join([*prefix, leaf]), ["/".join([*parent, child]) for child in children]
+
+
+def measure(go, variant, names, path, logs=None):
+    values = {}
+    groups = list(benchmark_groups(names))
+    for index, (pattern, expected) in enumerate(groups):
+        log = path if len(groups) == 1 else path.with_name(f"{path.stem}-group-{index}{path.suffix}")
+        if logs is not None:
+            logs.append(str(log))
+        output = go_test(go, variant, ["-run", "^$", "-bench", pattern, "-count=1"], log)
+        observed = set()
+        for line in output.splitlines():
+            hit = RESULT.match(line.strip())
+            if hit:
+                # GOMAXPROCS=1 omits the CPU suffix. Preserve an explicitly
+                # selected workload that itself ends in a dash and digits.
+                raw_name = line.split()[0]
+                name = raw_name if raw_name in names else hit[1]
+                chosen = [n for n in expected if name == n or name.startswith(n + "/")]
+                check(len(chosen) == 1, f"Unexpected benchmark workload {name} in {log}")
+                check(name not in values and float(hit[2]) > 0, f"Ambiguous/zero benchmark metric: {line}")
+                observed.update(chosen)
+                values[name] = float(hit[2])
+        check(observed == set(expected), f"Missing named benchmarks in {log}")
+    check(
+        all(any(k == n or k.startswith(n + "/") for k in values) for n in names),
+        f"A selected workload did not produce a measurement in {path}",
+    )
+    return values
+
+
+def compare(left, right):
+    """Paired two-sided sign test. Keep per-workload differences visible."""
+    keys = set(left[0])
+    check(all(set(row) == keys for row in left + right), "Benchmark workloads changed during comparison")
+    results = {}
+    for key in sorted(keys):
+        ratios = [r[key] / l[key] for l, r in zip(left, right)]
+        wins, losses = sum(x < 1 for x in ratios), sum(x > 1 for x in ratios)
+        pairs = wins + losses
+        p = min(1.0, 2 * sum(comb(pairs, i) for i in range(min(wins, losses) + 1)) / 2**pairs)
+        results[key] = {
+            "median_baseline_ns": statistics.median(x[key] for x in left),
+            "median_candidate_ns": statistics.median(x[key] for x in right),
+            "paired_median_ratio": statistics.median(ratios),
+            "p": p,
+            "effect": ("faster" if wins > losses else "slower") if p < 0.05 else "unclear",
+        }
+    return results
+
+
+def dominates(results):
+    effects = {x["effect"] for x in results.values()}
+    return "faster" in effects and "slower" not in effects
+
+
+def verify(go, entry, directory, rounds):
+    directory.mkdir()
+    base, candidates = entry["baseline"], entry["candidates"]
+    tested = {}
+    outcome = {
+        "entry": entry["entry"],
+        "package_dir": entry["package_dir"],
+        "logs": str(directory),
+        "baseline": base["id"] if base else None,
+        "selected": None,
+        "variants": tested,
+    }
+    variants = ([base] if base else []) + candidates
+    for v in variants:
+        row = {
+            k: v[k]
+            for k in (
+                "components",
+                "migration",
+                "manifest",
+                "encoding",
+                "manifest_sha256",
+                "dispatch",
+                "reference",
+                "baseline_description",
+                "function_id",
+                "cpg_sha256",
+                "object_sha256",
+                "features",
+            )
+            if k in v
+        }
+        tested[v["id"]] = row
+        row.update(tests=[], benchmark_logs=[])
+        row["performance"] = "待验证" if v is base or v["id"] in entry["performance"] else "无需性能测试"
+        try:
+            functional(go, v, entry["tests"], directory, row["tests"])
+            if v.get("manifest"):
+                row["linked_encoding"] = verify_linked(go, v, directory)
+            row["functional"] = "passed"
+        except (ValueError, OSError) as exc:
+            row.update(functional="failed", reason=str(exc))
+    if not base or tested[base["id"]]["functional"] != "passed":
+        return outcome
+    active = [base] + [
+        v for v in candidates if v["id"] in entry["performance"] and tested[v["id"]]["functional"] == "passed"
+    ]
+    if len(active) == 1:
+        return outcome
+    data = defaultdict(list)
+    try:
+        for i in range(rounds):
+            order = active[i % len(active) :] + active[: i % len(active)]
+            for v in order:
+                data[v["id"]].append(
+                    measure(
+                        go,
+                        v,
+                        entry["benchmarks"],
+                        directory / f"{v['id']}-bench-{i}.txt",
+                        tested[v["id"]]["benchmark_logs"],
+                    )
+                )
+        contenders = []
+        for v in active[1:]:
+            ident = v["id"]
+            differences = compare(data[base["id"]], data[ident])
+            tested[ident].update(performance="已测未采用", measurements=differences)
+            if dominates(differences):
+                contenders.append(ident)
+        winner = base["id"]
+        if contenders:
+            # Prefer an observed workload improvement with no measured regression.
+            # If several candidates qualify, compare them on the same paired rounds.
+            winner = contenders[0]
+            for ident in contenders[1:]:
+                if dominates(compare(data[winner], data[ident])):
+                    winner = ident
+        tested[base["id"]]["performance"] = "已采用" if winner == base["id"] else "已测未采用"
+        tested[winner]["performance"] = "已采用"
+        outcome["selected"] = winner
+    except (ValueError, OSError) as exc:
+        outcome["reason"] = str(exc)
+        for v in active:
+            tested[v["id"]]["performance"] = "待验证"
+    return outcome
+
+
+MIGRATIONS = {
+    "baseline": "性能基线",
+    "operator": "算子已接入",
+    "atom-only": "仅原子迁移",
+    "compatibility": "仅兼容迁移",
+    "unapplied": "仅命中未应用",
+}
+
+
+def omissions(results, path):
+    """Join installed match IDs to the same CPG, including fused constituents."""
+    doc = read(path)
+    check(
+        doc.get("schema_version") == 1
+        and isinstance(doc.get("matches"), list)
+        and isinstance(doc.get("gaps"), list),
+        f"Invalid phase 4 match inventory: {path}",
+    )
+    cpg = doc.get("cpg_sha256")
+    check(
+        isinstance(cpg, str) and re.fullmatch(r"[a-f0-9]{64}", cpg),
+        f"Supply the match inventory from plan9_pipeline.py for {path}",
+    )
+    applied = set()
+    sve_applied = set()
+    sve_footprints = []
+    for entry in results["entries"]:
+        for row in entry["variants"].values():
+            digest = row.get("cpg_sha256")
+            if not digest and row.get("manifest") and row.get("manifest_sha256"):
+                old = Path(row["manifest"])
+                if old.is_file() and sha(old) == row["manifest_sha256"]:
+                    digest = read(old).get("cpg_sha256")
+            if digest == cpg:
+                for component in row.get("components", []):
+                    ident = component.get("match_id")
+                    if ident:
+                        applied.add(ident)
+                        if component.get("isa") == "sve":
+                            sve_applied.add(ident)
+                            sve_footprints.append(set(component.get("instructions", [])))
+    members = {}
+    families = {m["id"]: m["family"] for m in doc["matches"]}
+    for m in doc["matches"]:
+        if m["id"] in applied:
+            fused = m.get("fusion", {}).get("members", [])
+            if fused:
+                members[m["id"]] = [families.get(f, f) for f in fused]
+                applied.update(fused)
+                if m["id"] in sve_applied:
+                    sve_applied.update(fused)
+    records = []
+    for m in doc["matches"]:
+        instructions = set(m.get("instructions", []))
+        has_sve = any(t.get("isa") == "sve" for t in m.get("templates", []))
+        if has_sve:
+            if m["id"] in sve_applied or any(instructions and instructions <= part for part in sve_footprints):
+                continue
+            application = "SVE 待接入" if m["status"] == "matched" else "SVE 待补匹配证据"
+        else:
+            if m["id"] in applied:
+                continue
+            application = "已命中未接入" if m["status"] == "matched" else "待补匹配证据"
+        records.append(
+            {
+                "function_id": m["function_id"],
+                "region": m.get("blocks", []),
+                "match_id": m["id"],
+                "operator": m["family"],
+                "scope": m["scope"],
+                "status": "待验证",
+                "application": application,
+                "reason": m.get("reason"),
+                "requirements": m.get("requirements", []),
+                "evidence": m.get("evidence", []),
+                "performance": "待验证" if has_sve else "无需性能测试",
+            }
+        )
+    for gap in doc["gaps"]:
+        excluded = gap.get("status") in {"not_applicable", "inapplicable", "rejected"}
+        records.append(
+            {
+                "function_id": gap["function_id"],
+                "region": [gap["region_id"]] if gap.get("region_id") else [],
+                "operator": gap.get("family"),
+                "status": "不适用" if excluded else "待验证",
+                "application": "未接入",
+                "reason": gap["reason"],
+                "requirements": gap.get("requirements", []),
+                "evidence": gap.get("evidence", []),
+                "performance": "无需性能测试" if excluded else "待验证",
+            }
+        )
+    return {
+        "source": str(path.resolve()),
+        "sha256": sha(path),
+        "cpg_sha256": cpg,
+        "records": records,
+        "fused_operators": members,
+    }
+
+
+def with_matches(results, paths):
+    # A later proof inventory for the same graph supersedes its earlier review.
+    by_graph = {x["cpg_sha256"]: x for x in results.get("match_inventories", [])}
+    for path in paths:
+        item = omissions(results, path)
+        by_graph[item["cpg_sha256"]] = item
+    return {**results, "match_inventories": list(by_graph.values())}
+
+
+def region_name(part):
+    groups = defaultdict(list)
+    for ins in part.get("instructions", []):
+        location, sep, offset = ins.rpartition("/i")
+        groups[location if sep and offset.isdigit() else ins].extend(
+            [int(offset)] if sep and offset.isdigit() else []
+        )
+    regions = []
+    for loc, offsets in groups.items():
+        intervals = []
+        for n in sorted(set(offsets)):
+            if intervals and intervals[-1][1] == n - 1:
+                intervals[-1][1] = n
+            else:
+                intervals.append([n, n])
+        spans = ",".join(str(a) if a == b else f"{a}–{b}" for a, b in intervals)
+        regions.append(loc + ("/i" + spans if spans else ""))
+    return ", ".join(regions)
+
+
+def report(results):
+    def line(values):
+        return (
+            "| " + " | ".join(str(v or "—").replace("|", "&#124;").replace("\n", " ") for v in values) + " |"
+        )
+
+    lines = [
+        line(
+            (
+                "真实入口",
+                "候选及应用",
+                "源区域",
+                "算子 / 范围",
+                "ISA / 发码 / 分派",
+                "功能",
+                "基线及同入口实测",
+                "结论",
+                "证据及日志",
+            )
+        ),
+        "|" + "---|" * 9,
+    ]
+    members = {
+        (item["cpg_sha256"], k): v
+        for item in results.get("match_inventories", [])
+        for k, v in item.get("fused_operators", {}).items()
+    }
+    for entry in results["entries"]:
+        for ident, row in entry["variants"].items():
+            components = row.get("components", [])
+            kind = row.get("migration") or (
+                "baseline"
+                if ident == entry.get("baseline")
+                else "operator"
+                if any(p.get("kind") in ("operator", "fusion") for p in components)
+                else "atom-only"
+                if any(p.get("kind") == "atom" for p in components)
+                else "compatibility"
+            )
+            samples = [
+                f"{k} {d['median_baseline_ns']:g} → {d['median_candidate_ns']:g} ns/op"
+                for k, d in row.get("measurements", {}).items()
+            ]
+            baseline = entry.get("baseline")
+            comparison = " · ".join(v for v in (baseline, row.get("baseline_description"), *samples) if v)
+            checks = row.get("tests", [])
+            dispatch = [t["test"] for t in checks if t["dispatch"] and t["status"] == "passed"]
+            logs = [row.get("manifest"), entry.get("logs")]
+            if row.get("linked_encoding"):
+                logs.append(row["linked_encoding"]["log"])
+            if checks:
+                logs.extend(t["log"] for t in checks if t["dispatch"])
+            if row.get("benchmark_logs"):
+                logs.append(row["benchmark_logs"][0])
+            evidence = " · ".join(dict.fromkeys(str(x) for x in logs if x))
+            for part in components or [{}]:
+                operator = part.get("operator_id") or part.get("rule_id") or part.get("template_id")
+                scope = part.get("coverage", {}).get("kind") or part.get("scope")
+                if fused := members.get((row.get("cpg_sha256"), part.get("match_id"))):
+                    operator += " (" + " + ".join(fused) + ")"
+                encoding = part.get("encoding")
+                if isinstance(encoding, dict):
+                    encoding = encoding.get("kind") or encoding.get("mode")
+                if not encoding and row.get("encoding"):
+                    encoding = ("宿主发码 " if len(components) > 1 else "") + row["encoding"]
+                implementation = [part.get("isa", "").upper(), encoding]
+                coverage = part.get("coverage", {})
+                if coverage.get("kind") == "mixed-encoder-loop":
+                    implementation[0] = "SVE 查表/码字准备 + 标量顺序写出"
+                    scope = " → ".join(coverage["parts"])
+                    resume = coverage.get("consumption", {}).get("resume")
+                    if resume:
+                        scope += " · " + resume
+                    if part.get("width_fallback"):
+                        scope += " · 超宽续跑 " + part["width_fallback"]
+                elif coverage.get("kind") == "guarded-prefix-window":
+                    scope = f"内部首差扫描 · 按 {coverage['consumption']['round_down_to']} 字节源块重放"
+                if vector := part.get("source_vector"):
+                    scope = " · ".join(filter(None, (scope, "源向量依据 " + vector["reason"])))
+                if part.get("kind") in {"operator", "fusion"}:
+                    implementation.append("已实测分派 " + ", ".join(dispatch) if dispatch else "分派待验证")
+                classification = MIGRATIONS[kind] if kind in MIGRATIONS else kind
+                if part.get("kind") == "atom" and kind == "operator":
+                    classification = "同入口的原子迁移"
+                lines.append(
+                    line(
+                        (
+                            entry["package_dir"] + "/" + entry["entry"],
+                            ident + " · " + classification,
+                            region_name(part) or row.get("function_id"),
+                            " · ".join(filter(None, (operator, scope, part.get("match_id")))),
+                            " · ".join(filter(None, implementation)),
+                            row["functional"],
+                            comparison if row["performance"] != "无需性能测试" else None,
+                            " · ".join(
+                                filter(None, (row["performance"], row.get("reason") or entry.get("reason")))
+                            ),
+                            evidence,
+                        )
+                    )
+                )
+    for inventory in results.get("match_inventories", []):
+        for m in inventory["records"]:
+            missing = ", ".join(m.get("requirements", []))
+            source = m["function_id"] + (" · " + ", ".join(m["region"]) if m["region"] else "")
+            lines.append(
+                line(
+                    (
+                        m["function_id"],
+                        m["application"],
+                        source,
+                        " · ".join(filter(None, (m.get("operator"), m.get("scope"), m.get("match_id")))),
+                        None,
+                        None,
+                        m["performance"],
+                        " · ".join(filter(None, (m["status"], m.get("reason"), missing))),
+                        " · ".join([inventory["source"], *m.get("evidence", [])[:3]]),
+                    )
+                )
+            )
+    return "\n".join(lines)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("action", choices=["plan", "run", "report"])
+    p.add_argument("--spec", required=True, type=Path)
+    p.add_argument("--output", type=Path, help="New result directory for run")
+    p.add_argument("--go", default="go")
+    p.add_argument("--rounds", type=int, default=10)
+    p.add_argument(
+        "--matches",
+        type=Path,
+        action="append",
+        default=[],
+        help="Phase 4 plan9_pipeline.py match JSON; repeat for additional graphs",
+    )
+    a = p.parse_args()
+    try:
+        if a.action == "report":
+            print(report(with_matches(read(a.spec), a.matches)))
+            return
+        entries = prepare(a.spec.resolve().parent, read(a.spec))
+        if a.action == "plan":
+            check(not a.matches, "--matches is accepted by run and report")
+            print(json.dumps(entries, ensure_ascii=False, indent=2, default=str))
+            return
+        check(a.output and 6 <= a.rounds <= 100, "run needs --output and 6–100 paired samples")
+        a.output.mkdir(parents=True, exist_ok=False)
+        results = []
+        output = a.output / "results.json"
+        for i, e in enumerate(entries):
+            results.append(verify(a.go, e, a.output / f"entry-{i}", a.rounds))
+            with tempfile.NamedTemporaryFile(mode="w", dir=a.output, encoding="utf-8", delete=False) as f:
+                document = {"schema_version": 1, "spec_sha256": sha(a.spec), "entries": results}
+                if i == len(entries) - 1:
+                    document = with_matches(document, a.matches)
+                json.dump(document, f, ensure_ascii=False, indent=2)
+            Path(f.name).replace(output)
+        failed = any(
+            v["functional"] == "failed" or v["performance"] == "待验证"
+            for entry in results
+            for v in entry["variants"].values()
+        )
+        if failed:
+            p.exit(1, f"See functional or performance gaps in {output}\n")
+    except (ValueError, OSError, TypeError, KeyError) as exc:
+        p.exit(2, str(exc) + "\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,28 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+MOVD ZR, {{index}}
+VEOR {{partial}}.B16, {{partial}}.B16, {{partial}}.B16
+{{label}}_vector:
+    SUB {{index}}, {{n}}, {{value}}
+    CMP $4, {{value}}
+    BLO {{label}}_reduce
+    ADD {{index}}<<2, {{data}}, {{value}}
+    VLD1 ({{value}}), [{{vector}}.S4]
+    VUMAX {{vector}}.S4, {{partial}}.S4, {{partial}}.S4
+    ADD $4, {{index}}, {{index}}
+    B {{label}}_vector
+{{label}}_reduce:
+    VEXT $8, {{partial}}.B16, {{partial}}.B16, {{vector}}.B16
+    VUMAX {{vector}}.S4, {{partial}}.S4, {{partial}}.S4
+    VEXT $4, {{partial}}.B16, {{partial}}.B16, {{vector}}.B16
+    VUMAX {{vector}}.S4, {{partial}}.S4, {{partial}}.S4
+    VMOV {{partial}}.S[0], {{maximum}}
+{{label}}_scan:
+    CMP {{n}}, {{index}}
+    BHS {{label}}_done
+    MOVWU ({{data}})({{index}}<<2), {{value}}
+    CMPW {{value}}, {{maximum}}
+    CSELW HS, {{maximum}}, {{value}}, {{maximum}}
+    ADD $1, {{index}}, {{index}}
+    B {{label}}_scan
+{{label}}_done:

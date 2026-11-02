@@ -13,12 +13,13 @@ metadata:
 - **双架构兼容**：所有修改必须使项目**同时**支持 x86（amd64）和 鲲鹏架构（arm64）编译。通过 Go build tags（`//go:build arm64` / `//go:build amd64`）或构建系统约束（Bazel `select()` / Make `ifeq`）区隔，**不破坏原有 x86 能力**
 - **最小侵入**：优先修改构建配置而非源码；纯 Go 代码原生跨平台，通常无需修改；源码修改必须有 build tags 保护
 - **CGO 重点关注**：Go 代码本身跨平台，但 CGO（`import "C"`）调用的 C 库和 C 代码是迁移核心痛点——需确保 C 依赖有 ARM 版本、C 代码有架构隔离
-- **Go 汇编需 arm64 实现或纯 Go 替代**：Go 手写汇编是平台特定的，需为 arm64 提供等价实现；保留原 amd64 能力并隔离声明/实现，避免重复定义
+- **普通 Go Plan 9 汇编迁移以目标机性能优化为第一优先级**。存在此类源码时，按迁移范围逐入口评估向量化，已有可编译实现也要作为基线评估。凡能等价实现且符合目标 SVE 特性的区域，必须生成 SVE 候选、接入真实入口并做功能验证和同入口实测比较。使用项目 Go 支持的助记符，缺少实际形式时直接使用经独立编码核验的 `WORD`。不得因维护成本、发码形式、一般性改造风险或静态收益预判省略候选或测试。语义等价、ABI、访存边界、CPU 特性分派及回退是实现与验证条件。
 - **非侵入式工作目录**：所有临时产物放到项目目录之外的专用工作目录，不污染源码树
 - **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主编排在阶段 3 统一提问
 - **一次性信息收集**：所有需要用户提供的信息**在阶段 3 一次性问清楚**，不在后续流程中反复打断用户
 - **子仓库优先**：存在私有模块依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
-- **Go Plan9 参考按需加载**：[共享汇编迁移参考](references/go-plan9-asm-amd64-to-arm64-reference.md) 由阶段 2 做风险评估、阶段 4 的 4.2.2 在改写前必读、阶段 5 在专项排错/验证时读取；主控启动不加载全文。路径基于 `SKILL_DIR`（本目录），各阶段直接读取单一来源。
+- **普通 Plan 9 的算子迁移**按[代码属性图与规则工作流](source-migration-scan/references/plan9-operator-workflow.md)执行。阶段 2 登记源码、入口和现有性能基线，阶段 3 确认迁移范围，阶段 4 在 DevKit 扫描后生成和接入候选，阶段 5 验证全部迁移入口并实测算子候选，阶段 6 记录选型及未完成项。
+- **Go Plan9 参考由阶段 4 按需加载**：汇编迁移参考归属 [源码迁移扫描与适配](source-migration-scan/SKILL.md)，由其 4.2.2 在选择方案或改写前读取；主控启动和阶段 2 不加载全文，阶段 5 使用阶段 4 的改造记录与验证计划，需要补充技术核查时返回 4.2.2。
 
 ---
 
@@ -130,11 +131,17 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 ---
 
-## 阶段 2：依赖分析与 Kunpeng 兼容性探测（子 agent）
+## 阶段 2：依赖分析与 Kunpeng 静态兼容性评估（子 agent）
 
-> 以子 agent 模式执行 [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md)（`description: "阶段2-依赖分析与ARM兼容性探测"`）；调起方式、路径变量传入、子 agent 边界统一见文末「调起约定与跨助手适配」。冲突项写入 `$WORK_DIR/reports/stage_2_pending_items.md`；命中 `kunpeng_confirmed.md` 的依赖写入 `$WORK_DIR/reports/stage_2_switch_list.md` 待切换清单（格式见「子 agent 待确认项输出契约」），**不在本阶段提问**。
+> 以子 agent 模式执行 [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md)（`description: "阶段2-依赖分析与ARM静态兼容性评估"`）；调起方式、路径变量传入、子 agent 边界统一见文末「调起约定与跨助手适配」。冲突项写入 `$WORK_DIR/reports/stage_2_pending_items.md`；命中 `kunpeng_confirmed.md` 的依赖写入 `$WORK_DIR/reports/stage_2_switch_list.md` 待切换清单（格式见「子 agent 待确认项输出契约」），**不在本阶段提问**。
 
-**本阶段目标**：全面分析项目所有外部依赖（Go 模块依赖 + CGO 的 C 依赖 + Go 汇编 + 预编译二进制），评估每个依赖的 Kunpeng 兼容性，输出依赖分析报告，并输出待确认项清单与待切换清单。
+**本阶段目标**：依据已有文件和只读元数据，静态评估项目外部依赖（Go 模块依赖 + CGO 的 C 依赖）的 Kunpeng 兼容性，输出依赖分析报告、待确认项清单与待切换清单；证据不足可保留“未知/待验证”，不以编译或运行成功作为阶段完成条件。
+
+**阶段 2 执行边界**：必须将 [依赖分析的执行边界](dependency-analysis/SKILL.md#阶段-2-执行边界强制独立调用同样适用) 一并传入子 agent：仅静态分析和报告，不执行任何临时构建、编译、链接、代码生成、测试或运行探针，不通过脚本、其他 Skill 或子 agent 间接执行；在 `/tmp`、工作目录或源码副本中操作也不例外。缺证据时记录后续阶段待办，不提前调用阶段 4/5 子流程补齐结论。主编排收到报告后检查未验证项与越界披露，再进入阶段 3。
+
+核对实际选用的模块、vendor 和 replace 路径；独立 C/C++ 按原流程记录。对 Sonic Native 仅记录是否存在，通过目录结构和文件名判断 JIT/SL 模式，不读取任何代码，用于后续 `asm2arm_tool` 参数选择。存在 Sonic Native 时，本阶段，仅检查 LLVM 是否需要下载、已有 LLVM/Clang 的版本与定制工具链来源等准备条件；不读取和验证任何native代码内容。结果写入依赖分析报告，需用户决策的准备项写入待确认清单，阶段 3 统一告知。
+
+**Native 识别后的出口**：一旦确认存在 Sonic Native，直接记录“转换/生成归属：阶段 4 `asm2arm_tool`；阶段 2 已停止实现分析”，将其实现与生成物排除出后续通用内容扫描。仅从已有生成配置和非生成绑定声明确定模式；不足则填“未知”，交阶段 3/4 处理，不追查 Native/Loader 实现或转换可行性。
 
 **阶段 2 完成后**：读取待确认项清单与待切换清单，进入阶段 3（待确认项在阶段 3 统一提问，待切换清单在阶段 3.4 经用户确认后切换）。
 
@@ -144,11 +151,11 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 |---|---|
 | CGO 依赖的私有 C 库无 Kunpeng 预编译包 | `"libXXX（CGO 依赖）无 Kunpeng 版本，如何处理？"` 选项：从源码编译 / 提供已有包路径 / 禁用 CGO 该模块 |
 | vendor 目录中存在 x86 预编译 .so/.a | `"vendor/xxx/libarch.so 为 x86_64 架构，如何处理？"` 选项：替换为 arm64 版本 / 从源码编译 / 移除 |
-| Go 汇编文件仅有 amd64 实现 | `"foo_amd64.s 仅有 amd64 实现，缺少 arm64 版本，如何处理？"` 选项：手写 arm64 汇编 / 使用纯 Go 替代实现 / 禁用该功能 |
+| Go 汇编文件仅有 amd64 实现 | 确认可迁移的入口和可用基线。纳入范围的入口在阶段 4 按性能优先规则评估并生成候选 |
 | CGO 代码中使用 x86 AVX intrinsics | `"CGO 代码中使用 AVX intrinsics，ARM 如何替代？"` 选项：使用 NEON 替代 / 使用鲲鹏加速库 KSL / 禁用 SIMD 优化 |
 | 私有 Go 模块仓库不确定是否支持 arm64 | `"@xxx/privatelib 是否支持 arm64 编译？"` 选项：可用 / 不确定请等待 / 跳过 |
 | 依赖版本冲突（项目需求 A.B，Kunpeng 环境只有 A'.B'） | `"XXX 项目需求版本 A.B，Kunpeng 环境已有 A'.B'，如何处理？"` 选项：使用 A'.B' / 升级 / 中止 |
-| 所有依赖均已确认 | 追加一条"确认开始迁移"总项 |
+| 静态分析完成且无待决策项（允许保留待验证项） | 追加一条"确认开始迁移"总项，不要求先编译验证 |
 
 ---
 
@@ -166,6 +173,8 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 ```
 
 合并去重后形成统一待确认清单。每条待确认项含 `id`、`category`（环境检测 / 依赖分析）、`question`、`options`。
+
+**Sonic Native 告知（存在时必须）**：读取阶段 2 依赖分析报告，在提问前向用户说明已识别的 JIT/SL 路径、LLVM 是否需要下载及 Clang 版本/工具链准备情况，并明确“阶段 2 未对 Sonic Native 运行环境进行整体验证，后续由 `asm2arm_tool` 按原模式生成并进行构建和运行验证；当前 CPU 支持 SVE 时，将同时生成并接入 NEON、SVE 两条路线”。需用户决策的准备项合并到本阶段既有提问中。
 
 ### 3.2 向用户提问（强制）
 
@@ -201,6 +210,8 @@ options:
 
 > **分支切换必须用户确认**：清单记录的 ARM 分支未必与当前项目实际一致，切错会导致编译错误极难排查、迁移成本陡增——未获用户逐项确认不得执行任何切换命令。切换在阶段 3 末尾完成，阶段 4 不再涉及分支切换。
 
+普通 Plan 9 随已确认的迁移范围交接真实入口、可用基线和 SVE 实测环境。阶段 3 的范围确认同时授权该范围内按全局规则生成并验证候选。缺少 SVE 助记符时直接发 `WORD`，无需单独确认。
+
 **校验通过后**，阶段 3 结束，进入阶段 4。
 
 ---
@@ -210,6 +221,8 @@ options:
 > **必须立即读取文件 `source-migration-scan/SKILL.md` 获取完整执行步骤。**
 
 **本阶段目标**：先运行 DevKit 扫描发现源码 x86 专属问题，**扫描结束后**再根据报告结果完成构建系统配置适配与源码修改。
+
+涉及独立 C/C++ 或 Native 生成物时，扫描后按 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §2～§4 完成限域委托；仅涉及 Native 生成链时，遵循源头代码风格并保持原 JIT/SL 模式，仅通过 `asm2arm_tool` 生成 Native 产物，不分析生成代码具体逻辑。保留 NEON 路线；当前 CPU 支持 SVE 时添加工具的 SVE 参数，额外生成并接入 SVE 路线，将实际重新生成和集成证据写入既有 `fix_history.txt` / `source_changes.txt`。其余 CGO、手写 Plan9 及构建适配继续使用原流程。
 
 > **硬性约束（严格串行，不可并行）**：
 >
@@ -240,6 +253,8 @@ options:
 - **ARM 原生编译**：在鲲鹏服务器上直接 `go build`（GOARCH=arm64 原生）
 - **交叉编译**：在 x86 上 `GOOS=linux GOARCH=arm64 go build`（纯 Go 可直接交叉编译；CGO 需 C 交叉编译器）
 
+涉及独立 C/C++ 或 Native 生成链（JIT/SL）的错误，先按阶段 4 的来源记录和 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §5 回到对应委托或生成步骤，并续写实际改造、重新生成和集成证据；下方通用错误修复不得撤销该分流、擅自切换生成模式或以性能降级绕过问题。
+
 **错误修复优先级（两级查询，详见 sourcecode-build-verify/SKILL.md 5.2/5.5 节）**：
 - **第1级**：查 [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md) 速查表（扁平关键字表，扫描快），命中则按「修复」列描述修复
 - **第2级**：速查表未命中时，查 [migration-cases/](sourcecode-build-verify/references/migration-cases/) 案例库（generic/version/project 路由索引 → 详细案例，结构化教案兜底），命中则按案例修复；**每次查询须在交互界面输出醒目标识**（格式见 sourcecode-build-verify/SKILL.md 5.5 节）
@@ -260,6 +275,8 @@ options:
 - 阶段 5 编译成功且适用专项验证通过 → 正常生成完整总结报告
 - 编译成功但目标机验证未执行 → 生成包含“待验证”状态、未执行项和后续要求的总结，不宣称迁移已完全验证；专项失败未解决不满足正常完成条件
 
+仅当本次实际发生 Native 源码改造、重新生成或集成变更时，按阶段 6 子 Skill 的条件报告要求汇总对应证据；只有识别记录或无需修改时不伪造 Native 改造结果。
+
 **报告保存路径**：`$WORK_DIR/reports/migration_summary_report.md`
 **patch 保存路径**：`$WORK_DIR/reports/migration.patch`（排除二进制文件）
 
@@ -274,7 +291,7 @@ options:
 | 子模块 | 入口文件 | 用途 |
 |----------|----------|------|
 | `environment-prepare` | [environment-prepare/SKILL.md](environment-prepare/SKILL.md) | 阶段 1 子 Skill：环境检测与编译环境准备（Go 工具链、CGO C 编译器、构建工具，含输入/输出契约、待确认项格式） |
-| `dependency-analysis` | [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md) | 阶段 2 子 Skill：依赖分析与 Kunpeng 兼容性探测（go.mod 依赖、CGO C 依赖、Go 汇编、vendor 预编译二进制，含输入/输出契约、待确认项/待切换清单格式） |
+| `dependency-analysis` | [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md) | 阶段 2 子 Skill：依赖分析与 Kunpeng 静态兼容性评估（go.mod 依赖、CGO C 依赖、Go 汇编、vendor 预编译二进制，含输入/输出契约、待确认项/待切换清单格式） |
 | `source-migration-scan` | [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md) | 阶段 4 子 Skill：源码迁移扫描与适配（DevKit `-s go` 扫描、Go 汇编迁移、CGO x86 代码适配、build tags 补全、平台特定代码处理） |
 | `sourcecode-build-verify` | [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md) | 阶段 5 子 Skill：编译验证与循环修复（go build 交叉编译/原生编译、build-error-quickfix 速查表、migration-cases 案例库） |
 | `migration-summary` | [migration-summary/SKILL.md](migration-summary/SKILL.md) | 阶段 6 子 Skill：迁移总结报告生成与 patch 导出（含各阶段时长统计、修改文件清单、重要提示、patch 生成排除二进制） |
@@ -290,6 +307,8 @@ options:
 ### 子 agent 调起语义
 
 主编排读取对应子 Skill 的 SKILL.md，把已知的三个路径变量（`PROJECT_ROOT` / `WORK_DIR` / `SKILL_DIR`）传入后，**作为提示词拉起一个独立上下文的子 agent 执行**。子 agent 在自己的上下文里完成检测/分析，把报告与待确认项写入中间文件，最终向主编排返回摘要。
+
+**阶段 2 派发限定**：任务目标必须写明“仅执行阶段 2 静态依赖分析，遵守该子 Skill 的执行边界；未知项写报告，完成即返回”。不得给阶段 2 子 agent 派发“确保编译通过”“验证工具链可用”或“修复直到成功”等阶段 4/5 目标。后续参考中的命令即使已被读取，也不构成本阶段的执行授权。
 
 **子 agent 边界（重要）**：子 agent **不向用户提问**--所有需用户决策的项一律按「子 agent 待确认项输出契约」写入中间文件，由主编排在阶段 3 统一提问。这条边界是阶段 1、2 的核心约束：避免子 agent 在独立上下文里打断用户、也避免主编排漏收待确认项。正文各阶段不再重复此约束，统一以本节为准。
 
