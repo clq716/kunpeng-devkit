@@ -53,6 +53,8 @@ rg --files "$PROJECT_ROOT" -g '*.c' -g '*.cc' -g '*.cpp' -g '*.cxx' -g '*.h' -g 
 
 ## 3. 远程获取工具与独立构建
 
+**阶段门控**：本节获取、构建与功能核实仅在阶段 4 或阶段 5 按来源返回修复时执行。阶段 2 只读取工具链版本/来源要求并查询已有安装信息，不执行本节命令，也不通过最小 C/Go/汇编样例、`go-frame` 编译探针或临时链接验证功能；无法确认时记录“待阶段 4 准备/阶段 5 验证”。读取本参考不代表可以提前执行后续阶段。
+
 工具来自 [BoostKit sonic 的 asm2arm_tool](https://gitcode.com/boostkit/sonic/tree/f5427d00284373ef9cc2930e7579143f67e4eadb/tools/asm2arm_tool)，从 `https://gitcode.com/boostkit/sonic.git` 按固定提交 `f5427d00284373ef9cc2930e7579143f67e4eadb` 获取到 `$WORK_DIR/downloads/`，不跟随浮动分支。Skill 只保留获取和调用说明，不携带工具源码、校验清单或构建产物。保留下载仓库中的上游 README、Apache-2.0 LICENSE 和源码声明，不修改上游工具。
 
 工具输入是 **ARM64 汇编**，不会把 x86 指令或 C/C++ 算法自动迁移到 ARM。Clang 仅用于准备该工具的中间输入，不能作为 Native 产物的替代生成流程；最终 Native 机器码、静态汇编及元数据均由 `asm2arm_tool` 生成。上游 README 包含完整 Sonic 仓库的构建/测试说明；本流程使用以下独立构建和参数化调用，不直接运行上游批量生成脚本。该脚本有固定目录假设，并同时生成 JIT/SL 多种模式，不能直接套用目标项目。

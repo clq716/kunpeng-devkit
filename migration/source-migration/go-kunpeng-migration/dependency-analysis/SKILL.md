@@ -12,6 +12,16 @@ metadata:
 >
 > **子 agent 边界**：子 agent **不向用户提问**，检测到的依赖冲突项按「子 agent 待确认项输出契约」写入 `$WORK_DIR/reports/stage_2_pending_items.md`；命中 `kunpeng_confirmed.md` 的依赖写入 `$WORK_DIR/reports/stage_2_switch_list.md` 待切换清单，由主编排在阶段 3 统一处理。
 
+### 阶段 2 执行边界（强制，独立调用同样适用）
+
+本阶段只做**静态分析、现有元数据查询和报告输出**。“兼容性探测”“需检查”“需编译”等表述只表示待判定项或后续工作，不授权执行构建验证。此边界同样适用于本阶段读取的参考、脚本及委托任务。
+
+- **允许**：读取已有源码、依赖声明、生成配置和阶段 1 报告；枚举文件；用 `file` 查询现有二进制类型；查询已安装工具的路径和版本（如 `clang --version`、`llvm-config --version`）。Go 版本/环境查询均须设置 `GOTOOLCHAIN=local`（如 `GOTOOLCHAIN=local go version`、`GOTOOLCHAIN=local go env GOMODCACHE`），失败就记录未知，不自动下载或切换工具链。Sonic Native 仍遵守下文的存在性/JIT/SL 识别边界。
+- **禁止**：构建、编译、汇编、链接、代码生成、测试或运行探针，包括 `go build/test/run/install/generate`、`go tool compile/asm/link`、`go list -export`，向 Clang/GCC 输入源码进行预处理、语法检查或编译（含 `-E`、`-fsyntax-only`、`-S`、`-c`），以及执行 `configure`、CMake/Make/Ninja/Bazel/Blade 的配置、构建或测试流程。不得运行项目构建/生成脚本、构建 LLVM/`asm2arm_tool` 或调用 Native 生成流程，也不得下载/安装工具链或执行会修改依赖状态的 `go get`、`go mod tidy/download`。
+- **无临时验证例外**：即使只编译一个函数、空程序、最小样例，使用 `go test -run '^$'`，输出到 `/tmp`、`$WORK_DIR`、源码副本或 `/dev/null`，或执行后删除产物，也属于越界。不得通过脚本、容器、远程执行、其他 Skill 或子 agent 间接完成这些操作；不得以“只是探测”“不改项目”“先验证一下”为理由放行。
+- **证据不足就停止该项探测**：缺少依赖源码、版本来源或兼容性证据时，记录“未知/待验证”、已有证据、缺失条件和归属阶段；工具/输入准备留给阶段 4，编译与运行验证留给阶段 5，需用户决策的项交阶段 3。不得创建临时源码、模块或工程补证据。**存在待验证项不妨碍完成阶段 2；编译成功不是本阶段完成条件。**
+- **写入与结束范围**：仅写本 Skill 规定的分析报告、待确认/待切换清单及首次免检清单模板；报告完成后返回主编排，不自行进入后续阶段。若已经误执行禁止操作，立即停止相关验证和排错，如实记录已执行命令、结果及产物位置并回报主编排，不继续修复或删除记录掩盖越界。
+
 ### 输入参数
 
 本子 Skill 接收以下三个路径变量作为输入：
@@ -114,15 +124,17 @@ Go 模块依赖（纯 Go 库）的 ARM 兼容性判定规则：
 
 #### 3.3 深入检查含 CGO/汇编的依赖
 
-对于含 CGO 或汇编的 Go 模块依赖，检查其在 GOPATH/GOMODCACHE 中的源码：
+对于含 CGO 或汇编的 Go 模块依赖，仅检查已有的 GOPATH/GOMODCACHE 源码，优先复用阶段 1 报告中的缓存路径。源码未缓存或路径查询失败时记录待验证，不下载依赖或试编译；不得使用空路径继续扫描。
 
 ```bash
-# 获取模块缓存路径
-GOMODCACHE=$(go env GOMODCACHE)
-
-# 查找特定依赖的源码（示例）
-find $GOMODCACHE -path "*<依赖名>*" -name "*.go" -exec grep -l 'import "C"' {} \; 2>/dev/null
-find $GOMODCACHE -path "*<依赖名>*" -name "*.s" 2>/dev/null
+# 查询本地缓存路径，不自动下载/切换 Go 工具链
+if STAGE2_GOMODCACHE=$(GOTOOLCHAIN=local go env GOMODCACHE) && [ -d "$STAGE2_GOMODCACHE" ]; then
+    # 查找已有的特定依赖源码（示例）
+    find "$STAGE2_GOMODCACHE" -path "*<依赖名>*" -name "*.go" -exec grep -l 'import "C"' {} \; 2>/dev/null
+    find "$STAGE2_GOMODCACHE" -path "*<依赖名>*" -name "*.s" 2>/dev/null
+else
+    echo "本地模块缓存不可用：记录待验证，不下载或试编译"
+fi
 ```
 
 ---
@@ -151,7 +163,7 @@ grep -rn '#cgo.*LDFLAGS' --include="*.go" $PROJECT_ROOT | grep -oP '\-l\S+'
 | C 库类型 | 兼容性判定 | 检查方法 |
 |----------|-----------|---------|
 | 系统通用库（zlib、openssl、curl、sqlite 等） | **必定兼容** | 主流 Linux ARM 发行版均有对应包 |
-| 开源 C 库（有源码） | **需编译** | 从源码编译 ARM 版本 |
+| 开源 C 库（有源码） | **待后续编译验证** | 本阶段仅记录需求，阶段 3 确认后由后续阶段执行 |
 | 私有 C 库（预编译 .so/.a） | **需检查架构** | `file *.so` 检查是否为 aarch64 |
 | 私有 C 库（仅有 x86 版本） | **待确认** | 写入待确认项：从源码编译 / 提供已有包路径 / 禁用 |
 
@@ -262,7 +274,7 @@ grep -rn '//go:build.*arm64\|// +build.*arm64' --include="*.go" $PROJECT_ROOT | 
 
 | 情况 | 结论 | 处理方式 |
 |------|------|---------|
-| 有 `//go:build amd64` 文件但无对应 `//go:build arm64` | **需补全** | 需创建 arm64 版本或提供跨平台实现 |
+| 有 `//go:build amd64` 文件但无对应 `//go:build arm64` | **需补全** | 记录阶段 4 待办：创建 arm64 版本或提供跨平台实现 |
 | 有 `//go:build !amd64` | **兼容** | arm64 满足条件 |
 | 同时有 amd64 和 arm64 版本 | **兼容** | 无需处理 |
 | 无 build tags 的纯 Go 文件 | **兼容** | 跨平台 |
@@ -322,7 +334,7 @@ find $PROJECT_ROOT -name "BUILD" | xargs grep 'go_library\|go_binary' 2>/dev/nul
 
 | 判定条件 | 说明 |
 |----------|------|
-| 开源纯 Go 模块（无 CGO、无汇编） | Go 源码天然跨平台，直接编译即可 |
+| 开源纯 Go 模块（无 CGO、无汇编） | Go 源码天然跨平台，无需在本阶段编译验证 |
 | 系统通用 C 库（zlib、openssl、curl、sqlite 等）通过 CGO 链接 | 主流 Linux ARM 发行版均有对应包 |
 | 仓库内置二进制确认全部为**测试数据** | 不影响移植 |
 | 通用跨平台工具脚本 | 脚本类工具无架构绑定 |
@@ -356,7 +368,7 @@ find $PROJECT_ROOT -name "BUILD" | xargs grep 'go_library\|go_binary' 2>/dev/nul
 3. **必须**将待切换清单写入文件 `$WORK_DIR/reports/stage_2_switch_list.md`（格式见下方）
 4. 即使无待确认项，也必须写入空清单并标注"无待确认项"
 5. **严禁**向用户提问（你没有向用户提问的权限，需用户决策的项一律写入待确认项文件，由主编排在阶段 3 统一提问）
-6. **严禁**修改项目源码或构建配置（你只做分析和报告）
+6. **严禁**修改项目源码或构建配置，以及执行上述「阶段 2 执行边界」禁止的任何临时构建、编译、生成或运行验证；报告中的兼容性结论注明静态证据，未验证项不得写成验证通过
 7. 完成后，在你的最终回复中输出：
    - 依赖分析结论摘要
    - 识别到的 Go 模块依赖总数和分类
@@ -365,6 +377,7 @@ find $PROJECT_ROOT -name "BUILD" | xargs grep 'go_library\|go_binary' 2>/dev/nul
    - vendor 预编译二进制检查结果
    - 待确认项数量
    - 待切换项数量（命中 kunpeng_confirmed.md 的依赖）
+   - 未验证项及归属阶段；本阶段是否执行过构建/编译/生成/运行验证（正常应为“未执行”，越界时须如实披露）
    - 报告文件路径
 
 ## 待确认项格式
