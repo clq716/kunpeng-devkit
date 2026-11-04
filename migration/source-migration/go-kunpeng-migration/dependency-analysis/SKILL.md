@@ -71,7 +71,7 @@ cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
 
 将免检清单的内容缓存在上下文中，供后续兼容性探测时比对。
 
-> **Native 免检边界**：应用下方免检规则前，先检查当前项目及实际选用的模块源码（含 vendor、replace）是否存在独立 C/C++、Native 生成脚本、Sonic Loader JIT 入口或工具生成的静态 Native。发现时按需读取 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §1；免检记录只免重复兼容性调查，仍须核对当前版本、目标架构与 JIT/SL 生成链，不能因产物是 Go 字节数组而跳过，也不能把生成的 `.s` 归入手写 Plan9。
+> **Native 免检边界**：应用下方免检规则前，先检查当前项目及实际选用的模块源码（含 vendor、replace）是否存在独立 C/C++、Native 生成脚本、Sonic Loader JIT 入口或工具生成的静态 Native。发现时按需读取 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §1；对 Sonic Native 仅识别是否存在及 JIT/SL 模式，用于 `asm2arm_tool` 参数选择，不能因产物是 Go 字节数组而跳过，也不能把生成的 `.s` 归入手写 Plan9。
 
 > **在清单中命中的依赖，已知 ARM 适配方案**：在报告中**展示一条**并标注「已知 ARM 适配，待阶段 3 末尾切换」，把区块记录的 ARM 分支/commit/URL/备注记下供阶段 3 末尾切换，不再探测、不再询问用户。
 
@@ -97,7 +97,9 @@ grep "^exclude" $PROJECT_ROOT/go.mod
 
 #### 3.2 Go 模块依赖兼容性判定
 
-**先按来源分类**：独立 C/C++（含 Native 源码）标记为阶段 4 委托 `cpp-kunpeng-migration`；Sonic Loader JIT 机器码及包装、工具生成的静态 Native 分别标记原有 JIT/SL 模式，进入专用生成链，不因 `.s` 后缀误归手写 Plan9，也不因没有 `import "C"` / `*.s` 将字节数组判为纯 Go。按实际 modules/vendor/replace 源码，在现有依赖分析报告中记录源码、生成器、模式、调用入口、产物、版本和架构对应关系；同时记录源头包/目录与标识命名、各入口是否已有可用的专属 SVE 源码、接口和生成链，供阶段 4 采用 NEON 保底、按需 SVE。不能仅凭 `+sve` 编译参数判定已有 SVE 实现。生成链不明或工具缺失写入待确认项，不建议擅自改变 JIT/SL 模式；本阶段只记录，不迁移或生成。以下常规纯 Go 判定和 CGO/汇编检查只适用于已排除上述 Native 路径的代码。
+**先按来源分类**：独立 C/C++（含 Native 生成链的非生成源码）标记为阶段 4 委托 `cpp-kunpeng-migration`；Sonic Native 仅记录是否存在及原有 JIT/SL 模式，供 `asm2arm_tool` 选择参数，不分析生成代码的具体逻辑。所有 Native 生成及重新生成必须且只能通过该工具，本阶段不迁移或生成。以下常规纯 Go 判定和 CGO/汇编检查只适用于已排除上述 Native 路径的代码。
+
+**Sonic Native 环境检查边界（强制）**：存在 Sonic Native 时，不对其运行环境进行整体验证；仅依据已有环境报告、安装信息及版本命令，判断 LLVM 是否需要下载、LLVM/Clang 版本及定制工具链来源等准备条件，不运行 Native/Loader 测试，不检查 Go runtime/ABI 兼容性或 SVE 实现。将识别结果和准备情况写入现有依赖分析报告，需用户决策的项写入 `stage_2_pending_items.md`，由主编排在阶段 3 告知用户“尚未进行 Native 运行环境整体验证”。SVE 的 CPU 支持判断及生成参数选择留到阶段 4。
 
 Go 模块依赖（纯 Go 库）的 ARM 兼容性判定规则：
 
@@ -181,7 +183,7 @@ grep -rn '#include.*<immintrin\|#include.*<emmintrin\|#include.*<xmmintrin\|#inc
 
 ### 5. 分析 Go 汇编文件（*.s）
 
-**生成物分流**：先依据专用参考 §1 的来源规则区分手写汇编与 Native 编译/转换生成物；Sonic Loader JIT 与工具生成的静态 Native 均按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §1 评估，记录原 JIT/SL 模式，不进入下方手写 Plan9 的方案选择与纯 Go 回退流程。Go 文件内嵌 CGO 和手写 Plan9 的现有实现方式不变。
+**生成物分流**：先依据专用参考 §1 的来源规则区分手写汇编与 Native 编译/转换生成物；Sonic Loader JIT 与工具生成的静态 Native 均按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §1 仅识别存在性与原 JIT/SL 模式，不进入下方手写 Plan9 的方案选择与纯 Go 回退流程。Go 文件内嵌 CGO 和手写 Plan9 的现有实现方式不变。
 
 Go 汇编文件是平台特定的，需为 arm64 提供等价汇编或纯 Go 实现。先结合 Go 声明、`TEXT ... (SB)`、文件后缀和构建约束确认类型，不能仅凭 `.s` 判断；依赖模块和实际参与构建的 vendor 源码也须检查。
 
@@ -314,7 +316,7 @@ find $PROJECT_ROOT -name "BUILD" | xargs grep 'go_library\|go_binary' 2>/dev/nul
 
 #### 10.1 报告精简
 
-独立 C/C++ 与 Native 生成物（JIT/SL）不适用下方“纯 Go 模块”省略规则；即使没有 CGO 或 `.s` 文件，也保留其来源分类、委托/生成路径及未解决项。已知 ARM 适配信息不能替代当前实际构建版本的源码与生成链核对。
+独立 C/C++ 与 Native 生成物（JIT/SL）不适用下方“纯 Go 模块”省略规则。Sonic Native 仅保留是否存在、JIT/SL 模式、LLVM/Clang 准备情况及未解决项，并注明未做运行环境整体验证，不为填写报告扩展检查范围。
 
 以下情况判定为「必定兼容」，从整个报告的所有章节中**完全省略**：
 
