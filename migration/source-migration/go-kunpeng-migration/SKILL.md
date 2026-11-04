@@ -133,9 +133,9 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 ---
 
-## 阶段 2：依赖分析与 Kunpeng 兼容性探测（子 agent）
+## 阶段 2：依赖分析与 Kunpeng 静态兼容性评估（子 agent）
 
-> 以子 agent 模式执行 [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md)（`description: "阶段2-依赖分析与ARM兼容性探测"`）；调起方式、路径变量传入、子 agent 边界统一见文末「调起约定与跨助手适配」。冲突项写入 `$WORK_DIR/reports/stage_2_pending_items.md`；命中 `kunpeng_confirmed.md` 的依赖写入 `$WORK_DIR/reports/stage_2_switch_list.md` 待切换清单（格式见「子 agent 待确认项输出契约」），**不在本阶段提问**。
+> 以子 agent 模式执行 [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md)（`description: "阶段2-依赖分析与ARM静态兼容性评估"`）；调起方式、路径变量传入、子 agent 边界统一见文末「调起约定与跨助手适配」。冲突项写入 `$WORK_DIR/reports/stage_2_pending_items.md`；命中 `kunpeng_confirmed.md` 的依赖写入 `$WORK_DIR/reports/stage_2_switch_list.md` 待切换清单（格式见「子 agent 待确认项输出契约」），**不在本阶段提问**。
 
 **本阶段目标**：依据已有文件和只读元数据，静态评估项目外部依赖（Go 模块依赖 + CGO 的 C 依赖 + Go 汇编 + 预编译二进制）的 Kunpeng 兼容性，输出依赖分析报告、待确认项清单与待切换清单；证据不足可保留“未知/待验证”，不以编译或运行成功作为阶段完成条件。
 
@@ -155,7 +155,7 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 | CGO 代码中使用 x86 AVX intrinsics | `"CGO 代码中使用 AVX intrinsics，ARM 如何替代？"` 选项：使用 NEON 替代 / 使用鲲鹏加速库 KSL / 禁用 SIMD 优化 |
 | 私有 Go 模块仓库不确定是否支持 arm64 | `"@xxx/privatelib 是否支持 arm64 编译？"` 选项：可用 / 不确定请等待 / 跳过 |
 | 依赖版本冲突（项目需求 A.B，Kunpeng 环境只有 A'.B'） | `"XXX 项目需求版本 A.B，Kunpeng 环境已有 A'.B'，如何处理？"` 选项：使用 A'.B' / 升级 / 中止 |
-| 所有依赖均已确认 | 追加一条"确认开始迁移"总项 |
+| 静态分析完成且无待决策项（允许保留待验证项） | 追加一条"确认开始迁移"总项，不要求先编译验证 |
 
 ---
 
@@ -289,7 +289,7 @@ options:
 | 子模块 | 入口文件 | 用途 |
 |----------|----------|------|
 | `environment-prepare` | [environment-prepare/SKILL.md](environment-prepare/SKILL.md) | 阶段 1 子 Skill：环境检测与编译环境准备（Go 工具链、CGO C 编译器、构建工具，含输入/输出契约、待确认项格式） |
-| `dependency-analysis` | [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md) | 阶段 2 子 Skill：依赖分析与 Kunpeng 兼容性探测（go.mod 依赖、CGO C 依赖、Go 汇编、vendor 预编译二进制，含输入/输出契约、待确认项/待切换清单格式） |
+| `dependency-analysis` | [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md) | 阶段 2 子 Skill：依赖分析与 Kunpeng 静态兼容性评估（go.mod 依赖、CGO C 依赖、Go 汇编、vendor 预编译二进制，含输入/输出契约、待确认项/待切换清单格式） |
 | `source-migration-scan` | [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md) | 阶段 4 子 Skill：源码迁移扫描与适配（DevKit `-s go` 扫描、Go 汇编迁移、CGO x86 代码适配、build tags 补全、平台特定代码处理） |
 | `sourcecode-build-verify` | [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md) | 阶段 5 子 Skill：编译验证与循环修复（go build 交叉编译/原生编译、build-error-quickfix 速查表、migration-cases 案例库） |
 | `migration-summary` | [migration-summary/SKILL.md](migration-summary/SKILL.md) | 阶段 6 子 Skill：迁移总结报告生成与 patch 导出（含各阶段时长统计、修改文件清单、重要提示、patch 生成排除二进制） |

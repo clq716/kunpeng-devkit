@@ -8,13 +8,13 @@
 
 先区分来源，再使用常规兼容性规则。覆盖项目源码、实际选用的依赖模块、vendor 和 replace 指向的源码；不能只查看 go.mod 中的模块名或 `.s` 后缀。
 
-| 来源 | 判断依据 | 迁移归属 |
+| 来源 | 判断依据 | 后续迁移归属（阶段 2 仅记录） |
 |---|---|---|
-| 独立 C/C++ | 独立 `.c` / `.cc` / `.cpp` / `.cxx` 及关联头文件、构建目标 | §2 委托 C/C++ Skill，包括 Native 生成链中的源文件 |
-| Native JIT | 生成配置、机器码字节数组文件的存在性、Loader 注册声明 | §2 准备非生成源码后，按 §3～§4 通过 `asm2arm_tool` 以 JIT 模式重新生成并接回 Loader |
-| Native 静态链接 | 生成配置、工具生成的 Plan9 汇编文件的存在性及 Go 声明/静态绑定 | §2 准备非生成源码后，按 §3～§4 通过 `asm2arm_tool` 以 SL 模式重新生成，保留静态调用 |
-| Go 文件内 CGO | `import "C"` 前的 C 代码、Go 绑定和 `#cgo` 指令 | 原有 CGO 流程，策略与示例不变 |
-| 手写 Plan9 | 手写 `TEXT ... (SB)` 等及对应 Go 声明 | 原有 Plan9 流程及共享参考不变 |
+| 独立 C/C++ | 独立 `.c` / `.cc` / `.cpp` / `.cxx` 及关联头文件、构建目标 | 阶段 4 按本文 §2 委托 C/C++ Skill，包括 Native 生成链中的源文件 |
+| Native JIT | 生成配置、机器码字节数组文件的存在性、Loader 注册声明 | 阶段 4 按本文 §2 准备输入，再按 §3～§4 通过 `asm2arm_tool` 以 JIT 模式生成并接回 Loader |
+| Native 静态链接 | 生成配置、工具生成的 Plan9 汇编文件的存在性及 Go 声明/静态绑定 | 阶段 4 按本文 §2 准备输入，再按 §3～§4 通过 `asm2arm_tool` 以 SL 模式生成，保留静态调用 |
+| Go 文件内 CGO | `import "C"` 前的 C 代码、Go 绑定和 `#cgo` 指令 | 阶段 4/5 原有 CGO 适配与验证流程 |
+| 手写 Plan9 | 手写 `TEXT ... (SB)` 等及对应 Go 声明 | 阶段 4/5 原有 Plan9 适配与验证流程 |
 
 可用以下线索定位，仅结合导入、生成配置及绑定声明确认是否存在 Native 和原 JIT/SL 模式，不追踪生成代码内部逻辑；命中仅是线索，不把普通字节数组或无关的 `Load` 函数判为机器码：
 
@@ -23,7 +23,7 @@ rg -n 'sonic/loader|WrapGoC|loader\.Load|loader\.CFunc|_text_arm64|_text_amd64|a
 rg --files "$PROJECT_ROOT" -g '*.c' -g '*.cc' -g '*.cpp' -g '*.cxx' -g '*.h' -g '*.hpp' -g '*.tmpl'
 ```
 
-对已解析出的实际依赖源码目录做同样检查。Loader 可以把全部机器码放进 `.go` 字节数组：即使没有 `import "C"` 或 `.s`，也不能归入“纯 Go 必定兼容”或从报告省略。免检清单不替代存在性与 JIT/SL 识别；计划切换的依赖在阶段 3 切换后仅复核这两项。
+对已解析出的实际依赖源码目录做同样检查。Loader 可以把全部机器码放进 `.go` 字节数组：即使没有 `import "C"` 或 `.s`，也不能按普通纯 Go 静态规则从报告省略。免检清单不替代存在性与 JIT/SL 识别；计划切换的依赖在阶段 3 切换后仅复核这两项。
 
 在既有依赖分析报告中记录 Sonic Native 是否存在及原模式是 JIT 还是静态链接，混合项目按入口分别标记。存在时不对其运行环境进行整体验证，仅依据安装信息和版本命令判断 LLVM 是否需要下载、已有 LLVM/Clang 版本及是否来自 §3 指定的定制工具链；不运行 Native/Loader 测试，不验证 Go runtime/ABI、运行能力或 SVE 实现。记录准备结论与未知项，需用户决策的项写入原有待确认项，由阶段 3 向用户告知工具准备情况及“未进行 Native 运行环境整体验证”。独立 C/C++ 仍列出允许委托修改的文件与构建目标。此阶段不迁移、不下载或构建工具、不生成代码；CPU 的 SVE 支持判断留到阶段 4。
 
@@ -59,7 +59,7 @@ rg --files "$PROJECT_ROOT" -g '*.c' -g '*.cc' -g '*.cpp' -g '*.cxx' -g '*.h' -g 
 
 工具输入是 **ARM64 汇编**，不会把 x86 指令或 C/C++ 算法自动迁移到 ARM。Clang 仅用于准备该工具的中间输入，不能作为 Native 产物的替代生成流程；最终 Native 机器码、静态汇编及元数据均由 `asm2arm_tool` 生成。上游 README 包含完整 Sonic 仓库的构建/测试说明；本流程使用以下独立构建和参数化调用，不直接运行上游批量生成脚本。该脚本有固定目录假设，并同时生成 JIT/SL 多种模式，不能直接套用目标项目。
 
-构建需 CMake ≥ 3.16、支持 C++17 的编译器及 LLVM19 的 clang/lld 开发库。普通发行版 LLVM19 不等同于支持 `go-frame` 的定制版本。使用 [kitex-contrib/llvm-project](https://github.com/kitex-contrib/llvm-project/tree/b1facfe9bd0e0d7fe78648807e835c1ed56487a0) 的 `hw_dev` 来源提交 `b1facfe9bd0e0d7fe78648807e835c1ed56487a0`；已有安装须核实相同来源与功能后复用。缺少依赖时报告准备项，不能改用普通 Clang 绕过 ABI 要求。
+构建需 CMake ≥ 3.16、支持 C++17 的编译器及 LLVM19 的 clang/lld 开发库。普通发行版 LLVM19 不等同于支持 `go-frame` 的定制版本。使用 [kitex-contrib/llvm-project](https://github.com/kitex-contrib/llvm-project/tree/b1facfe9bd0e0d7fe78648807e835c1ed56487a0) 的 `hw_dev` 来源提交 `b1facfe9bd0e0d7fe78648807e835c1ed56487a0`；阶段 2 仅登记已有安装的版本、来源证据及未知项，能否复用留到阶段 4 工具准备和实际生成时核实。缺少依赖时报告准备项，不能在阶段 2 试编译补证据，也不能改用普通 Clang 绕过 ABI 要求。
 
 以下为在具备条件的 Linux/arm64 构建机上的命令；下载、构建和安装全部位于迁移工作目录。按资源设置 `SONIC_BUILD_JOBS`，默认 2。仅对新的空源码目录执行初始化；已有目录须核对远程 URL、固定提交和工具文件无本地修改后复用，跳过初始化/获取步骤，不覆盖。下载失败、提交不可用或已有副本不符时记录阻塞，不改取最新分支。
 
