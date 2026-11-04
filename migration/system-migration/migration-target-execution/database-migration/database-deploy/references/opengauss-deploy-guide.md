@@ -26,7 +26,7 @@
 | 架构 | aarch64（鲲鹏 920 / ARMv8） |
 | OS | openEuler 24.03（glibc ≥ 2.38，使用 openEuler 24.03 构建）；openEuler 22.03（glibc 2.34，使用 openEuler 22.03 构建）；glibc ≥ 2.28 且 < 2.34 的目标机（如麒麟 V10）按下方「麒麟 V10 目标机部署路线」改用 openEuler 20.03 构建（麒麟 V10 需补装 readline 7 库） |
 | 依赖命令 | `tar` `bzip2` `python3` `sha256sum` `envsubst`（gettext） |
-| 必需运行库 | glibc / libaio / ncurses / readline / zlib；gs_preinstall 额外要求 unixODBC、openblas（7.0.0 实测，缺包报 GAUSS-51405），部署前预装：`yum install -y unixODBC openblas` |
+| 必需运行库 | glibc / libaio / ncurses / readline / zlib；gs_preinstall 额外要求 unixODBC、openblas、java RPM（7.0.0 实测，缺包报 GAUSS-51405），部署前按「部署流程 1」预检预装 |
 | 执行权限 | root 执行脚本（gs_preinstall 仅支持 root）；gs_install 与数据库进程由脚本自动 su 切换至 omm 用户 |
 | 安装包 | openGauss 企业版 all 包（openEuler 24.03 目标机用 `openGauss-All-7.0.0-openEuler24.03-aarch64.tar.gz`；openEuler 22.03 目标机用 `openGauss-All-7.0.0-openEuler22.03-aarch64.tar.gz`；glibc ≥ 2.28 且 < 2.34 目标机（如麒麟 V10）用 `openGauss-All-7.0.0-openEuler20.03-aarch64.tar.gz`，内含 `openGauss-OM-*.tar.gz`；旧命名 `openGauss-<ver>-openEuler-64bit-all.tar.gz`（内含 `*-om.tar.gz`）均可识别） |
 | 用户/组 | 脚本自动创建 `omm:dbgrp`（用户已存在时自动补齐 dbgrp 组成员关系） |
@@ -75,7 +75,21 @@
 
 ### 1. 系统前置确认
 - 确认 firewalld 已关闭（`systemctl is-active firewalld` 非 active）；脚本前置检查不通过会直接终止
-- 预装 gs_preinstall 额外依赖（脚本 5 库校验之外）：`yum install -y unixODBC openblas`（幂等，已装则跳过；不预装会在 gs_preinstall 阶段报 GAUSS-51405 缺包，导致"失败一次、补包重跑"）
+- 预装 unixODBC、openblas：`yum install -y unixODBC openblas`（幂等，已装则跳过；不预装会在 gs_preinstall 阶段报 GAUSS-51405 缺包，导致"失败一次、补包重跑"）
+- 预检 java RPM：gs_preinstall 的 SOFTWARE_LIST 含 java，按 `rpm -qa | grep java` 校验**已安装 RPM 名称**——仅 tarball JDK、或 `java -version` 可用均不算，必须 RPM 命中；系统已预装 java-11 等含 java 名称 RPM 时直接跳过（先检后装，不在已有 Java 环境重复安装）。该 RPM 仅用于满足 gs_preinstall 检查，不影响应用侧 tarball JDK（应用以显式 JAVA_HOME/路径运行）：
+
+```bash
+if rpm -qa | grep -q java; then
+  echo "已存在 Java RPM，跳过安装"
+else
+  yum install -y java-1.8.0-openjdk-headless \
+    || yum install -y java-11-openjdk-headless \
+    || yum install -y java-17-openjdk-headless
+fi
+rpm -qa | grep -q java && echo "java 检查通过" || echo "仍未命中：请检查 OS 仓库，手工安装任一 openjdk RPM 后再继续"
+```
+
+  版本口径：gs_preinstall 只校验 RPM 名称、不校验版本（java-11 实测可过检）；默认 `java-1.8.0-openjdk-headless`（对齐官方依赖表建议版本 1.8，headless 即满足检查），仓库无 1.8 时逐级回退 11/17，补丁版本由 yum 解析；不与"应用 JDK 基线"挂钩（应用 JDK 由中间件路线以 tarball 独立部署）。
 - 其余系统准备由脚本自动完成：创建 `omm:dbgrp`、补写 `/etc/hosts` 映射、配置 root 本机 ssh 免密（gs_preinstall pssh 依赖）、必需依赖库校验；sysctl/limits 等 OS 参数由 gs_preinstall 自动设置（无需 Agent 手工配置，也无 limits.conf 标记块）
 
 ### 2. 执行静默安装脚本
@@ -217,7 +231,7 @@ https://opengauss.obs.cn-south-1.myhuaweicloud.com/7.0.0/openEuler20.03/arm/open
 | gs_install 首次失败报 "Failed to encrypt the password for database" | openEuler 20.03 构建的 gsql 链接 `libreadline.so.7`，麒麟 V10 仅自带 readline 8（`libreadline.so.8`），密码加密组件加载失败 | 按「麒麟 V10 目标机部署路线」第 1 步补装 readline 7 库（rpm2cpio 提取 `libreadline.so.7*` 与伴生 `libhistory.so.7*` 至 /usr/lib64 后 ldconfig，与 readline 8 共存无冲突） |
 | 内存不足报错 | 低于官方最低要求 | 内存扩容至 4GB 以上 |
 | 缺少 libaio/libreadline | 运行库未安装 | `yum install -y libaio readline` |
-| gs_preinstall 报 GAUSS-51405 缺包（如 unixODBC、openblas） | openGauss 7.0.0 OM 依赖清单比脚本预检的 5 库更宽，不同 OS 缺的包可能不同 | 按报错给出的包名 `yum install -y <包名>` 后重跑脚本（快速失败、无半装状态，重跑安全）；部署前按「前置条件」预装 unixODBC、openblas 可避免本次失败 |
+| gs_preinstall 报 GAUSS-51405 缺包（如 unixODBC、openblas、java） | openGauss 7.0.0 OM 依赖清单比脚本预检的 5 库更宽，不同 OS 缺的包可能不同；java 按 RPM 名称检查，仅 tarball JDK 或 `java -version` 可用不算 | 按报错给出的包名 `yum install -y <包名>` 后重跑脚本（快速失败、无半装状态，重跑安全）；java 按「部署流程 1」先检后装（已有含 java 名称 RPM 即跳过，未命中默认装 java-1.8.0-openjdk-headless 并逐级回退 11/17）；部署前预检预装可避免本次失败 |
 | gs_install 密码报错 | 密码复杂度不足或含禁用字符 | 使用 8-16 位、三类以上字符，避开引号/反斜杠/空格 |
 | gs_install 不识别 --pwpasswd | 个别版本工具差异 | 查看日志确认 gs_install 版本，必要时交互式安装或更换包版本 |
 | 端口 15400 被占用 | 冲突 | env-conf 中修改 `PORT_NUM` |
