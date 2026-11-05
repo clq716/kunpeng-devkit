@@ -18,9 +18,6 @@ metadata:
 - **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主编排在阶段 3 统一提问
 - **一次性信息收集**：所有需要用户提供的信息**在阶段 3 一次性问清楚**，不在后续流程中反复打断用户
 - **子仓库优先**：存在私有模块依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
-- **Sonic Native 强制边界（所有阶段及子 agent）**：对 Sonic Native 代码仅识别是否存在及原 JIT/静态链接（SL）路径，用于确定 `asm2arm_tool` 执行参数；任何阶段都不得分析生成的 Native 代码具体逻辑，也不得手写、修改或以其他工具替代生成其机器码、静态汇编和元数据。所有 Native 代码生成及重新生成必须且只能通过 `asm2arm_tool`；后续仅做必要的工具输入准备、构建接入、路线分发和黑盒验证。
-- **独立 C/C++ 与 Native 生成物按来源分流**：独立 C/C++ 源码（含 Native 生成链的非生成源码）委托 [cpp-kunpeng-migration](../cpp-kunpeng-migration/SKILL.md)，同样遵守上述强制边界；Sonic Loader JIT 与工具生成的静态 Native 均走 BoostKit Sonic 工具适配链，原 JIT 保持 JIT、原静态保持 SL，不擅自互换。Native 以 NEON 保底；阶段 4 生成时，若当前 CPU 支持 SVE，必须为 `asm2arm_tool` 添加 SVE 生成参数，额外生成并在后续接入、验证中保留 NEON 和 SVE 两条路线；运行时仅在 SVE 产物已生成且 CPU 支持其全部所需特性时选择 SVE，否则使用 NEON。按需读取 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md)，阶段 2 读取 §1，阶段 4 读取 §2～§4，阶段 5 读取 §5。Go 文件内嵌 CGO 与手写 Plan9 汇编继续使用原有流程，Native 不继承 CGO 禁用策略。
-- **沿用源头代码风格**：本次新增或修改的包、目录、文件、方法、函数、变量和类型均遵循目标项目原有组织与命名。已有 `avx` / `avx2` / `sse` 分层时，在同层增加 `neon` 和按需 `sve`，同一入口对外接口同名；原本在同一包内区分架构时沿用其内部标识方式，不强制拆包，不重命名无关代码。
 - **Go Plan9 参考由阶段 4 按需加载**：汇编迁移参考归属 [源码迁移扫描与适配](source-migration-scan/SKILL.md)，由其 4.2.2 在选择方案或改写前读取；主控启动和阶段 2 不加载全文，阶段 5 使用阶段 4 的改造记录与验证计划，需要补充技术核查时返回 4.2.2。
 
 ---
@@ -137,11 +134,13 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 > 以子 agent 模式执行 [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md)（`description: "阶段2-依赖分析与ARM静态兼容性评估"`）；调起方式、路径变量传入、子 agent 边界统一见文末「调起约定与跨助手适配」。冲突项写入 `$WORK_DIR/reports/stage_2_pending_items.md`；命中 `kunpeng_confirmed.md` 的依赖写入 `$WORK_DIR/reports/stage_2_switch_list.md` 待切换清单（格式见「子 agent 待确认项输出契约」），**不在本阶段提问**。
 
-**本阶段目标**：依据已有文件和只读元数据，静态评估项目外部依赖（Go 模块依赖 + CGO 的 C 依赖 + Go 汇编 + 预编译二进制）的 Kunpeng 兼容性，输出依赖分析报告、待确认项清单与待切换清单；证据不足可保留“未知/待验证”，不以编译或运行成功作为阶段完成条件。
+**本阶段目标**：依据已有文件和只读元数据，静态评估项目外部依赖（Go 模块依赖 + CGO 的 C 依赖）的 Kunpeng 兼容性，输出依赖分析报告、待确认项清单与待切换清单；证据不足可保留“未知/待验证”，不以编译或运行成功作为阶段完成条件。
 
 **阶段 2 执行边界**：必须将 [依赖分析的执行边界](dependency-analysis/SKILL.md#阶段-2-执行边界强制独立调用同样适用) 一并传入子 agent：仅静态分析和报告，不执行任何临时构建、编译、链接、代码生成、测试或运行探针，不通过脚本、其他 Skill 或子 agent 间接执行；在 `/tmp`、工作目录或源码副本中操作也不例外。缺证据时记录后续阶段待办，不提前调用阶段 4/5 子流程补齐结论。主编排收到报告后检查未验证项与越界披露，再进入阶段 3。
 
-核对实际选用的模块、vendor 和 replace 路径；独立 C/C++ 按原流程记录。对 Sonic Native 仅记录是否存在及 JIT/SL 模式，用于后续 `asm2arm_tool` 参数选择，不能因没有 `import "C"` 或 `*.s` 就按纯 Go 依赖免检。存在 Sonic Native 时，本阶段不对其运行环境进行整体验证，仅检查 LLVM 是否需要下载、已有 LLVM/Clang 的版本与定制工具链来源等准备条件；不验证 Loader/Go runtime/ABI、运行能力或 SVE 实现，不分析生成代码逻辑。结果写入依赖分析报告，需用户决策的准备项写入待确认清单，阶段 3 统一告知。下方普通 Go 汇编方案仅适用于原有手写汇编，Native 不转入手写汇编或 CGO 处理。
+核对实际选用的模块、vendor 和 replace 路径；独立 C/C++ 按原流程记录。对 Sonic Native 仅记录是否存在，通过目录结构和文件名判断 JIT/SL 模式，不读取任何代码，用于后续 `asm2arm_tool` 参数选择。存在 Sonic Native 时，本阶段，仅检查 LLVM 是否需要下载、已有 LLVM/Clang 的版本与定制工具链来源等准备条件；不读取和验证任何native代码内容。结果写入依赖分析报告，需用户决策的准备项写入待确认清单，阶段 3 统一告知。
+
+**Native 识别后的出口**：一旦确认存在 Sonic Native，直接记录“转换/生成归属：阶段 4 `asm2arm_tool`；阶段 2 已停止实现分析”，将其实现与生成物排除出后续通用内容扫描。仅从已有生成配置和非生成绑定声明确定模式；不足则填“未知”，交阶段 3/4 处理，不追查 Native/Loader 实现或转换可行性。
 
 **阶段 2 完成后**：读取待确认项清单与待切换清单，进入阶段 3（待确认项在阶段 3 统一提问，待切换清单在阶段 3.4 经用户确认后切换）。
 

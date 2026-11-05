@@ -6,7 +6,9 @@
 
 ## 1. 来源识别与阶段 2 记录
 
-先区分来源，再使用常规兼容性规则。覆盖项目源码、实际选用的依赖模块、vendor 和 replace 指向的源码；不能只查看 go.mod 中的模块名或 `.s` 后缀。
+先根据路径、已有生成配置和非生成的绑定声明识别来源，覆盖实际选用的依赖模块、vendor 和 replace。阶段 2 不打开 Native 实现或生成物来确认来源，也不因 `.s` 后缀就归入手写汇编。
+
+**阶段 2 停止条件**：确认 Sonic Native 存在后，转换/生成直接移交阶段 4 的 `asm2arm_tool`，只保留存在性、模式、配置/路径证据和 LLVM/Clang 准备信息，随即停止该项实现分析并排除出通用内容扫描。模式仅由已有配置/非生成绑定声明确定；不足则填“未知”，不追查生成包装、机器码、汇编、C/C++ 实现、Loader 内部或 ABI。疑似来源也记录缺口，不扩大阅读范围。后续输入准备归阶段 4，未明确 JIT/SL 模式前不得生成；阶段 2 不验证工具能否完成转换。
 
 | 来源 | 判断依据 | 后续迁移归属（阶段 2 仅记录） |
 |---|---|---|
@@ -16,16 +18,18 @@
 | Go 文件内 CGO | `import "C"` 前的 C 代码、Go 绑定和 `#cgo` 指令 | 阶段 4/5 原有 CGO 适配与验证流程 |
 | 手写 Plan9 | 手写 `TEXT ... (SB)` 等及对应 Go 声明 | 阶段 4/5 原有 Plan9 适配与验证流程 |
 
-可用以下线索定位，仅结合导入、生成配置及绑定声明确认是否存在 Native 和原 JIT/SL 模式，不追踪生成代码内部逻辑；命中仅是线索，不把普通字节数组或无关的 `Load` 函数判为机器码：
+先仅枚举配置文件路径，再对明确的生成配置或非生成绑定声明作定向查询。以下 `STAGE2_NATIVE_CONFIG_FILES` 为按路径和已有来源记录筛选的 Bash 文件数组，每项是具体文件绝对路径，不含目录、通配符或生成物；只摘取模式/绑定声明，不展开实现函数体。配置不足就记录未知，不退回对项目的无边界内容搜索。已有证据足够判定后立即停止查询，不逐个机器码文件重复识别：
 
 ```bash
-rg -n 'sonic/loader|WrapGoC|loader\.Load|loader\.CFunc|_text_arm64|_text_amd64|asm2arm|asm2asm|go:generate|go:linkname|--goproto' "$PROJECT_ROOT"
-rg --files "$PROJECT_ROOT" -g '*.c' -g '*.cc' -g '*.cpp' -g '*.cxx' -g '*.h' -g '*.hpp' -g '*.tmpl'
+rg --files --hidden -g '!.git' -g 'go.mod' -g 'go.work' -g 'Makefile' -g '*.mk' -g '*.sh' -g '*.tmpl' "$PROJECT_ROOT"
+if ((${#STAGE2_NATIVE_CONFIG_FILES[@]})); then
+    rg -n 'sonic/loader|WrapGoC|loader\.Load|loader\.CFunc|asm2arm|asm2asm|go:generate|go:linkname|--mode|--goproto' -- "${STAGE2_NATIVE_CONFIG_FILES[@]}"
+fi
 ```
 
-对已解析出的实际依赖源码目录做同样检查。Loader 可以把全部机器码放进 `.go` 字节数组：即使没有 `import "C"` 或 `.s`，也不能按普通纯 Go 静态规则从报告省略。免检清单不替代存在性与 JIT/SL 识别；计划切换的依赖在阶段 3 切换后仅复核这两项。
+对已解析出的实际依赖目录复用上述路径/配置识别方法。Loader 可以把机器码放进 `.go` 字节数组：即使没有 `import "C"` 或 `.s`，也不能按普通纯 Go 静态规则省略记录，但不读取数组内容。免检清单不替代存在性与模式记录；同一项记录后不再重复分析，计划切换的依赖仅在阶段 3 切换后根据新配置复核这两项。
 
-在既有依赖分析报告中记录 Sonic Native 是否存在及原模式是 JIT 还是静态链接，混合项目按入口分别标记。存在时不对其运行环境进行整体验证，仅依据安装信息和版本命令判断 LLVM 是否需要下载、已有 LLVM/Clang 版本及是否来自 §3 指定的定制工具链；不运行 Native/Loader 测试，不验证 Go runtime/ABI、运行能力或 SVE 实现。记录准备结论与未知项，需用户决策的项写入原有待确认项，由阶段 3 向用户告知工具准备情况及“未进行 Native 运行环境整体验证”。独立 C/C++ 仍列出允许委托修改的文件与构建目标。此阶段不迁移、不下载或构建工具、不生成代码；CPU 的 SVE 支持判断留到阶段 4。
+在既有依赖分析报告中记录 Sonic Native 存在性及模式 `JIT / SL / 混合 / 未知`，混合模式按已有配置分别标记。存在时不对其运行环境进行整体验证，仅依据安装信息和版本命令判断 LLVM 是否需要下载、已有 LLVM/Clang 版本及是否来自 §3 指定的定制工具链；不运行 Native/Loader 测试，不验证 Go runtime/ABI、运行能力或 SVE 实现。记录工具归属、停止分析状态及准备结论，需用户决策的未知项写入原有待确认项，由阶段 3 告知工具准备情况及“未进行 Native 运行环境整体验证”。独立 C/C++ 仍列出允许委托修改的文件与构建目标。此阶段不迁移、不下载或构建工具、不生成代码；CPU 的 SVE 支持判断留到阶段 4。
 
 按生成来源区分静态 Native 与手写 Plan9，不能仅凭 `.s` 后缀、`TEXT` 或 `go:linkname` 判定归属。CGO 的静态库链接仍属原 CGO 流程，不是这里的 SL 模式。
 

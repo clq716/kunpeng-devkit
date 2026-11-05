@@ -24,6 +24,8 @@ metadata:
 
 **结论口径**：只依据已有证据填写“静态未见架构障碍”“存在候选实现”“架构匹配/不匹配”“构建约束覆盖”或“未知/待验证”等结论，并注明文件、版本或历史记录来源。文件存在、版本符合、架构匹配均不等于编译或运行通过；不写“必定兼容”或未经验证的“可用”。后续建议标明阶段 3 决策、阶段 4 准备/适配或阶段 5 编译/运行验证，不为填满报告消除所有未知项。
 
+**Sonic Native 识别即停止（优先于通用分析）**：只依据依赖声明、文件路径、已有生成配置和非生成的绑定声明，记录存在性及 `JIT / SL / 混合 / 未知`。确认存在后，转换/生成职责直接标记为“阶段 4：`asm2arm_tool`”，结束该 Native 项的实现分析；阶段 2 不阅读其 C/C++ 实现、生成的 Go 包装/机器码数组或汇编，不追踪 Loader 函数体、算法、ABI、栈元数据、转换可行性或 SVE 实现。模式证据不足就填“未知”并记录缺口，不通过研究实现补齐；同一项不重复识别。随后仅记录 LLVM/Clang 准备信息，继续分析其他普通依赖，不在本阶段运行工具。
+
 ### 输入参数
 
 本子 Skill 接收以下三个路径变量作为输入：
@@ -63,9 +65,9 @@ cat "$REPORT"
 
 > **若环境检测报告不存在**（用户跳过阶段 1 直接执行阶段 2），仅根据已有文件识别构建系统；缺失信息记为未知，不补做环境搭建或验证：
 > ```bash
-> find $PROJECT_ROOT -maxdepth 3 \
+> find "$PROJECT_ROOT" -maxdepth 3 -name .git -prune -o -type f \
 >   \( -name "go.mod" -o -name "WORKSPACE" -o -name "Makefile" \
->   -o -name "BLADE_ROOT" -o -name ".gitmodules" \) | sort
+>   -o -name "BLADE_ROOT" -o -name ".gitmodules" \) -print | sort
 > ```
 
 ---
@@ -83,9 +85,11 @@ cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
 
 将免检清单的内容缓存在上下文中，供后续静态评估时比对；引用历史记录不代表本次已验证。
 
-> **Native 免检边界**：应用下方免检规则前，先检查当前项目及实际选用的模块源码（含 vendor、replace）是否存在独立 C/C++、Native 生成脚本、Sonic Loader JIT 入口或工具生成的静态 Native。发现时按需读取 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §1；对 Sonic Native 仅识别是否存在及 JIT/SL 模式，用于 `asm2arm_tool` 参数选择，不能因产物是 Go 字节数组而跳过，也不能把生成的 `.s` 归入手写 Plan9。
+> **Native 免检边界**：应用下方免检规则前，仅依据当前项目及实际选用依赖（含 vendor、replace）的路径、生成配置和非生成声明识别独立 C/C++ 与 Sonic Native。按需读取 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §1；Sonic Native 一经识别就按上述停止规则移交阶段 4 的 `asm2arm_tool`，已记录项不再重复识别。不能因产物是 Go 字节数组而省略记录，也不能把生成的 `.s` 归入手写 Plan9。
 
 > **在清单中命中的依赖，已知 ARM 适配方案**：在报告中**展示一条**并标注「已知 ARM 适配，待阶段 3 末尾切换」，把区块记录的 ARM 分支/commit/URL/备注记下供阶段 3 末尾切换，不再探测、不再询问用户。
+
+**后续内容搜索范围**：先枚举文件路径，再以本节来源记录建立 Bash 文件数组 `STAGE2_GO_FILES`（普通 Go 源码）、`STAGE2_ASM_FILES`（手写汇编）、`STAGE2_BUILD_FILES`（普通构建声明）。每个元素必须是已确认非 Native 的具体文件绝对路径，不得填目录或通配符；Native 专用实现目录、生成物、疑似但来源未明的文件及 `.git` 元数据均不进入数组，不能在搜索后用 `grep -v` 才过滤。混合目录按文件排除，不排除整个依赖模块而漏掉普通 CGO/手写汇编。以下内容查询仅使用这些数组；未完成筛选或数组为空时跳过并记录缺口，不退回全目录搜索。目录枚举保留 `.gitmodules`，需要提交/来源证据时仅做定向只读 Git 查询。
 
 ---
 
@@ -109,7 +113,7 @@ grep "^exclude" $PROJECT_ROOT/go.mod
 
 #### 3.2 Go 模块依赖静态兼容性评估
 
-**先按来源分类**：独立 C/C++（含 Native 生成链的非生成源码）标记为阶段 4 委托 `cpp-kunpeng-migration`；Sonic Native 仅记录是否存在及原有 JIT/SL 模式，供 `asm2arm_tool` 选择参数，不分析生成代码的具体逻辑。所有 Native 生成及重新生成必须且只能通过该工具，本阶段不迁移或生成。以下常规纯 Go 判定和 CGO/汇编检查只适用于已排除上述 Native 路径的代码。
+**复用来源分类**：独立 C/C++ 标记为阶段 4 委托 `cpp-kunpeng-migration`；Sonic Native 直接复用已记录的存在性、模式和 `asm2arm_tool` 归属，不为进一步分类打开其实现。以下常规纯 Go 判定和 CGO/汇编检查只处理上述非 Native 文件数组。
 
 **Sonic Native 环境检查边界（强制）**：存在 Sonic Native 时，不对其运行环境进行整体验证；仅依据已有环境报告、安装信息及版本命令，判断 LLVM 是否需要下载、LLVM/Clang 版本及定制工具链来源等准备条件，不运行 Native/Loader 测试，不检查 Go runtime/ABI 兼容性或 SVE 实现。将识别结果和准备情况写入现有依赖分析报告，需用户决策的项写入 `stage_2_pending_items.md`，由主编排在阶段 3 告知用户“尚未进行 Native 运行环境整体验证”。SVE 的 CPU 支持判断及生成参数选择留到阶段 4。
 
@@ -131,9 +135,9 @@ Go 模块依赖的 ARM 静态评估规则：
 ```bash
 # 查询本地缓存路径，不自动下载/切换 Go 工具链
 if STAGE2_GOMODCACHE=$(GOTOOLCHAIN=local go env GOMODCACHE) && [ -d "$STAGE2_GOMODCACHE" ]; then
-    # 查找已有的特定依赖源码（示例）
-    find "$STAGE2_GOMODCACHE" -path "*<依赖名>*" -name "*.go" -exec grep -l 'import "C"' {} \; 2>/dev/null
-    find "$STAGE2_GOMODCACHE" -path "*<依赖名>*" -name "*.s" 2>/dev/null
+    printf '%s\n' "$STAGE2_GOMODCACHE"
+    # 按实际模块版本定位已有目录；只枚举路径，再把确认非 Native 的文件加入上述数组
+    # 不对整个模块缓存递归搜索内容，也不重新分析已识别的 Native
 else
     echo "本地模块缓存不可用：记录待验证，不下载或试编译"
 fi
@@ -148,14 +152,11 @@ fi
 #### 4.1 识别 CGO 依赖
 
 ```bash
-# 搜索所有 CGO 引用
-grep -rn 'import "C"' --include="*.go" $PROJECT_ROOT
-
-# 搜索 #cgo 指令（LDFLAGS/CFLAGS 指明链接的 C 库）
-grep -rn '#cgo' --include="*.go" $PROJECT_ROOT
-
-# 提取链接的 C 库名（从 LDFLAGS -l 后提取）
-grep -rn '#cgo.*LDFLAGS' --include="*.go" $PROJECT_ROOT | grep -oP '\-l\S+'
+# 仅搜索已确认非 Native 的 Go 文件，不递归扫描目录
+if ((${#STAGE2_GO_FILES[@]})); then
+    rg -n 'import "C"|#cgo' -- "${STAGE2_GO_FILES[@]}"
+    rg -n '#cgo.*LDFLAGS' -- "${STAGE2_GO_FILES[@]}" | grep -oP '\-l\S+'
+fi
 ```
 
 #### 4.2 CGO 依赖 ARM 静态评估
@@ -169,35 +170,25 @@ grep -rn '#cgo.*LDFLAGS' --include="*.go" $PROJECT_ROOT | grep -oP '\-l\S+'
 | 私有 C 库（预编译 .so/.a） | **架构匹配/不匹配或未知** | 依据现有文件元数据；仅识别为 archive 时不能推断成员架构 |
 | 私有 C 库（仅有 x86 版本） | **架构不匹配，待决策** | 阶段 3 选项：从源码编译 / 提供已有包路径 / 禁用；本阶段不执行 |
 
-```bash
-# 定位已有 CGO 库文件，仅记录存在性与架构
-# 示例：检查 libxxx
-find / -name "libxxx*.so*" 2>/dev/null | head -5
-file /usr/lib/*/libxxx.so 2>/dev/null  # 确认架构
-```
+仅在阶段 1 报告或 `#cgo -L` 声明给出的库目录中定位文件，并用 `file` 查询已定位库的元数据。路径缺失就记录未知，不扫描全盘或 `.git`，不打开 Native 生成物。
 
 #### 4.3 CGO 代码中的 x86 专属代码检查
 
 检查 CGO 代码（Go 文件中 C 部分或引用的 C 头文件）是否包含 x86 专属代码：
 
 ```bash
-# 搜索 CGO 代码中的 x86 intrinsics
-grep -rn '_mm\|_mm256\|_mm512\|__m128\|__m256\|__m512\|immintrin\|emmintrin\|xmmintrin' \
-  --include="*.go" $PROJECT_ROOT
-
-# 搜索 CGO 代码中的内联汇编
-grep -rn '__asm__\|asm volatile' --include="*.go" $PROJECT_ROOT
-
-# 搜索 x86 专属头文件
-grep -rn '#include.*<immintrin\|#include.*<emmintrin\|#include.*<xmmintrin\|#include.*<cpuid' \
-  --include="*.go" $PROJECT_ROOT
+if ((${#STAGE2_GO_FILES[@]})); then
+    rg -n '_mm|_mm256|_mm512|__m128|__m256|__m512|immintrin|emmintrin|xmmintrin' -- "${STAGE2_GO_FILES[@]}"
+    rg -n '__asm__|asm volatile' -- "${STAGE2_GO_FILES[@]}"
+    rg -n '#include.*<(immintrin|emmintrin|xmmintrin|cpuid)' -- "${STAGE2_GO_FILES[@]}"
+fi
 ```
 
 ---
 
 ### 5. 分析 Go 汇编文件（*.s）
 
-**生成物分流**：先依据专用参考 §1 的来源规则区分手写汇编与 Native 编译/转换生成物；Sonic Loader JIT 与工具生成的静态 Native 均按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §1 仅识别存在性与原 JIT/SL 模式，不进入下方手写 Plan9 的方案选择与纯 Go 回退流程。Go 文件内嵌 CGO 和手写 Plan9 的现有实现方式不变。
+**生成物分流**：复用已有来源记录；Sonic Native 已移交 `asm2arm_tool`，不再读取其文件来重复判断归属。来源未知的疑似生成物记录待确认，不以读取机器码或指令来分类。本节仅处理 `STAGE2_ASM_FILES` 中已确认的手写汇编。
 
 本阶段只记录手写汇编的来源、arm64/纯 Go 候选实现及缺口，适配留到阶段 4。结合 Go 声明、`TEXT ... (SB)`、文件后缀和构建约束静态确认类型，不能仅凭 `.s` 判断；同样覆盖实际采用的依赖模块和 vendor 源码。
 
@@ -208,18 +199,9 @@ grep -rn '#include.*<immintrin\|#include.*<emmintrin\|#include.*<xmmintrin\|#inc
 - 本阶段只评估与报告，**不改写汇编、不修改构建配置、不提前执行阶段 4**。
 
 ```bash
-# 查找所有 Go 汇编文件
-find $PROJECT_ROOT -name "*.s" | sort
-
-# 检查汇编文件的 build tags（通常文件名含 _amd64 或文件头有 //go:build amd64）
-find $PROJECT_ROOT -name "*_amd64.s" | sort
-
-# 检查是否已有 arm64 版本
-find $PROJECT_ROOT -name "*_arm64.s" | sort
-
-# 检查汇编文件头部的 build 约束
-for f in $(find $PROJECT_ROOT -name "*.s"); do
-    echo "=== $f ==="
+# 仅查看已确认的手写汇编文件头；Native 文件不进入此数组
+for f in "${STAGE2_ASM_FILES[@]}"; do
+    printf '%s\n' "$f"
     head -5 "$f"
 done
 ```
@@ -239,13 +221,14 @@ done
 
 ```bash
 # 查找 vendor 目录中的预编译二进制文件
-find $PROJECT_ROOT/vendor -name "*.so" -o -name "*.a" -o -name "*.dylib" -o -name "*.dll" 2>/dev/null
+find "$PROJECT_ROOT/vendor" -name .git -prune -o -type f \
+    \( -name "*.so" -o -name "*.a" -o -name "*.dylib" -o -name "*.dll" \) -print 2>/dev/null
 
 # 检查每个二进制文件的架构
-for f in $(find $PROJECT_ROOT/vendor -name "*.so" -o -name "*.a" 2>/dev/null); do
-    echo "=== $f ==="
+while IFS= read -r -d '' f; do
+    printf '%s\n' "$f"
     file "$f"
-done
+done < <(find "$PROJECT_ROOT/vendor" -name .git -prune -o -type f \( -name "*.so" -o -name "*.a" \) -print0 2>/dev/null)
 ```
 
 **预编译二进制分析规则**：
@@ -263,14 +246,9 @@ done
 ### 7. 分析 build tags（平台约束）
 
 ```bash
-# 搜索所有 build tags 约束
-grep -rn '//go:build\|// +build' --include="*.go" $PROJECT_ROOT | grep -v vendor | head -50
-
-# 专门搜索 amd64 约束
-grep -rn '//go:build.*amd64\|// +build.*amd64' --include="*.go" $PROJECT_ROOT | grep -v vendor
-
-# 专门搜索 arm64 约束
-grep -rn '//go:build.*arm64\|// +build.*arm64' --include="*.go" $PROJECT_ROOT | grep -v vendor
+if ((${#STAGE2_GO_FILES[@]})); then
+    rg -n '//go:build|// \+build' -- "${STAGE2_GO_FILES[@]}"
+fi
 ```
 
 **build tags 分析规则**：
@@ -287,17 +265,9 @@ grep -rn '//go:build.*arm64\|// +build.*arm64' --include="*.go" $PROJECT_ROOT | 
 ### 8. 分析平台特定代码
 
 ```bash
-# 搜索 runtime.GOARCH 条件判断
-grep -rn 'runtime\.GOARCH' --include="*.go" $PROJECT_ROOT | grep -v vendor
-
-# 搜索 unsafe.Sizeof / unsafe.Pointer 相关（可能有指针大小假设）
-grep -rn 'unsafe\.Sizeof\|unsafe\.Pointer\|unsafe\.Alignof' --include="*.go" $PROJECT_ROOT | grep -v vendor | head -20
-
-# 搜索 syscall 直接调用（可能平台特定）
-grep -rn 'syscall\.\|golang.org/x/sys' --include="*.go" $PROJECT_ROOT | grep -v vendor | head -20
-
-# 搜索 reflect 操作（可能有内存布局假设）
-grep -rn 'reflect\.' --include="*.go" $PROJECT_ROOT | grep -v vendor | head -20
+if ((${#STAGE2_GO_FILES[@]})); then
+    rg -n 'runtime\.GOARCH|unsafe\.(Sizeof|Pointer|Alignof)|syscall\.|golang.org/x/sys|reflect\.' -- "${STAGE2_GO_FILES[@]}"
+fi
 ```
 
 ---
@@ -309,18 +279,17 @@ grep -rn 'reflect\.' --include="*.go" $PROJECT_ROOT | grep -v vendor | head -20
 #### Bazel（rules_go）
 
 ```bash
-# 搜索 go_repository（外部 Go 依赖）
-grep -rn 'go_repository\|http_archive\|git_repository' $PROJECT_ROOT/WORKSPACE $PROJECT_ROOT/MODULE.bazel 2>/dev/null
-
-# 搜索 BUILD 文件中的 go 依赖
-find $PROJECT_ROOT -name "BUILD" -o -name "BUILD.bazel" | xargs grep -l 'go_library\|go_binary\|go_test' 2>/dev/null
+if ((${#STAGE2_BUILD_FILES[@]})); then
+    rg -n 'go_repository|http_archive|git_repository|go_library|go_binary|go_test' -- "${STAGE2_BUILD_FILES[@]}"
+fi
 ```
 
 #### Blade
 
 ```bash
-# 搜索 BUILD 文件中的 go 依赖
-find $PROJECT_ROOT -name "BUILD" | xargs grep 'go_library\|go_binary' 2>/dev/null
+if ((${#STAGE2_BUILD_FILES[@]})); then
+    rg -n 'go_library|go_binary' -- "${STAGE2_BUILD_FILES[@]}"
+fi
 ```
 
 ---
