@@ -1,6 +1,6 @@
 ## 1. 报告写入规则
 
-- 单项目完成后立即写 `build_reports/<project>.json`；最后写 `_summary.json`。
+- 单项目完成后立即写 `build_reports/<project>.json`；最后写 `summary.json`。
 - 报告只记录实际执行结果；建议、候选动作和未执行命令不得写入 `changes_applied`。
 - JSON 必须可解析，数值和布尔值不得写成字符串。
 - 路径使用任务实际路径；时间使用 ISO 8601。
