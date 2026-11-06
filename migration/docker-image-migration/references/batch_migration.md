@@ -71,7 +71,7 @@
 
 **调用时机与责任**：批量迁移启动后可随时查询；用户询问“执行到哪了”“当前进度”“成功/失败多少任务”或“结果和日志在哪”时，当前受理 Agent 调用本脚本获取最新落盘状态后回答，不得复用旧统计。使用启动时记录的实际运行目录；路径未知时先向用户确认，不得猜测。脚本不会被控制器自动调用，也不自动定时执行。
 
-可在另一个终端或由当前 Agent 调用只读脚本（Python 3.9+，仅依赖标准库，无需 Docker 或 Worker Adapter）：
+可在另一个终端或由当前 Agent 调用只读脚本（Python 3.7+，仅依赖标准库，无需 Docker 或 Worker Adapter）：
 
 ```bash
 python3 "${SKILL_DIR}/scripts/batch_progress.py" --run-dir <run-dir>

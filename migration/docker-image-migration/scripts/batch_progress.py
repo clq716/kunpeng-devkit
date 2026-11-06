@@ -7,7 +7,7 @@
 输出：默认可读文本；--json 返回各状态计数、更新时间、任务阶段及工件路径。
 依据：优先 state.json，回退到汇总、清单和任务终态记录；不凭日志推断成功。
 边界：只读取文件，不修改状态、不启动/重试 Worker；RUNNING 不代表进程存活。
-依赖：Python 3.9+ 标准库，无需 Docker、Agent CLI 或 Worker Adapter。
+依赖：Python 3.7+ 标准库，无需 Docker、Agent CLI 或 Worker Adapter。
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import sys
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List
 
 STATES = (
     "SUCCESS", "FAILED", "BLOCKED", "TIMEOUT", "CANCELLED", "SKIPPED",
@@ -27,10 +27,19 @@ STATES = (
 TASK_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
-def read_json(path: Path, root: Path, warnings: list[str]) -> Any:
+def is_within_root(path: Path, root: Path) -> bool:
+    """使用 Python 3.7 支持的 relative_to 检查真实路径是否位于运行目录内。"""
+    try:
+        path.resolve().relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def read_json(path: Path, root: Path, warnings: List[str]) -> Any:
     """缺失文件允许；损坏、越界或符号链接只告警，不中断其他任务扫描。"""
     try:
-        if not path.resolve().is_relative_to(root) or path.is_symlink():
+        if not is_within_root(path, root) or path.is_symlink():
             warnings.append("拒绝读取符号链接或运行目录外文件: " + str(path))
             return None
         if not path.exists():
@@ -41,7 +50,7 @@ def read_json(path: Path, root: Path, warnings: list[str]) -> Any:
         return None
 
 
-def task_map(items: Any, source: Path, warnings: list[str]) -> dict[str, dict[str, Any]]:
+def task_map(items: Any, source: Path, warnings: List[str]) -> Dict[str, Dict[str, Any]]:
     if not isinstance(items, list):
         if items is not None:
             warnings.append("任务列表格式错误: " + str(source))
@@ -59,11 +68,11 @@ def task_map(items: Any, source: Path, warnings: list[str]) -> dict[str, dict[st
     return tasks
 
 
-def scan_progress(run_dir: Path) -> dict[str, Any]:
+def scan_progress(run_dir: Path) -> Dict[str, Any]:
     root = run_dir.expanduser().resolve()
     if not root.is_dir():
         raise ValueError("运行目录不存在或不是目录: " + str(root))
-    warnings: list[str] = []
+    warnings: List[str] = []
     state_path = root / "state.json"
     state = read_json(state_path, root, warnings)
     if state is not None and not isinstance(state, dict):
@@ -88,7 +97,7 @@ def scan_progress(run_dir: Path) -> dict[str, Any]:
                 break
     runtime_source = source in {str(state_path), str(root / "build_reports" / "summary.json")}
     task_root = root / "tasks"
-    if not tasks and task_root.is_dir() and task_root.resolve().is_relative_to(root):
+    if not tasks and task_root.is_dir() and is_within_root(task_root, root):
         for directory in sorted(task_root.iterdir()):
             if directory.is_dir() and not directory.is_symlink() and TASK_ID_PATTERN.fullmatch(directory.name):
                 tasks[directory.name] = {"task_id": directory.name, "state": "UNKNOWN"}
@@ -114,7 +123,7 @@ def scan_progress(run_dir: Path) -> dict[str, Any]:
         # Worker 自报阶段/成功只作展示；不代替控制器报告校验和最终状态。
         logs = []
         log_dir = directory / "logs"
-        if log_dir.is_dir() and log_dir.resolve().is_relative_to(root):
+        if log_dir.is_dir() and is_within_root(log_dir, root):
             logs = [str(path) for path in sorted(log_dir.glob("*.log"))
                     if path.is_file() and not path.is_symlink()]
         projects.append({
@@ -155,7 +164,7 @@ def scan_progress(run_dir: Path) -> dict[str, Any]:
     }
 
 
-def format_progress(progress: dict[str, Any]) -> str:
+def format_progress(progress: Dict[str, Any]) -> str:
     lines = [
         "运行目录: " + progress["run_dir"],
         "总任务: {total} | 成功: {success} | 失败/阻塞/超时: {failed} | 正在执行（已记录）: {running}".format(**progress),
