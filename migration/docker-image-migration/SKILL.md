@@ -40,7 +40,7 @@ metadata:
 
 - **有证据才判定**：所有失败判定都必须附证据，失败前必须先检索 `references/build_knowledge_reference.md`。检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取。
 
-- **批量调度边界**：批量模式只能由 `scripts/batch_migrate.py` 创建和管理 Worker 执行单元。每个 Worker 在运行期间只绑定一个镜像任务和一个短生命周期执行单元（Agent CLI 进程）；任务结束、失败、超时或取消后，该执行单元必须退出，控制器完成报告校验后该 Worker 才能处理下一个任务。Skill 与任务内 Agent 均不得自行将多个镜像交给同一执行单元处理，也不得自行创建跨任务执行单元。
+- **批量调度边界**：已配置并验证可用、可被控制器独立调用的 Worker Adapter 时，批量模式只能由 `scripts/batch_migrate.py` 创建和管理 Worker ；无可用适配器时，只能按「执行策略选择」经用户确认降级或暂停。每个 Worker 在运行期间只绑定一个镜像任务和一个短生命周期执行单元（Agent CLI 进程）；任务结束、失败、超时或取消后，该执行单元必须退出，控制器完成报告校验后该 Worker 才能处理下一个任务。不得自行将多个镜像交给同一执行单元处理，也不得自行创建跨任务执行单元。
 
 ## 全局执行红线
 
@@ -97,20 +97,24 @@ metadata:
 | 用户提供了 **2 个及以上** 待迁移镜像，或提示‘多个’、‘批量’、‘全部’等且检查出来镜像数量>1 | **必须进入批量流程**，读取 [references/batch_migration.md](references/batch_migration.md) |
 | 仅 1 个待迁移镜像| 单镜像流程，按选定场景文件执行 |
 
-> ⚠️ **关键**：当用户提供多个镜像时，**不得** 逐个串行走单镜像流程，**必须** 进入批量流程。批量流程**必须** 由 `scripts/batch_migrate.py` 控制器执行，禁止自行变更流程、跳过控制器、或绕过批量调度逻辑。控制器负责统一门禁、依赖预检、执行策略选择和 Worker 调度，避免重复门禁和资源冲突。
+> **关键**：当用户提供多个镜像时，**必须先按批量需求受理**，读取批量参考文件并检查 Worker 适配能力，不得直接逐个串行走单镜像流程。**进入批量受理不等于必须立即启动控制器**。
+>
+> - **存在可用 Worker Adapter**：该类型已在 `agent.adapters` 中配置，实现可加载、CLI/API 可被控制器独立调用且环境验证通过时，**必须由 `scripts/batch_migrate.py` 执行批量迁移**；不得绕过统一门禁、依赖预检或 Worker 调度。
+> - **当前 Agent 未适配或仅支持交互**：不得假设其子 Agent 接口能被 Python 控制器调用，也不得仅因当前 Agent 陌生就跳过控制器；先探测其他已配置的 Worker Adapter，当前受理 Agent 与 Worker 不必是同一工具。
+> - **所有候选均无可用 Adapter**：展示实际探测结果与缺失能力，请用户选择配置/安装适配器、暂停，或明确确认降级到当前环境的子 Agent / 串行执行。降级须记录原因、用户确认证据及执行策略，仍统一完成批次门禁、依赖检查、输出隔离和汇总；不得静默降级。
 
 ***
 
 ## 执行策略选择
 
-批量流程中，**必须** 按以下优先级确定 Worker 执行方式，并将结果记录到 `agent_preference` 字段。脚本控制器仅在确认本机存在可被独立调用的 Agent（本地 CLI 进程或 API）时被调用：
+批量流程中，**必须** 按以下优先级确定 Worker 执行方式，并将结果记录到 `agent_preference` 字段。脚本控制器的迁移执行与 Worker 派发仅在已配置的 Adapter 实现可加载、其 CLI/API 可被独立调用且环境验证通过时启动（`--prepare-intake` 仅生成配置和受理 Prompt，不证明 Worker 可用）：
 
 | 优先级 | 策略 | 条件 | 执行动作 |
 | --- | --- | --- | --- |
 | 1 | **用户指定 Agent** | 用户在确认时明确指定了 Agent 二进制文件路径或类型（如 `opencode`、`devkitai`） | 使用或安装后使用用户指定的 Agent → 调用脚本控制器 |
 | 2 | **同Agent工具优先 + 探测本机 Agent** | 用户未指定 | 先判断当前会话所在的 Agent 是否支持独立调用（能被py脚本以本地 CLI 进程或 API 调用），支持则 Worker 使用此 Agent；不支持或无法确认时按 `agent.adapters` 声明顺序（`opencode` → `devkitai` → 其他）探测首个可独立调用的 Agent → 调用脚本控制器 |
-| 3 | **使用子 Agent** | 本机无可用的 Agent ，但当前环境支持子 Agent 调度 | 通过子 Agent 接口派发 Worker，每个子 Agent 独立会话、独立工作目录；**不调用脚本控制器** |
-| 4 | **串行执行** | 既无 Agent CLI，也无子 Agent 支持 | 当前会话顺序执行每个任务，`WORKER_COUNT` 强制为 1；**不调用脚本控制器** |
+| 3 | **使用子 Agent** | 已探测无可用 Worker Adapter，用户明确同意降级，且当前环境支持子 Agent 调度 | 通过子 Agent 接口派发 Worker，每个子 Agent 独立会话、独立工作目录；**不调用脚本控制器** |
+| 4 | **串行执行** | 已探测无可用 Worker Adapter，也无子 Agent 支持，且用户明确同意降级 | 当前会话顺序执行每个任务，`WORKER_COUNT` 强制为 1；**不调用脚本控制器** |
 
 **宿主同工具优先（优先级 2 的第一步）**：即使用户没有指定 Worker，也**不得**默认使用 `agent.default_type`。判断分两步：
 
@@ -133,13 +137,13 @@ which devkitai 2>/dev/null && devkitai --version
 
 > ⚠️ **禁止假设 CLI 不存在**：在未执行探测前，不得判断「本机没有 Agent CLI」。必须先执行探测命令，根据探测结果决定策略。探测结果（CLI 路径、版本、可用性）必须在回复中展示；确认记录的 `agent_preference` 只写 Agent 类型（即 `agent.adapters` 的键名），不得写入路径或版本。
 >
-> ⚠️ **禁止自行降级**：如果探测到本机有可用的 Agent CLI（`opencode`、`devkitai` 等），**必须** 使用 CLI 执行 Worker，不得自行降级为子 Agent 模式或串行执行。只有当本机确实无可用 CLI 且用户不指定 CLI 且询问用户经用户同意后，才允许降级到子 Agent（优先级 3）或串行（优先级 4）。
+> **禁止自行降级**：存在已配置且验证可用的 Worker Adapter（CLI 或 API）时，必须使用控制器，不得降级。仅发现 CLI 可执行文件或当前环境有子 Agent 能力，不代表已完成适配。所有候选均验证不可用时，展示证据并取得用户明确同意后，才允许降级到子 Agent（优先级 3）或串行（优先级 4）；用户指定的 Worker 不可用时不得擅自更换，须请求用户重新选择。
 >
-> ⚠️ **禁止绕过批量控制器**：当使用优先级 1/2（有可用 CLI）时，批量迁移**必须** 通过 `scripts/batch_migrate.py` 控制器执行，不得自行逐个调用单镜像流程、跳过门禁检查、或绕过 Worker 调度。优先级 3/4 直接在当前环境中执行，不经过脚本控制器。
+> ⚠️ **禁止绕过批量控制器**：当使用优先级 1/2（有可用 Worker Adapter）时，批量迁移**必须** 通过 `scripts/batch_migrate.py` 控制器执行，不得自行逐个调用单镜像流程、跳过门禁检查、或绕过 Worker 调度。优先级 3/4 直接在当前环境中执行，不经过脚本控制器。
 >
 > ⚠️ **同工具 Worker LLM 模型与密钥对齐（当当前环境与 Worker CLI 为同一 Agent 工具时）**：若当前运行环境与选定的 Worker CLI 为同一工具（例如同为 OpenCode），子进程默认读取的全局配置模型可能与当前会话使用的模型不一致（例如当前会话使用有密钥的 `g4`，而 CLI 默认落入无密钥的 `d4`）。在调用控制器前，**必须** 主动检查并确保 `<run-dir>/config/batch-migration.yaml` 中 `agent.adapters.<selected>.command` 的模型参数（如 `--model <当前模型>`）或该 CLI 工具的配置文件与当前正在使用的可用 LLM 模型一致；若为不同 Agent 工具，检查目标 Worker CLI 默认配置的 LLM 是否可用，不可用或无法确认时提示用户确认其模型及密钥已正确配置。
 
-**子 Agent / 串行降级**（优先级 3 / 4）：当探测无可用 CLI 时，不调用脚本控制器。优先级 3 通过子 Agent 接口为每个任务创建独立子 Agent，子 Agent 接收 `task-execution-plan.json`，在隔离工作目录中执行单镜像迁移，遵守本 Skill 的全部规则；尽量使生成的文件结构与脚本控制器执行时一致。优先级 4 在当前会话顺序执行每个任务（`WORKER_COUNT` 强制为 1）。脚本控制器不实现优先级 3/4。第三方接入时，在 `agent.adapters.<名称>` 下声明 `implementation` 即可，无需修改控制器：标准 CLI 用 `implementation: command` 并填写 `command`；专属协议用 `implementation: 模块名:类名`，模块须位于 `agent.adapter_extension_dir` 授权目录。
+**子 Agent / 串行降级**（优先级 3 / 4）：当实际探测无可用 Worker Adapter 且用户明确确认降级时，不调用脚本控制器执行迁移。优先级 3 通过子 Agent 接口为每个任务创建独立子 Agent，子 Agent 接收 `task-execution-plan.json`，在隔离工作目录中执行单镜像迁移，遵守本 Skill 的全部规则；尽量使生成的文件结构与脚本控制器执行时一致。优先级 4 在当前会话顺序执行每个任务（`WORKER_COUNT` 强制为 1）。脚本控制器不实现优先级 3/4。第三方接入时，在 `agent.adapters.<名称>` 下声明 `implementation` 即可，无需修改控制器：标准 CLI 用 `implementation: command` 并填写 `command`；专属协议用 `implementation: 模块名:类名`，模块须位于 `agent.adapter_extension_dir` 授权目录。
 
 ***
 
@@ -407,7 +411,7 @@ TASK_CTX:
 
 4. **批次汇总与知识沉淀**
 
-    - 全部项目完成后统一汇总写入 `build_reports/_summary.json`
+    - 全部项目完成后统一汇总写入 `build_reports/summary.json`
     - 知识沉淀条件：修复同时满足以下三项时进入知识沉淀流程——(1) `status=SUCCESS`；(2) 修复方式在 `references/build_knowledge_reference.md` 中无已有记录（即 NOVEL）；(3) 具备复用价值（适用于同类型镜像或通用构建场景）
     - 未经用户确认，不直接改写知识库
 
