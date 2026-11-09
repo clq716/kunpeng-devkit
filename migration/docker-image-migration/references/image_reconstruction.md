@@ -722,4 +722,4 @@ docker stop test-<project>
 
 > 报告 JSON 格式见 [templates/image_reconstruction_report_template.md](templates/image_reconstruction_report_template.md)。本场景 `migration_mode = "IMAGE_RECONSTRUCTION"`，额外含 `source_image` 和 `reconstruction_info` 字段（见模板 2.2 节）。
 
-`_summary.json` 格式同 [templates/image_reconstruction_report_template.md](templates/image_reconstruction_report_template.md) 的“总览报告”部分，`migration_mode` 改为 `IMAGE_RECONSTRUCTION`。
+`summary.json` 格式同 [templates/image_reconstruction_report_template.md](templates/image_reconstruction_report_template.md) 的“总览报告”部分，`migration_mode` 改为 `IMAGE_RECONSTRUCTION`。

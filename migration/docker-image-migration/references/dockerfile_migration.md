@@ -391,6 +391,6 @@ docker build --platform linux/arm64 \
 
 提交前自检：报告内所有 native 相关标记（`WARN-X86-NATIVE-SO` / `FIXED-SO-REPLACED-AARCH64`）的条目必须带非空 `evidence_source`；缺失任何一条即回到 1.4/1.7 补齐证据后重写，不得提交。
 
-### 5.4 总览报告（`_summary.json`）
+### 5.4 总览报告（`summary.json`）
 
 > 格式见 [templates/dockerfile_migration_report_template.md](templates/dockerfile_migration_report_template.md) 总览报告。
