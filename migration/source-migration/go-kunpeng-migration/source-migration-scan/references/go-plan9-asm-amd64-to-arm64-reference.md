@@ -85,6 +85,7 @@ MOVD R2, (R1)
 - 检查尾部长度、越界读取、溢出、浮点舍入和 NaN 等边界语义。
 - 按目标 CPU 核对 SVE/SVE2、加密指令和 LSE 等可选特性并设置分派。项目 Go 汇编器缺少可行 SVE 形式的助记符时，直接使用经独立编码核验的 `WORD`。
 - CGO 的 NEON/KSL 选择不自动适用于 Go Plan9 汇编；两者应有独立的用户决策。
+- 性能敏感项目的 SIMD 汇编（SSE2 及以上）选择 SVE 性能路线时，完整转换流程（P0 门禁、VLA 范式硬约束、多候选生成与真机择优）见 [simd-sve-migration 子 Skill](../../simd-sve-migration/SKILL.md)；本参考的通用差异速查与风险 Checklist 仍适用于其静态核查环节。
 
 ## 3. 迁移难度分级
 
