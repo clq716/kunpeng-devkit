@@ -1,0 +1,165 @@
+# SVE VLA 候选模板库（Skill 1 使用）
+
+> 状态说明：本库的**循环范式、指令语义、tradeoff 均有官方依据**（来源见文末，ARM 官方迁移指南 + GCC/LLVM 官方输出实例）。代码示例用 GNU 汇编语法记录**语义**；最终产物的 Plan9 拼写以 P0-1 选定的工具链为准，两套拼写不可混用。AI 从本库选 2~3 个变体生成候选，禁止库外自由创造。
+
+## 通用规则（全部变体共享）
+
+- 循环条件用 whilelt/whilelo 类谓词建立，步进用 incw/incd（按元素位宽选后缀），禁止字面量步长
+- 禁止出现任何定宽后缀（`.4s`/`.8d`）或对 VL 的数值假设；每向量元素数一律运行期获取（cntw/cntd/cnth/cntb）
+- 谓词寻址 `p/z`（zeroing）用于加载，`p`（merging）用于存储，语义上分别对应 AVX masked load / masked store；混用会引入脏 lane 数据
+- 加载连续数据前必须保证元素对齐（见 SKILL.md 约束 5 的标量 prologue）
+- 所有变体在循环体内禁止 CALL（P0-2 未出结论前一律如此）
+- **FMA 结构保真**：AVX 源码里已融合的 `vfmadd*` → SVE `fmad`/`fmla`（舍入行为一致，bitwise 可过）；AVX 源码里分立的 `vmulps`+`vaddps` → SVE **必须保持分立**，禁止"顺手"融合为 fmad——融合会单次舍入，与 AVX 的两次舍入结果不同，bitwise 直接挂。候选生成时按源码结构对齐，融合状态不可改变。
+
+## 等价候选维度总览
+
+同一段 AVX 代码存在多条正交的等价实现轴，AI 生成候选时在各轴上取组合，每轴的候选集如下：
+
+| 维度 | 合法候选 | 依据状态 |
+|------|---------|---------|
+| 循环结构 | 变体 1（每迭代重建谓词）/ 变体 2（满载主循环+单次谓词尾）/ 变体 3（分块预取） | 官方实例已填 |
+| 归约分解 | FADDV 单链 / 多累加链（2~4 路） | 官方实例已填 |
+| gather 策略 | 谓词 gather / 该步骤标量化+其余向量化 | 官方语义已填 |
+| blend 策略 | 谓词化执行（blend 消失）/ SEL 指令显式选择 | 官方语义已填 |
+| 展开因子 | ×1 / ×2 / ×4（VLA 循环内手动展开多组 Z 寄存器） | 语义已知，收益靠 Skill 3 实测 |
+| FMA 融合 | **不是自由维度**：跟随 AVX 源码结构，见通用规则 | 定死 |
+
+约束：每次转换总候选数仍控制在 2~3 个（SKILL.md 候选生成规则），从上述轴中挑预期收益最大的组合，不是全笛卡尔积。
+
+展开因子说明：LLVM 14 在 Neoverse 上默认对 SVE 循环做展开（官方博客实例可见），说明展开是真实收益来源；但最优因子与微架构端口/寄存器压力强相关，TaiShan 核无公开 SOG，故展开因子候选只给 ×1/×2/×4 三档，由 920B 真机数据定夺。
+
+---
+
+## 变体 1：基础 whilelt VLA（一次循环，无单独尾循环）
+
+官方依据：learn.arm.com《From Arm Neon to SVE》核心范式；GCC 11 官方博客给出的规范输出。
+
+结构：每迭代 whilelt 重建谓词 → 谓词加载 → 谓词计算 → 谓词存储 → incw 步进 → whilelt 复评 → b.any 继续。
+
+```asm
+// 语义: for i in [0,n): b[i] += a[i]   (float32)
+// 入参: x0=a, x1=b, w2=n
+    mov     w3, wzr                // i = 0
+    whilelo p0.s, w3, w2           // 谓词: lane < n
+loop:
+    ld1w    z0.s, p0/z, [x0, x3, lsl #2]   // 谓词加载 a[i..]
+    ld1w    z1.s, p0/z, [x1, x3, lsl #2]   // 谓词加载 b[i..]
+    fadd    z0.s, z0.s, z1.s
+    st1w    z0.s, p0, [x1, x3, lsl #2]     // 谓词存储（merging）
+    incw    x3                      // i += 每向量32位元素数
+    whilelo p0.s, w3, w2           // 重建谓词（步进后剩余为0则全false）
+    b.any   loop                    // 还有活跃lane才继续
+```
+
+要点：
+- **不需要任何 tail 处理代码**——谓词天然收尾，这是相对 NEON 的根本简化（官方迁移指南的核心卖点）
+- 循环出口条件是 `b.any`（谓词非全零），不是标量比较
+- AVX 对照：amd64 版本需要主循环 + 标量 tail 两段；本变体一段解决
+
+适用：最稳、可移植性最好，作为正确性基准变体，**每次候选集必含**。
+tradeoff：每迭代 2 次 whilelt 开销（首/尾各一）；n 与 VL 同量级时有效工作量占比低。
+
+## 变体 2：满载主循环 + 单次谓词尾迭代（谓词复用）
+
+官方依据：LLVM 14 官方博客 `-prefer-predicate-over-epilogue` 输出形态；GCC 对长数组的标准展开形状。
+
+结构：udiv 预计算满载迭代边界 → 主循环用 ptrue 满载谓词、步进用 cntw 的标量加法 → 剩余部分用 whilelt 单次谓词迭代收尾。
+
+```asm
+// 语义同上
+    cntw    x5                      // 每向量元素数（运行期）
+    cmp     w2, w5
+    b.lt    tail                    // n < 一向量直接走尾
+    udiv    x6, x2, x5
+    mul     x6, x6, x5              // x6 = 满载前缀长度
+    ptrue   p0.s
+    mov     x3, xzr
+main:
+    ld1w    z0.s, p0/z, [x0, x3, lsl #2]
+    ld1w    z1.s, p0/z, [x1, x3, lsl #2]
+    fadd    z0.s, z0.s, z1.s
+    st1w    z0.s, p0, [x1, x3, lsl #2]
+    add     x3, x3, x5
+    cmp     x3, x6
+    b.ne    main
+tail:
+    whilelo p0.s, w3, w2
+    b.none  done
+    ld1w    z0.s, p0/z, [x0, x3, lsl #2]
+    ld1w    z1.s, p0/z, [x1, x3, lsl #2]
+    fadd    z0.s, z0.s, z1.s
+    st1w    z0.s, p0, [x1, x3, lsl #2]
+done:
+```
+
+要点：
+- 主循环内**零谓词重建开销**，谓词建立成本摊到整个满载段
+- 代价是入口的 udiv（约 20+ 周期，标量除法）；n 很小时 udiv 反而亏
+- 尾迭代只有一次谓词化执行，不是变体 1 的"逐步收缩"
+
+适用：剩余长度通常远大于 VL 的长数组。
+tradeoff：udiv 入口成本；短数组（n 与 VL 同量级）应选变体 1。
+
+## 变体 3：分块预取（带宽受限算子）
+
+结构：在变体 2 基础上，外层按 K 倍 VL 分块，块内插入预取（PRFH/PRFW 类指令预取下一块），内层满载直行。
+
+要点（部分待验证）：
+- 预取指令与距离的经验值在 Neoverse 上有官方优化指南（各核的 Software Optimization Guide），但 **TaiShan 核无对应公开 SOG，预取距离/策略必须靠 920B 实测确定** `[待P0-3后实测定参]`
+- 寄存器压力：块内需要双缓冲时 Z 寄存器消耗 ×2，需检查不溢出
+- 短数组上开销不划算，仅对流式扫描/归约前加载类算子生成此候选
+
+---
+
+## 归约类算子专项
+
+AVX 水平归约（hadd 链 / 提取尾标量）→ SVE 有专用横向指令。**结合顺序与 AVX 必然不同**：
+
+1. **FADDV**（向量内横向求和）：单累加向量模式，最后一条 FADDV 出标量。延迟最低，但循环内依赖链串行。
+2. **多累加链**：循环内维护 2~4 个独立累加向量（ILP 打破依赖链），循环尾各自 FADDV 再标量相加。吞吐高，AVX 移植代码几乎总受益于此改写。
+3. **条件归约 CLASTB**（官方 GCC 11 实例）：`if (filter[i]) res = x[i]` 类条件选取归约，用 cmpne 建谓词 + clastb 取最后活跃元素，一条指令替代 NEON 不可向量化的整段分支逻辑。
+
+正确性判定：按 SKILL.md 分级标准用容差（对标 AVX 标量参考值），禁止 bitwise。多累加链的分组求和顺序差异必须在测试用例的 tol 中体现。
+
+## 条件执行 / blend 映射专项
+
+官方依据：HACCmk 向量化案例（Arm 官方博客）——AVX 代码里的 compare+blend 链（`vcmpps` + `vpblendvb`）映射为谓词计算 + 谓词化 select：
+
+- AVX 比较建掩码 + 显式 blend 两步 → SVE 比较直接产出谓词寄存器，计算与存储按谓词执行，**blend 指令本身消失**
+- AVX-512 掩码寄存器 k0~k7 与谓词寄存器 P0~P15 是天然对应，但注意：谓词 1 bit/byte，按元素粒度选 whilelt 的后缀（.b/.h/.s/.d）
+- 含不可向量化分支（如早退 continue）的循环：谓词化后**两侧都计算、谓词控制谁落盘**，等价于 if-conversion——若 AVX 源码里编译器拒绝 if-conversion 的昂贵分支段落，SVE 谓词化仍可能赢，此时生成该候选值得
+
+## gather/shuffle 替换
+
+- AVX 非连续 gather（`vgatherdps`）→ SVE 谓词 gather（`ld1w { z0.s }, p0/z, [x0, z1.s, sxtw #2]` 类）；gather 多数微架构上是高延迟操作，候选集中**必须同时生成一个"该步骤标量化 + 其余部分向量化"的对照变体**
+- AVX 常量下标 permute/shuffle（`vpermps` + 立即数）→ 优先改写为 SVE TABLE/TBX；下标是数据依赖时用谓词 select 链
+- AVX 交叉 lane 的 shuffle 在 SVE 无直接等价（SVE 的 EXT/TBL 语义不同），逐案分析，模板库不预定义
+
+## AVX → SVE 映射速查（有官方依据部分）
+
+本表覆盖 SSE2 及以上所有代际（SSE 与 AVX 的逐元素算术/访存指令是同一语义族，仅向量宽度与编码不同，映射到 SVE 的目标指令相同）。
+
+| amd64 (SSE/AVX) | SVE | 备注 |
+|-----|-----|------|
+| `movups/movaps` 非对齐/对齐整向量加载 | `ld1w/ld1d` 谓词加载 | SSE 代码用 `movaps`（16B 对齐保证）的部分对 SVE 对齐要求是现成满足；`movups` 部分仍需标量 prologue |
+| SSE 2 操作数破坏性算术（`mulps X0,X1`） | SVE 3 操作数 | **SSE 特有收益**：SSE 代码为保护操作数插入的 `movaps` 拷贝在 SVE 侧直接消失，转换时删除冗余 MOV |
+| `vaddps/vmulps/vfma*`（含 SSE 分立 mul+add） | `fadd/fmul/fmad` (z, 后缀按位宽) | FMA 融合状态跟随源码，见通用规则 |
+| `vcmpps` + `vpblendvb`（SSE: `cmpps`+`pblendvb`） | 比较产出谓词 + 谓词化执行 | blend 消失 |
+| AVX-512 掩码 k 寄存器 | 谓词 P 寄存器 | 1 bit/byte，注意粒度后缀；SSE/AVX 无掩码，谓词由 whilelt 全量驱动 |
+| `vgatherdps` | 谓词 gather | 高延迟，配标量化对照候选 |
+| `haddps`/`vhaddps` 水平归约 | `FADDV` / 多累加链 | 结合顺序变，容差判定 |
+| 尾部标量循环 | 谓词自动收尾（变体1）/单次尾迭代（变体2） | tail 代码消失 |
+
+SSE 适用性结论：SSE2~SSE4.2 输入与 AVX 输入走完全相同的流程——映射表复用、真值基准同为 amd64 原始输出、候选轴不变；差异只在源码侧特征（破坏性指令带来的冗余 MOV 清理、对齐习惯更友好）。MMX 及更早/x87 时代代码、AMX tile 指令在 Skill 1 硬约束 8 中排除。
+
+## 模板补充流程
+
+新模板入库必须：真值对齐通过 + 920B 实测数据 + tradeoff 注释齐全。禁止仅凭静态推理入库。
+
+## 本库官方依据
+
+- learn.arm.com — From Arm Neon to SVE（whilelt 循环核心范式）
+- GCC 11 官方博客 Getting ready for SVE with GCC 11（whilelo 循环 + CLASTB 条件归约实例）
+- LLVM 14 官方博客 what's new and improved for Arm（满载主循环+谓词尾折叠形态）
+- Arm 官方博客 A case study in vectorizing HACCmk using SVE（谓词化 if-conversion）
+- ARM DDI0589 ACLE / SVE and SVE2 Programmer's Guide（指令语义权威参考）
