@@ -19,6 +19,7 @@ metadata:
 - **一次性信息收集**：所有需要用户提供的信息**在阶段 3 一次性问清楚**，不在后续流程中反复打断用户
 - **子仓库优先**：存在私有模块依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
 - **Go Plan9 参考由阶段 4 按需加载**：汇编迁移参考归属 [源码迁移扫描与适配](source-migration-scan/SKILL.md)，由其 4.2.2 在选择方案或改写前读取；主控启动和阶段 2 不加载全文，阶段 5 使用阶段 4 的改造记录与验证计划，需要补充技术核查时返回 4.2.2。
+- **SIMD 汇编 SVE 专项路线按需委托**：性能敏感项目的手写 Plan9 SIMD 汇编（SSE2 及以上）在阶段 3 用户选择 SVE 性能路线时，由阶段 4.2.2 委托 [simd-sve-migration](simd-sve-migration/SKILL.md) 执行（P0 门禁 + 多候选转换）；其性能择优闭环在阶段 5 Go 汇编专项验证中执行。该路线与 CGO 的 `SIMD_STRATEGY` 决策相互独立，不影响 4.2.3 常规流程。
 
 ---
 
@@ -150,7 +151,7 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 |---|---|
 | CGO 依赖的私有 C 库无 Kunpeng 预编译包 | `"libXXX（CGO 依赖）无 Kunpeng 版本，如何处理？"` 选项：从源码编译 / 提供已有包路径 / 禁用 CGO 该模块 |
 | vendor 目录中存在 x86 预编译 .so/.a | `"vendor/xxx/libarch.so 为 x86_64 架构，如何处理？"` 选项：替换为 arm64 版本 / 从源码编译 / 移除 |
-| Go 汇编文件仅有 amd64 实现 | `"foo_amd64.s 仅有 amd64 实现，缺少 arm64 版本，如何处理？"` 选项：手写 arm64 汇编 / 使用纯 Go 替代实现 / 禁用该功能 |
+| Go 汇编文件仅有 amd64 实现 | `"foo_amd64.s 仅有 amd64 实现，缺少 arm64 版本，如何处理？"` 选项：手写 arm64 汇编 / 使用纯 Go 替代实现 / 禁用该功能（含 SIMD 指令时一律追加 SVE 性能路线选项；是否性能敏感、是否选 SVE 由用户在本阶段判断，子 agent 不代为裁定） |
 | CGO 代码中使用 x86 AVX intrinsics | `"CGO 代码中使用 AVX intrinsics，ARM 如何替代？"` 选项：使用 NEON 替代 / 使用鲲鹏加速库 KSL / 禁用 SIMD 优化 |
 | 私有 Go 模块仓库不确定是否支持 arm64 | `"@xxx/privatelib 是否支持 arm64 编译？"` 选项：可用 / 不确定请等待 / 跳过 |
 | 依赖版本冲突（项目需求 A.B，Kunpeng 环境只有 A'.B'） | `"XXX 项目需求版本 A.B，Kunpeng 环境已有 A'.B'，如何处理？"` 选项：使用 A'.B' / 升级 / 中止 |
@@ -289,7 +290,8 @@ options:
 |----------|----------|------|
 | `environment-prepare` | [environment-prepare/SKILL.md](environment-prepare/SKILL.md) | 阶段 1 子 Skill：环境检测与编译环境准备（Go 工具链、CGO C 编译器、构建工具，含输入/输出契约、待确认项格式） |
 | `dependency-analysis` | [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md) | 阶段 2 子 Skill：依赖分析与 Kunpeng 静态兼容性评估（go.mod 依赖、CGO C 依赖、Go 汇编、vendor 预编译二进制，含输入/输出契约、待确认项/待切换清单格式） |
-| `source-migration-scan` | [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md) | 阶段 4 子 Skill：源码迁移扫描与适配（DevKit `-s go` 扫描、Go 汇编迁移、CGO x86 代码适配、build tags 补全、平台特定代码处理） |
+| `source-migration-scan` | [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md) | 阶段 4 子 Skill：源码迁移扫描与适配（DevKit `-s go` 扫描、Go 汇编迁移、CGO x86 代码适配、build tags 补全、平台特定代码处理；SIMD 汇编的 SVE 性能路线由此分流委托 simd-sve-migration） |
+| `simd-sve-migration` | [simd-sve-migration/SKILL.md](simd-sve-migration/SKILL.md) | 阶段 4 专项子 Skill：SIMD/SVE 性能迁移（P0 门禁实验、amd64 Plan9 SIMD→SVE 多候选转换与真值校验；性能择优闭环挂在阶段 5 §7.1 专项验证。仅用户选择 SVE 性能路线时委托，未完成版，P0 实验待目标机补齐） |
 | `sourcecode-build-verify` | [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md) | 阶段 5 子 Skill：编译验证与循环修复（go build 交叉编译/原生编译、build-error-quickfix 速查表、migration-cases 案例库） |
 | `migration-summary` | [migration-summary/SKILL.md](migration-summary/SKILL.md) | 阶段 6 子 Skill：迁移总结报告生成与 patch 导出（含各阶段时长统计、修改文件清单、重要提示、patch 生成排除二进制） |
 
