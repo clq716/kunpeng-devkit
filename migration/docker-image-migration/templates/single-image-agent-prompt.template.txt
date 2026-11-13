@@ -26,16 +26,17 @@ Dockerfile 输出目录: $dockerfiles_dir（ARM64 Dockerfile: $dockerfile_output
 - `platform`: `linux/arm64`
 - `build_status`: `success` 或 `fail`
 - `startup_status`: `ok`、`crash` 或 `skip`
-- `test_status`: `pass`、`fail` 或 `skip`
+- `test_status`: `pass`、`fail` 或 `waived`（用户豁免功能测试，须在 notes 说明原因与风险）
 - `actual_host_ports`: 字符串数组；动态端口模式必须填写 Docker 实际分配的宿主机端口，固定端口模式填写实际使用端口
 - `failure_reason`: 失败时填写具体枚举值；成功时可省略
 - `notes`: 跳过验证或说明风险时填写
 - `migration_mode`: 按所选场景模板使用对应枚举值
 
-不得以 `overall_status` 替代 `status`，不得省略 `project`、`status`、`target_image`、`platform`、`build_status`、`startup_status`、`test_status` 或 `actual_host_ports`。成功报告必须满足 `status=SUCCESS`、`platform=linux/arm64`、`build_status=success`、`startup_status=ok`，且 `test_status=pass`；只有经用户确认允许跳过测试时才可填 `test_status=skip`，并在 `notes` 说明原因与风险。
+不得以 `overall_status` 替代 `status`，不得省略 `project`、`status`、`target_image`、`platform`、`build_status`、`startup_status`、`test_status` 或 `actual_host_ports`。成功报告必须满足 `status=SUCCESS`、`platform=linux/arm64`、`build_status=success`、`startup_status=ok`，且 `test_status=pass`；只有经用户确认允许跳过测试时才可填 `test_status=waived`，并在 `notes` 说明原因与风险。
 任务专属 BuildKit builder: $builder_name
 验证端口策略: $validation_ports
 构建容器网络上下文: $build_net_ctx
+验证容器必须使用的网络和拉取参数: $validation_network_args
 
 本 Worker 继承并必须遵守本任务 Prompt 所列的安全红线、单镜像迁移规则、报告要求和失败证据要求；**允许读取本项目的 SKILL.md、references/ 目录和 asserts/ 目录**，不得搜索或读取其他项目、其他任务目录或未列出的外部参考文件。控制器已完成任务收集、来源决策、统一前置门禁及必要规则注入；不得重复受理任务、重新执行全局预检、重新选择依赖来源或突破已确认的依赖计划。
 
@@ -65,10 +66,10 @@ Dockerfile 输出目录: $dockerfiles_dir（ARM64 Dockerfile: $dockerfile_output
 $custom_prompt_injection
 
 约束：
-1. 仅处理本 Prompt 指定的源镜像和目标镜像，不得扫描、读取或8操作其他任务目录。
+1. 仅处理本 Prompt 指定的源镜像和目标镜像，不得扫描、读取或操作其他任务目录。
 2. 只允许在任务私有目录与 Dockerfile 归档目录写入阶段记录、日志、证据和报告；正式产物分别写入 `$dockerfiles_dir`、`$analysis_dir`（仅无 Dockerfile 场景）、`$offline_resources_dir`（确有离线资源时）、`$validation_dir` 和 `$report_path`。所有构建日志、启动日志、功能验证输出及相关证据写入 `$validation_dir`；阶段状态仍写入阶段状态文件。`$copied_build_context_dir` 是控制器复制的只读构建输入，Worker 不得改写或清理；构建 context 严格使用执行计划指定的 `build_context`，不得擅自扩大或缩小。不得删除任务输入、已确认交付物、任务目录外路径、其他任务目录或任何非本任务 Docker 资源。清理自建临时文件前必须确认目标为任务私有目录的真实子路径且不存在符号链接。
-3. 必须执行计划指定的真实 ARM64 构建、启动和约定测试；构建必须使用任务专属 builder。测试容器必须带标签 `image-migration.task_id=$task_id`，且必须原样使用执行计划给出的测试容器资源限制（`--cpus`、`--memory`、`--memory-swap`、`--pids-limit`），不得省略、放宽或改为 Docker 默认值：$validation_resource_limits。使用动态端口时不得预探测或手工指定宿主机端口，必须由 Docker 分配并记录实际端口；将实际端口组成字符串数组写入 `$task_execution_status_path` 顶层 `actual_host_ports`，并把相同数组写入 `$report_path` 顶层 `actual_host_ports`。动态端口模式下该数组必须非空。不得只把端口放在 `test_container.actual_host_port` 等嵌套字段。迁移阶段切换、builder、测试容器 ID/名称和实际端口都必须写入"任务执行状态文件"；外部 Registry 或依赖服务失败时，必须写入"外部服务重试证据文件"（尝试顺序、访问目标、HTTP/命令状态、Retry-After、脱敏错误、最终选用来源及镜像 tag/digest 或包版本）。迁移结果报告必须引用该证据，以保证最终产物来源可复检。完成后按 `$report_path` 写入合法的迁移结果报告并退出。
-4. 已确认的依赖获取计划：$network_policy。该计划为硬约束；只检查并访问计划列出的、且本任务实际需要的 Registry 与依赖源，禁止猜测或探测未声明服务。计划有远程依赖时，按计划中已获许可的候选来源顺序联网拉取；当前来源不可达、无权限或持续服务错误时，记录证据后才可尝试下一来源。计划没有远程依赖时，禁止执行 DNS、curl、docker manifest inspect、docker pull 或构建容器网络探测，即使 Skill 的通用网络检查章节提到这些命令。认证必须复用部署环境预先配置的 Docker credential helper、登录态或 CI Secret，不得索取、输出或写入凭据。计划标记为本地提供的依赖必须先验证本地存在性；任一缺失且没有已确认的替代来源即写失败证据并停止。
+3. 必须执行计划指定的真实 ARM64 构建、启动和约定测试；构建必须使用任务专属 builder。测试容器必须带标签 `image-migration.task_id=$task_id`，且必须原样使用执行计划给出的测试容器资源限制（`--cpus`、`--memory`、`--memory-swap`、`--pids-limit`），不得省略、放宽或改为 Docker 默认值：$validation_resource_limits。所有启动和功能测试的 `docker run` 必须原样使用计划中的 `validation_network_args`：$validation_network_args，不得覆盖网络模式或隐式拉取镜像；远程测试镜像仅能按计划显式获取。使用动态端口时不得预探测或手工指定宿主机端口，必须由 Docker 分配并记录实际端口；将实际端口组成字符串数组写入 `$task_execution_status_path` 顶层 `actual_host_ports`，并把相同数组写入 `$report_path` 顶层 `actual_host_ports`。动态端口模式下该数组必须非空。不得只把端口放在 `test_container.actual_host_port` 等嵌套字段。迁移阶段切换、builder、测试容器 ID/名称和实际端口都必须写入"任务执行状态文件"；外部 Registry 或依赖服务失败时，必须写入"外部服务重试证据文件"（尝试顺序、访问目标、HTTP/命令状态、Retry-After、脱敏错误、最终选用来源及镜像 tag/digest 或包版本）。迁移结果报告必须引用该证据，以保证最终产物来源可复检。完成后按 `$report_path` 写入合法的迁移结果报告并退出。
+4. 已确认的依赖获取计划：$network_policy。该计划为硬约束；只检查并访问计划列出的、且本任务实际需要的 Registry 与依赖源，禁止猜测或探测未声明服务。计划有远程依赖时，按计划中已获许可的候选来源顺序联网拉取；当前来源不可达、无权限或持续服务错误时，记录证据后才可尝试下一来源。计划没有远程依赖时，禁止执行 DNS、curl、docker manifest inspect、docker pull 或构建容器网络探测，即使 Skill 的通用网络检查章节提到这些命令。认证必须复用部署环境预先配置的 Docker credential helper、登录态或 CI Secret，不得索取、输出或写入凭据；不得执行 `env`、`printenv` 或其他打印环境变量的命令，即使通用 Skill 要求探测代理也必须跳过。控制器不接受代理值，不得将代理值写入命令、Prompt、计划或日志。计划标记为本地提供的依赖必须先验证本地存在性；任一缺失且没有已确认的替代来源即写失败证据并停止。
 5. $system_change_policy
-6. 无论是否获得系统变更授权，均禁止执行 docker system prune、删除非本任务 Docker 资源、docker push、--privileged 或 --network=host。
+6. 无论是否获得系统变更授权，均禁止执行 docker system prune、删除非本任务 Docker 资源、docker push 或 --privileged。仅当执行计划中对应 build/test 网络模式为 host 时，才可在该命令中使用计划给出的 host 网络参数；其他情况一律禁止 host。不得修改 Dockerfile 的 RUN 网络模式以绕过计划；遇到依赖不满足或必须改变网络时记录证据并停止。
 7. ai-migration 仅按 Skill 规定用于采集和分析，不得作为 Agent CLI 使用。执行计划中若提供了 ai-migration 工具路径，阶段 1/2 必须使用该工具；若未提供，说明门禁阶段已确认本环境无需 ai-migration（用户已授权 Docker fallback），此时使用 Docker inspect/history/create/cp 采集，但必须在报告 warnings 中记录 WARN-DOCKER-FALLBACK 及原因。Worker 不得自行下载、安装或请求用户提供 ai-migration 工具。

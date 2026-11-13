@@ -61,7 +61,7 @@ COLLECTED_DATA:
 若缺少数据，根据当前机器架构和环境决定采集方式。
 
 > 采集工具：`./ai-migration image-migration collect`。manifest 与 history 均从 registry 获取（buildx/skopeo，跨架构可用，不依赖本地镜像）；layer 需要运行容器，可能触发本地 pull。ARM64 主机上 `collect` 跳过 layer 采集。
-> 以下命令中的 `./ai-migration` 是简写，执行前需替换为 `ai-migration` 的实际绝对路径，或先 `cd` 到安装目录。定位方法、工具说明与采集边界见 [image_collector_cli_reference.md](references/image_collector_cli_reference.md)「工具定位」「采集边界」。
+> 以下命令中的 `./ai-migration` 是简写，执行前需替换为 `ai-migration` 的实际绝对路径，或先 `cd` 到安装目录。定位方法、工具说明与采集边界见 [image_collector_cli_reference.md](../references/image_collector_cli_reference.md)「工具定位」「采集边界」。
 >
 > ⚠️ **所有机器禁止 `python3` 直接调用采集/分析脚本**：不存在可直接运行的 `collect.py`、`analyze.py` 等 Python 脚本，ARM64 主控端使用 `${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`、x86_64 采集机使用 `${X86_AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`（两者均由准备脚本输出写入 TASK_CTX）调用。
 
@@ -129,7 +129,7 @@ ARM64 主机无法运行 x86_64 容器，因此无法本地采集 layer。
               4. 远程执行采集命令（collect-x86 采 manifest+history，env 采 layer）；
               5. 回传并校验采集产物；
               6. 解压后进入 1.5。
-              详细步骤见 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md)。
+              详细步骤见 [x86_remote_setup_reference.md](../references/x86_remote_setup_reference.md)。
 
 无远程 x86_64 采集机 → 环境 C：ARM64 无远程采集机，无法采集 layer，也无法对 x86_64 镜像采集本地 history。
             → 必须先交互式提示用户（提示语同 1.1）：
@@ -239,7 +239,7 @@ ${AI_MIGRATION_DIR}/ai-migration image-migration analyze \
 
 **环境 B（ARM64 + 远程 x86_64 采集机）**：
 
-> ARM64 + 远程 x86_64 采集机环境下必须采用拆分采集流程（见阶段 1.4 环境 B 说明和 [image_collector_cli_reference.md](references/image_collector_cli_reference.md)「拆分采集流程」）。
+> ARM64 + 远程 x86_64 采集机环境下必须采用拆分采集流程（见阶段 1.4 环境 B 说明和 [image_collector_cli_reference.md](../references/image_collector_cli_reference.md)「拆分采集流程」）。
 
 ```bash
 # ────────────── 基础镜像 ──────────────
@@ -322,7 +322,7 @@ ${AI_MIGRATION_DIR}/ai-migration image-migration analyze \
 4. `layer.json` 缺失但 `got_layer=false` → 记录 `LAYER_NOT_COLLECTED`，按 1.1 的降级流程继续；
 5. `manifest.json` 或 `history.json` 缺失/不可解析 → 回到 1.2 重新采集。
 
-> 详细字段说明见 [image_collector_cli_reference.md](references/image_collector_cli_reference.md)「collect-x86 / collect 子命令」与「analyze 子命令」参数表。
+> 详细字段说明见 [image_collector_cli_reference.md](../references/image_collector_cli_reference.md)「collect-x86 / collect 子命令」与「analyze 子命令」参数表。
 
 ---
 
@@ -359,7 +359,7 @@ docker manifest inspect <BASE_IMAGE>
 ```
 
 - 有 `linux/arm64`：保存 tag/digest 与命令输出，进入 1.6.2。
-- 明确无 `linux/arm64`：先检索 [build_knowledge_reference.md](references/build_knowledge_reference.md) 的替代或版本升级方案（检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取）；无方案时使用 `FAILED(NO_ARM64_SUPPORT)`。
+- 明确无 `linux/arm64`：先检索 [build_knowledge_reference.md](../references/build_knowledge_reference.md) 的替代或版本升级方案（按该文件头部「使用契约」的检索协议执行）；无方案时使用 `FAILED(NO_ARM64_SUPPORT)`。
 - 认证失败、超时或 Registry 不可达：属于证据缺失，不得等同于“不支持 ARM64”。
 
 官方镜像族的最小构建探测边界统一见 `references/build_knowledge_reference.md`；最终报告仍需 manifest 或等价平台证据。
@@ -372,7 +372,7 @@ docker manifest inspect <BASE_IMAGE>
 | ---------------------------------------- | --------------- | ------------------------------------------------------------ |
 | 明确出现 `FROM <image>`                  | 基础镜像候选    | 记录为补充证据，并按 1.6.1 验证；不要假定 history 必然含 FROM |
 | `apt-get install -y <pkgs>`              | 系统包          | 提取包名，构建时替换 apt 源后重建                            |
-| `pip install <pkgs>`                     | Python 包       | 提取版本，查 [build_knowledge_reference.md](references/build_knowledge_reference.md) 检查兼容性（检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取） |
+| `pip install <pkgs>`                     | Python 包       | 提取版本，查 [build_knowledge_reference.md](../references/build_knowledge_reference.md) 检查兼容性（按该文件头部「使用契约」的检索协议执行） |
 | `git clone <url>`                        | 源码下载        | 按 `GIT_HOSTS`、主 Skill 全局执行红线中的启动门禁第 4 项（软件包源）和 `AIRGAP_MODE` 决定重新拉取；不可达时再进入 阶段 3 提取 |
 | `WORKDIR` / `ENV` / `CMD` / `ENTRYPOINT` | 元信息          | 记录，完整还原                                               |
 | `COPY / ADD <src> <dst>`                 | 文件拷贝        | 标记来源，需从 x86 镜像提取或重新获取                        |
@@ -440,7 +440,7 @@ docker manifest inspect <BASE_IMAGE>
 
 **执行环境**：与 1.4 的采集环境一致。x86_64 主机直接执行；ARM64 主机需远程到 x86_64 机器执行（`inspect` 需运行容器，ARM64 上无法采集 x86_64 镜像的内部结构）。未提供远程采集机且本地为 ARM64 时，跳过本步并在报告中标注 `LAYOUT_NOT_COLLECTED`，阶段 3/4.4 仅能依据 history 推断，可能不完整。
 
-> ⚠️ **注意**：`inspect`（`x86_remote_collector/inspectors/layout.py`）不会自动拉取镜像。如果目标镜像不在本地，需先 `docker pull <SOURCE_IMAGE>` 后再执行 `inspect`，否则会因容器启动失败而报错。在 x86_64 远程采集机上执行 `docker pull` 属于系统环境变更（可能占用大量磁盘空间），须按 SKILL.md「系统环境变更确认」原则请求用户确认后方可执行，不得自行静默拉取。
+> ⚠️ **注意**：`inspect`（`x86_remote_collector/inspectors/layout.py`）不会自动拉取镜像。如果目标镜像不在本地，需先 `docker pull <SOURCE_IMAGE>` 后再执行 `inspect`，否则会因容器启动失败而报错。在 x86_64 远程采集机上执行 `docker pull` 会占用大量磁盘空间（不属于 SKILL.md「系统环境变更」枚举，但属须确认的影响项），执行前须向用户说明磁盘影响并获得确认，不得自行静默拉取。
 
 **远程执行命令**（ARM64 主控端 + 远程 x86_64 采集机）：
 
@@ -473,7 +473,7 @@ ${AI_MIGRATION_DIR}/ai-migration image-migration layout \
 
 > `--depth` 默认 3，扫描根目录默认 `/app /opt /home /etc /srv /data /workspace /code /project`，可按镜像实际 WORKDIR 调整 `--scan-dirs`。
 > 仅需 OS/运行时/系统包/配置（无需文件树）时可用 `--mode rebuild`，文件小速度快，但不含 `directory_tree`。
-> 工具详细参数见 [image_collector_cli_reference.md](references/image_collector_cli_reference.md)「子命令速查表」`layout` 行。
+> 工具详细参数见 [image_collector_cli_reference.md](../references/image_collector_cli_reference.md)「子命令速查表」`layout` 行。
 
 **报告记录**：执行 `inspect` 后，将实际使用的 `--mode` 值（`rebuild` / `normal` / `full`）记录到报告的 `reconstruction_info.layout_mode_used` 字段；未执行 `inspect` 时该字段留空。
 
@@ -483,7 +483,7 @@ ${AI_MIGRATION_DIR}/ai-migration image-migration layout \
 
 完成 阶段 1 后，按模板逐项填写决策矩阵，**所有条目必须填写完毕再进入 阶段 3**：
 
-- 模板位置：[`asserts/decision_matrix.md`](asserts/decision_matrix.md)
+- 模板位置：[`asserts/decision_matrix.md`](../asserts/decision_matrix.md)
 
 ---
 
@@ -495,7 +495,7 @@ ${AI_MIGRATION_DIR}/ai-migration image-migration layout \
 ```bash
 # 检查镜像是否已在 x86_64 采集机上（根据 _status.json 的 image_pulled_locally 字段判断）
 # 若 image_pulled_locally=false 或镜像已被清理，需要重新 pull
-# ⚠️ docker pull 属于系统环境变更（可能占用大量磁盘空间），须按 SKILL.md「系统环境变更确认」原则请求用户确认后方可执行
+# ⚠️ docker pull 会占用大量磁盘空间（属须确认的影响项），执行前须向用户说明磁盘影响并获得确认，不得自行静默拉取
 docker image inspect <SOURCE_IMAGE> >/dev/null 2>&1 || \
   docker pull --platform linux/amd64 <SOURCE_IMAGE>
 CID=$(docker create --platform linux/amd64 <SOURCE_IMAGE>)
@@ -506,7 +506,7 @@ docker rm $CID
 
 **提取后必做：so 兼容性扫描**
 
-> 统一按 [references/devkit_pkg_mig_reference.md](references/devkit_pkg_mig_reference.md) 执行工具检查、结构化扫描或 fallback。DevKit 不可用时必须注明“手动初筛”，不得把 fallback 结果写成工具判定。
+> 统一按 [references/devkit_pkg_mig_reference.md](../references/devkit_pkg_mig_reference.md) 执行工具检查、结构化扫描或 fallback。DevKit 不可用时必须注明“手动初筛”，不得把 fallback 结果写成工具判定。
 
 | 扫描结果                      | 处理                                                         |
 | ----------------------------- | ------------------------------------------------------------ |
@@ -651,7 +651,7 @@ Worker 的离线资源路径必须位于 `build_context/offline_resources/`，�
 
 > **QEMU 模拟构建超时提示**：当 `ARCH_COMPAT=emulated` 时，ARM64 构建通过 QEMU 模拟执行，速度远低于原生构建。建议将 `BUILD_TIMEOUT_MIN` 调整为默认值的 2–3 倍（即 120–180 分钟），尤其是含编译步骤（C/C++/Rust）的镜像。若构建超时但无编译错误，先检查是否为 QEMU 性能瓶颈而非代码问题。
 
-> **构建网络模式**：`docker build` 的 `RUN` 步骤运行在独立容器网络命名空间，其 DNS 解析器（daemon.json 的 `dns`）在该命名空间未必可达——典型表现为 `pip install` / `npm install` / `apt-get` 报 `Temporary failure in name resolution`，而 `docker pull`（宿主机进程）仍成功。**不要在本阶段重新探测**，直接使用启动门禁生成的 `BUILD_NET_CTX`：`${BUILD_NET_ARG}` 为网络参数（`--network=host` 或空串），`${BUILD_PROXY_ARGS}` 为代理 build-arg（见 `build_knowledge_reference.md` §20 模板）。
+> **构建网络模式**：`docker build` 的 `RUN` 步骤运行在独立容器网络命名空间，其 DNS 解析器（daemon.json 的 `dns`）在该命名空间未必可达——典型表现为 `pip install` / `npm install` / `apt-get` 报 `Temporary failure in name resolution`，而 `docker pull`（宿主机进程）仍成功。**不要在本阶段重新探测**，直接使用启动门禁生成的 `BUILD_NET_CTX`：`${BUILD_NET_ARG}` 为网络参数（`bridge` 时为 `--network=default`、`host` 时为 `--network=host`、`none` 时为 `--network=none`，以 `BUILD_NET_CTX` 编译结果为准），`${BUILD_PROXY_ARGS}` 为代理 build-arg（见 `build_knowledge_reference.md` §20 模板；批量控制器模式下恒为空）。
 
 ```bash
 docker build --platform linux/arm64 \
@@ -664,7 +664,7 @@ docker build --platform linux/arm64 \
 
 **失败处理**：
 
-1. 出现失败或准备判定 `FAILED(...)` 前，必须先按 `failure_reason` 检索 `references/build_knowledge_reference.md` 对应章节，并记录命中章节号。检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取。
+1. 出现失败或准备判定 `FAILED(...)` 前，必须先按 `failure_reason` 检索 `references/build_knowledge_reference.md` 对应章节（按该文件头部「使用契约」的检索协议执行），并记录命中章节号。
 2. 仅当“检索无可用方案”或“已按方案尝试仍失败”时，才允许写 `FAILED(...)` 结论。
 3. 每次失败结论必须在报告中最少记录：失败命令与退出码、关键日志、检索章节、已尝试修复动作。
 
@@ -672,7 +672,7 @@ docker build --platform linux/arm64 \
 
 | 错误                                                         | 原因                                                         | 修复                                                         |
 | ------------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| `Temporary failure in name resolution` / `Could not resolve host` | 构建容器网络命名空间 DNS 不可达（`docker pull` 仍正常）      | 确认 `BUILD_NET_CTX.build_net_mode`；若为 `bridge` 失败，切到 `--network=host`（`${BUILD_NET_ARG}`）；仍失败按 `build_knowledge_reference.md` §「容器 DNS 解析失败」处理 |
+| `Temporary failure in name resolution` / `Could not resolve host` | 构建容器网络命名空间 DNS 不可达（`docker pull` 仍正常）      | 确认 `BUILD_NET_CTX.build_net_mode`；改用 `host` 须先回门禁获得用户授权并更新确认记录（Worker 不得自行切换）；仍失败按 `build_knowledge_reference.md` §「容器 DNS 解析失败」处理 |
 | `npm ERR! code E407` / `407 Proxy Authentication Required`   | npm 不读 `HTTP_PROXY` 环境变量做代理认证，`--build-arg` 注入的代理对 npm 无效 | 按 `build_knowledge_reference.md` §8「npm 代理 407」处理：宿主机 `npm install` 后 `COPY node_modules`，或 Dockerfile 内 `npm config set proxy` |
 | `COPY failed: file not found`                                | 阶段 3 未提取或路径有误                                      | 检查 阶段 2 decision_matrix，确认标记为 [NEED-DOCKER-CP] 的资源已在 阶段 3 提取；检查 docker cp 本地路径与 Dockerfile COPY 路径一致 |
 | `ImportError / ModuleNotFoundError`                          | 不透明层 pip 包未还原                                        | 查 layer.python.installed_packages，补充安装                 |
@@ -716,10 +716,10 @@ docker stop test-<project>
 
 ### 6.2 运行失败与增量 patch
 
-按 [dockerfile_migration.md](references/dockerfile_migration.md) 第 5.2 节和主 Skill 的失败处理规则执行；涉及基础镜像、系统包或构建参数时回到 阶段 4/5。
+按 [dockerfile_migration.md](../references/dockerfile_migration.md) 第 5.2 节和主 Skill 的失败处理规则执行；涉及基础镜像、系统包或构建参数时回到 阶段 4/5。
 
 ### 6.3 写报告
 
-> 报告 JSON 格式见 [templates/image_reconstruction_report_template.md](templates/image_reconstruction_report_template.md)。本场景 `migration_mode = "IMAGE_RECONSTRUCTION"`，额外含 `source_image` 和 `reconstruction_info` 字段（见模板 2.2 节）。
+> 报告 JSON 格式见 [templates/image_reconstruction_report_template.md](../templates/image_reconstruction_report_template.md)。本场景 `migration_mode = "IMAGE_RECONSTRUCTION"`，额外含 `source_image` 和 `reconstruction_info` 字段（见模板 2.2 节）。
 
-`summary.json` 格式同 [templates/image_reconstruction_report_template.md](templates/image_reconstruction_report_template.md) 的“总览报告”部分，`migration_mode` 改为 `IMAGE_RECONSTRUCTION`。
+`summary.json` 格式同 [templates/image_reconstruction_report_template.md](../templates/image_reconstruction_report_template.md) 的“总览报告”部分，`migration_mode` 改为 `IMAGE_RECONSTRUCTION`。

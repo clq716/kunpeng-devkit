@@ -151,6 +151,7 @@ def scan_progress(run_dir: Path) -> Dict[str, Any]:
         "state_source": source, "paused": state.get("paused") if state else None,
         "total": len(projects), "success": counts["SUCCESS"],
         "failed": counts["FAILED"] + counts["BLOCKED"] + counts["TIMEOUT"],
+        "blocked": counts["BLOCKED"], "timeout": counts["TIMEOUT"],
         "running": counts["RUNNING"], "pending": counts["PENDING"],
         "retry_wait": counts["RETRY_WAIT"], "cancelled": counts["CANCELLED"],
         "skipped": counts["SKIPPED"], "unknown": counts["UNKNOWN"],
@@ -168,6 +169,7 @@ def format_progress(progress: Dict[str, Any]) -> str:
     lines = [
         "运行目录: " + progress["run_dir"],
         "总任务: {total} | 成功: {success} | 失败/阻塞/超时: {failed} | 正在执行（已记录）: {running}".format(**progress),
+        "失败明细（已包含在失败总数中）: 阻塞 {} | 超时 {}".format(progress.get("blocked", 0), progress.get("timeout", 0)),
         "待执行: {pending} | 等待重试: {retry_wait} | 已取消: {cancelled} | 已跳过: {skipped} | 未知: {unknown}".format(**progress),
         "状态更新时间: {} | 暂停派发: {}".format(progress["state_updated_at"], progress["paused"]),
         "汇总结果: " + progress["paths"]["summary_json"],

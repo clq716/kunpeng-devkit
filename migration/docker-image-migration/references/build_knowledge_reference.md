@@ -64,7 +64,7 @@
 - grep 命中若落在「检索目录」区内（`**[tag]**` 组头或 `- §N:` 条目行），是目录自身含关键词所致，忽略，以正文标题行命中为准。
 - 条目超过 60 行未读完时，对下一个标题行号续读；仍不完整时按章读。
 - 兜底：目录与 grep 均未命中 → grep -n "^## <章号>" 读整章；再失败才允许按需分段读全文。
-- **禁止**：直接 read_file 读取全文（2409 行 ≈ 10 万 token）。
+- **禁止**：直接 read_file 读取全文（该文件超过 2000 行，全文读取 token 开销大且违背检索协议）。
 
 ## 检索目录
 
@@ -125,8 +125,6 @@
 - §16: 浏览器二进制与目标架构不匹配
 - §18: C 扩展 / native
 - §40: apt 等效包
-- §41: x86 编译产物清理
-- §43: iptables
 
 **[rebuild]** 依赖重建（npm/pip/bundle/composer install / 缓存清理 / lock 文件）
 
@@ -137,7 +135,6 @@
 - §13: sqlite3 | ffi requires | 版本约束不满足 | prism | Gem::RemoteFetcher::FetchError | x.x.x | atomic_reference | vendor/cache
 - §15: ext-gd | PHP 旧版本 | Composer: Do not run Composer as root/su | ext-intl
 - §28: .beam | OpenSSL 版本降级 | 999
-- §42: glide
 
 **[runtime-version]** 语言与工具链版本约束（engines / requires / Version Bump / EOL）
 
@@ -150,7 +147,6 @@
 - §15: PHP 旧版本
 - §28: OpenSSL 版本降级
 - §38: 识别方式 | 升级解锁 ARM64 的案例
-- §42: go.mod
 
 **[base-image]** 基础镜像（FROM / 多阶段构建 / 镜像族映射 / 发行版选择）
 
@@ -166,8 +162,6 @@
 - §37: 替代策略优先级 | 闭源 → 开源 | 失败边界
 - §39: gnupg 与 gpgv | security 源 404 | buster EOL
 - §40: QtWebKit
-- §42: go.mod | eclipse-temurin | glide
-- §43: etcd | iptables | locale
 
 **[build-tool]** 构建工具链错误（apt / Maven / Gradle / Cargo / CMake / 编译器）
 
@@ -175,7 +169,6 @@
 - §7: Source option | Detected Maven Version | wget 404 | java.lang.IllegalStateExceptio | com.sun.tools.javac | aapt2 | Build daemon disappeared unexpectedly | 测试未执行 | application not found | Gradle / Maven | Failed to create Kotlin daemon | SDKMAN | Maven GPG 插件签名 | services.gradle.org
 - §14: CMake 3.23 | ambiguous template instantiation | could not read Username
 - §39: gnupg 与 gpgv
-- §44: .NET Core 2.0 | .NET Framework
 
 **[test-verify]** 测试与验证（快照不匹配 / 浮点精度 / 超时 / 测试分层策略）
 
@@ -213,7 +206,6 @@
 - §35: 决策树
 - §37: 替代策略优先级 | 闭源 → 开源 | 失败边界
 - §40: 克隆深度 | add-architecture i386 | apt 等效包 | QtWebKit
-- §41: DIRECT_CP | 种子镜像增量复用 | x86 编译产物清理
 
 > 附录：failure_reason 枚举 — grep "^## 附录" 定位。
 > 未打 tag 的 `###`（如「识别」「修复」「场景」）为章节骨架子节，读所在章节即可。
@@ -501,7 +493,7 @@ RUN pip3 install \
 | `2.0.0+cu118`                                 | `2.0.1`                                                      |
 | 其他 `+cuXXX` 版本                            | 去掉 `+cuXXX` 后缀，保留主版本号；先验证 CPU-only 包是否存在 |
 
-> 完整映射配置见 [config_reference.md](references/config_reference.md) §6 `TORCH_VERSION_MAP`。
+> 完整映射配置见 [config_reference.md](../references/config_reference.md) §6 `TORCH_VERSION_MAP`。
 
 **ENV 变量同步删除**：
 
@@ -1130,7 +1122,7 @@ RUN node -e "
 
 ### `Mysql2::Error` / `Connection refused`（外部服务依赖）
 
-先区分“服务未启动/配置错误”和“迁移后不可用”。能够在测试环境启动依赖服务时，应恢复真实集成测试；无法提供外部服务时使用 `test_status=skip` 并记录缺口。只有外部服务是必需验收条件且无法提供时，才使用 `status=FAILED, failure_reason=EXTERNAL_SERVICE`；不按固定测试比例自动排除用例。
+先区分“服务未启动/配置错误”和“迁移后不可用”。能够在测试环境启动依赖服务时，应恢复真实集成测试；无法提供外部服务时使用 `test_status=waived`（用户豁免）并记录缺口。只有外部服务是必需验收条件且无法提供时，才使用 `status=FAILED, failure_reason=EXTERNAL_SERVICE`；不按固定测试比例自动排除用例。
 
 ### `groupadd: group already exists` / `useradd: user already exists`
 
@@ -1290,8 +1282,8 @@ RUN pip3 install "networkx>=2.6" --quiet
 
 > **构建网络与代理**：`docker build` 的 `RUN` 步骤运行在独立容器网络命名空间，其 DNS 解析器（daemon.json 的 `dns`）在该命名空间未必可达——典型表现是 `docker pull` 正常但 `pip install` / `npm install` / `apt-get` 报 `Temporary failure in name resolution`。构建命令统一使用启动门禁生成的 `BUILD_NET_CTX`：
 >
-> - `${BUILD_NET_ARG}`：网络参数。`BUILD_NET_MODE=host` 时为 `--network=host`，`bridge` 时为空串。
-> - `${BUILD_PROXY_ARGS}`：代理 build-arg。`BUILD_PROXY` 非空时展开为 `--build-arg HTTP_PROXY=<url> --build-arg HTTPS_PROXY=<url> --build-arg NO_PROXY=<no_proxy>`，否则为空串。
+> - `${BUILD_NET_ARG}`：网络参数，以 `BUILD_NET_CTX` 编译结果为准——`bridge` 时为 `--network=default`，`host` 时为 `--network=host`，`none` 时为 `--network=none`。
+> - `${BUILD_PROXY_ARGS}`：代理 build-arg。`BUILD_PROXY` 非空时展开为 `--build-arg HTTP_PROXY=<url> --build-arg HTTPS_PROXY=<url> --build-arg NO_PROXY=<no_proxy>`，否则为空串。**批量控制器模式下 `BUILD_PROXY` 恒为空**（确认记录拒绝一切 proxy 字段），本参数仅在单镜像场景由用户显式提供时才有值。
 > - **不要在场景文件中重新探测或硬编码网络/代理**，一律取自 `BUILD_NET_CTX`。daemon.json 的 `http-proxy` 只作用于 docker daemon 拉镜像，不注入构建容器，故代理必须经 `--build-arg` 传入。
 
 ```bash
@@ -1350,7 +1342,7 @@ ARG NO_PROXY
 
 - **原因**：`docker pull` 由宿主机上的 docker daemon 执行，用宿主机网络栈解析 DNS；而 `docker build` 的 `RUN` 步骤运行在独立的容器网络命名空间，使用 daemon.json 配置的 `dns`（如 `8.8.8.8` / `114.114.114.114` / `223.5.5.5`），这些 DNS 在容器网络路径上不可达（防火墙/路由限制）。daemon.json 的 `http-proxy` 只注入 daemon，不注入构建容器，故代理对构建 RUN 无效。
 
-- **修复方案 A（首选，已在门禁固化）**：构建命令用 `--network=host`，让构建容器共享宿主机网络栈。门禁阶段已生成 `BUILD_NET_CTX`，直接用 `${BUILD_NET_ARG}` 注入：
+- **修复方案 A（首选）**：构建命令用 `--network=host`，让构建容器共享宿主机网络栈。host 模式须先经启动门禁获得用户授权（确认记录 `network_modes` 含 `build: host` 且 `host_network_authorized: true`）；门禁阶段生成 `BUILD_NET_CTX` 后用 `${BUILD_NET_ARG}` 注入，Worker 不得未经授权自行切换：
 
   ```bash
   docker build --platform linux/arm64 ${BUILD_NET_ARG} ${BUILD_PROXY_ARGS} \
@@ -2023,7 +2015,7 @@ RUN apt-get install -y firefox-esr
 | `EXTERNAL_SERVICE`           | 依赖外部服务（MySQL/Redis 等）或外网，容器内无法连接         |
 | `FLOAT_PRECISION`            | ARM64 浮点精度导致测试不通过且修复代价过高                   |
 | `TIMEOUT`                    | 构建或测试超时（超大项目或网络慢）                           |
-| `EXCEEDED_ATTEMPTS`          | 超过 MAX_RETRY 次尝试（[config_reference.md](references/config_reference.md) 默认 5） |
+| `EXCEEDED_ATTEMPTS`          | 超过 MAX_RETRY 次尝试（[config_reference.md](config_reference.md) 默认 3；批量控制器在重试耗尽时保留最后一次实际失败原因，不自动改写为本值） |
 | `STALLED`                    | 超过 `WORKER_STALL_TIMEOUT_MIN` 仍无进展                     |
 | `PROPRIETARY_X86_SO`         | 自研 x86 native 库无 aarch64 版本，无法自动处理              |
 | `PROPRIETARY`                | 闭源/商业软件无 ARM64 版本且无替代方案（如 Skype、Slack、Zoom） |

@@ -1,11 +1,14 @@
 """Focused tests for fixed-path package reuse, download, x86 SCP, and TOOLS lookup."""
 import io
+import json
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
 from contextlib import redirect_stderr
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 import unittest
 from unittest import mock
 
@@ -62,6 +65,56 @@ class PrepareToolsTests(unittest.TestCase):
         for package in self.packages.values():
             self.assertTrue(package["download_url"].startswith("https://"))
             self.assertTrue(package["file_name"].endswith(".tar.gz"))
+
+    def test_manifest_url_basename_matches_file_name(self):
+        for package in self.packages.values():
+            basename = unquote(urlsplit(package["download_url"]).path).rsplit("/", 1)[-1]
+            self.assertEqual(basename, package["file_name"])
+
+    def test_assemble_download_url_matches_documented_formula(self):
+        base = tools.DEFAULT_DOWNLOAD_BASE
+        version = tools.DEFAULT_TOOL_VERSION
+        self.assertEqual(
+            tools.assemble_download_url(base, version, "aarch64"),
+            base + "/Kunpeng%20DevKit%20" + version + "/DevKit-AI-Migration-Tool-" + version + "-Linux-Kunpeng.tar.gz")
+        self.assertEqual(
+            tools.assemble_download_url(base, version, "x86_64"),
+            base + "/Kunpeng%20DevKit%20" + version + "/DevKit-AI-Migration-Tool-" + version + "-Linux-x86-64.tar.gz")
+
+    def test_assemble_download_url_rejects_non_https_base(self):
+        with self.assertRaisesRegex(ValueError, "HTTPS"):
+            tools.assemble_download_url("http://example.com", "26.2.T5", "aarch64")
+
+    def test_tool_version_override_changes_url_and_requires_matching_declaration(self):
+        # 与声明 file_name 版本一致时覆盖成功，URL 随版本变化
+        packages = tools.load_packages(version="26.2.T5")
+        for package in packages.values():
+            self.assertIn("26.2.T5", package["download_url"])
+        # 声明 file_name 与拼装版本不一致时拒绝
+        with tempfile.TemporaryDirectory() as temp:
+            manifest = Path(temp) / "migration-plan-tool.json"
+            declared = [
+                {"arch": "aarch64", "name": "devKit-ai-migration-tool",
+                 "file_name": "DevKit-AI-Migration-Tool-26.2.T5-Linux-Kunpeng.tar.gz"},
+                {"arch": "x86_64", "name": "devKit-ai-migration-tool",
+                 "file_name": "DevKit-AI-Migration-Tool-26.2.T5-Linux-x86-64.tar.gz"},
+            ]
+            manifest.write_text(json.dumps({"packages": declared}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "不一致"):
+                tools.load_packages(manifest, version="26.3.T1")
+
+    def test_load_packages_rejects_assembled_name_mismatch(self):
+        mismatched = [
+            {"arch": "aarch64", "name": "devKit-ai-migration-tool",
+             "file_name": "DevKit-AI-Migration-Tool-26.3.T1-Linux-Kunpeng.tar.gz"},
+            {"arch": "x86_64", "name": "devKit-ai-migration-tool",
+             "file_name": "DevKit-AI-Migration-Tool-26.2.T5-Linux-x86-64.tar.gz"},
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            manifest = Path(temp) / "migration-plan-tool.json"
+            manifest.write_text(json.dumps({"packages": mismatched}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "不一致"):
+                tools.load_packages(manifest)
 
     def test_existing_valid_entry_is_reused_without_downloading(self):
         package = self.packages["aarch64"]
@@ -219,10 +272,10 @@ class PrepareToolsTests(unittest.TestCase):
         with mock.patch.object(tools.subprocess, "run", side_effect=responses) as run:
             result = tools.deploy_x86(tools.SCENE_ROOT, package, archive, "user@x86-host")
         self.assertFalse(result["reused"])
-        scp_call = run.call_args_list[3].args[0]
+        scp_call = run.call_args_list[3][0][0]
         self.assertEqual(scp_call[0], "scp")
         self.assertEqual(scp_call[-1], "user@x86-host:/opt/kunpeng-migration/docker_image_migration/packages/" + package["file_name"])
-        remote_command = run.call_args_list[4].args[0][-1]
+        remote_command = run.call_args_list[4][0][0][-1]
         self.assertIn("tar -xzf", remote_command)
         self.assertIn("/opt/kunpeng-migration/docker_image_migration/packages/", remote_command)
         self.assertNotIn("curl", remote_command)
@@ -236,6 +289,77 @@ class PrepareToolsTests(unittest.TestCase):
             result = tools.deploy_x86(tools.SCENE_ROOT, package, archive, "user@x86-host")
         self.assertTrue(result["reused"])
         self.assertEqual(run.call_count, 2)
+
+    def test_x86_ssh_and_scp_trust_new_hosts_without_interactive_prompt(self):
+        package = self.packages["x86_64"]
+        archive = self.make_archive(package, "x86_64")
+        responses = [
+            mock.Mock(returncode=0),  # remote uname
+            mock.Mock(returncode=1),  # remote package not ready
+            mock.Mock(returncode=0),  # remote packages mkdir
+            mock.Mock(returncode=0),  # scp
+            mock.Mock(returncode=0),  # remote extract
+        ]
+        with mock.patch.object(tools.subprocess, "run", side_effect=responses) as run:
+            tools.deploy_x86(tools.SCENE_ROOT, package, archive, "user@x86-host")
+        for call in run.call_args_list:
+            command = call[0][0]
+            if command[0] in ("ssh", "scp"):
+                self.assertIn("StrictHostKeyChecking=accept-new", command)
+                self.assertIn("BatchMode=yes", command)
+
+    def test_x86_unreachable_host_reports_actionable_auth_and_network_hints(self):
+        package = self.packages["x86_64"]
+        archive = self.make_archive(package, "x86_64")
+        with mock.patch.object(tools.subprocess, "run", return_value=mock.Mock(returncode=255)):
+            with self.assertRaises(ValueError) as error:
+                tools.deploy_x86(tools.SCENE_ROOT, package, archive, "user@x86-host")
+        message = str(error.exception)
+        self.assertIn("无法连接或认证失败", message)
+        self.assertIn("免密钥", message)
+
+    def test_x86_non_x86_target_reports_architecture_mismatch(self):
+        package = self.packages["x86_64"]
+        archive = self.make_archive(package, "x86_64")
+        with mock.patch.object(tools.subprocess, "run", return_value=mock.Mock(returncode=1)):
+            with self.assertRaisesRegex(ValueError, "不是 x86_64"):
+                tools.deploy_x86(tools.SCENE_ROOT, package, archive, "user@x86-host")
+
+    def test_x86_scp_retries_once_on_transient_failure(self):
+        package = self.packages["x86_64"]
+        archive = self.make_archive(package, "x86_64")
+        responses = [
+            mock.Mock(returncode=0),  # remote uname
+            mock.Mock(returncode=1),  # remote package not ready
+            mock.Mock(returncode=0),  # remote packages mkdir
+            subprocess.CalledProcessError(1, ["scp"]),  # scp first attempt raises (transient)
+            mock.Mock(returncode=0),  # scp retry succeeds
+            mock.Mock(returncode=0),  # remote extract
+        ]
+        with mock.patch.object(tools.subprocess, "run", side_effect=responses) as run:
+            result = tools.deploy_x86(tools.SCENE_ROOT, package, archive, "user@x86-host")
+        self.assertFalse(result["reused"])
+        self.assertEqual(run.call_count, 6)
+        scp_calls = [call[0][0] for call in run.call_args_list if call[0][0][0] == "scp"]
+        self.assertEqual(len(scp_calls), 2)
+
+    def test_x86_scp_failure_after_retry_reports_both_paths(self):
+        package = self.packages["x86_64"]
+        archive = self.make_archive(package, "x86_64")
+        responses = [
+            mock.Mock(returncode=0),  # remote uname
+            mock.Mock(returncode=1),  # remote package not ready
+            mock.Mock(returncode=0),  # remote packages mkdir
+            subprocess.CalledProcessError(1, ["scp"]),  # scp attempt 1 raises
+            subprocess.CalledProcessError(1, ["scp"]),  # scp attempt 2 raises
+        ]
+        with mock.patch.object(tools.subprocess, "run", side_effect=responses):
+            with self.assertRaises(ValueError) as error:
+                tools.deploy_x86(tools.SCENE_ROOT, package, archive, "user@x86-host")
+        message = str(error.exception)
+        self.assertIn("已重试 1 次", message)
+        self.assertIn(str(archive), message)
+        self.assertIn(package["file_name"], message)
 
 
 if __name__ == "__main__":

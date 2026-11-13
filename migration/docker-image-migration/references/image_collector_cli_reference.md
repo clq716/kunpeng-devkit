@@ -2,8 +2,8 @@
 
 本文档定义 `./ai-migration image-migration` 各子命令的参数、输出格式与字段说明。
 
-- 采集流程与执行环境选择见 [image_reconstruction.md](references/image_reconstruction.md) 阶段 1.4
-- x86_64 远程采集机环境准备见 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md)
+- 采集流程与执行环境选择见 [image_reconstruction.md](../references/image_reconstruction.md) 阶段 1.4
+- x86_64 远程采集机环境准备见 [x86_remote_setup_reference.md](../references/x86_remote_setup_reference.md)
 - 采集边界、环境依赖与 Registry 读取优先级见本文「采集边界」「环境依赖」「Registry 读取优先级与 history 采集来源」节
 
 ## 目录
@@ -98,7 +98,7 @@ python3 "$SKILL_DIR/scripts/prepare_tools.py" --x86-host "$X86_HOST"
 
 ### x86_64 采集机（仅远程采集时需要）
 
-完整的环境要求表和自动配置流程见 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md)。
+完整的环境要求表和自动配置流程见 [x86_remote_setup_reference.md](../references/x86_remote_setup_reference.md)。
 
 需要 `layer.json` 时，须在可运行源镜像的 x86_64 主机通过 `ai-migration image-migration env` 执行。
 
@@ -110,10 +110,10 @@ python3 "$SKILL_DIR/scripts/prepare_tools.py" --x86-host "$X86_HOST"
 | ------------ | ------------------------------------------------------------ |
 | 命令前缀     | 文档中 `./ai-migration image-migration` 为简写，执行前须替换为 `${AI_MIGRATION_DIR}/ai-migration image-migration`；定位方法见上方「工具定位」 |
 | 可执行文件   | `ai-migration`（统一入口），子命令格式 `ai-migration image-migration <subcommand>` |
-| Docker 依赖  | `collect` / `diff` 均需 Docker CLI / daemon 可用             |
+| Docker 依赖  | `collect-x86`（需本地 docker history）与 `env` / `layout`（需 `docker run`）要求 Docker CLI / daemon 可用；`collect`（Registry 元数据备选）不强制本机 daemon；`analyze` / `diff` / `get-safe-name` 为纯 Python 处理，无需 Docker |
 | 日志输出     | 所有日志输出到 stderr，结果 JSON 输出到文件或 stdout         |
 | 镜像列表格式 | 每行一个镜像名，`#` 开头为注释，空行忽略                     |
-| 安全文件名   | 镜像名中的 `:` `/` `\` 空格及 `<>                            |
+| 安全文件名   | 镜像名中的 `:` `/` `\`、空格及 `<>` 等特殊字符会被替换为安全字符，以 `get-safe-name` 输出的 `safe_name` 字段为准，不得自行拼接映射规则 |
 
 ---
 
@@ -382,7 +382,7 @@ ARM64 + 远程 x86_64 采集机环境下采用"采集→回传→分析"的流�
 > - 若 ARM 端 buildx/skopeo 已能返回完整 history、且无需本地 history（如只需 manifest + registry history 即可推进迁移），可省略步骤 1 的 `collect-x86` 跨机采集，直接在 ARM64 主控端用 `collect` 采集 manifest + registry history（更轻、不触发 x86 的 `docker pull`），仅步骤 2 的 layer 仍须在 x86 采集。
 > - 判定依据：先在 ARM 端 `collect` 试采，若 `_status.json` 的 `got_history=true` 且后续阶段不依赖本地 history，即满足省略条件；若 `got_history=false` 且迁移需要 history，再回退到 `collect-x86`。
 
-> 远程采集机环境准备（SSH/Docker 检查、工具包定位）见 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md)。
+> 远程采集机环境准备（SSH/Docker 检查、工具包定位）见 [x86_remote_setup_reference.md](../references/x86_remote_setup_reference.md)。
 > 下例中 `${X86_AI_MIGRATION_DIR}` 为 x86_64 采集机上的工具包目录，`${AI_MIGRATION_DIR}` 为 ARM64 主控端的工具包目录。
 
 ```bash

@@ -8,13 +8,13 @@
 
 | 配置                              | 类型         | 默认值                                                       | 必填条件              | 说明                                                         |
 | --------------------------------- | ------------ | ------------------------------------------------------------ | --------------------- | ------------------------------------------------------------ |
-| `WORKER_COUNT`                    | integer      | `3`（未计算/资源计算失败时的默认）                              | 否                    | 并发执行单元数；默认由由统一前置门禁基于实际资源计算，计算失败时回退为 3；         |
+| `WORKER_COUNT`                    | integer      | 无（由 `--prepare-intake` 按本机 CPU/内存计算推荐值填入，范围 1–3） | 是                    | 并发执行单元数；确认记录必填。用户确认值超过资源安全上限时控制器仅告警不拒绝，运行中依据资源水位暂停/恢复派发；         |
 | `WORKER_STALL_TIMEOUT_MIN`        | integer      | `20`                                                         | 否                    | 单任务无进展限时（分钟）：stdout/stderr、阶段记录、运行记录、BuildKit 和任务容器状态均无变化才判定停滞；批量控制器复用本参数并在内部换算为秒 |
 | `OUTPUT_TAG_PREFIX`               | string       | `arm64`                                                      | 否                    | 生成镜像的 tag 前缀，格式 `<prefix>-<project>:latest`        |
 | `OUTPUT_DOCKERFILE_DIR`           | string       | `arm_builds_{date}/dockerfiles/{project}`                    | 否                    | 生成 Dockerfile 的存储目录，`{date}`/`{project}` 自动替换    |
 | `REPORT_DIR`                      | string       | `arm_builds_{date}/build_reports`                            | 否                    | 构建报告输出目录，`{date}` 自动替换                          |
-| `MAX_RETRY`                       | integer      | `3`                                                          | 否                    | 单次构建最大重试次数，超出标记 `FAILED(EXCEEDED_ATTEMPTS)`   |
-| `BUILD_TIMEOUT_MIN`               | integer      | `60`                                                         | 否                    | 单次构建超时时间（分钟），超出标记 `FAILED(TIMEOUT)`         |
+| `MAX_RETRY`                       | integer      | `3`                                                          | 否                    | 单任务重试上限；重试耗尽时按实际执行结果确定状态，批量控制器保留最后一次实际 `failure_reason`，不强制改写为 `EXCEEDED_ATTEMPTS`（仅人工判定语义使用该枚举）   |
+| `BUILD_TIMEOUT_MIN`               | integer      | `60`                                                         | 否                    | 单任务总执行限时（分钟）；即使持续有进展，达到该限时仍受控终止并交接，超出标记 `FAILED(TIMEOUT)`         |
 | `CGROUP_BASE`                     | string       | cgroup2 挂载点（通常 `/sys/fs/cgroup`）                      | 否                    | 批量控制器创建任务 cgroup 的基础目录；非 root 部署需指向已委派的可写子树，且父组需在 `cgroup.subtree_control` 中下放 `cpu`/`memory`/`pids` |
 | `GIT_HOSTS`                       | list[string] | 无                                                           | 是                    | ARM 执行机可直连的内网 Git 域名                              |
 | `INTERNAL_REGISTRIES`             | list[string] | 无                                                           | 是                    | ARM 执行机可直连的内网 Docker 镜像仓库域名                   |
@@ -26,10 +26,10 @@
 | `TORCH_VERSION_MAP`               | map          | 见 6                                                         | 否                    | CUDA 版 torch → CPU-only 版本映射                            |
 | `FORCE_VERSION_OVERRIDES`         | map          | `networkx>=2.6`                                              | 否                    | 在 Dockerfile 末尾追加 `pip install` 覆盖指定包版本          |
 | `X86_HOST`                        | string       | 无                                                           | 远程采集时必填        | x86_64 采集机 SSH 地址，格式 `<user>@<host>`                 |
-| `AI_MIGRATION_TOOL_VERSION`       | string       | `26.2.T5`                                                    | 否                    | ai-migration 工具包版本号，用于拼装下载 URL（下载路径与文件名均含此版本号）；定位步骤用 `*` 通配，不受此值约束 |
-| `AI_MIGRATION_TOOL_DOWNLOAD_BASE` | string       | `https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit` | 否                    | 工具包下载基址（OBS 根目录，不含版本号）。下载 URL = `${AI_MIGRATION_TOOL_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${AI_MIGRATION_TOOL_VERSION}/DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-<arch>.tar.gz`（ARM64 用 `Kunpeng`，x86_64 用 `x86-64`） |
+| `AI_MIGRATION_TOOL_VERSION`       | string       | `26.2.T5`                                                    | 否                    | ai-migration 工具包版本号，用于拼装下载 URL（下载路径与文件名均含此版本号）；`prepare_tools.py` 可用 `--tool-version` 覆盖，拼装文件名须与 `assets/migration-plan-tool.json` 声明的 `file_name` 一致 |
+| `AI_MIGRATION_TOOL_DOWNLOAD_BASE` | string       | `https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit` | 否                    | 工具包下载基址（OBS 根目录，不含版本号），`prepare_tools.py` 可用 `--download-base` 覆盖。下载 URL = `${AI_MIGRATION_TOOL_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${AI_MIGRATION_TOOL_VERSION}/DevKit-AI-Migration-Tool-${AI_MIGRATION_TOOL_VERSION}-Linux-<arch>.tar.gz`（ARM64 用 `Kunpeng`，x86_64 用 `x86-64`），仅由 `prepare_tools.py` 拼装生成 |
 | `agent_preference`                 | string       | 无                                                           | 否                    | 用户指定的 Agent 类型（`agent.adapters` 中的键名，如 `opencode` / `devkitai` / 客户工具名）；未指定时使用 `agent.default_type` |
-| `execution_strategy`               | string       | 自动探测                                                     | 否                    | 批量 Worker 执行策略；在调用脚本前完成策略决策：有可用 CLI 时调用脚本控制器（`cli`），无可用 CLI 时走子 Agent 或串行（不调用脚本）；串行时 WORKER_COUNT 强制为 1 |
+| `execution_strategy`               | string       | 自动探测                                                     | 否                    | **受理过程决策记录，控制器不消费该键**（仅随确认记录留档）；实际执行方式由 `agent_preference` 与适配器探测结果决定。在调用脚本前完成策略决策：有可用 CLI 时调用脚本控制器，无可用 CLI 时经用户确认降级为子 Agent 或串行（不调用脚本）；串行时 WORKER_COUNT 强制为 1 |
 
 ## 目录
 
@@ -87,7 +87,7 @@
 
 ## 5. pip 镜像源
 
-> 仅当 `AIRGAP_MODE=false` 时生效；`true` 时使用 `INTERNAL_PYPI_HOSTS[0]`。
+> 仅当 `AIRGAP_MODE=false` 且用户在依赖获取计划中确认换源时作为候选提供；控制器与门禁不会默认探测或自动切换任何镜像源（见 [preflight_reference.md](preflight_reference.md)「Registry 与镜像源」）。`AIRGAP_MODE=true` 时使用 `INTERNAL_PYPI_HOSTS[0]`。
 
 | 配置               | 默认值                                      |
 | ------------------ | ------------------------------------------- |
@@ -134,7 +134,7 @@
 
 ## 8. x86_64 远程采集配置
 
-> 仅当 ARM64 主控端需要远程 x86_64 采集机时生效。完整环境检查流程见 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md)。
+> 仅当 ARM64 主控端需要远程 x86_64 采集机时生效。完整环境检查流程见 [x86_remote_setup_reference.md](../references/x86_remote_setup_reference.md)。
 
 | 配置 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -146,12 +146,12 @@
 
 ## 9. 工具包声明与获取
 
-本场景的工具包下载地址统一声明在 `assets/migration-plan-tool.json`。JSON 为 ARM64 与 x86_64 分别记录完整 `download_url` 和原始包 `file_name`；脚本直接读取完整地址，不在 Shell 或 Markdown 中拼装 URL，也不搜索 `/opt/huawei/devkit`、用户当前目录或其他版本目录。
+本场景的工具包下载 URL 由 `scripts/prepare_tools.py` 按 `${AI_MIGRATION_TOOL_VERSION}` + `${AI_MIGRATION_TOOL_DOWNLOAD_BASE}` 拼装生成（即上方配置摘要表中的两个配置项）；`assets/migration-plan-tool.json` 仅按架构声明原始包 `file_name`（拼装结果须与声明一致），不记录完整下载地址。不搜索 `/opt/huawei/devkit`、用户当前目录或其他版本目录；禁止在脚本外手工拼装或直接下载。
 
 固定目录为 `/opt/kunpeng-migration/docker_image_migration/packages/`。ARM64 本机缺少工具时，下载并解压对应架构的包；需要远程 x86_64 采集时，由 ARM 主控端准备 x86 原始包并通过 SCP 传到远端同一路径。下载失败或离线缺包时，脚本提示准确的原始包上传路径。
 
-更换版本时，只更新本场景 JSON 中相应架构的文件名和完整下载地址，并确认两者匹配；不增加动态版本发现或备用镜像回退逻辑。
-### 9.2 DevKitAI 工具包
+更换版本时，更新 `AI_MIGRATION_TOOL_VERSION`（或调用 `prepare_tools.py` 时传 `--tool-version`）并同步更新本场景 JSON 中相应架构的 `file_name`，确保两者匹配；不增加动态版本发现或备用镜像回退逻辑。
+### 9.1 DevKitAI 工具包
 
 > DevKit AI是鲲鹏DevKit的AI增强解决方案，通过深度融合鲲鹏领域知识库与鲲鹏DevKit原子化工具能力，构建一个智能化、高效化的迁移、开发、诊断调优服务，**仅支持 Linux ARM64（鲲鹏）架构**
 
@@ -183,7 +183,7 @@ curl -LO ${DEVKITAI_DOWNLOAD_BASE}/Kunpeng%20DevKit%20${DEVKITAI_VERSION}/DevKit
 | `NPM_REGISTRY`          | `https://registry.npmmirror.com`                             | npm 默认镜像源                     | `references/build_knowledge_reference.md` |
 | `APACHE_MIRROR`         | `https://archive.apache.org`                                 | Apache 归档镜像                    | `references/build_knowledge_reference.md` |
 | `DOCKERHUB_OFFICIAL`    | `https://registry-1.docker.io/v2/`                           | DockerHub 官方 registry            | 主 Skill 全局约束                         |
-| `DOCKERHUB_MIRROR_LIST` | `mirror.ccs.tencentyun.com`, `docker.mirrors.ustc.edu.cn`, `hub-mirror.c.163.com`, `registry.cn-hangzhou.aliyuncs.com`, `mirrors.huaweicloud.com` | DockerHub 国产镜像站探测顺序       | 主 Skill 全局约束                         |
+| `DOCKERHUB_MIRROR_LIST` | `mirror.ccs.tencentyun.com`, `docker.mirrors.ustc.edu.cn`, `hub-mirror.c.163.com`, `registry.cn-hangzhou.aliyuncs.com`, `mirrors.huaweicloud.com` | 已弃用的固定探测顺序，仅供用户声明候选来源时参考；门禁不默认探测任何镜像站 | 主 Skill 全局约束                         |
 
 ---
 
