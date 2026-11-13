@@ -2,9 +2,9 @@
 
 本文档是 SKILL.md「操作准备 > x86_64 远程采集机准备」的详细操作参考，包含环境检查、自动配置、工具包定位与验证的完整步骤。
 
-- 工具定位与命令前缀约定见 [image_collector_cli_reference.md](references/image_collector_cli_reference.md)「通用约定」
-- ARM64 + 远程 x86_64 拆分采集流程见 [image_collector_cli_reference.md](references/image_collector_cli_reference.md)「拆分采集流程」
-- 远程采集配置参数（`X86_HOST`）见 [config_reference.md](references/config_reference.md) 第 8 节；`X86_AI_MIGRATION_DIR` 由依赖准备脚本返回，不由用户配置
+- 工具定位与命令前缀约定见 [image_collector_cli_reference.md](../references/image_collector_cli_reference.md)「通用约定」
+- ARM64 + 远程 x86_64 拆分采集流程见 [image_collector_cli_reference.md](../references/image_collector_cli_reference.md)「拆分采集流程」
+- 远程采集配置参数（`X86_HOST`）见 [config_reference.md](../references/config_reference.md) 第 8 节；`X86_AI_MIGRATION_DIR` 由依赖准备脚本返回，不由用户配置
 
 ## 目录
 
@@ -50,7 +50,7 @@
 > - **可自动修复**：生成修复命令，经用户确认后通过 SSH 自动执行
 > - **不可自动修复**：输出明确诊断信息和手动修复指引，暂停等待用户处理
 >
-> ⚠️ **系统环境变更确认原则**（遵照 SKILL.md「核心原则 — 系统环境变更确认」）：所有对 x86_64 采集机宿主机环境的变更（安装/升级软件、修改配置、启停服务、修改用户组等），**执行前必须交互式请求用户确认，未确认前不得执行**。确认时须展示：① 拟执行的具体命令 ② 变更影响范围 ③ 不执行的后果。
+> ⚠️ **系统环境变更确认原则**（遵照 SKILL.md「核心红线 — 系统环境变更确认」）：所有对 x86_64 采集机宿主机环境的变更（安装/升级软件、修改配置、启停服务、修改用户组等），**执行前必须交互式请求用户确认，未确认前不得执行**。确认时须展示：① 拟执行的具体命令 ② 变更影响范围 ③ 不执行的后果。
 
 ### 步骤 1：SSH 连通性检查
 
@@ -146,17 +146,19 @@ ssh <user>@<host> "docker run --rm hello-world >/dev/null 2>&1 && echo OK"
 | ✗ 拉取失败（网络问题） | 提示配置 Docker 镜像加速器或检查网络；若为离线环境（`AIRGAP_MODE=true`），提示用户手动加载镜像；暂停等待用户处理 |
 | ✗ 其他运行错误         | 输出完整错误信息，暂停等待用户处理                           |
 
-### 步骤 5：磁盘空间检查（/tmp 可用 ≥ 2 GB）
+### 步骤 5：磁盘空间检查（场景根目录可用 ≥ 2 GB）
+
+远端工具包与采集输出均写入固定场景根 `/opt/kunpeng-migration/docker_image_migration/`（不写系统 `/tmp`），检查该目录所在文件系统：
 
 ```bash
-ssh <user>@<host> "df -m /tmp | tail -1 | awk '{print \$4}'"
+ssh <user>@<host> "df -m /opt/kunpeng-migration/docker_image_migration | tail -1 | awk '{print \$4}'"
 ```
 
 | 结果               | 处置                                                         |
 | ------------------ | ------------------------------------------------------------ |
 | ✓ 可用 ≥ 2048 MB   | 继续步骤 6                                                   |
-| ⚠ 可用 500–2048 MB | 警告：磁盘空间偏低，大镜像采集可能失败。询问用户是否继续或指定其他传输路径 |
-| ✗ 可用 < 500 MB    | 建议清理 `/tmp` 或将 x86 工具包安装到其他路径（见 [config_reference.md](references/config_reference.md) 第 8 节）。暂停等待用户处理 |
+| ⚠ 可用 500–2048 MB | 警告：磁盘空间偏低，大镜像采集可能失败。询问用户是否继续                                   |
+| ✗ 可用 < 500 MB    | 建议清理场景根所在文件系统后重检（工具包与采集路径均为固定路径，不支持安装到其他位置）。暂停等待用户处理 |
 
 ### 步骤 6：目标镜像存在性检查
 
