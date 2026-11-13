@@ -245,26 +245,7 @@ src/math/byteswap_arm64.s   // ARM 汇编实现
 
 **方法二：使用纯 Go 替代**
 
-如果汇编仅用于性能优化，可用纯 Go 实现替代（性能可能下降但保证正确性）：
-
-```go
-// 原有：使用汇编的 byteswap
-// src/math/byteswap_amd64.s
-
-// 替代：纯 Go 实现（跨平台，无需汇编）
-// src/math/byteswap_arm64.go
-//go:build arm64
-
-package math
-
-func Bswap32(v uint32) uint32 {
-    return v<<24 | v>>24 | (v&0xFF00)<<8 | (v&0xFF0000)>>8
-}
-
-func Bswap64(v uint64) uint64 {
-    return uint64(Bswap32(uint32(v)))<<32 | uint64(Bswap32(uint32(v>>32)))
-}
-```
+如果汇编仅用于性能优化，可用纯 Go 实现替代（性能可能下降但保证正确性）。完整可编译示例（byteswap 的纯 Go 替代 + build tags 处理）见 [migration-cases/generic-kunpeng-migration-cases.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-cases.md) GENERIC-01，此处不重复贴码。
 
 > **迁移建议**：未确认方案时优先推荐纯 Go 替代；执行时遵循阶段 3 的逐项用户决策。上例仅在 arm64 编译，原 amd64 汇编函数的无函数体声明需限制为 amd64，避免与 arm64 的 Go 函数体重复声明。仅在性能关键路径且用户选择手写汇编时使用方法一。
 
@@ -306,51 +287,7 @@ func Bswap64(v uint64) uint64 {
 | `ksl` | 用 `#if defined(__aarch64__)` 隔离，arm64 侧引入 `<avx2ki.h>` 兼容层 | 小，仅切换头文件 |
 | `disable` | 整体禁用该 SIMD 优化路径 | 最小，仅保留标量路径 |
 
-**CGO 代码中的架构隔离示例**：
-
-```go
-// src/cgo/simd.go
-package cgo
-
-/*
-#cgo CFLAGS: -O3
-#include <stdint.h>
-
-#if defined(__x86_64__)
-#include <immintrin.h>
-void simd_add(float* a, float* b, float* c, int n) {
-    // x86 AVX 实现
-    __m256 va, vb, vc;
-    for (int i = 0; i < n; i += 8) {
-        va = _mm256_loadu_ps(a + i);
-        vb = _mm256_loadu_ps(b + i);
-        vc = _mm256_add_ps(va, vb);
-        _mm256_storeu_ps(c + i, vc);
-    }
-}
-#elif defined(__aarch64__)
-#include <arm_neon.h>
-void simd_add(float* a, float* b, float* c, int n) {
-    // ARM NEON 实现
-    float32x4_t va, vb, vc;
-    for (int i = 0; i < n; i += 4) {
-        va = vld1q_f32(a + i);
-        vb = vld1q_f32(b + i);
-        vc = vaddq_f32(va, vb);
-        vst1q_f32(c + i, vc);
-    }
-}
-#else
-// 标量退化实现
-void simd_add(float* a, float* b, float* c, int n) {
-    for (int i = 0; i < n; i++) {
-        c[i] = a[i] + b[i];
-    }
-}
-#endif
-*/
-import "C"
-```
+**CGO 代码中的架构隔离示例**：完整可编译示例（AVX/NEON/标量三路 `#if` 隔离的 `simd_add`）见 [migration-cases/generic-kunpeng-migration-cases.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-cases.md) GENERIC-02，此处不再重复贴码。
 
 > **NEON 方案注意**：AVX 寄存器宽 256 位，NEON 寄存器宽 128 位，一条 AVX 指令通常需拆成两条 NEON 指令。
 

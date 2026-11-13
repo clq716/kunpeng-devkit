@@ -8,7 +8,7 @@
 - 禁止出现任何定宽后缀（`.4s`/`.8d`）或对 VL 的数值假设；每向量元素数一律运行期获取（cntw/cntd/cnth/cntb）
 - 谓词寻址 `p/z`（zeroing）用于加载，`p`（merging）用于存储，语义上分别对应 AVX masked load / masked store；混用会引入脏 lane 数据
 - 加载连续数据前必须保证元素对齐（见 SKILL.md 约束 5 的标量 prologue）
-- 所有变体在循环体内禁止 CALL（P0-2 未出结论前一律如此）
+- 所有变体在循环体内禁止 CALL（runtime 抢占不保存 Z 高位与 P 寄存器；P0-2 真机验证该防御性写法下零错误，此为长期硬约束）
 - **FMA 结构保真**：AVX 源码里已融合的 `vfmadd*` → SVE `fmad`/`fmla`（舍入行为一致，bitwise 可过）；AVX 源码里分立的 `vmulps`+`vaddps` → SVE **必须保持分立**，禁止"顺手"融合为 fmad——融合会单次舍入，与 AVX 的两次舍入结果不同，bitwise 直接挂。候选生成时按源码结构对齐，融合状态不可改变。
 
 ## 等价候选维度总览
@@ -151,6 +151,48 @@ AVX 水平归约（hadd 链 / 提取尾标量）→ SVE 有专用横向指令。
 | 尾部标量循环 | 谓词自动收尾（变体1）/单次尾迭代（变体2） | tail 代码消失 |
 
 SSE 适用性结论：SSE2~SSE4.2 输入与 AVX 输入走完全相同的流程——映射表复用、真值基准同为 amd64 原始输出、候选轴不变；差异只在源码侧特征（破坏性指令带来的冗余 MOV 清理、对齐习惯更友好）。MMX 及更早/x87 时代代码、AMX tile 指令在 Skill 1 硬约束 8 中排除。
+
+## 实测补充：短匹配的标量快路径（LZ77 类算子）
+
+官方模板默认"整段进向量循环"。实测（920 V200，fastgo）发现：**多数匹配长度 < 一个 8 字节字**，
+每次进 SVE 循环都要付 `whilelt` + `cntp` 的建立成本，反而比标量慢。
+
+推荐结构（混合，仍属 VLA 范畴）：
+
+```asm
+// 语义: 返回 a[prev:] 与 a[curr:] 的公共前缀长度，上限 maxLen
+    ld  x9, [x0, xprev]        // 标量 8 字节
+    ld  x10,[x0, xcurr]
+    eor x9, x9, x10
+    cbnz x9, short             // 有差异 -> 直接算尾零字节
+    cmp maxLen, #8
+    b.le done8                 // 短输入到此为止
+    // 长尾才进 SVE 循环（offset = 8）
+```
+
+要点：
+- 快路径命中率通常 >70%，是端到端收益的主要来源；
+- 未命中才进 SVE，长匹配仍拿到向量吞吐；
+- 该结构在 fastgo 上把 matchLen 从 8936 MB/s 提到 21648 MB/s（+142%）。
+
+## 实测补充：重叠回引拷贝的 `min(块, dist)` 约束
+
+LZ77 回引 `dst[i+dist] = dst[i]` 允许重叠。向量化时必须每次只展开 `min(块大小, dist)` 字节，
+否则一次加载会读到尚未写入的区域：
+
+```asm
+    cmp  x5, x4          // x5=剩余长度, x4=cntb
+    csel x6, x5, x4, lt  // min(剩余, VL)
+    cmp  x6, x1          // x1=dist
+    csel x6, x6, x1, lt  // min(上者, dist)  ← 关键
+    whilelt p0.b, xzr, x6
+    add  x7, x0, x3      // 目的 = dst + i
+    sub  x8, x7, x1      // 源   = dst + i - dist
+    ld1b z0.b, p0/z, [x8]
+    st1b z0.b, p0, [x7]
+```
+
+漏掉第二个 `csel` 是正确性 bug（不是性能问题），表现为随机字节错乱。
 
 ## 模板补充流程
 
