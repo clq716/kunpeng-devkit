@@ -140,10 +140,9 @@ import "C"
 ```bash
 # ARM 原生编译
 CGO_ENABLED=1 go build ./...
-
-# 交叉编译
-CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build ./...
 ```
+
+交叉编译命令模板（含 CC/CXX 完整参数）见 [environment-prepare/references/build-tools-reference.md](../../../environment-prepare/references/build-tools-reference.md) 的"CGO 交叉编译"节。
 
 ---
 

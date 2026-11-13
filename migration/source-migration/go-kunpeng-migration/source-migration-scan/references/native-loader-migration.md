@@ -35,7 +35,9 @@ fi
 
 ## 2. 限域委托 cpp-kunpeng-migration
 
-读取 [C/C++ Skill 主入口](../../../cpp-kunpeng-migration/SKILL.md) 和其 [扫描适配流程](../../../cpp-kunpeng-migration/source-migration-scan/source-migration-scan.md)，以子 agent 执行**Go 阶段 4/5 内的 C/C++ 扫描适配子任务**。不重启 C/C++ 的完整六阶段流程。
+> 前置条件：本委托依赖同目录下安装的 `cpp-kunpeng-migration` skill（`$SKILL_ROOT/../cpp-kunpeng-migration/SKILL.md`，其中 `$SKILL_ROOT` 为本 go-kunpeng-migration skill 的根目录）。**该 skill 未安装时本节整段不可执行**：阶段 4 须将"存在独立 C/C++ 待迁移项"记为阻塞项（写入 fix_history.txt，注明"需先安装 cpp-kunpeng-migration skill 后重启本阶段"），禁止在无该 skill 的情况下由 agent 自行替代执行 C/C++ 扫描适配。
+
+已安装时：读取 [C/C++ Skill 主入口](../../../cpp-kunpeng-migration/SKILL.md)（若相对链接失效按上述前置条件路径定位），以子 agent 执行**Go 阶段 4/5 内的 C/C++ 扫描适配子任务**。不重启 C/C++ 的完整六阶段流程。
 
 委托前 Go 主流程已完成本轮扫描并取得报告。传入以下上下文，路径使用绝对路径：
 

@@ -306,51 +306,7 @@ func Bswap64(v uint64) uint64 {
 | `ksl` | 用 `#if defined(__aarch64__)` 隔离，arm64 侧引入 `<avx2ki.h>` 兼容层 | 小，仅切换头文件 |
 | `disable` | 整体禁用该 SIMD 优化路径 | 最小，仅保留标量路径 |
 
-**CGO 代码中的架构隔离示例**：
-
-```go
-// src/cgo/simd.go
-package cgo
-
-/*
-#cgo CFLAGS: -O3
-#include <stdint.h>
-
-#if defined(__x86_64__)
-#include <immintrin.h>
-void simd_add(float* a, float* b, float* c, int n) {
-    // x86 AVX 实现
-    __m256 va, vb, vc;
-    for (int i = 0; i < n; i += 8) {
-        va = _mm256_loadu_ps(a + i);
-        vb = _mm256_loadu_ps(b + i);
-        vc = _mm256_add_ps(va, vb);
-        _mm256_storeu_ps(c + i, vc);
-    }
-}
-#elif defined(__aarch64__)
-#include <arm_neon.h>
-void simd_add(float* a, float* b, float* c, int n) {
-    // ARM NEON 实现
-    float32x4_t va, vb, vc;
-    for (int i = 0; i < n; i += 4) {
-        va = vld1q_f32(a + i);
-        vb = vld1q_f32(b + i);
-        vc = vaddq_f32(va, vb);
-        vst1q_f32(c + i, vc);
-    }
-}
-#else
-// 标量退化实现
-void simd_add(float* a, float* b, float* c, int n) {
-    for (int i = 0; i < n; i++) {
-        c[i] = a[i] + b[i];
-    }
-}
-#endif
-*/
-import "C"
-```
+**CGO 代码中的架构隔离示例**：完整可编译示例（AVX/NEON/标量三路 `#if` 隔离的 `simd_add`）见 [migration-cases/generic-kunpeng-migration-cases.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-cases.md) GENERIC-02，此处不再重复贴码。
 
 > **NEON 方案注意**：AVX 寄存器宽 256 位，NEON 寄存器宽 128 位，一条 AVX 指令通常需拆成两条 NEON 指令。
 
