@@ -27,19 +27,14 @@
 
 `docker-image-migration` 是一个面向 Docker 镜像的 ARM 架构迁移自动化 Skill。它将迁移过程拆解为 **场景选择 → 启动门禁 → 任务上下文注入 → 场景阶段执行 → 报告生成与知识沉淀** 的主控流程，由主 Skill 统一调度，根据是否存在 Dockerfile 路由到不同子场景文件，最大限度减少人工介入。
 
-**核心设计原则**：
-
-- **单一事实来源**：全局调度、告警和失败规则以 `SKILL.md` 为准；场景文件只定义该场景特有的阶段和动作，不重复定义调度与重试策略
-- **非侵入式探测**：不在 x86_64 机器上执行系统级变更（安装系统软件、修改系统配置、改写软件源等）；需要运行 x86_64 容器的采集/扫描操作统一通过场景包仓（或全局 TOOLS 来源）解压目录中的 `ai-migration` 预编译二进制经 SSH 远程调用（`${AI_MIGRATION_DIR}/ai-migration image-migration <subcommand>`），不用 `python3` 直接运行脚本；需要系统级变更时必须先获得用户明确确认
-- **系统环境变更确认**：任何对宿主机（ARM64 主控端或 x86_64 远程采集机）系统环境的变更（安装/升级软件、修改配置、启停服务、修改用户组等），执行前必须交互式请求用户确认，未确认前不得执行；容器内操作和工作目录文件读写不在此列
-- **有证据才判定**：所有失败判定都必须附证据，失败前必须先检索 `references/build_knowledge_reference.md`（检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取），只有「已检索且无可用方案」时才能进入失败判定
+核心设计原则（单一事实来源、非侵入式探测、系统环境变更确认、有证据才判定）以 [SKILL.md](SKILL.md)「核心红线」为准，本文不重复展开。
 
 ---
 
 ## 功能特性
 
 - **双场景路由**：自动识别有 Dockerfile与无 Dockerfile两类场景，按对应子 Skill 流程执行
-- **启动门禁检查**：迁移前依次校验输入与配置、Docker、Registry 与镜像源、软件包源四类门禁，任一未通过不得跳过
+- **启动门禁检查**：迁移前校验任务输入、Docker 与架构、磁盘、依赖源、测试闭包 5 项快速清单，复杂场景按需加载详细规范，任一未通过不得跳过
 - **受控并发执行**：支持按cpu/内存/硬盘综合判断合适的并发数，串行写入汇总文件与知识库，避免并发覆盖
 - **DevKit pkg-mig 集成**：调用鲲鹏 DevKit 工具对 native 库进行结构化扫描，识别 x86_64 不兼容文件
 - **失败自动修复**：基于知识库驱动错误修复，未收录的修复标记 待人工复核
@@ -68,9 +63,9 @@
 | Docker                    | CLI 与 daemon 可用，具备构建权限，建议启用 BuildKit          |
 | Docker Buildx             | 建议安装，优先用于获取 manifest 与 history                   |
 | DevKit                    | 鲲鹏 DevKit 已安装（native 库扫描所需，`which devkit` 可查） |
-| `ai-migration` 可执行文件 | 镜像采集与分析的原预编译二进制，命令入口仍为 `ai-migration image-migration <subcommand>`。依赖声明位于 `assets/migration-plan-tool.json`，由 `scripts/prepare_tools.py` 读取。获取顺序：全局 TOOLS 手工上传区 `/opt/kunpeng-migration/tools/`（用户自建；上传与 JSON `file_name` 同名的原始包；目录不存在时自动跳过）→ 固定包仓 `/opt/kunpeng-migration/docker_image_migration/packages/`（本机缺包时下载到该处）→ JSON 下载地址；需要远程 x86 时由 ARM 主控按同一顺序备 x86 原包并 SCP 到远端相同路径。**不做任意目录搜索，仅上述固定路径。** 采集代码仍嵌入二进制 `_internal/`，禁止用 Python 直接调用内部采集脚本。 |
+| `ai-migration` 可执行文件 | 镜像采集与分析的原预编译二进制，命令入口仍为 `ai-migration image-migration <subcommand>`。原始包名声明位于 `assets/migration-plan-tool.json`，下载 URL 由 `scripts/prepare_tools.py` 按 `AI_MIGRATION_TOOL_VERSION` + `AI_MIGRATION_TOOL_DOWNLOAD_BASE` 拼装生成（默认值与公式见 `references/config_reference.md` 第 9 节，可用 `--tool-version` / `--download-base` 覆盖）。获取顺序：全局 TOOLS 手工上传区 `/opt/kunpeng-migration/tools/`（用户自建；上传与声明 `file_name` 同名的原始包；目录不存在时自动跳过）→ 固定包仓 `/opt/kunpeng-migration/docker_image_migration/packages/`（本机缺包时下载到该处）→ 拼装 URL 下载；需要远程 x86 时由 ARM 主控按同一顺序备 x86 原包并 SCP 到远端相同路径。**不做任意目录搜索，仅上述固定路径。** 采集代码仍嵌入二进制 `_internal/`，禁止用 Python 直接调用内部采集脚本。 |
 | x86_64 采集机 | 无 Dockerfile 逆向重构场景的采集主力；需要采集 x86_64 镜像的 manifest + history、layer 或执行 inspect 时使用。要求可 SSH 的 x86_64 机器与可用 Docker。工具包由 ARM 主控端准备并通过 SCP 传输，远端不自行下载。 |
-| Python 3.8+               | 仅用于主控端依赖准备脚本，使用标准库；采集与分析仍由原预编译二进制执行 |
+| Python 3.7+               | 仅用于主控端依赖准备脚本与批量控制器，使用标准库（YAML 配置解析需额外安装 PyYAML），按 Python 3.7 兼容编写并实测；采集与分析仍由原预编译二进制执行 |
 | CatPaw IDE                | 版本 ≥ 3.3.21（如使用 CatPaw IDE 运行 Skill）                |
 
 ---
@@ -79,24 +74,32 @@
 
 ```
 docker-image-migration/
-├── SKILL.md                                          # 主控入口（场景路由 + 启动门禁 + 全局执行红线）
+├── SKILL.md                                          # 主控入口（场景路由 + 核心红线 + 快速检查清单 + 执行环境适配）
 ├── assets/
 │   └── migration-plan-tool.json                      # ARM/x86 工具包下载声明
 ├── scripts/
 │   ├── batch_migrate.py                              # 批量迁移控制器核心脚本
 │   ├── agent_adapter.py                              # Agent 适配器扩展接口与内置实现
-│   └── prepare_tools.py                              # 固定包仓的依赖准备与 x86 SCP
+│   ├── prepare_tools.py                              # 固定包仓的依赖准备与 x86 SCP
+│   ├── batch_progress.py                             # 批量进度展示与跟踪
+│   └── probe_evidence.py                                # 批量预检 probe 证据采集
 ├── tests/
+│   ├── test_batch_migrate_summary.py                 # 批量控制器核心流程测试
+│   ├── test_batch_preflight.py                       # 批量预检单元测试
+│   ├── test_batch_progress.py                        # 批量进度单元测试
+│   ├── test_probe_evidence.py                         # probe 证据采集单元测试
 │   └── test_prepare_tools.py                         # 依赖准备脚本的单元测试
 ├── templates/
 │   ├── batch-migration-config.example.yaml            # 批量迁移配置示例
 │   ├── batch-task-intake.template.txt                 # 批量任务导入 Prompt 模板
 │   ├── single-image-agent-prompt.template.txt          # 单任务 Agent Prompt 模板
 │   ├── dockerfile_migration_report_template.md       # 单项目报告 + 总览报告 JSON 模板（dockerfile-migration 场景）
-│   └── image_reconstruction_report_template.md       # 单项目报告 + 总览报告 JSON 模板（image-reconstruction 场景）
+│   ├── image_reconstruction_report_template.md       # 单项目报告 + 总览报告 JSON 模板（image-reconstruction 场景）
+│   └── batch_migration_report_template.md           # 批量迁移批次总览报告模板
 ├── asserts/
 │   └── decision_matrix.md                        # 逆向分析决策矩阵模板
 └── references/
+    ├── preflight_reference.md                      # 启动门禁详细规范（离线闭包 / 代理 CA / host 网络 / 分层证据，按需加载）
     ├── batch_migration.md                              # 批量迁移专项参考
     ├── build_knowledge_reference.md                  # 构建错误知识库
     ├── config_reference.md                           # 配置参数说明与默认值（用户可自定义配置参数）
@@ -209,7 +212,7 @@ Claude Code 支持 Subagent 特性，并发模式（`WORKER_COUNT >= 2`）的子
 
 【执行要求】
 按 docker-image-migration skill 流程执行（场景选择 → 启动门禁 → 任务上下文注入 → 场景阶段执行 → 报告生成与知识沉淀）。
-- 所有失败判定必须附证据，失败前必须先检索 references/build_knowledge_reference.md（检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取）
+- 所有失败判定必须附证据，失败前必须先按该文件头部「使用契约」的检索协议检索 references/build_knowledge_reference.md
 ```
 
 也可以直接描述迁移意图触发 Skill，Skill 会根据提供的资源自动选择对应场景：
@@ -241,49 +244,13 @@ Skill 启动后会自动按流程执行。**关键交互点**包括：
 
 ## 工作流程
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│  阶段 1：迁移场景选择                                                │
-│  检测输入资源，路由到对应子场景                                        │
-│  有 Dockerfile + 源码 → dockerfile-migration                      │ 
-│  无 Dockerfile + 镜像可访问 → image-reconstruction                 │
-└───────────────────────────┬──────────────────────────────────────┘
-                            ▼
-┌──────────────────────────────────────────────────────────────────┐
-│  阶段 2：启动门禁检查（顺序执行，任一未通过不得跳过）                      │
-│  依次校验四类门禁：                                                  │
-│  1. 输入与配置：GIT_HOSTS / INTERNAL_REGISTRIES 等已填实际值          │
-│  2. Docker 环境、架构与磁盘：生成 DOCKER_CTX + ARCH_COMPAT           │
-│  3. Registry 与镜像可达性：生成 NETWORK_CTX，镜像不存在必须暂停         │
-│  4. 软件包源可达性：apt / pypi / npm / maven 等源探测                │
-└───────────────────────────┬──────────────────────────────────────┘
-                            ▼
-┌──────────────────────────────────────────────────────────────────┐
-│  阶段 3：注入任务上下文                                              │
-│  传递 TASK_CTX + 核心原则 + 全局执行红线 + 执行质量约束                 │
-│  子 Agent 进入场景流程前必须先读取并确认上述规则                         │
-└───────────────────────────┬──────────────────────────────────────┘
-                            ▼
-┌──────────────────────────────────────────────────────────────────┐
-│  阶段 4：按场景执行迁移流程                                          │
-│  有 Dockerfile（5 步）：                                           │
-│  1 解析 Dockerfile → 2 生成迁移决策 → 3 生成 ARM64 Dockerfile        │
-│  → 4 构建验证 → 5 运行测试                                          │
-│  无 Dockerfile（6 步）：                                            │
-│  1 采集并分析镜像 → 2 生成迁移决策 → 3 提取内网资源                      │
-│  → 4 重建 Dockerfile → 5 构建验证 → 6 测试                          │
-│  标记失败前必须先检索 references/build_knowledge_reference.md 对应章节 │
-└───────────────────────────┬──────────────────────────────────────┘
-                            ▼
-┌──────────────────────────────────────────────────────────────────┐
-│  阶段 5：报告生成与知识沉淀                                           │
-│  单项目报告 build_reports/<project>.json 完成后立即写入               │
-│  全部任务完成后写 build_reports/summary.json + summary.md               │
-│  已成功且具复用价值的 NOVEL 修复经用户确认后纳入知识库                    │ 
-└──────────────────────────────────────────────────────────────────┘
-```
+主控流程共 5 个阶段，详细规则以 [SKILL.md](SKILL.md) 为准：
 
-> 图中「标记失败前必须先检索 …」等所有检索 `references/build_knowledge_reference.md` 的动作，均须遵循该文件头部「使用契约」的「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取。
+1. **迁移场景选择**：检测输入资源并路由——有 Dockerfile + 源码走 `references/dockerfile_migration.md`，无 Dockerfile 走 `references/image_reconstruction.md`，多镜像进入批量流程（`references/batch_migration.md`）
+2. **启动门禁检查**：依次校验 5 项快速清单（任务输入、Docker 与架构、磁盘、依赖源、测试闭包），任一未通过不得跳过；复杂场景按需加载 `references/preflight_reference.md` 对应章节
+3. **注入任务上下文**：控制器将已确认输入编译为 `task-execution-plan.json` 下发给 Worker，Worker 遵守计划、不重新选择来源
+4. **场景阶段执行**：有 Dockerfile 场景 5 步（解析 → 决策 → 生成 ARM64 Dockerfile → 构建验证 → 运行测试）；无 Dockerfile 场景 6 步（采集分析 → 决策 → 提取内网资源 → 重构 Dockerfile → 构建验证 → 测试）；标记失败前必须按检索协议检索 `references/build_knowledge_reference.md`
+5. **报告生成与知识沉淀**：单项目报告完成后立即落盘，全部任务完成后写批次汇总；已成功且具复用价值的 NOVEL 修复经用户确认后纳入知识库
 
 ### 工作目录
 
@@ -294,14 +261,15 @@ Skill 启动后会自动按流程执行。**关键交互点**包括：
 ├── packages/                 # ARM/x86 原始包与解压后的工具目录，共享复用
 └── tasks/
     └── <task-id>/            # 每次迁移独立目录，原有 arm_builds_<date>/ 等相对产物放在这里
-```
+
 arm_builds_<YYYYMMDD>/                 # 单镜像工作目录
 ├── dockerfiles/<project>/             # Dockerfile.arm64、原文件备份、决策表
 ├── analysis/<project>/                # 无 Dockerfile 场景采集产物与决策矩阵
 └── build_reports/<project>.json       # 单镜像报告
 
+<run-dir>/dockerfiles/<task_id>/         # 批量 Dockerfile 归档（Dockerfile.arm64、Dockerfile.x86_orig、decision_table.md）
+
 <run-dir>/tasks/<task_id>/             # 批量单任务目录；独立工件根
-├── dockerfiles/                       # Dockerfile.arm64 归档、Dockerfile.x86_orig、decision_table.md
 ├── analysis/                          # 无 Dockerfile 场景（仅该场景创建）
 ├── build_reports/<task_id>.json       # 单项目迁移报告
 ├── build_context/                     # 控制器复制的原始输入上下文和实际 Docker build context
@@ -348,7 +316,7 @@ native 库扫描阶段若未检测到 `devkit`，Skill 会通过 `AskUserQuestio
 
 ### Q: 构建持续失败无法自动修复怎么办？
 
-每次失败前 Skill 会先检索 `references/build_knowledge_reference.md` 对应章节并记录命中章节号（检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取）。仅当「检索无可用方案」或「已按方案尝试仍失败」时，才写 `FAILED(...)` 结论，报告中最少记录：失败命令与退出码、关键日志、检索章节、已尝试修复动作。未收录的修复先标记 `NOVEL` 待人工复核。
+每次失败前 Skill 会先按该文件头部「使用契约」的检索协议检索 `references/build_knowledge_reference.md` 对应章节并记录命中章节号。仅当「检索无可用方案」或「已按方案尝试仍失败」时，才写 `FAILED(...)` 结论，报告中最少记录：失败命令与退出码、关键日志、检索章节、已尝试修复动作。未收录的修复先标记 `NOVEL` 待人工复核。
 
 ### Q: 私有内网镜像无 ARM64 版本怎么办？
 

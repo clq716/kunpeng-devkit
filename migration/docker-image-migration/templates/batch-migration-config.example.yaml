@@ -1,9 +1,10 @@
 # 批量迁移控制器配置。不得填写任意 Shell 片段、明文凭据或 Docker 特权参数。
-# 本文件是 --prepare-intake 使用的模板：${...} 占位符由控制器按本机资源替换后写入
+# 本文件是 --prepare-intake 使用的模板：资源占位符由控制器按本机资源替换后写入
 # <run-dir>/config/batch-migration.yaml，逐字段注释会原样保留。
 # 字段含义、类型与默认值见 references/config_reference.md。
 scheduler:
-  # 默认由统一前置门禁基于实际资源计算，计算失败时回退为 3；启动前必须由用户确认。
+  # 推荐值由 --prepare-intake 按本机 CPU/内存计算填入（范围 1–3）；确认记录必填，
+  # 超过资源安全上限时控制器仅告警不拒绝，运行中依据资源水位暂停/恢复派发。启动前必须由用户确认。
   WORKER_COUNT: ${WORKER_COUNT}
   # 以下参数均由用户在 batch-confirmation.json 中确认，控制器会覆盖此示例值；名称、单位和默认值与 config_reference.md 保持一致。
   BUILD_TIMEOUT_MIN: 60
@@ -15,7 +16,7 @@ scheduler:
   # 资源水位连续正常多少个采样周期后，才恢复派发新任务。
   RESOURCE_RECOVERY_SAMPLES: 3
   # 单任务资源限额。CPU/内存/PID 会写入任务 cgroup，并作为验证容器的 docker run 限制。
-  TASK_CPU_LIMIT: 4
+  TASK_CPU_LIMIT: ${TASK_CPU_LIMIT}
   TASK_MEMORY_LIMIT_MB: ${TASK_MEMORY_LIMIT_MB}
   # 直接作为容器 --memory-swap 传入（Docker 语义：内存+Swap 总量，MiB）；0 = 不允许 Swap，-1 = 不限制。
   # 启用 cgroup 时同一数值写入 memory.swap.max（该接口语义为额外 Swap）。
@@ -26,7 +27,8 @@ scheduler:
   # 需要 cpu、memory、pids 控制器已在父组 cgroup.subtree_control 中下放，否则控制器记录降级证据。
   CGROUP_BASE: /sys/fs/cgroup
   # 控制器主循环轮询间隔（秒）：采样资源、回收已退出进程、补位派发新任务。
-  POLL_INTERVAL_SEC: 2
+  # docker stats/system df 每次调用约 1-2 秒，2 秒间隔会把循环塞满；资源水位与峰值统计为分钟级精度，10 秒足够。
+  POLL_INTERVAL_SEC: 10
   # 可用内存/磁盘低于以下值时暂停派发新任务（MiB），已在运行的任务继续。
   PAUSE_MEMORY_AVAILABLE_MB: ${PAUSE_MEMORY_AVAILABLE_MB}
   PAUSE_DISK_FREE_MB: 20480
@@ -34,13 +36,84 @@ scheduler:
   HARD_MEMORY_AVAILABLE_MB: ${HARD_MEMORY_AVAILABLE_MB}
   HARD_DISK_FREE_MB: 10240
 
-# 依赖获取方式针对每项源镜像、基础镜像、构建/测试镜像和软件包源在确认记录中收集并预检，不能简单二分为在线或离线。
-# Registry 认证由 Docker credential helper、docker login 或 CI Secret 等部署环境机制预先完成；配置与确认记录不得保存凭据。
+# 依赖获取方式针对每项源镜像、基础镜像、构建/测试镜像和软件包源收集并预检，不能简单二分为在线或离线。
+# 完整 dependency_acquisition_plan 写在 candidate-tasks.json 的任务项中（数组或含 dependencies 数组的对象），
+# 或写在预检时显式传入 --confirmation 的批次确认 JSON 中；它不是本 YAML 的 preflight 配置字段。
+# 示例为任务内依赖条目，task_id 可省略表示该任务，或填写 shared：
+#   - dependency: base_image  # 外部 COPY --from 可用 build_image
+#     source: local
+#     reference: "local-base:1"  # 须与 Dockerfile 镜像引用匹配
+#     oci_layout: "/srv/oci/base"  # 已准备的绝对 OCI 布局目录，非符号链接，路径不得含 : 或 @
+# 本地 FROM / 外部 COPY --from 镜像须有唯一对应条目和有效布局；控制器校验所需平台、元数据、摘要和层，
+# 并编译 Buildx --build-context 传递已验证摘要。仅有 Docker daemon 缓存不足以证明独立 builder 的镜像闭包。
+# 源镜像、buildkit_runtime、软件包和测试依赖须另行声明并验证；完整字段及示例见 references/batch_migration.md。
+# 本地 BuildKit 运行镜像可复用缓存，但 Buildx 懒启动仍可能尝试 pull 后回退；真正离线须经用户确认并验证
+# daemon、BuildKit 和其他实际执行路径的出口隔离以及本地闭包，不能将 RUN --network=none 当作完全离线证明。
+# 私有源认证由 Docker credential helper、docker login 或 CI Secret 等部署环境机制预先完成；公开源可声明无需认证，配置不得保存凭据。
 
-# 仅列出预检识别出的、可能需要用户逐项授权的宿主机变更；控制器不会自行执行。
+# 控制器不会安装工具或自行执行宿主机变更；按实际依赖和独立证据执行只读预检。
 preflight:
-  # 仅对用户明确声明的 Registry/Git/依赖源做 DNS 解析检查。
+  # 单端点 DNS 和 TCP 分别限时（秒），范围 0.05–10；不会发送 HTTP 请求。
+  network_timeout_sec: 3
+  # 旧字符串仅在已选远程依赖命中时检查。额外实际必需端点须逐项声明，例如：
+  # - endpoint: "https://build.example.internal:8443/path"
+  #   task_id: "task-1"  # 或 shared
+  #   environment: build  # host / image_pull / build / test
+  #   source: remote  # local 项不会触发网络探测
+  #   required: true
   network_endpoints: []
+  # 仅实际需要访问远程源时，按任务或 shared 声明认证状态，不填密码、令牌或密钥。
+  # remote_authentication:
+  #   shared:
+  #     auth_method: none  # 公开源明确无需登录；私有源使用 docker_credential_helper / docker_login / ci_secret / external
+  #     auth_configured: true  # 无需认证或安全机制已配置；也可用 auth_required: false 明确无需认证
+  remote_authentication: {}
+  # 构建及测试的已确认网络模式，未配置的维度默认 bridge；none 与该环境必需远程依赖冲突。
+  # 控制器把任务级预检结果编译进实际命令：bridge 构建用 --network=default，测试用 --network=bridge；
+  # host / none 分别为 --network=host / --network=none；测试参数还包含 --pull=never。
+  # 若该任务的某环境无实际必需远程端点，该环境强制使用 none；须核对任务计划与独立证据。
+  # host 须先获得明确授权，并在 --preflight-only 时显式传入 --confirmation JSON，
+  # 其中 network_modes 同时包含 build 和 test 且与配置一致，host_network_authorized 为 true；否则阻塞。
+  # 若确认记录填写 build_net_ctx，build_net_mode/arg 须匹配全局构建配置；bridge 的输入 arg 可为空或 --network=default，
+  # 实际 bridge 构建命令仍为 --network=default。确认记录中任何名称包含 proxy 的非空字段都会被拒绝；
+  # proxy_config_ref / ca_config_ref 不是受支持的 build_net_ctx 字段，也不会作为配置被控制器应用。
+  # network_modes:
+  #   build: bridge  # bridge / host / none
+  #   test: bridge   # bridge / host / none
+  network_modes: {}
+  # 每个任务必须有 test_requirement 和以下结构化声明；无依赖/数据也要明确空数组和 false，不能留空猜测通过。
+  # 填写方式：把下方 test_requirements: {} 键整体替换为按 task_id 映射的声明——这是该键的唯一位置，
+  # 不要在 preflight 下其他位置新增第二个 test_requirements 键（重复键会被控制器直接拒绝）。示例：
+  # test_requirements:
+  #   task-1:
+  #     dependencies_complete: true
+  #     dependency_references: []  # 与该任务依赖计划中的测试依赖首选 reference 一致
+  #     data_required: false
+  #     data_paths: []  # 必需数据的本地路径，须可读取/遍历
+  #     auth_required: false  # 公开测试源明确无需认证时为 false；私有源为 true
+  #     auth_method: none  # 可省略；auth_required=true 时使用 docker_login / ci_secret 等
+  #     auth_configured: true  # 无需认证或安全机制已配置；不记录凭据
+  test_requirements: {}
+  # 独立证据只引用已有的绝对路径 JSON，不能用宿主 DNS 证明其他环境。
+  # - task_id: "task-1"  # 或 shared
+  #   environment: build  # image_pull / build / test
+  #   endpoint: "build.example.internal:8443"
+  #   ok: true
+  #   evidence_path: "/path/to/build-probe.json"
+  # JSON 须包含相同 task_id/environment/endpoint、实际 operation、command 参数数组、returncode: 0、
+  # observed_at（Unix 秒，24 小时内）以及已有绝对路径 output_path（原始命令输出）。不得包含凭据。
+  # image_pull：operation 为 docker pull，命令及 Docker Status 输出须对应实际依赖镜像；ubuntu:tag 等未指定 Registry 的引用使用 registry-1.docker.io。
+  # build：operation 为 docker buildx build，command 含 --no-cache 和端点参数；指定 --builder 时，builder 字段须与参数一致。
+  # 任务专属 Builder 在预检后创建，可先使用已存在或临时的等效 Builder（也可使用当前默认 Builder）采集；须自行确认驱动、网络和代理等效。
+  # test：operation 为 docker run，command 包含端点参数且禁止 --privileged。镜像拉取属于 image_pull；仅测试实际访问的端点需要 test 证据。
+  # build/test 探测网络须与 network_modes 一致；构建 bridge 使用 --network=default，测试 bridge 使用 --network=bridge；
+  # host 须显式配置、获得匹配的确认授权并在探测命令中使用 --network=host。纯离线 none 不需要联网证据。
+  # build/test 原始输出必须包含该环境中实际 TCP 探测成功生成的 PREFLIGHT_TCP_OK <规范化主机:端口> 行。
+  # 执行者须自行在对应环境、目标端点执行探测；单纯写 JSON、打印标记或普通构建/容器成功不构成真实连通性证明。
+  # 可用 scripts/probe_evidence.py 一条命令在指定环境执行真实探测并生成合规证据 JSON 与原始输出。
+  # 控制器只核验外部文件一致性与输出，不会主动构建/运行探测容器；须另行核验 Builder/代理等效及 Worker 实际遵守计划。
+  probe_evidence: []
+  # 仅列出预检识别出的、可能需要用户逐项授权的宿主机变更。
   proposed_system_changes: []
 
 agent:
