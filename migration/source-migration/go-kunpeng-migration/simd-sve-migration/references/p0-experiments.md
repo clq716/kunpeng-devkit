@@ -1,13 +1,16 @@
 # P0 门禁实验手册
 
-三个实验全部未执行（Windows 环境无目标硬件）。在 920B 上按序执行，结果回填 SKILL.md 的对应表格后，Skill 1/3 才可运行。
+三个实验已在 Kunpeng 920 V200 真机执行并回填，**实测结果见 [p0-experiments-920v200-results.md](p0-experiments-920v200-results.md)**（本文保留原始步骤，供其他机型复跑）。
+
+复跑时只需替换目标机，按下列步骤执行，并把新结果写入新的回填文件（不要覆盖 920 V200 的结论——微架构/VL 不同，数据不可迁移）。
 
 ## P0-1 工具链 SVE 汇编能力
 
 目的：确认"用哪条工具链路线、产物什么形态、参考语法按谁的标准"。
 
 步骤：
-1. 列出候选工具链：openEuler Golang（24.03 LTS SP4 分支）、上游 go tip / 1.28、官方 stable + sve-as。
+1. 列出候选工具链：openEuler Golang（24.03 LTS SP4 分支）、上游 go tip / 1.28、官方 stable + sve-as，
+   以及**实测推荐的 C'：官方 stable + gcc/objdump 提取 WORD 编码**（见 [go116-word-encoding.md](go116-word-encoding.md)）。
 2. 在每个候选工具链上写最小 SVE 函数（示意，语法以工具链实测为准）：
    - whilelt 谓词建立循环
    - LD1W 谓词加载
@@ -17,7 +20,7 @@
 4. 记录：可行路线列表、每条的 SVE 指令语法差异、`cpu.ARM64.HasSVE` 等运行期检测方式。
 
 判定：
-- 有任一路线可行 → Skill 1 采用（优先 A > B > C，可维护性排序）
+- 有任一路线可行 → Skill 1 采用（优先 A > B > C，可维护性排序；编码生成方式的细分见 SKILL.md 工具链路线表——C 家族中 C'（gcc+objdump 提取编码）为 920 V200 实测推荐，已作为 WORD 编码的默认生成路径，见 go116-word-encoding.md）
 - 全部不可行 → 本 Skill 阻塞，需评估等待上游或自建汇编器
 
 ## P0-2 抢占安全
