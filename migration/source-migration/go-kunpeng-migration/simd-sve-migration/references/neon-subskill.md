@@ -1,20 +1,17 @@
 # NEON 附属子 Skill（AVX Plan9 → NEON Plan9）
 
-## 触发条件（仅两种，不默认串联）
+先读取[语料接入说明](../../source-migration-scan/references/plan9-corpus-integration.md)，按 V 条目及 `neon_category` 核对形式、父子关系与成立条件；本文件不另建逐指令映射表。
 
-1. Skill 1 的 SVE 输出反复真值对齐失败，需要 NEON 版本做**数值**交叉参考
-2. 业务需要交付仅支持 NEON 的老鲲鹏 920（TaiShan V110）版本
+## 触发条件
+
+1. SVE 候选真值难以对齐，需要 NEON 版本作数值交叉参考。
+2. 实际交付目标缺少所需 SVE/SVE2 能力，采用已确认的 NEON 回退。
+3. 母 Skill 第 0.5 步已分派为 NEON，或阶段 5 需要同语义的 NEON 性能对照。
 
 ## 规则
 
-1. 固定 128 位宽度范式，标准 tail 处理（剩余 < 1 向量时标量收尾）
-2. 产物是独立交付物，**永不自动喂给 SVE 生成器**
-3. 用途边界（写死）：
-   - 允许：与 AVX 基准比对数值、与 SVE 候选拿数值做三方交叉比对（`--use-neon-truth` 开）
-   - 禁止：作为 Skill 1 的结构参考——循环步进、分块、展开因子、谓词策略一律不得出现在 SVE 产物中
-4. 正确性标准与 AVX 基准 bitwise 对齐（NEON 逐元素结构可控，可比 SVE 更严格）
-5. 性能定位：在 Skill 3 择优中作为对照组参与打分（per-kernel 谁快交付谁），但这不改变其"不污染 SVE 范式"的生成隔离
-
-## 老 920 硬件事实（参考）
-
-老鲲鹏 920 仅 NEON（`/proc/cpuinfo` 标记：fp asimd aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma dcpop asimddp asimdfhm，无 sve）。如交付目标含老 920，本子 Skill 是唯一可用的迁移路径。
+- 使用 128 位向量分片，按源语义处理跨组操作和尾部；不得扩大访存。SSE/VEX/EVEX 高位、掩码与 flags 按语料保留。
+- 产物可独立交付或参与性能比较；不自动将 NEON 循环结构复制到 SVE 候选。两种路线独立核查同一个源合同。
+- 正确性标准由源程序和项目数值合同决定，与 SVE 相同。默认保持结合顺序、精确结果及异常合同；只在明确允许时采用已定义的容差，不能声称 NEON 天然比 SVE 更严格。
+- 性能对照在同一目标环境和相同输入下进行，按端到端收益选择，未执行标待验证。
+- 某些历史鲲鹏 920 环境只有 ASIMD、没有 SVE；新目标仍读取实际能力。NEON 不是唯一可能的迁移路径，已确认的纯 Go 或其他等价实现仍可用。

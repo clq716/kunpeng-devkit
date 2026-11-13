@@ -12,7 +12,7 @@ metadata:
 
 **执行方式**：作为 go-kunpeng-migration 主 Skill 的阶段6 子 Skill 调用。
 
-**前置条件**：阶段 5 编译成功（编译成功后收尾 流程执行完成）。
+**前置条件**：阶段 5 双架构构建与适用专项验证完成。构建成功但目标机验证未执行时，可按主流程生成明确“待验证”的报告；专项测试失败未解决时不按正常完成流转。报告状态取实际记录，不用“编译成功”替代运行、语义或性能结论。
 
 **输入参数**：
 
@@ -60,7 +60,7 @@ PHASE_2_START|2024-01-01 10:16:00
 
 从以下来源汇总修改信息：
 
-1. **git diff**：执行 `git -C $PROJECT_ROOT diff --stat` 和 `git -C $PROJECT_ROOT diff --name-only` 获取完整修改文件列表
+1. **git diff 与新增文件**：执行 `git -C $PROJECT_ROOT diff --stat`、`git -C $PROJECT_ROOT diff --name-only`，再用 `git -C $PROJECT_ROOT ls-files --others --exclude-standard` 枚举未跟踪路径；与本次 `source_changes.txt` / `fix_history.txt` 的实际改造清单核对后，仅纳入本次迁移文件，不能把其他未跟踪文件一并交付
 2. **fix_history.txt**：读取阶段 4/5 的文件路径、修改范围、根因描述，以及实际执行的 Native 源码改造、重生成或集成记录
 3. **DevKit 扫描报告**：读取 `$WORK_DIR/reports/devkit-*/` 中的扫描结果，获取阶段 4 源码修改记录
 4. **dependency-analysis 报告**：读取阶段 2 报告中的依赖切换记录（go.mod、BUILD 等构建配置文件修改）
@@ -84,26 +84,60 @@ PHASE_2_START|2024-01-01 10:16:00
 
 将源码与构建配置的改动导出为 patch 文件，供归档与跨环境应用。二进制文件（如 `.so`/`.a`/`.o`/`.dll`/`.dylib`/`.exe`/`.bin` 及图片/压缩包等）不纳入 patch，改为在报告中说明。
 
-### 3.1. 识别二进制文件改动
+### 3.1. 确定本次迁移文件范围
+
+依据第 2 节的实际改造记录，生成 `$WORK_DIR/reports/migration_files.txt`：每行一个相对 `PROJECT_ROOT` 的文件路径，含本次修改、删除和新增未跟踪的源码/构建文件（如 `_arm64.s`、`_arm64.go`）。逐项核对清单，不将无关未跟踪文件或既有用户改动计入本次成果；同文件混有其他改动时须先复核将要交付的差异。路径应为仓库内的具体文件，不使用目录、通配符或带换行的文件名。
+
+### 3.2. 通过临时索引生成 patch
+
+普通 `git diff HEAD` 不包含未跟踪的新文件。下例在工作目录建立独立临时索引，仅暂存清单内路径以导出差异，**不修改真实 Git 索引、工作树或 HEAD**；临时目录结束后删除。二进制内容与下列二进制扩展名一并排除，新增文件也纳入检测。
 
 ```bash
-# 列出所有改动文件及其 numstat（二进制文件显示 -\t-\t<路径>）
-git -C $PROJECT_ROOT diff --numstat HEAD > $WORK_DIR/reports/binary_changes.txt
+python3 - "$PROJECT_ROOT" "$WORK_DIR" <<'PY_PATCH'
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 
-# 提取二进制文件清单
-grep $'^-\t-' $WORK_DIR/reports/binary_changes.txt | cut -f3 > $WORK_DIR/reports/binary_files.txt
+project = Path(sys.argv[1]).resolve()
+reports = Path(sys.argv[2]).resolve() / "reports"
+paths = [line for line in (reports / "migration_files.txt").read_text(encoding="utf-8").splitlines() if line]
+if not paths:
+    raise SystemExit("迁移文件清单为空；先核对实际改造记录")
+for name in paths:
+    path = Path(name)
+    if path.is_absolute() or ".." in path.parts or path == Path(".") or (project / path).is_dir():
+        raise SystemExit(f"仅接受仓库内具体文件的相对路径：{name}")
+
+with tempfile.TemporaryDirectory(prefix="migration-patch-", dir=reports) as temp_dir:
+    env = dict(os.environ, GIT_INDEX_FILE=str(Path(temp_dir) / "index"))
+    def git(*args):
+        return subprocess.run(["git", "-C", str(project), *args], env=env,
+                              check=True, stdout=subprocess.PIPE).stdout
+    git("read-tree", "HEAD")
+    for name in paths:
+        git("--literal-pathspecs", "add", "-A", "--", name)
+    numstat = git("diff", "--cached", "HEAD", "--numstat", "--no-renames", "-z")
+    binary_suffixes = {".so", ".a", ".o", ".dll", ".dylib", ".exe", ".bin",
+                       ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".zip", ".tar", ".gz", ".tgz"}
+    binary_paths = []
+    for record in numstat.split(b"\0"):
+        if not record:
+            continue
+        added, removed, raw_name = record.split(b"\t", 2)
+        name = os.fsdecode(raw_name)
+        if added == b"-" or removed == b"-" or Path(name).suffix.lower() in binary_suffixes:
+            binary_paths.append(name)
+    (reports / "binary_changes.txt").write_bytes(git("diff", "--cached", "HEAD", "--numstat", "--no-renames"))
+    (reports / "binary_files.txt").write_text("".join(name + "\n" for name in binary_paths), encoding="utf-8")
+    exclusions = [":(top,literal,exclude)" + name for name in binary_paths]
+    patch = git("diff", "--cached", "HEAD", "--no-renames", "--", ".", *exclusions)
+    (reports / "migration.patch").write_bytes(patch)
+PY_PATCH
 ```
 
-### 3.2. 生成 patch
-
-```bash
-git -C $PROJECT_ROOT diff HEAD \
-  -- ':!*.so' ':!*.a' ':!*.o' ':!*.dll' ':!*.dylib' ':!*.exe' ':!*.bin' \
-  -- ':!*.png' ':!*.jpg' ':!*.jpeg' ':!*.gif' ':!*.bmp' ':!*.zip' ':!*.tar' ':!*.gz' ':!*.tgz' \
-  > $WORK_DIR/reports/migration.patch
-```
-
-patch 文件保存到：`$WORK_DIR/reports/migration.patch`
+输出后核对 patch 中确有清单里的新增 arm64 实现、声明与构建约束，且无无关路径；通过真实索引状态前后比对确认原暂存内容未变化。没有改动的清单路径不产生差异。二进制文件在报告中单独说明。patch 保存到 `$WORK_DIR/reports/migration.patch`。
 
 ---
 
@@ -163,7 +197,7 @@ patch 文件保存到：`$WORK_DIR/reports/migration.patch`
 
 ### 5.1 编译命令与编译产物路径（直接获取）
 
-报告「五、编译信息」需填入本次 ARM 编译**实际使用**的编译命令与**实际产物**路径。这两项不依赖阶段 5 额外登记，生成报告时直接获取。
+报告「六、编译产物与编译命令」需填入本次 ARM 编译**实际使用**的编译命令与**实际产物**路径。这两项不依赖阶段 5 额外登记，生成报告时直接获取。
 
 获取来源（优先用上下文，上下文不可得时退回最后一次编译日志）：
 
@@ -182,7 +216,7 @@ patch 文件保存到：`$WORK_DIR/reports/migration.patch`
 $WORK_DIR/reports/migration_summary_report.md
 ```
 
-**报告完整结构模板**见 [assets/migration_summary_report_template.md](assets/migration_summary_report_template.md)。生成报告时按该模板填充 1 ~ 5 的内容；模板「五、编译信息」中的编译命令与编译产物路径按第 5.1 节直接获取。
+**报告完整结构模板**见 [assets/migration_summary_report_template.md](assets/migration_summary_report_template.md)。生成报告时按该模板填充 1 ~ 5 的内容；模板「六、编译产物与编译命令」中的编译命令与编译产物路径按第 5.1 节直接获取。
 
 ---
 
@@ -191,8 +225,8 @@ $WORK_DIR/reports/migration_summary_report.md
 报告生成后，必须按以下结构向用户输出最终回复。这是用户看到的迁移收尾信息，**不得省略关键段、不得自由发挥**；完整明细落报告文件，终端只给摘要 + 可执行要点 + 路径。
 
 ```
-================ 鲲鹏迁移完成 ================
-状态：<编译成功>   总耗时：<XX分XX秒>（6 个阶段）
+================ 鲲鹏迁移结果 ================
+状态：<适用验证通过 / 编译成功，目标验证待完成>   总耗时：<XX分XX秒>（6 个阶段）
 
 【各阶段时长】
 - 1 环境检测与准备：<XX分XX秒>
@@ -239,7 +273,7 @@ $WORK_DIR/reports/migration_summary_report.md
 - [ ] 迁移过程摘要指标已从各阶段报告抽取
 - [ ] 实际应用 Plan9 语料时，已按规则/路线汇总条件核查与构建、语义、性能证据，并披露待验证项；文档分类未当作实现或测试状态
 - [ ] 编译命令与编译产物路径已按第 5.1 节直接获取，填入报告与终端【产物】
-- [ ] patch 文件已生成（排除二进制文件），保存到 `$WORK_DIR/reports/migration.patch`
+- [ ] 已按实际迁移清单导出 patch（含新增未跟踪的 arm64 实现，排除二进制和无关文件），保存到 `$WORK_DIR/reports/migration.patch`，真实索引未改变
 - [ ] 二进制文件改动清单已记录到 `$WORK_DIR/reports/binary_changes.txt`
 - [ ] 总结报告已生成并保存到 `$WORK_DIR/reports/migration_summary_report.md`
 - [ ] 已按「输出要求」（第7节）向用户输出最终回复

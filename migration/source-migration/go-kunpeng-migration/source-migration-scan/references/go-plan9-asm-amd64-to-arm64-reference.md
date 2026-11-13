@@ -64,7 +64,7 @@ ADD  $1, R2, R2
 MOVD R2, (R1)
 ```
 
-这不是原子自增的替代。复杂寻址、立即数范围、符号重定位、移位和条件标志均需核对 Go arm64 汇编器支持的操作数形式，不能直接粘贴 GAS 指令。
+此例仅保持普通内存的数值更新，前提是源 ADD 产生的 flags 均失活；flags 活跃时须连同消费者选择语料中的完整规则。这不是原子自增的替代。复杂寻址、立即数范围、符号重定位、移位和条件标志均需核对 Go arm64 汇编器支持的操作数形式，不能直接粘贴 GAS 指令。
 
 | amd64 场景 | arm64 迁移方向 | 必须核对 |
 |---|---|---|
@@ -92,7 +92,7 @@ MOVD R2, (R1)
 - arm64 无 CPUID：在 Linux 上先通过 HWCAP/HWCAP2 或项目可用的公开能力接口区分 SVE、SVE2 和必需子扩展，再按需查询线程实际 VL；不能在确认 SVE 可用前执行 `RDVL`。`PR_SVE_GET_VL` 不是 SVE2 或全部扩展的能力证明。平台相关探测使用适当 OS/架构约束并保留不支持平台的回退，详见语料共同条件及 [Linux SVE 接口](https://docs.kernel.org/arch/arm64/sve.html)。
 - CGO 的 NEON/KSL 选择不自动适用于 Go Plan9 汇编；两者应有独立的用户决策。
 - 性能敏感项目的 SIMD 汇编（SSE2 及以上）选择 SVE 性能路线时，完整转换流程（P0 门禁、VLA 范式硬约束、多候选生成与真机择优）见 [simd-sve-migration 子 Skill](../../simd-sve-migration/SKILL.md)；本参考的通用差异速查与风险 Checklist 仍适用于其静态核查环节。
-- **SSE4.2 CRC32 系列是逐指令可映射的（勿误判为"多项式/字节序不同"）**：x86 `CRC32L/CRC32Q` 即 CRC-32C（Castagnoli，0x11EDC6F4），与 ARMv8 `CRC32CW/CRC32CX`（FEAT_CRC32，ARMv8.1 起标配，鲲鹏 920 必有）计算完全相同的 CRC-32C（bit-reflected、raw，无前后取反差异）。Abseil、AWS Common Runtime、fio 的跨架构层均按等价互换处理。Go 汇编器自 **1.11** 起原生支持 arm64 CRC32 助记符（佐证：Go 标准库 `hash/crc32/crc32_arm64.s` 直接书写 `CRC32CW/CRC32CX`，无需 WORD）。迁移映射：`CRC32L Rm, Rn` → `CRC32CW Rm, Rn`；`CRC32Q` → `CRC32CX`。哈希用途下保持与 amd64 完全一致的哈希表布局与输出；920 实测单步 micro +4.79%（lz77 哈希替换 MUL+LSR 标量哈希）。教训来源：fastgo 迁移曾据"多项式/字节序不同"的错误判断放弃映射并改标量哈希，后被签收的 codex 版（patch 0007，CRC32CW 实现）证伪。
+- **CRC32 保持 Castagnoli 语义**：按[映射语料](go-plan9-amd64-arm64-mapping.md#simd) V45 核对 CRC32B/W/L/Q 的寄存器/内存形式、输入位宽、结果零扩展和 flags；目标采用带 C 的 CRC32CB/CH/CW/CX。先确认目标 CRC 扩展和实际工具链形式，不能由“920”型号名跳过能力检测（见 [Linux HWCAP](https://docs.kernel.org/arch/arm64/elf_hwcaps.html)）。无扩展时按已确认方案使用等价软件展开；不能为了回退改成数值不同的哈希算法。历史 fastgo 误判与收益仅适用于对应案例，不作为当前项目支持或性能证据。
 
 ## 3. 迁移难度分级
 

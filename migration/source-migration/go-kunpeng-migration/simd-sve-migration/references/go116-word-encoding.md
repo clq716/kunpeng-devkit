@@ -1,15 +1,15 @@
 # Go 1.16（及任何无 SVE 助记符的 Go 版本）Plan9 SVE 写法
 
 > 归属：Skill 1 的**工具链路线 C 实测补充**。
-> 适用：Go `cmd/asm` 不支持 SVE 助记符（实测 go1.16.15 与 go1.24.6 均报 `unrecognized instruction "CNTB"`）。
-> 状态：**已在 Kunpeng 920 V200（VL=256bit）真机验证**，产物为 `*_arm64.s` + build tags。
+> 适用：项目实际 `cmd/asm` 缺少所需命名形式时。历史测试为上游 go1.16.15 与 go1.24.6 的 `CNTB` 报错，不包括 openEuler 定制分支。
+> 状态：**历史示例在 Kunpeng 920 V200（VL=256bit）真机验证**；新项目先读[语料接入说明](../../source-migration-scan/references/plan9-corpus-integration.md)并按具体形式/P0 验证，不能外推到 SVE2 或其他 VL。产物为 `*_arm64.s` + build tags。
 
 ---
 
 ## 1. 结论先行
 
 Plan9 汇编支持 `WORD $0xXXXXXXXX`，直接把 32 位指令字写进目标文件，汇编器不做语义校验。
-SVE 编码由 **GNU 汇编器权威生成**、`objdump` 提取，因此编码零误差、可复现、可审计。
+编码由选定的汇编器生成并由独立反汇编核对。工具接受编码不证明源语义等价、能力可用或 ABI 正确；最终仍需差分、分发回退和目标运行验证。
 
 ```asm
 TEXT ·sveVectorLength(SB), NOSPLIT, $0-8
@@ -18,12 +18,13 @@ TEXT ·sveVectorLength(SB), NOSPLIT, $0-8
 	RET
 ```
 
-**只对 SVE 指令用 WORD**；标量指令（`MOVD`/`ADD`/`CMP`/`CSEL`/`B`/`CBZ`）仍用 Go 原生助记符，
-可读性与可维护性最好。
+该片段必须在已确认 SVE 能力后调用；返回的是当前线程读数，不能永久缓存为 goroutine 的 VL。
+
+优先只对缺少命名形式的目标指令使用 WORD；其余采用 Go 助记符。混合插入时，分支优先使用 Go 标签和分支语句；含原始相对分支的整个编码块必须保留布局，见 §2.2。
 
 ---
 
-## 2. 生成流程（唯一正确入口）
+## 2. 编码生成流程（路线 C' 示例）
 
 ```
 bodies.py  (GAS 语法内核体)
@@ -35,7 +36,9 @@ enc/<name>.txt  每行 "WORD $0x<编码> // <反汇编助记符>"
 项目内 *_arm64.s
 ```
 
-关键实现（可直接复用）：
+`bodies.py` / `gen.py` / `emit.py` 是历史项目的生成流程名称，未随 Skill 提供。需要时在项目工作目录构造并保留可复现生成步骤，不能假定这些文件存在。下例仅覆盖基础 SVE；SVE2/可选子扩展须选实际汇编器支持且与目标能力相符的目标参数，不自动沿用 `armv8-a+sve`。
+
+关键调用示意：
 
 ```python
 subprocess.check_call(["gcc", "-march=armv8-a+sve", "-c", gas, "-o", obj])
@@ -46,14 +49,14 @@ dis = subprocess.check_output(["objdump", "-d", obj], text=True)
 
 ### 2.1 三重校验（缺一不可）
 
-1. `gcc -march=armv8-a+sve` 汇编成功 → 编码合法；
-2. Go 目标版本 `go build` 通过 → 汇编器接受 WORD；
-3. `objdump -d` 反汇编 **Go 产物**，逐条比对 GAS 源 → 语义一致。
+1. 匹配目标扩展的汇编器接受完整片段，记录版本、目标参数和编码；
+2. Go 目标版本 `go build` 通过，核对实际 ABI/帧/保留寄存器；
+3. 独立反汇编 **Go 最终产物**，逐条核对编码、寄存器、地址与控制流；这不代替源/目标语义差分和目标机 P0。
 
 ### 2.2 分支指令注意
 
 `b.eq` / `b.none` / `b.le` 等编码含 **相对偏移**。生成时必须保持与 GAS 源相同的标号布局；
-若手工增删指令，必须重新跑生成器，不能手改偏移。
+若手工增删指令，必须重新跑生成器，不能手改偏移。不能只复制原始条件分支 WORD 到已插入 Go 伪指令的代码里；Go 语句可能展开，最终字节布局必须重新核对。未解析重定位、符号/PC 相对寻址不得只提取十六进制字搬运。
 
 ---
 
@@ -88,21 +91,15 @@ dis = subprocess.check_output(["objdump", "-d", obj], text=True)
 | `mov z2.d, x8` | `0x05e03902` |
 | `mrs x0, id_aa64pfr0_el1` | `0xd5380400` |
 
-> 编码值以本机 gcc 12.3.1 + binutils 实测为准；换工具链请重新生成，不要凭记忆硬编码。
+> 表中 WORD 固定了具体寄存器、排列、立即数和寻址，不能只改注释或套用到其他操作数。历史 VL=256bit 是运行环境，不是这些指令固定只能处理256位；循环仍需按实际 VL 处理。改形式/布局或换工具链时重新生成并核对，不能把表当成通用编码器。
 
 ---
 
-## 4. 运行期能力探测（arm64 无 CPUID）
+## 4. 运行期能力与线程 VL
 
-```go
-// ArchLevel: 有 SVE -> 4，否则 0（与 Intel 侧 0-4 语义对齐）
-const prSVEGetVL = 51
-vl, _, errno := syscall.Syscall6(syscall.SYS_PRCTL, prSVEGetVL, 0, 0, 0, 0, 0)
-if errno != 0 || int64(vl) <= 0 { return 0 }
-return 4
-```
+按[当前 P0 手册](p0-experiments.md)读取 HWCAP/HWCAP2 与实际所需子扩展，再进入对应内核。不要把历史 fastgo 的 `ArchLevel=4` 当通用能力表示；一个 SVE 布尔值不能代替 SVE2、CRC32 或密码学能力。
 
-配合 `RDVL`（`WORD $0x04bf5020`）记录实际 VL，供分块/阈值决策。
+`PR_SVE_GET_VL` 成功后需提取长度字段（`PR_SVE_VL_LEN_MASK`），单位字节；其余位是配置标志。只在已确认 SVE 可用时用 RDVL 交叉核对当前线程。固定 VL 特化需入口验证，Go goroutine 换线程后不能沿用旧读数。来源：[Linux SVE 接口](https://docs.kernel.org/arch/arm64/sve.html)。
 注意：`PR_SVE_GET_VL` 是 **linux 专属**，build tag 需写 `arm64 && linux`，并为
 `arm64 && !linux` 提供返回 0 的回退文件，否则 darwin/arm64 会因缺符号而编译失败。
 
@@ -112,9 +109,9 @@ return 4
 
 | Skill 1 约束 | 本路线如何满足 |
 |---|---|
-| 必须 VLA（whilelt + incw/cntb） | WORD 只是编码载体，循环结构完全按 VLA 写 |
-| 禁止硬编码通道数 | 生成器不做定宽展开；步进一律 `cntb`/`incw` |
-| 禁止从 NEON 复制循环结构 | 内核体在 `bodies.py` 中独立编写 |
+| 默认 VLA | WORD 只是编码载体，循环按当前 VL 建立有效范围；可使用动态步进和谓词尾迭代 |
+| 源分组与物理 VL 分开 | 步进用 `cnt*`/`inc*` 等动态数量；固定源128位分组及有入口保护的VL特化需独立合同 |
+| NEON/SVE 分别设计 | 按源合同独立设计循环和状态，不假定历史 `bodies.py` 存在 |
 | 内核内禁止 CALL | WORD 内核体不含 `bl`/`blr` |
 | 产物 `_arm64.s` + build tags | 是；同时写 `//go:build` 与 `// +build`（Go 1.16 只认后者） |
 
@@ -122,5 +119,4 @@ return 4
 
 ## 6. 升级路径
 
-工具链支持 SVE 助记符后，可逐条把 `WORD $0x... // mnemonic` 替换为助记符本身，语义不变；
-建议保留生成器与 `enc/*.txt` 作为回归基线（替换后重新反汇编比对）。
+项目授权更换表达路线后，按实际 Go 编码器/测试重新确认命名、操作数顺序、排列和寻址，不能把 GAS 注释直接去掉 WORD 当成 Go 语句。尤其核对语料中的 openEuler `WHILELO`/`ZINDEX` 源序。保留生成步骤作为回归依据，并重新反汇编、差分及目标运行验证；不因存在新命名形式自动升级工具链。

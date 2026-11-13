@@ -95,6 +95,48 @@ class QueryMappingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "重复"):
                 mapping.load_records(self.write_csv(directory))
 
+    def test_bundled_corpus_default_path_and_full_fields_from_unrelated_cwd(self):
+        corpus = SCRIPT.parent.parent / "references" / "go-plan9-amd64-arm64-mapping.csv"
+        with corpus.open(encoding="utf-8-sig", newline="") as source:
+            rows = list(csv.DictReader(source))
+        self.assertTrue(rows)
+        self.assertEqual(len({row["id"] for row in rows}), len(rows))
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--limit", str(len(rows))],
+                cwd=directory, capture_output=True, text=True, check=True,
+            )
+        output = json.loads(result.stdout)
+        self.assertEqual(output["source"], str(corpus.resolve()))
+        self.assertEqual(output["records"], rows)
+        self.assertEqual((output["total"], output["returned"], output["truncated"]), (len(rows), len(rows), False))
+
+    def test_bundled_corpus_child_queries_preserve_all_real_parent_records(self):
+        corpus = SCRIPT.parent.parent / "references" / "go-plan9-amd64-arm64-mapping.csv"
+        with corpus.open(encoding="utf-8-sig", newline="") as source:
+            rows = list(csv.DictReader(source))
+        by_id = {row["id"]: row for row in rows}
+        children = [row for row in rows if row["parent_id"]]
+        self.assertTrue(children)
+        self.assertEqual(by_id["V96"]["parent_id"], "V21")
+        self.assertEqual(by_id["V21"]["category"], "E")
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--id", *[row["id"] for row in children], "--limit", str(len(children))],
+                cwd=directory, capture_output=True, text=True, check=True,
+            )
+        output = json.loads(result.stdout)
+        self.assertEqual(output["records"], children)
+        returned = {row["id"]: row for row in output["records"] + output["related_parents"]}
+        for child in children:
+            parent_id = child["parent_id"]
+            self.assertEqual(returned[parent_id], by_id[parent_id])
+            self.assertEqual(output["relationships"][child["id"]]["parent_id"], parent_id)
+            self.assertEqual(
+                output["relationships"][parent_id]["child_ids"],
+                [row["id"] for row in children if row["parent_id"] == parent_id],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
