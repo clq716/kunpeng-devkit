@@ -22,7 +22,9 @@
 | `asm: unknown instruction` | 指令架构/语法错误，或项目 Go 尚不支持该助记符 | 回阶段 4 核对当前工具链和来源；普通 Plan9 选择支持的等价序列，确需 WORD 时核对阶段 3 授权，不升级 Go；Native 仍走专用工具 |
 | `asm: bad assembly` | 汇编语法在 arm64 上不兼容 | 检查汇编指令是否为 x86 专属，提供 arm64 版本 |
 | `asm: instruction doesn't use operand` | ARM 汇编指令操作数数量错误 | 参考 ARM 汇编手册修正指令格式 |
-| `build constraints exclude all Go files` | 缺少 arm64 文件或约束不匹配 | 核对文件名及 OS/架构/项目标签；Go 1.16 等旧工具链需相应 `// +build` 约束，保留新旧表达式一致 |
+| `unrecognized instruction "CNTB"` / 任意 SVE 助记符 | Go 1.16~1.24 的 cmd/asm 无 SVE 助记符 | 改用 `WORD $0x...` 机器码；编码由 `gcc -march=armv8-a+sve` + `objdump` 提取，见 [simd-sve-migration/references/go116-word-encoding.md](../../simd-sve-migration/references/go116-word-encoding.md) |
+| `compile: version "go1.16.15" does not match go tool version "go1.24.6"` | 只设了 GOROOT 或 PATH 之一，go 二进制与标准库版本错配 | `export GOROOT=<目标go> && export PATH=$GOROOT/bin:$PATH` **分两条命令**执行（同一行 `$GOROOT` 会取旧值） |
+| `build constraints exclude all Go files` | 缺少 arm64 版本的源文件 | 创建 `*_arm64.go` 文件，添加 `//go:build arm64` 约束 |
 
 ## CGO 编译错误
 

@@ -247,7 +247,7 @@ src/math/byteswap_arm64.s   // ARM 汇编实现
 
 **方法二：使用纯 Go 替代**
 
-如果汇编仅用于性能优化，可用纯 Go 实现替代（性能可能下降但保证正确性）：
+如果汇编仅用于性能优化，可用纯 Go 实现替代（性能可能下降但保证正确性）。完整可编译示例（byteswap 的纯 Go 替代 + build tags 处理）见 [migration-cases/generic-kunpeng-migration-cases.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-cases.md) GENERIC-01，此处不重复贴码。
 
 ```go
 // 原有：使用汇编的 byteswap
