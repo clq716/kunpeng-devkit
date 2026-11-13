@@ -16,9 +16,13 @@
 | 阶段 4：静态核查与验证计划 | §7～§8 | 将适用验证项和依据记入改造记录，最终验证由阶段 5 执行 |
 | 阶段 4：处理阶段 5 反馈的汇编/ABI 问题 | §2、对应 §6 示例、§8～§9 | 补充技术核查和修复记录，再由阶段 5 验证 |
 
+### 指令语料入口
+
+涉及具体指令匹配与优化时，读取 [Plan9 语料接入说明](plan9-corpus-integration.md)，再按条目查询 [映射表](go-plan9-amd64-arm64-mapping.md) 与 [CSV](go-plan9-amd64-arm64-mapping.csv)。本文保留 ABI、syscall、实施与验证职责，详细指令条件和 SVE2/SVE/NEON 路线由语料维护。D/E/U 是条件化文档分类，不是已实现或已验证状态；受限子规则须与父项及所选路线共同判断。
+
 ## 1. 概述与迁移原则
 
-- Go 工具链原生支持 arm64 Plan9 风格汇编，不需要第三方实验性汇编器。
+- Go 工具链原生支持基础 arm64 Plan9 风格汇编；SVE/SVE2 等扩展的命名语法仍需按项目工具链的版本、发行分支与实际指令形式确认。
 - `TEXT`、`SB/FP/SP` 伪寄存器等语法体系仍可使用，但指令语义、寻址、ABI、内存序和 CPU 特性需要逐函数核对。
 - 禁止仅替换寄存器名或机械映射助记符。先明确算法语义，再选择等价的 arm64 指令序列。
 - 优先复用已维护的 arm64 实现或纯 Go 实现；只有确有性能需求时才维护手写 arm64 汇编。
@@ -84,8 +88,8 @@ MOVD R2, (R1)
 - SSE/AVX 与 NEON 的向量宽度、排列、加载对齐和运算语义不同，算法需按 arm64 重写。
 - 检查尾部长度、越界读取、溢出、浮点舍入和 NaN 等边界语义。
 - SVE/SVE2、加密指令及 LSE 等可选特性必须依据目标 CPU 和 Go 版本确认，并提供必要的特性分派或回退。
-- **Go 1.16~1.24 的 `cmd/asm` 均不支持 SVE 助记符**（实测 `CNTB` 报 `unrecognized instruction`）。若项目锁定这些版本，SVE 需以 `WORD $0x...` 机器码写入，编码由 `gcc -march=armv8-a+sve` + `objdump` 提取；完整方法、三重校验与编码速查见 [simd-sve-migration/references/go116-word-encoding.md](../../simd-sve-migration/references/go116-word-encoding.md)。
-- arm64 无 CPUID：能力探测用 `prctl(PR_SVE_GET_VL)`（linux 专属，build tag 需 `arm64 && linux`）+ `RDVL`，映射到与 amd64 `ArchLevel` 对齐的整数；`arm64 && !linux` 必须提供返回 0 的回退文件。
+- **区分上游与定制工具链**：历史 P0 中受测 Go 1.16.15 / 1.24.6 工具链不接受 SVE 助记符，此结论不能外推到同版本的所有发行分支。新增语料另列 openEuler Go 1.24.6 固定提交的 SVE 扩展；按实际版本/提交、编码器与 P0 核对。无命名支持时，可采用经过编码、独立反汇编和语义验证的 `WORD $0x...` 路线；完整方法见 [已有 WORD 编码参考](../../simd-sve-migration/references/go116-word-encoding.md)。
+- arm64 无 CPUID：在 Linux 上先通过 HWCAP/HWCAP2 或项目可用的公开能力接口区分 SVE、SVE2 和必需子扩展，再按需查询线程实际 VL；不能在确认 SVE 可用前执行 `RDVL`。`PR_SVE_GET_VL` 不是 SVE2 或全部扩展的能力证明。平台相关探测使用适当 OS/架构约束并保留不支持平台的回退，详见语料共同条件及 [Linux SVE 接口](https://docs.kernel.org/arch/arm64/sve.html)。
 - CGO 的 NEON/KSL 选择不自动适用于 Go Plan9 汇编；两者应有独立的用户决策。
 - 性能敏感项目的 SIMD 汇编（SSE2 及以上）选择 SVE 性能路线时，完整转换流程（P0 门禁、VLA 范式硬约束、多候选生成与真机择优）见 [simd-sve-migration 子 Skill](../../simd-sve-migration/SKILL.md)；本参考的通用差异速查与风险 Checklist 仍适用于其静态核查环节。
 - **SSE4.2 CRC32 系列是逐指令可映射的（勿误判为"多项式/字节序不同"）**：x86 `CRC32L/CRC32Q` 即 CRC-32C（Castagnoli，0x11EDC6F4），与 ARMv8 `CRC32CW/CRC32CX`（FEAT_CRC32，ARMv8.1 起标配，鲲鹏 920 必有）计算完全相同的 CRC-32C（bit-reflected、raw，无前后取反差异）。Abseil、AWS Common Runtime、fio 的跨架构层均按等价互换处理。Go 汇编器自 **1.11** 起原生支持 arm64 CRC32 助记符（佐证：Go 标准库 `hash/crc32/crc32_arm64.s` 直接书写 `CRC32CW/CRC32CX`，无需 WORD）。迁移映射：`CRC32L Rm, Rn` → `CRC32CW Rm, Rn`；`CRC32Q` → `CRC32CX`。哈希用途下保持与 amd64 完全一致的哈希表布局与输出；920 实测单步 micro +4.79%（lz77 哈希替换 MUL+LSR 标量哈希）。教训来源：fastgo 迁移曾据"多项式/字节序不同"的错误判断放弃映射并改标量哈希，后被签收的 codex 版（patch 0007，CRC32CW 实现）证伪。
@@ -239,7 +243,7 @@ SVC $0
 
 1. **方案确认**：读取阶段 3 的逐项 Go 汇编决策。缺失时回到确认流程，不自行假定，也不继承 CGO SIMD 策略。
 2. **基准实现**：优先复用可信纯 Go 实现或 amd64 测试结果，形成正确性基准。
-3. **逐函数适配**：保留 amd64 文件，核对 arm64 的声明、ABI、build tags、CPU 特性与回退。构建约束包含 OS 时保留相同 OS 限制。
+3. **逐函数适配**：保留 amd64 文件，核对 arm64 的声明、ABI、build tags、CPU 特性与回退。构建约束包含 OS 时保留相同 OS 限制。使用映射语料时，按 [接入说明](plan9-corpus-integration.md) 记录规则/父项 ID、路线及其分类、条件证明、实际工具链与 CPU/VL，交阶段 5 验证；不以 D/E 分类代替通过结论。
 4. **静态与编译验证**：使用项目实际 Go 版本，按项目构建命令构建 linux/amd64 与 linux/arm64；适用时运行目标平台 `go vet` 的 asmdecl 检查。交叉编译测试二进制不等于执行测试。
 5. **目标平台运行验证**：在鲲鹏执行单元/差分测试，覆盖空输入、边界长度、零值、溢出、对齐和错误返回；amd64 同时回归。CGO 使用对应平台工具链。
 6. **专项验证**：原子代码审查内存序并进行并发压力测试；向量验证尾部与 CPU 回退；syscall 验证错误、中断、结构体布局和 runtime 边界。`-race` 可作为补充，不能证明所有手写汇编内存访问均被检测。

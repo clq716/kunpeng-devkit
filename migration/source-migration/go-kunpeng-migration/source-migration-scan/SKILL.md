@@ -222,12 +222,13 @@ go_binary(
 **按需必读（阶段 4）**：报告或源码核查发现待迁移的 amd64 Go 手写 Plan9 汇编（如 `TEXT ... (SB)`、`*_amd64.s`）时，选择方案或改写前**必须读取** [Go Plan9 汇编迁移参考](references/go-plan9-asm-amd64-to-arm64-reference.md)。实际路径为 `$SKILL_DIR/source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 指本子 Skill 上一级的 `go-kunpeng-migration` 目录，不是项目目录。阶段 5 反馈需补充技术核查的汇编问题时，也回到本节读取对应内容并更新改造记录。
 
 - 先读取适用范围、§1～§3、§9；手写 arm64 时按 ABI/原子/向量/syscall 场景读取 §4～§6。两种方案均须读取 §7～§8：本阶段完成适配与静态风险核查，记录验证计划；最终双架构编译、运行、专项与性能验证由阶段 5 执行。
+- **查询新增映射语料**：按[语料接入说明](references/plan9-corpus-integration.md)先核对共同前提，再从配套 CSV 检索实际指令形式和 S/V/C/M 规则；按命中编号读取 Markdown 的成立条件与证据。向量同时读取 KR 路线、父项与受限子项，未命中或条件不满足不能按助记符相似性强套规则。
 - 先从 `$WORK_DIR/reports/user_decisions.txt` 读取逐项 Go 汇编决策；缺失则回到用户确认流程，不自行假定，不继承 CGO 的 `SIMD_STRATEGY`。用户已确认的方案优先于下方通用建议。
-- 纯 Go 替代仍保留 amd64 能力，并隔离函数声明和实现，避免重复定义。记录文件/函数、方案、风险和验证要求到 `$WORK_DIR/reports/fix_history.txt`，供阶段 5 使用。
+- 纯 Go 替代仍保留 amd64 能力，并隔离函数声明和实现，避免重复定义。记录文件/函数、方案、风险和验证要求到 `$WORK_DIR/reports/fix_history.txt`，供阶段 5 使用。使用语料时按接入说明一并记录 `corpus_ids`、`parent_ids`、`vector_route_id`、`original_category`、`selected_route`、`route_category`、`conditions_checked`、`toolchain`、`cpu_features`、`vl`、`verification_status`；可用对应自然语言字段，无关项填“不适用”。D/E/U 与验证状态分开，未满足的条件和证据缺口不能省略。
 - 仅凭 `.s` 后缀不能判断类型；CGO 的 GNU/GAS 汇编、C 内联汇编、编译器生成汇编不适用该参考。无相关问题时不加载。
 - 仍须遵循“扫描完成 → 读取用户决策和相关参考 → 源码适配”的顺序；参考不替代扫描、确认或目标机验证。
 
-**SIMD 汇编 SVE 性能路线分流（条件委托）**：待迁移汇编确认为手写 Plan9 且含 SIMD 指令（SSE2 及以上），且阶段 3 用户决策选择了 SVE 性能路线时，本节不再走下方方法一/方法二，改为**委托 [simd-sve-migration](../simd-sve-migration/SKILL.md) 子 Skill**执行（含 P0 门禁实验与多候选转换）。其 P0 失败时按该子 Skill 的回退规则回到本节常规流程。用户未选 SVE 路线、或汇编为标量/非 SIMD 代码时，本节常规流程（方法一/方法二）不变。Go 汇编的 SVE 决策与 CGO 的 `SIMD_STRATEGY` 相互独立，不互相继承。
+**SIMD 汇编 SVE 性能路线分流（条件委托）**：待迁移汇编确认为手写 Plan9 且含 SIMD 指令（SSE2 及以上），且阶段 3 用户决策选择了 SVE 性能路线时，本节不再走下方方法一/方法二，改为**委托 [simd-sve-migration](../simd-sve-migration/SKILL.md) 子 Skill**执行（含 P0 门禁实验与多候选转换）。其 P0 失败时按该子 Skill 的回退规则回到本节常规流程。用户未选 SVE 路线、或汇编为标量/非 SIMD 代码时，本节常规流程（方法一/方法二）不变。Go 汇编的 SVE 决策与 CGO 的 `SIMD_STRATEGY` 相互独立，不互相继承。语料的 `SVE2>SVE>NEON` 是已有性能路线内、满足目标能力和工具链条件后的候选顺序，不覆盖用户已选方案、已验证 arm64 资产和内核分派矩阵；不因语料含 SVE2 自动启用专项路线、升级工具链或重新询问已确认项。
 
 **方法一：创建 arm64 对应的汇编文件**
 
@@ -241,7 +242,7 @@ src/math/byteswap_amd64.s   // x86 汇编实现
 src/math/byteswap_arm64.s   // ARM 汇编实现
 ```
 
-**禁止机械映射指令**：Go 汇编语法不是 GAS；标量位计数不能直接替换为向量计数，原子与屏障须按内存序实现，LSE 等可选指令须核对 CPU 支持和回退。详见共享参考 §2。
+**禁止机械映射指令**：Go 汇编语法不是 GAS；标量位计数不能直接替换为向量计数，原子与屏障须按内存序实现，LSE 等可选指令须核对 CPU 支持和回退。详见共享参考 §2。语料中的 D 仅在对应形式的全部前提成立时适用；E 需落实完整展开；U 或未覆盖形式保留诊断，按用户已确认的替代方案处理或记录未解决项，不静默忽略操作。
 
 **方法二：使用纯 Go 替代**
 
@@ -440,5 +441,6 @@ git -C $PROJECT_ROOT diff --stat 2>/dev/null \
 
 - [ ] 残留检查通过（`grep` 无遗漏的未保护 x86 代码）
 - [ ] 修改清单已记录到 `$WORK_DIR/reports/source_changes.txt`
+- [ ] 使用 Plan9 语料时，已在 `fix_history.txt` 记录规则及父子关系、选定路线、成立条件、实际工具链/能力/VL、证据缺口和阶段 5 验证计划
 - [ ] 实际发生 Native 变更时，已记录源头风格、原 JIT/SL 模式、NEON/按需 SVE 的改造、重新生成和集成证据
 - [ ] 确认所有修改中 x86 代码路径未被删除（最小侵入原则）

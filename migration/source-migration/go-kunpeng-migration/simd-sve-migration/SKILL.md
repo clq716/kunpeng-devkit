@@ -18,21 +18,23 @@ metadata:
 2. 阶段 3 用户决策对该汇编项选择了 **SVE 性能路线**（区别于 4.2.2 常规的手写 arm64 汇编 / 纯 Go 替代 / 禁用）——"是否性能敏感、是否值得为性能引入 SVE 专项成本"是用户在阶段 3 阻塞式提问中的显式判断，agent 不代为裁定；待确认项 context 已注明 P0 门禁与专项验证成本
 3. 用户接受 SVE 路线的附加成本（P0 实验、多候选验证、阶段 5 真机择优）
 
-架构决策：AVX→SVE 直连（VLA 范式强制），NEON 仅为独立附属参考（范式隔离，见 Skill 2），真机多候选择优。**本路线不与 CGO 的 `SIMD_STRATEGY`（neon/ksl/disable）共用决策**——Go Plan9 汇编与 CGO 各自独立决策（与 plan9 参考 §2.4 一致）。
+架构决策：AVX→SVE/SVE2 候选（VLA 范式强制），NEON 按第 0.5 步分派、回退或作为独立对照（范式隔离，见 Skill 2），真机多候选择优。**本路线不与 CGO 的 `SIMD_STRATEGY`（neon/ksl/disable）共用决策**——Go Plan9 汇编与 CGO 各自独立决策（与 plan9 参考 §2.4 一致）。
 
-**当前状态：P0 三实验已在 Kunpeng 920 V200 真机完成回填**（见 [references/p0-experiments-920v200-results.md](references/p0-experiments-920v200-results.md)）。实测结论：路线 C（WORD 机器码）可用、抢占零错误、VL=256bit。仍标 `[待验证]` 的仅剩 perf PMU 事件清单与 NUMA 绑核方案。
+**语料接入**：开始转换前读取[语料接入说明](../source-migration-scan/references/plan9-corpus-integration.md)，按 V 规则及 KR 路线核对源语义、父子条件、目标形式和版本。`SVE2>SVE>NEON` 仅是已有性能路线内的候选顺序；先遵循用户方案、路线 D 和内核分派矩阵，再按当前 CPU、线程 VL、工具链及语义条件筛选，最终以端到端实测择优。SVE2 不新增用户决策、不自动升级工具链；能力不足继续使用已确认范围内的 SVE/NEON 或既有回退。
+
+**当前状态：P0 三实验已在 Kunpeng 920 V200 真机完成回填**（见 [references/p0-experiments-920v200-results.md](references/p0-experiments-920v200-results.md)）。实测结论：路线 C（WORD 机器码）可用、抢占零错误、VL=256bit。该历史环境中仍标 `[待验证]` 的是 perf PMU 事件清单与 NUMA 绑核方案。历史 P0 结果不证明当前项目工具链、runtime、CPU、SVE2 子扩展或 VL 可用；环境不一致时按下节重新核查和验证。
 
 **与主流程的契约**：
 - 遵循双架构兼容原则：产物为 `_arm64.s` + build tags，**不改动原 `_amd64.s`**
 - 候选与中间产物落 `$WORK_DIR/reports/sve-candidates/`，仅最终选定产物进项目源码树（沿用项目已有 `avx`/`sse` 分层命名，同层加 `sve`）
-- 改造记录、验证计划、P0 实验结果写入 `$WORK_DIR/reports/fix_history.txt` / `source_changes.txt`（与阶段 4/5 证据契约一致）
+- 改造记录、验证计划、P0 实验结果写入 `$WORK_DIR/reports/fix_history.txt` / `source_changes.txt`（与阶段 4/5 证据契约一致）；语料规则ID/父项、KR、原分类与路线分类、成立条件、实际工具链/CPU能力/VL和验证状态按接入说明分别记录，不把候选设计当作已验证实现。
 - 性能择优闭环（本文件 Skill 3）在阶段 5 编译通过后作为 Go 汇编专项验证的一部分执行（见 sourcecode-build-verify/SKILL.md §7.1）
 
 ---
 
 ## 第 0 步：P0 门禁实验（未通过前禁止执行 Skill 1 转换）
 
-以下三个实验的结果决定后续所有硬约束的具体取值。920 V200 真机已回填（P0-1/P0-2 已验证，P0-3 部分验证），详见下方状态列与 [references/p0-experiments-920v200-results.md](references/p0-experiments-920v200-results.md)。
+以下三个实验以本次实际目标环境为准。920 V200 历史真机已回填（P0-1/P0-2 已验证，P0-3 部分验证），详见下方状态列与 [references/p0-experiments-920v200-results.md](references/p0-experiments-920v200-results.md)。
 
 | 编号 | 实验 | 决定的东西 | 执行时机 | 状态 |
 |------|------|-----------|---------|------|
@@ -49,12 +51,12 @@ P0 任一失败的处理：P0-1 无可用路线或 P0-3 确认目标机无 SVE �
 
 | 路线 | 适用条件 | Skill 1 产物形态 |
 |------|---------|-----------------|
-| A. openEuler Golang 分支（已默认启用 SVE 汇编器支持，运行期 `cpu.ARM64.HasSVE` 决定） | 部署环境为 openEuler | 常规 `.s` 文件，SVE 指令直写 |
-| B. 等待上游 Go 1.28（SVE 支持计划合入；1.27 的 archsimd 仅覆盖 NEON） | 可等、用官方工具链 | 同上 |
+| A. 具备所需命名形式的 openEuler Go 分支 | 核对项目实际 Go 分支/提交及编码器；语料扩展快照为 Go 1.24.6 的固定 openEuler 提交，不能仅凭操作系统或版本号判断 | 常规 `.s` 文件，使用该分支已核实且通过 P0 的具体形式 |
+| B. 项目选定的上游 Go 工具链 | 仅当该实际版本已有所需 SVE/SVE2 形式且 P0 通过；不以未来版本计划作为支持证据 | 使用该版本已核实的命名形式 |
 | C. sve-as（github.com/fwessels/sve-as）生成 opcode 字节序列，以 WORD 常量嵌入 `.s`（klauspost/reedsolomon 的生产级先例） | 必须用官方 stable 工具链且不能等 | 字节码嵌入的 `.s` + 生成脚本 |
 | C'. **gcc + objdump 提取编码**（本 Skill 实测推荐，替代 sve-as） | Go 1.16~1.24 等无 SVE 助记符的官方工具链；本机 gcc 支持 `-march=armv8-a+sve` | 同路线 C，但编码由 binutils 权威生成，三重校验，见 [go116-word-encoding.md](references/go116-word-encoding.md) |
 
-P0-1 通过哪条路线，参考库中的语法标准就按哪家的写，禁止混用。
+P0-1 通过哪条路线，参考库中的语法标准就按哪家的写，禁止混用。逐形式核对 SVE 与 SVE2 及其可选子扩展；语料中的 GAS/ISA 运算名、尚缺命名形式的 FMA/重排等不能直接作为 Go 语句。命名形式不足时，选已列明的展开或经过独立编码/反汇编/差分验证的 WORD 路线。运行期检测使用项目可访问的公开接口或 auxv，不能在普通包导入 `internal/cpu`；以 HWCAP/子扩展和当前线程 VL 建立分发条件，历史 SVE 结果不替代 SVE2 验证。
 
 ---
 
@@ -101,16 +103,16 @@ P0-1 通过哪条路线，参考库中的语法标准就按哪家的写，禁止
 3. **禁止从 NEON 实现复制循环结构**：NEON 版本仅作数值真值对照（见 Skill 2），循环步进、分块、展开因子完全独立推导。
 4. **SVE 内核中禁止 CALL**：调用其他函数会触发 goroutine 调度点，Go 1.16 runtime 不保存 Z 高位与 P 寄存器（P0-2 已在 920 V200 真机验证），CALL 前后状态不一致。所有计算状态放内存，函数单一入口单一出口。
 5. **对齐处理**：amd64 AVX 依赖非对齐访问（`MOVU*`），SVE 连续加载（LD1W/LD1D）要求元素对齐。入口必须有对齐探测 + 标量 prologue，对齐后再进入向量主循环。
-6. **正确性分级**（禁止一刀切 bitwise）：
+6. **正确性分级**（遵守源语义与项目数值合同）：
    - 逐元素运算（对位 FMA 结构保持）：输出与 AVX 基准 bitwise 一致，不过即淘汰。
-   - 归约/横向操作（FADDV 等）：结合顺序与 AVX 必然不同，采用标量参考值 + 容差判定（`|x-ref| ≤ tol`，tol 按算子精度需求在用例中显式声明）。
+   - 归约/横向操作：默认保留源结合顺序、加法树及数值/异常合同，按语料具体规则验证；不能把横向指令自动改成另一棵归约树。仅当用户或项目既有数值合同明确允许重排与容差时，才用标量参考值 + 容差判定（`|x-ref| ≤ tol`，在用例中明确 tol、NaN/有符号零等判定）；不满足该前提的候选淘汰。
 7. **产物**：`_arm64.s` 文件（build tags 保护）+ 单元测试（与原始 amd64 输出比对的测试用例，含边界长度：0、1、VL-1、VL、VL+1、非对齐起点）。候选全部通过正确性测试后交 Skill 3 择优，未选定前候选不入源码树。
 8. **AMX 排除**：输入若含 AMX tile 指令（TDPBF16PS/TDPBSSD 类），本 Skill 拒绝转换并报告——arm64 侧对应物是 SME（矩阵扩展），920B 不具备，AMX 内核需算法级重写而非指令级翻译。同理，SSE 之前的 MMX/x87 时代的代码不在本 Skill 范围。
-9. **FMA 结构保真**：已融合的 `vfmadd*` → SVE `fmad`/`fmla`；分立的 `vmulps`+`vaddps` 必须保持分立，禁止顺手融合（单次舍入 vs 两次舍入，bitwise 直接挂）。融合状态跟随源码，不可改变。
+9. **FMA 结构保真**：已融合的 `vfmadd*` 对应 SVE 融合运算语义（`fmad`/`fmla` 为 ISA 名称，具体 Go 形式或 WORD 路线须按 P0 与语料核查）；分立的 `vmulps`+`vaddps` 必须保持分立，禁止顺手融合（单次舍入 vs 两次舍入，bitwise 直接挂）。融合状态跟随源码，不可改变。
 
 ### 候选生成规则
 
-每次转换从 [references/sve-idioms.md](references/sve-idioms.md) 候选模板库中选 **2~3 个**有代表性的变体生成（基础 whilelt / 谓词复用 / 分块预取 × 展开因子等正交维度组合），禁止自由创造模板库之外的写法。候选必须全部通过正确性测试后交给 Skill 3。
+每次转换从 [references/sve-idioms.md](references/sve-idioms.md) 候选模板库中选 **2~3 个**有代表性的变体生成（基础 whilelt / 谓词复用 / 分块预取 × 展开因子等正交维度组合），禁止自由创造模板库之外的写法。候选必须全部通过正确性测试后交给 Skill 3。算子选择与展开由映射语料的具体 V/KR 条件辅助，语料中的静态片段不直接升级为已验证模板；新增模板仍按模板库的入库条件验证。固定源宽度的分片仅是语义表示，循环级 VLA 变宽需另证明依赖、别名、访存边界、掩码、高位写回和浮点合同。
 
 ### 开关：`--use-neon-truth`
 
@@ -121,9 +123,10 @@ P0-1 通过哪条路线，参考库中的语法标准就按哪家的写，禁止
 
 ## Skill 2：AVX Plan9 → NEON Plan9（附属，按需触发）
 
-**不默认串联。** 仅两种情况触发：
+**不默认串联。** 按以下情况触发：
 1. Skill 1 反复真值对齐失败，需要一份 NEON 作算法逻辑参考（对照数值，不对照结构）；
-2. 业务需要交付仅支持 NEON 的老鲲鹏 920 版本（P0-3 确认目标机无 SVE 时的回退产物）。
+2. 业务需要交付仅支持 NEON 的老鲲鹏 920 版本（P0-3 确认目标机无 SVE 时的回退产物）；
+3. 第 0.5 步矩阵已分派为 NEON，或 Skill 3 需要同语义的 NEON 性能对照。
 
 规则：固定宽度范式 + 标准 tail 处理；输出只作独立交付物或数值对照，**永不自动喂给 SVE 生成器**。详见 [references/neon-subskill.md](references/neon-subskill.md)。
 
@@ -131,21 +134,21 @@ P0-1 通过哪条路线，参考库中的语法标准就按哪家的写，禁止
 
 ## Skill 3：SVE 候选真机评估择优（阶段 5 §7.1 专项验证执行）
 
-**必须在交付目标 920B 本尊上执行**，不可在其他 SVE 开发机上替代（微架构、VL 可能不同，打分不可迁移）。若 920B ≠ SVE 开发机，此环节只能在 920B 上跑。
+**必须在实际交付的鲲鹏目标机上执行**，不可在其他 SVE 开发机上替代（微架构、VL 可能不同，打分不可迁移）。历史案例的交付机为 920B；本次记录实际型号，不将历史分数或 VL 外推至其他型号。
 
 流程：
-1. 记录环境真值：`RDVL` 实际向量长度、`/proc/sys/abi/sve_default_vector_length`、核绑定的 NUMA 节点。`[待P0-3]`
+1. 记录环境真值：实际 CPU 型号、内核、Go 分支/提交、所需 HWCAP/子扩展、当前线程 VL、`/proc/sys/abi/sve_default_vector_length`、核绑定的 NUMA 节点；先证明 SVE 可用再执行 `RDVL`。默认 VL 不替代当前线程读数。`[待P0-3]`
 2. 跑单元测试，淘汰正确性不过的候选（按 Skill 1 的分级标准）。
-3. perf 采集：instructions、cycles、IPC、cache misses。FMA 吞吐 / stall 类事件需先在 920B 上用 `perf list` 确认 PMU 可用性后再进打分函数。`[待P0-3：事件清单]`
+3. perf 采集：instructions、cycles、IPC、cache misses。FMA 吞吐 / stall 类事件需先在实际交付目标机上用 `perf list` 确认 PMU 可用性后再进打分函数。`[待P0-3：事件清单]`
 4. 对照组：加入充分展开的 NEON 版本作性能对照。带宽受限算子上 NEON 可能不输 SVE，**per-kernel 谁快交付谁**（此为性能对照，不违反 NEON 范式隔离）。
    实测补充（920 V200）：**必须同时看内核微基准与端到端基准，两者冲突时以端到端为准，落选内核保留运行期开关而非删除**。完整案例数据（matchLen 微基准 +142% 但端到端持平、token 反交织 -3%、codex 签收版对照）见 [e2e-gap-analysis-fastgo-920v200.md](references/e2e-gap-analysis-fastgo-920v200.md)。
 5. 按打分函数选最优；打分权重（吞吐 vs cache vs 稳定性）在 P0-3 完成后按 PMU 实际可用事件定稿。选定产物进源码树，其余候选留档 `$WORK_DIR/reports/sve-candidates/`。
 6. 可选交付形态：VLA 主版本 + 按实测 VL 特化版本，运行期 HWCAP + RDVL 分发。最终交付产物必须包含 VLA 版本。
-7. 结果（选定候选、性能数据、P0-2 压测结论）写回 `$WORK_DIR/reports/fix_history.txt`，供阶段 6 汇总。
+7. 结果（选定候选、性能数据、P0-2 压测结论）写回 `$WORK_DIR/reports/fix_history.txt`，供阶段 6 汇总。涉及语料时逐规则更新验证状态；SVE、SVE2、NEON 各自验证实际采用的形式、支持的 VL、尾部、掩码、别名、128 位分组边界及特性回退，不以一路通过替代另一路。没有目标环境的路线标“待验证”，不宣称优化收益。
 
 ### runtime 抢占与 SVE 状态（P0-2 已验证，防御性写法保留为硬约束）
 
-P0-2 在 920 V200 真机验证通过：32×2000 轮 + GC 压测零错误，**无需关抢占**。结论成立的前提是 Skill 1 硬约束 4（SVE 内核禁止 CALL、单一入口单一出口）的防御性写法——runtime 抢占保存不覆盖 Z 寄存器高位与 P 谓词寄存器，任何引入调度点的写法（CALL、栈增长可能）都可能破坏 SVE 状态。因此：硬约束 4 长期保留；Skill 3 判定无需再执行"P0-2 未通过前"的 N≥10 次重复跑协议，常规一次通过 + 抽样复跑即可。
+P0-2 在 920 V200 真机验证通过：32×2000 轮 + GC 压测零错误，**无需关抢占**。结论成立的前提是 Skill 1 硬约束 4（SVE 内核禁止 CALL、单一入口单一出口）的防御性写法——runtime 抢占保存不覆盖 Z 寄存器高位与 P 谓词寄存器，任何引入调度点的写法（CALL、栈增长可能）都可能破坏 SVE 状态。因此：硬约束 4 长期保留；同一已验证环境的 Skill 3 可沿用常规一次通过 + 抽样复跑；更换工具链/runtime、目标机或引入新路线时，重新执行适用的 P0-2 验证，不沿用历史“已通过”状态。
 
 ---
 
