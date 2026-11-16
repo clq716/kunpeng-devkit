@@ -61,7 +61,7 @@ PHASE_2_START|2024-01-01 10:16:00
 从以下来源汇总修改信息：
 
 1. **git diff**：在新版副本中将尚未跟踪且确属迁移产出的源文件或构建配置用 `git add -N -- <路径>` 登记，再执行 `git -C "$PROJECT_ROOT" diff --stat "$MIGRATION_BASE_REV"` 和 `git -C "$PROJECT_ROOT" diff --name-only "$MIGRATION_BASE_REV"`。测试与性能用例位于工作目录内的临时副本，迁移差异以新版副本的初始快照提交为基准。
-2. **fix_history.txt**：读取阶段 4/5 的文件路径、修改范围、根因描述，以及实际执行的 Native 源码改造、重生成或集成记录
+2. **source_changes.txt 和 fix_history.txt**：读取阶段 4/5 的文件路径、改动内容和原因、优化点、采用状态与验证证据，以及实际执行的 Native 源码改造、重生成或集成记录
 3. **DevKit 扫描报告**：读取 `$WORK_DIR/reports/devkit-*/` 中的扫描结果，获取阶段 4 源码修改记录
 4. **dependency-analysis 报告**：读取阶段 2 报告中的依赖切换记录（go.mod、BUILD 等构建配置文件修改）
 
@@ -77,6 +77,12 @@ PHASE_2_START|2024-01-01 10:16:00
 **合并去重**：修改文件清单需合并阶段 2（依赖切换）、阶段 4（DevKit 源码适配）、阶段 5（fix_history 修复）三个来源，按文件路径去重--同一文件在多阶段改动合并为一行。各列填充：
 - `修改点描述`（怎么改的）：取自来源的修复操作
 - `修改原因`（x86->arm 为何要改）：取自来源的根因/问题描述
+
+### 普通 Plan 9 汇编修改与优化
+
+在报告第三节逐项记录实际新增、修改、删除或重命名的普通 Plan 9 汇编。查看新版副本相对 `MIGRATION_BASE_REV` 的汇编补丁，核对覆盖范围。结合 `source_changes.txt` 与 `fix_history.txt` 按文件和函数或代码块合并各轮记录。有改名或新增架构实现时列出相关源路径和目标路径。未命中语料或模板的改动也列出。
+
+每项写明原实现、最终改动及原因、实际采用的优化与适用条件，附验证状态和证据路径。相关分派或回退改动可附对应 Go 文件。无性能优化时注明“仅兼容性适配”或“无性能优化”。只有差异可确认时仍列出可核实的改动，缺失的原因或证据注明“未记录”，已知未执行的验证写“待验证”。优化收益引用报告第七节的实测；未测量时写“待测”。已撤销和未采用的候选留在迭代或性能记录。无实际改动时省略此小节。Native 变更沿用专用记录。
 
 ---
 
@@ -200,7 +206,7 @@ patch 文件保存到：`$WORK_DIR/reports/migration.patch`
 $WORK_DIR/reports/migration_summary_report.md
 ```
 
-**报告完整结构模板**见 [assets/migration_summary_report_template.md](assets/migration_summary_report_template.md)。按模板填充各节，普通 Plan 9 的命中与应用后改进按第 4 节汇总至报告文件，编译命令与编译产物路径按第 5.1 节获取。
+**报告完整结构模板**见 [assets/migration_summary_report_template.md](assets/migration_summary_report_template.md)。按模板填充各节。普通 Plan 9 的实际修改与优化按第 2 节填写，命中与应用后改进按第 4 节汇总，编译命令与编译产物路径按第 5.1 节获取。
 
 ---
 
@@ -259,7 +265,7 @@ $WORK_DIR/reports/migration_summary_report.md
 
 - [ ] timeline.log 已读取，各阶段时长已计算
 - [ ] git diff 已执行，修改文件完整列表已获取
-- [ ] fix_history.txt 已读取，修改点描述已汇总
+- [ ] `source_changes.txt` 和 `fix_history.txt` 已核对，普通 Plan 9 的实际修改与优化已与最终源码差异对照并写入报告第三节（适用时）
 - [ ] 重要提示与建议已从各阶段报告中提取
 - [ ] 项目Go保持不变，实际验证版本/发行方已记录，没有虚构全版本通过
 - [ ] 涉及普通 Plan 9 时，命中、应用结果和应用后的模型改进已写入报告第八节，相关 WORD 授权及验证已汇总

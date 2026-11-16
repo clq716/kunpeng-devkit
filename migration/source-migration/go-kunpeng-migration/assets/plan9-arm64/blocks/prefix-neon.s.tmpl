@@ -12,10 +12,21 @@ MOVD ZR, {{matched}}
     VEOR {{vector_b}}.B16, {{vector_a}}.B16, {{vector_a}}.B16
     VMOV {{vector_a}}.D[0], {{left}}
     VMOV {{vector_a}}.D[1], {{right}}
-    ORR {{right}}, {{left}}, {{left}}
-    CBNZ {{left}}, {{label}}_scalar
+    ORR {{right}}, {{left}}, {{remaining}}
+    CBNZ {{remaining}}, {{label}}_different
     ADD $16, {{matched}}, {{matched}}
     B {{label}}_vector
+
+{{label}}_different:
+    CBNZ {{left}}, {{label}}_low
+    ADD $8, {{matched}}, {{matched}}
+    MOVD {{right}}, {{left}}
+{{label}}_low:
+    RBIT {{left}}, {{left}}
+    CLZ {{left}}, {{left}}
+    LSR $3, {{left}}, {{left}}
+    ADD {{left}}, {{matched}}, {{matched}}
+    B {{label}}_done
 
 {{label}}_scalar:
     CMP {{n}}, {{matched}}

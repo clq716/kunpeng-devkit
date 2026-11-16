@@ -40,7 +40,7 @@ metadata:
 
 读取阶段 4 的 `corpus_ids`、块 ID、参数绑定、条件依据和模型补写记录，按 [映射语料接入说明](../source-migration-scan/references/plan9-corpus-integration.md) 定位对应条件。用项目实际工具链验证组合后的完整函数、所有出口及 amd64 构建隔离，补充跨块 flags、寄存器别名、访存边界和调用/runtime 检查。LZ77 等有状态函数还需核对返回偏移、token、表与直方图以及分块续跑。精确差分应选择使用相同算法的对照，允许算法差异的参考用于压缩解压往返和性能比较。
 
-在 `$WORK_DIR/reports/fix_history.txt` 按同一源位置和 ID 补记最终采用状态、验证结果及日志。验证中新增的模板或语料命中、模型补写和调优，也按阶段 4 的记录字段登记。
+在 `$WORK_DIR/reports/fix_history.txt` 按同一文件及函数或代码块追加普通 Plan 9 每轮修复或调优的改动前后、原因、实际优化点、采用或撤销状态及验证证据，字段沿用阶段 4。同时登记验证中新发现的语料或模板命中及应用后的模型改进，并关联对应 ID。未运行的检查或未测量的收益分别标注“待验证”或“待测”。
 
 所有验证代码、驱动、缓存和原始产物放在项目外工作目录。语料分类、片段可汇编和历史模板证据分别记录，完整函数通过相应运行验证后再更新本次验证状态。涉及逻辑重写返回阶段 4，新增 WORD 等决策返回阶段 3。Native 继续执行专用生成链及黑盒验证。
 
@@ -286,7 +286,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 **首要依据**：先核对 `$WORK_DIR/reports/devkit-*/` 的扫描建议，再按下方速查表 → 案例库顺序修复。
 
-**Go Plan9 专项排错**：错误涉及 Go 手写汇编指令、操作数、栈帧、参数/返回值或 ABI 时，先核对 `$WORK_DIR/reports/fix_history.txt` 中阶段 4 的方案、技术依据和风险记录；需补充技术核查时返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 的 4.2.2，由该阶段读取迁移参考并更新修复与验证要求，再继续本阶段编译循环。原有 DevKit/速查表/案例库查询顺序不变，CGO GAS 汇编不适用此分支。
+**Go Plan9 专项排错**：错误涉及 Go 手写汇编指令、操作数、栈帧、参数/返回值或 ABI 时，先核对 `$WORK_DIR/reports/source_changes.txt` 与 `$WORK_DIR/reports/fix_history.txt` 中的方案、技术依据和风险记录；需补充技术核查时返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 的 4.2.2，由该阶段读取迁移参考并更新修复与验证要求，再继续本阶段编译循环。原有 DevKit/速查表/案例库查询顺序不变，CGO GAS 汇编不适用此分支。
 
 > **修复优先级（两级查询）**：
 > 1. **第1级 — 速查表**：查 [build-error-quickfix.md](references/build-error-quickfix.md)（扁平关键字表，扫描快）；命中则按「修复」列描述修复
@@ -357,7 +357,7 @@ EOF
 
 ### 7.1 Go 汇编专项验证（条件执行）
 
-先读取 `$WORK_DIR/reports/fix_history.txt` 的阶段 4 改造记录并核对实际源码。涉及 Go 汇编迁移（含纯 Go 替代）时，执行阶段 4 记录的验证计划和下列检查；原子、向量、syscall 等专项依据或验证要求缺失时，返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 的 4.2.2 补充技术核查与记录，不跳过适用验证。
+先读取 `$WORK_DIR/reports/source_changes.txt` 的阶段 4 改造记录及 `$WORK_DIR/reports/fix_history.txt` 的后续记录，并核对实际源码。涉及 Go 汇编迁移（含纯 Go 替代）时，执行阶段 4 记录的验证计划和下列检查；原子、向量、syscall 等专项依据或验证要求缺失时，返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 的 4.2.2 补充技术核查与记录，不跳过适用验证。
 
 - 使用项目锁定工具链按项目命令完成 linux/amd64 与 linux/arm64 构建，核对文件选择、声明/实现、旧版本构建标签；适用时执行目标平台 `go vet` 的 asmdecl 检查。交叉编译测试二进制不等于执行测试。
 - 在可用的鲲鹏目标机执行单元/差分、边界输入与 amd64 回归测试；原子增加内存序审查与并发压力测试，向量增加尾部和 CPU 回退验证，syscall 增加错误/中断/结构体/runtime 边界验证。

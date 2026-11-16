@@ -53,6 +53,15 @@ def load_records(path):
     for row in records:
         if row["parent_id"] and (row["parent_id"] not in seen or row["parent_id"] == row["id"]):
             raise ValueError("CSV 父项不存在或自引用: " + row["id"])
+    by_id = {row["id"]: row for row in records}
+    for row in records:
+        chain = set()
+        current = row["id"]
+        while current:
+            if current in chain:
+                raise ValueError("CSV 父链存在循环: " + row["id"])
+            chain.add(current)
+            current = by_id[current]["parent_id"]
     return records
 
 
@@ -103,7 +112,16 @@ def lookup_result(records, selected, limit):
         if row["parent_id"]:
             children[row["parent_id"]].append(row["id"])
     shown_ids = {row["id"] for row in shown}
-    parents = list(dict.fromkeys(row["parent_id"] for row in shown if row["parent_id"] and row["parent_id"] not in shown_ids))
+    # A child may refine another child; return the entire prerequisite chain.
+    parents = []
+    included = set(shown_ids)
+    for row in shown:
+        parent = row["parent_id"]
+        while parent:
+            if parent not in included:
+                parents.append(parent)
+                included.add(parent)
+            parent = by_id[parent]["parent_id"]
     related = [by_id[identifier] for identifier in parents]
     return {
         "total": len(selected),

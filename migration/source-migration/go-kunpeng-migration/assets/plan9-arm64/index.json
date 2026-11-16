@@ -36,8 +36,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "04dc8bde1940b381fc9da1ef8f68a9bacb4323cc3e5dcc17741b58ec0837cb73",
+          "go": "1edb3703c4cbe4c51e57f0d108f912be393cbc65f319ff4df680212c87df1e65"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -46,7 +51,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-equal-sve",
@@ -91,8 +102,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "7de05602f874152cb027a0d8c953e93bac28e853b00acc4075e0a577c5235141",
+          "go": "01e18971e1a641045b2ebb2b27a7c382632c0c06de76da85d13ac01e23317e3d"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -102,7 +118,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-compare-scalar",
@@ -142,8 +164,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "d8ec14874d115d5f4c111c8ec0c1b58c133dc5b69d687ab82f69174a32fa06d5",
+          "go": "eff7fe18db3935dcd7723f13620a652fd02574296811180a2ba238f52050f0fb"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -152,7 +179,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-index-byte-scalar",
@@ -190,8 +223,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "8df8fbfbf5b9f62f34ce341d9f2226a6ebb1ddd0c78937a3310051c33789f58a",
+          "go": "281dd20c65ca73d82fd6df034b4f4211831e39005580eaf7d4853fd29af33c52"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -200,7 +238,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-count-byte-scalar",
@@ -238,8 +282,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "5d0e138b11aafc1645c9b01f4ab7bbb4eb7f2accf3d27182a4aa4f1cbbc95cbe",
+          "go": "cfd3b11f0b6bd3a3131a407c81a2e3ced190de96ee19fb6ff84ee85eb94c130b"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -248,7 +297,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-count-byte-sve",
@@ -294,8 +349,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "4e526e82161bdca20038131ebd3d70cdaa364b61e90b3a3f8adda552388b9d09",
+          "go": "93d865e07f4a2f5bb871074b93f3309e4f95629e78884c1b463441287cc0077e"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -305,7 +365,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-and-neon",
@@ -350,8 +416,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "3d283a10f59d56422eb2c9f86a79827afbcc944bd3b1f5d369288cf1579a77df",
+          "go": "61d522d4f12857d00e26dd5ee14f6ad452abd461bae765cacdccc16d621f3222"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -360,7 +431,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-and-sve",
@@ -405,8 +482,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "c5f33f7be8d545bf2a668d4cf0cc7b94d4b9b61ebbcc832a20c1a094dc92547a",
+          "go": "2bfad05de37fe2126b86b7d7425097aca278ba6ceb6cbee74ce5d142a8effe40"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -416,7 +498,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-or-neon",
@@ -461,8 +549,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "ba6c2a1b655bebec229d059eeffbe891b382a9976fdf81d3d6aa4467d73a163a",
+          "go": "6574421702ee7f78a23f8d6dd4fca77c2e4d70acd55711aa08a2cfcb72cf6a46"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -471,7 +564,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-or-sve",
@@ -516,8 +615,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "06d876ef745d74e1adfc00754d67ca7fc1daceb72591722124d149bf37e0ff15",
+          "go": "4fc8594f0665fb008cd4a4ea4b16bc30372043d1f068b49146a1b0a3dc386c99"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -527,7 +631,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-xor-neon",
@@ -572,8 +682,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "afbd432562710999aa56db37d9f7e60c8d6aeed6e61a40a7f4680f0db580b269",
+          "go": "ce84672b7eb8d03ee5330ad0dd3417371d44609fd0d1ef963fca3365a9379b0a"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -582,7 +697,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-xor-sve",
@@ -627,8 +748,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "a988733e3014a19d04117e0e9e50bc8005a1e21d12edcff921eea88d3346e3d9",
+          "go": "cdfe34893b4094c6dad3a997b64b6880dde7aa8f1181ba28ad0705c26878760c"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -638,7 +764,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-popcount-neon",
@@ -668,10 +800,10 @@
         "R1",
         "R2",
         "R3",
-        "R4",
         "V0",
         "V1",
-        "V2"
+        "V2",
+        "V3"
       ],
       "files": {
         "asm": "bytes-popcount-neon/kernel.s.tmpl",
@@ -680,8 +812,12 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "10659704508ba1e1d09e231578c6f4af240234357b3cdb7e9ee76be1ca9bd50f",
+          "go": "f7bb190f162dc61a4f533eced18fd5a0605f91276fed7d2624a99a155cbe5aab"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -690,7 +826,28 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "validation_history": [
+        {
+          "source_sha256": {
+            "asm": "348e54f719c204b0e221858673335cff4fb9035bb9a0a961562801c6c2651c02",
+            "go": "f7bb190f162dc61a4f533eced18fd5a0605f91276fed7d2624a99a155cbe5aab"
+          },
+          "validation": {
+            "status": "functionally-validated",
+            "evidence": [
+              "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
+            ]
+          }
+        }
+      ],
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence.",
+        "decision": "Adopted 64-byte batch plus byte VCNT tail: 4 KiB 150.40 -> 82.51 ns/op (-45.14%, p<0.001, n=10); stream difference not significant."
+      }
     },
     {
       "id": "words-reverse32-neon",
@@ -729,8 +886,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "187b40dec1c5fa5b904013c5172fdeae48978f7b5a80b0ca300536320f3bad72",
+          "go": "ac9593c0781143ad1fa5a1fa3558bdfeb9169ee557aae0e687df939af941aa5e"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -739,7 +901,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "words-reverse64-neon",
@@ -778,8 +946,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "206cbd0a2c6e5bf6cd6ac0f8cbb656f1af073edcfda8732e99e218d3d3fbb451",
+          "go": "183463a2015b010154e5e1d5c96f9dc044f75e6f4f179a0caeab1e93b7d43e96"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -788,7 +961,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "words-sum-u64-scalar",
@@ -825,8 +1004,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "109ae4969b9b4dfb84a74729383eb0c8355efe6bd8f45b100414a484ca066e8e",
+          "go": "e26f6ef4039cb90728c110dbc4e8808adc2e940cc04992f587a566f2d7d4f4ea"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -835,7 +1019,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "words-sum-u64-sve",
@@ -879,8 +1069,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "9d389cc054bf939dedc4a578510612b8b4f890f0b372577c51885e0e36bca032",
+          "go": "6c58cc6e83839963dbf7b40b591ee416910986d3a08f1c71f055eae08de8ec61"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -890,7 +1085,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "vector-dot-f32-scalar",
@@ -933,8 +1134,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "cb23058ffe0f7bdde2b6334b7668064d17ddff9d4528e2f674a2392e46e57c95",
+          "go": "0549bb89de4b467f67be4d1abef74a162672c4083409129a72c8162a8bee5fe7"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -943,7 +1149,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "structure-abi0",
@@ -979,8 +1191,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "b8d19f2dfbf19c74c3ba13fbd4a758587acc93b5aaa93ae5fe461c6899c21855",
+          "go": "503d29c7873c63cb691a8848f7655d74359641d36de8c1353fb91abee3b1999d"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -989,7 +1206,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "call-overhead",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "structure-nonleaf-go-call",
@@ -1028,8 +1251,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "325e1e647f64ba371482a9e9e7e3f9e61a5dba927460a04da945a83a90bb1359",
+          "go": "3b1516abddad80671e45ae9f933b567a2e9707ec4baa5135b6ebd78a02a5d117"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -1038,7 +1266,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "call-overhead",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "structure-symbol-relocation",
@@ -1075,8 +1309,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "5843783abbf7a60cdc2b5fee66f7c221009f7544fd59bf1dfb72e4778083d624",
+          "go": "4b4c286429a260b8878942f9fa7c03eceae393c86c0619bc918e015fee672a79"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -1085,7 +1324,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "call-overhead",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "structure-constant-table",
@@ -1123,8 +1368,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "65a92d9445f02952ec661bf54a6d241de5a78258564456513caca18385465eed",
+          "go": "34f564742f2677e8066efc5c07933e7ba5c161839050a0b7c90ecb71e37ad418"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -1133,7 +1383,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "call-overhead",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "structure-neon-tail",
@@ -1176,8 +1432,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "72e9554fe4cd6fb2256f3b51690c96bdce0f4f4560e20bec8f8649bec53c2dcd",
+          "go": "b49583b091be9940e36b7978a8f1a7fbef93ac793feafb4be04c8f8b6a477dfc"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -1186,7 +1447,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "call-overhead",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "vector-dot-f32-sve",
@@ -1236,8 +1503,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
-        ]
+          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "68e72f0b29ecddb0541fe28f755470852f226943c1f534f3df9dacd7f3c0b406",
+          "go": "019e9d4ab88179e4c3d8889b1eecfeef94c7a5261048199f174a2941293a8a67"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -1248,7 +1520,13 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bits-trailing-zero64-scalar",
@@ -1283,8 +1561,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15 and Go 1.27.4 linux/arm64 asmdecl and QEMU -cpu max; zero, all one-hot bits, boundary cases and 10,000 seeded uint64 inputs against math/bits."
-        ]
+          "Go 1.16.15 and Go 1.27.4 linux/arm64 asmdecl and QEMU -cpu max; zero, all one-hot bits, boundary cases and 10,000 seeded uint64 inputs against math/bits.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "85fd2db61057aa10f490700be0899c307448d6eda47f934cb334b014d36f88d5",
+          "go": "9eb7febeb52a7c4cae83a9543af99055f119643782f0f0631e0cb924908d0576"
+        }
       },
       "sources": [
         "https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s",
@@ -1296,7 +1579,13 @@
       "scope": "ordinary-plan9-only; not Sonic Native",
       "corpus_ids": [
         "S155"
-      ]
+      ],
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bits-highest-set-index64-scalar",
@@ -1332,8 +1621,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15 and Go 1.27.4 linux/arm64 asmdecl and QEMU -cpu max; zero, all one-hot bits, boundary cases and 10,000 seeded uint64 inputs against math/bits."
-        ]
+          "Go 1.16.15 and Go 1.27.4 linux/arm64 asmdecl and QEMU -cpu max; zero, all one-hot bits, boundary cases and 10,000 seeded uint64 inputs against math/bits.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "41ebe91160534ff43c2cde82d1a920abc379ba7ccb1805f9921e9d67bede7c0b",
+          "go": "31f0feaf2a2faf8faee24ef1d0632ccc16ec9b841b036f819fcf7e10a73d3cc6"
+        }
       },
       "sources": [
         "https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s",
@@ -1345,7 +1639,13 @@
       "scope": "ordinary-plan9-only; not Sonic Native",
       "corpus_ids": [
         "S156"
-      ]
+      ],
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-ascii-lower-neon",
@@ -1394,8 +1694,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result."
-        ]
+          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "927014106abff3ca3bc21208bdca498f6233ce00d5b987728f42959b741f950a",
+          "go": "5ae1c7bd54ebc9c81dd1fd9f8b538b9a2b519d9186e0ab9ee46468525cf12468"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -1409,7 +1714,13 @@
         "V146",
         "V10",
         "V13"
-      ]
+      ],
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-index-any2-neon",
@@ -1459,8 +1770,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result."
-        ]
+          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "5b25e9611068f88063d1a96a75700972a28af697ce56898706fd8a38570e882b",
+          "go": "c5131fe461c853f20da6c48e0cd0199c744cc6e4dde29df28129823a81ae301d"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -1475,7 +1791,13 @@
         "V14",
         "V26",
         "S49"
-      ]
+      ],
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-common-prefix-neon",
@@ -1522,8 +1844,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result."
-        ]
+          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "4d16adf64b26b3e45b02923cefaef726f90cd4a564126ee7a12e7c482907e57c",
+          "go": "f064d78663b51321c9b213463be36ce4c4c6df1d7458294b3f6ec6134cb1f834"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -1537,7 +1864,13 @@
         "S160",
         "V07",
         "S49"
-      ]
+      ],
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "bytes-internet-sum-scalar",
@@ -1579,8 +1912,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result."
-        ]
+          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "8947e220602fa163424823bfc04d5d38c044bad5443f3464183cde404c7c3237",
+          "go": "a704ea1c83708675a4b095fb78e05c08d158dab82cd09411023644016a0ccd1a"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -1595,7 +1933,13 @@
         "S161",
         "S32",
         "S23"
-      ]
+      ],
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "vector-dot-f64-scalar",
@@ -1639,8 +1983,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence."
-        ]
+          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "4e224eb80a0864d8034358d4b10eca58c0e31d017c7799cc268fccd5b9be1e43",
+          "go": "92c23a6318605b11251d388e6d16adb126c5eca4ea81adfc4bebc288380a2d85"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -1653,7 +2002,13 @@
       "corpus_ids": [
         "V38",
         "V105"
-      ]
+      ],
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "vector-distance-squared-f64-scalar",
@@ -1698,8 +2053,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence."
-        ]
+          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "d7555d4379d3252546125d91e0dc216aa9cfe9cc362d26225784fcd0fd031156",
+          "go": "bd3eb26e25d29caa9455058564d1874b97e7adac69f752469d61a804ee84191d"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -1712,7 +2072,13 @@
       "corpus_ids": [
         "V38",
         "V105"
-      ]
+      ],
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+      }
     },
     {
       "id": "vector-dot-u8-scalar",
@@ -1746,8 +2112,7 @@
         "R2",
         "R3",
         "R4",
-        "R5",
-        "R6"
+        "R5"
       ],
       "files": {
         "asm": "vector-dot-u8-scalar/kernel.s.tmpl",
@@ -1756,8 +2121,12 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence."
-        ]
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "8d6fd5ac88d45a0407e65d802d6497cf6568e6ea343adb41fcf7b208c721bd39",
+          "go": "e216ce70a4ab8357a664ca3f75d3b3be5ff0cff0d93b890e8d7b35fe06f58d8d"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -1770,7 +2139,28 @@
       "corpus_ids": [
         "V17",
         "V20"
-      ]
+      ],
+      "validation_history": [
+        {
+          "source_sha256": {
+            "asm": "bbeca1ee25d1d21ea3590daff96b47fb112431350fa9fc56327b078758c013ec",
+            "go": "e216ce70a4ab8357a664ca3f75d3b3be5ff0cff0d93b890e8d7b35fe06f58d8d"
+          },
+          "validation": {
+            "status": "functionally-validated",
+            "evidence": [
+              "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence."
+            ]
+          }
+        }
+      ],
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence.",
+        "decision": "Adopted MADD: 4 KiB 2206 -> 1633 ns/op (-25.98%, p<0.001, n=10); unsigned products and modulo 2^64 retained."
+      }
     },
     {
       "id": "bytes-hamming-neon",
@@ -1818,8 +2208,13 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence."
-        ]
+          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence.",
+          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+        ],
+        "source_sha256": {
+          "asm": "3a43f2db26c84d635ac0199ffee7263d7572500ee44349394485f4fa611ed0e8",
+          "go": "5a6bc000d0a9a0aabe6677e1857a901e8279dc0663d5b796349b63b7e7b9b587"
+        }
       },
       "sources": [
         "https://go.dev/doc/asm",
@@ -1833,7 +2228,14 @@
         "V07",
         "S53",
         "V84"
-      ]
+      ],
+      "performance_review": {
+        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
+        "kind": "microbenchmark",
+        "samples": 10,
+        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence.",
+        "decision": "Retained original after two batch/tail candidates regressed key short inputs by more than 3%."
+      }
     }
   ]
 }
