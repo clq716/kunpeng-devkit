@@ -112,8 +112,8 @@ SVE 内核默认优先向量长度无关的步长和谓词尾部。固定 VL 特
 
 ### KP-HARDWARE：型号与 OS 可用能力
 
-- **结论/影响**：官方资料区分不同鲲鹏型号的 NEON/SVE 能力；阶段 1 记录当前执行机器，Native 按该机器判断是否生成 SVE。
-- **限制**：资料中的新 920 型号及向量宽度不能泛化到任何“920”或替代本机检测；CPU、虚拟机与内核暴露的能力可能不同。SVE VL 为线程状态，使用 Linux 对应接口语义。
+- **结论/影响**：按[阶段 1 硬件识别规则](../environment-prepare/SKILL.md#1-收集系统环境信息)判断是否为鲲鹏，保留实际型号，并分别核对当前环境暴露的 ASIMD、SVE 等能力。普通 Plan 9 按目标运行环境选择候选，Native 按当前执行机决定是否生成 SVE。
+- **限制**：920B 是优化目标的命名约定。历史实测及资料中的型号、指令集和向量宽度只适用于所记录的环境。SVE VL 为线程状态，按 Linux 接口在适用阶段核实。
 - **来源**：[鲲鹏推理加速套件支持型号](https://www.hikunpeng.com/document/detail/en/kunpengboostkithistory/2530/sra/kunpengsra_inference_16_0001.html)、[Linux SVE ABI](https://kernel.org/doc/html/v6.14/arch/arm64/sve.html)。
 
 ## 7280Z 模板选型参考

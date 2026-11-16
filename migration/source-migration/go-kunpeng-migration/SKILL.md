@@ -1,6 +1,6 @@
 ---
 name: go-kunpeng-migration
-description: 将 Go 项目从 x86 迁移到鲲鹏，或优化已支持 arm64 的项目在鲲鹏 920B 上的性能，同时保留 amd64 兼容及项目原有 Go 版本。编排环境检测、静态依赖分析、集中确认、DevKit 扫描、Plan 9 或 Native 独立迁移、运行与性能验证。适用于 go mod、Bazel、Make、Blade 及含 CGO 的项目；不用于非 Go 项目或非鲲鹏平台。
+description: 将 Go 项目从 x86 迁移到鲲鹏，或优化已支持 arm64 的项目在鲲鹏处理器上的性能，同时保留 amd64 兼容及项目原有 Go 版本。编排环境检测、静态依赖分析、集中确认、DevKit 扫描、Plan 9 或 Native 独立迁移、运行与性能验证。适用于 go mod、Bazel、Make、Blade 及含 CGO 的项目；不用于非 Go 项目或非鲲鹏平台。
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit
@@ -117,7 +117,7 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 > 以子 agent 模式执行 [environment-prepare/SKILL.md](environment-prepare/SKILL.md)（`description: "阶段1-环境检测与准备"`）；调起方式、路径变量传入、子 agent 边界统一见文末「调起约定与跨助手适配」。冲突项写入 `$WORK_DIR/reports/stage_1_pending_items.md`（格式见「子 agent 待确认项输出契约」），**不在本阶段提问**。
 
-**本阶段目标**：确认 Kunpeng 环境具备编译条件（Go 工具链、CGO 的 C 编译器、构建工具），输出环境检测报告到 `$WORK_DIR/reports/environment_check_report.md`，并输出待确认项清单到 `$WORK_DIR/reports/stage_1_pending_items.md`。
+**本阶段目标**：按[硬件识别规则](environment-prepare/SKILL.md#1-收集系统环境信息)判断目标机是否为鲲鹏，分别记录 ASIMD、SVE 等指令集能力，并确认环境具备编译条件（Go 工具链、CGO 的 C 编译器、构建工具），输出环境检测报告到 `$WORK_DIR/reports/environment_check_report.md`，并输出待确认项清单到 `$WORK_DIR/reports/stage_1_pending_items.md`。
 
 **阶段 1 完成后**：读取待确认项清单，直接进入阶段 2（待确认项在阶段 3 统一提问）。
 
