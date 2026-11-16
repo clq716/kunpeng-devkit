@@ -1249,6 +1249,591 @@
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native"
+    },
+    {
+      "id": "bits-trailing-zero64-scalar",
+      "semantic": "bits-trailing-zero64",
+      "variant": "scalar",
+      "kind": "kernel",
+      "keywords": [
+        "bsf",
+        "ctz",
+        "trailing",
+        "zero",
+        "bit-scan",
+        "uint64",
+        "width"
+      ],
+      "signature": "func {{FUNCTION}}(value uint64) (ret int)",
+      "min_go": "1.16",
+      "abi": "ABI0",
+      "features": [],
+      "vl": "none",
+      "constraints": [
+        "Returns the count of low zero bits; returns 64 if the argument is zero."
+      ],
+      "registers": [
+        "R1",
+        "R2"
+      ],
+      "files": {
+        "asm": "bits-trailing-zero64-scalar/kernel.s.tmpl",
+        "go": "bits-trailing-zero64-scalar/kernel.go.tmpl"
+      },
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Go 1.16.15 and Go 1.27.4 linux/arm64 asmdecl and QEMU -cpu max; zero, all one-hot bits, boundary cases and 10,000 seeded uint64 inputs against math/bits."
+        ]
+      },
+      "sources": [
+        "https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s",
+        "https://github.com/golang/go/blob/go1.16.15/src/math/bits/bits.go"
+      ],
+      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+      "license": "MulanPSL-2.0",
+      "toolchain_flavor": "upstream-go",
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "corpus_ids": [
+        "S155"
+      ]
+    },
+    {
+      "id": "bits-highest-set-index64-scalar",
+      "semantic": "bits-highest-set-index64",
+      "variant": "scalar",
+      "kind": "kernel",
+      "keywords": [
+        "bsr",
+        "highest",
+        "set-bit",
+        "msb",
+        "bit-scan",
+        "uint64",
+        "index"
+      ],
+      "signature": "func {{FUNCTION}}(value uint64) (ret int)",
+      "min_go": "1.16",
+      "abi": "ABI0",
+      "features": [],
+      "vl": "none",
+      "constraints": [
+        "Returns the highest set bit index in [0, 63]; returns 64 if the argument is zero."
+      ],
+      "registers": [
+        "R1",
+        "R2",
+        "R3"
+      ],
+      "files": {
+        "asm": "bits-highest-set-index64-scalar/kernel.s.tmpl",
+        "go": "bits-highest-set-index64-scalar/kernel.go.tmpl"
+      },
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Go 1.16.15 and Go 1.27.4 linux/arm64 asmdecl and QEMU -cpu max; zero, all one-hot bits, boundary cases and 10,000 seeded uint64 inputs against math/bits."
+        ]
+      },
+      "sources": [
+        "https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s",
+        "https://github.com/golang/go/blob/go1.16.15/src/math/bits/bits.go"
+      ],
+      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+      "license": "MulanPSL-2.0",
+      "toolchain_flavor": "upstream-go",
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "corpus_ids": [
+        "S156"
+      ]
+    },
+    {
+      "id": "bytes-ascii-lower-neon",
+      "semantic": "bytes-ascii-lower",
+      "variant": "neon",
+      "kind": "kernel",
+      "keywords": [
+        "ascii",
+        "lowercase",
+        "text",
+        "copy",
+        "case-fold",
+        "neon",
+        "arm64",
+        "plan9"
+      ],
+      "signature": "func {{FUNCTION}}(dst, src []byte)",
+      "min_go": "1.16",
+      "abi": "ABI0",
+      "features": [
+        "asimd"
+      ],
+      "vl": "none",
+      "constraints": [
+        "Transforms ASCII A-Z to a-z and preserves every other byte.",
+        "Processes min(len(dst), len(src)); leaves the destination suffix untouched.",
+        "Source and destination must be disjoint or share their starting address."
+      ],
+      "registers": [
+        "R0",
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "V0",
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5"
+      ],
+      "files": {
+        "asm": "bytes-ascii-lower-neon/kernel.s.tmpl",
+        "go": "bytes-ascii-lower-neon/kernel.go.tmpl"
+      },
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result."
+        ]
+      },
+      "sources": [
+        "https://go.dev/doc/asm",
+        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go"
+      ],
+      "authorship": "Original implementation with a project-independent contract.",
+      "license": "MulanPSL-2.0",
+      "toolchain_flavor": "upstream-go",
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "corpus_ids": [
+        "V146",
+        "V10",
+        "V13"
+      ]
+    },
+    {
+      "id": "bytes-index-any2-neon",
+      "semantic": "bytes-index-any2",
+      "variant": "neon",
+      "kind": "kernel",
+      "keywords": [
+        "bytes",
+        "index",
+        "find",
+        "search",
+        "first",
+        "two-byte-set",
+        "neon",
+        "arm64",
+        "plan9"
+      ],
+      "signature": "func {{FUNCTION}}(a []byte, first, second byte) (ret int)",
+      "min_go": "1.16",
+      "abi": "ABI0",
+      "features": [
+        "asimd"
+      ],
+      "vl": "none",
+      "constraints": [
+        "Returns the first byte position matching either one of two bytes, or -1.",
+        "Needles may be equal. Loads stay within the slice length."
+      ],
+      "registers": [
+        "R0",
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "V0",
+        "V1",
+        "V2",
+        "V3"
+      ],
+      "files": {
+        "asm": "bytes-index-any2-neon/kernel.s.tmpl",
+        "go": "bytes-index-any2-neon/kernel.go.tmpl"
+      },
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result."
+        ]
+      },
+      "sources": [
+        "https://go.dev/doc/asm",
+        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go"
+      ],
+      "authorship": "Original implementation with a project-independent contract.",
+      "license": "MulanPSL-2.0",
+      "toolchain_flavor": "upstream-go",
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "corpus_ids": [
+        "V145",
+        "V14",
+        "V26",
+        "S49"
+      ]
+    },
+    {
+      "id": "bytes-common-prefix-neon",
+      "semantic": "bytes-common-prefix",
+      "variant": "neon",
+      "kind": "kernel",
+      "keywords": [
+        "bytes",
+        "common-prefix",
+        "prefix",
+        "match-length",
+        "first-mismatch",
+        "compare",
+        "neon",
+        "arm64",
+        "plan9"
+      ],
+      "signature": "func {{FUNCTION}}(a, b []byte) (ret int)",
+      "min_go": "1.16",
+      "abi": "ABI0",
+      "features": [
+        "asimd"
+      ],
+      "vl": "none",
+      "constraints": [
+        "Returns the length of the equal initial byte sequence, up to the shorter slice.",
+        "Read-only inputs may overlap. Loads stay within both slices."
+      ],
+      "registers": [
+        "R0",
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "V0",
+        "V1"
+      ],
+      "files": {
+        "asm": "bytes-common-prefix-neon/kernel.s.tmpl",
+        "go": "bytes-common-prefix-neon/kernel.go.tmpl"
+      },
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result."
+        ]
+      },
+      "sources": [
+        "https://go.dev/doc/asm",
+        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go"
+      ],
+      "authorship": "Original implementation with a project-independent contract.",
+      "license": "MulanPSL-2.0",
+      "toolchain_flavor": "upstream-go",
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "corpus_ids": [
+        "S160",
+        "V07",
+        "S49"
+      ]
+    },
+    {
+      "id": "bytes-internet-sum-scalar",
+      "semantic": "bytes-internet-sum",
+      "variant": "scalar",
+      "kind": "kernel",
+      "keywords": [
+        "bytes",
+        "checksum",
+        "ones-complement",
+        "internet-sum",
+        "network-order",
+        "rfc1071",
+        "scalar",
+        "arm64",
+        "plan9"
+      ],
+      "signature": "func {{FUNCTION}}(a []byte, seed uint16) (ret uint16)",
+      "min_go": "1.16",
+      "abi": "ABI0",
+      "features": [],
+      "vl": "none",
+      "constraints": [
+        "Returns the uncomplemented one's-complement sum of big-endian words plus seed.",
+        "An odd final byte occupies the high half of a word. Both zero representations are preserved.",
+        "Inputs split across calls can be combined at even-byte boundaries; odd splits need byte-parity state."
+      ],
+      "registers": [
+        "R0",
+        "R1",
+        "R2",
+        "R3",
+        "R4"
+      ],
+      "files": {
+        "asm": "bytes-internet-sum-scalar/kernel.s.tmpl",
+        "go": "bytes-internet-sum-scalar/kernel.go.tmpl"
+      },
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result."
+        ]
+      },
+      "sources": [
+        "https://go.dev/doc/asm",
+        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go",
+        "https://www.rfc-editor.org/rfc/rfc1071.html"
+      ],
+      "authorship": "Original implementation with a project-independent contract.",
+      "license": "MulanPSL-2.0",
+      "toolchain_flavor": "upstream-go",
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "corpus_ids": [
+        "S161",
+        "S32",
+        "S23"
+      ]
+    },
+    {
+      "id": "vector-dot-f64-scalar",
+      "semantic": "vector-dot-f64",
+      "variant": "scalar",
+      "kind": "kernel",
+      "keywords": [
+        "vector",
+        "dot",
+        "f64",
+        "float64",
+        "reduce",
+        "strict",
+        "vector-dot-f64-scalar",
+        "scalar",
+        "arm64",
+        "plan9"
+      ],
+      "signature": "func {{FUNCTION}}(a, b []float64) (ret float64)",
+      "min_go": "1.16",
+      "abi": "ABI0",
+      "features": [],
+      "vl": "none",
+      "constraints": [
+        "Requires len(b) >= len(a); input slices are read-only.",
+        "Multiply then accumulate separately rounded float64 values in index order starting at positive zero; no FMA or reassociation.",
+        "NaN classification is preserved; NaN sign or payload is implementation-dependent. Assumes the normal Go floating-point environment."
+      ],
+      "registers": [
+        "R0",
+        "R1",
+        "R2",
+        "F0",
+        "F1",
+        "F2"
+      ],
+      "files": {
+        "asm": "vector-dot-f64-scalar/kernel.s.tmpl",
+        "go": "vector-dot-f64-scalar/kernel.go.tmpl"
+      },
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence."
+        ]
+      },
+      "sources": [
+        "https://go.dev/doc/asm",
+        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
+      ],
+      "authorship": "Original implementation; references describe ISA/ABI only.",
+      "license": "MulanPSL-2.0",
+      "toolchain_flavor": "upstream-go",
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "corpus_ids": [
+        "V38",
+        "V105"
+      ]
+    },
+    {
+      "id": "vector-distance-squared-f64-scalar",
+      "semantic": "vector-distance-squared-f64",
+      "variant": "scalar",
+      "kind": "kernel",
+      "keywords": [
+        "vector",
+        "distance",
+        "l2",
+        "squared",
+        "f64",
+        "float64",
+        "strict",
+        "vector-distance-squared-f64-scalar",
+        "scalar",
+        "arm64",
+        "plan9"
+      ],
+      "signature": "func {{FUNCTION}}(a, b []float64) (ret float64)",
+      "min_go": "1.16",
+      "abi": "ABI0",
+      "features": [],
+      "vl": "none",
+      "constraints": [
+        "Requires len(b) >= len(a); input slices are read-only.",
+        "Returns the ordered sum of the separately rounded squared differences, starting at positive zero; no FMA, reassociation or sqrt.",
+        "NaN classification is preserved; NaN sign or payload is implementation-dependent. Assumes the normal Go floating-point environment."
+      ],
+      "registers": [
+        "R0",
+        "R1",
+        "R2",
+        "F0",
+        "F1",
+        "F2"
+      ],
+      "files": {
+        "asm": "vector-distance-squared-f64-scalar/kernel.s.tmpl",
+        "go": "vector-distance-squared-f64-scalar/kernel.go.tmpl"
+      },
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence."
+        ]
+      },
+      "sources": [
+        "https://go.dev/doc/asm",
+        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
+      ],
+      "authorship": "Original implementation; references describe ISA/ABI only.",
+      "license": "MulanPSL-2.0",
+      "toolchain_flavor": "upstream-go",
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "corpus_ids": [
+        "V38",
+        "V105"
+      ]
+    },
+    {
+      "id": "vector-dot-u8-scalar",
+      "semantic": "vector-dot-u8",
+      "variant": "scalar",
+      "kind": "kernel",
+      "keywords": [
+        "vector",
+        "dot",
+        "u8",
+        "uint8",
+        "byte",
+        "widening",
+        "vector-dot-u8-scalar",
+        "scalar",
+        "arm64",
+        "plan9"
+      ],
+      "signature": "func {{FUNCTION}}(a, b []uint8) (ret uint64)",
+      "min_go": "1.16",
+      "abi": "ABI0",
+      "features": [],
+      "vl": "none",
+      "constraints": [
+        "Requires len(b) >= len(a); input slices are read-only.",
+        "Zero-extends both inputs, multiplies without saturation, and returns the sum modulo 2^64."
+      ],
+      "registers": [
+        "R0",
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6"
+      ],
+      "files": {
+        "asm": "vector-dot-u8-scalar/kernel.s.tmpl",
+        "go": "vector-dot-u8-scalar/kernel.go.tmpl"
+      },
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence."
+        ]
+      },
+      "sources": [
+        "https://go.dev/doc/asm",
+        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
+      ],
+      "authorship": "Original implementation; references describe ISA/ABI only.",
+      "license": "MulanPSL-2.0",
+      "toolchain_flavor": "upstream-go",
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "corpus_ids": [
+        "V17",
+        "V20"
+      ]
+    },
+    {
+      "id": "bytes-hamming-neon",
+      "semantic": "bytes-hamming",
+      "variant": "neon",
+      "kind": "kernel",
+      "keywords": [
+        "bytes",
+        "hamming",
+        "distance",
+        "popcount",
+        "xor",
+        "bits",
+        "bytes-hamming-neon",
+        "neon",
+        "arm64",
+        "plan9"
+      ],
+      "signature": "func {{FUNCTION}}(a, b []byte) (ret uint64)",
+      "min_go": "1.16",
+      "abi": "ABI0",
+      "features": [
+        "asimd"
+      ],
+      "vl": "none",
+      "constraints": [
+        "Counts differing individual bits, not differing byte positions.",
+        "Compares min(len(a), len(b)) byte pairs, returning a sum modulo 2^64. Read-only overlap is allowed.",
+        "Caller selects the ASIMD implementation only on a compatible target."
+      ],
+      "registers": [
+        "R0",
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "V0",
+        "V1"
+      ],
+      "files": {
+        "asm": "bytes-hamming-neon/kernel.s.tmpl",
+        "go": "bytes-hamming-neon/kernel.go.tmpl"
+      },
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence."
+        ]
+      },
+      "sources": [
+        "https://go.dev/doc/asm",
+        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
+      ],
+      "authorship": "Original implementation; references describe ISA/ABI only.",
+      "license": "MulanPSL-2.0",
+      "toolchain_flavor": "upstream-go",
+      "scope": "ordinary-plan9-only; not Sonic Native",
+      "corpus_ids": [
+        "V07",
+        "S53",
+        "V84"
+      ]
     }
   ]
 }

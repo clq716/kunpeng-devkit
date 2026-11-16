@@ -1,0 +1,11 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// Original template implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+
+package {{PACKAGE}}
+
+// Accumulates separately rounded float64 products in increasing index order. Requires len(b) >= len(a).
+//go:noescape
+func {{FUNCTION}}(a, b []float64) (ret float64)

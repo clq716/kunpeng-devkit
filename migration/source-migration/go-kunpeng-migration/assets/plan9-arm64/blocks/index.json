@@ -877,6 +877,130 @@
         "status": "candidate",
         "evidence": []
       }
+    },
+    {
+      "id": "zero-extend-u32",
+      "kind": "rule",
+      "semantic": "zero extend the low 32 bits of a general register to 64 bits",
+      "keywords": [
+        "MOVLQZX",
+        "MOVL",
+        "MOVWU",
+        "zero-extend",
+        "u32",
+        "scalar"
+      ],
+      "corpus_ids": [
+        "S05",
+        "S146"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "source": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "source"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "writeback_width": "The source register form writes the low 32 bits and clears the upper 32 bits. It has no memory access and preserves flags."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "zero-extend-u32.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Go 1.16.15 and Go 1.22.12 linux/arm64 compose with asmdecl; QEMU differential checks for distinct and same source/destination registers and boundary values. No target-hardware performance result."
+        ]
+      }
+    },
+    {
+      "id": "mul-even-u32-to-u64",
+      "kind": "rule",
+      "semantic": "multiply the even unsigned 32-bit lanes of two 128-bit vectors into two 64-bit lanes",
+      "keywords": [
+        "VPMULUDQ",
+        "PMULULQ",
+        "widen",
+        "multiply",
+        "even-lane",
+        "u32",
+        "u64"
+      ],
+      "corpus_ids": [
+        "V17",
+        "V128"
+      ],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "left": {
+          "type": "vector"
+        },
+        "right": {
+          "type": "vector"
+        },
+        "result": {
+          "type": "vector"
+        },
+        "lane_a": {
+          "type": "gpr"
+        },
+        "lane_b": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "left",
+        "right"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "lane_a",
+        "lane_b"
+      ],
+      "flags": "preserve",
+      "conditions": {
+        "asimd_available": "The calling path supports Advanced SIMD.",
+        "lane_contract": "Only the 128-bit register inputs or one independent 128-bit group are in scope, unsigned element indices 0 and 2 in order. Any architectural upper bits are separately maintained or unobserved."
+      },
+      "distinct": [
+        [
+          "left",
+          "result"
+        ],
+        [
+          "right",
+          "result"
+        ],
+        [
+          "lane_a",
+          "lane_b"
+        ]
+      ],
+      "memory_effects": [],
+      "file": "mul-even-u32-to-u64.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Go 1.16.15 and Go 1.22.12 linux/arm64 compose with asmdecl; QEMU differential checks for unsigned boundary values, selected lanes 0 and 2 and fixed-seed inputs. No target-hardware performance result."
+        ]
+      }
     }
   ]
 }

@@ -24,6 +24,9 @@ python3 "$SKILL_DIR/scripts/plan9_blocks.py" validate
 
 首批规则覆盖 `crc32c-word`、`lea-indexed`、`branch-signed-greater`、`shift-right-u64`、`trailing-zero-u64`、`zero-high-u64`、`increment-u32`。代码块覆盖 `lz77-input-position`、`token-cursors`、`literal-token` 及 `prefix-scalar`、`prefix-neon`、`prefix-sve`。这些片段用于组合 LZ77 及其他符合相同契约的函数。
 
+- `zero-extend-u32` 对应 S146 的寄存器形式，输出低 32 位零扩展的值，允许源和目的同址。带内存源的形式按语料核对读取范围。
+- `mul-even-u32-to-u64` 对应 V128。在一个 128 位组内乘相同位置的第 0、2 个无符号 32 位元素，得到两个完整 64 位乘积。输出向量与输入分离，宿主另行处理可观察的 VEX 上部状态。
+
 ## 组合完整候选
 
 在项目外工作目录准备完整的汇编与 Go 声明源文件。文件可用 `{{PACKAGE}}`、`{{FUNCTION}}` 绑定名称，汇编中的 `// BLOCK: crc` 指定唯一插入位置。模型负责源文件中的函数边界、参数/返回布局、分支和必要的调用及 GC 元数据。

@@ -1,0 +1,13 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// SPDX-License-Identifier: MulanPSL-2.0
+
+#include "textflag.h"
+
+TEXT ·{{FUNCTION}}(SB), NOSPLIT, $0-16
+	MOVD value+0(FP), R1
+	RBIT R1, R2
+	CLZ R2, R2
+	MOVD R2, ret+8(FP)
+	RET

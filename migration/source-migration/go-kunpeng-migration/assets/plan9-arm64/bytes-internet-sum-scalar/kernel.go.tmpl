@@ -1,0 +1,13 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// Original template implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+
+package {{PACKAGE}}
+
+// {{FUNCTION}} returns the uncomplemented one's-complement sum of big-endian
+// 16-bit words plus seed. An odd last byte occupies the high half of its word.
+//
+//go:noescape
+func {{FUNCTION}}(a []byte, seed uint16) (ret uint16)

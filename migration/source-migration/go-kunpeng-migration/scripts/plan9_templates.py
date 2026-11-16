@@ -135,6 +135,11 @@ def validate_entry(root, item):
     for field in ("keywords", "features", "constraints", "registers", "sources"):
         if not isinstance(item.get(field), list) or any(not isinstance(x, str) for x in item[field]):
             raise Plan9Error("Expected string array %s in %s" % (field, item["id"]))
+    corpus_ids = item.get("corpus_ids", [])
+    if not isinstance(corpus_ids, list) or any(
+            not isinstance(identifier, str) or not re.fullmatch(r"[SVCM]\d+", identifier)
+            for identifier in corpus_ids):
+        raise Plan9Error("Invalid corpus_ids in " + item["id"])
     validation = item.get("validation", {})
     if not isinstance(validation, dict) or validation.get("status") not in ("candidate", "functionally-validated") or not isinstance(validation.get("evidence"), list):
         raise Plan9Error("Expected candidate/functionally-validated status and evidence array: " + item["id"])
@@ -649,6 +654,8 @@ def instantiate(root, index, args):
                 "outputs": {name: digest(text) for name, text in rendered.items()},
                 "validation": {"status": "candidate", "evidence": [],
                                "required": ["actual project toolchain build", "semantic differential and boundary tests", "target arm64 execution", "target performance comparison"]}}
+    if item.get("corpus_ids"):
+        manifest["corpus_ids"] = item["corpus_ids"]
     rendered[manifest_name] = json.dumps(manifest, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
     destination = Path(args.output).expanduser().resolve()
     collisions = [str(destination / name) for name in rendered if (destination / name).exists()]
