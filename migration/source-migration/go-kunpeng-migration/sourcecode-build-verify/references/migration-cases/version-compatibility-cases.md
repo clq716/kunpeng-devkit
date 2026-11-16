@@ -1,6 +1,6 @@
 # 版本兼容性案例库
 
-> 本文件是版本兼容性案例的详细修复方法。通过 [version-compatibility-index.md](version-compatibility-index.md) 路由定位案例 ID 后，按 ID 查看完整修复方法。
+> 本文件是版本兼容性案例的详细修复方法。通过 [version-compatibility-index.md](version-compatibility-index.md) 路由定位案例 ID 后，按 ID 查看完整修复方法。文中既有授权包括阶段 3 直接决定或真实统一委托，后续选项按[无人值守规则](../../../SKILL.md#35-无人值守执行)自动选择、记录并执行；没有逐项确认不等于缺授权。
 
 ---
 
@@ -24,9 +24,9 @@ src/main.go:15:2: undefined: max
 ### 修复方法
 
 1. 对照阶段 1 的 `PROJECT_GO`、完整版本/发行方和原始 `go`/`toolchain` 声明，检查 shell、Make/Bazel/Blade/容器实际选择的工具链。恢复项目原有选择，使用 `GOTOOLCHAIN=local` 防止自动切换。
-2. 缺失项目指定工具链时登记同版本、同发行方的准备项，回到阶段 3 确认后独立安装；不覆盖系统 Go，不修改项目版本声明。
+2. 缺失项目指定工具链时，按既有授权独立准备同版本、同发行方的工具链。缺少授权或来源时记录缺口，继续不依赖该工具链的验证。保留系统 Go 和项目版本声明。
 3. 新代码使用过高版本 API/语法，或候选依赖/CPU 检测包/Loader 要求过高时，选兼容实现或固定兼容依赖版本。模板输出也必须符合项目版本；不能用浮动最新版依赖、升级 Go 或只降低 `go.mod` 字段掩盖不兼容。
-4. 无兼容方案时保留失败证据和性能/功能限制，返回阶段 3 决策；不能未经确认禁用功能或用慢实现宣称优化完成。Sonic Native 仍只按专用生成和黑盒验证流程处理。
+4. 无兼容方案时按[无人值守执行规则](../../../SKILL.md#35-无人值守执行)保留失败证据和未完成项，继续独立目标。禁用功能须有既有授权，回退的性能与功能限制如实报告。Sonic Native 仍只按专用生成和黑盒验证流程处理。
 
 ### 验证方式
 
@@ -104,13 +104,13 @@ github.com/xxx/yyy.funcName(...)
 ### 修复方法
 
 1. 查询依赖的 issue tracker 是否有 arm64 相关 bug
-2. 若已有修复，选择兼容项目 Go 的固定版本；依赖变更返回阶段 3 确认后执行：
+2. 若已有修复，在既有依赖变更授权范围内选择兼容项目 Go 的固定版本并执行。缺少授权时记录候选和受影响项。
 ```bash
 GOTOOLCHAIN=local "$PROJECT_GO" get github.com/xxx/yyy@<已确认且兼容项目Go的固定版本>
 GOTOOLCHAIN=local "$PROJECT_GO" mod tidy
 # 核对差异，保持项目 go/toolchain 声明及实际工具链不变
 ```
-3. 如果上游未修复，fork 并修复后用 replace 指向 fork 版本：
+3. 如果上游未修复，且已有授权允许替换依赖，可用 replace 指向已获准的兼容修复版本。
 ```
 // go.mod
 replace github.com/xxx/yyy => github.com/myfork/yyy v1.0.1-arm64fix
@@ -139,14 +139,14 @@ Bazel 项目使用的 rules_go 版本过旧，不支持 arm64 平台工具链。
 
 ### 修复方法
 
-先核对项目现有 SDK 注册和 arm64 目标配置；确需修改 WORKSPACE/MODULE.bazel 的 rules_go 版本时，选用兼容项目 Go 的固定版本并返回阶段 3 确认，不能随规则升级 Go SDK：
+先核对项目现有 SDK 注册和 arm64 目标配置。确需变更 WORKSPACE/MODULE.bazel 的 rules_go 版本时，在已有授权范围内选用兼容项目 Go 的固定版本。缺少授权时记录缺口，保留项目 Go SDK。
 
 ```python
 # WORKSPACE 或 MODULE.bazel
 # 旧版本
 # go_rules_version = "v0.29.0"
 
-# 填入阶段3确认且兼容项目Go的固定版本
+# 填入直接确认或依据统一委托自动选择、记录且兼容项目Go的固定版本
 go_rules_version = "<已确认版本>"
 http_archive(
     name = "io_bazel_rules_go",
@@ -187,13 +187,9 @@ go.mod 中的 replace 指令指向 x86 开发环境的本地路径，该路径�
 
 ### 修复方法
 
-1. 将本地依赖同步到 ARM 服务器
-2. 修改 replace 指令指向 ARM 上的实际路径：
-```
-// go.mod
-replace github.com/xxx/yyy => /data/projects/yyy  // ARM 上的路径
-```
-3. 或改为远程仓库引用：
+1. 将依赖复制到 ARM 服务器的本轮 `WORK_DIR`，保留源依赖只读。
+2. 按[本地依赖验证流程](../../SKILL.md#213-复用已授权本地路径)只在临时验证副本中将 `replace` 指向该依赖副本。
+3. 需要交付持久依赖修改时，核对可复现的远程仓库和固定版本：
 ```
 // go.mod
 replace github.com/xxx/yyy => github.com/myorg/yyy v1.0.1-arm64

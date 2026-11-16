@@ -1,6 +1,6 @@
 # 构建工具下载链接参考
 
-本文档提供 Go 项目构建工具的版本号、官方下载链接和内部定制版下载链接。只在阶段 3 已确认的准备范围内使用；优先匹配项目实际版本和发行方，不因链接可用而替换工具链。
+本文档提供 Go 项目构建工具的版本号、官方下载链接和内部定制版下载链接。依据阶段 3 直接决定或统一委托使用；优先匹配项目实际版本和发行方，不因链接可用而替换工具链。后续工具缺失时按[无人值守规则](../../SKILL.md#35-无人值守执行)自动选择、记录并非交互准备，不因缺逐项确认而停止；真实权限、来源或输入缺口才记为未完成。
 
 > 下载链接格式说明：`<version>` 需替换为实际版本号。
 
@@ -10,9 +10,9 @@
 
 按 [Go 版本与能力边界](../../references/go-version-capabilities.md) 准备项目已锁定的完整版本与发行方，包含旧版 Go 1.16。官方包从 [Go 下载目录](https://go.dev/dl/) 选择对应版本和运行架构；定制发行版使用项目已有来源，不能用同版本号官方包静默替换。
 
-只在阶段 3 确认缺失工具链的准备方案后执行。包下载到 `$WORK_DIR/downloads/`，校验发布方给出的摘要，解压到 `$WORK_DIR/build/toolchains/<发行方>-<完整版本>-<架构>/` 的独立空目录。已有目录核对来源和版本后复用，不覆盖 `/usr/local/go`，不改全局 PATH 或系统配置。
+依据阶段 3 直接决定或统一委托自动选择并记录同版本工具链准备方案后执行。包下载到 `$WORK_DIR/downloads/`，校验发布方给出的摘要，解压到 `$WORK_DIR/build/toolchains/<发行方>-<完整版本>-<架构>/` 的独立空目录。已有目录核对来源和版本后复用，不覆盖 `/usr/local/go`，不改全局 PATH 或系统配置。
 
-记录实际 `bin/go` 的绝对路径为 `PROJECT_GO`，通过 `GOTOOLCHAIN=local "$PROJECT_GO" version` 核实；版本/发行方不符即停止，返回阶段 3。阶段 4/5 使用该路径，Make/Bazel/Blade 的内部工具链选择也须一致。独立生成工具可以使用单独环境，但项目的 `go`/`toolchain` 声明及实际编译器保持不变。
+记录实际 `bin/go` 的绝对路径为 `PROJECT_GO`，通过 `GOTOOLCHAIN=local "$PROJECT_GO" version` 核实；版本或发行方不符时停止使用该候选。阶段 3 后按[无人值守规则](../../SKILL.md#35-无人值守执行)继续其他工作并报告缺口。阶段 4/5 使用该路径，Make/Bazel/Blade 的内部工具链选择也须一致。独立生成工具可以使用单独环境，但项目的 `go`/`toolchain` 声明及实际编译器保持不变。
 
 项目未要求多版本时不安装版本矩阵。缺少发布包、兼容依赖或工具能力时记录缺口，不下载“最新版”绕过。
 
@@ -35,10 +35,10 @@
 
 ```bash
 # CentOS/RHEL
-yum install gcc-aarch64-linux-gnu gcc-c++-aarch64-linux-gnu
+yum -y install gcc-aarch64-linux-gnu gcc-c++-aarch64-linux-gnu
 
 # Ubuntu/Debian
-apt-get install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+DEBIAN_FRONTEND=noninteractive apt-get -y install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 
 # 验证
 aarch64-linux-gnu-gcc --version
@@ -72,14 +72,12 @@ Go 项目使用 Bazel 时通常配合 `rules_go`。Bazel 的 arm64 版本可直�
 BAZEL_VERSION="<版本号>"
 # 优先使用内部定制版
 DOWNLOAD_URL="<从上表选取链接>"
-wget ${DOWNLOAD_URL} -O /tmp/bazel-${BAZEL_VERSION}
-chmod +x /tmp/bazel-${BAZEL_VERSION}
-sudo mv /tmp/bazel-${BAZEL_VERSION} /usr/local/bin/bazel-${BAZEL_VERSION}
-sudo ln -sf /usr/local/bin/bazel-${BAZEL_VERSION} /usr/local/bin/bazel
-bazel --version  # 验证
+BAZEL_BIN="$WORK_DIR/build/toolchains/bazel-${BAZEL_VERSION}/bazel"
+mkdir -p -- "$(dirname -- "$BAZEL_BIN")"
+wget "$DOWNLOAD_URL" -O "$BAZEL_BIN" && chmod +x "$BAZEL_BIN" && "$BAZEL_BIN" --version
 ```
 
-> **rules_go**：以项目当前规则、Go SDK 注册和已知兼容范围核对 arm64 配置。确需变更时选择兼容项目 Go 的固定版本并交阶段 3 确认，不默认升级到最新规则或 SDK。详见阶段 5 案例库 VERSION-04。
+> **rules_go**：以项目当前规则、Go SDK 注册和已知兼容范围核对 arm64 配置。确需变更时按阶段 3 直接决定或统一委托选择兼容项目 Go 的固定版本，不默认升级到最新规则或 SDK。详见阶段 5 案例库 VERSION-04。
 
 ---
 
@@ -92,7 +90,7 @@ Blade 构建系统支持 Go 目标（`go_library` / `go_binary`）。Blade 2.0 �
 | 3.0（最新） | `https://github.com/blade-build/blade-build/releases/latest` | <!-- 内部定制版链接待补充 --> |
 | 2.0（最新） | `https://github.com/blade-build/blade-build/releases/tag/v2.0` | <!-- 内部定制版链接待补充 --> |
 
-> **注意**：先核对项目实际 Blade 版本/规则与 arm64 配置；确有缺口时选择兼容项目 Go 的固定版本，交阶段 3 确认后准备。上表仅为来源参考，不能按“最新”安装或隐式切换 Go SDK。
+> **注意**：先核对项目实际 Blade 版本/规则与 arm64 配置；确有缺口时按阶段 3 直接决定或统一委托准备兼容项目 Go 的固定版本。上表仅为来源参考，不能按“最新”安装或隐式切换 Go SDK。
 
 **安装方式：**
 
@@ -120,10 +118,10 @@ Make 是 Go 项目常用的构建封装工具（在 Makefile 中封装 `go build
 
 ```bash
 # CentOS/RHEL
-yum install make
+yum -y install make
 
 # Ubuntu/Debian
-apt-get install make
+DEBIAN_FRONTEND=noninteractive apt-get -y install make
 
 # 验证
 make --version
@@ -137,4 +135,4 @@ make --version
 
 1. **优先使用内部定制版链接**：如果内部定制版链接已填写（非注释状态），使用内部定制版
 2. **回退到官方链接**：如果内部定制版链接为空，使用官方下载链接
-3. **链接不可用时的处理**：记录来源和失败原因，交主编排回到阶段 3 统一决策，不自行更换项目版本/发行方
+3. **链接不可用时的处理**：记录来源和失败原因，按已有授权使用备选来源。无可用来源时在最终报告说明影响，不自行更换项目版本或发行方
