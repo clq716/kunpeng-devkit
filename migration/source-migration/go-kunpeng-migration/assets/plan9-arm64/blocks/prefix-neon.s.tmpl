@@ -1,0 +1,29 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+MOVD ZR, {{matched}}
+{{label}}_vector:
+    SUB {{matched}}, {{n}}, {{remaining}}
+    CMP $16, {{remaining}}
+    BLO {{label}}_scalar
+    ADD {{matched}}, {{a}}, {{address}}
+    VLD1 ({{address}}), [{{vector_a}}.B16]
+    ADD {{matched}}, {{b}}, {{address}}
+    VLD1 ({{address}}), [{{vector_b}}.B16]
+    VEOR {{vector_b}}.B16, {{vector_a}}.B16, {{vector_a}}.B16
+    VMOV {{vector_a}}.D[0], {{left}}
+    VMOV {{vector_a}}.D[1], {{right}}
+    ORR {{right}}, {{left}}, {{left}}
+    CBNZ {{left}}, {{label}}_scalar
+    ADD $16, {{matched}}, {{matched}}
+    B {{label}}_vector
+
+{{label}}_scalar:
+    CMP {{n}}, {{matched}}
+    BHS {{label}}_done
+    MOVBU ({{a}})({{matched}}), {{left}}
+    MOVBU ({{b}})({{matched}}), {{right}}
+    CMP {{right}}, {{left}}
+    BNE {{label}}_done
+    ADD $1, {{matched}}, {{matched}}
+    B {{label}}_scalar
+{{label}}_done:

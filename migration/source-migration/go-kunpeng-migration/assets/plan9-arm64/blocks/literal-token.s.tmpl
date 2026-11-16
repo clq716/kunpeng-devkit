@@ -1,0 +1,10 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+ADD {{literal}}<<2, {{histogram}}, {{address}}
+    MOVWU ({{address}}), {{scratch}}
+    ADDW $1, {{scratch}}, {{scratch}}
+    MOVW {{scratch}}, ({{address}})
+    MOVD ${{tag}}, {{scratch}}
+    ORR {{literal}}, {{scratch}}, {{scratch}}
+    MOVW {{scratch}}, ({{cursor}})
+    ADD $4, {{cursor}}, {{cursor}}

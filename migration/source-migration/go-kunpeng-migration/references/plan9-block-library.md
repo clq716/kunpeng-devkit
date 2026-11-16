@@ -1,0 +1,86 @@
+# 普通 Plan 9 指令规则与代码块
+
+阶段 4 完成 DevKit 扫描后，整函数模板未命中时使用本参考。模型分析完整函数的控制流、Go ABI、寄存器与 flags 依赖、字段布局及访存边界，再选择能够满足局部契约的片段。外部调用、非叶函数及未覆盖形式继续按 [完整函数迁移参考](../source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md) 处理。来源属于 Native 的生成物继续使用 `asm2arm_tool`。
+
+## 检索和契约
+
+[代码块工具](../scripts/plan9_blocks.py) 使用 [块索引](../assets/plan9-arm64/blocks/index.json)。索引中的 `corpus_ids` 关联 [条件化映射语料](../source-migration-scan/references/plan9-corpus-integration.md)，查询命中后一起读取源形式、完整条件、父子规则和证据。D/E/U 保留原语料含义，片段的实现和验证状态单独记录。
+
+```bash
+python3 "$SKILL_DIR/scripts/plan9_blocks.py" search --corpus-id V45
+python3 "$SKILL_DIR/scripts/plan9_blocks.py" search prefix --kind block --feature asimd --feature sve
+python3 "$SKILL_DIR/scripts/plan9_blocks.py" validate
+```
+
+`search` 按语义关键词、规则 ID、类型、Go 版本及可用特性筛选。先查看总命中数与截断提示，再加载候选。`validate` 核对目录、字段和语料关联，运行及性能证据按当前项目补充。
+
+| 契约 | 组合时的用途 |
+|---|---|
+| 参数类型和约束 | 检查寄存器类别、立即数范围、寄存器互异等条件 |
+| 输入、输出和破坏集合 | 检查片段是否覆盖宿主函数仍需要的值 |
+| flags 约定 | 核对片段保留或改写的条件状态及消费者 |
+| 语义条件 | 核对访存边界、字段偏移、特性分派和源算法约定 |
+| `corpus_ids` 和验证状态 | 追踪转换依据及仍需完成的验证 |
+
+首批规则覆盖 `crc32c-word`、`lea-indexed`、`branch-signed-greater`、`shift-right-u64`、`trailing-zero-u64`、`zero-high-u64`、`increment-u32`。代码块覆盖 `lz77-input-position`、`token-cursors`、`literal-token` 及 `prefix-scalar`、`prefix-neon`、`prefix-sve`。这些片段用于组合 LZ77 及其他符合相同契约的函数。
+
+## 组合完整候选
+
+在项目外工作目录准备完整的汇编与 Go 声明源文件。文件可用 `{{PACKAGE}}`、`{{FUNCTION}}` 绑定名称，汇编中的 `// BLOCK: crc` 指定唯一插入位置。模型负责源文件中的函数边界、参数/返回布局、分支和必要的调用及 GC 元数据。
+
+组合配方中的 `asm_source`、`go_source` 相对配方文件定位。下面的 `crc` 示例假定宿主已经把本次 32 位数据装入 R0、当前 CRC 装入 R1，宿主在片段后使用 R1 的结果。`conditions_checked` 的内容应替换为本次项目的具体证据。
+
+```json
+{
+  "schema_version": 1,
+  "route": "plan9",
+  "asm_source": "lz77_arm64.s.in",
+  "go_source": "lz77_arm64.go.in",
+  "blocks": [
+    {
+      "id": "crc",
+      "template_id": "crc32c-word",
+      "bindings": {"data": "R0", "crc": "R1"},
+      "conditions_checked": {
+        "crc32_available": "填写目标 CPU/OS 的 CRC 特性证据及入口分派位置",
+        "crc_contract": "填写源 CRC32L 的数据和初值来源，确认原始 CRC32C 更新约定"
+      },
+      "live_registers": ["R2"],
+      "live_flags": false
+    }
+  ]
+}
+```
+
+`live_registers` 声明片段执行前后必须保留的宿主寄存器，`live_flags` 声明条件状态是否必须保留。片段输出应由输出契约表达。寄存器参数由模型结合全函数活跃性分配，索引中的互异约束也须满足。带内部标签的模板通过 `label` 参数绑定唯一前缀，工具检查函数内标签冲突，各槽位与配方实例一一对应。
+
+```bash
+python3 "$SKILL_DIR/scripts/plan9_blocks.py" compose \
+  --recipe "$WORK_DIR/build/lz77-recipe.json" \
+  --phase 4 --route plan9 --package "$PACKAGE" --function "$FUNCTION" \
+  --go "$PROJECT_GO" --go-version "$PROJECT_GO_VERSION" \
+  --build-cwd "$PACKAGE_DIR" --encoding auto \
+  --scope 'example/module:lz77' \
+  --decisions "$WORK_DIR/reports/plan9_decisions.json" \
+  --encoder "$ENCODER" --encoder-kind clang \
+  --cache-dir "$WORK_DIR/build/plan9-encoding-cache" \
+  --output "$WORK_DIR/build/lz77-candidate"
+```
+
+工具检查已声明的参数、约束、活跃值及槽位，并对完整候选执行汇编核验。`conditions_checked` 保存模型核对得到的证据，工具校验其记录完整性，模型仍须分析任意宿主代码和实际控制流。特别要检查窄寄存器写回、F/V/Z 重叠、跨块 flags、字段布局、指针别名、所有退出路径及跨调用状态。
+
+## 复用 auto 和项目工具链
+
+组合候选复用 [现有 auto 后端](plan9-template-library.md#实例化与-sve-编码)。项目实际 Go、`GOEXPERIMENT`、`GOARM64` 和目标包有效汇编参数共同决定支持情况。额外参数通过重复的 `--asmflag=ARG` 传入，保持项目工具链及构建约束。
+
+参数化的 SVE 指令若没有固定参考机器码，需要使用已准备的可信编码器生成独立参考，再与项目 Go 汇编器输出核对。工具准备沿用阶段 3 的决定。确认项目汇编器缺少所需形式时，WORD 才能使用匹配当前 scope 的第三阶段授权。新范围或新工具返回阶段 3 汇总，已有授权直接复用。配置错误、映射缺口和编码不一致应先定位解决。
+
+生成清单保存源文件、模板和语料摘要，关联块 ID、`corpus_ids`、参数、条件依据、编码模式和候选状态。接入项目时复用原接口与命名，分别核对 `_amd64`、`_arm64` 及旧 Go 支持的构建约束。
+
+## LZ77 组合与验证
+
+先核对完整函数和调用方的输入范围、token 余量、结构体布局以及返回 slice。`lz77-input-position` 和 `token-cursors` 处理游标，`crc32c-word` 和 `literal-token` 处理局部状态，前缀比较块返回有界匹配长度。CRC 能力与 SVE 能力分别分派。只有证明比较掩码等中间值在块外失活，才可按前缀长度契约替换整个比较序列。
+
+阶段 5 使用项目原有 Go 版本进行构建、链接和运行验证。检查块级输入输出及整函数的返回偏移、token、哈希表、直方图和分块续跑，覆盖输入尾部、非对齐、重叠、输出上限和适用向量长度。精确差分采用同算法对照，其他压缩实现可用于往返、压缩率和吞吐比较。SVE、NEON 和标量候选按目标机器测量选型。
+
+验证代码、驱动、缓存、生成候选和原始结果放在项目外工作目录。沿用 `source_changes.txt`、`fix_history.txt` 和生成清单记录模板复用、模型补写位置、耗时和证据。修改后的组合候选需完成对应验证，历史语料与模板记录用于定位和筛选。

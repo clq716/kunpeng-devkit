@@ -496,7 +496,8 @@ def render_sve_dialect(source_text, dialect):
             instruction = marker[1]
             lowered = lower_sve(instruction, dialect)
             if lowered:
-                spelling, _, expected[number] = lowered
+                spelling, reference, word = lowered
+                expected[number] = reference if word is None else word
             else:
                 missing.append(instruction)
                 spelling = unsupported_sve_form(instruction, dialect)
@@ -549,6 +550,12 @@ def native_sve_candidate(source_text, item, args):
             elif missing:
                 attempts.append({"dialect": dialect, "status": "incomplete", "missing_forms": missing})
             else:
+                dynamic = {row: reference for row, reference in expected.items() if isinstance(reference, str)}
+                if dynamic:
+                    encoder = discover_encoder(args.encoder, args.encoder_kind)
+                    words, evidence = encode_sve(list(dynamic.values()), digest(candidate), encoder, args.cache_dir)
+                    expected.update(zip(dynamic, words))
+                    probe_record["reference_encoding"] = evidence
                 verify_sve_listing(attempt.stdout, source, expected)
                 attempts.append({"dialect": dialect, "status": "supported"})
                 probe_record.update(attempts[-1], verified_instructions=len(expected), candidate_sha256=digest(candidate))
@@ -561,6 +568,46 @@ def native_sve_candidate(source_text, item, args):
                          "needs_model_native_lowering", probe=probe_record)
     probe_record.update(attempts[0])
     return None, probe_record
+
+
+def encode_assembly(source, item, args, template_hash):
+    """Shared encoding and phase-3 authorization for functions and composed blocks."""
+    check_route(args.route)
+    if args.phase not in (4, 5):
+        raise Plan9Error("Assembly generation is only allowed in phases 4 and 5", "phase_does_not_allow_generation")
+    instructions = [SVE_MARKER.fullmatch(line).group(1) for line in source.splitlines() if SVE_MARKER.fullmatch(line)]
+    for instruction in instructions:
+        check_sve_instruction(instruction)
+    authorization, encoding, probe_record = None, None, None
+    if instructions and args.encoding in ("auto", "native"):
+        candidate, probe_record = native_sve_candidate(source, item, args)
+        if candidate is not None:
+            source = candidate
+            encoding = {"mode": "native", "probe": probe_record}
+        elif args.encoding == "native":
+            raise Plan9Error("Project assembler rejected one or more required native SVE instructions",
+                             "native_sve_unsupported", probe=probe_record)
+    if instructions and encoding is None:
+        try:
+            authorization = word_authorization(args.decisions, args.scope)
+        except Plan9Error as exc:
+            if probe_record is not None:
+                exc.details["probe"] = probe_record
+            raise
+        encoder = discover_encoder(args.encoder, args.encoder_kind)
+        words, encoding = encode_sve(instructions, template_hash, encoder, args.cache_dir)
+        encoding["mode"] = "word"
+        if probe_record is not None:
+            encoding["probe"] = probe_record
+        word_iter = iter(words)
+        lines = []
+        for line in source.splitlines():
+            marker = SVE_MARKER.fullmatch(line)
+            if marker:
+                line = "\tWORD $0x%08x // SVE: %s" % (next(word_iter), marker.group(1))
+            lines.append(line)
+        source = "\n".join(lines) + "\n"
+    return source, encoding, authorization
 
 
 def instantiate(root, index, args):
@@ -583,36 +630,7 @@ def instantiate(root, index, args):
         texts[role] = text
     source_hashes = {path: digest(asset_path(root, path).read_bytes()) for path in item["files"].values()}
     template_hash = digest(json_bytes({"entry": item, "files": source_hashes}))
-    instructions = [SVE_MARKER.fullmatch(line).group(1) for line in texts["asm"].splitlines() if SVE_MARKER.fullmatch(line)]
-    authorization, encoding, probe_record = None, None, None
-    if instructions and args.encoding in ("auto", "native"):
-        candidate, probe_record = native_sve_candidate(texts["asm"], item, args)
-        if candidate is not None:
-            texts["asm"] = candidate
-            encoding = {"mode": "native", "probe": probe_record}
-        elif args.encoding == "native":
-            raise Plan9Error("Project assembler rejected one or more required native SVE instructions",
-                             "native_sve_unsupported", probe=probe_record)
-    if instructions and encoding is None:
-        try:
-            authorization = word_authorization(args.decisions, args.scope)
-        except Plan9Error as exc:
-            if probe_record is not None:
-                exc.details["probe"] = probe_record
-            raise
-        encoder = discover_encoder(args.encoder, args.encoder_kind)
-        words, encoding = encode_sve(instructions, template_hash, encoder, args.cache_dir)
-        encoding["mode"] = "word"
-        if probe_record is not None:
-            encoding["probe"] = probe_record
-        word_iter = iter(words)
-        lines = []
-        for line in texts["asm"].splitlines():
-            marker = SVE_MARKER.fullmatch(line)
-            if marker:
-                line = "\tWORD $0x%08x // SVE: %s" % (next(word_iter), marker.group(1))
-            lines.append(line)
-        texts["asm"] = "\n".join(lines) + "\n"
+    texts["asm"], encoding, authorization = encode_assembly(texts["asm"], item, args, template_hash)
     basename = args.function.lower()
     if basename.startswith("_"):
         basename = "plan9" + basename  # Go ignores filenames beginning with '_'.

@@ -1,5 +1,7 @@
 """Lower reviewed SVE instruction forms to a Go assembler dialect."""
 
+import re
+
 DIALECTS = ("go-simd", "go-openeuler")
 
 # Go's arm64sveenc.s documents the dialect and operand order. Keep the exact
@@ -86,9 +88,70 @@ _GO_OPENEULER_UNAVAILABLE = {
     "fmul z0.s, p0/m, z0.s, z1.s": "ZFMUL Z1.S, Z0.S, P0/M, Z0.S",
 }
 
+# Parameterized forms used by inline byte-processing blocks. Restrict their
+# operand classes before substitution, including Go's reserved GPRs. The
+# returned GNU form is encoded independently by the caller for this binding.
+_GPR = r"(?:[0-9]|1[0-7]|19|2[0-6])"
+_ZREG = r"(?:[0-9]|[12][0-9]|3[01])"
+_PREG = r"[0-7]"
+_BYTE_FORMS = (
+    (
+        rf"whilelo p(?P<p>{_PREG})\.b,\s*x(?P<index>{_GPR}),\s*x(?P<limit>{_GPR})",
+        "PWHILELO R{limit}, R{index}, P{p}.B",
+        "WHILELO R{limit}, R{index}, P{p}.B",
+        "whilelo p{p}.b, x{index}, x{limit}",
+    ),
+    (
+        rf"ld1b \{{\s*z(?P<z>{_ZREG})\.b\s*\}},\s*p(?P<p>{_PREG})/z,\s*\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR})\]",
+        "ZLD1B (R{index})(R{base}), P{p}.Z, [Z{z}.B]",
+        "ZLD1B (R{base})(R{index}), P{p}/Z, [Z{z}.B]",
+        "ld1b {{z{z}.b}}, p{p}/z, [x{base}, x{index}]",
+    ),
+    (
+        rf"cmpne p(?P<out>{_PREG})\.b,\s*p(?P<p>{_PREG})/z,\s*z(?P<left>{_ZREG})\.b,\s*z(?P<right>{_ZREG})\.b",
+        "ZCMPNE Z{right}.B, Z{left}.B, P{p}.Z, P{out}.B",
+        "ZCMPNE Z{right}.B, Z{left}.B, P{p}/Z, P{out}.B",
+        "cmpne p{out}.b, p{p}/z, z{left}.b, z{right}.b",
+    ),
+    (
+        rf"ptest p(?P<p>{_PREG}),\s*p(?P<tested>{_PREG})\.b",
+        "PPTEST P{tested}.B, P{p}",
+        "PTEST P{tested}.B, P{p}",
+        "ptest p{p}, p{tested}.b",
+    ),
+    (
+        rf"incb x(?P<index>{_GPR})",
+        "ADDVL $1, R{index}, R{index}",
+        "ZINCB R{index}",
+        "incb x{index}",
+    ),
+    (
+        rf"cntp x(?P<out>{_GPR}),\s*p(?P<p>{_PREG}),\s*p(?P<counted>{_PREG})\.b",
+        "PCNTP P{counted}.B, P{p}, R{out}",
+        "ZCNTP P{counted}.B, P{p}, R{out}",
+        "cntp x{out}, p{p}, p{counted}.b",
+    ),
+)
+
+
+def lower_byte_form(key, dialect):
+    """Return a reviewed spelling and a reference needing independent encoding."""
+    for pattern, upstream, openeuler, reference in _BYTE_FORMS:
+        match = re.fullmatch(pattern, key)
+        if match:
+            operands = match.groupdict()
+            spelling = upstream if dialect == "go-simd" else openeuler
+            if dialect == "go-simd" and key.startswith("incb "):
+                reference = "addvl x{index}, x{index}, #1"
+            return spelling.format(**operands), reference.format(**operands), None
+    return None
+
 
 def lower_sve(instruction, dialect):
-    """Return (Plan 9, reference GNU syntax, instruction word), or None."""
+    """Return (Plan 9, reference GNU syntax, reference word), or None.
+
+    A None reference word requests independent encoding after parameter binding.
+    """
     key = " ".join(instruction.lower().split())
     if dialect == "go-openeuler":
         if key in _GO_OPENEULER_DIRECT:
@@ -96,7 +159,7 @@ def lower_sve(instruction, dialect):
             return plan9, key, word
         if key in _GO_OPENEULER_SPELLINGS:
             return _GO_OPENEULER_SPELLINGS[key], key, _GO_SIMD[key][1]
-        return None
+        return lower_byte_form(key, dialect)
     if dialect != "go-simd":
         return None
     if key in _GO_SIMD_EQUIVALENTS:
@@ -104,7 +167,7 @@ def lower_sve(instruction, dialect):
     if key in _GO_SIMD:
         plan9, word = _GO_SIMD[key]
         return plan9, key, word
-    return None
+    return lower_byte_form(key, dialect)
 
 
 def unsupported_sve_form(instruction, dialect):

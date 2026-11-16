@@ -1,0 +1,882 @@
+{
+  "schema_version": 1,
+  "templates": [
+    {
+      "id": "crc32c-word",
+      "kind": "rule",
+      "semantic": "crc32c word hash",
+      "keywords": [
+        "crc32c",
+        "word",
+        "hash",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "V45"
+      ],
+      "min_go": "1.16",
+      "features": [
+        "crc32"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "crc": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "data",
+        "crc"
+      ],
+      "outputs": [
+        "crc"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "crc32_available": "The calling path is guarded by the actual CPU/OS CRC32 feature.",
+        "crc_contract": "Low 32 bits of data and crc represent the source data and initial CRC. Raw Castagnoli update without implicit initial or final complement."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "crc32c-word.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": []
+      }
+    },
+    {
+      "id": "lea-indexed",
+      "kind": "rule",
+      "semantic": "scaled address arithmetic",
+      "keywords": [
+        "scaled",
+        "address",
+        "arithmetic",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S20"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "base": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "shift": {
+          "type": "uint",
+          "min": 0,
+          "max": 3
+        },
+        "offset": {
+          "type": "offset",
+          "min": -2147483648,
+          "max": 2147483647
+        }
+      },
+      "inputs": [
+        "base",
+        "index"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "address_contract": "Source computes base + (index << shift) + offset in 64-bit arithmetic. Any relocation or address-size truncation is handled by the surrounding function."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "lea-indexed.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": []
+      }
+    },
+    {
+      "id": "branch-signed-greater",
+      "kind": "rule",
+      "semantic": "signed compare branch greater",
+      "keywords": [
+        "signed",
+        "compare",
+        "branch",
+        "greater",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S34"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "lhs": {
+          "type": "gpr"
+        },
+        "rhs": {
+          "type": "gpr"
+        },
+        "target": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "lhs",
+        "rhs"
+      ],
+      "outputs": [],
+      "clobbers": [],
+      "flags": "clobber",
+      "conditions": {
+        "signed_relation": "The source branch tests signed int64 lhs > rhs.",
+        "flags_consumers": "Other consumers of source comparison flags have been analyzed; this block only promises the signed branch relation."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "branch-signed-greater.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": []
+      }
+    },
+    {
+      "id": "shift-right-u64",
+      "kind": "rule",
+      "semantic": "logical right variable shift",
+      "keywords": [
+        "logical",
+        "right",
+        "variable",
+        "shift",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S57"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "value": {
+          "type": "gpr"
+        },
+        "count": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "value",
+        "count"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "bmi2_shift": "Source is the 64-bit SHRX value operation with shift count modulo 64 and unchanged source flags."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "shift-right-u64.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": []
+      }
+    },
+    {
+      "id": "trailing-zero-u64",
+      "kind": "rule",
+      "semantic": "nonzero trailing zero bit scan",
+      "keywords": [
+        "nonzero",
+        "trailing",
+        "zero",
+        "bit",
+        "scan",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S49"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "value": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "value"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "nonzero_input": "Every incoming path proves value is nonzero.",
+        "source_flags_dead": "Source BSF flags are dead on all successors or independently reconstructed."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "trailing-zero-u64.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": []
+      }
+    },
+    {
+      "id": "zero-high-u64",
+      "kind": "rule",
+      "semantic": "bzhi low bits mask",
+      "keywords": [
+        "bzhi",
+        "low",
+        "bits",
+        "mask",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S59"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "value": {
+          "type": "gpr"
+        },
+        "count": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "mask": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "value",
+        "count"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "index",
+        "mask"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bzhi_value": "Source uses BZHIQ: count low 8 bits selects retained low bits; indexes >= 64 preserve the full value.",
+        "source_flags_dead": "Source BZHI flags are dead on all successors or independently reconstructed."
+      },
+      "distinct": [
+        [
+          "index",
+          "mask",
+          "value",
+          "count",
+          "result"
+        ]
+      ],
+      "memory_effects": [],
+      "file": "zero-high-u64.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": []
+      }
+    },
+    {
+      "id": "increment-u32",
+      "kind": "rule",
+      "semantic": "non atomic memory increment uint32",
+      "keywords": [
+        "non",
+        "atomic",
+        "memory",
+        "increment",
+        "uint32",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S145"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "address": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "address"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "scratch"
+      ],
+      "flags": "preserve",
+      "conditions": {
+        "memory_u32": "address points to one readable and writable ordinary uint32. No atomic, MMIO or concurrency ordering requirement applies.",
+        "source_flags_dead": "All source ADDL/INCL flags are dead on successors or independently reconstructed."
+      },
+      "distinct": [
+        [
+          "address",
+          "scratch"
+        ]
+      ],
+      "memory_effects": [
+        "Read and write exactly 4 bytes at address with uint32 wrapping arithmetic."
+      ],
+      "file": "increment-u32.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": []
+      }
+    },
+    {
+      "id": "lz77-input-position",
+      "kind": "block",
+      "semantic": "lz77 input offset normalization",
+      "keywords": [
+        "lz77",
+        "input",
+        "offset",
+        "normalization",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S20",
+        "S21",
+        "S27"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "input": {
+          "type": "gpr"
+        },
+        "length": {
+          "type": "gpr"
+        },
+        "processed": {
+          "type": "gpr"
+        },
+        "offset": {
+          "type": "gpr"
+        },
+        "base": {
+          "type": "gpr"
+        },
+        "cursor": {
+          "type": "gpr"
+        },
+        "limit": {
+          "type": "gpr"
+        },
+        "delta": {
+          "type": "gpr"
+        },
+        "lookahead": {
+          "type": "uint",
+          "min": 0,
+          "max": 65535
+        }
+      },
+      "inputs": [
+        "input",
+        "length",
+        "processed",
+        "offset"
+      ],
+      "outputs": [
+        "base",
+        "cursor",
+        "limit"
+      ],
+      "clobbers": [
+        "delta"
+      ],
+      "flags": "preserve",
+      "conditions": {
+        "offset_contract": "processed and offset refer to the same stream position convention. Subsequent base+cursor accesses remain inside the original input allocation.",
+        "length_contract": "length is the logical input length and lookahead is the exact source-loop readable lookahead. Entry and exit checks handle short inputs.",
+        "source_flags_dead": "The flags produced by the source address arithmetic are dead at block exit or independently reconstructed."
+      },
+      "distinct": [
+        [
+          "input",
+          "length",
+          "processed",
+          "offset",
+          "base",
+          "cursor",
+          "limit",
+          "delta"
+        ]
+      ],
+      "memory_effects": [],
+      "file": "lz77-input-position.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": []
+      }
+    },
+    {
+      "id": "token-cursors",
+      "kind": "block",
+      "semantic": "token output cursors",
+      "keywords": [
+        "token",
+        "output",
+        "cursors",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S20"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "base": {
+          "type": "gpr"
+        },
+        "length": {
+          "type": "gpr"
+        },
+        "maximum": {
+          "type": "gpr"
+        },
+        "cursor": {
+          "type": "gpr"
+        },
+        "end": {
+          "type": "gpr"
+        },
+        "element_shift": {
+          "type": "uint",
+          "min": 0,
+          "max": 3
+        }
+      },
+      "inputs": [
+        "base",
+        "length",
+        "maximum"
+      ],
+      "outputs": [
+        "cursor",
+        "end"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "element_size": "The actual token size is 1 << element_shift bytes, verified from the project type layout.",
+        "token_bounds": "length and maximum use the caller contract, fit the backing array and leave any required multi-token headroom. The surrounding loop performs the original bounds checks."
+      },
+      "distinct": [
+        [
+          "base",
+          "length",
+          "maximum",
+          "cursor",
+          "end"
+        ]
+      ],
+      "memory_effects": [],
+      "file": "token-cursors.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": []
+      }
+    },
+    {
+      "id": "literal-token",
+      "kind": "block",
+      "semantic": "literal histogram token emission",
+      "keywords": [
+        "literal",
+        "histogram",
+        "token",
+        "emission",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S20",
+        "S145",
+        "S07"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "literal": {
+          "type": "gpr"
+        },
+        "histogram": {
+          "type": "gpr"
+        },
+        "cursor": {
+          "type": "gpr"
+        },
+        "address": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "tag": {
+          "type": "uint",
+          "min": 0,
+          "max": 4294967295
+        }
+      },
+      "inputs": [
+        "literal",
+        "histogram",
+        "cursor"
+      ],
+      "outputs": [
+        "cursor"
+      ],
+      "clobbers": [
+        "address",
+        "scratch"
+      ],
+      "flags": "preserve",
+      "conditions": {
+        "literal_range": "literal is an unsigned byte in [0,255].",
+        "histogram_layout": "histogram points to the first uint32 literal counter of the actual project structure, with at least 256 accessible entries.",
+        "token_space": "cursor has four writable bytes for the uint32 token, and tag matches the project literal-token encoding.",
+        "ordinary_state": "Histogram and token output are ordinary non-concurrent memory, with no harmful aliasing between counters and output.",
+        "source_flags_dead": "Source arithmetic flags are dead at block exit or independently reconstructed."
+      },
+      "distinct": [
+        [
+          "literal",
+          "histogram",
+          "cursor",
+          "address",
+          "scratch"
+        ]
+      ],
+      "memory_effects": [
+        "Read/write one uint32 histogram[literal], wrapping on overflow.",
+        "Write exactly one uint32 token at cursor and advance cursor by 4."
+      ],
+      "file": "literal-token.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": []
+      }
+    },
+    {
+      "id": "prefix-scalar",
+      "kind": "block",
+      "semantic": "bounded common prefix scalar",
+      "keywords": [
+        "bounded",
+        "common",
+        "prefix",
+        "scalar",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S49",
+        "S34"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "a": {
+          "type": "gpr"
+        },
+        "b": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "matched": {
+          "type": "gpr"
+        },
+        "left": {
+          "type": "gpr"
+        },
+        "right": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "a",
+        "b",
+        "n"
+      ],
+      "outputs": [
+        "matched"
+      ],
+      "clobbers": [
+        "left",
+        "right"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "read_bounds": "a and b each identify at least n readable bytes of ordinary memory, n is nonnegative and fits Go int. Overlapping read-only inputs are allowed.",
+        "prefix_result": "The caller needs the first differing byte index, or n when all n bytes match. Intermediate source vector masks and flags are dead or separately reconstructed."
+      },
+      "distinct": [
+        [
+          "a",
+          "b",
+          "n",
+          "matched",
+          "left",
+          "right"
+        ]
+      ],
+      "memory_effects": [
+        "Read only within a[0:n] and b[0:n]; zero length performs no loads."
+      ],
+      "file": "prefix-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": []
+      }
+    },
+    {
+      "id": "prefix-neon",
+      "kind": "block",
+      "semantic": "bounded common prefix neon",
+      "keywords": [
+        "bounded",
+        "common",
+        "prefix",
+        "neon",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "V14",
+        "V26",
+        "S49"
+      ],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "a": {
+          "type": "gpr"
+        },
+        "b": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "matched": {
+          "type": "gpr"
+        },
+        "left": {
+          "type": "gpr"
+        },
+        "right": {
+          "type": "gpr"
+        },
+        "address": {
+          "type": "gpr"
+        },
+        "remaining": {
+          "type": "gpr"
+        },
+        "vector_a": {
+          "type": "vector"
+        },
+        "vector_b": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "a",
+        "b",
+        "n"
+      ],
+      "outputs": [
+        "matched"
+      ],
+      "clobbers": [
+        "left",
+        "right",
+        "address",
+        "remaining",
+        "vector_a",
+        "vector_b"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "read_bounds": "a and b each identify at least n readable bytes of ordinary memory, n is nonnegative and fits Go int. Overlapping read-only inputs are allowed.",
+        "prefix_result": "The caller needs the first differing byte index, or n when all n bytes match. Intermediate source vector masks and flags are dead or separately reconstructed.",
+        "asimd_available": "The calling path supports Advanced SIMD (ASIMD)."
+      },
+      "distinct": [
+        [
+          "a",
+          "b",
+          "n",
+          "matched",
+          "left",
+          "right",
+          "address",
+          "remaining"
+        ],
+        [
+          "vector_a",
+          "vector_b"
+        ]
+      ],
+      "memory_effects": [
+        "Read only within a[0:n] and b[0:n]; 16-byte loads require at least 16 remaining bytes."
+      ],
+      "file": "prefix-neon.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": []
+      }
+    },
+    {
+      "id": "prefix-sve",
+      "kind": "block",
+      "semantic": "bounded common prefix sve",
+      "keywords": [
+        "bounded",
+        "common",
+        "prefix",
+        "sve",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "V14",
+        "V26",
+        "S49"
+      ],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "a": {
+          "type": "gpr"
+        },
+        "b": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "matched": {
+          "type": "gpr"
+        },
+        "left": {
+          "type": "gpr"
+        },
+        "right": {
+          "type": "gpr"
+        },
+        "vector_a": {
+          "type": "vector"
+        },
+        "vector_b": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "different": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "a",
+        "b",
+        "n"
+      ],
+      "outputs": [
+        "matched"
+      ],
+      "clobbers": [
+        "left",
+        "right",
+        "vector_a",
+        "vector_b",
+        "active",
+        "different"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "read_bounds": "a and b each identify at least n readable bytes of ordinary memory, n is nonnegative and fits Go int. Overlapping read-only inputs are allowed.",
+        "prefix_result": "The caller needs the first differing byte index, or n when all n bytes match. Intermediate source vector masks and flags are dead or separately reconstructed.",
+        "sve_available": "The entry path detects CPU/OS SVE support. The block uses current VL without assuming a fixed vector length."
+      },
+      "distinct": [
+        [
+          "a",
+          "b",
+          "n",
+          "matched",
+          "left",
+          "right"
+        ],
+        [
+          "vector_a",
+          "vector_b"
+        ],
+        [
+          "active",
+          "different"
+        ]
+      ],
+      "memory_effects": [
+        "Predicated reads within a[0:n] and b[0:n], followed by bounded byte scanning only in the first unequal vector."
+      ],
+      "file": "prefix-sve.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": []
+      }
+    }
+  ]
+}

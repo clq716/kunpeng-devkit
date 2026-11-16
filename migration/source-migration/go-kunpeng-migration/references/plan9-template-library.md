@@ -22,6 +22,10 @@ python3 "$SKILL_DIR/scripts/plan9_templates.py" validate
 
 模板 `min_go` 表示预期兼容边界，历史证据仅覆盖所记录环境。未传工具链/特性过滤或没有该环境证据时，不得将返回条目当作已适用。`--toolchain-flavor` 可筛选发行方；上游模板不等于已在厂商工具链验证。输入/输出适配仍保留项目原有 amd64 实现和命名。
 
+## 未命中整函数模板
+
+阶段 4 通过 [映射语料接入说明](../source-migration-scan/references/plan9-corpus-integration.md) 检索源操作及其成立条件，再按 [指令规则与代码块](plan9-block-library.md) 组合完整候选。块通过 `corpus_ids` 关联原语料，参数绑定、活跃值、flags、内存访问和分支出口由模型按完整函数核对。现有整函数候选和新增组合候选共享 `auto` 探测、第三阶段 WORD 授权和编码核验。未覆盖形式继续由模型实现并验证。
+
 ## 阶段 3 授权接口
 
 主编排将真实用户决定写入现有 `user_decisions.txt`。普通 Plan 9 WORD 另存机器可读 `reports/plan9_decisions.json`，便于生成器核对范围：
@@ -68,7 +72,7 @@ python3 "$SKILL_DIR/scripts/plan9_templates.py" instantiate bytes-equal-sve \
 
 从项目的实际 arm64 构建环境运行，保留已有的 `GOEXPERIMENT` 和 `GOARM64`。逐个用 `--asmflag=ARG` 传入目标包实际生效的汇编参数，包括 `GOFLAGS -asmflags` 中命中该包的规则，以及模板会用到的构建系统生成宏和头文件目录。比如 `-I include` 应传 `--asmflag=-I --asmflag=include`。`--build-cwd` 是汇编器的工作目录，通常为包目录，默认是当前目录。依赖 `-toolexec` 改写工具调用的构建需要按项目流程单独核验。单独探测已有的 Plan 9 样例可使用 `probe --go "$PROJECT_GO" --sample "$WORK_DIR/build/sve-capability.s" --phase 4`，并传入同样的目录和汇编参数。
 
-`auto` 尝试已适配的 `go-simd` 和 `go-openeuler` 方言，或通过 `--sve-dialect` 指定其中一种。工具先汇编不带 SVE 指令的对照，再汇编完整候选，并按源行核对 SVE 机器码。探测直接使用 Go 汇编器和模板映射中的参考编码，助记符路径无需 LLVM 或 Clang。
+`auto` 尝试已适配的 `go-simd` 和 `go-openeuler` 方言，或通过 `--sve-dialect` 指定其中一种。工具先汇编不带 SVE 指令的对照，再汇编完整候选，并按源行核对 SVE 机器码。内置整函数模板的固定形式使用已保存的参考编码。参数化代码块的新寄存器绑定使用可信编码器生成独立参考，详见 [代码块生成](plan9-block-library.md#复用-auto-和项目工具链)。
 
 | 探测结果 | `auto` 行为 |
 |---|---|
