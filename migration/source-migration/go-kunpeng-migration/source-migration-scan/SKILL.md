@@ -1,6 +1,6 @@
 ---
 name: source-migration-scan
-description: Go 鲲鹏迁移的源码迁移扫描子 Skill。作为 go-kunpeng-migration 阶段 4 被调用，或用户需要对 Go 项目执行鲲鹏 DevKit 扫描、处理 Go 汇编 x86 指令、CGO 中的 x86 代码、补全 build tags 或适配 arm64 构建配置时使用。负责先生成并分析 DevKit 扫描报告，再依据报告完成架构相关源码和构建系统改造。不负责通用环境准备、依赖兼容性分析和最终编译验证。
+description: Go 鲲鹏迁移的源码迁移扫描子 Skill。作为 go-kunpeng-migration 阶段 4 被调用，或用户需要对 Go 项目执行鲲鹏 DevKit 扫描、处理 Go 汇编 x86 指令、CGO 中的 x86 代码、补全 build tags 、适配 arm64 构建配置，或优化已有 arm64 热点时使用。负责先生成并分析 DevKit 扫描报告，再依据报告完成架构相关源码和构建系统改造。不负责通用环境准备、依赖兼容性分析和最终编译验证。
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit
@@ -8,7 +8,7 @@ metadata:
 
 # 阶段 4：源码迁移扫描与适配
 
-本文档描述如何运行华为鲲鹏 DevKit 对 Go 源码进行 x86 兼容性扫描，以及如何根据扫描报告对源码进行架构适配修改。
+本文档描述如何运行华为鲲鹏 DevKit 对 Go 源码进行 x86 兼容性扫描，以及如何根据扫描报告、已确认目标和阶段 5 性能证据进行架构适配与 920B 热点优化。
 
 > **范围说明**：本文档涵盖 DevKit 工具调用（`-s go`）、Go 汇编迁移、CGO 中 x86 代码适配、build tags 补全、平台特定代码处理，以及构建系统配置的架构适配。
 
@@ -33,7 +33,7 @@ find /opt /usr/local -name "devkit" -maxdepth 8 -type f 2>/dev/null | head -3
 <devkit路径> --version
 ```
 
-若上述均未找到，**不得跳过扫描**，**必须**向用户提问让其决策如何处理：
+若上述均未找到，**不得跳过扫描**。复用阶段 3 已确认的工具准备方案；无授权时登记新增事项并返回主控阶段 3，集中询问：
 
 ```
 question: "未在系统中检测到 DevKit，如何继续阶段 4 扫描？"
@@ -45,13 +45,13 @@ options:
 
 按用户选择处理：
 
-- **provide_path**：用户给出路径后，将其作为 `DEVKIT` 继续后续步骤；若该路径 `--version` 仍失败，回到本提问
+- **provide_path**：用户给出路径后，将其作为 `DEVKIT` 继续后续步骤；若该路径 `--version` 仍失败，返回阶段 3 补充确认
 - **download**：由 agent 执行 DevKit 下载安装逻辑（详见下方 4.1.1.1），安装完成后继续后续步骤
 - **abort**：终止阶段 4，不进入 4.2
 
 #### 4.1.1.1 自动下载安装 DevKit
 
-用户选择 `download` 时，agent **必须读取文件** `references/devkit-download.md` 按其中步骤执行：从华为云镜像站动态匹配最新 `DevKit-CLI-*-Linux-Kunpeng.tar.gz`，下载解压并验证 `--version`，最终将路径赋值给 `DEVKIT` 变量供 4.1.2 使用。失败时回到 4.1.1 提问。
+用户选择 `download` 时，agent **必须读取文件** `references/devkit-download.md` 按其中步骤执行：从华为云镜像站动态匹配最新 `DevKit-CLI-*-Linux-Kunpeng.tar.gz`，下载解压并验证 `--version`，最终将路径赋值给 `DEVKIT` 变量供 4.1.2 使用。失败且超出既有授权时返回主控阶段 3 补充确认。
 
 ### 4.1.2 确认扫描参数
 
@@ -83,7 +83,7 @@ $DEVKIT porting src-mig \
 
 > `-s go` 指定扫描 Go 源码类型。`-r all` 表示扫描所有问题类型。
 
-> **扫描命令调不起来时**：若 `$DEVKIT porting src-mig` 无法启动，视为已定位的 DevKit 包损坏或架构不符，不要反复重试扫描——回到 4.1.1.1 重新下载安装后再回本步重试；重下仍失败则回 4.1.1 向用户提问。
+> **扫描命令调不起来时**：若 `$DEVKIT porting src-mig` 无法启动，视为已定位的 DevKit 包损坏或架构不符，不要反复重试扫描——回到 4.1.1.1 重新下载安装后再回本步重试；重下仍失败则将新事项交主控阶段 3 集中确认。
 
 ### 4.1.4 读取并汇总扫描报告
 
@@ -101,14 +101,14 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 
 | DevKit 问题修改级别 | 修改策略 |
 |---------------------|---------|
-| 规则项（Rule） | **必须**采用 DevKit 扫描报告中的建议进行修改，不可跳过 |
+| 规则项（Rule） | **必须**解决报告揭示的架构问题；实现还须符合项目版本、语义和性能目标，建议不能替代核验 |
 | 建议项（Suggestion） | 参考 DevKit 扫描报告中的建议进行修改，酌情执行 |
 
 **Go 项目报告中常见问题类型及对应修改级别**：
 
 | 问题类型 | 修改级别 | 说明 |
 |----------|---------|------|
-| Go 汇编中使用 x86 专属指令 | **Rule（必须）** | 需为 arm64 提供等价汇编实现或纯 Go 替代 |
+| Go 汇编中使用 x86 专属指令 | **Rule（必须）** | 优先 SVE／NEON／其他等价 arm64 汇编，前述不能满足后才考虑已确认的纯 Go 回退 |
 | CGO 代码中使用 x86 intrinsics（`_mm*` 等） | **Rule（必须）** | 必须用 NEON 替代或架构宏隔离 |
 | CGO 代码中使用 x86 内联汇编 | **Rule（必须）** | 必须用 ARM 等价指令或 GCC 内置函数替代 |
 | CGO 代码引用 x86 专属头文件 | **Rule（必须）** | 必须用架构条件编译保护 |
@@ -118,7 +118,7 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 
 ## 4.2 源码/构建适配修改
 
-扫描完成后，按以下顺序进行源码与构建配置适配。所有修改须遵循**双架构兼容**原则：修改后 x86 和 kunpeng 均能正常编译，不删除任何原有的 x86 实现。
+扫描完成后，按以下顺序进行源码与构建配置适配，并处理阶段 2/5 已登记的 arm64 性能热点。报告没有 x86 问题不关闭优化入口；没有 profile 时先建立基线，阶段 5 采样后返回本节。涉及新决策的告知统一交主控阶段 3。所有修改须遵循**双架构兼容**原则：修改后 x86 和 kunpeng 均能正常编译，不删除任何原有的 x86 实现。
 
 **先按来源分流（仅在命中时执行）**：核对阶段 2 报告，发现独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，必须读取 [Native 迁移参考](references/native-loader-migration.md) §2～§4。独立 C/C++（含 Native 生成链的非生成源码）限域委托 `cpp-kunpeng-migration`；对 Sonic Native 仅识别是否存在及原 JIT/SL 模式，用于 `asm2arm_tool` 参数选择，所有阶段及委托子任务均不得分析生成的 Native 代码具体逻辑。按固定提交获取工具，所有 Native 产物仅由 `asm2arm_tool` 按原模式生成并集成。Native 以 NEON 保底；当前 CPU 支持 SVE 时，额外使用配套 SVE 输入和 `--features=+sve` 参数生成 SVE，后续同时保留 NEON/SVE 两条路线；运行时该 SVE 产物已生成且 CPU 支持全部所需特性才选择 SVE，否则选择 NEON。来源不明、必需输入或工具缺失时记录阻塞，不把生成物转交手写 Plan9 或 CGO 流程。
 
@@ -127,7 +127,7 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 下列既有 CGO 与手写 Plan9 方法继续用于原有范围；Native 生成链不继承其中的纯 Go 替代或 CGO `SIMD_STRATEGY=disable` 决策，不擅自互换 JIT/SL。委托范围、实际 Native 改造、生成链与模式、重新生成命令及产物、集成与分发变更和未解决项按专用参考记入现有 `fix_history.txt` / `source_changes.txt`，供阶段 5 按来源排错、阶段 6 条件汇总。
 
 > **修改顺序**：
-> 1. 4.2.0-prelude（确定 SIMD/CGO 替代策略）— 须最先完成，读取阶段 2 用户决策
+> 1. 存在 Go 文件内 CGO 时，先执行 4.2.0-prelude 读取阶段 3 的 SIMD/CGO 决策；没有该类代码时标记不适用，不新增 CGO 确认
 > 2. 4.2.1（arm64 构建配置）— 编译前必做基础配置
 > 3. 4.2.2 ~ 4.2.7 按 DevKit 扫描报告逐条处理源码问题（Rule 级别优先）
 
@@ -135,7 +135,7 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 
 ### 4.2.0-prelude 确定 SIMD / CGO 替代策略
 
-> **本节须最先执行**：从阶段 3 写入的 `$WORK_DIR/reports/user_decisions.txt` 读取用户对 CGO 中 x86 intrinsics/汇编的替代决策。
+> **仅存在 Go 文件内 CGO 时执行本节**；普通 Plan 9 与 Native 不因缺少 CGO 策略而阻塞。从阶段 3 写入的 `$WORK_DIR/reports/user_decisions.txt` 读取用户对 CGO 中 x86 intrinsics/汇编的替代决策。
 
 读取并解析用户决策文件：
 
@@ -145,13 +145,13 @@ cat $WORK_DIR/reports/user_decisions.txt
 
 按用户选择确定策略变量：
 
-| 决策维度 | 阶段 2 用户选项 | 策略变量取值 | 后续执行路径 |
+| 决策维度 | 阶段 3 用户选项 | 策略变量取值 | 后续执行路径 |
 |---------|---------------|------------|-----------|
 | CGO intrinsics 替代 | 使用 NEON 替代 | `SIMD_STRATEGY=neon` | 4.2.3 鲲鹏侧引入 `<arm_neon.h>` 并手写 NEON 实现 |
 | CGO intrinsics 替代 | 使用鲲鹏加速库 KSL | `SIMD_STRATEGY=ksl` | 4.2.3 鲲鹏侧引入 `<avx2ki.h>` 兼容层 |
 | CGO intrinsics 替代 | 禁用 | `SIMD_STRATEGY=disable` | 4.2.3 策略 C（整体禁用该功能） |
 
-> **未读取到决策时的兜底**：若 `user_decisions.txt` 中缺失对应决策项，**必须向用户提问**确认替代方案，不得自行假定。
+> **未读取到决策时的兜底**：若 `user_decisions.txt` 中缺失对应决策项，登记缺失事项并返回主控阶段 3 确认，不在本阶段自行提问或假定。
 
 ***
 
@@ -161,24 +161,24 @@ cat $WORK_DIR/reports/user_decisions.txt
 
 #### go mod（Go 原生）
 
-Go 原生支持 arm64 编译，通常无需修改 go.mod。但需确保编译时设置正确的环境变量：
+Go 原生支持 arm64 编译，通常无需修改 go.mod。`PROJECT_GO` 是阶段 1 锁定的项目工具链绝对路径，构建系统也传入同一路径或等价的锁定 SDK；适用时设 `GOTOOLCHAIN=local`，不调用环境里另一个 Go。设置正确的环境变量：
 
 ```bash
 # ARM 原生编译（在鲲鹏服务器上）
-CGO_ENABLED=1 go build -o <output> ./...
+CGO_ENABLED=1 "$PROJECT_GO" build -o <output> ./...
 
 # 交叉编译（在 x86 上编译 arm64）
-CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build -o <output> ./...
+CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc "$PROJECT_GO" build -o <output> ./...
 
 # 纯 Go 交叉编译（无 CGO）
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o <output> ./...
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 "$PROJECT_GO" build -o <output> ./...
 ```
 
 > **makefile 中的编译命令**：如果项目使用 Makefile 封装 go build，需确保 Makefile 中的编译命令支持 arm64 目标：
 > ```makefile
 > # Makefile 示例
 > build-arm64:
->     CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app-arm64 ./cmd/app
+>     CGO_ENABLED=1 GOOS=linux GOARCH=arm64 "$(PROJECT_GO)" build -o bin/app-arm64 ./cmd/app
 > ```
 
 #### Bazel（rules_go）
@@ -196,7 +196,7 @@ build:linux_arm64_cgo --define=CGO_ENABLED=1
 
 #### Blade
 
-确保 Blade 版本 >= 3.0 以支持 arm64。在 BUILD 文件中：
+根据阶段 1 实际兼容结论选择 Blade，不因本例升级项目工具链。在 BUILD 文件中：
 
 ```python
 go_binary(
@@ -211,82 +211,28 @@ go_binary(
 
 ***
 
-### 4.2.2 处理 Go 汇编文件（Rule 级别）
+### 4.2.2 普通 Plan 9 迁移与已有 arm64 热点优化
 
-> **Rule（必须）**：Go 汇编文件（`*.s`）是平台特定的，使用 x86 专属指令的汇编文件必须为 arm64 提供等价实现。
+**来源先行**：根据生成配置和绑定记录区分普通 Plan 9 与 Native；Native 的静态 `.s` 仍只走 [Native 参考](references/native-loader-migration.md) 的 `asm2arm_tool`，不能送入下述模板、编码或人工改写流程。
 
-**问题定位**：DevKit 报告给出了使用 x86 专属指令的汇编文件路径和行号。
+#### 4.2.2.1 选择与实施
 
-#### 4.2.2.1 Go 汇编迁移方法
+1. 扫描完成后读取阶段 3 的作用范围、实现优先级及 WORD 条件授权；不继承 CGO 策略。缺失或超范围的项交主控阶段 3 增量确认，其余独立项可继续。
+2. 按需读取 [Plan 9 ABI 与迁移参考](references/go-plan9-asm-amd64-to-arm64-reference.md)、[版本能力](../references/go-version-capabilities.md)、[模板库](../references/plan9-template-library.md)。先加载索引，精确匹配后只读取相关模板与契约。
+3. 使用函数语义和前后置条件检索，筛选项目实际 Go 工具链、ABI、ISA、输入与向量长度条件。有 SVE 时优先尝试 SVE，再比较 NEON／其他 arm64 汇编；小输入可依据实测选择更快的路径。模板历史结果不替代当前项目验证。
+4. 模板命中则实例化并适配项目声明/命名；不命中或不满足条件时，由模型分析完整算法、调用关系、栈和重定位。外部调用、非叶函数、复杂帧均在范围内，不因工具或模板不足而自动转纯 Go。
+5. 对命中的 SVE 模板使用 `--encoding auto`，传入阶段 1 锁定的 Go 工具链和该包实际的汇编参数。生成器在项目外探测模板所需指令和操作数，验证通过则输出原生 Plan 9 助记符。只有确认缺少指令支持且阶段 3 授权覆盖时，才由固定编码器生成 WORD。方言映射或探针出错时先核对诊断。保持调用、符号引用和栈变化对 Go 工具链可见。
+6. 保留 amd64 接口和实现，为 arm64 接入 CPU 特性分派。SVE 未选中时初始化不得提前执行专属指令；默认复用已有 CPU 检测，新增依赖必须兼容原 Go 版本。阶段 5 比较基线与候选，包含分派开销。
+7. 纯 Go 可作为正确性参考；只有以上汇编路线不能满足要求、且阶段 3 已确认回退时才作为迁移实现。浮点默认保持源契约，改变归约顺序或 FMA 语义需确认。
 
-**按需必读（阶段 4）**：报告或源码核查发现待迁移的 amd64 Go 手写 Plan9 汇编（如 `TEXT ... (SB)`、`*_amd64.s`）时，选择方案或改写前**必须读取** [Go Plan9 汇编迁移参考](references/go-plan9-asm-amd64-to-arm64-reference.md)。实际路径为 `$SKILL_DIR/source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 指本子 Skill 上一级的 `go-kunpeng-migration` 目录，不是项目目录。阶段 5 反馈需补充技术核查的汇编问题时，也回到本节读取对应内容并更新改造记录。
+没有已有性能证据的 arm64 热点先保留可运行基线，交阶段 5 采样后返回本节。完成记录包含来源分类、签名、模板/工具版本、输入摘要、采用的编码方式、授权范围、文件和对应验证计划；生成成功不代表性能验收。
 
-- 先读取适用范围、§1～§3、§9；手写 arm64 时按 ABI/原子/向量/syscall 场景读取 §4～§6。两种方案均须读取 §7～§8：本阶段完成适配与静态风险核查，记录验证计划；最终双架构编译、运行、专项与性能验证由阶段 5 执行。
-- 先从 `$WORK_DIR/reports/user_decisions.txt` 读取逐项 Go 汇编决策；缺失则回到用户确认流程，不自行假定，不继承 CGO 的 `SIMD_STRATEGY`。用户已确认的方案优先于下方通用建议。
-- 纯 Go 替代仍保留 amd64 能力，并隔离函数声明和实现，避免重复定义。记录文件/函数、方案、风险和验证要求到 `$WORK_DIR/reports/fix_history.txt`，供阶段 5 使用。
-- 仅凭 `.s` 后缀不能判断类型；CGO 的 GNU/GAS 汇编、C 内联汇编、编译器生成汇编不适用该参考。无相关问题时不加载。
-- 仍须遵循“扫描完成 → 读取用户决策和相关参考 → 源码适配”的顺序；参考不替代扫描、确认或目标机验证。
+#### 4.2.2.2 版本、构建约束与验证交接
 
-**方法一：创建 arm64 对应的汇编文件**
-
-Go 汇编文件通常通过文件名后缀区分架构（如 `foo_amd64.s` / `foo_arm64.s`）。需为每个 amd64 汇编文件创建对应的 arm64 版本：
-
-```
-# 原有文件
-src/math/byteswap_amd64.s   // x86 汇编实现
-
-# 需新增
-src/math/byteswap_arm64.s   // ARM 汇编实现
-```
-
-**禁止机械映射指令**：Go 汇编语法不是 GAS；标量位计数不能直接替换为向量计数，原子与屏障须按内存序实现，LSE 等可选指令须核对 CPU 支持和回退。详见共享参考 §2。
-
-**方法二：使用纯 Go 替代**
-
-如果汇编仅用于性能优化，可用纯 Go 实现替代（性能可能下降但保证正确性）：
-
-```go
-// 原有：使用汇编的 byteswap
-// src/math/byteswap_amd64.s
-
-// 替代：纯 Go 实现（跨平台，无需汇编）
-// src/math/byteswap_arm64.go
-//go:build arm64
-
-package math
-
-func Bswap32(v uint32) uint32 {
-    return v<<24 | v>>24 | (v&0xFF00)<<8 | (v&0xFF0000)>>8
-}
-
-func Bswap64(v uint64) uint64 {
-    return uint64(Bswap32(uint32(v)))<<32 | uint64(Bswap32(uint32(v>>32)))
-}
-```
-
-> **迁移建议**：未确认方案时优先推荐纯 Go 替代；执行时遵循阶段 3 的逐项用户决策。上例仅在 arm64 编译，原 amd64 汇编函数的无函数体声明需限制为 amd64，避免与 arm64 的 Go 函数体重复声明。仅在性能关键路径且用户选择手写汇编时使用方法一。
-
-#### 4.2.2.2 确保 build tags 正确
-
-每个架构特定的汇编文件必须有正确的 build tags：
-
-```
-// src/math/byteswap_amd64.s
-//go:build amd64
-
-#include "textflag.h"
-
-// 汇编实现...
-```
-
-```
-// src/math/byteswap_arm64.s
-//go:build arm64
-
-#include "textflag.h"
-
-// ARM 汇编实现...
-```
+- 保持项目 Go 版本和发行方；对 Go 1.16 等旧版，保留有效的 `// +build`，需要双版本兼容时与 `//go:build` 表达同一约束。文件后缀仍须以 `_arm64.go` / `_arm64.s` 或 `_amd64.go` / `_amd64.s` 结尾。
+- ABI0 参数/返回区、专用寄存器、栈增长、GC 指针信息及外部调用按项目工具链验证。不能复制编译器 `<ABIInternal>` 输出充当普通包汇编。
+- 普通模板或编码工具无法处理某一形式时，由模型生成适当的 Plan 9 结构、包装或重定位；不可用数值 WORD 隐藏未解决的栈/调用元数据，也不因复杂度停止分析。
+- 阶段 4 记录静态核查及待执行用例；阶段 5 负责实际版本的双架构编译、差分、边界、调用/runtime 和性能验证。未执行的检查明确标记待验证。
 
 ***
 
@@ -319,24 +265,28 @@ package cgo
 void simd_add(float* a, float* b, float* c, int n) {
     // x86 AVX 实现
     __m256 va, vb, vc;
-    for (int i = 0; i < n; i += 8) {
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
         va = _mm256_loadu_ps(a + i);
         vb = _mm256_loadu_ps(b + i);
         vc = _mm256_add_ps(va, vb);
         _mm256_storeu_ps(c + i, vc);
     }
+    for (; i < n; i++) c[i] = a[i] + b[i];
 }
 #elif defined(__aarch64__)
 #include <arm_neon.h>
 void simd_add(float* a, float* b, float* c, int n) {
     // ARM NEON 实现
     float32x4_t va, vb, vc;
-    for (int i = 0; i < n; i += 4) {
+    int i = 0;
+    for (; i + 4 <= n; i += 4) {
         va = vld1q_f32(a + i);
         vb = vld1q_f32(b + i);
         vc = vaddq_f32(va, vb);
         vst1q_f32(c + i, vc);
     }
+    for (; i < n; i++) c[i] = a[i] + b[i];
 }
 #else
 // 标量退化实现
@@ -384,27 +334,7 @@ import "C"
 1. **检查文件内容是否架构相关**：如果文件内容是纯 Go 且无平台假设，移除 build tags 即可跨平台
 2. **如果是架构相关的实现**：创建对应的 arm64 版本文件
 
-```go
-// 原有：src/arch/cache_amd64.go
-//go:build amd64
-
-package arch
-
-func CacheLineSize() int {
-    return 64 // x86 cache line
-}
-```
-
-```go
-// 新增：src/arch/cache_arm64.go
-//go:build arm64
-
-package arch
-
-func CacheLineSize() int {
-    return 128 // 鲲鹏 cache line（实际值需查询鲲鹏处理器规格）
-}
-```
+缓存行等硬件常量复用项目实际检测或已确认的 920B 规格，不把某一型号的数值推广到全部 arm64。保持同一导出接口并隔离架构实现。
 
 ***
 
@@ -485,9 +415,9 @@ git -C $PROJECT_ROOT diff --stat 2>/dev/null \
 
 **Rule 级别（必须完成）：**
 
-- [ ] **4.2.0-prelude** 已读取 `user_decisions.txt` 并确定 `SIMD_STRATEGY`（neon/ksl/disable）
+- [ ] **4.2.0-prelude** 存在 Go 文件内 CGO 时已读取相应决定并确定 `SIMD_STRATEGY`；不存在则标记不适用
 - [ ] **4.2.1** arm64 构建配置已添加（go mod 环境变量 / Bazel 配置段 / Blade 版本）
-- [ ] **4.2.2** 所有 Go 汇编文件的 x86 专属指令已处理（创建 arm64 版本或纯 Go 替代）
+- [ ] **4.2.2** 已按来源分流处理普通 Plan 9 与已有 arm64 热点；SVE／NEON／其他候选、WORD 授权和必要回退均有记录
 - [ ] **4.2.3** 所有 CGO 代码中的 x86 intrinsics 已按 `SIMD_STRATEGY` 处理（NEON 替代 / avx2ki 兼容层 / 禁用）
 - [ ] **4.2.4** 所有 CGO 代码中的 x86 内联汇编已用 ARM 等价或 GCC 内置函数替代
 
@@ -500,6 +430,6 @@ git -C $PROJECT_ROOT diff --stat 2>/dev/null \
 **通用完整性检查：**
 
 - [ ] 残留检查通过（`grep` 无遗漏的未保护 x86 代码）
-- [ ] 修改清单已记录到 `$WORK_DIR/reports/source_changes.txt`
+- [ ] 修改清单、实际 Go 工具链、模板 ID/版本、生成参数、WORD 作用范围和验证计划已记录到 `$WORK_DIR/reports/source_changes.txt`
 - [ ] 实际发生 Native 变更时，已记录源头风格、原 JIT/SL 模式、NEON/按需 SVE 的改造、重新生成和集成证据
 - [ ] 确认所有修改中 x86 代码路径未被删除（最小侵入原则）

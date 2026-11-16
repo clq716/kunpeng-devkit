@@ -2,7 +2,7 @@
 
 > 本文件是「查到分支 → 用户确认 → 切换并校验」闭环的写入端与切换端，描述阶段 3 中的两个连续动作：
 > 1. **阶段 3 登记与确认**：用户确认某依赖的 ARM 适配分支后，按**依赖库**将其登记到 `$WORK_DIR/kunpeng_confirmed.md`（仅写清单文件），再就每个待切换依赖**逐项经用户确认**
-> 2. **阶段 3 末尾切换**：确认通过后，立即把构建配置里这些依赖的分支 / commit / URL / Go 版本约束替换为清单记录的 ARM 版本，并做基础校验，让项目在进入阶段 4（源码迁移扫描）前就已是 ARM 版本
+> 2. **阶段 3 末尾切换**：确认通过后，立即把构建配置里这些依赖的分支 / commit / URL 切换为已确认且兼容项目 Go 的 ARM 版本，保持项目 `go`/`toolchain` 声明与实际工具链不变，并做基础校验，让项目在进入阶段 4（源码迁移扫描）前就已是 ARM 版本
 >
 > 切换放在阶段 3 末尾（而非阶段 4）的原因：用户刚确认完、信息最全时顺手切掉，避免拖到阶段 4 与源码适配交织；阶段 4 因此可专注源码迁移扫描与适配。
 
@@ -92,7 +92,7 @@ options:
   - "不切换（保持现状）"
 ```
 
-确认后，按构建系统执行切换：
+确认后，按构建系统执行切换。切换前静态核对候选依赖的 Go 要求与项目锁定工具链；历史 ARM 记录不能授权升级 Go。冲突返回阶段 3 选择兼容依赖/适配方案。保存本次切换前的相关文件副本，保留用户已有修改；后续校验和整理均使用 `PROJECT_GO`，不调用浮动最新依赖。
 
 #### go mod 项目：replace 指令切换
 
@@ -106,7 +106,9 @@ cd $PROJECT_ROOT
 # 方式二：replace 到特定 commit（需先 fetch）
 #   replace github.com/myorg/private-lib v1.0.0 => github.com/myorg/private-lib v1.0.1-arm64
 
-go mod tidy  # 整理依赖
+# 确有依赖整理需要时，使用项目已锁定工具链
+GOTOOLCHAIN=local "$PROJECT_GO" mod tidy
+# 检查 go.mod/go.sum 差异：不得提升 go/toolchain 或引入超出确认范围的版本
 ```
 
 #### Bazel 项目：WORKSPACE 切换
@@ -151,7 +153,8 @@ cd $PROJECT_ROOT
 进入阶段 4 前校验清单：
 
 - [ ] 待切换清单中每个依赖，对应的 ARM 分支/路径/URL 在项目里**确实存在**
-- [ ] go mod：`go mod verify` 通过，`go build` 可解析所有依赖
+- [ ] go mod：已核对 require/replace 的目标与 Go 版本要求；适用时使用锁定工具链执行 `go mod verify`。阶段 3 不为校验执行项目构建，编译留阶段 5
+- [ ] 项目 Go 版本/发行方、`go`/`toolchain` 声明保持不变，依赖和构建工具没有隐式切换 SDK
 - [ ] Bazel：`WORKSPACE` 当前内容来自 `WORKSPACE_arm`（`diff WORKSPACE WORKSPACE_arm` 应无差异）
 - [ ] CGO 依赖的 C 库：`file /path/to/lib*.so` 输出含 `aarch64`
 - [ ] 对阶段 3 中用户回复「禁用该模块」的依赖，对应的构建目标已被注释/移除
@@ -163,15 +166,6 @@ cd $PROJECT_ROOT
 
 ## 失败回滚
 
-```bash
-# go mod
-git -C $PROJECT_ROOT checkout -- go.mod go.sum
+只恢复本次切换前保存的相关文件/变更，先核对没有后续修改；不能用 `git checkout --` 把用户原有未提交改动一并抹掉。存在冲突则保留记录，交主编排回到阶段 3。不能通过回滚、重新整理依赖或替换构建 SDK 改变项目 Go 版本。
 
-# Bazel
-[ -f WORKSPACE.x86_backup ] && cp WORKSPACE.x86_backup WORKSPACE
-
-# Make/Blade
-git -C $PROJECT_ROOT checkout -- Makefile BUILD
-```
-
-回滚后将失败原因记录到 `$WORK_DIR/reports/switch_failures.txt`，再回到阶段 2 重新分析。
+回滚后将失败原因记录到 `$WORK_DIR/reports/switch_failures.txt`，按需要补充静态证据并回到阶段 3 增量决策，不重复询问已确认项。

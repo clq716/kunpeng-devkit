@@ -1,0 +1,100 @@
+# 普通 Plan 9 模板检索、实例化与验证
+
+阶段 2 可只读检索索引；阶段 4 完成扫描与阶段 3 确认后才探测/生成；阶段 5 验证并根据性能返回阶段 4。模板库仅处理普通 Plan 9，Native（包括 `asm2arm_tool` 生成的 `.s`）不得进入此工具。复杂函数和未命中功能仍由模型分析迁移，下面工具的机械处理边界不限制整个 Skill 的迁移范围。
+
+## 资源与检索
+
+- [语义索引](../assets/plan9-arm64/index.json)：签名、语义、关键词、Go 范围/发行方、ABI、ISA、VL、前置条件、寄存器及验证摘要。
+- 内置索引的 `files` 指向 `.s.tmpl` 和 `.go.tmpl`，用于生成汇编和 Go 接口。`{{PACKAGE}}` 和 `{{FUNCTION}}` 用于命名。实例化后按目标项目签名和调用契约接入。
+- [检索/生成工具](../scripts/plan9_templates.py)：Python 3 标准库实现；`search` 不生成文件，`validate` 只检查库结构，`probe` 核实实际工具链，`instantiate` 生成候选包及来源清单。
+- 初始功能覆盖字节相等/比较/查找/计数、AND/OR/XOR、位计数、32/64 位字节序、整数归约、浮点点积；结构样例覆盖 ABI0、非叶 Go 调用、符号/重定位、常量与尾部。每个功能仅提供实际有价值的变体，未提供的变体由模型补充。
+
+检索按语义、输入输出契约及实际工具链/ISA/ABI 条件筛选。查询结果是候选；签名字符串匹配和关键词相关不证明语义相同，必须核对 nil、重叠、边界、数值及调用契约。精确命中后只读取相关模板与知识卡；近似命中可参考，未命中继续模型分析，不转为纯 Go 默认路线。
+
+示例中的 `SKILL_DIR` 是本主 Skill 根目录，`PROJECT_GO_VERSION` 来自原项目工具链。只读搜索可用于阶段 2；可用特性重复传 `--feature`，不要把目标名称当成实际检测结果：
+
+```bash
+python3 "$SKILL_DIR/scripts/plan9_templates.py" search bytes-equal \
+  --phase 2 --route plan9 --go-version "$PROJECT_GO_VERSION" \
+  --abi ABI0 --feature asimd --feature sve
+python3 "$SKILL_DIR/scripts/plan9_templates.py" validate
+```
+
+模板 `min_go` 表示预期兼容边界，历史证据仅覆盖所记录环境。未传工具链/特性过滤或没有该环境证据时，不得将返回条目当作已适用。`--toolchain-flavor` 可筛选发行方；上游模板不等于已在厂商工具链验证。输入/输出适配仍保留项目原有 amd64 实现和命名。
+
+## 阶段 3 授权接口
+
+主编排将真实用户决定写入现有 `user_decisions.txt`。普通 Plan 9 WORD 另存机器可读 `reports/plan9_decisions.json`，便于生成器核对范围：
+
+```json
+{
+  "stage": 3,
+  "word": {
+    "allowed": true,
+    "scopes": ["example/module:byte-kernels"]
+  }
+}
+```
+
+这是字段示例，不是已取得授权。只有收到真实肯定答复才能写 `allowed: true`；`scopes` 使用第三阶段展示的模块/函数组标识，精确匹配，不使用通配符扩大授权。原始决定还记录允许编码工具、触发条件和拒绝后的路线。生成器只校验文件契约，主编排负责将其与实际用户决定及源码来源核对。
+
+阶段 4/5 命中已有范围直接继续；新范围、新工具或新的语义取舍写 `stage_3_additional_pending_items.md` 并返回主控阶段 3。拒绝/缺少 WORD 授权时不能生成 WORD、换名绕过或升级项目 Go；在已有 NEON/其他授权范围内继续或标记缺口。此文件不授权 Native 转入普通 Plan 9。
+
+## 实例化与 SVE 编码
+
+非 SVE 示例：
+
+```bash
+python3 "$SKILL_DIR/scripts/plan9_templates.py" instantiate words-reverse64-neon \
+  --phase 4 --route plan9 --package migrationprobe --function Reverse64 \
+  --go-version "$PROJECT_GO_VERSION" --feature asimd --output "$WORK_DIR/build/reverse64-candidate"
+```
+
+具体 ID 以索引搜索结果为准。内置模板实例化会输出 `_arm64.go`、`_arm64.s` 和生成清单。目标文件已存在时拒绝覆盖。先在独立目录验证，之后按项目声明与文件组织接入。
+
+SVE 模板通过 `// SVE: <GNU/LLVM 指令>` 保留统一输入。阶段 4/5 使用 `--encoding auto`，传入项目锁定的 Go 可执行文件及该包实际的汇编参数。生成器在项目外用同一工具链探测模板所需的 SVE 指令和操作数形式。Go 版本、发行方与项目已用的实验开关决定候选范围，最终以实际探测结果为准。[版本能力](go-version-capabilities.md)
+
+```bash
+python3 "$SKILL_DIR/scripts/plan9_templates.py" instantiate bytes-equal-sve \
+  --phase 4 --route plan9 --package migrationprobe --function EqualSVE \
+  --go "$PROJECT_GO" --go-version "$PROJECT_GO_VERSION" --feature sve --encoding auto \
+  --build-cwd "$PACKAGE_DIR" \
+  --scope 'example/module:byte-kernels' \
+  --decisions "$WORK_DIR/reports/plan9_decisions.json" \
+  --encoder "$ENCODER" --encoder-kind clang \
+  --cache-dir "$WORK_DIR/build/plan9-encoding-cache" \
+  --output "$WORK_DIR/build/equal-sve-candidate"
+```
+
+从项目的实际 arm64 构建环境运行，保留已有的 `GOEXPERIMENT` 和 `GOARM64`。逐个用 `--asmflag=ARG` 传入目标包实际生效的汇编参数，包括 `GOFLAGS -asmflags` 中命中该包的规则，以及模板会用到的构建系统生成宏和头文件目录。比如 `-I include` 应传 `--asmflag=-I --asmflag=include`。`--build-cwd` 是汇编器的工作目录，通常为包目录，默认是当前目录。依赖 `-toolexec` 改写工具调用的构建需要按项目流程单独核验。单独探测已有的 Plan 9 样例可使用 `probe --go "$PROJECT_GO" --sample "$WORK_DIR/build/sve-capability.s" --phase 4`，并传入同样的目录和汇编参数。
+
+`auto` 尝试已适配的 `go-simd` 和 `go-openeuler` 方言，或通过 `--sve-dialect` 指定其中一种。工具先汇编不带 SVE 指令的对照，再汇编完整候选，并按源行核对 SVE 机器码。探测直接使用 Go 汇编器和模板映射中的参考编码，助记符路径无需 LLVM 或 Clang。
+
+| 探测结果 | `auto` 行为 |
+|---|---|
+| 原生候选通过汇编与编码核验 | 输出 Plan 9 助记符 |
+| 确认项目汇编器缺少所需指令支持 | 核对阶段 3 授权及精确 scope，获授权后生成 WORD，否则返回 `word_not_authorized` |
+| 方言或指令映射不完整，配置错误或工具故障 | 返回诊断，先解决该问题 |
+
+`--encoding native` 只生成通过探测的原生助记符。`--encoding word` 直接走现有授权和编码流程。非 SVE 模板和显式 WORD 路线不需要运行 Go 汇编探针。
+
+`ENCODER` 为阶段 3 已确认的固定工具路径。若使用 LLVM MC，将 `--encoder-kind` 改为 `llvm-mc`。清单记录探测参数、尝试过的方言、选用的编码方式及输入输出摘要。WORD 编码器生成真实 ELF 指令，工具检查重定位与指令长度后写入带原指令注释的 WORD。
+
+自动编码只接受能够核验的 SVE 数据/谓词指令。栈修改、调用、控制流、外部符号和不认识的形式交模型用适当的 Plan 9 结构或其他经核验方式处理；不能借 WORD 隐藏这些信息，也不能因此拒绝迁移整个复杂函数。不能把 Clang 编译的整个 C 函数直接当成 Go ABI 函数。
+
+## 复杂函数与接入
+
+结构样例是可运行示范，实际参数区、帧、符号和 GC 信息必须按目标函数重新核对。Go 函数调用遵循工具链 ABI0 适配；外部 C/其他 ABI 不能因为符号可链接就当作 Go 函数调用，保留并验证其项目原有调用桥接和 runtime 约束。普通函数的复杂度不限，模型负责拆解、组合及完整语义验证。
+
+SVE 入口必须由项目实际 CPU/OS 特性分派保护，基础实现保持可用。使用 SVE VLA 步长和尾部谓词时也验证各边界，不能越界读取无效页。严格浮点模板不允许自动替换为重新排序/FMA 版本。
+
+## 验证、缓存与沉淀
+
+- `validate` 校验索引和资产。使用项目原有 Go 工具链编译和执行 `go vet -asmdecl`。用目标项目的已有测试或按接口契约补充的差分与边界测试核对行为，复杂结构补充调用/runtime 用例，最后在目标机运行和测量。[功能与性能验收](kunpeng-920b-performance.md#普通-plan-9-验证契约)。
+- 普通 Plan 9 可用支持 SVE 的 LLVM/GNU 反汇编器核对最终二进制；旧版 Go 反汇编器不认识 SVE 不等于编码错误。该检查不适用于 Native 生成物。
+- 缓存基于输入和工具身份，缓存命中不省略当前项目接口核对、受影响的功能验证和目标机性能测量。
+- 模板记录明确区分候选、已完成的功能验证和目标性能证据；模拟器/上游工具链结果不宣称厂商工具链或 920B 性能通过。
+- 本次迁移生成的包始终从候选状态开始；历史模板证据仅供筛选。新增或修改模板要保存来源/许可证、输入约束、源码摘要及验证条件，禁止仅凭搜索命中提升状态。
+- 迁移耗时、缓存与模板命中结果写入现有 `fix_history.txt` / `source_changes.txt`，阶段 6 一并汇总。
+
+依据：[LLVM MC](https://llvm.org/docs/CommandGuide/llvm-mc.html)、[Go 汇编说明](https://go.dev/doc/asm)。

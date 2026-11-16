@@ -4,7 +4,7 @@
 
 ---
 
-## VERSION-01：Go 版本过低不支持 arm64 特性
+## VERSION-01：项目 Go 工具链或依赖要求不匹配
 
 ### 错误现象
 
@@ -19,43 +19,18 @@ src/main.go:15:2: undefined: max
 
 ### 根因
 
-项目 go.mod 中声明了较高的 Go 版本（如 `go 1.21`），但鲲鹏环境安装的 Go 版本过低（如 `go 1.19`），缺少新版本引入的内置函数或语言特性。
+实际调用了错误的 Go 工具链，或新引入代码/依赖要求超过项目已锁定版本。错误不证明 arm64 迁移必须升级 Go；项目原来使用 Go 1.16 时仍须保留该版本。
 
 ### 修复方法
 
-**方案一：升级 Go 版本（推荐）**
-
-```bash
-# 下载对应版本的 Go（arm64）
-GO_VERSION=1.21.5
-wget https://go.dev/dl/go${GO_VERSION}.linux-arm64.tar.gz
-
-# 安装
-sudo rm -rf /usr/local/go
-sudo tar -C /usr/local -xzf go${GO_VERSION}.linux-arm64.tar.gz
-
-# 验证
-go version
-# 期望输出：go version go1.21.5 linux/arm64
-```
-
-**方案二：降级项目 Go 版本要求**
-
-如果无法升级 Go，修改 go.mod 中的 go 指令（需确保代码不使用新版本特性）：
-
-```
-// go.mod
-go 1.19  // 从 1.21 降级
-```
-
-> **注意**：降级后需检查代码是否使用了高版本特性（如泛型、min/max 内置函数等），如有则需改写。
+1. 对照阶段 1 的 `PROJECT_GO`、完整版本/发行方和原始 `go`/`toolchain` 声明，检查 shell、Make/Bazel/Blade/容器实际选择的工具链。恢复项目原有选择，使用 `GOTOOLCHAIN=local` 防止自动切换。
+2. 缺失项目指定工具链时登记同版本、同发行方的准备项，回到阶段 3 确认后独立安装；不覆盖系统 Go，不修改项目版本声明。
+3. 新代码使用过高版本 API/语法，或候选依赖/CPU 检测包/Loader 要求过高时，选兼容实现或固定兼容依赖版本。模板输出也必须符合项目版本；不能用浮动最新版依赖、升级 Go 或只降低 `go.mod` 字段掩盖不兼容。
+4. 无兼容方案时保留失败证据和性能/功能限制，返回阶段 3 决策；不能未经确认禁用功能或用慢实现宣称优化完成。Sonic Native 仍只按专用生成和黑盒验证流程处理。
 
 ### 验证方式
 
-```bash
-go version  # 确认版本
-go build ./...
-```
+使用项目实际工具链重新构建与执行适用测试，确认版本/发行方及 `go`/`toolchain` 声明未变。只验证本项目要求的版本范围；不强制安装 Go 1.20–1.26 矩阵。
 
 ---
 
@@ -129,10 +104,11 @@ github.com/xxx/yyy.funcName(...)
 ### 修复方法
 
 1. 查询依赖的 issue tracker 是否有 arm64 相关 bug
-2. 升级到已修复版本：
+2. 若已有修复，选择兼容项目 Go 的固定版本；依赖变更返回阶段 3 确认后执行：
 ```bash
-go get github.com/xxx/yyy@latest
-go mod tidy
+GOTOOLCHAIN=local "$PROJECT_GO" get github.com/xxx/yyy@<已确认且兼容项目Go的固定版本>
+GOTOOLCHAIN=local "$PROJECT_GO" mod tidy
+# 核对差异，保持项目 go/toolchain 声明及实际工具链不变
 ```
 3. 如果上游未修复，fork 并修复后用 replace 指向 fork 版本：
 ```
@@ -143,8 +119,8 @@ replace github.com/xxx/yyy => github.com/myfork/yyy v1.0.1-arm64fix
 ### 验证方式
 
 ```bash
-# 运行测试
-GOOS=linux GOARCH=arm64 go test ./...
+# 在可用arm64执行机上运行，交叉编译不代表已运行
+GOTOOLCHAIN=local GOOS=linux GOARCH=arm64 "$PROJECT_GO" test ./...
 ```
 
 ---
@@ -163,15 +139,15 @@ Bazel 项目使用的 rules_go 版本过旧，不支持 arm64 平台工具链。
 
 ### 修复方法
 
-升级 WORKSPACE/MODULE.bazel 中的 rules_go 版本：
+先核对项目现有 SDK 注册和 arm64 目标配置；确需修改 WORKSPACE/MODULE.bazel 的 rules_go 版本时，选用兼容项目 Go 的固定版本并返回阶段 3 确认，不能随规则升级 Go SDK：
 
 ```python
 # WORKSPACE 或 MODULE.bazel
 # 旧版本
 # go_rules_version = "v0.29.0"
 
-# 升级到支持 arm64 的版本
-go_rules_version = "v0.39.1"
+# 填入阶段3确认且兼容项目Go的固定版本
+go_rules_version = "<已确认版本>"
 http_archive(
     name = "io_bazel_rules_go",
     sha256 = "<新版本 sha256>",

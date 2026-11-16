@@ -1,6 +1,6 @@
 ---
 name: sourcecode-build-verify
-description: Go 鲲鹏迁移的编译验证子 Skill。作为 go-kunpeng-migration 阶段 5 被调用，或用户需要在鲲鹏（aarch64）环境编译 Go 项目、排查编译错误或查询鲲鹏迁移案例时使用。负责执行编译（原生编译或交叉编译）、提取关键错误，并依次查询 build-error-quickfix 速查表和 migration-cases 案例库完成修复与重试，直至编译成功。不负责前置环境准备、依赖分析和源码迁移扫描与适配。
+description: Go 鲲鹏迁移的编译验证子 Skill。作为 go-kunpeng-migration 阶段 5 被调用，或用户需要在鲲鹏（aarch64）环境编译 Go 项目、排查编译错误或查询鲲鹏迁移案例时使用。负责执行编译（原生编译或交叉编译）、提取关键错误，并依次查询 build-error-quickfix 速查表和 migration-cases 案例库完成修复与重试，在项目实际 Go 版本下完成双架构兼容、专项验证和鲲鹏 920B 性能优化闭环。不负责前置环境准备、静态依赖分析或替代阶段 4 的来源分流。
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit
@@ -8,7 +8,7 @@ metadata:
 
 # 编译验证与循环修复功能描述
 
-本阶段用于循环执行鲲鹏编译验证，分析编译错误，查阅案例库，修复后重试，直到编译成功。
+本阶段循环编译、功能验证与性能比较，直至满足本次已确认的兼容/性能目标，或记录无法解决的限制返回主编排。编译成功只是进入运行和性能验证的条件。
 
 **执行方式**：作为 go-kunpeng-migration 主 Skill 的阶段5 子 Skill 调用。
 
@@ -23,7 +23,7 @@ metadata:
 - `<skill目录绝对路径>` -> `SKILL_DIR`（go-kunpeng-migration skill 目录）
 
 - `SKILL_DIR`：本 skill 自知（go-kunpeng-migration 目录 = 本子 skill 目录的上一层）。
-- `PROJECT_ROOT`、`WORK_DIR`：主编排调用时由主编排传入；独立调用时优先从用户提示词取，未提供则向用户提问获取。
+- `PROJECT_ROOT`、`WORK_DIR`：主编排调用时由主编排传入；独立调用时优先从用户提示词取；关键参数缺失时记录待确认项，交主编排阶段 3 统一处理，不自行猜测路径。
 
 ---
 
@@ -31,7 +31,15 @@ metadata:
 
 ## 1. 确定编译命令
 
-在第一次编译前，先查阅项目的 README、`Makefile`、`build.sh` 等构建脚本确定正确的编译命令和编译目标，不要盲目猜测。
+在第一次编译前，先查阅项目的 README、`Makefile`、`build.sh` 等构建脚本确定正确的编译命令和编译目标，不要盲目猜测。脚本中选择 SDK、容器镜像或依赖整理的步骤也须遵守项目版本锁定，不因包装脚本存在而忽略。
+
+### 项目版本与决策约束
+
+先读取阶段 1 的 `PROJECT_GO`、完整版本/发行方及阶段 3 决策。所有编译、`go tool asm`、`vet`、测试和依赖整理使用该实际工具链，并设置 `GOTOOLCHAIN=local` 防止自动切换；构建系统内注册的 Go SDK 也必须一致。核对运行前后的 `go`/`toolchain` 声明和实际 `go version`，不能为 SVE、Loader 或模板升级/降级项目 Go。版本细节按需读取 [Go 版本与能力边界](../references/go-version-capabilities.md)。
+
+只验证项目实际使用版本；用户/项目明确声明额外版本时才扩展，不强制 Go 1.20–1.26 全版本矩阵。旧 Go 1.16 的代码、构建标签和测试命令应采用该版本支持的形式，例如不能强行使用新版本 fuzz 子命令；可用普通随机/差分测试完成对应验证。
+
+已有阶段 3 授权命中时直接执行并留痕；新 WORD 范围、依赖切换、工具安装或其他策略选择汇总为增量待确认项，返回主编排的阶段 3，暂停依赖该决策的工作，其余独立验证继续。本阶段不直接向用户提问，不把“允许迁移”解释成允许 WORD 或变更 Go。
 
 ### go mod 项目（Go 原生）
 
@@ -41,27 +49,27 @@ metadata:
 # 确认架构
 uname -m  # 应输出 aarch64
 
-# 确认 Go 可用
-go version
+# 确认项目工具链与阶段 1 记录一致
+GOTOOLCHAIN=local "$PROJECT_GO" version
 
 # 纯 Go 编译
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=0 go build -o <output> ./..."
+COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=0 GOTOOLCHAIN=local \"$PROJECT_GO\" build -o <output> ./..."
 
 # 含 CGO 编译（ARM 原生）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 go build -o <output> ./..."
+COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOTOOLCHAIN=local \"$PROJECT_GO\" build -o <output> ./..."
 
 # 指定主编译目标（如 cmd/app）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 go build -o bin/app ./cmd/app"
+COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOTOOLCHAIN=local \"$PROJECT_GO\" build -o bin/app ./cmd/app"
 ```
 
 **交叉编译**（在 x86 上编译 arm64）：
 
 ```bash
 # 纯 Go 交叉编译（无需 C 交叉编译器）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o <output> ./..."
+COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOTOOLCHAIN=local \"$PROJECT_GO\" build -o <output> ./..."
 
 # 含 CGO 交叉编译（需 C 交叉编译器）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ go build -o <output> ./..."
+COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ GOTOOLCHAIN=local \"$PROJECT_GO\" build -o <output> ./..."
 ```
 
 > **编译目标来源**：来自阶段 1 environment-prepare/SKILL.md 的检测结果（通常在 Makefile 或 build.sh 中），或用户在阶段 3 确认的目标名。
@@ -90,7 +98,7 @@ grep -E "arm64|aarch64" $PROJECT_ROOT/Makefile
 
 COMPILE_CMD="cd $PROJECT_ROOT && make build-arm64 2>&1"
 # 或直接使用 go build
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app 2>&1"
+COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 GOTOOLCHAIN=local \"$PROJECT_GO\" build -o bin/app ./cmd/app 2>&1"
 ```
 
 ### Blade 项目
@@ -139,7 +147,7 @@ while true:
     └─────────────────────────────────────────┘
 
     if current_errors 命中代码仓权限问题关键字（见 2.1 节）:
-        → 跳到 2.1 节权限问题处理（向用户提问）
+        → 跳到 2.1 节，汇总缺口返回主编排阶段 3
         → 用户提供代码仓路径后，更新构建配置并继续编译
         → ATTEMPT += 1，继续循环
 
@@ -171,9 +179,9 @@ while true:
 
 ---
 
-## 2.1. 代码仓权限问题处理（向用户提问分支）
+## 2.1. 代码仓权限问题处理（返回阶段 3）
 
-> **硬性约束**：遇到代码仓无权限访问时，**严禁在服务器其他目录查找相关代码仓**，**必须**向用户提问，由用户提供已下载好的代码仓路径。
+> **硬性约束**：遇到代码仓无权限访问时，**严禁在服务器其他目录查找相关代码仓**，登记缺失信息，由主编排阶段 3 统一获取用户提供的代码仓路径或其他决策。
 
 ### 2.1.1. 权限错误关键字识别
 
@@ -189,9 +197,9 @@ while true:
 | `go: downloading` + `unexpected EOF` / `403` | go mod 拉取私有模块失败 |
 | `fatal: could not clone` + 权限相关字样 | submodule 拉取失败 |
 
-### 2.1.2. 向用户提问流程
+### 2.1.2. 增量待确认项
 
-检测到权限问题后，**立即停止自动修复**，**必须**向用户提问：
+检测到权限问题后停止该项自动修复，将仓库、错误证据和以下选项交主编排阶段 3；本阶段不直接调用提问工具。已有明确路径和授权时先复用，不重复询问：
 
 ```
 question:
@@ -235,7 +243,7 @@ echo "=== 第 ${ATTEMPT} 次编译 [$(date)] ===" | tee -a $WORK_DIR/reports/fix
 cd $PROJECT_ROOT
 
 # 执行编译（go mod 原生编译示例）
-CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app \
+GOTOOLCHAIN=local CGO_ENABLED=1 GOOS=linux GOARCH=arm64 "$PROJECT_GO" build -o bin/app ./cmd/app \
   2>&1 | tee $LOG_FILE
 
 BUILD_EXIT_CODE=${PIPESTATUS[0]}
@@ -342,22 +350,33 @@ EOF
 
 ## 7. 编译成功后收尾
 
-涉及 Native 生成链（JIT/SL）时，先按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 通过工具记录、构建结果及黑盒测试验证实际 Loader/静态调用路径与目标平台行为，不分析生成代码具体逻辑。当前 CPU 支持 SVE 时，后续同时保留并验证 NEON/SVE 两条路线；核对 NEON 保底及“对应 SVE 产物已生成且运行 CPU 支持全部所需特性才选择 SVE”的分发配置，并确认 x86 逻辑未改。将实际重新生成、集成和验证证据及未执行项写入 `fix_history.txt` / `source_changes.txt`；编译成功不能证明性能无劣化。下方 §7.1 继续验证原有手写 Plan9（含其纯 Go 替代），不把工具生成的静态 Native 当作手写汇编；§7.2 通用收尾仍执行。
+涉及 Native 生成链（JIT/SL）时，先按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 通过工具记录、构建结果及黑盒测试验证实际 Loader/静态调用路径与目标平台行为，不分析生成代码具体逻辑。当前 CPU 支持 SVE 时，后续同时保留并验证 NEON/SVE 两条路线；核对 NEON 保底及“对应 SVE 产物已生成且运行 CPU 支持全部所需特性才选择 SVE”的分发配置，并确认 x86 逻辑未改。将实际重新生成、集成和验证证据及未执行项写入 `fix_history.txt` / `source_changes.txt`；编译成功不能证明性能无劣化。下方 §7.1 验证普通 Plan9（含其纯 Go 对照/候选），不把工具生成的静态 Native 当作手写汇编；§7.2 的黑盒性能比较及 §7.3 通用收尾仍执行，Native 不适用普通 Plan9 的模板/WORD/反汇编流程。
 
 ### 7.1 Go 汇编专项验证（条件执行）
 
 先读取 `$WORK_DIR/reports/fix_history.txt` 的阶段 4 改造记录并核对实际源码。涉及 Go 汇编迁移（含纯 Go 替代）时，执行阶段 4 记录的验证计划和下列检查；原子、向量、syscall 等专项依据或验证要求缺失时，返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 的 4.2.2 补充技术核查与记录，不跳过适用验证。
 
-- 按项目命令完成 linux/amd64 与 linux/arm64 构建，适用时执行目标平台 `go vet` 的 asmdecl 检查；交叉编译测试二进制不等于执行测试。
+- 使用项目锁定工具链按项目命令完成 linux/amd64 与 linux/arm64 构建，核对文件选择、声明/实现、旧版本构建标签；适用时执行目标平台 `go vet` 的 asmdecl 检查。交叉编译测试二进制不等于执行测试。
 - 在可用的鲲鹏目标机执行单元/差分、边界输入与 amd64 回归测试；原子增加内存序审查与并发压力测试，向量增加尾部和 CPU 回退验证，syscall 增加错误/中断/结构体/runtime 边界验证。
-- 性能关键路径在目标鲲鹏 CPU 上执行基准测试。`-race` 仅作补充，不能保证覆盖全部手写汇编访问。
+- 普通 Plan9 核对阶段 4 的模板 ID/版本与前提、Go ABI/栈/寄存器、生成输入和命令；模板历史通过不代替当前项目验证。复杂算法、非叶子函数和有栈帧函数同样适用，增加相应调用、GC/栈增长等检查，不直接排除。
+- 使用 WORD 的普通 Plan9 必须对应阶段 3 的有效授权，保留原指令、编码工具与版本、生成输入及编码核对结果；检查分支/重定位、CPU 分发和边界输入。新发现的未授权 WORD 需求先返回阶段 3，不手填猜测编码、不升级 Go 绕过。此检查不用于 Sonic Native 生成物。
+- 性能关键路径按 §7.2 比较。`-race` 仅作补充，不能保证覆盖全部手写汇编访问。
 - 分别记录双架构构建、目标机运行、专项验证、性能结果与日志到 `$WORK_DIR/reports/fix_history.txt`，供阶段 6 总结。缺少目标机或未执行的测试标记“待验证”，不得用“交叉编译通过”宣称迁移已完全验证；测试失败则修复后重新构建/验证，无法解决时记录人工介入。
 
-### 7.2 通用收尾
+### 7.2 鲲鹏 920B 性能比较与迭代
+
+读取 [920B 性能优化参考](../references/kunpeng-920b-performance.md)，复用当前执行机的 CPU/SVE、Go 版本/发行方及运行环境记录。按已确认目标先保存原实现或可信可运行实现的基线，再比较本次候选；纯 Go 既可作正确性对照，也可参与实测，不能因是汇编/SVE 就直接认定更快。
+
+1. 先通过单元、差分、边界与适用专项测试，再在同机、同版本、同负载条件下重复基准。覆盖相关的小/大输入、尾部/对齐、单线程/实际并发，以及端到端场景；记录延迟/吞吐、分配、样本与波动，不只报最快一次。
+2. 比较 NEON、SVE、已有 arm64/纯 Go 等实际可用候选及分发开销；Native 仍按原流程、当前 CPU 判断生成与选择，只用既有配置、日志和黑盒测试确认，不分析生成物。不支持所需特性的机器不能强行执行该路径。
+3. 性能未满足目标时依据数据返回阶段 4 调整算法、展开、访存、批量大小或分发阈值，再验证受影响的正确性与性能；已有授权内继续，新策略/WORD 范围返回阶段 3。连续无收益或受资源/工具限制时保留最快的已验证正确候选，记录瓶颈和未达目标，不用“编译成功”结案。
+4. 将各候选结果、实际选路、阈值及选择依据写入既有 `fix_history.txt`；模板/WORD 细节同时关联 `source_changes.txt`。报告“本次候选与负载中的最佳实测结果”，不声称证明全局最优。额外 Go 版本仅在项目要求时测试。
+
+### 7.3 通用收尾
 
 编译成功后还需向用户提示：
 
-- **x86 双架构验证**：提示用户在 x86 机器上验证编译未被破坏——执行 `cd $PROJECT_ROOT && go build -o /tmp/test_x86 ./...`（或项目的 x86 构建命令），确认 x86 编译不受影响。
+- **x86 双架构验证**：汇总已执行的 amd64 构建与运行回归，未执行的目标机测试标“待验证”并说明条件；不在已完成后重复要求用户验证。x86 路径和性能关键基线保持，实际发现回归须处理。
 - **产物架构确认**：确认编译产物为 aarch64 架构——`file bin/app` 应输出 `ELF 64-bit LSB executable, ARM aarch64`。
 
 ```bash
@@ -375,12 +394,15 @@ file $PROJECT_ROOT/bin/<产物名>
 - [ ] 已确定正确的编译命令（含 GOOS=linux GOARCH=arm64 或等效参数）
 - [ ] 第 1 次编译已执行，日志已保存到 `$WORK_DIR/logs/build_1.log`
 - [ ] 若失败，已提取并分析关键错误信息
-- [ ] 遇到代码仓权限问题时，已向用户提供本地路径（未在服务器其他目录查找代码仓）
+- [ ] 遇到代码仓权限问题时，已复用授权路径或返回阶段 3 获取决策（未在服务器其他目录查找代码仓）
 - [ ] 已查询速查表 / migration-cases 案例库匹配已知问题（两级查询）
 - [ ] 每次修复均已记录到 `fix_history.txt`
 - [ ] 实际发生 Native 变更时，已在既有记录中保留原 JIT/SL 模式、NEON/按需 SVE 改造、重新生成、集成与分发验证证据
 - [ ] 最终编译成功（退出码 0，无 `error:` 行）
 - [ ] 产物架构已确认为 aarch64（`file` 命令验证）
-- [ ] 已提示进行 x86 双架构兼容性验证
+- [ ] 已记录 x86 构建/运行验证结果，未执行项明确标记待验证
+- [ ] 项目 Go 版本、发行方与声明未变；只执行实际要求的版本范围
+- [ ] 已记录普通 Plan9 模板/WORD 授权及验证证据，未越入 Native 生成链
+- [ ] 已完成适用性能比较/迭代，或明确披露缺口及未达目标
 - [ ] 涉及 Go 汇编迁移时，已完成或明确标记待验证的双架构运行/专项/性能检查，未将交叉编译通过等同于迁移完全验证
 - [ ] 已记录阶段 5 结束时间戳到 timeline.log

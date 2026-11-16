@@ -1,6 +1,6 @@
 # DevKit CLI 下载与安装
 
-> 本文件描述鲲鹏 DevKit CLI 工具的下载、安装与验证流程。当 `which devkit` 返回空时，由 agent 按本文件步骤自动下载安装。
+> 本文件描述鲲鹏 DevKit CLI 工具的下载、安装与验证流程。当 DevKit 缺失且阶段 3 已确认工具准备方案时，由 agent 按本文件步骤下载安装。新增路径/下载决定统一返回主控阶段 3。
 
 ## 下载步骤
 
@@ -44,14 +44,14 @@ $DEVKIT --version
 > **注意**：DevKit CLI 为鲲鹏原生二进制，**仅在 aarch64 环境上可运行**。如果当前在 x86 环境上：
 > - 方案一：SSH 到鲲鹏服务器执行 DevKit 扫描
 > - 方案二：使用 DevKit 的 x86 版本（如官方提供）
-> - 方案三：跳过 DevKit 扫描，手动分析源码（不推荐，可能遗漏问题）
+> 以上方案需在阶段 3 确认；缺少可运行环境时登记阻塞，不能绕过扫描门控。
 
 如果 `--version` 验证失败：
 1. 检查下载文件是否完整（`ls -la DevKit-CLI-Linux-Kunpeng.tar.gz`）
 2. 检查解压是否成功（`ls -la`）
 3. 检查文件架构（`file $DEVKIT`，应输出 `ELF 64-bit LSB executable, ARM aarch64`）
 4. 检查执行权限（`chmod +x $DEVKIT`）
-5. 若仍失败，回到 4.1.1 向用户提问
+5. 若仍失败，登记新增事项并返回主控阶段 3 集中确认
 
 ## DevKit Go 扫描参数说明
 

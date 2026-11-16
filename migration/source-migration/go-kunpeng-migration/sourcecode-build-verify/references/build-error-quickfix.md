@@ -10,7 +10,7 @@
 
 1. 从编译错误日志（`$WORK_DIR/logs/build_<N>.log`）提取错误关键字
 2. 按错误类别扫下方对应表格，匹配「错误信息」列
-3. **命中** → 按「修复」列描述修复
+3. **命中** → 在阶段 3 已确认的范围内按「修复」列处理；新增策略、WORD、依赖或准备项先返回主编排阶段 3，不直接提问
 4. **未命中** → 回落 [migration-cases/](migration-cases/) 案例库（第2级）
 
 ---
@@ -19,10 +19,10 @@
 
 | 错误信息 | 根因 | 修复 |
 |---------|------|------|
-| `asm: unknown instruction` | Go 汇编文件使用了 x86 专属指令 | 为 arm64 创建对应的 `*_arm64.s` 文件，使用 ARM 等价指令；或用纯 Go 替代 |
+| `asm: unknown instruction` | 指令架构/语法错误，或项目 Go 尚不支持该助记符 | 回阶段 4 核对当前工具链和来源；普通 Plan9 选择支持的等价序列，确需 WORD 时核对阶段 3 授权，不升级 Go；Native 仍走专用工具 |
 | `asm: bad assembly` | 汇编语法在 arm64 上不兼容 | 检查汇编指令是否为 x86 专属，提供 arm64 版本 |
 | `asm: instruction doesn't use operand` | ARM 汇编指令操作数数量错误 | 参考 ARM 汇编手册修正指令格式 |
-| `build constraints exclude all Go files` | 缺少 arm64 版本的源文件 | 创建 `*_arm64.go` 文件，添加 `//go:build arm64` 约束 |
+| `build constraints exclude all Go files` | 缺少 arm64 文件或约束不匹配 | 核对文件名及 OS/架构/项目标签；Go 1.16 等旧工具链需相应 `// +build` 约束，保留新旧表达式一致 |
 
 ## CGO 编译错误
 
@@ -48,8 +48,8 @@
 
 | 错误信息 | 根因 | 修复 |
 |---------|------|------|
-| `go: missing go.sum entry` | go.sum 缺少 arm64 依赖的校验和 | 执行 `go mod tidy` 更新 go.sum |
-| `go: cannot find module` | 私有模块仓库无权限或不存在 | 向用户提问获取代码仓路径，用 `replace` 指向本地路径 |
+| `go: missing go.sum entry` | 所选依赖缺少校验记录 | 用锁定的项目 Go 按需整理依赖，核对 go.mod/go.sum 差异，不提升 go/toolchain 或选择 latest |
+| `go: cannot find module` | 私有模块仓库无权限或不存在 | 复用已确认路径，缺失则返回阶段 3；确认后用 `replace` 指向兼容项目 Go 的路径 |
 | `go: inconsistent importing` | 依赖版本冲突 | 检查 go.mod 中的 require/replace，统一版本 |
 | `module declares its path as X but was required as Y` | 模块路径不匹配 | 修正 go.mod 中的模块路径或 replace 指令 |
 
@@ -57,9 +57,9 @@
 
 | 错误信息 | 根因 | 修复 |
 |---------|------|------|
-| `no such target '@io_bazel_rules_go//go/toolchain:linux_arm64'` | rules_go 版本过旧不支持 arm64 | 升级 rules_go 版本 |
+| `no such target '@io_bazel_rules_go//go/toolchain:linux_arm64'` | 目标/SDK 未注册或规则版本不匹配 | 核对现有规则与 SDK 配置；确需依赖变更先回阶段 3，保持项目 Go 版本 |
 | `Unrecognized option: --config=linux_arm64` | .bazelrc 未配置 arm64 段 | 在 .bazelrc 中添加 `build:linux_arm64` 配置段 |
-| `Host key verification failed` | SSH 克隆私有仓库失败 | 向用户提问获取地址或本地路径 |
+| `Host key verification failed` | SSH 克隆私有仓库失败 | 记录地址/路径缺口，返回主编排阶段 3 |
 | `go: download error` | Bazel go_repository 拉取私有模块失败 | 改用 local_repository 或提供本地路径 |
 
 ## 编译严格性差异

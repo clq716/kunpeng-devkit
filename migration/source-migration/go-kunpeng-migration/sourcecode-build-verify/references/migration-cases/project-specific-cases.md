@@ -1,5 +1,7 @@
 # 项目特有案例库
 
+> 构建镜像、CI、Bazel/Blade SDK 均沿用项目实际 Go 版本与发行方；工具配置变更不得隐式升降级 Go。新增依赖/环境决策返回主编排阶段 3 统一确认。下方 `go` 命令均指项目锁定工具链，执行时使用其绝对路径并禁用自动切换。
+
 > 本文件是项目特有案例的详细修复方法。通过 [project-specific-index.md](project-specific-index.md) 路由定位案例 ID 后，按 ID 查看完整修复方法。
 
 ---
@@ -23,9 +25,9 @@ go: github.com/myorg/private-lib@v1.2.3: could not read Username: terminal promp
 
 ### 修复方法
 
-> **硬性约束**：遇到代码仓无权限访问时，**严禁在服务器其他目录查找相关代码仓**，**必须**向用户提问，由用户提供已下载好的代码仓本地路径。
+> **硬性约束**：遇到代码仓无权限访问时，**严禁在服务器其他目录查找相关代码仓**，记录缺口并返回主编排阶段 3，由用户统一提供本地路径或处理决策。
 
-1. 向用户提问获取已下载的代码仓本地路径
+1. 优先复用已确认的代码仓路径；缺失时返回主编排阶段 3，确认后继续
 2. 使用 go.mod 的 replace 指令指向本地路径：
 
 ```
@@ -36,9 +38,8 @@ replace github.com/myorg/private-lib => /data/projects/private-lib
 3. 或配置 GOPRIVATE 环境变量（如果有权限配置）：
 
 ```bash
-go env -w GOPRIVATE=github.com/myorg/*
-# 配置 SSH 或 HTTPS 凭据后
-go mod download
+# 仅在已有授权且凭据已就绪时，限定当前命令环境
+GOPRIVATE=github.com/myorg/* GOTOOLCHAIN=local "$PROJECT_GO" mod download
 ```
 
 ### 验证方式
@@ -69,7 +70,7 @@ Blade 构建系统的版本过旧不支持 arm64，或 BUILD 文件中的 Go 目
 blade --version
 ```
 
-2. 如果版本过旧，升级 Blade（参考 build-tools-reference.md）
+2. 若配置仍不能满足要求，选择兼容项目 Go 的 Blade 版本并返回阶段 3 确认准备；不能随工具变更升级 Go（参考 build-tools-reference.md）
 
 3. 检查 BUILD 文件中的 Go 目标配置：
 ```python
@@ -116,7 +117,7 @@ CI/CD 流水线仅配置了 x86 构建节点，缺少 arm64 构建节点或交�
 ```yaml
 build-arm64:
   stage: build
-  image: golang:1.21
+  image: <项目同版本同发行方Go构建镜像>
   variables:
     GOOS: linux
     GOARCH: arm64
@@ -132,7 +133,7 @@ build-arm64:
 ```yaml
 build-cross:
   stage: build
-  image: golang:1.21
+  image: <项目同版本同发行方Go构建镜像>
   script:
     - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/app-arm64 ./cmd/app
 ```
@@ -141,7 +142,7 @@ build-cross:
 ```yaml
 build-cross-cgo:
   stage: build
-  image: golang:1.21
+  image: <项目同版本同发行方Go构建镜像>
   before_script:
     - apt-get update && apt-get install -y gcc-aarch64-linux-gnu
   script:
@@ -166,11 +167,12 @@ Docker 构建时使用了仅支持 amd64 的基础镜像，缺少 arm64 支持�
 
 1. 使用多架构基础镜像：
 ```dockerfile
+# 示例须替换为项目实际版本；不能因迁移更新容器 Go
 # 旧：仅 amd64
-# FROM golang:1.21 as builder
+# FROM <项目同版本同发行方Go构建镜像> as builder
 
 # 新：多架构支持
-FROM --platform=$BUILDPLATFORM golang:1.21 as builder
+FROM --platform=$BUILDPLATFORM <项目同版本同发行方Go构建镜像> as builder
 ARG TARGETPLATFORM
 ARG BUILDPLATFORM
 RUN echo "Building on $BUILDPLATFORM for $TARGETPLATFORM"

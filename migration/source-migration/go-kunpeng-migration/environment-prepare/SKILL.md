@@ -8,7 +8,7 @@ metadata:
 
 # 功能描述
 
-本阶段用于检测鲲鹏目标环境的 Go 工具链、CGO 的 C 编译器和构建工具，对不满足要求的项自动修复（安装/升级），准备编译环境，确保项目在鲲鹏上具备编译条件。
+本阶段用于检测鲲鹏目标环境的 Go 工具链、CGO 的 C 编译器和构建工具，记录当前执行机、项目工具链及准备缺口，供阶段 3 统一确认；本阶段不安装/升级、不编译项目。项目现用 Go 版本和发行方保持不变，包括 Go 1.16 等旧版本，不能为 SVE、模板或依赖适配升级/降级项目。
 
 **执行方式**：
 - 作为 go-kunpeng-migration 主 Skill 的阶段 1 子 Skill 调用，由主编排以子 agent 模式拉起执行（调用方式见主 SKILL 文末「调起约定与跨助手适配」）。当用户需要单独执行环境检测、检查 Go/构建工具版本兼容性、准备鲲鹏编译环境时也可直接调用本子 Skill。
@@ -25,20 +25,21 @@ metadata:
 - `<skill目录绝对路径>` -> `SKILL_DIR`（go-kunpeng-migration skill 目录）
 
 - `SKILL_DIR`：本 skill 自知（go-kunpeng-migration 目录 = 本子 skill 目录的上一层）。
-- `PROJECT_ROOT`、`WORK_DIR`：主编排调用时由主编排传入；独立调用时优先从用户提示词取，未提供则向用户提问获取。
+- `PROJECT_ROOT`、`WORK_DIR`：主编排调用时由主编排传入；独立调用时优先从用户提示词取；关键参数缺失时记录待确认项，交主编排阶段 3 统一处理，不自行猜测路径。
 
 # 使用流程
 
 ## 1. 收集系统环境信息
 
-在 **鲲鹏目标环境** 执行以下命令，收集基线信息：
+在本次实际执行迁移和验证的机器上收集基线信息，记录是否为鲲鹏 920B；型号与 SVE 支持以检测证据为准，不因用户目标或 aarch64 名称直接填“支持”。记录机名/内核、CPU 型号与特性、核数/NUMA/缓存及可用的频率信息；不改系统设置。Native 的 SVE 生成决策仍在阶段 4 依据当前执行机作出。
 
 ```bash
-# 获取 Go 版本
-go version
+# 获取实际 Go 路径和版本；避免新工具链自动下载/切换
+command -v go
+GOTOOLCHAIN=local go version
 
 # 获取 Go 环境信息（GOOS/GOARCH/GOROOT/GOPATH）
-go env GOOS GOARCH GOROOT GOPATH GOMODCACHE
+GOTOOLCHAIN=local go env GOOS GOARCH GOROOT GOPATH GOMODCACHE
 
 # 获取 gcc 版本（CGO 需要）
 gcc --version
@@ -52,11 +53,13 @@ uname -r
 # 获取操作系统发行版信息
 cat /etc/os-release
 
-# 确认 CPU 架构
+# 确认当前执行机及 CPU 特性；工具不存在时记录缺口
 uname -m
+lscpu
+cat /proc/cpuinfo
 ```
 
-记录鲲鹏目标环境的 Go 版本、GOARCH、gcc 版本、glibc 版本、内核版本和操作系统版本。确认 `uname -m` 输出为 `aarch64`（鲲鹏环境）。
+记录上述输出与来源，并区分发行方/定制补丁、Go 版本号和真实可执行文件路径；发行方无法从版本字符串确认时记录“未知”，不假定为官方发行版。`aarch64` 只证明架构，不证明 CPU 型号、SVE 或其向量长度。特性/VL 的运行核实归阶段 4/5，Native 沿用专用工具参数，不在这里新增 VL 控制。
 
 ### 1.1 检查磁盘可用空间
 
@@ -100,48 +103,23 @@ df -h $PROJECT_ROOT
 
 ## 3. 检查 Go 工具链版本和可用性
 
-### 3.1 确定项目所需的 Go 版本
+### 3.1 锁定项目实际工具链
 
-在项目中搜索 Go 版本约束：
+读取 [Go 版本与能力边界](../references/go-version-capabilities.md)。核对项目现有构建脚本、CI、`.go-version`、`go.mod`/`go.work` 的 `go`/`toolchain` 声明与实际构建记录，区分最低语言要求、建议工具链和当前实际使用版本；不能仅把 `go.mod` 的 `go` 指令当成精确编译器版本。
 
-```bash
-# 读取 go.mod 中的 go 指令（Go 最低版本要求）
-head -5 $PROJECT_ROOT/go.mod | grep "^go "
+在环境报告中记录 `PROJECT_GO`（实际可执行文件绝对路径）、完整版本、发行方/定制来源、选择依据，以及原 `go`/`toolchain` 声明。确认后阶段 4/5 的构建、汇编、测试和依赖整理均使用该工具链。Go 1.20–1.26 是能力适配范围，不是强制迁移到的版本，也不要求逐项目测试全部七个版本；实际项目使用 Go 1.16 时同样保留它。
 
-# 搜索 go.sum 中是否有版本约束信息
-# 搜索 CI/CD 配置中的 Go 版本
-grep -r "go-version\|golang:" --include="*.yml" --include="*.yaml" --include="Dockerfile" --include="Makefile" $PROJECT_ROOT 2>/dev/null
-```
+### 3.2 记录缺口，交阶段 3 确认
 
-版本确定优先级：
-1. `go.mod` 中 `go` 指令指定的版本（最高优先级）
-2. CI/CD 配置中使用的 Go 版本
-3. `.go-version` 文件（如使用 goenv 等版本管理工具）
-4. 如果以上均未找到，使用系统当前安装的 Go 版本
+- 项目锁定版本已安装：记录路径并复用；不因为另一版本更新或性能可能更好而替换。
+- 锁定版本缺失：记录准备同版本、同发行方 arm64 工具链的需求。阶段 3 确认后在独立目录准备，不覆盖系统 Go。
+- 项目版本来源冲突或不明确：记录原始证据，由阶段 3 明确；不得自行取最高版本、把系统版本当项目要求，或修改 `go.mod` 来消除冲突。
+- CPU 检测依赖、模板、Loader 或其他依赖要求更高 Go：选用兼容项目版本的实现/版本；无法解决时记录限制，不能自动升级项目或悄悄降级功能。
+- 代码生成工具可使用独立环境；生成结果仍须由项目实际工具链编译和运行验证。生成器使用的新 Go 版本不改变项目版本。
 
-### 3.2 检查系统 Go 版本
+### 3.3 确认构建方式
 
-在 **鲲鹏目标环境** 上：
-
-```bash
-go version
-```
-
-如果 Go 未安装，输出类似 `go: command not found`，需要安装。
-
-### 3.3 确认交叉编译能力
-
-Go 原生支持交叉编译。检查当前环境是否支持 arm64 编译：
-
-```bash
-# 在 x86 环境上检查是否可交叉编译到 arm64
-GOOS=linux GOARCH=arm64 go build -o /dev/null $PROJECT_ROOT/... 2>&1 | head -5
-
-# 在 ARM 环境上确认原生编译
-go env GOARCH  # 应输出 arm64
-```
-
-> **CGO 注意**：纯 Go 代码可直接交叉编译（`GOOS=linux GOARCH=arm64 go build`）。但如果项目使用 CGO（`import "C"`），交叉编译需要 C 交叉编译器（如 `aarch64-linux-gnu-gcc`），且需设置 `CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc`。在 ARM 环境原生编译则无需交叉编译器。
+只静态核对现有构建目标、平台约束和 CGO 工具链是否齐备，不以 `go build` 探测。原生编译、交叉编译以及无法确认的能力分别记录，实际编译放阶段 5。纯 Go 交叉编译使用 `GOOS=linux GOARCH=arm64`；CGO 交叉编译还需匹配的 C 编译器、sysroot 和 arm64 依赖库。
 
 ## 4. 检查 CGO 的 C 编译器（按需）
 
@@ -206,20 +184,9 @@ grep -r "bazel_version\|minimum_bazel\|BAZEL_VERSION" $PROJECT_ROOT/WORKSPACE $P
 grep -r "bazel_version" $PROJECT_ROOT/.bazelrc 2>/dev/null
 ```
 
-### 6.2 检查系统 Bazel 版本并安装
+### 6.2 检查系统 Bazel 版本并登记准备项
 
-如果 Bazel 未安装或版本不匹配，**自动尝试安装**匹配版本。从 [build-tools-reference.md](references/build-tools-reference.md) 中查找对应版本的下载链接，优先使用内部定制版下载链接，若无内部定制版，使用官方下载链接。
-
-```bash
-BAZEL_VERSION="<项目所需版本>"
-DOWNLOAD_URL="<从 references/build-tools-reference.md 选取链接>"
-wget ${DOWNLOAD_URL} -O /tmp/bazel-${BAZEL_VERSION}
-chmod +x /tmp/bazel-${BAZEL_VERSION}
-sudo mv /tmp/bazel-${BAZEL_VERSION} /usr/local/bin/bazel-${BAZEL_VERSION}
-sudo ln -sf /usr/local/bin/bazel-${BAZEL_VERSION} /usr/local/bin/bazel
-# 验证
-bazel --version
-```
+Bazel 未安装或版本不匹配时，记录项目要求、已有版本和候选来源，交阶段 3 统一确认；确认后才按 [工具准备参考](references/build-tools-reference.md) 准备。同步核对 rules_go 的 Go 工具链选择，不能因更新 Bazel/rules_go 隐式替换项目 Go。
 
 ## 7 处理 Blade 构建系统（特殊情况）
 
@@ -233,11 +200,11 @@ find $PROJECT_ROOT -name "blade*.zip" -o -name "blade-*.zip"
 blade --version 2>/dev/null
 ```
 
-**2.0 之前**的 blade 版本不支持鲲鹏和 Python3。如果版本不支持鲲鹏，**优先升级到 Blade 2.0**（而非直接跳到 3.0），以减少版本跨度过大导致的兼容性问题。从 [build-tools-reference.md](references/build-tools-reference.md) 中查找对应版本的下载链接。
+依据项目使用的 Blade 版本和构建规则核对 arm64 支持；存在缺口时记录兼容版本/配置候选及对项目 Go 选择的影响，交阶段 3 确认，不在本阶段升级。下载信息按需读取 [工具准备参考](references/build-tools-reference.md)。
 
-## 8 生成环境检测与修复报告
+## 8 生成环境检测与准备报告
 
-完成以上所有检查和修复后，生成汇总报告。
+完成以上只读检查后生成汇总报告；安装、能力探针、编译或性能测试未执行时明确标注，不当作已验证。
 
 **报告模板**
 
@@ -257,7 +224,8 @@ blade --version 2>/dev/null
 6. 完成后，在你的最终回复中输出：
    - 环境检测结论（是否具备编译条件）
    - 识别到的构建系统类型
-   - Go 版本及是否支持 arm64 交叉编译
+   - 项目 Go 完整版本/发行方/路径及锁定依据；构建方式与待验证项
+   - 当前执行机型号、SVE 等 CPU 特性的原始证据及未知项
    - 是否使用 CGO 及 C 编译器状态
    - 待确认项数量
    - 报告文件路径

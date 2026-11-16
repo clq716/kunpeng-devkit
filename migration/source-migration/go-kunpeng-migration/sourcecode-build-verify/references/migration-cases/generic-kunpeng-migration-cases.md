@@ -1,5 +1,7 @@
 # 通用 ARM 适配案例库
 
+> **当前项目约束优先**：全部示例使用项目已锁定的 Go 版本/发行方；Go 1.16 等旧版本补齐对应 `// +build` 标签，不默认升级。普通 Plan9 按阶段 4 的模板/生成与 WORD 授权流程处理，复杂函数不因复杂度排除；Sonic Native 不进入这些手写汇编案例。新增策略或依赖变更统一回阶段 3，已有授权内继续。纯 Go 是正确性对照和实测候选，不能未经性能比较宣称优化完成。
+
 > 本文件是通用 ARM 适配案例的详细修复方法。通过 [generic-kunpeng-migration-index.md](generic-kunpeng-migration-index.md) 路由定位案例 ID 后，按 ID 查看完整修复方法。
 
 ---
@@ -23,44 +25,16 @@ Go 汇编文件（`*.s`）是平台特定的。文件名含 `_amd64.s` 的汇编
 
 ### 修复方法
 
-**方法一：创建 arm64 对应汇编文件（性能优先）**
-
-1. 复制 amd64 汇编文件为 arm64 版本：
-```bash
-cp src/math/byteswap_amd64.s src/math/byteswap_arm64.s
-```
-
-2. 修改 arm64 版本中的指令为 ARM 等价指令：
-
-| x86 指令 | ARM 等价 |
-|---------|---------|
-| `BSWAP` | `REV` |
-| `POPCNT` | `CNT` |
-| `LZCNT` | `CLZ` |
-| `BSF` | `RBIT` + `CLZ` |
-| `MOVD` (x86) | `MOVD` (arm64，但操作数格式不同) |
-
-3. 确保文件头部 build tags 正确：
-```
-//go:build arm64
-
-#include "textflag.h"
-```
-
-**方法二：纯 Go 替代（简单优先）**
-
-1. 删除或保留 amd64 汇编文件（不删除以保持 x86 性能）
-2. 创建跨平台的纯 Go 实现文件（无 build tags 或 `//go:build !amd64`）：
+1. 回到阶段 4 的普通 Plan9 流程，核对函数语义、Go 声明、ABI 与当前项目工具链。保留 amd64 源码，按语义改写 arm64；不能把 x86 文件复制后机械替换助记符。
+2. 优先评估已有可信 arm64 实现与模板；无合适模板时生成新的等价实现。函数复杂度、调用或栈帧不是排除条件，按风险增加验证。
+3. 纯 Go 可作为正确性对照与实测候选，隔离原汇编声明以免重复定义；不能未经测试或因实现简单就宣布性能目标完成。
+4. 项目 Go 缺少所需指令助记符时，使用支持的等价序列；确需 WORD 先核对阶段 3 授权，依照阶段 4 的可追溯编码与校验路线生成。新决策返回阶段 3，不能升级 Go 绕过。
+5. 新增声明与实现保留架构、OS、原项目标签；Go 1.16 等旧版需要对应 `// +build`。例如仅 arm64 文件的标签为：
 
 ```go
-// src/math/byteswap_generic.go
-//go:build !amd64
+//go:build arm64
+// +build arm64
 
-package math
-
-func Bswap32(v uint32) uint32 {
-    return v<<24 | v>>24 | (v&0xFF00)<<8 | (v&0xFF0000)>>8
-}
 ```
 
 ### 验证方式
@@ -216,6 +190,7 @@ build constraints exclude all Go files in src/arch/
 ```go
 // 原有：src/arch/cache_amd64.go
 //go:build amd64
+// +build amd64
 
 package arch
 
@@ -227,6 +202,7 @@ func CacheLineSize() int {
 ```go
 // 新增：src/arch/cache_arm64.go
 //go:build arm64
+// +build arm64
 
 package arch
 
@@ -299,23 +275,9 @@ arm64 汇编文件中使用了错误的指令助记符或操作数格式。Go �
 
 ### 修复方法
 
-1. 参考 Go 汇编手册（`go/doc/asm.html`）确认 arm64 支持的指令
-2. 常见 arm64 汇编指令修正：
-
-| 错误写法 | 正确写法（arm64） | 说明 |
-|---------|-----------------|------|
-| `MOVDQ2Q` | `MOVD` | arm64 无此指令 |
-| `PEXTRD` | `MOVW` | 提取操作用 MOV |
-| `POR` | `ORR` | 按位或 |
-
-3. 确保 arm64 汇编文件头部有 `#include "textflag.h"`（如需要）
-
-### 验证方式
-
-```bash
-# 单独编译汇编文件验证
-GOOS=linux GOARCH=arm64 go vet ./src/foo/
-```
+1. 返回阶段 4 汇编参考，核对项目版本的 Go arm64 汇编器语法与指令语义；GAS 与 Go 汇编不能机械互换，向量提取、位运算和标量操作须保留原语义。
+2. 区分语法/操作数错误与当前 Go 不支持助记符。前者按对应版本修正，后者选择等价指令序列或已获阶段 3 授权的 WORD 生成路线，不升级项目 Go。
+3. 用项目实际工具链完成包构建和适用 `vet` 的 asmdecl 检查，再运行专项/差分和性能测试；`go vet` 不等于单独汇编或运行验证。模板命中不能代替这些检查。
 
 ---
 
@@ -346,7 +308,7 @@ file vendor/lib/libxxx.so
 2. 替换为 ARM 版本：
    - 从依赖官方获取 ARM 预编译包
    - 从源码编译 ARM 版本并替换
-   - 向用户提问获取 ARM 版本路径
+   - 记录 ARM 路径缺口，返回主编排阶段 3 统一确认
 
 3. 修改 CGO LDFLAGS 指向 ARM 版本库路径（如有需要）
 
@@ -430,16 +392,18 @@ Go 模块依赖中包含仅适用于 amd64 的汇编文件，缺少 arm64 版本
 ### 修复方法
 
 1. **检查依赖是否有 arm64 支持**：查看依赖最新版本是否已添加 arm64 支持
-2. **升级依赖版本**：如果上游已修复，升级到支持 arm64 的版本
+2. **选择兼容依赖版本**：若上游已修复，选择同时兼容项目 Go 与双架构的固定版本，返回阶段 3 确认依赖变更；不升级项目 Go
 3. **fork 并补全 arm64 实现**：fork 依赖仓库，添加 arm64 汇编文件，用 `replace` 指向 fork 版本
-4. **禁用该功能**：如果是可选功能，通过编译标签或配置禁用
+4. **功能降级**：仅在阶段 3 明确允许时通过配置处理，并记录未达性能/功能目标，不能把禁用当成优化完成
 
 ```bash
 # 检查依赖是否有 arm64 文件
-find $(go env GOMODCACHE)/github.com/xxx/yyy* -name "*_arm64*" | head -5
+# 使用已确认的实际依赖目录，不扫描整个模块缓存
+rg --files "$DEPENDENCY_SOURCE_DIR" -g '*_arm64*'
 
-# 升级依赖
-go get github.com/xxx/yyy@latest
+# 阶段 3 确认后，用项目工具链选择固定兼容版本
+GOTOOLCHAIN=local "$PROJECT_GO" get github.com/xxx/yyy@<已确认固定版本>
+# 核对 go.mod/go.sum；保持项目 go/toolchain 声明和实际 Go 版本不变
 
 # 使用 replace 指向 fork 版本
 # go.mod:

@@ -1,0 +1,18 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// Original template implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Candidate: validate the instantiated function and benchmark on the target CPU.
+
+package {{PACKAGE}}
+
+// {{FUNCTION}}: external-symbol-relocation.
+// External to the assembly file, the symbol is defined in the same Go package.
+// No concurrent writes to the mutable demonstration variable.
+// This is Go data relocation, not permission to call a C-ABI symbol directly.
+//
+//go:noescape
+func {{FUNCTION}}() (ret uint64)
+
+var {{FUNCTION}}Value uint64 = 0x123456789abcdef0

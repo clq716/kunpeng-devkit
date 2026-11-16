@@ -1,0 +1,15 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// Original template implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Candidate: validate the instantiated function and benchmark on the target CPU.
+
+#include "textflag.h"
+// Go's assembler/linker resolves the named Go data symbol and its address.
+// Do not replace this address construction with pre-encoded PC-relative words.
+TEXT ·{{FUNCTION}}(SB), NOSPLIT, $0-8
+	MOVD $·{{FUNCTION}}Value(SB), R0
+	MOVD (R0), R1
+	MOVD R1, ret+0(FP)
+	RET
