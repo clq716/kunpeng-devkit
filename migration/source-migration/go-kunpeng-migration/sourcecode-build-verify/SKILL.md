@@ -16,14 +16,9 @@ metadata:
 
 **输入参数**：
 
-本子 Skill 接收以下三个路径变量作为输入：
+主编排传入原始项目 `ORIGINAL_PROJECT_ROOT`、工作目录 `WORK_DIR`、新版工作副本 `PROJECT_ROOT` 和旧版快照 `BASELINE_ROOT`。本子 Skill 的 `SKILL_DIR` 为上一级 go-kunpeng-migration 目录。
 
-- `<项目绝对路径>` -> `PROJECT_ROOT`
-- `<工作目录绝对路径>` -> `WORK_DIR`
-- `<skill目录绝对路径>` -> `SKILL_DIR`（go-kunpeng-migration skill 目录）
-
-- `SKILL_DIR`：本 skill 自知（go-kunpeng-migration 目录 = 本子 skill 目录的上一层）。
-- `PROJECT_ROOT`、`WORK_DIR`：主编排调用时由主编排传入；独立调用时优先从用户提示词取；关键参数缺失时记录待确认项，交主编排阶段 3 统一处理，不自行猜测路径。
+在 `WORK_DIR` 内的 `PROJECT_ROOT` 完成编译、修复和产物生成。性能比较使用工作区内的旧版快照或经确认的对照。独立调用且需要生成产物或修复源码时，按 [迁移源码副本与交付](../references/migration-workspace.md) 准备工作副本。关键路径缺失时，由主编排按现有流程补齐。
 
 ---
 
@@ -92,10 +87,10 @@ ARCH=$(uname -m)
 bazel version 2>&1 | head -3
 
 # 编译命令（ARM 配置）
-COMPILE_CMD="cd $PROJECT_ROOT && bazel build //<主编译目标> --verbose_failures --config=linux_arm64"
+COMPILE_CMD="cd \"$PROJECT_ROOT\" && bazel --output_base=\"$WORK_DIR/build/bazel-candidate\" build //<主编译目标> --verbose_failures --config=linux_arm64"
 
 # 若使用 build.sh 封装
-COMPILE_CMD="bash $PROJECT_ROOT/build.sh"
+COMPILE_CMD="cd \"$PROJECT_ROOT\" && bash ./build.sh"
 ```
 
 ### Make 项目
@@ -373,12 +368,12 @@ EOF
 
 ### 7.2 鲲鹏 920B 性能比较与迭代
 
-读取 [920B 性能优化参考](../references/kunpeng-920b-performance.md)，复用当前执行机的 CPU/SVE、Go 版本/发行方及运行环境记录。按已确认目标先保存原实现或可信可运行实现的基线，再比较本次候选；纯 Go 既可作正确性对照，也可参与实测，不能因是汇编/SVE 就直接认定更快。
+按 [920B 性能优化参考](../references/kunpeng-920b-performance.md) 核实阶段 3 登记的基线及对照来源。缺少可比项目用例时，在 `WORK_DIR` 的隔离测试目录准备同一用例。
 
-1. 先通过单元、差分、边界与适用专项测试，再在同机、同版本、同负载条件下重复基准。覆盖相关的小/大输入、尾部/对齐、单线程/实际并发，以及端到端场景；记录延迟/吞吐、分配、样本与波动，不只报最快一次。
-2. 比较 NEON、SVE、已有 arm64/纯 Go 等实际可用候选及分发开销；Native 仍按原流程、当前 CPU 判断生成与选择，只用既有配置、日志和黑盒测试确认，不分析生成物。不支持所需特性的机器不能强行执行该路径。
-3. 性能未满足目标时依据数据返回阶段 4 调整算法、展开、访存、批量大小或分发阈值，再验证受影响的正确性与性能；已有授权内继续，新策略/WORD 范围返回阶段 3。连续无收益或受资源/工具限制时保留最快的已验证正确候选，记录瓶颈和未达目标，不用“编译成功”结案。
-4. 将各候选结果、实际选路、阈值及选择依据写入既有 `fix_history.txt`；模板/WORD 细节同时关联 `source_changes.txt`。报告“本次候选与负载中的最佳实测结果”，不声称证明全局最优。额外 Go 版本仅在项目要求时测试。
+1. 候选通过单元、差分、边界和适用专项测试后，再用锁定的 Go 准备测试二进制。在本次迁移服务器原生运行 arm64，用同一负载串行、交错采集基线及候选。正式采样与同机编译、修复验证及压测分时执行。
+2. 比较实际可用实现及分派开销。Native 按原流程基于当前 CPU 生成与分派，使用既有配置、日志和黑盒测试验证。
+3. 归档 `$WORK_DIR/reports/performance/` 的原始样本和有可信基线时的 `benchstat` 分析，在 `fix_history.txt` 引用证据并记录实际选路、前后数值、变化、统计结论及限制。若无法建立可信基线，按既定范围测新版绝对值并更新阶段 3 告知。模板及 WORD 细节关联 `source_changes.txt`。
+4. 性能不足时返回阶段 4 的工作副本调整，再验证受影响的正确性与性能。新策略或 WORD 范围沿用阶段 3 流程。连续无收益或受资源限制时保留已验证候选并记录瓶颈。
 
 ### 7.3 通用收尾
 

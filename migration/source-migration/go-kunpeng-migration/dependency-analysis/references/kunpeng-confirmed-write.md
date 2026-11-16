@@ -6,7 +6,7 @@
 >
 > 切换放在阶段 3 末尾（而非阶段 4）的原因：用户刚确认完、信息最全时顺手切掉，避免拖到阶段 4 与源码适配交织；阶段 4 因此可专注源码迁移扫描与适配。
 
-> **顺序约束**：登记可逆（仅改一个清单文件），必须在用户明确确认后才执行；切换会修改项目源码树，必须在登记后、用户逐项确认切换后立即执行，并在进入阶段 4 前完成校验。
+> **顺序约束**：登记可逆（仅改一个清单文件），必须在用户明确确认后才执行；切换以 [工作目录内的新版副本](../../references/migration-workspace.md) 为写入目标。登记并逐项确认后执行，在进入阶段 4 前完成校验。
 
 ---
 
@@ -97,7 +97,7 @@ options:
 #### go mod 项目：replace 指令切换
 
 ```bash
-cd $PROJECT_ROOT
+cd "$PROJECT_ROOT"
 
 # 对 Go 模块依赖：在 go.mod 中添加 replace 指令指向 ARM 版本
 # 示例：依赖名 = github.com/myorg/private-lib，ARM 分支 = arm64
@@ -114,30 +114,22 @@ GOTOOLCHAIN=local "$PROJECT_GO" mod tidy
 #### Bazel 项目：WORKSPACE 切换
 
 ```bash
-cd $PROJECT_ROOT
+cd "$PROJECT_ROOT"
 
-# 1. 备份原 WORKSPACE
-[ -f WORKSPACE ] && [ ! -f WORKSPACE.x86_backup ] && cp WORKSPACE WORKSPACE.x86_backup
-
-# 2. 切到 ARM 版（若项目使用 WORKSPACE_arm）
+# 1. 切到 ARM 版（若项目使用 WORKSPACE_arm）
 if [ -f WORKSPACE_arm ]; then
     cp WORKSPACE_arm WORKSPACE
     echo "WORKSPACE 已切换到 ARM 版"
 fi
 
-# 3. 把 git 类依赖切到清单记录的 ARM 分支
-ARM_BRANCH=<取自清单记录>
-DEP_DIR=$(bazel info output_base 2>/dev/null)/external/<依赖名>
-if [ -d "$DEP_DIR" ]; then
-    git -C "$DEP_DIR" fetch origin "$ARM_BRANCH"
-    git -C "$DEP_DIR" checkout "$ARM_BRANCH"
-fi
+# 2. 将依赖声明更新为清单确认的 remote、commit 或分支
+# 使用本任务在 WORK_DIR 下的 Bazel output_base 校验依赖解析
 ```
 
 #### Make/Blade 项目：更新依赖路径变量
 
 ```bash
-cd $PROJECT_ROOT
+cd "$PROJECT_ROOT"
 
 # 更新 Makefile 或 BUILD 文件中的依赖路径指向 ARM 版本
 # 示例：Makefile 中

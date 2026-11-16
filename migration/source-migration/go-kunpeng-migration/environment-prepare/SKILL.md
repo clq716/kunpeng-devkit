@@ -63,14 +63,14 @@ cat /proc/cpuinfo
 
 ### 1.1 检查磁盘可用空间
 
-在 **鲲鹏目标环境** 检查项目根目录所在分区的可用磁盘空间。迁移过程涉及 Go 模块下载、CGO 依赖编译、构建工具下载、编译产物和编译日志写入，空间不足会导致中途失败。所需空间与项目代码规模相关，需先统计代码大小再动态估算阈值。
+在本次迁移环境检查 `WORK_DIR` 所在分区的空间，估算源码副本、依赖、构建和性能验证产物的占用。
 
 ```bash
 # 统计项目代码文件大小（排除 .git、构建产物、vendor 等），单位 MB
-du -sm --exclude=.git --exclude=build --exclude=out --exclude=vendor $PROJECT_ROOT | awk '{print $1}'
+du -sm --exclude=.git --exclude=build --exclude=out --exclude=vendor "$PROJECT_ROOT" | awk '{print $1}'
 
-# 检查项目根目录所在分区可用空间
-df -h $PROJECT_ROOT
+# 检查工作目录所在分区可用空间
+df -h "$WORK_DIR"
 ```
 
 **空间阈值估算规则**：
@@ -80,7 +80,8 @@ df -h $PROJECT_ROOT
 | Go 模块缓存与编译产物 | 代码大小 × 2 | Go 编译产物和模块缓存 |
 | CGO 依赖源码下载与编译 | 代码大小 × 2 | C 库源码签出与临时编译 |
 | DevKit 扫描产物、编译日志等 | 代码大小 × 1 | 扫描报告、多轮编译日志 |
-| **合计建议可用空间** | **代码大小 × 5**（最低 1 GB） | |
+| 源码与测量副本 | 计划保留的输入大小 × 同时保留的副本数量 | 包含 vendor、必要构建输入和可写依赖副本 |
+| **合计建议可用空间** | **代码大小 × 5 + 副本空间**（最低 1 GB） | |
 
 **判定规则**：
 

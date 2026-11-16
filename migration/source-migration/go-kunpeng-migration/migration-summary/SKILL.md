@@ -16,14 +16,14 @@ metadata:
 
 **输入参数**：
 
-本子 Skill 接收以下三个路径变量作为输入：
+本子 Skill 使用主编排的项目路径和迁移记录。
 
-- `<项目绝对路径>` -> `PROJECT_ROOT`
-- `<工作目录绝对路径>` -> `WORK_DIR`
-- `<skill目录绝对路径>` -> `SKILL_DIR`（go-kunpeng-migration skill 目录）
+- `ORIGINAL_PROJECT_ROOT` 为用户提供的原始项目路径。
+- `WORK_DIR` 为本次 Skill 工作目录，其中 `BASELINE_ROOT` 保存旧版源码快照，`PROJECT_ROOT` 保存应用迁移改动的新版副本。
+- `MIGRATION_BASE_REV` 为新版副本 Git 仓库中记录的初始快照提交，报告和 patch 据此计算迁移差异。
+- `SKILL_DIR` 为 go-kunpeng-migration 目录，位于本子 Skill 目录的上一层。
 
-- `SKILL_DIR`：本 skill 自知（go-kunpeng-migration 目录 = 本子 skill 目录的上一层）。
-- `PROJECT_ROOT`、`WORK_DIR`：主编排调用时由主编排传入；独立调用时优先从用户提示词取；关键参数缺失时记录待确认项，交主编排阶段 3 统一处理，不自行猜测路径。
+独立调用时，从用户提供的路径和已有工作记录取得输入。执行 Git 命令前核对新版副本的真实路径位于 `WORK_DIR` 内，并确认初始快照提交属于其独立仓库。缺少这些输入时，在报告标记相关差异或 patch 待补，并说明缺失的记录。
 
 ---
 
@@ -60,7 +60,7 @@ PHASE_2_START|2024-01-01 10:16:00
 
 从以下来源汇总修改信息：
 
-1. **git diff**：执行 `git -C $PROJECT_ROOT diff --stat` 和 `git -C $PROJECT_ROOT diff --name-only` 获取完整修改文件列表
+1. **git diff**：在新版副本中将尚未跟踪且确属迁移产出的源文件或构建配置用 `git add -N -- <路径>` 登记，再执行 `git -C "$PROJECT_ROOT" diff --stat "$MIGRATION_BASE_REV"` 和 `git -C "$PROJECT_ROOT" diff --name-only "$MIGRATION_BASE_REV"`。测试与性能用例位于工作目录内的临时副本，迁移差异以新版副本的初始快照提交为基准。
 2. **fix_history.txt**：读取阶段 4/5 的文件路径、修改范围、根因描述，以及实际执行的 Native 源码改造、重生成或集成记录
 3. **DevKit 扫描报告**：读取 `$WORK_DIR/reports/devkit-*/` 中的扫描结果，获取阶段 4 源码修改记录
 4. **dependency-analysis 报告**：读取阶段 2 报告中的依赖切换记录（go.mod、BUILD 等构建配置文件修改）
@@ -82,25 +82,25 @@ PHASE_2_START|2024-01-01 10:16:00
 
 ## 3. 生成 patch 文件
 
-将源码与构建配置的改动导出为 patch 文件，供归档与跨环境应用。二进制文件（如 `.so`/`.a`/`.o`/`.dll`/`.dylib`/`.exe`/`.bin` 及图片/压缩包等）不纳入 patch，改为在报告中说明。
+根据新版副本相对于 `MIGRATION_BASE_REV` 的差异导出源码和构建配置 patch，供归档与跨环境应用。二进制文件（如 `.so`/`.a`/`.o`/`.dll`/`.dylib`/`.exe`/`.bin` 及图片/压缩包等）不纳入 patch，改为在报告中说明。
 
 ### 3.1. 识别二进制文件改动
 
 ```bash
 # 列出所有改动文件及其 numstat（二进制文件显示 -\t-\t<路径>）
-git -C $PROJECT_ROOT diff --numstat HEAD > $WORK_DIR/reports/binary_changes.txt
+git -C "$PROJECT_ROOT" diff --numstat "$MIGRATION_BASE_REV" > "$WORK_DIR/reports/binary_changes.txt"
 
 # 提取二进制文件清单
-grep $'^-\t-' $WORK_DIR/reports/binary_changes.txt | cut -f3 > $WORK_DIR/reports/binary_files.txt
+grep $'^-\t-' "$WORK_DIR/reports/binary_changes.txt" | cut -f3 > "$WORK_DIR/reports/binary_files.txt"
 ```
 
 ### 3.2. 生成 patch
 
 ```bash
-git -C $PROJECT_ROOT diff HEAD \
-  -- ':!*.so' ':!*.a' ':!*.o' ':!*.dll' ':!*.dylib' ':!*.exe' ':!*.bin' \
-  -- ':!*.png' ':!*.jpg' ':!*.jpeg' ':!*.gif' ':!*.bmp' ':!*.zip' ':!*.tar' ':!*.gz' ':!*.tgz' \
-  > $WORK_DIR/reports/migration.patch
+git -C "$PROJECT_ROOT" diff "$MIGRATION_BASE_REV" \
+  -- ':!*.so' ':!*.a' ':!*.o' ':!*.dll' ':!*.dylib' ':!*.exe' ':!*.bin' ':!*.test' \
+     ':!*.png' ':!*.jpg' ':!*.jpeg' ':!*.gif' ':!*.bmp' ':!*.zip' ':!*.tar' ':!*.gz' ':!*.tgz' \
+  > "$WORK_DIR/reports/migration.patch"
 ```
 
 patch 文件保存到：`$WORK_DIR/reports/migration.patch`
@@ -115,7 +115,7 @@ patch 文件保存到：`$WORK_DIR/reports/migration.patch`
 |------|---------|
 | 阶段 1 环境报告 | 当前执行机/920B/SVE证据，项目Go完整版本、发行方、路径及原版本声明，CGO与构建工具准备情况 |
 | 阶段 2 依赖报告 | 需用户决策的依赖、静态证据不足或仍待编译/运行验证的私有库/CGO 依赖；阶段 2 结论不作为验证通过的证据 |
-| 阶段 3 用户决策 | 用户选择"跳过"的依赖及降级方案、用户确认切换的分支/版本 |
+| 阶段 3 用户决策 | 用户选择跳过的依赖及降级方案、用户确认切换的分支/版本、已告知的原 arm64 基线状态和拟用对照 |
 | 阶段 4 DevKit 报告 | 仍有潜在风险但未修改的扫描项、需人工验证的适配点 |
 | 阶段 4/5 `fix_history.txt`、`source_changes.txt` | 普通 Plan 9 语料和模板的命中与应用、应用后的模型改进和验证证据，以及 Native 源码改造、重生成或集成的实际结果 |
 | 阶段 5 验证与性能记录 | 双架构构建/运行结果、实际版本范围、编译次数、专项测试、候选性能比较和实际选路；未执行项单列 |
@@ -134,7 +134,13 @@ patch 文件保存到：`$WORK_DIR/reports/migration.patch`
 
 处理了普通 Plan 9 时填写该节。已核对为空的表写“无”，缺少来源记录时写“未记录”，并说明缺失的来源。
 
-记录基线与各候选的吞吐/延迟/分配、重复样本/波动、负载和当前执行机条件、改进幅度及未达目标。只声称“本次已验证候选与负载中的最佳实测结果”；缺少性能数据填“待验证”，不能以采用 SVE 或编译成功证明最快。保留项目 Go 版本/发行方的核对结果；只列实际执行的项目版本，不扩写为 Go 1.20–1.26 全版本支持。
+### 同机 arm64 性能结果
+
+报告第七节从阶段 5 的实际记录取数。按负载注明基准入口、规模及并发，记录同一迁移服务器、项目锁定的 Go、构建与运行参数，以及两版串行采样的命令和顺序。基线标明属于原项目的 arm64 实现、可信的替代对照或无可信对照。有替代对照时记录实现来源、版本或摘要及适用性依据，百分比明确写为相对该对照的收益。
+
+有可比基线时，填入实测旧值、新值、变化幅度、样本数、`benchstat` 给出的置信区间及统计结论。耗时下降率按 `(旧耗时 - 新耗时) / 旧耗时` 计算，吞吐提升率按 `(新吞吐 - 旧吞吐) / 旧吞吐` 计算。统计上未见显著差异时写明该结论。无可信基线时写新版绝对性能和「无法计算相对提升」，附缺失原因及阶段 3 告知记录，测量未执行时写「待验证」和原因。
+
+逐项链接 `$WORK_DIR/reports/performance/` 下相应轮次的原始 `baseline.txt`、`candidate.txt` 和 `benchstat.txt`，按实际存在的文件填写。最终回复的「验证与性能」展示代表性负载的基线身份、前后值、变化幅度及统计结论，或新版绝对值和缺少基线的原因。仅列实际执行的 Go 版本和测得的适用范围。
 
 ### 报告中的提示格式
 
@@ -216,6 +222,7 @@ $WORK_DIR/reports/migration_summary_report.md
 
 【产物】
 - 总结报告：$WORK_DIR/reports/migration_summary_report.md
+- 新版源码副本：$PROJECT_ROOT
 - 迁移 patch：$WORK_DIR/reports/migration.patch（源码+构建配置，排除二进制）
 - 编译命令：<实际执行的编译命令>
 - 编译产物路径：<实际产物路径>
@@ -226,7 +233,7 @@ $WORK_DIR/reports/migration_summary_report.md
 
 【验证与性能】
 - 双架构：<实际构建/运行结果及未验证项>
-- 性能：<基线、最终候选、实测收益与适用负载；未测则待验证>
+- 性能：<代表性负载、基线身份、前后实测值、变化幅度及统计结论；缺少可信基线时填写新版绝对值和无法计算相对提升的原因；未测则待验证>
 - 普通 Plan9：<适用时汇总模板/WORD授权与验证；Native另列专用生成证据>
 
 【未完成项】
@@ -257,7 +264,7 @@ $WORK_DIR/reports/migration_summary_report.md
 - [ ] 项目Go保持不变，实际验证版本/发行方已记录，没有虚构全版本通过
 - [ ] 涉及普通 Plan 9 时，命中、应用结果和应用后的模型改进已写入报告第八节，相关 WORD 授权及验证已汇总
 - [ ] 实际发生 Native 改造时，专用生成结果已按来源记录
-- [ ] 构建、运行和性能状态分别如实汇总，未用编译成功宣称最佳性能
+- [ ] 构建、运行和性能状态均按实际验证汇总。已执行性能验证时，报告链接同机原始样本及适用的 benchstat 结果，最终回复展示代表性结果或基线缺失时的绝对性能
 - [ ] 迁移过程摘要指标已从各阶段报告抽取
 - [ ] 编译命令与编译产物路径已按第 5.1 节直接获取，填入报告与终端【产物】
 - [ ] patch 文件已生成（排除二进制文件），保存到 `$WORK_DIR/reports/migration.patch`

@@ -15,7 +15,7 @@ metadata:
 - **项目版本不变**：锁定项目原有 Go 版本、发行方和构建配置；不升级/降级 go.mod、toolchain、CI、Docker 或构建系统中的 Go 要求。默认验证实际项目版本，不强制 Go 1.20–1.26 七版本矩阵，允许 Go 1.16 等旧项目。按需读取 [版本能力参考](references/go-version-capabilities.md)。
 - **CGO 重点关注**：Go 代码本身跨平台，但 CGO（`import "C"`）调用的 C 库和 C 代码是迁移核心痛点——需确保 C 依赖有 ARM 版本、C 代码有架构隔离
 - **两条汇编路线独立**：普通 Plan 9 先检索 [模板库](references/plan9-template-library.md)，未命中时按需查询 [条件化映射语料](source-migration-scan/references/plan9-corpus-integration.md) 并组合语义代码块。模型负责完整控制流、调用、栈和数据依赖分析，外部调用、非叶函数和复杂栈帧均在迁移范围内。Native 只由 `asm2arm_tool` 生成和重新生成，生成物不得进入普通模板或 WORD 工具。
-- **非侵入式工作目录**：所有临时产物放到项目目录之外的专用工作目录，不污染源码树
+- **迁移工作目录隔离**：原项目作为读取来源。旧版快照、新版副本、验证临时文件和产物均在项目外的 `WORK_DIR` 下。所有迁移改动应用到新版副本。
 - **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主编排在阶段 3 统一提问
 - **集中决策**：可预见事项在阶段 3 一次汇总，使用有范围的条件授权；阶段 4/5 命中授权直接继续，新增决策仅暂停相关路径并返回阶段 3 增量确认，不重新确认已有选择。所有其他阶段的告知/提问要求均归入这一机制。
 - **子仓库优先**：存在私有模块依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
@@ -37,18 +37,21 @@ metadata:
 
 ## 工作目录约定
 
-**在开始任何操作前，先确定并创建统一工作目录**。工作目录放在 **workspace 根目录的同级**（不是项目子目录），不污染源码树。
+**在开始任何操作前，先确定并创建统一工作目录**。工作目录默认取 **workspace 根目录的同级**。先核对解析后的工作目录与原项目路径互不包含，再创建目录。
 
 ```bash
-PROJECT_ROOT=<项目绝对路径>
+ORIGINAL_PROJECT_ROOT=<项目绝对路径>
 WORKSPACE_ROOT=<IDE工作区根目录绝对路径>
-WORK_DIR="$(dirname $WORKSPACE_ROOT)/$(basename $WORKSPACE_ROOT)-arm-migration"
-mkdir -p $WORK_DIR/{reports,downloads,build,logs,devkit}
+WORK_DIR="$(dirname "$WORKSPACE_ROOT")/$(basename "$WORKSPACE_ROOT")-arm-migration"
+mkdir -p "$WORK_DIR"/{reports,downloads,build,logs,devkit}
 ```
+
+阶段 1/2 把原项目作为子 Skill 的只读输入。阶段 3 确认后，先按 [迁移源码副本与交付](references/migration-workspace.md) 建立 `BASELINE_ROOT`、`PROJECT_ROOT` 和 `MIGRATION_BASE_REV`，再切换依赖。此后 `PROJECT_ROOT` 始终指向工作目录内的新版副本。
 
 | 目录 | 用途 |
 |------|------|
-| `reports/` | DevKit 扫描报告、依赖分析报告、修改清单 |
+| `sources/` | 本次任务的旧版快照与新版副本 |
+| `reports/` | DevKit 扫描报告、依赖分析报告、修改清单和性能证据 |
 | `downloads/` | 依赖源码包、Go 模块缓存、CGO 依赖的 ARM 预编译库下载 |
 | `build/` | CGO 依赖 C 库临时编译安装目录、交叉编译工具链 |
 | `logs/` | 每轮编译日志（`build_1.log`、`build_2.log`…） |
@@ -143,6 +146,8 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 **Native 识别后的出口**：一旦确认存在 Sonic Native，直接记录“转换/生成归属：阶段 4 `asm2arm_tool`；阶段 2 已停止实现分析”，将其实现与生成物排除出后续通用内容扫描。仅从已有生成配置和非生成绑定声明确定模式；不足则填“未知”，交阶段 3/4 处理，不追查 Native/Loader 实现或转换可行性。
 
+按 [基线识别要求](dependency-analysis/SKILL.md#性能基线静态登记) 从原项目静态登记性能对照及 benchmark 线索，供阶段 3 告知。
+
 **阶段 2 完成后**：读取待确认项清单与待切换清单，进入阶段 3（待确认项在阶段 3 统一提问，待切换清单在阶段 3.4 经用户确认后切换）。
 
 **待确认项场景**（每个冲突项 = 一条待确认项，子 agent 写入中间文件而非直接提问）：
@@ -173,6 +178,8 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 ```
 
 合并去重后形成统一清单。每项保留 `id`、`category`、`question`、`options`，按需附 `route`（plan9/native/cgo）、`scope`（具体模块/函数组）、触发条件及依据。普通 Plan 9 的优化范围、模板候选、WORD、纯 Go 回退和浮点语义取舍均在此集中告知或确认。
+
+**性能基线告知**。说明原版 arm64 实现和 benchmark 的可用线索。原版可运行性尚无证据时标“待验证”。原版缺少 arm64 路径但有可信对照时说明来源和对比口径。无法建立可信对照时明确告知“本次迁移缺少可信 arm64 基线，无法展示迁移前后性能对比，仅报告新版绝对性能”。阶段 5 发现状态变化时更新记录并按本阶段集中告知。
 
 **普通 Plan 9 WORD 条件授权**：项目现有汇编器可能缺少所需 SVE 指令时，说明保持 Go 版本、工具编码及可读来源、硬件分派和验证要求；询问“对清单内普通 Plan 9 模块，若项目现有 Go 汇编器不支持所需 SVE 指令或操作数形式，是否允许使用指定工具生成 WORD 并完成编码与运行验证？”选项为允许／保留非 WORD 路线／暂缓。缺证据时可确认这一条件，而不是提前运行阶段 4 探针。此授权不包含 Native，不能仅凭同意优化推定同意 WORD。
 
@@ -205,7 +212,7 @@ options:
 
 > **必须读取文件 `dependency-analysis/references/kunpeng-confirmed-write.md` 获取完整执行步骤。**
 
-本步骤在阶段 3 末尾一次性完成三件事：
+先完成 [源码副本准备](references/migration-workspace.md)。随后在工作目录内的新版副本完成以下三件事：
 1. **登记**：把用户确认的依赖 Kunpeng 适配信息按依赖库写入 `$WORK_DIR/kunpeng_confirmed.md`
 2. **确认切换**：把待切换清单**逐项向用户确认**后，立即把已确认且兼容项目原有 Go 的依赖分支/commit/URL 切换为清单记录的 Kunpeng 版本，保留项目 Go 版本约束
 3. **校验**：切换后逐项核对分支是否真切到 Kunpeng 版（一句话提醒：切错会让后续编译错误极难排查）
@@ -226,7 +233,7 @@ options:
 
 > **必须立即读取文件 `source-migration-scan/SKILL.md` 获取完整执行步骤。**
 
-**本阶段目标**：先完成 DevKit 扫描，之后处理架构问题和阶段 2/5 已登记的 arm64 性能热点。报告没有 x86 问题也不关闭性能优化入口；没有 profile 时先建立可运行基线，由阶段 5 采样后返回本阶段。
+**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要基线采样时，由阶段 5 执行。
 
 涉及独立 C/C++ 或 Native 生成物时，扫描后按 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §2～§4 完成限域委托；仅涉及 Native 生成链时，遵循源头代码风格并保持原 JIT/SL 模式，仅通过 `asm2arm_tool` 生成 Native 产物，不分析生成代码具体逻辑。保留 NEON 路线；当前 CPU 支持 SVE 时添加工具的 SVE 参数，额外生成并接入 SVE 路线，将实际重新生成和集成证据写入既有 `fix_history.txt` / `source_changes.txt`。其余 CGO、手写 Plan9 及构建适配继续使用原流程。
 
@@ -253,7 +260,7 @@ options:
 
 > **必须立即读取文件 `sourcecode-build-verify/SKILL.md` 获取完整执行步骤。**
 
-**本阶段目标**：使用项目原有工具链完成双架构构建、相关运行与性能验收。按 [920B 性能验证](references/kunpeng-920b-performance.md) 比较基线、SVE/NEON/其他候选及实际分派开销；优化循环返回阶段 4，新增决策返回阶段 3。编译成功不代表性能目标已完成。
+**本阶段目标**：使用项目原有工具链完成双架构构建、相关运行与性能验收。在迁移和功能验证完成后，按 [920B 性能验证](references/kunpeng-920b-performance.md) 在本次迁移服务器原生串行测量 arm64 基线与候选，保存原始样本和 benchstat 比较。优化循环返回阶段 4，新增决策返回阶段 3。编译成功不代表性能目标已完成。
 
 **Go 编译方式**（根据环境选择）：
 - **ARM 原生编译**：在鲲鹏服务器上直接 `go build`（GOARCH=arm64 原生）
@@ -288,7 +295,7 @@ options:
 **报告保存路径**：`$WORK_DIR/reports/migration_summary_report.md`
 **patch 保存路径**：`$WORK_DIR/reports/migration.patch`（排除二进制文件）
 
-**报告生成后**：向用户醒目展示报告中的"必须执行"项和"建议关注"项。
+**报告生成后**：向用户展示报告和新版副本路径、性能基线及关键实测结果，以及报告中的“必须执行”项和“建议关注”项。
 
 ---
 
@@ -314,7 +321,7 @@ options:
 
 ### 子 agent 调起语义
 
-主编排读取对应子 Skill 的 SKILL.md，把已知的三个路径变量（`PROJECT_ROOT` / `WORK_DIR` / `SKILL_DIR`）传入后，**作为提示词拉起一个独立上下文的子 agent 执行**。子 agent 在自己的上下文里完成检测/分析，把报告与待确认项写入中间文件，最终向主编排返回摘要。
+主编排读取对应子 Skill 的 SKILL.md，把只读项目输入（`PROJECT_ROOT` 取 `ORIGINAL_PROJECT_ROOT`）及 `WORK_DIR`、`SKILL_DIR` 传入后，**作为提示词拉起一个独立上下文的子 agent 执行**。子 agent 在自己的上下文里完成检测/分析，把报告与待确认项写入中间文件，最终向主编排返回摘要。
 
 **阶段 2 派发限定**：任务目标必须写明“仅执行阶段 2 静态依赖分析，遵守该子 Skill 的执行边界；未知项写报告，完成即返回”。不得给阶段 2 子 agent 派发“确保编译通过”“验证工具链可用”或“修复直到成功”等阶段 4/5 目标。后续参考中的命令即使已被读取，也不构成本阶段的执行授权。
 

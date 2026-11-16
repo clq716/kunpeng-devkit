@@ -12,7 +12,7 @@ metadata:
 
 > **范围说明**：本文档涵盖 DevKit 工具调用（`-s go`）、Go 汇编迁移、CGO 中 x86 代码适配、build tags 补全、平台特定代码处理，以及构建系统配置的架构适配。
 
-> **前置条件**：阶段 3 用户确认已完成，私有依赖的 kunpeng 兼容性信息已获取。
+> **前置条件**：阶段 3 用户确认已完成，私有依赖的 kunpeng 兼容性信息已获取。扫描和改造的 `PROJECT_ROOT` 按 [工作目录约定](../references/migration-workspace.md) 指向新版副本。独立调用涉及写入时也先准备副本。
 
 ***
 
@@ -70,15 +70,16 @@ options:
 
 ```bash
 DEVKIT_REPORT_DIR="$WORK_DIR/reports/devkit-$(date +%Y%m%d%H%M%S)"
-mkdir -p $DEVKIT_REPORT_DIR
+mkdir -p "$DEVKIT_REPORT_DIR"
+cd "$PROJECT_ROOT"
 
-$DEVKIT porting src-mig \
-  -i $PROJECT_ROOT \
+"$DEVKIT" porting src-mig \
+  -i "$PROJECT_ROOT" \
   -s go \
   -b <bazel|make|other> \
   -r all \
-  -o $DEVKIT_REPORT_DIR \
-  2>&1 | tee $WORK_DIR/reports/devkit-scan.log
+  -o "$DEVKIT_REPORT_DIR" \
+  2>&1 | tee "$WORK_DIR/reports/devkit-scan.log"
 ```
 
 > `-s go` 指定扫描 Go 源码类型。`-r all` 表示扫描所有问题类型。
@@ -405,7 +406,7 @@ done
 
 ```bash
 # 将本阶段的所有修改记录到工作目录
-git -C $PROJECT_ROOT diff --stat 2>/dev/null \
+git -C "$PROJECT_ROOT" diff --stat "$MIGRATION_BASE_REV" 2>/dev/null \
   >> $WORK_DIR/reports/source_changes.txt
 ```
 

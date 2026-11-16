@@ -99,9 +99,9 @@ Blade 构建系统支持 Go 目标（`go_library` / `go_binary`）。Blade 2.0 �
 ```bash
 # 优先使用内部定制版
 DOWNLOAD_URL="<从上表选取链接>"
-wget ${DOWNLOAD_URL} -O /tmp/blade.zip
-# 替换项目中的 blade zip 包
-cp /tmp/blade.zip <项目中的blade zip包路径>
+wget "$DOWNLOAD_URL" -O "$WORK_DIR/downloads/blade.zip"
+# 在新版副本中应用已确认的 Blade 版本
+cp "$WORK_DIR/downloads/blade.zip" <新版副本中的blade zip包路径>
 # 验证
 python3 -m blade --version
 ```

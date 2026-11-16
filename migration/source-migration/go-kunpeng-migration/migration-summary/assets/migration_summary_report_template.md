@@ -1,6 +1,8 @@
 # ARM 迁移总结报告
 
-> 项目：<PROJECT_ROOT>
+> 原始项目：<ORIGINAL_PROJECT_ROOT>
+> 旧版源码快照：<BASELINE_ROOT 及原源码版本或摘要>
+> 新版源码副本：<PROJECT_ROOT>，迁移差异基准为 <MIGRATION_BASE_REV>
 > 构建系统：<go mod / Bazel / Make / Blade>
 > 迁移日期：<开始日期 ~ 结束日期>
 > 编译 / 运行 / 性能状态：<分别填写完成/待验证/未达目标>
@@ -66,6 +68,7 @@
 | 用户决策记录 | $WORK_DIR/reports/user_decisions.txt |
 | 时间线日志 | $WORK_DIR/reports/timeline.log |
 | 编译日志 | $WORK_DIR/logs/build_<N>.log |
+| 性能采样与 benchstat | <实测轮次在 $WORK_DIR/reports/performance/ 下的实际路径> |
 | 迁移 patch | $WORK_DIR/reports/migration.patch（源码+构建配置，排除二进制） |
 | 二进制改动清单 | $WORK_DIR/reports/binary_changes.txt |
 | ARM 适配确认清单 | $WORK_DIR/kunpeng_confirmed.md |
@@ -88,9 +91,11 @@
 
 ## 七、性能优化与生成证据（适用时）
 
-| 函数/负载 | 基线 | 已验证候选及实际选路 | 性能指标/重复样本/波动 | 改进与适用范围 | 未达目标/待验证项 |
-|---|---|---|---|---|---|
-| <对象> | <实现与测量条件> | <Go/NEON/SVE/其他> | <实际数据，不能只报最快一次> | <实测比较> | <无/限制> |
+> 测量条件包括迁移服务器、项目锁定的 Go、构建和运行参数、基准入口、负载和串行采样的命令与顺序。
+
+| 函数/负载 | 基线身份与来源 | 候选及实际选路 | 指标及前后实测值 | 变化幅度与统计结论 | 原始样本与分析 | 未达目标或待验证项 |
+|---|---|---|---|---|---|---|
+| <入口、输入规模、并发> | <原 arm64 实现、替代对照及依据，或缺失原因与告知记录> | <版本/摘要及实现> | <旧值、新值、单位及样本数，缺少基线时填新版绝对值> | <变化方向与百分比、置信区间及显著性，无法比较时填无法计算> | <实际 baseline.txt、candidate.txt 和适用时的 benchstat.txt 路径> | <无或限制及原因> |
 
 | 普通 Plan9 对象 | 模板ID/版本与前提 | 生成输入/工具版本 | WORD使用点与阶段3授权 | 当前项目验证记录 |
 |---|---|---|---|---|
