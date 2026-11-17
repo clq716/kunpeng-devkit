@@ -56,7 +56,7 @@ mkdir -p "$WORK_DIR"/{reports,downloads,build,logs,devkit}
 | `reports/` | DevKit 扫描报告、依赖分析报告、修改清单和性能证据 |
 | `downloads/` | 依赖源码包、Go 模块缓存、CGO 依赖的 ARM 预编译库下载 |
 | `build/` | CGO 依赖 C 库临时编译安装目录、交叉编译工具链 |
-| `logs/` | 每轮编译日志（`build_1.log`、`build_2.log`…） |
+| `logs/` | 每轮编译的独立日志，实际路径见 `fix_history.txt` |
 | `devkit/` | DevKit CLI 包解压安装目录（`devkit` 可执行文件所在） |
 
 ---
@@ -253,7 +253,7 @@ options:
 
 > **必须立即读取文件 `source-migration-scan/SKILL.md` 获取完整执行步骤。**
 
-**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要基线采样时，由阶段 5 执行。普通 Plan 9 在首次写出候选汇编前逐函数落盘，并关联已有测试、缺失用例和[覆盖取证计划](references/plan9-coverage.md)，生成、修复、差分与最终取舍沿用同一候选标识，供总结报告追溯。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
+**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要基线采样时，由阶段 5 执行。普通 Plan 9 在首次写出候选汇编前，逐函数将整函数模板、代码块及指令映射的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。生成后核对实际用法。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
 
 涉及独立 C/C++ 或 Native 生成物时，扫描后按 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §2～§4 完成限域委托；仅涉及 Native 生成链时，遵循源头代码风格并保持原 JIT/SL 模式，仅通过 `asm2arm_tool` 生成 Native 产物，不分析生成代码具体逻辑。保留 NEON 路线；当前 CPU 支持 SVE 时添加工具的 SVE 参数，额外生成并接入 SVE 路线，将实际重新生成和集成证据写入既有 `fix_history.txt` / `source_changes.txt`。其余 CGO、手写 Plan9 及构建适配继续使用原流程。
 

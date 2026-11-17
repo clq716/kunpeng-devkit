@@ -74,7 +74,7 @@
 | DevKit 扫描报告 | $WORK_DIR/reports/devkit-<时间戳>/ |
 | 用户决策与自动选择记录 | $WORK_DIR/reports/user_decisions.txt |
 | 时间线日志 | $WORK_DIR/reports/timeline.log |
-| 编译日志 | $WORK_DIR/logs/build_<N>.log |
+| 编译日志 | <`fix_history.txt` 中记录的各轮独立日志路径> |
 | 性能样本及实际生成的比较结果 | <$WORK_DIR/reports/performance/ 下的实际路径> |
 | arm64 汇编覆盖与功能复验证据 | <$WORK_DIR/reports/coverage/ 下的实际清单、轨迹及日志路径；关联 source_changes.txt / fix_history.txt> |
 | 主项目迁移 patch | $WORK_DIR/reports/migration.patch（主项目源码和构建配置，排除二进制） |
@@ -148,7 +148,7 @@
 
 <并行转换时关联 task_id、批次、函数/文件归属、前置依赖、公共改动负责人及集成结果，保留失败和未采用任务的候选历史。>
 
-从 `source_changes.txt`、`fix_history.txt` 及关联证据按源路径 `source_file`、符号 `symbol` 和 `candidate_id` 汇总。即使没有最终汇编改动，也列出本次范围内的函数、失败或撤回的候选。缺证据处标“未记录”并说明所缺记录。
+从 `source_changes.txt`、`fix_history.txt` 及关联证据按源路径 `source_file`、符号 `symbol` 和 `candidate_id` 汇总。对照本次函数范围、候选归档、生成清单和构建/差分日志，补列仅见于实际证据的尝试。即使没有最终汇编改动，也列出本次范围内的函数、失败或撤回的候选。事后发现的事件标“事后追溯”并附出处。缺证据处标“未记录”并说明所缺记录。
 
 ### arm64 函数与可达分支覆盖
 
@@ -176,7 +176,7 @@
 
 | 源文件/函数、候选 ID/代次 | 阶段与事件 | 实际动作及结果 | 可追溯证据 |
 |---|---|---|---|
-| <源路径/符号、candidate_id/revision> | <阶段 4 或 5；按顺序列出生成尝试、修复、差分、复测及最终决定> | <成功/失败/未执行；修复前后及原因；差分用例的预期和实际偏差；最终采用/撤回/未采用/未完成的原因与保留路径> | <源码快照或补丁及摘要、命令或生成清单、测试用例与日志位置；相关时附 decision_id> |
+| <源路径/符号、candidate_id/revision> | <阶段 4 或 5；按顺序列出生成尝试、修复、差分、复测及最终决定> | <成功/失败/未执行；修复前后及原因；差分用例的预期和实际偏差；最终采用/撤回/未采用/未完成的原因，回退动作、恢复的实现及复验状态> | <源码快照或补丁及摘要、命令或生成清单、测试用例与日志位置；相关时附 decision_id> |
 
 ### 应用后的模型改进与 Skill 优化机会
 

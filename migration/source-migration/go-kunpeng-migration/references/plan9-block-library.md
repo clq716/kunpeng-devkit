@@ -29,7 +29,7 @@ python3 "$SKILL_DIR/scripts/plan9_blocks.py" validate
 
 ## 组合完整候选
 
-先按 [候选记录要求](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录) 登记源函数、候选版本、拟用块及关联规则，再写宿主汇编或运行 `compose`。实际应用和组合失败均在该版本下追加。
+先按 [候选记录要求](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录) 登记源函数、候选版本及整函数模板、代码块和指令映射三类的拟用或未命中等核对结果，再写宿主汇编或运行 `compose`。实际应用和组合失败均在该版本下追加。
 
 在项目外工作目录准备完整的汇编与 Go 声明源文件。文件可用 `{{PACKAGE}}`、`{{FUNCTION}}` 绑定名称，汇编中的 `// BLOCK: crc` 指定唯一插入位置。模型负责源文件中的函数边界、参数/返回布局、分支和必要的调用及 GC 元数据。
 

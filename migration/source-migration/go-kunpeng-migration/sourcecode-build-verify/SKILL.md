@@ -42,7 +42,7 @@ metadata:
 
 ### 普通 Plan 9 规则与组合候选
 
-首次构建候选前，读取 `$WORK_DIR/reports/source_changes.txt` 中阶段 4 在首次生成汇编前写入的记录及生成结果。以源文件路径、函数符号和 `candidate_id` 关联候选，核对待验证的 `revision`、整函数模板、代码块、指令映射三类资源各自的拟用、实际应用、仅参考或未命中，以及参数绑定、适用条件和模型补写。模板元数据自动继承的 `corpus_ids` 仅是来源线索，实际应用须有对应实现位置和用途。按 [阶段 4～6 的记录约定](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录) 核对生成清单或实现证据。若已生成而缺事前记录，在日志中标明缺口，按现有证据补记为“事后追溯”；新候选先在 `source_changes.txt` 登记后再生成，包括从本阶段返回阶段 4 的候选。
+接手或恢复候选时，包括独立调用和收到改写后的候选，先读取 `$WORK_DIR/reports/source_changes.txt` 中阶段 4 在首次生成汇编前写入的记录及生成结果，以及已有的 `fix_history.txt`。以源文件路径、函数符号和 `candidate_id` 关联候选，核对待验证的 `revision`、整函数模板、代码块、指令映射三类资源各自的拟用、实际应用、仅参考或未命中，以及参数绑定、适用条件和模型补写。模板元数据自动继承的 `corpus_ids` 仅是来源线索，实际应用须有对应实现位置和用途。按 [阶段 4～6 的记录约定](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录) 核对生成清单或实现证据。若已生成而缺事前记录，在日志中标明缺口，诊断时按现有证据补记为“事后追溯”。新候选（含返回阶段 4 的候选）须先在 `source_changes.txt` 登记再生成；修复已有候选须先按 §6 登记新 `revision`。
 
 用项目实际工具链验证完整函数、所有出口及 amd64 构建隔离，补充跨块 flags、寄存器别名、访存边界和调用/runtime 检查。LZ77 等有状态函数还需核对返回偏移、token、表与直方图以及分块续跑。精确差分应选择使用相同算法的对照，允许算法差异的参考用于压缩解压往返和性能比较。
 
@@ -136,10 +136,11 @@ while true:
     │  前台编译并保存输出到日志              │
     └─────────────────────────────────────────┘
 
-    LOG_FILE = $WORK_DIR/logs/build_${ATTEMPT}.log
+    LOG_FILE = 第 3 节为本轮创建的独立日志路径
     前台执行 $COMPILE_CMD 并 tee 到 $LOG_FILE，等待退出
     BUILD_EXIT_CODE = 编译命令的退出码（Bash 中为 ${PIPESTATUS[0]}）
-    → 普通 Plan 9 按 §6 将本次构建结果及日志关联实际参与的 candidate_id 和 revision
+    → 追加本次构建结果及实际日志路径；普通 Plan 9 按 §6 关联实际参与的 candidate_id 和 revision
+    → 日志写入失败时，保留现有证据，记录缺口，恢复日志写入后再执行本轮验证
 
     ┌─────────────────────────────────────────┐
     │  判断编译结果                           │
@@ -226,30 +227,35 @@ while true:
 ## 3. 执行编译命令（详细）
 
 ```bash
-ATTEMPT=1  # 每次循环递增
-
-LOG_FILE="$WORK_DIR/logs/build_${ATTEMPT}.log"
-mkdir -p $WORK_DIR/logs
-
-echo "=== 第 ${ATTEMPT} 次编译 [$(date)] ===" | tee -a $WORK_DIR/reports/fix_history.txt
-
+ATTEMPT=${ATTEMPT:-1}  # 同一轮循环内递增，恢复调用时可以从 1 开始
 cd -- "${PROJECT_ROOT:?}" || exit 1
 
-# 前台执行编译（go mod 原生编译示例）
-GOTOOLCHAIN=local CGO_ENABLED=1 GOOS=linux GOARCH=arm64 "$PROJECT_GO" build -o bin/app ./cmd/app \
-  2>&1 | tee $LOG_FILE
+mkdir -p "$WORK_DIR/logs" "$WORK_DIR/reports" || exit 1
+LOG_FILE=$(mktemp "$WORK_DIR/logs/build_${ATTEMPT}.XXXXXXXX.log") || exit 1
+FIX_LOG="$WORK_DIR/reports/fix_history.txt"
 
-BUILD_EXIT_CODE=${PIPESTATUS[0]}
+printf '=== 第 %s 次编译 [%s] 日志 %s ===\n' "$ATTEMPT" "$(date)" "$LOG_FILE" >> "$FIX_LOG" || exit 1
+
+# 前台执行编译（go mod 原生编译示例）
+if GOTOOLCHAIN=local CGO_ENABLED=1 GOOS=linux GOARCH=arm64 "$PROJECT_GO" build -o bin/app ./cmd/app \
+  2>&1 | tee "$LOG_FILE"; then
+  PIPE_EXIT_CODES=("${PIPESTATUS[@]}")
+else
+  PIPE_EXIT_CODES=("${PIPESTATUS[@]}")
+fi
+BUILD_EXIT_CODE=${PIPE_EXIT_CODES[0]}
+LOG_EXIT_CODE=${PIPE_EXIT_CODES[1]}
+printf '编译退出码 %s，日志写入退出码 %s，日志 %s\n' "$BUILD_EXIT_CODE" "$LOG_EXIT_CODE" "$LOG_FILE" >> "$FIX_LOG" || exit 1
 ```
 
 ### 判断编译成功的标准
 
-退出码为 0 且日志中无真实 `error:` 行才算成功：
+日志写入成功后，编译退出码为 0 且日志中无真实 `error:` 行才算成功。日志写入失败时，先保存已有日志并处理记录缺口。
 
 ```bash
-REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null || echo 0)
-# BUILD_EXIT_CODE -eq 0 且 REAL_ERRORS -eq 0 -> 编译成功，进入第 7 节收尾
-# 否则进入第 4 节提取错误、第 5 节修复
+REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" "$LOG_FILE" || test "$?" -eq 1)
+# LOG_EXIT_CODE -eq 0 且 BUILD_EXIT_CODE -eq 0 且 REAL_ERRORS -eq 0 -> 第 7 节收尾
+# 日志写入成功但编译失败 -> 第 4 节提取错误、第 5 节修复
 ```
 
 > **Go 编译错误特征**：Go 编译器错误通常以 `# package/path` 开头，后跟具体错误行。链接错误包含 `undefined reference` 或 `cannot find -l<lib>`。
@@ -258,7 +264,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 ## 4. 提取关键错误信息
 
-每次编译失败后，从 `$WORK_DIR/logs/build_${ATTEMPT}.log` 提取关键错误。日志可能很大，不要整篇读，按以下策略定位：
+每次编译失败后，从本轮记录的 `$LOG_FILE` 提取关键错误。日志可能很大，不要整篇读，按以下策略定位：
 
 - **第一个 `: error:` 通常是根因**：后续错误常是连锁反应。定位第一个错误行，看其前后上下文。
 - **Go 编译器错误格式**：`# package/path\n文件名:行号:列号: 错误信息`
@@ -325,7 +331,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 - 记录每次执行的命令、所测版本与对照、结果和日志位置；同一轮构建或测试涉及多个函数时，可共享日志并列出对应的候选和版本。差分失败保留首个反例或其可重放输入/种子、预期与实际结果，以及已证实的根因或“根因待查”。
 - 修复前将受影响的失败版本保存在 `WORK_DIR` 的隔离目录，记录副本或可相对明确基线重放的补丁路径及摘要。仍在本阶段直接修复同一候选时，先在 `fix_history.txt` 登记新 `revision` 的改动计划与资源选择，再修改或重新生成。完成后追加前后版本、改动原因、实际优化点和资源应用变化，关联修复后同一反例的复验结果。生成失败且没有完整源码时，保留生成输入及错误日志。
-- 采用、撤回或未采用时追加处置与依据，关联最终保留版本或回退路线；先保全要移除的候选证据。即使该候选没有出现在最终源码差异，仍保留原始生成、失败、修复和复验记录供阶段 6 查询。
+- 采用、撤回或未采用时追加处置与依据。回退前保全要移除的候选证据，回退后记录实际撤除或恢复的文件与入口、保留实现的版本及其复验日志或未验证原因。即使该候选没有出现在最终源码差异，仍保留原始生成、失败、修复和复验记录供阶段 6 查询。
 
 其他修复沿用下方格式。实际涉及 Native 改造、重新生成或集成变更时，同时续写既有 `source_changes.txt`，保留源文件/入口、JIT/SL 模式、NEON/按需 SVE 产物、生成命令、集成与分发变更和验证状态，供阶段 6 按条件汇总；仅识别或未执行的工作如实记录：
 
@@ -399,7 +405,7 @@ file $PROJECT_ROOT/bin/<产物名>
 正常完成须满足 [普通 Plan 9 完成条件](../references/kunpeng-920b-performance.md#普通-plan-9-的完成条件)，并逐项核对下表。仅记录缺口不代表通过；可行候选未测或适用验证未完成时交阶段 6 生成阶段性报告。
 
 - [ ] 已确定正确的编译命令（含 GOOS=linux GOARCH=arm64 或等效参数）
-- [ ] 第 1 次编译已执行，日志已保存到 `$WORK_DIR/logs/build_1.log`
+- [ ] 第 1 次编译已执行，每轮日志均有独立路径并已写入 `fix_history.txt`
 - [ ] 若失败，已提取并分析关键错误信息
 - [ ] 遇到代码仓权限问题时，已复用授权路径或记录缺口，并继续独立验证（未在服务器其他目录查找代码仓）
 - [ ] 已查询速查表 / migration-cases 案例库匹配已知问题（两级查询）
