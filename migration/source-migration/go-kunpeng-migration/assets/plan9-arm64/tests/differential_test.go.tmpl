@@ -1,0 +1,26 @@
+package {{PACKAGE}}
+
+import (
+	"reflect"
+	"testing"
+)
+
+func {{TEST_NAME}}(t *testing.T) {
+	cases := []struct {
+		name     string
+		scenario string
+		length   int
+		seed     int64
+	}{
+{{CASES}}
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			want := {{REFERENCE}}(tt.length, tt.scenario, tt.seed)
+			got := {{ACTUAL}}(tt.length, tt.scenario, tt.seed)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("scenario=%s length=%d seed=%d: got %#v; want %#v", tt.scenario, tt.length, tt.seed, got, want)
+			}
+		})
+	}
+}
