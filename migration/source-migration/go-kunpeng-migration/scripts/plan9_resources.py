@@ -1,5 +1,6 @@
 """Resource inspection, generation authorization and integration evidence for Plan 9."""
 
+from copy import deepcopy
 import hashlib
 import json
 from collections import Counter
@@ -13,7 +14,7 @@ from plan9_block_facts import GPR, XMM, operand
 
 SKILL = Path(__file__).resolve().parents[1]
 CLASSES = ("templates", "blocks", "mappings")
-STATUSES = {"use", "reference", "miss", "inapplicable", "gap"}
+STATUSES = {"use", "reference", "miss", "inapplicable", "gap", "covered"}
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 TEXT = re.compile(r"^[ \t]*TEXT\s+([^\s,]+)\s*\(SB\)", re.M)
 INSTRUCTION = re.compile(r"^[A-Z][A-Z0-9]*\b")
@@ -178,23 +179,156 @@ def inspect_inputs(workspace, spec, task_plan, source, request, cfg_ref):
     }
 
 
-def region_match(workspace, request, graph, scope, catalog, features, version, prior):
+def is_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def read_semantics(workspace, reference, context):
+    if not reference:
+        return None
+    review = read_json(verify_ref(workspace, reference))
+    source = review.get("source", {})
+    if (review.get("schema_version") != 1 or review.get("function_id") != context["id"]
+            or not isinstance(source, dict) or source.get("file") != context["file"] or source.get("goarch") != context["goarch"]
+            or source.get("sha256") != context["live_sha256"] or not isinstance(review.get("regions"), list)):
+        raise WorkspaceError("Semantic review must match the inspected source identity and include a regions array")
+    for entry in review["regions"]:
+        if not isinstance(entry, dict) or not is_text(entry.get("id")):
+            raise WorkspaceError("Semantic regions require IDs")
+    if len({item["id"] for item in review["regions"]}) != len(review["regions"]):
+        raise WorkspaceError("Semantic region IDs must be distinct")
+    return review
+
+
+def region_control_flow(function, blocks):
+    """Describe actual cut edges with per-instruction positions, including in-block cuts."""
+    from plan9_region_scope import known_successor
+
+    entry_target = function["entry"]
+    selected_blocks = {key[0] for key in blocks}
+    cycles = [cycle for cycle in function["cycle_components"]
+              if selected_blocks.intersection(cycle["blocks"])]
+    flow = {"cycles": [cycle["id"] for cycle in cycles],
+            "entries": [], "exits": [], "back_edges": [], "calls": [], "gaps": []}
+    related = {edge_key(edge) for cycle in cycles for edge in cycle["gaps"] if "from" in edge}
+    source_lines = {line for _, line in blocks}
+    for diagnostic in function["gaps"]:
+        if "from" not in diagnostic and diagnostic.get("line") in source_lines:
+            flow["gaps"].append(diagnostic)
+    points, known, active = {}, set(), set()
+    for block in function["blocks"]:
+        name, values = block["id"], []
+        for index, instruction in enumerate(block["instructions"]):
+            line = instruction["line"]
+            position = f"{name}:{line}:{index}"
+            values.append(position)
+            known.add((name, line))
+            if (name, line) in blocks:
+                active.add(position)
+        points[name] = values
+    if blocks - known:
+        raise WorkspaceError("Control-flow review contains source instructions absent from the scoped CFG")
+    back_edges = {edge_key(edge) for loop in function["loop_hints"] for edge in loop["back_edges"]}
+
+    def classify(edge):
+        if edge["from"] in active and edge["to"] not in active:
+            flow["exits"].append(edge)
+        elif edge["from"] not in active and edge["to"] in active:
+            flow["entries"].append(edge)
+
+    classify({"from": None, "to": points[entry_target][0], "kind": "entry"})
+    for values in points.values():
+        for first, second in zip(values, values[1:]):
+            classify({"from": first, "to": second, "kind": "within-block"})
+    for source in function["edges"]:
+        start, end = source["from"], known_successor(source)
+        edge = {"from": points[start][-1], "to": points[end][0] if end else None, "kind": source["kind"]}
+        if source.get("target"):
+            edge["target"] = source["target"]
+        if edge["kind"] == "call":
+            if edge["from"] in active:
+                flow["calls"].append(edge)
+                if source.get("unresolved_reason"):
+                    flow["gaps"].append({**edge, "reason": source["unresolved_reason"]})
+            continue
+        classify(edge)
+        if edge_key(source) in back_edges and (
+                edge["from"] in active or edge["to"] in active):
+            flow["back_edges"].append(edge)
+        if source.get("unresolved_reason") and (edge["from"] in active or edge_key(source) in related):
+            flow["gaps"].append({**edge, "reason": source["unresolved_reason"]})
+    return flow
+
+
+def edge_key(edge):
+    return tuple(edge.get(name) for name in ("from", "to", "kind", "line", "target"))
+
+
+def region_positions(region, function):
+    """Keep reviewed lines attached to their blocks, including same-line instructions."""
+    if not isinstance(region.get("blocks"), list):
+        raise WorkspaceError("A CFG region review requires its basic block IDs")
+    selected = set(region["blocks"])
+    lines = {(block["id"], instruction["line"]) for block in function["blocks"] if block["id"] in selected
+             for instruction in block["instructions"]}
+    explicit = region.get("source_lines")
+    if explicit is None:
+        return lines
+    if (not isinstance(explicit, list) or not explicit or any(type(line) is not int for line in explicit)
+            or len(set(explicit)) != len(explicit) or not set(explicit) <= {line for _, line in lines}):
+        raise WorkspaceError("Reviewed source lines must belong to the CFG blocks of the region")
+    locations = {(block["id"], instruction["line"]) for block in function["blocks"]
+                 for instruction in block["instructions"] if instruction["line"] in explicit}
+    if any(block not in selected for block, _ in locations):
+        raise WorkspaceError("A reviewed source line contains instructions in another CFG block")
+    return locations
+
+
+def known_positions(function, lines):
+    return {(block["id"], item["line"]) for block in function["blocks"] for item in block["instructions"]
+            if item["line"] in lines}
+
+
+def needs_flow_review(flow):
+    return (flow["cycles"] or flow["gaps"] or flow["calls"]
+            or any(edge["kind"] == "within-block" for key in ("entries", "exits") for edge in flow[key]))
+
+
+def region_match(workspace, current, graph, scope, catalog, features, version, prior):
     from plan9_region_match import match_regions
 
-    semantics = request.get("semantics")
-    if not semantics:
-        return None
-    current = read_json(verify_ref(workspace, semantics))
-    if not scope:
+    if not current or not scope:
         return None
     previous = {}
     if prior and prior.get("semantics") and prior["match"]:
         old = read_json(verify_ref(workspace, prior["semantics"]))
         results = {item["region_id"]: item for item in prior["match"]["regions"]}
         previous = {(old["function_id"], region["id"]): (region, results[region["id"]])
-                    for region in old["regions"]}
-    return match_regions(catalog, graph, scope, [current], features=features,
-                         version=version, previous=previous)
+                    for region in old["regions"] if region["id"] in results}
+    structured = {**current, "regions": [region for region in current["regions"] if region.get("blocks")]}
+    match = match_regions(catalog, graph, scope, [structured], features=features,
+                          version=version, previous=previous)
+    function = scope["functions"][0]
+    records = {item["id"]: item for item in current["regions"]}
+    for item in match["regions"]:
+        if item["status"] != "out_of_scope" and "control_flow" not in item:
+            region = records[item["region_id"]]
+            flow = region_control_flow(function, region_positions(region, function))
+            item["control_flow"] = flow
+            if needs_flow_review(flow):
+                try:
+                    verify_region_flow(region, flow)
+                except WorkspaceError as exc:
+                    item["control_flow_review"] = {"status": "pending", "reason": str(exc)}
+                else:
+                    item["control_flow_review"] = {"status": "reviewed"}
+    if function["gaps"]:
+        match["source_based_flow"] = {
+            region["id"]: region_control_flow(function, points)
+            for region in current["regions"] if not region.get("blocks")
+            and (points := known_positions(function, region.get("source_lines", [])))
+        }
+    return match
 
 
 def collect_function(workspace, source, live, context, graph, cfg_data, request, catalog, previous):
@@ -208,11 +342,14 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
     block_catalog, corpus, index, mnemonics = catalog
     selectors = context["region_queries"]
     semantics = request.get("semantics")
-    reused = previous and previous.get("context") == context
-    if reused:
-        result = previous.copy()
-        if result["facts"]:
-            verify_ref(workspace, result["facts"])
+    old = previous.get("context", {}) if previous else {}
+    search_keys = {"query", "region_queries", "abi", "signature", "features", "cfg_gap"}
+    same_source = all(old.get(key) == value for key, value in context.items() if key not in search_keys)
+    if same_source:
+        scope, facts, discovery = (previous[key] for key in ("scope", "facts", "discovery"))
+        instructions = previous["instructions"]
+        if facts:
+            verify_ref(workspace, facts)
     else:
         scope = facts = discovery = None
         parsed = source_instructions(live.decode("utf-8"), source["symbol"])
@@ -233,34 +370,43 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
                                                 project_root=workspace.repo, work_dir=workspace.root),
                                 cfg_data=cfg_data, cfg=graph, output=path)
             facts = ref(workspace, found["facts"])
+    observation = {"instructions": {str(line): text for line, text in sorted(instructions.items(), key=lambda item: int(item[0]))},
+                   "goarch": source["goarch"]}
+    same_features = same_source and old["features"] == features
+    if same_features and all(old[key] == context[key] for key in ("query", "abi", "signature")):
+        template_search = previous["templates"]
+    else:
         template_search = templates.search(index, SimpleNamespace(
             query=context["query"], abi=context["abi"], signature=context["signature"],
             go_version=go_version, feature=features,
         ))
-        block_results = [blocks.search(block_catalog, corpus, SimpleNamespace(
-            query=term, kind="block", corpus_id=None, go_version=go_version, feature=features, limit=len(block_catalog["templates"]),
-        )) for term in selectors]
-        observation = {"instructions": {str(line): text for line, text in sorted(instructions.items())},
-                       "goarch": source["goarch"]}
+    cached_blocks = dict(zip(old["region_queries"], previous["blocks"])) if same_features else {}
+    block_results = [cached_blocks[term] if term in cached_blocks else blocks.search(
+        block_catalog, corpus, SimpleNamespace(query=term, kind="block", corpus_id=None,
+                                               go_version=go_version, feature=features,
+                                               limit=len(block_catalog["templates"]))
+    ) for term in selectors]
+    if same_features:
+        mapping_results, rules = previous["mappings"], previous["executable_rules"]
+    else:
         mapping_results, rules = inspect_mappings(observation, block_catalog, corpus, mnemonics, features, go_version)
-        result = {
-            **observation, "id": source["id"], "file": source["file"], "symbol": source["symbol"],
-            "source_sha256": context["source_sha256"], "query": context["query"], "scope": scope,
-            "facts": facts, "cfg_gap": context["cfg_gap"], "discovery": discovery, "context": context,
-            "templates": template_search, "blocks": block_results, "mappings": mapping_results,
-            "executable_rules": rules,
-        }
-    scope = result["scope"]
+    current = read_semantics(workspace, semantics, context)
     if scope is None:
         require_reason({"reason": context["cfg_gap"]})
-        if not selectors:
+        if not selectors and not current:
             raise WorkspaceError("A CFG fallback requires source-based region queries")
     elif not semantics and not selectors:
         raise WorkspaceError("Provide reviewed regions or explicit source-based block queries")
-    result["match"] = region_match(workspace, request, graph, scope, block_catalog, features,
-                                   go_version, previous if reused else None)
-    result["semantics"] = semantics
-    return result, bool(reused)
+    result = {
+        **observation, "id": source["id"], "file": source["file"], "symbol": source["symbol"],
+        "source_sha256": context["source_sha256"], "query": context["query"], "scope": scope,
+        "facts": facts, "cfg_gap": context["cfg_gap"], "discovery": discovery, "context": context,
+        "templates": template_search, "blocks": block_results, "mappings": mapping_results,
+        "executable_rules": rules, "semantics": semantics,
+        "match": region_match(workspace, current, graph, scope, block_catalog, features,
+                              go_version, previous if same_features else None),
+    }
+    return result, old == context, same_source and bool(facts)
 
 
 def inspect(workspace, spec_path, output):
@@ -311,15 +457,17 @@ def inspect(workspace, spec_path, output):
             "base_commit": task_plan["base_commit"], "parent_tree": spec["parent_tree"],
             "go_version": spec["go_version"], "features": spec["features"], "catalog": identity,
             "toolchain": spec["toolchain"],
-            "functions": [], "reused_functions": []}
+            "functions": [], "reused_functions": [], "reused_facts_functions": []}
     for item in requests:
         source = functions[item["id"]]
         live, context = inspect_inputs(workspace, spec, task_plan, source, item, cfg_ref)
-        observed, reused = collect_function(workspace, source, live, context, graph, cfg_data, item,
-                                            catalog, previous.get(source["id"]))
+        observed, reused, static_reused = collect_function(workspace, source, live, context, graph, cfg_data,
+                                                          item, catalog, previous.get(source["id"]))
         data["functions"].append(observed)
         if reused:
             data["reused_functions"].append(source["id"])
+        if static_reused:
+            data["reused_facts_functions"].append(source["id"])
     data["elapsed_seconds"] = round(time.monotonic() - started, 6)
     return {"status": "inspected", "inspection": artifact(workspace, output, data)}
 
@@ -410,15 +558,148 @@ def mapping_positions(observation):
     return {int(line): forms.get(text, set()) for line, text in observation["instructions"].items()}
 
 
-def verify_dispositions(observation, function):
+def template_review(container, template_id, fields):
+    reviews = container.get("templates") if isinstance(container, dict) else None
+    review = reviews.get(template_id) if isinstance(reviews, dict) else None
+    if (not isinstance(review, dict) or review.get("status") != "matched"
+            or not all(is_text(review.get(field)) for field in fields)):
+        raise WorkspaceError(f"Adopting {template_id} requires a pinned contract review for {', '.join(fields)}")
+    return {field: review[field] for field in fields}
+
+
+def edge_inventory(edges):
+    if not isinstance(edges, list) or any(not isinstance(edge, dict) for edge in edges):
+        raise WorkspaceError("Control-flow edge reviews require an array of exact inspected edge objects")
+    return Counter(json.dumps(edge, sort_keys=True, ensure_ascii=False) for edge in edges)
+
+
+def compare_region_edges(review, flow):
+    for key in ("entries", "exits", "back_edges", "calls"):
+        if edge_inventory(review.get(key, [])) != edge_inventory(flow[key]):
+            raise WorkspaceError(f"Reviewed {key} must account for the complete inspected region boundary")
+    resolved = review.get("resolved_gaps", [])
+    if (not isinstance(resolved, list) or any(not isinstance(item, dict) or not is_text(item.get("evidence"))
+                                              for item in resolved)
+            or edge_inventory([item.get("gap") for item in resolved]) != edge_inventory(flow["gaps"])):
+        raise WorkspaceError("Each related CFG gap needs a matching source or caller explanation before adoption")
+
+
+def verify_region_flow(region, flow, *, source_based=False):
+    review = region.get("control_flow")
+    if region.get("unresolved") or not isinstance(review, dict) or not all(
+            is_text(review.get(key)) for key in ("loop_carried", "evidence")):
+        raise WorkspaceError("Region adoption requires reviewed boundary edges and loop-carried state")
+    if source_based:
+        for key in ("entries", "exits", "back_edges"):
+            edges = review.get(key)
+            if not isinstance(edges, list) or (key == "entries" and not edges) or not all(map(is_text, edges)):
+                raise WorkspaceError("Source-based region review requires source descriptions for entries, exits and back edges")
+        if flow:
+            if not isinstance(review.get("cfg_edges"), dict):
+                raise WorkspaceError("Review known CFG edges separately when supplementing missing source instructions")
+            compare_region_edges(review["cfg_edges"], flow)
+    elif flow:
+        compare_region_edges(review, flow)
+    return {**review, "cycles": flow["cycles"] if flow else [], "source_based": source_based}
+
+
+def verify_block_contract(observation, reviewed_regions, matched_regions, entry, positions):
+    selected, region_id = entry["id"], entry.get("region_id")
+    review = reviewed_regions.get(region_id)
+    if not review or review.get("reuse") != "eligible" or review.get("unresolved"):
+        raise WorkspaceError("Adopting a code block requires its pinned, eligible region contract")
+    match = matched_regions.get(region_id)
+    if match and match["status"] == "out_of_scope":
+        raise WorkspaceError("Code block locations must belong to the reachable CFG scope")
+
+    flow = None
+    scope = observation["scope"]["functions"][0] if observation["scope"] else None
+    source_based = not (scope and review.get("blocks"))
+    if not source_based:
+        reviewed_positions = region_positions(review, scope)
+        actual_positions = known_positions(scope, positions)
+        if actual_positions != reviewed_positions or set(positions) != {line for _, line in reviewed_positions}:
+            raise WorkspaceError("Planned block locations must match the exact reviewed source region")
+        flow = match["control_flow"]
+    else:
+        if scope and not scope["gaps"]:
+            raise WorkspaceError("Use CFG block IDs when a complete source graph is available")
+        if (not isinstance(review.get("source_lines"), list) or not review["source_lines"]
+                or any(type(line) is not int for line in review["source_lines"])
+                or sorted(review["source_lines"]) != positions):
+            raise WorkspaceError("A source-based block review must locate the exact planned source lines")
+        if scope:
+            cfg_positions = known_positions(scope, positions)
+            if set(positions) == {line for _, line in cfg_positions}:
+                raise WorkspaceError("Use CFG block IDs for a region fully covered by the known source graph")
+            if cfg_positions:
+                flow = region_control_flow(scope, cfg_positions)
+
+    ready = match and any(variant["template_id"] == selected and variant["status"] == "candidate"
+                          for family in match["families"] for variant in family["variants"])
+    proof = {"semantics": observation["semantics"], "region_id": region_id}
+    if not ready:
+        asset = next((row for outcome in observation["blocks"] for row in outcome["templates"]
+                      if row["id"] == selected), None)
+        if not asset or (not source_based and "region_match" in asset):
+            raise WorkspaceError("Selected block is not a ready match for the source region")
+        proof.update(template_review(review, selected, ("evidence",)))
+    if source_based or needs_flow_review(flow):
+        proof["control_flow"] = verify_region_flow(review, flow, source_based=source_based)
+    return proof
+
+
+def later_layer_coverage(observation, function, owners, regions, reviewed, mappings):
+    """Attach lower matches to the adopted source owner without changing search output."""
+    known = {"blocks": {}, "mappings": mappings}
+    block_hits = resource_ids(observation, "blocks")
+    scope = observation["scope"]["functions"][0] if observation["scope"] else None
+    for region_id, review in reviewed.items():
+        match = regions.get(region_id)
+        variants = {variant["template_id"] for family in (match or {}).get("families", [])
+                    for variant in family["variants"] if variant["status"] == "candidate"}
+        asset_reviews = review.get("templates", {})
+        assets = block_hits.intersection(asset_reviews) if isinstance(asset_reviews, dict) else set()
+        if match and match["status"] != "out_of_scope":
+            positions = {line for _, line in region_positions(review, scope)}
+        else:
+            positions = set(review.get("source_lines", [])) if not review.get("blocks") else set()
+        for line in positions:
+            known["blocks"].setdefault(line, set()).update(variants | assets)
+
+    covered = {}
+    for category in ("blocks", "mappings"):
+        lines = set()
+        for line, matches in known[category].items():
+            owner = owners.get(line)
+            if owner and matches and CLASSES.index(owner[0]) < CLASSES.index(category):
+                lines.add(line)
+                covered.setdefault((category, owner, tuple(sorted(matches))), []).append(line)
+        entirely_covered = bool(lines) and lines == {line for line, matches in known[category].items() if matches}
+        for entry in function["resources"][category]:
+            positions = set(entry.get("source_lines", []))
+            covered_entry = positions <= lines if positions else entirely_covered
+            if entry["status"] == "covered" and not covered_entry:
+                raise WorkspaceError("Covered resources need an adopted higher-level owner for their matched source positions")
+            if covered_entry and entry["status"] in {"miss", "inapplicable"}:
+                entry["status"] = "covered"
+                entry["reason"] = "更高层资源已覆盖本候选中检索命中的源位置"
+    return [{"category": category, "covered_by": {"category": owner[0], "id": owner[1]},
+             "ids": list(matches), "source_lines": sorted(lines)}
+            for (category, owner, matches), lines in sorted(covered.items())]
+
+
+def verify_dispositions(observation, function, semantics=None):
     resources = function["resources"]
     if set(resources) != set(CLASSES):
         raise WorkspaceError("Record all three resource classes")
     lines = {int(line) for line in observation["instructions"]}
     regions = {region["region_id"]: region for region in (observation["match"] or {}).get("regions", [])}
+    reviewed = {region["id"]: region for region in (semantics or {}).get("regions", [])}
     rules_by_line = mapping_positions(observation)
     executable = {(item["corpus_id"], item["id"], tuple(item["source_lines"])) for item in observation["executable_rules"]}
     covered = set()
+    owners = {}
     alternatives = set()
     for category in CLASSES:
         matches = resource_ids(observation, category)
@@ -429,6 +710,8 @@ def verify_dispositions(observation, function):
             status = entry.get("status")
             if status not in STATUSES:
                 raise WorkspaceError(f"{category}: invalid disposition")
+            if status == "covered" and category == "templates":
+                raise WorkspaceError("The whole function is the highest resource matching layer")
             require_reason(entry)
             selected = entry.get("id")
             if status in {"use", "reference"} and selected not in matches:
@@ -458,27 +741,34 @@ def verify_dispositions(observation, function):
                 if category == "templates":
                     if entry["kind"] != "kernel":
                         raise WorkspaceError("Structure examples are references for the surrounding implementation")
+                    evidence = template_review((semantics or {}).get("contract"), selected,
+                                               ("signature", "boundary", "effects"))
+                    entry["contract_review"] = {"semantics": observation["semantics"], **evidence}
                 if category == "blocks":
-                    if entry.get("region_id"):
-                        region = regions.get(entry["region_id"])
-                        if not region or not any(
-                            variant["template_id"] == selected and variant["status"] == "candidate"
-                            for family in region["families"] for variant in family["variants"]
-                        ):
-                            raise WorkspaceError("Selected block is not a ready match for the source region")
-                        region_lines = {instruction["line"] for block in observation["scope"]["functions"][0]["blocks"]
-                                        if block["id"] in region["blocks"] for instruction in block["instructions"]}
-                        if not set(positions) <= region_lines:
-                            raise WorkspaceError("Code block locations must belong to the reviewed source region")
-                    elif not any(selected == row["id"] for outcome in observation["blocks"] for row in outcome["templates"]):
-                        raise WorkspaceError("Select the matched region or record a source-based block search")
+                    entry["contract_review"] = verify_block_contract(observation, reviewed, regions, entry, positions)
                 claimed = lines if category == "templates" else set(positions)
                 if claimed & covered:
                     raise WorkspaceError("Executable resource applications overlap at the same source instruction")
                 covered.update(claimed)
+                owners.update((line, (category, selected)) for line in claimed)
+                if category == "templates":
+                    entry["covered_source_lines"] = sorted(claimed)
             if positions:
                 entry["source_lines"] = positions
                 entry["source_forms"] = source_forms(positions, observation)
+    if not any(entry["status"] == "use" for entry in resources["templates"]):
+        contract = (semantics or {}).get("contract")
+        reviews = contract.get("templates", {}) if isinstance(contract, dict) else {}
+        referenced = {entry.get("id") for entry in resources["templates"] if entry["status"] == "reference"}
+        for template in observation["templates"]["candidates"]:
+            if template["kind"] != "kernel" or template["id"] in referenced:
+                continue
+            review = reviews.get(template["id"]) if isinstance(reviews, dict) else None
+            if isinstance(review, dict) and review.get("status") == "matched" and all(
+                    is_text(review.get(name)) for name in ("signature", "boundary", "effects")):
+                raise WorkspaceError("Record why this alternative does not adopt the confirmed whole-function template: "
+                                     + template["id"])
+    function["covered_lookups"] = later_layer_coverage(observation, function, owners, regions, reviewed, rules_by_line)
     for item in function.get("retained", []):
         require_reason(item)
         positions = item["source_lines"]
@@ -536,9 +826,8 @@ def freeze_plan(workspace, spec_path):
         item = observed[function["id"]]
         if item["facts"]:
             verify_ref(workspace, item["facts"])
-        if item["semantics"]:
-            verify_ref(workspace, item["semantics"])
-        verify_dispositions(item, function)
+        review = read_semantics(workspace, item["semantics"], item.get("context", {}))
+        verify_dispositions(item, function, review)
         for field in ("file", "symbol", "source_sha256", "goarch"):
             function[field] = item[field]
     tests = spec["differential_tests"]
@@ -605,10 +894,18 @@ def load_plan(workspace, path, *, current_catalog=False):
             or [*task["write_paths"]] != plan["write_paths"]
             or not {entry["id"] for entry in plan["functions"]} <= set(task["functions"])):
         raise WorkspaceError("Resource plan is no longer within the scheduled task")
+    observed = {item["id"]: item for item in inspection["functions"]}
     for item in plan["functions"]:
         data = workspace.git_bytes("cat-file", "blob", f"{plan['parent_tree']}:{item['file']}")
         if digest(data) != item["source_sha256"]:
             raise WorkspaceError("Resource plan source identity changed")
+        if current_catalog:
+            snapshot = observed[item["id"]]
+            review = read_semantics(workspace, snapshot["semantics"], snapshot["context"])
+            checked = deepcopy(item)
+            verify_dispositions(snapshot, checked, review)
+            if checked != item:
+                raise WorkspaceError("Sealed resource plan is missing or changes its checked contract evidence")
     return plan
 
 
@@ -910,7 +1207,7 @@ def delivery_resources(workspace, selection, archives, *, required=False, active
                          "withdrawal": None if archive else disposition.get("withdrawal"),
                          "failure": prior.get("failure_log") if prior else None,
                          "resources": function["resources"], "planned_gaps": function["model_gaps"],
-                         "retained": function.get("retained", []),
+                         "retained": function.get("retained", []), "covered_lookups": function.get("covered_lookups", []),
                          "actual_use": use, "model_work": model})
     scope = {function for task in task_plan["tasks"] for function in task["functions"]}
     if (applied & dispositions.keys() or not dispositions.keys() <= scope
@@ -926,7 +1223,7 @@ def render_summary(report):
     """Render the resource section verbatim from checked delivery evidence."""
     lines = ["## 八、逐函数资源使用与候选历史", ""]
     if report.get("completion") == "partial":
-        lines.extend(["本轮迁移仍有验证或交付缺口。以下记录包含已核验交付的部分。", ""])
+        lines.extend(["本轮迁移仍有验证或交付缺口。以下列出拟交付范围和候选核对结果，实际交付状态见验证记录。", ""])
     categories = {"templates": "整函数模板", "blocks": "代码块模板", "mappings": "指令映射"}
     for item in report["candidates"]:
         lines.append(f"### {item['symbol']} · {item['candidate_id']} / {item['revision']}")
@@ -949,6 +1246,23 @@ def render_summary(report):
                 evidence = f" · {source}" if source else ""
                 title = "结构示例" if resource.get("kind") == "structure" else categories[category]
                 lines.append(f"- {title}{label} · {resource['status']}{evidence} · {resource['reason']}")
+                review = resource.get("contract_review")
+                if review:
+                    context = review.get("region_id", "整函数")
+                    flow = review.get("control_flow")
+                    if flow:
+                        context += f" · {len(flow['entries'])} 个入口 · {len(flow['exits'])} 个出口"
+                        if flow["cycles"]:
+                            context += " · " + ", ".join(flow["cycles"])
+                    if "covered_source_lines" in resource:
+                        context += f" · 覆盖 {len(resource['covered_source_lines'])} 条源位置"
+                    lines.append(f"  - 契约证据 · {context} · `{review['semantics']['path']}`")
+        for item_coverage in item.get("covered_lookups", []):
+            owner = item_coverage["covered_by"]
+            checked_lines = ", ".join(map(str, item_coverage["source_lines"]))
+            lower = ", ".join(f"`{identifier}`" for identifier in item_coverage["ids"])
+            lines.append(f"- {categories[item_coverage['category']]} {lower} · 源行 {checked_lines} "
+                         f"· 由{categories[owner['category']]} `{owner['id']}` 覆盖")
         for record in item["actual_use"]:
             target = record["target"]
             key = (record["id"], record.get("source_lines", []))

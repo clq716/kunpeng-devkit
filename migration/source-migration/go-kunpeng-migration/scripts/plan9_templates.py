@@ -210,8 +210,10 @@ def compatible(item, args):
     if features is not None and not set(item["features"]).issubset(set(features)):
         return False
     signature = getattr(args, "signature", None)
-    if signature and re.sub(r"\s+", "", signature).lower() not in re.sub(r"\s+", "", item["signature"]).lower():
-        return False
+    if signature:
+        declaration = re.sub(r"^\s*func\s+[^\W\d]\w*\s*(?=\()", "func {{FUNCTION}}", signature, count=1)
+        if re.sub(r"\s+", "", declaration).lower() not in re.sub(r"\s+", "", item["signature"]).lower():
+            return False
     return True
 
 
@@ -731,7 +733,7 @@ def add_filters(parser):
     parser.add_argument("--abi", choices=["ABI0"])
     parser.add_argument("--feature", action="append", default=None, help="Available feature; repeat to require candidate features to be a subset")
     parser.add_argument("--vl", choices=["none", "agnostic"])
-    parser.add_argument("--signature", help="Whitespace-insensitive signature substring")
+    parser.add_argument("--signature", help="Whitespace-insensitive signature substring, ignoring a declaration's function name")
     parser.add_argument("--variant", choices=["scalar", "neon", "sve", "structure"])
     parser.add_argument("--kind", choices=["kernel", "structure"])
 

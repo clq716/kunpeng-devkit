@@ -1,4 +1,4 @@
-"""Find reachable Plan 9 blocks, natural loops and direct symbol boundaries."""
+"""Find reachable Plan 9 blocks, cycles and direct symbol boundaries."""
 
 from collections import defaultdict, deque
 from pathlib import PurePosixPath
@@ -26,21 +26,95 @@ def unique_index(items, label):
     return result
 
 
-def natural_loops(entry, block_ids, edges):
+def strongly_connected_components(nodes, edges):
+    """Return SCCs ordered by their first member in the supplied node order."""
+    successors = {node: [] for node in nodes}
+    predecessors = {node: [] for node in successors}
+    for source, target in edges:
+        successors[source].append(target)
+        predecessors[target].append(source)
+
+    seen = set()
+    finished = []
+    for node in successors:
+        if node in seen:
+            continue
+        seen.add(node)
+        stack = [(node, iter(successors[node]))]
+        while stack:
+            current, children = stack[-1]
+            try:
+                child = next(children)
+            except StopIteration:
+                finished.append(current)
+                stack.pop()
+                continue
+            if child not in seen:
+                seen.add(child)
+                stack.append((child, iter(successors[child])))
+
+    group = {}
+    for node in reversed(finished):
+        if node in group:
+            continue
+        group[node] = node
+        pending = [node]
+        while pending:
+            for predecessor in predecessors[pending.pop()]:
+                if predecessor not in group:
+                    group[predecessor] = node
+                    pending.append(predecessor)
+    ordered = defaultdict(list)
+    for node in successors:
+        ordered[group[node]].append(node)
+    return list(ordered.values())
+
+
+def known_successor(edge):
+    return edge.get("to") if not edge.get("unresolved_reason") else None
+
+
+def cycle_boundaries(entry, body, edges, diagnostics):
+    entries, exits, gaps = [], [], list(diagnostics)
+    if entry in body:
+        entries.append({"from": None, "to": entry, "kind": "entry"})
+    for edge in edges:
+        source, target = edge["from"], known_successor(edge)
+        if source not in body and target in body:
+            entries.append(edge)
+        if source in body and target not in body and edge["kind"] != "call":
+            exits.append(edge)
+        if edge.get("unresolved_reason") and (
+                source in body or edge.get("to") in body
+                or (edge["kind"] in {"jump", "taken", "unresolved"} and edge.get("target_kind") != "symbol")):
+            gaps.append(edge)
+    return {"entries": entries, "exits": exits, "gaps": gaps}
+
+
+def natural_loops(entry, block_ids, edges, diagnostics=()):
     """Group back edges to each dominator header, using known local edges."""
     predecessors = defaultdict(set)
+    local_edges = []
+    roots = {entry}
     for edge in edges:
-        if edge.get("to"):
-            predecessors[edge["to"]].add(edge["from"])
+        target = known_successor(edge)
+        if not target:
+            continue
+        if edge["kind"] == "call":
+            roots.add(target)
+        else:
+            predecessors[target].add(edge["from"])
+            local_edges.append(edge)
     bits = {block: 1 << pos for pos, block in enumerate(block_ids)}
     all_blocks = (1 << len(block_ids)) - 1
     dominators = dict.fromkeys(block_ids, all_blocks)
-    dominators[entry] = bits[entry]
+    for root in roots:
+        dominators[root] = bits[root]
     changed = True
     while changed:
         changed = False
         for block in block_ids:
-            if block == entry:
+            if block in roots:
                 continue
             common = all_blocks
             for ancestor in predecessors[block]:
@@ -51,10 +125,12 @@ def natural_loops(entry, block_ids, edges):
                 changed = True
 
     loops = {}
-    for edge in edges:
-        source, header = edge["from"], edge.get("to")
-        if edge["kind"] == "call" or not header or not dominators[source] & bits[header]:
+    back_edges = defaultdict(list)
+    for edge in local_edges:
+        source, header = edge["from"], edge["to"]
+        if not dominators[source] & bits[header]:
             continue
+        back_edges[header].append(edge)
         body = loops.setdefault(header, {header})
         pending = [source]
         while pending:
@@ -62,14 +138,49 @@ def natural_loops(entry, block_ids, edges):
             if block not in body:
                 body.add(block)
                 pending.extend(predecessors[block])
-    return [
-        {
+    ordered = sorted(loops, key=lambda header: (len(loops[header]), bits[header]))
+    result = []
+    for header in ordered:
+        body = loops[header]
+        parent = next((f"loop:{outer}" for outer in ordered if body < loops[outer]), None)
+        result.append({
+            "id": f"loop:{header}",
             "header": header,
             "blocks": [block for block in block_ids if block in body],
-            "exits": [edge for edge in edges if edge["from"] in body and edge.get("to") not in body],
-        }
-        for header, body in sorted(loops.items(), key=lambda pair: bits[pair[0]])
-    ]
+            "back_edges": back_edges[header],
+            "parent": parent,
+            **cycle_boundaries(entry, body, edges, diagnostics),
+        })
+    return result
+
+
+def cycle_components(entry, block_ids, edges, loops, diagnostics):
+    local = [(edge["from"], edge["to"]) for edge in edges
+             if known_successor(edge) and edge["kind"] != "call"]
+    natural_back_edges = [edge for loop in loops for edge in loop["back_edges"]]
+    removed = {(edge["from"], edge["to"]) for edge in natural_back_edges}
+    graphs = [("scc", local)]
+    if removed:
+        graphs.append(("residual", [pair for pair in local if pair not in removed]))
+    result = {}
+    for kind, graph in graphs:
+        self_edges = {source for source, target in graph if source == target}
+        for blocks in strongly_connected_components(block_ids, graph):
+            if len(blocks) == 1 and blocks[0] not in self_edges:
+                continue
+            body = frozenset(blocks)
+            if body in result:
+                result[body]["residual"] = True
+                continue
+            result[body] = {
+                "id": f"{kind}:{blocks[0]}",
+                "kind": kind,
+                "blocks": blocks,
+                "back_edges": [edge for edge in natural_back_edges if edge["from"] in body and edge["to"] in body],
+                "residual": kind == "residual" or not removed,
+                **cycle_boundaries(entry, body, edges, diagnostics),
+            }
+    return list(result.values())
 
 
 def function_scope(function, diagnostics):
@@ -92,13 +203,14 @@ def function_scope(function, diagnostics):
     pending = [entry]
     while pending:
         for edge in outgoing[pending.pop()]:
-            successor = edge.get("to")
+            successor = known_successor(edge)
             if successor and successor not in reachable:
                 reachable.add(successor)
                 pending.append(successor)
 
     block_ids = [block for block in blocks if block in reachable]
     reachable_edges = [edge for edge in edges if edge["from"] in reachable]
+    loops = natural_loops(entry, block_ids, reachable_edges, diagnostics)
     return {
         "id": identifier,
         "file": function.get("file"),
@@ -108,7 +220,8 @@ def function_scope(function, diagnostics):
         "blocks": [blocks[block] for block in block_ids],
         "edges": reachable_edges,
         "exits": [edge for edge in reachable_edges if not edge.get("to")],
-        "loop_hints": natural_loops(entry, block_ids, reachable_edges),
+        "loop_hints": loops,
+        "cycle_components": cycle_components(entry, block_ids, reachable_edges, loops, diagnostics),
         "gaps": diagnostics + [edge for edge in reachable_edges if edge.get("unresolved_reason")],
     }
 

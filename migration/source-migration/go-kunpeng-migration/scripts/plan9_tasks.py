@@ -13,13 +13,16 @@ from pathlib import Path, PurePosixPath
 import re
 import tempfile
 
-from plan9_region_scope import direct_symbol_index, function_scope, incomplete_namespaces, resolve_symbol
+from plan9_region_scope import (
+    direct_symbol_index, function_scope, incomplete_namespaces, resolve_symbol, strongly_connected_components,
+)
 from plan9_scan import load_routes, source_kind, validate_scan as validate_routed_scan
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
 
 
 ARCHITECTURES = {"amd64", "arm64"}
 DEPENDENCIES = {"stable", "requires", "together", "unknown"}
+CALL_EDGES = {"call", "tail_call"}
 TASK_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 PLAN_PATH = Path("asm_graph/task-plan.json")
 ACTIVE_PLAN_PATH = Path("asm_graph/task-plan-active.json")
@@ -119,9 +122,12 @@ def cfg_hints(project, cfg):
         if item["file"] not in expected:
             raise WorkspaceError(f"CFG has no source digest for {item['file']}")
         record = source_record(project, {**item, "symbol": item["name"]}, digests, expected=expected[item["file"]])
-        scope = function_scope(item, [])
+        scope = function_scope(item, diagnostics[item["file"]])
         record["blocks"] = len(scope["blocks"])
         record["instructions"] = sum(len(block["instructions"]) for block in scope["blocks"])
+        for field in ("loop_hints", "cycle_components"):
+            if scope[field]:
+                record[field] = scope[field]
         functions.append(record)
         for edge in scope["edges"]:
             if edge.get("target_kind") == "symbol":
@@ -148,6 +154,29 @@ def validate_dependency(item, functions):
     if item.get("to") not in functions and not (item.get("to") is None and item["kind"] in {"stable", "unknown"}):
         raise WorkspaceError(f"Unknown dependency target: {item['id']}")
     require_text(item.get("evidence"), f"dependency evidence for {item['id']}")
+
+
+def call_metadata(functions, dependencies):
+    """Report recursive contracts independently of task prerequisites."""
+    outgoing = defaultdict(list)
+    unresolved = []
+    for key, edge in sorted(dependencies.items()):
+        if edge.get("edge_kind") not in CALL_EDGES:
+            continue
+        caller, callee = edge["from"], edge["to"]
+        if callee is None or functions[caller]["goarch"] != functions[callee]["goarch"]:
+            if edge["kind"] == "unknown":
+                unresolved.append(key)
+            continue
+        outgoing[caller].append((callee, key))
+    groups = []
+    arcs = ((caller, callee) for caller, calls in outgoing.items() for callee, _ in calls)
+    for component in strongly_connected_components(sorted(functions), arcs):
+        members = set(component)
+        internal = sorted(key for caller in component for callee, key in outgoing[caller] if callee in members)
+        if internal:
+            groups.append({"functions": component, "dependencies": internal})
+    return {"recursion_groups": groups, "unresolved_calls": unresolved}
 
 
 def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
@@ -187,7 +216,8 @@ def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
     if len({(f["file"], f["goarch"], f["symbol"]) for f in functions}) != len(functions):
         raise WorkspaceError("Duplicate source function in the Stage 2 handoff")
     dependencies.extend(entries(hints.get("dependencies", []), "Go or shared-contract dependency"))
-    for item in index(dependencies, "handoff dependency").values():
+    dependency_index = index(dependencies, "handoff dependency")
+    for item in dependency_index.values():
         validate_dependency(item, known)
     groups = index(hints.get("groups", []), "suggested group")
     for item in groups.values():
@@ -197,7 +227,8 @@ def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
         require_text(item.get("reason"), "reason for suggested grouping")
     result = {"schema_version": 1, "cfg": cfg_ref, "cfg_status": cfg_status, "cfg_diagnostics": cfg_diagnostics,
               "cfg_gap": hints.get("cfg_gap"), "build_context": context, "functions": functions,
-              "groups": list(groups.values()), "dependencies": dependencies}
+              "groups": list(groups.values()), "dependencies": dependencies,
+              **call_metadata(known, dependency_index)}
     if source_routes is not None:
         result["source_routes"] = source_routes
     path = within(root, output)
@@ -250,8 +281,12 @@ def task_batches(prerequisites, serial):
     try:
         schedule.prepare()
     except CycleError as exc:
-        cycle = " → ".join(exc.args[1])
-        raise WorkspaceError(f"Dependency cycle between tasks ({cycle}); group cyclic functions in one task") from exc
+        arcs = ((task, prerequisite) for task, before in prerequisites.items() for prerequisite in before)
+        components = strongly_connected_components(sorted(prerequisites), arcs)
+        groups = [component for component in components
+                  if len(component) > 1 or component[0] in prerequisites[component[0]]]
+        detail = ", ".join("[" + ", ".join(group) + "]" for group in groups)
+        raise WorkspaceError(f"Dependency cycle between tasks ({detail}). Group each component into one task and replan") from exc
     batches, ready = [], set()
     while schedule.is_active():
         ready.update(schedule.get_ready())
@@ -335,7 +370,7 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
 
     previous = index(handoff.get("dependencies", []), "handoff dependency")
     reviews = index(spec.get("dependency_reviews", []), "dependency review")
-    unknowns = []
+    unknowns, reviewed_dependencies = [], {}
     for key in sorted(previous.keys() | reviews.keys()):
         old = previous.get(key, {})
         review = reviews.get(key, {})
@@ -346,6 +381,7 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
             require_text(review.get("evidence"), f"review evidence for {key}")
         dependency = {**old, **review}
         validate_dependency(dependency, functions)
+        reviewed_dependencies[key] = dependency
         consumer, producer = owners.get(dependency["from"]), owners.get(dependency.get("to"))
         if consumer is None or dependency["kind"] == "stable":
             continue
@@ -356,18 +392,22 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
                 raise WorkspaceError(f"Review dependency {key} or record why task {producer} must run alone")
             unknowns.append(dependency)
         elif producer != consumer:
-            if dependency["kind"] == "together" or not producer:
+            if not producer:
                 raise WorkspaceError(f"Dependency {key} requires a common task or an in-scope prerequisite")
             prerequisites[consumer].add(producer)
+            if dependency["kind"] == "together":
+                prerequisites[producer].add(consumer)
 
     batches = task_batches(prerequisites, serial)
     inputs = {key: spec[key] for key in ("schema_version", "base_commit", "handoff", "scan", "build_context", "tasks")}
     inputs.update({key: spec[key] for key in ("revision", "parent_plan") if key in spec})
     inputs.update({"excluded": list(exclusions.values()), "dependency_reviews": list(reviews.values()),
                    "scope_review": spec.get("scope_review")})
+    # Older immutable plans rebuild against handoffs predating call metadata.
+    calls = call_metadata(functions, reviewed_dependencies) if "recursion_groups" in handoff else {}
     return {**inputs, "base_tree": workspace.commit_tree(base), "build_context": context, "cfg": handoff.get("cfg"),
             "functions": list(functions.values()), "prerequisites": {key: sorted(value) for key, value in prerequisites.items()},
-            "batches": batches, "unresolved_dependencies": unknowns}
+            "batches": batches, "unresolved_dependencies": unknowns, **calls}
 
 
 def validate_plan(workspace, plan_path):
