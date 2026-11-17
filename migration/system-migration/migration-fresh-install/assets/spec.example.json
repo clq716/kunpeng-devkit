@@ -1,0 +1,98 @@
+{
+  "plan_id": "fresh-example",
+  "target": {
+    "workspace": "/opt/kunpeng-migration/system_migration/fresh_install/fresh-example/work"
+  },
+  "inputs": [
+    {
+      "id": "service-release",
+      "path": "/opt/kunpeng-migration/system_migration/fresh_install/fresh-example/inputs/release.tar.gz"
+    }
+  ],
+  "external_install_roots": [],
+  "components": [
+    {
+      "id": "service",
+      "kind": "middleware",
+      "name": "<ACTUAL_COMPONENT_NAME>",
+      "depends_on": [],
+      "steps": [
+        {
+          "id": "stage-media",
+          "type": "copy",
+          "source": "${input.service-release}",
+          "destination": "${component}/release.tar.gz",
+          "provides_files": ["${component}/release.tar.gz"]
+        },
+        {
+          "id": "prepare-media",
+          "type": "command",
+          "argv": ["tar", "-xzf", "${component}/release.tar.gz", "-C", "${component}"],
+          "cwd": "${component}",
+          "required_files": ["${component}/release.tar.gz"],
+          "provides_files": ["${component}/release/version.txt"]
+        },
+        {
+          "id": "deploy-release",
+          "type": "copy",
+          "source": "${component}/release",
+          "destination": "${component}/installed",
+          "required_files": ["${component}/release/version.txt"],
+          "provides_dirs": ["${component}/installed"],
+          "provides_files": ["${component}/installed/version.txt"]
+        }
+      ],
+      "verify": [
+        {
+          "id": "verify-release",
+          "type": "file",
+          "path": "${component}/installed/version.txt",
+          "contains": "<EXPECTED_VERSION_TEXT>",
+          "required_files": ["${component}/installed/version.txt"],
+          "required_dirs": ["${component}/installed"],
+          "after_steps": ["service/deploy-release"]
+        }
+      ]
+    }
+  ],
+  "deployment_contract": {
+    "goal": "<ACTUAL_USER_TARGET>",
+    "materials": [
+      {
+        "input_id": "service-release",
+        "role": "用户确认的部署介质"
+      }
+    ],
+    "facts": [
+      {
+        "name": "<FACT_NAME>",
+        "value": "<READ_VALUE>",
+        "source": "<DOCUMENT_OR_USER_REFERENCE>"
+      }
+    ],
+    "assumptions": [],
+    "routes": [
+      {
+        "component_id": "service",
+        "reference_technology": "<CONFIRMED_REFERENCE_TECHNOLOGY>",
+        "target_technology": "<SELECTED_TARGET_TECHNOLOGY>",
+        "mode": "<SELECTED_ROUTE_MODE>",
+        "basis": "<SELECTED_ROUTE_SOURCE>"
+      }
+    ],
+    "versions": [],
+    "outcomes": [
+      {
+        "id": "<OUTCOME_ID>",
+        "description": "<USER_REQUIRED_BUSINESS_RESULT>",
+        "status": "REQUIRED",
+        "checks": [
+          "service/verify-release"
+        ]
+      }
+    ],
+    "deviations": [],
+    "access": [],
+    "pending_questions": []
+  }
+}

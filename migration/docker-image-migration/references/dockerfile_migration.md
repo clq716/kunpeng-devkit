@@ -61,7 +61,7 @@ A. 含 INTERNAL_REGISTRIES 域名（内网镜像）
 B. 公开镜像（Docker Hub / 官方）
    → 先验证目标 tag 存在 `linux/arm64` manifest
    → 验证通过：加 `--platform=linux/arm64`，标记 [KEEP-FROM-PUBLIC]
-   → 验证失败：检索 `references/build_knowledge_reference.md` 的替代或升级方案（检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取）；无方案时按主 Skill 全局执行红线失败
+   → 验证失败：检索 `references/build_knowledge_reference.md` 的替代或升级方案（按该文件头部「使用契约」的检索协议执行）；无方案时按主 Skill 全局执行红线失败
 ```
 
 ### 1.3 RUN 指令分类
@@ -97,7 +97,7 @@ E. 构建上下文中的 JAR/WAR/EAR、.tar.gz/.zip 归档、RPM 包（无论文
 处理顺序：
 
 1. **松散文件**（未打包的 `.so` / `.a` / `.o` / ELF 二进制）：执行 `file`，其输出即为判定证据。
-2. **归档/JAR/RPM**：**必须**按 [references/devkit_pkg_mig_reference.md](references/devkit_pkg_mig_reference.md) 第 1 节留档工具可用性结论后，执行第 2 节 `devkit porting pkg-mig ... -r json` 结构化扫描并保存 JSON；工具不可用时按第 3 节 fallback 执行（先解压、再对 ELF 逐个 `file`）并留档证据。
+2. **归档/JAR/RPM**：**必须**按 [references/devkit_pkg_mig_reference.md](../references/devkit_pkg_mig_reference.md) 第 1 节留档工具可用性结论后，执行第 2 节 `devkit porting pkg-mig ... -r json` 结构化扫描并保存 JSON；工具不可用时按第 3 节 fallback 执行（先解压、再对 ELF 逐个 `file`）并留档证据。
 3. **未取得合法判定证据（pkg-mig JSON 或解压后 ELF 的 `file` 输出）前，不得对归档内文件给出兼容/不兼容结论，不得写 `[WARN-X86-NATIVE-SO]` / `[FIXED-SO-REPLACED-AARCH64]` 标记，也不得进入 1.7 分类。**
 4. 证据确认 x86_64 后，进入 1.7 的功能影响分类。
 5. 功能无关且有证据时可注释原命令，并记录 `[WARN-X86-NATIVE-SO]`。
@@ -136,7 +136,7 @@ E. 构建上下文中的 JAR/WAR/EAR、.tar.gz/.zip 归档、RPM 包（无论文
 
 ### 1.6 COPY / ADD / wget 外部资源获取
 
-> 当当前机器为 ARM64 且需要从 x86 镜像提取资源时（下方路径 (2)），需先按 [x86_remote_setup_reference.md](references/x86_remote_setup_reference.md) 完成环境检查。`docker pull --platform linux/amd64` 和 `docker cp` 操作需在 x86_64 采集机上通过 SSH 远程执行。**`docker pull` 属于系统环境变更（可能占用大量磁盘空间），须按 SKILL.md「系统环境变更确认」原则请求用户确认后方可执行，不得自行静默拉取。**
+> 当当前机器为 ARM64 且需要从 x86 镜像提取资源时（下方路径 (2)），需先按 [x86_remote_setup_reference.md](../references/x86_remote_setup_reference.md) 完成环境检查。`docker pull --platform linux/amd64` 和 `docker cp` 操作需在 x86_64 采集机上通过 SSH 远程执行。**`docker pull` 会占用大量磁盘空间（不属于 SKILL.md「系统环境变更」枚举，但属须确认的影响项），执行前须向用户说明磁盘影响并获得确认，不得自行静默拉取。**
 
 ```text
 待检查源：src 路径不在当前构建上下文，或 wget/curl 拉取非公开地址
@@ -165,7 +165,7 @@ E. 构建上下文中的 JAR/WAR/EAR、.tar.gz/.zip 归档、RPM 包（无论文
 
 ### 1.7 资源原生库兼容性检查（进入决策表前必做）
 
-> **适用范围**：凡 1.4 命中的 native 候选——无论文件来自构建上下文（COPY/ADD 的 src）还是 1.6 的外部资源获取——进入阶段 2 决策表前都必须完成本节检查。使用 Kunpeng DevKit `pkg-mig` 工具进行结构化扫描，工具参考：[references/devkit_pkg_mig_reference.md](references/devkit_pkg_mig_reference.md)。
+> **适用范围**：凡 1.4 命中的 native 候选——无论文件来自构建上下文（COPY/ADD 的 src）还是 1.6 的外部资源获取——进入阶段 2 决策表前都必须完成本节检查。使用 Kunpeng DevKit `pkg-mig` 工具进行结构化扫描，工具参考：[references/devkit_pkg_mig_reference.md](../references/devkit_pkg_mig_reference.md)。
 
 **执行方式**：
 
@@ -195,9 +195,7 @@ zip -j <path>.jar <aarch64_libxxx.so>
 ### 2.0 先做失败前检索
 
 在给出任何失败结论前，必须先查 `references/build_knowledge_reference.md`，确认是否已有可复用修复方案。
-只有“已检索且无可用方案”时，才能进入失败判定。
-
-检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取。
+只有“已检索且无可用方案”时，才能进入失败判定。检索按该文件头部「使用契约」的检索协议执行。
 
 对应检索建议：
 
@@ -278,7 +276,7 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu-
 
 ### 3.3 FORCE_VERSION_OVERRIDES 追加层
 
-若 [references/config_reference.md](references/config_reference.md) 有配置，在 Dockerfile **末尾**追加：
+若 [references/config_reference.md](../references/config_reference.md) 有配置，在 Dockerfile **末尾**追加：
 
 ```dockerfile
 # [FORCE-VERSION-OVERRIDES] 强制覆盖被依赖树拖回旧版本的包
@@ -303,7 +301,7 @@ arm_builds_<YYYYMMDD>/dockerfiles/<project>/Dockerfile.x86_orig ← 原文件备
 
 > **QEMU 模拟构建超时提示**：当 `ARCH_COMPAT=emulated` 时，ARM64 构建通过 QEMU 模拟执行，速度远低于原生构建。建议将 `BUILD_TIMEOUT_MIN` 调整为默认值的 2–3 倍（即 120–180 分钟），尤其是含编译步骤（C/C++/Rust）的镜像。若构建超时但无编译错误，先检查是否为 QEMU 性能瓶颈而非代码问题。
 
-> **构建网络模式**：`docker build` 的 `RUN` 步骤运行在独立容器网络命名空间，DNS 解析器在该命名空间未必可达（`docker pull` 正常但 `pip install` / `npm install` 报 `Temporary failure in name resolution`）。**不要在本阶段重新探测**，直接使用启动门禁生成的 `BUILD_NET_CTX`：`${BUILD_NET_ARG}` 为网络参数（`--network=host` 或空串），`${BUILD_PROXY_ARGS}` 为代理 build-arg（见 `build_knowledge_reference.md` §20 模板）。
+> **构建网络模式**：`docker build` 的 `RUN` 步骤运行在独立容器网络命名空间，DNS 解析器在该命名空间未必可达（`docker pull` 正常但 `pip install` / `npm install` 报 `Temporary failure in name resolution`）。**不要在本阶段重新探测**，直接使用启动门禁生成的 `BUILD_NET_CTX`：`${BUILD_NET_ARG}` 为网络参数（`bridge` 时为 `--network=default`、`host` 时为 `--network=host`、`none` 时为 `--network=none`，以 `BUILD_NET_CTX` 编译结果为准），`${BUILD_PROXY_ARGS}` 为代理 build-arg（见 `build_knowledge_reference.md` §20 模板；批量控制器模式下恒为空）。
 
 ```bash
 docker build --platform linux/arm64 \
@@ -316,7 +314,7 @@ docker build --platform linux/arm64 \
 
 **失败处理**：
 
-1. 出现失败或准备判定 `FAILED(...)` 前，必须先按 `failure_reason` 检索 `references/build_knowledge_reference.md` 对应章节，并记录命中章节号。检索该文件时按「检索协议（3 步）」：先 `grep -n "^## 检索目录"` 读目录区选关键词，再 `grep -n "<关键词>"` 定位条目，只读该条目，禁止全文读取。
+1. 出现失败或准备判定 `FAILED(...)` 前，必须先按 `failure_reason` 检索 `references/build_knowledge_reference.md` 对应章节（按该文件头部「使用契约」的检索协议执行），并记录命中章节号。
 2. 仅当“检索无可用方案”或“已按方案尝试仍失败”时，才允许写 `FAILED(...)` 结论。
 3. 每次失败结论必须在报告中最少记录：失败命令与退出码、关键日志、检索章节、已尝试修复动作。
 
@@ -324,7 +322,7 @@ docker build --platform linux/arm64 \
 
 | 错误                                                         | 原因                                                         | 修复                                                         |
 | ------------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| `Temporary failure in name resolution` / `Could not resolve host` | 构建容器网络命名空间 DNS 不可达（`docker pull` 仍正常）      | 确认 `BUILD_NET_CTX.build_net_mode`；切到 `--network=host`（`${BUILD_NET_ARG}`）；仍失败按 `build_knowledge_reference.md` §「容器 DNS 解析失败」处理 |
+| `Temporary failure in name resolution` / `Could not resolve host` | 构建容器网络命名空间 DNS 不可达（`docker pull` 仍正常）      | 确认 `BUILD_NET_CTX.build_net_mode`；改用 `host` 须先回门禁获得用户授权并更新确认记录（Worker 不得自行切换）；仍失败按 `build_knowledge_reference.md` §「容器 DNS 解析失败」处理 |
 | `npm ERR! code E407` / `407 Proxy Authentication Required`   | npm 不读 `HTTP_PROXY` 环境变量做代理认证，`--build-arg` 注入的代理对 npm 无效 | 按 `build_knowledge_reference.md` §8「npm 代理 407」处理：宿主机 `npm install` 后 `COPY node_modules`，或 Dockerfile 内 `npm config set proxy` |
 | `manifest unknown`                                           | 推断的 ARM64 tag 不存在                                      | 检查候选列表，询问用户正确 tag                               |
 | `fatal: unable to connect to git.xxx`                        | git clone 失败                                               | 确认构建环境网络、凭据和 `GIT_HOSTS` 配置                    |
@@ -387,10 +385,10 @@ docker build --platform linux/arm64 \
 
 ### 5.3 写报告
 
-> 报告 JSON 格式见 [templates/dockerfile_migration_report_template.md](templates/dockerfile_migration_report_template.md)。本场景 `migration_mode = "IMAGE_MIG_SKILLSET"`，无 mode 特有字段。
+> 报告 JSON 格式见 [templates/dockerfile_migration_report_template.md](../templates/dockerfile_migration_report_template.md)。本场景 `migration_mode = "IMAGE_MIG_SKILLSET"`，无 mode 特有字段。
 
 提交前自检：报告内所有 native 相关标记（`WARN-X86-NATIVE-SO` / `FIXED-SO-REPLACED-AARCH64`）的条目必须带非空 `evidence_source`；缺失任何一条即回到 1.4/1.7 补齐证据后重写，不得提交。
 
-### 5.4 总览报告（`_summary.json`）
+### 5.4 总览报告（`summary.json`）
 
-> 格式见 [templates/dockerfile_migration_report_template.md](templates/dockerfile_migration_report_template.md) 总览报告。
+> 格式见 [templates/dockerfile_migration_report_template.md](../templates/dockerfile_migration_report_template.md) 总览报告。

@@ -14,7 +14,7 @@
 [ ] CMD/ENTRYPOINT：___________    [ ] 技术栈：___________
 
 【不透明层】
-[ ] 存在不透明层（Size > 0，CreatedBy=/bin/bash）：是 / 否
+[ ] 存在不透明层：是 / 否（按 image_reconstruction.md 1.6.2 四条识别规则 A–D 判定：CreatedBy 空白、`#(nop)` 前缀、nop 但 Size>0、裸 shell 无命令）
     → 是：已执行 inspect layout（--mode full，见 image_reconstruction.md 1.7），已从 directory_tree 补全
 
 【资源获取方式】
@@ -29,7 +29,7 @@
 【架构相关】
 [ ] CUDA/GPU 包（nvidia-*/triton/cu12）：有 / 无 → 按目标是否为 CPU 场景和 `CUDA_PACKAGES_SKIP` 决定
 [ ] native 文件候选（文件名或路径含 x86_64/amd64）：有 / 无
-    → 有：先取得 ELF/DevKit 证据，再按 (references/dockerfile_migration.md) 处理
+    → 有：先取得 ELF/DevKit 证据，再按 [dockerfile_migration.md](../references/dockerfile_migration.md) 处理
 [ ] JAR 内 native 库：有 / 无 → 有则检查 ELF 架构
 
 【环境变量】

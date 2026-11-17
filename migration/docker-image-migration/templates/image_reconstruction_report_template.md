@@ -1,19 +1,21 @@
 ## 1. 报告写入规则
 
-- 单项目完成后立即写 `build_reports/<project>.json`；最后写 `_summary.json`。
+- 单项目实际执行并生成报告时立即写 `build_reports/<project>.json`；批量 Worker 写 `tasks/<task_id>/build_reports/<task_id>.json`，其中 `project` 为 `task_id`。批次汇总由控制器在所有任务终态后生成。
+- 本模板的 `status` 是 Worker 单项目报告的结果，仅为 `SUCCESS` 或 `FAILED`；控制器的六种任务终态 `state` 及原始 `execution_outcome` 是不同字段，见第 3 节。
+- 控制器在 Worker 未生成报告时仍可能记录阻塞、跳过、超时或取消等终态；不得为凑齐报告而伪造 Worker `status=FAILED` 或虚构执行证据。
 - 报告只记录实际执行结果；建议、候选动作和未执行命令不得写入 `changes_applied`。
 - JSON 必须可解析，数值和布尔值不得写成字符串。
-- 路径使用任务实际路径；时间使用 ISO 8601。
-- 状态一致性遵守主 Skill 全局约束。
+- 路径使用任务实际路径；本模板单项目报告的 `timestamp` 使用 ISO 8601，汇总时间格式见批量模板。
+- Worker 报告的状态一致性遵守主 Skill 全局约束。
 
 ### 状态不变量
 
 | 条件                 | 必须满足                                                  |
 | ------------------ | ----------------------------------------------------- |
-| `status=SUCCESS`   | `build_status=success` 且 `test_status ∈ {pass, skip}` 且 `startup_status=ok` |
+| `status=SUCCESS`   | `build_status=success` 且 `test_status ∈ {pass, waived}` 且 `startup_status=ok` |
 | `status=FAILED`    | 必须填写 `failure_reason`；失败证据写入 `notes`                  |
 | 构建前失败              | `build_status=fail` 或在 `notes` 明确“未进入构建”              |
-| `test_status=skip` | `notes` 说明未执行原因和剩余风险                                  |
+| `test_status=waived` | 用户豁免功能测试；`notes` 说明原因和剩余风险；批量模式还须确认 `allow_test_skip`。豁免不等于任务 `SKIPPED` |
 | 有 warning          | `warnings` 保留证据、影响和后续动作，即使已缓解                         |
 | native 标记          | 所有 `WARN-X86-NATIVE-SO` warning 与 `FIXED-SO-REPLACED-AARCH64` 变更条目均有非空 `evidence_source`；仅有文件名/路径关键词不构成证据 |
 
@@ -26,16 +28,16 @@
   "project": "<project>",
   "status": "SUCCESS|FAILED",
   "failure_reason": "<成功时省略；枚举见 references/build_knowledge_reference.md 附录>",
-"target_image": "<OUTPUT_TAG_PREFIX>-<project>:latest",
-"platform": "linux/arm64",
-"dockerfile_path": "<任务私有目录内 Dockerfile.arm64 的绝对路径>",
-"build_log_path": "<任务私有目录内构建日志的绝对路径>",
-"startup_log_path": "<任务私有目录内启动日志的绝对路径>",
-"build_status": "success|fail",
+  "target_image": "<OUTPUT_TAG_PREFIX>-<project>:latest",
+  "platform": "linux/arm64",
+  "dockerfile_path": "<任务私有目录内 Dockerfile.arm64 的绝对路径>",
+  "build_log_path": "<任务私有目录内构建日志的绝对路径>",
+  "startup_log_path": "<任务私有目录内启动日志的绝对路径>",
+  "build_status": "success|fail",
   "docker_version": "<docker --version 输出；不可用时说明>",
   "buildkit_enabled": true,
   "build_command": "<实际执行的 docker build 命令；未执行时为空字符串>",
-  "test_status": "pass|fail|skip",
+  "test_status": "pass|fail|waived",
   "startup_status": "ok|crash|skip",
   "migration_mode": "IMAGE_RECONSTRUCTION",
   "retry_count": 0,
@@ -96,7 +98,7 @@
     "history_layers": 0,
     "opaque_layers": 0,
     "opaque_layer_resolved": true,
-    "layout_mode_used": "rebuild|full"
+    "layout_mode_used": "rebuild|normal|full"
   }
 }
 ```
@@ -113,34 +115,8 @@
 
 ## 3. 总览报告
 
-```json
-{
-  "total": 7,
-  "success": 5,
-  "failed": 2,
-  "worker_count": 3,
-  "elapsed_min": 83,
-  "projects": [
-    { "project": "projectA", "status": "SUCCESS", "worker_id": 1 },
-    { "project": "projectB", "status": "FAILED", "worker_id": 2, "reason": "STALLED" }
-  ],
-  "interventions": [
-    {
-      "worker_id": 2,
-      "project": "projectB",
-      "trigger": "WARN-X86-NATIVE-SO",
-      "action": "<实际干预动作>",
-      "resolved": true
-    }
-  ],
-  "timestamp": "<ISO8601>"
-}
-```
+统一使用 [批量迁移汇总报告模板](batch_migration_report_template.md) 的 `summary.json` / `summary.md` 结构、状态及校验规则，不再另设按 Worker `status` 统计的总览格式。
 
-汇总校验：
-
-- `total = success + failed`。
-- `projects` 数量等于 `total`。
-- 每个项目状态来自对应单项目报告，不根据日志重新推断。
-- `interventions` 只记录实际发生的外部干预；无干预时写 `[]`。
-- 总览报告中的项目状态必须与对应单项目报告完全一致。
+- 批量控制器从各任务 `task-final-result.json` 的同一终态快照生成 `projects`，再从 `projects` 统计；Worker 单项目报告用于执行证据和成功校验，不直接替代控制器 `state`。
+- `state` 可以与 Worker 的 `status` 不同；例如执行失败经 `skip` 策略处理后可为 `state=SKIPPED`、`execution_outcome=FAILED`。无 Worker 报告时只记录真实的控制器终态，不伪造单项目 `FAILED` 报告。
+- 单镜像若生成总览，可用同一结构并令 `total=1`；经用户确认的子 Agent / 串行降级由当前执行方负责生成同契约的终态记录和汇总，并如实记录降级原因、确认和执行证据，不冒称脚本控制器生成。

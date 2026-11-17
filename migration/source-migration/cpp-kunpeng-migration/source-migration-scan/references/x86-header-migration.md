@@ -62,7 +62,7 @@
 3. **应用案例**：
    - 整文件都是 x86 SIMD → 案例 2
    - 局部 include → 案例 1，按 `AVX_STRATEGY` 二选一
-4. **验证**：双架构编译通过（参考 [source-migration-scan.md](source-migration-scan.md) 4.3 节）
+4. **验证**：双架构编译通过（参考 [source-migration-scan.md](../source-migration-scan.md) 4.3 节）
 
 ## 失败处置
 

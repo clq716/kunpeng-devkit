@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Prepare the container-migration ai-migration package from its scene-local manifest."""
+"""Prepare the container-migration ai-migration tool package.
+
+Download URLs are assembled from AI_MIGRATION_TOOL_VERSION + AI_MIGRATION_TOOL_DOWNLOAD_BASE
+(see references/config_reference.md §9); the scene manifest only declares the per-arch file names.
+"""
 
 import argparse
 import json
@@ -14,7 +18,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import urlopen
 
 
@@ -23,14 +27,30 @@ TOOLS_ROOT = "/opt/kunpeng-migration/tools"
 MANIFEST = Path(__file__).resolve().parents[1] / "assets" / "migration-plan-tool.json"
 ARCH_ALIASES = {"arm64": "aarch64", "amd64": "x86_64"}
 ELF_MACHINE = {"aarch64": 183, "x86_64": 62}
+DEFAULT_TOOL_VERSION = "26.2.T5"  # 默认 AI_MIGRATION_TOOL_VERSION，与 references/config_reference.md §9 保持一致
+DEFAULT_DOWNLOAD_BASE = "https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit"  # 默认 AI_MIGRATION_TOOL_DOWNLOAD_BASE
+ARCH_PACKAGE_NAME = {"aarch64": "Kunpeng", "x86_64": "x86-64"}  # 下载 URL 与文件名中的架构后缀
+
+
+def assembled_file_name(version, arch):
+    """按版本与架构拼装原始包文件名（与 config_reference.md §9 的公式一致）。"""
+    return "DevKit-AI-Migration-Tool-{}-Linux-{}.tar.gz".format(version, ARCH_PACKAGE_NAME[arch])
+
+
+def assemble_download_url(base, version, arch):
+    """按 基址 + 版本 + 架构 拼装下载 URL（Kunpeng DevKit 官方 OBS 目录规则）。"""
+    parsed = urlsplit(str(base))
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError("AI_MIGRATION_TOOL_DOWNLOAD_BASE 必须是完整 HTTPS 地址: " + str(base))
+    return "{}/Kunpeng%20DevKit%20{}/{}".format(str(base).rstrip("/"), version, assembled_file_name(version, arch))
 
 
 def normalize_arch(value):
     return ARCH_ALIASES.get(value.lower(), value.lower())
 
 
-def load_packages(manifest=MANIFEST):
-    """Read only this Skill's manifest; package URLs are not built in code."""
+def load_packages(manifest=MANIFEST, version=DEFAULT_TOOL_VERSION, base=DEFAULT_DOWNLOAD_BASE):
+    """Read the declared file names per arch; download URLs are assembled from version + base."""
     with Path(manifest).open(encoding="utf-8") as stream:
         data = json.load(stream)
     packages = data.get("packages")
@@ -42,14 +62,15 @@ def load_packages(manifest=MANIFEST):
             raise ValueError("packages 中的每项必须是对象")
         arch = package.get("arch")
         name = package.get("file_name")
-        url = package.get("download_url")
         if arch not in ELF_MACHINE:
             raise ValueError("不支持的工具包架构: " + str(arch))
         if not isinstance(name, str) or not name.endswith(".tar.gz") or Path(name).name != name:
             raise ValueError("file_name 必须是安全的 tar.gz 文件名")
-        parsed = urlsplit(url if isinstance(url, str) else "")
-        if parsed.scheme != "https" or not parsed.netloc:
-            raise ValueError("download_url 必须是完整 HTTPS 地址")
+        url = assemble_download_url(base, version, arch)
+        url_basename = unquote(urlsplit(url).path).rsplit("/", 1)[-1]
+        if url_basename != name:
+            raise ValueError("拼装 URL 实际指向 " + url_basename + "，与 file_name 声明的 "
+                             + name + " 不一致；请同步更新声明文件，或调整 --tool-version 与声明一致")
         if arch in result:
             raise ValueError("同一架构只能声明一个工具包: " + arch)
         result[arch] = {"arch": arch, "file_name": name, "download_url": url}
@@ -163,7 +184,8 @@ def ensure_archive(root, package, tools_root=None):
     except Exception as error:
         raise ValueError("工具包下载或校验失败: " + str(error) + "；" + upload_hint) from error
     finally:
-        partial.unlink(missing_ok=True)
+        if partial.exists():
+            partial.unlink()
     return archive
 
 
@@ -213,22 +235,49 @@ def deploy_x86(root, package, archive, host):
     package_dir = packages_dir / package["file_name"][:-7]
     entry = package_dir / "ai-migration"
     q = shlex.quote
-    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host]
-    subprocess.run(ssh + ['test "$(uname -m)" = x86_64'], check=True, timeout=30)
+    # accept-new：首次连接新主机自动接受指纹（等价人工确认一次），已知主机指纹变化仍拒绝；
+    # BatchMode 禁止交互式密码输入，要求免密钥登录。
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+           "-o", "StrictHostKeyChecking=accept-new", host]
+    try:
+        probe = subprocess.run(ssh + ['test "$(uname -m)" = x86_64'], check=False, timeout=30,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        raise ValueError("连接 " + host + " 超时；请检查网络连通性与远端 SSH 服务状态")
+    except OSError as error:
+        raise ValueError("无法启动 ssh 命令: " + str(error))
+    if probe.returncode != 0:
+        if probe.returncode == 1:
+            raise ValueError("已连接 " + host + "，但该机器不是 x86_64（uname -m 不匹配）；请确认采集机地址")
+        raise ValueError("无法连接或认证失败: " + host + "（ssh 退出码 " + str(probe.returncode) + "）；"
+                         "请确认：① 网络可达且远端 SSH 服务已启动；② 已配置免密钥登录"
+                         "（BatchMode 模式不支持交互式密码）；③ 目标机指纹未被更换。"
+                         "可先手动执行 ssh " + host + " uname -m 验证")
     arch_check = "test -f " + q(str(entry)) + " && [ \"$(od -An -tu2 -j18 -N2 " + q(str(entry)) + " | tr -d ' ')\" = 62 ]"
     ready = subprocess.run(ssh + [arch_check],
                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
     if ready.returncode == 0:
         return {"host": host, "tool_dir": str(package_dir), "reused": True}
 
-    subprocess.run(ssh + ["mkdir -p " + q(str(packages_dir))], check=True, timeout=30)
     try:
-        subprocess.run(["scp", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                        str(archive), host + ":" + str(remote_archive)],
-                       check=True, timeout=600)
+        subprocess.run(ssh + ["mkdir -p " + q(str(packages_dir))], check=True, timeout=30,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as error:
-        raise ValueError("x86 工具包 SCP 传输失败；ARM 原始包路径: " + str(archive)
-                         + "；x86 上传目标路径: " + str(remote_archive) + "；" + str(error)) from error
+        raise ValueError("在 " + host + " 上创建包目录失败: " + str(packages_dir) + "；" + str(error)) from error
+    scp_command = ["scp", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                   "-o", "StrictHostKeyChecking=accept-new",
+                   str(archive), host + ":" + str(remote_archive)]
+    scp_error = None
+    for _attempt in (1, 2):  # 传输抖动重试一次，两次都失败才报错
+        try:
+            subprocess.run(scp_command, check=True, timeout=600)
+            scp_error = None
+            break
+        except (OSError, subprocess.SubprocessError) as error:
+            scp_error = error
+    if scp_error is not None:
+        raise ValueError("x86 工具包 SCP 传输失败（已重试 1 次）；ARM 原始包路径: " + str(archive)
+                         + "；x86 上传目标路径: " + str(remote_archive) + "；" + str(scp_error)) from scp_error
     command = "set -eu; if [ -e " + q(str(package_dir)) + " ]; then rm -rf " + q(str(package_dir)) + "; fi; " \
               + "tar -xzf " + q(str(remote_archive)) + " -C " + q(str(packages_dir)) + "; " \
               + "test -f " + q(str(entry)) + " && [ \"$(od -An -tu2 -j18 -N2 " + q(str(entry)) + " | tr -d ' ')\" = 62 ]"
@@ -243,9 +292,13 @@ def deploy_x86(root, package, archive, host):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--x86-host", help="在 ARM 主控端将 x86 原始包通过 SCP 传到远端")
+    parser.add_argument("--tool-version", default=DEFAULT_TOOL_VERSION,
+                        help="ai-migration 工具包版本号（AI_MIGRATION_TOOL_VERSION）；下载 URL 按 基址/版本/架构 拼装")
+    parser.add_argument("--download-base", default=DEFAULT_DOWNLOAD_BASE,
+                        help="工具包下载基址（AI_MIGRATION_TOOL_DOWNLOAD_BASE），必须是完整 HTTPS 地址")
     args = parser.parse_args(argv)
     try:
-        packages = load_packages()
+        packages = load_packages(version=args.tool_version, base=args.download_base)
         host_arch = normalize_arch(platform.machine())
         if args.x86_host:
             if platform.system() != "Linux" or host_arch != "aarch64":
