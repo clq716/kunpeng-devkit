@@ -4,7 +4,7 @@
 
 ## 规划与依赖
 
-阶段 2 仅从已有源码登记函数数量、复杂度、可见调用与共享资源，提出分组线索，不生成、不探测、不验证。阶段 4 完成 DevKit 扫描后，结合报告细化任务及依赖，再开始转换。扫描未结束时不得派发会修改源码或构建配置的任务。
+阶段 2 仅从已有源码登记函数数量、复杂度、可见调用与共享资源，提出分组线索。阶段 4 完成 DevKit 扫描后，结合报告细化任务及依赖，再开始转换。
 
 分组同时核对调用关系和改动影响：Go 声明与 ABI、结构字段布局、共享状态及不变量、宏与常量表、全局符号、分派入口、构建约束和生成配置。不同函数名或不同文件不等于独立。
 
@@ -12,6 +12,50 @@
 - 调用接口、布局或共享语义尚未固定，或需要一起改动的函数合为一组；循环依赖按整体处理。先完成前置组并固定接口，再派发依赖组。已固定契约的调用可并行转换，但仍登记关联，集成后做调用验证。
 - 同一汇编文件中的独立函数可分别生成函数级差异，由主编排合并；不可让多个任务同时写同一候选文件。公共 Go 声明、分派、常量表与构建文件由一个明确负责人处理，其他任务只提交所需改动。
 - 在既有 `source_changes.txt` 登记批次、`task_id`、函数范围、依赖及其合同、可写文件/符号、公共改动负责人、集成基点与预计工作量。估计用于排程，不承诺固定加速倍数。并行度受宿主可用 agent、资源限制和独立任务数约束；没有子 agent 时按同一计划串行完成。
+
+### 阶段 2 的任务交接
+
+主项目存在普通 Plan 9 迁移或优化候选时，在 `$WORK_DIR/asm_graph/` 写 `task-hints.json`，再执行静态交接。用有效构建条件下的 Go 声明、分派和调用者核对 CFG 的直接转移，识别共享读写状态、字段布局与接口。函数身份采用 CFG 中的完整 `id`；未出图的函数以源码位置确定独立 ID。
+
+| `task-hints.json` 字段 | 内容 |
+| --- | --- |
+| `build_context` | `{goos, goarches, tags, evidence}`。`goarches`、`tags` 为数组，`evidence` 记录选入依据、预处理条件和未知项 |
+| `groups` | 可选数组，每项为 `{id, functions, reason}`，其中 `functions` 为函数 ID 数组 |
+| `dependencies` | 可选数组，每项为 `{id, from, to, kind, evidence}`。`from` 是使用方，`to` 是提供方。`kind` 为 `stable`（固定合同或只读资源）、`requires`（先完成提供方）、`together`（同一组改写）或 `unknown`。未知或固定的外部提供方可填 `null` |
+| `manual_functions` | CFG 缺失或只解析部分函数时，补入 `{id, file, symbol, goarch, evidence}`。文件为原项目相对路径，`evidence` 包含声明或 `TEXT` 位置 |
+| `cfg_gap` | 缺少 CFG 时记录原因 |
+
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" handoff \
+  --project-root "$ORIGINAL_PROJECT_ROOT" --cfg asm_graph/cfg.json \
+  --hints asm_graph/task-hints.json --output asm_graph/task-handoff.json
+```
+
+没有本轮可用 CFG 时省略 `--cfg`，保留手工函数及来源。交接文件绑定 CFG 和源文件摘要，包含可达块／指令数量及待核对的直接转移和解析诊断。以命令返回的路径和摘要交给阶段 4。阶段 2 无需调用构建系统或探测。
+
+### 阶段 4 的任务计划
+
+在 DevKit 扫描成功后写 `$WORK_DIR/asm_graph/task-plan-input.json`。引用使用工作目录相对 `path` 和内容 `sha256`。函数范围按阶段 3 决策复核，即使仅串行转换也保留计划。
+
+| 计划输入字段 | 内容 |
+| --- | --- |
+| `schema_version`、`base_commit` | 版本 `1` 及工作副本的完整 `MIGRATION_BASE_REV` |
+| `handoff` | 本轮 `task-handoff.json` 的路径和摘要 |
+| `scan` | `{base_commit, exit_code, log, report}`。引用成功扫描的实际日志和报告，`exit_code` 为 DevKit 的退出码 |
+| `build_context` | `{go, goos, goarches, tags, evidence}`。`go` 为阶段 3 锁定的绝对路径，`evidence` 关联实际 Go/汇编参数 |
+| `tasks` | 每项含 `id`、`functions`、`write_paths`，可填 `depends_on`（前置任务 ID 数组）和 `serial_reason`。公共修改可分配给只含路径的独立任务。路径为项目相对文件，每个文件只有一个编辑者。即使同文件独立函数分别设计，写入和合成由同一任务负责 |
+| `excluded` | 不进入转换的函数及原因，每项 `{function, reason}` |
+| `dependency_reviews` | 按交接依赖 `id` 更新 `kind`、证据或缺失的目标，也可用新 ID 补充依赖。已知端点继续沿用。无从确定的跨组依赖须安排涉及任务各自串行，仍记未解 |
+| `scope_review` | CFG 缺失、不完整或选入配置变化时，记录按当前源码和有效构建条件核对的范围及留下的缺口 |
+
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" plan \
+  --repo "$PROJECT_ROOT" --spec asm_graph/task-plan-input.json
+python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" check \
+  --repo "$PROJECT_ROOT"
+```
+
+`plan` 默认封存 `asm_graph/task-plan.json`。同批任务可并行转换，各组结束后按 `prerequisites` 检查依赖。工具复核基线源码、扫描证据、函数分配、写入冲突，并计算 `batches`；有任务循环依赖时按合同合组再规划。计划变更时保留原计划，以独立输出路径封存新计划并在候选记录关联实际计划摘要。静态估算和计划只是派发依据，实际并行仍按任务起止记录。
 
 ## 生成前记录与派发
 

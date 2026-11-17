@@ -15,6 +15,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 import plan9_blocks as blocks
+import plan9_resources as resources
 import plan9_templates as templates
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
 
@@ -315,9 +316,10 @@ def capture_generator(workspace, directory, spec, mode, context):
     }
 
 
-def record(workspace, source):
+def record(workspace, source, *, require_resources=False):
     spec = read_json(workspace.path(source))
     directory = candidate_directory(workspace, spec)
+    resource_evidence = resources.check_record(workspace, spec, required=require_resources)
     if (spec.get("schema_version") != SCHEMA_VERSION or spec.get("mode") not in MODES
             or spec.get("route", "plan9") != "plan9"):
         raise WorkspaceError("Expected schema_version=1 and mode instantiate, compose or patch")
@@ -372,6 +374,8 @@ def record(workspace, source):
         "toolchain_flavor": spec.get("toolchain_flavor"),
         "differential_tests": tests,
     }
+    if resource_evidence:
+        receipt["resources"] = resource_evidence
     if not failed:
         result = workspace.tree(spec["result_tree"])
         if result == parent:
@@ -403,7 +407,7 @@ def record(workspace, source):
                 raise WorkspaceError("The new revision must preserve the previously archived validation inputs")
         if failed:
             receipt["failure_log"] = archive_file(workspace, failed, directory / "generation-failed.log")
-            if mode != "patch":
+            if mode != "patch" and "generator" in spec:
                 receipt["generator_attempt"] = spec["generator"]
         else:
             delta = directory / "candidate.patch"
@@ -533,6 +537,11 @@ def main(argv=None):
     parser.add_argument("--work-dir", required=True)
     parser.add_argument("--repo", required=True, help="Isolated migration Git repository in WORK_DIR")
     commands = parser.add_subparsers(dest="command", required=True)
+    inspect_command = commands.add_parser("inspect", help="Collect source-backed resource search results")
+    inspect_command.add_argument("--spec", required=True)
+    inspect_command.add_argument("--output", required=True)
+    plan_command = commands.add_parser("plan", help="Validate and freeze a resource plan before generation")
+    plan_command.add_argument("--spec", required=True)
     register = commands.add_parser("record", help="Freeze one candidate revision")
     register.add_argument("--spec", required=True)
     regenerate = commands.add_parser("replay", help="Restore one archived revision in a fresh directory")
@@ -543,8 +552,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         workspace = Workspace(args.work_dir, args.repo)
-        if args.command == "record":
-            result = record(workspace, args.spec)
+        if args.command == "inspect":
+            result = resources.inspect(workspace, args.spec, args.output)
+        elif args.command == "plan":
+            result = resources.freeze_plan(workspace, args.spec)
+        elif args.command == "record":
+            result = record(workspace, args.spec, require_resources=True)
         else:
             result = replay(workspace, args.recipe, args.output, args.go, args.encoder)
     except (WorkspaceError, templates.Plan9Error, OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as exc:

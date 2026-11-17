@@ -78,6 +78,23 @@ def read_json(path):
         raise Plan9Error("Cannot read JSON %s: %s" % (path, exc))
 
 
+def generation_resource_plan(args, mode, requested):
+    path = getattr(args, "resource_plan", None)
+    if path is None:
+        return None
+
+    from plan9_resources import check_generation
+
+    try:
+        reference = check_generation(path, mode, args, requested)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise Plan9Error(str(exc), "invalid_resource_plan") from exc
+    sha256 = reference["sha256"]
+    if sha256 != getattr(args, "expected_resource_plan_sha256", sha256):
+        raise Plan9Error("Resource plan changed during generation", "invalid_resource_plan")
+    return {"sha256": sha256}
+
+
 def go_version(value):
     match = re.fullmatch(r"(?:go)?(\d+)\.(\d+)(?:\.(\d+))?(?:(?:rc|beta)\d+)?", value)
     if not match:
@@ -438,7 +455,7 @@ def only_sve_rejections(diagnostic, source, lines):
     # The two dialects parse predicate modifiers and indexed operands differently.
     parser_rejection = re.compile(
         location + r''': (?:unrecognized instruction "[^"]+"|unsupported data size: [ZM]'''
-        + r"|expected '\)', found <<|expected end of operand, found /)$"
+        + r"|expected '\)', found (?:<<|\.)|expected end of operand, found /)$"
     )
     observed = False
     for text in diagnostic.splitlines():
@@ -449,6 +466,8 @@ def only_sve_rejections(diagnostic, source, lines):
         match = parser_rejection.search(text)
         if not match and text.startswith(("asm: illegal combination:", "asm: illegal combination from SVE:")):
             match = re.search(location + r"\)", text)
+        if not match and text.startswith(("asm: unexpected index register:", "asm: incorrect shift amount:")):
+            match = re.search(location + r"\)\s*ZLD1W\s+\(R\d+\)\(Z\d+\.S\.UXTW<<2\),", text)
         if not match or int(match.group(1)) not in lines:
             return False
         observed = True
@@ -626,6 +645,7 @@ def instantiate(root, index, args):
         raise Plan9Error("Unknown template id: " + args.template_id)
     if not compatible(item, args):
         raise Plan9Error("Template requirements do not match the requested toolchain/ABI/features/signature", "incompatible_candidate")
+    resource_plan = generation_resource_plan(args, "instantiate", {"template_id": item["id"]})
     texts = {}
     for role, path in item["files"].items():
         text = asset_path(root, path).read_text(encoding="utf-8")
@@ -656,6 +676,8 @@ def instantiate(root, index, args):
                                "required": ["actual project toolchain build", "semantic differential and boundary tests", "target arm64 execution", "target performance comparison"]}}
     if item.get("corpus_ids"):
         manifest["corpus_ids"] = item["corpus_ids"]
+    if resource_plan is not None:
+        manifest["resource_plan"] = resource_plan
     rendered[manifest_name] = json.dumps(manifest, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
     destination = Path(args.output).expanduser().resolve()
     collisions = [str(destination / name) for name in rendered if (destination / name).exists()]
@@ -673,9 +695,12 @@ def instantiate(root, index, args):
         for path in written:
             path.unlink()
         raise
-    return {"status": "candidate_generated", "template_id": item["id"], "files_written": [str(p) for p in written],
-            "encoding_mode": encoding["mode"] if encoding else "plan9",
-            "note": "Encoding is not semantic verification; the manifest remains candidate until project and target evidence is recorded."}
+    result = {"status": "candidate_generated", "template_id": item["id"], "files_written": [str(p) for p in written],
+              "encoding_mode": encoding["mode"] if encoding else "plan9",
+              "note": "Encoding is not semantic verification; the manifest remains candidate until project and target evidence is recorded."}
+    if resource_plan is not None:
+        result["resource_plan"] = resource_plan
+    return result
 
 
 def probe(args):
@@ -732,6 +757,7 @@ def make_parser():
     instantiate_parser.add_argument("--function", required=True)
     instantiate_parser.add_argument("--output", required=True)
     instantiate_parser.add_argument("--phase", type=int, required=True)
+    instantiate_parser.add_argument("--resource-plan", help="Reviewed resource plan for this migration candidate")
     instantiate_parser.add_argument("--scope")
     instantiate_parser.add_argument("--decisions", help="Phase-3 plan9_decisions.json authorizing WORD for exact scope")
     instantiate_parser.add_argument("--encoding", choices=["auto", "native", "word"], default="auto")

@@ -11,6 +11,7 @@ import tempfile
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
+import plan9_resources as resources
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, verify_ref, write_json
 
 
@@ -127,7 +128,7 @@ def candidate_patch(workspace, replay_ref, base_commit):
     return key, replay
 
 
-def selection_proposal(workspace, selection_ref, checkout):
+def selection_proposal(workspace, selection_ref, checkout, *, require_resources=False):
     selection = read_json(verify_ref(workspace, selection_ref))
     if selection["schema_version"] != 1:
         raise WorkspaceError("Expected selection schema_version=1")
@@ -190,12 +191,15 @@ def selection_proposal(workspace, selection_ref, checkout):
         "excluded": selection["excluded"],
         "required_checks": required_checks(selection["required_checks"], selected, excluded),
     }
+    resource_report = resources.delivery_resources(workspace, selection, selected, required=require_resources)
+    if resource_report is not None:
+        proposal["resource_usage"] = resource_report
     return proposal, patches
 
 
 def check_common_assembly(workspace, before, after, declarations):
     paths = workspace.git_bytes(
-        "diff", "--name-only", "-z", "--diff-filter=AMT", "--no-renames",
+        "diff", "--name-only", "-z", "--diff-filter=ADMT", "--no-renames",
         before, after, "--",
     )
     assembly = {os.fsdecode(path) for path in paths.split(b"\0") if path.endswith(b".s")}
@@ -251,7 +255,8 @@ def reconstruct(workspace, proposal, patches, destination):
 def prepare(workspace, args):
     destination = workspace.fresh_path(args.output)
     proposal_path = workspace.fresh_path(destination.with_name(destination.name + ".proposal.json"))
-    proposal, patches = selection_proposal(workspace, ref(workspace, args.selection), destination)
+    proposal, patches = selection_proposal(workspace, ref(workspace, args.selection), destination,
+                                         require_resources=getattr(args, "require_resources", False))
     verify_exclusions(workspace, proposal)
     reconstruct(workspace, proposal, patches, destination)
     write_json(proposal_path, proposal)
@@ -283,7 +288,10 @@ def publish(workspace, args):
     proposal_ref = ref(workspace, proposal_path)
     verification_ref = ref(workspace, args.verification)
     saved = read_json(proposal_path)
-    proposal, patches = selection_proposal(workspace, saved["selection"], workspace.path(saved["checkout"]))
+    proposal, patches = selection_proposal(
+        workspace, saved["selection"], workspace.path(saved["checkout"]),
+        require_resources=getattr(args, "require_resources", False),
+    )
     if saved != proposal:
         raise WorkspaceError("Proposal no longer matches the original selection and replay archives")
     verify_exclusions(workspace, proposal)
@@ -294,11 +302,22 @@ def publish(workspace, args):
     if workspace.path(reports) != reports or target.is_symlink():
         raise WorkspaceError("The patch must be published directly in the work directory's reports directory")
     reports.mkdir(exist_ok=True)
+    resource_summary = reports / "plan9-resource-usage.md"
+    if resource_summary.is_symlink():
+        raise WorkspaceError("Resource summary cannot be a symbolic link")
+    resource_report = proposal.get("resource_usage")
     with tempfile.TemporaryDirectory(prefix=".plan9-publish-", dir=target.parent) as tmp:
         scratch = workspace.path(tmp)
         reconstructed = reconstruct(workspace, proposal, patches, scratch / "delivery")
+        if resource_report is not None:
+            staged_summary = scratch / resource_summary.name
+            staged_summary.write_text(resources.render_summary(resource_report), encoding="utf-8")
         if proposal["base_tree"] == proposal["result_tree"]:
-            return {"status": "no_changes", "proposal": proposal_ref, "verification": verification_ref}
+            status = {"status": "no_changes", "proposal": proposal_ref, "verification": verification_ref}
+            if resource_report is not None:
+                os.replace(staged_summary, resource_summary)
+                status["resource_summary"] = ref(workspace, resource_summary)
+            return status
         staged_patch = scratch / "migration.patch"
         staged_patch.write_bytes(workspace.git_bytes(
             "diff", "--patch", "--full-index", "--no-renames", "--no-color",
@@ -312,9 +331,12 @@ def publish(workspace, args):
         verify_ref(workspace, proposal_ref)
         verify_ref(workspace, verification_ref)
         check_checkout(workspace, proposal)
+        if resource_report is not None:
+            os.replace(staged_summary, resource_summary)
         os.replace(staged_patch, target)
     return {
         "status": "published",
+        **({"resource_summary": ref(workspace, resource_summary)} if resource_report is not None else {}),
         "patch": ref(workspace, target),
         "proposal": proposal_ref,
         "verification": verification_ref,
@@ -334,6 +356,7 @@ def main(argv=None):
     publish_command.add_argument("--proposal", required=True)
     publish_command.add_argument("--verification", required=True)
     args = parser.parse_args(argv)
+    args.require_resources = True
     try:
         workspace = Workspace(args.work_dir, args.repo)
         result = (prepare if args.command == "prepare" else publish)(workspace, args)

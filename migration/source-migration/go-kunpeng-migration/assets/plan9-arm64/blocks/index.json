@@ -4965,6 +4965,219 @@
           "project": "cortex"
         }
       ]
+    },
+    {
+      "id": "u32-indexed-lookup-scalar",
+      "kind": "block",
+      "semantic": "ordered indexed lookup of unsigned 32-bit table entries",
+      "keywords": [
+        "u32",
+        "uint32",
+        "indexed",
+        "lookup",
+        "table",
+        "gather",
+        "huffman",
+        "token"
+      ],
+      "corpus_ids": [
+        "V34"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "table": {
+          "type": "gpr"
+        },
+        "indices": {
+          "type": "gpr"
+        },
+        "dst": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "value": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "table",
+        "indices",
+        "dst",
+        "n"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "value"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounds": "n is a nonnegative Go length, indices names n contiguous readable uint32 elements, and dst names n contiguous writable uint32 elements.",
+        "indices_in_range": "Every index in indices[0:n] is an unsigned element index into readable table storage, with no address overflow. When adapting a signed source gather, prove each used index nonnegative.",
+        "scratch_disjoint": "dst[0:n] does not overlap table storage or indices[0:n]. The two read-only inputs may alias.",
+        "ordinary_access": "Inputs and output scratch use ordinary, nonconcurrent memory. Only the ordered entries are observed after the block, with no live source mask, fault progress, or partial-store order."
+      },
+      "distinct": [
+        [
+          "table",
+          "indices",
+          "dst",
+          "n",
+          "index",
+          "value"
+        ]
+      ],
+      "memory_effects": [
+        "Reads indices[0:n] and table[indices[i]] for each i in [0:n].",
+        "Writes only dst[0:n], with dst[i] equal to table[indices[i]]. No memory is accessed when n is zero."
+      ],
+      "file": "u32-indexed-lookup-scalar.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Composed, linked for Linux/arm64, and checked with go vet -asmdecl using Go 1.16.15.",
+          "QEMU differential against an independent Go lookup passed for empty input, guard-page boundaries, duplicate indices, and seeded inputs. Target performance pending."
+        ]
+      },
+      "region_match": {
+        "family": "u32-indexed-lookup",
+        "isa": "scalar",
+        "required": {
+          "operation": "indexed-lookup",
+          "element_bits": 32,
+          "index_bits": 32,
+          "index_type": "unsigned",
+          "indices": "in-range",
+          "access": "indexed-reads-contiguous-writes",
+          "alias": "disjoint-scratch",
+          "effects": "ordinary-memory",
+          "result": "ordered-table-entries",
+          "dependency": "independent-entries"
+        }
+      }
+    },
+    {
+      "id": "u32-indexed-lookup-sve",
+      "kind": "block",
+      "semantic": "ordered indexed lookup of unsigned 32-bit table entries with SVE",
+      "keywords": [
+        "u32",
+        "uint32",
+        "indexed",
+        "lookup",
+        "table",
+        "gather",
+        "huffman",
+        "token",
+        "sve"
+      ],
+      "corpus_ids": [
+        "V34"
+      ],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "table": {
+          "type": "gpr"
+        },
+        "indices": {
+          "type": "gpr"
+        },
+        "dst": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "index_vector": {
+          "type": "vector"
+        },
+        "value_vector": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "table",
+        "indices",
+        "dst",
+        "n"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "index_vector",
+        "value_vector",
+        "active"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounds": "n is a nonnegative Go length, indices names n contiguous readable uint32 elements, and dst names n contiguous writable uint32 elements.",
+        "indices_in_range": "Every index in indices[0:n] is an unsigned element index into readable table storage, with no address overflow. When adapting a signed source gather, prove each used index nonnegative.",
+        "scratch_disjoint": "dst[0:n] does not overlap table storage or indices[0:n]. The two read-only inputs may alias.",
+        "ordinary_access": "Inputs and output scratch use ordinary, nonconcurrent memory. Only the ordered entries are observed after the block, with no live source mask, fault progress, or partial-store order.",
+        "isa_available": "Entry dispatch establishes SVE availability. The block uses the executing thread's current vector length."
+      },
+      "distinct": [
+        [
+          "table",
+          "indices",
+          "dst",
+          "n",
+          "index"
+        ],
+        [
+          "index_vector",
+          "value_vector"
+        ]
+      ],
+      "memory_effects": [
+        "Reads indices[0:n] and table[indices[i]] for each i in [0:n]. Inactive lanes do not access memory.",
+        "Writes only dst[0:n], with dst[i] equal to table[indices[i]]. No memory is accessed when n is zero."
+      ],
+      "file": "u32-indexed-lookup-sve.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Go 1.16.15 and openEuler Go 1.24.6 native probing selected authorized WORD. Go 1.27.4 with GOEXPERIMENT=simd matched five native instructions against independent Clang encodings.",
+          "All three toolchains passed Linux/arm64 linking, go vet -asmdecl, and QEMU 10.2.1 differential at measured 128-, 256-, and 512-bit vector lengths, including empty input, guard pages, duplicate indices, and seeded tails. Target performance pending."
+        ]
+      },
+      "region_match": {
+        "family": "u32-indexed-lookup",
+        "isa": "sve",
+        "required": {
+          "operation": "indexed-lookup",
+          "element_bits": 32,
+          "index_bits": 32,
+          "index_type": "unsigned",
+          "indices": "in-range",
+          "access": "indexed-reads-contiguous-writes",
+          "alias": "disjoint-scratch",
+          "effects": "ordinary-memory",
+          "result": "ordered-table-entries",
+          "dependency": "independent-entries"
+        }
+      }
     }
   ]
 }

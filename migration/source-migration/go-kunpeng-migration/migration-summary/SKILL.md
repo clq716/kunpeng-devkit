@@ -110,7 +110,7 @@ grep $'^-\t-' "$WORK_DIR/reports/binary_changes.txt" | cut -f3 > "$WORK_DIR/repo
 
 ### 3.2. 生成并核验 patch
 
-主项目涉及普通 Plan 9 候选时，使用[补丁准入流程](../references/plan9-replay-and-delivery.md#阶段-6-的补丁发布)的 `publish`，从阶段 5 已验证的交付树导出。第三节的交付变更以此树为准。缺少提案、验证失败或应用结果不一致时，仅交付已独立复验的子集或阶段性报告。第八节关联配方、提案、失败证据和回退复验。下方路径级导出适用于其余交付范围。
+主项目涉及普通 Plan 9 候选时，使用[补丁准入流程](../references/plan9-replay-and-delivery.md#阶段-6-的补丁发布)的 `publish`，从阶段 5 已验证的交付树导出。第三节的交付变更以此树为准。缺少提案、验证失败或应用结果不一致时，仅交付已独立复验的子集或阶段性报告。第八节关联配方、提案、失败证据和回退复验。普通 Plan 9 手写和模型补写的候选使用同一发布检查。下方路径级导出适用于其余交付范围。
 
 从第 2 节清单选出最终纳入交付的源码和构建配置路径，结合第 3.1 节排查二进制。以项目相对路径逐项填入 Bash 数组 `PATCH_PATHS`，重命名时包含原路径和新路径。路径为空时报告无改动，避免空路径列表导出全部差异。
 
@@ -165,6 +165,8 @@ fi
 ### 普通 Plan9 与性能结果（适用时）
 
 从阶段 4/5 的 `source_changes.txt`、`fix_history.txt` 和既有性能证据目录汇总，不另建记录体系。逐函数列出算法与向量化评估、登记候选及状态、模板 ID/版本及当前项目验证、生成工具版本与输入、助记符/WORD 及对应阶段 3 授权、CPU 特性/尾部/ABI 约束、采用或未采用依据和实际分派条件。核对[候选覆盖与选型规则](../references/kunpeng-920b-performance.md#普通-plan-9-的候选覆盖与选型)，按[候选记录约定](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)保留待实现、待验证／待测、不适用及已测未采用的状态和依据。候选的语义判断引用源码行、可用的 CFG 块或调用点，性能结论引用对应实测。Native 单列原 JIT/SL、asm2arm_tool 及 NEON/SVE 生成与黑盒证据，不套用普通 Plan9 的模板/WORD 或反汇编核对。
+
+发布工具返回 `resource_summary` 时，用其核验后的明细作为报告第八节的资源使用部分，再关联差分、失败和实测原始证据。未发布时从已取得的计划和归档输出阶段性明细。
 
 报告「八、逐函数资源使用与候选历史」从 `source_changes.txt` 的生成前记录和阶段 4 追加事件出发，按源文件 `source_file`、函数符号 `symbol`、`candidate_id` 和 `revision` 关联 `fix_history.txt`、生成清单及验证日志。按实际事件顺序保留生成、修复、验证、复测和最终决定，可关联既有 `decision_id`。已有阶段 4 语义记录时，引用 `$WORK_DIR/asm_graph/semantics/<function-key>.json` 中模型核对过的区域及其原 CFG 块、源码位置和缺口。工具生成的 `.facts.json` 只提供查询线索；两者均作为既有候选记录的证据引用。
 

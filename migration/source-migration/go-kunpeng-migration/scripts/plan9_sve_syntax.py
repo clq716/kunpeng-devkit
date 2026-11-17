@@ -95,6 +95,10 @@ _GPR = r"(?:[0-9]|1[0-7]|19|2[0-6])"
 _ZREG = r"(?:[0-9]|[12][0-9]|3[01])"
 _PREG = r"[0-7]"
 _UMAXV_WORD = rf"umaxv s(?P<out>{_ZREG}),\s*p(?P<p>{_PREG}),\s*z(?P<z>{_ZREG})\.s"
+_LD1W_GATHER = (
+    rf"ld1w \{{\s*z(?P<z>{_ZREG})\.s\s*\}},\s*p(?P<p>{_PREG})/z,\s*"
+    rf"\[x(?P<base>{_GPR}),\s*z(?P<index>{_ZREG})\.s,\s*uxtw #2\]"
+)
 _INLINE_FORMS = (
     (
         rf"whilelo p(?P<p>{_PREG})\.b,\s*x(?P<index>{_GPR}),\s*x(?P<limit>{_GPR})",
@@ -207,6 +211,19 @@ _INLINE_FORMS = (
         "ld1w {{z{z}.s}}, p{p}/z, [x{base}, x{index}, lsl #2]",
     ),
     (
+        _LD1W_GATHER,
+        "ZLD1W (Z{index}.S.UXTW<<2)(R{base}), P{p}.Z, [Z{z}.S]",
+        None,
+        "ld1w {{z{z}.s}}, p{p}/z, [x{base}, z{index}.s, uxtw #2]",
+    ),
+    (
+        rf"st1w \{{\s*z(?P<z>{_ZREG})\.s\s*\}},\s*p(?P<p>{_PREG}),\s*"
+        rf"\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR}),\s*lsl #2\]",
+        "ZST1W [Z{z}.S], P{p}, (R{index}<<2)(R{base})",
+        "ZST1W [Z{z}.S], P{p}, (R{base})(R{index}<<2)",
+        "st1w {{z{z}.s}}, p{p}, [x{base}, x{index}, lsl #2]",
+    ),
+    (
         rf"ld1d \{{\s*z(?P<z>{_ZREG})\.d\s*\}},\s*p(?P<p>{_PREG})/z,\s*"
         rf"\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR}),\s*lsl #3\]",
         "ZLD1D (R{index}<<3)(R{base}), P{p}.Z, [Z{z}.D]",
@@ -288,6 +305,8 @@ def unsupported_sve_form(instruction, dialect):
     if dialect == "go-openeuler":
         if match := re.fullmatch(_UMAXV_WORD, key):
             return "ZUMAXV Z{z}.S, P{p}, V{out}".format(**match.groupdict())
+        if match := re.fullmatch(_LD1W_GATHER, key):
+            return "ZLD1W (R{base})(Z{index}.S.UXTW<<2), P{p}/Z, [Z{z}.S]".format(**match.groupdict())
         return _GO_OPENEULER_UNAVAILABLE.get(key)
     if dialect == "go-simd" and key == "ptrue p0.d":
         # Go 1.27's PPTRUE form takes a predicate-as-counter (PN), which

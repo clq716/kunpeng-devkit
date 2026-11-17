@@ -221,6 +221,25 @@ class Plan9RegionTest(unittest.TestCase):
         regions = write_json(self.root / "stale.json", document)
         self.run_blocks("match", cfg, function, "--regions", regions, error="source identity differs from CFG")
 
+    def test_candidate_requires_reviewed_match_and_confirmed_sve(self):
+        cfg, function, document = self.make_project("candidate", prefix_body(False), 32, PREFIX_FACTS)
+        output = self.root / "candidate-output"
+        region = document["regions"][0]
+        for reuse, feature, code in (("pending", "sve", "region_not_matched"),
+                                     ("eligible", "asimd", "sve_kernel_not_matched")):
+            with self.subTest(reuse=reuse, feature=feature):
+                region["reuse"] = reuse
+                record = write_json(self.root / "candidate-region.json", document)
+                result = subprocess.run(
+                    [sys.executable, "-B", str(BLOCKS), "candidate", "--cfg", str(cfg),
+                     "--source-function", function["id"], "--regions", str(record), "--region", "loop",
+                     "--function", "scanCandidate", "--package", "kernels", "--output", str(output),
+                     "--phase", "4", "--go-version", "1.16.15", "--feature", feature],
+                    cwd=self.root, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 2, result.stderr or result.stdout)
+                self.assertEqual(json.loads(result.stderr)["code"], code)
+                self.assertFalse(output.exists())
+
     def test_unreachable_blocks_are_not_reusable_or_loop_hints(self):
         cfg, function, document = self.make_project("dead-scan", prefix_body(False, dead=True), 32, PREFIX_FACTS)
         dead = function["blocks"][-1]["id"]

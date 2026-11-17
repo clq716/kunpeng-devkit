@@ -2,6 +2,23 @@
 
 适用于主项目中的普通 Plan 9 迁移与优化。生成、取证和补丁校验均在项目外的同一轮 `WORK_DIR` 内执行。始终使用独立候选仓库中的 `MIGRATION_BASE_REV`，原项目和 `BASELINE_ROOT` 只读。独立源码根和 Native 沿用各自的迁移及交付流程。
 
+## 阶段 4 的检索与生成检查
+
+阶段 2 的 CFG 及任务线索交给[并行转换](plan9-parallel-migration.md)。阶段 4 成功运行 DevKit 后，使用 `plan9_tasks.py plan` 冻结 `asm_graph/task-plan.json`。普通 Plan 9 主项目统一用下面的入口，包括手写、模型补写和规划后撤回的候选。
+
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" \
+  inspect --spec "$WORK_DIR/build/inspect.json" --output "$WORK_DIR/asm_graph/inspect-decode-1.json"
+python3 -B "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" \
+  plan --spec "$WORK_DIR/build/resource-plan.json"
+```
+
+- `inspect` 输入包含 `schema_version: 1`、`task_plan` 摘要引用、`task_id`、`parent_tree`、`go_version`、实际 `features` 和 `functions`。每个函数有任务中的 `id`、整函数语义 `query`、可选 `abi` 和 `signature`、已审核 `semantics` 摘要引用或 `region_queries`。CFG 缺失时提供 `cfg_gap` 及基于源码的区域查询。输出绑定源指令、可达范围、事实文件、区域发现、三类检索结果和耗时。
+- `plan` 输入包含 `inspection` 摘要引用、`candidate_id`、`revision`、`functions`、`generation`、`differential_tests` 和固定 `inputs` 摘要引用。每个函数用 `id` 关联检索，填写 `resources.templates`、`resources.blocks`、`resources.mappings` 和 `model_gaps`。三个数组中的条目填写 `status`、`reason`，采用或参考时填写检索得到的 `id`。块和映射注明 `source_lines`，采用映射时同时指定关联的 `block_id`。主动更换算法时，在对应参考规则记录 `alternative`、源位置及选择依据。模型区域写 `source_lines` 和 `reason`，纯接入任务用 `integration` 说明。局部候选以 `retained` 标出保留原实现的 `source_lines` 及 `reason`。宿主仍负责 ABI、状态交接和缺失语义的核对。
+- `generation.mode` 为 `instantiate`、`compose`、`candidate` 或 `patch`。工具生成指定 `package` 和 `function`。实例化填写 `template_id`，组合填写按配方实例顺序排列的 `blocks`，辅助函数生成还填写 `source_function` 与 `region`，相应代码块条目填写 `region_id`。将返回 `resource_plan` 的路径作为工具参数 `--resource-plan`。配方和模型任务在计划通过后写入隔离目录。独立模板验证仍可调用底层生成器，迁移交付中的普通 Plan 9 产物走计划和归档。
+- `record` 增加 `resource_plan` 和 `resource_use` 摘要引用。实际使用文件含 `plan_sha256`、`result_tree`、`uses` 和 `model_gaps`。每项使用通过 `function_id`、`category`、`id` 和 `source_lines` 对应计划，`target` 给出最终 `.s` 文件、符号、`first_line`、`last_line` 和片段 `sha256`，计算摘要时用 LF 连接各行，不包含末尾换行。集成时改过生成文件的条目需要 `integration.generated` 原生成文件引用、`reason` 和 `difference`。模型条目填 `function_id`、计划数组下标 `index`、`reason` 及实际 `target` 或未用的 `disposition`。失败版本提供真实 `failure_log`，无需伪造结果树和使用记录。
+- 辅助函数生成返回 `generator` 和 `compose_inputs`。按返回的底层 `compose` 参数和真实配方归档，将其中的 `--recipe`、`--decisions` 路径转成工作目录相对路径。配方和宿主保留在候选输出的 `compose-inputs/`。按同一代次关联 `source_changes.txt`、`fix_history.txt` 和生成记录。
+
 ## 阶段 4 与 5 的候选归档
 
 首次生成前按[逐函数记录要求](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)登记三类资源，固定同函数候选共用的[最小差分用例](plan9-coverage.md#清单与缺失用例)。给每个候选预留 `reports/plan9-candidates/<candidate_id>/<revision>/`，保留候选起点的 Git tree ID，再在隔离副本生成及接入。成功封存时，`differential_tests` 须列出实际测试名，`inputs` 须引用已准备好的驱动或输入文件。阶段 5 每次修复前使用同一候选 ID 追加新代次及计划，保留此前的用例、输入和失败反例。归档保存从候选起点到该代的完整差异。
@@ -69,7 +86,7 @@ python3 "$SKILL_DIR/scripts/plan9_verify.py" --work-dir "$WORK_DIR" --repo "$PRO
 
 ## 阶段 6 的补丁发布
 
-适用本流程时，用准备并验证过的提案生成补丁。工具核对提案、候选、验证记录及证据摘要，按基线与交付树全量生成临时差异。在干净基线的隔离副本检查并实际应用，再用 Git tree ID 核对完整结果。通过的产物才写入 `reports/migration.patch`，以本轮工具结果为准。无合格补丁时仍生成阶段性报告，第八节列出阻断证据和各轮候选历史。
+适用本流程时，用准备并验证过的提案生成补丁。工具核对提案、候选、验证记录及证据摘要，按基线与交付树全量生成临时差异。在干净基线的隔离副本检查并实际应用，再用 Git tree ID 核对完整结果。通过的产物才写入 `reports/migration.patch`，以本轮工具结果为准。无合格补丁时仍生成阶段性报告，第八节列出阻断证据和各轮候选历史。受管理的普通 Plan 9 交付由 `prepare` 和 `publish` 对账本轮所有已登记计划。未归档的已计划代次写入 `excluded` 并引用计划或失败证据。未被采用候选覆盖的任务函数写入 `function_dispositions`，每项包含 `function_id`、`status`（`retained`、`not-generated`、`unverified`）和 `reason`。发布返回的 `resource_summary` 指向第八节所需的核验结果。
 
 ```bash
 python3 "$SKILL_DIR/scripts/plan9_patch_gate.py" --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" \

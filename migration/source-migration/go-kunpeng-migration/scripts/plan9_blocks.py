@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Search, match and compose Plan 9 blocks."""
+"""Discover, match and compose Plan 9 regions."""
 
 import argparse
 import json
@@ -218,20 +218,27 @@ def compose(root, catalog, corpus, args):
     instances = recipe.get("blocks")
     if not isinstance(instances, list) or not instances:
         fail("Recipe requires a nonempty blocks array")
+    by_id = {entry["id"]: entry for entry in catalog["templates"]}
+    slots = set()
+    for instance in instances:
+        if not isinstance(instance, dict) or not backend.IDENTIFIER.fullmatch(instance.get("id", "")):
+            fail("Each block instance needs an identifier")
+        identifier = instance["id"]
+        if identifier in slots or instance.get("template_id") not in by_id:
+            fail("Repeated instance or unknown block template: " + identifier)
+        slots.add(identifier)
+    resource_plan = backend.generation_resource_plan(args, "compose", {
+        "blocks": [instance["template_id"] for instance in instances],
+    })
     sources = {}
     for role in ("asm", "go"):
         path = recipe_path.parent / recipe[role + "_source"]
         sources[role] = path.read_text(encoding="utf-8")
     if re.search(r"\b(?:WORD|DWORD)\s+\$", sources["asm"]):
         fail("Assembly skeleton must express encoded SVE instructions as source markers")
-    by_id = {entry["id"]: entry for entry in catalog["templates"]}
     fragments, records, features, required_versions = {}, [], set(), []
     for instance in instances:
-        if not isinstance(instance, dict) or not backend.IDENTIFIER.fullmatch(instance.get("id", "")):
-            fail("Each block instance needs an identifier")
         identifier = instance["id"]
-        if identifier in fragments or instance.get("template_id") not in by_id:
-            fail("Repeated instance or unknown block template: " + identifier)
         entry = by_id[instance["template_id"]]
         fragments[identifier], record = expand_block(root, entry, instance)
         records.append(record)
@@ -300,6 +307,8 @@ def compose(root, catalog, corpus, args):
                 "validation": {"assembly": "passed", "contracts": "bindings checked; semantic evidence supplied by caller",
                                "required": ["project build/link and asmdecl", "whole-function differential and boundary tests",
                                             "runtime CPU dispatch", "target performance comparison"]}}
+    if resource_plan is not None:
+        manifest["resource_plan"] = resource_plan
     name = args.function.lower()
     if name.startswith("_"):
         name = "plan9" + name
@@ -307,8 +316,11 @@ def compose(root, catalog, corpus, args):
     manifest["outputs"] = {filename: backend.digest(source) for filename, source in outputs.items()}
     outputs[name + "_plan9_manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
     written = write_outputs(Path(args.output).resolve(), outputs)
-    return {"status": "candidate_generated", "blocks": len(records), "files_written": written,
-            "encoding_mode": encoding["mode"] if encoding else "plan9"}
+    result = {"status": "candidate_generated", "blocks": len(records), "files_written": written,
+              "encoding_mode": encoding["mode"] if encoding else "plan9"}
+    if resource_plan is not None:
+        result["resource_plan"] = resource_plan
+    return result
 
 
 def make_parser():
@@ -324,29 +336,37 @@ def make_parser():
     query.add_argument("--feature", action="append")
     commands.add_parser("validate")
     scope = commands.add_parser("scope", help="show reachable blocks and loop hints from a TEXT entry")
+    discover = commands.add_parser("discover", help="propose regions for semantic review")
     match = commands.add_parser("match", help="match reviewed region facts against the existing block catalog")
-    for command in (scope, match):
+    candidate = commands.add_parser("candidate", help="generate a guarded SVE kernel for one reviewed region")
+    for command in (scope, discover, match, candidate):
         command.add_argument("--cfg", type=Path, required=True)
-        command.add_argument("--function", required=True, help="exact CFG function ID")
+        selector = "--source-function" if command is candidate else "--function"
+        command.add_argument(selector, required=True, help="exact CFG function ID")
         command.add_argument("--follow-direct", action="store_true", help="follow resolvable direct symbolic edges")
-    match.add_argument("--regions", type=Path, action="append", required=True, help="reviewed semantics record")
+    for command in (match, candidate):
+        command.add_argument("--regions", type=Path, action="append", required=True, help="reviewed semantics record")
     match.add_argument("--features", nargs="*", help="complete set of confirmed target ISA features")
     match.add_argument("--go-version")
+    candidate.add_argument("--region", required=True, help="reviewed region ID")
     generate = commands.add_parser("compose")
-    for field in ("recipe", "output", "package", "function"):
-        generate.add_argument("--" + field, required=True)
-    generate.add_argument("--phase", type=int, required=True)
-    generate.add_argument("--scope")
-    generate.add_argument("--decisions")
-    generate.add_argument("--encoding", choices=("auto", "native", "word"), default="auto")
-    generate.add_argument("--encoder")
-    generate.add_argument("--encoder-kind", choices=("clang", "llvm-mc"))
-    generate.add_argument("--cache-dir")
-    generate.add_argument("--sve-dialect")
-    generate.add_argument("--go-version")
-    generate.add_argument("--toolchain-flavor")
-    generate.add_argument("--feature", action="append")
-    backend.add_build_context(generate)
+    generate.add_argument("--recipe", required=True)
+    for command in (generate, candidate):
+        for field in ("output", "package", "function"):
+            command.add_argument("--" + field, required=True)
+        command.add_argument("--phase", type=int, required=True)
+        command.add_argument("--resource-plan", help="Reviewed resource plan for this migration candidate")
+        command.add_argument("--scope")
+        command.add_argument("--decisions")
+        command.add_argument("--encoding", choices=("auto", "native", "word"), default="auto")
+        command.add_argument("--encoder")
+        command.add_argument("--encoder-kind", choices=("clang", "llvm-mc"))
+        command.add_argument("--cache-dir")
+        command.add_argument("--sve-dialect")
+        command.add_argument("--go-version", required=command is candidate)
+        command.add_argument("--toolchain-flavor")
+        command.add_argument("--feature", action="append")
+        backend.add_build_context(command)
     for command in commands.choices.values():
         command.add_argument("--route", default="plan9")
     return parser
@@ -356,19 +376,29 @@ def main():
     args = make_parser().parse_args()
     try:
         backend.check_route(args.route)
-        if args.command in ("scope", "match"):
+        root = args.assets.resolve()
+        if args.command in ("scope", "discover", "match", "candidate"):
             from plan9_region_scope import trace_scope
 
             cfg = backend.read_json(args.cfg)
-            scope = trace_scope(cfg, args.function, follow_direct=args.follow_direct)
+            selector = args.source_function if args.command == "candidate" else args.function
+            scope = trace_scope(cfg, selector, follow_direct=args.follow_direct)
             if args.command == "scope":
                 result = scope
+            elif args.command == "discover":
+                from plan9_region_discovery import discover_regions
+
+                result = discover_regions(cfg, scope)
             else:
-                catalog, _ = load_catalog(args.assets.resolve())
+                catalog, corpus = load_catalog(root)
                 records = [backend.read_json(path) for path in args.regions]
-                result = match_regions(catalog, cfg, scope, records, features=args.features, version=args.go_version)
+                features = args.feature if args.command == "candidate" else args.features
+                result = match_regions(catalog, cfg, scope, records, features=features, version=args.go_version)
+                if args.command == "candidate":
+                    from plan9_candidate import generate_candidate
+
+                    result = generate_candidate(args, catalog, result, lambda parsed: compose(root, catalog, corpus, parsed))
         else:
-            root = args.assets.resolve()
             catalog, corpus = load_catalog(root)
             if args.command == "search":
                 if args.limit <= 0:

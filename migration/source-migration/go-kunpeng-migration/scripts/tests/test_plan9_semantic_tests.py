@@ -155,6 +155,8 @@ done:
             ("byte-count-equal", {"dependency": "early-exit"}),
             ("byte-find-any2", {"result": "last-match-or-minus-one"}),
             ("f64-add-constant", {"rounding": "exact-nan-payload"}),
+            ("u32-indexed-lookup", {"index_type": "signed"}),
+            ("u32-indexed-lookup", {"alias": "may-overlap-input"}),
             ("u32-max", {"element_type": "signed"}),
         ):
             with self.subTest(family=family):

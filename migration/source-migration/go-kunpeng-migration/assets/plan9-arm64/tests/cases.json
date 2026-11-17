@@ -309,6 +309,27 @@
       ]
     },
     {
+      "family": "u32-indexed-lookup",
+      "selectors": {"operation": "indexed-lookup", "element_bits": 32},
+      "requires": {
+        "index_bits": [32],
+        "index_type": ["unsigned"],
+        "indices": ["in-range"],
+        "access": ["indexed-reads-contiguous-writes"],
+        "alias": ["disjoint-scratch"],
+        "effects": ["ordinary-memory"],
+        "result": ["ordered-table-entries"],
+        "dependency": ["independent-entries"]
+      },
+      "cases": [
+        {"id": "u32-lookup-empty", "scenario": "empty", "lengths": "empty", "requires": {"permits_empty": [true]}},
+        {"id": "u32-lookup-reverse-order", "scenario": "reverse-order", "lengths": "at-least-two"},
+        {"id": "u32-lookup-duplicate-indices", "scenario": "duplicate-indices", "lengths": "at-least-two"},
+        {"id": "u32-lookup-table-edges", "scenario": "table-edges", "lengths": "nonempty"},
+        {"id": "u32-lookup-tail-sentinel", "scenario": "tail-sentinel", "lengths": "nonempty"}
+      ]
+    },
+    {
       "family": "lz77-input-position",
       "selectors": {"operation": "lz77-input-position", "element_bits": 64},
       "requires": {

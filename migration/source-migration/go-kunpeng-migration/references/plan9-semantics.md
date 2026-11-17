@@ -11,6 +11,17 @@ python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" scope \
 
 先核对 `reachable_blocks` 和 `loop_hints`。沿局部标签覆盖入口跳转后的主循环、尾部及各出口，优先选取可独立验证的完整操作。循环提示只基于已解析的局部边；还要核对其他进入路径、共享尾块和未解析边。由同一 TEXT 内已有证据的区域开始匹配。范围内存在跨 TEXT 的直接调用或跳转时，再加 `--follow-direct` 寻找目标，逐个分析目标 TEXT。符号按当前 CFG 选入的文件、架构和可确认的作用域及 ABI 解析。调用保留继续执行的边，跳转保留原种类；间接、外部或不唯一的目标留在缺口记录中。
 
+## 发现可单独改写的区域
+
+从每个纳入范围的 TEXT 入口扫描可达循环，保存发现结果，按需加 `--follow-direct`：
+
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" discover \
+  --cfg "$WORK_DIR/asm_graph/cfg.json" --function "$CFG_FUNCTION_ID" > "$REGION_PROPOSALS"
+```
+
+目前从 amd64 汇编识别有界首差扫描，以及索引查表、预处理和写出。输出提供候选块、源码行、指令证据和待核对条件。按路径检查查表结果是否能独立算出，区分准备代码与必须按顺序更新的输出状态。首差扫描要验证读范围、精确失配位置、全等返回值与尾部。为每个线索记录确认的区域或具体的待核实与排除原因。扫描结果只供复核。没有线索时继续用完整函数、调用方和热点证据划分区域。
+
 ## 提取基本块事实
 
 从本轮 `$WORK_DIR/asm_graph/cfg.json` 选择函数的完整 `id`，用当前工作副本验证源文件摘要。源文件内容一致时可复用从原项目提取的 CFG。另行核对本轮架构、有效构建约束及相关 Go 声明。函数内容或有效预处理条件变化时，以当前源码复核，过期块号不作为证据。
@@ -67,5 +78,18 @@ python3 -B "$SKILL_DIR/source-migration-scan/scripts/query_plan9_mapping.py" --q
 ```
 
 匹配跨 TEXT 范围时加 `--follow-direct`，对已核对的函数重复提供 `--regions`。目标机特性已确认时传入完整 `--features` 集合；省略时保留待验证的相关实现。语义已匹配且目标能力待核实时仍保留候选供后续探测。记录 `matched_regions/reusable_regions` 及待核实、范围外、尚无区域记录的函数。分母只计已确认可独立替换的可达区域，分子每区域有任一语义契约匹配计一次。合并多个入口的统计时按函数和区域 ID 去重，重叠方案沿用同一区域下的不同候选。
+
+对已匹配的有界 byte 首差扫描或 uint32 索引查表，用 `candidate` 生成独立的 Linux/arm64 辅助函数。传入已确认的目标特性、锁定的 Go、已核对的区域和实际项目汇编参数。需要 WORD 时沿用阶段 3 的授权和编码器：
+
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" candidate \
+  --phase 4 --cfg "$WORK_DIR/asm_graph/cfg.json" --source-function "$CFG_FUNCTION_ID" \
+  --regions "$REGION_RECORD" --region "$REGION_ID" --feature sve \
+  --package "$PACKAGE" --function "$HELPER" --go "$PROJECT_GO" --go-version "$PROJECT_GO_VERSION" \
+  --build-cwd "$PACKAGE_DIR" --scope "$WORD_SCOPE" --decisions "$DECISIONS" \
+  --encoder "$ENCODER" --output "$WORK_DIR/build/$CANDIDATE_ID"
+```
+
+辅助函数的第一个参数 `enabled` 用来切换对照，启用时还检查 Linux HWCAP。首差函数比较两个切片的公共范围，返回首差位置或公共范围长度。查表函数执行 `dst[i] = table[indices[i]]`，接入时证明索引都有效，scratch 足够且与输入分离，原宿主按顺序消费结果。仅接入适用的 Linux/arm64 构建和实际可证明的范围。其他契约可用 `compose` 自行接入。阶段 5 先确认两条路径均执行并通过同一组差分，再比较含分派及回退成本的实际入口。
 
 `SOURCE_INSTRUCTION` 为一条源 Plan 9 指令或完整助记符。按说明和条件搜线索时，用映射查询器的 `--text`。适配时按[模板库](plan9-template-library.md)、[块库](plan9-block-library.md)和[候选记录与映射](../source-migration-scan/references/plan9-corpus-integration.md)核对项目 Go 版本、目标特性和每条映射适用的源操作数形式。
