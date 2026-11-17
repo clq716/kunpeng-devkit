@@ -49,7 +49,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_block_facts.py" \
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_templates.py" search "$FUNCTION_QUERY" --phase 4 --route plan9
 python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" search "$REGION_QUERY" --kind block
-python3 -B "$SKILL_DIR/source-migration-scan/scripts/query_plan9_mapping.py" --query "$INSTRUCTION_QUERY"
+python3 -B "$SKILL_DIR/source-migration-scan/scripts/query_plan9_mapping.py" --query "$SOURCE_INSTRUCTION"
 ```
 
-适配时按[模板库](plan9-template-library.md)、[块库](plan9-block-library.md)和[候选记录与映射](../source-migration-scan/references/plan9-corpus-integration.md)传入已确认的项目 Go 版本及目标特性，核对每条映射适用的源操作数形式。
+`SOURCE_INSTRUCTION` 为一条源 Plan 9 指令或完整助记符。按说明和条件搜线索时，用映射查询器的 `--text`。适配时按[模板库](plan9-template-library.md)、[块库](plan9-block-library.md)和[候选记录与映射](../source-migration-scan/references/plan9-corpus-integration.md)核对项目 Go 版本、目标特性和每条映射适用的源操作数形式。
