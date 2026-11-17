@@ -73,6 +73,7 @@ P0-1 通过哪条路线，参考库中的语法标准就按哪家的写，禁止
 | 宽度敏感吞吐内核（长匹配、大块 gather/copy） | 数据并行、宽度可变收益 | **SVE（Skill 1，路线 C'）** | VLA 一次覆盖未来机型 |
 | 查找表/散列桶遍历（gather/scatter） | 不规则访存 | 谓词化 ld1w/st1w（Skill 1） | codex 与首迁同路线 |
 | 标量敏感/控制密集（跳转表、启发式） | 分支为主 | **保持 Go**，不动 | 向量化收益为负 |
+| 定宽 32B 块哈希/模乘内核（AVX2 源含 vpmuludq 类零扩展宽乘） | 32×32→64 位宽乘无 SVE 单指令对应物 | **NEON（Skill 2, umull/umull2 位宽乘）**，禁走 SVE | highwayhash 实测（2026-11-16, 920B PMU 硬计数器）：NEON IPC 1.99 vs SVE 1.09，后端停顿 64.7% vs 80.7%——SVE 模拟位宽乘多出 sel+谓词 mul 且拉长依赖链，NEON 稳定快 21%；属指令集能力差异，非写法可修 |
 | **已有已签收 arm64 参考实现** | 项目内或关联仓库存在验证过的 arm64 汇编 | **路线 D：整体移植**（见下） | 已验证资产 > 重新翻译 |
 
 ### 路线 D：参考实现整体移植（优先级高于一切转换路线）
@@ -99,12 +100,12 @@ P0-1 通过哪条路线，参考库中的语法标准就按哪家的写，禁止
 1. **必须使用 VLA（向量长度无关）范式**：`whilelt` 谓词驱动循环 + `incw`/`incd` 步进。禁止手动固定步长 + 单独 tail 分支。
 2. **禁止硬编码通道数**：不允许出现 `.4s`、`.8d` 等定宽后缀思维，禁止假设 VL=128/256/512。
 3. **禁止从 NEON 实现复制循环结构**：NEON 版本仅作数值真值对照（见 Skill 2），循环步进、分块、展开因子完全独立推导。
-4. **SVE 内核中禁止 CALL**：调用其他函数会触发 goroutine 调度点，Go 1.16 runtime 不保存 Z 高位与 P 寄存器（P0-2 已在 920 V200 真机验证），CALL 前后状态不一致。所有计算状态放内存，函数单一入口单一出口。
+4. **SVE 内核中禁止 CALL，且单一入口单一出口**：调用其他函数会触发 goroutine 调度点，Go 1.16 runtime 不保存 Z 高位与 P 寄存器（P0-2 已在 920 V200 真机验证），CALL 前后状态不一致。所有计算状态放内存。**GAS 内核体内同样禁止出现多个 `ret`**——路线 C' 生成器只剥离最后一个 `ret`，中途 `ret` 会混入 WORD 流破坏 Go 调用约定（2026-11-16 fzf 冒烟实测：体内第二处 `ret` 导致返回值高位脏数据）。所有出口收敛到单一标签（如 `9f`），由生成器统一补 Go 尾声。
 5. **对齐处理**：amd64 AVX 依赖非对齐访问（`MOVU*`），SVE 连续加载（LD1W/LD1D）要求元素对齐。入口必须有对齐探测 + 标量 prologue，对齐后再进入向量主循环。
 6. **正确性分级**（禁止一刀切 bitwise）：
    - 逐元素运算（对位 FMA 结构保持）：输出与 AVX 基准 bitwise 一致，不过即淘汰。
    - 归约/横向操作（FADDV 等）：结合顺序与 AVX 必然不同，采用标量参考值 + 容差判定（`|x-ref| ≤ tol`，tol 按算子精度需求在用例中显式声明）。
-7. **产物**：`_arm64.s` 文件（build tags 保护）+ 单元测试（与原始 amd64 输出比对的测试用例，含边界长度：0、1、VL-1、VL、VL+1、非对齐起点）。候选全部通过正确性测试后交 Skill 3 择优，未选定前候选不入源码树。
+7. **产物**：`_arm64.s` 文件（build tags 保护）+ 单元测试（与原始 amd64 输出比对的测试用例，含边界长度：0、1、VL-1、VL、VL+1、非对齐起点）。非对齐维度必须覆盖起点偏移 1..7 的每个切片偏移（2026-11-16 fzf 冒烟补入：仅测长度边界不足以暴露谓词窗口类 bug）。候选全部通过正确性测试后交 Skill 3 择优，未选定前候选不入源码树。真值测试必须附**状态变化哨兵断言**：n 超过块阈值时输出/state 必须发生变化（2026-11-16 highwayhash 实测补入：谓词残留型静默 no-op——候选不 crash、不脏写、state 原样返回，等值测试虽能兜住但定位极难；哨兵断言直接钉死症状，常见根因是生成器把 "sub+条件跳转" 直译为非置位 sub，条件分支消费调用方残留 flags）。
 8. **AMX 排除**：输入若含 AMX tile 指令（TDPBF16PS/TDPBSSD 类），本 Skill 拒绝转换并报告——arm64 侧对应物是 SME（矩阵扩展），920B 不具备，AMX 内核需算法级重写而非指令级翻译。同理，SSE 之前的 MMX/x87 时代的代码不在本 Skill 范围。
 9. **FMA 结构保真**：已融合的 `vfmadd*` → SVE `fmad`/`fmla`；分立的 `vmulps`+`vaddps` 必须保持分立，禁止顺手融合（单次舍入 vs 两次舍入，bitwise 直接挂）。融合状态跟随源码，不可改变。
 
@@ -139,6 +140,8 @@ P0-1 通过哪条路线，参考库中的语法标准就按哪家的写，禁止
 3. perf 采集：instructions、cycles、IPC、cache misses。FMA 吞吐 / stall 类事件需先在 920B 上用 `perf list` 确认 PMU 可用性后再进打分函数。`[待P0-3：事件清单]`
 4. 对照组：加入充分展开的 NEON 版本作性能对照。带宽受限算子上 NEON 可能不输 SVE，**per-kernel 谁快交付谁**（此为性能对照，不违反 NEON 范式隔离）。
    实测补充（920 V200）：**必须同时看内核微基准与端到端基准，两者冲突时以端到端为准，落选内核保留运行期开关而非删除**。完整案例数据（matchLen 微基准 +142% 但端到端持平、token 反交织 -3%、codex 签收版对照）见 [e2e-gap-analysis-fastgo-920v200.md](references/e2e-gap-analysis-fastgo-920v200.md)。
+   基准纪律（2026-11-16 highwayhash 实测补入）：**多候选择优必须同进程同轮跑**，禁止跨进程拿数字直接比——进程级布局/热噪声实测可达 10%（首轮单独进程 4.73 GB/s vs 同进程复测 5.20 GB/s，会得出错误结论）。同进程长跑仍有**轮内位置效应**（基准在序列中的先后位置影响实测 ~8%，highwayhash 1K 档全量跑 -7.9%、隔离重跑消失），关键交付结论须用"隔离重跑复核"确认后方可定稿。
+   微基准输入分布纪律（2026-11-16 klauspost/compress s2 实测补入）：**LZ77 匹配类内核的择优基准必须覆盖 avg-match-len 三档（短/中/长，如 16/64/256B）**——同一批候选在长匹配分布下纯 VLA +91%、短匹配分布下 -14%（标量基线反超），只测单一长度档会得到方向性错误结论。端到端落地按目标项目实测匹配长度分布加权；短匹配主导且加权后无正收益时，按"择优后仍不落地"记录（候选留档，源码树不动）。
 5. 按打分函数选最优；打分权重（吞吐 vs cache vs 稳定性）在 P0-3 完成后按 PMU 实际可用事件定稿。选定产物进源码树，其余候选留档 `$WORK_DIR/reports/sve-candidates/`。
 6. 可选交付形态：VLA 主版本 + 按实测 VL 特化版本，运行期 HWCAP + RDVL 分发。最终交付产物必须包含 VLA 版本。
 7. 结果（选定候选、性能数据、P0-2 压测结论）写回 `$WORK_DIR/reports/fix_history.txt`，供阶段 6 汇总。
@@ -154,6 +157,7 @@ P0-2 在 920 V200 真机验证通过：32×2000 轮 + GC 压测零错误，**无
 各 reference 的读取入口与读取权限以正文引用处为准（P0 节、第 0.5 步、Skill 1/2/3 各节内均已逐一链接）；本表只补充两项正文未覆盖的入口约定：
 
 - [references/neon-subskill.md](references/neon-subskill.md)：仅 Skill 2 可读取；Skill 1 禁止优先查阅（范式隔离）。
+- [references/validation-targets.md](references/validation-targets.md)：SVE 路线**实机验证目标库**（第一档冒烟 / 第二档核心 / 第三档复杂案例 + 明确排除清单 + 实机执行顺序）。任何针对本 Skill 的流程契约验证、模板校准、打分权重定稿，都必须从该库选目标并按其执行顺序推进；每个目标的测试结论按本文件契约写 `fix_history.txt`，回流项（P0 真值、模板库修订、打分权重、正确性分级边界案例）回改本 Skill 及参考库。
 - ARM ACLE DDI0589、learn.arm.com SVE 迁移指南、Go doc/asm：外部资源，P0-1 定路线后按选定工具链版本锚定。
 
 ---
@@ -168,3 +172,6 @@ P0-2 在 920 V200 真机验证通过：32×2000 轮 + GC 压测零错误，**无
 - [ ] perf PMU 事件清单实测（P0-3 剩余项）
 - [ ] 与 DevKit 天成 Code Optimizer（`--simd-target=sve`）的交叉验证流程
 - [x] 路线 D 实证闭环（第四/五轮，2026-11-12 完成）：codex 14 个 arm64 文件整体移植 + 二次修复（删 flate 层钩子），稀疏回归彻底关闭（+176% vs 标准库，与 codex 持平），e2e 48 项 v2(SVE) 反超 codex -2.16%。复盘与定式见 [e2e-gap-analysis-fastgo-920v200.md](references/e2e-gap-analysis-fastgo-920v200.md) §3-§5
+- [ ] 实机验证目标库迭代（见 [references/validation-targets.md](references/validation-targets.md)）：第一档冒烟（fzf/nebula/ws/semantic-router）→ 暴露流程契约 bug、回改 skill 文本；第二档核心（klauspost/compress s2、highwayhash、xxhash）→ P0 真值回填、Skill 3 打分权重定稿、sve-idioms 模板实战校准；highwayhash 生成候选 vs 上游手写 SVE 对比 → 交叉验证生成质量
+  - [x] 第一档 fzf indexbyte2 冒烟（2026-11-16，920B 真机）：流程契约闭环——4 候选（fwd/bwd × 变体1/变体2）全部通过穷举+非对齐真值测试、三重校验、P0-2 压测（32×2000+GC 零错误）、Skill 3 微基准（NEON 34.88 / SVE1 40.49 / SVE2 34.71 ns/op @1000B）。结论：字节搜索类算子 NEON 胜出，per-kernel 择优=NEON（fzf 已有 NEON 资产，路线 D 优先）。回改 4 项：硬约束 4 补"禁 RET/单一出口"、硬约束 7 补非对齐偏移维度、sve-idioms.md 新增搜索类 brka/哨兵/rev 定式、go116-word-encoding.md 补生成器结构约束与 objdump 比对剔除规则。920B PMU 清单与打分权重补充见 p0-experiments-920v200-results.md §第二台 920B
+  - [x] 第二档 highwayhash update 内核（2026-11-16，920B 真机）：生成候选 C1（AVX2 UPDATE 宏数据流 → ptrue 满载主循环 SVE，WORD 编码三重校验）vs 上游手写 highwayhashSVE_arm64.s 交叉验证。正确性：n={32,64,96,128,1024,65536}+非对齐 off=1..7+短输入 17B no-op 语义全 PASS（vs updateGeneric 真值）。性能（同进程同轮 count=6，64K）：GEN1 ≈5.20 GB/s ≈ 手写 SVE 5.23 GB/s（差距 <1%，噪声内），NEON 6.37 GB/s 领先两条 SVE 路线 ~21%——32B 固定块+VL=256bit 下 SVE 谓词范式无宽度收益，与第一档结论互证。**生成管线质量结论：候选与手写持平，WORD 编码管线在非平凡数据流（模乘+tbl 交织）hash 内核上可用**。捕获 2 个真 bug 回改 skill：①生成器把 "sub+b.mi" 直译非置位 sub → 条件分支消费调用方残留 flags → 谓词残留型静默 no-op（state 原样返回不 crash），修复 subs 并在硬约束 7 补"状态变化哨兵断言"、go116-word-encoding.md §2.3 补"条件分支前置位校验"；②TEXT frame size 从签名推算公式（ptr 8B/slice 24B）补入 go116-word-encoding.md。基准纪律回改：候选对比同进程同轮（跨进程噪声实测 10%）。候选留档 reports/sve-candidates/，不进源码树（NEON 择优）

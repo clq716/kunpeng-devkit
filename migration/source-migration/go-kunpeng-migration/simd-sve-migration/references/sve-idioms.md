@@ -175,6 +175,23 @@ SSE 适用性结论：SSE2~SSE4.2 输入与 AVX 输入走完全相同的流程�
 - 未命中才进 SVE，长匹配仍拿到向量吞吐；
 - 该结构在 fastgo 上把 matchLen 从 8936 MB/s 提到 21648 MB/s（+142%）。
 
+**适用边界（920B，klauspost/compress s2 反例校准，2026-11-16）**：上述结论的前提是
+**匹配长度分布以长匹配为主**。s2 的输入分布相反（高熵短匹配主导）时实测：
+
+| 结构 | Avg16（短匹配） | Avg64 | Avg256（长匹配） |
+|---|---|---|---|
+| 标量 16B 循环 + RBIT/CLZ（NEON 基线） | 3588 MB/s | 8398 MB/s | 12407 MB/s |
+| 标量 8B 快路径 + SVE VLA | -16% | +24% | +54% |
+| 纯 SVE whilelt VLA | -14% | +36% | **+91%** |
+| 标量 16B 快路径 + SVE VLA | -3% | +18% | +50% |
+
+- 短匹配（~16B）下**任何混合结构都输标量基线**：每迭代 whilelt+cntp 建立成本吃掉 16B
+  量级的有效工作，快路径只是把损失从 -16% 收窄到 -3%，无法转正；
+- 长匹配（≥64B）下**纯 VLA 反超混合结构**（+91% vs +54%）：快路径在该分布下是纯开销；
+- **Skill 3 择优基准必须覆盖 avg-match-len 三档（如 16/64/256B）**，只测长匹配核级吞吐
+  会得到 fastgo 式结论、只测短匹配会得到全面否决——端到端落地决策按目标项目实测匹配
+  长度分布加权，s2 判定为不值得替换（短匹配主导、加权后收益无保证）。
+
 ## 实测补充：重叠回引拷贝的 `min(块, dist)` 约束
 
 LZ77 回引 `dst[i+dist] = dst[i]` 允许重叠。向量化时必须每次只展开 `min(块大小, dist)` 字节，
@@ -193,6 +210,27 @@ LZ77 回引 `dst[i+dist] = dst[i]` 允许重叠。向量化时必须每次只展
 ```
 
 漏掉第二个 `csel` 是正确性 bug（不是性能问题），表现为随机字节错乱。
+
+## 搜索类算子专项：首个/最后匹配位置提取（fzf indexByteTwo 实测定式）
+
+> 来源：2026-11-16 第一档冒烟验证（junegunn/fzf indexbyte2），语义在 920B 真机 C harness 逐条实测定位。
+
+amd64 侧 `pcmpeqb`+`pmovmskb`+`bsf/bsr` 的"比较→位掩码→找首/末置位"链，在 SVE 侧对应"比较→谓词→break 指令+cntp"。**brka/brkb 的语义边界是本类算子最大的坑**：
+
+1. **brka（break-after）产出含首个真 lane**：cntp = 首个真 lane 的位置 + 1，`index = 窗口基址 + cntp - 1`。**brkb（break-before）不含首真 lane**（cntp = 位置本身），两者相差 1，选错直接全组用例 off-by-one。
+2. **哨兵判空不可省**：窗口内无任何匹配时，brka 的输出是"全窗口 true"（没有真 lane 可以打断它），cntp = 窗口宽，会被误判为"命中在窗口末尾"。必须先 `cntp x10, p0, p1.b`（匹配谓词本身的计数）判空，为零才继续步进：
+```asm
+    orr     p1.b, p0/z, p1.b, p3.b     // 两个 needle 的命中合并
+    cntp    x10, p0, p1.b               // 窗口内有无匹配（哨兵）
+    cbz     x10, next_window
+    brka    p2.b, p0/z, p1.b           // break-after：含首真 lane
+    cntp    x5, p0, p2.b               // = 首匹配位置 + 1
+    sub     x5, x5, #1                 // ← 首匹配位置
+```
+3. **反向（last occurrence）用 `rev` + brka，cntp 的 governing 谓词必须是 `ptrue` 而非窗口谓词**：`rev` 反转的是整个 VL 内的 lane 顺序，窗口谓词 p0 只覆盖 [x7, x6) 时，反转后窗口落在 VL 高位；若 cntp 用 p0 做 governing，窗口外 lane 不会被计入，计数错乱（实测 n=1 时返回 31）。正确写法：`brka p4.b, p6/z, p2.b`（p6=ptrue）+ `cntp x8, p6, p4.b`，位置公式 `index = 窗口末地址 - cntp`；判空哨兵同样要用 p0 govern（`cntp x10, p0, p1.b`）。
+4. **满载主循环（变体 2）中哨兵成本**：主循环内先 cntp 判空再 brka 是两条 cntp/迭代；满载段没有谓词收缩问题（ptrue 窗口=VL），brka 在满载段可直接用 ptrue govern。
+
+判定：整数索引类（返回位置）是 bitwise 判定，无容差。
 
 ## 模板补充流程
 
