@@ -2,6 +2,15 @@
 
 阶段 4 完成 DevKit 扫描后，按迁移范围分析普通 Plan 9 函数。阶段 2 的 CFG 提供源码控制流。本节补充数据依赖、可观察行为和模板核对依据，先形成记录，再生成候选。
 
+## 从 TEXT 入口确定静态可达范围
+
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" scope \
+  --cfg "$WORK_DIR/asm_graph/cfg.json" --function "$CFG_FUNCTION_ID"
+```
+
+先核对 `reachable_blocks` 和 `loop_hints`。沿局部标签覆盖入口跳转后的主循环、尾部及各出口，优先选取可独立验证的完整操作。循环提示只基于已解析的局部边；还要核对其他进入路径、共享尾块和未解析边。由同一 TEXT 内已有证据的区域开始匹配。范围内存在跨 TEXT 的直接调用或跳转时，再加 `--follow-direct` 寻找目标，逐个分析目标 TEXT。符号按当前 CFG 选入的文件、架构和可确认的作用域及 ABI 解析。调用保留继续执行的边，跳转保留原种类；间接、外部或不唯一的目标留在缺口记录中。
+
 ## 提取基本块事实
 
 从本轮 `$WORK_DIR/asm_graph/cfg.json` 选择函数的完整 `id`，用当前工作副本验证源文件摘要。源文件内容一致时可复用从原项目提取的 CFG。另行核对本轮架构、有效构建约束及相关 Go 声明。函数内容或有效预处理条件变化时，以当前源码复核，过期块号不作为证据。
@@ -28,10 +37,13 @@ python3 -B "$SKILL_DIR/scripts/plan9_block_facts.py" \
 
 | 字段 | 内容 |
 | --- | --- |
-| `schema_version`、`function_id`、`source` | 版本 `1`，函数身份和源码相对路径、SHA-256、架构、有效构建配置或未知项 |
+| `schema_version`、`function_id`、`source` | 版本 `1`，函数身份和源码相对路径 `source.file`、`source.sha256`、`source.goarch`、有效构建配置或未知项。结构化匹配按 CFG 核对这三项源码身份 |
 | `facts` | 本轮事实文件路径，或 `null` 并在 `unresolved` 解释缺口 |
 | `contract` | 语义检索词，Go 签名，参数和结果，边界、别名和可观察副作用，支撑结论的块号与行号 |
 | `regions` | 区域 ID、入口和各出口、源码行及组成块、语义检索词、输入输出和活跃值（含 flags）、跨迭代依赖、访存范围和别名、尾部与可观察状态，附源码或调用点依据。 |
+| `regions[].blocks` | 本区域对应的 CFG 块 ID 数组。块内切分同时记录行范围 |
+| `regions[].reuse` | `eligible` 表示静态核对确认有可独立替换的契约，与现有库是否命中无关；`ineligible` 表示有具体排除依据；`pending` 表示区域边界或契约尚待核实 |
+| `regions[].semantic_facts` | 已核对的结构化事实。键与[现有块索引](../assets/plan9-arm64/blocks/index.json)的 `region_match.required` 一致，每项为 `{"value": 值, "evidence": "源码行、CFG 块或调用点依据"}`。例如 `operation` 为 `xor`，`alias` 为 `exact-or-disjoint`。未证明的值省略并在 `unresolved` 记录 |
 | `unresolved` | 未知项、涉及的块或行、对候选的影响 |
 
 区域可在基本块内部按指令划分。按数据依赖和副作用确定边界，明确所有进入和离开路径及边界处需要保留的状态。合流点、循环和隐式状态以完整函数为上下文核对。
@@ -41,15 +53,19 @@ python3 -B "$SKILL_DIR/scripts/plan9_block_facts.py" \
 ## 检索与生成前交接
 
 1. **整函数模板**。用 `contract` 的语义检索词调用 `plan9_templates.py search`，核对签名、结果、状态、副作用与边界。实际 Go 版本、ABI、ISA 和 VL 有证据时作为筛选条件。结构示例或签名相似的条目仅供参考。
-2. **区域候选和指令映射**。对未被整函数覆盖或可独立优化的区域，从 `regions` 取语义和契约，按[候选判定表](kunpeng-920b-performance.md#阶段-4逐函数建立候选)核对各条路线。用 `plan9_blocks.py search --kind block` 检索已有片段，核对输入输出、活跃寄存器、flags、读写上界和所有出口。按实际源指令形式、操作数宽度和 `corpus_ids` 核对条件化映射。整函数或区域已覆盖的形式可登记覆盖来源与核对依据，其余形式逐项查询。
+2. **区域候选和指令映射**。对未被整函数覆盖或可独立优化的区域，从 `regions` 取语义和契约，按[候选判定表](kunpeng-920b-performance.md#阶段-4逐函数建立候选)核对各条路线。用 `plan9_blocks.py match` 同时检索同一契约的标量、NEON 和 SVE 实现，继续核对各实现的输入输出、活跃寄存器、flags、读写上界和所有出口。暂缺 CFG 或新契约时可沿用 `search --kind block` 召回并人工核对。按实际源指令形式、操作数宽度和 `corpus_ids` 核对条件化映射。整函数或区域已覆盖的形式可登记覆盖来源与核对依据，其余形式逐项查询。
 3. **先落盘，再补写**。把上述实际检索结果、未命中或不适用原因及语义文件路径写入 `reports/source_changes.txt`，关联 `candidate_id`、`revision` 及区域 ID 或源行。模型只在已记录的缺口上补写，说明补写逻辑、适用条件和验证用例。生成后对照生成清单及实际源码追加使用的模板、片段、映射和补写位置，附仅参考、失配或未采用的原因。阶段 6 按函数汇总，候选归档及阶段 5 验证沿用现有流程。
 
 检索工具的输出是候选。近似命中和条件待核对按其实际状态登记。查询参数取自当前函数及区域的语义记录，以及实际指令形式。
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_templates.py" search "$FUNCTION_QUERY" --phase 4 --route plan9
-python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" search "$REGION_QUERY" --kind block
+python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" match \
+  --cfg "$WORK_DIR/asm_graph/cfg.json" --function "$CFG_FUNCTION_ID" \
+  --regions "$REGION_RECORD" --go-version "$PROJECT_GO_VERSION"
 python3 -B "$SKILL_DIR/source-migration-scan/scripts/query_plan9_mapping.py" --query "$SOURCE_INSTRUCTION"
 ```
+
+匹配跨 TEXT 范围时加 `--follow-direct`，对已核对的函数重复提供 `--regions`。目标机特性已确认时传入完整 `--features` 集合；省略时保留待验证的相关实现。语义已匹配且目标能力待核实时仍保留候选供后续探测。记录 `matched_regions/reusable_regions` 及待核实、范围外、尚无区域记录的函数。分母只计已确认可独立替换的可达区域，分子每区域有任一语义契约匹配计一次。合并多个入口的统计时按函数和区域 ID 去重，重叠方案沿用同一区域下的不同候选。
 
 `SOURCE_INSTRUCTION` 为一条源 Plan 9 指令或完整助记符。按说明和条件搜线索时，用映射查询器的 `--text`。适配时按[模板库](plan9-template-library.md)、[块库](plan9-block-library.md)和[候选记录与映射](../source-migration-scan/references/plan9-corpus-integration.md)核对项目 Go 版本、目标特性和每条映射适用的源操作数形式。

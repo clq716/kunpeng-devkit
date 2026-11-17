@@ -201,7 +201,10 @@ def generator_identity(mode, parsed, recipe, manifest):
         asset_files = sources
     else:
         root = blocks.DEFAULT_BLOCKS
-        scripts += ["scripts/plan9_blocks.py", "source-migration-scan/scripts/query_plan9_mapping.py"]
+        scripts += [
+            "scripts/plan9_blocks.py", "scripts/plan9_region_match.py",
+            "source-migration-scan/scripts/query_plan9_mapping.py",
+        ]
         catalog, _ = blocks.load_catalog(root)
         by_id = {entry["id"]: entry for entry in catalog["templates"]}
         instances = recipe["blocks"]

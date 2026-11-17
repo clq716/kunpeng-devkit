@@ -769,6 +769,19 @@
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "host-overhead"
+      },
+      "region_match": {
+        "family": "bounded-first-difference",
+        "isa": "scalar",
+        "required": {
+          "operation": "first-difference",
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "first-difference-or-length",
+          "effects": "read-only",
+          "dependency": "early-exit"
+        }
       }
     },
     {
@@ -891,6 +904,19 @@
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "host-overhead"
+      },
+      "region_match": {
+        "family": "bounded-first-difference",
+        "isa": "neon",
+        "required": {
+          "operation": "first-difference",
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "first-difference-or-length",
+          "effects": "read-only",
+          "dependency": "early-exit"
+        }
       }
     },
     {
@@ -1004,6 +1030,19 @@
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "host-overhead"
+      },
+      "region_match": {
+        "family": "bounded-first-difference",
+        "isa": "sve",
+        "required": {
+          "operation": "first-difference",
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "first-difference-or-length",
+          "effects": "read-only",
+          "dependency": "early-exit"
+        }
       }
     },
     {
@@ -1144,6 +1183,639 @@
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "host-overhead"
+      }
+    },
+    {
+      "id": "byte-xor-scalar",
+      "kind": "block",
+      "semantic": "bounded elementwise byte xor scalar",
+      "keywords": [
+        "xor",
+        "byte",
+        "elementwise",
+        "transform"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "dst": {
+          "type": "gpr"
+        },
+        "a": {
+          "type": "gpr"
+        },
+        "b": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "left": {
+          "type": "gpr"
+        },
+        "right": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "dst",
+        "a",
+        "b",
+        "n"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "left",
+        "right"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "xor_contract": "For every 0 <= i < n, replace dst[i] with a[i] XOR b[i] with no other observable output. Preserve any separately observable loop state in the host.",
+        "memory_bounds": "Before entering the block, n is a nonnegative Go int, both inputs provide n readable bytes, and dst provides n writable bytes of ordinary memory. Preserve any error or short-buffer checks before the block.",
+        "alias_contract": "The first n bytes of dst are disjoint from each input or exactly alias that input at the same offset. The two read-only inputs may overlap. No concurrent observations or writes require the original per-byte order."
+      },
+      "distinct": [
+        [
+          "index",
+          "left",
+          "right",
+          "dst"
+        ],
+        [
+          "index",
+          "left",
+          "right",
+          "a"
+        ],
+        [
+          "index",
+          "left",
+          "right",
+          "b"
+        ],
+        [
+          "index",
+          "left",
+          "right",
+          "n"
+        ]
+      ],
+      "memory_effects": [
+        "Reads a[0:n] and b[0:n], writes dst[0:n], and performs no memory accesses for n=0."
+      ],
+      "file": "byte-xor-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "byte-xor",
+        "isa": "scalar",
+        "required": {
+          "operation": "xor",
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "store-each-element",
+          "alias": "exact-or-disjoint",
+          "effects": "output-only",
+          "dependency": "independent"
+        }
+      }
+    },
+    {
+      "id": "byte-xor-neon",
+      "kind": "block",
+      "semantic": "bounded elementwise byte xor neon",
+      "keywords": [
+        "xor",
+        "byte",
+        "elementwise",
+        "transform"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "dst": {
+          "type": "gpr"
+        },
+        "a": {
+          "type": "gpr"
+        },
+        "b": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "address": {
+          "type": "gpr"
+        },
+        "left": {
+          "type": "gpr"
+        },
+        "right": {
+          "type": "gpr"
+        },
+        "vector_a": {
+          "type": "vector"
+        },
+        "vector_b": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "dst",
+        "a",
+        "b",
+        "n"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "address",
+        "left",
+        "right",
+        "vector_a",
+        "vector_b"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "xor_contract": "For every 0 <= i < n, replace dst[i] with a[i] XOR b[i] with no other observable output. Preserve any separately observable loop state in the host.",
+        "memory_bounds": "Before entering the block, n is a nonnegative Go int, both inputs provide n readable bytes, and dst provides n writable bytes of ordinary memory. Preserve any error or short-buffer checks before the block.",
+        "alias_contract": "The first n bytes of dst are disjoint from each input or exactly alias that input at the same offset. The two read-only inputs may overlap. No concurrent observations or writes require the original per-byte order.",
+        "asimd_available": "The ARM64 entry path guarantees Advanced SIMD availability."
+      },
+      "distinct": [
+        [
+          "index",
+          "address",
+          "left",
+          "right",
+          "dst"
+        ],
+        [
+          "index",
+          "address",
+          "left",
+          "right",
+          "a"
+        ],
+        [
+          "index",
+          "address",
+          "left",
+          "right",
+          "b"
+        ],
+        [
+          "index",
+          "address",
+          "left",
+          "right",
+          "n"
+        ],
+        [
+          "vector_a",
+          "vector_b"
+        ]
+      ],
+      "memory_effects": [
+        "Reads a[0:n] and b[0:n], writes dst[0:n], and performs no memory accesses for n=0."
+      ],
+      "file": "byte-xor-neon.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "byte-xor",
+        "isa": "neon",
+        "required": {
+          "operation": "xor",
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "store-each-element",
+          "alias": "exact-or-disjoint",
+          "effects": "output-only",
+          "dependency": "independent"
+        }
+      }
+    },
+    {
+      "id": "byte-xor-sve",
+      "kind": "block",
+      "semantic": "bounded elementwise byte xor sve",
+      "keywords": [
+        "xor",
+        "byte",
+        "elementwise",
+        "transform"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "dst": {
+          "type": "gpr"
+        },
+        "a": {
+          "type": "gpr"
+        },
+        "b": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "vector_a": {
+          "type": "vector"
+        },
+        "vector_b": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "dst",
+        "a",
+        "b",
+        "n"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "vector_a",
+        "vector_b",
+        "active"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "xor_contract": "For every 0 <= i < n, replace dst[i] with a[i] XOR b[i] with no other observable output. Preserve any separately observable loop state in the host.",
+        "memory_bounds": "Before entering the block, n is a nonnegative Go int, both inputs provide n readable bytes, and dst provides n writable bytes of ordinary memory. Preserve any error or short-buffer checks before the block.",
+        "alias_contract": "The first n bytes of dst are disjoint from each input or exactly alias that input at the same offset. The two read-only inputs may overlap. No concurrent observations or writes require the original per-byte order.",
+        "sve_available": "The ARM64 entry checks CPU/OS SVE support. The block uses the execution thread's current vector length."
+      },
+      "distinct": [
+        [
+          "index",
+          "dst"
+        ],
+        [
+          "index",
+          "a"
+        ],
+        [
+          "index",
+          "b"
+        ],
+        [
+          "index",
+          "n"
+        ],
+        [
+          "vector_a",
+          "vector_b"
+        ]
+      ],
+      "memory_effects": [
+        "Reads a[0:n] and b[0:n], writes dst[0:n], and performs no memory accesses for n=0."
+      ],
+      "file": "byte-xor-sve.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "byte-xor",
+        "isa": "sve",
+        "required": {
+          "operation": "xor",
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "store-each-element",
+          "alias": "exact-or-disjoint",
+          "effects": "output-only",
+          "dependency": "independent"
+        }
+      }
+    },
+    {
+      "id": "u64-sum-scalar",
+      "kind": "block",
+      "semantic": "bounded unsigned u64 sum reduction scalar",
+      "keywords": [
+        "sum",
+        "u64",
+        "integer",
+        "reduction",
+        "wrapping"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "a": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "sum": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "value": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "a",
+        "n"
+      ],
+      "outputs": [
+        "sum"
+      ],
+      "clobbers": [
+        "index",
+        "value"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "sum_contract": "Compute sum of n 64-bit words modulo 2^64 and return its 64-bit representation in sum. An empty input yields zero. Any external accumulator seed is combined by the host using the same wrapping addition.",
+        "memory_bounds": "Before entering the block, n is a nonnegative Go int and a provides 8*n readable bytes of stable ordinary memory. The byte extent and address arithmetic must be valid.",
+        "observable_state": "The final sum is the only observable result. No trap, saturation, widening, intermediate carry, or per-step state is observable; reordering wrapping additions preserves the result."
+      },
+      "distinct": [
+        [
+          "sum",
+          "index",
+          "value",
+          "a"
+        ],
+        [
+          "sum",
+          "index",
+          "value",
+          "n"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only n contiguous 64-bit input words and performs no memory accesses for n=0."
+      ],
+      "file": "u64-sum-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "u64-sum",
+        "isa": "scalar",
+        "required": {
+          "operation": "sum",
+          "element_bits": 64,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "sum-mod-2^64",
+          "effects": "read-only",
+          "dependency": "associative-reduction"
+        }
+      }
+    },
+    {
+      "id": "u64-sum-neon",
+      "kind": "block",
+      "semantic": "bounded unsigned u64 sum reduction neon",
+      "keywords": [
+        "sum",
+        "u64",
+        "integer",
+        "reduction",
+        "wrapping"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "a": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "sum": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "partial": {
+          "type": "vector"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "a",
+        "n"
+      ],
+      "outputs": [
+        "sum"
+      ],
+      "clobbers": [
+        "index",
+        "scratch",
+        "partial",
+        "vector"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "sum_contract": "Compute sum of n 64-bit words modulo 2^64 and return its 64-bit representation in sum. An empty input yields zero. Any external accumulator seed is combined by the host using the same wrapping addition.",
+        "memory_bounds": "Before entering the block, n is a nonnegative Go int and a provides 8*n readable bytes of stable ordinary memory. The byte extent and address arithmetic must be valid.",
+        "observable_state": "The final sum is the only observable result. No trap, saturation, widening, intermediate carry, or per-step state is observable; reordering wrapping additions preserves the result.",
+        "asimd_available": "The ARM64 entry path guarantees Advanced SIMD availability."
+      },
+      "distinct": [
+        [
+          "sum",
+          "index",
+          "scratch",
+          "a"
+        ],
+        [
+          "sum",
+          "index",
+          "scratch",
+          "n"
+        ],
+        [
+          "partial",
+          "vector"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only n contiguous 64-bit input words and performs no memory accesses for n=0."
+      ],
+      "file": "u64-sum-neon.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "u64-sum",
+        "isa": "neon",
+        "required": {
+          "operation": "sum",
+          "element_bits": 64,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "sum-mod-2^64",
+          "effects": "read-only",
+          "dependency": "associative-reduction"
+        }
+      }
+    },
+    {
+      "id": "u64-sum-sve",
+      "kind": "block",
+      "semantic": "bounded unsigned u64 sum reduction sve",
+      "keywords": [
+        "sum",
+        "u64",
+        "integer",
+        "reduction",
+        "wrapping"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "a": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "sum": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "lane_sum": {
+          "type": "gpr"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "reduced": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "a",
+        "n"
+      ],
+      "outputs": [
+        "sum"
+      ],
+      "clobbers": [
+        "index",
+        "lane_sum",
+        "vector",
+        "reduced",
+        "active"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "sum_contract": "Compute sum of n 64-bit words modulo 2^64 and return its 64-bit representation in sum. An empty input yields zero. Any external accumulator seed is combined by the host using the same wrapping addition.",
+        "memory_bounds": "Before entering the block, n is a nonnegative Go int and a provides 8*n readable bytes of stable ordinary memory. The byte extent and address arithmetic must be valid.",
+        "observable_state": "The final sum is the only observable result. No trap, saturation, widening, intermediate carry, or per-step state is observable; reordering wrapping additions preserves the result.",
+        "sve_available": "The ARM64 entry checks CPU/OS SVE support. The block uses the execution thread's current vector length."
+      },
+      "distinct": [
+        [
+          "sum",
+          "index",
+          "lane_sum",
+          "a"
+        ],
+        [
+          "sum",
+          "index",
+          "lane_sum",
+          "n"
+        ],
+        [
+          "vector",
+          "reduced"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only n contiguous 64-bit input words and performs no memory accesses for n=0."
+      ],
+      "file": "u64-sum-sve.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "u64-sum",
+        "isa": "sve",
+        "required": {
+          "operation": "sum",
+          "element_bits": 64,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "sum-mod-2^64",
+          "effects": "read-only",
+          "dependency": "associative-reduction"
+        }
       }
     }
   ]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Search conditional Plan 9 rules and compose reviewed blocks into a model-owned function."""
+"""Search, match and compose Plan 9 blocks."""
 
 import argparse
 import json
@@ -12,6 +12,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 import plan9_templates as backend
+from plan9_region_match import match_families, match_regions
 
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "source-migration-scan" / "scripts"))
@@ -60,7 +61,7 @@ def load_catalog(root):
         for field in ("corpus_ids", "keywords", "features", "inputs", "outputs", "clobbers"):
             if not isinstance(entry.get(field), list) or any(not isinstance(x, str) for x in entry[field]):
                 fail("Expected string array " + field + " for " + identifier)
-        if not entry["corpus_ids"] or set(entry["corpus_ids"]) - known_rules:
+        if set(entry["corpus_ids"]) - known_rules or not (entry["corpus_ids"] or "region_match" in entry):
             fail("Missing corpus rules for " + identifier)
         params = entry.get("parameters")
         if not isinstance(params, dict) or not params:
@@ -72,6 +73,8 @@ def load_catalog(root):
             suffix = {"gpr": "_x", "vector": "_z", "predicate": "_p"}.get(spec["type"])
             if suffix:
                 allowed.add(name + suffix)
+            if spec["type"] == "vector":
+                allowed.add(name + "_d")
         if set(entry["inputs"] + entry["outputs"] + entry["clobbers"]) - set(params):
             fail("Unknown input/output/clobber parameter for " + identifier)
         conditions = entry.get("conditions")
@@ -88,6 +91,7 @@ def load_catalog(root):
         validation = entry.get("validation")
         if not isinstance(validation, dict) or validation.get("status") not in ("candidate", "functionally-validated"):
             fail("Invalid verification status for " + identifier)
+    match_families(catalog)
     return catalog, corpus
 
 
@@ -145,6 +149,7 @@ def expand_block(root, entry, instance):
             values[name + "_x"] = "x" + value[1:]
         elif spec["type"] == "vector":
             values[name + "_z"] = "z" + value[1:]
+            values[name + "_d"] = "d" + value[1:]
         elif spec["type"] == "predicate":
             values[name + "_p"] = value.lower()
     source = backend.asset_path(root, entry["file"]).read_text(encoding="utf-8")
@@ -313,6 +318,15 @@ def make_parser():
     query.add_argument("--go-version")
     query.add_argument("--feature", action="append")
     commands.add_parser("validate")
+    scope = commands.add_parser("scope", help="show reachable blocks and loop hints from a TEXT entry")
+    match = commands.add_parser("match", help="match reviewed region facts against the existing block catalog")
+    for command in (scope, match):
+        command.add_argument("--cfg", type=Path, required=True)
+        command.add_argument("--function", required=True, help="exact CFG function ID")
+        command.add_argument("--follow-direct", action="store_true", help="follow resolvable direct symbolic edges")
+    match.add_argument("--regions", type=Path, action="append", required=True, help="reviewed semantics record")
+    match.add_argument("--features", nargs="*", help="complete set of confirmed target ISA features")
+    match.add_argument("--go-version")
     generate = commands.add_parser("compose")
     for field in ("recipe", "output", "package", "function"):
         generate.add_argument("--" + field, required=True)
@@ -337,16 +351,28 @@ def main():
     args = make_parser().parse_args()
     try:
         backend.check_route(args.route)
-        root = args.assets.resolve()
-        catalog, corpus = load_catalog(root)
-        if args.command == "search":
-            if args.limit <= 0:
-                fail("Search limit must be positive")
-            result = search(catalog, corpus, args)
-        elif args.command == "validate":
-            result = {"status": "catalog_valid", "templates": len(catalog["templates"]), "corpus_records": len(corpus)}
+        if args.command in ("scope", "match"):
+            from plan9_region_scope import trace_scope
+
+            cfg = backend.read_json(args.cfg)
+            scope = trace_scope(cfg, args.function, follow_direct=args.follow_direct)
+            if args.command == "scope":
+                result = scope
+            else:
+                catalog, _ = load_catalog(args.assets.resolve())
+                records = [backend.read_json(path) for path in args.regions]
+                result = match_regions(catalog, cfg, scope, records, features=args.features, version=args.go_version)
         else:
-            result = compose(root, catalog, corpus, args)
+            root = args.assets.resolve()
+            catalog, corpus = load_catalog(root)
+            if args.command == "search":
+                if args.limit <= 0:
+                    fail("Search limit must be positive")
+                result = search(catalog, corpus, args)
+            elif args.command == "validate":
+                result = {"status": "catalog_valid", "templates": len(catalog["templates"]), "corpus_records": len(corpus)}
+            else:
+                result = compose(root, catalog, corpus, args)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except (backend.Plan9Error, OSError, ValueError, KeyError, TypeError) as exc:

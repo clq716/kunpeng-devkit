@@ -88,13 +88,13 @@ _GO_OPENEULER_UNAVAILABLE = {
     "fmul z0.s, p0/m, z0.s, z1.s": "ZFMUL Z1.S, Z0.S, P0/M, Z0.S",
 }
 
-# Parameterized forms used by inline byte-processing blocks. Restrict their
+# Parameterized forms used by inline byte and word processing. Restrict their
 # operand classes before substitution, including Go's reserved GPRs. The
 # returned GNU form is encoded independently by the caller for this binding.
 _GPR = r"(?:[0-9]|1[0-7]|19|2[0-6])"
 _ZREG = r"(?:[0-9]|[12][0-9]|3[01])"
 _PREG = r"[0-7]"
-_BYTE_FORMS = (
+_INLINE_FORMS = (
     (
         rf"whilelo p(?P<p>{_PREG})\.b,\s*x(?P<index>{_GPR}),\s*x(?P<limit>{_GPR})",
         "PWHILELO R{limit}, R{index}, P{p}.B",
@@ -131,18 +131,57 @@ _BYTE_FORMS = (
         "ZCNTP P{counted}.B, P{p}, R{out}",
         "cntp x{out}, p{p}, p{counted}.b",
     ),
+    (
+        rf"eor z(?P<out>{_ZREG})\.d,\s*z(?P<left>{_ZREG})\.d,\s*z(?P<right>{_ZREG})\.d",
+        "ZEOR Z{right}.D, Z{left}.D, Z{out}.D",
+        "ZEOR Z{right}.D, Z{left}.D, Z{out}.D",
+        "eor z{out}.d, z{left}.d, z{right}.d",
+    ),
+    (
+        rf"st1b \{{\s*z(?P<z>{_ZREG})\.b\s*\}},\s*p(?P<p>{_PREG}),\s*\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR})\]",
+        "ZST1B [Z{z}.B], P{p}, (R{index})(R{base})",
+        "ZST1B [Z{z}.B], P{p}, (R{base})(R{index})",
+        "st1b {{z{z}.b}}, p{p}, [x{base}, x{index}]",
+    ),
+    (
+        rf"whilelo p(?P<p>{_PREG})\.d,\s*x(?P<index>{_GPR}),\s*x(?P<limit>{_GPR})",
+        "PWHILELO R{limit}, R{index}, P{p}.D",
+        "WHILELO R{limit}, R{index}, P{p}.D",
+        "whilelo p{p}.d, x{index}, x{limit}",
+    ),
+    (
+        rf"ld1d \{{\s*z(?P<z>{_ZREG})\.d\s*\}},\s*p(?P<p>{_PREG})/z,\s*"
+        rf"\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR}),\s*lsl #3\]",
+        "ZLD1D (R{index}<<3)(R{base}), P{p}.Z, [Z{z}.D]",
+        "ZLD1D (R{base})(R{index}<<3), P{p}/Z, [Z{z}.D]",
+        "ld1d {{z{z}.d}}, p{p}/z, [x{base}, x{index}, lsl #3]",
+    ),
+    (
+        rf"uaddv d(?P<out>{_ZREG}),\s*p(?P<p>{_PREG}),\s*z(?P<z>{_ZREG})\.d",
+        "ZUADDVD Z{z}.D, P{p}, V{out}",
+        "ZUADDV Z{z}.D, P{p}, V{out}",
+        "uaddv d{out}, p{p}, z{z}.d",
+    ),
+    (
+        rf"incd x(?P<index>{_GPR})",
+        "ADDPL $1, R{index}, R{index}",
+        "ZINCD R{index}",
+        "incd x{index}",
+    ),
 )
 
 
-def lower_byte_form(key, dialect):
+def lower_inline_form(key, dialect):
     """Return a reviewed spelling and a reference needing independent encoding."""
-    for pattern, upstream, openeuler, reference in _BYTE_FORMS:
+    for pattern, upstream, openeuler, reference in _INLINE_FORMS:
         match = re.fullmatch(pattern, key)
         if match:
             operands = match.groupdict()
             spelling = upstream if dialect == "go-simd" else openeuler
             if dialect == "go-simd" and key.startswith("incb "):
                 reference = "addvl x{index}, x{index}, #1"
+            elif dialect == "go-simd" and key.startswith("incd "):
+                reference = "addpl x{index}, x{index}, #1"
             return spelling.format(**operands), reference.format(**operands), None
     return None
 
@@ -159,7 +198,7 @@ def lower_sve(instruction, dialect):
             return plan9, key, word
         if key in _GO_OPENEULER_SPELLINGS:
             return _GO_OPENEULER_SPELLINGS[key], key, _GO_SIMD[key][1]
-        return lower_byte_form(key, dialect)
+        return lower_inline_form(key, dialect)
     if dialect != "go-simd":
         return None
     if key in _GO_SIMD_EQUIVALENTS:
@@ -167,7 +206,7 @@ def lower_sve(instruction, dialect):
     if key in _GO_SIMD:
         plan9, word = _GO_SIMD[key]
         return plan9, key, word
-    return lower_byte_form(key, dialect)
+    return lower_inline_form(key, dialect)
 
 
 def unsupported_sve_form(instruction, dialect):

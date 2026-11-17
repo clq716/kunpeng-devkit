@@ -22,7 +22,15 @@ python3 "$SKILL_DIR/scripts/plan9_blocks.py" validate
 | 语义条件 | 核对访存边界、字段偏移、特性分派和源算法约定 |
 | `corpus_ids` 和验证状态 | 追踪转换依据及仍需完成的验证 |
 
-首批规则覆盖 `crc32c-word`、`lea-indexed`、`branch-signed-greater`、`shift-right-u64`、`trailing-zero-u64`、`zero-high-u64`、`increment-u32`。代码块覆盖 `lz77-input-position`、`token-cursors`、`literal-token` 及 `prefix-scalar`、`prefix-neon`、`prefix-sve`。这些片段用于组合 LZ77 及其他符合相同契约的函数。
+支持结构化匹配的模板在同一块索引内填写 `region_match.family`、`isa` 和共享的 `required` 语义事实。可复用契约可登记空 `corpus_ids`；有原指令转换依据时继续关联真实语料 ID。现有 `conditions` 保留各实现的具体绑定与接入前提，匹配结果仍需复核才可组合。用 [区域匹配入口](plan9-semantics.md#检索与生成前交接) 查找同一契约的全部实现。
+
+| 首批可复用契约 | 变体 | 关键差异或反例 |
+|---|---|---|
+| 有界首差异扫描 | `prefix-scalar`、`prefix-neon`、`prefix-sve` | 首差索引，全等返回长度；逐次可见副作用或必须保留中间掩码的扫描另作核对 |
+| 双输入逐字节异或 | `byte-xor-scalar`、`byte-xor-neon`、`byte-xor-sve` | 每个字节独立；输出对任一输入必须完全同址或不重叠，排除错位重叠 |
+| 无符号 64 位模宽求和 | `u64-sum-scalar`、`u64-sum-neon`、`u64-sum-sve` | 零初值、模 2⁶⁴、只暴露最终和；逐步饱和、逐步检查或中间结果可见需要其他实现 |
+
+首批规则覆盖 `crc32c-word`、`lea-indexed`、`branch-signed-greater`、`shift-right-u64`、`trailing-zero-u64`、`zero-high-u64`、`increment-u32`。LZ77 组合另有 `lz77-input-position`、`token-cursors` 和 `literal-token` 片段。
 
 - `zero-extend-u32` 对应 S146 的寄存器形式，输出低 32 位零扩展的值，允许源和目的同址。带内存源的形式按语料核对读取范围。
 - `mul-even-u32-to-u64` 对应 V128。在一个 128 位组内乘相同位置的第 0、2 个无符号 32 位元素，得到两个完整 64 位乘积。输出向量与输入分离，宿主另行处理可观察的 VEX 上部状态。
