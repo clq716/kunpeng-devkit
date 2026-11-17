@@ -45,17 +45,15 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "973ae3f45b6b3ad60bef5c83747a44fe05df78f3e47fbb2e50a666692b22cf9f"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -112,17 +110,15 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "b4f7f4f8eb17f95d79653b8843f11bc1b6c86516b8b5e3c86dded19f6e2d2b88"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -169,17 +165,15 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "dcc0daee90a61be3fb335c88ecbd9c61b5ccf151d4559f8794a3d3e75564d6f5"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -227,17 +221,15 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "4e6582a7cbdbd539f6dbd5605ff5d93e28e6463718d3ab22b289ff5911f7bfdc"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -283,17 +275,15 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "c1cc09a0042e3c1243b55994ae1435e922f407e5687446e4ee96e82389322416"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -362,17 +352,15 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "2ea0c96df5fc192b5bda1f01d1c3c388eb24450b2742f83dfdfbc25a531915c3"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -425,17 +413,15 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "840574aeb2207a3508102b8c49f271affb0c2c48bed22b77d8b534b3fb85cdc3"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -524,17 +510,15 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "c3ca356fba0d578e837978d3239362c5dd3f2b5611fc0d60d2095695797c3f21"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -603,17 +587,15 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "e46350a15f7d9b4ca0a6769c1d23cc34395996fd25ceadb5f437207ab7d2ac44"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -693,17 +675,15 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "d026339e60a48bd70c9ce24244064abe8f29154a7ea5aa94141fb3865809ce37"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -780,17 +760,15 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "2cd5299fd5cadf6be89afeb75ce4d259705d7cfe3f1a5709c0eb5a81e82fbc8b"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -893,7 +871,7 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "f8bb7deafdc0bcaf8634f0105a49b3bc4ed5bb3c55694805904f66626f1982aa"
@@ -911,11 +889,8 @@
         }
       ],
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence.",
-        "decision": "Adopted RBIT/CLZ first mismatch: 16-byte last mismatch 12.540 -> 5.161 ns/op (-58.84%, p<0.001, n=10); 1 MiB equal scan not significantly different in extended sampling."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -1020,17 +995,15 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "3b961648d995070de630ca259a954ecba28f96bd62a437cee20d41a2e790a302"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -1076,18 +1049,16 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15 and Go 1.22.12 linux/arm64 compose with asmdecl; QEMU differential checks for distinct and same source/destination registers and boundary values. No target-hardware performance result.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "57ca90f5d9ff005f2139f1d8e5e5e9d5988bb526453cd39cc8006c4c3798a4c5"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     },
     {
@@ -1163,18 +1134,16 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15 and Go 1.22.12 linux/arm64 compose with asmdecl; QEMU differential checks for unsigned boundary values, selected lanes 0 and 2 and fixed-seed inputs. No target-hardware performance result.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal compose (46 hosts across 15 blocks), asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "f0703a863da7c5540b4fddce14f40fc9cae0c6eb1ff29ecad24aa1388af92fd0"
         }
       },
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "host-overhead",
-        "samples": 1,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
       }
     }
   ]

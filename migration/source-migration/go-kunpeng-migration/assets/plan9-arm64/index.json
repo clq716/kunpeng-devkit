@@ -36,8 +36,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "04dc8bde1940b381fc9da1ef8f68a9bacb4323cc3e5dcc17741b58ec0837cb73",
@@ -53,10 +53,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -102,8 +100,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "7de05602f874152cb027a0d8c953e93bac28e853b00acc4075e0a577c5235141",
@@ -120,10 +118,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -164,8 +160,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "d8ec14874d115d5f4c111c8ec0c1b58c133dc5b69d687ab82f69174a32fa06d5",
@@ -181,10 +177,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -223,8 +217,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "8df8fbfbf5b9f62f34ce341d9f2226a6ebb1ddd0c78937a3310051c33789f58a",
@@ -240,10 +234,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -282,8 +274,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "5d0e138b11aafc1645c9b01f4ab7bbb4eb7f2accf3d27182a4aa4f1cbbc95cbe",
@@ -299,10 +291,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -349,8 +339,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "4e526e82161bdca20038131ebd3d70cdaa364b61e90b3a3f8adda552388b9d09",
@@ -367,10 +357,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -416,8 +404,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "3d283a10f59d56422eb2c9f86a79827afbcc944bd3b1f5d369288cf1579a77df",
@@ -433,10 +421,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -482,8 +468,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "c5f33f7be8d545bf2a668d4cf0cc7b94d4b9b61ebbcc832a20c1a094dc92547a",
@@ -500,10 +486,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -549,8 +533,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "ba6c2a1b655bebec229d059eeffbe891b382a9976fdf81d3d6aa4467d73a163a",
@@ -566,10 +550,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -615,8 +597,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "06d876ef745d74e1adfc00754d67ca7fc1daceb72591722124d149bf37e0ff15",
@@ -633,10 +615,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -682,8 +662,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "afbd432562710999aa56db37d9f7e60c8d6aeed6e61a40a7f4680f0db580b269",
@@ -699,10 +679,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -748,8 +726,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "a988733e3014a19d04117e0e9e50bc8005a1e21d12edcff921eea88d3346e3d9",
@@ -766,10 +744,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -812,7 +788,7 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "10659704508ba1e1d09e231578c6f4af240234357b3cdb7e9ee76be1ca9bd50f",
@@ -836,17 +812,14 @@
           "validation": {
             "status": "functionally-validated",
             "evidence": [
-              "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12."
+              "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive."
             ]
           }
         }
       ],
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence.",
-        "decision": "Adopted 64-byte batch plus byte VCNT tail: 4 KiB 150.40 -> 82.51 ns/op (-45.14%, p<0.001, n=10); stream difference not significant."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -886,8 +859,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "187b40dec1c5fa5b904013c5172fdeae48978f7b5a80b0ca300536320f3bad72",
@@ -903,10 +876,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -946,8 +917,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "206cbd0a2c6e5bf6cd6ac0f8cbb656f1af073edcfda8732e99e218d3d3fbb451",
@@ -963,10 +934,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -1004,8 +973,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "109ae4969b9b4dfb84a74729383eb0c8355efe6bd8f45b100414a484ca066e8e",
@@ -1021,10 +990,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -1069,8 +1036,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "9d389cc054bf939dedc4a578510612b8b4f890f0b372577c51885e0e36bca032",
@@ -1087,10 +1054,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -1134,8 +1099,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "cb23058ffe0f7bdde2b6334b7668064d17ddff9d4528e2f674a2392e46e57c95",
@@ -1151,10 +1116,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -1191,8 +1154,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "b8d19f2dfbf19c74c3ba13fbd4a758587acc93b5aaa93ae5fe461c6899c21855",
@@ -1208,10 +1171,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "call-overhead",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "call-overhead"
       }
     },
     {
@@ -1251,8 +1212,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "325e1e647f64ba371482a9e9e7e3f9e61a5dba927460a04da945a83a90bb1359",
@@ -1268,10 +1229,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "call-overhead",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "call-overhead"
       }
     },
     {
@@ -1309,8 +1268,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "5843783abbf7a60cdc2b5fee66f7c221009f7544fd59bf1dfb72e4778083d624",
@@ -1326,10 +1285,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "call-overhead",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "call-overhead"
       }
     },
     {
@@ -1368,8 +1325,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "65a92d9445f02952ec661bf54a6d241de5a78258564456513caca18385465eed",
@@ -1385,10 +1342,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "call-overhead",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "call-overhead"
       }
     },
     {
@@ -1432,8 +1387,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "72e9554fe4cd6fb2256f3b51690c96bdce0f4f4560e20bec8f8649bec53c2dcd",
@@ -1449,10 +1404,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "call-overhead",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "call-overhead"
       }
     },
     {
@@ -1503,8 +1456,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16: functionally validated on Linux/arm64, Kunpeng 920 7280Z (KVM, SVE VL 256 bits), Go 1.22.12.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. SVE executed at VL=256 bits via authorized auto WORD when unsupported by the installed assemblers. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "68e72f0b29ecddb0541fe28f755470852f226943c1f534f3df9dacd7f3c0b406",
@@ -1522,10 +1475,8 @@
       "toolchain_flavor": "upstream-go",
       "scope": "ordinary-plan9-only; not Sonic Native",
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -1561,8 +1512,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15 and Go 1.27.4 linux/arm64 asmdecl and QEMU -cpu max; zero, all one-hot bits, boundary cases and 10,000 seeded uint64 inputs against math/bits.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "85fd2db61057aa10f490700be0899c307448d6eda47f934cb334b014d36f88d5",
@@ -1581,10 +1532,8 @@
         "S155"
       ],
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -1621,8 +1570,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15 and Go 1.27.4 linux/arm64 asmdecl and QEMU -cpu max; zero, all one-hot bits, boundary cases and 10,000 seeded uint64 inputs against math/bits.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "41ebe91160534ff43c2cde82d1a920abc379ba7ccb1805f9921e9d67bede7c0b",
@@ -1641,10 +1590,8 @@
         "S156"
       ],
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -1694,8 +1641,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "927014106abff3ca3bc21208bdca498f6233ce00d5b987728f42959b741f950a",
@@ -1716,10 +1663,8 @@
         "V13"
       ],
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -1770,8 +1715,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "5b25e9611068f88063d1a96a75700972a28af697ce56898706fd8a38570e882b",
@@ -1793,10 +1738,8 @@
         "S49"
       ],
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -1844,8 +1787,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "4d16adf64b26b3e45b02923cefaef726f90cd4a564126ee7a12e7c482907e57c",
@@ -1866,10 +1809,8 @@
         "S49"
       ],
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -1912,8 +1853,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Go 1.16.15, 1.22.12 and 1.27.4 linux/arm64 builds and go vet -asmdecl passed; QEMU arm64 differential and protected-page boundary tests passed. No target-hardware performance result.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "8947e220602fa163424823bfc04d5d38c044bad5443f3464183cde404c7c3237",
@@ -1935,10 +1876,8 @@
         "S23"
       ],
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -1983,8 +1922,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "4e224eb80a0864d8034358d4b10eca58c0e31d017c7799cc268fccd5b9be1e43",
@@ -2004,10 +1943,8 @@
         "V105"
       ],
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -2053,8 +1990,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "d7555d4379d3252546125d91e0dc216aa9cfe9cc362d26225784fcd0fd031156",
@@ -2074,10 +2011,8 @@
         "V105"
       ],
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -2121,7 +2056,7 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "8d6fd5ac88d45a0407e65d802d6497cf6568e6ea343adb41fcf7b208c721bd39",
@@ -2149,17 +2084,14 @@
           "validation": {
             "status": "functionally-validated",
             "evidence": [
-              "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence."
+              "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive."
             ]
           }
         }
       ],
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence.",
-        "decision": "Adopted MADD: 4 KiB 2206 -> 1633 ns/op (-25.98%, p<0.001, n=10); unsigned products and modulo 2^64 retained."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     },
     {
@@ -2208,8 +2140,8 @@
       "validation": {
         "status": "functionally-validated",
         "evidence": [
-          "Linux/arm64 on QEMU (-cpu max), Go 1.16.15 and Go 1.22.12: instantiated, cross-built, passed go vet -asmdecl and differential edge-case and fixed-seed tests. No target-hardware performance evidence.",
-          "2026-11-16 full review: Kunpeng 920 7280Z KVM, Go 1.26.11 / 1.22.12 / 1.16.15; normal instantiate, asmdecl, build/link and scoped differential/boundary/runtime tests passed. Evidence applies to source_sha256 only; project integration still requires validation."
+          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
         ],
         "source_sha256": {
           "asm": "3a43f2db26c84d635ac0199ffee7263d7572500ee44349394485f4fa611ed0e8",
@@ -2230,11 +2162,8 @@
         "V84"
       ],
       "performance_review": {
-        "environment": "Kunpeng 920 7280Z KVM; Go 1.26.11; SVE VL=256; CPUs 0/1; serial samples",
-        "kind": "microbenchmark",
-        "samples": 10,
-        "conclusion": "Representative measurements; no global-optimality or end-to-end claim. See references/kunpeng-920b-performance.md and external full-review evidence.",
-        "decision": "Retained original after two batch/tail candidates regressed key short inputs by more than 3%."
+        "evidence_id": "full-review-20261116",
+        "kind": "microbenchmark"
       }
     }
   ]

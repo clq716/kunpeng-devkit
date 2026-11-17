@@ -33,4 +33,6 @@ rsync -a -- "$BASELINE_ROOT/" "$PROJECT_ROOT/" || exit 1
 
 将原项目、原版快照、新版副本路径、快照标识及 `MIGRATION_BASE_REV` 写入 `$WORK_DIR/reports/source_changes.txt`，交给后续阶段与委托任务。阶段 5 的原版构建和 benchmark 使用从 `BASELINE_ROOT` 派生的测量副本。新版运行使用候选副本，需要注入临时用例或调整验证配置时再派生新版验证副本。记录实际被测版本及影响测量的差异。没有原版 arm64 基线时按性能参考只测新版。
 
+批量普通 Plan 9 转换可按[并行任务约定](plan9-parallel-migration.md)在 `WORK_DIR/tasks/<task_id>/` 准备任务独立副本和局部记录。中央候选副本、总日志和决策文件由主编排统一写入，任务不得共享可写源码或 Git 元数据；任务产物只合并到中央候选，不应用回原项目。
+
 阶段 6 从独立候选仓库相对 `MIGRATION_BASE_REV` 的差异导出 `$WORK_DIR/reports/migration.patch`。源码改动只以 patch 交付，报告记录范围与验证证据。副本、临时用例和构建产物留在工作目录。补丁校验仅在工作目录内的干净原版派生副本进行。
