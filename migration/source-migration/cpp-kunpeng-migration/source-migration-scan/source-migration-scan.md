@@ -77,10 +77,11 @@ options:
 | `scan` | `source-migration scan <REPORT_DIR> [--work-dir <DIR>]` | `<REPORT_DIR>`：4.1.3 生成的扫描报告目录；`--work-dir/-w <DIR>`：摘要和日志工作目录，未传时为 `./output` | 流式汇总 CSV 报告，生成 `<REPORT_DIR>/summary.txt` 和 `<DIR>/reports/devkit_summary.json`；无 CSV 或仅有 HTML 报告时返回退出码 2 |
 | `read-summary` | `source-migration read-summary <FIELD> [CATEGORY] [--work-dir <DIR>]` | `<FIELD>`：`rule_categories`、`categories`、`rule_detail_sample`、`all`、`has_rule`、`has`；`[CATEGORY]`：仅 `FIELD=has` 时传入类别名；`--work-dir/-w <DIR>`：摘要所在工作目录，未传时为 `./output` | 读取 JSON 摘要；`has_rule`/`has` 同时通过 stdout 和退出码表达判断结果 |
 | `install-ksl` | `source-migration install-ksl [--work-dir <DIR>]` | `--work-dir <DIR>`：工作目录，未传时为 `./output` | 下载、解压、安装并验证 KSL，stdout 输出 `KSL_INCLUDE=<路径>`、`KSL_LIB=<路径>`，并写入 `<DIR>/reports/ksl_path.txt` |
+| `install-kml` | `source-migration install-kml [--work-dir <DIR>]` | `--work-dir <DIR>`：工作目录，未传时为 `./output` | 下载、解压、安装并验证 BoostKit KML，stdout 输出 `KML_ROOT=<路径>`、`KML_INCLUDE=<路径>`、`KML_LIB=<路径>`，并写入 `<DIR>/reports/kml_path.txt` |
 
-命令参数的边界约定：`install-ksl` 不接受位置参数；`scan` 必须传入报告目录；`read-summary` 必须传入字段名，使用 `has` 时还必须传入类别名。`-w` 是 `scan`/`read-summary` 的 CLI 别名；`install-ksl` 使用 `--work-dir`。后续步骤不得绕过 `ai-migration` 去定位工具包内部脚本或用 `python3` 调用其内部实现。
+命令参数的边界约定：`install-ksl`/`install-kml` 不接受位置参数；`scan` 必须传入报告目录；`read-summary` 必须传入字段名，使用 `has` 时还必须传入类别名。`-w` 是 `scan`/`read-summary` 的 CLI 别名；`install-ksl`/`install-kml` 使用 `--work-dir`。后续步骤不得绕过 `ai-migration` 去定位工具包内部脚本或用 `python3` 调用其内部实现。
 
-退出码：`scan` 为 `0` 成功、`1` 环境校验、`2` 无 CSV 或仅有 HTML 报告、`3` 表头不兼容、`4` JSON 输出失败；`read-summary` 为 `0` 条件满足、`1` 参数/文件错误、`2` 字段无效、`11` 无 Rule、`12` 未找到类别、`13` 降级解析格式错误；`install-ksl` 为 `0` 成功、`1` 环境校验、`2` 下载失败/不完整、`3` 解压失败、`4` 未找到 RPM、`5` RPM 安装失败、`6` 安装验证失败、`7` 路径持久化失败。
+退出码：`scan` 为 `0` 成功、`1` 环境校验、`2` 无 CSV 或仅有 HTML 报告、`3` 表头不兼容、`4` JSON 输出失败；`read-summary` 为 `0` 条件满足、`1` 参数/文件错误、`2` 字段无效、`11` 无 Rule、`12` 未找到类别、`13` 降级解析格式错误；`install-ksl` 为 `0` 成功、`1` 环境校验、`2` 下载失败/不完整、`3` 解压失败、`4` 未找到 RPM、`5` RPM 安装失败、`6` 安装验证失败、`7` 路径持久化失败；`install-kml` 为 `0` 成功、`1` 环境校验、`2` 下载失败/不完整、`3` 解压失败、`4` 未找到 RPM、`5` RPM 安装失败、`6` 安装验证失败、`7` 路径持久化失败。
 
 ### 4.1.2 确认扫描参数
 
@@ -224,6 +225,8 @@ SCAN_RC=${PIPESTATUS[0]}
 > 3. 4.2.1（aarch64 全局编译选项）— 编译前必做基础配置
 > 4. 4.2.2 ~ 4.2.7 按 DevKit 扫描报告逐条处理源码问题（Rule 级别优先）
 
+> **规则检索总入口**：全部"头文件替换 + 编译选项替换"规则按「DevKit 扫描分类 × 用户决策（`AVX_STRATEGY`/`MKL_STRATEGY`）× 修改级别（Rule/Suggestion）」交叉索引，见 [references/header-compiler-option-rules.md](./references/header-compiler-option-rules.md)；命中规则类别后跳转对应锚点文档获取完整模板。
+
 ***
 
 ### 4.2.0-prelude 确定 AVX / MKL 替代策略
@@ -296,10 +299,10 @@ cat $WORK_DIR/reports/user_decisions.txt
 
 #### 4.2.0.2 读取安装路径
 
-脚本执行成功后，从 `$WORK_DIR/reports/ksl_path.txt` 读取后续编译选项所需的路径：
+命令执行成功后，从 `$WORK_DIR/reports/ksl_path.txt` 读取后续编译选项所需的路径：
 
 ```bash
-# 读取脚本持久化的安装路径
+# 读取命令持久化的安装路径
 source "$WORK_DIR/reports/ksl_path.txt"
 echo "KSL_INCLUDE=$KSL_INCLUDE"
 echo "KSL_LIB=$KSL_LIB"
@@ -463,21 +466,65 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 > - `MKL_STRATEGY=openblas`：使用开源 OpenBLAS
 > - `MKL_STRATEGY=disable`：整体禁用该模块
 >
-> KML 与 OpenBLAS 均实现了标准 CBLAS/LAPACK 接口，函数签名与 Intel MKL 完全相同，**只需切换链接库即可**，无需修改函数调用代码本身；差异在于安装包、头文件路径与链接库名。
+> KML 与 OpenBLAS 均实现了标准 CBLAS/LAPACK 接口，函数签名与 Intel MKL 完全相同，无需修改函数调用代码本身，仅切换头文件（KML 为 `kblas.h`，OpenBLAS 为 `cblas.h`）与链接库（KML 为 `-lkblas` / `-lklapack_full -lkblas -lkservice`）；差异在于安装包与安装路径。
 
 **问题定位**：报告给出了调用 MKL 函数的源文件路径和行号（如 `runtime_matmul_mkl.cc`、`mkl_matmul_op.cc`），以及 DevKit 的建议链接：
 - KML 软件包获取：`https://www.hikunpeng.com/document/detail/en/kunpengaccel/math-lib/devg-kml/kunpengaccel_kml_16_0004.html`
 - KML 迁移指南：`https://www.hikunpeng.com/document/detail/en/kunpengaccel/math-lib/migration/kunpengaccel_12_0001.html`
 - OpenBLAS 获取：`https://www.openblas.net` 或通过系统包管理器安装
 
-**详细修改案例（KML/OpenBLAS 安装命令、头文件引用修改、API 兼容函数表、Bazel/CMake/Make 链接模板、MKL 专有扩展接口处理）见** [references/mkl-migration.md](./references/mkl-migration.md)。本节仅给出执行摘要：
+**详细修改案例（KML/OpenBLAS 安装命令、头文件引用修改、API 兼容函数表、Bazel/CMake/Make 链接模板、MKL 专有扩展接口处理）见** [references/mkl-migration.md](./references/mkl-migration.md)。若报告涉及 BLAS/LAPACK 之外的数学库（VML/SPBLAS/FFT/SOLVER/PARDISO/SCALAPACK，或 FFTW/PETSc/MUMPs/HYPRE/OpenBLAS/LIBM），完整子库映射规则与迁移代码示例见 [references/kml/index.md](./references/kml/index.md)（按规则类型分级的知识库导航）。本节仅给出执行摘要：
 
-- **4.2.5.1 安装**：按 `MKL_STRATEGY` 二选一（`kml` → BoostKit KML 包；`openblas` → dnf/apt/源码安装）
-- **4.2.5.2 头文件**：用 `#if defined(__aarch64__)` 切换 `cblas.h`（KML/OpenBLAS）与 `mkl.h`（x86）
+- **4.2.5.1 安装**：按 `MKL_STRATEGY` 二选一（`kml` → 执行 `install-kml` 自动安装 BoostKit KML RPM，见下方 4.2.5.1 小节；`openblas` → dnf/apt/源码安装）
+- **4.2.5.2 头文件**：用 `#if defined(__aarch64__)` 切换 `kblas.h`（KML）/ `cblas.h`（OpenBLAS）与 `mkl.h`（x86）
 - **4.2.5.3 函数调用**：CBLAS/LAPACK 接口与 MKL 完全兼容，**无需改函数调用代码**，仅切换链接库
 - **4.2.5.4 构建系统**：按 `MKL_STRATEGY` 二选一修改 Bazel/CMake/Make 链接选项
-- **MKL 专有扩展**：`mkl_malloc` → `aligned_alloc`、`mkl_set_num_threads` → `omp_set_num_threads`
+- **MKL 专有扩展**：按白名单条目 description 处理（`mkl_malloc` → `aligned_alloc` 注意参数顺序相反；`mkl_set_num_threads` KML 无全局接口，BLAS 用 `BlasSetNumThreads` / SPBLAS 用 `kml_set_thread_num`）
 - **agent 工作流**：阅读 references → 按 `MKL_STRATEGY` 二选一应用 → 双架构编译验证
+
+#### 4.2.5.1 安装 KML（`MKL_STRATEGY=kml` 时）
+
+> **触发条件**（须同时满足）：
+> 1. DevKit 扫描报告中存在 `INVALID_CATEGORY` 类型的 **Rule** 级别条目（MKL 函数）
+> 2. **`MKL_STRATEGY=kml`**（用户在阶段 2 选择鲲鹏 KML 方案）
+>
+> `MKL_STRATEGY=openblas` 时按包管理器安装 OpenBLAS（见 [references/mkl-migration.md](./references/mkl-migration.md)），跳过本节；`disable` 时跳过 4.2.5 全节。
+
+通过 AI Migration Tool 的 KML 安装命令完成下载（主链路 OBS zip，兜底 oepkgs RPM）、解压、安装 RPM 及验证，命令封装了重试、完整性校验、RPM 工具自动选择（dnf > yum > rpm）和路径持久化逻辑：
+
+```bash
+"${AI_MIGRATION_DIR}/ai-migration" source-migration install-kml --work-dir "$WORK_DIR"
+```
+
+> **命令输出**：
+> - stdout 打印 `KML_ROOT=<路径>`、`KML_INCLUDE=<路径>` 与 `KML_LIB=<路径>`
+> - 路径同时写入 `$WORK_DIR/reports/kml_path.txt`，供 4.2.5.4 构建系统修改使用
+>
+> **命令退出码**：
+>
+> | 退出码 | 含义 |
+> |-------|------|
+> | 0 | 成功 |
+> | 1 | 参数/环境校验失败（`WORK_DIR` 未设置、缺少 `wget`/`unzip`/`find` 或 RPM 安装工具） |
+> | 2 | 下载失败或文件不完整（主+兜底链路重试后仍失败） |
+> | 3 | 解压失败（仅 zip 链路） |
+> | 4 | 解压后未找到 RPM 包 |
+> | 5 | RPM 安装失败 |
+> | 6 | 安装后验证失败（未找到 `kblas.h`/`klapack.h`/`libkblas.so`/`libklapack_full.so`） |
+> | 7 | 路径持久化写入失败 |
+>
+> 失败时按退出码定位问题：检查网络（2）、zip 完整性（3）、包结构（4）、RPM 依赖（5）、安装路径（6）、磁盘/权限（7）。
+
+命令执行成功后，从 `$WORK_DIR/reports/kml_path.txt` 读取后续编译选项所需的路径并导出：
+
+```bash
+# 读取命令持久化的安装路径
+source "$WORK_DIR/reports/kml_path.txt"
+export KML_ROOT KML_INCLUDE KML_LIB
+echo "KML_ROOT=$KML_ROOT KML_INCLUDE=$KML_INCLUDE KML_LIB=$KML_LIB"
+```
+
+> **默认安装路径**：BoostKit KML RPM 通常安装至 `/usr/local/kml/`（库在按线程模型分的子目录，微架构/线程变体选择见 [references/kml/build-linking.md](./references/kml/build-linking.md)）；oepkgs 兜底链路装入系统目录，此时 `KML_ROOT` 退化为 `/usr`，以 `kml_path.txt` 实际输出为准。
 
 ### 4.2.6 处理类型大小/字节序依赖（`type size` 类型）
 
@@ -572,7 +619,8 @@ git -C $PROJECT_ROOT diff --stat 2>/dev/null \
 - [ ] **4.2.1** `-mavx`/`-mavx2` 等不支持选项已从 aarch64 构建中移除（Rule 必须）
 - [ ] **4.2.2** 所有 `ATTRIBUTE` 类型问题（x86 专属头文件）已用架构宏保护，鲲鹏侧按 `AVX_STRATEGY` 引入 `avx2ki.h`（ksl）或 `arm_neon.h`（neon）
 - [ ] **4.2.3** 所有 `INTRINSICS`/`INTRINSICS_LIBRARY` 类型问题已处理（`AVX_STRATEGY=ksl` 用 avx2ki.h 兼容层；`AVX_STRATEGY=neon` 手写 NEON 实现；或架构宏隔离 + ARM 替代）
-- [ ] **4.2.5** 所有 `INVALID_CATEGORY` 类型问题（MKL 函数）已按 `MKL_STRATEGY` 替换：`kml` 替换为 KML 函数并链接 `-lkml_blas -lkml_lapack`；`openblas` 替换为 OpenBLAS 并链接 `-lopenblas`
+- [ ] **4.2.5** 所有 `INVALID_CATEGORY` 类型问题（MKL 函数）已按 `MKL_STRATEGY` 替换：`kml` 切换 `kblas.h` 并链接 `-lkblas`（含 LAPACK 时 `-lklapack_full -lkblas -lkservice`）；`openblas` 替换为 OpenBLAS 并链接 `-lopenblas`
+- [ ] **4.2.5.1** 若报告含 `INVALID_CATEGORY` 类型 Rule 条目且 `MKL_STRATEGY=kml`：`"${AI_MIGRATION_DIR}/ai-migration" source-migration install-kml --work-dir "$WORK_DIR"` 执行成功（exit 0），`$WORK_DIR/reports/kml_path.txt` 已生成且 `kblas.h`/`libkblas.so` 可访问；若 `MKL_STRATEGY=openblas` 或 `disable` 则跳过
 
 **Suggestion 级别（建议完成）：**
 

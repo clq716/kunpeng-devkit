@@ -164,7 +164,7 @@ grep -rn "MKL\|mkl\|Intel.*Math.*Kernel\|MKLROOT\|mkl_core\|mkl_intel_lp64" \
 
 **x86 专属编译标志（msse/mavx 等）注意**：`-msse/-msse2/-msse4.1/-msse4.2/-mavx/-mavx2/-mavx512f` 等标志会启用对应的 x86 intrinsic 函数（`_mm*` / `_mm256*` / `_mm512*`），ARM 平台不支持这些指令集。检测到后需生成待确认项，替代方案：使用鲲鹏加速库 KSL（提供 `avx2ki.h` 兼容层将 `_mm*` 映射到 NEON）替代，或手写 ARM NEON intrinsics（引入 `<arm_neon.h>`）替代，具体选择由阶段 3 用户决策决定。
 
-**MKL 注意**：Intel MKL 仅支持 x86，ARM 上不可用。检测到后需生成待确认项，替代方案：使用鲲鹏数学库 KML（`-lkblas`/`-lklapack`）替代 MKL，或使用开源 OpenBLAS（`-lopenblas`）替代，具体选择由阶段 3 用户决策决定。
+**MKL 注意**：Intel MKL 仅支持 x86，ARM 上不可用。检测到后需生成待确认项，替代方案：使用鲲鹏数学库 KML（`-lkblas`/`-lklapack_full`）替代 MKL，或使用开源 OpenBLAS（`-lopenblas`）替代，具体选择由阶段 3 用户决策决定。
 
 ---
 
@@ -241,7 +241,7 @@ grep -n "MKL\|mkl\|Intel.*Math.*Kernel\|MKLROOT\|mkl_core\|mkl_intel_lp64" \
 
 **x86 专属编译标志（msse/mavx 等）注意**：`-msse/-msse2/-msse4.1/-msse4.2/-mavx/-mavx2/-mavx512f` 等标志会启用对应的 x86 intrinsic 函数（`_mm*` / `_mm256*` / `_mm512*`），ARM 平台不支持这些指令集。检测到后需生成待确认项，替代方案：使用鲲鹏加速库 KSL（提供 `avx2ki.h` 兼容层将 `_mm*` 映射到 NEON）替代，或手写 ARM NEON intrinsics（引入 `<arm_neon.h>`）替代，具体选择由阶段 3 用户决策决定。
 
-**MKL 注意**：Intel MKL 仅支持 x86，ARM 上不可用。检测到后需生成待确认项，替代方案：使用鲲鹏数学库 KML（`-lkblas`/`-lklapack`）替代 MKL，或使用开源 OpenBLAS（`-lopenblas`）替代，具体选择由阶段 3 用户决策决定。
+**MKL 注意**：Intel MKL 仅支持 x86，ARM 上不可用。检测到后需生成待确认项，替代方案：使用鲲鹏数学库 KML（`-lkblas`/`-lklapack_full`）替代 MKL，或使用开源 OpenBLAS（`-lopenblas`）替代，具体选择由阶段 3 用户决策决定。
 ---
 
 ## 扫描 thirdparty 目录下的 BUILD 文件
@@ -458,7 +458,7 @@ cc_binary(
 
 **x86 专属编译标志（msse/mavx 等）注意**：`-msse/-msse2/-msse4.1/-msse4.2/-mavx/-mavx2/-mavx512f` 等标志会启用对应的 x86 intrinsic 函数（`_mm*` / `_mm256*` / `_mm512*`），ARM 平台不支持这些指令集。检测到后需生成待确认项，替代方案：使用鲲鹏加速库 KSL（提供 `avx2ki.h` 兼容层将 `_mm*` 映射到 NEON）替代，或手写 ARM NEON intrinsics（引入 `<arm_neon.h>`）替代，具体选择由阶段 3 用户决策决定。
 
-**MKL 注意**：Intel MKL 仅支持 x86，ARM 上不可用。检测到后需生成待确认项，替代方案：使用鲲鹏数学库 KML（`-lkblas`/`-lklapack`）替代 MKL，或使用开源 OpenBLAS（`-lopenblas`）替代，具体选择由阶段 3 用户决策决定。
+**MKL 注意**：Intel MKL 仅支持 x86，ARM 上不可用。检测到后需生成待确认项，替代方案：使用鲲鹏数学库 KML（`-lkblas`/`-lklapack_full`）替代 MKL，或使用开源 OpenBLAS（`-lopenblas`）替代，具体选择由阶段 3 用户决策决定。
 
 ---
 
@@ -561,7 +561,7 @@ if platform.machine() == 'x86_64':
 
 **x86 专属编译标志（msse/mavx 等）注意**：`-msse/-msse2/-msse4.1/-msse4.2/-mavx/-mavx2/-mavx512f` 等标志会启用对应的 x86 intrinsic 函数（`_mm*` / `_mm256*` / `_mm512*`），ARM 平台不支持这些指令集。检测到后需生成待确认项，替代方案：使用鲲鹏加速库 KSL（提供 `avx2ki.h` 兼容层将 `_mm*` 映射到 NEON）替代，或手写 ARM NEON intrinsics（引入 `<arm_neon.h>`）替代，具体选择由阶段 3 用户决策决定。
 
-**MKL 注意**：Intel MKL 仅支持 x86，ARM 上不可用。检测到后需生成待确认项，替代方案：使用鲲鹏数学库 KML（`-lkblas`/`-lklapack`）替代 MKL，或使用开源 OpenBLAS（`-lopenblas`）替代，具体选择由阶段 3 用户决策决定。
+**MKL 注意**：Intel MKL 仅支持 x86，ARM 上不可用。检测到后需生成待确认项，替代方案：使用鲲鹏数学库 KML（`-lkblas`/`-lklapack_full`）替代 MKL，或使用开源 OpenBLAS（`-lopenblas`）替代，具体选择由阶段 3 用户决策决定。
 
 ---
 
