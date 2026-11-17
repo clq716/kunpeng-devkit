@@ -1,0 +1,13 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+MOVD ZR, {{maximum}}
+MOVD ZR, {{index}}
+{{label}}_scan:
+    CMP {{n}}, {{index}}
+    BHS {{label}}_done
+    MOVWU ({{data}})({{index}}<<2), {{value}}
+    CMPW {{value}}, {{maximum}}
+    CSELW HS, {{maximum}}, {{value}}, {{maximum}}
+    ADD $1, {{index}}, {{index}}
+    B {{label}}_scan
+{{label}}_done:

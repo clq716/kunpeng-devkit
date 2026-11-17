@@ -94,6 +94,7 @@ _GO_OPENEULER_UNAVAILABLE = {
 _GPR = r"(?:[0-9]|1[0-7]|19|2[0-6])"
 _ZREG = r"(?:[0-9]|[12][0-9]|3[01])"
 _PREG = r"[0-7]"
+_UMAXV_WORD = rf"umaxv s(?P<out>{_ZREG}),\s*p(?P<p>{_PREG}),\s*z(?P<z>{_ZREG})\.s"
 _INLINE_FORMS = (
     (
         rf"whilelo p(?P<p>{_PREG})\.b,\s*x(?P<index>{_GPR}),\s*x(?P<limit>{_GPR})",
@@ -108,10 +109,22 @@ _INLINE_FORMS = (
         "ld1b {{z{z}.b}}, p{p}/z, [x{base}, x{index}]",
     ),
     (
+        rf"cmpeq p(?P<out>{_PREG})\.b,\s*p(?P<p>{_PREG})/z,\s*z(?P<left>{_ZREG})\.b,\s*z(?P<right>{_ZREG})\.b",
+        "ZCMPEQ Z{right}.B, Z{left}.B, P{p}.Z, P{out}.B",
+        "ZCMPEQ Z{right}.B, Z{left}.B, P{p}/Z, P{out}.B",
+        "cmpeq p{out}.b, p{p}/z, z{left}.b, z{right}.b",
+    ),
+    (
         rf"cmpne p(?P<out>{_PREG})\.b,\s*p(?P<p>{_PREG})/z,\s*z(?P<left>{_ZREG})\.b,\s*z(?P<right>{_ZREG})\.b",
         "ZCMPNE Z{right}.B, Z{left}.B, P{p}.Z, P{out}.B",
         "ZCMPNE Z{right}.B, Z{left}.B, P{p}/Z, P{out}.B",
         "cmpne p{out}.b, p{p}/z, z{left}.b, z{right}.b",
+    ),
+    (
+        rf"cmplt p(?P<out>{_PREG})\.b,\s*p(?P<p>{_PREG})/z,\s*z(?P<value>{_ZREG})\.b,\s*#0",
+        "ZCMPLT $0, Z{value}.B, P{p}.Z, P{out}.B",
+        "ZCMPLT $0, Z{value}.B, P{p}/Z, P{out}.B",
+        "cmplt p{out}.b, p{p}/z, z{value}.b, #0",
     ),
     (
         rf"ptest p(?P<p>{_PREG}),\s*p(?P<tested>{_PREG})\.b",
@@ -132,6 +145,30 @@ _INLINE_FORMS = (
         "cntp x{out}, p{p}, p{counted}.b",
     ),
     (
+        rf"dup z(?P<out>{_ZREG})\.b,\s*w(?P<value>{_GPR})",
+        "ZDUPW R{value}, Z{out}.B",
+        "ZDUP R{value}, Z{out}.B",
+        "dup z{out}.b, w{value}",
+    ),
+    (
+        rf"dup z(?P<out>{_ZREG})\.d,\s*x(?P<value>{_GPR})",
+        "ZDUP R{value}, Z{out}.D",
+        "ZDUP R{value}, Z{out}.D",
+        "dup z{out}.d, x{value}",
+    ),
+    (
+        rf"fadd z(?P<out>{_ZREG})\.d,\s*p(?P<p>{_PREG})/m,\s*z(?P=out)\.d,\s*z(?P<right>{_ZREG})\.d",
+        "ZFADD Z{right}.D, Z{out}.D, P{p}.M, Z{out}.D",
+        "ZFADD Z{right}.D, Z{out}.D, P{p}/M, Z{out}.D",
+        "fadd z{out}.d, p{p}/m, z{out}.d, z{right}.d",
+    ),
+    (
+        rf"fmul z(?P<out>{_ZREG})\.d,\s*p(?P<p>{_PREG})/m,\s*z(?P=out)\.d,\s*z(?P<right>{_ZREG})\.d",
+        "ZFMUL Z{right}.D, Z{out}.D, P{p}.M, Z{out}.D",
+        "ZFMUL Z{right}.D, Z{out}.D, P{p}/M, Z{out}.D",
+        "fmul z{out}.d, p{p}/m, z{out}.d, z{right}.d",
+    ),
+    (
         rf"eor z(?P<out>{_ZREG})\.d,\s*z(?P<left>{_ZREG})\.d,\s*z(?P<right>{_ZREG})\.d",
         "ZEOR Z{right}.D, Z{left}.D, Z{out}.D",
         "ZEOR Z{right}.D, Z{left}.D, Z{out}.D",
@@ -144,10 +181,30 @@ _INLINE_FORMS = (
         "st1b {{z{z}.b}}, p{p}, [x{base}, x{index}]",
     ),
     (
+        rf"st1d \{{\s*z(?P<z>{_ZREG})\.d\s*\}},\s*p(?P<p>{_PREG}),\s*"
+        rf"\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR}),\s*lsl #3\]",
+        "ZST1D [Z{z}.D], P{p}, (R{index}<<3)(R{base})",
+        "ZST1D [Z{z}.D], P{p}, (R{base})(R{index}<<3)",
+        "st1d {{z{z}.d}}, p{p}, [x{base}, x{index}, lsl #3]",
+    ),
+    (
         rf"whilelo p(?P<p>{_PREG})\.d,\s*x(?P<index>{_GPR}),\s*x(?P<limit>{_GPR})",
         "PWHILELO R{limit}, R{index}, P{p}.D",
         "WHILELO R{limit}, R{index}, P{p}.D",
         "whilelo p{p}.d, x{index}, x{limit}",
+    ),
+    (
+        rf"whilelo p(?P<p>{_PREG})\.s,\s*x(?P<index>{_GPR}),\s*x(?P<limit>{_GPR})",
+        "PWHILELO R{limit}, R{index}, P{p}.S",
+        "WHILELO R{limit}, R{index}, P{p}.S",
+        "whilelo p{p}.s, x{index}, x{limit}",
+    ),
+    (
+        rf"ld1w \{{\s*z(?P<z>{_ZREG})\.s\s*\}},\s*p(?P<p>{_PREG})/z,\s*"
+        rf"\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR}),\s*lsl #2\]",
+        "ZLD1W (R{index}<<2)(R{base}), P{p}.Z, [Z{z}.S]",
+        "ZLD1W (R{base})(R{index}<<2), P{p}/Z, [Z{z}.S]",
+        "ld1w {{z{z}.s}}, p{p}/z, [x{base}, x{index}, lsl #2]",
     ),
     (
         rf"ld1d \{{\s*z(?P<z>{_ZREG})\.d\s*\}},\s*p(?P<p>{_PREG})/z,\s*"
@@ -168,6 +225,18 @@ _INLINE_FORMS = (
         "ZINCD R{index}",
         "incd x{index}",
     ),
+    (
+        rf"incw x(?P<index>{_GPR})",
+        "ADDPL $2, R{index}, R{index}",
+        "ZINCW R{index}",
+        "incw x{index}",
+    ),
+    (
+        _UMAXV_WORD,
+        "ZUMAXVS Z{z}.S, P{p}, V{out}",
+        None,
+        "umaxv s{out}, p{p}, z{z}.s",
+    ),
 )
 
 
@@ -178,10 +247,14 @@ def lower_inline_form(key, dialect):
         if match:
             operands = match.groupdict()
             spelling = upstream if dialect == "go-simd" else openeuler
+            if spelling is None:
+                return None
             if dialect == "go-simd" and key.startswith("incb "):
                 reference = "addvl x{index}, x{index}, #1"
             elif dialect == "go-simd" and key.startswith("incd "):
                 reference = "addpl x{index}, x{index}, #1"
+            elif dialect == "go-simd" and key.startswith("incw "):
+                reference = "addpl x{index}, x{index}, #2"
             return spelling.format(**operands), reference.format(**operands), None
     return None
 
@@ -213,6 +286,8 @@ def unsupported_sve_form(instruction, dialect):
     """Return a probe spelling for a required form absent from the dialect."""
     key = " ".join(instruction.lower().split())
     if dialect == "go-openeuler":
+        if match := re.fullmatch(_UMAXV_WORD, key):
+            return "ZUMAXV Z{z}.S, P{p}, V{out}".format(**match.groupdict())
         return _GO_OPENEULER_UNAVAILABLE.get(key)
     if dialect == "go-simd" and key == "ptrue p0.d":
         # Go 1.27's PPTRUE form takes a predicate-as-counter (PN), which

@@ -73,8 +73,10 @@ def load_catalog(root):
             suffix = {"gpr": "_x", "vector": "_z", "predicate": "_p"}.get(spec["type"])
             if suffix:
                 allowed.add(name + suffix)
+            if spec["type"] == "gpr":
+                allowed.add(name + "_w")
             if spec["type"] == "vector":
-                allowed.add(name + "_d")
+                allowed.update((name + "_d", name + "_f", name + "_s"))
         if set(entry["inputs"] + entry["outputs"] + entry["clobbers"]) - set(params):
             fail("Unknown input/output/clobber parameter for " + identifier)
         conditions = entry.get("conditions")
@@ -147,9 +149,12 @@ def expand_block(root, entry, instance):
         value = values[name]
         if spec["type"] == "gpr":
             values[name + "_x"] = "x" + value[1:]
+            values[name + "_w"] = "w" + value[1:]
         elif spec["type"] == "vector":
             values[name + "_z"] = "z" + value[1:]
             values[name + "_d"] = "d" + value[1:]
+            values[name + "_s"] = "s" + value[1:]
+            values[name + "_f"] = "F" + value[1:]
         elif spec["type"] == "predicate":
             values[name + "_p"] = value.lower()
     source = backend.asset_path(root, entry["file"]).read_text(encoding="utf-8")
