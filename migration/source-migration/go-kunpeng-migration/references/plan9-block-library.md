@@ -1,6 +1,6 @@
 # 普通 Plan 9 指令规则与代码块
 
-阶段 4 完成 DevKit 扫描后，整函数模板未命中时使用本参考。模型分析完整函数的控制流、Go ABI、寄存器与 flags 依赖、字段布局及访存边界，再选择能够满足局部契约的片段。外部调用、非叶函数及未覆盖形式继续按 [完整函数迁移参考](../source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md) 处理。来源属于 Native 的生成物继续使用 `asm2arm_tool`。
+阶段 4 完成 DevKit 扫描后，对整函数模板未覆盖或可独立优化的区域使用本参考。模型分析完整函数的控制流、Go ABI、寄存器与 flags 依赖、字段布局及访存边界，再选择能够满足局部契约的片段。外部调用、非叶函数及未覆盖形式继续按 [完整函数迁移参考](../source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md) 处理。来源属于 Native 的生成物继续使用 `asm2arm_tool`。
 
 ## 检索和契约
 
