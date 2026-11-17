@@ -8,8 +8,10 @@ from plan9_block_facts import GPR, operand
 
 VECTOR_REGISTER = re.compile(r"[XYZ](?:[0-9]|[12][0-9]|3[01])\Z")
 VECTOR_INDEX = re.compile(r"\([XYZ](?:[0-9]|[12][0-9]|3[01])\*[1248]\)")
+MASK_REGISTER = re.compile(r"K[0-7]\Z")
 VECTOR_MOVES = {"MOVOU", "MOVO", "VMOVDQU", "VMOVDQU8", "VMOVDQU16", "VMOVDQU32", "VMOVDQU64",
                 "VMOVDQA", "VMOVDQA32", "VMOVDQA64"}
+FULL_ZMM_LOADS = {"VMOVDQU8", "VMOVDQU16", "VMOVDQU32", "VMOVDQU64", "VMOVDQA32", "VMOVDQA64"}
 FIRST_SET = {"BSFL", "BSFQ", "TZCNTL", "TZCNTQ"}
 BYTE_EQUAL = {"PCMPEQB", "VPCMPEQB"}
 BYTE_MASK = {"PMOVMSKB", "VPMOVMSKB"}
@@ -41,13 +43,17 @@ def region(role, items):
 
 def paired_loads(items, compare):
     args = operands(compare)
-    if len(args) not in (2, 3):
+    if compare["op"] == "VPCMPB" and len(args) == 4:
+        inputs, moves = args[1:3], FULL_ZMM_LOADS
+    elif len(args) in (2, 3):
+        inputs, moves = args[:2], VECTOR_MOVES
+    else:
         return None
     loads = []
     registers = set()
     for item in items:
         args_load = operands(item)
-        if opcode(item) not in VECTOR_MOVES or len(args_load) != 2 or args_load[1] not in args[:2]:
+        if item["op"] not in moves or len(args_load) != 2 or args_load[1] not in inputs:
             return None
         source = operand(args_load[0])
         if source["kind"] != "mem":
@@ -82,7 +88,33 @@ def loop_bound(loop, blocks, outgoing, cursor, width):
     return None
 
 
+def predicate_mismatch(compare, test):
+    """Recognize an unmasked ZMM byte not-equal comparison and its zero test."""
+    if compare["op"] != "VPCMPB" or test["op"] != "KTESTQ":
+        return None
+    args = operands(compare)
+    if len(args) != 4 or operand(args[0]).get("value") != 4:
+        return None
+    left, right, mask = args[1:]
+    if (left == right or not all(arg.startswith("Z") and VECTOR_REGISTER.fullmatch(arg) for arg in (left, right))
+            or not MASK_REGISTER.fullmatch(mask) or operands(test) != (mask, mask)):
+        return None
+    return (left, right), mask
+
+
+def predicate_mask_transfer(item, mask):
+    args = operands(item)
+    if item["op"] == "KMOVQ" and len(args) == 2 and args[0] == mask and GPR.fullmatch(args[1]):
+        return args[1]
+    return None
+
+
 def compare_mask(instructions):
+    if len(instructions) >= 5:
+        compare, test, branch = instructions[-3:]
+        predicate = predicate_mismatch(compare, test)
+        if predicate and branch["op"] in {"JNE", "JNZ"}:
+            return (compare, test, branch), predicate[1], 64
     if len(instructions) < 6:
         return None
     compare, mask, test, branch = instructions[-4:]
@@ -116,12 +148,23 @@ def vector_prefix_proposals(function, blocks, outgoing):
         if len(targets) != 1:
             continue
         mismatch = blocks[targets[0]]
-        if not mismatch["instructions"]:
+        bit_items = mismatch["instructions"]
+        if not bit_items:
             continue
-        bit_scan, *remainder = mismatch["instructions"]
-        if opcode(bit_scan) not in FIRST_SET or operands(bit_scan)[:1] != (bits,):
+        if width == 64:
+            register = predicate_mask_transfer(bit_items[0], bits)
+            if not register or len(bit_items) < 2:
+                continue
+            bit_evidence = bit_items[:2]
+            scan_register, scan_opcodes = register, {"BSFQ", "TZCNTQ"}
+        else:
+            bit_evidence = bit_items[:1]
+            scan_register, scan_opcodes = bits, FIRST_SET
+        bit_scan = bit_evidence[-1]
+        if opcode(bit_scan) not in scan_opcodes or operands(bit_scan)[:1] != (scan_register,):
             continue
-        loaded = paired_loads(instructions[-6:-4], mask_items[0])
+        first = -(len(mask_items) + 2)
+        loaded = paired_loads(instructions[first:first + 2], mask_items[0])
         if loaded is None:
             continue
         loads, cursor = loaded
@@ -133,11 +176,11 @@ def vector_prefix_proposals(function, blocks, outgoing):
         if guard is None:
             continue
         compare_items = [(identifier, item) for item in (*loads, *mask_items)] + guard
-        mismatch_items = [(mismatch["id"], item) for item in (bit_scan, *remainder)]
+        mismatch_items = [(mismatch["id"], item) for item in bit_items]
         proposals.append({
             "pattern": "bounded-first-difference",
             "regions": [region("vector-compare-loop", compare_items), region("mismatch-index", mismatch_items)],
-            "evidence": evidence(compare_items + [(mismatch["id"], bit_scan)]),
+            "evidence": evidence(compare_items + [(mismatch["id"], item) for item in bit_evidence]),
             "unresolved": [
                 "Prove both readable ranges, the loop bound, any already matched prefix, and all tail exits.",
                 "Check that the bit mask and flags die at the region boundary or can be reconstructed.",
@@ -378,6 +421,11 @@ def lookup_proposals(function, blocks, outgoing):
 
 def discover_regions(cfg, scope):
     """Return review leads only, without claiming a match or candidate eligibility."""
+    from plan9_last_byte_proof import discover_last_byte_regions
+    from plan9_printable_proof import discover_printable_regions
+    from plan9_signed_max_proof import discover_signed_max_regions
+    from plan9_word_prefix_proof import discover_word_prefix_regions
+
     proposals = []
     digests = cfg.get("source_sha256", {})
     for function in scope["functions"]:
@@ -390,11 +438,15 @@ def discover_regions(cfg, scope):
                 outgoing[edge["from"]].append(edge)
         source = {"file": function["file"], "sha256": digests.get(function["file"]), "goarch": function["goarch"]}
         candidates = {}
-        for detector in (vector_prefix_proposals, scalar_prefix_proposals, lookup_proposals):
-            for candidate in detector(function, blocks, outgoing):
-                first_block = candidate["regions"][0]["blocks"][0]
-                proposal_id = f"{candidate['pattern']}:{first_block}"
-                candidates.setdefault(proposal_id, candidate)
+        discovered = [proposal for detector in (vector_prefix_proposals, scalar_prefix_proposals, lookup_proposals)
+                      for proposal in detector(function, blocks, outgoing)]
+        for detector in (discover_printable_regions, discover_last_byte_regions, discover_signed_max_regions,
+                         discover_word_prefix_regions):
+            discovered.extend(detector(function))
+        for candidate in discovered:
+            first_block = candidate["regions"][0]["blocks"][0]
+            proposal_id = f"{candidate['pattern']}:{first_block}"
+            candidates.setdefault(proposal_id, candidate)
         for proposal_id, candidate in candidates.items():
             proposals.append({"id": proposal_id, "function_id": function["id"],
                               "source": source, "status": "needs-review", **candidate})

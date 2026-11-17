@@ -191,6 +191,49 @@ def check_route(route):
         raise Plan9Error("Native/Loader inputs must use asm2arm_tool; this helper only accepts the Plan 9 route", "native_route_not_supported")
 
 
+# Catalog signatures use simple Go value types. Keep unhandled forms on the
+# existing textual search path (functions, maps with compound types, etc.).
+GO_TYPE = r"(?:\*|\[\d*\])*(?:[^\W\d]\w*\.)?[^\W\d]\w*"
+GO_PARAM = re.compile(rf"(?:(?P<name>[^\W\d]\w*)\s+)?(?P<type>{GO_TYPE})")
+GO_TYPE_ALIASES = {"byte": "uint8", "rune": "int32"}
+
+
+def signature_types(fields):
+    named = False
+    pending = []
+    types = []
+    for field in fields.split(","):
+        if not field.strip():
+            continue
+        match = GO_PARAM.fullmatch(field.strip())
+        if not match:
+            return None
+        name, kind = match.group("name", "type")
+        if name:
+            named = True
+        kind = re.sub(r"(?<![.\w])(?:byte|rune)$", lambda alias: GO_TYPE_ALIASES[alias[0]], kind)
+        if name:
+            types.extend([kind] * (len(pending) + 1))
+            pending.clear()
+        else:
+            pending.append(kind)
+    if named:
+        return tuple(types) if not pending else None
+    return tuple(pending)
+
+
+def signature_shape(signature):
+    match = re.fullmatch(
+        rf"func\s+(?:[^\W\d]\w*|\{{\{{FUNCTION\}}\}})\s*\(([^()]*)\)\s*(?:\(([^()]*)\)|({GO_TYPE}))?",
+        signature.strip(),
+    )
+    if not match:
+        return None
+    parameters = signature_types(match[1])
+    results = signature_types(match[2] or match[3] or "")
+    return (parameters, results) if parameters is not None and results is not None else None
+
+
 def compatible(item, args):
     version = getattr(args, "go_version", None)
     if version:
@@ -212,7 +255,12 @@ def compatible(item, args):
     signature = getattr(args, "signature", None)
     if signature:
         declaration = re.sub(r"^\s*func\s+[^\W\d]\w*\s*(?=\()", "func {{FUNCTION}}", signature, count=1)
-        if re.sub(r"\s+", "", declaration).lower() not in re.sub(r"\s+", "", item["signature"]).lower():
+        shape = signature_shape(declaration)
+        template_shape = signature_shape(item["signature"])
+        if shape is not None and template_shape is not None:
+            if shape != template_shape:
+                return False
+        elif re.sub(r"\s+", "", declaration).lower() not in re.sub(r"\s+", "", item["signature"]).lower():
             return False
     return True
 

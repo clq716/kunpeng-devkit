@@ -5178,6 +5178,1505 @@
           "dependency": "independent-entries"
         }
       }
+    },
+    {
+      "id": "u8-indexed-u32-lookup-scalar",
+      "kind": "block",
+      "semantic": "ordered byte-indexed lookup of unsigned 32-bit entries from a 256-entry table",
+      "keywords": [
+        "u8",
+        "byte",
+        "uint32",
+        "indexed",
+        "lookup",
+        "table",
+        "gather",
+        "huffman"
+      ],
+      "corpus_ids": [
+        "V34"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "table": {
+          "type": "gpr"
+        },
+        "indices": {
+          "type": "gpr"
+        },
+        "dst": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "value": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "table",
+        "indices",
+        "dst",
+        "n"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "value"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounds": "n is a nonnegative Go length. indices names n readable bytes, and dst names n contiguous writable uint32 elements.",
+        "table_contract": "The read-only table has exactly 256 readable uint32 entries. Indices are unsigned bytes, so every index is in range.",
+        "scratch_disjoint": "dst[0:n] does not overlap any table entry or index byte. The two read-only inputs may alias.",
+        "ordinary_access": "Inputs and output scratch use ordinary, nonconcurrent memory. Only completed ordered entries are observable. Source lane masks, fault progress, and partial store order must be dead."
+      },
+      "distinct": [
+        [
+          "table",
+          "indices",
+          "dst",
+          "n",
+          "index",
+          "value"
+        ]
+      ],
+      "memory_effects": [
+        "Reads indices[0:n] and one uint32 table entry for each active index, with no memory accesses when n is zero.",
+        "Writes only dst[0:n], with dst[i] equal to table[indices[i]] in source order."
+      ],
+      "file": "u8-indexed-u32-lookup-scalar.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Composed, linked for Linux/arm64, and checked with go vet -asmdecl using Go 1.16.15, openEuler Go 1.24.6, and Go 1.27.4.",
+          "QEMU 10.2.1 differential against an independent Go lookup passed for empty input, guard-page boundaries, indices 0 and 255, duplicate indices, and seeded inputs. Target performance pending."
+        ]
+      },
+      "region_match": {
+        "family": "u8-indexed-u32-lookup",
+        "isa": "scalar",
+        "required": {
+          "operation": "u8-indexed-lookup",
+          "element_bits": 32,
+          "index_bits": 8,
+          "index_type": "unsigned",
+          "table_entries": 256,
+          "access": "indexed-reads-contiguous-writes",
+          "alias": "disjoint-scratch",
+          "effects": "ordinary-memory",
+          "result": "ordered-table-entries",
+          "dependency": "independent-entries"
+        }
+      }
+    },
+    {
+      "id": "u8-indexed-u32-lookup-sve",
+      "kind": "block",
+      "semantic": "ordered byte-indexed lookup of unsigned 32-bit entries from a 256-entry table with SVE",
+      "keywords": [
+        "u8",
+        "byte",
+        "uint32",
+        "indexed",
+        "lookup",
+        "table",
+        "gather",
+        "huffman",
+        "sve"
+      ],
+      "corpus_ids": [
+        "V34"
+      ],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "table": {
+          "type": "gpr"
+        },
+        "indices": {
+          "type": "gpr"
+        },
+        "dst": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "index_vector": {
+          "type": "vector"
+        },
+        "value_vector": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "table",
+        "indices",
+        "dst",
+        "n"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "index_vector",
+        "value_vector",
+        "active"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounds": "n is a nonnegative Go length. indices names n readable bytes, and dst names n contiguous writable uint32 elements.",
+        "table_contract": "The read-only table has exactly 256 readable uint32 entries. Indices are unsigned bytes, so every index is in range.",
+        "scratch_disjoint": "dst[0:n] does not overlap any table entry or index byte. The two read-only inputs may alias.",
+        "ordinary_access": "Inputs and output scratch use ordinary, nonconcurrent memory. Only completed ordered entries are observable. Source lane masks, fault progress, and partial store order must be dead.",
+        "isa_available": "Entry dispatch establishes SVE availability. The block uses the executing thread's current vector length."
+      },
+      "distinct": [
+        [
+          "table",
+          "indices",
+          "dst",
+          "n",
+          "index"
+        ],
+        [
+          "index_vector",
+          "value_vector"
+        ]
+      ],
+      "memory_effects": [
+        "Reads indices[0:n] and one uint32 table entry for each active index, with no memory accesses when n is zero.",
+        "Writes only dst[0:n], with dst[i] equal to table[indices[i]] in source order."
+      ],
+      "file": "u8-indexed-u32-lookup-sve.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Go 1.16.15 and openEuler Go 1.24.6 native probing selected authorized WORD. Go 1.27.4 with GOEXPERIMENT=simd matched five native instructions against independent Clang encodings.",
+          "All three toolchains passed Linux/arm64 linking, go vet -asmdecl, and QEMU 10.2.1 differential at measured 128-, 256-, and 512-bit vector lengths, including empty input, guard pages, indices 0 and 255, duplicate indices, and seeded tails. Target performance pending."
+        ]
+      },
+      "region_match": {
+        "family": "u8-indexed-u32-lookup",
+        "isa": "sve",
+        "required": {
+          "operation": "u8-indexed-lookup",
+          "element_bits": 32,
+          "index_bits": 8,
+          "index_type": "unsigned",
+          "table_entries": 256,
+          "access": "indexed-reads-contiguous-writes",
+          "alias": "disjoint-scratch",
+          "effects": "ordinary-memory",
+          "result": "ordered-table-entries",
+          "dependency": "independent-entries"
+        }
+      }
+    },
+    {
+      "id": "i32-max-scalar",
+      "kind": "block",
+      "semantic": "bounded signed 32-bit maximum reduction scalar",
+      "keywords": [
+        "max",
+        "maximum",
+        "reduction",
+        "i32",
+        "int32",
+        "signed",
+        "scalar"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "maximum": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "value": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n"
+      ],
+      "outputs": [
+        "maximum"
+      ],
+      "clobbers": [
+        "index",
+        "value"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bound": "data names n contiguous readable ordinary int32 values; n is a nonnegative Go length and all n*4 bytes are addressable.",
+        "live_state": "Only the maximum result is live; no source cursor, lane mask, partial reduction, or flags escape.",
+        "signed_contract": "The result is the largest signed int32 value, or zero when n is zero. The result is sign-extended to 64 bits."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "maximum",
+          "index",
+          "value"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only data[0:n], does not read any data when n=0, and performs no writes."
+      ],
+      "file": "i32-max-scalar.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Composed Linux/arm64 assembly, built and linked test binaries, and passed go vet -asmdecl using Go 1.26.10 and Go 1.27.0 (GOEXPERIMENT=simd).",
+          "QEMU 10.2.1 matched 4,114 guard-page differential cases per CPU configuration, including signed order, all-negative, INT32_MIN, signed extension, vector tails and empty input. Measured no-SVE fallback and 128/256/512-bit SVE on the current test thread.",
+          "Composed and passed the same Linux/arm64 build, asmdecl and QEMU matrix using Go 1.16.15.",
+          "920B runtime throughput has not been measured for this block.",
+          "Cortex Parquet 0.30.1 overlay passed Go 1.27.0 compose, build/link, asmdecl and 4,114 guarded cases per QEMU CPU configuration through original int32Page.max and maxInt32 entry against original pure-Go reference. Dispatch selected NEON without SVE, and SVE at observed 128/256/512-bit vectors."
+        ],
+        "artifact_sha256": {
+          "signed_max_arm64_test.go": "7465f432b2d07aa0d720c4a10f89ae274b77ec119c636782da15e79df1d62a02",
+          "recipe.json": "e5f5e292910ce3c78dfc4320210eed00bf53bd720d59ca028d38a76ac23867c9",
+          "catalog-validate.log": "593263ae32d742f80a494e82d3d7fc82bce226c58c44d63f26e1c2fe0b94f7c8",
+          "catalog/i32-max-scalar.s.tmpl": "fa46dfdbb9f36746d68622425a5bb5dc411848470a8caaaf72924f8eea45e019",
+          "host116-compose.log": "e6659a79674b010650336946405c0fd87f8639bb6034f4be673aec3e5e8ac438",
+          "host116/version.log": "9136206ab0783e4fdfb8a4f3a39289f5447c2742111b4f06e8ff3969bd6d7171",
+          "host116/i32max_plan9_manifest.json": "c0e13eedf0bc677a0173065366ef64d071ce22c310441e2926c391934adc7c41",
+          "host116/asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host116/build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host116/qemu-vl-0.log": "f6a048bf94f8659a045ddc18448107a7cf2d5d817b05fccf1dcb437061b242d5",
+          "host116/qemu-vl-16.log": "9bd8396bba916f3d1d51fbcf7c8f5c085bc0950a6516ac0e44d536d95cff3776",
+          "host116/qemu-vl-32.log": "537e97a81076d0a03ec49a9e59f45f595521127e45bec48b1184c8b9c53fa935",
+          "host116/qemu-vl-64.log": "0a3a34539f239e6d9a28dba5a9d8836d99045e31d6cf10d744ff7638dc80a3b5",
+          "host126-compose.log": "c30d7ca94ba3953f65c0e0d29cedbae93d36c81b2713e87caa5ecf468cc4af41",
+          "host126/version.log": "4e0b213cba780f63b02f3ab9001ee61e4101d254e0af1a8205574c19dad0f93b",
+          "host126/i32max_plan9_manifest.json": "f748b14c67d0c510aeadcc43b2b68c3eabd34bde4360e7b40946bbead7773149",
+          "host126/asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host126/build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host126/qemu-vl-0.log": "f6a048bf94f8659a045ddc18448107a7cf2d5d817b05fccf1dcb437061b242d5",
+          "host126/qemu-vl-16.log": "9bd8396bba916f3d1d51fbcf7c8f5c085bc0950a6516ac0e44d536d95cff3776",
+          "host126/qemu-vl-32.log": "537e97a81076d0a03ec49a9e59f45f595521127e45bec48b1184c8b9c53fa935",
+          "host126/qemu-vl-64.log": "0a3a34539f239e6d9a28dba5a9d8836d99045e31d6cf10d744ff7638dc80a3b5",
+          "host127-compose.log": "43657913d636f2a2c9c7d59bac60b9bc201e91ac67f0c04683b665071dd11075",
+          "host127/version.log": "76227025cc0bc2be7067aa45d11e09cacfd49c58f498f4c2e4f6a9872a607bf9",
+          "host127/i32max_plan9_manifest.json": "26aa1c7de2c95fb9f1928980a580bd8a6ef078cdc4f493aff1efee95f329f1d8",
+          "host127/asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host127/build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host127/qemu-vl-0.log": "f6a048bf94f8659a045ddc18448107a7cf2d5d817b05fccf1dcb437061b242d5",
+          "host127/qemu-vl-16.log": "9bd8396bba916f3d1d51fbcf7c8f5c085bc0950a6516ac0e44d536d95cff3776",
+          "host127/qemu-vl-32.log": "537e97a81076d0a03ec49a9e59f45f595521127e45bec48b1184c8b9c53fa935",
+          "host127/qemu-vl-64.log": "0a3a34539f239e6d9a28dba5a9d8836d99045e31d6cf10d744ff7638dc80a3b5"
+        },
+        "cortex_overlay_artifact_sha256": {
+          "cortex-recipe.json": "db96cec352b006647ff9e04661c53e259dd71fb9431ee16e6dcdfe7347f87189",
+          "cortex/overlay.json": "79b6615e9e5c82312882b3c4fa7c50124b544baa3835fe3392cc537031a99a77",
+          "cortex/plan9i32max_arm64_test.go": "d61814395c5a4b685947087dbfe733d07b3e71ab82633cde82cc5ca7bc2ca6b3",
+          "cortex/plan9i32max_plan9_manifest.json": "76e9beb32ed93bd38055a034f34e5b24bb19e6a88494d521fbf6e9377c30d94c",
+          "cortex/compose.log": "af8a21aa6c818ced5bcfb96e33de7bb9fb609cdf5d5e219c6298cdc85736da96",
+          "cortex/asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "cortex/build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "cortex/qemu-vl-0.log": "02a96b623d4a31c160d676d88beec401e8a3553a2079e48377b78f7eb9bcb18a",
+          "cortex/qemu-vl-16.log": "41e2f32ef1ceb7e6db13ce23e679bcddb7d50ddea98e51c38dec3483045bccce",
+          "cortex/qemu-vl-32.log": "280ba11f223a5c2cda50878b125a82cb896bcb9b3ed89a5944d7330ed9bd6b00",
+          "cortex/qemu-vl-64.log": "2bfe96ead00d13300ebc2b8b33f241b830df2bcfb5e0db6c0edfa4cc21350ab6"
+        },
+        "source_sha256": {
+          "asm": "fa46dfdbb9f36746d68622425a5bb5dc411848470a8caaaf72924f8eea45e019"
+        }
+      },
+      "region_match": {
+        "family": "i32-max",
+        "isa": "scalar",
+        "required": {
+          "operation": "signed-max",
+          "element_bits": 32,
+          "element_type": "signed",
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "result": "signed-maximum-or-zero",
+          "dependency": "associative-reduction"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "loki",
+          "revision": "9f85d4c3e608488d2e122a0e0167241948ad4894",
+          "file": "vendor/github.com/parquet-go/parquet-go/page_max_amd64.s",
+          "sha256": "9d045bbd7eafda2d6a31c926780a58dc0b8c8434170abf6974b754197eca462d",
+          "symbol": "maxInt32",
+          "lines": [
+            5,
+            65
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "reviewed_checkout_sha256": "5f589e54820eaabf21cc4db329eaffa6116fb55abfadc4a919110c16f0120f5f",
+          "license": "Apache-2.0",
+          "license_sha256": "6720c58d56926778b4656eb72c446ef65e8a416e2d2af498c8caaab24a02c8e9"
+        },
+        {
+          "project": "cortex",
+          "revision": "10fb546fde68ac74c84251b2138842d5e1c416bb",
+          "file": "vendor/github.com/parquet-go/parquet-go/page_max_amd64.s",
+          "sha256": "9d045bbd7eafda2d6a31c926780a58dc0b8c8434170abf6974b754197eca462d",
+          "symbol": "maxInt32",
+          "lines": [
+            5,
+            65
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "reviewed_checkout_sha256": "5f589e54820eaabf21cc4db329eaffa6116fb55abfadc4a919110c16f0120f5f",
+          "license": "Apache-2.0",
+          "license_sha256": "6720c58d56926778b4656eb72c446ef65e8a416e2d2af498c8caaab24a02c8e9"
+        }
+      ]
+    },
+    {
+      "id": "i32-max-neon",
+      "kind": "block",
+      "semantic": "bounded signed 32-bit maximum reduction neon",
+      "keywords": [
+        "max",
+        "maximum",
+        "reduction",
+        "i32",
+        "int32",
+        "signed",
+        "neon"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.26",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "maximum": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "value": {
+          "type": "gpr"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "partial": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        },
+        "sign": {
+          "type": "vector"
+        }
+      },
+      "inputs": [
+        "data",
+        "n"
+      ],
+      "outputs": [
+        "maximum"
+      ],
+      "clobbers": [
+        "index",
+        "value",
+        "vector",
+        "partial",
+        "sign"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bound": "data names n contiguous readable ordinary int32 values; n is a nonnegative Go length and all n*4 bytes are addressable.",
+        "live_state": "Only the maximum result is live; no source cursor, lane mask, partial reduction, or flags escape.",
+        "isa_available": "Dispatch establishes availability of asimd.",
+        "signed_contract": "The result is the largest signed int32 value, or zero when n is zero. The result is sign-extended to 64 bits."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "maximum",
+          "index",
+          "value"
+        ],
+        [
+          "vector",
+          "partial",
+          "sign"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only data[0:n], does not read any data when n=0, and performs no writes."
+      ],
+      "file": "i32-max-neon.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Composed Linux/arm64 assembly, built and linked test binaries, and passed go vet -asmdecl using Go 1.26.10 and Go 1.27.0 (GOEXPERIMENT=simd).",
+          "QEMU 10.2.1 matched 4,114 guard-page differential cases per CPU configuration, including signed order, all-negative, INT32_MIN, signed extension, vector tails and empty input. Measured no-SVE fallback and 128/256/512-bit SVE on the current test thread.",
+          "920B runtime throughput has not been measured for this block.",
+          "Cortex Parquet 0.30.1 overlay passed Go 1.27.0 compose, build/link, asmdecl and 4,114 guarded cases per QEMU CPU configuration through original int32Page.max and maxInt32 entry against original pure-Go reference. Dispatch selected NEON without SVE, and SVE at observed 128/256/512-bit vectors."
+        ],
+        "artifact_sha256": {
+          "signed_max_arm64_test.go": "7465f432b2d07aa0d720c4a10f89ae274b77ec119c636782da15e79df1d62a02",
+          "recipe.json": "e5f5e292910ce3c78dfc4320210eed00bf53bd720d59ca028d38a76ac23867c9",
+          "catalog-validate.log": "593263ae32d742f80a494e82d3d7fc82bce226c58c44d63f26e1c2fe0b94f7c8",
+          "catalog/i32-max-neon.s.tmpl": "997cb223db5c8746d7f5c0af423af08324ed851d58411e5073bad9255137eef4",
+          "host126-compose.log": "c30d7ca94ba3953f65c0e0d29cedbae93d36c81b2713e87caa5ecf468cc4af41",
+          "host126/version.log": "4e0b213cba780f63b02f3ab9001ee61e4101d254e0af1a8205574c19dad0f93b",
+          "host126/i32max_plan9_manifest.json": "f748b14c67d0c510aeadcc43b2b68c3eabd34bde4360e7b40946bbead7773149",
+          "host126/asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host126/build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host126/qemu-vl-0.log": "f6a048bf94f8659a045ddc18448107a7cf2d5d817b05fccf1dcb437061b242d5",
+          "host126/qemu-vl-16.log": "9bd8396bba916f3d1d51fbcf7c8f5c085bc0950a6516ac0e44d536d95cff3776",
+          "host126/qemu-vl-32.log": "537e97a81076d0a03ec49a9e59f45f595521127e45bec48b1184c8b9c53fa935",
+          "host126/qemu-vl-64.log": "0a3a34539f239e6d9a28dba5a9d8836d99045e31d6cf10d744ff7638dc80a3b5",
+          "host127-compose.log": "43657913d636f2a2c9c7d59bac60b9bc201e91ac67f0c04683b665071dd11075",
+          "host127/version.log": "76227025cc0bc2be7067aa45d11e09cacfd49c58f498f4c2e4f6a9872a607bf9",
+          "host127/i32max_plan9_manifest.json": "26aa1c7de2c95fb9f1928980a580bd8a6ef078cdc4f493aff1efee95f329f1d8",
+          "host127/asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host127/build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host127/qemu-vl-0.log": "f6a048bf94f8659a045ddc18448107a7cf2d5d817b05fccf1dcb437061b242d5",
+          "host127/qemu-vl-16.log": "9bd8396bba916f3d1d51fbcf7c8f5c085bc0950a6516ac0e44d536d95cff3776",
+          "host127/qemu-vl-32.log": "537e97a81076d0a03ec49a9e59f45f595521127e45bec48b1184c8b9c53fa935",
+          "host127/qemu-vl-64.log": "0a3a34539f239e6d9a28dba5a9d8836d99045e31d6cf10d744ff7638dc80a3b5"
+        },
+        "cortex_overlay_artifact_sha256": {
+          "cortex-recipe.json": "db96cec352b006647ff9e04661c53e259dd71fb9431ee16e6dcdfe7347f87189",
+          "cortex/overlay.json": "79b6615e9e5c82312882b3c4fa7c50124b544baa3835fe3392cc537031a99a77",
+          "cortex/plan9i32max_arm64_test.go": "d61814395c5a4b685947087dbfe733d07b3e71ab82633cde82cc5ca7bc2ca6b3",
+          "cortex/plan9i32max_plan9_manifest.json": "76e9beb32ed93bd38055a034f34e5b24bb19e6a88494d521fbf6e9377c30d94c",
+          "cortex/compose.log": "af8a21aa6c818ced5bcfb96e33de7bb9fb609cdf5d5e219c6298cdc85736da96",
+          "cortex/asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "cortex/build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "cortex/qemu-vl-0.log": "02a96b623d4a31c160d676d88beec401e8a3553a2079e48377b78f7eb9bcb18a",
+          "cortex/qemu-vl-16.log": "41e2f32ef1ceb7e6db13ce23e679bcddb7d50ddea98e51c38dec3483045bccce",
+          "cortex/qemu-vl-32.log": "280ba11f223a5c2cda50878b125a82cb896bcb9b3ed89a5944d7330ed9bd6b00",
+          "cortex/qemu-vl-64.log": "2bfe96ead00d13300ebc2b8b33f241b830df2bcfb5e0db6c0edfa4cc21350ab6"
+        },
+        "source_sha256": {
+          "asm": "997cb223db5c8746d7f5c0af423af08324ed851d58411e5073bad9255137eef4"
+        }
+      },
+      "region_match": {
+        "family": "i32-max",
+        "isa": "neon",
+        "required": {
+          "operation": "signed-max",
+          "element_bits": 32,
+          "element_type": "signed",
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "result": "signed-maximum-or-zero",
+          "dependency": "associative-reduction"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "loki",
+          "revision": "9f85d4c3e608488d2e122a0e0167241948ad4894",
+          "file": "vendor/github.com/parquet-go/parquet-go/page_max_amd64.s",
+          "sha256": "9d045bbd7eafda2d6a31c926780a58dc0b8c8434170abf6974b754197eca462d",
+          "symbol": "maxInt32",
+          "lines": [
+            5,
+            65
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "reviewed_checkout_sha256": "5f589e54820eaabf21cc4db329eaffa6116fb55abfadc4a919110c16f0120f5f",
+          "license": "Apache-2.0",
+          "license_sha256": "6720c58d56926778b4656eb72c446ef65e8a416e2d2af498c8caaab24a02c8e9"
+        },
+        {
+          "project": "cortex",
+          "revision": "10fb546fde68ac74c84251b2138842d5e1c416bb",
+          "file": "vendor/github.com/parquet-go/parquet-go/page_max_amd64.s",
+          "sha256": "9d045bbd7eafda2d6a31c926780a58dc0b8c8434170abf6974b754197eca462d",
+          "symbol": "maxInt32",
+          "lines": [
+            5,
+            65
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "reviewed_checkout_sha256": "5f589e54820eaabf21cc4db329eaffa6116fb55abfadc4a919110c16f0120f5f",
+          "license": "Apache-2.0",
+          "license_sha256": "6720c58d56926778b4656eb72c446ef65e8a416e2d2af498c8caaab24a02c8e9"
+        }
+      ]
+    },
+    {
+      "id": "i32-max-sve",
+      "kind": "block",
+      "semantic": "bounded signed 32-bit maximum reduction sve",
+      "keywords": [
+        "max",
+        "maximum",
+        "reduction",
+        "i32",
+        "int32",
+        "signed",
+        "sve"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "maximum": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "value": {
+          "type": "gpr"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "partial": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n"
+      ],
+      "outputs": [
+        "maximum"
+      ],
+      "clobbers": [
+        "index",
+        "value",
+        "vector",
+        "partial",
+        "active"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bound": "data names n contiguous readable ordinary int32 values; n is a nonnegative Go length and all n*4 bytes are addressable.",
+        "live_state": "Only the maximum result is live; no source cursor, lane mask, partial reduction, or flags escape.",
+        "isa_available": "Dispatch establishes availability of sve.",
+        "signed_contract": "The result is the largest signed int32 value, or zero when n is zero. The result is sign-extended to 64 bits."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "maximum",
+          "index",
+          "value"
+        ],
+        [
+          "vector",
+          "partial"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only data[0:n], does not read any data when n=0, and performs no writes."
+      ],
+      "file": "i32-max-sve.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Composed Linux/arm64 assembly, built and linked test binaries, and passed go vet -asmdecl using Go 1.26.10 and Go 1.27.0 (GOEXPERIMENT=simd).",
+          "QEMU 10.2.1 matched 4,114 guard-page differential cases per CPU configuration, including signed order, all-negative, INT32_MIN, signed extension, vector tails and empty input. Measured no-SVE fallback and 128/256/512-bit SVE on the current test thread.",
+          "Composed and passed the same Linux/arm64 build, asmdecl and QEMU matrix using Go 1.16.15.",
+          "Go 1.27.0 native assembly matched four independent Clang 21.1.8 instruction encodings. Go 1.16.15 and Go 1.26.10 used the scope-authorized WORD path.",
+          "920B runtime throughput has not been measured for this block.",
+          "Cortex Parquet 0.30.1 overlay passed Go 1.27.0 compose, build/link, asmdecl and 4,114 guarded cases per QEMU CPU configuration through original int32Page.max and maxInt32 entry against original pure-Go reference. Dispatch selected NEON without SVE, and SVE at observed 128/256/512-bit vectors."
+        ],
+        "artifact_sha256": {
+          "signed_max_arm64_test.go": "7465f432b2d07aa0d720c4a10f89ae274b77ec119c636782da15e79df1d62a02",
+          "recipe.json": "e5f5e292910ce3c78dfc4320210eed00bf53bd720d59ca028d38a76ac23867c9",
+          "catalog-validate.log": "593263ae32d742f80a494e82d3d7fc82bce226c58c44d63f26e1c2fe0b94f7c8",
+          "catalog/i32-max-sve.s.tmpl": "4b4be42d98316a8315b42f77efb28fbfe8747a633bd010a03c0182e96926235e",
+          "host116-compose.log": "e6659a79674b010650336946405c0fd87f8639bb6034f4be673aec3e5e8ac438",
+          "host116/version.log": "9136206ab0783e4fdfb8a4f3a39289f5447c2742111b4f06e8ff3969bd6d7171",
+          "host116/i32max_plan9_manifest.json": "c0e13eedf0bc677a0173065366ef64d071ce22c310441e2926c391934adc7c41",
+          "host116/asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host116/build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host116/qemu-vl-0.log": "f6a048bf94f8659a045ddc18448107a7cf2d5d817b05fccf1dcb437061b242d5",
+          "host116/qemu-vl-16.log": "9bd8396bba916f3d1d51fbcf7c8f5c085bc0950a6516ac0e44d536d95cff3776",
+          "host116/qemu-vl-32.log": "537e97a81076d0a03ec49a9e59f45f595521127e45bec48b1184c8b9c53fa935",
+          "host116/qemu-vl-64.log": "0a3a34539f239e6d9a28dba5a9d8836d99045e31d6cf10d744ff7638dc80a3b5",
+          "host126-compose.log": "c30d7ca94ba3953f65c0e0d29cedbae93d36c81b2713e87caa5ecf468cc4af41",
+          "host126/version.log": "4e0b213cba780f63b02f3ab9001ee61e4101d254e0af1a8205574c19dad0f93b",
+          "host126/i32max_plan9_manifest.json": "f748b14c67d0c510aeadcc43b2b68c3eabd34bde4360e7b40946bbead7773149",
+          "host126/asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host126/build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host126/qemu-vl-0.log": "f6a048bf94f8659a045ddc18448107a7cf2d5d817b05fccf1dcb437061b242d5",
+          "host126/qemu-vl-16.log": "9bd8396bba916f3d1d51fbcf7c8f5c085bc0950a6516ac0e44d536d95cff3776",
+          "host126/qemu-vl-32.log": "537e97a81076d0a03ec49a9e59f45f595521127e45bec48b1184c8b9c53fa935",
+          "host126/qemu-vl-64.log": "0a3a34539f239e6d9a28dba5a9d8836d99045e31d6cf10d744ff7638dc80a3b5",
+          "host127-compose.log": "43657913d636f2a2c9c7d59bac60b9bc201e91ac67f0c04683b665071dd11075",
+          "host127/version.log": "76227025cc0bc2be7067aa45d11e09cacfd49c58f498f4c2e4f6a9872a607bf9",
+          "host127/i32max_plan9_manifest.json": "26aa1c7de2c95fb9f1928980a580bd8a6ef078cdc4f493aff1efee95f329f1d8",
+          "host127/asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host127/build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host127/qemu-vl-0.log": "f6a048bf94f8659a045ddc18448107a7cf2d5d817b05fccf1dcb437061b242d5",
+          "host127/qemu-vl-16.log": "9bd8396bba916f3d1d51fbcf7c8f5c085bc0950a6516ac0e44d536d95cff3776",
+          "host127/qemu-vl-32.log": "537e97a81076d0a03ec49a9e59f45f595521127e45bec48b1184c8b9c53fa935",
+          "host127/qemu-vl-64.log": "0a3a34539f239e6d9a28dba5a9d8836d99045e31d6cf10d744ff7638dc80a3b5"
+        },
+        "cortex_overlay_artifact_sha256": {
+          "cortex-recipe.json": "db96cec352b006647ff9e04661c53e259dd71fb9431ee16e6dcdfe7347f87189",
+          "cortex/overlay.json": "79b6615e9e5c82312882b3c4fa7c50124b544baa3835fe3392cc537031a99a77",
+          "cortex/plan9i32max_arm64_test.go": "d61814395c5a4b685947087dbfe733d07b3e71ab82633cde82cc5ca7bc2ca6b3",
+          "cortex/plan9i32max_plan9_manifest.json": "76e9beb32ed93bd38055a034f34e5b24bb19e6a88494d521fbf6e9377c30d94c",
+          "cortex/compose.log": "af8a21aa6c818ced5bcfb96e33de7bb9fb609cdf5d5e219c6298cdc85736da96",
+          "cortex/asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "cortex/build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "cortex/qemu-vl-0.log": "02a96b623d4a31c160d676d88beec401e8a3553a2079e48377b78f7eb9bcb18a",
+          "cortex/qemu-vl-16.log": "41e2f32ef1ceb7e6db13ce23e679bcddb7d50ddea98e51c38dec3483045bccce",
+          "cortex/qemu-vl-32.log": "280ba11f223a5c2cda50878b125a82cb896bcb9b3ed89a5944d7330ed9bd6b00",
+          "cortex/qemu-vl-64.log": "2bfe96ead00d13300ebc2b8b33f241b830df2bcfb5e0db6c0edfa4cc21350ab6"
+        },
+        "source_sha256": {
+          "asm": "4b4be42d98316a8315b42f77efb28fbfe8747a633bd010a03c0182e96926235e"
+        }
+      },
+      "region_match": {
+        "family": "i32-max",
+        "isa": "sve",
+        "required": {
+          "operation": "signed-max",
+          "element_bits": 32,
+          "element_type": "signed",
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "result": "signed-maximum-or-zero",
+          "dependency": "associative-reduction"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "loki",
+          "revision": "9f85d4c3e608488d2e122a0e0167241948ad4894",
+          "file": "vendor/github.com/parquet-go/parquet-go/page_max_amd64.s",
+          "sha256": "9d045bbd7eafda2d6a31c926780a58dc0b8c8434170abf6974b754197eca462d",
+          "symbol": "maxInt32",
+          "lines": [
+            5,
+            65
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "reviewed_checkout_sha256": "5f589e54820eaabf21cc4db329eaffa6116fb55abfadc4a919110c16f0120f5f",
+          "license": "Apache-2.0",
+          "license_sha256": "6720c58d56926778b4656eb72c446ef65e8a416e2d2af498c8caaab24a02c8e9"
+        },
+        {
+          "project": "cortex",
+          "revision": "10fb546fde68ac74c84251b2138842d5e1c416bb",
+          "file": "vendor/github.com/parquet-go/parquet-go/page_max_amd64.s",
+          "sha256": "9d045bbd7eafda2d6a31c926780a58dc0b8c8434170abf6974b754197eca462d",
+          "symbol": "maxInt32",
+          "lines": [
+            5,
+            65
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "reviewed_checkout_sha256": "5f589e54820eaabf21cc4db329eaffa6116fb55abfadc4a919110c16f0120f5f",
+          "license": "Apache-2.0",
+          "license_sha256": "6720c58d56926778b4656eb72c446ef65e8a416e2d2af498c8caaab24a02c8e9"
+        }
+      ]
+    },
+    {
+      "id": "byte-last-any2-scalar",
+      "kind": "block",
+      "semantic": "bounded byte find index last of two scalar",
+      "keywords": [
+        "bounded",
+        "byte",
+        "find",
+        "index",
+        "reverse",
+        "last",
+        "two",
+        "scalar"
+      ],
+      "corpus_ids": [
+        "V145"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "first": {
+          "type": "gpr"
+        },
+        "second": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "byte": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "first",
+        "second"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "byte"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "scan_contract": "Return the greatest index 0 <= i < n satisfying data[i] == first or data[i] == second, or -1 if none. Equal needles are supported.",
+        "memory_bounds": "n is a nonnegative Go int and data names at least n readable ordinary, stable bytes. Retain any precondition checks of the source. Access order or duplicate reads after a vector hit have no externally observable effect.",
+        "byte_values": "Haystack needles are zero-extended unsigned bytes in the GPRs.",
+        "live_state": "No source cursor, partial reduction, match mask or flags are live outside the replacement."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "result",
+          "byte",
+          "first"
+        ],
+        [
+          "data",
+          "n",
+          "result",
+          "byte",
+          "second"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only within the first n bytes of the haystack; no writes."
+      ],
+      "file": "byte-last-any2-scalar.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Standalone ARM64 composition, linking, and go vet -asmdecl passed using Go 1.16.15. SVE generated authorized WORD; scalar and NEON used normal Plan 9 mnemonics.",
+          "QEMU 10.2.1 differential passed at measured SVE VL 128, 256, and 512 bits, plus scalar/NEON on Cortex-A72. Checked guard pages, ignored end sentinels, exhaustive edge positions, equal needles, unsigned bytes, and 1,024 seeded inputs. Target performance pending."
+        ],
+        "source_sha256": {
+          "asm": "5b24cd53334575171ba63f5f7d2b17cc230882908e3714d999905387c84b698f"
+        },
+        "artifact_sha256": {
+          "compose-scalar.json": "0e61824b3f9d104689779feff8bf3556e9015abd943eaaee7dd05a9622b91bac",
+          "build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "qemu-vl128.log": "404bf0cbfdb58048ad3816d7c1152bcba8f87250ab56fba70a5b1dd395e84bd2",
+          "qemu-vl256.log": "5b933ef613c0722eb0d70400392b0fd86fbbf7d8e3cd10a99ae30a58fc24bf96",
+          "qemu-vl512.log": "8bb3ed4e2a1d527107d05fd875a2074299bc30d2c7b2397294f1891a7ef015b8",
+          "qemu-no-sve.log": "8f6b52db8f6fb29c4254dedc61a5f9a3c2b5d948bcf3748a294d7e443e005af3"
+        }
+      },
+      "region_match": {
+        "family": "byte-last-any2",
+        "isa": "scalar",
+        "required": {
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "operation": "find-last-any",
+          "predicate": "byte-equals-either-of-two-targets",
+          "dependency": "early-exit",
+          "result": "last-match-or-minus-one"
+        }
+      },
+      "source_examples": [
+        {
+          "revision": "4499615fe9c06c0651aa5650e5d0d0a5face99a8",
+          "file": "src/algo/indexbyte2_amd64.s",
+          "sha256": "89f966b1d0a2e04274d5b264e21e689dc284e902668ffb7b13b09c135fcd5135",
+          "symbol": "lastIndexByteTwo",
+          "lines": [
+            201,
+            377
+          ],
+          "project": "fzf",
+          "reviewed_checkout_sha256": "318a8e3c8080cc89642f039169a030a9cf0c607dd1d90fe91f05d457f6bc0914",
+          "license": "MIT",
+          "license_file": "LICENSE",
+          "license_sha256": "a296f423c0d30ce3581435e78e7e36c5fe73984a882d8720c72e713b4593588b"
+        }
+      ]
+    },
+    {
+      "id": "byte-last-any2-neon",
+      "kind": "block",
+      "semantic": "bounded byte find index last of two neon",
+      "keywords": [
+        "bounded",
+        "byte",
+        "find",
+        "index",
+        "reverse",
+        "last",
+        "two",
+        "neon"
+      ],
+      "corpus_ids": [
+        "V145"
+      ],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "first": {
+          "type": "gpr"
+        },
+        "second": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "byte": {
+          "type": "gpr"
+        },
+        "needle_first": {
+          "type": "vector"
+        },
+        "needle_second": {
+          "type": "vector"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "equal": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "first",
+        "second"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "byte",
+        "needle_first",
+        "needle_second",
+        "vector",
+        "equal"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "scan_contract": "Return the greatest index 0 <= i < n satisfying data[i] == first or data[i] == second, or -1 if none. Equal needles are supported.",
+        "memory_bounds": "n is a nonnegative Go int and data names at least n readable ordinary, stable bytes. Retain any precondition checks of the source. Access order or duplicate reads after a vector hit have no externally observable effect.",
+        "byte_values": "Haystack needles are zero-extended unsigned bytes in the GPRs.",
+        "live_state": "No source cursor, partial reduction, match mask or flags are live outside the replacement.",
+        "isa_available": "Application dispatch establishes availability of asimd.",
+        "byte_order": "Little-endian lane extraction maps low bits to earlier byte indices."
+      },
+      "distinct": [
+        [
+          "needle_first",
+          "needle_second",
+          "vector",
+          "equal"
+        ],
+        [
+          "data",
+          "n",
+          "result",
+          "byte",
+          "first"
+        ],
+        [
+          "data",
+          "n",
+          "result",
+          "byte",
+          "second"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only within the first n bytes of the haystack; no writes."
+      ],
+      "file": "byte-last-any2-neon.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Standalone ARM64 composition, linking, and go vet -asmdecl passed using Go 1.16.15. SVE generated authorized WORD; scalar and NEON used normal Plan 9 mnemonics.",
+          "QEMU 10.2.1 differential passed at measured SVE VL 128, 256, and 512 bits, plus scalar/NEON on Cortex-A72. Checked guard pages, ignored end sentinels, exhaustive edge positions, equal needles, unsigned bytes, and 1,024 seeded inputs. Target performance pending."
+        ],
+        "source_sha256": {
+          "asm": "b18fd895258bdb33346581c028bcb0c363cc84f673e9e0ec9c28ad1254b88611"
+        },
+        "artifact_sha256": {
+          "compose-neon.json": "9187f43e6f7cfd9716bc92ebb1fa898b6e16ae6fd38b7d2276f72da16d99e0a2",
+          "build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "qemu-vl128.log": "404bf0cbfdb58048ad3816d7c1152bcba8f87250ab56fba70a5b1dd395e84bd2",
+          "qemu-vl256.log": "5b933ef613c0722eb0d70400392b0fd86fbbf7d8e3cd10a99ae30a58fc24bf96",
+          "qemu-vl512.log": "8bb3ed4e2a1d527107d05fd875a2074299bc30d2c7b2397294f1891a7ef015b8",
+          "qemu-no-sve.log": "8f6b52db8f6fb29c4254dedc61a5f9a3c2b5d948bcf3748a294d7e443e005af3"
+        }
+      },
+      "region_match": {
+        "family": "byte-last-any2",
+        "isa": "neon",
+        "required": {
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "operation": "find-last-any",
+          "predicate": "byte-equals-either-of-two-targets",
+          "dependency": "early-exit",
+          "result": "last-match-or-minus-one"
+        }
+      },
+      "source_examples": [
+        {
+          "revision": "4499615fe9c06c0651aa5650e5d0d0a5face99a8",
+          "file": "src/algo/indexbyte2_amd64.s",
+          "sha256": "89f966b1d0a2e04274d5b264e21e689dc284e902668ffb7b13b09c135fcd5135",
+          "symbol": "lastIndexByteTwo",
+          "lines": [
+            201,
+            377
+          ],
+          "project": "fzf",
+          "reviewed_checkout_sha256": "318a8e3c8080cc89642f039169a030a9cf0c607dd1d90fe91f05d457f6bc0914",
+          "license": "MIT",
+          "license_file": "LICENSE",
+          "license_sha256": "a296f423c0d30ce3581435e78e7e36c5fe73984a882d8720c72e713b4593588b"
+        }
+      ]
+    },
+    {
+      "id": "byte-last-any2-sve",
+      "kind": "block",
+      "semantic": "bounded byte find index last of two sve",
+      "keywords": [
+        "bounded",
+        "byte",
+        "find",
+        "index",
+        "reverse",
+        "last",
+        "two",
+        "sve"
+      ],
+      "corpus_ids": [
+        "V145"
+      ],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "first": {
+          "type": "gpr"
+        },
+        "second": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "byte": {
+          "type": "gpr"
+        },
+        "needle_first": {
+          "type": "vector"
+        },
+        "needle_second": {
+          "type": "vector"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "equal": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        },
+        "vl": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "first",
+        "second"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "byte",
+        "needle_first",
+        "needle_second",
+        "vector",
+        "active",
+        "equal",
+        "vl"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "scan_contract": "Return the greatest index 0 <= i < n satisfying data[i] == first or data[i] == second, or -1 if none. Equal needles are supported.",
+        "memory_bounds": "n is a nonnegative Go int and data names at least n readable ordinary, stable bytes. Retain any precondition checks of the source. Access order or duplicate reads after a vector hit have no externally observable effect.",
+        "byte_values": "Haystack needles are zero-extended unsigned bytes in the GPRs.",
+        "live_state": "No source cursor, partial reduction, match mask or flags are live outside the replacement.",
+        "isa_available": "Application dispatch establishes availability of sve."
+      },
+      "distinct": [
+        [
+          "needle_first",
+          "needle_second",
+          "vector"
+        ],
+        [
+          "active",
+          "equal"
+        ],
+        [
+          "data",
+          "n",
+          "result",
+          "byte",
+          "first"
+        ],
+        [
+          "data",
+          "n",
+          "result",
+          "byte",
+          "second"
+        ],
+        [
+          "data",
+          "n",
+          "first",
+          "second",
+          "result",
+          "byte",
+          "vl"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only within the first n bytes of the haystack; no writes."
+      ],
+      "file": "byte-last-any2-sve.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Standalone ARM64 composition, linking, and go vet -asmdecl passed using Go 1.16.15. SVE generated authorized WORD; scalar and NEON used normal Plan 9 mnemonics.",
+          "QEMU 10.2.1 differential passed at measured SVE VL 128, 256, and 512 bits, plus scalar/NEON on Cortex-A72. Checked guard pages, ignored end sentinels, exhaustive edge positions, equal needles, unsigned bytes, and 1,024 seeded inputs. Target performance pending.",
+          "Go 1.27.4 GOEXPERIMENT=simd native SVE composition independently checked the emitted instruction encodings against Clang.",
+          "The Go 1.27.4 native build linked, passed go vet -asmdecl, and passed the same QEMU differential matrix. No Kunpeng performance claim."
+        ],
+        "source_sha256": {
+          "asm": "3474665887a7f0756a61b11100c29621a8ceb58cfcc6b7b3fd388ed8f2314ca5"
+        },
+        "artifact_sha256": {
+          "compose-sve.json": "f8f4f2a589efad62568fe9ab8ecb3d1f3b0d8a2c20b9c072251baf7f7bae3e09",
+          "build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "qemu-vl128.log": "404bf0cbfdb58048ad3816d7c1152bcba8f87250ab56fba70a5b1dd395e84bd2",
+          "qemu-vl256.log": "5b933ef613c0722eb0d70400392b0fd86fbbf7d8e3cd10a99ae30a58fc24bf96",
+          "qemu-vl512.log": "8bb3ed4e2a1d527107d05fd875a2074299bc30d2c7b2397294f1891a7ef015b8",
+          "qemu-no-sve.log": "8f6b52db8f6fb29c4254dedc61a5f9a3c2b5d948bcf3748a294d7e443e005af3",
+          "compose-sve-native.json": "7ca07e38e15625a37d7f1bf701c7515574c593d23b1e78297bcf28cde33869b4",
+          "native-build.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "native-asmdecl.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "native-qemu-vl128.log": "797f0496dc2aa750c694b5c30009a8237460c35cef200c1ed0c17cd7f90188da",
+          "native-qemu-vl256.log": "5b933ef613c0722eb0d70400392b0fd86fbbf7d8e3cd10a99ae30a58fc24bf96",
+          "native-qemu-vl512.log": "c1b40f8d189161f3ccc14bbf5c24ec68d608f6dbd6e918a2d8e73b3536ef7b00",
+          "native-qemu-no-sve.log": "8f6b52db8f6fb29c4254dedc61a5f9a3c2b5d948bcf3748a294d7e443e005af3"
+        }
+      },
+      "region_match": {
+        "family": "byte-last-any2",
+        "isa": "sve",
+        "required": {
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "operation": "find-last-any",
+          "predicate": "byte-equals-either-of-two-targets",
+          "dependency": "early-exit",
+          "result": "last-match-or-minus-one"
+        }
+      },
+      "source_examples": [
+        {
+          "revision": "4499615fe9c06c0651aa5650e5d0d0a5face99a8",
+          "file": "src/algo/indexbyte2_amd64.s",
+          "sha256": "89f966b1d0a2e04274d5b264e21e689dc284e902668ffb7b13b09c135fcd5135",
+          "symbol": "lastIndexByteTwo",
+          "lines": [
+            201,
+            377
+          ],
+          "project": "fzf",
+          "reviewed_checkout_sha256": "318a8e3c8080cc89642f039169a030a9cf0c607dd1d90fe91f05d457f6bc0914",
+          "license": "MIT",
+          "license_file": "LICENSE",
+          "license_sha256": "a296f423c0d30ce3581435e78e7e36c5fe73984a882d8720c72e713b4593588b"
+        }
+      ]
+    },
+    {
+      "id": "ascii-printable-scalar",
+      "kind": "block",
+      "semantic": "bounded printable ASCII validation",
+      "keywords": [
+        "ascii",
+        "printable",
+        "byte",
+        "validate",
+        "scalar"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "index",
+        "scratch"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounds": "data names n ordinary readable bytes. n is non-negative, addresses are valid, and the block accesses no memory for n=0.",
+        "result": "Returns 1 exactly when all bytes are in the inclusive range 0x20 through 0x7e, including empty inputs.",
+        "effects": "Only read-only stable ordinary memory; the caller permits early exit and does not depend on the first failing byte or every load occurring."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "result",
+          "index",
+          "scratch"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only bytes in the bounded input span."
+      ],
+      "file": "ascii-printable-scalar.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "source_sha256": {
+          "asm": "06422ef234585d38e602657848601014d21200b0b56006434502593f65c4556c"
+        },
+        "evidence": [
+          "go1.27.4 linux/arm64 compose, vet -asmdecl and test link. Native SVE machine code compared against Clang.",
+          "QEMU 10.2.1 differential with original byte-loop oracle, all 256 values at each tested position, guard pages, empty and tail cases; measured SVE VL 128/256/512, scalar without SVE."
+        ],
+        "evidence_id": "plan9-github-corpus/ascii-printable"
+      },
+      "region_match": {
+        "family": "ascii-printable",
+        "isa": "scalar",
+        "required": {
+          "operation": "ascii-printable",
+          "element_bits": 8,
+          "bounds": "contiguous-count",
+          "predicate": "printable-ascii-0x20-through-0x7e",
+          "output": "all-elements-pass",
+          "effects": "read-only",
+          "timing": "early-exit-permitted"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "skaffold",
+          "revision": "51f87f9cf3dbb43fe65e25571f510e113fe5f5f8",
+          "file": "vendor/github.com/segmentio/asm/ascii/valid_print_amd64.s",
+          "lines": [
+            149,
+            160
+          ],
+          "symbol": "ValidPrintString",
+          "sha256": "8d62eb6ab3f0fdc98d9bc302ebc59eaf8849c9bc63f1b1e21c1567d49a567773",
+          "license": "MIT-0",
+          "license_file": "vendor/github.com/segmentio/asm/LICENSE",
+          "license_sha256": "cca993712df289a5958bdef69031a5dac0f951ac15afeb313f9eeea55ed59443",
+          "contract_evidence": [
+            "vendor/github.com/segmentio/asm/ascii/valid_print_default.go:8-41"
+          ]
+        },
+        {
+          "project": "inngest",
+          "revision": "661f8f230f4095e713c1755427b9260043075aac",
+          "file": "vendor/github.com/segmentio/asm/ascii/valid_print_amd64.s",
+          "lines": [
+            149,
+            160
+          ],
+          "symbol": "ValidPrintString",
+          "sha256": "8d62eb6ab3f0fdc98d9bc302ebc59eaf8849c9bc63f1b1e21c1567d49a567773",
+          "license": "MIT-0",
+          "license_file": "vendor/github.com/segmentio/asm/LICENSE",
+          "license_sha256": "cca993712df289a5958bdef69031a5dac0f951ac15afeb313f9eeea55ed59443",
+          "contract_evidence": [
+            "vendor/github.com/segmentio/asm/ascii/valid_print_default.go:8-41"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ascii-printable-sve",
+      "kind": "block",
+      "semantic": "bounded printable ASCII validation",
+      "keywords": [
+        "ascii",
+        "printable",
+        "byte",
+        "validate",
+        "sve"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.27",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "bytes": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        },
+        "invalid": {
+          "type": "predicate"
+        }
+      },
+      "inputs": [
+        "data",
+        "n"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "index",
+        "bytes",
+        "active",
+        "invalid"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounds": "data names n ordinary readable bytes. n is non-negative, addresses are valid, and the block accesses no memory for n=0.",
+        "result": "Returns 1 exactly when all bytes are in the inclusive range 0x20 through 0x7e, including empty inputs.",
+        "effects": "Only read-only stable ordinary memory; the caller permits early exit and does not depend on the first failing byte or every load occurring.",
+        "isa_available": "The entry path guards the target CPU/OS support for sve."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "result",
+          "index"
+        ],
+        [
+          "active",
+          "invalid"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only bytes in the bounded input span."
+      ],
+      "file": "ascii-printable-sve.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "source_sha256": {
+          "asm": "b9fe0e2c190a77cb9b7f213603111c81a120caed91c319d46f242b14994fc0e6"
+        },
+        "evidence": [
+          "go1.27.4 linux/arm64 compose, vet -asmdecl and test link. Native SVE machine code compared against Clang.",
+          "QEMU 10.2.1 differential with original byte-loop oracle, all 256 values at each tested position, guard pages, empty and tail cases; measured SVE VL 128/256/512, scalar without SVE."
+        ],
+        "evidence_id": "plan9-github-corpus/ascii-printable"
+      },
+      "region_match": {
+        "family": "ascii-printable",
+        "isa": "sve",
+        "required": {
+          "operation": "ascii-printable",
+          "element_bits": 8,
+          "bounds": "contiguous-count",
+          "predicate": "printable-ascii-0x20-through-0x7e",
+          "output": "all-elements-pass",
+          "effects": "read-only",
+          "timing": "early-exit-permitted"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "skaffold",
+          "revision": "51f87f9cf3dbb43fe65e25571f510e113fe5f5f8",
+          "file": "vendor/github.com/segmentio/asm/ascii/valid_print_amd64.s",
+          "lines": [
+            149,
+            160
+          ],
+          "symbol": "ValidPrintString",
+          "sha256": "8d62eb6ab3f0fdc98d9bc302ebc59eaf8849c9bc63f1b1e21c1567d49a567773",
+          "license": "MIT-0",
+          "license_file": "vendor/github.com/segmentio/asm/LICENSE",
+          "license_sha256": "cca993712df289a5958bdef69031a5dac0f951ac15afeb313f9eeea55ed59443",
+          "contract_evidence": [
+            "vendor/github.com/segmentio/asm/ascii/valid_print_default.go:8-41"
+          ]
+        },
+        {
+          "project": "inngest",
+          "revision": "661f8f230f4095e713c1755427b9260043075aac",
+          "file": "vendor/github.com/segmentio/asm/ascii/valid_print_amd64.s",
+          "lines": [
+            149,
+            160
+          ],
+          "symbol": "ValidPrintString",
+          "sha256": "8d62eb6ab3f0fdc98d9bc302ebc59eaf8849c9bc63f1b1e21c1567d49a567773",
+          "license": "MIT-0",
+          "license_file": "vendor/github.com/segmentio/asm/LICENSE",
+          "license_sha256": "cca993712df289a5958bdef69031a5dac0f951ac15afeb313f9eeea55ed59443",
+          "contract_evidence": [
+            "vendor/github.com/segmentio/asm/ascii/valid_print_default.go:8-41"
+          ]
+        }
+      ]
     }
   ]
 }

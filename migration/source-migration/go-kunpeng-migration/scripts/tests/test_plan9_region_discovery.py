@@ -24,6 +24,20 @@ def first_difference_body(*, mask=65535, advance=16, mismatch_register="BP"):
     )
 
 
+def wide_prefix_body(*, predicate="$4, Z1, Z0, K3", test_mask="K3, K3", full_load="VMOVDQU8",
+                     transfer="KMOVQ", scan_mask="TZCNTQ"):
+    return (
+        (None, "SUBQ $64, DX; CMPQ CX, DX; JGE tail"),
+        ("scan", f"{full_load} (SI)(CX*1), Z0; {full_load} (DI)(CX*1), Z1; "
+         f"VPCMPB {predicate}; KTESTQ {test_mask}; JNE mismatch"),
+        ("advance", "ADDQ $64, CX; CMPQ CX, DX; JLT scan"),
+        ("tail", "VMOVDQU8.Z (SI)(CX*1), K7, Z0; VMOVDQU8.Z (DI)(CX*1), K7, Z1; "
+         "VPCMPB $4, Z1, Z0, K3; KTESTQ K3, K3; JNE mismatch"),
+        ("done", "RET"),
+        ("mismatch", f"{transfer} K3, BP; {scan_mask} BP, BP; ADDQ BP, CX; RET"),
+    )
+
+
 def indexed_writer_body(*, pack="VPSLLVQ Z4, Z3, Z6; VPORQ Z3, Z6, Z6; VPADDQ Z4, Z6, Z7",
                         store="VMOVDQU X7, (DX)", reachable=True, output="ADDQ $8, DX"):
     return (
@@ -66,6 +80,21 @@ class RegionDiscoveryTest(unittest.TestCase):
         for options in ({"mask": 255}, {"advance": 8}, {"mismatch_register": "BX"}):
             with self.subTest(options=options):
                 self.assertEqual(self.discover(first_difference_body(**options))["proposals"], [])
+
+    def test_zmm_mismatch_mask_and_shared_tail_are_separate(self):
+        proposal, = self.discover(wide_prefix_body())["proposals"]
+        self.assertEqual(proposal["pattern"], "bounded-first-difference")
+        self.assertEqual([item["blocks"] for item in proposal["regions"]], [["b001", "b002"], ["b005"]])
+        self.assertIn("KMOVQ", {item["op"] for item in proposal["evidence"]})
+        self.assertNotIn("b003", {item["block"] for item in proposal["evidence"]})
+
+    def test_zmm_pattern_needs_unmasked_not_equal_and_full_width_mask(self):
+        for options in (
+                {"predicate": "$0, Z1, Z0, K3"}, {"predicate": "$4, Z1, Z0, K7, K3"},
+                {"test_mask": "K3, K1"}, {"full_load": "VMOVDQU8.Z"}, {"transfer": "KMOVD"}, {"scan_mask": "TZCNTL"},
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(self.discover(wide_prefix_body(**options))["proposals"], [])
 
     def test_indexed_lookup_and_writer_record_separate_regions(self):
         result = self.discover(indexed_writer_body())

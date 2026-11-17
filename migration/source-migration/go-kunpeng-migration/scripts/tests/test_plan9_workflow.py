@@ -18,11 +18,23 @@ sys.dont_write_bytecode = True
 import plan9_patch_gate as gate
 import plan9_replay as replay
 import plan9_verify as verify
+from plan9_sve_syntax import lower_sve
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, write_json
 
 
 SOURCE = "#include \"textflag.h\"\n"
 RETURN = "TEXT ·decodeCandidate(SB), NOSPLIT, $0-8\n\tMOVD $7, R0\n\tMOVD R0, ret+0(FP)\n\tRET\n"
+
+
+class SVESyntaxTest(unittest.TestCase):
+    def test_widening_byte_load_keeps_word_lanes_and_register_order(self):
+        instruction = "ld1b { z7.s }, p3/z, [x6, x9]"
+        reference = "ld1b {z7.s}, p3/z, [x6, x9]"
+        self.assertEqual(lower_sve(instruction, "go-simd"),
+                         ("ZLD1B (R9)(R6), P3.Z, [Z7.S]", reference, None))
+        self.assertEqual(lower_sve(instruction, "go-openeuler"),
+                         ("ZLD1B (R6)(R9), P3/Z, [Z7.S]", reference, None))
+        self.assertIsNone(lower_sve(instruction.replace("x9", "x18"), "go-simd"))
 
 
 class WorkflowTest(unittest.TestCase):

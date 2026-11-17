@@ -160,8 +160,11 @@ def inspect_inputs(workspace, spec, task_plan, source, request, cfg_ref):
     live = checked_out.read_bytes()
     if live.replace(b"\r\n", b"\n") != original.replace(b"\r\n", b"\n"):
         raise WorkspaceError(f"Inspect the frozen candidate tree, not changed source: {source_file}")
-    if not isinstance(request["query"], str) or not request["query"].strip():
-        raise WorkspaceError("Expected a function contract query")
+    query = request.get("query", "")
+    signature = request.get("signature")
+    if (not isinstance(query, str) or (signature is not None and not is_text(signature))
+            or not (query.strip() or signature)):
+        raise WorkspaceError("Expected a function contract query or a Go declaration")
     selectors = request.get("region_queries", [])
     if not isinstance(selectors, list) or any(not isinstance(x, str) or not x.strip() for x in selectors):
         raise WorkspaceError("region_queries must contain nonempty contract terms")
@@ -174,7 +177,7 @@ def inspect_inputs(workspace, spec, task_plan, source, request, cfg_ref):
         "cfg": cfg_ref, "build_context": task_plan["build_context"], "toolchain": spec["toolchain"],
         "asmflags": asmflags,
         "go_version": spec["go_version"], "features": spec["features"],
-        "query": request["query"], "abi": request.get("abi", "ABI0"), "signature": request.get("signature"),
+        "query": query, "abi": request.get("abi", "ABI0"), "signature": signature,
         "region_queries": selectors, "cfg_gap": request.get("cfg_gap"),
     }
 
@@ -335,6 +338,7 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
     import plan9_blocks as blocks
     import plan9_templates as templates
     from plan9_block_facts import run as block_facts
+    from plan9_region_analysis import analyze_regions
     from plan9_region_discovery import discover_regions
     from plan9_region_scope import trace_scope
 
@@ -395,14 +399,14 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
         require_reason({"reason": context["cfg_gap"]})
         if not selectors and not current:
             raise WorkspaceError("A CFG fallback requires source-based region queries")
-    elif not semantics and not selectors:
-        raise WorkspaceError("Provide reviewed regions or explicit source-based block queries")
     result = {
         **observation, "id": source["id"], "file": source["file"], "symbol": source["symbol"],
         "source_sha256": context["source_sha256"], "query": context["query"], "scope": scope,
         "facts": facts, "cfg_gap": context["cfg_gap"], "discovery": discovery, "context": context,
         "templates": template_search, "blocks": block_results, "mappings": mapping_results,
         "executable_rules": rules, "semantics": semantics,
+        "automatic_regions": analyze_regions(block_catalog, graph, scope, features=features,
+                                             version=go_version, discovery=discovery) if scope else None,
         "match": region_match(workspace, current, graph, scope, block_catalog, features,
                               go_version, previous if same_features else None),
     }
@@ -505,6 +509,10 @@ def catalog_identity():
         "scripts/plan9_resources.py", "scripts/plan9_templates.py", "scripts/plan9_blocks.py",
         "scripts/plan9_block_facts.py", "scripts/plan9_region_scope.py",
         "scripts/plan9_region_discovery.py", "scripts/plan9_region_match.py",
+        "scripts/plan9_region_analysis.py", "scripts/plan9_prefix_proof.py", "scripts/plan9_lookup_proof.py",
+        "scripts/plan9_last_byte_proof.py", "scripts/plan9_printable_proof.py", "scripts/plan9_signed_max_proof.py",
+        "scripts/plan9_word_prefix_proof.py",
+        "scripts/plan9_candidate.py",
     ))
     return {path.relative_to(SKILL).as_posix(): sha256_file(path) for path in sorted(paths)}
 

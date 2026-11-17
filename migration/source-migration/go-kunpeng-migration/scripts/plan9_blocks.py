@@ -354,6 +354,12 @@ def make_parser():
     commands.add_parser("validate")
     scope = commands.add_parser("scope", help="show reachable blocks and loop hints from a TEXT entry")
     discover = commands.add_parser("discover", help="propose regions for semantic review")
+    analyze = commands.add_parser("analyze", help="match isolated kernels using CFG-derived facts")
+    analyze.add_argument("--cfg", type=Path, required=True)
+    analyze.add_argument("--project-root", type=Path, required=True)
+    analyze.add_argument("--function", help="exact CFG function ID (default: all functions)")
+    analyze.add_argument("--features", nargs="*", help="complete set of confirmed target ISA features")
+    analyze.add_argument("--go-version")
     match = commands.add_parser("match", help="match reviewed region facts against the existing block catalog")
     candidate = commands.add_parser("candidate", help="generate a guarded SVE kernel for one reviewed region")
     for command in (scope, discover, match, candidate):
@@ -361,11 +367,14 @@ def make_parser():
         selector = "--source-function" if command is candidate else "--function"
         command.add_argument(selector, required=True, help="exact CFG function ID")
         command.add_argument("--follow-direct", action="store_true", help="follow resolvable direct symbolic edges")
-    for command in (match, candidate):
-        command.add_argument("--regions", type=Path, action="append", required=True, help="reviewed semantics record")
+    match.add_argument("--regions", type=Path, action="append", required=True, help="reviewed semantics record")
+    candidate_inputs = candidate.add_mutually_exclusive_group(required=True)
+    candidate_inputs.add_argument("--regions", type=Path, action="append", help="reviewed semantics record")
+    candidate_inputs.add_argument("--auto-region", action="store_true", help="generate only the isolated kernel from CFG proof")
+    candidate.add_argument("--project-root", type=Path, help="assembly source root for --auto-region")
     match.add_argument("--features", nargs="*", help="complete set of confirmed target ISA features")
     match.add_argument("--go-version")
-    candidate.add_argument("--region", required=True, help="reviewed region ID")
+    candidate.add_argument("--region", required=True, help="reviewed region or automatic proposal ID")
     generate = commands.add_parser("compose")
     generate.add_argument("--recipe", required=True)
     for command in (generate, candidate):
@@ -390,16 +399,23 @@ def make_parser():
 
 
 def main():
-    args = make_parser().parse_args()
+    parser = make_parser()
+    args = parser.parse_args()
+    if getattr(args, "auto_region", False) and (not args.project_root or args.resource_plan):
+        parser.error("--auto-region requires --project-root and produces a standalone helper")
     try:
         backend.check_route(args.route)
         root = args.assets.resolve()
-        if args.command in ("scope", "discover", "match", "candidate"):
+        if args.command in ("scope", "discover", "analyze", "match", "candidate"):
             from plan9_region_scope import trace_scope
 
             cfg = backend.read_json(args.cfg)
             selector = args.source_function if args.command == "candidate" else args.function
-            scope = trace_scope(cfg, selector, follow_direct=args.follow_direct)
+            if args.command == "analyze" and not selector:
+                scopes = [trace_scope(cfg, item["id"]) for item in cfg["functions"]]
+                scope = {"functions": [function for single in scopes for function in single["functions"]]}
+            else:
+                scope = trace_scope(cfg, selector, follow_direct=getattr(args, "follow_direct", False))
             if args.command == "scope":
                 result = scope
             elif args.command == "discover":
@@ -408,9 +424,22 @@ def main():
                 result = discover_regions(cfg, scope)
             else:
                 catalog, corpus = load_catalog(root)
-                records = [backend.read_json(path) for path in args.regions]
                 features = args.feature if args.command == "candidate" else args.features
-                result = match_regions(catalog, cfg, scope, records, features=features, version=args.go_version)
+                if args.command == "analyze" or getattr(args, "auto_region", False):
+                    from plan9_region_analysis import analyze_regions, check_sources
+
+                    check_sources(cfg, scope["functions"], args.project_root)
+                    result = analyze_regions(catalog, cfg, scope, features=features, version=args.go_version)
+                    if args.command == "candidate":
+                        args.regions = []
+                        proof = next((item for item in result["regions"]
+                                      if item["kernel_match"]["function_id"] == args.source_function
+                                      and item["kernel_match"]["region_id"] == args.region), None)
+                        args.automatic_region_proof = proof
+                        result = {"regions": [proof["kernel_match"]] if proof else []}
+                else:
+                    records = [backend.read_json(path) for path in args.regions]
+                    result = match_regions(catalog, cfg, scope, records, features=features, version=args.go_version)
                 if args.command == "candidate":
                     from plan9_candidate import generate_candidate
 

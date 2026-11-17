@@ -95,6 +95,7 @@ _GPR = r"(?:[0-9]|1[0-7]|19|2[0-6])"
 _ZREG = r"(?:[0-9]|[12][0-9]|3[01])"
 _PREG = r"[0-7]"
 _UMAXV_WORD = rf"umaxv s(?P<out>{_ZREG}),\s*p(?P<p>{_PREG}),\s*z(?P<z>{_ZREG})\.s"
+_SMAXV_WORD = rf"smaxv s(?P<out>{_ZREG}),\s*p(?P<p>{_PREG}),\s*z(?P<z>{_ZREG})\.s"
 _LD1W_GATHER = (
     rf"ld1w \{{\s*z(?P<z>{_ZREG})\.s\s*\}},\s*p(?P<p>{_PREG})/z,\s*"
     rf"\[x(?P<base>{_GPR}),\s*z(?P<index>{_ZREG})\.s,\s*uxtw #2\]"
@@ -113,6 +114,12 @@ _INLINE_FORMS = (
         "ld1b {{z{z}.b}}, p{p}/z, [x{base}, x{index}]",
     ),
     (
+        rf"ld1b \{{\s*z(?P<z>{_ZREG})\.s\s*\}},\s*p(?P<p>{_PREG})/z,\s*\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR})\]",
+        "ZLD1B (R{index})(R{base}), P{p}.Z, [Z{z}.S]",
+        "ZLD1B (R{base})(R{index}), P{p}/Z, [Z{z}.S]",
+        "ld1b {{z{z}.s}}, p{p}/z, [x{base}, x{index}]",
+    ),
+    (
         rf"cmpeq p(?P<out>{_PREG})\.b,\s*p(?P<p>{_PREG})/z,\s*z(?P<left>{_ZREG})\.b,\s*z(?P<right>{_ZREG})\.b",
         "ZCMPEQ Z{right}.B, Z{left}.B, P{p}.Z, P{out}.B",
         "ZCMPEQ Z{right}.B, Z{left}.B, P{p}/Z, P{out}.B",
@@ -123,6 +130,18 @@ _INLINE_FORMS = (
         "ZCMPNE Z{right}.B, Z{left}.B, P{p}.Z, P{out}.B",
         "ZCMPNE Z{right}.B, Z{left}.B, P{p}/Z, P{out}.B",
         "cmpne p{out}.b, p{p}/z, z{left}.b, z{right}.b",
+    ),
+    (
+        rf"sub z(?P<value>{_ZREG})\.b,\s*z(?P=value)\.b,\s*#32",
+        "ZSUB $32, Z{value}.B, Z{value}.B",
+        None,
+        "sub z{value}.b, z{value}.b, #32",
+    ),
+    (
+        rf"cmphi p(?P<out>{_PREG})\.b,\s*p(?P<p>{_PREG})/z,\s*z(?P<value>{_ZREG})\.b,\s*#94",
+        "ZCMPHI $94, Z{value}.B, P{p}.Z, P{out}.B",
+        None,
+        "cmphi p{out}.b, p{p}/z, z{value}.b, #94",
     ),
     (
         rf"cmplt p(?P<out>{_PREG})\.b,\s*p(?P<p>{_PREG})/z,\s*z(?P<value>{_ZREG})\.b,\s*#0",
@@ -253,6 +272,12 @@ _INLINE_FORMS = (
         "ZUMAXVS Z{z}.S, P{p}, V{out}",
         None,
         "umaxv s{out}, p{p}, z{z}.s",
+    ),
+    (
+        _SMAXV_WORD,
+        "ZSMAXVS Z{z}.S, P{p}, V{out}",
+        None,
+        "smaxv s{out}, p{p}, z{z}.s",
     ),
 )
 

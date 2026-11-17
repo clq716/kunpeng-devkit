@@ -113,7 +113,151 @@ func {{FUNCTION}}SVE(table, indices, dst []uint32)
     },
 }
 
-WRAPPERS = {"prefix-sve": PREFIX, "u32-indexed-lookup-sve": INDEXED_LOOKUP}
+BYTE_LOOKUP = {
+    **INDEXED_LOOKUP,
+    "go": """
+// {{FUNCTION}} prepares entries in index order. The caller must provide a
+// 256-entry table and scratch disjoint from both input slices.
+func {{FUNCTION}}(enabled bool, table []uint32, indices []byte, dst []uint32) {
+    if enabled && {{FUNCTION}}HasSVE && len(indices) != 0 && len(indices) <= len(dst) && len(table) == 256 {
+        {{FUNCTION}}SVE(table, indices, dst)
+        return
+    }
+    for i, index := range indices {
+        dst[i] = table[index]
+    }
+}
+
+//go:noescape
+func {{FUNCTION}}SVE(table []uint32, indices []byte, dst []uint32)
+""",
+    "evidence": {
+        "bounds": INDEXED_LOOKUP["evidence"]["bounds"],
+        "table_contract": "The dispatch requires 256 table entries, covering every unsigned byte index.",
+        "scratch_disjoint": INDEXED_LOOKUP["evidence"]["scratch_disjoint"],
+        "ordinary_access": INDEXED_LOOKUP["evidence"]["ordinary_access"],
+        "isa_available": INDEXED_LOOKUP["evidence"]["isa_available"],
+    },
+}
+
+PRINTABLE_ASCII = {
+    "asm": """TEXT ·{{FUNCTION}}SVE(SB), NOSPLIT, $0-17
+    MOVD s_base+0(FP), R0
+    MOVD s_len+8(FP), R1
+// BLOCK: vector
+    MOVB R2, ret+16(FP)
+    RET
+""",
+    "go": """
+// {{FUNCTION}} reports whether every byte is in [0x20, 0x7e].
+func {{FUNCTION}}(enabled bool, s string) bool {
+    if enabled && {{FUNCTION}}HasSVE {
+        return {{FUNCTION}}SVE(s)
+    }
+    for i := 0; i < len(s); i++ {
+        if s[i] < 0x20 || s[i] > 0x7e {
+            return false
+        }
+    }
+    return true
+}
+
+//go:noescape
+func {{FUNCTION}}SVE(s string) (ret bool)
+""",
+    "bindings": {"data": "R0", "n": "R1", "result": "R2", "index": "R3", "bytes": "V0",
+                 "active": "P0", "invalid": "P1", "label": "printable"},
+    "evidence": {
+        "bounds": "The Go string supplies the readable span and nonnegative length.",
+        "result": "The helper exposes only the Boolean test for the inclusive printable range.",
+        "effects": "The helper reads the immutable string and can return on any failing byte.",
+        "isa_available": "The dispatch checks Linux HWCAP_SVE and honors the enable switch.",
+    },
+}
+
+SIGNED_MAX = {
+    "asm": """TEXT ·{{FUNCTION}}SVE(SB), NOSPLIT, $0-28
+    MOVD data_base+0(FP), R0
+    MOVD data_len+8(FP), R1
+// BLOCK: vector
+    MOVW R2, ret+24(FP)
+    RET
+""",
+    "go": """
+// {{FUNCTION}} returns the signed maximum or zero for an empty slice.
+func {{FUNCTION}}(enabled bool, data []int32) int32 {
+    if len(data) == 0 {
+        return 0
+    }
+    if enabled && {{FUNCTION}}HasSVE {
+        return {{FUNCTION}}SVE(data)
+    }
+    maximum := data[0]
+    for _, value := range data[1:] {
+        if value > maximum {
+            maximum = value
+        }
+    }
+    return maximum
+}
+
+//go:noescape
+func {{FUNCTION}}SVE(data []int32) (ret int32)
+""",
+    "bindings": {"data": "R0", "n": "R1", "maximum": "R2", "index": "R3", "value": "R4",
+                 "vector": "V0", "partial": "V1", "active": "P0", "label": "signedmax"},
+    "evidence": {
+        "bound": "The Go slice supplies the readable span and nonnegative length.",
+        "live_state": "The ABI exposes the maximum only.",
+        "signed_contract": "Inputs and result are signed int32, and the helper handles an empty slice.",
+        "isa_available": "The dispatch checks Linux HWCAP_SVE and honors the enable switch.",
+    },
+}
+
+LAST_BYTE = {
+    "asm": """TEXT ·{{FUNCTION}}SVE(SB), NOSPLIT, $0-40
+    MOVD data_base+0(FP), R0
+    MOVD data_len+8(FP), R1
+    MOVBU first+24(FP), R2
+    MOVBU second+25(FP), R3
+// BLOCK: vector
+    MOVD R4, ret+32(FP)
+    RET
+""",
+    "go": """
+// {{FUNCTION}} returns the last occurrence of first or second, or -1.
+func {{FUNCTION}}(enabled bool, data []byte, first, second byte) int {
+    if enabled && {{FUNCTION}}HasSVE {
+        return {{FUNCTION}}SVE(data, first, second)
+    }
+    for i := len(data) - 1; i >= 0; i-- {
+        if data[i] == first || data[i] == second {
+            return i
+        }
+    }
+    return -1
+}
+
+//go:noescape
+func {{FUNCTION}}SVE(data []byte, first, second byte) (ret int)
+""",
+    "bindings": {"data": "R0", "n": "R1", "first": "R2", "second": "R3", "result": "R4", "byte": "R5",
+                 "vl": "R6", "needle_first": "V0", "needle_second": "V1", "vector": "V2",
+                 "active": "P0", "equal": "P1", "label": "lastbyte"},
+    "evidence": {
+        "scan_contract": "The helper searches from the highest index and exposes only the resulting index.",
+        "memory_bounds": "The Go slice supplies the readable span and nonnegative length.",
+        "byte_values": "Both needles are loaded as unsigned bytes.",
+        "live_state": "The public ABI exposes the final index only.",
+        "isa_available": "The dispatch checks Linux HWCAP_SVE and honors the enable switch.",
+    },
+}
+
+WRAPPERS = {
+    "prefix-sve": PREFIX, "u32-indexed-lookup-sve": INDEXED_LOOKUP, "u8-indexed-u32-lookup-sve": BYTE_LOOKUP,
+    "ascii-printable-sve": PRINTABLE_ASCII, "i32-max-sve": SIGNED_MAX,
+    "byte-last-any2-sve": LAST_BYTE,
+}
 
 
 def write_compose_inputs(root, recipe, asm_source, go_source):
@@ -149,7 +293,7 @@ def generate_candidate(args, catalog, results, compose):
     regions = [item for item in results["regions"]
                if item["function_id"] == args.source_function and item["region_id"] == args.region]
     if len(regions) != 1 or regions[0]["status"] != "matched":
-        raise backend.Plan9Error("Candidate requires an eligible matched region", "region_not_matched")
+        raise backend.Plan9Error("Candidate requires a matched kernel or eligible reviewed region", "region_not_matched")
     region = regions[0]
     templates = [variant["template_id"] for family in region["families"] for variant in family["variants"]
                  if variant["isa"] == "sve" and variant["status"] == "candidate"
@@ -187,6 +331,11 @@ def generate_candidate(args, catalog, results, compose):
                                  "and preserve the original consumer, exits and state."),
         },
     }
+    if getattr(args, "automatic_region_proof", None):
+        recipe["model_analysis"].update({
+            "automatic_region_proof": args.automatic_region_proof,
+            "host_integration": "Standalone kernel from a local proof. Host integration still requires verification.",
+        })
     if set(wrapper["evidence"]) != set(entry["conditions"]):
         raise backend.Plan9Error("Candidate wrapper and template conditions differ", "invalid_block_contract")
 

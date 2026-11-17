@@ -20,7 +20,30 @@ python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" discover \
   --cfg "$WORK_DIR/asm_graph/cfg.json" --function "$CFG_FUNCTION_ID" > "$REGION_PROPOSALS"
 ```
 
-目前从 amd64 汇编识别有界首差扫描，以及索引查表、预处理和写出。输出提供候选块、源码行、指令证据和待核对条件。按路径检查查表结果是否能独立算出，区分准备代码与必须按顺序更新的输出状态。首差扫描要验证读范围、精确失配位置、全等返回值与尾部。为每个线索记录确认的区域或具体的待核实与排除原因。扫描结果只供复核。没有线索时继续用完整函数、调用方和热点证据划分区域。
+目前从 amd64 汇编识别有界首差扫描、索引查表与顺序写出线索、反向双字节查找、有符号 int32 最大值和可打印 ASCII 校验。输出提供候选块、源码行、指令证据和待核对条件。按路径检查查表结果是否能独立算出，区分准备代码与必须按顺序更新的输出状态。首差扫描要验证读范围、精确失配位置、全等返回值与尾部。为每个线索记录确认的区域或具体的待核实与排除原因。发现结果用于复核。没有线索时继续用完整函数、调用方和热点证据划分区域。
+
+`inspect` 的 `automatic_regions` 将 CFG 证据和代码块目录对照。独立执行可省略 `--function` 扫描全部 TEXT 入口：
+
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" analyze \
+  --cfg "$WORK_DIR/asm_graph/cfg.json" --project-root "$PROJECT_ROOT" \
+  --go-version "$PROJECT_GO_VERSION" --features asimd sve
+```
+
+此入口核对当前源文件的摘要，再从实际分支边、操作数和指令依赖推导证据。首差结果的证明可覆盖固定宽度的连续字节块，调用者仍须保证对应区间可读。查表证据指出读取宽度、索引来源和掩码用法，并列出表边界、暂存区、旧写出器等仍需核对的条件。分别按唯一函数 ID 统计发现、局部内核精确命中和具备 SVE 生成入口。接入与差分测试按实际产物统计。
+
+## 批量复跑本地语料
+
+用批量入口扫描同一目录下的项目并评估模板库更新。每个项目取 Git 提交的源码，缓存复核文件与工具摘要。报告按文件记录分类及未展开的 Git 子模块，按函数保存实际 Go 声明、形状及契约命中、可执行规则和未核对项。Linux/amd64 默认按 GOAMD64=v1、无自定义标签清点。Go 版本或 CGO 依赖未知的汇编构建条件保留为待核对。
+
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_corpus.py" \
+  --repos-root "$REPOS_ROOT" --cache-dir "$WORK_DIR/snapshots" --output "$WORK_DIR/baseline" \
+  --extractor "$CFG_EXTRACTOR" --go "$COMPARISON_GO" \
+  --feature asimd --feature crc32 --feature sve
+```
+
+更新规则或模板库后，用相同参数和新 `--output`，加 `--compare "$WORK_DIR/baseline/summary.json"`。复跑使用基线的源码提交并检查比较条件。汇总分别计数签名线索、精确局部契约和指令规则。指令规则保留展开后的基本块、块内位置和物理行，同一宏行的多条指令各自按操作数核对。源码字节重复和多个 ISA 变体用不同统计口径。新增模板保留源码和许可出处，先在独立包走生成、ARM64 编译和语义差分，再按真实验证更新索引。报告里的可生成项以同一 Go 版本和目标特性筛选生成入口。是否可用原生编码须以候选探测为准。接入宿主仍需核对调用与退出。
 
 ## 提取基本块事实
 
@@ -70,13 +93,13 @@ python3 -B "$SKILL_DIR/scripts/plan9_block_facts.py" \
 
 ## 检索与生成前交接
 
-阶段 4 用 `inspect` 读取整函数语义查询、已核对区域契约和实际指令形式。首次检查尚无区域记录时，同时提供源代码区域检索词。补齐契约后用 `reuse` 引用前份 `inspect` 摘要。源码、CFG、构建上下文和事实分析实现一致时复用基本块事实，更新受查询词、目标 ISA 或语义记录变化影响的匹配。结构化结果的 `control_flow_review` 提示边界证据是否齐备。
+阶段 4 用 `inspect` 读取整函数语义查询、已核对区域契约和实际指令形式。可用 CFG 时，首次检查自动检索可证明的区域。按需补充 Go 声明与源代码区域检索词。整函数检索按参数和返回类型归一常见签名形式，整函数适用性仍依据语义契约。补齐契约后用 `reuse` 引用前份 `inspect` 摘要。源码、CFG、构建上下文和事实分析实现一致时复用基本块事实，更新受查询词、目标 ISA 或语义记录变化影响的匹配。结构化结果的 `control_flow_review` 提示边界证据是否齐备。
 
 按[资源术语](../source-migration-scan/references/plan9-corpus-integration.md#资源术语)和[候选判定表](kunpeng-920b-performance.md#阶段-4逐函数建立候选)逐层核对。整函数模板比较参数、结果、状态、副作用和边界。代码块模板比较输入输出、活跃值、flags、访存上界和所有出口。amd64 指令映射核对源操作数、父规则和前置条件。已有 arm64 函数直接检查区域语义与 ISA。检索命中、契约成立和实际应用分别登记。每个候选由已采用的较高层资源拥有对应源行，较低层的重叠查找结果关联拥有者并记作已覆盖。近似命中和待核对前提保留在检查结果及候选计划。
 
 把 `inspect` 结果及语义文件摘要交给 `plan`，先通过生成前检查，再按已定位的缺口补写。生成后按实际片段及目标位置对账。跨 TEXT 的独立诊断可以用 `plan9_blocks.py match --follow-direct`，对已核对的函数重复传入 `--regions`。按函数与区域 ID 汇总区域匹配数及可复用区域数，重叠的优化方案仍沿用同一区域 ID。
 
-对已匹配的有界 byte 首差扫描或 uint32 索引查表，用 `candidate` 生成独立的 Linux/arm64 辅助函数。传入已确认的目标特性、锁定的 Go、已核对的区域和实际项目汇编参数。需要 WORD 时沿用阶段 3 的授权和编码器：
+对已匹配的首差扫描、索引查表、反向双字节查找、有符号 int32 最大值或可打印 ASCII 校验，用 `candidate` 生成独立的 Linux/arm64 辅助函数。传入已确认的目标特性、锁定的 Go、已核对的区域和实际项目汇编参数。需要 WORD 时沿用阶段 3 的授权和编码器：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" candidate \
@@ -86,5 +109,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" candidate \
   --build-cwd "$PACKAGE_DIR" --scope "$WORD_SCOPE" --decisions "$DECISIONS" \
   --encoder "$ENCODER" --resource-plan "$RESOURCE_PLAN" --output "$WORK_DIR/build/$CANDIDATE_ID"
 ```
+
+独立验证自动局部命中时，将上面的 `--regions` 和 `--resource-plan` 换成 `--auto-region --project-root "$PROJECT_ROOT"`，并使用 `analyze` 报告中的区域 ID。该入口每次从当前 CFG 重算证明，产物放在工作目录的独立验证包。正式候选仍使用已核对的宿主区域与资源计划。
 
 辅助函数的第一个参数 `enabled` 用来切换对照，启用时还检查 Linux HWCAP。首差函数比较两个切片的公共范围，返回首差位置或公共范围长度。查表函数执行 `dst[i] = table[indices[i]]`，接入时证明索引都有效，scratch 足够且与输入分离，原宿主按顺序消费结果。仅接入适用的 Linux/arm64 构建和实际可证明的范围。其他契约可用 `compose` 自行接入。阶段 5 先确认两条路径均执行并通过同一组差分，再比较含分派及回退成本的实际入口。
