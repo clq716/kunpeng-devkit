@@ -44,13 +44,13 @@
 
 ## 案例：稀疏矩阵 API 替换（SPBLAS）
 
-覆盖两代 MKL 稀疏接口：传统 NIST 风格（函数名映射，参数模型需核对）与 **inspector-executor 句柄式**（需结构性改写）。
+覆盖两代 MKL 稀疏接口：传统 NIST 风格与 **inspector-executor 句柄式**。
 
 链接：`-lkspblas`；头文件：`kspblas.h`。
 
 ### 案例一：NIST 风格接口（函数名映射 + 参数模型核对）
 
-函数名按本文上方映射表替换，但不可盲改：官方迁移步骤明确三类修改点——函数名、函数入参（部分接口 MKL 指针传参 → KML 数值传参）、声明变量（`MKL_INT` → `KML_INT`、`char transa` → `kml_sparse_operation_t` 枚举）。各接口具体签名以《鲲鹏数学库开发指南》为准。
+函数名按本文上方映射表替换，三类修改点见上方可替换性说明。各接口具体签名以《鲲鹏数学库开发指南》为准。
 
 官方 csrmv before/after 示例（HPCKit 26.1.RC1 迁移指南）：
 
@@ -77,8 +77,6 @@ kml_sparse_status_t status = kml_sparse_scsrmv(opt, m, k, alpha, matdescra, val,
 ```
 
 差异要点：标量/维度由指针传参改为数值传参；`transa` 改为 `kml_sparse_operation_t` 枚举；`MKL_INT` 改为 `KML_INT`；返回 `kml_sparse_status_t`。
-
-映射规则：`mkl_?csrmv → kml_sparse_?csrmv`、`mkl_?csrgemv → kml_sparse_?csrgemv`、`cblas_?doti → kml_sparse_?doti`（csrsymv/csrsv/csrmm/csradd/csrmultcsr/csrmultd/gthr/sctr 同理，均需按官方 SPBLAS 迁移章节核对参数模型）。
 
 ### 案例二：inspector-executor 句柄式 API（结构性改写）
 

@@ -33,23 +33,23 @@
 
 ## 迁移总映射表
 
-| 被迁移数学库 | 原头文件 | KML 库 | KML 头文件 | 迁移难度 | 链接库 |
-|-------------|---------|--------|-----------|---------|--------|
-| MKL-BLAS | mkl.h / mkl_cblas.h | KML_BLAS | kblas.h | ★ 直接替换（接口完全一致） | -lkblas |
-| MKL-LAPACK | mkl.h / mkl_lapack.h | KML_LAPACK | klapack.h, kservice.h | ★ 直接替换（Fortran 接口一致） | -lklapack_full -lkblas -lkservice |
-| MKL-VML | mkl.h / mkl_vml.h | KML_VML | kvml.h | ★☆ 仅函数名大小写差异 | -lkm |
-| Intel SVML | 编译器内部接口（无用户头文件） | KML_SVML | 编译器调用（无用户头文件） | ★☆ 换编译器自动向量化，源码通常无需改动 | 编译器自动链接 |
-| MKL-SPBLAS | mkl.h / mkl_spblas.h | KML_SPBLAS | kspblas.h | ★★ 函数名映射，参数模型需核对 | -lkspblas |
-| MKL-FFT | mkl.h / mkl_dfti.h | KML_FFT | kfft.h | ★★★ 接口模型不同，需重写 plan 构建 | -lkfft |
-| MKL-SOLVER（迭代法） | mkl.h / mkl_rci.h | KML_SOLVER | kml_iss.h | ★★★ 接口名与参数均不同 | -lkiss |
-| MKL-PARDISO / PARDISO-cluster | mkl_pardiso.h / mkl_cluster_sparse_solver.h | KML_SOLVER（直接法） | kml_scadss.h | ★★ phase 参数映射为分阶段函数 | -lkscasolver |
-| MKL-SCALAPACK | mkl.h / mkl_scalapack.h | KML_SCALAPACK | kscalapack.h, klapack.h, kservice.h | ★ 直接替换 | -lkscalapack |
-| icc-imf / LIBM / MATHLIB | math.h / mathimf.h | KML_MATH | km.h | ★ 直接替换（同名函数） | -lkm |
-| OpenBLAS | cblas.h | KML_BLAS | kblas.h | ★ 直接替换（标准 CBLAS 接口） | -lkblas |
-| FFTW | fftw3.h | KML_FFT | kfft.h | ★☆ 前缀全局替换 or 适配层零改动 | -lkfft / -lkfftf |
-| PETSc | petscksp.h | KML_SOLVER（迭代法） | kml_iss.h（单机）/ kml_scaiss.h（集群） | ★★★ 接口不同；集群版推荐适配层 | -lkiss / -lkscasolver |
-| MUMPs | dmumps_c.h 等 | KML_SOLVER（直接法） | MUMPS_kp.h（适配层） | ★☆ 适配层（改 1 行 include） | -lkscasolver |
-| HYPRE | HYPRE.h | KML_SOLVER | HYPRE_kp.h（适配层） | ★☆ 适配层（改 include） | -lkscasolver |
+| 被迁移数学库 | 原头文件 | KML 库 | KML 头文件 | 链接库 |
+|-------------|---------|--------|-----------|--------|
+| MKL-BLAS | mkl.h / mkl_cblas.h | KML_BLAS | kblas.h | -lkblas |
+| MKL-LAPACK | mkl.h / mkl_lapack.h | KML_LAPACK | klapack.h, kservice.h | -lklapack_full -lkblas -lkservice |
+| MKL-VML | mkl.h / mkl_vml.h | KML_VML | kvml.h | -lkm |
+| Intel SVML | 编译器内部接口（无用户头文件） | KML_SVML | 编译器调用（无用户头文件） | 编译器自动链接 |
+| MKL-SPBLAS | mkl.h / mkl_spblas.h | KML_SPBLAS | kspblas.h | -lkspblas |
+| MKL-FFT | mkl.h / mkl_dfti.h | KML_FFT | kfft.h | -lkfft |
+| MKL-SOLVER（迭代法） | mkl.h / mkl_rci.h | KML_SOLVER | kml_iss.h | -lkiss |
+| MKL-PARDISO / PARDISO-cluster | mkl_pardiso.h / mkl_cluster_sparse_solver.h | KML_SOLVER（直接法） | kml_scadss.h | -lkscasolver |
+| MKL-SCALAPACK | mkl.h / mkl_scalapack.h | KML_SCALAPACK | kscalapack.h, klapack.h, kservice.h | -lkscalapack |
+| icc-imf / LIBM / MATHLIB | math.h / mathimf.h | KML_MATH | km.h | -lkm |
+| OpenBLAS | cblas.h | KML_BLAS | kblas.h | -lkblas |
+| FFTW | fftw3.h | KML_FFT | kfft.h | -lkfft / -lkfftf |
+| PETSc | petscksp.h | KML_SOLVER（迭代法） | kml_iss.h（单机）/ kml_scaiss.h（集群） | -lkiss / -lkscasolver |
+| MUMPs | dmumps_c.h 等 | KML_SOLVER（直接法） | MUMPS_kp.h（适配层） | -lkscasolver |
+| HYPRE | HYPRE.h | KML_SOLVER | HYPRE_kp.h（适配层） | -lkscasolver |
 
 > **通用规则**：KML 与 OpenBLAS 均实现标准 CBLAS/LAPACK 接口，**标准接口函数签名完全相同，只需切换头文件与链接库**；非标准接口（VML/FFT/SOLVER）按下文各节规则替换。
 

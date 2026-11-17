@@ -55,7 +55,7 @@ gcc app.c -o app -fopenmp \
 
 ## 非 MKL 白名单库直换速查（advisor 报告与 MKL 白名单均不覆盖）
 
-**FFTW → KML_FFT 前缀全局替换**（MKL 白名单只收 MKL 符号，fftw_* 不在内，报告不给 quickfix）：
+**FFTW → KML_FFT 前缀全局替换**：
 
 ```text
 fftw_ 前缀接口  → kml_fft_ 前缀

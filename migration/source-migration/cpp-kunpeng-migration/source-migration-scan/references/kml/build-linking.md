@@ -4,36 +4,7 @@
 
 ## 构建系统链接修改（通用）
 
-### CMake
-
-```cmake
-if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
-    set(KML_ROOT "$ENV{KMLROOT}")          # HPCKit setvars.sh 已导出
-    include_directories(${KML_ROOT}/include)
-    link_directories(${KML_ROOT}/lib/neon) # 按微架构选 neon/sve512/sme
-    target_link_libraries(${TARGET} kblas klapack_full kservice)  # BLAS/LAPACK 场景
-else()
-    target_link_libraries(${TARGET} mkl_rt)  # x86 保留 MKL
-endif()
-```
-
-### Bazel（.bazelrc）
-
-```python
-build:linux_aarch64 --linkopt=-L$KMLROOT/lib/neon
-build:linux_aarch64 --linkopt=-lkblas
-build:linux_aarch64 --linkopt=-lklapack_full
-```
-
-### Make
-
-```makefile
-ifeq ($(shell uname -m),aarch64)
-    CFLAGS  += -I$(KMLROOT)/include
-    LDFLAGS := $(patsubst -lmkl%,,$(LDFLAGS))   # 移除所有 -lmkl* 选项
-    LDFLAGS += -L$(KMLROOT)/lib/neon -lkblas -lklapack_full -lkservice
-endif
-```
+CMake / Bazel / Make 完整模板见下方可复制案例 B.3–B.5。
 
 ### KML 各子库链接名速查
 
@@ -76,8 +47,6 @@ export LDFLAGS+=" -L$KML_LIB"
 ---
 
 # 可复制案例
-
-# B. 编译选项替换案例
 
 ## B.1 链接选项替换总表（按子库）
 
@@ -190,18 +159,6 @@ ifeq ($(shell uname -m),aarch64)
 endif
 ```
 
-## B.6 环境变量
+## B.6 环境变量与 install-kml 衔接
 
-```bash
-# HPCKit 安装后加载（以 gcc 工具链为例）
-source /path-to-HPCKit/HPCKit/latest/modulefiles/kml/gcc/env/setvars.sh
-export LD_LIBRARY_PATH=$KMLROOT/lib/neon:$LD_LIBRARY_PATH
-```
-
-与 install-kml 输出衔接（[source-migration-scan.md](../../source-migration-scan.md) 4.2.5.1）：
-
-```bash
-source "$WORK_DIR/reports/kml_path.txt"   # 恢复 KML_ROOT / KML_INCLUDE / KML_LIB
-export CFLAGS+=" -I$KML_INCLUDE"
-export LDFLAGS+=" -L$KML_LIB"
-```
+见本文上方「环境变量」与「KML 安装（BoostKit RPM 渠道）」两节（含 `kml_path.txt` 三键读取方式）。

@@ -5,7 +5,7 @@
 ## Agent 执行流程
 
 1. **识别**（[index.md](index.md) MKL 识别）：确认代码使用的数学库类型与子库
-2. **查表定位**（[index.md](index.md) 总映射表）：确定目标 KML 子库与迁移难度
+2. **查表定位**（[index.md](index.md) 总映射表）：确定目标 KML 子库
 3. **按子库规则修改**：
    - BLAS/LAPACK/SCALAPACK/LIBM/VML → 报告直换条目按报告执行，仅改头文件+链接库（VML 函数名小写化）
    - SPBLAS → 函数名映射 + 参数模型核对（[spblas.md](spblas.md)）

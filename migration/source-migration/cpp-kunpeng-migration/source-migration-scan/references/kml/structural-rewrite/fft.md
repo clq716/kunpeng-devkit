@@ -115,8 +115,6 @@ kml_fft_free(howmany_dims); kml_fft_free(dims);
 kml_fft_free(ri); kml_fft_free(ii); kml_fft_free(ro); kml_fft_free(io);
 ```
 
-**参数对应关系**：`DFTI_INPUT_STRIDES/OUTPUT_STRIDES` → `dims[].is/os`；`DFTI_NUMBER_OF_TRANSFORMS` → `howmany_dims[0].n`；`DFTI_INPUT_DISTANCE/OUTPUT_DISTANCE` → `howmany_dims[0].is/os`；`DFTI_COMPLEX_STORAGE=DFTI_REAL_REAL` → split 系列接口（ri/ii/ro/io 分离存储）。
-
 ---
 
 # 可复制案例
