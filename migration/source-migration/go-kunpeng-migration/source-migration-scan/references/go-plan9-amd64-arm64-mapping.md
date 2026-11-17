@@ -234,7 +234,7 @@ AMD64 `B/W/L/Q` 是 8/16/32/64 位；ARM64 Go 内存指令的 `B/H/W/D` 是 8/16
 | S142 | `ROLB $3, AL`；`ROLW $3, AX`；`RORB $3, AL`；`RORW $3, AX`；对应 CL 计数形式 | E | 取低 8/16 位，依方向用两次移位/ORR 在该位宽内旋转并 BFI 写回；按源掩码后的计数及旋转余数分别处理 flags | 旋转数据计数需要模 8/16，但不能只保存余数：掩码后非零、旋转余数为零时仍可能更新 CF；OF 只对规定计数有定义。保留源不修改的 SF/ZF/PF/AF，不能套一般移位 flags。 | [GS-BIT]；[GS-ARM]；[GS-BF]；[QS] |
 | S143 | `RCLB/RCLW/RCLL`；`RCRB/RCRW/RCRL` 的立即数或 CL 形式 | U | 本表未建立各宽度携带 CF 的完整旋转规则，沿用 S48 的未支持边界 | 需区分 8/16 位含 CF 的 9/17 位循环与 32 位计数掩码，并处理 CF/OF、零计数以及 B/W 部分写、L 清高。解锁需证明每个宽度的数据/flags 状态机，不能照搬 ROL/ROR。 | [GS-BIT]；[QS] |
 | S144 | 非原子普通内存源：如 `ADCQ (BX), AX`、`SBBL (BX), AX`、`IMULQ (BX), AX`、`TESTW (BX), AX`、`CMPB AL, (BX)` | E | 按源操作数位置和实际宽度用 MOVD/MOVWU/MOVHU/MOVBU 先读取临时值，再执行相应寄存器规则；CMP 保持源第一操作数减第二操作数 | 这条只统一普通内存源的读取步骤，不改变各 opcode 的 flags、隐含操作数或写回规则。地址必须在破坏基址之前求得；不包含 MMIO、原子、条件访存或精确异常重启。 | [GS-AMD]；[GS-SYN]；[GS-CMP]；[QS] |
-| S145 | 非 LOCK 普通内存目的：如 `ADCB AL, (BX)`、`ADCW AX, (BX)`、`SBBL AX, (BX)`、`INCQ (BX)`、`NEGW (BX)`、`NOTB (BX)` | E | 先以精确位宽读取旧值，计算对应 opcode 的结果及所需 flags，再以 MOVB/MOVH/MOVW/MOVD 只写该位宽 | 这是普通读改写路线；不得依赖隐含原子性或 x86 的共享内存顺序。必须把地址与源快照在覆盖寄存器前保存，不能扩大读取/写入宽度；LOCK 及内存 XCHG 仍走原子章节。 | [GS-AMD]；[GS-SYN]；[QS] |
+| S145 | 非 LOCK 普通内存目的：如 `ADCB AL, (BX)`、`ADCW AX, (BX)`、`SBBL AX, (BX)`、`ADDL $1, (BX)`、`INCL (BX)`、`INCQ (BX)`、`NEGW (BX)`、`NOTB (BX)` | E | 先以精确位宽读取旧值，计算对应 opcode 的结果及所需 flags，再以 MOVB/MOVH/MOVW/MOVD 只写该位宽 | 这是普通读改写路线；不得依赖隐含原子性或 x86 的共享内存顺序。必须把地址与源快照在覆盖寄存器前保存，不能扩大读取/写入宽度；LOCK 及内存 XCHG 仍走原子章节。 | [GS-AMD]；[GS-SYN]；[QS] |
 
 ### 标量补充证据
 

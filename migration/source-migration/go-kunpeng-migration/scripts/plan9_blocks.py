@@ -188,6 +188,16 @@ def search(catalog, corpus, args):
             "templates": shown, "corpus": lookup_result(corpus, rules, max(1, len(rules)))}
 
 
+def assembly_fragment(source):
+    """Canonicalize formatting and comments while preserving instructions and labels."""
+    result = []
+    for raw in source.splitlines():
+        line = raw.partition("//")[0].split(None, 1)
+        if line:
+            result.append(line[0] + (" " + "".join(line[1].split()) if len(line) == 2 else ""))
+    return "\n".join(result)
+
+
 def write_outputs(destination, outputs):
     destination.mkdir(parents=True, exist_ok=True)
     written = []
@@ -244,17 +254,19 @@ def compose(root, catalog, corpus, args):
         records.append(record)
         features.update(entry["features"])
         required_versions.append(entry["min_go"])
-    seen, lines = set(), []
+    positions, lines = {}, []
     for line in sources["asm"].splitlines():
         slot = SLOT.fullmatch(line)
         if slot:
             identifier = slot[1]
-            if identifier in seen or identifier not in fragments:
+            if identifier in positions or identifier not in fragments:
                 fail("Repeated or unknown block slot: " + identifier)
-            seen.add(identifier)
-            line = fragments[identifier].rstrip("\n")
-        lines.append(line)
-    if seen != set(fragments):
+            expanded = fragments[identifier].rstrip("\n").splitlines()
+            positions[identifier] = (len(lines) + 1, len(lines) + len(expanded))
+            lines.extend(expanded)
+        else:
+            lines.append(line)
+    if positions.keys() != fragments.keys():
         fail("Every block instance must occupy exactly one skeleton slot")
     assembly = "\n".join(lines) + "\n"
     labels = set()
@@ -278,6 +290,11 @@ def compose(root, catalog, corpus, args):
     item = {"min_go": max(required_versions, key=backend.go_version)}
     identity = backend.digest(backend.json_bytes({"recipe": recipe, "blocks": records, "sources": sources}))
     texts["asm"], encoding, authorization = backend.encode_assembly(texts["asm"], item, args, identity)
+    final_lines = texts["asm"].splitlines()
+    for record in records:
+        first, last = positions[record["id"]]
+        record["emitted"] = {"first_line": first, "last_line": last,
+                             "sha256": backend.digest(assembly_fragment("\n".join(final_lines[first - 1:last])))}
     # Final assembly checks the model-written regions, labels and the WORD path too.
     context, command, env, cwd = backend.assembler_context(args)
     actual = re.search(r"\bgo(\d+\.\d+(?:\.\d+)?(?:rc\d+|beta\d+)?)\b", context["version"])

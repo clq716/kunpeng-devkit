@@ -1,10 +1,12 @@
-# 普通 Plan 9 指令规则与代码块
+# 普通 Plan 9 可执行指令规则与代码块模板
 
 阶段 4 完成 DevKit 扫描后，对整函数模板未覆盖或可独立优化的区域使用本参考。模型分析完整函数的控制流、Go ABI、寄存器与 flags 依赖、字段布局及访存边界，再选择能够满足局部契约的片段。外部调用、非叶函数及未覆盖形式继续按 [完整函数迁移参考](../source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md) 处理。来源属于 Native 的生成物继续使用 `asm2arm_tool`。
 
 ## 检索和契约
 
-[代码块工具](../scripts/plan9_blocks.py) 使用 [块索引](../assets/plan9-arm64/blocks/index.json)。索引中的 `corpus_ids` 关联 [条件化映射语料](../source-migration-scan/references/plan9-corpus-integration.md)，查询命中后一起读取源形式、完整条件、父子规则和证据。D/E/U 保留原语料含义，片段的实现和验证状态单独记录。
+阶段 4 使用 [`inspect`](plan9-replay-and-delivery.md#阶段-4-的检索与生成检查)进行实际迁移检索。以下命令用于单独查看资源和检查索引。
+
+[代码块工具](../scripts/plan9_blocks.py) 使用 [块索引](../assets/plan9-arm64/blocks/index.json)。索引中的 `corpus_ids` 关联 [映射语料与资源术语](../source-migration-scan/references/plan9-corpus-integration.md#资源术语)，查询命中后一起读取源形式、完整条件、父子规则和证据。D/E/U 保留原语料含义，片段的实现和验证状态单独记录。
 
 ```bash
 python3 "$SKILL_DIR/scripts/plan9_blocks.py" search --corpus-id V45
@@ -32,12 +34,12 @@ python3 "$SKILL_DIR/scripts/plan9_blocks.py" validate
 
 首批规则覆盖 `crc32c-word`、`lea-indexed`、`branch-signed-greater`、`shift-right-u64`、`trailing-zero-u64`、`zero-high-u64`、`increment-u32`。LZ77 组合另有 `lz77-input-position`、`token-cursors` 和 `literal-token` 片段。
 
-- `zero-extend-u32` 对应 S146 的寄存器形式，输出低 32 位零扩展的值，允许源和目的同址。带内存源的形式按语料核对读取范围。
+- `zero-extend-u32` 对应 S05 和 S146 的寄存器形式，输出低 32 位零扩展的值，允许源和目的同址。带内存源的形式按语料核对读取范围。
 - `mul-even-u32-to-u64` 对应 V128。在一个 128 位组内乘相同位置的第 0、2 个无符号 32 位元素，得到两个完整 64 位乘积。输出向量与输入分离，宿主另行处理可观察的 VEX 上部状态。
 
 ## 组合完整候选
 
-先按 [候选记录要求](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录) 登记源函数、候选版本及整函数模板、代码块和指令映射三类的拟用或未命中等核对结果，再写宿主汇编或运行 `compose`。实际应用和组合失败均在该版本下追加。
+先按 [候选记录要求](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录) 登记源函数、候选版本及整函数模板、代码块模板和指令映射三类的拟用或未命中等核对结果，再写宿主汇编或运行 `compose`。实际应用和组合失败均在该版本下追加。
 
 在项目外工作目录准备完整的汇编与 Go 声明源文件。文件可用 `{{PACKAGE}}`、`{{FUNCTION}}` 绑定名称，汇编中的 `// BLOCK: crc` 指定唯一插入位置。模型负责源文件中的函数边界、参数/返回布局、分支和必要的调用及 GC 元数据。
 
@@ -70,6 +72,7 @@ python3 "$SKILL_DIR/scripts/plan9_blocks.py" validate
 ```bash
 python3 "$SKILL_DIR/scripts/plan9_blocks.py" compose \
   --recipe "$WORK_DIR/build/lz77-recipe.json" \
+  --resource-plan "$RESOURCE_PLAN" \
   --phase 4 --route plan9 --package "$PACKAGE" --function "$FUNCTION" \
   --go "$PROJECT_GO" --go-version "$PROJECT_GO_VERSION" \
   --build-cwd "$PACKAGE_DIR" --encoding auto \
@@ -88,7 +91,7 @@ python3 "$SKILL_DIR/scripts/plan9_blocks.py" compose \
 
 参数化的 SVE 指令若没有固定参考机器码，需要使用已准备的可信编码器生成独立参考，再与项目 Go 汇编器输出核对。工具准备沿用阶段 3 直接决定或统一委托。确认项目汇编器缺少所需形式时，WORD 使用匹配当前 scope 的第三阶段授权。迁移委托内新 scope 或编码器由代理自动选择、记录并派生精确授权，沿用[模板库授权接口](plan9-template-library.md#阶段-3-授权接口)，不因无逐项确认而跳过。明确禁止或真实范围/资源缺口按[无人值守规则](../SKILL.md#35-无人值守执行)处理。配置错误、映射缺口和编码不一致应先定位解决。
 
-生成清单保存源文件、模板和语料摘要，关联块 ID、`corpus_ids`、参数、条件依据、编码模式和候选状态。接入项目时复用原接口与命名，分别核对 `_amd64`、`_arm64` 及旧 Go 支持的构建约束。
+生成清单保存源文件、模板和语料摘要，关联实例 ID、参数、条件依据、已发出的代码范围及摘要、编码模式和候选状态。迁移归档通过实例及源行和目标位置核对实际代码，指令映射另外记录语料 ID 和可执行规则 ID。接入项目时复用原接口与命名，分别核对 `_amd64`、`_arm64` 及旧 Go 支持的构建约束。
 
 ## LZ77 组合与验证
 

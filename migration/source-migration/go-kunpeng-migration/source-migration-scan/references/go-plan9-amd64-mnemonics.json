@@ -145,7 +145,7 @@
     "S142": ["ROLB", "ROLW", "RORB", "RORW"],
     "S143": ["RCLB", "RCLL", "RCLW", "RCRB", "RCRL", "RCRW"],
     "S144": ["ADCQ", "CMPB", "IMULQ", "SBBL", "TESTW"],
-    "S145": ["ADCB", "ADCW", "INCQ", "NEGW", "NOTB", "SBBL"],
+    "S145": ["ADCB", "ADCW", "ADDL", "INCL", "INCQ", "NEGW", "NOTB", "SBBL"],
     "V01": ["MOVAPS", "MOVO", "MOVOA", "MOVOU", "MOVUPS"],
     "V02": ["MOVAPS", "MOVO", "MOVOA", "MOVOU", "MOVUPS"],
     "V03": ["MOVAPS", "MOVO", "MOVOA", "MOVOU", "MOVUPS"],

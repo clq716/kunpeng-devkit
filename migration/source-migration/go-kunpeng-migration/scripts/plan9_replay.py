@@ -215,7 +215,7 @@ def generator_identity(mode, parsed, recipe, manifest):
         for instance, recorded in zip(instances, manifest["blocks"]):
             entry = by_id[instance["template_id"]]
             _, expanded = blocks.expand_block(root, entry, instance)
-            if recorded != expanded:
+            if {key: value for key, value in recorded.items() if key != "emitted"} != expanded:
                 raise WorkspaceError(f"Composition manifest differs for block {instance['id']}")
             asset_files[entry["file"]] = sha256_file(templates.asset_path(root, entry["file"]))
         if manifest["corpus_sha256"] != sha256_file(blocks.DEFAULT_CSV):
@@ -307,6 +307,20 @@ def capture_generator(workspace, directory, spec, mode, context):
         if saved["sha256"] != expected_hash:
             raise WorkspaceError(f"Generator output does not match its manifest: {name}")
         outputs[name] = saved
+    if mode == "compose":
+        emitted_asm = (original.parent / f"{basename}_arm64.s").read_text(encoding="utf-8").splitlines()
+        for entry in manifest["blocks"]:
+            if "emitted" not in entry:
+                if manifest.get("resource_plan"):
+                    raise WorkspaceError("Managed composition needs the emitted location of every slot")
+                continue
+            emitted = entry["emitted"]
+            first, last = emitted["first_line"], emitted["last_line"]
+            if not 1 <= first <= last <= len(emitted_asm):
+                raise WorkspaceError(f"Composition manifest slot is outside the actual assembly: {entry['id']}")
+            code = blocks.assembly_fragment("\n".join(emitted_asm[first - 1:last]))
+            if templates.digest(code) != emitted["sha256"]:
+                raise WorkspaceError(f"Composition manifest slot differs from the generated assembly: {entry['id']}")
     return {
         "arguments": spec["arguments"], "forwarded": forwarded, "inputs": inputs, "outputs": outputs,
         "manifest": archive_file(workspace, original, directory / "generated" / original.name),
@@ -324,6 +338,22 @@ def record(workspace, source, *, require_resources=False):
             or spec.get("route", "plan9") != "plan9"):
         raise WorkspaceError("Expected schema_version=1 and mode instantiate, compose or patch")
     mode = spec["mode"]
+    failed = spec.get("failure_log")
+    unstarted = spec.get("status") == "not_generated"
+    complete = not (failed or unstarted)
+    if unstarted:
+        if not resource_evidence or failed or any(field in spec for field in ("result_tree", "resource_use", "generator")):
+            raise WorkspaceError("An ungenerated revision needs a sealed plan and no generated result")
+        resources.require_reason(spec)
+    if not complete and resource_evidence:
+        planned = read_json(verify_ref(workspace, resource_evidence["plan"]))
+        spec.setdefault("differential_tests", planned["differential_tests"])
+        files = spec.setdefault("inputs", [])
+        if isinstance(files, list):
+            listed = {item["path"] if isinstance(item, dict) else item for item in files}
+            files.extend(item["path"] for item in planned["inputs"] if item["path"] not in listed)
+        if not set(planned["differential_tests"]) <= set(spec["differential_tests"]):
+            raise WorkspaceError("Keep the differential tests planned for the unsuccessful revision")
     base = workspace.commit(spec["base_commit"])
     parent = workspace.tree(spec["parent_tree"])
     source_file = relative_name(spec["source_file"])
@@ -339,11 +369,10 @@ def record(workspace, source, *, require_resources=False):
     validation = spec.get("inputs", [])
     if not isinstance(validation, list):
         raise WorkspaceError("inputs must be an array of validation artifacts")
-    failed = spec.get("failure_log")
     if failed and not workspace.path(failed).is_file():
         raise WorkspaceError("Generation failure log is missing")
     tests = string_list(spec.get("differential_tests", []), "differential_tests")
-    if not failed and (not tests or not validation):
+    if complete and (not tests or not validation):
         raise WorkspaceError("Record differential_tests and their fixed driver or input files before sealing")
     if len(set(tests)) != len(tests) or any(not re.fullmatch(r"Test\w*(?:/[^\s/]+)*", name) for name in tests):
         raise WorkspaceError("differential_tests must contain exact, unique Go test names")
@@ -361,11 +390,12 @@ def record(workspace, source, *, require_resources=False):
         }
         if any(previous.get(key) != value for key, value in identity.items()):
             raise WorkspaceError("A revision must retain the candidate identity and source function")
-        if not failed and not set(previous.get("differential_tests", [])) <= set(tests):
+        if (not failed or resource_evidence) and not set(previous.get("differential_tests", [])) <= set(tests):
             raise WorkspaceError("The new revision must keep the previous revision's differential tests")
 
     receipt = {
-        "schema_version": SCHEMA_VERSION, "status": "generation_failed" if failed else "recorded",
+        "schema_version": SCHEMA_VERSION,
+        "status": "not_generated" if unstarted else "generation_failed" if failed else "recorded",
         "candidate_id": spec["candidate_id"], "revision": spec["revision"], "parent_revision": spec.get("parent_revision"),
         "base_commit": base, "parent_tree": parent, "source_file": source_file, "symbol": symbol,
         "source_sha256": templates.digest(original), "mode": mode, "route": "plan9",
@@ -376,7 +406,9 @@ def record(workspace, source, *, require_resources=False):
     }
     if resource_evidence:
         receipt["resources"] = resource_evidence
-    if not failed:
+    if unstarted:
+        receipt["reason"] = spec["reason"]
+    if complete:
         result = workspace.tree(spec["result_tree"])
         if result == parent:
             raise WorkspaceError("Candidate does not change the source tree")
@@ -399,17 +431,21 @@ def record(workspace, source, *, require_resources=False):
     pinned = {}
     try:
         receipt["validation_inputs"] = validation_inputs(workspace, directory, validation)
-        if previous and not failed:
+        if previous and (not failed or resource_evidence):
             old_inputs = previous["validation_inputs"]
             if previous["status"] == "generation_failed":
-                old_inputs = [item for item in old_inputs if item.get("target")]
+                previous_plan = (previous.get("resources") or {}).get("plan")
+                fixed = read_json(verify_ref(workspace, previous_plan))["inputs"] if previous_plan else []
+                fixed_ids = {(item["path"], item["sha256"]) for item in fixed}
+                old_inputs = [item for item in old_inputs if item.get("target")
+                              or (item["source_path"], item["archived"]["sha256"]) in fixed_ids]
             if not validation_identities(old_inputs) <= validation_identities(receipt["validation_inputs"]):
                 raise WorkspaceError("The new revision must preserve the previously archived validation inputs")
         if failed:
             receipt["failure_log"] = archive_file(workspace, failed, directory / "generation-failed.log")
             if mode != "patch" and "generator" in spec:
                 receipt["generator_attempt"] = spec["generator"]
-        else:
+        elif complete:
             delta = directory / "candidate.patch"
             delta.write_bytes(patch)
             receipt["patch"] = ref(workspace, delta)
@@ -417,7 +453,7 @@ def record(workspace, source, *, require_resources=False):
                 receipt["generator"] = capture_generator(workspace, directory, spec["generator"], mode, context)
         pin_prefix = f"refs/plan9/replay/{templates.digest(spec['candidate_id'])}/{spec['revision']}"
         trees = {"base": base, "parent": parent}
-        if not failed:
+        if complete:
             trees["result"] = result
         for role, tree in trees.items():
             name = f"{pin_prefix}/{role}"
@@ -440,16 +476,26 @@ def verify_generator(workspace, recipe, output, cwd, go, encoder, settings, flag
     forwarded, _, _ = generator_arguments(recipe["mode"], generator["arguments"])
     if forwarded != generator["forwarded"]:
         raise WorkspaceError("Frozen generator arguments differ from the original invocation")
+    mismatches = []
     for name, expected in generator["skill_files"].items():
         file = in_directory(SKILL, name)
-        if sha256_file(file) != expected:
-            raise WorkspaceError(f"Generator, asset or corpus changed: {name}")
+        if not file.is_file() or sha256_file(file) != expected:
+            mismatches.append(name)
     inputs = generator["inputs"]
     for host in inputs.get("hosts", []):
         verify_ref(workspace, host)
     for option in RELOCATED_ARGUMENTS:
         if option in inputs:
             forwarded += [f"{option}={verify_ref(workspace, inputs[option])}"]
+    target = output / "generated"
+    if mismatches:
+        target.mkdir()
+        if {name: item["sha256"] for name, item in generator["outputs"].items()} != archived["outputs"]:
+            raise WorkspaceError("Archived generator output hashes differ from the manifest")
+        for name, item in generator["outputs"].items():
+            shutil.copyfile(verify_ref(workspace, item), in_directory(target, name))
+        shutil.copyfile(manifest_path, in_directory(target, manifest_path.name))
+        return {"status": "archived_outputs_restored", "changed_skill_files": mismatches}
     actual_encoder = encoder or (generator["encoder"] or {}).get("path") or generator.get("requested_encoder")
     if generator["encoder"]:
         expected = generator["encoder"]
@@ -459,7 +505,6 @@ def verify_generator(workspace, recipe, output, cwd, go, encoder, settings, flag
     if actual_encoder:
         forwarded += [f"--encoder={actual_encoder}"]
     script = "plan9_templates.py" if recipe["mode"] == "instantiate" else "plan9_blocks.py"
-    target = output / "generated"
     temporary = output / "tmp"
     temporary.mkdir()
     with build_environment(settings), (output / "generation.log").open("wb") as log:
@@ -482,6 +527,7 @@ def verify_generator(workspace, recipe, output, cwd, go, encoder, settings, flag
         verify_ref(workspace, artifact)
         if sha256_file(in_directory(target, name)) != artifact["sha256"]:
             raise WorkspaceError(f"Regenerated source does not match the archived bytes: {name}")
+    return {"status": "regenerated"}
 
 
 def replay(workspace, source, destination, go_override=None, encoder_override=None):
@@ -519,7 +565,8 @@ def replay(workspace, source, destination, go_override=None, encoder_override=No
         if toolchain != recipe["toolchain"]:
             raise WorkspaceError("Current Go, assembler or build settings differ from the recorded toolchain context")
         if recipe["mode"] != "patch":
-            verify_generator(workspace, recipe, output, cwd, context["path"], encoder_override, settings, flags)
+            result["generator"] = verify_generator(
+                workspace, recipe, output, cwd, context["path"], encoder_override, settings, flags)
         workspace.apply_patch(checkout, patch)
         if workspace.index_tree(checkout) != expected:
             raise WorkspaceError("Replayed source tree differs from the recorded revision")

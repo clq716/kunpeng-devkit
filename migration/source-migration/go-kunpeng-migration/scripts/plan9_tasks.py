@@ -5,11 +5,16 @@ import argparse
 import hashlib
 import json
 from collections import defaultdict
+from contextlib import contextmanager
+import fcntl
 from graphlib import CycleError, TopologicalSorter
+import os
 from pathlib import Path, PurePosixPath
 import re
+import tempfile
 
 from plan9_region_scope import direct_symbol_index, function_scope, incomplete_namespaces, resolve_symbol
+from plan9_scan import load_routes, source_kind, validate_scan as validate_routed_scan
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
 
 
@@ -17,6 +22,8 @@ ARCHITECTURES = {"amd64", "arm64"}
 DEPENDENCIES = {"stable", "requires", "together", "unknown"}
 TASK_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 PLAN_PATH = Path("asm_graph/task-plan.json")
+ACTIVE_PLAN_PATH = Path("asm_graph/task-plan-active.json")
+PLAN_LOCK_PATH = Path("asm_graph/task-plan.lock")
 
 
 def require_text(value, label):
@@ -169,6 +176,12 @@ def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
         require_text(item.get("evidence"), "manual function source evidence")
         functions.append({**source_record(project, item, digests), "evidence": item["evidence"]})
     known = index(functions, "handoff function")
+    source_routes = hints.get("source_routes")
+    if source_routes is not None:
+        routes, _ = load_routes(root, source_routes)
+        for function in functions:
+            if source_kind(function["file"], routes) != "plan9":
+                raise WorkspaceError(f"Stage 2 CFG function is not classified as ordinary Plan 9: {function['file']}")
     if {function["goarch"] for function in functions} - set(context["goarches"]):
         raise WorkspaceError("Stage 2 build context omits a selected source architecture")
     if len({(f["file"], f["goarch"], f["symbol"]) for f in functions}) != len(functions):
@@ -185,6 +198,8 @@ def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
     result = {"schema_version": 1, "cfg": cfg_ref, "cfg_status": cfg_status, "cfg_diagnostics": cfg_diagnostics,
               "cfg_gap": hints.get("cfg_gap"), "build_context": context, "functions": functions,
               "groups": list(groups.values()), "dependencies": dependencies}
+    if source_routes is not None:
+        result["source_routes"] = source_routes
     path = within(root, output)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_json(path, result)
@@ -220,7 +235,7 @@ def check_artifact(workspace, reference):
     return path
 
 
-def validate_scan(workspace, scan, base):
+def validate_legacy_scan(workspace, scan, base):
     if scan.get("base_commit") != base or type(scan.get("exit_code")) is not int or scan["exit_code"] != 0:
         raise WorkspaceError("Stage 4 needs a successful DevKit scan for this migration base")
     for field in ("log", "report"):
@@ -247,15 +262,23 @@ def task_batches(prerequisites, serial):
     return batches
 
 
-def build_plan(workspace, spec):
-    if spec.get("schema_version") != 1:
-        raise WorkspaceError("Expected task plan schema_version=1")
+def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
+    schema = spec.get("schema_version")
+    if schema != 2 and (schema != 1 or not allow_legacy):
+        raise WorkspaceError("New task plans need schema_version=2 and routed DevKit evidence")
     base = workspace.commit(spec["base_commit"])
     handoff = read_json(check_artifact(workspace, spec["handoff"]))
     if handoff.get("schema_version") != 1:
         raise WorkspaceError("Expected handoff schema_version=1")
     functions = load_functions(workspace, handoff, base)
-    validate_scan(workspace, spec["scan"], base)
+    if schema == 1:
+        validate_legacy_scan(workspace, spec["scan"], base)
+        scan = None
+    else:
+        scan = validate_routed_scan(workspace, spec["scan"], base, current=check_current_scan)
+        _, route_chain = load_routes(workspace.root, scan["source_routes"])
+        if handoff.get("source_routes") not in route_chain:
+            raise WorkspaceError("DevKit routes must reuse or extend the Stage 2 source routes")
     context = build_context(spec.get("build_context"), locked=True)
     if handoff.get("cfg_status") != "complete":
         require_text(spec.get("scope_review"), "Stage 4 source review of the incomplete or missing CFG")
@@ -295,6 +318,20 @@ def build_plan(workspace, spec):
     missing = functions.keys() - owners.keys() - exclusions.keys()
     if missing:
         raise WorkspaceError(f"Functions require a task or exclusion: {', '.join(sorted(missing))}")
+    if scan is not None:
+        checked = set()
+        for member in owners:
+            function = functions[member]
+            file = function["file"]
+            if file in checked:
+                continue
+            scanned = scan["files"].get(file)
+            if not scanned or scanned["route"] != "plan9":
+                raise WorkspaceError(f"Task source was not scanned as ordinary Plan 9: {file}")
+            digest = hashlib.sha256(workspace.git_bytes("cat-file", "blob", scanned["oid"])).hexdigest()
+            if digest != function["base_sha256"]:
+                raise WorkspaceError(f"Scanned Plan 9 source differs from the Stage 2 file; refresh the handoff: {file}")
+            checked.add(file)
 
     previous = index(handoff.get("dependencies", []), "handoff dependency")
     reviews = index(spec.get("dependency_reviews", []), "dependency review")
@@ -325,6 +362,7 @@ def build_plan(workspace, spec):
 
     batches = task_batches(prerequisites, serial)
     inputs = {key: spec[key] for key in ("schema_version", "base_commit", "handoff", "scan", "build_context", "tasks")}
+    inputs.update({key: spec[key] for key in ("revision", "parent_plan") if key in spec})
     inputs.update({"excluded": list(exclusions.values()), "dependency_reviews": list(reviews.values()),
                    "scope_review": spec.get("scope_review")})
     return {**inputs, "base_tree": workspace.commit_tree(base), "build_context": context, "cfg": handoff.get("cfg"),
@@ -343,6 +381,137 @@ def validate_plan(workspace, plan_path):
     return saved
 
 
+def plan_lineage(workspace, reference, plan):
+    """Return immutable references in the active plan's ancestry, including itself."""
+    found = []
+    base = plan["base_commit"]
+    revision = plan.get("revision", 1)
+    if type(revision) is not int or revision < 1:
+        raise WorkspaceError("Task plan has an invalid revision")
+    while True:
+        found.append(reference)
+        parent = plan.get("parent_plan")
+        if revision == 1 and parent is None:
+            return found
+        if revision == 1 or not isinstance(parent, dict):
+            raise WorkspaceError("Task plan must point to the previous immutable plan")
+        plan = read_json(check_artifact(workspace, parent))
+        revision -= 1
+        if plan.get("revision", 1) != revision or plan["base_commit"] != base:
+            raise WorkspaceError("Task plan ancestry changed baseline or skipped a revision")
+        reference = parent
+
+
+@contextmanager
+def task_plan_lock(workspace):
+    """Serialize active-plan updates and delivery decisions within this workspace."""
+    path = workspace.root / PLAN_LOCK_PATH
+    if workspace.path(path) != path or path.is_relative_to(workspace.repo):
+        raise WorkspaceError("Use the task plan lock outside the candidate repository")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def active_plan(workspace, *, required=False):
+    path = workspace.root / ACTIVE_PLAN_PATH
+    if workspace.path(path) != path:
+        raise WorkspaceError("The active task plan reference cannot be redirected")
+    if path.is_file():
+        pointer = read_json(path)
+        if set(pointer) != {"schema_version", "plan"} or pointer["schema_version"] != 1:
+            raise WorkspaceError("Expected an active task plan reference")
+        reference = pointer["plan"]
+    elif workspace.path(PLAN_PATH).is_file():
+        reference = ref(workspace, PLAN_PATH)
+    elif required:
+        raise WorkspaceError("A managed delivery requires its phase 4 task plan")
+    else:
+        return None, None
+    plan = validate_plan(workspace, verify_ref(workspace, reference))
+    plan_lineage(workspace, reference, plan)
+    return reference, plan
+
+
+def require_active_plan(workspace, reference):
+    active, _ = active_plan(workspace, required=True)
+    if reference != active:
+        raise WorkspaceError("New generation must use the active task plan")
+
+
+def activate_plan(workspace, spec, output=None):
+    with task_plan_lock(workspace):
+        active, previous = active_plan(workspace)
+        if spec.get("parent_plan") != active:
+            raise WorkspaceError("Task plan parent differs from the active reference; review the latest plan")
+        revision = previous.get("revision", 1) + 1 if previous else 1
+        if previous and previous["base_commit"] != spec["base_commit"]:
+            raise WorkspaceError("Task plan revisions must retain the migration baseline")
+        path = workspace.fresh_path(output or (PLAN_PATH if revision == 1 else f"asm_graph/task-plans/{revision}.json"))
+        if path.is_relative_to(workspace.repo) or path == workspace.path(ACTIVE_PLAN_PATH):
+            raise WorkspaceError("Keep the immutable task plan separate from the repository and its active reference")
+        data = {**spec, "revision": revision, "parent_plan": active}
+        same_scan = bool(previous and previous["scan"] == spec["scan"])
+        value = build_plan(workspace, data, allow_legacy=False, check_current_scan=not same_scan)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, value)
+        reference = ref(workspace, path)
+        pointer = workspace.path(ACTIVE_PLAN_PATH)
+        with tempfile.TemporaryDirectory(prefix=".active-task-plan-", dir=pointer.parent) as temp:
+            draft = Path(temp) / pointer.name
+            write_json(draft, {"schema_version": 1, "plan": reference})
+            os.replace(draft, pointer)
+    return reference, value
+
+
+def task_contract(workspace, plan, task_id):
+    """Capture the task's own sources, dependency closure and editable paths."""
+    tasks = {task["id"]: task for task in plan["tasks"]}
+    if task_id not in tasks:
+        return None
+    handoff = read_json(check_artifact(workspace, plan["handoff"]))
+    dependencies = index(handoff.get("dependencies", []), "handoff dependency")
+    for review in plan["dependency_reviews"]:
+        dependencies[review["id"]] = {**dependencies.get(review["id"], {}), **review}
+    functions = {item["id"]: item for item in plan["functions"]}
+    pending, contracts = [task_id], {}
+    while pending:
+        key = pending.pop()
+        if key in contracts:
+            continue
+        members = set(tasks[key]["functions"])
+        required = sorted(plan["prerequisites"][key])
+        links = {name: item for name, item in dependencies.items() if item["from"] in members}
+        source_ids = members | {item["to"] for item in links.values() if item["to"] is not None}
+        source_identity = ("file", "symbol", "goarch", "base_sha256")
+        contracts[key] = {
+            "functions": sorted(members),
+            "sources": {name: {field: functions[name][field] for field in source_identity} for name in source_ids},
+            "write_paths": sorted(tasks[key]["write_paths"]),
+            "requires": required,
+            "dependencies": links,
+        }
+        pending.extend(required)
+    build = {key: value for key, value in plan["build_context"].items() if key != "evidence"}
+    for key in ("goarches", "tags"):
+        build[key] = sorted(build[key])
+    contract = {"tasks": contracts, "build": build}
+    if plan["schema_version"] == 2:
+        scan = read_json(check_artifact(workspace, plan["scan"]))
+        paths = {"go.mod", "go.sum", "go.work", "go.work.sum"}
+        for item in contracts.values():
+            paths.update(item["write_paths"])
+            for source in item["sources"].values():
+                file = PurePosixPath(source["file"])
+                paths.add(file.as_posix())
+                for parent in file.parents:
+                    paths.update((parent / name).as_posix() for name in ("go.mod", "go.sum"))
+        contract["scanned_sources"] = workspace.git_bytes(
+            "ls-tree", "-rz", scan["source_tree"], "--", *sorted(paths))
+    return contract
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", required=True, type=Path)
@@ -357,8 +526,8 @@ def main():
     for command in (plan, check):
         command.add_argument("--repo", required=True, type=Path)
     plan.add_argument("--spec", required=True, type=Path)
-    plan.add_argument("--output", default=PLAN_PATH, type=Path)
-    check.add_argument("--plan", default=PLAN_PATH, type=Path)
+    plan.add_argument("--output", type=Path)
+    check.add_argument("--plan", type=Path, help="Check an archived version instead of the active plan")
     args = parser.parse_args()
     try:
         if args.command == "handoff":
@@ -366,17 +535,15 @@ def main():
         else:
             workspace = Workspace(args.work_dir, args.repo)
             if args.command == "plan":
-                path = workspace.fresh_path(args.output)
-                if path.is_relative_to(workspace.repo):
-                    raise WorkspaceError("Keep the task plan outside the candidate repository")
-                value = build_plan(workspace, read_json(workspace.path(args.spec)))
-                path.parent.mkdir(parents=True, exist_ok=True)
-                write_json(path, value)
+                reference, value = activate_plan(workspace, read_json(workspace.path(args.spec)), args.output)
+            elif args.plan:
+                value = validate_plan(workspace, args.plan)
+                reference = ref(workspace, args.plan)
+                plan_lineage(workspace, reference, value)
             else:
-                path = args.plan
-                value = validate_plan(workspace, path)
+                reference, value = active_plan(workspace, required=True)
             result = {"status": "planned" if args.command == "plan" else "verified",
-                      "plan": ref(workspace, path), "batches": value["batches"]}
+                      "plan": reference, "batches": value["batches"]}
         print(json.dumps(result, ensure_ascii=False))
     except (KeyError, OSError, TypeError, ValueError) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")

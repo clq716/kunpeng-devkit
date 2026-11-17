@@ -3,12 +3,14 @@
 
 import argparse
 import json
+import math
 import os
 import platform
 import re
 import shlex
 import shutil
 import signal
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -67,7 +69,7 @@ def local_path(directory, value):
     return path
 
 
-def load_spec(spec, checks):
+def load_spec(spec, checks, summary_version=None):
     if spec.get("schema_version") != 1 or not isinstance(spec.get("checks"), dict):
         raise WorkspaceError("Expected a version 1 verification spec with a checks object")
     if set(spec["checks"]) != set(checks):
@@ -104,6 +106,8 @@ def load_spec(spec, checks):
         artifacts = strings(details.get("artifacts"), name + ".artifacts", nonempty=True)
         if len(set(artifacts)) != len(artifacts) or any(relative_path(item) == Path(".") for item in artifacts):
             raise WorkspaceError("Expected distinct artifact paths for " + name)
+        if summary_version == 1 and details.get("summary") not in artifacts:
+            raise WorkspaceError("Declare a structured summary artifact for " + name)
         if not details.get("inputs"):
             raise WorkspaceError("Record the driver inputs for " + name)
     return spec
@@ -192,6 +196,192 @@ def test_results(log, tests):
     return results, package_outcome == "pass" and all(result == "pass" for result in results.values())
 
 
+def symbol_name(symbol):
+    return symbol.removesuffix("(SB)").removesuffix("<ABI0>").lstrip("·")
+
+
+def scope_key(item):
+    path, symbol, variant = (item.get(key) for key in ("path", "symbol", "variant"))
+    if any(not isinstance(value, str) or not value.strip() for value in (path, symbol, variant)):
+        raise WorkspaceError("Coverage scope requires path, symbol and variant")
+    if relative_path(path).as_posix() != path or not path.endswith(".s"):
+        raise WorkspaceError("Coverage scope must identify an assembly source path: " + path)
+    return path, symbol_name(symbol), variant
+
+
+def check_coverage_scope(ws, proposal, checks, checkout):
+    if proposal.get("driver_summary_version") != 1:
+        return
+    from plan9_resources import symbol_text
+
+    scopes = {}
+    for item in checks.values():
+        if item["kind"] != "coverage":
+            continue
+        scope = item.get("scope")
+        if not isinstance(scope, list) or not scope:
+            raise WorkspaceError("Coverage requires the final assembly scope for " + item["id"])
+        keys = [scope_key(target) for target in scope]
+        if len(set(keys)) != len(keys):
+            raise WorkspaceError("Repeated coverage scope entry for " + item["id"])
+        for target in scope:
+            symbol_text(local_path(checkout, target["path"]).read_text(encoding="utf-8"), target["symbol"])
+        key = (item.get("candidate_id"), item.get("revision"))
+        scopes.setdefault(key, set()).update((path, symbol) for path, symbol, _ in keys)
+    for row in proposal.get("resource_usage", {}).get("candidates", []):
+        if row["status"] != "selected":
+            continue
+        key = (row["candidate_id"], row["revision"])
+        for item in row["actual_use"] + row["model_work"]:
+            target = item.get("target")
+            if target and target["file"].endswith(".s") and target.get("kind") != "data":
+                if (target["file"], symbol_name(target["symbol"])) not in scopes.get(key, set()):
+                    raise WorkspaceError("Coverage scope omits a delivered assembly symbol: " + target["symbol"])
+
+
+def coverage_summary(summary, required, evidence):
+    functions = summary["functions"]
+    expected = {scope_key(item) for item in required["scope"]}
+    if not isinstance(functions, list) or len(functions) != len(expected):
+        raise WorkspaceError("Coverage summary must account for each declared implementation")
+    observed = set()
+    for item in functions:
+        key = scope_key(item)
+        observed.add(key)
+        reachable = strings(item.get("reachable"), "reachable branch outcomes")
+        hit = strings(item.get("hit"), "hit branch outcomes")
+        if len(set(reachable)) != len(reachable) or len(set(hit)) != len(hit) or set(reachable) != set(hit):
+            raise WorkspaceError("Coverage does not account for all reachable branch outcomes: " + key[1])
+        if item.get("unknown") != [] or item.get("functional") != "pass":
+            raise WorkspaceError("Coverage contains unknown outcomes or incomplete functional checks: " + key[1])
+        if item.get("branch_status") != ("pass" if reachable else "no_branches"):
+            raise WorkspaceError("Coverage branch status disagrees with the denominator: " + key[1])
+        trace = evidence(item["trace"])
+        plain = evidence(item["native_recheck"])
+        tests = strings(item.get("tests"), "untraced assertion tests", nonempty=True)
+        if trace == plain or not test_results(plain, tests)[1]:
+            raise WorkspaceError("Coverage requires a separate passing untraced assertion run: " + key[1])
+    if observed != expected:
+        raise WorkspaceError("Coverage summary does not match the declared final assembly scope")
+    return {"variants": len(observed), "branch_outcomes": sum(len(item["hit"]) for item in functions)}
+
+
+def benchmark_samples(path, name):
+    samples = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if not parts or parts[0] != name:
+            continue
+        if len(parts) < 4 or not parts[1].isdigit() or int(parts[1]) <= 0 or len(parts) % 2:
+            raise WorkspaceError("Malformed benchmark sample: " + line)
+        metrics = dict(zip(parts[3::2], parts[2::2]))
+        value = float(metrics["ns/op"])
+        if not math.isfinite(value) or value < 0:
+            raise WorkspaceError("Invalid benchmark duration: " + line)
+        samples.append(value)
+    if not samples:
+        raise WorkspaceError("Missing raw benchmark samples for " + name)
+    return samples
+
+
+def benchmark_comparison(path, name, baseline_count, candidate_count):
+    row = re.compile(r"\s*(\S+)\s+.+\s+(~|[+-]?[0-9.]+%)\s+\(p=([0-9.]+) n=(\d+)(?:\+(\d+))?\)")
+    matches = []
+    timing = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if "vs base" in line and line.lstrip().startswith(("│", "|")):
+            timing = bool(re.search(r"\b(?:sec|ns)/op\b", line))
+        match = row.match(line)
+        if timing and match and match[1] == name.removeprefix("Benchmark"):
+            matches.append(match)
+    if len(matches) != 1:
+        raise WorkspaceError("Expected one benchstat timing comparison for " + name)
+    match = matches[0]
+    p = float(match[3])
+    if not 0 <= p <= 1 or (int(match[4]), int(match[5] or match[4])) != (baseline_count, candidate_count):
+        raise WorkspaceError("Benchstat evidence does not match the sample counts for " + name)
+    return p, match[2] != "~"
+
+
+def performance_summary(summary, evidence):
+    measurements = summary["measurements"]
+    if not isinstance(measurements, list) or not measurements:
+        raise WorkspaceError("Performance summary requires actual entry measurements")
+    results, seen = [], set()
+    for item in measurements:
+        entry, name, conditions = (item.get(key) for key in ("entry", "benchmark", "conditions"))
+        if (any(not isinstance(value, str) or not value.strip() for value in (entry, name, conditions))
+                or not name.startswith("Benchmark") or any(char.isspace() for char in name)):
+            raise WorkspaceError("Performance requires the actual entry, raw benchmark name and measurement conditions")
+        if item.get("untraced") is not True:
+            raise WorkspaceError("Performance samples must come from execution without tracing")
+        baseline = item["baseline"]
+        mode = baseline["kind"]
+        identity = (entry, name, mode, conditions)
+        if identity in seen:
+            raise WorkspaceError("Repeated performance measurement for " + name)
+        seen.add(identity)
+        candidate_path = evidence(item["candidate_samples"])
+        sampled = benchmark_samples(candidate_path, name)
+        row = {"entry": entry, "benchmark": name, "baseline": mode, "conditions": conditions,
+               "candidate_samples": len(sampled), "candidate_ns_per_op": median(sampled)}
+        if mode == "absolute":
+            if not isinstance(baseline.get("reason"), str) or not baseline["reason"].strip():
+                raise WorkspaceError("Record why this measurement has no comparison baseline")
+            if "benchstat" in item or "samples" in baseline:
+                raise WorkspaceError("Absolute measurements must only report candidate samples")
+            row["reason"] = baseline["reason"]
+        elif mode in {"original_arm64", "arm64_scalar"}:
+            if not isinstance(baseline.get("identity"), str) or not baseline["identity"].strip():
+                raise WorkspaceError("Record the measured arm64 baseline identity")
+            before = evidence(baseline["samples"])
+            benchstat = item["benchstat"]
+            statistics = evidence(benchstat["artifact"])
+            if len({before, candidate_path, statistics}) != 3:
+                raise WorkspaceError("The comparison requires separate baseline, candidate and benchstat artifacts")
+            compared = benchmark_samples(before, name)
+            if min(len(compared), len(sampled)) < 10:
+                raise WorkspaceError("Plan 9 comparison requires at least ten samples per version: " + name)
+            alpha, version = benchstat.get("alpha", 0.05), benchstat.get("version")
+            if (type(alpha) not in (int, float) or not 0 < alpha < 1
+                    or not isinstance(version, str) or not version.strip()):
+                raise WorkspaceError("Record benchstat version and significance level for " + name)
+            p, significant = benchmark_comparison(statistics, name, len(compared), len(sampled))
+            # Benchstat prints rounded p-values. Its comparison marker retains the actual decision.
+            if (significant and p > alpha + 0.0005) or (not significant and p < alpha - 0.0005):
+                raise WorkspaceError("Benchstat comparison disagrees with the declared significance level: " + name)
+            old, new = median(compared), median(sampled)
+            row.update(baseline_identity=baseline["identity"], baseline_samples=len(compared),
+                       baseline_ns_per_op=old, time_reduction=(old - new) / old if old else None,
+                       p=p, alpha=alpha, significant=significant, benchstat_version=version)
+        else:
+            raise WorkspaceError("Unknown performance baseline kind: " + str(mode))
+        results.append(row)
+    return {"measurements": results}
+
+
+def driver_summary(ws, required, details, result, directory):
+    declared = {item["path"]: item for item in result["artifacts"]}
+
+    def evidence(name):
+        path = local_path(directory, name)
+        artifact = declared.get(ws.relative(path))
+        if artifact is None:
+            raise WorkspaceError("Summary evidence is not a declared check artifact: " + name)
+        return verify_ref(ws, artifact)
+
+    path = evidence(details["summary"])
+    summary = read_json(path)
+    identity = {"schema_version": 1, "kind": required["kind"], "check_id": required["id"],
+                "candidate_id": required.get("candidate_id"), "revision": required.get("revision"),
+                "binary_sha256": result["binary"]["sha256"]}
+    if any(summary.get(key) != value for key, value in identity.items()):
+        raise WorkspaceError("Driver summary belongs to a different check, candidate or binary")
+    checked = (coverage_summary(summary, required, evidence) if required["kind"] == "coverage"
+               else performance_summary(summary, evidence))
+    return {"artifact": ref(ws, path), **checked}
+
+
 def run_command(argv, cwd, env, log, timeout):
     with log.open("xb") as stream:
         try:
@@ -273,7 +463,8 @@ def locked_toolchains(ws, proposal, spec):
     return toolchains
 
 
-def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_source, toolchains):
+def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_source, toolchains,
+              summary_version=None):
     name, kind = required["id"], required["kind"]
     directory = evidence / name
     directory.mkdir()
@@ -352,6 +543,12 @@ def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_sou
         available = [path for path in artifacts if path.is_file() and path.stat().st_size]
         result["artifacts"] = [ref(ws, path) for path in available]
         passed = passed and len(available) == len(artifacts)
+        if summary_version == 1 and passed:
+            try:
+                result["summary"] = driver_summary(ws, required, details, result, directory)
+            except (WorkspaceError, OSError, ValueError, KeyError, TypeError) as exc:
+                result["summary_error"] = str(exc)
+                passed = False
     verify_ref(ws, result["binary"])
     result["status"] = "pass" if passed else "fail"
     return result
@@ -371,9 +568,10 @@ def verify(ws, proposal_path, spec_path, output):
         raise WorkspaceError("Keep verification receipts outside the candidate repository")
     proposal = read_json(proposal_path)
     checks = required_checks(proposal)
+    summary_version = proposal.get("driver_summary_version")
     tree = ws.tree(proposal["result_tree"])
     ws.commit(proposal["base_commit"])
-    spec = load_spec(read_json(spec_path), checks)
+    spec = load_spec(read_json(spec_path), checks, summary_version)
     if sha256_file(spec["go"]["path"]) != spec["go"]["sha256"]:
         raise WorkspaceError("Locked Go executable digest does not match the verification spec")
     toolchains = locked_toolchains(ws, proposal, spec)
@@ -391,6 +589,7 @@ def verify(ws, proposal_path, spec_path, output):
         ensure_tree(ws, checkout, tree, {})
         overlays = add_overlays(ws, checkout, spec)
         receipt["overlays"] = overlays
+        check_coverage_scope(ws, proposal, checks, checkout)
 
         def ensure_source():
             ensure_tree(ws, checkout, tree, overlays)
@@ -403,7 +602,7 @@ def verify(ws, proposal_path, spec_path, output):
                     result = blocked_check(ws, evidence, required, "A prerequisite verification check failed or was blocked.")
                 else:
                     result = run_check(ws, required, spec["checks"][required["id"]], spec, checkout,
-                                       evidence, Path(temp), ensure_source, toolchains)
+                                       evidence, Path(temp), ensure_source, toolchains, summary_version)
                 receipt["checks"].append(result)
                 ensure_source()
         if all(result["status"] == "pass" for result in receipt["checks"]):
@@ -427,7 +626,8 @@ def validate_receipt(workspace, proposal_path, verification_path):
             or receipt.get("base_commit") != proposal.get("base_commit")
             or receipt.get("result_tree") != proposal.get("result_tree")):
         raise WorkspaceError("Verification did not pass for this exact proposal")
-    spec = load_spec(read_json(verify_ref(ws, receipt["spec"])), required)
+    summary_version = proposal.get("driver_summary_version")
+    spec = load_spec(read_json(verify_ref(ws, receipt["spec"])), required, summary_version)
     toolchains = locked_toolchains(ws, proposal, spec)
     checkout = ws.path(receipt["source"])
     evidence = ws.path(receipt["evidence_dir"])
@@ -439,6 +639,7 @@ def validate_receipt(workspace, proposal_path, verification_path):
         raise WorkspaceError("Verification overlay record does not match the spec")
     ensure_tree(ws, checkout, proposal["result_tree"], declared_overlays)
     verify_inputs(ws, checkout, proposal, spec)
+    check_coverage_scope(ws, proposal, required, checkout)
     checks = receipt["checks"]
     if len(checks) != len(required) or {check["id"] for check in checks} != set(required):
         raise WorkspaceError("Verification evidence does not cover every required check")
@@ -480,6 +681,8 @@ def validate_receipt(workspace, proposal_path, verification_path):
             expected = [local_path(directory, item) for item in details["artifacts"]]
             if artifacts != expected or any(not artifact.stat().st_size for artifact in artifacts):
                 raise WorkspaceError("Verification artifacts are missing for " + name)
+            if summary_version == 1 and result.get("summary") != driver_summary(ws, required[name], details, result, directory):
+                raise WorkspaceError("Verification summary does not match its evidence for " + name)
     return receipt
 
 

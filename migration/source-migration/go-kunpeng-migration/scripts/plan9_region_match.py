@@ -128,7 +128,7 @@ def evaluate_region(region, function, families, features, version):
     return result
 
 
-def match_regions(catalog, cfg, scope, records, *, features=None, version=None):
+def match_regions(catalog, cfg, scope, records, *, features=None, version=None, previous=None):
     families = match_families(catalog)
     functions = {function["id"]: function for function in scope["functions"]}
     source_digests = cfg.get("source_sha256")
@@ -169,7 +169,11 @@ def match_regions(catalog, cfg, scope, records, *, features=None, version=None):
             if key in seen:
                 raise ValueError(f"Duplicate region {key[1]} in {key[0]}")
             seen.add(key)
-            results.append(evaluate_region(region, function, families, features, version))
+            cached = (previous or {}).get(key)
+            if cached and cached[0] == region:
+                results.append(cached[1])
+            else:
+                results.append(evaluate_region(region, function, families, features, version))
     reusable = sum(region["reuse"] == "eligible" and region["status"] != "out_of_scope" for region in results)
     counts = Counter(region["status"] for region in results)
     matched = counts["matched"]

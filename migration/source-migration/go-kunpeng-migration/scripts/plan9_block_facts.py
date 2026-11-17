@@ -605,7 +605,7 @@ def select_function(cfg, selector):
     return function
 
 
-def run(args):
+def run(args, *, cfg_data=None, cfg=None, output=None):
     project = absolute(args.project_root)
     work = absolute(args.work_dir)
     cfg_path = absolute(args.cfg)
@@ -615,14 +615,16 @@ def run(args):
         with open_dir(path):
             pass
 
-    cfg_data = read_regular(cfg_path)
-    cfg = json.loads(cfg_data)
+    if cfg is None:
+        cfg_data = read_regular(cfg_path)
+        cfg = json.loads(cfg_data)
     require(isinstance(cfg, dict), "CFG must be a JSON object")
     function = select_function(cfg, args.function)
     key = digest(function["id"].encode("utf-8"))
-    output = work / "asm_graph" / "semantics" / (key + ".facts.json")
+    output = output or work / "asm_graph" / "semantics" / (key + ".facts.json")
     require(output != cfg_path and output != project and project not in output.parents,
             "Facts output must be outside the project and distinct from the CFG input")
+    require(work in output.parents, "Facts output must remain in the work directory")
     relative_source = function["file"]
     source_path = absolute(project / relative_source)
     require(source_path.suffix == ".s", "Selected CFG source is not an assembly .s file")

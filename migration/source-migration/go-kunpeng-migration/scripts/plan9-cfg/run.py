@@ -16,6 +16,10 @@ sys.dont_write_bytecode = True
 
 from render import items, render, unresolved
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from plan9_scan import load_routes, source_kind
+from plan9_workspace import sha256_file
+
 
 OUTPUT_DIRECTORY = "asm_graph"
 ARTIFACTS = ("cfg.json", "cfg.md")
@@ -168,6 +172,16 @@ def run(args):
     if not selected:
         return {"status": "not_applicable", "reason": "no_files_selected", "selected_files": 0}
 
+    if args.routes is not None:
+        path = work / args.routes
+        reject_symlinks(path)
+        if ".." in path.parts or not path.is_relative_to(work):
+            raise ValueError("source route manifest must stay within the work directory")
+        routes, _ = load_routes(work, {"path": path.relative_to(work).as_posix(), "sha256": sha256_file(path)})
+        for _, name in selected:
+            if not Path(name).is_absolute() and source_kind(name, routes) != "plan9":
+                raise ValueError(f"selected input is outside the ordinary Plan 9 source route: {name}")
+
     if ".." in args.extractor.parts:
         raise ValueError(f"parent traversal in extractor path: {args.extractor}")
     extractor = args.extractor.absolute()
@@ -211,6 +225,7 @@ def main():
     parser.add_argument("--extractor", type=Path, required=True, help="prepared standalone extractor executable")
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--routes", type=Path, help="source route manifest for project files")
     parser.add_argument("--module")
     parser.add_argument("--revision")
     parser.add_argument("--amd64", type=Path, action="append", default=[])

@@ -13,6 +13,8 @@ python3 -B "$SKILL_DIR/scripts/plan9-cfg/prepare.py" \
 
 仅在本轮返回 `status: available` 时，将返回的 `binary` 写入环境报告。默认产物是 `$WORK_DIR/build/plan9-cfg/plan9-cfg`，阶段 2 在同一主机调用。准备失败时报告实际原因，再继续依赖分析。独立调用阶段 2 可复用已准备的同版本工具，缺工具时直接报告 CFG 未生成。
 
+辅助 Go 的 GOPATH、模块缓存和构建缓存均位于 `$WORK_DIR/build/plan9-cfg/cache/`。默认离线，可用 `--build-go` 选用已准备的辅助版本。有可用的共享模块下载缓存时，可将其 `cache/download` 目录作为只读 `file://` 代理。需要联网时按已有决定明确传入 `--goproxy`，需要在线校验或下载辅助工具链时也传入已获授权的 `--gosumdb`。辅助模块使用自己的环境配置，项目原有 Go 保持不变。
+
 ## 阶段 2：静态出图
 
 在 `STAGE2_ASM_FILES` 内按已有有效构建文件清单、文件后缀、构建条件和来源证据区分 amd64 与 arm64。仅传已确认架构的普通 Plan 9 `.s` 文件。已有 Avo 等工具生成且直接由 Go 汇编器构建的普通 `.s` 可纳入。Sonic Native、CGO 汇编和来源未知文件不进入解析器。通用文件只有在证据支持相应配置时才分别加入两组。架构或实际文件选择未知时记入依赖报告。解析器不自行遍历项目，也不为确定文件选择运行构建系统。
@@ -25,7 +27,8 @@ for f in "${CFG_AMD64_FILES[@]}"; do cfg_args+=(--amd64 "$f"); done
 for f in "${CFG_ARM64_FILES[@]}"; do cfg_args+=(--arm64 "$f"); done
 python3 -B "$SKILL_DIR/scripts/plan9-cfg/run.py" \
   --extractor "$CFG_EXTRACTOR" \
-  --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" "${cfg_args[@]}"
+  --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
+  --routes asm_graph/source-routes.json "${cfg_args[@]}"
 ```
 
 已核实源身份时可附 `--module`、`--revision`。源码在项目根内用项目相对路径标识，显式传入的外部依赖文件保留其身份。输入文件决定本次范围。即使报告显示图内已解析，也要在依赖报告里另列未传入的源文件与原因。两组均空时跳过执行，按来源核对结果区分“无适用汇编”和“范围待核对”。

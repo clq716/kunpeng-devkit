@@ -58,36 +58,24 @@ find /opt /usr/local -name "devkit" -maxdepth 8 -type f 2>/dev/null | head -3
 
 ### 4.1.3 执行扫描
 
-```bash
-DEVKIT_REPORT_DIR="$WORK_DIR/reports/devkit-$(date +%Y%m%d%H%M%S)"
-mkdir -p "$DEVKIT_REPORT_DIR"
-cd -- "${PROJECT_ROOT:?}" || exit 1
+复用阶段 2 的[逐文件来源清单](../references/migration-workspace.md#按来源准备-devkit-扫描)，补记阶段 3 依赖切换影响的路径。将实际输入暂存于本轮候选副本，生成扫描树。下方脚本按路径生成过滤后的扫描副本，排除已识别的 Native 实现、生成物和来源未知的文件。Go 构建文件和相对依赖布局保留在副本中。仅在核对外部依赖及绝对路径后执行。
 
-"$DEVKIT" porting src-mig \
-  -i "$PROJECT_ROOT" \
-  -s go \
-  -b <bazel|make|other> \
-  -r all \
-  -o "$DEVKIT_REPORT_DIR" \
-  2>&1 | tee "$WORK_DIR/reports/devkit-scan.log"
-DEVKIT_SCAN_EXIT=${PIPESTATUS[0]}
+```bash
+SCAN_TREE=$(git -C "${PROJECT_ROOT:?}" write-tree) || exit 1
+SCAN_RUN="$WORK_DIR/reports/devkit-$(date +%Y%m%d%H%M%S)"
+python3 -B "$SKILL_DIR/scripts/plan9_scan.py" --work-dir "$WORK_DIR" \
+  --repo "$PROJECT_ROOT" --base-commit "$MIGRATION_BASE_REV" --tree "$SCAN_TREE" \
+  --routes "$SOURCE_ROUTES" --devkit "$DEVKIT" --source-types "$DEVKIT_SOURCE_TYPES" \
+  --build-system "$DEVKIT_BUILD_SYSTEM" --output "$SCAN_RUN"
 ```
 
-> `-s go` 指定扫描 Go 源码类型。`-r all` 表示扫描所有问题类型。
+`SOURCE_ROUTES` 是已核对的来源清单路径，`DEVKIT_SOURCE_TYPES` 按 4.1.2 选 `go` 或适用的类型组合，`DEVKIT_BUILD_SYSTEM` 为构建系统参数。默认扫描所有规则。任务计划使用返回的 `scan` 引用。输入、工具和参数与以前一致时可加 `--reuse <已有 scan.json 路径>`。
 
 > **扫描失败时**：根据 DevKit 自身退出码、日志和本轮报告定位原因。在已有授权内修正参数、路径或准备受损工具后重试。恢复失败时按扫描门控收尾，将错误、已尝试的恢复操作和继续所需条件写入记录。
 
 ### 4.1.4 读取并汇总扫描报告
 
-核对 DevKit 退出码及本轮 CSV/HTML 报告。报告必须对应当前扫描对象且可读，旧报告及单独的 `tee` 成功都不能代替。通过后汇总问题类型和数量：
-
-```bash
-# 查看报告目录
-ls -la $DEVKIT_REPORT_DIR/
-
-# 读取 CSV 报告（如果有）
-cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
-```
+按 `scan.json` 核对实际 DevKit 退出码、输入树和选入路径，读取其中引用的 CSV/HTML 和日志。复用时报告路径指向原有扫描证据。汇总问题类型和数量，单列排除路径及范围缺口。未携带普通 Plan 9 的项目沿用相同扫描证据，继续适用的 Go、CGO 或 Native 流程。
 
 **理解报告中的问题修改级别**：
 
@@ -112,7 +100,7 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 
 扫描完成后，按以下门控和依赖顺序进行源码与构建配置适配，并处理阶段 2/5 已登记的 arm64 性能热点。报告没有 x86 问题不关闭优化入口；没有 profile 时先建立基线，阶段 5 采样后返回本节。遇到超出阶段 3 决策范围的事项，按无人值守规则登记。所有修改须遵循**双架构兼容**原则：修改后 x86 和 kunpeng 均能正常编译，不删除任何原有的 x86 实现。
 
-**先按来源分流（仅在命中时执行）**：核对阶段 2 报告，发现独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，必须读取 [Native 迁移参考](references/native-loader-migration.md) §2～§4。独立 C/C++（含 Native 生成链的非生成源码）限域委托 `cpp-kunpeng-migration`；对 Sonic Native 仅识别是否存在及原 JIT/SL 模式，用于 `asm2arm_tool` 参数选择，所有阶段及委托子任务均不得分析生成的 Native 代码具体逻辑。按固定提交获取工具，所有 Native 产物仅由 `asm2arm_tool` 按原模式生成并集成。Native 以 NEON 保底；当前 CPU 支持 SVE 时，额外使用配套 SVE 输入和 `--features=+sve` 参数生成 SVE，后续同时保留 NEON/SVE 两条路线；运行时该 SVE 产物已生成且 CPU 支持全部所需特性才选择 SVE，否则选择 NEON。来源不明或必需输入、工具缺失时，将相应生成路线记录为未完成并继续独立工作。按原来源保留归属。
+**按已登记的来源分流**。发现独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，读取 [Native 迁移参考](references/native-loader-migration.md) §2～§4。独立 C/C++（含 Native 生成链的非生成源码）限域委托 `cpp-kunpeng-migration`；对 Sonic Native 仅识别存在性及原 JIT/SL 模式，用于 `asm2arm_tool` 参数选择，所有阶段及委托子任务均不得分析生成的 Native 代码具体逻辑。按固定提交获取工具，所有 Native 产物仅由 `asm2arm_tool` 按原模式生成并集成。Native 以 NEON 保底；当前 CPU 支持 SVE 时，额外使用配套 SVE 输入和 `--features=+sve` 参数生成 SVE。运行时在该产物已生成且 CPU 支持全部所需特性时选择 SVE，否则选择 NEON。来源不明或必需输入、工具缺失时，将相应路线记录为未完成并继续独立工作。
 
 **沿用源头代码风格**：本次新增或修改的包、目录、文件、方法、函数、变量和类型均沿用目标项目原有组织与命名。已有 `avx` / `avx2` / `sse` 分层时，在同层增加 `neon` 和按需 `sve`，同一入口对外接口同名；同包架构实现沿用已有内部标识方式，不为迁移强制拆包或重命名无关代码。委托输出、生成模板和集成代码都遵循这一约束。
 
@@ -209,15 +197,15 @@ go_binary(
 
 **来源先行**：根据生成配置和绑定记录区分普通 Plan 9 与 Native；Native 的静态 `.s` 仍只走 [Native 参考](references/native-loader-migration.md) 的 `asm2arm_tool`，不能送入下述模板、编码或人工改写流程。
 
-函数较多或预计转换耗时较长时，先读取[批量并行转换](../references/plan9-parallel-migration.md)。扫描完成后核对函数调用、共享合同及写入范围，划分独立组和前置依赖；生成前登记后才派发隔离转换任务。主编排串行调用含探针的生成入口、处理公共改动与集成，阶段 5 仍前台串行验证。以下逐函数要求同时适用于每个子任务。对普通 Plan 9 冻结 `asm_graph/task-plan.json`，按[资源检索和生成检查](../references/plan9-replay-and-delivery.md#阶段-4-的检索与生成检查)执行 `inspect` 和 `plan`。生成命令传入 `--resource-plan`。手写任务先通过同一计划检查，后续归档与发布核对该计划。
+函数较多或预计转换耗时较长时，先读取[批量并行转换](../references/plan9-parallel-migration.md)。扫描完成后核对函数调用、共享合同及写入范围，划分独立组和前置依赖；生成前登记后才派发隔离转换任务。主编排串行调用含探针的生成入口、处理公共改动与集成，阶段 5 仍前台串行验证。以下逐函数要求同时适用于每个子任务。按[任务计划](../references/plan9-parallel-migration.md#阶段-4-的任务计划)封存普通 Plan 9 的当前任务版本，按[资源检索和生成检查](../references/plan9-replay-and-delivery.md#阶段-4-的检索与生成检查)执行 `inspect` 和 `plan`。生成命令传入 `--resource-plan`。手写任务先通过同一计划检查，后续归档与发布核对该计划。
 
 按任务记录检索、生成、等待、首次构建和返工起止；在 `source_changes.txt` 关联检索结果和计划，在 `fix_history.txt` 关联构建、修复和实测。
 
 #### 4.2.2.1 选择与实施
 
 1. 扫描完成后读取阶段 3 的作用范围、实现优先级、统一委托及 WORD 条件。范围内候选由代理构造、验证和选优。只有明确禁止或真实超出委托范围才限制相应候选；没有逐项决定时按无人值守规则自动选择并登记。普通 Plan 9 不继承 CGO 策略。
-2. **CFG 后分析语义**。按[基本块事实与语义检索](../references/plan9-semantics.md)从阶段 2 的 CFG 遍历同一 TEXT 的可达区域，先覆盖入口跳转后的循环及尾部，再按范围跟踪可解析的跨 TEXT 直接目标。先运行 [区域发现](../references/plan9-semantics.md#发现可单独改写的区域)，结合基本块事实、完整函数、Go 声明和调用点核对每个线索，划定可独立改写的区域。核对跨迭代依赖、访存范围、别名、数值顺序、尾部和各个出口，把结论与源码依据写入 `$WORK_DIR/asm_graph/semantics/` 的现有 `regions` 记录。CFG 缺失时以当前源码定位并登记缺口。按需读取 [ABI 与迁移参考](references/go-plan9-asm-amd64-to-arm64-reference.md)及[版本能力](../references/go-version-capabilities.md)。
-3. **判定候选并复用现有资源**。按[阶段 4 候选判定表](../references/kunpeng-920b-performance.md#阶段-4逐函数建立候选)逐区域核对语义、目标 ISA 和项目工具链，确定要生成的 SVE、NEON 和 ARM64 标量候选，或记录仅标量兼容及待验证的依据。按函数契约检索[整函数模板](../references/plan9-template-library.md)，让区域语义记录查找同一契约下的[代码块](../references/plan9-block-library.md)实现，保留适用及待验证的标量、NEON、SVE 路线。对其余指令查询[条件化映射](references/plan9-corpus-integration.md)。登记匹配区域数、可复用区域数、资源 ID 及缺口。整函数模板与可独立改写的区域可各自提出候选，阶段 5 再按实际入口的实测选型。
+2. **在 `inspect` 中读取 CFG 并查询资源**。按[资源术语](references/plan9-corpus-integration.md#资源术语)和[生成前检查](../references/plan9-replay-and-delivery.md#阶段-4-的检索与生成检查)，首次 `inspect` 统一提取可达范围、基本块事实、区域发现及三类资源的原始检索结果。结合完整函数、Go 声明和调用点补证，核对跨迭代依赖、访存、别名、数值顺序、尾部及各个出口，写入 `$WORK_DIR/asm_graph/semantics/`。依据相同源码、CFG、构建配置和资源摘要用 `reuse` 引用上一份检索；补齐语义后只刷新受影响的匹配。CFG 缺失时按实际源码和调用点补证并登记缺口。按需读取[基本块事实与语义检索](../references/plan9-semantics.md)、[ABI 与迁移参考](references/go-plan9-asm-amd64-to-arm64-reference.md)及[版本能力](../references/go-version-capabilities.md)。
+3. **按三层结果判定候选**。先核对整函数模板的完整契约，再选可独立改写区域的代码块模板，最后检查剩余指令的操作数形式、语料条件及可执行规则。按[候选判定表](../references/kunpeng-920b-performance.md#阶段-4逐函数建立候选)结合语义、ISA 和工具链确定 SVE、NEON 和 arm64 标量候选并记录适用性和缺口。匹配资源由对应生成入口使用，剩余语义或接入逻辑交模型补齐。整函数与区域候选仍在阶段 5 按实际入口实测选型。
 4. **生成前逐函数落盘并固定最小差分用例**。按[候选记录要求](references/plan9-corpus-integration.md#阶段-4--5--6-的记录)，在 `$WORK_DIR/reports/source_changes.txt` 写入语义记录路径、源文件、函数、`candidate_id` 与 `revision`，登记三类资源的拟用、未命中或不适用及依据。为同一函数的可比候选固定共同的正确性对照、具名差分用例、输入或种子及预期断言。按[语义测试模板](../references/plan9-test-templates.md)核对已有测试，选择用例并在 `WORK_DIR` 生成缺失的测试。适用范围外的用例和专项驱动按[最小差分与覆盖计划](../references/plan9-coverage.md#清单与缺失用例)准备。登记完成后再生成。零命中、临时试生成和最终不接入的候选同样执行。未生成的函数仍记录资源核对及原因。
 5. **生成并核对实际用法**：匹配的首差或索引查表区域可用 [candidate](../references/plan9-semantics.md#检索与生成前交接) 生成可切换的 SVE 辅助函数，接入已核对的调用点。其他区域按模板或条件化映射实例化、组合，模型补齐已登记的逻辑缺口。按候选与版本对照生成清单、实际源码和语义契约，追加三类资源的实际用法、与计划的差异、模型补写位置及依据、生成产物或失败诊断。保留每代证据交阶段 5 验证。
 6. **探测实际编码路线**。阶段 2 的 WORD 记录提供静态线索，阶段 3 的决定提供条件授权。在目标机满足所需 ISA 条件时，对适用 SVE 候选使用 `--encoding auto`，传入阶段 1 锁定的 Go 工具链和该包实际汇编参数，在项目外探测所需指令和操作数。原生探测通过则生成 Plan 9 助记符。确认缺少汇编器支持且已有授权覆盖时，按[模板库授权接口](../references/plan9-template-library.md#阶段-3-授权接口)登记精确 `scope` 和编码器再生成 WORD。委托内发现新函数或工具时直接按该接口派生，阶段 4/5 不回到阶段 3 重复确认。方言、探针或参数错误先诊断，授权不足或条件不成立时验证可行的非 WORD 路线并记录缺口。保持调用、符号引用和栈变化对 Go 工具链可见。
@@ -380,30 +368,15 @@ var size int64 = 0x7FFFFFFF
 
 ## 4.3 修改完整性验证
 
-独立 C/C++ 委托结果先按 [Native 迁移参考](references/native-loader-migration.md) §4～§5 核对修改范围；涉及 Native 生成物时，仅核对工具生成记录、产物存在性、接口声明及构建/分发配置，不分析生成代码逻辑或元数据内部含义。确认 NEON 保底，且当前 CPU 支持 SVE 时已通过工具额外生成并接入 SVE 路线。下方 CGO 残留检查与手写汇编文件配对仍按原范围执行，排除 Native 生成物。不能因 JIT 产物没有同名 `_arm64.s` 而改写为手写汇编或纯 Go，也不能因 SL 产物是 `.s` 而手工改写；其完整性由工具记录与后续构建、黑盒测试结果判断。
+独立 C/C++ 委托结果先按 [Native 迁移参考](references/native-loader-migration.md) §4～§5 核对修改范围。涉及 Native 生成物时，仅核对工具生成记录、产物存在性、接口声明及构建和分发配置。确认 NEON 保底，及当前 CPU 支持 SVE 时的工具生成和接入证据。其完整性由工具记录、构建和黑盒测试判断。
 
 全部报告条目处理完毕后，执行以下检查，确认没有遗漏：
 
 ### 4.3.1 残留 x86 专属代码检查
 
-```bash
-# 检查 CGO 代码中是否还有未隔离的 x86 intrinsics
-grep -rn '_mm\|_mm256\|_mm512\|__m128\|__m256\|__m512' \
-  --include="*.go" $PROJECT_ROOT \
-  | grep -v '__x86_64__\|__aarch64__\|//.*_mm'
-
-# 检查是否还有未隔离的 x86 内联汇编
-grep -rn '__asm__\|asm volatile' --include="*.go" $PROJECT_ROOT \
-  | grep -v '__x86_64__\|__aarch64__\|#if'
-
-# 检查是否有 amd64 汇编文件缺少 arm64 对应版本
-for f in $(find $PROJECT_ROOT -name "*_amd64.s" -not -path "*/vendor/*"); do
-    arm64_file="${f%_amd64.s}_arm64.s"
-    if [ ! -f "$arm64_file" ]; then
-        echo "缺少 arm64 版本: $f"
-    fi
-done
-```
+- 从当前构建声明和实际目标选择逐文件范围，复用来源清单并补记新文件。仅在 CGO 路线内查 x86 intrinsics、头文件和内联汇编，以文件约束、宏条件和实际编译器选择核对隔离。
+- 对普通 Plan 9 核对每个在用 amd64 声明的 arm64 分派、声明与实现。允许同包不同文件名、共享实现和已满足条件的纯 Go 路径。有同名文件仍需核对实际构建选择。对无法解析的选择登记阶段 5 验证项。
+- 来源未知的路径只记录缺口。Native 生成物与其实现通过专用路线核对。
 
 ### 4.3.2 记录修改清单
 
@@ -435,7 +408,7 @@ git -C "$PROJECT_ROOT" diff --stat "$MIGRATION_BASE_REV" 2>/dev/null \
 
 **通用完整性检查：**
 
-- [ ] 残留检查通过（`grep` 无遗漏的未保护 x86 代码）
+- [ ] 残留检查按来源和实际构建选择完成，已记录仍需阶段 5 核实的路径
 - [ ] 修改清单、实际 Go 工具链、语料及模板命中、应用后的模型改进、生成参数、WORD 作用范围和验证计划已按需写入 `$WORK_DIR/reports/source_changes.txt`
 - [ ] 扫描或授权缺口已注明受影响项、保留路径和恢复条件，未完成项已交阶段 6 汇总
 - [ ] 实际发生 Native 变更时，已记录源头风格、原 JIT/SL 模式、NEON/按需 SVE 的改造、重新生成和集成证据

@@ -20,6 +20,7 @@
 | `task-hints.json` 字段 | 内容 |
 | --- | --- |
 | `build_context` | `{goos, goarches, tags, evidence}`。`goarches`、`tags` 为数组，`evidence` 记录选入依据、预处理条件和未知项 |
+| `source_routes` | [逐文件来源清单](migration-workspace.md#按来源准备-devkit-扫描)的路径和摘要 |
 | `groups` | 可选数组，每项为 `{id, functions, reason}`，其中 `functions` 为函数 ID 数组 |
 | `dependencies` | 可选数组，每项为 `{id, from, to, kind, evidence}`。`from` 是使用方，`to` 是提供方。`kind` 为 `stable`（固定合同或只读资源）、`requires`（先完成提供方）、`together`（同一组改写）或 `unknown`。未知或固定的外部提供方可填 `null` |
 | `manual_functions` | CFG 缺失或只解析部分函数时，补入 `{id, file, symbol, goarch, evidence}`。文件为原项目相对路径，`evidence` 包含声明或 `TEXT` 位置 |
@@ -39,14 +40,15 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" handoff \
 
 | 计划输入字段 | 内容 |
 | --- | --- |
-| `schema_version`、`base_commit` | 版本 `1` 及工作副本的完整 `MIGRATION_BASE_REV` |
+| `schema_version`、`base_commit` | 版本 `2` 及工作副本的完整 `MIGRATION_BASE_REV` |
 | `handoff` | 本轮 `task-handoff.json` 的路径和摘要 |
-| `scan` | `{base_commit, exit_code, log, report}`。引用成功扫描的实际日志和报告，`exit_code` 为 DevKit 的退出码 |
+| `scan` | 阶段 4 扫描命令返回的 `scan` 引用。记录实际扫描输入树、逐文件来源、参数、工具身份和成功日志及报告 |
 | `build_context` | `{go, goos, goarches, tags, evidence}`。`go` 为阶段 3 锁定的绝对路径，`evidence` 关联实际 Go/汇编参数 |
 | `tasks` | 每项含 `id`、`functions`、`write_paths`，可填 `depends_on`（前置任务 ID 数组）和 `serial_reason`。公共修改可分配给只含路径的独立任务。路径为项目相对文件，每个文件只有一个编辑者。即使同文件独立函数分别设计，写入和合成由同一任务负责 |
 | `excluded` | 不进入转换的函数及原因，每项 `{function, reason}` |
 | `dependency_reviews` | 按交接依赖 `id` 更新 `kind`、证据或缺失的目标，也可用新 ID 补充依赖。已知端点继续沿用。无从确定的跨组依赖须安排涉及任务各自串行，仍记未解 |
 | `scope_review` | CFG 缺失、不完整或选入配置变化时，记录按当前源码和有效构建条件核对的范围及留下的缺口 |
+| `parent_plan` | 首版填 `null` 或省略。修订时引用 `check` 返回的当前版本及摘要，以免覆盖其他修订 |
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" plan \
@@ -55,11 +57,13 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" check \
   --repo "$PROJECT_ROOT"
 ```
 
-`plan` 默认封存 `asm_graph/task-plan.json`。同批任务可并行转换，各组结束后按 `prerequisites` 检查依赖。工具复核基线源码、扫描证据、函数分配、写入冲突，并计算 `batches`；有任务循环依赖时按合同合组再规划。计划变更时保留原计划，以独立输出路径封存新计划并在候选记录关联实际计划摘要。静态估算和计划只是派发依据，实际并行仍按任务起止记录。
+`plan` 默认将首版封存在 `asm_graph/task-plan.json`，以后各版写入 `asm_graph/task-plans/<revision>.json`。各版固定父版摘要，`asm_graph/task-plan-active.json` 指向当前使用的版本。`check` 默认读取该引用，指定 `--plan` 可核对归档版本。计划更新以后，新的检索、封存和生成使用当前版。以前生成的候选保留原计划，任务归属、函数范围、前置依赖、可写路径及实际构建条件一致时可以交付。
+
+工具复核基线源码、扫描证据、函数分配、写入冲突并计算 `batches`。同批任务可并行转换，各组结束后按 `prerequisites` 检查依赖。循环依赖按合同合组再规划。静态估算用于派发，实际并行按任务起止记录。
 
 ## 生成前记录与派发
 
-先按[逐函数记录要求](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)登记，后派发生成。可以先并行只读分析与资源检索，回传整函数模板、代码块、指令映射的拟用项或未命中依据；主编排将每个函数及候选初版写入总 `source_changes.txt` 后，才释放对应生成任务。不能等子任务交付后补填为“事前登记”。
+先按[逐函数记录要求](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)登记，后派发生成。可以先并行只读分析与资源检索，回传整函数模板、代码块模板、指令映射的拟用项或未命中依据；主编排将每个函数及候选初版写入总 `source_changes.txt` 后，才释放对应生成任务。不能等子任务交付后补填为“事前登记”。
 
 每个任务接收以下输入：
 

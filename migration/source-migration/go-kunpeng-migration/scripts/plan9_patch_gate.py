@@ -12,12 +12,15 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 import plan9_resources as resources
+from plan9_scan import ASSEMBLY_SUFFIXES, load_routes, route_artifact
+from plan9_tasks import active_plan, task_plan_lock
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, verify_ref, write_json
 
 
 BUILD_KINDS = {"amd64_build", "arm64_build"}
 CANDIDATE_KINDS = {"differential", "dispatch", "coverage", "performance"}
 CHECK_KINDS = BUILD_KINDS | CANDIDATE_KINDS | {"fallback", "asmdecl", "specialty"}
+DISPOSITIONS = {"not_generated", "generation_failed", "tested_not_selected", "unverified", "withdrawn"}
 
 
 def candidate_key(entry):
@@ -29,10 +32,11 @@ def candidate_key(entry):
     return candidate_id, revision
 
 
-def required_checks(entries, selected, excluded):
+def required_checks(entries, selected, excluded, *, withdrawn=None):
     ids, kinds, covered = set(), set(), set()
     differential_tests = {key: set() for key in selected}
-    removed = {name for name, _ in excluded} - {name for name, _ in selected}
+    removed = ({name for name, _ in excluded} - {name for name, _ in selected}
+               if withdrawn is None else withdrawn)
     fallback = set()
     for entry in entries:
         check_id, kind = entry["id"], entry["kind"]
@@ -48,10 +52,11 @@ def required_checks(entries, selected, excluded):
                     any(not isinstance(test, str) or not test.startswith("Test") for test in tests) or
                     len(tests) != len(set(tests))):
                 raise WorkspaceError(f"Expected distinct named Go tests for check {check_id}")
-        if kind == "fallback" and "candidate_id" in entry:
-            if entry["candidate_id"] not in removed:
+        if kind == "fallback" and ("candidate_id" in entry or "revision" in entry):
+            target = entry["candidate_id"] if withdrawn is None else candidate_key(entry)
+            if target not in removed:
                 raise WorkspaceError(f"Check {check_id} does not refer to a withdrawn candidate")
-            fallback.add(entry["candidate_id"])
+            fallback.add(target)
         elif kind in CANDIDATE_KINDS or "candidate_id" in entry or "revision" in entry:
             key = candidate_key(entry)
             if key not in selected:
@@ -66,7 +71,7 @@ def required_checks(entries, selected, excluded):
     if missing:
         raise WorkspaceError("Missing required check kinds: " + ", ".join(sorted(missing)))
     if removed - fallback:
-        raise WorkspaceError("Missing fallback checks for: " + ", ".join(sorted(removed - fallback)))
+        raise WorkspaceError("Missing fallback checks for: " + ", ".join(map(str, sorted(removed - fallback))))
     for key in sorted(selected):
         missing = CANDIDATE_KINDS - {kind for candidate, kind in covered if candidate == key}
         if missing:
@@ -128,11 +133,54 @@ def candidate_patch(workspace, replay_ref, base_commit):
     return key, replay
 
 
+def excluded_revision(workspace, item, key, base_commit, current):
+    path = workspace.path(f"reports/plan9-candidates/{key[0]}/{key[1]}/replay.json")
+    prior = read_json(path) if path.is_file() else None
+    if prior and (candidate_key(prior) != key or prior["base_commit"] != base_commit):
+        raise WorkspaceError(f"Exclusion archive does not match revision {key}")
+    status = item.get("status")
+    state = prior["status"] if prior else "not_generated"
+    if status not in DISPOSITIONS:
+        raise WorkspaceError(f"Record an explicit exclusion status for revision {key}")
+    expected = status if status in {"not_generated", "generation_failed"} else "recorded"
+    if state != expected:
+        raise WorkspaceError(f"Exclusion status does not match the archive for revision {key}")
+    if status == "generation_failed":
+        verify_ref(workspace, prior["failure_log"])
+    if status == "tested_not_selected" and "evidence" not in item:
+        raise WorkspaceError(f"Tested revision {key} needs its validation evidence")
+    if status != "withdrawn":
+        if "withdrawal" in item:
+            raise WorkspaceError(f"Only a withdrawn revision can carry withdrawal evidence: {key}")
+        return False
+
+    withdrawal = item["withdrawal"]
+    previous = read_json(verify_ref(workspace, withdrawal["proposal"]))
+    if (previous["base_commit"] != base_commit
+            or not any(candidate_key(entry) == key and verify_ref(workspace, entry["replay"]) == path
+                       for entry in previous["candidates"])):
+        raise WorkspaceError(f"Withdrawn revision {key} was not selected in the referenced proposal")
+    check_checkout(workspace, previous)
+    prior_tree = workspace.tree(previous["result_tree"])
+    if prior_tree == current:
+        raise WorkspaceError(f"Withdrawn revision {key} has the same delivery tree")
+    affected = check_paths(withdrawal["paths"])
+    changed = delivery_paths(workspace, prior_tree, current, workspace.repo)
+    replay_paths = delivery_paths(workspace, prior["parent_tree"], prior["result_tree"], workspace.repo)
+    if not affected or not affected <= changed or not affected & replay_paths:
+        raise WorkspaceError(f"Withdrawn revision {key} needs changed delivery paths tied to its earlier patch")
+    # A fallback in the final patch needs its own executable check. A previous
+    # path left at baseline is outside this patch and is reported in history.
+    covered_paths = delivery_paths(workspace, workspace.commit_tree(base_commit), current, workspace.repo)
+    return bool(affected & covered_paths)
+
+
 def selection_proposal(workspace, selection_ref, checkout, *, require_resources=False):
     selection = read_json(verify_ref(workspace, selection_ref))
     if selection["schema_version"] != 1:
         raise WorkspaceError("Expected selection schema_version=1")
     base_commit = workspace.commit(selection["base_commit"])
+    task_plan_ref, task_plan = active_plan(workspace, required=require_resources)
     baseline = workspace.commit_tree(base_commit)
     for field in ("common", "candidates", "excluded", "required_checks"):
         if not isinstance(selection[field], list):
@@ -158,7 +206,7 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
         })
         units.append((f"candidate {key[0]} revision {key[1]}", archive, False))
 
-    excluded = set()
+    excluded = {}
     for item in selection["excluded"]:
         key = candidate_key(item)
         if key in selected or key in excluded:
@@ -167,18 +215,33 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
             raise WorkspaceError(f"Missing exclusion reason for {key[0]} revision {key[1]}")
         if "evidence" in item:
             verify_ref(workspace, item["evidence"])
-        excluded.add(key)
+        excluded[key] = item
 
+    scan_routes = None
+    if task_plan and task_plan.get("schema_version") == 2:
+        scan_routes = read_json(route_artifact(workspace.root, task_plan["scan"]))["source_routes"]
+    routes = load_routes(workspace.root, scan_routes)[0] if scan_routes is not None else {}
     patches = []
     for name, unit, common in units:
         if workspace.tree(unit["parent_tree"]) != current:
             raise WorkspaceError(f"Parent tree mismatch for {name}; prepare a new integrated revision")
         after = workspace.tree(unit["result_tree"])
         if common:
-            check_common_assembly(workspace, current, after, unit.get("native_assembly", []))
+            routes = check_common_assembly(
+                workspace, current, after, unit, scan_routes, routes, selection["required_checks"])
+        elif routes:
+            cross_route_paths = {path for path in changed_paths(workspace, current, after)
+                                 if routes.get(path, {}).get("route") in {"native", "unknown"}
+                                 or (routes.get(path, {}).get("route") == "cgo-gas"
+                                     and PurePosixPath(path).suffix in ASSEMBLY_SUFFIXES)}
+            if cross_route_paths:
+                raise WorkspaceError("Candidate archive crosses source routes: " + ", ".join(sorted(cross_route_paths)))
         current = after
         patches.append((name, verify_ref(workspace, unit["patch"]), current))
 
+    withdrawn = ({key for key, item in excluded.items()
+                  if excluded_revision(workspace, item, key, base_commit, current)}
+                 if task_plan is not None else None)
     proposal = {
         "schema_version": 1,
         "base_commit": base_commit,
@@ -189,22 +252,74 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
         "paths": sorted(paths),
         "candidates": candidates,
         "excluded": selection["excluded"],
-        "required_checks": required_checks(selection["required_checks"], selected, excluded),
+        "required_checks": required_checks(selection["required_checks"], selected, excluded, withdrawn=withdrawn),
     }
-    resource_report = resources.delivery_resources(workspace, selection, selected, required=require_resources)
+    resource_report = resources.delivery_resources(
+        workspace, selection, selected, required=require_resources, active=(task_plan_ref, task_plan))
     if resource_report is not None:
-        proposal["resource_usage"] = resource_report
+        proposal.update(resource_usage=resource_report, task_plan=task_plan_ref,
+                        completion=resource_report["completion"], driver_summary_version=1)
     return proposal, patches
 
 
-def check_common_assembly(workspace, before, after, declarations):
+def changed_paths(workspace, before, after):
     paths = workspace.git_bytes(
         "diff", "--name-only", "-z", "--diff-filter=ADMT", "--no-renames",
         before, after, "--",
     )
-    assembly = {os.fsdecode(path) for path in paths.split(b"\0") if path.endswith(b".s")}
+    return {os.fsdecode(path) for path in paths.split(b"\0") if path}
+
+
+def check_common_assembly(workspace, before, after, unit, scan_routes, prior_routes, checks):
+    changed = changed_paths(workspace, before, after)
+    if scan_routes is not None:
+        routes, chain = load_routes(workspace.root, unit.get("assembly_routes", scan_routes))
+        if scan_routes not in chain:
+            raise WorkspaceError("Common patch source routes must extend the routes used for DevKit")
+        for name in prior_routes.keys() & routes.keys():
+            if prior_routes[name]["route"] != "unknown" and routes[name]["route"] != prior_routes[name]["route"]:
+                raise WorkspaceError(f"Cannot change a confirmed source route at delivery: {name}")
+        routes = {**prior_routes, **{name: item for name, item in routes.items()
+                                     if name not in prior_routes or prior_routes[name]["route"] == "unknown"}}
+        specialty = {}
+        for path in sorted(changed):
+            route = routes.get(path, {}).get("route")
+            if route == "unknown":
+                raise WorkspaceError(f"Resolve the source route before publishing this path: {path}")
+            if route == "native":
+                specialty[path] = route
+            elif PurePosixPath(path).suffix in ASSEMBLY_SUFFIXES:
+                if route != "cgo-gas":
+                    raise WorkspaceError(f"Ordinary Plan 9 assembly needs a candidate archive: {path}")
+                specialty[path] = route
+        declared = set()
+        for declaration in unit.get("assembly_evidence", []):
+            path = declaration["path"]
+            if path not in specialty or path in declared:
+                raise WorkspaceError(f"Unexpected or duplicate common patch source evidence: {path}")
+            evidence_path = route_artifact(workspace.root, declaration["evidence"])
+            evidence = read_json(evidence_path)
+            route = specialty[path]
+            if (evidence_path.is_relative_to(workspace.repo) or evidence.get("schema_version") != 1 or
+                    evidence.get("route") != route or evidence.get("path") != path or
+                    (evidence.get("parent_tree"), evidence.get("result_tree")) != (before, after)):
+                raise WorkspaceError(f"Source validation evidence does not match this patch: {path}")
+            method = evidence.get("method")
+            if not isinstance(method, str) or not method.strip() or (route == "native" and method != "asm2arm_tool"):
+                raise WorkspaceError(f"Record the original generator or CGO build method for: {path}")
+            log = route_artifact(workspace.root, evidence["log"])
+            if log.is_relative_to(workspace.repo) or not log.stat().st_size:
+                raise WorkspaceError(f"Missing independent source validation log: {path}")
+            if not any(check.get("kind") == "specialty" and path in check_paths(check.get("paths", [])) for check in checks):
+                raise WorkspaceError(f"Add a scoped final specialty runtime check for: {path}")
+            declared.add(path)
+        if specialty.keys() - declared:
+            raise WorkspaceError("Missing Native or CGO/GAS source evidence: " + ", ".join(sorted(specialty.keys() - declared)))
+        return routes
+
+    assembly = {path for path in changed if path.endswith(".s")}
     native = set()
-    for entry in declarations:
+    for entry in unit.get("native_assembly", []):
         verify_ref(workspace, entry["evidence"])
         native.add(entry["path"])
     missing = assembly - native
@@ -213,6 +328,7 @@ def check_common_assembly(workspace, before, after, declarations):
                              + ", ".join(sorted(missing)))
     if native - assembly:
         raise WorkspaceError("Native declarations must refer to assembly changed by this common patch")
+    return prior_routes
 
 
 def verify_exclusions(workspace, proposal):
@@ -231,7 +347,8 @@ def verify_exclusions(workspace, proposal):
     missing = found - selected - excluded.keys()
     if missing:
         raise WorkspaceError("List unselected archived revisions in excluded: " + str(sorted(missing)))
-    for key in excluded.keys() - found:
+    planned = {candidate_key(entry) for entry in proposal.get("resource_usage", {}).get("candidates", [])}
+    for key in excluded.keys() - found - planned:
         if "evidence" not in excluded[key]:
             raise WorkspaceError(f"Missing archive or other evidence for excluded revision {key}")
 
@@ -255,11 +372,12 @@ def reconstruct(workspace, proposal, patches, destination):
 def prepare(workspace, args):
     destination = workspace.fresh_path(args.output)
     proposal_path = workspace.fresh_path(destination.with_name(destination.name + ".proposal.json"))
-    proposal, patches = selection_proposal(workspace, ref(workspace, args.selection), destination,
-                                         require_resources=getattr(args, "require_resources", False))
-    verify_exclusions(workspace, proposal)
-    reconstruct(workspace, proposal, patches, destination)
-    write_json(proposal_path, proposal)
+    with task_plan_lock(workspace):
+        proposal, patches = selection_proposal(workspace, ref(workspace, args.selection), destination,
+                                             require_resources=getattr(args, "require_resources", False))
+        verify_exclusions(workspace, proposal)
+        reconstruct(workspace, proposal, patches, destination)
+        write_json(proposal_path, proposal)
     return {
         "status": "prepared",
         "proposal": ref(workspace, proposal_path),
@@ -281,6 +399,11 @@ def check_checkout(workspace, proposal):
 
 
 def publish(workspace, args):
+    with task_plan_lock(workspace):
+        return publish_selected(workspace, args)
+
+
+def publish_selected(workspace, args):
     # The same receipt validator is used during verification and at the final boundary.
     from plan9_verify import validate_receipt
 
@@ -288,6 +411,8 @@ def publish(workspace, args):
     proposal_ref = ref(workspace, proposal_path)
     verification_ref = ref(workspace, args.verification)
     saved = read_json(proposal_path)
+    if "task_plan" in saved and saved["task_plan"] != active_plan(workspace, required=True)[0]:
+        raise WorkspaceError("The active task plan changed after preparation; prepare and verify the new delivery")
     proposal, patches = selection_proposal(
         workspace, saved["selection"], workspace.path(saved["checkout"]),
         require_resources=getattr(args, "require_resources", False),
@@ -317,6 +442,7 @@ def publish(workspace, args):
             if resource_report is not None:
                 os.replace(staged_summary, resource_summary)
                 status["resource_summary"] = ref(workspace, resource_summary)
+                status["completion"] = proposal["completion"]
             return status
         staged_patch = scratch / "migration.patch"
         staged_patch.write_bytes(workspace.git_bytes(
@@ -336,7 +462,8 @@ def publish(workspace, args):
         os.replace(staged_patch, target)
     return {
         "status": "published",
-        **({"resource_summary": ref(workspace, resource_summary)} if resource_report is not None else {}),
+        **({"resource_summary": ref(workspace, resource_summary), "completion": proposal["completion"]}
+           if resource_report is not None else {}),
         "patch": ref(workspace, target),
         "proposal": proposal_ref,
         "verification": verification_ref,

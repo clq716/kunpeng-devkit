@@ -1,6 +1,6 @@
 # 普通 Plan 9 基本块事实与语义检索
 
-阶段 4 完成 DevKit 扫描后，按迁移范围分析普通 Plan 9 函数。阶段 2 的 CFG 提供源码控制流。本节补充数据依赖、可观察行为和模板核对依据，先形成记录，再生成候选。
+阶段 4 完成 DevKit 扫描后，按迁移范围分析普通 Plan 9 函数。阶段 2 的 CFG 提供源码控制流。本节补充数据依赖、可观察行为和模板核对依据，先形成记录，再生成候选。阶段 4 使用 [`inspect`](plan9-replay-and-delivery.md#阶段-4-的检索与生成检查)统一提取可达范围、区域线索和基本块事实，并检索三类资源。以下独立工具用于排查个别函数及辅助范围。
 
 ## 从 TEXT 入口确定静态可达范围
 
@@ -63,21 +63,11 @@ python3 -B "$SKILL_DIR/scripts/plan9_block_facts.py" \
 
 ## 检索与生成前交接
 
-1. **整函数模板**。用 `contract` 的语义检索词调用 `plan9_templates.py search`，核对签名、结果、状态、副作用与边界。实际 Go 版本、ABI、ISA 和 VL 有证据时作为筛选条件。结构示例或签名相似的条目仅供参考。
-2. **区域候选和指令映射**。对未被整函数覆盖或可独立优化的区域，从 `regions` 取语义和契约，按[候选判定表](kunpeng-920b-performance.md#阶段-4逐函数建立候选)核对各条路线。用 `plan9_blocks.py match` 同时检索同一契约的标量、NEON 和 SVE 实现，继续核对各实现的输入输出、活跃寄存器、flags、读写上界和所有出口。暂缺 CFG 或新契约时可沿用 `search --kind block` 召回并人工核对。按实际源指令形式、操作数宽度和 `corpus_ids` 核对条件化映射。整函数或区域已覆盖的形式可登记覆盖来源与核对依据，其余形式逐项查询。
-3. **先落盘，再补写**。把上述实际检索结果、未命中或不适用原因及语义文件路径写入 `reports/source_changes.txt`，关联 `candidate_id`、`revision` 及区域 ID 或源行。模型只在已记录的缺口上补写，说明补写逻辑、适用条件和验证用例。生成后对照生成清单及实际源码追加使用的模板、片段、映射和补写位置，附仅参考、失配或未采用的原因。阶段 6 按函数汇总，候选归档及阶段 5 验证沿用现有流程。
+阶段 4 用 `inspect` 读取整函数语义查询、已核对区域契约和实际指令形式。首次检查尚无区域记录时，同时提供源代码区域检索词。补齐区域记录后引用前份检查的摘要，保留同一源码、CFG、有效构建配置、工具链、ISA 和资源版本的提取结果，只更新发生变化的区域匹配。
 
-检索工具的输出是候选。近似命中和条件待核对按其实际状态登记。查询参数取自当前函数及区域的语义记录，以及实际指令形式。
+按[资源术语](../source-migration-scan/references/plan9-corpus-integration.md#资源术语)和[候选判定表](kunpeng-920b-performance.md#阶段-4逐函数建立候选)逐层核对。整函数模板比较参数、结果、状态、副作用和边界。代码块模板比较输入输出、活跃值、flags、访存上界和所有出口。amd64 指令映射核对源操作数、父规则和前置条件。已有 arm64 函数直接检查区域语义与 ISA。检索命中、契约成立和实际应用分别登记，近似命中和待核对前提保留在检查结果及候选计划。
 
-```bash
-python3 -B "$SKILL_DIR/scripts/plan9_templates.py" search "$FUNCTION_QUERY" --phase 4 --route plan9
-python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" match \
-  --cfg "$WORK_DIR/asm_graph/cfg.json" --function "$CFG_FUNCTION_ID" \
-  --regions "$REGION_RECORD" --go-version "$PROJECT_GO_VERSION"
-python3 -B "$SKILL_DIR/source-migration-scan/scripts/query_plan9_mapping.py" --query "$SOURCE_INSTRUCTION"
-```
-
-匹配跨 TEXT 范围时加 `--follow-direct`，对已核对的函数重复提供 `--regions`。目标机特性已确认时传入完整 `--features` 集合；省略时保留待验证的相关实现。语义已匹配且目标能力待核实时仍保留候选供后续探测。记录 `matched_regions/reusable_regions` 及待核实、范围外、尚无区域记录的函数。分母只计已确认可独立替换的可达区域，分子每区域有任一语义契约匹配计一次。合并多个入口的统计时按函数和区域 ID 去重，重叠方案沿用同一区域下的不同候选。
+把 `inspect` 结果及语义文件摘要交给 `plan`，先通过生成前检查，再按已定位的缺口补写。生成后按实际片段及目标位置对账。跨 TEXT 的独立诊断可以用 `plan9_blocks.py match --follow-direct`，对已核对的函数重复传入 `--regions`。按函数与区域 ID 汇总区域匹配数及可复用区域数，重叠的优化方案仍沿用同一区域 ID。
 
 对已匹配的有界 byte 首差扫描或 uint32 索引查表，用 `candidate` 生成独立的 Linux/arm64 辅助函数。传入已确认的目标特性、锁定的 Go、已核对的区域和实际项目汇编参数。需要 WORD 时沿用阶段 3 的授权和编码器：
 
@@ -87,9 +77,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" candidate \
   --regions "$REGION_RECORD" --region "$REGION_ID" --feature sve \
   --package "$PACKAGE" --function "$HELPER" --go "$PROJECT_GO" --go-version "$PROJECT_GO_VERSION" \
   --build-cwd "$PACKAGE_DIR" --scope "$WORD_SCOPE" --decisions "$DECISIONS" \
-  --encoder "$ENCODER" --output "$WORK_DIR/build/$CANDIDATE_ID"
+  --encoder "$ENCODER" --resource-plan "$RESOURCE_PLAN" --output "$WORK_DIR/build/$CANDIDATE_ID"
 ```
 
 辅助函数的第一个参数 `enabled` 用来切换对照，启用时还检查 Linux HWCAP。首差函数比较两个切片的公共范围，返回首差位置或公共范围长度。查表函数执行 `dst[i] = table[indices[i]]`，接入时证明索引都有效，scratch 足够且与输入分离，原宿主按顺序消费结果。仅接入适用的 Linux/arm64 构建和实际可证明的范围。其他契约可用 `compose` 自行接入。阶段 5 先确认两条路径均执行并通过同一组差分，再比较含分派及回退成本的实际入口。
-
-`SOURCE_INSTRUCTION` 为一条源 Plan 9 指令或完整助记符。按说明和条件搜线索时，用映射查询器的 `--text`。适配时按[模板库](plan9-template-library.md)、[块库](plan9-block-library.md)和[候选记录与映射](../source-migration-scan/references/plan9-corpus-integration.md)核对项目 Go 版本、目标特性和每条映射适用的源操作数形式。

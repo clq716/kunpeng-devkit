@@ -32,32 +32,14 @@ def output_directory(parent, name):
     return directory
 
 
-def reusable_directory(value, project):
-    if value:
-        path = Path(value)
-        if path.is_absolute():
-            path = path.resolve()
-            if not overlaps(path, project) and (not path.exists() or path.is_dir()):
-                return path
-    return None
-
-
-def build_environment(project, build_dir, temporary):
-    # Only reuse caches whose root cannot contain or be contained by the project.
+def build_environment(project, build_dir, temporary, goproxy="off", gosumdb="off"):
+    # Go may write to both module and build caches even when using -mod=readonly.
     cache = output_directory(build_dir, "cache")
-    gopath = reusable_directory(
-        os.environ.get("GOPATH", str(Path.home() / "go")).split(os.pathsep)[0],
-        project,
-    ) or output_directory(cache, "gopath")
-    module_cache = reusable_directory(
-        os.environ.get("GOMODCACHE", str(gopath / "pkg" / "mod")),
-        project,
-    ) or output_directory(cache, "modules")
-    user_cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    build_cache = reusable_directory(
-        os.environ.get("GOCACHE", str(user_cache / "go-build")),
-        project,
-    ) or output_directory(cache, "build")
+    gopath = output_directory(cache, "gopath")
+    module_cache = output_directory(cache, "modules")
+    build_cache = output_directory(cache, "build")
+    if goproxy == "off" and gosumdb != "off":
+        raise PreparationError("Set an authorized GOPROXY before enabling an online checksum database")
     # Disallow launchers and version-specific Go binaries from the target source tree.
     path_entries = []
     for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
@@ -81,8 +63,8 @@ def build_environment(project, build_dir, temporary):
         GOPATH=str(gopath),
         GOMODCACHE=str(module_cache),
         GOCACHE=str(build_cache),
-        GOPROXY="https://proxy.golang.org",
-        GOSUMDB="sum.golang.org",
+        GOPROXY=goproxy,
+        GOSUMDB=gosumdb,
         GOVCS="*:off",
         GOAUTH="off",
     )
@@ -116,7 +98,7 @@ def run_go(executable, args, cwd, environment, deadline):
     return stdout
 
 
-def prepare(project_root, work_dir, build_go):
+def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off"):
     if not project_root.is_absolute() or not work_dir.is_absolute():
         raise PreparationError("--project-root and --work-dir must be absolute paths")
     if work_dir.is_symlink():
@@ -136,7 +118,7 @@ def prepare(project_root, work_dir, build_go):
     deadline = time.monotonic() + BUILD_TIMEOUT
     with tempfile.TemporaryDirectory(prefix="prepare-", dir=build_dir) as temporary_path:
         temporary = Path(temporary_path)
-        environment = build_environment(project, build_dir, temporary)
+        environment = build_environment(project, build_dir, temporary, goproxy, gosumdb)
         launcher = shutil.which(build_go or "go", path=environment["PATH"])
         if launcher is None:
             raise PreparationError("Go launcher unavailable; provide --build-go")
@@ -181,9 +163,11 @@ def main():
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--build-go", help="Go launcher path (default: go on PATH)")
+    parser.add_argument("--goproxy", default="off", help="Authorized helper-module GOPROXY (default: off)")
+    parser.add_argument("--gosumdb", default="off", help="Authorized helper-module GOSUMDB (default: off)")
     args = parser.parse_args()
     try:
-        result = prepare(args.project_root, args.work_dir, args.build_go)
+        result = prepare(args.project_root, args.work_dir, args.build_go, args.goproxy, args.gosumdb)
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         print(json.dumps({"status": "unavailable", "binary": None, "message": str(error)}))
         return 1

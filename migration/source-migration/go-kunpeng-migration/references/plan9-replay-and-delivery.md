@@ -4,7 +4,7 @@
 
 ## 阶段 4 的检索与生成检查
 
-阶段 2 的 CFG 及任务线索交给[并行转换](plan9-parallel-migration.md)。阶段 4 成功运行 DevKit 后，使用 `plan9_tasks.py plan` 冻结 `asm_graph/task-plan.json`。普通 Plan 9 主项目统一用下面的入口，包括手写、模型补写和规划后撤回的候选。
+阶段 2 的 CFG 及任务线索交给[并行转换](plan9-parallel-migration.md)。阶段 4 成功运行 DevKit 后，使用 `plan9_tasks.py plan` 封存当前版任务计划。普通 Plan 9 主项目统一使用下面的入口，包括手写、模型补写和规划后停止生成的候选。
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" \
@@ -13,10 +13,13 @@ python3 -B "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$
   plan --spec "$WORK_DIR/build/resource-plan.json"
 ```
 
-- `inspect` 输入包含 `schema_version: 1`、`task_plan` 摘要引用、`task_id`、`parent_tree`、`go_version`、实际 `features` 和 `functions`。每个函数有任务中的 `id`、整函数语义 `query`、可选 `abi` 和 `signature`、已审核 `semantics` 摘要引用或 `region_queries`。CFG 缺失时提供 `cfg_gap` 及基于源码的区域查询。输出绑定源指令、可达范围、事实文件、区域发现、三类检索结果和耗时。
-- `plan` 输入包含 `inspection` 摘要引用、`candidate_id`、`revision`、`functions`、`generation`、`differential_tests` 和固定 `inputs` 摘要引用。每个函数用 `id` 关联检索，填写 `resources.templates`、`resources.blocks`、`resources.mappings` 和 `model_gaps`。三个数组中的条目填写 `status`、`reason`，采用或参考时填写检索得到的 `id`。块和映射注明 `source_lines`，采用映射时同时指定关联的 `block_id`。主动更换算法时，在对应参考规则记录 `alternative`、源位置及选择依据。模型区域写 `source_lines` 和 `reason`，纯接入任务用 `integration` 说明。局部候选以 `retained` 标出保留原实现的 `source_lines` 及 `reason`。宿主仍负责 ABI、状态交接和缺失语义的核对。
+串接时使用工具返回的完整 `{path, sha256}`。扫描返回的 `scan` 交给任务计划，任务规划返回的 `plan` 填入 `inspect.task_plan`，检索返回的 `inspection` 填入资源计划。生成后，将 `plan` 子命令返回的 `resource_plan` 和实际使用记录交给 `record`，再把归档返回的 `archive` 放入交付 `selection.candidates`。
+
+- `inspect` 输入包含 `schema_version: 1`、生效的 `task_plan` 摘要引用、`task_id`、`parent_tree`、`go_version`、实际 `features` 和 `functions`。每个函数有任务中的 `id`、整函数语义 `query`、可选 `abi` 和 `signature`、已审核 `semantics` 摘要引用或 `region_queries`。CFG 缺失时提供 `cfg_gap` 和基于源码的区域查询。输出保存可达范围、区域发现、基本块事实、模板查询、按实际 amd64 助记符展开的语料及父链、满足明确操作数形式的可执行规则及耗时。已有 arm64 函数直接检索语义区域与 ISA。补充区域记录后提供 `reuse` 指向上一次 `inspection` 的路径和摘要，同一源码、CFG、构建配置、工具链、ISA 和资源版本时复用已有提取与查询，只重算发生变化的区域匹配。
+- `plan` 输入包含 `inspection` 摘要引用、`candidate_id`、`revision`、`functions`、`generation`、`differential_tests` 和固定 `inputs` 摘要引用。每个函数用 `id` 关联检索，填写 `resources.templates`、`resources.blocks`、`resources.mappings` 和 `model_gaps`。按[资源术语](../source-migration-scan/references/plan9-corpus-integration.md#资源术语)区分三类资源。条目填写 `status`、`reason`，采用或参考时填写检索得到的 `id`。代码块模板注明 `source_lines` 并关联结构化匹配的 `region_id` 或源码查询。指令映射注明源位置与语料 ID，采用时还填写可执行规则 ID `block_id`。语料提供改写方向时记录为 `reference`，补写范围列入 `model_gaps`。对适用的直接指令规则另选算法时，在对应参考条目记录 `alternative`、源位置及依据。模型区域写 `source_lines` 和 `reason`，纯接入任务用 `integration`。局部候选用 `retained` 标出保留原逻辑的 `source_lines` 和 `reason`。宿主仍负责 ABI、状态交接和缺失语义的核对。
 - `generation.mode` 为 `instantiate`、`compose`、`candidate` 或 `patch`。工具生成指定 `package` 和 `function`。实例化填写 `template_id`，组合填写按配方实例顺序排列的 `blocks`，辅助函数生成还填写 `source_function` 与 `region`，相应代码块条目填写 `region_id`。将返回 `resource_plan` 的路径作为工具参数 `--resource-plan`。配方和模型任务在计划通过后写入隔离目录。独立模板验证仍可调用底层生成器，迁移交付中的普通 Plan 9 产物走计划和归档。
-- `record` 增加 `resource_plan` 和 `resource_use` 摘要引用。实际使用文件含 `plan_sha256`、`result_tree`、`uses` 和 `model_gaps`。每项使用通过 `function_id`、`category`、`id` 和 `source_lines` 对应计划，`target` 给出最终 `.s` 文件、符号、`first_line`、`last_line` 和片段 `sha256`，计算摘要时用 LF 连接各行，不包含末尾换行。集成时改过生成文件的条目需要 `integration.generated` 原生成文件引用、`reason` 和 `difference`。模型条目填 `function_id`、计划数组下标 `index`、`reason` 及实际 `target` 或未用的 `disposition`。失败版本提供真实 `failure_log`，无需伪造结果树和使用记录。
+- 例如，源文件第 8 行的 `CRC32L AX, BX` 经 V45 复用时，`resources.mappings` 记录 `{"status":"use","id":"V45","block_id":"crc32c-word","source_lines":[8],"reason":"原始 CRC32C 字更新"}`。`generation.blocks` 填 `"crc32c-word"`，配方实例的 `template_id` 也填同一 ID。`generation.blocks` 表示组合槽位，报告资源类别仍为指令映射。
+- `record` 增加 `resource_plan` 和 `resource_use` 摘要引用。实际使用文件含 `plan_sha256`、`result_tree`、`uses` 和 `model_gaps`。每项使用通过 `function_id`、`category`、`id` 和 `source_lines` 对应计划，`target` 给出最终 `.s` 文件、符号、`first_line`、`last_line` 和片段 `sha256`，计算摘要时用 LF 连接各行，不包含末尾换行。同一模板有多个相同的生成片段时，用 `instance_id` 指定配方中的实例。工具核对代码块模板和可执行指令规则在结果树中实际保留的指令及操作数。集成时改过生成文件的条目需要 `integration.generated` 原生成文件引用、`reason` 和 `difference`。模型条目填 `function_id`、计划数组下标 `index`、`reason` 及实际 `target` 或未用的 `disposition`。实际补写的位置也按结果树提供文件、行范围与摘要，汇编文件同时注明符号。补写实际依据的语料写入 `mapping_references`，对应同一源范围的参考条目。模型补写的汇编数据表以 `target.kind: "data"` 标明，并定位对应的 `DATA` 或 `GLOBL` 符号及范围。失败版本提供真实 `failure_log`，无需伪造结果树和使用记录。
 - 辅助函数生成返回 `generator` 和 `compose_inputs`。按返回的底层 `compose` 参数和真实配方归档，将其中的 `--recipe`、`--decisions` 路径转成工作目录相对路径。配方和宿主保留在候选输出的 `compose-inputs/`。按同一代次关联 `source_changes.txt`、`fix_history.txt` 和生成记录。
 
 ## 阶段 4 与 5 的候选归档
@@ -38,7 +41,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$
 
 新增临时 `*_test.go` 或 `testdata/` 文件时，用 `{path, target}` 固定归档文件与测试包中的目标路径。交付验收通过 `verify.json` 的 `overlays` 将同一文件装入该路径，保留归档摘要。
 
-生成失败时也运行 `record`，以 `failure_log` 指向该轮真实错误日志，`inputs` 指向留存的部分产物。本代归档标为生成失败。成功归档包含原生成清单、输出和输入的摘要、Go/汇编器指纹及普通 Plan 9 所需的授权证据。重放以原参数调用同一个生成入口，按文件比对生成结果和实际编码路线，再把接入补丁应用到隔离起点，核对整棵结果树。手写路线直接恢复同一完整差异。补齐材料或修改输入时写入新代次。
+生成失败时也运行 `record`，用 `failure_log` 指向本轮错误日志，`inputs` 指向留存的部分产物。已计划但未生成的代次用 `status: not_generated`、`reason` 和本代 `resource_plan` 封存，可作为后续修订的父代。成功归档包含生成清单、输出和输入摘要、Go／汇编器指纹及授权证据。重放按原参数核对生成结果和实际编码路线，再把接入补丁应用到隔离起点，核对整棵结果树。手写路线直接恢复同一完整差异。补齐材料或修改输入时写入新代次。
 
 ```bash
 python3 "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" \
@@ -58,10 +61,12 @@ python3 "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$PRO
 
 将拟交付的公共补丁和选中代次按应用顺序写入 `selection.json`，从 `base_commit` 的树重建候选比较后选定的组合。使用下述 `prepare` 和 `run` 对确切的交付树完成双架构构建、差分、实际分派与回退、覆盖和性能验收。即使只交付独立子集，也须验收该子集的实际组合。
 
-- `schema_version` 为 1，`base_commit` 指初始快照。`common` 是已确认的公共改动，每项记录 `id`、`parent_tree`、`result_tree`、`patch`。同一主源码根的公共补丁如有 Native 汇编新增或修改，按 `native_assembly` 列出 `path` 和 `evidence` 引用。普通汇编走 `candidates`，按应用顺序引用选中代次的 `replay.json`。同一基线其余已归档版本写入 `excluded`，记录 `candidate_id`、`revision`、`reason`，可附验证记录的 `evidence`。缺历史归档时提供证据引用。
+- `schema_version` 为 1，`base_commit` 指初始快照。`common` 是已确认的公共改动，每项记录 `id`、`parent_tree`、`result_tree`、`patch`。普通 Plan 9 走 `candidates`，按应用顺序引用选中代次的 `replay.json`。
+- 混合路线的公共补丁沿用扫描的[来源清单](migration-workspace.md#按来源准备-devkit-扫描)，补记新增路径时在该条 `common` 的 `assembly_routes` 引用扩充清单。改动 Native 生成物或 CGO/GAS 汇编时在 `assembly_evidence` 中逐项附 `{path, evidence}`。证据文件包含 `schema_version: 1`、`route`、`path`、该补丁的 `parent_tree`、`result_tree`、实际 `method` 和 `log` 引用。Native 使用 `asm2arm_tool` 及其生成记录，CGO/GAS 记录实际 C 构建方法与日志。为最终树设置 `kind: specialty`、受影响的 `paths` 及相应运行用例。按实际路径和方式验证后交付，旧归档继续支持原有 `native_assembly`。
 - 文件引用包含 `path` 和 `sha256`，路径为工作目录相对路径。 `paths` 是预期交付的完整改动路径集合，重命名包含两端，由工具与整棵树的实际差异核对。公共补丁先于候选应用；候选改动以前一棵集成树为起点。共享文件冲突时重新登记集成版本并复验受影响入口。
-- `required_checks` 逐项给出稳定的 `id`、`kind`。构建使用 `amd64_build` 和 `arm64_build`。包含采用的候选时执行 `asmdecl`，并按 `candidate_id`、`revision` 核对各代的 `differential`、`dispatch`、`coverage`、`performance`。差分覆盖该代配方中的 `differential_tests`。撤回某候选的所有版本时，以其 `candidate_id` 关联 `fallback` 检查。测试项的 `tests` 使用完整 Go 测试名称。
-- `verify.json` 提供 `schema_version: 1`、`go` 的绝对 `path` 和 `sha256`，以及以检查 ID 为键的 `checks`。可选 `overlays` 按 `target`、`source` 加入新的 `*_test.go` 或 `testdata/` 文件，核对归档输入摘要。构建项提供 `args` 如 `["./..."]`，需留存构建输出时指定本项证据目录下的 `output`。实机测试项提供 `package`、可选 `build_args` 和 `test_args`。覆盖与性能沿用现有断言和测量流程，通过驱动 `argv` 接收 `@BINARY@` 和 `@EVIDENCE_DIR@`，登记驱动 `inputs` 和预期 `artifacts`。驱动用机器可判定的退出状态返回覆盖和性能验收结果。
+- 每个未选中的已计划代次写入 `excluded`，填写 `candidate_id`、`revision`、`reason` 和 `status`。未生成用 `not_generated`，生成失败用 `generation_failed`，已测未采用用 `tested_not_selected` 并附 `evidence`，已生成仍待验证用 `unverified`。撤回已集成路径用 `withdrawn`，附 `withdrawal.proposal` 指向曾选中该代的准备记录，`withdrawal.paths` 标出恢复路径涉及的文件。工具核对旧提案、当前树和相关候选差异。
+- `required_checks` 逐项给出稳定的 `id`、`kind`。构建使用 `amd64_build` 和 `arm64_build`。包含采用的候选时执行 `asmdecl`，并按 `candidate_id`、`revision` 核对各代的 `differential`、`dispatch`、`coverage`、`performance`。差分覆盖该代配方中的 `differential_tests`。实际撤回且回退路径涉及本次交付时，用撤回代次的 `candidate_id` 和 `revision` 关联 `fallback` 检查。测试项的 `tests` 使用完整 Go 测试名称。
+- `verify.json` 提供 `schema_version: 1`、`go` 的绝对 `path` 和 `sha256`，以及以检查 ID 为键的 `checks`。可选 `overlays` 按 `target`、`source` 加入新的 `*_test.go` 或 `testdata/` 文件，核对归档输入摘要。构建项提供 `args` 如 `["./..."]`，需留存构建输出时指定本项证据目录下的 `output`。实机测试项提供 `package`、可选 `build_args` 和 `test_args`。覆盖与性能驱动通过 `argv` 接收 `@BINARY@` 和 `@EVIDENCE_DIR@`，登记驱动 `inputs` 和预期 `artifacts`；受管理交付还需按下节提供 `summary`。
 
 ```bash
 python3 "$SKILL_DIR/scripts/plan9_patch_gate.py" --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" \
@@ -72,6 +77,17 @@ python3 "$SKILL_DIR/scripts/plan9_verify.py" --work-dir "$WORK_DIR" --repo "$PRO
 ```
 
 校验器从同一树派生验证副本，按锁定 Go 实际执行并产生验证记录。该记录关联交付提案、基线和结果树、构建参数、临时驱动、实际测试二进制、执行过的用例、退出状态、日志和其他取证产物。差分、实际入口、回退、覆盖、性能按适用项在 arm64 实机验证。试验性本地依赖映射仅用于诊断；交付配置下的关键入口需复验。在 `fix_history.txt` 关联这些记录和历次失败结果。
+
+### 覆盖与性能的结构化摘要
+
+受管理提案的 `driver_summary_version` 为 `1`。`verify.json` 中的两个驱动检查各指定 `summary` 文件名，同时把该文件和它引用的原始证据列入 `artifacts`。这些路径相对于该检查自己的证据目录。摘要从该次实际执行产生，包含 `schema_version: 1`、`kind`、`check_id`、`candidate_id`、`revision` 和受测二进制的 `binary_sha256`。`run` 以摘要和原始证据判定结果，`publish` 再核对文件摘要和已解析结果。
+
+| 检查 | 字段与原始证据 |
+|---|---|
+| `coverage` | `required_checks` 中的本项 `scope` 列出最终构建范围内每个 `{path, symbol, variant}`。摘要的 `functions` 对应同一清单，每项附 `functional: "pass"`、去重的 `reachable` 和 `hit` 分支结果 ID、`unknown` 列表、`branch_status`（`pass` 或 `no_branches`）、断言用例 `tests`、原始 `trace` 和 `native_recheck`。无调试器复验保存独立的 Go `test2json` 日志。验证器要求分支集合完整且无未知项，覆盖范围包含已对账的实际汇编目标。分支分母、排除依据和目标身份仍按[覆盖规则](plan9-coverage.md)从最终反汇编及实际分派取得。 |
+| `performance` | 摘要的 `measurements` 每项包含 `entry`、原始样本中的完整 `benchmark` 名称（含 `Benchmark` 前缀及实际 CPU 后缀）、`conditions`、`untraced: true` 和 `candidate_samples`。`baseline.kind` 为 `original_arm64`、`arm64_scalar` 或 `absolute`。前两种填 `baseline.identity` 与 `baseline.samples`，并提供 `benchstat` 的 `artifact`、`version` 及适用的 `alpha`（默认 `0.05`）。每版使用至少 10 个独立原始样本。以原版、候选顺序运行固定版 benchstat，留存实际 `sec/op` 文本比较行。原始数据包含 `ns/op` 时，校验器据此计算各版中位数、耗时下降比例，并从 benchstat 对应行读取显著性和样本数。`absolute` 填 `baseline.reason`，只留新版原始样本及绝对耗时。 |
+
+性能证据包含多个指标时，可将 timing 比较单独导出给摘要，例如使用 `benchstat -filter '.unit:sec/op' baseline.txt candidate.txt`。用例、环境、负载、同机性、串行采样顺序及覆盖轨迹的有效性仍须按性能和覆盖参考核对，摘要中的字段关联实际证据。
 
 ### 结果复用与复测
 
@@ -86,7 +102,9 @@ python3 "$SKILL_DIR/scripts/plan9_verify.py" --work-dir "$WORK_DIR" --repo "$PRO
 
 ## 阶段 6 的补丁发布
 
-适用本流程时，用准备并验证过的提案生成补丁。工具核对提案、候选、验证记录及证据摘要，按基线与交付树全量生成临时差异。在干净基线的隔离副本检查并实际应用，再用 Git tree ID 核对完整结果。通过的产物才写入 `reports/migration.patch`，以本轮工具结果为准。无合格补丁时仍生成阶段性报告，第八节列出阻断证据和各轮候选历史。受管理的普通 Plan 9 交付由 `prepare` 和 `publish` 对账本轮所有已登记计划。未归档的已计划代次写入 `excluded` 并引用计划或失败证据。未被采用候选覆盖的任务函数写入 `function_dispositions`，每项包含 `function_id`、`status`（`retained`、`not-generated`、`unverified`）和 `reason`。发布返回的 `resource_summary` 指向第八节所需的核验结果。
+适用本流程时，用准备并验证过的提案生成补丁。工具按基线与交付树生成临时差异，在干净基线的隔离副本实际应用，再用 Git tree ID 核对完整结果。通过后写入 `reports/migration.patch`。`prepare` 固定当时的生效任务计划，`publish` 对账本轮各代记录。生效计划改变后重新准备提案并核验交付树。
+
+未被采用候选覆盖的任务函数写入 `function_dispositions`，每项包含 `function_id`、`status`（`retained`、`not-generated`、`unverified`）和 `reason`。合格子集可以发布。结合提案 `completion` 和阶段 5 的真实验证结果判定本轮是否完整。发布返回的 `resource_summary` 提供逐函数核验结果。发布受阻时，从已准备提案的 `resource_usage`、失败记录和实际验证结果汇总第八节。提案尚未生成时直接引用已有原始记录并注明对账缺口。
 
 ```bash
 python3 "$SKILL_DIR/scripts/plan9_patch_gate.py" --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" \

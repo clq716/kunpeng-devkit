@@ -7,7 +7,7 @@
 - [语义索引](../assets/plan9-arm64/index.json)：签名、语义、关键词、Go 范围/发行方、ABI、ISA、VL、前置条件、寄存器及验证摘要。
 - 内置索引的 `files` 指向 `.s.tmpl` 和 `.go.tmpl`，用于生成汇编和 Go 接口。`{{PACKAGE}}` 和 `{{FUNCTION}}` 用于命名。实例化后按目标项目签名和调用契约接入。
 - [检索/生成工具](../scripts/plan9_templates.py)：Python 3 标准库实现；`search` 不生成文件，`validate` 只检查库结构，`probe` 核实实际工具链，`instantiate` 生成候选包及来源清单。
-- 初始功能覆盖字节相等/比较/查找/计数、AND/OR/XOR、位计数、32/64 位字节序、整数归约、浮点点积；结构样例覆盖 ABI0、非叶 Go 调用、符号/重定位、常量与尾部。每个功能仅提供实际有价值的变体，未提供的变体由模型补充。
+- 初始功能覆盖字节相等/比较/查找/计数、AND/OR/XOR、位计数、32/64 位字节序、整数归约、浮点点积；结构示例覆盖 ABI0、非叶 Go 调用、符号/重定位、常量与尾部。每个功能仅提供实际有价值的变体，未提供的变体由模型补充。
 
 ### 补充的整函数语义
 
@@ -35,7 +35,7 @@ python3 "$SKILL_DIR/scripts/plan9_templates.py" validate
 
 ## 未命中整函数模板
 
-阶段 4 通过 [映射语料接入说明](../source-migration-scan/references/plan9-corpus-integration.md) 检索源操作及其成立条件，再按 [指令规则与代码块](plan9-block-library.md) 组合完整候选。块通过 `corpus_ids` 关联原语料，参数绑定、活跃值、flags、内存访问和分支出口由模型按完整函数核对。现有整函数候选和新增组合候选共享 `auto` 探测、第三阶段 WORD 授权和编码核验。未覆盖形式继续由模型实现并验证。
+阶段 4 通过 [映射语料接入说明](../source-migration-scan/references/plan9-corpus-integration.md) 检索源操作及其成立条件，再按 [可执行指令规则与代码块模板](plan9-block-library.md) 组合完整候选。块通过 `corpus_ids` 关联原语料，参数绑定、活跃值、flags、内存访问和分支出口由模型按完整函数核对。现有整函数候选和新增组合候选共享 `auto` 探测、第三阶段 WORD 授权和编码核验。未覆盖形式继续由模型实现并验证。
 
 ## 阶段 3 授权接口
 
@@ -57,14 +57,15 @@ python3 "$SKILL_DIR/scripts/plan9_templates.py" validate
 
 ## 实例化与 SVE 编码
 
-为迁移函数调用 `instantiate` 前，先将源函数、候选版本及三类资源的拟用和核对结果写入 `source_changes.txt`。调用后追加实际应用和结果，生成失败时保存诊断及已有产物。[候选记录要求](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
+为迁移函数调用 `instantiate` 前，按[生成前检查](plan9-replay-and-delivery.md#阶段-4-的检索与生成检查)封存资源计划，并将源函数、候选代次及三类资源的拟用和核对结果写入 `source_changes.txt`。调用后追加实际应用和结果，生成失败时保存诊断及已有产物。[候选记录要求](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
 
 非 SVE 示例：
 
 ```bash
 python3 "$SKILL_DIR/scripts/plan9_templates.py" instantiate words-reverse64-neon \
   --phase 4 --route plan9 --package migrationprobe --function Reverse64 \
-  --go-version "$PROJECT_GO_VERSION" --feature asimd --output "$WORK_DIR/build/reverse64-candidate"
+  --go "$PROJECT_GO" --go-version "$PROJECT_GO_VERSION" --feature asimd \
+  --resource-plan "$RESOURCE_PLAN" --output "$WORK_DIR/build/reverse64-candidate"
 ```
 
 具体 ID 以索引搜索结果为准。内置模板实例化会输出 `_arm64.go`、`_arm64.s` 和生成清单。目标文件已存在时拒绝覆盖。先在独立目录验证，之后按项目声明与文件组织接入。
@@ -75,7 +76,7 @@ SVE 模板通过 `// SVE: <GNU/LLVM 指令>` 保留统一输入。阶段 4/5 使
 python3 "$SKILL_DIR/scripts/plan9_templates.py" instantiate bytes-equal-sve \
   --phase 4 --route plan9 --package migrationprobe --function EqualSVE \
   --go "$PROJECT_GO" --go-version "$PROJECT_GO_VERSION" --feature sve --encoding auto \
-  --build-cwd "$PACKAGE_DIR" \
+  --build-cwd "$PACKAGE_DIR" --resource-plan "$RESOURCE_PLAN" \
   --scope 'example/module:byte-kernels' \
   --decisions "$WORK_DIR/reports/plan9_decisions.json" \
   --encoder "$ENCODER" --encoder-kind clang \
@@ -103,7 +104,7 @@ python3 "$SKILL_DIR/scripts/plan9_templates.py" instantiate bytes-equal-sve \
 
 ## 复杂函数与接入
 
-结构样例是可运行示范，实际参数区、帧、符号和 GC 信息必须按目标函数重新核对。Go 函数调用遵循工具链 ABI0 适配；外部 C/其他 ABI 不能因为符号可链接就当作 Go 函数调用，保留并验证其项目原有调用桥接和 runtime 约束。普通函数的复杂度不限，模型负责拆解、组合及完整语义验证。
+结构示例是可运行示范，实际参数区、帧、符号和 GC 信息必须按目标函数重新核对。Go 函数调用遵循工具链 ABI0 适配；外部 C/其他 ABI 不能因为符号可链接就当作 Go 函数调用，保留并验证其项目原有调用桥接和 runtime 约束。普通函数的复杂度不限，模型负责拆解、组合及完整语义验证。
 
 SVE 入口必须由项目实际 CPU/OS 特性分派保护，基础实现保持可用。使用 SVE VLA 步长和尾部谓词时也验证各边界，不能越界读取无效页。严格浮点模板不允许自动替换为重新排序/FMA 版本。
 
