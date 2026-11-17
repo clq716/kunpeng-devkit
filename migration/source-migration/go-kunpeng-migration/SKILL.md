@@ -15,7 +15,7 @@ metadata:
 - **arm64 汇编覆盖验收**：范围内最终可调用的普通 Plan 9 函数、相关辅助调用链及适用 ISA 变体，按[实机函数与可达分支全覆盖](references/plan9-coverage.md)补齐用例并取得 100% 有效覆盖。只新增 arm64 运行用例，保留 amd64 兼容构建。补覆盖只调整用例、输入和取证方式，不能为了覆盖率改变业务汇编的行为。缺口不能以 Go 语句覆盖率或测试运行成功替代，Native 仍独立黑盒验证。
 - **项目版本不变**：锁定项目原有 Go 版本、发行方和构建配置；不升级/降级 go.mod、toolchain、CI、Docker 或构建系统中的 Go 要求。默认验证实际项目版本，不强制 Go 1.20–1.26 七版本矩阵，允许 Go 1.16 等旧项目。按需读取 [版本能力参考](references/go-version-capabilities.md)。
 - **CGO 重点关注**：Go 代码本身跨平台，但 CGO（`import "C"`）调用的 C 库和 C 代码是迁移核心痛点——需确保 C 依赖有 ARM 版本、C 代码有架构隔离
-- **两条汇编路线独立**：普通 Plan 9 先检索 [模板库](references/plan9-template-library.md)，未命中时按需查询 [条件化映射语料](source-migration-scan/references/plan9-corpus-integration.md) 并组合语义代码块。模型负责完整控制流、调用、栈和数据依赖分析，外部调用、非叶函数和复杂栈帧均在迁移范围内。Native 只由 `asm2arm_tool` 生成和重新生成，生成物不得进入普通模板或 WORD 工具。
+- **两条汇编路线独立**：普通 Plan 9 根据[函数与区域语义](references/plan9-semantics.md)核对整函数模板、区域片段和条件化指令映射，登记后由模型补齐缺口。模型负责完整控制流、调用、栈和数据依赖分析，外部调用、非叶函数和复杂栈帧均在迁移范围内。Native 只由 `asm2arm_tool` 生成和重新生成，生成物不得进入普通模板或 WORD 工具。
 - **原项目全程只读，源码改动只交付 patch**：在项目外 `WORK_DIR` 准备原版快照及新版副本。扫描、迁移、验证和迁移前后性能测量均使用工作目录内的副本。严禁直接或间接写入原项目，禁止将补丁应用或同步回原项目。该约束同时适用于独立调用、委托任务和远程执行。
 - **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主编排在阶段 3 统一提问
 - **阶段 3 是唯一确认窗口**：集中确认迁移范围、约束及后续自动选择的委托。退出阶段 3 后，主控及所有子 agent 遇到原本需要确认的事项，按[无人值守执行规则](#35-无人值守执行)自行选择最合适的选项、执行并记录，运行到阶段 6，不再请求用户确认。
@@ -54,7 +54,7 @@ mkdir -p "$WORK_DIR"/{reports,downloads,build,logs,devkit}
 |------|------|
 | `sources/` | 本次任务的旧版快照与新版副本 |
 | `reports/` | DevKit 扫描报告、依赖分析报告、修改清单和性能证据 |
-| `asm_graph/` | 阶段 2 普通 Plan 9 静态控制流图，供后续迁移和验证查阅 |
+| `asm_graph/` | 阶段 2 普通 Plan 9 控制流图，阶段 4 基本块事实和函数/区域语义 |
 | `downloads/` | 依赖源码包、Go 模块缓存、CGO 依赖的 ARM 预编译库下载 |
 | `build/` | CGO 依赖 C 库临时编译安装目录、交叉编译工具链 |
 | `logs/` | 每轮编译的独立日志，实际路径见 `fix_history.txt` |
@@ -258,7 +258,7 @@ options:
 
 主项目的普通 Plan 9 候选按[候选重放与补丁准入](references/plan9-replay-and-delivery.md)逐代归档。阶段 5 验证确切的交付树，阶段 6 从该树生成并核对补丁。
 
-**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要基线采样时，由阶段 5 执行。普通 Plan 9 在首次写出候选汇编前，逐函数将整函数模板、代码块及指令映射的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。生成后核对实际用法。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
+**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要基线采样时，由阶段 5 执行。普通 Plan 9 在首次写出候选汇编前，基于落盘的函数和区域语义，逐函数将整函数模板、代码块及指令映射的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。生成后核对实际用法。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
 
 涉及独立 C/C++ 或 Native 生成物时，扫描后按 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §2～§4 完成限域委托；仅涉及 Native 生成链时，遵循源头代码风格并保持原 JIT/SL 模式，仅通过 `asm2arm_tool` 生成 Native 产物，不分析生成代码具体逻辑。保留 NEON 路线；当前 CPU 支持 SVE 时添加工具的 SVE 参数，额外生成并接入 SVE 路线，将实际重新生成和集成证据写入既有 `fix_history.txt` / `source_changes.txt`。其余 CGO、手写 Plan9 及构建适配继续使用原流程。
 

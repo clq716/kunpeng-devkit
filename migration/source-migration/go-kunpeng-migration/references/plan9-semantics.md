@@ -1,0 +1,53 @@
+# 普通 Plan 9 基本块事实与语义检索
+
+阶段 4 完成 DevKit 扫描后，按迁移范围分析普通 Plan 9 函数。阶段 2 的 CFG 提供源码控制流。本节补充数据依赖、可观察行为和模板核对依据，先形成记录，再生成候选。
+
+## 提取基本块事实
+
+从本轮 `$WORK_DIR/asm_graph/cfg.json` 选择函数的完整 `id`，用当前工作副本验证源文件摘要。源文件内容一致时可复用从原项目提取的 CFG。另行核对本轮架构、有效构建约束及相关 Go 声明。函数内容或有效预处理条件变化时，以当前源码复核，过期块号不作为证据。
+
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_block_facts.py" \
+  --cfg "$WORK_DIR/asm_graph/cfg.json" --project-root "$PROJECT_ROOT" \
+  --work-dir "$WORK_DIR" --function "$CFG_FUNCTION_ID"
+```
+
+成功时返回 `function_key` 和 `facts` 产物路径。机器事实保存到 `$WORK_DIR/asm_graph/semantics/<function_key>.facts.json`。脚本只读源码与 CFG，使用 Python 标准库。当前规则覆盖选定的 amd64 源指令形式，状态为 `partial` 时按块查看缺口。汇编器插入的栈和 ABI 操作仍按项目工具链核对。
+
+| 脚本提取的事实 | 模型要核对的判断 |
+| --- | --- |
+| 基本块、指令位置、分支目标和边类型 | 哪些块共同实现一个算法步骤，区域切入和退出位置 |
+| 已支持形式的寄存器读写、宽度、flags 与访存表达式 | 地址对应的参数和字段，可读写范围、别名、调用与 ABI 约束 |
+| 块内先读后定义的寄存器，flags 的跨块可能来源，以及未知指令形式 | 区域输入输出、边界和副作用，跨块寄存器活跃值和替换前提 |
+
+未知形式、未解析转移及可能受影响的依赖由模型对照完整函数核对，保留未解项。CFG 缺失、摘要不符或提取器不可用时，可按当前源码完成语义和资源核对，登记缺口并用实际文件与行号定位。
+
+## 保存函数与区域契约
+
+在同一目录写入 `<function_key>.json`，重复提取事实时保留模型核对记录。缺少可用 CFG 时按实际源文件、架构和符号为记录命名，`facts` 记为 `null`，并说明原因。每份记录至少包含：
+
+| 字段 | 内容 |
+| --- | --- |
+| `schema_version`、`function_id`、`source` | 版本 `1`，函数身份和源码相对路径、SHA-256、架构、有效构建配置或未知项 |
+| `facts` | 本轮事实文件路径，或 `null` 并在 `unresolved` 解释缺口 |
+| `contract` | 语义检索词，Go 签名，参数和结果，边界、别名和可观察副作用，支撑结论的块号与行号 |
+| `regions` | 区域 ID、入口/出口及首尾指令位置、组成块、检索词、输入输出、内存范围、活跃值与 flags、核对依据和前提 |
+| `unresolved` | 未知项、涉及的块或行、对候选的影响 |
+
+区域可在基本块内部按指令划分。按数据依赖和副作用确定边界，明确所有进入和离开路径及边界处需要保留的状态。合流点、循环和隐式状态以完整函数为上下文核对。
+
+## 检索与生成前交接
+
+1. **整函数模板**。用 `contract` 的语义检索词调用 `plan9_templates.py search`，核对签名、结果、状态、副作用与边界。实际 Go 版本、ABI、ISA 和 VL 有证据时作为筛选条件。结构示例或签名相似的条目仅供参考。
+2. **区域模板和指令映射**。整函数未覆盖时，从 `regions` 取语义和契约，通过 `plan9_blocks.py search --kind block` 检索已有片段。按源指令实际形式、操作数宽度和 `corpus_ids` 核对条件化映射。整函数或区域已覆盖的形式可登记覆盖来源与核对依据；其余形式逐项查询。片段需核对输入输出、活跃寄存器、flags、读写上界和所有出口。
+3. **先落盘，再补写**。把上述实际检索结果、未命中或不适用原因及语义文件路径写入 `reports/source_changes.txt`，关联 `candidate_id`、`revision` 及区域 ID 或源行。模型只在已记录的缺口上补写，说明补写逻辑、适用条件和验证用例。生成后对照生成清单及实际源码追加使用的模板、片段、映射和补写位置，附仅参考、失配或未采用的原因。阶段 6 按函数汇总，候选归档及阶段 5 验证沿用现有流程。
+
+检索工具的输出是候选。近似命中和条件待核对按其实际状态登记。查询参数取自当前函数及区域的语义记录，以及实际指令形式。
+
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_templates.py" search "$FUNCTION_QUERY" --phase 4 --route plan9
+python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" search "$REGION_QUERY" --kind block
+python3 -B "$SKILL_DIR/source-migration-scan/scripts/query_plan9_mapping.py" --query "$INSTRUCTION_QUERY"
+```
+
+适配时按[模板库](plan9-template-library.md)、[块库](plan9-block-library.md)和[候选记录与映射](../source-migration-scan/references/plan9-corpus-integration.md)传入已确认的项目 Go 版本及目标特性，核对每条映射适用的源操作数形式。

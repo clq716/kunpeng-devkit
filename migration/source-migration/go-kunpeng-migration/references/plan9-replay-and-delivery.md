@@ -57,9 +57,3 @@ python3 "$SKILL_DIR/scripts/plan9_patch_gate.py" --work-dir "$WORK_DIR" --repo "
   publish --proposal "$WORK_DIR/build/delivery.proposal.json" \
   --verification "$WORK_DIR/build/delivery-verification.json"
 ```
-
-## Huffman 解码失败反例
-
-修复一代时归档其解码汇编、Go 声明、架构标签和分派。差分驱动固定压缩输入、切块方式及输出容量，比较输出内容、写入量、错误和契约规定的续跑状态。原 fastgo v03 记录的 360 KB 多块流在偏移 `49764` 首次不同，汇编写出 `58417` 字节，Go 写出 `58425` 字节。差分失败的版本及专属分派从交付组合排除，恢复 `decode_other.go` 的纯 Go 入口并复验。第八节仍关联这一代的生成、修复和失败。
-
-v03 已留存最后一代候选源码和历史差分记录，原 360 KB 输入、完整驱动及各轮快照缺失。追溯时注明缺口，新构造的回归输入使用独立用例 ID。

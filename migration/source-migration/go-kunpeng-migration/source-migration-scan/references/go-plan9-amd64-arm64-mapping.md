@@ -1111,7 +1111,7 @@ ZSUB Z3.B, Z2.B, Z2.B
 
 ### 本节证据索引
 
-Go 证据固定为 **Go1.26.10**，提交 `4e8c85f5319d999bfd7617fdc191631e5634e3c5`。本机只读核对目录为 `/home/ashes/.local/go1.26.10`；指令形式来自该版本现有源码/测试，本次没有新增汇编测试或运行构建。QEMU 语义索引复用[上一份参考文档](plan9-corpus-integration.md#missing-qemu)。
+Go 指令形式的证据来自 **Go1.26.10** 的源码和测试，提交 `4e8c85f5319d999bfd7617fdc191631e5634e3c5`。QEMU 语义索引复用[上一份参考文档](plan9-corpus-integration.md#missing-qemu)。
 
 [GC1]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/arch/arch.go#L132 "GC1：Go amd64 Jcc 主名与别名"
 [GC2]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64.s#L84 "GC2：Go arm64 指令语法与编码测试；CMP、DMB、CBZ、RET、JMP/CALL 等"
