@@ -58,6 +58,8 @@ PHASE_2_START|2024-01-01 10:16:00
 
 ## 2. 收集所有修改文件及修改点描述
 
+使用[补丁准入流程](../references/plan9-replay-and-delivery.md#阶段-6-的补丁发布)时，交付修改从已验证的交付树相对 `MIGRATION_BASE_REV` 的差异提取。未通过准入的候选改动在第八节列出。
+
 从以下来源汇总修改信息：
 
 1. **git diff**：在新版副本中将尚未跟踪且确属迁移产出的源文件或构建配置用 `git add -N -- <路径>` 登记，再执行 `git -C "$PROJECT_ROOT" diff --stat "$MIGRATION_BASE_REV"` 和 `git -C "$PROJECT_ROOT" diff --name-only "$MIGRATION_BASE_REV"`。测试与性能用例位于工作目录内的临时副本，迁移差异以新版副本的初始快照提交为基准。
@@ -101,6 +103,8 @@ grep $'^-\t-' "$WORK_DIR/reports/binary_changes.txt" | cut -f3 > "$WORK_DIR/repo
 ```
 
 ### 3.2. 生成并核验 patch
+
+主项目涉及普通 Plan 9 候选时，使用[补丁准入流程](../references/plan9-replay-and-delivery.md#阶段-6-的补丁发布)的 `publish`，从阶段 5 已验证的交付树导出。第三节的交付变更以此树为准。缺少提案、验证失败或应用结果不一致时，仅交付已独立复验的子集或阶段性报告。第八节关联配方、提案、失败证据和回退复验。下方路径级导出适用于其余交付范围。
 
 从第 2 节清单选出最终纳入交付的源码和构建配置路径，结合第 3.1 节排查二进制。以项目相对路径逐项填入 Bash 数组 `PATCH_PATHS`，重命名时包含原路径和新路径。路径为空时报告无改动，避免空路径列表导出全部差异。
 
