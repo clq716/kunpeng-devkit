@@ -99,3 +99,30 @@ exit 0
 3. **短匹配要留标量快路径**：多数 LZ77 匹配短于一个 8 字节字，直接进 SVE 循环会亏在谓词建立上。
    → 先做 8 字节标量比较，命中即返回；未命中再进 SVE 长尾。
 4. **重叠回引必须 `min(块大小, dist)`**：否则会读到未初始化数据，正确性直接挂。
+
+---
+
+## 第二台 920B 实测补充（2026-11-16，fzf indexByteTwo 冒烟验证）
+
+> 机型差异：920B 为 8 核 TSV110 微架构（openEuler 22.03 SP3 / gcc 10.3.1），与 920 V200（2×64 核 / gcc 12.3.1）PMU 与微架构均不同，数据不可跨机比较。
+
+### P0-3 补充：920B PMU 事件清单（armv8_pmuv3_0）
+
+可用：`instructions`、`cycles`、`cache-misses`、`stalled-cycles-frontend/backend`、`cpu-cycles`。
+**不可用**：FMA 吞吐 / SVE 专用 PMU 事件（TSV110 无对应 SOG，perf list 无此类别）。
+→ 打分函数在 920B 上只能依赖 cycles/instructions/cache-misses/IPC，SVE 吞吐类事件缺席。
+
+### fzf indexByteTwo 微基准（n=1000, match@800, 钉核 core3, GOMAXPROCS=1, -count=6）
+
+| 实现 | ns/op | IPC | 说明 |
+|---|---|---|---|
+| NEON（上游已有 arm64 实现） | 34.88 | 3.45 | 固定 32B 步进 |
+| SVE 变体1（每迭代重建谓词） | 40.49 | 2.36 | 谓词重建在满载段是纯开销 |
+| SVE 变体2（满载主循环+谓词尾） | 34.71 | 2.54 | 与 NEON 持平 |
+
+短输入（n=10）：NEON 4.13 vs SVE 11.8 ns/op——**NEON 快 3 倍**。
+
+### 关键经验（补充进 Skill 3 打分策略）
+
+5. **字节搜索/带宽受限类内核默认交 NEON**：1000B 时 SVE 最多持平，100B 以下 NEON 快 3 倍；SVE 的谓词重建成本只有在大窗口、计算密集（非 cmp+break）算子上才能摊薄。SVE 候选仅在无 NEON 资产（路线 D 落空）且 profile 证明长输入占比高时生成。
+6. **cache-misses 区分度低**：SVE 与 NEON 同算子 cache-misses 几乎相同（4.12M vs 4.16M），差异全在 IPC / 指令数——打分主判据用 ns/op，计数器只作归因，不进主判据。
