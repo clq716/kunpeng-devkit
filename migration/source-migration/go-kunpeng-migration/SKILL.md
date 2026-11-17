@@ -54,6 +54,7 @@ mkdir -p "$WORK_DIR"/{reports,downloads,build,logs,devkit}
 |------|------|
 | `sources/` | 本次任务的旧版快照与新版副本 |
 | `reports/` | DevKit 扫描报告、依赖分析报告、修改清单和性能证据 |
+| `asm_graph/` | 阶段 2 普通 Plan 9 静态控制流图，供后续迁移和验证查阅 |
 | `downloads/` | 依赖源码包、Go 模块缓存、CGO 依赖的 ARM 预编译库下载 |
 | `build/` | CGO 依赖 C 库临时编译安装目录、交叉编译工具链 |
 | `logs/` | 每轮编译的独立日志，实际路径见 `fix_history.txt` |
@@ -121,7 +122,7 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 **本阶段目标**：按[硬件识别规则](environment-prepare/SKILL.md#1-收集系统环境信息)判断目标机是否为鲲鹏，分别记录 ASIMD、SVE 等指令集能力，并确认环境具备编译条件（Go 工具链、CGO 的 C 编译器、构建工具），输出环境检测报告到 `$WORK_DIR/reports/environment_check_report.md`，并输出待确认项清单到 `$WORK_DIR/reports/stage_1_pending_items.md`。
 
-**阶段 1 完成后**：读取待确认项清单，直接进入阶段 2（待确认项在阶段 3 统一提问）。
+**阶段 1 完成后**：读取待确认项清单及环境报告中为阶段 2 准备的 CFG 提取器路径或缺口，直接进入阶段 2（待确认项在阶段 3 统一提问）。
 
 **待确认项场景**（每个冲突项 = 一条待确认项，子 agent 写入中间文件而非直接提问）：
 
@@ -143,6 +144,8 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 **本阶段目标**：依据已有文件和只读元数据，静态评估项目外部依赖（Go 模块依赖 + CGO 的 C 依赖）的 Kunpeng 兼容性，输出依赖分析报告、待确认项清单与待切换清单；证据不足可保留“未知/待验证”，不以编译或运行成功作为阶段完成条件。
 
 **阶段 2 执行边界**：必须将 [依赖分析的执行边界](dependency-analysis/SKILL.md#阶段-2-执行边界强制独立调用同样适用) 一并传入子 agent：仅静态分析和报告，不执行任何临时构建、编译、链接、代码生成、测试或运行探针，不通过脚本、其他 Skill 或子 agent 间接执行；在 `/tmp`、工作目录或源码副本中操作也不例外。缺证据时记录后续阶段待办，不提前调用阶段 4/5 子流程补齐结论。主编排收到报告后检查未验证项与越界披露，再进入阶段 3。
+
+来源分类后，用已准备的提取器生成 [普通 Plan 9 源码 CFG](references/plan9-cfg.md)，保存到 `$WORK_DIR/asm_graph/`，在依赖报告记录状态和输出路径。
 
 核对实际选用的模块、vendor 和 replace 路径；独立 C/C++ 按原流程记录。对 Sonic Native 仅记录是否存在，通过目录结构和文件名判断 JIT/SL 模式，不读取任何代码，用于后续 `asm2arm_tool` 参数选择。存在 Sonic Native 时，本阶段，仅检查 LLVM 是否需要下载、已有 LLVM/Clang 的版本与定制工具链来源等准备条件；不读取和验证任何native代码内容。结果写入依赖分析报告，需用户决策的准备项写入待确认清单，阶段 3 统一告知。
 

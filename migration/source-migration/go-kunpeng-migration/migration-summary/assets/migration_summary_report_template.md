@@ -69,6 +69,7 @@
 |------|------|
 | 环境检测报告 | $WORK_DIR/reports/environment_check_report.md |
 | 依赖分析报告 | $WORK_DIR/reports/dependency_analysis_<项目名>.md |
+| 阶段 2 Plan 9 静态 CFG | <实际 cfg.md、cfg.json 路径及范围，或未生成原因> |
 | 源码适配记录 | $WORK_DIR/reports/source_changes.txt |
 | 修复历史 | $WORK_DIR/reports/fix_history.txt |
 | DevKit 扫描报告 | $WORK_DIR/reports/devkit-<时间戳>/ |
