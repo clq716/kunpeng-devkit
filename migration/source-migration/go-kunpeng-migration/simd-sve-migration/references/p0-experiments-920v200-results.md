@@ -1,6 +1,7 @@
 # P0 门禁实验实测结果（Kunpeng 920 V200 真机回填）
 
 > 本文件是 [p0-experiments.md](p0-experiments.md) 的**实测回填**，来源：intel/fastgo 迁移（2026-11）。
+> **历史证据边界**：下述数据保持原样；新项目按[语料接入说明](../../source-migration-scan/references/plan9-corpus-integration.md)与当前 P0 手册核查实际环境/候选，不沿用历史通过状态。这里没有验证 openEuler 命名路线或 SVE2。
 > 目标机：HUAWEI Kunpeng 920 V200 7270Z，HiSilicon，CPU part `0xd02`，2×64 核，2.9GHz，
 > openEuler 24.03 LTS SP3，内核 6.6.0，gcc 12.3.1，**VL=256bit**（RDVL=32B，
 > `/proc/sys/abi/sve_default_vector_length`=32，两者一致）。
@@ -54,11 +55,11 @@ exit 0
 3. 每轮由 `whilelt` **重建谓词**，不跨迭代复用 P。
 
 > 结论适用范围：该写法在 920 V200 + go1.16.15 上成立。若上游 runtime 后续合入 SVE 保存逻辑，
-> 可放宽约束，但当前写法在任何情况下都安全，建议保留。
+> 可重新评估约束；本次零错误不构成任意 runtime/候选均安全的证明。谓词复用、多累加链或其他跨迭代活跃状态需独立核查并运行 P0-2。
 
 ---
 
-## P0-3 硬件勘察 —— **通过**
+## P0-3 硬件勘察 —— **能力/VL 已测，PMU 待验证**
 
 | 项 | 实测值 |
 |---|---|

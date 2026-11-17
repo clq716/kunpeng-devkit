@@ -18,7 +18,7 @@ metadata:
 - **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主编排在阶段 3 统一提问
 - **一次性信息收集**：所有需要用户提供的信息**在阶段 3 一次性问清楚**，不在后续流程中反复打断用户
 - **子仓库优先**：存在私有模块依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
-- **Go Plan9 参考由阶段 4 按需加载**：汇编迁移参考归属 [源码迁移扫描与适配](source-migration-scan/SKILL.md)，由其 4.2.2 在选择方案或改写前读取；主控启动和阶段 2 不加载全文，阶段 5 使用阶段 4 的改造记录与验证计划，需要补充技术核查时返回 4.2.2。
+- **Go Plan9 参考由阶段 4 按需加载**：汇编迁移参考归属 [源码迁移扫描与适配](source-migration-scan/SKILL.md)，由其 4.2.2 在选择方案或改写前读取；主控启动和阶段 2 不加载全文，阶段 5 使用阶段 4 的改造记录与验证计划，需要补充技术核查时返回 4.2.2。新增 amd64→arm64 映射 Markdown/CSV 同属该阶段，按[语料接入说明](source-migration-scan/references/plan9-corpus-integration.md)查询具体规则与优化候选；文档分类不代表项目实现或验证状态。
 - **SIMD 汇编 SVE 专项路线按需委托**：性能敏感项目的手写 Plan9 SIMD 汇编（SSE2 及以上）在阶段 3 用户选择 SVE 性能路线时，由阶段 4.2.2 委托 [simd-sve-migration](simd-sve-migration/SKILL.md) 执行（P0 门禁 + 多候选转换）；其性能择优闭环在阶段 5 Go 汇编专项验证中执行。该路线与 CGO 的 `SIMD_STRATEGY` 决策相互独立，不影响 4.2.3 常规流程。
 - **内核路线决策矩阵预置（禁止逐项提问）**：具体内核选 NEON/SVE/等价映射/保持 Go 的决策，由 simd-sve-migration 的"第 0.5 步：内核分类与路线分派矩阵"预置（位流→NEON、哈希→逐指令映射、宽度敏感→SVE、已签收 arm64 资产→路线 D 整体移植）；阶段 3 仅做**一次性总体确认**（主攻瓶颈 + 分派表），不再逐内核问用户。交付必须附端到端 benchstat，禁止只拿微基准交付（fastgo 首迁教训：全推荐采纳仅 +0.8%）。
 
@@ -106,7 +106,7 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 ### 输出规则
 
-1. 无待确认项时文件标注"无待确认项"（主编排据此跳过提问）；用户回复由主编排写入 `$WORK_DIR/reports/user_decisions.txt`
+1. 无待确认项时文件标注"无待确认项"（主编排据此跳过该清单的具体问题，阶段 3 的总体确认仍按原流程执行）；用户回复由主编排写入 `$WORK_DIR/reports/user_decisions.txt`
 2. **命中 `kunpeng_confirmed.md` 的依赖不生成待确认项**：改为写入待切换清单（stage_2_switch_list.md）
 
 ---
@@ -246,7 +246,7 @@ options:
 
 > **必须立即读取文件 `sourcecode-build-verify/SKILL.md` 获取完整执行步骤。**
 
-**本阶段目标**：循环执行编译验证，直到编译成功或人工介入。
+**本阶段目标**：循环执行编译验证，直到编译成功或人工介入。存在隔离 SIMD 候选时，先按阶段 5 子 Skill 的候选入口构建完整项目副本、验证并择优，选定后接入正式项目并重跑构建/回归；候选副本成功不代表正式项目成功。
 
 **Go 编译方式**（根据环境选择）：
 - **ARM 原生编译**：在鲲鹏服务器上直接 `go build`（GOARCH=arm64 原生）
@@ -254,10 +254,10 @@ options:
 
 涉及独立 C/C++ 或 Native 生成链（JIT/SL）的错误，先按阶段 4 的来源记录和 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §5 回到对应委托或生成步骤，并续写实际改造、重新生成和集成证据；下方通用错误修复不得撤销该分流、擅自切换生成模式或以性能降级绕过问题。
 
-**错误修复优先级（两级查询，详见 sourcecode-build-verify/SKILL.md 5.2/5.5 节）**：
-- **第1级**：查 [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md) 速查表（扁平关键字表，扫描快），命中则按「修复」列描述修复
-- **第2级**：速查表未命中时，查 [migration-cases/](sourcecode-build-verify/references/migration-cases/) 案例库（generic/version/project 路由索引 → 详细案例，结构化教案兜底），命中则按案例修复；**每次查询须在交互界面输出醒目标识**（格式见 sourcecode-build-verify/SKILL.md 5.5 节）
-- **代码仓权限问题**：遇到代码仓无权限时，**严禁在服务器其他目录查找代码仓**，必须向用户提问，请用户提供已下载的代码仓路径（详见 sourcecode-build-verify/SKILL.md 5.2.1 节）
+**错误修复优先级（两级查询，详见 sourcecode-build-verify/SKILL.md 第 5 节）**：
+- **第1级**：查 [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md) 速查表（扁平关键字表，扫描快），命中后先核对来源、阶段 3 已选策略和实际工具链，再按适用修复执行；手写 Plan9 依阶段 4.2.2 核查语料条件，不以速查表重选方案
+- **第2级**：速查表未命中时，查 [migration-cases/](sourcecode-build-verify/references/migration-cases/) 案例库（generic/version/project 路由索引 → 详细案例，结构化教案兜底），命中后在同一来源和已确认方案内修复，涉及手写 Plan9 时续写语料与验证记录；**每次查询须在交互界面输出醒目标识**（格式见 sourcecode-build-verify/SKILL.md 第 5 节）
+- **代码仓权限问题**：遇到代码仓无权限时，**严禁在服务器其他目录查找代码仓**，必须向用户提问，请用户提供已下载的代码仓路径（详见 sourcecode-build-verify/SKILL.md §2.1）
 - **报告目录不存在**：回到阶段 4 重新执行 DevKit 扫描，不得跳过
 
 **阶段 5 编译成功且适用专项验证通过后**，进入阶段 6；因缺少目标机而未执行的验证须记录“待验证”并在总结中醒目披露。专项测试失败未解决时停留修复或转人工介入，不得仅凭编译成功按正常完成流转。
@@ -273,6 +273,8 @@ options:
 **触发条件**：
 - 阶段 5 编译成功且适用专项验证通过 → 正常生成完整总结报告
 - 编译成功但目标机验证未执行 → 生成包含“待验证”状态、未执行项和后续要求的总结，不宣称迁移已完全验证；专项失败未解决不满足正常完成条件
+
+涉及手写 Plan9 语料应用时，阶段 6 按阶段 4/5 记录汇总采用的规则、目标路线、条件核查、验证与性能结果；未实现或未验证的条目如实保留状态，不用语料记录数或 D/E/U 分类宣称转换覆盖率。
 
 仅当本次实际发生 Native 源码改造、重新生成或集成变更时，按阶段 6 子 Skill 的条件报告要求汇总对应证据；只有识别记录或无需修改时不伪造 Native 改造结果。
 

@@ -12,7 +12,7 @@ metadata:
 
 **执行方式**：作为 go-kunpeng-migration 主 Skill 的阶段5 子 Skill 调用。
 
-**前置条件**：阶段 4 完成，DevKit 扫描问题已处理，构建配置已适配。
+**前置条件**：阶段 4 完成扫描与适配准备，构建配置已适配；SIMD 专项允许交接已完成集成准备的隔离候选，由本阶段构建、运行验证和择优后接入正式项目。
 
 **输入参数**：
 
@@ -32,6 +32,8 @@ metadata:
 ## 1. 确定编译命令
 
 在第一次编译前，先查阅项目的 README、`Makefile`、`build.sh` 等构建脚本确定正确的编译命令和编译目标，不要盲目猜测。
+
+以下 `COMPILE_CMD` 是待执行命令的记录模板；Go、Bazel、Make、Blade 及包装脚本均使用第 3 节的同一日志/退出码处理：命令本体不再套 `tee`，包装脚本必须向外传递真实构建失败状态。实际执行选定命令时正确引用项目路径，不将日志、源码或不可信文本直接当 shell 命令求值。
 
 ### go mod 项目（Go 原生）
 
@@ -88,9 +90,9 @@ COMPILE_CMD="bash $PROJECT_ROOT/build.sh"
 # 确认 Makefile 中的 arm64 目标
 grep -E "arm64|aarch64" $PROJECT_ROOT/Makefile
 
-COMPILE_CMD="cd $PROJECT_ROOT && make build-arm64 2>&1"
+COMPILE_CMD="cd $PROJECT_ROOT && make build-arm64"
 # 或直接使用 go build
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app 2>&1"
+COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app"
 ```
 
 ### Blade 项目
@@ -99,12 +101,14 @@ COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build 
 # 确认 blade 可用（版本需 >= 3.0 以支持 arm64）
 blade --version 2>/dev/null
 
-COMPILE_CMD="cd $PROJECT_ROOT && blade build <目标> 2>&1"
+COMPILE_CMD="cd $PROJECT_ROOT && blade build <目标>"
 ```
 
 ---
 
 ## 2. 循环编译修复主流程
+
+**SIMD 隔离候选入口**：阶段 4 尚未把 SVE/NEON 候选写入正式源码时，先读取其完整项目源码副本/overlay 及集成记录。逐候选以 `CANDIDATE_PROJECT_ROOT` 指向工作目录中的完整构建树，使用项目真实命令和下文相同的退出码/排错规则构建两架构，再进入 §7.1 的差分、目标运行与择优；不要求尚无 arm64 实现的正式项目先编译通过，也不以单文件汇编替代完整链接。候选任务只切换自身工作目录，主控 `PROJECT_ROOT` 始终表示正式项目；日志按候选 ID 区分并记入 `fix_history.txt`。选定后接入正式项目，再对正式 `PROJECT_ROOT` 执行完整构建与受影响回归，才能按正式产物收尾。无目标机时仅报告候选构建与待验证状态，或在已有授权内交付已验证回退，不把候选副本的成功当作正式项目成功。
 
 涉及独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，先读取阶段 4 的来源/委托记录及 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5，再按下方循环处理。Sonic Native 仅按已识别的存在性与 JIT/SL 模式确定工具参数，排错也不得分析生成代码具体逻辑，所有生成及重新生成必须且只能通过 `asm2arm_tool`。普通 Go 文件内嵌 CGO、手写 Plan9 和其他错误继续走原有两级查询；生成物的文件后缀不能改变其来源分类，原 JIT/SL 模式不得因报错擅自互换。
 
@@ -118,15 +122,22 @@ while true:
     └─────────────────────────────────────────┘
 
     LOG_FILE = $WORK_DIR/logs/build_${ATTEMPT}.log
-    执行 $COMPILE_CMD 并 tee 到 $LOG_FILE
-    BUILD_EXIT_CODE = $?
+    按第 3 节执行选定构建命令并 tee 到 $LOG_FILE
+    立即快照 Bash PIPESTATUS 数组（中间不执行其他命令）
+    BUILD_EXIT_CODE = 快照[0]，LOG_EXIT_CODE = 快照[1]
+    if LOG_EXIT_CODE != 0:
+        → 日志写入失败，记录可获得的两项退出码并停止本轮收尾/自动修复
+        → 先解决日志路径、权限或空间问题；本轮不得标为成功
 
     ┌─────────────────────────────────────────┐
     │  判断编译结果                           │
     └─────────────────────────────────────────┘
 
-    if BUILD_EXIT_CODE == 0 && 日志中无 "error:" 行:
-        → 编译成功，跳到第 7 节收尾
+    if BUILD_EXIT_CODE == 0 && LOG_EXIT_CODE == 0 && 已核实构建系统真实成功:
+        → 编译成功，跳到第 7 节收尾（专项验证仍须执行）
+    else:
+        → 非零构建码必为失败；日志没有 error: 不能改变此结论
+        → 包装脚本掩盖失败或真实结果不明时先核查，不进入成功收尾
 
     ┌─────────────────────────────────────────┐
     │  提取关键错误信息                       │
@@ -154,13 +165,16 @@ while true:
     │  分析错误并修复（两级查询）             │
     └─────────────────────────────────────────┘
 
+    手写 Plan9 错误先读取阶段 3 决策与阶段 4 记录，按第 5 节的 Plan9 路由补查规则/工具链/条件
+    CGO 错误沿用对应 SIMD_STRATEGY；来源、语义或方案未明确时不直接套修复
+
     【第1级】查 build-error-quickfix.md 速查表
     路径：references/build-error-quickfix.md（扁平关键字表，扫描快）
-    若速查表命中 → 按「修复」列描述修复
+    若速查表命中 → 核对来源、已选方案和成立条件后执行适用修复
 
     【第2级】速查表未命中 → 查 migration-cases 案例库（详细兜底）
-    路由：references/migration-cases/ 下 01/02/03 路由索引 → G/V/P-cases 案例库
-    若案例库命中 → 按案例修复方法修复
+    路由：references/migration-cases/ 下 generic-kunpeng-migration-index.md / version-compatibility-index.md / project-specific-index.md → 对应案例库
+    若案例库命中 → 核对来源、已选方案和成立条件后执行适用修复
 
     每次执行第2级案例库查询时，必须在交互界面输出醒目标识（格式见第 5 节）
 
@@ -224,34 +238,43 @@ question:
 
 ## 3. 执行编译命令（详细）
 
+使用 Bash；必须在管道结束后立即保存整个 `PIPESTATUS`，再分别取构建命令和 `tee` 的状态。不能先取 `[0]` 再读取 `[1]`，因为赋值本身也会覆盖 `PIPESTATUS`。下面的 `if` 两分支都立即快照，使启用 `errexit`/`pipefail` 的调用环境也能保留失败状态。
+
 ```bash
 ATTEMPT=1  # 每次循环递增
-
 LOG_FILE="$WORK_DIR/logs/build_${ATTEMPT}.log"
-mkdir -p $WORK_DIR/logs
+mkdir -p "$WORK_DIR/logs" "$WORK_DIR/reports" || exit 1
+printf '=== 第 %s 次编译 [%s] ===\n' "$ATTEMPT" "$(date)" \
+  >> "$WORK_DIR/reports/fix_history.txt" || exit 1
+cd "$PROJECT_ROOT" || exit 1
 
-echo "=== 第 ${ATTEMPT} 次编译 [$(date)] ===" | tee -a $WORK_DIR/reports/fix_history.txt
+# 这里替换为第 1 节实际选定的构建命令；示例为 Go arm64 构建。
+if CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app \
+     2>&1 | tee "$LOG_FILE"; then
+    BUILD_PIPE_STATUS=("${PIPESTATUS[@]}")
+else
+    BUILD_PIPE_STATUS=("${PIPESTATUS[@]}")
+fi
+BUILD_EXIT_CODE=${BUILD_PIPE_STATUS[0]}
+LOG_EXIT_CODE=${BUILD_PIPE_STATUS[1]}
+printf 'build_exit=%s log_exit=%s log=%s\n' \
+  "$BUILD_EXIT_CODE" "$LOG_EXIT_CODE" "$LOG_FILE" \
+  >> "$WORK_DIR/reports/fix_history.txt" || exit 1
 
-cd $PROJECT_ROOT
-
-# 执行编译（go mod 原生编译示例）
-CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app \
-  2>&1 | tee $LOG_FILE
-
-BUILD_EXIT_CODE=${PIPESTATUS[0]}
+if [ "$LOG_EXIT_CODE" -ne 0 ]; then
+    printf '构建退出码=%s；日志写入失败（退出码=%s）：%s\n' \
+      "$BUILD_EXIT_CODE" "$LOG_EXIT_CODE" "$LOG_FILE" >&2
+    exit "$LOG_EXIT_CODE"  # 停止本轮；先修复日志条件，不按编译成功收尾。
+fi
+# BUILD_EXIT_CODE 非零：进入第 4/5 节排错；为零：按下文核实真实构建结果。
 ```
 
 ### 判断编译成功的标准
 
-退出码为 0 且日志中无真实 `error:` 行才算成功：
-
-```bash
-REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null || echo 0)
-# BUILD_EXIT_CODE -eq 0 且 REAL_ERRORS -eq 0 -> 编译成功，进入第 7 节收尾
-# 否则进入第 4 节提取错误、第 5 节修复
-```
-
-> **Go 编译错误特征**：Go 编译器错误通常以 `# package/path` 开头，后跟具体错误行。链接错误包含 `undefined reference` 或 `cannot find -l<lib>`。
+- 构建命令真实退出码必须为 0，日志写入也必须成功。任何非零构建码均是失败，即使日志只有 `asm: unknown instruction`、没有 `error:` 字样，也不能进入成功收尾。
+- 确认选定目标在本轮真实完成；需要产物的目标核对本轮产物，不能以历史残留文件作为成功证据。包装脚本吞掉下游退出码时，先修复状态传递或直接取得底层构建码；结果不明标“未确认”。
+- 日志关键词用于定位错误和发现包装脚本异常，不作为成功判定器。`# package/path` 也可能是警告上下文，须读具体诊断；“没有匹配到 error”不等于编译通过。
+- 两项退出码与实际构建结果确认成功后进入第 7 节，语义、目标运行和性能验证仍单独执行。
 
 ---
 
@@ -265,7 +288,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 - **链接错误**：`undefined reference to '符号'` 或 `cannot find -l<库名>`
 - **Bazel 的 FAILED 摘要在日志末尾**：Bazel 会在最后汇总失败目标和原因。
 - **过滤误报**：含 `is error`/`no error`/`zero error` 的描述性文字不是真实错误。
-- **退出码为 0 也要查**：部分构建系统即使编译失败也返回 0。
+- **包装脚本退出码为 0 也要核实**：若其吞掉下游失败状态，按第 3 节取得真实构建码；不能靠一组关键词排除所有失败。
 
 ---
 
@@ -275,11 +298,11 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 **首要依据**：先核对 `$WORK_DIR/reports/devkit-*/` 的扫描建议，再按下方速查表 → 案例库顺序修复。
 
-**Go Plan9 专项排错**：错误涉及 Go 手写汇编指令、操作数、栈帧、参数/返回值或 ABI 时，先核对 `$WORK_DIR/reports/fix_history.txt` 中阶段 4 的方案、技术依据和风险记录；需补充技术核查时返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 的 4.2.2，由该阶段读取迁移参考并更新修复与验证要求，再继续本阶段编译循环。原有 DevKit/速查表/案例库查询顺序不变，CGO GAS 汇编不适用此分支。
+**Go Plan9 专项排错**：错误涉及手写汇编指令、操作数、栈帧、参数/返回值、ABI 或文件选择时，先核对 `user_decisions.txt` 与 `fix_history.txt` 中阶段 4 的方案、语料规则/父项、KR、条件、工具链和验证记录。错误说明原条件未成立或证据不足时，返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 4.2.2，按[语料接入说明](../source-migration-scan/references/plan9-corpus-integration.md)补查具体形式并更新修复/验证计划，再继续编译。速查表和案例只帮助定位错误，不提供另一套无条件映射；不得因报错自动改纯 Go、WORD、禁用或升级工具链。已确认方案内可修复的直接继续，确需改变方案时按主流程补齐决策。CGO GAS 和 Native 不进入此分支。
 
 > **修复优先级（两级查询）**：
-> 1. **第1级 — 速查表**：查 [build-error-quickfix.md](references/build-error-quickfix.md)（扁平关键字表，扫描快）；命中则按「修复」列描述修复
-> 2. **第2级 — 案例库**：速查表未命中时，查 [migration-cases/](references/migration-cases/) 案例库（结构化教案，详细兜底）；命中则按案例修复方法修复
+> 1. **第1级 — 速查表**：查 [build-error-quickfix.md](references/build-error-quickfix.md)（扁平关键字表，扫描快）；命中后核对来源、已选方案、工具链和成立条件，再执行适用修复
+> 2. **第2级 — 案例库**：速查表未命中时，查 [migration-cases/](references/migration-cases/) 案例库（结构化教案，详细兜底）；命中后在来源与已确认方案内执行适用修复
 >
 > **醒目标识要求（强制）**：每次执行第2级案例库查询时，**必须**在 agent 交互界面输出醒目标识。无论命中与否都要输出，格式如下：
 >
@@ -291,7 +314,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 ### 第1级：速查表
 
-速查表已独立为 [build-error-quickfix.md](references/build-error-quickfix.md)，按错误类别分表（Go 汇编 / CGO 编译 / 链接错误 / build tags / 模块依赖），扁平关键字匹配，扫描快。命中即按「修复」列描述修复，未命中进入第2级。
+速查表已独立为 [build-error-quickfix.md](references/build-error-quickfix.md)，按错误类别分表（Go 汇编 / CGO 编译 / 链接错误 / build tags / 模块依赖），扁平关键字匹配，扫描快。命中后按上述来源/决策/条件约束修复，不能仅凭错误文字应用替换；未命中进入第2级。
 
 ### 第2级：案例库路由查询流程
 
@@ -309,7 +332,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 2. 按错误类别选路由索引文件，扫描「摘要」列匹配关键字 → 定位案例 ID
 3. 跳到对应案例库文件，按 ID 查看完整修复方法
 4. **输出醒目标识**（见上方格式），命中与否都要输出
-5. 命中 → 按案例修复方法执行；未命中 → 基于错误信息与 ARM 迁移知识推理修复，继续循环
+5. 命中 → 按适用条件及已确认方案修复；未命中 → 在相同来源范围内分析，Plan9 补查具体语料/工具链证据；未知语义或需改变方案时记录并交主编排处理，不为通过编译静默降级
 
 > **类别判定速查**：
 > - 错误含 Go 汇编指令 / CGO intrinsics / build tags → **通用 ARM 适配系列**
@@ -330,7 +353,7 @@ cat >> $FIX_LOG << EOF
 时间：$(date)
 错误摘要：<错误类型，如 "asm: unknown instruction MOVD in foo_arm64.s">
 错误根因：<根因分析，如 "arm64 汇编使用了错误的指令助记符">
-修复操作：<具体修改，如 "在 src/math/foo_arm64.s:23 将 MOVD 改为 MOVD ">
+修复操作：<实际修改；Plan9 同时记录采用规则、条件核查及验证计划变化>
 参考案例：<速查表表名 / migration-cases 案例ID / 阶段 4 汇编技术核查记录，若有>
 修改文件：<文件路径>
 修改范围：<行号>
@@ -346,12 +369,13 @@ EOF
 
 ### 7.1 Go 汇编专项验证（条件执行）
 
-先读取 `$WORK_DIR/reports/fix_history.txt` 的阶段 4 改造记录并核对实际源码。涉及 Go 汇编迁移（含纯 Go 替代）时，执行阶段 4 记录的验证计划和下列检查；原子、向量、syscall 等专项依据或验证要求缺失时，返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 的 4.2.2 补充技术核查与记录，不跳过适用验证。
+先读取 `$WORK_DIR/reports/fix_history.txt` 的阶段 4 改造记录并核对实际源码。涉及 Go 汇编迁移（含纯 Go 替代）时，执行阶段 4 记录的验证计划和下列检查；原子、向量、syscall 等专项依据或验证要求缺失时，返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 的 4.2.2 补充技术核查与记录，不跳过适用验证。使用映射语料的项目先核对记录中的规则ID/父项、KR、选定路线与未满足条件，按[语料接入说明](../source-migration-scan/references/plan9-corpus-integration.md)落实条件对应的测试；D/E/U 是文档分类，不能作为测试通过状态。
 
 - 按项目命令完成 linux/amd64 与 linux/arm64 构建，适用时执行目标平台 `go vet` 的 asmdecl 检查；交叉编译测试二进制不等于执行测试。
 - 在可用的鲲鹏目标机执行单元/差分、边界输入与 amd64 回归测试；原子增加内存序审查与并发压力测试，向量增加尾部和 CPU 回退验证，syscall 增加错误/中断/结构体/runtime 边界验证。
-- 性能关键路径在目标鲲鹏 CPU 上执行基准测试。`-race` 仅作补充，不能保证覆盖全部手写汇编访问。
-- **SVE 路线专项（条件执行）**：阶段 4 委托了 [simd-sve-migration](../simd-sve-migration/SKILL.md) 的汇编项，编译通过后须按其 Skill 3 在目标 920B 本尊上执行候选真机评估择优（含 P0-2 抢占压测、perf 打分、NEON 性能对照），选定产物替换源码树中的候选版本并将结果写回 `fix_history.txt`。缺少 920B 目标机时整项标记"待验证"，不得以其他 SVE 开发机的择优结果替代交付。
+- 语料命中项按实际语义覆盖位宽/部分寄存器写回、flags 来源与消费者、别名、立即数边界；向量增加 legacy/VEX/EVEX 高位、掩码、128 位分组、保护页与实际支持 VL 的边界。使用新命名形式或 WORD 时按项目实际工具链核对编码/反汇编，再做差分验证；编译通过不能代替语义验证。
+- 性能关键路径在目标鲲鹏 CPU 上执行基准测试。优化候选在相同语义合同与输入下对比 NEON/SVE/SVE2 的适用路线，同时记录微基准与端到端结果、实际 CPU/工具链/VL和状态搬运开销；最终以端到端收益选择，缺实测则保留“待验证”。`-race` 仅作补充，不能保证覆盖全部手写汇编访问。
+- **SVE 路线专项（条件执行）**：阶段 4 委托了 [simd-sve-migration](../simd-sve-migration/SKILL.md) 的汇编项，各候选完整项目构建通过后按其 Skill 3 在实际交付的鲲鹏目标机上执行候选真机评估择优（含 P0-2 抢占压测、perf 打分、NEON 性能对照；历史案例目标为 920B），将选定产物接入正式源码树，重新执行正式项目双架构构建及受影响回归，并将结果写回 `fix_history.txt`。涉及 SVE2 时独立验证能力、具体形式和回退，不从 SVE 结果推断。缺少实际目标机时整项标记"待验证"，不得以其他 SVE 开发机的择优结果替代交付。
 - 分别记录双架构构建、目标机运行、专项验证、性能结果与日志到 `$WORK_DIR/reports/fix_history.txt`，供阶段 6 总结。缺少目标机或未执行的测试标记“待验证”，不得用“交叉编译通过”宣称迁移已完全验证；测试失败则修复后重新构建/验证，无法解决时记录人工介入。
 
 ### 7.2 通用收尾
@@ -380,8 +404,9 @@ file $PROJECT_ROOT/bin/<产物名>
 - [ ] 已查询速查表 / migration-cases 案例库匹配已知问题（两级查询）
 - [ ] 每次修复均已记录到 `fix_history.txt`
 - [ ] 实际发生 Native 变更时，已在既有记录中保留原 JIT/SL 模式、NEON/按需 SVE 改造、重新生成、集成与分发验证证据
-- [ ] 最终编译成功（退出码 0，无 `error:` 行）
+- [ ] 最终真实构建退出码为 0，日志写入成功，且已核实选定目标在本轮完成；未用 `tee` 状态或关键词未命中代替构建结果
 - [ ] 产物架构已确认为 aarch64（`file` 命令验证）
 - [ ] 已提示进行 x86 双架构兼容性验证
 - [ ] 涉及 Go 汇编迁移时，已完成或明确标记待验证的双架构运行/专项/性能检查，未将交叉编译通过等同于迁移完全验证
+- [ ] 使用 Plan9 语料时，规则条件和路线已对应到实际测试，构建/语义/性能及未执行项分别写入 `fix_history.txt`
 - [ ] 已记录阶段 5 结束时间戳到 timeline.log

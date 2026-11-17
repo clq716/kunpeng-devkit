@@ -127,7 +127,7 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 下列既有 CGO 与手写 Plan9 方法继续用于原有范围；Native 生成链不继承其中的纯 Go 替代或 CGO `SIMD_STRATEGY=disable` 决策，不擅自互换 JIT/SL。委托范围、实际 Native 改造、生成链与模式、重新生成命令及产物、集成与分发变更和未解决项按专用参考记入现有 `fix_history.txt` / `source_changes.txt`，供阶段 5 按来源排错、阶段 6 条件汇总。
 
 > **修改顺序**：
-> 1. 4.2.0-prelude（确定 SIMD/CGO 替代策略）— 须最先完成，读取阶段 2 用户决策
+> 1. 4.2.0-prelude（确定 SIMD/CGO 替代策略）— 须最先完成，读取阶段 3 用户决策；无相关 CGO 问题时记为不适用
 > 2. 4.2.1（arm64 构建配置）— 编译前必做基础配置
 > 3. 4.2.2 ~ 4.2.7 按 DevKit 扫描报告逐条处理源码问题（Rule 级别优先）
 
@@ -135,7 +135,7 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 
 ### 4.2.0-prelude 确定 SIMD / CGO 替代策略
 
-> **本节须最先执行**：从阶段 3 写入的 `$WORK_DIR/reports/user_decisions.txt` 读取用户对 CGO 中 x86 intrinsics/汇编的替代决策。
+> **先判断是否适用**：仅处理已确认非 Native 的 CGO intrinsics/内联汇编替代决策；只有手写 Plan9 或没有相关 CGO 问题时，记录 `SIMD_STRATEGY=不适用` 并继续 4.2.1，不为此新增提问。适用时从阶段 3 写入的 `$WORK_DIR/reports/user_decisions.txt` 读取用户对 CGO 中 x86 intrinsics/汇编的替代决策。
 
 读取并解析用户决策文件：
 
@@ -145,13 +145,13 @@ cat $WORK_DIR/reports/user_decisions.txt
 
 按用户选择确定策略变量：
 
-| 决策维度 | 阶段 2 用户选项 | 策略变量取值 | 后续执行路径 |
+| 决策维度 | 阶段 3 用户选项 | 策略变量取值 | 后续执行路径 |
 |---------|---------------|------------|-----------|
 | CGO intrinsics 替代 | 使用 NEON 替代 | `SIMD_STRATEGY=neon` | 4.2.3 鲲鹏侧引入 `<arm_neon.h>` 并手写 NEON 实现 |
 | CGO intrinsics 替代 | 使用鲲鹏加速库 KSL | `SIMD_STRATEGY=ksl` | 4.2.3 鲲鹏侧引入 `<avx2ki.h>` 兼容层 |
 | CGO intrinsics 替代 | 禁用 | `SIMD_STRATEGY=disable` | 4.2.3 策略 C（整体禁用该功能） |
 
-> **未读取到决策时的兜底**：若 `user_decisions.txt` 中缺失对应决策项，**必须向用户提问**确认替代方案，不得自行假定。
+> **未读取到决策时的兜底**：仅当存在需处理的相关 CGO 项且 `user_decisions.txt` 中缺失对应决策项，**必须向用户提问**确认替代方案，不得自行假定。
 
 ***
 
@@ -222,12 +222,13 @@ go_binary(
 **按需必读（阶段 4）**：报告或源码核查发现待迁移的 amd64 Go 手写 Plan9 汇编（如 `TEXT ... (SB)`、`*_amd64.s`）时，选择方案或改写前**必须读取** [Go Plan9 汇编迁移参考](references/go-plan9-asm-amd64-to-arm64-reference.md)。实际路径为 `$SKILL_DIR/source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 指本子 Skill 上一级的 `go-kunpeng-migration` 目录，不是项目目录。阶段 5 反馈需补充技术核查的汇编问题时，也回到本节读取对应内容并更新改造记录。
 
 - 先读取适用范围、§1～§3、§9；手写 arm64 时按 ABI/原子/向量/syscall 场景读取 §4～§6。两种方案均须读取 §7～§8：本阶段完成适配与静态风险核查，记录验证计划；最终双架构编译、运行、专项与性能验证由阶段 5 执行。
+- **查询新增映射语料**：按[语料接入说明](references/plan9-corpus-integration.md)先核对共同前提，再从配套 CSV 检索实际指令形式和 S/V/C/M 规则；按命中编号读取 Markdown 的成立条件与证据。向量同时读取 KR 路线、父项与受限子项，未命中或条件不满足不能按助记符相似性强套规则。
 - 先从 `$WORK_DIR/reports/user_decisions.txt` 读取逐项 Go 汇编决策；缺失则回到用户确认流程，不自行假定，不继承 CGO 的 `SIMD_STRATEGY`。用户已确认的方案优先于下方通用建议。
-- 纯 Go 替代仍保留 amd64 能力，并隔离函数声明和实现，避免重复定义。记录文件/函数、方案、风险和验证要求到 `$WORK_DIR/reports/fix_history.txt`，供阶段 5 使用。
+- 纯 Go 替代仍保留 amd64 能力，并隔离函数声明和实现，避免重复定义。记录文件/函数、方案、风险和验证要求到 `$WORK_DIR/reports/fix_history.txt`，供阶段 5 使用。使用语料时按接入说明一并记录 `corpus_ids`、`parent_ids`、`vector_route_id`、`original_category`、`selected_route`、`route_category`、`conditions_checked`、`toolchain`、`cpu_features`、`vl`、`verification_status`；可用对应自然语言字段，无关项填“不适用”。D/E/U 与验证状态分开，未满足的条件和证据缺口不能省略。
 - 仅凭 `.s` 后缀不能判断类型；CGO 的 GNU/GAS 汇编、C 内联汇编、编译器生成汇编不适用该参考。无相关问题时不加载。
 - 仍须遵循“扫描完成 → 读取用户决策和相关参考 → 源码适配”的顺序；参考不替代扫描、确认或目标机验证。
 
-**SIMD 汇编 SVE 性能路线分流（条件委托）**：待迁移汇编确认为手写 Plan9 且含 SIMD 指令（SSE2 及以上），且阶段 3 用户决策选择了 SVE 性能路线时，本节不再走下方方法一/方法二，改为**委托 [simd-sve-migration](../simd-sve-migration/SKILL.md) 子 Skill**执行（含 P0 门禁实验与多候选转换）。其 P0 失败时按该子 Skill 的回退规则回到本节常规流程。用户未选 SVE 路线、或汇编为标量/非 SIMD 代码时，本节常规流程（方法一/方法二）不变。Go 汇编的 SVE 决策与 CGO 的 `SIMD_STRATEGY` 相互独立，不互相继承。
+**SIMD 汇编 SVE 性能路线分流（条件委托）**：待迁移汇编确认为手写 Plan9 且含 SIMD 指令（SSE2 及以上），且阶段 3 用户决策选择了 SVE 性能路线时，本节不再走下方方法一/方法二，改为**委托 [simd-sve-migration](../simd-sve-migration/SKILL.md) 子 Skill**执行（含 P0 门禁实验与多候选转换）。其 P0 失败时按该子 Skill 的回退规则回到本节常规流程。用户未选 SVE 路线、或汇编为标量/非 SIMD 代码时，本节常规流程（方法一/方法二）不变。Go 汇编的 SVE 决策与 CGO 的 `SIMD_STRATEGY` 相互独立，不互相继承。语料的 `SVE2>SVE>NEON` 是已有性能路线内、满足目标能力和工具链条件后的候选顺序，不覆盖用户已选方案、已验证 arm64 资产和内核分派矩阵；不因语料含 SVE2 自动启用专项路线、升级工具链或重新询问已确认项。
 
 **方法一：创建 arm64 对应的汇编文件**
 
@@ -241,11 +242,11 @@ src/math/byteswap_amd64.s   // x86 汇编实现
 src/math/byteswap_arm64.s   // ARM 汇编实现
 ```
 
-**禁止机械映射指令**：Go 汇编语法不是 GAS；标量位计数不能直接替换为向量计数，原子与屏障须按内存序实现，LSE 等可选指令须核对 CPU 支持和回退。详见共享参考 §2。
+**禁止机械映射指令**：Go 汇编语法不是 GAS；标量位计数不能直接替换为向量计数，原子与屏障须按内存序实现，LSE 等可选指令须核对 CPU 支持和回退。详见共享参考 §2。语料中的 D 仅在对应形式的全部前提成立时适用；E 需落实完整展开；U 或未覆盖形式保留诊断，按用户已确认的替代方案处理或记录未解决项，不静默忽略操作。
 
 **方法二：使用纯 Go 替代**
 
-如果汇编仅用于性能优化，可用纯 Go 实现替代（性能可能下降但保证正确性）。完整可编译示例（byteswap 的纯 Go 替代 + build tags 处理）见 [migration-cases/generic-kunpeng-migration-cases.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-cases.md) GENERIC-01，此处不重复贴码。
+用户已选择纯 Go 替代时，可使用保持同等语义的纯 Go 实现（正确性与性能仍需阶段 5 验证）。完整可编译示例（byteswap 的纯 Go 替代 + build tags 处理）见 [migration-cases/generic-kunpeng-migration-cases.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-cases.md) GENERIC-01，此处不重复贴码。
 
 > **迁移建议**：未确认方案时优先推荐纯 Go 替代；执行时遵循阶段 3 的逐项用户决策。上例仅在 arm64 编译，原 amd64 汇编函数的无函数体声明需限制为 amd64，避免与 arm64 的 Go 函数体重复声明。仅在性能关键路径且用户选择手写汇编时使用方法一。
 
@@ -389,24 +390,20 @@ var size int64 = 0x7FFFFFFF
 
 ### 4.3.1 残留 x86 专属代码检查
 
+先按阶段 2/4 的来源记录建立文件数组 `STAGE4_CGO_FILES`（普通 Go 文件中的 CGO）与 `STAGE4_PLAN9_FILES`（确认的手写 Plan9）；元素为具体绝对路径。覆盖本项目及实际采用的 vendor/replace 依赖，但排除 Native 实现/生成物、来源未明文件和独立 C/C++ 委托范围。数组未建立或为空时记录不适用/证据缺口，不能退回全目录内容搜索。
+
 ```bash
-# 检查 CGO 代码中是否还有未隔离的 x86 intrinsics
-grep -rn '_mm\|_mm256\|_mm512\|__m128\|__m256\|__m512' \
-  --include="*.go" $PROJECT_ROOT \
-  | grep -v '__x86_64__\|__aarch64__\|//.*_mm'
-
-# 检查是否还有未隔离的 x86 内联汇编
-grep -rn '__asm__\|asm volatile' --include="*.go" $PROJECT_ROOT \
-  | grep -v '__x86_64__\|__aarch64__\|#if'
-
-# 检查是否有 amd64 汇编文件缺少 arm64 对应版本
-for f in $(find $PROJECT_ROOT -name "*_amd64.s" -not -path "*/vendor/*"); do
-    arm64_file="${f%_amd64.s}_arm64.s"
-    if [ ! -f "$arm64_file" ]; then
-        echo "缺少 arm64 版本: $f"
-    fi
-done
+# 结果仅为待核对位置；宏保护在其他行，不能用 grep -v 判断是否已经隔离。
+if [ "${#STAGE4_CGO_FILES[@]}" -gt 0 ]; then
+    rg -n '_mm|_mm256|_mm512|__m128|__m256|__m512|__asm__|asm volatile' -- "${STAGE4_CGO_FILES[@]}"
+fi
 ```
+
+对每个命中位置查看其非生成源码的条件编译上下文，确认符合阶段 3 已选 CGO 策略。对 `STAGE4_PLAN9_FILES` 则按阶段 4 改造记录逐函数核对：
+
+- 保留的 amd64 实现、声明与构建选择正常；arm64 实际选择的符号/签名和 OS/tag 条件相符。
+- 选手写汇编时核查实际 arm64 实现及语料条件；选纯 Go 时核查 Go 实现与声明隔离；选禁用时核查功能及调用端隔离。SIMD 专项若尚处于隔离候选择优，按候选完整项目树核查实现、声明与构建约束，记录正式集成待阶段 5 完成；不能把候选存在当作正式项目已迁移完成。
+- 不要求每个 `_amd64.s` 都有同名 `_arm64.s`，也不把存在同名文件当作适配成功；纯 Go 回退、合并实现、已确认禁用均按实际符号和构建路径判断。缺实现、来源或条件证据时记录未解决项。
 
 ### 4.3.2 记录修改清单
 
@@ -424,7 +421,7 @@ git -C $PROJECT_ROOT diff --stat 2>/dev/null \
 
 **Rule 级别（必须完成）：**
 
-- [ ] **4.2.0-prelude** 已读取 `user_decisions.txt` 并确定 `SIMD_STRATEGY`（neon/ksl/disable）
+- [ ] **4.2.0-prelude** 相关 CGO 项已按 `user_decisions.txt` 确定 `SIMD_STRATEGY`（neon/ksl/disable）；无相关 CGO 项时标“不适用”，未从 Plan9 决策推导 CGO 策略
 - [ ] **4.2.1** arm64 构建配置已添加（go mod 环境变量 / Bazel 配置段 / Blade 版本）
 - [ ] **4.2.2** 所有 Go 汇编文件的 x86 专属指令已处理（创建 arm64 版本或纯 Go 替代）
 - [ ] **4.2.3** 所有 CGO 代码中的 x86 intrinsics 已按 `SIMD_STRATEGY` 处理（NEON 替代 / avx2ki 兼容层 / 禁用）
@@ -438,7 +435,8 @@ git -C $PROJECT_ROOT diff --stat 2>/dev/null \
 
 **通用完整性检查：**
 
-- [ ] 残留检查通过（`grep` 无遗漏的未保护 x86 代码）
+- [ ] 已对限域搜索命中项核对实际架构保护，并按符号/签名和已选方案检查 arm64 汇编、Go 回退或明确禁用；未将搜索零结果视为语义证明
 - [ ] 修改清单已记录到 `$WORK_DIR/reports/source_changes.txt`
+- [ ] 使用 Plan9 语料时，已在 `fix_history.txt` 记录规则及父子关系、选定路线、成立条件、实际工具链/能力/VL、证据缺口和阶段 5 验证计划
 - [ ] 实际发生 Native 变更时，已记录源头风格、原 JIT/SL 模式、NEON/按需 SVE 的改造、重新生成和集成证据
 - [ ] 确认所有修改中 x86 代码路径未被删除（最小侵入原则）

@@ -1,49 +1,25 @@
-# 外部 ISA 权威资源与表外指令查证 SOP（预研机使用）
+# 外部 ISA 资源与语料未覆盖形式的查证
 
-> 用途：在有网环境（Windows/预研机）构建与校对本 Skill 各 reference 时使用。
-> **目标机（920B）为离线环境**：本文件所列网站禁止在迁移执行中依赖；指令编码的现场权威永远是**路线 C' 的 gcc + objdump 管线**（binutils 即权威），网页只用于预研期的语义查证与模板构建。
+执行前先读[语料接入说明](../../source-migration-scan/references/plan9-corpus-integration.md)，按源形式检索 canonical Markdown/CSV 的 S/V/C/M 条目、父子条件和 KR 路线。本文件只补充证据查找方法，不覆盖语料分类或项目已选工具链。
 
-## 1. SVE 侧（语义与范式权威）
+历史 920B 是离线环境；当前项目按实际网络条件核查。离线时使用已取得的固定版本资料并记录缺口，不把历史离线限制推广到所有迁移，也不把 gcc 接受某条编码当作语义等价或硬件可用证明。
 
-| 资源 | 用途 | 何时查 |
-|---|---|---|
-| Arm A-profile Architecture Reference Manual（Arm ARM，developer.arm.com → A-Profile Architecture） | 指令行为最终裁定（谓词语义、NaN 传播、内存序） | 模板/映射表新增条目前；bitwise 对拍失败时 |
-| DDI0589 ACLE + SVE/SVE2 Programmer's Guide | SVE 编程范式官方指南 | 已为本库主要依据 |
-| Arm Intrinsics Search Engine（developer.arm.com/architectures/instruction-sets/intrinsics/） | 按 intrinsic/指令名反查语义、数据类型、所属指令组 | **表外指令查证第一步** |
-| learn.arm.com A-Profile 教程系列：From Neon to SVE、SVE and SVE2 programming examples、SVE and Neon Programming Compared、SVE 优化指南 | VLA 范式、谓词驱动循环、Neon→SVE 差异 | 构建/修订 sve-idioms 变体模板时 |
-| GCC/LLVM 官方 SVE 博客（Getting ready for SVE with GCC 11、LLVM 14 Arm improvements） | 编译器实际生成的 SVE 形态（最可信的"标准写法"） | 新增算子变体、对拍疑难时 |
+## 权威入口
 
-## 2. x86 侧（读懂源指令——迁移第一步的输入侧）
-
-| 资源 | 用途 |
+| 层次 | 来源及用途 |
 |---|---|
-| Intel 64 and IA-32 SDM Vol.2（指令集章节，intel.com → Intel SDM） | 源指令行为最终裁定（尤其 flags 副作用、NaN/饱和语义） |
-| Felix Cloutier x86/x64 指令参考（felixcloutier.com/x86/） | 每条指令伪代码 + 变体表，日常查证首选 |
-| Intel Intrinsics Guide（intel.com → Intrinsics Guide） | `_mm_*` intrinsic → 指令反查，用于从 Go amd64 汇编注释反推语义 |
-| uops.info / Agner Fog 指令表 | 源指令微架构代价（判断该内核在 x86 上是否本来就非瓶颈） |
+| x86 源语义 | [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)，核对源操作数、flags、浮点环境、掩码与故障合同。 |
+| Arm 目标语义 | 语料中固定的 Arm A64 ISA/Operation 证据，以及 [Arm ACLE](https://arm-software.github.io/acle/main/acle.html)；按具体形式区分 SVE/SVE2/可选子扩展。 |
+| Go 命名与 ABI | [Go 汇编指南](https://go.dev/doc/asm)、项目实际分支的 `cmd/internal/obj/arm64/` 编码器、测试和 runtime；语料固定 openEuler 快照须与实际版本分开。 |
+| 系统接口 | [Linux hwcaps](https://docs.kernel.org/arch/arm64/elf_hwcaps.html) 与 [SVE 接口](https://docs.kernel.org/arch/arm64/sve.html)，用于能力、线程 VL 与系统调用状态合同。 |
+| WORD 编码 | 项目选定的 GAS/LLVM 汇编器与独立反汇编，见 [WORD 参考](go116-word-encoding.md)；选择匹配具体扩展的目标参数。 |
 
-## 3. Go/Plan9 侧
+Arm/GCC/LLVM 的教程与性能案例可提供候选结构，但不能替代具体 ISA 语义、项目工具链或目标机验证。第三方速查只能帮助定位，最终证据回到官方规范/源码。
 
-| 资源 | 用途 |
-|---|---|
-| go.dev/asm（A Quick Guide to Go's Assembler） | Plan9 语法基础 |
-| Go 源码 `cmd/internal/obj/arm64/`（含 asm7.go 指令表） | Go 汇编器支持哪些 arm64 助记符的最终事实源 |
-| Go 标准库 arm64 汇编（`hash/crc32/crc32_arm64.s` 等） | Plan9 arm64 语法权威样例（CRC32CW 直接书写先例） |
-| Go issues #44734 / #71701 / #65310 | 汇编器缺指令时官方建议（WORD 注入）——已验证结论 |
+## 未覆盖形式的处理
 
-## 4. 表外指令查证 SOP（写死，遇映射表/模板库未覆盖的指令时执行）
-
-1. **查语义**：Arm Intrinsics Search 定目标 SVE 指令是否存在于该指令组（SVE vs SVE2，920 仅 SVE1）；
-2. **试生成**：把候选 GAS 片段喂给路线 C' 管线（`gcc -march=armv8-a+sve` → objdump），编码通过即证明可写；
-3. **裁决分级**（按第 0.5 步矩阵类型判断）：
-   - 位流/定宽逻辑 → 改走 NEON 助记符（免 WORD 维护）；
-   - 硬件原语（CRC/哈希/原子） → 查逐指令等价映射（plan9 参考 §2.4），先例如 CRC32L→CRC32CW；
-   - 确无等价且语义强串行（如 SSE4.2 PCMPESTRI 类） → 判"保持 Go/标量"，记录到映射表"无等价"栏并注明依据，**禁止硬凑 SVE 惯用语**；
-   - AMX/tile 类 → 直接拒绝（Skill 1 硬约束 8）；
-4. **回写**：新查明的映射回写 sve-idioms 映射表（注明官方依据链接与查证日期），编码进 go116-word-encoding 速查表——使"表外"持续收敛为"表内"。
-
-## 5. 明确禁止
-
-- 迁移执行中（目标机离线）现场抓取本文件所列网页；
-- 以博客/论坛答案作为语义裁定依据（只允许 Arm ARM/ACLE/SDM 级别的规范，博客仅提供范式参考）；
-- 用"看起来像"的 SVE 指令硬凑无等价语义（宁可标量，禁止语义漂移，见 Skill 1 正确性分级）。
+1. 先检查语料源形式、子规则和选定路线，未命中不等于硬件不支持；U 不等于不可实现。例如 PCMPESTRI/PCMPISTRI 的 V62/V63 保持 U，但 V101/V102 给出仅适用于所列控制字的受限 E，不可一概判“无等价”。
+2. 核对源与目标的完整语义合同，包括宽度、别名、flags、128 位分组、mask/high bits、访存与 FP 状态。实际能力检查分别覆盖 SVE、SVE2 和所需子扩展，不从“920”推断。
+3. 按 P0-1 已确定的命名或 WORD 路线核对表达能力。汇编成功只证明该工具接受形式；反汇编只核对生成编码，随后仍需差分、回退及目标运行验证。
+4. 缺少完整规则时保留诊断或已确认回退。新设计在项目工作目录中作为未验证候选，记录规则、证据、条件及验证状态；不能为套用模板放宽原合同。
+5. 只有在明确维护 Skill 时才更新 canonical Markdown/CSV，并同步 ID、父子关系、分类和证据；普通项目迁移结果记入项目 `fix_history.txt`，不自动把新推导写进共享语料或历史实测表。循环模板入库另遵循 [sve-idioms.md](sve-idioms.md) 的验证要求。

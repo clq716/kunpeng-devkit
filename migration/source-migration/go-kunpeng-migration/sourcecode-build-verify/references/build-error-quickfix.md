@@ -10,30 +10,32 @@
 
 1. 从编译错误日志（`$WORK_DIR/logs/build_<N>.log`）提取错误关键字
 2. 按错误类别扫下方对应表格，匹配「错误信息」列
-3. **命中** → 按「修复」列描述修复
+3. **命中** → 先核对阶段 4 来源记录、阶段 3 已选方案与实际环境，再执行成立条件满足的修复；表中根因是候选，不是凭错误文本确定的结论
 4. **未命中** → 回落 [migration-cases/](migration-cases/) 案例库（第2级）
 
 ---
+
+**范围与优先级**：Native/独立 C/C++ 返回原生成或委托流程，不使用下表手改生成物。手写 Plan9 按 [阶段 4.2.2](../../source-migration-scan/SKILL.md) 和[语料接入说明](../../source-migration-scan/references/plan9-corpus-integration.md)核对规则、版本与条件；CGO 沿用已选 `SIMD_STRATEGY`。命中不能授权重选纯 Go、WORD、NEON、禁用或升级依赖/工具链。
 
 ## Go 汇编错误
 
 | 错误信息 | 根因 | 修复 |
 |---------|------|------|
-| `asm: unknown instruction` | Go 汇编文件使用了 x86 专属指令 | 为 arm64 创建对应的 `*_arm64.s` 文件，使用 ARM 等价指令；或用纯 Go 替代 |
-| `asm: bad assembly` | 汇编语法在 arm64 上不兼容 | 检查汇编指令是否为 x86 专属，提供 arm64 版本 |
-| `asm: instruction doesn't use operand` | ARM 汇编指令操作数数量错误 | 参考 ARM 汇编手册修正指令格式 |
-| `unrecognized instruction "CNTB"` / 任意 SVE 助记符 | Go 1.16~1.24 的 cmd/asm 无 SVE 助记符 | 改用 `WORD $0x...` 机器码；编码由 `gcc -march=armv8-a+sve` + `objdump` 提取，见 [simd-sve-migration/references/go116-word-encoding.md](../../simd-sve-migration/references/go116-word-encoding.md) |
+| `asm: unknown instruction` | 可能选错架构文件、助记符、发行分支或工具链形式 | 核对实际 GOARCH/文件选择和工具链；手写 Plan9 返回 4.2.2 查询具体规则及条件，按已选汇编/Go 方案修复 |
+| `asm: bad assembly` | 指令、操作数、寻址或元数据不被当前汇编器接受 | 按语料及实际 Go 编码器定位具体形式，保留 flags、位宽、ABI 和访存合同后修复 |
+| `asm: instruction doesn't use operand` | 操作数数量、顺序、类型或寄存器组合不符合当前 Go 形式 | 核对实际 Go 工具链源码/编码测试和语料条件，不能直接套 GAS/Arm 手册语法 |
+| `unrecognized instruction "CNTB"` / SVE 助记符 | 可能混用 GAS 与 Go 名称、选错分支，或该工具链缺少具体形式 | 回到 P0 与语料核对实际版本/分支/提交；openEuler 与上游同版本号不等价。仅在已选且验证的编码路线内采用 WORD，见[编码参考](../../simd-sve-migration/references/go116-word-encoding.md)，不因报错强制切换 |
 | `compile: version "go1.16.15" does not match go tool version "go1.24.6"` | 只设了 GOROOT 或 PATH 之一，go 二进制与标准库版本错配 | `export GOROOT=<目标go> && export PATH=$GOROOT/bin:$PATH` **分两条命令**执行（同一行 `$GOROOT` 会取旧值） |
-| `build constraints exclude all Go files` | 缺少 arm64 版本的源文件 | 创建 `*_arm64.go` 文件，添加 `//go:build arm64` 约束 |
+| `build constraints exclude all Go files` | OS/架构/tag/CGO 条件排除候选文件，或确实缺少实现 | 先核对真实文件选择和已选方案；手写 Plan9/Go 回退按 4.2.2 补齐符号及声明隔离，不盲目增加文件或放宽标签 |
 
 ## CGO 编译错误
 
 | 错误信息 | 根因 | 修复 |
 |---------|------|------|
 | `could not determine kind of name for C.xxx` | CGO 引用的 C 符号在 arm64 上不可用 | 检查 C 代码是否使用 x86 专属 API，用架构宏隔离 |
-| `'immintrin.h' file not found` | CGO 代码引用 x86 intrinsics 头文件 | 用 `#if defined(__x86_64__)` 包裹 `#include`，arm64 侧用 `<arm_neon.h>` 替代 |
-| `'_mm256_loadu_ps' undeclared` | CGO 代码使用 x86 AVX intrinsics | 同上，arm64 侧提供 NEON 替代实现 |
-| `error: unknown type name '__m256i'` | x86 AVX 类型未定义 | 用架构宏隔离，arm64 侧使用 `float32x4_t` 等 NEON 类型 |
+| `'immintrin.h' file not found` | CGO 代码引用 x86 intrinsics 头文件 | 用 `#if defined(__x86_64__)` 包裹 `#include`，arm64 侧按已选 neon/ksl/disable 策略处理；仅 neon 选择 `<arm_neon.h>` |
+| `'_mm256_loadu_ps' undeclared` | CGO 代码使用 x86 AVX intrinsics | 同上，按已选策略提供实现或明确的禁用路径 |
+| `error: unknown type name '__m256i'` | x86 AVX 类型未定义 | 按已选策略和元素类型/宽度重建 arm64 实现；不能把整数 `__m256i` 直接改为浮点 NEON 类型 |
 | `cgo: C compiler "aarch64-linux-gnu-gcc" not found` | 交叉编译缺少 C 交叉编译器 | 安装 `gcc-aarch64-linux-gnu` 包，或改在 ARM 服务器原生编译 |
 | `CGO_ENABLED=0 but using C code` | CGO 代码存在但禁用了 CGO | 设置 `CGO_ENABLED=1` 并确保 C 编译器可用 |
 
