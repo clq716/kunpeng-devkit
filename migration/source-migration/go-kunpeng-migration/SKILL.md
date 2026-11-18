@@ -258,7 +258,7 @@ options:
 
 阶段 4 以确认范围内的源 `TEXT` 建立普通 Plan 9 任务，固定最小差分用例并按[候选重放与补丁准入](references/plan9-replay-and-delivery.md)逐代归档。阶段 5 先比较候选，再逐项核对交付树中的 ARM64 实现、实际分派与差分结果。阶段 6 从该树生成并核对补丁。
 
-**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要基线采样时，由阶段 5 执行。普通 Plan 9 在首次写出候选汇编前，基于落盘的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。生成后核对实际用法。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
+**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要基线采样时，由阶段 5 执行。普通 Plan 9 在首次写出候选汇编前，基于落盘的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。生成后核对实际用法，并按[汇编优化审阅](references/plan9-optimization-review.md)检查候选可进一步优化的位置。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
 
 涉及独立 C/C++ 或 Native 生成物时，扫描后按 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §2～§4 完成限域委托；仅涉及 Native 生成链时，遵循源头代码风格并保持原 JIT/SL 模式，仅通过 `asm2arm_tool` 生成 Native 产物，不分析生成代码具体逻辑。保留 NEON 路线；当前 CPU 支持 SVE 时添加工具的 SVE 参数，额外生成并接入 SVE 路线，将实际重新生成和集成证据写入既有 `fix_history.txt` / `source_changes.txt`。其余 CGO、手写 Plan9 及构建适配继续使用原流程。
 
