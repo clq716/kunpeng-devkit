@@ -1,0 +1,2 @@
+# Dependencies for the migration tools.
+packaging>=23,<27
