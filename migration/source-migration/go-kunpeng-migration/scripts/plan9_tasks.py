@@ -509,7 +509,7 @@ def activate_plan(workspace, spec, output=None):
         path = workspace.fresh_path(output or (PLAN_PATH if revision == 1 else f"asm_graph/task-plans/{revision}.json"))
         if path.is_relative_to(workspace.repo) or path == workspace.path(ACTIVE_PLAN_PATH):
             raise WorkspaceError("Keep the immutable task plan separate from the repository and its active reference")
-        full_assembly = previous.get("full_assembly", True) if previous else True
+        full_assembly = (previous or {}).get("full_assembly", False)
         data = {"full_assembly": full_assembly, **spec, "revision": revision, "parent_plan": active}
         same_scan = bool(previous and previous["scan"] == spec["scan"])
         value = build_plan(workspace, data, allow_legacy=False, check_current_scan=not same_scan)

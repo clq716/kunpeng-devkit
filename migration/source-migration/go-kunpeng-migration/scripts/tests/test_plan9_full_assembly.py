@@ -210,7 +210,7 @@ class FullAssemblyTest(unittest.TestCase):
         with self.assertRaisesRegex(WorkspaceError, "Keep required AMD64 functions scheduled"):
             check_full_assembly_revision(self.plan, reduced)
 
-    def test_new_task_plan_defaults_to_full_and_requires_recorded_scope_exclusions(self):
+    def test_new_task_plan_requires_recorded_scope_exclusions_only_in_explicit_full_mode(self):
         file = "scan_amd64.s"
         routes = {"path": "routes.json", "sha256": "test"}
         context = {"go": "/usr/local/go/bin/go", "goos": "linux", "goarches": ["amd64", "arm64"],
@@ -234,10 +234,9 @@ class FullAssemblyTest(unittest.TestCase):
         with patch("plan9_tasks.validate_routed_scan", return_value=scan), \
                 patch("plan9_tasks.load_routes", return_value=({}, [routes])):
             with self.assertRaisesRegex(WorkspaceError, "Stage 3 scope decision"):
-                activate_plan(self.workspace, spec)
-            spec["excluded"][0]["decision_id"] = "confirmed-scope"
+                activate_plan(self.workspace, {**spec, "full_assembly": True})
             _, plan = activate_plan(self.workspace, spec)
-        self.assertIs(plan["full_assembly"], True)
+        self.assertIs(plan["full_assembly"], False)
         self.assertEqual(plan["excluded"], spec["excluded"])
 
 
