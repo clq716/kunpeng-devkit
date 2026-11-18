@@ -63,16 +63,7 @@ echo "KML_ROOT=$KML_ROOT KML_INCLUDE=$KML_INCLUDE KML_LIB=$KML_LIB"
 
 ### 案例 1：头文件引用修改
 
-```cpp
-// 修改后（aarch64 切换头文件，x86 保留 MKL）
-#if defined(__aarch64__)
-#include "kblas.h"       // KML；OpenBLAS 场景改为 #include "cblas.h"
-#else
-#include "mkl.h"         // 原始代码引用 mkl.h / mkl_cblas.h，x86 侧不动
-#endif
-```
-
-> mkl.h 多头文件拆分（mkl_spblas.h/mkl_dfti.h 等）与双架构完整模板，见 [kml/headers-types.md](./kml/headers-types.md) A 案例。
+单头直换（`mkl_cblas.h`→`kblas.h`、`mkl_dfti.h`→`kfft.h` 等）按报告 quickfix 直接替换；`mkl.h` 聚合头拆分与双架构隔离模板见 [kml/headers-types.md](./kml/headers-types.md)。OpenBLAS 场景（`MKL_STRATEGY=openblas`）头文件改用 `cblas.h`。
 
 ### 案例 2：MKL 函数 API 兼容（无需改代码）
 
@@ -118,12 +109,12 @@ OpenBLAS 链接即 `-lopenblas`（包管理器安装可省略 `-I/-L`），CMake
 | `mkl_get_version_string` | 自行实现版本号获取 |
 | `mkl_free` | `free`（标准库） |
 
-> 完整专有扩展替换说明（含 `mkl_malloc` 参数顺序陷阱、`MKL_INT`/`MKL_Complex` 类型、线程/内存服务族）见白名单 `migration/cc_mkl_kml.json` 对应条目的 description；`mkl.h` 拆分与双架构模板见 [kml/headers-types.md](./kml/headers-types.md)。
+> 完整专有扩展替换说明（含 `mkl_malloc` 参数顺序陷阱、`MKL_INT`/`MKL_Complex` 类型、线程/内存服务族）可参考 DevKit 扫描报告对应条目的 description（与工具内置 MKL→KML 替换白名单同源），落地以上表与 `$KML_INCLUDE` 下 KML 头文件原型核对为准；`mkl.h` 拆分与双架构模板见 [kml/headers-types.md](./kml/headers-types.md)。
 
 ## 执行流程
 
 1. **定位**：使用文件读取工具跳转到 DevKit 报告中的行号
-2. **应用案例 1**：头文件用架构宏切换
+2. **应用案例 1**：头文件替换（单头直换按报告 quickfix；双架构隔离按 headers-types 模板）
 3. **无需修改函数调用**：参考案例 2，仅切换链接库
 4. **按 `MKL_STRATEGY` 应用案例 3**：KML 或 OpenBLAS 对应构建系统配置
 5. **检查 MKL 专有扩展**：若代码使用 `mkl_malloc` 等扩展，按上表替换

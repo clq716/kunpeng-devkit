@@ -1,6 +1,6 @@
 ---
 name: cpp-kunpeng-migration
-description: C/C++ 项目 x86→鲲鹏（aarch64）源码迁移主控 Skill。当用户需要将 C/C++ 项目适配到鲲鹏平台，或实现 x86 与鲲鹏双架构兼容构建和运行时使用。支持 Bazel、CMake、Make、Blade、SCons 等构建系统，负责环境检测、依赖分析、兼容性改造、编译验证及问题迭代。不用于非 C/C++ 项目或非鲲鹏平台迁移。
+description: C/C++（可含 Fortran 混合源码）项目 x86→鲲鹏（aarch64）源码迁移主控 Skill。当用户需要将 C/C++ 项目适配到鲲鹏平台，或实现 x86 与鲲鹏双架构兼容构建和运行时使用。支持 Bazel、CMake、Make、Blade、SCons 等构建系统，负责环境检测、依赖分析、兼容性改造、编译验证及问题迭代。DevKit 扫描与 MKL→KML 迁移覆盖项目内的 Fortran 源文件（MKL 函数、INCLUDE/USE 语句）。不用于与 C/C++/Fortran 源码迁移无关的项目或非鲲鹏平台迁移。
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit

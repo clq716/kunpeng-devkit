@@ -15,7 +15,7 @@
    - FFTW → 前缀替换（报告直换条目）或适配层（[special-cases.md](special-cases.md)）
    - MUMPs/HYPRE → 适配层（[adapters.md](adapters.md)）
 4. **构建系统修改**（[build-linking.md](build-linking.md)）：移除 -lmkl*/-lopenblas/-lfftw*，加入 KML 链接
-5. **检查专有扩展**：mkl_malloc/MKL_Complex 等按报告置空条目的 description 处理（参数顺序陷阱、成员访问改写已写入条目说明）
+5. **检查专有扩展**：mkl_malloc/MKL_Complex 等参考报告置空条目的 description，以 KML 头文件原型核对为准（参数顺序陷阱、成员访问改写等线索见条目说明）
 6. **验证**：双架构编译通过；数值结果与 x86 侧对比（容差内一致）
 
 ## 失败处置

@@ -1,6 +1,6 @@
 # 规则类型：头文件替换（mkl.h 聚合头拆分 / 双架构隔离）
 
-> 单个头文件直换（mkl_cblas.h→kblas.h 等）报告 quickfix 已给；MKL_INT/MKL_Complex/服务函数按白名单条目 description 处理。本文仅覆盖 mkl.h 聚合头拆分（白名单置空条目）与双架构隔离模板。
+> 单个头文件直换（mkl_cblas.h→kblas.h 等）报告 quickfix 已给；MKL_INT/MKL_Complex/服务函数参考白名单条目 description，以 `$KML_INCLUDE` 下的 KML 头文件原型核对为准。本文仅覆盖 mkl.h 聚合头拆分（白名单置空条目）与双架构隔离模板。
 
 ## A.1 `mkl.h` 单头 → KML 多头拆分
 

@@ -60,7 +60,9 @@ options:
 
 | 命令 | 参数/选项 | 含义 |
 | --- | --- | --- |
-| `porting src-mig` | `-i <PROJECT_ROOT>` | 待扫描的 C/C++ 项目根目录 |
+| `porting src-mig` | `-i <PROJECT_ROOT>` | 待扫描的项目根目录 |
+|  | `-s <c\|c++\|asm\|fortran\|go\|python\|java\|scala>` | 扫描语言类型，多值逗号分隔；**默认 `c, c++, asm`（不含 fortran）**，含 Fortran 源文件的项目必须显式声明，取值规则见 4.1.2 |
+|  | `-f <flang*\|gfortran*>` | Fortran 编译器版本（`flang2.1.0`~`flang5.0.0` / `gfortran7/8/9/12`），默认 `flang2.5.0.1`；`-s` 含 `fortran` 时按项目实际编译器传入 |
 |  | `-b <bazel\|cmake\|make\|blade\|other>` | 项目构建系统；取值规则见 4.1.2 |
 |  | `-r <all\|csv\|html\|json>` | 报告格式；本流程使用 `all`，确保后续摘要命令可读取 CSV |
 |  | `-np <THREADS>` | 扫描并发线程数；本流程使用 CPU 数的一半且至少为 1 |
@@ -98,6 +100,22 @@ options:
 
 > **Automake 前置要求**：Automake 项目在执行 DevKit 扫描前，**必须先运行 `./configure`** 生成 `Makefile`，否则 DevKit 会扫描不全， -b参数值为 make。
 
+**Fortran 源文件普查**（确定 `-s`/`-f` 参数值，结果供 4.1.3/4.2.5 使用）：
+
+```bash
+FORTRAN_COUNT=$(find "$PROJECT_ROOT" -type f \( -iname "*.f" -o -iname "*.for" -o -iname "*.f90" -o -iname "*.f95" -o -iname "*.f03" -o -iname "*.f08" -o -iname "*.F" -o -iname "*.F90" \) | wc -l)
+echo "FORTRAN_SOURCE_COUNT=$FORTRAN_COUNT" | tee "$WORK_DIR/reports/fortran_census.txt"
+```
+
+> **`-s` 默认值 `c, c++, asm` 不含 fortran**：混合项目的 Fortran 源文件不显式声明就会被跳过。按普查结果取值：
+>
+> | 普查结果 | `-s` 取值 | `-f` 取值 |
+> | --- | --- | --- |
+> | `FORTRAN_COUNT=0` | 省略 `-s`（用默认 `c, c++, asm`） | 省略 |
+> | `FORTRAN_COUNT>0` | `'c, c++, asm, fortran'` | 项目实际 Fortran 编译器（如 `gfortran9`；未知时省略，用默认 `flang2.5.0.1`） |
+>
+> 扫描器对 Fortran 的识别能力（MKL 函数、`INCLUDE`/`USE` 语句、Fortran intrinsics、编译器命令选项）内置于工具包，`-s` 声明 `fortran` 后自动生效。
+
 ### 4.1.3 执行扫描
 
 ```bash
@@ -110,6 +128,7 @@ THREADS=$(( $(nproc) / 2 ))
 
 "${AI_MIGRATION_DIR}/ai-migration" porting src-mig \
   -i "$PROJECT_ROOT" \
+  -s <'c, c++, asm'|'c, c++, asm, fortran'> \
   -b <bazel|cmake|make|blade|other> \
   -r all \
   -np "$THREADS" \
@@ -122,6 +141,8 @@ SCAN_RC=${PIPESTATUS[0]}
 > `-r all` 表示输出全部报告格式（json / html / csv）。
 
 > `-np` 指定扫描线程数，取当前机器 CPU 数的一半，避免占满 CPU 影响其他任务。
+
+> `-s` 按 4.1.2 普查结果取值：无 Fortran 省略（用默认），有 Fortran 用 `'c, c++, asm, fortran'`，并按项目实际编译器追加 `-f <gfortran9|flang2.5.0.1 等>`（未知时省略，用默认 `flang2.5.0.1`）。
 
 > **扫描命令调不起来时**：若 `"${AI_MIGRATION_DIR}/ai-migration" porting src-mig` 无法启动（命令找不到、二进制报错、段错误、缺动态库或不支持该子命令等），不要尝试获取其他扫描可执行文件。回到 4.1.1 重新校验工具包架构和 `porting src-mig --help`；当前工具包无效时，按默认配置重新获取 AI Migration Tool，仍失败再向用户提问。
 
@@ -479,7 +500,8 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 - **4.2.5.2 头文件**：用 `#if defined(__aarch64__)` 切换 `kblas.h`（KML）/ `cblas.h`（OpenBLAS）与 `mkl.h`（x86）
 - **4.2.5.3 函数调用**：CBLAS/LAPACK 接口与 MKL 完全兼容，**无需改函数调用代码**，仅切换链接库
 - **4.2.5.4 构建系统**：按 `MKL_STRATEGY` 二选一修改 Bazel/CMake/Make 链接选项
-- **MKL 专有扩展**：按白名单条目 description 处理（`mkl_malloc` → `aligned_alloc` 注意参数顺序相反；`mkl_set_num_threads` KML 无全局接口，BLAS 用 `BlasSetNumThreads` / SPBLAS 用 `kml_set_thread_num`）
+- **MKL 专有扩展**：参考报告条目 description，落地前与 `$KML_INCLUDE` 下 KML 头文件原型核对：`mkl_malloc` → `aligned_alloc` 注意参数顺序相反；`mkl_set_num_threads` KML 无全局接口，BLAS 用 `BlasSetNumThreads` / SPBLAS 用 `kml_set_thread_num`
+- **Fortran 源文件**（4.1.2 普查 `FORTRAN_SOURCE_COUNT>0` 或报告条目位于 `.f`/`.f90` 等文件）：BLAS/LAPACK Fortran 接口 KML 与 MKL 完全一致，同名函数零改动，仅切换链接库；MKL 专有服务函数跨名直换（如 `mkl_free`→`free`、`mkl_get_num_threads`→`omp_get_num_threads`、`mkl_set_dynamic`→`omp_set_dynamic`）；`mkl*.fi` / `mkl*.f90` INCLUDE 语句参考报告条目 description，以 `$KML_INCLUDE` 下的 KML 头文件原型核对为准：可删除的整行删除，不可直换的按核对结果改写
 - **agent 工作流**：阅读 references → 按 `MKL_STRATEGY` 二选一应用 → 双架构编译验证
 
 #### 4.2.5.1 安装 KML（`MKL_STRATEGY=kml` 时）
