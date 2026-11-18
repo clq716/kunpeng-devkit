@@ -1395,21 +1395,28 @@
         ]
       ],
       "memory_effects": [
-        "Predicated reads within a[0:n] and b[0:n], followed by bounded byte scanning only in the first unequal vector."
+        "Predicated reads within a[0:n] and b[0:n]. Computes the first differing byte offset from the predicates without further memory access. Performs no writes."
       ],
       "file": "prefix-sve.s.tmpl",
       "validation": {
         "status": "functionally-validated",
-        "evidence": [
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
-        ],
         "source_sha256": {
-          "asm": "3b961648d995070de630ca259a954ecba28f96bd62a437cee20d41a2e790a302"
+          "asm": "107d0587b2bd949a0e105522f7f529eb1259e2162c29bfdfbd45a2123d30bce4"
+        },
+        "evidence": [
+          "Go 1.27.4 (GOEXPERIMENT=simd) and openEuler Go 1.24.6 native composition verified 16 SVE instruction encodings against independent Clang 21.1.8 for two distinct register bindings. Go 1.16.15 composed via the scope-authorized WORD path. Linked BRKB and CNTP bytes match in all three builds.",
+          "Linux/arm64 link and go vet -asmdecl passed for all three toolchains. QEMU 10.2.1 independently matched the scalar reference across measured VLs of 128, 256, 512 and 2048 bits, 132,753 to 134,190 test cases per configuration and two bindings. Covered each first differing position for lengths 1–257, multi-vector tails, multiple differences, read-only overlap and guard pages.",
+          "Kunpeng 920B (Go 1.16.15 WORD, actual VL 32 bytes): scalar/NEON/previous SVE differential passed through tails to 300 bytes and 16 alignment pairs. Ten samples per kernel measured the 256-byte last-byte mismatch at 9.50 ns versus 25.74 ns previous SVE and 14.79 ns NEON. FastGo compression entry A/B found no significant gain. Measure each new host independently."
+        ],
+        "artifact_sha256": {
+          "prefix_arm64_test.go": "6c037cdb924eb369c91de483ddbb4692d1e61437433688ca78ec4bd92ebb61ec",
+          "host116/qemu-vl-32.log": "3d024ad452ba9bde037de124fc7be78af1a8f08bbe11cf22759662dccfc2eefc",
+          "host127/qemu-vl-256.log": "4a2c035ff91bf1c73ec59d05ff21a31c4879e92b39926ca7c49de9fb05429741",
+          "openeuler/qemu-vl-64.log": "d732ea90609354b53b4388d85038dba7235d6740e4207f4129dd1d9336e64f8d",
+          "linked-refinement-words.json": "5470393afe0dbd74ed30cc1040b8278abb26cdeb51e8a11c877a5ecd675fa0de",
+          "920b/prefix-kernel-bench/differential.log": "9448948d70a5177044dc274a147e26162708c6c0ed72bedc84bd295780d73c69",
+          "920b/prefix-kernel-bench/result.json": "92be8a3c288426bfa08a358d27d3bbfe1bf0aead675ecf40e52359fff6761bd0"
         }
-      },
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "host-overhead"
       },
       "region_match": {
         "family": "bounded-first-difference",
@@ -1611,6 +1618,23 @@
               "original backing memory is ordinary read-only"
             ],
             "result": "First unequal byte index; if all bytes equal, effective comparison length."
+          }
+        }
+      ],
+      "validation_history": [
+        {
+          "source_sha256": {
+            "asm": "3b961648d995070de630ca259a954ecba28f96bd62a437cee20d41a2e790a302"
+          },
+          "validation": {
+            "status": "functionally-validated",
+            "evidence": [
+              "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
+            ]
+          },
+          "performance_review": {
+            "evidence_id": "full-review-20261116",
+            "kind": "host-overhead"
           }
         }
       ]

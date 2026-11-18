@@ -3,6 +3,7 @@
 from plan9_candidate import WRAPPERS
 import plan9_last_byte_proof as last_byte
 from plan9_lookup_proof import prove_lookup
+from plan9_migration_handoff import build_handoff
 from plan9_prefix_proof import prove_prefix
 import plan9_printable_proof as printable
 from plan9_region_discovery import discover_regions
@@ -66,6 +67,7 @@ def analyze_regions(catalog, cfg, scope, *, features=None, version=None, discove
     )]
     return {
         "schema_version": 1, "status": "automatic_region_analysis", "regions": regions,
+        "stage4_handoff": build_handoff(cfg, functions.values(), regions, WRAPPERS, features=target, version=version),
         "summary": {
             "scanned_functions": len(functions),
             "discovered_regions": len(regions),

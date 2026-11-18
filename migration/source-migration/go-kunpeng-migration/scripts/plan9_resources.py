@@ -399,14 +399,19 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
         require_reason({"reason": context["cfg_gap"]})
         if not selectors and not current:
             raise WorkspaceError("A CFG fallback requires source-based region queries")
+    automatic_regions = None
+    if scope is not None:
+        automatic_regions = previous.get("automatic_regions") if same_features else None
+        if automatic_regions is None:
+            automatic_regions = analyze_regions(block_catalog, graph, scope, features=features,
+                                                version=go_version, discovery=discovery)
     result = {
         **observation, "id": source["id"], "file": source["file"], "symbol": source["symbol"],
         "source_sha256": context["source_sha256"], "query": context["query"], "scope": scope,
         "facts": facts, "cfg_gap": context["cfg_gap"], "discovery": discovery, "context": context,
         "templates": template_search, "blocks": block_results, "mappings": mapping_results,
         "executable_rules": rules, "semantics": semantics,
-        "automatic_regions": analyze_regions(block_catalog, graph, scope, features=features,
-                                             version=go_version, discovery=discovery) if scope else None,
+        "automatic_regions": automatic_regions,
         "match": region_match(workspace, current, graph, scope, block_catalog, features,
                               go_version, previous if same_features else None),
     }
@@ -510,6 +515,7 @@ def catalog_identity():
         "scripts/plan9_block_facts.py", "scripts/plan9_region_scope.py",
         "scripts/plan9_region_discovery.py", "scripts/plan9_region_match.py",
         "scripts/plan9_region_analysis.py", "scripts/plan9_prefix_proof.py", "scripts/plan9_lookup_proof.py",
+        "scripts/plan9_migration_handoff.py",
         "scripts/plan9_last_byte_proof.py", "scripts/plan9_printable_proof.py", "scripts/plan9_signed_max_proof.py",
         "scripts/plan9_word_prefix_proof.py",
         "scripts/plan9_candidate.py",

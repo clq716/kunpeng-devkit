@@ -36,6 +36,13 @@ class SVESyntaxTest(unittest.TestCase):
                          ("ZLD1B (R6)(R9), P3/Z, [Z7.S]", reference, None))
         self.assertIsNone(lower_sve(instruction.replace("x9", "x18"), "go-simd"))
 
+    def test_break_before_first_mismatch_keeps_predicate_roles(self):
+        instruction = "brkb p7.b, p3/z, p1.b"
+        self.assertEqual(lower_sve(instruction, "go-simd"),
+                         ("PBRKB P1.B, P3.Z, P7.B", instruction, None))
+        self.assertEqual(lower_sve(instruction, "go-openeuler"),
+                         ("PBRKB P1.B, P3/Z, P7.B", instruction, None))
+
 
 class WorkflowTest(unittest.TestCase):
     def setUp(self):

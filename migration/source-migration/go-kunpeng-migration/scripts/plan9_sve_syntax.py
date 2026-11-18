@@ -156,6 +156,12 @@ _INLINE_FORMS = (
         "ptest p{p}, p{tested}.b",
     ),
     (
+        rf"brkb p(?P<out>{_PREG})\.b,\s*p(?P<p>{_PREG})/z,\s*p(?P<first>{_PREG})\.b",
+        "PBRKB P{first}.B, P{p}.Z, P{out}.B",
+        "PBRKB P{first}.B, P{p}/Z, P{out}.B",
+        "brkb p{out}.b, p{p}/z, p{first}.b",
+    ),
+    (
         rf"incb x(?P<index>{_GPR})",
         "ADDVL $1, R{index}, R{index}",
         "ZINCB R{index}",
