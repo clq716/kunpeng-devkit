@@ -255,7 +255,8 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
         "required_checks": required_checks(selection["required_checks"], selected, excluded, withdrawn=withdrawn),
     }
     resource_report = resources.delivery_resources(
-        workspace, selection, selected, required=require_resources, active=(task_plan_ref, task_plan))
+        workspace, selection, selected, required=require_resources, active=(task_plan_ref, task_plan),
+        result_tree=current)
     if resource_report is not None:
         proposal.update(resource_usage=resource_report, task_plan=task_plan_ref,
                         completion=resource_report["completion"], driver_summary_version=1)

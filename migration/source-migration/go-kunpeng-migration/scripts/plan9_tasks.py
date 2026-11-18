@@ -301,6 +301,8 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     schema = spec.get("schema_version")
     if schema != 2 and (schema != 1 or not allow_legacy):
         raise WorkspaceError("New task plans need schema_version=2 and routed DevKit evidence")
+    if "full_assembly" in spec and (schema != 2 or type(spec["full_assembly"]) is not bool):
+        raise WorkspaceError("full_assembly must be a boolean in a schema-version 2 task plan")
     base = workspace.commit(spec["base_commit"])
     handoff = read_json(check_artifact(workspace, spec["handoff"]))
     if handoff.get("schema_version") != 1:
@@ -350,6 +352,8 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
         if member not in functions:
             raise WorkspaceError(f"Unknown excluded function: {member}")
         require_text(exclusion.get("reason"), "function exclusion reason")
+        if spec.get("full_assembly") and functions[member]["goarch"] == "amd64":
+            require_text(exclusion.get("decision_id"), f"Stage 3 scope decision for excluded AMD64 function {member}")
     missing = functions.keys() - owners.keys() - exclusions.keys()
     if missing:
         raise WorkspaceError(f"Functions require a task or exclusion: {', '.join(sorted(missing))}")
@@ -400,7 +404,7 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
 
     batches = task_batches(prerequisites, serial)
     inputs = {key: spec[key] for key in ("schema_version", "base_commit", "handoff", "scan", "build_context", "tasks")}
-    inputs.update({key: spec[key] for key in ("revision", "parent_plan") if key in spec})
+    inputs.update({key: spec[key] for key in ("revision", "parent_plan", "full_assembly") if key in spec})
     inputs.update({"excluded": list(exclusions.values()), "dependency_reviews": list(reviews.values()),
                    "scope_review": spec.get("scope_review")})
     # Older immutable plans rebuild against handoffs predating call metadata.
@@ -435,11 +439,25 @@ def plan_lineage(workspace, reference, plan):
             return found
         if revision == 1 or not isinstance(parent, dict):
             raise WorkspaceError("Task plan must point to the previous immutable plan")
-        plan = read_json(check_artifact(workspace, parent))
+        previous = read_json(check_artifact(workspace, parent))
+        check_full_assembly_revision(previous, plan)
+        plan = previous
         revision -= 1
         if plan.get("revision", 1) != revision or plan["base_commit"] != base:
             raise WorkspaceError("Task plan ancestry changed baseline or skipped a revision")
         reference = parent
+
+
+def check_full_assembly_revision(previous, current):
+    if not previous.get("full_assembly"):
+        return
+    if not current.get("full_assembly"):
+        raise WorkspaceError("Task plan revisions must retain the full assembly requirement")
+    amd64 = {item["id"] for item in previous["functions"] if item["goarch"] == "amd64"}
+    before = {member for task in previous["tasks"] for member in task["functions"]}
+    after = {member for task in current["tasks"] for member in task["functions"]}
+    if amd64 & (before - after):
+        raise WorkspaceError("Keep required AMD64 functions scheduled across task plan revisions")
 
 
 @contextmanager
@@ -491,9 +509,12 @@ def activate_plan(workspace, spec, output=None):
         path = workspace.fresh_path(output or (PLAN_PATH if revision == 1 else f"asm_graph/task-plans/{revision}.json"))
         if path.is_relative_to(workspace.repo) or path == workspace.path(ACTIVE_PLAN_PATH):
             raise WorkspaceError("Keep the immutable task plan separate from the repository and its active reference")
-        data = {**spec, "revision": revision, "parent_plan": active}
+        full_assembly = previous.get("full_assembly", True) if previous else True
+        data = {"full_assembly": full_assembly, **spec, "revision": revision, "parent_plan": active}
         same_scan = bool(previous and previous["scan"] == spec["scan"])
         value = build_plan(workspace, data, allow_legacy=False, check_current_scan=not same_scan)
+        if previous:
+            check_full_assembly_revision(previous, value)
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json(path, value)
         reference = ref(workspace, path)

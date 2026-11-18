@@ -18,9 +18,11 @@ python3 -B "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$
 - `inspect` 输入包含 `schema_version: 1`、生效的 `task_plan` 摘要引用、`task_id`、`parent_tree`、`go_version`、实际 `features` 和 `functions`。每个函数有任务中的 `id`、整函数语义 `query` 或 Go `signature`，以及可选的 `abi`、已审核 `semantics` 摘要引用和 `region_queries`。有 CFG 时自动核对支持的局部内核，结果保存在 `automatic_regions`。CFG 缺失时提供 `cfg_gap` 和基于源码的区域查询。输出保存可达范围、区域发现、基本块事实、模板查询、按实际 amd64 助记符展开的语料及父链、满足明确操作数形式的可执行规则及耗时。已有 arm64 函数直接检索语义区域与 ISA。补充区域记录后提供 `reuse` 指向上一次 `inspection` 的路径和摘要，同一源码、CFG、构建配置、工具链、ISA 和资源版本时复用已有提取与查询，只重算发生变化的区域匹配。
 - `plan` 输入包含 `inspection` 摘要引用、`candidate_id`、`revision`、`functions`、`generation`、`differential_tests` 和固定 `inputs` 摘要引用。每个函数用 `id` 关联检索，填写 `resources.templates`、`resources.blocks`、`resources.mappings` 和 `model_gaps`。按[资源术语](../source-migration-scan/references/plan9-corpus-integration.md#资源术语)区分三类资源。条目填写 `status`、`reason`，采用或参考时填写检索得到的 `id`。采用整函数模板时，在同一源码的 `semantics` 中固定模板契约。采用代码块模板时，注明 `source_lines` 与已核对的 `region_id`。循环区域关联完整边界和跨迭代状态，按[语义参考](plan9-semantics.md#保存函数与区域契约)登记。指令映射注明源位置与语料 ID，采用时还填写可执行规则 ID `block_id`。语料提供改写方向时记录为 `reference`，补写范围列入 `model_gaps`。对适用的直接指令规则另选算法时，在对应参考条目记录 `alternative`、源位置及依据。模型区域写 `source_lines` 和 `reason`，纯接入任务用 `integration`。局部候选用 `retained` 标出保留原逻辑的 `source_lines` 和 `reason`。宿主仍负责 ABI、状态交接和缺失语义的核对。
 - `generation.mode` 为 `instantiate`、`compose`、`candidate` 或 `patch`。工具生成指定 `package` 和 `function`。实例化填写 `template_id`，组合填写按配方实例顺序排列的 `blocks`，辅助函数生成还填写 `source_function` 与 `region`，相应代码块条目填写 `region_id`。将返回 `resource_plan` 的路径作为工具参数 `--resource-plan`。配方和模型任务在计划通过后写入隔离目录。独立模板验证仍可调用底层生成器，迁移交付中的普通 Plan 9 产物走计划和归档。
-- 例如，源文件第 8 行的 `CRC32L AX, BX` 经 V45 复用时，`resources.mappings` 记录 `{"status":"use","id":"V45","block_id":"crc32c-word","source_lines":[8],"reason":"原始 CRC32C 字更新"}`。`generation.blocks` 填 `"crc32c-word"`，配方实例的 `template_id` 也填同一 ID。`generation.blocks` 表示组合槽位，报告资源类别仍为指令映射。
+- 例如，源文件第 8 行的 `CRC32L AX, BX` 经 V45 复用时，`resources.mappings` 记录 `{"status":"use","id":"V45","block_id":"crc32c-word","source_lines":[8],"reason":"原始 CRC32C 字更新"}`。`generation.blocks` 填 `["crc32c-word"]`，配方实例的 `template_id` 填 `"crc32c-word"`。`generation.blocks` 表示组合槽位，报告资源类别仍为指令映射。
 - `record` 增加 `resource_plan` 和 `resource_use` 摘要引用。实际使用文件含 `plan_sha256`、`result_tree`、`uses` 和 `model_gaps`。每项使用通过 `function_id`、`category`、`id` 和 `source_lines` 对应计划，`target` 给出最终 `.s` 文件、符号、`first_line`、`last_line` 和片段 `sha256`，计算摘要时用 LF 连接各行，不包含末尾换行。同一模板有多个相同的生成片段时，用 `instance_id` 指定配方中的实例。工具核对代码块模板和可执行指令规则在结果树中实际保留的指令及操作数。集成时改过生成文件的条目需要 `integration.generated` 原生成文件引用、`reason` 和 `difference`。模型条目填 `function_id`、计划数组下标 `index`、`reason` 及实际 `target` 或未用的 `disposition`。实际补写的位置也按结果树提供文件、行范围与摘要，汇编文件同时注明符号。补写实际依据的语料写入 `mapping_references`，对应同一源范围的参考条目。模型补写的汇编数据表以 `target.kind: "data"` 标明，并定位对应的 `DATA` 或 `GLOBL` 符号及范围。失败版本提供真实 `failure_log`，无需伪造结果树和使用记录。
 - 辅助函数生成返回 `generator` 和 `compose_inputs`。按返回的底层 `compose` 参数和真实配方归档，将其中的 `--recipe`、`--decisions` 路径转成工作目录相对路径。配方和宿主保留在候选输出的 `compose-inputs/`。按同一代次关联 `source_changes.txt`、`fix_history.txt` 和生成记录。
+
+全量任务的未命中语义登记进 `model_gaps`。整函数契约匹配时用 `instantiate`。采用局部模板或可执行指令映射时用 `compose`，把模型编写的循环、状态提交和出口放入同一汇编宿主。三层均无可执行条目时，由模型生成 ARM64 汇编并以 `patch` 归档。实现后用 `resource_use` 把源位置对应到实际 ARM64 `TEXT` 中的指令。同一实现可覆盖多个源入口，分别记录每个源入口对应的范围和目标。
 
 ## 阶段 4 与 5 的候选归档
 
@@ -56,6 +58,8 @@ python3 "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$PRO
 ### 候选比较
 
 用阶段 5 现有的构建、差分和 benchmark 入口在各候选的隔离副本串行验证。先执行共有的最小差分和适用的关键边界用例，修复后先复跑该候选已知反例。正确性失败时记录并修复或撤回，性能测量留给通过正确性验证的适用候选。以相同对照、输入、工作量和测量条件按[性能规则](kunpeng-920b-performance.md#测量与接受)比较后决定采用。按候选和版本保存源码、二进制身份及结果；可行但尚未完成验证的路线保留待验证。完整分支取证和 `prepare` / `run` 交付准入安排在选定交付组合之后。
+
+涉及分块续跑、返回缓冲或中间记录时，按[有状态边界差分](plan9-test-templates.md#有状态边界差分)记录首个错误状态并定位到生产者或消费者。保留原失败代次、触发序列和履行原契约的回归用例，在 `fix_history.txt` 关联两代归档及前后结果。
 
 ### 交付验收
 
@@ -105,6 +109,8 @@ python3 "$SKILL_DIR/scripts/plan9_verify.py" --work-dir "$WORK_DIR" --repo "$PRO
 适用本流程时，用准备并验证过的提案生成补丁。工具按基线与交付树生成临时差异，在干净基线的隔离副本实际应用，再用 Git tree ID 核对完整结果。通过后写入 `reports/migration.patch`。`prepare` 固定当时的生效任务计划，`publish` 对账本轮各代记录。生效计划改变后重新准备提案并核验交付树。
 
 未被采用候选覆盖的任务函数写入 `function_dispositions`，每项包含 `function_id`、`status`（`retained`、`not-generated`、`unverified`）和 `reason`。合格子集可以发布。结合提案 `completion` 和阶段 5 的真实验证结果判定本轮是否完整。发布返回的 `resource_summary` 提供逐函数核验结果。发布受阻时，从已准备提案的 `resource_usage`、失败记录和实际验证结果汇总第八节。提案尚未生成时直接引用已有原始记录并注明对账缺口。
+
+`full_assembly` 生效时，`prepare` 和 `publish` 对每个已排定的 AMD64 `TEXT` 输出 `assembly_coverage`，结合实际资源用法、模型补写及最终树中的 ARM64 汇编位置核对源指令范围。Go 接入可登记为零源行的集成改动。仅有 Go 包装、只实现局部、目标在后续改动中失效、或把普通实现登记为只转发或返回的汇编桩，整轮标记为 `partial`。获准发布纯 Go 兼容回退时，沿用 `common` 记录公共补丁及适用的回退测试，并在 `function_dispositions` 登记该源入口。逐项核验仍使用阶段 5 的差分、链接后分派及实机覆盖证据。
 
 ```bash
 python3 "$SKILL_DIR/scripts/plan9_patch_gate.py" --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" \

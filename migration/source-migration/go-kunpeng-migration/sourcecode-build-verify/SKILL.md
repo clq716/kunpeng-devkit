@@ -406,7 +406,7 @@ file $PROJECT_ROOT/bin/<产物名>
 
 ## 8. 快速检查清单
 
-正常完成须满足 [普通 Plan 9 完成条件](../references/kunpeng-920b-performance.md#普通-plan-9-的完成条件)，并逐项核对下表。仅记录缺口不代表通过；可行候选未测或适用验证未完成时交阶段 6 生成阶段性报告。
+正常完成须满足 [普通 Plan 9 完成条件](../references/kunpeng-920b-performance.md#普通-plan-9-的完成条件)，并逐项核对下表。全量任务同步核对交付提案的 `assembly_coverage`。有源 `TEXT` 缺少完整 ARM64 实现时，继续完成汇编和适用验证，或在阶段 6 报告实际缺口及保留的路径。可行候选未测或适用验证未完成时同样生成阶段性报告。
 
 - [ ] 已确定正确的编译命令（含 GOOS=linux GOARCH=arm64 或等效参数）
 - [ ] 第 1 次编译已执行，每轮日志均有独立路径并已写入 `fix_history.txt`

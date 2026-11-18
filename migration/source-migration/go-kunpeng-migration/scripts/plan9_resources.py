@@ -3,7 +3,7 @@
 from copy import deepcopy
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 import re
 import time
@@ -18,6 +18,8 @@ STATUSES = {"use", "reference", "miss", "inapplicable", "gap", "covered"}
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 TEXT = re.compile(r"^[ \t]*TEXT\s+([^\s,]+)\s*\(SB\)", re.M)
 INSTRUCTION = re.compile(r"^[A-Z][A-Z0-9]*\b")
+ASSEMBLY_METADATA = {"DATA", "GLOBL", "PCDATA", "FUNCDATA"}
+FORWARDING_OPS = {"B", "BL", "BLR", "BR", "CALL", "JMP", "NOP", "NOOP", "RET", "RETAA", "RETAB"}
 # These exact, hardware-native forms can be audited in the integrated source.
 RULE_OPCODES = {("V45", "CRC32L"): "CRC32CW", ("S57", "SHRXQ"): "LSR"}
 # Each executable rule covers named source forms; related corpus parents are guidance.
@@ -96,6 +98,12 @@ def source_instructions(content, symbol):
         if INSTRUCTION.match(code):
             result[number] = code
     return result
+
+
+def scoped_instructions(parsed, scope):
+    instructions = {entry["line"]: entry["text"] for block in scope["blocks"] for entry in block["instructions"]}
+    # A partial graph only proves the visited blocks. Keep other source forms visible.
+    return {**parsed, **instructions} if scope["gaps"] else instructions
 
 
 def source_form(rule, corpus_id, positions, by_line):
@@ -362,11 +370,7 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
         if function and graph["source_sha256"].get(source["file"]) == context["live_sha256"]:
             scope = trace_scope(graph, source["id"])
             discovery = discover_regions(graph, scope)
-            scoped = scope["functions"][0]
-            instructions = {entry["line"]: entry["text"] for block in scoped["blocks"] for entry in block["instructions"]}
-            if scoped["gaps"]:
-                # A partial graph only proves the visited blocks. Keep other source forms visible.
-                instructions = {**parsed, **instructions}
+            instructions = scoped_instructions(parsed, scope["functions"][0])
             key = digest(templates.json_bytes([source["id"], context["cfg"]["sha256"], context["live_sha256"],
                                               sha256_file(SKILL / "scripts/plan9_block_facts.py")]))
             path = workspace.path(f"asm_graph/semantics/{key}.facts.json")
@@ -1149,7 +1153,89 @@ def verify_archive(workspace, archive, *, current=False):
     return plan
 
 
-def delivery_resources(workspace, selection, archives, *, required=False, active=None):
+def assembly_placements(row):
+    """Relate each implemented source range to its archived output location."""
+    templates = {entry["id"]: entry["covered_source_lines"] for entry in row["resources"]["templates"]
+                 if entry["status"] == "use"}
+    for item in row["actual_use"]:
+        lines = templates[item["id"]] if item["category"] == "templates" else item["source_lines"]
+        yield lines, item["target"]
+    for item in row["model_work"]:
+        yield row["planned_gaps"][item["index"]]["source_lines"], item.get("target")
+
+
+def executable_opcodes(instructions):
+    opcodes = {line: code.split()[0] for line, code in instructions.items()}
+    return {line: opcode for line, opcode in opcodes.items() if opcode not in ASSEMBLY_METADATA}
+
+
+def full_assembly_report(workspace, task_plan, scope, rows, result_tree):
+    """Account for source instructions with live ARM64 assembly in the release tree."""
+    from plan9_region_scope import function_scope
+
+    if result_tree is None:
+        raise WorkspaceError("Full assembly coverage requires the final result tree")
+    sources = {item["id"]: item for item in task_plan["functions"]
+               if item["id"] in scope and item["goarch"] == "amd64"}
+    implemented = {identifier: set() for identifier in sources}
+    targets = {identifier: set() for identifier in sources}
+    has_body = set()
+    checked = {}
+    for row in rows:
+        identifier = row["function_id"]
+        if row["status"] != "selected" or identifier not in sources:
+            continue
+        for lines, target in assembly_placements(row):
+            if (not lines or not target or not target["file"].endswith("_arm64.s")
+                    or target.get("kind") == "data"):
+                continue
+            path, symbol = target["file"], target["symbol"]
+            location = path, symbol, target["first_line"], target["last_line"], target["sha256"]
+            if location not in checked:
+                try:
+                    blob, _ = verified_target(workspace, result_tree, {path}, target)
+                    code = executable_opcodes(source_instructions(blob.decode("utf-8"), symbol))
+                    has_placement = any(target["first_line"] <= line <= target["last_line"] for line in code)
+                    checked[location] = has_placement, bool(set(code.values()) - FORWARDING_OPS)
+                except (WorkspaceError, UnicodeDecodeError):
+                    checked[location] = False, False
+            has_placement, substantive = checked[location]
+            if has_placement:
+                implemented[identifier].update(lines)
+                targets[identifier].add((path, symbol))
+                if substantive:
+                    has_body.add(identifier)
+
+    cfg_ref = task_plan.get("cfg")
+    graph = read_json(verify_ref(workspace, cfg_ref)) if cfg_ref else {}
+    graph_functions = {item["id"]: item for item in graph.get("functions", [])}
+    graph_digests = graph.get("source_sha256", {})
+    diagnostics = defaultdict(list)
+    for item in graph.get("diagnostics") or []:
+        diagnostics[item.get("file")].append(item)
+    files = {}
+    report = []
+    for identifier, source in sorted(sources.items()):
+        path, symbol = source["file"], source["symbol"]
+        if path not in files:
+            files[path] = workspace.git_bytes("cat-file", "blob", f"{task_plan['base_commit']}:{path}").decode("utf-8")
+        instructions = source_instructions(files[path], symbol)
+        if identifier in graph_functions and graph_digests.get(path) == source.get("source_sha256"):
+            instructions = scoped_instructions(instructions, function_scope(graph_functions[identifier], diagnostics[path]))
+        code = executable_opcodes(instructions)
+        lines = set(code)
+        missing = sorted(lines - implemented[identifier])
+        complete_body = identifier in has_body or not (set(code.values()) - FORWARDING_OPS)
+        complete = bool(targets[identifier]) and not missing and complete_body
+        report.append({"function_id": identifier, "symbol": symbol,
+                       "status": "complete" if complete else "partial",
+                       "source_instruction_count": len(lines), "uncovered_source_lines": missing,
+                       "forwarding_only": bool(targets[identifier]) and not complete_body,
+                       "targets": [{"file": name, "symbol": target} for name, target in sorted(targets[identifier])]})
+    return report
+
+
+def delivery_resources(workspace, selection, archives, *, required=False, active=None, result_tree=None):
     """Reconcile planned and actually integrated resources for the release tree."""
     from plan9_tasks import active_plan, plan_lineage, task_contract
 
@@ -1229,8 +1315,12 @@ def delivery_resources(workspace, selection, archives, *, required=False, active
         raise WorkspaceError("Account for all scheduled source functions in the selected candidates or function dispositions")
     incomplete = (any(item["status"] != "retained" for item in dispositions.values())
                   or any(item["status"] == "unverified" for item in excluded.values()))
-    return {"task_plan": task_plan_ref, "candidates": rows, "function_dispositions": list(dispositions.values()),
-            "completion": "partial" if incomplete else "complete"}
+    report = {"task_plan": task_plan_ref, "candidates": rows, "function_dispositions": list(dispositions.values())}
+    if task_plan.get("full_assembly"):
+        assembly = full_assembly_report(workspace, task_plan, scope, rows, result_tree)
+        report["assembly_coverage"] = assembly
+        incomplete = incomplete or any(item["status"] != "complete" for item in assembly)
+    return {**report, "completion": "partial" if incomplete else "complete"}
 
 
 def render_summary(report):
@@ -1238,6 +1328,15 @@ def render_summary(report):
     lines = ["## 八、逐函数资源使用与候选历史", ""]
     if report.get("completion") == "partial":
         lines.extend(["本轮迁移仍有验证或交付缺口。以下列出拟交付范围和候选核对结果，实际交付状态见验证记录。", ""])
+    if "assembly_coverage" in report:
+        lines.extend(["### ARM64 汇编实现对账", ""])
+        for item in report["assembly_coverage"]:
+            missing = ", ".join(map(str, item["uncovered_source_lines"])) or "无"
+            targets = ", ".join(f"`{row['file']}` {row['symbol']}" for row in item["targets"]) or "无"
+            lines.append(f"- `{item['function_id']}` · {item['status']} · 汇编实现 {targets} · 未覆盖源行 {missing}")
+            if item["forwarding_only"]:
+                lines.append("  - 汇编证据只包含转发或返回。")
+        lines.append("")
     categories = {"templates": "整函数模板", "blocks": "代码块模板", "mappings": "指令映射"}
     for item in report["candidates"]:
         lines.append(f"### {item['symbol']} · {item['candidate_id']} / {item['revision']}")
