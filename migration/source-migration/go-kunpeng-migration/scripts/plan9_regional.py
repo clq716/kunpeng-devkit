@@ -1,0 +1,202 @@
+"""Keep bounded SVE candidates independent of whole-function selection."""
+
+from plan9_workspace import WorkspaceError, read_json, ref, verify_ref
+
+
+def opportunities(function):
+    """Reuse the Stage 4 representatives and keep their host prerequisites."""
+    analysis = function.get("automatic_regions") or {}
+    for item in analysis.get("stage4_handoff", {}).get("functions", []):
+        if item["function_id"] != function["id"]:
+            continue
+        for group in item["sve_candidates"]:
+            representative = group["representative_region_id"]
+            occurrence = next(found for found in group["occurrences"] if found["region_id"] == representative)
+            yield {"function_id": function["id"], "region_id": representative, "isa": "sve",
+                   "template_id": group["template_id"], "family": group["family"],
+                   "blocks": occurrence["blocks"], "host_status": occurrence["host_status"],
+                   "host_blockers": occurrence["host_blockers"]}
+
+
+def regional_key(item):
+    return item["region_id"], item.get("template_id")
+
+
+def checked_inspection(workspace, reference, active, plan, lineage):
+    from plan9_resources import catalog_identity
+    from plan9_tasks import task_contract
+
+    contents = read_json(verify_ref(workspace, reference))
+    original = contents.get("task_plan")
+    if contents.get("schema_version") != 1 or original not in lineage or contents.get("base_commit") != plan["base_commit"]:
+        raise WorkspaceError("Regional review needs an inspection from the active task plan lineage")
+    if contents["catalog"] != catalog_identity():
+        raise WorkspaceError("Refresh the regional inspection under the current resource catalog")
+    task_id = contents["task_id"]
+    task = next((task for task in plan["tasks"] if task["id"] == task_id), None)
+    if task is None or not {item["id"] for item in contents["functions"]} <= set(task["functions"]):
+        raise WorkspaceError("Regional inspection includes a function outside its current task")
+    features = plan["build_context"].get("features")
+    if features is not None and set(contents["features"]) != set(features):
+        raise WorkspaceError("Regional inspection omitted planned target features")
+    if original != active:
+        prior = read_json(verify_ref(workspace, original))
+        if task_contract(workspace, prior, task_id) != task_contract(workspace, plan, task_id):
+            raise WorkspaceError("Refresh the regional inspection after changing the task contract")
+    return {item["id"]: item for item in contents["functions"]}
+
+
+def worklist(workspace, path):
+    """Re-enter Stage 4 from the saved inspection, including after whole-kernel fallback."""
+    from plan9_tasks import active_plan, plan_lineage
+
+    active, plan = active_plan(workspace, required=True)
+    reference = ref(workspace, path)
+    functions = checked_inspection(workspace, reference, active, plan, plan_lineage(workspace, active, plan))
+    rows = []
+    for name, function in functions.items():
+        auto = function.get("automatic_regions") or {}
+        handoff = next((entry for entry in auto.get("stage4_handoff", {}).get("functions", [])
+                        if entry["function_id"] == name), {})
+        rows.append({"function_id": name, "candidates": list(opportunities(function)),
+                     "review": handoff.get("region_review", []), "missing": handoff.get("missing", [])})
+    return {"inspection": reference, "next_stage": 4, "functions": rows}
+
+
+def check_plan(spec, functions, generation, observations):
+    """Give the local alternative an identity even before any code exists."""
+    region = spec.get("regional_sve")
+    if region is None:
+        return None
+    function = region.get("function_id")
+    region_id = region.get("region_id")
+    template = region.get("template_id")
+    if (function not in observations or not isinstance(region_id, str) or not region_id.strip()
+            or not isinstance(region.get("entry"), str) or not region["entry"].strip()
+            or (template is not None and (not isinstance(template, str) or not template.strip()))):
+        raise WorkspaceError("A regional SVE plan needs its source function, region and business entry")
+    observation = observations[function]
+    auto = list(opportunities(observation))
+    reviewed = {item["region_id"] for item in (observation.get("match") or {}).get("regions", [])}
+    if regional_key(region) not in {regional_key(item) for item in auto} and region_id not in reviewed:
+        raise WorkspaceError("A regional SVE plan needs its exact automatic representative or a reviewed region")
+    mode = generation["mode"]
+    if mode == "instantiate":
+        raise WorkspaceError("A whole-function instantiation cannot replace a regional SVE candidate")
+    if mode == "candidate" and (generation.get("source_function") != function or generation.get("region") != region_id):
+        raise WorkspaceError("Candidate generator and regional SVE plan identify different regions")
+    if mode in {"candidate", "compose"}:
+        planned = next(item for item in functions if item["id"] == function)
+        applied = {item["id"] for item in planned["resources"]["blocks"]
+                   if item["status"] == "use" and item.get("region_id") == region_id}
+        if template and template not in applied:
+            raise WorkspaceError("Adopt the sealed regional template in its own source range")
+    return {key: region[key] for key in ("function_id", "region_id", "template_id", "entry") if key in region}
+
+
+def integration_for(region, entries):
+    return next((item for item in entries if item["function_id"] == region["function_id"] and
+                 (region["entry"] == item["target"]["symbol"]
+                  or region["entry"].endswith("." + item["target"]["symbol"]))), None)
+
+
+def outcome(workspace, region, archive, row, excluded, coverage):
+    """Resolve one implementation revision against the correct evidence type."""
+    identity = {"candidate_id": row["candidate_id"], "revision": row["revision"], "entry": region["entry"]}
+    status = excluded["status"] if excluded else "selected"
+    if status in {"not_generated", "generation_failed"}:
+        return {**identity, "status": status, "next_stage": 4, "reason": excluded["reason"],
+                **({"evidence": row["failure"]} if row.get("failure") else {})}
+    integration = integration_for(region, row["entries"])
+    if status == "selected":
+        final = next(item for item in coverage if item["function_id"] == region["function_id"])
+        live = any(item["role"] == "entry" and
+                   (item["candidate_id"], item["revision"]) == (row["candidate_id"], row["revision"])
+                   for item in final["targets"])
+        invalid = any(issue["code"] in {"target_not_in_final_tree", "unverified_entry", "missing_entry"}
+                      and (issue.get("candidate_id"), issue.get("revision")) == (row["candidate_id"], row["revision"])
+                      for issue in final["issues"])
+        if integration and live and not invalid:
+            return {**identity, "status": "selected", "entry_target": integration["target"]}
+        return {**identity, "status": "unverified", "next_stage": 4,
+                "reason": "缺少已核对的最终 Go 业务入口或区域落点"}
+    if status == "tested_not_selected":
+        from plan9_verify import validate_regional_measurement
+
+        if not archive or not integration:
+            raise WorkspaceError("Measured regional candidate lacks its archived Go entry and dispatch tests")
+        evidence = excluded.get("evidence")
+        if not evidence:
+            raise WorkspaceError("Measured regional candidate requires same-entry comparison evidence")
+        validate_regional_measurement(workspace, evidence, archive, {**region, "integration": integration})
+        return {**identity, "status": status, "reason": excluded["reason"], "evidence": evidence}
+    return {**identity, "status": "unmeasured" if status == "unverified" else status,
+            "next_stage": 5 if integration else 4, "reason": excluded["reason"]}
+
+
+def delivery_review(workspace, selection, active, plan, lineage, scope, candidate_rows, coverage):
+    """Reconcile planned opportunities separately from final source coverage."""
+    from plan9_resources import require_reason
+
+    reviews = selection.get("vector_reviews", [])
+    if not isinstance(reviews, list):
+        raise WorkspaceError("Expected an array of vector reviews")
+    supplied, inspected = {}, {}
+    for review in reviews:
+        function = review["function_id"]
+        if function not in scope or function in supplied or not isinstance(review.get("regions"), list):
+            raise WorkspaceError("Vector review must identify one scheduled function and its regions")
+        reference = review["inspection"]
+        key = reference["path"], reference["sha256"]
+        if key not in inspected:
+            inspected[key] = checked_inspection(workspace, reference, active, plan, lineage)
+        if function not in inspected[key]:
+            raise WorkspaceError("Vector review function is absent from its inspection")
+        supplied[function] = (review, inspected[key][function])
+
+    report = []
+    for function in sorted(scope):
+        if function not in supplied:
+            if plan.get("regional_review_version") == 1:
+                report.append({"function_id": function, "status": "review_missing", "next_stage": 4,
+                               "reason": "缺少该函数的局部 SVE 复查记录"})
+            continue
+        review, observation = supplied[function]
+        required = {regional_key(item) for item in opportunities(observation)}
+        required.update(regional_key(resource["regional_sve"]) for resource, _, row, _ in candidate_rows.values()
+                        if row["function_id"] == function)
+        decisions = {}
+        for item in review["regions"]:
+            key = regional_key(item)
+            if not isinstance(key[0], str) or not key[0].strip() or key in decisions:
+                raise WorkspaceError("Regional dispositions must use distinct region and template identities")
+            decisions[key] = item
+        if not decisions and not required:
+            require_reason(review)
+            report.append({"function_id": function, "status": "reviewed", "reason": review["reason"],
+                           "inspection": review["inspection"]})
+        for key in sorted(set(required) | set(decisions), key=lambda item: (item[0], item[1] or "")):
+            identity = {"function_id": function, "region_id": key[0], "isa": "sve",
+                        "inspection": review["inspection"], "template_id": key[1]}
+            item = decisions.get(key)
+            if item is None:
+                report.append({**identity, "status": "not_generated", "next_stage": 4,
+                               "reason": "已发现可复用的局部 SVE 区域，等待独立探测和生成"})
+                continue
+            if item.get("status") == "not_applicable":
+                require_reason(item)
+                evidence = verify_ref(workspace, item["evidence"])
+                if not evidence.stat().st_size:
+                    raise WorkspaceError("Regional inapplicability evidence is empty")
+                report.append({**identity, "status": "not_applicable", "evidence": item["evidence"],
+                               "reason": item["reason"]})
+                continue
+            pair = item["candidate_id"], item["revision"]
+            if pair not in candidate_rows:
+                raise WorkspaceError("Regional review must refer to a sealed candidate revision")
+            resource, archive, row, excluded = candidate_rows[pair]
+            region = resource.get("regional_sve")
+            if not region or region["function_id"] != function or regional_key(region) != key:
+                raise WorkspaceError("A whole-function or unrelated candidate cannot dispose of a regional SVE candidate")
+            report.append({**identity, **outcome(workspace, region, archive, row, excluded, coverage)})
+    return report

@@ -1,7 +1,8 @@
-"""Per-function ARM64 assembly delivery checks against isolated Git trees."""
+"""Per-function implementation delivery checks against isolated Git trees."""
 
 import hashlib
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,9 +13,12 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 
-from plan9_resources import delivery_resources, full_assembly_report
-from plan9_tasks import activate_plan, check_full_assembly_revision
-from plan9_workspace import Workspace, WorkspaceError, ref, write_json
+from plan9_replay import record
+from plan9_resources import (
+    delivery_resources, freeze_plan, full_assembly_report, implementation_coverage, inspect, render_summary,
+)
+from plan9_tasks import PLAN_PATH, activate_plan, build_plan, check_full_assembly_revision
+from plan9_workspace import Workspace, WorkspaceError, read_json, ref, write_json
 
 
 SOURCE = (
@@ -32,6 +36,17 @@ CORE = (
     "\tCRC32CW R0, R1\n"
     "\tMOVW R1, ret+0(FP)\n"
     "\tRET\n"
+)
+GO_HOST = (
+    "package scan\n\n"
+    "func scan(value uint32) uint32 {\n"
+    "\tresult := scanCore(value)\n"
+    "\treturn result ^ value\n"
+    "}\n\n"
+    "func scanAlias(value uint32) uint32 {\n"
+    "\tresult := scanCore(value)\n"
+    "\treturn result ^ (value + 1)\n"
+    "}\n"
 )
 SCAN_ID = "amd64:scan_amd64.s:·scan(SB)"
 ALIAS_ID = "amd64:scan_amd64.s:·scanAlias(SB)"
@@ -93,6 +108,304 @@ class FullAssemblyTest(unittest.TestCase):
         return {row["function_id"]: row for row in full_assembly_report(
             self.workspace, self.plan, {SCAN_ID, ALIAS_ID}, rows, tree,
         )}
+
+    def implementation(self, tree, *rows):
+        checks = [
+            {"kind": kind, "candidate_id": row["candidate_id"], "revision": row["revision"],
+             "tests": tests}
+            for row in rows for kind, tests in row["checks"].items()
+        ]
+        return {row["function_id"]: row for row in implementation_coverage(
+            self.workspace, self.plan, {SCAN_ID, ALIAS_ID}, rows, tree, checks=checks,
+        )}
+
+    def staged_combination(self):
+        self.stage("scan_arm64.s", CORE)
+        tree = self.stage("scan_arm64.go", GO_HOST)
+        kernel = self.location("scan_arm64.s", 2, 2, "·scanCore(SB)")
+        host = self.location("scan_arm64.go", 4, 5, "scan")
+        alias = self.location("scan_arm64.go", 9, 10, "scanAlias")
+        return tree, kernel, host, alias
+
+    def implementation_row(self, tree, function_id=SCAN_ID, *, gaps=(), entry=True):
+        symbol, first, last = ("scan", 3, 6) if function_id == SCAN_ID else ("scanAlias", 8, 11)
+        differential = ["TestScan" if function_id == SCAN_ID else "TestScanAlias"]
+        dispatch = [differential[0] + "Dispatch"]
+        row = self.row(function_id, gaps=gaps)
+        row.update(candidate_id=symbol, revision=1, result_tree=tree, retained_work=[])
+        row["entries"] = [{
+            "target": self.location("scan_arm64.go", first, last, symbol),
+            "differential_tests": differential,
+            "dispatch_tests": dispatch,
+        }] if entry else []
+        row["checks"] = {"differential": differential, "dispatch": dispatch}
+        return row
+
+    def test_combined_implementation_accounts_for_each_entry_sharing_a_kernel(self):
+        tree, kernel, host, alias = self.staged_combination()
+        rows = self.implementation(
+            tree,
+            self.implementation_row(tree, gaps=[([2], kernel), ([3, 4], host)]),
+            self.implementation_row(tree, ALIAS_ID, gaps=[([7], kernel), ([8, 9], alias)]),
+        )
+        for identifier in (SCAN_ID, ALIAS_ID):
+            self.assertEqual(rows[identifier]["status"], "complete")
+            self.assertEqual(rows[identifier]["uncovered_source_lines"], [])
+            self.assertEqual({item["target"]["file"] for item in rows[identifier]["targets"]},
+                             {"scan_arm64.s", "scan_arm64.go"})
+
+    def test_integration_and_disposition_do_not_implement_missing_source_lines(self):
+        tree, kernel, host, _ = self.staged_combination()
+        row = self.implementation_row(tree, gaps=[([2], kernel), ([3, 4], None), ([], host)])
+        del row["model_work"][1]["target"]
+        row["model_work"][1]["disposition"] = "Go continuation was not implemented"
+        row["planned_gaps"][2]["integration"] = True
+        report = self.implementation(tree, row)[SCAN_ID]
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(report["uncovered_source_lines"], [3, 4])
+        self.assertTrue(report["issues"])
+
+    def test_integration_and_shared_kernel_do_not_substitute_for_entry(self):
+        tree, kernel, host, _ = self.staged_combination()
+        row = self.implementation_row(tree, gaps=[(SCAN_LINES, kernel), ([], host)], entry=False)
+        row["planned_gaps"][1]["integration"] = True
+        result = self.implementation(tree, row)[SCAN_ID]
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["uncovered_source_lines"], [])
+        self.assertTrue(result["issues"])
+
+    def test_shared_kernel_requires_entry_specific_dispatch(self):
+        tree, kernel, host, alias = self.staged_combination()
+        scan = self.implementation_row(tree, gaps=[([2], kernel), ([3, 4], host)])
+        scan_alias = self.implementation_row(tree, ALIAS_ID, gaps=[([7], kernel), ([8, 9], alias)])
+        scan_alias["checks"]["dispatch"] = scan["checks"]["dispatch"]
+        report = self.implementation(tree, scan, scan_alias)
+        self.assertEqual(report[SCAN_ID]["status"], "complete")
+        self.assertEqual(report[ALIAS_ID]["status"], "partial")
+        self.assertTrue(report[ALIAS_ID]["issues"])
+
+    def test_retained_candidate_range_counts_only_with_a_live_target(self):
+        tree, kernel, host, _ = self.staged_combination()
+        row = self.implementation_row(tree, gaps=[([2], kernel)])
+        row["retained"] = [{"source_lines": [3, 4], "reason": "Existing Go result logic"}]
+        row["retained_work"] = [{"index": 0, "target": host}]
+        report = self.implementation(tree, row)[SCAN_ID]
+        self.assertEqual(report["status"], "complete")
+        self.assertTrue(any(item["role"] == "retained" and item["target"] == host
+                            for item in report["targets"]))
+        row["retained_work"] = []
+        report = self.implementation(tree, row)[SCAN_ID]
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(report["uncovered_source_lines"], [3, 4])
+
+    def test_combined_implementation_rechecks_go_and_assembly_in_the_final_tree(self):
+        tree, kernel, host, _ = self.staged_combination()
+        row = self.implementation_row(tree, gaps=[([2], kernel), ([3, 4], host)])
+        self.assertEqual(self.implementation(tree, row)[SCAN_ID]["status"], "complete")
+
+        changed_go = self.stage("scan_arm64.go", GO_HOST.replace("return result ^ value", "return result"))
+        self.assertEqual(self.implementation(changed_go, row)[SCAN_ID]["uncovered_source_lines"], [3, 4])
+        self.stage("scan_arm64.go", GO_HOST)
+        changed_asm = self.stage("scan_arm64.s", CORE.replace("CRC32CW R0", "CRC32CW R2"))
+        self.assertEqual(self.implementation(changed_asm, row)[SCAN_ID]["uncovered_source_lines"], [2])
+
+        self.stage("scan_arm64.s", CORE)
+        (self.repo / "scan_arm64.go").unlink()
+        removed_go = self.stage()
+        self.assertEqual(self.implementation(removed_go, row)[SCAN_ID]["uncovered_source_lines"], [3, 4])
+        self.stage("scan_arm64.go", GO_HOST)
+        (self.repo / "scan_arm64.s").unlink()
+        removed_asm = self.stage()
+        self.assertEqual(self.implementation(removed_asm, row)[SCAN_ID]["uncovered_source_lines"], [2])
+
+    def test_identical_target_can_relocate_only_in_its_own_scope(self):
+        tree, kernel, host, _ = self.staged_combination()
+        row = self.implementation_row(tree, gaps=[([2], kernel), ([3, 4], host)])
+        other_asm = CORE.replace("scanCore", "other")
+        self.stage("scan_arm64.s", other_asm + "\n" + CORE)
+        relocated = self.stage("scan_arm64.go", GO_HOST.replace(
+            "func scan(value", "// Position changed by another candidate.\nfunc scan(value", 1,
+        ))
+        result = self.implementation(relocated, row)[SCAN_ID]
+        self.assertEqual(result["status"], "complete")
+        placements = {item["target"]["file"]: item["target"]["first_line"]
+                      for item in result["targets"] if item["role"] == "implementation"}
+        self.assertEqual(placements, {"scan_arm64.s": 7, "scan_arm64.go": 5})
+
+        wrong_scope = self.stage("scan_arm64.s", other_asm + "\n" + CORE.replace("CRC32CW R0", "CRC32CW R2"))
+        self.assertEqual(self.implementation(wrong_scope, row)[SCAN_ID]["uncovered_source_lines"], [2])
+
+        ambiguous = self.stage("scan_arm64.s", CORE.replace(
+            "\tCRC32CW R0, R1", "\t// Moved\n\tCRC32CW R0, R1\n\tCRC32CW R0, R1",
+        ))
+        self.assertEqual(self.implementation(ambiguous, row)[SCAN_ID]["uncovered_source_lines"], [2])
+
+    def prepare_proposal(self, name, selection):
+        path = self.root / f"{name}.json"
+        write_json(path, selection)
+        command = subprocess.run([
+            sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "plan9_patch_gate.py"),
+            "--work-dir", str(self.root), "--repo", str(self.repo), "prepare",
+            "--selection", str(path), "--output", name,
+        ], capture_output=True, text=True)
+        self.assertEqual(command.returncode, 0, command.stderr)
+        return read_json(self.root / f"{name}.proposal.json")
+
+    def test_prepared_proposal_keeps_combined_implementation_accounting(self):
+        go = shutil.which("go")
+        if not go:
+            self.skipTest("Go toolchain required for resource inspection")
+        go = str(Path(go).resolve())
+        version = subprocess.check_output([go, "version"], text=True).split()[2]
+        go_files = ["scan_arm64.go", "scan_arm64.s"]
+        context = {"go": go, "goos": "linux", "goarches": ["amd64", "arm64"], "tags": [],
+                   "evidence": "Test build context"}
+        handoff = self.root / "handoff.json"
+        write_json(handoff, {
+            "schema_version": 1, "cfg_status": "unavailable", "build_context": context,
+            "functions": [{**item, "source_sha256": hashlib.sha256(SOURCE.encode()).hexdigest()}
+                          for item in self.plan["functions"]],
+        })
+        scan = {"base_commit": self.base, "exit_code": 0}
+        for field in ("log", "report"):
+            path = self.root / f"scan.{field}"
+            path.write_text("Synthetic clean scan evidence\n", encoding="utf-8")
+            scan[field] = ref(self.workspace, path)
+        task_plan = self.root / PLAN_PATH
+        task_plan.parent.mkdir()
+        write_json(task_plan, build_plan(self.workspace, {
+            "schema_version": 1, "base_commit": self.base, "scan": scan,
+            "handoff": ref(self.workspace, handoff), "build_context": context,
+            "scope_review": "Checked both small source functions",
+            "tasks": [{"id": "scan", "functions": [SCAN_ID, ALIAS_ID], "write_paths": go_files}],
+        }))
+
+        base_tree = self.workspace.commit_tree(self.base)
+        request = self.root / "inspect.json"
+        write_json(request, {
+            "schema_version": 1, "task_plan": ref(self.workspace, task_plan), "task_id": "scan",
+            "parent_tree": base_tree, "go_version": version, "features": [],
+            "functions": [{"id": identifier, "query": "checksum wrapper", "region_queries": ["checksum"],
+                           "cfg_gap": "Test fixture has no extracted CFG"} for identifier in (SCAN_ID, ALIAS_ID)],
+        })
+        inspection = inspect(self.workspace, request, self.root / "inspection.json")
+        assertions = self.root / "scan_test.go"
+        assertions.write_text("package scan\n", encoding="utf-8")
+        inputs = [ref(self.workspace, assertions)]
+        functions = []
+        for identifier, lines in ((SCAN_ID, SCAN_LINES), (ALIAS_ID, ALIAS_LINES)):
+            functions.append({
+                "id": identifier,
+                "resources": {kind: [{"status": "inapplicable", "reason": "Handwritten fixture"}]
+                              for kind in ("templates", "blocks", "mappings")},
+                "model_gaps": [{"source_lines": positions, "reason": reason}
+                               for positions, reason in ((lines[:1], "ARM64 checksum"), (lines[1:], "Go result"))],
+            })
+        differential = ["TestScan", "TestScanAlias"]
+        dispatch = ["TestScanDispatch", "TestScanAliasDispatch"]
+        request = self.root / "resource-plan.json"
+        write_json(request, {
+            "inspection": inspection["inspection"], "candidate_id": "scan", "revision": 1,
+            "generation": {"mode": "patch"}, "functions": functions,
+            "differential_tests": differential, "inputs": inputs,
+        })
+        frozen = freeze_plan(self.workspace, request)["resource_plan"]
+
+        tree, kernel, host, alias = self.staged_combination()
+        targets = [(SCAN_ID, host, "scan", 3, 6), (ALIAS_ID, alias, "scanAlias", 8, 11)]
+        actual = self.root / "resource-use.json"
+        write_json(actual, {
+            "plan_sha256": frozen["sha256"], "result_tree": tree, "uses": [],
+            "model_gaps": [{"function_id": identifier, "index": index, "reason": "Placed as planned", "target": target}
+                           for identifier, go_host, *_ in targets for index, target in enumerate((kernel, go_host))],
+            "entries": [{"function_id": identifier, "target": self.location("scan_arm64.go", first, last, symbol),
+                         "differential_tests": [test], "dispatch_tests": [activation]}
+                        for (identifier, _, symbol, first, last), test, activation in zip(targets, differential, dispatch)],
+        })
+        description = self.root / "candidate.json"
+        write_json(description, {
+            "schema_version": 1, "candidate_id": "scan", "revision": 1, "parent_revision": None,
+            "source_file": "scan_amd64.s", "symbol": "·scan(SB)", "base_commit": self.base,
+            "parent_tree": base_tree, "result_tree": tree, "mode": "patch", "go": go,
+            "differential_tests": differential, "inputs": [{"path": inputs[0]["path"], "target": "scan_test.go"}],
+            "resource_plan": frozen, "resource_use": ref(self.workspace, actual),
+        })
+        archive = record(self.workspace, description, require_resources=True)["archive"]
+        checks = [{"id": kind, "kind": kind} for kind in ("amd64_build", "arm64_build", "asmdecl")]
+        checks += [{"id": kind, "kind": kind, "candidate_id": "scan", "revision": 1, **extra}
+                   for kind, extra in (("differential", {"tests": differential}), ("dispatch", {"tests": dispatch}),
+                                       ("coverage", {}), ("performance", {}))]
+        selection = {
+            "schema_version": 1, "base_commit": self.base, "common": [], "candidates": [archive],
+            "excluded": [], "required_checks": checks, "paths": go_files,
+        }
+        proposal = self.prepare_proposal("delivery", selection)
+        self.assertEqual(self.workspace.index_tree(self.root / proposal["checkout"]), tree)
+        self.assertEqual(proposal["completion"], "complete")
+        self.assertEqual({item["function_id"]: item["status"]
+                          for item in proposal["resource_usage"]["implementation_coverage"]},
+                         {SCAN_ID: "complete", ALIAS_ID: "complete"})
+        initial_summary = render_summary(proposal["resource_usage"])
+        self.assertIn("最终树模型补写 · 3, 4 · scan_arm64.go scan 第 4–5 行", initial_summary)
+        self.assertNotIn("候选归档模型记录", initial_summary)
+
+        later_request = read_json(self.root / "inspect.json")
+        later_request.update(parent_tree=tree, functions=later_request["functions"][1:])
+        path = self.root / "inspect-later.json"
+        write_json(path, later_request)
+        later_inspection = inspect(self.workspace, path, self.root / "inspection-later.json")
+        later_function = {
+            **functions[1], "model_gaps": functions[1]["model_gaps"][1:],
+            "retained": [{"source_lines": [7], "reason": "Keep the shared checksum"}],
+        }
+        path = self.root / "resource-plan-later.json"
+        write_json(path, {
+            "inspection": later_inspection["inspection"], "candidate_id": "later", "revision": 1,
+            "generation": {"mode": "patch"}, "functions": [later_function],
+            "differential_tests": differential[1:], "inputs": inputs,
+        })
+        later_plan = freeze_plan(self.workspace, path)["resource_plan"]
+
+        # A later candidate editing a shared file changes one entry but only
+        # shifts the already archived implementation of its own entry.
+        later_tree = self.stage("scan_arm64.go", GO_HOST.replace(
+            "\treturn result ^ value", "\treturn result + value",
+        ).replace("func scanAlias", "// Candidate-specific dispatch note.\nfunc scanAlias"))
+        path = self.root / "resource-use-later.json"
+        write_json(path, {
+            "plan_sha256": later_plan["sha256"], "result_tree": later_tree, "uses": [],
+            "model_gaps": [{"function_id": ALIAS_ID, "index": 0, "reason": "Update the Go host",
+                           "target": self.location("scan_arm64.go", 10, 11, "scanAlias")}],
+            "retained": [{"function_id": ALIAS_ID, "index": 0, "target": kernel}],
+            "entries": [{"function_id": ALIAS_ID, "target": self.location("scan_arm64.go", 9, 12, "scanAlias"),
+                         "differential_tests": differential[1:], "dispatch_tests": dispatch[1:]}],
+        })
+        later_description = {
+            **read_json(description), "candidate_id": "later", "symbol": "·scanAlias(SB)",
+            "parent_tree": tree, "result_tree": later_tree, "differential_tests": differential[1:],
+            "resource_plan": later_plan, "resource_use": ref(self.workspace, path),
+        }
+        path = self.root / "candidate-later.json"
+        write_json(path, later_description)
+        later_archive = record(self.workspace, path, require_resources=True)["archive"]
+        later_checks = [{**check, "id": "later-" + check["id"], "candidate_id": "later",
+                         **({"tests": check["tests"][1:]} if "tests" in check else {})}
+                        for check in checks if "candidate_id" in check]
+        proposal = self.prepare_proposal("later-delivery", {
+            **selection, "candidates": [archive, later_archive], "required_checks": checks + later_checks,
+        })
+        self.assertEqual(self.workspace.index_tree(self.root / proposal["checkout"]), later_tree)
+        self.assertEqual(proposal["completion"], "partial")
+        report = {item["function_id"]: item for item in proposal["resource_usage"]["implementation_coverage"]}
+        self.assertEqual(report[SCAN_ID]["uncovered_source_lines"], [3, 4])
+        self.assertIn("target_not_in_final_tree", {issue["code"] for issue in report[SCAN_ID]["issues"]})
+        self.assertEqual(report[ALIAS_ID]["status"], "complete")
+        later_summary = render_summary(proposal["resource_usage"])
+        self.assertIn("最终树缺少原落点", later_summary)
+        self.assertIn("候选归档模型记录 · 3, 4 · scan_arm64.go scan 第 4–5 行", later_summary)
+        self.assertNotIn("最终树模型补写 · 3, 4 · scan_arm64.go scan 第 4–5 行", later_summary)
+        self.assertIn("第 10–11 行 · 原位置第 9–10 行", later_summary)
+        self.assertIn("最终树模型补写 · 8, 9 · scan_arm64.go scanAlias 第 10–11 行", later_summary)
 
     def test_model_supplies_all_source_lines_and_both_entries_share_native_core(self):
         tree = self.stage("scan_arm64.s", CORE)
@@ -179,7 +492,7 @@ class FullAssemblyTest(unittest.TestCase):
                 self.assertEqual(rows[SCAN_ID]["uncovered_source_lines"], SCAN_LINES)
                 self.assertEqual(rows[SCAN_ID]["targets"], [])
 
-    def test_retained_source_is_partial_only_when_full_assembly_is_required(self):
+    def test_unverified_retained_source_is_partial_in_either_mode(self):
         selection = {
             "base_commit": self.base, "excluded": [],
             "function_dispositions": [{"function_id": identifier, "status": "retained",
@@ -193,12 +506,42 @@ class FullAssemblyTest(unittest.TestCase):
                 write_json(path, plan)
                 report = delivery_resources(self.workspace, selection, {}, active=(ref(self.workspace, path), plan),
                                             result_tree=self.stage())
-                self.assertEqual(report["completion"], "partial" if strict else "complete")
+                self.assertEqual(report["completion"], "partial")
+                self.assertEqual({item["function_id"]: item["status"] for item in report["implementation_coverage"]},
+                                 {SCAN_ID: "partial", ALIAS_ID: "partial"})
                 self.assertEqual("assembly_coverage" in report, strict)
                 if strict:
                     self.assertEqual({row["function_id"] for row in report["assembly_coverage"]},
                                      {SCAN_ID, ALIAS_ID})
                     self.assertTrue(all(row["status"] == "partial" for row in report["assembly_coverage"]))
+
+    def test_retained_go_and_assembly_fallbacks_have_independent_proof(self):
+        tree, kernel, host, _ = self.staged_combination()
+        retained = [
+            {"function_id": SCAN_ID, "status": "retained", "target": host,
+             "reason": "Use the existing Go body", "fallback_tests": ["TestGoFallback"]},
+            {"function_id": ALIAS_ID, "status": "retained", "target": kernel,
+             "reason": "Use the existing ARM64 implementation", "fallback_tests": ["TestArmFallback"]},
+        ]
+        fallback = {"kind": "fallback", "tests": ["TestGoFallback", "TestArmFallback"]}
+        coverage = {"kind": "coverage", "scope": [
+            {"path": "scan_arm64.s", "symbol": "·scanCore(SB)", "variant": "crc32c"},
+        ]}
+        report = implementation_coverage(
+            self.workspace, self.plan, {SCAN_ID, ALIAS_ID}, [], tree,
+            checks=[fallback, coverage], dispositions=retained,
+        )
+        self.assertEqual({item["function_id"]: item["status"] for item in report},
+                         {SCAN_ID: "complete", ALIAS_ID: "complete"})
+        for item in report:
+            self.assertEqual(item["targets"][0]["role"], "retained")
+
+        report = {item["function_id"]: item for item in implementation_coverage(
+            self.workspace, self.plan, {SCAN_ID, ALIAS_ID}, [], tree,
+            checks=[{"kind": "fallback", "tests": ["TestArmFallback"]}], dispositions=retained,
+        )}
+        self.assertIn("missing_fallback_evidence", {issue["code"] for issue in report[SCAN_ID]["issues"]})
+        self.assertIn("missing_retained_coverage", {issue["code"] for issue in report[ALIAS_ID]["issues"]})
 
     def test_revision_cannot_turn_off_the_frozen_full_requirement(self):
         for revision in ({}, {"full_assembly": False}):

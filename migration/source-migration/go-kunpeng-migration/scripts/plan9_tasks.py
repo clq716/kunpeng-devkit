@@ -84,6 +84,8 @@ def build_context(value, *, locked=False):
     if not arches or set(arches) - ARCHITECTURES:
         raise WorkspaceError("Build context needs supported GOARCH values")
     strings(value.get("tags"), "build tag")
+    if "features" in value:
+        strings(value["features"], "confirmed target feature")
     require_text(value.get("evidence"), "build context evidence or static limitation")
     if locked and not Path(require_text(value.get("go"), "locked Go path")).is_absolute():
         raise WorkspaceError("Use the absolute path to the locked project Go")
@@ -303,6 +305,9 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
         raise WorkspaceError("New task plans need schema_version=2 and routed DevKit evidence")
     if "full_assembly" in spec and (schema != 2 or type(spec["full_assembly"]) is not bool):
         raise WorkspaceError("full_assembly must be a boolean in a schema-version 2 task plan")
+    if "regional_review_version" in spec and (schema != 2 or type(spec["regional_review_version"]) is not int
+                                             or spec["regional_review_version"] != 1):
+        raise WorkspaceError("Expected regional review version 1 for a routed task plan")
     base = workspace.commit(spec["base_commit"])
     handoff = read_json(check_artifact(workspace, spec["handoff"]))
     if handoff.get("schema_version") != 1:
@@ -404,7 +409,8 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
 
     batches = task_batches(prerequisites, serial)
     inputs = {key: spec[key] for key in ("schema_version", "base_commit", "handoff", "scan", "build_context", "tasks")}
-    inputs.update({key: spec[key] for key in ("revision", "parent_plan", "full_assembly") if key in spec})
+    inputs.update({key: spec[key] for key in ("revision", "parent_plan", "full_assembly",
+                                               "regional_review_version") if key in spec})
     inputs.update({"excluded": list(exclusions.values()), "dependency_reviews": list(reviews.values()),
                    "scope_review": spec.get("scope_review")})
     # Older immutable plans rebuild against handoffs predating call metadata.
@@ -510,7 +516,8 @@ def activate_plan(workspace, spec, output=None):
         if path.is_relative_to(workspace.repo) or path == workspace.path(ACTIVE_PLAN_PATH):
             raise WorkspaceError("Keep the immutable task plan separate from the repository and its active reference")
         full_assembly = (previous or {}).get("full_assembly", False)
-        data = {"full_assembly": full_assembly, **spec, "revision": revision, "parent_plan": active}
+        data = {"full_assembly": full_assembly, **spec, "revision": revision, "parent_plan": active,
+                "regional_review_version": 1}
         same_scan = bool(previous and previous["scan"] == spec["scan"])
         value = build_plan(workspace, data, allow_legacy=False, check_current_scan=not same_scan)
         if previous:

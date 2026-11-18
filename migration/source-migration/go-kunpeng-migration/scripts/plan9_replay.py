@@ -589,6 +589,8 @@ def main(argv=None):
     inspect_command.add_argument("--output", required=True)
     plan_command = commands.add_parser("plan", help="Validate and freeze a resource plan before generation")
     plan_command.add_argument("--spec", required=True)
+    regions = commands.add_parser("regions", help="List independent Stage 4 regional SVE candidates")
+    regions.add_argument("--inspection", required=True)
     register = commands.add_parser("record", help="Freeze one candidate revision")
     register.add_argument("--spec", required=True)
     regenerate = commands.add_parser("replay", help="Restore one archived revision in a fresh directory")
@@ -603,6 +605,10 @@ def main(argv=None):
             result = resources.inspect(workspace, args.spec, args.output)
         elif args.command == "plan":
             result = resources.freeze_plan(workspace, args.spec)
+        elif args.command == "regions":
+            from plan9_regional import worklist
+
+            result = worklist(workspace, args.inspection)
         elif args.command == "record":
             result = record(workspace, args.spec, require_resources=True)
         else:

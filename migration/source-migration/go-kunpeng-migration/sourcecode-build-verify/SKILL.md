@@ -393,6 +393,27 @@ EOF
 3. 归档 `$WORK_DIR/reports/performance/` 的原始样本及适用的 `benchstat` 比较。项目级记录取第 1 步的实际结果。普通 Plan 9 候选选型在 `fix_history.txt` 关联函数、适用的区域 ID、`candidate_id` 和所测 `revision`，记录标量对照、实际路径、耗时下降、统计结论、是否达到强制采用条件和最终选路依据。已测未采用的候选附实际对照与原因。模板及 WORD 细节关联 `source_changes.txt`。
 4. 首版向量无收益时定位瓶颈，返回阶段 4 的工作副本作有依据的调整，再验证正确性与性能。连续两轮无稳定收益只能结束该调优方向，不能豁免其他未测的可行路线。既有 WORD 授权直接复用。范围或策略受限时依据阶段 3 已定的条件处置，保留尚未验证的可行候选，不标为不适用。缺少目标机、授权或资源时保留最佳已验证实现，继续独立验证，最终以阶段性报告列明未完成项。
 
+#### 7.2.1 同一 Go 业务入口的开关对照
+
+普通 Plan 9 区域 SVE 候选使用同一 Go 业务入口，比较该候选二进制中可切换的两条路径。两条路径使用同一输入、初始状态、重置方法、计时边界和每次操作的工作量。计时前按 §7.1 的具名差分核对结果和续跑状态，并以实际入口用例证明两条分派。代表性命中场景须观察到 SVE。短输入等守卫回退可作为同组的其他场景。性能采样期间关闭取证和诊断计数。
+
+将候选 ID、代次、结果树、源函数、区域和逻辑业务入口写入比较规格。用已有测试开关选择路径，缺少时在隔离验证副本中准备测试驱动。规格 JSON 使用以下字段。
+
+- 顶层包含 `schema_version: 1`、`check_id`、`candidate_id`、`revision`、`result_tree`、`function_id`、`region_id`、适用的 `template_id`、`entry`、`switch_env` 和 `workloads`。输入文件在候选验证输入中封存。
+- 每项负载包含唯一 `id`、`input: {path, sha256}`、`unit`、正整数 `work_per_op`、`conditions`、完整原始 `benchmark` 名称及 `selector`（Go `-test.bench` 正则）。`modes.baseline` 和 `modes.candidate` 各含 `value`（开关值）、`route`（实际路径，例如 `scalar`、`neon` 或 `sve`）和 `test`（具名激活用例）。记录输入、关键负载形态和计时设置。
+- 采样器为激活用例和 benchmark 传入 `PLAN9_ENTRY_WORKLOAD` 和 `PLAN9_ENTRY_INPUT`。激活用例通过实际入口调用并断言路径与结果，以独立的标准输出行发出 `PLAN9_ENTRY ` 加 JSON 对象，包含 `entry`、`workload`、实读 `input_sha256`、`unit`、`work_per_op`、观察到的 `route` 和正整数 `calls`。采用 `fmt.Println` 等方式输出该行，使 `test2json` 能将其归属到具名用例。正式计时只执行 benchmark。
+
+在 `verify.json` 的性能驱动 `argv` 使用下列命令形态。锁定项目 Go 和独立的 benchstat 可执行文件身份。运行目录沿用验证项的源码副本和包设置。
+
+```bash
+python3 "$SKILL_DIR/scripts/plan9_entry_bench.py" prebuilt \
+  --work-dir "$WORK_DIR" --go "$PROJECT_GO" --binary @BINARY@ --output @EVIDENCE_DIR@ \
+  --spec "$ENTRY_SPEC" --package "$BENCH_PACKAGE" \
+  --benchstat "$BENCHSTAT" --benchstat-sha256 "$BENCHSTAT_SHA256" --benchstat-version "$BENCHSTAT_VERSION"
+```
+
+将比较规格和实际负载摘要写入检查的 `inputs`，`summary` 填 `entry-benchmark.json`。在 `artifacts` 登记摘要、每个负载的两份 `<id>.<mode>.activation.jsonl`、各轮 `<id>.<mode>.<round>.log`（三位轮号）、两份 `<id>.<mode>.txt` 和 `<id>.benchstat.txt`。两种模式使用同一测试二进制前台交错采样，每种至少 10 轮。短测和内核直调可留作诊断。无原版 arm64 基线影响项目级对比，区域同入口对照仍执行。
+
 ### 7.3 通用收尾
 
 编译成功后将下列实际结果交阶段 6 汇总。

@@ -86,17 +86,19 @@ python3 "$SKILL_DIR/scripts/plan9_templates.py" instantiate bytes-equal-sve \
 
 从项目的实际 arm64 构建环境运行，保留已有的 `GOEXPERIMENT` 和 `GOARM64`。逐个用 `--asmflag=ARG` 传入目标包实际生效的汇编参数，包括 `GOFLAGS -asmflags` 中命中该包的规则，以及模板会用到的构建系统生成宏和头文件目录。比如 `-I include` 应传 `--asmflag=-I --asmflag=include`。`--build-cwd` 是汇编器的工作目录，通常为包目录，默认是当前目录。依赖 `-toolexec` 改写工具调用的构建需要按项目流程单独核验。单独探测已有的 Plan 9 样例可使用 `probe --go "$PROJECT_GO" --sample "$WORK_DIR/build/sve-capability.s" --phase 4`，并传入同样的目录和汇编参数。
 
-`auto` 尝试已适配的 `go-simd` 和 `go-openeuler` 方言，或通过 `--sve-dialect` 指定其中一种。工具先汇编不带 SVE 指令的对照，再汇编完整候选，并按源行核对 SVE 机器码。内置整函数模板的固定形式使用已保存的参考编码。参数化代码块的新寄存器绑定使用可信编码器生成独立参考，详见 [代码块生成](plan9-block-library.md#复用-auto-和项目工具链)。
+`auto` 尝试已适配的 `go-simd` 和 `go-openeuler` 方言，或通过 `--sve-dialect` 指定项目使用的方言。工具先汇编不带 SVE 指令的对照，再按候选的实际指令与操作数探测。原生输出要求按源行核对全部 SVE 机器码。内置整函数模板的固定形式使用已保存的参考编码。参数化代码块的新寄存器绑定使用可信编码器生成独立参考。生成清单的 `encoding.probe` 保存候选摘要、所需形式、对照结果、每个方言的结论和实际 Go 汇编上下文。 [代码块生成](plan9-block-library.md#复用-auto-和项目工具链)
 
 | 探测结果 | `auto` 行为 |
 |---|---|
 | 原生候选通过汇编与编码核验 | 输出 Plan 9 助记符 |
-| 确认项目汇编器缺少所需指令支持 | 核对直接或委托派生的阶段 3 授权及精确 scope，覆盖时生成 WORD，否则返回 `word_not_authorized` |
+| 每个适用方言均实际拒绝至少一个已核对的必需 SVE 形式 | 核对直接或委托派生的阶段 3 授权及精确 scope，覆盖时生成 WORD，否则返回 `word_not_authorized` |
 | 方言或指令映射不完整，配置错误或工具故障 | 返回诊断，先解决该问题 |
 
 首次 `auto` 返回 `word_not_authorized` 时，保留返回的 `probe` 及实际参数。探测确认缺少支持且阶段 3 的已有委托覆盖该函数组时，登记 `agent_auto`、委托依据和精确 scope，再使用同一工具链及参数继续，无需回到阶段 3。
 
-`--encoding native` 只生成通过探测的原生助记符。首次选型使用 `auto`。显式 `--encoding word` 用于执行或重放前，须已有探测证据表明同一工具链在目标包实际汇编参数下缺少所需指令形式，且精确 scope 已获授权。该选项直接走授权和编码流程，复用已有探测证据。非 SVE 模板无需进行 SVE 探测。
+缺少某个形式的方言映射时，探针仍可试编该方言中已核对的必需形式。只有诊断明确指向被拒绝的已核对形式，才能证明该方言无法汇编完整候选。已核对部分通过但仍缺映射时，记录 `incomplete` 并补齐映射。
+
+`--encoding native` 只生成通过探测的原生助记符。首次选型使用 `auto`。显式 `--encoding word` 同样运行候选探针，确认同一工具链缺少所需指令支持并核对精确 scope 后才编码。若原生核验通过则返回 `word_unnecessary`。生成器写出 SVE 候选之前，用同一上下文汇编最终内容。非 SVE 模板无需进行 SVE 探测。
 
 `ENCODER` 为阶段 3 直接选定或后续依据统一委托自动选定、记录并准备好的固定工具路径。若使用 LLVM MC，将 `--encoder-kind` 改为 `llvm-mc`。清单记录探测参数、尝试过的方言、选用的编码方式及输入输出摘要。WORD 编码器生成真实 ELF 指令，工具检查重定位与指令长度后写入带原指令注释的 WORD。
 

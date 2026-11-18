@@ -260,6 +260,8 @@ options:
 
 **本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要基线采样时，由阶段 5 执行。普通 Plan 9 在首次写出候选实现前，基于落盘的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。生成后核对实际用法，并按[优化审阅](references/plan9-optimization-review.md)检查 Go、汇编及交接边界。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
 
+普通 Plan 9 在首次检索后按[向量候选对账](references/plan9-replay-and-delivery.md#向量候选对账)登记可独立批处理的区域。整函数和局部 SVE 候选分别保留语义、适用条件和验证入口。自动检索没有命中时仍根据源码和调用点复核局部机会。
+
 涉及独立 C/C++ 或 Native 生成物时，扫描后按 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §2～§4 完成限域委托；仅涉及 Native 生成链时，遵循源头代码风格并保持原 JIT/SL 模式，仅通过 `asm2arm_tool` 生成 Native 产物，不分析生成代码具体逻辑。保留 NEON 路线；当前 CPU 支持 SVE 时添加工具的 SVE 参数，额外生成并接入 SVE 路线，将实际重新生成和集成证据写入既有 `fix_history.txt` / `source_changes.txt`。其余 CGO、手写 Plan9 及构建适配继续使用原流程。
 
 > **硬性约束（扫描与修改不可并行）**：
@@ -287,7 +289,9 @@ options:
 
 > **必须立即读取文件 `sourcecode-build-verify/SKILL.md` 获取完整执行步骤。**
 
-**本阶段目标**。使用项目原有工具链完成双架构构建、arm64 验证和性能验收。普通 Plan 9 按[候选比较与交付验收](references/plan9-replay-and-delivery.md#阶段-5-的交付树与验证记录)先做差分和可比性能测量，再对选定的交付树复验实际入口、回退、覆盖及性能。按[覆盖规则](references/plan9-coverage.md)补齐用例并在实机取得范围内函数及可达分支 100% 有效覆盖及无调试器复验。项目级测量按 [920B 性能验证](references/kunpeng-920b-performance.md)选择可比的原版 arm64 基线或报告新版绝对性能。主编排前台串行执行，每步取得实际退出结果后继续。修改汇编或生成输入时沿用候选 ID 增加代次，返回阶段 4 重新完成生成前检查。仅复验同一产物时留在阶段 5。新增缺口按 §3.5 处理。
+**本阶段目标**。使用项目原有工具链完成双架构构建、arm64 验证和性能验收。普通 Plan 9 按[候选比较与交付验收](references/plan9-replay-and-delivery.md#阶段-5-的交付树与验证记录)先做差分和可比性能测量，再对选定交付树逐函数对账，并复验实际入口、回退、覆盖及性能。按[覆盖规则](references/plan9-coverage.md)补齐用例并在实机取得范围内函数及可达分支 100% 有效覆盖及无调试器复验。项目级测量按 [920B 性能验证](references/kunpeng-920b-performance.md)选择可比的原版 arm64 基线或报告新版绝对性能。主编排前台串行执行，每步取得实际退出结果后继续。修改汇编或生成输入时沿用候选 ID 增加代次，返回阶段 4 重新完成生成前检查。仅复验同一产物时留在阶段 5。新增缺口按 §3.5 处理。
+
+整函数候选差分失败或性能回退后，按[局部候选复查](references/kunpeng-920b-performance.md#整函数回退后的局部候选)重新评估尚未关闭的区域。可行的局部 SVE 方案单独返回阶段 4，按适用约束在隔离副本接入并复验真实入口。资源不足时记录待解决项。最终交付提案保留向量候选对账，合格子集可在阶段 6 随缺口报告交付。
 
 **Go 编译方式**（根据环境选择）：
 - **ARM 原生编译**：在鲲鹏服务器上直接 `go build`（GOARCH=arm64 原生）

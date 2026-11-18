@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -239,6 +241,52 @@ class Plan9RegionTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr or result.stdout)
                 self.assertEqual(json.loads(result.stderr)["code"], code)
                 self.assertFalse(output.exists())
+
+    def test_candidate_assembles_with_the_locked_package_parameters(self):
+        go, clang = shutil.which("go"), shutil.which("clang")
+        if not go or not clang:
+            self.skipTest("Go toolchain and clang are required for the SVE assembly integration check")
+        cfg, function, document = self.make_project("candidate", prefix_body(False), 32, PREFIX_FACTS)
+        record = write_json(self.root / "candidate-region.json", document)
+        decisions = write_json(self.root / "decisions.json", {
+            "stage": 3, "word": {"allowed": True, "scopes": ["fixture:prefix"]},
+        })
+        package = self.root / "target-package"
+        output = self.root / "candidate-output"
+        package.mkdir()
+        env = {**os.environ, "GOTOOLCHAIN": "local", "GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
+        version = subprocess.check_output([go, "version"], env=env, cwd=package, text=True).split()[2]
+        command = [sys.executable, "-B", str(BLOCKS), "candidate", "--cfg", str(cfg), "--source-function",
+                   function["id"], "--regions", str(record), "--region", "loop", "--function", "scanCandidate",
+                   "--package", "kernels", "--output", str(output), "--phase", "4", "--go-version", version,
+                   "--go", go, "--build-cwd", str(package), "--asmflag=-D=FIXTURE_CANDIDATE", "--feature=sve",
+                   "--encoding=auto", "--decisions", str(decisions), "--scope=fixture:prefix", "--encoder", clang,
+                   "--encoder-kind=clang"]
+        rejected = subprocess.run([*command, "--template-id=i32-max-sve"], cwd=self.root, env=env,
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual(rejected.returncode, 2, rejected.stderr or rejected.stdout)
+        self.assertEqual(json.loads(rejected.stderr)["code"], "sve_kernel_not_matched")
+        self.assertFalse(output.exists())
+
+        accepted = subprocess.run([*command, "--template-id=prefix-sve"], cwd=self.root, env=env,
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr or accepted.stdout)
+        manifest = json.loads((output / "scancandidate_plan9_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["blocks"][0]["template_id"], "prefix-sve")
+        self.assertEqual(manifest["validation"]["assembly"], "passed")
+        probe = manifest["encoding"]["probe"]
+        self.assertEqual(probe["control"]["status"], "passed")
+        self.assertEqual(probe["go"], manifest["go"])
+        self.assertEqual(probe["go"]["build_cwd"], str(package))
+        self.assertEqual(probe["go"]["asmflags"], ["-D=FIXTURE_CANDIDATE"])
+        asm = (output / "scancandidate_arm64.s").read_text(encoding="utf-8")
+        if manifest["encoding"]["mode"] == "word":
+            self.assertEqual(probe["status"], "unsupported")
+            self.assertEqual(asm.count("WORD $0x"), len(probe["required_forms"]))
+            self.assertEqual(manifest["word_authorization"]["scope"], "fixture:prefix")
+        else:
+            self.assertEqual(probe["status"], "supported")
+            self.assertNotIn("WORD $0x", asm)
 
     def test_unreachable_blocks_are_not_reusable_or_loop_hints(self):
         cfg, function, document = self.make_project("dead-scan", prefix_body(False, dead=True), 32, PREFIX_FACTS)

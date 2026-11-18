@@ -298,10 +298,15 @@ def generate_candidate(args, catalog, results, compose):
     templates = [variant["template_id"] for family in region["families"] for variant in family["variants"]
                  if variant["isa"] == "sve" and variant["status"] == "candidate"
                  and variant["template_id"] in WRAPPERS]
+    if getattr(args, "template_id", None):
+        if args.template_id not in templates:
+            raise backend.Plan9Error("Requested SVE template is not eligible for this region", "sve_kernel_not_matched")
+        templates = [args.template_id]
     if len(templates) != 1:
         raise backend.Plan9Error("Region requires one supported SVE kernel with confirmed Go and ISA",
                                  "sve_kernel_not_matched")
     template = templates[0]
+    args.template_id = template
     wrapper = WRAPPERS[template]
     entry = next(item for item in catalog["templates"] if item["id"] == template)
     resource_plan = backend.generation_resource_plan(args, "candidate", {"region": args.region})

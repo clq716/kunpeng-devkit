@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import re
 import sys
-import tempfile
 
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
@@ -289,37 +288,21 @@ def compose(root, catalog, corpus, args):
             fail("Unexpanded placeholder in " + role)
     item = {"min_go": max(required_versions, key=backend.go_version)}
     identity = backend.digest(backend.json_bytes({"recipe": recipe, "blocks": records, "sources": sources}))
-    texts["asm"], encoding, authorization = backend.encode_assembly(texts["asm"], item, args, identity)
+    assembly_context = backend.assembler_context(args)
+    texts["asm"], encoding, authorization = backend.encode_assembly(texts["asm"], item, args, identity, assembly_context)
+    backend.final_assembly(texts["asm"], item, args, assembly_context, encoding)
     final_lines = texts["asm"].splitlines()
     for record in records:
         first, last = positions[record["id"]]
         record["emitted"] = {"first_line": first, "last_line": last,
                              "sha256": backend.digest(assembly_fragment("\n".join(final_lines[first - 1:last])))}
-    # Final assembly checks the model-written regions, labels and the WORD path too.
-    context, command, env, cwd = backend.assembler_context(args)
-    actual = re.search(r"\bgo(\d+\.\d+(?:\.\d+)?(?:rc\d+|beta\d+)?)\b", context["version"])
-    if not actual or backend.go_version(actual[1]) < backend.go_version(item["min_go"]):
-        fail("Project toolchain does not meet block version requirements")
-    if args.go_version:
-        requested = backend.go_version(args.go_version)
-        version = backend.go_version(actual[1])
-        minor_only = re.fullmatch(r"(?:go)?\d+\.\d+", args.go_version)
-        requested_release = args.go_version[2:] if args.go_version.startswith("go") else args.go_version
-        if (minor_only and requested[:2] != version[:2]) or (not minor_only and requested_release != actual[1]):
-            fail("Requested Go version differs from the locked project toolchain")
-    with tempfile.TemporaryDirectory(prefix="plan9-composed-") as temporary:
-        source = Path(temporary) / "candidate_arm64.s"
-        source.write_text(texts["asm"], encoding="utf-8")
-        result = backend.probe_assembly(command, env, cwd, source, Path(temporary) / "candidate.o")
-        if result.returncode:
-            raise backend.Plan9Error("Composed function did not assemble: " + (result.stderr or result.stdout), "probe_error")
     identifiers = {identifier for record in records for identifier in record["corpus_ids"]}
     rules = [row for row in corpus if row["id"] in identifiers]
     manifest = {"schema_version": 1, "status": "candidate", "route": "plan9", "phase": args.phase,
                 "scope": args.scope, "composition_sha256": identity, "recipe_sha256": backend.digest(recipe_path.read_bytes()),
                 "source_hashes": {role: backend.digest(source) for role, source in sources.items()}, "blocks": records,
                 "corpus_sha256": backend.digest(DEFAULT_CSV.read_bytes()), "corpus": lookup_result(corpus, rules, len(rules)),
-                "model_analysis": recipe.get("model_analysis"), "go": context, "encoding": encoding,
+                "model_analysis": recipe.get("model_analysis"), "go": assembly_context[0], "encoding": encoding,
                 "word_authorization": authorization, "features": sorted(features),
                 "validation": {"assembly": "passed", "contracts": "bindings checked; semantic evidence supplied by caller",
                                "required": ["project build/link and asmdecl", "whole-function differential and boundary tests",
@@ -375,6 +358,7 @@ def make_parser():
     match.add_argument("--features", nargs="*", help="complete set of confirmed target ISA features")
     match.add_argument("--go-version")
     candidate.add_argument("--region", required=True, help="reviewed region or automatic proposal ID")
+    candidate.add_argument("--template-id", help="Select this eligible block template from the reviewed region")
     generate = commands.add_parser("compose")
     generate.add_argument("--recipe", required=True)
     for command in (generate, candidate):

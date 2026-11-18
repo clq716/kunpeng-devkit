@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare a switched SVE entry on native arm64, reusing each test binary."""
+"""Compare ARM64 dispatch modes at the same Go business entry."""
 
 import argparse
 from collections import defaultdict
@@ -13,6 +13,15 @@ from statistics import median
 import subprocess
 import sys
 from time import monotonic
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
+from plan9_verify import (
+    ENTRY_MODES, activation_event, arm64_binary, benchmark_samples, checked_same_entry, entry_spec,
+    performance_summary,
+)
+from plan9_workspace import Workspace, ref, sha256_file, verify_ref, write_json
 
 
 BENCHMARK = re.compile(r"^(Benchmark\S+)\s+\d+\s+([\d.]+)\s+ns/op\b")
@@ -142,8 +151,135 @@ def measure(args):
     return {"status": "measured", "report": str(output / "result.json"), "benchmarks": comparison}
 
 
+def selection_pattern(name):
+    special = re.compile(r"[\\.+*?()|\[\]{}^$]")
+    return "/".join("^" + special.sub(lambda match: "\\" + match[0], part) + "$"
+                    for part in name.split("/"))
+
+
+def prebuilt(args):
+    host = {"system": platform.system(), "machine": platform.machine(),
+            "node": platform.node(), "release": platform.release()}
+    if host["system"] != "Linux" or host["machine"] not in ("arm64", "aarch64"):
+        raise ValueError("This command requires native Linux/arm64 execution")
+    if args.samples < 10 or args.timeout < 1:
+        raise ValueError("Prebuilt comparisons require at least ten independent samples per mode")
+    checkout = args.checkout or subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel"], text=True, timeout=args.timeout,
+    ).strip()
+    workspace = Workspace(args.work_dir, checkout)
+    output = workspace.path(args.output)
+    if output.is_relative_to(workspace.repo):
+        raise ValueError("Keep benchmark results outside the verification checkout")
+    output.mkdir(parents=True, exist_ok=True)
+    spec_ref = ref(workspace, args.spec)
+    spec = entry_spec(workspace, spec_ref)
+    binary = workspace.path(args.binary)
+    binary_ref = ref(workspace, binary)
+    if not arm64_binary(binary):
+        raise ValueError("Expected a prebuilt Linux/arm64 test binary")
+    tree = workspace.tree(spec["result_tree"])
+    if (workspace.git_bytes("diff", "--cached", "--name-only", tree, "--")
+            or workspace.git_bytes("diff", "--name-only", "--")):
+        raise ValueError("The benchmark checkout must be the frozen result tree")
+    cwd = checked_package(workspace.repo, args.package)
+    go = args.go.resolve(strict=True)
+    benchstat = args.benchstat.resolve(strict=True)
+    if sha256_file(benchstat) != args.benchstat_sha256 or not args.benchstat_version.strip():
+        raise ValueError("Benchstat identity differs from its pinned executable or version")
+    env = {key: value for key, value in workspace.env.items() if key not in {"GOROOT", spec["switch_env"]}}
+    env.update(GOOS="linux", GOARCH="arm64", GOTOOLCHAIN="local")
+    files = []
+
+    def output_file(name):
+        path = workspace.fresh_path(output / name)
+        files.append(path)
+        return path
+
+    def exercise(workload, mode, command, name):
+        fixture = verify_ref(workspace, workload["input"])
+        current = {**env, spec["switch_env"]: mode["value"],
+                   "PLAN9_ENTRY_WORKLOAD": workload["id"], "PLAN9_ENTRY_INPUT": str(fixture)}
+        execute(command, cwd, current, output_file(name), args.timeout)
+        return name
+
+    measurements, records = [], []
+    for workload in spec["workloads"]:
+        group = workload["id"]
+        modes = workload["modes"]
+        activation = {}
+        for label in ENTRY_MODES:
+            mode = modes[label]
+            command = [go, "tool", "test2json", "-p", args.package, binary, "-test.v",
+                       "-test.count=1", "-test.run=" + selection_pattern(mode["test"])]
+            name = exercise(workload, mode, command, f"{group}.{label}.activation.jsonl")
+            activation_event(output / name, spec, workload, mode)
+            activation[label] = name
+
+        rounds, raw = [], {label: [] for label in ENTRY_MODES}
+        for index in range(args.samples):
+            for label in (ENTRY_MODES if index % 2 == 0 else ENTRY_MODES[::-1]):
+                command = [binary, "-test.run=^$", "-test.bench=" + workload["selector"], "-test.benchmem",
+                           "-test.count=1", "-test.benchtime=" + args.benchtime]
+                name = exercise(workload, modes[label], command, f"{group}.{label}.{index + 1:03d}.log")
+                timing = benchmark_samples(output / name, workload["benchmark"], only=True)
+                if len(timing) != 1 or timing[0] <= 0:
+                    raise ValueError(f"Expected one positive sample for {workload['benchmark']}: {name}")
+                raw[label].append((output / name).read_text(encoding="utf-8"))
+                rounds.append({"round": index + 1, "mode": label, "artifact": name})
+        combined = {}
+        for label in ENTRY_MODES:
+            path = output_file(f"{group}.{label}.txt")
+            path.write_text("\n".join(raw[label]), encoding="utf-8")
+            combined[label] = path
+        statistics = output_file(f"{group}.benchstat.txt")
+        execute([benchstat, "-filter", ".unit:sec/op", combined["baseline"], combined["candidate"]],
+                cwd, env, statistics, args.timeout)
+        measurements.append({
+            "entry": spec["entry"], "benchmark": workload["benchmark"], "conditions": workload["conditions"],
+            "untraced": True, "candidate_samples": combined["candidate"].name,
+            "baseline": {"kind": "same_entry", "identity": modes["baseline"]["route"],
+                         "samples": combined["baseline"].name},
+            "benchstat": {"artifact": statistics.name, "version": args.benchstat_version, "alpha": 0.05},
+        })
+        records.append({"id": group, "activation": activation, "rounds": rounds})
+    summary = {key: spec[key] for key in ("check_id", "candidate_id", "revision", "result_tree", "entry",
+                                         "function_id", "region_id", "template_id") if key in spec}
+    summary.update(schema_version=1, kind="performance", binary_sha256=binary_ref["sha256"],
+                   measurements=measurements, same_entry={
+                       "binary": binary_ref, "spec": spec_ref, "host": host, "go_sha256": sha256_file(go),
+                       "benchstat_sha256": args.benchstat_sha256,
+                       "workloads": records, "artifacts": [ref(workspace, artifact) for artifact in files],
+                   })
+    checked_same_entry(workspace, summary, lambda name: output / name, binary=binary_ref)
+    performance_summary(summary, lambda name: output / name)
+    path = workspace.fresh_path(output / "entry-benchmark.json")
+    write_json(path, summary)
+    return {"status": "measured", "summary": ref(workspace, path)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["prebuilt"]:
+        parser.add_argument("--go", type=Path, required=True)
+        parser.add_argument("--work-dir", type=Path, required=True)
+        parser.add_argument("--checkout", type=Path)
+        parser.add_argument("--binary", type=Path, required=True)
+        parser.add_argument("--spec", type=Path, required=True)
+        parser.add_argument("--benchstat", type=Path, required=True)
+        parser.add_argument("--benchstat-sha256", required=True)
+        parser.add_argument("--benchstat-version", required=True)
+        parser.add_argument("--package", default=".")
+        parser.add_argument("--samples", type=int, default=10)
+        parser.add_argument("--benchtime", default="100ms")
+        parser.add_argument("--timeout", type=int, default=120)
+        parser.add_argument("--output", type=Path, required=True)
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            print(json.dumps(prebuilt(args), indent=2))
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            parser.exit(2, f"plan9_entry_bench: {error}\n")
+        return 0
     parser.add_argument("--go", type=Path, required=True)
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--baseline-project", type=Path)

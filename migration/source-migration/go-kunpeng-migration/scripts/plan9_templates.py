@@ -499,15 +499,15 @@ def probe_assembly(command, env, cwd, source, output, listing=False):
     return result
 
 
-def only_sve_rejections(diagnostic, source, lines):
-    """Accept only recognized instruction rejection diagnostics on translated lines."""
+def sve_rejection_rows(diagnostic, source, lines):
+    """Return reviewed rejected rows only if every diagnostic identifies one."""
     location = rf"{re.escape(source.name)}:(\d+)"
     # The two dialects parse predicate modifiers and indexed operands differently.
     parser_rejection = re.compile(
         location + r''': (?:unrecognized instruction "[^"]+"|unsupported data size: [ZM]'''
         + r"|expected '\)', found (?:<<|\.)|expected end of operand, found /)$"
     )
-    observed = False
+    observed = set()
     for text in diagnostic.splitlines():
         if not text.strip() or text == "asm: assembly failed":
             continue
@@ -519,8 +519,8 @@ def only_sve_rejections(diagnostic, source, lines):
         if not match and text.startswith(("asm: unexpected index register:", "asm: incorrect shift amount:")):
             match = re.search(location + r"\)\s*ZLD1W\s+\(R\d+\)\(Z\d+\.S\.UXTW<<2\),", text)
         if not match or int(match.group(1)) not in lines:
-            return False
-        observed = True
+            return set()
+        observed.add(int(match.group(1)))
     return observed
 
 
@@ -562,29 +562,31 @@ def verify_sve_listing(listing, source, expected):
         raise Plan9Error("Assembly listing lacks machine code for one or more SVE source lines", "probe_encoding_mismatch")
 
 
+def sve_markers(source_text):
+    return {row: match[1] for row, line in enumerate(source_text.splitlines(), 1)
+            if (match := SVE_MARKER.fullmatch(line))}
+
+
 def render_sve_dialect(source_text, dialect):
-    lines, expected, tested, missing = [], {}, set(), []
-    for number, line in enumerate(source_text.splitlines(), 1):
-        marker = SVE_MARKER.fullmatch(line)
-        if marker:
-            instruction = marker[1]
-            lowered = lower_sve(instruction, dialect)
-            if lowered:
-                spelling, reference, word = lowered
-                expected[number] = reference if word is None else word
-            else:
-                missing.append(instruction)
-                spelling = unsupported_sve_form(instruction, dialect)
-            if spelling:
-                tested.add(number)
-                line = f"\t{spelling} // SVE: {instruction}"
-        lines.append(line)
-    return "\n".join(lines) + "\n", expected, tested, list(dict.fromkeys(missing))
+    lines = source_text.splitlines()
+    expected, probe_only, missing = {}, set(), set()
+    for row, instruction in sve_markers(source_text).items():
+        lowered = lower_sve(instruction, dialect)
+        if lowered:
+            spelling, reference, word = lowered
+            expected[row] = reference if word is None else word
+        else:
+            spelling = unsupported_sve_form(instruction, dialect)
+            if spelling is None:
+                missing.add(row)
+                continue
+            probe_only.add(row)
+        lines[row - 1] = f"\t{spelling} // SVE: {instruction}"
+    return "\n".join(lines) + "\n", expected, probe_only, missing
 
 
-def native_sve_candidate(source_text, item, args):
-    go, command, env, cwd = assembler_context(args)
-    from_version = re.search(r"\bgo(\d+\.\d+(?:\.\d+)?(?:rc\d+|beta\d+)?)\b", go["version"])
+def check_assembler_version(context, item, args):
+    from_version = re.search(r"\bgo(\d+\.\d+(?:\.\d+)?(?:rc\d+|beta\d+)?)\b", context["version"])
     if not from_version:
         raise Plan9Error("Could not determine the locked assembler's Go version", "probe_configuration_error")
     requested = getattr(args, "go_version", None)
@@ -595,93 +597,139 @@ def native_sve_candidate(source_text, item, args):
         minor_only = re.fullmatch(r"(?:go)?\d+\.\d+", requested)
         requested_release = requested[2:] if requested.startswith("go") else requested
         if (minor_only and actual_base[:2] != requested_base[:2]) or (not minor_only and actual_version != requested_release):
-            raise Plan9Error(f"--go-version {requested} does not match {go['version']}", "probe_configuration_error")
+            raise Plan9Error(f"--go-version {requested} does not match {context['version']}", "probe_configuration_error")
     if actual_base < go_version(item["min_go"]) or (item.get("max_go") and actual_base > go_version(item["max_go"])):
         raise Plan9Error("Actual project Go version is outside the template's range", "incompatible_candidate")
+    return actual_version
 
+
+def probe_diagnostic(result, source):
+    return (result.stderr.strip() or result.stdout.strip()).replace(str(source), source.name)
+
+
+def native_sve_candidate(source_text, item, args, assembly):
+    go, command, env, cwd = assembly
+    actual_version = check_assembler_version(go, item, args)
     dialect = getattr(args, "sve_dialect", None)
     if dialect and dialect not in DIALECTS:
         raise Plan9Error("No SVE lowering rules for " + dialect, "needs_model_native_lowering")
+    markers = sve_markers(source_text)
     attempts = []
-    probe_record = {"go": go, "actual_go_version": actual_version, "attempts": attempts}
+    probe_record = {"go": go, "actual_go_version": actual_version, "attempts": attempts,
+                    "source_sha256": digest(source_text),
+                    "required_forms": [{"line": row, "instruction": instruction} for row, instruction in markers.items()]}
     with tempfile.TemporaryDirectory(prefix="plan9-native-sve-") as temporary:
         work = Path(temporary)
         source = work / "candidate_arm64.s"
         source.write_text(source_text, encoding="utf-8")
-        control = probe_assembly(command, env, cwd, source, work / "control.o")
-        if control.returncode:
-            diagnostic = control.stderr.strip() or control.stdout.strip()
-            raise Plan9Error("Non-SVE control failed to assemble: " + diagnostic, "probe_error")
+        try:
+            control = probe_assembly(command, env, cwd, source, work / "control.o")
+            if control.returncode:
+                raise Plan9Error("Non-SVE control failed to assemble: " + probe_diagnostic(control, source), "probe_error")
+        except Plan9Error as exc:
+            probe_record.update(status="error", control={"status": "failed", "diagnostic": str(exc)})
+            exc.details["probe"] = probe_record
+            raise
+        probe_record["control"] = {"status": "passed"}
         for dialect in (dialect,) if dialect else DIALECTS:
-            candidate, expected, tested, missing = render_sve_dialect(source_text, dialect)
+            candidate, expected, probe_only, missing = render_sve_dialect(source_text, dialect)
+            entry = {"dialect": dialect, "source_sha256": digest(candidate)}
+            attempts.append(entry)
+            if missing:
+                entry["missing_forms"] = [markers[row] for row in sorted(missing)]
+            tested = set(expected) | probe_only
+            if not tested:
+                entry["status"] = "incomplete"
+                continue
             source.write_text(candidate, encoding="utf-8")
-            attempt = probe_assembly(command, env, cwd, source, work / f"{dialect}.o", listing=True)
-            if attempt.returncode:
-                diagnostic = (attempt.stderr.strip() or attempt.stdout.strip()).replace(str(source), source.name)
-                if not only_sve_rejections(diagnostic, source, tested):
-                    raise Plan9Error("Candidate assembly probe failed: " + diagnostic, "probe_error")
-                attempts.append({"dialect": dialect, "status": "unsupported", "diagnostic": diagnostic})
-            elif missing:
-                attempts.append({"dialect": dialect, "status": "incomplete", "missing_forms": missing})
-            else:
+            try:
+                attempt = probe_assembly(command, env, cwd, source, work / f"{dialect}.o", listing=True)
+                if attempt.returncode:
+                    diagnostic = probe_diagnostic(attempt, source)
+                    rejected = sve_rejection_rows(diagnostic, source, tested)
+                    if not rejected:
+                        raise Plan9Error("Candidate assembly probe failed: " + diagnostic, "probe_error")
+                    entry.update(status="unsupported", diagnostic=diagnostic,
+                                 rejected_forms=[{"line": row, "instruction": markers[row]} for row in sorted(rejected)])
+                    continue
+                if missing or probe_only:
+                    entry.update(status="incomplete", missing_forms=[markers[row] for row in sorted(missing | probe_only)])
+                    continue
                 dynamic = {row: reference for row, reference in expected.items() if isinstance(reference, str)}
                 if dynamic:
                     encoder = discover_encoder(args.encoder, args.encoder_kind)
                     words, evidence = encode_sve(list(dynamic.values()), digest(candidate), encoder, args.cache_dir)
                     expected.update(zip(dynamic, words))
-                    probe_record["reference_encoding"] = evidence
+                    entry["reference_encoding"] = evidence
                 verify_sve_listing(attempt.stdout, source, expected)
-                attempts.append({"dialect": dialect, "status": "supported"})
-                probe_record.update(attempts[-1], verified_instructions=len(expected), candidate_sha256=digest(candidate))
-                return candidate, probe_record
+            except Plan9Error as exc:
+                entry.update(status="error", code=exc.code, diagnostic=str(exc))
+                continue
+            entry.update(status="supported", verified_instructions=len(expected), candidate_sha256=digest(candidate))
+            probe_record.update({key: value for key, value in entry.items() if key != "source_sha256"})
+            return candidate, probe_record
 
+    error = next((attempt for attempt in attempts if attempt["status"] == "error"), None)
+    if error:
+        probe_record.update(status="error")
+        raise Plan9Error(error["diagnostic"], error["code"], probe=probe_record)
     incomplete = next((attempt for attempt in attempts if attempt["status"] == "incomplete"), None)
     if incomplete:
-        probe_record.update(incomplete)
+        probe_record.update(status="incomplete")
         raise Plan9Error("No verified Plan 9 mapping for: " + ", ".join(incomplete["missing_forms"]),
                          "needs_model_native_lowering", probe=probe_record)
-    probe_record.update(attempts[0])
+    # Every applicable reviewed spelling was rejected on a required SVE line.
+    probe_record.update(status="unsupported", dialect=attempts[0]["dialect"])
     return None, probe_record
 
 
-def encode_assembly(source, item, args, template_hash):
+def encode_assembly(source, item, args, template_hash, assembly=None):
     """Shared encoding and phase-3 authorization for functions and composed blocks."""
     check_route(args.route)
     if args.phase not in (4, 5):
         raise Plan9Error("Assembly generation is only allowed in phases 4 and 5", "phase_does_not_allow_generation")
-    instructions = [SVE_MARKER.fullmatch(line).group(1) for line in source.splitlines() if SVE_MARKER.fullmatch(line)]
+    instructions = list(sve_markers(source).values())
+    if not instructions:
+        return source, None, None
     for instruction in instructions:
         check_sve_instruction(instruction)
-    authorization, encoding, probe_record = None, None, None
-    if instructions and args.encoding in ("auto", "native"):
-        candidate, probe_record = native_sve_candidate(source, item, args)
-        if candidate is not None:
-            source = candidate
-            encoding = {"mode": "native", "probe": probe_record}
-        elif args.encoding == "native":
-            raise Plan9Error("Project assembler rejected one or more required native SVE instructions",
-                             "native_sve_unsupported", probe=probe_record)
-    if instructions and encoding is None:
-        try:
-            authorization = word_authorization(args.decisions, args.scope)
-        except Plan9Error as exc:
-            if probe_record is not None:
-                exc.details["probe"] = probe_record
-            raise
+    candidate, probe_record = native_sve_candidate(source, item, args, assembly or assembler_context(args))
+    if candidate is not None:
+        if args.encoding == "word":
+            raise Plan9Error("The locked assembler encodes these forms natively; use --encoding auto",
+                             "word_unnecessary", probe=probe_record)
+        return candidate, {"mode": "native", "probe": probe_record}, None
+    if args.encoding == "native":
+        raise Plan9Error("Project assembler rejected one or more required native SVE instructions",
+                         "native_sve_unsupported", probe=probe_record)
+    try:
+        authorization = word_authorization(args.decisions, args.scope)
         encoder = discover_encoder(args.encoder, args.encoder_kind)
         words, encoding = encode_sve(instructions, template_hash, encoder, args.cache_dir)
-        encoding["mode"] = "word"
-        if probe_record is not None:
-            encoding["probe"] = probe_record
-        word_iter = iter(words)
-        lines = []
-        for line in source.splitlines():
-            marker = SVE_MARKER.fullmatch(line)
-            if marker:
-                line = "\tWORD $0x%08x // SVE: %s" % (next(word_iter), marker.group(1))
-            lines.append(line)
-        source = "\n".join(lines) + "\n"
-    return source, encoding, authorization
+    except Plan9Error as exc:
+        exc.details["probe"] = probe_record
+        raise
+    encoding.update(mode="word", probe=probe_record)
+    lines = source.splitlines()
+    for (row, instruction), word in zip(sve_markers(source).items(), words):
+        lines[row - 1] = f"\tWORD $0x{word:08x} // SVE: {instruction}"
+    return "\n".join(lines) + "\n", encoding, authorization
+
+
+def final_assembly(source_text, item, args, assembly, encoding):
+    context, command, env, cwd = assembly
+    check_assembler_version(context, item, args)
+    try:
+        with tempfile.TemporaryDirectory(prefix="plan9-assembly-") as temporary:
+            source = Path(temporary) / "candidate_arm64.s"
+            source.write_text(source_text, encoding="utf-8")
+            result = probe_assembly(command, env, cwd, source, source.with_suffix(".o"))
+            if result.returncode:
+                raise Plan9Error("Final candidate did not assemble: " + probe_diagnostic(result, source), "probe_error")
+    except Plan9Error as exc:
+        if encoding is not None:
+            exc.details["probe"] = encoding["probe"]
+        raise
 
 
 def instantiate(root, index, args):
@@ -705,7 +753,10 @@ def instantiate(root, index, args):
         texts[role] = text
     source_hashes = {path: digest(asset_path(root, path).read_bytes()) for path in item["files"].values()}
     template_hash = digest(json_bytes({"entry": item, "files": source_hashes}))
-    texts["asm"], encoding, authorization = encode_assembly(texts["asm"], item, args, template_hash)
+    assembly = assembler_context(args) if resource_plan or sve_markers(texts["asm"]) else None
+    texts["asm"], encoding, authorization = encode_assembly(texts["asm"], item, args, template_hash, assembly)
+    if assembly:
+        final_assembly(texts["asm"], item, args, assembly, encoding)
     basename = args.function.lower()
     if basename.startswith("_"):
         basename = "plan9" + basename  # Go ignores filenames beginning with '_'.
@@ -726,6 +777,9 @@ def instantiate(root, index, args):
                                "required": ["actual project toolchain build", "semantic differential and boundary tests", "target arm64 execution", "target performance comparison"]}}
     if item.get("corpus_ids"):
         manifest["corpus_ids"] = item["corpus_ids"]
+    if assembly:
+        manifest["go"] = assembly[0]
+        manifest["validation"]["assembly"] = "passed"
     if resource_plan is not None:
         manifest["resource_plan"] = resource_plan
     rendered[manifest_name] = json.dumps(manifest, indent=2, ensure_ascii=False, sort_keys=True) + "\n"

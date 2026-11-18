@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 
 import plan9_patch_gate as gate
 import plan9_replay as replay
+import plan9_templates as templates
 import plan9_verify as verify
 from plan9_sve_syntax import lower_sve
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, write_json
@@ -42,6 +43,86 @@ class SVESyntaxTest(unittest.TestCase):
                          ("PBRKB P1.B, P3.Z, P7.B", instruction, None))
         self.assertEqual(lower_sve(instruction, "go-openeuler"),
                          ("PBRKB P1.B, P3/Z, P7.B", instruction, None))
+
+
+class SVEProbeTest(unittest.TestCase):
+    source = 'TEXT ·example(SB), NOSPLIT, $0-0\n// SVE: whilelo p0.b, x3, x2\nRET\n'
+    item = {"min_go": "1.16"}
+    context = ({"version": "go version go1.26.10 linux/amd64", "asmflags": ["-D=EXAMPLE"]}, [], {}, Path("."))
+
+    def generate(self, replies, *, source=None, encoding="auto", scope="example:scan", decisions=None):
+        args = SimpleNamespace(phase=4, route="plan9", encoding=encoding, scope=scope, decisions=decisions,
+                               encoder=None, encoder_kind=None, cache_dir=None, go_version="go1.26.10")
+        with patch.object(templates, "probe_assembly", side_effect=replies):
+            return templates.encode_assembly(source or self.source, self.item, args, "fixture", self.context)
+
+    @staticmethod
+    def result(returncode=0, *, stdout="", stderr=""):
+        return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+    @staticmethod
+    def native_listing(word="60 1c 22 25"):
+        return ("<unlinkable>.example STEXT size=8\n"
+                "\t0x0000 00000 (candidate_arm64.s:2)\tPWHILELO R2, R3, P0.B\n"
+                f"\t0x0000 {word} c0 03 5f d6\n")
+
+    def rejected(self, instruction="PWHILELO"):
+        return self.result(1, stderr=f'candidate_arm64.s:2: unrecognized instruction "{instruction}"\n'
+                           'asm: assembly of candidate_arm64.s failed\n')
+
+    def test_native_uses_verified_bytes_and_refuses_explicit_word(self):
+        replies = [self.result(), self.result(stdout=self.native_listing())]
+        output, encoding, authorization = self.generate(replies)
+        self.assertIn("PWHILELO R2, R3, P0.B", output)
+        self.assertEqual(encoding["mode"], "native")
+        probe = encoding["probe"]
+        self.assertEqual(probe["source_sha256"], templates.digest(self.source))
+        self.assertEqual(probe["required_forms"], [{"line": 2, "instruction": "whilelo p0.b, x3, x2"}])
+        self.assertEqual(probe["control"], {"status": "passed"})
+        self.assertEqual(probe["attempts"][0]["status"], "supported")
+        self.assertIsNone(authorization)
+        with self.assertRaises(templates.Plan9Error) as error:
+            self.generate(replies, encoding="word")
+        self.assertEqual(error.exception.code, "word_unnecessary")
+
+    def test_word_requires_actual_rejection_and_exact_scope(self):
+        replies = [self.result(), self.rejected(), self.rejected("WHILELO")]
+        with tempfile.TemporaryDirectory(prefix="plan9-word-scope-") as temporary:
+            decisions = Path(temporary) / "decisions.json"
+            write_json(decisions, {"stage": 3, "word": {"allowed": True, "scopes": ["example:other"]}})
+            with self.assertRaises(templates.Plan9Error) as error:
+                self.generate(replies, decisions=decisions)
+            self.assertEqual(error.exception.code, "word_not_authorized")
+            self.assertEqual(error.exception.details["probe"]["status"], "unsupported")
+            self.assertEqual(error.exception.details["probe"]["attempts"][0]["rejected_forms"],
+                             [{"line": 2, "instruction": "whilelo p0.b, x3, x2"}])
+            decisions = Path(temporary) / "authorized.json"
+            write_json(decisions, {"stage": 3, "word": {"allowed": True, "scopes": ["example:scan"]}})
+            with patch.object(templates, "discover_encoder", return_value={}), \
+                    patch.object(templates, "encode_sve", return_value=([0x25221c60], {})):
+                output, encoding, authorization = self.generate(replies, decisions=decisions)
+            self.assertIn("WORD $0x25221c60 // SVE: whilelo p0.b, x3, x2", output)
+            self.assertEqual([item["status"] for item in encoding["probe"]["attempts"]], ["unsupported", "unsupported"])
+            self.assertEqual(authorization["scope"], "example:scan")
+
+    def test_unmapped_control_and_wrong_bytes_never_fall_back_to_word(self):
+        # CNTB is valid SVE, but this operand form has no reviewed dialect mapping.
+        unmapped = self.source.replace("RET", "// SVE: cntb x7\nRET")
+        cases = (
+            ("needs_model_native_lowering", [self.result(), self.rejected(), self.result()],
+             unmapped, "passed", ["unsupported", "incomplete"]),
+            ("probe_error", [self.result(1, stderr="unknown package flag")], self.source, "failed", []),
+            ("probe_encoding_mismatch", [self.result(), self.result(stdout=self.native_listing("00 00 00 00")),
+                                        self.rejected("WHILELO")], self.source, "passed", ["error", "unsupported"]),
+        )
+        for code, replies, source, control, attempts in cases:
+            with self.subTest(code=code), patch.object(templates, "word_authorization") as authorize:
+                with self.assertRaises(templates.Plan9Error) as error:
+                    self.generate(replies, source=source, encoding="word")
+                self.assertEqual(error.exception.code, code)
+                self.assertEqual(error.exception.details["probe"]["control"]["status"], control)
+                self.assertEqual([item["status"] for item in error.exception.details["probe"]["attempts"]], attempts)
+                authorize.assert_not_called()
 
 
 class WorkflowTest(unittest.TestCase):

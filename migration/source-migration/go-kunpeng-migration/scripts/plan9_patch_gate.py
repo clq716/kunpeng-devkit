@@ -32,12 +32,13 @@ def candidate_key(entry):
     return candidate_id, revision
 
 
-def required_checks(entries, selected, excluded, *, withdrawn=None):
+def required_checks(entries, selected, excluded, *, withdrawn=None, retained_assembly=False):
     ids, kinds, covered = set(), set(), set()
     differential_tests = {key: set() for key in selected}
     removed = ({name for name, _ in excluded} - {name for name, _ in selected}
                if withdrawn is None else withdrawn)
     fallback = set()
+    retained_check = False
     for entry in entries:
         check_id, kind = entry["id"], entry["kind"]
         if not isinstance(check_id, str) or not check_id.strip() or check_id in ids:
@@ -57,6 +58,9 @@ def required_checks(entries, selected, excluded, *, withdrawn=None):
             if target not in removed:
                 raise WorkspaceError(f"Check {check_id} does not refer to a withdrawn candidate")
             fallback.add(target)
+        elif kind == "coverage" and retained_assembly and not ({"candidate_id", "revision"} & entry.keys()):
+            # Coverage for an approved retained assembly path has no candidate revision.
+            retained_check = True
         elif kind in CANDIDATE_KINDS or "candidate_id" in entry or "revision" in entry:
             key = candidate_key(entry)
             if key not in selected:
@@ -66,7 +70,7 @@ def required_checks(entries, selected, excluded, *, withdrawn=None):
                 differential_tests[key].update(entry["tests"])
 
     missing = BUILD_KINDS - kinds
-    if selected and "asmdecl" not in kinds:
+    if (selected or retained_check) and "asmdecl" not in kinds:
         missing.add("asmdecl")
     if missing:
         raise WorkspaceError("Missing required check kinds: " + ", ".join(sorted(missing)))
@@ -252,12 +256,27 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
         "paths": sorted(paths),
         "candidates": candidates,
         "excluded": selection["excluded"],
-        "required_checks": required_checks(selection["required_checks"], selected, excluded, withdrawn=withdrawn),
+        "required_checks": required_checks(
+            selection["required_checks"], selected, excluded, withdrawn=withdrawn,
+            retained_assembly=any(item["status"] == "retained" and resources.arm64_assembly(item["target"])
+                                  for item in selection.get("function_dispositions", []) if item.get("target"))),
     }
     resource_report = resources.delivery_resources(
         workspace, selection, selected, required=require_resources, active=(task_plan_ref, task_plan),
         result_tree=current)
     if resource_report is not None:
+        from plan9_regional import integration_for
+
+        regional = {candidate_key(row): row for row in resource_report["candidates"]
+                    if row["status"] == "selected" and row.get("regional_sve")}
+        for check in proposal["required_checks"]:
+            if check["kind"] != "performance":
+                continue
+            row = regional.get(candidate_key(check))
+            if row:
+                region = row["regional_sve"]
+                integration = integration_for(region, row["entries"])
+                check["regional_sve"] = {**region, "dispatch_tests": (integration or {}).get("dispatch_tests", [])}
         proposal.update(resource_usage=resource_report, task_plan=task_plan_ref,
                         completion=resource_report["completion"], driver_summary_version=1)
     return proposal, patches

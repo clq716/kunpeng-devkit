@@ -34,7 +34,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" analyze \
 
 ### 从本轮 CFG 批量交接 SVE 候选
 
-在确认目标 Go 和 ISA 后，对本轮 CFG 执行一次 analyze，保留完整结果。已有结果可用 plan9_migration_handoff.py --analysis <分析 JSON> --brief 汇总，也可按精确 CFG 函数 ID 筛选。按共享内核先试生成代表，按原入口逐个核对宿主条件。汇总保留每个命中的区域和未证明项。任务仍由确认的源 `TEXT` 清单确定。未发现自动区域时照常从整函数开始检索，并核对其控制流和状态。整函数、局部助手及模型编写的交付候选统一使用正式资源计划。正式资源检查复用已有结果时，当前源码、CFG、Go 工具链、目标特性和资源版本均一致即可复用自动区域分析；查询和人工语义契约按本轮输入检查。
+在确认目标 Go 和 ISA 后，对本轮 CFG 执行一次 analyze，保留完整结果。已有结果可用 plan9_migration_handoff.py --analysis <分析 JSON> --brief 汇总，也可按精确 CFG 函数 ID 筛选。按共享内核先试生成代表，按原入口逐个核对宿主条件。汇总保留每个命中的区域和未证明项。任务仍由确认的源 `TEXT` 清单确定。未发现自动区域时照常从整函数开始检索，并核对其控制流和状态。自动结果表明局部内核的证明范围和剩余宿主条件。按 `host_blockers` 核对调用方守卫、尾部及状态，记录仍需人工确认的区域。同一个局部实现可共享，每个源函数入口保留独立的接入和验收证据。整函数、局部助手及模型编写的交付候选统一使用正式资源计划。正式资源检查复用已有结果时，当前源码、CFG、Go 工具链、目标特性和资源版本均一致即可复用自动区域分析；查询和人工语义契约按本轮输入检查。
 
 ## 批量复跑本地语料
 
@@ -101,6 +101,10 @@ python3 -B "$SKILL_DIR/scripts/plan9_block_facts.py" \
 
 按[资源术语](../source-migration-scan/references/plan9-corpus-integration.md#资源术语)和[候选判定表](kunpeng-920b-performance.md#阶段-4逐函数建立候选)逐层核对。整函数模板比较参数、结果、状态、副作用和边界。代码块模板比较输入输出、活跃值、flags、访存上界和所有出口。amd64 指令映射核对源操作数、父规则和前置条件。已有 arm64 函数直接检查区域语义与 ISA。检索命中、契约成立和实际应用分别登记。每个候选由已采用的较高层资源拥有对应源行，较低层的重叠查找结果关联拥有者并记作已覆盖。近似命中和待核对前提保留在检查结果及候选计划。
 
+正式 `inspect` 的可执行指令映射按物理源行登记。同一行的分号分隔指令或宏展开包含多条指令时，该行的指令检索仅作参考，改用完整区域契约或模型补写。`increment-u32` 还须依据与源码摘要一致的完整函数 CFG 核对指令顺序。遇到前缀如 `LOCK`，或 CFG 缺失及存在缺口时，只保留本规则的语料参考。批量语料扫描仍按扩展后的指令分别统计。
+
+用 `plan9_replay.py --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" regions --inspection "$INSPECTION"` 查看本轮 `inspect` 的代表区域队列。将 `automatic_regions.stage4_handoff` 和人工核对的区域一起纳入[向量候选对账](plan9-replay-and-delivery.md#向量候选对账)。针对整函数回退后仍可独立替换的区域，保留原 `function_id`、`region_id`、源行或 CFG 块及目标 ISA。分别标明已证明的局部语义和待核对的宿主边界。
+
 把 `inspect` 结果及语义文件摘要交给 `plan`。定位检索资源尚未覆盖的源码范围，在 `model_gaps` 记录。按候选分工将这些语义落实到 Go 或 arm64 汇编，保留所有可达路径、状态更新和退出语义。协同方案明确状态的所有者、汇编安全退出点、提交的输入和输出进度、Go 续跑入口及内部 ABI。证据用同代 `resource_use` 对应到实际 Go 或汇编位置。跨 TEXT 的独立诊断可以用 `plan9_blocks.py match --follow-direct`，对已核对的函数重复传入 `--regions`。按函数与区域 ID 汇总区域匹配数及可复用区域数，重叠的优化方案仍沿用同一区域 ID。
 
 对已匹配的首差扫描、索引查表、反向双字节查找、有符号 int32 最大值或可打印 ASCII 校验，用 `candidate` 生成独立的 Linux/arm64 辅助函数。传入已确认的目标特性、锁定的 Go、已核对的区域和实际项目汇编参数。需要 WORD 时沿用阶段 3 的授权和编码器：
@@ -108,7 +112,8 @@ python3 -B "$SKILL_DIR/scripts/plan9_block_facts.py" \
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" candidate \
   --phase 4 --cfg "$WORK_DIR/asm_graph/cfg.json" --source-function "$CFG_FUNCTION_ID" \
-  --regions "$REGION_RECORD" --region "$REGION_ID" --feature sve \
+  --regions "$REGION_RECORD" --region "$REGION_ID" --template-id "$TEMPLATE_ID" \
+  --feature sve --encoding auto \
   --package "$PACKAGE" --function "$HELPER" --go "$PROJECT_GO" --go-version "$PROJECT_GO_VERSION" \
   --build-cwd "$PACKAGE_DIR" --scope "$WORD_SCOPE" --decisions "$DECISIONS" \
   --encoder "$ENCODER" --resource-plan "$RESOURCE_PLAN" --output "$WORK_DIR/build/$CANDIDATE_ID"

@@ -106,6 +106,22 @@ def scoped_instructions(parsed, scope):
     return {**parsed, **instructions} if scope["gaps"] else instructions
 
 
+def source_line_rules(instructions, blocks, complete_order):
+    """Qualify line-based replacement using the snapshot's full instruction order."""
+    expanded = [entry for block in blocks for entry in block["instructions"]]
+    counts = Counter(entry["line"] for entry in expanded)
+    ambiguous = {line for line, count in counts.items() if count > 1}
+    ambiguous.update(int(line) for line, text in instructions.items() if ";" in text)
+    increments = set()
+    if complete_order:
+        previous = None
+        for entry in expanded:
+            if previous not in {"LOCK", "REP", "REPN", "XACQUIRE", "XRELEASE"}:
+                increments.add(entry["line"])
+            previous = entry["text"].split()[0]
+    return ambiguous, increments
+
+
 def source_form(rule, corpus_id, positions, by_line):
     """Conservative executable subset. Conditions and bindings still require review."""
     position, *following = positions
@@ -355,6 +371,7 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
     selectors = context["region_queries"]
     semantics = request.get("semantics")
     old = previous.get("context", {}) if previous else {}
+    function = next((entry for entry in graph["functions"] if entry["id"] == source["id"]), None) if graph else None
     search_keys = {"query", "region_queries", "abi", "signature", "features", "cfg_gap"}
     same_source = all(old.get(key) == value for key, value in context.items() if key not in search_keys)
     if same_source:
@@ -366,7 +383,6 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
         scope = facts = discovery = None
         parsed = source_instructions(live.decode("utf-8"), source["symbol"])
         instructions = parsed
-        function = next((entry for entry in graph["functions"] if entry["id"] == source["id"]), None) if graph else None
         if function and graph["source_sha256"].get(source["file"]) == context["live_sha256"]:
             scope = trace_scope(graph, source["id"])
             discovery = discover_regions(graph, scope)
@@ -397,7 +413,11 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
     if same_features:
         mapping_results, rules = previous["mappings"], previous["executable_rules"]
     else:
-        mapping_results, rules = inspect_mappings(observation, block_catalog, corpus, mnemonics, features, go_version)
+        mapping_results, rules = inspect_mappings(
+            observation, block_catalog, corpus, mnemonics, features, go_version,
+            source_blocks=function["blocks"] if scope else (),
+            complete_order=scope is not None and not scope["functions"][0]["gaps"],
+        )
     current = read_semantics(workspace, semantics, context)
     if scope is None:
         require_reason({"reason": context["cfg_gap"]})
@@ -439,10 +459,16 @@ def inspect(workspace, spec_path, output):
     if not ids or len(set(ids)) != len(ids) or not set(ids) <= set(task["functions"]):
         raise WorkspaceError("Inspect one or more distinct functions owned by the task")
     spec["parent_tree"] = workspace.tree(spec["parent_tree"])
-    spec["features"] = sorted(set(spec.get("features", [])))
+    target_features = task_plan["build_context"].get("features")
+    spec["features"] = sorted(set(spec.get("features", target_features or [])))
+    if target_features is not None and set(spec["features"]) != set(target_features):
+        raise WorkspaceError("Regional inspection must use the planned target features")
+    build_cwd = workspace.path(workspace.repo / spec.get("build_cwd", "."))
+    if not build_cwd.is_relative_to(workspace.repo):
+        raise WorkspaceError("Inspect the actual build package inside the migration repository")
     spec["toolchain"], _, _, _ = templates.assembler_context(SimpleNamespace(
-        go=task_plan["build_context"]["go"], build_cwd=workspace.repo,
-        asmflag=task_plan["build_context"].get("asmflags", []),
+        go=task_plan["build_context"]["go"], build_cwd=build_cwd,
+        asmflag=spec.get("asmflags", task_plan["build_context"].get("asmflags", [])),
     ))
     version = re.search(r"\bgo(\d+\.\d+(?:\.\d+)?(?:rc\d+|beta\d+)?)\b", spec["toolchain"]["version"])
     requested = str(spec["go_version"]).removeprefix("go")
@@ -522,18 +548,23 @@ def catalog_identity():
         "scripts/plan9_migration_handoff.py",
         "scripts/plan9_last_byte_proof.py", "scripts/plan9_printable_proof.py", "scripts/plan9_signed_max_proof.py",
         "scripts/plan9_word_prefix_proof.py",
-        "scripts/plan9_candidate.py",
+        "scripts/plan9_candidate.py", "scripts/plan9_regional.py",
     ))
     return {path.relative_to(SKILL).as_posix(): sha256_file(path) for path in sorted(paths)}
 
 
-def inspect_mappings(observation, catalog, corpus, index, features, version):
+def inspect_mappings(observation, catalog, corpus, index, features, version, *,
+                     source_blocks=None, complete_order=False):
     from plan9_templates import go_version
     from query_plan9_mapping import lookup_result, query_mnemonic
 
     if observation["goarch"] != "amd64":
         return [], []
     instructions = observation["instructions"]
+    # Corpus statistics pass individual expanded instructions keyed by ordinal.
+    # Candidate plans own physical source lines and cannot adopt a partial line.
+    ambiguous, increments = (source_line_rules(instructions, source_blocks, complete_order)
+                             if source_blocks is not None else (set(), None))
     parents = {row["id"]: row["parent_id"] for row in corpus}
     forms = {}
     positions = {}
@@ -564,6 +595,10 @@ def inspect_mappings(observation, catalog, corpus, index, features, version):
         for index, line in enumerate(lines):
             for identifier in sorted(rule_corpus.intersection(positions[line])):
                 source_lines = lines[index:index + 2] if rule == "branch-signed-greater" else [line]
+                if ambiguous.intersection(source_lines):
+                    continue
+                if rule == "increment-u32" and increments is not None and line not in increments:
+                    continue
                 if source_form(rule, identifier, source_lines, instructions):
                     rules.append({"id": rule, "corpus_id": identifier, "source_lines": source_lines,
                                   "source_forms": source_forms(source_lines, observation)})
@@ -822,6 +857,7 @@ def planned_uses(plan):
 
 
 def freeze_plan(workspace, spec_path):
+    from plan9_regional import check_plan
     from plan9_tasks import require_active_plan
 
     spec = read_json(workspace.path(spec_path))
@@ -888,6 +924,11 @@ def freeze_plan(workspace, spec_path):
                     if entry["status"] == "use" and entry.get("region_id") == generation.get("region")]
         if not generation.get("region") or len(matching) != 1 or generation.get("source_function") != matching[0][0]:
             raise WorkspaceError("Bind the helper to its single reviewed source function and region")
+        if "template_id" in generation and generation["template_id"] != matching[0][1]["id"]:
+            raise WorkspaceError("Generator template differs from the adopted regional template")
+    regional = check_plan(spec, functions, generation, observed)
+    if regional is not None:
+        data["regional_sve"] = regional
     destination = f"asm_graph/resource-plans/{spec['candidate_id']}/{revision}.json"
     return {"status": "planned", "resource_plan": artifact(workspace, destination, data)}
 
@@ -901,6 +942,12 @@ def load_plan(workspace, path, *, current_catalog=False):
     inspection = read_json(verify_ref(workspace, plan["inspection"]))
     if current_catalog and inspection["catalog"] != catalog_identity():
         raise WorkspaceError("Resource catalog changed after inspection")
+    if "regional_sve" in plan:
+        from plan9_regional import check_plan
+
+        if plan["regional_sve"] != check_plan(plan, plan["functions"], plan["generation"],
+                                             {item["id"]: item for item in inspection["functions"]}):
+            raise WorkspaceError("Invalid sealed regional SVE identity")
     for item in inspection["functions"]:
         for key in ("facts", "semantics"):
             if item[key]:
@@ -941,7 +988,18 @@ def check_generation(path, mode, args, requested):
         modes.add("compose")
     if mode not in modes or any(generation.get(key) != value for key, value in requested.items()):
         raise WorkspaceError("Generation arguments differ from the approved resource plan")
+    if "regional_sve" in plan:
+        from plan9_templates import assembler_context
+
+        if "sve" not in (getattr(args, "feature", None) or []):
+            raise WorkspaceError("Specify the verified target SVE capability for regional generation")
+        context, _, _, _ = assembler_context(args)
+        fields = ("build_cwd", "asmflags", "goexperiment", "goarm64")
+        if any(context[key] != plan["toolchain"][key] for key in fields):
+            raise WorkspaceError("Use the inspected package and effective assembler settings for regional generation")
     if mode == "candidate":
+        if generation.get("template_id") and generation["template_id"] != getattr(args, "template_id", None):
+            raise WorkspaceError("Generation template differs from the approved regional template")
         if (generation["source_function"] != args.source_function or not plan["cfg"]
                 or verify_ref(workspace, plan["cfg"]) != Path(args.cfg).resolve()):
             raise WorkspaceError("Candidate source and CFG differ from the approved resource plan")
@@ -970,11 +1028,81 @@ def check_generation(path, mode, args, requested):
     return {"sha256": sha256_file(path)}
 
 
+GO_COMMENTS_AND_LITERALS = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S,
+)
+
+
+def go_declaration(content, symbol):
+    """Locate the body of a named, unambiguous Go declaration."""
+    masked = GO_COMMENTS_AND_LITERALS.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), content)
+    top_level = list(re.finditer(r"^(?:func|var|const|type|import|package)\b[^\S\n]*", masked, re.M))
+    name = re.compile(r"func\s+(?:\(([^\n()]*)\)\s+)?([^\W\d]\w*)\s*(?=[\[(])")
+    matches = []
+    for index, declaration in enumerate(top_level):
+        header = name.match(masked, declaration.start())
+        if not header:
+            continue
+        receiver, method = header.groups()
+        if receiver and "." in symbol:
+            names = receiver.partition("[")[0].split()
+            if not names:
+                continue
+            method = names[-1].lstrip("*") + "." + method
+        if method == symbol:
+            stop = top_level[index + 1].start() if index + 1 < len(top_level) else len(content)
+            matches.append((header, stop))
+    if len(matches) != 1:
+        raise WorkspaceError(f"Go function missing or ambiguous: {symbol}")
+    header, stop = matches[0]
+    level = 0
+    body = False
+    for token in re.finditer(r"\b(?:struct|interface)\s*\{|[(){}\[\]]", masked[header.end():stop]):
+        value = token[0]
+        if value.endswith(("{", "(", "[")):
+            if level == 0:
+                body = value == "{"
+            level += 1
+        else:
+            level -= 1
+            if level == 0 and body:
+                start = content.count("\n", 0, header.start()) + 1
+                end = header.end() + token.end()
+                last = content.find("\n", end)
+                return start, content[header.start():last if last >= 0 else stop].splitlines()
+    raise WorkspaceError(f"Go declaration has no verified function body: {symbol}")
+
+
+def go_body_has_code(text, target, entry):
+    first, last = target["first_line"], target["last_line"]
+    lines = text.splitlines()[first - 1:last]
+    if first == entry["first_line"]:
+        _, _, lines[0] = lines[0].partition("{")
+    return any(line.split("//", 1)[0].strip(" \t{}") for line in lines)
+
+
+def test_names(names):
+    return (isinstance(names, list) and bool(names) and all(isinstance(name, str)
+            and name.startswith("Test") for name in names) and len(names) == len(set(names)))
+
+
+def check_names(checks, kind, tests, candidate=None):
+    if not test_names(tests):
+        return False
+    selected = {name for check in checks if check["kind"] == kind
+                and (check.get("candidate_id"), check.get("revision")) == (candidate or (None, None))
+                for name in check["tests"]}
+    return set(tests) <= selected
+
+
 def verified_target(workspace, result, changes, target, *, model=False):
     if target["file"] not in changes:
         raise WorkspaceError("Locate the target in a changed file")
     blob = workspace.git_bytes("cat-file", "blob", f"{result}:{target['file']}")
-    text = blob.decode("utf-8")
+    return blob, target_snippet(blob.decode("utf-8"), target, model=model)
+
+
+def target_snippet(text, target, *, model=True):
     assembly = target["file"].endswith(".s")
     data = model and assembly and target.get("kind") == "data"
     start, lines = symbol_text(text, target["symbol"]) if assembly and not data else (1, text.splitlines())
@@ -991,7 +1119,7 @@ def verified_target(workspace, result, changes, target, *, model=False):
             raise WorkspaceError("A data target must locate the specified DATA or GLOBL symbol")
     if digest(snippet.encode()) != target.get("sha256"):
         raise WorkspaceError("Target range digest differs from its result tree")
-    return blob, snippet
+    return snippet
 
 
 def verify_used_resources(workspace, plan, plan_ref, use, result, manifest, *, verify_current_rules=True):
@@ -1003,6 +1131,15 @@ def verify_used_resources(workspace, plan, plan_ref, use, result, manifest, *, v
     if not changes <= set(plan["write_paths"]):
         raise WorkspaceError("Candidate writes outside the scheduled task: " + ", ".join(sorted(changes - set(plan["write_paths"]))))
     generation = plan["generation"]
+    if "regional_sve" in plan and verify_current_rules:
+        encoding = (manifest or {}).get("encoding") or {}
+        probe = encoding.get("probe") or {}
+        expected = {"word": "unsupported", "native": "supported"}.get(encoding.get("mode"))
+        checked_context = ("binary_sha256", "assembler_sha256", "build_cwd", "asmflags", "goexperiment", "goarm64")
+        if (not expected or probe.get("status") != expected or probe.get("control", {}).get("status") != "passed"
+                or not probe.get("required_forms") or (manifest or {}).get("validation", {}).get("assembly") != "passed"
+                or any(probe.get("go", {}).get(key) != plan["toolchain"][key] for key in checked_context)):
+            raise WorkspaceError("Regional SVE requires actual probe and assembly evidence for the inspected build")
     if generation["mode"] != "patch":
         if not manifest or (manifest.get("resource_plan") or {}).get("sha256") != plan_ref["sha256"]:
             raise WorkspaceError("Generator manifest was not produced under this plan")
@@ -1101,6 +1238,34 @@ def verify_used_resources(workspace, plan, plan_ref, use, result, manifest, *, v
     if gap_keys != {(item["id"], i) for item in plan["functions"] for i in range(len(item["model_gaps"]))}:
         raise WorkspaceError("Some model gaps have no actual disposition")
 
+    verify_implementation_evidence(workspace, plan, use, result)
+
+
+def verify_implementation_evidence(workspace, plan, use, result):
+    functions = {item["id"]: item for item in plan["functions"]}
+    seen = set()
+    for item in use.get("entries", []):
+        function = item["function_id"]
+        target = item["target"]
+        if function not in functions or function in seen or not go_implementation(target):
+            raise WorkspaceError("Each Go entry must identify one planned source function")
+        if not all(test_names(item.get(kind)) for kind in ("differential_tests", "dispatch_tests")):
+            raise WorkspaceError("A Go entry requires named differential and dispatch tests")
+        blob, _ = verified_target(workspace, result, {target["file"]}, target)
+        start, body = go_declaration(blob.decode("utf-8"), target["symbol"])
+        if target["first_line"] != start or target["last_line"] != start + len(body) - 1:
+            raise WorkspaceError("Record the complete Go entry declaration and body")
+        seen.add(function)
+    seen.clear()
+    for item in use.get("retained", []):
+        function, index = item["function_id"], item["index"]
+        if (function not in functions or type(index) is not int
+                or not 0 <= index < len(functions[function].get("retained", [])) or (function, index) in seen):
+            raise WorkspaceError("Retained implementation must identify one planned retained range")
+        target = item["target"]
+        verified_target(workspace, result, {target["file"]}, target)
+        seen.add((function, index))
+
 
 def check_record(workspace, spec, *, required=False):
     from plan9_tasks import active_plan
@@ -1136,6 +1301,9 @@ def check_record(workspace, spec, *, required=False):
     use = read_json(verify_ref(workspace, use_ref))
     manifest = read_json(workspace.path(spec["generator"]["manifest"])) if mode != "patch" else None
     verify_used_resources(workspace, plan, plan_ref, use, workspace.tree(spec["result_tree"]), manifest)
+    for item in use.get("entries", []):
+        if not set(item["differential_tests"]) <= set(spec["differential_tests"]):
+            raise WorkspaceError("Go entry differential tests must be archived with the candidate")
     return {"plan": plan_ref, "use": use_ref}
 
 
@@ -1150,6 +1318,9 @@ def verify_archive(workspace, archive, *, current=False):
         raise WorkspaceError("Archived resource plan belongs to a different candidate revision")
     manifest = read_json(verify_ref(workspace, archive["generator"]["manifest"])) if "generator" in archive else None
     verify_used_resources(workspace, plan, plan_ref, use, archive["result_tree"], manifest, verify_current_rules=current)
+    for item in use.get("entries", []):
+        if not set(item["differential_tests"]) <= set(archive["differential_tests"]):
+            raise WorkspaceError("Archived Go entry omits its differential tests")
     return plan
 
 
@@ -1169,10 +1340,195 @@ def executable_opcodes(instructions):
     return {line: opcode for line, opcode in opcodes.items() if opcode not in ASSEMBLY_METADATA}
 
 
-def full_assembly_report(workspace, task_plan, scope, rows, result_tree):
-    """Account for source instructions with live ARM64 assembly in the release tree."""
+def source_opcodes(workspace, task_plan, sources):
     from plan9_region_scope import function_scope
 
+    cfg_ref = task_plan.get("cfg")
+    graph = read_json(verify_ref(workspace, cfg_ref)) if cfg_ref else {}
+    graph_functions = {item["id"]: item for item in graph.get("functions", [])}
+    graph_digests = graph.get("source_sha256", {})
+    diagnostics = defaultdict(list)
+    for item in graph.get("diagnostics") or []:
+        diagnostics[item.get("file")].append(item)
+    files = {}
+    for identifier, source in sorted(sources.items()):
+        path, symbol = source["file"], source["symbol"]
+        if path not in files:
+            files[path] = workspace.git_bytes("cat-file", "blob", f"{task_plan['base_commit']}:{path}").decode("utf-8")
+        instructions = source_instructions(files[path], symbol)
+        if identifier in graph_functions and graph_digests.get(path) == source.get("source_sha256"):
+            instructions = scoped_instructions(instructions, function_scope(graph_functions[identifier], diagnostics[path]))
+        yield identifier, source["symbol"], executable_opcodes(instructions)
+
+
+def asm_symbol_name(symbol):
+    return symbol.removesuffix("(SB)").removesuffix("<ABI0>").lstrip("·")
+
+
+def arm64_assembly(target):
+    return target["file"].endswith("_arm64.s") and target.get("kind") != "data"
+
+
+def go_implementation(target):
+    path = target["file"]
+    return (path.endswith(".go") and not path.endswith(("_amd64.go", "_test.go"))
+            and target.get("kind") != "data")
+
+
+def final_target(original, final, target):
+    """Keep exact evidence in its original scope, allowing unique line shifts."""
+    expected = target_snippet(original, target)
+    if target["file"].endswith(".go") and target.get("symbol"):
+        start, lines = go_declaration(original, target["symbol"])
+        if not start <= target["first_line"] <= target["last_line"] < start + len(lines):
+            raise WorkspaceError("Original range is outside the Go declaration")
+    if original == final:
+        return target
+    if target["file"].endswith(".go") and target.get("symbol"):
+        start, lines = go_declaration(final, target["symbol"])
+    elif target["file"].endswith(".s") and target.get("kind") != "data":
+        start, lines = symbol_text(final, target["symbol"])
+    elif target["file"].endswith(".s") and target.get("symbol"):
+        # The archived data snippet already identifies the DATA/GLOBL symbol.
+        start, lines = 1, final.splitlines()
+    else:
+        # Without a declaration to anchor it, use the original position only.
+        target_snippet(final, target)
+        return target
+    needle = expected.split("\n")
+    matches = [start + i for i, line in enumerate(lines) if line == needle[0]
+               and lines[i:i + len(needle)] == needle]
+    if len(matches) != 1:
+        raise WorkspaceError("The archived range is missing or ambiguous in its final symbol")
+    return {**target, "first_line": matches[0], "last_line": matches[0] + len(needle) - 1}
+
+
+def placement_records(row):
+    for lines, target in assembly_placements(row):
+        yield lines, target, "implementation" if lines else "integration"
+    retained = {item["index"]: item["target"] for item in row.get("retained_work", [])}
+    for index, item in enumerate(row.get("retained", [])):
+        yield item["source_lines"], retained.get(index), "retained"
+
+
+def implementation_coverage(workspace, task_plan, scope, rows, result_tree, checks=(), dispositions=()):
+    if result_tree is None:
+        raise WorkspaceError("Implementation coverage requires the final result tree")
+    sources = {item["id"]: item for item in task_plan["functions"] if item["id"] in scope}
+    by_function = defaultdict(list)
+    for row in rows:
+        if row["status"] == "selected":
+            by_function[row["function_id"]].append(row)
+    retained = {item["function_id"]: item for item in dispositions if item["status"] == "retained"}
+
+    retained_scope = {(item["path"], asm_symbol_name(item["symbol"])) for check in checks
+                      if check["kind"] == "coverage" and not ({"candidate_id", "revision"} & check.keys())
+                      for item in check.get("scope", [])}
+    blobs = {}
+
+    def file_text(tree, path):
+        key = (tree, path)
+        if key not in blobs:
+            try:
+                blobs[key] = workspace.git_bytes("cat-file", "blob", f"{tree}:{path}").decode("utf-8")
+            except (WorkspaceError, UnicodeDecodeError):
+                blobs[key] = None
+        if blobs[key] is None:
+            raise WorkspaceError(f"Unable to read source at {tree}:{path}")
+        return blobs[key]
+
+    report = []
+    for function, symbol, code in source_opcodes(workspace, task_plan, sources):
+        issues, targets = [], []
+        covered = set()
+        has_body = False
+
+        def resolve(tree, target, lines, role, candidate=(None, None)):
+            identity = {"candidate_id": candidate[0], "revision": candidate[1],
+                        "source_lines": sorted(lines), "role": role}
+            try:
+                path = target["file"]
+                placed = final_target(file_text(tree, path), file_text(result_tree, path), target)
+            except (WorkspaceError, KeyError, TypeError):
+                issues.append({**identity, "code": "target_not_in_final_tree", "target": target})
+                return None
+            position = {"archived_target": target} if placed != target else {}
+            targets.append({**identity, "target": placed, **position})
+            return placed
+
+        for row in by_function[function]:
+            tree = row["result_tree"]
+            candidate = row["candidate_id"], row["revision"]
+            entry = None
+            for item in row.get("entries", []):
+                placed = resolve(tree, item["target"], [], "entry", candidate)
+                if (placed and go_implementation(placed)
+                        and check_names(checks, "differential", item.get("differential_tests"), candidate)
+                        and check_names(checks, "dispatch", item.get("dispatch_tests"), candidate)):
+                    entry = placed
+                else:
+                    issues.append({"code": "unverified_entry", "candidate_id": candidate[0],
+                                   "revision": candidate[1]})
+            placements = list(placement_records(row))
+            if entry is None and any(target and go_implementation(target)
+                                     for _, target, _ in placements):
+                issues.append({"code": "missing_entry", "candidate_id": candidate[0], "revision": candidate[1]})
+            for lines, target, role in placements:
+                if not target:
+                    if lines:
+                        issues.append({"code": "missing_target", "candidate_id": candidate[0],
+                                       "revision": candidate[1], "source_lines": sorted(lines)})
+                    continue
+                placed = resolve(tree, target, lines, role, candidate)
+                if not lines or placed is None:
+                    continue
+                if arm64_assembly(placed):
+                    ops = executable_opcodes(source_instructions(file_text(result_tree, placed["file"]), placed["symbol"]))
+                    if any(placed["first_line"] <= line <= placed["last_line"] for line in ops):
+                        covered.update(lines)
+                        has_body |= bool(set(ops.values()) - FORWARDING_OPS)
+                elif go_implementation(placed):
+                    if (entry and (placed["file"], placed.get("symbol")) == (entry["file"], entry["symbol"])
+                            and entry["first_line"] <= placed["first_line"] <= placed["last_line"] <= entry["last_line"]
+                            and go_body_has_code(file_text(result_tree, placed["file"]), placed, entry)):
+                        covered.update(lines)
+                        has_body = True
+        if function in retained:
+            item = retained[function]
+            proof = item.get("target")
+            if proof and check_names(checks, "fallback", item.get("fallback_tests")):
+                placed = resolve(result_tree, proof, code, "retained")
+                if placed and arm64_assembly(placed):
+                    location = placed["file"], asm_symbol_name(placed["symbol"])
+                    if location in retained_scope:
+                        ops = executable_opcodes(source_instructions(file_text(result_tree, placed["file"]), placed["symbol"]))
+                        if any(placed["first_line"] <= line <= placed["last_line"] for line in ops):
+                            covered.update(code)
+                            has_body = bool(set(ops.values()) - FORWARDING_OPS)
+                    else:
+                        issues.append({"code": "missing_retained_coverage", "target": placed})
+                elif placed and go_implementation(placed) and placed.get("symbol"):
+                    text = file_text(result_tree, placed["file"])
+                    start, body = go_declaration(text, placed["symbol"])
+                    entry = {"first_line": start, "last_line": start + len(body) - 1}
+                    if go_body_has_code(text, placed, entry):
+                        covered.update(code)
+                        has_body = True
+            else:
+                issues.append({"code": "missing_fallback_evidence"})
+        missing = sorted(set(code) - covered)
+        substantive = bool(set(code.values()) - FORWARDING_OPS)
+        if not missing and (not (covered & code.keys()) or (substantive and not has_body)):
+            issues.append({"code": "missing_implementation_body"})
+        report.append({"function_id": function, "symbol": symbol,
+                       "status": "partial" if missing or issues else "complete",
+                       "source_instruction_count": len(code), "uncovered_source_lines": missing,
+                       "issues": issues, "targets": targets})
+    return report
+
+
+def full_assembly_report(workspace, task_plan, scope, rows, result_tree, *, coverage=None):
+    """Account for source instructions with live ARM64 assembly in the release tree."""
     if result_tree is None:
         raise WorkspaceError("Full assembly coverage requires the final result tree")
     sources = {item["id"]: item for item in task_plan["functions"]
@@ -1185,9 +1541,12 @@ def full_assembly_report(workspace, task_plan, scope, rows, result_tree):
         identifier = row["function_id"]
         if row["status"] != "selected" or identifier not in sources:
             continue
-        for lines, target in assembly_placements(row):
-            if (not lines or not target or not target["file"].endswith("_arm64.s")
-                    or target.get("kind") == "data"):
+        placements = assembly_placements(row)
+        if coverage is not None:
+            placements = ((item["source_lines"], item["target"]) for item in coverage[identifier]
+                          if (item["candidate_id"], item["revision"]) == (row["candidate_id"], row["revision"]))
+        for lines, target in placements:
+            if not lines or not target or not arm64_assembly(target):
                 continue
             path, symbol = target["file"], target["symbol"]
             location = path, symbol, target["first_line"], target["last_line"], target["sha256"]
@@ -1206,23 +1565,8 @@ def full_assembly_report(workspace, task_plan, scope, rows, result_tree):
                 if substantive:
                     has_body.add(identifier)
 
-    cfg_ref = task_plan.get("cfg")
-    graph = read_json(verify_ref(workspace, cfg_ref)) if cfg_ref else {}
-    graph_functions = {item["id"]: item for item in graph.get("functions", [])}
-    graph_digests = graph.get("source_sha256", {})
-    diagnostics = defaultdict(list)
-    for item in graph.get("diagnostics") or []:
-        diagnostics[item.get("file")].append(item)
-    files = {}
     report = []
-    for identifier, source in sorted(sources.items()):
-        path, symbol = source["file"], source["symbol"]
-        if path not in files:
-            files[path] = workspace.git_bytes("cat-file", "blob", f"{task_plan['base_commit']}:{path}").decode("utf-8")
-        instructions = source_instructions(files[path], symbol)
-        if identifier in graph_functions and graph_digests.get(path) == source.get("source_sha256"):
-            instructions = scoped_instructions(instructions, function_scope(graph_functions[identifier], diagnostics[path]))
-        code = executable_opcodes(instructions)
+    for identifier, symbol, code in source_opcodes(workspace, task_plan, sources):
         lines = set(code)
         missing = sorted(lines - implemented[identifier])
         complete_body = identifier in has_body or not (set(code.values()) - FORWARDING_OPS)
@@ -1237,6 +1581,7 @@ def full_assembly_report(workspace, task_plan, scope, rows, result_tree):
 
 def delivery_resources(workspace, selection, archives, *, required=False, active=None, result_tree=None):
     """Reconcile planned and actually integrated resources for the release tree."""
+    from plan9_regional import delivery_review
     from plan9_tasks import active_plan, plan_lineage, task_contract
 
     key = lambda item: (item["candidate_id"], item["revision"])
@@ -1270,6 +1615,7 @@ def delivery_resources(workspace, selection, archives, *, required=False, active
         dispositions[function_id] = item
     applied = set()
     rows = []
+    regional_rows = {}
     for pair, archive in archives.items():
         plan = verify_archive(workspace, archive, current=True)
         entry, _ = archived_plans[pair]
@@ -1308,16 +1654,35 @@ def delivery_resources(workspace, selection, archives, *, required=False, active
                          "failure": prior.get("failure_log") if prior else None,
                          "resources": function["resources"], "planned_gaps": function["model_gaps"],
                          "retained": function.get("retained", []), "covered_lookups": function.get("covered_lookups", []),
-                         "actual_use": use, "model_work": model})
+                         "actual_use": use, "model_work": model,
+                         "result_tree": prior["result_tree"] if archive else None,
+                         "entries": [item for item in (actual or {}).get("entries", [])
+                                     if item["function_id"] == function["id"]],
+                         "retained_work": [item for item in (actual or {}).get("retained", [])
+                                           if item["function_id"] == function["id"]]})
+            if (plan.get("regional_sve") or {}).get("function_id") == function["id"]:
+                rows[-1]["regional_sve"] = plan["regional_sve"]
+                regional_rows[pair] = (plan, prior, rows[-1], disposition)
     scope = {function for task in task_plan["tasks"] for function in task["functions"]}
     if (applied & dispositions.keys() or not dispositions.keys() <= scope
             or scope - applied - dispositions.keys()):
         raise WorkspaceError("Account for all scheduled source functions in the selected candidates or function dispositions")
     incomplete = (any(item["status"] != "retained" for item in dispositions.values())
-                  or any(item["status"] == "unverified" for item in excluded.values()))
-    report = {"task_plan": task_plan_ref, "candidates": rows, "function_dispositions": list(dispositions.values())}
+                  or any(item["status"] == "unverified" for pair, item in excluded.items()
+                         if pair not in regional_rows or not task_plan.get("regional_review_version")))
+    functions = implementation_coverage(workspace, task_plan, scope, rows, result_tree,
+                                        selection.get("required_checks", []), dispositions.values())
+    incomplete = incomplete or any(item["status"] != "complete" for item in functions)
+    report = {"task_plan": task_plan_ref, "candidates": rows, "function_dispositions": list(dispositions.values()),
+              "implementation_coverage": functions}
+    if task_plan.get("regional_review_version") or selection.get("vector_reviews"):
+        regional = delivery_review(workspace, selection, task_plan_ref, task_plan, lineage, scope,
+                                   regional_rows, functions)
+        report["regional_sve"] = regional
+        incomplete = incomplete or any("next_stage" in item for item in regional)
     if task_plan.get("full_assembly"):
-        assembly = full_assembly_report(workspace, task_plan, scope, rows, result_tree)
+        placements = {item["function_id"]: item["targets"] for item in functions}
+        assembly = full_assembly_report(workspace, task_plan, scope, rows, result_tree, coverage=placements)
         report["assembly_coverage"] = assembly
         incomplete = incomplete or any(item["status"] != "complete" for item in assembly)
     return {**report, "completion": "partial" if incomplete else "complete"}
@@ -1328,6 +1693,58 @@ def render_summary(report):
     lines = ["## 八、逐函数资源使用与候选历史", ""]
     if report.get("completion") == "partial":
         lines.extend(["本轮迁移仍有验证或交付缺口。以下列出拟交付范围和候选核对结果，实际交付状态见验证记录。", ""])
+    if "regional_sve" in report:
+        statuses = {"reviewed": "已复查", "review_missing": "待复查", "not_generated": "未生成",
+                    "generation_failed": "生成失败", "unmeasured": "未测量", "unverified": "待接入或验证",
+                    "tested_not_selected": "已测未采用", "not_applicable": "不适用",
+                    "selected": "已选入提案", "withdrawn": "已撤回"}
+        lines.extend(["### 局部 SVE 候选对账", ""])
+        for item in report["regional_sve"]:
+            location = f"`{item['function_id']}`"
+            if item.get("region_id"):
+                location += f" · 区域 `{item['region_id']}`"
+            if item.get("candidate_id"):
+                location += f" · {item['candidate_id']} / {item['revision']}"
+            evidence = f" · `{item['evidence']['path']}`" if item.get("evidence") else ""
+            reason = f" · {item['reason']}" if item.get("reason") else ""
+            next_stage = f" · 返回阶段 {item['next_stage']}" if "next_stage" in item else ""
+            lines.append(f"- {location} · {statuses[item['status']]}{reason}{evidence}{next_stage}")
+        lines.append("")
+    final_locations = {}
+    if "implementation_coverage" in report:
+        labels = {
+            "target_not_in_final_tree": "最终树缺少原落点，或存在多处匹配",
+            "missing_target": "源范围缺少实现落点",
+            "unverified_entry": "Go 入口缺少有效落点、差分或分发检查",
+            "missing_entry": "Go 实现范围未绑定有效入口",
+            "missing_fallback_evidence": "保留实现缺少落点或回退检查",
+            "missing_retained_coverage": "保留汇编缺少覆盖检查",
+            "missing_implementation_body": "缺少实际实现主体",
+        }
+        lines.extend(["### 最终交付树逐函数对账", "",
+                      "以下为源码结构和验证计划对账，阶段 5 实际执行结果见验收记录。", ""])
+        for item in report["implementation_coverage"]:
+            missing = ", ".join(map(str, item["uncovered_source_lines"])) or "无"
+            lines.append(f"- `{item['function_id']}` · {item['status']} · 未覆盖源行 {missing}")
+            for placement in item["targets"]:
+                target = placement["target"]
+                archived = placement.get("archived_target", target)
+                final_locations[(item["function_id"], placement["candidate_id"], placement["revision"],
+                                 digest(json.dumps(archived, sort_keys=True).encode()))] = target
+                source = ", ".join(map(str, placement["source_lines"])) or "无"
+                candidate = (f" · {placement['candidate_id']} / {placement['revision']}"
+                             if placement["candidate_id"] else "")
+                location = f"`{target['file']}` {target.get('symbol', '')}".rstrip()
+                shift = f" · 原位置第 {archived['first_line']}–{archived['last_line']} 行" if archived != target else ""
+                lines.append(f"  - {placement['role']}{candidate} · 源行 {source} · {location} "
+                             f"第 {target['first_line']}–{target['last_line']} 行{shift}")
+            for issue in item["issues"]:
+                subject = issue.get("target", {}).get("file")
+                candidate = (f" · {issue['candidate_id']} / {issue['revision']}"
+                             if issue.get("candidate_id") else "")
+                lines.append(f"  - {labels.get(issue['code'], issue['code'])}{candidate}"
+                             + (f" · `{subject}`" if subject else ""))
+        lines.append("")
     if "assembly_coverage" in report:
         lines.extend(["### ARM64 汇编实现对账", ""])
         for item in report["assembly_coverage"]:
@@ -1376,18 +1793,28 @@ def render_summary(report):
             lower = ", ".join(f"`{identifier}`" for identifier in item_coverage["ids"])
             lines.append(f"- {categories[item_coverage['category']]} {lower} · 源行 {checked_lines} "
                          f"· 由{categories[owner['category']]} `{owner['id']}` 覆盖")
+        def final_position(target):
+            return final_locations.get((item["function_id"], item["candidate_id"], item["revision"],
+                                        digest(json.dumps(target, sort_keys=True).encode())))
+
         for record in item["actual_use"]:
             target = record["target"]
+            confirmed = final_position(target)
+            label = "最终树实际应用" if confirmed else "候选归档应用"
+            target = confirmed or target
             key = (record["id"], record.get("source_lines", []))
             rule = next((entry.get("block_id") for entry in item["resources"][record["category"]]
                          if (entry.get("id"), entry.get("source_lines", [])) == key and entry["status"] == "use"), None)
             named = f"`{record['id']}`" + (f" / `{rule}`" if rule else "")
-            lines.append(f"- 实际应用 {named} · `{target['file']}` "
+            lines.append(f"- {label} {named} · `{target['file']}` "
                          f"{target['symbol']} 第 {target['first_line']}–{target['last_line']} 行")
         for record in item["model_work"]:
             planned = item["planned_gaps"][record["index"]]
             source = ", ".join(map(str, planned["source_lines"])) or planned.get("integration", "")
             target = record.get("target")
+            confirmed = final_position(target) if target else None
+            label = "最终树模型补写" if confirmed else "候选归档模型记录"
+            target = confirmed or target
             destination = target["file"] if target else record.get("disposition", "")
             if target and "first_line" in target:
                 if target.get("symbol"):
@@ -1395,7 +1822,7 @@ def render_summary(report):
                 destination += f" 第 {target['first_line']}–{target['last_line']} 行"
             references = ", ".join(f"`{value}`" for value in record.get("mapping_references", []))
             guidance = f" · 参考语料 {references}" if references else ""
-            lines.append(f"- 模型补写 · {source} · {destination}{guidance} · {record['reason']}")
+            lines.append(f"- {label} · {source} · {destination}{guidance} · {record['reason']}")
         lines.append("")
     for item in report["function_dispositions"]:
         lines.append(f"- `{item['function_id']}` · {item['status']} · {item['reason']}")

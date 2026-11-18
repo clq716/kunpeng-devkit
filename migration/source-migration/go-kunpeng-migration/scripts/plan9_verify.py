@@ -19,6 +19,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
+from plan9_resources import asm_symbol_name as symbol_name
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
 
 
@@ -196,10 +197,6 @@ def test_results(log, tests):
     return results, package_outcome == "pass" and all(result == "pass" for result in results.values())
 
 
-def symbol_name(symbol):
-    return symbol.removesuffix("(SB)").removesuffix("<ABI0>").lstrip("·")
-
-
 def scope_key(item):
     path, symbol, variant = (item.get(key) for key in ("path", "symbol", "variant"))
     if any(not isinstance(value, str) or not value.strip() for value in (path, symbol, variant)):
@@ -228,15 +225,22 @@ def check_coverage_scope(ws, proposal, checks, checkout):
             symbol_text(local_path(checkout, target["path"]).read_text(encoding="utf-8"), target["symbol"])
         key = (item.get("candidate_id"), item.get("revision"))
         scopes.setdefault(key, set()).update((path, symbol) for path, symbol, _ in keys)
-    for row in proposal.get("resource_usage", {}).get("candidates", []):
-        if row["status"] != "selected":
-            continue
-        key = (row["candidate_id"], row["revision"])
-        for item in row["actual_use"] + row["model_work"]:
-            target = item.get("target")
-            if target and target["file"].endswith(".s") and target.get("kind") != "data":
-                if (target["file"], symbol_name(target["symbol"])) not in scopes.get(key, set()):
-                    raise WorkspaceError("Coverage scope omits a delivered assembly symbol: " + target["symbol"])
+    usage = proposal.get("resource_usage", {})
+    if "implementation_coverage" in usage:
+        placements = [placement for function in usage["implementation_coverage"]
+                      for placement in function["targets"]
+                      if placement["candidate_id"] is not None or function["status"] == "complete"]
+    else:
+        placements = [{**record, "candidate_id": row["candidate_id"], "revision": row["revision"]}
+                      for row in usage.get("candidates", []) if row["status"] == "selected"
+                      for record in row["actual_use"] + row["model_work"]]
+    for item in placements:
+        target = item.get("target")
+        if target and target["file"].endswith(".s") and target.get("kind") != "data":
+            key = item["candidate_id"], item["revision"]
+            if (target["file"], symbol_name(target["symbol"])) not in scopes.get(key, set()):
+                raise WorkspaceError("Coverage scope omits a delivered assembly symbol: " + target["symbol"])
+
 
 
 def coverage_summary(summary, required, evidence):
@@ -266,11 +270,13 @@ def coverage_summary(summary, required, evidence):
     return {"variants": len(observed), "branch_outcomes": sum(len(item["hit"]) for item in functions)}
 
 
-def benchmark_samples(path, name):
+def benchmark_samples(path, name, *, only=False):
     samples = []
     for line in path.read_text(encoding="utf-8").splitlines():
         parts = line.split()
         if not parts or parts[0] != name:
+            if only and parts and parts[0].startswith("Benchmark"):
+                raise WorkspaceError("Unexpected benchmark in same-entry samples: " + parts[0])
             continue
         if len(parts) < 4 or not parts[1].isdigit() or int(parts[1]) <= 0 or len(parts) % 2:
             raise WorkspaceError("Malformed benchmark sample: " + line)
@@ -331,7 +337,9 @@ def performance_summary(summary, evidence):
             if "benchstat" in item or "samples" in baseline:
                 raise WorkspaceError("Absolute measurements must only report candidate samples")
             row["reason"] = baseline["reason"]
-        elif mode in {"original_arm64", "arm64_scalar"}:
+        elif mode in {"original_arm64", "arm64_scalar", "same_entry"}:
+            if mode == "same_entry" and "same_entry" not in summary:
+                raise WorkspaceError("Same-entry samples require a structured comparison receipt")
             if not isinstance(baseline.get("identity"), str) or not baseline["identity"].strip():
                 raise WorkspaceError("Record the measured arm64 baseline identity")
             before = evidence(baseline["samples"])
@@ -360,7 +368,181 @@ def performance_summary(summary, evidence):
     return {"measurements": results}
 
 
-def driver_summary(ws, required, details, result, directory):
+ENTRY_MODES = ("baseline", "candidate")
+ENTRY_EVENT = "PLAN9_ENTRY "
+
+
+def entry_spec(workspace, reference):
+    spec = read_json(verify_ref(workspace, reference))
+    if (spec.get("schema_version") != 1
+            or type(spec.get("revision")) is not int or spec["revision"] < 1
+            or any(not isinstance(spec.get(key), str) or not spec[key].strip()
+                   for key in ("check_id", "candidate_id", "result_tree", "entry", "function_id"))
+            or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", spec.get("switch_env", ""))):
+        raise WorkspaceError("Invalid same-entry comparison identity")
+    workloads = spec["workloads"]
+    if not isinstance(workloads, list) or not workloads:
+        raise WorkspaceError("Freeze at least one workload for same-entry comparison")
+    names = set()
+    compares_routes = False
+    for workload in workloads:
+        name = workload["id"]
+        if (not isinstance(name, str) or not ID.fullmatch(name) or name in names
+                or type(workload["work_per_op"]) is not int or workload["work_per_op"] <= 0
+                or any(not isinstance(workload[key], str) or not workload[key].strip()
+                       for key in ("unit", "conditions", "selector", "benchmark"))
+                or not re.fullmatch(r"Benchmark\S+", workload["benchmark"])):
+            raise WorkspaceError("Invalid or repeated frozen workload: " + name)
+        names.add(name)
+        verify_ref(workspace, workload["input"])
+        modes = workload["modes"]
+        if set(modes) != set(ENTRY_MODES):
+            raise WorkspaceError("Each workload needs baseline and candidate modes")
+        for mode in modes.values():
+            if (not isinstance(mode["value"], str) or "\0" in mode["value"]
+                    or not isinstance(mode["route"], str) or not mode["route"].strip()
+                    or not isinstance(mode["test"], str) or not re.fullmatch(r"Test\w+(?:/[^\s/]+)*", mode["test"])):
+                raise WorkspaceError("Each mode needs its selector value, expected route and named Go test")
+        if modes["baseline"]["value"] == modes["candidate"]["value"]:
+            raise WorkspaceError("A same-entry comparison needs two distinct selector settings")
+        compares_routes |= modes["baseline"]["route"] != modes["candidate"]["route"]
+    if not compares_routes:
+        raise WorkspaceError("At least one workload must exercise different dispatched paths")
+    return spec
+
+
+def activation_event(path, spec, workload, mode):
+    name = mode["test"]
+    if not test_results(path, [name])[1]:
+        raise WorkspaceError("Required activation test did not pass: " + name)
+    expected = {"entry": spec["entry"], "workload": workload["id"],
+                "input_sha256": workload["input"]["sha256"], "unit": workload["unit"],
+                "work_per_op": workload["work_per_op"], "route": mode["route"]}
+    events = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and item.get("Test") == name:
+            message = item.get("Output", "").strip()
+            if message.startswith(ENTRY_EVENT):
+                events.append(json.loads(message[len(ENTRY_EVENT):]))
+    if (len(events) != 1 or not isinstance(events[0], dict)
+            or any(events[0].get(field) != value for field, value in expected.items())
+            or type(events[0].get("calls")) is not int or events[0]["calls"] <= 0):
+        raise WorkspaceError("Activation evidence does not match the frozen entry, workload and route: " + name)
+    return events[0]
+
+
+def checked_same_entry(workspace, summary, evidence, *, binary=None, result_tree=None, go_sha256=None, expected=None):
+    receipt = summary["same_entry"]
+    spec = entry_spec(workspace, receipt["spec"])
+    keys = ("check_id", "candidate_id", "revision", "result_tree", "entry", "function_id", "region_id", "template_id")
+    if any(summary.get(key) != spec.get(key) for key in keys):
+        raise WorkspaceError("Same-entry receipt differs from its frozen comparison spec")
+    if result_tree is not None and spec["result_tree"] != result_tree:
+        raise WorkspaceError("Same-entry comparison used a different source tree")
+    if expected and any(spec.get(key) != value for key, value in expected.items()):
+        raise WorkspaceError("Same-entry comparison does not match the regional plan")
+    recorded_binary = receipt["binary"]
+    binary_path = verify_ref(workspace, recorded_binary)
+    if (not arm64_binary(binary_path) or recorded_binary["sha256"] != summary["binary_sha256"]
+            or (binary is not None and recorded_binary != binary)):
+        raise WorkspaceError("Same-entry comparison used a different or non-arm64 binary")
+    if (any(not re.fullmatch(r"[0-9a-f]{64}", receipt.get(key, "")) for key in ("go_sha256", "benchstat_sha256"))
+            or (go_sha256 is not None and receipt["go_sha256"] != go_sha256)):
+        raise WorkspaceError("Same-entry comparison does not match the pinned Go and benchstat tools")
+    if (receipt["host"].get("system") != "Linux" or receipt["host"].get("machine") not in ("aarch64", "arm64")
+            or not receipt["host"].get("node") or not receipt["host"].get("release")):
+        raise WorkspaceError("Same-entry comparison requires a native Linux/arm64 host identity")
+    measurements = summary["measurements"]
+    runs = receipt["workloads"]
+    if len(spec["workloads"]) != len(measurements) or len(measurements) != len(runs):
+        raise WorkspaceError("Missing same-entry workload measurements")
+    parsed = []
+    for workload, measured, run in zip(spec["workloads"], measurements, runs):
+        modes = workload["modes"]
+        name = workload["benchmark"]
+        if (run["id"] != workload["id"] or measured["entry"] != spec["entry"]
+                or measured["conditions"] != workload["conditions"] or measured["benchmark"] != name
+                or measured["baseline"]["kind"] != "same_entry"
+                or measured["baseline"]["identity"] != modes["baseline"]["route"]):
+            raise WorkspaceError("Same-entry measurement differs from its frozen workload: " + workload["id"])
+        activations = run["activation"]
+        if set(activations) != set(ENTRY_MODES):
+            raise WorkspaceError("Missing named activation for " + workload["id"])
+        for label in ENTRY_MODES:
+            activation_event(evidence(activations[label]), spec, workload, modes[label])
+        count = len(run["rounds"])
+        if count < 20 or count % 2:
+            raise WorkspaceError("Each mode requires at least ten independent sample processes")
+        artifacts = set(activations.values())
+        groups = {label: [] for label in ENTRY_MODES}
+        for number, sample in enumerate(run["rounds"]):
+            order = ENTRY_MODES if (number // 2) % 2 == 0 else ENTRY_MODES[::-1]
+            label = order[number % 2]
+            if sample["round"] != number // 2 + 1 or sample["mode"] != label or sample["artifact"] in artifacts:
+                raise WorkspaceError("Same-entry sample processes are not distinct and interleaved")
+            artifacts.add(sample["artifact"])
+            values = benchmark_samples(evidence(sample["artifact"]), name, only=True)
+            if len(values) != 1 or values[0] <= 0:
+                raise WorkspaceError("Expected exactly one positive timing per process")
+            groups[label].extend(values)
+        for label, filename in (("baseline", measured["baseline"]["samples"]),
+                                ("candidate", measured["candidate_samples"])):
+            if benchmark_samples(evidence(filename), name, only=True) != groups[label]:
+                raise WorkspaceError("Combined samples differ from their per-process evidence")
+        parsed.append({"id": workload["id"], "input": workload["input"], "unit": workload["unit"],
+                       "work_per_op": workload["work_per_op"],
+                       "routes": {label: modes[label]["route"] for label in ENTRY_MODES},
+                       "tests": {label: modes[label]["test"] for label in ENTRY_MODES}})
+    return {"spec": receipt["spec"], "binary": recorded_binary, "workloads": parsed}
+
+
+def check_regional_dispatch(checked, tests=None):
+    workloads = checked["workloads"]
+    observed = {name for item in workloads for name in item["tests"].values()}
+    if tests is not None and not observed <= set(tests):
+        raise WorkspaceError("Regional performance used an unfrozen activation test")
+    if not any(item["routes"]["candidate"] == "sve" and item["routes"]["baseline"] != "sve"
+               for item in workloads):
+        raise WorkspaceError("Regional performance must show the actual SVE path against a non-SVE control")
+
+
+def validate_regional_measurement(workspace, evidence_ref, archive, entry):
+    """Validate same-entry evidence retained for a regional candidate outside the final delivery."""
+    path = verify_ref(workspace, evidence_ref)
+    summary = read_json(path)
+    if summary.get("schema_version") != 1 or summary.get("kind") != "performance":
+        raise WorkspaceError("Expected a version 1 same-entry performance receipt")
+    receipt = summary.get("same_entry")
+    if not isinstance(receipt, dict):
+        raise WorkspaceError("Regional performance requires a same-entry comparison receipt")
+    refs = {item["path"]: item for item in receipt["artifacts"]}
+    if len(refs) != len(receipt["artifacts"]):
+        raise WorkspaceError("Repeated regional performance artifact reference")
+
+    def evidence(name):
+        key = workspace.relative(local_path(path.parent, name))
+        if key not in refs:
+            raise WorkspaceError("Missing regional performance artifact: " + name)
+        return verify_ref(workspace, refs[key])
+
+    expected = {key: archive[key] for key in ("candidate_id", "revision", "result_tree")}
+    expected.update({key: entry[key] for key in ("entry", "function_id", "region_id", "template_id")
+                     if key in entry})
+    checked = checked_same_entry(workspace, summary, evidence, expected=expected,
+                                 go_sha256=archive["toolchain"]["binary_sha256"])
+    frozen = {item["archived"]["sha256"] for item in archive["validation_inputs"]}
+    if any(workload["input"]["sha256"] not in frozen for workload in checked["workloads"]):
+        raise WorkspaceError("Regional performance did not use frozen candidate inputs")
+    integration = entry.get("integration")
+    check_regional_dispatch(checked, integration["dispatch_tests"] if integration is not None else None)
+    return {**performance_summary(summary, evidence), "same_entry": checked}
+
+
+def driver_summary(ws, required, details, result, directory, result_tree=None, go_sha256=None):
     declared = {item["path"]: item for item in result["artifacts"]}
 
     def evidence(name):
@@ -377,8 +559,24 @@ def driver_summary(ws, required, details, result, directory):
                 "binary_sha256": result["binary"]["sha256"]}
     if any(summary.get(key) != value for key, value in identity.items()):
         raise WorkspaceError("Driver summary belongs to a different check, candidate or binary")
+    regional = required.get("regional_sve") if required["kind"] == "performance" else None
+    if regional is not None and "same_entry" not in summary:
+        raise WorkspaceError("Regional SVE performance requires a same-entry comparison receipt")
     checked = (coverage_summary(summary, required, evidence) if required["kind"] == "coverage"
                else performance_summary(summary, evidence))
+    if required["kind"] == "performance" and "same_entry" in summary:
+        expected = {key: regional[key] for key in ("entry", "function_id", "region_id", "template_id")
+                    if key in regional} if regional is not None else None
+        checked["same_entry"] = checked_same_entry(
+            ws, summary, evidence, binary=result["binary"], result_tree=result_tree, go_sha256=go_sha256,
+            expected=expected,
+        )
+        frozen = {item["sha256"] for item in details["inputs"]}
+        if checked["same_entry"]["spec"]["sha256"] not in frozen or any(
+                row["input"]["sha256"] not in frozen for row in checked["same_entry"]["workloads"]):
+            raise WorkspaceError("Same-entry comparison spec and inputs must be part of the verification inputs")
+        if regional is not None:
+            check_regional_dispatch(checked["same_entry"], regional["dispatch_tests"])
     return {"artifact": ref(ws, path), **checked}
 
 
@@ -464,7 +662,7 @@ def locked_toolchains(ws, proposal, spec):
 
 
 def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_source, toolchains,
-              summary_version=None):
+              summary_version=None, result_tree=None):
     name, kind = required["id"], required["kind"]
     directory = evidence / name
     directory.mkdir()
@@ -545,7 +743,8 @@ def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_sou
         passed = passed and len(available) == len(artifacts)
         if summary_version == 1 and passed:
             try:
-                result["summary"] = driver_summary(ws, required, details, result, directory)
+                result["summary"] = driver_summary(ws, required, details, result, directory, result_tree,
+                                                   spec["go"]["sha256"])
             except (WorkspaceError, OSError, ValueError, KeyError, TypeError) as exc:
                 result["summary_error"] = str(exc)
                 passed = False
@@ -602,7 +801,7 @@ def verify(ws, proposal_path, spec_path, output):
                     result = blocked_check(ws, evidence, required, "A prerequisite verification check failed or was blocked.")
                 else:
                     result = run_check(ws, required, spec["checks"][required["id"]], spec, checkout,
-                                       evidence, Path(temp), ensure_source, toolchains, summary_version)
+                                       evidence, Path(temp), ensure_source, toolchains, summary_version, tree)
                 receipt["checks"].append(result)
                 ensure_source()
         if all(result["status"] == "pass" for result in receipt["checks"]):
@@ -681,7 +880,8 @@ def validate_receipt(workspace, proposal_path, verification_path):
             expected = [local_path(directory, item) for item in details["artifacts"]]
             if artifacts != expected or any(not artifact.stat().st_size for artifact in artifacts):
                 raise WorkspaceError("Verification artifacts are missing for " + name)
-            if summary_version == 1 and result.get("summary") != driver_summary(ws, required[name], details, result, directory):
+            if summary_version == 1 and result.get("summary") != driver_summary(
+                    ws, required[name], details, result, directory, proposal["result_tree"], spec["go"]["sha256"]):
                 raise WorkspaceError("Verification summary does not match its evidence for " + name)
     return receipt
 
