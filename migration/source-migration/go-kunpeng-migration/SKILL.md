@@ -186,7 +186,7 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 
 对静态阶段已识别的复杂函数说明风险和验证计划，例如位流边界及错误行为。用户确认迁移范围后，范围内的 Go 调整、内部 ABI、快路径分工和完整汇编按契约与实测选型。保留业务接口及可观察行为。扫描后才能查明的细节留到阶段 4/5 分析，第三阶段只需确认涉及用户权限或约束变动的条件，不逐函数询问是否尝试。
 
-**性能基线告知**。说明迁移前项目的原版 arm64 路径和 benchmark 是否可用。可运行性尚无证据时标“待验证”，交阶段 5 核实。已知原项目不支持 arm64 时说明仅测量并报告迁移后绝对性能。阶段 5 发现状态变化时，在验证记录和最终报告更新实际测量口径。详见[目标与基线](references/kunpeng-920b-performance.md#目标与基线)。
+**性能基线告知**。说明迁移前项目的原版 arm64 路径和 benchmark 是否可用。可运行性尚无证据时标“待验证”，由阶段 4 在扫描成功后尝试核实。已知原项目不支持 arm64 时说明项目级结果只能报告迁移后绝对性能，可另用扫描树上已有的可运行入口比较同机实现。新建普通 Plan 9 任务计划前，在本阶段按[性能选型策略](references/plan9-replay-and-delivery.md#性能选型策略与默认入口)冻结代表负载、入口、输入摘要、条件及验收范围，供阶段 4 采样和阶段 5 验收。阶段 5 发现状态变化时，在验证记录和最终报告更新实际测量口径。详见[目标与基线](references/kunpeng-920b-performance.md#目标与基线)。
 
 **汇编覆盖验证告知**：涉及普通 Plan 9 时说明实机函数及可达分支全覆盖、工作目录内补齐用例与跟踪驱动、调试取证和性能测量分离的安排，已知工具/权限/资源限制一并汇总。范围内工具准备复用真实委托；阶段 3 后自动处理并记录，无法完成取证时报告缺口，不追加确认。
 
@@ -258,9 +258,11 @@ options:
 
 阶段 4 以确认范围内的源 `TEXT` 建立普通 Plan 9 任务，固定最小差分用例并按[候选重放与补丁准入](references/plan9-replay-and-delivery.md)逐代归档。阶段 5 先比较候选，再逐项核对交付树中的 ARM64 实现、实际分派与差分结果。阶段 6 从该树生成并核对补丁。
 
-**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要基线采样时，由阶段 5 执行。普通 Plan 9 在首次写出候选实现前，基于落盘的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。生成后核对实际用法，并按[优化审阅](references/plan9-optimization-review.md)检查 Go、汇编及交接边界。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
+**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要实机基线时，按[阶段 4 基线采样](source-migration-scan/SKILL.md#415-基线采样与归档)在扫描成功后、适配前登记锁定原版的基线结果，无可运行原版时记录原因，可对扫描树上已有的可运行入口另行采样。普通 Plan 9 在首次写出候选实现前，基于落盘的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。生成后核对实际用法，并按[优化审阅](references/plan9-optimization-review.md)检查 Go、汇编及交接边界。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
 
 普通 Plan 9 在首次检索后按[向量候选对账](references/plan9-replay-and-delivery.md#向量候选对账)登记可独立批处理的区域。整函数和局部 SVE 候选分别保留语义、适用条件和验证入口。自动检索没有命中时仍根据源码和调用点复核局部机会。
+
+在已确认的普通 Plan 9 范围内，从本轮 CFG 和 Go 声明核对[实际入口与相关助手](references/plan9-semantics.md#核对-go-入口与融合范围)。发现热循环反复调用或跨 Go 与汇编传递状态时，评估把相关的读取、计算和状态更新合成一个[有界融合候选](references/plan9-optimization-review.md#设计有界融合候选)，按现有候选流程固定提交进度、Go 续跑和回退合同。
 
 涉及独立 C/C++ 或 Native 生成物时，扫描后按 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §2～§4 完成限域委托；仅涉及 Native 生成链时，遵循源头代码风格并保持原 JIT/SL 模式，仅通过 `asm2arm_tool` 生成 Native 产物，不分析生成代码具体逻辑。保留 NEON 路线；当前 CPU 支持 SVE 时添加工具的 SVE 参数，额外生成并接入 SVE 路线，将实际重新生成和集成证据写入既有 `fix_history.txt` / `source_changes.txt`。其余 CGO、手写 Plan9 及构建适配继续使用原流程。
 

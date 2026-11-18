@@ -66,6 +66,15 @@ python3 "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$PRO
 
 涉及分块续跑、返回缓冲或中间记录时，按[有状态边界差分](plan9-test-templates.md#有状态边界差分)记录首个错误状态并定位到生产者或消费者。保留原失败代次、触发序列和履行原契约的回归用例，在 `fix_history.txt` 关联两代归档及前后结果。
 
+### 性能选型策略与默认入口
+
+- **阶段 3** 将已确认条件写入工作目录的 `performance_scope` 文件，顶层 `schema_version: 1` 和 `workloads`。每项含 `id`、`entry`、`input_sha256`、`conditions`、完整 `benchmark` 名、`unit`、正整数 `work_per_op`、`role`（`representative`、`boundary`、`diagnostic`）及布尔 `critical`。代表性或关键负载填写 `default_check` 检查 ID。公开默认入口或 benchmark 名与候选对照不同时，另填 `default_entry`、`default_benchmark`。可填 `max_regression`（耗时回退比例，默认 0）。`baseline_kind` 使用 `original_arm64`、`arm64_scalar` 或 `absolute`，可比基线填 `default_baseline` 变体标识。原版可运行性待核实时可留待阶段 4 决定这两个基线字段。可选 `decisions` 仅引用实际用户决定，包含 `id`、`workload`、`kind: mandatory_selection`、`source: user`、`reason` 与原 `evidence` 文件引用。
+- **阶段 4** 使用 `{path, sha256}` 在生效任务计划中封存 `performance_scope` 和通过扫描后获得的 `baseline` 回执。候选比较输入继续沿用对应归档的固定用例。
+- **阶段 5** 在 `selection.json` 引用 `performance_policy`（`schema_version: 1`），沿用冻结的负载字段，在各 `workloads` 项增加 `eligible_variants`、`scalar_variants` 与声明的 `best_scalar`。需要时引用已确认决定，`exceptions` 每项含 `workload`、`kind`、对应阶段 3 的 `decision` ID 和 `reason`。在 `performance_comparisons` 列出每组 `{replay, receipt}`，覆盖采用和已测未采用的变体。变体标识与实际代码对应。已归档候选使用 `<candidate_id>.r<revision>`，保留实现以稳定标识区分。`comparison.purpose: selection` 用于性能选型，规格含 `differential_tests`，两种选择开关分别执行归档的具名差分和激活测试后才计时。标量的实际路由使用 `scalar`、`go` 或 `pure_go`。比较项继续使用现有同入口收据。
+- **默认入口** 的 `required_checks` 使用 `kind: performance` 和 `intent: public_default`，与候选区域对照使用不同检查 ID。用下节的 `prebuilt` 和 `intent: default` 规格；每个负载的 `default` 填 `{variant, route, test}`，激活用例在测试开关未设置时调用实际入口，从观察结果填入 `variant`、`route`、`calls` 和 `switch_unset: true`。可比负载加入 `baseline: {kind, identity, binary, tree}`，必要时指定工作目录内的独立 `checkout`。标量对照还填 `test` 和 `route`，仅同一二进制上的标量控制可用 `value` 切换。原版以生产配置运行并引用阶段 4 回执封存的原版二进制。需重建时，从相同扫描快照补封存原版构建并更新任务计划的基线引用。无原版时项目级使用绝对值，关键入口用适用的可比标量单独验收。仅测绝对值时省略 `baseline` 与 benchstat 参数。正式样本均由同一驱动按各模式交错采集。
+
+`verify` 从原始证据生成 `performance_selection`，`publish` 复核同一契约并返回该判定。关键默认入口确认回退或对照无效时拒绝当前交付组合。缺证据或必须采用的机会未兑现时保留 `partial`，仍按现有验收交付独立合格子集。历史归档沿用其原始接口。
+
 ### 交付验收
 
 将拟交付的公共补丁和选中代次按应用顺序写入 `selection.json`，从 `base_commit` 的树重建候选比较后选定的组合。使用下述 `prepare` 和 `run` 对确切的交付树完成双架构构建、差分、实际分派与回退、覆盖和性能验收。即使只交付独立子集，也须验收该子集的实际组合。
@@ -107,7 +116,7 @@ python3 "$SKILL_DIR/scripts/plan9_verify.py" --work-dir "$WORK_DIR" --repo "$PRO
 对局部 SVE 候选，在已归档的候选树内构建测试二进制。在原生 Linux/arm64 上用同一个二进制按以下规格分派对照和候选。从真实业务入口调用，并以已验证的参照检查结果一致。试验性输入、测试驱动和测量产物留在工作目录。
 
 - 比较规格 JSON 包含 `schema_version: 1`、`check_id`、`candidate_id`、`revision`、`result_tree`、`entry`、`function_id`、`region_id`、适用的 `template_id` 和 `switch_env`。`result_tree` 使用实际受测树。采用候选的最终复验使用交付提案的树，被排除候选的选型证据使用该代归档的树。
-- 每条 `workloads` 包含 `id`、`input: {path, sha256}`、`unit`、`work_per_op`、`conditions`、`benchmark` 和 `selector`。`benchmark` 为原始结果中的完整测试名，含 CPU 后缀，`selector` 为传给 `-test.bench` 的选择表达式。`modes.baseline` 与 `modes.candidate` 各填写开关 `value`、期望实际命中的 `route` 及具名 `test`，两条模式使用不同的值和路线。工作负载输入必须与候选归档中固定的验证输入一致，激活测试名与 `resource_use.entries` 的 `dispatch_tests` 一致。
+- 每条 `workloads` 包含 `id`、`input: {path, sha256}`、`unit`、`work_per_op`、`conditions`、`benchmark` 和 `selector`。`benchmark` 为原始结果中的完整测试名，含 CPU 后缀，`selector` 为传给 `-test.bench` 的选择表达式。`modes.baseline` 与 `modes.candidate` 各填写开关 `value`、期望实际命中的 `route` 及具名 `test`，两条模式使用不同的开关值。同一负载可共用守卫回退，区域 SVE 对照至少有一个负载实际切换到 SVE。工作负载输入必须与候选归档中固定的验证输入一致，激活测试名与 `resource_use.entries` 的 `dispatch_tests` 一致。
 - 驱动用 `PLAN9_ENTRY_WORKLOAD` 和 `PLAN9_ENTRY_INPUT` 选择同一输入。每个激活测试核对实际调用，成功时输出一行 `PLAN9_ENTRY ` 加 JSON。该对象包含 `entry`、`workload`、`input_sha256`、`unit`、`work_per_op`、命中的 `route` 和正整数 `calls`。入口、工作量或分派与规格不一致时无法形成可用收据。
 
 ```bash
@@ -119,6 +128,8 @@ python3 -B "$SKILL_DIR/scripts/plan9_entry_bench.py" prebuilt \
 ```
 
 驱动先执行具名激活测试，再交错运行两种模式，默认各采集 10 个进程的样本并生成 benchstat。返回 `summary` 引用指向 `entry-benchmark.json`，文件中的 `same_entry` 绑定比较规格、二进制身份、Go 工具链、原生主机、激活日志和逐轮样本。用于 `tested_not_selected` 时，将返回的 `{path, sha256}` 填入 `selection.excluded[].evidence`。用于最终验证时，以该文件作为性能驱动的 `summary`，按下节提供产物和输入引用，并声明比较规格及固定负载输入。
+
+同一有界融合候选用独立规格和原始样本比较融合增量与 SVE 增量。按[阶段 5 比较规格](../sourcecode-build-verify/SKILL.md#721-同一-go-业务入口的开关对照)填写比较目的、入口范围和实际变体。用 `plan9_verify.validate_comparison_pair(workspace, fusion_ref, sve_ref)` 校验两份 `{path, sha256}` 回执，核对共同的归档树、Go 和测试二进制、输入、计时条件及 B 路线，保留校验结果作为选型证据。直接测整体改造时可传入第三份 `combined_ref`。该配对校验用于候选选择，第五阶段的最终树和区域 SVE 检查继续按现有交付接口取证。
 
 ### 最终源码实现对账
 
@@ -152,7 +163,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_entry_bench.py" prebuilt \
 
 适用本流程时，用准备并验证过的提案生成补丁。工具按基线与交付树生成临时差异，在干净基线的隔离副本实际应用，再用 Git tree ID 核对完整结果。通过后写入 `reports/migration.patch`。`prepare` 固定当时的生效任务计划，`publish` 对账本轮各代记录。生效计划改变后重新准备提案并核验交付树。
 
-未被采用候选覆盖的任务函数写入 `function_dispositions`，每项包含 `function_id`、`status`（`retained`、`not-generated`、`unverified`）和 `reason`。`retained` 提供 `target` 以最终树中的文件、所在符号、行范围和片段摘要定位实际保留实现，另在 `fallback_tests` 列出由不带候选 ID 和代次的 `fallback` 检查覆盖的具名测试。保留 ARM64 汇编时另提供 `asmdecl`，以及不带候选 ID 和代次的 `coverage` 检查。其 `scope` 用 `path`、`symbol`、`variant` 指明最终汇编。缺少对应证据时保留 `partial`。合格子集通过自身交付验收后仍可发布，`completion: partial` 时报告未交付或无法确认的范围。正常完成须同时满足提案 `completion: complete` 和同一交付树的阶段 5 验收。发布返回的 `resource_summary` 提供逐函数核验结果。发布受阻时，从已准备提案的 `resource_usage`、失败记录和实际验证结果汇总第八节。提案尚未生成时直接引用已有原始记录并注明对账缺口。
+未被采用候选覆盖的任务函数写入 `function_dispositions`，每项包含 `function_id`、`status`（`retained`、`not-generated`、`unverified`）和 `reason`。`retained` 提供 `target` 以最终树中的文件、所在符号、行范围和片段摘要定位实际保留实现，另在 `fallback_tests` 列出由不带候选 ID 和代次的 `fallback` 检查覆盖的具名测试。保留 ARM64 汇编时另提供 `asmdecl`，以及不带候选 ID 和代次的 `coverage` 检查。其 `scope` 用 `path`、`symbol`、`variant` 指明最终汇编。缺少对应证据时保留 `partial`。合格子集通过自身交付验收后仍可发布，`completion: partial` 时报告未交付或无法确认的范围。正常完成须满足同一交付树的阶段 5 验收和发布返回的 `completion: complete`。提案的 `completion` 先描述源码对账；发布结果合并性能选型判定。发布返回的 `resource_summary` 提供逐函数核验结果。发布受阻时，从已准备提案的 `resource_usage`、失败记录和实际验证结果汇总第八节。提案尚未生成时直接引用已有原始记录并注明对账缺口。
 
 新任务默认允许 Go 与汇编共同完成各入口。生效任务计划启用 `full_assembly` 时，在源码实现对账之外，`prepare` 和 `publish` 对每个已排定的 AMD64 `TEXT` 输出 `assembly_coverage`，结合实际资源用法、模型补写及最终树中的 ARM64 汇编位置核对源指令范围。Go 接入可登记为零源行的集成改动。仅有 Go 包装、只实现局部、目标在后续改动中失效、或把普通实现登记为只转发或返回的汇编桩，整轮标记为 `partial`。
 

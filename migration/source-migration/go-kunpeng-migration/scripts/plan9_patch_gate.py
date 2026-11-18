@@ -12,6 +12,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 import plan9_resources as resources
+from plan9_performance_gate import delivery_completion, performance_proposal
 from plan9_scan import ASSEMBLY_SUFFIXES, load_routes, route_artifact
 from plan9_tasks import active_plan, task_plan_lock
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, verify_ref, write_json
@@ -45,6 +46,8 @@ def required_checks(entries, selected, excluded, *, withdrawn=None, retained_ass
             raise WorkspaceError("Missing or duplicate required check id")
         if kind not in CHECK_KINDS:
             raise WorkspaceError(f"Unsupported required check kind: {kind}")
+        if "intent" in entry and (kind != "performance" or entry["intent"] not in ("entry_selection", "public_default")):
+            raise WorkspaceError(f"Invalid performance check intent: {check_id}")
         ids.add(check_id)
         kinds.add(kind)
         if kind in {"differential", "dispatch", "fallback", "specialty"}:
@@ -61,6 +64,9 @@ def required_checks(entries, selected, excluded, *, withdrawn=None, retained_ass
         elif kind == "coverage" and retained_assembly and not ({"candidate_id", "revision"} & entry.keys()):
             # Coverage for an approved retained assembly path has no candidate revision.
             retained_check = True
+        elif entry.get("intent") == "public_default":
+            if ({"candidate_id", "revision"} & entry.keys()) and candidate_key(entry) not in selected:
+                raise WorkspaceError(f"Check {check_id} does not refer to a selected candidate revision")
         elif kind in CANDIDATE_KINDS or "candidate_id" in entry or "revision" in entry:
             key = candidate_key(entry)
             if key not in selected:
@@ -270,7 +276,7 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
         regional = {candidate_key(row): row for row in resource_report["candidates"]
                     if row["status"] == "selected" and row.get("regional_sve")}
         for check in proposal["required_checks"]:
-            if check["kind"] != "performance":
+            if check["kind"] != "performance" or check.get("intent") == "public_default":
                 continue
             row = regional.get(candidate_key(check))
             if row:
@@ -279,6 +285,7 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
                 check["regional_sve"] = {**region, "dispatch_tests": (integration or {}).get("dispatch_tests", [])}
         proposal.update(resource_usage=resource_report, task_plan=task_plan_ref,
                         completion=resource_report["completion"], driver_summary_version=1)
+    performance_proposal(workspace, proposal, selection, task_plan)
     return proposal, patches
 
 
@@ -441,7 +448,8 @@ def publish_selected(workspace, args):
         raise WorkspaceError("Proposal no longer matches the original selection and replay archives")
     verify_exclusions(workspace, proposal)
     check_checkout(workspace, proposal)
-    validate_receipt(workspace, proposal_path, verify_ref(workspace, verification_ref))
+    verification = validate_receipt(workspace, proposal_path, verify_ref(workspace, verification_ref))
+    completion = delivery_completion(proposal, verification)
     reports = workspace.root / "reports"
     target = reports / "migration.patch"
     if workspace.path(reports) != reports or target.is_symlink():
@@ -462,7 +470,9 @@ def publish_selected(workspace, args):
             if resource_report is not None:
                 os.replace(staged_summary, resource_summary)
                 status["resource_summary"] = ref(workspace, resource_summary)
-                status["completion"] = proposal["completion"]
+                status["completion"] = completion
+            if "performance_selection" in verification:
+                status["performance_selection"] = verification["performance_selection"]
             return status
         staged_patch = scratch / "migration.patch"
         staged_patch.write_bytes(workspace.git_bytes(
@@ -482,8 +492,10 @@ def publish_selected(workspace, args):
         os.replace(staged_patch, target)
     return {
         "status": "published",
-        **({"resource_summary": ref(workspace, resource_summary), "completion": proposal["completion"]}
+        **({"resource_summary": ref(workspace, resource_summary), "completion": completion}
            if resource_report is not None else {}),
+        **({"performance_selection": verification["performance_selection"]}
+           if "performance_selection" in verification else {}),
         "patch": ref(workspace, target),
         "proposal": proposal_ref,
         "verification": verification_ref,

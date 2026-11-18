@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare ARM64 dispatch modes at the same Go business entry."""
+"""Measure the default ARM64 path or compare modes at the same Go business entry."""
 
 import argparse
 from collections import defaultdict
@@ -18,8 +18,8 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 from plan9_verify import (
-    ENTRY_MODES, activation_event, arm64_binary, benchmark_samples, checked_same_entry, entry_spec,
-    performance_summary,
+    ENTRY_IDENTITY, ENTRY_MODES, activation_event, arm64_binary, benchmark_samples,
+    checked_default_entry, checked_same_entry, entry_spec, performance_summary, test_results,
 )
 from plan9_workspace import Workspace, ref, sha256_file, verify_ref, write_json
 
@@ -157,13 +157,20 @@ def selection_pattern(name):
                     for part in name.split("/"))
 
 
+def check_checkout(workspace, tree):
+    workspace.tree(tree)
+    if (workspace.git_bytes("diff", "--cached", "--name-only", tree, "--")
+            or workspace.git_bytes("diff", "--name-only", "--")):
+        raise ValueError("The benchmark checkout must be the frozen result tree")
+
+
 def prebuilt(args):
     host = {"system": platform.system(), "machine": platform.machine(),
             "node": platform.node(), "release": platform.release()}
     if host["system"] != "Linux" or host["machine"] not in ("arm64", "aarch64"):
         raise ValueError("This command requires native Linux/arm64 execution")
     if args.samples < 10 or args.timeout < 1:
-        raise ValueError("Prebuilt comparisons require at least ten independent samples per mode")
+        raise ValueError("Prebuilt measurements require at least ten independent samples per mode")
     checkout = args.checkout or subprocess.check_output(
         ["git", "rev-parse", "--show-toplevel"], text=True, timeout=args.timeout,
     ).strip()
@@ -171,22 +178,38 @@ def prebuilt(args):
     output = workspace.path(args.output)
     if output.is_relative_to(workspace.repo):
         raise ValueError("Keep benchmark results outside the verification checkout")
-    output.mkdir(parents=True, exist_ok=True)
     spec_ref = ref(workspace, args.spec)
     spec = entry_spec(workspace, spec_ref)
+    comparison = spec.get("comparison")
+    default = spec.get("intent") == "default"
     binary = workspace.path(args.binary)
     binary_ref = ref(workspace, binary)
     if not arm64_binary(binary):
         raise ValueError("Expected a prebuilt Linux/arm64 test binary")
-    tree = workspace.tree(spec["result_tree"])
-    if (workspace.git_bytes("diff", "--cached", "--name-only", tree, "--")
-            or workspace.git_bytes("diff", "--name-only", "--")):
-        raise ValueError("The benchmark checkout must be the frozen result tree")
+    check_checkout(workspace, spec["result_tree"])
     cwd = checked_package(workspace.repo, args.package)
     go = args.go.resolve(strict=True)
-    benchstat = args.benchstat.resolve(strict=True)
-    if sha256_file(benchstat) != args.benchstat_sha256 or not args.benchstat_version.strip():
-        raise ValueError("Benchstat identity differs from its pinned executable or version")
+    go_sha256 = sha256_file(go)
+    baselines = {}
+    for workload in spec["workloads"]:
+        if default and "baseline" in workload:
+            baseline = workload["baseline"]
+            baseline_workspace = Workspace(workspace.root, baseline.get("checkout", workspace.repo))
+            if output.is_relative_to(baseline_workspace.repo):
+                raise ValueError("Keep benchmark results outside the baseline checkout")
+            check_checkout(baseline_workspace, baseline["tree"])
+            baseline_binary = verify_ref(workspace, baseline["binary"])
+            if not arm64_binary(baseline_binary):
+                raise ValueError("Expected a prebuilt Linux/arm64 baseline binary")
+            baselines[workload["id"]] = (baseline_workspace, baseline_binary)
+    benchstat = None
+    if not default or baselines:
+        if args.benchstat is None or not args.benchstat_sha256 or not args.benchstat_version:
+            raise ValueError("A paired comparison requires a pinned benchstat executable, digest and version")
+        benchstat = args.benchstat.resolve(strict=True)
+        if sha256_file(benchstat) != args.benchstat_sha256 or not args.benchstat_version.strip():
+            raise ValueError("Benchstat identity differs from its pinned executable or version")
+    output.mkdir(parents=True, exist_ok=True)
     env = {key: value for key, value in workspace.env.items() if key not in {"GOROOT", spec["switch_env"]}}
     env.update(GOOS="linux", GOARCH="arm64", GOTOOLCHAIN="local")
     files = []
@@ -196,62 +219,125 @@ def prebuilt(args):
         files.append(path)
         return path
 
-    def exercise(workload, mode, command, name):
+    def exercise(workload, mode, command, directory, name):
         fixture = verify_ref(workspace, workload["input"])
-        current = {**env, spec["switch_env"]: mode["value"],
-                   "PLAN9_ENTRY_WORKLOAD": workload["id"], "PLAN9_ENTRY_INPUT": str(fixture)}
-        execute(command, cwd, current, output_file(name), args.timeout)
+        current = {**env, "PLAN9_ENTRY_WORKLOAD": workload["id"], "PLAN9_ENTRY_INPUT": str(fixture)}
+        if "value" in mode:
+            current[spec["switch_env"]] = mode["value"]
+        else:
+            current.pop(spec["switch_env"], None)
+        execute(command, directory, current, output_file(name), args.timeout)
         return name
 
-    measurements, records = [], []
+    def test_command(executable, test):
+        return [go, "tool", "test2json", "-p", args.package, executable, "-test.v", "-test.count=1",
+                "-test.run=" + selection_pattern(test)]
+
+    prepared = []
     for workload in spec["workloads"]:
         group = workload["id"]
-        modes = workload["modes"]
+        if default:
+            modes = {"default": workload["default"]}
+            if group in baselines:
+                baseline = workload["baseline"]
+                modes = {"baseline": {**baseline, "variant": baseline["identity"]}, **modes}
+        else:
+            modes = workload["modes"]
+        labels = tuple(modes) if default else ENTRY_MODES
+        locations = dict.fromkeys(labels, (binary, cwd))
+        if group in baselines:
+            baseline_workspace, baseline_binary = baselines[group]
+            locations["baseline"] = (baseline_binary, checked_package(baseline_workspace.repo, args.package))
         activation = {}
-        for label in ENTRY_MODES:
+        differential_tests = spec.get("differential_tests", [])
+        differential = {}
+        for label in labels:
             mode = modes[label]
-            command = [go, "tool", "test2json", "-p", args.package, binary, "-test.v",
-                       "-test.count=1", "-test.run=" + selection_pattern(mode["test"])]
-            name = exercise(workload, mode, command, f"{group}.{label}.activation.jsonl")
-            activation_event(output / name, spec, workload, mode)
-            activation[label] = name
+            executable, directory = locations[label]
+            if "test" in mode:
+                name = exercise(workload, mode, test_command(executable, mode["test"]), directory,
+                                f"{group}.{label}.activation.jsonl")
+                options = {"switch_unset": "value" not in mode} if default else {}
+                activation_event(output / name, spec, workload, mode, **options)
+                activation[label] = name
+            if differential_tests:
+                differential[label] = {}
+                for index, test in enumerate(differential_tests, 1):
+                    name = exercise(workload, mode, test_command(executable, test), directory,
+                                    f"{group}.{label}.differential.{index:03d}.jsonl")
+                    if not test_results(output / name, [test])[1]:
+                        raise ValueError("Required comparison differential test did not pass: " + test)
+                    differential[label][test] = name
+        prepared.append((workload, modes, labels, locations, activation, differential))
 
-        rounds, raw = [], {label: [] for label in ENTRY_MODES}
+    measurements, records = [], []
+    for workload, modes, labels, locations, activation, differential in prepared:
+        group = workload["id"]
+        rounds, raw = [], {label: [] for label in labels}
         for index in range(args.samples):
-            for label in (ENTRY_MODES if index % 2 == 0 else ENTRY_MODES[::-1]):
-                command = [binary, "-test.run=^$", "-test.bench=" + workload["selector"], "-test.benchmem",
+            for label in (labels if index % 2 == 0 else labels[::-1]):
+                executable, directory = locations[label]
+                command = [executable, "-test.run=^$", "-test.bench=" + workload["selector"], "-test.benchmem",
                            "-test.count=1", "-test.benchtime=" + args.benchtime]
-                name = exercise(workload, modes[label], command, f"{group}.{label}.{index + 1:03d}.log")
+                name = exercise(workload, modes[label], command, directory, f"{group}.{label}.{index + 1:03d}.log")
                 timing = benchmark_samples(output / name, workload["benchmark"], only=True)
                 if len(timing) != 1 or timing[0] <= 0:
                     raise ValueError(f"Expected one positive sample for {workload['benchmark']}: {name}")
                 raw[label].append((output / name).read_text(encoding="utf-8"))
                 rounds.append({"round": index + 1, "mode": label, "artifact": name})
         combined = {}
-        for label in ENTRY_MODES:
+        for label in labels:
             path = output_file(f"{group}.{label}.txt")
             path.write_text("\n".join(raw[label]), encoding="utf-8")
             combined[label] = path
-        statistics = output_file(f"{group}.benchstat.txt")
-        execute([benchstat, "-filter", ".unit:sec/op", combined["baseline"], combined["candidate"]],
-                cwd, env, statistics, args.timeout)
-        measurements.append({
+        candidate = "default" if default else "candidate"
+        measurement = {
             "entry": spec["entry"], "benchmark": workload["benchmark"], "conditions": workload["conditions"],
-            "untraced": True, "candidate_samples": combined["candidate"].name,
-            "baseline": {"kind": "same_entry", "identity": modes["baseline"]["route"],
-                         "samples": combined["baseline"].name},
-            "benchstat": {"artifact": statistics.name, "version": args.benchstat_version, "alpha": 0.05},
-        })
-        records.append({"id": group, "activation": activation, "rounds": rounds})
-    summary = {key: spec[key] for key in ("check_id", "candidate_id", "revision", "result_tree", "entry",
-                                         "function_id", "region_id", "template_id") if key in spec}
-    summary.update(schema_version=1, kind="performance", binary_sha256=binary_ref["sha256"],
-                   measurements=measurements, same_entry={
-                       "binary": binary_ref, "spec": spec_ref, "host": host, "go_sha256": sha256_file(go),
-                       "benchstat_sha256": args.benchstat_sha256,
-                       "workloads": records, "artifacts": [ref(workspace, artifact) for artifact in files],
-                   })
-    checked_same_entry(workspace, summary, lambda name: output / name, binary=binary_ref)
+            "untraced": True, "candidate_samples": combined[candidate].name,
+        }
+        if "baseline" in combined:
+            statistics = output_file(f"{group}.benchstat.txt")
+            execute([benchstat, "-filter", ".unit:sec/op", combined["baseline"], combined[candidate]],
+                    cwd, env, statistics, args.timeout)
+            mode = modes["baseline"]
+            measurement["baseline"] = {"kind": mode["kind"] if default else "same_entry",
+                                       "identity": mode["variant" if default or comparison else "route"],
+                                       "samples": combined["baseline"].name}
+            measurement["benchstat"] = {"artifact": statistics.name, "version": args.benchstat_version, "alpha": 0.05}
+        else:
+            measurement["baseline"] = {"kind": "absolute", "reason": "No comparable baseline was declared for this workload"}
+        if default or comparison:
+            measurement["candidate_variant"] = modes[candidate]["variant"]
+        measurements.append(measurement)
+        record = {"id": group, "activation": activation["default"] if default else activation, "rounds": rounds}
+        if default and "baseline" in activation:
+            record["baseline_activation"] = activation["baseline"]
+        if differential:
+            record["differential"] = differential
+        records.append(record)
+    check_checkout(workspace, spec["result_tree"])
+    for workload in spec["workloads"]:
+        if workload["id"] in baselines:
+            baseline = workload["baseline"]
+            check_checkout(baselines[workload["id"]][0], baseline["tree"])
+            verify_ref(workspace, baseline["binary"])
+    if sha256_file(go) != go_sha256 or (benchstat and sha256_file(benchstat) != args.benchstat_sha256):
+        raise ValueError("A benchmark tool changed during the measurement")
+    summary = {key: spec[key] for key in (*ENTRY_IDENTITY, "comparison", "intent") if key in spec}
+    summary.update(schema_version=1, kind="performance", binary_sha256=binary_ref["sha256"], measurements=measurements)
+    receipt = {"binary": binary_ref, "spec": spec_ref, "host": host, "go_sha256": go_sha256,
+               "workloads": records, "artifacts": [ref(workspace, artifact) for artifact in files]}
+    if benchstat:
+        receipt["benchstat_sha256"] = args.benchstat_sha256
+    if default or comparison:
+        receipt["sampling"] = {"samples": args.samples, "benchtime": args.benchtime}
+    if default:
+        receipt.update(switch_env=spec["switch_env"], switch_unset=True)
+        summary["default_entry"] = receipt
+        checked_default_entry(workspace, summary, lambda name: output / name, binary=binary_ref)
+    else:
+        summary["same_entry"] = receipt
+        checked_same_entry(workspace, summary, lambda name: output / name, binary=binary_ref)
     performance_summary(summary, lambda name: output / name)
     path = workspace.fresh_path(output / "entry-benchmark.json")
     write_json(path, summary)
@@ -266,9 +352,9 @@ def main():
         parser.add_argument("--checkout", type=Path)
         parser.add_argument("--binary", type=Path, required=True)
         parser.add_argument("--spec", type=Path, required=True)
-        parser.add_argument("--benchstat", type=Path, required=True)
-        parser.add_argument("--benchstat-sha256", required=True)
-        parser.add_argument("--benchstat-version", required=True)
+        parser.add_argument("--benchstat", type=Path)
+        parser.add_argument("--benchstat-sha256")
+        parser.add_argument("--benchstat-version")
         parser.add_argument("--package", default=".")
         parser.add_argument("--samples", type=int, default=10)
         parser.add_argument("--benchtime", default="100ms")

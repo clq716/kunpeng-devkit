@@ -46,6 +46,8 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" handoff \
 | `full_assembly` | 新任务默认 `false`，按已确认范围为源 `TEXT` 排任务，可在同一候选配合调整 Go 源码。用户明确要求源语义完整落实到 ARM64 汇编时显式设为 `true`。修订沿用现有计划的设定和适用范围。 |
 | `handoff` | 本轮 `task-handoff.json` 的路径和摘要 |
 | `scan` | 阶段 4 扫描命令返回的 `scan` 引用。记录实际扫描输入树、逐文件来源、参数、工具身份和成功日志及报告 |
+| `performance_scope` | 新任务计划填阶段 3 冻结的[负载和验收条件](plan9-replay-and-delivery.md#性能选型策略与默认入口)引用，供基线和候选比较复用。历史归档沿用原字段。 |
+| `baseline` | 有 `performance_scope` 时必填。[阶段 4 基线归档](../source-migration-scan/SKILL.md#415-基线采样与归档)返回的引用，关联同一迁移基线和扫描回执。原版不可实测时使用含具体原因的回执。 |
 | `build_context` | `{go, goos, goarches, tags, evidence}`。`go` 为阶段 3 锁定的绝对路径，`evidence` 关联实际 Go/汇编参数 |
 | `tasks` | 每项含 `id`、`functions`、`write_paths`，可填 `depends_on`（前置任务 ID 数组）和 `serial_reason`。公共修改可分配给只含路径的独立任务。路径为项目相对文件，每个文件只有一个编辑者。Go 包装、私有 ABI 声明、分派和状态改动需要一起验证时由同一任务负责。即使同文件独立函数分别设计，写入和合成由同一任务负责 |
 | `excluded` | 确认范围之外的函数，每项 `{function, reason}`。全量模式排除 AMD64 入口时，追加指向阶段 3 范围记录的 `decision_id`。范围内的回退或未实现项继续排程，在交付时登记实际状态。 |

@@ -96,9 +96,29 @@ python3 -B "$SKILL_DIR/scripts/plan9_scan.py" --work-dir "$WORK_DIR" \
 | 类型大小假设（`int`/`uintptr` 宽度） | Suggestion（建议） | 建议改用明确宽度类型 |
 | 字节序假设 | Suggestion（建议） | 建议使用 `encoding/binary` 标准库 |
 
+### 4.1.5 基线采样与归档
+
+核验本轮成功的 `scan` 回执后，在 4.2 修改前核对阶段 2 登记的原版 arm64 路径和代表负载。具备可运行路径、目标机和已委托的测量条件时，在 `WORK_DIR` 内从 `BASELINE_ROOT` 派生测量副本，用锁定的项目 Go 和既有构建入口准备 ARM64 测试二进制，在目标机前台串行执行原版 benchmark。按[基线和测量规则](../references/kunpeng-920b-performance.md#目标与基线)冻结输入、入口、命令、分派和环境条件。必要时另行采集 profile，计时期间关闭诊断。已知原版不支持 ARM64 或当前无法实测时，记录具体原因和已有证据，继续可开展的适配。扫描未通过时沿用扫描门控。
+
+原版角色 `original` 的树来自 `MIGRATION_BASE_REV`，可选 `candidate_start` 角色来自 `scan.source_tree`。阶段 3 切换依赖后两棵树可不同，各自从完整树派生测量副本。原版无法运行时，先登记 `original` 为 `unavailable` 的原因，扫描树已有 ARM64 可运行入口时可用 `candidate_start` 取证供选路。两者都无法运行时，保留缺口并继续兼容适配。若兼容改动首次使项目可运行，在独立副本扫描该兼容树，用 `candidate_start.compatibility_scan` 引用新回执及受测树，再派发性能候选。兼容扫描沿用或扩展本轮源分类；主任务扫描继续对应原迁移函数。保留原版未测结果。项目级原版比较使用 `original`。测量时保持原项目、原版快照和候选扫描树的源码不动。
+
+已在阶段 3 冻结 `performance_scope` 的普通 Plan 9 托管任务，在建任务计划前封存基线回执。输入 `baseline-spec.json` 包含 `schema_version: 1`、`base_commit`、扫描返回的 `scan: {path, sha256}` 和 `results` 数组。工具从扫描回执填入或核对 `scanned_tree`。每种角色最多一项，至少登记原版。文件引用均为 `WORK_DIR` 相对路径和 SHA-256，证据留在候选仓库外。
+
+| 状态 | `results` 条目 |
+| --- | --- |
+| `measured` | `role`、`status`、`measured_tree`，以及 `host: {system, machine, node, release}`、`go: {path, version, sha256}`、`binary` 引用、`build: {argv, log}`。每条 `workloads` 含 `id`、`entry`、完整 `benchmark` 名、`input` 引用、`argv`、`conditions` 和 `samples` 引用。工作负载沿用阶段 3 确认的入口、输入和条件，记录目标机 CPU/ISA/VL、亲和性、并发和计时区间。`go` 为实际构建二进制的工具链。适用时填 `go.version_log` 与 `workloads[].profiles` 证据引用。 |
+| `unavailable` | `role`、`status`、计划受测的 `measured_tree`、具体 `reason` 及可用的 `evidence` 引用。 |
+
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_baseline.py" --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" \
+  record --spec "$BASELINE_SPEC" --output "$WORK_DIR/reports/performance/baseline.json"
+```
+
+将返回的 `baseline` 引用交给[任务计划](../references/plan9-parallel-migration.md#阶段-4-的任务计划)并在 `source_changes.txt` 记录。`record` 封存已有证据，`check --receipt` 可核对归档。阶段 5 仍对正式比较的各版本按同机交错顺序采样，并对最终交付树验收。
+
 ## 4.2 源码/构建适配修改
 
-扫描完成后，按以下门控和依赖顺序进行源码与构建配置适配，并处理阶段 2/5 已登记的 arm64 性能热点。报告没有 x86 问题不关闭优化入口；没有 profile 时先建立基线，阶段 5 采样后返回本节。遇到超出阶段 3 决策范围的事项，按无人值守规则登记。所有修改须遵循**双架构兼容**原则：修改后 x86 和 kunpeng 均能正常编译，不删除任何原有的 x86 实现。
+扫描完成后，按以下门控和依赖顺序进行源码与构建配置适配，并处理阶段 2 的静态热点线索、阶段 4 基线定位和阶段 5 反馈。报告没有 x86 问题时仍可在已确认范围内优化。遇到超出阶段 3 决策范围的事项，按无人值守规则登记。所有修改须遵循**双架构兼容**原则：修改后 x86 和 kunpeng 均能正常编译，不删除任何原有的 x86 实现。
 
 **按已登记的来源分流**。发现独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，读取 [Native 迁移参考](references/native-loader-migration.md) §2～§4。独立 C/C++（含 Native 生成链的非生成源码）限域委托 `cpp-kunpeng-migration`；对 Sonic Native 仅识别存在性及原 JIT/SL 模式，用于 `asm2arm_tool` 参数选择，所有阶段及委托子任务均不得分析生成的 Native 代码具体逻辑。按固定提交获取工具，所有 Native 产物仅由 `asm2arm_tool` 按原模式生成并集成。Native 以 NEON 保底；当前 CPU 支持 SVE 时，额外使用配套 SVE 输入和 `--features=+sve` 参数生成 SVE。运行时在该产物已生成且 CPU 支持全部所需特性时选择 SVE，否则选择 NEON。来源不明或必需输入、工具缺失时，将相应路线记录为未完成并继续独立工作。
 
@@ -204,10 +224,10 @@ go_binary(
 #### 4.2.2.1 选择与实施
 
 1. **按确认范围建立完整任务。** 扫描后读取阶段 3 的范围、优先级、委托和 WORD 条件。将范围内每个源 `TEXT` 纳入任务，保留确认范围内尚无当前分派调用的变体。DevKit 报告和模板检索用于指导适配。任务写入范围可包含需要协同调整的 Go 文件、调用点和构建约束。子任务可共用实现，各入口分别核对契约。没有逐项决定时按无人值守规则在既有委托范围内选择并登记。普通 Plan 9 按自身的迁移约束执行。
-2. **用源 CFG 自底向上分析。** 首次 `inspect` 一次提取可达范围、基本块事实和区域线索，并预取三类资源。按指令与块事实归纳区域行为，从内向外分析循环，再结合 Go 声明和调用点复核整函数。逐一核对回边、循环携带状态、活跃值、访存、别名、数值顺序、调用、尾部和所有出口，落盘到 `$WORK_DIR/asm_graph/semantics/`。按任务合同核对跨函数递归。用 `automatic_regions` 或本轮 `analyze` 的[候选交接](../references/plan9-semantics.md#从本轮-cfg-批量交接-sve-候选)辅助预筛局部内核，继续为全部任务补齐语义。以 `reuse` 在相同上下文复用上一份检索。CFG 缺失时按实际源码和调用点补证并登记缺口。按需查阅[语义检索](../references/plan9-semantics.md)、[ABI](references/go-plan9-asm-amd64-to-arm64-reference.md)、[版本能力](../references/go-version-capabilities.md)及[跨项目语料扫描](../references/plan9-semantics.md#批量复跑本地语料)。
+2. **用源 CFG 自底向上分析。** 首次 `inspect` 一次提取可达范围、基本块事实和区域线索，并预取三类资源。按指令与块事实归纳区域行为，从内向外分析循环，再结合 Go 声明和调用点复核整函数。逐一核对回边、循环携带状态、活跃值、访存、别名、数值顺序、调用、尾部和所有出口，落盘到 `$WORK_DIR/asm_graph/semantics/`。按任务合同核对跨函数递归。用 `automatic_regions` 或本轮 `analyze` 的[候选交接](../references/plan9-semantics.md#从本轮-cfg-批量交接-sve-候选)辅助预筛局部内核，继续为全部任务补齐语义。以 `reuse` 在相同上下文复用上一份检索。CFG 缺失时按实际源码和调用点补证并登记缺口。对涉及频繁调用、共享状态或 Go 续跑的热路径，按[入口与融合范围](../references/plan9-semantics.md#核对-go-入口与融合范围)核对实际分派、相关 Go 助手和副作用，将已核对的位置和仍待证明的条件写入现有语义记录。按需查阅[语义检索](../references/plan9-semantics.md)、[ABI](references/go-plan9-asm-amd64-to-arm64-reference.md)、[版本能力](../references/go-version-capabilities.md)及[跨项目语料扫描](../references/plan9-semantics.md#批量复跑本地语料)。
 3. **按整函数、代码块、指令映射自顶向下匹配。** 每个源 `TEXT` 先核对整函数模板的完整契约，再为未覆盖区域检索代码块，最后用语料核对剩余指令的操作数、前提和可执行规则。按[资源术语](references/plan9-corpus-integration.md#资源术语)登记命中与实际覆盖。受回环影响的块先核对边界和状态交接。按[候选判定表](../references/kunpeng-920b-performance.md#阶段-4逐函数建立候选)结合语义、ISA 和工具链确定可行版本。涉及状态机、异常路径、可恢复边界或堆引用更新时，在定方案前读取[有界快路径与 Go 状态机](../references/plan9-optimization-review.md#有界快路径与-go-状态机)，按实际入口评估职责划分。
 4. **生成前逐函数落盘并固定最小差分用例**。按[候选记录要求](references/plan9-corpus-integration.md#阶段-4--5--6-的记录)，在 `$WORK_DIR/reports/source_changes.txt` 写入语义记录路径、源文件、函数、`candidate_id` 与 `revision`，登记三类资源的拟用、未命中或不适用及依据。为同一函数的可比候选固定共同的正确性对照、具名差分用例、输入或种子及预期断言。按[语义测试模板](../references/plan9-test-templates.md)核对已有测试，选择用例并在 `WORK_DIR` 生成缺失的测试。适用范围外的用例和专项驱动按[最小差分与覆盖计划](../references/plan9-coverage.md#清单与缺失用例)准备。登记完成后再生成。零命中、临时试生成和最终不接入的候选同样执行。未生成的函数仍记录资源核对及原因。
-5. **生成并接入完整的候选路径。** 命中部分用既有生成入口实例化、组合或应用指令规则。模型按候选分工补齐 Go 或 arm64 汇编。可在同代改写 Go 包装、私有调用接口、数据布局或分派，将有界热点交给汇编，由 Go 完成适用的尾部、状态推进和错误语义。记录继续条件、进度、状态写回及接手位置。全函数零命中时同样实现可行候选。首差或查表等精确命中可用 [candidate](../references/plan9-semantics.md#检索与生成前交接) 试生成局部助手，接入前核对 `host_blockers`。以候选代次核对计划、生成清单和实际源码，记录复用、模型补写及失败证据交阶段 5。
+5. **生成并接入完整的候选路径。** 命中部分用既有生成入口实例化、组合或应用指令规则。模型按候选分工补齐 Go 或 arm64 汇编。可在同代改写 Go 包装、私有调用接口、数据布局或分派，将有界热点交给汇编，由 Go 完成适用的尾部、状态推进和错误语义。记录继续条件、进度、状态写回及接手位置。对可融合路径按[有界融合设计](../references/plan9-optimization-review.md#设计有界融合候选)确定一次私有 ABI 调用内的工作及提交顺序，把入口、内核、Go 续跑和可比对照连同固定差分用例纳入同一代记录。全函数零命中时同样实现可行候选。首差或查表等精确命中可用 [candidate](../references/plan9-semantics.md#检索与生成前交接) 试生成局部助手，接入前核对 `host_blockers`。以候选代次核对计划、生成清单和实际源码，记录复用、模型补写及失败证据交阶段 5。
 6. **探测实际编码路线**。阶段 2 的 WORD 记录提供静态线索，阶段 3 的决定提供条件授权。在目标机满足所需 ISA 条件时，对适用 SVE 候选使用 `--encoding auto`，传入阶段 1 锁定的 Go 工具链和该包实际汇编参数，在项目外探测所需指令和操作数。原生探测通过则生成 Plan 9 助记符。确认缺少汇编器支持且已有授权覆盖时，按[模板库授权接口](../references/plan9-template-library.md#阶段-3-授权接口)登记精确 `scope` 和编码器再生成 WORD。委托内发现新函数或工具时直接按该接口派生，阶段 4/5 不回到阶段 3 重复确认。方言、探针或参数错误先诊断，授权不足或条件不成立时验证可行的非 WORD 路线并记录缺口。保持调用、符号引用和栈变化对 Go 工具链可见。
 7. 保留 amd64 接口和实现，在候选副本准备 arm64 CPU 特性分派。SVE 未选中时初始化不得提前执行专属指令。默认复用已有 CPU 检测，新增依赖必须兼容原 Go 版本。候选及分派待阶段 5 比较、选定并验收，按[性能选型规则](../references/kunpeng-920b-performance.md#阶段-5收益口径与强制采用)复验包含分派开销的实际入口。
 8. 纯 Go 可作正确性对照。经验证的适用汇编路线仍无法满足要求时，按阶段 3 的授权条件登记纯 Go 回退及失败证据。对协同方案，按实际入口验证 Go 与汇编合起来覆盖源函数契约，包括快路径实际执行和 Go 接手。显式全汇编任务按 `full_assembly` 核对。应验收的整入口兼容回退单列。按既有授权核对浮点归约顺序及 FMA，语义变更超出授权时继续评估保语义候选。
@@ -218,7 +238,7 @@ go_binary(
 
 复杂函数可评估整函数汇编和按职责划分的 Go 与汇编组合。按实际接口核对边界条件、错误行为、状态变化和副作用，再实现并验证可行候选。预估收益有限或状态依赖复杂时，仍按既有流程完成可行候选的边界验证和性能比较。不能证明等价或尚未验证的路径保持未接入。即使最终仅保留原实现，也按候选 ID 与版本保留完整和分段路线的实际资源用法、生成、修复、差分失败或未执行及退出原因，供报告第八节查询。涉及实现分工的实质取舍时，把原问题、各候选和实际选择写入 `user_decisions.txt`，验证证据与函数改动通过 `decision_id` 关联。
 
-没有已有性能证据时，保留可运行基线供阶段 5 测量，同时建立当前可判断适用的候选。阶段 5 发现需要新增或改写的实现时返回本节，按受影响范围更新候选。每函数的评估、候选状态、适用条件和验证计划写入现有 `source_changes.txt`，分别记录具体不适用依据与实现或验证缺口。
+使用 4.1.5 已取得的查询线索和实测依据选择候选。缺少阶段 4 基线时附具体原因，同时建立当前可判断适用的候选。阶段 5 发现需要新增或改写的实现时返回本节，按受影响范围更新候选。每函数的评估、候选状态、适用条件和验证计划写入现有 `source_changes.txt`，分别记录具体不适用依据与实现或验证缺口。
 
 生成前的记录保留原样；每次尝试、改动、模型补写或撤回都追加记录，关联原规则或模板、具体改动、适用条件和验证计划。文件级变更按位置记录，影响函数时关联其候选。阶段 4 向 `source_changes.txt` 追加，阶段 5 按同一候选与版本续写 `fix_history.txt`。旧候选快照或复现补丁、验证文件和日志均保存在项目外工作目录。
 

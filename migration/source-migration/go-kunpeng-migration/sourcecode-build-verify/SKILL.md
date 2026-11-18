@@ -384,7 +384,7 @@ EOF
 
 ### 7.2 鲲鹏 920B 性能比较与迭代
 
-按 [基线规则](../references/kunpeng-920b-performance.md#目标与基线) 核实阶段 3 登记的原版 arm64 支持与负载可比性。缺少项目 benchmark 时，在 `WORK_DIR` 的隔离测试目录为被测版本补用例。
+读阶段 4 的基线回执，按[基线规则](../references/kunpeng-920b-performance.md#目标与基线) 核对原版和候选起点的用途及负载可比性。缺少项目 benchmark 时，在 `WORK_DIR` 的隔离测试目录为被测版本补用例。
 
 1. 通过单元、差分、边界和适用专项测试后，停止正在运行的 GDB 与覆盖取证负载，核对功能与性能所测候选及其实际入口一致。组合候选计入 Go 守卫、调用与进度提交、Go 续跑的开销。用锁定的 Go 准备测试二进制，在迁移服务器上前台原生运行 arm64。普通 Plan 9 在候选比较时按本次正确性证据开始测量，在选定交付组合后完成[覆盖与最终性能复验](../references/plan9-replay-and-delivery.md#交付验收)。核对覆盖和性能二进制各自的入口、Go 宿主及所选汇编实现，并提交与各自二进制、候选代次和原始证据绑定的[结构化摘要](../references/plan9-replay-and-delivery.md#覆盖与性能的结构化摘要)。每轮结束并保存有效样本后再继续，正式采样与同机编译、修复验证及压测分时执行。
    - **有可运行且可比的原版 arm64 基线**：用同一负载交错采集旧版和新版，每轮只运行一版。有可比样本时在前台运行 `benchstat`。
@@ -393,15 +393,25 @@ EOF
 3. 归档 `$WORK_DIR/reports/performance/` 的原始样本及适用的 `benchstat` 比较。项目级记录取第 1 步的实际结果。普通 Plan 9 候选选型在 `fix_history.txt` 关联函数、适用的区域 ID、`candidate_id` 和所测 `revision`，记录标量对照、实际路径、耗时下降、统计结论、是否达到强制采用条件和最终选路依据。已测未采用的候选附实际对照与原因。模板及 WORD 细节关联 `source_changes.txt`。
 4. 首版向量无收益时定位瓶颈，返回阶段 4 的工作副本作有依据的调整，再验证正确性与性能。连续两轮无稳定收益只能结束该调优方向，不能豁免其他未测的可行路线。既有 WORD 授权直接复用。范围或策略受限时依据阶段 3 已定的条件处置，保留尚未验证的可行候选，不标为不适用。缺少目标机、授权或资源时保留最佳已验证实现，继续独立验证，最终以阶段性报告列明未完成项。
 
+普通 Plan 9 的可比负载出现回退或收益反转时，按[分负载定位性能回退](../references/kunpeng-920b-performance.md#分负载定位性能回退)先复现原受测路径。在独立的诊断运行中取证，将负载、观测、单因素对照及尚未确认的原因写入 `fix_history.txt`。修改候选时返回阶段 4 归档新代，正式计时沿用原入口并复跑受影响负载。
+
 #### 7.2.1 同一 Go 业务入口的开关对照
 
 普通 Plan 9 区域 SVE 候选使用同一 Go 业务入口，比较该候选二进制中可切换的两条路径。两条路径使用同一输入、初始状态、重置方法、计时边界和每次操作的工作量。计时前按 §7.1 的具名差分核对结果和续跑状态，并以实际入口用例证明两条分派。代表性命中场景须观察到 SVE。短输入等守卫回退可作为同组的其他场景。性能采样期间关闭取证和诊断计数。
+
+对有界融合，差分还应验证整个批次只提交一次，以及零进展、部分提交后续跑和原始回退。用同一冻结树和测试二进制分别采集未融合到融合、融合非 SVE 到融合 SVE。两组共享同一个实际融合控制路径。测公开入口时以其完整业务操作为计时单位，区分候选内部对照与原版到最终版本的项目级比较。按[比较口径](../references/kunpeng-920b-performance.md#分别测量融合与-sve)核对变量及可归因范围。
 
 将候选 ID、代次、结果树、源函数、区域和逻辑业务入口写入比较规格。用已有测试开关选择路径，缺少时在隔离验证副本中准备测试驱动。规格 JSON 使用以下字段。
 
 - 顶层包含 `schema_version: 1`、`check_id`、`candidate_id`、`revision`、`result_tree`、`function_id`、`region_id`、适用的 `template_id`、`entry`、`switch_env` 和 `workloads`。输入文件在候选验证输入中封存。
 - 每项负载包含唯一 `id`、`input: {path, sha256}`、`unit`、正整数 `work_per_op`、`conditions`、完整原始 `benchmark` 名称及 `selector`（Go `-test.bench` 正则）。`modes.baseline` 和 `modes.candidate` 各含 `value`（开关值）、`route`（实际路径，例如 `scalar`、`neon` 或 `sve`）和 `test`（具名激活用例）。记录输入、关键负载形态和计时设置。
 - 采样器为激活用例和 benchmark 传入 `PLAN9_ENTRY_WORKLOAD` 和 `PLAN9_ENTRY_INPUT`。激活用例通过实际入口调用并断言路径与结果，以独立的标准输出行发出 `PLAN9_ENTRY ` 加 JSON 对象，包含 `entry`、`workload`、实读 `input_sha256`、`unit`、`work_per_op`、观察到的 `route` 和正整数 `calls`。采用 `fmt.Println` 等方式输出该行，使 `test2json` 能将其归属到具名用例。正式计时只执行 benchmark。
+
+有界融合使用可选的 `comparison: {purpose, scope}`。两次对照分别填写 `purpose: fusion` 和 `purpose: sve_increment`。直接测整体变化时用 `combined`。业务热循环用 `scope: host`，完整公开操作用 `scope: public`。每个模式增加 `variant` 来标识实际实现，通过激活事件确认。两条标量路线可共用 `route`，由 `variant`、实际激活及工作量区分。发生融合的场景，激活事件的 `committed` 来自真实提交计数；守卫导致两条模式共用回退的场景保留同一实际变体。每组至少有一个负载观察到对应变化。
+
+每个独立对照使用各自的 `check_id` 和输出目录。融合回执、SVE 回执和公开入口回执各按实际入口保留。对[有状态批次的回退归因](../references/kunpeng-920b-performance.md#有状态批次的三类成本)，同 ISA 的标量变体沿用 `purpose: fusion`，用不同 `variant` 区分，附唯一变更、实际路径、状态一致性及原对照桥接的证据。选型期间可对同一个已构建的二进制运行下方命令，用 `--checkout` 和实际文件路径代替验收驱动的上下文与占位符。最终树区域 SVE 检查仍要求观察到 SVE，融合和公开入口数据各保留自己的比较证据。
+
+受管任务按[性能选型策略与默认入口](../references/plan9-replay-and-delivery.md#性能选型策略与默认入口)提交候选选型及最终默认态两类收据。选型用 `comparison.purpose: selection`，在实际候选和对照上执行已封存差分。最终树的 `public_default` 检查使用 `intent: default`，每个具名激活测试从公开入口证明实际分派及测试开关未设置。分别覆盖受益、关键和阈值附近的已登记负载。比较用的基线仍在同机交错采集，阶段 4 的样本保留作热点及历史证据。
 
 在 `verify.json` 的性能驱动 `argv` 使用下列命令形态。锁定项目 Go 和独立的 benchstat 可执行文件身份。运行目录沿用验证项的源码副本和包设置。
 

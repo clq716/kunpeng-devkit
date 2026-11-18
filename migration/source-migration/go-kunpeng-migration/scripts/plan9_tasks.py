@@ -322,6 +322,23 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
         if handoff.get("source_routes") not in route_chain:
             raise WorkspaceError("DevKit routes must reuse or extend the Stage 2 source routes")
     context = build_context(spec.get("build_context"), locked=True)
+    performance_scope = None
+    if "performance_scope" in spec:
+        from plan9_performance_gate import validate_performance_scope
+
+        if schema != 2:
+            raise WorkspaceError("Use a routed task plan for the sealed performance scope")
+        performance_scope = validate_performance_scope(workspace, spec["performance_scope"])
+        if "baseline" not in spec:
+            raise WorkspaceError("Record the post-scan baseline or its unavailable status before performance tasks")
+    if "baseline" in spec:
+        from plan9_baseline import validate_baseline
+
+        if schema != 2:
+            raise WorkspaceError("Use a routed task plan for the post-scan baseline")
+        baseline = validate_baseline(workspace, spec["baseline"], base, spec["scan"], scope=performance_scope)
+        if any(row["go"]["path"] != context["go"] for row in baseline["results"] if row["status"] == "measured"):
+            raise WorkspaceError("Baseline must use the locked project Go")
     if handoff.get("cfg_status") != "complete":
         require_text(spec.get("scope_review"), "Stage 4 source review of the incomplete or missing CFG")
     static_context = build_context(handoff.get("build_context"))
@@ -410,7 +427,7 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     batches = task_batches(prerequisites, serial)
     inputs = {key: spec[key] for key in ("schema_version", "base_commit", "handoff", "scan", "build_context", "tasks")}
     inputs.update({key: spec[key] for key in ("revision", "parent_plan", "full_assembly",
-                                               "regional_review_version") if key in spec})
+                                             "regional_review_version", "performance_scope", "baseline") if key in spec})
     inputs.update({"excluded": list(exclusions.values()), "dependency_reviews": list(reviews.values()),
                    "scope_review": spec.get("scope_review")})
     # Older immutable plans rebuild against handoffs predating call metadata.
@@ -447,6 +464,7 @@ def plan_lineage(workspace, reference, plan):
             raise WorkspaceError("Task plan must point to the previous immutable plan")
         previous = read_json(check_artifact(workspace, parent))
         check_full_assembly_revision(previous, plan)
+        check_performance_revision(previous, plan)
         plan = previous
         revision -= 1
         if plan.get("revision", 1) != revision or plan["base_commit"] != base:
@@ -464,6 +482,11 @@ def check_full_assembly_revision(previous, current):
     after = {member for task in current["tasks"] for member in task["functions"]}
     if amd64 & (before - after):
         raise WorkspaceError("Keep required AMD64 functions scheduled across task plan revisions")
+
+
+def check_performance_revision(previous, current):
+    if "performance_scope" in previous and current.get("performance_scope") != previous["performance_scope"]:
+        raise WorkspaceError("Retain the confirmed performance scope across task plan revisions")
 
 
 @contextmanager
@@ -504,7 +527,7 @@ def require_active_plan(workspace, reference):
         raise WorkspaceError("New generation must use the active task plan")
 
 
-def activate_plan(workspace, spec, output=None):
+def activate_plan(workspace, spec, output=None, *, require_performance=False):
     with task_plan_lock(workspace):
         active, previous = active_plan(workspace)
         if spec.get("parent_plan") != active:
@@ -512,6 +535,8 @@ def activate_plan(workspace, spec, output=None):
         revision = previous.get("revision", 1) + 1 if previous else 1
         if previous and previous["base_commit"] != spec["base_commit"]:
             raise WorkspaceError("Task plan revisions must retain the migration baseline")
+        if require_performance and previous is None and "performance_scope" not in spec:
+            raise WorkspaceError("Seal the confirmed performance scope for a new managed task plan")
         path = workspace.fresh_path(output or (PLAN_PATH if revision == 1 else f"asm_graph/task-plans/{revision}.json"))
         if path.is_relative_to(workspace.repo) or path == workspace.path(ACTIVE_PLAN_PATH):
             raise WorkspaceError("Keep the immutable task plan separate from the repository and its active reference")
@@ -522,6 +547,7 @@ def activate_plan(workspace, spec, output=None):
         value = build_plan(workspace, data, allow_legacy=False, check_current_scan=not same_scan)
         if previous:
             check_full_assembly_revision(previous, value)
+            check_performance_revision(previous, value)
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json(path, value)
         reference = ref(workspace, path)
@@ -603,7 +629,8 @@ def main():
         else:
             workspace = Workspace(args.work_dir, args.repo)
             if args.command == "plan":
-                reference, value = activate_plan(workspace, read_json(workspace.path(args.spec)), args.output)
+                reference, value = activate_plan(workspace, read_json(workspace.path(args.spec)), args.output,
+                                                 require_performance=True)
             elif args.plan:
                 value = validate_plan(workspace, args.plan)
                 reference = ref(workspace, args.plan)

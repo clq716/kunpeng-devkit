@@ -331,6 +331,8 @@ def performance_summary(summary, evidence):
         sampled = benchmark_samples(candidate_path, name)
         row = {"entry": entry, "benchmark": name, "baseline": mode, "conditions": conditions,
                "candidate_samples": len(sampled), "candidate_ns_per_op": median(sampled)}
+        if summary.get("comparison") or summary.get("intent") == "default":
+            row["candidate_variant"] = item["candidate_variant"]
         if mode == "absolute":
             if not isinstance(baseline.get("reason"), str) or not baseline["reason"].strip():
                 raise WorkspaceError("Record why this measurement has no comparison baseline")
@@ -370,21 +372,64 @@ def performance_summary(summary, evidence):
 
 ENTRY_MODES = ("baseline", "candidate")
 ENTRY_EVENT = "PLAN9_ENTRY "
+ENTRY_CONTEXT = ("candidate_id", "revision", "result_tree", "entry", "function_id", "region_id", "template_id")
+ENTRY_IDENTITY = ("check_id", *ENTRY_CONTEXT)
+COMPARISON_PURPOSES = ("fusion", "sve_increment", "combined", "selection")
+
+
+def comparison_paths(purpose, modes):
+    baseline, candidate = (modes[label] for label in ENTRY_MODES)
+    if any(not isinstance(mode.get("variant"), str) or not ID.fullmatch(mode["variant"])
+           for mode in modes.values()):
+        raise WorkspaceError("Each comparison mode needs a stable implementation variant")
+    changes_variant = baseline["variant"] != candidate["variant"]
+    changes_route = baseline["route"] != candidate["route"]
+    if purpose == "selection":
+        if changes_route and not changes_variant:
+            raise WorkspaceError("Different routes must have distinct implementation variants")
+        return changes_variant
+    if purpose == "fusion" and (changes_route or baseline["route"] == "sve"):
+        raise WorkspaceError("A fusion comparison must hold the route fixed without SVE")
+    if purpose != "fusion" and changes_route and (
+            not changes_variant or baseline["route"] == "sve" or candidate["route"] != "sve"):
+        raise WorkspaceError(f"The {purpose} comparison must switch from a non-SVE control to a distinct SVE variant")
+    if purpose == "sve_increment" and changes_variant and not changes_route:
+        raise WorkspaceError("An SVE increment comparison cannot change only the implementation variant")
+    return changes_variant
 
 
 def entry_spec(workspace, reference):
     spec = read_json(verify_ref(workspace, reference))
+    default = spec.get("intent") == "default"
+    keys = ("check_id", "result_tree", "entry") if default else (
+        "check_id", "candidate_id", "result_tree", "entry", "function_id",
+    )
+    has_candidate = "candidate_id" in spec or "revision" in spec
     if (spec.get("schema_version") != 1
-            or type(spec.get("revision")) is not int or spec["revision"] < 1
-            or any(not isinstance(spec.get(key), str) or not spec[key].strip()
-                   for key in ("check_id", "candidate_id", "result_tree", "entry", "function_id"))
+            or ((not default or has_candidate) and (type(spec.get("revision")) is not int
+                or spec["revision"] < 1 or not isinstance(spec.get("candidate_id"), str) or not spec["candidate_id"].strip()))
+            or any(not isinstance(spec.get(key), str) or not spec[key].strip() for key in keys)
             or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", spec.get("switch_env", ""))):
         raise WorkspaceError("Invalid same-entry comparison identity")
+    if spec.get("intent", "comparison") not in ("comparison", "default") or (default and "comparison" in spec):
+        raise WorkspaceError("Invalid performance entry intent")
+    comparison = spec.get("comparison")
+    if "comparison" in spec and (not isinstance(comparison, dict) or set(comparison) - {"purpose", "scope"}
+            or comparison.get("purpose") not in COMPARISON_PURPOSES
+            or ("scope" in comparison and comparison["scope"] not in ("host", "public"))):
+        raise WorkspaceError("Expected a supported comparison purpose and optional host or public scope")
+    if "differential_tests" in spec:
+        tests = spec["differential_tests"]
+        if (default or not isinstance(tests, list) or not tests
+                or any(not isinstance(test, str) or not re.fullmatch(r"Test\w+(?:/[^\s/]+)*", test) for test in tests)
+                or len(tests) != len(set(tests))):
+            raise WorkspaceError("Freeze distinct differential tests for the comparison modes")
     workloads = spec["workloads"]
     if not isinstance(workloads, list) or not workloads:
         raise WorkspaceError("Freeze at least one workload for same-entry comparison")
     names = set()
-    compares_routes = False
+    compares_paths = False
+    uses_sve = False
     for workload in workloads:
         name = workload["id"]
         if (not isinstance(name, str) or not ID.fullmatch(name) or name in names
@@ -395,6 +440,34 @@ def entry_spec(workspace, reference):
             raise WorkspaceError("Invalid or repeated frozen workload: " + name)
         names.add(name)
         verify_ref(workspace, workload["input"])
+        if default:
+            if "modes" in workload:
+                raise WorkspaceError("A default workload cannot force comparison modes")
+            default_mode = workload["default"]
+            if (not isinstance(default_mode, dict) or "value" in default_mode or not isinstance(default_mode.get("variant"), str)
+                    or not ID.fullmatch(default_mode["variant"]) or not isinstance(default_mode.get("route"), str)
+                    or not default_mode["route"].strip() or not isinstance(default_mode.get("test"), str)
+                    or not re.fullmatch(r"Test\w+(?:/[^\s/]+)*", default_mode["test"])):
+                raise WorkspaceError("Freeze the variant, route and named test of the unforced default entry")
+            baseline = workload.get("baseline")
+            if "baseline" in workload:
+                if (not isinstance(baseline, dict) or baseline.get("kind") not in ("original_arm64", "arm64_scalar")
+                        or not isinstance(baseline.get("identity"), str) or not ID.fullmatch(baseline["identity"])
+                        or (baseline["kind"] == "original_arm64" and "value" in baseline)
+                        or ("value" in baseline and (not isinstance(baseline["value"], str)
+                                                     or not baseline["value"] or "\0" in baseline["value"]))
+                        or ("test" in baseline) != ("route" in baseline)
+                        or ("test" in baseline and (not isinstance(baseline["test"], str)
+                                                    or not re.fullmatch(r"Test\w+(?:/[^\s/]+)*", baseline["test"])
+                                                    or not isinstance(baseline["route"], str) or not baseline["route"].strip()))
+                        or (baseline["kind"] == "arm64_scalar"
+                            and (baseline.get("route") not in ("scalar", "go", "pure_go") or "test" not in baseline))):
+                    raise WorkspaceError("Invalid frozen comparison for the default entry")
+                checkout = Workspace(workspace.root, baseline.get("checkout", workspace.repo))
+                checkout.tree(baseline["tree"])
+                if not arm64_binary(verify_ref(workspace, baseline["binary"])):
+                    raise WorkspaceError("Default comparison requires a Linux/arm64 baseline binary")
+            continue
         modes = workload["modes"]
         if set(modes) != set(ENTRY_MODES):
             raise WorkspaceError("Each workload needs baseline and candidate modes")
@@ -405,19 +478,30 @@ def entry_spec(workspace, reference):
                 raise WorkspaceError("Each mode needs its selector value, expected route and named Go test")
         if modes["baseline"]["value"] == modes["candidate"]["value"]:
             raise WorkspaceError("A same-entry comparison needs two distinct selector settings")
-        compares_routes |= modes["baseline"]["route"] != modes["candidate"]["route"]
-    if not compares_routes:
+        if comparison:
+            compares_paths |= comparison_paths(comparison["purpose"], modes)
+            uses_sve |= modes["candidate"]["route"] == "sve" and modes["baseline"]["route"] != "sve"
+        else:
+            compares_paths |= modes["baseline"]["route"] != modes["candidate"]["route"]
+    if not default and not compares_paths:
         raise WorkspaceError("At least one workload must exercise different dispatched paths")
+    if comparison and comparison["purpose"] == "combined" and not uses_sve:
+        raise WorkspaceError("A combined comparison must include a workload exercising SVE")
     return spec
 
 
-def activation_event(path, spec, workload, mode):
+def activation_event(path, spec, workload, mode, *, switch_unset=None):
     name = mode["test"]
     if not test_results(path, [name])[1]:
         raise WorkspaceError("Required activation test did not pass: " + name)
     expected = {"entry": spec["entry"], "workload": workload["id"],
                 "input_sha256": workload["input"]["sha256"], "unit": workload["unit"],
                 "work_per_op": workload["work_per_op"], "route": mode["route"]}
+    comparison = spec.get("comparison")
+    if comparison or switch_unset is not None:
+        expected["variant"] = mode["variant"]
+    if switch_unset is not None:
+        expected["switch_unset"] = switch_unset
     events = []
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
@@ -430,15 +514,25 @@ def activation_event(path, spec, workload, mode):
                 events.append(json.loads(message[len(ENTRY_EVENT):]))
     if (len(events) != 1 or not isinstance(events[0], dict)
             or any(events[0].get(field) != value for field, value in expected.items())
+            or (switch_unset is not None and events[0].get("switch_unset") is not switch_unset)
             or type(events[0].get("calls")) is not int or events[0]["calls"] <= 0):
         raise WorkspaceError("Activation evidence does not match the frozen entry, workload and route: " + name)
-    return events[0]
+    event = events[0]
+    if comparison:
+        committed = event.get("committed", 0)
+        if type(committed) is not int or committed < 0:
+            raise WorkspaceError("Activation committed work must be a nonnegative integer: " + name)
+        modes = workload["modes"]
+        if (comparison["purpose"] in ("fusion", "combined") and mode == modes["candidate"]
+                and mode["variant"] != modes["baseline"]["variant"] and committed == 0):
+            raise WorkspaceError("Fusion activation did not commit a nonzero batch: " + name)
+    return event
 
 
 def checked_same_entry(workspace, summary, evidence, *, binary=None, result_tree=None, go_sha256=None, expected=None):
     receipt = summary["same_entry"]
     spec = entry_spec(workspace, receipt["spec"])
-    keys = ("check_id", "candidate_id", "revision", "result_tree", "entry", "function_id", "region_id", "template_id")
+    keys = (*ENTRY_IDENTITY, "comparison")
     if any(summary.get(key) != spec.get(key) for key in keys):
         raise WorkspaceError("Same-entry receipt differs from its frozen comparison spec")
     if result_tree is not None and spec["result_tree"] != result_tree:
@@ -456,6 +550,12 @@ def checked_same_entry(workspace, summary, evidence, *, binary=None, result_tree
     if (receipt["host"].get("system") != "Linux" or receipt["host"].get("machine") not in ("aarch64", "arm64")
             or not receipt["host"].get("node") or not receipt["host"].get("release")):
         raise WorkspaceError("Same-entry comparison requires a native Linux/arm64 host identity")
+    comparison = spec.get("comparison")
+    if comparison:
+        sampling = receipt.get("sampling")
+        if (not isinstance(sampling, dict) or type(sampling.get("samples")) is not int or sampling["samples"] < 10
+                or not isinstance(sampling.get("benchtime"), str) or not sampling["benchtime"].strip()):
+            raise WorkspaceError("Record the sample count and benchmark duration for the comparison")
     measurements = summary["measurements"]
     runs = receipt["workloads"]
     if len(spec["workloads"]) != len(measurements) or len(measurements) != len(runs):
@@ -464,20 +564,34 @@ def checked_same_entry(workspace, summary, evidence, *, binary=None, result_tree
     for workload, measured, run in zip(spec["workloads"], measurements, runs):
         modes = workload["modes"]
         name = workload["benchmark"]
+        baseline_mode = modes["baseline"]
+        baseline_identity = baseline_mode["variant" if comparison else "route"]
         if (run["id"] != workload["id"] or measured["entry"] != spec["entry"]
                 or measured["conditions"] != workload["conditions"] or measured["benchmark"] != name
                 or measured["baseline"]["kind"] != "same_entry"
-                or measured["baseline"]["identity"] != modes["baseline"]["route"]):
+                or measured["baseline"]["identity"] != baseline_identity
+                or (comparison and measured.get("candidate_variant") != modes["candidate"]["variant"])):
             raise WorkspaceError("Same-entry measurement differs from its frozen workload: " + workload["id"])
         activations = run["activation"]
         if set(activations) != set(ENTRY_MODES):
             raise WorkspaceError("Missing named activation for " + workload["id"])
-        for label in ENTRY_MODES:
-            activation_event(evidence(activations[label]), spec, workload, modes[label])
+        events = {label: activation_event(evidence(activations[label]), spec, workload, modes[label])
+                  for label in ENTRY_MODES}
         count = len(run["rounds"])
-        if count < 20 or count % 2:
+        if count < 20 or count % 2 or (comparison and count != 2 * sampling["samples"]):
             raise WorkspaceError("Each mode requires at least ten independent sample processes")
         artifacts = set(activations.values())
+        if "differential_tests" in spec:
+            differential = run["differential"]
+            if set(differential) != set(ENTRY_MODES):
+                raise WorkspaceError("Missing differential tests for the comparison modes")
+            for tests in differential.values():
+                if set(tests) != set(spec["differential_tests"]):
+                    raise WorkspaceError("Comparison did not execute its frozen differential tests")
+                for test, filename in tests.items():
+                    if filename in artifacts or not test_results(evidence(filename), [test])[1]:
+                        raise WorkspaceError("Comparison differential evidence failed: " + test)
+                    artifacts.add(filename)
         groups = {label: [] for label in ENTRY_MODES}
         for number, sample in enumerate(run["rounds"]):
             order = ENTRY_MODES if (number // 2) % 2 == 0 else ENTRY_MODES[::-1]
@@ -497,7 +611,11 @@ def checked_same_entry(workspace, summary, evidence, *, binary=None, result_tree
                        "work_per_op": workload["work_per_op"],
                        "routes": {label: modes[label]["route"] for label in ENTRY_MODES},
                        "tests": {label: modes[label]["test"] for label in ENTRY_MODES}})
-    return {"spec": receipt["spec"], "binary": recorded_binary, "workloads": parsed}
+        if comparison:
+            parsed[-1].update(variants={label: modes[label]["variant"] for label in ENTRY_MODES},
+                              committed={label: events[label].get("committed", 0) for label in ENTRY_MODES})
+    return {"spec": receipt["spec"], "binary": recorded_binary, "workloads": parsed,
+            **({"comparison": comparison} if comparison else {})}
 
 
 def check_regional_dispatch(checked, tests=None):
@@ -510,25 +628,111 @@ def check_regional_dispatch(checked, tests=None):
         raise WorkspaceError("Regional performance must show the actual SVE path against a non-SVE control")
 
 
-def validate_regional_measurement(workspace, evidence_ref, archive, entry):
-    """Validate same-entry evidence retained for a regional candidate outside the final delivery."""
+def checked_default_entry(workspace, summary, evidence, *, binary=None, result_tree=None, go_sha256=None):
+    receipt = summary["default_entry"]
+    spec = entry_spec(workspace, receipt["spec"])
+    if (spec.get("intent") != "default" or summary.get("intent") != "default"
+            or any(summary.get(key) != spec.get(key) for key in ENTRY_IDENTITY)
+            or (result_tree is not None and spec["result_tree"] != result_tree)):
+        raise WorkspaceError("Default-entry receipt differs from its frozen final-tree spec")
+    recorded_binary = receipt["binary"]
+    if (not arm64_binary(verify_ref(workspace, recorded_binary))
+            or recorded_binary["sha256"] != summary["binary_sha256"]
+            or (binary is not None and recorded_binary != binary)):
+        raise WorkspaceError("Default entry used a different or non-arm64 binary")
+    if (receipt["switch_env"] != spec["switch_env"] or receipt.get("switch_unset") is not True
+            or not re.fullmatch(r"[0-9a-f]{64}", receipt.get("go_sha256", ""))
+            or (go_sha256 is not None and receipt["go_sha256"] != go_sha256)):
+        raise WorkspaceError("Use the pinned Go and leave the test-only switch unset at the default entry")
+    host, sampling = receipt["host"], receipt["sampling"]
+    if (host.get("system") != "Linux" or host.get("machine") not in ("aarch64", "arm64")
+            or not host.get("node") or not host.get("release")
+            or type(sampling.get("samples")) is not int or sampling["samples"] < 10
+            or not isinstance(sampling.get("benchtime"), str) or not sampling["benchtime"].strip()):
+        raise WorkspaceError("Record the native host and at least ten independent default-entry samples")
+    if (any("baseline" in work for work in spec["workloads"])
+            and not re.fullmatch(r"[0-9a-f]{64}", receipt.get("benchstat_sha256", ""))):
+        raise WorkspaceError("Default-entry comparisons require a pinned benchstat")
+    if not len(summary["measurements"]) == len(receipt["workloads"]) == len(spec["workloads"]):
+        raise WorkspaceError("Missing final default-entry workloads")
+    parsed = []
+    for work, measured, run in zip(spec["workloads"], summary["measurements"], receipt["workloads"]):
+        name, mode, baseline = work["benchmark"], work["default"], work.get("baseline")
+        if (run["id"] != work["id"] or measured["entry"] != spec["entry"]
+                or measured["conditions"] != work["conditions"] or measured["benchmark"] != name
+                or measured.get("candidate_variant") != mode["variant"]
+                or measured["baseline"]["kind"] != (baseline["kind"] if baseline else "absolute")
+                or (baseline and measured["baseline"].get("identity") != baseline["identity"])):
+            raise WorkspaceError("Default measurement differs from its frozen workload: " + work["id"])
+        activation_event(evidence(run["activation"]), spec, work, mode, switch_unset=True)
+        artifacts = {run["activation"]}
+        if baseline and "test" in baseline:
+            activation = run["baseline_activation"]
+            if activation in artifacts:
+                raise WorkspaceError("Default and baseline activation samples must be distinct")
+            activation_event(evidence(activation), spec, work, {**baseline, "variant": baseline["identity"]},
+                             switch_unset="value" not in baseline)
+            artifacts.add(activation)
+        elif "baseline_activation" in run:
+            raise WorkspaceError("Unexpected default baseline activation")
+        labels = ("baseline", "default") if baseline else ("default",)
+        rounds = run["rounds"]
+        if len(rounds) != len(labels) * sampling["samples"]:
+            raise WorkspaceError("Default-entry sampling count differs from its receipt")
+        groups = {label: [] for label in labels}
+        for index, sample in enumerate(rounds):
+            index_round, index_mode = divmod(index, len(labels))
+            order = labels if index_round % 2 == 0 else labels[::-1]
+            label = order[index_mode]
+            filename = sample["artifact"]
+            if sample["round"] != index_round + 1 or sample["mode"] != label or filename in artifacts:
+                raise WorkspaceError("Default-entry processes must be distinct and interleaved")
+            artifacts.add(filename)
+            values = benchmark_samples(evidence(filename), name, only=True)
+            if len(values) != 1 or values[0] <= 0:
+                raise WorkspaceError("Expected one positive default-entry timing per process")
+            groups[label].extend(values)
+        files = {"default": measured["candidate_samples"]}
+        if baseline:
+            files["baseline"] = measured["baseline"]["samples"]
+        combined = set(files.values())
+        if len(combined) != len(files) or combined & artifacts:
+            raise WorkspaceError("Keep combined default-entry samples separate from their individual runs")
+        for label, filename in files.items():
+            if benchmark_samples(evidence(filename), name, only=True) != groups[label]:
+                raise WorkspaceError("Default-entry combined samples differ from their individual runs")
+        parsed.append({"id": work["id"], "input": work["input"], "route": mode["route"],
+                       "variant": mode["variant"], "test": mode["test"], "unit": work["unit"],
+                       "work_per_op": work["work_per_op"],
+                       **({"baseline": baseline} if baseline else {})})
+    return {"spec": receipt["spec"], "binary": recorded_binary, "workloads": parsed,
+            "host": host, "go_sha256": receipt["go_sha256"], "sampling": sampling}
+
+
+def read_entry_receipt(workspace, evidence_ref):
     path = verify_ref(workspace, evidence_ref)
     summary = read_json(path)
     if summary.get("schema_version") != 1 or summary.get("kind") != "performance":
         raise WorkspaceError("Expected a version 1 same-entry performance receipt")
     receipt = summary.get("same_entry")
     if not isinstance(receipt, dict):
-        raise WorkspaceError("Regional performance requires a same-entry comparison receipt")
+        raise WorkspaceError("Expected a same-entry comparison receipt")
     refs = {item["path"]: item for item in receipt["artifacts"]}
     if len(refs) != len(receipt["artifacts"]):
-        raise WorkspaceError("Repeated regional performance artifact reference")
+        raise WorkspaceError("Repeated performance artifact reference")
 
     def evidence(name):
         key = workspace.relative(local_path(path.parent, name))
         if key not in refs:
-            raise WorkspaceError("Missing regional performance artifact: " + name)
+            raise WorkspaceError("Missing performance artifact: " + name)
         return verify_ref(workspace, refs[key])
 
+    return summary, evidence
+
+
+def validate_regional_measurement(workspace, evidence_ref, archive, entry):
+    """Validate same-entry evidence retained for a regional candidate outside the final delivery."""
+    summary, evidence = read_entry_receipt(workspace, evidence_ref)
     expected = {key: archive[key] for key in ("candidate_id", "revision", "result_tree")}
     expected.update({key: entry[key] for key in ("entry", "function_id", "region_id", "template_id")
                      if key in entry})
@@ -540,6 +744,62 @@ def validate_regional_measurement(workspace, evidence_ref, archive, entry):
     integration = entry.get("integration")
     check_regional_dispatch(checked, integration["dispatch_tests"] if integration is not None else None)
     return {**performance_summary(summary, evidence), "same_entry": checked}
+
+
+def validate_comparison_pair(workspace, fusion_ref, sve_ref, combined_ref=None):
+    """Check the shared non-SVE fused variant across independently measured comparisons."""
+    references = {"fusion": fusion_ref, "sve_increment": sve_ref}
+    if combined_ref is not None:
+        references["combined"] = combined_ref
+    results, specifications, contexts = {}, {}, {}
+    for purpose, reference in references.items():
+        summary, evidence = read_entry_receipt(workspace, reference)
+        receipt = summary["same_entry"]
+        checked = checked_same_entry(workspace, summary, evidence)
+        spec = entry_spec(workspace, receipt["spec"])
+        if spec.get("comparison", {}).get("purpose") != purpose:
+            raise WorkspaceError("Expected a receipt for " + purpose)
+        workspace.tree(spec["result_tree"])
+        contexts[purpose] = (
+            tuple(spec.get(key) for key in (*ENTRY_CONTEXT, "switch_env")),
+            spec["comparison"].get("scope"), checked["binary"]["sha256"], receipt["host"],
+            receipt["go_sha256"], receipt["benchstat_sha256"], receipt["sampling"],
+        )
+        specifications[purpose] = {workload["id"]: workload for workload in spec["workloads"]}
+        results[purpose] = {"receipt": reference, **performance_summary(summary, evidence), "same_entry": checked}
+    if any(context != contexts["fusion"] for context in contexts.values()):
+        raise WorkspaceError("Comparison receipts must use the same entry, scope, tree, binary, host and tools")
+
+    fusion, incremental = (specifications[name] for name in ("fusion", "sve_increment"))
+    if any(set(workloads) != set(fusion) for workloads in specifications.values()):
+        raise WorkspaceError("Comparison receipts must use the same workload IDs")
+    observed = {name: {item["id"]: item for item in data["same_entry"]["workloads"]}
+                for name, data in results.items()}
+    workload_fields = ("unit", "work_per_op", "conditions", "benchmark", "selector")
+    for workload_id, left in fusion.items():
+        for workloads in specifications.values():
+            item = workloads[workload_id]
+            if (item["input"]["sha256"] != left["input"]["sha256"]
+                    or any(item[key] != left[key] for key in workload_fields)):
+                raise WorkspaceError("Comparison receipts disagree about the frozen workload: " + workload_id)
+        unfused, fused = (left["modes"][label] for label in ENTRY_MODES)
+        right = incremental[workload_id]["modes"]
+        if right["baseline"] != fused:
+            raise WorkspaceError("Comparison receipts do not share the same fused control: " + workload_id)
+        is_fused = unfused["variant"] != fused["variant"]
+        uses_sve = right["candidate"]["variant"] != fused["variant"]
+        committed = observed["sve_increment"][workload_id]["committed"]
+        if uses_sve and not is_fused:
+            raise WorkspaceError("An SVE increment requires an active fused control for the workload: " + workload_id)
+        if is_fused and committed["baseline"] == 0:
+            raise WorkspaceError("The common fused control did not commit work in both comparisons: " + workload_id)
+        if uses_sve and committed["candidate"] == 0:
+            raise WorkspaceError("The fused SVE variant did not commit work: " + workload_id)
+        if combined_ref is not None and specifications["combined"][workload_id]["modes"] != {
+            "baseline": unfused, "candidate": right["candidate"],
+        }:
+            raise WorkspaceError("Combined comparison does not match the unfused and SVE variants: " + workload_id)
+    return {"status": "verified", "comparisons": results}
 
 
 def driver_summary(ws, required, details, result, directory, result_tree=None, go_sha256=None):
@@ -562,8 +822,23 @@ def driver_summary(ws, required, details, result, directory, result_tree=None, g
     regional = required.get("regional_sve") if required["kind"] == "performance" else None
     if regional is not None and "same_entry" not in summary:
         raise WorkspaceError("Regional SVE performance requires a same-entry comparison receipt")
+    if required.get("intent") == "entry_selection" and (
+            "same_entry" not in summary or summary.get("comparison", {}).get("purpose") != "selection"):
+        raise WorkspaceError("Entry selection requires a verified same-entry selection comparison")
     checked = (coverage_summary(summary, required, evidence) if required["kind"] == "coverage"
                else performance_summary(summary, evidence))
+    if required.get("intent") == "public_default":
+        if "default_entry" not in summary or "same_entry" in summary:
+            raise WorkspaceError("Require an unforced final default-entry receipt")
+        default = checked_default_entry(ws, summary, evidence, binary=result["binary"],
+                                        result_tree=result_tree, go_sha256=go_sha256)
+        frozen = {item["sha256"] for item in details["inputs"]}
+        if default["spec"]["sha256"] not in frozen or any(
+                row["input"]["sha256"] not in frozen for row in default["workloads"]):
+            raise WorkspaceError("Default-entry spec and workloads must be frozen verification inputs")
+        checked["default_entry"] = default
+    elif required["kind"] == "performance" and "default_entry" in summary:
+        raise WorkspaceError("A default receipt needs an explicit public_default check")
     if required["kind"] == "performance" and "same_entry" in summary:
         expected = {key: regional[key] for key in ("entry", "function_id", "region_id", "template_id")
                     if key in regional} if regional is not None else None
@@ -805,7 +1080,15 @@ def verify(ws, proposal_path, spec_path, output):
                 receipt["checks"].append(result)
                 ensure_source()
         if all(result["status"] == "pass" for result in receipt["checks"]):
-            receipt["status"] = "pass"
+            if "performance_policy" in proposal:
+                from plan9_performance_gate import performance_selection
+
+                verdict = performance_selection(ws, proposal, receipt["checks"])
+                receipt["performance_selection"] = verdict
+                if verdict["status"] == "fail":
+                    receipt["error"] = "Performance selection failed on the final delivery"
+            if "error" not in receipt:
+                receipt["status"] = "pass"
     except (WorkspaceError, OSError, ValueError, KeyError, TypeError) as exc:
         receipt["error"] = str(exc)
     except KeyboardInterrupt:
@@ -883,6 +1166,14 @@ def validate_receipt(workspace, proposal_path, verification_path):
             if summary_version == 1 and result.get("summary") != driver_summary(
                     ws, required[name], details, result, directory, proposal["result_tree"], spec["go"]["sha256"]):
                 raise WorkspaceError("Verification summary does not match its evidence for " + name)
+    if "performance_policy" in proposal:
+        from plan9_performance_gate import performance_selection
+
+        verdict = performance_selection(ws, proposal, checks)
+        if verdict["status"] == "fail" or receipt.get("performance_selection") != verdict:
+            raise WorkspaceError("Performance selection did not pass revalidation for this exact delivery")
+    elif "performance_selection" in receipt:
+        raise WorkspaceError("Performance selection evidence requires a sealed policy")
     return receipt
 
 
