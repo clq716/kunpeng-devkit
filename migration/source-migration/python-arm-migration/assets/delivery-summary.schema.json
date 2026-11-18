@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kunpeng-migration/python-arm-migration/delivery-summary.schema.json",
+  "title": "delivery-summary.json",
+  "description": "Agent-reviewed delivery facts consumed by render-report to render final-report.md. This schema is documentation only; the runtime authority is validate() in delivery_report.py. It documents the structure validate() enforces and annotates constraints that JSON Schema cannot express (enforced imperatively by local_file()/no_links) with $comment.",
+  "type": "object",
+  "required": ["format_version", "language", "task_id", "generated_at", "project", "completed", "manual_items", "conditions", "checks", "artifacts", "unverified_scope"],
+  "additionalProperties": false,
+  "properties": {
+    "format_version": {
+      "type": "string",
+      "const": "1.0",
+      "description": "Must equal '1.0'."
+    },
+    "language": {
+      "type": "string",
+      "enum": ["python", "php"],
+      "description": "Must match the task language passed to render-report."
+    },
+    "task_id": {
+      "type": "string",
+      "description": "Must equal the task work directory name (root.name).",
+      "$comment": "Cross-field constraint: must equal the render-report --work-dir basename. Enforced in validate()."
+    },
+    "generated_at": {
+      "type": "string",
+      "description": "ISO 8601 timestamp with a timezone offset (trailing Z accepted as +00:00).",
+      "$comment": "Parsed with datetime.fromisoformat; tzinfo must not be None."
+    },
+    "project": {
+      "type": "object",
+      "required": ["name", "root", "target"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "description": "Non-empty text; control characters are rejected."},
+        "root": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Task-relative POSIX path identifying the final source directory, e.g. 'source/<name>'. Must resolve inside the task source/ directory.",
+          "$comment": "Must be relative POSIX (no leading /, no .., no backslash, no colon). resolve(strict=True) must be a directory under <work-dir>/source. Enforced in validate() via no_links + within()."
+        },
+        "target": {"type": "string", "minLength": 1, "description": "Target environment label, e.g. 'Kunpeng ARM64 Linux'."}
+      }
+    },
+    "completed": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/completedRecord"}
+    },
+    "manual_items": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/manualRecord"}
+    },
+    "conditions": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/conditionRecord"}
+    },
+    "checks": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/checkRecord"}
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/artifactRecord"}
+    },
+    "unverified_scope": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    }
+  },
+  "$defs": {
+    "recordId": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+      "description": "ASCII record/issue id starting with a letter, up to 64 chars. Must be unique across completed/manual_items/conditions/checks/artifacts.",
+      "$comment": "Uniqueness across all five record lists is enforced in validate()."
+    },
+    "evidence": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Artifact ids referenced as evidence. Every id must exist in artifacts[].",
+      "$comment": "Cross-list constraint: each entry must equal some artifact.id. For 'completed' records the array must be non-empty. Enforced in validate()."
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "description": "Source/config path (task-relative). May be omitted only when the position is genuinely untraced; then location_note is required."},
+        "line": {"type": "integer", "minimum": 1, "description": "1-based source line. Forbidden for binary/archive locations (member with a binary suffix)."},
+        "member": {"type": "string", "description": "Archive member path (no absolute, no ..)."},
+        "snippet": {"type": "string", "description": "Optional source snippet text (may be empty)."}
+      },
+      "$comment": "If path is null, line and member must also be null (no fabricated line/member). If line is present on a binary location, validate() rejects it."
+    },
+    "completedRecord": {
+      "type": "object",
+      "required": ["id", "title", "details", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/recordId"},
+        "title": {"type": "string", "minLength": 1},
+        "details": {"type": "string", "minLength": 1},
+        "evidence": {"$ref": "#/$defs/evidence"}
+      }
+    },
+    "manualRecord": {
+      "type": "object",
+      "required": ["id", "title", "kind", "reason", "impact", "investigation", "user_action", "verification", "evidence", "location", "related_locations", "sources"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/recordId"},
+        "title": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1},
+        "impact": {"type": "string", "minLength": 1},
+        "investigation": {"type": "string", "minLength": 1},
+        "user_action": {"type": "string", "minLength": 1},
+        "verification": {"type": "string", "minLength": 1},
+        "evidence": {"$ref": "#/$defs/evidence"},
+        "location": {"$ref": "#/$defs/location"},
+        "related_locations": {"type": "array", "items": {"$ref": "#/$defs/location"}},
+        "location_note": {"type": "string", "description": "Required when any position is untraced (path null / line null on non-binary) or related_locations is empty."},
+        "sources": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "HTTP/HTTPS URLs without credentials or whitespace.",
+          "$comment": "urlsplit must yield scheme http/https with a hostname and no userinfo. Enforced in validate()."
+        }
+      }
+    },
+    "conditionRecord": {
+      "type": "object",
+      "required": ["id", "title", "details", "user_action", "next_step", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/recordId"},
+        "title": {"type": "string", "minLength": 1},
+        "details": {"type": "string", "minLength": 1},
+        "user_action": {"type": "string", "minLength": 1},
+        "next_step": {"type": "string", "minLength": 1},
+        "evidence": {"$ref": "#/$defs/evidence"}
+      }
+    },
+    "checkRecord": {
+      "type": "object",
+      "required": ["id", "title", "result", "details", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/recordId"},
+        "title": {"type": "string", "minLength": 1},
+        "result": {"type": "string", "minLength": 1, "description": "Check outcome label (e.g. PASS/FAIL/REPORT)."},
+        "details": {"type": "string", "minLength": 1},
+        "evidence": {"$ref": "#/$defs/evidence"}
+      }
+    },
+    "artifactRecord": {
+      "type": "object",
+      "required": ["id", "label", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/recordId"},
+        "label": {"type": "string", "minLength": 1},
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Task-relative POSIX file path of the artifact (e.g. 'output/final-report.md').",
+          "$comment": "Must be a single-link regular file (S_ISREG && st_nlink==1); a working-copy directory is rejected. The path must resolve inside the task work directory with no links/reparse points on the path. Enforced in validate() by local_file()/no_links(). JSON Schema cannot express the single-link regular-file constraint."
+        }
+      }
+    }
+  }
+}
