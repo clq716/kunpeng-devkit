@@ -2,6 +2,8 @@
 
 > 本文件是通用 ARM 适配案例的详细修复方法。所有案例先核对来源与阶段 3 决策：Native/独立 C/C++ 继续原生成/委托流程；手写 Plan9 返回阶段 4.2.2 和语料核查；CGO 沿用 `SIMD_STRATEGY`。案例用于定位，不授权自动改方案。通过 [generic-kunpeng-migration-index.md](generic-kunpeng-migration-index.md) 路由定位案例 ID 后，按 ID 查看完整修复方法。
 
+> **当前项目约束优先**：全部示例使用项目已锁定的 Go 版本/发行方；Go 1.16 等旧版本补齐对应 `// +build` 标签，不默认升级。普通 Plan9 按阶段 4 的模板/生成与 WORD 授权流程处理，复杂函数不因复杂度排除；Sonic Native 不进入这些手写汇编案例。引用的既有授权包括阶段 3 直接决定及真实统一委托；委托内选项自行选择并登记，缺逐项确认不等于缺授权。明确禁止、真实权限或资源缺口按[无人值守执行规则](../../../SKILL.md#35-无人值守执行)处理。纯 Go 是正确性对照和实测候选，不能未经性能比较宣称优化完成。
+
 ---
 
 ## GENERIC-01：Go 汇编文件缺少 arm64 版本
@@ -16,11 +18,11 @@
 
 **方法一：已选择手写 arm64 汇编**
 
-按函数语义创建对应实现，保留原 amd64 文件与声明。字节反转参考 S23/S24，位计数参考相应 S 规则；须带上宽度、flags、零输入等条件，不将 `POPCNT` 机械替换为向量计数。完整 ABI0 示例见[迁移参考 §6.1](../../../source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md)。
+按函数语义创建对应实现，保留原 amd64 文件与声明，不能把 x86 文件复制后机械替换助记符。优先评估已有可信 arm64 实现与模板；无合适模板时生成新的等价实现，函数复杂度、调用或栈帧不是排除条件，按风险增加验证。字节反转参考 S23/S24，位计数参考相应 S 规则；须带上宽度、flags、零输入等条件，不将 `POPCNT` 机械替换为向量计数。完整 ABI0 示例见[迁移参考 §6.1](../../../source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md)。项目 Go 缺少所需指令助记符时，使用支持的等价序列；确需 WORD 先核对阶段 3 授权，依照阶段 4 的可追溯编码与校验路线生成；缺少 WORD 授权时保留该候选缺口，继续已有授权内的等价路线，保持项目 Go 版本。
 
 **方法二：已选择纯 Go 替代**
 
-保留 amd64 汇编，将其无函数体声明限制为 amd64；arm64 文件提供带函数体的等价实现。以下示例假设原接口为 `Bswap32`，实际名称、签名和 OS/tag 条件沿用项目：
+保留 amd64 汇编，将其无函数体声明限制为 amd64；arm64 文件提供带函数体的等价实现。纯 Go 是正确性对照与实测候选，不能未经测试或因实现简单就宣布性能目标完成。以下示例假设原接口为 `Bswap32`，实际名称、签名和 OS/tag 条件沿用项目（Go 1.16 等旧版需同时补 `// +build` 行）：
 
 ```go
 // src/math/byteswap_amd64.go
@@ -34,6 +36,7 @@ func Bswap32(v uint32) uint32
 ```go
 // src/math/byteswap_arm64.go
 //go:build arm64
+// +build arm64
 
 package math
 
@@ -192,6 +195,7 @@ build constraints exclude all Go files in src/arch/
 ```go
 // 原有：src/arch/cache_amd64.go
 //go:build amd64
+// +build amd64
 
 package arch
 
@@ -203,6 +207,7 @@ func CacheLineSize() int {
 ```go
 // 新增：src/arch/cache_arm64.go
 //go:build arm64
+// +build arm64
 
 package arch
 
@@ -272,12 +277,12 @@ src/foo_arm64.s:10: asm: instruction doesn't use operand 0
 ### 修复方法
 
 1. 确认报错来源是手写 Plan9，读取实际 Go 版本/分支、阶段 3 已选方案、阶段 4 语料与风险记录；Native 返回生成流程，CGO/GAS 使用自身语法。
-2. 回到 [4.2.2](../../../source-migration-scan/SKILL.md)，按[语料接入说明](../../../source-migration-scan/references/plan9-corpus-integration.md)查询具体源形式及所选路线，核对项目工具链的助记符、操作数方向/类型、寻址、排列和编码测试。`MOVDQ2Q`、`PEXTRD`、`POR` 等不能仅按名称改成标量 `MOVD/MOVW/ORR`；必须保留源寄存器类别、元素选择、位宽与高位语义。
+2. 回到 [4.2.2](../../../source-migration-scan/SKILL.md)，按[语料接入说明](../../../source-migration-scan/references/plan9-corpus-integration.md)查询具体源形式及所选路线，核对项目版本的 Go arm64 汇编器语法与指令语义，区分语法/操作数错误与当前 Go 不支持的助记符：前者按对应版本修正，后者选择等价指令序列或已获阶段 3 授权的 WORD 生成路线，不升级项目 Go。`MOVDQ2Q`、`PEXTRD`、`POR` 等不能仅按名称改成标量 `MOVD/MOVW/ORR`；必须保留源寄存器类别、元素选择、位宽与高位语义，GAS 与 Go 汇编不能机械互换。
 3. 在已选方案内修正并更新规则条件、编码依据及验证计划；缺少命名形式不自动切换 WORD、纯 Go 或工具链。未覆盖形式记录缺口，不靠通过汇编来推定等价。
 
 ### 验证方式
 
-按项目命令执行两架构构建和适用的 `go vet` asmdecl 检查，再执行目标机差分与适用的专项验证。`go vet` 不是“单独编译汇编文件”，其通过不能证明语义正确。结果写回阶段 4/5 改造记录。
+按项目命令执行两架构构建和适用的 `go vet` asmdecl 检查，再执行目标机差分、适用的专项与性能验证。`go vet` 不是“单独编译汇编文件”，其通过不能证明语义正确；模板命中不能代替这些检查。结果写回阶段 4/5 改造记录。
 
 ---
 
@@ -308,7 +313,7 @@ file vendor/lib/libxxx.so
 2. 替换为 ARM 版本：
    - 从依赖官方获取 ARM 预编译包
    - 从源码编译 ARM 版本并替换
-   - 向用户提问获取 ARM 版本路径
+   - 没有已授权且可用的替换来源时记录 ARM 路径缺口，继续独立目标
 
 3. 修改 CGO LDFLAGS 指向 ARM 版本库路径（如有需要）
 
@@ -384,9 +389,23 @@ CGO 代码引用了 x86 专属头文件（`<immintrin.h>`、`<emmintrin.h>`、`<
 
 ### 修复方法
 
-1. 复用阶段 2/3 的依赖信息和已确认方案，检查该实际版本是否已有等价 arm64/Go 实现；已有实现时先修正声明或构建选择。
-2. 用户已确认切换到特定版本/分支时按该记录处理并核对双架构兼容；不执行无条件 `@latest` 更新，也不覆盖已确认的工具链/依赖版本。
-3. 已选择补齐手写 Plan9 时按 GENERIC-01、阶段 4.2.2 和语料条件实施；普通依赖中的 Native 生成物仍由原工具流程处理，不能因位于依赖包中改归手写汇编。
-4. 纯 Go、fork、功能禁用或版本切换只有在既有确认范围内才执行；需改变方案时交主编排补齐决策，保留现有实现与未解决项。
+1. 复用阶段 2/3 的依赖信息和已确认方案，检查该实际版本是否已有等价 arm64/Go 实现；已有实现时先修正声明或构建选择。同时可查看依赖较新版本是否已添加 arm64 支持，仅作为候选记录。
+2. 用户已确认切换到特定版本/分支时按该记录处理并核对双架构兼容；不执行无条件 `@latest` 更新，也不覆盖已确认的工具链/依赖版本。上游已修复时，在已有授权内选择同时兼容项目 Go 与双架构的固定版本；缺少授权时记录候选和受影响项。
+3. 已选择补齐手写 Plan9 时按 GENERIC-01、阶段 4.2.2 和语料条件实施；普通依赖中的 Native 生成物仍由原工具流程处理，不能因位于依赖包中改归手写汇编。可在已有授权内补全工作副本的 arm64 实现，或用 `replace` 指向已获准的兼容修复版本。
+4. 纯 Go、fork、功能禁用或版本切换只有在既有确认范围内才执行；功能降级仅在阶段 3 明确允许时通过配置处理，并记录未达性能/功能目标，不能把禁用当成优化完成。需改变方案时交主编排补齐决策，保留现有实现与未解决项。
 
 更新实际模块来源、文件/函数、规则与方案记录，重新执行双架构构建及目标机语义/专项验证；依赖包“出现了 arm64 文件”不是验证通过。
+
+```bash
+# 检查依赖是否有 arm64 文件
+# 使用已确认的实际依赖目录，不扫描整个模块缓存
+rg --files "$DEPENDENCY_SOURCE_DIR" -g '*_arm64*'
+
+# 阶段 3 确认后，用项目工具链选择固定兼容版本
+GOTOOLCHAIN=local "$PROJECT_GO" get github.com/xxx/yyy@<已确认固定版本>
+# 核对 go.mod/go.sum；保持项目 go/toolchain 声明和实际 Go 版本不变
+
+# 使用 replace 指向 fork 版本
+# go.mod:
+# replace github.com/xxx/yyy => github.com/myfork/yyy v1.0.0-arm64
+```

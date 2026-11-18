@@ -1,0 +1,286 @@
+"""Regression tests for candidate replay and publication in an isolated Git repo."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+sys.dont_write_bytecode = True
+
+import plan9_patch_gate as gate
+import plan9_replay as replay
+import plan9_verify as verify
+from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, write_json
+
+
+SOURCE = "#include \"textflag.h\"\n"
+RETURN = "TEXT ·decodeCandidate(SB), NOSPLIT, $0-8\n\tMOVD $7, R0\n\tMOVD R0, ret+0(FP)\n\tRET\n"
+
+
+class WorkflowTest(unittest.TestCase):
+    def setUp(self):
+        go = shutil.which("go")
+        if not go:
+            self.skipTest("Go toolchain required")
+        self.go = str(Path(go).resolve())
+        temp = tempfile.TemporaryDirectory(prefix="plan9 workflow ")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.repo = self.root / "project"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        self.ws = Workspace(self.root, self.repo)
+        self.ws.git("config", "core.autocrlf", "false")
+        self.ws.git("config", "user.name", "Plan 9 test")
+        self.ws.git("config", "user.email", "plan9@example.invalid")
+        self.write("project/go.mod", "module example.com/flate\n\ngo 1.16\n")
+        self.write("project/decode_amd64.s", SOURCE)
+        self.write("project/dispatch.go", 'package flate\nfunc selected() string { return "go" }\n')
+        self.tests = self.write("inputs/decode_test.go", "package flate\nimport \"testing\"\n"
+                                "func TestDecode(t *testing.T) { t.Run(\"multiblock\", func(t *testing.T) {"
+                                "if selected() != \"go\" { t.Fatal(\"wrong decoded output\") } }) }\n")
+        self.ws.git("add", "-A")
+        self.ws.git("commit", "-qm", "base")
+        self.base = self.ws.git("rev-parse", "HEAD")
+        self.base_tree = self.ws.commit_tree(self.base)
+
+    def write(self, path, value):
+        path = self.root / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value, encoding="utf-8")
+        return path
+
+    def stage(self):
+        self.ws.git("add", "-A")
+        return self.ws.index_tree(self.repo)
+
+    def recorded(self, identifier, result, *, revision=1, parent=None, **extras):
+        spec = {
+            "schema_version": 1, "candidate_id": identifier, "revision": revision,
+            "parent_revision": revision - 1 or None, "source_file": "decode_amd64.s",
+            "symbol": "decode", "base_commit": self.base, "parent_tree": parent or self.base_tree,
+            "result_tree": result, "mode": "patch", "go": self.go,
+            "differential_tests": ["TestDecode/multiblock"],
+            "inputs": [{"path": self.ws.relative(self.tests), "target": "decode_test.go"}],
+            "build_env": {"CGO_ENABLED": "0", "GOENV": "off", "GOFLAGS": "", "GOWORK": "off"},
+            **extras,
+        }
+        description = self.root / f"{identifier}-{revision}.json"
+        write_json(description, spec)
+        replay.record(self.ws, description)
+        return self.root / "reports" / "plan9-candidates" / identifier / str(revision) / "replay.json"
+
+    def generate(self, tool, mode, arguments):
+        destination = self.root / "generated"
+        command = [
+            sys.executable, str(SCRIPTS / tool), mode, *arguments,
+            "--go", self.go, "--build-cwd", str(self.repo), "--output", str(destination),
+        ]
+        subprocess.run(command, cwd=self.repo, check=True, capture_output=True,
+                       env={**os.environ, "GOFLAGS": "", "GOENV": "off", "GOWORK": "off",
+                            "CGO_ENABLED": "0", "PYTHONDONTWRITEBYTECODE": "1", "GOTOOLCHAIN": "local"})
+        manifest, = destination.glob("*_plan9_manifest.json")
+        for filename in read_json(manifest)["outputs"]:
+            shutil.copyfile(destination / filename, self.repo / filename)
+        return manifest
+
+    def replay_twice(self, recipe):
+        first = self.root / "first copy"
+        second = self.root / "second copy"
+        replay.replay(self.ws, recipe, first)
+        replay.replay(self.ws, recipe, second)
+        for path in (first / "generated").iterdir():
+            if path.suffix in (".s", ".go"):
+                self.assertEqual(path.read_bytes(), (second / "generated" / path.name).read_bytes())
+        return first, second
+
+    def test_template_replay_with_locked_context(self):
+        arguments = ["words-reverse64-neon", "--phase", "4", "--package", "flate",
+                     "--function", "Reverse64", "--feature", "asimd"]
+        manifest = self.generate("plan9_templates.py", "instantiate", arguments)
+        recipe = self.recorded("template", self.stage(), mode="instantiate",
+                               generator={"manifest": self.ws.relative(manifest), "arguments": arguments})
+        self.replay_twice(recipe)
+        goarm64 = read_json(recipe)["toolchain"]["goarm64"]
+        if goarm64:
+            different = "v8.1" if goarm64 != "v8.1" else "v8.0"
+            with patch.dict(os.environ, {"GOARM64": different}), self.assertRaisesRegex(WorkspaceError, "differ"):
+                replay.replay(self.ws, recipe, "bad-toolchain")
+
+    def test_composition_replay_and_changed_host(self):
+        self.write("inputs/host.s", SOURCE + "TEXT ·{{FUNCTION}}(SB), NOSPLIT, $0-24\n"
+                   "\tMOVD value+0(FP), R0\n\tMOVD count+8(FP), R1\n"
+                   "// BLOCK: shift\n\tMOVD R2, ret+16(FP)\n\tRET\n")
+        self.write("inputs/host.go", "package {{PACKAGE}}\nfunc {{FUNCTION}}(value, count uint64) uint64\n")
+        original = self.root / "inputs" / "compose.json"
+        write_json(original, {
+            "schema_version": 1, "route": "plan9", "asm_source": "host.s", "go_source": "host.go",
+            "blocks": [{
+                "id": "shift", "template_id": "shift-right-u64",
+                "bindings": {"value": "R0", "count": "R1", "result": "R2"},
+                "conditions_checked": {"bmi2_shift": "Read from the two unsigned inputs."},
+                "live_registers": [], "live_flags": True,
+            }],
+        })
+        arguments = ["--phase", "4", "--package", "flate", "--function", "Shift",
+                     "--recipe", str(original)]
+        manifest = self.generate("plan9_blocks.py", "compose", arguments)
+        arguments[-1] = "inputs/compose.json"
+        recipe = self.recorded("compose", self.stage(), mode="compose",
+                               generator={"manifest": self.ws.relative(manifest), "arguments": arguments})
+        self.replay_twice(recipe)
+        archived_host = recipe.parent / "compose" / "host.s"
+        archived_host.write_text(SOURCE)
+        with self.assertRaisesRegex(WorkspaceError, "digest mismatch"):
+            replay.replay(self.ws, recipe, "changed-host")
+
+    def test_verification_rejects_go_source_overlay(self):
+        builds = [{"id": name, "kind": name} for name in ("amd64_build", "arm64_build")]
+        proposal = self.prepare("overlay", [], [], [], builds, [])
+        spec = self.root / "overlay-spec.json"
+        write_json(spec, {
+            "schema_version": 1, "go": {"path": self.go, "sha256": sha256_file(self.go)},
+            "env": {"GOENV": "off", "GOWORK": "off", "GOFLAGS": "-overlay=alternate.json"},
+            "checks": {check["id"]: {"args": ["./..."]} for check in builds},
+        })
+        result = verify.verify(self.ws, proposal, spec, "overlay-receipt.json")
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("overlay", result["error"])
+
+    def test_failed_decode_cannot_enter_a_verified_fallback_patch(self):
+        self.write("project/decode_arm64.s", SOURCE + RETURN)
+        self.write("project/decode_arm64.go", "package flate\nfunc decodeCandidate() int\n")
+        self.write("project/dispatch.go", 'package flate\nfunc selected() string { return "asm" }\n')
+        bad_tree = self.stage()
+        bad = self.recorded("decode-arm64", bad_tree)
+        replay.replay(self.ws, bad, "restore-failed")
+        self.assertEqual(self.ws.index_tree("restore-failed/source"), bad_tree)
+
+        self.write("project/decode_arm64.s", SOURCE + RETURN.replace("$7", "$8"))
+        repaired_tree = self.stage()
+        repaired = self.recorded("decode-arm64", repaired_tree, revision=2)
+        replay.replay(self.ws, repaired, "restore-repair")
+        self.assertEqual(self.ws.index_tree("restore-repair/source"), repaired_tree)
+
+        builds = [{"id": name, "kind": name} for name in ("amd64_build", "arm64_build")]
+        candidate_checks = []
+        for kind in ("differential", "dispatch", "coverage", "performance"):
+            check = {"id": kind, "kind": kind, "candidate_id": "decode-arm64", "revision": 2}
+            if kind in ("differential", "dispatch"):
+                check["tests"] = ["TestDecode/multiblock"]
+            candidate_checks.append(check)
+        first_exclusion = {"candidate_id": "decode-arm64", "revision": 1, "reason": "earlier revision"}
+        failed_proposal = self.prepare("failed", [], [ref(self.ws, repaired)], [first_exclusion],
+                                       builds + [{"id": "asmdecl", "kind": "asmdecl"}] + candidate_checks,
+                                       ["decode_arm64.go", "decode_arm64.s", "dispatch.go"])
+        failed = self.run_verification("failed", failed_proposal, self.tests)
+        failure = next(check for check in read_json(failed)["checks"] if check["id"] == "differential")
+        self.assertEqual(failure["status"], "fail")
+        self.assertIn("wrong decoded output", (self.root / failure["log"]["path"]).read_text())
+        performance = next(check for check in read_json(failed)["checks"] if check["id"] == "performance")
+        self.assertEqual(performance["status"], "blocked")
+        with self.assertRaises(WorkspaceError):
+            gate.publish(self.ws, SimpleNamespace(proposal=failed_proposal, verification=failed))
+        self.assertFalse((self.root / "reports" / "migration.patch").exists())
+
+        self.ws.git("read-tree", "--reset", "-u", self.base_tree)
+        self.write("project/dispatch.go", 'package flate\nfunc selected() string { return "go" }\n'
+                   'func version() string { return "arm64-ready" }\n')
+        fallback = self.stage()
+        common = self.root / "common.patch"
+        common.write_bytes(self.ws.git_bytes("diff", "--no-renames", self.base_tree, fallback))
+        good = self.prepare(
+            "good", [{"id": "portable", "parent_tree": self.base_tree, "result_tree": fallback,
+                      "patch": ref(self.ws, common)}], [],
+            [first_exclusion, {"candidate_id": "decode-arm64", "revision": 2, "reason": "multiblock differential failed",
+              "evidence": ref(self.ws, failed)}],
+            builds + [{"id": "fallback", "kind": "fallback", "candidate_id": "decode-arm64",
+                       "tests": ["TestDecode/multiblock"]}],
+            ["dispatch.go"],
+        )
+        passed = self.run_verification("good", good, self.tests)
+        receipt = read_json(passed)
+        self.assertEqual(receipt["status"], "pass", receipt)
+        with self.assertRaises(WorkspaceError):
+            gate.publish(self.ws, SimpleNamespace(proposal=good, verification=failed))
+        prepared = self.root / read_json(good)["checkout"] / "dispatch.go"
+        saved = prepared.read_bytes()
+        prepared.write_bytes(saved.replace(b'"go"', b'"asm"'))
+        with self.assertRaisesRegex(WorkspaceError, "differs"):
+            gate.publish(self.ws, SimpleNamespace(proposal=good, verification=passed))
+        prepared.write_bytes(saved)
+        published = gate.publish(self.ws, SimpleNamespace(proposal=good, verification=passed))
+        self.assertEqual(published["status"], "published")
+        delivered = self.ws.checkout(self.base_tree, "delivered")
+        self.ws.apply_patch(delivered, self.root / published["patch"]["path"])
+        self.assertEqual(self.ws.index_tree(delivered), fallback)
+        self.assertNotIn("decode_arm64", (self.root / published["patch"]["path"]).read_text())
+        self.assertTrue(bad.is_file())
+        self.assertTrue(repaired.is_file())
+
+        self.write("project/dispatch.go", saved.decode().replace("arm64-ready", "arm64-next"))
+        changed_tree = self.stage()
+        changed_patch = self.root / "changed.patch"
+        changed_patch.write_bytes(self.ws.git_bytes("diff", self.base_tree, changed_tree))
+        changed = read_json(self.root / "good-selection.json")
+        changed["common"][0].update(result_tree=changed_tree, patch=ref(self.ws, changed_patch))
+        new_selection = self.root / "new-selection.json"
+        write_json(new_selection, changed)
+        new = gate.prepare(self.ws, SimpleNamespace(selection=new_selection, output="new-tree"))
+        with self.assertRaisesRegex(WorkspaceError, "exact proposal"):
+            gate.publish(self.ws, SimpleNamespace(proposal=new["proposal"]["path"], verification=passed))
+
+    def prepare(self, name, common, candidates, excluded, checks, paths):
+        selection = self.root / f"{name}-selection.json"
+        write_json(selection, {"schema_version": 1, "base_commit": self.base, "common": common,
+                               "candidates": candidates, "excluded": excluded, "required_checks": checks,
+                               "paths": paths})
+        result = gate.prepare(self.ws, SimpleNamespace(selection=selection, output=f"{name}-tree"))
+        return self.root / result["proposal"]["path"]
+
+    def run_verification(self, name, proposal, tests):
+        checks = {}
+        driver = self.write("inputs/driver.py", "from pathlib import Path\nimport sys\n"
+                            "Path(sys.argv[2], 'summary.txt').write_text('fixture')\n")
+        for check in read_json(proposal)["required_checks"]:
+            kind = check["kind"]
+            if kind.endswith("_build") or kind == "asmdecl":
+                checks[check["id"]] = {"args": ["./..."]}
+            elif kind in ("coverage", "performance"):
+                checks[check["id"]] = {"package": ".", "argv": [sys.executable, str(driver),
+                                      "@BINARY@", "@EVIDENCE_DIR@"], "artifacts": ["summary.txt"],
+                                      "inputs": [ref(self.ws, driver)]}
+            else:
+                checks[check["id"]] = {"package": "."}
+        spec = self.root / f"{name}-verify.json"
+        write_json(spec, {"schema_version": 1, "go": {"path": self.go, "sha256": sha256_file(self.go)},
+                          "env": {"GOENV": "off", "GOWORK": "off", "GOFLAGS": "", "CGO_ENABLED": "0"},
+                          "overlays": [{"target": "decode_test.go", "source": ref(self.ws, tests)}], "checks": checks})
+        output = self.root / f"{name}-receipt.json"
+        run_command = verify.run_command
+        host_is_arm64 = verify.platform.machine().lower() in ("arm64", "aarch64")
+
+        def simulate_arm_execution(argv, cwd, env, log, timeout):
+            if not host_is_arm64 and argv[1:3] == ["tool", "test2json"]:
+                # Cross-build the actual arm64 executable, then exercise the same fixture's
+                # Go assertion on the host. This tests admission, not native ISA behavior.
+                argv = [self.go, "test", "-json", "-count=1", "."]
+                env = {**env, "GOARCH": "amd64"}
+            return run_command(argv, cwd, env, log, timeout)
+
+        with patch.object(verify.platform, "machine", return_value="aarch64"), \
+                patch.object(verify, "run_command", side_effect=simulate_arm_execution):
+            verify.verify(self.ws, proposal, spec, output)
+        return output
+
+
+if __name__ == "__main__":
+    unittest.main()

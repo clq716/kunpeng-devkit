@@ -26,15 +26,15 @@
 ```yaml
 - id: env_go_version
   category: 环境检测
-  question: "项目 go.mod 声明 go 1.21，鲲鹏环境已安装 go 1.19.10，如何处理？"
+  question: "项目实际使用指定发行方 Go 1.16.15，当前机器仅有 Go 1.21.5；保持项目版本，如何准备？"
   options:
     - id: install_required
-      label: "安装项目指定版本 Go 1.21"
-    - id: use_installed
-      label: "使用已安装版本 Go 1.19（可能存在兼容性问题）"
+      label: "独立准备项目指定发行方 Go 1.16.15"
+    - id: provide_path
+      label: "提供同版本工具链已有路径"
     - id: abort
       label: "中止"
-  context: "项目 go.mod 中 go 指令声明 go 1.21；鲲鹏环境 go version 输出 go1.19.10 linux/arm64。Go 1.21 引入的新特性（如 min/max 内置函数）在 1.19 上不可用。"
+  context: "项目构建记录锁定 Go 1.16.15 及发行方；当前仅有另一版本。不得升级/降级项目，也不覆盖系统 Go。"
 ```
 
 ```yaml
@@ -71,5 +71,5 @@
 
 ```yaml
 # 无待确认项
-# 所有依赖已就绪或已在本阶段自动处理完成
+# 静态准备条件未见缺口；未执行安装、编译或运行验证
 ```

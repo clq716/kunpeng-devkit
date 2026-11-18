@@ -5,9 +5,9 @@
 - 初版日期：2026-11-12；补充核对日期：2026-11-13。
 - 基础资料：[QEMU x86-64 → AArch64 汇编语义映射参考](plan9-corpus-integration.md#missing-qemu)。本表将其中的语义边界进一步落实到 Go 汇编语法；并非 QEMU 自带或导出的源码转换规则。
 - 原表基线 Go 语法核对版本：**Go 1.26.10**，源码固定到提交 [`4e8c85f5319d999bfd7617fdc191631e5634e3c5`](https://github.com/golang/go/commit/4e8c85f5319d999bfd7617fdc191631e5634e3c5)。目标名采用 Go 的 `amd64`、`arm64`。
-- 鲲鹏向量路线：优先 **SVE2 → SVE → NEON**；共57组路线覆盖125条向量相关记录，其中本轮新增30条受限E子规则，目标扩展语法单独固定到 openEuler Go 1.24.6。见[鲲鹏向量路线](#kunpeng-vector-routes)。
-- 文档性质：面向转换器设计和人工迁移的条件化参考；仅完成源码与语法资料核对，未生成、汇编或执行转换后的函数。
-- 覆盖记录：**358 条指令/形式/指令族规则，加 8 条 Go 函数与元数据规则，共 366 条**；D 89、E 200、U 77。另附 16 行条件跳转及别名对照；遗漏形式补充新增 183 条，本轮另增 V96–V125 共30条受限E子规则，原U总览保留。
+- 鲲鹏向量路线：优先 **SVE2 → SVE → NEON**；基础路线及[补充形式](#corpus-usage-forms)共覆盖 139 条向量相关记录。原扩展语法快照固定到 openEuler Go 1.24.6。见[鲲鹏向量路线](#kunpeng-vector-routes)。
+- 文档性质：面向转换器设计和人工迁移的条件化参考。规则和模板的实际执行证据按具体形式记录。
+- 覆盖记录：**381 条指令/形式/指令族规则，加 9 条 Go 函数与元数据规则，共 390 条**。D 94、E 217、U 79。另附 16 行条件跳转及别名对照；遗漏形式补充新增 183 条，V96–V125 保留于基础表，[补充形式](#corpus-usage-forms)按实际源语义另列。
 - 可筛选附件：[CSV 映射表](go-plan9-amd64-arm64-mapping.csv)。记录数、分类统计与导出字段见文末。
 
 **分类描述的是本资料给出的转换规则，不是当前 kpmigrate 的支持状态。** 本工程已有一部分标量、向量和特定 AVX-512 路径；本表中的“暂不支持”表示没有在此给出可通用套用的完整规则，不表示硬件做不到，也不能据此推断现有工具不支持某个特定用法。工程现状另见 [README](plan9-corpus-integration.md#missing-project) 和 [验证说明](plan9-corpus-integration.md#missing-project)。
@@ -343,7 +343,7 @@ Go 的旧式整数助记符存在历史拼写：`PADDL`、`PSUBL`、`PCMPEQL`、
 | V09 | `PANDN X1, X0`；`ANDNPS/ANDNPD` | E | 构造全 1 临时向量；`VEOR` 取反旧 `V0`；`VAND` 与 `V1` 相与。 | 结果是 `(~旧X0) & X1`，必须保留源次序。Go 1.26.10 的命名向量指令表没有可直接照写的 `VBIC`，本表不虚构该拼写。 | [GV-XN]、[GV-AN]、[GV-ATV]、[GV-Q] |
 | V10 | `PADDB/PADDW/PADDL/PADDQ X1, X0`；`PSUBB/PSUBW/PSUBL/PSUBQ X1, X0` | D | 32 位元素示例：`VADD V1.S4, V0.S4, V0.S4` / `VSUB V1.S4, V0.S4, V0.S4`；其他元素宽度对应 `.B16/.H8/.D2`。 | 逐元素模加减、不饱和、不写 x86 flags；所有操作数使用同一种排列。 | [GV-XN]、[GV-XA]、[GV-ATV]、[GV-Q] |
 | V11 | `VPADDD Y1, Y0, Y2`、`VPADDQ/VPSUBQ/VPXOR/VPAND/VPOR` 等逐元素 VEX 运算 | E | YMM 用两个 128 位分片分别套用对应 `VADD/VSUB/VEOR/VAND/VORR`；源与目的可能重叠时保留尚未读取的分片。 | 只适用于分片相互独立的运算。VEX.128 的额外高位清零不可漏；跨 lane 排列见 V24。512 位的相同思路也需先逐编码解决 V37 的状态规则。 | [GV-XENC]、[GV-ATV]、[GV-LOCAL-V]、[GV-Q] |
-| V12 | `PMINUB/PMINUW/PMINUD X1, X0`；`PMAXUB/PMAXUW/PMAXUD` | D | byte 示例：`VUMIN V1.B16, V0.B16, V0.B16` / `VUMAX V1.B16, V0.B16, V0.B16`；word/dword 对应 `.H8/.S4`。 | 无符号最小/最大，且仅 legacy XMM 寄存器形式；不能用这些指令处理 signed 版本。 | [GV-XN]、[GV-ATMIN]、[GV-Q] |
+| V12 | `PMINUB/PMINUW/PMINUD X1, X0`；`PMAXUB/PMAXUW/PMAXUD` | D | byte 示例：VUMIN V1.B16, V0.B16, V0.B16 / VUMAX V1.B16, V0.B16, V0.B16；word/dword 对应 .H8/.S4。 D 只适用于实际项目汇编器接受相应指令及元素形式时。未支持时按 E 展开：先保存双方的待用元素，再以 VMOV 提取零扩展值、CMP 第二源, 第一源、CSEL LO（min）或 HI（max）选择第一/第二源，并按原元素位宽写回。 | 无符号最小/最大，且仅 legacy XMM 寄存器形式；不能用这些指令处理 signed 版本。 以项目实际汇编器逐项探测 VUMIN/VUMAX 所需的 .B16/.H8/.S4 形式，按探测结果选择原生指令或等价展开。不修改项目 Go 版本；旧工具链采用上述组合或其已支持的同义实现。CSEL 方案的 CMP 会修改 NZCV，必须证明原 x86 flags 已死或单独保留逻辑 flags；不能破坏源/目的别名。 | [GV-XN]、[GV-ATMIN]、[GV-Q]；[本轮复核](../../references/kunpeng-920b-performance.md#full-review-20261116) |
 | V13 | `PCMPGTB/PCMPGTW/PCMPGTL/PCMPGTQ`；`PMINSB/PMINSW/PMINSD/PMAXSB/PMAXSW/PMAXSD` | E | 用 `VMOV` 取 lane，按宽度符号扩展；`CMP/CMPW` 后 `CSET` 与取负生成全 1/0 比较掩码，或 `CSEL` 选择 min/max；最后插回。 | Go 1.26.10 未收录通用 `VCMGT` 或 signed 向量 min/max 助记符；标量展开可实现。比较临时使用 NZCV 时必须保留仍活跃的 x86 flags 表示；这些 SSE 指令本身不改 flags。 | [GV-XN]、[GV-AN]、[GV-ATMOVE]、[GV-ATCOND]、[GV-LOCAL-V]、[GV-Q] |
 | V14 | `PCMPEQB/PCMPEQW/PCMPEQL/PCMPEQQ X1, X0` | D | byte 示例：`VCMEQ V1.B16, V0.B16, V0.B16`；其他元素宽度对应 `.H8/.S4/.D2`。 | 每 lane 结果全 1 或全 0；不是标量布尔值 1；不更新 x86 flags。 | [GV-XN]、[GV-ATV]、[GV-LOCAL-L]、[GV-Q] |
 | V15 | `PAVGB X1, X0`、`PAVGW X1, X0`；VEX 对应形式 | E | 使用恒等式 `ceil((a+b)/2)=(a OR b)-((a XOR b)>>1)`：`VEOR`、`VUSHR $1`、`VORR`、`VSUB`，排列分别 `.B16/.H8`；宽向量逐片处理。 | 防止先在原位宽相加产生溢出。ARM ISA 有相关平均指令不代表 Go 1.26.10 接受 `VURHADD`；该名称未列入此版本汇编器。 | [GV-AN]、[GV-ATV]、[GV-ATSHIFT]、[GV-LOCAL-V]、[GV-Q] |
@@ -356,7 +356,7 @@ Go 的旧式整数助记符存在历史拼写：`PADDL`、`PSUBL`、`PCMPEQL`、
 | V22 | `PSHUFD/PSHUFL/PSHUFLW/PSHUFHW`、`SHUFPS/SHUFPD` 的立即数形式 | E | 从 imm8 推导字节索引，装载索引向量后 `VTBL`；多源时使用合适表列表或分步拼接。固定模式也可用已核实的 `VZIP1/VZIP2/VUZP1/VUZP2/VTRN1/VTRN2/VMOV` 专门展开。 | 控制位含义按具体指令解释；word 半区 shuffle 必须保留另一半；不要把所有 shuffle 归成同一种 lane 排列。 | [GV-XN]、[GV-XENC]、[GV-ATTBL]、[GV-AN]、[GV-Q] |
 | V23 | `PALIGNR $n, X1, X0`；`VPALIGNR` | E | 拼接次序按 x86 定义处理。对 `0<n<16`，可用 `VEXT $n, V0.B16, V1.B16, V0.B16`；其余计数分别复制、结合零向量提取或全清零。 | 低 16 字节来自 X1，高 16 字节来自旧 X0；`n=16` 不可直接编码成上述 `VEXT`；`n≥32` 为零。YMM 在各 128 位 lane 内独立处理。 | [GV-XENC]、[GV-ATSHIFT]、[GV-Q] |
 | V24 | `VPERMD/VPERMQ/VPERM2I128/VPERM2F128/VPERMILPS/VPERMILPD` | E | 依据真实粒度建立分片选择和元素选择；可用跨分片 `VMOV`、多表 `VTBL`，或逐 lane 提取/插入。 | 有些允许跨 128 位 lane，有些不允许；`VPERM2*128` 还含立即数清零位。表列表需满足 ARM 编码/Go 汇编器对连续寄存器的要求；不能盲目逐片复制同一规则。 | [GV-XN]、[GV-ATTBL]、[GV-ATMOVE]、[GV-Q] |
-| V25 | `PBLENDW/BLENDPS/BLENDPD`；`PBLENDVB X0, X1, X2`、`VPBLENDVB/VBLENDVPS/VBLENDVPD` | E | 把立即数或每元素符号位展开为每 bit 全 1/0 掩码，放入临时目的；用 `VBSL` 选择两源，再写回。 | `VBSL` 读取旧目的作为掩码；Go 操作数次序须据此安排。可变 blend 依据每元素最高位，而不是逐 bit 原掩码。legacy `PBLENDVB` 的 X0 是固定掩码源，不能当普通任意源。 | [GV-XENC]、[GV-ATZIP]、[GV-Q] |
+| V25 | `PBLENDW/BLENDPS/BLENDPD`；`PBLENDVB X0, X1, X2`、`VPBLENDVB/VBLENDVPS/VBLENDVPD` | E | 把立即数或每元素符号位展开为每 bit 全 1/0 掩码，放入临时目的 M。Go Plan 9 的 VBSL A.B16, B.B16, M.B16 计算 M=(旧M AND B) OR ((NOT 旧M) AND A)：掩码为 1 选择第二个显式源 B，为 0 选择第一个显式源 A。最后将 M 写回逻辑目的。 | VBSL 读取旧目的作为掩码；Go 操作数次序须据此安排。可变 blend 依据每元素最高位，而不是逐 bit 原掩码。legacy PBLENDVB 的 X0 是固定掩码源，不能当普通任意源。 例：逻辑结果为 sign(mask)?B:A 时，先从 mask 的每元素最高位生成临时 M，再发 VBSL A.B16, B.B16, M.B16；不要按常见 GNU/Arm 文本顺序交换 A/B。M 不得提前覆盖仍需读取的 A/B 或原 mask，目的别名时先快照。 | [GV-XENC]、[GV-ATZIP]、[GV-Q]；[本轮复核](../../references/kunpeng-920b-performance.md#full-review-20261116) |
 | V26 | `PMOVMSKB X0, AX`；`MOVMSKPS/MOVMSKPD`；VEX 对应形式 | E | 提取各元素的最高位，按元素序号聚合到 GPR；`PMOVMSKB` 可用 `VUSHR $7` 加分层移位/加法，再提取两个聚合字节；其他形式按 32/64 位元素处理。 | 位 i 对应源 lane i；结果按 x86 目标规则零扩展。`PMOVMSKB` 必须适用于任意字节值，不只是比较生成的 0/255 掩码；YMM 结果应合并两片位域。 | [GV-XN]、[GV-ATSHIFT]、[GV-ATMOVE]、[GV-LOCAL-L]、[GV-Q] |
 | V27 | `PTEST/VPTEST`；`VTESTPS/VTESTPD` | E | 用 `VAND`、取反与归约计算零测试；在软件 flags 表示中分别产生 CF/ZF，并按指令规定清其他标志。 | `PTEST` 的 ZF 来自 `(dst & src)==0`，CF 来自 `(~dst & src)==0`；`VTESTPS/PD` 只测试相应元素符号位。不要把二者都当一个 `CMP` 或完整向量相等判断。 | [GV-XN]、[GV-ATV]、[GV-ATMOVE]、[GV-Q] |
 | V28 | `PSLLW/PSLLL/PSLLQ $n, X0`；`PSRLW/PSRLL/PSRLQ $n, X0`，限定 `0<n<元素位宽` | D | 32 位元素左移 3 位示例：`VSHL $3, V0.S4, V0.S4`；右移用 `VUSHR`；word/qword 对应 `.H8/.D2`，立即数按输入替换。 | 仅即时计数在所列范围内且 legacy XMM；`n=0` 可消去或复制，`n≥位宽` 必须清零。不能借用普通标量移位的取模计数规则。 | [GV-XN]、[GV-XENC]、[GV-ATSHIFT]、[GV-Q] |
@@ -685,7 +685,7 @@ Intel链接沿用2024-12固定版SDM，页号为物理PDF页；这些算法依�
 [GVA-SDM-IFMA]: https://cdrdv2-public.intel.com/843829/325383-sdm-vol-2abcd-dec-24.pdf#page=2062 "Intel SDM 2024-12：VPMADD52HUQ/LUQ；PDF 2062–2066 页"
 [GVA-SDM-GFMUL]: https://cdrdv2-public.intel.com/843829/325383-sdm-vol-2abcd-dec-24.pdf#page=593 "Intel SDM 2024-12：GF2P8MULB；PDF 593–594 页"
 
-本节共 **125 项：D 14 项、E 91 项、U 20 项**。这是按表中具体范围和前提计数，不是按 x86 opcode 数量统计，也不是整个转换工具的覆盖率。U保留通用EVEX、完整浮点状态、x87及未覆盖的SHA、字符串比较、特殊访存、scatter、GFNI和特殊浮点形式；其中可落实的受限形式已另列V96–V125；若某个受限子形式有明确算法，另列为有条件的 E，不能据此推定整个族已支持。
+本节的基础表共 **125 项：D 14 项、E 91 项、U 20 项**。这是按表中具体范围和前提计数，不是按 x86 opcode 数量统计，也不是整个转换工具的覆盖率。U保留通用EVEX、完整浮点状态、x87及未覆盖的SHA、字符串比较、特殊访存、scatter、GFNI和特殊浮点形式；其中可落实的受限形式已另列V96–V125；若某个受限子形式有明确算法，另列为有条件的 E，不能据此推定整个族已支持。
 
 ### SIMD 文档规则与当前工具状态的区别
 
@@ -1111,7 +1111,7 @@ ZSUB Z3.B, Z2.B, Z2.B
 
 ### 本节证据索引
 
-Go 证据固定为 **Go1.26.10**，提交 `4e8c85f5319d999bfd7617fdc191631e5634e3c5`。本机只读核对目录为 `/home/ashes/.local/go1.26.10`；指令形式来自该版本现有源码/测试，本次没有新增汇编测试或运行构建。QEMU 语义索引复用[上一份参考文档](plan9-corpus-integration.md#missing-qemu)。
+Go 指令形式的证据来自 **Go1.26.10** 的源码和测试，提交 `4e8c85f5319d999bfd7617fdc191631e5634e3c5`。QEMU 语义索引复用[上一份参考文档](plan9-corpus-integration.md#missing-qemu)。
 
 [GC1]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/arch/arch.go#L132 "GC1：Go amd64 Jcc 主名与别名"
 [GC2]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64.s#L84 "GC2：Go arm64 指令语法与编码测试；CMP、DMB、CBZ、RET、JMP/CALL 等"
@@ -1140,36 +1140,88 @@ Go 证据固定为 **Go1.26.10**，提交 `4e8c85f5319d999bfd7617fdc191631e5634e
 
 本轮补充覆盖了审计列出的指令族和形式缺口，仍不是逐 opcode、前缀和操作数组合穷举的完整 AMD64 ISA 数据库。统计按表格记录计算；完整条件族、同族不同宽度及汇编别名可能共用一行。
 
+<a id="corpus-usage-forms"></a>
+
+## 从实际汇编用法补充的受限形式
+
+按操作数、位宽和调用契约匹配。父项继续提供族级说明，补充条目只覆盖其具体形态。向量条目的分路线条件见 CSV。普通数据搬运与计算可以组合成内核，系统调用、运行时栈、跨平台 ABI 和特殊同步需按实际边界重新分析。
+
+### 标量整数与位操作
+
+| 编号 | 父项 | Go amd64 形式 | 类别 | Go arm64 形式或展开 | 成立条件 | 依据 |
+|---|---|---|---|---|---|---|
+| S146 | S05 | MOVLQZX BX, AX 或 MOVLQZX 4(BX), AX | D | 寄存器用 MOVWU R1, R0；4 字节普通内存源用 MOVWU 4(R1), R0。 | 低 32 位写入并清高 32 位，保持标志位。内存源保持实际 4 字节读取、有效地址和已证明的对齐，符号或组合寻址按相应规则处理。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 4](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/arch/arch.go) |
+| S155 | S49 | `BSFQ src, dst` 后紧接按非零跳转及零输入写入 `$64` 的分支块 | E | 源值在 `R1` 时使用 `RBIT R1, R2`，随后 `CLZ R2, R0`。返回无符号 64 位值的尾零个数，输入零返回 64。 | 覆盖源零输入路径明确写 64 的整体行为。源 ZF 必须仅用于块内分支或按需重建，其他后续结果及访存边界另行核对。若源来自内存，先保持 8 字节读取。S49 的单条位扫描边界仍适用。 | [依据 1](https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 2](https://github.com/golang/go/blob/go1.16.15/src/math/bits/bits.go) |
+| S156 | S50 | `BSRQ src, dst` 后紧接按非零跳转及零输入写入 `$64` 的分支块 | E | 源值在 `R1` 时使用 `CLZ R1, R2`、`CMP $64, R2`、`EOR $63, R2, R3`、`CSEL EQ, R2, R3, R0`。非零返回最高置位的从零计数索引，零返回 64。 | 只覆盖该块的索引输出与零输入约定。源 ZF 仅供块内选择，其余后继依赖须单独完成。结果是位索引，按位生成单比特掩码或返回位长的调用方须另做契约核对。 | [依据 1](https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 2](https://github.com/golang/go/blob/go1.16.15/src/math/bits/bits.go) |
+| S157 | S63 | `DIVQ divisor` 无符号双宽形式，调用路径已保证 `0 < divisor` 且 `DX < divisor` | E | 将初始低半、初始高半、除数分别绑定 R1、R2、R3。若已证明高半为 0，可直接 UDIV R3, R1, R8；MSUB R3, R1, R8, R2；MOVD R8, R1，得到商和余数。是否在通用路径增加 CBNZ R2 分派须用同机基准验证；非零高半沿用以下恢复除法。<br>将初始低半、初始高半、除数分别绑定 `R1`、`R2`、`R3`，循环计数 `R6 = 64`。<br>循环 `ADDS R1, R1, R1`、`ADCS R2, R2, R2`、`BCS sub`，否则 `CMP R3, R2`、`BLO next`。<br>减法路径 `SUB R3, R2, R2`、`ORR $1, R1, R1`。<br>共同路径 `SUB $1, R6`、`CBNZ R6, loop`。最终 `R1` 是商，`R2` 是余数。 | 使用无符号比较证明源路径避开除零与商溢出异常，不能从源存在分支就推断证明已经完成。每轮先移入余数的位来自低半左移的进位，依余数移位进位或与除数比较选择减法。保留源前置错误合同和目标暂存器约束。数据依赖分支可能暴露操作数信息，允许数据依赖控制流的合同才适用。 快路径同样要求除数非零；R8 必须是空闲临时值，余数在覆盖旧低半 R1 前计算。MSUB 的 Go 次序为 Rm、Ra、Rn、Rd，因此此处 R2=旧R1−R8×R3。高半已静态证明为零时可省分派；动态分派只在同环境统计验证收益且非零高半关键场景无显著回退后启用。 | [依据 1](https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 2](https://github.com/golang/go/blob/go1.16.15/src/math/bits/bits.go)、[依据 3](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)；[本轮复核](../../references/kunpeng-920b-performance.md#full-review-20261116) |
+| S160 | S49 | 等值比较路径中的 8 字节 MOVQ/XORQ，非零时 BSFQ 或 TZCNTQ 后右移 3，返回首个不等字节 | E | 两侧已确认各有 8 字节可读时使用 MOVD；EOR 得差异，CBZ 跳到继续比较，非零值 RBIT 后 CLZ 再右移 3。 | 小端字节顺序。限定非零差异上的计数，源 flags、临时掩码及零输入的计数结果独立核对。读取范围为两片实际可读长度的较短值。任意未对齐地址只在目标普通内存允许该访问时采用。短尾按实际剩余长度处理。 | [依据 1](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64enc.s)、[依据 2](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/internal/obj/arm64/doc.go) |
+| S161 | S32 | ADDQ 后紧接 ADCQ $0，回加 64 位无符号加法进位以构造反码和 | E | 用 ADDS 获取 64 位进位，随即 ADC ZR 回加到结果。网络序反码求和可将完整 8 字节小端加载经 REV 处理，再以 64 位进位链累加与分段折叠。 | 只在两个源操作数的无符号和以及最终回加结果可观察时使用。进位消费前不得插入改标志操作。折叠到 16 位需要回加所有高位并保留 0x0000 与 0xffff 两种零，奇数尾字节处在高半，校验字段是否取反按 API 决定。跨调用奇数字节拆分要保留对齐奇偶状态。 | [依据 1](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64enc.s)、[依据 2](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/internal/obj/arm64/doc.go)、[依据 4](https://www.rfc-editor.org/rfc/rfc1071.html) |
+
+### 向量移动、运算与重排
+
+| 编号 | 父项 | Go amd64 形式 | 类别 | Go arm64 形式或展开 | 成立条件 | 依据 |
+|---|---|---|---|---|---|---|
+| V126 | V02 | MOVOA (AX), X0 或 MOVOA X0, (AX) | D | 已知 16 字节对齐时分别用 VLD1 (R0), [V0.B16] 与 VST1 [V0.B16], (R0)。 | Go amd64 的 MOVOA 是对齐 128 位移动的别名。保留完整访存宽度；须证明源要求的对齐成立、无精确故障依赖。legacy XMM 写入保留高部，若高部活跃需单独表示。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 4](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/arch/arch.go) |
+| V127 | V28 | VPSRLQ $imm8, X0, X1，VEX.128 无掩码寄存器形式 | D | 立即数为 0 使用 VMOV；1–63 使用 VUSHR $imm8, V0.D2, V1.D2；64–255 用 VEOR 清目标。 | 逻辑右移逐个 64 位 lane，计数不取模。VEX 写入的源上部清零须已满足或证明后续不可观察。向量计数、EVEX 掩码和访存另核。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 4](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/arch/arch.go) |
+| V128 | V17 | VPMULUDQ X1, X0, X2，VEX.128 寄存器形式 | E | 取两个输入的 S[0] 与 S[2]，分别以零扩展的 32 位数做 64 位乘法，依次结果写入 D[0]、D[1]。可使用 VMOV/MUL/VMOV。向量扩宽乘法拼接前需核实工具链对目标形式的支持。 | 只使用偶数 lane，输出两个完整 uint64 乘积；不能用全 lane 32 位低半乘法。目标别名输入时先保存待用源元素。VEX 上部清零须满足或不再被读取。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 4](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/arch/arch.go) |
+| V129 | V19 | VPUNPCKLQDQ X1, X0, X2 或 VPUNPCKHQDQ X1, X0, X2 | D | VEX.128 寄存器形式分别用 VZIP1 V1.D2, V0.D2, V2.D2 和 VZIP2 V1.D2, V0.D2, V2.D2。 | 低或高半的第一个输出元素来自第二个源操作数 X0。VEX 上部清零须满足或不再被读取；YMM 每个 128 位分组独立，需分片。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 4](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/arch/arch.go) |
+| V130 | V20 | VPMOVZXDQ X0, X1，VEX.128 寄存器形式 | D | VUXTL V0.S2, V1.D2。 | 仅读取低两个 uint32，零扩展成两个 uint64。内存源应精确读取 8 字节后再扩宽。VEX 上部清零须满足或不再被读取；更宽目的或 EVEX 掩码另核。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 4](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/arch/arch.go) |
+| V131 | V22 | VPSHUFD $imm8, X0, X1 或 VPSHUFD $imm8, Y0, Y1，VEX 无掩码寄存器形式 | E | 对每个 128 位分组生成 16 个 VTBL 字节索引，目标 dword j 对应源 dword (imm8 >> (2*j)) & 3。依次复制该 dword 内 4 字节。 | YMM 的两个 128 位分组独立应用相同立即数。至少保护一份源分组及索引，保持 dword 内字节顺序。VEX 上部清零须在所有可见位置满足。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 4](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/arch/arch.go) |
+| V132 | V33 | VBROADCASTI128 (AX), Y0，VEX.256 内存源 | E | 用 VLD1 一次读取 16 字节到低分组，再用 VMOV 复制到高分组。 | 复用同一个 128 位块，保留整个块的顺序。访存只读取原地址的 16 字节；不应当成单 dword 广播或读取 32 字节。保留 x86 源形式要求的访存边界和上部状态。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 4](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/arch/arch.go) |
+| V133 | V103 | VGF2P8AFFINEQB.BCST $imm8, (AX), Zdata, Zdst，EVEX m64 广播形式 | E | 从内存读取一个 64 位矩阵，并在每组 8 个数据字节复用。对每个数据字节按 V103 的行/位顺序计算仿射输出。 | 仅所列省略掩码的 m64 广播。必须保留实际 8 字节访存宽度；运行中矩阵由一次读取取得。非广播、有效 EVEX 掩码、访存异常协议和逆元形式另核。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 4](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/arch/arch.go) |
+| V145 | V26 | 两次 PCMPEQB 比较同组字节，POR 合并，PMOVMSKB 后用非零结果的 BSFL 或 BSRL 定位首个或末个匹配 | E | 用 VCMEQ 生成两组全位掩码，VORR 合并。以 VMOV 读取两个 D lane。最低匹配先取低半片，非零 D lane 用 RBIT 加 CLZ 后除以 8；高半片答案加 8。最高匹配先取高半片，以 (63−CLZ)/8 取得片内字节序号。 | 限定 XMM 字节比较生成的 0/255 掩码、Linux 小端 arm64、完整 16 字节块或受检验的尾部。源掩码仅用于零测试和索引，后续逻辑不读取压缩位掩码或剩余 flags。全零单独走未命中。YMM 需按源字节顺序处理两个 128 位分片。尾部需排除无效 lane，保持首个或末个匹配的方向。 | [依据 1](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64enc.s)、[依据 2](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/internal/obj/arm64/doc.go) |
+| V146 | V13 | ASCII A-Z 分类的 PSUBB/PCMPGTB/PANDN/PADDB 组合，x−193 后与有符号 −103 比较，得到小写转换增量 | E | 对每个原始字节 x 做模 256 的 VADD 得 a=x+63、b=x+37。用 VEOR 和 VAND 计算 a & (a XOR b)，VUSHR $2 后仅取位 5，VORR 到原字节。 | 仅覆盖 ASCII 小写转换中这一范围合同。a 的位 7 为 1 且 b 位 7 为 0 的交集恰为 65..90。保留高位字节，区分 ASCII 与 Unicode。等址或不交叠时可正向写，其他别名另行证明。向量只读写足长块，尾部按真实长度处理。 | [依据 1](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64enc.s)、[依据 2](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/internal/obj/arm64/doc.go) |
+| V150 | V24 | VPERMI2D/VPERMI2Q 或 VPERMT2D/VPERMT2Q Src2, Src1, Dst，EVEX.128/256/512 无掩码寄存器形式 | E | 若每张表有 N 个元素，以 j=idx[i] & (2*N-1) 查两张连续逻辑表。I2 以旧 Dst 作 idx，Src1、Src2 为表 0、1；T2 以 Src1 作 idx，旧 Dst、Src2 为表 0、1。把 j 展开为连续的 4 或 8 个字节索引。128/256 位可用 2/4 寄存器的 VTBL，每次生成一组 B16。512 位把每张表作为独立的 4 寄存器表，分别用原索引和按字节减 64 后的索引查询，利用 VTBL 越界置零，再用 VORR 合并。 | 须保存别名情况下仍存活的旧索引和旧表，保持元素内字节顺序。两表查找在整个目标向量范围进行，不能独立按每个 128 位分组重排。VTBL 表寄存器编号连续。需保留可观察的 EVEX 上部清零和原 flags。有效掩码、内存源及广播形式另核。 | [依据 1](https://cdrdv2-public.intel.com/835757/325383-sdm-vol-2abcd.pdf)、[依据 2](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/avx512enc/avx512f.s#L3280)、[依据 3](https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 4](https://developer.arm.com/documentation/ddi0602/latest/) |
+| V151 | V20 | VPMOVSXBW Xsrc, Ydst 或 VPMOVSXBW (AX), Ydst，VEX.256 | E | 把 16 个源字节按 int8 到 int16 的规则符号扩展，形成两个 8 元素分组。目标汇编器接受对应操作数时可用 VSXTL V1.B8, V2.H8 和 VSXTL2 V1.B16, V3.H8；否则用 VMOV V1.B[i], R0、MOVB R0, R0、VMOV R0, Vdst.H[j] 逐元素处理。 | 仅限 VEX.256 的 16 字节源。内存形式使用精确 16 字节加载；存在目标分组与源别名时先保留源。VEX.128 仅取低 8 字节，不能沿用该内存加载。VSXTL/VSXTL2 拼法按实际 Go 汇编器探测；较旧的工具链可直接用逐元素展开。 | [依据 1](https://cdrdv2-public.intel.com/835757/325383-sdm-vol-2abcd.pdf)、[依据 2](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/amd64enc.s#L9215)、[依据 3](https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 4](https://developer.arm.com/documentation/ddi0602/latest/) |
+| V152 | V13 | VPMINSQ/VPMAXSQ/VPMINUQ/VPMAXUQ Src2, Src1, Dst，EVEX.128/256/512 无掩码寄存器形式 | E | 逐个提取 D lane 至通用寄存器（例如 VMOV V2.D[0], R1、VMOV V3.D[0], R2），按 64 位 CMP R2, R1 比较并 CSEL 选择，再 VMOV 插入。取小用 signed LT 或 unsigned LO；取大用 signed GT 或 unsigned HI。 | 比较宽度是 64 位；NEON VUMIN/VUMAX 没有 D2 形式。标量 CMP 修改 NZCV，需证明原 flags 不再使用或在展开后恢复。先提取同一 lane 的双方，避免覆盖还在使用的源；更宽向量按 128 位分片。上部清零及掩码和访存另核。 | [依据 1](https://cdrdv2-public.intel.com/835757/325383-sdm-vol-2abcd.pdf)、[依据 2](https://github.com/golang/go/blob/go1.26.10/src/cmd/asm/internal/asm/testdata/avx512enc/avx512f.s#L3776)、[依据 3](https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 4](https://developer.arm.com/documentation/ddi0602/latest/) |
+| V153 | V86 | 经反汇编确认的 AVX-VNNI VEX.128/VEX.256 无掩码 VPDPBUSD 寄存器形式，含 BYTE/LONG 编码 | E | 每四个字节生成一个 dword。第二个显式源 Src1 提供 unsigned byte，第一个显式源 Src2 提供 signed byte。每组先取旧目标 dword，然后逐对零扩展和符号扩展，用 MADDW 累加四对乘积，以模 2^32 写回。 | 仅此 VEX 非饱和形式。Go 助记符的实际编码可能为 EVEX，不以注释或拼写作 VEX 证据。若外围有 XOR 0x80 或加减修正，先确认整个调用是 u8×u8、s8×s8 还是 u8×s8，再决定保留修正或整体改写。须保留源及旧目标别名、上部清零和 flags；内存源、饱和后缀以及 EVEX 依各自规则。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.26.10/src/cmd/internal/obj/x86/avx_optabs.go#L3056)、[依据 3](https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 4](https://developer.arm.com/documentation/ddi0602/latest/) |
+
+### 控制流、同步与系统边界
+
+| 编号 | 父项 | Go amd64 形式 | 类别 | Go arm64 形式或展开 | 成立条件 | 依据 |
+|---|---|---|---|---|---|---|
+| C89 | — | Go Plan 9 `FSTCW m16`、`FLDCW m16` 的 x87 控制字序列 | U | 根据调用方实际可观察的精度、舍入、异常和保存格式重建接口。 | x87 控制字保存与装载为 16 位，并具有 x87 的控制语义。Go 的 `FSTCW` 实际编码需按汇编器核对，包括源是否另有等待指令。若状态参与作用域内浮点运算、跨调用保存或二进制协议，须按目标实现逐项处理。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/x86/asm6.go) |
+| C90 | C39 | 将 AX、DX、BX、CX 置零后执行 `LOCK CMPXCHG16B (base)` 并使用 AX:DX 作为原值的快照惯用法 | U | 使用经确认的目标 128 位原子快照或由所有相关读取和写入共同遵守的同步协议。保留返回的完整内存对及调用方所需的排序。 | 源操作对齐和内存可写条件仍适用。对比成功时写回相同值，失败时返回比较到的原对。目标需要证明不撕裂的快照以及成功、失败路径的排序。不得从 `LDP` 或单次 `LDAXP` 推断所需原子性。Go 的 `CASPD` 是不含取得和释放位的编码，是否满足合同需独立论证。涉及 GC 指针还须检查生命周期与写屏障。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go) |
+| C91 | C16 | `CMPQ AX, $0xfffffffffffff001; JLS ok` 或严格边界的 `JCS ok` | E | 对 64 位原返回值保留无符号比较。源 `JLS` 用 `MOVD $-4095, Rt`、`CMP Rt, R0`、`BLS ok`。源 `JCS` 用 `CMP Rt, R0; BLO ok`，此常量也可用 `CMN $4095, R0; BCC ok`。 | 源 `JLS` 使 -4095 落入成功分支，源 `JCS` 和目标 `CMN/BCC` 则把 -4095 留给错误分支。按源行为迁移时保持边界；若按目标 Linux 约定把无符号 [-4095,-1] 分类为错误，先确认调用方合同。比较本身不覆盖系统调用号、寄存器或运行时记账，参见 C30。核对 -4096、-4095、-4094、-1、0 与比较之后的标志活性。 | [依据 1](https://github.com/golang/go/blob/go1.16.15/src/syscall/asm_linux_amd64.s)、[依据 2](https://github.com/golang/go/blob/go1.16.15/src/syscall/asm_linux_arm64.s)、[依据 3](https://github.com/bminor/glibc/blob/glibc-2.40/sysdeps/unix/sysv/linux/x86_64/sysdep.h) |
+
+### Go 函数入口和元数据
+
+| 编号 | 父项 | Go amd64 形式 | 类别 | Go arm64 形式或展开 | 成立条件 | 依据 |
+|---|---|---|---|---|---|---|
+| M09 | M08 | 固定符号尾跳转的无栈帧跳板，`TEXT ·entry(SB), NOSPLIT, $0-N` 后直接 `JMP ·callee(SB)` | E | 同一已证实 ABI0 签名和参数/返回区下，使用目标零局部帧入口直接 `JMP ·callee(SB)`，将调用方返回地址保留给被调函数。 | 需证明源和目标入口的真实调用约定、相同参数及结果布局、零局部帧、无桥接保存和无活跃局部指针。跨平台外部符号、混合 ABI 和回调桥需要另核对系统调用约定、栈对齐及寄存器搬运。验证目标链接器实际重定位。 | [依据 1](https://go.dev/doc/asm)、[依据 2](https://go.dev/src/cmd/compile/abi-internal)、[依据 3](https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s) |
+
 <a id="maintenance"></a>
 
 ## 覆盖范围、CSV 与维护
 
 | 范围 | D 可直接转换 | E 展开或整体改写 | U 暂不支持 | 合计 |
 | --- | ---: | ---: | ---: | ---: |
-| 标量整数 | 66 | 74 | 5 | 145 |
-| SIMD/浮点/密码学 | 14 | 91 | 20 | 125 |
-| 控制流/栈/原子/系统 | 9 | 27 | 52 | 88 |
-| Go函数与元数据 | 0 | 8 | 0 | 8 |
-| **全部记录** | **89** | **200** | **77** | **366** |
+| 标量整数 | 67 | 79 | 5 | 151 |
+| SIMD/浮点/密码学 | 18 | 101 | 20 | 139 |
+| 控制流/栈/原子/系统 | 9 | 28 | 54 | 91 |
+| Go函数与元数据 | 0 | 9 | 0 | 9 |
+| **全部记录** | **94** | **217** | **79** | **390** |
 
-这些是形式或指令族的记录数，不是唯一助记符数、机器指令数或现有工具覆盖率。同一操作可因 flags 活跃性分成多行，寄存器交换也在标量和控制章节各有一行以便查阅。8 条元数据规则描述函数级工作，不属于硬件指令；16 行条件跳转补充表已经由 C16/C17 覆盖，不重复计入 CSV。
+这些是形式或指令族的记录数，不是唯一助记符数、机器指令数或现有工具覆盖率。同一操作可因 flags 活跃性分成多行，寄存器交换也在标量和控制章节各有一行以便查阅。9 条元数据规则描述函数级工作，不属于硬件指令；16 行条件跳转补充表已经由 C16/C17 覆盖，不重复计入 CSV。
 
 本表优先覆盖常见整数、数据移动、位操作、SIMD、控制流及 Go 函数边界；未逐编码枚举全部 x86 扩展、所有内存/立即数形式、所有宽度与别名。E 给出的是本文采用的可行展开路线，不是最短序列证明；如果能证明更强前提，某些实例可以降为 D。U 表示本资料未给出可安全通用套用的规则，解除条件见各行，不应简单转换为“当前工具不支持”的报错名单。
 
 ### CSV 字段
 
-[CSV 附件](go-plan9-amd64-arm64-mapping.csv) 使用 UTF-8 BOM，便于电子表格软件识别中文；包含与主表对应的全部366行。原11列和13列鲲鹏路线字段保留，本轮追加 `parent_id`，共25列；V01–V125均有路线，其他241行路线字段留空。KR01–KR57为路线索引，不作为额外指令记录重复计数。字段如下：
+实际源指令的检索键保存在同目录的 [amd64 助记符索引](go-plan9-amd64-mnemonics.json)。通过稳定 ID 关联 CSV 的完整规则。缩写、已确认的 Go 别名和各宽度的完整助记符按[维护约定](plan9-corpus-integration.md#更新检查)同步登记。
+
+[CSV 附件](go-plan9-amd64-arm64-mapping.csv) 使用 UTF-8 BOM，便于电子表格软件识别中文；包含与主表对应的全部 390 行。原11列和13列鲲鹏路线字段保留，本轮追加 `parent_id`，共25列；已有向量记录和补充的受限向量形式按 CSV 逐条记录路线。其他记录按适用性填写路线字段。KR01–KR57为路线索引，不作为额外指令记录重复计数。字段如下：
 
 | 字段 | 含义 |
 | --- | --- |
 | `id` / `section` | 稳定条目编号及章节分类。 |
-| `parent_id` | 新受限E子规则所对应的原条目；V96–V125填写，既有记录留空。父项U与子项E必须按具体条件区分。 |
+| `parent_id` | 受限子规则所对应的原条目。每条只覆盖明确写出的源形式及条件。 |
 | `amd64_plan9` | 源语句、形式或指令族描述，部分含文档参数。 |
 | `category` / `category_name` | D/E/U 单值及中文类别，必须连同条件读取。 |
 | `arm64_plan9_or_expansion` | 目标 Go 语句或中文展开步骤；不是可执行模板。 |
 | `conditions` | 位宽、状态、访存、ABI、硬件能力或尚待完成的规则。 |
 | `evidence_ids` / `evidence_urls` | 章节证据标识与对应链接；多个链接在一个单元格内换行。相对路径以本 CSV 所在目录为基准。 |
-| `go_version` / `go_commit` | 原表基线语法核对版本与固定 Go 源码提交，仍为Go 1.26.10。 |
+| `go_version` / `go_commit` | 基线语法核对版本与固定 Go 源码提交。原快照为 Go 1.26.10，补充条目按各自的验证或资料版本注明。 |
 | `vector_route_id` / `target_preference` | KR路线索引及默认候选顺序 `SVE2>SVE>NEON`；非向量例外见路线说明。 |
 | `sve2_category` / `sve_category` / `neon_category` | 对该V记录在各路线上的D/E/U单值，必须结合共同前提、具体操作数与路线说明；不是三种硬件的实测支持率。 |
 | `sve2_route` / `sve_route` / `neon_route` | 相应分组的路线全文；混合/标量辅助与尚缺命名形式明确标注。 |

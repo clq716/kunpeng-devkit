@@ -1,0 +1,19 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+MOVD ZR, {{index}}
+{{label}}_vector:
+    CMP {{n}}, {{index}}
+    BHS {{label}}_valid
+    // SVE: whilelo {{active_p}}.b, {{index_x}}, {{n_x}}
+    // SVE: ld1b { {{bytes_z}}.b }, {{active_p}}/z, [{{data_x}}, {{index_x}}]
+    // SVE: cmplt {{negative_p}}.b, {{active_p}}/z, {{bytes_z}}.b, #0
+    // SVE: ptest {{active_p}}, {{negative_p}}.b
+    BNE {{label}}_invalid
+    // SVE: incb {{index_x}}
+    B {{label}}_vector
+{{label}}_valid:
+    MOVD $1, {{result}}
+    B {{label}}_done
+{{label}}_invalid:
+    MOVD ZR, {{result}}
+{{label}}_done:

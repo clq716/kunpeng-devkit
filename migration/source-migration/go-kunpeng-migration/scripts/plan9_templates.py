@@ -1,0 +1,782 @@
+#!/usr/bin/env python3
+"""Search and instantiate reviewed Plan 9 candidates; encode SVE with an assembler.
+
+The index describes candidates, not proof of semantic or performance correctness.
+Native/Loader inputs belong to asm2arm_tool and are never accepted here.
+Only the Python standard library is required. Build tools are used as subprocesses.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+# Keep direct CLI runs from creating a cache in the skill directory.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
+from plan9_sve_syntax import DIALECTS, lower_sve, unsupported_sve_form
+
+
+DEFAULT_ASSETS = Path(__file__).resolve().parent.parent / "assets" / "plan9-arm64"
+IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+GO_KEYWORDS = set("break default func interface select case defer go map struct chan else goto package switch const fallthrough if range type continue for import return var".split())
+SVE_MARKER = re.compile(r"^\s*//\s*SVE:\s*(.*?)\s*$")
+PLACEHOLDER = re.compile(r"{{\s*([^{}]+?)\s*}}")
+# This is an encoding-helper vocabulary, not the scope of functions the skill can
+# migrate. Instructions outside it require model analysis or another checked path.
+SVE_MNEMONICS = set("""
+ptrue ptrues pfalse whilelo whilels whilelt whilele whilehi whilehs whilegt whilege
+cntb cnth cntw cntd incb inch incw incd decb dech decw decd incp decp
+addvl addpl rdvl cntp ptest pfirst pnext brka brkb brkn brkpa brkpb
+ld1b ld1h ld1w ld1d ld1sb ld1sh ld1sw st1b st1h st1w st1d
+ld2b ld2h ld2w ld2d ld3b ld3h ld3w ld3d ld4b ld4h ld4w ld4d
+st2b st2h st2w st2d st3b st3h st3w st3d st4b st4h st4w st4d
+ld1rb ld1rh ld1rw ld1rd ld1rsb ld1rsh ld1rsw
+add sub mul mla mls mad msb sdiv udiv abs neg not and orr eor bic eon orn
+lsl lsr asr asrd dup cpy mov movprfx sel index rev revb revh revw
+zip1 zip2 uzp1 uzp2 trn1 trn2 ext tbl tbx compact splice
+cmpeq cmpne cmpgt cmpge cmplt cmple cmphi cmphs cmplo cmpls
+smax smin umax umin smaxv sminv umaxv uminv saddv uaddv andv orv eorv
+clz cls cnt rbit sxtb sxth sxtw uxtb uxth uxtw
+fadd fsub fmul fdiv fmla fmls fmad fmsb fneg fabs fsqrt
+faddv fadda fmaxv fminv fmaxnmv fminnmv fmax fmin fmaxnm fminnm
+fcmeq fcmne fcmgt fcmge fcmlt fcmle fcvt scvtf ucvtf fcvtzs fcvtzu
+""".split())
+INHERENT_SVE = set("ptrue ptrues pfalse whilelo whilels whilelt whilele whilehi whilehs whilegt whilege cntb cnth cntw cntd incb inch incw incd decb dech decw decd incp decp addvl addpl rdvl cntp ptest pfirst pnext brka brkb brkn brkpa brkpb".split())
+
+
+class Plan9Error(Exception):
+    def __init__(self, message, code="invalid_request", **details):
+        super().__init__(message)
+        self.code = code
+        self.details = details
+
+
+def digest(data):
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    return hashlib.sha256(data).hexdigest()
+
+
+def json_bytes(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def read_json(path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise Plan9Error("Cannot read JSON %s: %s" % (path, exc))
+
+
+def go_version(value):
+    match = re.fullmatch(r"(?:go)?(\d+)\.(\d+)(?:\.(\d+))?(?:(?:rc|beta)\d+)?", value)
+    if not match:
+        raise Plan9Error("Expected a Go version such as 1.16 or go1.26.0, got %r" % value)
+    return tuple(int(part or "0") for part in match.groups())
+
+
+def asset_path(root, relative):
+    if not isinstance(relative, str) or not relative or Path(relative).is_absolute():
+        raise Plan9Error("Template file must be a relative path: %r" % relative)
+    resolved = (root / relative).resolve()
+    try:
+        resolved.relative_to(root.resolve())
+    except ValueError:
+        raise Plan9Error("Template file escapes the asset root: %s" % relative)
+    if not resolved.is_file():
+        raise Plan9Error("Missing template file: %s" % relative)
+    return resolved
+
+
+def load_index(root, index_name="index.json"):
+    root = Path(root).resolve()
+    index = read_json(asset_path(root, index_name))
+    if not isinstance(index, dict) or index.get("schema_version") != 1 or not isinstance(index.get("templates"), list):
+        raise Plan9Error("Expected schema_version=1 and templates array")
+    seen = set()
+    for item in index["templates"]:
+        validate_entry(root, item)
+        if item["id"] in seen:
+            raise Plan9Error("Duplicate template id: " + item["id"])
+        seen.add(item["id"])
+    return index
+
+
+def validate_entry(root, item):
+    if not isinstance(item, dict):
+        raise Plan9Error("Each template must be an object")
+    for field in ("id", "semantic", "signature", "min_go", "abi", "vl", "toolchain_flavor"):
+        if not isinstance(item.get(field), str) or not item[field]:
+            raise Plan9Error("Template requires nonempty string %s" % field)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", item["id"]):
+        raise Plan9Error("Invalid template id: " + item["id"])
+    if item.get("variant") not in ("scalar", "neon", "sve", "structure"):
+        raise Plan9Error("Invalid variant: " + item["id"])
+    if item.get("kind") not in ("kernel", "structure") or item["vl"] not in ("none", "agnostic"):
+        raise Plan9Error("Invalid kind or VL policy: " + item["id"])
+    if item["abi"] != "ABI0":
+        raise Plan9Error("This template library currently requires ABI0: " + item["id"])
+    go_version(item["min_go"])
+    if "max_go" in item:
+        if not isinstance(item["max_go"], str):
+            raise Plan9Error("max_go must be a version string: " + item["id"])
+        if go_version(item["max_go"]) < go_version(item["min_go"]):
+            raise Plan9Error("max_go precedes min_go: " + item["id"])
+    for field in ("keywords", "features", "constraints", "registers", "sources"):
+        if not isinstance(item.get(field), list) or any(not isinstance(x, str) for x in item[field]):
+            raise Plan9Error("Expected string array %s in %s" % (field, item["id"]))
+    corpus_ids = item.get("corpus_ids", [])
+    if not isinstance(corpus_ids, list) or any(
+            not isinstance(identifier, str) or not re.fullmatch(r"[SVCM]\d+", identifier)
+            for identifier in corpus_ids):
+        raise Plan9Error("Invalid corpus_ids in " + item["id"])
+    validation = item.get("validation", {})
+    if not isinstance(validation, dict) or validation.get("status") not in ("candidate", "functionally-validated") or not isinstance(validation.get("evidence"), list):
+        raise Plan9Error("Expected candidate/functionally-validated status and evidence array: " + item["id"])
+    if any(not isinstance(evidence, str) or not evidence.strip() for evidence in validation["evidence"]):
+        raise Plan9Error("Validation evidence must contain nonempty scoped strings: " + item["id"])
+    if validation["status"] == "functionally-validated" and not validation["evidence"]:
+        raise Plan9Error("Functionally validated template must carry scoped evidence: " + item["id"])
+    files = item.get("files", {})
+    if not isinstance(files, dict) or set(files) not in ({"asm", "go"}, {"asm", "go", "test"}):
+        raise Plan9Error("Template needs asm and go files, with an optional test file: " + item["id"])
+    found_sve = False
+    for role, relative in files.items():
+        text = asset_path(root, relative).read_text(encoding="utf-8")
+        unknown = set(PLACEHOLDER.findall(text)) - {"PACKAGE", "FUNCTION"}
+        if unknown:
+            raise Plan9Error("Unknown placeholders in %s: %s" % (relative, sorted(unknown)))
+        if re.search(r"\b(?:WORD|DWORD)\s+\$", text):
+            raise Plan9Error("Pre-encoded WORD/DWORD is not accepted in templates: %s; use an SVE marker with recorded provenance" % relative)
+        for line in text.splitlines():
+            marker = SVE_MARKER.fullmatch(line)
+            if marker:
+                if role != "asm":
+                    raise Plan9Error("SVE markers must occur in asm files: " + relative)
+                check_sve_instruction(marker.group(1))
+                found_sve = True
+    if found_sve and "sve" not in item["features"]:
+        raise Plan9Error("SVE template must declare sve feature: " + item["id"])
+
+
+def check_route(route):
+    if route != "plan9":
+        raise Plan9Error("Native/Loader inputs must use asm2arm_tool; this helper only accepts the Plan 9 route", "native_route_not_supported")
+
+
+def compatible(item, args):
+    version = getattr(args, "go_version", None)
+    if version:
+        requested = go_version(version)
+        if requested < go_version(item["min_go"]) or (item.get("max_go") and requested > go_version(item["max_go"])):
+            return False
+    for arg, field in (("abi", "abi"), ("vl", "vl"), ("variant", "variant"), ("kind", "kind"), ("toolchain_flavor", "toolchain_flavor")):
+        value = getattr(args, arg, None)
+        # An SVE source template can be adapted to another assembler dialect.
+        # Its recorded flavor still describes its historical evidence.
+        if (arg == "toolchain_flavor" and "sve" in item["features"]
+                and getattr(args, "encoding", None) in ("auto", "native")):
+            continue
+        if value and value != item[field]:
+            return False
+    features = getattr(args, "feature", None)
+    if features is not None and not set(item["features"]).issubset(set(features)):
+        return False
+    signature = getattr(args, "signature", None)
+    if signature and re.sub(r"\s+", "", signature).lower() not in re.sub(r"\s+", "", item["signature"]).lower():
+        return False
+    return True
+
+
+def search(index, args):
+    tokens = [token.casefold() for token in re.split(r"\s+", args.query.strip()) if token]
+    result = []
+    for item in index["templates"]:
+        if not compatible(item, args):
+            continue
+        haystack = " ".join([item["id"], item["semantic"], item["signature"]] + item["keywords"]).casefold()
+        if not all(token in haystack for token in tokens):
+            continue
+        result.append(item)
+    return {"status": "ok", "candidates": result, "note": "Search matches are candidates; suitability, toolchain support and target performance still require validation."}
+
+
+def check_sve_instruction(instruction):
+    if not instruction or any(c in instruction for c in (";", "\n", "\r", "\x00")):
+        raise Plan9Error("SVE marker must contain one instruction", "needs_model_plan9_analysis")
+    if not re.fullmatch(r"[A-Za-z0-9_.,{}\[\] /+#\-]+", instruction):
+        raise Plan9Error("Unsupported symbol or syntax in SVE marker: " + instruction, "needs_model_plan9_analysis")
+    tokens = instruction.lower().split(None, 1)
+    if not tokens or tokens[0] not in SVE_MNEMONICS:
+        raise Plan9Error("Unsupported encoding marker %r. Continue with model analysis of the complete Plan 9 function; the migration itself is not rejected." % instruction, "needs_model_plan9_analysis")
+    if re.search(r"\b(?:sp|wsp|x(?:18|27|28|29|30)|w(?:18|27|28|29|30))\b", instruction, re.I):
+        raise Plan9Error("Stack/reserved-register handling must remain explicit Plan 9 logic: " + instruction, "needs_model_plan9_analysis")
+    if tokens[0] not in INHERENT_SVE and not re.search(r"\b[ZP]\d+(?:\b|\.)", instruction, re.I):
+        raise Plan9Error("Marker is not an identifiable SVE instruction: " + instruction, "needs_model_plan9_analysis")
+
+
+def run(command, **kwargs):
+    try:
+        completed = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   encoding="utf-8", errors="replace", timeout=60, **kwargs)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Plan9Error("Tool invocation failed: %s" % exc, "tool_error")
+    if completed.returncode:
+        raise Plan9Error("Tool failed (%s): %s" % (Path(command[0]).name, completed.stderr.strip() or completed.stdout.strip()), "tool_error")
+    return completed.stdout
+
+
+def discover_encoder(explicit=None, kind=None):
+    executable = None
+    if explicit:
+        executable = shutil.which(explicit) or (str(Path(explicit).resolve()) if Path(explicit).is_file() else None)
+    else:
+        executable = shutil.which("llvm-mc")
+        if not executable:
+            paths = sorted(Path("/usr/lib").glob("llvm-*/bin/llvm-mc"), key=lambda p: p.as_posix(), reverse=True)
+            executable = str(next((p for p in paths if p.is_file() and os.access(str(p), os.X_OK)), "")) or None
+        executable = executable or shutil.which("clang")
+    if not executable:
+        raise Plan9Error("No LLVM MC or clang assembler found; supply --encoder", "encoder_unavailable")
+    name = Path(executable).name
+    if not kind:
+        kind = "llvm-mc" if "llvm-mc" in name else ("clang" if "clang" in name else None)
+    if kind not in ("llvm-mc", "clang"):
+        raise Plan9Error("Specify --encoder-kind llvm-mc or clang for this executable")
+    executable = str(Path(executable).resolve())
+    version = run([executable, "--version"]).strip()
+    flags = (["-triple=aarch64-unknown-linux-gnu", "-mattr=+sve", "-filetype=obj"] if kind == "llvm-mc" else
+             ["--target=aarch64-unknown-linux-gnu", "-march=armv8-a+sve", "-c", "-x", "assembler"])
+    return {"kind": kind, "path": executable, "version": version, "flags": flags,
+            "binary_sha256": digest(Path(executable).read_bytes())}
+
+
+def elf_text_without_relocations(data):
+    """Read ELF64 little-endian AArch64 .text, rejecting relocation-bearing input."""
+    if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
+        raise Plan9Error("Encoder did not produce a little-endian ELF64 object", "invalid_encoder_output")
+    if struct.unpack_from("<HH", data, 16) != (1, 183):
+        raise Plan9Error("Encoder object is not relocatable AArch64 ELF", "invalid_encoder_output")
+    offset = struct.unpack_from("<Q", data, 40)[0]
+    entsize, count, names_index = struct.unpack_from("<HHH", data, 58)
+    if entsize != 64 or not count or names_index >= count or offset + count * entsize > len(data):
+        raise Plan9Error("Invalid ELF section table", "invalid_encoder_output")
+    sections = [struct.unpack_from("<IIQQQQIIQQ", data, offset + i * entsize) for i in range(count)]
+
+    def contents(section):
+        start, size = section[4:6]
+        if start + size > len(data):
+            raise Plan9Error("Truncated ELF section", "invalid_encoder_output")
+        return data[start:start + size]
+
+    names = contents(sections[names_index])
+    text_indices = [i for i, section in enumerate(sections) if names[section[0]:].split(b"\x00", 1)[0] == b".text"]
+    if len(text_indices) != 1:
+        raise Plan9Error("Expected exactly one ELF .text section", "invalid_encoder_output")
+    text_index = text_indices[0]
+    for section in sections:
+        if section[1] in (4, 9) and section[7] == text_index and section[5]:
+            raise Plan9Error("Unresolved relocation/fixup in encoded instructions; use model analysis and explicit Plan 9 symbols", "needs_model_plan9_analysis")
+    return contents(sections[text_index])
+
+
+def encode_sve(instructions, template_hash, encoder, cache_dir=None):
+    for instruction in instructions:
+        check_sve_instruction(instruction)
+    provenance = {"schema_version": 1, "instructions": instructions, "template_sha256": template_hash, "encoder": encoder}
+    key = digest(json_bytes(provenance))
+    cache_file = Path(cache_dir).expanduser() / (key + ".json") if cache_dir else None
+    if cache_file and cache_file.is_file():
+        try:
+            record = json.loads(cache_file.read_text(encoding="utf-8"))
+            words = record["words"]
+            valid = (record.get("key") == key and record.get("provenance") == provenance and
+                     isinstance(words, list) and len(words) == len(instructions) and
+                     all(type(word) is int and 0 <= word <= 0xffffffff and word & 0x1e000000 == 0x04000000 for word in words) and
+                     record.get("words_sha256") == digest(json_bytes(words)))
+            if valid:
+                return words, {"key": key, "hit": True, "provenance": provenance}
+        except (ValueError, KeyError, OSError, TypeError):
+            pass
+    with tempfile.TemporaryDirectory(prefix="plan9-sve-") as temporary:
+        source = Path(temporary) / "instructions.s"
+        output = Path(temporary) / "instructions.o"
+        source.write_text(".text\n" + "\n".join(instructions) + "\n", encoding="utf-8")
+        run([encoder["path"]] + encoder["flags"] + [str(source), "-o", str(output)])
+        encoded = elf_text_without_relocations(output.read_bytes())
+    if len(encoded) != 4 * len(instructions):
+        raise Plan9Error("Expected exactly one 4-byte instruction per marker; expand aliases/prefixes explicitly", "needs_model_plan9_analysis")
+    words = list(struct.unpack("<%dI" % len(instructions), encoded))
+    if any(word & 0x1e000000 != 0x04000000 for word in words):
+        raise Plan9Error("Encoder emitted an instruction outside the SVE encoding space", "invalid_encoder_output")
+    if cache_file:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        record = {"key": key, "provenance": provenance, "words": words, "words_sha256": digest(json_bytes(words))}
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=str(cache_file.parent), delete=False) as stream:
+            temporary_name = stream.name
+            json.dump(record, stream, ensure_ascii=False, sort_keys=True)
+        os.replace(temporary_name, str(cache_file))
+    return words, {"key": key, "hit": False, "provenance": provenance}
+
+
+def word_authorization(decisions, scope):
+    if not decisions or not scope:
+        raise Plan9Error("WORD emission requires --decisions from phase 3 and an exact --scope", "word_not_authorized")
+    try:
+        raw = Path(decisions).read_bytes()
+    except OSError as exc:
+        raise Plan9Error("Cannot read phase-3 WORD decision: " + str(exc), "word_not_authorized") from exc
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise Plan9Error("Invalid phase-3 WORD decision JSON: %s" % exc, "word_not_authorized")
+    if not isinstance(data, dict):
+        raise Plan9Error("Phase-3 WORD decisions must be a JSON object", "word_not_authorized")
+    word = data.get("word", {})
+    if not isinstance(word, dict):
+        raise Plan9Error("Phase-3 WORD decision must be an object", "word_not_authorized")
+    scopes = word.get("scopes", []) if isinstance(word, dict) else []
+    if data.get("stage") != 3 or word.get("allowed") is not True or not isinstance(scopes, list) or scope not in scopes:
+        raise Plan9Error("No phase-3 WORD authorization for exact scope %r" % scope, "word_not_authorized")
+    return {"path": str(Path(decisions).resolve()), "sha256": digest(raw), "scope": scope}
+
+
+ASM_VALUE_FLAGS = {"-D", "-I", "-d", "-p", "-spectre", "-trimpath"}
+ASM_SWITCHES = {"-dynlink", "-shared", "-linkshared", "-std", "-e", "-v", "-debug"}
+LISTING_INSTRUCTION = re.compile(r"^\s+0x([0-9a-f]+)\s+\d+\s+\((.+):(\d+)\)\s+(\S+)")
+LISTING_BYTES = re.compile(r"^\s+0x([0-9a-f]+) ((?:[0-9a-f]{2}(?: |$))+)")
+
+
+def asm_flags(args, goflags):
+    """Use the caller's resolved package flags, not Go's package-pattern syntax."""
+    flags = getattr(args, "asmflag", None) or []
+    try:
+        driver_flags = {flag.split("=", 1)[0] for flag in shlex.split(goflags)}
+    except ValueError as exc:
+        raise Plan9Error("Cannot read effective GOFLAGS: " + str(exc), "probe_configuration_error") from exc
+    if "-toolexec" in driver_flags:
+        raise Plan9Error("A direct assembler probe cannot reproduce GOFLAGS -toolexec", "probe_configuration_error")
+    if "-asmflags" in driver_flags and not flags:
+        raise Plan9Error("Pass the effective package assembler arguments with --asmflag when GOFLAGS contains -asmflags",
+                         "probe_configuration_error")
+    index = 0
+    while index < len(flags):
+        option, equal, _ = flags[index].partition("=")
+        index += 1
+        if option in ASM_VALUE_FLAGS:
+            if not equal:
+                if index == len(flags) or flags[index].startswith("-"):
+                    raise Plan9Error("Missing value for assembler option " + option, "probe_configuration_error")
+                index += 1
+        elif option not in ASM_SWITCHES:
+            raise Plan9Error("Unsupported probe assembler option: " + option, "probe_configuration_error")
+    return flags
+
+
+def assembler_context(args):
+    requested = getattr(args, "go", None)
+    executable = shutil.which(requested) if requested else None
+    if not executable:
+        raise Plan9Error("Pass the project's locked Go executable with --go", "probe_configuration_error")
+    executable = str(Path(executable).resolve())
+    cwd = Path(getattr(args, "build_cwd", None) or Path.cwd()).resolve()
+    if not cwd.is_dir():
+        raise Plan9Error("Invalid project build directory: " + str(cwd), "probe_configuration_error")
+    env = dict(os.environ, GOOS="linux", GOARCH="arm64", GOTOOLCHAIN="local")
+    keys = ("GOROOT", "GOTOOLDIR", "GOEXPERIMENT", "GOARM64", "GOFLAGS")
+    try:
+        version = run([executable, "version"], env=env, cwd=cwd).strip()
+        effective = json.loads(run([executable, "env", "-json", *keys], env=env, cwd=cwd))
+        if not all(isinstance(effective[key], str) for key in keys):
+            raise ValueError("go env returned invalid assembler settings")
+        assembler = Path(effective["GOTOOLDIR"]) / ("asm.exe" if os.name == "nt" else "asm")
+        asm_version = run([executable, "tool", "asm", "-V=full"], env=env, cwd=cwd).strip()
+    except (ValueError, KeyError, TypeError, Plan9Error) as exc:
+        raise Plan9Error("Cannot identify the project assembler: " + str(exc), "probe_configuration_error") from exc
+    if not assembler.is_file():
+        raise Plan9Error("Project assembler is missing: " + str(assembler), "probe_configuration_error")
+    flags = asm_flags(args, effective["GOFLAGS"])
+    env.update({key: effective[key] for key in ("GOEXPERIMENT", "GOARM64")})
+    include = str(Path(effective["GOROOT"]) / "pkg" / "include")
+    context = {"path": executable, "version": version, "goroot": effective["GOROOT"],
+               "binary_sha256": digest(Path(executable).read_bytes()),
+               "reported_flavor": getattr(args, "toolchain_flavor", None) or "unknown",
+               "assembler_path": str(assembler),
+               "assembler_sha256": digest(assembler.read_bytes()), "assembler_version": asm_version,
+               "build_cwd": str(cwd), "target": "linux/arm64", "goexperiment": effective["GOEXPERIMENT"],
+               "goarm64": effective["GOARM64"], "asmflags": flags}
+    return context, [executable, "tool", "asm", "-I", include, "-D", "GOOS_linux", "-D", "GOARCH_arm64", *flags], env, cwd
+
+
+def probe_assembly(command, env, cwd, source, output, listing=False):
+    args = [*command, "-o", str(output), str(source)]
+    if listing:
+        args.insert(len(command), "-S")
+    try:
+        result = subprocess.run(args, env=env, cwd=cwd, capture_output=True,
+                                encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Plan9Error("Assembler probe could not run: " + str(exc), "probe_error") from exc
+    if result.returncode < 0 or (result.returncode == 0 and not output.is_file()):
+        raise Plan9Error("Assembler probe exited without an assembled object", "probe_error")
+    return result
+
+
+def only_sve_rejections(diagnostic, source, lines):
+    """Accept only recognized instruction rejection diagnostics on translated lines."""
+    location = rf"{re.escape(source.name)}:(\d+)"
+    # The two dialects parse predicate modifiers and indexed operands differently.
+    parser_rejection = re.compile(
+        location + r''': (?:unrecognized instruction "[^"]+"|unsupported data size: [ZM]'''
+        + r"|expected '\)', found <<|expected end of operand, found /)$"
+    )
+    observed = False
+    for text in diagnostic.splitlines():
+        if not text.strip() or text == "asm: assembly failed":
+            continue
+        if re.fullmatch(r"asm: assembly of .+ failed", text):
+            continue
+        match = parser_rejection.search(text)
+        if not match and text.startswith(("asm: illegal combination:", "asm: illegal combination from SVE:")):
+            match = re.search(location + r"\)", text)
+        if not match or int(match.group(1)) not in lines:
+            return False
+        observed = True
+    return observed
+
+
+def verify_sve_listing(listing, source, expected):
+    """Verify 4-byte encodings at the exact source rows across assembly functions."""
+    offsets, segment, verified = {}, {}, set()
+
+    def verify_segment():
+        for row, offset in offsets.items():
+            if row in verified or any(offset + n not in segment for n in range(4)):
+                raise Plan9Error(f"Ambiguous or missing encoding for SVE source line {row}", "probe_encoding_mismatch")
+            actual = int.from_bytes(bytes(segment[offset + n] for n in range(4)), "little")
+            if actual != expected[row]:
+                raise Plan9Error(f"SVE source line {row} encoded as 0x{actual:08x}; expected 0x{expected[row]:08x}",
+                                 "probe_encoding_mismatch")
+            verified.add(row)
+
+    for line in listing.splitlines():
+        if line and not line[0].isspace():
+            verify_segment()
+            offsets, segment = {}, {}
+        match = LISTING_INSTRUCTION.match(line)
+        if match:
+            pc, filename, number, opcode = match.groups()
+            row = int(number)
+            if Path(filename).name == source.name and row in expected and opcode not in {
+                "TEXT", "FUNCDATA", "PCDATA", "NOP",
+            }:
+                if row in offsets:
+                    raise Plan9Error(f"Multiple instructions emitted for SVE source line {row}", "probe_encoding_mismatch")
+                offsets[row] = int(pc, 16)
+        data = LISTING_BYTES.match(line)
+        if data:
+            start = int(data[1], 16)
+            for i, value in enumerate(bytes.fromhex(data[2])):
+                segment[start + i] = value
+    verify_segment()
+    if verified != set(expected):
+        raise Plan9Error("Assembly listing lacks machine code for one or more SVE source lines", "probe_encoding_mismatch")
+
+
+def render_sve_dialect(source_text, dialect):
+    lines, expected, tested, missing = [], {}, set(), []
+    for number, line in enumerate(source_text.splitlines(), 1):
+        marker = SVE_MARKER.fullmatch(line)
+        if marker:
+            instruction = marker[1]
+            lowered = lower_sve(instruction, dialect)
+            if lowered:
+                spelling, reference, word = lowered
+                expected[number] = reference if word is None else word
+            else:
+                missing.append(instruction)
+                spelling = unsupported_sve_form(instruction, dialect)
+            if spelling:
+                tested.add(number)
+                line = f"\t{spelling} // SVE: {instruction}"
+        lines.append(line)
+    return "\n".join(lines) + "\n", expected, tested, list(dict.fromkeys(missing))
+
+
+def native_sve_candidate(source_text, item, args):
+    go, command, env, cwd = assembler_context(args)
+    from_version = re.search(r"\bgo(\d+\.\d+(?:\.\d+)?(?:rc\d+|beta\d+)?)\b", go["version"])
+    if not from_version:
+        raise Plan9Error("Could not determine the locked assembler's Go version", "probe_configuration_error")
+    requested = getattr(args, "go_version", None)
+    actual_version = from_version[1]
+    actual_base = go_version(actual_version)
+    if requested:
+        requested_base = go_version(requested)
+        minor_only = re.fullmatch(r"(?:go)?\d+\.\d+", requested)
+        requested_release = requested[2:] if requested.startswith("go") else requested
+        if (minor_only and actual_base[:2] != requested_base[:2]) or (not minor_only and actual_version != requested_release):
+            raise Plan9Error(f"--go-version {requested} does not match {go['version']}", "probe_configuration_error")
+    if actual_base < go_version(item["min_go"]) or (item.get("max_go") and actual_base > go_version(item["max_go"])):
+        raise Plan9Error("Actual project Go version is outside the template's range", "incompatible_candidate")
+
+    dialect = getattr(args, "sve_dialect", None)
+    if dialect and dialect not in DIALECTS:
+        raise Plan9Error("No SVE lowering rules for " + dialect, "needs_model_native_lowering")
+    attempts = []
+    probe_record = {"go": go, "actual_go_version": actual_version, "attempts": attempts}
+    with tempfile.TemporaryDirectory(prefix="plan9-native-sve-") as temporary:
+        work = Path(temporary)
+        source = work / "candidate_arm64.s"
+        source.write_text(source_text, encoding="utf-8")
+        control = probe_assembly(command, env, cwd, source, work / "control.o")
+        if control.returncode:
+            diagnostic = control.stderr.strip() or control.stdout.strip()
+            raise Plan9Error("Non-SVE control failed to assemble: " + diagnostic, "probe_error")
+        for dialect in (dialect,) if dialect else DIALECTS:
+            candidate, expected, tested, missing = render_sve_dialect(source_text, dialect)
+            source.write_text(candidate, encoding="utf-8")
+            attempt = probe_assembly(command, env, cwd, source, work / f"{dialect}.o", listing=True)
+            if attempt.returncode:
+                diagnostic = (attempt.stderr.strip() or attempt.stdout.strip()).replace(str(source), source.name)
+                if not only_sve_rejections(diagnostic, source, tested):
+                    raise Plan9Error("Candidate assembly probe failed: " + diagnostic, "probe_error")
+                attempts.append({"dialect": dialect, "status": "unsupported", "diagnostic": diagnostic})
+            elif missing:
+                attempts.append({"dialect": dialect, "status": "incomplete", "missing_forms": missing})
+            else:
+                dynamic = {row: reference for row, reference in expected.items() if isinstance(reference, str)}
+                if dynamic:
+                    encoder = discover_encoder(args.encoder, args.encoder_kind)
+                    words, evidence = encode_sve(list(dynamic.values()), digest(candidate), encoder, args.cache_dir)
+                    expected.update(zip(dynamic, words))
+                    probe_record["reference_encoding"] = evidence
+                verify_sve_listing(attempt.stdout, source, expected)
+                attempts.append({"dialect": dialect, "status": "supported"})
+                probe_record.update(attempts[-1], verified_instructions=len(expected), candidate_sha256=digest(candidate))
+                return candidate, probe_record
+
+    incomplete = next((attempt for attempt in attempts if attempt["status"] == "incomplete"), None)
+    if incomplete:
+        probe_record.update(incomplete)
+        raise Plan9Error("No verified Plan 9 mapping for: " + ", ".join(incomplete["missing_forms"]),
+                         "needs_model_native_lowering", probe=probe_record)
+    probe_record.update(attempts[0])
+    return None, probe_record
+
+
+def encode_assembly(source, item, args, template_hash):
+    """Shared encoding and phase-3 authorization for functions and composed blocks."""
+    check_route(args.route)
+    if args.phase not in (4, 5):
+        raise Plan9Error("Assembly generation is only allowed in phases 4 and 5", "phase_does_not_allow_generation")
+    instructions = [SVE_MARKER.fullmatch(line).group(1) for line in source.splitlines() if SVE_MARKER.fullmatch(line)]
+    for instruction in instructions:
+        check_sve_instruction(instruction)
+    authorization, encoding, probe_record = None, None, None
+    if instructions and args.encoding in ("auto", "native"):
+        candidate, probe_record = native_sve_candidate(source, item, args)
+        if candidate is not None:
+            source = candidate
+            encoding = {"mode": "native", "probe": probe_record}
+        elif args.encoding == "native":
+            raise Plan9Error("Project assembler rejected one or more required native SVE instructions",
+                             "native_sve_unsupported", probe=probe_record)
+    if instructions and encoding is None:
+        try:
+            authorization = word_authorization(args.decisions, args.scope)
+        except Plan9Error as exc:
+            if probe_record is not None:
+                exc.details["probe"] = probe_record
+            raise
+        encoder = discover_encoder(args.encoder, args.encoder_kind)
+        words, encoding = encode_sve(instructions, template_hash, encoder, args.cache_dir)
+        encoding["mode"] = "word"
+        if probe_record is not None:
+            encoding["probe"] = probe_record
+        word_iter = iter(words)
+        lines = []
+        for line in source.splitlines():
+            marker = SVE_MARKER.fullmatch(line)
+            if marker:
+                line = "\tWORD $0x%08x // SVE: %s" % (next(word_iter), marker.group(1))
+            lines.append(line)
+        source = "\n".join(lines) + "\n"
+    return source, encoding, authorization
+
+
+def instantiate(root, index, args):
+    if args.phase not in (4, 5):
+        raise Plan9Error("Instantiation is only allowed in phases 4 and 5; phase 2 may search candidates", "phase_does_not_allow_generation")
+    for name, value in (("package", args.package), ("function", args.function)):
+        if not IDENTIFIER.fullmatch(value) or value in GO_KEYWORDS or value == "_":
+            raise Plan9Error("Invalid Go %s identifier: %r" % (name, value))
+    item = next((x for x in index["templates"] if x["id"] == args.template_id), None)
+    if not item:
+        raise Plan9Error("Unknown template id: " + args.template_id)
+    if not compatible(item, args):
+        raise Plan9Error("Template requirements do not match the requested toolchain/ABI/features/signature", "incompatible_candidate")
+    texts = {}
+    for role, path in item["files"].items():
+        text = asset_path(root, path).read_text(encoding="utf-8")
+        text = text.replace("{{PACKAGE}}", args.package).replace("{{FUNCTION}}", args.function)
+        if PLACEHOLDER.search(text):
+            raise Plan9Error("Unexpanded placeholder in template")
+        texts[role] = text
+    source_hashes = {path: digest(asset_path(root, path).read_bytes()) for path in item["files"].values()}
+    template_hash = digest(json_bytes({"entry": item, "files": source_hashes}))
+    texts["asm"], encoding, authorization = encode_assembly(texts["asm"], item, args, template_hash)
+    basename = args.function.lower()
+    if basename.startswith("_"):
+        basename = "plan9" + basename  # Go ignores filenames beginning with '_'.
+    filenames = {"asm": basename + "_arm64.s", "go": basename + "_arm64.go",
+                 "test": basename + "_arm64_test.go"}
+    rendered = {filenames[role]: text for role, text in texts.items()}
+    manifest_name = basename + "_plan9_manifest.json"
+    manifest = {"schema_version": 1, "status": "candidate", "template_id": item["id"],
+                "route": "plan9", "phase": args.phase, "scope": args.scope,
+                "go_version_requested": args.go_version, "package": args.package, "function": args.function,
+                "toolchain_flavor_requested": args.toolchain_flavor or "unknown",
+                "template_sha256": template_hash, "template_sources": source_hashes,
+                "template_validation": item["validation"], "source_references": item["sources"],
+                "constraints": item["constraints"], "signature": item["signature"].replace("{{FUNCTION}}", args.function),
+                "encoding": encoding, "word_authorization": authorization,
+                "outputs": {name: digest(text) for name, text in rendered.items()},
+                "validation": {"status": "candidate", "evidence": [],
+                               "required": ["actual project toolchain build", "semantic differential and boundary tests", "target arm64 execution", "target performance comparison"]}}
+    if item.get("corpus_ids"):
+        manifest["corpus_ids"] = item["corpus_ids"]
+    rendered[manifest_name] = json.dumps(manifest, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    destination = Path(args.output).expanduser().resolve()
+    collisions = [str(destination / name) for name in rendered if (destination / name).exists()]
+    if collisions:
+        raise Plan9Error("Refusing to overwrite existing files: " + ", ".join(collisions), "output_exists")
+    destination.mkdir(parents=True, exist_ok=True)
+    written = []
+    try:
+        for name, text in rendered.items():
+            path = destination / name
+            with path.open("x", encoding="utf-8") as stream:
+                written.append(path)
+                stream.write(text)
+    except OSError:
+        for path in written:
+            path.unlink()
+        raise
+    return {"status": "candidate_generated", "template_id": item["id"], "files_written": [str(p) for p in written],
+            "encoding_mode": encoding["mode"] if encoding else "plan9",
+            "note": "Encoding is not semantic verification; the manifest remains candidate until project and target evidence is recorded."}
+
+
+def probe(args):
+    if args.phase not in (4, 5):
+        raise Plan9Error("Assembler probes are only allowed in phases 4 and 5; phase 2 may search candidates", "phase_does_not_allow_generation")
+    go, command, env, cwd = assembler_context(args)
+    result = {"status": "needs_native_sample", "go": go,
+              "phase": args.phase, "native_sve": "unknown", "runtime_sve": "not_probed", "word_emission": "requires_phase3_authorization"}
+    if args.sample:
+        sample = Path(args.sample).resolve()
+        if not sample.is_file():
+            raise Plan9Error("Native sample is not a file: " + str(sample))
+        result["sample"] = {"path": str(sample), "sha256": digest(sample.read_bytes())}
+        with tempfile.TemporaryDirectory(prefix="plan9-probe-") as temporary:
+            attempt = probe_assembly(command, env, cwd, sample, Path(temporary) / "probe.o")
+            if attempt.returncode == 0:
+                result.update({"status": "sample_assembled", "sample_assembly": "passed", "native_sve": "not_inferred_from_sample"})
+            else:
+                result.update({"status": "sample_rejected", "sample_assembly": "failed", "native_sve": "not_inferred_from_sample",
+                               "diagnostic": attempt.stderr.strip() or attempt.stdout.strip()})
+        result["note"] = "This proves only that this exact sample assembles; it does not prove instruction coverage, semantics, hardware support or performance."
+    return result
+
+
+def add_filters(parser):
+    parser.add_argument("--go-version", help="Actual project Go version; does not imply vendor assembler capabilities")
+    parser.add_argument("--toolchain-flavor", help="Exact declared toolchain family, e.g. upstream-go; unknown is not treated as verified")
+    parser.add_argument("--abi", choices=["ABI0"])
+    parser.add_argument("--feature", action="append", default=None, help="Available feature; repeat to require candidate features to be a subset")
+    parser.add_argument("--vl", choices=["none", "agnostic"])
+    parser.add_argument("--signature", help="Whitespace-insensitive signature substring")
+    parser.add_argument("--variant", choices=["scalar", "neon", "sve", "structure"])
+    parser.add_argument("--kind", choices=["kernel", "structure"])
+
+
+def add_build_context(parser, default_go=None):
+    parser.add_argument("--go", default=default_go, help="Locked Go executable for the Linux/arm64 assembler probe")
+    parser.add_argument("--build-cwd", help="Project build directory used to resolve relative assembler flags")
+    parser.add_argument("--asmflag", action="append", help="One effective package assembler argument; repeat using --asmflag=ARG")
+
+
+def make_parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--assets", default=str(DEFAULT_ASSETS), help="Template asset root")
+    parser.add_argument("--index", default="index.json", help="Index path relative to asset root")
+    commands = parser.add_subparsers(dest="command", required=True)
+    search_parser = commands.add_parser("search", help="Find candidates without generating files")
+    search_parser.add_argument("query", nargs="?", default="")
+    search_parser.add_argument("--phase", type=int, default=2)
+    add_filters(search_parser)
+    instantiate_parser = commands.add_parser("instantiate", help="Generate a candidate bundle in phase 4 or 5")
+    instantiate_parser.add_argument("template_id")
+    instantiate_parser.add_argument("--package", required=True)
+    instantiate_parser.add_argument("--function", required=True)
+    instantiate_parser.add_argument("--output", required=True)
+    instantiate_parser.add_argument("--phase", type=int, required=True)
+    instantiate_parser.add_argument("--scope")
+    instantiate_parser.add_argument("--decisions", help="Phase-3 plan9_decisions.json authorizing WORD for exact scope")
+    instantiate_parser.add_argument("--encoding", choices=["auto", "native", "word"], default="auto")
+    instantiate_parser.add_argument("--encoder", help="LLVM MC or clang executable")
+    instantiate_parser.add_argument("--encoder-kind", choices=["llvm-mc", "clang"])
+    instantiate_parser.add_argument("--cache-dir", help="Optional content-addressed encoding cache directory")
+    instantiate_parser.add_argument("--sve-dialect", help="Try only this reviewed native SVE dialect (%s)" % ", ".join(DIALECTS))
+    add_build_context(instantiate_parser)
+    add_filters(instantiate_parser)
+    commands.add_parser("validate", help="Validate index/files; does not certify semantics")
+    probe_parser = commands.add_parser("probe", help="Fingerprint actual Go toolchain and optionally assemble a native sample")
+    add_build_context(probe_parser, default_go="go")
+    probe_parser.add_argument("--phase", type=int, required=True)
+    probe_parser.add_argument("--toolchain-flavor", help="User-reported toolchain family; defaults to unknown")
+    probe_parser.add_argument("--sample", help="Complete Plan 9 sample in the actual vendor dialect")
+    for sub in (search_parser, instantiate_parser, commands.choices["validate"], probe_parser):
+        sub.add_argument("--route", default="plan9", help="Only plan9 is accepted; Native inputs belong to asm2arm_tool")
+    return parser
+
+
+def main(argv=None):
+    args = make_parser().parse_args(argv)
+    try:
+        check_route(args.route)
+        if args.command == "probe":
+            result = probe(args)
+        else:
+            root = Path(args.assets).resolve()
+            index = load_index(root, args.index)
+            if args.command == "search":
+                result = search(index, args)
+            elif args.command == "instantiate":
+                result = instantiate(root, index, args)
+            else:
+                result = {"status": "index_valid", "templates": len(index["templates"]),
+                          "candidate_count": sum(x["validation"]["status"] == "candidate" for x in index["templates"]),
+                          "functionally_validated_count": sum(x["validation"]["status"] == "functionally-validated" for x in index["templates"]),
+                          "note": "Schema and files checked; correctness and performance are not certified."}
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except (Plan9Error, OSError, UnicodeError, struct.error) as exc:
+        print(json.dumps({"status": "error", "code": getattr(exc, "code", "io_error"), "message": str(exc),
+                          **getattr(exc, "details", {})}, ensure_ascii=False), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,4970 @@
+{
+  "schema_version": 1,
+  "templates": [
+    {
+      "id": "crc32c-word",
+      "kind": "rule",
+      "semantic": "crc32c word hash",
+      "keywords": [
+        "crc32c",
+        "word",
+        "hash",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "V45"
+      ],
+      "min_go": "1.16",
+      "features": [
+        "crc32"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "crc": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "data",
+        "crc"
+      ],
+      "outputs": [
+        "crc"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "crc32_available": "The calling path is guarded by the actual CPU/OS CRC32 feature.",
+        "crc_contract": "Low 32 bits of data and crc represent the source data and initial CRC. Raw Castagnoli update without implicit initial or final complement."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "crc32c-word.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "973ae3f45b6b3ad60bef5c83747a44fe05df78f3e47fbb2e50a666692b22cf9f"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      }
+    },
+    {
+      "id": "lea-indexed",
+      "kind": "rule",
+      "semantic": "scaled address arithmetic",
+      "keywords": [
+        "scaled",
+        "address",
+        "arithmetic",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S20"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "base": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "shift": {
+          "type": "uint",
+          "min": 0,
+          "max": 3
+        },
+        "offset": {
+          "type": "offset",
+          "min": -2147483648,
+          "max": 2147483647
+        }
+      },
+      "inputs": [
+        "base",
+        "index"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "address_contract": "Source computes base + (index << shift) + offset in 64-bit arithmetic. Any relocation or address-size truncation is handled by the surrounding function."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "lea-indexed.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "b4f7f4f8eb17f95d79653b8843f11bc1b6c86516b8b5e3c86dded19f6e2d2b88"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      }
+    },
+    {
+      "id": "branch-signed-greater",
+      "kind": "rule",
+      "semantic": "signed compare branch greater",
+      "keywords": [
+        "signed",
+        "compare",
+        "branch",
+        "greater",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S34"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "lhs": {
+          "type": "gpr"
+        },
+        "rhs": {
+          "type": "gpr"
+        },
+        "target": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "lhs",
+        "rhs"
+      ],
+      "outputs": [],
+      "clobbers": [],
+      "flags": "clobber",
+      "conditions": {
+        "signed_relation": "The source branch tests signed int64 lhs > rhs.",
+        "flags_consumers": "Other consumers of source comparison flags have been analyzed; this block only promises the signed branch relation."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "branch-signed-greater.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "dcc0daee90a61be3fb335c88ecbd9c61b5ccf151d4559f8794a3d3e75564d6f5"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      }
+    },
+    {
+      "id": "shift-right-u64",
+      "kind": "rule",
+      "semantic": "logical right variable shift",
+      "keywords": [
+        "logical",
+        "right",
+        "variable",
+        "shift",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S57"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "value": {
+          "type": "gpr"
+        },
+        "count": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "value",
+        "count"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "bmi2_shift": "Source is the 64-bit SHRX value operation with shift count modulo 64 and unchanged source flags."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "shift-right-u64.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "4e6582a7cbdbd539f6dbd5605ff5d93e28e6463718d3ab22b289ff5911f7bfdc"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      }
+    },
+    {
+      "id": "trailing-zero-u64",
+      "kind": "rule",
+      "semantic": "nonzero trailing zero bit scan",
+      "keywords": [
+        "nonzero",
+        "trailing",
+        "zero",
+        "bit",
+        "scan",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S49"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "value": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "value"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "nonzero_input": "Every incoming path proves value is nonzero.",
+        "source_flags_dead": "Source BSF flags are dead on all successors or independently reconstructed."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "trailing-zero-u64.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "c1cc09a0042e3c1243b55994ae1435e922f407e5687446e4ee96e82389322416"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      }
+    },
+    {
+      "id": "zero-high-u64",
+      "kind": "rule",
+      "semantic": "bzhi low bits mask",
+      "keywords": [
+        "bzhi",
+        "low",
+        "bits",
+        "mask",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S59"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "value": {
+          "type": "gpr"
+        },
+        "count": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "mask": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "value",
+        "count"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "index",
+        "mask"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bzhi_value": "Source uses BZHIQ: count low 8 bits selects retained low bits; indexes >= 64 preserve the full value.",
+        "source_flags_dead": "Source BZHI flags are dead on all successors or independently reconstructed."
+      },
+      "distinct": [
+        [
+          "index",
+          "mask",
+          "value",
+          "count",
+          "result"
+        ]
+      ],
+      "memory_effects": [],
+      "file": "zero-high-u64.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "2ea0c96df5fc192b5bda1f01d1c3c388eb24450b2742f83dfdfbc25a531915c3"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      }
+    },
+    {
+      "id": "increment-u32",
+      "kind": "rule",
+      "semantic": "non atomic memory increment uint32",
+      "keywords": [
+        "non",
+        "atomic",
+        "memory",
+        "increment",
+        "uint32",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S145"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "address": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "address"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "scratch"
+      ],
+      "flags": "preserve",
+      "conditions": {
+        "memory_u32": "address points to one readable and writable ordinary uint32. No atomic, MMIO or concurrency ordering requirement applies.",
+        "source_flags_dead": "All source ADDL/INCL flags are dead on successors or independently reconstructed."
+      },
+      "distinct": [
+        [
+          "address",
+          "scratch"
+        ]
+      ],
+      "memory_effects": [
+        "Read and write exactly 4 bytes at address with uint32 wrapping arithmetic."
+      ],
+      "file": "increment-u32.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "840574aeb2207a3508102b8c49f271affb0c2c48bed22b77d8b534b3fb85cdc3"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      }
+    },
+    {
+      "id": "lz77-input-position",
+      "kind": "block",
+      "semantic": "lz77 input offset normalization",
+      "keywords": [
+        "lz77",
+        "input",
+        "offset",
+        "normalization",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S20",
+        "S21",
+        "S27"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "input": {
+          "type": "gpr"
+        },
+        "length": {
+          "type": "gpr"
+        },
+        "processed": {
+          "type": "gpr"
+        },
+        "offset": {
+          "type": "gpr"
+        },
+        "base": {
+          "type": "gpr"
+        },
+        "cursor": {
+          "type": "gpr"
+        },
+        "limit": {
+          "type": "gpr"
+        },
+        "delta": {
+          "type": "gpr"
+        },
+        "lookahead": {
+          "type": "uint",
+          "min": 0,
+          "max": 65535
+        }
+      },
+      "inputs": [
+        "input",
+        "length",
+        "processed",
+        "offset"
+      ],
+      "outputs": [
+        "base",
+        "cursor",
+        "limit"
+      ],
+      "clobbers": [
+        "delta"
+      ],
+      "flags": "preserve",
+      "conditions": {
+        "offset_contract": "processed and offset refer to the same stream position convention. Subsequent base+cursor accesses remain inside the original input allocation.",
+        "length_contract": "length is the logical input length and lookahead is the exact source-loop readable lookahead. Entry and exit checks handle short inputs.",
+        "source_flags_dead": "The flags produced by the source address arithmetic are dead at block exit or independently reconstructed."
+      },
+      "distinct": [
+        [
+          "input",
+          "length",
+          "processed",
+          "offset",
+          "base",
+          "cursor",
+          "limit",
+          "delta"
+        ]
+      ],
+      "memory_effects": [],
+      "file": "lz77-input-position.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "c3ca356fba0d578e837978d3239362c5dd3f2b5611fc0d60d2095695797c3f21"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      }
+    },
+    {
+      "id": "token-cursors",
+      "kind": "block",
+      "semantic": "token output cursors",
+      "keywords": [
+        "token",
+        "output",
+        "cursors",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S20"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "base": {
+          "type": "gpr"
+        },
+        "length": {
+          "type": "gpr"
+        },
+        "maximum": {
+          "type": "gpr"
+        },
+        "cursor": {
+          "type": "gpr"
+        },
+        "end": {
+          "type": "gpr"
+        },
+        "element_shift": {
+          "type": "uint",
+          "min": 0,
+          "max": 3
+        }
+      },
+      "inputs": [
+        "base",
+        "length",
+        "maximum"
+      ],
+      "outputs": [
+        "cursor",
+        "end"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "element_size": "The actual token size is 1 << element_shift bytes, verified from the project type layout.",
+        "token_bounds": "length and maximum use the caller contract, fit the backing array and leave any required multi-token headroom. The surrounding loop performs the original bounds checks."
+      },
+      "distinct": [
+        [
+          "base",
+          "length",
+          "maximum",
+          "cursor",
+          "end"
+        ]
+      ],
+      "memory_effects": [],
+      "file": "token-cursors.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "e46350a15f7d9b4ca0a6769c1d23cc34395996fd25ceadb5f437207ab7d2ac44"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      }
+    },
+    {
+      "id": "literal-token",
+      "kind": "block",
+      "semantic": "literal histogram token emission",
+      "keywords": [
+        "literal",
+        "histogram",
+        "token",
+        "emission",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S20",
+        "S145",
+        "S07"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "literal": {
+          "type": "gpr"
+        },
+        "histogram": {
+          "type": "gpr"
+        },
+        "cursor": {
+          "type": "gpr"
+        },
+        "address": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "tag": {
+          "type": "uint",
+          "min": 0,
+          "max": 4294967295
+        }
+      },
+      "inputs": [
+        "literal",
+        "histogram",
+        "cursor"
+      ],
+      "outputs": [
+        "cursor"
+      ],
+      "clobbers": [
+        "address",
+        "scratch"
+      ],
+      "flags": "preserve",
+      "conditions": {
+        "literal_range": "literal is an unsigned byte in [0,255].",
+        "histogram_layout": "histogram points to the first uint32 literal counter of the actual project structure, with at least 256 accessible entries.",
+        "token_space": "cursor has four writable bytes for the uint32 token, and tag matches the project literal-token encoding.",
+        "ordinary_state": "Histogram and token output are ordinary non-concurrent memory, with no harmful aliasing between counters and output.",
+        "source_flags_dead": "Source arithmetic flags are dead at block exit or independently reconstructed."
+      },
+      "distinct": [
+        [
+          "literal",
+          "histogram",
+          "cursor",
+          "address",
+          "scratch"
+        ]
+      ],
+      "memory_effects": [
+        "Read/write one uint32 histogram[literal], wrapping on overflow.",
+        "Write exactly one uint32 token at cursor and advance cursor by 4."
+      ],
+      "file": "literal-token.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "d026339e60a48bd70c9ce24244064abe8f29154a7ea5aa94141fb3865809ce37"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      }
+    },
+    {
+      "id": "prefix-scalar",
+      "kind": "block",
+      "semantic": "bounded common prefix scalar",
+      "keywords": [
+        "bounded",
+        "common",
+        "prefix",
+        "scalar",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "S49",
+        "S34"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "a": {
+          "type": "gpr"
+        },
+        "b": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "matched": {
+          "type": "gpr"
+        },
+        "left": {
+          "type": "gpr"
+        },
+        "right": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "a",
+        "b",
+        "n"
+      ],
+      "outputs": [
+        "matched"
+      ],
+      "clobbers": [
+        "left",
+        "right"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "read_bounds": "a and b each identify at least n readable bytes of ordinary memory, n is nonnegative and fits Go int. Overlapping read-only inputs are allowed.",
+        "prefix_result": "The caller needs the first differing byte index, or n when all n bytes match. Intermediate source vector masks and flags are dead or separately reconstructed."
+      },
+      "distinct": [
+        [
+          "a",
+          "b",
+          "n",
+          "matched",
+          "left",
+          "right"
+        ]
+      ],
+      "memory_effects": [
+        "Read only within a[0:n] and b[0:n]; zero length performs no loads."
+      ],
+      "file": "prefix-scalar.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "2cd5299fd5cadf6be89afeb75ce4d259705d7cfe3f1a5709c0eb5a81e82fbc8b"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      },
+      "region_match": {
+        "family": "bounded-first-difference",
+        "isa": "scalar",
+        "required": {
+          "operation": "first-difference",
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "first-difference-or-length",
+          "effects": "read-only",
+          "dependency": "early-exit"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "compress",
+          "revision": "7213df05def493d5fb921e472b3f84d92db98aba",
+          "file": "zstd/matchlen_amd64.s",
+          "sha256": "b9ae54e391b0cd450fdd7671cab39b94265fc08608e85c662579acaeaf405108",
+          "symbol": "matchLen",
+          "region": "compress-zstd-matchlen",
+          "lines": [
+            9,
+            66
+          ],
+          "source_ranges": [
+            [
+              9,
+              16
+            ],
+            [
+              18,
+              21
+            ],
+            [
+              26,
+              30
+            ],
+            [
+              32,
+              36
+            ],
+            [
+              38,
+              40
+            ],
+            [
+              41,
+              43
+            ],
+            [
+              44,
+              45
+            ],
+            [
+              47,
+              49
+            ],
+            [
+              50,
+              52
+            ],
+            [
+              53,
+              54
+            ],
+            [
+              56,
+              58
+            ],
+            [
+              59,
+              61
+            ],
+            [
+              62,
+              62
+            ],
+            [
+              64,
+              66
+            ]
+          ],
+          "contract_evidence": {
+            "name": "compress-zstd-matchlen",
+            "signature": "func(a, b []byte) int",
+            "preconditions": [
+              "0 < len(a) <= len(b)",
+              "len(a) fits source uint32 induction",
+              "overlapping read-only slices allowed"
+            ],
+            "result": "First unequal byte index; if all bytes equal, effective comparison length."
+          }
+        },
+        {
+          "project": "inngest",
+          "revision": "661f8f230f4095e713c1755427b9260043075aac",
+          "file": "vendor/github.com/cockroachdb/crlib/crbytes/common_prefix_amd64.s",
+          "sha256": "e8af7042f97ed6ce2c083fe7ed2b459460c2e6e66449e4fb76060920bcfe8884",
+          "symbol": "CommonPrefix",
+          "region": "crbytes-common-prefix-at-least-eight",
+          "lines": [
+            27,
+            284
+          ],
+          "source_ranges": [
+            [
+              27,
+              28
+            ],
+            [
+              29,
+              29
+            ],
+            [
+              34,
+              36
+            ],
+            [
+              38,
+              62
+            ],
+            [
+              64,
+              69
+            ],
+            [
+              73,
+              76
+            ],
+            [
+              80,
+              83
+            ],
+            [
+              87,
+              89
+            ],
+            [
+              93,
+              104
+            ],
+            [
+              109,
+              114
+            ],
+            [
+              116,
+              123
+            ],
+            [
+              132,
+              141
+            ],
+            [
+              143,
+              143
+            ],
+            [
+              147,
+              162
+            ],
+            [
+              238,
+              240
+            ],
+            [
+              244,
+              250
+            ],
+            [
+              252,
+              257
+            ],
+            [
+              259,
+              264
+            ],
+            [
+              266,
+              271
+            ],
+            [
+              274,
+              283
+            ],
+            [
+              284,
+              284
+            ]
+          ],
+          "contract_evidence": {
+            "name": "crbytes-common-prefix-at-least-eight",
+            "signature": "func(a, b []byte) int",
+            "preconditions": [
+              "effective n=min(len(a),len(b)) supplied",
+              "n>=8 from line 25",
+              "original backing memory is ordinary read-only"
+            ],
+            "result": "First unequal byte index; if all bytes equal, effective comparison length."
+          }
+        }
+      ]
+    },
+    {
+      "id": "prefix-neon",
+      "kind": "block",
+      "semantic": "bounded common prefix neon",
+      "keywords": [
+        "bounded",
+        "common",
+        "prefix",
+        "neon",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "V14",
+        "V26",
+        "S49"
+      ],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "a": {
+          "type": "gpr"
+        },
+        "b": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "matched": {
+          "type": "gpr"
+        },
+        "left": {
+          "type": "gpr"
+        },
+        "right": {
+          "type": "gpr"
+        },
+        "address": {
+          "type": "gpr"
+        },
+        "remaining": {
+          "type": "gpr"
+        },
+        "vector_a": {
+          "type": "vector"
+        },
+        "vector_b": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "a",
+        "b",
+        "n"
+      ],
+      "outputs": [
+        "matched"
+      ],
+      "clobbers": [
+        "left",
+        "right",
+        "address",
+        "remaining",
+        "vector_a",
+        "vector_b"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "read_bounds": "a and b each identify at least n readable bytes of ordinary memory, n is nonnegative and fits Go int. Overlapping read-only inputs are allowed.",
+        "prefix_result": "The caller needs the first differing byte index, or n when all n bytes match. Intermediate source vector masks and flags are dead or separately reconstructed.",
+        "asimd_available": "The calling path supports Advanced SIMD (ASIMD)."
+      },
+      "distinct": [
+        [
+          "a",
+          "b",
+          "n",
+          "matched",
+          "left",
+          "right",
+          "address",
+          "remaining"
+        ],
+        [
+          "vector_a",
+          "vector_b"
+        ]
+      ],
+      "memory_effects": [
+        "Read only within a[0:n] and b[0:n]; 16-byte loads require at least 16 remaining bytes."
+      ],
+      "file": "prefix-neon.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "f8bb7deafdc0bcaf8634f0105a49b3bc4ed5bb3c55694805904f66626f1982aa"
+        }
+      },
+      "validation_history": [
+        {
+          "source_sha256": {
+            "asm": "62aac36a19aa984770c5e626db2517b595717507ff327f2f480e350459d4ec99"
+          },
+          "validation": {
+            "status": "candidate",
+            "evidence": []
+          }
+        }
+      ],
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      },
+      "region_match": {
+        "family": "bounded-first-difference",
+        "isa": "neon",
+        "required": {
+          "operation": "first-difference",
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "first-difference-or-length",
+          "effects": "read-only",
+          "dependency": "early-exit"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "compress",
+          "revision": "7213df05def493d5fb921e472b3f84d92db98aba",
+          "file": "zstd/matchlen_amd64.s",
+          "sha256": "b9ae54e391b0cd450fdd7671cab39b94265fc08608e85c662579acaeaf405108",
+          "symbol": "matchLen",
+          "region": "compress-zstd-matchlen",
+          "lines": [
+            9,
+            66
+          ],
+          "source_ranges": [
+            [
+              9,
+              16
+            ],
+            [
+              18,
+              21
+            ],
+            [
+              26,
+              30
+            ],
+            [
+              32,
+              36
+            ],
+            [
+              38,
+              40
+            ],
+            [
+              41,
+              43
+            ],
+            [
+              44,
+              45
+            ],
+            [
+              47,
+              49
+            ],
+            [
+              50,
+              52
+            ],
+            [
+              53,
+              54
+            ],
+            [
+              56,
+              58
+            ],
+            [
+              59,
+              61
+            ],
+            [
+              62,
+              62
+            ],
+            [
+              64,
+              66
+            ]
+          ],
+          "contract_evidence": {
+            "name": "compress-zstd-matchlen",
+            "signature": "func(a, b []byte) int",
+            "preconditions": [
+              "0 < len(a) <= len(b)",
+              "len(a) fits source uint32 induction",
+              "overlapping read-only slices allowed"
+            ],
+            "result": "First unequal byte index; if all bytes equal, effective comparison length."
+          }
+        },
+        {
+          "project": "inngest",
+          "revision": "661f8f230f4095e713c1755427b9260043075aac",
+          "file": "vendor/github.com/cockroachdb/crlib/crbytes/common_prefix_amd64.s",
+          "sha256": "e8af7042f97ed6ce2c083fe7ed2b459460c2e6e66449e4fb76060920bcfe8884",
+          "symbol": "CommonPrefix",
+          "region": "crbytes-common-prefix-at-least-eight",
+          "lines": [
+            27,
+            284
+          ],
+          "source_ranges": [
+            [
+              27,
+              28
+            ],
+            [
+              29,
+              29
+            ],
+            [
+              34,
+              36
+            ],
+            [
+              38,
+              62
+            ],
+            [
+              64,
+              69
+            ],
+            [
+              73,
+              76
+            ],
+            [
+              80,
+              83
+            ],
+            [
+              87,
+              89
+            ],
+            [
+              93,
+              104
+            ],
+            [
+              109,
+              114
+            ],
+            [
+              116,
+              123
+            ],
+            [
+              132,
+              141
+            ],
+            [
+              143,
+              143
+            ],
+            [
+              147,
+              162
+            ],
+            [
+              238,
+              240
+            ],
+            [
+              244,
+              250
+            ],
+            [
+              252,
+              257
+            ],
+            [
+              259,
+              264
+            ],
+            [
+              266,
+              271
+            ],
+            [
+              274,
+              283
+            ],
+            [
+              284,
+              284
+            ]
+          ],
+          "contract_evidence": {
+            "name": "crbytes-common-prefix-at-least-eight",
+            "signature": "func(a, b []byte) int",
+            "preconditions": [
+              "effective n=min(len(a),len(b)) supplied",
+              "n>=8 from line 25",
+              "original backing memory is ordinary read-only"
+            ],
+            "result": "First unequal byte index; if all bytes equal, effective comparison length."
+          }
+        }
+      ]
+    },
+    {
+      "id": "prefix-sve",
+      "kind": "block",
+      "semantic": "bounded common prefix sve",
+      "keywords": [
+        "bounded",
+        "common",
+        "prefix",
+        "sve",
+        "lz77"
+      ],
+      "corpus_ids": [
+        "V14",
+        "V26",
+        "S49"
+      ],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "a": {
+          "type": "gpr"
+        },
+        "b": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "matched": {
+          "type": "gpr"
+        },
+        "left": {
+          "type": "gpr"
+        },
+        "right": {
+          "type": "gpr"
+        },
+        "vector_a": {
+          "type": "vector"
+        },
+        "vector_b": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "different": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "a",
+        "b",
+        "n"
+      ],
+      "outputs": [
+        "matched"
+      ],
+      "clobbers": [
+        "left",
+        "right",
+        "vector_a",
+        "vector_b",
+        "active",
+        "different"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "read_bounds": "a and b each identify at least n readable bytes of ordinary memory, n is nonnegative and fits Go int. Overlapping read-only inputs are allowed.",
+        "prefix_result": "The caller needs the first differing byte index, or n when all n bytes match. Intermediate source vector masks and flags are dead or separately reconstructed.",
+        "sve_available": "The entry path detects CPU/OS SVE support. The block uses current VL without assuming a fixed vector length."
+      },
+      "distinct": [
+        [
+          "a",
+          "b",
+          "n",
+          "matched",
+          "left",
+          "right"
+        ],
+        [
+          "vector_a",
+          "vector_b"
+        ],
+        [
+          "active",
+          "different"
+        ]
+      ],
+      "memory_effects": [
+        "Predicated reads within a[0:n] and b[0:n], followed by bounded byte scanning only in the first unequal vector."
+      ],
+      "file": "prefix-sve.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "3b961648d995070de630ca259a954ecba28f96bd62a437cee20d41a2e790a302"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      },
+      "region_match": {
+        "family": "bounded-first-difference",
+        "isa": "sve",
+        "required": {
+          "operation": "first-difference",
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "first-difference-or-length",
+          "effects": "read-only",
+          "dependency": "early-exit"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "compress",
+          "revision": "7213df05def493d5fb921e472b3f84d92db98aba",
+          "file": "zstd/matchlen_amd64.s",
+          "sha256": "b9ae54e391b0cd450fdd7671cab39b94265fc08608e85c662579acaeaf405108",
+          "symbol": "matchLen",
+          "region": "compress-zstd-matchlen",
+          "lines": [
+            9,
+            66
+          ],
+          "source_ranges": [
+            [
+              9,
+              16
+            ],
+            [
+              18,
+              21
+            ],
+            [
+              26,
+              30
+            ],
+            [
+              32,
+              36
+            ],
+            [
+              38,
+              40
+            ],
+            [
+              41,
+              43
+            ],
+            [
+              44,
+              45
+            ],
+            [
+              47,
+              49
+            ],
+            [
+              50,
+              52
+            ],
+            [
+              53,
+              54
+            ],
+            [
+              56,
+              58
+            ],
+            [
+              59,
+              61
+            ],
+            [
+              62,
+              62
+            ],
+            [
+              64,
+              66
+            ]
+          ],
+          "contract_evidence": {
+            "name": "compress-zstd-matchlen",
+            "signature": "func(a, b []byte) int",
+            "preconditions": [
+              "0 < len(a) <= len(b)",
+              "len(a) fits source uint32 induction",
+              "overlapping read-only slices allowed"
+            ],
+            "result": "First unequal byte index; if all bytes equal, effective comparison length."
+          }
+        },
+        {
+          "project": "inngest",
+          "revision": "661f8f230f4095e713c1755427b9260043075aac",
+          "file": "vendor/github.com/cockroachdb/crlib/crbytes/common_prefix_amd64.s",
+          "sha256": "e8af7042f97ed6ce2c083fe7ed2b459460c2e6e66449e4fb76060920bcfe8884",
+          "symbol": "CommonPrefix",
+          "region": "crbytes-common-prefix-at-least-eight",
+          "lines": [
+            27,
+            284
+          ],
+          "source_ranges": [
+            [
+              27,
+              28
+            ],
+            [
+              29,
+              29
+            ],
+            [
+              34,
+              36
+            ],
+            [
+              38,
+              62
+            ],
+            [
+              64,
+              69
+            ],
+            [
+              73,
+              76
+            ],
+            [
+              80,
+              83
+            ],
+            [
+              87,
+              89
+            ],
+            [
+              93,
+              104
+            ],
+            [
+              109,
+              114
+            ],
+            [
+              116,
+              123
+            ],
+            [
+              132,
+              141
+            ],
+            [
+              143,
+              143
+            ],
+            [
+              147,
+              162
+            ],
+            [
+              238,
+              240
+            ],
+            [
+              244,
+              250
+            ],
+            [
+              252,
+              257
+            ],
+            [
+              259,
+              264
+            ],
+            [
+              266,
+              271
+            ],
+            [
+              274,
+              283
+            ],
+            [
+              284,
+              284
+            ]
+          ],
+          "contract_evidence": {
+            "name": "crbytes-common-prefix-at-least-eight",
+            "signature": "func(a, b []byte) int",
+            "preconditions": [
+              "effective n=min(len(a),len(b)) supplied",
+              "n>=8 from line 25",
+              "original backing memory is ordinary read-only"
+            ],
+            "result": "First unequal byte index; if all bytes equal, effective comparison length."
+          }
+        }
+      ]
+    },
+    {
+      "id": "zero-extend-u32",
+      "kind": "rule",
+      "semantic": "zero extend the low 32 bits of a general register to 64 bits",
+      "keywords": [
+        "MOVLQZX",
+        "MOVL",
+        "MOVWU",
+        "zero-extend",
+        "u32",
+        "scalar"
+      ],
+      "corpus_ids": [
+        "S05",
+        "S146"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "source": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "source"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "writeback_width": "The source register form writes the low 32 bits and clears the upper 32 bits. It has no memory access and preserves flags."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "zero-extend-u32.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "57ca90f5d9ff005f2139f1d8e5e5e9d5988bb526453cd39cc8006c4c3798a4c5"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      }
+    },
+    {
+      "id": "mul-even-u32-to-u64",
+      "kind": "rule",
+      "semantic": "multiply the even unsigned 32-bit lanes of two 128-bit vectors into two 64-bit lanes",
+      "keywords": [
+        "VPMULUDQ",
+        "PMULULQ",
+        "widen",
+        "multiply",
+        "even-lane",
+        "u32",
+        "u64"
+      ],
+      "corpus_ids": [
+        "V17",
+        "V128"
+      ],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "left": {
+          "type": "vector"
+        },
+        "right": {
+          "type": "vector"
+        },
+        "result": {
+          "type": "vector"
+        },
+        "lane_a": {
+          "type": "gpr"
+        },
+        "lane_b": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "left",
+        "right"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "lane_a",
+        "lane_b"
+      ],
+      "flags": "preserve",
+      "conditions": {
+        "asimd_available": "The calling path supports Advanced SIMD.",
+        "lane_contract": "Only the 128-bit register inputs or one independent 128-bit group are in scope, unsigned element indices 0 and 2 in order. Any architectural upper bits are separately maintained or unobserved."
+      },
+      "distinct": [
+        [
+          "left",
+          "result"
+        ],
+        [
+          "right",
+          "result"
+        ],
+        [
+          "lane_a",
+          "lane_b"
+        ]
+      ],
+      "memory_effects": [],
+      "file": "mul-even-u32-to-u64.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
+        ],
+        "source_sha256": {
+          "asm": "f0703a863da7c5540b4fddce14f40fc9cae0c6eb1ff29ecad24aa1388af92fd0"
+        }
+      },
+      "performance_review": {
+        "evidence_id": "full-review-20261116",
+        "kind": "host-overhead"
+      }
+    },
+    {
+      "id": "byte-xor-scalar",
+      "kind": "block",
+      "semantic": "bounded elementwise byte xor scalar",
+      "keywords": [
+        "xor",
+        "byte",
+        "elementwise",
+        "transform"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "dst": {
+          "type": "gpr"
+        },
+        "a": {
+          "type": "gpr"
+        },
+        "b": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "left": {
+          "type": "gpr"
+        },
+        "right": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "dst",
+        "a",
+        "b",
+        "n"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "left",
+        "right"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "xor_contract": "For every 0 <= i < n, replace dst[i] with a[i] XOR b[i] with no other observable output. Preserve any separately observable loop state in the host.",
+        "memory_bounds": "Before entering the block, n is a nonnegative Go int, both inputs provide n readable bytes, and dst provides n writable bytes of ordinary memory. Preserve any error or short-buffer checks before the block.",
+        "alias_contract": "The first n bytes of dst are disjoint from each input or exactly alias that input at the same offset. The two read-only inputs may overlap. No concurrent observations or writes require the original per-byte order."
+      },
+      "distinct": [
+        [
+          "index",
+          "left",
+          "right",
+          "dst"
+        ],
+        [
+          "index",
+          "left",
+          "right",
+          "a"
+        ],
+        [
+          "index",
+          "left",
+          "right",
+          "b"
+        ],
+        [
+          "index",
+          "left",
+          "right",
+          "n"
+        ]
+      ],
+      "memory_effects": [
+        "Reads a[0:n] and b[0:n], writes dst[0:n], and performs no memory accesses for n=0."
+      ],
+      "file": "byte-xor-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "byte-xor",
+        "isa": "scalar",
+        "required": {
+          "operation": "xor",
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "store-each-element",
+          "alias": "exact-or-disjoint",
+          "effects": "output-only",
+          "dependency": "independent"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "scan4all",
+          "revision": "fff03b51bf79c8993a46c1da766ec993e1102c47",
+          "file": "vendor/github.com/pion/transport/v2/utils/xor/xor_amd64.s",
+          "sha256": "c99d9bc6b53885f66ce6acc3822abaa2f37e966f93262f9297cb0732a1dcab1f",
+          "symbol": "xorBytesSSE2",
+          "lines": [
+            10,
+            56
+          ],
+          "region": "stun-AddToAs-disjoint",
+          "contract_evidence": {
+            "source_call": "Pion STUN XORMappedAddress.AddToAs uses fresh value and xorValue allocations (xoraddr.go:53–75).",
+            "guard": "After preserving n=min(len(a),len(b)), n==0 return and existing short-dst panic, check each effective input span independently. Permit dst[0:n] only if identical or disjoint from both a[0:n] and b[0:n]. For shifted intersections retain the existing path/order; do not claim general memmove semantics."
+          }
+        }
+      ]
+    },
+    {
+      "id": "byte-xor-neon",
+      "kind": "block",
+      "semantic": "bounded elementwise byte xor neon",
+      "keywords": [
+        "xor",
+        "byte",
+        "elementwise",
+        "transform"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "dst": {
+          "type": "gpr"
+        },
+        "a": {
+          "type": "gpr"
+        },
+        "b": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "address": {
+          "type": "gpr"
+        },
+        "left": {
+          "type": "gpr"
+        },
+        "right": {
+          "type": "gpr"
+        },
+        "vector_a": {
+          "type": "vector"
+        },
+        "vector_b": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "dst",
+        "a",
+        "b",
+        "n"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "address",
+        "left",
+        "right",
+        "vector_a",
+        "vector_b"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "xor_contract": "For every 0 <= i < n, replace dst[i] with a[i] XOR b[i] with no other observable output. Preserve any separately observable loop state in the host.",
+        "memory_bounds": "Before entering the block, n is a nonnegative Go int, both inputs provide n readable bytes, and dst provides n writable bytes of ordinary memory. Preserve any error or short-buffer checks before the block.",
+        "alias_contract": "The first n bytes of dst are disjoint from each input or exactly alias that input at the same offset. The two read-only inputs may overlap. No concurrent observations or writes require the original per-byte order.",
+        "asimd_available": "The ARM64 entry path guarantees Advanced SIMD availability."
+      },
+      "distinct": [
+        [
+          "index",
+          "address",
+          "left",
+          "right",
+          "dst"
+        ],
+        [
+          "index",
+          "address",
+          "left",
+          "right",
+          "a"
+        ],
+        [
+          "index",
+          "address",
+          "left",
+          "right",
+          "b"
+        ],
+        [
+          "index",
+          "address",
+          "left",
+          "right",
+          "n"
+        ],
+        [
+          "vector_a",
+          "vector_b"
+        ]
+      ],
+      "memory_effects": [
+        "Reads a[0:n] and b[0:n], writes dst[0:n], and performs no memory accesses for n=0."
+      ],
+      "file": "byte-xor-neon.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "byte-xor",
+        "isa": "neon",
+        "required": {
+          "operation": "xor",
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "store-each-element",
+          "alias": "exact-or-disjoint",
+          "effects": "output-only",
+          "dependency": "independent"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "scan4all",
+          "revision": "fff03b51bf79c8993a46c1da766ec993e1102c47",
+          "file": "vendor/github.com/pion/transport/v2/utils/xor/xor_amd64.s",
+          "sha256": "c99d9bc6b53885f66ce6acc3822abaa2f37e966f93262f9297cb0732a1dcab1f",
+          "symbol": "xorBytesSSE2",
+          "lines": [
+            10,
+            56
+          ],
+          "region": "stun-AddToAs-disjoint",
+          "contract_evidence": {
+            "source_call": "Pion STUN XORMappedAddress.AddToAs uses fresh value and xorValue allocations (xoraddr.go:53–75).",
+            "guard": "After preserving n=min(len(a),len(b)), n==0 return and existing short-dst panic, check each effective input span independently. Permit dst[0:n] only if identical or disjoint from both a[0:n] and b[0:n]. For shifted intersections retain the existing path/order; do not claim general memmove semantics."
+          }
+        }
+      ]
+    },
+    {
+      "id": "byte-xor-sve",
+      "kind": "block",
+      "semantic": "bounded elementwise byte xor sve",
+      "keywords": [
+        "xor",
+        "byte",
+        "elementwise",
+        "transform"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "dst": {
+          "type": "gpr"
+        },
+        "a": {
+          "type": "gpr"
+        },
+        "b": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "vector_a": {
+          "type": "vector"
+        },
+        "vector_b": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "dst",
+        "a",
+        "b",
+        "n"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "vector_a",
+        "vector_b",
+        "active"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "xor_contract": "For every 0 <= i < n, replace dst[i] with a[i] XOR b[i] with no other observable output. Preserve any separately observable loop state in the host.",
+        "memory_bounds": "Before entering the block, n is a nonnegative Go int, both inputs provide n readable bytes, and dst provides n writable bytes of ordinary memory. Preserve any error or short-buffer checks before the block.",
+        "alias_contract": "The first n bytes of dst are disjoint from each input or exactly alias that input at the same offset. The two read-only inputs may overlap. No concurrent observations or writes require the original per-byte order.",
+        "sve_available": "The ARM64 entry checks CPU/OS SVE support. The block uses the execution thread's current vector length."
+      },
+      "distinct": [
+        [
+          "index",
+          "dst"
+        ],
+        [
+          "index",
+          "a"
+        ],
+        [
+          "index",
+          "b"
+        ],
+        [
+          "index",
+          "n"
+        ],
+        [
+          "vector_a",
+          "vector_b"
+        ]
+      ],
+      "memory_effects": [
+        "Reads a[0:n] and b[0:n], writes dst[0:n], and performs no memory accesses for n=0."
+      ],
+      "file": "byte-xor-sve.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "byte-xor",
+        "isa": "sve",
+        "required": {
+          "operation": "xor",
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "store-each-element",
+          "alias": "exact-or-disjoint",
+          "effects": "output-only",
+          "dependency": "independent"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "scan4all",
+          "revision": "fff03b51bf79c8993a46c1da766ec993e1102c47",
+          "file": "vendor/github.com/pion/transport/v2/utils/xor/xor_amd64.s",
+          "sha256": "c99d9bc6b53885f66ce6acc3822abaa2f37e966f93262f9297cb0732a1dcab1f",
+          "symbol": "xorBytesSSE2",
+          "lines": [
+            10,
+            56
+          ],
+          "region": "stun-AddToAs-disjoint",
+          "contract_evidence": {
+            "source_call": "Pion STUN XORMappedAddress.AddToAs uses fresh value and xorValue allocations (xoraddr.go:53–75).",
+            "guard": "After preserving n=min(len(a),len(b)), n==0 return and existing short-dst panic, check each effective input span independently. Permit dst[0:n] only if identical or disjoint from both a[0:n] and b[0:n]. For shifted intersections retain the existing path/order; do not claim general memmove semantics."
+          }
+        }
+      ]
+    },
+    {
+      "id": "u64-sum-scalar",
+      "kind": "block",
+      "semantic": "bounded unsigned u64 sum reduction scalar",
+      "keywords": [
+        "sum",
+        "u64",
+        "integer",
+        "reduction",
+        "wrapping"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "a": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "sum": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "value": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "a",
+        "n"
+      ],
+      "outputs": [
+        "sum"
+      ],
+      "clobbers": [
+        "index",
+        "value"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "sum_contract": "Compute sum of n 64-bit words modulo 2^64 and return its 64-bit representation in sum. An empty input yields zero. Any external accumulator seed is combined by the host using the same wrapping addition.",
+        "memory_bounds": "Before entering the block, n is a nonnegative Go int and a provides 8*n readable bytes of stable ordinary memory. The byte extent and address arithmetic must be valid.",
+        "observable_state": "The final sum is the only observable result. No trap, saturation, widening, intermediate carry, or per-step state is observable; reordering wrapping additions preserves the result."
+      },
+      "distinct": [
+        [
+          "sum",
+          "index",
+          "value",
+          "a"
+        ],
+        [
+          "sum",
+          "index",
+          "value",
+          "n"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only n contiguous 64-bit input words and performs no memory accesses for n=0."
+      ],
+      "file": "u64-sum-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "u64-sum",
+        "isa": "scalar",
+        "required": {
+          "operation": "sum",
+          "element_bits": 64,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "sum-mod-2^64",
+          "effects": "read-only",
+          "dependency": "associative-reduction"
+        }
+      }
+    },
+    {
+      "id": "u64-sum-neon",
+      "kind": "block",
+      "semantic": "bounded unsigned u64 sum reduction neon",
+      "keywords": [
+        "sum",
+        "u64",
+        "integer",
+        "reduction",
+        "wrapping"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "a": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "sum": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "partial": {
+          "type": "vector"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "a",
+        "n"
+      ],
+      "outputs": [
+        "sum"
+      ],
+      "clobbers": [
+        "index",
+        "scratch",
+        "partial",
+        "vector"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "sum_contract": "Compute sum of n 64-bit words modulo 2^64 and return its 64-bit representation in sum. An empty input yields zero. Any external accumulator seed is combined by the host using the same wrapping addition.",
+        "memory_bounds": "Before entering the block, n is a nonnegative Go int and a provides 8*n readable bytes of stable ordinary memory. The byte extent and address arithmetic must be valid.",
+        "observable_state": "The final sum is the only observable result. No trap, saturation, widening, intermediate carry, or per-step state is observable; reordering wrapping additions preserves the result.",
+        "asimd_available": "The ARM64 entry path guarantees Advanced SIMD availability."
+      },
+      "distinct": [
+        [
+          "sum",
+          "index",
+          "scratch",
+          "a"
+        ],
+        [
+          "sum",
+          "index",
+          "scratch",
+          "n"
+        ],
+        [
+          "partial",
+          "vector"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only n contiguous 64-bit input words and performs no memory accesses for n=0."
+      ],
+      "file": "u64-sum-neon.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "u64-sum",
+        "isa": "neon",
+        "required": {
+          "operation": "sum",
+          "element_bits": 64,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "sum-mod-2^64",
+          "effects": "read-only",
+          "dependency": "associative-reduction"
+        }
+      }
+    },
+    {
+      "id": "u64-sum-sve",
+      "kind": "block",
+      "semantic": "bounded unsigned u64 sum reduction sve",
+      "keywords": [
+        "sum",
+        "u64",
+        "integer",
+        "reduction",
+        "wrapping"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "a": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "sum": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "lane_sum": {
+          "type": "gpr"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "reduced": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "a",
+        "n"
+      ],
+      "outputs": [
+        "sum"
+      ],
+      "clobbers": [
+        "index",
+        "lane_sum",
+        "vector",
+        "reduced",
+        "active"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "sum_contract": "Compute sum of n 64-bit words modulo 2^64 and return its 64-bit representation in sum. An empty input yields zero. Any external accumulator seed is combined by the host using the same wrapping addition.",
+        "memory_bounds": "Before entering the block, n is a nonnegative Go int and a provides 8*n readable bytes of stable ordinary memory. The byte extent and address arithmetic must be valid.",
+        "observable_state": "The final sum is the only observable result. No trap, saturation, widening, intermediate carry, or per-step state is observable; reordering wrapping additions preserves the result.",
+        "sve_available": "The ARM64 entry checks CPU/OS SVE support. The block uses the execution thread's current vector length."
+      },
+      "distinct": [
+        [
+          "sum",
+          "index",
+          "lane_sum",
+          "a"
+        ],
+        [
+          "sum",
+          "index",
+          "lane_sum",
+          "n"
+        ],
+        [
+          "vector",
+          "reduced"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only n contiguous 64-bit input words and performs no memory accesses for n=0."
+      ],
+      "file": "u64-sum-sve.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "u64-sum",
+        "isa": "sve",
+        "required": {
+          "operation": "sum",
+          "element_bits": 64,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "result": "sum-mod-2^64",
+          "effects": "read-only",
+          "dependency": "associative-reduction"
+        }
+      }
+    },
+    {
+      "id": "u64-highest-set-index-scalar",
+      "kind": "block",
+      "semantic": "single unsigned 64-bit highest set-bit index zero yields 64",
+      "keywords": [
+        "highest",
+        "bit",
+        "scan",
+        "u64",
+        "zero",
+        "scalar"
+      ],
+      "corpus_ids": [
+        "S156"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "value": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "value"
+      ],
+      "outputs": [
+        "index"
+      ],
+      "clobbers": [
+        "scratch"
+      ],
+      "flags": "preserve",
+      "conditions": {
+        "result": "An unsigned 64-bit word in value yields the highest set-bit index, or 64 for a zero word."
+      },
+      "distinct": [
+        [
+          "index",
+          "scratch"
+        ]
+      ],
+      "memory_effects": [],
+      "file": "u64-highest-set-index-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "ARM64 composed host assembled with project Go 1.26.10 and passed QEMU differential tests against Go math/bits."
+        ]
+      },
+      "region_match": {
+        "family": "u64-highest-set-index",
+        "isa": "scalar",
+        "required": {
+          "operation": "highest-set-bit-index",
+          "element_bits": 64,
+          "access": "register",
+          "result": "index-or-64-on-zero",
+          "effects": "pure"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "gvisor",
+          "revision": "89cacadae21eca4270a8f7c79281d0426d33ac5f",
+          "file": "pkg/bits/uint64_arch_amd64_asm.s",
+          "sha256": "3e708bce3a59697e9d1855b76856d5068c30c2c93c8e97730ea821bae2e72050",
+          "symbol": "MostSignificantOne64",
+          "lines": [
+            26,
+            32
+          ],
+          "contract_evidence": "pkg/bits/uint64_arch.go:20-27"
+        }
+      ]
+    },
+    {
+      "id": "u64-lowest-set-index-scalar",
+      "kind": "block",
+      "semantic": "single unsigned 64-bit lowest set-bit index zero yields 64",
+      "keywords": [
+        "lowest",
+        "bit",
+        "scan",
+        "u64",
+        "zero",
+        "scalar"
+      ],
+      "corpus_ids": [
+        "S155"
+      ],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "value": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "value"
+      ],
+      "outputs": [
+        "index"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "result": "An unsigned 64-bit word in value yields the lowest set-bit index, or 64 for a zero word."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "u64-lowest-set-index-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "ARM64 composed host assembled with project Go 1.26.10 and passed QEMU differential tests against Go math/bits."
+        ]
+      },
+      "region_match": {
+        "family": "u64-lowest-set-index",
+        "isa": "scalar",
+        "required": {
+          "operation": "lowest-set-bit-index",
+          "element_bits": 64,
+          "access": "register",
+          "result": "index-or-64-on-zero",
+          "effects": "pure"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "gvisor",
+          "revision": "89cacadae21eca4270a8f7c79281d0426d33ac5f",
+          "file": "pkg/bits/uint64_arch_amd64_asm.s",
+          "sha256": "3e708bce3a59697e9d1855b76856d5068c30c2c93c8e97730ea821bae2e72050",
+          "symbol": "TrailingZeros64",
+          "lines": [
+            18,
+            24
+          ],
+          "contract_evidence": "pkg/bits/uint64_arch.go:20-27"
+        }
+      ]
+    },
+    {
+      "id": "f64-add-constant-scalar",
+      "kind": "block",
+      "semantic": "f64 add constant in place",
+      "keywords": [
+        "f64",
+        "add",
+        "constant",
+        "float64",
+        "in-place",
+        "broadcast",
+        "gonum"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "constant": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "broadcast": {
+          "type": "vector"
+        },
+        "value": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "constant"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "broadcast",
+        "value"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounded_data": "The raw pointer names n readable and writable contiguous float64 elements; n is nonnegative, the span is addressable, and n=0 touches no memory.",
+        "constant": "constant contains the IEEE binary64 bit pattern of the same scalar used for every element; host FP state is the ordinary binary64 default.",
+        "effects": "Single in-place span with independent elements. Preserve rounded values and signed zero; NaN classification suffices. Host does not require a specific NaN payload, floating-point exception flags, trap order, or intermediate stores."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "constant",
+          "index"
+        ],
+        [
+          "broadcast",
+          "value"
+        ]
+      ],
+      "memory_effects": [
+        "Reads and overwrites exactly the n input elements in place."
+      ],
+      "file": "f64-add-constant-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
+          "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages."
+        ],
+        "source_sha256": {
+          "asm": "3696f7797af0e6120efe1d77e80af509f3008526511c6c7ec1318019133009b5"
+        }
+      },
+      "region_match": {
+        "family": "f64-add-constant",
+        "isa": "scalar",
+        "required": {
+          "operation": "fadd-const",
+          "element_bits": 64,
+          "shape": "inplace-scalar-broadcast",
+          "bounds": "contiguous-count",
+          "alias": "one-in-place-span",
+          "dependency": "independent",
+          "rounding": "default-binary64-nan-class",
+          "effects": "only-active-elements-written"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "gonum",
+          "file": "internal/asm/f64/addconst_amd64.s",
+          "lines": [
+            11,
+            51
+          ],
+          "sha256": "bbcbe8e9360e56a55dc82c3fa559aedbcf6d457d016a0d6009c04a244967334b",
+          "contract_evidence": [
+            "internal/asm/f64/stubs_noasm.go:49-58",
+            "floats/floats.go:47-50"
+          ],
+          "revision": "bda3a37c92f9e957b722e54d48976dbac393bec4",
+          "symbol": "AddConst"
+        }
+      ]
+    },
+    {
+      "id": "f64-add-constant-neon",
+      "kind": "block",
+      "semantic": "f64 add constant in place",
+      "keywords": [
+        "f64",
+        "add",
+        "constant",
+        "float64",
+        "in-place",
+        "broadcast",
+        "gonum"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.27.3",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "constant": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "broadcast": {
+          "type": "vector"
+        },
+        "value": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        },
+        "address": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "constant"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "broadcast",
+        "value",
+        "address"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounded_data": "The raw pointer names n readable and writable contiguous float64 elements; n is nonnegative, the span is addressable, and n=0 touches no memory.",
+        "constant": "constant contains the IEEE binary64 bit pattern of the same scalar used for every element; host FP state is the ordinary binary64 default.",
+        "effects": "Single in-place span with independent elements. Preserve rounded values and signed zero; NaN classification suffices. Host does not require a specific NaN payload, floating-point exception flags, trap order, or intermediate stores.",
+        "isa_available": "The entry path guards the target CPU/OS support for asimd."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "constant",
+          "index",
+          "address"
+        ],
+        [
+          "broadcast",
+          "value"
+        ]
+      ],
+      "memory_effects": [
+        "Reads and overwrites exactly the n input elements in place."
+      ],
+      "file": "f64-add-constant-neon.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
+          "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages."
+        ],
+        "source_sha256": {
+          "asm": "526eb18da96d8cccb1f9969058c58801e29c712fbcfe6556d92ac8b7695436ee"
+        }
+      },
+      "region_match": {
+        "family": "f64-add-constant",
+        "isa": "neon",
+        "required": {
+          "operation": "fadd-const",
+          "element_bits": 64,
+          "shape": "inplace-scalar-broadcast",
+          "bounds": "contiguous-count",
+          "alias": "one-in-place-span",
+          "dependency": "independent",
+          "rounding": "default-binary64-nan-class",
+          "effects": "only-active-elements-written"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "gonum",
+          "file": "internal/asm/f64/addconst_amd64.s",
+          "lines": [
+            11,
+            51
+          ],
+          "sha256": "bbcbe8e9360e56a55dc82c3fa559aedbcf6d457d016a0d6009c04a244967334b",
+          "contract_evidence": [
+            "internal/asm/f64/stubs_noasm.go:49-58",
+            "floats/floats.go:47-50"
+          ],
+          "revision": "bda3a37c92f9e957b722e54d48976dbac393bec4",
+          "symbol": "AddConst"
+        }
+      ]
+    },
+    {
+      "id": "f64-add-constant-sve",
+      "kind": "block",
+      "semantic": "f64 add constant in place",
+      "keywords": [
+        "f64",
+        "add",
+        "constant",
+        "float64",
+        "in-place",
+        "broadcast",
+        "gonum"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.27.3",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "constant": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "broadcast": {
+          "type": "vector"
+        },
+        "value": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        },
+        "active": {
+          "type": "predicate"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "constant"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "broadcast",
+        "value",
+        "active"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounded_data": "The raw pointer names n readable and writable contiguous float64 elements; n is nonnegative, the span is addressable, and n=0 touches no memory.",
+        "constant": "constant contains the IEEE binary64 bit pattern of the same scalar used for every element; host FP state is the ordinary binary64 default.",
+        "effects": "Single in-place span with independent elements. Preserve rounded values and signed zero; NaN classification suffices. Host does not require a specific NaN payload, floating-point exception flags, trap order, or intermediate stores.",
+        "isa_available": "The entry path guards the target CPU/OS support for sve."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "constant",
+          "index"
+        ],
+        [
+          "broadcast",
+          "value"
+        ]
+      ],
+      "memory_effects": [
+        "Reads and overwrites exactly the n input elements in place."
+      ],
+      "file": "f64-add-constant-sve.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
+          "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
+          "GOEXPERIMENT=simd native Plan 9 SVE encoding compared against independent Clang reference; no WORD emission."
+        ],
+        "source_sha256": {
+          "asm": "983de220c0c6eed724405fba8ee1d8af0f12e57f870295526357a35ac9a4d43f"
+        }
+      },
+      "region_match": {
+        "family": "f64-add-constant",
+        "isa": "sve",
+        "required": {
+          "operation": "fadd-const",
+          "element_bits": 64,
+          "shape": "inplace-scalar-broadcast",
+          "bounds": "contiguous-count",
+          "alias": "one-in-place-span",
+          "dependency": "independent",
+          "rounding": "default-binary64-nan-class",
+          "effects": "only-active-elements-written"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "gonum",
+          "file": "internal/asm/f64/addconst_amd64.s",
+          "lines": [
+            11,
+            51
+          ],
+          "sha256": "bbcbe8e9360e56a55dc82c3fa559aedbcf6d457d016a0d6009c04a244967334b",
+          "contract_evidence": [
+            "internal/asm/f64/stubs_noasm.go:49-58",
+            "floats/floats.go:47-50"
+          ],
+          "revision": "bda3a37c92f9e957b722e54d48976dbac393bec4",
+          "symbol": "AddConst"
+        }
+      ]
+    },
+    {
+      "id": "f64-multiply-constant-scalar",
+      "kind": "block",
+      "semantic": "f64 multiply constant in place",
+      "keywords": [
+        "f64",
+        "multiply",
+        "constant",
+        "float64",
+        "in-place",
+        "broadcast",
+        "gonum"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "constant": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "broadcast": {
+          "type": "vector"
+        },
+        "value": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "constant"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "broadcast",
+        "value"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounded_data": "The raw pointer names n readable and writable contiguous float64 elements; n is nonnegative, the span is addressable, and n=0 touches no memory.",
+        "constant": "constant contains the IEEE binary64 bit pattern of the same scalar used for every element; host FP state is the ordinary binary64 default.",
+        "effects": "Single in-place span with independent elements. Preserve rounded values and signed zero; NaN classification suffices. Host does not require a specific NaN payload, floating-point exception flags, trap order, or intermediate stores."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "constant",
+          "index"
+        ],
+        [
+          "broadcast",
+          "value"
+        ]
+      ],
+      "memory_effects": [
+        "Reads and overwrites exactly the n input elements in place."
+      ],
+      "file": "f64-multiply-constant-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
+          "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages."
+        ],
+        "source_sha256": {
+          "asm": "65eea99538073d70d54940ba7e4fa8431152cb401055c1e84c9df86790e25945"
+        }
+      },
+      "region_match": {
+        "family": "f64-multiply-constant",
+        "isa": "scalar",
+        "required": {
+          "operation": "fmul-const",
+          "element_bits": 64,
+          "shape": "inplace-scalar-broadcast",
+          "bounds": "contiguous-count",
+          "alias": "one-in-place-span",
+          "dependency": "independent",
+          "rounding": "default-binary64-nan-class",
+          "effects": "only-active-elements-written"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "gonum",
+          "file": "internal/asm/f64/scalunitary_amd64.s",
+          "lines": [
+            53,
+            109
+          ],
+          "sha256": "847cb5f681d1c558aec7d61121bc206890394593e69dadde0c72116489dd61be",
+          "contract_evidence": [
+            "internal/asm/f64/scal.go:10-18",
+            "floats/floats.go:658-661"
+          ],
+          "revision": "bda3a37c92f9e957b722e54d48976dbac393bec4",
+          "symbol": "ScalUnitary"
+        }
+      ]
+    },
+    {
+      "id": "f64-multiply-constant-neon",
+      "kind": "block",
+      "semantic": "f64 multiply constant in place",
+      "keywords": [
+        "f64",
+        "multiply",
+        "constant",
+        "float64",
+        "in-place",
+        "broadcast",
+        "gonum"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.27.3",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "constant": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "broadcast": {
+          "type": "vector"
+        },
+        "value": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        },
+        "address": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "constant"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "broadcast",
+        "value",
+        "address"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounded_data": "The raw pointer names n readable and writable contiguous float64 elements; n is nonnegative, the span is addressable, and n=0 touches no memory.",
+        "constant": "constant contains the IEEE binary64 bit pattern of the same scalar used for every element; host FP state is the ordinary binary64 default.",
+        "effects": "Single in-place span with independent elements. Preserve rounded values and signed zero; NaN classification suffices. Host does not require a specific NaN payload, floating-point exception flags, trap order, or intermediate stores.",
+        "isa_available": "The entry path guards the target CPU/OS support for asimd."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "constant",
+          "index",
+          "address"
+        ],
+        [
+          "broadcast",
+          "value"
+        ]
+      ],
+      "memory_effects": [
+        "Reads and overwrites exactly the n input elements in place."
+      ],
+      "file": "f64-multiply-constant-neon.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
+          "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages."
+        ],
+        "source_sha256": {
+          "asm": "3de7412f172effcd4ef724ed8b3913cf763b0ce67cafaf90663dfc62ea79cc21"
+        }
+      },
+      "region_match": {
+        "family": "f64-multiply-constant",
+        "isa": "neon",
+        "required": {
+          "operation": "fmul-const",
+          "element_bits": 64,
+          "shape": "inplace-scalar-broadcast",
+          "bounds": "contiguous-count",
+          "alias": "one-in-place-span",
+          "dependency": "independent",
+          "rounding": "default-binary64-nan-class",
+          "effects": "only-active-elements-written"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "gonum",
+          "file": "internal/asm/f64/scalunitary_amd64.s",
+          "lines": [
+            53,
+            109
+          ],
+          "sha256": "847cb5f681d1c558aec7d61121bc206890394593e69dadde0c72116489dd61be",
+          "contract_evidence": [
+            "internal/asm/f64/scal.go:10-18",
+            "floats/floats.go:658-661"
+          ],
+          "revision": "bda3a37c92f9e957b722e54d48976dbac393bec4",
+          "symbol": "ScalUnitary"
+        }
+      ]
+    },
+    {
+      "id": "f64-multiply-constant-sve",
+      "kind": "block",
+      "semantic": "f64 multiply constant in place",
+      "keywords": [
+        "f64",
+        "multiply",
+        "constant",
+        "float64",
+        "in-place",
+        "broadcast",
+        "gonum"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.27.3",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "constant": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "broadcast": {
+          "type": "vector"
+        },
+        "value": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        },
+        "active": {
+          "type": "predicate"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "constant"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "index",
+        "broadcast",
+        "value",
+        "active"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounded_data": "The raw pointer names n readable and writable contiguous float64 elements; n is nonnegative, the span is addressable, and n=0 touches no memory.",
+        "constant": "constant contains the IEEE binary64 bit pattern of the same scalar used for every element; host FP state is the ordinary binary64 default.",
+        "effects": "Single in-place span with independent elements. Preserve rounded values and signed zero; NaN classification suffices. Host does not require a specific NaN payload, floating-point exception flags, trap order, or intermediate stores.",
+        "isa_available": "The entry path guards the target CPU/OS support for sve."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "constant",
+          "index"
+        ],
+        [
+          "broadcast",
+          "value"
+        ]
+      ],
+      "memory_effects": [
+        "Reads and overwrites exactly the n input elements in place."
+      ],
+      "file": "f64-multiply-constant-sve.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
+          "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
+          "GOEXPERIMENT=simd native Plan 9 SVE encoding compared against independent Clang reference; no WORD emission."
+        ],
+        "source_sha256": {
+          "asm": "1262615e4bba40591534961499b96b0e9e5cdaae3a218db258375d3d83d2ca4a"
+        }
+      },
+      "region_match": {
+        "family": "f64-multiply-constant",
+        "isa": "sve",
+        "required": {
+          "operation": "fmul-const",
+          "element_bits": 64,
+          "shape": "inplace-scalar-broadcast",
+          "bounds": "contiguous-count",
+          "alias": "one-in-place-span",
+          "dependency": "independent",
+          "rounding": "default-binary64-nan-class",
+          "effects": "only-active-elements-written"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "gonum",
+          "file": "internal/asm/f64/scalunitary_amd64.s",
+          "lines": [
+            53,
+            109
+          ],
+          "sha256": "847cb5f681d1c558aec7d61121bc206890394593e69dadde0c72116489dd61be",
+          "contract_evidence": [
+            "internal/asm/f64/scal.go:10-18",
+            "floats/floats.go:658-661"
+          ],
+          "revision": "bda3a37c92f9e957b722e54d48976dbac393bec4",
+          "symbol": "ScalUnitary"
+        }
+      ]
+    },
+    {
+      "id": "byte-count-equal-scalar",
+      "kind": "block",
+      "semantic": "bounded byte count matches equal target scalar",
+      "keywords": [
+        "bounded",
+        "byte",
+        "count",
+        "matches",
+        "equal",
+        "target",
+        "scalar"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "target": {
+          "type": "gpr"
+        },
+        "count": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "byte": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "target"
+      ],
+      "outputs": [
+        "count"
+      ],
+      "clobbers": [
+        "index",
+        "byte"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "scan_contract": "Return the number of indices 0 <= i < n at which data[i] equals target. No early exit.",
+        "memory_bounds": "n is a nonnegative Go int and data names at least n readable ordinary, stable bytes. Retain any precondition checks of the source. Access order or duplicate reads after a vector hit have no externally observable effect.",
+        "byte_values": "Haystack needles are zero-extended unsigned bytes in the GPRs.",
+        "live_state": "No source cursor, partial reduction, match mask or flags are live outside the replacement."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "target",
+          "count",
+          "index",
+          "byte"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only within the first n bytes of the haystack; no writes."
+      ],
+      "file": "byte-count-equal-scalar.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Standalone Linux/arm64 compose/build and go vet -asmdecl passed (Go 1.27.3, GOEXPERIMENT=simd).",
+          "QEMU 10.2.1 differential at measured 128/256/512-bit SVE vector lengths; empty inputs, vector and tail boundaries, guard pages, no-match, duplicate needles, multiple matches, and 1,024 seeded cases. Target performance pending."
+        ],
+        "artifact_sha256": {
+          "verification/host/countscalar_plan9_manifest.json": "a4ec22382f85999bc57ff48e8224d0dfe2c9d456aef71aac09a05a6384944659",
+          "verification/logs/build.log": "7f33092c3f6d0ca57d366118be65bc905c6f036fda462381416788d05ed1e583",
+          "verification/logs/asmdecl.log": "1743f2e3ab01d0c104026c76bff80e6c49a46e62de9b4470c7722c7edbcf0e8f",
+          "verification/logs/qemu-vl-128.log": "48c3e75a5c00aabae8af7bd7715f0b9b01bde92927e49f7be826040b21ae92c1",
+          "verification/logs/qemu-vl-256.log": "49588b4d57a3c35ed3dc9261343abb2b593f3ae5564f00a1f9f5cc9bf4f27f7b",
+          "verification/logs/qemu-vl-512.log": "dac70a733d7d774c12159afeffd9d073d035af978b050d118971dd65bf33baf2"
+        }
+      },
+      "region_match": {
+        "family": "byte-count-equal",
+        "isa": "scalar",
+        "required": {
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "operation": "count-equal",
+          "predicate": "byte-equals-one-target",
+          "dependency": "associative-reduction",
+          "result": "count-all-matches"
+        }
+      },
+      "source_examples": [
+        {
+          "revision": "9f85d4c3e608488d2e122a0e0167241948ad4894",
+          "file": "vendor/github.com/parquet-go/parquet-go/internal/bytealg/count_amd64.s",
+          "sha256": "361dbb627af21759533caea643b0dce59d9b75323837b50b0ac2814b0004d2c6",
+          "symbol": "Count",
+          "lines": [
+            6,
+            100
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "project": "loki"
+        },
+        {
+          "revision": "10fb546fde68ac74c84251b2138842d5e1c416bb",
+          "file": "vendor/github.com/parquet-go/parquet-go/internal/bytealg/count_amd64.s",
+          "sha256": "361dbb627af21759533caea643b0dce59d9b75323837b50b0ac2814b0004d2c6",
+          "symbol": "Count",
+          "lines": [
+            6,
+            100
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "project": "cortex"
+        }
+      ]
+    },
+    {
+      "id": "byte-find-any2-scalar",
+      "kind": "block",
+      "semantic": "bounded byte find index first of two scalar",
+      "keywords": [
+        "bounded",
+        "byte",
+        "find",
+        "index",
+        "first",
+        "of",
+        "two",
+        "scalar"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "first": {
+          "type": "gpr"
+        },
+        "second": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "byte": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "first",
+        "second"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "byte"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "scan_contract": "Return the minimal index 0 <= i < n satisfying data[i] == first or data[i] == second, or -1 if none. Equal needle values are supported.",
+        "memory_bounds": "n is a nonnegative Go int and data names at least n readable ordinary, stable bytes. Retain any precondition checks of the source. Access order or duplicate reads after a vector hit have no externally observable effect.",
+        "byte_values": "Haystack needles are zero-extended unsigned bytes in the GPRs.",
+        "live_state": "No source cursor, partial reduction, match mask or flags are live outside the replacement."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "result",
+          "byte",
+          "first"
+        ],
+        [
+          "data",
+          "n",
+          "result",
+          "byte",
+          "second"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only within the first n bytes of the haystack; no writes."
+      ],
+      "file": "byte-find-any2-scalar.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Standalone Linux/arm64 compose/build and go vet -asmdecl passed (Go 1.27.3, GOEXPERIMENT=simd).",
+          "QEMU 10.2.1 differential at measured 128/256/512-bit SVE vector lengths; empty inputs, vector and tail boundaries, guard pages, no-match, duplicate needles, multiple matches, and 1,024 seeded cases. Target performance pending."
+        ],
+        "artifact_sha256": {
+          "verification/host/findscalar_plan9_manifest.json": "86fb214a70d978d9348baa5119e0fd41141d70e3487dc022931647d8294d37ce",
+          "verification/logs/build.log": "7f33092c3f6d0ca57d366118be65bc905c6f036fda462381416788d05ed1e583",
+          "verification/logs/asmdecl.log": "1743f2e3ab01d0c104026c76bff80e6c49a46e62de9b4470c7722c7edbcf0e8f",
+          "verification/logs/qemu-vl-128.log": "48c3e75a5c00aabae8af7bd7715f0b9b01bde92927e49f7be826040b21ae92c1",
+          "verification/logs/qemu-vl-256.log": "49588b4d57a3c35ed3dc9261343abb2b593f3ae5564f00a1f9f5cc9bf4f27f7b",
+          "verification/logs/qemu-vl-512.log": "dac70a733d7d774c12159afeffd9d073d035af978b050d118971dd65bf33baf2"
+        }
+      },
+      "region_match": {
+        "family": "byte-find-any2",
+        "isa": "scalar",
+        "required": {
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "operation": "find-any",
+          "predicate": "byte-equals-either-of-two-targets",
+          "dependency": "early-exit",
+          "result": "first-match-or-minus-one"
+        }
+      },
+      "source_examples": [
+        {
+          "revision": "4499615fe9c06c0651aa5650e5d0d0a5face99a8",
+          "file": "src/algo/indexbyte2_amd64.s",
+          "sha256": "318a8e3c8080cc89642f039169a030a9cf0c607dd1d90fe91f05d457f6bc0914",
+          "symbol": "IndexByteTwo",
+          "lines": [
+            48,
+            199
+          ],
+          "license_file": "src/LICENSE",
+          "project": "fzf"
+        }
+      ]
+    },
+    {
+      "id": "byte-count-equal-neon",
+      "kind": "block",
+      "semantic": "bounded byte count matches equal target neon",
+      "keywords": [
+        "bounded",
+        "byte",
+        "count",
+        "matches",
+        "equal",
+        "target",
+        "neon"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "target": {
+          "type": "gpr"
+        },
+        "count": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "byte": {
+          "type": "gpr"
+        },
+        "needle": {
+          "type": "vector"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "target"
+      ],
+      "outputs": [
+        "count"
+      ],
+      "clobbers": [
+        "index",
+        "byte",
+        "needle",
+        "vector"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "scan_contract": "Return the number of indices 0 <= i < n at which data[i] equals target. No early exit.",
+        "memory_bounds": "n is a nonnegative Go int and data names at least n readable ordinary, stable bytes. Retain any precondition checks of the source. Access order or duplicate reads after a vector hit have no externally observable effect.",
+        "byte_values": "Haystack needles are zero-extended unsigned bytes in the GPRs.",
+        "live_state": "No source cursor, partial reduction, match mask or flags are live outside the replacement.",
+        "isa_available": "Application dispatch establishes availability of asimd."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "target",
+          "count",
+          "index",
+          "byte"
+        ],
+        [
+          "needle",
+          "vector"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only within the first n bytes of the haystack; no writes."
+      ],
+      "file": "byte-count-equal-neon.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Standalone Linux/arm64 compose/build and go vet -asmdecl passed (Go 1.27.3, GOEXPERIMENT=simd).",
+          "QEMU 10.2.1 differential at measured 128/256/512-bit SVE vector lengths; empty inputs, vector and tail boundaries, guard pages, no-match, duplicate needles, multiple matches, and 1,024 seeded cases. Target performance pending."
+        ],
+        "artifact_sha256": {
+          "verification/host/countneon_plan9_manifest.json": "8b9f02b66b070873ed735263629570aff25db48152d1f10af4d6780578479cad",
+          "verification/logs/build.log": "7f33092c3f6d0ca57d366118be65bc905c6f036fda462381416788d05ed1e583",
+          "verification/logs/asmdecl.log": "1743f2e3ab01d0c104026c76bff80e6c49a46e62de9b4470c7722c7edbcf0e8f",
+          "verification/logs/qemu-vl-128.log": "48c3e75a5c00aabae8af7bd7715f0b9b01bde92927e49f7be826040b21ae92c1",
+          "verification/logs/qemu-vl-256.log": "49588b4d57a3c35ed3dc9261343abb2b593f3ae5564f00a1f9f5cc9bf4f27f7b",
+          "verification/logs/qemu-vl-512.log": "dac70a733d7d774c12159afeffd9d073d035af978b050d118971dd65bf33baf2"
+        }
+      },
+      "region_match": {
+        "family": "byte-count-equal",
+        "isa": "neon",
+        "required": {
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "operation": "count-equal",
+          "predicate": "byte-equals-one-target",
+          "dependency": "associative-reduction",
+          "result": "count-all-matches"
+        }
+      },
+      "source_examples": [
+        {
+          "revision": "9f85d4c3e608488d2e122a0e0167241948ad4894",
+          "file": "vendor/github.com/parquet-go/parquet-go/internal/bytealg/count_amd64.s",
+          "sha256": "361dbb627af21759533caea643b0dce59d9b75323837b50b0ac2814b0004d2c6",
+          "symbol": "Count",
+          "lines": [
+            6,
+            100
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "project": "loki"
+        },
+        {
+          "revision": "10fb546fde68ac74c84251b2138842d5e1c416bb",
+          "file": "vendor/github.com/parquet-go/parquet-go/internal/bytealg/count_amd64.s",
+          "sha256": "361dbb627af21759533caea643b0dce59d9b75323837b50b0ac2814b0004d2c6",
+          "symbol": "Count",
+          "lines": [
+            6,
+            100
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "project": "cortex"
+        }
+      ]
+    },
+    {
+      "id": "byte-find-any2-neon",
+      "kind": "block",
+      "semantic": "bounded byte find index first of two neon",
+      "keywords": [
+        "bounded",
+        "byte",
+        "find",
+        "index",
+        "first",
+        "of",
+        "two",
+        "neon"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "first": {
+          "type": "gpr"
+        },
+        "second": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "byte": {
+          "type": "gpr"
+        },
+        "needle_first": {
+          "type": "vector"
+        },
+        "needle_second": {
+          "type": "vector"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "equal": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "first",
+        "second"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "byte",
+        "needle_first",
+        "needle_second",
+        "vector",
+        "equal"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "scan_contract": "Return the minimal index 0 <= i < n satisfying data[i] == first or data[i] == second, or -1 if none. Equal needle values are supported.",
+        "memory_bounds": "n is a nonnegative Go int and data names at least n readable ordinary, stable bytes. Retain any precondition checks of the source. Access order or duplicate reads after a vector hit have no externally observable effect.",
+        "byte_values": "Haystack needles are zero-extended unsigned bytes in the GPRs.",
+        "live_state": "No source cursor, partial reduction, match mask or flags are live outside the replacement.",
+        "isa_available": "Application dispatch establishes availability of asimd.",
+        "byte_order": "Little-endian lane extraction maps low bits to earlier byte indices."
+      },
+      "distinct": [
+        [
+          "needle_first",
+          "needle_second",
+          "vector",
+          "equal"
+        ],
+        [
+          "data",
+          "n",
+          "result",
+          "byte",
+          "first"
+        ],
+        [
+          "data",
+          "n",
+          "result",
+          "byte",
+          "second"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only within the first n bytes of the haystack; no writes."
+      ],
+      "file": "byte-find-any2-neon.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Standalone Linux/arm64 compose/build and go vet -asmdecl passed (Go 1.27.3, GOEXPERIMENT=simd).",
+          "QEMU 10.2.1 differential at measured 128/256/512-bit SVE vector lengths; empty inputs, vector and tail boundaries, guard pages, no-match, duplicate needles, multiple matches, and 1,024 seeded cases. Target performance pending."
+        ],
+        "artifact_sha256": {
+          "verification/host/findneon_plan9_manifest.json": "3aa1c1f5694f83528c672eb1b1d02063ce16b2f6d88e21cfe41390a7ce56f687",
+          "verification/logs/build.log": "7f33092c3f6d0ca57d366118be65bc905c6f036fda462381416788d05ed1e583",
+          "verification/logs/asmdecl.log": "1743f2e3ab01d0c104026c76bff80e6c49a46e62de9b4470c7722c7edbcf0e8f",
+          "verification/logs/qemu-vl-128.log": "48c3e75a5c00aabae8af7bd7715f0b9b01bde92927e49f7be826040b21ae92c1",
+          "verification/logs/qemu-vl-256.log": "49588b4d57a3c35ed3dc9261343abb2b593f3ae5564f00a1f9f5cc9bf4f27f7b",
+          "verification/logs/qemu-vl-512.log": "dac70a733d7d774c12159afeffd9d073d035af978b050d118971dd65bf33baf2"
+        }
+      },
+      "region_match": {
+        "family": "byte-find-any2",
+        "isa": "neon",
+        "required": {
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "operation": "find-any",
+          "predicate": "byte-equals-either-of-two-targets",
+          "dependency": "early-exit",
+          "result": "first-match-or-minus-one"
+        }
+      },
+      "source_examples": [
+        {
+          "revision": "4499615fe9c06c0651aa5650e5d0d0a5face99a8",
+          "file": "src/algo/indexbyte2_amd64.s",
+          "sha256": "318a8e3c8080cc89642f039169a030a9cf0c607dd1d90fe91f05d457f6bc0914",
+          "symbol": "IndexByteTwo",
+          "lines": [
+            48,
+            199
+          ],
+          "license_file": "src/LICENSE",
+          "project": "fzf"
+        }
+      ]
+    },
+    {
+      "id": "byte-count-equal-sve",
+      "kind": "block",
+      "semantic": "bounded byte count matches equal target sve",
+      "keywords": [
+        "bounded",
+        "byte",
+        "count",
+        "matches",
+        "equal",
+        "target",
+        "sve"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "target": {
+          "type": "gpr"
+        },
+        "count": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "lanes": {
+          "type": "gpr"
+        },
+        "needle": {
+          "type": "vector"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "equal": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "target"
+      ],
+      "outputs": [
+        "count"
+      ],
+      "clobbers": [
+        "index",
+        "lanes",
+        "needle",
+        "vector",
+        "active",
+        "equal"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "scan_contract": "Return the number of indices 0 <= i < n at which data[i] equals target. No early exit.",
+        "memory_bounds": "n is a nonnegative Go int and data names at least n readable ordinary, stable bytes. Retain any precondition checks of the source. Access order or duplicate reads after a vector hit have no externally observable effect.",
+        "byte_values": "Haystack needles are zero-extended unsigned bytes in the GPRs.",
+        "live_state": "No source cursor, partial reduction, match mask or flags are live outside the replacement.",
+        "isa_available": "Application dispatch establishes availability of sve."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "target",
+          "count",
+          "index",
+          "lanes"
+        ],
+        [
+          "needle",
+          "vector"
+        ],
+        [
+          "active",
+          "equal"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only within the first n bytes of the haystack; no writes."
+      ],
+      "file": "byte-count-equal-sve.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Standalone Linux/arm64 compose/build and go vet -asmdecl passed (Go 1.27.3, GOEXPERIMENT=simd).",
+          "QEMU 10.2.1 differential at measured 128/256/512-bit SVE vector lengths; empty inputs, vector and tail boundaries, guard pages, no-match, duplicate needles, multiple matches, and 1,024 seeded cases. Target performance pending.",
+          "Native go-simd probe independently compared 6 feature-gated instructions with Clang encodings."
+        ],
+        "artifact_sha256": {
+          "verification/host/countsve_plan9_manifest.json": "807151c083f10ac9b52a803b405a2a46db5f7ff52b989f13cf06450ef642dabf",
+          "verification/logs/build.log": "7f33092c3f6d0ca57d366118be65bc905c6f036fda462381416788d05ed1e583",
+          "verification/logs/asmdecl.log": "1743f2e3ab01d0c104026c76bff80e6c49a46e62de9b4470c7722c7edbcf0e8f",
+          "verification/logs/qemu-vl-128.log": "48c3e75a5c00aabae8af7bd7715f0b9b01bde92927e49f7be826040b21ae92c1",
+          "verification/logs/qemu-vl-256.log": "49588b4d57a3c35ed3dc9261343abb2b593f3ae5564f00a1f9f5cc9bf4f27f7b",
+          "verification/logs/qemu-vl-512.log": "dac70a733d7d774c12159afeffd9d073d035af978b050d118971dd65bf33baf2"
+        }
+      },
+      "region_match": {
+        "family": "byte-count-equal",
+        "isa": "sve",
+        "required": {
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "operation": "count-equal",
+          "predicate": "byte-equals-one-target",
+          "dependency": "associative-reduction",
+          "result": "count-all-matches"
+        }
+      },
+      "source_examples": [
+        {
+          "revision": "9f85d4c3e608488d2e122a0e0167241948ad4894",
+          "file": "vendor/github.com/parquet-go/parquet-go/internal/bytealg/count_amd64.s",
+          "sha256": "361dbb627af21759533caea643b0dce59d9b75323837b50b0ac2814b0004d2c6",
+          "symbol": "Count",
+          "lines": [
+            6,
+            100
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "project": "loki"
+        },
+        {
+          "revision": "10fb546fde68ac74c84251b2138842d5e1c416bb",
+          "file": "vendor/github.com/parquet-go/parquet-go/internal/bytealg/count_amd64.s",
+          "sha256": "361dbb627af21759533caea643b0dce59d9b75323837b50b0ac2814b0004d2c6",
+          "symbol": "Count",
+          "lines": [
+            6,
+            100
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "project": "cortex"
+        }
+      ]
+    },
+    {
+      "id": "byte-find-any2-sve",
+      "kind": "block",
+      "semantic": "bounded byte find index first of two sve",
+      "keywords": [
+        "bounded",
+        "byte",
+        "find",
+        "index",
+        "first",
+        "of",
+        "two",
+        "sve"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "first": {
+          "type": "gpr"
+        },
+        "second": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "byte": {
+          "type": "gpr"
+        },
+        "needle_first": {
+          "type": "vector"
+        },
+        "needle_second": {
+          "type": "vector"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "equal": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n",
+        "first",
+        "second"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "byte",
+        "needle_first",
+        "needle_second",
+        "vector",
+        "active",
+        "equal"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "scan_contract": "Return the minimal index 0 <= i < n satisfying data[i] == first or data[i] == second, or -1 if none. Equal needle values are supported.",
+        "memory_bounds": "n is a nonnegative Go int and data names at least n readable ordinary, stable bytes. Retain any precondition checks of the source. Access order or duplicate reads after a vector hit have no externally observable effect.",
+        "byte_values": "Haystack needles are zero-extended unsigned bytes in the GPRs.",
+        "live_state": "No source cursor, partial reduction, match mask or flags are live outside the replacement.",
+        "isa_available": "Application dispatch establishes availability of sve."
+      },
+      "distinct": [
+        [
+          "needle_first",
+          "needle_second",
+          "vector"
+        ],
+        [
+          "active",
+          "equal"
+        ],
+        [
+          "data",
+          "n",
+          "result",
+          "byte",
+          "first"
+        ],
+        [
+          "data",
+          "n",
+          "result",
+          "byte",
+          "second"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only within the first n bytes of the haystack; no writes."
+      ],
+      "file": "byte-find-any2-sve.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Standalone Linux/arm64 compose/build and go vet -asmdecl passed (Go 1.27.3, GOEXPERIMENT=simd).",
+          "QEMU 10.2.1 differential at measured 128/256/512-bit SVE vector lengths; empty inputs, vector and tail boundaries, guard pages, no-match, duplicate needles, multiple matches, and 1,024 seeded cases. Target performance pending.",
+          "Native go-simd probe independently compared 9 feature-gated instructions with Clang encodings."
+        ],
+        "artifact_sha256": {
+          "verification/host/findsve_plan9_manifest.json": "69ba08dfd4bfd7582eda250796bac83861b30f997177933d183d259f27eec543",
+          "verification/logs/build.log": "7f33092c3f6d0ca57d366118be65bc905c6f036fda462381416788d05ed1e583",
+          "verification/logs/asmdecl.log": "1743f2e3ab01d0c104026c76bff80e6c49a46e62de9b4470c7722c7edbcf0e8f",
+          "verification/logs/qemu-vl-128.log": "48c3e75a5c00aabae8af7bd7715f0b9b01bde92927e49f7be826040b21ae92c1",
+          "verification/logs/qemu-vl-256.log": "49588b4d57a3c35ed3dc9261343abb2b593f3ae5564f00a1f9f5cc9bf4f27f7b",
+          "verification/logs/qemu-vl-512.log": "dac70a733d7d774c12159afeffd9d073d035af978b050d118971dd65bf33baf2"
+        }
+      },
+      "region_match": {
+        "family": "byte-find-any2",
+        "isa": "sve",
+        "required": {
+          "element_bits": 8,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "operation": "find-any",
+          "predicate": "byte-equals-either-of-two-targets",
+          "dependency": "early-exit",
+          "result": "first-match-or-minus-one"
+        }
+      },
+      "source_examples": [
+        {
+          "revision": "4499615fe9c06c0651aa5650e5d0d0a5face99a8",
+          "file": "src/algo/indexbyte2_amd64.s",
+          "sha256": "318a8e3c8080cc89642f039169a030a9cf0c607dd1d90fe91f05d457f6bc0914",
+          "symbol": "IndexByteTwo",
+          "lines": [
+            48,
+            199
+          ],
+          "license_file": "src/LICENSE",
+          "project": "fzf"
+        }
+      ]
+    },
+    {
+      "id": "ascii-valid-scalar",
+      "kind": "block",
+      "semantic": "bounded ASCII high-bit validity check",
+      "keywords": [
+        "ascii",
+        "valid",
+        "validate",
+        "high-bit",
+        "all",
+        "byte",
+        "character"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "index",
+        "scratch"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounds": "data names n ordinary readable bytes. n is non-negative, addresses are valid, and the block accesses no memory for n=0.",
+        "result": "Returns normalized Boolean 1 when all bytes have their high bit clear, including n=0, and otherwise 0.",
+        "effects": "Only read-only stable ordinary memory; the caller permits early exit and does not depend on the first failing byte or every load occurring."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "result",
+          "index",
+          "scratch"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only bytes in the bounded input span."
+      ],
+      "file": "ascii-valid-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Isolated ARM64 compose, asmdecl and link. Both Skaffold and Inngest source examples matched; printable ASCII was rejected.",
+          "QEMU 10.2.1 Go byte-oracle differential at observed VL 128/256/512 bits; nil, short and alignment cases, every high-bit byte value and each failing position at both protected-page boundaries.",
+          "Also assembled using upstream Go 1.26.10."
+        ],
+        "source_sha256": {
+          "asm": "232594dfc661881191ecbef830fe042992ce3160bf05cb6d7f54b2c1e3a25826"
+        }
+      },
+      "region_match": {
+        "family": "ascii-valid",
+        "isa": "scalar",
+        "required": {
+          "operation": "ascii-valid",
+          "element_bits": 8,
+          "bounds": "contiguous-count",
+          "predicate": "high-bit-clear",
+          "output": "all-elements-pass",
+          "effects": "read-only",
+          "timing": "early-exit-permitted"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "skaffold",
+          "file": "vendor/github.com/segmentio/asm/ascii/valid_amd64.s",
+          "lines": [
+            9,
+            131
+          ],
+          "sha256": "f0307b55b4cbd90a7c26079498929b43f6ca9fbbb93b6c67474fb9aeb36fada3",
+          "contract_evidence": [
+            "vendor/github.com/segmentio/asm/ascii/valid_default.go:10-48",
+            "vendor/github.com/segmentio/asm/ascii/valid.go:5-8"
+          ],
+          "revision": "51f87f9cf3dbb43fe65e25571f510e113fe5f5f8",
+          "symbol": "ValidString"
+        },
+        {
+          "project": "inngest",
+          "file": "vendor/github.com/segmentio/asm/ascii/valid_amd64.s",
+          "lines": [
+            9,
+            131
+          ],
+          "sha256": "f0307b55b4cbd90a7c26079498929b43f6ca9fbbb93b6c67474fb9aeb36fada3",
+          "contract_evidence": [
+            "vendor/github.com/segmentio/asm/ascii/valid_default.go:10-48",
+            "vendor/github.com/segmentio/asm/ascii/valid.go:5-8"
+          ],
+          "revision": "661f8f230f4095e713c1755427b9260043075aac",
+          "symbol": "ValidString"
+        }
+      ]
+    },
+    {
+      "id": "ascii-valid-neon",
+      "kind": "block",
+      "semantic": "bounded ASCII high-bit validity check",
+      "keywords": [
+        "ascii",
+        "valid",
+        "validate",
+        "high-bit",
+        "all",
+        "byte",
+        "character"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "bytes": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "index",
+        "scratch",
+        "bytes"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounds": "data names n ordinary readable bytes. n is non-negative, addresses are valid, and the block accesses no memory for n=0.",
+        "result": "Returns normalized Boolean 1 when all bytes have their high bit clear, including n=0, and otherwise 0.",
+        "effects": "Only read-only stable ordinary memory; the caller permits early exit and does not depend on the first failing byte or every load occurring.",
+        "isa_available": "The entry path guards the target CPU/OS support for asimd."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "result",
+          "index",
+          "scratch"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only bytes in the bounded input span."
+      ],
+      "file": "ascii-valid-neon.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Isolated ARM64 compose, asmdecl and link. Both Skaffold and Inngest source examples matched; printable ASCII was rejected.",
+          "QEMU 10.2.1 Go byte-oracle differential at observed VL 128/256/512 bits; nil, short and alignment cases, every high-bit byte value and each failing position at both protected-page boundaries.",
+          "Also assembled using upstream Go 1.26.10."
+        ],
+        "source_sha256": {
+          "asm": "7bb13c56c14e18f9c29c2e7134de2643359b4a3aad2e68ac95ce15cc8b9c4203"
+        }
+      },
+      "region_match": {
+        "family": "ascii-valid",
+        "isa": "neon",
+        "required": {
+          "operation": "ascii-valid",
+          "element_bits": 8,
+          "bounds": "contiguous-count",
+          "predicate": "high-bit-clear",
+          "output": "all-elements-pass",
+          "effects": "read-only",
+          "timing": "early-exit-permitted"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "skaffold",
+          "file": "vendor/github.com/segmentio/asm/ascii/valid_amd64.s",
+          "lines": [
+            9,
+            131
+          ],
+          "sha256": "f0307b55b4cbd90a7c26079498929b43f6ca9fbbb93b6c67474fb9aeb36fada3",
+          "contract_evidence": [
+            "vendor/github.com/segmentio/asm/ascii/valid_default.go:10-48",
+            "vendor/github.com/segmentio/asm/ascii/valid.go:5-8"
+          ],
+          "revision": "51f87f9cf3dbb43fe65e25571f510e113fe5f5f8",
+          "symbol": "ValidString"
+        },
+        {
+          "project": "inngest",
+          "file": "vendor/github.com/segmentio/asm/ascii/valid_amd64.s",
+          "lines": [
+            9,
+            131
+          ],
+          "sha256": "f0307b55b4cbd90a7c26079498929b43f6ca9fbbb93b6c67474fb9aeb36fada3",
+          "contract_evidence": [
+            "vendor/github.com/segmentio/asm/ascii/valid_default.go:10-48",
+            "vendor/github.com/segmentio/asm/ascii/valid.go:5-8"
+          ],
+          "revision": "661f8f230f4095e713c1755427b9260043075aac",
+          "symbol": "ValidString"
+        }
+      ]
+    },
+    {
+      "id": "ascii-valid-sve",
+      "kind": "block",
+      "semantic": "bounded ASCII high-bit validity check",
+      "keywords": [
+        "ascii",
+        "valid",
+        "validate",
+        "high-bit",
+        "all",
+        "byte",
+        "character"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.24.6",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "bytes": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "negative": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [
+        "index",
+        "bytes",
+        "active",
+        "negative"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bounds": "data names n ordinary readable bytes. n is non-negative, addresses are valid, and the block accesses no memory for n=0.",
+        "result": "Returns normalized Boolean 1 when all bytes have their high bit clear, including n=0, and otherwise 0.",
+        "effects": "Only read-only stable ordinary memory; the caller permits early exit and does not depend on the first failing byte or every load occurring.",
+        "isa_available": "The entry path guards the target CPU/OS support for sve."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "result",
+          "index"
+        ],
+        [
+          "active",
+          "negative"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only bytes in the bounded input span."
+      ],
+      "file": "ascii-valid-sve.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Isolated ARM64 compose, asmdecl and link. Both Skaffold and Inngest source examples matched; printable ASCII was rejected.",
+          "QEMU 10.2.1 Go byte-oracle differential at observed VL 128/256/512 bits; nil, short and alignment cases, every high-bit byte value and each failing position at both protected-page boundaries.",
+          "Upstream Go 1.27.3 GOEXPERIMENT=simd and openEuler Go 1.24.6 Plan 9 native instructions compared against an independent Clang reference."
+        ],
+        "source_sha256": {
+          "asm": "f4db8713c5b13faf90d22ca72f56db90bf914362f2faf6a244122571f32a2496"
+        }
+      },
+      "region_match": {
+        "family": "ascii-valid",
+        "isa": "sve",
+        "required": {
+          "operation": "ascii-valid",
+          "element_bits": 8,
+          "bounds": "contiguous-count",
+          "predicate": "high-bit-clear",
+          "output": "all-elements-pass",
+          "effects": "read-only",
+          "timing": "early-exit-permitted"
+        }
+      },
+      "source_examples": [
+        {
+          "project": "skaffold",
+          "file": "vendor/github.com/segmentio/asm/ascii/valid_amd64.s",
+          "lines": [
+            9,
+            131
+          ],
+          "sha256": "f0307b55b4cbd90a7c26079498929b43f6ca9fbbb93b6c67474fb9aeb36fada3",
+          "contract_evidence": [
+            "vendor/github.com/segmentio/asm/ascii/valid_default.go:10-48",
+            "vendor/github.com/segmentio/asm/ascii/valid.go:5-8"
+          ],
+          "revision": "51f87f9cf3dbb43fe65e25571f510e113fe5f5f8",
+          "symbol": "ValidString"
+        },
+        {
+          "project": "inngest",
+          "file": "vendor/github.com/segmentio/asm/ascii/valid_amd64.s",
+          "lines": [
+            9,
+            131
+          ],
+          "sha256": "f0307b55b4cbd90a7c26079498929b43f6ca9fbbb93b6c67474fb9aeb36fada3",
+          "contract_evidence": [
+            "vendor/github.com/segmentio/asm/ascii/valid_default.go:10-48",
+            "vendor/github.com/segmentio/asm/ascii/valid.go:5-8"
+          ],
+          "revision": "661f8f230f4095e713c1755427b9260043075aac",
+          "symbol": "ValidString"
+        }
+      ]
+    },
+    {
+      "id": "u32-max-scalar",
+      "kind": "block",
+      "semantic": "bounded unsigned 32-bit maximum reduction scalar",
+      "keywords": [
+        "max",
+        "maximum",
+        "reduction",
+        "u32",
+        "uint32",
+        "unsigned",
+        "scalar"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "maximum": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "value": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n"
+      ],
+      "outputs": [
+        "maximum"
+      ],
+      "clobbers": [
+        "index",
+        "value"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bound": "data names n contiguous readable ordinary uint32 values; n is a nonnegative Go length and all n*4 bytes are addressable.",
+        "unsigned_contract": "The result is the largest unsigned value, or zero when n is zero. No signed, saturating or floating-point comparison semantics.",
+        "live_state": "Only the maximum result is live; no source cursor, lane mask, partial reduction, or flags escape."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "maximum",
+          "index",
+          "value"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only data[0:n], does not read any data when n=0, and performs no writes."
+      ],
+      "file": "u32-max-scalar.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Native compose, Linux/arm64 build, and go vet -asmdecl passed (Go 1.27.3, GOEXPERIMENT=simd).",
+          "QEMU 10.2.1 matched independent unsigned scalar oracle at measured 128/256/512-bit SVE lengths. Target performance pending.",
+          "Confirmed assembly with Go 1.26.10 as well."
+        ],
+        "artifact_sha256": {
+          "verification/host/maxscalar_plan9_manifest.json": "dec43fc064ceba269c425ac9788bd570136f01c1635c21bec2d318b56e2798cd",
+          "verification/logs/asmdecl.log": "1743f2e3ab01d0c104026c76bff80e6c49a46e62de9b4470c7722c7edbcf0e8f",
+          "verification/logs/u32-max-scalar-compose.log": "fee6263ae94e7ed8cced78e3ddde7575e349be4201e138de044b6844ebf35a8b",
+          "verification/logs/build.log": "5828ce850d31b906b1d29b69507e192c6c395ee0e0320fd782d0dcd63deb0b67",
+          "verification/logs/qemu-vl-128.log": "0a2df77a34e96c02b4fbf8a14f739ea6f507f05789c53599a054851646d1a767",
+          "verification/logs/qemu-vl-256.log": "d6c255549130bc1fa3e3c152374c91ddcdbbd1f36498901f8fdb2f6b25116acd",
+          "verification/logs/qemu-vl-512.log": "c399bbf44088cfcc9173e8716ddc818df32d9b81815676920d88ae378f9814f8",
+          "verification/logs/u32-max-scalar-go1.26.10.log": "5d743726972aeef033c05784b0a5b43cf7525961f8d18cf4bf96bdb0a84181a3"
+        }
+      },
+      "region_match": {
+        "family": "u32-max",
+        "isa": "scalar",
+        "required": {
+          "operation": "max",
+          "element_bits": 32,
+          "element_type": "unsigned",
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "result": "unsigned-maximum-or-zero",
+          "dependency": "associative-reduction"
+        }
+      },
+      "source_examples": [
+        {
+          "revision": "9f85d4c3e608488d2e122a0e0167241948ad4894",
+          "file": "vendor/github.com/parquet-go/parquet-go/page_max_amd64.s",
+          "sha256": "5f589e54820eaabf21cc4db329eaffa6116fb55abfadc4a919110c16f0120f5f",
+          "symbol": "maxUint32",
+          "lines": [
+            129,
+            188
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "project": "loki"
+        },
+        {
+          "revision": "10fb546fde68ac74c84251b2138842d5e1c416bb",
+          "file": "vendor/github.com/parquet-go/parquet-go/page_max_amd64.s",
+          "sha256": "5f589e54820eaabf21cc4db329eaffa6116fb55abfadc4a919110c16f0120f5f",
+          "symbol": "maxUint32",
+          "lines": [
+            129,
+            188
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "project": "cortex"
+        }
+      ]
+    },
+    {
+      "id": "u32-max-neon",
+      "kind": "block",
+      "semantic": "bounded unsigned 32-bit maximum reduction neon",
+      "keywords": [
+        "max",
+        "maximum",
+        "reduction",
+        "u32",
+        "uint32",
+        "unsigned",
+        "neon"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "maximum": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "value": {
+          "type": "gpr"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "partial": {
+          "type": "vector"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n"
+      ],
+      "outputs": [
+        "maximum"
+      ],
+      "clobbers": [
+        "index",
+        "value",
+        "vector",
+        "partial"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bound": "data names n contiguous readable ordinary uint32 values; n is a nonnegative Go length and all n*4 bytes are addressable.",
+        "unsigned_contract": "The result is the largest unsigned value, or zero when n is zero. No signed, saturating or floating-point comparison semantics.",
+        "live_state": "Only the maximum result is live; no source cursor, lane mask, partial reduction, or flags escape.",
+        "isa_available": "Dispatch establishes availability of asimd."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "maximum",
+          "index",
+          "value"
+        ],
+        [
+          "vector",
+          "partial"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only data[0:n], does not read any data when n=0, and performs no writes."
+      ],
+      "file": "u32-max-neon.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Native compose, Linux/arm64 build, and go vet -asmdecl passed (Go 1.27.3, GOEXPERIMENT=simd).",
+          "QEMU 10.2.1 matched independent unsigned scalar oracle at measured 128/256/512-bit SVE lengths. Target performance pending.",
+          "Confirmed assembly with Go 1.26.10 as well."
+        ],
+        "artifact_sha256": {
+          "verification/host/maxneon_plan9_manifest.json": "41f57c4c644f8b185dd09449051bd04c2928ae658e112239fe62a8b5dd7f7618",
+          "verification/logs/asmdecl.log": "1743f2e3ab01d0c104026c76bff80e6c49a46e62de9b4470c7722c7edbcf0e8f",
+          "verification/logs/u32-max-neon-compose.log": "bb25667483dd435f4694d382b23587f71998ff347e4254ca24494d5115ca8b3b",
+          "verification/logs/build.log": "5828ce850d31b906b1d29b69507e192c6c395ee0e0320fd782d0dcd63deb0b67",
+          "verification/logs/qemu-vl-128.log": "0a2df77a34e96c02b4fbf8a14f739ea6f507f05789c53599a054851646d1a767",
+          "verification/logs/qemu-vl-256.log": "d6c255549130bc1fa3e3c152374c91ddcdbbd1f36498901f8fdb2f6b25116acd",
+          "verification/logs/qemu-vl-512.log": "c399bbf44088cfcc9173e8716ddc818df32d9b81815676920d88ae378f9814f8",
+          "verification/logs/u32-max-neon-go1.26.10.log": "4fa60a42d88596b3bd4ec0355b59f3762c7692a82a76a5a0f77952bd5d604f93"
+        }
+      },
+      "region_match": {
+        "family": "u32-max",
+        "isa": "neon",
+        "required": {
+          "operation": "max",
+          "element_bits": 32,
+          "element_type": "unsigned",
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "result": "unsigned-maximum-or-zero",
+          "dependency": "associative-reduction"
+        }
+      },
+      "source_examples": [
+        {
+          "revision": "9f85d4c3e608488d2e122a0e0167241948ad4894",
+          "file": "vendor/github.com/parquet-go/parquet-go/page_max_amd64.s",
+          "sha256": "5f589e54820eaabf21cc4db329eaffa6116fb55abfadc4a919110c16f0120f5f",
+          "symbol": "maxUint32",
+          "lines": [
+            129,
+            188
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "project": "loki"
+        },
+        {
+          "revision": "10fb546fde68ac74c84251b2138842d5e1c416bb",
+          "file": "vendor/github.com/parquet-go/parquet-go/page_max_amd64.s",
+          "sha256": "5f589e54820eaabf21cc4db329eaffa6116fb55abfadc4a919110c16f0120f5f",
+          "symbol": "maxUint32",
+          "lines": [
+            129,
+            188
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "project": "cortex"
+        }
+      ]
+    },
+    {
+      "id": "u32-max-sve",
+      "kind": "block",
+      "semantic": "bounded unsigned 32-bit maximum reduction sve",
+      "keywords": [
+        "max",
+        "maximum",
+        "reduction",
+        "u32",
+        "uint32",
+        "unsigned",
+        "sve"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "maximum": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "value": {
+          "type": "gpr"
+        },
+        "vector": {
+          "type": "vector"
+        },
+        "partial": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "n"
+      ],
+      "outputs": [
+        "maximum"
+      ],
+      "clobbers": [
+        "index",
+        "value",
+        "vector",
+        "partial",
+        "active"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "bound": "data names n contiguous readable ordinary uint32 values; n is a nonnegative Go length and all n*4 bytes are addressable.",
+        "unsigned_contract": "The result is the largest unsigned value, or zero when n is zero. No signed, saturating or floating-point comparison semantics.",
+        "live_state": "Only the maximum result is live; no source cursor, lane mask, partial reduction, or flags escape.",
+        "isa_available": "Dispatch establishes availability of sve."
+      },
+      "distinct": [
+        [
+          "data",
+          "n",
+          "maximum",
+          "index",
+          "value"
+        ],
+        [
+          "vector",
+          "partial"
+        ]
+      ],
+      "memory_effects": [
+        "Reads only data[0:n], does not read any data when n=0, and performs no writes."
+      ],
+      "file": "u32-max-sve.s.tmpl",
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "Native compose, Linux/arm64 build, and go vet -asmdecl passed (Go 1.27.3, GOEXPERIMENT=simd).",
+          "QEMU 10.2.1 matched independent unsigned scalar oracle at measured 128/256/512-bit SVE lengths. Target performance pending.",
+          "Four native SVE instructions independently matched Clang reference encodings."
+        ],
+        "artifact_sha256": {
+          "verification/host/maxsve_plan9_manifest.json": "303dc3df7705e5e88c7a101ca6cc12a7a0d32441c4748b9cfd39679de31a6aca",
+          "verification/logs/asmdecl.log": "1743f2e3ab01d0c104026c76bff80e6c49a46e62de9b4470c7722c7edbcf0e8f",
+          "verification/logs/u32-max-sve-compose.log": "1d3ba3943ca159aba708294959c5f91c0118316d68d3da90a46d7f25e6547536",
+          "verification/logs/build.log": "5828ce850d31b906b1d29b69507e192c6c395ee0e0320fd782d0dcd63deb0b67",
+          "verification/logs/qemu-vl-128.log": "0a2df77a34e96c02b4fbf8a14f739ea6f507f05789c53599a054851646d1a767",
+          "verification/logs/qemu-vl-256.log": "d6c255549130bc1fa3e3c152374c91ddcdbbd1f36498901f8fdb2f6b25116acd",
+          "verification/logs/qemu-vl-512.log": "c399bbf44088cfcc9173e8716ddc818df32d9b81815676920d88ae378f9814f8"
+        }
+      },
+      "region_match": {
+        "family": "u32-max",
+        "isa": "sve",
+        "required": {
+          "operation": "max",
+          "element_bits": 32,
+          "element_type": "unsigned",
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "read-only",
+          "result": "unsigned-maximum-or-zero",
+          "dependency": "associative-reduction"
+        }
+      },
+      "source_examples": [
+        {
+          "revision": "9f85d4c3e608488d2e122a0e0167241948ad4894",
+          "file": "vendor/github.com/parquet-go/parquet-go/page_max_amd64.s",
+          "sha256": "5f589e54820eaabf21cc4db329eaffa6116fb55abfadc4a919110c16f0120f5f",
+          "symbol": "maxUint32",
+          "lines": [
+            129,
+            188
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "project": "loki"
+        },
+        {
+          "revision": "10fb546fde68ac74c84251b2138842d5e1c416bb",
+          "file": "vendor/github.com/parquet-go/parquet-go/page_max_amd64.s",
+          "sha256": "5f589e54820eaabf21cc4db329eaffa6116fb55abfadc4a919110c16f0120f5f",
+          "symbol": "maxUint32",
+          "lines": [
+            129,
+            188
+          ],
+          "license_file": "vendor/github.com/parquet-go/parquet-go/LICENSE",
+          "project": "cortex"
+        }
+      ]
+    }
+  ]
+}
