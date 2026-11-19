@@ -13,11 +13,12 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 
+from plan9_text_scope import build_proof, private_text_proof
 from plan9_replay import record
 from plan9_resources import (
     delivery_resources, freeze_plan, full_assembly_report, implementation_coverage, inspect, render_summary,
 )
-from plan9_tasks import PLAN_PATH, activate_plan, build_plan, check_full_assembly_revision
+from plan9_tasks import PLAN_PATH, activate_plan, build_plan, check_current_text_scope, check_full_assembly_revision, create_handoff
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, write_json
 
 
@@ -556,34 +557,97 @@ class FullAssemblyTest(unittest.TestCase):
         with self.assertRaisesRegex(WorkspaceError, "Keep required AMD64 functions scheduled"):
             check_full_assembly_revision(self.plan, reduced)
 
-    def test_new_task_plan_requires_recorded_scope_exclusions_only_in_explicit_full_mode(self):
+    def test_text_reachability_proof_uses_source_architecture_and_real_source(self):
+        amd64 = {"goarch": "amd64", "file": "scan_linux_amd64.s", "symbol": "·scan(SB)"}
+        target = {"goos": "linux", "tags": ["custom"]}
+        self.assertFalse(build_proof(SOURCE, amd64, target))
+        self.assertFalse(build_proof(SOURCE, {**amd64, "goarch": "arm64"}, target))
+        self.assertTrue(build_proof(SOURCE, {**amd64, "file": "scan_windows_amd64.s"}, target))
+        self.assertFalse(build_proof(SOURCE, amd64, {**target, "goos": "android"}))
+        for expr, legacy, expected in (("windows", "windows", True), ("amd64", "amd64", False),
+                                       ("!custom", "!custom", True), ("arm64 || amd64", "arm64 amd64", False),
+                                       ("windows", "", False), ("unknown", "unknown", False)):
+            with self.subTest(expr=expr, legacy=legacy):
+                src = "//go:build " + expr + "\n" + ("// +build " + legacy + "\n" if legacy else "") + "\n" + SOURCE
+                self.assertEqual(bool(build_proof(src, amd64, target)), expected)
+        self.assertFalse(private_text_proof(SOURCE, amd64))  # Go-visible symbol.
+        private = {**amd64, "symbol": "old<>(SB)"}
+        source = SOURCE + "TEXT old<>(SB),NOSPLIT,$0\n RET\n"
+        self.assertTrue(private_text_proof(source, private))
+        for use in ("DATA table+0(SB)/8, $old<>(SB)", "CALL old<>(SB)", "#include \"other.h\""):
+            self.assertFalse(private_text_proof(source + use, private))
+
+    def test_schedule_all_reachable_texts_and_exclude_only_evidenced_off_paths(self):
         file = "scan_amd64.s"
+        private = "amd64:scan_amd64.s:unused<>(SB)"
+        (self.repo / file).write_text(SOURCE.replace("·scanAlias(SB)", "unused<>(SB)"), encoding="utf-8")
+        inventory = [self.plan["functions"][0], {**self.plan["functions"][1], "id": private, "symbol": "unused<>(SB)"}]
+        (self.repo / "dispatch_amd64.go").write_text(
+            "package scan\nfunc scan() uint32\nfunc Scan() uint32 { return scan() }\n", encoding="utf-8")
+        self.workspace.git("add", ".")
+        self.workspace.git("commit", "-qm", "Single public entry")
+        base = self.workspace.git("rev-parse", "HEAD")
         routes = {"path": "routes.json", "sha256": "test"}
         context = {"go": "/usr/local/go/bin/go", "goos": "linux", "goarches": ["amd64", "arm64"],
                    "tags": [], "evidence": "Test build context"}
-        handoff = self.root / "handoff.json"
-        source_sha256 = hashlib.sha256(SOURCE.encode()).hexdigest()
-        write_json(handoff, {
-            "schema_version": 1, "cfg_status": "unavailable", "source_routes": routes, "build_context": context,
-            "functions": [{**source, "source_sha256": source_sha256} for source in self.plan["functions"]],
-        })
+        stage2 = self.root / "stage2"
+        stage2.mkdir()
+        hints = {"cfg_gap": "No precomputed CFG", "build_context": context,
+                 "manual_functions": [{**source, "evidence": "Named TEXT in scan_amd64.s"}
+                                      for source in inventory]}
+        proof = {"function": private, "kind": "closed_dispatch",
+                 "reason": "Unused file-local TEXT has no incoming call or address reference.",
+                 "sources": [{"file": "dispatch_amd64.go", "line": 3}, {"file": file, "line": 6}]}
+        def handoff(excluded):
+            run = stage2 / ("proof" if excluded else "inventory")
+            run.mkdir()
+            write_json(run / "hints.json", {**hints, "unreachable_texts": excluded})
+            create_handoff(run, self.repo, None, "hints.json", "handoff.json")
+            data = {**read_json(run / "handoff.json"), "source_routes": routes}
+            saved = self.root / ("handoff-proven.json" if excluded else "handoff.json")
+            write_json(saved, data)
+            return ref(self.workspace, saved), data
+
+        invalid = {"function": SCAN_ID, "kind": "closed_dispatch", "reason": "unreachable",
+                   "sources": [{"file": "dispatch_amd64.go", "line": 1}]}
+        for reason in ("closed_dispatch", "build_constraint"):
+            with self.assertRaisesRegex(WorkspaceError, "keep this TEXT scheduled"):
+                run = stage2 / reason
+                run.mkdir()
+                write_json(run / "hints.json", {**hints, "unreachable_texts": [{**invalid, "kind": reason}]})
+                create_handoff(run, self.repo, None, "hints.json", "handoff.json")
+        initial, _ = handoff([])
+        proven, data = handoff([proof])
+        self.assertEqual(data["unreachable_texts"][0]["sources"][0]["sha256"],
+                         hashlib.sha256((self.repo / "dispatch_amd64.go").read_bytes()).hexdigest())
         scan = {"source_routes": routes, "files": {
-            file: {"route": "plan9", "oid": self.workspace.git("rev-parse", f"{self.base}:{file}")},
-        }}
-        spec = {
-            "schema_version": 2, "base_commit": self.base, "scan": {},
-            "handoff": ref(self.workspace, handoff), "build_context": context,
-            "scope_review": "Source inventory reviewed against the test build",
-            "tasks": [{"id": "scan", "functions": [SCAN_ID], "write_paths": ["scan_arm64.s"]}],
-            "excluded": [{"function": ALIAS_ID, "reason": "The user selected only scan"}],
-        }
+            file: {"route": "plan9", "oid": self.workspace.git("rev-parse", f"{base}:{file}")}}}
+        spec = {"schema_version": 2, "base_commit": base, "scan": {}, "handoff": initial,
+                "build_context": context, "scope_review": "Checked project entry points",
+                "tasks": [{"id": "scan", "functions": [SCAN_ID], "write_paths": ["scan_arm64.s"]}]}
+        preference = [{"function": private, "reason": "The user selected only scan", "decision_id": "old"}]
         with patch("plan9_tasks.validate_routed_scan", return_value=scan), \
                 patch("plan9_tasks.load_routes", return_value=({}, [routes])):
-            with self.assertRaisesRegex(WorkspaceError, "Stage 3 scope decision"):
-                activate_plan(self.workspace, {**spec, "full_assembly": True})
-            _, plan = activate_plan(self.workspace, spec)
-        self.assertIs(plan["full_assembly"], False)
-        self.assertEqual(plan["excluded"], spec["excluded"])
+            for full in (True, False):
+                with self.assertRaisesRegex(WorkspaceError, "all reachable TEXTs"):
+                    activate_plan(self.workspace, {**spec, "full_assembly": full, "excluded": preference})
+            with self.assertRaisesRegex(WorkspaceError, "require a task"):
+                activate_plan(self.workspace, spec)
+            with self.assertRaisesRegex(WorkspaceError, "Refresh TEXT reachability"):
+                activate_plan(self.workspace, {**spec, "handoff": proven, "build_context": {**context, "tags": ["alt"]}})
+            edge = {"id": "call-alias", "from": SCAN_ID, "to": private, "kind": "stable",
+                    "edge_kind": "call", "evidence": "Resolved direct call"}
+            with self.assertRaisesRegex(WorkspaceError, "Reachable TEXT edge"):
+                activate_plan(self.workspace, {**spec, "handoff": proven, "dependency_reviews": [edge]})
+            check_current_text_scope({"excluded": []})
+            with self.assertRaisesRegex(WorkspaceError, "Replan historical"):
+                check_current_text_scope(build_plan(self.workspace, {**spec, "excluded": preference}))
+            reference, plan = activate_plan(self.workspace, {**spec, "handoff": proven, "full_assembly": True})
+            self.assertEqual(plan["excluded"], data["unreachable_texts"])
+            self.assertEqual(plan["text_scope_policy"], "all_reachable")
+            self.assertEqual(build_plan(self.workspace, plan), plan)
+            with self.assertRaisesRegex(WorkspaceError, "require a task"):
+                activate_plan(self.workspace, {**spec, "parent_plan": reference})
 
 
 if __name__ == "__main__":

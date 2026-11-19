@@ -24,6 +24,7 @@
 | `groups` | 可选数组，每项为 `{id, functions, reason}`，其中 `functions` 为函数 ID 数组 |
 | `dependencies` | 可选数组，每项为 `{id, from, to, kind, evidence}`。`from` 是使用方，`to` 是提供方。`kind` 为 `stable`（固定合同或只读资源）、`requires`（先完成提供方）、`together`（同一组改写）或 `unknown`。未知或固定的外部提供方可填 `null`。已核对的调用可填 `edge_kind: call`，已确认的尾调用填 `edge_kind: tail_call`，`evidence` 指向调用者和目标依据 |
 | `manual_functions` | CFG 缺失或只解析部分函数时，补入 `{id, file, symbol, goarch, evidence}`。文件为原项目相对路径，`evidence` 包含声明或 `TEXT` 位置 |
+| `unreachable_texts` | 可选。只有依据当前配置证明某个 `TEXT` 不可达时才填 `{function, kind, reason, sources: [{file, line}]}`。`kind` 取 `build_constraint`（构建配置排除）或 `closed_dispatch`（当前支持独立汇编文件中没有调用或取址引用的文件私有 `name<>(SB)`）。`sources` 锚定原项目内相关构建条件、入口、分派表等源码，至少引用目标文件的有效约束行、文件名排除时的首行或私有声明行。工具核对源 `GOARCH`、`GOOS`、有效标签与源码摘要。通用符号、含宏的文件和无法判定的标签组合继续排程。 |
 | `sve_regions` | 每条已发现的 SVE 方向登记为 `{function_id, region_id, source_lines, evidence}`。`source_lines` 填同一源函数内的指令行号数组，`evidence` 说明这些指令的数据流如何支持本次试验。跨阶段沿用同一 ID。 |
 | `cfg_gap` | 缺少 CFG 时记录原因 |
 
@@ -39,19 +40,19 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" handoff \
 
 ### 阶段 4 的任务计划
 
-在 DevKit 扫描成功后写 `$WORK_DIR/asm_graph/task-plan-input.json`。引用使用工作目录相对 `path` 和内容 `sha256`。函数范围按阶段 3 决策复核，即使仅串行转换也保留计划。
+在 DevKit 扫描成功后写 `$WORK_DIR/asm_graph/task-plan-input.json`。引用使用工作目录相对 `path` 和内容 `sha256`。阶段 3 直接登记所有可达 `TEXT`。从有效构建配置中的 Go 入口、公开接口及所有可行 ISA 分派出发，沿直接调用、跨函数跳转、函数表与回调追到辅助函数。链接或单次测试未出现某符号不足以排除其他合法入口。间接目标或证明不全的函数继续排程并记待查。函数内基本块可达性只用于分析该函数的实现。即使串行转换也保留计划。
 
 | 计划输入字段 | 内容 |
 | --- | --- |
 | `schema_version`、`base_commit` | 版本 `2` 及工作副本的完整 `MIGRATION_BASE_REV` |
-| `full_assembly` | 新任务默认 `false`，按已确认范围为源 `TEXT` 排任务，可在同一候选配合调整 Go 源码。用户明确要求源语义完整落实到 ARM64 汇编时显式设为 `true`。修订沿用现有计划的设定和适用范围。 |
+| `full_assembly` | 新任务默认 `false`，为全部可达源 `TEXT` 排任务，可在同一候选配合调整 Go 源码。用户明确要求源语义完整落实到 ARM64 汇编时显式设为 `true`。修订沿用现有计划的设定和适用范围。 |
 | `handoff` | 本轮 `task-handoff.json` 的路径和摘要 |
 | `scan` | 阶段 4 扫描命令返回的 `scan` 引用。记录实际扫描输入树、逐文件来源、参数、工具身份和成功日志及报告 |
 | `performance_scope` | 新任务计划填阶段 3 冻结的[负载和验收条件](plan9-replay-and-delivery.md#性能选型策略与默认入口)引用，供基线和候选比较复用。历史归档沿用原字段。 |
 | `baseline` | 有 `performance_scope` 时必填。[阶段 4 基线归档](../source-migration-scan/SKILL.md#415-基线采样与归档)返回的引用，关联同一迁移基线和扫描回执。原版不可实测时使用含具体原因的回执。 |
 | `build_context` | `{go, goos, goarches, tags, evidence}`。`go` 为阶段 3 锁定的绝对路径，`evidence` 关联实际 Go/汇编参数 |
 | `tasks` | 每项含 `id`、`functions`、`write_paths`，可填 `depends_on`（前置任务 ID 数组）和 `serial_reason`。公共修改可分配给只含路径的独立任务。路径为项目相对文件，每个文件只有一个编辑者。Go 包装、私有 ABI 声明、分派和状态改动需要一起验证时由同一任务负责。即使同文件独立函数分别设计，写入和合成由同一任务负责 |
-| `excluded` | 确认范围之外的函数，每项 `{function, reason}`。全量模式排除 AMD64 入口时，追加指向阶段 3 范围记录的 `decision_id`。阶段 2 已登记 `sve_regions` 的函数必须排入任务，守卫、优先级和预计收益只影响顺序。旧计划漏排时保留扫描记录、修订任务计划，再继续检索。范围内的回退或未实现项继续排程，在交付时登记实际状态。 |
+| `excluded` | 新计划自动使用 `text_scope_policy: "all_reachable"`，排程工具根据交接中的不可达证明产生 `excluded`，输入可省略此字段。完整实现模式沿用同一分母。交接登记了 SVE 的函数和从范围内可调用到的函数都须保留。配置或调用关系变化时重新核对证明并修订计划；旧计划中只有偏好或 `decision_id` 的排除项需重新排程。 |
 | `dependency_reviews` | 按交接依赖 `id` 更新 `kind`、证据或缺失的目标，也可用新 ID 补充依赖。明确确认跨 `TEXT` 的跳转为尾调用时更新 `edge_kind: tail_call`。已知端点继续沿用。无从确定的跨组依赖须安排涉及任务各自串行，仍记未解 |
 | `scope_review` | CFG 缺失、不完整或选入配置变化时，记录按当前源码和有效构建条件核对的范围及留下的缺口 |
 | `parent_plan` | 首版填 `null` 或省略。修订时引用 `check` 返回的当前版本及摘要，以免覆盖其他修订 |
@@ -77,7 +78,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" check \
 |---|---|
 | 范围与版本 | `task_id`、函数/候选 ID 及 `revision`、源与目标符号、共同集成基点、源摘要、可写范围和依赖合同 |
 | 工作路径 | 按[工作目录约定](migration-workspace.md)准备的任务独立副本、生成及记录目录；原项目和原版快照只读 |
-| 工具与决策 | 项目实际 Go、包级构建/汇编参数、ISA/VL 证据、真实阶段 3 决策与 WORD 条件授权。所需新 scope 在阶段 4 根据实际探测结果派生 |
+| 工具与决策 | 项目实际 Go、包级构建/汇编参数、ISA/VL 证据、阶段 3 记录的实际决定和已有 WORD 限制。阶段 4 根据实际助记符探针自动选择编码 |
 | 语义与资源 | 参数/返回值、边界与数值合同、三类资源的已登记结果、算法与向量候选计划，以及已固定的最小差分用例和[覆盖计划](plan9-coverage.md#清单与缺失用例) |
 
 任务目录可使用 `$WORK_DIR/tasks/<task_id>/`。各任务从本批次固定的集成快照派生独立文件和 Git 元数据，不能硬链接、注册原仓库 worktree 或写入中央候选副本。共享读入资料可复用，输出、可写缓存、生成清单和局部日志使用独立路径。局部记录仍使用 `reports/source_changes.txt`、`reports/fix_history.txt` 的既有格式，由主编排单独合并总日志，不新增一套记录体系。
@@ -90,7 +91,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" check \
 
 需要调用 `instantiate` / `compose` 的任务回传生成请求和实际参数，由主编排在前台依次调用现有生成入口，产物直接写入对应任务目录。`auto` 仍使用项目实际汇编器与该包参数；工具链能力探针、编码和编码核验随生成请求串行完成，不能由子任务另起后台验证。仅复用现有生成器在相同输入、工具链及参数下有效的缓存，不能把一个包的支持结论无条件套到另一包。
 
-需要新增 WORD scope 或其他决策时，主编排按阶段 3 真实委托自动选择、登记并派生授权，再向任务传入更新后的只读决策。子任务不得并发改写总授权文件或总 `user_decisions.txt`。明确拒绝和既有约束继续有效，不新增确认窗口。Native 任务及生成物不进入本并行转换队列。
+SVE 编码按[SVE 编码选择](plan9-template-library.md#sve-编码选择)处理。主编排向各任务传递相同的目标证据和已有明确限制，并汇总实际选择。子任务使用只读的共享决策记录。明确拒绝和既有约束继续有效，不新增确认窗口。Native 任务及生成物不进入本并行转换队列。
 
 任务只提交待验证的源码差异、生成记录、静态核查结果与验证计划，可在各自工作目录设计补充用例和覆盖输入，不启动 build/test/benchmark、独立编码核验或后台远程进程。生成器内部的探针和[阶段 4 首例小测](plan9-optimization-review.md#首版候选的生成与小测)由主编排前台串行执行。完整覆盖和最终默认组合由阶段 5 验收。
 

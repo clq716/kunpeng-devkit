@@ -71,9 +71,9 @@ class SVEProbeTest(unittest.TestCase):
                 with self.assertRaisesRegex(templates.Plan9Error, "go1.16.15.*go1.26.10"):
                     templates.assembler_context(SimpleNamespace(go=sys.executable, build_cwd=root))
 
-    def generate(self, replies, *, source=None, encoding="auto", scope="example:scan", decisions=None):
+    def generate(self, replies, *, source=None, encoding="auto", scope="example:scan", decisions=None, features=("sve",)):
         args = SimpleNamespace(phase=4, route="plan9", encoding=encoding, scope=scope, decisions=decisions,
-                               encoder=None, encoder_kind=None, cache_dir=None, go_version="go1.26.10")
+                               encoder=None, encoder_kind=None, cache_dir=None, go_version="go1.26.10", feature=features)
         with patch.object(templates, "probe_assembly", side_effect=replies):
             return templates.encode_assembly(source or self.source, self.item, args, "fixture", self.context)
 
@@ -105,6 +105,31 @@ class SVEProbeTest(unittest.TestCase):
         with self.assertRaises(templates.Plan9Error) as error:
             self.generate(replies, encoding="word")
         self.assertEqual(error.exception.code, "word_unnecessary")
+
+    def test_rejected_native_forms_automatically_emit_word_only_for_a_confirmed_sve_target(self):
+        replies = [self.result(), self.rejected(), self.rejected("WHILELO")]
+        with patch.object(templates, "discover_encoder", return_value={}), \
+                patch.object(templates, "encode_sve", return_value=([0x25221c60], {})):
+            output, encoding, policy = self.generate(replies, scope=None)
+        self.assertIn("WORD $0x25221c60 // SVE: whilelo p0.b, x3, x2", output)
+        self.assertEqual(encoding["probe"]["status"], "unsupported")
+        self.assertEqual(policy, {"policy": "automatic_sve", "target_feature": "sve", "scope": None})
+        for features in (None, ("asimd",)):
+            with self.subTest(features=features), self.assertRaises(templates.Plan9Error) as error:
+                self.generate(replies, features=features)
+            self.assertEqual(error.exception.code, "target_sve_unconfirmed")
+        with tempfile.TemporaryDirectory() as directory:
+            other = Path(directory) / "non-word.json"
+            write_json(other, {"stage": 3, "other": True})
+            with patch.object(templates, "discover_encoder", return_value={}), \
+                    patch.object(templates, "encode_sve", return_value=([0x25221c60], {})):
+                _, _, policy = self.generate(replies, decisions=other, scope=None)
+            self.assertEqual(policy["policy"], "automatic_sve")
+            refusal = Path(directory) / "decisions.json"
+            write_json(refusal, {"stage": 3, "word": {"allowed": False}})
+            with self.assertRaises(templates.Plan9Error) as error:
+                self.generate(replies, decisions=refusal)
+            self.assertEqual(error.exception.code, "word_not_authorized")
 
     def test_word_requires_actual_rejection_and_exact_scope(self):
         replies = [self.result(), self.rejected(), self.rejected("WHILELO")]
@@ -172,6 +197,24 @@ class WorkflowTest(unittest.TestCase):
         self.ws.git("commit", "-qm", "base")
         self.base = self.ws.git("rev-parse", "HEAD")
         self.base_tree = self.ws.commit_tree(self.base)
+
+    def test_managed_generator_inherits_the_frozen_explicit_word_constraint(self):
+        from plan9_resources import bind_word_constraint, workspace_word_constraint
+
+        denied = self.write("reports/plan9_decisions.json", '{"stage":3,"word":{"allowed":false}}')
+        plan = {"features": ["sve"], "word_constraint": workspace_word_constraint(self.ws)}
+        args = SimpleNamespace(scope=None, decisions=None, feature=["sve"])
+        bind_word_constraint(self.ws, plan, args)
+        self.assertEqual(Path(args.decisions), denied)
+        with self.assertRaises(templates.Plan9Error) as caught:
+            templates.word_policy(args.decisions, args, {})
+        self.assertEqual(caught.exception.code, "word_not_authorized")
+        args.decisions = str(self.write("allow.json", '{"stage":3,"word":{"allowed":true,"scopes":["sum"]}}'))
+        with self.assertRaisesRegex(WorkspaceError, "frozen"):
+            bind_word_constraint(self.ws, plan, args)
+        denied.unlink()
+        with self.assertRaisesRegex(WorkspaceError, "changed"):
+            bind_word_constraint(self.ws, plan, args)
 
     def write(self, path, value):
         path = self.root / path
@@ -357,11 +400,8 @@ class WorkflowTest(unittest.TestCase):
         recipe_path = self.root / "inputs" / "compose.json"
         write_json(recipe_path, {"schema_version": 1, "route": "plan9", "asm_source": "host.s",
                                  "go_source": "host.go", "blocks": []})
-        decisions = self.root / "inputs" / "decisions.json"
-        write_json(decisions, {"stage": 3, "word": {"allowed": True, "scopes": ["fixture:table"]}})
         arguments = ["--phase", "4", "--package", "flate", "--function", "decodeKernel",
-                     "--feature", "sve", "--go-version", version, "--scope", "fixture:table",
-                     "--decisions", str(decisions), "--recipe", str(recipe_path)]
+                     "--feature", "sve", "--go-version", version, "--recipe", str(recipe_path)]
         generate_args = [*arguments, "--resource-plan", str(self.root / plan["path"]), "--encoder", clang]
         host.write_text("\n".join(line for line in original.splitlines() if "// SVE:" not in line) + "\n",
                         encoding="utf-8")
@@ -382,7 +422,7 @@ class WorkflowTest(unittest.TestCase):
         if manifest["encoding"]["mode"] == "word":
             self.assertEqual(manifest["encoding"]["probe"]["status"], "unsupported")
             self.assertIn("WORD $0x05223020", assembly)
-            self.assertEqual(manifest["word_authorization"]["scope"], "fixture:table")
+            self.assertEqual(manifest["word_authorization"]["policy"], "automatic_sve")
         else:
             self.assertEqual(manifest["encoding"]["probe"]["status"], "supported")
             self.assertIn("ZTBL Z2.B, [Z1.B], Z0.B", assembly)

@@ -49,27 +49,37 @@ def recorded_codes(result):
 
 
 class PerformancePolicyTests(unittest.TestCase):
-    def test_strict_threshold_preserves_decimal_precision(self):
-        equal = comparison(baseline_ns="101.125", candidate_ns="80.900")
-        over = comparison(baseline_ns="101.125", candidate_ns="80.8999")
-        result = evaluate_policy(policy(), [equal], [production()])
-        self.assertEqual([], result["workloads"][0]["required_routes"])
-        self.assertEqual("pass", result["status"])
-        result = evaluate_policy(policy(), [over], [production()])
-        self.assertEqual(["sve@1"], result["workloads"][0]["required_routes"])
-        self.assertEqual(["mandatory_route_not_deployed"], recorded_codes(result))
-        self.assertEqual("partial", result["status"])
+    def test_every_resolvable_gain_requires_the_faster_route(self):
+        for elapsed in ("99.99999999999999999999999999999999", "99", "80", "79.99"):
+            with self.subTest(elapsed=elapsed):
+                evidence = [comparison(baseline_ns="100", candidate_ns=elapsed)]
+                result = evaluate_policy(policy(), evidence, [production()])
+                self.assertEqual(["sve@1"], result["workloads"][0]["required_routes"])
+                self.assertEqual(["mandatory_route_not_deployed"], recorded_codes(result))
+                self.assertEqual("partial", result["status"])
+                self.assertEqual("pass", evaluate_policy(policy(), evidence, [production(variant="sve@1")])["status"])
+
+    def test_scalar_win_is_binding_in_either_comparison_orientation(self):
+        evidence = [
+            comparison(baseline_ns=100, candidate_ns=101),
+            comparison(baseline_variant="sve@1", baseline_ns=101, candidate_variant="go@1", candidate_ns=100),
+        ]
+        for pair in evidence:
+            with self.subTest(pair=pair):
+                result = evaluate_policy(policy(), [pair], [production(variant="sve@1")])
+                self.assertEqual(["go@1"], result["workloads"][0]["required_routes"])
+                self.assertEqual(["mandatory_route_not_deployed"], recorded_codes(result))
+                self.assertEqual("pass", evaluate_policy(policy(), [pair], [production()])["status"])
 
     def test_significantly_faster_default_satisfies_required_route(self):
         result = evaluate_policy(policy(), [comparison()], [production(variant="sve@1")])
         self.assertEqual("pass", result["status"])
         self.assertEqual("sve@1", result["workloads"][0]["default"])
 
-    def test_diagnostic_boundary_or_insignificant_gain_does_not_force_route(self):
+    def test_only_representative_loads_rank_routes(self):
         cases = [
             (policy(role="diagnostic"), comparison()),
             (policy(role="boundary"), comparison()),
-            (policy(), comparison(significant=False)),
         ]
         for contract, measured in cases:
             with self.subTest(contract=contract, significant=measured["significant"]):
@@ -77,10 +87,18 @@ class PerformancePolicyTests(unittest.TestCase):
                 self.assertEqual("pass", result["status"])
                 self.assertEqual([], result["workloads"][0]["required_routes"])
 
+    def test_noise_or_equal_times_allow_either_measured_default(self):
+        for pair in (comparison(significant=False), comparison(baseline_ns=99, candidate_ns="99.00")):
+            for variant in ("go@1", "sve@1"):
+                with self.subTest(pair=pair, variant=variant):
+                    result = evaluate_policy(policy(), [pair], [production(variant=variant)])
+                    self.assertEqual("pass", result["status"])
+                    self.assertEqual(["go@1", "sve@1"], result["workloads"][0]["required_routes"])
+
     def test_requires_direct_best_scalar_peer_measurement(self):
         contract = policy(scalar_variants=["go@1", "asm@1"], eligible_variants=["go@1", "asm@1", "sve@1"])
         wrong_peer = comparison(baseline_variant="asm@1")
-        result = evaluate_policy(contract, [wrong_peer, comparison()], [production()])
+        result = evaluate_policy(contract, [wrong_peer, comparison()], [production(variant="sve@1")])
         self.assertEqual("partial", result["status"])
         self.assertEqual([], result["workloads"][0]["required_routes"])
         self.assertEqual(["missing_comparison"], recorded_codes(result))
@@ -107,7 +125,7 @@ class PerformancePolicyTests(unittest.TestCase):
         self.assertEqual("partial", result["status"])
         self.assertEqual(["critical_regression_inconclusive"], recorded_codes(result))
 
-    def test_exception_records_scope_without_overriding_threshold_or_critical_limit(self):
+    def test_exception_records_scope_without_overriding_selection_or_critical_limit(self):
         contract = policy()
         contract["exceptions"] = [
             {"workload": "document", "kind": "mandatory_selection", "decision": "review-1", "reason": "no safe guard"},
@@ -152,17 +170,71 @@ class PerformancePolicyTests(unittest.TestCase):
                 with self.assertRaises(WorkspaceError):
                     evaluate_policy(policy(), [evidence], [production()])
 
-    def test_known_faster_head_to_head_matters_among_qualifying_routes(self):
+    def test_multiple_scalar_beaters_need_a_direct_finalist_comparison(self):
         contract = policy(eligible_variants=["go@1", "sve@1", "neon@1"])
         evidence = [comparison(), comparison(candidate_variant="neon@1", candidate_ns=70)]
-        self.assertEqual("pass", evaluate_policy(contract, evidence, [production(variant="sve@1")])["status"])
+        result = evaluate_policy(contract, evidence, [production(variant="sve@1")])
+        self.assertEqual("partial", result["status"])
+        self.assertEqual(["missing_finalist_comparison"], recorded_codes(result))
         head_to_head = comparison(baseline_variant="sve@1", baseline_ns=79,
                                   candidate_variant="neon@1", candidate_ns=70)
         result = evaluate_policy(contract, evidence + [head_to_head], [production(variant="sve@1")])
         self.assertEqual("partial", result["status"])
-        self.assertEqual(["faster_mandatory_route_not_deployed"], recorded_codes(result))
+        self.assertEqual(["mandatory_route_not_deployed"], recorded_codes(result))
+        self.assertEqual(["neon@1"], result["workloads"][0]["required_routes"])
         self.assertEqual("pass", evaluate_policy(contract, evidence + [head_to_head],
                                                 [production(variant="neon@1")])["status"])
+
+    def test_noise_is_not_transitive_and_only_selected_finalist_needs_comparisons(self):
+        contract = policy(eligible_variants=["go@1", "sve@1", "neon@1", "slow@1"])
+        evidence = [comparison(significant=False), comparison(candidate_variant="neon@1", significant=False),
+                    comparison(candidate_variant="slow@1", candidate_ns=110)]
+        self.assertEqual("pass", evaluate_policy(contract, evidence, [production()])["status"])
+        result = evaluate_policy(contract, evidence, [production(variant="neon@1")])
+        self.assertEqual(["missing_finalist_comparison"], recorded_codes(result))
+        self.assertEqual("sve@1", result["issues"][0]["alternative"])
+        evidence.append(comparison(baseline_variant="neon@1", significant=False))
+        self.assertEqual("pass", evaluate_policy(contract, evidence, [production(variant="neon@1")])["status"])
+
+    def test_conflicting_comparisons_cannot_promote_a_route(self):
+        contract = policy(eligible_variants=["go@1", "sve@1", "neon@1"])
+        evidence = [comparison(), comparison(candidate_variant="neon@1", candidate_ns=110),
+                    comparison(baseline_variant="sve@1", candidate_variant="neon@1")]
+        result = evaluate_policy(contract, evidence, [production(variant="neon@1")])
+        self.assertEqual("partial", result["status"])
+        self.assertEqual(["conflicting_comparisons"], recorded_codes(result))
+        self.assertEqual([], result["workloads"][0]["required_routes"])
+
+    def test_cycle_among_beaten_routes_does_not_require_retesting(self):
+        contract = policy(eligible_variants=["go@1", "sve@1", "neon@1", "alternate@1"])
+        evidence = [comparison(), comparison(candidate_variant="neon@1", candidate_ns=110),
+                    comparison(candidate_variant="alternate@1"),
+                    comparison(baseline_variant="sve@1", candidate_variant="neon@1"),
+                    comparison(baseline_variant="sve@1", candidate_variant="alternate@1")]
+        result = evaluate_policy(contract, evidence, [production(variant="alternate@1")])
+        self.assertEqual("pass", result["status"])
+        self.assertEqual(["alternate@1"], result["workloads"][0]["required_routes"])
+
+    def test_missing_unrelated_comparison_does_not_hide_known_slower_default(self):
+        contract = policy(eligible_variants=["go@1", "sve@1", "neon@1"])
+        result = evaluate_policy(contract, [comparison(baseline_ns=99, candidate_ns=100)],
+                                 [production(variant="sve@1")])
+        self.assertEqual("partial", result["status"])
+        self.assertEqual(["missing_comparison", "mandatory_route_not_deployed"], recorded_codes(result))
+        self.assertEqual(["go@1"], result["issues"][1]["faster_variants"])
+        self.assertEqual([], result["workloads"][0]["required_routes"])
+
+    def test_unresolved_cycle_preserves_independent_evidence_of_a_slower_default(self):
+        cycle = ["a@1", "b@1", "c@1"]
+        contract = policy(eligible_variants=["go@1", "slow@1", *cycle])
+        evidence = [comparison(candidate_variant="slow@1", candidate_ns=110)]
+        evidence.extend(comparison(candidate_variant=variant, significant=False) for variant in cycle)
+        evidence.extend(comparison(baseline_variant=left, candidate_variant=right)
+                        for left, right in zip(cycle, cycle[1:] + cycle[:1]))
+        result = evaluate_policy(contract, evidence, [production(variant="slow@1")])
+        self.assertEqual(["conflicting_comparisons", "mandatory_route_not_deployed"], recorded_codes(result))
+        self.assertEqual(cycle, result["issues"][0]["unresolved_variants"])
+        self.assertEqual(["go@1"], result["issues"][1]["faster_variants"])
 
     def test_distinct_loads_can_deploy_different_actual_routes(self):
         contract = policy()

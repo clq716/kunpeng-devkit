@@ -14,7 +14,7 @@ if __name__ == "__main__":
 import plan9_resources as resources
 from plan9_performance_gate import delivery_completion, performance_proposal
 from plan9_scan import ASSEMBLY_SUFFIXES, load_routes, route_artifact
-from plan9_tasks import active_plan, task_plan_lock
+from plan9_tasks import active_plan, check_current_text_scope, task_plan_lock
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, verify_ref, write_json
 
 
@@ -191,6 +191,7 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
         raise WorkspaceError("Expected selection schema_version=1")
     base_commit = workspace.commit(selection["base_commit"])
     task_plan_ref, task_plan = active_plan(workspace, required=require_resources)
+    check_current_text_scope(task_plan)
     baseline = workspace.commit_tree(base_commit)
     for field in ("common", "candidates", "excluded", "required_checks"):
         if not isinstance(selection[field], list):

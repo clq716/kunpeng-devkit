@@ -22,7 +22,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$
 - `generation.mode` 为 `instantiate`、`compose`、`candidate` 或 `patch`。工具生成指定 `package` 和 `function`。实例化填写 `template_id`，组合填写按配方实例顺序排列的 `blocks`，辅助函数生成还填写 `source_function` 与 `region`，相应代码块条目填写 `region_id`。将返回 `resource_plan` 的路径作为工具参数 `--resource-plan`。配方和模型任务在计划通过后写入隔离目录。独立模板验证仍可调用底层生成器，迁移交付中的普通 Plan 9 产物走计划和归档。
 - 例如，源文件第 8 行的 `CRC32L AX, BX` 经 V45 复用时，`resources.mappings` 记录 `{"status":"use","id":"V45","block_id":"crc32c-word","source_lines":[8],"reason":"原始 CRC32C 字更新"}`。`generation.blocks` 填 `["crc32c-word"]`，配方实例的 `template_id` 填 `"crc32c-word"`。`generation.blocks` 表示组合槽位，报告资源类别仍为指令映射。
 - `record` 增加 `resource_plan` 和 `resource_use` 摘要引用。实际使用文件含 `plan_sha256`、`result_tree`、`uses` 和 `model_gaps`。每项使用通过 `function_id`、`category`、`id` 和 `source_lines` 对应计划，`target` 给出该候选结果树中的 `.s` 文件、符号、`first_line`、`last_line` 和片段 `sha256`，计算摘要时用 LF 连接各行，不包含末尾换行。同一模板有多个相同的生成片段时，用 `instance_id` 指定配方中的实例。工具核对代码块模板和可执行指令规则在结果树中实际保留的指令及操作数。集成时改过生成文件的条目需要 `integration.generated` 原生成文件引用、`reason` 和 `difference`。模型条目填 `function_id`、计划数组下标 `index`、`reason` 及实际 `target` 或未用的 `disposition`。实际补写的位置也按结果树提供文件、行范围与摘要，汇编文件同时注明符号。补写实际依据的语料写入 `mapping_references`，对应同一源范围的参考条目。模型补写的汇编数据表以 `target.kind: "data"` 标明，并定位对应的 `DATA` 或 `GLOBL` 符号及范围。失败版本提供真实 `failure_log`，无需伪造结果树和使用记录。
-- 辅助函数生成返回 `generator` 和 `compose_inputs`。按返回的底层 `compose` 参数和真实配方归档，将其中的 `--recipe`、`--decisions` 路径转成工作目录相对路径。配方和宿主保留在候选输出的 `compose-inputs/`。按同一代次关联 `source_changes.txt`、`fix_history.txt` 和生成记录。
+- 辅助函数生成返回 `generator` 和 `compose_inputs`。按返回的底层 `compose` 参数和真实配方归档，将 `--recipe` 和实际使用的可选 `--decisions` 路径转成工作目录相对路径。配方和宿主保留在候选输出的 `compose-inputs/`。按同一代次关联 `source_changes.txt`、`fix_history.txt` 和生成记录。
 
 整函数契约匹配时可用 `instantiate`，采用局部模板或可执行规则时可用 `compose`，手写的普通方案用 `patch` 归档。局部 SVE 的模型实现采用 `compose`，没有可用模板时在计划和配方均填写 `blocks: []`，提供实际 Go 声明和含 `// SVE:` 指令的汇编宿主。用相同的项目 Go、包参数和 `--feature sve` 调用生成器，保留本代探针、组装及重放证据。Go 与汇编协同方案在同代登记 Go 调用层、私有 ABI、状态接手和相关构建路径，并把整条可用路径纳入同一结果树。原汇编语义改由 Go 执行时，用 `model_gaps.source_lines` 绑定原位置，`resource_use` 指向实际 Go 文件和行范围。只负责连接且无对应源指令的 Go 改动用 `integration` 登记。同一实现可覆盖多个源入口，各入口分别记录范围和目标。
 
@@ -79,7 +79,7 @@ python3 "$SKILL/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$CANDIDA
 | `source_file`、`symbol`、`base_commit`、`parent_tree`、`result_tree` | 项目相对源路径、源符号、初始快照提交、候选起点及结果的完整 Git ID。 |
 | `mode` | `instantiate`、`compose` 或 `patch`。后者按 Git 差异恢复手写结果。 |
 | `go`、`build_cwd`、`asmflags`、`build_env` | 锁定 Go、实际包目录、各项有效汇编参数及显式构建环境。 |
-| `generator` | 生成路线提供 `manifest` 和 `arguments`，记录原生成调用的参数数组，省去子命令及重放时重新绑定的 `--output`、`--go`、`--build-cwd`、`--asmflag`、`--encoder`、`--cache-dir` 和 `--resource-plan`。资源计划另填 `resource_plan`。组合输入的 `--recipe` 和授权 `--decisions` 使用工作目录相对路径。原调用实际使用外部编码器时提供 `encoder`。 |
+| `generator` | 生成路线提供 `manifest` 和 `arguments`，记录原生成调用的参数数组，省去子命令及重放时重新绑定的 `--output`、`--go`、`--build-cwd`、`--asmflag`、`--encoder`、`--cache-dir` 和 `--resource-plan`。资源计划另填 `resource_plan`。组合输入的 `--recipe` 和显式传入的限制文件 `--decisions` 使用工作目录相对路径。原调用实际使用外部编码器时提供 `encoder`。 |
 | `differential_tests`、`inputs` | 固定的 Go 测试名称及验证文件。每个文件为工作目录相对路径，或含 `path` 和项目相对 `target` 的对象。修复保留此前的用例和输入，可追加反例。三类资源及依据仍写入 `source_changes.txt` / `fix_history.txt`。 |
 
 新增临时 `*_test.go` 或 `testdata/` 文件时，用 `{path, target}` 固定归档文件与测试包中的目标路径。交付验收通过 `verify.json` 的 `overlays` 将同一文件装入该路径，保留归档摘要。
@@ -109,7 +109,7 @@ python3 "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$PRO
 - **阶段 5** 在 `selection.json` 引用 `performance_policy`（`schema_version: 1`），沿用冻结的负载字段，在各 `workloads` 项增加 `eligible_variants`、`scalar_variants` 与声明的 `best_scalar`。需要时引用已确认决定，`exceptions` 每项含 `workload`、`kind`、对应阶段 3 的 `decision` ID 和 `reason`。在 `performance_comparisons` 列出每组 `{replay, receipt}`，覆盖采用和已测未采用的变体。变体标识与实际代码对应。已归档候选使用 `<candidate_id>.r<revision>`，保留实现以稳定标识区分。`comparison.purpose: selection` 用于性能选型，规格含 `differential_tests`，两种选择开关分别执行归档的具名差分和激活测试后才计时。标量的实际路由使用 `scalar`、`go` 或 `pure_go`。比较项继续使用现有同入口收据。
 - **默认入口** 的 `required_checks` 使用 `kind: performance` 和 `intent: public_default`，与候选区域对照使用不同检查 ID。用下节的 `prebuilt` 和 `intent: default` 规格；每个负载的 `default` 填 `{variant, route, test}`，激活用例在测试开关未设置时调用实际入口，从观察结果填入 `variant`、`route`、`calls` 和 `switch_unset: true`。可比负载加入 `baseline: {kind, identity, binary, tree}`，必要时指定工作目录内的独立 `checkout`。标量对照还填 `test` 和 `route`，仅同一二进制上的标量控制可用 `value` 切换。原版以生产配置运行并引用阶段 4 回执封存的原版二进制。需重建时，从相同扫描快照补封存原版构建并更新任务计划的基线引用。无原版时项目级使用绝对值，关键入口用适用的可比标量单独验收。仅测绝对值时省略 `baseline` 与 benchstat 参数。正式样本均由同一驱动按各模式交错采集。
 
-`verify` 从原始证据生成 `performance_selection`，`publish` 复核同一契约并返回该判定。关键默认入口确认回退或对照无效时拒绝当前交付组合。缺证据或必须采用的机会未兑现时保留 `partial`，仍按现有验收交付独立合格子集。历史归档沿用其原始接口。
+`verify` 从原始证据生成 `performance_selection`，`publish` 复核同一契约并返回该判定。若在代表性负载上将已证实较慢的候选设为默认，或关键默认入口确认回退、对照无效，拒绝当前交付组合。仅保留原路径而尚未接入已证实更快的实现，或选型仍缺决定性的对照时，保留 `partial` 并标明原因。独立合格子集可按原有验收流程交付。恢复历史任务时，沿用仍符合条件的原始样本，按当前规则重算选型结论，仅补缺失的比较。
 
 ### 交付验收
 
@@ -152,7 +152,7 @@ python3 "$SKILL_DIR/scripts/plan9_verify.py" --work-dir "$WORK_DIR" --repo "$PRO
 对局部 SVE 候选，在已归档的候选树内构建测试二进制。在原生 Linux/arm64 上用同一个二进制按以下规格分派对照和候选。从真实业务入口调用，并以已验证的参照检查结果一致。试验性输入、测试驱动和测量产物留在工作目录。
 
 - 比较规格 JSON 包含 `schema_version: 1`、`check_id`、`candidate_id`、`revision`、`result_tree`、`entry`、`function_id`、`region_id`、适用的 `template_id` 和 `switch_env`。`result_tree` 使用实际受测树。采用候选的最终复验使用交付提案的树，被排除候选的选型证据使用该代归档的树。
-- 每条 `workloads` 包含 `id`、`input: {path, sha256}`、`unit`、`work_per_op`、`conditions`、`benchmark` 和 `selector`。`benchmark` 为原始结果中的完整测试名，含 CPU 后缀，`selector` 为传给 `-test.bench` 的选择表达式。`modes.baseline` 与 `modes.candidate` 各填写开关 `value`、期望实际命中的 `route` 及具名 `test`，两条模式使用不同的开关值。整函数和局部 SVE 收据都在规格顶层列出该归档的 `differential_tests`，驱动在两种模式下执行这些用例。同一负载可共用守卫回退，区域 SVE 对照至少有一个负载实际切换到 SVE。工作负载输入必须与候选归档中固定的验证输入一致，激活测试名与 `resource_use.entries` 的 `dispatch_tests` 一致。
+- 每条 `workloads` 包含 `id`、`input: {path, sha256}`、`unit`、`work_per_op`、`conditions`、`benchmark` 和 `selector`。`benchmark` 为原始结果中的完整测试名，含 CPU 后缀，`selector` 为传给 `-test.bench` 的选择表达式。`modes.baseline` 与 `modes.candidate` 各填写开关 `value`、期望实际命中的 `route` 及具名 `test`，两条模式使用不同的开关值。整函数和局部 SVE 收据都在规格顶层列出该归档的 `differential_tests`，驱动在两种模式下执行这些用例。同一负载的两个开关均走相同回退时，收据保留分派和差分证据，该行不参与快慢排名。同份收据中其他负载的有效 A/B 仍可用于选型。区域 SVE 对照至少有一个负载实际切换到 SVE。工作负载输入必须与候选归档中固定的验证输入一致，激活测试名与 `resource_use.entries` 的 `dispatch_tests` 一致。
 - 驱动用 `PLAN9_ENTRY_WORKLOAD` 和 `PLAN9_ENTRY_INPUT` 选择同一输入。每个激活测试以具名用例调用实际业务入口并核对路径和结果，使用 `fmt.Printf` 输出可由 `test2json` 归于该用例、以 `PLAN9_ENTRY ` 开头的独立 JSON 事件行。JSON 对象包含 `entry`、`workload`、实读的 `input_sha256`、`unit`、`work_per_op`、命中的 `route` 和正整数 `calls`。声明 `route: "sve"` 的负载另须报告正整数 `vector_work`，并携带规格指定的 `function_id`、`region_id`、`template_id`。在该候选的实际向量循环越过守卫、以非空谓词处理数据后，累加活动元素、处理字节或非空批次，固定单位。在不计时的激活进程读取计数变化或汇编返回的实际进度。入口调用数、输入总长和通用 `committed` 均不能充当该计数。全程走守卫回退时填实际回退路由，`vector_work` 为零或省略。入口、工作量或分派与规格不一致时无法形成可用收据。激活运行已按相同模式、输入、环境及命令执行指定差分且具名断言通过时，可复用其证据。
 
 ```bash

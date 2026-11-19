@@ -986,6 +986,37 @@ def planned_uses(plan):
             for item in function["resources"][category] if item["status"] == "use"}
 
 
+def workspace_word_constraint(workspace):
+    # The stage-3 record can also contain unrelated migration decisions.
+    path = workspace.path("reports/plan9_decisions.json")
+    if not path.exists():
+        return None
+    record = read_json(path)
+    if not isinstance(record, dict):
+        raise WorkspaceError("Expected an object in reports/plan9_decisions.json")
+    if "word" not in record:
+        return None
+    word = record["word"]
+    if (record.get("stage") != 3 or not isinstance(word, dict) or type(word.get("allowed")) is not bool
+            or word["allowed"] and not isinstance(word.get("scopes"), list)):
+        raise WorkspaceError("Invalid explicit WORD constraint in reports/plan9_decisions.json")
+    return word
+
+
+def bind_word_constraint(workspace, plan, args):
+    if "sve" not in plan["features"]:
+        return
+    constraint = workspace_word_constraint(workspace)
+    if plan.get("word_constraint") != constraint:
+        raise WorkspaceError("The explicit workspace WORD constraint changed; freeze a new resource plan")
+    if constraint is not None:
+        decisions = getattr(args, "decisions", None) or workspace.path("reports/plan9_decisions.json")
+        record = read_json(decisions)
+        if record.get("stage") != 3 or record.get("word") != constraint:
+            raise WorkspaceError("Use the explicit WORD constraint frozen for this candidate")
+        args.decisions = str(decisions)
+
+
 def freeze_plan(workspace, spec_path):
     from plan9_regional import check_plan
     from plan9_tasks import require_active_plan
@@ -1034,6 +1065,9 @@ def freeze_plan(workspace, spec_path):
             "go": task_plan["build_context"]["go"], "toolchain": inspection["toolchain"], "cfg": task_plan.get("cfg"),
             "features": inspection["features"],
             "differential_tests": tests, "inputs": inputs, "write_paths": task["write_paths"]}
+    constraint = workspace_word_constraint(workspace)
+    if constraint is not None:
+        data["word_constraint"] = constraint
     from plan9_first_entry import check_writable_fixture, configure
     data.update(configure(workspace, task_plan, data, spec))
     check_writable_fixture(workspace, task_plan, data, observed)
@@ -1159,6 +1193,7 @@ def check_generation(path, mode, args, requested):
     if str(args.go_version).removeprefix("go") != str(plan["go_version"]).removeprefix("go"):
         raise WorkspaceError("Generation Go version differs from the approved resource plan")
     features = (getattr(args, "feature", None) or [])
+    bind_word_constraint(workspace, plan, args)
     if not set(features) <= set(plan["features"]):
         raise WorkspaceError("Generation requested target features absent from the inspection")
     if not args.go or Path(args.go).resolve() != Path(plan["go"]).resolve():
@@ -1287,6 +1322,12 @@ def verify_used_resources(workspace, plan, plan_ref, use, result, manifest, *, v
                 or not probe.get("required_forms") or (manifest or {}).get("validation", {}).get("assembly") != "passed"
                 or any(probe.get("go", {}).get(key) != plan["toolchain"][key] for key in checked_context)):
             raise WorkspaceError("Regional SVE requires actual probe and assembly evidence for the inspected build")
+    if (plan.get("word_constraint") is not None and ((manifest or {}).get("encoding") or {}).get("mode") == "word"):
+        constraint = plan["word_constraint"]
+        scope = manifest.get("scope")
+        if (constraint.get("allowed") is not True or not scope or scope not in constraint.get("scopes", [])
+                or not (manifest.get("word_authorization") or {}).get("sha256")):
+            raise WorkspaceError("Recorded WORD output conflicts with the frozen explicit constraint")
     if generation["mode"] != "patch":
         if not manifest or (manifest.get("resource_plan") or {}).get("sha256") != plan_ref["sha256"]:
             raise WorkspaceError("Generator manifest was not produced under this plan")

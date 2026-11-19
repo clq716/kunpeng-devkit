@@ -19,7 +19,7 @@
 
 | 错误信息 | 根因 | 修复 |
 |---------|------|------|
-| `asm: unknown instruction` | 指令架构/语法错误，或项目 Go 尚不支持该助记符 | 回阶段 4 核对当前工具链和来源；普通 Plan9 选择支持的等价序列，确需 WORD 时核对阶段 3 授权，不升级 Go；Native 仍走专用工具 |
+| `asm: unknown instruction` | 指令架构/语法错误，或项目 Go 尚不支持该助记符 | 回阶段 4 核对当前工具链和来源；普通 Plan 9 在目标支持 SVE、锁定汇编器缺少所需助记符时自动用编码器生成 WORD，其余指令核对等价序列；Native 仍走专用工具 |
 | `asm: bad assembly` | 汇编语法在 arm64 上不兼容 | 检查汇编指令是否为 x86 专属，提供 arm64 版本 |
 | `asm: instruction doesn't use operand` | ARM 汇编指令操作数数量错误 | 参考 ARM 汇编手册修正指令格式 |
 | `build constraints exclude all Go files` | 缺少 arm64 文件或约束不匹配 | 核对文件名及 OS/架构/项目标签；Go 1.16 等旧工具链需相应 `// +build` 约束，保留新旧表达式一致 |

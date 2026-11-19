@@ -397,8 +397,6 @@ def encode_sve(instructions, template_hash, encoder, cache_dir=None):
 
 
 def word_authorization(decisions, scope):
-    if not decisions or not scope:
-        raise Plan9Error("WORD emission requires --decisions from phase 3 and an exact --scope", "word_not_authorized")
     try:
         raw = Path(decisions).read_bytes()
     except OSError as exc:
@@ -407,15 +405,33 @@ def word_authorization(decisions, scope):
         data = json.loads(raw)
     except ValueError as exc:
         raise Plan9Error("Invalid phase-3 WORD decision JSON: %s" % exc, "word_not_authorized")
-    if not isinstance(data, dict):
-        raise Plan9Error("Phase-3 WORD decisions must be a JSON object", "word_not_authorized")
-    word = data.get("word", {})
+    if not isinstance(data, dict) or data.get("stage") != 3:
+        raise Plan9Error("Expected a stage-3 decision object", "word_not_authorized")
+    if "word" not in data:
+        return None
+    word = data["word"]
     if not isinstance(word, dict):
         raise Plan9Error("Phase-3 WORD decision must be an object", "word_not_authorized")
-    scopes = word.get("scopes", []) if isinstance(word, dict) else []
-    if data.get("stage") != 3 or word.get("allowed") is not True or not isinstance(scopes, list) or scope not in scopes:
+    scopes = word.get("scopes", [])
+    if word.get("allowed") is not True or not scope or not isinstance(scopes, list) or scope not in scopes:
         raise Plan9Error("No phase-3 WORD authorization for exact scope %r" % scope, "word_not_authorized")
     return {"path": str(Path(decisions).resolve()), "sha256": digest(raw), "scope": scope}
+
+
+def word_policy(decisions, args, probe):
+    """Use measured capability by default and honor an explicit narrower policy."""
+    restriction = word_authorization(decisions, args.scope) if decisions else None
+    if "sve" not in (getattr(args, "feature", None) or []):
+        raise Plan9Error("Automatic SVE WORD requires confirmed target capability (--feature sve)",
+                         "target_sve_unconfirmed")
+    dialects = [args.sve_dialect] if getattr(args, "sve_dialect", None) else list(DIALECTS)
+    attempts = probe.get("attempts", [])
+    if (probe.get("status") != "unsupported" or probe.get("control", {}).get("status") != "passed"
+            or not probe.get("required_forms") or [item.get("dialect") for item in attempts] != dialects
+            or not all(item.get("status") == "unsupported" and item.get("rejected_forms") for item in attempts)):
+        raise Plan9Error("Automatic SVE WORD requires actual rejection of a required form in each probed dialect",
+                         "native_probe_inconclusive")
+    return restriction or {"policy": "automatic_sve", "target_feature": "sve", "scope": args.scope}
 
 
 ASM_VALUE_FLAGS = {"-D", "-I", "-d", "-p", "-spectre", "-trimpath"}
@@ -690,7 +706,7 @@ def native_sve_candidate(source_text, item, args, assembly):
 
 
 def encode_assembly(source, item, args, template_hash, assembly=None):
-    """Shared encoding and phase-3 authorization for functions and composed blocks."""
+    """Shared probed encoding selection for functions and composed blocks."""
     check_route(args.route)
     if args.phase not in (4, 5):
         raise Plan9Error("Assembly generation is only allowed in phases 4 and 5", "phase_does_not_allow_generation")
@@ -709,7 +725,7 @@ def encode_assembly(source, item, args, template_hash, assembly=None):
         raise Plan9Error("Project assembler rejected one or more required native SVE instructions",
                          "native_sve_unsupported", probe=probe_record)
     try:
-        authorization = word_authorization(args.decisions, args.scope)
+        authorization = word_policy(args.decisions, args, probe_record)
         encoder = discover_encoder(args.encoder, args.encoder_kind)
         words, encoding = encode_sve(instructions, template_hash, encoder, args.cache_dir)
     except Plan9Error as exc:
@@ -818,7 +834,7 @@ def probe(args):
         raise Plan9Error("Assembler probes are only allowed in phases 4 and 5; phase 2 may search candidates", "phase_does_not_allow_generation")
     go, command, env, cwd = assembler_context(args)
     result = {"status": "needs_native_sample", "go": go,
-              "phase": args.phase, "native_sve": "unknown", "runtime_sve": "not_probed", "word_emission": "requires_phase3_authorization"}
+              "phase": args.phase, "native_sve": "unknown", "runtime_sve": "not_probed", "word_emission": "automatic_on_confirmed_target_and_rejected_forms"}
     if args.sample:
         sample = Path(args.sample).resolve()
         if not sample.is_file():
@@ -869,7 +885,7 @@ def make_parser():
     instantiate_parser.add_argument("--phase", type=int, required=True)
     instantiate_parser.add_argument("--resource-plan", help="Reviewed resource plan for this migration candidate")
     instantiate_parser.add_argument("--scope")
-    instantiate_parser.add_argument("--decisions", help="Phase-3 plan9_decisions.json authorizing WORD for exact scope")
+    instantiate_parser.add_argument("--decisions", help="Optional explicit WORD restriction or legacy scope decision")
     instantiate_parser.add_argument("--encoding", choices=["auto", "native", "word"], default="auto")
     instantiate_parser.add_argument("--encoder", help="LLVM MC or clang executable")
     instantiate_parser.add_argument("--encoder-kind", choices=["llvm-mc", "clang"])

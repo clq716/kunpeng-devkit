@@ -165,10 +165,10 @@ class PerformanceGateTest(unittest.TestCase):
                               **changes}],
         }}
 
-    def trusted_comparison(self):
+    def trusted_comparison(self, candidate_ns=99.5):
         return ([{"workload": "document", "entry": "copyLocal", "input_sha256": self.fixture["sha256"],
                   "conditions": self.conditions, "baseline_variant": self.baseline, "candidate_variant": self.optimized,
-                  "baseline_ns": 100, "candidate_ns": 75, "significant": True}],
+                  "baseline_ns": 100, "candidate_ns": candidate_ns, "significant": True}],
                 {self.baseline, self.optimized}, {"document": (HOST, "a" * 64, "100ms")})
 
     def test_original_comparison_requires_the_archived_original_binary(self):
@@ -272,6 +272,22 @@ class PerformanceGateTest(unittest.TestCase):
             verdict = performance_gate.performance_selection(self.ws, proposal, [self.default_summary()])
             self.assertEqual("pass", verdict["status"])
 
+    def test_verify_rejects_introducing_a_slower_default_despite_a_public_gain(self):
+        scope, policy = self.artifacts()
+        proposal = dict(self.proposal(), performance_scope=scope, performance_policy=policy,
+                        candidates=[{"candidate_id": "copy", "revision": 2}])
+        # The public entry beats the original, but the retained scalar is still
+        # 0.5 ns faster than this proposed default at the same selection entry.
+        receipt = {"checks": [self.default_summary(candidate_ns_per_op=90)]}
+        with patch.object(performance_gate, "archived_comparisons", return_value=self.trusted_comparison(100.5)):
+            verifier.evaluate_delivery_performance(self.ws, proposal, receipt)
+        self.assertIn("error", receipt)
+        outcome = receipt["performance_selection"]
+        self.assertEqual((outcome["status"], outcome["workloads"][0]["status"]), ("fail", "fail"))
+        issue, = outcome["issues"]
+        self.assertEqual((issue["status"], issue["variant"], issue["faster_variants"]),
+                         ("fail", self.optimized, [self.baseline]))
+
     def test_candidate_measurement_uses_archived_differential_and_scope(self):
         scope, policy_ref = self.artifacts()
         policy = performance_gate.sealed_policy(self.ws, scope, policy_ref)
@@ -289,7 +305,7 @@ class PerformanceGateTest(unittest.TestCase):
         }
         timing = {"measurements": [{"benchmark": "BenchmarkCopy/local", "entry": "copyLocal",
                                    "conditions": self.conditions, "baseline_ns_per_op": 100,
-                                   "candidate_ns_per_op": 75, "significant": True}]}
+                                   "candidate_ns_per_op": 99.5, "significant": True}]}
         with patch.object(verifier, "read_entry_receipt", return_value=(measurement, None)), \
                 patch.object(verifier, "entry_spec", return_value=spec), \
                 patch.object(verifier, "checked_same_entry") as checked, \
@@ -314,6 +330,61 @@ class PerformanceGateTest(unittest.TestCase):
             spec["workloads"][0]["modes"]["baseline"]["route"] = "go"
             spec["workloads"][0]["input"] = dict(self.fixture, sha256="9" * 64)
             with self.assertRaisesRegex(WorkspaceError, "outside the confirmed scope or archive"):
+                performance_gate.archived_comparisons(self.ws, proposal, policy)
+
+    def test_mixed_workloads_may_share_a_fallback_but_only_real_ab_counts(self):
+        short_input = self.save("short-input.json", "x")
+        archive = self.replay(validation_inputs=[{"archived": item} for item in (self.fixture, short_input)])
+        _, policy_ref = self.artifacts()
+        policy = read_json(self.root / policy_ref["path"])
+        long_rule = policy["workloads"][0]
+        short_rule = dict(long_rule, id="short", input_sha256=short_input["sha256"], work_per_op=1,
+                          benchmark="BenchmarkCopy/short",
+                          role="boundary", critical=False, eligible_variants=[self.baseline])
+        policy["workloads"].append(short_rule)
+        scalar = {"variant": self.baseline, "route": "go", "value": "off", "test": "TestCopyOff"}
+        vector = {"variant": self.optimized, "route": "sve", "value": "on", "test": "TestCopyOn"}
+        long = {"id": long_rule["id"], "input": self.fixture, "conditions": self.conditions,
+                "unit": long_rule["unit"], "work_per_op": long_rule["work_per_op"],
+                "selector": "^BenchmarkCopy$/^local$", "benchmark": long_rule["benchmark"],
+                "modes": {"baseline": scalar, "candidate": vector}}
+        fallback = {"baseline": scalar, "candidate": dict(scalar, value="on")}
+        short = dict(long, id="short", input=short_input, modes=fallback, selector="^BenchmarkCopy$/^short$",
+                     benchmark=short_rule["benchmark"], work_per_op=short_rule["work_per_op"])
+        spec = {"schema_version": 1, "function_id": "copy", "candidate_id": "copy", "revision": 2,
+                "entry": long_rule["entry"], "result_tree": self.tree, "check_id": "selection",
+                "switch_env": "COPY_MODE", "comparison": {"purpose": "selection"},
+                "differential_tests": ["TestOracle"], "workloads": [long, short]}
+        receipt = {"spec": self.save("mixed-spec.json", spec), "host": HOST, "go_sha256": "a" * 64,
+                   "sampling": {"benchtime": "100ms"}}
+        measure = self.save("candidate-measurement.json", {"fixture": True})
+        proposal = {"performance_comparisons": [{"replay": archive, "receipt": measure}]}
+        timing = {"entry": long_rule["entry"], "conditions": self.conditions, "benchmark": long["benchmark"],
+                  "baseline_ns_per_op": 100, "candidate_ns_per_op": 99.5, "significant": True}
+        short_timing = dict(timing, benchmark=short["benchmark"], candidate_ns_per_op=100)
+        with patch.object(verifier, "read_entry_receipt", return_value=({"same_entry": receipt}, None)), \
+                patch.object(verifier, "checked_same_entry"), \
+                patch.object(verifier, "performance_summary", return_value={"measurements": [timing, short_timing]}):
+            rows, observed, _ = performance_gate.archived_comparisons(self.ws, proposal, policy)
+            self.assertEqual([row["workload"] for row in rows], [long["id"]])
+            self.assertEqual(observed, {self.baseline, self.optimized})
+            short_rule["eligible_variants"].append(self.optimized)
+            verdict = performance_gate.evaluate_policy(policy, rows, [])
+            self.assertTrue(any(issue["workload"] == "short" and issue["code"] == "missing_comparison"
+                                and issue["variant"] == self.optimized for issue in verdict["issues"]))
+
+            short["input"] = self.fixture  # Both inputs are archived, but only one belongs to the short workload.
+            receipt["spec"] = self.save("wrong-input.json", spec)
+            with self.assertRaises(WorkspaceError):
+                performance_gate.archived_comparisons(self.ws, proposal, policy)
+            short["input"] = short_input
+            short["modes"] = {key: dict(value, variant="unregistered", route="neon") for key, value in fallback.items()}
+            receipt["spec"] = self.save("ineligible-fallback.json", spec)
+            with self.assertRaises(WorkspaceError):
+                performance_gate.archived_comparisons(self.ws, proposal, policy)
+            long["modes"] = short["modes"] = fallback
+            receipt["spec"] = self.save("fallback-only.json", spec)
+            with self.assertRaises(WorkspaceError):
                 performance_gate.archived_comparisons(self.ws, proposal, policy)
 
     def emit_default_artifacts(self, directory, binary, specification, go):
@@ -348,10 +419,10 @@ class PerformanceGateTest(unittest.TestCase):
                               "workloads": [{"id": work["id"], "activation": "activate.jsonl", "rounds": rounds}]},
         })
 
-    def test_prepare_verify_publish_recomputes_policy_and_preserves_partial(self):
-        workload = dict(self.scope_workload, baseline_kind="absolute")
+    def test_prepare_verify_publish_rechecks_small_unrealized_gain(self):
+        workload = dict(self.scope_workload, baseline_kind="absolute", critical=False)
         del workload["default_baseline"]
-        scope, policy = self.artifacts(workload=workload, optimized=False)
+        scope, policy = self.artifacts(workload=workload)
         plan = {"schema_version": 1, "performance_scope": scope}
         plan_ref = self.save("active-plan.json", plan)
         (self.repo / "entry.go").write_text("package fixture\n\nfunc Copy() {}\n", encoding="utf-8")
@@ -359,8 +430,12 @@ class PerformanceGateTest(unittest.TestCase):
         result_tree = self.ws.git("write-tree")
         change = self.root / "common.patch"
         change.write_bytes(self.ws.git_bytes("diff", "--full-index", self.tree, result_tree))
+        saved_measurement = self.save("candidate-measurement.json", {"fixture": True})
         selection = self.save("selection.json", {
-            "schema_version": 1, "base_commit": self.base, "candidates": [], "excluded": [],
+            "schema_version": 1, "base_commit": self.base, "candidates": [], "excluded": [{
+                "candidate_id": "copy", "revision": 2, "status": "tested_not_selected",
+                "reason": "Retained existing route", "evidence": saved_measurement}],
+            "performance_comparisons": [{"replay": self.replay(), "receipt": saved_measurement}],
             "common": [{"id": "copy-api", "parent_tree": self.tree, "result_tree": result_tree,
                         "patch": ref(self.ws, change)}],
             "paths": ["entry.go"], "required_checks": [*self.builds, self.check], "performance_policy": policy,
@@ -405,8 +480,11 @@ class PerformanceGateTest(unittest.TestCase):
                 log.write_text("synthetic build fixture\n", encoding="utf-8")
             return 0
 
+        comparisons, variants, _ = self.trusted_comparison()
+        archived = (comparisons, variants, {"document": (HOST, go["sha256"], "100ms")})
         with patch.object(patch_gate, "active_plan", return_value=(plan_ref, plan)), \
                 patch.object(patch_gate.resources, "delivery_resources", return_value=resources), \
+                patch.object(performance_gate, "archived_comparisons", return_value=archived), \
                 patch.object(verifier.platform, "machine", return_value="aarch64"), \
                 patch.object(verifier, "run_command", side_effect=synthetic_command):
             prepared = patch_gate.prepare(self.ws, SimpleNamespace(selection=selection["path"], output="build/final"))
@@ -415,7 +493,7 @@ class PerformanceGateTest(unittest.TestCase):
             self.assertEqual(result["status"], "pass", result)
             verdict = result["performance_selection"]
             self.assertEqual(verdict["status"], "partial")
-            self.assertEqual(verdict["issues"][0]["code"], "missing_critical_baseline")
+            self.assertEqual(verdict["issues"][0]["code"], "mandatory_route_not_deployed")
             published = patch_gate.publish(self.ws, SimpleNamespace(proposal=proposal, verification="verification.json"))
             self.assertEqual(published["status"], "published")
             self.assertEqual(published["result_tree"], result_tree)
@@ -423,11 +501,12 @@ class PerformanceGateTest(unittest.TestCase):
             self.assertEqual(published["completion"], "partial")
             self.assertEqual(published["performance_selection"], verdict)
 
-            altered = deepcopy(result)
-            altered["performance_selection"]["status"] = "pass"
-            forged = self.save("tampered-verification.json", altered)
+            prior = deepcopy(result)
+            prior["performance_selection"] = {"status": "pass", "issues": [], "workloads": [{
+                **verdict["workloads"][0], "status": "pass", "required_routes": [], "issues": []}]}
+            old_verification = self.save("prior-policy-verification.json", prior)
             with self.assertRaisesRegex(WorkspaceError, "Performance selection did not pass revalidation"):
-                patch_gate.publish(self.ws, SimpleNamespace(proposal=proposal, verification=forged["path"]))
+                patch_gate.publish(self.ws, SimpleNamespace(proposal=proposal, verification=old_verification["path"]))
 
 
 if __name__ == "__main__":

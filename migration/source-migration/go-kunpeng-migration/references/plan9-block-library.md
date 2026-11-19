@@ -86,8 +86,6 @@ python3 "$SKILL_DIR/scripts/plan9_blocks.py" compose \
   --phase 4 --route plan9 --package "$PACKAGE" --function "$FUNCTION" \
   --go "$PROJECT_GO" --go-version "$PROJECT_GO_VERSION" \
   --build-cwd "$PACKAGE_DIR" --encoding auto \
-  --scope 'example/module:lz77' \
-  --decisions "$WORK_DIR/reports/plan9_decisions.json" \
   --encoder "$ENCODER" --encoder-kind clang \
   --cache-dir "$WORK_DIR/build/plan9-encoding-cache" \
   --output "$WORK_DIR/build/lz77-candidate"
@@ -101,7 +99,7 @@ python3 "$SKILL_DIR/scripts/plan9_blocks.py" compose \
 
 从区域候选交接生成时，使用 `candidate --source-function ID --region REGION --template-id TEMPLATE` 绑定选中的模板，并传入该包的同一组构建参数。省略 `--template-id` 时，区域必须只有一个符合条件的 SVE 模板。
 
-参数化的 SVE 指令若没有固定参考机器码，需要使用已准备的可信编码器生成独立参考，再与项目 Go 汇编器输出核对。工具准备沿用阶段 3 直接决定或统一委托。确认项目汇编器缺少所需形式时，WORD 使用匹配当前 scope 的第三阶段授权。迁移委托内新 scope 或编码器由代理自动选择、记录并派生精确授权，沿用[模板库授权接口](plan9-template-library.md#阶段-3-授权接口)，不因无逐项确认而跳过。明确禁止或真实范围/资源缺口按[无人值守规则](../SKILL.md#35-无人值守执行)处理。配置错误、映射缺口和编码不一致应先定位解决。
+参数化的 SVE 指令缺少固定参考机器码时，用可信编码器生成独立参考，与项目 Go 汇编器输出核对。目标机支持 SVE、锁定的汇编器已实测拒绝候选所需形式时，按 [SVE 编码选择](plan9-template-library.md#sve-编码选择) 自动生成 WORD。真实配置错误、映射缺口或编码不一致需要先解决。
 
 生成清单保存源文件、模板和语料摘要，关联实例 ID、参数、条件依据、已发出的代码范围及摘要、编码模式和候选状态。迁移归档通过实例及源行和目标位置核对实际代码，指令映射另外记录语料 ID 和可执行规则 ID。接入项目时复用原接口与命名，分别核对 `_amd64`、`_arm64` 及旧 Go 支持的构建约束。
 

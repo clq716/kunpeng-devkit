@@ -26,15 +26,15 @@
 ```yaml
 - id: env_go_version
   category: 环境检测
-  question: "项目实际使用指定发行方 Go 1.16.15，当前机器仅有 Go 1.21.5；保持项目版本，如何准备？"
+  question: "go.mod 声明 Go 1.23.4，已检查的本机 SDK 最高为 Go 1.22.9。是否下载 Go 1.23.4？"
   options:
     - id: install_required
-      label: "独立准备项目指定发行方 Go 1.16.15"
+      label: "在工作目录下载并准备 Go 1.23.4"
     - id: provide_path
-      label: "提供同版本工具链已有路径"
+      label: "提供其他已安装的兼容 Go 路径"
     - id: abort
       label: "中止"
-  context: "项目构建记录锁定 Go 1.16.15 及发行方；当前仅有另一版本。不得升级/降级项目，也不覆盖系统 Go。"
+  context: "本机选择器返回 download_required。项目模块声明保留原样，已安装的 SDK 均低于要求。"
 ```
 
 ```yaml

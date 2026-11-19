@@ -16,6 +16,7 @@ import tempfile
 from plan9_region_scope import (
     direct_symbol_index, function_scope, incomplete_namespaces, resolve_symbol, strongly_connected_components,
 )
+from plan9_text_scope import build_proof, private_text_proof
 from plan9_scan import load_routes, source_kind, validate_scan as validate_routed_scan
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
 
@@ -23,6 +24,7 @@ from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_fi
 ARCHITECTURES = {"amd64", "arm64"}
 DEPENDENCIES = {"stable", "requires", "together", "unknown"}
 CALL_EDGES = {"call", "tail_call"}
+TEXT_EDGES = CALL_EDGES | {"jump", "taken", "dispatch", "callback"}
 TASK_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 PLAN_PATH = Path("asm_graph/task-plan.json")
 ACTIVE_PLAN_PATH = Path("asm_graph/task-plan-active.json")
@@ -181,6 +183,50 @@ def call_metadata(functions, dependencies):
     return {"recursion_groups": groups, "unresolved_calls": unresolved}
 
 
+def text_exclusions(rows, functions, dependencies, context, read_source, *, freeze=False):
+    """Only negative evidence can remove a TEXT from the conservative migration inventory."""
+    result, sources = {}, {}
+    for name, item in index(rows, "unreachable TEXT", "function").items():
+        if name not in functions or item.get("kind") not in {"build_constraint", "closed_dispatch"}:
+            raise WorkspaceError(f"Unknown function or reachability proof for {name}")
+        reason = require_text(item.get("reason"), f"unreachable TEXT proof for {name}")
+        locations = entries(item.get("sources"), "reachability proof source")
+        if not locations:
+            raise WorkspaceError(f"Identify the source lines proving {name} unreachable")
+        proof = []
+        for location in locations:
+            file = relative_file(location.get("file"))
+            if file not in sources:
+                data = read_source(file).replace(b"\r\n", b"\n")
+                lines = data.decode("utf-8")
+                sources[file] = (hashlib.sha256(data).hexdigest(), len(lines.splitlines()), lines)
+            digest, count, _ = sources[file]
+            line = location.get("line")
+            if type(line) is not int or not 1 <= line <= count:
+                raise WorkspaceError(f"Unreachable TEXT proof has an invalid source line: {file}")
+            if location.get("sha256", digest if freeze else None) != digest:
+                raise WorkspaceError(f"Stale reachability proof for {name}: {file}")
+            proof.append({"file": file, "line": line, "sha256": digest})
+        target = functions[name]
+        cited = {row["line"] for row in proof if row["file"] == target["file"]}
+        if cited:
+            source = sources[target["file"]][2]
+            supported = (build_proof(source, target, context) if item["kind"] == "build_constraint"
+                         else private_text_proof(source, target))
+        if not cited or not cited.intersection(supported):
+            raise WorkspaceError(f"Source does not prove {item['kind']} for {name}; keep this TEXT scheduled")
+        if functions[name].get("sve_regions"):
+            raise WorkspaceError(f"Keep the function with detected SVE regions scheduled: {name}")
+        result[name] = {"function": name, "reason": reason, "kind": item["kind"], "sources": proof}
+    # Only source-executable edges constrain reachability. A shared state/layout
+    # scheduling dependency alone does not call a function.
+    for edge in dependencies:
+        if (edge.get("from") not in result and edge.get("to") in result
+                and edge.get("edge_kind") in TEXT_EDGES):
+            raise WorkspaceError(f"Reachable TEXT edge {edge['id']} contradicts exclusion of {edge['to']}")
+    return result
+
+
 def declared_source_region(item, function_id, instruction_lines):
     if item.get("function_id") != function_id:
         raise WorkspaceError("SVE discovery must identify its source function")
@@ -261,6 +307,9 @@ def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
               "cfg_gap": hints.get("cfg_gap"), "build_context": context, "functions": functions,
               "groups": list(groups.values()), "dependencies": dependencies,
               **call_metadata(known, dependency_index)}
+    unreachable = text_exclusions(hints.get("unreachable_texts", []), known, dependencies, context,
+                                  lambda file: within(project, file).read_bytes(), freeze=True)
+    result["unreachable_texts"] = list(unreachable.values())
     if source_routes is not None:
         result["source_routes"] = source_routes
     path = within(root, output)
@@ -383,6 +432,33 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
         require_text(spec.get("scope_review"), "Stage 4 source review of the changed build context")
     tasks = index(spec.get("tasks"), "task")
     exclusions = index(spec.get("excluded", []), "excluded function", "function")
+    automatic_scope = spec.get("text_scope_policy") == "all_reachable"
+    if "text_scope_policy" in spec and (schema != 2 or not automatic_scope):
+        raise WorkspaceError("Use the all_reachable TEXT scope for routed task plans")
+    if automatic_scope:
+        if handoff.get("cfg"):
+            cfg = read_json(check_artifact(workspace, handoff["cfg"]))
+            for source in cfg["functions"]:
+                if PurePosixPath(source["file"]).is_absolute():
+                    continue  # External packages follow their dependency route.
+                item = functions.get(source["id"])
+                if not item or (item["file"], item["symbol"], item["goarch"]) != (
+                        source["file"], source["name"], source["goarch"]):
+                    raise WorkspaceError(f"Restore the Stage 2 CFG TEXT to the handoff: {source['id']}")
+        reachability = handoff.get("unreachable_texts", [])
+        if reachability and (context["goos"] != static_context["goos"]
+                             or set(context["goarches"]) != set(static_context["goarches"])
+                             or set(context["tags"]) != set(static_context["tags"])
+                             or set(context.get("features", [])) != set(static_context.get("features", []))):
+            raise WorkspaceError("Refresh TEXT reachability evidence for the current build configuration")
+        proven = text_exclusions(reachability, functions, handoff.get("dependencies", []), context,
+                                 lambda file: workspace.git_bytes("cat-file", "blob", f"{base}:{file}"))
+        for member, row in exclusions.items():
+            if functions.get(member, {}).get("sve_regions"):
+                raise WorkspaceError(f"Keep the function with detected SVE regions scheduled: {member}")
+            if row != proven.get(member):
+                raise WorkspaceError(f"Schedule all reachable TEXTs; no matching Stage 2 exclusion evidence for {member}")
+        exclusions = proven
     owners, writes, prerequisites, serial = {}, {}, {}, set()
     for key, task in tasks.items():
         if not TASK_ID.fullmatch(key):
@@ -410,7 +486,7 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
         if member not in functions:
             raise WorkspaceError(f"Unknown excluded function: {member}")
         require_text(exclusion.get("reason"), "function exclusion reason")
-        if spec.get("full_assembly") and functions[member]["goarch"] == "amd64":
+        if not automatic_scope and spec.get("full_assembly") and functions[member]["goarch"] == "amd64":
             require_text(exclusion.get("decision_id"), f"Stage 3 scope decision for excluded AMD64 function {member}")
     missing = functions.keys() - owners.keys() - exclusions.keys()
     if missing:
@@ -444,6 +520,9 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
         dependency = {**old, **review}
         validate_dependency(dependency, functions)
         reviewed_dependencies[key] = dependency
+        if (automatic_scope and dependency["from"] in owners and dependency.get("to") in exclusions
+                and dependency.get("edge_kind") in TEXT_EDGES):
+            raise WorkspaceError(f"Reachable TEXT edge {key} contradicts exclusion of {dependency['to']}")
         consumer, producer = owners.get(dependency["from"]), owners.get(dependency.get("to"))
         if consumer is None or dependency["kind"] == "stable":
             continue
@@ -463,7 +542,7 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     batches = task_batches(prerequisites, serial)
     inputs = {key: spec[key] for key in ("schema_version", "base_commit", "handoff", "scan", "build_context", "tasks")}
     inputs.update({key: spec[key] for key in ("revision", "parent_plan", "full_assembly",
-                                             "regional_review_version", "first_entry_version", "performance_scope", "baseline") if key in spec})
+                                             "regional_review_version", "first_entry_version", "text_scope_policy", "performance_scope", "baseline") if key in spec})
     inputs.update({"excluded": list(exclusions.values()), "dependency_reviews": list(reviews.values()),
                    "scope_review": spec.get("scope_review")})
     # Older immutable plans rebuild against handoffs predating call metadata.
@@ -510,6 +589,10 @@ def plan_lineage(workspace, reference, plan):
 
 
 def check_full_assembly_revision(previous, current):
+    if current.get("text_scope_policy") == "all_reachable":
+        missing = {item["id"] for item in previous["functions"]} - {item["id"] for item in current["functions"]}
+        if missing:
+            raise WorkspaceError("Retain the TEXT inventory across revisions: " + ", ".join(sorted(missing)))
     if not previous.get("full_assembly"):
         return
     if not current.get("full_assembly"):
@@ -517,7 +600,9 @@ def check_full_assembly_revision(previous, current):
     amd64 = {item["id"] for item in previous["functions"] if item["goarch"] == "amd64"}
     before = {member for task in previous["tasks"] for member in task["functions"]}
     after = {member for task in current["tasks"] for member in task["functions"]}
-    if amd64 & (before - after):
+    evidenced = ({item["function"] for item in current["excluded"]}
+                 if current.get("text_scope_policy") == "all_reachable" else set())
+    if amd64 & (before - after - evidenced):
         raise WorkspaceError("Keep required AMD64 functions scheduled across task plan revisions")
 
 
@@ -581,8 +666,14 @@ def active_plan(workspace, *, required=False):
     return reference, plan
 
 
+def check_current_text_scope(plan):
+    if plan and plan.get("excluded") and plan.get("text_scope_policy") != "all_reachable":
+        raise WorkspaceError("Replan historical TEXT exclusions using verified reachability before new migration work")
+
+
 def require_active_plan(workspace, reference):
-    active, _ = active_plan(workspace, required=True)
+    active, plan = active_plan(workspace, required=True)
+    check_current_text_scope(plan)
     if reference != active:
         raise WorkspaceError("New generation must use the active task plan")
 
@@ -602,7 +693,7 @@ def activate_plan(workspace, spec, output=None, *, require_performance=False):
             raise WorkspaceError("Keep the immutable task plan separate from the repository and its active reference")
         full_assembly = (previous or {}).get("full_assembly", False)
         data = {"full_assembly": full_assembly, **spec, "revision": revision, "parent_plan": active,
-                "regional_review_version": 1, "first_entry_version": 1}
+                "regional_review_version": 1, "first_entry_version": 1, "text_scope_policy": "all_reachable"}
         same_scan = bool(previous and previous["scan"] == spec["scan"])
         value = build_plan(workspace, data, allow_legacy=False, check_current_scan=not same_scan)
         from plan9_resources import declared_sve_regions

@@ -152,6 +152,7 @@ def archived_comparisons(workspace, proposal, policy):
         frozen_inputs = {entry["archived"]["sha256"] for entry in archive["validation_inputs"]}
         rows = performance_summary(summary, evidence)["measurements"]
         variant_id = variant_name(archive["candidate_id"], archive["revision"])
+        compared_candidate = False
         for workload, row in zip(frozen["workloads"], rows):
             expected = by_id.get(workload["id"])
             if expected is None or workload["input"]["sha256"] not in frozen_inputs:
@@ -161,10 +162,17 @@ def archived_comparisons(workspace, proposal, policy):
             if contexts.setdefault(workload["id"], context) != context:
                 raise WorkspaceError("Selection comparisons must use the same native host, Go and duration")
             baseline, candidate = (workload["modes"][mode] for mode in ("baseline", "candidate"))
-            if variant_id not in (baseline["variant"], candidate["variant"]) or any(
-                    (mode["variant"] in expected["scalar_variants"]) != (mode["route"] in SCALAR_ROUTES)
+            if any(mode["variant"] not in expected["eligible_variants"]
+                    or (mode["variant"] in expected["scalar_variants"]) != (mode["route"] in SCALAR_ROUTES)
                     for mode in (baseline, candidate)):
-                raise WorkspaceError("Comparison uses a mislabeled scalar or candidate variant")
+                raise WorkspaceError("Comparison uses a mislabeled scalar or ineligible variant")
+            if baseline["variant"] == candidate["variant"]:
+                # Both settings actually took the same guarded path on this input.
+                # Its activation is verified, but its timing cannot rank two variants.
+                continue
+            if variant_id not in (baseline["variant"], candidate["variant"]):
+                raise WorkspaceError("Comparison did not exercise its archived candidate")
+            compared_candidate = True
             comparisons.append({
                 "workload": workload["id"], "entry": row["entry"], "input_sha256": workload["input"]["sha256"],
                 "conditions": row["conditions"], "baseline_variant": baseline["variant"],
@@ -172,11 +180,17 @@ def archived_comparisons(workspace, proposal, policy):
                 "candidate_ns": row["candidate_ns_per_op"], "significant": row["significant"],
             })
             observed.update((baseline["variant"], candidate["variant"]))
+        if not compared_candidate:
+            raise WorkspaceError("Selection receipt needs a comparison exercising its archived candidate")
     return comparisons, observed, contexts
 
 
 def check_work(measured, result, workload, *, default=False):
     benchmark = workload.get("default_benchmark", workload["benchmark"]) if default else workload["benchmark"]
+    entry = workload.get("default_entry", workload["entry"]) if default else workload["entry"]
+    if (result["entry"] != entry or result["conditions"] != workload["conditions"]
+            or measured["input"]["sha256"] != workload["input_sha256"]):
+        raise WorkspaceError("Performance evidence differs from its sealed workload: " + workload["id"])
     if (result["benchmark"] != benchmark or measured["unit"] != workload["unit"]
             or measured["work_per_op"] != workload["work_per_op"]):
         raise WorkspaceError("Measured workload changed its benchmark name, unit or work per operation")
@@ -240,6 +254,12 @@ def performance_selection(workspace, proposal, checks):
         name = outcome["id"]
         issues = {row["code"] for row in outcome["issues"]}
         eligible = selected & set(workloads[name]["eligible_variants"])
+        if outcome["default"] in eligible:
+            # A partial patch can retain an incumbent while an opportunity is pending.
+            # It cannot introduce a default that already lost a measured comparison.
+            for issue in outcome["issues"]:
+                if issue["code"] == "mandatory_route_not_deployed" and issue["faster_variants"]:
+                    issue["status"] = outcome["status"] = verdict["status"] = "fail"
         if eligible and ("missing_production_default" in issues or (
                 outcome["default"] in eligible and issues & {"missing_critical_baseline", "critical_regression_inconclusive"}
         )):

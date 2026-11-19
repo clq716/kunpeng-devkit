@@ -114,7 +114,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_block_facts.py" \
 
 把 `inspect` 结果及语义文件摘要交给 `plan`。定位检索资源尚未覆盖的源码范围，在 `model_gaps` 记录。按候选分工将这些语义落实到 Go 或 arm64 汇编，保留所有可达路径、状态更新和退出语义。协同方案明确状态的所有者、汇编安全退出点、提交的输入和输出进度、Go 续跑入口及内部 ABI。证据用同代 `resource_use` 对应到实际 Go 或汇编位置。跨 TEXT 的独立诊断可以用 `plan9_blocks.py match --follow-direct`，对已核对的函数重复传入 `--regions`。按函数与区域 ID 汇总区域匹配数及可复用区域数，重叠的优化方案仍沿用同一区域 ID。
 
-对已匹配的首差扫描、索引查表、反向双字节查找、有符号 int32 最大值或可打印 ASCII 校验，用 `candidate` 生成独立的 Linux/arm64 辅助函数。传入已确认的目标特性、锁定的 Go、已核对的区域和实际项目汇编参数。需要 WORD 时沿用阶段 3 的授权和编码器：
+对已匹配的首差扫描、索引查表、反向双字节查找、有符号 int32 最大值或可打印 ASCII 校验，用 `candidate` 生成独立的 Linux/arm64 辅助函数。传入已确认的目标特性、锁定的 Go、已核对的区域和实际项目汇编参数。锁定的汇编器缺少所需助记符时自动切换到 WORD，已有明确限制随资源计划传递。
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" candidate \
@@ -122,7 +122,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" candidate \
   --regions "$REGION_RECORD" --region "$REGION_ID" --template-id "$TEMPLATE_ID" \
   --feature sve --encoding auto \
   --package "$PACKAGE" --function "$HELPER" --go "$PROJECT_GO" --go-version "$PROJECT_GO_VERSION" \
-  --build-cwd "$PACKAGE_DIR" --scope "$WORD_SCOPE" --decisions "$DECISIONS" \
+  --build-cwd "$PACKAGE_DIR" \
   --encoder "$ENCODER" --resource-plan "$RESOURCE_PLAN" --output "$WORK_DIR/build/$CANDIDATE_ID"
 ```
 

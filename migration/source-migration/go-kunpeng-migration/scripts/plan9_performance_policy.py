@@ -9,7 +9,6 @@ from plan9_workspace import WorkspaceError
 ROLES = {"representative", "boundary", "diagnostic"}
 BASELINES = {"original_arm64", "arm64_scalar", "absolute"}
 EXCEPTIONS = {"mandatory_selection", "critical_regression"}
-THRESHOLD = Decimal("0.20")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -185,35 +184,71 @@ def _status(issues):
     return "partial" if issues else "pass"
 
 
-def _entry_selection(workload, comparisons):
+def _contenders(workload, comparisons):
+    # Only order variants within the same A/B. Independent runs can have
+    # different timings even when they share a scalar baseline.
+    faster = {variant: set() for variant in workload["eligible_variants"]}
+    slower = {variant: set() for variant in faster}
+    for pair in comparisons.values():
+        times = pair["times"]
+        first, second = sorted(times, key=times.get)
+        if pair["significant"] and times[first] < times[second]:
+            faster[second].add(first)
+            slower[first].add(second)
+    finalists = [variant for variant, winners in faster.items() if not winners]
+    covered = set(finalists)
+    pending = finalists.copy()
+    while pending:
+        eliminated = slower[pending.pop()] - covered
+        covered.update(eliminated)
+        pending.extend(eliminated)
+    # A cycle among eliminated routes cannot change the best route. An
+    # unreachable group, however, has no consistent winner.
+    return faster, finalists, faster.keys() - covered
+
+
+def _entry_selection(workload, comparisons, default, exceptions):
     name = workload["id"]
     best = workload["best_scalar"]
     peers = set(workload["scalar_variants"]) - {best}
-    issues, required = [], []
-    scalar_resolved = True
+    issues = []
     for variant in workload["eligible_variants"]:
         if variant == best:
             continue
         comparison = comparisons.get(frozenset((best, variant)))
         if comparison is None:
-            if variant in peers:
-                scalar_resolved = False
             if variant in peers or workload["role"] != "diagnostic":
                 issues.append(_issue(name, "missing_comparison", "partial",
                                      best_scalar=best, variant=variant))
             continue
         times = comparison["times"]
         if variant in peers and comparison["significant"] and times[variant] < times[best]:
-            scalar_resolved = False
             issues.append(_issue(name, "inferior_scalar_baseline", "fail",
                                  best_scalar=best, faster_scalar=variant))
-        if (workload["role"] == "representative" and comparison["significant"]
-                and times[best] - times[variant] > THRESHOLD * times[best]):
-            required.append(variant)
-    return issues, required if scalar_resolved else []
+    if workload["role"] != "representative" or _status(issues) == "fail":
+        return issues, []
+
+    faster, finalists, unresolved = _contenders(workload, comparisons)
+    if unresolved:
+        issues.append(_issue(name, "conflicting_comparisons", "partial", unresolved_variants=sorted(unresolved)))
+    required = [] if issues else finalists
+    # Every other route has already lost. Compare only contenders for the
+    # actual default, without asking for a round robin among all variants.
+    selected = default if default in finalists else next(iter(required), None)
+    for other in required:
+        if other != selected and frozenset((selected, other)) not in comparisons:
+            issues.append(_issue(name, "missing_finalist_comparison", "partial",
+                                 variant=selected, alternative=other))
+    beaten_by = faster.get(default, set()) - unresolved
+    if beaten_by:
+        exception = exceptions.get((name, "mandatory_selection"))
+        details = {"exception": exception} if exception else {}
+        issues.append(_issue(name, "mandatory_route_not_deployed", "partial", variant=default,
+                             faster_variants=sorted(beaten_by), required_routes=required, **details))
+    return issues, required
 
 
-def _production_selection(workload, measured, required, comparisons, exceptions):
+def _production_selection(workload, measured):
     name = workload["id"]
     if measured is None:
         return (None, [_issue(name, "missing_production_default", "partial", check_id=workload["default_check"])]
@@ -230,17 +265,6 @@ def _production_selection(workload, measured, required, comparisons, exceptions)
             issues.append(_issue(name, code, "fail" if significant else "partial",
                                  variant=variant, baseline_ns=str(baseline), candidate_ns=str(candidate),
                                  max_regression=str(limit)))
-    if required and variant not in required:
-        exception = exceptions.get((name, "mandatory_selection"))
-        details = {"exception": exception} if exception else {}
-        issues.append(_issue(name, "mandatory_route_not_deployed", "partial",
-                             variant=variant, required_routes=required, **details))
-    if variant in required:
-        for alternative in required:
-            pair = comparisons.get(frozenset((variant, alternative)))
-            if pair and pair["significant"] and pair["times"][alternative] < pair["times"][variant]:
-                issues.append(_issue(name, "faster_mandatory_route_not_deployed", "partial",
-                                     variant=variant, faster_variant=alternative))
     return variant, issues
 
 
@@ -252,10 +276,9 @@ def evaluate_policy(policy, comparisons, defaults):
     entry_data, default_data = _comparisons(comparisons, workloads), _defaults(defaults, workloads)
     report, issues = [], []
     for name, workload in workloads.items():
-        row_issues, required = _entry_selection(workload, entry_data[name])
-        default, default_issues = _production_selection(
-            workload, default_data.get(name), required, entry_data[name], exceptions)
-        row_issues.extend(default_issues)
+        default, row_issues = _production_selection(workload, default_data.get(name))
+        entry_issues, required = _entry_selection(workload, entry_data[name], default, exceptions)
+        row_issues.extend(entry_issues)
         issues.extend(row_issues)
         report.append({"id": name, "status": _status(row_issues), "default": default,
                        "critical": workload["critical"], "best_scalar": workload["best_scalar"],

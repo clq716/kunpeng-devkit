@@ -277,15 +277,20 @@ def capture_generator(workspace, directory, spec, mode, context):
                 raise WorkspaceError(f"Composition {role} host differs from the generator manifest")
             inputs["hosts"].append(archive_file(workspace, host, recipe_folder / relative))
     mode_used, dialect, encoder = encoding_evidence(manifest)
-    if "--decisions" in paths:
-        decisions = workspace.path(paths["--decisions"])
-        if mode_used == "word":
-            authorization = templates.word_authorization(decisions, args.scope)
-            if authorization["sha256"] != manifest["word_authorization"]["sha256"]:
-                raise WorkspaceError("WORD authorization differs from the generation manifest")
+    decisions = workspace.path(paths["--decisions"]) if "--decisions" in paths else None
+    if mode_used == "word":
+        saved = manifest.get("word_authorization") or {}
+        if decisions is None and saved.get("sha256") and manifest.get("resource_plan"):
+            decisions = workspace.path("reports/plan9_decisions.json")
+        try:
+            checked = templates.word_policy(decisions, args, manifest["encoding"].get("probe") or {})
+        except templates.Plan9Error as exc:
+            raise WorkspaceError("Invalid WORD generation evidence: " + str(exc)) from exc
+        # File locations can change when the decision is archived; its bytes and scope must match.
+        if {k: v for k, v in checked.items() if k != "path"} != {k: v for k, v in saved.items() if k != "path"}:
+            raise WorkspaceError("WORD policy differs from the generation manifest")
+    if decisions is not None:
         inputs["--decisions"] = archive_file(workspace, decisions, directory / "plan9_decisions.json")
-    elif mode_used == "word":
-        raise WorkspaceError("WORD generation requires the recorded authorization file")
     requested_encoder = spec.get("encoder")
     if encoder and requested_encoder and Path(requested_encoder).resolve() != Path(encoder["path"]).resolve():
         raise WorkspaceError("Requested encoder differs from the generation manifest")
