@@ -3,11 +3,13 @@
 from plan9_workspace import WorkspaceError, read_json, ref, verify_ref
 
 
-def opportunities(function):
-    """Reuse the Stage 4 representatives and keep their host prerequisites."""
+def automatic_opportunities(function):
     analysis = function.get("automatic_regions") or {}
     for item in analysis.get("stage4_handoff", {}).get("functions", []):
         if item["function_id"] != function["id"]:
+            continue
+        if "sve_execution" in item:
+            yield from item["sve_execution"]
             continue
         for group in item["sve_candidates"]:
             representative = group["representative_region_id"]
@@ -22,8 +24,27 @@ def regional_key(item):
     return item["region_id"], item.get("template_id")
 
 
+def opportunities(function):
+    """Collect each source path, including semantic detections without a template."""
+    rows = {regional_key(item): item for item in automatic_opportunities(function)}
+    declarations = sorted(function.get("sve_regions", []), key=lambda item: not bool(item.get("template_id")))
+    for item in declarations:
+        region, template = regional_key(item)
+        prerequisites = item.get("prerequisites", [])
+        if "project_go_version_too_old" in prerequisites or "missing_target_features" in prerequisites:
+            template = None
+        if not template and any(key[0] == region for key in rows):
+            continue
+        action = "review_host_and_generate" if template else "model_generate"
+        rows.setdefault((region, template), {"generation_route": "compose", "next_action": action, **item,
+                                             "function_id": function["id"], "isa": "sve", "template_id": template})
+        if template:
+            rows.pop((region, None), None)
+    yield from rows.values()
+
+
 def checked_inspection(workspace, reference, active, plan, lineage):
-    from plan9_resources import catalog_identity
+    from plan9_resources import catalog_identity, declared_sve_regions
     from plan9_tasks import task_contract
 
     contents = read_json(verify_ref(workspace, reference))
@@ -43,7 +64,14 @@ def checked_inspection(workspace, reference, active, plan, lineage):
         prior = read_json(verify_ref(workspace, original))
         if task_contract(workspace, prior, task_id) != task_contract(workspace, plan, task_id):
             raise WorkspaceError("Refresh the regional inspection after changing the task contract")
-    return {item["id"]: item for item in contents["functions"]}
+    sources = {item["id"]: item for item in plan["functions"]}
+    result = {}
+    for item in contents["functions"]:
+        name = item["id"]
+        known = declared_sve_regions(workspace, plan["base_commit"], sources[name])
+        regions = {regional_key(entry): entry for entry in [*item.get("sve_regions", []), *known]}
+        result[name] = {**item, "sve_regions": list(regions.values())}
+    return result
 
 
 def worklist(workspace, path):
@@ -78,7 +106,9 @@ def check_plan(spec, functions, generation, observations):
     observation = observations[function]
     auto = list(opportunities(observation))
     reviewed = {item["region_id"] for item in (observation.get("match") or {}).get("regions", [])}
-    if regional_key(region) not in {regional_key(item) for item in auto} and region_id not in reviewed:
+    detected = {regional_key(item) for item in auto}
+    model_alternative = not template and generation["mode"] == "compose" and any(key[0] == region_id for key in detected)
+    if regional_key(region) not in detected and region_id not in reviewed and not model_alternative:
         raise WorkspaceError("A regional SVE plan needs its exact automatic representative or a reviewed region")
     mode = generation["mode"]
     if mode == "instantiate":
@@ -136,7 +166,7 @@ def outcome(workspace, region, archive, row, excluded, coverage):
 
 def delivery_review(workspace, selection, active, plan, lineage, scope, candidate_rows, coverage):
     """Reconcile planned opportunities separately from final source coverage."""
-    from plan9_resources import require_reason
+    from plan9_resources import declared_sve_regions, require_reason
 
     reviews = selection.get("vector_reviews", [])
     if not isinstance(reviews, list):
@@ -155,14 +185,17 @@ def delivery_review(workspace, selection, active, plan, lineage, scope, candidat
         supplied[function] = (review, inspected[key][function])
 
     report = []
+    sources = {item["id"]: item for item in plan["functions"]}
     for function in sorted(scope):
         if function not in supplied:
-            if plan.get("regional_review_version") == 1:
+            if (plan.get("regional_review_version") or declared_sve_regions(workspace, plan["base_commit"], sources[function])
+                    or any(row["function_id"] == function for _, _, row, _ in candidate_rows.values())):
                 report.append({"function_id": function, "status": "review_missing", "next_stage": 4,
                                "reason": "缺少该函数的局部 SVE 复查记录"})
             continue
         review, observation = supplied[function]
-        required = {regional_key(item) for item in opportunities(observation)}
+        found = {regional_key(item): item for item in opportunities(observation)}
+        required = set(found)
         required.update(regional_key(resource["regional_sve"]) for resource, _, row, _ in candidate_rows.values()
                         if row["function_id"] == function)
         decisions = {}
@@ -171,6 +204,12 @@ def delivery_review(workspace, selection, active, plan, lineage, scope, candidat
             if not isinstance(key[0], str) or not key[0].strip() or key in decisions:
                 raise WorkspaceError("Regional dispositions must use distinct region and template identities")
             decisions[key] = item
+        # A model implementation can replace a catalog variant of the same source path.
+        # Its archive and real-entry measurement below still have to name that exact region.
+        for region_id, template in list(required):
+            alternate = decisions.get((region_id, None), {})
+            if template and (region_id, template) not in decisions and "candidate_id" in alternate:
+                required.discard((region_id, template))
         if not decisions and not required:
             require_reason(review)
             report.append({"function_id": function, "status": "reviewed", "reason": review["reason"],
@@ -181,9 +220,13 @@ def delivery_review(workspace, selection, active, plan, lineage, scope, candidat
             item = decisions.get(key)
             if item is None:
                 report.append({**identity, "status": "not_generated", "next_stage": 4,
-                               "reason": "已发现可复用的局部 SVE 区域，等待独立探测和生成"})
+                               "next_action": found.get(key, {}).get("next_action", "probe_and_generate"),
+                               "reason": "已发现局部 SVE 路径，需生成并验证该区域的候选"})
                 continue
             if item.get("status") == "not_applicable":
+                if any(region_id == key[0] for region_id, _ in required | found.keys()):
+                    raise WorkspaceError(f"Detected SVE path {function} / {key[0]} requires generation and testing. "
+                                         "Return to Stage 4 or 5 with the recorded attempt.")
                 require_reason(item)
                 evidence = verify_ref(workspace, item["evidence"])
                 if not evidence.stat().st_size:

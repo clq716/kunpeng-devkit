@@ -94,6 +94,10 @@ _GO_OPENEULER_UNAVAILABLE = {
 _GPR = r"(?:[0-9]|1[0-7]|19|2[0-6])"
 _ZREG = r"(?:[0-9]|[12][0-9]|3[01])"
 _PREG = r"[0-7]"
+_TBL_ONE = (
+    rf"tbl z(?P<out>{_ZREG})\.(?P<kind>[bhsd]),\s*"
+    rf"\{{\s*z(?P<table>{_ZREG})\.(?P=kind)\s*\}},\s*z(?P<indices>{_ZREG})\.(?P=kind)"
+)
 _UMAXV_WORD = rf"umaxv s(?P<out>{_ZREG}),\s*p(?P<p>{_PREG}),\s*z(?P<z>{_ZREG})\.s"
 _SMAXV_WORD = rf"smaxv s(?P<out>{_ZREG}),\s*p(?P<p>{_PREG}),\s*z(?P<z>{_ZREG})\.s"
 _LD1W_GATHER = (
@@ -313,6 +317,12 @@ def lower_sve(instruction, dialect):
     A None reference word requests independent encoding after parameter binding.
     """
     key = " ".join(instruction.lower().split())
+    if dialect in DIALECTS and (match := re.fullmatch(_TBL_ONE, key)):
+        kind = match["kind"].upper()
+        out, table, indices = (match[name] for name in ("out", "table", "indices"))
+        # Go's arm64sveenc.s gives the table-list form. The probe checks the
+        # actual dialect's result against the independently encoded row.
+        return f"ZTBL Z{indices}.{kind}, [Z{table}.{kind}], Z{out}.{kind}", key, None
     if dialect == "go-openeuler":
         if key in _GO_OPENEULER_DIRECT:
             plan9, word = _GO_OPENEULER_DIRECT[key]

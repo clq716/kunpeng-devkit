@@ -18,13 +18,13 @@ python3 -B "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$
 - `inspect` 输入包含 `schema_version: 1`、生效的 `task_plan` 摘要引用、`task_id`、`parent_tree`、`go_version`、实际 `features` 和 `functions`。每个函数有任务中的 `id`、整函数语义 `query` 或 Go `signature`，以及可选的 `abi`、已审核 `semantics` 摘要引用和 `region_queries`。有 CFG 时自动核对支持的局部内核，结果保存在 `automatic_regions`。CFG 缺失时提供 `cfg_gap` 和基于源码的区域查询。输出保存可达范围、区域发现、基本块事实、模板查询、按实际 amd64 助记符展开的语料及父链、满足明确操作数形式的可执行规则及耗时。已有 arm64 函数直接检索语义区域与 ISA。补充区域记录后提供 `reuse` 指向上一次 `inspection` 的路径和摘要，同一源码、CFG、构建配置、工具链、ISA 和资源版本时复用已有提取与查询，只重算发生变化的区域匹配。
 - 局部候选的 `inspect` 填实际 ARM64 包的仓库相对 `build_cwd` 和逐项生效的 `asmflags` 数组。目标特性已确认时写入任务计划的 `build_context.features`，同一任务的检索使用这组特性。生成与归档核对包目录、有效汇编设置和实际探针证据。
 - `plan` 输入包含 `inspection` 摘要引用、`candidate_id`、`revision`、`functions`、`generation`、`differential_tests` 和固定 `inputs` 摘要引用。每个函数用 `id` 关联检索，填写 `resources.templates`、`resources.blocks`、`resources.mappings` 和 `model_gaps`。按[资源术语](../source-migration-scan/references/plan9-corpus-integration.md#资源术语)区分三类资源。条目填写 `status`、`reason`，采用或参考时填写检索得到的 `id`。采用整函数模板时，在同一源码的 `semantics` 中固定模板契约。采用代码块模板时，注明 `source_lines` 与已核对的 `region_id`。循环区域关联完整边界和跨迭代状态，按[语义参考](plan9-semantics.md#保存函数与区域契约)登记。指令映射注明源位置与语料 ID，采用时还填写可执行规则 ID `block_id`。语料提供改写方向时记录为 `reference`，补写范围列入 `model_gaps`。对适用的直接指令规则另选算法时，在对应参考条目记录 `alternative`、源位置及依据。模型区域写 `source_lines` 和 `reason`，纯接入任务用 `integration`。局部候选用 `retained` 标出保留原逻辑的 `source_lines` 和 `reason`。宿主仍负责 ABI、状态交接和缺失语义的核对。
-- 局部 SVE 候选在 `plan` 输入增加 `regional_sve: {function_id, region_id, template_id, entry}`。`function_id` 和 `region_id` 绑定源函数及已审阅的区域，`entry` 填实际比较的业务入口。自动匹配的代表区域使用交接的 `template_id`，人工区域可在无对应模板时省略该字段。
+- 局部 SVE 候选在 `plan` 输入增加 `regional_sve: {function_id, region_id, template_id, entry}`。`function_id` 和 `region_id` 绑定源函数及已审阅的区域，`entry` 填实际比较的业务入口。采用模板时填写交接的 `template_id`。模板不适用时保留同一源区域 ID，省略模板 ID。
 - `generation.mode` 为 `instantiate`、`compose`、`candidate` 或 `patch`。工具生成指定 `package` 和 `function`。实例化填写 `template_id`，组合填写按配方实例顺序排列的 `blocks`，辅助函数生成还填写 `source_function` 与 `region`，相应代码块条目填写 `region_id`。将返回 `resource_plan` 的路径作为工具参数 `--resource-plan`。配方和模型任务在计划通过后写入隔离目录。独立模板验证仍可调用底层生成器，迁移交付中的普通 Plan 9 产物走计划和归档。
 - 例如，源文件第 8 行的 `CRC32L AX, BX` 经 V45 复用时，`resources.mappings` 记录 `{"status":"use","id":"V45","block_id":"crc32c-word","source_lines":[8],"reason":"原始 CRC32C 字更新"}`。`generation.blocks` 填 `["crc32c-word"]`，配方实例的 `template_id` 填 `"crc32c-word"`。`generation.blocks` 表示组合槽位，报告资源类别仍为指令映射。
 - `record` 增加 `resource_plan` 和 `resource_use` 摘要引用。实际使用文件含 `plan_sha256`、`result_tree`、`uses` 和 `model_gaps`。每项使用通过 `function_id`、`category`、`id` 和 `source_lines` 对应计划，`target` 给出该候选结果树中的 `.s` 文件、符号、`first_line`、`last_line` 和片段 `sha256`，计算摘要时用 LF 连接各行，不包含末尾换行。同一模板有多个相同的生成片段时，用 `instance_id` 指定配方中的实例。工具核对代码块模板和可执行指令规则在结果树中实际保留的指令及操作数。集成时改过生成文件的条目需要 `integration.generated` 原生成文件引用、`reason` 和 `difference`。模型条目填 `function_id`、计划数组下标 `index`、`reason` 及实际 `target` 或未用的 `disposition`。实际补写的位置也按结果树提供文件、行范围与摘要，汇编文件同时注明符号。补写实际依据的语料写入 `mapping_references`，对应同一源范围的参考条目。模型补写的汇编数据表以 `target.kind: "data"` 标明，并定位对应的 `DATA` 或 `GLOBL` 符号及范围。失败版本提供真实 `failure_log`，无需伪造结果树和使用记录。
 - 辅助函数生成返回 `generator` 和 `compose_inputs`。按返回的底层 `compose` 参数和真实配方归档，将其中的 `--recipe`、`--decisions` 路径转成工作目录相对路径。配方和宿主保留在候选输出的 `compose-inputs/`。按同一代次关联 `source_changes.txt`、`fix_history.txt` 和生成记录。
 
-整函数契约匹配时可用 `instantiate`，采用局部模板或可执行规则时可用 `compose`，手写方案用 `patch` 归档。Go 与汇编协同方案在同代登记 Go 调用层、私有 ABI、状态接手和相关构建路径，并把整条可用路径纳入同一结果树。原汇编语义改由 Go 执行时，用 `model_gaps.source_lines` 绑定原位置，`resource_use` 指向实际 Go 文件和行范围。只负责连接且无对应源指令的 Go 改动用 `integration` 登记。同一实现可覆盖多个源入口，各入口分别记录范围和目标。
+整函数契约匹配时可用 `instantiate`，采用局部模板或可执行规则时可用 `compose`，手写的普通方案用 `patch` 归档。局部 SVE 的模型实现采用 `compose`，没有可用模板时在计划和配方均填写 `blocks: []`，提供实际 Go 声明和含 `// SVE:` 指令的汇编宿主。用相同的项目 Go、包参数和 `--feature sve` 调用生成器，保留本代探针、组装及重放证据。Go 与汇编协同方案在同代登记 Go 调用层、私有 ABI、状态接手和相关构建路径，并把整条可用路径纳入同一结果树。原汇编语义改由 Go 执行时，用 `model_gaps.source_lines` 绑定原位置，`resource_use` 指向实际 Go 文件和行范围。只负责连接且无对应源指令的 Go 改动用 `integration` 登记。同一实现可覆盖多个源入口，各入口分别记录范围和目标。
 
 - `resource_use.entries` 对每个由 Go 与汇编共同实现的源函数填写一项 `{function_id, target, differential_tests, dispatch_tests}`。`target` 使用 `{file, symbol, first_line, last_line, sha256}` 定位该候选结果树中的实际 Go 业务入口，范围包含函数声明与代码。同文件有同名方法时，用 `Receiver.Method` 指定接收者类型与方法。Go 模型补写在 `resource_use.model_gaps[].target` 通过 `symbol` 标明所在 Go 函数，并与该入口核对。两个测试列表填写实际入口的完整 Go 测试名。差分测试同时登记在候选的 `differential_tests` 中。
 - `resource_use.retained` 将计划中的保留范围定位到候选结果树。每项填写 `{function_id, index, target}`，其中 `index` 为该函数 `retained` 数组的下标。`target` 使用文件、所在符号、行范围和片段摘要定位实际保留代码。
@@ -98,25 +98,25 @@ python3 "$SKILL_DIR/scripts/plan9_verify.py" --work-dir "$WORK_DIR" --repo "$PRO
 
 ### 向量候选对账
 
-新激活的托管任务计划记录 `regional_review_version: 1`。阶段 4 用本轮 `inspect`、实际目标特性和语义证据核对已排定的普通 Plan 9 函数。用 `plan9_replay.py regions --inspection <路径>` 查看本轮检索中的候选队列，结合 `automatic_regions` 和已落盘的语义说明核对宿主条件。整函数回退时复查队列及人工区域。在 `selection.vector_reviews` 为每个已排定的源函数登记一项 `{function_id, inspection, regions}`。`inspection` 使用当前检索的 `{path, sha256}` 引用。
+新激活的托管任务计划记录 `regional_review_version: 1`。阶段 4 用本轮 `inspect`、实际目标特性和语义证据核对已排定的普通 Plan 9 函数。用 `plan9_replay.py regions --inspection <路径>` 查看本轮检索中的候选队列，结合 `automatic_regions` 和已落盘的语义说明核对宿主条件。逐项处理返回的 `functions[].candidates`，其中包含自动识别的各个源区域和在阶段 2/4 登记的语义发现。可跨区域复用同一内核，每个区域仍要证明真实入口命中。整函数回退时继续处理这份清单。在 `selection.vector_reviews` 为每个已排定的源函数登记一项 `{function_id, inspection, regions}`。`inspection` 使用当前检索的 `{path, sha256}` 引用。
 
 | `regions` 条目 | 字段 |
 |---|---|
-| 已关联局部候选 | `{region_id, template_id, candidate_id, revision}`。自动候选使用队列中的代表区域 ID 和模板 ID；手工候选可省略未使用的模板 ID。 |
-| 经核实不适用 | `{region_id, template_id, status: "not_applicable", reason, evidence: {path, sha256}}`。自动候选保留对应模板 ID，证据说明排除该区域的实际条件。 |
+| 已关联局部候选 | `{region_id, template_id, candidate_id, revision}`。使用该源区域的 ID 与本代实际使用的模板 ID。模型独立实现时省略模板 ID。 |
+| 未构成已发现路径的排查项 | `{region_id, template_id, status: "not_applicable", reason, evidence: {path, sha256}}`。仅记录排查结论。已发现路径使用此状态会被工具拒绝。 |
 
-`regions` 为空时在函数条目填写 `reason`，说明检索及人工复核所得结论。已有自动代表区域仍须登记。局部候选的来源、实际入口和代次由本代 `regional_sve` 及其归档核对。较早失败仍在历史中保留，同一区域的后续修订可补齐原缺口。
+`regions` 为空时在函数条目填写 `reason`，说明检索及人工复核所得结论。清单中已有检测结果时，空数组会列出每个未生成项。局部候选的来源、实际入口和代次由本代 `regional_sve` 及其归档核对。较早失败仍在历史中保留，同一区域的后续修订可补齐原缺口。
 
 实际生成但未接入宿主、尚缺差分或未测量的候选按原因登记为未完成。局部候选使用 `tested_not_selected` 时，在 `selection.excluded` 的 `evidence` 引用该代的[同入口对照收据](#同入口对照收据)。整函数回退、其他 ISA 的数据和内核直调可用于分析，局部选型需要实际入口取证。
 
-`prepare` 将逐区域处置写入 `resource_usage.regional_sve`，保留实际 `status`。有待处理项时通过 `next_stage` 指向补做阶段，缺少或未完成生成时回阶段 4，缺实测证据时回阶段 5。向量候选对账与 `implementation_coverage` 分别核对。新计划的对账缺口会使提案 `completion` 为 `partial`，合格子集仍可按现有验收和发布步骤交付。
+`prepare` 将逐区域处置写入 `resource_usage.regional_sve`，保留实际 `status`。有待处理项时通过 `next_stage` 指向补做阶段，缺少或未完成生成时回阶段 4，缺实测证据时回阶段 5。向量候选对账与 `implementation_coverage` 分别核对。命令同时返回 `completion` 和 `pending_sve`。有待办就按 `next_stage` 在本轮继续执行。`publish` 复查最新登记并拒绝带有 SVE 待办的最终发布。客观阻断时保留提案、实际失败记录和阶段性报告。
 
 ### 同入口对照收据
 
 对局部 SVE 候选，在已归档的候选树内构建测试二进制。在原生 Linux/arm64 上用同一个二进制按以下规格分派对照和候选。从真实业务入口调用，并以已验证的参照检查结果一致。试验性输入、测试驱动和测量产物留在工作目录。
 
 - 比较规格 JSON 包含 `schema_version: 1`、`check_id`、`candidate_id`、`revision`、`result_tree`、`entry`、`function_id`、`region_id`、适用的 `template_id` 和 `switch_env`。`result_tree` 使用实际受测树。采用候选的最终复验使用交付提案的树，被排除候选的选型证据使用该代归档的树。
-- 每条 `workloads` 包含 `id`、`input: {path, sha256}`、`unit`、`work_per_op`、`conditions`、`benchmark` 和 `selector`。`benchmark` 为原始结果中的完整测试名，含 CPU 后缀，`selector` 为传给 `-test.bench` 的选择表达式。`modes.baseline` 与 `modes.candidate` 各填写开关 `value`、期望实际命中的 `route` 及具名 `test`，两条模式使用不同的开关值。同一负载可共用守卫回退，区域 SVE 对照至少有一个负载实际切换到 SVE。工作负载输入必须与候选归档中固定的验证输入一致，激活测试名与 `resource_use.entries` 的 `dispatch_tests` 一致。
+- 每条 `workloads` 包含 `id`、`input: {path, sha256}`、`unit`、`work_per_op`、`conditions`、`benchmark` 和 `selector`。`benchmark` 为原始结果中的完整测试名，含 CPU 后缀，`selector` 为传给 `-test.bench` 的选择表达式。`modes.baseline` 与 `modes.candidate` 各填写开关 `value`、期望实际命中的 `route` 及具名 `test`，两条模式使用不同的开关值。局部 SVE 收据在规格顶层列出该归档的 `differential_tests`，驱动在两种模式下执行这些用例。同一负载可共用守卫回退，区域 SVE 对照至少有一个负载实际切换到 SVE。工作负载输入必须与候选归档中固定的验证输入一致，激活测试名与 `resource_use.entries` 的 `dispatch_tests` 一致。
 - 驱动用 `PLAN9_ENTRY_WORKLOAD` 和 `PLAN9_ENTRY_INPUT` 选择同一输入。每个激活测试以具名用例调用实际业务入口并核对路径和结果，输出可由 `test2json` 归于该用例的独立 `PLAN9_ENTRY ` 行。JSON 对象包含 `entry`、`workload`、实读的 `input_sha256`、`unit`、`work_per_op`、命中的 `route` 和正整数 `calls`。入口、工作量或分派与规格不一致时无法形成可用收据。激活运行已按相同模式、输入、环境及命令执行指定差分且具名断言通过时，可复用其证据。
 
 ```bash
@@ -165,7 +165,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_entry_bench.py" prebuilt \
 
 适用本流程时，用准备并验证过的提案生成补丁。工具按基线与交付树生成临时差异，在干净基线的隔离副本实际应用，再用 Git tree ID 核对完整结果。通过后写入 `reports/migration.patch`。`prepare` 固定当时的生效任务计划，`publish` 对账本轮各代记录。生效计划改变后重新准备提案并核验交付树。
 
-未被采用候选覆盖的任务函数写入 `function_dispositions`，每项包含 `function_id`、`status`（`retained`、`not-generated`、`unverified`）和 `reason`。`retained` 提供 `target` 以最终树中的文件、所在符号、行范围和片段摘要定位实际保留实现，另在 `fallback_tests` 列出由不带候选 ID 和代次的 `fallback` 检查覆盖的具名测试。保留 ARM64 汇编时另提供 `asmdecl`，以及不带候选 ID 和代次的 `coverage` 检查。其 `scope` 用 `path`、`symbol`、`variant` 指明最终汇编。缺少对应证据时保留 `partial`。合格子集通过自身交付验收后仍可发布，`completion: partial` 时报告未交付或无法确认的范围。正常完成须满足同一交付树的阶段 5 验收和发布返回的 `completion: complete`。提案的 `completion` 先描述源码对账；发布结果合并性能选型判定。发布返回的 `resource_summary` 提供逐函数核验结果。发布受阻时，从已准备提案的 `resource_usage`、失败记录和实际验证结果汇总第八节。提案尚未生成时直接引用已有原始记录并注明对账缺口。
+未被采用候选覆盖的任务函数写入 `function_dispositions`，每项包含 `function_id`、`status`（`retained`、`not-generated`、`unverified`）和 `reason`。`retained` 提供 `target` 以最终树中的文件、所在符号、行范围和片段摘要定位实际保留实现，另在 `fallback_tests` 列出由不带候选 ID 和代次的 `fallback` 检查覆盖的具名测试。保留 ARM64 汇编时另提供 `asmdecl`，以及不带候选 ID 和代次的 `coverage` 检查。其 `scope` 用 `path`、`symbol`、`variant` 指明最终汇编。缺少对应证据时保留 `partial`。局部 SVE 对账已关闭时，合格子集通过自身交付验收后仍可发布，`completion: partial` 时报告未交付或无法确认的范围。正常完成须满足同一交付树的阶段 5 验收和发布返回的 `completion: complete`。提案的 `completion` 先描述源码对账；发布结果合并性能选型判定。发布返回的 `resource_summary` 提供逐函数核验结果。发布受阻时，从已准备提案的 `resource_usage`、失败记录和实际验证结果汇总第八节。提案尚未生成时直接引用已有原始记录并注明对账缺口。
 
 新任务默认允许 Go 与汇编共同完成各入口。生效任务计划启用 `full_assembly` 时，在源码实现对账之外，`prepare` 和 `publish` 对每个已排定的 AMD64 `TEXT` 输出 `assembly_coverage`，结合实际资源用法、模型补写及最终树中的 ARM64 汇编位置核对源指令范围。Go 接入可登记为零源行的集成改动。仅有 Go 包装、只实现局部、目标在后续改动中失效、或把普通实现登记为只转发或返回的汇编桩，整轮标记为 `partial`。
 

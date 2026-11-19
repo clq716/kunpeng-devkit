@@ -181,6 +181,26 @@ def call_metadata(functions, dependencies):
     return {"recursion_groups": groups, "unresolved_calls": unresolved}
 
 
+def declared_source_region(item, function_id, instruction_lines):
+    if item.get("function_id") != function_id:
+        raise WorkspaceError("SVE discovery must identify its source function")
+    region = require_text(item.get("region_id"), "SVE region ID")
+    evidence = require_text(item.get("evidence"), "source evidence for the SVE direction")
+    lines = item.get("source_lines")
+    if (not isinstance(lines, list) or not lines or any(type(line) is not int for line in lines)
+            or not set(lines) <= instruction_lines):
+        raise WorkspaceError(f"SVE region {region} needs instruction lines from its source function")
+    return {"function_id": function_id, "region_id": region, "source_lines": sorted(set(lines)), "evidence": evidence}
+
+
+def source_sve_regions(items, function, source_text):
+    from plan9_resources import source_instructions
+
+    lines = set(source_instructions(source_text, function["symbol"]))
+    return [declared_source_region(item, function["id"], lines)
+            for item in index(items, "SVE source region", "region_id").values()]
+
+
 def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
     root = Path(work_dir).resolve(strict=True)
     project = Path(project_root).resolve(strict=True)
@@ -207,6 +227,16 @@ def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
         require_text(item.get("evidence"), "manual function source evidence")
         functions.append({**source_record(project, item, digests), "evidence": item["evidence"]})
     known = index(functions, "handoff function")
+    discoveries = defaultdict(list)
+    for item in entries(hints.get("sve_regions", []), "detected SVE region"):
+        name = require_text(item.get("function_id"), "SVE source function")
+        if name not in known:
+            raise WorkspaceError(f"Unknown SVE source function: {name}")
+        discoveries[name].append(item)
+    for name, items in discoveries.items():
+        function = known[name]
+        source = within(project, function["file"]).read_text(encoding="utf-8")
+        function["sve_regions"] = source_sve_regions(items, function, source)
     source_routes = hints.get("source_routes")
     if source_routes is not None:
         routes, _ = load_routes(root, source_routes)
@@ -244,6 +274,7 @@ def load_functions(workspace, handoff, base):
     if cfg_ref:
         check_artifact(workspace, cfg_ref)
     functions = index(handoff.get("functions"), "handoff function")
+    region_files = {item["file"] for item in functions.values() if entries(item.get("sve_regions", []), "SVE region")}
     checked, files = {}, {}
     for key, item in functions.items():
         file = relative_file(item["file"])
@@ -253,11 +284,13 @@ def load_functions(workspace, handoff, base):
             normalized = source.replace(b"\r\n", b"\n")
             baseline = hashlib.sha256(source).hexdigest()
             variants = {hashlib.sha256(data).hexdigest() for data in (normalized, normalized.replace(b"\n", b"\r\n"))}
-            files[file] = (baseline, variants | {baseline})
-        baseline_digest, variants = files[file]
+            files[file] = (baseline, variants | {baseline}, source.decode("utf-8") if file in region_files else None)
+        baseline_digest, variants, source = files[file]
         if item.get("source_sha256") not in variants:
             raise WorkspaceError(f"Stage 2 source digest does not match the migration base: {file}")
         checked[key] = {**item, "base_sha256": baseline_digest}
+        if item.get("sve_regions"):
+            checked[key]["sve_regions"] = source_sve_regions(item["sve_regions"], item, source)
     return checked
 
 
@@ -465,6 +498,7 @@ def plan_lineage(workspace, reference, plan):
         previous = read_json(check_artifact(workspace, parent))
         check_full_assembly_revision(previous, plan)
         check_performance_revision(previous, plan)
+        check_sve_revision(previous, plan)
         plan = previous
         revision -= 1
         if plan.get("revision", 1) != revision or plan["base_commit"] != base:
@@ -487,6 +521,26 @@ def check_full_assembly_revision(previous, current):
 def check_performance_revision(previous, current):
     if "performance_scope" in previous and current.get("performance_scope") != previous["performance_scope"]:
         raise WorkspaceError("Retain the confirmed performance scope across task plan revisions")
+
+
+def check_sve_revision(previous, current, workspace=None):
+    def scheduled(plan):
+        return {name for task in plan["tasks"] for name in task["functions"]}
+
+    def discoveries(plan, scope):
+        return {(source["id"], region["region_id"]) for source in plan["functions"] if source["id"] in scope
+                for region in source.get("sve_regions", [])}
+
+    before, after = scheduled(previous), scheduled(current)
+    if discoveries(previous, before) - discoveries(current, after):
+        raise WorkspaceError("Retain detected SVE regions across task plan revisions")
+    removed = before - after
+    if workspace and removed:
+        from plan9_resources import declared_sve_regions
+
+        for source in previous["functions"]:
+            if source["id"] in removed and declared_sve_regions(workspace, previous["base_commit"], source):
+                raise WorkspaceError(f"Keep the function with detected SVE regions scheduled: {source['id']}")
 
 
 @contextmanager
@@ -548,6 +602,7 @@ def activate_plan(workspace, spec, output=None, *, require_performance=False):
         if previous:
             check_full_assembly_revision(previous, value)
             check_performance_revision(previous, value)
+            check_sve_revision(previous, value, workspace)
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json(path, value)
         reference = ref(workspace, path)

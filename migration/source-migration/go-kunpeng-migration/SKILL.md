@@ -11,7 +11,7 @@ metadata:
 ## 核心原则
 
 - **双架构兼容**：所有修改必须使项目**同时**支持 x86（amd64）和 鲲鹏架构（arm64）编译。通过 Go build tags（`//go:build arm64` / `//go:build amd64`）或构建系统约束（Bazel `select()` / Make `ifeq`）区隔，**不破坏原有 x86 能力**
-- **性能优先、范围明确**：本次范围内的普通 Plan 9 函数必须进行算法与向量化评估，实际生成并测量可行的向量候选；“兼容迁移”、标量已有收益或 WORD 维护成本不能免除这些要求。统一遵循 [候选覆盖与选型](references/kunpeng-920b-performance.md#普通-plan-9-的候选覆盖与选型)；正确性、amd64 兼容和项目 Go 版本仍是硬约束。已有 arm64 和纯 Go 热点可按用户目标进入优化范围；纯 Go 回退仍须符合路线顺序和阶段 3 决策。
+- **性能优先、范围明确**。本次范围内的普通 Plan 9 函数必须进行算法与向量化评估。发现具体 SVE 路径后，同一轮执行生成、差分及通过后的实测。正确性、amd64 兼容和项目 Go 版本仍是硬约束。已有 arm64 和纯 Go 热点可按用户目标进入优化范围，纯 Go 回退沿用阶段 3 决策。[候选覆盖与选型](references/kunpeng-920b-performance.md#普通-plan-9-的候选覆盖与选型)
 - **arm64 汇编覆盖验收**：范围内最终可调用的普通 Plan 9 函数、相关辅助调用链及适用 ISA 变体，按[实机函数与可达分支全覆盖](references/plan9-coverage.md)补齐用例并取得 100% 有效覆盖。只新增 arm64 运行用例，保留 amd64 兼容构建。补覆盖只调整用例、输入和取证方式，不能为了覆盖率改变业务汇编的行为。缺口不能以 Go 语句覆盖率或测试运行成功替代，Native 仍独立黑盒验证。
 - **项目版本不变**：锁定项目原有 Go 版本、发行方和构建配置；不升级/降级 go.mod、toolchain、CI、Docker 或构建系统中的 Go 要求。默认验证实际项目版本，不强制 Go 1.20–1.26 七版本矩阵，允许 Go 1.16 等旧项目。按需读取 [版本能力参考](references/go-version-capabilities.md)。
 - **CGO 重点关注**：Go 代码本身跨平台，但 CGO（`import "C"`）调用的 C 库和 C 代码是迁移核心痛点——需确保 C 依赖有 ARM 版本、C 代码有架构隔离
@@ -258,9 +258,9 @@ options:
 
 阶段 4 以确认范围内的源 `TEXT` 建立普通 Plan 9 任务，固定最小差分用例并按[候选重放与补丁准入](references/plan9-replay-and-delivery.md)逐代归档。阶段 5 先比较候选，再逐项核对交付树中的 ARM64 实现、实际分派与差分结果。阶段 6 从该树生成并核对补丁。
 
-**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要实机基线时，按[阶段 4 基线采样](source-migration-scan/SKILL.md#415-基线采样与归档)在扫描成功后、适配前登记锁定原版的基线结果，无可运行原版时记录原因，可对扫描树上已有的可运行入口另行采样。普通 Plan 9 在首次写出候选实现前，基于落盘的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。生成后核对实际用法，并按[优化审阅](references/plan9-optimization-review.md)检查 Go、汇编及交接边界。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
+**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要实机基线时，按[阶段 4 基线采样](source-migration-scan/SKILL.md#415-基线采样与归档)在扫描成功后、适配前登记锁定原版的基线结果，无可运行原版时记录原因，可对扫描树上已有的可运行入口另行采样。普通 Plan 9 在首次写出候选实现前，基于落盘的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。按[首版候选的生成与小测](references/plan9-optimization-review.md#首版候选的生成与小测)选择符合源码约束的模板，在批量复用前跑通一个实际入口。生成后核对实际用法及 Go 与汇编交接边界。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
 
-普通 Plan 9 在首次检索后按[向量候选对账](references/plan9-replay-and-delivery.md#向量候选对账)登记可独立批处理的区域。整函数和局部 SVE 候选分别保留语义、适用条件和验证入口。自动检索没有命中时仍根据源码和调用点复核局部机会。
+普通 Plan 9 在首次检索后合并自动发现和阶段 2、4 的源码、调用入口及人工线索。已发现的整函数和局部 SVE 路径按[向量候选对账](references/plan9-replay-and-delivery.md#向量候选对账)登记并执行[生成](references/kunpeng-920b-performance.md#发现-sve-路径后的执行要求)。可独立验证的局部候选先做，标量全量迁移和覆盖进度只决定排程。缺少模板时补写实际候选。生成产物和实际失败证据随最小用例交阶段 5。
 
 在已确认的普通 Plan 9 范围内，从本轮 CFG 和 Go 声明核对[实际入口与相关助手](references/plan9-semantics.md#核对-go-入口与融合范围)。发现热循环反复调用或跨 Go 与汇编传递状态时，评估把相关的读取、计算和状态更新合成一个[有界融合候选](references/plan9-optimization-review.md#设计有界融合候选)，按现有候选流程固定提交进度、Go 续跑和回退合同。
 
@@ -291,7 +291,7 @@ options:
 
 读取[编译验证与循环修复](sourcecode-build-verify/SKILL.md)，复用项目锁定的 Go 和构建配置。主编排前台串行验证；遇到错误按该入口的来源分流和修复流程处理。
 
-普通 Plan 9 先用受影响入口的最小构建和差分确认候选，修复后先复跑原反例。可比候选通过正确性后做实测选型；整函数被排除时按[局部候选复查](references/kunpeng-920b-performance.md#整函数回退后的局部候选)处理仍开放的区域。汇编、Go 宿主或生成输入改变时按候选代次回阶段 4，复用未变化的分析和证据。
+普通 Plan 9 先用受影响入口的最小构建和差分确认候选，修复后先复跑原反例。已发现的 SVE 路径缺少生成步骤时回阶段 4 补做，已有候选须执行差分、实际分派和回退验证，通过后做同入口实测。整函数被排除时按[局部候选复查](references/kunpeng-920b-performance.md#整函数回退后的局部候选)处理仍开放的区域。汇编、Go 宿主或生成输入改变时按候选代次回阶段 4，复用未变化的分析和证据。
 
 用[交付验收](references/plan9-replay-and-delivery.md#交付验收)对选定树统一完成双架构构建、asmdecl、实机差分、分派及回退、适用覆盖和公开默认入口性能。仅恢复同一交付提案或编辑报告时，按[复用条件](references/plan9-replay-and-delivery.md#结果复用与复测)核对已有回执。全量汇编任务另核对源 `TEXT` 的 ARM64 实现。适用验收及[性能完成条件](references/kunpeng-920b-performance.md#普通-plan-9-的完成条件)通过后进入正常交付，缺口随合格子集或阶段性报告交付。
 

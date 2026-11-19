@@ -611,6 +611,187 @@
           "lengths": "nonempty"
         }
       ]
+    },
+    {
+      "family": "u32-wrapped-range",
+      "selectors": {
+        "operation": "wrapped-range-check",
+        "element_bits": 32
+      },
+      "requires": {
+        "access": [
+          "register"
+        ],
+        "subtraction": [
+          "modulo-2^32"
+        ],
+        "comparison": [
+          "unsigned-below-span"
+        ],
+        "result": [
+          "fallthrough-in-range"
+        ]
+      },
+      "cases": [
+        {
+          "id": "u32-wrapped-range-below-base",
+          "scenario": "below-base",
+          "lengths": "single"
+        },
+        {
+          "id": "u32-wrapped-range-at-base",
+          "scenario": "at-base",
+          "lengths": "single"
+        },
+        {
+          "id": "u32-wrapped-range-last-in-range",
+          "scenario": "last-in-range",
+          "lengths": "single"
+        },
+        {
+          "id": "u32-wrapped-range-at-end",
+          "scenario": "at-end",
+          "lengths": "single"
+        },
+        {
+          "id": "u32-wrapped-range-wrap-across-zero",
+          "scenario": "wrap-across-zero",
+          "lengths": "single"
+        },
+        {
+          "id": "u32-wrapped-range-high-bit",
+          "scenario": "high-bit",
+          "lengths": "single"
+        },
+        {
+          "id": "u32-wrapped-range-empty-span",
+          "scenario": "empty-span",
+          "lengths": "single"
+        }
+      ]
+    },
+    {
+      "family": "u64-shift-left-zero",
+      "selectors": {
+        "operation": "shift-left",
+        "element_bits": 64
+      },
+      "requires": {
+        "access": [
+          "register"
+        ],
+        "count_type": [
+          "unsigned"
+        ],
+        "overshift": [
+          "zero"
+        ],
+        "result": [
+          "low-word"
+        ]
+      },
+      "cases": [
+        {
+          "id": "u64-shift-left-zero-zero-count",
+          "scenario": "zero-count",
+          "lengths": "single"
+        },
+        {
+          "id": "u64-shift-left-zero-width-minus-one",
+          "scenario": "width-minus-one",
+          "lengths": "single"
+        },
+        {
+          "id": "u64-shift-left-zero-at-width",
+          "scenario": "at-width",
+          "lengths": "single"
+        },
+        {
+          "id": "u64-shift-left-zero-width-plus-one",
+          "scenario": "width-plus-one",
+          "lengths": "single"
+        },
+        {
+          "id": "u64-shift-left-zero-high-bit-count",
+          "scenario": "high-bit-count",
+          "lengths": "single"
+        }
+      ]
+    },
+    {
+      "family": "packed-bit-buffer-commit",
+      "selectors": {
+        "operation": "commit-packed-bits",
+        "element_bits": 64
+      },
+      "requires": {
+        "bit_order": [
+          "lsb-first"
+        ],
+        "output_order": [
+          "little-endian"
+        ],
+        "commit_policy": [
+          "all-whole-bytes"
+        ],
+        "result": [
+          "committed-bytes-and-residual"
+        ]
+      },
+      "cases": [
+        {
+          "id": "packed-three-byte-tail",
+          "scenario": "three-byte-tail",
+          "lengths": "single",
+          "requires": {
+            "trailing_writes": [
+              "caller-visible",
+              "private-discardable"
+            ]
+          }
+        },
+        {
+          "id": "packed-capacity-seven-eight-nine",
+          "scenario": "capacity-seven-eight-nine",
+          "lengths": "single",
+          "requires": {
+            "trailing_writes": [
+              "caller-visible",
+              "private-discardable"
+            ]
+          }
+        },
+        {
+          "id": "packed-full-word-residual",
+          "scenario": "full-word-residual",
+          "lengths": "single"
+        },
+        {
+          "id": "packed-empty-resume",
+          "scenario": "empty-resume",
+          "lengths": "single"
+        },
+        {
+          "id": "packed-visible-tail-sentinels",
+          "scenario": "visible-tail-sentinels",
+          "lengths": "single",
+          "requires": {
+            "trailing_writes": [
+              "caller-visible"
+            ]
+          }
+        },
+        {
+          "id": "packed-private-scratch-sentinels",
+          "scenario": "private-scratch-sentinels",
+          "lengths": "single",
+          "requires": {
+            "trailing_writes": [
+              "private-discardable"
+            ]
+          }
+        }
+      ]
     }
   ]
 }

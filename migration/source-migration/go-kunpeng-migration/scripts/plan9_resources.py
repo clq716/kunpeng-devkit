@@ -358,6 +358,81 @@ def region_match(workspace, current, graph, scope, catalog, features, version, p
     return match
 
 
+def semantic_sve_regions(current, match, observed):
+    """Keep a localized semantic SVE direction even with no reusable template or CFG."""
+    from plan9_tasks import declared_source_region
+
+    matches = {item["region_id"]: item for item in (match or {}).get("regions", [])}
+    instructions = set(map(int, observed["instructions"]))
+    found = []
+    for region in (current or {}).get("regions", []):
+        region_id = region["id"]
+        variants = [(family, variant) for family in matches.get(region_id, {}).get("families", [])
+                    for variant in family["variants"] if variant["isa"] == "sve"]
+        if "sve" not in region and not variants:
+            continue
+        evidence = (region["sve"] if "sve" in region
+                    else region["semantic_facts"]["operation"]["evidence"])
+        lines = region.get("source_lines")
+        if lines is None and observed["scope"] and region.get("blocks"):
+            positions = region_positions(region, observed["scope"]["functions"][0])
+            lines = sorted({line for _, line in positions})
+        item = declared_source_region({"function_id": observed["id"], "region_id": region_id,
+                                      "source_lines": lines, "evidence": evidence}, observed["id"], instructions)
+        if region.get("blocks"):
+            item["blocks"] = region["blocks"]
+        if not variants:
+            found.append(item)
+        for family, variant in variants:
+            found.append({**item, "template_id": variant["template_id"], "family": family["family"],
+                          "prerequisites": variant["prerequisites"]})
+    return found
+
+
+def detected_cfg_regions(observed):
+    from plan9_regional import automatic_opportunities
+
+    for item in automatic_opportunities(observed):
+        lines = {row["line"] for row in item.get("evidence", []) if "line" in row}
+        if not lines:
+            lines = {line for _, line in region_positions(item, observed["scope"]["functions"][0])}
+        yield {**{key: item[key] for key in ("function_id", "region_id", "family", "template_id", "blocks",
+                                             "prerequisites", "next_action", "generation_route") if key in item},
+               "source_lines": sorted(lines), "source_sha256": observed["context"]["live_sha256"],
+               "cfg": observed["context"]["cfg"], "evidence": item.get("pattern", item["family"])}
+
+
+def declared_sve_regions(workspace, base, source, *, discoveries=(), references=(), task_plan=None):
+    """Union the sealed handoff with append-only CFG and semantic discoveries."""
+    from plan9_tasks import require_active_plan, task_plan_lock
+
+    directory = workspace.path(Path("asm_graph/sve-regions") / base / digest(source["id"].encode()))
+    if directory.is_relative_to(workspace.repo):
+        raise WorkspaceError("Keep SVE discovery evidence outside the candidate repository")
+    if discoveries:
+        for reference in references:
+            verify_ref(workspace, reference)
+        record = {"base_commit": base, "function_id": source["id"], "references": references,
+                  "task_plan": task_plan, "regions": discoveries}
+        name = digest(json.dumps(record, sort_keys=True, ensure_ascii=False).encode()) + ".json"
+        with task_plan_lock(workspace):
+            require_active_plan(workspace, task_plan)
+            directory.mkdir(parents=True, exist_ok=True)
+            if not (directory / name).exists():
+                write_json(directory / name, record)
+    regions = {(item["region_id"], item.get("template_id")): item for item in source.get("sve_regions", [])}
+    for path in sorted(directory.glob("*.json")):
+        record = read_json(path)
+        name = digest(json.dumps(record, sort_keys=True, ensure_ascii=False).encode())
+        if path.stem != name or record["base_commit"] != base or record["function_id"] != source["id"]:
+            raise WorkspaceError("SVE discovery record differs from its source identity or content digest")
+        for reference in record["references"]:
+            verify_ref(workspace, reference)
+        for item in record["regions"]:
+            regions.setdefault((item["region_id"], item.get("template_id")), item)
+    return list(regions.values())
+
+
 def collect_function(workspace, source, live, context, graph, cfg_data, request, catalog, previous):
     import plan9_blocks as blocks
     import plan9_templates as templates
@@ -439,6 +514,7 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
         "match": region_match(workspace, current, graph, scope, block_catalog, features,
                               go_version, previous if same_features else None),
     }
+    result["sve_regions"] = semantic_sve_regions(current, result["match"], result)
     return result, old == context, same_source and bool(facts)
 
 
@@ -502,6 +578,12 @@ def inspect(workspace, spec_path, output):
         live, context = inspect_inputs(workspace, spec, task_plan, source, item, cfg_ref)
         observed, reused, static_reused = collect_function(workspace, source, live, context, graph, cfg_data,
                                                           item, catalog, previous.get(source["id"]))
+        directions = list(detected_cfg_regions(observed))
+        references = ([cfg_ref] if directions else []) + ([observed["semantics"]] if observed["sve_regions"] else [])
+        observed["sve_regions"] = declared_sve_regions(
+            workspace, task_plan["base_commit"], source, discoveries=directions + observed["sve_regions"],
+            references=references, task_plan=spec["task_plan"],
+        )
         data["functions"].append(observed)
         if reused:
             data["reused_functions"].append(source["id"])
@@ -542,6 +624,7 @@ def catalog_identity():
         "source-migration-scan/references/go-plan9-amd64-mnemonics.json",
         "source-migration-scan/scripts/query_plan9_mapping.py",
         "scripts/plan9_resources.py", "scripts/plan9_templates.py", "scripts/plan9_blocks.py",
+        "scripts/plan9_sve_syntax.py",
         "scripts/plan9_block_facts.py", "scripts/plan9_region_scope.py",
         "scripts/plan9_region_discovery.py", "scripts/plan9_region_match.py",
         "scripts/plan9_region_analysis.py", "scripts/plan9_prefix_proof.py", "scripts/plan9_lookup_proof.py",
@@ -904,6 +987,9 @@ def freeze_plan(workspace, spec_path):
             "go": task_plan["build_context"]["go"], "toolchain": inspection["toolchain"], "cfg": task_plan.get("cfg"),
             "features": inspection["features"],
             "differential_tests": tests, "inputs": inputs, "write_paths": task["write_paths"]}
+    regional = check_plan(spec, functions, generation, observed)
+    if regional is not None and mode == "patch":
+        raise WorkspaceError("Use compose and an SVE assembly source for a regional SVE plan")
     uses = planned_uses(data)
     template_ids = {entry[2] for entry in uses if entry[1] == "templates"}
     block_ids = [entry[2] for entry in uses if entry[1] == "blocks"]
@@ -913,7 +999,10 @@ def freeze_plan(workspace, spec_path):
         if template_ids != {generation["template_id"]} or block_ids or len(functions) != 1:
             raise WorkspaceError("Instantiation must match the selected whole function template")
     elif mode in {"compose", "candidate"}:
-        if template_ids or not block_ids or Counter(generation["blocks"]) != Counter(block_ids):
+        empty_sve_composition = mode == "compose" and regional is not None and not regional.get("template_id")
+        if (template_ids or (not block_ids and not empty_sve_composition)
+                or not isinstance(generation.get("blocks"), list)
+                or Counter(generation["blocks"]) != Counter(block_ids)):
             raise WorkspaceError("Composition must contain the selected blocks and executable rules")
     elif uses:
         raise WorkspaceError("A hand-written route cannot replace selected executable resources")
@@ -926,7 +1015,6 @@ def freeze_plan(workspace, spec_path):
             raise WorkspaceError("Bind the helper to its single reviewed source function and region")
         if "template_id" in generation and generation["template_id"] != matching[0][1]["id"]:
             raise WorkspaceError("Generator template differs from the adopted regional template")
-    regional = check_plan(spec, functions, generation, observed)
     if regional is not None:
         data["regional_sve"] = regional
     destination = f"asm_graph/resource-plans/{spec['candidate_id']}/{revision}.json"
@@ -988,6 +1076,10 @@ def check_generation(path, mode, args, requested):
         modes.add("compose")
     if mode not in modes or any(generation.get(key) != value for key, value in requested.items()):
         raise WorkspaceError("Generation arguments differ from the approved resource plan")
+    if mode == "compose" and not requested["blocks"]:
+        regional = plan.get("regional_sve")
+        if not regional or regional.get("template_id"):
+            raise WorkspaceError("A composition without blocks needs a sealed template-free regional SVE plan")
     if "regional_sve" in plan:
         from plan9_templates import assembler_context
 
@@ -1675,7 +1767,9 @@ def delivery_resources(workspace, selection, archives, *, required=False, active
     incomplete = incomplete or any(item["status"] != "complete" for item in functions)
     report = {"task_plan": task_plan_ref, "candidates": rows, "function_dispositions": list(dispositions.values()),
               "implementation_coverage": functions}
-    if task_plan.get("regional_review_version") or selection.get("vector_reviews"):
+    has_sve_history = (regional_rows or any(source.get("sve_regions") for source in task_plan["functions"])
+                       or workspace.path(f"asm_graph/sve-regions/{task_plan['base_commit']}").is_dir())
+    if task_plan.get("regional_review_version") or selection.get("vector_reviews") or has_sve_history:
         regional = delivery_review(workspace, selection, task_plan_ref, task_plan, lineage, scope,
                                    regional_rows, functions)
         report["regional_sve"] = regional

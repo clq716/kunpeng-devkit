@@ -11,6 +11,7 @@
 - 工具生成环境可独立使用 LLVM、Clang、Python 或工具自己的 Go，但不能进入业务依赖图或抬高业务构建版本。
 - `go mod tidy`、依赖替换和构建工具适配后检查版本指令及实际工具链；不能自动 `go get ...@latest` 或复制案例中的固定 Go 镜像版本。
 - Go 1.21 及以后检查自动工具链选择；验证时显式使用已锁定可执行文件和适用的 `GOTOOLCHAIN=local`，发现不匹配即修正环境或报告，不能将自动升级后的结果算作原版本通过。
+- 在首次生成和构建前，以锁定 Go 的绝对路径分别执行 `version`、`env GOROOT GOTOOLDIR`、`tool asm -V=full` 和 `tool compile -V=full`。Go、汇编器、编译器来自不同发布版本时，给该次调用设置锁定 SDK 的 `GOROOT`。自带完整 SDK 的 Go 也可清除外部 `GOROOT` 后重新核对。以相同环境执行后续探针、构建和测试。
 
 ## 按能力选实现
 

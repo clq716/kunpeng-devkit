@@ -1,0 +1,51 @@
+			// Construct both legal starting states before either implementation can write.
+			oracle, oracleStorage := {{REFERENCE}}(tt.length, tt.scenario, tt.seed)
+			candidate, candidateStorage := {{ACTUAL}}(tt.length, tt.scenario, tt.seed)
+			if oracle == nil || candidate == nil {
+				t.Fatal("missing runnable differential adapter")
+			}
+			if len(oracleStorage) != len(candidateStorage) {
+				t.Fatal("list corresponding writable slices in the same order")
+			}
+			spans := func(storage []interface{}) [][2]uintptr {
+				t.Helper()
+				if len(storage) == 0 {
+					t.Fatal("list the writable slices, including zero-length output buffers")
+				}
+				var spans [][2]uintptr
+				for _, s := range storage {
+					v := reflect.ValueOf(s)
+					if v.Kind() != reflect.Slice {
+						t.Fatalf("expected writable slice, got %T", s)
+					}
+					if v.Cap() > 0 && v.Type().Elem().Size() > 0 {
+						base := v.Slice(0, v.Cap()).Pointer()
+						spans = append(spans, [2]uintptr{base, base + uintptr(v.Cap())*v.Type().Elem().Size()})
+					}
+				}
+				return spans
+			}
+			refSpans, actualSpans := spans(oracleStorage), spans(candidateStorage)
+			for _, a := range actualSpans {
+				for _, b := range refSpans {
+					if a[0] < b[1] && b[0] < a[1] {
+						t.Fatal("candidate and reference share writable backing storage")
+					}
+				}
+			}
+			want := oracle()
+			got := candidate()
+			for i, refBuffer := range oracleStorage {
+				refView, actualView := reflect.ValueOf(refBuffer), reflect.ValueOf(candidateStorage[i])
+				if refView.Len() != actualView.Len() {
+					t.Fatalf("writable slice %d: visible lengths differ, got %d want %d", i, actualView.Len(), refView.Len())
+				}
+				if reflect.DeepEqual(candidateStorage[i], refBuffer) {
+					continue
+				}
+				for j := 0; j < refView.Len(); j++ {
+					if !reflect.DeepEqual(actualView.Index(j).Interface(), refView.Index(j).Interface()) {
+						t.Fatalf("writable slice %d: visible element %d differs", i, j)
+					}
+				}
+			}

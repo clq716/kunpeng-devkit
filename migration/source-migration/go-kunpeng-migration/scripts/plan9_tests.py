@@ -27,7 +27,8 @@ LENGTH_FILTERS = {
     "all": lambda n: True,
 }
 TEMPLATES = {
-    "differential_test.go.tmpl": {"PACKAGE", "TEST_NAME", "CASES", "ACTUAL", "REFERENCE"},
+    "differential_test.go.tmpl": {"PACKAGE", "TEST_NAME", "CASES", "CALLS"},
+    "writable_calls.go.tmpl": {"ACTUAL", "REFERENCE"},
     "benchmark_test.go.tmpl": {"PACKAGE", "BENCH_NAME", "WORKLOADS", "PREPARE"},
 }
 GO_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -257,7 +258,7 @@ def selected_cases(selection, asset_sha):
 
 
 def render_text(source, values):
-    return PLACEHOLDER.sub(lambda match: values[match[1]], source).encode("utf-8")
+    return PLACEHOLDER.sub(lambda match: values[match[1]], source)
 
 
 def case_literals(rows, *, differential=False):
@@ -327,11 +328,16 @@ def generated_tests(files, project, package_dir, selection, cases, bindings, tem
             need(go_name(package) and matches(TEST_NAME, name) and "/" not in name and name != "TestMain"
                  and go_name(actual) and go_name(reference)
                  and actual != reference, "Expected a package, a test function and distinct actual/reference adapters")
+            writable = bindings.get("writable_slices", False)
+            need(type(writable) is bool, "writable_slices must be a boolean")
+            calls = (templates["writable_calls.go.tmpl"].rstrip() if writable else
+                     "\t\t\twant := {{REFERENCE}}(tt.length, tt.scenario, tt.seed)\n"
+                     "\t\t\tgot := {{ACTUAL}}(tt.length, tt.scenario, tt.seed)")
             values = {"PACKAGE": package, "TEST_NAME": name, "CASES": case_literals(requested, differential=True),
-                      "ACTUAL": actual, "REFERENCE": reference}
+                      "CALLS": render_text(calls, {"ACTUAL": actual, "REFERENCE": reference})}
             key = digest(json_bytes([*subject, name]))[:12]
             target = package_dir / f"plan9_semantic_{key}_arm64_test.go"
-            add_new_input(files, project, target, render_text(templates["differential_test.go.tmpl"], values))
+            add_new_input(files, project, target, render_text(templates["differential_test.go.tmpl"], values).encode("utf-8"))
             names = [f"{name}/{case['id']}" for case in requested]
     if "benchmark" in bindings:
         bench = bindings["benchmark"]
@@ -341,7 +347,7 @@ def generated_tests(files, project, package_dir, selection, cases, bindings, tem
                   "PREPARE": bench["prepare"]}
         key = digest(json_bytes([*subject, bench["name"]]))[:12]
         target = package_dir / f"plan9_bench_{key}_arm64_test.go"
-        add_new_input(files, project, target, render_text(templates["benchmark_test.go.tmpl"], values))
+        add_new_input(files, project, target, render_text(templates["benchmark_test.go.tmpl"], values).encode("utf-8"))
         benchmarks = [f"{bench['name']}/{item['id']}" for item in rows]
     return names, benchmarks, sorted(pending), sorted(set(missing))
 

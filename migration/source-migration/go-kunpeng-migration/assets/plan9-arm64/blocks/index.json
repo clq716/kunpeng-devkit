@@ -2,6 +2,188 @@
   "schema_version": 1,
   "templates": [
     {
+      "id": "bitbuf-commit-le-exact",
+      "kind": "block",
+      "semantic": "Exact little-endian commit of complete low bytes from a bit buffer, preserving caller-visible output after the committed prefix.",
+      "keywords": [
+        "bit buffer",
+        "ordered bit writer",
+        "exact-width",
+        "visible tail",
+        "packed bytes",
+        "位缓冲",
+        "有序位写出",
+        "精确宽度写出"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "dst": {
+          "type": "gpr"
+        },
+        "available": {
+          "type": "gpr"
+        },
+        "word": {
+          "type": "gpr"
+        },
+        "bits": {
+          "type": "gpr"
+        },
+        "written": {
+          "type": "gpr"
+        },
+        "index": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "dst",
+        "available",
+        "word",
+        "bits"
+      ],
+      "outputs": [
+        "word",
+        "bits",
+        "written"
+      ],
+      "clobbers": [
+        "index"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "packing": "Little-endian output, low valid bits are next in stream order, and upper unused bits are zero. Host finalizes any partial byte separately.",
+        "writable_extent": "available is an unsigned count of ordinary writable bytes from dst. Committed bytes do not overlap live input or state.",
+        "progress": "At this flush point the source commits all complete bytes. Host advances by written, carries the returned word and bits, and handles a zero count without retrying unchanged state."
+      },
+      "distinct": [
+        [
+          "dst",
+          "available",
+          "word",
+          "bits",
+          "written",
+          "index"
+        ]
+      ],
+      "memory_effects": [
+        "If all whole bytes fit and bits <= 64, writes exactly floor(bits/8) bytes at dst, keeping the residual bits. Otherwise returns zero without touching memory or accumulator."
+      ],
+      "file": "bitbuf-commit-le-exact.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "packed-bit-buffer-commit-exact",
+        "isa": "scalar",
+        "required": {
+          "operation": "commit-packed-bits",
+          "element_bits": 64,
+          "bit_order": "lsb-first",
+          "output_order": "little-endian",
+          "commit_policy": "all-whole-bytes",
+          "result": "committed-bytes-and-residual"
+        },
+        "test_family": "packed-bit-buffer-commit"
+      }
+    },
+    {
+      "id": "bitbuf-commit-le64",
+      "kind": "block",
+      "semantic": "Guarded little-endian wide store of a packed bit buffer; commit its complete bytes in order and return the residual bits.",
+      "keywords": [
+        "bit buffer",
+        "ordered bit writer",
+        "wide store",
+        "packed bytes",
+        "位缓冲",
+        "有序位写出",
+        "宽写"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "dst": {
+          "type": "gpr"
+        },
+        "available": {
+          "type": "gpr"
+        },
+        "word": {
+          "type": "gpr"
+        },
+        "bits": {
+          "type": "gpr"
+        },
+        "written": {
+          "type": "gpr"
+        },
+        "shift": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "dst",
+        "available",
+        "word",
+        "bits"
+      ],
+      "outputs": [
+        "word",
+        "bits",
+        "written"
+      ],
+      "clobbers": [
+        "shift"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "packing": "Little-endian output, low valid bits are next in stream order, and upper unused bits are zero. Host finalizes any partial byte separately.",
+        "writable_extent": "available is an unsigned byte count of ordinary owned writable memory starting at dst, including any authorized scratch. A full unaligned 8-byte store is valid when available >= 8.",
+        "trailing_effects": "Every touched byte beyond the committed prefix is private discardable scratch under the caller contract. It cannot overlap live input, tables or observable output. Otherwise select an exact-width writer.",
+        "progress": "At this flush point the source commits all complete bytes. Host advances by written, carries the returned word and bits, and handles a zero count without retrying unchanged state."
+      },
+      "distinct": [
+        [
+          "dst",
+          "available",
+          "word",
+          "bits",
+          "written",
+          "shift"
+        ]
+      ],
+      "memory_effects": [
+        "When available >= 8 and 8 <= bits <= 64, writes 8 bytes at dst, commits floor(bits/8) bytes, and keeps bits%8 low-order residual bits. Otherwise no access."
+      ],
+      "file": "bitbuf-commit-le64.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "packed-bit-buffer-commit",
+        "isa": "scalar",
+        "required": {
+          "operation": "commit-packed-bits",
+          "element_bits": 64,
+          "bit_order": "lsb-first",
+          "output_order": "little-endian",
+          "trailing_writes": "private-discardable",
+          "commit_policy": "all-whole-bytes",
+          "result": "committed-bytes-and-residual"
+        }
+      }
+    },
+    {
       "id": "crc32c-word",
       "kind": "rule",
       "semantic": "crc32c word hash",
@@ -6701,6 +6883,147 @@
           ]
         }
       ]
+    },
+    {
+      "id": "u32-wrapped-range",
+      "kind": "block",
+      "semantic": "branch outside a half-open unsigned uint32 range after wrapping subtraction",
+      "keywords": [
+        "uint32",
+        "unsigned",
+        "wraparound",
+        "subtract",
+        "compare",
+        "branch",
+        "bounds",
+        "区间",
+        "无符号",
+        "回绕"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "value": {
+          "type": "gpr"
+        },
+        "base": {
+          "type": "gpr"
+        },
+        "span": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "outside": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "value",
+        "base",
+        "span"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "scratch"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "relation": "The accepted edge tests uint32(value-base) < uint32(span). Base and span come from the source and the rejected edge binds to outside.",
+        "flags": "No successor needs any incoming flags or source arithmetic flags beyond the selected branch."
+      },
+      "distinct": [
+        [
+          "scratch",
+          "span"
+        ]
+      ],
+      "memory_effects": [],
+      "file": "u32-wrapped-range.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Standalone composed ARM64 hosts are checked against Go expressions by scripts/tests/test_plan9_integer_blocks.py."
+        ]
+      },
+      "region_match": {
+        "family": "u32-wrapped-range",
+        "isa": "scalar",
+        "required": {
+          "operation": "wrapped-range-check",
+          "element_bits": 32,
+          "access": "register",
+          "subtraction": "modulo-2^32",
+          "comparison": "unsigned-below-span",
+          "result": "fallthrough-in-range"
+        }
+      }
+    },
+    {
+      "id": "u64-shift-left-zero",
+      "kind": "block",
+      "semantic": "Go uint64 left shift by an unsigned variable count, zero for counts at or above the word width",
+      "keywords": [
+        "uint64",
+        "shift",
+        "left",
+        "count",
+        "overshift",
+        "zero",
+        "Go",
+        "变量移位",
+        "超宽清零"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "value": {
+          "type": "gpr"
+        },
+        "count": {
+          "type": "gpr"
+        },
+        "result": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "value",
+        "count"
+      ],
+      "outputs": [
+        "result"
+      ],
+      "clobbers": [],
+      "flags": "clobber",
+      "conditions": {
+        "count": "The count register holds the complete unsigned count, zero-extended to 64 bits. Every count at or above 64 must produce zero.",
+        "flags": "No incoming flags or source shift flags are live after this computation."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "u64-shift-left-zero.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Standalone composed ARM64 hosts are checked against Go expressions by scripts/tests/test_plan9_integer_blocks.py."
+        ]
+      },
+      "region_match": {
+        "family": "u64-shift-left-zero",
+        "isa": "scalar",
+        "required": {
+          "operation": "shift-left",
+          "element_bits": 64,
+          "access": "register",
+          "count_type": "unsigned",
+          "overshift": "zero",
+          "result": "low-word"
+        }
+      }
     }
   ]
 }

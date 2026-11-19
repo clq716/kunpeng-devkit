@@ -13,7 +13,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 sys.dont_write_bytecode = True
 
-from plan9_patch_gate import prepare
+from plan9_patch_gate import prepare, publish
 from plan9_regional import check_plan, delivery_review, worklist
 from plan9_resources import catalog_identity, render_summary
 from plan9_tasks import build_plan
@@ -105,17 +105,47 @@ class RegionalReviewTest(unittest.TestCase):
             "vector_reviews": [self.review],
         }
         plan_ref = self.save("selection.json", selection)
-        prepare(self.ws, SimpleNamespace(selection=self.root / plan_ref["path"], output="delivery",
-                                         require_resources=True))
+        prepared = prepare(self.ws, SimpleNamespace(selection=self.root / plan_ref["path"], output="delivery",
+                                                    require_resources=True))
         proposal = read_json(self.root / "delivery.proposal.json")
         regional, = proposal["resource_usage"]["regional_sve"]
         self.assertEqual((regional["status"], regional["next_stage"]), ("not_generated", 4))
         self.assertEqual(proposal["completion"], "partial")
+        self.assertEqual(prepared["pending_sve"], [regional])
+        verification = self.save("scalar-results.json", {"status": "passed"})
+        with self.assertRaisesRegex(WorkspaceError, "prefix-loop .Stage 4"):
+            publish(self.ws, SimpleNamespace(proposal=prepared["proposal"]["path"], verification=verification["path"],
+                                             require_resources=True))
+        self.assertFalse((self.root / "reports/migration.patch").exists())
         self.assertIn("未生成", render_summary(proposal["resource_usage"]))
         plan = worklist(self.ws, "inspect.json")
         region, = plan["functions"][0]["candidates"]
         self.assertEqual(region["template_id"], "prefix-sve")
         self.assertEqual(region["host_blockers"], ["read_bounds"])
+
+    def test_static_explanation_cannot_close_detected_path(self):
+        evidence = self.save("scalar.json", {"scalar": "fast", "toolchain": "needs WORD"})
+        static = {**self.identity, "status": "not_applicable", "reason": "Scalar already fast", "evidence": evidence}
+        with self.assertRaisesRegex(WorkspaceError, "requires generation and testing"):
+            self.review_regions([static])
+        with self.assertRaisesRegex(WorkspaceError, "requires generation and testing"):
+            self.review_regions([{**static, "template_id": None}])
+
+    def test_model_candidate_can_test_same_region_when_template_cannot_be_adopted(self):
+        region = {key: value for key, value in REGION.items() if key != "template_id"}
+        functions = [{"id": SOURCE_ID, "resources": {"blocks": []}}]
+        self.assertEqual(check_plan({"regional_sve": region}, functions, {"mode": "compose"},
+                                    {SOURCE_ID: self.observation}), region)
+        archive = {"result_tree": self.ws.commit_tree(self.base)}
+        row = {"function_id": SOURCE_ID, "candidate_id": "local", "revision": 1, "entries": [
+            {"function_id": SOURCE_ID, "target": {"symbol": "scan"}, "dispatch_tests": ["TestScan"]}]}
+        evidence = self.save("model-bench.json", {})
+        with patch("plan9_verify.validate_regional_measurement") as verify:
+            result, = self.review_regions([{**self.identity, "template_id": None}], row=row, archive=archive,
+                                          resource={"regional_sve": region}, excluded={"status": "tested_not_selected",
+                                          "reason": "Observed regression", "evidence": evidence})
+        verify.assert_called_once()
+        self.assertEqual(result["status"], "tested_not_selected")
 
     def test_whole_result_cannot_dispose_of_the_local_region(self):
         with self.assertRaisesRegex(WorkspaceError, "sealed candidate revision"):

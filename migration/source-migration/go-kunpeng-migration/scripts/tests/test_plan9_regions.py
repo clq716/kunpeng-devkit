@@ -193,6 +193,21 @@ class Plan9RegionTest(unittest.TestCase):
                             self.assertEqual({v["template_id"] for v in candidate["variants"] if v["status"] == "candidate"},
                                              {f"{template}-{isa}" for isa in ("scalar", "neon", "sve")})
 
+    def test_packed_writer_only_widens_for_discardable_tail(self):
+        facts = {"operation": "commit-packed-bits", "element_bits": 64, "bit_order": "lsb-first",
+                 "output_order": "little-endian", "commit_policy": "all-whole-bytes",
+                 "result": "committed-bytes-and-residual"}
+        body = ((None, "MOVQ dst+0(FP), DI; MOVQ word+8(FP), AX; MOVB AL, (DI); RET"),)
+        for tail, eligible in ((None, {"bitbuf-commit-le-exact"}), ("caller-visible", {"bitbuf-commit-le-exact"}),
+                               ("private-discardable", {"bitbuf-commit-le-exact", "bitbuf-commit-le64"})):
+            with self.subTest(tail=tail):
+                reviewed = {**facts, "trailing_writes": tail} if tail else facts
+                cfg, function, document = self.make_project("writer-" + str(tail), body, 16, reviewed)
+                match = self.match(cfg, function, document, "--go-version", "1.16.15")
+                region, = match["regions"]
+                self.assertEqual({variant["template_id"] for family in region["families"]
+                                  for variant in family["variants"] if variant["status"] == "candidate"}, eligible)
+
     def test_unknown_features_keep_vector_variants_pending(self):
         cfg, function, region = self.make_project("unknown-target", prefix_body(False), 32, PREFIX_FACTS)
         result = self.match(cfg, function, region, "--go-version", "1.24.6")

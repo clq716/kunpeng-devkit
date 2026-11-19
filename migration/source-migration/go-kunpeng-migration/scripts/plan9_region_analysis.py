@@ -57,8 +57,13 @@ def analyze_regions(catalog, cfg, scope, *, features=None, version=None, discove
             "semantic_facts": proof["semantic_facts"],
         }, function, families, target, toolchain)
         kernel.pop("reuse")
+        vector_evidence = {}
+        if not proved and any(region["role"] in {"vector-compare-loop", "indexed-lookup"}
+                              for region in proposal["regions"]):
+            # Discovery required both the source vector operation and its control-flow use.
+            vector_evidence["vector_evidence"] = proposal["evidence"]
         regions.append({"pattern": proposal["pattern"], "source": proposal["source"],
-                        **proof, "kernel_match": kernel, "host_status": "pending"})
+                        **proof, **vector_evidence, "kernel_match": kernel, "host_status": "pending"})
     matched = [item for item in regions if item["kernel_match"]["status"] == "matched"]
     pending = [item for item in regions if item["kernel_match"]["status"] == "pending"]
     generatable = [item for item in matched if any(

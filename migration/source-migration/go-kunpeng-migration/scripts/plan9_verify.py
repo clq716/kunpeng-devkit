@@ -623,14 +623,17 @@ def checked_same_entry(workspace, summary, evidence, *, binary=None, result_tree
             parsed[-1].update(variants={label: modes[label]["variant"] for label in ENTRY_MODES},
                               committed={label: events[label].get("committed", 0) for label in ENTRY_MODES})
     return {"spec": receipt["spec"], "binary": recorded_binary, "workloads": parsed,
+            **({"differential_tests": spec["differential_tests"]} if "differential_tests" in spec else {}),
             **({"comparison": comparison} if comparison else {})}
 
 
-def check_regional_dispatch(checked, tests=None):
+def check_regional_dispatch(checked, tests=None, differential_tests=()):
     workloads = checked["workloads"]
     observed = {name for item in workloads for name in item["tests"].values()}
     if tests is not None and not observed <= set(tests):
         raise WorkspaceError("Regional performance used an unfrozen activation test")
+    if set(differential_tests) - set(checked.get("differential_tests", [])):
+        raise WorkspaceError("Execute the archived regional differential tests in both comparison modes")
     if not any(item["routes"]["candidate"] == "sve" and item["routes"]["baseline"] != "sve"
                for item in workloads):
         raise WorkspaceError("Regional performance must show the actual SVE path against a non-SVE control")
@@ -750,7 +753,8 @@ def validate_regional_measurement(workspace, evidence_ref, archive, entry):
     if any(workload["input"]["sha256"] not in frozen for workload in checked["workloads"]):
         raise WorkspaceError("Regional performance did not use frozen candidate inputs")
     integration = entry.get("integration")
-    check_regional_dispatch(checked, integration["dispatch_tests"] if integration is not None else None)
+    check_regional_dispatch(checked, integration["dispatch_tests"] if integration is not None else None,
+                            archive.get("differential_tests", []))
     return {**performance_summary(summary, evidence), "same_entry": checked}
 
 
@@ -859,7 +863,8 @@ def driver_summary(ws, required, details, result, directory, result_tree=None, g
                 row["input"]["sha256"] not in frozen for row in checked["same_entry"]["workloads"]):
             raise WorkspaceError("Same-entry comparison spec and inputs must be part of the verification inputs")
         if regional is not None:
-            check_regional_dispatch(checked["same_entry"], regional["dispatch_tests"])
+            check_regional_dispatch(checked["same_entry"], regional["dispatch_tests"],
+                                    regional.get("differential_tests", []))
     return {"artifact": ref(ws, path), **checked}
 
 

@@ -282,7 +282,8 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
             if row:
                 region = row["regional_sve"]
                 integration = integration_for(region, row["entries"])
-                check["regional_sve"] = {**region, "dispatch_tests": (integration or {}).get("dispatch_tests", [])}
+                check["regional_sve"] = {**region, "dispatch_tests": (integration or {}).get("dispatch_tests", []),
+                                         "differential_tests": selected[candidate_key(check)]["differential_tests"]}
         proposal.update(resource_usage=resource_report, task_plan=task_plan_ref,
                         completion=resource_report["completion"], driver_summary_version=1)
     performance_proposal(workspace, proposal, selection, task_plan)
@@ -396,6 +397,10 @@ def reconstruct(workspace, proposal, patches, destination):
     return checkout
 
 
+def pending_sve(proposal):
+    return [row for row in proposal.get("resource_usage", {}).get("regional_sve", []) if "next_stage" in row]
+
+
 def prepare(workspace, args):
     destination = workspace.fresh_path(args.output)
     proposal_path = workspace.fresh_path(destination.with_name(destination.name + ".proposal.json"))
@@ -410,6 +415,8 @@ def prepare(workspace, args):
         "proposal": ref(workspace, proposal_path),
         "checkout": proposal["checkout"],
         "result_tree": proposal["result_tree"],
+        **({"completion": proposal["completion"], "pending_sve": pending_sve(proposal)}
+           if "resource_usage" in proposal else {}),
     }
 
 
@@ -446,6 +453,11 @@ def publish_selected(workspace, args):
     )
     if saved != proposal:
         raise WorkspaceError("Proposal no longer matches the original selection and replay archives")
+    pending = pending_sve(proposal)
+    if pending:
+        tasks = ", ".join(f"{item['function_id']} / {item.get('region_id', 'review')} (Stage {item['next_stage']})"
+                          for item in pending)
+        raise WorkspaceError("SVE execution is incomplete. Resume the listed work before final publication: " + tasks)
     verify_exclusions(workspace, proposal)
     check_checkout(workspace, proposal)
     verification = validate_receipt(workspace, proposal_path, verify_ref(workspace, verification_ref))

@@ -134,12 +134,12 @@ done:
     def test_all_structured_block_families_select_tests_from_their_contracts(self):
         root = SCRIPTS.parent / "assets" / "plan9-arm64"
         entries = read_json(root / "blocks/index.json")["templates"]
-        families = {row["region_match"]["family"]: row["region_match"]["required"]
-                    for row in entries if row.get("region_match")}
-        for family, contract in sorted(families.items()):
+        families = {row["region_match"]["family"]: row["region_match"] for row in entries if row.get("region_match")}
+        for family, match in sorted(families.items()):
             with self.subTest(family=family):
+                contract = match["required"]
                 selected = self.select({**contract, "permits_empty": True}, region="body")
-                self.assertEqual(selected["family"], family)
+                self.assertEqual(selected["family"], match.get("test_family", family))
                 generated = [case for case in selected["cases"] if case["status"] == "generate"]
                 self.assertTrue(generated)
                 if contract.get("access") == "register":
@@ -443,6 +443,63 @@ func referenceXor(n int, scenario string, seed int64) interface{} {
             wrong = self.command([*command, "-test.run=^TestWrongPrefix$/^prefix-empty-n0$"], cwd=self.project)
             self.assertNotEqual(wrong.returncode, 0, wrong.stdout + wrong.stderr)
             self.assertIn("scenario=empty length=0 seed=1", wrong.stdout)
+
+    def test_writable_adapters_reject_shared_capacity_before_either_side_runs(self):
+        go = shutil.which("go")
+        if not go:
+            self.skipTest("Go toolchain required")
+        selection = self.select(XOR_FACTS, "--max-elements", 1)
+        fixtures = self.root / "harness"
+        self.write("harness/go.mod", "module harness\n\ngo 1.16\n")
+        self.write("harness/adapters_test.go", """package sums
+import "os"
+
+var arena [5]uint32
+
+func prepare(storage []uint32, value uint32) (func() interface{}, []interface{}) {
+    if scope := os.Getenv("PLAN9_FIXTURE_TAIL"); scope != "" {
+        buf := make([]byte, 8)
+        visible := buf
+        if scope == "private" { visible = buf[:3] }
+        return func() interface{} {
+            copy(buf, "abc")
+            if value != 37 { copy(buf[3:], "xxxxx") }
+            return buf[:3]
+        }, []interface{}{visible}
+    }
+    return func() interface{} {
+        if os.Getenv("PLAN9_FIXTURE_SHARE") == "yes" { panic("ran after a shared setup") }
+        return append(storage, value)
+    }, []interface{}{storage, storage[:0]}
+}
+
+func oracle(int, string, int64) (func() interface{}, []interface{}) {
+    return prepare(arena[1:1:4], 37)
+}
+func actual(int, string, int64) (func() interface{}, []interface{}) {
+    if os.Getenv("PLAN9_FIXTURE_SHARE") == "yes" { return prepare(arena[2:2:5], 37) }
+    var value uint32 = 37
+    if os.Getenv("PLAN9_FIXTURE_WRONG") == "yes" { value++ }
+    return prepare(make([]uint32, 0, 3), value)
+}
+""")
+        output = self.render(selection, self.bindings(test_name="TestWriter", reference="oracle", actual="actual",
+                                                      writable_slices=True))
+        overlay, = output["overlays"]
+        # Only the harness needs exercising. Its storage checks also run on the build host.
+        shutil.copyfile(self.root / overlay["source"]["path"], fixtures / "writer_test.go")
+        command = [go, "test", "-count=1", "-run", "^TestWriter$/^xor-disjoint-n1$"]
+        self.checked(command, cwd=fixtures, settings={"PLAN9_FIXTURE_SHARE": "no", "PLAN9_FIXTURE_WRONG": "no"})
+        for settings, message in (({"PLAN9_FIXTURE_SHARE": "yes"}, "share writable backing storage"),
+                                  ({"PLAN9_FIXTURE_SHARE": "no", "PLAN9_FIXTURE_WRONG": "yes"}, "scenario=disjoint")):
+            failed = self.command(command, cwd=fixtures, settings=settings)
+            self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+            self.assertIn(message, failed.stdout)
+        env = {"PLAN9_FIXTURE_SHARE": "no", "PLAN9_FIXTURE_WRONG": "yes"}
+        failed = self.command(command, cwd=fixtures, settings={**env, "PLAN9_FIXTURE_TAIL": "visible"})
+        self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+        self.assertIn("visible element 3 differs", failed.stdout)
+        self.checked(command, cwd=fixtures, settings={**env, "PLAN9_FIXTURE_TAIL": "private"})
 
     def candidate_repo(self):
         self.checked(["git", "init", "-q", self.project])

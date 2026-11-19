@@ -225,8 +225,8 @@ def compose(root, catalog, corpus, args):
         fail("Expected recipe schema_version=1")
     backend.check_route(recipe.get("route"))
     instances = recipe.get("blocks")
-    if not isinstance(instances, list) or not instances:
-        fail("Recipe requires a nonempty blocks array")
+    if not isinstance(instances, list):
+        fail("Recipe requires a blocks array")
     by_id = {entry["id"]: entry for entry in catalog["templates"]}
     slots = set()
     for instance in instances:
@@ -279,14 +279,19 @@ def compose(root, catalog, corpus, args):
             labels.add(label[1])
         if backend.SVE_MARKER.fullmatch(line):
             features.add("sve")
+    if not instances:
+        if "sve" not in features or "sve" not in (args.feature or []):
+            fail("A composition without blocks requires SVE source markers and --feature sve")
+        if not args.go_version:
+            fail("Specify the project --go-version for a composition without templates")
     if args.feature is not None and not features.issubset(args.feature):
-        fail("Requested hardware features do not cover the composed blocks")
+        fail("Requested hardware features do not cover the composed assembly")
     texts = {"asm": assembly, "go": sources["go"]}
     for role, source in texts.items():
         texts[role] = source.replace("{{PACKAGE}}", args.package).replace("{{FUNCTION}}", args.function)
         if backend.PLACEHOLDER.search(texts[role]):
             fail("Unexpanded placeholder in " + role)
-    item = {"min_go": max(required_versions, key=backend.go_version)}
+    item = {"min_go": max(required_versions, key=backend.go_version, default=args.go_version)}
     identity = backend.digest(backend.json_bytes({"recipe": recipe, "blocks": records, "sources": sources}))
     assembly_context = backend.assembler_context(args)
     texts["asm"], encoding, authorization = backend.encode_assembly(texts["asm"], item, args, identity, assembly_context)

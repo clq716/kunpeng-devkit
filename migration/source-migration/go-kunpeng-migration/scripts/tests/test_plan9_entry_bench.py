@@ -204,6 +204,12 @@ class PrebuiltEntryBenchTest(unittest.TestCase):
             self.measure(fail_route=True)
         self.assertFalse((self.args.output / "entry-benchmark.json").is_file())
 
+    def test_sve_activation_and_timings_alone_cannot_close_the_frozen_differential(self):
+        reference = self.measure()
+        archive = {**self.archive, "differential_tests": ["TestCopy/CompareResults"]}
+        with self.assertRaisesRegex(WorkspaceError, "differential tests in both comparison modes"):
+            validate_regional_measurement(self.workspace, reference, archive, self.region)
+
     def test_skipped_activation_cannot_produce_a_performance_receipt(self):
         with self.assertRaisesRegex(WorkspaceError, "activation test did not pass"):
             self.measure(skip_activation=True)

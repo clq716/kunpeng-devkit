@@ -34,7 +34,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_blocks.py" analyze \
 
 ### 从本轮 CFG 批量交接 SVE 候选
 
-在确认目标 Go 和 ISA 后，对本轮 CFG 执行一次 analyze，保留完整结果。已有结果可用 plan9_migration_handoff.py --analysis <分析 JSON> --brief 汇总，也可按精确 CFG 函数 ID 筛选。按共享内核先试生成代表，按原入口逐个核对宿主条件。汇总保留每个命中的区域和未证明项。任务仍由确认的源 `TEXT` 清单确定。未发现自动区域时照常从整函数开始检索，并核对其控制流和状态。自动结果表明局部内核的证明范围和剩余宿主条件。按 `host_blockers` 核对调用方守卫、尾部及状态，记录仍需人工确认的区域。同一个局部实现可共享，每个源函数入口保留独立的接入和验收证据。整函数、局部助手及模型编写的交付候选统一使用正式资源计划。正式资源检查复用已有结果时，当前源码、CFG、Go 工具链、目标特性和资源版本均一致即可复用自动区域分析；查询和人工语义契约按本轮输入检查。
+在确认目标 Go 和 ISA 后，对本轮 CFG 执行一次 analyze，保留完整结果。已有结果可用 plan9_migration_handoff.py --analysis <分析 JSON> --brief 汇总，也可按精确 CFG 函数 ID 筛选。从 `functions[].sve_execution` 读取每个必须生成的源区域，按 `summary.required_sve_paths` 对账。多个落点可复用同一内核，仍在各落点核对宿主、实际分派及差分。旧分析缺少这个字段时，用本轮工具从原 CFG 重新生成交接。任务仍由确认的源 `TEXT` 清单确定。未发现自动区域时照常从整函数开始检索，并核对其控制流和状态。自动结果表明局部内核的证明范围和剩余宿主条件。按 `host_blockers` 核对调用方守卫、尾部及状态，记录仍需人工确认的区域。同一个局部实现可共享，每个源函数入口保留独立的接入和验收证据。整函数、局部助手及模型编写的交付候选统一使用正式资源计划。正式资源检查复用已有结果时，当前源码、CFG、Go 工具链、目标特性和资源版本均一致即可复用自动区域分析；查询和人工语义契约按本轮输入检查。
 
 ## 批量复跑本地语料
 
@@ -86,6 +86,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_block_facts.py" \
 | `contract` | 语义检索词，Go 签名，参数和结果，边界、别名和可观察副作用，支撑结论的块号与行号 |
 | `regions` | 区域 ID、入口和各出口、源码行及组成块、语义检索词、输入输出和活跃值（含 flags）、跨迭代依赖、访存范围和别名、尾部与可观察状态，附源码或调用点依据。 |
 | `regions[].blocks` | 本区域对应的 CFG 块 ID 数组。块内切分同时记录行范围 |
+| `regions[].sve` | 人工从本区域发现 SVE 方向时，填写非空字符串说明数据流与可尝试的范围，沿用阶段 2 的区域 ID，标明 `source_lines` 或可达 CFG 块。无模板、需模型补写或仍在核对宿主合同时也登记。正式 `inspect` 合并任务交接、各次语义登记及区域检索的 SVE 命中，以供生成和测试。 |
 | `regions[].reuse` | `eligible` 表示静态核对确认有可独立替换的契约，与现有库是否命中无关；`ineligible` 表示有具体排除依据；`pending` 表示区域边界或契约尚待核实 |
 | `regions[].semantic_facts` | 已核对的结构化事实。键与[现有块索引](../assets/plan9-arm64/blocks/index.json)的 `region_match.required` 一致，每项为 `{"value": 值, "evidence": "源码行、CFG 块或调用点依据"}`。例如 `operation` 为 `xor`，`alias` 为 `exact-or-disjoint`。未证明的值省略并在 `unresolved` 记录 |
 | `unresolved` | 未知项、涉及的块或行、对候选的影响 |
@@ -109,7 +110,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_block_facts.py" \
 
 正式 `inspect` 的可执行指令映射按物理源行登记。同一行的分号分隔指令或宏展开包含多条指令时，该行的指令检索仅作参考，改用完整区域契约或模型补写。`increment-u32` 还须依据与源码摘要一致的完整函数 CFG 核对指令顺序。遇到前缀如 `LOCK`，或 CFG 缺失及存在缺口时，只保留本规则的语料参考。批量语料扫描仍按扩展后的指令分别统计。
 
-用 `plan9_replay.py --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" regions --inspection "$INSPECTION"` 查看本轮 `inspect` 的代表区域队列。将 `automatic_regions.stage4_handoff` 和人工核对的区域一起纳入[向量候选对账](plan9-replay-and-delivery.md#向量候选对账)。针对整函数回退后仍可独立替换的区域，保留原 `function_id`、`region_id`、源行或 CFG 块及目标 ISA。分别标明已证明的局部语义和待核对的宿主边界。
+用 `plan9_replay.py --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" regions --inspection "$INSPECTION"` 查看本轮生成队列。接续旧迁移时，把依赖报告或历史审阅中仅写在文字里的 SVE 方向补入对应的 `regions[].sve`，重新 `inspect`，用输出的区域 ID 核对原报告中的每个方向。将 `automatic_regions.stage4_handoff` 和人工核对的区域一起纳入[向量候选对账](plan9-replay-and-delivery.md#向量候选对账)。针对整函数回退后仍可独立替换的区域，保留原 `function_id`、`region_id`、源行或 CFG 块及目标 ISA。分别标明已证明的局部语义和待核对的宿主边界。
 
 把 `inspect` 结果及语义文件摘要交给 `plan`。定位检索资源尚未覆盖的源码范围，在 `model_gaps` 记录。按候选分工将这些语义落实到 Go 或 arm64 汇编，保留所有可达路径、状态更新和退出语义。协同方案明确状态的所有者、汇编安全退出点、提交的输入和输出进度、Go 续跑入口及内部 ABI。证据用同代 `resource_use` 对应到实际 Go 或汇编位置。跨 TEXT 的独立诊断可以用 `plan9_blocks.py match --follow-direct`，对已核对的函数重复传入 `--regions`。按函数与区域 ID 汇总区域匹配数及可复用区域数，重叠的优化方案仍沿用同一区域 ID。
 

@@ -1176,6 +1176,64 @@
       }
     },
     {
+      "id": "structure-abi0-register-core",
+      "semantic": "abi0-wrapper-register-leaf",
+      "variant": "structure",
+      "kind": "structure",
+      "keywords": [
+        "abi0",
+        "wrapper",
+        "register",
+        "core",
+        "helper",
+        "nonleaf",
+        "stack",
+        "return",
+        "frame",
+        "arm64",
+        "plan9"
+      ],
+      "signature": "func {{FUNCTION}}(left, right uint64) (delta uint64)",
+      "min_go": "1.16",
+      "abi": "ABI0",
+      "features": [],
+      "vl": "none",
+      "constraints": [
+        "Structure for an ABI0 wrapper and a private, pointer-free leaf with a fixed register contract.",
+        "Only the wrapper reads Go arguments and writes results at FP. Each TEXT returns through its own epilogue.",
+        "The leaf receives unsigned operands in R0 and R1 and returns their difference modulo 2^64 in R0."
+      ],
+      "registers": [
+        "R0",
+        "R1",
+        "R30"
+      ],
+      "files": {
+        "asm": "structure-abi0-register-core/kernel.s.tmpl",
+        "go": "structure-abi0-register-core/kernel.go.tmpl",
+        "test": "structure-abi0-register-core/kernel_test.go.tmpl"
+      },
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Go 1.16.15 and 1.26.10 linux/arm64: asmdecl, linked wrapper disassembly and the generated asymmetric-argument return test under QEMU 10.2.1. Native project validation remains per candidate."
+        ],
+        "source_sha256": {
+          "asm": "c49f63f5929fb48d3b685599f7ba0b31d2d25e317fd956032282db9fc4d47f54",
+          "go": "b6dd5c7b7ebce4c527605de65c14b0a20103d74fa3e466ec53ddaf39809c45ca",
+          "test": "ba558a1715f3c5659c4c8157b811dbf8298aa7c22eb17503e2fecd1a072fbde6"
+        }
+      },
+      "sources": [
+        "https://go.dev/doc/asm",
+        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/obj7.go"
+      ],
+      "authorship": "Original structure example.",
+      "license": "MulanPSL-2.0",
+      "toolchain_flavor": "upstream-go",
+      "scope": "ordinary-plan9-only; not Sonic Native"
+    },
+    {
       "id": "structure-nonleaf-go-call",
       "semantic": "nonleaf-call-go",
       "variant": "structure",

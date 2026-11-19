@@ -57,14 +57,55 @@ def proof_order(item):
     return item["proved_scope"] != "loop", "loop_guard" not in item, min(lines, default=0), item["region_id"]
 
 
-def function_queue(function, regions, cfg, wrappers):
+def execution_items(region, record, wrappers, features):
+    """Carry detected SVE work past template and standalone-generator filters."""
+    proof = record["proved_scope"] in {"chunk", "loop"} and record["evidence"]
+    detection = region.get("vector_evidence")
+    if not proof and not detection:
+        return []
+    variants = [(family, variant) for family in region["kernel_match"]["families"]
+                for variant in family["variants"] if variant["isa"] == "sve"]
+    if not variants:
+        variants = [({"family": record["pattern"], "status": "unmatched"}, {})]
+    items = []
+    for family, variant in variants:
+        template = variant.get("template_id")
+        prerequisites = list(variant.get("prerequisites", []))
+        if features is None and "target_features_unknown" not in prerequisites:
+            prerequisites.append("target_features_unknown")
+        elif features is not None and "sve" not in features and "missing_target_features" not in prerequisites:
+            prerequisites.append("missing_target_features")
+        incompatible = "project_go_version_too_old" in prerequisites or (
+            features is not None and "sve" in features and "missing_target_features" in prerequisites)
+        if not template or incompatible:
+            route = "compose"
+            action = "model_generate"
+        elif family["status"] != "matched" or template not in wrappers:
+            route = "compose"
+            action = "review_host_and_generate"
+        else:
+            route = "candidate"
+            action = "probe_and_generate"
+        if features is None or "project_go_version_unknown" in prerequisites:
+            action = "prepare_target_and_generate"
+        elif "sve" not in features:
+            action = "verify_target_support"
+        items.append({**record, "evidence": record["evidence"] or detection,
+                      "isa": "sve", "family": family["family"], "template_id": None if incompatible else template,
+                      "prerequisites": prerequisites, "generation_route": route, "next_action": action})
+    return items
+
+
+def function_queue(function, regions, cfg, wrappers, features):
     groups = defaultdict(list)
+    execution = []
     review = []
     for region in regions:
         candidates, reasons = candidate_and_reasons(region, wrappers)
         record = occurrence(region)
         for key in candidates:
             groups[key].append(record)
+        execution.extend(execution_items(region, record, wrappers, features))
         if reasons:
             review.append({**record, "reasons": reasons})
     queue = []
@@ -72,17 +113,18 @@ def function_queue(function, regions, cfg, wrappers):
         representative = min(occurrences, key=proof_order)
         queue.append({"family": family, "template_id": template, "representative_region_id": representative["region_id"],
                       "occurrences": occurrences})
+    required = [{"function_id": function["id"], **item} for item in execution]
     missing = []
     if not regions:
         reason = "no_region_discovered" if function["goarch"] == "amd64" else "architecture_not_scanned"
         missing.append({"code": reason})
-    elif not queue and not review:
+    elif not required and not review:
         missing.append({"code": "no_sve_candidate_from_analysis"})
     source = {"file": function["file"], "goarch": function["goarch"],
               "sha256": cfg.get("source_sha256", {}).get(function["file"])}
     return {"function_id": function["id"], "source": source,
-            "status": "candidates" if queue else "review_needed", "sve_candidates": queue,
-            "region_review": review, "missing": missing}
+            "status": "candidates" if required else "review_needed", "sve_candidates": queue,
+            "sve_execution": required, "region_review": review, "missing": missing}
 
 
 def summarize(functions, target):
@@ -101,19 +143,22 @@ def summarize(functions, target):
                                 "function_count": len({identifier for identifier, _ in occurrences}),
                                 "region_count": len(occurrences)})
     with_candidates = sum(bool(function["sve_candidates"]) for function in functions)
+    summary = {"scanned_functions": len(functions), "functions_with_sve_candidates": with_candidates,
+               "candidate_regions": len(regions), "candidate_kernels": len(representatives),
+               "functions_without_sve_candidates": len(functions) - with_candidates}
+    if all("sve_execution" in function for function in functions):
+        summary["required_sve_paths"] = sum(len(function["sve_execution"]) for function in functions)
     return {"schema_version": 1, "status": "stage4_automatic_handoff", "functions": functions, "target": target,
-            "kernel_representatives": representatives,
-            "summary": {"scanned_functions": len(functions), "functions_with_sve_candidates": with_candidates,
-                        "candidate_regions": len(regions), "candidate_kernels": len(representatives),
-                        "functions_without_sve_candidates": len(functions) - with_candidates}}
+            "kernel_representatives": representatives, "summary": summary}
 
 
 def build_handoff(cfg, functions, regions, wrappers, *, features=None, version=None):
     by_function = defaultdict(list)
     for region in regions:
         by_function[region["kernel_match"]["function_id"]].append(region)
+    features = set(features) if features is not None else None
     target = {"features": sorted(features) if features is not None else None, "go_version": version}
-    queues = [function_queue(function, by_function[function["id"]], cfg, wrappers) for function in functions]
+    queues = [function_queue(function, by_function[function["id"]], cfg, wrappers, features) for function in functions]
     return summarize(queues, target)
 
 

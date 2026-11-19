@@ -24,6 +24,7 @@
 | `groups` | 可选数组，每项为 `{id, functions, reason}`，其中 `functions` 为函数 ID 数组 |
 | `dependencies` | 可选数组，每项为 `{id, from, to, kind, evidence}`。`from` 是使用方，`to` 是提供方。`kind` 为 `stable`（固定合同或只读资源）、`requires`（先完成提供方）、`together`（同一组改写）或 `unknown`。未知或固定的外部提供方可填 `null`。已核对的调用可填 `edge_kind: call`，已确认的尾调用填 `edge_kind: tail_call`，`evidence` 指向调用者和目标依据 |
 | `manual_functions` | CFG 缺失或只解析部分函数时，补入 `{id, file, symbol, goarch, evidence}`。文件为原项目相对路径，`evidence` 包含声明或 `TEXT` 位置 |
+| `sve_regions` | 每条已发现的 SVE 方向登记为 `{function_id, region_id, source_lines, evidence}`。`source_lines` 填同一源函数内的指令行号数组，`evidence` 说明这些指令的数据流如何支持本次试验。跨阶段沿用同一 ID。 |
 | `cfg_gap` | 缺少 CFG 时记录原因 |
 
 ```bash
@@ -91,7 +92,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" check \
 
 需要新增 WORD scope 或其他决策时，主编排按阶段 3 真实委托自动选择、登记并派生授权，再向任务传入更新后的只读决策。子任务不得并发改写总授权文件或总 `user_decisions.txt`。明确拒绝和既有约束继续有效，不新增确认窗口。Native 任务及生成物不进入本并行转换队列。
 
-任务只提交待验证的源码差异、生成记录、静态核查结果与验证计划，可在各自工作目录设计补充用例和覆盖输入，不启动 build/test/benchmark、独立编码核验或后台远程进程。生成器内部的汇编探针通过上述主编排队列执行，不等于完整候选已经验证。
+任务只提交待验证的源码差异、生成记录、静态核查结果与验证计划，可在各自工作目录设计补充用例和覆盖输入，不启动 build/test/benchmark、独立编码核验或后台远程进程。生成器内部的探针和[阶段 4 首例小测](plan9-optimization-review.md#首版候选的生成与小测)由主编排前台串行执行。完整覆盖和最终默认组合由阶段 5 验收。
 
 ## 集成与串行验证
 

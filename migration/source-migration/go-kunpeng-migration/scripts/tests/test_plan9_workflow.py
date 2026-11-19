@@ -19,8 +19,11 @@ import plan9_patch_gate as gate
 import plan9_replay as replay
 import plan9_templates as templates
 import plan9_verify as verify
+from plan9_resources import freeze_plan, inspect
 from plan9_sve_syntax import lower_sve
+from plan9_tasks import PLAN_PATH, build_plan
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, write_json
+from test_plan9_regions import AssemblyFixture
 
 
 SOURCE = "#include \"textflag.h\"\n"
@@ -37,6 +40,14 @@ class SVESyntaxTest(unittest.TestCase):
                          ("ZLD1B (R6)(R9), P3/Z, [Z7.S]", reference, None))
         self.assertIsNone(lower_sve(instruction.replace("x9", "x18"), "go-simd"))
 
+    def test_single_table_lookup_preserves_index_table_and_result_order(self):
+        for dialect in templates.DIALECTS:
+            with self.subTest(dialect=dialect):
+                source = "tbl z31.h, {z0.h}, z30.h"
+                self.assertEqual(lower_sve(source, dialect), ("ZTBL Z30.H, [Z0.H], Z31.H", source, None))
+                self.assertIsNone(lower_sve(source.replace("z30.h", "z30.b"), dialect))
+                self.assertIsNone(lower_sve(source.replace("{z0.h}", "{z0.h, z1.h}"), dialect))
+
     def test_break_before_first_mismatch_keeps_predicate_roles(self):
         instruction = "brkb p7.b, p3/z, p1.b"
         self.assertEqual(lower_sve(instruction, "go-simd"),
@@ -49,6 +60,16 @@ class SVEProbeTest(unittest.TestCase):
     source = 'TEXT ·example(SB), NOSPLIT, $0-0\n// SVE: whilelo p0.b, x3, x2\nRET\n'
     item = {"min_go": "1.16"}
     context = ({"version": "go version go1.26.10 linux/amd64", "asmflags": ["-D=EXAMPLE"]}, [], {}, Path("."))
+
+    def test_cross_release_assembler_is_rejected_before_candidate_generation(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            (path / "asm").touch()
+            settings = {"GOROOT": root, "GOTOOLDIR": root, "GOEXPERIMENT": "", "GOARM64": "", "GOFLAGS": ""}
+            with patch.object(templates, "run", side_effect=[
+                    "go version go1.16.15 linux/amd64", json.dumps(settings), "asm version go1.26.10"]):
+                with self.assertRaisesRegex(templates.Plan9Error, "go1.16.15.*go1.26.10"):
+                    templates.assembler_context(SimpleNamespace(go=sys.executable, build_cwd=root))
 
     def generate(self, replies, *, source=None, encoding="auto", scope="example:scan", decisions=None):
         args = SimpleNamespace(phase=4, route="plan9", encoding=encoding, scope=scope, decisions=decisions,
@@ -241,6 +262,135 @@ class WorkflowTest(unittest.TestCase):
         archived_host.write_text(SOURCE)
         with self.assertRaisesRegex(WorkspaceError, "digest mismatch"):
             replay.replay(self.ws, recipe, "changed-host")
+
+    def test_template_free_regional_compose_probes_records_and_replays(self):
+        clang = shutil.which("clang")
+        if not clang:
+            self.skipTest("clang required for verified WORD generation")
+        fixture = AssemblyFixture(self.repo, "decode_amd64.s")
+        function = fixture.add_function("·decode(SB)", 8, [(None, "MOVQ $1, ret+0(FP); RET")])
+        profile = fixture.write()
+        source = {"file": fixture.file, "goarch": "amd64", "sha256": profile["source_sha256"][fixture.file]}
+        self.ws.git("add", "-A")
+        self.ws.git("commit", "-qm", "source function")
+        self.base = self.ws.git("rev-parse", "HEAD")
+        self.base_tree = self.ws.commit_tree(self.base)
+        cfg = self.root / "cfg.json"
+        write_json(cfg, profile)
+        context = {"go": self.go, "goos": "linux", "goarches": ["amd64", "arm64"],
+                   "tags": [], "features": ["sve"], "evidence": "Isolated encoding test target"}
+        handoff = self.root / "handoff.json"
+        write_json(handoff, {"schema_version": 1, "cfg_status": "complete", "build_context": context,
+                             "cfg": ref(self.ws, cfg), "functions": [
+                                 {"id": function["id"], "file": fixture.file, "goarch": "amd64",
+                                  "symbol": "·decode(SB)", "source_sha256": source["sha256"]},
+                             ]})
+        scan = {"base_commit": self.base, "exit_code": 0, **{
+            name: ref(self.ws, self.write("scan." + name, "Isolated scan fixture\n")) for name in ("log", "report")
+        }}
+        task_plan = self.root / PLAN_PATH
+        task_plan.parent.mkdir()
+        write_json(task_plan, build_plan(self.ws, {
+            "schema_version": 1, "base_commit": self.base, "scan": scan,
+            "handoff": ref(self.ws, handoff), "build_context": context, "tasks": [
+                {"id": "decode", "functions": [function["id"]],
+                 "write_paths": ["decodekernel_arm64.go", "decodekernel_arm64.s"]},
+            ],
+        }))
+        region = "byte-table-lookup"
+        semantics = self.root / "semantics.json"
+        write_json(semantics, {
+            "schema_version": 1, "function_id": function["id"], "source": source,
+            "regions": [{"id": region, "blocks": [function["entry"]], "reuse": "pending",
+                         "sve": "The bounded lookup can execute a single SVE table operation", "semantic_facts": {"operation": {
+                             "value": "local-table-lookup", "evidence": "Known first table value",
+                         }}}],
+        })
+        version = subprocess.check_output([self.go, "version"], text=True).split()[2]
+        spec = self.root / "inspect.json"
+        write_json(spec, {
+            "schema_version": 1, "task_plan": ref(self.ws, task_plan), "task_id": "decode",
+            "parent_tree": self.base_tree, "go_version": version, "functions": [
+                {"id": function["id"], "query": "first byte of a bounded table", "semantics": ref(self.ws, semantics)},
+            ],
+        })
+        observed = inspect(self.ws, spec, "inspection.json")["inspection"]
+        plan_spec = self.root / "resource-plan.json"
+        regional = {"function_id": function["id"], "region_id": region, "entry": "decode"}
+        request = {
+            "inspection": observed, "candidate_id": "regional", "revision": 1,
+            "generation": {"mode": "compose", "blocks": [], "package": "flate", "function": "decodeKernel"},
+            "functions": [{"id": function["id"], "resources": {
+                kind: [{"status": "inapplicable", "reason": "Source count has no matching resource"}]
+                for kind in ("templates", "blocks", "mappings")
+            }, "model_gaps": [{"source_lines": [3, 4], "reason": "Use the first SVE table value"}]}],
+            "differential_tests": ["TestDecode/multiblock"], "inputs": [ref(self.ws, self.tests)],
+        }
+        write_json(plan_spec, request)
+        with self.assertRaisesRegex(WorkspaceError, "selected blocks"):
+            freeze_plan(self.ws, plan_spec)
+        patch_spec = self.root / "patch-resource-plan.json"
+        write_json(patch_spec, {**request, "regional_sve": regional, "generation": {"mode": "patch"}})
+        with self.assertRaisesRegex(WorkspaceError, "Use compose"):
+            freeze_plan(self.ws, patch_spec)
+        plan_spec = self.root / "regional-resource-plan.json"
+        write_json(plan_spec, {**request, "regional_sve": regional})
+        plan = freeze_plan(self.ws, plan_spec)["resource_plan"]
+
+        host = self.write("inputs/host.s", SOURCE + "TEXT ·{{FUNCTION}}(SB), NOSPLIT, $0-8\n"
+                          "\tVMOVI $1, V1.B16\n\tVMOVI $0, V2.B16\n"
+                          "// SVE: tbl z0.b, {z1.b}, z2.b\n"
+                          "\tVMOV V0.B[0], R0\n\tMOVD R0, ret+0(FP)\n\tRET\n")
+        original = host.read_text(encoding="utf-8")
+        self.write("inputs/host.go", "package {{PACKAGE}}\nfunc {{FUNCTION}}() uint64\n"
+                   "\nfunc decode() uint64 {\n\treturn decodeKernel()\n}\n")
+        recipe_path = self.root / "inputs" / "compose.json"
+        write_json(recipe_path, {"schema_version": 1, "route": "plan9", "asm_source": "host.s",
+                                 "go_source": "host.go", "blocks": []})
+        decisions = self.root / "inputs" / "decisions.json"
+        write_json(decisions, {"stage": 3, "word": {"allowed": True, "scopes": ["fixture:table"]}})
+        arguments = ["--phase", "4", "--package", "flate", "--function", "decodeKernel",
+                     "--feature", "sve", "--go-version", version, "--scope", "fixture:table",
+                     "--decisions", str(decisions), "--recipe", str(recipe_path)]
+        generate_args = [*arguments, "--resource-plan", str(self.root / plan["path"]), "--encoder", clang]
+        host.write_text("\n".join(line for line in original.splitlines() if "// SVE:" not in line) + "\n",
+                        encoding="utf-8")
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            self.generate("plan9_blocks.py", "compose", generate_args)
+        self.assertIn(b"requires SVE source markers", error.exception.stderr)
+        host.write_text(original, encoding="utf-8")
+        generated = self.generate("plan9_blocks.py", "compose", generate_args)
+        manifest = read_json(generated)
+        self.assertEqual(manifest["blocks"], [])
+        self.assertEqual(manifest["resource_plan"]["sha256"], plan["sha256"])
+        self.assertEqual(manifest["encoding"]["probe"]["control"]["status"], "passed")
+        self.assertEqual(manifest["encoding"]["probe"]["required_forms"],
+                         [{"line": 5, "instruction": "tbl z0.b, {z1.b}, z2.b"}])
+        output = self.repo / "decodekernel_arm64.s"
+        assembly = output.read_text(encoding="utf-8")
+        self.assertIn("// SVE: tbl z0.b, {z1.b}, z2.b", assembly)
+        if manifest["encoding"]["mode"] == "word":
+            self.assertEqual(manifest["encoding"]["probe"]["status"], "unsupported")
+            self.assertIn("WORD $0x05223020", assembly)
+            self.assertEqual(manifest["word_authorization"]["scope"], "fixture:table")
+        else:
+            self.assertEqual(manifest["encoding"]["probe"]["status"], "supported")
+            self.assertIn("ZTBL Z2.B, [Z1.B], Z0.B", assembly)
+        tree = self.stage()
+        actual = self.root / "use.json"
+        target = {"file": output.name, "symbol": "decodeKernel", "first_line": 2,
+                  "last_line": len(assembly.splitlines()),
+                  "sha256": templates.digest("\n".join(assembly.splitlines()[1:]))}
+        write_json(actual, {"plan_sha256": plan["sha256"], "result_tree": tree, "uses": [],
+                            "model_gaps": [{"function_id": function["id"], "index": 0,
+                                            "reason": "SVE table lookup with no template", "target": target}]})
+        archive = self.recorded("regional", tree, mode="compose", symbol="·decode(SB)",
+                                resource_plan=plan, resource_use=ref(self.ws, actual),
+                                generator={"manifest": self.ws.relative(generated),
+                                           "arguments": arguments, "encoder": clang})
+        result = replay.replay(self.ws, archive, "restored")
+        self.assertEqual(result["generator"]["status"], "regenerated")
+        self.assertEqual(result["result_tree"], tree)
 
     def test_verification_rejects_go_source_overlay(self):
         builds = [{"id": name, "kind": name} for name in ("amd64_build", "arm64_build")]

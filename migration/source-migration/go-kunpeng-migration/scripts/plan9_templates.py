@@ -472,6 +472,12 @@ def assembler_context(args):
         raise Plan9Error("Cannot identify the project assembler: " + str(exc), "probe_configuration_error") from exc
     if not assembler.is_file():
         raise Plan9Error("Project assembler is missing: " + str(assembler), "probe_configuration_error")
+    release = r"(go\d+\.\d+(?:\.\d+)?(?:rc\d+|beta\d+)?)(?:\s|$)"
+    driver_release = re.match(r"go version " + release, version)
+    asm_release = re.match(r"asm version " + release, asm_version)
+    if driver_release and asm_release and driver_release[1] != asm_release[1]:
+        raise Plan9Error(f"Locked Go reports {driver_release[1]} but {assembler} reports {asm_release[1]}. "
+                         "Use the locked SDK's GOROOT and rerun the probe.", "probe_configuration_error")
     flags = asm_flags(args, effective["GOFLAGS"])
     env.update({key: effective[key] for key in ("GOEXPERIMENT", "GOARM64")})
     include = str(Path(effective["GOROOT"]) / "pkg" / "include")
