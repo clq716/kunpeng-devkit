@@ -321,7 +321,7 @@ python3 -B "$SKILL_DIR/scripts/stage3_questions.py" \
 
 仅当本次实际发生 Native 源码改造、重新生成或集成变更时，按阶段 6 子 Skill 的条件报告要求汇总对应证据；只有识别记录或无需修改时不伪造 Native 改造结果。
 
-**报告保存路径**：`$WORK_DIR/reports/migration_summary_report.md`
+**报告保存路径**。详细报告写入 `$WORK_DIR/reports/migration_summary_report.md`，另按[优化摘要](migration-summary/SKILL.md#61-生成性能优化摘要)写入 `$WORK_DIR/reports/optimization_summary.md`，列主要改动和已有实测的整体加速比。
 **patch 保存路径**：`$WORK_DIR/reports/migration.patch`（排除二进制文件）
 
 **报告生成后**：按阶段 6 补丁检查的返回值展示实际发布的 patch；检查失败时展示未发布原因、报告路径、arm64 函数及分支覆盖摘要与缺口、性能基线及关键实测结果、自动选择摘要，以及报告中的“必须执行”项和“建议关注”项。报告保留原问题、备选项、所选方案、理由及执行验证结果，不追加确认请求。

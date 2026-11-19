@@ -13,9 +13,11 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 
+import migration_report_patch
 import plan9_patch_gate as patch_gate
 import plan9_performance_gate as performance_gate
 import plan9_verify as verifier
+from plan9_optimization_geomean import from_verified_delivery
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, write_json
 
 
@@ -205,6 +207,22 @@ class PerformanceGateTest(unittest.TestCase):
                                                              [self.default_summary(candidate_ns_per_op=110)])
             self.assertEqual(verdict["status"], "fail")
             self.assertEqual(verdict["issues"][0]["code"], "critical_regression")
+
+    def test_optimization_geomean_uses_only_the_final_default(self):
+        scope, policy = self.artifacts()
+        proposal = dict(self.proposal(), performance_scope=scope, performance_policy=policy,
+                        driver_summary_version=1, result_tree=self.tree)
+        default = self.default_summary(self.baseline, candidate_ns_per_op=110)
+        default["summary"]["artifact"] = self.save("default-summary.json", default["summary"])
+        trial = {"id": "trial", "summary": {"same_entry": True, "measurements": [
+            {"baseline_ns_per_op": 100, "candidate_ns_per_op": 1},
+        ]}}
+        result = from_verified_delivery(self.ws, proposal, {"checks": [trial, default]})
+        self.assertEqual(result["result_tree"], self.tree)
+        self.assertEqual(result["status"], "complete")
+        group, = result["groups"]
+        self.assertAlmostEqual(group["geomean_speedup"], 100 / 110)
+        self.assertEqual(group["workloads"][0]["variant"], self.baseline)
 
     def test_default_evidence_must_match_original_tree_host_and_work(self):
         scope, policy = self.artifacts()
@@ -505,6 +523,10 @@ class PerformanceGateTest(unittest.TestCase):
             self.assertEqual(published["completion"], "partial")
             self.assertEqual(published["performance_selection"], verdict)
             self.assertEqual(published, patch_gate.report(self.ws))
+            optimization = migration_report_patch.report_patch(self.ws, self.base, [])["optimization_geomean"]
+            self.assertEqual(optimization["status"], "unavailable")
+            self.assertEqual(optimization["representative_count"], 1)
+            self.assertEqual(optimization["excluded"][0]["reason"], "no_comparable_baseline")
             patch_path = self.root / published["patch"]["path"]
             original_patch = patch_path.read_bytes()
             patch_path.write_bytes(original_patch + b"hand edit")

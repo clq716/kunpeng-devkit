@@ -61,6 +61,11 @@ def report_patch(workspace, baseline, paths):
         proposal = read_json(verify_ref(workspace, result["proposal"]))
         if proposal["base_commit"] != base:
             raise WorkspaceError("The published patch belongs to another migration baseline")
+        if "performance_policy" in proposal:
+            from plan9_optimization_geomean import from_verified_delivery
+
+            verification = read_json(verify_ref(workspace, result["verification"]))
+            result["optimization_geomean"] = from_verified_delivery(workspace, proposal, verification)
         return result
 
     paths = sorted(plan9_patch_gate.check_paths(paths))

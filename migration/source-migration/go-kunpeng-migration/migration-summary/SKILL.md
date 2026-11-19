@@ -268,6 +268,24 @@ $WORK_DIR/reports/migration_summary_report.md
 
 **报告完整结构模板**见 [assets/migration_summary_report_template.md](assets/migration_summary_report_template.md)。按模板填充各节。普通 Plan 9 的实际修改与优化按第 2 节填写，命中与应用后改进按第 4 节汇总，编译命令与编译产物路径按第 5.1 节获取，决策与自动选择按第 4 节写入报告第九节。
 
+### 6.1 生成性能优化摘要
+
+按[摘要模板](assets/optimization_summary_template.md)另写 `$WORK_DIR/reports/optimization_summary.md`，阶段性报告也生成。只提炼主要优化，按实际内容归类，例如少做重复工作、一次处理更多数据、减少内存读写或降低调用成本。每类用一两句话解释改法、适用负载及效果，引用详细报告第三、七、八节和可比证据。有单项对照时给独立收益。多项同时改且只有整体对照时给组合净收益，各自贡献写“未单独测量”。保留实测回退、差异不显著、待测和未交付情况。
+
+**整体指标**取代表性负载的几何平均加速比。每个负载只计一次，以原有对照与最终默认入口的耗时中位数相除，按负载等权。保留回退、持平和差异不显著的样本点。边界和诊断负载在详情中单列。优先展示相对原版 arm64 的结果，相对本次标量路径的结果单列。写明每组的纳入数量和全部代表性负载数、未纳入项和原因。只覆盖部分负载时标明统计范围，只有绝对性能或无可比数据时写“整体加速比暂无”。几何平均是描述性数字，关键负载结论和交付状态沿用各自的验收证据。
+
+普通 Plan 9 正常发布时，直接使用第 3.2 节命令返回的 `optimization_geomean`，复用同一提案的已核验默认入口结果。单独补生成摘要且有通过的提案和验证回执时，可运行：
+
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_optimization_geomean.py" \
+  --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" \
+  --proposal "$PROPOSAL" --verification "$VERIFICATION"
+```
+
+使用其他已有基准产物时，可把命令最后一行换成 `--comparisons "$COMPARISONS"`。输入为工作目录内的 JSON，含 `schema_version: 1` 和 `workloads` 数组。先按已有验收范围列全负载，填 `id`、`role`（`representative`、`boundary` 或 `diagnostic`）、`baseline_kind`（`original_arm64`、`arm64_scalar` 或 `absolute`）。已有同机、同输入、同计时边界的默认入口配对时，再填 `comparison: {benchmark, baseline_samples, candidate_samples}`。两份样本使用现有的 `{path, sha256}` 引用，`benchmark` 填原始 Go 基准全名。归档结果不足时保留该负载并省略 `comparison`。使用实际交付树的默认态，试验候选数据可写在方法和验证说明里。
+
+输出的 `groups` 按基线给出 `count`、`expected_count`、`geomean_speedup` 和 `geomean_time_reduction`。耗时变化字段是比例，写成百分比时乘以 100。`status: partial` 或 `excluded` 中有代表性负载时披露对应缺口。没有可比结果或原始文件损坏时写明原因。摘要只复用既有证据，无需为计算此指标新增采样。
+
 ---
 
 ## 7. 输出要求（硬性约束）
@@ -288,6 +306,7 @@ $WORK_DIR/reports/migration_summary_report.md
 
 【产物】
 - 总结报告：$WORK_DIR/reports/migration_summary_report.md
+- 性能优化摘要：$WORK_DIR/reports/optimization_summary.md
 - 迁移 patch：<仅填写交付工具实际返回的 patch 路径。no_changes 写无源码改动，unpublished 写未发布及原因；独立源码根按各自核验结果列出>
 - 编译与运行证据：<见总结报告，含实际命令和证据路径>
 
@@ -300,6 +319,7 @@ $WORK_DIR/reports/migration_summary_report.md
 - arm64 原生验证：<实际功能、分派及回退的验证结果或待验证原因>
 - 普通 Plan 9 最终实现对账：<适用时填写发布返回的 completion、已核验范围及主要缺口。阶段 5 验收按下列实际结果填写>
 - arm64 汇编覆盖：<函数通过数/总数；各适用实现变体的分支覆盖是否全部达标，列未覆盖/未知/失败项及报告位置；无分支单列不适用，Native 黑盒结果单列>
+- 整体加速比：<代表性负载几何平均、基线和纳入数；无可比结果时写暂无>
 - 项目性能：<有可比原版 arm64 基线时，填写代表性负载、基线身份、前后实测值、变化幅度和统计结论。无基线时写迁移后绝对值、测量条件及无基线原因。缺少性能样本标为待测>
 - 普通 Plan9 向量化：<适用时列最佳已验证标量与向量的函数入口耗时、下降比例、统计结论、选中路径及分派依据及未测候选；单列为候选选型结果>
 - 普通 Plan9 生成：<适用时汇总模板/WORD 编码依据与验证；Native另列专用生成证据>
