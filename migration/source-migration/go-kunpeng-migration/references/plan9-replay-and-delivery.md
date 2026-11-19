@@ -62,7 +62,7 @@ python3 "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$PRO
 
 ### 候选比较
 
-用阶段 5 现有的构建、差分和 benchmark 入口在各候选的隔离副本串行验证。先执行共有的最小差分和适用的关键边界用例，修复后先复跑该候选已知反例。正确性失败时记录并修复或撤回，性能测量留给通过正确性验证的适用候选。以相同对照、输入、工作量和测量条件按[性能规则](kunpeng-920b-performance.md#测量与接受)比较后决定采用。按候选和版本保存源码、二进制身份及结果；可行但尚未完成验证的路线保留待验证。完整分支取证和 `prepare` / `run` 交付准入安排在选定交付组合之后。
+在隔离副本前台串行运行受影响包的最小构建，以及阶段 4 固定的具名差分、关键边界和适用分派。修复后先复跑原反例；共有声明、分派、调用链、构建标签或依赖受影响时，扩大到相应包和配置。通过正确性后按[性能规则](kunpeng-920b-performance.md#测量与接受)比较可行路线，使用相同对照、固定输入、工作量及计时条件。只补本轮缺少的合格证据，归档各代结果或缺口。完整的交付树检查在选定组合后执行。
 
 涉及分块续跑、返回缓冲或中间记录时，按[有状态边界差分](plan9-test-templates.md#有状态边界差分)记录首个错误状态并定位到生产者或消费者。保留原失败代次、触发序列和履行原契约的回归用例，在 `fix_history.txt` 关联两代归档及前后结果。
 
@@ -77,14 +77,14 @@ python3 "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$PRO
 
 ### 交付验收
 
-将拟交付的公共补丁和选中代次按应用顺序写入 `selection.json`，从 `base_commit` 的树重建候选比较后选定的组合。使用下述 `prepare` 和 `run` 对确切的交付树完成双架构构建、差分、实际分派与回退、覆盖和性能验收。即使只交付独立子集，也须验收该子集的实际组合。
+将拟交付的公共补丁和选中代次按应用顺序写入 `selection.json`，从 `base_commit` 的树重建候选比较后选定的组合。用下述 `prepare` 和 `run` 统一完成该树的锁定工具链双架构构建、适用 asmdecl、具名实机差分、实际分派与回退、覆盖和性能验收。包括独立子集在内，每个拟交付组合均须有自己的适用验收证据。
 
 - `schema_version` 为 1，`base_commit` 指初始快照。`common` 是已确认的公共改动，每项记录 `id`、`parent_tree`、`result_tree`、`patch`。普通 Plan 9 走 `candidates`，按应用顺序引用选中代次的 `replay.json`。
 - 混合路线的公共补丁沿用扫描的[来源清单](migration-workspace.md#按来源准备-devkit-扫描)，补记新增路径时在该条 `common` 的 `assembly_routes` 引用扩充清单。改动 Native 生成物或 CGO/GAS 汇编时在 `assembly_evidence` 中逐项附 `{path, evidence}`。证据文件包含 `schema_version: 1`、`route`、`path`、该补丁的 `parent_tree`、`result_tree`、实际 `method` 和 `log` 引用。Native 使用 `asm2arm_tool` 及其生成记录，CGO/GAS 记录实际 C 构建方法与日志。为最终树设置 `kind: specialty`、受影响的 `paths` 及相应运行用例。按实际路径和方式验证后交付，旧归档继续支持原有 `native_assembly`。
 - 文件引用包含 `path` 和 `sha256`，路径为工作目录相对路径。 `paths` 是预期交付的完整改动路径集合，重命名包含两端，由工具与整棵树的实际差异核对。公共补丁先于候选应用；候选改动以前一棵集成树为起点。共享文件冲突时重新登记集成版本并复验受影响入口。
 - 每个未选中的已计划代次写入 `excluded`，填写 `candidate_id`、`revision`、`reason` 和 `status`。未生成用 `not_generated`，生成失败用 `generation_failed`，已测未采用用 `tested_not_selected` 并附 `evidence`，已生成仍待验证用 `unverified`。撤回已集成路径用 `withdrawn`，附 `withdrawal.proposal` 指向曾选中该代的准备记录，`withdrawal.paths` 标出恢复路径涉及的文件。工具核对旧提案、当前树和相关候选差异。
 - `required_checks` 逐项给出稳定的 `id`、`kind`。构建使用 `amd64_build` 和 `arm64_build`。包含采用的候选时执行 `asmdecl`，并按 `candidate_id`、`revision` 核对各代的 `differential`、`dispatch`、`coverage`、`performance`。差分覆盖该代配方中的 `differential_tests`。组合候选中 `resource_use.entries` 列出的测试须分别出现在同一 `candidate_id` 和 `revision` 的 `differential`、`dispatch` 检查中。实际撤回且回退路径涉及本次交付时，用撤回代次的 `candidate_id` 和 `revision` 关联 `fallback` 检查。测试项的 `tests` 使用完整 Go 测试名称。
-- `verify.json` 提供 `schema_version: 1`、`go` 的绝对 `path` 和 `sha256`，以及以检查 ID 为键的 `checks`。可选 `overlays` 按 `target`、`source` 加入新的 `*_test.go` 或 `testdata/` 文件，核对归档输入摘要。构建项提供 `args` 如 `["./..."]`，需留存构建输出时指定本项证据目录下的 `output`。实机测试项提供 `package`、可选 `build_args` 和 `test_args`。覆盖与性能驱动通过 `argv` 接收 `@BINARY@` 和 `@EVIDENCE_DIR@`，登记驱动 `inputs` 和预期 `artifacts`；受管理交付还需按下节提供 `summary`。
+- `verify.json` 提供 `schema_version: 1`、`go` 的绝对 `path` 和 `sha256`，以及以检查 ID 为键的 `checks`。可选 `overlays` 按 `target`、`source` 加入新的 `*_test.go` 或 `testdata/` 文件，核对归档输入摘要。构建项提供 `args` 如 `["./..."]`，需留存构建输出时指定本项证据目录下的 `output`。实机测试项提供 `package`、可选 `build_args` 和 `test_args`。省略运行选择器时，验证器只选择本检查所需的具名测试；项目要求更广范围时，可显式设置运行参数，仍核对每个必需测试实际执行。覆盖与性能驱动通过 `argv` 接收 `@BINARY@` 和 `@EVIDENCE_DIR@`，登记驱动 `inputs` 和预期 `artifacts`；受管理交付还需按下节提供 `summary`。
 
 ```bash
 python3 "$SKILL_DIR/scripts/plan9_patch_gate.py" --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" \
@@ -94,7 +94,7 @@ python3 "$SKILL_DIR/scripts/plan9_verify.py" --work-dir "$WORK_DIR" --repo "$PRO
   --output "$WORK_DIR/build/delivery-verification.json"
 ```
 
-校验器从同一树派生验证副本，按锁定 Go 实际执行并产生验证记录。该记录关联交付提案、基线和结果树、构建参数、临时驱动、实际测试二进制、执行过的用例、退出状态、日志和其他取证产物。差分、实际入口、回退、覆盖、性能按适用项在 arm64 实机验证。试验性本地依赖映射仅用于诊断；交付配置下的关键入口需复验。在 `fix_history.txt` 关联这些记录和历次失败结果。
+校验器从同一树派生验证副本并产出验证回执。同次运行中，构建配置及适用输入一致的检查复用同一份测试二进制；执行参数、输入和环境相同的成功具名测试可共用原始日志和断言。每个检查保留自己的 ID、用途及证据引用。覆盖和性能各自取证。该记录关联交付提案、基线和结果树、构建参数、临时驱动、实际测试二进制、执行过的用例、退出状态、日志和其他取证产物。差分、实际入口、回退、覆盖、性能按适用项在 arm64 实机验证。试验性本地依赖映射仅用于诊断；交付配置下的关键入口需复验。在 `fix_history.txt` 关联这些记录和历次失败结果。
 
 ### 向量候选对账
 
@@ -117,7 +117,7 @@ python3 "$SKILL_DIR/scripts/plan9_verify.py" --work-dir "$WORK_DIR" --repo "$PRO
 
 - 比较规格 JSON 包含 `schema_version: 1`、`check_id`、`candidate_id`、`revision`、`result_tree`、`entry`、`function_id`、`region_id`、适用的 `template_id` 和 `switch_env`。`result_tree` 使用实际受测树。采用候选的最终复验使用交付提案的树，被排除候选的选型证据使用该代归档的树。
 - 每条 `workloads` 包含 `id`、`input: {path, sha256}`、`unit`、`work_per_op`、`conditions`、`benchmark` 和 `selector`。`benchmark` 为原始结果中的完整测试名，含 CPU 后缀，`selector` 为传给 `-test.bench` 的选择表达式。`modes.baseline` 与 `modes.candidate` 各填写开关 `value`、期望实际命中的 `route` 及具名 `test`，两条模式使用不同的开关值。同一负载可共用守卫回退，区域 SVE 对照至少有一个负载实际切换到 SVE。工作负载输入必须与候选归档中固定的验证输入一致，激活测试名与 `resource_use.entries` 的 `dispatch_tests` 一致。
-- 驱动用 `PLAN9_ENTRY_WORKLOAD` 和 `PLAN9_ENTRY_INPUT` 选择同一输入。每个激活测试核对实际调用，成功时输出一行 `PLAN9_ENTRY ` 加 JSON。该对象包含 `entry`、`workload`、`input_sha256`、`unit`、`work_per_op`、命中的 `route` 和正整数 `calls`。入口、工作量或分派与规格不一致时无法形成可用收据。
+- 驱动用 `PLAN9_ENTRY_WORKLOAD` 和 `PLAN9_ENTRY_INPUT` 选择同一输入。每个激活测试以具名用例调用实际业务入口并核对路径和结果，输出可由 `test2json` 归于该用例的独立 `PLAN9_ENTRY ` 行。JSON 对象包含 `entry`、`workload`、实读的 `input_sha256`、`unit`、`work_per_op`、命中的 `route` 和正整数 `calls`。入口、工作量或分派与规格不一致时无法形成可用收据。激活运行已按相同模式、输入、环境及命令执行指定差分且具名断言通过时，可复用其证据。
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_entry_bench.py" prebuilt \
@@ -127,9 +127,11 @@ python3 -B "$SKILL_DIR/scripts/plan9_entry_bench.py" prebuilt \
   --benchstat-version "$BENCHSTAT_VERSION" --output "$EVIDENCE_DIR"
 ```
 
-驱动先执行具名激活测试，再交错运行两种模式，默认各采集 10 个进程的样本并生成 benchstat。返回 `summary` 引用指向 `entry-benchmark.json`，文件中的 `same_entry` 绑定比较规格、二进制身份、Go 工具链、原生主机、激活日志和逐轮样本。用于 `tested_not_selected` 时，将返回的 `{path, sha256}` 填入 `selection.excluded[].evidence`。用于最终验证时，以该文件作为性能驱动的 `summary`，按下节提供产物和输入引用，并声明比较规格及固定负载输入。
+直接运行时使用实际 checkout、二进制和证据目录。作为 `verify.json` 驱动时沿用检查的源码副本，将二进制和证据目录替换为 `@BINARY@`、`@EVIDENCE_DIR@`，在 `inputs` 声明规格及固定负载。绝对性能模式省略对照和 benchstat 参数。
 
-同一有界融合候选用独立规格和原始样本比较融合增量与 SVE 增量。按[阶段 5 比较规格](../sourcecode-build-verify/SKILL.md#721-同一-go-业务入口的开关对照)填写比较目的、入口范围和实际变体。用 `plan9_verify.validate_comparison_pair(workspace, fusion_ref, sve_ref)` 校验两份 `{path, sha256}` 回执，核对共同的归档树、Go 和测试二进制、输入、计时条件及 B 路线，保留校验结果作为选型证据。直接测整体改造时可传入第三份 `combined_ref`。该配对校验用于候选选择，第五阶段的最终树和区域 SVE 检查继续按现有交付接口取证。
+驱动先验证具名用例和实际分派，再对各模式前台交错采样。新采样按[测量规则](kunpeng-920b-performance.md#测量与接受)每版至少 10 次，已有有效收据按[复用条件](#结果复用与复测)直接引用。返回的 `entry-benchmark.json` 绑定规格、二进制、Go、原生主机和原始日志。用于 `tested_not_selected` 时填入 `selection.excluded[].evidence`；用于交付验收时在 `summary` 指定该文件，并按[结构化摘要](#覆盖与性能的结构化摘要)在 `artifacts` 列出该模式实际生成的激活日志、适用差分日志、逐轮日志、汇总样本和适用 benchstat。
+
+同一有界融合候选用独立规格、检查 ID 和原始样本比较融合增量与 SVE 增量。填写 `comparison: {purpose, scope}`，两组用途分别为 `fusion`、`sve_increment`，直接比较整体变化时用 `combined`；范围为 `host` 或 `public`。在选项和激活事件中保存实际实现 `variant`，发生融合时在激活事件记录实际提交计数 `committed`。守卫回退可共用实际变体，每组至少有一个负载观察到对应变化。同 ISA 的归因对照也可用 `fusion`，另保留唯一变更、状态差分及与原对照的衔接证据。用 `plan9_verify.validate_comparison_pair(workspace, fusion_ref, sve_ref)` 校验两份 `{path, sha256}` 回执，核对共同的归档树、Go 和测试二进制、输入、计时条件及 B 路线，保留校验结果作为选型证据。直接测整体改造时可传入第三份 `combined_ref`。该配对校验用于候选选择，第五阶段的最终树和区域 SVE 检查继续按现有交付接口取证。
 
 ### 最终源码实现对账
 
@@ -157,7 +159,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_entry_bench.py" prebuilt \
 | 源码、声明、共享分派、依赖或构建配置变化 | 核对受影响函数、调用链、实际分派及二进制，复测适用的构建、差分、回退、覆盖或性能。交付提案或源码树改变后，针对新提案和交付树生成验证记录。 |
 | 新增或改变用例、对照、运行环境或测量口径 | 重跑受影响的断言、覆盖或性能比较。最佳标量对照、实际入口或负载变化时，重新建立相应的可比性能证据。 |
 
-恢复同一交付提案或仅修订报告时，可沿用仍符合本轮验收条件、能通过准入校验的验证记录及其原始证据。候选比较记录继续用于选型和历史，交付准入以绑定本次提案和交付树的验证记录为准。引用既有证据和重新执行的项目均在 `fix_history.txt` 写明对象、理由或变更原因。
+恢复同一交付提案或仅修订报告时，引用仍通过准入校验的验证回执及原始证据。已满足规定样本数的有效对照无需重复采样。阶段 4 的基线样本用于选路，候选开关对照用于选型，最终公开默认态须有绑定本次提案和交付树的验收记录。仅对已改变或缺失的验证条件补做，并在 `fix_history.txt` 关联复用的证据、条件和新运行。
 
 ## 阶段 6 的补丁发布
 

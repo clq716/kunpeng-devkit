@@ -263,6 +263,9 @@ def prebuilt(args):
             if differential_tests:
                 differential[label] = {}
                 for index, test in enumerate(differential_tests, 1):
+                    if test == mode.get("test"):
+                        differential[label][test] = activation[label]
+                        continue
                     name = exercise(workload, mode, test_command(executable, test), directory,
                                     f"{group}.{label}.differential.{index:03d}.jsonl")
                     if not test_results(output / name, [test])[1]:

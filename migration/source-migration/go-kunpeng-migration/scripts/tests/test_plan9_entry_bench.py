@@ -13,7 +13,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import plan9_entry_bench
 from plan9_entry_bench import compare_samples, prebuilt, samples
-from plan9_verify import ENTRY_EVENT, driver_summary, validate_comparison_pair, validate_regional_measurement
+from plan9_verify import (ENTRY_EVENT, checked_same_entry, driver_summary, validate_comparison_pair,
+                          validate_regional_measurement)
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, write_json
 
 
@@ -161,7 +162,9 @@ class PrebuiltEntryBenchTest(unittest.TestCase):
             result = prebuilt(self.args)
         for workload in self.spec["workloads"]:
             if not default:
-                count = 23 + 2 * len(self.spec.get("differential_tests", []))
+                differentials = self.spec.get("differential_tests", [])
+                count = 23 + sum(test != mode["test"]
+                                 for mode in workload["modes"].values() for test in differentials)
             elif "baseline" in workload:
                 count = 22 + int("test" in workload["baseline"])
             else:
@@ -338,6 +341,56 @@ class PrebuiltEntryBenchTest(unittest.TestCase):
         for role in ("baseline", "candidate"):
             with self.subTest(role=role), self.assertRaisesRegex(ValueError, "differential test did not pass"):
                 self.measure_spec(spec, "skip-" + role, skip_differential=role)
+
+    def test_identical_activation_and_differential_share_only_the_same_mode_log(self):
+        spec = self.comparison_spec("fusion")
+        spec["comparison"]["purpose"] = "selection"
+        shared = "TestCopy/Entry"
+        separate = "TestCopy/Entry/Boundary"
+        spec["differential_tests"] = [shared, separate]
+        for workload in spec["workloads"]:
+            for mode in workload["modes"].values():
+                mode["test"] = shared
+        spec["workloads"][1]["modes"]["candidate"]["test"] = "TestCopy/ShortFallback"
+        receipt = self.measure_spec(spec, "shared-activation")
+        path = self.root / receipt["path"]
+        summary = read_json(path)
+        runs = summary["same_entry"]["workloads"]
+        for run, workload in zip(runs, spec["workloads"]):
+            self.assertNotEqual(run["activation"]["baseline"], run["activation"]["candidate"])
+            for label, mode in workload["modes"].items():
+                paths = run["differential"][label]
+                self.assertEqual(paths[shared] == run["activation"][label], mode["test"] == shared)
+                self.assertNotIn(paths[separate], run["activation"].values())
+        for test, label, prefix in ((shared, "baseline", ""), (shared, "baseline", "./"),
+                                    (separate, "candidate", "")):
+            with self.subTest(test=test, activation=label, prefix=prefix):
+                forged = deepcopy(summary)
+                run = forged["same_entry"]["workloads"][0]
+                run["differential"]["candidate"][test] = prefix + run["activation"][label]
+                with self.assertRaisesRegex(WorkspaceError, "Comparison differential evidence failed"):
+                    checked_same_entry(self.workspace, forged, lambda name: path.parent / name)
+        forged = deepcopy(summary)
+        long_run, short_run = forged["same_entry"]["workloads"]
+        short_run["differential"]["candidate"][shared] = long_run["activation"]["candidate"]
+        with self.assertRaisesRegex(WorkspaceError, "Comparison differential evidence failed"):
+            checked_same_entry(self.workspace, forged, lambda name: path.parent / name)
+        with self.assertRaisesRegex(WorkspaceError, "Required activation test did not pass"):
+            self.measure_spec(spec, "shared-activation-skipped", skip_activation=True)
+
+    def test_same_fallback_still_requires_distinct_mode_activations(self):
+        spec = self.comparison_spec("fusion")
+        for mode in spec["workloads"][1]["modes"].values():
+            mode["test"] = "TestCopy/Fallback"
+        receipt = self.measure_spec(spec, "fallback-activation")
+        path = self.root / receipt["path"]
+        summary = read_json(path)
+        activations = summary["same_entry"]["workloads"][1]["activation"]
+        for prefix in ("", "./"):
+            with self.subTest(prefix=prefix):
+                activations["candidate"] = prefix + activations["baseline"]
+                with self.assertRaisesRegex(WorkspaceError, "activation"):
+                    checked_same_entry(self.workspace, summary, lambda name: path.parent / name)
 
     def test_comparison_pair_keeps_fusion_sve_and_combined_receipts_distinct(self):
         specs = [self.comparison_spec(purpose) for purpose in ("fusion", "sve_increment", "combined")]

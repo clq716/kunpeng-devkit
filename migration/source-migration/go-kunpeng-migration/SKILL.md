@@ -289,25 +289,11 @@ options:
 
 ## 阶段 5：编译验证循环
 
-> **必须立即读取文件 `sourcecode-build-verify/SKILL.md` 获取完整执行步骤。**
+读取[编译验证与循环修复](sourcecode-build-verify/SKILL.md)，复用项目锁定的 Go 和构建配置。主编排前台串行验证；遇到错误按该入口的来源分流和修复流程处理。
 
-**本阶段目标**。使用项目原有工具链完成双架构构建、arm64 验证和性能验收。普通 Plan 9 按[候选比较与交付验收](references/plan9-replay-and-delivery.md#阶段-5-的交付树与验证记录)先做差分和可比性能测量，再对选定交付树逐函数对账，并复验实际入口、回退、覆盖及性能。按[覆盖规则](references/plan9-coverage.md)补齐用例并在实机取得范围内函数及可达分支 100% 有效覆盖及无调试器复验。项目级测量按 [920B 性能验证](references/kunpeng-920b-performance.md)选择可比的原版 arm64 基线或报告新版绝对性能。主编排前台串行执行，每步取得实际退出结果后继续。修改汇编或生成输入时沿用候选 ID 增加代次，返回阶段 4 重新完成生成前检查。仅复验同一产物时留在阶段 5。新增缺口按 §3.5 处理。
+普通 Plan 9 先用受影响入口的最小构建和差分确认候选，修复后先复跑原反例。可比候选通过正确性后做实测选型；整函数被排除时按[局部候选复查](references/kunpeng-920b-performance.md#整函数回退后的局部候选)处理仍开放的区域。汇编、Go 宿主或生成输入改变时按候选代次回阶段 4，复用未变化的分析和证据。
 
-整函数候选差分失败或性能回退后，按[局部候选复查](references/kunpeng-920b-performance.md#整函数回退后的局部候选)重新评估尚未关闭的区域。可行的局部 SVE 方案单独返回阶段 4，按适用约束在隔离副本接入并复验真实入口。资源不足时记录待解决项。最终交付提案保留向量候选对账，合格子集可在阶段 6 随缺口报告交付。
-
-**Go 编译方式**（根据环境选择）：
-- **ARM 原生编译**：在鲲鹏服务器上直接 `go build`（GOARCH=arm64 原生）
-- **交叉编译**：在 x86 上 `GOOS=linux GOARCH=arm64 go build`（纯 Go 可直接交叉编译；CGO 需 C 交叉编译器）
-
-涉及独立 C/C++ 或 Native 生成链（JIT/SL）的错误，先按阶段 4 的来源记录和 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §5 回到对应委托或生成步骤，并续写实际改造、重新生成和集成证据；下方通用错误修复不得撤销该分流、擅自切换生成模式或以性能降级绕过问题。
-
-**错误修复优先级（两级查询，详见 sourcecode-build-verify/SKILL.md 5.2/5.5 节）**：
-- **第1级**：查 [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md) 速查表（扁平关键字表，扫描快），命中则按「修复」列描述修复
-- **第2级**：速查表未命中时，查 [migration-cases/](sourcecode-build-verify/references/migration-cases/) 案例库（generic/version/project 路由索引 → 详细案例，结构化教案兜底），命中则按案例修复；**每次查询须在交互界面输出醒目标识**（格式见 sourcecode-build-verify/SKILL.md 5.5 节）
-- **代码仓权限问题**：遇到代码仓无权限时，**严禁在服务器其他目录查找代码仓**，复用已有获准路径；仍无权限则记录仓库、错误证据和后续所需输入，继续独立目标（详见[代码仓权限问题处理](sourcecode-build-verify/SKILL.md#21-代码仓权限问题处理)）
-- **报告目录不存在**：在已有授权内回到阶段 4 恢复扫描；仍无报告时记录门控缺口并进入适用验证和总结
-
-**阶段 5 编译、适用运行与专项验证通过，且普通 Plan 9 满足 [完成条件](references/kunpeng-920b-performance.md#普通-plan-9-的完成条件) 后**，才按正常完成进入阶段 6。全量汇编任务还要求[交付提案](references/plan9-replay-and-delivery.md#阶段-6-的补丁发布)中每个要求迁移的源 `TEXT` 已完成 ARM64 汇编实现。提案为 `partial` 时，继续修复或报告阶段性成果，包括获准使用 Go 兼容回退的情形。可行候选未测、目标机或资源缺失、验证失败未解决时同样记录缺口。
+用[交付验收](references/plan9-replay-and-delivery.md#交付验收)对选定树统一完成双架构构建、asmdecl、实机差分、分派及回退、适用覆盖和公开默认入口性能。仅恢复同一交付提案或编辑报告时，按[复用条件](references/plan9-replay-and-delivery.md#结果复用与复测)核对已有回执。全量汇编任务另核对源 `TEXT` 的 ARM64 实现。适用验收及[性能完成条件](references/kunpeng-920b-performance.md#普通-plan-9-的完成条件)通过后进入正常交付，缺口随合格子集或阶段性报告交付。
 
 ---
 

@@ -14,7 +14,7 @@ metadata:
 
 长命令如分段返回输出或返回仍在运行的会话，继续在同一会话读取输出直至退出。连接中断或命令超时时，先核实当前进程已结束再重试。用前台 `tee` 保留输出和日志时，记录实际验证命令的退出码。
 
-**前置条件**：读取阶段 4 的扫描及改造状态。DevKit 扫描门控未满足时，只执行可独立完成且不需要源码或构建配置修改的验证；其余标为未执行并交阶段 6。
+**前置条件**：读取阶段 4 的扫描及改造状态。扫描报告缺失时先回阶段 4 恢复。DevKit 扫描门控仍未满足时，只执行可独立完成且不需要源码或构建配置修改的验证；其余标为未执行并交阶段 6。
 
 若阶段 4 使用并行转换，先核对本批次已结束生成并归档，按[集成与串行验证](../references/plan9-parallel-migration.md#集成与串行验证)固定候选比较所需的依赖和源码，比较后集成并验收交付树。验证期间保持被测副本固定，停止测试机上的其他迁移生成、探针或构建任务。需要修复时，结束当前验证并返回阶段 4，之后复验受影响实现与最终集成版本。
 
@@ -42,158 +42,30 @@ metadata:
 
 ### 普通 Plan 9 规则与组合候选
 
-接手或恢复候选时，包括独立调用和收到改写后的候选，先读取 `$WORK_DIR/reports/source_changes.txt` 中阶段 4 在首次生成汇编前写入的记录及生成结果，以及已有的 `fix_history.txt`。以源文件路径、函数符号和 `candidate_id` 关联候选，核对待验证的 `revision`、[整函数模板、代码块模板、指令映射](../source-migration-scan/references/plan9-corpus-integration.md#资源术语)三类资源各自的拟用、实际应用、仅参考或未命中，以及参数绑定、适用条件和模型补写。模板元数据自动继承的 `corpus_ids` 仅是来源线索，实际应用须有对应实现位置和用途。按 [阶段 4～6 的记录约定](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录) 核对生成清单或实现证据。若已生成而缺事前记录，在日志中标明缺口，诊断时按现有证据补记为“事后追溯”。所有新候选，以及改变汇编、Go 宿主或生成输入的修复，都先回阶段 4，按 §6 完成生成前检查。仅复验同一产物时留在阶段 5。
+按源文件、函数、`candidate_id` 与 `revision` 查阅对应 `source_changes.txt`、`fix_history.txt` 和候选归档。沿用阶段 4 的最小差分、固定输入及[资源记录](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)，只核对本轮涉及的项。缺少事前记录时在日志标明实际情况。
 
-用项目实际工具链验证完整函数、所有出口及 amd64 构建隔离，补充跨块 flags、寄存器别名、访存边界和调用/runtime 检查。LZ77 等有状态函数还需核对返回偏移、token、表与直方图以及分块续跑。精确差分应选择使用相同算法的对照，允许算法差异的参考用于压缩解压往返和性能比较。
+按[候选比较](../references/plan9-replay-and-delivery.md#候选比较)运行受影响的构建、具名差分、边界和分派，修复后先复跑原反例。涉及公共声明、依赖、构建标签或分派时扩大到受影响调用链和构建配置。修改汇编、Go 宿主或生成输入按 [§6](#6-记录修复历史) 处理新代次；同一产物的复验留在本阶段。
 
-按 [修复历史](#6-记录修复历史) 为每轮构建、修复、差分、复验及撤回追加记录。未运行的检查或未测量的收益分别标注“待验证”或“待测”。
+选型后由[交付验收](../references/plan9-replay-and-delivery.md#交付验收)统一准备和验证最终树。本节的通用编译示例和 §7 的专项说明用于选择参数和用例，所需检查由交付验收及其回执覆盖。候选隔离副本和最终验收前台串行，证据保存在项目外工作目录。
 
-主项目普通 Plan 9 先[比较候选](../references/plan9-replay-and-delivery.md#候选比较)。在候选副本上使用本阶段的构建、差分和性能入口，沿用阶段 4 固定的最小差分用例。每次修复封存新代次并先重跑原反例。通过适用正确性检查后，按[阶段 5 实测选型](../references/kunpeng-920b-performance.md#阶段-5收益口径与强制采用)比较含分派的实际入口，记录采用、已测未采用或仍待验证及待测的依据。
+### 构建入口示例
 
-选型后执行[交付验收](../references/plan9-replay-and-delivery.md#交付验收)。用 `prepare` 和 `run` 从基线和选中代次重建、验证实际交付树，在真实入口补齐分派、回退、覆盖和性能证据。按[结果复用与复测规则](../references/plan9-replay-and-delivery.md#结果复用与复测)在 `fix_history.txt` 关联复用证据、提案、复测和各轮失败日志。缺证据或验证失败时继续可独立验证的目标，阶段 6 按实际合格子集或阶段性报告交付。
+沿用阶段 1 识别或阶段 3 确认的项目构建目标。下表用于选择 §3 的实际命令或填入交付验收规格。工具或包装脚本须使用已锁定的项目 Go。
 
-所有验证代码、驱动、缓存和原始产物放在项目外工作目录。语料分类、片段可汇编和历史模板证据分别记录，完整函数通过相应运行验证后再更新本次验证状态。涉及逻辑重写时按阶段 4 的技术流程继续迭代，授权缺口按无人值守执行规则处理。Native 继续执行专用生成链及黑盒验证。
-
-### go mod 项目（Go 原生）
-
-**ARM 原生编译**（在鲲鹏服务器上）：
-
-```bash
-# 确认架构
-uname -m  # 应输出 aarch64
-
-# 确认项目工具链与阶段 1 记录一致
-GOTOOLCHAIN=local "$PROJECT_GO" version
-
-# 纯 Go 编译
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=0 GOTOOLCHAIN=local \"$PROJECT_GO\" build -o <output> ./..."
-
-# 含 CGO 编译（ARM 原生）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOTOOLCHAIN=local \"$PROJECT_GO\" build -o <output> ./..."
-
-# 指定主编译目标（如 cmd/app）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOTOOLCHAIN=local \"$PROJECT_GO\" build -o bin/app ./cmd/app"
-```
-
-**交叉编译**（在 x86 上编译 arm64）：
-
-```bash
-# 纯 Go 交叉编译（无需 C 交叉编译器）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOTOOLCHAIN=local \"$PROJECT_GO\" build -o <output> ./..."
-
-# 含 CGO 交叉编译（需 C 交叉编译器）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ GOTOOLCHAIN=local \"$PROJECT_GO\" build -o <output> ./..."
-```
-
-> **编译目标来源**：来自阶段 1 environment-prepare/SKILL.md 的检测结果（通常在 Makefile 或 build.sh 中），或用户在阶段 3 确认的目标名。
-
-### Bazel 项目
-
-```bash
-# 确认架构
-ARCH=$(uname -m)
-
-# 确认 Bazel 可用
-bazel version 2>&1 | head -3
-
-# 编译命令（ARM 配置）
-COMPILE_CMD="cd \"$PROJECT_ROOT\" && bazel --output_base=\"$WORK_DIR/build/bazel-candidate\" build //<主编译目标> --verbose_failures --config=linux_arm64"
-
-# 若使用 build.sh 封装
-COMPILE_CMD="cd \"$PROJECT_ROOT\" && bash ./build.sh"
-```
-
-### Make 项目
-
-```bash
-# 确认 Makefile 中的 arm64 目标
-grep -E "arm64|aarch64" $PROJECT_ROOT/Makefile
-
-COMPILE_CMD="cd $PROJECT_ROOT && make build-arm64 2>&1"
-# 或直接使用 go build
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 GOTOOLCHAIN=local \"$PROJECT_GO\" build -o bin/app ./cmd/app 2>&1"
-```
-
-### Blade 项目
-
-```bash
-# 确认 blade 可用（版本需 >= 3.0 以支持 arm64）
-blade --version 2>/dev/null
-
-COMPILE_CMD="cd $PROJECT_ROOT && blade build <目标> 2>&1"
-```
+| 项目入口 | ARM64 构建选择 |
+| --- | --- |
+| Go modules | `GOOS=linux GOARCH=arm64 GOTOOLCHAIN=local "$PROJECT_GO" build`，传入实际包或应用目标。按项目设定 `CGO_ENABLED`；含 CGO 的交叉构建使用对应的 `CC`、`CXX`。 |
+| Bazel | 沿用 `build.sh` 或 `bazel --output_base="$WORK_DIR/build/bazel-candidate" build` 及项目 ARM64 配置和目标。 |
+| Make | 沿用 Makefile 已确认的 ARM64 目标和工具链参数。 |
+| Blade | 沿用项目目标及支持 ARM64 的已准备工具。 |
 
 ---
 
 ## 2. 循环编译修复主流程
 
-涉及独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，先读取阶段 4 的来源/委托记录及 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5，再按下方循环处理。Sonic Native 仅按已识别的存在性与 JIT/SL 模式确定工具参数，排错也不得分析生成代码具体逻辑，所有生成及重新生成必须且只能通过 `asm2arm_tool`。普通 Go 文件内嵌 CGO、手写 Plan9 和其他错误继续走原有两级查询；生成物的文件后缀不能改变其来源分类，原 JIT/SL 模式不得因报错擅自互换。
-
-使用构建工具及依赖客户端支持的非交互模式，沿用已有凭据和仓库信任配置。工具准备或兼容调整在统一委托内时自动选择并登记；仅缺逐项记录不得结束尝试。缺真实凭据、权限或不可推导的必要输入时，记录所选备选及其结果，继续独立目标。在没有新修复依据时结束该目标的重试。
-
-```
-ATTEMPT = 1
-
-while true:
-
-    ┌─────────────────────────────────────────┐
-    │  前台编译并保存输出到日志              │
-    └─────────────────────────────────────────┘
-
-    LOG_FILE = 第 3 节为本轮创建的独立日志路径
-    前台执行 $COMPILE_CMD 并 tee 到 $LOG_FILE，等待退出
-    BUILD_EXIT_CODE = 编译命令的退出码（Bash 中为 ${PIPESTATUS[0]}）
-    → 追加本次构建结果及实际日志路径；普通 Plan 9 按 §6 关联实际参与的 candidate_id 和 revision
-    → 日志写入失败时，保留现有证据，记录缺口，恢复日志写入后再执行本轮验证
-
-    ┌─────────────────────────────────────────┐
-    │  判断编译结果                           │
-    └─────────────────────────────────────────┘
-
-    if BUILD_EXIT_CODE == 0 && 日志中无 "error:" 行:
-        → 编译成功，跳到第 7 节收尾
-
-    ┌─────────────────────────────────────────┐
-    │  提取关键错误信息                       │
-    └─────────────────────────────────────────┘
-
-    current_errors = 第 4 节的错误提取方法
-
-    ┌─────────────────────────────────────────┐
-    │  代码仓权限问题检测（特殊分支）         │
-    └─────────────────────────────────────────┘
-
-    if current_errors 命中代码仓权限问题关键字（见 2.1 节）:
-        → 按 2.1 节复用已授权的路径或获取方式，校验并重试
-        → 仍缺访问条件时记录未完成项，继续其他独立工作，完成后交阶段 6
-
-    依据阶段 4 记录核对报错来源；未记录的新错误先补查来源
-    if current_errors 涉及独立 C/C++ 或 Native 生成链（JIT/SL）:
-        → 独立 C/C++ 错误按原委托范围交给 cpp-kunpeng-migration 修复并回传
-        → Loader/静态生成物错误按专用参考 §5 修复源码、工具或集成配置，保持原模式重新生成
-        → 来源不明或缺口未解决时记录该项未完成，继续其他独立目标，不进入下方通用修复
-        → 获得新修复时续写 fix_history.txt / source_changes.txt，ATTEMPT += 1，重新验证受影响目标
-
-    ┌─────────────────────────────────────────┐
-    │  分析错误并修复（两级查询）             │
-    └─────────────────────────────────────────┘
-
-    【第1级】查 build-error-quickfix.md 速查表
-    路径：references/build-error-quickfix.md（扁平关键字表，扫描快）
-    若速查表命中 → 按「修复」列描述修复
-
-    【第2级】速查表未命中 → 查 migration-cases 案例库（详细兜底）
-    路由：references/migration-cases/ 下 01/02/03 路由索引 → G/V/P-cases 案例库
-    若案例库命中 → 按案例修复方法修复
-
-    每次执行第2级案例库查询时，必须在交互界面输出醒目标识（格式见第 5 节）
-
-    记录修复或未完成项到 $WORK_DIR/reports/fix_history.txt
-
-    有新修复时 ATTEMPT += 1，继续验证
-    无可执行修复时结束受影响目标，继续其他独立目标
-    所有可执行验证结束后，交阶段 6 汇总实际结果
-```
+1. 按本轮实际影响范围依 [§3](#3-执行编译命令详细) 前台执行构建，等待退出并按 [§6](#6-记录修复历史) 保存退出码和日志。成功时进入适用的运行检查或最终验收。
+2. 失败时按 [§4](#4-提取关键错误信息) 定位首个有效错误。仓库访问问题走 [§2.1](#21-代码仓权限问题处理)，其他问题按 [§5](#5-错误修复查询两级) 区分来源并查询修复。独立 C/C++ 沿原委托修复，Native 通过专用链重新生成。
+3. 使用非交互客户端和已有凭据，按统一委托选择并记录可执行的修复。修复后针对本次受影响的目标复验；无新依据时记录剩余缺口，继续独立目标并交阶段 6。
 
 ---
 
@@ -230,39 +102,22 @@ while true:
 
 ## 3. 执行编译命令（详细）
 
+候选的最小构建和独立编译使用项目实际命令。以下形态从隔离候选或验证副本运行，`BUILD_COMMAND` 是 §1 选定的 Bash 参数数组；需要设置环境变量时由数组开头的 `env` 传递。日志和产物写入 `WORK_DIR`。
+
 ```bash
-ATTEMPT=${ATTEMPT:-1}  # 同一轮循环内递增，恢复调用时可以从 1 开始
 cd -- "${PROJECT_ROOT:?}" || exit 1
+mkdir -p "$WORK_DIR/logs" || exit 1
+LOG_FILE=$(mktemp "$WORK_DIR/logs/build.XXXXXXXX.log") || exit 1
 
-mkdir -p "$WORK_DIR/logs" "$WORK_DIR/reports" || exit 1
-LOG_FILE=$(mktemp "$WORK_DIR/logs/build_${ATTEMPT}.XXXXXXXX.log") || exit 1
-FIX_LOG="$WORK_DIR/reports/fix_history.txt"
-
-printf '=== 第 %s 次编译 [%s] 日志 %s ===\n' "$ATTEMPT" "$(date)" "$LOG_FILE" >> "$FIX_LOG" || exit 1
-
-# 前台执行编译（go mod 原生编译示例）
-if GOTOOLCHAIN=local CGO_ENABLED=1 GOOS=linux GOARCH=arm64 "$PROJECT_GO" build -o bin/app ./cmd/app \
-  2>&1 | tee "$LOG_FILE"; then
-  PIPE_EXIT_CODES=("${PIPESTATUS[@]}")
+if "${BUILD_COMMAND[@]}" >"$LOG_FILE" 2>&1; then
+  BUILD_EXIT_CODE=0
 else
-  PIPE_EXIT_CODES=("${PIPESTATUS[@]}")
+  BUILD_EXIT_CODE=$?
 fi
-BUILD_EXIT_CODE=${PIPE_EXIT_CODES[0]}
-LOG_EXIT_CODE=${PIPE_EXIT_CODES[1]}
-printf '编译退出码 %s，日志写入退出码 %s，日志 %s\n' "$BUILD_EXIT_CODE" "$LOG_EXIT_CODE" "$LOG_FILE" >> "$FIX_LOG" || exit 1
+printf 'build exit=%s log=%s\n' "$BUILD_EXIT_CODE" "$LOG_FILE"
 ```
 
-### 判断编译成功的标准
-
-日志写入成功后，编译退出码为 0 且日志中无真实 `error:` 行才算成功。日志写入失败时，先保存已有日志并处理记录缺口。
-
-```bash
-REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" "$LOG_FILE" || test "$?" -eq 1)
-# LOG_EXIT_CODE -eq 0 且 BUILD_EXIT_CODE -eq 0 且 REAL_ERRORS -eq 0 -> 第 7 节收尾
-# 日志写入成功但编译失败 -> 第 4 节提取错误、第 5 节修复
-```
-
-> **Go 编译错误特征**：Go 编译器错误通常以 `# package/path` 开头，后跟具体错误行。链接错误包含 `undefined reference` 或 `cannot find -l<lib>`。
+完整输出保存在日志。成功时引用路径和退出码，失败时按 §4 提取首个错误及必要上下文。构建工具可能误报成功时核对其错误摘要。最终受管理交付的构建由[验收规格](../references/plan9-replay-and-delivery.md#交付验收)统一执行。
 
 ---
 
@@ -363,104 +218,36 @@ EOF
 
 ### 7.1 Go 汇编专项验证（条件执行）
 
-先读取 `$WORK_DIR/reports/source_changes.txt` 的阶段 4 改造记录及 `$WORK_DIR/reports/fix_history.txt` 的后续记录，并核对实际源码。涉及 Go 汇编迁移（含纯 Go 替代）时，执行阶段 4 记录的验证计划和下列检查；原子、向量、syscall 等专项依据或验证要求缺失时，返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 的 4.2.2 补充技术核查与记录，不跳过适用验证。
+按阶段 4 固定的测试执行当前用途的适用检查。候选只运行受影响范围，交付树由[交付验收](../references/plan9-replay-and-delivery.md#交付验收)统一核对。涉及普通 Plan 9 时，核对包的 Go 声明、ABI、栈、寄存器、构建隔离及实际调用。使用 WORD 时核对已有授权、原指令、编码器版本、生成输入和编码证据。
 
-- 使用项目锁定工具链按项目命令完成 linux/amd64 与 linux/arm64 构建，核对文件选择、声明/实现、旧版本构建标签；适用时执行目标平台 `go vet` 的 asmdecl 检查。交叉编译测试二进制不等于执行测试。
-- 在鲲鹏目标机原生执行 arm64 单元/差分和边界用例，不新增 x86 运行用例；原子增加内存序审查与并发压力测试，向量增加尾部和 CPU 回退验证，syscall 增加错误/中断/结构体/runtime 边界验证。
-- 普通 Plan9 核对阶段 4 的模板 ID/版本与前提、Go ABI/栈/寄存器、生成输入和命令；模板历史通过不代替当前项目验证。复杂算法、非叶子函数和有栈帧函数同样适用，增加相应调用、GC/栈增长等检查，不直接排除。
-- 使用 WORD 的普通 Plan9 必须对应阶段 3 的有效授权，保留原指令、编码工具与版本、生成输入及编码核对结果；检查分支/重定位、CPU 分发和边界输入。缺少 WORD 授权时继续已授权的等价路线并记录该候选缺口，禁止手填猜测编码或升级 Go 绕过。此检查不用于 Sonic Native 生成物。
-- 本次范围内普通 Plan 9 函数及其他已确认的性能关键路径按 §7.2 比较。`-race` 仅作补充，不能保证覆盖全部手写汇编访问。
-- 按 §6 追加每个候选各版本的双架构构建、目标机运行、差分及专项结果。差分失败先保留反例和失败版本，再修复并复验。缺少目标机或未执行的测试标记“待验证”；无法解决时记录该候选的处置、未完成项及后续条件。
-
-**Go 与汇编组合候选**按同一代次、同一结果树核对 Go 入口、包内声明、守卫与实际调用的汇编。用项目现有参考从实际入口做完整结果差分，分别断言快路径未进入、进入后零进展、已提交部分进展后交回和代表性热路径的行为。按契约覆盖空输入、输入截断、输入/输出边界及守卫临界值、回看距离、重叠复制、阶段切换及错误映射。续跑逐项核对输入消费、输出进度、缓冲位状态和后续块或下一次调用，确保完整操作只提交一次，未完成操作可由 Go 正确接手。 [有界快路径与 Go 状态机](../references/plan9-optimization-review.md#有界快路径与-go-状态机)
-
-涉及私有 ABI 改造、指针生命周期或状态交接时，在项目实际 Go 的正常 GC 与抢占配置下运行相关并发压力用例，结合声明、栈图和写屏障审查。项目有对应并发读写用例时一并执行。关闭 GC 或异步抢占所得结果只供排障，准入和正式性能测量使用正常配置。记录运行配置和最小复现输入，根因未证实则保留待查。
+- 在鲲鹏目标机原生执行具名差分、分派与边界断言。原子操作增加内存序审查和并发压力，向量检查尾部和 CPU 回退，syscall 检查错误、中断及 runtime 边界。交叉编译只提供构建证据；`-race` 作补充。
+- Go 与汇编协作时，从实际 Go 入口验证守卫未进入、零进展交回、部分提交后续跑和代表性热路径。按[有状态边界差分](../references/plan9-test-templates.md#有状态边界差分)核对消费、输出及后续状态，完整操作只提交一次。精确状态以相同算法为对照。
+- 私有 ABI、指针生命周期或状态交接改变时，在锁定 Go 的正常 GC 及抢占配置下执行适用并发测试，检查栈图和写屏障。关闭 GC 或抢占所得证据用于排障。
 
 #### 7.1.1 arm64 函数与可达分支 100% 覆盖
 
-按[统一覆盖规则](../references/plan9-coverage.md)核对最终可调用的汇编函数、相关辅助调用链和 ISA 变体，结合实际二进制建立分支清单。组合候选的 Go 宿主通过功能、分派和续跑验证。阶段 2 [源码 CFG](../references/plan9-cfg.md#后续阶段读取) 可定位待测出口和输入线索，覆盖结论取最终实现的有效实机证据。优先复用项目测试，缺少断言或分支输入时在工作目录补齐测试用例并留证。禁止为提高覆盖率改动被测业务实现或强制分派到原契约不可达的路径。主控按指令和并发行为选择实机取证方式，复验同一二进制的自然执行及断言。逐分支核对同一线程和调用实例的后继，独占区间内停驻或调度锁诱发的命中只供诊断。调试会干扰时，可以采用同一最终二进制可唯一归因于该分支的原生结果。找到测试用例并运行通过仍需核实实际分支证据。函数调用过、Go 语句覆盖 100%、测试跳过或基准执行均不替代该证据。
-
-将源码/二进制身份、用例/分支映射、有效命中/应覆盖数、受调试影响的记录、排除证明与未覆盖/未知项及 `reports/coverage/` 证据追加到 `fix_history.txt`，关联原候选代次。修复后重新核对受影响函数及调用链，不能将旧版本命中拼成新版 100%。取证困难按现有委托处理，仍有缺口时保持未完成并交阶段 6，不增加确认窗口。
+选定交付树后，按[统一覆盖规则](../references/plan9-coverage.md)对最终 arm64 二进制的适用函数、辅助调用链及 ISA 变体取得实机可达分支 100% 覆盖，并执行无调试器复验。阶段 2 的 CFG 可用于定位用例；覆盖结论使用实际最终二进制的证据。追踪、原生复验及排除依据按[覆盖摘要](../references/plan9-replay-and-delivery.md#覆盖与性能的结构化摘要)保全，未覆盖或未知项关联代次并报为缺口。
 
 ### 7.2 鲲鹏 920B 性能比较与迭代
 
-读阶段 4 的基线回执，按[基线规则](../references/kunpeng-920b-performance.md#目标与基线) 核对原版和候选起点的用途及负载可比性。缺少项目 benchmark 时，在 `WORK_DIR` 的隔离测试目录为被测版本补用例。
+读阶段 4 的[基线回执](../references/kunpeng-920b-performance.md#目标与基线)与冻结的工作负载。通过候选最小正确性检查后，按[阶段 5 收益口径](../references/kunpeng-920b-performance.md#阶段-5收益口径与强制采用)比较可行的实际入口。阶段 4 原版样本供选路；项目级正式比较在同机交错采样。无可运行原版时记录原因并报告新版绝对性能。Native 按专用流程在实际路由上做适用黑盒性能验证。
 
-1. 通过单元、差分、边界和适用专项测试后，停止正在运行的 GDB 与覆盖取证负载，核对功能与性能所测候选及其实际入口一致。组合候选计入 Go 守卫、调用与进度提交、Go 续跑的开销。用锁定的 Go 准备测试二进制，在迁移服务器上前台原生运行 arm64。普通 Plan 9 在候选比较时按本次正确性证据开始测量，在选定交付组合后完成[覆盖与最终性能复验](../references/plan9-replay-and-delivery.md#交付验收)。核对覆盖和性能二进制各自的入口、Go 宿主及所选汇编实现，并提交与各自二进制、候选代次和原始证据绑定的[结构化摘要](../references/plan9-replay-and-delivery.md#覆盖与性能的结构化摘要)。每轮结束并保存有效样本后再继续，正式采样与同机编译、修复验证及压测分时执行。
-   - **有可运行且可比的原版 arm64 基线**：用同一负载交错采集旧版和新版，每轮只运行一版。有可比样本时在前台运行 `benchstat`。
-   - **无原版 arm64 基线**：项目级只运行新版 benchmark，保存绝对性能、实测条件和新版原始样本。已知原项目不支持 arm64 时跳过旧版性能构建。无基线时跳过基线采样、替代基线构造和迁移前后 `benchstat`。在验证记录和报告注明无基线原因，迁移前后对比为“不适用”。
-2. 普通 Plan 9 核对阶段 4 的逐函数评估及全部登记候选；同代仅需补采样时继续阶段 5。新增或改写候选时，返回阶段 4 并复查受影响的优化。缺授权或资源的候选保留未完成状态，不从比较范围删除。正式比较每版至少 10 次独立采样，固定版本 benchstat、默认显著性水平 0.05。按统一选型规则比较最佳已验证 arm64 标量与向量候选，复验含分派的最终函数入口及适用的端到端场景。Native 按原流程基于当前 CPU 生成与分派，使用既有配置、日志和黑盒测试验证。
-3. 归档 `$WORK_DIR/reports/performance/` 的原始样本及适用的 `benchstat` 比较。项目级记录取第 1 步的实际结果。普通 Plan 9 候选选型在 `fix_history.txt` 关联函数、适用的区域 ID、`candidate_id` 和所测 `revision`，记录标量对照、实际路径、耗时下降、统计结论、是否达到强制采用条件和最终选路依据。已测未采用的候选附实际对照与原因。模板及 WORD 细节关联 `source_changes.txt`。
-4. 首版向量无收益时定位瓶颈，返回阶段 4 的工作副本作有依据的调整，再验证正确性与性能。连续两轮无稳定收益只能结束该调优方向，不能豁免其他未测的可行路线。既有 WORD 授权直接复用。范围或策略受限时依据阶段 3 已定的条件处置，保留尚未验证的可行候选，不标为不适用。缺少目标机、授权或资源时保留最佳已验证实现，继续独立验证，最终以阶段性报告列明未完成项。
+正式采样时停止调试、覆盖和其他干扰负载；组合候选的守卫、调用、提交与续跑包含在实际入口耗时。锁定工具链、试验条件和标准采样要求按[同入口对照收据](../references/plan9-replay-and-delivery.md#同入口对照收据)执行。先核对可复用的有效回执，再补缺失负载；性能选型证据与最终公开默认态证据分别按其用途验收。按 [§6](#6-记录修复历史) 关联候选、负载、原始样本和实际处置。
 
-普通 Plan 9 的可比负载出现回退或收益反转时，按[分负载定位性能回退](../references/kunpeng-920b-performance.md#分负载定位性能回退)先复现原受测路径。在独立的诊断运行中取证，将负载、观测、单因素对照及尚未确认的原因写入 `fix_history.txt`。修改候选时返回阶段 4 归档新代，正式计时沿用原入口并复跑受影响负载。
+出现回退或收益反转时，按[分负载定位性能回退](../references/kunpeng-920b-performance.md#分负载定位性能回退)复现原受测路径，另行诊断。基于已取得的证据修改候选并复跑受影响负载。连续两轮无稳定收益只能结束相应调优方向；尚未验证的可行路线或缺少条件的检查按实际状态汇总。
 
 #### 7.2.1 同一 Go 业务入口的开关对照
 
-普通 Plan 9 区域 SVE 候选使用同一 Go 业务入口，比较该候选二进制中可切换的两条路径。两条路径使用同一输入、初始状态、重置方法、计时边界和每次操作的工作量。计时前按 §7.1 的具名差分核对结果和续跑状态，并以实际入口用例证明两条分派。代表性命中场景须观察到 SVE。短输入等守卫回退可作为同组的其他场景。性能采样期间关闭取证和诊断计数。
-
-对有界融合，差分还应验证整个批次只提交一次，以及零进展、部分提交后续跑和原始回退。用同一冻结树和测试二进制分别采集未融合到融合、融合非 SVE 到融合 SVE。两组共享同一个实际融合控制路径。测公开入口时以其完整业务操作为计时单位，区分候选内部对照与原版到最终版本的项目级比较。按[比较口径](../references/kunpeng-920b-performance.md#分别测量融合与-sve)核对变量及可归因范围。
-
-将候选 ID、代次、结果树、源函数、区域和逻辑业务入口写入比较规格。用已有测试开关选择路径，缺少时在隔离验证副本中准备测试驱动。规格 JSON 使用以下字段。
-
-- 顶层包含 `schema_version: 1`、`check_id`、`candidate_id`、`revision`、`result_tree`、`function_id`、`region_id`、适用的 `template_id`、`entry`、`switch_env` 和 `workloads`。输入文件在候选验证输入中封存。
-- 每项负载包含唯一 `id`、`input: {path, sha256}`、`unit`、正整数 `work_per_op`、`conditions`、完整原始 `benchmark` 名称及 `selector`（Go `-test.bench` 正则）。`modes.baseline` 和 `modes.candidate` 各含 `value`（开关值）、`route`（实际路径，例如 `scalar`、`neon` 或 `sve`）和 `test`（具名激活用例）。记录输入、关键负载形态和计时设置。
-- 采样器为激活用例和 benchmark 传入 `PLAN9_ENTRY_WORKLOAD` 和 `PLAN9_ENTRY_INPUT`。激活用例通过实际入口调用并断言路径与结果，以独立的标准输出行发出 `PLAN9_ENTRY ` 加 JSON 对象，包含 `entry`、`workload`、实读 `input_sha256`、`unit`、`work_per_op`、观察到的 `route` 和正整数 `calls`。采用 `fmt.Println` 等方式输出该行，使 `test2json` 能将其归属到具名用例。正式计时只执行 benchmark。
-
-有界融合使用可选的 `comparison: {purpose, scope}`。两次对照分别填写 `purpose: fusion` 和 `purpose: sve_increment`。直接测整体变化时用 `combined`。业务热循环用 `scope: host`，完整公开操作用 `scope: public`。每个模式增加 `variant` 来标识实际实现，通过激活事件确认。两条标量路线可共用 `route`，由 `variant`、实际激活及工作量区分。发生融合的场景，激活事件的 `committed` 来自真实提交计数；守卫导致两条模式共用回退的场景保留同一实际变体。每组至少有一个负载观察到对应变化。
-
-每个独立对照使用各自的 `check_id` 和输出目录。融合回执、SVE 回执和公开入口回执各按实际入口保留。对[有状态批次的回退归因](../references/kunpeng-920b-performance.md#有状态批次的三类成本)，同 ISA 的标量变体沿用 `purpose: fusion`，用不同 `variant` 区分，附唯一变更、实际路径、状态一致性及原对照桥接的证据。选型期间可对同一个已构建的二进制运行下方命令，用 `--checkout` 和实际文件路径代替验收驱动的上下文与占位符。最终树区域 SVE 检查仍要求观察到 SVE，融合和公开入口数据各保留自己的比较证据。
-
-受管任务按[性能选型策略与默认入口](../references/plan9-replay-and-delivery.md#性能选型策略与默认入口)提交候选选型及最终默认态两类收据。选型用 `comparison.purpose: selection`，在实际候选和对照上执行已封存差分。最终树的 `public_default` 检查使用 `intent: default`，每个具名激活测试从公开入口证明实际分派及测试开关未设置。分别覆盖受益、关键和阈值附近的已登记负载。比较用的基线仍在同机交错采集，阶段 4 的样本保留作热点及历史证据。
-
-在 `verify.json` 的性能驱动 `argv` 使用下列命令形态。锁定项目 Go 和独立的 benchstat 可执行文件身份。运行目录沿用验证项的源码副本和包设置。
-
-```bash
-python3 "$SKILL_DIR/scripts/plan9_entry_bench.py" prebuilt \
-  --work-dir "$WORK_DIR" --go "$PROJECT_GO" --binary @BINARY@ --output @EVIDENCE_DIR@ \
-  --spec "$ENTRY_SPEC" --package "$BENCH_PACKAGE" \
-  --benchstat "$BENCHSTAT" --benchstat-sha256 "$BENCHSTAT_SHA256" --benchstat-version "$BENCHSTAT_VERSION"
-```
-
-将比较规格和实际负载摘要写入检查的 `inputs`，`summary` 填 `entry-benchmark.json`。在 `artifacts` 登记摘要、每个负载的两份 `<id>.<mode>.activation.jsonl`、各轮 `<id>.<mode>.<round>.log`（三位轮号）、两份 `<id>.<mode>.txt` 和 `<id>.benchstat.txt`。两种模式使用同一测试二进制前台交错采样，每种至少 10 轮。短测和内核直调可留作诊断。无原版 arm64 基线影响项目级对比，区域同入口对照仍执行。
+区域 SVE、融合增量及最终公开默认态，统一使用[规格、命令和证据说明](../references/plan9-replay-and-delivery.md#同入口对照收据)。同一冻结树和测试二进制可服务多个比较；每个比较独立证明实际分派和工作量，保留具名激活测试及原始样本。融合与 SVE 增量用共享的实际融合控制路径比较，整个批次的提交和 Go 续跑按 §7.1 核对。
 
 ### 7.3 通用收尾
 
-编译成功后将下列实际结果交阶段 6 汇总。
-
-- **amd64 兼容构建**：保留原实现与接口，汇总 amd64/arm64 文件选择和构建结果。本流程只新增 arm64 运行用例，不以未运行 x86 用例作为本次覆盖缺口；既有运行证据可如实引用，实际发现的兼容问题仍须处理。
-- **产物架构确认**：确认编译产物为 aarch64 架构——`file bin/app` 应输出 `ELF 64-bit LSB executable, ARM aarch64`。
-
-```bash
-# 确认产物架构
-file $PROJECT_ROOT/bin/<产物名>
-# 期望输出：ELF 64-bit LSB executable, ARM aarch64
-```
+从构建与验证回执提取实际 GOOS/GOARCH、工具链、文件选取、产物和各检查状态。独立构建产物以 `file` 核对目标架构。交付测试提交 arm64 原生运行证据与 amd64 兼容构建证据。项目或用户要求额外运行用例时按适用范围执行。
 
 ---
 
 ## 8. 快速检查清单
 
-正常完成须满足 [普通 Plan 9 完成条件](../references/kunpeng-920b-performance.md#普通-plan-9-的完成条件)，并逐项核对下表。生效任务计划启用 `full_assembly` 时，按 `assembly_coverage` 核对源 `TEXT` 的汇编实现，未达到该要求时在阶段 6 报告缺口及保留路径。其他任务按完整入口及其实际实现验收。可行候选未测或适用验证未完成时同样生成阶段性报告。
-
-- [ ] 已确定正确的编译命令（含 GOOS=linux GOARCH=arm64 或等效参数）
-- [ ] 第 1 次编译已执行，每轮日志均有独立路径并已写入 `fix_history.txt`
-- [ ] 若失败，已提取并分析关键错误信息
-- [ ] 遇到代码仓权限问题时，已复用授权路径或记录缺口，并继续独立验证（未在服务器其他目录查找代码仓）
-- [ ] 已查询速查表 / migration-cases 案例库匹配已知问题（两级查询）
-- [ ] 首次生成前记录与实际生成结果已逐函数核对；三类资源的未命中和记录缺口均有说明
-- [ ] `fix_history.txt` 已按候选及版本收录各轮构建、修复、差分和复验；未采用或撤回的版本及失败证据在最终源码差异为空时仍能追溯
-- [ ] 实际发生 Native 变更时，已在既有记录中保留原 JIT/SL 模式、NEON/按需 SVE 改造、重新生成、集成与分发验证证据
-- [ ] 最终编译成功（退出码 0，无 `error:` 行）
-- [ ] 产物架构已确认为 aarch64（`file` 命令验证）
-- [ ] 已记录 amd64 兼容构建结果及 arm64 原生运行验证；未执行的必要项明确标记待验证，不新增 x86 运行用例
-- [ ] 项目 Go 版本、发行方与声明未变；只执行实际要求的版本范围
-- [ ] 已记录普通 Plan9 模板/WORD 授权及验证证据，未越入 Native 生成链
-- [ ] 适用时，Go 与汇编组合在同一代次通过入口差分、交接续跑及正常 GC 并发测试
-- [ ] 最终范围内 arm64 汇编函数和全部适用变体功能通过，可达分支 100% 有效覆盖且无调试器复验通过；已核对分母完整性、无分支/不可达证明、未覆盖/未知项及实际取证日志
-- [ ] 覆盖与性能测量分离，测试和驱动仅在工作目录；每个函数关联合法 benchmark 入口，测试代码和取证产物不进入 patch
-- [ ] 每个范围内普通 Plan 9 函数已评估算法与向量化；登记的可行候选已验证并测量，或有具体不适用依据
-- [ ] 满足强制采用条件的优化已接入；关键负载回退已处理，或按阶段 3 已记录的取舍处理真实冲突；最终入口已复验
-- [ ] 编译、运行/专项检查、每轮采样及适用的 `benchstat` 均已按前台串行规则执行并记录实际结果
-- [ ] 已完成新版性能测试、适用的性能比较、双架构构建及 arm64 运行/专项检查，未将交叉编译或标量收益等同于迁移完全验证；剩余缺口明确标记为未完成
-- [ ] 已记录阶段 5 结束时间戳到 timeline.log
+- [ ] 归档锁定的工具链、验证范围、每次失败及复验；Native 改动保留原模式和专用生成及黑盒验证证据。
+- [ ] 交付树的双架构构建、asmdecl、差分、分派、回退、适用覆盖与公开默认态性能均按[交付验收](../references/plan9-replay-and-delivery.md#交付验收)核对。全量汇编任务另核对 `assembly_coverage`。
+- [ ] 按[普通 Plan 9 完成条件](../references/kunpeng-920b-performance.md#普通-plan-9-的完成条件)核对候选处置和实测选型。实际缺口留给阶段性报告；把阶段 5 结束时间写入 `timeline.log`。

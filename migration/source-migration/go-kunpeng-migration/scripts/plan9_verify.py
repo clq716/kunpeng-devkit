@@ -561,6 +561,7 @@ def checked_same_entry(workspace, summary, evidence, *, binary=None, result_tree
     if len(spec["workloads"]) != len(measurements) or len(measurements) != len(runs):
         raise WorkspaceError("Missing same-entry workload measurements")
     parsed = []
+    artifacts = set()
     for workload, measured, run in zip(spec["workloads"], measurements, runs):
         modes = workload["modes"]
         name = workload["benchmark"]
@@ -575,31 +576,38 @@ def checked_same_entry(workspace, summary, evidence, *, binary=None, result_tree
         activations = run["activation"]
         if set(activations) != set(ENTRY_MODES):
             raise WorkspaceError("Missing named activation for " + workload["id"])
-        events = {label: activation_event(evidence(activations[label]), spec, workload, modes[label])
+        paths = {label: evidence(filename) for label, filename in activations.items()}
+        if len(set(paths.values())) != len(ENTRY_MODES) or artifacts.intersection(paths.values()):
+            raise WorkspaceError("Mode activation evidence must be distinct for " + workload["id"])
+        artifacts.update(paths.values())
+        events = {label: activation_event(paths[label], spec, workload, modes[label])
                   for label in ENTRY_MODES}
         count = len(run["rounds"])
         if count < 20 or count % 2 or (comparison and count != 2 * sampling["samples"]):
             raise WorkspaceError("Each mode requires at least ten independent sample processes")
-        artifacts = set(activations.values())
         if "differential_tests" in spec:
             differential = run["differential"]
             if set(differential) != set(ENTRY_MODES):
                 raise WorkspaceError("Missing differential tests for the comparison modes")
-            for tests in differential.values():
+            for label, tests in differential.items():
                 if set(tests) != set(spec["differential_tests"]):
                     raise WorkspaceError("Comparison did not execute its frozen differential tests")
                 for test, filename in tests.items():
-                    if filename in artifacts or not test_results(evidence(filename), [test])[1]:
+                    path = evidence(filename)
+                    if path == paths[label] and test == modes[label]["test"]:
+                        continue  # The identical invocation proved both the assertion and actual dispatch.
+                    if path in artifacts or not test_results(path, [test])[1]:
                         raise WorkspaceError("Comparison differential evidence failed: " + test)
-                    artifacts.add(filename)
+                    artifacts.add(path)
         groups = {label: [] for label in ENTRY_MODES}
         for number, sample in enumerate(run["rounds"]):
             order = ENTRY_MODES if (number // 2) % 2 == 0 else ENTRY_MODES[::-1]
             label = order[number % 2]
-            if sample["round"] != number // 2 + 1 or sample["mode"] != label or sample["artifact"] in artifacts:
+            path = evidence(sample["artifact"])
+            if sample["round"] != number // 2 + 1 or sample["mode"] != label or path in artifacts:
                 raise WorkspaceError("Same-entry sample processes are not distinct and interleaved")
-            artifacts.add(sample["artifact"])
-            values = benchmark_samples(evidence(sample["artifact"]), name, only=True)
+            artifacts.add(path)
+            values = benchmark_samples(path, name, only=True)
             if len(values) != 1 or values[0] <= 0:
                 raise WorkspaceError("Expected exactly one positive timing per process")
             groups[label].extend(values)
@@ -936,8 +944,45 @@ def locked_toolchains(ws, proposal, spec):
     return toolchains
 
 
+def named_test_args(details, required):
+    args = details.get("test_args", [])
+    if any(arg.lstrip("-").partition("=")[0] in ("test.run", "test.list") for arg in args):
+        return args
+    names = required["tests"]
+    if len(names) == 1:
+        selector = "/".join("^" + re.escape(part) + "$" for part in names[0].split("/"))
+    else:
+        # Top-level alternatives work with old Go versions as well. A caller
+        # that needs selected subtests across suites can provide its own selector.
+        roots = sorted({name.partition("/")[0] for name in names})
+        selector = "^(" + "|".join(re.escape(root) for root in roots) + ")$"
+    return ["-test.run=" + selector, *args]
+
+
+def reusable_test_build(details, effective):
+    flags = [*shlex.split(effective.get("GOFLAGS", "")), *details.get("build_args", [])]
+    for flag in flags:
+        name, _, value = flag.lstrip("-").partition("=")
+        if name == "toolexec" or (name == "pgo" and value not in ("auto", "off")):
+            return False
+    return True
+
+
+def go_settings_digest(cwd, effective):
+    filename = effective.get("GOENV")
+    if filename and filename != "off" and (cwd / filename).is_file():
+        return sha256_file(cwd / filename)
+    return None
+
+
+def record_reuse(ws, result, kind, prior, files):
+    for field, target in files.items():
+        shutil.copy2(verify_ref(ws, prior[field]), target)
+    result.setdefault("reused", {})[kind] = prior["id"]
+
+
 def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_source, toolchains,
-              summary_version=None, result_tree=None):
+              summary_version=None, result_tree=None, reuse=None):
     name, kind = required["id"], required["kind"]
     directory = evidence / name
     directory.mkdir()
@@ -949,6 +994,8 @@ def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_sou
     go = spec["go"]["path"]
     timeout = details.get("timeout_seconds", 600)
     result = {"id": name, "kind": kind, "cwd": ws.relative(cwd), "env": change_env}
+    reuse = reuse if reuse is not None else {"env": {}, "build": {}, "test": {}}
+    context = (cwd, tuple(sorted(env.items())), timeout)
     ensure_source()
     if kind in BUILD_KINDS:
         if kind == "asmdecl":
@@ -969,8 +1016,14 @@ def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_sou
         return result
 
     env_log = directory / "go-env.json"
-    env_argv = [go, "env", "-json", "GOFLAGS", "GOWORK", "GOMOD", "GOTOOLDIR", "GOVERSION", "GOOS", "GOARCH"]
-    code = run_command(env_argv, cwd, env, env_log, timeout)
+    env_argv = [go, "env", "-json", "GOFLAGS", "GOWORK", "GOMOD", "GOTOOLDIR", "GOVERSION", "GOOS", "GOARCH", "GOENV"]
+    prior_env = reuse["env"].get(context)
+    same_settings = prior_env is not None and go_settings_digest(cwd, prior_env[1]) == prior_env[2]
+    if same_settings:
+        record_reuse(ws, result, "env", prior_env[0], {"go_env": env_log})
+        code = 0
+    else:
+        code = run_command(env_argv, cwd, env, env_log, timeout)
     result["go_env"] = ref(ws, env_log)
     if code != 0:
         log.write_text("Could not read the effective Go configuration.\n", encoding="utf-8")
@@ -978,10 +1031,13 @@ def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_sou
         return result
     effective = read_json(env_log)
     verify_go_environment(ws, checkout, cwd, details, effective, arch)
+    settings_digest = go_settings_digest(cwd, effective)
     assembler_hash = sha256_file(Path(effective["GOTOOLDIR"]) / "asm")
     if any(assembler_hash != identity["assembler_sha256"] for identity in toolchains):
         raise WorkspaceError("Verification assembler differs from the candidate toolchain")
     result["assembler_sha256"] = assembler_hash
+    if not same_settings:
+        reuse["env"][context] = (result, effective, settings_digest)
     ensure_source()
     if kind in BUILD_KINDS:
         result.update(argv=argv, exit_code=run_command(argv, cwd, env, log, timeout))
@@ -991,7 +1047,14 @@ def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_sou
     binary = directory / "project.test"
     build_log = directory / "build.log"
     build = [go, "test", "-c", "-o", str(binary), *details.get("build_args", []), details["package"]]
-    code = run_command(build, cwd, env, build_log, timeout)
+    build_key = (context, assembler_hash, result["go_env"]["sha256"], settings_digest, tuple(build[5:]))
+    shareable = reusable_test_build(details, effective)
+    prior_build = reuse["build"].get(build_key) if shareable else None
+    if prior_build is not None:
+        record_reuse(ws, result, "build", prior_build, {"build_log": build_log, "binary": binary})
+        code, build = prior_build["build_exit_code"], prior_build["build_argv"]
+    else:
+        code = run_command(build, cwd, env, build_log, timeout)
     result.update(build_argv=build, build_exit_code=code, build_log=ref(ws, build_log))
     if code != 0 or not binary.is_file() or not arm64_binary(binary):
         log.write_text("A native arm64 test executable was not produced.\n", encoding="utf-8")
@@ -1000,17 +1063,38 @@ def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_sou
 
     result["binary"] = ref(ws, binary)
     ensure_source()
+    if shareable and prior_build is None:
+        reuse["build"][build_key] = result
+    executed_binary = result["binary"]
     if kind in TEST_KINDS:
-        argv = [go, "tool", "test2json", "-p", details["package"], str(binary), "-test.v", *details.get("test_args", [])]
+        if prior_build is not None:
+            executed_binary = prior_build["binary"]
+        execution_path = verify_ref(ws, executed_binary)
+        test_args = named_test_args(details, required)
+        argv = [go, "tool", "test2json", "-p", details["package"], str(execution_path), "-test.v", *test_args]
+        test_key = (build_key, tuple(argv), result["binary"]["sha256"], tuple(
+            (artifact["path"], artifact["sha256"]) for artifact in details.get("inputs", [])))
+        # Explicit profiling, repeated tests or project-specific test flags may
+        # request additional work or outputs.
+        share_test = shareable and all(arg.startswith("-test.run=") for arg in test_args)
+        prior_test = reuse["test"].get(test_key) if share_test else None
+        if (prior_test is not None
+                and test_results(verify_ref(ws, prior_test["log"]), required["tests"])[1]):
+            record_reuse(ws, result, "test", prior_test, {"log": log})
+            argv, code = prior_test["argv"], prior_test["exit_code"]
+        else:
+            code = run_command(argv, cwd, env, log, timeout)
     else:
         substitutions = {"@BINARY@": str(binary), "@EVIDENCE_DIR@": str(directory)}
         argv = [substitutions.get(value, value) for value in details["argv"]]
-    code = run_command(argv, cwd, env, log, timeout)
+        code = run_command(argv, cwd, env, log, timeout)
     result.update(argv=argv, exit_code=code, log=ref(ws, log))
     passed = code == 0
     if kind in TEST_KINDS:
         result["tests"], completed = test_results(log, required["tests"])
         passed = passed and completed
+        if passed and share_test and "test" not in result.get("reused", {}):
+            reuse["test"][test_key] = result
     else:
         artifacts = [local_path(directory, value) for value in details["artifacts"]]
         available = [path for path in artifacts if path.is_file() and path.stat().st_size]
@@ -1024,6 +1108,8 @@ def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_sou
                 result["summary_error"] = str(exc)
                 passed = False
     verify_ref(ws, result["binary"])
+    if executed_binary != result["binary"]:
+        verify_ref(ws, executed_binary)
     result["status"] = "pass" if passed else "fail"
     return result
 
@@ -1071,12 +1157,13 @@ def verify(ws, proposal_path, spec_path, output):
 
         with tempfile.TemporaryDirectory(prefix="build-", dir=evidence) as temp:
             ordered = sorted(checks.values(), key=lambda check: CHECK_ORDER[check["kind"]])
+            reuse = {"env": {}, "build": {}, "test": {}}
             for required in ordered:
                 if required["kind"] in DRIVER_KINDS and any(item["status"] != "pass" for item in receipt["checks"]):
                     result = blocked_check(ws, evidence, required, "A prerequisite verification check failed or was blocked.")
                 else:
                     result = run_check(ws, required, spec["checks"][required["id"]], spec, checkout,
-                                       evidence, Path(temp), ensure_source, toolchains, summary_version, tree)
+                                       evidence, Path(temp), ensure_source, toolchains, summary_version, tree, reuse)
                 receipt["checks"].append(result)
                 ensure_source()
         if all(result["status"] == "pass" for result in receipt["checks"]):
@@ -1095,6 +1182,43 @@ def verify(ws, proposal_path, spec_path, output):
         receipt["error"] = "Verification interrupted"
     write_json(output, receipt)
     return receipt
+
+
+def validate_reuse(result, checked, spec, required, effective):
+    reused = result.get("reused", {})
+    if not isinstance(reused, dict) or reused.keys() - {"env", "build", "test"}:
+        raise WorkspaceError("Invalid reused verification evidence for " + result["id"])
+    details = spec["checks"][result["id"]]
+    for step, owner in reused.items():
+        prior = checked.get(owner) if isinstance(owner, str) else None
+        error = "Reused " + step + " evidence does not match " + result["id"]
+        if prior is None:
+            raise WorkspaceError(error)
+        previous = spec["checks"][owner]
+        if (result["cwd"] != prior["cwd"] or result["env"] != prior["env"]
+                or details.get("timeout_seconds", 600) != previous.get("timeout_seconds", 600)
+                or result["go_env"]["sha256"] != prior["go_env"]["sha256"]):
+            raise WorkspaceError(error)
+        if step == "env":
+            continue
+        if (result["kind"] in BUILD_KINDS or prior["kind"] in BUILD_KINDS
+                or details["package"] != previous["package"]
+                or details.get("build_args", []) != previous.get("build_args", [])
+                or not reusable_test_build(details, effective)
+                or result["assembler_sha256"] != prior["assembler_sha256"]
+                or result["binary"]["sha256"] != prior["binary"]["sha256"]):
+            raise WorkspaceError(error)
+        if step == "build" and (result["build_argv"] != prior["build_argv"]
+                                or result["build_log"]["sha256"] != prior["build_log"]["sha256"]):
+            raise WorkspaceError(error)
+        if step == "test":
+            args = named_test_args(details, required[result["id"]]) if result["kind"] in TEST_KINDS else []
+            if (not args or prior["kind"] not in TEST_KINDS
+                    or args != named_test_args(previous, required[owner])
+                    or not all(arg.startswith("-test.run=") for arg in args)
+                    or result["argv"] != prior["argv"] or result["log"]["sha256"] != prior["log"]["sha256"]
+                    or details.get("inputs", []) != previous.get("inputs", [])):
+                raise WorkspaceError(error)
 
 
 def validate_receipt(workspace, proposal_path, verification_path):
@@ -1125,6 +1249,7 @@ def validate_receipt(workspace, proposal_path, verification_path):
     checks = receipt["checks"]
     if len(checks) != len(required) or {check["id"] for check in checks} != set(required):
         raise WorkspaceError("Verification evidence does not cover every required check")
+    checked = {}
     for result in checks:
         name, kind = result["id"], result["kind"]
         if kind != required[name]["kind"] or result.get("status") != "pass" or type(result.get("exit_code")) is not int or result["exit_code"] != 0:
@@ -1144,6 +1269,8 @@ def validate_receipt(workspace, proposal_path, verification_path):
         verify_go_environment(ws, checkout, cwd, details, effective, arch)
         if any(result["assembler_sha256"] != identity["assembler_sha256"] for identity in toolchains):
             raise WorkspaceError("Verification assembler evidence does not match " + name)
+        validate_reuse(result, checked, spec, required, effective)
+        checked[name] = result
         if kind in BUILD_KINDS:
             continue
         if receipt["host"].get("system") != "linux" or receipt["host"].get("machine", "").lower() not in ("aarch64", "arm64"):
