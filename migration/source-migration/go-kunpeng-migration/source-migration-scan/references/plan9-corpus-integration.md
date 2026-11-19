@@ -70,7 +70,7 @@ python3 "$SKILL_DIR/source-migration-scan/scripts/query_plan9_mapping.py" --rout
 - 基线语法快照为 **Go 1.26.10 / `4e8c85f5319d999bfd7617fdc191631e5634e3c5`**；向量扩展快照为 **openEuler Go 1.24.6 / `d222f2d94fcc375acd48d9752f1d89d0dc29770a`**。它们是资料来源，不是项目必须安装的版本。相同版本号或 openEuler 操作系统名称不足以证明汇编器具备对应扩展；按实际发行分支/提交核对编码器、测试及 runtime，在阶段 4 用锁定工具链及项目有效汇编参数探测本次所需的指令形式，阶段 5 验证实际运行路径。
 - SVE2、SVE、ASIMD 和所需密码学/其他子扩展分别检查；不能由“鲲鹏 920”或 `HasSVE` 推断 SVE2。线程 VL 按入口实际状态处理，不能把某线程的一次查询永久缓存为 goroutine 属性。来源见 [Linux SVE 接口](https://docs.kernel.org/arch/arm64/sve.html)。
 - 语料中的 128/256/512 位源状态分片用于保持语义；SVE 循环按实际向量长度推进并处理谓词尾部。变宽前证明依赖、别名、128 位分组、尾部和浮点合同，不把固定宽度例子直接复制成生产循环。
-- openEuler 命名指令、上游 Go 命名指令与 WORD/GAS 编码路线分别核查，不能混写。语料特别标出了该快照 `WHILELO` / `ZINDEX` 的源序差异和浮点等命名缺口；不能自行给 Arm 名称加 `Z`。缺少命名形式时选择有证据的展开、经独立编码/反汇编验证的 WORD 路线或已确认回退。
+- openEuler 命名指令、上游 Go 命名指令与 WORD/GAS 编码路线分别核查，不能混写。语料特别标出了该快照 `WHILELO` / `ZINDEX` 的源序差异和浮点等命名缺口；不能自行给 Arm 名称加 `Z`。SVE 候选所需形式经实测缺少助记符时，按[SVE 编码选择](../../references/plan9-template-library.md#sve-编码选择)生成并校验 WORD。
 - 原始 SSE/VEX/EVEX 的高位保留/清零、掩码 merge/zero、fault suppression 和浮点舍入/异常合同仍有效。Z/P 活跃状态跨调用、栈增长、系统调用及 V/Z 别名需要单独证明；历史机器上的能力探测结果需要在当前项目环境重新核实。
 
 阶段 5 在同一目标环境、相同输入与语义合同下比较最佳已验证 arm64 标量与登记的向量候选。对每个代表性负载按函数实际入口（含分派）的可比耗时选用最快路径，端到端结果另查整体效果与回归。扩展不适用须有具体依据。正常完成须满足 [候选验证与完成条件](../../references/kunpeng-920b-performance.md#普通-plan-9-的完成条件)，不把路线排序或一次标量收益当作完成证明。
