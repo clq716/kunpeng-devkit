@@ -80,8 +80,18 @@ def read_json(path):
 
 def generation_resource_plan(args, mode, requested):
     path = getattr(args, "resource_plan", None)
+    locations = [Path(getattr(args, name, None) or ".").resolve() for name in ("build_cwd", "output")]
+    managed = {root for location in locations for root in (location, *location.parents)
+               if (root / "asm_graph/task-plan-active.json").is_file()}
     if path is None:
+        if managed:
+            # Archived regeneration uses its own checkout and captured arguments. Its caller checks output bytes.
+            from plan9_replay import authorize_replay_generation
+            if not authorize_replay_generation(managed, args, mode, requested):
+                raise Plan9Error("Managed generation requires a sealed --resource-plan", "invalid_resource_plan")
         return None
+    if managed and any(not Path(path).resolve().is_relative_to(root) for root in managed):
+        raise Plan9Error("Use the resource plan belonging to this migration workspace", "invalid_resource_plan")
 
     from plan9_resources import check_generation
 
@@ -234,6 +244,17 @@ def signature_shape(signature):
     return (parameters, results) if parameters is not None and results is not None else None
 
 
+def hardware_features(values):
+    """Canonical capability names used by the resource catalog; absence stays unknown."""
+    if values is None:
+        return None
+    names = {feature.strip().lower() for feature in values}
+    if "neon" in names:
+        names.remove("neon")
+        names.add("asimd")
+    return sorted(names)
+
+
 def compatible(item, args):
     version = getattr(args, "go_version", None)
     if version:
@@ -266,15 +287,29 @@ def compatible(item, args):
 
 
 def search(index, args):
-    tokens = [token.casefold() for token in re.split(r"\s+", args.query.strip()) if token]
+    # A pasted Plan 9 symbol locates the source. Its spelling carries no contract.
+    query = re.sub(r"(?<!\S)(?:[^\s]*·[^\s]*|[^\s]+\(SB\))(?=\s|$)", "", args.query)
+    tokens = query.casefold().split()
+    ranked = getattr(args, "semantic_search", False)
+    words = set(re.findall(r"[^\W_]+", query.casefold()))
     result = []
+    scores = {}
     for item in index["templates"]:
         if not compatible(item, args):
             continue
         haystack = " ".join([item["id"], item["semantic"], item["signature"]] + item["keywords"]).casefold()
-        if not all(token in haystack for token in tokens):
+        if ranked:
+            vocabulary = " ".join([item["semantic"], *item["keywords"]]).casefold()
+            overlap = words.intersection(re.findall(r"[^\W_]+", vocabulary))
+            if not overlap and not args.signature:
+                continue
+            scores[item["id"]] = len(overlap)
+        elif (args.query.strip() and not tokens and not getattr(args, "signature", None)
+              or not all(token in haystack for token in tokens)):
             continue
         result.append(item)
+    if ranked:
+        result.sort(key=lambda item: -scores[item["id"]])
     return {"status": "ok", "candidates": result, "note": "Search matches are candidates; suitability, toolchain support and target performance still require validation."}
 
 
@@ -933,6 +968,8 @@ def make_parser():
 
 def main(argv=None):
     args = make_parser().parse_args(argv)
+    if hasattr(args, "feature"):
+        args.feature = hardware_features(args.feature)
     try:
         check_route(args.route)
         if args.command == "probe":

@@ -49,8 +49,10 @@ def load(ws, spec_ref):
         raise WorkspaceError("Bind the complete loop to its source and real entry")
     names(spec["local_region_ids"], "local_region_ids", empty=True)
     names(spec["effects"], "effects")
-    if not set(names(spec.get("require_sve", []), "require_sve", empty=True)) <= {"local", "whole"}:
-        raise WorkspaceError("Declare the local and/or whole route that must exercise vector data")
+    for field in ("require_sve", "require_neon"):
+        required = names(spec.get(field, []), field, empty=True)
+        if not set(required) <= set(modes(spec)) - {"original"}:
+            raise WorkspaceError("Declare only scheduled local or whole routes for " + field)
     if (not re.fullmatch(r"Test\w+", spec["test"]) or not re.fullmatch(r"Benchmark[\w/.-]+", spec["benchmark"])
             or not re.fullmatch(r"[A-Za-z_]\w*", spec["switch_env"]) or spec["switch_env"] in CONTROL_ENV):
         raise WorkspaceError("Select named Go drivers and a dedicated host switch")
@@ -61,8 +63,6 @@ def load(ws, spec_ref):
         verify_ref(ws, spec["attempt"])
     if spec.get("archive"):
         verify_ref(ws, spec["archive"])
-    if not spec["local_region_ids"] and "local" in spec.get("require_sve", []):
-        raise WorkspaceError("No local alternative is scheduled for this standalone loop")
     return spec
 
 
@@ -85,7 +85,10 @@ def trial(path, spec, mode):
             or type(row.get("vector_units")) is not int or row["vector_units"] < 0
             or type(row.get("local_units")) is not int or row["local_units"] < 0):
         raise WorkspaceError("Wrong workload, dispatch or missing observable output/state in " + mode)
-    if (mode == "original" and row["vector_units"]) or (mode in spec.get("require_sve", []) and not row["vector_units"]):
+    neon = row.get("neon_units", 0)
+    if (type(neon) is not int or not 0 <= neon <= row["vector_units"] or mode == "original" and row["vector_units"]
+            or mode in spec.get("require_neon", []) and not neon
+            or mode in spec.get("require_sve", []) and row["vector_units"] == neon):
         raise WorkspaceError("Expected evidence for the candidate's actual vector work in " + mode)
     if (mode == "original" and row["local_units"]) or (mode == "local" and not row["local_units"]):
         raise WorkspaceError("The local computation must process actual work only on its active route")
@@ -179,13 +182,14 @@ def checked_measurement(ws, receipt, spec, *, goarch=None):
 
 
 def validate(ws, receipt_ref, *, function_id, region_id, result_tree, entry, child_ids, effect_ids,
-             attempt=None, require_sve=(), goarch=None, go_sha256=None, archive_ref=None):
+             attempt=None, require_sve=(), require_neon=(), goarch=None, go_sha256=None, archive_ref=None):
     """Re-read raw output against the active parent, frozen implementation and exclusive source effects."""
     receipt = read_json(verify_ref(ws, receipt_ref))
     spec = load(ws, receipt["spec"])
     if (spec["function_id"] != function_id or spec["region_id"] != region_id or spec["result_tree"] != result_tree
             or spec["entry"] != entry or set(spec["local_region_ids"]) != set(child_ids)
             or not set(spec["effects"]) <= set(effect_ids) or not set(require_sve) <= set(spec.get("require_sve", []))
+            or not set(require_neon) <= set(spec.get("require_neon", []))
             or attempt is not None and spec.get("attempt") != attempt
             or go_sha256 and receipt.get("go_sha256") != go_sha256
             or archive_ref is not None and spec.get("archive") != archive_ref):

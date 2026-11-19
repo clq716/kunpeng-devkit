@@ -68,11 +68,13 @@ class FullAssemblyTest(unittest.TestCase):
         self.workspace.git("config", "core.autocrlf", "false")
         self.workspace.git("config", "user.name", "Plan 9 test")
         self.workspace.git("config", "user.email", "plan9@example.invalid")
+        (self.repo / "package.go").write_text("package scan\n", encoding="utf-8")
         (self.repo / "scan_amd64.s").write_text(SOURCE, encoding="utf-8")
         self.workspace.git("add", "-A")
         self.workspace.git("commit", "-qm", "base")
         self.base = self.workspace.git("rev-parse", "HEAD")
         self.plan = {
+            "build_context": {"go": shutil.which("go"), "goos": "linux", "goarches": ["arm64"], "tags": []},
             "base_commit": self.base,
             "full_assembly": True,
             "tasks": [{"functions": [SCAN_ID, ALIAS_ID]}],
@@ -427,6 +429,118 @@ class FullAssemblyTest(unittest.TestCase):
             self.assertEqual(rows[identifier]["status"], "complete")
             self.assertEqual(rows[identifier]["uncovered_source_lines"], [])
             self.assertEqual(rows[identifier]["targets"], [{"file": "scan_arm64.s", "symbol": "·scanCore(SB)"}])
+
+    def test_build_constraints_select_ordinary_assembly_in_the_final_tree(self):
+        self.plan["build_context"]["tags"] = ["fast"]
+        tags = "//go:build arm64 && fast\n// +build arm64,fast\n\n"
+        self.stage("codec.s", tags + CORE)
+        tree = self.stage("unused_arm64.s", "//go:build windows\n// +build windows\n\n" + CORE)
+        active = self.location("codec.s", 5, 7, "·scanCore(SB)")
+        inactive = self.location("unused_arm64.s", 5, 7, "·scanCore(SB)")
+        for target, expected in ((active, "complete"), (inactive, "partial")):
+            rows = self.implementation_row(tree, gaps=[(SCAN_LINES, target)], entry=False)
+            self.assertEqual(self.coverage(tree, rows)[SCAN_ID]["status"], expected)
+            self.assertEqual(self.implementation(tree, rows)[SCAN_ID]["status"], expected)
+        self.plan["build_context"]["tags"] = []
+        rows = self.implementation_row(tree, gaps=[(SCAN_LINES, active)], entry=False)
+        self.assertEqual(self.coverage(tree, rows)[SCAN_ID]["uncovered_source_lines"], SCAN_LINES)
+        # These are frozen delivery settings; the invoking shell has no such tags.
+        self.plan["build_context"]["env"] = {"GOFLAGS": "-tags=fast"}
+        self.assertEqual(self.coverage(tree, rows)[SCAN_ID]["status"], "complete")
+        self.plan["build_context"].pop("env")
+        # Uncommitted settings in the live copy cannot add coverage to this older tree.
+        (self.repo / "codec.s").write_text(CORE)
+        self.assertEqual(self.implementation(tree, rows)[SCAN_ID]["status"], "partial")
+
+    def test_build_receipt_uses_actual_package_flags_and_dependencies(self):
+        from plan9_verify import verify, validate_receipt
+        from plan9_workspace import sha256_file
+
+        go = shutil.which("go")
+        if not go:
+            self.skipTest("Locked Go needed to exercise cross-compilation")
+        (self.repo / "go.mod").write_text("module example.org/selection\n\ngo 1.16\n")
+        (self.repo / "lib").mkdir()
+        (self.repo / "lib/lib.go").write_text("package lib\n")
+        (self.repo / "lib/codec.s").write_text("//go:build arm64 && fast\n// +build arm64,fast\n\n"
+                                               "TEXT ·use(SB), $0-0\n\tRET\n")
+        (self.repo / "other").mkdir()
+        (self.repo / "other/pkg.go").write_text("package other\n")
+        tree = self.stage("package.go", 'package scan\nimport _ "example.org/selection/lib"\n')
+        required = {"id": "target", "kind": "arm64_build"}
+        target = "lib/codec.s"
+        for i, (args, selected, status) in enumerate((
+                (["-tags=fast", "."], [target], "pass"),
+                (["."], [target], "fail"),
+                (["-tags=fast", "./other"], [target], "fail"),
+                (["-tags=fast", "."], [], "fail"))):
+            with self.subTest(args=args, selected=selected):
+                proposal_path = self.root / f"proposal-{i}.json"
+                spec_path = self.root / f"spec-{i}.json"
+                receipt_path = self.root / f"verify-{i}.json"
+                write_json(proposal_path, {
+                    "schema_version": 1, "base_commit": self.base, "result_tree": tree,
+                    "required_checks": [required], "resource_usage": {
+                        "arm64_assembly_selection": {"considered": [target], "selected": selected}},
+                })
+                write_json(spec_path, {
+                    "schema_version": 1, "go": {"path": go, "sha256": sha256_file(go)},
+                    "checks": {"target": {"args": args}}, "env": {"CGO_ENABLED": "0", "GOFLAGS": ""},
+                })
+                record = verify(self.workspace, proposal_path, spec_path, receipt_path)
+                self.assertEqual(record["status"], status, record)
+                if status == "pass":
+                    validate_receipt(self.workspace, proposal_path, receipt_path)
+                    evidence = record["checks"][0]["assembly_inputs"]
+                    self.assertEqual(read_json(self.workspace.path(evidence["path"]))["files"], [target])
+                    self.workspace.path(evidence["path"]).write_text("{}")
+                    with self.assertRaisesRegex(WorkspaceError, "digest mismatch"):
+                        validate_receipt(self.workspace, proposal_path, receipt_path)
+                else:
+                    self.assertIn(target, record["error"])
+
+    def test_cgo_selection_uses_the_frozen_target_environment(self):
+        from plan9_assembly_files import planned_assembly_selection
+
+        self.stage("codec.s", "//go:build arm64 && cgo\n// +build arm64,cgo\n\n" + CORE)
+        tree = self.stage()
+        for cgo, expected in (("0", []), ("1", ["codec.s"])):
+            self.plan["build_context"]["env"] = {"CGO_ENABLED": cgo, "GOFLAGS": ""}
+            files = planned_assembly_selection(self.workspace, self.plan, tree, {"codec.s"})
+            self.assertEqual(files["selected"], expected)
+
+    def test_two_delivery_builds_cover_mutually_exclusive_assembly_variants(self):
+        from plan9_assembly_files import planned_assembly_selection
+        from plan9_verify import verify
+        from plan9_workspace import sha256_file
+
+        go = shutil.which("go")
+        if not go:
+            self.skipTest("Go required to test two ARM64 build variants")
+        (self.repo / "go.mod").write_text("module example.org/variant\n\ngo 1.16\n")
+        for name, tag in (("fast", "fast"), ("portable", "!fast")):
+            (self.repo / (name + ".s")).write_text(
+                f"//go:build arm64 && {tag}\n// +build arm64,{tag}\n\nTEXT ·codec(SB), $0-0\n\tRET\n")
+        tree = self.stage()
+        targets = {"fast.s", "portable.s"}
+        profiles = {"accelerated": {"args": ["-tags=fast", "."]}, "fallback": {"args": ["."]}}
+        self.plan["build_context"].update(arm64_builds=profiles, env={"GOFLAGS": "", "CGO_ENABLED": "0"})
+        selection = planned_assembly_selection(self.workspace, self.plan, tree, targets)
+        self.assertEqual(selection["by_build"], {"accelerated": ["fast.s"], "fallback": ["portable.s"]})
+        self.assertEqual(selection["selected"], sorted(targets))
+        proposal = self.root / "proposal.json"
+        write_json(proposal, {"schema_version": 1, "base_commit": self.base, "result_tree": tree,
+                              "resource_usage": {"arm64_assembly_selection": selection},
+                              "required_checks": [{"id": name, "kind": "arm64_build"} for name in profiles]})
+        for i, checks in enumerate((profiles, {"accelerated": profiles["fallback"], "fallback": profiles["accelerated"]})):
+            spec = self.root / f"spec-{i}.json"
+            write_json(spec, {"schema_version": 1, "go": {"path": go, "sha256": sha256_file(go)},
+                              "env": self.plan["build_context"]["env"], "checks": checks})
+            result = verify(self.workspace, proposal, spec, self.root / f"receipt-{i}.json")
+            if i == 0:
+                self.assertEqual(result["status"], "pass", result)
+            else:
+                self.assertIn("differ for build", result["error"])
 
     def test_only_a_local_mapping_and_go_loop_leave_uncovered_source_lines(self):
         self.stage("scan_arm64.s", CORE)

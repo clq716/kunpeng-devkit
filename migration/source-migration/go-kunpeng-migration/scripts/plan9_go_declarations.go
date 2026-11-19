@@ -15,11 +15,13 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type request struct {
-	Root string
-	Dirs []string
+	Root     string
+	Dirs     []string
+	Selected map[string][]string
 }
 
 type declaration struct {
@@ -44,27 +46,30 @@ func readDeclarations(req request) response {
 	}
 	for _, dir := range req.Dirs {
 		path := filepath.Join(req.Root, dir)
-		files, err := os.ReadDir(path)
-		if err != nil {
-			result.Diagnostics[dir] = err.Error()
-			continue
-		}
-		for _, file := range files {
-			name := file.Name()
-			if file.IsDir() || filepath.Ext(name) != ".go" {
-				continue
-			}
-			rel := filepath.ToSlash(filepath.Join(dir, name))
-			ok, err := c.MatchFile(path, name)
+		names := req.Selected[dir]
+		if req.Selected == nil {
+			files, err := os.ReadDir(path)
 			if err != nil {
-				result.Diagnostics[rel] = err.Error()
+				result.Diagnostics[dir] = err.Error()
 				continue
 			}
-			if !ok {
-				continue
+			for _, file := range files {
+				name := file.Name()
+				if file.IsDir() || filepath.Ext(name) != ".go" || strings.HasSuffix(name, "_test.go") {
+					continue
+				}
+				ok, err := c.MatchFile(path, name)
+				if err != nil {
+					result.Diagnostics[filepath.Join(dir, name)] = err.Error()
+				} else if ok {
+					names = append(names, name)
+				}
 			}
+		}
+		for _, name := range names {
+			rel := filepath.ToSlash(filepath.Join(dir, name))
 			fset := token.NewFileSet()
-			f, err := parser.ParseFile(fset, filepath.Join(path, name), nil, parser.SkipObjectResolution)
+			f, err := parser.ParseFile(fset, filepath.Join(path, name), nil, 0)
 			if err != nil {
 				result.Diagnostics[rel] = err.Error()
 				continue

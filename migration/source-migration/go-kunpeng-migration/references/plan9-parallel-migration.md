@@ -50,7 +50,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" handoff \
 | `scan` | 阶段 4 扫描命令返回的 `scan` 引用。记录实际扫描输入树、逐文件来源、参数、工具身份和成功日志及报告 |
 | `performance_scope` | 新任务计划填阶段 3 冻结的[负载和验收条件](plan9-replay-and-delivery.md#性能选型策略与默认入口)引用，供基线和候选比较复用。历史归档沿用原字段。 |
 | `baseline` | 有 `performance_scope` 时必填。[阶段 4 基线归档](../source-migration-scan/SKILL.md#415-基线采样与归档)返回的引用，关联同一迁移基线和扫描回执。原版不可实测时使用含具体原因的回执。 |
-| `build_context` | `{go, goos, goarches, tags, evidence}`。`go` 为阶段 3 锁定的绝对路径，`evidence` 关联实际 Go/汇编参数 |
+| `build_context` | `{go, goos, goarches, tags, evidence}`。`go` 沿用阶段 1 已锁定并在阶段 3 复核的绝对路径；本机缺少可用 Go 时使用阶段 3 经确认准备并锁定的路径，`evidence` 关联实际 Go/汇编参数。目标 ISA 清单 `features` 使用硬件能力名（如 `asimd`、`sve`）。某项尚未查明时可列入 `unknown_features`，例如已确认 ASIMD 且未查明 SVE 时分别填 `["asimd"]` 和 `["sve"]`。可选的 `env` 固定影响 ARM64 文件选取的 `CGO_ENABLED`、`GOARM64`、`GOEXPERIMENT`、`GOFLAGS`，以便在准备和复核交付树时还原构建条件 |
 | `tasks` | 每项含 `id`、`functions`、`write_paths`，可填 `depends_on`（前置任务 ID 数组）和 `serial_reason`。公共修改可分配给只含路径的独立任务。路径为项目相对文件，每个文件只有一个编辑者。Go 包装、私有 ABI 声明、分派和状态改动需要一起验证时由同一任务负责。即使同文件独立函数分别设计，写入和合成由同一任务负责 |
 | `tasks[].business_entries` | 按业务调用的 Go 入口组织普通 Plan 9 任务。每项用 `entry` 标识实际入口，`file` 和 `symbol` 指定候选侧生产 Go 文件和函数或方法，`functions` 列出本任务中该入口可调用的源函数 ID。阶段 3 负载以外的公开入口用原版 Go 声明核对，可用 `source_file` 指向同包原版文件。共享内核可服务多个入口。纯公共文件编辑任务可省略。 |
 | `tasks[].function_semantics` | 可按源函数 ID 引用已有语义记录的工作目录路径和 SHA-256。首次自动检索即可核对整函数签名、边界和副作用，并使用已复核的区域匹配。 |
@@ -59,7 +59,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" handoff \
 | `scope_review` | CFG 缺失、不完整或选入配置变化时，记录按当前源码和有效构建条件核对的范围及留下的缺口 |
 | `parent_plan` | 首版填 `null` 或省略。修订时引用 `check` 返回的当前版本及摘要，以免覆盖其他修订 |
 
-例如，若 `pkg.Add` 在 `add.go` 判断长度和 ISA 后调用两个内核，就在该入口的 `functions` 列出两个源 ID。若另一个业务入口也调用其中一个内核，单列该入口并复用内核的生成回执。核对入口时使用阶段 3 的实际负载名称和源码调用关系；生产文件可指向候选将新增的 ARM64 包装。旧格式输入只有一项明确入口和一个待绑定任务时可继续试生成，`check` 会提示补全文件和符号。
+例如，若 `pkg.Add` 在 `add.go` 判断长度和 ISA 后调用两个内核，就在该入口的 `functions` 列出两个源 ID。若另一个业务入口也调用其中一个内核，单列该入口并复用内核的生成回执。核对入口时使用阶段 3 的实际负载名称和源码调用关系；生产文件可指向候选将新增的 ARM64 包装。旧格式输入只有一项明确入口和一个待绑定任务时可继续检索，`check` 会提示补全文件和符号。
 
 整函数的语义审阅可在 `contract.templates[模板 ID]` 的 `matched` 记录中填 `covered_regions`，列出同一算法和边界已覆盖的局部线索 ID。工具核对源行，将覆盖的局部线索登记在整函数任务的 `satisfied_regions`。有独立代码块模板、完整循环或其已排程子块仍单独生成。已复核且有辅助函数生成支持的区域走 `candidate`。其余缺口由主控按区域专项委托；模型接收的[适用写法与边界](plan9-sve-idioms.md)及请求摘要随回执保存。
 
@@ -68,9 +68,9 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" plan \
   --repo "$PROJECT_ROOT" --spec asm_graph/task-plan-input.json
 ```
 
-`plan` 默认将首版封存在 `asm_graph/task-plan.json`，以后各版写入 `asm_graph/task-plans/<revision>.json`。激活计划会执行目标特性对应的 SVE 生成任务，返回实际的生成记录。主控把各候选接入项目，归档后在阶段 4 出口运行 `plan9_tasks.py --work-dir "$WORK_DIR" check --repo "$PROJECT_ROOT"`。仍有待处理项时按返回的区域、日志和下一步继续执行。各版固定父版摘要，`asm_graph/task-plan-active.json` 指向当前使用的版本。`check` 默认读取该引用，指定 `--plan` 可核对归档版本。`sve_execution.jobs` 给出每条路径的生成回执，按 `receipt.path` 可查命令、退出码、标准输出、错误输出和产物。模板未命中的路径调用本机 OpenCode 生成源码；已有指定模型时用 `PLAN9_SVE_MODEL` 传入相同的 provider/model，非标准安装用 `PLAN9_SVE_OPENCODE` 指定可执行文件。修好生成器或模型环境后，在上述活动计划检查命令末尾加 `--retry-failed` 继续，仅重试失败项。`stage4_integration.jobs` 指明尚待接入的真实入口和首例差分。
+`plan` 默认将首版封存在 `asm_graph/task-plan.json`，以后各版写入 `asm_graph/task-plans/<revision>.json`。激活任务计划后，按区域检索资源。缺少正式资源计划的可行区域返回 `awaiting_resource_plan`。主控用同一份检索、入口与差分输入填写候选计划，调用 `plan9_replay.py execute --spec <资源计划输入>` 封存并执行。已有计划用 `execute --plan <已封存计划路径>` 续跑。主控把各候选接入项目，归档后在阶段 4 出口运行 `plan9_tasks.py --work-dir "$WORK_DIR" check --repo "$PROJECT_ROOT"`。仍有待处理项时按返回的区域、日志和下一步继续执行。各版固定父版摘要，`asm_graph/task-plan-active.json` 指向当前使用的版本。`check` 默认读取该引用，指定 `--plan` 可核对归档版本。`sve_execution.jobs` 给出每条路径的生成回执，按 `receipt.path` 可查命令、退出码、标准输出、错误输出和产物。整函数与辅助内核精确命中时直接用工具生成，已备好的组合配方也可直接执行。需要补写宿主或区域缺口时，专项委托接收源位置范围内的代码块、指令映射、绑定条件和参考写法。工具生成实际采用的槽位。使用本机 OpenCode 委托时，已有指定模型时用 `PLAN9_SVE_MODEL` 传入相同的 provider/model，非标准安装用 `PLAN9_SVE_OPENCODE` 指定可执行文件。修好生成器或模型环境后，在上述活动计划检查命令末尾加 `--retry-failed` 继续，仅重试失败项。`stage4_integration.jobs` 指明尚待接入的真实入口和首例差分。
 
-模型和生成器作业等待到进程实际退出，或由用户明确取消。执行器的 `PROGRESS_INTERVAL_SECONDS` 默认是 300 秒，每到一个间隔仍在运行时，通过父进程 stderr 刷新步骤名、累计耗时、同一进程的 PID 及 stdout/stderr 日志位置，然后继续等待。子进程的输出持续写入各自日志，命令回执在实际退出后记录结果。主控使用可持续轮询的执行会话承接 `plan`、`inspect` 和 `check`，将每次进度提示转告用户，继续跟踪同一会话至完成。外层调用的等待窗口也应允许续等，300 秒仅用于进度通知。生成失败按实际启动错误、非零退出或产物核验结果处理，再按日志修复和重试。
+模型和生成器作业等待到进程实际退出，或由用户明确取消。执行器的 `PROGRESS_INTERVAL_SECONDS` 默认是 300 秒，每到一个间隔仍在运行时，通过父进程 stderr 刷新步骤名、累计耗时、同一进程的 PID 及 stdout/stderr 日志位置，然后继续等待。子进程的输出持续写入各自日志，命令回执在实际退出后记录结果。主控使用可持续轮询的执行会话承接 `execute` 和恢复已排定工作的 `check`，将每次进度提示转告用户，继续跟踪同一会话至完成。外层调用的等待窗口也应允许续等，300 秒仅用于进度通知。生成失败按实际启动错误、非零退出或产物核验结果处理，再按日志修复和重试。
 
 旧工作目录若保留了用户明确限定的 WORD 白名单，从阶段 3 的已确认记录把完全相同的范围名填入 `tasks[].word_scope`；同组函数范围不同时填 `tasks[].word_scopes[function_id]`。这样即使源码符号与当时的业务单元名称不同，也能复用原决定。常规自动 WORD 无需填写范围。
 
@@ -80,7 +80,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" plan \
 
 ## 生成前记录与派发
 
-自动 SVE 任务先封存检测结果和生成规格，再调用生成器。主编排把规格和回执引用汇入 `source_changes.txt`，用同一候选接入业务入口。其余人工派发的转换任务先按[逐函数记录要求](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)登记，后派发生成。可以先并行只读分析与资源检索，回传整函数模板、代码块模板、指令映射的拟用项或未命中依据；主编排将每个函数及候选初版写入总 `source_changes.txt` 后，才释放对应生成任务。不能等子任务交付后补填为“事前登记”。
+主编排在首次生成前将正式资源计划、业务入口、候选 ID 与代次关联到 `source_changes.txt`。区域专项委托、工具生成和手工任务均按[逐函数记录要求](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)登记，后派发生成。可以先并行只读分析与资源检索，回传整函数模板、代码块模板、指令映射的拟用项或未命中依据；主编排将每个函数及候选初版写入总 `source_changes.txt` 后，才释放对应生成任务。不能等子任务交付后补填为“事前登记”。
 
 每个任务接收以下输入：
 

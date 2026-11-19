@@ -57,6 +57,54 @@ class DeclaredSVE(unittest.TestCase):
                    "manual_functions": [self.source], "sve_regions": [item], **fields})
         return create_handoff(self.root, self.original, None, "hints.json", "handoff.json")["handoff"]
 
+    @unittest.skipUnless(shutil.which("go"), "Go required for declaration and template inspection")
+    def test_automatic_whole_templates_use_frozen_signature_and_semantics(self):
+        from plan9_sve_execution import inspect_missing, root_directory
+        from plan9_templates import DEFAULT_ASSETS, load_index, search
+
+        symbol = "·transform(SB)"
+        self.name = self.name.replace("·copy(SB)", symbol)
+        self.source.update(id=self.name, symbol=symbol)
+        self.text = self.text.replace("·copy(SB)", symbol).replace("MOVOU X0, (DI)", "PXOR X1, X0")
+        (self.original / self.filename).write_text(self.text)
+        (self.repo / self.filename).write_text(self.text)
+        self.context.update(features=["asimd", "sve"], env={"GOFLAGS": "-tags=chosen", "CGO_ENABLED": "0"})
+        # Both declarations have the same name and different ABI shapes.
+        # Only the one selected for the source build may constrain the search.
+        go_decl = "func transform(output, left, right []uint8)"
+        for path, tag, decl in [("entry.go", "chosen", go_decl),
+                                ("alternate.go", "!chosen", "func transform(values []byte) uint64")]:
+            (self.repo / path).write_text(f"//go:build {tag}\n// +build {tag}\n\npackage kernel\n{decl}\n")
+        (self.repo / "assets.go").write_text('package kernel\nimport _ "embed"\n//go:embed data.txt\nvar data string\n')
+        (self.repo / "data.txt").write_text("frozen embedded package asset")
+        self.ws.git("add", "-A")
+        self.ws.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "xor")
+        self.base = self.ws.git("rev-parse", "HEAD")
+        decl = {**self.declaration, "function_id": self.name, "evidence": "bytes xor 对可写输出逐字节处理"}
+        plan = self.activate(self.handoff(decl))
+        active = ref(self.ws, PLAN_PATH)
+        root = root_directory(self.ws, active)
+        root.mkdir(parents=True)
+        # The live Go file differs from the pinned source used in Stage 4.
+        (self.repo / "entry.go").write_text("package kernel\nfunc transform() int\n")
+        (self.repo / "data.txt").unlink()
+        inspect_missing(self.ws, active, plan, "copy", plan["functions"], root, {})
+        receipt, = (root / "inspections").iterdir()
+        observation, = read_json(verify_ref(self.ws, read_json(receipt)))["functions"]
+        self.assertEqual(observation["context"]["declaration"]["file"], "entry.go")
+        self.assertEqual(observation["context"]["signature"], go_decl)
+        self.assertNotIn(symbol, observation["context"]["query"])
+        candidates = [row["id"] for row in observation["templates"]["candidates"]]
+        self.assertEqual(set(candidates[:2]), {"bytes-xor-neon", "bytes-xor-sve"})
+        self.assertNotIn("bytes-hamming-neon", candidates)
+
+        with self.assertRaisesRegex(WorkspaceError, "signature conflicts"):
+            self.inspect("wrong-shape", query="bytes xor", signature="func transform(values []byte) uint64")
+        index = load_index(DEFAULT_ASSETS)
+        for query in ("bytes xor", symbol + " bytes xor"):
+            hits = search(index, SimpleNamespace(query=query, signature=go_decl))["candidates"]
+            self.assertEqual({row["id"] for row in hits}, {"bytes-xor-neon", "bytes-xor-sve"})
+
     def test_handoff_checks_instruction_belongs_to_the_same_function(self):
         with self.assertRaisesRegex(WorkspaceError, "instruction lines"):
             self.handoff({**self.declaration, "source_lines": [6]})

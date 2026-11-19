@@ -550,6 +550,90 @@ func actual(int, string, int64) (func() interface{}, []interface{}) {
         self.assertIn("visible element 3 differs", failed.stdout)
         self.checked(command, cwd=fixtures, settings={**env, "PLAN9_FIXTURE_TAIL": "private"})
 
+    def test_first_entry_with_only_a_map_or_pointer_checks_real_state(self):
+        from plan9_first_entry import observed
+
+        go = shutil.which("go")
+        if not go:
+            self.skipTest("Go toolchain required")
+        ws = self.candidate_repo()
+        selection = self.select({"operation": "update-state", "element_bits": 64, "effects": "writes-state"})
+        kinds = ("map", "pointer", "nested")
+        cases = [{"id": kind, "scenario": kind, "length": 1, "seed": 0} for kind in kinds]
+        manifest = self.render(selection, self.bindings(writable_cases=cases, writable_state=True))
+        record = ref(ws, self.root / manifest["manifest"])
+        fixtures = self.root / "harness"
+        self.write("harness/go.mod", "module harness\n\ngo 1.16\n")
+        self.write("harness/adapters_test.go", """package sums
+import ("fmt"; "os")
+
+type state struct { Count *int; Next *state }
+var commonMap = map[string]int{}
+var commonInt int
+
+func prepare(candidate bool, kind string) (func() interface{}, []interface{}) {
+    delta := 1
+    if candidate && os.Getenv("MODE") == "wrong" { delta++ }
+    m, p := map[string]int{}, new(int)
+    shared := os.Getenv("MODE") == "shared"
+    if shared { m, p = commonMap, &commonInt }
+    var root interface{}
+    switch kind {
+    case "map": root = m
+    case "pointer": root = p
+    case "nested":
+        node := &state{Count:p}
+        node.Next = node
+        root = map[string]*state{"node": node}
+    }
+    return func() interface{} {
+        if shared { panic("ran with aliased inputs") }
+        if kind == "map" { m["key"] += delta } else { *p += delta }
+        if candidate {
+            fmt.Println(`PLAN9_FIRST_ENTRY {"entry":"Update","implementation":"updateCore","candidate_calls":1,"checked_cases":1}`)
+        }
+        return true // The observable difference is entirely in the registered writable state.
+    }, []interface{}{root}
+}
+func actualSum(n int, kind string, seed int64) (func() interface{}, []interface{}) { return prepare(true,kind) }
+func referenceSum(n int, kind string, seed int64) (func() interface{}, []interface{}) { return prepare(false,kind) }
+""")
+        overlay, = manifest["overlays"]
+        shutil.copyfile(self.root / overlay["source"]["path"], fixtures / "state_test.go")
+        binary = fixtures / "state.test"
+        self.checked([go, "test", "-c", "-o", binary], cwd=fixtures)
+        for kind in kinds:
+            name = f"TestPlan9Sum/{kind}"
+            entry = {"test": name, "overlays": [overlay], "symbol": "Update",
+                     "implementation": {"symbol": "updateCore"}, "writable_fixture": record}
+            self.assertEqual(verify_writable_fixture(ws, record, entry), selection["function_id"])
+            command = [binary, "-test.v", f"-test.run=^TestPlan9Sum$/^{kind}$"]
+            log = self.checked([go, "tool", "test2json", "-p", "harness", *command], cwd=fixtures,
+                               settings={"MODE": "ok"})
+            self.assertEqual(observed(self.write(f"state-{kind}.log", log), entry)["checked_cases"], 1)
+            for mode, message in (("shared", "share writable backing storage"), ("wrong", "after call")):
+                with self.subTest(kind=kind, mode=mode):
+                    failed = self.command(command, cwd=fixtures, settings={"MODE": mode})
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertIn(message, failed.stdout)
+                    self.assertNotIn("PLAN9_WRITABLE_OK", failed.stdout)
+
+    def test_archived_slice_fixture_uses_its_original_harness(self):
+        from plan9_tests import digest, json_bytes, load_assets
+
+        ws = self.candidate_repo()
+        catalog, current, _ = load_assets()
+        legacy = {k: v for k, v in current.items() if k != "writable_states.go.tmpl"}
+        legacy_sha = digest(json_bytes({"cases": catalog, "templates": legacy}))
+        selection = {**self.select(XOR_FACTS, "--max-elements", 1), "assets_sha256": legacy_sha}
+        manifest = self.render(selection, self.bindings())
+        record = ref(ws, self.root / manifest["manifest"])
+        entry = {"test": manifest["differential_tests"][0], "overlays": manifest["overlays"]}
+        self.assertEqual(verify_writable_fixture(ws, record, entry), selection["function_id"])
+        appended = self.select(XOR_FACTS, "--max-elements", 1, "--append-to", self.root / manifest["manifest"])
+        self.assertNotEqual(appended["assets_sha256"], legacy_sha)
+        self.assertEqual(appended["prior_case_ids"], [])
+
     def candidate_repo(self):
         self.checked(["git", "init", "-q", self.project])
         ws = Workspace(self.root, self.project)

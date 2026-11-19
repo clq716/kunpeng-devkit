@@ -24,8 +24,73 @@ def regional_key(item):
     return item["region_id"], item.get("template_id")
 
 
-def opportunities(function):
-    """Collect each source path, including semantic detections without a template."""
+def region_lines(observed, region):
+    """Keep source ownership bounded even when a CFG match lacks explicit line numbers."""
+    if region.get("source_lines"):
+        return set(region["source_lines"])
+    lines = {row["line"] for row in region.get("evidence", []) if isinstance(row, dict) and "line" in row}
+    if not lines and region.get("blocks") and observed.get("scope"):
+        from plan9_resources import region_positions
+        lines = {line for _, line in region_positions(region, observed["scope"]["functions"][0])}
+    return lines
+
+
+def regional_resources(observed, region, ws=None):
+    """Project inspected matches onto this source range for every delegation scope."""
+    from plan9_blocks import DEFAULT_BLOCKS, binding_contract
+    from plan9_resources import verify_block_contract
+
+    lines = region_lines(observed, region)
+    matches = {item["region_id"]: item for item in (observed.get("match") or {}).get("regions", [])}
+    inspected_blocks = {item["id"] for result in observed.get("blocks", []) for item in result["templates"]}
+    reviewed = {}
+    if ws and observed.get("semantics"):
+        reviewed = {item["id"]: item for item in read_json(verify_ref(ws, observed["semantics"]))["regions"]}
+    locations, references = {}, {}
+    for hit in automatic_opportunities(observed):
+        positions = region_lines(observed, hit)
+        template = hit.get("template_id")
+        if template and positions and positions <= lines:
+            references[hit["region_id"], template] = {
+                "region_id": hit["region_id"], "template_id": template, "source_lines": sorted(positions),
+                "reason": "CFG 区域命中，组合前需核对当前宿主和区域契约"}
+    for key in sorted(matches.keys() | reviewed.keys()):
+        match = matches.get(key, {})
+        review = reviewed.get(key, {})
+        positions = region_lines(observed, review or match)
+        if not positions or not positions <= lines:
+            continue
+        ids = {v["template_id"] for family in match.get("families", []) if family["status"] == "matched"
+               for v in family["variants"] if v["status"] == "candidate"}
+        ids.update(inspected_blocks.intersection(review.get("templates", {})))
+        for template in sorted(ids):
+            # Check the same conditions that will be enforced at formal adoption.
+            try:
+                verify_block_contract(observed, reviewed, matches, {"id": template, "region_id": key}, sorted(positions))
+            except WorkspaceError as error:
+                references[key, template] = {"region_id": key, "template_id": template,
+                                             "source_lines": sorted(positions), "reason": str(error)}
+                continue
+            references.pop((key, template), None)
+            locations.setdefault(template, []).append({"region_id": key, "source_lines": sorted(positions)})
+    rules = [item for item in observed.get("executable_rules", []) if item["source_lines"]
+             and set(item["source_lines"]) <= lines]
+    for item in rules:
+        locations.setdefault(item["id"], []).append({"corpus_id": item["corpus_id"], "source_lines": item["source_lines"]})
+    assets = read_json(DEFAULT_BLOCKS / "index.json")["templates"]
+    reusable = [{**item, "source_matches": sorted(locations[item["id"]], key=lambda hit: hit["source_lines"]),
+                 "assembly": (DEFAULT_BLOCKS / item["file"]).read_text(encoding="utf-8")}
+                for item in assets if item["id"] in locations]
+    forms = {form["source_form"]: form for lookup in observed.get("mappings", []) for form in lookup["forms"]}
+    mapping_references = [{"line": line, **forms[text]} for line in sorted(lines)
+                          if (text := observed["instructions"].get(str(line))) in forms]
+    return {"reusable_blocks": reusable, "executable_mappings": rules,
+            "mapping_references": mapping_references, "block_references": [references[key] for key in sorted(references)],
+            "block_binding_contract": binding_contract()}
+
+
+def region_candidates(function):
+    """Collect discovered paths before filtering them by actual target ISA."""
     from plan9_candidate import WRAPPERS
 
     rows = {regional_key(item): item for item in automatic_opportunities(function)}
@@ -39,7 +104,7 @@ def opportunities(function):
             continue
         region, template = regional_key(item)
         prerequisites = item.get("prerequisites", [])
-        if "project_go_version_too_old" in prerequisites or "missing_target_features" in prerequisites:
+        if "project_go_version_too_old" in prerequisites:
             template = None
         if not template and any(key[0] == region and key[1] for key in rows):
             continue
@@ -64,19 +129,18 @@ def opportunities(function):
                 rows[key] = {**child, "scope": "loop_block", "function_id": function["id"],
                              "isa": "scalar", "generation_route": "compose", "next_action": "model_generate"}
         lines = set(loop["source_lines"])
-        features = (function.get("context") or {}).get("features")
-        vector = loop.get("requires_sve") or (features is None or "sve" in features) and any(
+        vector = loop.get("requires_sve") or any(
             item.get("isa") == "sve" and (item["region_id"] in inner_ids or
                 bool(item.get("source_lines")) and set(item["source_lines"]) <= lines)
             for item in rows.values() if item.get("scope") != "complete_loop")
         templates = loop.get("matched_templates", [])
-        variants = [(item["id"], "sve" if "sve" in item["features"] else "scalar") for item in templates]
+        variants = [(item["id"], isa_for_features(item["features"]), item["features"]) for item in templates]
         # A scalar template cannot discharge the contained vector direction.
-        if not variants or vector and all(isa != "sve" for _, isa in variants):
-            variants.append((None, "sve" if vector else "scalar"))
-        for template, isa in variants:
+        if not variants or vector and all(isa != "sve" for _, isa, _ in variants):
+            variants.append((None, "sve" if vector else "scalar", ["sve"] if vector else []))
+        for template, isa, required in variants:
             rows[(loop["region_id"], template)] = {
-                **loop, "function_id": function["id"], "isa": isa, "template_id": template,
+                **loop, "function_id": function["id"], "isa": isa, "required_features": required, "template_id": template,
                 "generation_route": "instantiate" if template else "compose",
                 "next_action": "instantiate" if template else "model_generate",
             }
@@ -92,11 +156,73 @@ def opportunities(function):
             lines = set(region["source_lines"])
             for exact in whole:
                 covered = set(exact["source_lines"])
+                if exact.get("isa") != region.get("isa") or isa_eligibility(function, exact) != "supported":
+                    continue
                 if lines == covered or (key[0] in exact.get("covered_regions", []) and lines <= covered):
                     exact.setdefault("satisfied_regions", []).append(key[0])
                     del rows[key]
                     break
     yield from rows.values()
+
+
+def isa_for_features(features):
+    if "sve" in features:
+        return "sve"
+    return "neon" if "asimd" in features else "scalar"
+
+
+def isa_eligibility(function, region):
+    from plan9_region_match import ISA_FEATURE
+
+    feature = ISA_FEATURE[region.get("isa", "sve")]
+    required = set(region.get("required_features", []))
+    if feature:
+        required.add(feature)
+    if not required:
+        return "supported"
+    context = function.get("context") or {}
+    available = context.get("features")
+    # Early handoffs kept only the matcher's target-qualified candidates. An
+    # unqualified discovery in a newer inspection has no such evidence.
+    if "context" not in function and available is None:
+        handoff = (function.get("automatic_regions") or {}).get("stage4_handoff", {})
+        for group in handoff.get("functions", []):
+            if (group.get("function_id") == function["id"] and "sve_execution" not in group
+                    and any(item["representative_region_id"] == region.get("region_id")
+                            and item["template_id"] == region.get("template_id") for item in group.get("sve_candidates", []))):
+                return "supported"
+    if available is None or context.get("target_features_known") is False:
+        return "unknown"
+    unresolved = (context.get("build_context") or {}).get("unknown_features", [])
+    missing = required.difference(available)
+    if missing.difference(unresolved):
+        return "unsupported"
+    return "unknown" if missing else "supported"
+
+
+def opportunities(function):
+    return (row for row in region_candidates(function) if isa_eligibility(function, row) == "supported")
+
+
+def eligibility_reviews(function):
+    from plan9_region_match import ISA_FEATURE
+    from itertools import chain
+
+    pending = (dict(item, function_id=function["id"], isa="sve") for item in function.get("sve_regions", [])
+               if item.get("contract_status") == "pending")
+    for row in chain(region_candidates(function), pending):
+        state = isa_eligibility(function, row)
+        if state == "supported":
+            continue
+        required = row.get("required_features") or [ISA_FEATURE[row.get("isa", "sve")]]
+        unknown = state == "unknown"
+        context = function.get("context", {})
+        unavailable = (set(required) - set(context.get("features") or [])
+                       - set(context.get("build_context", {}).get("unknown_features", [])))
+        yield {key: row.get(key) for key in ("function_id", "region_id", "template_id", "isa")} | {
+            "required_features": required, "status": "target_features_unknown" if unknown else "inapplicable",
+            "next_action": "verify_target_support" if unknown else "continue_other_routes",
+            "reason": "未取得目标处理器的 ISA 证据" if unknown else "目标处理器缺少 " + ", ".join(sorted(unavailable))}
 
 
 def checked_inspection(workspace, reference, active, plan, lineage):
@@ -150,8 +276,9 @@ def worklist(workspace, path):
         handoff = next((entry for entry in auto.get("stage4_handoff", {}).get("functions", [])
                         if entry["function_id"] == name), {})
         rows.append({"function_id": name, "candidates": list(opportunities(function)),
-                     "review": [*handoff.get("region_review", []),
-                                *(item for item in function.get("sve_regions", []) if item.get("contract_status") == "pending")],
+                     "review": [*handoff.get("region_review", []), *eligibility_reviews(function),
+                                *(item for item in function.get("sve_regions", []) if item.get("contract_status") == "pending"
+                                  and isa_eligibility(function, item) == "supported")],
                      "missing": handoff.get("missing", [])})
     return {"inspection": reference, "next_stage": 4, "functions": rows}
 
@@ -181,6 +308,8 @@ def check_plan(spec, functions, generation, observations):
         raise WorkspaceError("A regional SVE plan needs its exact automatic representative or a reviewed region")
     mode = generation["mode"]
     scheduled = next((item for item in auto if regional_key(item) == regional_key(region)), None)
+    if scheduled is None and not model_alternative and isa_eligibility(observation, {"isa": "sve"}) != "supported":
+        raise WorkspaceError("Regional generation requires confirmed target ISA support")
     loop_scope = scheduled and scheduled.get("scope") in {"complete_loop", "loop_block"}
     whole = [item for item in auto if item["region_id"] == region_id and (
         item.get("scope") == "whole_function" or item.get("scope") == "complete_loop"
@@ -204,8 +333,11 @@ def check_plan(spec, functions, generation, observations):
         if template and template not in applied:
             raise WorkspaceError("Adopt the sealed regional template in its own source range")
     identity = {key: region[key] for key in ("function_id", "region_id", "template_id", "entry") if key in region}
-    if loop_scope:
-        identity.update(scope=scheduled["scope"], isa=scheduled["isa"])
+    if scheduled:
+        if "context" in observation or loop_scope:
+            identity["isa"] = scheduled["isa"]
+        if loop_scope:
+            identity["scope"] = scheduled["scope"]
     return identity
 
 
@@ -233,24 +365,42 @@ def matches_region(job, saved):
                  and (not job.get("business_entry") or job.get("model_request"))))
 
 
-def handoff_rows(plan, execution):
+def handoff_rows(workspace, plan, execution):
     from plan9_first_entry import planned_entries
 
     regional_functions = set()
+    waiting, planned = {}, set()
     for job in execution["jobs"]:
         task, function = job["task_id"], job["function_id"]
         regional_functions.add((task, function))
         common = {key: job[key] for key in ("task_id", "function_id", "region_id", "template_id", "inspection", "scope")}
-        common.update({key: job[key] for key in ("model_request", "sve_guidance") if key in job})
-        common.update({key: job[key] for key in ("model_request", "sve_guidance", "satisfied_regions") if key in job})
+        common.update({key: job[key] for key in ("isa", "model_request", "sve_guidance", "satisfied_regions",
+                                                 "resource_plan", "candidate_id", "revision", "emitted_resources")
+                       if key in job})
         common.update(status="pending", attempt=job["receipt"], generation=job["status"],
                       next_action="integrate_and_run_first_entry" if job["status"] == "generated"
                       else "repair_and_regenerate")
         entries = planned_entries(plan, task, function)
         if not entries:
             yield common
+            continue
+        owner = None
+        if job.get("resource_plan"):
+            frozen = read_json(verify_ref(workspace, job["resource_plan"]))
+            owner = frozen["regional_sve"]["entry"]
+            if owner not in {entry["entry"] for entry in entries}:
+                raise WorkspaceError("The scheduled candidate does not belong to a planned business entry")
         for entry in entries:
-            yield {**common, "business_entry": entry}
+            slot = task, function, job["region_id"], job["template_id"], entry["entry"]
+            if owner is None or owner == entry["entry"]:
+                planned.add(slot)
+                yield {**common, "business_entry": entry}
+            elif slot not in waiting:
+                waiting[slot] = {key: common[key] for key in ("task_id", "function_id", "region_id", "template_id",
+                                                               "inspection", "scope", "isa") if key in common}
+                waiting[slot].update(business_entry=entry, status="pending", generation="awaiting_resource_plan",
+                                     next_action="freeze_resource_plan")
+    yield from (row for slot, row in waiting.items() if slot not in planned)
     for task in plan["tasks"]:
         for entry in task.get("business_entries", []):
             for function in entry["functions"]:
@@ -261,6 +411,9 @@ def handoff_rows(plan, execution):
 
 
 def matches_trial(row, saved, contexts):
+    if row.get("resource_plan") and (row.get("candidate_id"), row.get("revision")) != (
+            saved["candidate_id"], saved["revision"]):
+        return False
     entry = row.get("business_entry")
     region = saved.get("regional_sve")
     if entry:
@@ -305,18 +458,21 @@ def loop_comparison(workspace, job, jobs, archive_ref, archive, saved, entry, *,
                       and item["region_id"] in local and item["status"] == "generated"]
         if {item["region_id"] for item in local_jobs} != local:
             raise WorkspaceError("Generate the measured local alternatives for the current parent")
-        sve = []
-        if any(item.get("isa", "sve") == "sve" for item in local_jobs):
-            sve.append("local")
-        if loop.get("isa", "scalar") == "sve":
-            sve.append("whole")
+        required = {}
+        for isa in ("sve", "neon"):
+            modes = set()
+            if any(item.get("isa", "sve") == isa for item in local_jobs):
+                modes.add("local")
+            if loop.get("isa", "scalar") == isa:
+                modes.add("whole")
+            required["require_" + isa] = modes
         expected = {"function_id": job["function_id"], "region_id": job["region_id"],
                     "result_tree": archive["result_tree"], "entry": saved["regional_sve"]["entry"]}
         if (any(spec[key] != value for key, value in expected.items()) or spec.get("attempt") != job["attempt"]
                 or spec.get("archive") != archive_ref or not set(spec["effects"]) <= effects
-                or not set(sve) <= set(spec.get("require_sve", []))):
+                or any(not modes.issubset(spec.get(field, [])) for field, modes in required.items())):
             raise WorkspaceError("Bind the comparison to this generated outer implementation and its exclusive effects")
-        return dict(**expected, child_ids=local, effect_ids=effects, require_sve=sve, goarch="arm64",
+        return dict(**expected, child_ids=local, effect_ids=effects, **required, goarch="arm64",
                     attempt=job["attempt"], go_sha256=saved["toolchain"]["binary_sha256"], archive_ref=archive_ref)
 
     def measured(receipt_ref):
@@ -341,7 +497,7 @@ def loop_comparison(workspace, job, jobs, archive_ref, archive, saved, entry, *,
     raise WorkspaceError(f"Prepare {workspace.relative(spec_path)} and resume the active Stage 4 check")
 
 
-def stage4_integration(workspace, active, plan, execution, *, run_comparisons=False, retry=False):
+def stage4_integration(workspace, active, plan, execution, *, run_comparisons=False, retry=False, fallbacks=None):
     """Match each executed opportunity to a replayable, differentially exercised project entry."""
     from plan9_patch_gate import candidate_patch
     from plan9_resources import verify_archive, verify_regional_generation
@@ -349,7 +505,7 @@ def stage4_integration(workspace, active, plan, execution, *, run_comparisons=Fa
     from plan9_tasks import plan_lineage, task_contract
 
     lineage = plan_lineage(workspace, active, plan)
-    rows = list(handoff_rows(plan, execution))
+    rows = list(handoff_rows(workspace, plan, execution))
 
     if rows:
         contexts = inspected_contexts(workspace, execution["jobs"])
@@ -357,7 +513,9 @@ def stage4_integration(workspace, active, plan, execution, *, run_comparisons=Fa
             saved = read_json(workspace.path(path))
             if saved.get("task_plan") not in lineage:
                 continue
-            matches = [row for row in rows if matches_trial(row, saved, contexts)]
+            plan_ref = ref(workspace, path)
+            matches = [row for row in rows if (not row.get("resource_plan") or row["resource_plan"] == plan_ref)
+                       and matches_trial(row, saved, contexts)]
             if not matches:
                 continue
             if saved["task_plan"] != active:
@@ -407,8 +565,30 @@ def stage4_integration(workspace, active, plan, execution, *, run_comparisons=Fa
                     row.setdefault("verified_candidates", []).append({
                         "candidate_id": archive["candidate_id"], "revision": archive["revision"],
                         "archive": reference, "first_entry_receipt": passed, "result_tree": archive["result_tree"]})
+    # Retained Go can satisfy a business entry. Keep each regional trial and review independently open.
+    open_entries = [row for row in rows if row["scope"] == "business_function" and row["status"] == "pending"]
+    if open_entries and not plan.get("full_assembly"):
+        from plan9_first_entry import fallback_root, verified_fallback
+        if fallbacks is None:
+            fallbacks = []
+            for path in sorted(fallback_root(workspace, active).glob("trial-*/evidence/first-entry.json")):
+                receipt = ref(workspace, path)
+                try:
+                    saved = verified_fallback(workspace, active, plan, receipt)
+                except (KeyError, OSError, TypeError, ValueError) as exc:
+                    # An obsolete trial remains in history and cannot satisfy a pending entry.
+                    continue
+                fallbacks.append((saved, receipt))
+        for saved, receipt in fallbacks:
+            for row in open_entries:
+                if (row["task_id"], row["function_id"], row["business_entry"]["entry"]) == (
+                        saved["task_id"], saved["spec"]["function_id"], saved["spec"]["entry"]):
+                    tree = read_json(verify_ref(workspace, receipt))["result_tree"]
+                    row.update(status="integrated", route="pure_go", first_entry_receipt=receipt,
+                               result_tree=tree, fallback_decision=saved["fallback_authorization"]["id"])
+                    row.pop("next_action", None)
     errors = execution["errors"]
-    reviews = [*execution["reviews"], *({"template_id": None, **row} for row in plan.get("business_entry_review", []))]
+    reviews = [*(row for row in execution["reviews"] if row.get("status") != "inapplicable"), *({"template_id": None, **row} for row in plan.get("business_entry_review", []))]
     ready = not errors and not reviews and all(row["status"] == "integrated" for row in rows)
     return {"status": "ready" if ready else "pending", "jobs": rows, "errors": errors, "reviews": reviews}
 
@@ -502,7 +682,14 @@ def delivery_review(workspace, selection, active, plan, lineage, scope, candidat
             continue
         review, observation = supplied[function]
         found = {regional_key(item): item for item in opportunities(observation)}
-        pending = [item for item in observation.get("sve_regions", []) if item.get("contract_status") == "pending"]
+        eligibility = list(eligibility_reviews(observation))
+        for row in eligibility:
+            unknown = row["status"] == "target_features_unknown"
+            report.append({**row, "inspection": review["inspection"],
+                           "status": "review_missing" if unknown else "not_applicable",
+                           **({"next_stage": 4} if unknown else {})})
+        pending = [item for item in observation.get("sve_regions", []) if item.get("contract_status") == "pending"
+                   and isa_eligibility(observation, item) == "supported"]
         for item in pending:
             report.append({"function_id": function, "region_id": item["region_id"], "isa": "sve",
                            "template_id": item["template_id"], "status": "review_missing", "next_stage": 4,
@@ -511,6 +698,10 @@ def delivery_review(workspace, selection, active, plan, lineage, scope, candidat
         names = [entry["entry"] for entry in observation.get("business_entries", [])]
         decisions = {entry: [] for entry in names or [None]}
         for item in review["regions"]:
+            if any(row["region_id"] == item.get("region_id") and row["status"] == "target_features_unknown"
+                   and row.get("template_id") == item.get("template_id") for row in eligibility
+                   if item.get("status") == "not_applicable"):
+                raise WorkspaceError("Verify the unknown target ISA before declaring this region inapplicable")
             entry = item.get("entry") if names else None
             if names and not entry:
                 archived = candidate_rows.get((item.get("candidate_id"), item.get("revision")))
@@ -524,7 +715,8 @@ def delivery_review(workspace, selection, active, plan, lineage, scope, candidat
         for entry, items in decisions.items():
             relevant = {pair: record for pair, record in candidate_rows.items() if not entry
                         or record[0]["regional_sve"]["entry"] == entry}
-            report.extend(review_entry_regions(workspace, function, review, found, pending, relevant, coverage, entry, items))
+            report.extend(review_entry_regions(workspace, function, review, found, pending or eligibility,
+                                               relevant, coverage, entry, items))
     return report
 
 

@@ -88,10 +88,11 @@ def execution_items(region, record, wrappers, features):
             action = "probe_and_generate"
         if features is None or "project_go_version_unknown" in prerequisites:
             action = "prepare_target_and_generate"
-        elif "sve" not in features:
-            action = "verify_target_support"
+        if features is not None and "sve" not in features:
+            action = "continue_other_routes"
         items.append({**record, "evidence": record["evidence"] or detection,
                       "isa": "sve", "family": family["family"], "template_id": None if incompatible else template,
+                      "required_features": variant.get("features", ["sve"]),
                       "prerequisites": prerequisites, "generation_route": route, "next_action": action})
     return items
 

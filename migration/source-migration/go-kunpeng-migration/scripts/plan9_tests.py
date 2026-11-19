@@ -29,6 +29,7 @@ LENGTH_FILTERS = {
 TEMPLATES = {
     "differential_test.go.tmpl": {"PACKAGE", "TEST_NAME", "CASES", "CALLS", "STORAGE_IMPORTS", "PASS_MARKER"},
     "writable_calls.go.tmpl": {"ACTUAL", "REFERENCE", "NAN_CLASS"},
+    "writable_states.go.tmpl": {"ACTUAL", "REFERENCE", "NAN_CLASS"},
     "benchmark_test.go.tmpl": {"PACKAGE", "BENCH_NAME", "WORKLOADS", "PREPARE"},
 }
 GO_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -93,7 +94,7 @@ def valid_requirements(required):
     )
 
 
-def load_assets():
+def load_assets(expected_sha=None):
     catalog = read_json(ASSETS / "cases.json")
     need(catalog.get("schema_version") == 1, "Expected test case catalog schema_version=1")
     families = set()
@@ -132,7 +133,14 @@ def load_assets():
         source = (ASSETS / name).read_text(encoding="utf-8")
         need(set(PLACEHOLDER.findall(source)) == fields, f"Invalid placeholders in {name}")
         templates[name] = source
-    return catalog, templates, digest(json_bytes({"cases": catalog, "templates": templates}))
+    asset_sha = digest(json_bytes({"cases": catalog, "templates": templates}))
+    if expected_sha and expected_sha != asset_sha:
+        # Rebuild archived slice-only pilots byte for byte and keep verifying their overlays.
+        legacy = {name: source for name, source in templates.items() if name != "writable_states.go.tmpl"}
+        legacy_sha = digest(json_bytes({"cases": catalog, "templates": legacy}))
+        if expected_sha == legacy_sha:
+            return catalog, legacy, legacy_sha
+    return catalog, templates, asset_sha
 
 
 def semantic_scope(doc, region_id):
@@ -202,12 +210,19 @@ def case_values(suite, case, facts, scope):
 def previous_cases(manifest, selection):
     if manifest is None:
         return set()
-    keys = ("schema_version", "function_id", "region_id", "family", "assets_sha256", "writable_slices")
+    keys = ("schema_version", "function_id", "region_id", "family", "writable_slices")
     need(all(manifest.get(key) == selection[key] for key in keys),
          "Previous manifest belongs to a different test subject or asset version")
     case_ids = manifest.get("case_ids")
     need(isinstance(case_ids, list) and all(matches(IDENTIFIER, case) for case in case_ids),
          "Previous manifest has no valid case IDs")
+    prior_sha = manifest.get("assets_sha256")
+    if prior_sha != selection["assets_sha256"]:
+        _, templates, known_sha = load_assets(prior_sha)
+        need(known_sha == prior_sha and "writable_states.go.tmpl" not in templates,
+             "Previous manifest belongs to a different test asset version")
+        if selection["writable_slices"]:
+            return set()  # The expanded reachable-state isolation needs a fresh measurement.
     return set(case_ids)
 
 
@@ -223,6 +238,7 @@ def select(doc, region_id, tests, vls, limit, catalog, asset_sha, previous=None)
               "assets_sha256": asset_sha, "semantic_sha256": digest(json_bytes(doc)), "missing": missing,
               "cases": [], "reused_tests": []}
     result["writable_slices"] = (bool(suite and suite["writable_slices"])
+                                or facts.get("writable_state") is True or facts.get("writable_slices") is True
                                 or facts.get("effects") not in (None, "read-only", "pure")
                                 or (previous or {}).get("writable_slices") is True)
     covered = previous_cases(previous, result)
@@ -320,13 +336,17 @@ def differential_source(templates, fixture, writable, nan_class):
     need(go_name(package) and matches(TEST_NAME, name) and "/" not in name and name != "TestMain"
          and go_name(actual) and go_name(reference) and actual != reference,
          "Expected a package, a test function and distinct actual/reference adapters")
-    calls = (templates["writable_calls.go.tmpl"].rstrip() if writable else
+    current_storage = templates.get("writable_states.go.tmpl")
+    calls = ((current_storage or templates["writable_calls.go.tmpl"]).rstrip() if writable else
              "\t\t\twant := {{REFERENCE}}(tt.length, tt.scenario, tt.seed)\n"
              "\t\t\tgot := {{ACTUAL}}(tt.length, tt.scenario, tt.seed)")
+    imports, marker = "", ""
+    if writable:
+        imports = '\t"math"\n\t"sort"\n' if current_storage else '\t"math"\n'
+        evidence = "isolatedState" if current_storage else "len(actualSpans) > 0"
+        marker = f'\t\t\tif {evidence} {{\n\t\t\t\tt.Log("PLAN9_WRITABLE_OK")\n\t\t\t}}\n'
     values = {"PACKAGE": package, "TEST_NAME": name, "CASES": case_literals(fixture["cases"], differential=True),
-              "STORAGE_IMPORTS": '\t"math"\n' if writable else "",
-              "PASS_MARKER": ('\t\t\tif len(actualSpans) > 0 {\n\t\t\t\tt.Log("PLAN9_WRITABLE_OK")\n\t\t\t}\n'
-                              if writable else ""),
+              "STORAGE_IMPORTS": imports, "PASS_MARKER": marker,
               "CALLS": render_text(calls, {"ACTUAL": actual, "REFERENCE": reference,
                                           "NAN_CLASS": str(nan_class).lower()})}
     return render_text(templates["differential_test.go.tmpl"], values).encode("utf-8")
@@ -335,7 +355,7 @@ def differential_source(templates, fixture, writable, nan_class):
 def verify_writable_fixture(ws, reference, entry):
     """Bind the exact named pilot case to the independent-storage harness it executed."""
     manifest = read_json(verify_ref(ws, reference))
-    catalog, templates, asset_sha = load_assets()
+    catalog, templates, asset_sha = load_assets(manifest.get("assets_sha256"))
     fixture = manifest.get("writable_fixture")
     if (manifest.get("assets_sha256") != asset_sha or not isinstance(fixture, dict)
             or not has_text(manifest.get("function_id")) or not has_text(manifest.get("reference_evidence"))):
@@ -437,8 +457,10 @@ def render(selection, bindings, work, project, catalog, templates, asset_sha):
     need(type(required) is bool and (not suite.get("writable_slices") or required),
          "Writable family needs independent storage; rerun select")
     required = required or bool(extra)
-    writable = bindings.get("writable_slices", required)
-    need(type(writable) is bool and (not required or writable), "Cannot disable required writable_slices isolation")
+    writable = bindings.get("writable_state", bindings.get("writable_slices", required))
+    need(type(writable) is bool and (not required or writable) and
+         ("writable_slices" not in bindings or bindings["writable_slices"] is writable),
+         "Specify a consistent writable_state flag and preserve required writable isolation")
     nan_class = suite.get("requires", {}).get("rounding") == ["default-binary64-nan-class"]
     files = {}
     reused = reuse_records({"tests": selection.get("reused_tests")})
@@ -510,16 +532,17 @@ def main():
         generate.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     try:
-        catalog, templates, asset_sha = load_assets()
+        selection = read_json(args.selection) if args.command == "render" else None
+        previous = read_json(args.append_to) if args.command == "select" and args.append_to else None
+        catalog, templates, asset_sha = load_assets((selection or {}).get("assets_sha256"))
         if args.command == "validate":
             result = {"status": "catalog_valid", "families": len(catalog["suites"])}
         elif args.command == "select":
             reuse = reuse_records(read_json(args.reuse)) if args.reuse else []
-            previous = read_json(args.append_to) if args.append_to else None
             result = select(read_json(args.semantics), args.region, reuse, args.vl_bytes, args.max_elements,
                             catalog, asset_sha, previous)
         else:
-            result = render(read_json(args.selection), read_json(args.bindings), args.work_dir.resolve(),
+            result = render(selection, read_json(args.bindings), args.work_dir.resolve(),
                             args.project_root.resolve(), catalog, templates, asset_sha)
         sys.stdout.buffer.write(json_bytes(result))
         return 0

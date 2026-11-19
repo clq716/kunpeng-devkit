@@ -117,7 +117,7 @@ WORK_DIR="$WORK_DIR" python3 "$SKILL_DIR/environment-prepare/scripts/select_proj
     --project-root "$PROJECT_ROOT" > "$go_selection" && mv "$go_selection" "$WORK_DIR/reports/project-go.json"
 ```
 
-`selected` 时将返回的 `project_go` 绝对路径锁定为 `PROJECT_GO`，把 `requested`、`version`、`reason` 和原声明写入环境报告。阶段 3 沿用选定路径及额外 SDK 搜索位置，README 建议版本和 SVE 指令支持不参与 Go 排序。阶段 2、4、5 直接使用该路径和 `GOTOOLCHAIN=local`。相应版本缺失时已选定的较高兼容版本也直接生效。记录发行方或定制构建要求、后续实际构建待验证项。选择规则见 [Go 版本与能力边界](../references/go-version-capabilities.md#锁定实际项目工具链)。
+`selected` 时将返回的 `project_go` 绝对路径锁定为 `PROJECT_GO`，把 `requested`、`version`、`reason` 和原声明写入环境报告。阶段 3 按锁文件单独复核工具链身份和项目声明；新增可选 SDK 不触发重选。原锁失效时保留原记录，先核对并恢复；确需重新锁定时沿用本次授权并重新取得关联证据。阶段 2、4、5 直接使用该路径和 `GOTOOLCHAIN=local`。相应版本缺失时已选定的较高兼容版本也直接生效。记录发行方或定制构建要求、后续实际构建待验证项。选择规则见 [Go 版本与能力边界](../references/go-version-capabilities.md#锁定实际项目工具链)。
 
 ### 3.2 确认下载的条件
 

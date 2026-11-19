@@ -23,12 +23,6 @@ PROGRESS_INTERVAL_SECONDS = 300
 SVE_IDIOMS = "references/plan9-sve-idioms.md"
 
 
-def generation_route(region):
-    if region.get("scope") == "whole_function" or region.get("generation_route") == "instantiate":
-        return "instantiate"
-    return "candidate" if region.get("generation_route") == "candidate" else "compose"
-
-
 def selected_guidance(ws, observed, region):
     """Retrieve conditional advice using only this region, its children and their pinned instructions."""
     lines = set(region.get("source_lines", []))
@@ -129,19 +123,8 @@ def command(ws, directory, name, argv, steps, *, env=None, stdin=None, cwd=None)
 
 
 def loop_model_context(ws, observed, region, parent_tree, source):
-    from plan9_blocks import DEFAULT_BLOCKS, binding_contract
-
-    lines = set(region["source_lines"])
     start, body = symbol_text(source.decode(), observed["symbol"])
     cfg = observed["scope"]["functions"][0]
-    child_ids = {child["region_id"] for child in region.get("children", [])}
-    candidates = {item["template_id"] for item in opportunities(observed)
-                  if item["region_id"] in child_ids and item.get("template_id")}
-    rules = [row for row in observed["executable_rules"] if set(row["source_lines"]) <= lines]
-    candidates.update(item["id"] for item in rules)
-    assets = read_json(DEFAULT_BLOCKS / "index.json")["templates"]
-    reusable = [{**item, "assembly": (DEFAULT_BLOCKS / item["file"]).read_text()} for item in assets
-                if item["id"] in candidates]
     # Supply the actual Go declarations/callers, including the original dispatch
     # conditions and guard/continuation logic in their enclosing functions.
     pkg = Path(observed["file"]).parent
@@ -171,7 +154,6 @@ def loop_model_context(ws, observed, region, parent_tree, source):
             "cfg": {"entry": cfg["entry"], "edges": cfg["edges"], "gaps": cfg["gaps"],
                     "blocks": {block["id"]: [item["line"] for item in block["instructions"]]
                                for block in cfg["blocks"]}},
-            "reusable_blocks": reusable, "block_binding_contract": binding_contract(), "executable_mappings": rules,
             "target_features": observed["context"]["features"], "go_version": observed["context"]["go_version"]}
 
 
@@ -185,6 +167,16 @@ def model_recipe(ws, directory, observed, region, record, symbol, package, paren
     excerpt = {line: text for line, text in instructions.items() if not lines or int(line) in lines}
     context = {"function_id": observed["id"], "region": region, "instructions": excerpt,
                "symbol": symbol, "package": package, "business_entries": record["business_entries"]}
+    from plan9_regional import regional_resources
+    frozen = read_json(verify_ref(ws, record["resource_plan"]))
+    function = next(row for row in frozen["functions"] if row["id"] == observed["id"])
+    inventory = regional_resources(observed, region, ws)
+    if digest(inventory) != record["regional_resources_sha256"]:
+        raise WorkspaceError("Regional resource inventory changed before specialist delegation")
+    context.update(inventory)
+    context.update(resource_plan=record["resource_plan"], candidate_id=frozen["candidate_id"],
+                   revision=frozen["revision"], planned_slots=frozen["generation"]["blocks"],
+                   dispositions=function["resources"], model_gaps=function["model_gaps"])
     if guidance:
         context["sve_guidance"] = guidance
     if observed.get("semantics"):
@@ -231,11 +223,12 @@ def model_recipe(ws, directory, observed, region, record, symbol, package, paren
                  "conditions. Honor the source bounds and continuation state at the planned business entries. "
                  "Consulting guidance does not count as generating a template or mapping. ")
     else:
-        task += "Use scalar ARM64 for this alternative. "
-    if loop_scope:
-        task += ("Reuse applicable supplied block and instruction recipes with // BLOCK: instanceName slots in asm "
-                 "and an optional blocks JSON array. Each instance requires id, template_id, bindings, "
-                 "conditions_checked, live_registers and live_flags. Preserve bounds and ordinary Go continuation. ")
+        task += f"Use the planned {region.get('isa', 'scalar')} ARM64 implementation. "
+    task += ("Use exactly the planned_slots in order as // BLOCK: instanceName slots in asm and instances "
+             "in the blocks JSON array. Each instance requires id, template_id, bindings, conditions_checked, "
+             "live_registers and live_flags. Repeated template IDs require source.source_lines per slot. "
+             "Implement only the sealed model_gaps and host glue. "
+             "Reference-only mapping hits supply context. Preserve bounds and ordinary Go continuation. ")
     if previous:
         task += "Correct the failure shown in previous_attempt and return a complete corrected implementation. "
     prompt = task + """
@@ -288,11 +281,13 @@ The caller will validate the host contract and dispatch before integration.
     draft = json.loads(payload)
     if not isinstance(draft, dict) or not all(isinstance(draft.get(k), str) and draft[k].strip() for k in ("asm", "go")):
         raise WorkspaceError("Expected Go declaration and Plan 9 source from OpenCode")
-    blocks = draft.get("blocks", []) if loop_scope else []
+    blocks = draft.get("blocks", [])
     allowed = {item["id"] for item in context.get("reusable_blocks", [])}
     if not isinstance(blocks, list) or any(not isinstance(item, dict) or item.get("template_id") not in allowed
                                            for item in blocks):
         raise WorkspaceError("Loop recipe used a block outside the inspected resource inventory")
+    if [slot["template_id"] for slot in blocks] != context["planned_slots"]:
+        raise WorkspaceError("Returned resource slots differ from the sealed plan; record an alternative under a new revision")
     if vector and not blocks and not re.search(r"(?m)^\s*// SVE:\s*\S", draft["asm"]):
         raise WorkspaceError("Expected Go and Plan 9 source with actual SVE instruction markers")
     for suffix in ("asm", "go"):
@@ -302,6 +297,64 @@ The caller will validate the host contract and dispatch before integration.
                         **({"model_scope": region["scope"]} if loop_scope else {}),
                         "asm_source": "kernel.asm.in", "go_source": "kernel.go.in"})
     return recipe
+
+
+def emitted_resources(ws, attempt, plan, *, current_catalog=True):
+    """Locate each tool-emitted slot. Delivery separately verifies its use in the integrated tree."""
+    from plan9_blocks import assembly_fragment, expand_block, DEFAULT_BLOCKS
+    from plan9_resources import RULE_OPCODES, verify_rule_immediates
+
+    manifest = read_json(verify_ref(ws, attempt["manifest"]))
+    if (manifest.get("resource_plan") or {}).get("sha256") != attempt["resource_plan"]["sha256"]:
+        raise WorkspaceError("Generator manifest identifies another resource plan")
+    assembly, = [file for file in attempt["outputs"] if file["path"].endswith(".s")]
+    lines = verify_ref(ws, assembly).read_text().splitlines()
+    result = []
+    slots = list(manifest.get("blocks", []))
+    by_id = {asset["id"]: asset for asset in read_json(DEFAULT_BLOCKS / "index.json")["templates"]} if slots and current_catalog else {}
+    for function in plan["functions"]:
+        for category, decisions in function["resources"].items():
+            for row in decisions:
+                if row["status"] != "use":
+                    continue
+                use = {"function_id": function["id"], "category": category, "id": row["id"],
+                       "source_lines": row.get("covered_source_lines") or row.get("source_lines", []),
+                       "generated": assembly}
+                if category == "templates":
+                    if manifest.get("template_id") != row["id"]:
+                        raise WorkspaceError("Manifest omitted the adopted whole-function template")
+                else:
+                    block_id = row.get("block_id", row["id"])
+                    options = [slot for slot in slots if slot["template_id"] == block_id]
+                    # Repeated variants need an explicit source location to tell their instances apart.
+                    if len(options) > 1:
+                        options = [slot for slot in options if (slot.get("source") or {}).get("source_lines") == use["source_lines"]]
+                    if len(options) != 1:
+                        raise WorkspaceError("Identify a distinct emitted slot for " + row["id"] + " at " + str(use["source_lines"]))
+                    slot, = options
+                    anchor = slot.get("source") or {}
+                    if "source_lines" in anchor and anchor["source_lines"] != use["source_lines"]:
+                        raise WorkspaceError("Emitted slot was bound to different source instructions")
+                    slots.remove(slot)
+                    span = slot["emitted"]
+                    code = assembly_fragment("\n".join(lines[span["first_line"] - 1:span["last_line"]]))
+                    if hashlib.sha256(code.encode()).hexdigest() != span["sha256"]:
+                        raise WorkspaceError("Emitted slot hash differs from the assembly")
+                    if category == "mappings" and current_catalog:
+                        expected, _ = expand_block(DEFAULT_BLOCKS, by_id[block_id], slot)
+                        verify_rule_immediates(block_id, row["source_forms"], slot["bindings"])
+                        if assembly_fragment(expected) != code:
+                            raise WorkspaceError("Emitted mapping differs from its verified slot bindings")
+                        ops = {line.split()[0] for line in code.splitlines()}
+                        for form in row["source_forms"]:
+                            opcode = RULE_OPCODES.get((row["id"], form["text"].split()[0]))
+                            if opcode and opcode not in ops:
+                                raise WorkspaceError("Emitted mapping requires " + opcode)
+                    use.update(instance_id=slot["id"], emitted=span)
+                result.append(use)
+    if slots:
+        raise WorkspaceError("Generated assembly contains unplanned resource slots")
+    return result
 
 
 def verify_outputs(ws, record, directory):
@@ -340,7 +393,15 @@ def read_attempt(ws, reference):
         raise WorkspaceError("SVE attempt needs actual command logs")
     if [step.get("name") for step in steps] not in (["generate"], ["model"], ["model", "generate"]):
         raise WorkspaceError("SVE capture requires a generator or a source-producing model command")
-    if identity.get("model_request_schema") == 1:
+    if identity.get("resource_plan"):
+        frozen = read_json(verify_ref(ws, identity["resource_plan"]))
+        if any(frozen[k] != identity[k] for k in ("candidate_id", "revision", "task_plan", "task_id", "parent_tree")):
+            raise WorkspaceError("Attempt identity differs from the sealed candidate revision")
+        if frozen["inspection"] != record["inspection"]:
+            raise WorkspaceError("Attempt uses a different resource inspection")
+        if record.get("recipe"):
+            verify_ref(ws, record["recipe"])
+    if identity.get("model_request_schema") in (1, 2):
         if not isinstance(record.get("model_request"), dict):
             raise WorkspaceError("Missing archived request for the source-producing model command")
         request = verify_ref(ws, record["model_request"])
@@ -349,6 +410,16 @@ def read_attempt(ws, reference):
                 model.get("argv", [])[-3:-1] != ["--file", str(request)]):
             raise WorkspaceError("Model command and archived request do not belong to this attempt")
         context = json.loads(request.read_text(encoding="utf-8").rsplit("\n", 1)[-1])
+        if identity.get("model_request_schema") == 2 and any(
+                context.get(k) != identity[k] for k in ("candidate_id", "revision", "resource_plan")):
+            raise WorkspaceError("Model request was not made under this candidate plan")
+        if identity.get("model_request_schema") == 2:
+            keys = identity["regional_resource_keys"]
+            function = next(row for row in frozen["functions"] if row["id"] == identity["function_id"])
+            if (digest({key: context[key] for key in keys}) != identity["regional_resources_sha256"]
+                    or context.get("dispositions") != function["resources"] or context.get("model_gaps") != function["model_gaps"]
+                    or context.get("planned_slots") != frozen["generation"]["blocks"]):
+                raise WorkspaceError("Archived delegation changed the resource inventory, planned uses or model scope")
         guidance = context.get("sve_guidance")
         if (context.get("function_id") != identity["function_id"] or context.get("region") != spec["region"]
                 or context.get("business_entries") != identity["business_entries"]
@@ -362,6 +433,10 @@ def read_attempt(ws, reference):
                     [str(SCRIPTS / "plan9_blocks.py"), "compose"], [str(SCRIPTS / "plan9_blocks.py"), "candidate"],
                     [str(SCRIPTS / "plan9_templates.py"), "instantiate"]))):
             raise WorkspaceError("SVE attempt did not run the expected generator")
+        if step["name"] == "generate" and identity.get("resource_plan"):
+            if ("--resource-plan" not in argv or
+                    argv[argv.index("--resource-plan") + 1] != str(verify_ref(ws, identity["resource_plan"]))):
+                raise WorkspaceError("Generator command omitted or replaced the frozen resource plan")
         if not step.get("argv") or type(step["exit_code"]) != int:
             raise WorkspaceError("Missing SVE command or process exit status")
         for stream in ("stdout", "stderr"):
@@ -369,6 +444,8 @@ def read_attempt(ws, reference):
             if verify_ref(ws, step[stream]) != expected:
                 raise WorkspaceError("SVE process log belongs to another attempt")
     if record["status"] == "generated":
+        if identity.get("resource_plan") and record.get("emitted_resources") != emitted_resources(ws, record, frozen, current_catalog=False):
+            raise WorkspaceError("Recorded emitted resources differ from the generated output")
         if steps[-1]["name"] != "generate" or steps[-1]["exit_code"]:
             raise WorkspaceError("SVE generation did not finish successfully")
         verify_outputs(ws, record, path.parent)
@@ -422,20 +499,13 @@ def word_scope(ws, plan, inspection, source, region, restriction):
 
 
 def generate(ws, directory, inspection, observed, region, record, guidance):
+    frozen = read_json(verify_ref(ws, record["resource_plan"]))
+    generation = frozen["generation"]
     version = inspection["go_version"]
-    symbol = "plan9Sve" + digest([observed["id"], region["region_id"]])[:12]
+    symbol, package = generation["function"], generation["package"]
     cwd = Path(inspection["toolchain"]["build_cwd"])
-    package = "plan9kernel"
-    pkg_dir = Path(observed["file"]).parent
-    directory_tree = inspection["parent_tree"] if str(pkg_dir) == "." else f"{inspection['parent_tree']}:{pkg_dir}"
-    for filename in ws.git("ls-tree", "--name-only", directory_tree).splitlines():
-        if filename.endswith(".go") and not filename.endswith("_test.go"):
-            blob = ws.git_bytes("cat-file", "blob", f"{inspection['parent_tree']}:{pkg_dir / filename}")
-            match = re.search(rb"(?m)^package\s+(\w+)", blob)
-            if match:
-                package = match[1].decode()
-                break
-    common = ["--phase", "4", "--go", inspection["toolchain"]["path"], "--build-cwd", str(cwd),
+    common = ["--phase", "4", "--resource-plan", str(verify_ref(ws, record["resource_plan"])),
+              "--go", inspection["toolchain"]["path"], "--build-cwd", str(cwd),
               "--go-version", version, "--package", package, "--function", symbol,
               "--output", str(directory / "kernel"), "--encoding", "auto"]
     if record.get("word_constraint") is not None:
@@ -445,7 +515,7 @@ def generate(ws, directory, inspection, observed, region, record, guidance):
         common.extend(["--feature", feature])
     for flag in inspection["toolchain"]["asmflags"]:
         common.append("--asmflag=" + flag)
-    route = generation_route(region)
+    route = generation["mode"]
     if route == "instantiate":
         argv = [SCRIPTS / "plan9_templates.py", "instantiate", region["template_id"]]
     elif route == "candidate":
@@ -459,19 +529,24 @@ def generate(ws, directory, inspection, observed, region, record, guidance):
         else:
             argv.extend(["--auto-region", "--project-root", ws.repo])
     else:
-        recipe = model_recipe(ws, directory, observed, region, record, symbol, package,
-                              inspection["parent_tree"], guidance)
+        recipe = (verify_ref(ws, generation["recipe"]) if generation.get("recipe") else
+                  model_recipe(ws, directory, observed, region, record, symbol, package, inspection["parent_tree"], guidance))
         argv = [SCRIPTS / "plan9_blocks.py", "compose", "--recipe", recipe]
+    if route == "compose":
+        record["recipe"] = ref(ws, recipe)
     command(ws, directory, "generate", [sys.executable, "-B", *argv, *common], record["commands"])
+    if route == "candidate":
+        record["recipe"] = ref(ws, directory / "kernel" / "compose-inputs" / "recipe.json")
     manifest_path, = (directory / "kernel").glob("*_plan9_manifest.json")
     record["manifest"] = ref(ws, manifest_path)
     record["outputs"] = [ref(ws, manifest_path.parent / name) for name in read_json(manifest_path)["outputs"]]
     verify_outputs(ws, record, directory)
 
 
-def job(ws, active, plan, inspection_ref, inspection, observed, region, *, execute, retry):
+def job(ws, active, plan, inspection_ref, inspection, observed, region, frozen, plan_ref, *, execute, retry):
     restriction = workspace_word_constraint(ws)
     identity = {"task_plan": active, "task_id": inspection["task_id"], "function_id": observed["id"],
+                "resource_plan": plan_ref, "candidate_id": frozen["candidate_id"], "revision": frozen["revision"],
                 "region_id": region["region_id"], "template_id": region.get("template_id"),
                 "scope": region.get("scope", "region"), "isa": region.get("isa", "sve"),
                 "parent_tree": inspection["parent_tree"], "source": observed["source_sha256"],
@@ -481,11 +556,13 @@ def job(ws, active, plan, inspection_ref, inspection, observed, region, *, execu
                 "word_constraint": restriction, "word_scope": word_scope(ws, plan, inspection, observed, region, restriction),
                 "runner": sha256_file(__file__)}
     guidance = None
-    if generation_route(region) == "compose":
+    if frozen["generation"]["mode"] == "compose" and not frozen["generation"].get("recipe"):
         from plan9_first_entry import planned_entries
 
-        identity.update(model_request_schema=1,
-                        business_entries=planned_entries(plan, inspection["task_id"], observed["id"]))
+        from plan9_regional import regional_resources
+        inventory = regional_resources(observed, region, ws)
+        identity.update(model_request_schema=2, regional_resources_sha256=digest(inventory),
+                        regional_resource_keys=sorted(inventory), business_entries=planned_entries(plan, inspection["task_id"], observed["id"]))
         if identity["isa"] == "sve":
             guidance = selected_guidance(ws, observed, region)
             identity["sve_guidance"] = guidance_receipt(guidance)
@@ -500,7 +577,8 @@ def job(ws, active, plan, inspection_ref, inspection, observed, region, *, execu
         if any(record[k] != value for k, value in identity.items()):
             raise WorkspaceError("SVE attempt belongs to another source or plan")
         fields = ("task_id", "function_id", "region_id", "template_id", "status", "outputs", "inspection",
-                  "scope", "isa", "model_request", "sve_guidance")
+                  "scope", "isa", "model_request", "sve_guidance", "candidate_id", "revision",
+                  "resource_plan", "recipe", "emitted_resources")
         return {k: record[k] for k in fields if k in record} | {"receipt": reference}
 
     if not execute:
@@ -522,6 +600,7 @@ def job(ws, active, plan, inspection_ref, inspection, observed, region, *, execu
             record["previous_attempt"] = prior["receipt"]
         try:
             generate(ws, directory, inspection, observed, region, record, guidance)
+            record["emitted_resources"] = emitted_resources(ws, record, frozen)
             record["status"] = "generated"
         except (OSError, ValueError, KeyError, TypeError, StopIteration, Plan9Error) as exc:
             # Pre-command configuration errors aren't generator attempts.
@@ -550,9 +629,7 @@ def register_inspection(ws, active, reference):
 
 def after_inspect(ws, active, plan, reference):
     register_inspection(ws, active, reference)
-    # Drain all registered discoveries. A later, narrower semantic query may add
-    # paths but cannot remove work from a previous inspection.
-    return process(ws, active, plan, execute=True, fill_missing=False)
+    return {"status": "inspected", "inspection": reference}
 
 
 def candidate_sources(ws, plan):
@@ -577,12 +654,20 @@ def inspect_missing(ws, active, plan, task_id, sources, root, previous):
     queries = []
     task = next(item for item in plan["tasks"] if item["id"] == task_id)
     for source in sources:
-        terms = [source["symbol"], *(item["evidence"] for item in source.get("sve_regions", []))]
-        query = {"id": source["id"], "query": " ".join(terms), "region_queries": terms,
+        terms = [item["evidence"] for item in source.get("sve_regions", [])]
+        query = {"id": source["id"], "query": "", "region_queries": terms, "semantic_search": True,
                  "cfg_gap": plan.get("scope_review") or "Inspect the scheduled source region"}
         prior = previous.get(source["id"])
         if prior:
-            query.update({k: prior["context"][k] for k in ("query", "region_queries", "signature", "abi")})
+            # Retain manual search terms. Derive the signature from this frozen tree again.
+            saved = prior["context"]
+            legacy = (saved["region_queries"][:1] == [source["symbol"]]
+                      and saved["query"] == " ".join(saved["region_queries"]))
+            if not saved.get("semantic_search") and not legacy:
+                query.update({k: saved[k] for k in ("region_queries", "abi")})
+                query["query"] = " ".join(word for word in saved["query"].split() if word != source["symbol"])
+                if not saved.get("declaration") and saved.get("signature"):
+                    query["signature"] = saved["signature"]
             if prior.get("semantics"):
                 query["semantics"] = prior["semantics"]
         elif source["id"] in task.get("function_semantics", {}):
@@ -592,7 +677,76 @@ def inspect_missing(ws, active, plan, task_id, sources, root, previous):
             "go_version": version, "build_cwd": str(Path(sources[0]["file"]).parent), "functions": queries}
     write_json(directory / "spec.json", spec)
     result = inspect(ws, directory / "spec.json", directory / "inspection.json", execute_sve=False)
-    register_inspection(ws, active, result["inspection"])
+    if not plan.get("sve_execution_version"):
+        register_inspection(ws, active, result["inspection"])
+
+
+def registered_inspections(ws, active):
+    registry = root_directory(ws, active) / "inspections"
+    for path in sorted(registry.glob("*.json"), key=lambda p: (p.stat().st_mtime_ns, p.name)):
+        reference = read_json(path)
+        inspection = read_json(verify_ref(ws, reference))
+        if inspection["task_plan"] != active:
+            raise WorkspaceError("Registered inspection belongs to a different task plan")
+        yield reference, inspection
+
+
+def confirmed_targets(snapshots):
+    """Use the latest qualified inspection of each function, retaining independent siblings."""
+    latest = {}
+    for _, inspection in snapshots:
+        for source in inspection["functions"]:
+            context = source.get("context", {})
+            if context.get("target_features_known"):
+                latest[source["id"]] = context
+    return latest
+
+
+class CurrentTargetError(WorkspaceError):
+    """The planned route needs a capability no longer confirmed for this target."""
+
+
+def current_target_check(ws, frozen, inspection, *, confirmed=None, sve_host=False):
+    from plan9_blocks import DEFAULT_BLOCKS
+    from plan9_region_match import ISA_FEATURE
+    from plan9_templates import DEFAULT_ASSETS, hardware_features
+
+    templates, blocks = None, None
+    for function in frozen["functions"]:
+        required = {"sve"} if sve_host else set()
+        direction = frozen.get("regional_sve")
+        if direction and direction["function_id"] == function["id"]:
+            observed = next(row for row in inspection["functions"] if row["id"] == function["id"])
+            item = specialist_region(observed, frozen) or direction
+            isa = ISA_FEATURE[item.get("isa", "sve")]
+            if isa:
+                required.add(isa)
+            required.update(item.get("required_features", []))
+        for category, rows in function["resources"].items():
+            for row in rows:
+                if row["status"] != "use":
+                    continue
+                if category == "templates":
+                    if templates is None:
+                        templates = {a["id"]: a["features"] for a in read_json(DEFAULT_ASSETS / "index.json")["templates"]}
+                    required.update(templates[row["id"]])
+                else:
+                    if blocks is None:
+                        blocks = {a["id"]: a["features"] for a in read_json(DEFAULT_BLOCKS / "index.json")["templates"]}
+                    required.update(blocks[row.get("block_id", row["id"])])
+        if not required:
+            continue
+        if confirmed is None:
+            # check_generation already validated the pinned catalog; avoid re-hashing the skill here.
+            snapshots = (item for item in registered_inspections(ws, frozen["task_plan"])
+                         if item[1]["catalog"] == inspection["catalog"])
+            confirmed = confirmed_targets(snapshots)
+        latest = confirmed.get(function["id"])
+        if latest:
+            missing = set(hardware_features(required)) - set(hardware_features(latest["features"]))
+            if missing:
+                raise CurrentTargetError("Current target inspection does not confirm required ISA for "
+                                         + function["id"] + ": " + ", ".join(sorted(missing)))
 
 
 def process(ws, active, plan, *, execute, retry=False, fill_missing=True):
@@ -617,11 +771,7 @@ def process(ws, active, plan, *, execute, retry=False, fill_missing=True):
 
     def registered():
         snapshots, previous = [], {}
-        for path in sorted((root / "inspections").glob("*.json"), key=lambda p: (p.stat().st_mtime_ns, p.name)):
-            reference = read_json(path)
-            inspection = read_json(verify_ref(ws, reference))
-            if inspection["task_plan"] != active:
-                raise WorkspaceError("SVE discovery belongs to another task plan")
+        for reference, inspection in registered_inspections(ws, active):
             for source in inspection["functions"]:
                 if source.get("semantics") or source["id"] not in previous:
                     previous[source["id"]] = source
@@ -633,6 +783,7 @@ def process(ws, active, plan, *, execute, retry=False, fill_missing=True):
     snapshots, previous = registered()
     if fill_missing:
         inspected = {source["id"] for _, snapshot in snapshots for source in snapshot["functions"]}
+        added = False
         for task, sources in required.items():
             packages = {}
             for source in sources:
@@ -643,23 +794,39 @@ def process(ws, active, plan, *, execute, retry=False, fill_missing=True):
                     raise WorkspaceError("Missing automatic Stage 4 SVE inspection for " + members[0]["id"])
                 try:
                     inspect_missing(ws, active, plan, task, members, root, previous)
+                    added = True
                 except (ValueError, KeyError, OSError, Plan9Error, subprocess.SubprocessError) as exc:
                     diagnostic(task, exc)
-        snapshots, previous = registered()
+        if added:
+            snapshots, previous = registered()
 
     # Each registered observation contributes independently. Prefer evidence for
     # this exact region when later inspections merely inherit the discovery.
     queued = {}
     reviews = {}
     lineage = plan_lineage(ws, active, plan)
+    # Some task plans leave the target unknown until a qualified inspection.
+    # Keep sibling regions from earlier inspections of the same target. A later
+    # confirmed feature set supersedes the earlier ISA decisions for that function.
+    confirmed = confirmed_targets(snapshots)
     for reference, inspection in snapshots:
         observations = checked_inspection(ws, reference, active, plan, lineage)
         for source in observations.values():
+            context = source.get("context", {})
+            if source["id"] in confirmed and (not context.get("target_features_known")
+                    or set(context["features"]) != set(confirmed[source["id"]]["features"])):
+                continue
             reviewed = set()
             if source.get("semantics"):
                 reviewed = {row["id"] for row in read_json(verify_ref(ws, source["semantics"]))["regions"]}
+            from plan9_regional import eligibility_reviews, isa_eligibility
+            for item in eligibility_reviews(source):
+                key = (source["id"], item["region_id"], item.get("template_id"), item["status"])
+                reviews[key] = {**item, "task_id": inspection["task_id"], "function_id": source["id"],
+                                "inspection": reference}
             for item in source.get("sve_regions", []):
-                if item.get("scope") == "whole_function" and item.get("contract_status") == "pending":
+                if (item.get("scope") == "whole_function" and item.get("contract_status") == "pending"
+                        and isa_eligibility(source, item) == "supported"):
                     key = source["id"], item["region_id"], item["template_id"]
                     reviews[key] = {"task_id": inspection["task_id"], "function_id": key[0], "region_id": key[1],
                                     "template_id": key[2], "status": "pending", "inspection": reference,
@@ -680,19 +847,108 @@ def process(ws, active, plan, *, execute, retry=False, fill_missing=True):
                             or reviewed_here and prior[3].get("semantics") != source.get("semantics"))):
                     queued[key] = weight, reference, inspection, source, region
     jobs = []
+    scheduled = {}
+    # Prefer the latest revision of each candidate, retaining older receipts and resource plans for the report.
+    for path in ws.path("asm_graph/resource-plans").glob("*/*.json"):
+        saved = read_json(path)
+        regional = saved.get("regional_sve")
+        if not regional or saved.get("task_plan") != active:
+            continue
+        key = (regional["function_id"], regional["region_id"], regional.get("template_id") or "")
+        if not key[2] and key not in queued:
+            owner = next((row for target, row in queued.items() if key[:2] == target[:2]), None)
+            if owner and saved["generation"]["mode"] == "compose":
+                alternative = specialist_region(owner[3], saved)
+                if alternative:
+                    queued[key] = (*owner[:-1], alternative)
+        bucket = scheduled.setdefault(key, {})
+        prior = bucket.get(saved["candidate_id"])
+        if prior is None or prior[0] < saved["revision"]:
+            bucket[saved["candidate_id"]] = (saved["revision"], path)
     for key in sorted(queued):
         _, reference, inspection, source, region = queued[key]
-        try:
-            result = job(ws, active, plan, reference, inspection, source, region, execute=execute, retry=retry)
-            if region.get("satisfied_regions"):
-                result["satisfied_regions"] = sorted(region["satisfied_regions"])
-            jobs.append(result)
-        except (OSError, ValueError, TypeError, KeyError, Plan9Error) as exc:
-            diagnostic(inspection["task_id"], exc, function_id=key[0], region_id=key[1])
+        matched = False
+        for _, path in sorted(scheduled.get(key, {}).values()):
+            try:
+                saved = read_json(path)
+                anchor = read_json(verify_ref(ws, saved["inspection"]))
+                if (saved["parent_tree"] != inspection["parent_tree"] or saved["toolchain"] != inspection["toolchain"]
+                        or anchor["catalog"] != catalog):
+                    continue
+                pinned = next(row for row in anchor["functions"] if row["id"] == key[0])
+                if source.get("semantics") != pinned.get("semantics"):
+                    continue
+                result = execute_plan(ws, ref(ws, path), execute=execute, retry=retry, confirmed=confirmed)
+                if region.get("satisfied_regions"):
+                    result["satisfied_regions"] = sorted(region["satisfied_regions"])
+                jobs.append(result)
+                matched = True
+            except CurrentTargetError:
+                continue  # Keep other applicable contracts; otherwise this path needs a new plan.
+            except (OSError, ValueError, TypeError, KeyError, Plan9Error) as exc:
+                diagnostic(inspection["task_id"], exc, function_id=key[0], region_id=key[1])
+        if not matched:
+            reviews[key] = {"task_id": inspection["task_id"], "function_id": key[0], "region_id": key[1],
+                            "template_id": region.get("template_id"), "isa": region.get("isa"),
+                            "status": "awaiting_resource_plan", "next_action": "freeze_resource_plan",
+                            "inspection": reference}
     failed = errors or any(item["status"] != "generated" for item in jobs)
-    return {"status": "generation_failed" if failed else "generated" if jobs else "empty",
+    pending = [row for row in reviews.values() if row["status"] != "inapplicable"]
+    return {"status": "generation_failed" if failed else "awaiting_plan_or_review" if pending else "generated" if jobs else "empty",
             "jobs": jobs, "inspections": [reference for reference, _ in snapshots], "errors": errors,
             "reviews": list(reviews.values())}
+
+
+def specialist_region(observed, frozen):
+    region = frozen["regional_sve"]
+    items = [row for row in opportunities(observed) if row["region_id"] == region["region_id"]]
+    exact = next((row for row in items if row.get("template_id") == region.get("template_id")), None)
+    if exact:
+        return exact
+    if region.get("template_id") is None and frozen["generation"]["mode"] == "compose":
+        # A separately reviewed alternative owns the same source range. Keep the tool candidate in the queue.
+        source = next((row for row in items if row.get("scope") not in {"whole_function", "complete_loop"}), None)
+        if source:
+            return {**source, "template_id": None, "generation_route": "compose", "next_action": "model_generate"}
+        from plan9_regional import isa_eligibility
+        if any(row["region_id"] == region["region_id"] for row in (observed.get("match") or {}).get("regions", [])):
+            match = next(row for row in observed["match"]["regions"] if row["region_id"] == region["region_id"])
+            direction = {"region_id": region["region_id"], "template_id": None, "isa": region.get("isa", "sve"),
+                         "function_id": observed["id"], "blocks": match.get("blocks", []),
+                         "generation_route": "compose", "next_action": "model_generate"}
+            if isa_eligibility(observed, direction) == "supported":
+                return direction
+    return None
+
+
+def execute_plan(ws, plan_ref, *, execute=True, retry=False, confirmed=None):
+    from plan9_resources import load_plan
+    from plan9_tasks import require_active_plan
+
+    frozen = load_plan(ws, verify_ref(ws, plan_ref), current_catalog=True)
+    archived = ws.path(f"reports/plan9-candidates/{frozen['candidate_id']}/{frozen['revision']}/replay.json")
+    if execute and archived.is_file() and read_json(archived).get("status") == "not_generated":
+        raise WorkspaceError("This ungenerated revision was archived; seal a new revision to start generation")
+    active = frozen["task_plan"]
+    require_active_plan(ws, active)
+    plan = read_json(verify_ref(ws, active))
+    region = frozen.get("regional_sve")
+    if not region:
+        raise WorkspaceError("Specialist execution requires a sealed regional candidate")
+    if frozen.get("word_constraint") != workspace_word_constraint(ws):
+        raise WorkspaceError("WORD constraints changed after resource planning")
+    toolchain = frozen["toolchain"]
+    if (sha256_file(toolchain["path"]) != toolchain["binary_sha256"]
+            or sha256_file(toolchain["assembler_path"]) != toolchain["assembler_sha256"]):
+        raise WorkspaceError("Project toolchain changed after resource planning")
+    reference = frozen["inspection"]
+    inspection = read_json(verify_ref(ws, reference))
+    current_target_check(ws, frozen, inspection, confirmed=confirmed)
+    observed = next(row for row in inspection["functions"] if row["id"] == region["function_id"])
+    item = specialist_region(observed, frozen)
+    if item is None:
+        raise WorkspaceError("The sealed region has no eligible opportunity in the pinned inspection")
+    return job(ws, active, plan, reference, inspection, observed, item, frozen, plan_ref, execute=execute, retry=retry)
 
 
 def start(workspace, active_ref, plan, *, retry=False):
@@ -712,16 +968,21 @@ def bind_failed_archive(ws, plan, failure_log):
     task_plan = read_json(verify_ref(ws, active))
     if task_plan.get("sve_execution_version") != 1:
         return None
-    if not failure_log:
-        raise WorkspaceError("A detected SVE region needs a real generation attempt and its process log")
-    execution = validate_attempts(ws, active, task_plan)
-    path = ws.path(failure_log)
-    for job_row in execution["jobs"]:
-        if (job_row["function_id"] != region["function_id"] or job_row["region_id"] != region["region_id"]
-                or job_row["template_id"] != region.get("template_id") or job_row["status"] != "generation_failed"):
+    plan_ref = ref(ws, f"asm_graph/resource-plans/{plan['candidate_id']}/{plan['revision']}.json")
+    path = ws.path(failure_log) if failure_log else None
+    for receipt_path in root_directory(ws, active).glob("jobs/*/attempt-*/receipt.json"):
+        record = read_json(receipt_path)
+        if record.get("resource_plan") != plan_ref:
             continue
-        attempt = read_attempt(ws, job_row["receipt"])
+        if path is None:
+            raise WorkspaceError("This candidate has already run; retain its actual generation history")
+        if record.get("status") != "generation_failed":
+            continue
+        receipt = ref(ws, receipt_path)
+        attempt = read_attempt(ws, receipt)
         step = attempt["commands"][-1]
         if any(path == verify_ref(ws, step[stream]) and path.stat().st_size for stream in ("stdout", "stderr")):
-            return job_row["receipt"]
-    raise WorkspaceError("Archive the failed SVE command's actual stdout or stderr from the active execution queue")
+            return receipt
+    if path is None:
+        return None
+    raise WorkspaceError("Archive the failed command's actual stdout or stderr from this candidate revision")

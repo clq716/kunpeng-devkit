@@ -18,6 +18,7 @@ from plan9_region_scope import (
 )
 from plan9_loop_scopes import loop_candidates
 from plan9_text_scope import build_proof, private_text_proof
+from plan9_templates import hardware_features
 from plan9_scan import load_routes, source_kind, validate_scan as validate_routed_scan
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
 
@@ -88,7 +89,26 @@ def build_context(value, *, locked=False):
         raise WorkspaceError("Build context needs supported GOARCH values")
     strings(value.get("tags"), "build tag")
     if "features" in value:
-        strings(value["features"], "confirmed target feature")
+        value = {**value, "features": hardware_features(strings(value["features"], "confirmed target feature"))}
+    if "unknown_features" in value:
+        unknown = hardware_features(strings(value["unknown_features"], "unresolved target feature"))
+        if set(unknown).intersection(value.get("features", [])):
+            raise WorkspaceError("A target feature cannot be both confirmed and unresolved")
+        value = {**value, "unknown_features": unknown}
+    profiles = value.get("arm64_builds", {})
+    if not isinstance(profiles, dict):
+        raise WorkspaceError("Index arm64_builds by verification check ID")
+    for name, profile in profiles.items():
+        if (not TASK_ID.fullmatch(name) or not isinstance(profile, dict) or "args" not in profile
+                or set(profile) - {"args", "cwd", "env"} or not isinstance(profile["args"], list)
+                or not profile["args"] or any(not isinstance(arg, str) or not arg for arg in profile["args"])):
+            raise WorkspaceError("Each ARM64 build needs its check ID and Go build args")
+        if profile.get("cwd", ".") != ".":
+            relative_file(profile["cwd"])
+    for settings in [value.get("env", {}), *(profile.get("env", {}) for profile in profiles.values())]:
+        if (not isinstance(settings, dict) or set(settings) - {"CGO_ENABLED", "GOARM64", "GOEXPERIMENT", "GOFLAGS"}
+                or any(not isinstance(setting, str) or "\0" in setting for setting in settings.values())):
+            raise WorkspaceError("Use string CGO_ENABLED, GOARM64, GOEXPERIMENT or GOFLAGS settings in build_context.env")
     require_text(value.get("evidence"), "build context evidence or static limitation")
     if locked and not Path(require_text(value.get("go"), "locked Go path")).is_absolute():
         raise WorkspaceError("Use the absolute path to the locked project Go")
@@ -412,20 +432,20 @@ def performance_target_features(scope, context):
             or "arm64" not in context["goarches"] or str(host.get("system", context["goos"])).lower() != context["goos"]
             or "isa" not in host):
         return None
-    return sorted({feature.strip().lower() for feature in strings(host["isa"], "target host ISA feature")})
+    return hardware_features(strings(host["isa"], "target host ISA feature"))
 
 
 def planned_features(workspace, plan):
     """Resolve the target ISA even for archived plans that omitted the Stage 2 field."""
     selected = plan["build_context"].get("features")
     if plan.get("sve_execution_version") and selected is not None:
-        return selected
+        return hardware_features(selected)
     handoff = read_json(check_artifact(workspace, plan["handoff"]))
     confirmed = handoff["build_context"].get("features")
     if selected is None and confirmed is None:
         scope = read_json(check_artifact(workspace, plan["performance_scope"])) if plan.get("performance_scope") else None
         return performance_target_features(scope, plan["build_context"])
-    return sorted(set(confirmed or []) | set(selected or []))
+    return hardware_features([*(confirmed or []), *(selected or [])])
 
 
 def validate_legacy_scan(workspace, scan, base):
@@ -588,6 +608,11 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
             if "features" in context and set(inherited) - set(context["features"]):
                 raise WorkspaceError("Retain the confirmed target features from the handoff and active plan")
             context = {**context, "features": sorted(context.get("features", inherited))}
+        if "unknown_features" not in context and static_context.get("unknown_features"):
+            context = {**context, "unknown_features": sorted(set(static_context["unknown_features"])
+                                                             - set(context.get("features", [])))}
+        if set(context.get("features", [])).intersection(context.get("unknown_features", [])):
+            raise WorkspaceError("Reconcile conflicting target ISA evidence before activating the plan")
     if (context["goos"] != static_context["goos"] or set(context["tags"]) != set(static_context["tags"])
             or set(static_context["goarches"]) - set(context["goarches"])):
         require_text(spec.get("scope_review"), "Stage 4 source review of the changed build context")

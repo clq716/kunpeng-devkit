@@ -10,14 +10,14 @@ metadata:
 
 ## 普通 Plan 9 的执行入口
 
-阶段 4 扫描通过后，按业务实际调用的 Go 入口规划任务，在 [任务计划](references/plan9-parallel-migration.md#阶段-4-的任务计划) 中绑定生产文件、符号和所服务的源函数，再运行 `plan9_tasks.py plan`。整函数或区域的模板契约精确命中时直接调用生成工具。主控可将资源未覆盖的区域专项委托给模型，传入源代码、边界合同及适用的 SVE 写法，保存实际请求与回执。主控把产物接回同一入口，固定可切换对照、差分和激活用例。
+阶段 4 扫描通过后，按业务实际调用的 Go 入口规划任务，在 [任务计划](references/plan9-parallel-migration.md#阶段-4-的任务计划) 中绑定生产文件、符号和所服务的源函数，再运行 `plan9_tasks.py plan`。先用 `inspect` 检索，在[正式资源计划](references/plan9-replay-and-delivery.md#阶段-4-的检索与生成检查)中固定候选代次、三类资源的处置、真实入口及差分用例。按区域执行 `execute`。整函数和区域契约精确命中时用工具生成，可执行指令规则由工具展开。需要专项补写时，把对应源行、已核实的资源、绑定条件及适用写法交给模型。主控依生成清单核对实际用法，接回同一入口并验证分派。
 
-进入阶段 5 前，运行 `python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" check --repo "$PROJECT_ROOT"`。按返回的函数、区域和下一步补齐未完成项。阶段 5 对候选先跑真实入口差分和分派，验证 SVE 活动元素、字节或批次数大于零，再做同入口 A/B。阶段 6 只将[正式发布检查](references/plan9-replay-and-delivery.md#阶段-6-的补丁发布)返回的补丁引用写入交付栏。阻断报告列实际命令、日志和待恢复区域。
+进入阶段 5 前，运行 `python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" check --repo "$PROJECT_ROOT"`。按返回的函数、区域和下一步补齐未完成项。阶段 5 对候选先跑真实入口差分和分派。向量路径按实际 ISA 验证明细和非零工作量，获准的整入口纯 Go 回退按真实 Go 路径验收，再按基线条件测量。阶段 6 只将[正式发布检查](references/plan9-replay-and-delivery.md#阶段-6-的补丁发布)返回的补丁引用写入交付栏。阻断报告列实际命令、日志和待恢复区域。
 
 ## 核心原则
 
 - **双架构兼容**：所有修改必须使项目**同时**支持 x86（amd64）和 鲲鹏架构（arm64）编译。通过 Go build tags（`//go:build arm64` / `//go:build amd64`）或构建系统约束（Bazel `select()` / Make `ifeq`）区隔，**不破坏原有 x86 能力**
-- **性能优先、范围明确**。本次范围内的普通 Plan 9 函数必须进行算法与向量化评估。发现具体 SVE 路径后，同一轮执行生成、差分及通过后的实测。正确性、amd64 兼容和项目 Go 版本仍是硬约束。已有 arm64 和纯 Go 热点可按用户目标进入优化范围，纯 Go 回退沿用阶段 3 决策。同一代表性负载在真实入口比较正确且可用的路径，采用实测最快的方案，不设最低提升比例。[候选覆盖与选型](references/kunpeng-920b-performance.md#普通-plan-9-的候选覆盖与选型)
+- **性能优先、范围明确**。本次范围内的普通 Plan 9 函数必须进行算法与向量化评估。目标硬件支持已发现的 SVE 路径时，同一轮执行生成、差分及通过后的实测。正确性、amd64 兼容和项目 Go 版本仍是硬约束。已有 arm64 和纯 Go 热点可按用户目标进入优化范围，纯 Go 回退沿用阶段 3 决策。同一代表性负载在真实入口比较正确且可用的路径，采用实测最快的方案，不设最低提升比例。[候选覆盖与选型](references/kunpeng-920b-performance.md#普通-plan-9-的候选覆盖与选型)
 - **arm64 汇编覆盖验收**：范围内最终可调用的普通 Plan 9 函数、相关辅助调用链及适用 ISA 变体，按[实机函数与可达分支全覆盖](references/plan9-coverage.md)补齐用例并取得 100% 有效覆盖。只新增 arm64 运行用例，保留 amd64 兼容构建。补覆盖只调整用例、输入和取证方式，不能为了覆盖率改变业务汇编的行为。缺口不能以 Go 语句覆盖率或测试运行成功替代，Native 仍独立黑盒验证。
 - **Go 工具链按 `go.mod` 自动选择**。阶段 1 优先使用与声明匹配的本机 Go，缺失时使用已安装的更高兼容版本。全程固定选中工具的绝对路径、完整版本和发行方，保留项目原有版本声明及构建约束。只有本机无可用版本才进入下载确认。详见[版本选择与能力核对](references/go-version-capabilities.md)。
 - **CGO 重点关注**：Go 代码本身跨平台，但 CGO（`import "C"`）调用的 C 库和 C 代码是迁移核心痛点——需确保 C 依赖有 ARM 版本、C 代码有架构隔离
@@ -94,7 +94,7 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 |------|------------|------|
 | 阶段 1 | `$WORK_DIR/reports/stage_1_pending_items.md` | 本机没有兼容 Go 时的下载请求及其他未决环境事项 |
 | 阶段 2 | `$WORK_DIR/reports/stage_2_pending_items.md` | 依赖冲突项（含 CGO 依赖冲突） |
-| 阶段 2 | `$WORK_DIR/reports/stage_2_switch_list.md` | 命中 `kunpeng_confirmed.md` 的待切换依赖（已知 Kunpeng 适配，无需提问，供阶段 3.4 切换） |
+| 阶段 2 | `$WORK_DIR/reports/stage_2_switch_list.md` | 命中 `kunpeng_confirmed.md` 的待切换依赖（阶段 3.1 与本次真实决定合并，缺少切换授权时列入提问） |
 
 ### 待确认项格式（YAML 风格代码块）
 
@@ -124,7 +124,7 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 ### 输出规则
 
 1. 无待确认项时标注“无待确认项”。已请求迁移且无需新的授权时直接继续。真实用户回复写入 `$WORK_DIR/reports/user_decisions.txt`，自动规则的执行结果单独标明来源。
-2. **命中 `kunpeng_confirmed.md` 的依赖不生成待确认项**：改为写入待切换清单（stage_2_switch_list.md）
+2. 命中 `kunpeng_confirmed.md` 的依赖只写入阶段 2 待切换清单。阶段 3.1 将历史候选和本次切换权限分别核对。
 
 ---
 
@@ -159,13 +159,13 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 来源分类后，用已准备的提取器生成 [普通 Plan 9 源码 CFG](references/plan9-cfg.md)，保存到 `$WORK_DIR/asm_graph/`，在依赖报告记录状态和输出路径。
 
-核对实际选用的模块、vendor 和 replace 路径；独立 C/C++ 按原流程记录。对 Sonic Native 仅记录是否存在，通过目录结构和文件名判断 JIT/SL 模式，不读取任何代码，用于后续 `asm2arm_tool` 参数选择。存在 Sonic Native 时，本阶段，仅检查 LLVM 是否需要下载、已有 LLVM/Clang 的版本与定制工具链来源等准备条件；不读取和验证任何native代码内容。结果写入依赖分析报告，需用户决策的准备项写入待确认清单，阶段 3 统一告知。
+核对实际选用的模块、vendor 和 replace 路径；独立 C/C++ 按原流程记录。对 Sonic Native 仅记录是否存在，目录及文件名用于发现线索。JIT/SL 模式取自当前构建的生成配置或非生成绑定声明，记录证据位置。来源或模式不明时标记未知，未核实前暂缓对应生成。存在 Sonic Native 时，本阶段，仅检查 LLVM 是否需要下载、已有 LLVM/Clang 的版本与定制工具链来源等准备条件；不读取和验证任何native代码内容。结果写入依赖分析报告，需用户决策的准备项写入待确认清单，阶段 3 统一告知。
 
 **Native 识别后的出口**：一旦确认存在 Sonic Native，直接记录“转换/生成归属：阶段 4 `asm2arm_tool`；阶段 2 已停止实现分析”，将其实现与生成物排除出后续通用内容扫描。仅从已有生成配置和非生成绑定声明确定模式；不足则填“未知”，交阶段 3/4 处理，不追查 Native/Loader 实现或转换可行性。
 
 按 [基线识别要求](dependency-analysis/SKILL.md#性能基线静态登记) 从原项目静态登记性能对照及 benchmark 线索，供阶段 3 告知。
 
-**阶段 2 完成后**：读取待确认项清单与待切换清单，进入阶段 3，按 3.1 生成实际需要客户回答的问题。待切换清单在 3.4 依据直接决定或既有委托处理。
+**阶段 2 完成后**：读取待确认项清单与待切换清单，进入阶段 3，按 3.1 生成实际需要客户回答的问题。在 3.1 归并每个待切换项和本次真实决定，3.4 依据所选方案及适用条件处理。
 
 **待确认项场景**（每个冲突项 = 一条待确认项，子 agent 写入中间文件而非直接提问）：
 
@@ -186,19 +186,19 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 ### 3.1 汇总待确认项和告知事项
 
-首次运行和恢复旧工作目录时，先用当前项目及阶段 1、2 的原始记录生成本轮提问清单。使用分析时的实际模块根目录和相同的 Go 工作区、SDK 搜索参数。
+首次运行和恢复旧工作目录时，先用当前项目及阶段 1、2 的原始记录生成本轮提问清单。使用分析时的实际模块根目录和相同的 Go 工作区。先将本次会话已明确的依赖切换决定、拒绝和委托按[依赖决定格式](dependency-analysis/references/kunpeng-confirmed-write.md#阶段三归并依赖决定)记录到已有 `user_decisions.txt`。
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/stage3_questions.py" \
   --work-dir "$WORK_DIR" --project-root "$ORIGINAL_PROJECT_ROOT"
 ```
 
-结果同时保存在 `$WORK_DIR/reports/stage_3_questions.json`。`automatic` 写入迁移记录。交互工具与文字提问只使用本次成功运行返回的 `questions`。已有真实答复直接复用；`status=ready` 且 `questions` 为空时直接进入 3.4。`status=needs_preparation` 时，主编排根据 `issues` 补齐或拆分原始记录，重新生成清单；只有 `needs_confirmation` 会触发对客提问。原始 Markdown、历史报告及子任务摘要仅供排查。下表是三项固定规则。
+工具合并阶段 1/2 待确认项及阶段 2 待切换清单，在 `$WORK_DIR/reports/stage_3_questions.json` 的 `switches` 保留每项切换及权限来源。`automatic` 写入迁移记录。交互工具与文字提问只使用本次成功运行返回的 `questions`。已有真实答复直接复用；`status=ready` 且 `questions` 为空时直接进入 3.4。`status=needs_preparation` 时，主编排根据 `issues` 补齐或拆分原始记录，重新生成清单；只有 `needs_confirmation` 会触发对客提问。原始 Markdown、历史报告及子任务摘要仅供排查。下表是三项固定规则。
 
 | 项目 | 自动处理 |
 |---|---|
 | 普通 Plan 9 的 `TEXT` | 从本次构建配置下的业务入口、分派及跨函数调用确定范围，迁移全部可达函数。间接调用尚未解析的条目保守纳入排程。工具核实源架构的构建约束或封闭调用关系后才排除。测试未命中、已有 Go 回退及预计收益低都不能删减范围。按[函数交接与排程](references/plan9-parallel-migration.md)登记依据。 |
-| 项目 Go | 读取阶段 1 的本机选择结果。已选定时直接固定 `PROJECT_GO`；只有没有与声明匹配或更高兼容的本机 Go 时才询问下载。下载需用户明确同意；已有本次下载同意可直接沿用。 |
+| 项目 Go | 对阶段 1 已选定的 `PROJECT_GO` 单独复核路径、版本、工具身份及项目声明。锁有效时继续使用；锁失效时按[工具链边界](references/go-version-capabilities.md#锁定实际项目工具链)恢复；只有没有与声明匹配或更高兼容的本机 Go 时才询问下载。下载需用户明确同意；已有本次下载同意可直接沿用。 |
 | SVE 编码 | 目标支持所需 SVE 时，阶段 4 用选定 Go 和实际包参数探测所需指令。支持则用助记符，确认不支持时，需要的 SVE 指令固定由可靠编码器生成 WORD。编码工作量、维护成本和预估编码风险不参与选型。保留指令来源、实测分派及校验证据。阶段 3 仅登记已有的明确限制。 |
 
 每个待确认项保留 `id`、`category`、`question`、`options`，按需附 `route`（plan9/native/cgo）、`scope`（具体模块/函数组）、触发条件、授权边界及条件不成立时的处理。把后续自动选择的范围在此一并说明，包括工作目录内的 DevKit/编码器/Native 工具准备、兼容依赖调整、CGO 替代策略及满足既有条件的回退。对需要额外许可的操作核对其委托范围，不从自动技术选项推定许可。明确项目边界、可用资源、已有凭据及用户禁止项；改变功能/数值契约等明确约束须单独列明，不能由通用委托默默放宽。需要 DevKit 时核对已有路径，后续可按委托在工作目录准备并验证可用工具。
@@ -231,7 +231,7 @@ python3 -B "$SKILL_DIR/scripts/stage3_questions.py" \
 
 > **必须读取文件 `dependency-analysis/references/kunpeng-confirmed-write.md` 获取完整执行步骤。**
 
-先完成 [源码副本准备](references/migration-workspace.md)。随后在工作目录内的新版副本完成以下三件事：
+先完成 [源码副本准备](references/migration-workspace.md)。随后按本次 `switches` 和真实答复处理，`keep` 保留原引用，`delegate` 仍需核对委托条件和候选兼容性。在工作目录内的新版副本完成以下三件事：
 1. **登记**：把用户直接选择或统一委托下选定的依赖 Kunpeng 适配信息按依赖库写入 `$WORK_DIR/kunpeng_confirmed.md`
 2. **选择与切换**：依据用户明确选择或统一委托，核对候选后选定兼容项目原有 Go 的依赖分支/commit/URL，登记选项、理由及来源，再在新版副本切换，保留项目 Go 版本约束
 3. **校验**：切换后逐项核对分支是否真切到 Kunpeng 版（一句话提醒：切错会让后续编译错误极难排查）
@@ -268,7 +268,7 @@ python3 -B "$SKILL_DIR/scripts/stage3_questions.py" \
 
 阶段 4 以自动确定范围内的源 `TEXT` 建立普通 Plan 9 任务，固定最小差分用例并按[候选重放与补丁准入](references/plan9-replay-and-delivery.md)逐代归档。阶段 5 先比较候选，再逐项核对交付树中的 ARM64 实现、实际分派与差分结果。阶段 6 从该树生成并核对补丁。
 
-**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要实机基线时，按[阶段 4 基线采样](source-migration-scan/SKILL.md#415-基线采样与归档)在扫描成功后、适配前登记锁定原版的基线结果，无可运行原版时记录原因，可对扫描树上已有的可运行入口另行采样。自动 SVE 排程先封存区域生成规格并启动，主编排将规格和回执引用汇入总记录。普通 Plan 9 在首次向项目写入候选实现前，基于落盘的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。按[首版候选的生成与小测](references/plan9-optimization-review.md#首版候选的生成与小测)选择符合源码约束的模板，在批量复用前取得首个真实入口的具名差分通过收据，双方独立构造可写状态。生成后核对实际用法及 Go 与汇编交接边界。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
+**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要实机基线时，按[阶段 4 基线采样](source-migration-scan/SKILL.md#415-基线采样与归档)在扫描成功后、适配前登记锁定原版的基线结果，无可运行原版时记录原因，可对扫描树上已有的可运行入口另行采样。普通 Plan 9 的任务计划先列出待检索区域。主编排在首次生成前封存本代资源计划，基于已记录的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。按[首版候选的生成与小测](references/plan9-optimization-review.md#首版候选的生成与小测)选择符合源码约束的模板，在批量复用前取得首个真实入口的具名差分通过收据，双方独立构造可写状态。生成后核对实际用法及 Go 与汇编交接边界。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
 
 普通 Plan 9 在首次检索后合并自动发现和阶段 2、4 的源码、调用入口及人工线索。已发现的整函数和局部 SVE 路径按[向量候选对账](references/plan9-replay-and-delivery.md#向量候选对账)登记并执行[生成](references/kunpeng-920b-performance.md#发现-sve-路径后的执行要求)。阶段 2 已登记的函数必须排入任务。已证实匹配的整函数 SVE 模板逐项实例化，按对应入口做差分和同入口 A/B，并取得该候选实际处理向量数据的计数。可独立验证的局部候选先做，标量全量迁移和覆盖进度只决定排程。缺少模板时补写实际候选。生成产物和实际失败证据随最小用例交阶段 5。
 

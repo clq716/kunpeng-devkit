@@ -25,10 +25,16 @@ def contract(spec, plan):
         if (file.suffix not in {".go", ".s"} or file.name.endswith("_test.go")
                 or not isinstance(target["symbol"], str) or not target["symbol"].strip()):
             raise WorkspaceError("The first differential must call a named production entry")
-    if (not {value["file"], value["implementation"]["file"]}.intersection(plan["write_paths"]) or
+    fallback = value.get("kind") == "go_fallback" and "fallback_authorization" in plan
+    if fallback:
+        from plan9_resources import go_implementation
+        if (not go_implementation(value) or not go_implementation(value["implementation"])
+                or value["test"] not in plan["differential_tests"]):
+            raise WorkspaceError("A Go fallback needs its real Go entry, implementation and named differential")
+    elif (not {value["file"], value["implementation"]["file"]}.intersection(plan["write_paths"]) or
             not value["implementation"]["file"].endswith(".s") or value["test"] not in plan["differential_tests"]):
         raise WorkspaceError("Bind the first-entry differential to a planned test and scheduled entry or assembly target")
-    if "kind" in value:
+    if "kind" in value and not fallback:
         from plan9_resources import asm_symbol_name, go_implementation
         target = value["implementation"]
         if (value["kind"] != "assembly_declaration" or not go_implementation(value)
@@ -120,7 +126,7 @@ def requires_writable_fixture(ws, function, observation):
     suites = read_json(ASSETS / "cases.json")["suites"]
     for index, scope in enumerate(scopes):
         facts = region_facts(scope)
-        if facts.get("writable_slices") is True:
+        if facts.get("writable_state") is True or facts.get("writable_slices") is True:
             return True
         effect = facts.get("effects")
         if effect is not None:
@@ -346,6 +352,8 @@ def check_archive_toolchain(identity, archived):
 
 
 def activation_method(ws, plan, tree, entry):
+    if entry.get("kind") == "go_fallback" and same_target(entry, entry["implementation"]):
+        return "go_entry"
     if plan.get("task_plan"):
         task_plan = read_json(verify_ref(ws, plan["task_plan"]))
         if any(task["id"] == plan["task_id"] and task.get("business_entries") for task in task_plan.get("tasks", [])):
@@ -371,8 +379,12 @@ def validate(ws, plan, plan_ref, evidence, result_tree, archive_toolchain=None):
     if archive_toolchain is not None:
         check_archive_toolchain(identity, archive_toolchain)
     files = receipt["files"]
-    names = {"asmdecl.log", "build.log", "package.log", "candidate.test", "differential.jsonl", "implementation.log", "linked.log"}
-    commands = {"asmdecl", "build", "package", "implementation", "linked", "test"}
+    names = {"build.log", "package.log", "candidate.test", "differential.jsonl", "implementation.log"}
+    commands = {"build", "package", "implementation", "test"}
+    fallback = entry.get("kind") == "go_fallback"
+    if not fallback:
+        names.update(("asmdecl.log", "linked.log"))
+        commands.update(("asmdecl", "linked"))
     method = activation_method(ws, plan, result_tree, entry)
     if receipt.get("activation") != method:
         raise WorkspaceError("The first-entry receipt lacks the scheduled proof of execution")
@@ -390,8 +402,14 @@ def validate(ws, plan, plan_ref, evidence, result_tree, archive_toolchain=None):
             or any(verify_ref(ws, files[name]) != path.parent / name for name in names)
             or not arm64_binary(path.parent / "candidate.test")):
         raise WorkspaceError("First-entry receipt requires the compiled ARM64 binary and all successful raw checks")
-    linked_symbol(path.parent / "linked.log", (path.parent / "implementation.log").read_text().strip(),
-                  entry["implementation"])
+    if fallback:
+        target = entry["implementation"]
+        checked_fallback_target(ws, result_tree, target)
+        checked_coverage(path.parent / "entry.cover", (path.parent / "implementation.log").read_text().strip(),
+                         target, (target["first_line"], target["last_line"]))
+    else:
+        linked_symbol(path.parent / "linked.log", (path.parent / "implementation.log").read_text().strip(),
+                      entry["implementation"])
     if "go-files.log" in files and Path(entry["file"]).name not in (path.parent / "go-files.log").read_text().splitlines():
         raise WorkspaceError("The public Go declaration file was not selected for this ARM64 build")
     package = (path.parent / "package.log").read_text().strip()
@@ -456,6 +474,7 @@ def run_trial(ws, path, plan, tree, span, out, qemu, timeout):
         if code:
             raise WorkspaceError(f"First-entry {label} failed ({code}), see {out / filename}")
 
+    fallback = entry.get("kind") == "go_fallback"
     with tempfile.TemporaryDirectory(dir=out, prefix=".run-") as work:
         checkout = ws.checkout(tree, Path(work) / "source")
         installed = add_overlays(ws, checkout, entry)
@@ -464,16 +483,18 @@ def run_trial(ws, path, plan, tree, span, out, qemu, timeout):
         go = tool["path"]
         locked_cwd = Path(tool["build_cwd"]).relative_to(ws.repo)
         asmflags = [replace_project_path(v, ws.repo, checkout) for v in tool["asmflags"]]
+        build = read_json(verify_ref(ws, plan["task_plan"]))["build_context"]
+        settings = {k: replace_project_path(v, ws.repo, checkout) for k, v in build.get("env", {}).items()}
         identity, context = fingerprint(go, in_directory(checkout, str(locked_cwd)), asmflags,
-                                        tool["reported_flavor"], checkout, {})
+                                        tool["reported_flavor"], checkout, settings)
         if any(context[k] != tool[k] for k in ("binary_sha256", "assembler_sha256", "goexperiment", "goarm64")):
             raise WorkspaceError("The first-entry run must use the inspected assembler and target settings")
-        env = dict(ws.env, GOOS="linux", GOARCH="arm64", GOTOOLCHAIN="local")
+        env = {**ws.env, **settings, "GOOS": "linux", "GOARCH": "arm64", "GOTOOLCHAIN": "local"}
         effective = json.loads(subprocess.check_output(
             [go, "env", "-json", "GOWORK", "GOMOD", "GOFLAGS", "GOARCH", "GOOS"],
             cwd=cwd, env=env, timeout=timeout))
         verify_go_environment(ws, checkout, cwd, {}, effective, "arm64")
-        tags = read_json(verify_ref(ws, plan["task_plan"]))["build_context"]["tags"]
+        tags = build["tags"]
         flags = ["-tags=" + ",".join(tags)] if tags else []
         if asmflags:
             # Scope explicit assembler options to the inspected production package even when the entry is a caller.
@@ -495,15 +516,20 @@ def run_trial(ws, path, plan, tree, span, out, qemu, timeout):
             codes["implementation"] = codes["package"]
         else:
             execute("implementation", [go, "list", *flags, "."], "implementation.log", asm_dir)
-        execute("asmdecl", [go, "vet", "-asmdecl", *flags, "."], "asmdecl.log", asm_dir)
+        if fallback and asm_dir != cwd:
+            packages = [(out / name).read_text().strip() for name in ("package.log", "implementation.log")]
+            flags.append("-coverpkg=" + ",".join(packages))
+        if not fallback:
+            execute("asmdecl", [go, "vet", "-asmdecl", *flags, "."], "asmdecl.log", asm_dir)
         execute("build", [go, "test", "-c", "-vet=off", *(["-cover", "-covermode=count"] if coverage else []),
                           *flags, "-o", binary, "."], "build.log")
         if not arm64_binary(binary):
             raise WorkspaceError("First-entry build did not produce a linux/arm64 binary")
         asm_package = (out / "implementation.log").read_text().strip()
         selected = "^" + re.escape(asm_package + "." + asm_symbol_name(target["symbol"])) + r"(\.abi[0-9]+)?$"
-        execute("linked", [go, "tool", "objdump", "-s", selected, binary], "linked.log")
-        linked_symbol(out / "linked.log", asm_package, target)
+        if not fallback:
+            execute("linked", [go, "tool", "objdump", "-s", selected, binary], "linked.log")
+            linked_symbol(out / "linked.log", asm_package, target)
         runner = []
         if qemu:
             executable = Path(qemu).resolve(strict=True)
@@ -537,3 +563,102 @@ def run_trial(ws, path, plan, tree, span, out, qemu, timeout):
         path.unlink()
         raise
     return {"status": "passed", "first_entry_receipt": evidence}
+
+
+def checked_fallback_target(ws, tree, target):
+    from plan9_resources import go_body_has_code, verified_target
+
+    blob, _ = verified_target(ws, tree, {target["file"]}, target)
+    start, end = source_span(ws, tree, target)
+    if (not start <= target["first_line"] <= target["last_line"] <= end or
+            not go_body_has_code(blob.decode(), target, {"first_line": start})):
+        raise WorkspaceError("Locate executable fallback code inside its declared Go function")
+
+
+def fallback_plan(ws, active, task_plan, spec, tree):
+    """Bind the approved fallback to the same inspection and named entry as its ordinary task."""
+    from plan9_regional import checked_inspection
+    from plan9_resources import test_names
+
+    if task_plan.get("full_assembly"):
+        raise WorkspaceError("The full_assembly contract requires an assembly implementation")
+    inspection = read_json(verify_ref(ws, spec["inspection"]))
+    observations = checked_inspection(ws, spec["inspection"], active, task_plan, [active])
+    function, task_id = spec["function_id"], inspection["task_id"]
+    entry = spec["first_entry"]
+    if (function not in observations or entry.get("kind") != "go_fallback"
+            or not test_names([entry["test"]]) or not any(
+                (item["entry"], item["file"], item["symbol"]) == (spec["entry"], entry["file"], entry["symbol"])
+                for item in planned_entries(task_plan, task_id, function))):
+        raise WorkspaceError("Bind the Go fallback to this inspected source and its exact planned business entry")
+    scope = read_json(verify_ref(ws, task_plan["performance_scope"]))
+    grants = [item for item in scope.get("pure_go_fallbacks", [])
+              if (item["function_id"], item["entry"]) == (function, spec["entry"])]
+    if (len(grants) != 1 or grants[0].get("allowed") is not True or grants[0].get("source") not in ("user", "delegated")
+            or not str(grants[0].get("id") or "").strip() or not str(grants[0].get("reason") or "").strip()):
+        raise WorkspaceError("Missing an unambiguous scoped Stage 3 decision permitting this Go fallback")
+    proof = verify_ref(ws, grants[0]["evidence"])
+    if proof.is_relative_to(ws.repo) or not proof.stat().st_size:
+        raise WorkspaceError("Retain the original Stage 3 user decision or delegation in the work directory")
+    inputs = [item["source"] for item in entry["overlays"]]
+    if entry.get("writable_fixture"):
+        inputs.append(entry["writable_fixture"])
+    if any(verify_ref(ws, item).is_relative_to(ws.repo) for item in inputs):
+        raise WorkspaceError("Keep external fallback test inputs in the work directory")
+    task = next(row for row in task_plan["tasks"] if row["id"] == task_id)
+    plan = {"task_plan": active, "task_id": task_id, "functions": [{"id": function, "resources": {"templates": []}}],
+            "parent_tree": inspection["parent_tree"], "features": inspection["features"],
+            "toolchain": inspection["toolchain"], "write_paths": task["write_paths"],
+            "differential_tests": [entry["test"]], "inputs": inputs, "first_entry": entry,
+            "fallback_authorization": grants[0], "spec": spec}
+    contract(plan, plan)
+    if Path(plan["toolchain"]["path"]).resolve() != Path(task_plan["build_context"]["go"]).resolve():
+        raise WorkspaceError("Use the project Go locked in the active plan for the Go fallback")
+    checked_fallback_target(ws, tree, entry["implementation"])
+    check_writable_fixture(ws, task_plan, plan, observations)
+    return plan
+
+
+def fallback_root(ws, active):
+    return ws.path("reports/plan9-fallbacks") / active["sha256"]
+
+
+def run_fallback(ws, args):
+    from plan9_tasks import active_plan
+
+    active, task = active_plan(ws, required=True)
+    tree = ws.tree(args.result_tree)
+    spec = read_json(ws.path(args.spec))
+    plan = fallback_plan(ws, active, task, spec, tree)
+    folder = fallback_root(ws, active)
+    folder.mkdir(parents=True, exist_ok=True)
+    trial = Path(tempfile.mkdtemp(dir=folder, prefix="trial-"))
+    plan_path = trial / "plan.json"
+    write_json(plan_path, plan)
+    out = trial / "evidence"
+    out.mkdir()
+    try:
+        return run_trial(ws, plan_path, plan, tree, source_span(ws, tree, plan["first_entry"]),
+                         out, args.qemu, args.timeout)
+    except (WorkspaceError, OSError, ValueError, subprocess.SubprocessError) as error:
+        write_json(out / "failure.json", {"status": "failed", "result_tree": tree, "error": str(error),
+                                          "resource_plan": ref(ws, plan_path)})
+        raise
+
+
+def verified_fallback(ws, active, task, receipt_ref, *, final_tree=None):
+    receipt_path = verify_ref(ws, receipt_ref)
+    receipt = read_json(receipt_path)
+    plan_path = verify_ref(ws, receipt["resource_plan"])
+    if (receipt_path.name != "first-entry.json" or receipt_path.parent.name != "evidence"
+            or receipt_path.parents[2] != fallback_root(ws, active) or plan_path != receipt_path.parents[1] / "plan.json"):
+        raise WorkspaceError("Use the fallback-entry receipt archived under the active task plan")
+    tree = receipt["result_tree"]
+    if final_tree is not None and tree != final_tree:
+        raise WorkspaceError("Repeat the fallback differential on the selected final tree")
+    saved = read_json(plan_path)
+    plan = fallback_plan(ws, active, task, saved["spec"], tree)
+    if plan != saved:
+        raise WorkspaceError("Go fallback authorization, inspection or test inputs changed")
+    validate(ws, plan, receipt["resource_plan"], receipt_ref, tree)
+    return plan

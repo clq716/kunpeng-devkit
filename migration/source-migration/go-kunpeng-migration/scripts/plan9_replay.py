@@ -482,6 +482,38 @@ def record(workspace, source, *, require_resources=False):
     return {"status": receipt["status"], "recipe": str(path), "archive": ref(workspace, path)}
 
 
+def authorize_replay_generation(roots, args, mode, requested):
+    archive = os.environ.get("PLAN9_REPLAY_RECORD")
+    if not archive or len(roots) != 1:
+        return False
+    root, = roots
+    path = Path(archive).resolve()
+    capture = read_json(path)
+    if (capture.get("status") != "recorded" or capture.get("mode") != mode
+            or path != root / "reports/plan9-candidates" / capture["candidate_id"] / str(capture["revision"]) / "replay.json"):
+        return False
+    output = Path(args.output).resolve()
+    checkout = output.parent / "source"
+    if (output.name != "generated" or not Path(args.build_cwd).resolve().is_relative_to(checkout)
+            or checkout == Path(capture["source_root"]).resolve()):
+        return False
+    manifest_ref = capture["generator"]["manifest"]
+    manifest_path = (root / manifest_ref["path"]).resolve()
+    if manifest_path.parent != path.parent / "generated" or sha256_file(manifest_path) != manifest_ref["sha256"]:
+        return False
+    manifest = read_json(manifest_path)
+    _, _, parsed = generator_arguments(mode, capture["generator"]["arguments"])
+    if any(getattr(args, key) != getattr(parsed, key) for key in ("function", "package", "phase", "encoding")):
+        return False
+    if mode == "instantiate":
+        return requested["template_id"] == manifest["template_id"]
+    recipe = read_json(args.recipe)
+    return (requested["blocks"] == [row["template_id"] for row in manifest["blocks"]]
+            and sha256_file(args.recipe) == manifest["recipe_sha256"]
+            and all(sha256_file(Path(args.recipe).parent / recipe[role + "_source"]) == digest
+                    for role, digest in manifest["source_hashes"].items()))
+
+
 def verify_generator(workspace, recipe, output, cwd, go, encoder, settings, flags):
     generator = recipe["generator"]
     manifest_path = verify_ref(workspace, generator["manifest"])
@@ -525,7 +557,8 @@ def verify_generator(workspace, recipe, output, cwd, go, encoder, settings, flag
             [sys.executable, str(SKILL / "scripts" / script), recipe["mode"], *forwarded,
              f"--go={go}", f"--build-cwd={cwd}", f"--output={target}", *(f"--asmflag={flag}" for flag in flags)],
             cwd=cwd, stdout=log, stderr=subprocess.STDOUT, check=False,
-            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(temporary)),
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(temporary),
+                     PLAN9_REPLAY_RECORD=str(candidate_directory(workspace, recipe) / "replay.json")),
         )
     if process.returncode != 0:
         raise WorkspaceError(f"Regeneration failed (exit {process.returncode}); see {output / 'generation.log'}")
@@ -607,6 +640,11 @@ def main(argv=None):
     inspect_command.add_argument("--output", required=True)
     plan_command = commands.add_parser("plan", help="Validate and freeze a resource plan before generation")
     plan_command.add_argument("--spec", required=True)
+    execute = commands.add_parser("execute", help="Seal and execute one regional resource plan, reusing its attempt")
+    candidate = execute.add_mutually_exclusive_group(required=True)
+    candidate.add_argument("--spec", help="Reviewed resource plan specification to seal before execution")
+    candidate.add_argument("--plan", help="Previously sealed resource plan")
+    execute.add_argument("--retry-failed", action="store_true")
     regions = commands.add_parser("regions", help="List independent Stage 4 regional SVE candidates")
     regions.add_argument("--inspection", required=True)
     pilot = commands.add_parser("first-entry", help="Exercise the first integrated ARM64 differential before propagation")
@@ -629,6 +667,11 @@ def main(argv=None):
             result = resources.inspect(workspace, args.spec, args.output)
         elif args.command == "plan":
             result = resources.freeze_plan(workspace, args.spec)
+        elif args.command == "execute":
+            from plan9_sve_execution import execute_plan
+            pinned = (resources.freeze_plan(workspace, args.spec)["resource_plan"] if args.spec
+                      else ref(workspace, args.plan))
+            result = execute_plan(workspace, pinned, retry=args.retry_failed)
         elif args.command == "regions":
             from plan9_regional import worklist
 

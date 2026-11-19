@@ -185,6 +185,37 @@ def excluded_revision(workspace, item, key, base_commit, current):
     return bool(affected & covered_paths)
 
 
+def fallback_selection(ws, active, task_plan, selection, tree, report):
+    from plan9_first_entry import verified_fallback
+
+    result = []
+    for disposition in selection.get("function_dispositions", []):
+        target = disposition.get("target")
+        if disposition["status"] != "retained" or not target or not resources.go_implementation(target):
+            continue
+        function = disposition["function_id"]
+        entries = {entry["entry"] for task in task_plan["tasks"] for entry in task.get("business_entries", [])
+                   if function in entry["functions"]}
+        if not entries:
+            raise WorkspaceError("Bind the retained Go implementation to a planned business entry")
+        if any(row["function_id"] == function and "next_stage" in row for row in report.get("regional_sve", [])):
+            raise WorkspaceError("Resolve the retained function's feasible regional candidates before selecting pure Go")
+        seen = set()
+        for receipt in disposition.get("fallback_entries", []):
+            saved = verified_fallback(ws, active, task_plan, receipt, final_tree=tree)
+            spec = saved["spec"]
+            if (spec["function_id"] != function or spec["entry"] not in entries - seen
+                    or saved["first_entry"]["implementation"] != target
+                    or saved["first_entry"]["test"] not in disposition.get("fallback_tests", [])
+                    or not resources.check_names(selection["required_checks"], "fallback", disposition["fallback_tests"])):
+                raise WorkspaceError("The retained Go target and its named fallback checks must match the tested entry")
+            seen.add(spec["entry"])
+            result.append((saved, receipt))
+        if entries != seen:
+            raise WorkspaceError("Supply a passing authorized Go fallback receipt for each retained business entry")
+    return result
+
+
 def selection_proposal(workspace, selection_ref, checkout, *, require_resources=False):
     selection = read_json(verify_ref(workspace, selection_ref))
     if selection["schema_version"] != 1:
@@ -196,14 +227,6 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
         from plan9_tasks import require_sve_execution_plan
         require_sve_execution_plan(task_plan)
     stage_four = None
-    if task_plan and task_plan.get("sve_execution_version"):
-        from plan9_regional import stage4_integration
-        from plan9_sve_execution import validate_attempts
-        execution = validate_attempts(workspace, task_plan_ref, task_plan)
-        stage_four = stage4_integration(workspace, task_plan_ref, task_plan, execution)
-        if stage_four["status"] != "ready":
-            raise WorkspaceError("Resume Stage 4 SVE generation and real-entry integration: "
-                                 + json.dumps(stage_four, ensure_ascii=False))
     baseline = workspace.commit_tree(base_commit)
     for field in ("common", "candidates", "excluded", "required_checks"):
         if not isinstance(selection[field], list):
@@ -265,6 +288,19 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
     withdrawn = ({key for key, item in excluded.items()
                   if excluded_revision(workspace, item, key, base_commit, current)}
                  if task_plan is not None else None)
+    resource_report = resources.delivery_resources(
+        workspace, selection, selected, required=require_resources, active=(task_plan_ref, task_plan),
+        result_tree=current)
+    if task_plan and task_plan.get("sve_execution_version"):
+        from plan9_regional import stage4_integration
+        from plan9_sve_execution import validate_attempts
+        fallbacks = fallback_selection(workspace, task_plan_ref, task_plan, selection, current, resource_report)
+        execution = validate_attempts(workspace, task_plan_ref, task_plan)
+        stage_four = stage4_integration(workspace, task_plan_ref, task_plan, execution, fallbacks=fallbacks)
+        if stage_four["status"] != "ready":
+            raise WorkspaceError("Resume Stage 4 SVE generation and real-entry integration: "
+                                 + json.dumps(stage_four, ensure_ascii=False))
+    selected_files = set((resource_report or {}).get("arm64_assembly_selection", {}).get("selected", []))
     proposal = {
         "schema_version": 1,
         "base_commit": base_commit,
@@ -277,14 +313,12 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
         "excluded": selection["excluded"],
         "required_checks": required_checks(
             selection["required_checks"], selected, excluded, withdrawn=withdrawn,
-            retained_assembly=any(item["status"] == "retained" and resources.arm64_assembly(item["target"])
-                                  for item in selection.get("function_dispositions", []) if item.get("target"))),
+            retained_assembly=any(item["status"] == "retained" and resources.assembly_source(item.get("target"))
+                                  and item["target"]["file"] in selected_files
+                                  for item in selection.get("function_dispositions", []))),
     }
     if stage_four is not None:
         proposal["sve_handoff"] = stage_four
-    resource_report = resources.delivery_resources(
-        workspace, selection, selected, required=require_resources, active=(task_plan_ref, task_plan),
-        result_tree=current)
     if resource_report is not None:
         from plan9_regional import check_delivery_context, integration_for
 
@@ -600,6 +634,11 @@ def main(argv=None):
     parser.add_argument("--work-dir", required=True)
     parser.add_argument("--repo", required=True)
     commands = parser.add_subparsers(dest="command", required=True)
+    pilot = commands.add_parser("fallback-entry", help="Run an authorized retained Go entry on the ARM64 result tree")
+    pilot.add_argument("--spec", required=True)
+    pilot.add_argument("--result-tree", required=True)
+    pilot.add_argument("--qemu", help="Use this ARM64 runner for functional checks on a non-ARM64 host")
+    pilot.add_argument("--timeout", type=int, default=300)
     prepare_command = commands.add_parser("prepare", help="Reconstruct the exact production tree for phase 5")
     prepare_command.add_argument("--selection", required=True)
     prepare_command.add_argument("--output", required=True)
@@ -611,7 +650,9 @@ def main(argv=None):
     args.require_resources = True
     try:
         workspace = Workspace(args.work_dir, args.repo)
-        result = {"prepare": prepare, "publish": publish, "report": report}[args.command](workspace, args)
+        from plan9_first_entry import run_fallback
+        result = {"prepare": prepare, "publish": publish, "report": report,
+                  "fallback-entry": run_fallback}[args.command](workspace, args)
     except (WorkspaceError, OSError, ValueError, TypeError, KeyError) as exc:
         print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 1

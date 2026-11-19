@@ -406,8 +406,11 @@ def make_parser():
 def main():
     parser = make_parser()
     args = parser.parse_args()
-    if getattr(args, "auto_region", False) and (not args.project_root or args.resource_plan):
-        parser.error("--auto-region requires --project-root and produces a standalone helper")
+    for name in ("features", "feature"):
+        if hasattr(args, name):
+            setattr(args, name, backend.hardware_features(getattr(args, name)))
+    if getattr(args, "auto_region", False) and not args.project_root:
+        parser.error("--auto-region requires --project-root for source verification")
     try:
         backend.check_route(args.route)
         root = args.assets.resolve()

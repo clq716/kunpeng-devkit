@@ -20,6 +20,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
+from plan9_assembly_files import go_assembly_files, tracked_config, verify_go_flags
 from plan9_resources import asm_symbol_name as symbol_name
 import plan9_assertion_reuse as assertion_reuse
 import plan9_bench_reuse as bench_reuse
@@ -96,7 +97,7 @@ def load_spec(spec, checks, summary_version=None):
             strings(details.get("args"), name + ".args", nonempty=True)
             if "output" in details:
                 output = relative_path(details["output"])
-                if kind == "asmdecl" or not output.parts or output.parts[0] in ("go-env.json", "run.log"):
+                if kind == "asmdecl" or not output.parts or output.parts[0] in ("go-env.json", "run.log", "assembly-inputs.json"):
                     raise WorkspaceError("Expected a build output separate from the verification logs: " + name)
             continue
         package = details.get("package")
@@ -154,6 +155,23 @@ def verify_inputs(ws, checkout, proposal, spec):
     installed = {relative_path(item["target"]).as_posix(): item["source"] for item in spec.get("overlays", [])}
     for artifact in installed.values():
         verify_ref(ws, artifact)
+    for receipt, plan in fallback_trials(ws, proposal):
+        entry = plan["first_entry"]
+        expected_package = verify_ref(ws, receipt["files"]["package.log"]).read_text().strip()
+        for check in proposal["required_checks"]:
+            if (check["kind"] != "fallback" or check.get("candidate_id") or entry["test"] not in check["tests"]):
+                continue
+            detail = spec["checks"][check["id"]]
+            package = detail["package"]
+            directory = relative_path(detail.get("cwd", ".")) / package
+            if package == expected_package or ((package == "." or package.startswith("./")) and
+                                               directory == Path(entry["file"]).parent):
+                break
+        else:
+            raise WorkspaceError("Run the frozen fallback differential in its actual production Go package")
+        for overlay in entry["overlays"]:
+            if installed.get(overlay["target"]) != overlay["source"]:
+                raise WorkspaceError("Install the exact external test inputs used by the retained Go entry trial")
     for candidate in proposal.get("candidates", []):
         scoped = [item["id"] for item in proposal["required_checks"]
                   if (item.get("candidate_id"), item.get("revision")) == (candidate["candidate_id"], candidate["revision"])]
@@ -249,13 +267,53 @@ def check_coverage_scope(ws, proposal, checks, checkout):
         placements = [{**record, "candidate_id": row["candidate_id"], "revision": row["revision"]}
                       for row in usage.get("candidates", []) if row["status"] == "selected"
                       for record in row["actual_use"] + row["model_work"]]
+    selected = usage.get("arm64_assembly_selection", {}).get("selected")
     for item in placements:
         target = item.get("target")
-        if target and target["file"].endswith(".s") and target.get("kind") != "data":
+        if (target and target["file"].endswith(".s") and target.get("kind") != "data"
+                and (selected is None or target["file"] in selected)):
             key = item["candidate_id"], item["revision"]
             if (target["file"], symbol_name(target["symbol"])) not in scopes.get(key, set()):
                 raise WorkspaceError("Coverage scope omits a delivered assembly symbol: " + target["symbol"])
 
+
+def verify_assembly_inputs(ws, proposal, checks, receipt, spec):
+    usage = proposal.get("resource_usage", {})
+    selection = usage.get("arm64_assembly_selection")
+    if selection is None:
+        return
+    required = {target["path"] for check in checks.values() if check["kind"] == "coverage"
+                for target in check["scope"]}
+    by_build = selection.get("by_build")
+    if by_build is not None and set(by_build) != {name for name, item in checks.items() if item["kind"] == "arm64_build"}:
+        raise WorkspaceError("Give every planned ARM64 build its matching verification check ID")
+    considered = set(selection["considered"])
+    selected = set()
+    for check in receipt["checks"]:
+        if check["kind"] == "arm64_build":
+            if "assembly_inputs" not in check:
+                raise WorkspaceError("Re-run the ARM64 build to capture its assembly inputs")
+            path = verify_ref(ws, check["assembly_inputs"])
+            if path != ws.path(receipt["evidence_dir"]) / check["id"] / "assembly-inputs.json":
+                raise WorkspaceError("Assembly selection evidence belongs to another build")
+            record = read_json(path)
+            if (record["result_tree"] != proposal["result_tree"] or record["go"] != spec["go"]
+                    or record["build_argv"] != check["argv"] or record["cwd"] != check["cwd"]
+                    or check["argv"][:3] != [spec["go"]["path"], "build", "-o"]
+                    or check["argv"][4:] != spec["checks"][check["id"]]["args"]
+                    or record["env"] != check["env"]):
+                raise WorkspaceError("Assembly selection does not match the verified ARM64 build")
+            if by_build is not None and set(by_build[check["id"]]) != considered.intersection(record["files"]):
+                raise WorkspaceError("Actual ARM64 assembly inputs differ for build " + check["id"])
+            selected.update(record["files"])
+    planned = set(selection["selected"])
+    actual = considered & selected
+    if actual != planned:
+        raise WorkspaceError("ARM64 build targets and the prepared assembly selection disagree: "
+                             + ", ".join(sorted(actual ^ planned)) + "; align the build settings and prepare again")
+    missing = required - selected
+    if missing:
+        raise WorkspaceError("Verified ARM64 build targets do not select these assembly files: " + ", ".join(sorted(missing)))
 
 
 def coverage_summary(summary, required, evidence):
@@ -534,12 +592,15 @@ def activation_event(path, spec, workload, mode, *, switch_unset=None):
         raise WorkspaceError("Activation evidence does not match the frozen entry, workload and route: " + name)
     event = events[0]
     vector_work = event.get("vector_work", 0)
-    if type(vector_work) is not int or vector_work < 0 or (vector_work > 0) != (mode["route"] == "sve"):
-        raise WorkspaceError("SVE activation requires positive measured vector_work, other routes require zero: " + name)
-    if mode["route"] == "sve":
+    # Older NEON receipts may have no counter. A regional NEON claim requires it below.
+    route = mode["route"]
+    if (type(vector_work) is not int or vector_work < 0 or route == "sve" and not vector_work
+            or route not in {"sve", "neon"} and vector_work):
+        raise WorkspaceError("Measured vector_work does not match the active ISA: " + name)
+    if vector_work:
         for field in ("function_id", "region_id", "template_id"):
             if field in spec and event.get(field) != spec[field]:
-                raise WorkspaceError("Measured vector_work belongs to a different SVE path: " + name)
+                raise WorkspaceError(f"Measured vector_work belongs to a different {route.upper()} path: " + name)
     if comparison:
         committed = event.get("committed", 0)
         if type(committed) is not int or committed < 0:
@@ -660,9 +721,9 @@ def check_regional_dispatch(checked, tests=None, differential_tests=(), *, isa="
     if isa == "scalar":
         if not any(item["routes"]["candidate"] == "scalar" for item in workloads):
             raise WorkspaceError("The workload did not exercise the scalar candidate")
-    elif not any(item["routes"]["candidate"] == "sve" and item["routes"]["baseline"] != "sve"
+    elif isa not in {"sve", "neon"} or not any(item["routes"]["candidate"] == isa and item["routes"]["baseline"] != isa
                and item["vector_work"]["candidate"] > 0 for item in workloads):
-        raise WorkspaceError("Regional performance must show the actual SVE path against a non-SVE control")
+        raise WorkspaceError(f"Regional performance must show the actual {isa.upper()} path against a different route")
 
 
 def checked_default_entry(workspace, summary, evidence, *, binary=None, result_tree=None, go_sha256=None):
@@ -937,30 +998,6 @@ def build_env(ws, spec, details, arch, cache):
     return changes
 
 
-def tracked_config(ws, checkout, cwd, filename):
-    path = (cwd / filename).resolve()
-    try:
-        relative = path.relative_to(checkout).as_posix()
-    except ValueError as exc:
-        raise WorkspaceError("Go verification config is outside the sealed checkout: " + filename) from exc
-    if not path.is_file():
-        raise WorkspaceError("Go verification config is missing: " + filename)
-    ws.git("--literal-pathspecs", "ls-files", "--error-unmatch", "--", relative, cwd=checkout)
-
-
-def verify_go_flags(ws, checkout, cwd, flags):
-    remaining = iter(flags)
-    for flag in remaining:
-        if not flag.startswith("-"):
-            continue
-        name, equals, value = flag.lstrip("-").partition("=")
-        if name in ("C", "n", "o", "overlay", "asmdecl"):
-            raise WorkspaceError("Verification controls this Go flag: " + flag)
-        if name == "modfile":
-            path = value if equals else next(remaining, "")
-            tracked_config(ws, checkout, cwd, path)
-
-
 def verify_go_environment(ws, checkout, cwd, details, effective, arch):
     if effective.get("GOOS") != "linux" or effective.get("GOARCH") != arch:
         raise WorkspaceError("Go verification target differs from the required architecture")
@@ -971,8 +1008,21 @@ def verify_go_environment(ws, checkout, cwd, details, effective, arch):
     verify_go_flags(ws, checkout, cwd, details.get("args", details.get("build_args", [])))
 
 
+def fallback_trials(ws, proposal):
+    for row in proposal.get("resource_usage", {}).get("function_dispositions", []):
+        for reference in row.get("fallback_entries", []):
+            receipt = read_json(verify_ref(ws, reference))
+            yield receipt, read_json(verify_ref(ws, receipt["resource_plan"]))
+
+
 def locked_toolchains(ws, proposal, spec):
     toolchains = []
+    for receipt, plan in fallback_trials(ws, proposal):
+        identity = receipt["toolchain"]
+        if (identity["binary_sha256"] != spec["go"]["sha256"]
+                or Path(plan["toolchain"]["path"]).resolve() != Path(spec["go"]["path"]).resolve()):
+            raise WorkspaceError("Use the locked Go that exercised the retained business entry")
+        toolchains.append(identity)
     for candidate in proposal.get("candidates", []):
         recipe = read_json(verify_ref(ws, candidate["replay"]))
         identity = recipe["toolchain"]
@@ -1062,7 +1112,7 @@ def record_reuse(ws, result, kind, prior, files):
 
 
 def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_source, toolchains,
-              summary_version=None, result_tree=None, reuse=None, previous=None):
+              summary_version=None, result_tree=None, reuse=None, previous=None, collect_assembly=False):
     name, kind = required["id"], required["kind"]
     directory = evidence / name
     directory.mkdir()
@@ -1096,7 +1146,8 @@ def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_sou
         return result
 
     env_log = directory / "go-env.json"
-    env_argv = [go, "env", "-json", "GOFLAGS", "GOWORK", "GOMOD", "GOTOOLDIR", "GOVERSION", "GOOS", "GOARCH", "GOENV"]
+    env_argv = [go, "env", "-json", "GOFLAGS", "GOWORK", "GOMOD", "GOTOOLDIR", "GOVERSION",
+                "GOOS", "GOARCH", "GOENV", "GOARM64", "GOEXPERIMENT", "CGO_ENABLED"]
     prior_env = reuse["env"].get(context)
     same_settings = prior_env is not None and go_settings_digest(cwd, prior_env[1]) == prior_env[2]
     if same_settings:
@@ -1122,6 +1173,12 @@ def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_sou
     if kind in BUILD_KINDS:
         result.update(argv=argv, exit_code=run_command(argv, cwd, env, log, timeout))
         result.update(status="pass" if result["exit_code"] == 0 else "fail", log=ref(ws, log))
+        if result["status"] == "pass" and kind == "arm64_build" and collect_assembly:
+            selected = go_assembly_files(go, checkout, cwd, env, details["args"], dependencies=True, timeout=timeout)
+            inputs = directory / "assembly-inputs.json"
+            write_json(inputs, {"result_tree": result_tree, "go": spec["go"], "build_argv": argv,
+                                "cwd": result["cwd"], "env": change_env, "files": sorted(selected)})
+            result["assembly_inputs"] = ref(ws, inputs)
         if result["status"] == "pass" and "output" in details:
             try:
                 result["build_outputs"] = build_outputs(ws, directory, details["output"])
@@ -1277,6 +1334,8 @@ def verify(ws, proposal_path, spec_path, output, resume=None):
         receipt["overlays"] = overlays
         check_coverage_scope(ws, proposal, checks, checkout)
 
+        collect_assembly = "arm64_assembly_selection" in proposal.get("resource_usage", {})
+
         def ensure_source():
             ensure_tree(ws, checkout, tree, overlays)
             verify_inputs(ws, checkout, proposal, spec)
@@ -1306,11 +1365,13 @@ def verify(ws, proposal_path, spec_path, output, resume=None):
                     result = blocked_check(ws, evidence, required, "A prerequisite verification check failed or was blocked.")
                 else:
                     result = run_check(ws, required, spec["checks"][required["id"]], spec, checkout,
-                                       evidence, Path(temp), ensure_source, toolchains, summary_version, tree, reuse, previous)
+                                       evidence, Path(temp), ensure_source, toolchains, summary_version, tree, reuse,
+                                       previous, collect_assembly=collect_assembly)
                 result["elapsed_seconds"] = round(monotonic() - started, 3)
                 receipt["checks"].append(result)
                 ensure_source()
         if all(result["status"] == "pass" for result in receipt["checks"]):
+            verify_assembly_inputs(ws, proposal, checks, receipt, spec)
             if "performance_policy" in proposal and "performance_selection" not in receipt:
                 evaluate_delivery_performance(ws, proposal, receipt)
             if "error" not in receipt:
@@ -1457,6 +1518,7 @@ def validate_receipt(workspace, proposal_path, verification_path):
             if summary_version == 1 and result.get("summary") != driver_summary(
                     ws, required[name], details, result, directory, proposal["result_tree"], spec["go"]["sha256"]):
                 raise WorkspaceError("Verification summary does not match its evidence for " + name)
+    verify_assembly_inputs(ws, proposal, required, receipt, spec)
     if "performance_policy" in proposal:
         from plan9_performance_gate import performance_selection
 

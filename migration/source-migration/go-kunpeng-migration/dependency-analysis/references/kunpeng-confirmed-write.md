@@ -53,6 +53,12 @@
 - **来源项目**：填当前主仓名，便于溯源
 - **备注**：记录适用条件、验证状态和关联 `decision_id`；可补充「需 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc」等操作说明。未验证候选不能写成验证通过。
 
+### 阶段三归并依赖决定
+
+阶段 3.1 将本次会话中真实存在的决定整理到已有 `reports/user_decisions.txt`。有依赖决定时用 `dependency-decisions` 围栏内的 JSON 数组表示，保留原话或对应消息位置作为 `evidence`。每项包含 `decision_id`、`source: "user"`、`action: "dependency_change"`、`scope`（精确依赖名）、`selected_option` 和 `evidence`。可按明确范围限制 `route` 或 `switch_id`。只有覆盖全部依赖的真实委托或拒绝才填写 `scope: "*"`。有其他条件时，仅将已满足条件的具体切换写入其 `switch_id` 范围，并保留核对依据。
+
+`stage3_questions.py` 给同一依赖、当前/目标引用、操作和路线生成稳定的切换 ID。首次整理清单即可取得 ID，再归并已有决定后发出剩余问题。阶段 1/2 若已登记同一问题，用同一 ID 或在 `decision.switch_id` 指向它。直接选定特定候选填 `switch` 和对应 `switch_id`；委托按条件选择填 `delegate`；保留原引用或明确拒绝填 `keep`。拒绝优先于通用委托。历史迁移记录、技术可行性和代理推测均不提供本次权限。旧文本中已有真实授权时先按原范围归并，再运行提问入口。
+
 ### 步骤 3：在 user_decisions.txt 中同步留痕
 
 执行切换前，在 `$WORK_DIR/reports/user_decisions.txt` 写入问题、候选选项、所选方案、理由及证据、真实决策来源和执行状态。自动决定使用 `source=agent_auto`，关联真实委托，不能记录为用户逐项同意：

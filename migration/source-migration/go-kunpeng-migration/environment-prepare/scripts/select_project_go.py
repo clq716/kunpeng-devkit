@@ -3,6 +3,7 @@
 
 import argparse
 import ast
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -162,6 +163,14 @@ def query(go, *args):
     return run.stdout.strip()
 
 
+def file_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def select(module, workspace, candidates):
     try:
         mod, _ = declarations(module)
@@ -170,8 +179,10 @@ def select(module, workspace, candidates):
         names = set()
         workspace_version = work.get("go", "1.18") if workspace else None
         minimums = [workspace_version] if workspace_version else []
+        member_declarations = {}
         for path in members:
             member = mod if path == module else declarations(path)[0]
+            member_declarations[str(path)] = member
             check_module(path, member.get("module"), member.get("go"), workspace_version)
             if "go" in member:
                 minimums.append(member["go"])
@@ -214,7 +225,8 @@ def select(module, workspace, candidates):
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             rejected.append({"path": str(path), "reason": str(exc)})
     result = {"go_mod": mod, "go_work": work, "workspace": str(workspace) if workspace else None,
-              "modules": [str(path) for path in members], "requested": target, "rejected": rejected}
+              "modules": [str(path) for path in members], "member_declarations": member_declarations,
+              "requested": target, "rejected": rejected}
     errors = []
     for _, path, output, reason in sorted(choices):
         try:
@@ -232,17 +244,45 @@ def select(module, workspace, candidates):
                     errors.append(message)
                 raise
             release = re.search(r"\bgo version (go" + VERSION.pattern + r")(?=[\s+-]|$)", output)[1]
-            for tool in ("asm", "compile"):
+            identity = {"binary_sha256": file_digest(sdk)}
+            tool_dir = Path(query(sdk, "env", "GOTOOLDIR"))
+            for tool, role in (("asm", "assembler"), ("compile", "compiler")):
                 actual = query(sdk, "tool", tool, "-V=full")
                 expected = rf"^{tool} version {re.escape(release)}(?=[\s+-]|$)"
                 if not re.search(expected, actual):
                     raise ValueError(f"SDK tool version differs from {release}: {actual}")
-            return {**result, "status": "selected", "project_go": str(sdk), "version": output, "reason": reason}
+                identity[role + "_version"] = actual
+                binary = tool_dir / (tool + (".exe" if os.name == "nt" else ""))
+                if tool_dir.is_absolute() and binary.is_file():
+                    identity[role + "_sha256"] = file_digest(binary)
+            return {**result, "status": "selected", "project_go": str(sdk), "version": output,
+                    "identity": identity, "reason": reason}
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             rejected.append({"path": str(path), "reason": str(exc)})
     if errors:
         return {**result, "status": "check_configuration", "project_go": None, "reason": errors[0]}
     return {**result, "status": "download_required", "project_go": None}
+
+
+def verify_lock(module, workspace, entry):
+    """A persistent selection is an identity, not another SDK discovery hint."""
+    path = entry.get("project_go")
+    invalid = {"status": "lock_invalid", "lock_status": "invalid", "project_go": path,
+               "reuse_prior_evidence": False}
+    if not isinstance(path, str) or not Path(path).is_absolute() or not entry.get("version"):
+        return {**invalid, "reason": "阶段 1 工具链记录缺少绝对路径或实测版本；先核实该工具链。"}
+    observed = select(module, workspace, [Path(path)])
+    if observed["status"] != "selected":
+        details = observed.get("reason") or str(observed.get("rejected"))
+        return {**invalid, "reason": f"原工具链已失效或无法读取项目配置：{details}"}
+    keys = ("project_go", "version", "identity", "requested", "go_mod", "go_work", "workspace", "modules",
+            "member_declarations")
+    changed = [key for key in keys if key in entry and entry[key] != observed[key]]
+    if changed:
+        return {**invalid, "reason": "阶段 1 工具链身份或配置已改变：" + ", ".join(changed)}
+    has_identity = "identity" in entry
+    return {**observed, "reason": entry.get("reason", observed["reason"]),
+            "lock_status": "verified" if has_identity else "legacy_revalidated", "reuse_prior_evidence": has_identity}
 
 
 def main():
@@ -251,6 +291,7 @@ def main():
     parser.add_argument("--go-work", help="Override GOWORK and automatic workspace discovery with a file or off")
     parser.add_argument("--candidate", type=Path, action="append", default=[], help="Additional installed Go executable")
     parser.add_argument("--sdk-dir", type=Path, action="append", default=[], help="Additional SDK or SDK parent directory")
+    parser.add_argument("--verify-lock", type=Path, help="Verify just this previously selected SDK without discovery")
     args = parser.parse_args()
     try:
         if not args.project_root.is_dir():
@@ -261,7 +302,10 @@ def main():
             module = None
         else:
             module = next((d / "go.mod" for d in (root, *root.parents) if (d / "go.mod").is_file()), None)
-        result = select(module, workspace, installed(args.candidate, [*args.sdk_dir, *shared_sdks(root)]))
+        if args.verify_lock:
+            result = verify_lock(module, workspace, json.loads(args.verify_lock.read_text(encoding="utf-8")))
+        else:
+            result = select(module, workspace, installed(args.candidate, [*args.sdk_dir, *shared_sdks(root)]))
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (ValueError, OSError) as exc:
         parser.exit(2, f"{exc}\n")
