@@ -64,6 +64,8 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" plan \
 
 `plan` 默认将首版封存在 `asm_graph/task-plan.json`，以后各版写入 `asm_graph/task-plans/<revision>.json`。激活计划会执行目标特性对应的 SVE 生成任务，返回实际的生成记录。主控把各候选接入项目，归档后在阶段 4 出口运行 `plan9_tasks.py --work-dir "$WORK_DIR" check --repo "$PROJECT_ROOT"`。仍有待处理项时按返回的区域、日志和下一步继续执行。各版固定父版摘要，`asm_graph/task-plan-active.json` 指向当前使用的版本。`check` 默认读取该引用，指定 `--plan` 可核对归档版本。`sve_execution.jobs` 给出每条路径的生成回执，按 `receipt.path` 可查命令、退出码、标准输出、错误输出和产物。模板未命中的路径调用本机 OpenCode 生成源码；已有指定模型时用 `PLAN9_SVE_MODEL` 传入相同的 provider/model，非标准安装用 `PLAN9_SVE_OPENCODE` 指定可执行文件。修好生成器或模型环境后，在上述活动计划检查命令末尾加 `--retry-failed` 继续，仅重试失败项。`stage4_integration.jobs` 指明尚待接入的真实入口和首例差分。
 
+模型和生成器作业等待到进程实际退出，或由用户明确取消。执行器的 `PROGRESS_INTERVAL_SECONDS` 默认是 300 秒，每到一个间隔仍在运行时，通过父进程 stderr 刷新步骤名、累计耗时、同一进程的 PID 及 stdout/stderr 日志位置，然后继续等待。子进程的输出持续写入各自日志，命令回执在实际退出后记录结果。主控使用可持续轮询的执行会话承接 `plan`、`inspect` 和 `check`，将每次进度提示转告用户，继续跟踪同一会话至完成。外层调用的等待窗口也应允许续等，300 秒仅用于进度通知。生成失败按实际启动错误、非零退出或产物核验结果处理，再按日志修复和重试。
+
 旧工作目录若保留了用户明确限定的 WORD 白名单，从阶段 3 的已确认记录把完全相同的范围名填入 `tasks[].word_scope`；同组函数范围不同时填 `tasks[].word_scopes[function_id]`。这样即使源码符号与当时的业务单元名称不同，也能复用原决定。常规自动 WORD 无需填写范围。
 
 计划更新以后，新的检索、封存和生成使用当前版。以前生成的候选保留原计划，任务归属、函数范围、前置依赖、可写路径及实际构建条件一致时可以交付。

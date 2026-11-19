@@ -1,19 +1,91 @@
 """Run real generator subprocesses and the automatic SVE queue without a model service."""
 
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+from io import StringIO
 import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from plan9_sve_execution import after_inspect, read_attempt, start, validate_attempts, word_scope
+from plan9_sve_execution import after_inspect, command, read_attempt, start, validate_attempts, word_scope
 from plan9_tasks import PLAN_PATH
 from plan9_workspace import WorkspaceError, read_json, ref, verify_ref, write_json
+
+
+class GenerationCommand(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="plan9-generation-command-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.ws = SimpleNamespace(
+            env=dict(os.environ),
+            path=lambda value: (self.root / value).resolve(),
+            relative=lambda value: Path(value).resolve().relative_to(self.root).as_posix(),
+        )
+
+    def test_progress_intervals_keep_one_process_and_preserve_input_and_output(self):
+        payload = b"one request\n\x00remaining input"
+        program = """
+import json, os, sys, time
+from pathlib import Path
+request = sys.stdin.buffer.read()
+pid = os.getpid()
+with Path('starts').open('a') as stream:
+    stream.write(str(pid) + '\\n')
+print(json.dumps({'type': 'started', 'pid': pid, 'input': request.hex()}), flush=True)
+print('child diagnostic', file=sys.stderr, flush=True)
+time.sleep(0.12)
+print(json.dumps({'type': 'finished', 'pid': pid}), flush=True)
+"""
+        steps = []
+        diagnostic, parent_output = StringIO(), StringIO()
+        with patch("plan9_sve_execution.PROGRESS_INTERVAL_SECONDS", 0.02), \
+                patch("plan9_sve_execution.subprocess.Popen", wraps=subprocess.Popen) as launch, \
+                redirect_stderr(diagnostic), redirect_stdout(parent_output):
+            output = command(self.ws, self.root, "model", [sys.executable, "-c", program], steps,
+                             stdin=payload)
+
+        self.assertEqual(launch.call_count, 1)
+        self.assertEqual(parent_output.getvalue(), "")
+        self.assertGreaterEqual(len(diagnostic.getvalue().splitlines()), 2)
+        events = [json.loads(line) for line in output.read_text().splitlines()]
+        self.assertEqual([row["type"] for row in events], ["started", "finished"])
+        self.assertEqual(events[0]["input"], payload.hex())
+        self.assertEqual(events[0]["pid"], events[1]["pid"])
+        self.assertEqual((self.root / "starts").read_text().splitlines(), [str(events[0]["pid"])])
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(steps[0]["exit_code"], 0)
+        self.assertEqual(verify_ref(self.ws, steps[0]["stdout"]), output)
+        self.assertEqual(verify_ref(self.ws, steps[0]["stderr"]).read_text(), "child diagnostic\n")
+
+    def test_nonzero_exit_after_progress_keeps_logs_and_failed_receipt(self):
+        program = """
+import sys, time
+print('partial generation output', flush=True)
+time.sleep(0.12)
+print('generation rejected', file=sys.stderr, flush=True)
+raise SystemExit(7)
+"""
+        steps = []
+        diagnostic = StringIO()
+        with patch("plan9_sve_execution.PROGRESS_INTERVAL_SECONDS", 0.02), redirect_stderr(diagnostic):
+            with self.assertRaisesRegex(WorkspaceError, "generate exited 7"):
+                command(self.ws, self.root, "generate", [sys.executable, "-c", program], steps)
+
+        self.assertGreaterEqual(len(diagnostic.getvalue().splitlines()), 2)
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(steps[0]["exit_code"], 7)
+        self.assertEqual(verify_ref(self.ws, steps[0]["stdout"]).read_text(), "partial generation output\n")
+        self.assertEqual(verify_ref(self.ws, steps[0]["stderr"]).read_text(), "generation rejected\n")
 
 
 @unittest.skipUnless(shutil.which("go") and (shutil.which("clang") or shutil.which("llvm-mc")),

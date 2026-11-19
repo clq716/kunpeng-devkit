@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 from plan9_regional import checked_inspection, opportunities
 from plan9_resources import catalog_identity, declared_sve_regions, symbol_text, workspace_word_constraint
@@ -18,6 +19,7 @@ from plan9_templates import Plan9Error
 from plan9_workspace import WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
 
 SCRIPTS = Path(__file__).resolve().parent
+PROGRESS_INTERVAL_SECONDS = 300
 
 
 def digest(value):
@@ -47,10 +49,23 @@ def command(ws, directory, name, argv, steps, *, env=None, stdin=None, cwd=None)
     stdout, stderr = directory / (name + ".stdout"), directory / (name + ".stderr")
     with stdout.open("xb") as out, stderr.open("xb") as err:
         try:
-            result = subprocess.run(argv, cwd=cwd or directory, env=env or ws.env,
-                                    input=stdin, stdout=out, stderr=err, timeout=300)
-            code = result.returncode
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            started = time.monotonic()
+            with subprocess.Popen(argv, cwd=cwd or directory, env=env or ws.env,
+                                  stdin=subprocess.PIPE if stdin is not None else None,
+                                  stdout=out, stderr=err) as process:
+                pending_input = stdin
+                while True:
+                    try:
+                        process.communicate(input=pending_input, timeout=PROGRESS_INTERVAL_SECONDS)
+                        code = process.returncode
+                        break
+                    except subprocess.TimeoutExpired:
+                        # communicate() resumes any pending write on the next call.
+                        pending_input = None
+                        elapsed = time.monotonic() - started
+                        print(f"[stage4] {name} still running after {elapsed:.0f}s (pid={process.pid}). "
+                              f"Continuing to wait. Logs {stdout}, {stderr}", file=sys.stderr, flush=True)
+        except OSError as exc:
             err.write((str(exc) + "\n").encode())
             code = -1
     steps.append({"name": name, "argv": list(map(str, argv)), "exit_code": code,
