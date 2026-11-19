@@ -459,6 +459,67 @@ def task_batches(prerequisites, serial):
     return batches
 
 
+def business_entry_reviews(workspace, tasks, functions, scope, managed, base):
+    """Bind each planned Go entry to the source functions that can serve it."""
+    targets, missing, checked_sources = {}, [], set()
+    names = {row[key] for row in (scope or {}).get("workloads", []) for key in ("entry", "default_entry") if key in row}
+    for task in tasks.values():
+        members = set(task["functions"])
+        covered = set()
+        for row in entries(task.get("business_entries", []), "business entry"):
+            if set(row) - {"source_file"} != {"entry", "file", "symbol", "functions"}:
+                raise WorkspaceError("Identify each business entry by entry, production Go file, symbol and functions")
+            name = require_text(row["entry"], "business entry")
+            file = relative_file(row["file"])
+            symbol = require_text(row["symbol"], "business Go symbol")
+            linked = set(strings(row["functions"], "source function served by the business entry"))
+            if (not file.endswith(".go") or file.endswith("_test.go") or not linked or linked - members
+                    or not all(part.isidentifier() for part in symbol.split("."))
+                    or name != symbol and not name.endswith("." + symbol)):
+                raise WorkspaceError(f"Bind {name} to its production Go symbol and functions owned by {task['id']}")
+            if targets.setdefault(name, (file, symbol)) != (file, symbol):
+                raise WorkspaceError(f"Use a unique package-qualified identity for business entry {name}")
+            if "source_file" in row or names and name not in names:
+                # The performance scope may sample only part of the public API.
+                # An additional public entry must already exist on the baseline.
+                from plan9_resources import go_declaration
+                original = relative_file(row.get("source_file", file))
+                if (not original.endswith(".go") or original.endswith("_test.go")
+                        or PurePosixPath(original).parent != PurePosixPath(file).parent
+                        or not symbol.split(".")[-1][0].isupper()):
+                    raise WorkspaceError(f"Identify {name} through a frozen workload or its original public Go declaration")
+                if (original, symbol) not in checked_sources:
+                    code = workspace.git_bytes("cat-file", "blob", f"{base}:{original}").decode()
+                    try:
+                        go_declaration(code, symbol)
+                    except WorkspaceError:
+                        go_declaration(code, symbol, external=True)
+                    checked_sources.add((original, symbol))
+            covered.update(linked)
+        if "business_entries" in task and (covered != members or
+                len({row["entry"] for row in task["business_entries"]}) != len(task["business_entries"])):
+            raise WorkspaceError(f"Bind every source function of {task['id']} and list each entry once per task")
+        if members and not covered:
+            missing.append(task)
+        reviews = task.get("function_semantics", {})
+        if not isinstance(reviews, dict) or reviews.keys() - members:
+            raise WorkspaceError("Bind each pre-generation semantic review to its owning task and function")
+        if reviews:
+            from plan9_resources import read_semantics
+            for member, reference in reviews.items():
+                check_artifact(workspace, reference)
+                source = functions[member]
+                read_semantics(workspace, reference, {**source, "live_sha256": source["base_sha256"]})
+    if not managed or not missing:
+        return []
+    # Old input with a single workload can still generate from its frozen entry.
+    # Until its exact Go location is supplied, it cannot complete Stage 4.
+    if len(names) != 1 or len(missing) != 1 or targets:
+        raise WorkspaceError("Plan the ordinary Plan 9 functions under tasks[].business_entries before generation")
+    return [{"task_id": missing[0]["id"], "functions": missing[0]["functions"], "entry": next(iter(names)),
+             "next_action": "bind_business_entry_file_and_symbol"}]
+
+
 def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     schema = spec.get("schema_version")
     if schema != 2 and (schema != 1 or not allow_legacy):
@@ -477,6 +538,9 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     if "sve_execution_version" in spec and (schema != 2 or type(spec["sve_execution_version"]) is not int
                                             or spec["sve_execution_version"] != 1):
         raise WorkspaceError("Expected SVE execution version 1 for a routed task plan")
+    if "business_entry_version" in spec and (schema != 2 or type(spec["business_entry_version"]) is not int
+                                             or spec["business_entry_version"] != 1):
+        raise WorkspaceError("Expected business entry version 1 for a routed task plan")
     base = workspace.commit(spec["base_commit"])
     handoff = read_json(check_artifact(workspace, spec["handoff"]))
     if handoff.get("schema_version") != 1:
@@ -657,14 +721,18 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
             if dependency["kind"] == "together":
                 prerequisites[producer].add(consumer)
 
+    entry_reviews = business_entry_reviews(workspace, tasks, functions, performance_scope,
+                                          spec.get("business_entry_version"), base)
     batches = task_batches(prerequisites, serial)
     inputs = {key: spec[key] for key in ("schema_version", "base_commit", "handoff", "scan", "build_context", "tasks")}
     inputs.update({key: spec[key] for key in ("revision", "parent_plan", "full_assembly",
                                              "regional_review_version", "sve_execution_version", "first_entry_version",
-                                             "loop_candidate_version",
+                                             "loop_candidate_version", "business_entry_version",
                                              "text_scope_policy", "performance_scope", "baseline") if key in spec})
     inputs.update({"excluded": list(exclusions.values()), "dependency_reviews": list(reviews.values()),
                    "scope_review": spec.get("scope_review")})
+    if entry_reviews:
+        inputs["business_entry_review"] = entry_reviews
     # Older immutable plans rebuild against handoffs predating call metadata.
     calls = call_metadata(functions, reviewed_dependencies) if "recursion_groups" in handoff else {}
     return {**inputs, "base_tree": workspace.commit_tree(base), "build_context": context, "cfg": handoff.get("cfg"),
@@ -729,6 +797,14 @@ def check_full_assembly_revision(previous, current):
 def check_performance_revision(previous, current):
     if "performance_scope" in previous and current.get("performance_scope") != previous["performance_scope"]:
         raise WorkspaceError("Retain the confirmed performance scope across task plan revisions")
+    if previous.get("business_entry_version") and not current.get("business_entry_version"):
+        raise WorkspaceError("Retain business entry planning across task plan revisions")
+    scheduled = {name for task in current["tasks"] for name in task["functions"]}
+    def bindings(plan):
+        return {(row["entry"], name) for task in plan["tasks"] for row in task.get("business_entries", [])
+                for name in row["functions"] if name in scheduled}
+    if bindings(previous) - bindings(current):
+        raise WorkspaceError("Retain previously planned business entries for scheduled functions")
 
 
 def check_sve_revision(previous, current, workspace=None):
@@ -835,6 +911,9 @@ def _seal_active_plan(workspace, spec, output=None, *, require_performance=False
         data = {"full_assembly": full_assembly, **spec, "revision": revision, "parent_plan": active,
                 "regional_review_version": 1, "sve_execution_version": 1,
                 "first_entry_version": 1, "loop_candidate_version": 1, "text_scope_policy": "all_reachable"}
+        if ((previous or {}).get("business_entry_version") or require_performance and not retry
+                or any("business_entries" in task for task in spec.get("tasks", []))):
+            data["business_entry_version"] = 1
         if retry:
             data.update(revision=previous["revision"], parent_plan=previous["parent_plan"])
             if ((output is None or workspace.relative(output) == active["path"])
@@ -910,7 +989,8 @@ def task_contract(workspace, plan, task_id):
             "requires": required,
             "dependencies": links,
         }
-        contracts[key].update({field: tasks[key][field] for field in ("word_scope", "word_scopes") if field in tasks[key]})
+        contracts[key].update({field: tasks[key][field] for field in (
+            "word_scope", "word_scopes", "business_entries", "function_semantics") if field in tasks[key]})
         if plan.get("loop_candidate_version"):
             loops = {name: functions[name]["loop_candidates"] for name in members if functions[name].get("loop_candidates")}
             if loops:

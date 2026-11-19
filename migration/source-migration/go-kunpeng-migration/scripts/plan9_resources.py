@@ -400,7 +400,7 @@ def inspect_loop_templates(loops, current, catalog, features, go_version):
 
 def semantic_sve_regions(current, match, observed):
     """Register confirmed whole kernels and local directions, including template-free regions."""
-    from plan9_tasks import declared_source_region
+    from plan9_tasks import declared_source_region, strings
 
     matches = {item["region_id"]: item for item in (match or {}).get("regions", [])}
     instructions = set(map(int, observed["instructions"]))
@@ -422,6 +422,8 @@ def semantic_sve_regions(current, match, observed):
             status, evidence = "pending", "Review the catalog hit against the pinned source contract"
         item = declared_source_region({"function_id": observed["id"], "region_id": "whole-function-" + template_id,
                                       "source_lines": sorted(instructions), "evidence": evidence}, observed["id"], instructions)
+        if status == "matched" and "covered_regions" in review:
+            item["covered_regions"] = strings(review["covered_regions"], "region covered by the whole template")
         found.append({**item, "template_id": template_id, "scope": "whole_function", "contract_status": status,
                       "semantics": observed.get("semantics"), "generation_route": "instantiate",
                       "next_action": "instantiate" if status == "matched" else "review_template_contract"})
@@ -664,6 +666,8 @@ def inspect(workspace, spec_path, output, *, execute_sve=True):
         live, context = inspect_inputs(workspace, spec, task_plan, source, item, cfg_ref)
         observed, reused, static_reused = collect_function(workspace, source, live, context, graph, cfg_data,
                                                           item, catalog, previous.get(source["id"]))
+        if task.get("business_entries"):
+            observed["business_entries"] = [entry for entry in task["business_entries"] if item["id"] in entry["functions"]]
         directions = list(detected_cfg_regions(observed))
         references = ([cfg_ref] if directions else []) + (
             [observed["semantics"]] if observed["semantics"] and observed["sve_regions"] else [])
@@ -1505,23 +1509,115 @@ def verify_used_resources(workspace, plan, plan_ref, use, result, manifest, *, v
     verify_implementation_evidence(workspace, plan, use, result)
 
 
-def verify_loop_generation(workspace, attempt, archive, plan):
-    """The measured entry must execute the loop built from the scheduled model/template output."""
-    from plan9_first_entry import assembly_body, named_assembly_body
-
+def verify_scheduled_generation(workspace, attempt, archive):
     provisional = read_json(verify_ref(workspace, attempt["manifest"]))
     formal = read_json(verify_ref(workspace, archive["generator"]["manifest"]))
     source_identity = "template_sha256" if archive["mode"] == "instantiate" else "composition_sha256"
     if not formal.get(source_identity) or formal[source_identity] != provisional.get(source_identity):
-        raise WorkspaceError("Replay the generated complete-loop recipe from this scheduled attempt")
-    target = plan["first_entry"]["implementation"]
-    artifacts = [record for name, record in archive["generator"]["outputs"].items() if name.endswith("_arm64.s")]
+        raise WorkspaceError("Replay the template or composition generated for this scheduled region")
+
+
+def generated_body(workspace, archive, plan):
+    from plan9_first_entry import named_assembly_body
+
+    manifest = read_json(verify_ref(workspace, archive["generator"]["manifest"]))
+    artifacts = [(name, record) for name, record in archive["generator"]["outputs"].items() if name.endswith("_arm64.s")]
     if len(artifacts) != 1:
-        raise WorkspaceError("Identify the generated ARM64 assembly for the measured complete loop")
-    code = verify_ref(workspace, artifacts[0]).read_text()
-    expected = named_assembly_body(code, "·" + plan["generation"]["function"])
-    if assembly_body(workspace, archive["result_tree"], target) != expected:
+        raise WorkspaceError("Identify the archived generator's ARM64 assembly output")
+    name, artifact = artifacts[0]
+    if artifact["sha256"] != manifest["outputs"].get(name):
+        raise WorkspaceError("The archived assembly differs from its generator manifest")
+    code = verify_ref(workspace, artifact).read_text()
+    symbols = TEXT.findall(code)
+    # A guarded region generator names the Go dispatcher and its assembly kernel separately.
+    symbol = symbols[0] if len(symbols) == 1 else "·" + plan["generation"]["function"]
+    return named_assembly_body(code, symbol)
+
+
+def verify_loop_generation(workspace, attempt, archive, plan):
+    """The measured entry must execute the loop built from the scheduled model/template output."""
+    from plan9_first_entry import assembly_body
+
+    verify_scheduled_generation(workspace, attempt, archive)
+    if assembly_body(workspace, archive["result_tree"], plan["first_entry"]["implementation"]) != generated_body(
+            workspace, archive, plan):
         raise WorkspaceError("The integrated complete-loop kernel differs from the generated assembly")
+
+
+def reachable_arm64_lines(body):
+    """Follow fall-throughs and explicit local branches when locating an integrated fragment."""
+    labels, opcodes = {}, {}
+    for i, line in enumerate(body):
+        match = re.match(r"^([.\w]+):(?:\s*(.*))?$", line)
+        if match:
+            labels[match[1]] = i
+            line = match[2] or ""
+        fields = line.split(None, 1)
+        opcodes[i] = (fields[0] if fields else "", fields[1] if len(fields) > 1 else "")
+    jumps = {"B", "BR", "JMP", "BEQ", "BNE", "BCS", "BCC", "BHS", "BLO", "BMI", "BPL", "BVS", "BVC",
+             "BHI", "BLS", "BGE", "BLT", "BGT", "BLE", "CBZ", "CBZW", "CBNZ", "CBNZW", "TBZ", "TBNZ"}
+    seen, work = set(), [1]
+    while work:
+        i = work.pop()
+        if i in seen or i >= len(body):
+            continue
+        seen.add(i)
+        op, args = opcodes[i]
+        target = args.rsplit(",", 1)[-1].strip()
+        if op in jumps and target in labels:
+            work.append(labels[target])
+        if op not in {"B", "BR", "JMP", "RET", "RETAA", "RETAB", "ERET", "UNDEF", "HLT", "BRK"}:
+            work.append(i + 1)
+    return seen
+
+
+def verify_regional_generation(workspace, attempt, archive, plan, use):
+    """Check the scheduled kernel in the named implementation exercised by the real Go entry."""
+    from plan9_blocks import assembly_fragment
+    from plan9_first_entry import same_target, assembly_body
+
+    verify_scheduled_generation(workspace, attempt, archive)
+    expected = generated_body(workspace, archive, plan)
+    tree, target = archive["result_tree"], plan["first_entry"]["implementation"]
+    body = assembly_body(workspace, tree, target)
+    if body == expected:
+        return
+    live = reachable_arm64_lines(body)
+    canonical = assembly_fragment("\n".join(body)).splitlines()
+    generated = assembly_fragment("\n".join(expected)).splitlines()
+    if (len(generated) > 1 and canonical[0] == generated[0] and any(
+            canonical[i:i + len(generated) - 1] == generated[1:] for i in live)):
+        return
+
+    region = plan["regional_sve"]
+    placements = [item for key in ("uses", "model_gaps", "retained") for item in use.get(key, [])
+                  if item["function_id"] == region["function_id"] and item.get("target")]
+    # A direct Go declaration can branch to the original kernel under another local symbol.
+    transfer = re.compile(r"(?:BL|CALL|B|JMP)\s+·([^\s()]+)\(SB\)")
+    calls = {asm_symbol_name(match[1]) for i in live if (match := transfer.fullmatch(body[i]))}
+    for item in placements:
+        child = item["target"]
+        if (child["file"].endswith(".s") and Path(child["file"]).parent == Path(target["file"]).parent
+                and asm_symbol_name(child["symbol"]) in calls and assembly_body(workspace, tree, child) == expected):
+            return
+    # verify_used_resources has already checked the slot's operands and bytes in this exact tree.
+    # Only a template bound to this region can be inlined; surrounding model code needs the body proof above.
+    function = next(item for item in plan["functions"] if item["id"] == region["function_id"])
+    selected = {tuple(item["source_lines"]) for item in function["resources"]["blocks"]
+                if item["status"] == "use" and item["id"] == region.get("template_id")
+                and item.get("region_id") == region["region_id"]}
+    slots = [item["target"] for item in placements if item.get("category") == "blocks"
+             and item["id"] == region.get("template_id") and tuple(item["source_lines"]) in selected
+             and same_target(item["target"], target)]
+    if slots and attempt["commands"][0]["name"] == "generate":
+        source = workspace.git_bytes("cat-file", "blob", f"{tree}:{target['file']}").decode()
+        start, lines = symbol_text(source, target["symbol"])
+        numbers = [i for i, line in enumerate(lines, start) if line.split("//", 1)[0].strip()]
+        for slot in slots:
+            indices = [i for i, number in enumerate(numbers) if slot["first_line"] <= number <= slot["last_line"]]
+            if indices and indices[0] in live:
+                return
+    raise WorkspaceError("The exercised assembly must contain the generated regional kernel or its verified reachable template slot")
 
 
 def verify_implementation_evidence(workspace, plan, use, result):
@@ -2005,6 +2101,25 @@ def render_summary(report):
     lines = ["## 八、逐函数资源使用与候选历史", ""]
     if report.get("completion") == "partial":
         lines.extend(["本轮迁移仍有验证或交付缺口。以下列出拟交付范围和候选核对结果，实际交付状态见验证记录。", ""])
+    if report.get("stage4_entries"):
+        lines.extend(["### 阶段 4 业务入口与区域生成记录", ""])
+        for row in report["stage4_entries"]:
+            entry = row["business_entry"]
+            lines.append(f"- `{entry['entry']}`（`{entry['file']}` 的 `{entry['symbol']}`） · "
+                         f"`{row['function_id']}` · {row.get('region_id') or '函数'}")
+            for candidate in row["verified_candidates"]:
+                lines.append(f"  - 阶段 4 首例 · {candidate['candidate_id']} / {candidate['revision']} · "
+                             f"结果树 `{candidate['result_tree']}` · `{candidate['first_entry_receipt']['path']}`")
+            if row.get("attempt"):
+                lines.append(f"  - 区域生成回执 `{row['attempt']['path']}`")
+            if row.get("satisfied_regions"):
+                lines.append("  - 同一模板覆盖的区域 · " + "、".join(row["satisfied_regions"]))
+            if row.get("model_request"):
+                lines.append(f"  - 模型补写请求 `{row['model_request']['path']}` · SHA-256 `{row['model_request']['sha256']}`")
+            if row.get("sve_guidance"):
+                ids = "、".join(item["id"] for item in row["sve_guidance"]["items"])
+                lines.append(f"  - 请求中参考的 SVE 写法 · {ids}")
+        lines.append("")
     if "regional_sve" in report:
         statuses = {"reviewed": "已复查", "review_missing": "待复查", "not_generated": "未生成",
                     "generation_failed": "生成失败", "unmeasured": "未测量", "unverified": "待接入或验证",
@@ -2015,6 +2130,8 @@ def render_summary(report):
             location = f"`{item['function_id']}`"
             if item.get("region_id"):
                 location += f" · 区域 `{item['region_id']}`"
+            if item.get("entry"):
+                location += f" · 入口 `{item['entry']}`"
             if item.get("candidate_id"):
                 location += f" · {item['candidate_id']} / {item['revision']}"
             evidence = f" · `{item['evidence']['path']}`" if item.get("evidence") else ""

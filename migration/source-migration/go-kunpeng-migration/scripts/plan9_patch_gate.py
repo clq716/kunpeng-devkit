@@ -290,6 +290,9 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
 
         if stage_four is not None:
             check_delivery_context(workspace, stage_four["jobs"], resource_report)
+            entries = [row for row in stage_four["jobs"] if row.get("business_entry")]
+            if entries:
+                resource_report["stage4_entries"] = entries
         regional = {candidate_key(row): row for row in resource_report["candidates"]
                     if row["status"] == "selected" and row.get("regional_sve")}
         for check in proposal["required_checks"]:

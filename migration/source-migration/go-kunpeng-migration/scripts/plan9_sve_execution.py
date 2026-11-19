@@ -20,6 +20,59 @@ from plan9_workspace import WorkspaceError, read_json, ref, sha256_file, verify_
 
 SCRIPTS = Path(__file__).resolve().parent
 PROGRESS_INTERVAL_SECONDS = 300
+SVE_IDIOMS = "references/plan9-sve-idioms.md"
+
+
+def generation_route(region):
+    if region.get("scope") == "whole_function" or region.get("generation_route") == "instantiate":
+        return "instantiate"
+    return "candidate" if region.get("generation_route") == "candidate" else "compose"
+
+
+def selected_guidance(ws, observed, region):
+    """Retrieve conditional advice using only this region, its children and their pinned instructions."""
+    lines = set(region.get("source_lines", []))
+    children = region.get("children", [])
+    region_ids = {region["region_id"], *(item["region_id"] for item in children)}
+    terms = [region.get(key) for key in ("region_id", "evidence", "family", "pattern")]
+    if children:
+        for item in opportunities(observed):
+            if item["region_id"] in region_ids and item["region_id"] != region["region_id"]:
+                terms.extend(item.get(key) for key in ("region_id", "evidence", "family", "template_id"))
+    if observed.get("semantics"):
+        reviewed = read_json(verify_ref(ws, observed["semantics"]))
+        terms.extend(item.get("semantic_facts", {}) for item in reviewed.get("regions", [])
+                     if item["id"] in region_ids)
+    terms.extend(text for line, text in observed["instructions"].items() if int(line) in lines)
+    evidence = json.dumps(terms, ensure_ascii=False).lower()
+    selectors = {
+        "first-mismatch": r"prefix|first[- _](?:mismatch|diff)|公共前缀|首差",
+        "find-any-two": r"(?:find|last|scan)[- _]any[- _]?2|(?:first|last)[- _]of[- _]two|两个字节中任一",
+        "overlapping-backreference": r"back[- _]?(?:ref|reference)|overlapping[- _]copy|回引",
+        "widening-product": r"pmuludq|mul-even-u32|widening[- _](?:product|mul)|无符号宽乘",
+        "grouped-permutation": r"v?perm(?:ps|pd)|pshufb|permutation|shuffle|table[- _]lookup|排列|查表",
+        "ordered-float-reduction": r"dot[- _](?:f32|product)|(?:float|fp|f32|f64)[- _].{0,12}reduc|浮点归约|浮点点积",
+    }
+    wanted = {"vector-bounds-tail"} | {key for key, pattern in selectors.items() if re.search(pattern, evidence)}
+    if wanted & {"first-mismatch", "find-any-two", "overlapping-backreference"}:
+        wanted.add("predicate-branch-progress")
+    catalog = (SCRIPTS.parent / SVE_IDIOMS).read_text(encoding="utf-8")
+    items = []
+    for key, paragraph in re.findall(r"(?m)^<!-- sve-guidance: ([\w-]+) -->\n([^\n]+(?:\n(?!\n)[^\n]+)*)", catalog):
+        if key in wanted:
+            items.append({"id": key, "sha256": hashlib.sha256(paragraph.encode()).hexdigest(), "text": paragraph})
+    if len(items) != len(wanted) or {item["id"] for item in items} != wanted:
+        raise WorkspaceError("Missing or duplicated SVE guidance in " + SVE_IDIOMS)
+    return {"source": SVE_IDIOMS, "role": "reference_only", "items": items}
+
+
+def guidance_receipt(guidance):
+    items = []
+    for item in guidance["items"]:
+        if hashlib.sha256(item["text"].encode()).hexdigest() != item["sha256"]:
+            raise WorkspaceError("SVE request guidance differs from its recorded text digest")
+        items.append({"id": item["id"], "sha256": item["sha256"]})
+    return {"source": guidance["source"], "role": guidance["role"], "items": items}
 
 
 def digest(value):
@@ -122,7 +175,7 @@ def loop_model_context(ws, observed, region, parent_tree, source):
             "target_features": observed["context"]["features"], "go_version": observed["context"]["go_version"]}
 
 
-def model_recipe(ws, directory, observed, region, steps, symbol, package, parent_tree, previous=None):
+def model_recipe(ws, directory, observed, region, record, symbol, package, parent_tree, guidance):
     # The child returns source text only. The parent owns every file and invokes
     # the locked assembler. An isolated cwd also avoids loading the migration skill recursively.
     evidence = region.get("evidence", [])
@@ -131,7 +184,9 @@ def model_recipe(ws, directory, observed, region, steps, symbol, package, parent
     instructions = observed["instructions"]
     excerpt = {line: text for line, text in instructions.items() if not lines or int(line) in lines}
     context = {"function_id": observed["id"], "region": region, "instructions": excerpt,
-               "symbol": symbol, "package": package}
+               "symbol": symbol, "package": package, "business_entries": record["business_entries"]}
+    if guidance:
+        context["sve_guidance"] = guidance
     if observed.get("semantics"):
         context["semantics"] = read_json(verify_ref(ws, observed["semantics"]))
     source = ws.git_bytes("cat-file", "blob", f"{parent_tree}:{observed['file']}")
@@ -146,6 +201,7 @@ def model_recipe(ws, directory, observed, region, steps, symbol, package, parent
     if loop_scope:
         context.pop("instructions")  # The complete pinned TEXT carries each instruction once.
         context.update(loop_model_context(ws, observed, region, parent_tree, source))
+    previous = record.get("previous_attempt")
     if previous:
         failure = read_attempt(ws, previous)
         last = failure["commands"][-1]
@@ -170,7 +226,10 @@ def model_recipe(ws, directory, observed, region, steps, symbol, package, parent
             "Produce the smallest callable bounded Go ARM64 assembly kernel for this specific source region. ")
     if vector:
         task += ("Use SVE lanes on the identified data. For each actual SVE instruction emit a separate "
-                 "// SVE: <GNU AArch64 instruction> line. Keep ordinary branches in Go Plan 9 syntax. ")
+                 "// SVE: <GNU AArch64 instruction> line. Keep ordinary branches in Go Plan 9 syntax. "
+                 "Apply the supplied sve_guidance only where the pinned region and its caller satisfy its "
+                 "conditions. Honor the source bounds and continuation state at the planned business entries. "
+                 "Consulting guidance does not count as generating a template or mapping. ")
     else:
         task += "Use scalar ARM64 for this alternative. "
     if loop_scope:
@@ -188,6 +247,7 @@ The caller will validate the host contract and dispatch before integration.
 """ + json.dumps(context, ensure_ascii=False)
     prompt_path = directory / "request.txt"
     prompt_path.write_text(prompt, encoding="utf-8")
+    record["model_request"] = ref(ws, prompt_path)
     binary = os.environ.get("PLAN9_SVE_OPENCODE") or shutil.which("opencode")
     if not binary:
         installed = Path.home() / ".opencode/bin/opencode"
@@ -212,7 +272,7 @@ The caller will validate the host contract and dispatch before integration.
     if model := os.environ.get("PLAN9_SVE_MODEL"):
         argv += ["--model", model]
     argv += ["--file", str(prompt_path), "Return the two source strings requested in the attachment."]
-    raw = command(ws, directory, "model", argv, steps, env=env, stdin=b"")
+    raw = command(ws, directory, "model", argv, record["commands"], env=env, stdin=b"")
     chunks = []
     for line in raw.read_text(errors="replace").splitlines():
         if not line.lstrip().startswith("{"):
@@ -280,6 +340,20 @@ def read_attempt(ws, reference):
         raise WorkspaceError("SVE attempt needs actual command logs")
     if [step.get("name") for step in steps] not in (["generate"], ["model"], ["model", "generate"]):
         raise WorkspaceError("SVE capture requires a generator or a source-producing model command")
+    if identity.get("model_request_schema") == 1:
+        if not isinstance(record.get("model_request"), dict):
+            raise WorkspaceError("Missing archived request for the source-producing model command")
+        request = verify_ref(ws, record["model_request"])
+        model = steps[0]
+        if (request != path.parent / "request.txt" or model["name"] != "model" or
+                model.get("argv", [])[-3:-1] != ["--file", str(request)]):
+            raise WorkspaceError("Model command and archived request do not belong to this attempt")
+        context = json.loads(request.read_text(encoding="utf-8").rsplit("\n", 1)[-1])
+        guidance = context.get("sve_guidance")
+        if (context.get("function_id") != identity["function_id"] or context.get("region") != spec["region"]
+                or context.get("business_entries") != identity["business_entries"]
+                or (guidance_receipt(guidance) if guidance is not None else None) != identity.get("sve_guidance")):
+            raise WorkspaceError("Archived model request differs from the scheduled region, entries or SVE guidance")
     for step in steps:
         argv = step.get("argv", [])
         prefix = 2 if argv[1:2] == ["--standalone"] else 1
@@ -347,7 +421,7 @@ def word_scope(ws, plan, inspection, source, region, restriction):
     return None
 
 
-def generate(ws, directory, inspection, observed, region, record):
+def generate(ws, directory, inspection, observed, region, record, guidance):
     version = inspection["go_version"]
     symbol = "plan9Sve" + digest([observed["id"], region["region_id"]])[:12]
     cwd = Path(inspection["toolchain"]["build_cwd"])
@@ -371,9 +445,10 @@ def generate(ws, directory, inspection, observed, region, record):
         common.extend(["--feature", feature])
     for flag in inspection["toolchain"]["asmflags"]:
         common.append("--asmflag=" + flag)
-    if region.get("scope") == "whole_function" or region.get("generation_route") == "instantiate":
+    route = generation_route(region)
+    if route == "instantiate":
         argv = [SCRIPTS / "plan9_templates.py", "instantiate", region["template_id"]]
-    elif region.get("generation_route") == "candidate":
+    elif route == "candidate":
         cfg = verify_ref(ws, observed["context"]["cfg"])
         argv = [SCRIPTS / "plan9_blocks.py", "candidate", "--cfg", cfg,
                 "--source-function", observed["id"], "--region", region["region_id"],
@@ -384,8 +459,8 @@ def generate(ws, directory, inspection, observed, region, record):
         else:
             argv.extend(["--auto-region", "--project-root", ws.repo])
     else:
-        recipe = model_recipe(ws, directory, observed, region, record["commands"], symbol, package,
-                              inspection["parent_tree"], record.get("previous_attempt"))
+        recipe = model_recipe(ws, directory, observed, region, record, symbol, package,
+                              inspection["parent_tree"], guidance)
         argv = [SCRIPTS / "plan9_blocks.py", "compose", "--recipe", recipe]
     command(ws, directory, "generate", [sys.executable, "-B", *argv, *common], record["commands"])
     manifest_path, = (directory / "kernel").glob("*_plan9_manifest.json")
@@ -405,6 +480,15 @@ def job(ws, active, plan, inspection_ref, inspection, observed, region, *, execu
                 "semantics": observed.get("semantics"), "region_digest": digest(region),
                 "word_constraint": restriction, "word_scope": word_scope(ws, plan, inspection, observed, region, restriction),
                 "runner": sha256_file(__file__)}
+    guidance = None
+    if generation_route(region) == "compose":
+        from plan9_first_entry import planned_entries
+
+        identity.update(model_request_schema=1,
+                        business_entries=planned_entries(plan, inspection["task_id"], observed["id"]))
+        if identity["isa"] == "sve":
+            guidance = selected_guidance(ws, observed, region)
+            identity["sve_guidance"] = guidance_receipt(guidance)
     group = root_directory(ws, active) / "jobs" / digest(identity)
 
     def existing():
@@ -415,8 +499,9 @@ def job(ws, active, plan, inspection_ref, inspection, observed, region, *, execu
         record = read_attempt(ws, reference)
         if any(record[k] != value for k, value in identity.items()):
             raise WorkspaceError("SVE attempt belongs to another source or plan")
-        return {k: record[k] for k in ("task_id", "function_id", "region_id", "template_id", "status",
-                "outputs", "inspection", "scope", "isa")} | {"receipt": reference}
+        fields = ("task_id", "function_id", "region_id", "template_id", "status", "outputs", "inspection",
+                  "scope", "isa", "model_request", "sve_guidance")
+        return {k: record[k] for k in fields if k in record} | {"receipt": reference}
 
     if not execute:
         prior = existing()
@@ -436,7 +521,7 @@ def job(ws, active, plan, inspection_ref, inspection, observed, region, *, execu
         if prior and prior["status"] == "generation_failed":
             record["previous_attempt"] = prior["receipt"]
         try:
-            generate(ws, directory, inspection, observed, region, record)
+            generate(ws, directory, inspection, observed, region, record, guidance)
             record["status"] = "generated"
         except (OSError, ValueError, KeyError, TypeError, StopIteration, Plan9Error) as exc:
             # Pre-command configuration errors aren't generator attempts.
@@ -490,6 +575,7 @@ def inspect_missing(ws, active, plan, task_id, sources, root, previous):
     version = match[1]
     directory = Path(tempfile.mkdtemp(prefix="inspect-", dir=root))
     queries = []
+    task = next(item for item in plan["tasks"] if item["id"] == task_id)
     for source in sources:
         terms = [source["symbol"], *(item["evidence"] for item in source.get("sve_regions", []))]
         query = {"id": source["id"], "query": " ".join(terms), "region_queries": terms,
@@ -499,6 +585,8 @@ def inspect_missing(ws, active, plan, task_id, sources, root, previous):
             query.update({k: prior["context"][k] for k in ("query", "region_queries", "signature", "abi")})
             if prior.get("semantics"):
                 query["semantics"] = prior["semantics"]
+        elif source["id"] in task.get("function_semantics", {}):
+            query["semantics"] = task["function_semantics"][source["id"]]
         queries.append(query)
     spec = {"schema_version": 1, "task_plan": active, "task_id": task_id, "parent_tree": plan["base_tree"],
             "go_version": version, "build_cwd": str(Path(sources[0]["file"]).parent), "functions": queries}
@@ -595,7 +683,10 @@ def process(ws, active, plan, *, execute, retry=False, fill_missing=True):
     for key in sorted(queued):
         _, reference, inspection, source, region = queued[key]
         try:
-            jobs.append(job(ws, active, plan, reference, inspection, source, region, execute=execute, retry=retry))
+            result = job(ws, active, plan, reference, inspection, source, region, execute=execute, retry=retry)
+            if region.get("satisfied_regions"):
+                result["satisfied_regions"] = sorted(region["satisfied_regions"])
+            jobs.append(result)
         except (OSError, ValueError, TypeError, KeyError, Plan9Error) as exc:
             diagnostic(inspection["task_id"], exc, function_id=key[0], region_id=key[1])
     failed = errors or any(item["status"] != "generated" for item in jobs)

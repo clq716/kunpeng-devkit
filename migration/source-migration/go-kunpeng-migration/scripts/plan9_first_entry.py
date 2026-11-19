@@ -12,6 +12,8 @@ from plan9_verify import (add_overlays, arm64_binary, ensure_tree, local_path, n
                           relative_path, run_command, test_results, verify_go_environment)
 from plan9_workspace import WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
 
+PROFILE_ARGS = ("-traces", "-unit=nanoseconds", "candidate.test", "activation.pprof")
+
 
 def contract(spec, plan):
     value = spec.get("first_entry")
@@ -49,6 +51,12 @@ def contract(spec, plan):
 def require_current(spec):
     if not any(key in spec for key in ("first_entry", "promotion_from")):
         raise WorkspaceError("Replan this legacy candidate with a v15 first-entry trial before new generation or recording")
+
+
+def planned_entries(task_plan, task_id, function):
+    task = next(task for task in task_plan["tasks"] if task["id"] == task_id)
+    return [{key: entry[key] for key in ("entry", "file", "symbol")}
+            for entry in task.get("business_entries", []) if function in entry["functions"]]
 
 
 def configure(ws, task_plan, plan, spec, *, historical=False):
@@ -89,7 +97,11 @@ def configure(ws, task_plan, plan, spec, *, historical=False):
         raise WorkspaceError("Before batch generation, pass the first real entry for one source and supply promotion_from")
     first = contract(spec, plan)
     region = spec.get("regional_sve")
-    if first.get("kind") == "assembly_declaration" and region and task_plan.get("performance_scope"):
+    entries = planned_entries(task_plan, plan["task_id"], plan["functions"][0]["id"])
+    if entries and not any(entry["file"] == first["file"] and entry["symbol"] == first["symbol"]
+                           and (not region or region.get("entry") == entry["entry"]) for entry in entries):
+        raise WorkspaceError("Exercise the production file and symbol bound to this function's planned business entry")
+    if not entries and first.get("kind") == "assembly_declaration" and region and task_plan.get("performance_scope"):
         workloads = read_json(verify_ref(ws, task_plan["performance_scope"]))["workloads"]
         entries = {row[key] for row in workloads for key in ("entry", "default_entry") if key in row}
         if region["entry"] not in entries or region["entry"].split(".")[-1] != first["symbol"]:
@@ -193,15 +205,81 @@ def observed(log, entry):
     return results[0]
 
 
-def checked_coverage(path, package, entry, span):
+def direct_call_sites(ws, tree, entry):
+    """Recognize a pure synchronous forwarder. Use a runtime stack for general Go dispatch."""
+    from plan9_resources import GO_COMMENTS_AND_LITERALS, asm_symbol_name, go_declaration
+
+    target = entry["implementation"]
+    if Path(target["file"]).parent != Path(entry["file"]).parent or entry.get("kind") == "assembly_declaration":
+        return []
+    source = ws.git_bytes("cat-file", "blob", f"{tree}:{entry['file']}").decode()
+    start, lines = go_declaration(source, entry["symbol"])
+    original = "\n".join(lines)
+    masked = GO_COMMENTS_AND_LITERALS.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), original)
+    core = re.escape(asm_symbol_name(target["symbol"]))
+    header, _, body = masked.partition("{")
+    # Plain arguments cannot short-circuit, panic while evaluating an expression, or introduce a closure.
+    # A parameter/result named like the kernel would shadow its actual declaration.
+    if re.search(r"\b" + core + r"\b", header):
+        return []
+    call = re.fullmatch(r"\s*(?:return\s+)?(" + core + r")\s*\(\s*(?:\w+(?:\s*,\s*\w+)*\s*,?\s*)?\)"
+                        r"\s*;?\s*}\s*", body)
+    if not call:
+        return []
+    offset = len(header) + 1 + call.start(1)
+    line = start + original.count("\n", 0, offset)
+    column = len(original[original.rfind("\n", 0, offset) + 1:offset].encode()) + 1
+    return [(line, column)]
+
+
+def sampled_entry(traces, package, asm_package, entry):
+    """Read same-sample leaf-to-root frames from the locked Go tool's pprof -traces output."""
+    from plan9_resources import asm_symbol_name
+
+    target = asm_package + "." + asm_symbol_name(entry["implementation"]["symbol"])
+    public = package + "." + entry["symbol"]
+    test = re.compile(re.escape(package) + r"(?:_test)?\." + re.escape(entry["test"].split("/")[0]) + r"(?:\.|$)")
+    worker_label = re.compile(r"(?m)^plan9\.test:[ \t]+" + re.escape(entry["test"]) + r"$")
+    rendered = traces.read_text(encoding="utf-8")
+    if not re.search(r"(?m)^Type: cpu$", rendered):
+        raise WorkspaceError("Expected CPU samples from the scheduled first-entry binary")
+    for sample in re.split(r"(?m)^-+\+-+\s*$", rendered)[1:]:
+        # Each positive CPU sample has its own cost line. Labels may appear above that line.
+        row = re.search(r"(?m)^\s*[1-9]\d*ns\s+([^\n]+)$", sample)
+        if not row:
+            continue
+        frames = [row[1].strip(), *map(str.strip, sample[row.end():].splitlines())]
+        frames = [re.sub(r"\.abi(?:internal|\d+)$", "", f.removesuffix(" (inline)"), flags=re.I)
+                  for f in frames if f]
+        frames = [re.sub(r"\.\(\*?([^().]+)\)\.", r".\1.", f) for f in frames]
+        if target not in frames:
+            continue
+        callers = frames[frames.index(target):]
+        if public != target:
+            callers = callers[1:]
+        if public in callers:
+            parents = callers[callers.index(public) + 1:]
+            if any(test.match(frame) for frame in parents) or worker_label.search(sample[:row.start()]):
+                return
+    raise WorkspaceError("No CPU sample ties the scheduled assembly to the business entry in its named differential. "
+                         "Exercise that entry repeatedly with representative inputs in the external test, then retry")
+
+
+def checked_coverage(path, package, entry, span, call_sites=()):
     filename = Path(entry["file"]).name
     prefix = package + "/" + filename + ":"
+    covered = []
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.startswith(prefix):
-            match = re.fullmatch(r"(\d+)\.\d+,(\d+)\.\d+\s+\d+\s+(\d+)", line[len(prefix):])
-            if match and span[0] <= int(match[1]) <= int(match[2]) <= span[1] and int(match[3]) > 0:
-                return
-    raise WorkspaceError("The named differential never executed the planned production Go entry")
+            match = re.fullmatch(r"(\d+)\.(\d+),(\d+)\.(\d+)\s+\d+\s+(\d+)", line[len(prefix):])
+            if match:
+                first_line, first_col, last_line, last_col, count = map(int, match.groups())
+                if span[0] <= first_line <= last_line <= span[1] and count:
+                    covered.append(((first_line, first_col), (last_line, last_col)))
+    if not covered:
+        raise WorkspaceError("The named differential never executed the planned production Go entry")
+    if call_sites and not any(first <= site < last for site in call_sites for first, last in covered):
+        raise WorkspaceError("The named differential did not cover the entry's direct call to the assembly candidate")
 
 
 def same_target(first, second):
@@ -267,6 +345,14 @@ def check_archive_toolchain(identity, archived):
         raise WorkspaceError("First-entry differential and candidate build conditions differ")
 
 
+def activation_method(ws, plan, tree, entry):
+    if plan.get("task_plan"):
+        task_plan = read_json(verify_ref(ws, plan["task_plan"]))
+        if any(task["id"] == plan["task_id"] and task.get("business_entries") for task in task_plan.get("tasks", [])):
+            return "direct_call" if direct_call_sites(ws, tree, entry) else "cpu_profile"
+    return None
+
+
 def validate(ws, plan, plan_ref, evidence, result_tree, archive_toolchain=None):
     if not isinstance(evidence, dict):
         raise WorkspaceError("Pass the first real entry before recording this candidate")
@@ -287,6 +373,14 @@ def validate(ws, plan, plan_ref, evidence, result_tree, archive_toolchain=None):
     files = receipt["files"]
     names = {"asmdecl.log", "build.log", "package.log", "candidate.test", "differential.jsonl", "implementation.log", "linked.log"}
     commands = {"asmdecl", "build", "package", "implementation", "linked", "test"}
+    method = activation_method(ws, plan, result_tree, entry)
+    if receipt.get("activation") != method:
+        raise WorkspaceError("The first-entry receipt lacks the scheduled proof of execution")
+    if method == "cpu_profile":
+        if receipt.get("profile_command") != [plan["toolchain"]["path"], "tool", "pprof", *PROFILE_ARGS]:
+            raise WorkspaceError("First-entry CPU stacks must be decoded by the scheduled Go tool")
+        names.update(("activation.pprof", "activation-test.jsonl", "activation-traces.log"))
+        commands.update(("activation-test", "activation-traces"))
     if entry.get("kind") == "assembly_declaration":
         names.add("go-files.log")
         commands.add("go-files")
@@ -300,8 +394,16 @@ def validate(ws, plan, plan_ref, evidence, result_tree, archive_toolchain=None):
                   entry["implementation"])
     if "go-files.log" in files and Path(entry["file"]).name not in (path.parent / "go-files.log").read_text().splitlines():
         raise WorkspaceError("The public Go declaration file was not selected for this ARM64 build")
+    package = (path.parent / "package.log").read_text().strip()
     if "entry.cover" in files:
-        checked_coverage(path.parent / "entry.cover", (path.parent / "package.log").read_text().strip(), entry, span)
+        sites = direct_call_sites(ws, result_tree, entry) if method == "direct_call" else ()
+        checked_coverage(path.parent / "entry.cover", package, entry, span, sites)
+    if method == "cpu_profile":
+        if not (path.parent / "activation.pprof").stat().st_size:
+            raise WorkspaceError("Missing first-entry CPU profile")
+        observed(path.parent / "activation-test.jsonl", entry)
+        sampled_entry(path.parent / "activation-traces.log", package,
+                      (path.parent / "implementation.log").read_text().strip(), entry)
     if observed(path.parent / "differential.jsonl", entry) != receipt["observation"]:
         raise WorkspaceError("First-entry observation differs from the named differential output")
 
@@ -346,6 +448,7 @@ def run_trial(ws, path, plan, tree, span, out, qemu, timeout):
     entry = plan["first_entry"]
     target = entry["implementation"]
     codes = {}
+    method = activation_method(ws, plan, tree, entry)
 
     def execute(label, argv, filename, directory=None):
         code = run_command([str(arg) for arg in argv], directory or cwd, env, out / filename, timeout)
@@ -406,8 +509,12 @@ def run_trial(ws, path, plan, tree, span, out, qemu, timeout):
             executable = Path(qemu).resolve(strict=True)
             runner = [str(executable)]
         args = named_test_args({}, {"tests": [entry["test"]]})
-        execute("test", [go, "tool", "test2json", "-p", ".", *runner, binary, "-test.v", "-test.count=1", *args,
-                         *(["-test.coverprofile=" + str(profile)] if coverage else [])], "differential.jsonl")
+        trial = [go, "tool", "test2json", "-p", ".", *runner, binary, "-test.v", "-test.count=1", *args]
+        execute("test", [*trial, *(["-test.coverprofile=" + str(profile)] if coverage else [])], "differential.jsonl")
+        if method == "cpu_profile":
+            raw = out / "activation.pprof"
+            execute("activation-test", [*trial, "-test.cpuprofile=" + str(raw)], "activation-test.jsonl")
+            execute("activation-traces", [go, "tool", "pprof", *PROFILE_ARGS], "activation-traces.log", out)
         ensure_tree(ws, checkout, tree, installed)
         observation = observed(out / "differential.jsonl", entry)
         if coverage:
@@ -417,6 +524,10 @@ def run_trial(ws, path, plan, tree, span, out, qemu, timeout):
              "observation": observation, "exit_codes": codes, "toolchain": identity,
              "runner": {"path": str(executable), "sha256": sha256_file(executable)} if qemu else {"native": True},
              "files": {p.name: ref(ws, p) for p in out.iterdir()}}
+    if method:
+        value["activation"] = method
+    if method == "cpu_profile":
+        value["profile_command"] = [go, "tool", "pprof", *PROFILE_ARGS]
     path = out / "first-entry.json"
     write_json(path, value)
     evidence = ref(ws, path)

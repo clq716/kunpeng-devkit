@@ -52,10 +52,16 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" handoff \
 | `baseline` | 有 `performance_scope` 时必填。[阶段 4 基线归档](../source-migration-scan/SKILL.md#415-基线采样与归档)返回的引用，关联同一迁移基线和扫描回执。原版不可实测时使用含具体原因的回执。 |
 | `build_context` | `{go, goos, goarches, tags, evidence}`。`go` 为阶段 3 锁定的绝对路径，`evidence` 关联实际 Go/汇编参数 |
 | `tasks` | 每项含 `id`、`functions`、`write_paths`，可填 `depends_on`（前置任务 ID 数组）和 `serial_reason`。公共修改可分配给只含路径的独立任务。路径为项目相对文件，每个文件只有一个编辑者。Go 包装、私有 ABI 声明、分派和状态改动需要一起验证时由同一任务负责。即使同文件独立函数分别设计，写入和合成由同一任务负责 |
+| `tasks[].business_entries` | 按业务调用的 Go 入口组织普通 Plan 9 任务。每项用 `entry` 标识实际入口，`file` 和 `symbol` 指定候选侧生产 Go 文件和函数或方法，`functions` 列出本任务中该入口可调用的源函数 ID。阶段 3 负载以外的公开入口用原版 Go 声明核对，可用 `source_file` 指向同包原版文件。共享内核可服务多个入口。纯公共文件编辑任务可省略。 |
+| `tasks[].function_semantics` | 可按源函数 ID 引用已有语义记录的工作目录路径和 SHA-256。首次自动检索即可核对整函数签名、边界和副作用，并使用已复核的区域匹配。 |
 | `excluded` | 新计划自动使用 `text_scope_policy: "all_reachable"`，排程工具根据交接中的不可达证明产生 `excluded`，输入可省略此字段。完整实现模式沿用同一分母。交接登记了 SVE 的函数和从范围内可调用到的函数都须保留。配置或调用关系变化时重新核对证明并修订计划；旧计划中只有偏好或 `decision_id` 的排除项需重新排程。 |
 | `dependency_reviews` | 按交接依赖 `id` 更新 `kind`、证据或缺失的目标，也可用新 ID 补充依赖。明确确认跨 `TEXT` 的跳转为尾调用时更新 `edge_kind: tail_call`。已知端点继续沿用。无从确定的跨组依赖须安排涉及任务各自串行，仍记未解 |
 | `scope_review` | CFG 缺失、不完整或选入配置变化时，记录按当前源码和有效构建条件核对的范围及留下的缺口 |
 | `parent_plan` | 首版填 `null` 或省略。修订时引用 `check` 返回的当前版本及摘要，以免覆盖其他修订 |
+
+例如，若 `pkg.Add` 在 `add.go` 判断长度和 ISA 后调用两个内核，就在该入口的 `functions` 列出两个源 ID。若另一个业务入口也调用其中一个内核，单列该入口并复用内核的生成回执。核对入口时使用阶段 3 的实际负载名称和源码调用关系；生产文件可指向候选将新增的 ARM64 包装。旧格式输入只有一项明确入口和一个待绑定任务时可继续试生成，`check` 会提示补全文件和符号。
+
+整函数的语义审阅可在 `contract.templates[模板 ID]` 的 `matched` 记录中填 `covered_regions`，列出同一算法和边界已覆盖的局部线索 ID。工具核对源行，将覆盖的局部线索登记在整函数任务的 `satisfied_regions`。有独立代码块模板、完整循环或其已排程子块仍单独生成。已复核且有辅助函数生成支持的区域走 `candidate`。其余缺口由主控按区域专项委托；模型接收的[适用写法与边界](plan9-sve-idioms.md)及请求摘要随回执保存。
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" plan \
