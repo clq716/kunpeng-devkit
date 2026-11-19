@@ -428,8 +428,11 @@ def word_policy(decisions, args, probe):
     attempts = probe.get("attempts", [])
     if (probe.get("status") != "unsupported" or probe.get("control", {}).get("status") != "passed"
             or not probe.get("required_forms") or [item.get("dialect") for item in attempts] != dialects
-            or not all(item.get("status") == "unsupported" and item.get("rejected_forms") for item in attempts)):
-        raise Plan9Error("Automatic SVE WORD requires actual rejection of a required form in each probed dialect",
+            or not all(item.get("status") == "unsupported" and
+                       (item.get("rejected_forms") or item.get("dialect_opcode_rejected") is True
+                        and item.get("dialect_probe", {}).get("exit_code") not in (None, 0))
+                       for item in attempts)):
+        raise Plan9Error("Automatic SVE WORD requires actual rejection of a required form or the dialect opcode probe",
                          "native_probe_inconclusive")
     return restriction or {"policy": "automatic_sve", "target_feature": "sve", "scope": args.scope}
 
@@ -661,7 +664,26 @@ def native_sve_candidate(source_text, item, args, assembly):
                 entry["missing_forms"] = [markers[row] for row in sorted(missing)]
             tested = set(expected) | probe_only
             if not tested:
-                entry["status"] = "incomplete"
+                # A new GNU operand form may lack a Plan 9 translation. Probe a
+                # known ordinary SVE instruction for this dialect, in the same
+                # assembler context. Only an unknown opcode proves its absence.
+                sentinel = "whilelo p0.b, x3, x2"
+                spelling, _, _ = lower_sve(sentinel, dialect)
+                baseline = work / "dialect_arm64.s"
+                baseline_source = f"TEXT ·dialect(SB), 0, $0\n\t{spelling}\n\tRET\n"
+                baseline.write_text(baseline_source, encoding="utf-8")
+                trial = probe_assembly(command, env, cwd, baseline, work / f"base-{dialect}.o")
+                diagnostic = probe_diagnostic(trial, baseline)
+                entry["dialect_probe"] = {"instruction": sentinel, "spelling": spelling,
+                                          "source_sha256": digest(baseline_source), "exit_code": trial.returncode,
+                                          "diagnostic": diagnostic}
+                if trial.returncode:
+                    if (sve_rejection_rows(diagnostic, baseline, {2}) != {2}
+                            or f'unrecognized instruction "{spelling.split()[0]}"' not in diagnostic):
+                        raise Plan9Error("Dialect probe failed: " + diagnostic, "probe_error", probe=probe_record)
+                    entry.update(status="unsupported", dialect_opcode_rejected=True)
+                else:
+                    entry["status"] = "incomplete"
                 continue
             source.write_text(candidate, encoding="utf-8")
             try:
@@ -745,9 +767,14 @@ def final_assembly(source_text, item, args, assembly, encoding):
         with tempfile.TemporaryDirectory(prefix="plan9-assembly-") as temporary:
             source = Path(temporary) / "candidate_arm64.s"
             source.write_text(source_text, encoding="utf-8")
-            result = probe_assembly(command, env, cwd, source, source.with_suffix(".o"))
+            words = {row: int(match[1], 16) for row, line in enumerate(source_text.splitlines(), 1)
+                     if (match := re.match(r"\s*WORD \$0x([\da-fA-F]{8}) // SVE:", line))}
+            result = probe_assembly(command, env, cwd, source, source.with_suffix(".o"), listing=bool(words))
             if result.returncode:
                 raise Plan9Error("Final candidate did not assemble: " + probe_diagnostic(result, source), "probe_error")
+            if words:
+                verify_sve_listing(result.stdout, source, words)
+                encoding["verified_word_rows"] = len(words)
     except Plan9Error as exc:
         if encoding is not None:
             exc.details["probe"] = encoding["probe"]

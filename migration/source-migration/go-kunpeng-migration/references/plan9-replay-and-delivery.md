@@ -61,6 +61,8 @@ python3 "$SKILL/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$CANDIDA
 
 入口会写数据或缺少整函数只读依据时，按[写缓冲与有状态入口](plan9-test-templates.md#绑定待测入口与参考)冻结 `writable_fixture` 和一个具体子用例。参考与候选独立准备可写存储，等该子用例通过存储及结果比较后再推广。
 
+公开 Go 函数以无函数体声明直接链接 ARM64 汇编时，在 `first_entry` 和 `resource_use.entries[].target` 填 `kind: "assembly_declaration"`。在 `regional_sve.entry` 填已确认负载中的真实入口名称。两处 `file` 和 `symbol` 都指实际参与该包 ARM64 构建的生产 Go 声明，例如 `sum_arm64.go` 的 `Sum`。`target` 的行范围和摘要覆盖完整声明。`first_entry.implementation` 填同包实际实现，例如 `sum_arm64.s` 的 `·Sum`。首例检查项目 Go 选择的声明文件、二进制中的同名汇编符号及来源，并在具名差分中核对实际经过该实现的调用次数。测试从公开声明调用两条路径，测量按相同业务入口记录分派和非零向量工作量。公开入口由 Go 函数体实现时沿用前例和 Go 覆盖证据。
+
 成功时将输出的 `first_entry_receipt` 文件引用原样填入这代 `record` 的 spec。工具绑定资源计划及代次、结果树、Go 和汇编器、编译参数、输入、链接的实际实现、具名测试及其原始日志。旧版归档仍可重放或作历史记录。在当前版继续开发或选择旧候选时，先追加新试点计划并取得证据。
 
 在同一份任务计划下，把已经通过的实现接入更多源函数时，以**通过试点的结果树**作为新资源检查的 `parent_tree`，保留试点的输入和测试名。将收据填入新资源计划的 `promotion_from`。同时提供 `promotion_targets`，键为本次覆盖的每个源函数 ID，值为其将接入的汇编 `{"file","symbol"}`。多个入口可以共享同一主体。阶段 4 在冻结推广计划时核对父树、原试点、工具链和输入，归档和选入交付时再逐个核对实际使用位置、共享主体或复制的汇编正文。当实现本身发生改变时，另做一次单源试点。推广同一实现的多个入口共用这份试点数据，进入阶段 5 后按最终树验证交付范围。
@@ -145,7 +147,7 @@ python3 "$SKILL_DIR/scripts/plan9_verify.py" --work-dir "$WORK_DIR" --repo "$PRO
 
 实际生成但未接入宿主、尚缺差分或未测量的候选按原因登记为未完成。局部候选使用 `tested_not_selected` 时，在 `selection.excluded` 的 `evidence` 引用该代的[同入口对照收据](#同入口对照收据)。整函数回退、其他 ISA 的数据和内核直调可用于分析，局部选型需要实际入口取证。
 
-`prepare` 将逐区域处置写入 `resource_usage.regional_sve`，保留实际 `status`。有待处理项时通过 `next_stage` 指向补做阶段，缺少或未完成生成时回阶段 4，缺实测证据时回阶段 5。向量候选对账与 `implementation_coverage` 分别核对。命令同时返回 `completion` 和 `pending_sve`。有待办就按 `next_stage` 在本轮继续执行。`publish` 复查最新登记并拒绝带有 SVE 待办的最终发布。客观阻断时保留提案、实际失败记录和阶段性报告。
+`prepare` 将逐区域处置写入 `resource_usage.regional_sve`，保留实际 `status`。有待处理项时通过 `next_stage` 指向补做阶段，缺少或未完成生成时回阶段 4，缺实测证据时回阶段 5。向量候选对账与 `implementation_coverage` 分别核对。缺少阶段 4 所需的生成、检索或入口证据时，`prepare` 拒绝该交付提案。可准备的提案返回 `completion` 和 `pending_sve`。有待办就按 `next_stage` 在本轮继续执行。`publish` 复查最新登记并拒绝带有 SVE 待办的最终发布。客观阻断时保留提案、实际失败记录和阶段性报告。
 
 ### 同入口对照收据
 
@@ -225,3 +227,5 @@ python3 "$SKILL_DIR/scripts/plan9_patch_gate.py" --work-dir "$WORK_DIR" --repo "
   publish --proposal "$WORK_DIR/build/delivery.proposal.json" \
   --verification "$WORK_DIR/build/delivery-verification.json"
 ```
+
+阶段 6 对普通 Plan 9 运行 `plan9_patch_gate.py --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" report`，复核由 `publish` 生成的发布回执和实际补丁。只有返回的 `patch` 可列为正式交付物。

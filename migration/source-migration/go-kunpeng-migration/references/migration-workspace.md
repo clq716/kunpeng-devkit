@@ -35,7 +35,7 @@ rsync -a -- "$BASELINE_ROOT/" "$PROJECT_ROOT/" || exit 1
 
 批量普通 Plan 9 转换可按[并行任务约定](plan9-parallel-migration.md)在 `WORK_DIR/tasks/<task_id>/` 准备任务独立副本和局部记录。中央候选副本、总日志和决策文件由主编排统一写入，任务不得共享可写源码或 Git 元数据；任务产物只合并到中央候选，不应用回原项目。
 
-阶段 6 从独立候选仓库相对 `MIGRATION_BASE_REV` 的差异导出 `$WORK_DIR/reports/migration.patch`。源码改动只以 patch 交付，报告记录范围与验证证据。副本、临时用例和构建产物留在工作目录。补丁校验仅在工作目录内的干净原版派生副本进行。
+阶段 6 通过[报告补丁入口](../migration-summary/SKILL.md#32-生成并核验-patch)核对普通 Plan 9 的正式发布，其他范围从独立候选仓库相对 `MIGRATION_BASE_REV` 导出经验证的源码差异。源码改动只以 patch 交付，报告记录范围与验证证据。副本、临时用例和构建产物留在工作目录。补丁校验仅在工作目录内的干净原版派生副本进行。
 
 ## 按来源准备 DevKit 扫描
 

@@ -9,7 +9,8 @@ import plan9_printable_proof as printable
 from plan9_region_discovery import discover_regions
 from plan9_region_match import evaluate_region, match_families
 import plan9_signed_max_proof as signed_max
-from plan9_templates import digest, go_version
+from plan9_templates import go_version
+from plan9_workspace import matches_cfg_source
 import plan9_word_prefix_proof as word_prefix
 
 
@@ -29,7 +30,7 @@ def check_sources(cfg, functions, project_root):
         source = (root / file).resolve()
         if root not in source.parents or source.suffix != ".s":
             raise ValueError("Invalid CFG assembly source: " + file)
-        if digest(source.read_bytes()) != cfg.get("source_sha256", {}).get(file):
+        if not matches_cfg_source(source.read_bytes(), cfg.get("source_sha256", {}).get(file)):
             raise ValueError("Source SHA-256 differs from CFG: " + file)
 
 

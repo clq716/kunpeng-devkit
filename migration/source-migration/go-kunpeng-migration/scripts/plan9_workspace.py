@@ -29,6 +29,17 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def matches_cfg_source(data, expected):
+    """Accept the same assembly source checked out with Git LF or CRLF line endings."""
+    if not expected:
+        return False
+    if hashlib.sha256(data).hexdigest() == expected:
+        return True
+    unix = data.replace(b"\r\n", b"\n")
+    return any(hashlib.sha256(other).hexdigest() == expected
+               for other in (unix, unix.replace(b"\n", b"\r\n")) if other != data)
+
+
 def write_json(path, value):
     """Publish a complete record without replacing an archived record."""
     path = Path(path)

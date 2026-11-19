@@ -352,6 +352,10 @@ def record(workspace, source, *, require_resources=False):
         resources.require_reason(spec)
     if not complete and resource_evidence:
         planned = read_json(verify_ref(workspace, resource_evidence["plan"]))
+        from plan9_sve_execution import bind_failed_archive
+        attempt = bind_failed_archive(workspace, planned, failed)
+        if attempt:
+            resource_evidence["generation_attempt"] = attempt
         spec.setdefault("differential_tests", planned["differential_tests"])
         files = spec.setdefault("inputs", [])
         if isinstance(files, list):
@@ -640,7 +644,7 @@ def main(argv=None):
         print(json.dumps({"status": "failed", "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False))
-    return 0
+    return 1 if result.get("status") == "generation_failed" else 0
 
 
 if __name__ == "__main__":

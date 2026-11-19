@@ -39,9 +39,9 @@ python3 "$SKILL_DIR/scripts/plan9_templates.py" validate
 
 ## SVE 编码选择
 
-阶段 1 记录目标机 SVE 能力，阶段 3 固定项目 Go 和构建条件。阶段 4/5 在真实包目录用 `--feature sve --encoding auto` 实测所需助记符及操作数。锁定的汇编器能正确编码时使用助记符，确认无法编码时自动用可信编码器生成附原指令注释的 WORD。每个新候选沿用同一规则。生成清单保存探针、目标特性、编码选择及工具来源，供归档和重放校验。
+阶段 1 记录目标机 SVE 能力，阶段 3 固定项目 Go 和构建条件。阶段 4/5 在真实包目录用 `--feature sve --encoding auto` 实测所需助记符及操作数。锁定的汇编器能正确编码时使用助记符，确认无法编码时自动用可信编码器生成附原指令注释的 WORD。模型给出的新操作数形式缺少 Go 映射时，生成器在相同选项下分别试装两种已知方言的基础 SVE 指令。普通汇编控制样例通过、方言报告不识别基础操作码时可走 WORD。某一方言接受基础指令时，补齐该方言的实际操作数映射并重试。生成器用独立编码器计算每条 WORD，再从最终 Go 汇编 listing 回读每行机器码。清单保存探针、编码方式及工具来源。
 
-用户已显式禁用 WORD 时，主编排在 `reports/plan9_decisions.json` 保留 `{"stage":3,"word":{"allowed":false}}`。资源计划自动读取、固定并应用该约束。已有范围限制 `{"stage":3,"word":{"allowed":true,"scopes":["example/module:byte-kernels"]}}` 继续按 `--scope` 精确匹配。独立调用生成器需要遵循相同限制时传入对应的 `--decisions` 文件。常规自动选择无需这两个参数，也无需向用户追加问题。Native 路线仍使用其专用生成工具。
+用户已显式禁用 WORD 时，主编排在 `reports/plan9_decisions.json` 保留 `{"stage":3,"word":{"allowed":false}}`。资源计划自动读取、固定并应用该约束。已有范围限制 `{"stage":3,"word":{"allowed":true,"scopes":["example/module:byte-kernels"]}}` 继续按 `--scope` 精确匹配。阶段 4 可在计划的 `tasks[].word_scope` 绑定整个任务，或用 `tasks[].word_scopes[源函数 ID]` 分别绑定已有范围。对历史 `模块/包:单元` 名称，执行器从冻结的 go.mod、源路径和已确认的组成员关系寻找精确相同的名字。同一包可能有多个单元，映射不明确时，依据已确认的源函数范围补充任务绑定后恢复执行。独立调用生成器需要遵循相同限制时传入对应的 `--decisions` 文件。常规自动选择无需这两个参数，也无需向用户追加问题。Native 路线仍使用其专用生成工具。
 
 ## 实例化与 SVE 编码
 

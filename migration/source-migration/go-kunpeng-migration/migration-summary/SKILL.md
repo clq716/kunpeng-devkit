@@ -114,25 +114,15 @@ grep $'^-\t-' "$WORK_DIR/reports/binary_changes.txt" | cut -f3 > "$WORK_DIR/repo
 
 ### 3.2. 生成并核验 patch
 
-主项目涉及普通 Plan 9 候选时，使用[补丁准入流程](../references/plan9-replay-and-delivery.md#阶段-6-的补丁发布)的 `publish`，从阶段 5 已验证的交付树导出。第三节的交付变更以此树为准。缺少提案、验证失败或应用结果不一致时，仅交付已独立复验的子集或阶段性报告。合格子集可单独发布，并在报告注明本轮剩余范围和完成状态。第八节关联生效任务计划摘要、配方、提案、失败证据和适用的回退复验。公共补丁中的 Native 或 CGO/GAS 汇编按来源清单和本路线证据核对。普通 Plan 9 手写和模型补写的候选使用同一发布检查。下方路径级导出适用于其余交付范围。
-
-从第 2 节清单选出最终纳入交付的源码和构建配置路径，结合第 3.1 节排查二进制。以项目相对路径逐项填入 Bash 数组 `PATCH_PATHS`，重命名时包含原路径和新路径。路径为空时报告无改动，避免空路径列表导出全部差异。
-
-`PATCH_CHECK_ROOT` 指向 `WORK_DIR` 内从同一原版快照派生的独立、干净验证副本。候选、验证副本、Git 目录和报告目录均按工作目录约定核对后，再执行：
+阶段 6 用同一工具解析主项目交付。普通 Plan 9 在阶段 5 验收后执行[正式发布](../references/plan9-replay-and-delivery.md#阶段-6-的补丁发布)。下列命令按活动计划、来源清单及实际汇编识别适用流程。普通 Plan 9 会重新核对发布回执、实际补丁和已验证树。其余项目按第 2 节已核对的项目相对路径导出，并在干净基线上验证。普通 Plan 9 可省略路径，其他项目由 Bash 数组 `PATCH_PATHS` 传入。
 
 ```bash
-if (( ${#PATCH_PATHS[@]} > 0 )); then
-  PATCH_OUTPUT="$WORK_DIR/reports/migration.patch"
-  PATCH_TMP=$(mktemp -- "$WORK_DIR/reports/.migration.patch.XXXXXX") &&
-    git --literal-pathspecs -C "$PROJECT_ROOT" diff --no-ext-diff --no-textconv \
-      "$MIGRATION_BASE_REV" -- "${PATCH_PATHS[@]}" > "$PATCH_TMP" &&
-    test -s "$PATCH_TMP" &&
-    git -C "$PATCH_CHECK_ROOT" apply --check -- "$PATCH_TMP" &&
-    mv -- "$PATCH_TMP" "$PATCH_OUTPUT"
-fi
+python3 -B "$SKILL_DIR/scripts/migration_report_patch.py" \
+  --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" --base "$MIGRATION_BASE_REV" -- "${PATCH_PATHS[@]}"
 ```
 
-核对补丁覆盖的路径与交付清单一致。只有本轮生成且通过检查的 patch 才链接给用户。有失败或无法覆盖的改动时，在报告注明原因及影响。补丁交付后由用户决定是否应用。
+只链接返回的 `patch`。返回 `no_changes` 时报告无补丁；命令失败时记录为未发布，回到输出指向的执行步骤。普通 Plan 9 的阶段性报告同样按此规则填写交付栏。工作目录里单独出现的 diff 可作诊断材料。
+
 
 ---
 
@@ -298,7 +288,7 @@ $WORK_DIR/reports/migration_summary_report.md
 
 【产物】
 - 总结报告：$WORK_DIR/reports/migration_summary_report.md
-- 迁移 patch：$WORK_DIR/reports/migration.patch（主项目源码和构建配置；有独立源码根改动时列对应 .patch；无变更或未生成时注明原因）
+- 迁移 patch：<仅填写交付工具实际返回的 patch 路径。no_changes 写无源码改动，unpublished 写未发布及原因；独立源码根按各自核验结果列出>
 - 编译与运行证据：<见总结报告，含实际命令和证据路径>
 
 【修改统计】

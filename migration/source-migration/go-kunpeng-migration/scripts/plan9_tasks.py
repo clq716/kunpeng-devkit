@@ -350,6 +350,28 @@ def check_artifact(workspace, reference):
     return path
 
 
+def performance_target_features(scope, context):
+    host = (scope or {}).get("host")
+    if (not isinstance(host, dict) or str(host.get("machine")).lower() not in ("aarch64", "arm64")
+            or "arm64" not in context["goarches"] or str(host.get("system", context["goos"])).lower() != context["goos"]
+            or "isa" not in host):
+        return None
+    return sorted({feature.strip().lower() for feature in strings(host["isa"], "target host ISA feature")})
+
+
+def planned_features(workspace, plan):
+    """Resolve the target ISA even for archived plans that omitted the Stage 2 field."""
+    selected = plan["build_context"].get("features")
+    if plan.get("sve_execution_version") and selected is not None:
+        return selected
+    handoff = read_json(check_artifact(workspace, plan["handoff"]))
+    confirmed = handoff["build_context"].get("features")
+    if selected is None and confirmed is None:
+        scope = read_json(check_artifact(workspace, plan["performance_scope"])) if plan.get("performance_scope") else None
+        return performance_target_features(scope, plan["build_context"])
+    return sorted(set(confirmed or []) | set(selected or []))
+
+
 def validate_legacy_scan(workspace, scan, base):
     if scan.get("base_commit") != base or type(scan.get("exit_code")) is not int or scan["exit_code"] != 0:
         raise WorkspaceError("Stage 4 needs a successful DevKit scan for this migration base")
@@ -393,6 +415,9 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     if "regional_review_version" in spec and (schema != 2 or type(spec["regional_review_version"]) is not int
                                              or spec["regional_review_version"] != 1):
         raise WorkspaceError("Expected regional review version 1 for a routed task plan")
+    if "sve_execution_version" in spec and (schema != 2 or type(spec["sve_execution_version"]) is not int
+                                            or spec["sve_execution_version"] != 1):
+        raise WorkspaceError("Expected SVE execution version 1 for a routed task plan")
     base = workspace.commit(spec["base_commit"])
     handoff = read_json(check_artifact(workspace, spec["handoff"]))
     if handoff.get("schema_version") != 1:
@@ -427,6 +452,19 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     if handoff.get("cfg_status") != "complete":
         require_text(spec.get("scope_review"), "Stage 4 source review of the incomplete or missing CFG")
     static_context = build_context(handoff.get("build_context"))
+    if spec.get("sve_execution_version"):
+        inherited = static_context.get("features")
+        if inherited is None and "features" not in context:
+            inherited = performance_target_features(performance_scope, context)
+        if spec.get("parent_plan"):
+            parent = read_json(check_artifact(workspace, spec["parent_plan"]))
+            previous_features = planned_features(workspace, parent)
+            if previous_features is not None:
+                inherited = sorted(set(inherited or []) | set(previous_features))
+        if inherited is not None:
+            if "features" in context and set(inherited) - set(context["features"]):
+                raise WorkspaceError("Retain the confirmed target features from the handoff and active plan")
+            context = {**context, "features": sorted(context.get("features", inherited))}
     if (context["goos"] != static_context["goos"] or set(context["tags"]) != set(static_context["tags"])
             or set(static_context["goarches"]) - set(context["goarches"])):
         require_text(spec.get("scope_review"), "Stage 4 source review of the changed build context")
@@ -464,6 +502,15 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
         if not TASK_ID.fullmatch(key):
             raise WorkspaceError(f"Invalid task ID: {key}")
         members = strings(task.get("functions"), "task function")
+        if spec.get("sve_execution_version"):
+            if "word_scope" in task:
+                require_text(task["word_scope"], f"WORD scope of task {key}")
+            if "word_scopes" in task:
+                bindings = task["word_scopes"]
+                if not isinstance(bindings, dict) or bindings.keys() - set(members):
+                    raise WorkspaceError(f"Bind WORD scopes only to source functions owned by task {key}")
+                for member, scope in bindings.items():
+                    require_text(scope, f"WORD scope of {member}")
         paths = strings(task.get("write_paths"), "task write path")
         prerequisites[key] = set(strings(task.get("depends_on", []), "task prerequisite"))
         if key in prerequisites[key] or prerequisites[key] - tasks.keys():
@@ -542,7 +589,8 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     batches = task_batches(prerequisites, serial)
     inputs = {key: spec[key] for key in ("schema_version", "base_commit", "handoff", "scan", "build_context", "tasks")}
     inputs.update({key: spec[key] for key in ("revision", "parent_plan", "full_assembly",
-                                             "regional_review_version", "first_entry_version", "text_scope_policy", "performance_scope", "baseline") if key in spec})
+                                             "regional_review_version", "sve_execution_version", "first_entry_version",
+                                             "text_scope_policy", "performance_scope", "baseline") if key in spec})
     inputs.update({"excluded": list(exclusions.values()), "dependency_reviews": list(reviews.values()),
                    "scope_review": spec.get("scope_review")})
     # Older immutable plans rebuild against handoffs predating call metadata.
@@ -671,6 +719,12 @@ def check_current_text_scope(plan):
         raise WorkspaceError("Replan historical TEXT exclusions using verified reachability before new migration work")
 
 
+def require_sve_execution_plan(plan):
+    if not plan or plan.get("sve_execution_version") != 1:
+        raise WorkspaceError("Activate an updated Stage 4 task plan with the current plan as parent_plan before "
+                             "continuing a managed migration. Use check --plan for read-only historical validation.")
+
+
 def require_active_plan(workspace, reference):
     active, plan = active_plan(workspace, required=True)
     check_current_text_scope(plan)
@@ -678,22 +732,31 @@ def require_active_plan(workspace, reference):
         raise WorkspaceError("New generation must use the active task plan")
 
 
-def activate_plan(workspace, spec, output=None, *, require_performance=False):
+def _seal_active_plan(workspace, spec, output=None, *, require_performance=False):
     with task_plan_lock(workspace):
         active, previous = active_plan(workspace)
-        if spec.get("parent_plan") != active:
+        retry = (previous is not None and previous.get("sve_execution_version") == 1
+                 and spec.get("parent_plan") == previous.get("parent_plan"))
+        if spec.get("parent_plan") != active and not retry:
             raise WorkspaceError("Task plan parent differs from the active reference; review the latest plan")
         revision = previous.get("revision", 1) + 1 if previous else 1
         if previous and previous["base_commit"] != spec["base_commit"]:
             raise WorkspaceError("Task plan revisions must retain the migration baseline")
         if require_performance and previous is None and "performance_scope" not in spec:
             raise WorkspaceError("Seal the confirmed performance scope for a new managed task plan")
-        path = workspace.fresh_path(output or (PLAN_PATH if revision == 1 else f"asm_graph/task-plans/{revision}.json"))
-        if path.is_relative_to(workspace.repo) or path == workspace.path(ACTIVE_PLAN_PATH):
-            raise WorkspaceError("Keep the immutable task plan separate from the repository and its active reference")
         full_assembly = (previous or {}).get("full_assembly", False)
         data = {"full_assembly": full_assembly, **spec, "revision": revision, "parent_plan": active,
-                "regional_review_version": 1, "first_entry_version": 1, "text_scope_policy": "all_reachable"}
+                "regional_review_version": 1, "sve_execution_version": 1,
+                "first_entry_version": 1, "text_scope_policy": "all_reachable"}
+        if retry:
+            data.update(revision=previous["revision"], parent_plan=previous["parent_plan"])
+            if ((output is None or workspace.relative(output) == active["path"])
+                    and build_plan(workspace, data, allow_legacy=False) == previous):
+                return active, previous
+            raise WorkspaceError("Task plan parent differs from the active reference; review the latest plan")
+        path = workspace.path(output or (PLAN_PATH if revision == 1 else f"asm_graph/task-plans/{revision}.json"))
+        if path.is_relative_to(workspace.repo) or path == workspace.path(ACTIVE_PLAN_PATH):
+            raise WorkspaceError("Keep the immutable task plan separate from the repository and its active reference")
         same_scan = bool(previous and previous["scan"] == spec["scan"])
         value = build_plan(workspace, data, allow_legacy=False, check_current_scan=not same_scan)
         from plan9_resources import declared_sve_regions
@@ -707,13 +770,29 @@ def activate_plan(workspace, spec, output=None, *, require_performance=False):
             check_performance_revision(previous, value)
             check_sve_revision(previous, value, workspace)
         path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(path, value)
+        # A crash between writing the immutable plan and publishing its pointer is recoverable.
+        if path.exists():
+            if read_json(path) != value:
+                raise WorkspaceError(f"Task plan output already exists with different contents: {path}")
+        else:
+            write_json(path, value)
         reference = ref(workspace, path)
         pointer = workspace.path(ACTIVE_PLAN_PATH)
         with tempfile.TemporaryDirectory(prefix=".active-task-plan-", dir=pointer.parent) as temp:
             draft = Path(temp) / pointer.name
             write_json(draft, {"schema_version": 1, "plan": reference})
             os.replace(draft, pointer)
+    return reference, value
+
+
+def activate_plan(workspace, spec, output=None, *, require_performance=False, execution=None):
+    from plan9_sve_execution import start
+
+    reference, value = _seal_active_plan(workspace, spec, output, require_performance=require_performance)
+    # Inspections persist new discoveries under the same lock. Start only after activation is durable.
+    result = start(workspace, reference, value)
+    if execution is not None:
+        execution.update(result)
     return reference, value
 
 
@@ -744,8 +823,12 @@ def task_contract(workspace, plan, task_id):
             "requires": required,
             "dependencies": links,
         }
+        contracts[key].update({field: tasks[key][field] for field in ("word_scope", "word_scopes") if field in tasks[key]})
         pending.extend(required)
     build = {key: value for key, value in plan["build_context"].items() if key != "evidence"}
+    effective_features = planned_features(workspace, plan)
+    if effective_features is not None:
+        build["features"] = sorted(effective_features)
     for key in ("goarches", "tags"):
         build[key] = sorted(build[key])
     contract = {"tasks": contracts, "build": build}
@@ -774,30 +857,52 @@ def main():
     handoff.add_argument("--hints", required=True, type=Path)
     handoff.add_argument("--output", required=True, type=Path)
     plan = commands.add_parser("plan", help="Validate and freeze the Stage 4 task plan")
-    check = commands.add_parser("check", help="Revalidate the Stage 4 task plan")
+    check = commands.add_parser("check", help="Resume SVE jobs and verify real-entry integration before leaving Stage 4")
     for command in (plan, check):
         command.add_argument("--repo", required=True, type=Path)
     plan.add_argument("--spec", required=True, type=Path)
     plan.add_argument("--output", type=Path)
-    check.add_argument("--plan", type=Path, help="Check an archived version instead of the active plan")
+    options = check.add_mutually_exclusive_group()
+    options.add_argument("--plan", type=Path, help="Read-only validation of an archived task plan")
+    options.add_argument("--retry-failed", action="store_true", help="Retry previously failed SVE generation jobs")
     args = parser.parse_args()
     try:
+        exit_code = 0
         if args.command == "handoff":
             result = create_handoff(args.work_dir, args.project_root, args.cfg, args.hints, args.output)
         else:
             workspace = Workspace(args.work_dir, args.repo)
+            execution = {}
             if args.command == "plan":
                 reference, value = activate_plan(workspace, read_json(workspace.path(args.spec)), args.output,
-                                                 require_performance=True)
+                                                 require_performance=True, execution=execution)
             elif args.plan:
                 value = validate_plan(workspace, args.plan)
                 reference = ref(workspace, args.plan)
                 plan_lineage(workspace, reference, value)
             else:
                 reference, value = active_plan(workspace, required=True)
-            result = {"status": "planned" if args.command == "plan" else "verified",
+                from plan9_sve_execution import start
+                check_current_text_scope(value)
+                require_sve_execution_plan(value)
+                execution = start(workspace, reference, value, retry=args.retry_failed)
+            result = {"status": "planned" if args.command == "plan" else "plan_valid",
                       "plan": reference, "batches": value["batches"]}
+            if execution:
+                from plan9_regional import stage4_integration
+                stage_four = stage4_integration(workspace, reference, value, execution)
+                result["sve_execution"] = execution
+                result["stage4_integration"] = stage_four
+                if args.command == "check":
+                    result["status"] = stage_four["status"]
+                elif execution["status"] == "generation_failed" and stage_four["status"] == "pending":
+                    result["status"] = "generation_failed"
+                if stage_four["status"] == "pending" and (
+                        args.command == "check" or execution["status"] == "generation_failed"):
+                    exit_code = 1
         print(json.dumps(result, ensure_ascii=False))
+        if exit_code:
+            parser.exit(exit_code)
     except (KeyError, OSError, TypeError, ValueError) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")
 

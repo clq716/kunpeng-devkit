@@ -46,6 +46,8 @@ class ProjectGoSelectionTest(unittest.TestCase):
                 return json.dumps({"Use": [{"DiskPath": "."}], "Go": selector.declarations(self.work)[0]["go"]})
             if args[:2] == ("mod", "edit"):
                 return json.dumps({"Module": {"Path": "sample"}, "Go": selector.declarations(self.mod)[0].get("go")})
+            if args[0] == "tool":
+                return args[1] + " version go" + version
             return ""
 
         with patch.object(selector, "query", side_effect=query):
@@ -97,6 +99,48 @@ class ProjectGoSelectionTest(unittest.TestCase):
             row = self.select("go 1.23.2", versions)
             self.assertEqual(row["status"], "download_required")
             self.assertIsNone(row["project_go"])
+
+    def test_shared_off_path_sdk_discovery_and_matching_precede_readme_recommendation(self):
+        workspace = self.directory / "work"
+        project = workspace / "inputs" / "module"
+        project.mkdir(parents=True)
+        mod = project / "go.mod"
+        mod.write_text("module sample\n\ngo 1.16\n")
+        (project / "README.md").write_text("Use Go 1.26 with an SVE-aware assembler.")
+        local = project / "toolchains" / "go1.16.99" / "bin/go"
+        sdk = workspace / "toolchains" / "go1.16.15" / "bin/go"
+        new = workspace / "toolchains" / "go1.26.0" / "bin/go"
+        for path in (sdk, new, local):
+            path.parent.mkdir(parents=True)
+            version = path.parents[1].name
+            path.write_text("#!/bin/sh\ncase \"$1\" in\n"
+                            f"version) echo 'go version {version} linux/arm64';;\n"
+                            f"env) echo '{path.parents[1]}';;\n"
+                            'tool) echo "$2 version ' + version + '";;\n'
+                            "mod) echo '{\"Module\":{\"Path\":\"sample\"},\"Go\":\"1.16\"}';;\nesac\n")
+            path.chmod(0o755)
+        with patch.dict(os.environ, {"GOWORK": "off", "GOTOOLCHAIN": "go1.99.0+auto"}):
+            argv = ["select_project_go.py", "--project-root", str(project)]
+            output = io.StringIO()
+            with patch.object(sys, "argv", argv), redirect_stdout(output):
+                selector.main()
+            selected = json.loads(output.getvalue())
+        self.assertEqual((selected["reason"], selected["project_go"]), ("module_version", str(sdk)))
+        self.assertEqual(mod.read_text(), "module sample\n\ngo 1.16\n")
+
+    def test_mixed_sdk_versions_are_rejected_before_fallback(self):
+        query = selector.query
+        def mismatched(path, *args):
+            if args == ("tool", "asm", "-V=full"):
+                return "asm version go1.12"
+            return query(path, *args)
+        if not shutil.which("go"):
+            self.skipTest("needs an installed Go")
+        self.mod.write_text("module sample\n\ngo 1.16\n")
+        with patch.object(selector, "query", side_effect=mismatched):
+            row = selector.select(self.mod, None, [Path(shutil.which("go")).resolve()])
+        self.assertEqual(row["status"], "download_required")
+        self.assertIn("SDK tool version differs", row["rejected"][0]["reason"])
 
     @unittest.skipUnless(shutil.which("go"), "requires an installed Go")
     def test_workspace_cli_discovers_validates_and_can_be_disabled(self):

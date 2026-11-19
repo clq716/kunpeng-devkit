@@ -13,6 +13,8 @@ import stat
 import sys
 import uuid
 
+from plan9_workspace import matches_cfg_source
+
 SCHEMA_VERSION = 1
 FLAGS = ("CF", "PF", "AF", "ZF", "SF", "OF")
 WIDTH = {"B": 8, "W": 16, "L": 32, "Q": 64}
@@ -633,7 +635,7 @@ def run(args, *, cfg_data=None, cfg=None, output=None):
             "CFG lacks a source SHA-256 for " + relative_source)
     source_data = read_regular(source_path)
     sha256 = digest(source_data)
-    require(sha256 == source_digests[relative_source], "Source SHA-256 differs from CFG: " + str(source_path))
+    require(matches_cfg_source(source_data, source_digests[relative_source]), "Source SHA-256 differs from CFG: " + str(source_path))
 
     arch = function.get("goarch") or cfg.get("goarch")
     require(isinstance(arch, str) and arch in ("amd64", "arm64"), "Invalid function architecture")

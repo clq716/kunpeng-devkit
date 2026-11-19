@@ -14,7 +14,7 @@ metadata:
 - 作为 go-kunpeng-migration 主 Skill 的阶段 1 子 Skill 调用，由主编排以子 agent 模式拉起执行（调用方式见主 SKILL 文末「调起约定与跨助手适配」）。当用户需要单独执行环境检测、检查 Go/构建工具版本兼容性、准备鲲鹏编译环境时也可直接调用本子 Skill。
 
 **子 agent 边界**：
-- 子 agent **不向用户提问**，实际需要用户决定的下载等缺口按「子 agent 待确认项输出契约」写入 `$WORK_DIR/reports/stage_1_pending_items.md`，由主编排在阶段 3 统一提问。
+- 子 agent **不向用户提问**，实际需要用户决定的下载等缺口按「子 agent 待确认项输出契约」写入 `$WORK_DIR/reports/stage_1_pending_items.md`，由主编排通过阶段 3.1 的提问入口筛选。
 
 **输入参数**：
 
@@ -108,13 +108,16 @@ df -h "$WORK_DIR"
 
 ### 3.1 按模块声明选择本机 Go
 
-在实际构建模块或工作区根目录运行只读选择器。选择器跟随有效的 `GOWORK`，默认向上查找 `go.work` 并核对全部 `use` 成员。构建命令显式切换工作区时，用 `--go-work /绝对路径/go.work` 或 `--go-work off` 复现。从项目、环境模块或已有安装记录发现 PATH 以外的 SDK 时，用可重复的 `--candidate /绝对路径/bin/go` 或 `--sdk-dir /工具链目录` 一并检查。
+在实际构建模块或工作区根目录运行只读选择器。选择器跟随有效的 `GOWORK`，默认向上查找 `go.work` 并核对全部 `use` 成员。构建命令显式切换工作区时，用 `--go-work /绝对路径/go.work` 或 `--go-work off` 复现。选择器也检查项目或工作目录上级共享的 `toolchains`、`sdk`、`sdks` 以及常见 Go 版本管理器的安装目录。非标准路径可通过项目、环境模块或已有安装记录发现；发现其他 SDK 时，用可重复的 `--candidate /绝对路径/bin/go` 或 `--sdk-dir /工具链目录` 一并检查。
 
 ```bash
-python3 "$SKILL_DIR/environment-prepare/scripts/select_project_go.py" --project-root "$PROJECT_ROOT"
+mkdir -p "$WORK_DIR/reports"
+go_selection=$(mktemp "$WORK_DIR/reports/.project-go.XXXXXX")
+WORK_DIR="$WORK_DIR" python3 "$SKILL_DIR/environment-prepare/scripts/select_project_go.py" \
+    --project-root "$PROJECT_ROOT" > "$go_selection" && mv "$go_selection" "$WORK_DIR/reports/project-go.json"
 ```
 
-`selected` 时将返回的 `project_go` 绝对路径锁定为 `PROJECT_GO`，把 `requested`、`version`、`reason` 和原声明写入环境报告。阶段 2、4、5 直接使用该路径和 `GOTOOLCHAIN=local`。相应版本缺失时已选定的较高兼容版本也直接生效。记录发行方或定制构建要求、后续实际构建待验证项。选择规则见 [Go 版本与能力边界](../references/go-version-capabilities.md#锁定实际项目工具链)。
+`selected` 时将返回的 `project_go` 绝对路径锁定为 `PROJECT_GO`，把 `requested`、`version`、`reason` 和原声明写入环境报告。阶段 3 沿用选定路径及额外 SDK 搜索位置，README 建议版本和 SVE 指令支持不参与 Go 排序。阶段 2、4、5 直接使用该路径和 `GOTOOLCHAIN=local`。相应版本缺失时已选定的较高兼容版本也直接生效。记录发行方或定制构建要求、后续实际构建待验证项。选择规则见 [Go 版本与能力边界](../references/go-version-capabilities.md#锁定实际项目工具链)。
 
 ### 3.2 确认下载的条件
 
@@ -230,7 +233,7 @@ blade --version 2>/dev/null
 1. **必须**将环境检测报告写入文件 `$WORK_DIR/reports/environment_check_report.md`
 2. **必须**将待确认项写入文件 `$WORK_DIR/reports/stage_1_pending_items.md`（格式见下方）
 3. 即使无待确认项，也必须写入空清单并标注"无待确认项"
-4. **严禁**向用户提问（你没有向用户提问的权限，需用户决策的项一律写入待确认项文件，由主编排在阶段 3 统一提问）
+4. **严禁**向用户提问（你没有向用户提问的权限，需用户决策的项一律写入待确认项文件，由主编排通过阶段 3.1 的提问入口筛选）
 5. **严禁**修改项目源码或构建配置（你只做检测和报告）
 6. 完成后，在你的最终回复中输出：
    - 环境检测结论（是否具备编译条件）

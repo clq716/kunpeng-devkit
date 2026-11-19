@@ -16,7 +16,7 @@ from plan9_workspace import WorkspaceError, read_json, ref, sha256_file, verify_
 def contract(spec, plan):
     value = spec.get("first_entry")
     if (not isinstance(value, dict)
-            or set(value) - {"writable_fixture"} != {"file", "symbol", "implementation", "test", "overlays"}):
+            or set(value) - {"writable_fixture", "kind"} != {"file", "symbol", "implementation", "test", "overlays"}):
         raise WorkspaceError("Freeze the first production entry, assembly implementation, differential and overlays")
     for target in (value, value["implementation"]):
         file = relative_path(target["file"])
@@ -26,6 +26,14 @@ def contract(spec, plan):
     if (not {value["file"], value["implementation"]["file"]}.intersection(plan["write_paths"]) or
             not value["implementation"]["file"].endswith(".s") or value["test"] not in plan["differential_tests"]):
         raise WorkspaceError("Bind the first-entry differential to a planned test and scheduled entry or assembly target")
+    if "kind" in value:
+        from plan9_resources import asm_symbol_name, go_implementation
+        target = value["implementation"]
+        if (value["kind"] != "assembly_declaration" or not go_implementation(value)
+                or not value["symbol"].isidentifier() or not value["symbol"][0].isupper()
+                or Path(value["file"]).parent != Path(target["file"]).parent
+                or asm_symbol_name(target["symbol"]) != value["symbol"]):
+            raise WorkspaceError("A direct assembly entry must implement the same public Go symbol in its package")
     if not isinstance(value["overlays"], list):
         raise WorkspaceError("Expected first-entry test overlays")
     targets = set()
@@ -79,7 +87,14 @@ def configure(ws, task_plan, plan, spec, *, historical=False):
         return {"promotion_from": evidence, "promotion_targets": targets}
     if len(plan["functions"]) != 1:
         raise WorkspaceError("Before batch generation, pass the first real entry for one source and supply promotion_from")
-    return {"first_entry": contract(spec, plan)}
+    first = contract(spec, plan)
+    region = spec.get("regional_sve")
+    if first.get("kind") == "assembly_declaration" and region and task_plan.get("performance_scope"):
+        workloads = read_json(verify_ref(ws, task_plan["performance_scope"]))["workloads"]
+        entries = {row[key] for row in workloads for key in ("entry", "default_entry") if key in row}
+        if region["entry"] not in entries or region["entry"].split(".")[-1] != first["symbol"]:
+            raise WorkspaceError("The direct public entry must match its business entry in the frozen workload")
+    return {"first_entry": first}
 
 
 def requires_writable_fixture(ws, function, observation):
@@ -147,7 +162,10 @@ def source_span(ws, tree, target):
 
     name = target["file"]
     source = ws.git_bytes("cat-file", "blob", f"{tree}:{name}").decode("utf-8")
-    start, rows = (symbol_text if name.endswith(".s") else go_declaration)(source, target["symbol"])
+    if name.endswith(".s"):
+        start, rows = symbol_text(source, target["symbol"])
+    else:
+        start, rows = go_declaration(source, target["symbol"], external=target.get("kind") == "assembly_declaration")
     return start, start + len(rows) - 1
 
 
@@ -264,14 +282,20 @@ def validate(ws, plan, plan_ref, evidence, result_tree, archive_toolchain=None):
         check_archive_toolchain(identity, archive_toolchain)
     files = receipt["files"]
     names = {"asmdecl.log", "build.log", "package.log", "candidate.test", "differential.jsonl", "implementation.log", "linked.log"}
-    if entry["file"].endswith(".go"):
+    commands = {"asmdecl", "build", "package", "implementation", "linked", "test"}
+    if entry.get("kind") == "assembly_declaration":
+        names.add("go-files.log")
+        commands.add("go-files")
+    elif entry["file"].endswith(".go"):
         names.add("entry.cover")
-    if (set(files) != names or receipt.get("exit_codes") != dict.fromkeys(("asmdecl", "build", "package", "implementation", "linked", "test"), 0)
+    if (set(files) != names or receipt.get("exit_codes") != dict.fromkeys(commands, 0)
             or any(verify_ref(ws, files[name]) != path.parent / name for name in names)
             or not arm64_binary(path.parent / "candidate.test")):
         raise WorkspaceError("First-entry receipt requires the compiled ARM64 binary and all successful raw checks")
     linked_symbol(path.parent / "linked.log", (path.parent / "implementation.log").read_text().strip(),
                   entry["implementation"])
+    if "go-files.log" in files and Path(entry["file"]).name not in (path.parent / "go-files.log").read_text().splitlines():
+        raise WorkspaceError("The public Go declaration file was not selected for this ARM64 build")
     if "entry.cover" in files:
         checked_coverage(path.parent / "entry.cover", (path.parent / "package.log").read_text().strip(), entry, span)
     if observed(path.parent / "differential.jsonl", entry) != receipt["observation"]:
@@ -351,7 +375,12 @@ def run_trial(ws, path, plan, tree, span, out, qemu, timeout):
             flags.append("-asmflags=" + package + "=" + shlex.join(asmflags))
         binary = out / "candidate.test"
         profile = out / "entry.cover"
-        coverage = entry["file"].endswith(".go")
+        direct = entry.get("kind") == "assembly_declaration"
+        coverage = entry["file"].endswith(".go") and not direct
+        if direct:
+            execute("go-files", [go, "list", *flags, "-f", "{{range .GoFiles}}{{println .}}{{end}}", "."], "go-files.log")
+            if Path(entry["file"]).name not in (out / "go-files.log").read_text().splitlines():
+                raise WorkspaceError("The public Go declaration file was not selected for this ARM64 build")
         execute("package", [go, "list", *flags, "."], "package.log")
         asm_dir = local_path(checkout, str(Path(target["file"]).parent))
         if asm_dir == cwd:

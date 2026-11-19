@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from plan9_first_entry import check_placement, checked_coverage, configure, observed, run, validate
+from plan9_first_entry import check_placement, checked_coverage, configure, contract, observed, run, validate
 from plan9_templates import assembler_context
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, write_json
 
@@ -43,6 +43,30 @@ class FirstEntryTest(unittest.TestCase):
         self.assertEqual(configure(None, {}, {"functions": ["a", "b"]}, {}, historical=True), {})
         with self.assertRaisesRegex(WorkspaceError, "version 1"):
             configure(None, {"first_entry_version": True}, {}, {})
+
+    def test_direct_entry_needs_public_bodyless_declaration_and_its_own_assembly_symbol(self):
+        from plan9_resources import final_target, go_declaration, digest
+        entry = {**ENTRY, "kind": "assembly_declaration", "implementation": {"file": "core_arm64.s", "symbol": "·Compute"}}
+        plan = {"differential_tests": ["TestEntry"], "write_paths": ["entry.go", "core_arm64.s"]}
+        self.assertEqual(contract({"first_entry": entry}, plan), entry)
+        for symbol, impl in (("core", {"file": "core_arm64.s", "symbol": "·core"}),
+                             ("Compute", {"file": "core_arm64.s", "symbol": "·helper"}),
+                             ("Compute", {"file": "internal/core_arm64.s", "symbol": "·Compute"})):
+            with self.subTest(symbol=symbol, impl=impl), self.assertRaisesRegex(WorkspaceError, "same public Go symbol"):
+                contract({"first_entry": {**entry, "symbol": symbol, "implementation": impl}}, plan)
+        signature = "func Compute(\n value int,\n) int"
+        for declaration in ("func Compute() {}", "func (r T) Compute()",
+                            "//go:linkname Compute some.other.helper\nfunc Compute()"):
+            with self.subTest(declaration=declaration), self.assertRaises(WorkspaceError):
+                go_declaration("package calc\n" + declaration, "Compute", external=True)
+        content = "//go:build linux\n\npackage calc\n" + signature + "\n// Another declaration\nvar x int\n"
+        self.assertEqual(go_declaration(content, "Compute", external=True), (4, signature.splitlines()))
+        target = {"file": "entry.go", "kind": "assembly_declaration", "symbol": "Compute",
+                  "first_line": 4, "last_line": 6, "sha256": digest(signature.encode())}
+        self.assertEqual(final_target(content, content.replace(signature, "// Compute sums.\n" + signature), target)
+                         ["first_line"], 5)
+        with self.assertRaisesRegex(WorkspaceError, "package or build constraints"):
+            final_target(content, content.replace("linux", "darwin"), target)
 
     def test_named_event_needs_executed_work_and_pass(self):
         with tempfile.TemporaryDirectory() as tmp:

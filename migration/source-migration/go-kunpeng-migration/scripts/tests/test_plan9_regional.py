@@ -13,10 +13,10 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 sys.dont_write_bytecode = True
 
-from plan9_patch_gate import prepare, publish
+from plan9_patch_gate import prepare, report
 from plan9_regional import check_plan, delivery_review, worklist
-from plan9_resources import catalog_identity, render_summary
-from plan9_tasks import activate_plan, build_plan
+from plan9_resources import catalog_identity
+from plan9_tasks import activate_plan, build_plan, planned_features
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, write_json
 
 
@@ -123,7 +123,49 @@ class RegionalReviewTest(unittest.TestCase):
         with self.assertRaisesRegex(WorkspaceError, "Retain detected SVE"):
             activate_plan(self.ws, {**self.plan, "handoff": moved, "parent_plan": fixed})
 
-    def test_prepare_leaves_omitted_local_candidate_at_stage_four(self):
+    def test_legacy_replan_recovers_locked_target_from_previous_handoff(self):
+        handoff = read_json(self.root / self.plan["handoff"]["path"])
+        handoff["build_context"] = {**handoff["build_context"], "features": ["sve"]}
+        declared = self.save("old-confirmed-handoff.json", handoff)
+        legacy = build_plan(self.ws, {**self.plan, "handoff": declared,
+                                      "build_context": {**self.context, "features": []}})
+        self.assertEqual(planned_features(self.ws, legacy), ["sve"])
+        self.assertEqual(legacy["build_context"]["features"], [])
+        (self.root / self.plan_ref["path"]).unlink()
+        historical = self.save(self.plan_ref["path"], legacy)
+        execution = {}
+        _, upgraded = activate_plan(self.ws, {**self.plan, "parent_plan": historical}, execution=execution)
+        self.assertEqual(upgraded["build_context"]["features"], ["sve"])
+        # The fixture's "go" is Python: the actual inspection fails visibly instead of quietly scheduling zero jobs.
+        self.assertEqual(execution["status"], "generation_failed")
+        self.assertTrue(execution["errors"][0]["log"]["sha256"])
+
+    def test_plan_inherits_only_target_host_isa_from_sealed_performance_scope(self):
+        tree = self.ws.commit_tree(self.base)
+        baseline = self.save("baseline.json", {"schema_version": 1, "base_commit": self.base,
+                             "scan": self.plan["scan"], "scanned_tree": tree, "results": [{"role": "original",
+                             "measured_tree": tree, "status": "unavailable", "reason": "Fixture has no ARM64 entry"}]})
+        scoped = {"id": "scan", "entry": "Scan", "conditions": "fixed words", "role": "representative",
+                  "critical": True, "input_sha256": self.plan["handoff"]["sha256"], "default_check": "default",
+                  "benchmark": "BenchmarkScan", "unit": "bytes", "work_per_op": 8}
+        for machine, expected in (("aarch64", ["asimd", "sve"]), ("x86_64", None)):
+            performance = self.save(f"scope-{machine}.json", {"schema_version": 1, "workloads": [scoped],
+                                    "host": {"system": "Linux", "machine": machine, "isa": ["SVE", "asimd"]}})
+            with patch("plan9_baseline.validate_scan", return_value={"source_tree": tree}):
+                planned = build_plan(self.ws, {**self.plan, "sve_execution_version": 1, "baseline": baseline,
+                                     "performance_scope": performance})
+            self.assertEqual(planned["build_context"].get("features"), expected)
+
+    def test_word_scope_binds_only_to_task_members(self):
+        task, = self.plan["tasks"]
+        spec = {**self.plan, "sve_execution_version": 1}
+        scoped = {**task, "word_scope": "module:default", "word_scopes": {SOURCE_ID: "module:scan"}}
+        self.assertEqual(build_plan(self.ws, {**spec, "tasks": [scoped]})["tasks"], [scoped])
+        for bad in ({"word_scopes": {"other": "module:scan"}}, {"word_scope": ""}, {"word_scopes": {SOURCE_ID: []}}):
+            with self.assertRaisesRegex(WorkspaceError, "WORD scope"):
+                build_plan(self.ws, {**spec, "tasks": [{**task, **bad}]})
+
+    def test_stage_five_and_final_report_reject_omitted_region_and_handmade_patch(self):
         selection = {
             "schema_version": 1, "base_commit": self.base, "paths": [], "candidates": [],
             "excluded": [], "common": [],
@@ -134,19 +176,23 @@ class RegionalReviewTest(unittest.TestCase):
             "vector_reviews": [self.review],
         }
         plan_ref = self.save("selection.json", selection)
-        prepared = prepare(self.ws, SimpleNamespace(selection=self.root / plan_ref["path"], output="delivery",
-                                                    require_resources=True))
-        proposal = read_json(self.root / "delivery.proposal.json")
-        regional, = proposal["resource_usage"]["regional_sve"]
-        self.assertEqual((regional["status"], regional["next_stage"]), ("not_generated", 4))
-        self.assertEqual(proposal["completion"], "partial")
-        self.assertEqual(prepared["pending_sve"], [regional])
-        verification = self.save("scalar-results.json", {"status": "passed"})
+        with self.assertRaisesRegex(WorkspaceError, "updated Stage 4 task plan"):
+            prepare(self.ws, SimpleNamespace(selection=plan_ref["path"], output="delivery", require_resources=True))
+        # Historical archives still identify the exact omitted occurrence for diagnosis.
         with self.assertRaisesRegex(WorkspaceError, "prefix-loop .Stage 4"):
-            publish(self.ws, SimpleNamespace(proposal=prepared["proposal"]["path"], verification=verification["path"],
-                                             require_resources=True))
-        self.assertFalse((self.root / "reports/migration.patch").exists())
-        self.assertIn("未生成", render_summary(proposal["resource_usage"]))
+            prepare(self.ws, SimpleNamespace(selection=plan_ref["path"], output="delivery"))
+        self.assertFalse((self.root / "delivery").exists())
+        self.assertFalse((self.root / "delivery.proposal.json").exists())
+
+        from plan9_verify import verify
+        patch_path = self.root / "reports" / "migration.patch"
+        patch_path.parent.mkdir(exist_ok=True)
+        patch_path.write_bytes(self.ws.git_bytes("show", "--format=", self.base))
+        with self.assertRaisesRegex(WorkspaceError, "publication.json"):
+            report(self.ws)
+        unmanaged = self.save("handmade-proposal.json", {"schema_version": 1, "required_checks": []})
+        with self.assertRaisesRegex(WorkspaceError, "active task plan"):
+            verify(self.ws, unmanaged["path"], "unused.json", "verification.json")
         plan = worklist(self.ws, "inspect.json")
         region, = plan["functions"][0]["candidates"]
         self.assertEqual(region["template_id"], "prefix-sve")

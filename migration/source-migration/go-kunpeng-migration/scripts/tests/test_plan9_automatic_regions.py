@@ -35,7 +35,13 @@ class AutomaticRegionsTest(unittest.TestCase):
             self.assertEqual({item["isa"] for item in prefix["kernel_match"]["families"][0]["variants"]},
                              {"scalar", "neon", "sve"})
 
-            with (root / fixture.file).open("a") as source:
+            source_file = root / fixture.file
+            original = source_file.read_bytes()
+            source_file.write_bytes(original.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+            checkout = subprocess.run(argv, check=True, capture_output=True, text=True)
+            self.assertEqual(json.loads(checkout.stdout)["summary"], counts)
+
+            with source_file.open("a") as source:
                 source.write("// changed after CFG extraction\n")
             stale = subprocess.run(argv, capture_output=True, text=True)
             self.assertNotEqual(stale.returncode, 0)

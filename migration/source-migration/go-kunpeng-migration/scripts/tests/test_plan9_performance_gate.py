@@ -423,7 +423,9 @@ class PerformanceGateTest(unittest.TestCase):
         workload = dict(self.scope_workload, baseline_kind="absolute", critical=False)
         del workload["default_baseline"]
         scope, policy = self.artifacts(workload=workload)
-        plan = {"schema_version": 1, "performance_scope": scope}
+        routes = self.save("routes.json", {"schema_version": 1, "files": []})
+        scan = self.save("scan.json", {"source_routes": routes})
+        plan = {"schema_version": 2, "performance_scope": scope, "sve_execution_version": 1, "scan": scan}
         plan_ref = self.save("active-plan.json", plan)
         (self.repo / "entry.go").write_text("package fixture\n\nfunc Copy() {}\n", encoding="utf-8")
         self.ws.git("add", "entry.go")
@@ -483,6 +485,8 @@ class PerformanceGateTest(unittest.TestCase):
         comparisons, variants, _ = self.trusted_comparison()
         archived = (comparisons, variants, {"document": (HOST, go["sha256"], "100ms")})
         with patch.object(patch_gate, "active_plan", return_value=(plan_ref, plan)), \
+                patch("plan9_sve_execution.validate_attempts", return_value={"status": "empty", "jobs": [], "errors": []}), \
+                patch("plan9_regional.stage4_integration", return_value={"status": "ready", "jobs": [], "errors": []}), \
                 patch.object(patch_gate.resources, "delivery_resources", return_value=resources), \
                 patch.object(performance_gate, "archived_comparisons", return_value=archived), \
                 patch.object(verifier.platform, "machine", return_value="aarch64"), \
@@ -500,6 +504,22 @@ class PerformanceGateTest(unittest.TestCase):
             self.assertIn(b"func Copy() {}", (self.root / published["patch"]["path"]).read_bytes())
             self.assertEqual(published["completion"], "partial")
             self.assertEqual(published["performance_selection"], verdict)
+            self.assertEqual(published, patch_gate.report(self.ws))
+            patch_path = self.root / published["patch"]["path"]
+            original_patch = patch_path.read_bytes()
+            patch_path.write_bytes(original_patch + b"hand edit")
+            with self.assertRaisesRegex(WorkspaceError, "artifacts differ"):
+                patch_gate.report(self.ws)
+            # Even editing the receipt to match the altered file cannot change the verified Git diff.
+            record = self.root / published["publication"]["path"]
+            original_record = record.read_bytes()
+            rewritten = read_json(record)
+            rewritten["patch"] = ref(self.ws, patch_path)
+            record.write_text(json.dumps(rewritten), encoding="utf-8")
+            with self.assertRaisesRegex(WorkspaceError, "verified project tree"):
+                patch_gate.report(self.ws)
+            record.write_bytes(original_record)
+            patch_path.write_bytes(original_patch)
 
             prior = deepcopy(result)
             prior["performance_selection"] = {"status": "pass", "issues": [], "workloads": [{

@@ -192,6 +192,18 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
     base_commit = workspace.commit(selection["base_commit"])
     task_plan_ref, task_plan = active_plan(workspace, required=require_resources)
     check_current_text_scope(task_plan)
+    if require_resources:
+        from plan9_tasks import require_sve_execution_plan
+        require_sve_execution_plan(task_plan)
+    stage_four = None
+    if task_plan and task_plan.get("sve_execution_version"):
+        from plan9_regional import stage4_integration
+        from plan9_sve_execution import validate_attempts
+        execution = validate_attempts(workspace, task_plan_ref, task_plan)
+        stage_four = stage4_integration(workspace, task_plan_ref, task_plan, execution)
+        if stage_four["status"] != "ready":
+            raise WorkspaceError("Resume Stage 4 SVE generation and real-entry integration: "
+                                 + json.dumps(stage_four, ensure_ascii=False))
     baseline = workspace.commit_tree(base_commit)
     for field in ("common", "candidates", "excluded", "required_checks"):
         if not isinstance(selection[field], list):
@@ -268,12 +280,16 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
             retained_assembly=any(item["status"] == "retained" and resources.arm64_assembly(item["target"])
                                   for item in selection.get("function_dispositions", []) if item.get("target"))),
     }
+    if stage_four is not None:
+        proposal["sve_handoff"] = stage_four
     resource_report = resources.delivery_resources(
         workspace, selection, selected, required=require_resources, active=(task_plan_ref, task_plan),
         result_tree=current)
     if resource_report is not None:
-        from plan9_regional import integration_for
+        from plan9_regional import check_delivery_context, integration_for
 
+        if stage_four is not None:
+            check_delivery_context(workspace, stage_four["jobs"], resource_report)
         regional = {candidate_key(row): row for row in resource_report["candidates"]
                     if row["status"] == "selected" and row.get("regional_sve")}
         for check in proposal["required_checks"]:
@@ -402,12 +418,21 @@ def pending_sve(proposal):
     return [row for row in proposal.get("resource_usage", {}).get("regional_sve", []) if "next_stage" in row]
 
 
+def check_sve_handoff(proposal, *, final=False):
+    pending = [item for item in pending_sve(proposal) if final or item["next_stage"] == 4]
+    if pending:
+        tasks = ", ".join(f"{item['function_id']} / {item.get('region_id', 'review')} (Stage {item['next_stage']})"
+                          for item in pending)
+        raise WorkspaceError("SVE execution is incomplete. Resume the listed work: " + tasks)
+
+
 def prepare(workspace, args):
     destination = workspace.fresh_path(args.output)
     proposal_path = workspace.fresh_path(destination.with_name(destination.name + ".proposal.json"))
     with task_plan_lock(workspace):
         proposal, patches = selection_proposal(workspace, ref(workspace, args.selection), destination,
                                              require_resources=getattr(args, "require_resources", False))
+        check_sve_handoff(proposal)
         verify_exclusions(workspace, proposal)
         reconstruct(workspace, proposal, patches, destination)
         write_json(proposal_path, proposal)
@@ -438,82 +463,133 @@ def publish(workspace, args):
         return publish_selected(workspace, args)
 
 
-def publish_selected(workspace, args):
-    # The same receipt validator is used during verification and at the final boundary.
-    from plan9_verify import validate_receipt
-
-    proposal_path = workspace.path(args.proposal)
-    proposal_ref = ref(workspace, proposal_path)
-    verification_ref = ref(workspace, args.verification)
-    saved = read_json(proposal_path)
+def current_proposal(workspace, saved, *, require_resources=False):
     if "task_plan" in saved and saved["task_plan"] != active_plan(workspace, required=True)[0]:
         raise WorkspaceError("The active task plan changed after preparation; prepare and verify the new delivery")
     proposal, patches = selection_proposal(
-        workspace, saved["selection"], workspace.path(saved["checkout"]),
-        require_resources=getattr(args, "require_resources", False),
-    )
+        workspace, saved["selection"], workspace.path(saved["checkout"]), require_resources=require_resources)
     if saved != proposal:
         raise WorkspaceError("Proposal no longer matches the original selection and replay archives")
-    pending = pending_sve(proposal)
-    if pending:
-        tasks = ", ".join(f"{item['function_id']} / {item.get('region_id', 'review')} (Stage {item['next_stage']})"
-                          for item in pending)
-        raise WorkspaceError("SVE execution is incomplete. Resume the listed work before final publication: " + tasks)
+    return proposal, patches
+
+
+def check_stage_five_proposal(workspace, saved):
+    # Managed Stage 5 always uses the selection reconstructed from Stage 4,
+    # including discoveries added after a checkout was prepared. Standalone
+    # verification workspaces created without a migration plan keep their API.
+    active, _ = active_plan(workspace)
+    if active is not None or "task_plan" in saved:
+        if saved.get("task_plan") != active or "selection" not in saved:
+            raise WorkspaceError("Managed Stage 5 needs a proposal prepared for the active task plan")
+        current_proposal(workspace, saved, require_resources=True)
+        check_sve_handoff(saved)
+
+
+def verified_delivery(workspace, proposal_ref, verification_ref, *, require_resources):
+    from plan9_verify import validate_receipt
+
+    proposal_path = verify_ref(workspace, proposal_ref)
+    verification_path = verify_ref(workspace, verification_ref)
+    proposal, patches = current_proposal(workspace, read_json(proposal_path), require_resources=require_resources)
+    check_sve_handoff(proposal, final=True)
     verify_exclusions(workspace, proposal)
     check_checkout(workspace, proposal)
-    verification = validate_receipt(workspace, proposal_path, verify_ref(workspace, verification_ref))
-    completion = delivery_completion(proposal, verification)
+    verification = validate_receipt(workspace, proposal_path, verification_path)
+    return proposal, patches, verification
+
+
+def final_diff(workspace, proposal, cwd):
+    return workspace.git_bytes(
+        "diff", "--patch", "--full-index", "--no-renames", "--no-color",
+        "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+        proposal["base_tree"], proposal["result_tree"], "--", cwd=cwd,
+    )
+
+
+def published_paths(workspace):
     reports = workspace.root / "reports"
-    target = reports / "migration.patch"
-    if workspace.path(reports) != reports or target.is_symlink():
-        raise WorkspaceError("The patch must be published directly in the work directory's reports directory")
-    reports.mkdir(exist_ok=True)
-    resource_summary = reports / "plan9-resource-usage.md"
-    if resource_summary.is_symlink():
-        raise WorkspaceError("Resource summary cannot be a symbolic link")
-    resource_report = proposal.get("resource_usage")
+    paths = tuple(reports / name for name in ("migration.patch", "plan9-resource-usage.md", "plan9-publication.json"))
+    if any(workspace.path(path) != path or path.is_symlink() for path in paths):
+        raise WorkspaceError("Use the canonical reports directory and regular files for publication")
+    return paths
+
+
+def publication_state(workspace, proposal, proposal_ref, verification, verification_ref):
+    patch, summary, _ = published_paths(workspace)
+    changed = proposal["base_tree"] != proposal["result_tree"]
+    result = {"schema_version": 1, "status": "published" if changed else "no_changes",
+              "proposal": proposal_ref, "verification": verification_ref, "result_tree": proposal["result_tree"]}
+    if changed:
+        result["patch"] = ref(workspace, patch)
+    elif patch.exists():
+        raise WorkspaceError("A no-changes publication cannot point to a pre-existing migration.patch")
+    if "resource_usage" in proposal:
+        result["resource_summary"] = ref(workspace, summary)
+        result["completion"] = delivery_completion(proposal, verification)
+        result["task_plan"] = proposal["task_plan"]
+    if "performance_selection" in verification:
+        result["performance_selection"] = verification["performance_selection"]
+    return result
+
+
+def publish_selected(workspace, args):
+    proposal_ref = ref(workspace, args.proposal)
+    verification_ref = ref(workspace, args.verification)
+    proposal, patches, verification = verified_delivery(
+        workspace, proposal_ref, verification_ref, require_resources=getattr(args, "require_resources", False))
+    target, summary, receipt = published_paths(workspace)
+    target.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".plan9-publish-", dir=target.parent) as tmp:
         scratch = workspace.path(tmp)
         reconstructed = reconstruct(workspace, proposal, patches, scratch / "delivery")
-        if resource_report is not None:
-            staged_summary = scratch / resource_summary.name
-            staged_summary.write_text(resources.render_summary(resource_report), encoding="utf-8")
-        if proposal["base_tree"] == proposal["result_tree"]:
-            status = {"status": "no_changes", "proposal": proposal_ref, "verification": verification_ref}
-            if resource_report is not None:
-                os.replace(staged_summary, resource_summary)
-                status["resource_summary"] = ref(workspace, resource_summary)
-                status["completion"] = completion
-            if "performance_selection" in verification:
-                status["performance_selection"] = verification["performance_selection"]
-            return status
-        staged_patch = scratch / "migration.patch"
-        staged_patch.write_bytes(workspace.git_bytes(
-            "diff", "--patch", "--full-index", "--no-renames", "--no-color",
-            "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
-            proposal["base_tree"], proposal["result_tree"], "--", cwd=reconstructed,
-        ))
-        base = workspace.checkout(proposal["base_tree"], scratch / "patch-check")
-        workspace.apply_patch(base, staged_patch)
-        if workspace.index_tree(base) != proposal["result_tree"]:
-            raise WorkspaceError("Final patch did not reproduce the full verified production tree")
+        changed = proposal["base_tree"] != proposal["result_tree"]
+        if changed:
+            staged_patch = scratch / target.name
+            staged_patch.write_bytes(final_diff(workspace, proposal, reconstructed))
+            base = workspace.checkout(proposal["base_tree"], scratch / "patch-check")
+            workspace.apply_patch(base, staged_patch)
+            if workspace.index_tree(base) != proposal["result_tree"]:
+                raise WorkspaceError("Final patch did not reproduce the full verified production tree")
+        elif target.exists():
+            previous = read_json(receipt) if receipt.is_file() else {}
+            if previous.get("patch") != ref(workspace, target):
+                raise WorkspaceError("Unpublished migration.patch conflicts with the no-changes result")
         verify_ref(workspace, proposal_ref)
         verify_ref(workspace, verification_ref)
         check_checkout(workspace, proposal)
-        if resource_report is not None:
-            os.replace(staged_summary, resource_summary)
-        os.replace(staged_patch, target)
-    return {
-        "status": "published",
-        **({"resource_summary": ref(workspace, resource_summary), "completion": completion}
-           if resource_report is not None else {}),
-        **({"performance_selection": verification["performance_selection"]}
-           if "performance_selection" in verification else {}),
-        "patch": ref(workspace, target),
-        "proposal": proposal_ref,
-        "verification": verification_ref,
-        "result_tree": proposal["result_tree"],
-    }
+        if "resource_usage" in proposal:
+            staged_summary = scratch / summary.name
+            staged_summary.write_text(resources.render_summary(proposal["resource_usage"]), encoding="utf-8")
+            os.replace(staged_summary, summary)
+        if changed:
+            os.replace(staged_patch, target)
+        elif target.exists():
+            target.unlink()
+        status = publication_state(workspace, proposal, proposal_ref, verification, verification_ref)
+        staged_receipt = scratch / receipt.name
+        write_json(staged_receipt, status)
+        os.replace(staged_receipt, receipt)
+    return {**status, "publication": ref(workspace, receipt)}
+
+
+def report(workspace, args=None):
+    """Read and independently revalidate the published artifacts without running benchmarks again."""
+    with task_plan_lock(workspace):
+        target, summary, receipt = published_paths(workspace)
+        if not receipt.is_file():
+            raise WorkspaceError("Missing reports/plan9-publication.json. Complete formal verification and publish first")
+        saved = read_json(receipt)
+        proposal, _, verification = verified_delivery(
+            workspace, saved["proposal"], saved["verification"],
+            require_resources=getattr(args, "require_resources", True))
+        actual = publication_state(workspace, proposal, saved["proposal"], verification, saved["verification"])
+        if saved != actual:
+            raise WorkspaceError("Published artifacts differ from the formal publication receipt")
+        if actual["status"] == "published" and target.read_bytes() != final_diff(workspace, proposal, workspace.repo):
+            raise WorkspaceError("Published patch differs from the verified project tree")
+        if "resource_usage" in proposal and summary.read_bytes() != resources.render_summary(proposal["resource_usage"]).encode():
+            raise WorkspaceError("Published resource summary differs from the verified proposal")
+        return {**actual, "publication": ref(workspace, receipt)}
 
 
 def main(argv=None):
@@ -527,11 +603,12 @@ def main(argv=None):
     publish_command = commands.add_parser("publish", help="Publish only the verified phase 5 tree")
     publish_command.add_argument("--proposal", required=True)
     publish_command.add_argument("--verification", required=True)
+    commands.add_parser("report", help="Verify the formal publication receipt before reporting a delivery")
     args = parser.parse_args(argv)
     args.require_resources = True
     try:
         workspace = Workspace(args.work_dir, args.repo)
-        result = (prepare if args.command == "prepare" else publish)(workspace, args)
+        result = {"prepare": prepare, "publish": publish, "report": report}[args.command](workspace, args)
     except (WorkspaceError, OSError, ValueError, TypeError, KeyError) as exc:
         print(json.dumps({"status": "rejected", "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 1

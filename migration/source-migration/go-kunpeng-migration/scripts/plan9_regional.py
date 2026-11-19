@@ -35,11 +35,16 @@ def opportunities(function):
         prerequisites = item.get("prerequisites", [])
         if "project_go_version_too_old" in prerequisites or "missing_target_features" in prerequisites:
             template = None
-        if not template and any(key[0] == region for key in rows):
+        if not template and any(key[0] == region and key[1] for key in rows):
             continue
         action = "review_host_and_generate" if template else "model_generate"
-        rows.setdefault((region, template), {"generation_route": "compose", "next_action": action, **item,
-                                             "function_id": function["id"], "isa": "sve", "template_id": template})
+        key = region, template
+        if key in rows:
+            # Keep the CFG's direct generation route together with the persistent source range.
+            rows[key] = {**item, **rows[key]}
+        else:
+            rows[key] = {"generation_route": "compose", "next_action": action, **item,
+                         "function_id": function["id"], "isa": "sve", "template_id": template}
         if template:
             rows.pop((region, None), None)
     yield from rows.values()
@@ -47,7 +52,7 @@ def opportunities(function):
 
 def checked_inspection(workspace, reference, active, plan, lineage):
     from plan9_resources import catalog_identity, declared_sve_regions
-    from plan9_tasks import task_contract
+    from plan9_tasks import planned_features, task_contract
 
     contents = read_json(verify_ref(workspace, reference))
     original = contents.get("task_plan")
@@ -59,7 +64,7 @@ def checked_inspection(workspace, reference, active, plan, lineage):
     task = next((task for task in plan["tasks"] if task["id"] == task_id), None)
     if task is None or not {item["id"] for item in contents["functions"]} <= set(task["functions"]):
         raise WorkspaceError("Regional inspection includes a function outside its current task")
-    features = plan["build_context"].get("features")
+    features = planned_features(workspace, plan)
     if features is not None and set(contents["features"]) != set(features):
         raise WorkspaceError("Regional inspection omitted planned target features")
     if original != active:
@@ -142,6 +147,100 @@ def integration_for(region, entries):
     return next((item for item in entries if item["function_id"] == region["function_id"] and
                  (region["entry"] == item["target"]["symbol"]
                   or region["entry"].endswith("." + item["target"]["symbol"]))), None)
+
+
+def generation_context(record):
+    return record["parent_tree"], record["toolchain"], record["features"]
+
+
+def inspected_contexts(workspace, jobs):
+    references = {row["inspection"]["sha256"]: row["inspection"] for row in jobs}
+    return {key: generation_context(read_json(verify_ref(workspace, value))) for key, value in references.items()}
+
+
+def matches_region(job, saved):
+    region = saved["regional_sve"]
+    return (job["task_id"] == saved["task_id"] and job["function_id"] == region["function_id"]
+            and job["region_id"] == region["region_id"]
+            and (job["template_id"] == region.get("template_id") or job["scope"] != "whole_function"
+                 and region.get("template_id") is None and saved["generation"]["mode"] == "compose"))
+
+
+def stage4_integration(workspace, active, plan, execution):
+    """Match each executed opportunity to a replayable, differentially exercised project entry."""
+    from plan9_patch_gate import candidate_patch
+    from plan9_resources import verify_archive
+    from plan9_tasks import plan_lineage, task_contract
+
+    lineage = plan_lineage(workspace, active, plan)
+    rows = []
+    for job in execution["jobs"]:
+        row = {key: job[key] for key in ("task_id", "function_id", "region_id", "template_id", "inspection", "scope")}
+        row.update(status="pending", attempt=job["receipt"], generation=job["status"],
+                   next_action="integrate_and_run_first_entry" if job["status"] == "generated"
+                   else "repair_and_regenerate")
+        rows.append(row)
+
+    if rows:
+        contexts = inspected_contexts(workspace, rows)
+        for path in sorted(workspace.path("asm_graph/resource-plans").glob("*/*.json")):
+            saved = read_json(workspace.path(path))
+            region = saved.get("regional_sve")
+            if not region or saved.get("task_plan") not in lineage:
+                continue
+            matches = [row for row in rows if matches_region(row, saved)
+                       and contexts[row["inspection"]["sha256"]] == generation_context(saved)]
+            if not matches:
+                continue
+            if saved["task_plan"] != active:
+                prior = read_json(verify_ref(workspace, saved["task_plan"]))
+                if task_contract(workspace, prior, saved["task_id"]) != task_contract(workspace, plan, saved["task_id"]):
+                    continue
+            replay = workspace.path("reports/plan9-candidates") / path.parent.name / path.stem / "replay.json"
+            if not replay.is_file():
+                continue
+            try:
+                reference = ref(workspace, replay)
+                _, archive = candidate_patch(workspace, reference, plan["base_commit"])
+                if archive["resources"]["plan"] != ref(workspace, path):
+                    raise WorkspaceError("Replay archive identifies a different regional resource plan")
+                checked = verify_archive(workspace, archive, current=True)
+                use = read_json(verify_ref(workspace, archive["resources"]["use"]))
+                entry = integration_for(region, use.get("entries", []))
+                first = checked.get("first_entry") or {}
+                if (not entry or first.get("file") != entry["target"]["file"]
+                        or first.get("symbol") != entry["target"]["symbol"]
+                        or first.get("test") not in entry["differential_tests"]):
+                    raise WorkspaceError("Run the differential through this regional candidate's archived Go entry")
+                passed = archive["resources"]["first_entry_receipt"]
+            except (KeyError, OSError, TypeError, ValueError) as exc:
+                for row in matches:
+                    if row["status"] == "pending":
+                        row.update(next_action="repair_regional_archive", archive=ref(workspace, replay), error=str(exc))
+                continue
+            for row in matches:
+                row.pop("error", None)
+                row.pop("next_action", None)
+                row.update(status="integrated", archive=reference, first_entry_receipt=passed)
+    errors = execution["errors"]
+    reviews = execution["reviews"]
+    ready = not errors and not reviews and all(row["status"] == "integrated" for row in rows)
+    return {"status": "ready" if ready else "pending", "jobs": rows, "errors": errors, "reviews": reviews}
+
+
+def check_delivery_context(workspace, jobs, report):
+    """Keep selection and rejected-candidate measurements on the currently inspected source and build."""
+    if not jobs and not report.get("regional_sve"):
+        return
+    contexts = inspected_contexts(workspace, jobs)
+    plans = {(row["candidate_id"], row["revision"]): row["plan"] for row in report["candidates"]}
+    for row in report["regional_sve"]:
+        if row["status"] not in {"selected", "tested_not_selected"}:
+            continue
+        saved = read_json(verify_ref(workspace, plans[row["candidate_id"], row["revision"]]))
+        matches = [job for job in jobs if matches_region(job, saved)]
+        if not matches or any(contexts[job["inspection"]["sha256"]] != generation_context(saved) for job in matches):
+            raise WorkspaceError("Select or measure the regional SVE revision for the currently inspected tree and toolchain")
 
 
 def outcome(workspace, region, archive, row, excluded, coverage):

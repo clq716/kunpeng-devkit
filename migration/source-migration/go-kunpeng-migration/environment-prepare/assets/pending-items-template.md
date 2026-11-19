@@ -1,6 +1,6 @@
 # 阶段 1 待确认项（stage_1_pending_items）
 
-> 本文件由阶段 1 子 agent 写入，供主编排在阶段 3 统一向用户提问。
+> 本文件由阶段 1 子 agent 写入，作为阶段 3 提问入口的输入。可达 `TEXT` 与 WORD 编码写入技术交接，兼容 Go 的本机选择写入 `project-go.json`。
 > 若无待确认项，写入空清单并标注"无待确认项"。
 
 ---
@@ -10,8 +10,12 @@
 每条待确认项为一个 YAML 代码块，`id` 以 `env_` 为前缀：
 
 ```yaml
-- id: env_<名称>            # env_ 前缀，如 env_go_version
+- id: env_<名称>            # env_ 前缀，如 env_private_library
   category: 环境检测
+  decision:
+    action: <tool_acquisition 等具体动作>
+    subject: "<具体工具或外部资源>"
+    evidence: "<本机证据>"
   question: "<具体问题，描述需要用户决策的内容>"
   options:
     - id: <选项id>           # 如 install、skip、abort
@@ -26,6 +30,10 @@
 ```yaml
 - id: env_go_version
   category: 环境检测
+  decision:
+    action: project_go
+    subject: "模块要求的 Go 工具链"
+    evidence: "reports/project-go.json"
   question: "go.mod 声明 Go 1.23.4，已检查的本机 SDK 最高为 Go 1.22.9。是否下载 Go 1.23.4？"
   options:
     - id: install_required
@@ -40,7 +48,11 @@
 ```yaml
 - id: env_cgo_cross_compiler
   category: 环境检测
-  question: "项目使用 CGO（import \"C\"），在 x86 交叉编译 arm64 需要 aarch64-linux-gnu-gcc，当前未检测到，如何处理？"
+  decision:
+    action: tool_acquisition
+    subject: "aarch64-linux-gnu-gcc"
+    evidence: "CGO 项目的交叉编译器未安装"
+  question: "项目使用 CGO（import \"C\"），在 x86 交叉编译 arm64 需要 aarch64-linux-gnu-gcc，当前未检测到。是否在工作目录安装这个交叉编译器？"
   options:
     - id: install_cross
       label: "安装 aarch64-linux-gnu-gcc 交叉编译器"
@@ -54,7 +66,11 @@
 ```yaml
 - id: env_bazel_version
   category: 环境检测
-  question: "Bazel 项目需要 4.0.0，ARM 已安装 5.0.0，如何处理？"
+  decision:
+    action: tool_acquisition
+    subject: "Bazel 4.0.0"
+    evidence: "项目 .bazelversion 和本机 Bazel 版本"
+  question: "Bazel 项目需要 4.0.0，ARM 已安装 5.0.0。是否在工作目录准备项目所需的 Bazel 4.0.0？"
   options:
     - id: install_required
       label: "安装项目指定版本 4.0.0"

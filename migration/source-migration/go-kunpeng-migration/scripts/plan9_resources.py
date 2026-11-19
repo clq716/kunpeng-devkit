@@ -9,7 +9,7 @@ import re
 import time
 from types import SimpleNamespace
 
-from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
+from plan9_workspace import Workspace, WorkspaceError, matches_cfg_source, read_json, ref, sha256_file, verify_ref, write_json
 from plan9_block_facts import GPR, XMM, operand
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -490,7 +490,7 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
         scope = facts = discovery = None
         parsed = source_instructions(live.decode("utf-8"), source["symbol"])
         instructions = parsed
-        if function and graph["source_sha256"].get(source["file"]) == context["live_sha256"]:
+        if function and matches_cfg_source(live, graph["source_sha256"].get(source["file"])):
             scope = trace_scope(graph, source["id"])
             discovery = discover_regions(graph, scope)
             instructions = scoped_instructions(parsed, scope["functions"][0])
@@ -564,10 +564,10 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
     return result, old == context, same_source and bool(facts)
 
 
-def inspect(workspace, spec_path, output):
+def inspect(workspace, spec_path, output, *, execute_sve=True):
     import plan9_blocks as blocks
     import plan9_templates as templates
-    from plan9_tasks import require_active_plan
+    from plan9_tasks import planned_features, require_active_plan
     from query_plan9_mapping import MNEMONIC_INDEX_NAME, load_mnemonic_index
 
     started = time.monotonic()
@@ -581,7 +581,7 @@ def inspect(workspace, spec_path, output):
     if not ids or len(set(ids)) != len(ids) or not set(ids) <= set(task["functions"]):
         raise WorkspaceError("Inspect one or more distinct functions owned by the task")
     spec["parent_tree"] = workspace.tree(spec["parent_tree"])
-    target_features = task_plan["build_context"].get("features")
+    target_features = planned_features(workspace, task_plan)
     spec["features"] = sorted(set(spec.get("features", target_features or [])))
     if target_features is not None and set(spec["features"]) != set(target_features):
         raise WorkspaceError("Regional inspection must use the planned target features")
@@ -637,7 +637,16 @@ def inspect(workspace, spec_path, output):
         if static_reused:
             data["reused_facts_functions"].append(source["id"])
     data["elapsed_seconds"] = round(time.monotonic() - started, 6)
-    return {"status": "inspected", "inspection": artifact(workspace, output, data)}
+    reference = artifact(workspace, output, data)
+    result = {"status": "inspected", "inspection": reference}
+    if execute_sve and task_plan.get("sve_execution_version") == 1:
+        from plan9_sve_execution import after_inspect
+
+        execution = after_inspect(workspace, spec["task_plan"], task_plan, reference)
+        result.update(sve_jobs=execution["jobs"], sve_reviews=execution["reviews"])
+        if execution["status"] == "generation_failed":
+            result.update(status="generation_failed", errors=execution["errors"])
+    return result
 
 
 def found_ids(node, key="id"):
@@ -1215,8 +1224,8 @@ GO_COMMENTS_AND_LITERALS = re.compile(
 )
 
 
-def go_declaration(content, symbol):
-    """Locate the body of a named, unambiguous Go declaration."""
+def go_declaration(content, symbol, *, external=False):
+    """Locate a Go body or an explicitly requested public assembly declaration."""
     masked = GO_COMMENTS_AND_LITERALS.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), content)
     top_level = list(re.finditer(r"^(?:func|var|const|type|import|package)\b[^\S\n]*", masked, re.M))
     name = re.compile(r"func\s+(?:\(([^\n()]*)\)\s+)?([^\W\d]\w*)\s*(?=[\[(])")
@@ -1237,6 +1246,9 @@ def go_declaration(content, symbol):
     if len(matches) != 1:
         raise WorkspaceError(f"Go function missing or ambiguous: {symbol}")
     header, stop = matches[0]
+    if external and (header[1] or not symbol[0].isupper() or re.search(
+            r"(?m)^//go:linkname[ \t]+" + re.escape(symbol) + r"[ \t]+\S", content)):
+        raise WorkspaceError("Direct assembly entries need a public Go declaration bound to its own symbol")
     level = 0
     body = False
     for token in re.finditer(r"\b(?:struct|interface)\s*\{|[(){}\[\]]", masked[header.end():stop]):
@@ -1248,10 +1260,17 @@ def go_declaration(content, symbol):
         else:
             level -= 1
             if level == 0 and body:
+                if external:
+                    raise WorkspaceError("The public Go declaration for a direct assembly entry must be bodyless")
                 start = content.count("\n", 0, header.start()) + 1
                 end = header.end() + token.end()
                 last = content.find("\n", end)
                 return start, content[header.start():last if last >= 0 else stop].splitlines()
+    if external and level == 0:
+        end = header.start() + len(masked[header.start():stop].rstrip())
+        start = content.count("\n", 0, header.start()) + 1
+        last = content.count("\n", 0, end) + 1
+        return start, content.splitlines()[start - 1:last]
     raise WorkspaceError(f"Go declaration has no verified function body: {symbol}")
 
 
@@ -1440,7 +1459,13 @@ def verify_implementation_evidence(workspace, plan, use, result):
         if not all(test_names(item.get(kind)) for kind in ("differential_tests", "dispatch_tests")):
             raise WorkspaceError("A Go entry requires named differential and dispatch tests")
         blob, _ = verified_target(workspace, result, {target["file"]}, target)
-        start, body = go_declaration(blob.decode("utf-8"), target["symbol"])
+        direct = target.get("kind") == "assembly_declaration"
+        if direct:
+            first = plan.get("first_entry", {})
+            if (first.get("kind") != "assembly_declaration"
+                    or (first["file"], first["symbol"]) != (target["file"], target["symbol"])):
+                raise WorkspaceError("Bind the direct Go declaration to its exercised assembly entry")
+        start, body = go_declaration(blob.decode("utf-8"), target["symbol"], external=direct)
         if target["first_line"] != start or target["last_line"] != start + len(body) - 1:
             raise WorkspaceError("Record the complete Go entry declaration and body")
         seen.add(function)
@@ -1579,13 +1604,18 @@ def final_target(original, final, target):
     """Keep exact evidence in its original scope, allowing unique line shifts."""
     expected = target_snippet(original, target)
     if target["file"].endswith(".go") and target.get("symbol"):
-        start, lines = go_declaration(original, target["symbol"])
+        start, lines = go_declaration(original, target["symbol"], external=target.get("kind") == "assembly_declaration")
         if not start <= target["first_line"] <= target["last_line"] < start + len(lines):
             raise WorkspaceError("Original range is outside the Go declaration")
     if original == final:
         return target
+    if target.get("kind") == "assembly_declaration":
+        def build_header(text):
+            return re.findall(r"(?m)^[ \t]*(?://(?:go:build|[ \t]*\+build)\b[^\n]*|package[ \t]+\w+)", text)
+        if build_header(original) != build_header(final):
+            raise WorkspaceError("The verified direct declaration changed package or build constraints")
     if target["file"].endswith(".go") and target.get("symbol"):
-        start, lines = go_declaration(final, target["symbol"])
+        start, lines = go_declaration(final, target["symbol"], external=target.get("kind") == "assembly_declaration")
     elif target["file"].endswith(".s") and target.get("kind") != "data":
         start, lines = symbol_text(final, target["symbol"])
     elif target["file"].endswith(".s") and target.get("symbol"):
@@ -1688,7 +1718,8 @@ def implementation_coverage(workspace, task_plan, scope, rows, result_tree, chec
                         covered.update(lines)
                         has_body |= bool(set(ops.values()) - FORWARDING_OPS)
                 elif go_implementation(placed):
-                    if (entry and (placed["file"], placed.get("symbol")) == (entry["file"], entry["symbol"])
+                    if (entry and entry.get("kind") != "assembly_declaration"
+                            and (placed["file"], placed.get("symbol")) == (entry["file"], entry["symbol"])
                             and entry["first_line"] <= placed["first_line"] <= placed["last_line"] <= entry["last_line"]
                             and go_body_has_code(file_text(result_tree, placed["file"]), placed, entry)):
                         covered.update(lines)
@@ -1823,11 +1854,6 @@ def delivery_resources(workspace, selection, archives, *, required=False, active
         entry, _ = archived_plans[pair]
         if archive["resources"]["plan"] != ref(workspace, entry):
             raise WorkspaceError("Selected candidate is missing from the frozen migration plans")
-        if plan["task_plan"] != task_plan_ref:
-            old = read_json(verify_ref(workspace, plan["task_plan"]))
-            task_id = plan["task_id"]
-            if task_contract(workspace, old, task_id) != task_contract(workspace, task_plan, task_id):
-                raise WorkspaceError(f"Active plan changes the contract of selected candidate {pair}")
         applied.update(item["id"] for item in plan["functions"])
     for pair, (entry, plan) in sorted(archived_plans.items()):
         archive = archives.get(pair)
@@ -1838,9 +1864,15 @@ def delivery_resources(workspace, selection, archives, *, required=False, active
                       or any(prior[field] != plan[field] for field in ("candidate_id", "revision", "base_commit",
                                                                       "parent_tree"))):
             raise WorkspaceError(f"Archived candidate receipt does not correspond to resource plan {pair}")
+        measured_sve = not archive and bool(plan.get("regional_sve")) and excluded[pair]["status"] == "tested_not_selected"
+        if (archive or measured_sve) and plan["task_plan"] != task_plan_ref:
+            old = read_json(verify_ref(workspace, plan["task_plan"]))
+            task_id = plan["task_id"]
+            if task_contract(workspace, old, task_id) != task_contract(workspace, task_plan, task_id):
+                raise WorkspaceError(f"Active plan changes the contract of selected or measured candidate {pair}")
         if prior and (prior.get("resources") or {}).get("use"):
             if not archive:
-                verify_archive(workspace, prior)
+                verify_archive(workspace, prior, current=measured_sve)
             actual = read_json(verify_ref(workspace, prior["resources"]["use"]))
         disposition = excluded.get(pair)
         candidate_status = "selected" if archive else disposition["status"]

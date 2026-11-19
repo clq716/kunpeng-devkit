@@ -115,6 +115,15 @@ def read_sdk_config(sdk, module, workspace):
         names.add(name)
 
 
+def shared_sdks(project):
+    """Look in named SDK containers next to the project, never inside its source tree."""
+    roots = set(project.resolve().parents)
+    if work := os.environ.get("WORK_DIR"):
+        roots.update(Path(work).resolve().parents)
+    return sorted({directory / name for directory in roots for name in ("toolchains", "sdk", "sdks")
+                   if (directory / name).is_dir() and not (directory / name).resolve().is_relative_to(project)})
+
+
 def installed(explicit, sdk_dirs):
     home = Path.home()
     candidates = list(explicit)
@@ -126,9 +135,17 @@ def installed(explicit, sdk_dirs):
         candidates.extend(sorted(folder.glob("go[0-9].*")))
     if os.environ.get("GOROOT"):
         candidates.append(Path(os.environ["GOROOT"]) / "bin/go")
-    for directory in [*sdk_dirs, home / "sdk", home / ".local", Path("/usr/local"), Path("/opt"), Path("/usr/lib")]:
+    managers = [
+        Path(os.getenv("ASDF_DATA_DIR", home / ".asdf")) / "installs/golang",
+        Path(os.getenv("MISE_DATA_DIR", home / ".local/share/mise")) / "installs/go",
+        Path(os.getenv("GOENV_ROOT", home / ".goenv")) / "versions",
+        Path(os.getenv("GVM_ROOT", home / ".gvm")) / "gos",
+    ]
+    for directory in [*sdk_dirs, *managers, home / "sdk", home / ".local", Path("/usr/local"), Path("/opt"), Path("/usr/lib")]:
         candidates.append(directory / "bin/go")
         candidates.extend(sorted(directory.glob("*/bin/go")))
+        if directory in managers or directory in sdk_dirs:
+            candidates.extend(sorted(directory.glob("*/go/bin/go")))
     caches = [Path(os.getenv("GOMODCACHE", home / "go/pkg/mod"))]
     caches += [Path(p) / "pkg/mod" for p in os.environ.get("GOPATH", "").split(os.pathsep) if p]
     for cache in caches:
@@ -214,8 +231,12 @@ def select(module, workspace, candidates):
                 if not old_grammar and not any(hint in message for hint in ("unknown directive: toolchain", "unknown command")):
                     errors.append(message)
                 raise
-            query(sdk, "tool", "asm", "-V=full")
-            query(sdk, "tool", "compile", "-V=full")
+            release = re.search(r"\bgo version (go" + VERSION.pattern + r")(?=[\s+-]|$)", output)[1]
+            for tool in ("asm", "compile"):
+                actual = query(sdk, "tool", tool, "-V=full")
+                expected = rf"^{tool} version {re.escape(release)}(?=[\s+-]|$)"
+                if not re.search(expected, actual):
+                    raise ValueError(f"SDK tool version differs from {release}: {actual}")
             return {**result, "status": "selected", "project_go": str(sdk), "version": output, "reason": reason}
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             rejected.append({"path": str(path), "reason": str(exc)})
@@ -240,7 +261,7 @@ def main():
             module = None
         else:
             module = next((d / "go.mod" for d in (root, *root.parents) if (d / "go.mod").is_file()), None)
-        result = select(module, workspace, installed(args.candidate, args.sdk_dir))
+        result = select(module, workspace, installed(args.candidate, [*args.sdk_dir, *shared_sdks(root)]))
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (ValueError, OSError) as exc:
         parser.exit(2, f"{exc}\n")

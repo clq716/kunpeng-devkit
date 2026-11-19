@@ -8,6 +8,12 @@ metadata:
 
 # Go 项目 Kunpeng 迁移主控 Skill
 
+## 普通 Plan 9 的执行入口
+
+阶段 4 扫描通过后，用 `plan9_tasks.py plan` 激活任务。工具沿用目标机特性检查任务并调度范围内的 SVE 路径。主控逐项消费返回的生成结果，把代码接入真实 Go 入口，固定可切换对照、差分和激活用例。遇到失败先读工具日志，修复后在本轮续跑。模板未覆盖的区域由模型按源 CFG 补写，沿用同一生成与核验流程。
+
+进入阶段 5 前，运行 `python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" check --repo "$PROJECT_ROOT"`。按返回的函数、区域和下一步补齐未完成项。阶段 5 对候选先跑真实入口差分和分派，验证 SVE 活动元素、字节或批次数大于零，再做同入口 A/B。阶段 6 只将[正式发布检查](references/plan9-replay-and-delivery.md#阶段-6-的补丁发布)返回的补丁引用写入交付栏。阻断报告列实际命令、日志和待恢复区域。
+
 ## 核心原则
 
 - **双架构兼容**：所有修改必须使项目**同时**支持 x86（amd64）和 鲲鹏架构（arm64）编译。通过 Go build tags（`//go:build arm64` / `//go:build amd64`）或构建系统约束（Bazel `select()` / Make `ifeq`）区隔，**不破坏原有 x86 能力**
@@ -17,7 +23,7 @@ metadata:
 - **CGO 重点关注**：Go 代码本身跨平台，但 CGO（`import "C"`）调用的 C 库和 C 代码是迁移核心痛点——需确保 C 依赖有 ARM 版本、C 代码有架构隔离
 - **普通 Plan 9 汇编迁移覆盖项目构建配置下所有可达的源 `TEXT`。** 以源 CFG 按[函数与区域语义](references/plan9-semantics.md)从基本块向上归纳契约。阶段 4 以完整业务入口为单位比较实现。可新增或修改 Go 调用层、数据准备、状态机和内部 ABI，让 arm64 汇编集中处理有收益的热路径。模板和指令映射按适用职责复用，未覆盖的语义按候选分工实现。仅在用户明确要求全汇编实现时启用 `full_assembly`。Native 生成和重新生成由 `asm2arm_tool` 独立负责，生成物留在 Native 流程。
 - **原项目全程只读，源码改动只交付 patch**：在项目外 `WORK_DIR` 准备原版快照及新版副本。扫描、迁移、验证和迁移前后性能测量均使用工作目录内的副本。严禁直接或间接写入原项目，禁止将补丁应用或同步回原项目。该约束同时适用于独立调用、委托任务和远程执行。
-- **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主编排在阶段 3 统一提问
+- **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主编排通过 3.1 的提问入口筛选
 - **阶段 3 是唯一确认窗口**：报告自动确定的范围和工具链，仅确认尚缺决定的事项。退出阶段 3 后，主控及所有子 agent 遇到原本需要确认的事项，按[无人值守执行规则](#35-无人值守执行)自行选择最合适的选项、执行并记录，运行到阶段 6，不再请求用户确认。
 - **子仓库优先**：存在私有模块依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
 - **Go Plan9 参考由阶段 4 按需加载**：汇编迁移参考归属 [源码迁移扫描与适配](source-migration-scan/SKILL.md)，由其 4.2.2 在选择方案或改写前读取；主控启动和阶段 2 不加载全文，阶段 5 使用阶段 4 的改造记录与验证计划，需要补充技术核查时返回 4.2.2。
@@ -92,11 +98,17 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 ### 待确认项格式（YAML 风格代码块）
 
-每条待确认项为一个 YAML 代码块，便于主编排解析：
+新的待确认项写成结构化记录。`decision.action` 标明需要客户决定的动作，`subject` 指明具体对象，`evidence` 写入可核对的原因。外部工具获取、依赖变更、资源访问、公开契约、性能验收和目标环境分别使用 `tool_acquisition`、`dependency_change`、`resource_access`、`public_contract`、`performance_acceptance`、`target_environment`。自动规则 `plan9_text_scope`、`sve_encoding`、`project_go` 进入迁移记录。旧格式由阶段 3.1 重新核对。
+
+例如，阶段 1 在本机选择器实际返回 `download_required` 时记录对应的工具链缺口。
 
 ```yaml
 - id: env_go_download             # 全局唯一，env_ 前缀=阶段1，dep_ 前缀=阶段2
-  category: 环境检测               # 环境检测 / 依赖分析 / 性能策略
+  category: 环境检测
+  decision:
+    action: project_go
+    subject: "go.mod 中声明的 Go 工具链"
+    evidence: "阶段 1 本机 Go 选择记录"
   question: "本机没有满足 go.mod 的 Go。是否下载项目所需 Go 到工作目录？"
   options:
     - id: install_required
@@ -122,7 +134,7 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 **本阶段目标**：按[硬件识别规则](environment-prepare/SKILL.md#1-收集系统环境信息)判断目标机是否为鲲鹏，分别记录 ASIMD、SVE 等指令集能力，并确认环境具备编译条件（Go 工具链、CGO 的 C 编译器、构建工具），输出环境检测报告到 `$WORK_DIR/reports/environment_check_report.md`，并输出待确认项清单到 `$WORK_DIR/reports/stage_1_pending_items.md`。
 
-**阶段 1 完成后**：读取待确认项清单及环境报告中为阶段 2 准备的 CFG 提取器路径或缺口，直接进入阶段 2（待确认项在阶段 3 统一提问）。
+**阶段 1 完成后**：读取待确认项清单及环境报告中为阶段 2 准备的 CFG 提取器路径或缺口，直接进入阶段 2。阶段 3 的提问入口会核对这些记录。
 
 **待确认项场景**（每个冲突项 = 一条待确认项，子 agent 写入中间文件而非直接提问）：
 
@@ -153,7 +165,7 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 按 [基线识别要求](dependency-analysis/SKILL.md#性能基线静态登记) 从原项目静态登记性能对照及 benchmark 线索，供阶段 3 告知。
 
-**阶段 2 完成后**：读取待确认项清单与待切换清单，进入阶段 3（待确认项在阶段 3 统一提问，待切换清单在阶段 3.4 依据直接决定或统一委托选定后切换）。
+**阶段 2 完成后**：读取待确认项清单与待切换清单，进入阶段 3，按 3.1 生成实际需要客户回答的问题。待切换清单在 3.4 依据直接决定或既有委托处理。
 
 **待确认项场景**（每个冲突项 = 一条待确认项，子 agent 写入中间文件而非直接提问）：
 
@@ -161,7 +173,6 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 |---|---|
 | CGO 依赖的私有 C 库无 Kunpeng 预编译包 | `"libXXX（CGO 依赖）无 Kunpeng 版本，如何处理？"` 选项：从源码编译 / 提供已有包路径 / 禁用 CGO 该模块 |
 | vendor 目录中存在 x86 预编译 .so/.a | `"vendor/xxx/libarch.so 为 x86_64 架构，如何处理？"` 选项：替换为 arm64 版本 / 从源码编译 / 移除 |
-| Go 汇编文件仅有 amd64 实现 | 告知涉及的模块、已知风险和适用的候选路线。范围内按正确性和实测选择完整汇编或 Go 与汇编协同实现。记录用户明确的实现与回退约束；SVE 编码按实际工具链探针选择 |
 | CGO 代码中使用 x86 AVX intrinsics | `"CGO 代码中使用 AVX intrinsics，ARM 如何替代？"` 选项：使用 NEON 替代 / 使用鲲鹏加速库 KSL / 禁用 SIMD 优化 |
 | 私有 Go 模块仓库不确定是否支持 arm64 | `"@xxx/privatelib 是否支持 arm64 编译？"` 选项：可用 / 不确定请等待 / 跳过 |
 | 依赖版本冲突（项目需求 A.B，Kunpeng 环境只有 A'.B'） | `"XXX 项目需求版本 A.B，Kunpeng 环境已有 A'.B'，如何处理？"` 选项：使用 A'.B' / 升级 / 中止 |
@@ -175,14 +186,14 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 ### 3.1 汇总待确认项和告知事项
 
-读取阶段 1、2 两个子 agent 输出的待确认项中间文件：
+首次运行和恢复旧工作目录时，先用当前项目及阶段 1、2 的原始记录生成本轮提问清单。使用分析时的实际模块根目录和相同的 Go 工作区、SDK 搜索参数。
 
 ```bash
-cat $WORK_DIR/reports/stage_1_pending_items.md
-cat $WORK_DIR/reports/stage_2_pending_items.md
+python3 -B "$SKILL_DIR/scripts/stage3_questions.py" \
+  --work-dir "$WORK_DIR" --project-root "$ORIGINAL_PROJECT_ROOT"
 ```
 
-先应用下表规则，把自动结果写入环境报告、任务交接或候选记录。仅将剩余的真实问题合并去重后列入待确认清单。
+结果同时保存在 `$WORK_DIR/reports/stage_3_questions.json`。`automatic` 写入迁移记录。交互工具与文字提问只使用本次成功运行返回的 `questions`。已有真实答复直接复用；`status=ready` 且 `questions` 为空时直接进入 3.4。`status=needs_preparation` 时，主编排根据 `issues` 补齐或拆分原始记录，重新生成清单；只有 `needs_confirmation` 会触发对客提问。原始 Markdown、历史报告及子任务摘要仅供排查。下表是三项固定规则。
 
 | 项目 | 自动处理 |
 |---|---|
@@ -202,9 +213,9 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 
 **Sonic Native 告知（存在时必须）**：读取阶段 2 依赖分析报告，在提问前向用户说明已识别的 JIT/SL 路径、LLVM 是否需要下载及 Clang 版本/工具链准备情况，并明确“阶段 2 未对 Sonic Native 运行环境进行整体验证，后续由 `asm2arm_tool` 按原模式生成并进行构建和运行验证；当前 CPU 支持 SVE 时，将同时生成并接入 NEON、SVE 两条路线”。需用户决策的准备项合并到本阶段既有提问中。
 
-### 3.2 集中确认迁移与自动选择
+### 3.2 仅提交待答问题
 
-> 先复用本会话已有的明确决定与自动选择委托；需要补齐时仅在本阶段使用宿主允许的交互方式，说明问题、范围和选项。非阻塞工具提交后等待真实回复；工具不可用时在对话中集中确认。全部已明确时只登记既有依据，不为完成形式重复提问。
+> 只对 3.1 输出的 `questions` 中尚缺答复的项调用宿主交互工具，或在对话中提交同样的问题。返回空数组时无需打开确认窗口或询问“是否按以上方案继续”。
 
 用户已请求迁移且清单为空时直接进入 3.4。仍需下载 Go、切换超出委托范围的依赖或改变既有契约时，只询问对应操作及其影响；已确定的 `TEXT` 范围、本机 Go 选择和 SVE/WORD 选择不列为选项。下载 Go 前核对有效同意，普通迁移请求或其他工具的准备委托不能替代这项同意。
 
@@ -257,7 +268,7 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 
 阶段 4 以自动确定范围内的源 `TEXT` 建立普通 Plan 9 任务，固定最小差分用例并按[候选重放与补丁准入](references/plan9-replay-and-delivery.md)逐代归档。阶段 5 先比较候选，再逐项核对交付树中的 ARM64 实现、实际分派与差分结果。阶段 6 从该树生成并核对补丁。
 
-**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要实机基线时，按[阶段 4 基线采样](source-migration-scan/SKILL.md#415-基线采样与归档)在扫描成功后、适配前登记锁定原版的基线结果，无可运行原版时记录原因，可对扫描树上已有的可运行入口另行采样。普通 Plan 9 在首次写出候选实现前，基于落盘的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。按[首版候选的生成与小测](references/plan9-optimization-review.md#首版候选的生成与小测)选择符合源码约束的模板，在批量复用前取得首个真实入口的具名差分通过收据，双方独立构造可写状态。生成后核对实际用法及 Go 与汇编交接边界。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
+**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要实机基线时，按[阶段 4 基线采样](source-migration-scan/SKILL.md#415-基线采样与归档)在扫描成功后、适配前登记锁定原版的基线结果，无可运行原版时记录原因，可对扫描树上已有的可运行入口另行采样。自动 SVE 排程先封存区域生成规格并启动，主编排将规格和回执引用汇入总记录。普通 Plan 9 在首次向项目写入候选实现前，基于落盘的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。按[首版候选的生成与小测](references/plan9-optimization-review.md#首版候选的生成与小测)选择符合源码约束的模板，在批量复用前取得首个真实入口的具名差分通过收据，双方独立构造可写状态。生成后核对实际用法及 Go 与汇编交接边界。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
 
 普通 Plan 9 在首次检索后合并自动发现和阶段 2、4 的源码、调用入口及人工线索。已发现的整函数和局部 SVE 路径按[向量候选对账](references/plan9-replay-and-delivery.md#向量候选对账)登记并执行[生成](references/kunpeng-920b-performance.md#发现-sve-路径后的执行要求)。阶段 2 已登记的函数必须排入任务。已证实匹配的整函数 SVE 模板逐项实例化，按对应入口做差分和同入口 A/B，并取得该候选实际处理向量数据的计数。可独立验证的局部候选先做，标量全量迁移和覆盖进度只决定排程。缺少模板时补写实际候选。生成产物和实际失败证据随最小用例交阶段 5。
 
@@ -282,7 +293,7 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 
 函数较多或预计转换耗时较长时，按[批量并行转换](references/plan9-parallel-migration.md)先分析依赖和共享改动，登记后在隔离副本中并行转换独立组。生成器探针与编码由主编排前台串行调度，公共改动和集成统一处理；并行调度不增加用户确认。
 
-**阶段 4 收尾后**，进入可执行的阶段 5 验证。扫描门控或其他前置条件未满足的工作标为未执行；无可执行验证时直接生成阶段 6 的阶段性报告。
+**阶段 4 收尾时**，普通 Plan 9 运行上述活动计划的 `check`。成功后进入阶段 5 验收。仍待生成或接入时继续执行同一轮任务，独立候选可先做差分。扫描门控或其他前置条件未满足的工作标为未执行；无可执行验证时直接生成阶段 6 的阶段性报告。
 
 ---
 
@@ -304,7 +315,7 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 
 **触发条件**：
 - 阶段 5 满足编译、适用运行/专项验证及普通 Plan 9 完成条件 → 正常生成完整总结报告
-- 因候选未测、缺少目标机/授权/资源或未解决失败而未满足条件 → 生成阶段性报告，列出待实现、待验证、待测及所需条件，不宣称迁移或性能优化已完成
+- 实际尝试仍受工具、目标机或输入条件阻断 → 生成阶段性报告，附执行日志和恢复条件。仍可执行的生成、差分或测量在本轮继续；标量收益只用于选型。
 
 普通 Plan 9 的逐函数算法与向量化评估、候选比较和采用依据，以及整函数模板、代码块模板和指令映射的实际用法、未命中、模型补齐和所有候选的生成与验证过程，均按阶段 6 子 Skill 要求写入报告。撤回或未采用的候选仍保留记录。项目级无原版 arm64 基线时，最终报告和回复展示新版绝对性能。有基线时展示前后对比。普通 Plan 9 向量化选型数据单列。
 
@@ -313,7 +324,7 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 **报告保存路径**：`$WORK_DIR/reports/migration_summary_report.md`
 **patch 保存路径**：`$WORK_DIR/reports/migration.patch`（排除二进制文件）
 
-**报告生成后**：向用户展示 patch 和报告路径、arm64 函数及分支覆盖摘要与缺口、性能基线及关键实测结果、自动选择摘要，以及报告中的“必须执行”项和“建议关注”项。报告保留原问题、备选项、所选方案、理由及执行验证结果，不追加确认请求。
+**报告生成后**：按阶段 6 补丁检查的返回值展示实际发布的 patch；检查失败时展示未发布原因、报告路径、arm64 函数及分支覆盖摘要与缺口、性能基线及关键实测结果、自动选择摘要，以及报告中的“必须执行”项和“建议关注”项。报告保留原问题、备选项、所选方案、理由及执行验证结果，不追加确认请求。
 
 ---
 
@@ -341,7 +352,7 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 
 主编排读取对应子 Skill 的 SKILL.md，把阶段 1/2 专用的只读项目输入（`PROJECT_ROOT` 取 `ORIGINAL_PROJECT_ROOT`）及 `WORK_DIR`、`SKILL_DIR` 传入后，**作为提示词拉起一个独立上下文的子 agent 执行**。子 agent 在自己的上下文里完成检测/分析，把报告与待确认项写入中间文件，最终向主编排返回摘要。
 
-**阶段 2 派发限定**：任务目标必须写明“仅执行阶段 2 静态依赖分析，遵守该子 Skill 的执行边界；未知项写报告，完成即返回”。不得给阶段 2 子 agent 派发“确保编译通过”“验证工具链可用”或“修复直到成功”等阶段 4/5 目标。后续参考中的命令即使已被读取，也不构成本阶段的执行授权。
+**阶段 2 派发限定**：普通 Plan 9 的所有可达 `TEXT`、SVE 方向及源码依据写入 `task-handoff.json`，待实测的编码路线交阶段 4。任务目标必须写明“仅执行阶段 2 静态依赖分析，遵守该子 Skill 的执行边界；未知项写报告，完成即返回”。不得给阶段 2 子 agent 派发“确保编译通过”“验证工具链可用”或“修复直到成功”等阶段 4/5 目标。后续参考中的命令即使已被读取，也不构成本阶段的执行授权。
 
 **子 agent 边界（重要）**：所有子 agent 均不向用户提问。阶段 1、2 的待决策项写入中间文件，交主编排阶段 3 集中处理。阶段 4～6 的子任务继承 §3.5 的真实委托及原项目只读约束，只操作已核对的工作副本，自行选择并回传问题、选项、选择及执行验证记录，由主编排合并到现有日志；不创建新的用户确认窗口，不返回阶段 3。
 
@@ -354,4 +365,4 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 | OpenCode | `task` 工具 | read | write | bash | question |
 | CatPaw IDE | `task` 工具（`subagent_type` / `prompt` / `description`） | `read_file` | `write` | `run_terminal_cmd` | `AskQuestion` |
 
-> 正文使用语义动词，运行时映射到宿主实际提供且允许使用的工具，不要求调用不存在或禁止用于确认的 API。任何交互形式都必须收到真实用户答复并记录作用范围；非阻塞提交或正文问题本身不构成授权。提问工具只用于阶段 3。
+> 正文使用语义动词，运行时映射到宿主实际提供且允许使用的工具，不要求调用不存在或禁止用于确认的 API。任何交互形式都必须收到真实用户答复并记录作用范围；非阻塞提交或正文问题本身不构成授权。提问工具只消费阶段 3.1 返回且尚未获得答复的 `questions`。

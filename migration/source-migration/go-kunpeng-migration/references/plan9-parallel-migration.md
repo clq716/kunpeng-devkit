@@ -60,17 +60,19 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" handoff \
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" plan \
   --repo "$PROJECT_ROOT" --spec asm_graph/task-plan-input.json
-python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" check \
-  --repo "$PROJECT_ROOT"
 ```
 
-`plan` 默认将首版封存在 `asm_graph/task-plan.json`，以后各版写入 `asm_graph/task-plans/<revision>.json`。各版固定父版摘要，`asm_graph/task-plan-active.json` 指向当前使用的版本。`check` 默认读取该引用，指定 `--plan` 可核对归档版本。计划更新以后，新的检索、封存和生成使用当前版。以前生成的候选保留原计划，任务归属、函数范围、前置依赖、可写路径及实际构建条件一致时可以交付。
+`plan` 默认将首版封存在 `asm_graph/task-plan.json`，以后各版写入 `asm_graph/task-plans/<revision>.json`。激活计划会执行目标特性对应的 SVE 生成任务，返回实际的生成记录。主控把各候选接入项目，归档后在阶段 4 出口运行 `plan9_tasks.py --work-dir "$WORK_DIR" check --repo "$PROJECT_ROOT"`。仍有待处理项时按返回的区域、日志和下一步继续执行。各版固定父版摘要，`asm_graph/task-plan-active.json` 指向当前使用的版本。`check` 默认读取该引用，指定 `--plan` 可核对归档版本。`sve_execution.jobs` 给出每条路径的生成回执，按 `receipt.path` 可查命令、退出码、标准输出、错误输出和产物。模板未命中的路径调用本机 OpenCode 生成源码；已有指定模型时用 `PLAN9_SVE_MODEL` 传入相同的 provider/model，非标准安装用 `PLAN9_SVE_OPENCODE` 指定可执行文件。修好生成器或模型环境后，在上述活动计划检查命令末尾加 `--retry-failed` 继续，仅重试失败项。`stage4_integration.jobs` 指明尚待接入的真实入口和首例差分。
+
+旧工作目录若保留了用户明确限定的 WORD 白名单，从阶段 3 的已确认记录把完全相同的范围名填入 `tasks[].word_scope`；同组函数范围不同时填 `tasks[].word_scopes[function_id]`。这样即使源码符号与当时的业务单元名称不同，也能复用原决定。常规自动 WORD 无需填写范围。
+
+计划更新以后，新的检索、封存和生成使用当前版。以前生成的候选保留原计划，任务归属、函数范围、前置依赖、可写路径及实际构建条件一致时可以交付。
 
 工具复核基线源码、扫描证据、函数分配和写入冲突，按 `dependency_reviews` 更新递归组及未知调用，并计算 `batches`。同批任务可并行转换，各组结束后按 `prerequisites` 检查依赖。`stable` 调用边保留在递归组中，排程所需的顺序来自 `requires` 及显式前置任务。跨任务的 `together` 与成环的前置依赖按完整分量报告，主编排把每个分量合为一项任务，协调其写入范围和对外依赖后重规划。静态估算用于派发，实际并行按任务起止记录。
 
 ## 生成前记录与派发
 
-先按[逐函数记录要求](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)登记，后派发生成。可以先并行只读分析与资源检索，回传整函数模板、代码块模板、指令映射的拟用项或未命中依据；主编排将每个函数及候选初版写入总 `source_changes.txt` 后，才释放对应生成任务。不能等子任务交付后补填为“事前登记”。
+自动 SVE 任务先封存检测结果和生成规格，再调用生成器。主编排把规格和回执引用汇入 `source_changes.txt`，用同一候选接入业务入口。其余人工派发的转换任务先按[逐函数记录要求](../source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)登记，后派发生成。可以先并行只读分析与资源检索，回传整函数模板、代码块模板、指令映射的拟用项或未命中依据；主编排将每个函数及候选初版写入总 `source_changes.txt` 后，才释放对应生成任务。不能等子任务交付后补填为“事前登记”。
 
 每个任务接收以下输入：
 

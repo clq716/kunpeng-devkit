@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.dont_write_bytecode = True
 
 from plan9_text_scope import build_proof, private_text_proof
+from plan9_patch_gate import reconstruct, selection_proposal
 from plan9_replay import record
 from plan9_resources import (
     delivery_resources, freeze_plan, full_assembly_report, implementation_coverage, inspect, render_summary,
@@ -241,7 +242,7 @@ class FullAssemblyTest(unittest.TestCase):
         ))
         self.assertEqual(self.implementation(ambiguous, row)[SCAN_ID]["uncovered_source_lines"], [2])
 
-    def prepare_proposal(self, name, selection):
+    def inspect_historical_proposal(self, name, selection):
         path = self.root / f"{name}.json"
         write_json(path, selection)
         command = subprocess.run([
@@ -249,13 +250,19 @@ class FullAssemblyTest(unittest.TestCase):
             "--work-dir", str(self.root), "--repo", str(self.repo), "prepare",
             "--selection", str(path), "--output", name,
         ], capture_output=True, text=True)
-        self.assertEqual(command.returncode, 0, command.stderr)
-        return read_json(self.root / f"{name}.proposal.json")
+        self.assertNotEqual(command.returncode, 0)
+        self.assertIn("updated Stage 4 task plan", command.stderr)
+        self.assertFalse((self.root / f"{name}.proposal.json").exists())
+        # Historical accounting remains readable without issuing a managed delivery proposal.
+        checkout = self.root / name
+        proposal, patches = selection_proposal(self.workspace, ref(self.workspace, path), checkout)
+        reconstruct(self.workspace, proposal, patches, checkout)
+        return proposal
 
     # Construct two historical revisions to exercise legacy read-only release accounting.
     @patch("plan9_first_entry.configure", return_value={})
     @patch("plan9_first_entry.require_current")
-    def test_prepared_proposal_keeps_combined_implementation_accounting(self, _current, _configure):
+    def test_historical_accounting_survives_while_managed_preparation_requires_upgrade(self, _current, _configure):
         go = shutil.which("go")
         if not go:
             self.skipTest("Go toolchain required for resource inspection")
@@ -343,7 +350,7 @@ class FullAssemblyTest(unittest.TestCase):
             "schema_version": 1, "base_commit": self.base, "common": [], "candidates": [archive],
             "excluded": [], "required_checks": checks, "paths": go_files,
         }
-        proposal = self.prepare_proposal("delivery", selection)
+        proposal = self.inspect_historical_proposal("delivery", selection)
         self.assertEqual(self.workspace.index_tree(self.root / proposal["checkout"]), tree)
         self.assertEqual(proposal["completion"], "complete")
         self.assertEqual({item["function_id"]: item["status"]
@@ -395,7 +402,7 @@ class FullAssemblyTest(unittest.TestCase):
         later_checks = [{**check, "id": "later-" + check["id"], "candidate_id": "later",
                          **({"tests": check["tests"][1:]} if "tests" in check else {})}
                         for check in checks if "candidate_id" in check]
-        proposal = self.prepare_proposal("later-delivery", {
+        proposal = self.inspect_historical_proposal("later-delivery", {
             **selection, "candidates": [archive, later_archive], "required_checks": checks + later_checks,
         })
         self.assertEqual(self.workspace.index_tree(self.root / proposal["checkout"]), later_tree)

@@ -1248,6 +1248,8 @@ def verify(ws, proposal_path, spec_path, output, resume=None):
     if output == ws.repo or ws.repo in output.parents:
         raise WorkspaceError("Keep verification receipts outside the candidate repository")
     proposal = read_json(proposal_path)
+    from plan9_patch_gate import check_stage_five_proposal
+    check_stage_five_proposal(ws, proposal)
     checks = required_checks(proposal)
     summary_version = proposal.get("driver_summary_version")
     tree = ws.tree(proposal["result_tree"])
@@ -1479,6 +1481,8 @@ def main():
     try:
         ws = Workspace(args.work_dir, args.repo)
         if args.command == "check-existing":
+            from plan9_patch_gate import check_stage_five_proposal
+            check_stage_five_proposal(ws, read_json(ws.path(args.proposal)))
             requested = read_json(ws.path(args.spec))
             archived = validate_receipt(ws, args.proposal, args.verification)
             if requested != read_json(verify_ref(ws, archived["spec"])):
