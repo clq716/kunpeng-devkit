@@ -338,6 +338,9 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
         raise WorkspaceError("New task plans need schema_version=2 and routed DevKit evidence")
     if "full_assembly" in spec and (schema != 2 or type(spec["full_assembly"]) is not bool):
         raise WorkspaceError("full_assembly must be a boolean in a schema-version 2 task plan")
+    if "first_entry_version" in spec and (type(spec["first_entry_version"]) is not int
+                                          or spec["first_entry_version"] != 1):
+        raise WorkspaceError("Expected first-entry version 1")
     if "regional_review_version" in spec and (schema != 2 or type(spec["regional_review_version"]) is not int
                                              or spec["regional_review_version"] != 1):
         raise WorkspaceError("Expected regional review version 1 for a routed task plan")
@@ -460,7 +463,7 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     batches = task_batches(prerequisites, serial)
     inputs = {key: spec[key] for key in ("schema_version", "base_commit", "handoff", "scan", "build_context", "tasks")}
     inputs.update({key: spec[key] for key in ("revision", "parent_plan", "full_assembly",
-                                             "regional_review_version", "performance_scope", "baseline") if key in spec})
+                                             "regional_review_version", "first_entry_version", "performance_scope", "baseline") if key in spec})
     inputs.update({"excluded": list(exclusions.values()), "dependency_reviews": list(reviews.values()),
                    "scope_review": spec.get("scope_review")})
     # Older immutable plans rebuild against handoffs predating call metadata.
@@ -528,13 +531,16 @@ def check_sve_revision(previous, current, workspace=None):
         return {name for task in plan["tasks"] for name in task["functions"]}
 
     def discoveries(plan, scope):
-        return {(source["id"], region["region_id"]) for source in plan["functions"] if source["id"] in scope
-                for region in source.get("sve_regions", [])}
+        return {(source["id"], region["region_id"], line) for source in plan["functions"] if source["id"] in scope
+                for region in source.get("sve_regions", []) for line in (region["source_lines"] if workspace else [None])}
 
     before, after = scheduled(previous), scheduled(current)
-    if discoveries(previous, before) - discoveries(current, after):
+    # All new activations account for Stage 2, even when a legacy plan excluded its source.
+    # Historic lineage checks still accept the policy in force when that revision was written.
+    previous_scope = {source["id"] for source in previous["functions"]} if workspace else before
+    if discoveries(previous, previous_scope) - discoveries(current, after):
         raise WorkspaceError("Retain detected SVE regions across task plan revisions")
-    removed = before - after
+    removed = previous_scope - after
     if workspace and removed:
         from plan9_resources import declared_sve_regions
 
@@ -596,9 +602,15 @@ def activate_plan(workspace, spec, output=None, *, require_performance=False):
             raise WorkspaceError("Keep the immutable task plan separate from the repository and its active reference")
         full_assembly = (previous or {}).get("full_assembly", False)
         data = {"full_assembly": full_assembly, **spec, "revision": revision, "parent_plan": active,
-                "regional_review_version": 1}
+                "regional_review_version": 1, "first_entry_version": 1}
         same_scan = bool(previous and previous["scan"] == spec["scan"])
         value = build_plan(workspace, data, allow_legacy=False, check_current_scan=not same_scan)
+        from plan9_resources import declared_sve_regions
+
+        excluded = {item["function"] for item in value["excluded"]}
+        for source in value["functions"]:
+            if source["id"] in excluded and declared_sve_regions(workspace, value["base_commit"], source):
+                raise WorkspaceError(f"Keep the function with detected SVE regions scheduled: {source['id']}")
         if previous:
             check_full_assembly_revision(previous, value)
             check_performance_revision(previous, value)

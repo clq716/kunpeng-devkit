@@ -301,6 +301,7 @@ class WorkflowTest(unittest.TestCase):
         semantics = self.root / "semantics.json"
         write_json(semantics, {
             "schema_version": 1, "function_id": function["id"], "source": source,
+            "contract": {"semantic_facts": {"effects": {"value": "pure", "evidence": "Result uses only registers"}}},
             "regions": [{"id": region, "blocks": [function["entry"]], "reuse": "pending",
                          "sve": "The bounded lookup can execute a single SVE table operation", "semantic_facts": {"operation": {
                              "value": "local-table-lookup", "evidence": "Known first table value",
@@ -317,6 +318,11 @@ class WorkflowTest(unittest.TestCase):
         observed = inspect(self.ws, spec, "inspection.json")["inspection"]
         plan_spec = self.root / "resource-plan.json"
         regional = {"function_id": function["id"], "region_id": region, "entry": "decode"}
+        self.tests.write_text('package flate\nimport "testing"\nfunc TestDecode(t *testing.T) {'
+                              't.Run("multiblock",func(t *testing.T){ before := calls; '
+                              'if decode()!=1 { t.Fatal("wrong table value") }; '
+                              't.Logf(`PLAN9_FIRST_ENTRY {"entry":"decode","implementation":"decodeKernel",'
+                              '"candidate_calls":%d,"checked_cases":1}`,calls-before) }) }\n')
         request = {
             "inspection": observed, "candidate_id": "regional", "revision": 1,
             "generation": {"mode": "compose", "blocks": [], "package": "flate", "function": "decodeKernel"},
@@ -326,6 +332,10 @@ class WorkflowTest(unittest.TestCase):
             }, "model_gaps": [{"source_lines": [3, 4], "reason": "Use the first SVE table value"}]}],
             "differential_tests": ["TestDecode/multiblock"], "inputs": [ref(self.ws, self.tests)],
         }
+        request["first_entry"] = {"file": "decodekernel_arm64.go", "symbol": "decode",
+                                  "implementation": {"file": "decodekernel_arm64.s", "symbol": "decodeKernel"},
+                                  "test": "TestDecode/multiblock",
+                                  "overlays": [{"source": ref(self.ws, self.tests), "target": "decode_test.go"}]}
         write_json(plan_spec, request)
         with self.assertRaisesRegex(WorkspaceError, "selected blocks"):
             freeze_plan(self.ws, plan_spec)
@@ -343,7 +353,7 @@ class WorkflowTest(unittest.TestCase):
                           "\tVMOV V0.B[0], R0\n\tMOVD R0, ret+0(FP)\n\tRET\n")
         original = host.read_text(encoding="utf-8")
         self.write("inputs/host.go", "package {{PACKAGE}}\nfunc {{FUNCTION}}() uint64\n"
-                   "\nfunc decode() uint64 {\n\treturn decodeKernel()\n}\n")
+                   "\nvar calls int\nfunc decode() uint64 {\n\tv := decodeKernel(); calls++; return v\n}\n")
         recipe_path = self.root / "inputs" / "compose.json"
         write_json(recipe_path, {"schema_version": 1, "route": "plan9", "asm_source": "host.s",
                                  "go_source": "host.go", "blocks": []})
@@ -384,7 +394,15 @@ class WorkflowTest(unittest.TestCase):
         write_json(actual, {"plan_sha256": plan["sha256"], "result_tree": tree, "uses": [],
                             "model_gaps": [{"function_id": function["id"], "index": 0,
                                             "reason": "SVE table lookup with no template", "target": target}]})
+        from plan9_first_entry import run
+        import platform
+        qemu = os.environ.get("PLAN9_TEST_QEMU") or shutil.which("qemu-aarch64")
+        if not qemu and platform.machine().lower() not in {"arm64", "aarch64"}:
+            self.skipTest("First-entry differential requires ARM64 or qemu-aarch64")
+        with replay.build_environment({"CGO_ENABLED": "0", "GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}):
+            pilot = run(self.ws, plan["path"], tree, "pilot", qemu)
         archive = self.recorded("regional", tree, mode="compose", symbol="·decode(SB)",
+                                first_entry_receipt=pilot["first_entry_receipt"],
                                 resource_plan=plan, resource_use=ref(self.ws, actual),
                                 generator={"manifest": self.ws.relative(generated),
                                            "arguments": arguments, "encoder": clang})

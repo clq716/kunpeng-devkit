@@ -14,7 +14,7 @@ if __name__ == "__main__":
 
 from plan9_region_match import IDENTIFIER, region_facts, semantic_value
 from plan9_templates import GO_KEYWORDS, PLACEHOLDER
-from plan9_workspace import read_json
+from plan9_workspace import WorkspaceError, read_json, verify_ref
 
 
 SKILL = Path(__file__).resolve().parent.parent
@@ -27,8 +27,8 @@ LENGTH_FILTERS = {
     "all": lambda n: True,
 }
 TEMPLATES = {
-    "differential_test.go.tmpl": {"PACKAGE", "TEST_NAME", "CASES", "CALLS"},
-    "writable_calls.go.tmpl": {"ACTUAL", "REFERENCE"},
+    "differential_test.go.tmpl": {"PACKAGE", "TEST_NAME", "CASES", "CALLS", "STORAGE_IMPORTS", "PASS_MARKER"},
+    "writable_calls.go.tmpl": {"ACTUAL", "REFERENCE", "NAN_CLASS"},
     "benchmark_test.go.tmpl": {"PACKAGE", "BENCH_NAME", "WORKLOADS", "PREPARE"},
 }
 GO_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -105,6 +105,7 @@ def load_assets():
         need(isinstance(selector, dict) and set(selector) == {"operation", "element_bits"} and
              matches(IDENTIFIER, selector["operation"]) and type(selector["element_bits"]) is int and
              selector["element_bits"] in (8, 16, 32, 64), f"Invalid selectors for {family}")
+        need(type(suite.get("writable_slices")) is bool, f"Declare writable slice behavior for {family}")
         key = (selector["operation"], selector["element_bits"])
         need(key not in selectors, "Duplicate semantic test family selector")
         families.add(family)
@@ -201,7 +202,7 @@ def case_values(suite, case, facts, scope):
 def previous_cases(manifest, selection):
     if manifest is None:
         return set()
-    keys = ("schema_version", "function_id", "region_id", "family", "assets_sha256")
+    keys = ("schema_version", "function_id", "region_id", "family", "assets_sha256", "writable_slices")
     need(all(manifest.get(key) == selection[key] for key in keys),
          "Previous manifest belongs to a different test subject or asset version")
     case_ids = manifest.get("case_ids")
@@ -221,11 +222,16 @@ def select(doc, region_id, tests, vls, limit, catalog, asset_sha, previous=None)
               "function_id": function_id, "region_id": region_id, "family": suite["family"] if suite else None,
               "assets_sha256": asset_sha, "semantic_sha256": digest(json_bytes(doc)), "missing": missing,
               "cases": [], "reused_tests": []}
+    result["writable_slices"] = (bool(suite and suite["writable_slices"])
+                                or facts.get("effects") not in (None, "read-only", "pure")
+                                or (previous or {}).get("writable_slices") is True)
     covered = previous_cases(previous, result)
     result["prior_case_ids"] = sorted(covered)
     if not suite:
         return result
     stable_lengths = eligible_lengths(suite["selectors"]["element_bits"], vls, limit, facts)
+    if result["writable_slices"]:
+        tests = [test for test in tests if has_text(test.get("independent_storage_evidence"))]
     reused = {case for test in tests for case in test["case_ids"]}
     for case in suite["cases"]:
         case_missing, mismatches = case_values(suite, case, facts, "function" if region_id is None else "region")
@@ -309,12 +315,51 @@ def benchmark_rows(benchmark):
     return rows
 
 
-def generated_tests(files, project, package_dir, selection, cases, bindings, templates):
+def differential_source(templates, fixture, writable, nan_class):
+    package, name, actual, reference = (fixture[key] for key in ("package", "test_name", "actual", "reference"))
+    need(go_name(package) and matches(TEST_NAME, name) and "/" not in name and name != "TestMain"
+         and go_name(actual) and go_name(reference) and actual != reference,
+         "Expected a package, a test function and distinct actual/reference adapters")
+    calls = (templates["writable_calls.go.tmpl"].rstrip() if writable else
+             "\t\t\twant := {{REFERENCE}}(tt.length, tt.scenario, tt.seed)\n"
+             "\t\t\tgot := {{ACTUAL}}(tt.length, tt.scenario, tt.seed)")
+    values = {"PACKAGE": package, "TEST_NAME": name, "CASES": case_literals(fixture["cases"], differential=True),
+              "STORAGE_IMPORTS": '\t"math"\n' if writable else "",
+              "PASS_MARKER": ('\t\t\tif len(actualSpans) > 0 {\n\t\t\t\tt.Log("PLAN9_WRITABLE_OK")\n\t\t\t}\n'
+                              if writable else ""),
+              "CALLS": render_text(calls, {"ACTUAL": actual, "REFERENCE": reference,
+                                          "NAN_CLASS": str(nan_class).lower()})}
+    return render_text(templates["differential_test.go.tmpl"], values).encode("utf-8")
+
+
+def verify_writable_fixture(ws, reference, entry):
+    """Bind the exact named pilot case to the independent-storage harness it executed."""
+    manifest = read_json(verify_ref(ws, reference))
+    catalog, templates, asset_sha = load_assets()
+    fixture = manifest.get("writable_fixture")
+    if (manifest.get("assets_sha256") != asset_sha or not isinstance(fixture, dict)
+            or not has_text(manifest.get("function_id")) or not has_text(manifest.get("reference_evidence"))):
+        raise WorkspaceError("Render the writable first-entry differential with the current test assets")
+    cases = [dict(row, status="generate") for row in fixture["cases"]]
+    selected_cases({**manifest, "cases": cases}, asset_sha)
+    if entry["test"] not in {fixture["test_name"] + "/" + case["id"] for case in cases}:
+        raise WorkspaceError("Use a named generated writable subtest for the first entry")
+    suite = next((row for row in catalog["suites"] if row["family"] == manifest.get("family")), {})
+    data = differential_source(templates, fixture, True, suite.get("requires", {}).get("rounding") == ["default-binary64-nan-class"])
+    installed = [item for item in entry["overlays"] if item["target"] == fixture["target"]]
+    if (len(installed) != 1 or installed[0] not in manifest["overlays"]
+            or verify_ref(ws, installed[0]["source"]).read_bytes() != data):
+        raise WorkspaceError("Freeze the exact generated writable harness as a first-entry test overlay")
+    return manifest["function_id"]
+
+
+def generated_tests(files, project, package_dir, selection, cases, bindings, templates, writable, nan_class):
     subject = [selection["function_id"], selection.get("region_id")]
     names = []
     benchmarks = []
     pending = [case["id"] for case in cases if case["status"] == "pending"]
     missing = list(selection.get("missing", []))
+    fixture = None
     requested = [case for case in cases if case["status"] == "generate"]
     package = bindings.get("package")
     if requested:
@@ -324,20 +369,13 @@ def generated_tests(files, project, package_dir, selection, cases, bindings, tem
             missing.extend(absent)
             pending.extend(case["id"] for case in requested)
         else:
-            name, actual, reference = (bindings[field] for field in ("test_name", "actual", "reference"))
-            need(go_name(package) and matches(TEST_NAME, name) and "/" not in name and name != "TestMain"
-                 and go_name(actual) and go_name(reference)
-                 and actual != reference, "Expected a package, a test function and distinct actual/reference adapters")
-            writable = bindings.get("writable_slices", False)
-            need(type(writable) is bool, "writable_slices must be a boolean")
-            calls = (templates["writable_calls.go.tmpl"].rstrip() if writable else
-                     "\t\t\twant := {{REFERENCE}}(tt.length, tt.scenario, tt.seed)\n"
-                     "\t\t\tgot := {{ACTUAL}}(tt.length, tt.scenario, tt.seed)")
-            values = {"PACKAGE": package, "TEST_NAME": name, "CASES": case_literals(requested, differential=True),
-                      "CALLS": render_text(calls, {"ACTUAL": actual, "REFERENCE": reference})}
+            name = bindings["test_name"]
+            fixture = {key: bindings[key] for key in ("package", "test_name", "actual", "reference")}
+            fixture["cases"] = [{key: case[key] for key in ("id", "scenario", "length", "seed")} for case in requested]
             key = digest(json_bytes([*subject, name]))[:12]
             target = package_dir / f"plan9_semantic_{key}_arm64_test.go"
-            add_new_input(files, project, target, render_text(templates["differential_test.go.tmpl"], values).encode("utf-8"))
+            fixture["target"] = target.as_posix()
+            add_new_input(files, project, target, differential_source(templates, fixture, writable, nan_class))
             names = [f"{name}/{case['id']}" for case in requested]
     if "benchmark" in bindings:
         bench = bindings["benchmark"]
@@ -349,7 +387,7 @@ def generated_tests(files, project, package_dir, selection, cases, bindings, tem
         target = package_dir / f"plan9_bench_{key}_arm64_test.go"
         add_new_input(files, project, target, render_text(templates["benchmark_test.go.tmpl"], values).encode("utf-8"))
         benchmarks = [f"{bench['name']}/{item['id']}" for item in rows]
-    return names, benchmarks, sorted(pending), sorted(set(missing))
+    return names, benchmarks, sorted(pending), sorted(set(missing)), fixture if writable else None
 
 
 def add_adapters(files, project, work, package_dir, bindings):
@@ -386,19 +424,32 @@ def publish(output, artifacts):
             publish(output, artifacts)
 
 
-def render(selection, bindings, work, project, templates, asset_sha):
-    cases = selected_cases(selection, asset_sha)
+def render(selection, bindings, work, project, catalog, templates, asset_sha):
+    extra = objects(bindings.get("writable_cases", []), "writable_cases")
+    manual = [{**case, "status": "generate"} for case in extra]
+    cases = selected_cases({**selection, "cases": [*selection["cases"], *manual]}, asset_sha)
     need(work.is_dir() and project.is_dir() and not contained(project, work) and not contained(SKILL, work),
          "Render requires an existing work directory outside the project and Skill")
     package_dir = relative_path(bindings.get("package_dir"), allow_dot=True)
     need(local_path(project, package_dir).is_dir(), "Selected project package directory does not exist")
+    suite = next((row for row in catalog["suites"] if row["family"] == selection.get("family")), {})
+    required = selection.get("writable_slices")
+    need(type(required) is bool and (not suite.get("writable_slices") or required),
+         "Writable family needs independent storage; rerun select")
+    required = required or bool(extra)
+    writable = bindings.get("writable_slices", required)
+    need(type(writable) is bool and (not required or writable), "Cannot disable required writable_slices isolation")
+    nan_class = suite.get("requires", {}).get("rounding") == ["default-binary64-nan-class"]
     files = {}
     reused = reuse_records({"tests": selection.get("reused_tests")})
     reused_ids = {case["id"] for case in cases if case["status"] == "reuse"}
     need(reused_ids <= {case for test in reused for case in test["case_ids"]} and
          all(reused_ids.intersection(test["case_ids"]) for test in reused), "Reuse evidence disagrees with selected cases")
+    need(not writable or all(has_text(test.get("independent_storage_evidence")) for test in reused),
+         "Reused writable tests must identify independent starting storage")
     names = use_existing(files, project, package_dir, reused)
-    generated, benchmarks, pending, missing = generated_tests(files, project, package_dir, selection, cases, bindings, templates)
+    generated, benchmarks, pending, missing, fixture = generated_tests(
+        files, project, package_dir, selection, cases, bindings, templates, writable, nan_class)
     if generated or benchmarks:
         add_adapters(files, project, work, package_dir, bindings)
     need(not {name.split("/")[0] for name in names}.intersection(name.split("/")[0] for name in generated),
@@ -429,13 +480,15 @@ def render(selection, bindings, work, project, templates, asset_sha):
     manifest = {"schema_version": 1, "status": "pending" if pending or missing or not (names or generated) else "rendered",
                 "manifest": (relative / "manifest.json").as_posix(), "selection_sha256": digest(json_bytes(selection)),
                 "assets_sha256": asset_sha, "function_id": selection["function_id"], "region_id": selection.get("region_id"),
-                "family": selection.get("family"), "package": package_dir.as_posix(),
+                "family": selection.get("family"), "writable_slices": writable, "package": package_dir.as_posix(),
                 "go_test_package": "." if package_dir == Path(".") else "./" + package_dir.as_posix(),
                 "differential_tests": sorted(names + generated),
                 "case_ids": sorted(covered),
                 "reference_evidence": bindings["reference_evidence"] if generated else None,
                 "benchmark_tests": benchmarks, "pending_cases": pending, "missing": missing,
                 "inputs": inputs, "overlays": overlays}
+    if fixture:
+        manifest["writable_fixture"] = fixture
     artifacts["manifest.json"] = json_bytes(manifest)
     publish(output, artifacts)
     return manifest
@@ -467,7 +520,7 @@ def main():
                             catalog, asset_sha, previous)
         else:
             result = render(read_json(args.selection), read_json(args.bindings), args.work_dir.resolve(),
-                            args.project_root.resolve(), templates, asset_sha)
+                            args.project_root.resolve(), catalog, templates, asset_sha)
         sys.stdout.buffer.write(json_bytes(result))
         return 0
     except (ValueError, OSError, TypeError, KeyError) as error:

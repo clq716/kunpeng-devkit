@@ -1,7 +1,7 @@
 package {{PACKAGE}}
 
 import (
-	"reflect"
+{{STORAGE_IMPORTS}}	"reflect"
 	"testing"
 )
 
@@ -20,6 +20,6 @@ func {{TEST_NAME}}(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("scenario=%s length=%d seed=%d: got %#v; want %#v", tt.scenario, tt.length, tt.seed, got, want)
 			}
-		})
+{{PASS_MARKER}}		})
 	}
 }

@@ -1,18 +1,24 @@
 """SVE discoveries survive inspection changes even without a CFG or catalog match."""
 
 import hashlib
+import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from plan9_resources import declared_sve_regions, inspect, semantic_sve_regions
+import plan9_replay as replay
+from plan9_first_entry import run as run_first_entry
+from plan9_scan import run_scan
+from plan9_resources import declared_sve_regions, freeze_plan, inspect, semantic_sve_regions, symbol_text
 from plan9_regional import delivery_review, worklist
-from plan9_tasks import PLAN_PATH, build_plan, check_sve_revision, create_handoff
+from plan9_tasks import PLAN_PATH, activate_plan, build_plan, check_sve_revision, create_handoff
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, verify_ref, write_json
 from test_plan9_regions import AssemblyFixture
 from test_plan9_region_discovery import indexed_writer_body
@@ -44,9 +50,9 @@ class DeclaredSVE(unittest.TestCase):
         self.declaration = {"function_id": self.name, "region_id": "copy-out", "source_lines": [3],
                             "evidence": "Contiguous stores of bounded output"}
 
-    def handoff(self, item):
+    def handoff(self, item, **fields):
         write_json(self.root / "hints.json", {"build_context": self.context, "cfg_gap": "Source review fixture",
-                   "manual_functions": [self.source], "sve_regions": [item]})
+                   "manual_functions": [self.source], "sve_regions": [item], **fields})
         return create_handoff(self.root, self.original, None, "hints.json", "handoff.json")["handoff"]
 
     def test_handoff_checks_instruction_belongs_to_the_same_function(self):
@@ -109,6 +115,147 @@ class DeclaredSVE(unittest.TestCase):
             check_sve_revision(plan, {**plan, "functions": [{**source, "sve_regions": []}]})
         with self.assertRaisesRegex(WorkspaceError, "Retain detected SVE"):
             check_sve_revision(plan, {**plan, "tasks": []})
+
+    @unittest.skipUnless(shutil.which("go") and shutil.which("clang"), "Go and clang required for SVE assembly")
+    def test_whole_kernel_review_generate_archive_and_replay(self):
+        arm = platform.machine().lower() in {"arm64", "aarch64"}
+        qemu = os.environ.get("PLAN9_TEST_QEMU") or shutil.which("qemu-aarch64")
+        if not arm and not qemu:
+            self.skipTest("Requires native ARM64 or qemu-aarch64 (PLAN9_TEST_QEMU)")
+        template = "words-sum-u64-sve"
+        self.name = "amd64:copy_amd64.s:·sum(SB)"
+        self.source.update(id=self.name, symbol="·sum(SB)")
+        self.text = ("#include \"textflag.h\"\nTEXT ·sum(SB), NOSPLIT, $0-32\n"
+                     " MOVQ a_base+0(FP), SI\n MOVQ a_len+8(FP), CX\n XORQ AX, AX\n"
+                     "loop:\n TESTQ CX,CX\n JEQ done\n ADDQ (SI), AX\n ADDQ $8, SI\n DECQ CX\n JMP loop\n"
+                     "done:\n MOVQ AX, ret+24(FP)\n RET\n")
+        for root in (self.repo, self.original):
+            (root / self.filename).write_text(self.text)
+        (self.repo / "go.mod").write_text("module example.test/sum\n\ngo 1.16\n")
+        self.ws.git("add", ".")
+        self.ws.git("-c", "user.name=Fixture", "-c", "user.email=t@example.invalid", "commit", "-qm", "sum")
+        self.base = self.ws.git("rev-parse", "HEAD")
+        routes = self.root / "routes.json"
+        write_json(routes, {"schema_version": 1, "files": [
+            {"path": self.filename, "route": "plan9", "evidence": "Ordinary ABI0 Go assembly"}]})
+        handoff = self.handoff({**self.declaration, "function_id": self.name, "region_id": "add", "source_lines": [9]},
+                               source_routes=ref(self.ws, routes))
+        # Stand in for the external DevKit scanner; task activation and all downstream gates are real.
+        scanner = self.root / "scanner.py"
+        scanner.write_text("#!/usr/bin/env python3\nfrom pathlib import Path\nimport sys\n"
+                           "if sys.argv[1:] == ['--version']: print('test scanner')\n"
+                           "else: (Path(sys.argv[-1]) / 'report.html').write_text('Fixture scan')\n")
+        scanner.chmod(0o755)
+        scan, _ = run_scan(self.ws, SimpleNamespace(base_commit=self.base, tree=self.ws.commit_tree(self.base),
+                           routes=routes, source_types="go", build_system="other", output="scan", devkit=str(scanner),
+                           reuse=None))
+        go = str(Path(shutil.which("go")).resolve())
+        self.go_version = subprocess.check_output([go, "version"], text=True).split()[2]
+        pinned, plan = activate_plan(self.ws, {"schema_version": 2, "base_commit": self.base, "scan": scan,
+            "build_context": {**self.context, "go": go}, "handoff": handoff, "scope_review": "Source-based test",
+            "tasks": [{"id": "copy", "functions": [self.name],
+                       "write_paths": ["sumkernel_arm64.s", "sumkernel_arm64.go", "entry_arm64.go"]}]})
+        self.assertEqual(plan["first_entry_version"], 1)
+        initial = self.inspect("keyword", query=template)
+        queue, = worklist(self.ws, initial["path"])["functions"]
+        self.assertEqual(queue["review"][0]["next_action"], "review_template_contract")
+        index = self.ws.commit_tree(self.base)
+        def review(name, contract, query=template):
+            path = self.root / f"semantics-{name}.json"
+            write_json(path, {"schema_version": 1, "function_id": self.name, "source": {
+                "file": self.filename, "goarch": "amd64", "sha256": hashlib.sha256(self.text.encode()).hexdigest()},
+                "contract": {"templates": {template: contract}}, "regions": []})
+            return self.inspect(name, query=query, semantics=ref(self.ws, path))
+        review("performance-only", {"status": "inapplicable", "reason": "The scalar baseline is already fast"})
+        self.assertEqual(worklist(self.ws, initial["path"])["functions"][0]["review"][0]["contract_status"], "pending")
+        failed = {"status": "inapplicable", "mismatch": "effects", "reason": "Fixture review claims saturating addition"}
+        review("mismatch", failed)
+        original, = worklist(self.ws, initial["path"])["functions"]
+        self.assertFalse(original["review"])
+        self.assertEqual([row["region_id"] for row in original["candidates"]], ["add"])
+        observed = review("matched", {"status": "matched", "signature": "one []uint64 argument and uint64 result",
+                          "boundary": "reads exactly len(a), including zero", "effects": "wraparound sum, no writes"},
+                          query="opaque entry without a keyword hit")
+        discovered, = read_json(verify_ref(self.ws, observed))["functions"]
+        self.assertEqual([row["id"] for row in discovered["templates"]["candidates"]], [template])
+        review("later-veto", failed)
+        fresh = self.inspect("fresh")
+        original, = worklist(self.ws, fresh["path"])["functions"]
+        whole, = [row for row in original["candidates"] if row.get("scope") == "whole_function"]
+        self.assertEqual(whole["generation_route"], "instantiate")
+        region = {key: whole[key] for key in ("function_id", "region_id", "template_id")}
+        region["entry"] = "Sum"
+        rows = delivery_review(self.ws, {"vector_reviews": [{"function_id": self.name, "inspection": fresh,
+                               "regions": []}]}, pinned, plan, [pinned], {self.name}, {}, [])
+        self.assertEqual(next(r["next_action"] for r in rows if r["template_id"] == template), "instantiate")
+        tests = self.root / "sum_test.go"
+        tests.write_text('package sum\nimport "testing"\nfunc TestSum(t *testing.T) {\n'
+                         ' before := calls; checked := 0\n'
+                         ' for _, n := range []int{0, 1, 15, 16, 33, 1025} {\n'
+                         '  a := make([]uint64,n); for i := range a { a[i] = uint64(i+1) }\n'
+                         '  if Sum(a,true) != Sum(a,false) { t.Fatal(n) }; checked++\n }\n'
+                         ' t.Logf(`PLAN9_FIRST_ENTRY {"entry":"Sum","implementation":"·sumKernel",'
+                         '"candidate_calls":%d,"checked_cases":%d}`, calls-before, checked)\n}\n')
+        spec = self.root / "freeze.json"
+        chosen = {"status": "use", "id": template, "reason": "Matches the reviewed reduction"}
+        covered = [{"status": "inapplicable", "reason": "Whole kernel covers the complete source range"}]
+        settings = {"candidate_id": "sum-sve", "revision": 1, "inspection": observed,
+                    "generation": {"mode": "instantiate", "template_id": template, "function": "sumKernel", "package": "sum"},
+                    "functions": [{"id": self.name, "resources": {"templates": [chosen], "blocks": covered,
+                                    "mappings": covered}, "model_gaps": []}],
+                    "differential_tests": ["TestSum"], "inputs": [ref(self.ws, tests)],
+                    "first_entry": {"file": "entry_arm64.go", "symbol": "Sum", "test": "TestSum",
+                                    "implementation": {"file": "sumkernel_arm64.s", "symbol": "·sumKernel"},
+                                    "overlays": [{"source": ref(self.ws, tests), "target": tests.name}]}}
+        write_json(spec, settings)
+        with self.assertRaisesRegex(WorkspaceError, "business entry"):
+            freeze_plan(self.ws, spec)
+        spec = self.root / "freeze-whole.json"
+        write_json(spec, {**settings, "regional_sve": region})
+        frozen = freeze_plan(self.ws, spec)["resource_plan"]
+        decisions = self.root / "decisions.json"
+        write_json(decisions, {"stage": 3, "word": {"allowed": True, "scopes": ["sum"]}})
+        arguments = [template, "--phase", "4", "--package", "sum", "--function", "sumKernel",
+                     "--feature", "sve", "--go-version", self.go_version, "--decisions", str(decisions), "--scope", "sum"]
+        go = plan["build_context"]["go"]
+        script = Path(__file__).resolve().parents[1] / "plan9_templates.py"
+        dest = self.root / "generated"
+        subprocess.run([sys.executable, "-B", str(script), "instantiate", *arguments, "--resource-plan",
+                        str(self.root / frozen["path"]), "--output", dest, "--encoder", shutil.which("clang"),
+                        "--build-cwd", self.repo, "--go", go], check=True, capture_output=True)
+        manifest, = dest.glob("*manifest.json")
+        self.assertTrue(read_json(manifest)["encoding"]["probe"]["required_forms"])
+        for file in read_json(manifest)["outputs"]:
+            shutil.copyfile(dest / file, self.repo / file)
+        wrapper = ("func Sum(a []uint64, vector bool) uint64 {\n"
+                   " if vector { calls++; return sumKernel(a) }; var n uint64; for _, v := range a { n += v }; return n\n}")
+        (self.repo / "entry_arm64.go").write_text("package sum\nvar calls int\n" + wrapper + "\n")
+        self.ws.git("add", ".")
+        tree = self.ws.index_tree(self.repo)
+        asm = "sumkernel_arm64.s"
+        start, lines = symbol_text((self.repo / asm).read_text(), "sumKernel")
+        target = {"file": asm, "symbol": "sumKernel", "first_line": start, "last_line": start + len(lines) - 1,
+                  "sha256": hashlib.sha256("\n".join(lines).encode()).hexdigest()}
+        entry = {"file": "entry_arm64.go", "symbol": "Sum", "first_line": 3, "last_line": 5,
+                 "sha256": hashlib.sha256(wrapper.encode()).hexdigest()}
+        use = self.root / "use.json"
+        write_json(use, {"plan_sha256": frozen["sha256"], "result_tree": tree, "model_gaps": [], "uses": [
+            {"function_id": self.name, "category": "templates", "id": template, "target": target}],
+            "entries": [{"function_id": self.name, "target": entry, "differential_tests": ["TestSum"],
+                         "dispatch_tests": ["TestSum"]}]})
+        receipt = run_first_entry(self.ws, frozen["path"], tree, "first-entry", qemu if not arm else None)
+        passed = receipt["first_entry_receipt"]
+        trial = read_json(verify_ref(self.ws, passed))
+        self.assertEqual((trial["observation"]["candidate_calls"], trial["observation"]["checked_cases"]), (6, 6))
+        spec = self.root / "archive.json"
+        write_json(spec, {"schema_version": 1, "candidate_id": "sum-sve", "revision": 1, "mode": "instantiate",
+                   "symbol": "·sum(SB)", "source_file": self.filename, "base_commit": self.base, "parent_tree": index,
+                   "result_tree": tree, "resource_plan": frozen, "first_entry_receipt": passed, "resource_use": ref(self.ws, use), "go": go,
+                   "inputs": [tests.name], "differential_tests": ["TestSum"], "generator": {"arguments": arguments,
+                   "manifest": self.ws.relative(manifest), "encoder": shutil.which("clang")}})
+        replay.record(self.ws, spec)
+        receipt = self.root / "reports/plan9-candidates/sum-sve/1/replay.json"
+        self.assertEqual(replay.replay(self.ws, receipt, "restored")["result_tree"], tree)
 
     @unittest.skipUnless(shutil.which("go"), "Go required for real resource inspection")
     def test_cfg_discovery_survives_source_line_endings_and_scalar_only_review(self):

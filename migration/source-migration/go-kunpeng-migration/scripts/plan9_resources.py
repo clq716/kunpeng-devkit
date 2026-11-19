@@ -358,13 +358,39 @@ def region_match(workspace, current, graph, scope, catalog, features, version, p
     return match
 
 
+def whole_template_reviews(current):
+    contract = (current or {}).get("contract")
+    reviews = contract.get("templates") if isinstance(contract, dict) else None
+    return reviews if isinstance(reviews, dict) else {}
+
+
 def semantic_sve_regions(current, match, observed):
-    """Keep a localized semantic SVE direction even with no reusable template or CFG."""
+    """Register confirmed whole kernels and local directions, including template-free regions."""
     from plan9_tasks import declared_source_region
 
     matches = {item["region_id"]: item for item in (match or {}).get("regions", [])}
     instructions = set(map(int, observed["instructions"]))
     found = []
+    reviews = whole_template_reviews(current)
+    for template in observed.get("templates", {}).get("candidates", []):
+        if template["kind"] != "kernel" or "sve" not in template["features"]:
+            continue
+        template_id = template["id"]
+        review = reviews.get(template_id)
+        status = review.get("status") if isinstance(review, dict) else None
+        if status == "matched":
+            proof = template_review(current["contract"], template_id, ("signature", "boundary", "effects"))
+            evidence = " / ".join(proof.values())
+        elif (status == "inapplicable" and review.get("mismatch") in ("signature", "boundary", "effects")
+              and is_text(review.get("reason"))):
+            evidence = f"{review['mismatch']}: {review['reason']}"
+        else:
+            status, evidence = "pending", "Review the catalog hit against the pinned source contract"
+        item = declared_source_region({"function_id": observed["id"], "region_id": "whole-function-" + template_id,
+                                      "source_lines": sorted(instructions), "evidence": evidence}, observed["id"], instructions)
+        found.append({**item, "template_id": template_id, "scope": "whole_function", "contract_status": status,
+                      "semantics": observed.get("semantics"), "generation_route": "instantiate",
+                      "next_action": "instantiate" if status == "matched" else "review_template_contract"})
     for region in (current or {}).get("regions", []):
         region_id = region["id"]
         variants = [(family, variant) for family in matches.get(region_id, {}).get("families", [])
@@ -421,6 +447,8 @@ def declared_sve_regions(workspace, base, source, *, discoveries=(), references=
             if not (directory / name).exists():
                 write_json(directory / name, record)
     regions = {(item["region_id"], item.get("template_id")): item for item in source.get("sve_regions", [])}
+    # A reviewed mismatch resolves only a keyword hit. A confirmed path is permanent.
+    priority = {"pending": 0, "inapplicable": 1, "matched": 2}
     for path in sorted(directory.glob("*.json")):
         record = read_json(path)
         name = digest(json.dumps(record, sort_keys=True, ensure_ascii=False).encode())
@@ -429,8 +457,12 @@ def declared_sve_regions(workspace, base, source, *, discoveries=(), references=
         for reference in record["references"]:
             verify_ref(workspace, reference)
         for item in record["regions"]:
-            regions.setdefault((item["region_id"], item.get("template_id")), item)
-    return list(regions.values())
+            key = item["region_id"], item.get("template_id")
+            existing = regions.get(key)
+            if (existing is None
+                    or priority.get(item.get("contract_status"), 2) > priority.get(existing.get("contract_status"), 2)):
+                regions[key] = item
+    return [item for item in regions.values() if item.get("contract_status") != "inapplicable"]
 
 
 def collect_function(workspace, source, live, context, graph, cfg_data, request, catalog, previous):
@@ -472,13 +504,28 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
     observation = {"instructions": {str(line): text for line, text in sorted(instructions.items(), key=lambda item: int(item[0]))},
                    "goarch": source["goarch"]}
     same_features = same_source and old["features"] == features
-    if same_features and all(old[key] == context[key] for key in ("query", "abi", "signature")):
+    current = read_semantics(workspace, semantics, context)
+    if (same_features and previous.get("semantics") == semantics
+            and all(old[key] == context[key] for key in ("query", "abi", "signature"))):
         template_search = previous["templates"]
     else:
-        template_search = templates.search(index, SimpleNamespace(
-            query=context["query"], abi=context["abi"], signature=context["signature"],
-            go_version=go_version, feature=features,
-        ))
+        filters = SimpleNamespace(query=context["query"], abi=context["abi"], signature=context["signature"],
+                                  go_version=go_version, feature=features)
+        template_search = templates.search(index, filters)
+        # Exact IDs reviewed against this source are also semantic search inputs.
+        # Narrower free text must never remove them; target/toolchain constraints still apply.
+        reviews = whole_template_reviews(current)
+        hits = {item["id"] for item in template_search["candidates"]}
+        for item in index["templates"]:
+            review = reviews.get(item["id"])
+            if (item["id"] in hits or item["kind"] != "kernel" or "sve" not in item["features"]
+                    or not isinstance(review, dict) or review.get("status") not in ("matched", "inapplicable")):
+                continue
+            if templates.compatible(item, filters):
+                template_search["candidates"].append(item)
+            elif review["status"] == "matched":
+                raise WorkspaceError(f"Confirmed SVE template {item['id']} conflicts with the inspected ABI, "
+                                     "signature, target features or Go version; reconcile the inspection with the source review")
     cached_blocks = dict(zip(old["region_queries"], previous["blocks"])) if same_features else {}
     block_results = [cached_blocks[term] if term in cached_blocks else blocks.search(
         block_catalog, corpus, SimpleNamespace(query=term, kind="block", corpus_id=None,
@@ -493,7 +540,6 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
             source_blocks=function["blocks"] if scope else (),
             complete_order=scope is not None and not scope["functions"][0]["gaps"],
         )
-    current = read_semantics(workspace, semantics, context)
     if scope is None:
         require_reason({"reason": context["cfg_gap"]})
         if not selectors and not current:
@@ -579,7 +625,8 @@ def inspect(workspace, spec_path, output):
         observed, reused, static_reused = collect_function(workspace, source, live, context, graph, cfg_data,
                                                           item, catalog, previous.get(source["id"]))
         directions = list(detected_cfg_regions(observed))
-        references = ([cfg_ref] if directions else []) + ([observed["semantics"]] if observed["sve_regions"] else [])
+        references = ([cfg_ref] if directions else []) + (
+            [observed["semantics"]] if observed["semantics"] and observed["sve_regions"] else [])
         observed["sve_regions"] = declared_sve_regions(
             workspace, task_plan["base_commit"], source, discoveries=directions + observed["sve_regions"],
             references=references, task_plan=spec["task_plan"],
@@ -987,6 +1034,9 @@ def freeze_plan(workspace, spec_path):
             "go": task_plan["build_context"]["go"], "toolchain": inspection["toolchain"], "cfg": task_plan.get("cfg"),
             "features": inspection["features"],
             "differential_tests": tests, "inputs": inputs, "write_paths": task["write_paths"]}
+    from plan9_first_entry import check_writable_fixture, configure
+    data.update(configure(workspace, task_plan, data, spec))
+    check_writable_fixture(workspace, task_plan, data, observed)
     regional = check_plan(spec, functions, generation, observed)
     if regional is not None and mode == "patch":
         raise WorkspaceError("Use compose and an SVE assembly source for a regional SVE plan")
@@ -1030,10 +1080,10 @@ def load_plan(workspace, path, *, current_catalog=False):
     inspection = read_json(verify_ref(workspace, plan["inspection"]))
     if current_catalog and inspection["catalog"] != catalog_identity():
         raise WorkspaceError("Resource catalog changed after inspection")
-    if "regional_sve" in plan:
+    if current_catalog or "regional_sve" in plan:
         from plan9_regional import check_plan
 
-        if plan["regional_sve"] != check_plan(plan, plan["functions"], plan["generation"],
+        if plan.get("regional_sve") != check_plan(plan, plan["functions"], plan["generation"],
                                              {item["id"]: item for item in inspection["functions"]}):
             raise WorkspaceError("Invalid sealed regional SVE identity")
     for item in inspection["functions"]:
@@ -1059,6 +1109,9 @@ def load_plan(workspace, path, *, current_catalog=False):
             verify_dispositions(snapshot, checked, review)
             if checked != item:
                 raise WorkspaceError("Sealed resource plan is missing or changes its checked contract evidence")
+    from plan9_first_entry import check_writable_fixture, configure
+    configure(workspace, task_plan, plan, plan, historical=True)
+    check_writable_fixture(workspace, task_plan, plan, observed)
     return plan
 
 
@@ -1070,6 +1123,8 @@ def check_generation(path, mode, args, requested):
     workspace = Workspace(plan["workspace"], plan["repo"])
     plan = load_plan(workspace, workspace.path(path), current_catalog=True)
     require_active_plan(workspace, plan["task_plan"])
+    from plan9_first_entry import require_current
+    require_current(plan)
     generation = plan["generation"]
     modes = {generation["mode"]}
     if generation["mode"] == "candidate":
@@ -1379,6 +1434,8 @@ def check_record(workspace, spec, *, required=False):
         raise WorkspaceError("Candidate archive uses a different generation route")
     if spec.get("failure_log") or spec.get("status") == "not_generated":
         return {"plan": plan_ref}
+    from plan9_first_entry import require_current
+    require_current(plan)
     if not set(plan["differential_tests"]) <= set(spec.get("differential_tests", [])):
         raise WorkspaceError("Candidate archive omits the differential tests frozen before generation")
     archived_inputs = set()
@@ -1396,7 +1453,13 @@ def check_record(workspace, spec, *, required=False):
     for item in use.get("entries", []):
         if not set(item["differential_tests"]) <= set(spec["differential_tests"]):
             raise WorkspaceError("Go entry differential tests must be archived with the candidate")
-    return {"plan": plan_ref, "use": use_ref}
+    evidence = {"plan": plan_ref, "use": use_ref}
+    from plan9_first_entry import check_placement, validate
+    check_placement(workspace, plan, use, spec["result_tree"])
+    if "first_entry" in plan:
+        validate(workspace, plan, plan_ref, spec.get("first_entry_receipt"), spec["result_tree"])
+        evidence["first_entry_receipt"] = spec["first_entry_receipt"]
+    return evidence
 
 
 def verify_archive(workspace, archive, *, current=False):
@@ -1408,6 +1471,10 @@ def verify_archive(workspace, archive, *, current=False):
     use = read_json(verify_ref(workspace, evidence["use"]))
     if any(archive[key] != plan[key] for key in ("candidate_id", "revision", "parent_tree", "base_commit")):
         raise WorkspaceError("Archived resource plan belongs to a different candidate revision")
+    from plan9_first_entry import check_placement, validate
+    check_placement(workspace, plan, use, archive["result_tree"])
+    if "first_entry" in plan:
+        validate(workspace, plan, plan_ref, evidence.get("first_entry_receipt"), archive["result_tree"], archive["toolchain"])
     manifest = read_json(verify_ref(workspace, archive["generator"]["manifest"])) if "generator" in archive else None
     verify_used_resources(workspace, plan, plan_ref, use, archive["result_tree"], manifest, verify_current_rules=current)
     for item in use.get("entries", []):
@@ -1710,6 +1777,8 @@ def delivery_resources(workspace, selection, archives, *, required=False, active
     regional_rows = {}
     for pair, archive in archives.items():
         plan = verify_archive(workspace, archive, current=True)
+        if task_plan.get("first_entry_version") and "first_entry" not in plan and "promotion_from" not in plan:
+            raise WorkspaceError("Requalify the legacy candidate with a first-entry trial before selecting it")
         entry, _ = archived_plans[pair]
         if archive["resources"]["plan"] != ref(workspace, entry):
             raise WorkspaceError("Selected candidate is missing from the frozen migration plans")
@@ -1792,7 +1861,7 @@ def render_summary(report):
                     "generation_failed": "生成失败", "unmeasured": "未测量", "unverified": "待接入或验证",
                     "tested_not_selected": "已测未采用", "not_applicable": "不适用",
                     "selected": "已选入提案", "withdrawn": "已撤回"}
-        lines.extend(["### 局部 SVE 候选对账", ""])
+        lines.extend(["### 整函数与局部 SVE 候选对账", ""])
         for item in report["regional_sve"]:
             location = f"`{item['function_id']}`"
             if item.get("region_id"):

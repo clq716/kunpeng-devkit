@@ -6,6 +6,7 @@
       "semantic": "bytes-equal",
       "variant": "scalar",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "bytes",
         "equal",
@@ -62,6 +63,7 @@
       "semantic": "bytes-equal",
       "variant": "sve",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "bytes",
         "equal",
@@ -127,6 +129,7 @@
       "semantic": "bytes-compare",
       "variant": "scalar",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "bytes",
         "compare",
@@ -186,6 +189,7 @@
       "semantic": "bytes-index-byte",
       "variant": "scalar",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "bytes",
         "index",
@@ -243,6 +247,7 @@
       "semantic": "bytes-count-byte",
       "variant": "scalar",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "bytes",
         "count",
@@ -300,6 +305,7 @@
       "semantic": "bytes-count-byte",
       "variant": "sve",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "bytes",
         "count",
@@ -366,6 +372,7 @@
       "semantic": "bytes-and",
       "variant": "neon",
       "kind": "kernel",
+      "writable_slices": true,
       "keywords": [
         "bytes",
         "and",
@@ -430,6 +437,7 @@
       "semantic": "bytes-and",
       "variant": "sve",
       "kind": "kernel",
+      "writable_slices": true,
       "keywords": [
         "bytes",
         "and",
@@ -495,6 +503,7 @@
       "semantic": "bytes-or",
       "variant": "neon",
       "kind": "kernel",
+      "writable_slices": true,
       "keywords": [
         "bytes",
         "or",
@@ -559,6 +568,7 @@
       "semantic": "bytes-or",
       "variant": "sve",
       "kind": "kernel",
+      "writable_slices": true,
       "keywords": [
         "bytes",
         "or",
@@ -624,6 +634,7 @@
       "semantic": "bytes-xor",
       "variant": "neon",
       "kind": "kernel",
+      "writable_slices": true,
       "keywords": [
         "bytes",
         "xor",
@@ -688,6 +699,7 @@
       "semantic": "bytes-xor",
       "variant": "sve",
       "kind": "kernel",
+      "writable_slices": true,
       "keywords": [
         "bytes",
         "xor",
@@ -753,6 +765,7 @@
       "semantic": "bytes-popcount",
       "variant": "neon",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "bytes",
         "popcount",
@@ -827,6 +840,7 @@
       "semantic": "words-reverse32",
       "variant": "neon",
       "kind": "kernel",
+      "writable_slices": true,
       "keywords": [
         "words",
         "reverse32",
@@ -885,6 +899,7 @@
       "semantic": "words-reverse64",
       "variant": "neon",
       "kind": "kernel",
+      "writable_slices": true,
       "keywords": [
         "words",
         "reverse64",
@@ -943,6 +958,7 @@
       "semantic": "words-sum-u64",
       "variant": "scalar",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "words",
         "sum",
@@ -999,6 +1015,7 @@
       "semantic": "words-sum-u64",
       "variant": "sve",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "words",
         "sum",
@@ -1063,6 +1080,7 @@
       "semantic": "vector-dot-f32",
       "variant": "scalar",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "vector",
         "dot",
@@ -1471,6 +1489,7 @@
       "semantic": "vector-dot-f32",
       "variant": "sve",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "vector",
         "dot",
@@ -1542,6 +1561,7 @@
       "semantic": "bits-trailing-zero64",
       "variant": "scalar",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "bsf",
         "ctz",
@@ -1599,6 +1619,7 @@
       "semantic": "bits-highest-set-index64",
       "variant": "scalar",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "bsr",
         "highest",
@@ -1657,6 +1678,7 @@
       "semantic": "bytes-ascii-lower",
       "variant": "neon",
       "kind": "kernel",
+      "writable_slices": true,
       "keywords": [
         "ascii",
         "lowercase",
@@ -1730,6 +1752,7 @@
       "semantic": "bytes-index-any2",
       "variant": "neon",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "bytes",
         "index",
@@ -1805,6 +1828,7 @@
       "semantic": "bytes-common-prefix",
       "variant": "neon",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "bytes",
         "common-prefix",
@@ -1876,6 +1900,7 @@
       "semantic": "bytes-internet-sum",
       "variant": "scalar",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "bytes",
         "checksum",
@@ -1943,6 +1968,7 @@
       "semantic": "vector-dot-f64",
       "variant": "scalar",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "vector",
         "dot",
@@ -2010,6 +2036,7 @@
       "semantic": "vector-distance-squared-f64",
       "variant": "scalar",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "vector",
         "distance",
@@ -2078,6 +2105,7 @@
       "semantic": "vector-dot-u8",
       "variant": "scalar",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "vector",
         "dot",
@@ -2157,6 +2185,7 @@
       "semantic": "bytes-hamming",
       "variant": "neon",
       "kind": "kernel",
+      "writable_slices": false,
       "keywords": [
         "bytes",
         "hamming",

@@ -3,6 +3,7 @@
   "suites": [
     {
       "family": "bounded-first-difference",
+      "writable_slices": false,
       "selectors": {"operation": "first-difference", "element_bits": 8},
       "cases": [
         {
@@ -50,6 +51,7 @@
     },
     {
       "family": "byte-xor",
+      "writable_slices": true,
       "selectors": {"operation": "xor", "element_bits": 8},
       "cases": [
         {
@@ -112,6 +114,7 @@
     },
     {
       "family": "u64-sum",
+      "writable_slices": false,
       "selectors": {"operation": "sum", "element_bits": 64},
       "cases": [
         {
@@ -159,6 +162,7 @@
     },
     {
       "family": "u64-highest-set-index",
+      "writable_slices": false,
       "selectors": {"operation": "highest-set-bit-index", "element_bits": 64},
       "requires": {
         "access": ["register"],
@@ -174,6 +178,7 @@
     },
     {
       "family": "u64-lowest-set-index",
+      "writable_slices": false,
       "selectors": {"operation": "lowest-set-bit-index", "element_bits": 64},
       "requires": {
         "access": ["register"],
@@ -189,6 +194,7 @@
     },
     {
       "family": "f64-add-constant",
+      "writable_slices": true,
       "selectors": {"operation": "fadd-const", "element_bits": 64},
       "requires": {
         "shape": ["inplace-scalar-broadcast"],
@@ -209,6 +215,7 @@
     },
     {
       "family": "f64-multiply-constant",
+      "writable_slices": true,
       "selectors": {"operation": "fmul-const", "element_bits": 64},
       "requires": {
         "shape": ["inplace-scalar-broadcast"],
@@ -229,6 +236,7 @@
     },
     {
       "family": "byte-count-equal",
+      "writable_slices": false,
       "selectors": {"operation": "count-equal", "element_bits": 8},
       "requires": {
         "access": ["contiguous"],
@@ -249,6 +257,7 @@
     },
     {
       "family": "byte-find-any2",
+      "writable_slices": false,
       "selectors": {"operation": "find-any", "element_bits": 8},
       "requires": {
         "access": ["contiguous"],
@@ -271,6 +280,7 @@
     },
     {
       "family": "ascii-valid",
+      "writable_slices": false,
       "selectors": {"operation": "ascii-valid", "element_bits": 8},
       "requires": {
         "bounds": ["contiguous-count"],
@@ -290,6 +300,7 @@
     },
     {
       "family": "u32-max",
+      "writable_slices": false,
       "selectors": {"operation": "max", "element_bits": 32},
       "requires": {
         "element_type": ["unsigned"],
@@ -310,6 +321,7 @@
     },
     {
       "family": "u32-indexed-lookup",
+      "writable_slices": true,
       "selectors": {"operation": "indexed-lookup", "element_bits": 32},
       "requires": {
         "index_bits": [32],
@@ -331,6 +343,7 @@
     },
     {
       "family": "u8-indexed-u32-lookup",
+      "writable_slices": true,
       "selectors": {"operation": "u8-indexed-lookup", "element_bits": 32},
       "requires": {
         "index_bits": [8],
@@ -352,6 +365,7 @@
     },
     {
       "family": "lz77-input-position",
+      "writable_slices": false,
       "selectors": {"operation": "lz77-input-position", "element_bits": 64},
       "requires": {
         "stream_coordinate": ["shared"],
@@ -366,6 +380,7 @@
     },
     {
       "family": "token-cursors",
+      "writable_slices": false,
       "selectors": {"operation": "token-cursors", "element_bits": 64},
       "requires": {
         "token_element_size": ["verified-power-of-two"],
@@ -379,6 +394,7 @@
     },
     {
       "family": "literal-token",
+      "writable_slices": true,
       "selectors": {"operation": "literal-token", "element_bits": 8},
       "requires": {
         "histogram": ["uint32-256"],
@@ -395,6 +411,7 @@
     },
     {
       "family": "i32-max",
+      "writable_slices": false,
       "selectors": {
         "operation": "signed-max",
         "element_bits": 32
@@ -474,6 +491,7 @@
     },
     {
       "family": "byte-last-any2",
+      "writable_slices": false,
       "selectors": {
         "operation": "find-last-any",
         "element_bits": 8
@@ -548,6 +566,7 @@
     },
     {
       "family": "ascii-printable",
+      "writable_slices": false,
       "selectors": {
         "operation": "ascii-printable",
         "element_bits": 8
@@ -614,6 +633,7 @@
     },
     {
       "family": "u32-wrapped-range",
+      "writable_slices": false,
       "selectors": {
         "operation": "wrapped-range-check",
         "element_bits": 32
@@ -672,6 +692,7 @@
     },
     {
       "family": "u64-shift-left-zero",
+      "writable_slices": false,
       "selectors": {
         "operation": "shift-left",
         "element_bits": 64
@@ -720,6 +741,7 @@
     },
     {
       "family": "packed-bit-buffer-commit",
+      "writable_slices": true,
       "selectors": {
         "operation": "commit-packed-bits",
         "element_bits": 64

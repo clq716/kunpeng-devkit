@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 
 import plan9_replay as replay
 import plan9_verify as verify
+from plan9_tests import verify_writable_fixture
 from plan9_workspace import Workspace, read_json, ref, sha256_file, write_json
 
 
@@ -263,6 +264,35 @@ done:
         selection = self.select(SUM_FACTS, "--reuse", self.reuse(existing, [zero]))
         self.render(selection, self.bindings(test_name="TestExisting"), error=True)
 
+    def test_reuse_of_a_writing_test_requires_independent_storage_evidence(self):
+        case = next(row for row in self.select(XOR_FACTS)["cases"] if row["status"] == "generate")
+        reuse = self.reuse(self.existing_test(), [case])
+        before = self.select(XOR_FACTS, "--reuse", reuse)
+        self.assertEqual(next(row["status"] for row in before["cases"] if row["id"] == case["id"]), "generate")
+        record = read_json(reuse)
+        record["tests"][0]["independent_storage_evidence"] = "sum_test.go:3 allocates each output from the seed"
+        after = self.select(XOR_FACTS, "--reuse", self.next_json("independent", record))
+        self.assertEqual(next(row["status"] for row in after["cases"] if row["id"] == case["id"]), "reuse")
+
+    def test_handwritten_case_uses_and_authenticates_the_shared_storage_guard(self):
+        ws = self.candidate_repo()
+        selection = self.select({"operation": "update-cursor", "element_bits": 32, "effects": "writes-state"})
+        self.assertEqual(selection["status"], "no_applicable_suite")
+        case = {"id": "resume-one", "scenario": "resume", "length": 8, "seed": 10}
+        manifest = self.render(selection, self.bindings(writable_cases=[case]))
+        record = ref(ws, self.root / manifest["manifest"])
+        entry = {"test": "TestPlan9Sum/resume-one", "overlays": manifest["overlays"]}
+        self.assertEqual(verify_writable_fixture(ws, record, entry), selection["function_id"])
+        for invalid in ({**entry, "test": "TestPlan9Sum"}, {**entry, "overlays": []}):
+            with self.assertRaises(verify.WorkspaceError):
+                verify_writable_fixture(ws, record, invalid)
+        # Even a new digest for an unprotected hand-written replacement cannot satisfy the pilot.
+        fake = dict(entry["overlays"][0], source=ref(ws, self.write("other.go", "package sums\n")))
+        manifest["overlays"] = [fake]
+        forged = ref(ws, self.next_json("forged", manifest))
+        with self.assertRaisesRegex(verify.WorkspaceError, "exact generated writable harness"):
+            verify_writable_fixture(ws, forged, {**entry, "overlays": [fake]})
+
     def test_missing_reference_does_not_render_an_assertion(self):
         selection = self.select(SUM_FACTS)
         bindings = self.bindings()
@@ -333,6 +363,8 @@ done:
         ws = self.candidate_repo()
         self.write("project/adapters_test.go", """package sums
 
+import "fmt"
+
 func prefixBlock(n int, scenario string, seed int64) interface{} {
     a, b := make([]byte, n), make([]byte, n)
     for i := range a {
@@ -397,22 +429,29 @@ func xorCase(n int, scenario string, seed int64) (xorObservation, []byte, []byte
     return xorObservation{left, right, output}, dst, left[1 : n+1], right[1 : n+1]
 }
 
-func actualXor(n int, scenario string, seed int64) interface{} {
+func actualXor(n int, scenario string, seed int64) (func() interface{}, []interface{}) {
     saved, dst, a, b := xorCase(n, scenario, seed)
-    for i := len(dst) - 1; i >= 0; i-- {
-        dst[i] = a[i] ^ b[i]
-    }
-    return saved
+    return func() interface{} {
+        for i := len(dst) - 1; i >= 0; i-- {
+            dst[i] = a[i] ^ b[i]
+        }
+        if scenario == "disjoint" && len(dst) == 1 {
+            fmt.Println(`PLAN9_FIRST_ENTRY {"entry":"Xor","implementation":"xorCore","candidate_calls":1,"checked_cases":1}`)
+        }
+        return saved
+    }, []interface{}{saved.Left, saved.Right, saved.Output}
 }
 
-func referenceXor(n int, scenario string, seed int64) interface{} {
+func referenceXor(n int, scenario string, seed int64) (func() interface{}, []interface{}) {
     saved, dst, a, b := xorCase(n, scenario, seed)
-    a = append([]byte(nil), a...)
-    b = append([]byte(nil), b...)
-    for i := range dst {
-        dst[i] = a[i] ^ b[i]
-    }
-    return saved
+    return func() interface{} {
+        a = append([]byte(nil), a...)
+        b = append([]byte(nil), b...)
+        for i := range dst {
+            dst[i] = a[i] ^ b[i]
+        }
+        return saved
+    }, []interface{}{saved.Left, saved.Right, saved.Output}
 }
 """)
         cases = (
@@ -437,6 +476,10 @@ func referenceXor(n int, scenario string, seed int64) interface{} {
             log = self.write("semantic-behavior.log", output)
             tests, passed = verify.test_results(log, successful)
             self.assertTrue(passed, tests)
+            from plan9_first_entry import observed
+            event = observed(log, {"test": "TestXor/xor-disjoint-n1", "symbol": "Xor",
+                                   "implementation": {"symbol": "xorCore"}, "writable_fixture": True})
+            self.assertEqual(event["checked_cases"], 1)
             missing, passed = verify.test_results(log, ["TestWrongPrefix/prefix-empty-n0"])
             self.assertFalse(passed)
             self.assertEqual(missing, {"TestWrongPrefix/prefix-empty-n0": "missing"})
@@ -457,6 +500,9 @@ import "os"
 var arena [5]uint32
 
 func prepare(storage []uint32, value uint32) (func() interface{}, []interface{}) {
+    if os.Getenv("PLAN9_FIXTURE_INITIAL") == "different" {
+        return func() interface{} { panic("ran before checking initial state") }, []interface{}{[]uint32{value}}
+    }
     if scope := os.Getenv("PLAN9_FIXTURE_TAIL"); scope != "" {
         buf := make([]byte, 8)
         visible := buf
@@ -483,14 +529,17 @@ func actual(int, string, int64) (func() interface{}, []interface{}) {
     return prepare(make([]uint32, 0, 3), value)
 }
 """)
-        output = self.render(selection, self.bindings(test_name="TestWriter", reference="oracle", actual="actual",
-                                                      writable_slices=True))
+        binding = self.bindings(test_name="TestWriter", reference="oracle", actual="actual")
+        self.render(selection, {**binding, "writable_slices": False}, error=True)
+        output = self.render(selection, binding)
+        self.assertTrue(output["writable_slices"])
         overlay, = output["overlays"]
         # Only the harness needs exercising. Its storage checks also run on the build host.
         shutil.copyfile(self.root / overlay["source"]["path"], fixtures / "writer_test.go")
         command = [go, "test", "-count=1", "-run", "^TestWriter$/^xor-disjoint-n1$"]
         self.checked(command, cwd=fixtures, settings={"PLAN9_FIXTURE_SHARE": "no", "PLAN9_FIXTURE_WRONG": "no"})
         for settings, message in (({"PLAN9_FIXTURE_SHARE": "yes"}, "share writable backing storage"),
+                                  ({"PLAN9_FIXTURE_INITIAL": "different", "PLAN9_FIXTURE_WRONG": "yes"}, "before call"),
                                   ({"PLAN9_FIXTURE_SHARE": "no", "PLAN9_FIXTURE_WRONG": "yes"}, "scenario=disjoint")):
             failed = self.command(command, cwd=fixtures, settings=settings)
             self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)

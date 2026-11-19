@@ -422,6 +422,10 @@ def record(workspace, source, *, require_resources=False):
         )
         receipt["go"] = context["path"]
         receipt["toolchain"] = fingerprint_value
+        if resource_evidence and "first_entry_receipt" in resource_evidence:
+            from plan9_first_entry import check_archive_toolchain
+            pilot = read_json(verify_ref(workspace, resource_evidence["first_entry_receipt"]))
+            check_archive_toolchain(pilot["toolchain"], fingerprint_value)
         patch = workspace.git_bytes(
             "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv",
             "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", parent, result, "--",
@@ -545,6 +549,11 @@ def replay(workspace, source, destination, go_override=None, encoder_override=No
         raise WorkspaceError("Candidate source does not match its archived digest")
     expected = workspace.tree(recipe["result_tree"])
     patch = verify_ref(workspace, recipe["patch"])
+    if "resources" in recipe:
+        plan = read_json(verify_ref(workspace, recipe["resources"]["plan"]))
+        task_plan = read_json(verify_ref(workspace, plan["task_plan"]))
+        if task_plan.get("first_entry_version") or "first_entry" in plan or "promotion_from" in plan:
+            resources.verify_archive(workspace, recipe)
     for artifact in recipe["validation_inputs"]:
         verify_ref(workspace, artifact["archived"])
     output = workspace.fresh_path(destination)
@@ -591,6 +600,12 @@ def main(argv=None):
     plan_command.add_argument("--spec", required=True)
     regions = commands.add_parser("regions", help="List independent Stage 4 regional SVE candidates")
     regions.add_argument("--inspection", required=True)
+    pilot = commands.add_parser("first-entry", help="Exercise the first integrated ARM64 differential before propagation")
+    pilot.add_argument("--plan", required=True)
+    pilot.add_argument("--result-tree", required=True)
+    pilot.add_argument("--output", required=True)
+    pilot.add_argument("--qemu", help="Optional qemu-aarch64 executable for a semantics-only run")
+    pilot.add_argument("--timeout", type=int, default=300, help="Per-command timeout in seconds")
     register = commands.add_parser("record", help="Freeze one candidate revision")
     register.add_argument("--spec", required=True)
     regenerate = commands.add_parser("replay", help="Restore one archived revision in a fresh directory")
@@ -609,6 +624,9 @@ def main(argv=None):
             from plan9_regional import worklist
 
             result = worklist(workspace, args.inspection)
+        elif args.command == "first-entry":
+            from plan9_first_entry import run
+            result = run(workspace, args.plan, args.result_tree, args.output, args.qemu, args.timeout)
         elif args.command == "record":
             result = record(workspace, args.spec, require_resources=True)
         else:

@@ -49,6 +49,28 @@ Native 继续使用 `asm2arm_tool` 和专用黑盒验证，单列绑定入口、
 
 所有跟踪、验证及复测由主控前台串行执行，保留命令、输出和真实退出码。主控管理当前测试进程，超时/连接中断后核实其结束再重试，不遗留后台调试或测试负载。GDB 能启动或机器为 arm64 只说明基础条件具备，不能直接证明具体 Go/SVE/原子函数可以可靠跟踪。
 
+### 按缺边续跑
+
+先从最终反汇编列出完整分母，再把可触达同一组缺边的断点放进一次具名用例运行。例如一个用例能触达 10 个条件分支，先在一次 GDB 会话内设置这组断点；后继取全就撤掉相应断点，继续运行到测试判定和进程退出。在单步时暂时屏蔽会干扰当前前后事件配对的相邻断点，仅对可可靠连续观测的事件计数。单步到跳转目标才计 taken，到顺序后继才计 fallthrough，其他 PC、信号、线程或调用实例切换均记未知。两个后继地址相同时再核对步前条件。同一用例即使已采全目标，也要继续到被调试程序正常退出并通过断言。独占区间、并发停驻等仍按下节选择取证方法。同一用例的一次自然运行可为该次取到的多条边提供复验。先核对已有无调试器日志：最终二进制、实机、分派、输入和断言完全一致，且能够复核该次关键触发条件时，直接引用原运行记录；不满足这些条件再运行一次。仅作功能验证过的用例可沿用其输入和断言，尚缺的分支事件仍需采集。
+
+采用项目外覆盖驱动时，可用 [plan9_coverage.py](../scripts/plan9_coverage.py) 计算已取证部分。把 `@BINARY@` 解析到最终测试二进制，示例计划中的其他文件名均相对于计划文件。不同分派条件分别建计划。
+
+```json
+{
+  "schema_version": 1,
+  "binary": "package.test", "inventory": "outcomes.json", "context": "target.json",
+  "probes": [],
+  "cases": [{"id": "tail", "tests": ["TestTail"], "inputs": ["case.json", "tail.bin"],
+             "targets": ["packed/scalar+0x14:taken", "packed/scalar+0x14:fallthrough"]}]
+}
+```
+
+- `outcomes.json` 给出 `{"outcomes":[...]}`，每项用实现变体、符号内偏移和后继结果唯一标识；区分同地址处的不同结果。含未知目标的范围仍按原门槛单列报告。`target.json` 记录实测 `host`、`isa`、`vl_bytes`（与 SVE 无关时为 `null`）、`dispatch`、`toolchain` 和 `environment` 对象，连同影响取证的内核/调试器版本和实际启动参数。每次采集或恢复先从当前验证环境重建这些值。内置 GDB 采集器自动计入摘要，`probes` 另列所用的项目探针及其辅助代码；用例输入包含命令、种子、断言或外部参考及夹具。工具对实际文件内容求摘要。
+- 执行 `python3 "$SKILL_DIR/scripts/plan9_coverage.py" plan.json --store "$WORK_DIR/reports/coverage/checkpoints"`。取 `cases` 中一个用例的 `targets` 与 `case_key` 开始采集；首次优先选择能覆盖较多缺边的用例。把该 key 随本次跟踪和同输入自然复验一路传到输出。已完成一次有效取证且尝试过的「用例＋边」将退出自动队列。仍缺且所有现有用例都已尝试、或没有用例认领的边列入 `needs_new_case` 并保留在 `missing` 中。为其添加针对性输入；对确需重试的非确定性路径，将新的种子、调度条件或试验批次写入用例描述，显式重新取证。
+- 普通 AArch64 固定装载地址、小端 ELF 的直接条件分支可用[多断点采集器](../scripts/plan9_gdb_edges.py)。在 `case.json` 的 `cwd` 指定实际包目录（相对于计划目录），使相对 `testdata/` 与原生测试一致。使用此采集器时在 `target.json` 填入目标 GDB 的 `gdb_version`（Python 接口的 `gdb.VERSION`）。把 `case.json` 列入该用例的 `inputs`，其中 `argv` 包含具名选择器和生成逐用例日志所需的 `-test.v`，`branches` 的每项包含 `kind:"ordinary-direct"`、最终反汇编的整数地址 `pc` 与 `target_pc`、`taken` 和 `fallthrough` 对应的清单 ID。例如 `python3 "$SKILL_DIR/scripts/plan9_gdb_edges.py" "$plan_dir/plan.json" --store "$store" --case tail --driver "$plan_dir/case.json" --out "$store/raw-01"`。用锁定 Go 的 `go tool test2json -t < traced.stdout` 转换被调试测试输出，将同二进制、同输入的自然运行也转换为独立断言日志。其他加载方式、间接目标或可能受停驻扰动的分支沿用下节的专门取证方法。
+- 驱动逐事件核实连续性、条件方向和扰动后，在 store 下的独立批次目录保留原始跟踪和两份具名断言日志（Go test2json）。默认读 `plan9-gdb-edges-v1` 原始事件，保存和恢复时都检查 case key、流程结束和实际前后 PC。已有项目驱动使用其他可靠取证方法时可在计划里显式设置 `"trace_format":"project-driver"`，由冻结的驱动负责解析和判定原始事件，保存原始方法与扰动核对依据。写出 observation JSON，含本次 `case`、`case_key`、本轮实际设置断点取证的 `attempted`、已核验的 `hits`、`trace_complete`、实际被调试程序和自然复验程序的退出码 `inferior_exit`、`native_exit`，以及相对 observation 的 `trace`、`traced_tests`、`native_recheck` 三个文件路径。捕捉不到退出码、断言或完整轨迹就保留诊断，改用针对缺口的短用例。旧报告中仅标“通过”的文字或分支计数表无法生成此记录。
+- 同一命令追加 `--record /path/to/observation.json` 原子保存这次有效取证，再取下一份计划。工具复查原始证据摘要和具名断言，以有效命中的并集从分母中扣除；内容或上下文有变、证据缺失/损坏的命中会重新开放。在最终覆盖驱动中用返回的 `witnesses` 汇集原始跟踪和自然复验日志，按原有格式交付并由 verify 复核。此计划仅管理分支取证；`missing` 为空时还须核对全部函数/变体及无分支入口的执行、未知项和专项用例。可在同一未变环境中断点续跑，代码或输入有变时仍能复用原用例设计。
+
 ### 按指令和并发行为选择取证方式
 
 - **SVE**。按实际执行线程记录 ISA 和 VL，可用同线程 `PR_SVE_GET_VL` 或 `CNTB` 取证，GDB `$vg × 8` 字节用于交叉核对。VL 或线程身份不一致时先查明原因。对照最终机器码解码 WORD 并核对不同反汇编器别名。按函数契约验证谓词和掩码，按需覆盖空输入、全块、循环、提前退出和保护页前的尾部。分支按实际控制流计数。可对照正常执行、入口停驻和逐指令结果。按目标配置和函数契约选择 VL，分别注明已验证的 VL 和条件。[Linux SVE 线程状态](https://docs.kernel.org/arch/arm64/sve.html) [GDB AArch64 SVE 寄存器](https://sourceware.org/gdb/current/onlinedocs/gdb.html/AArch64.html)
@@ -63,7 +85,7 @@ Native 继续使用 `asm2arm_tool` 和专用黑盒验证，单列绑定入口、
 
 每个函数关联可复现 benchmark 的合法入口、负载和被测实现。内部辅助函数可通过宿主入口测量并注明覆盖哪些函数，不把宿主耗时拆分或冒称为辅助函数独立性能。功能测试和 benchmark 分开登记。
 
-覆盖跟踪结束、对应功能验证通过后，停止调试器、覆盖计数和其他取证负载，再按[性能参考](kunpeng-920b-performance.md#测量与接受)在同一迁移服务器前台串行采样。核对覆盖与性能二进制的目标汇编实现一致，分别记录身份和证据。候选调优可以使用已完成相应正确性检查的性能数据，但有覆盖缺口不能宣称完整验收通过。
+对应功能验证通过后，覆盖与正式性能测量在同一迁移服务器的前台串行安排。已冻结默认入口的性能策略时，可先在关闭调试器、覆盖计数和其他取证负载的条件下做[正式性能测量](kunpeng-920b-performance.md#测量与接受)，据此决定保留的最终组合，再对其收齐分支证据。核对覆盖与性能二进制的目标汇编实现一致，分别记录身份和证据。交付须同时满足适用的覆盖和性能条件。
 
 有可比原版 arm64 基线时使用同一工作量采样并保存 benchstat 结果；无基线时项目级只报新版绝对性能，普通 Plan 9 标量/向量候选比较仍按原规则执行。覆盖与性能数据分别保存，调试器下耗时不得用于任何性能提升结论。
 

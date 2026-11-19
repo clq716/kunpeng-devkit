@@ -14,12 +14,15 @@ from statistics import median
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 from pathlib import Path
 
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 from plan9_resources import asm_symbol_name as symbol_name
+import plan9_assertion_reuse as assertion_reuse
+import plan9_bench_reuse as bench_reuse
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
 
 
@@ -82,6 +85,8 @@ def load_spec(spec, checks, summary_version=None):
     for name, required in checks.items():
         details = spec["checks"][name]
         kind = required["kind"]
+        if "reusable_result" in details and (kind not in TEST_KINDS or type(details["reusable_result"]) is not bool):
+            raise WorkspaceError("reusable_result applies only to repeatable named Go assertions: " + name)
         if type(details.get("timeout_seconds", 600)) is not int or details.get("timeout_seconds", 600) <= 0:
             raise WorkspaceError("Expected a positive timeout_seconds for " + name)
         relative_path(details.get("cwd", "."))
@@ -89,8 +94,10 @@ def load_spec(spec, checks, summary_version=None):
             raise WorkspaceError("Expected an inputs array for " + name)
         if kind in BUILD_KINDS:
             strings(details.get("args"), name + ".args", nonempty=True)
-            if "output" in details and (kind == "asmdecl" or relative_path(details["output"]) == Path(".")):
-                raise WorkspaceError("Expected a build output name relative to the evidence directory: " + name)
+            if "output" in details:
+                output = relative_path(details["output"])
+                if kind == "asmdecl" or not output.parts or output.parts[0] in ("go-env.json", "run.log"):
+                    raise WorkspaceError("Expected a build output separate from the verification logs: " + name)
             continue
         package = details.get("package")
         if not isinstance(package, str) or not package or package.startswith("-") or "..." in package:
@@ -172,7 +179,7 @@ def arm64_binary(path):
     return len(header) == 20 and header[:6] == b"\x7fELF\x02\x01" and header[18:] == b"\xb7\0"
 
 
-def test_results(log, tests):
+def read_test_events(log, tests=None):
     # The package can succeed while an individual requested test was skipped or absent.
     seen = set()
     outcomes = {}
@@ -185,7 +192,7 @@ def test_results(log, tests):
                 continue
             if isinstance(event, dict):
                 name, action = event.get("Test"), event.get("Action")
-                if name in tests:
+                if name and (tests is None or name in tests):
                     if action == "run":
                         seen.add(name)
                     elif action in ("pass", "skip", "fail"):
@@ -193,8 +200,16 @@ def test_results(log, tests):
                             outcomes[name] = action
                 elif not name and action in ("pass", "skip", "fail"):
                     package_outcome = action
-    results = {name: outcomes.get(name, "missing") if name in seen else "missing" for name in tests}
-    return results, package_outcome == "pass" and all(result == "pass" for result in results.values())
+    return {name: outcomes.get(name, "missing") for name in seen}, package_outcome == "pass"
+
+
+def named_outcomes(observed, package_passed, tests):
+    results = {name: observed.get(name, "missing") for name in tests}
+    return results, package_passed and all(result == "pass" for result in results.values())
+
+
+def test_results(log, tests):
+    return named_outcomes(*read_test_events(log, tests), tests)
 
 
 def scope_key(item):
@@ -518,6 +533,13 @@ def activation_event(path, spec, workload, mode, *, switch_unset=None):
             or type(events[0].get("calls")) is not int or events[0]["calls"] <= 0):
         raise WorkspaceError("Activation evidence does not match the frozen entry, workload and route: " + name)
     event = events[0]
+    vector_work = event.get("vector_work", 0)
+    if type(vector_work) is not int or vector_work < 0 or (vector_work > 0) != (mode["route"] == "sve"):
+        raise WorkspaceError("SVE activation requires positive measured vector_work, other routes require zero: " + name)
+    if mode["route"] == "sve":
+        for field in ("function_id", "region_id", "template_id"):
+            if field in spec and event.get(field) != spec[field]:
+                raise WorkspaceError("Measured vector_work belongs to a different SVE path: " + name)
     if comparison:
         committed = event.get("committed", 0)
         if type(committed) is not int or committed < 0:
@@ -618,6 +640,7 @@ def checked_same_entry(workspace, summary, evidence, *, binary=None, result_tree
         parsed.append({"id": workload["id"], "input": workload["input"], "unit": workload["unit"],
                        "work_per_op": workload["work_per_op"],
                        "routes": {label: modes[label]["route"] for label in ENTRY_MODES},
+                       "vector_work": {label: events[label].get("vector_work", 0) for label in ENTRY_MODES},
                        "tests": {label: modes[label]["test"] for label in ENTRY_MODES}})
         if comparison:
             parsed[-1].update(variants={label: modes[label]["variant"] for label in ENTRY_MODES},
@@ -635,7 +658,7 @@ def check_regional_dispatch(checked, tests=None, differential_tests=()):
     if set(differential_tests) - set(checked.get("differential_tests", [])):
         raise WorkspaceError("Execute the archived regional differential tests in both comparison modes")
     if not any(item["routes"]["candidate"] == "sve" and item["routes"]["baseline"] != "sve"
-               for item in workloads):
+               and item["vector_work"]["candidate"] > 0 for item in workloads):
         raise WorkspaceError("Regional performance must show the actual SVE path against a non-SVE control")
 
 
@@ -675,7 +698,7 @@ def checked_default_entry(workspace, summary, evidence, *, binary=None, result_t
                 or measured["baseline"]["kind"] != (baseline["kind"] if baseline else "absolute")
                 or (baseline and measured["baseline"].get("identity") != baseline["identity"])):
             raise WorkspaceError("Default measurement differs from its frozen workload: " + work["id"])
-        activation_event(evidence(run["activation"]), spec, work, mode, switch_unset=True)
+        default_event = activation_event(evidence(run["activation"]), spec, work, mode, switch_unset=True)
         artifacts = {run["activation"]}
         if baseline and "test" in baseline:
             activation = run["baseline_activation"]
@@ -714,6 +737,7 @@ def checked_default_entry(workspace, summary, evidence, *, binary=None, result_t
                 raise WorkspaceError("Default-entry combined samples differ from their individual runs")
         parsed.append({"id": work["id"], "input": work["input"], "route": mode["route"],
                        "variant": mode["variant"], "test": mode["test"], "unit": work["unit"],
+                       "vector_work": default_event.get("vector_work", 0),
                        "work_per_op": work["work_per_op"],
                        **({"baseline": baseline} if baseline else {})})
     return {"spec": receipt["spec"], "binary": recorded_binary, "workloads": parsed,
@@ -865,6 +889,12 @@ def driver_summary(ws, required, details, result, directory, result_tree=None, g
         if regional is not None:
             check_regional_dispatch(checked["same_entry"], regional["dispatch_tests"],
                                     regional.get("differential_tests", []))
+    if "benchmark_origin" in summary:
+        origin = summary["benchmark_origin"]
+        old = bench_reuse.original(ws, origin, required, details, result, result_tree, go_sha256)
+        if not old.get("sampling_identity") or bench_reuse.content(old) != bench_reuse.content(summary):
+            raise WorkspaceError("Restored benchmark differs from its original measurement")
+        checked["benchmark_origin"] = origin
     return {"artifact": ref(ws, path), **checked}
 
 
@@ -973,11 +1003,53 @@ def reusable_test_build(details, effective):
     return True
 
 
+def assertion_selector(args):
+    if len(args) == 1 and args[0].startswith("-test.run="):
+        return args[0].partition("=")[2]
+    return None
+
+
+def selector_covers(source, target, details, names):
+    if source == target:
+        return True
+    # An explicit invocation (including a wider caller-supplied selector) is
+    # its own obligation. A parent also reports PASS after a filtered child:
+    # only reuse events at or below the last level filtered by the source.
+    return not details.get("test_args") and all(source.count("/") <= name.count("/") for name in names)
+
+
 def go_settings_digest(cwd, effective):
     filename = effective.get("GOENV")
     if filename and filename != "off" and (cwd / filename).is_file():
         return sha256_file(cwd / filename)
     return None
+
+
+def build_outputs(ws, directory, output):
+    destination = local_path(directory, output)
+    if output.endswith("/"):
+        if not destination.is_dir():
+            raise WorkspaceError("Missing declared build output directory: " + output)
+        files = []
+        pending = [destination]
+        while pending:
+            for item in pending.pop().iterdir():
+                if item.is_symlink():
+                    raise WorkspaceError("Build output contains a symbolic link: " + str(item))
+                if item.is_dir():
+                    pending.append(item)
+                else:
+                    files.append(item)
+    else:
+        files = [destination]
+    if not files:
+        raise WorkspaceError("Declared build output directory contains no files: " + output)
+    recorded = []
+    for path in sorted(files):
+        if not path.is_file():
+            raise WorkspaceError("Missing or invalid declared build output: " + str(path))
+        recorded.append({**ref(ws, path), "execute_bits": path.stat().st_mode & 0o111})
+    return recorded
 
 
 def record_reuse(ws, result, kind, prior, files):
@@ -987,7 +1059,7 @@ def record_reuse(ws, result, kind, prior, files):
 
 
 def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_source, toolchains,
-              summary_version=None, result_tree=None, reuse=None):
+              summary_version=None, result_tree=None, reuse=None, previous=None):
     name, kind = required["id"], required["kind"]
     directory = evidence / name
     directory.mkdir()
@@ -1047,6 +1119,11 @@ def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_sou
     if kind in BUILD_KINDS:
         result.update(argv=argv, exit_code=run_command(argv, cwd, env, log, timeout))
         result.update(status="pass" if result["exit_code"] == 0 else "fail", log=ref(ws, log))
+        if result["status"] == "pass" and "output" in details:
+            try:
+                result["build_outputs"] = build_outputs(ws, directory, details["output"])
+            except (OSError, WorkspaceError) as exc:
+                result.update(status="fail", output_error=str(exc))
         return result
 
     binary = directory / "project.test"
@@ -1077,29 +1154,68 @@ def run_check(ws, required, details, spec, checkout, evidence, cache, ensure_sou
         execution_path = verify_ref(ws, executed_binary)
         test_args = named_test_args(details, required)
         argv = [go, "tool", "test2json", "-p", details["package"], str(execution_path), "-test.v", *test_args]
-        test_key = (build_key, tuple(argv), result["binary"]["sha256"], tuple(
+        test_key = (build_key, result["binary"]["sha256"], tuple(
             (artifact["path"], artifact["sha256"]) for artifact in details.get("inputs", [])))
         # Explicit profiling, repeated tests or project-specific test flags may
         # request additional work or outputs.
-        share_test = shareable and all(arg.startswith("-test.run=") for arg in test_args)
-        prior_test = reuse["test"].get(test_key) if share_test else None
-        if (prior_test is not None
-                and test_results(verify_ref(ws, prior_test["log"]), required["tests"])[1]):
+        selector = assertion_selector(test_args)
+        share_test = shareable and selector is not None
+        prior_test = None
+        if share_test:
+            for source, passed_names, owner in reuse["test"].get(test_key, []):
+                if (passed_names.issuperset(required["tests"])
+                        and ("resumed_from" not in owner or details.get("reusable_result"))
+                        and selector_covers(source, selector, details, required["tests"])):
+                    prior_test = owner
+                    break
+        if prior_test is not None:
             record_reuse(ws, result, "test", prior_test, {"log": log})
             argv, code = prior_test["argv"], prior_test["exit_code"]
         else:
-            code = run_command(argv, cwd, env, log, timeout)
+            restored = None
+            if share_test and details.get("reusable_result"):
+                identity = assertion_reuse.assertion_identity(
+                    required, details, spec, result_tree, checkout, env, effective, settings_digest, result, test_args)
+                if identity:
+                    result["assertion_identity"] = identity
+                    restored = assertion_reuse.find_previous(
+                        ws, previous, required, details, spec, result_tree, result, test_args, test_results)
+            if restored:
+                origin, old = restored
+                shutil.copyfile(verify_ref(ws, old["log"]), log)
+                result["resumed_from"] = origin
+                argv, code = old["argv"], old["exit_code"]
+            else:
+                code = run_command(argv, cwd, env, log, timeout)
     else:
         substitutions = {"@BINARY@": str(binary), "@EVIDENCE_DIR@": str(directory)}
         argv = [substitutions.get(value, value) for value in details["argv"]]
+        if kind == "performance" and summary_version == 1:
+            for reserved in (bench_reuse.CONTEXT, bench_reuse.SOURCE, bench_reuse.SCRATCH):
+                env.pop(reserved, None)
+            identity = assertion_reuse.assertion_identity(
+                required, details, spec, result_tree, checkout, env, effective, settings_digest, result, details["argv"])
+            launchers = bench_reuse.driver_tools(details["argv"], cwd, effective) if identity else None
+            if launchers is not None:
+                result["benchmark_identity"] = assertion_reuse.digest([identity, launchers])
+                env[bench_reuse.CONTEXT] = result["benchmark_identity"]
+                configured = {**spec.get("env", {}), **details.get("env", {})}
+                env[bench_reuse.SCRATCH] = json.dumps({key: env[key] for key in ("GOCACHE", "GOTMPDIR", "GOMODCACHE")
+                                                       if key not in configured})
+                origin = bench_reuse.previous_source(ws, previous, required, details, result, result_tree,
+                                                     spec["go"]["sha256"])
+                if origin:
+                    env[bench_reuse.SOURCE] = json.dumps(origin)
         code = run_command(argv, cwd, env, log, timeout)
     result.update(argv=argv, exit_code=code, log=ref(ws, log))
     passed = code == 0
     if kind in TEST_KINDS:
-        result["tests"], completed = test_results(log, required["tests"])
+        observed, package_passed = read_test_events(log, None if share_test else required["tests"])
+        result["tests"], completed = named_outcomes(observed, package_passed, required["tests"])
         passed = passed and completed
         if passed and share_test and "test" not in result.get("reused", {}):
-            reuse["test"][test_key] = result
+            passed_names = {name for name, status in observed.items() if status == "pass"}
+            reuse["test"].setdefault(test_key, []).append((selector, passed_names, result))
     else:
         artifacts = [local_path(directory, value) for value in details["artifacts"]]
         available = [path for path in artifacts if path.is_file() and path.stat().st_size]
@@ -1126,7 +1242,7 @@ def blocked_check(ws, evidence, required, reason):
             "log": ref(ws, path)}
 
 
-def verify(ws, proposal_path, spec_path, output):
+def verify(ws, proposal_path, spec_path, output, resume=None):
     proposal_path, spec_path = ws.path(proposal_path), ws.path(spec_path)
     output = ws.fresh_path(output)
     if output == ws.repo or ws.repo in output.parents:
@@ -1160,25 +1276,38 @@ def verify(ws, proposal_path, spec_path, output):
             ensure_tree(ws, checkout, tree, overlays)
             verify_inputs(ws, checkout, proposal, spec)
 
+        previous = None
+        if resume is not None:
+            try:
+                previous = assertion_reuse.read_previous(ws, resume)
+            except (OSError, ValueError) as exc:
+                receipt["resume_miss"] = str(exc)
+
         with tempfile.TemporaryDirectory(prefix="build-", dir=evidence) as temp:
-            ordered = sorted(checks.values(), key=lambda check: CHECK_ORDER[check["kind"]])
+            order = CHECK_ORDER
+            if "performance_policy" in proposal:
+                order = {**order, "performance": 2, "coverage": 3}
+            ordered = sorted(checks.values(), key=lambda check: order[check["kind"]])
             reuse = {"env": {}, "build": {}, "test": {}}
             for required in ordered:
-                if required["kind"] in DRIVER_KINDS and any(item["status"] != "pass" for item in receipt["checks"]):
+                if (required["kind"] == "coverage" and "performance_policy" in proposal
+                        and "performance_selection" not in receipt
+                        and all(item["status"] == "pass" for item in receipt["checks"])):
+                    evaluate_delivery_performance(ws, proposal, receipt)
+                started = monotonic()
+                if required["kind"] == "coverage" and receipt.get("performance_selection", {}).get("status") == "fail":
+                    result = blocked_check(ws, evidence, required, "Performance policy rejected this delivery configuration.")
+                elif required["kind"] in DRIVER_KINDS and any(item["status"] != "pass" for item in receipt["checks"]):
                     result = blocked_check(ws, evidence, required, "A prerequisite verification check failed or was blocked.")
                 else:
                     result = run_check(ws, required, spec["checks"][required["id"]], spec, checkout,
-                                       evidence, Path(temp), ensure_source, toolchains, summary_version, tree, reuse)
+                                       evidence, Path(temp), ensure_source, toolchains, summary_version, tree, reuse, previous)
+                result["elapsed_seconds"] = round(monotonic() - started, 3)
                 receipt["checks"].append(result)
                 ensure_source()
         if all(result["status"] == "pass" for result in receipt["checks"]):
-            if "performance_policy" in proposal:
-                from plan9_performance_gate import performance_selection
-
-                verdict = performance_selection(ws, proposal, receipt["checks"])
-                receipt["performance_selection"] = verdict
-                if verdict["status"] == "fail":
-                    receipt["error"] = "Performance selection failed on the final delivery"
+            if "performance_policy" in proposal and "performance_selection" not in receipt:
+                evaluate_delivery_performance(ws, proposal, receipt)
             if "error" not in receipt:
                 receipt["status"] = "pass"
     except (WorkspaceError, OSError, ValueError, KeyError, TypeError) as exc:
@@ -1187,6 +1316,17 @@ def verify(ws, proposal_path, spec_path, output):
         receipt["error"] = "Verification interrupted"
     write_json(output, receipt)
     return receipt
+
+
+def evaluate_delivery_performance(ws, proposal, receipt):
+    from plan9_performance_gate import performance_selection
+
+    started = monotonic()
+    verdict = performance_selection(ws, proposal, receipt["checks"])
+    receipt["performance_selection"] = verdict
+    receipt["performance_selection_elapsed_seconds"] = round(monotonic() - started, 3)
+    if verdict["status"] == "fail":
+        receipt["error"] = "Performance selection failed on the final delivery"
 
 
 def validate_reuse(result, checked, spec, required, effective):
@@ -1218,9 +1358,11 @@ def validate_reuse(result, checked, spec, required, effective):
             raise WorkspaceError(error)
         if step == "test":
             args = named_test_args(details, required[result["id"]]) if result["kind"] in TEST_KINDS else []
-            if (not args or prior["kind"] not in TEST_KINDS
-                    or args != named_test_args(previous, required[owner])
-                    or not all(arg.startswith("-test.run=") for arg in args)
+            selector = assertion_selector(args)
+            source = assertion_selector(named_test_args(previous, required[owner])) if prior["kind"] in TEST_KINDS else None
+            if (selector is None or source is None
+                    or ("resumed_from" in prior and not details.get("reusable_result"))
+                    or not selector_covers(source, selector, details, required[result["id"]]["tests"])
                     or result["argv"] != prior["argv"] or result["log"]["sha256"] != prior["log"]["sha256"]
                     or details.get("inputs", []) != previous.get("inputs", [])):
                 raise WorkspaceError(error)
@@ -1275,8 +1417,20 @@ def validate_receipt(workspace, proposal_path, verification_path):
         if any(result["assembler_sha256"] != identity["assembler_sha256"] for identity in toolchains):
             raise WorkspaceError("Verification assembler evidence does not match " + name)
         validate_reuse(result, checked, spec, required, effective)
+        if "resumed_from" in result:
+            if kind not in TEST_KINDS or not details.get("reusable_result") or "test" in result.get("reused", {}):
+                raise WorkspaceError("Invalid cross-run assertion for " + name)
+            origin = read_json(verify_ref(ws, result["resumed_from"]))
+            original = assertion_reuse.matching_assertion(
+                ws, origin, required[name], details, spec, proposal["result_tree"], result,
+                named_test_args(details, required[name]), test_results)
+            if ("resumed_from" in original or original["log"]["sha256"] != result["log"]["sha256"]
+                    or original["argv"] != result["argv"]):
+                raise WorkspaceError("Resumed assertion does not match the executed check: " + name)
         checked[name] = result
         if kind in BUILD_KINDS:
+            if "output" in details and result.get("build_outputs") != build_outputs(ws, directory, details["output"]):
+                raise WorkspaceError("Archived build outputs differ or are unrecorded for " + name)
             continue
         if receipt["host"].get("system") != "linux" or receipt["host"].get("machine", "").lower() not in ("aarch64", "arm64"):
             raise WorkspaceError("Native ARM verification is missing for " + name)
@@ -1317,10 +1471,22 @@ def main():
     run = commands.add_parser("run", help="Execute the checks and archive a verification receipt")
     for name in ("proposal", "spec", "output"):
         run.add_argument("--" + name, required=True)
+    run.add_argument("--resume", help="Recover matching passed named assertions and formal entry benchmarks from this earlier receipt")
+    reuse = commands.add_parser("check-existing", help="Revalidate a complete archived result without executing the suite")
+    for name in ("proposal", "spec", "verification"):
+        reuse.add_argument("--" + name, required=True)
     args = parser.parse_args()
     try:
         ws = Workspace(args.work_dir, args.repo)
-        result = verify(ws, args.proposal, args.spec, args.output)
+        if args.command == "check-existing":
+            requested = read_json(ws.path(args.spec))
+            archived = validate_receipt(ws, args.proposal, args.verification)
+            if requested != read_json(verify_ref(ws, archived["spec"])):
+                raise WorkspaceError("Requested verification spec differs from the archived run")
+            print(json.dumps({"status": "pass", "verification": ws.relative(args.verification),
+                              "archived_checks": len(archived["checks"])}))
+            return 0
+        result = verify(ws, args.proposal, args.spec, args.output, args.resume)
         print(json.dumps({"status": result["status"], "verification": ws.relative(args.output),
                           "evidence_dir": result["evidence_dir"]}, ensure_ascii=False))
         return 0 if result["status"] == "pass" else 1

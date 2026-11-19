@@ -29,6 +29,8 @@ def opportunities(function):
     rows = {regional_key(item): item for item in automatic_opportunities(function)}
     declarations = sorted(function.get("sve_regions", []), key=lambda item: not bool(item.get("template_id")))
     for item in declarations:
+        if item.get("contract_status") == "pending":
+            continue
         region, template = regional_key(item)
         prerequisites = item.get("prerequisites", [])
         if "project_go_version_too_old" in prerequisites or "missing_target_features" in prerequisites:
@@ -69,7 +71,8 @@ def checked_inspection(workspace, reference, active, plan, lineage):
     for item in contents["functions"]:
         name = item["id"]
         known = declared_sve_regions(workspace, plan["base_commit"], sources[name])
-        regions = {regional_key(entry): entry for entry in [*item.get("sve_regions", []), *known]}
+        persistent = [entry for entry in item.get("sve_regions", []) if entry.get("contract_status") != "pending"]
+        regions = {regional_key(entry): entry for entry in [*persistent, *known]}
         result[name] = {**item, "sve_regions": list(regions.values())}
     return result
 
@@ -87,7 +90,9 @@ def worklist(workspace, path):
         handoff = next((entry for entry in auto.get("stage4_handoff", {}).get("functions", [])
                         if entry["function_id"] == name), {})
         rows.append({"function_id": name, "candidates": list(opportunities(function)),
-                     "review": handoff.get("region_review", []), "missing": handoff.get("missing", [])})
+                     "review": [*handoff.get("region_review", []),
+                                *(item for item in function.get("sve_regions", []) if item.get("contract_status") == "pending")],
+                     "missing": handoff.get("missing", [])})
     return {"inspection": reference, "next_stage": 4, "functions": rows}
 
 
@@ -95,6 +100,10 @@ def check_plan(spec, functions, generation, observations):
     """Give the local alternative an identity even before any code exists."""
     region = spec.get("regional_sve")
     if region is None:
+        if generation["mode"] == "instantiate" and any(
+                item.get("scope") == "whole_function" and item["template_id"] == generation.get("template_id")
+                for observation in observations.values() for item in opportunities(observation)):
+            raise WorkspaceError("Bind the confirmed whole-function SVE template to its regional_sve identity and business entry")
         return None
     function = region.get("function_id")
     region_id = region.get("region_id")
@@ -111,7 +120,12 @@ def check_plan(spec, functions, generation, observations):
     if regional_key(region) not in detected and region_id not in reviewed and not model_alternative:
         raise WorkspaceError("A regional SVE plan needs its exact automatic representative or a reviewed region")
     mode = generation["mode"]
-    if mode == "instantiate":
+    whole = [item for item in auto if item.get("scope") == "whole_function" and item["region_id"] == region_id]
+    if whole:
+        if mode != "instantiate" or template != generation.get("template_id") or not any(
+                item["template_id"] == template for item in whole):
+            raise WorkspaceError("Instantiate the exact confirmed whole-function SVE template for its source")
+    elif mode == "instantiate":
         raise WorkspaceError("A whole-function instantiation cannot replace a regional SVE candidate")
     if mode == "candidate" and (generation.get("source_function") != function or generation.get("region") != region_id):
         raise WorkspaceError("Candidate generator and regional SVE plan identify different regions")
@@ -186,6 +200,11 @@ def delivery_review(workspace, selection, active, plan, lineage, scope, candidat
 
     report = []
     sources = {item["id"]: item for item in plan["functions"]}
+    for function in sorted(sources.keys() - scope):
+        for region in declared_sve_regions(workspace, plan["base_commit"], sources[function]):
+            report.append({"function_id": function, "region_id": region["region_id"], "isa": "sve",
+                           "template_id": region.get("template_id"), "status": "not_generated", "next_stage": 4,
+                           "next_action": "schedule", "reason": "请将已发现 SVE 路径的源函数加入任务计划"})
     for function in sorted(scope):
         if function not in supplied:
             if (plan.get("regional_review_version") or declared_sve_regions(workspace, plan["base_commit"], sources[function])
@@ -195,6 +214,12 @@ def delivery_review(workspace, selection, active, plan, lineage, scope, candidat
             continue
         review, observation = supplied[function]
         found = {regional_key(item): item for item in opportunities(observation)}
+        pending = [item for item in observation.get("sve_regions", []) if item.get("contract_status") == "pending"]
+        for item in pending:
+            report.append({"function_id": function, "region_id": item["region_id"], "isa": "sve",
+                           "template_id": item["template_id"], "status": "review_missing", "next_stage": 4,
+                           "next_action": "review_template_contract", "inspection": review["inspection"],
+                           "reason": "请在源语义记录中核对整函数 SVE 模板的签名、边界和副作用"})
         required = set(found)
         required.update(regional_key(resource["regional_sve"]) for resource, _, row, _ in candidate_rows.values()
                         if row["function_id"] == function)
@@ -208,9 +233,10 @@ def delivery_review(workspace, selection, active, plan, lineage, scope, candidat
         # Its archive and real-entry measurement below still have to name that exact region.
         for region_id, template in list(required):
             alternate = decisions.get((region_id, None), {})
-            if template and (region_id, template) not in decisions and "candidate_id" in alternate:
+            if (template and (region_id, template) not in decisions and "candidate_id" in alternate
+                    and found.get((region_id, template), {}).get("scope") != "whole_function"):
                 required.discard((region_id, template))
-        if not decisions and not required:
+        if not decisions and not required and not pending:
             require_reason(review)
             report.append({"function_id": function, "status": "reviewed", "reason": review["reason"],
                            "inspection": review["inspection"]})
@@ -221,7 +247,7 @@ def delivery_review(workspace, selection, active, plan, lineage, scope, candidat
             if item is None:
                 report.append({**identity, "status": "not_generated", "next_stage": 4,
                                "next_action": found.get(key, {}).get("next_action", "probe_and_generate"),
-                               "reason": "已发现局部 SVE 路径，需生成并验证该区域的候选"})
+                               "reason": "已发现 SVE 路径，需生成候选并在真实入口验证"})
                 continue
             if item.get("status") == "not_applicable":
                 if any(region_id == key[0] for region_id, _ in required | found.keys()):

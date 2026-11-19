@@ -251,7 +251,10 @@ class FullAssemblyTest(unittest.TestCase):
         self.assertEqual(command.returncode, 0, command.stderr)
         return read_json(self.root / f"{name}.proposal.json")
 
-    def test_prepared_proposal_keeps_combined_implementation_accounting(self):
+    # Construct two historical revisions to exercise legacy read-only release accounting.
+    @patch("plan9_first_entry.configure", return_value={})
+    @patch("plan9_first_entry.require_current")
+    def test_prepared_proposal_keeps_combined_implementation_accounting(self, _current, _configure):
         go = shutil.which("go")
         if not go:
             self.skipTest("Go toolchain required for resource inspection")

@@ -258,9 +258,9 @@ options:
 
 阶段 4 以确认范围内的源 `TEXT` 建立普通 Plan 9 任务，固定最小差分用例并按[候选重放与补丁准入](references/plan9-replay-and-delivery.md)逐代归档。阶段 5 先比较候选，再逐项核对交付树中的 ARM64 实现、实际分派与差分结果。阶段 6 从该树生成并核对补丁。
 
-**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要实机基线时，按[阶段 4 基线采样](source-migration-scan/SKILL.md#415-基线采样与归档)在扫描成功后、适配前登记锁定原版的基线结果，无可运行原版时记录原因，可对扫描树上已有的可运行入口另行采样。普通 Plan 9 在首次写出候选实现前，基于落盘的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。按[首版候选的生成与小测](references/plan9-optimization-review.md#首版候选的生成与小测)选择符合源码约束的模板，在批量复用前跑通一个实际入口。生成后核对实际用法及 Go 与汇编交接边界。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
+**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要实机基线时，按[阶段 4 基线采样](source-migration-scan/SKILL.md#415-基线采样与归档)在扫描成功后、适配前登记锁定原版的基线结果，无可运行原版时记录原因，可对扫描树上已有的可运行入口另行采样。普通 Plan 9 在首次写出候选实现前，基于落盘的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。按[首版候选的生成与小测](references/plan9-optimization-review.md#首版候选的生成与小测)选择符合源码约束的模板，在批量复用前取得首个真实入口的具名差分通过收据，双方独立构造可写状态。生成后核对实际用法及 Go 与汇编交接边界。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
 
-普通 Plan 9 在首次检索后合并自动发现和阶段 2、4 的源码、调用入口及人工线索。已发现的整函数和局部 SVE 路径按[向量候选对账](references/plan9-replay-and-delivery.md#向量候选对账)登记并执行[生成](references/kunpeng-920b-performance.md#发现-sve-路径后的执行要求)。可独立验证的局部候选先做，标量全量迁移和覆盖进度只决定排程。缺少模板时补写实际候选。生成产物和实际失败证据随最小用例交阶段 5。
+普通 Plan 9 在首次检索后合并自动发现和阶段 2、4 的源码、调用入口及人工线索。已发现的整函数和局部 SVE 路径按[向量候选对账](references/plan9-replay-and-delivery.md#向量候选对账)登记并执行[生成](references/kunpeng-920b-performance.md#发现-sve-路径后的执行要求)。阶段 2 已登记的函数必须排入任务。已证实匹配的整函数 SVE 模板逐项实例化，按对应入口做差分和同入口 A/B，并取得该候选实际处理向量数据的计数。可独立验证的局部候选先做，标量全量迁移和覆盖进度只决定排程。缺少模板时补写实际候选。生成产物和实际失败证据随最小用例交阶段 5。
 
 在已确认的普通 Plan 9 范围内，从本轮 CFG 和 Go 声明核对[实际入口与相关助手](references/plan9-semantics.md#核对-go-入口与融合范围)。发现热循环反复调用或跨 Go 与汇编传递状态时，评估把相关的读取、计算和状态更新合成一个[有界融合候选](references/plan9-optimization-review.md#设计有界融合候选)，按现有候选流程固定提交进度、Go 续跑和回退合同。
 
@@ -293,7 +293,7 @@ options:
 
 普通 Plan 9 先用受影响入口的最小构建和差分确认候选，修复后先复跑原反例。已发现的 SVE 路径缺少生成步骤时回阶段 4 补做，已有候选须执行差分、实际分派和回退验证，通过后做同入口实测。整函数被排除时按[局部候选复查](references/kunpeng-920b-performance.md#整函数回退后的局部候选)处理仍开放的区域。汇编、Go 宿主或生成输入改变时按候选代次回阶段 4，复用未变化的分析和证据。
 
-用[交付验收](references/plan9-replay-and-delivery.md#交付验收)对选定树统一完成双架构构建、asmdecl、实机差分、分派及回退、适用覆盖和公开默认入口性能。仅恢复同一交付提案或编辑报告时，按[复用条件](references/plan9-replay-and-delivery.md#结果复用与复测)核对已有回执。全量汇编任务另核对源 `TEXT` 的 ARM64 实现。适用验收及[性能完成条件](references/kunpeng-920b-performance.md#普通-plan-9-的完成条件)通过后进入正常交付，缺口随合格子集或阶段性报告交付。
+用[交付验收](references/plan9-replay-and-delivery.md#交付验收)对选定树统一完成双架构构建、asmdecl、实机差分、分派及回退、适用覆盖和公开默认入口性能。每轮先按[结果复用与复测](references/plan9-replay-and-delivery.md#结果复用与复测)核对已有回执和原始证据。修复先跑反例；有冻结性能策略的组合在功能通过后先判定默认入口性能，再为可交付的组合按缺口取证。全量汇编任务另核对源 `TEXT` 的 ARM64 实现。适用验收及[性能完成条件](references/kunpeng-920b-performance.md#普通-plan-9-的完成条件)通过后进入正常交付，缺口随合格子集或阶段性报告交付。
 
 ---
 

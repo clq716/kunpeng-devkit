@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 from plan9_patch_gate import prepare, publish
 from plan9_regional import check_plan, delivery_review, worklist
 from plan9_resources import catalog_identity, render_summary
-from plan9_tasks import build_plan
+from plan9_tasks import activate_plan, build_plan
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, write_json
 
 
@@ -93,6 +93,35 @@ class RegionalReviewTest(unittest.TestCase):
         selection = {"vector_reviews": [{**self.review, "regions": list(items)}]}
         rows = {("local", 1): (resource, archive, row, excluded)} if resource is not None else {}
         return delivery_review(self.ws, selection, self.plan_ref, self.plan, [self.plan_ref], {SOURCE_ID}, rows, [])
+
+    def test_initial_exclusion_and_legacy_replan_preserve_stage_two_discovery(self):
+        handoff = read_json(self.root / self.plan["handoff"]["path"])
+        source, = handoff["functions"]
+        source["sve_regions"] = [{"region_id": "scan", "function_id": SOURCE_ID, "source_lines": [2],
+                                  "evidence": "A bounded source direction in the fixture"}]
+        updated = self.save("vector-handoff.json", handoff)
+        original_spec = {**self.plan, "handoff": updated, "tasks": [
+            {"id": "dispatch", "functions": [], "write_paths": ["dispatch_arm64.go"]}],
+            "excluded": [{"function": SOURCE_ID, "reason": "Scalar version already works", "decision_id": "scope-1"}]}
+        active_file = self.root / self.plan_ref["path"]
+        active_file.unlink()
+        for full_assembly in (False, True):
+            with self.assertRaisesRegex(WorkspaceError, "detected SVE regions scheduled"):
+                activate_plan(self.ws, {**original_spec, "full_assembly": full_assembly})
+            self.assertFalse(active_file.exists())
+        legacy = build_plan(self.ws, original_spec)
+        legacy_ref = self.save(self.plan_ref["path"], legacy)
+        blocked, = delivery_review(self.ws, {}, legacy_ref, legacy, [legacy_ref], set(), {}, [])
+        self.assertEqual((blocked["function_id"], blocked["next_action"]), (SOURCE_ID, "schedule"))
+        with self.assertRaisesRegex(WorkspaceError, "Retain detected SVE"):
+            activate_plan(self.ws, {**self.plan, "parent_plan": legacy_ref})
+        fixed, planned = activate_plan(self.ws, {**self.plan, "handoff": updated, "parent_plan": legacy_ref})
+        self.assertEqual(planned["functions"][0]["sve_regions"][0]["region_id"], "scan")
+        self.assertNotEqual(fixed, legacy_ref)
+        source["sve_regions"][0]["source_lines"] = [3]
+        moved = self.save("moved-handoff.json", handoff)
+        with self.assertRaisesRegex(WorkspaceError, "Retain detected SVE"):
+            activate_plan(self.ws, {**self.plan, "handoff": moved, "parent_plan": fixed})
 
     def test_prepare_leaves_omitted_local_candidate_at_stage_four(self):
         selection = {

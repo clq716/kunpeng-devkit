@@ -33,19 +33,34 @@
 					}
 				}
 			}
-			want := oracle()
-			got := candidate()
-			for i, refBuffer := range oracleStorage {
-				refView, actualView := reflect.ValueOf(refBuffer), reflect.ValueOf(candidateStorage[i])
-				if refView.Len() != actualView.Len() {
-					t.Fatalf("writable slice %d: visible lengths differ, got %d want %d", i, actualView.Len(), refView.Len())
-				}
-				if reflect.DeepEqual(candidateStorage[i], refBuffer) {
-					continue
-				}
-				for j := 0; j < refView.Len(); j++ {
-					if !reflect.DeepEqual(actualView.Index(j).Interface(), refView.Index(j).Interface()) {
-						t.Fatalf("writable slice %d: visible element %d differs", i, j)
+			checkStorage := func(phase string) {
+				t.Helper()
+				for i, buf := range oracleStorage {
+					refView, actualView := reflect.ValueOf(buf), reflect.ValueOf(candidateStorage[i])
+					if refView.Type() != actualView.Type() || refView.IsNil() != actualView.IsNil() ||
+						refView.Len() != actualView.Len() || refView.Cap() != actualView.Cap() {
+						t.Fatalf("%s: writable slice %d: type, nilness, length or capacity differs", phase, i)
+					}
+					for j := 0; j < refView.Len(); j++ {
+						a, b := actualView.Index(j), refView.Index(j)
+						var equal bool
+						switch a.Kind() {
+						case reflect.Float64:
+							x, y := a.Float(), b.Float()
+							equal = math.Float64bits(x) == math.Float64bits(y) ||
+								({{NAN_CLASS}} && math.IsNaN(x) && math.IsNaN(y))
+						case reflect.Float32:
+							equal = math.Float32bits(float32(a.Float())) == math.Float32bits(float32(b.Float()))
+						default:
+							equal = reflect.DeepEqual(a.Interface(), b.Interface())
+						}
+						if !equal {
+							t.Fatalf("%s: writable slice %d: visible element %d differs", phase, i, j)
+						}
 					}
 				}
 			}
+			checkStorage("before call")
+			want := oracle()
+			got := candidate()
+			checkStorage("after call")

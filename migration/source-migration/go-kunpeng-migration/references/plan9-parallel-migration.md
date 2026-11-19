@@ -51,7 +51,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" handoff \
 | `baseline` | 有 `performance_scope` 时必填。[阶段 4 基线归档](../source-migration-scan/SKILL.md#415-基线采样与归档)返回的引用，关联同一迁移基线和扫描回执。原版不可实测时使用含具体原因的回执。 |
 | `build_context` | `{go, goos, goarches, tags, evidence}`。`go` 为阶段 3 锁定的绝对路径，`evidence` 关联实际 Go/汇编参数 |
 | `tasks` | 每项含 `id`、`functions`、`write_paths`，可填 `depends_on`（前置任务 ID 数组）和 `serial_reason`。公共修改可分配给只含路径的独立任务。路径为项目相对文件，每个文件只有一个编辑者。Go 包装、私有 ABI 声明、分派和状态改动需要一起验证时由同一任务负责。即使同文件独立函数分别设计，写入和合成由同一任务负责 |
-| `excluded` | 确认范围之外的函数，每项 `{function, reason}`。全量模式排除 AMD64 入口时，追加指向阶段 3 范围记录的 `decision_id`。范围内的回退或未实现项继续排程，在交付时登记实际状态。 |
+| `excluded` | 确认范围之外的函数，每项 `{function, reason}`。全量模式排除 AMD64 入口时，追加指向阶段 3 范围记录的 `decision_id`。阶段 2 已登记 `sve_regions` 的函数必须排入任务，守卫、优先级和预计收益只影响顺序。旧计划漏排时保留扫描记录、修订任务计划，再继续检索。范围内的回退或未实现项继续排程，在交付时登记实际状态。 |
 | `dependency_reviews` | 按交接依赖 `id` 更新 `kind`、证据或缺失的目标，也可用新 ID 补充依赖。明确确认跨 `TEXT` 的跳转为尾调用时更新 `edge_kind: tail_call`。已知端点继续沿用。无从确定的跨组依赖须安排涉及任务各自串行，仍记未解 |
 | `scope_review` | CFG 缺失、不完整或选入配置变化时，记录按当前源码和有效构建条件核对的范围及留下的缺口 |
 | `parent_plan` | 首版填 `null` 或省略。修订时引用 `check` 返回的当前版本及摘要，以免覆盖其他修订 |

@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import plan9_entry_bench
+import plan9_verify
 from plan9_entry_bench import compare_samples, prebuilt, samples
 from plan9_verify import (ENTRY_EVENT, checked_same_entry, driver_summary, validate_comparison_pair,
                           validate_regional_measurement)
@@ -19,6 +20,22 @@ from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_fi
 
 
 class EntryBenchTest(unittest.TestCase):
+    def test_bench_identity_uses_the_configured_frequency_policy_of_measured_cpus(self):
+        from plan9_bench_reuse import cpu_frequency_policy
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for cpu in (0, 1):
+                (root / f"cpu{cpu}/cpufreq").mkdir(parents=True)
+            active = root / "cpu0/cpufreq/scaling_governor"
+            active.write_text("performance")
+            initial = cpu_frequency_policy([0], root)
+            (root / "cpu1/cpufreq/scaling_governor").write_text("powersave")
+            (active.parent / "scaling_cur_freq").write_text("1800000")
+            self.assertEqual(initial, cpu_frequency_policy([0], root))
+            active.write_text("powersave")
+            self.assertNotEqual(initial, cpu_frequency_policy([0], root))
+
     def test_parses_go_benchmarks_and_separates_host_baseline(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "bench.log"
@@ -91,7 +108,7 @@ class PrebuiltEntryBenchTest(unittest.TestCase):
                        "integration": {"dispatch_tests": ["TestCopy/NEON", "TestCopy/SVE"]}}
 
     def measure(self, *, fail_route=False, skip_activation=False, empty_commit=None, wrong_variant=False,
-                skip_differential=None, switch_unset=True):
+                skip_differential=None, switch_unset=True, vector_work=16, wrong_region=False, expect_restore=False):
         calls = []
         default = self.spec.get("intent") == "default"
 
@@ -139,6 +156,12 @@ class PrebuiltEntryBenchTest(unittest.TestCase):
                     event = {"entry": self.spec["entry"], "workload": group, "input_sha256": bench["input"]["sha256"],
                              "unit": bench["unit"], "work_per_op": bench["work_per_op"],
                              "route": "unexpected" if fail_route else mode["route"], "calls": 1}
+                    if mode["route"] == "sve" and vector_work is not None:
+                        event["vector_work"] = vector_work
+                        event.update({key: self.spec[key] for key in ("function_id", "region_id", "template_id")
+                                      if key in self.spec})
+                        if wrong_region:
+                            event["region_id"] = "another-vector-loop"
                     if "variant" in mode:
                         variant = mode["variant"]
                         committed = 0 if variant in {"unfused", "fallback", empty_commit} else 16
@@ -160,6 +183,11 @@ class PrebuiltEntryBenchTest(unittest.TestCase):
                 patch.object(plan9_entry_bench, "execute", side_effect=execute), \
                 patch.dict(os.environ, {"ENTRY_MODE": "forced-inherited"}):
             result = prebuilt(self.args)
+        if expect_restore:
+            self.assertEqual(result["status"], "reused")
+            self.assertEqual(calls, [])
+            return result["summary"]
+        self.assertEqual(result["status"], "measured")
         for workload in self.spec["workloads"]:
             if not default:
                 differentials = self.spec.get("differential_tests", [])
@@ -199,10 +227,130 @@ class PrebuiltEntryBenchTest(unittest.TestCase):
             driver_summary(self.workspace, {**required, "regional_sve": {**regional, "dispatch_tests": []}},
                            details, verification, self.args.output, self.tree)
 
+    def test_retry_after_coverage_failure_recovers_same_entry_benchmark(self):
+        self.check_benchmark_resume(default=False)
+
+    def test_retry_after_coverage_failure_recovers_public_default_benchmark(self):
+        self.check_benchmark_resume(default=True)
+
+    def check_benchmark_resume(self, *, default):
+        # Exercise run --resume and publication, using synthetic Go/ARM outputs on this machine.
+        repo = self.workspace.repo
+        (repo / "copy_arm64.s").write_text("TEXT ·copy(SB), NOSPLIT, $0-0\n\tRET\n")
+        self.workspace.git("add", "copy_arm64.s")
+        self.workspace.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                           "commit", "-qm", "source")
+        base = self.workspace.git("rev-parse", "HEAD")
+        if default:
+            self.spec = self.default_spec()
+            self.spec["workloads"][0]["baseline"] = {
+                "kind": "original_arm64", "identity": "original", "binary": ref(self.workspace, self.binary),
+                "tree": self.workspace.commit_tree(base), "route": "go", "test": "TestCopy/Original"}
+        self.tree = self.spec["result_tree"] = self.workspace.commit_tree(base)
+        self.args.spec = self.root / "frozen-entry.json"
+        write_json(self.args.spec, self.spec)
+        tools = self.root / "tools"
+        tools.mkdir()
+        (tools / "asm").write_text("asm")
+        original_elf = self.binary.read_bytes()
+        coverage = {"id": "coverage", "kind": "coverage", "scope": [
+            {"path": "copy_arm64.s", "symbol": "copy", "variant": "scalar"}]}
+        bench = {"id": self.spec["check_id"], "kind": "performance", "candidate_id": "copy", "revision": 2}
+        if default:
+            bench["intent"] = "public_default"
+        proposal = self.root / "delivery.json"
+        write_json(proposal, {"schema_version": 1, "base_commit": base, "result_tree": self.tree,
+                              "driver_summary_version": 1, "performance_policy": {},
+                              "required_checks": [bench, coverage]})
+        inputs = [ref(self.workspace, self.args.spec), self.fixture]
+        driver = {"package": ".", "argv": [str(self.go), "@BINARY@", "@EVIDENCE_DIR@"], "inputs": inputs}
+        artifacts = ["entry-benchmark.json", "normal.benchstat.txt"]
+        timed_mode = "default" if default else "candidate"
+        for mode in (timed_mode, "baseline"):
+            artifacts.extend([f"normal.{mode}.activation.jsonl", f"normal.{mode}.txt"])
+            artifacts.extend(f"normal.{mode}.{number:03d}.log" for number in range(1, 11))
+        spec_path = self.root / "verification-spec.json"
+        write_json(spec_path, {"schema_version": 1, "go": {"path": str(self.go), "sha256": sha256_file(self.go)},
+            "checks": {bench["id"]: {**driver, "artifacts": artifacts, "summary": "entry-benchmark.json"},
+                       "coverage": {**driver, "artifacts": ["coverage.json", "trace", "assertion"],
+                                    "summary": "coverage.json"}}})
+
+        def verify(label, previous=None, *, fail_coverage=False, reuse=False, driver_env=None):
+            def command(argv, cwd, env, log, timeout):
+                if argv[1] == "env":
+                    write_json(log, {"GOOS": "linux", "GOARCH": "arm64", "GOTOOLDIR": str(tools), "GOENV": "off"})
+                elif argv[1:3] == ["test", "-c"]:
+                    Path(argv[argv.index("-o") + 1]).write_bytes(original_elf)
+                    log.write_text("build")
+                elif log.parent.name == bench["id"]:
+                    self.args.checkout = cwd
+                    self.args.binary = self.binary = Path(argv[1])
+                    self.args.output = Path(argv[2])
+                    with patch.object(self, "workspace", Workspace(self.root, cwd)), \
+                            patch.dict(os.environ, {**env, **(driver_env or {})}, clear=True):
+                        self.measure(expect_restore=reuse)
+                    log.write_text("formal benchmark driver")
+                else:
+                    log.write_text("coverage")
+                    if fail_coverage:
+                        return 1
+                    target = coverage["scope"][0]
+                    (log.parent / "trace").write_text("trace fixture")
+                    (log.parent / "assertion").write_text(
+                        '\n'.join(map(json.dumps, [{"Test": "TestCopy", "Action": "run"},
+                            {"Test": "TestCopy", "Action": "pass"}, {"Action": "pass"}])))
+                    write_json(log.parent / "coverage.json", {"schema_version": 1, "kind": "coverage",
+                        "check_id": "coverage", "binary_sha256": sha256_file(argv[1]), "functions": [
+                            {**target, "reachable": [], "hit": [], "unknown": [], "functional": "pass",
+                             "branch_status": "no_branches", "trace": "trace", "native_recheck": "assertion",
+                             "tests": ["TestCopy"]}]})
+                return 0
+
+            output = self.root / (label + ".json")
+            with patch.object(plan9_verify.platform, "machine", return_value="aarch64"), \
+                    patch.object(plan9_verify, "run_command", side_effect=command), \
+                    patch("plan9_performance_gate.performance_selection", return_value={"status": "pass"}):
+                receipt = plan9_verify.verify(self.workspace, proposal, spec_path, output, previous)
+                self.assertEqual(receipt["status"], "fail" if fail_coverage else "pass", receipt)
+                if not fail_coverage:
+                    plan9_verify.validate_receipt(self.workspace, proposal, output)
+            return output, receipt["checks"][0]
+
+        first, first_row = verify("first", fail_coverage=True)
+        second, second_row = verify("retry1", first, reuse=True)
+        third, third_row = verify("retry2", second, reuse=True)
+        self.assertEqual(second_row["summary"]["benchmark_origin"], third_row["summary"]["benchmark_origin"])
+        self.assertEqual(third_row["summary"]["benchmark_origin"]["receipt"], ref(self.workspace, first))
+        self.args.benchtime = "2x"
+        _, changed = verify("different-sampling", third)
+        self.assertNotIn("benchmark_origin", changed["summary"])
+        self.args.benchtime = "1x"
+        _, changed = verify("different-driver-environment", third, driver_env={"GOMAXPROCS": "27"})
+        self.assertNotIn("benchmark_origin", changed["summary"])
+        source_dir = (self.root / first_row["summary"]["artifact"]["path"]).parent
+        (source_dir / f"normal.{timed_mode}.003.log").write_text("altered evidence")
+        with self.assertRaisesRegex(WorkspaceError, "digest mismatch"):
+            plan9_verify.validate_receipt(self.workspace, proposal, third)
+        _, repaired = verify("remeasured", third)
+        self.assertNotIn("benchmark_origin", repaired["summary"])
+        self.assertIn("digest mismatch", repaired["bench_resume_miss"])
+
     def test_wrong_route_cannot_produce_a_performance_receipt(self):
         with self.assertRaisesRegex(WorkspaceError, "frozen entry, workload and route"):
             self.measure(fail_route=True)
         self.assertFalse((self.args.output / "entry-benchmark.json").is_file())
+
+    def test_sve_call_without_measured_vector_work_cannot_start_sampling(self):
+        for value in (None, 0, -1, True):
+            with self.subTest(vector_work=value), self.assertRaisesRegex(WorkspaceError, "vector_work"):
+                self.measure_spec(self.spec, "sve-" + str(value), vector_work=value)
+            self.assertFalse(list(self.args.output.glob("*.001.log")))
+            self.assertFalse((self.args.output / "entry-benchmark.json").exists())
+
+    def test_other_vector_loop_does_not_prove_this_candidate(self):
+        with self.assertRaisesRegex(WorkspaceError, "different SVE path"):
+            self.measure(wrong_region=True)
+        self.assertFalse((self.args.output / "entry-benchmark.json").exists())
 
     def test_sve_activation_and_timings_alone_cannot_close_the_frozen_differential(self):
         reference = self.measure()
@@ -297,6 +445,7 @@ class PrebuiltEntryBenchTest(unittest.TestCase):
         for name, options in (
             ("forced", {"switch_unset": False}),
             ("wrong-variant", {"wrong_variant": True}),
+            ("no-active-lanes", {"vector_work": 0}),
         ):
             with self.subTest(name=name), self.assertRaises(WorkspaceError):
                 self.measure_spec(spec, name, **options)

@@ -18,7 +18,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$
 - `inspect` 输入包含 `schema_version: 1`、生效的 `task_plan` 摘要引用、`task_id`、`parent_tree`、`go_version`、实际 `features` 和 `functions`。每个函数有任务中的 `id`、整函数语义 `query` 或 Go `signature`，以及可选的 `abi`、已审核 `semantics` 摘要引用和 `region_queries`。有 CFG 时自动核对支持的局部内核，结果保存在 `automatic_regions`。CFG 缺失时提供 `cfg_gap` 和基于源码的区域查询。输出保存可达范围、区域发现、基本块事实、模板查询、按实际 amd64 助记符展开的语料及父链、满足明确操作数形式的可执行规则及耗时。已有 arm64 函数直接检索语义区域与 ISA。补充区域记录后提供 `reuse` 指向上一次 `inspection` 的路径和摘要，同一源码、CFG、构建配置、工具链、ISA 和资源版本时复用已有提取与查询，只重算发生变化的区域匹配。
 - 局部候选的 `inspect` 填实际 ARM64 包的仓库相对 `build_cwd` 和逐项生效的 `asmflags` 数组。目标特性已确认时写入任务计划的 `build_context.features`，同一任务的检索使用这组特性。生成与归档核对包目录、有效汇编设置和实际探针证据。
 - `plan` 输入包含 `inspection` 摘要引用、`candidate_id`、`revision`、`functions`、`generation`、`differential_tests` 和固定 `inputs` 摘要引用。每个函数用 `id` 关联检索，填写 `resources.templates`、`resources.blocks`、`resources.mappings` 和 `model_gaps`。按[资源术语](../source-migration-scan/references/plan9-corpus-integration.md#资源术语)区分三类资源。条目填写 `status`、`reason`，采用或参考时填写检索得到的 `id`。采用整函数模板时，在同一源码的 `semantics` 中固定模板契约。采用代码块模板时，注明 `source_lines` 与已核对的 `region_id`。循环区域关联完整边界和跨迭代状态，按[语义参考](plan9-semantics.md#保存函数与区域契约)登记。指令映射注明源位置与语料 ID，采用时还填写可执行规则 ID `block_id`。语料提供改写方向时记录为 `reference`，补写范围列入 `model_gaps`。对适用的直接指令规则另选算法时，在对应参考条目记录 `alternative`、源位置及依据。模型区域写 `source_lines` 和 `reason`，纯接入任务用 `integration`。局部候选用 `retained` 标出保留原逻辑的 `source_lines` 和 `reason`。宿主仍负责 ABI、状态交接和缺失语义的核对。
-- 局部 SVE 候选在 `plan` 输入增加 `regional_sve: {function_id, region_id, template_id, entry}`。`function_id` 和 `region_id` 绑定源函数及已审阅的区域，`entry` 填实际比较的业务入口。采用模板时填写交接的 `template_id`。模板不适用时保留同一源区域 ID，省略模板 ID。
+- 整函数和局部 SVE 候选均在 `plan` 输入增加 `regional_sve: {function_id, region_id, template_id, entry}`。`function_id` 和 `region_id` 绑定源函数及已审阅的区域，`entry` 填实际比较的业务入口。采用模板时填写交接的 `template_id`。模板不适用时保留同一源区域 ID，省略模板 ID。
 - `generation.mode` 为 `instantiate`、`compose`、`candidate` 或 `patch`。工具生成指定 `package` 和 `function`。实例化填写 `template_id`，组合填写按配方实例顺序排列的 `blocks`，辅助函数生成还填写 `source_function` 与 `region`，相应代码块条目填写 `region_id`。将返回 `resource_plan` 的路径作为工具参数 `--resource-plan`。配方和模型任务在计划通过后写入隔离目录。独立模板验证仍可调用底层生成器，迁移交付中的普通 Plan 9 产物走计划和归档。
 - 例如，源文件第 8 行的 `CRC32L AX, BX` 经 V45 复用时，`resources.mappings` 记录 `{"status":"use","id":"V45","block_id":"crc32c-word","source_lines":[8],"reason":"原始 CRC32C 字更新"}`。`generation.blocks` 填 `["crc32c-word"]`，配方实例的 `template_id` 填 `"crc32c-word"`。`generation.blocks` 表示组合槽位，报告资源类别仍为指令映射。
 - `record` 增加 `resource_plan` 和 `resource_use` 摘要引用。实际使用文件含 `plan_sha256`、`result_tree`、`uses` 和 `model_gaps`。每项使用通过 `function_id`、`category`、`id` 和 `source_lines` 对应计划，`target` 给出该候选结果树中的 `.s` 文件、符号、`first_line`、`last_line` 和片段 `sha256`，计算摘要时用 LF 连接各行，不包含末尾换行。同一模板有多个相同的生成片段时，用 `instance_id` 指定配方中的实例。工具核对代码块模板和可执行指令规则在结果树中实际保留的指令及操作数。集成时改过生成文件的条目需要 `integration.generated` 原生成文件引用、`reason` 和 `difference`。模型条目填 `function_id`、计划数组下标 `index`、`reason` 及实际 `target` 或未用的 `disposition`。实际补写的位置也按结果树提供文件、行范围与摘要，汇编文件同时注明符号。补写实际依据的语料写入 `mapping_references`，对应同一源范围的参考条目。模型补写的汇编数据表以 `target.kind: "data"` 标明，并定位对应的 `DATA` 或 `GLOBL` 符号及范围。失败版本提供真实 `failure_log`，无需伪造结果树和使用记录。
@@ -28,6 +28,42 @@ python3 -B "$SKILL_DIR/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$
 
 - `resource_use.entries` 对每个由 Go 与汇编共同实现的源函数填写一项 `{function_id, target, differential_tests, dispatch_tests}`。`target` 使用 `{file, symbol, first_line, last_line, sha256}` 定位该候选结果树中的实际 Go 业务入口，范围包含函数声明与代码。同文件有同名方法时，用 `Receiver.Method` 指定接收者类型与方法。Go 模型补写在 `resource_use.model_gaps[].target` 通过 `symbol` 标明所在 Go 函数，并与该入口核对。两个测试列表填写实际入口的完整 Go 测试名。差分测试同时登记在候选的 `differential_tests` 中。
 - `resource_use.retained` 将计划中的保留范围定位到候选结果树。每项填写 `{function_id, index, target}`，其中 `index` 为该函数 `retained` 数组的下标。`target` 使用文件、所在符号、行范围和片段摘要定位实际保留代码。
+
+## 首个真实入口差分通过后推广
+
+先选一个源函数和实际调用它的业务入口。在该函数的阶段 4 资源计划中冻结 `first_entry`。例如：
+
+```json
+{
+  "first_entry": {
+    "file": "codec/encode.go",
+    "symbol": "Encoder.Encode",
+    "implementation": {"file": "codec/scan_arm64.s", "symbol": "·scanCore"},
+    "test": "TestEncode/short_input",
+    "overlays": [
+      {"source": {"path": "drivers/entry_test.go", "sha256": "<文件摘要>"}, "target": "codec/entry_test.go"}
+    ]
+  }
+}
+```
+
+将同一测试名加入 `differential_tests`，将驱动和输入的文件引用加入 `inputs`。仓库已有的测试随结果树锁定，额外添加的测试文件或 testdata 写入 `overlays`。夹具用相同初始数据运行独立参考和业务入口，断言所有可见结果。通过后在该具名测试中输出一行 `PLAN9_FIRST_ENTRY {"entry":"Encoder.Encode","implementation":"·scanCore","candidate_calls":N,"checked_cases":M}`。`N` 取实测候选调用次数，`M` 取完成参考比较的样本数，两项都须为正。可写状态须按[差分夹具要求](plan9-test-templates.md)准备独立副本。
+
+生成并接入这一个入口后，在独立候选仓库暂存改动，把结果树交给执行工具：
+
+```sh
+RESULT_TREE=$(git -C "$CANDIDATE_REPO" write-tree)
+python3 "$SKILL/scripts/plan9_replay.py" --work-dir "$WORK_DIR" --repo "$CANDIDATE_REPO" \
+  first-entry --plan "$PILOT_PLAN" --result-tree "$RESULT_TREE" --output reports/pilot/1
+```
+
+工具在隔离的结果树运行 ARM64 包的 `asmdecl`、交叉或原生编译、链接符号检查及这一个具名差分。Go 入口用同一次运行产生的行计数核对调用。失败会留下 `failure.json`、实际受测补丁和已产生的原始日志。差分失败时，从 `differential.jsonl` 提取最小反例，与原驱动一起在修复代次重跑。ARM64 原生执行直接用上面的命令。其他平台可加 `--qemu /绝对路径/qemu-aarch64` 做阶段 4 正确性检查。阶段 5 仍使用目标机判定分派和性能。
+
+入口会写数据或缺少整函数只读依据时，按[写缓冲与有状态入口](plan9-test-templates.md#绑定待测入口与参考)冻结 `writable_fixture` 和一个具体子用例。参考与候选独立准备可写存储，等该子用例通过存储及结果比较后再推广。
+
+成功时将输出的 `first_entry_receipt` 文件引用原样填入这代 `record` 的 spec。工具绑定资源计划及代次、结果树、Go 和汇编器、编译参数、输入、链接的实际实现、具名测试及其原始日志。旧版归档仍可重放或作历史记录。在当前版继续开发或选择旧候选时，先追加新试点计划并取得证据。
+
+在同一份任务计划下，把已经通过的实现接入更多源函数时，以**通过试点的结果树**作为新资源检查的 `parent_tree`，保留试点的输入和测试名。将收据填入新资源计划的 `promotion_from`。同时提供 `promotion_targets`，键为本次覆盖的每个源函数 ID，值为其将接入的汇编 `{"file","symbol"}`。多个入口可以共享同一主体。阶段 4 在冻结推广计划时核对父树、原试点、工具链和输入，归档和选入交付时再逐个核对实际使用位置、共享主体或复制的汇编正文。当实现本身发生改变时，另做一次单源试点。推广同一实现的多个入口共用这份试点数据，进入阶段 5 后按最终树验证交付范围。
 
 ## 阶段 4 与 5 的候选归档
 
@@ -94,15 +130,15 @@ python3 "$SKILL_DIR/scripts/plan9_verify.py" --work-dir "$WORK_DIR" --repo "$PRO
   --output "$WORK_DIR/build/delivery-verification.json"
 ```
 
-校验器从同一树派生验证副本并产出验证回执。同次运行中，构建配置及适用输入一致的检查复用同一份测试二进制；执行参数、输入和环境相同的成功具名测试可共用原始日志和断言。每个检查保留自己的 ID、用途及证据引用。覆盖和性能各自取证。该记录关联交付提案、基线和结果树、构建参数、临时驱动、实际测试二进制、执行过的用例、退出状态、日志和其他取证产物。差分、实际入口、回退、覆盖、性能按适用项在 arm64 实机验证。试验性本地依赖映射仅用于诊断；交付配置下的关键入口需复验。在 `fix_history.txt` 关联这些记录和历次失败结果。
+校验器从同一树派生验证副本并产出验证回执。同次运行中，构建配置匹配的检查共用测试二进制。执行环境、输入和二进制相同时，已有包测试的逐用例日志可满足后续具名断言，按下节的复用条件核对。每个检查保留自己的 ID、用途及证据引用。覆盖和性能各自取证。该记录关联交付提案、基线和结果树、构建参数、临时驱动、实际测试二进制、执行过的用例、退出状态、日志和其他取证产物。差分、实际入口、回退、覆盖、性能按适用项在 arm64 实机验证。试验性本地依赖映射仅用于诊断；交付配置下的关键入口需复验。在 `fix_history.txt` 关联这些记录和历次失败结果。
 
 ### 向量候选对账
 
-新激活的托管任务计划记录 `regional_review_version: 1`。阶段 4 用本轮 `inspect`、实际目标特性和语义证据核对已排定的普通 Plan 9 函数。用 `plan9_replay.py regions --inspection <路径>` 查看本轮检索中的候选队列，结合 `automatic_regions` 和已落盘的语义说明核对宿主条件。逐项处理返回的 `functions[].candidates`，其中包含自动识别的各个源区域和在阶段 2/4 登记的语义发现。可跨区域复用同一内核，每个区域仍要证明真实入口命中。整函数回退时继续处理这份清单。在 `selection.vector_reviews` 为每个已排定的源函数登记一项 `{function_id, inspection, regions}`。`inspection` 使用当前检索的 `{path, sha256}` 引用。
+新激活的托管任务计划记录 `regional_review_version: 1`。阶段 4 用本轮 `inspect`、实际目标特性和语义证据核对已排定的普通 Plan 9 函数。用 `plan9_replay.py regions --inspection <路径>` 查看本轮检索中的候选队列，结合 `automatic_regions` 和已落盘的语义说明核对宿主条件。逐项处理返回的 `functions[].candidates`，其中包含自动识别的源区域、阶段 2/4 登记的路径，以及已证实等价的整函数 SVE 模板。整函数项用 `scope: "whole_function"`、`region_id: "whole-function-<模板 ID>"` 和 `generation_route: "instantiate"`。整函数检索给出待核对模板时，先处理 `review` 的 `review_template_contract`，核对当前源码的签名、边界及副作用。确有冲突时，在绑定源码摘要的模板审查里记录 `status: "inapplicable"`，用 `mismatch` 指明 `signature`、`boundary` 或 `effects`，并在 `reason` 引用具体差异。已经证实匹配或阶段 2 已独立确认的路径仍须生成。生成候选时沿用工具给出的 ID，填写实际业务入口，即使该函数也有局部候选。可跨区域复用同一内核，每个区域仍要证明真实入口命中。整函数回退时继续处理这份清单。在 `selection.vector_reviews` 为每个已排定的源函数登记一项 `{function_id, inspection, regions}`。`inspection` 使用当前检索的 `{path, sha256}` 引用。
 
 | `regions` 条目 | 字段 |
 |---|---|
-| 已关联局部候选 | `{region_id, template_id, candidate_id, revision}`。使用该源区域的 ID 与本代实际使用的模板 ID。模型独立实现时省略模板 ID。 |
+| 已关联整函数或局部 SVE 候选 | `{region_id, template_id, candidate_id, revision}`。使用该源区域的 ID 与本代实际使用的模板 ID。模型独立实现时省略模板 ID。 |
 | 未构成已发现路径的排查项 | `{region_id, template_id, status: "not_applicable", reason, evidence: {path, sha256}}`。仅记录排查结论。已发现路径使用此状态会被工具拒绝。 |
 
 `regions` 为空时在函数条目填写 `reason`，说明检索及人工复核所得结论。清单中已有检测结果时，空数组会列出每个未生成项。局部候选的来源、实际入口和代次由本代 `regional_sve` 及其归档核对。较早失败仍在历史中保留，同一区域的后续修订可补齐原缺口。
@@ -116,8 +152,8 @@ python3 "$SKILL_DIR/scripts/plan9_verify.py" --work-dir "$WORK_DIR" --repo "$PRO
 对局部 SVE 候选，在已归档的候选树内构建测试二进制。在原生 Linux/arm64 上用同一个二进制按以下规格分派对照和候选。从真实业务入口调用，并以已验证的参照检查结果一致。试验性输入、测试驱动和测量产物留在工作目录。
 
 - 比较规格 JSON 包含 `schema_version: 1`、`check_id`、`candidate_id`、`revision`、`result_tree`、`entry`、`function_id`、`region_id`、适用的 `template_id` 和 `switch_env`。`result_tree` 使用实际受测树。采用候选的最终复验使用交付提案的树，被排除候选的选型证据使用该代归档的树。
-- 每条 `workloads` 包含 `id`、`input: {path, sha256}`、`unit`、`work_per_op`、`conditions`、`benchmark` 和 `selector`。`benchmark` 为原始结果中的完整测试名，含 CPU 后缀，`selector` 为传给 `-test.bench` 的选择表达式。`modes.baseline` 与 `modes.candidate` 各填写开关 `value`、期望实际命中的 `route` 及具名 `test`，两条模式使用不同的开关值。局部 SVE 收据在规格顶层列出该归档的 `differential_tests`，驱动在两种模式下执行这些用例。同一负载可共用守卫回退，区域 SVE 对照至少有一个负载实际切换到 SVE。工作负载输入必须与候选归档中固定的验证输入一致，激活测试名与 `resource_use.entries` 的 `dispatch_tests` 一致。
-- 驱动用 `PLAN9_ENTRY_WORKLOAD` 和 `PLAN9_ENTRY_INPUT` 选择同一输入。每个激活测试以具名用例调用实际业务入口并核对路径和结果，输出可由 `test2json` 归于该用例的独立 `PLAN9_ENTRY ` 行。JSON 对象包含 `entry`、`workload`、实读的 `input_sha256`、`unit`、`work_per_op`、命中的 `route` 和正整数 `calls`。入口、工作量或分派与规格不一致时无法形成可用收据。激活运行已按相同模式、输入、环境及命令执行指定差分且具名断言通过时，可复用其证据。
+- 每条 `workloads` 包含 `id`、`input: {path, sha256}`、`unit`、`work_per_op`、`conditions`、`benchmark` 和 `selector`。`benchmark` 为原始结果中的完整测试名，含 CPU 后缀，`selector` 为传给 `-test.bench` 的选择表达式。`modes.baseline` 与 `modes.candidate` 各填写开关 `value`、期望实际命中的 `route` 及具名 `test`，两条模式使用不同的开关值。整函数和局部 SVE 收据都在规格顶层列出该归档的 `differential_tests`，驱动在两种模式下执行这些用例。同一负载可共用守卫回退，区域 SVE 对照至少有一个负载实际切换到 SVE。工作负载输入必须与候选归档中固定的验证输入一致，激活测试名与 `resource_use.entries` 的 `dispatch_tests` 一致。
+- 驱动用 `PLAN9_ENTRY_WORKLOAD` 和 `PLAN9_ENTRY_INPUT` 选择同一输入。每个激活测试以具名用例调用实际业务入口并核对路径和结果，使用 `fmt.Printf` 输出可由 `test2json` 归于该用例、以 `PLAN9_ENTRY ` 开头的独立 JSON 事件行。JSON 对象包含 `entry`、`workload`、实读的 `input_sha256`、`unit`、`work_per_op`、命中的 `route` 和正整数 `calls`。声明 `route: "sve"` 的负载另须报告正整数 `vector_work`，并携带规格指定的 `function_id`、`region_id`、`template_id`。在该候选的实际向量循环越过守卫、以非空谓词处理数据后，累加活动元素、处理字节或非空批次，固定单位。在不计时的激活进程读取计数变化或汇编返回的实际进度。入口调用数、输入总长和通用 `committed` 均不能充当该计数。全程走守卫回退时填实际回退路由，`vector_work` 为零或省略。入口、工作量或分派与规格不一致时无法形成可用收据。激活运行已按相同模式、输入、环境及命令执行指定差分且具名断言通过时，可复用其证据。
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_entry_bench.py" prebuilt \
@@ -152,14 +188,27 @@ python3 -B "$SKILL_DIR/scripts/plan9_entry_bench.py" prebuilt \
 
 ### 结果复用与复测
 
-| 情形 | 证据处理 |
-|---|---|
-| 比较新候选或修复版本 | 沿用仍适用的用例、输入、断言、对照、benchmark 和覆盖驱动。旧代失败反例先复验。 |
-| 同一验证对象和条件 | 候选代次、受测源码及二进制摘要、实际入口、工具链与构建参数、目标机及适用 ISA/VL、用例输入和断言均一致时，可引用该次对应检查的原始证据。性能还须核对负载、采样条件、对照及样本可比性。 |
-| 源码、声明、共享分派、依赖或构建配置变化 | 核对受影响函数、调用链、实际分派及二进制，复测适用的构建、差分、回退、覆盖或性能。交付提案或源码树改变后，针对新提案和交付树生成验证记录。 |
-| 新增或改变用例、对照、运行环境或测量口径 | 重跑受影响的断言、覆盖或性能比较。最佳标量对照、实际入口或负载变化时，重新建立相应的可比性能证据。 |
+**先明确本轮要证明什么。** 修复迭代先运行已归档的最小失败用例和受影响入口。把参考、输入/种子、启动参数和断言存进工作目录，后续代次直接重放。涉及共享代码、构建标签、ISA 分派或 ABI 的改动扩大到对应调用者和目标配置。收敛的提案再做完整交付验收，给每项检查保留自己的 ID 和事实依据。
 
-恢复同一交付提案或仅修订报告时，引用仍通过准入校验的验证回执及原始证据。已满足规定样本数的有效对照无需重复采样。阶段 4 的基线样本用于选路，候选开关对照用于选型，最终公开默认态须有绑定本次提案和交付树的验收记录。仅对已改变或缺失的验证条件补做，并在 `fix_history.txt` 关联复用的证据、条件和新运行。
+| 已有记录 | 下一步 |
+|---|---|
+| 同一提案已有完整通过回执，只需恢复交付或改报告 | 用下方 `check-existing` 核验当前验收规格、原始日志、二进制及驱动证据。核验通过直接沿用回执；发现缺失、变更或此前有未完成项，进入增量执行。目标机或性能测量条件已变且要证明新条件时，重新测量对应项。 |
+| 本轮本来就要跑某个包的原生测试 | 在同类检查中先排这一项，按包用 `test_args: ["-test.run=."]` 指定全套。相同程序、输入、环境的后续具名检查默认可读取同一份 `test2json`。要有该用例或子用例的 `run`、`pass` 和包整体通过；只跑一个子用例产生的父用例 PASS 不能据此认定兄弟用例也跑过。强制复跑、race、不同标签和不同分派分别处理。无需全包时继续选最小具名用例。 |
+| 上轮在部分检查后失败或中断并留下回执 | 对输入和状态均已封存的确定性具名测试，在首轮 `verify.json` 的相应检查中设 `"reusable_result": true`。下一轮 `run` 增加 `--resume "$PREVIOUS_RECEIPT"` 并指定**新的** `--output`。验证器重建当前二进制并核对原始执行、输入、配置和主机。可复用项在新回执中指向原始执行，失败、旧格式缺证、条件变化或日志损坏的项实际再跑。需要新随机样本、外部服务或独立重复观测的用例保留实际执行。 |
+| 上轮正式 bench 已通过，覆盖等后续检查失败 | 同一 `run --resume` 流程检查 `prebuilt` 的同入口和公开默认态性能收据。在实际运行环境复核构建树、ELF、主机、亲和性、系统公开的测量核调频策略、输入、Go、benchstat 和采样配置，并校验首次执行的激活日志及原始样本。条件一致时直接使用原采样，继续未通过项。旧收据缺少条件、样本损坏或当前配置有变时重新实测。 |
+| 实机覆盖已完成一部分 | 用[按已取证结果补缺](plan9-coverage.md#按缺边续跑)核对同一最终二进制和有效轨迹，按具名用例只采仍缺的分支方向。只有普通测试 PASS 时可沿用该输入，分支还要取证。历史记录无法绑定二进制时也只沿用驱动和输入。 |
+| 多个候选共同影响一个公开入口 | 功能、分派通过后，对有冻结性能策略的组合先做正式无跟踪交错测量。工具用同一批正式样本作出选型判定。组合被拒收时，将覆盖登记为受阻，改选后对新二进制复验。通过的组合继续补覆盖；仍需满足的代表性负载、样本数和显著性要求依原策略执行。 |
+
+核验同一提案已有的完整结果：
+
+```bash
+python3 "$SKILL_DIR/scripts/plan9_verify.py" --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT" \
+  check-existing --proposal "$PROPOSAL" --spec "$VERIFY_SPEC" --verification "$PREVIOUS_RECEIPT"
+```
+
+按项记录实际执行、同轮共用或跨轮引用的来源，以及必须重跑的条件。回执的 `elapsed_seconds` 是本轮该项实际花费，包含核验开销；统计阶段墙钟时保留实测区间和复用项数。历史记录没有分项时间时注明估算。
+
+源码树或交付提案改变时为新树生成验收记录，沿用仍适用的驱动、断言和历史反例。纯 Go/Plan 9 构建可在首轮规格的 `env.GOCACHE` 显式填写工作目录内固定的绝对路径，让 Go 自己按构建输入复用依赖编译结果。含外部 C 库或自定义编译工具时，按这些输入的版本隔离缓存。需要跨轮重建相同二进制时，若项目允许，可从首轮起固定 `build_args: ["-trimpath"]`，并保持构建条件一致。阶段 4 的基线、候选开关测量、最终公开默认态按各自用途记录。正式负载、基线、分派或采样条件变化时，另行同场交错采样；在 `fix_history.txt` 关联原始证据和新运行。
 
 ## 阶段 6 的补丁发布
 

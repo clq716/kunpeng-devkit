@@ -17,6 +17,7 @@ from time import monotonic
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
+import plan9_bench_reuse as bench_reuse
 from plan9_verify import (
     ENTRY_IDENTITY, ENTRY_MODES, activation_event, arm64_binary, benchmark_samples,
     checked_default_entry, checked_same_entry, entry_spec, performance_summary, test_results,
@@ -212,6 +213,11 @@ def prebuilt(args):
     output.mkdir(parents=True, exist_ok=True)
     env = {key: value for key, value in workspace.env.items() if key not in {"GOROOT", spec["switch_env"]}}
     env.update(GOOS="linux", GOARCH="arm64", GOTOOLCHAIN="local")
+    source = env.pop(bench_reuse.SOURCE, None)
+    sampling_identity = bench_reuse.identity(env, workspace, args, binary_ref, spec_ref, go_sha256, benchstat)
+    restored = bench_reuse.restore(workspace, source, sampling_identity, output, binary_ref)
+    if restored:
+        return restored
     files = []
 
     def output_file(name):
@@ -328,6 +334,8 @@ def prebuilt(args):
         raise ValueError("A benchmark tool changed during the measurement")
     summary = {key: spec[key] for key in (*ENTRY_IDENTITY, "comparison", "intent") if key in spec}
     summary.update(schema_version=1, kind="performance", binary_sha256=binary_ref["sha256"], measurements=measurements)
+    if sampling_identity:
+        summary["sampling_identity"] = sampling_identity
     receipt = {"binary": binary_ref, "spec": spec_ref, "host": host, "go_sha256": go_sha256,
                "workloads": records, "artifacts": [ref(workspace, artifact) for artifact in files]}
     if benchstat:
