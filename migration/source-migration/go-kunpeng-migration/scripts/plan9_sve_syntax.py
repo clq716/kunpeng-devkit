@@ -190,10 +190,10 @@ _INLINE_FORMS = (
         "dup z{out}.d, x{value}",
     ),
     (
-        rf"fadd z(?P<out>{_ZREG})\.d,\s*p(?P<p>{_PREG})/m,\s*z(?P=out)\.d,\s*z(?P<right>{_ZREG})\.d",
-        "ZFADD Z{right}.D, Z{out}.D, P{p}.M, Z{out}.D",
-        "ZFADD Z{right}.D, Z{out}.D, P{p}/M, Z{out}.D",
-        "fadd z{out}.d, p{p}/m, z{out}.d, z{right}.d",
+        rf"fadd z(?P<out>{_ZREG})\.(?P<kind>[sd]),\s*p(?P<p>{_PREG})/m,\s*z(?P=out)\.(?P=kind),\s*z(?P<right>{_ZREG})\.(?P=kind)",
+        "ZFADD Z{right}.{width}, Z{out}.{width}, P{p}.M, Z{out}.{width}",
+        "ZFADD Z{right}.{width}, Z{out}.{width}, P{p}/M, Z{out}.{width}",
+        "fadd z{out}.{kind}, p{p}/m, z{out}.{kind}, z{right}.{kind}",
     ),
     (
         rf"fmul z(?P<out>{_ZREG})\.d,\s*p(?P<p>{_PREG})/m,\s*z(?P=out)\.d,\s*z(?P<right>{_ZREG})\.d",
@@ -298,6 +298,8 @@ def lower_inline_form(key, dialect):
         match = re.fullmatch(pattern, key)
         if match:
             operands = match.groupdict()
+            if "kind" in operands:
+                operands["width"] = operands["kind"].upper()
             spelling = upstream if dialect == "go-simd" else openeuler
             if spelling is None:
                 return None

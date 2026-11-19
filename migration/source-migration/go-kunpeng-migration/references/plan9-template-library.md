@@ -16,6 +16,7 @@
 | `bytes-ascii-lower`、`bytes-index-any2`、`bytes-common-prefix` | 仅转换 ASCII A–Z，核对原地写入和重叠约定。双目标搜索返回首个匹配，未命中返回 -1。公共前缀以较短输入为边界。 |
 | `bytes-internet-sum`、`bytes-hamming` | 网络序反码和返回取反前的值，奇数长度尾字节位于高半。Hamming 统计不同的位数，以较短输入为边界。 |
 | `bits-trailing-zero64`、`bits-highest-set-index64` | 尾零个数与最高置位索引是不同输出。两个模板均约定输入为零时返回 64。 |
+| `vector-add-f32-sve` | 两个连续 float32 切片，按较短长度逐元素执行 `dst[i] += src[i]`。访问区间须完全相同或互不重叠，较长切片的余部保持原值。 |
 | `vector-dot-u8`、`vector-dot-f64`、`vector-distance-squared-f64` | 无符号点积以模 2^64 累加，不能替换饱和或混合符号累加。float64 模板按下标顺序计算，保留每步舍入和 NaN 分类。平方距离只包含平方和。 |
 
 有 `corpus_ids` 的条目会把关联规则带入生成清单。阶段 4 核对源形式和前提后，按命中与实际应用情况写入迁移报告。阶段 5 重新验证当前项目的接口、边界和性能。
@@ -31,9 +32,11 @@ python3 "$SKILL_DIR/scripts/plan9_templates.py" search bytes-equal \
 python3 "$SKILL_DIR/scripts/plan9_templates.py" validate
 ```
 
-模板 `min_go` 表示预期兼容边界，历史证据仅覆盖所记录环境。未传工具链/特性过滤或没有该环境证据时，不得将返回条目当作已适用。`--toolchain-flavor` 可筛选发行方；上游模板不等于已在厂商工具链验证。输入/输出适配仍保留项目原有 amd64 实现和命名。
+模板 `min_go` 表示预期兼容边界，历史证据仅覆盖所记录环境。未传工具链/特性过滤或没有该环境证据时，不得将返回条目当作已适用。按语义查找 SVE 写法时可省略 `--toolchain-flavor`，以包含在其他发行版上取得证据的模板。指定该过滤项会按索引中的发行方筛选。生成时用当前项目工具链重新探测。输入/输出适配仍保留项目原有 amd64 实现和命名。
 
 ## 未命中整函数模板
+
+向量区域可先核对谓词、尾部及读写范围，再按实际契约检索代码块。[SVE 写法与边界](plan9-sve-idioms.md)
 
 阶段 4 通过 [映射语料接入说明](../source-migration-scan/references/plan9-corpus-integration.md) 检索源操作及其成立条件，再按 [可执行指令规则与代码块模板](plan9-block-library.md) 组合完整候选。块通过 `corpus_ids` 关联原语料，参数绑定、活跃值、flags、内存访问和分支出口由模型按完整函数核对。现有整函数候选和新增组合候选共享 `auto` 探测、目标能力检查和编码核验。未覆盖形式继续由模型实现并验证。
 

@@ -2252,6 +2252,73 @@
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
       }
+    },
+    {
+      "id": "vector-add-f32-sve",
+      "semantic": "vector-add-f32",
+      "variant": "sve",
+      "kind": "kernel",
+      "writable_slices": true,
+      "keywords": [
+        "float32",
+        "f32",
+        "contiguous",
+        "vector-add-f32",
+        "elementwise",
+        "in-place",
+        "predicated-tail",
+        "arm64",
+        "plan9",
+        "sve"
+      ],
+      "signature": "func {{FUNCTION}}(dst, src []float32)",
+      "min_go": "1.16",
+      "abi": "ABI0",
+      "features": [
+        "sve"
+      ],
+      "vl": "agnostic",
+      "constraints": [
+        "For n = min(len(dst), len(src)), set dst[i] = float32(dst[i] + src[i]) for i < n; leave the rest untouched.",
+        "The touched spans must be disjoint or exactly equal; partial overlap is outside the contract.",
+        "Elementwise binary32 addition using the Go floating-point environment; NaN classification, not payload or sign, is promised.",
+        "Caller must gate entry on OS HWCAP_SVE."
+      ],
+      "registers": [
+        "R0",
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "Z0",
+        "Z1",
+        "P0"
+      ],
+      "files": {
+        "asm": "vector-add-f32-sve/kernel.s.tmpl",
+        "go": "vector-add-f32-sve/kernel.go.tmpl"
+      },
+      "validation": {
+        "status": "functionally-validated",
+        "evidence": [
+          "sve-add-f32-20261119: bounded binary32 addition and a poisoned entry index passed guard-page differential checks on Kunpeng 920 7280Z (VL 256). Upstream Go 1.16.15 and 1.26.10 emitted WORD; Go 1.27.3 with GOEXPERIMENT=simd emitted verified native mnemonics. The Go 1.16.15 binary also passed QEMU at VL 128, 256, and 512."
+        ],
+        "source_sha256": {
+          "asm": "4dd3106f7deb70647d9ee871ecd12ea94afd450b2ff94267fca50fe989223dd1",
+          "go": "7f6c40cb005faf625de63540413a21dc733a207eaf2b5154f768013ac4606536"
+        }
+      },
+      "sources": [
+        "https://go.dev/doc/asm",
+        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
+        "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html",
+        "https://documentation-service.arm.com/static/67ab35a4091bfc3e0a9478b5"
+      ],
+      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+      "license": "MulanPSL-2.0",
+      "toolchain_flavor": "upstream-go",
+      "scope": "ordinary-plan9-only; not Sonic Native"
     }
   ]
 }
