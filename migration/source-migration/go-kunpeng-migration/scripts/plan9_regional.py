@@ -47,6 +47,31 @@ def opportunities(function):
                          "function_id": function["id"], "isa": "sve", "template_id": template}
         if template:
             rows.pop((region, None), None)
+    # Containment is independent of adoption. A child covers only its own work.
+    for loop in function.get("loop_candidates", []):
+        inner_ids = {item["region_id"] for item in loop["children"]}
+        for child in loop["children"]:
+            key = regional_key(child)
+            if not any(region == key[0] for region, _ in rows):
+                rows[key] = {**child, "scope": "loop_block", "function_id": function["id"],
+                             "isa": "scalar", "generation_route": "compose", "next_action": "model_generate"}
+        lines = set(loop["source_lines"])
+        features = (function.get("context") or {}).get("features")
+        vector = loop.get("requires_sve") or (features is None or "sve" in features) and any(
+            item.get("isa") == "sve" and (item["region_id"] in inner_ids or
+                bool(item.get("source_lines")) and set(item["source_lines"]) <= lines)
+            for item in rows.values() if item.get("scope") != "complete_loop")
+        templates = loop.get("matched_templates", [])
+        variants = [(item["id"], "sve" if "sve" in item["features"] else "scalar") for item in templates]
+        # A scalar template cannot discharge the contained vector direction.
+        if not variants or vector and all(isa != "sve" for _, isa in variants):
+            variants.append((None, "sve" if vector else "scalar"))
+        for template, isa in variants:
+            rows[(loop["region_id"], template)] = {
+                **loop, "function_id": function["id"], "isa": isa, "template_id": template,
+                "generation_route": "instantiate" if template else "compose",
+                "next_action": "instantiate" if template else "model_generate",
+            }
     yield from rows.values()
 
 
@@ -75,6 +100,12 @@ def checked_inspection(workspace, reference, active, plan, lineage):
     result = {}
     for item in contents["functions"]:
         name = item["id"]
+        sealed = sources[name].get("loop_candidates", [])
+        inspected = [{k: value for k, value in entry.items() if k not in
+                      {"matched_templates", "template_search", "requires_sve"}}
+                     for entry in item.get("loop_candidates", [])]
+        if inspected != sealed:
+            raise WorkspaceError("Refresh the inspection to retain every sealed complete loop and its local blocks")
         known = declared_sve_regions(workspace, plan["base_commit"], sources[name])
         persistent = [entry for entry in item.get("sve_regions", []) if entry.get("contract_status") != "pending"]
         regions = {regional_key(entry): entry for entry in [*persistent, *known]}
@@ -125,11 +156,19 @@ def check_plan(spec, functions, generation, observations):
     if regional_key(region) not in detected and region_id not in reviewed and not model_alternative:
         raise WorkspaceError("A regional SVE plan needs its exact automatic representative or a reviewed region")
     mode = generation["mode"]
-    whole = [item for item in auto if item.get("scope") == "whole_function" and item["region_id"] == region_id]
+    scheduled = next((item for item in auto if regional_key(item) == regional_key(region)), None)
+    loop_scope = scheduled and scheduled.get("scope") in {"complete_loop", "loop_block"}
+    whole = [item for item in auto if item["region_id"] == region_id and (
+        item.get("scope") == "whole_function" or item.get("scope") == "complete_loop"
+        and template and item.get("template_id") == template)]
     if whole:
         if mode != "instantiate" or template != generation.get("template_id") or not any(
                 item["template_id"] == template for item in whole):
             raise WorkspaceError("Instantiate the exact confirmed whole-function SVE template for its source")
+        if loop_scope and not any(entry.get("region_id") == region_id and entry["id"] == template
+                                  and entry["status"] == "use" for item in functions if item["id"] == function
+                                  for entry in item["resources"]["templates"]):
+            raise WorkspaceError("Instantiate the template reviewed for these complete loop blocks")
     elif mode == "instantiate":
         raise WorkspaceError("A whole-function instantiation cannot replace a regional SVE candidate")
     if mode == "candidate" and (generation.get("source_function") != function or generation.get("region") != region_id):
@@ -140,7 +179,10 @@ def check_plan(spec, functions, generation, observations):
                    if item["status"] == "use" and item.get("region_id") == region_id}
         if template and template not in applied:
             raise WorkspaceError("Adopt the sealed regional template in its own source range")
-    return {key: region[key] for key in ("function_id", "region_id", "template_id", "entry") if key in region}
+    identity = {key: region[key] for key in ("function_id", "region_id", "template_id", "entry") if key in region}
+    if loop_scope:
+        identity.update(scope=scheduled["scope"], isa=scheduled["isa"])
+    return identity
 
 
 def integration_for(region, entries):
@@ -162,11 +204,77 @@ def matches_region(job, saved):
     region = saved["regional_sve"]
     return (job["task_id"] == saved["task_id"] and job["function_id"] == region["function_id"]
             and job["region_id"] == region["region_id"]
-            and (job["template_id"] == region.get("template_id") or job["scope"] != "whole_function"
+            and (job["template_id"] == region.get("template_id") or job["scope"] not in ("whole_function", "complete_loop")
                  and region.get("template_id") is None and saved["generation"]["mode"] == "compose"))
 
 
-def stage4_integration(workspace, active, plan, execution):
+def loop_comparison(workspace, job, jobs, archive_ref, archive, saved, entry, *, execute, retry):
+    """Bind a measured public comparison to this outer attempt, its inner work and result tree."""
+    from plan9_loop_compare import load, run_prepared, validate
+    from plan9_resources import verify_loop_generation
+    from plan9_sve_execution import read_attempt
+
+    attempt = read_attempt(workspace, job["attempt"])
+    verify_loop_generation(workspace, attempt, archive, saved)
+    loop = read_json(verify_ref(workspace, attempt["job"]))["region"]
+    children = {child["region_id"]: child for child in loop["children"]}
+    folder = verify_ref(workspace, archive_ref).parent / "loop-comparisons" / job["attempt"]["sha256"]
+    spec_path = folder / "spec.json"
+    archived_inputs = {item["sha256"] for item in saved["inputs"]}
+    prepared = ref(workspace, spec_path) if spec_path.is_file() else None
+
+    def binding(spec):
+        local = set(spec["local_region_ids"])
+        if (bool(local) != bool(children) or not local <= children.keys()
+                or spec["test"] not in entry["differential_tests"]):
+            raise WorkspaceError("Use the archived differential and a scheduled local alternative for this loop")
+        inputs = [spec["input"], *(overlay["source"] for overlay in spec.get("overlays", []))]
+        if any(item["sha256"] not in archived_inputs for item in inputs):
+            raise WorkspaceError("Freeze the loop comparison workload and differential overlays in the resource plan")
+        local_lines = {line for child in local for line in children[child]["source_lines"]}
+        effects = {f"{item['block']}:{item['line']}:{item['kind']}" for item in loop["effects"]
+                   if item["line"] not in local_lines}
+        local_jobs = [item for item in jobs if item["function_id"] == job["function_id"]
+                      and item["region_id"] in local and item["status"] == "generated"]
+        if {item["region_id"] for item in local_jobs} != local:
+            raise WorkspaceError("Generate the measured local alternatives for the current parent")
+        sve = []
+        if any(item.get("isa", "sve") == "sve" for item in local_jobs):
+            sve.append("local")
+        if loop.get("isa", "scalar") == "sve":
+            sve.append("whole")
+        expected = {"function_id": job["function_id"], "region_id": job["region_id"],
+                    "result_tree": archive["result_tree"], "entry": saved["regional_sve"]["entry"]}
+        if (any(spec[key] != value for key, value in expected.items()) or spec.get("attempt") != job["attempt"]
+                or spec.get("archive") != archive_ref or not set(spec["effects"]) <= effects
+                or not set(sve) <= set(spec.get("require_sve", []))):
+            raise WorkspaceError("Bind the comparison to this generated outer implementation and its exclusive effects")
+        return dict(**expected, child_ids=local, effect_ids=effects, require_sve=sve, goarch="arm64",
+                    attempt=job["attempt"], go_sha256=saved["toolchain"]["binary_sha256"], archive_ref=archive_ref)
+
+    def measured(receipt_ref):
+        spec_ref = read_json(verify_ref(workspace, receipt_ref))["spec"]
+        if prepared and spec_ref["sha256"] != prepared["sha256"]:
+            raise WorkspaceError("The workload or comparison specification changed")
+        validate(workspace, receipt_ref, **binding(load(workspace, spec_ref)))
+        return receipt_ref
+
+    errors = []
+    for path in sorted(folder.glob("*/receipt.json")):
+        try:
+            return measured(ref(workspace, path))
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            errors.append(str(exc))
+    if prepared and execute:
+        binding(load(workspace, prepared))
+        result = run_prepared(workspace, folder, spec_path, saved["toolchain"]["path"], retry=retry)
+        return measured(result["receipt"])
+    if errors:
+        raise WorkspaceError("; ".join(errors))
+    raise WorkspaceError(f"Prepare {workspace.relative(spec_path)} and resume the active Stage 4 check")
+
+
+def stage4_integration(workspace, active, plan, execution, *, run_comparisons=False, retry=False):
     """Match each executed opportunity to a replayable, differentially exercised project entry."""
     from plan9_patch_gate import candidate_patch
     from plan9_resources import verify_archive
@@ -188,7 +296,7 @@ def stage4_integration(workspace, active, plan, execution):
             region = saved.get("regional_sve")
             if not region or saved.get("task_plan") not in lineage:
                 continue
-            matches = [row for row in rows if matches_region(row, saved)
+            matches = [row for row in rows if row["generation"] == "generated" and matches_region(row, saved)
                        and contexts[row["inspection"]["sha256"]] == generation_context(saved)]
             if not matches:
                 continue
@@ -219,6 +327,14 @@ def stage4_integration(workspace, active, plan, execution):
                         row.update(next_action="repair_regional_archive", archive=ref(workspace, replay), error=str(exc))
                 continue
             for row in matches:
+                if row["scope"] == "complete_loop":
+                    try:
+                        row["comparison"] = loop_comparison(workspace, row, execution["jobs"], reference, archive,
+                                                            saved, entry, execute=run_comparisons, retry=retry)
+                    except (KeyError, OSError, TypeError, ValueError) as exc:
+                        if row["status"] == "pending":
+                            row.update(next_action="run_loop_comparison", archive=reference, error=str(exc))
+                        continue
                 row.pop("error", None)
                 row.pop("next_action", None)
                 row.update(status="integrated", archive=reference, first_entry_receipt=passed)
@@ -333,14 +449,14 @@ def delivery_review(workspace, selection, active, plan, lineage, scope, candidat
         for region_id, template in list(required):
             alternate = decisions.get((region_id, None), {})
             if (template and (region_id, template) not in decisions and "candidate_id" in alternate
-                    and found.get((region_id, template), {}).get("scope") != "whole_function"):
+                    and found.get((region_id, template), {}).get("scope") not in {"whole_function", "complete_loop"}):
                 required.discard((region_id, template))
         if not decisions and not required and not pending:
             require_reason(review)
             report.append({"function_id": function, "status": "reviewed", "reason": review["reason"],
                            "inspection": review["inspection"]})
         for key in sorted(set(required) | set(decisions), key=lambda item: (item[0], item[1] or "")):
-            identity = {"function_id": function, "region_id": key[0], "isa": "sve",
+            identity = {"function_id": function, "region_id": key[0], "isa": found.get(key, {}).get("isa", "sve"),
                         "inspection": review["inspection"], "template_id": key[1]}
             item = decisions.get(key)
             if item is None:

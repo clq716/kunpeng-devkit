@@ -650,14 +650,17 @@ def checked_same_entry(workspace, summary, evidence, *, binary=None, result_tree
             **({"comparison": comparison} if comparison else {})}
 
 
-def check_regional_dispatch(checked, tests=None, differential_tests=()):
+def check_regional_dispatch(checked, tests=None, differential_tests=(), *, isa="sve"):
     workloads = checked["workloads"]
     observed = {name for item in workloads for name in item["tests"].values()}
     if tests is not None and not observed <= set(tests):
         raise WorkspaceError("Regional performance used an unfrozen activation test")
     if set(differential_tests) - set(checked.get("differential_tests", [])):
         raise WorkspaceError("Execute the archived regional differential tests in both comparison modes")
-    if not any(item["routes"]["candidate"] == "sve" and item["routes"]["baseline"] != "sve"
+    if isa == "scalar":
+        if not any(item["routes"]["candidate"] == "scalar" for item in workloads):
+            raise WorkspaceError("The workload did not exercise the scalar candidate")
+    elif not any(item["routes"]["candidate"] == "sve" and item["routes"]["baseline"] != "sve"
                and item["vector_work"]["candidate"] > 0 for item in workloads):
         raise WorkspaceError("Regional performance must show the actual SVE path against a non-SVE control")
 
@@ -778,7 +781,7 @@ def validate_regional_measurement(workspace, evidence_ref, archive, entry):
         raise WorkspaceError("Regional performance did not use frozen candidate inputs")
     integration = entry.get("integration")
     check_regional_dispatch(checked, integration["dispatch_tests"] if integration is not None else None,
-                            archive.get("differential_tests", []))
+                            archive.get("differential_tests", []), isa=entry.get("isa", "sve"))
     return {**performance_summary(summary, evidence), "same_entry": checked}
 
 
@@ -888,7 +891,7 @@ def driver_summary(ws, required, details, result, directory, result_tree=None, g
             raise WorkspaceError("Same-entry comparison spec and inputs must be part of the verification inputs")
         if regional is not None:
             check_regional_dispatch(checked["same_entry"], regional["dispatch_tests"],
-                                    regional.get("differential_tests", []))
+                                    regional.get("differential_tests", []), isa=regional.get("isa", "sve"))
     if "benchmark_origin" in summary:
         origin = summary["benchmark_origin"]
         old = bench_reuse.original(ws, origin, required, details, result, result_tree, go_sha256)

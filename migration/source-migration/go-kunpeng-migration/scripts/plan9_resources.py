@@ -364,6 +364,40 @@ def whole_template_reviews(current):
     return reviews if isinstance(reviews, dict) else {}
 
 
+def inspect_loop_templates(loops, current, catalog, features, go_version):
+    """Search by loop behavior; require a separate boundary/state review to instantiate."""
+    from plan9_templates import compatible
+
+    reviews = {region["id"]: region for region in (current or {}).get("regions", [])}
+    filters = SimpleNamespace(feature=features, go_version=go_version, kind="kernel")
+    available = [asset for asset in catalog["templates"] if compatible(asset, filters)]
+    for loop in loops:
+        review = reviews.get(loop["region_id"], {})
+        terms = [effect["kind"] for effect in loop["effects"]]
+        terms.extend(child["region_id"].partition(":")[0] for child in loop["children"])
+        terms.extend(str(fact.get("value", "")) for fact in review.get("semantic_facts", {}).values()
+                     if isinstance(fact, dict))
+        # Drop CFG identifiers. Source symbol names and prose do not constrain a semantic search.
+        tokens = set(re.findall(r"[a-z]{3,}", " ".join(terms).lower())) - {"loop", "block", "local", "complete"}
+        hits, matched = [], []
+        for asset in available:
+            text = " ".join([asset["id"], asset["semantic"], *asset["keywords"]]).lower()
+            words = sorted(tokens.intersection(re.findall(r"[a-z]{3,}", text)))
+            verdict = review.get("templates", {}).get(asset["id"], {})
+            if not words and not verdict:
+                continue
+            hits.append({"id": asset["id"], "terms": words, "signature": asset["signature"]})
+            if verdict.get("status") == "matched":
+                proof = template_review(review, asset["id"], ("signature", "boundary", "effects"))
+                if (set(review.get("blocks", [])) != set(loop["blocks"]) or
+                        set(review.get("source_lines", loop["source_lines"])) != set(loop["source_lines"])):
+                    raise WorkspaceError("A complete loop template review must cover every parent block and instruction")
+                matched.append({**asset, "contract_review": proof})
+        yield {**loop, "requires_sve": bool(review.get("sve")),
+               "template_search": sorted(hits, key=lambda h: (-len(h["terms"]), h["id"])),
+               "matched_templates": matched}
+
+
 def semantic_sve_regions(current, match, observed):
     """Register confirmed whole kernels and local directions, including template-free regions."""
     from plan9_tasks import declared_source_region
@@ -391,8 +425,11 @@ def semantic_sve_regions(current, match, observed):
         found.append({**item, "template_id": template_id, "scope": "whole_function", "contract_status": status,
                       "semantics": observed.get("semantics"), "generation_route": "instantiate",
                       "next_action": "instantiate" if status == "matched" else "review_template_contract"})
+    loop_ids = {loop["region_id"] for loop in observed.get("loop_candidates", [])}
     for region in (current or {}).get("regions", []):
         region_id = region["id"]
+        if region_id in loop_ids:
+            continue  # Already has its own independent generation route.
         variants = [(family, variant) for family in matches.get(region_id, {}).get("families", [])
                     for variant in family["variants"] if variant["isa"] == "sve"]
         if "sve" not in region and not variants:
@@ -560,6 +597,9 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
         "match": region_match(workspace, current, graph, scope, block_catalog, features,
                               go_version, previous if same_features else None),
     }
+    if source.get("loop_candidates"):
+        result["loop_candidates"] = list(inspect_loop_templates(
+            source["loop_candidates"], current, index, features, go_version))
     result["sve_regions"] = semantic_sve_regions(current, result["match"], result)
     return result, old == context, same_source and bool(facts)
 
@@ -681,7 +721,7 @@ def catalog_identity():
         "source-migration-scan/scripts/query_plan9_mapping.py",
         "scripts/plan9_resources.py", "scripts/plan9_templates.py", "scripts/plan9_blocks.py",
         "scripts/plan9_sve_syntax.py",
-        "scripts/plan9_block_facts.py", "scripts/plan9_region_scope.py",
+        "scripts/plan9_block_facts.py", "scripts/plan9_region_scope.py", "scripts/plan9_loop_scopes.py",
         "scripts/plan9_region_discovery.py", "scripts/plan9_region_match.py",
         "scripts/plan9_region_analysis.py", "scripts/plan9_prefix_proof.py", "scripts/plan9_lookup_proof.py",
         "scripts/plan9_migration_handoff.py",
@@ -906,10 +946,18 @@ def verify_dispositions(observation, function, semantics=None):
                 raise WorkspaceError("The whole function is the highest resource matching layer")
             require_reason(entry)
             selected = entry.get("id")
-            if status in {"use", "reference"} and selected not in matches:
+            scoped_template = None
+            if category == "templates" and entry.get("region_id"):
+                loop = next((loop for loop in observation.get("loop_candidates", [])
+                             if loop["region_id"] == entry["region_id"]), None)
+                scoped_template = next((asset for asset in (loop or {}).get("matched_templates", [])
+                                        if asset["id"] == selected), None)
+                if not scoped_template:
+                    raise WorkspaceError("Bind the template to its reviewed complete loop")
+            if status in {"use", "reference"} and selected not in matches and not scoped_template:
                 raise WorkspaceError(f"{category}: resource has no matching inspection evidence: {selected}")
             if category == "templates" and status in {"use", "reference"}:
-                template = next(item for item in observation["templates"]["candidates"] if item["id"] == selected)
+                template = scoped_template or next(item for item in observation["templates"]["candidates"] if item["id"] == selected)
                 entry["kind"] = template["kind"]
             positions = entry.get("source_lines", [])
             if (not isinstance(positions, list) or any(type(n) is not int or n not in lines for n in positions)
@@ -933,12 +981,17 @@ def verify_dispositions(observation, function, semantics=None):
                 if category == "templates":
                     if entry["kind"] != "kernel":
                         raise WorkspaceError("Structure examples are references for the surrounding implementation")
-                    evidence = template_review((semantics or {}).get("contract"), selected,
-                                               ("signature", "boundary", "effects"))
+                    if scoped_template:
+                        if set(positions) != set(loop["source_lines"]):
+                            raise WorkspaceError("Locate all source lines owned by the complete loop template")
+                        evidence = scoped_template["contract_review"]
+                    else:
+                        evidence = template_review((semantics or {}).get("contract"), selected,
+                                                   ("signature", "boundary", "effects"))
                     entry["contract_review"] = {"semantics": observation["semantics"], **evidence}
                 if category == "blocks":
                     entry["contract_review"] = verify_block_contract(observation, reviewed, regions, entry, positions)
-                claimed = lines if category == "templates" else set(positions)
+                claimed = lines if category == "templates" and not scoped_template else set(positions)
                 if claimed & covered:
                     raise WorkspaceError("Executable resource applications overlap at the same source instruction")
                 covered.update(claimed)
@@ -1181,7 +1234,7 @@ def check_generation(path, mode, args, requested):
     if "regional_sve" in plan:
         from plan9_templates import assembler_context
 
-        if "sve" not in (getattr(args, "feature", None) or []):
+        if plan["regional_sve"].get("isa", "sve") == "sve" and "sve" not in (getattr(args, "feature", None) or []):
             raise WorkspaceError("Specify the verified target SVE capability for regional generation")
         context, _, _, _ = assembler_context(args)
         fields = ("build_cwd", "asmflags", "goexperiment", "goarm64")
@@ -1332,7 +1385,11 @@ def verify_used_resources(workspace, plan, plan_ref, use, result, manifest, *, v
     if not changes <= set(plan["write_paths"]):
         raise WorkspaceError("Candidate writes outside the scheduled task: " + ", ".join(sorted(changes - set(plan["write_paths"]))))
     generation = plan["generation"]
-    if "regional_sve" in plan and verify_current_rules:
+    if "regional_sve" in plan and verify_current_rules and plan["regional_sve"].get("isa") == "scalar":
+        if (not manifest or manifest.get("encoding") or manifest.get("go") != plan["toolchain"]
+                or manifest.get("validation", {}).get("assembly") != "passed"):
+            raise WorkspaceError("The scalar loop candidate needs assembly evidence from the inspected toolchain")
+    elif "regional_sve" in plan and verify_current_rules:
         encoding = (manifest or {}).get("encoding") or {}
         probe = encoding.get("probe") or {}
         expected = {"word": "unsupported", "native": "supported"}.get(encoding.get("mode"))
@@ -1446,6 +1503,25 @@ def verify_used_resources(workspace, plan, plan_ref, use, result, manifest, *, v
         raise WorkspaceError("Some model gaps have no actual disposition")
 
     verify_implementation_evidence(workspace, plan, use, result)
+
+
+def verify_loop_generation(workspace, attempt, archive, plan):
+    """The measured entry must execute the loop built from the scheduled model/template output."""
+    from plan9_first_entry import assembly_body, named_assembly_body
+
+    provisional = read_json(verify_ref(workspace, attempt["manifest"]))
+    formal = read_json(verify_ref(workspace, archive["generator"]["manifest"]))
+    source_identity = "template_sha256" if archive["mode"] == "instantiate" else "composition_sha256"
+    if not formal.get(source_identity) or formal[source_identity] != provisional.get(source_identity):
+        raise WorkspaceError("Replay the generated complete-loop recipe from this scheduled attempt")
+    target = plan["first_entry"]["implementation"]
+    artifacts = [record for name, record in archive["generator"]["outputs"].items() if name.endswith("_arm64.s")]
+    if len(artifacts) != 1:
+        raise WorkspaceError("Identify the generated ARM64 assembly for the measured complete loop")
+    code = verify_ref(workspace, artifacts[0]).read_text()
+    expected = named_assembly_body(code, "·" + plan["generation"]["function"])
+    if assembly_body(workspace, archive["result_tree"], target) != expected:
+        raise WorkspaceError("The integrated complete-loop kernel differs from the generated assembly")
 
 
 def verify_implementation_evidence(workspace, plan, use, result):

@@ -302,12 +302,19 @@ def scalar_prefix(graph, blocks, role, result):
         return result
     guard = scalar_bound(graph, blocks, advance, suffix, scan["id"], exit_block["id"], cursor, set(updates) | loaded)
     exit_code = exit_block["instructions"]
-    if not guard or len(exit_code) != 2 or exit_code[0]["op"] != "MOVQ" or exit_code[1]["op"] != "RET":
+    if not guard or not exit_code:
         result["unresolved"].append(issue("scalar-exit-not-proved", "No shared, unadjusted cursor exit for mismatch and a reached bound."))
         return result
     args = operands(exit_code[0])
-    output = operand(args[1]) if len(args) == 2 and args[0] == cursor else {}
-    if output.get("kind") != "mem" or output["address"]["base"] != "FP":
+    source, output = map(operand, args) if len(args) == 2 else ({}, {})
+    returns_cursor = (len(exit_code) == 2 and exit_code[0]["op"] == "MOVQ" and exit_code[1]["op"] == "RET"
+                      and len(args) == 2 and args[0] == cursor and output.get("address", {}).get("base") == "FP")
+    parents = {loop["parent"] for loop in graph["loop_hints"] if loop.get("parent")
+               and scan["id"] in loop["blocks"] and exit_block["id"] not in loop["blocks"]}
+    nested = any(loop["id"] in parents and exit_block["id"] in loop["blocks"] for loop in graph["loop_hints"])
+    commits_cursor = (nested and exit_code[0]["op"] in {"MOVQ", "MOVL", "MOVW", "MOVB"}
+                      and source.get("name") == cursor and output.get("kind") == "mem")
+    if not (returns_cursor or commits_cursor):
         result["unresolved"].append(issue("scalar-exit-not-proved", "The common exit does not preserve the byte cursor."))
         return result
     comparison = f"{scan['id']}:{items[0]['line']}-{items[-1]['line']}"
@@ -322,7 +329,9 @@ def scalar_prefix(graph, blocks, role, result):
         "chunk_bytes": (1, f"{comparison} compares exactly one byte."),
     }
     locations = [loc(scan, ins) for ins in items] + [loc(advance, ins) for ins in updates.values()]
-    locations.extend([guard["check"], guard["branch"], loc(exit_block, exit_code[0])])
+    locations.extend([guard["check"], guard["branch"]])
+    if returns_cursor:
+        locations.append(loc(exit_block, exit_code[0]))
     result.update(
         proved_scope="chunk",
         semantic_facts={key: {"value": value, "evidence": evidence} for key, (value, evidence) in facts.items()},
@@ -331,7 +340,8 @@ def scalar_prefix(graph, blocks, role, result):
         loop_guard=guard,
         host_blockers=[
             issue("caller-readable-span", "Prove the entry guard, both readable ranges, and no cursor arithmetic wrap."),
-            issue("host-binding", "Prove the Go result slot, initial counter and pointer bindings, and preserve zero-iteration, exit, and live state."),
+            issue("host-binding", f"Bind the initial counter and pointers; return the cursor to {exit_block['id']}, "
+                  "preserving zero iterations, the original consumer/store and live state."),
         ],
     )
     return result

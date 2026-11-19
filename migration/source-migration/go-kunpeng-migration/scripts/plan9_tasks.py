@@ -16,6 +16,7 @@ import tempfile
 from plan9_region_scope import (
     direct_symbol_index, function_scope, incomplete_namespaces, resolve_symbol, strongly_connected_components,
 )
+from plan9_loop_scopes import loop_candidates
 from plan9_text_scope import build_proof, private_text_proof
 from plan9_scan import load_routes, source_kind, validate_scan as validate_routed_scan
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
@@ -108,7 +109,7 @@ def source_record(project, item, digests, *, expected=None):
     return {"id": item["id"], "file": file, "symbol": symbol, "goarch": arch, "source_sha256": digest}
 
 
-def cfg_hints(project, cfg):
+def cfg_hints(project, cfg, scopes=None):
     if cfg.get("status") not in {"complete", "partial"}:
         raise WorkspaceError("Expected a complete or partial Stage 2 CFG")
     all_functions = index(cfg.get("functions") or [], "CFG function")
@@ -127,6 +128,8 @@ def cfg_hints(project, cfg):
             raise WorkspaceError(f"CFG has no source digest for {item['file']}")
         record = source_record(project, {**item, "symbol": item["name"]}, digests, expected=expected[item["file"]])
         scope = function_scope(item, diagnostics[item["file"]])
+        if scopes is not None:
+            scopes[key] = scope
         record["blocks"] = len(scope["blocks"])
         record["instructions"] = sum(len(block["instructions"]) for block in scope["blocks"])
         for field in ("loop_hints", "cycle_components"):
@@ -247,6 +250,40 @@ def source_sve_regions(items, function, source_text):
             for item in index(items, "SVE source region", "region_id").values()]
 
 
+def host_contracts(items, read_source, *, freeze):
+    result = []
+    for loop_id, row in index(items, "reviewed loop", "loop_id").items():
+        contract = {"loop_id": loop_id, "evidence": require_text(row.get("evidence"), "loop contract evidence")}
+        for field in ("caller", "continuation"):
+            location = row.get(field)
+            if not isinstance(location, dict):
+                raise WorkspaceError(f"Identify the Go {field} of {loop_id}")
+            file, line = relative_file(location.get("file")), location.get("line")
+            if not file.endswith(".go") or type(line) is not int:
+                raise WorkspaceError(f"Identify the Go {field} source line of {loop_id}")
+            data = read_source(file).replace(b"\r\n", b"\n")
+            lines = data.decode().splitlines()
+            if not 1 <= line <= len(lines) or not lines[line - 1].strip():
+                raise WorkspaceError(f"Missing {field} source at {file}:{line}")
+            signed = {"file": file, "line": line, "source": lines[line - 1].strip(),
+                      "sha256": hashlib.sha256(data).hexdigest()}
+            if (not freeze and location != signed) or (freeze and any(
+                    key in location and location[key] != value for key, value in signed.items())):
+                raise WorkspaceError(f"Stale {field} source at {file}:{line}")
+            contract[field] = signed
+        contract["effects"] = entries(row.get("effects"), "loop source effect")
+        if not contract["effects"]:
+            raise WorkspaceError(f"Identify the additional observable work of loop {loop_id}")
+        children = index(row.get("children", []), "reviewed local candidate", "region_id")
+        for child in children.values():
+            lines = child.get("source_lines")
+            if not isinstance(lines, list) or not lines or any(type(line) is not int for line in lines):
+                raise WorkspaceError("Locate a reviewed local candidate by CFG source lines")
+        contract["children"] = list(children.values())
+        result.append(contract)
+    return result
+
+
 def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
     root = Path(work_dir).resolve(strict=True)
     project = Path(project_root).resolve(strict=True)
@@ -255,11 +292,12 @@ def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
     hints = read_json(within(root, hints_path))
     context = build_context(hints.get("build_context"))
     cfg_ref, cfg_status, cfg_diagnostics = None, "unavailable", []
+    scopes = {}
     if cfg_path:
         path = within(root, cfg_path)
         checksum = sha256_file(path)
         cfg = read_json(path)
-        functions, dependencies = cfg_hints(project, cfg)
+        functions, dependencies = cfg_hints(project, cfg, scopes)
         if sha256_file(path) != checksum:
             raise WorkspaceError("CFG changed while preparing the handoff")
         cfg_ref = {"path": path.relative_to(root).as_posix(), "sha256": checksum}
@@ -283,6 +321,20 @@ def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
         function = known[name]
         source = within(project, function["file"]).read_text(encoding="utf-8")
         function["sve_regions"] = source_sve_regions(items, function, source)
+    nominations = defaultdict(list)
+    for row in entries(hints.get("loop_contracts", []), "reviewed loop contract"):
+        name = require_text(row.get("function_id"), "reviewed loop source function")
+        if name not in scopes:
+            raise WorkspaceError(f"Bind the nominated loop to a source CFG function: {name}")
+        nominations[name].append(row)
+    for name, scope in scopes.items():
+        source = known[name]
+        if nominations[name]:
+            source["loop_contracts"] = host_contracts(
+                nominations[name], lambda file: within(project, file).read_bytes(), freeze=True)
+        candidates = loop_candidates(cfg, scope, source.get("sve_regions", []), source.get("loop_contracts", []))
+        if candidates:
+            known[name]["loop_candidates"] = candidates
     source_routes = hints.get("source_routes")
     if source_routes is not None:
         routes, _ = load_routes(root, source_routes)
@@ -303,7 +355,8 @@ def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
         if not members or set(members) - known.keys():
             raise WorkspaceError(f"Unknown or empty suggested group: {item['id']}")
         require_text(item.get("reason"), "reason for suggested grouping")
-    result = {"schema_version": 1, "cfg": cfg_ref, "cfg_status": cfg_status, "cfg_diagnostics": cfg_diagnostics,
+    result = {"schema_version": 1, "loop_candidate_version": 1, "cfg": cfg_ref, "cfg_status": cfg_status,
+              "cfg_diagnostics": cfg_diagnostics,
               "cfg_gap": hints.get("cfg_gap"), "build_context": context, "functions": functions,
               "groups": list(groups.values()), "dependencies": dependencies,
               **call_metadata(known, dependency_index)}
@@ -340,6 +393,9 @@ def load_functions(workspace, handoff, base):
         checked[key] = {**item, "base_sha256": baseline_digest}
         if item.get("sve_regions"):
             checked[key]["sve_regions"] = source_sve_regions(item["sve_regions"], item, source)
+        if item.get("loop_contracts"):
+            host_contracts(item["loop_contracts"], lambda name: workspace.git_bytes("cat-file", "blob", f"{base}:{name}"),
+                           freeze=False)
     return checked
 
 
@@ -412,6 +468,9 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     if "first_entry_version" in spec and (type(spec["first_entry_version"]) is not int
                                           or spec["first_entry_version"] != 1):
         raise WorkspaceError("Expected first-entry version 1")
+    if "loop_candidate_version" in spec and (schema != 2 or type(spec["loop_candidate_version"]) is not int
+                                             or spec["loop_candidate_version"] != 1):
+        raise WorkspaceError("Expected loop candidate version 1 for a routed task plan")
     if "regional_review_version" in spec and (schema != 2 or type(spec["regional_review_version"]) is not int
                                              or spec["regional_review_version"] != 1):
         raise WorkspaceError("Expected regional review version 1 for a routed task plan")
@@ -476,6 +535,11 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     if automatic_scope:
         if handoff.get("cfg"):
             cfg = read_json(check_artifact(workspace, handoff["cfg"]))
+            diagnostics = defaultdict(list)
+            for row in cfg.get("diagnostics", []):
+                diagnostics[row.get("file")].append(row)
+            verify_loops = spec.get("loop_candidate_version") and (
+                not allow_legacy or handoff.get("loop_candidate_version") != 1)
             for source in cfg["functions"]:
                 if PurePosixPath(source["file"]).is_absolute():
                     continue  # External packages follow their dependency route.
@@ -483,6 +547,13 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
                 if not item or (item["file"], item["symbol"], item["goarch"]) != (
                         source["file"], source["name"], source["goarch"]):
                     raise WorkspaceError(f"Restore the Stage 2 CFG TEXT to the handoff: {source['id']}")
+                if verify_loops:
+                    scope = function_scope(source, diagnostics[source["file"]])
+                    computed = loop_candidates(cfg, scope, item.get("sve_regions", []), item.get("loop_contracts", []))
+                    if handoff.get("loop_candidate_version") == 1 and item.get("loop_candidates", []) != computed:
+                        raise WorkspaceError(f"Restore the complete Stage 2 loop inventory for {source['id']}")
+                    if computed:
+                        item["loop_candidates"] = computed
         reachability = handoff.get("unreachable_texts", [])
         if reachability and (context["goos"] != static_context["goos"]
                              or set(context["goarches"]) != set(static_context["goarches"])
@@ -590,6 +661,7 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     inputs = {key: spec[key] for key in ("schema_version", "base_commit", "handoff", "scan", "build_context", "tasks")}
     inputs.update({key: spec[key] for key in ("revision", "parent_plan", "full_assembly",
                                              "regional_review_version", "sve_execution_version", "first_entry_version",
+                                             "loop_candidate_version",
                                              "text_scope_policy", "performance_scope", "baseline") if key in spec})
     inputs.update({"excluded": list(exclusions.values()), "dependency_reviews": list(reviews.values()),
                    "scope_review": spec.get("scope_review")})
@@ -673,6 +745,16 @@ def check_sve_revision(previous, current, workspace=None):
     previous_scope = {source["id"] for source in previous["functions"]} if workspace else before
     if discoveries(previous, previous_scope) - discoveries(current, after):
         raise WorkspaceError("Retain detected SVE regions across task plan revisions")
+    if previous.get("loop_candidate_version"):
+        def loop_inventory(plan, selected):
+            return {(source["id"], parent["region_id"], region["region_id"], line)
+                    for source in plan["functions"] if source["id"] in selected
+                    for parent in source.get("loop_candidates", []) for region in [parent, *parent["children"]]
+                    for line in region["source_lines"]}
+
+        if (not current.get("loop_candidate_version") or
+                loop_inventory(previous, before) - loop_inventory(current, after)):
+            raise WorkspaceError("Retain complete-loop and local candidates across task plan revisions")
     removed = previous_scope - after
     if workspace and removed:
         from plan9_resources import declared_sve_regions
@@ -723,6 +805,9 @@ def require_sve_execution_plan(plan):
     if not plan or plan.get("sve_execution_version") != 1:
         raise WorkspaceError("Activate an updated Stage 4 task plan with the current plan as parent_plan before "
                              "continuing a managed migration. Use check --plan for read-only historical validation.")
+    if not plan.get("loop_candidate_version") and any(source.get("loop_hints") or source.get("cycle_components")
+                                                     for source in plan.get("functions", [])):
+        raise WorkspaceError("Activate a revision of the task plan to inventory complete loops and local alternatives")
 
 
 def require_active_plan(workspace, reference):
@@ -730,6 +815,8 @@ def require_active_plan(workspace, reference):
     check_current_text_scope(plan)
     if reference != active:
         raise WorkspaceError("New generation must use the active task plan")
+    if plan.get("sve_execution_version"):
+        require_sve_execution_plan(plan)
 
 
 def _seal_active_plan(workspace, spec, output=None, *, require_performance=False):
@@ -747,7 +834,7 @@ def _seal_active_plan(workspace, spec, output=None, *, require_performance=False
         full_assembly = (previous or {}).get("full_assembly", False)
         data = {"full_assembly": full_assembly, **spec, "revision": revision, "parent_plan": active,
                 "regional_review_version": 1, "sve_execution_version": 1,
-                "first_entry_version": 1, "text_scope_policy": "all_reachable"}
+                "first_entry_version": 1, "loop_candidate_version": 1, "text_scope_policy": "all_reachable"}
         if retry:
             data.update(revision=previous["revision"], parent_plan=previous["parent_plan"])
             if ((output is None or workspace.relative(output) == active["path"])
@@ -824,6 +911,10 @@ def task_contract(workspace, plan, task_id):
             "dependencies": links,
         }
         contracts[key].update({field: tasks[key][field] for field in ("word_scope", "word_scopes") if field in tasks[key]})
+        if plan.get("loop_candidate_version"):
+            loops = {name: functions[name]["loop_candidates"] for name in members if functions[name].get("loop_candidates")}
+            if loops:
+                contracts[key]["loop_candidates"] = loops
         pending.extend(required)
     build = {key: value for key, value in plan["build_context"].items() if key != "evidence"}
     effective_features = planned_features(workspace, plan)
@@ -864,7 +955,7 @@ def main():
     plan.add_argument("--output", type=Path)
     options = check.add_mutually_exclusive_group()
     options.add_argument("--plan", type=Path, help="Read-only validation of an archived task plan")
-    options.add_argument("--retry-failed", action="store_true", help="Retry previously failed SVE generation jobs")
+    options.add_argument("--retry-failed", action="store_true", help="Retry failed generation and prepared complete-loop comparisons")
     args = parser.parse_args()
     try:
         exit_code = 0
@@ -890,7 +981,9 @@ def main():
                       "plan": reference, "batches": value["batches"]}
             if execution:
                 from plan9_regional import stage4_integration
-                stage_four = stage4_integration(workspace, reference, value, execution)
+                stage_four = stage4_integration(workspace, reference, value, execution,
+                                                 run_comparisons=args.command == "check",
+                                                 retry=getattr(args, "retry_failed", False))
                 result["sve_execution"] = execution
                 result["stage4_integration"] = stage_four
                 if args.command == "check":

@@ -211,9 +211,13 @@ def same_target(first, second):
 
 
 def assembly_body(ws, tree, target):
-    from plan9_resources import symbol_text
     text = ws.git_bytes("cat-file", "blob", f"{tree}:{target['file']}").decode("utf-8")
-    _, lines = symbol_text(text, target["symbol"])
+    return named_assembly_body(text, target["symbol"])
+
+
+def named_assembly_body(text, symbol):
+    from plan9_resources import symbol_text
+    _, lines = symbol_text(text, symbol)
     # Keep operands, local labels, ABI/frame, constants and preprocessing inside the body.
     # The entry name and source comments may differ between instances.
     body = [lines[0].partition("(SB)")[2], *lines[1:]]

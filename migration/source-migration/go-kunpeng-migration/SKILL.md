@@ -272,7 +272,7 @@ python3 -B "$SKILL_DIR/scripts/stage3_questions.py" \
 
 普通 Plan 9 在首次检索后合并自动发现和阶段 2、4 的源码、调用入口及人工线索。已发现的整函数和局部 SVE 路径按[向量候选对账](references/plan9-replay-and-delivery.md#向量候选对账)登记并执行[生成](references/kunpeng-920b-performance.md#发现-sve-路径后的执行要求)。阶段 2 已登记的函数必须排入任务。已证实匹配的整函数 SVE 模板逐项实例化，按对应入口做差分和同入口 A/B，并取得该候选实际处理向量数据的计数。可独立验证的局部候选先做，标量全量迁移和覆盖进度只决定排程。缺少模板时补写实际候选。生成产物和实际失败证据随最小用例交阶段 5。
 
-在已确认的普通 Plan 9 范围内，从本轮 CFG 和 Go 声明核对[实际入口与相关助手](references/plan9-semantics.md#核对-go-入口与融合范围)。发现热循环反复调用或跨 Go 与汇编传递状态时，评估把相关的读取、计算和状态更新合成一个[有界融合候选](references/plan9-optimization-review.md#设计有界融合候选)，按现有候选流程固定提交进度、Go 续跑和回退合同。
+在已确认的普通 Plan 9 范围内，从本轮 CFG 和 Go 声明核对[实际入口与相关助手](references/plan9-semantics.md#核对-go-入口与融合范围)。阶段 2 将有界热循环与内部代码块分别交接。阶段 4 为两者分别生成候选；完整循环模板未命中时，由模型结合宿主、内层资源和全部出口生成。按[完整循环的入口对照](references/plan9-optimization-review.md#完整循环的入口对照)核验原版、局部版和整循环版的提交进度、续跑状态及同入口耗时。
 
 涉及独立 C/C++ 或 Native 生成物时，扫描后按 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §2～§4 完成限域委托；仅涉及 Native 生成链时，遵循源头代码风格并保持原 JIT/SL 模式，仅通过 `asm2arm_tool` 生成 Native 产物，不分析生成代码具体逻辑。保留 NEON 路线；当前 CPU 支持 SVE 时添加工具的 SVE 参数，额外生成并接入 SVE 路线，将实际重新生成和集成证据写入既有 `fix_history.txt` / `source_changes.txt`。其余 CGO、手写 Plan9 及构建适配继续使用原流程。
 

@@ -19,7 +19,25 @@ from query_plan9_mapping import DEFAULT_CSV, load_records, lookup_result
 
 DEFAULT_BLOCKS = SKILL / "assets" / "plan9-arm64" / "blocks"
 SLOT = re.compile(r"^\s*// BLOCK: ([A-Za-z_][A-Za-z0-9_]*)\s*$")
-PARAMETER_TYPES = {"gpr", "vector", "predicate", "label", "uint", "offset"}
+REGISTER_BINDINGS = {"gpr": ["R" + str(i) for i in range(27) if i != 18],
+                     "vector": ["V" + str(i) for i in range(32)],
+                     "predicate": ["P" + str(i) for i in range(8)]}
+INTEGER_LIMITS = {"uint": (0, (1 << 31) - 1), "offset": (-(1 << 31), (1 << 31) - 1)}
+PARAMETER_TYPES = {*REGISTER_BINDINGS, *INTEGER_LIMITS, "label"}
+
+
+def binding_contract():
+    """The same binding vocabulary used by expand_block, for source-producing model jobs."""
+    return {"register_bindings": REGISTER_BINDINGS, "default_integer_limits": INTEGER_LIMITS,
+            "label": backend.IDENTIFIER.pattern,
+            "bindings": "Supply exactly the listed parameter names. Integer parameters use JSON integers within "
+                        "the template min/max (otherwise the defaults). Vector bindings use V names; the block "
+                        "expander renders the corresponding GNU z register in SVE instructions.",
+            "conditions_checked": "Map every condition key to its nonempty source/guard evidence.",
+            "distinct": "Use nonaliasing registers within each declared distinct group.",
+            "live_registers": "List actual registers whose values must survive this block. Outputs and clobbers "
+                              "must be disjoint from that set. W/X/R aliases and F/V/Z aliases count as one register.",
+            "live_flags": "Boolean; true only if the block must preserve live flags and declares flags=preserve."}
 
 
 def fail(message):
@@ -98,9 +116,9 @@ def load_catalog(root):
 
 def bind_value(name, spec, value):
     kind = spec["type"]
-    if kind in ("uint", "offset"):
-        minimum = spec.get("min", 0 if kind == "uint" else -(1 << 31))
-        maximum = spec.get("max", (1 << 31) - 1)
+    if kind in INTEGER_LIMITS:
+        lower, upper = INTEGER_LIMITS[kind]
+        minimum, maximum = spec.get("min", lower), spec.get("max", upper)
         if type(value) is not int or not minimum <= value <= maximum:
             fail(f"{name} must be an integer in [{minimum}, {maximum}]")
         return str(value)
@@ -110,13 +128,10 @@ def bind_value(name, spec, value):
         if not backend.IDENTIFIER.fullmatch(value):
             fail("Invalid label " + name)
         return value
-    pattern = {"gpr": r"R(\d+)", "vector": r"V(\d+)", "predicate": r"P(\d+)"}[kind]
-    match = re.fullmatch(pattern, value)
-    limit = {"gpr": 26, "vector": 31, "predicate": 7}[kind]
-    if not match or int(match[1]) > limit or (kind == "gpr" and int(match[1]) == 18):
-        fail("Invalid or reserved register for " + name)
-    if str(int(match[1])) != match[1]:
+    if re.fullmatch(r"[RVP]0\d+", value):
         fail("Register numbers must use canonical spelling")
+    if value not in REGISTER_BINDINGS[kind]:
+        fail("Invalid or reserved register for " + name + "; expected one of " + ", ".join(REGISTER_BINDINGS[kind]))
     return value
 
 
@@ -280,7 +295,8 @@ def compose(root, catalog, corpus, args):
         if backend.SVE_MARKER.fullmatch(line):
             features.add("sve")
     if not instances:
-        if "sve" not in features or "sve" not in (args.feature or []):
+        scalar_loop = recipe.get("model_scope") in ("complete_loop", "loop_block") and not features
+        if not scalar_loop and ("sve" not in features or "sve" not in (args.feature or [])):
             fail("A composition without blocks requires SVE source markers and --feature sve")
         if not args.go_version:
             fail("Specify the project --go-version for a composition without templates")

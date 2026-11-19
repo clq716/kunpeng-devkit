@@ -802,7 +802,7 @@ def instantiate(root, index, args):
         texts[role] = text
     source_hashes = {path: digest(asset_path(root, path).read_bytes()) for path in item["files"].values()}
     template_hash = digest(json_bytes({"entry": item, "files": source_hashes}))
-    assembly = assembler_context(args) if resource_plan or sve_markers(texts["asm"]) else None
+    assembly = assembler_context(args) if resource_plan or sve_markers(texts["asm"]) or getattr(args, "go", None) else None
     texts["asm"], encoding, authorization = encode_assembly(texts["asm"], item, args, template_hash, assembly)
     if assembly:
         final_assembly(texts["asm"], item, args, assembly, encoding)

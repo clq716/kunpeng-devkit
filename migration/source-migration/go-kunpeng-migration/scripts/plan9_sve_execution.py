@@ -1,6 +1,7 @@
 """Execute discovered SVE generation jobs outside the candidate checkout."""
 
 import fcntl
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -12,7 +13,7 @@ import sys
 import tempfile
 
 from plan9_regional import checked_inspection, opportunities
-from plan9_resources import catalog_identity, declared_sve_regions, workspace_word_constraint
+from plan9_resources import catalog_identity, declared_sve_regions, symbol_text, workspace_word_constraint
 from plan9_templates import Plan9Error
 from plan9_workspace import WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
 
@@ -21,6 +22,18 @@ SCRIPTS = Path(__file__).resolve().parent
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+@lru_cache(maxsize=8)
+def standalone_option(binary, modified):
+    """Use a private OpenCode server when this installed CLI advertises it."""
+    try:
+        help_text = subprocess.run([binary, "--help"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return ["--standalone"] if help_text.returncode == 0 and re.search(
+        rb"(?m)^\s*--standalone(?:\s|$)", help_text.stdout) else []
 
 
 def root_directory(ws, active):
@@ -47,7 +60,54 @@ def command(ws, directory, name, argv, steps, *, env=None, stdin=None, cwd=None)
     return stdout
 
 
-def model_recipe(ws, directory, observed, region, steps, symbol, package, parent_tree):
+def loop_model_context(ws, observed, region, parent_tree, source):
+    from plan9_blocks import DEFAULT_BLOCKS, binding_contract
+
+    lines = set(region["source_lines"])
+    start, body = symbol_text(source.decode(), observed["symbol"])
+    cfg = observed["scope"]["functions"][0]
+    child_ids = {child["region_id"] for child in region.get("children", [])}
+    candidates = {item["template_id"] for item in opportunities(observed)
+                  if item["region_id"] in child_ids and item.get("template_id")}
+    rules = [row for row in observed["executable_rules"] if set(row["source_lines"]) <= lines]
+    candidates.update(item["id"] for item in rules)
+    assets = read_json(DEFAULT_BLOCKS / "index.json")["templates"]
+    reusable = [{**item, "assembly": (DEFAULT_BLOCKS / item["file"]).read_text()} for item in assets
+                if item["id"] in candidates]
+    # Supply the actual Go declarations/callers, including the original dispatch
+    # conditions and guard/continuation logic in their enclosing functions.
+    pkg = Path(observed["file"]).parent
+    name = observed["symbol"].removesuffix("(SB)").lstrip("·")
+    token = re.compile(r"\b" + re.escape(name) + r"\b")
+    host = {}
+    listing = parent_tree if pkg == Path(".") else f"{parent_tree}:{pkg}"
+    for filename in ws.git("ls-tree", "--name-only", listing).splitlines():
+        if filename.endswith(".go") and not filename.endswith("_test.go"):
+            path = str(pkg / filename)
+            code = ws.git_bytes("cat-file", "blob", f"{parent_tree}:{path}").decode()
+            if token.search(code):
+                host[path] = code
+    host_locations = {}
+    for role in ("caller", "continuation"):
+        location = region.get("host_contract", {}).get(role)
+        if location:
+            path = location["file"]
+            if path not in host:
+                host[path] = ws.git_bytes("cat-file", "blob", f"{parent_tree}:{path}").decode()
+            live = host[path].replace("\r\n", "\n")
+            current = hashlib.sha256(live.encode()).hexdigest()
+            host_locations[role] = {"stage2": location, "current": {"tree": parent_tree, "file": path,
+                                    "sha256": current}, "unchanged": current == location["sha256"]}
+    return {"source_function": {"first_line": start, "lines": body}, "caller_sources": host,
+            "host_locations": host_locations,
+            "cfg": {"entry": cfg["entry"], "edges": cfg["edges"], "gaps": cfg["gaps"],
+                    "blocks": {block["id"]: [item["line"] for item in block["instructions"]]
+                               for block in cfg["blocks"]}},
+            "reusable_blocks": reusable, "block_binding_contract": binding_contract(), "executable_mappings": rules,
+            "target_features": observed["context"]["features"], "go_version": observed["context"]["go_version"]}
+
+
+def model_recipe(ws, directory, observed, region, steps, symbol, package, parent_tree, previous=None):
     # The child returns source text only. The parent owns every file and invokes
     # the locked assembler. An isolated cwd also avoids loading the migration skill recursively.
     evidence = region.get("evidence", [])
@@ -62,16 +122,52 @@ def model_recipe(ws, directory, observed, region, steps, symbol, package, parent
     source = ws.git_bytes("cat-file", "blob", f"{parent_tree}:{observed['file']}")
     if hashlib.sha256(source).hexdigest() != observed["source_sha256"]:
         raise WorkspaceError("Model source differs from the inspected Git blob")
-    if lines:
+    loop_scope = region.get("scope") in ("complete_loop", "loop_block")
+    if lines and not loop_scope:
         code = source.decode().splitlines()
         context["source_context"] = {n: code[n-1] for n in sorted({n for line in lines
                                      for n in range(max(1, line-5), min(len(code), line+5)+1)})}
-    prompt = """Produce the smallest callable bounded Go ARM64 assembly kernel for this specific source region.
+    vector = region.get("isa", "sve") == "sve"
+    if loop_scope:
+        context.pop("instructions")  # The complete pinned TEXT carries each instruction once.
+        context.update(loop_model_context(ws, observed, region, parent_tree, source))
+    if previous:
+        failure = read_attempt(ws, previous)
+        last = failure["commands"][-1]
+        correction = {"receipt": previous, "failed_command": last["name"], "exit_code": last["exit_code"],
+                      "error": failure["error"], "stderr": verify_ref(ws, last["stderr"]).read_text(errors="replace")[-4000:]}
+        if last["name"] == "generate":
+            correction["stdout"] = verify_ref(ws, last["stdout"]).read_text(errors="replace")[-4000:]
+            # Preserve the failed model's own slot bindings alongside the assembler/validator diagnosis.
+            model_step = next((step for step in failure["commands"] if step["name"] == "model"), None)
+            if model_step:
+                events = verify_ref(ws, model_step["stdout"]).read_text(errors="replace").splitlines()
+                parts = [json.loads(line) for line in events if line.startswith("{")]
+                previous_text = "".join((event.get("part") or event).get("text", "") for event in parts
+                                        if event.get("type") == "text")
+                correction["previous_model_output"] = previous_text[-16000:]
+        context["previous_attempt"] = correction
+    task = ("Implement this complete hot loop as one bounded callable ARM64 assembly routine. "
+            "Consume multiple work units, perform the parent's state and output commits in source order, "
+            "and return the exact consumed/written progress and continuation state on every exit. "
+            "An implementation of the child alone cannot satisfy this contract. "
+            if region.get("scope") == "complete_loop" else
+            "Produce the smallest callable bounded Go ARM64 assembly kernel for this specific source region. ")
+    if vector:
+        task += ("Use SVE lanes on the identified data. For each actual SVE instruction emit a separate "
+                 "// SVE: <GNU AArch64 instruction> line. Keep ordinary branches in Go Plan 9 syntax. ")
+    else:
+        task += "Use scalar ARM64 for this alternative. "
+    if loop_scope:
+        task += ("Reuse applicable supplied block and instruction recipes with // BLOCK: instanceName slots in asm "
+                 "and an optional blocks JSON array. Each instance requires id, template_id, bindings, "
+                 "conditions_checked, live_registers and live_flags. Preserve bounds and ordinary Go continuation. ")
+    if previous:
+        task += "Correct the failure shown in previous_attempt and return a complete corrected implementation. "
+    prompt = task + """
 Return exactly one JSON object with string fields "asm" and "go". No tools. No prose.
-asm is Go Plan 9 with #include "textflag.h", TEXT ·{{FUNCTION}}(SB), ABI0 and ordinary Plan 9 branches.
-Express each actual ARM SVE instruction on its own comment line: // SVE: <GNU AArch64 instruction>.
-Use reviewed predicated loop forms when possible, e.g. whilelo p0.b, x3, x2 and indexed ld1b/st1b.
-Use SVE lanes for the source work, honor bounds, tail and side effects. No raw WORD, external calls or directives.
+asm is Go Plan 9 with #include "textflag.h", TEXT ·{{FUNCTION}}(SB), NOSPLIT, $frame-args and ordinary branches.
+Use the Go ABI0 calling convention. Honor bounds, tail and side effects. No raw WORD or external calls.
 go is package {{PACKAGE}} and a matching bodyless Go declaration with named parameters/results.
 The caller will validate the host contract and dispatch before integration.
 """ + json.dumps(context, ensure_ascii=False)
@@ -94,7 +190,10 @@ The caller will validate the host contract and dispatch before integration.
             if settings.is_file():
                 env["OPENCODE_CONFIG"] = str(settings)
                 break
-    argv = [binary, "run", "--format", "json"]
+    executable = shutil.which(binary)
+    options = (standalone_option(executable, Path(executable).stat().st_mtime_ns)
+               if executable and Path(executable).name == "opencode" else [])
+    argv = [binary, *options, "run", "--format", "json"]
     if model := os.environ.get("PLAN9_SVE_MODEL"):
         argv += ["--model", model]
     argv += ["--file", str(prompt_path), "Return the two source strings requested in the attachment."]
@@ -112,13 +211,20 @@ The caller will validate the host contract and dispatch before integration.
     if not payload:
         raise WorkspaceError("OpenCode returned no candidate source; inspect the model log")
     draft = json.loads(payload)
-    if (not isinstance(draft, dict) or not all(isinstance(draft.get(k), str) for k in ("asm", "go"))
-            or not re.search(r"(?m)^\s*// SVE:\s*\S", draft["asm"])):
+    if not isinstance(draft, dict) or not all(isinstance(draft.get(k), str) and draft[k].strip() for k in ("asm", "go")):
+        raise WorkspaceError("Expected Go declaration and Plan 9 source from OpenCode")
+    blocks = draft.get("blocks", []) if loop_scope else []
+    allowed = {item["id"] for item in context.get("reusable_blocks", [])}
+    if not isinstance(blocks, list) or any(not isinstance(item, dict) or item.get("template_id") not in allowed
+                                           for item in blocks):
+        raise WorkspaceError("Loop recipe used a block outside the inspected resource inventory")
+    if vector and not blocks and not re.search(r"(?m)^\s*// SVE:\s*\S", draft["asm"]):
         raise WorkspaceError("Expected Go and Plan 9 source with actual SVE instruction markers")
     for suffix in ("asm", "go"):
         (directory / ("kernel." + suffix + ".in")).write_text(draft[suffix], encoding="utf-8")
     recipe = directory / "recipe.json"
-    write_json(recipe, {"schema_version": 1, "route": "plan9", "blocks": [],
+    write_json(recipe, {"schema_version": 1, "route": "plan9", "blocks": blocks,
+                        **({"model_scope": region["scope"]} if loop_scope else {}),
                         "asm_source": "kernel.asm.in", "go_source": "kernel.go.in"})
     return recipe
 
@@ -129,7 +235,9 @@ def verify_outputs(ws, record, directory):
         raise WorkspaceError("SVE generator manifest belongs to another attempt")
     manifest = read_json(manifest_path)
     refs = {Path(item["path"]).name: item for item in record["outputs"]}
-    if (not manifest.get("encoding") or manifest["encoding"].get("mode") not in ("native", "word")
+    isa = record.get("isa", "sve")
+    encoding = manifest.get("encoding") or {}
+    if ((encoding.get("mode") not in ("native", "word") if isa == "sve" else bool(encoding))
             or manifest.get("validation", {}).get("assembly") != "passed"
             or manifest.get("go") != record["toolchain"]
             or not any(name.endswith("_arm64.s") for name in refs)
@@ -159,7 +267,8 @@ def read_attempt(ws, reference):
         raise WorkspaceError("SVE capture requires a generator or a source-producing model command")
     for step in steps:
         argv = step.get("argv", [])
-        if (step["name"] == "model" and argv[1:4] != ["run", "--format", "json"]
+        prefix = 2 if argv[1:2] == ["--standalone"] else 1
+        if (step["name"] == "model" and argv[prefix:prefix + 3] != ["run", "--format", "json"]
                 or step["name"] == "generate" and (len(argv) < 4 or argv[2:4] not in (
                     [str(SCRIPTS / "plan9_blocks.py"), "compose"], [str(SCRIPTS / "plan9_blocks.py"), "candidate"],
                     [str(SCRIPTS / "plan9_templates.py"), "instantiate"]))):
@@ -247,7 +356,7 @@ def generate(ws, directory, inspection, observed, region, record):
         common.extend(["--feature", feature])
     for flag in inspection["toolchain"]["asmflags"]:
         common.append("--asmflag=" + flag)
-    if region.get("scope") == "whole_function":
+    if region.get("scope") == "whole_function" or region.get("generation_route") == "instantiate":
         argv = [SCRIPTS / "plan9_templates.py", "instantiate", region["template_id"]]
     elif region.get("generation_route") == "candidate":
         cfg = verify_ref(ws, observed["context"]["cfg"])
@@ -260,7 +369,8 @@ def generate(ws, directory, inspection, observed, region, record):
         else:
             argv.extend(["--auto-region", "--project-root", ws.repo])
     else:
-        recipe = model_recipe(ws, directory, observed, region, record["commands"], symbol, package, inspection["parent_tree"])
+        recipe = model_recipe(ws, directory, observed, region, record["commands"], symbol, package,
+                              inspection["parent_tree"], record.get("previous_attempt"))
         argv = [SCRIPTS / "plan9_blocks.py", "compose", "--recipe", recipe]
     command(ws, directory, "generate", [sys.executable, "-B", *argv, *common], record["commands"])
     manifest_path, = (directory / "kernel").glob("*_plan9_manifest.json")
@@ -273,7 +383,7 @@ def job(ws, active, plan, inspection_ref, inspection, observed, region, *, execu
     restriction = workspace_word_constraint(ws)
     identity = {"task_plan": active, "task_id": inspection["task_id"], "function_id": observed["id"],
                 "region_id": region["region_id"], "template_id": region.get("template_id"),
-                "scope": region.get("scope", "region"),
+                "scope": region.get("scope", "region"), "isa": region.get("isa", "sve"),
                 "parent_tree": inspection["parent_tree"], "source": observed["source_sha256"],
                 "toolchain": inspection["toolchain"], "features": inspection["features"],
                 "cfg": observed["context"]["cfg"], "catalog": inspection["catalog"],
@@ -291,7 +401,7 @@ def job(ws, active, plan, inspection_ref, inspection, observed, region, *, execu
         if any(record[k] != value for k, value in identity.items()):
             raise WorkspaceError("SVE attempt belongs to another source or plan")
         return {k: record[k] for k in ("task_id", "function_id", "region_id", "template_id", "status",
-                "outputs", "inspection", "scope")} | {"receipt": reference}
+                "outputs", "inspection", "scope", "isa")} | {"receipt": reference}
 
     if not execute:
         prior = existing()
@@ -308,6 +418,8 @@ def job(ws, active, plan, inspection_ref, inspection, observed, region, *, execu
         job_path = directory / "job.json"
         write_json(job_path, {"identity": identity, "inspection": inspection_ref, "region": region})
         record = {**identity, "job": ref(ws, job_path), "inspection": inspection_ref, "commands": [], "outputs": []}
+        if prior and prior["status"] == "generation_failed":
+            record["previous_attempt"] = prior["receipt"]
         try:
             generate(ws, directory, inspection, observed, region, record)
             record["status"] = "generated"
@@ -348,7 +460,8 @@ def candidate_sources(ws, plan):
     sources = {item["id"]: item for item in plan["functions"]}
     sve = "sve" in (planned_features(ws, plan) or [])
     return {task["id"]: [sources[name] for name in task["functions"]
-                         if sve or declared_sve_regions(ws, plan["base_commit"], sources[name])] for task in plan["tasks"]}
+                         if sve or sources[name].get("loop_candidates")
+                         or declared_sve_regions(ws, plan["base_commit"], sources[name])] for task in plan["tasks"]}
 
 
 def inspect_missing(ws, active, plan, task_id, sources, root, previous):
@@ -460,7 +573,8 @@ def process(ws, active, plan, *, execute, retry=False, fill_missing=True):
                 # A new build environment always needs its own assembled and integrated candidate.
                 if (prior is None or prior[2]["toolchain"] != inspection["toolchain"]
                         or prior[2]["features"] != inspection["features"] or weight > prior[0]
-                        or weight == prior[0] and prior[2]["parent_tree"] != inspection["parent_tree"]):
+                        or weight == prior[0] and (prior[2]["parent_tree"] != inspection["parent_tree"]
+                            or reviewed_here and prior[3].get("semantics") != source.get("semantics"))):
                     queued[key] = weight, reference, inspection, source, region
     jobs = []
     for key in sorted(queued):
