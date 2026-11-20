@@ -29,6 +29,8 @@ from plan9_sve_syntax import DIALECTS, lower_sve, unsupported_sve_form
 DEFAULT_ASSETS = Path(__file__).resolve().parent.parent / "assets" / "plan9-arm64"
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 GO_KEYWORDS = set("break default func interface select case defer go map struct chan else goto package switch const fallthrough if range type continue for import return var".split())
+SPECIALIST = "simd-sve-migration"
+SVE_WORD = re.compile(r"\s*WORD \$0x([0-9a-f]{8}) // SVE: (.+)")
 SVE_MARKER = re.compile(r"^\s*//\s*SVE:\s*(.*?)\s*$")
 PLACEHOLDER = re.compile(r"{{\s*([^{}]+?)\s*}}")
 # This is an encoding-helper vocabulary, not the scope of functions the skill can
@@ -244,9 +246,12 @@ def compatible(item, args):
         value = getattr(args, arg, None)
         # An SVE source template can be adapted to another assembler dialect.
         # Its recorded flavor still describes its historical evidence.
-        if (arg == "toolchain_flavor" and "sve" in item["features"]
-                and getattr(args, "encoding", None) in ("auto", "native")):
-            continue
+        if arg == "toolchain_flavor" and value and value != item[field] and "sve" in item["features"]:
+            mode = getattr(args, "encoding", None)
+            if mode in ("auto", "native"):
+                continue
+            if mode == "word" and specialist_word_authorization(getattr(args, "decisions", None), getattr(args, "scope", None)):
+                continue
         if value and value != item[field]:
             return False
     features = getattr(args, "feature", None)
@@ -396,11 +401,10 @@ def encode_sve(instructions, template_hash, encoder, cache_dir=None):
     return words, {"key": key, "hit": False, "provenance": provenance}
 
 
-def word_authorization(decisions, scope):
-    if not decisions or not scope:
-        raise Plan9Error("WORD emission requires --decisions from phase 3 and an exact --scope", "word_not_authorized")
+def read_word_decisions(decisions, scope):
+    path = Path(decisions).resolve()
     try:
-        raw = Path(decisions).read_bytes()
+        raw = path.read_bytes()
     except OSError as exc:
         raise Plan9Error("Cannot read phase-3 WORD decision: " + str(exc), "word_not_authorized") from exc
     try:
@@ -409,13 +413,46 @@ def word_authorization(decisions, scope):
         raise Plan9Error("Invalid phase-3 WORD decision JSON: %s" % exc, "word_not_authorized")
     if not isinstance(data, dict):
         raise Plan9Error("Phase-3 WORD decisions must be a JSON object", "word_not_authorized")
+    return data, {"path": str(path), "sha256": digest(raw), "scope": scope}
+
+
+def check_word_scope(data, scope):
     word = data.get("word", {})
     if not isinstance(word, dict):
         raise Plan9Error("Phase-3 WORD decision must be an object", "word_not_authorized")
-    scopes = word.get("scopes", []) if isinstance(word, dict) else []
+    scopes = word.get("scopes", [])
     if data.get("stage") != 3 or word.get("allowed") is not True or not isinstance(scopes, list) or scope not in scopes:
         raise Plan9Error("No phase-3 WORD authorization for exact scope %r" % scope, "word_not_authorized")
-    return {"path": str(Path(decisions).resolve()), "sha256": digest(raw), "scope": scope}
+
+
+def word_authorization(decisions, scope):
+    if not decisions or not scope:
+        raise Plan9Error("WORD emission requires --decisions from phase 3 and an exact --scope", "word_not_authorized")
+    data, evidence = read_word_decisions(decisions, scope)
+    check_word_scope(data, scope)
+    return evidence
+
+
+def specialist_word_authorization(decisions, scope):
+    """Recognize an exact SIMD/SVE delegation and respect any explicit WORD restriction."""
+    if not decisions or not scope:
+        return None
+    try:
+        data, evidence = read_word_decisions(decisions, scope)
+    except Plan9Error:
+        # No usable delegation. The ordinary path validates its own WORD decision after probing.
+        return None
+    if data.get("stage") != 3 or "simd_sve" not in data:
+        return None
+    delegation = data["simd_sve"]
+    scopes = delegation.get("scopes") if isinstance(delegation, dict) else None
+    if not isinstance(scopes, list) or not all(isinstance(entry, str) and entry.strip() for entry in scopes):
+        raise Plan9Error("Phase-3 simd_sve.scopes must be an array of exact scopes", "word_not_authorized")
+    if scope not in scopes:
+        return None
+    if "word" in data:
+        check_word_scope(data, scope)
+    return dict(evidence, source=SPECIALIST)
 
 
 ASM_VALUE_FLAGS = {"-D", "-I", "-d", "-p", "-spectre", "-trimpath"}
@@ -694,30 +731,43 @@ def encode_assembly(source, item, args, template_hash, assembly=None):
     check_route(args.route)
     if args.phase not in (4, 5):
         raise Plan9Error("Assembly generation is only allowed in phases 4 and 5", "phase_does_not_allow_generation")
-    instructions = list(sve_markers(source).values())
-    if not instructions:
+    specialist = specialist_word_authorization(args.decisions, args.scope) if args.encoding == "word" else None
+    markers = sve_markers(source)
+    if specialist and ("sve" not in (getattr(args, "feature", None) or []) or not markers):
+        raise Plan9Error("Specialist WORD requires --feature sve and marked SVE instruction sources",
+                         "incompatible_candidate")
+    if not markers:
         return source, None, None
+    instructions = list(markers.values())
     for instruction in instructions:
         check_sve_instruction(instruction)
-    candidate, probe_record = native_sve_candidate(source, item, args, assembly or assembler_context(args))
-    if candidate is not None:
-        if args.encoding == "word":
-            raise Plan9Error("The locked assembler encodes these forms natively; use --encoding auto",
-                             "word_unnecessary", probe=probe_record)
-        return candidate, {"mode": "native", "probe": probe_record}, None
-    if args.encoding == "native":
-        raise Plan9Error("Project assembler rejected one or more required native SVE instructions",
-                         "native_sve_unsupported", probe=probe_record)
+    assembly = assembly or assembler_context(args)
+    if specialist:
+        check_assembler_version(assembly[0], item, args)
+        selection = {"selection": SPECIALIST}
+    else:
+        candidate, probe_record = native_sve_candidate(source, item, args, assembly)
+        if candidate is not None:
+            if args.encoding == "word":
+                raise Plan9Error("The locked assembler encodes these forms natively; use --encoding auto",
+                                 "word_unnecessary", probe=probe_record)
+            return candidate, {"mode": "native", "probe": probe_record}, None
+        if args.encoding == "native":
+            raise Plan9Error("Project assembler rejected one or more required native SVE instructions",
+                             "native_sve_unsupported", probe=probe_record)
+        selection = {"probe": probe_record}
     try:
-        authorization = word_authorization(args.decisions, args.scope)
+        authorization = specialist or word_authorization(args.decisions, args.scope)
         encoder = discover_encoder(args.encoder, args.encoder_kind)
         words, encoding = encode_sve(instructions, template_hash, encoder, args.cache_dir)
     except Plan9Error as exc:
-        exc.details["probe"] = probe_record
+        exc.details.update(selection)
         raise
-    encoding.update(mode="word", probe=probe_record)
+    encoding.update(mode="word", **selection)
+    if specialist:
+        encoding["words_sha256"] = digest(json_bytes(words))
     lines = source.splitlines()
-    for (row, instruction), word in zip(sve_markers(source).items(), words):
+    for (row, instruction), word in zip(markers.items(), words):
         lines[row - 1] = f"\tWORD $0x{word:08x} // SVE: {instruction}"
     return "\n".join(lines) + "\n", encoding, authorization
 
@@ -729,12 +779,22 @@ def final_assembly(source_text, item, args, assembly, encoding):
         with tempfile.TemporaryDirectory(prefix="plan9-assembly-") as temporary:
             source = Path(temporary) / "candidate_arm64.s"
             source.write_text(source_text, encoding="utf-8")
-            result = probe_assembly(command, env, cwd, source, source.with_suffix(".o"))
+            specialist = encoding is not None and encoding.get("selection") == SPECIALIST
+            result = probe_assembly(command, env, cwd, source, source.with_suffix(".o"), listing=specialist)
             if result.returncode:
                 raise Plan9Error("Final candidate did not assemble: " + probe_diagnostic(result, source), "probe_error")
+            if specialist:
+                rows = {row: match for row, line in enumerate(source_text.splitlines(), 1)
+                        if (match := SVE_WORD.fullmatch(line))}
+                words = {row: int(match[1], 16) for row, match in rows.items()}
+                if ([match[2] for match in rows.values()] != encoding["provenance"]["instructions"]
+                        or digest(json_bytes(list(words.values()))) != encoding["words_sha256"]):
+                    raise Plan9Error("Final WORD source differs from the independent encoding", "probe_encoding_mismatch")
+                verify_sve_listing(result.stdout, source, words)
+                encoding["verified_word_rows"] = len(rows)
     except Plan9Error as exc:
-        if encoding is not None:
-            exc.details["probe"] = encoding["probe"]
+        if encoding:
+            exc.details.update({key: encoding[key] for key in ("probe", "selection") if key in encoding})
         raise
 
 
@@ -818,7 +878,9 @@ def probe(args):
         raise Plan9Error("Assembler probes are only allowed in phases 4 and 5; phase 2 may search candidates", "phase_does_not_allow_generation")
     go, command, env, cwd = assembler_context(args)
     result = {"status": "needs_native_sample", "go": go,
-              "phase": args.phase, "native_sve": "unknown", "runtime_sve": "not_probed", "word_emission": "requires_phase3_authorization"}
+              "phase": args.phase, "native_sve": "unknown", "runtime_sve": "not_probed",
+              "word_emission": "requires_phase3_authorization",
+              "specialist_word_emission": "explicit_word_with_exact_phase3_simd_sve_delegation"}
     if args.sample:
         sample = Path(args.sample).resolve()
         if not sample.is_file():
@@ -869,7 +931,7 @@ def make_parser():
     instantiate_parser.add_argument("--phase", type=int, required=True)
     instantiate_parser.add_argument("--resource-plan", help="Reviewed resource plan for this migration candidate")
     instantiate_parser.add_argument("--scope")
-    instantiate_parser.add_argument("--decisions", help="Phase-3 plan9_decisions.json authorizing WORD for exact scope")
+    instantiate_parser.add_argument("--decisions", help="Phase-3 decisions with exact WORD scope or SIMD/SVE specialist delegation")
     instantiate_parser.add_argument("--encoding", choices=["auto", "native", "word"], default="auto")
     instantiate_parser.add_argument("--encoder", help="LLVM MC or clang executable")
     instantiate_parser.add_argument("--encoder-kind", choices=["llvm-mc", "clang"])

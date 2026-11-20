@@ -24,7 +24,7 @@ metadata:
 
 **与主流程的契约**：
 - 遵循双架构兼容原则：产物为 `_arm64.s` + build tags，**不改动原 `_amd64.s`**
-- 候选与中间产物落 `$WORK_DIR/reports/sve-candidates/`，仅最终选定产物进项目源码树（沿用项目已有 `avx`/`sse` 分层命名，同层加 `sve`）
+- 候选与中间产物落 `$WORK_DIR/reports/sve-candidates/`，仅将最终选定产物集成到工作目录的项目副本（沿用项目已有 `avx`/`sse` 分层命名，同层加 `sve`）
 - 改造记录、验证计划、P0 实验结果写入 `$WORK_DIR/reports/fix_history.txt` / `source_changes.txt`（与阶段 4/5 证据契约一致）
 - 性能择优闭环（本文件 Skill 3）在阶段 5 编译通过后作为 Go 汇编专项验证的一部分执行（见 sourcecode-build-verify/SKILL.md §7.1）
 
@@ -36,7 +36,7 @@ metadata:
 
 | 编号 | 实验 | 决定的东西 | 执行时机 | 状态 |
 |------|------|-----------|---------|------|
-| P0-1 | 工具链 SVE 汇编能力：在候选工具链上手写最小 SVE Plan9 函数（`whilelt` + `LD1W` + `ADD` 循环），编译并运行通过 | Skill 1 的产物形态与语法参考标准（见"工具链路线表"）；结果反馈阶段 1 环境报告的 Go 版本决策 | 本子 Skill 被调起时（阶段 4） | **已验证**：go1.16.15 / go1.24.6 均无 SVE 助记符 → 路线 C（WORD 编码）通过 |
+| P0-1 | 用项目实际 Go 和构建参数验证所选编码能生成、汇编并链接最小 SVE 内核 | 记录项目工具链、编码方式与机器码核验结果 | 阶段 4 生成，阶段 5 在目标机运行 | 920 V200 实验中的 go1.16.15 与 go1.24.6 拒绝所测助记符，WORD 路线通过 |
 | P0-2 | 抢占安全：多 goroutine 并发压测 SVE 函数（开 GC、开异步抢占），验证输出稳定性 | Skill 1 的安全约束、是否需要 `GODEBUG=asyncpreemptoff=1` 或 runtime 补丁 | 静态部分（工具链补丁核查）阶段 4；运行压测在阶段 5 专项验证 | **已验证**：32×2000 轮 + GC 压测零错误，无需关抢占 |
 | P0-3 | 硬件勘察：920B 上确认 `/proc/cpuinfo` 含 `sve` 标志、RDVL 实际读数、perf PMU 事件可用清单 | Skill 3 的打分函数事件表；SVE 相对 NEON 的收益上限判断 | 本子 Skill 被调起时（阶段 4），可与 P0-1 并行 | **部分验证**：SVE 标志齐全、RDVL=32B(VL=256bit)；PMU 事件清单待补 |
 
@@ -45,16 +45,22 @@ P0 任一失败的处理：P0-1 无可用路线或 P0-3 确认目标机无 SVE �
 详细实验步骤见 [references/p0-experiments.md](references/p0-experiments.md)；
 920 V200 实测回填（含 Skill 3 数据与打分经验）见 [references/p0-experiments-920v200-results.md](references/p0-experiments-920v200-results.md)。
 
-### 工具链路线表（P0-1 的三种可能结局）
+### 工具链路线表
 
 | 路线 | 适用条件 | Skill 1 产物形态 |
 |------|---------|-----------------|
-| A. openEuler Golang 分支（已默认启用 SVE 汇编器支持，运行期 `cpu.ARM64.HasSVE` 决定） | 部署环境为 openEuler | 常规 `.s` 文件，SVE 指令直写 |
-| B. 等待上游 Go 1.28（SVE 支持计划合入；1.27 的 archsimd 仅覆盖 NEON） | 可等、用官方工具链 | 同上 |
-| C. sve-as（github.com/fwessels/sve-as）生成 opcode 字节序列，以 WORD 常量嵌入 `.s`（klauspost/reedsolomon 的生产级先例） | 必须用官方 stable 工具链且不能等 | 字节码嵌入的 `.s` + 生成脚本 |
-| C'. **gcc + objdump 提取编码**（本 Skill 实测推荐，替代 sve-as） | Go 1.16~1.24 等无 SVE 助记符的官方工具链；本机 gcc 支持 `-march=armv8-a+sve` | 同路线 C，但编码由 binutils 权威生成，三重校验，见 [go116-word-encoding.md](references/go116-word-encoding.md) |
+| A / B. 用项目实际使用的 Go 工具链生成助记符 | 选择原生助记符，项目汇编器和构建参数支持所需指令及操作数 | 含 SVE 助记符的 `_arm64.s` |
+| C. 专项用 sve-as 生成 WORD | 专项指定 WORD，sve-as 支持所需形式 | `_arm64.s`、原指令和编码清单 |
+| C′. 专项用 GCC 和 objdump 提取 WORD | 专项指定 WORD，目标汇编器支持所需 ISA | 同上，生成方法见 [GCC 与 objdump 实例](references/go116-word-encoding.md) |
 
-P0-1 通过哪条路线，参考库中的语法标准就按哪家的写，禁止混用。
+### 专项指定 WORD
+
+阶段三在 `$WORK_DIR/reports/plan9_decisions.json` 保存 4.2.2 的专项委托，例如 `{"stage":3,"simd_sve":{"scopes":["decode"]}}`。专项为委托范围内的 SVE 候选明确选定 WORD 后，主流程直接按 WORD 生成，即使项目汇编器支持同一助记符。已有委托即为该范围的依据，无需追加 WORD 授权、逐项确认或先取得原生助记符被拒的结果。用户明确禁用 WORD 或另行限定 WORD 范围时，以用户约束为准。未指定 WORD 的公共生成继续使用原有 `auto` 决策。
+
+- 公共模板生成入口在原生成参数上使用 `--encoding word --decisions "$WORK_DIR/reports/plan9_decisions.json" --scope "$SCOPE" --feature sve`。`SCOPE` 取阶段三记录中本候选所属的精确范围。公共后端使用 LLVM MC 或 Clang 编码。
+- 专项独立采用 C / C′ 时，生成前核对同一份委托、范围及用户约束。保留候选 ID、WORD 选择、决策文件及摘要、作用范围、原始指令、编码器版本和参数、反汇编及产物摘要，供阶段五复核。sve-as 或 GCC/objdump 的参数仅用于对应的专项生成链。
+- 将 C / C′ 候选纳入公共 `regional_sve` 交付时，保存独立产物，把相同的原始 SVE 指令写成经资源计划审阅的汇编宿主中的 `// SVE: <指令及操作数>`，按既有资源计划用 `compose --encoding word` 直接生成公共清单。逐条对照两份产物中对应的 SVE 指令字。分支目标、符号和重定位按实际宿主核对。仅有裸 WORD 的文件缺少重放所需证据。若公共后端无法可靠表达所需形式，记录具体缺口和专项独立验证结果，公共交付标记待验证。[生成与重放](../references/plan9-replay-and-delivery.md#阶段-4-的检索与生成检查)
+- 所有路径都沿用项目 Go 版本和实际构建参数，保留运行时 ISA 分派。阶段五核对链接后指令字并在支持目标 ISA 的机器上验证真实入口。
 
 ---
 
@@ -68,7 +74,7 @@ P0-1 通过哪条路线，参考库中的语法标准就按哪家的写，禁止
 
 | 内核类型 | 特征 | 路线 | 依据 |
 |---|---|---|---|
-| 位流/熵编解码（bit-reader、Huffman、token 打包） | 串行依赖、定宽数据、寄存器驻留表 | **NEON 移植（Skill 2）**，禁走 SVE | codex 实证 Decode 端到端大幅提升（数据见 gap-analysis §1）；定宽逻辑 NEON 助记符工具链原生支持，无 WORD 维护成本 |
+| 位流/熵编解码（bit-reader、Huffman、token 打包） | 串行依赖、定宽数据、寄存器驻留表 | **NEON 移植（Skill 2）**，禁走 SVE | codex 实证 Decode 端到端大幅提升（数据见 gap-analysis §1）；定宽位流逻辑可复用 NEON 实现 |
 | 哈希/校验指令（CRC32、Adler 类） | 单指令硬件原语 | **逐指令等价映射**（CRC32L→CRC32CW 等，见 plan9 参考 §2.4），禁改标量 | 详见 plan9 参考 §2.4（含 fastgo 误判教训） |
 | 宽度敏感吞吐内核（长匹配、大块 gather/copy） | 数据并行、宽度可变收益 | **SVE（Skill 1，路线 C'）** | VLA 一次覆盖未来机型 |
 | 查找表/散列桶遍历（gather/scatter） | 不规则访存 | 谓词化 ld1w/st1w（Skill 1） | codex 与首迁同路线 |
@@ -142,7 +148,7 @@ P0-1 通过哪条路线，参考库中的语法标准就按哪家的写，禁止
    实测补充（920 V200）：**必须同时看内核微基准与端到端基准，两者冲突时以端到端为准，落选内核保留运行期开关而非删除**。完整案例数据（matchLen 微基准 +142% 但端到端持平、token 反交织 -3%、codex 签收版对照）见 [e2e-gap-analysis-fastgo-920v200.md](references/e2e-gap-analysis-fastgo-920v200.md)。
    基准纪律（2026-11-16 highwayhash 实测补入）：**多候选择优必须同进程同轮跑**，禁止跨进程拿数字直接比——进程级布局/热噪声实测可达 10%（首轮单独进程 4.73 GB/s vs 同进程复测 5.20 GB/s，会得出错误结论）。同进程长跑仍有**轮内位置效应**（基准在序列中的先后位置影响实测 ~8%，highwayhash 1K 档全量跑 -7.9%、隔离重跑消失），关键交付结论须用"隔离重跑复核"确认后方可定稿。
    微基准输入分布纪律（2026-11-16 klauspost/compress s2 实测补入）：**LZ77 匹配类内核的择优基准必须覆盖 avg-match-len 三档（短/中/长，如 16/64/256B）**——同一批候选在长匹配分布下纯 VLA +91%、短匹配分布下 -14%（标量基线反超），只测单一长度档会得到方向性错误结论。端到端落地按目标项目实测匹配长度分布加权；短匹配主导且加权后无正收益时，按"择优后仍不落地"记录（候选留档，源码树不动）。
-5. 按打分函数选最优；打分权重（吞吐 vs cache vs 稳定性）在 P0-3 完成后按 PMU 实际可用事件定稿。选定产物进源码树，其余候选留档 `$WORK_DIR/reports/sve-candidates/`。
+5. 按打分函数选最优；打分权重（吞吐 vs cache vs 稳定性）在 P0-3 完成后按 PMU 实际可用事件定稿。选定产物进工作目录的项目副本，其余候选留档 `$WORK_DIR/reports/sve-candidates/`。
 6. 可选交付形态：VLA 主版本 + 按实测 VL 特化版本，运行期 HWCAP + RDVL 分发。最终交付产物必须包含 VLA 版本。
 7. 结果（选定候选、性能数据、P0-2 压测结论）写回 `$WORK_DIR/reports/fix_history.txt`，供阶段 6 汇总。
 

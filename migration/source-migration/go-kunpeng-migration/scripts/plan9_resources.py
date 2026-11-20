@@ -1269,6 +1269,29 @@ def target_snippet(text, target, *, model=True):
     return snippet
 
 
+def specialist_word_context(manifest):
+    """Validate direct WORD evidence and return the assembler used for the final listing."""
+    from plan9_templates import SPECIALIST, json_bytes
+
+    encoding = manifest.get("encoding") or {}
+    authorization = manifest.get("word_authorization") or {}
+    provenance = encoding.get("provenance") or {}
+    identity = manifest.get("composition_sha256") or manifest.get("template_sha256")
+    instructions = provenance.get("instructions")
+    rows = encoding.get("verified_word_rows")
+    if (encoding.get("selection") != SPECIALIST or encoding.get("mode") != "word"
+            or "probe" in encoding or not manifest.get("scope")
+            or authorization.get("source") != SPECIALIST
+            or authorization.get("scope") != manifest["scope"]
+            or not identity or provenance.get("template_sha256") != identity
+            or encoding.get("key") != digest(json_bytes(provenance))
+            or not isinstance(instructions, list) or not instructions or not provenance.get("encoder")
+            or type(rows) is not int or rows != len(instructions)
+            or (manifest.get("validation") or {}).get("assembly") != "passed" or not manifest.get("go")):
+        raise WorkspaceError("Direct specialist WORD requires a scoped decision and checked WORD listing for every SVE instruction")
+    return manifest["go"]
+
+
 def verify_used_resources(workspace, plan, plan_ref, use, result, manifest, *, verify_current_rules=True):
     from plan9_blocks import DEFAULT_BLOCKS, assembly_fragment, expand_block
 
@@ -1280,13 +1303,18 @@ def verify_used_resources(workspace, plan, plan_ref, use, result, manifest, *, v
     generation = plan["generation"]
     if "regional_sve" in plan and verify_current_rules:
         encoding = (manifest or {}).get("encoding") or {}
-        probe = encoding.get("probe") or {}
-        expected = {"word": "unsupported", "native": "supported"}.get(encoding.get("mode"))
+        if encoding.get("selection") == "simd-sve-migration":
+            context = specialist_word_context(manifest)
+        else:
+            probe = encoding.get("probe") or {}
+            expected = {"word": "unsupported", "native": "supported"}.get(encoding.get("mode"))
+            if (not expected or probe.get("status") != expected or probe.get("control", {}).get("status") != "passed"
+                    or not probe.get("required_forms") or (manifest or {}).get("validation", {}).get("assembly") != "passed"):
+                raise WorkspaceError("Regional SVE requires actual probe and assembly evidence for the inspected build")
+            context = probe.get("go") or {}
         checked_context = ("binary_sha256", "assembler_sha256", "build_cwd", "asmflags", "goexperiment", "goarm64")
-        if (not expected or probe.get("status") != expected or probe.get("control", {}).get("status") != "passed"
-                or not probe.get("required_forms") or (manifest or {}).get("validation", {}).get("assembly") != "passed"
-                or any(probe.get("go", {}).get(key) != plan["toolchain"][key] for key in checked_context)):
-            raise WorkspaceError("Regional SVE requires actual probe and assembly evidence for the inspected build")
+        if any(context.get(key) != plan["toolchain"][key] for key in checked_context):
+            raise WorkspaceError("Regional SVE assembly used a different toolchain or build context")
     if generation["mode"] != "patch":
         if not manifest or (manifest.get("resource_plan") or {}).get("sha256") != plan_ref["sha256"]:
             raise WorkspaceError("Generator manifest was not produced under this plan")
@@ -1476,6 +1504,17 @@ def verify_archive(workspace, archive, *, current=False):
     if "first_entry" in plan:
         validate(workspace, plan, plan_ref, evidence.get("first_entry_receipt"), archive["result_tree"], archive["toolchain"])
     manifest = read_json(verify_ref(workspace, archive["generator"]["manifest"])) if "generator" in archive else None
+    if current and ((manifest or {}).get("encoding") or {}).get("selection"):
+        from plan9_replay import generator_arguments, verify_encoding_request
+        from plan9_templates import Plan9Error
+
+        generator = archive["generator"]
+        _, _, args = generator_arguments(archive["mode"], generator["arguments"])
+        decisions = verify_ref(workspace, generator["inputs"]["--decisions"])
+        try:
+            verify_encoding_request(manifest, args, decisions, relocated=True)
+        except Plan9Error as exc:
+            raise WorkspaceError(str(exc)) from exc
     verify_used_resources(workspace, plan, plan_ref, use, archive["result_tree"], manifest, verify_current_rules=current)
     for item in use.get("entries", []):
         if not set(item["differential_tests"]) <= set(archive["differential_tests"]):

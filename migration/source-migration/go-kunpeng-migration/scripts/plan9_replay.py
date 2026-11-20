@@ -232,6 +232,34 @@ def encoding_evidence(manifest):
     return encoding.get("mode", "plan9"), probe.get("dialect"), evidence.get("encoder")
 
 
+def verify_encoding_request(manifest, args, decisions, *, relocated=False):
+    encoding = manifest.get("encoding") or {}
+    recorded = manifest.get("word_authorization") or {}
+    selection = encoding.get("selection")
+    if selection == templates.SPECIALIST:
+        if args.encoding != "word" or "sve" not in (args.feature or []) or args.scope != manifest.get("scope"):
+            raise WorkspaceError("Direct specialist WORD requires an explicit WORD invocation for its exact SVE scope")
+        resources.specialist_word_context(manifest)
+        authorization = templates.specialist_word_authorization(decisions, args.scope)
+        if not authorization:
+            raise WorkspaceError("No matching phase-3 specialist delegation for this direct WORD invocation")
+    elif selection is not None or recorded.get("source") == templates.SPECIALIST:
+        raise WorkspaceError("Encoding selection and specialist WORD evidence disagree")
+    elif encoding.get("mode") == "word":
+        if not decisions:
+            raise WorkspaceError("WORD generation requires the recorded authorization file")
+        authorization = templates.word_authorization(decisions, args.scope)
+    else:
+        return
+    keys = ["sha256", "scope"]
+    if selection == templates.SPECIALIST:
+        keys.append("source")
+        if not relocated:
+            keys.append("path")
+    if any(authorization.get(key) != recorded.get(key) for key in keys):
+        raise WorkspaceError("WORD authorization differs from the generation manifest")
+
+
 def verify_encoder(expected, executable):
     observed = templates.discover_encoder(executable, expected["kind"])
     def identity(encoder):
@@ -277,15 +305,10 @@ def capture_generator(workspace, directory, spec, mode, context):
                 raise WorkspaceError(f"Composition {role} host differs from the generator manifest")
             inputs["hosts"].append(archive_file(workspace, host, recipe_folder / relative))
     mode_used, dialect, encoder = encoding_evidence(manifest)
-    if "--decisions" in paths:
-        decisions = workspace.path(paths["--decisions"])
-        if mode_used == "word":
-            authorization = templates.word_authorization(decisions, args.scope)
-            if authorization["sha256"] != manifest["word_authorization"]["sha256"]:
-                raise WorkspaceError("WORD authorization differs from the generation manifest")
+    decisions = workspace.path(paths["--decisions"]) if "--decisions" in paths else None
+    verify_encoding_request(manifest, args, decisions)
+    if decisions:
         inputs["--decisions"] = archive_file(workspace, decisions, directory / "plan9_decisions.json")
-    elif mode_used == "word":
-        raise WorkspaceError("WORD generation requires the recorded authorization file")
     requested_encoder = spec.get("encoder")
     if encoder and requested_encoder and Path(requested_encoder).resolve() != Path(encoder["path"]).resolve():
         raise WorkspaceError("Requested encoder differs from the generation manifest")
@@ -307,8 +330,16 @@ def capture_generator(workspace, directory, spec, mode, context):
         if saved["sha256"] != expected_hash:
             raise WorkspaceError(f"Generator output does not match its manifest: {name}")
         outputs[name] = saved
-    if mode == "compose":
+    encoding = manifest.get("encoding") or {}
+    if mode == "compose" or encoding.get("selection") == templates.SPECIALIST:
         emitted_asm = (original.parent / f"{basename}_arm64.s").read_text(encoding="utf-8").splitlines()
+    if encoding.get("selection") == templates.SPECIALIST:
+        markers = [match for line in emitted_asm if (match := templates.SVE_WORD.fullmatch(line))]
+        words = [int(match[1], 16) for match in markers]
+        if ([match[2] for match in markers] != encoding["provenance"]["instructions"]
+                or templates.digest(templates.json_bytes(words)) != encoding.get("words_sha256")):
+            raise WorkspaceError("Emitted WORD instructions differ from the checked specialist encoding")
+    if mode == "compose":
         for entry in manifest["blocks"]:
             if "emitted" not in entry:
                 if manifest.get("resource_plan"):
@@ -477,7 +508,7 @@ def verify_generator(workspace, recipe, output, cwd, go, encoder, settings, flag
     generator = recipe["generator"]
     manifest_path = verify_ref(workspace, generator["manifest"])
     archived = read_json(manifest_path)
-    forwarded, _, _ = generator_arguments(recipe["mode"], generator["arguments"])
+    forwarded, _, args = generator_arguments(recipe["mode"], generator["arguments"])
     if forwarded != generator["forwarded"]:
         raise WorkspaceError("Frozen generator arguments differ from the original invocation")
     mismatches = []
@@ -488,9 +519,9 @@ def verify_generator(workspace, recipe, output, cwd, go, encoder, settings, flag
     inputs = generator["inputs"]
     for host in inputs.get("hosts", []):
         verify_ref(workspace, host)
-    for option in RELOCATED_ARGUMENTS:
-        if option in inputs:
-            forwarded += [f"{option}={verify_ref(workspace, inputs[option])}"]
+    relocated = {option: verify_ref(workspace, inputs[option]) for option in RELOCATED_ARGUMENTS if option in inputs}
+    verify_encoding_request(archived, args, relocated.get("--decisions"), relocated=True)
+    forwarded.extend(f"{option}={path}" for option, path in relocated.items())
     target = output / "generated"
     if mismatches:
         target.mkdir()
@@ -523,8 +554,10 @@ def verify_generator(workspace, recipe, output, cwd, go, encoder, settings, flag
     generated, = target.glob("*_plan9_manifest.json")
     manifest = read_json(generated)
     encoding, dialect, _ = encoding_evidence(manifest)
-    if (encoding, dialect) != (generator["encoding"], generator["dialect"]):
+    if ((encoding, dialect) != (generator["encoding"], generator["dialect"])
+            or (manifest.get("encoding") or {}).get("selection") != (archived.get("encoding") or {}).get("selection")):
         raise WorkspaceError("Regeneration selected a different encoding route")
+    verify_encoding_request(manifest, args, relocated.get("--decisions"))
     if manifest["outputs"] != archived["outputs"] or set(manifest["outputs"]) != set(generator["outputs"]):
         raise WorkspaceError("Regeneration changed the generator outputs")
     for name, artifact in generator["outputs"].items():

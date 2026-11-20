@@ -35,7 +35,7 @@ python3 "$SKILL_DIR/scripts/plan9_templates.py" validate
 
 ## 未命中整函数模板
 
-阶段 4 通过 [映射语料接入说明](../source-migration-scan/references/plan9-corpus-integration.md) 检索源操作及其成立条件，再按 [可执行指令规则与代码块模板](plan9-block-library.md) 组合完整候选。块通过 `corpus_ids` 关联原语料，参数绑定、活跃值、flags、内存访问和分支出口由模型按完整函数核对。现有整函数候选和新增组合候选共享 `auto` 探测、第三阶段 WORD 授权和编码核验。未覆盖形式继续由模型实现并验证。
+阶段 4 通过 [映射语料接入说明](../source-migration-scan/references/plan9-corpus-integration.md) 检索源操作及其成立条件，再按 [可执行指令规则与代码块模板](plan9-block-library.md) 组合完整候选。块通过 `corpus_ids` 关联原语料，参数绑定、活跃值、flags、内存访问和分支出口由模型按完整函数核对。整函数和组合候选共用编码入口与核验流程，支持普通 `auto` 选码及 4.2.2 专项指定 WORD。未覆盖形式继续由模型实现并验证。
 
 ## 阶段 3 授权接口
 
@@ -53,7 +53,17 @@ python3 "$SKILL_DIR/scripts/plan9_templates.py" validate
 
 只有真实的直接允许或阶段 3 记录的自动选择委托覆盖 WORD 时，才能写 `allowed: true`。`scopes` 使用精确的模块/函数组，明确拒绝优先。后续发现的新函数组如属于已委托范围，且项目实际汇编器确认缺少所需指令支持，主编排可自动选择 WORD；先在 `user_decisions.txt` 记录问题、选项、选择与理由、`agent_auto`、委托依据与实际发生阶段，再补入精确 scope。`stage: 3` 指授权来源。原记录关联编码器来源/固定版本、触发条件和执行验证结果。证据或授权不足时按 [无人值守规则](../SKILL.md#35-无人值守执行) 处理，保留可行非 WORD 路线或记录缺口。生成器校验文件契约，主编排核对真实授权及约束。
 
-阶段 4/5 在证据明确且命中已有授权范围时继续执行。保持既有语义、项目 Go 版本和 Native 专用路线。
+### 专项直接生成 WORD
+
+阶段 3 已委托 4.2.2 的 SVE 专项时，主编排按真实委托把精确函数组写入同一份 `reports/plan9_decisions.json`。续跑旧工作目录时，从已有的 `user_decisions.txt` 核对并补录已委托的范围。只找到普通 WORD 授权时，沿用普通流程。以下记录委托了一个函数组。
+
+```json
+{"stage": 3, "simd_sve": {"scopes": ["example/module:byte-kernels"]}}
+```
+
+专项明确指定 WORD 时，使用下方实例化示例，把 `--encoding auto` 改为 `--encoding word`，并传入相同的 `--scope`、`--decisions`、`--feature sve`、编码器和项目 Go 构建参数。整函数、代码块和区域候选共用这个选择。无需再次询问或试探原生助记符，即使该 Go 汇编器能汇编这些指令也直接生成 WORD。若现有 `word` 记录明确禁用或限定了可用范围，该限制优先。仅有普通 WORD 条件授权的函数组仍走原生探测流程。
+
+生成器核验实际编码和最终 Go 汇编输出，清单的 `encoding.selection` 记录 `simd-sve-migration`，`word_authorization` 保留委托范围和决定文件摘要。记录及重放使用同一选择。目标硬件能力、运行时分派、差分和真实入口验证按原流程执行。
 
 ## 实例化与 SVE 编码
 
@@ -70,7 +80,7 @@ python3 "$SKILL_DIR/scripts/plan9_templates.py" instantiate words-reverse64-neon
 
 具体 ID 以索引搜索结果为准。内置模板实例化会输出 `_arm64.go`、`_arm64.s` 和生成清单。目标文件已存在时拒绝覆盖。先在独立目录验证，之后按项目声明与文件组织接入。
 
-SVE 模板通过 `// SVE: <GNU/LLVM 指令>` 保留统一输入。阶段 4/5 使用 `--encoding auto`，传入项目锁定的 Go 可执行文件及该包实际的汇编参数。生成器在项目外用同一工具链探测模板所需的 SVE 指令和操作数形式。Go 版本、发行方与项目已用的实验开关决定候选范围，最终以实际探测结果为准。[版本能力](go-version-capabilities.md)
+SVE 模板通过 `// SVE: <GNU/LLVM 指令>` 保留统一输入。阶段 4/5 默认使用 `--encoding auto`，传入项目锁定的 Go 可执行文件及该包实际的汇编参数。生成器在项目外用同一工具链探测模板所需的 SVE 指令和操作数形式。Go 版本、发行方与项目已用的实验开关决定候选范围，最终以实际探测结果为准。[版本能力](go-version-capabilities.md)
 
 ```bash
 python3 "$SKILL_DIR/scripts/plan9_templates.py" instantiate bytes-equal-sve \
@@ -98,9 +108,9 @@ python3 "$SKILL_DIR/scripts/plan9_templates.py" instantiate bytes-equal-sve \
 
 缺少某个形式的方言映射时，探针仍可试编该方言中已核对的必需形式。只有诊断明确指向被拒绝的已核对形式，才能证明该方言无法汇编完整候选。已核对部分通过但仍缺映射时，记录 `incomplete` 并补齐映射。
 
-`--encoding native` 只生成通过探测的原生助记符。首次选型使用 `auto`。显式 `--encoding word` 同样运行候选探针，确认同一工具链缺少所需指令支持并核对精确 scope 后才编码。若原生核验通过则返回 `word_unnecessary`。生成器写出 SVE 候选之前，用同一上下文汇编最终内容。非 SVE 模板无需进行 SVE 探测。
+`--encoding native` 只生成通过探测的原生助记符。普通流程首次选型使用 `auto`。没有匹配的 4.2.2 专项委托时，显式 `--encoding word` 同样运行候选探针，确认同一工具链缺少所需指令支持并核对精确 scope 后才编码。若原生核验通过则返回 `word_unnecessary`。生成器写出 SVE 候选之前，用同一上下文汇编最终内容。非 SVE 模板无需进行 SVE 探测。
 
-`ENCODER` 为阶段 3 直接选定或后续依据统一委托自动选定、记录并准备好的固定工具路径。若使用 LLVM MC，将 `--encoder-kind` 改为 `llvm-mc`。清单记录探测参数、尝试过的方言、选用的编码方式及输入输出摘要。WORD 编码器生成真实 ELF 指令，工具检查重定位与指令长度后写入带原指令注释的 WORD。
+`ENCODER` 为阶段 3 直接选定或后续依据统一委托自动选定、记录并准备好的固定工具路径。若使用 LLVM MC，将 `--encoder-kind` 改为 `llvm-mc`。清单记录编码方式、输入输出摘要及实际执行过的探测。WORD 编码器生成真实 ELF 指令，工具检查重定位与指令长度后写入带原指令注释的 WORD。
 
 自动编码只接受能够核验的 SVE 数据/谓词指令。栈修改、调用、控制流、外部符号和不认识的形式交模型用适当的 Plan 9 结构或其他经核验方式处理；不能借 WORD 隐藏这些信息，也不能因此拒绝迁移整个复杂函数。不能把 Clang 编译的整个 C 函数直接当成 Go ABI 函数。
 

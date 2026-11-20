@@ -224,12 +224,14 @@ go_binary(
 **按需必读（阶段 4）**：报告或源码核查发现待迁移的 amd64 Go 手写 Plan9 汇编（如 `TEXT ... (SB)`、`*_amd64.s`）时，选择方案或改写前**必须读取** [Go Plan9 汇编迁移参考](references/go-plan9-asm-amd64-to-arm64-reference.md)。实际路径为 `$SKILL_DIR/source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 指本子 Skill 上一级的 `go-kunpeng-migration` 目录，不是项目目录。阶段 5 反馈需补充技术核查的汇编问题时，也回到本节读取对应内容并更新改造记录。
 
 - 先读取适用范围、§1～§3、§9；手写 arm64 时按 ABI/原子/向量/syscall 场景读取 §4～§6。两种方案均须读取 §7～§8：本阶段完成适配与静态风险核查，记录验证计划；最终双架构编译、运行、专项与性能验证由阶段 5 执行。
-- 先从 `$WORK_DIR/reports/user_decisions.txt` 读取逐项 Go 汇编决策；缺失则回到用户确认流程，不自行假定，不继承 CGO 的 `SIMD_STRATEGY`。用户已确认的方案优先于下方通用建议。
+- 从 `$WORK_DIR/reports/user_decisions.txt` 核对阶段三记录的 Go 汇编决策、专项委托范围和用户约束。已覆盖的函数组直接复用委托，无须逐函数确认。范围未覆盖时按主流程 §3.5 记录依据，继续可用路线。CGO 的 `SIMD_STRATEGY` 单独核对。[无人值守执行](../SKILL.md#35-无人值守执行)
 - 纯 Go 替代仍保留 amd64 能力，并隔离函数声明和实现，避免重复定义。记录文件/函数、方案、风险和验证要求到 `$WORK_DIR/reports/fix_history.txt`，供阶段 5 使用。
 - 仅凭 `.s` 后缀不能判断类型；CGO 的 GNU/GAS 汇编、C 内联汇编、编译器生成汇编不适用该参考。无相关问题时不加载。
 - 仍须遵循“扫描完成 → 读取用户决策和相关参考 → 源码适配”的顺序；参考不替代扫描、确认或目标机验证。
 
 **SIMD 汇编 SVE 性能路线分流（条件委托）**：待迁移汇编确认为手写 Plan9 且含 SIMD 指令（SSE2 及以上），且阶段 3 用户决策选择了 SVE 性能路线时，本节不再走下方方法一/方法二，改为**委托 [simd-sve-migration](../simd-sve-migration/SKILL.md) 子 Skill**执行（含 P0 门禁实验与多候选转换）。其 P0 失败时按该子 Skill 的回退规则回到本节常规流程。用户未选 SVE 路线、或汇编为标量/非 SIMD 代码时，本节常规流程（方法一/方法二）不变。Go 汇编的 SVE 决策与 CGO 的 `SIMD_STRATEGY` 相互独立，不互相继承。
+
+专项在阶段三委托范围内为候选指定 WORD 时直接生成，即使项目汇编器支持该助记符。生成前关联候选、委托范围和编码选择，沿用用户对 WORD 的明确约束。公共工具传入 `--encoding word` 及委托记录；普通 `auto` 继续按实际工具链选路。[专项指定 WORD](../simd-sve-migration/SKILL.md#专项指定-word)
 
 **方法一：创建 arm64 对应的汇编文件**
 
@@ -446,7 +448,7 @@ git -C "$PROJECT_ROOT" diff --stat "$MIGRATION_BASE_REV" 2>/dev/null \
 
 - [ ] **4.2.0-prelude** 存在 Go 文件内 CGO 时已读取相应决定并确定 `SIMD_STRATEGY`；不存在则标记不适用
 - [ ] **4.2.1** arm64 构建配置已添加（go mod 环境变量 / Bazel 配置段 / Blade 版本）
-- [ ] **4.2.2** 已按来源分流处理普通 Plan 9 与 Native。普通 Plan 9 已逐函数落盘语义并评估向量化，在首次生成前登记候选与三类资源的核对结果；每轮生成、实际用法及模型补写均已追加，已生成候选有优化审阅及实际改动记录，失败或撤回记录和证据已保留，并记录验证计划、WORD 授权和必要回退
+- [ ] **4.2.2** 已按来源分流处理普通 Plan 9 与 Native。普通 Plan 9 已逐函数落盘语义并评估向量化，在首次生成前登记候选与三类资源的核对结果；每轮生成、实际用法及模型补写均已追加，已生成候选有优化审阅及实际改动记录，失败或撤回记录和证据已保留，并记录验证计划、WORD 选择依据（专项委托与候选指定记录，或常规 WORD 授权）及必要回退
 - [ ] 本轮发现的 SVE 路径均已执行生成步骤并归档实际产物或失败证据。可执行候选有固定的差分输入和真实入口，生成阻断项有具体条件、已采取措施和下一步
 - [ ] **4.2.3** 所有 CGO 代码中的 x86 intrinsics 已按 `SIMD_STRATEGY` 处理（NEON 替代 / avx2ki 兼容层 / 禁用）
 - [ ] **4.2.4** 所有 CGO 代码中的 x86 内联汇编已用 ARM 等价或 GCC 内置函数替代

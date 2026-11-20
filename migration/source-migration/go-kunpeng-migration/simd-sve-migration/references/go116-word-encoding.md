@@ -1,15 +1,13 @@
-# Go 1.16（及任何无 SVE 助记符的 Go 版本）Plan9 SVE 写法
+# 专项 SVE WORD 编码与 GCC/objdump 生成方法
 
-> 归属：Skill 1 的**工具链路线 C 实测补充**。
-> 适用：Go `cmd/asm` 不支持 SVE 助记符（实测 go1.16.15 与 go1.24.6 均报 `unrecognized instruction "CNTB"`）。
-> 状态：**已在 Kunpeng 920 V200（VL=256bit）真机验证**，产物为 `*_arm64.s` + build tags。
+适用于阶段 4.2.2 已委托且专项指定 WORD 的 C′ 路线。沿用项目实际 Go 工具链。920 V200 实验中的 go1.16.15 与 go1.24.6 拒绝 `CNTB`，在 VL=256bit 的实机上验证了 WORD 产物。当前项目可依专项决定直接使用 WORD。[专项指定 WORD](../SKILL.md#专项指定-word)
 
 ---
 
 ## 1. 结论先行
 
 Plan9 汇编支持 `WORD $0xXXXXXXXX`，直接把 32 位指令字写进目标文件，汇编器不做语义校验。
-SVE 编码由 **GNU 汇编器权威生成**、`objdump` 提取，因此编码零误差、可复现、可审计。
+C′ 路线由目标 GNU 汇编器编码、`objdump` 提取指令字。逐条比对指令、操作数及链接后的机器码，并保留编码输入和核验结果。
 
 ```asm
 TEXT ·sveVectorLength(SB), NOSPLIT, $0-8
@@ -23,7 +21,7 @@ TEXT ·sveVectorLength(SB), NOSPLIT, $0-8
 
 ---
 
-## 2. 生成流程（唯一正确入口）
+## 2. 专项 C′ 生成流程
 
 ```
 bodies.py  (GAS 语法内核体)
@@ -32,7 +30,7 @@ bodies.py  (GAS 语法内核体)
 enc/<name>.txt  每行 "WORD $0x<编码> // <反汇编助记符>"
      │
      ▼  emit.py: Go 函数序言（FP 偏移装载）+ WORD 行 + 尾声
-项目内 *_arm64.s
+工作目录项目副本中的 *_arm64.s
 ```
 
 关键实现（可直接复用）：
@@ -129,7 +127,6 @@ return 4
 
 ---
 
-## 6. 升级路径
+## 6. 重放和复核
 
-工具链支持 SVE 助记符后，可逐条把 `WORD $0x... // mnemonic` 替换为助记符本身，语义不变；
-建议保留生成器与 `enc/*.txt` 作为回归基线（替换后重新反汇编比对）。
+专项指定的 WORD 产物连同原助记符、生成参数和 `enc/*.txt` 一并归档。若另行生成原生助记符候选，为该候选单独记录选择依据和反汇编比对结果。
