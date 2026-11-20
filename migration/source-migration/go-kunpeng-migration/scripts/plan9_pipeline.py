@@ -5,10 +5,12 @@ import argparse
 import json
 import re
 import tempfile
+from collections import defaultdict
 from pathlib import Path
 
 import plan9_atoms as atoms
 import plan9_emit as emit
+import plan9_library
 import plan9_operators as operators
 from plan9_bindings import check_host_label, expand_block, register_name
 from plan9_compound_flow import FLAGS, CompoundFlow
@@ -17,7 +19,7 @@ from plan9_packing_flow import check_bindings as check_packing_bindings
 from plan9_prefix_region import adapt_prefix
 
 ROOT = emit.DEFAULT_ASSETS
-SLOT = re.compile(r"\s*// BLOCK: ([A-Za-z_]\w*)\s*")
+SLOT = re.compile(r"\s*// SLOT: ([A-Za-z_]\w*)\s*")
 
 
 def read(path):
@@ -30,17 +32,18 @@ def require(ok, message):
 
 
 def catalog():
-    functions = emit.load_index(ROOT)["templates"]
-    blocks = read(ROOT / "blocks/index.json")["templates"]
-    suites = read(ROOT / "tests/cases.json")["suites"]
+    functions = emit.load_index(ROOT / "optimizations")["templates"]
+    regions = read(ROOT / "optimizations/regions.json")["templates"]
+    suites = read(ROOT / "optimizations/tests/cases.json")["suites"]
     library = operators.catalog()
     families = library["families"]
     rule_for = {t["id"]: key for key, family in families.items() for t in family["templates"]}
     return {
         "schema_version": 1,
         "operators": library,
+        "library": plan9_library.report(),
         "atoms": atoms.coverage(),
-        "functions": [
+        "kernels": [
             {
                 "id": f["id"],
                 "kind": f["kind"],
@@ -52,17 +55,17 @@ def catalog():
             }
             for f in functions
         ],
-        "blocks": [
+        "regions": [
             {
                 "id": b["id"],
                 "kind": b["kind"],
                 "region_match": b.get("region_match"),
                 "file": b["file"],
                 "rule": rule_for.get(b["id"]),
-                "role": "atomic-expansion" if b["kind"] == "rule" else "region",
+                "role": "atom-expansion" if b["kind"] == "atom-expansion" else "region",
                 "corpus_ids": b["corpus_ids"],
             }
-            for b in blocks
+            for b in regions
         ],
         "test_suites": [
             {
@@ -73,6 +76,17 @@ def catalog():
             for s in suites
         ],
     }
+
+
+
+def pattern_carried(match):
+    """Pattern-declared carried map {template param: shape variable}.
+
+    Enforces the homestead contract at generation time: every declared
+    carried variable must be bound to a register that the kernel template
+    produces as an output, so the loop-carried value the source hands to the
+    host is never silently dropped."""
+    return match.get("carried") or {}
 
 
 def site_forms(forms):
@@ -90,10 +104,22 @@ def site_forms(forms):
     return [{key: form[key] for key in fields if key in form} for form in forms]
 
 
-def match(cpg_path, proofs_path):
+def pointer_write_sites(graph):
+    return {
+        ins["id"]: (fn["id"], ins["gc_pointer_writes"])
+        for fn in graph["functions"]
+        for block in fn["blocks"]
+        if block.get("reachable")
+        for ins in block["instructions"]
+        if ins.get("gc_pointer_writes")
+    }
+
+
+def match(cpg_path, proofs_path, engine_mode="default"):
     graph = read(cpg_path)
     require(graph.get("schema_version") == 1, "Unsupported CPG schema")
     atom_rows = []
+    pointer_writes = pointer_write_sites(graph)
     flow = ValueFlow(graph)
 
     def graph_evidence(nodes):
@@ -129,7 +155,7 @@ def match(cpg_path, proofs_path):
                 prefixed = any(x["op"] in ("LOCK", "REP", "REPN", "REPNE", "REPE") for x in previous)
                 choices = (
                     []
-                    if prefixed
+                    if prefixed or ins["id"] in pointer_writes
                     else site_forms(
                         atoms.match_instruction(ins["op"], ins["args"], operands=ins.get("operands"))
                     )
@@ -152,8 +178,10 @@ def match(cpg_path, proofs_path):
                 if prefixed:
                     continue
                 for path, roles, forms, proof in compounds.matches(ins):
-                    choices = site_forms(forms)
                     ids = [x["id"] for x in path]
+                    if pointer_writes.keys() & set(ids):
+                        continue
+                    choices = site_forms(forms)
                     footprints = path[-1].setdefault("atomic_sequence_footprints", {})
                     for f in choices:
                         footprints.setdefault(f["rule_id"], []).append(ids)
@@ -171,7 +199,23 @@ def match(cpg_path, proofs_path):
                             "flow_proof": proof,
                         }
                     )
-    matches = operators.match(graph, read(proofs_path) if proofs_path else None, flow=flow)
+    matches = operators.match(graph, read(proofs_path) if proofs_path else None, flow=flow, engine_mode=engine_mode)
+    for ident, (function_id, fields) in pointer_writes.items():
+        matches["gaps"].append(
+            {
+                "function_id": function_id,
+                "status": "pending",
+                "reason": "Go pointer-field write requires a Go host update: "
+                + ", ".join(sorted({field["param"] + "." + field["field"] for field in fields})),
+                "requirements": ["host-go-pointer-writeback"],
+                "evidence": [ident, *sorted({field["host_id"] for field in fields})],
+                "gc_pointer_writes": fields,
+            }
+        )
+    for candidate in matches["matches"]:
+        if pointer_writes.keys() & set(candidate["instructions"]):
+            candidate["requirements"].append("host-go-pointer-writeback")
+            candidate["status"] = "pending"
     matches["cpg_sha256"] = emit.digest(cpg_path.read_bytes())
     matches["atoms"] = atom_rows
     normalized = {
@@ -241,7 +285,9 @@ def vector_template(component, match, function, features):
         for item in match["templates"]
         if item["isa"] == "sve" and set(item.get("features", [])) <= features
     ]
-    require(sve, "No SVE template for this match and target features; record the reason and select a fallback")
+    require(
+        sve, "No SVE template for this match and target features; record the reason and select a fallback"
+    )
     require(len(sve) == 1, "Select the SVE template whose constraints match the reviewed source region")
     return sve[0]
 
@@ -275,6 +321,14 @@ def generate(args):
     review = match(args.cpg, args.proofs)
     recipe = read(args.recipe)
     require(recipe.get("schema_version") == 1, "Expected recipe schema_version 1")
+    if "function_id" not in recipe:
+        require(
+            not (recipe.get("skeleton_files") and recipe.get("variants_spec")),
+            "skeleton-style recipe (skeleton_files + variants_spec) has no function_id — "
+            "it must go through plan9_recipe_gen.py compose, not the component-binding "
+            "generate route (bare KeyError 'function_id' on generate-flate-decode)",
+        )
+        require(False, "recipe has no function_id — the component-binding generate route needs one")
     fn = next((f for f in graph["functions"] if f["id"] == recipe["function_id"]), None)
     require(fn is not None, "Unknown source function")
     if "cpg_sha256" in recipe:
@@ -289,8 +343,15 @@ def generate(args):
     for key in ("entry", "candidate_id", "reference", "baseline", "dispatch"):
         require(isinstance(recipe.get(key), str) and recipe[key].strip(), "Missing " + key)
     evidence(recipe.get("host_evidence"), ("signature", "bounds", "effects"))
-    funcs = {f["id"]: f for f in emit.load_index(ROOT, check_files=False)["templates"]}
-    blocks = {b["id"]: b for b in read(ROOT / "blocks/index.json")["templates"]}
+    pointer_writes = {
+        ident: fields
+        for ident, (function_id, fields) in pointer_write_sites(graph).items()
+        if function_id == fn["id"]
+    }
+    if pointer_writes:
+        evidence(recipe.get("host_evidence"), ("gc_writeback",))
+    funcs = {f["id"]: f for f in emit.load_index(ROOT / "optimizations", check_files=False)["templates"]}
+    blocks = {b["id"]: b for b in read(ROOT / "optimizations/regions.json")["templates"]}
     choices = {m["id"]: m for m in review["matches"] if m["function_id"] == fn["id"]}
     atom_forms = {
         m["instruction_id"]: m
@@ -309,6 +370,13 @@ def generate(args):
     for component in recipe["components"]:
         mid = component.get("match_id")
         m = choices.get(mid)
+        source = (
+            m["instructions"] if m else component.get("instruction_ids", [component.get("instruction_id")])
+        )
+        require(
+            not pointer_writes.keys() & set(source),
+            "Assembly component covers a Go pointer write; return scalar progress and update the field in Go",
+        )
         tid = vector_template(component, m, fn, features)
         if mid is not None:
             require(m and m["status"] == "matched", f"Unproved operator {mid}")
@@ -334,6 +402,8 @@ def generate(args):
                 "source_atoms": m.get("source_atoms", []),
                 "atomic_forms": m["atomic_forms"],
                 "recognized_sequences": m.get("recognized_sequences", []),
+                "bindings": m.get("bindings", {}),
+                "derives": m.get("derives", {}),
             }
             if component.get("source_vector") is not None:
                 details["source_vector"] = component["source_vector"]
@@ -420,11 +490,32 @@ def generate(args):
                 evidence(recipe["host_evidence"], ["signature_adapter"])
             details["source_signatures"] = declarations
             details["target_signature"] = item["signature"]
-            whole = emit.load_template(ROOT, item)
+            whole = emit.load_template(ROOT / "optimizations", item)
         elif tid in blocks:
             item = blocks[tid]
+            # Parameter flow (dual-track): templates may declare consumes
+            # {param: "derives.<key>"}; the recognition derives fill those
+            # template parameters automatically, with recipe bindings keeping
+            # priority. The legacy special-case paths below stay authoritative
+            # and now cross-check against the declaration when both exist.
+            consumes = item.get("consumes") or {}
+            if consumes:
+                require(m is not None, f"{tid} consumes derives but the component has no operator match")
+                source_derives = m.get("derives") or {}
+                for param, source in consumes.items():
+                    require(
+                        isinstance(source, str) and source.startswith("derives."),
+                        f"consumes source for {param} must be derives.<key>",
+                    )
+                    require(param in item.get("parameters", {}), f"consumed {param} is not a template parameter")
+                    key = source[len("derives."):]
+                    require(key in source_derives, f"consumed derives key missing for {param}: {source}")
+                    if param not in component.get("bindings", {}):
+                        component["bindings"][param] = source_derives[key]
             if m and m["family"] in operators.MIXED_FAMILIES:
-                layout = m["facts"]["layout"]
+                # vector-encoder-producer proposals don't carry legacy layout
+                # facts; the recipe bindings are authoritative in that case.
+                layout = m["facts"].get("layout") or {}
                 supplied = component["bindings"]
                 require(
                     all(
@@ -437,7 +528,7 @@ def generate(args):
                 details["source_layout"] = layout
             if m and m["family"] in operators.PACKING_FAMILIES:
                 check_packing_bindings(m, component)
-            body, details["binding"] = expand_block(ROOT / "blocks", item, component)
+            body, details["binding"] = expand_block(ROOT / "optimizations/regions", item, component)
             if m and m["coverage"]["kind"] == "vector-byte-lookup":
                 count = component["bindings"]["n"]
                 require(
@@ -475,6 +566,15 @@ def generate(args):
             body = "\n".join(body)
         else:
             raise ValueError(f"No renderer for {tid}")
+        # Homestead lint: a declared carried variable must land on a template
+        # output register - the loop-carried value the source hands to the host
+        # is produced by the kernel, never silently dropped.
+        carried = pattern_carried(m) if m else {}
+        for tparam, var in carried.items():
+            require(tparam in item.get("outputs", []),
+                    f"carried {var} -> {tparam} is not a template output: the kernel must produce the loop-carried value")
+            require(tparam in component.get("bindings", {}),
+                    f"carried {tparam} has no binding: the loop-carried value has no register homestead")
         require(set(item["features"]) <= features, f"Missing target features for {tid}: {item['features']}")
         versions.append(item["min_go"])
         if whole is None:
@@ -561,13 +661,108 @@ def generate(args):
     return write_bundle(args.output, {names[k]: v for k, v in parts.items()}, manifest)
 
 
+
+
+def profile_triage(args):
+    """四桶初筛：把迁移后的残余缺口按沉淀去向归类为机器可读 backlog。
+
+    桶2/桶3 纯机器判定（coverage 审计缺档 + verify_entries 无收益候选）；
+    桶1/桶4 产出证据与提示，待 agent 判断形状可否契约化。
+    """
+    matches = read(args.matches)
+    coverage_doc = catalog()
+    library_audit = coverage_doc["library"]["audit"] if "audit" in coverage_doc.get("library", {}) else coverage_doc["library"]
+    results = read(args.results) if getattr(args, "results", None) else {"entries": []}
+
+    # 桶2：已识别未生成 —— 算子库三档缺位 + no-*-implementation 义务
+    missing_tiers = []
+    for item in library_audit.get("operators", []):
+        isas = set(item.get("implementations", {}).get("isas", []))
+        missing = sorted({"scalar", "neon", "sve"} - isas)
+        if missing:
+            missing_tiers.append({"family": item["id"], "missing_isas": missing,
+                                  "region_templates": item["implementations"].get("region_templates", 0)})
+    impl_gaps = defaultdict(set)
+    for m in matches["matches"]:
+        for req in m.get("requirements", []):
+            if req.startswith("no-") and req.endswith("-implementation"):
+                impl_gaps[m.get("family", "?")].add(req)
+    for family, reqs in sorted(impl_gaps.items()):
+        missing_tiers.append({"family": family, "missing_isas": sorted(reqs),
+                              "source": "match-obligations"})
+
+    # 桶3：已生成无收益 —— verify_entries 判据（dominates 取反）
+    withdrawn = []
+    for entry in results.get("entries", []):
+        for ident, row in entry.get("variants", {}).items():
+            if row.get("role") == "baseline":
+                continue
+            measurements = row.get("measurements", {})
+            effects = {w: v.get("effect") for w, v in measurements.items()}
+            slower = [w for w, e in effects.items() if e == "slower"]
+            faster = [w for w, e in effects.items() if e == "faster"]
+            if slower or (measurements and not faster):
+                withdrawn.append({"entry": entry.get("entry"), "package_dir": entry.get("package_dir"),
+                                  "candidate": ident, "slower_workloads": slower,
+                                  "faster_workloads": faster, "reason": row.get("reason")})
+
+    # 桶1：新算子形状 —— no-operator-proof 的函数分组 + 原子提示
+    shape_backlog = defaultdict(lambda: {"atom_hints": set(), "pending_gaps": 0})
+    for g in matches.get("gaps", []):
+        if g.get("status") == "pending" and str(g.get("reason", "")).startswith("no operator proof"):
+            key = g["function_id"]
+            shape_backlog[key]["pending_gaps"] += 1
+    atoms_by_fn = defaultdict(set)
+    for row in matches.get("atoms", []):
+        ident = row.get("instruction_id") or ""
+        fn = ident.rsplit("/b", 1)[0]
+        for form in row.get("forms", []):
+            for cid in form.get("corpus_ids", []):
+                atoms_by_fn[fn].add(cid)
+    for key in list(shape_backlog):
+        shape_backlog[key]["atom_hints"] = sorted(atoms_by_fn.get(key, set()))[:8]
+
+    # 桶4：疑似状态机 —— result-flow unresolved / 带未建模效果的函数
+    state_machine = []
+    seen = set()
+    for g in matches.get("gaps", []):
+        reason = str(g.get("reason", ""))
+        if g.get("status") == "pending" and ("unresolved" in reason or "result flow" in reason):
+            key = (g["function_id"], reason[:40])
+            if key not in seen:
+                seen.add(key)
+                state_machine.append({"function_id": g["function_id"], "reason": reason,
+                                      "family": g.get("family")})
+
+    return {
+        "schema_version": 1,
+        "buckets": {
+            "shape_backlog": [
+                {"function_id": k, "pending_gaps": v["pending_gaps"], "atom_hints": v["atom_hints"],
+                 "action": "待 agent 判断形状可否契约化，可则按 §5 入库"}
+                for k, v in sorted(shape_backlog.items())
+            ],
+            "missing_tiers": missing_tiers,
+            "withdrawn_candidates": withdrawn,
+            "state_machine_candidates": state_machine,
+        },
+        "counts": {
+            "shape_backlog": len(shape_backlog), "missing_tiers": len(missing_tiers),
+            "withdrawn": len(withdrawn), "state_machine": len(state_machine),
+        },
+        "note": "桶1/桶4 需 agent 判断；桶2/桶3 为机器初筛，可直接入库/撤回",
+    }
+
+
+
+
 def test_subject(review, match_id):
     matches = {m["id"]: m for m in review["matches"]}
     selected = matches.get(match_id)
     require(selected and selected["status"] == "matched", "Select a proved source region")
     member_ids = selected.get("fusion", {}).get("members", [match_id])
     catalog = operators.catalog(include_tests=False)["families"]
-    suites = read(ROOT / "tests/cases.json")["suites"]
+    suites = read(ROOT / "optimizations/tests/cases.json")["suites"]
     keys = {k for suite in suites for k in (*suite["selectors"], *suite.get("requires", {}))}
     keys.update(k for suite in suites for case in suite["cases"] for k in case.get("requires", {}))
     keys.update(("min_elements", "max_elements", "length_multiple", "effects"))
@@ -600,10 +795,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("coverage")
+    triage = sub.add_parser("profile-triage")
+    triage.add_argument("--matches", required=True, help="library-diff/match 输出的 matches.json")
+    triage.add_argument("--results", help="plan9_verify_entries.py 的 results.json（桶3）")
     for cmd in ("match", "test-subject", "generate"):
         p = sub.add_parser(cmd)
         p.add_argument("--cpg", type=Path, required=True)
         p.add_argument("--proofs", type=Path)
+        if cmd != "generate":
+            p.add_argument(
+                "--engine",
+                choices=("default", "legacy", "library"),
+                default="default",
+                help="default: engine first with recognizer fallback; library: migrated families are engine-only",
+            )
         if cmd == "test-subject":
             p.add_argument("--match-id", required=True)
     p.add_argument("--source-root", type=Path, help="Relocated source tree from the same CPG revision")
@@ -619,8 +824,10 @@ def main():
     try:
         if args.command == "coverage":
             result = catalog()
+        elif args.command == "profile-triage":
+            result = profile_triage(args)
         elif args.command in ("match", "test-subject"):
-            result = match(args.cpg, args.proofs)
+            result = match(args.cpg, args.proofs, engine_mode=args.engine)
             if args.command == "test-subject":
                 result = test_subject(result, args.match_id)
         else:

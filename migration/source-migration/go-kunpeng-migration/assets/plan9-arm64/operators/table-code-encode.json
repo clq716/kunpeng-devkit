@@ -1,0 +1,136 @@
+{
+ "schema_version": 1,
+ "id": "table-code-encode",
+ "title": "table-driven variable-length code emission into an lsb-first bitstream",
+ "contract": {
+  "operation": "table-code-encode",
+  "element_bits": 8,
+  "writer": "lsb-first",
+  "flush": "strictly-over-64",
+  "effects": "output-writes",
+  "result": "consumed-written-residual"
+ },
+ "recognition": {
+  "patterns": [
+   {
+    "id": "table-entry-code-bitstream-chain",
+    "kind": "recall",
+    "scope": "loop",
+    "comment": "Byte entry read from a Huffman/variable-length code table, split into code and length fields, merged into a 64-bit lsb-first bit buffer with the length accumulated, and a word store flushing the full 64-bit stage. Recall tier: the SVE template vectorizes the per-byte loop, but the combined code/length/flush accounting is contract-level and the host must prove the writer emits exactly the same bit stream, including the residual (<64 bits) tail and the final consumed/written bookkeeping.",
+    "variables": {
+     "table": {
+      "domain": "gpr64"
+     }
+    },
+    "constraints": [],
+    "derives": {},
+    "shape": {
+     "kind": "chain",
+     "nodes": [
+      {
+       "node": "load",
+       "op": "MOV[WLQ]",
+       "memory": {
+        "access": "read",
+        "width_bits": 32,
+        "base": "table",
+        "scale": 4
+       }
+      },
+      {
+       "node": "code",
+       "op": "AND[LQ]?"
+      },
+      {
+       "node": "merge",
+       "op": "OR[LQ]?"
+      },
+      {
+       "node": "store",
+       "op": "MOV[QL]?",
+       "memory": {
+        "access": "write",
+        "width_bits": 64
+       }
+      }
+     ],
+     "edges": [
+      [
+       "load",
+       "code"
+      ],
+      [
+       "code",
+       "merge"
+      ],
+      [
+       "merge",
+       "store"
+      ]
+     ]
+    },
+    "predicates": [
+     "closed_region",
+     "no_unresolved_gaps",
+     "no_gc_pointer_writes"
+    ],
+    "facts": {
+     "table": {
+      "node": "load",
+      "field": "base"
+     }
+    }
+   },
+   {
+    "id": "sve-table-code-batch-loop",
+    "kind": "recall",
+    "scope": "loop",
+    "comment": "Vectorized code-emission loop: per-lane table lookup feeding variable per-lane shifts (VPSLLVQ) and OR merges with a lane-length accumulator, closing with a masked scatter of the full words plus a residual scalar path. Recall tier so the packed-token-encode / table-code-encode SVE templates can be attached once the writer contract is proven.",
+    "variables": {},
+    "constraints": [],
+    "derives": {},
+    "shape": {
+     "kind": "chain",
+     "nodes": [
+      {
+       "node": "gather",
+       "op": "VPGATHERDD|VPGATHERDQ|VGATHERDPS|VGATHERDPD|VPERM"
+      },
+      {
+       "node": "vshift",
+       "op": "VPSLLVQ|VPSRLVQ"
+      },
+      {
+       "node": "vmerge",
+       "op": "VPORQ|VPORD"
+      },
+      {
+       "node": "vaccum",
+       "op": "VPADDQ|VPADDD"
+      }
+     ],
+     "edges": [
+      [
+       "gather",
+       "vshift"
+      ],
+      [
+       "vshift",
+       "vmerge"
+      ],
+      [
+       "vmerge",
+       "vaccum"
+      ]
+     ]
+    },
+    "predicates": [
+     "closed_region",
+     "no_unresolved_gaps",
+     "no_gc_pointer_writes"
+    ],
+    "facts": {}
+   }
+  ]
+ }
+}

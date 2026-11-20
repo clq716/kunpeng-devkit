@@ -2,6 +2,7 @@
 """Extract assembly control flow and a typed code property graph from selected Plan 9 sources."""
 
 import argparse
+from contextlib import ExitStack
 import fcntl
 from hashlib import sha256
 import json
@@ -19,8 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cpg import build_cpg
 
 
-OUTPUT_DIRECTORY = "asm_graph"
-ARTIFACTS = ("cfg.json", "cfg.md", "cpg.json")
+CFG_DIRECTORY = "asm_graph"
+ARTIFACTS = {"cfg.json": CFG_DIRECTORY, "cfg.md": CFG_DIRECTORY, "cpg.json": "cpg"}
 ARCHITECTURES = ("amd64", "arm64")
 OPEN_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -147,8 +148,9 @@ def validate_result(graph, selected, checksums):
     return unresolved_count
 
 
-def check_destinations(directory_fd):
-    for name in ARTIFACTS:
+def check_destinations(directories):
+    for name, directory in ARTIFACTS.items():
+        directory_fd = directories[directory]
         try:
             current = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
         except FileNotFoundError:
@@ -160,50 +162,55 @@ def check_destinations(directory_fd):
 def publish(work, data):
     reject_symlinks(work)
     work.mkdir(parents=True, exist_ok=True)
-    work_fd = os.open(work, OPEN_DIRECTORY)
-    try:
-        try:
-            os.mkdir(OUTPUT_DIRECTORY, dir_fd=work_fd)
-        except FileExistsError:
-            pass
-        directory_fd = os.open(OUTPUT_DIRECTORY, OPEN_DIRECTORY, dir_fd=work_fd)
-    finally:
-        os.close(work_fd)
+    with ExitStack() as resources:
+        work_fd = os.open(work, OPEN_DIRECTORY)
+        resources.callback(os.close, work_fd)
+        directories = {}
+        for directory in dict.fromkeys(ARTIFACTS.values()):
+            try:
+                os.mkdir(directory, dir_fd=work_fd)
+            except FileExistsError:
+                pass
+            directory_fd = os.open(directory, OPEN_DIRECTORY, dir_fd=work_fd)
+            resources.callback(os.close, directory_fd)
+            directories[directory] = directory_fd
 
-    staged = {}
-    try:
-        # Serialize the graph replacements without locking unrelated graph artifacts.
-        fcntl.flock(directory_fd, fcntl.LOCK_EX)
-        check_destinations(directory_fd)
-        for name, content in zip(ARTIFACTS, data):
-            temporary = f".{name}.{uuid4().hex}"
-            descriptor = os.open(
-                temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                0o600, dir_fd=directory_fd,
-            )
-            staged[name] = temporary
-            with os.fdopen(descriptor, "wb") as output:
-                output.write(content)
-        for name, temporary in staged.items():
-            os.replace(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
-    finally:
+        # Use the CFG directory lock for the whole graph artifact set.
+        fcntl.flock(directories[CFG_DIRECTORY], fcntl.LOCK_EX)
+        check_destinations(directories)
+        staged = {}
         try:
-            for temporary in staged.values():
+            for name, content in data.items():
+                directory_fd = directories[ARTIFACTS[name]]
+                temporary = f".{name}.{uuid4().hex}"
+                descriptor = os.open(
+                    temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    0o600, dir_fd=directory_fd,
+                )
+                staged[name] = (directory_fd, temporary)
+                with os.fdopen(descriptor, "wb") as output:
+                    output.write(content)
+            for name, (directory_fd, temporary) in staged.items():
+                os.replace(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        finally:
+            for directory_fd, temporary in staged.values():
                 try:
                     os.unlink(temporary, dir_fd=directory_fd)
                 except FileNotFoundError:
                     pass
-        finally:
-            os.close(directory_fd)
 
 
 def run(args):
     project = absolute_directory(args.project_root, "--project-root", must_exist=True)
     work = absolute_directory(args.work_dir, "--work-dir", must_exist=False)
-    if work.is_relative_to(project) or project.is_relative_to(work):
-        raise ValueError("project and work directories must be disjoint")
-    destination = work / OUTPUT_DIRECTORY
-    for path in (destination, *(destination / name for name in ARTIFACTS)):
+    if work.is_relative_to(project):
+        raise ValueError("work directory must be outside the project")
+    for directory in set(ARTIFACTS.values()):
+        output = work / directory
+        if output.is_relative_to(project) or project.is_relative_to(output):
+            raise ValueError(f"graph artifact directory must be disjoint from the project: {output}")
+    destinations = {name: work / directory / name for name, directory in ARTIFACTS.items()}
+    for path in destinations.values():
         reject_symlinks(path)
 
     selected = selected_files(project, args)
@@ -260,7 +267,11 @@ def run(args):
         raise ValueError("a Go host source changed during extraction")
     if digest_inputs(selected) != checksums:
         raise ValueError("a selected source changed during extraction; graph artifacts were not published")
-    publish(work, [cfg_bytes, markdown.encode("utf-8"), json.dumps(cpg, ensure_ascii=False).encode("utf-8")])
+    publish(work, {
+        "cfg.json": cfg_bytes,
+        "cfg.md": markdown.encode("utf-8"),
+        "cpg.json": json.dumps(cpg, ensure_ascii=False).encode("utf-8"),
+    })
     return {
         "status": graph["status"],
         "goarch": graph["goarch"],
@@ -269,9 +280,9 @@ def run(args):
         "functions": len(items(graph, "functions")),
         "diagnostics": len(items(graph, "diagnostics")),
         "unresolved_transfers": unresolved_count,
-        "json": str(destination / "cfg.json"),
-        "markdown": str(destination / "cfg.md"),
-        "cpg": str(destination / "cpg.json"),
+        "json": str(destinations["cfg.json"]),
+        "markdown": str(destinations["cfg.md"]),
+        "cpg": str(destinations["cpg.json"]),
         "cpg_status": cpg["cpg_status"],
     }
 

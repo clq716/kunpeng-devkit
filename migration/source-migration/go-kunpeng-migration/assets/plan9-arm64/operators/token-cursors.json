@@ -1,0 +1,43 @@
+{
+ "schema_version": 1,
+ "id": "token-cursors",
+ "title": "Token stream cursor tracking (litLen/dist/extra field extraction)",
+ "contract": {
+  "operation": "token-cursor",
+  "element_bits": 32,
+  "access": "contiguous",
+  "bounds": "bounded",
+  "result": "cursor-values",
+  "effects": "read-only",
+  "dependency": "independent-tokens"
+ },
+ "recognition": {
+  "patterns": [
+   {
+    "id": "token-cursor-chunk",
+    "kind": "recall",
+    "scope": "chunk",
+    "comment": "Anchor on SHRL|SHLQ|MOVL opcode chain.",
+    "variables": {},
+    "constraints": [],
+    "derives": {},
+    "shape": {
+     "kind": "chain",
+     "nodes": [
+      {
+       "node": "op",
+       "op": "SHRL|SHLQ|MOVL"
+      }
+     ],
+     "edges": []
+    },
+    "predicates": [
+     "closed_region",
+     "no_unresolved_gaps",
+     "no_gc_pointer_writes"
+    ],
+    "facts": {}
+   }
+  ]
+ }
+}

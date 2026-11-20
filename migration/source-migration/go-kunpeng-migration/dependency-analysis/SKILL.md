@@ -20,22 +20,20 @@ metadata:
 - **禁止**：构建、编译、汇编、链接、代码生成、测试或运行探针，包括 `go build/test/run/install/generate`、`go tool compile/asm/link`、`go list -export`，向 Clang/GCC 输入源码进行预处理、语法检查或编译（含 `-E`、`-fsyntax-only`、`-S`、`-c`），以及执行 `configure`、CMake/Make/Ninja/Bazel/Blade 的配置、构建或测试流程。不得运行项目构建/生成脚本、构建 LLVM/`asm2arm_tool` 或调用 Native 生成流程，也不得下载/安装工具链或执行会修改依赖状态的 `go get`、`go mod tidy/download`。
 - **无临时验证例外**：即使只编译一个函数、空程序、最小样例，使用 `go test -run '^$'`，输出到 `/tmp`、`$WORK_DIR`、源码副本或 `/dev/null`，或执行后删除产物，也属于越界。不得通过脚本、容器、远程执行、其他 Skill 或子 agent 间接完成这些操作；不得以“只是探测”“不改项目”“先验证一下”为理由放行。
 - **证据不足就停止该项探测**：缺少依赖源码、版本来源或兼容性证据时，记录“未知/待验证”、已有证据、缺失条件和归属阶段；工具/输入准备留给阶段 4，编译与运行验证留给阶段 5，需用户决策的项交阶段 3。不得创建临时源码、模块或工程补证据。**存在待验证项不妨碍完成阶段 2；编译成功不是本阶段完成条件。**
+- **汇编文件仅限文件级元数据（强制）**：对 `.s` 文件最多查看文件名、大小、扩展名和 `file` 输出等元数据，**不得读取文件内容**——包括 `head`/`cat`/`grep`/`objdump`/`wc` 等任何形式的内容查看，即使只看 1 行或 1 条指令。汇编内容分析（TEXT 块、SIMD 指令检测、逐入口登记、指令占比）全部由阶段 4 的 CPG 流程完成，阶段 2 预扫不产生任何性能增益。仅允许的操作：文件枚举入 `STAGE2_ASM_FILES`、按文件名模式判断有无 arm64 对应物、`wc -l` 或 `stat` 取大小、`file` 取格式。Go 声明交叉引用仅读 `.go` 文件，不读 `.s` 文件。
 - **写入与结束范围**：仅写本 Skill 规定的分析报告、待确认/待切换清单及首次免检清单模板；报告完成后返回主编排，不自行进入后续阶段。若已经误执行禁止操作，立即停止相关验证和排错，如实记录已执行命令、结果及产物位置并回报主编排，不继续修复或删除记录掩盖越界。
 
 **结论口径**：只依据已有证据填写“静态未见架构障碍”“存在候选实现”“架构匹配/不匹配”“构建约束覆盖”或“未知/待验证”等结论，并注明文件、版本或历史记录来源。文件存在、版本符合、架构匹配均不等于编译或运行通过；不写“必定兼容”或未经验证的“可用”。后续建议标明阶段 3 决策、阶段 4 准备/适配或阶段 5 编译/运行验证，不为填满报告消除所有未知项。
 
 **Sonic Native 识别即停止（优先于通用分析）**：只依据依赖声明、文件路径、已有生成配置和非生成的绑定声明，记录存在性及 `JIT / SL / 混合 / 未知`。确认存在后，转换/生成职责直接标记为“阶段 4：`asm2arm_tool`”，结束该 Native 项的实现分析；阶段 2 不阅读其 C/C++ 实现、生成的 Go 包装/机器码数组或汇编，不追踪 Loader 函数体、算法、ABI、栈元数据、转换可行性或 SVE 实现。模式证据不足就填“未知”并记录缺口，不通过研究实现补齐；同一项不重复识别。随后仅记录 LLVM/Clang 准备信息，继续分析其他普通依赖，不在本阶段运行工具。
 
+**avo 生成源识别即登记（与 Native 识别同优先级）**：按生成器形态识别，不绑定具体仓库路径——项目内存在以 Go 程序生成 Plan9 汇编（`.s`/stub）的生成器源文件（如 `_generate/` 目录、`//go:build ignore` 生成器 Go 文件；go.mod 中的生成器依赖如 `mmcloughlin/avo` 仅作示例性佐证，不作判定前提），即记为 avo 来源，登记生成器位置与其产物对应的内核文件。**能否生成 arm64 不在本阶段判定**，交由用户在阶段 3 确认，不做任何分支/fork 预判。不读取生成器实现、不试编译、不跑探针；识别后停止该项深入分析，将路线选择写入 `stage_2_pending_items.md`，由阶段 3 统一提问。细则见 [avo 生成链迁移参考](../source-migration-scan/references/avo-generation.md)。
+
 ### 输入参数
 
-本子 Skill 接收以下三个路径变量作为输入：
+路径沿用[主 Skill 的工作目录约定](../SKILL.md#工作目录约定)。主编排传入只读原始路径 `SOURCE_ROOT`、工作目录 `WORK_DIR` 和供静态检查的副本路径 `PROJECT_ROOT="$WORK_DIR/source"`。`SKILL_DIR` 是本子 Skill 的上一级目录。
 
-- `<项目绝对路径>` -> `PROJECT_ROOT`
-- `<工作目录绝对路径>` -> `WORK_DIR`
-- `<skill目录绝对路径>` -> `SKILL_DIR`（go-kunpeng-migration skill 目录）
-
-- `SKILL_DIR`：本 skill 自知（go-kunpeng-migration 目录 = 本子 skill 目录的上一层）。
-- `PROJECT_ROOT`、`WORK_DIR`：主编排调用时由主编排传入；独立调用时优先从用户提示词取，未提供则向用户提问获取。
+独立调用时可直接只读检查用户指定的 `SOURCE_ROOT`。此时本节只读命令中的 `PROJECT_ROOT` 指分析输入。报告和其他允许的写入放在与原始源码区分离的 `WORK_DIR`。
 
 支持以下 Go 构建系统的依赖分析：
 
@@ -65,7 +63,8 @@ cat "$REPORT"
 
 > **若环境检测报告不存在**（用户跳过阶段 1 直接执行阶段 2），仅根据已有文件识别构建系统；缺失信息记为未知，不补做环境搭建或验证：
 > ```bash
-> find "$PROJECT_ROOT" -maxdepth 3 -name .git -prune -o -type f \
+> STAGE2_PRUNE=(); for d in .git .svn .hg .idea .vscode .vs .zcode .opencode .claude .cursor .codex .continue .codeium .tabnine .windsurf .trae .cline .copilot .roo .augment .agent .gemini .agents .aider node_modules .venv venv __pycache__ .cache .gradle .tox .pytest_cache .mypy_cache .devcontainer; do STAGE2_PRUNE+=(-name "$d" -o); done; unset 'STAGE2_PRUNE[-1]'
+> find "$PROJECT_ROOT" \( "${STAGE2_PRUNE[@]}" \) -prune -o -maxdepth 3 -type f \
 >   \( -name "go.mod" -o -name "WORKSPACE" -o -name "Makefile" \
 >   -o -name "BLADE_ROOT" -o -name ".gitmodules" \) -print | sort
 > ```
@@ -77,7 +76,8 @@ cat "$REPORT"
 **在启动任何仓库分析之前**，先读取全局免检清单，复用已有适配记录，避免重复静态调查：
 
 ```bash
-# 实例不存在时从 skill 模板复制（首次使用）；实例随 $WORK_DIR 在同一 workspace 内跨项目积累
+# 实例不存在时从 skill 模板复制（首次使用）；实例按 WORK_DIR 隔离，同一 IDE 工作区内
+# 分析多个项目时随 WORK_DIR 复用积累；跨工作区不复用，需要迁移历史记录时手动合并文件
 [ -f "$WORK_DIR/kunpeng_confirmed.md" ] || \
   cp "$SKILL_DIR/dependency-analysis/assets/kunpeng_confirmed_template.md" "$WORK_DIR/kunpeng_confirmed.md"
 cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
@@ -90,6 +90,27 @@ cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
 > **在清单中命中的依赖，已知 ARM 适配方案**：在报告中**展示一条**并标注「已知 ARM 适配，待阶段 3 末尾切换」，把区块记录的 ARM 分支/commit/URL/备注记下供阶段 3 末尾切换，不再探测、不再询问用户。
 
 **后续内容搜索范围**：先枚举文件路径，再以本节来源记录建立 Bash 文件数组 `STAGE2_GO_FILES`（普通 Go 源码）、`STAGE2_ASM_FILES`（手写汇编）、`STAGE2_BUILD_FILES`（普通构建声明）。每个元素必须是已确认非 Native 的具体文件绝对路径，不得填目录或通配符；Native 专用实现目录、生成物、疑似但来源未明的文件及 `.git` 元数据均不进入数组，不能在搜索后用 `grep -v` 才过滤。混合目录按文件排除，不排除整个依赖模块而漏掉普通 CGO/手写汇编。以下内容查询仅使用这些数组；未完成筛选或数组为空时跳过并记录缺口，不退回全目录搜索。目录枚举保留 `.gitmodules`，需要提交/来源证据时仅做定向只读 Git 查询。
+
+数组构建骨架（先枚举后逐文件确认，禁止先全量搜索后 `grep -v` 反滤；非项目源码目录见排除约束，不进入数组）：
+
+```bash
+# 非项目源码目录一律 prune(清单见 references/migration-workspace.md,与脚本 EXCLUDED_DIRS 一致)
+STAGE2_PRUNE=(); for d in .git .svn .hg .idea .vscode .vs .zcode .opencode .claude .cursor .codex .continue .codeium .tabnine .windsurf .trae .cline .copilot .roo .augment .agent .gemini .agents .aider node_modules .venv venv __pycache__ .cache .gradle .tox .pytest_cache .mypy_cache .devcontainer; do STAGE2_PRUNE+=(-name "$d" -o); done; unset 'STAGE2_PRUNE[-1]'
+STAGE2_GO_FILES=(); STAGE2_ASM_FILES=(); STAGE2_BUILD_FILES=()
+while IFS= read -r f; do
+    case "$f" in
+        *.s)  STAGE2_ASM_FILES+=("$f") ;;   # 仅小写 .s（Plan 9）；.S 大写按 C 侧登记，不入此数组
+        *.go) STAGE2_GO_FILES+=("$f") ;;
+        *)    STAGE2_BUILD_FILES+=("$f") ;;
+    esac
+done < <(find "$PROJECT_ROOT" \( "${STAGE2_PRUNE[@]}" \) -prune -o -type f \
+    \( -name "*.go" -o -name "*.s" -o -name "*.S" -o -name "go.mod" \
+       -o -name "WORKSPACE" -o -name "MODULE.bazel" -o -name "BUILD" \
+       -o -name "BUILD.bazel" -o -name "Makefile" -o -name "*.mk" \
+       -o -name "BLADE_ROOT" \) -print | sort)
+```
+
+枚举后逐文件按依赖声明、生成配置和路径证据确认非 Native；确认 Native 的文件移出数组并登记归属，`.S`（大写）文件按 CGO/C 侧登记（见 §5 后缀分流规则）。
 
 ---
 
@@ -143,6 +164,12 @@ else
 fi
 ```
 
+```bash
+# 顺带静态读取已缓存依赖自身 go.mod 的版本要求，与项目生效工具链（阶段 1 报告）比对
+# 依赖要求版本 > 项目生效版本 → 写待确认项（选项：升级工具链 / 降级依赖 / 忽略）
+rg -n "^go |^toolchain " --glob go.mod <已缓存依赖目录们>
+```
+
 ---
 
 ### 4. 分析 CGO 依赖（C/C++ 库）
@@ -155,7 +182,7 @@ fi
 # 仅搜索已确认非 Native 的 Go 文件，不递归扫描目录
 if ((${#STAGE2_GO_FILES[@]})); then
     rg -n 'import "C"|#cgo' -- "${STAGE2_GO_FILES[@]}"
-    rg -n '#cgo.*LDFLAGS' -- "${STAGE2_GO_FILES[@]}" | grep -oP '\-l\S+'
+    rg -n '#cgo.*LDFLAGS' -- "${STAGE2_GO_FILES[@]}" | grep -oE -- '-l[^[:space:]]+'
 fi
 ```
 
@@ -186,54 +213,55 @@ fi
 
 ---
 
-### 5. 分析 Go 汇编文件（*.s）
+### 5. 分析 Go 汇编文件（*.s）——仅文件级元数据
 
-**生成物分流**：复用已有来源记录；Sonic Native 已移交 `asm2arm_tool`，不再读取其文件来重复判断归属。来源未知的疑似生成物记录待确认，不以读取机器码或指令来分类。本节仅处理 `STAGE2_ASM_FILES` 中已确认的手写汇编。
+> **强制约束**：本节不得读取 `.s` 文件内容（含 `head`/`grep`/`cat`/`wc` 等），仅使用文件名、大小、扩展名和 `file` 输出做判断。汇编内容分析（TEXT 块、SIMD 检测、指令占比、逐入口登记）全部由阶段 4 的 CPG 流程完成。
 
-本阶段只记录手写汇编的来源、arm64/纯 Go 候选实现及缺口，适配留到阶段 4。结合 Go 声明、`TEXT ... (SB)`、文件后缀和构建约束静态确认类型，不能仅凭 `.s` 判断；同样覆盖实际采用的依赖模块和 vendor 源码。
+**后缀分流**：`.s`（小写）为 Plan 9 汇编，进 `STAGE2_ASM_FILES` 走本节流程；`.S`（大写）为 GNU as 汇编，按 CGO/C 侧登记（阶段 4 委托 `cpp-kunpeng-migration`），不入 Plan 9 数组。
 
-对普通 Plan 9 按生效的构建约束登记模块、包、源文件、Go 声明及实际业务入口。按入口逐个登记源 `TEXT`、直接调用或函数值分派的位置、CPU 条件、长度或容量守卫及回退。构建约束（如 `GOAMD64` 与构建标签）和项目运行时能力分档（如 `ArchLevel`）分别记录。
+**生成物分流**：复用已有来源记录；Sonic Native 已移交 `asm2arm_tool`，不再读取其文件来重复判断归属。avo 生成源已按执行边界节登记，同样不再读取其生成器或产物内容。来源未知的疑似生成物记录待确认，不读取内容分类。本节仅处理 `STAGE2_ASM_FILES` 中已确认的手写汇编。
 
-静态发现 AVX、AVX2、AVX-512 等向量版本时，记录实际向量工作所在的源函数和指令范围。区分已找到调用、在已检查的分派中未发现引用、间接分派待核实。相同入口下可能等价的变体可合并登记，保留各源符号，交阶段 4 核对契约和选择 SVE 候选的参考版本。按入口记录可复用的测试、benchmark 和 testdata 的源码位置。查表编码入口一并登记表项和输入字段的位布局、输出容量、残留位状态及续跑调用点的源码位置。
-
-**阶段边界（仅评估）**：发现待迁移的 amd64 Go 手写 Plan9 汇编，尤其仅有 amd64 实现时，本阶段记录来源、现有实现与待确认项；汇编迁移技术参考由阶段 4「源码迁移扫描与适配」的 4.2.2 在选择方案或改写前读取，本阶段不加载。
-
-- 按文件/函数记录已有 arm64 或纯 Go 回退、符号/签名、build 约束、ABI/原子/向量/syscall 风险及推荐方案依据，写入依赖分析报告。
-- 缺少候选实现时，按入口记录静态向量化线索、性能基线及证据缺口，交阶段 3 确认迁移范围。已有 arm64 或纯 Go 实现可用作基线或回退，仍将已纳入范围的入口交给阶段 4 做性能优化评估。阶段 3 按业务入口确认范围、部署能力和回退要求，阶段 4 在该范围内选择具体源变体。Go 汇编决策与 CGO SIMD 决策独立。
-- **汇编含 SIMD 指令（SSE2 及以上）时，一律追加 SVE 性能路线选项并生成独立待确认项**（阶段 4 委托 simd-sve-migration 子 Skill，见其 SKILL.md 触发条件）——"项目是否性能敏感、是否值得为性能引入 SVE 专项成本"由用户在阶段 3 判断，本阶段**不得自行裁定项目性能敏感与否来增删该选项**；待确认项 context 须注明 SVE 路线含 P0 门禁实验与阶段 5 专项验证成本。依据已有静态证据记录候选方案及潜在影响，证据不足保留“待验证”，由阶段 3 统一决策；Go 汇编决策与 CGO SIMD 决策独立。
-- 本阶段只评估与报告，**不改写汇编、不修改构建配置、不提前执行阶段 4**。
+**本节允许的操作（文件级元数据，不读内容）**：
 
 ```bash
-# 仅查看已确认的手写汇编文件头；Native 文件不进入此数组
+# 1. 文件名模式判断：有无 arm64 对应物（不读文件内容）
 for f in "${STAGE2_ASM_FILES[@]}"; do
-    printf '%s\n' "$f"
-    head -5 "$f"
+    printf '%s (%s bytes)\n' "$f" "$(stat -c %s "$f" 2>/dev/null || wc -c < "$f")"
 done
+# 命名规则表见下方 Go 汇编文件分析规则
+
+# 2. Go 声明交叉引用（读 .go 文件，不读 .s 文件）
+# 在 STAGE2_GO_FILES 中 grep "//go:linkname.*asm" 或 "func.*Sym" 引用汇编符号的位置
+rg -n -E 'go:linkname|//go:cgo_import|func.*\bSym\b.*asm' -- "${STAGE2_GO_FILES[@]}" || true
 ```
 
-**Go 汇编文件分析规则**：
+**Go 汇编文件分析规则（仅文件名判断）**：
 
-| 情况 | 静态结论 | 本阶段记录与后续建议 |
+| 情况（仅看文件名） | 静态结论 | 本阶段记录与后续建议 |
 |------|------|---------|
-| 文件名含 `_amd64.s`，未发现同名 `_arm64.s` | **同名文件缺失** | 沿业务入口静态查找其他 arm64 实现、共享内核和纯 Go 回退 |
-| 文件名含 `_amd64.s` 且有对应 `_arm64.s` | **存在候选实现** | 静态核对声明与构建约束；编译和运行留到阶段 5 |
-| 文件名无架构后缀（如 `foo.s`） | **架构约束待静态核对** | 读取 build tags；需拆分时仅记为阶段 4 建议 |
-| 汇编文件使用 x86 专属指令 | **存在架构限定** | 静态记录 arm64/纯 Go 候选；缺候选或需新方案时交阶段 3 决策；含 SIMD 指令时按上文规则追加 SVE 性能路线选项 |
+| 文件名含 `_amd64.s`，未发现同名 `_arm64.s` | **同名文件缺失** | 记录文件路径和大小；arm64 是否需要新增由阶段 4 CPG 判定 |
+| 文件名含 `_amd64.s` 且有对应 `_arm64.s` | **存在候选实现** | 记录两侧文件路径和大小；编译和运行留到阶段 5 |
+| 文件名无架构后缀（如 `foo.s`） | **架构约束待阶段 4 判定** | 记录文件路径和大小；build tags 由阶段 4 CPG 核对 |
+
+**SVE 路线判定（移至阶段 4）**：SIMD 指令检测、SVE 路线自动启用、内核分派矩阵占比预估、目标 ISA 对应物预警——全部由阶段 4 的 CPG 流程完成（CPG 精确识别指令类型与占比，优于本阶段启发式 grep）。本阶段仅登记汇编文件数量、大小和有无 arm64 对应物。
+
+**阶段边界（仅评估）**：发现待迁移的 amd64 Go 手写 Plan9 汇编，本阶段仅记录文件清单（名称、大小、有无 arm64 对应物）；汇编迁移技术参考由阶段 4 的 4.2.2 在选择方案或改写前读取，本阶段不加载。阶段 4 以 CPG 重新精确登记入口、变体与指令范围，以阶段 4 结果为准。
 
 ---
 
 ### 6. 分析 vendor 目录中的预编译二进制
 
 ```bash
-# 查找 vendor 目录中的预编译二进制文件
-find "$PROJECT_ROOT/vendor" -name .git -prune -o -type f \
+# 查找 vendor 目录中的预编译二进制文件(非项目源码目录 prune,清单同 §2 的 STAGE2_PRUNE)
+STAGE2_PRUNE=(); for d in .git .svn .hg .idea .vscode .vs .zcode .opencode .claude .cursor .codex .continue .codeium .tabnine .windsurf .trae .cline .copilot .roo .augment .agent .gemini .agents .aider node_modules .venv venv __pycache__ .cache .gradle .tox .pytest_cache .mypy_cache .devcontainer; do STAGE2_PRUNE+=(-name "$d" -o); done; unset 'STAGE2_PRUNE[-1]'
+find "$PROJECT_ROOT/vendor" \( "${STAGE2_PRUNE[@]}" \) -prune -o -type f \
     \( -name "*.so" -o -name "*.a" -o -name "*.dylib" -o -name "*.dll" \) -print 2>/dev/null
 
 # 检查每个二进制文件的架构
 while IFS= read -r -d '' f; do
     printf '%s\n' "$f"
     file "$f"
-done < <(find "$PROJECT_ROOT/vendor" -name .git -prune -o -type f \( -name "*.so" -o -name "*.a" \) -print0 2>/dev/null)
+done < <(find "$PROJECT_ROOT/vendor" \( "${STAGE2_PRUNE[@]}" \) -prune -o -type f \( -name "*.so" -o -name "*.a" \) -print0 2>/dev/null)
 ```
 
 **预编译二进制分析规则**：
@@ -264,6 +292,8 @@ fi
 | 有 `//go:build !amd64` | **该条件不排除 arm64** | 同时记录文件名及其他约束；不等于编译通过 |
 | 同时有 amd64 和 arm64 版本 | **存在双架构候选** | 静态记录构建约束覆盖情况，阶段 5 验证 |
 | 无 build tags 的纯 Go 文件 | **未声明显式 build tags** | 同时核对文件名及平台相关引用；未发现障碍时记为静态结论 |
+
+同时登记项目已有的**负向语义标签**（如 `noasmtest` 强制纯 Go 回退的验证开关）与纯 Go 回退验证机制——阶段 5 用它验证回退路径；项目不存在该机制时记为阶段 4 建议新建。登记内容须包含**持有该标签分支的兜底文件清单**（文件名 + tag 原文），此清单是阶段 4 §4.2.5 新增 arm64 文件时负向标签互斥检查的强制输入（缺失会导致挂标签构建时实现与兜底同时入选、同名符号重声明）。
 
 ---
 
@@ -301,7 +331,7 @@ fi
 
 ### 10. 生成报告（写入文件 + 输出到客户端）
 
-> **输出方式**：报告以 Markdown 格式**写入** `$WORK_DIR/reports/dependency_analysis_<项目名>.md`，同时将完整内容**输出到客户端对话界面**。
+> **输出方式**：报告以 Markdown 格式**写入** `$WORK_DIR/reports/dependency_analysis_<项目名>.md`；子 agent 最终回复仅返回「输出要求」第 7 条的摘要，**不全文回传报告**——完整报告由主编排与阶段 3～6 按文件路径消费。
 
 #### 10.1 报告精简
 
@@ -334,7 +364,8 @@ fi
 - **CGO 依赖是核心痛点**：Go 项目迁移难度与 CGO 使用量正相关，纯 Go 项目几乎零成本迁移
 - **Go 汇编候选缺口**：缺少 arm64/纯 Go 候选时记录阶段 3 待决策项，阶段 2 不实现或验证
 - **开源免查分支名**：`github.com`/`gitlab.com` 等公开平台的 Go 模块默认跳过分支名分析
-- **输出方式**：报告以 Markdown 格式写入 `$WORK_DIR/reports/dependency_analysis_<项目名>.md`，同时输出到客户端对话界面
+- **搜索工具可移植性**：`rg` 不可用时以 `grep -rnE` 等价回退；`grep -oP`（PCRE）不可用时用 `grep -oE` + 字符类改写（如 `[-]l[^[:space:]]+`），不因工具缺失中断分析
+- **输出方式**：报告以 Markdown 格式写入 `$WORK_DIR/reports/dependency_analysis_<项目名>.md`；子 agent 最终回复仅返回「输出要求」第 7 条的摘要，不全文回传报告——完整报告由主编排与阶段 3～6 按文件路径消费
 
 ---
 

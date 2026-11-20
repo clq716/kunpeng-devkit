@@ -1,0 +1,150 @@
+	// ---- S2 emitter: a repeated offset takes the cheaper repeat codes ----
+	CMP   R19, R17                  // offset == lastOffset?
+	BEQ   cv_repeat
+	MOVD  R16, R0                   // length
+	SUB   R12, R14, R20             // loop guard of the reference: len(dst) - d > 5
+	CMP   $5, R20
+	BLE   cv_seq_done               // emits nothing: the tail check reports dst too small
+	CMP   $64, R0
+	BLE   cv_copy_small
+	CMP   $2048, R17
+	BGE   cv_copy_far
+	// near offset: 8 bytes as a 2-byte copy, the rest as repeat
+	ADD   R11, R12, R3
+	MOVB  R17, 1(R3)
+	LSR   $8, R17, R1
+	LSL   $5, R1, R1
+	MOVD  $0x11, R2                 // (offset>>8)<<5 | (8-4)<<2 | tagCopy1
+	ORR   R2, R1, R1
+	MOVB  R1, (R3)
+	SUB   $8, R0, R0
+	ADD   $2, R12, R12
+	B     cv_rp_body
+cv_copy_far:
+	// 60-byte copy, the rest as repeat
+	ADD   R11, R12, R3
+	LSR   $8, R17, R1
+	MOVB  R1, 2(R3)
+	MOVB  R17, 1(R3)
+	MOVD  $0xee, R1                 // 59<<2 | tagCopy2
+	MOVB  R1, (R3)
+	SUB   $60, R0, R0
+	ADD   $3, R12, R12
+	B     cv_rp_body
+cv_copy_small:
+	ADD   R11, R12, R3
+	CMP   $12, R0
+	BGE   cv_copy_3
+	CMP   $2048, R17
+	BGE   cv_copy_3
+	MOVB  R17, 1(R3)                // 2-byte copy1
+	LSR   $8, R17, R1
+	LSL   $5, R1, R1
+	SUB   $4, R0, R2
+	LSL   $2, R2, R2
+	ORR   R2, R1, R1
+	ORR   $1, R1, R1
+	MOVB  R1, (R3)
+	ADD   $2, R12, R12
+	B     cv_s2_done
+cv_copy_3:                          // 3-byte copy2: (length-1)<<2 | tagCopy2
+	LSR   $8, R17, R1
+	MOVB  R1, 2(R3)
+	MOVB  R17, 1(R3)
+	SUB   $1, R0, R2
+	LSL   $2, R2, R2
+	ORR   $2, R2, R1
+	MOVB  R1, (R3)
+	ADD   $3, R12, R12
+	B     cv_s2_done
+
+cv_repeat:
+	MOVD  R16, R0                   // length = ml
+	SUB   R12, R14, R20
+	CMP   $5, R20
+	BLE   cv_seq_done
+cv_rp_body:                         // length >= 4 (the copy paths enter here too)
+	SUB   $4, R0, R0                // a repeat tag carries 4 bytes
+	CMP   $4, R0
+	BLE   cv_rp_2
+	CMP   $8, R0
+	BGE   cv_rp_ge8
+	CMP   $2048, R17
+	BGE   cv_rp_ge8
+	ADD   R11, R12, R3              // 2-byte copy1 with the offset
+	MOVB  R17, 1(R3)
+	LSR   $8, R17, R1
+	LSL   $5, R1, R1
+	LSL   $2, R0, R2
+	ORR   R2, R1, R1
+	ORR   $1, R1, R1
+	MOVB  R1, (R3)
+	ADD   $2, R12, R12
+	B     cv_s2_done
+cv_rp_2:                            // 2-byte repeat: length<<2 | tagCopy1
+	ADD   R11, R12, R3
+	LSL   $2, R0, R1
+	ORR   $1, R1, R1
+	MOVB  R1, (R3)
+	MOVB  ZR, 1(R3)
+	ADD   $2, R12, R12
+	B     cv_s2_done
+cv_rp_ge8:
+	MOVD  $260, R20                 // (1<<8) + 4
+	CMP   R20, R0
+	BGE   cv_rp_ge260
+	SUB   $4, R0, R0
+	ADD   R11, R12, R3              // 3-byte repeat: 5<<2 | tagCopy1
+	MOVB  R0, 2(R3)
+	MOVB  ZR, 1(R3)
+	MOVD  $0x15, R1
+	MOVB  R1, (R3)
+	ADD   $3, R12, R12
+	B     cv_s2_done
+cv_rp_ge260:
+	MOVD  $65792, R20               // (1<<16) + (1<<8)
+	CMP   R20, R0
+	BGE   cv_rp_big
+	SUB   $256, R0, R0
+	ADD   R11, R12, R3              // 4-byte repeat: 6<<2 | tagCopy1
+	LSR   $8, R0, R1
+	MOVB  R1, 3(R3)
+	MOVB  R0, 2(R3)
+	MOVB  ZR, 1(R3)
+	MOVD  $0x19, R1
+	MOVB  R1, (R3)
+	ADD   $4, R12, R12
+	B     cv_s2_done
+cv_rp_big:
+	SUB   $65536, R0, R0
+	MOVD  $0xffffff, R20
+	CMP   R20, R0
+	BLE   cv_rp_big_store
+	// longer than 24 bits: emit a full-size repeat, then the remainder (the
+	// reference recurses into emitRepeat16; this is that emitter on the rest)
+	MOVD  $0xfffffb, R2             // left = length - maxRepeat + 4
+	ADD   R2, R0, R2
+	MOVD  $0xfffffb, R0             // maxRepeat - 4
+	ADD   R11, R12, R3
+	MOVD  $0x1d, R1                 // 7<<2 | tagCopy1
+	MOVB  R1, (R3)
+	B     cv_rp_big_tail
+cv_rp_big_store:
+	MOVD  ZR, R2                    // no remainder on this path
+	ADD   R11, R12, R3
+	MOVD  $0x1d, R1                 // 5-byte repeat: 7<<2 | tagCopy1
+	MOVB  R1, (R3)
+cv_rp_big_tail:
+	LSR   $16, R0, R1
+	MOVB  R1, 4(R3)
+	LSR   $8, R0, R1
+	MOVB  R1, 3(R3)
+	MOVB  R0, 2(R3)
+	MOVB  ZR, 1(R3)
+	ADD   $5, R12, R12
+	CBZ   R2, cv_s2_done            // no remainder: done
+	MOVD  R2, R0
+	B     cv_rp_body
+cv_s2_done:
+	MOVD  R17, R19                  // lastOffset = offset
+	B     cv_seq_done

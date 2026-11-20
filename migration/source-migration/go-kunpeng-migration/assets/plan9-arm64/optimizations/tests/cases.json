@@ -1,0 +1,1631 @@
+{
+  "schema_version": 1,
+  "suites": [
+    {
+      "family": "bounded-first-difference",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "first-difference",
+        "element_bits": 8
+      },
+      "cases": [
+        {
+          "id": "prefix-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "access": [
+              "contiguous"
+            ],
+            "bounds": [
+              "bounded"
+            ],
+            "result": [
+              "first-difference-or-length",
+              "first-difference-or-minus-one"
+            ],
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "prefix-first-difference",
+          "scenario": "first-difference",
+          "lengths": "nonempty",
+          "requires": {
+            "access": [
+              "contiguous"
+            ],
+            "bounds": [
+              "bounded"
+            ],
+            "result": [
+              "first-difference-or-length",
+              "first-difference-or-minus-one"
+            ]
+          }
+        },
+        {
+          "id": "prefix-last-difference",
+          "scenario": "last-difference",
+          "lengths": "nonempty",
+          "requires": {
+            "access": [
+              "contiguous"
+            ],
+            "bounds": [
+              "bounded"
+            ],
+            "result": [
+              "first-difference-or-length",
+              "first-difference-or-minus-one"
+            ]
+          }
+        },
+        {
+          "id": "prefix-all-equal",
+          "scenario": "all-equal",
+          "lengths": "nonempty",
+          "requires": {
+            "access": [
+              "contiguous"
+            ],
+            "bounds": [
+              "bounded"
+            ],
+            "result": [
+              "first-difference-or-length",
+              "first-difference-or-minus-one"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "family": "byte-xor",
+      "writable_slices": true,
+      "selectors": {
+        "operation": "xor",
+        "element_bits": 8
+      },
+      "cases": [
+        {
+          "id": "xor-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "access": [
+              "contiguous"
+            ],
+            "bounds": [
+              "bounded"
+            ],
+            "result": [
+              "store-each-element"
+            ],
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "xor-disjoint",
+          "scenario": "disjoint",
+          "lengths": "nonempty",
+          "requires": {
+            "access": [
+              "contiguous"
+            ],
+            "bounds": [
+              "bounded"
+            ],
+            "result": [
+              "store-each-element"
+            ],
+            "alias": [
+              "exact-or-disjoint",
+              "disjoint"
+            ]
+          }
+        },
+        {
+          "id": "xor-alias-left",
+          "scenario": "alias-left",
+          "lengths": "nonempty",
+          "requires": {
+            "access": [
+              "contiguous"
+            ],
+            "bounds": [
+              "bounded"
+            ],
+            "result": [
+              "store-each-element"
+            ],
+            "alias": [
+              "exact-or-disjoint"
+            ]
+          }
+        },
+        {
+          "id": "xor-alias-right",
+          "scenario": "alias-right",
+          "lengths": "nonempty",
+          "requires": {
+            "access": [
+              "contiguous"
+            ],
+            "bounds": [
+              "bounded"
+            ],
+            "result": [
+              "store-each-element"
+            ],
+            "alias": [
+              "exact-or-disjoint"
+            ]
+          }
+        },
+        {
+          "id": "xor-shifted-overlap-guard",
+          "scenario": "shifted-overlap",
+          "lengths": "at-least-two",
+          "scope": "function",
+          "requires": {
+            "access": [
+              "contiguous"
+            ],
+            "bounds": [
+              "bounded"
+            ],
+            "result": [
+              "store-each-element"
+            ],
+            "shifted_overlap_guard": [
+              true
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "family": "u64-sum",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "sum",
+        "element_bits": 64
+      },
+      "cases": [
+        {
+          "id": "u64-sum-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "access": [
+              "contiguous"
+            ],
+            "bounds": [
+              "bounded"
+            ],
+            "result": [
+              "sum-mod-2^64"
+            ],
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "u64-sum-values",
+          "scenario": "values",
+          "lengths": "nonempty",
+          "requires": {
+            "access": [
+              "contiguous"
+            ],
+            "bounds": [
+              "bounded"
+            ],
+            "result": [
+              "sum-mod-2^64"
+            ]
+          }
+        },
+        {
+          "id": "u64-sum-extrema",
+          "scenario": "extrema",
+          "lengths": "nonempty",
+          "requires": {
+            "access": [
+              "contiguous"
+            ],
+            "bounds": [
+              "bounded"
+            ],
+            "result": [
+              "sum-mod-2^64"
+            ]
+          }
+        },
+        {
+          "id": "u64-sum-wrap",
+          "scenario": "wrap",
+          "lengths": "at-least-two",
+          "requires": {
+            "access": [
+              "contiguous"
+            ],
+            "bounds": [
+              "bounded"
+            ],
+            "result": [
+              "sum-mod-2^64"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "family": "u64-highest-set-index",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "highest-set-bit-index",
+        "element_bits": 64
+      },
+      "requires": {
+        "access": [
+          "register"
+        ],
+        "result": [
+          "index-or-64-on-zero"
+        ],
+        "effects": [
+          "pure"
+        ]
+      },
+      "cases": [
+        {
+          "id": "highest-zero",
+          "scenario": "zero",
+          "lengths": "single"
+        },
+        {
+          "id": "highest-one-hot",
+          "scenario": "one-hot",
+          "lengths": "single"
+        },
+        {
+          "id": "highest-contiguous-mask",
+          "scenario": "contiguous-mask",
+          "lengths": "single"
+        },
+        {
+          "id": "highest-mixed-bits",
+          "scenario": "mixed-bits",
+          "lengths": "single"
+        }
+      ]
+    },
+    {
+      "family": "u64-lowest-set-index",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "lowest-set-bit-index",
+        "element_bits": 64
+      },
+      "requires": {
+        "access": [
+          "register"
+        ],
+        "result": [
+          "index-or-64-on-zero"
+        ],
+        "effects": [
+          "pure"
+        ]
+      },
+      "cases": [
+        {
+          "id": "lowest-zero",
+          "scenario": "zero",
+          "lengths": "single"
+        },
+        {
+          "id": "lowest-one-hot",
+          "scenario": "one-hot",
+          "lengths": "single"
+        },
+        {
+          "id": "lowest-contiguous-mask",
+          "scenario": "contiguous-mask",
+          "lengths": "single"
+        },
+        {
+          "id": "lowest-mixed-bits",
+          "scenario": "mixed-bits",
+          "lengths": "single"
+        }
+      ]
+    },
+    {
+      "family": "f64-add-constant",
+      "writable_slices": true,
+      "selectors": {
+        "operation": "fadd-const",
+        "element_bits": 64
+      },
+      "requires": {
+        "shape": [
+          "inplace-scalar-broadcast"
+        ],
+        "bounds": [
+          "contiguous-count"
+        ],
+        "alias": [
+          "one-in-place-span"
+        ],
+        "dependency": [
+          "independent"
+        ],
+        "rounding": [
+          "default-binary64-nan-class"
+        ],
+        "effects": [
+          "only-active-elements-written"
+        ]
+      },
+      "cases": [
+        {
+          "id": "f64-add-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "f64-add-values",
+          "scenario": "values",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "f64-add-nonfinite",
+          "scenario": "nonfinite",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "f64-add-signed-zero",
+          "scenario": "signed-zero",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "f64-add-subnormal",
+          "scenario": "subnormal",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "f64-add-rounding",
+          "scenario": "rounding",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "f64-multiply-constant",
+      "writable_slices": true,
+      "selectors": {
+        "operation": "fmul-const",
+        "element_bits": 64
+      },
+      "requires": {
+        "shape": [
+          "inplace-scalar-broadcast"
+        ],
+        "bounds": [
+          "contiguous-count"
+        ],
+        "alias": [
+          "one-in-place-span"
+        ],
+        "dependency": [
+          "independent"
+        ],
+        "rounding": [
+          "default-binary64-nan-class"
+        ],
+        "effects": [
+          "only-active-elements-written"
+        ]
+      },
+      "cases": [
+        {
+          "id": "f64-multiply-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "f64-multiply-values",
+          "scenario": "values",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "f64-multiply-nonfinite",
+          "scenario": "nonfinite",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "f64-multiply-signed-zero",
+          "scenario": "signed-zero",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "f64-multiply-subnormal",
+          "scenario": "subnormal",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "f64-multiply-rounding",
+          "scenario": "rounding",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "byte-count-equal",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "count-equal",
+        "element_bits": 8
+      },
+      "requires": {
+        "access": [
+          "contiguous"
+        ],
+        "bounds": [
+          "bounded"
+        ],
+        "effects": [
+          "read-only"
+        ],
+        "predicate": [
+          "byte-equals-one-target"
+        ],
+        "dependency": [
+          "associative-reduction"
+        ],
+        "result": [
+          "count-all-matches"
+        ]
+      },
+      "cases": [
+        {
+          "id": "count-equal-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "count-equal-missing",
+          "scenario": "missing",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "count-equal-all",
+          "scenario": "all",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "count-equal-mixed",
+          "scenario": "mixed",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "count-equal-high-byte",
+          "scenario": "high-byte",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "count-equal-tail-sentinel",
+          "scenario": "tail-sentinel",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "byte-find-any2",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "find-any",
+        "element_bits": 8
+      },
+      "requires": {
+        "access": [
+          "contiguous"
+        ],
+        "bounds": [
+          "bounded"
+        ],
+        "effects": [
+          "read-only"
+        ],
+        "predicate": [
+          "byte-equals-either-of-two-targets"
+        ],
+        "dependency": [
+          "early-exit"
+        ],
+        "result": [
+          "first-match-or-minus-one"
+        ]
+      },
+      "cases": [
+        {
+          "id": "find-any2-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "find-any2-first-target",
+          "scenario": "first-target",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "find-any2-second-target",
+          "scenario": "second-target",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "find-any2-missing",
+          "scenario": "missing",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "find-any2-earliest-of-both",
+          "scenario": "earliest-of-both",
+          "lengths": "at-least-two"
+        },
+        {
+          "id": "find-any2-duplicate-needles",
+          "scenario": "duplicate-needles",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "find-any2-high-bytes",
+          "scenario": "high-bytes",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "find-any2-tail-sentinel",
+          "scenario": "tail-sentinel",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "ascii-valid",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "ascii-valid",
+        "element_bits": 8
+      },
+      "requires": {
+        "bounds": [
+          "contiguous-count"
+        ],
+        "predicate": [
+          "high-bit-clear"
+        ],
+        "output": [
+          "all-elements-pass"
+        ],
+        "effects": [
+          "read-only"
+        ],
+        "timing": [
+          "early-exit-permitted"
+        ]
+      },
+      "cases": [
+        {
+          "id": "ascii-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "ascii-valid",
+          "scenario": "valid",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "ascii-first-invalid",
+          "scenario": "first-invalid",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "ascii-last-invalid",
+          "scenario": "last-invalid",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "ascii-all-high-bit-values",
+          "scenario": "all-high-bit-values",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "ascii-tail-sentinel",
+          "scenario": "tail-sentinel",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "u32-max",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "max",
+        "element_bits": 32
+      },
+      "requires": {
+        "element_type": [
+          "unsigned"
+        ],
+        "access": [
+          "contiguous"
+        ],
+        "bounds": [
+          "bounded"
+        ],
+        "effects": [
+          "read-only"
+        ],
+        "result": [
+          "unsigned-maximum-or-zero"
+        ],
+        "dependency": [
+          "associative-reduction"
+        ]
+      },
+      "cases": [
+        {
+          "id": "u32-max-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "u32-max-values",
+          "scenario": "values",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "u32-max-zero",
+          "scenario": "zero",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "u32-max-first-max",
+          "scenario": "first-max",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "u32-max-last-max",
+          "scenario": "last-max",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "u32-max-unsigned-boundary",
+          "scenario": "unsigned-boundary",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "u32-indexed-lookup",
+      "writable_slices": true,
+      "selectors": {
+        "operation": "indexed-lookup",
+        "element_bits": 32
+      },
+      "requires": {
+        "index_bits": [
+          32
+        ],
+        "index_type": [
+          "unsigned"
+        ],
+        "indices": [
+          "in-range"
+        ],
+        "access": [
+          "indexed-reads-contiguous-writes"
+        ],
+        "alias": [
+          "disjoint-scratch"
+        ],
+        "effects": [
+          "ordinary-memory"
+        ],
+        "result": [
+          "ordered-table-entries"
+        ],
+        "dependency": [
+          "independent-entries"
+        ]
+      },
+      "cases": [
+        {
+          "id": "u32-lookup-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "u32-lookup-reverse-order",
+          "scenario": "reverse-order",
+          "lengths": "at-least-two"
+        },
+        {
+          "id": "u32-lookup-duplicate-indices",
+          "scenario": "duplicate-indices",
+          "lengths": "at-least-two"
+        },
+        {
+          "id": "u32-lookup-table-edges",
+          "scenario": "table-edges",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "u32-lookup-tail-sentinel",
+          "scenario": "tail-sentinel",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "u8-indexed-u32-lookup",
+      "writable_slices": true,
+      "selectors": {
+        "operation": "u8-indexed-lookup",
+        "element_bits": 32
+      },
+      "requires": {
+        "index_bits": [
+          8
+        ],
+        "index_type": [
+          "unsigned"
+        ],
+        "table_entries": [
+          256
+        ],
+        "access": [
+          "indexed-reads-contiguous-writes"
+        ],
+        "alias": [
+          "disjoint-scratch"
+        ],
+        "effects": [
+          "ordinary-memory"
+        ],
+        "result": [
+          "ordered-table-entries"
+        ],
+        "dependency": [
+          "independent-entries"
+        ]
+      },
+      "cases": [
+        {
+          "id": "u8-u32-lookup-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "u8-u32-lookup-reverse-order",
+          "scenario": "reverse-order",
+          "lengths": "at-least-two"
+        },
+        {
+          "id": "u8-u32-lookup-duplicate-indices",
+          "scenario": "duplicate-indices",
+          "lengths": "at-least-two"
+        },
+        {
+          "id": "u8-u32-lookup-table-edges",
+          "scenario": "table-edges",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "u8-u32-lookup-tail-sentinel",
+          "scenario": "tail-sentinel",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "lz77-input-position",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "lz77-input-position",
+        "element_bits": 64
+      },
+      "requires": {
+        "stream_coordinate": [
+          "shared"
+        ],
+        "lookahead": [
+          "source-checked"
+        ],
+        "live_flags": [
+          "dead-or-reconstructed"
+        ]
+      },
+      "cases": [
+        {
+          "id": "lz77-input-position-zero-delta",
+          "scenario": "zero-delta",
+          "lengths": "single",
+          "scope": "region"
+        },
+        {
+          "id": "lz77-input-position-nonzero-delta",
+          "scenario": "nonzero-delta",
+          "lengths": "single",
+          "scope": "region"
+        },
+        {
+          "id": "lz77-input-position-lookahead-limit",
+          "scenario": "lookahead-limit",
+          "lengths": "single",
+          "scope": "region"
+        }
+      ]
+    },
+    {
+      "family": "token-cursors",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "token-cursors",
+        "element_bits": 64
+      },
+      "requires": {
+        "token_element_size": [
+          "verified-power-of-two"
+        ],
+        "output_capacity": [
+          "source-checked"
+        ]
+      },
+      "cases": [
+        {
+          "id": "token-cursors-empty-output",
+          "scenario": "empty-output",
+          "lengths": "single",
+          "scope": "region"
+        },
+        {
+          "id": "token-cursors-near-limit",
+          "scenario": "near-limit",
+          "lengths": "single",
+          "scope": "region"
+        },
+        {
+          "id": "token-cursors-at-limit",
+          "scenario": "at-limit",
+          "lengths": "single",
+          "scope": "region"
+        }
+      ]
+    },
+    {
+      "family": "literal-token",
+      "writable_slices": true,
+      "selectors": {
+        "operation": "literal-token",
+        "element_bits": 8
+      },
+      "requires": {
+        "histogram": [
+          "uint32-256"
+        ],
+        "token_encoding": [
+          "verified-literal-tag"
+        ],
+        "token_space": [
+          "at-least-four-bytes"
+        ],
+        "memory": [
+          "ordinary-disjoint"
+        ],
+        "live_flags": [
+          "dead-or-reconstructed"
+        ]
+      },
+      "cases": [
+        {
+          "id": "literal-token-first-literal",
+          "scenario": "first-literal",
+          "lengths": "single",
+          "scope": "region"
+        },
+        {
+          "id": "literal-token-last-literal",
+          "scenario": "last-literal",
+          "lengths": "single",
+          "scope": "region"
+        },
+        {
+          "id": "literal-token-counter-wrap",
+          "scenario": "counter-wrap",
+          "lengths": "single",
+          "scope": "region",
+          "requires": {
+            "counter_overflow": [
+              "wrap-u32"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "family": "i32-max",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "signed-max",
+        "element_bits": 32
+      },
+      "requires": {
+        "element_type": [
+          "signed"
+        ],
+        "access": [
+          "contiguous"
+        ],
+        "bounds": [
+          "bounded"
+        ],
+        "effects": [
+          "read-only"
+        ],
+        "result": [
+          "signed-maximum-or-zero"
+        ],
+        "dependency": [
+          "associative-reduction"
+        ]
+      },
+      "cases": [
+        {
+          "id": "i32-max-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "i32-max-all-negative",
+          "scenario": "all-negative",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "i32-max-all-minimum",
+          "scenario": "all-minimum",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "i32-max-mixed-sign-boundary",
+          "scenario": "mixed-sign-boundary",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "i32-max-first-max",
+          "scenario": "first-max",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "i32-max-last-max",
+          "scenario": "last-max",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "i32-max-repeated-maximum",
+          "scenario": "repeated-maximum",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "i32-max-zero",
+          "scenario": "zero",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "i32-max-signed-values",
+          "scenario": "signed-values",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "byte-last-any2",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "find-last-any",
+        "element_bits": 8
+      },
+      "requires": {
+        "access": [
+          "contiguous"
+        ],
+        "bounds": [
+          "bounded"
+        ],
+        "effects": [
+          "read-only"
+        ],
+        "predicate": [
+          "byte-equals-either-of-two-targets"
+        ],
+        "dependency": [
+          "early-exit"
+        ],
+        "result": [
+          "last-match-or-minus-one"
+        ]
+      },
+      "cases": [
+        {
+          "id": "last-any2-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "last-any2-first-target",
+          "scenario": "first-target",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "last-any2-second-target",
+          "scenario": "second-target",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "last-any2-missing",
+          "scenario": "missing",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "last-any2-latest-of-both",
+          "scenario": "latest-of-both",
+          "lengths": "at-least-two"
+        },
+        {
+          "id": "last-any2-duplicate-needles",
+          "scenario": "duplicate-needles",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "last-any2-high-bytes",
+          "scenario": "high-bytes",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "last-any2-tail-sentinel",
+          "scenario": "tail-sentinel",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "ascii-printable",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "ascii-printable",
+        "element_bits": 8
+      },
+      "requires": {
+        "bounds": [
+          "contiguous-count"
+        ],
+        "predicate": [
+          "printable-ascii-0x20-through-0x7e"
+        ],
+        "output": [
+          "all-elements-pass"
+        ],
+        "effects": [
+          "read-only"
+        ],
+        "timing": [
+          "early-exit-permitted"
+        ]
+      },
+      "cases": [
+        {
+          "id": "ascii-printable-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "ascii-printable-valid",
+          "scenario": "valid",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "ascii-printable-first-invalid",
+          "scenario": "first-invalid",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "ascii-printable-last-invalid",
+          "scenario": "last-invalid",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "ascii-printable-all-high-bit-values",
+          "scenario": "all-high-bit-values",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "ascii-printable-tail-sentinel",
+          "scenario": "tail-sentinel",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "ascii-printable-range-endpoints",
+          "scenario": "range-endpoints",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "u32-wrapped-range",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "wrapped-range-check",
+        "element_bits": 32
+      },
+      "requires": {
+        "access": [
+          "register"
+        ],
+        "subtraction": [
+          "modulo-2^32"
+        ],
+        "comparison": [
+          "unsigned-below-span"
+        ],
+        "result": [
+          "fallthrough-in-range"
+        ]
+      },
+      "cases": [
+        {
+          "id": "u32-wrapped-range-below-base",
+          "scenario": "below-base",
+          "lengths": "single"
+        },
+        {
+          "id": "u32-wrapped-range-at-base",
+          "scenario": "at-base",
+          "lengths": "single"
+        },
+        {
+          "id": "u32-wrapped-range-last-in-range",
+          "scenario": "last-in-range",
+          "lengths": "single"
+        },
+        {
+          "id": "u32-wrapped-range-at-end",
+          "scenario": "at-end",
+          "lengths": "single"
+        },
+        {
+          "id": "u32-wrapped-range-wrap-across-zero",
+          "scenario": "wrap-across-zero",
+          "lengths": "single"
+        },
+        {
+          "id": "u32-wrapped-range-high-bit",
+          "scenario": "high-bit",
+          "lengths": "single"
+        },
+        {
+          "id": "u32-wrapped-range-empty-span",
+          "scenario": "empty-span",
+          "lengths": "single"
+        }
+      ]
+    },
+    {
+      "family": "u64-shift-left-zero",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "shift-left",
+        "element_bits": 64
+      },
+      "requires": {
+        "access": [
+          "register"
+        ],
+        "count_type": [
+          "unsigned"
+        ],
+        "overshift": [
+          "zero"
+        ],
+        "result": [
+          "low-word"
+        ]
+      },
+      "cases": [
+        {
+          "id": "u64-shift-left-zero-zero-count",
+          "scenario": "zero-count",
+          "lengths": "single"
+        },
+        {
+          "id": "u64-shift-left-zero-width-minus-one",
+          "scenario": "width-minus-one",
+          "lengths": "single"
+        },
+        {
+          "id": "u64-shift-left-zero-at-width",
+          "scenario": "at-width",
+          "lengths": "single"
+        },
+        {
+          "id": "u64-shift-left-zero-width-plus-one",
+          "scenario": "width-plus-one",
+          "lengths": "single"
+        },
+        {
+          "id": "u64-shift-left-zero-high-bit-count",
+          "scenario": "high-bit-count",
+          "lengths": "single"
+        }
+      ]
+    },
+    {
+      "family": "packed-bit-buffer-commit",
+      "writable_slices": true,
+      "selectors": {
+        "operation": "commit-packed-bits",
+        "element_bits": 64
+      },
+      "requires": {
+        "bit_order": [
+          "lsb-first"
+        ],
+        "output_order": [
+          "little-endian"
+        ],
+        "commit_policy": [
+          "all-whole-bytes"
+        ],
+        "result": [
+          "committed-bytes-and-residual"
+        ]
+      },
+      "cases": [
+        {
+          "id": "packed-three-byte-tail",
+          "scenario": "three-byte-tail",
+          "lengths": "single",
+          "requires": {
+            "trailing_writes": [
+              "caller-visible",
+              "private-discardable"
+            ]
+          }
+        },
+        {
+          "id": "packed-capacity-seven-eight-nine",
+          "scenario": "capacity-seven-eight-nine",
+          "lengths": "single",
+          "requires": {
+            "trailing_writes": [
+              "caller-visible",
+              "private-discardable"
+            ]
+          }
+        },
+        {
+          "id": "packed-full-word-residual",
+          "scenario": "full-word-residual",
+          "lengths": "single"
+        },
+        {
+          "id": "packed-empty-resume",
+          "scenario": "empty-resume",
+          "lengths": "single"
+        },
+        {
+          "id": "packed-visible-tail-sentinels",
+          "scenario": "visible-tail-sentinels",
+          "lengths": "single",
+          "requires": {
+            "trailing_writes": [
+              "caller-visible"
+            ]
+          }
+        },
+        {
+          "id": "packed-private-scratch-sentinels",
+          "scenario": "private-scratch-sentinels",
+          "lengths": "single",
+          "requires": {
+            "trailing_writes": [
+              "private-discardable"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "family": "packed-fields-extract",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "split-packed-fields",
+        "element_bits": 32
+      },
+      "cases": [
+        {
+          "id": "packed-fields-extract-zero-word",
+          "scenario": "zero-word",
+          "lengths": "single"
+        },
+        {
+          "id": "packed-fields-extract-field-high-bits",
+          "scenario": "field-high-bits",
+          "lengths": "single"
+        },
+        {
+          "id": "packed-fields-extract-adjacent-fields",
+          "scenario": "adjacent-fields",
+          "lengths": "single"
+        }
+      ]
+    },
+    {
+      "family": "bounded-code-concat",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "concatenate-code-pair",
+        "element_bits": 32
+      },
+      "cases": [
+        {
+          "id": "bounded-code-concat-zero-length",
+          "scenario": "zero-length",
+          "lengths": "single"
+        },
+        {
+          "id": "bounded-code-concat-exact-width",
+          "scenario": "exact-width",
+          "lengths": "single"
+        },
+        {
+          "id": "bounded-code-concat-unequal-length-order",
+          "scenario": "unequal-length-order",
+          "lengths": "single"
+        }
+      ]
+    },
+    {
+      "family": "bitstream-append-lsb",
+      "writable_slices": true,
+      "selectors": {
+        "operation": "append-variable-code",
+        "element_bits": 64
+      },
+      "cases": [
+        {
+          "id": "bitstream-append-lsb-zero-length",
+          "scenario": "zero-length",
+          "lengths": "single"
+        },
+        {
+          "id": "bitstream-append-lsb-exact-word-deferred",
+          "scenario": "exact-word-deferred",
+          "lengths": "single"
+        },
+        {
+          "id": "bitstream-append-lsb-overflow-one-bit",
+          "scenario": "overflow-one-bit",
+          "lengths": "single"
+        },
+        {
+          "id": "bitstream-append-lsb-capacity-before-store",
+          "scenario": "capacity-before-store",
+          "lengths": "single"
+        }
+      ]
+    },
+    {
+      "family": "table-code-encode",
+      "lane_bits": 32,
+      "batch_elements": 8,
+      "writable_slices": true,
+      "selectors": {
+        "operation": "table-code-encode",
+        "element_bits": 8
+      },
+      "cases": [
+        {
+          "id": "table-code-encode-empty-input",
+          "scenario": "empty-input",
+          "lengths": "empty"
+        },
+        {
+          "id": "table-code-encode-literal-order",
+          "scenario": "literal-order",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "table-code-encode-batch-and-tail",
+          "scenario": "batch-and-tail",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "table-code-encode-exact-word-deferred",
+          "scenario": "exact-word-deferred",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "table-code-encode-capacity-stop-resume",
+          "scenario": "capacity-stop-resume",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "table-code-encode-output-sentinels",
+          "scenario": "output-sentinels",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "packed-token-encode",
+      "lane_bits": 32,
+      "batch_elements": 8,
+      "writable_slices": true,
+      "selectors": {
+        "operation": "packed-token-encode",
+        "element_bits": 32
+      },
+      "cases": [
+        {
+          "id": "packed-token-encode-empty-input",
+          "scenario": "empty-input",
+          "lengths": "empty"
+        },
+        {
+          "id": "packed-token-encode-token-field-boundaries",
+          "scenario": "token-field-boundaries",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "packed-token-encode-two-table-order",
+          "scenario": "two-table-order",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "packed-token-encode-batch-and-tail",
+          "scenario": "batch-and-tail",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "packed-token-encode-length-guard-resume",
+          "scenario": "length-guard-resume",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "packed-token-encode-capacity-stop-resume",
+          "scenario": "capacity-stop-resume",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "packed-token-encode-output-sentinels",
+          "scenario": "output-sentinels",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "hash-index-update",
+      "writable_slices": true,
+      "selectors": {
+        "operation": "hash-table-index",
+        "element_bits": 32
+      },
+      "requires": {
+        "access": [
+          "contiguous"
+        ],
+        "bounds": [
+          "bounded"
+        ],
+        "effects": [
+          "table-writes"
+        ],
+        "dependency": [
+          "order-insensitive"
+        ],
+        "result": [
+          "store-position-per-hash"
+        ],
+        "rehash_equivalence": [
+          "hash-is-filter-only"
+        ]
+      },
+      "cases": [
+        {
+          "id": "hash-update-empty",
+          "scenario": "empty",
+          "lengths": "empty",
+          "requires": {
+            "permits_empty": [
+              true
+            ]
+          }
+        },
+        {
+          "id": "hash-update-batch",
+          "scenario": "batch",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "hash-update-bucket-conflict",
+          "scenario": "bucket-conflict",
+          "lengths": "nonempty"
+        }
+      ]
+    }
+  ]
+}

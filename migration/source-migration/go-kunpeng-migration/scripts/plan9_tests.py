@@ -46,7 +46,7 @@ def read_json(path):
 
 
 SKILL = Path(__file__).resolve().parent.parent
-ASSETS = SKILL / "assets" / "plan9-arm64" / "tests"
+ASSETS = SKILL / "assets" / "plan9-arm64" / "optimizations" / "tests"
 LENGTH_FILTERS = {
     "empty": lambda n: n == 0,
     "single": lambda n: n == 1,
@@ -718,7 +718,6 @@ def render(selection, bindings, work, project, catalog, templates, asset_sha):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("validate")
     choose = commands.add_parser("select")
     choose.add_argument("--semantics", type=Path, required=True)
     choose.add_argument("--region")
@@ -732,9 +731,7 @@ def main():
     args = parser.parse_args()
     try:
         catalog, templates, asset_sha = load_assets()
-        if args.command == "validate":
-            result = {"status": "catalog_valid", "families": len(catalog["suites"])}
-        elif args.command == "select":
+        if args.command == "select":
             reuse = reuse_records(read_json(args.reuse)) if args.reuse else []
             previous = read_json(args.append_to) if args.append_to else None
             result = select(

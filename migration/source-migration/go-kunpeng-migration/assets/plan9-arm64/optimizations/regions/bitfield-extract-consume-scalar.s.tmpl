@@ -1,0 +1,12 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Scalar lsb-first field extract and consume (bitfield-extract-consume
+// contract): mask the low {{nbits}} bits out of the bit buffer, advance the
+// cursor. {{mask}} is precomputed by the host from nbits (1..63; the nbits==64
+// case is a host-level special path because the buffer holds at most 64 bits).
+// LSRV with a count >= 64 yields 0, matching the lsb-first consume semantics
+// (unlike the x86 SHL $imm-as-UBFIZ trap — no fixed-shift aliasing exists on
+// the ARM64 side for variable counts).
+AND {{field}}, {{bitbuf}}, {{mask}}
+SUB {{bitcnt}}, {{bitcnt}}, {{nbits}}
+LSR {{bitbuf}}, {{bitbuf}}, {{nbits}}

@@ -1,0 +1,80 @@
+// ---- se_emit_repeat: R1 = offset, R2 = length (>=4), R3 = dst -> R0 ----
+se_emit_repeat:
+	MOVD  R3, R11                    // orig dst (R6 belongs to caller)
+	SUB   $4, R2, R4                 // length -= 4
+se_rp_loop:
+	MOVD  ZR, R8                     // left = 0
+	CMP   $4, R4
+	BLS   se_rp_s
+	CMP   $8, R4
+	BHS   se_rp_8
+	CMP   $2048, R1
+	BHS   se_rp_8
+	// length < 8 && offset < 2048: 2-byte with offset
+	MOVB  R1, 1(R3)
+	LSR   $8, R1, R5
+	LSL   $5, R5, R5
+	LSL   $2, R4, R7
+	ORR   R7, R5, R5
+	ORR   $1, R5, R5
+	MOVB  R5, (R3)
+	ADD   $2, R3, R3
+	B     se_rp_end
+se_rp_s:
+	LSL   $2, R4, R5
+	ORR   $1, R5, R5
+	MOVB  R5, (R3)
+	MOVB  ZR, 1(R3)
+	ADD   $2, R3, R3
+	B     se_rp_end
+se_rp_8:
+	CMP   $260, R4                   // length < (1<<8)+4 ?
+	BLO   se_rp_3b
+	MOVD  $65792, R7                 // (1<<16)+(1<<8)
+	CMP   R7, R4
+	BLO   se_rp_4b
+	// 5-byte form with clamp and iterative tail
+	MOVD  $65536, R7
+	SUB   R7, R4, R4                 // length -= 1<<16
+	MOVD  $16777215, R7              // maxRepeat = (1<<24)-1
+	CMP   R7, R4
+	BLS   se_rp_5store
+	SUB   R7, R4, R8                 // left = length - maxRepeat
+	ADD   $4, R8, R8                 // + 4
+	SUB   $4, R7, R4                 // length = maxRepeat - 4
+se_rp_5store:
+	LSR   $16, R4, R5
+	MOVB  R5, 4(R3)
+	LSR   $8, R4, R5
+	MOVB  R5, 3(R3)
+	MOVB  R4, 2(R3)
+	MOVB  ZR, 1(R3)
+	MOVZ $29, R9
+	MOVB  R9, (R3)                  // 7<<2 | tagCopy1
+	ADD   $5, R3, R3
+	CMP   $0, R8
+	BLE   se_rp_end
+	MOVD  R8, R4
+	SUB   $4, R4, R4                 // re-entry mirrors the callee's entry length -= 4
+	B     se_rp_loop
+se_rp_4b:
+	SUB   $256, R4, R4               // length -= 1<<8
+	LSR   $8, R4, R5
+	MOVB  R5, 3(R3)
+	MOVB  R4, 2(R3)
+	MOVB  ZR, 1(R3)
+	MOVZ $25, R9
+	MOVB  R9, (R3)                  // 6<<2 | tagCopy1
+	ADD   $4, R3, R3
+	B     se_rp_end
+se_rp_3b:
+	SUB   $4, R4, R4                 // length -= 4
+	MOVB  R4, 2(R3)
+	MOVB  ZR, 1(R3)
+	MOVZ $21, R9
+	MOVB  R9, (R3)                  // 5<<2 | tagCopy1
+	ADD   $3, R3, R3
+se_rp_end:
+	SUB   R11, R3, R0
+	JMP   (R30)
+

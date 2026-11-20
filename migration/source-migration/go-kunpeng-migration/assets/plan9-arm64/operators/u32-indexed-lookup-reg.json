@@ -1,0 +1,46 @@
+{
+ "schema_version": 1,
+ "id": "u32-indexed-lookup-reg",
+ "title": "register-resident indexed lookup (byte-zero-extended index vector + gather)",
+ "contract": {
+  "operation": "indexed-lookup",
+  "element_bits": 32,
+  "index_bits": 32,
+  "index_type": "unsigned",
+  "indices": "zero-extended-in-register",
+  "access": "register-gather",
+  "alias": "disjoint-scratch",
+  "effects": "ordinary-memory",
+  "result": "ordered-lane-values",
+  "dependency": "independent-entries"
+ },
+ "recognition": {
+  "patterns": [
+   {
+    "id": "vpmovzxbd-gather-reg-chunk",
+    "kind": "recall",
+    "scope": "chunk",
+    "comment": "Register-resident gather: an in-register zero-extension (VPMOVZXBD.Z et al) builds the lane index vector, then VPGATHERDD loads table entries per active lane. SVE target: ld1w {z.s}, p/z, [table, z.s, uxtw #2]. The pattern anchors on the gather opcode (extension may be separated by live-preserving moves); the host proves the register-resident index provenance via facts. Register-resident variant of u32-indexed-lookup.",
+    "variables": {},
+    "constraints": [],
+    "derives": {},
+    "shape": {
+     "kind": "chain",
+     "nodes": [
+      {
+       "node": "gather",
+       "op": "VPGATHERDD|VGATHERDPS|VGATHERDPD|VPGATHERDQ"
+      }
+     ],
+     "edges": []
+    },
+    "predicates": [
+     "closed_region",
+     "no_unresolved_gaps",
+     "no_gc_pointer_writes"
+    ],
+    "facts": {}
+   }
+  ]
+ }
+}

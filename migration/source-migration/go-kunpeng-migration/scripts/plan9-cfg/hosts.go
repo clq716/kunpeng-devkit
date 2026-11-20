@@ -9,6 +9,7 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"go/version"
 	"os"
 	"path/filepath"
@@ -73,18 +74,29 @@ type goCall struct {
 	Arguments []string  `json:"arguments"`
 	Guards    []goGuard `json:"lexical_guards,omitempty"`
 }
+type gcPointerSlot struct {
+	Param         string `json:"param"`
+	ParamFPOffset int64  `json:"param_fp_offset"`
+	Offset        int64  `json:"offset"`
+	Size          int64  `json:"size"`
+	Field         string `json:"field"`
+	File          string `json:"file"`
+	Line          int    `json:"line"`
+}
+
 type goHost struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	Package   string            `json:"package"`
-	File      string            `json:"file"`
-	Arch      string            `json:"goarch"`
-	Line      int               `json:"line"`
-	Signature string            `json:"signature"`
-	Receiver  string            `json:"receiver,omitempty"`
-	Assembly  []string          `json:"assembly,omitempty"`
-	Calls     []goCall          `json:"calls,omitempty"`
-	Imports   map[string]string `json:"imports,omitempty"`
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	Package        string            `json:"package"`
+	File           string            `json:"file"`
+	Arch           string            `json:"goarch"`
+	Line           int               `json:"line"`
+	Signature      string            `json:"signature"`
+	Receiver       string            `json:"receiver,omitempty"`
+	Assembly       []string          `json:"assembly,omitempty"`
+	Calls          []goCall          `json:"calls,omitempty"`
+	Imports        map[string]string `json:"imports,omitempty"`
+	GCPointerSlots []gcPointerSlot   `json:"gc_pointer_slots,omitempty"`
 }
 type hostFacts struct {
 	Functions   []goHost          `json:"functions"`
@@ -142,6 +154,105 @@ func directCalls(set *token.FileSet, body *ast.BlockStmt, targets map[string][]s
 	return calls
 }
 
+// Type-check local declarations without loading dependency export data. Slots are
+// reported only for known layouts, even if an unrelated declaration has errors.
+type localLayoutImporter struct{}
+
+func (localLayoutImporter) Import(path string) (*types.Package, error) {
+	if path == "unsafe" {
+		return types.Unsafe, nil
+	}
+	return nil, fmt.Errorf("cannot resolve external layout %q", path)
+}
+
+func knownLayout(typ types.Type) bool {
+	if _, ok := types.Unalias(typ).(*types.TypeParam); ok {
+		return false
+	}
+	switch t := typ.Underlying().(type) {
+	case *types.Basic:
+		return t.Kind() != types.Invalid && t.Info()&types.IsUntyped == 0
+	case *types.Array:
+		return knownLayout(t.Elem())
+	case *types.Struct:
+		for i := 0; i < t.NumFields(); i++ {
+			if !knownLayout(t.Field(i).Type()) {
+				return false
+			}
+		}
+		return true
+	case *types.Pointer, *types.Slice, *types.Interface, *types.Map, *types.Chan, *types.Signature:
+		return true
+	}
+	return false
+}
+
+func knownPrefix(count int, at func(int) *types.Var, sizes types.Sizes) []*types.Var {
+	var vars []*types.Var
+	for i := 0; i < count; i++ {
+		v := at(i)
+		if !knownLayout(v.Type()) || sizes.Sizeof(v.Type()) < 0 {
+			break
+		}
+		vars = append(vars, v)
+	}
+	return vars
+}
+
+func pointerSlots(set *token.FileSet, sig *types.Signature, sizes types.Sizes) []gcPointerSlot {
+	params := knownPrefix(sig.Params().Len(), sig.Params().At, sizes)
+	offsets := sizes.Offsetsof(params)
+	word := sizes.Sizeof(types.Typ[types.Uintptr])
+	var slots []gcPointerSlot
+	for i, param := range params {
+		ptr, ok := param.Type().Underlying().(*types.Pointer)
+		if !ok || param.Name() == "" || param.Name() == "_" || offsets[i] < 0 {
+			continue
+		}
+		// Walk inline structs, without following pointers or expanding arrays.
+		var visit func(types.Type, token.Pos, string, int64)
+		visit = func(typ types.Type, pos token.Pos, field string, offset int64) {
+			if offset < 0 || offset > (1<<63-1)-word {
+				return
+			}
+			record := func(suffix string, offset int64) {
+				position := set.Position(pos)
+				slots = append(slots, gcPointerSlot{
+					Param: param.Name(), ParamFPOffset: offsets[i], Offset: offset, Size: word,
+					Field: strings.TrimPrefix(field+suffix, "."), File: position.Filename, Line: position.Line,
+				})
+			}
+			switch t := typ.Underlying().(type) {
+			case *types.Struct:
+				fields := knownPrefix(t.NumFields(), t.Field, sizes)
+				for j, rel := range sizes.Offsetsof(fields) {
+					if rel >= 0 && rel <= (1<<63-1)-offset {
+						member := fields[j]
+						if member.Name() != "_" {
+							visit(member.Type(), member.Pos(), field+"."+member.Name(), offset+rel)
+						}
+					}
+				}
+			case *types.Pointer, *types.Map, *types.Chan, *types.Signature:
+				record("", offset)
+			case *types.Slice:
+				record(".data", offset)
+			case *types.Interface:
+				record(".data", offset+word)
+			case *types.Basic:
+				switch t.Kind() {
+				case types.String:
+					record(".data", offset)
+				case types.UnsafePointer:
+					record("", offset)
+				}
+			}
+		}
+		visit(ptr.Elem(), param.Pos(), "", 0)
+	}
+	return slots
+}
+
 func collectHosts(root string, out *result) hostFacts {
 	h := hostFacts{Functions: []goHost{}, Files: map[string]string{}, Diagnostics: []diagnostic{}}
 	// Limit the project scan to packages that contribute an explicitly selected TEXT.
@@ -191,9 +302,9 @@ func collectHosts(root string, out *result) hostFacts {
 		ctx := out.Build.context(k.arch)
 		type parsed struct {
 			file string
-			set  *token.FileSet
 			ast  *ast.File
 		}
+		set := token.NewFileSet()
 		var files []parsed
 		// Only bind Go calls to a real declaration in this build of this package.
 		declared := map[string]map[string][]string{}
@@ -226,8 +337,7 @@ func collectHosts(root string, out *result) hostFacts {
 				continue
 			}
 			h.Files[name] = sum
-			fs := token.NewFileSet()
-			tree, err := parser.ParseFile(fs, name, data, 0)
+			tree, err := parser.ParseFile(set, name, data, 0)
 			if err != nil {
 				addGap(name, err)
 				continue
@@ -235,7 +345,7 @@ func collectHosts(root string, out *result) hostFacts {
 			if !ctx.CgoEnabled && slices.ContainsFunc(tree.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == "\"C\"" }) {
 				continue
 			}
-			files = append(files, parsed{name, fs, tree})
+			files = append(files, parsed{name, tree})
 			pkg := tree.Name.Name
 			if declared[pkg] == nil {
 				declared[pkg] = map[string][]string{}
@@ -247,6 +357,20 @@ func collectHosts(root string, out *result) hostFacts {
 				}
 				declared[pkg][f.Name.Name] = append(declared[pkg][f.Name.Name], packages[k][f.Name.Name]...)
 			}
+		}
+		sizes := types.SizesFor("gc", k.arch)
+		typeInfo := map[string]*types.Info{}
+		pkgFiles := map[string][]*ast.File{}
+		for _, p := range files {
+			pkgFiles[p.ast.Name.Name] = append(pkgFiles[p.ast.Name.Name], p.ast)
+		}
+		for name, list := range pkgFiles {
+			info := &types.Info{Defs: map[*ast.Ident]types.Object{}}
+			config := types.Config{
+				IgnoreFuncBodies: true, Sizes: sizes, Importer: localLayoutImporter{}, Error: func(error) {},
+			}
+			_, _ = config.Check(name, set, list, info)
+			typeInfo[name] = info
 		}
 		for _, p := range files {
 			pkg := p.ast.Name.Name
@@ -266,16 +390,19 @@ func collectHosts(root string, out *result) hostFacts {
 				if !ok {
 					continue
 				}
-				line := p.set.Position(f.Pos()).Line
-				item := goHost{Name: f.Name.Name, Package: pkg, File: p.file, Arch: k.arch, Line: line, Signature: goText(p.set, f.Type), Imports: imports, ID: fmt.Sprintf("go:%s:%s:%d:%d", k.arch, p.file, line, p.set.Position(f.Pos()).Column)}
+				line := set.Position(f.Pos()).Line
+				item := goHost{Name: f.Name.Name, Package: pkg, File: p.file, Arch: k.arch, Line: line, Signature: goText(set, f.Type), Imports: imports, ID: fmt.Sprintf("go:%s:%s:%d:%d", k.arch, p.file, line, set.Position(f.Pos()).Column)}
 				if f.Recv != nil {
-					item.Receiver = goText(p.set, f.Recv.List[0].Type)
+					item.Receiver = goText(set, f.Recv.List[0].Type)
 				}
 				if f.Body == nil && f.Recv == nil {
 					item.Assembly = declared[pkg][f.Name.Name]
+					if fn, ok := typeInfo[pkg].Defs[f.Name].(*types.Func); len(item.Assembly) == 1 && ok {
+						item.GCPointerSlots = pointerSlots(set, fn.Type().(*types.Signature), sizes)
+					}
 				}
 				if f.Body != nil {
-					item.Calls = directCalls(p.set, f.Body, declared[pkg])
+					item.Calls = directCalls(set, f.Body, declared[pkg])
 				}
 				if len(item.Assembly) == 1 || len(item.Calls) > 0 {
 					h.Functions = append(h.Functions, item)

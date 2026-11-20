@@ -1,0 +1,26 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// DIALECT GAP: Go's plan9 arm64 assembler has no vector-lane
+// FPADD/FPMUL (only scalar FADDD/FMULD and fused VFMLA). The VFADD/VFMUL
+// spellings below never assembled; realizing this region needs either
+// WORD-encoded fixed-register rows or a scalar restructure. Backlogged;
+// f64-*-constant-scalar covers the contract in the meantime.
+MOVD ZR, {{index}}
+VDUP {{constant}}, {{broadcast}}.D2
+{{label}}_vector:
+    SUB {{index}}, {{n}}, {{address}}
+    CMP $2, {{address}}
+    BLO {{label}}_tail
+    ADD {{index}}<<3, {{data}}, {{address}}
+    VLD1 ({{address}}), [{{value}}.D2]
+    VFADD {{broadcast}}.D2, {{value}}.D2, {{value}}.D2
+    VST1 [{{value}}.D2], ({{address}})
+    ADD $2, {{index}}, {{index}}
+    B {{label}}_vector
+{{label}}_tail:
+    CMP {{n}}, {{index}}
+    BHS {{label}}_done
+    FMOVD ({{data}})({{index}}<<3), {{value_f}}
+    FADDD {{broadcast_f}}, {{value_f}}, {{value_f}}
+    FMOVD {{value_f}}, ({{data}})({{index}}<<3)
+{{label}}_done:

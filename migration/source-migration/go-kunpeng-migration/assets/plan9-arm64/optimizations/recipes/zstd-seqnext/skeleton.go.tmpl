@@ -1,0 +1,40 @@
+//go:build arm64 && !appengine && !noasm && gc
+// +build arm64,!appengine,!noasm,gc
+
+package zstd
+
+import "os"
+
+// seqNextAsmContext carries the per-sequence nextFast state between the
+// decodeSync loop and the arm64 kernel. Field order is load-bearing (see
+// the asm header comment).
+type seqNextAsmContext struct {
+	br      *bitReader
+	llState decSymbol
+	mlState decSymbol
+	ofState decSymbol
+	llTable []decSymbol
+	mlTable []decSymbol
+	ofTable []decSymbol
+	prev    [3]int
+	maxBits int
+	ll      int
+	mo      int
+	ml      int
+	noUpdate int
+}
+
+//go:noescape
+func {{SYMBOL}}(ctx *seqNextAsmContext)
+
+// seqNextAsm gates the arm64 nextFast kernel. Measured -30~40% vs the Go
+// inline on DecodeAll (3 rounds): the per-sequence context round-trip
+// through memory defeats the Go compiler's cross-iteration register
+// allocation of the states. Only a fully fused decode loop (states live in
+// registers across iterations, amd64 sequenceDecs_decode style) can win —
+// parked as backlog with the spec in the recipe. Default off;
+// KP_SEQNEXT=asm opts in; KP_SEQNEXT_SHADOW=1 additionally recomputes the
+// Go inline on a snapshot and panics with full context on divergence.
+var seqNextAsm = os.Getenv("KP_SEQNEXT") == "asm"
+
+var seqNextShadow = os.Getenv("KP_SEQNEXT_SHADOW") == "1"

@@ -1,0 +1,336 @@
+// inflate Huffman decode — arm64 skeleton rendered from the flate-decode recipe.
+// NEON-assisted kernel mirroring the amd64 ArchLevel 3 implementation.
+// Region lineage (tool-checked: every skeleton_regions template branch must
+// exist in optimizations/regions.json):
+//   bit_fill        — fast 8-byte refill (bitbuf-refill64-scalar semantics; the
+//                     prologue slow-load loop is the same family's cold path)
+//   litlen_decode   — 12-bit peek + short-table split + long-table second level
+//                     (huffman-entry-decode-scalar; the packed multi-symbol entry
+//                     layout keeps the second decode inline — do not split it)
+//   dist_decode     — dist short table + extra bits + DistStart (dist-addr-decode
+//                     semantics; src = out - dist)
+//   match_copy      — three states: large/small chunked 16B (match-copy-chunk16)
+//                     and dist==1 broadcast (match-copy-broadcast)
+// errno contract (Go host maps; asm never calls Go): 0=block complete (end
+// symbol), 1=input drained (fallback signal), 2=output overflow, -2=invalid
+// symbol, -1-dist=invalid lookback. The end-symbol byte is written by the
+// packed store and subtracted back (end_symbol_pre) — the Go host rewrites it.
+// Constants are injected per variant (inflate/huffcode struct layout).
+#include "textflag.h"
+
+// func {{SYMBOL}}(state *{{STATE_TYPE}}, output []byte, offset int) (written int, errno int)
+//
+// Register plan:
+//   R9  = state
+//   R10 = output cursor
+//   R11 = output end
+//   R12 = rfcLookupTable
+//   R13 = output base
+//   R14 = bit buffer (readIn)
+//   R15 = bit count (readInLength)
+//   R19 = nextIn pointer
+//   R20 = endIn pointer (input base + len - 8)
+//   R21 = scratch
+//   R22 = match length
+//   R23-R27 = scratch
+TEXT ·{{SYMBOL}}(SB), NOSPLIT, $0-56
+	MOVD state+0(FP), R9
+	MOVD output_base+8(FP), R13
+	MOVD output_len+16(FP), R11
+	ADD R13, R11, R11
+	MOVD output_base+8(FP), R10
+	MOVD offset+32(FP), R21
+	ADD R21, R10, R10
+	MOVD $·{{RFC_SYM}}(SB), R12
+	ADD ${{SHORT_OFF}}, R9, R23
+	ADD ${{LONG_OFF}}, R9, R24
+	ADD ${{DIST_OFF}}, R9, R25
+	ADD ${{RFC_OFF}}, R12, R8
+	MOVD 24(R9), R14
+	MOVWU 32(R9), R15
+
+	// nextIn = &state.input[0]
+	MOVD (R9), R19
+
+	// endIn = &state.input[0] + len(state.input) - 8
+	MOVD 8(R9), R20
+	SUB $8, R20, R20
+	ADD R19, R20, R20
+	MOVW $0, 44(R9)
+	MOVW $0, 48(R9)
+	CMP R20, R19
+	BGT end
+
+	// Load up to (64-bitsLen)/8 bytes into the bit buffer.
+	MOVD R20, R0
+	SUB R19, R0, R0
+	MOVD $64, R1
+	SUB R15, R1, R1
+	LSR $3, R1, R1
+	CMP R0, R1
+	CSEL GT, R0, R1, R1
+	CMP $0, R1
+	BEQ slow_load_end
+
+slow_load_load_byte:
+	MOVBU (R19), R2
+	ADD $1, R19, R19
+	LSL R15, R2, R2
+	ORR R2, R14, R14
+	ADD $8, R15, R15
+	SUB $1, R1, R1
+	CBNZ R1, slow_load_load_byte
+
+slow_load_end:
+loop_block:
+	CMP R20, R19
+	BGT end_of_input
+	CMP R11, R10
+	BGT end_of_output
+	AND $4095, R14, R0
+	MOVWU (R23)(R0<<2), R1
+
+	// << decode next lit len start >>
+	LSR $28, R1, R2
+	CBZ R2, invalid_symbol
+	LSR $26, R1, R3
+	AND $3, R3, R3
+	AND $67108863, R1, R1
+	TBZ $25, R1, decode_next_lit_len_end
+	LSL $2, R2, R2
+	ORR R3, R2, R2
+	LSR $12, R14, R3
+	SUB $76, R2, R2
+	AND $31, R2, R2
+	MOVD $1, R4
+	LSL R2, R4, R4
+	SUB $1, R4, R4
+	AND R4, R3, R3
+	AND $33554431, R1, R1
+	ADD R3, R1, R1
+	MOVHU (R24)(R1<<1), R1
+	MOVD $1, R3
+	LSR $10, R1, R2
+	CBZ R2, invalid_symbol
+	AND $1023, R1, R1
+
+decode_next_lit_len_end:
+	// readIn >>= codeLen; bitsLen -= codeLen
+	LSR R2, R14, R14
+	SUB R2, R15, R15
+
+	// Store up to four symbols; only symCount bytes are consumed.
+	MOVW R1, (R10)
+	ADD R3, R10, R10
+	LSL $3, R3, R4
+	SUB $8, R4, R4
+	LSR R4, R1, R3
+
+	// << start load in >>
+	MOVD (R19), R4
+	LSL R15, R4, R4
+	ORR R4, R14, R14
+	MOVD $64, R4
+	SUB R15, R4, R4
+	LSR $3, R4, R4
+	ADD R4, R19, R19
+	LSL $3, R4, R4
+	ADD R4, R15, R15
+	// << end load in >>
+
+	CMP $256, R3
+	BEQ end_symbol_pre
+	BGT start_distlen_process
+	CMP R20, R19
+	BGT end_of_input
+	CMP R11, R10
+	BGT end_of_output
+	AND $4095, R14, R0
+	MOVWU (R23)(R0<<2), R1
+
+	// << decode next lit len start >>
+	LSR $28, R1, R2
+	CBZ R2, invalid_symbol
+	LSR $26, R1, R3
+	AND $3, R3, R3
+	AND $67108863, R1, R1
+	TBZ $25, R1, decode_next_lit_len_end1
+	LSL $2, R2, R2
+	ORR R3, R2, R2
+	LSR $12, R14, R3
+	SUB $76, R2, R2
+	AND $31, R2, R2
+	MOVD $1, R4
+	LSL R2, R4, R4
+	SUB $1, R4, R4
+	AND R4, R3, R3
+	AND $33554431, R1, R1
+	ADD R3, R1, R1
+	MOVHU (R24)(R1<<1), R1
+	MOVD $1, R3
+	LSR $10, R1, R2
+	CBZ R2, invalid_symbol
+	AND $1023, R1, R1
+
+decode_next_lit_len_end1:
+	LSR R2, R14, R14
+	SUB R2, R15, R15
+	MOVW R1, (R10)
+	ADD R3, R10, R10
+	LSL $3, R3, R4
+	SUB $8, R4, R4
+	LSR R4, R1, R3
+	CMP $256, R3
+	BEQ end_symbol_pre
+	BLT loop_block
+
+	// << start load in >>
+	MOVD (R19), R4
+	LSL R15, R4, R4
+	ORR R4, R14, R14
+	MOVD $64, R4
+	SUB R15, R4, R4
+	LSR $3, R4, R4
+	ADD R4, R19, R19
+	LSL $3, R4, R4
+	ADD R4, R15, R15
+	// << end load in >>
+
+start_distlen_process:
+	PRFM (R12), PLDL1KEEP
+	SUB $254, R3, R22
+	AND $1023, R14, R0
+	MOVHU (R25)(R0<<1), R1
+
+	// << decode distance symbol >>
+	LSR $11, R1, R2
+	CBZ R2, invalid_dist_symbol
+	AND $1535, R1, R1
+	TBZ $10, R1, decode_next_dist_end
+	LSR $10, R14, R3
+	SUB $74, R2, R2
+	AND $31, R2, R2
+	MOVD $1, R4
+	LSL R2, R4, R4
+	SUB $1, R4, R4
+	AND R4, R3, R3
+	ADD R1<<1, R25, R5
+	ADD R3<<1, R5, R5
+	MOVHU (R5), R1
+	MOVD R1, R2
+	LSR $10, R2, R2
+	CBZ R2, invalid_dist_symbol
+	AND $511, R1, R1
+
+decode_next_dist_end:
+	LSR R2, R14, R14
+	SUB R2, R15, R15
+	MOVD R1, R2
+	LSR $5, R2, R2
+	AND $31, R1, R1
+	MOVHU (R8)(R1<<1), R3
+	MOVD R14, R4
+	MOVD $1, R5
+	LSL R2, R5, R5
+	SUB $1, R5, R5
+	AND R5, R4, R4
+	LSR R2, R14, R14
+	SUB R2, R15, R15
+	SUB $1, R10, R10
+	ADD R4, R3, R3
+	SUB R3, R10, R5
+	PRFM (R5), PLDL1KEEP
+	ADD R22, R10, R10
+	CMP R13, R5
+	BLT invalid_look_back_distance
+	CMP $1, R3
+	BEQ broadcast_1_copy
+	VLD1 (R5), [V1.B16]
+	MOVD $16, R6
+	CMP R6, R22
+	CSEL LT, R22, R6, R6
+	CMP R6, R3
+	BLT small_byte_copy_pre
+
+large_byte_copy:
+	ADD R3, R5, R7
+	VST1 [V1.B16], (R7)
+	SUB $16, R22, R22
+	CMP $0, R22
+	BLE loop_block
+	ADD $16, R5, R5
+	VLD1 (R5), [V1.B16]
+	B large_byte_copy
+
+small_byte_copy_pre:
+	ADD R3, R22, R22
+
+small_byte_copy:
+	ADD R3, R5, R7
+	VST1 [V1.B16], (R7)
+	LSL $1, R3, R3
+	VLD1 (R5), [V1.B16]
+	CMP $16, R3
+	BLT small_byte_copy
+	SUB R3, R22, R22
+	CMP $0, R22
+	BGE large_byte_copy
+	B loop_block
+
+broadcast_1_copy:
+	VLD1 (R5), [V1.B16]
+	VDUP V1.B[0], V1.B16
+
+broadcast_1:
+	ADD R3, R5, R7
+	VST1 [V1.B16], (R7)
+	SUB $16, R22, R22
+	CMP $0, R22
+	BLE loop_block
+	ADD $16, R5, R5
+	B broadcast_1
+
+end_of_input:
+	MOVW $0, 40(R9)
+	MOVW $0, 36(R9)
+	MOVD $1, R0
+	B end
+
+invalid_look_back_distance:
+	MOVD $-1, R0
+	SUB R3, R0, R0
+	B end
+
+invalid_dist_symbol:
+	CMP R1, R15
+	BLT end_of_input
+	B invalid_symbol
+
+invalid_symbol:
+	MOVD $-2, R0
+	B end
+
+end_of_output:
+	MOVD $2, R0
+	B end
+
+end_symbol_pre:
+	SUB $1, R10, R10
+	MOVD $0, R0
+
+end:
+	MOVD R14, 24(R9)
+	MOVW R15, 32(R9)
+	SUB R13, R10, R10
+	MOVD R10, written+40(FP)
+	MOVD 8(R9), R6
+	MOVD R19, (R9)
+	ADD $8, R20, R1
+	SUB R19, R1, R1
+	MOVD R1, 8(R9)
+	SUB R1, R6, R6
+	MOVD 16(R9), R1
+	SUB R6, R1, R1
+	MOVD R1, 16(R9)
+	MOVD R0, errno+48(FP)
+	RET

@@ -1,0 +1,262 @@
+// S2 "better" block encoder — arm64 skeleton rendered from the s2-encode recipe.
+// Semantics mirror the Go reference encodeBlockBetterGo exactly: dual hash
+// tables (long: hash7/{{L_BITS}}-bit, short: hash4/{{S_BITS}}-bit), 8-byte
+// then 4-byte candidate matching with an s+1 long retry, the short-offset
+// penalty bail, repeat==offset emitRepeat else emitCopy, and in-between
+// sparse re-indexing. The repeat-check shortcut in the Go reference is
+// compile-time disabled (if false && ...) and is therefore omitted here.
+// Emit subroutines are shared with the s2-encode skeleton (appended by
+// compose from emit-subroutines.s.tmpl). Tables are caller-allocated.
+#include "textflag.h"
+
+// func {{SYMBOL}}(dst, src, lTable, sTable []byte) int
+TEXT ·{{SYMBOL}}(SB), NOSPLIT, $40-104
+	// ---- prologue ----
+	MOVD  R30, (RSP)                 // link save (inner BL clobbers R30)
+	MOVD  dst_base+0(FP), R8
+	MOVD  src_base+24(FP), R20
+	MOVD  src_len+32(FP), R9
+	MOVD  lTable_base+48(FP), R25    // long table
+	MOVD  sTable_base+72(FP), R26    // short table
+	MOVD  R8, 8(RSP)                 // dstBase
+	MOVD  R9, 16(RSP)                // srcLen
+	// sLimit = len(src) - 8; dstLimit = len - len>>5 - 6
+	SUB   $8, R9, R22
+	LSR   $5, R9, R10
+	SUB   R10, R9, R10
+	SUB   $6, R10, R10
+	MOVD  R10, 24(RSP)               // dstLimit
+	// nextEmit = 0; s = 1; repeat = 0; d = 0; cv = load64(src, 1)
+	MOVD  ZR, R23
+	MOVD  $1, R21
+	MOVD  ZR, R24
+	MOVD  ZR, R19
+	MOVD  (R20)(R21), R12            // cv
+
+bt_outer:
+	MOVD  ZR, R11                    // candidateL = 0
+bt_inner:
+	// nextS = s + (s-nextEmit)>>7 + 1 (snappy caps the skip at 100)
+	SUB   R23, R21, R13
+	LSR   $7, R13, R13
+{{NEXTS_BLOCK}}
+	CMP   R22, R13
+	BGT   bt_remainder
+	// hashL = hash7(cv); hashS = hash4(cv); candidates + stores
+	MOVD  R12, R4
+	BL    bt_hashL
+	MOVD  R4, R6                     // hashL
+	AND   $0xffffffff, R12, R4       // hash4 takes the low 32 bits
+	BL    bt_hashS
+	MOVD  R4, R7                     // hashS
+	MOVWU (R25)(R6<<2), R11          // candidateL
+	MOVWU (R26)(R7<<2), R14          // candidateS
+	MOVW  R21, (R25)(R6<<2)          // lTable[hashL] = s
+	MOVW  R21, (R26)(R7<<2)          // sTable[hashS] = s
+{{MATCH8B_BLOCK}}
+	AND   $0xffffffff, R12, R16      // U32(cv)
+	MOVWU (R20)(R11), R17            // U32(load32(candidateL))
+	CMP   R17, R16
+	BEQ   bt_match
+	// U32(cv) == U32(candidateS): retry long at s+1, else short candidate
+	MOVWU (R20)(R14), R17
+	CMP   R17, R16
+	BNE   bt_advance
+	LSR   $8, R12, R4
+	BL    bt_hashL
+	MOVD  R4, R6
+	MOVWU (R25)(R6<<2), R11          // candidateL = lTable[hashL]
+	ADD   $1, R21, R15
+	MOVW  R15, (R25)(R6<<2)          // lTable[hashL] = s+1
+	LSR   $8, R12, R16
+	AND   $0xffffffff, R16, R16
+	MOVWU (R20)(R11), R5
+	CMP   R5, R16
+	BEQ   bt_match_s1                // long match at s+1
+	MOVD  R14, R11                   // use the short candidate
+	B     bt_match
+bt_match_s1:
+	ADD   $1, R21, R21               // s++
+	B     bt_match                   // break to the match with candidateL
+bt_advance:
+	MOVD  (R20)(R13), R12            // cv = load64(nextS)
+	MOVD  R13, R21                   // s = nextS
+	B     bt_inner
+
+bt_match:
+	// extend backwards while candidateL > 0 && s > nextEmit && src[c-1]==src[s-1]
+	CMP   $0, R11
+	BLE   bt_back_done
+bt_back:
+	CMP   R23, R21
+	BLE   bt_back_done
+	SUB   $1, R11, R5
+	MOVBU (R20)(R5), R6
+	SUB   $1, R21, R7
+	MOVBU (R20)(R7), R8
+	CMP   R8, R6
+	BNE   bt_back_done
+	SUB   $1, R11, R11
+	SUB   $1, R21, R21
+	CMP   $0, R11
+	BLE   bt_back_done
+	B     bt_back
+bt_back_done:
+	// if d+(s-nextEmit) > dstLimit: bail
+	SUB   R23, R21, R5
+	ADD   R19, R5, R5
+	MOVD  24(RSP), R17
+	CMP   R17, R5
+	BGT   bt_bail
+	// base = s; offset = base - candidateL (kept in the 32(RSP) slot)
+	MOVD  R21, R14                   // base
+	SUB   R11, R21, R5
+	MOVD  R5, 32(RSP)                // offset
+	// extend forward: s += 4; candidateL += 4; while s < len(src)
+	ADD   $4, R21, R21
+	ADD   $4, R11, R11
+bt_ext:
+	MOVD  16(RSP), R17
+	CMP   R17, R21
+	BGE   bt_ext_done
+	SUB   R21, R17, R5               // len - s
+	CMP   $8, R5
+	BGE   bt_ext_word
+	MOVBU (R20)(R21), R5
+	MOVBU (R20)(R11), R6
+	CMP   R6, R5
+	BNE   bt_ext_done
+	ADD   $1, R21, R21
+	ADD   $1, R11, R11
+	B     bt_ext
+bt_ext_word:
+	MOVD  (R20)(R21), R5
+	MOVD  (R20)(R11), R6
+	EOR   R6, R5, R5
+	CBNZ  R5, bt_ext_diff
+	ADD   $8, R21, R21
+	ADD   $8, R11, R11
+	B     bt_ext
+bt_ext_diff:
+	RBIT  R5, R5
+	CLZ   R5, R5
+	LSR   $3, R5, R5
+	ADD   R5, R21, R21
+bt_ext_done:
+	// short-offset penalty: offset > 65535 && s-base <= 5 && repeat != offset
+	MOVD  32(RSP), R15               // offset
+	CMP   $65535, R15
+	BLS   bt_emit
+	SUB   R14, R21, R5
+	CMP   $5, R5
+	BGT   bt_emit
+	CMP   R15, R24
+	BEQ   bt_emit
+	// skip this match: s = nextS + 1; if s >= sLimit goto remainder
+	ADD   $1, R13, R21
+	CMP   R22, R21
+	BGE   bt_remainder
+	MOVD  (R20)(R21), R12
+	B     bt_outer
+bt_emit:
+	// d += emitLiteral(src[nextEmit:base])
+	MOVD  8(RSP), R3
+	ADD   R19, R3, R3
+	ADD   R23, R20, R1
+	SUB   R23, R14, R2
+	BL    se_emit_lit
+	ADD   R0, R19, R19
+{{EMIT_BLOCK}}
+bt_after_emit:
+	// nextEmit = s; if s >= sLimit goto remainder
+	MOVD  R21, R23
+	CMP   R22, R21
+	BGE   bt_remainder
+	// if d > dstLimit: bail
+	MOVD  24(RSP), R17
+	CMP   R17, R19
+	BGT   bt_bail
+	// index short & long: index0 = base+1, index1 = s-2
+	ADD   $1, R14, R5                // index0
+	SUB   $2, R21, R6                // index1
+	MOVD  (R20)(R5), R7              // cv0
+	MOVD  (R20)(R6), R8              // cv1
+	MOVD  R7, R4
+	BL    bt_hashL
+	MOVW  R5, (R25)(R4<<2)           // lTable[hash7(cv0)] = index0
+	LSR   $8, R7, R4
+	AND   $0xffffffff, R4, R4
+	BL    bt_hashS
+	ADD   $1, R5, R15
+	MOVW  R15, (R26)(R4<<2)          // sTable[hash4(cv0>>8)] = index0+1
+	MOVD  R8, R4
+	BL    bt_hashL
+	MOVW  R6, (R25)(R4<<2)           // lTable[hash7(cv1)] = index1
+	LSR   $8, R8, R4
+	AND   $0xffffffff, R4, R4
+	BL    bt_hashS
+	ADD   $1, R6, R15
+	MOVW  R15, (R26)(R4<<2)          // sTable[hash4(cv1>>8)] = index1+1
+	// index0 += 1; index1 -= 1; cv = load64(s)
+	ADD   $1, R5, R5
+	SUB   $1, R6, R6
+	MOVD  (R20)(R21), R12
+	// sparse in-between: index2 = (index0+index1+1)>>1
+	ADD   R5, R6, R15
+	ADD   $1, R15, R15
+	LSR   $1, R15, R15               // index2
+bt_sparse:
+	CMP   R6, R15
+	BGE   bt_outer
+	MOVD  (R20)(R5), R4
+	BL    bt_hashL
+	MOVW  R5, (R25)(R4<<2)
+	MOVD  (R20)(R15), R4
+	BL    bt_hashL
+	MOVW  R15, (R25)(R4<<2)
+	ADD   $2, R5, R5
+	ADD   $2, R15, R15
+	B     bt_sparse
+
+bt_remainder:
+	MOVD  16(RSP), R9
+	CMP   R9, R23
+	BGE   bt_exit
+	SUB   R23, R9, R5
+	ADD   R19, R5, R5
+	MOVD  24(RSP), R17
+	CMP   R17, R5
+	BGT   bt_bail
+	MOVD  8(RSP), R3
+	ADD   R19, R3, R3
+	ADD   R23, R20, R1
+	MOVD  16(RSP), R2
+	SUB   R23, R2, R2
+	BL    se_emit_lit
+	ADD   R0, R19, R19
+bt_exit:
+	MOVD  R19, ret+96(FP)
+	MOVD  0(RSP), R30
+	RET
+bt_bail:
+	MOVD  ZR, ret+96(FP)
+	MOVD  0(RSP), R30
+	RET
+
+// ---- bt_hashL: R4 = u in, R4 = long-table index out ----
+// R9 is the only scratch: callers hold live values in R5..R8 across the call.
+bt_hashL:
+	LSL   $8, R4, R4                 // u << (64-56)
+	MOVD  $58295818150454627, R9      // prime7bytes
+	MUL   R9, R4, R4
+	LSR   ${{LSHIFT_L}}, R4, R4
+	AND   ${{LMASK}}, R4, R4
+	JMP   (R30)
+
+// ---- bt_hashS: R4 = zero-extended low-32 u in, R4 = short-table index out ----
+bt_hashS:
+	MOVD  $2654435761, R9            // prime4bytes
+	MUL   R9, R4, R4                 // low 64 of 32x32 product
+	LSR   ${{LSHIFT_S}}, R4, R4
+	AND   ${{SMASK}}, R4, R4
+	JMP   (R30)

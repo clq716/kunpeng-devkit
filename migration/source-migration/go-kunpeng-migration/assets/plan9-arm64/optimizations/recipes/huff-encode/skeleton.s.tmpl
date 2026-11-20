@@ -1,0 +1,115 @@
+// Huffman-only literal encoder — arm64 skeleton from the huff-encode recipe.
+// Exact mirror of the Go reference encodeBytes: pack literals LSB-first into
+// the 64-bit word; the main loop stores the whole word and re-bases bitLen
+// to <8 every three literals (the "every-3 normalize" discipline); the tail
+// loop packs the rest, stores, re-bases, then folds the end-of-block token
+// (literal 256) into the carried state. Capacity exit (idx >= end) returns
+// without the EOB, matching the reference. Region lineage: the per-literal
+// table lookup + histogram discipline follows the literal-token region
+// sequence; the ordered LSB packing follows the bitstream-append contract.
+#include "textflag.h"
+
+// func {{SYMBOL}}(hist *histogram, input []byte, buf *BitBuf) int
+TEXT ·{{SYMBOL}}(SB), NOSPLIT, $32-48
+	MOVD  hist+0(FP), R0
+	MOVD  input_base+8(FP), R1
+	MOVD  input_len+16(FP), R2
+	MOVD  buf+32(FP), R3
+	MOVD  R30, (RSP)
+	MOVD  R0, 8(RSP)                 // hist base
+	MOVD  (R3), R4                   // output ptr
+	MOVD  8(R3), R5                  // len(output)
+	SUB   $16, R5, R5                // end = len - 16
+	MOVD  24(R3), R6                 // idx
+	MOVD  32(R3), R7                 // bits
+	MOVD  40(R3), R8                 // bitLen
+	MOVD  $0, R9                     // num
+	CMP   R6, R5
+	BLE   hv_zero
+
+	// endOfData = len(input) - 3
+	SUB   $3, R2, R10
+
+hv_main:
+	CMP   R10, R9
+	BGE   hv_tailloop
+	// three literals: input[num], [num+1], [num+2]
+	ADD   R1, R9, R11
+	MOVBU (R11), R12                 // b0
+	MOVBU 1(R11), R13                // b1
+	MOVBU 2(R11), R14                // b2
+	ADD   $3, R9, R9
+	// pack b0
+	BL    hv_litcode                 // R12 in -> R13=code R14=count (clobbers R15)
+	LSL   R8, R13, R13
+	ORR   R13, R7, R7
+	ADD   R14, R8, R8
+	// pack b1
+	ADD   R1, R9, R11
+	SUB   $2, R11, R11
+	MOVBU (R11), R12
+	BL    hv_litcode
+	LSL   R8, R13, R13
+	ORR   R13, R7, R7
+	ADD   R14, R8, R8
+	// pack b2
+	ADD   R1, R9, R11
+	SUB   $1, R11, R11
+	MOVBU (R11), R12
+	BL    hv_litcode
+	LSL   R8, R13, R13
+	ORR   R13, R7, R7
+	ADD   R14, R8, R8
+	// store word + re-base (byte-offset overlapping store, as the reference)
+	ADD   R6, R4, R15
+	MOVD  R7, (R15)
+	LSR   $3, R8, R16                // size = bitLen / 8
+	ADD   R16, R6, R6
+	LSL   $3, R16, R16
+	LSR   R16, R7, R7
+	SUB   R16, R8, R8
+	CMP   R5, R6
+	BLO   hv_main                     // continue while idx < end
+	B     hv_return                   // capacity exit: no EOB
+
+hv_tailloop:
+	CMP   R2, R9
+	BGE   hv_finale
+	ADD   R1, R9, R11
+	MOVBU (R11), R12
+	ADD   $1, R9, R9
+	BL    hv_litcode
+	LSL   R8, R13, R13
+	ORR   R13, R7, R7
+	ADD   R14, R8, R8
+	B     hv_tailloop
+
+hv_finale:
+	// No final store: pending bits stay carried (tail packs at most 3
+	// literals, so bitLen < 8 + 45 < 64). The Go continuation's single
+	// finale store is the authoritative one — mirroring the amd64 kernel,
+	// which also returns with pending state for its wrapper to drain.
+
+hv_return:
+	MOVD  R6, 24(R3)                 // buf.idx
+	MOVD  R7, 32(R3)                 // buf.bits
+	MOVD  R8, 40(R3)                 // buf.bitLen
+	MOVD  R9, ret+40(FP)
+	MOVD  0(RSP), R30
+	RET
+hv_zero:
+	MOVD  $0, ret+40(FP)
+	MOVD  0(RSP), R30
+	RET
+
+// ---- hv_litcode: R12 = literal in, R13 = code, R14 = count out ----
+// entry = literalCodes[lit]; code = entry & 0xffffff; count = entry >> 24
+hv_litcode:
+	LSL   $2, R12, R12
+	MOVD  8(RSP), R15                // hist base
+	ADD   $124, R15, R15             // skip distanceCodes[31]uint32
+	ADD   R12, R15, R15
+	MOVWU (R15), R12                 // entry (u32, code | count<<24)
+	LSR   $24, R12, R14              // count
+	AND   $0xffffff, R12, R13        // code
+	JMP   (R30)

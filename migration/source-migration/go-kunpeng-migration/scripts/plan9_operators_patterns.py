@@ -26,6 +26,7 @@ PATTERNS = {
     "bytes-and": [("AND[BQL]|V?PAND[DQ]?", "@store")],
     "bytes-or": [("OR[BQL]|V?POR[DQ]?", "@store")],
     "byte-count-equal": [("V?PCMPEQB", "V?PMOVMSKB", "POPCNT[QL]"), ("CMPB", "SET(EQ|Z)", "ADD[QL]")],
+    "hash-index-update": [("CRC32[QL]", "AND[QL]"), ("IMUL[QL]", "SHR[QL]", "AND[QL]")],
     "bytes-equal": [("V?PCMPEQB", "V?PMOVMSKB", "CMP[QL]|XOR[QL]"), ("CMP[BWLQ]", "J(NE|NZ)")],
     "bytes-compare": [("CMPB", "J(A|B|HI|LO)"), ("V?PCMPEQB", "V?PMOVMSKB", "BSF[QL]|TZCNT[QL]")],
     "bytes-index-byte": [("V?PCMPEQB", "V?PMOVMSKB", "BSF[QL]|TZCNT[QL]"), ("CMPB", "J(E|EQ|Z)")],

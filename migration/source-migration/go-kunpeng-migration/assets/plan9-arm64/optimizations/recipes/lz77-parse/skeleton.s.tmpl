@@ -1,0 +1,346 @@
+// LZ77 hash-chain matcher — arm64 skeleton rendered from the lz77-parse recipe.
+// Semantic parameters (hash kind, end margin) are declared per variant and derived from the TARGET project's Go reference or amd64 asm (whichever the assertion_manifest differential anchors) — the baked defaults are one project's calibration, not a universal rule: same table entry encoding
+// (uint16 absolute positions), same distance validity window, same token
+// format (lit|dist<<10|extra<<19), same linear length symbols (+254, 512 for
+// repeats), same maxToken exit, and the same rule that the Go continuation
+// (flush=true) drains the tail — this kernel never flushes. The main-loop end
+// Region lineage (tool-checked: every skeleton_regions template branch must
+// exist in optimizations/regions.json):
+//   hash      — CRC32CW under the hash-is-filter-only contract (hash-index-crc32c)
+//   compare   — bounded 16/8-byte + tail scan (prefix-neon region semantics);
+//               keep the ORR-into-third-register + test-D0-first shape of
+//               regions/prefix-neon.s.tmpl, and the maxLength<8→0 clamp of the
+//               Go compare() contract before entering the ladder
+//   literal   — histogram increment + token store (literal-token region sequence)
+// Constants are injected per variant from the recipe constants_table.
+#include "textflag.h"
+
+// func {{SYMBOL}}(base *level{{LEVEL}}context, input []byte, processed int, offset int,
+//                 tokens []token, maxToken int) (nOffset int, ntokens []token)
+TEXT ·{{SYMBOL}}(SB), NOSPLIT, $0-112
+	// ---- prologue: rewire to absolute positions ----
+	MOVD  base+0(FP), R8            // ctx
+	MOVD  input_base+8(FP), R9
+	MOVD  processed+32(FP), R14
+	MOVD  offset+40(FP), R15
+	SUB   R15, R14, R14             // relative = processed - offset
+	SUB   R14, R9, R9               // P: P[abs] = input[abs-relative]
+	ADD   R14, R15, R10             // cur (absolute) = relative + offset
+	MOVD  input_len+16(FP), R11
+	ADD   R14, R11, R11
+	SUB   ${{END_MARGIN}}, R11, R11            // end = relative + len(input) - {{END_MARGIN}} (project-level margin; see recipe semantic_params)
+	                               // tighter margin changes write counts and downstream threshold
+	                               // behavior — 920B lesson: -1.8% smaller output broke a 256-write
+	                               // errorWriter threshold test)
+	// token cursor: starts at tokens[len], stops at tokens.ptr + maxToken*4
+	MOVD  tokens_base+48(FP), R12
+	MOVD  tokens_len+56(FP), R14
+	LSL   $2, R14, R14
+	ADD   R14, R12, R12
+	MOVD  tokens_base+48(FP), R13
+	MOVD  maxToken+72(FP), R14
+	LSL   $2, R14, R14
+	ADD   R14, R13, R13             // tokEnd
+	// constants
+	MOVD  ${{HIST_OFF}}, R21
+	ADD   R8, R21, R21              // hist = &ctx.histogram.distanceCodes[0]
+	MOVD  ${{HASH_MASK}}, R22
+	MOVD  ${{WINDOW}}, R23
+{{HASH_PRIME}}
+
+main_loop:
+	CMP   R11, R10
+	BPL   return_exit               // cur >= end: Go continuation drains
+
+	// fb = U32[P+cur]; hash = crc32c(fb) & HASH_MASK
+	MOVWU (R9)(R10), R14
+	{{HASH_R14}}
+	AND   R22, R15, R15             // h
+	MOVHU (R8)(R15<<1), R16         // lookup
+	SUB   R16, R10, R16             // dist = (uint16(cur) - lookup), low 16
+	MOVH  R10, (R8)(R15<<1)         // table[h] = uint16(cur)
+	AND   $0xffff, R16, R16
+	SUB   $1, R16, R19              // dist-1 with uint32 wrap semantics
+	CMP   R23, R19
+	BHS   literal_emit              // unsigned >= window → no candidate
+
+	// ---- candidate at prev = cur - dist ----
+	SUB   R16, R10, R24             // prev (absolute)
+	MOVD  (R9)(R24), R25
+	MOVD  (R9)(R10), R17
+	EOR   R17, R25, R25
+	CBNZ  R25, first_diff
+	// long compare: ml = 8 + bounded-prefix(prev+8, cur+8, end-cur-8)
+	ADD   $8, R24, R24              // A = prev+8
+	MOVD  R10, R4
+	ADD   $8, R4, R4                // B = cur+8
+	SUB   R10, R11, R17
+	SUB   $8, R17, R17              // remaining = maxLength (may drop below 8 near the tail)
+	CMP   $8, R17
+	BLT   cmp_maxlt8                // maxLength < 8 → compare() returns 0 (Go contract, signed)
+	MOVD  R17, R25                  // max0 (all-equal exit)
+	MOVD  ZR, R20                   // matched
+	B     cmp_vec
+cmp_maxlt8:
+	MOVD  ZR, R20                   // compare() = 0
+	B     cmp_long_done             // ml = 0 + 8 = 8
+cmp_vec:
+	CMP   $16, R17
+	BLE   cmp_words
+	ADD   R24, R20, R1
+	ADD   R1, R9, R2
+	VLD1  (R2), [V0.B16]
+	ADD   R4, R20, R1
+	ADD   R1, R9, R2
+	VLD1  (R2), [V1.B16]
+	VEOR  V1.B16, V0.B16, V0.B16
+	VMOV  V0.D[0], R6
+	VMOV  V0.D[1], R7
+	ORR   R6, R7, R5               // R5 = D0|D1 (Go asm: dst last); R6 keeps D0
+	CBNZ  R5, cmp_vec_diff
+	ADD   $16, R20, R20
+	SUB   $16, R17, R17
+	B     cmp_vec
+cmp_vec_diff:
+	CBNZ  R6, cmp_diff_check
+	ADD   $8, R20, R20
+	VMOV  V0.D[1], R6
+cmp_diff_check:
+	RBIT  R6, R6
+	CLZ   R6, R6
+	LSR   $3, R6, R6
+	ADD   R6, R20, R20
+	B     cmp_long_done
+cmp_words:
+	CMP   $8, R17
+	BLE   cmp_tail
+	ADD   R24, R20, R1
+	ADD   R1, R9, R2
+	MOVD  (R2), R6
+	ADD   R4, R20, R1
+	ADD   R1, R9, R2
+	MOVD  (R2), R7
+	EOR   R7, R6, R6
+	CBNZ  R6, cmp_word_diff
+	ADD   $8, R20, R20
+	SUB   $8, R17, R17
+	B     cmp_words
+cmp_word_diff:
+	RBIT  R6, R6
+	CLZ   R6, R6
+	LSR   $3, R6, R6
+	ADD   R6, R20, R20
+	B     cmp_long_done
+cmp_tail:
+	CMP   $0, R17
+	BLE   cmp_all_equal
+	ADD   R24, R20, R1
+	ADD   R1, R9, R2
+	MOVBU (R2), R6
+	ADD   R4, R20, R1
+	ADD   R1, R9, R2
+	MOVBU (R2), R7
+	CMP   R7, R6
+	BNE   cmp_long_done
+	ADD   $1, R20, R20
+	SUB   $1, R17, R17
+	B     cmp_tail
+cmp_all_equal:
+	MOVD  R25, R20                 // compare returns maxLength
+cmp_long_done:
+	ADD   $8, R20, R20             // ml = compare(...) + 8
+	B     ml_ready
+first_diff:
+	RBIT  R25, R25
+	CLZ   R25, R25
+	LSR   $3, R25, R25             // ml = TZ/8
+	MOVD  R25, R20
+
+ml_ready:
+	CMP   $258, R20
+	BLS   ml_normal
+	B     repeat_path
+ml_normal:
+	CMP   $4, R20
+	BLO   literal_emit             // ml < 4 → literal (fb still in R14)
+	B     match_emit
+
+	// ---- literal token: lit | 30<<10, hist.lit[lit]++, cur++ ----
+literal_emit:
+	AND   $0xff, R14, R7           // lit from current fb
+	MOVZ  $0x7800, R17             // InvalidDist=30 << 10
+	ORR   R17, R7, R17             // token in R17
+	MOVW  R17, (R12)
+	ADD   $4, R12, R12
+	ADD   ${{LIT_OFF}}, R21, R2            // &hist.literalCodes[0]
+	LSL   $2, R7, R3
+	ADD   R3, R2, R2
+	MOVWU (R2), R5
+	ADDW  $1, R5, R5
+	MOVW  R5, (R2)
+	ADD   $1, R10, R10
+	CMP   R13, R12
+	BLS   main_loop
+	B     return_exit
+
+	// ---- match token: 3 hash updates, dist symbol, token, hist, cur += ml ----
+match_emit:
+	// update next 3 hashes at cur, cur+1, cur+2
+	{{HASH_R14}}
+	AND   R22, R15, R15
+	MOVH  R10, (R8)(R15<<1)
+	ADD   $1, R10, R0
+	MOVWU (R9)(R0), R1
+	{{HASH_R1}}
+	AND   R22, R15, R15
+	MOVH  R0, (R8)(R15<<1)
+	ADD   $2, R10, R0
+	MOVWU (R9)(R0), R1
+	{{HASH_R1}}
+	AND   R22, R15, R15
+	MOVH  R0, (R8)(R15<<1)
+	// getDistSymbol(dist) → R19 sym, R25 extra
+	CMP   $2, R16
+	BHI   dist_generic
+	SUB   $1, R16, R19
+	EOR   R25, R25, R25
+	B     match_token
+dist_generic:
+	SUB   $1, R16, R6              // d
+	CLZ   R6, R7                   // d > 0 always here
+	MOVW  $62, R25
+	SUB   R7, R25, R25   // nb = 62 - clz64(d) == 30 - clz32(d)             // nb = 30 - clz
+	MOVD  $1, R0
+	LSL   R25, R0, R0
+	SUB   $1, R0, R0
+	AND   R0, R6, R15              // extra
+	LSR   R25, R6, R6              // d >>= nb
+	LSL   $1, R25, R25             // 2*nb
+	ADD   R25, R6, R19             // sym
+	MOVD  R15, R25                 // extra → R25
+match_token:
+	// token = (ml+254) | sym<<10 | extra<<19
+	ADD   $254, R20, R7
+	LSL   $10, R19, R1
+	ORR   R1, R7, R7
+	LSL   $19, R25, R1
+	ORR   R1, R7, R7
+	MOVW  R7, (R12)
+	ADD   $4, R12, R12
+	// hist.lit[ml+254]++
+	ADD   ${{LIT_OFF}}, R21, R2
+	ADD   $254, R20, R3
+	LSL   $2, R3, R3
+	ADD   R3, R2, R2
+	MOVWU (R2), R5
+	ADDW  $1, R5, R5
+	MOVW  R5, (R2)
+	// hist.dist[sym]++
+	LSL   $2, R19, R3
+	ADD   R3, R21, R2
+	MOVWU (R2), R5
+	ADDW  $1, R5, R5
+	MOVW  R5, (R2)
+	ADD   R20, R10, R10            // cur += ml
+	CMP   R13, R12
+	BLS   main_loop
+	B     return_exit
+
+	// ---- repeat path: ml > 258, token 512 with 258-byte repeats ----
+repeat_path:
+	// 3 hash updates at cur, cur+1, cur+2
+	{{HASH_R14}}
+	AND   R22, R15, R15
+	MOVH  R10, (R8)(R15<<1)
+	ADD   $1, R10, R0
+	MOVWU (R9)(R0), R1
+	{{HASH_R1}}
+	AND   R22, R15, R15
+	MOVH  R0, (R8)(R15<<1)
+	ADD   $2, R10, R0
+	MOVWU (R9)(R0), R1
+	{{HASH_R1}}
+	AND   R22, R15, R15
+	MOVH  R0, (R8)(R15<<1)
+	// getDistSymbol(dist) → R19 sym, R25 extra
+	CMP   $2, R16
+	BHI   repeat_dist_generic
+	SUB   $1, R16, R19
+	EOR   R25, R25, R25
+	B     repeat_token
+repeat_dist_generic:
+	SUB   $1, R16, R6
+	CLZ   R6, R7
+	MOVW  $62, R25
+	SUB   R7, R25, R25   // nb = 62 - clz64(d) == 30 - clz32(d)
+	MOVD  $1, R0
+	LSL   R25, R0, R0
+	SUB   $1, R0, R0
+	AND   R0, R6, R15
+	LSR   R25, R6, R6
+	LSL   $1, R25, R25
+	ADD   R25, R6, R19
+	MOVD  R15, R25
+repeat_token:
+	// token512 = 512 | sym<<10 | extra<<19
+	MOVZ  $512, R7
+	LSL   $10, R19, R1
+	ORR   R1, R7, R7
+	LSL   $19, R25, R1
+	ORR   R1, R7, R7
+	MOVD  ZR, R6                    // repeat = 0
+repeat_loop:
+	CMP   $258, R20
+	BLS   repeat_done
+	ADD   $1, R6, R6                // repeat++
+	MOVW  R7, (R12)
+	ADD   $4, R12, R12
+	ADD   $258, R10, R10
+	CMP   R13, R12
+	BHI   repeat_overflow
+	SUB   $258, R20, R20
+	B     repeat_loop
+repeat_overflow:
+	// hist.lit[512] += repeat; hist.dist[sym] += repeat; return
+	ADD   ${{LIT_OFF}}, R21, R2
+	MOVWU 2048(R2), R5
+	ADDW  R6, R5, R5
+	MOVW  R5, 2048(R2)
+	LSL   $2, R19, R3
+	ADD   R3, R21, R2
+	MOVWU (R2), R5
+	ADDW  R6, R5, R5
+	MOVW  R5, (R2)
+	B     return_exit
+repeat_done:
+	// hist.lit[512] += repeat; hist.dist[sym] += repeat
+	ADD   ${{LIT_OFF}}, R21, R2
+	MOVWU 2048(R2), R5
+	ADDW  R6, R5, R5
+	MOVW  R5, 2048(R2)
+	LSL   $2, R19, R3
+	ADD   R3, R21, R2
+	MOVWU (R2), R5
+	ADDW  R6, R5, R5
+	MOVW  R5, (R2)
+	// reload fb at the new cur, then the normal length check
+	MOVWU (R9)(R10), R14
+	CMP   $4, R20
+	BLO   literal_emit
+	B     match_emit
+
+	// ---- exit: nOffset = cur - relative; ntokens = tokens[:newlen] ----
+return_exit:
+	MOVD  processed+32(FP), R1
+	MOVD  offset+40(FP), R2
+	SUB   R2, R1, R1               // relative = processed - offset
+	SUB   R1, R10, R1
+	MOVD  R1, nOffset+80(FP)
+	MOVD  tokens_base+48(FP), R1
+	MOVD  R1, ntokens_base+88(FP)
+	SUB   R1, R12, R2
+	LSR   $2, R2, R2
+	MOVD  R2, ntokens_len+96(FP)
+	MOVD  tokens_cap+64(FP), R1
+	MOVD  R1, ntokens_cap+104(FP)
+	RET

@@ -5,6 +5,8 @@ catpaw/
 .trae/
 .agents/
 CLAUDE.md
+/**/__pycache__/
+*.pyc
 
 # macOS
 .DS_Store
@@ -12,3 +14,5 @@ CLAUDE.md
 调研/
 migration/application-migration/cpp-kunpeng-migration/sourcecode-build-verify-workspace/
 /.idea/
+/.zcode/
+/source-migration-doc/

@@ -1,0 +1,12 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Steady 16-byte match-copy chunk (match-copy-chunk16 contract). LDP/STP move
+// one 16-byte block per iteration body; the host owns the chunk loop, the
+// remaining-length guard and the overlap dispatch: this block only runs when
+// dist >= 16 (shorter distances are served by the host's 8/4/2/1 byte paths,
+// because one LDP/STP pair must never read past the write position — the
+// min(chunk, dist) rule from the overlap back-reference constraint).
+LDP ({{src}}), ({{scratch}}, {{extra}}) // plan9 pair loads take the destination pair in parens
+STP ({{scratch}}, {{extra}}), ({{out}}) // source pair in parens (testdata form)
+ADD $16, {{src}}
+ADD $16, {{out}}

@@ -1,0 +1,65 @@
+{
+ "schema_version": 1,
+ "id": "zstd-seqdec",
+ "title": "zstd sequence execution main loop (literals + history/current match copy)",
+ "kind": "recipe",
+ "kernel_shape": {
+  "family": "copy-engine-loop",
+  "traits": [
+   "per-sequence literal copy",
+   "history-window match copy",
+   "overlap-aware current-buffer copy",
+   "exact-tail chunk discipline (no over-read/over-write)"
+  ]
+ },
+ "state_contract": {
+  "description": "Per sequence: copy ll literals, validate mo <= outPosition+len(hist) and mo <= windowSize, n = min(ml, mo-outPosition) bytes from history (n=ml skips the current-buffer copy entirely), remainder from out cursor-mo (byte-wise when ml > mo), advance seqIndex/outPosition/litPosition. Returns false on offset too big",
+  "carried_state": [
+   "out cursor (R4, must land exactly at start+n after every copy form)",
+   "literal cursor (R7, exact landing too)",
+   "outPosition/litPosition counters",
+   "lenHist spill at 8(RSP) for the offset bound check"
+  ],
+  "exits": [
+   "sequences_done (ret=true)",
+   "match_offset_too_big (ret=false, ctx still written back)"
+  ]
+ },
+ "skeleton_regions": [
+  {
+   "id": "lit_copy",
+   "template": "exact-tail-copy32-scalar",
+   "description": "literal copy: 32B floor loop + one overlapping final 32B chunk (never past ll); literal and out cursors land exactly at start+ll"
+  },
+  {
+   "id": "hist_copy",
+   "template": "exact-tail-copy32-scalar",
+   "description": "history/current match copy in the same exact-tail form: n=ml skips the current-buffer copy, n=fromHist continues at out cursor-mo (byte-wise when ml > mo)"
+  },
+  {
+   "id": "cur_copy",
+   "template": "exact-tail-copy32-scalar",
+   "description": "non-overlapping current-buffer copy; overlapping (ml > mo) stays byte-wise like the reference"
+  }
+ ],
+ "constants_table": {
+  "source": "sequenceDecs_executeSimple_amd64 (seqdec_amd64.s:1175) + seqdec_generic.go executeSimple reference"
+ },
+ "assertion_manifest": {
+  "differential": "differential_test.go.tmpl: 30000 random contexts (seq count 1-8, ll/ml/mo randomized, hist up to 300B) vs verbatim pure-Go reference — byte equality + ctx state; plus full zstd suite + P0-2 8gx1500 digest stress"
+ },
+ "variants_spec": [
+  {
+   "name": "sx1",
+   "symbol": "sequenceDecsExecuteSimpleArm64",
+   "frame": 16,
+   "level": 1
+  }
+ ],
+ "skeleton_files": {
+  "asm": "skeleton.s.tmpl",
+  "go": "skeleton.go.tmpl",
+  "test": "differential_test.go.tmpl"
+ },
+ "package": "zstd"
+}

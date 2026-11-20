@@ -22,6 +22,8 @@ from plan9_operators_recognize import (
     integer_loop,
 )
 from plan9_operators_scan import byte_scan_full
+import plan9_library
+import plan9_recognition as recognition
 from plan9_packing_flow import FAMILIES as PACKING_FAMILIES
 from plan9_packing_flow import recognize as packing_flow
 from plan9_prefix_flow import recognize as prefix_flow
@@ -36,8 +38,8 @@ def read(path):
 
 
 def catalog(*, include_tests=True):
-    registry = read(ASSETS / "rules/operators.json")
-    suites = {s["family"] for s in read(ASSETS / "tests/cases.json")["suites"]} if include_tests else set()
+    registry = read(ASSETS / "operators/registry.json")
+    suites = {s["family"] for s in read(ASSETS / "optimizations/tests/cases.json")["suites"]} if include_tests else set()
     families, structures, atomic = {}, [], []
 
     def add(family, required, binding, test_family):
@@ -50,8 +52,8 @@ def catalog(*, include_tests=True):
         if test_family in suites and test_family not in rule["test_suites"]:
             rule["test_suites"].append(test_family)
 
-    for block in read(ASSETS / "blocks/index.json")["templates"]:
-        if block["kind"] == "rule":
+    for block in read(ASSETS / "optimizations/regions.json")["templates"]:
+        if block["kind"] == "atom-expansion":
             atomic.append(block["id"])
             continue
         metadata = block.get("region_match")
@@ -72,7 +74,7 @@ def catalog(*, include_tests=True):
             },
             test,
         )
-    for item in read(ASSETS / "index.json")["templates"]:
+    for item in read(ASSETS / "optimizations/kernels.json")["templates"]:
         if item["kind"] == "structure":
             structures.append(item["id"])
             continue
@@ -97,7 +99,7 @@ def catalog(*, include_tests=True):
         )
     return {
         "schema_version": 1,
-        "families": {k: {**v, "source_patterns": PATTERNS[k]} for k, v in families.items()},
+        "families": {k: {**v, "source_patterns": PATTERNS.get(k, ())} for k, v in families.items()},
         "structures": structures,
         "atomic_blocks": atomic,
         "test_suites": sorted(suites),
@@ -158,6 +160,59 @@ def host_evidence(cpg):
 
 
 EXCHANGES = {"XCHGB", "XCHGW", "XCHGL", "XCHGQ"}
+
+# Structured five-dimension proof for vectorized bitstream writers:
+# the built-in flow analysis only recognizes the scalar mixed_encoders write
+# shape; these dimensions give vectorized writers (K-mask scatter windows,
+# VMOVDQU+VEXTRACTI128 lanes) an explicit proof channel instead of a silent
+# drop. The proof is verification-backed (differential harness), not formally
+# derived - see workflow "AVX 编码写出等价性".
+_WRITER_FACT_DIMENSIONS = (
+    "write_order",
+    "scatter_overlap",
+    "capacity_exit",
+    "consumed",
+    "residual_bits",
+)
+
+
+def validate_vectorized_writer(claim, match, known, allowed_nodes):
+    """Validate the structured five-dimension facts map closing a
+    graph-ordered-bitstream-writer obligation for a vectorized writer."""
+    if claim.get("mode") != "vectorized-writer":
+        raise ValueError("vectorized-writer proof mode must be vectorized-writer")
+    facts = claim.get("facts")
+    if not isinstance(facts, dict) or not facts:
+        raise ValueError("vectorized-writer proof needs a non-empty facts map")
+    missing = [d for d in _WRITER_FACT_DIMENSIONS if d not in facts]
+    if missing:
+        raise ValueError("vectorized-writer proof missing dimensions: " + ", ".join(missing))
+    unknown_dims = [d for d in facts if d not in _WRITER_FACT_DIMENSIONS]
+    if unknown_dims:
+        raise ValueError("vectorized-writer proof has unknown dimensions: " + ", ".join(unknown_dims))
+    scope_nodes = set(match["instructions"]) | set(match.get("coverage", {}).get("host_instructions", []))
+    for dim, row in facts.items():
+        if not isinstance(row, dict):
+            raise ValueError("vectorized-writer fact %s must be an object" % dim)
+        nodes = row.get("nodes") or []
+        claim_text = row.get("claim")
+        if not nodes or not isinstance(claim_text, str) or not claim_text.strip():
+            raise ValueError("vectorized-writer fact %s needs nodes and a claim" % dim)
+        unknown = [n for n in nodes if n not in known]
+        if unknown:
+            raise ValueError(
+                "vectorized-writer fact %s cites unknown nodes: %s" % (dim, ", ".join(unknown)))
+        outside = [n for n in nodes if n not in scope_nodes and n not in allowed_nodes]
+        if outside:
+            raise ValueError(
+                "vectorized-writer fact %s cites out-of-scope instructions: %s" % (dim, ", ".join(outside)))
+    closed = {}
+    for dim, row in facts.items():
+        closed["vectorized-writer:" + dim] = {
+            "nodes": row.get("nodes") or [],
+            "claim": row.get("claim") or "",
+        }
+    return closed
 
 
 def contradiction(code, rule, arch="amd64"):
@@ -248,9 +303,14 @@ def source_result_layout(family, declarations, out_pointer):
     return status
 
 
-def automatic(fn, reached, flow):
+def automatic(fn, reached, flow, engine=None, skip_families=()):
+    """Yield proposals from the operator-library engine first, then the legacy
+    recognizers. Families in skip_families keep their library recognition only
+    (library mode); without it the recognizers stay the fallback as before."""
     if fn["goarch"] != "amd64":
         return
+    if engine is not None:
+        yield from engine(fn, reached, flow)
     yield from packing_flow(fn, reached, flow)
     yield from vector_lookup(fn, reached, flow)
     yield from mixed_encoders(fn, reached, flow)
@@ -259,13 +319,15 @@ def automatic(fn, reached, flow):
     for recognize in (count_flow, prefix_flow):
         result = recognize(fn, reached, flow)
         if result:
+            if result["family"] in skip_families:
+                continue
             result_proved = True
             yield result
     if not result_proved:
         for sub_fn, arm, guard in guarded_regions(fn, reached, flow):
             for recognize in (count_flow, prefix_flow):
                 result = recognize(sub_fn, arm, flow)
-                if result:
+                if result and result["family"] not in skip_families:
                     yield {**result, "entry_guard": guard}
     # Separate recognizers verify the complete setup, body, exit, and tail
     # semantics before widening their conclusion to a whole function.
@@ -277,17 +339,17 @@ def automatic(fn, reached, flow):
         byte_scan_full,
     ):
         result = recognize(fn, reached)
-        if result:
+        if result and result["family"] not in skip_families:
             yield result
     by_id = {b["id"]: b for b in reached}
     for region in fn["regions"]:
         if region["kind"] != "loop" or len(region["blocks"]) != 1 or not closed_region(fn, region):
             continue
         reduction = integer_loop(fn, region)
-        if reduction:
+        if reduction and reduction["family"] not in skip_families:
             yield reduction
         shape = counted_map(by_id[region["header"]])
-        if shape:
+        if shape and shape["family"] not in skip_families:
             requirements = [
                 "iteration-count-and-start",
                 "contiguous-readable-writable-spans",
@@ -475,11 +537,38 @@ def build_match(fn, proposal, library):
     }
 
 
-def match(cpg, proofs=None, *, flow=None):
+def _claim(selected, match):
+    """Claim a match id, preserving the parameter flow when a legacy equivalent
+    overwrites an engine match: derives/bindings describe the same region and
+    the successor simply omits them."""
+    previous = selected.get(match["id"])
+    if previous is not None:
+        for key in ("derives", "bindings"):
+            if key not in match and key in previous:
+                match[key] = previous[key]
+    selected[match["id"]] = match
+
+
+def match(cpg, proofs=None, *, flow=None, engine_mode="default"):
+    """Match operator regions.
+
+    engine_mode: "default" runs the operator-library engine before the legacy
+    recognizers; "library" additionally silences the legacy recognizers and
+    anchor recall for migrated families; "legacy" keeps the historical path.
+    Admission rules are identical in every mode.
+    """
     if cpg.get("schema_version") != 1 or not isinstance(cpg.get("nodes"), list):
         raise ValueError("Expected a version 1 CPG")
+    plan9_library.validate_cpg_shape(cpg)
     library = catalog(include_tests=False)["families"]
+    contracts = {
+        fid: entry.get("contract", {})
+        for fid, entry in plan9_library.load_operator_library().items()
+    }
     anchor_families = library.keys() - (PACKING_FAMILIES | MIXED_FAMILIES)
+    migrated = frozenset() if engine_mode == "legacy" else recognition.migrated_families()
+    engine = recognition.make_engine() if migrated and engine_mode != "legacy" else None
+    skip_families = migrated if engine_mode == "library" else frozenset()
     reviews = defaultdict(list)
     if proofs:
         if (
@@ -502,12 +591,30 @@ def match(cpg, proofs=None, *, flow=None):
         if set(verified) - set(m["requirements"]):
             raise ValueError("Unknown proof obligation for " + m["id"])
         for k, claim in verified.items():
-            if k in {"graph-observable-result", "graph-ordered-bitstream-writer"}:
+            if k in {"graph-observable-result"}:
                 raise ValueError("A source result-flow proof is required for " + m["id"])
+            if k == "graph-ordered-bitstream-writer":
+                if claim.get("mode") != "vectorized-writer":
+                    raise ValueError("A source result-flow proof is required for " + m["id"])
+                scope_nodes = set(m["instructions"]) | set(m.get("coverage", {}).get("host_instructions", []))
+                validate_vectorized_writer(claim, m, known, hosts[fn["id"]] | scope_nodes)
+                writer_refs = sorted(
+                    {n for row in claim.get("facts", {}).values() for n in row.get("nodes", [])})
+                m["evidence"] = list(dict.fromkeys([*m["evidence"], *writer_refs]))
+                continue
             if k in {"no-region-implementation", "no-function-implementation"}:
                 raise ValueError("Missing an implementation resource")
             if k.startswith("fact."):
-                required = library[m["family"]]["required"][k[5:]]
+                key = k[5:]
+                required = (library.get(m["family"]) or {}).get("required", {}).get(key)
+                if required is None:
+                    # The recognition engine emits fact.* obligations from the
+                    # operator JSON contract; catalog region_match.required is
+                    # the implementation-side subset. Validate against the
+                    # declared contract when the catalog view lacks the key.
+                    required = (contracts.get(m["family"]) or {}).get(key)
+                    if required is None:
+                        raise ValueError("Unknown fact obligation for " + m["id"] + ": " + k)
                 if type(claim.get("value")) is not type(required) or claim["value"] != required:
                     raise ValueError("Source fact contradicts operator: " + k)
             refs = claim_nodes(claim, known)
@@ -527,7 +634,7 @@ def match(cpg, proofs=None, *, flow=None):
         declarations = [h for h in cpg.get("go_hosts", []) if fn["id"] in h.get("assembly", [])]
         selected = {}
         incompatible = set()
-        for p in automatic(fn, reached, flow):
+        for p in automatic(fn, reached, flow, engine=engine, skip_families=skip_families):
             out_pointer = p.get("result_flow", {}).get("destination") == "out-pointer"
             if p.get("result_flow"):
                 layout = source_result_layout(p["family"], declarations, out_pointer)
@@ -549,12 +656,12 @@ def match(cpg, proofs=None, *, flow=None):
                 p["result_flow"]["declarations"] = [h["id"] for h in declarations]
             if not out_pointer and "entry_guard" not in p:
                 m = build_match(fn, p, library)
-                selected[m["id"]] = m
+                _claim(selected, m)
             if p["scope"] == "function":
                 body = compute_body(fn, p, library[p["family"]])
                 if body:
                     local = build_match(fn, body, library)
-                    selected[local["id"]] = local
+                    _claim(selected, local)
         all_code = {i["id"]: i for b in reached for i in b["instructions"]}
         for r in reviews.pop(fn["id"], []):
             reg = next((q for q in fn["regions"] if q["id"] == r["region_id"]), None)
@@ -609,7 +716,7 @@ def match(cpg, proofs=None, *, flow=None):
                 }
                 m = build_match(fn, p, library)
                 if m["id"] not in selected:
-                    selected[m["id"]] = m
+                    _claim(selected, m)
             if not matched:
                 gaps.append(
                     {
@@ -639,6 +746,8 @@ def match(cpg, proofs=None, *, flow=None):
             if not closed_region(fn, reg) or reg["gaps"]:
                 continue
             for family, found in anchors(code, flow, sorted(anchor_families), fn["goarch"]):
+                if engine_mode == "library" and family in migrated:
+                    continue  # library mode: migrated families are engine-only
                 if family in incompatible and scope == "function":
                     continue
                 if match_id(fn, family, reg["blocks"], scope) in selected:
@@ -661,7 +770,7 @@ def match(cpg, proofs=None, *, flow=None):
                     },
                     library,
                 )
-                selected[proposal["id"]] = proposal
+                _claim(selected, proposal)
         for m in selected.values():
             resolve(m, fn)
         fused = []

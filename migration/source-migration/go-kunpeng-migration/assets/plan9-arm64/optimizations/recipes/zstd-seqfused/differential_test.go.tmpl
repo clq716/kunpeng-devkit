@@ -1,0 +1,365 @@
+//go:build arm64 && !appengine && !noasm && gc
+
+package zstd
+
+import (
+	"bytes"
+	"fmt"
+	"math/rand"
+	"testing"
+)
+
+// fusedGoMirror is the pure-Go decodeSyncGo loop driven on explicit inputs
+// through the REAL bitReader/decSymbol methods (so the oracle semantics are
+// exact). The exit is reported in the kernel's code numbering; 8 stands for
+// "the loop finished but the wrapper's final size check fails". grew marks
+// that the loop had to grow out — the point where the kernel must hand the
+// block back instead.
+func fusedGoMirror(br *bitReader, llState, mlState, ofState decSymbol,
+	llTable, mlTable, ofTable []decSymbol, prev *[3]int, maxBits int,
+	iteration int, literals, out, hist []byte, startSize, windowSize, maxBlockSize int,
+) (grew bool, code int, result []byte, litRemain int, llS, mlS, ofS decSymbol) {
+
+	for i := iteration; i >= 0; i-- {
+		if br.overread() {
+			return grew, errorOverread, out, len(literals), llState, mlState, ofState
+		}
+		var ll, mo, ml int
+		// ll, mo, ml = s.nextFast(...): the fast and the careful branch are
+		// semantically identical, and fill() == fillFast() whenever >= 4
+		// bytes remain — which the fast-branch gate guarantees.
+		var llB, mlB, moB uint8
+		ll, llB = llState.final()
+		ml, mlB = mlState.final()
+		mo, moB = ofState.final()
+
+		br.fill()
+		mo += br.getBits(moB)
+		if maxBits > 32 {
+			br.fill()
+		}
+		ml += br.getBits(mlB)
+		ll += br.getBits(llB)
+
+		// mo = s.adjustOffset(mo, ll, moB)
+		if moB > 1 {
+			prev[2] = prev[1]
+			prev[1] = prev[0]
+			prev[0] = mo
+		} else {
+			if ll == 0 {
+				mo++
+			}
+			if mo == 0 {
+				mo = prev[0]
+			} else {
+				var temp int
+				if mo == 3 {
+					temp = prev[0] - 1
+				} else {
+					temp = prev[mo]
+				}
+				if temp == 0 {
+					temp = 1
+				}
+				if mo != 1 {
+					prev[2] = prev[1]
+				}
+				prev[1] = prev[0]
+				prev[0] = temp
+				mo = temp
+			}
+		}
+		br.fill()
+
+		if ll > len(literals) {
+			return grew, errorNotEnoughLiterals, out, len(literals), llState, mlState, ofState
+		}
+		size := ll + ml + len(out)
+		if size-startSize > maxBlockSize {
+			return grew, errorNotEnoughSpace, out, len(literals), llState, mlState, ofState
+		}
+		if size > cap(out) {
+			used := len(out) - startSize
+			addBytes := 256 + ll + ml + used>>2
+			if used+addBytes > maxBlockSize {
+				addBytes = maxBlockSize - used
+			}
+			out = append(out, make([]byte, addBytes)...)
+			out = out[:len(out)-addBytes]
+			grew = true
+		}
+		if ml > maxMatchLen {
+			return grew, errorMatchLenTooBig, out, len(literals), llState, mlState, ofState
+		}
+
+		out = append(out, literals[:ll]...)
+		literals = literals[ll:]
+
+		if mo == 0 && ml > 0 {
+			return grew, errorMatchLenOfsMismatch, out, len(literals), llState, mlState, ofState
+		}
+		if mo > len(out)+len(hist) || mo > windowSize {
+			return grew, errorMatchOffTooBig, out, len(literals), llState, mlState, ofState
+		}
+		if v := mo - len(out); v > 0 {
+			start := len(hist) - v
+			if ml > v {
+				out = append(out, hist[start:]...)
+				ml -= v
+			} else {
+				out = append(out, hist[start:start+ml]...)
+				ml = 0
+			}
+		}
+		if ml > 0 {
+			start := len(out) - mo
+			if ml <= len(out)-start {
+				out = append(out, out[start:start+ml]...)
+			} else {
+				out = out[:len(out)+ml]
+				src := out[start : start+ml]
+				dst := out[len(out)-ml:]
+				dst = dst[:len(src)]
+				for j := range src {
+					dst[j] = src[j]
+				}
+			}
+		}
+		if i == 0 {
+			break
+		}
+		nBits := llState.nbBits() + mlState.nbBits() + ofState.nbBits()
+		if nBits == 0 {
+			llState = llTable[llState.newState()&maxTableMask]
+			mlState = mlTable[mlState.newState()&maxTableMask]
+			ofState = ofTable[ofState.newState()&maxTableMask]
+		} else {
+			bits := br.get32BitsFast(nBits)
+			lowBits := uint16(bits >> ((ofState.nbBits() + mlState.nbBits()) & 31))
+			llState = llTable[(llState.newState()+lowBits)&maxTableMask]
+			lowBits = uint16(bits >> (ofState.nbBits() & 31))
+			lowBits &= bitMask[mlState.nbBits()&15]
+			mlState = mlTable[(mlState.newState()+lowBits)&maxTableMask]
+			lowBits = uint16(bits) & bitMask[ofState.nbBits()&15]
+			ofState = ofTable[(ofState.newState()+lowBits)&maxTableMask]
+		}
+	}
+	if size := len(literals) + len(out) - startSize; size > maxBlockSize {
+		return grew, 8, out, len(literals), llState, mlState, ofState
+	}
+	return grew, noError, out, len(literals), llState, mlState, ofState
+}
+
+// TestSeqFusedDecodeDifferential compares the fused kernel with the Go mirror
+// over randomized contexts: tables, states, reader bits, history, window
+// size and — the two cases the first harness missed — a large startSize
+// (output already holds earlier blocks) and an out capacity too small for
+// the block (the kernel must hand the block back, the wrapper restores state).
+func TestSeqFusedDecodeDifferential(t *testing.T) {
+	rng := rand.New(rand.NewSource(99))
+	mkTable := func(maxAdd uint8, baseMax uint32, offsetTable bool) []decSymbol {
+		tbl := make([]decSymbol, maxTablesize)
+		for i := range tbl {
+			tbl[i] = newDecSymbol(uint8(rng.Intn(3)), uint8(rng.Intn(int(maxAdd))),
+				uint16(rng.Intn(maxTablesize)), uint32(rng.Intn(int(baseMax))))
+		}
+		if offsetTable {
+			// stream invariant: repeat-coded entries carry baseline+extras <= 3
+			for i := range tbl {
+				if tbl[i].addBits() <= 1 {
+					lim := 4 - (1 << tbl[i].addBits())
+					tbl[i] = newDecSymbol(tbl[i].nbBits(), tbl[i].addBits(), tbl[i].newState(), uint32(rng.Intn(int(lim))))
+				}
+			}
+		}
+		return tbl
+	}
+
+	handbacks, errExits, multiSeq, bigStart := 0, 0, 0, 0
+	for iter := 0; iter < 30000; iter++ {
+		// wild: wide offsets -> frequent offset errors; otherwise small
+		// lengths and offsets inside history, so multi-sequence blocks run
+		// to the end and the state-update tail is exercised
+		wild := rng.Intn(10) < 3
+		addBits, baseMax := uint8(5), uint32(256)
+		if wild {
+			addBits, baseMax = 22, 1<<10
+		}
+		llTable := mkTable(5, baseMax, false)
+		mlTable := mkTable(5, baseMax, false)
+		ofTable := mkTable(addBits, 1<<10, true)
+		llState := llTable[rng.Intn(maxTablesize)]
+		mlState := mlTable[rng.Intn(maxTablesize)]
+		ofState := ofTable[rng.Intn(maxTablesize)]
+
+		in := make([]byte, 64+rng.Intn(32))
+		rng.Read(in)
+		brGo := &bitReader{in: in}
+		brAsm := &bitReader{in: in}
+		brGo.fillFastStart()
+		brAsm.fillFastStart()
+
+		litLen := 64 + rng.Intn(8192)
+		if wild {
+			litLen = rng.Intn(600)
+		}
+		literals := make([]byte, litLen)
+		rng.Read(literals)
+
+		startSize := 0
+		if rng.Intn(10) < 3 {
+			startSize = rng.Intn(3 * maxCompressedBlockSize) // earlier blocks already in out
+			bigStart++
+		}
+		maxBlockSize := maxCompressedBlockSize
+		if rng.Intn(10) < 4 {
+			maxBlockSize = 1 << (11 + rng.Intn(6)) // small windows: absolute vs relative bound
+		}
+		outCap := startSize + maxCompressedBlockSize + 64
+		if rng.Intn(10) < 2 {
+			outCap = startSize + rng.Intn(2048) // too small: the Go loop must grow
+		}
+		outGo := make([]byte, startSize, outCap)
+		for i := range outGo {
+			outGo[i] = byte(rng.Intn(256))
+		}
+		outAsm := make([]byte, startSize, outCap)
+		copy(outAsm, outGo)
+
+		hist := make([]byte, 4096+rng.Intn(1<<16))
+		rng.Read(hist)
+
+		prev0 := [3]int{1 + rng.Intn(1000), 1 + rng.Intn(1000), 1 + rng.Intn(1000)}
+		prevGo, prevAsm := prev0, prev0
+		maxBits := 20 + rng.Intn(20)
+		nSeqs := 1 + rng.Intn(8)
+
+		grew, code, gOut, gLit, glls, gmls, gofs := fusedGoMirror(brGo, llState, mlState, ofState,
+			llTable, mlTable, ofTable, &prevGo, maxBits, nSeqs-1, literals, outGo, hist, startSize, maxBlockSize, maxBlockSize)
+
+		ctx := decodeSyncAsmContext{
+			llTable:      llTable,
+			mlTable:      mlTable,
+			ofTable:      ofTable,
+			llState:      uint64(llState),
+			mlState:      uint64(mlState),
+			ofState:      uint64(ofState),
+			iteration:    nSeqs - 1,
+			prev:         &prevAsm,
+			maxBits:      maxBits,
+			literals:     literals,
+			out:          outAsm,
+			outPosition:  startSize,
+			litPosition:  0,
+			windowSize:   maxBlockSize,
+			history:      hist,
+			maxBlockSize: maxBlockSize,
+			br:           brAsm,
+		}
+		aCode := sequenceDecsDecodeSyncArm64(&ctx)
+
+		detail := fmt.Sprintf("iter %d (seqs=%d startSize=%d outCap=%d maxBlockSize=%d histLen=%d litLen=%d maxBits=%d wild=%v)",
+			iter, nSeqs, startSize, outCap, maxBlockSize, len(hist), len(literals), maxBits, wild)
+
+		// 1) the growth decision must coincide with the Go loop's
+		if (aCode == errorNeedsGrowth) != grew {
+			t.Fatalf("%s: growth decision asm=%d goGrew=%v goCode=%d", detail, aCode, grew, code)
+		}
+		if grew {
+			handbacks++
+			fusedHandbackCheck(t, detail, in, prev0, llState, mlState, ofState, llTable, mlTable, ofTable,
+				literals, hist, startSize, outCap, maxBlockSize, maxBits, nSeqs)
+			continue
+		}
+
+		// 2) same exit (8 is the wrapper's final size check, not a kernel exit)
+		want := code
+		if want == 8 {
+			want = noError
+		}
+		if aCode != want {
+			t.Fatalf("%s: exit asm=%d go=%d ctx ll/mo/ml=%d/%d/%d outPos=%d litPos=%d",
+				detail, aCode, code, ctx.ll, ctx.mo, ctx.ml, ctx.outPosition, ctx.litPosition)
+		}
+		if code != noError {
+			errExits++
+		} else if nSeqs > 1 {
+			multiSeq++
+		}
+
+		// 3) both consumed the stream identically up to the exit point
+		if brGo.value != brAsm.value || brGo.bitsRead != brAsm.bitsRead || len(brGo.in) != len(brAsm.in) {
+			t.Fatalf("%s: reader go=%x/%d/%d asm=%x/%d/%d", detail,
+				brGo.value, brGo.bitsRead, len(brGo.in), brAsm.value, brAsm.bitsRead, len(brAsm.in))
+		}
+		if prevGo != prevAsm {
+			t.Fatalf("%s: prevOffset go=%v asm=%v", detail, prevGo, prevAsm)
+		}
+
+		// 4) a completed block: bytes, literals and evolved states
+		if code == noError || code == 8 {
+			aOut := outAsm[:ctx.outPosition]
+			if !bytes.Equal(gOut, aOut) {
+				pos := -1
+				for i := 0; i < len(gOut) && i < len(aOut); i++ {
+					if gOut[i] != aOut[i] {
+						pos = i
+						break
+					}
+				}
+				t.Fatalf("%s: output len go=%d asm=%d firstDiff=%d", detail, len(gOut), len(aOut), pos)
+			}
+			if gLit != len(literals)-ctx.litPosition {
+				t.Fatalf("%s: literals remaining go=%d asm=%d", detail, gLit, len(literals)-ctx.litPosition)
+			}
+			if uint64(glls) != ctx.llState || uint64(gmls) != ctx.mlState || uint64(gofs) != ctx.ofState {
+				t.Fatalf("%s: states go=%x/%x/%x asm=%x/%x/%x", detail,
+					uint64(glls), uint64(gmls), uint64(gofs), ctx.llState, ctx.mlState, ctx.ofState)
+			}
+		}
+	}
+	t.Logf("30000 fused contexts OK: handbacks=%d (each verified through the wrapper), error exits=%d, multi-seq blocks=%d, large startSize=%d",
+		handbacks, errExits, multiSeq, bigStart)
+}
+
+// fusedHandbackCheck drives the wrapper on a block that needs growth: it
+// must decline (supported=false, nil error) with br and prevOffset exactly
+// restored — the pure-Go loop then runs the block from scratch.
+func fusedHandbackCheck(t *testing.T, detail string, in []byte, prev0 [3]int,
+	llState, mlState, ofState decSymbol, llTable, mlTable, ofTable []decSymbol,
+	literals, hist []byte, startSize, outCap, windowSize, maxBits, nSeqs int) {
+	t.Helper()
+	br := &bitReader{in: in}
+	br.fillFastStart()
+	wantBr := *br
+	mkFse := func(tbl []decSymbol) *fseDecoder { // fseDecoder.dt is an array
+		f := &fseDecoder{}
+		copy(f.dt[:], tbl)
+		return f
+	}
+	sd := &sequenceDecs{
+		litLengths:  sequenceDec{fse: mkFse(llTable), state: fseState{state: llState}},
+		matchLengths: sequenceDec{fse: mkFse(mlTable), state: fseState{state: mlState}},
+		offsets:     sequenceDec{fse: mkFse(ofTable), state: fseState{state: ofState}},
+		prevOffset:  prev0,
+		out:         make([]byte, startSize, outCap),
+		literals:    literals,
+		windowSize:  windowSize,
+		maxBits:     uint8(maxBits),
+		br:          br,
+		nSeqs:       nSeqs,
+		maxSyncLen:  1, // non-zero: keeps the capacity precondition from declining first
+	}
+	supported, err := sd.decodeSyncSimple(hist)
+	if supported || err != nil {
+		t.Fatalf("%s: hand-back must defer to Go: supported=%v err=%v", detail, supported, err)
+	}
+	if br.value != wantBr.value || br.bitsRead != wantBr.bitsRead || len(br.in) != len(wantBr.in) {
+		t.Fatalf("%s: hand-back reader not restored: got %x/%d/%d want %x/%d/%d", detail,
+			br.value, br.bitsRead, len(br.in), wantBr.value, wantBr.bitsRead, len(wantBr.in))
+	}
+	if sd.prevOffset != prev0 {
+		t.Fatalf("%s: hand-back prevOffset not restored: got %v want %v", detail, sd.prevOffset, prev0)
+	}
+}

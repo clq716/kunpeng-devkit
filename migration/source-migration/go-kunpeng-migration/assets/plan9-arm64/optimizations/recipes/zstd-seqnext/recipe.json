@@ -1,0 +1,63 @@
+{
+ "schema_version": 1,
+ "id": "zstd-seqnext",
+ "title": "zstd sequence-decode nextFast core (final x3 + fillFast + extra bits + repeat-offset tree + state update)",
+ "kind": "recipe",
+ "kernel_shape": {
+  "family": "serial-bitstream-decode",
+  "traits": [
+   "three interleaved FSE states",
+   "tail-relative bitreader fill",
+   "repeat-offset tree",
+   "sub-kernel factoring (per-sequence call)"
+  ]
+ },
+ "state_contract": {
+  "description": "Per call: baseline/addBits on the three states, fillFast, mo/ml/ll extra bits, the prevOffset adjustment tree, fillFast again, and the three-state update from the CURRENT states (get32BitsFast when nBits > 0, skipped when noUpdate set — the last sequence breaks before the Go tail). Writes (ll, mo, ml) + updated states + prev back into the context",
+  "carried_state": [
+   "br reader cache regs R10(bitsRead) R11(value) R12(in.len) R13(in.ptr) — primed ONCE (nfa_fill_load); mid-sequence fills operate on registers only",
+   "ll/ml/of states R2-R4",
+   "prev[3] via ctx-embedded address (ADD $104, R0, R8 — NOT a pointer field)"
+  ],
+  "exits": [
+   "single return (no error paths — the caller gates the fast branch on len(br.in))"
+  ]
+ },
+ "skeleton_regions": [
+  {
+   "id": "fill",
+   "template": "bitbuf-refill64-scalar",
+   "description": "fillFast discipline (tail-relative 4-byte pull): lineage of the bitbuf refill family"
+  },
+  {
+   "id": "decode_core",
+   "template": "bitfield-extract-consume-scalar",
+   "description": "final x3 + variable-n getBits: bitfield extract-and-consume lineage"
+  },
+  {
+   "id": "adjust",
+   "template": "dist-addr-decode-scalar",
+   "description": "repeat-offset tree (baseline + extra bits -> mo -> source pointer): distance-decode lineage"
+  }
+ ],
+ "constants_table": {
+  "source": "seqdec.go decodeSync fast branch (verbatim) + fse_decoder.go decSymbol layout + bitreader.go fillFast/get32BitsFast"
+ },
+ "assertion_manifest": {
+  "differential": "30000 random contexts vs a Go mirror that drives the REAL bitReader/decSymbol methods (values, states, prev, and full reader state equality); offset tables constrained to the stream invariant baseline+extras<=3 for repeat-coded entries; plus in-loop shadow oracle (KP_SEQNEXT_SHADOW=1) recomputing the inline on a snapshot"
+ },
+ "variants_spec": [
+  {
+   "name": "nx1",
+   "symbol": "sequenceDecsNextFastArm64",
+   "frame": 24,
+   "level": 1
+  }
+ ],
+ "skeleton_files": {
+  "asm": "skeleton.s.tmpl",
+  "go": "skeleton.go.tmpl",
+  "test": "differential (zsx2 pattern): random tables/states/reader, mirror drives real methods"
+ },
+ "package": "zstd"
+}

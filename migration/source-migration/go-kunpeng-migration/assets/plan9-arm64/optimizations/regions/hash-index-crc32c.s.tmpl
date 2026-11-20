@@ -1,0 +1,21 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Scalar CRC32C hash-table index back-fill loop. CRC32CW is natively supported
+// by the Go arm64 assembler since Go 1.11 (no WORD needed). The polynomial may
+// differ from the amd64 source hash (IEEE vs Castagnoli): legal only under the
+// hash-is-filter-only contract, because the table is self-consistent within one
+// build and the full comparison behind the candidate filter is unchanged.
+// crc32_available: entry dispatch must have established FEAT_CRC32 separately
+// from any ASIMD/SVE level (CRC32 is not implied by ArchLevel).
+MOVD ZR, {{crc}}
+{{label}}_loop:
+    CMP {{count}}, {{pos}}
+    BHS {{label}}_done
+    MADD {{addr}}, {{pos}}, {{stride}}, {{data}}
+    MOVW ({{addr}}), {{key}}
+    CRC32CW {{key}}, {{crc}}, {{crc}}
+    AND ${{mask}}, {{crc}}, {{bucket}}
+    MOVH {{pos}}, ({{table}})({{bucket}}<<1)
+    ADD {{stride}}, {{pos}}, {{pos}}
+    B {{label}}_loop
+{{label}}_done:

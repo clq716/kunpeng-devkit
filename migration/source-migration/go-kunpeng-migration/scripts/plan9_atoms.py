@@ -25,7 +25,7 @@ from plan9_atoms_forms import (
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets" / "plan9-arm64"
-CSV = ROOT / "source-migration-scan" / "references" / "go-plan9-amd64-arm64-mapping.csv"
+CSV = ROOT / "assets" / "plan9-arm64" / "go-plan9-amd64-arm64-mapping.csv"
 WORD_REG = r"(?:AX|BX|CX|DX|SI|DI|BP|R(?:[89]|1[0-5]))"
 XMM = r"X(?:[0-9]|1[0-5])"
 VEC_WIDTH = {"x": 1, "y": 2, "z": 4, "ex": 1, "ey": 2, "ez": 4}
@@ -349,7 +349,7 @@ def catalogue():
     scalar_float_forms(add)
     from plan9_atom_lanes import add_lane_forms
     from plan9_atoms_wide import add_wide_forms
-    from plan9_atom_wide import add_wide_forms as add_indexed_forms
+    from plan9_atoms_indexed import add_wide_forms as add_indexed_forms
     from plan9_atom_bits import add_bit_forms
 
     add_lane_forms(add)
@@ -363,7 +363,7 @@ def catalogue():
     with CSV.open(encoding="utf-8-sig", newline="") as stream:
         for row in csv.DictReader(stream):
             rows[row["id"]] = row
-    names = json.loads((ASSETS / "rules" / "atoms-mnemonics.json").read_text())["mnemonics_by_id"]
+    names = json.loads((ASSETS / "atoms" / "mnemonics.json").read_text())["mnemonics_by_id"]
     if set(names) != set(rows):
         raise ValueError("corpus and mnemonic index have different IDs")
     by_op = defaultdict(list)
@@ -849,7 +849,7 @@ def multi_forms(instructions):
 
 def match_sequence(instructions):
     """Return candidates for an ordered CFG path; prove entries and exits before lowering."""
-    from plan9_atom_wide import raw_vnni
+    from plan9_atoms_indexed import raw_vnni
 
     raw = raw_vnni(instructions)
     if raw:
@@ -878,7 +878,7 @@ def emit_sequence(rule_id, instructions, bindings, evidence):
         if not isinstance(evidence.get(key), str) or not evidence[key].strip():
             raise ValueError("missing source evidence for " + key)
     if chosen["scope"] == "encoded-sequence":
-        from plan9_atom_wide import raw_vnni
+        from plan9_atoms_indexed import raw_vnni
 
         raw = raw_vnni(instructions)
         return emit_atom(rule_id.removesuffix(".raw"), raw["op"], raw["args"], bindings, evidence)
@@ -905,7 +905,7 @@ def emit_sequence(rule_id, instructions, bindings, evidence):
 
 
 def block_code(name, values):
-    text = (ASSETS / "blocks" / (name + ".s.tmpl")).read_text(encoding="utf-8")
+    text = (ASSETS / "optimizations" / "regions" / (name + ".s.tmpl")).read_text(encoding="utf-8")
 
     def sub(m):
         return str(values[m[1]])
@@ -928,6 +928,75 @@ def all_sequences():
     return seqs
 
 
+def domain_declarations():
+    """Declare the operand value domains as data, mirroring the parser behavior.
+
+    Dual-track: the declarations are the library's authority for what each
+    operand kind accepts, while parse_arg stays the executor. verify_domain_
+    behavior() samples boundaries so the two cannot drift silently.
+    """
+    return {
+        "ranges": {name: [low, high] for name, (low, high) in LIMITS.items()},
+        "immediate_predicates": {
+            "scaleimm": "0 <= n <= 255 and n & 12 == 8",
+            "reduceimm": "0 <= n <= 255 and n & 15 == 8",
+            "nibble": "0 <= n <= 15",
+            "roundimm": "0 <= n <= 255 and n & 4 == 0",
+        },
+        "register_aliases": {
+            "byte": dict(BYTE_GPRS),
+            "high": dict(HIGH_GPRS),
+            "count": {"CL": "CX"},
+        },
+        "vector_widths": dict(VEC_WIDTH),
+        "vector_register_limits": {"x": 15, "y": 15, "z": 31, "ex": 31, "ey": 31, "ez": 31},
+        "structural": [
+            "mem", "ptr", "idx", "label", "pc", "colon", "countcx", "x0", "k", "kx",
+            "strimm", "vsib",
+        ],
+    }
+
+
+_IMMEDIATE_SAMPLES = {
+    "scaleimm": ([8, 24], [0, 12]),
+    "reduceimm": ([8, 24], [0, 15]),
+    "nibble": ([0, 15], [16, -1]),
+    "roundimm": ([0, 8], [4, 255]),
+}
+
+
+
+
+def export_library(output=None):
+    """Serialize the atom library manifest to --output (default: committed path).
+
+    atoms.json is generated data: the authoritative sources remain the mapping
+    CSV, the mnemonic index and the FORMS catalogue.
+    """
+    rows, names, _, table = catalogue()
+    corpus = coverage()
+    for row in corpus:
+        for form in row["forms"]:
+            source = table.get(form["rule_id"])
+            if source is not None:
+                form["distinct"] = [list(pair) for pair in source.distinct]
+    document = json.loads(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "generated_by": "plan9_atoms.py export",
+                "domains": domain_declarations(),
+                "corpus": corpus,
+            },
+            ensure_ascii=False,
+        )
+    )
+    target = Path(output) if output else Path(__file__).resolve().parents[1] / "assets" / "plan9-arm64" / "atoms" / "atoms.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"status": "written", "path": str(target), "corpus_ids": len(document["corpus"])}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -936,6 +1005,8 @@ def main():
     cov.add_argument(
         "--strict", action="store_true", help="Exit unsuccessfully while any D/E row has no executable form"
     )
+    export = actions.add_parser("export")
+    export.add_argument("--output", type=Path, help="Write the atom library manifest here")
     match = actions.add_parser("match")
     match.add_argument("--opcode", required=True)
     match.add_argument("--arg", action="append", default=[])
@@ -952,6 +1023,8 @@ def main():
             result = coverage()
             if args.id:
                 result = [r for r in result if r["id"] == args.id]
+        elif args.action == "export":
+            result = export_library(args.output)
         elif args.action == "explain":
             result = explain(args.opcode, args.arg)
         elif args.action == "match":

@@ -1,0 +1,168 @@
+{
+  "schema_version": 1,
+  "id": "u64-indexed-scatter",
+  "title": "vector-indexed scatter of unsigned 64-bit values through 64-bit indices",
+  "contract": {
+    "operation": "indexed-scatter",
+    "element_bits": 64,
+    "index_bits": 64,
+    "index_type": "unsigned",
+    "indices": "in-range",
+    "access": "contiguous-reads-indexed-writes",
+    "alias": "disjoint-scratch",
+    "effects": "ordinary-memory",
+    "result": "unordered-scattered-values",
+    "dependency": "independent-entries",
+    "overlap": "disjoint-active-addresses"
+  },
+  "recognition": {
+    "patterns": [
+      {
+        "id": "vpscatterqq-chunk",
+        "kind": "recall",
+        "scope": "chunk",
+        "comment": "AVX-512 masked scatter through 64-bit indices (VPSCATTERQQ/VPSCATTERDQ legal K1-K7 forms, corpus V81/V118). The SVE target is the native predicate scatter store st1d {z.d}, p, [dst, z.d, sxtw], which covers the same contract under the restricted obligations: every active address valid and non-faulting, active destinations pairwise disjoint, no K0, no EVEX.Z. The KTESTD merge loops commonly surrounding the scatter are host control flow and stay outside this region; their lane-merge semantics are proven by differential tests after the scatter block is replaced.",
+        "variables": {},
+        "constraints": [],
+        "derives": {},
+        "shape": {
+          "kind": "chain",
+          "nodes": [
+            {
+              "node": "scatter",
+              "op": "VPSCATTERQQ|VPSCATTERDQ|VPSCATTERDD|VPSCATTERQD"
+            }
+          ],
+          "edges": []
+        },
+        "predicates": [
+          "closed_region",
+          "no_unresolved_gaps",
+          "no_gc_pointer_writes"
+        ],
+        "facts": {}
+      },
+      {
+        "id": "scalar-scatter-loop",
+        "kind": "recall",
+        "scope": "loop",
+        "comment": "Scalar scatter loop: per iteration load a value element and an index element, then store the value through the index into the destination. The SVE predicate scatter template replaces the whole loop; the host must prove active-address disjointness (the source loop ordering is not observable after the replacement because the contract declares unordered scatter).",
+        "variables": {
+          "values": {
+            "domain": "gpr64"
+          },
+          "indices": {
+            "domain": "gpr64"
+          },
+          "dst": {
+            "domain": "gpr64"
+          },
+          "i": {
+            "domain": "gpr64"
+          },
+          "n": {
+            "domain": "gpr64"
+          }
+        },
+        "constraints": [
+          "distinct(values, indices, dst, i, n)"
+        ],
+        "derives": {},
+        "shape": {
+          "kind": "loop-tail",
+          "single_block": true,
+          "body_repeat": {
+            "nodes": [
+              {
+                "node": "value",
+                "op": "MOV[Q]",
+                "memory": {
+                  "access": "read",
+                  "width_bits": 64,
+                  "base": "values",
+                  "scale": 8
+                }
+              },
+              {
+                "node": "idx",
+                "op": "MOV[QL]",
+                "memory": {
+                  "access": "read",
+                  "base": "indices",
+                  "scale": 8
+                }
+              },
+              {
+                "node": "store",
+                "op": "MOV[Q]",
+                "memory": {
+                  "access": "write",
+                  "width_bits": 64,
+                  "base": "dst",
+                  "scale": 8
+                }
+              },
+              {
+                "node": "step",
+                "op": "ADD[QL]?",
+                "imm": {
+                  "absent_value": 1
+                },
+                "writes": [
+                  "i"
+                ]
+              }
+            ]
+          },
+          "tail": [
+            {
+              "node": "cond",
+              "op": "CMP[QLWB]?",
+              "args": {
+                "0": "i",
+                "1": "n"
+              }
+            },
+            {
+              "node": "branch",
+              "op": "JL|JLE|JG|JGE|JB|JBE|JA|JAE|JC|JCS|JNAE|JLO|JNA|JLS|JNBE|JNLE|JNB"
+            }
+          ]
+        },
+        "edges": [
+          [
+            "value",
+            "store"
+          ],
+          [
+            "idx",
+            "store"
+          ]
+        ],
+        "predicates": [
+          "closed_region",
+          "no_unresolved_gaps",
+          "no_gc_pointer_writes"
+        ],
+        "facts": {
+          "values": {
+            "node": "value",
+            "field": "base"
+          },
+          "indices": {
+            "node": "idx",
+            "field": "base"
+          },
+          "dst": {
+            "node": "store",
+            "field": "base"
+          },
+          "n": {
+            "node": "cond",
+            "arg": 1
+          }
+        }
+      }
+    ]
+  }
+}

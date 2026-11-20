@@ -1,0 +1,288 @@
+// S2 block encoder — arm64 skeleton rendered from the s2-encode recipe.
+// Semantics mirror the Go reference encodeBlockGo (encode_all.go) exactly:
+// same hash6 (prime6bytes) so compressed output is byte-identical to the Go
+// reference under the same tableBits; same dual-candidate search, repeat path
+// with backward/forward extension, dstLimit "not compressible" bail (return
+// 0), and emit formats (literal 5 forms / copy 8 branches / repeat 5 branches
+// with iterative tail). The hash table lives in this frame (NEON zeroed),
+// mirroring the amd64 large-frame design.
+// Region lineage: prefix-neon compare semantics for match extension;
+// hash-index loop contract for table probing; literal-token store sequence.
+#include "textflag.h"
+
+// func {{SYMBOL}}(dst, src []byte, table []uint32) int
+// table is caller-allocated and pre-zeroed (len >= 1<<tableBits); a small
+// frame avoids the big-frame stack-growth path entirely.
+TEXT ·{{SYMBOL}}(SB), NOSPLIT, $16-80
+	// ---- prologue ----
+	MOVD  R30, (RSP)                 // link save (inner BL clobbers R30)
+	MOVD  dst_base+0(FP), R8
+	MOVD  src_base+24(FP), R20
+	MOVD  src_len+32(FP), R9
+	MOVD  table_base+48(FP), R25     // table base (pre-zeroed by caller)
+	MOVD  R8, 8(RSP)                 // dstBase (slot 0 keeps the link)
+	MOVD  R9, 16(RSP)                // srcLen
+	// sLimit = len(src) - 8; dstLimit = len - len>>5 - 5
+	SUB   $8, R9, R22
+	LSR   $5, R9, R10
+	SUB   R10, R9, R10
+	SUB   $5, R10, R26
+	// nextEmit = 0; s = 1; repeat = 1; d = 0; cv = load64(src, 1)
+	MOVD  ZR, R23
+	MOVD  $1, R21
+	MOVD  $1, R24
+	MOVD  ZR, R19
+	MOVD  (R20)(R21), R12            // cv
+
+se_outer:
+	MOVD  ZR, R11                    // candidate = 0
+se_inner:
+	// nextS = s + (s-nextEmit)>>6 + 4
+	SUB   R23, R21, R13
+	LSR   $6, R13, R13
+	ADD   R21, R13, R13
+	ADD   $4, R13, R13
+	CMP   R22, R13
+	BGT   se_remainder
+	// hash0/hash1/candidates; table[hash0]=s; table[hash1]=s+1; hash2
+	MOVD  R12, R4
+	BL    se_hash
+	MOVD  R4, R6                     // hash0
+	MOVWU (R25)(R6<<2), R11          // candidate
+	LSR   $8, R12, R4
+	BL    se_hash
+	MOVD  R4, R7                     // hash1
+	MOVWU (R25)(R7<<2), R14          // candidate2
+	MOVW  R21, (R25)(R6<<2)          // table[hash0] = s
+	ADD   $1, R21, R15
+	MOVW  R15, (R25)(R7<<2)          // table[hash1] = s+1
+	LSR   $16, R12, R4
+	BL    se_hash
+	MOVD  R4, R8                     // hash2
+	// ---- repeat check: uint32(cv>>8) == load32(src, s-repeat+1) ----
+	LSR   $8, R12, R16
+	AND   $0xffffffff, R16, R16
+	SUB   R24, R21, R17
+	ADD   $1, R17, R17
+	MOVWU (R20)(R17), R5
+	CMP   R5, R16
+	BNE   se_rep_no
+	// base = s+1; extend back
+	ADD   $1, R21, R14               // base
+se_rep_back:
+	CMP   R23, R14                   // base > nextEmit?
+	BLE   se_rep_back_done
+	SUB   R24, R14, R15              // i = base - repeat
+	CMP   $0, R15
+	BLE   se_rep_back_done
+	SUB   $1, R15, R5
+	MOVBU (R20)(R5), R6
+	SUB   $1, R14, R5
+	MOVBU (R20)(R5), R7
+	CMP   R7, R6
+	BNE   se_rep_back_done
+	SUB   $1, R15, R15
+	SUB   $1, R14, R14
+	B     se_rep_back
+se_rep_back_done:
+	// if d + (base-nextEmit) > dstLimit: bail
+	SUB   R23, R14, R5
+	ADD   R19, R5, R5
+	CMP   R26, R5
+	BGT   se_bail
+	// d += emitLiteral(src[nextEmit:base])
+	MOVD  8(RSP), R3
+	ADD   R19, R3, R3
+	ADD   R23, R20, R1
+	SUB   R23, R14, R2
+	BL    se_emit_lit
+	ADD   R0, R19, R19
+	// forward extend from cand = s-repeat+5 with s += 5
+	SUB   R24, R21, R5
+	ADD   $5, R5, R6                 // cand position
+	ADD   $5, R21, R21
+se_rep_fwd:
+	CMP   R22, R21
+	BGT   se_rep_fwd_done
+	MOVD  (R20)(R21), R7
+	MOVD  (R20)(R6), R8
+	EOR   R8, R7, R7
+	CBNZ  R7, se_rep_fwd_diff
+	ADD   $8, R21, R21
+	ADD   $8, R6, R6
+	B     se_rep_fwd
+se_rep_fwd_diff:
+	RBIT  R7, R7
+	CLZ   R7, R7
+	LSR   $3, R7, R7
+	ADD   R7, R21, R21
+se_rep_fwd_done:
+	// emit the copy for the repeat path, args (repeat, s-base)
+	MOVD  8(RSP), R3
+	ADD   R19, R3, R3
+	MOVD  R24, R1
+	SUB   R14, R21, R2
+{{REP_EMIT}}
+	ADD   R0, R19, R19
+	MOVD  R21, R23                   // nextEmit = s
+	CMP   R22, R21
+	BGE   se_remainder
+	MOVD  (R20)(R21), R12            // cv = load64(s)
+	B     se_inner
+se_rep_no:
+	// if uint32(cv) == load32(candidate): match
+	MOVWU (R20)(R11), R5
+	AND   $0xffffffff, R12, R17
+	CMP   R5, R17
+	BEQ   se_match
+	// candidate = table[hash2]
+	MOVWU (R25)(R8<<2), R11
+	// if uint32(cv>>8) == load32(candidate2): table[hash2]=s+2; s++
+	LSR   $8, R12, R16
+	AND   $0xffffffff, R16, R16
+	MOVWU (R20)(R14), R5
+	CMP   R5, R16
+	BNE   se_c2_no
+	ADD   $2, R21, R15
+	MOVW  R15, (R25)(R8<<2)
+	MOVD  R14, R11
+	ADD   $1, R21, R21
+	B     se_match
+se_c2_no:
+	// table[hash2] = s+2
+	ADD   $2, R21, R15
+	MOVW  R15, (R25)(R8<<2)
+	// if uint32(cv>>16) == load32(candidate): s += 2
+	LSR   $16, R12, R16
+	AND   $0xffffffff, R16, R16
+	MOVWU (R20)(R11), R5
+	CMP   R5, R16
+	BNE   se_c0_no
+	ADD   $2, R21, R21
+	B     se_match
+se_c0_no:
+	// cv = load64(nextS); s = nextS
+	MOVD  (R20)(R13), R12
+	MOVD  R13, R21
+	B     se_inner
+
+se_match:
+	// extend backwards while candidate>0 && s>nextEmit && src[cand-1]==src[s-1]
+se_match_back:
+	CMP   $0, R11
+	BLE   se_match_back_done
+	CMP   R23, R21
+	BLE   se_match_back_done
+	SUB   $1, R11, R5
+	MOVBU (R20)(R5), R6
+	SUB   $1, R21, R7
+	MOVBU (R20)(R7), R8
+	CMP   R8, R6
+	BNE   se_match_back_done
+	SUB   $1, R11, R11
+	SUB   $1, R21, R21
+	B     se_match_back
+se_match_back_done:
+	// if d + (s-nextEmit) > dstLimit: bail
+	SUB   R23, R21, R5
+	ADD   R19, R5, R5
+	CMP   R26, R5
+	BGT   se_bail
+	// d += emitLiteral(src[nextEmit:s])
+	MOVD  8(RSP), R3
+	ADD   R19, R3, R3
+	ADD   R23, R20, R1
+	SUB   R23, R21, R2
+	BL    se_emit_lit
+	ADD   R0, R19, R19
+se_copyloop:
+	// base = s; repeat = base - candidate; extend 4 then word-wise
+	MOVD  R21, R14
+	SUB   R11, R21, R24              // repeat
+	ADD   $4, R21, R21
+	ADD   $4, R11, R11
+se_ext:
+	CMP   R22, R21
+	BGT   se_ext_done
+	MOVD  (R20)(R21), R7
+	MOVD  (R20)(R11), R8
+	EOR   R8, R7, R7
+	CBNZ  R7, se_ext_diff
+	ADD   $8, R21, R21
+	ADD   $8, R11, R11
+	B     se_ext
+se_ext_diff:
+	RBIT  R7, R7
+	CLZ   R7, R7
+	LSR   $3, R7, R7
+	ADD   R7, R21, R21
+se_ext_done:
+	// d += emitCopy(repeat, s-base)
+	MOVD  8(RSP), R3
+	ADD   R19, R3, R3
+	MOVD  R24, R1
+	SUB   R14, R21, R2
+{{COPY_EMIT}}
+	ADD   R0, R19, R19
+	MOVD  R21, R23                   // nextEmit = s
+	CMP   R22, R21
+	BGE   se_remainder
+	CMP   R26, R19                   // if d > dstLimit: bail
+	BGT   se_bail
+	// x = load64(s-2); rematch hashes
+	SUB   $2, R21, R5
+	MOVD  (R20)(R5), R13             // x
+	MOVD  R13, R4
+	BL    se_hash
+	MOVD  R4, R6                     // m2Hash
+	LSR   $16, R13, R4
+	BL    se_hash
+	MOVD  R4, R7                     // currHash
+	MOVWU (R25)(R7<<2), R11          // candidate = table[currHash]
+	SUB   $2, R21, R5
+	MOVW  R5, (R25)(R6<<2)           // table[m2Hash] = s-2
+	MOVW  R21, (R25)(R7<<2)          // table[currHash] = s
+	// if uint32(x>>16) != load32(candidate): cv = load64(s+1); s++; break
+	LSR   $16, R13, R16
+	AND   $0xffffffff, R16, R16
+	MOVWU (R20)(R11), R5
+	CMP   R5, R16
+	BEQ   se_copyloop
+	ADD   $1, R21, R5
+	MOVD  (R20)(R5), R12
+	ADD   $1, R21, R21
+	B     se_inner
+
+se_remainder:
+	MOVD  16(RSP), R9                // srcLen
+	CMP   R9, R23                    // nextEmit < len(src)?
+	BGE   se_exit
+	SUB   R23, R9, R5                // len - nextEmit
+	ADD   R19, R5, R5                // d + rest
+	CMP   R26, R5
+	BGT   se_bail
+	MOVD  8(RSP), R3
+	ADD   R19, R3, R3
+	ADD   R23, R20, R1
+	MOVD  16(RSP), R2
+	SUB   R23, R2, R2
+	BL    se_emit_lit
+	ADD   R0, R19, R19
+se_exit:
+	MOVD  R19, ret+72(FP)
+	MOVD  0(RSP), R30
+	RET
+se_bail:
+	MOVD  ZR, ret+72(FP)
+	MOVD  0(RSP), R30
+	RET
+
+// ---- se_hash: R4 = u in, R4 = table index out (shift+mask applied) ----
+se_hash:
+	LSL   $16, R4, R4
+	MOVD  $227718039650203, R5       // prime6bytes
+	MUL   R5, R4, R4
+	LSR   ${{HASH_SHIFT}}, R4, R4
+	AND   ${{TABLE_MASK}}, R4, R4
+	JMP   (R30)
+

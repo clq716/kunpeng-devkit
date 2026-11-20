@@ -47,58 +47,58 @@ fi
 | 目标环境与依赖结论 | CPU/OS/工具链、现有扫描证据、阶段 3 已确认的逐项策略 |
 | 源头代码风格 | 提供待迁移模块目录、同类架构实现与命名样例；新增文件、函数、类型和变量沿用其组织、大小写及前后缀，不重命名无关既有接口 |
 | C/C++ Skill 根目录 | 子任务 `SKILL_DIR` 指向 `cpp-kunpeng-migration`，不能沿用 Go 的同名变量 |
-| 子任务工作目录与源码副本 | 子任务 `WORK_DIR`、`PROJECT_ROOT` 独立于 Go 父流程；父流程路径不重绑定 |
+| 子任务工作目录与源码副本 | 子任务 `WORK_DIR` 位于 Go 父流程的 `$WORK_DIR/cpp-tasks/` 下，`PROJECT_ROOT` 指向子任务的工作副本。父流程路径保持原绑定 |
 | 加速约束 | 仅对 Native 生成链：保留原 JIT/静态接口和 NEON 路径；当前 CPU 支持 SVE 时，准备配套 SVE 输入供 `asm2arm_tool` 额外生成并接入 SVE 路线；不分析生成物逻辑、不手工生成 Native、不允许禁用或标量降级 |
 
-1. 按 C/C++ Skill 约定在 `/opt/kunpeng-migration/source-migration/cpp-kunpeng-migration/tasks` 下创建唯一任务目录，完整复制本次委托的源码根目录，保留隐藏文件、符号链接、权限和构建上下文。保存委托开始时的不可变源码快照及文件清单；子任务仅修改副本中的允许范围。依赖位于另一个源码根时单独委托并记录目标路径，不直接写共享模块缓存。
+1. 在 Go 父流程的 `$WORK_DIR/cpp-tasks/` 下创建唯一任务目录，从父流程的临时源码树或已准备的依赖副本复制委托范围，保留隐藏文件、权限和构建上下文。保存委托开始时的不可变源码快照及文件清单。子任务仅修改副本中的允许范围，所有链接写入目标留在工作区内。依赖位于另一个源码根时单独准备工作副本并记录接入路径。
 2. 复用父流程已有环境/依赖结论与用户决策，只运行 C/C++ 扫描适配子流程。对同一已确认的 C/C++ 项显式映射 `SIMD_STRATEGY` → `AVX_STRATEGY`（`neon` / `ksl` / `disable`），不将 Go 内嵌 CGO 的策略自动套给别的源文件；Native 不能接受 `disable`。所需新决策返回 Go 主编排，子任务不直接提问。
 3. 使用独立报告、日志和决策文件；不得覆盖 Go 的报告或阶段状态。保存限域任务的路径、输入和进度以便恢复，不伪造独立六阶段全部完成。全项目构建验证和总结仍由 Go 主流程承担。
 4. 回传**相对委托开始时快照**的源码补丁、修改文件/目标、扫描报告、策略、必要链接参数及未解决项。不能直接用仓库 HEAD 的 diff 充当委托补丁，否则会混入用户已有修改；排除构建产物、二进制和报告。
-5. Go 主编排核对路径白名单及当前文件与快照的基线关系，先检查补丁可应用性，再合入相应源码目录。基线变化或冲突先处理，禁止整目录覆盖。依赖源码采用原有可写副本/依赖替换流程接入构建。
+5. Go 主编排核对路径白名单及当前文件与快照的基线关系，先检查补丁可应用性，再合入父流程的临时源码树或已选定的依赖工作副本。基线变化或冲突先处理。依赖源码通过可写副本和依赖替换接入构建。
 6. 将子任务目录、文件归属、补丁、未解决项及后续生成要求写入既有 `fix_history.txt` / `source_changes.txt`。阶段 5 的独立 C/C++ 错误按该记录再次委托。
 
 ## 3. 远程获取工具与独立构建
 
 **阶段门控**：本节获取、构建与功能核实仅在阶段 4 或阶段 5 按来源返回修复时执行。阶段 2 只读取工具链版本/来源要求并查询已有安装信息，不执行本节命令，也不通过最小 C/Go/汇编样例、`go-frame` 编译探针或临时链接验证功能；无法确认时记录“待阶段 4 准备/阶段 5 验证”。读取本参考不代表可以提前执行后续阶段。
 
-工具来自 [BoostKit sonic 的 asm2arm_tool](https://gitcode.com/boostkit/sonic/tree/f5427d00284373ef9cc2930e7579143f67e4eadb/tools/asm2arm_tool)，从 `https://gitcode.com/boostkit/sonic.git` 按固定提交 `f5427d00284373ef9cc2930e7579143f67e4eadb` 获取到 `$WORK_DIR/downloads/`，不跟随浮动分支。Skill 只保留获取和调用说明，不携带工具源码、校验清单或构建产物。保留下载仓库中的上游 README、Apache-2.0 LICENSE 和源码声明，不修改上游工具。
+工具来自 [clq716/sonic](https://gitcode.com/clq716/sonic)（boostkit/sonic 的国内镜像）的 `tools/asm2arm_tool`，从 `https://gitcode.com/clq716/sonic.git` **获取最新代码，不指定分支或提交**；实际取得的提交记录到 `fix_history.txt` 供追溯。Skill 只保留获取和调用说明，不携带工具源码、校验清单或构建产物。保留下载仓库中的上游 README、Apache-2.0 LICENSE 和源码声明，不修改上游工具。
 
 工具输入是 **ARM64 汇编**，不会把 x86 指令或 C/C++ 算法自动迁移到 ARM。Clang 仅用于准备该工具的中间输入，不能作为 Native 产物的替代生成流程；最终 Native 机器码、静态汇编及元数据均由 `asm2arm_tool` 生成。上游 README 包含完整 Sonic 仓库的构建/测试说明；本流程使用以下独立构建和参数化调用，不直接运行上游批量生成脚本。该脚本有固定目录假设，并同时生成 JIT/SL 多种模式，不能直接套用目标项目。
 
-构建需 CMake ≥ 3.16、支持 C++17 的编译器及 LLVM19 的 clang/lld 开发库。普通发行版 LLVM19 不等同于支持 `go-frame` 的定制版本。使用 [kitex-contrib/llvm-project](https://github.com/kitex-contrib/llvm-project/tree/b1facfe9bd0e0d7fe78648807e835c1ed56487a0) 的 `hw_dev` 来源提交 `b1facfe9bd0e0d7fe78648807e835c1ed56487a0`；阶段 2 仅登记已有安装的版本、来源证据及未知项，能否复用留到阶段 4 工具准备和实际生成时核实。缺少依赖时报告准备项，不能在阶段 2 试编译补证据，也不能改用普通 Clang 绕过 ABI 要求。
+构建需 CMake ≥ 3.16、支持 C++17 的编译器及 LLVM19 的 clang/lld 开发库。普通发行版 LLVM19 不等同于支持 `go-frame` 的定制版本。LLVM 获取地址**以 `clq716/sonic` 仓库内 `tools/asm2arm_tool/scripts/build_tool.sh` 脚本指定的为准**（当前为 `https://gitcode.com/clq716/llvm-project.git`，即 kitex-contrib/llvm-project 的国内镜像，`hw_dev` 分支），跟随脚本取分支最新，不另行指定提交，实际提交记录到 `fix_history.txt`；阶段 2 仅登记已有安装的版本、来源证据及未知项，能否复用留到阶段 4 工具准备和实际生成时核实。缺少依赖时报告准备项，不能在阶段 2 试编译补证据，也不能改用普通 Clang 绕过 ABI 要求。
 
-以下为在具备条件的 Linux/arm64 构建机上的命令；下载、构建和安装全部位于迁移工作目录。按资源设置 `SONIC_BUILD_JOBS`，默认 2。仅对新的空源码目录执行初始化；已有目录须核对远程 URL、固定提交和工具文件无本地修改后复用，跳过初始化/获取步骤，不覆盖。下载失败、提交不可用或已有副本不符时记录阻塞，不改取最新分支。
+以下为在具备条件的 Linux/arm64 构建机上的命令；下载、构建和安装全部位于迁移工作目录。按资源设置 `SONIC_BUILD_JOBS`，默认 2。仅对新的空源码目录执行初始化；已有目录在工具文件完整且无本地修改时直接复用（记录其提交即可），确需更新时删除后按最新重新获取，不覆盖。获取失败或文件校验不过时记录阻塞。
 
 ```bash
-SONIC_REPO_URL=https://gitcode.com/boostkit/sonic.git
-SONIC_COMMIT=f5427d00284373ef9cc2930e7579143f67e4eadb
-SONIC_REPO_DIR="$WORK_DIR/downloads/boostkit-sonic-$SONIC_COMMIT"
+SONIC_REPO_URL=https://gitcode.com/clq716/sonic.git
+SONIC_REPO_DIR="$WORK_DIR/downloads/clq716-sonic"
 SONIC_TOOL_DIR="$SONIC_REPO_DIR/tools/asm2arm_tool"
+SONIC_LLVM_URL=https://gitcode.com/clq716/llvm-project.git
+SONIC_LLVM_BRANCH=hw_dev
 SONIC_LLVM_SRC="$WORK_DIR/downloads/sonic-llvm"
 SONIC_LLVM_BUILD="$WORK_DIR/build/sonic-llvm"
 SONIC_LLVM_INSTALL="$WORK_DIR/build/sonic-llvm-install"
 SONIC_TOOL_BUILD="$WORK_DIR/build/sonic-asm2arm"
-SONIC_LLVM_COMMIT=b1facfe9bd0e0d7fe78648807e835c1ed56487a0
 SONIC_BUILD_JOBS=${SONIC_BUILD_JOBS:-2}
 
 git init "$SONIC_REPO_DIR"
 git -C "$SONIC_REPO_DIR" remote add origin "$SONIC_REPO_URL"
-git -C "$SONIC_REPO_DIR" fetch --depth=1 origin "$SONIC_COMMIT"
+git -C "$SONIC_REPO_DIR" fetch --depth=1 origin HEAD
 git -C "$SONIC_REPO_DIR" sparse-checkout init --cone
 git -C "$SONIC_REPO_DIR" sparse-checkout set tools/asm2arm_tool
-git -C "$SONIC_REPO_DIR" checkout --detach "$SONIC_COMMIT"
+git -C "$SONIC_REPO_DIR" checkout --detach FETCH_HEAD
 test "$(git -C "$SONIC_REPO_DIR" remote get-url origin)" = "$SONIC_REPO_URL"
-test "$(git -C "$SONIC_REPO_DIR" rev-parse HEAD)" = "$SONIC_COMMIT"
 test -z "$(git -C "$SONIC_REPO_DIR" status --porcelain --untracked-files=all -- tools/asm2arm_tool LICENSE)"
 test -f "$SONIC_TOOL_DIR/src/CMakeLists.txt"
 test -f "$SONIC_TOOL_DIR/scripts/link.ld"
 test -f "$SONIC_REPO_DIR/LICENSE"
+git -C "$SONIC_REPO_DIR" rev-parse HEAD
 
 git init "$SONIC_LLVM_SRC"
-git -C "$SONIC_LLVM_SRC" remote add origin https://github.com/kitex-contrib/llvm-project.git
-git -C "$SONIC_LLVM_SRC" fetch --depth=1 origin "$SONIC_LLVM_COMMIT"
-git -C "$SONIC_LLVM_SRC" checkout --detach "$SONIC_LLVM_COMMIT"
-test "$(git -C "$SONIC_LLVM_SRC" rev-parse HEAD)" = "$SONIC_LLVM_COMMIT"
+git -C "$SONIC_LLVM_SRC" remote add origin "$SONIC_LLVM_URL"
+git -C "$SONIC_LLVM_SRC" fetch --depth=1 origin "$SONIC_LLVM_BRANCH"
+git -C "$SONIC_LLVM_SRC" checkout --detach FETCH_HEAD
+git -C "$SONIC_LLVM_SRC" rev-parse HEAD
 
 cmake -S "$SONIC_LLVM_SRC/llvm" -B "$SONIC_LLVM_BUILD" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SONIC_LLVM_INSTALL" \
@@ -121,7 +121,7 @@ cmake --build "$SONIC_TOOL_BUILD" --parallel "$SONIC_BUILD_JOBS"
 
 对 Native 保留原 JIT/静态调用机制和配套优化编译参数，不新增 CGO 调用、不替换为纯 Go/标量实现、不禁用热路径。仅依据生成配置、工具结果及黑盒测试验证，不通过分析生成代码逻辑判断等价性或性能；实际吞吐量仍需目标机基准测试，本文不承诺跨 CPU 的数值性能相同。
 
-**NEON 保底，CPU 支持时增加 SVE**：迁移的每个入口都要提供 NEON 路径。阶段 4 生成前通过当前执行环境的 CPU 特性信息判断 SVE 支持；支持时必须增加 SVE 生成轮，使用配套 SVE 输入并为 `asm2arm_tool` 添加 `--features=+sve`，后续集成、分发和验证同时保留 NEON、SVE 两条路线。不支持或无法确认时仅生成 NEON 并记录原因；支持但缺少配套输入或工具生成失败时记录未完成/阻塞，不得改记为无需 SVE 或手工补写。SVE 向量长度由官方工具及配套生成配置处理，沿用其必要参数（包括适用的 `--vl`），Skill 不增加独立的向量长度探测、匹配或控制逻辑。
+**NEON 保底，CPU 支持时增加 SVE**：迁移的每个入口都要提供 NEON 路径。阶段 4 生成前通过当前执行环境的 CPU 特性信息判断 SVE 支持；支持时必须增加 SVE 生成轮，使用配套 SVE 输入并为 `asm2arm_tool` 添加 `--features=+sve`，后续集成、分发和验证同时保留 NEON、SVE 两条路线。支持 SVE 时必做 SVE 生成轮；缺少配套输入或生成失败时记录未完成/阻塞（保持该状态直至解决），SVE 生成只经工具完成。SVE 向量长度由官方工具及配套生成配置处理，沿用其必要参数（包括适用的 `--vl`），Skill 不增加独立的向量长度探测、匹配或控制逻辑。
 
 **沿用源头风格**：新增包、目录、文件、函数、方法、类型和变量参照待迁移模块及相邻同类实现，保持组织、命名、大小写、前后缀与接口风格一致。源头按 `avx`、`sse` 分包时，在同层级新增 `neon`、按需新增 `sve`，例如 `avx.Decode`、`sse.Decode` 对应 `neon.Decode`、`sve.Decode`；源头在同包内区分架构时沿用其文件和符号约定，不强行拆包。通过源码、模板、`--package` 和输出目录对齐命名，同时保持工具要求的入口、固定生成后缀及 ABI 绑定；不为统一风格改写转换器。
 
@@ -145,7 +145,7 @@ SONIC_CLANG="$SONIC_LLVM_INSTALL/bin/clang"
 
 当前 CPU 支持 SVE 时，按配套 SVE 源码/宏配置另行准备工具输入，按所需特性调整 `-march`，移除上述 NEON 示例的 `-mllvm=--enable-shrink-wrap=0`，并沿用官方 SVE 生成参数 `-mllvm -disable-constant-hoisting -fno-addrsig -no-integrated-as`；`-D__SVE__` 和 AES 按配套生成配置设置，启用 AES 时运行分发也须检查该特性。不能仅给 NEON 输入增加 SVE 编译参数或改名就宣称生成了 SVE 路线，缺少配套输入时记录阻塞。跨环境生成须配置目标 sysroot/include，不能链接宿主库。C++ 源码使用对应语言前端，核对导出声明与调用约定；有 C++ runtime、外部函数/重定位依赖时依据工具文档及诊断处理，不能改为 CGO 兜底或分析生成物逻辑。
 
-输入 `.s` 的文件 stem 必须与入口导出声明一致，例如 `skip_one.s` 对应 `skip_one`；不能只给输入文件追加 `_neon` / `_sve` 而不匹配声明。两变体使用各自的中间目录，按源头组织方式隔离同名入口或沿用已有符号区分方式，避免覆盖和冲突。调用前仅核对生成配置中的导出名、模板/Go 声明与 Loader/静态绑定，不分析汇编指令或生成代码逻辑；C++ 须明确名字修饰和 C ABI 导出。工具按 stem 查找入口，配置不匹配时停止生成并修正输入配置。
+输入 `.s` 的文件 stem 必须与入口导出声明一致，例如 `skip_one.s` 对应 `skip_one`；输入 `.s` 的文件 stem 必须与入口导出声明一致（含变体，如 `skip_one.s` 对应 `skip_one`）。两变体使用各自的中间目录，按源头组织方式隔离同名入口或沿用已有符号区分方式，避免覆盖和冲突。调用前仅核对生成配置中的导出名、模板/Go 声明与 Loader/静态绑定，不分析汇编指令或生成代码逻辑；C++ 须明确名字修饰和 C ABI 导出。工具按 stem 查找入口，配置不匹配时停止生成并修正输入配置。
 
 ### 4.3 按原模式生成与接入
 
@@ -206,7 +206,7 @@ JIT 在选路后才加载、注册相应变体；仅依据目标模板、非生�
 | 独立 C/C++ 编译错误 | 按 §2 再委托；允许修改范围和快照重新核对 |
 | ARM64 汇编、生成物、Loader 注册/静态绑定/ABI 错误 | 仅依据工具/构建日志检查输入配置、生成参数、模板/声明及 Loader 版本；修正后仅通过 `asm2arm_tool` 按原模式重新生成，不分析生成逻辑或编辑字节数组/栈元数据 |
 | 生成时当前 CPU 不支持 SVE，或运行 CPU 不支持该 SVE 产物所需特性 | 前者仅生成 NEON 并记录；后者运行时选择 NEON，保留已生成的 NEON/SVE 双路线，不记为 NEON 迁移阻塞 |
-| 工具失败、产物不全、必需源码缺失或 JIT Loader 不兼容 | 标记未完成/阻塞及所需条件，由 Go 主编排处理；不自动切换纯 Go、CGO、标量或互换 JIT/SL；当前 CPU 支持 SVE 但缺少输入或生成失败不能改记成“无需 SVE” |
+| 工具失败、产物不全、必需源码缺失或 JIT Loader 不兼容 | 标记未完成/阻塞及所需条件，由 Go 主编排处理；不自动切换纯 Go、CGO、标量或互换 JIT/SL；CPU 支持 SVE 时缺少输入或生成失败 → 保持阻塞状态（SVE 为必备轮次） |
 | 普通 CGO 或手写 Plan9 问题 | 使用原速查表、案例和验证方法 |
 
 阶段 5 先按上述归属分流，再应用原有通用排错流程。对 Native 路径仅按项目命令检查双架构构建与文件选择，并在可用鲲鹏目标机执行功能/差分、边界输入和 amd64 回归等黑盒测试；依据接入配置、日志和测试结果确认实际选择的路线，不分析生成代码具体逻辑、ABI 实现或栈元数据。当前 CPU 支持 SVE 时，后续必须同时保留并验证 NEON 和 SVE 两条路线；覆盖仅 NEON、NEON＋SVE、运行 CPU 不支持 SVE、生成失败及未选路径初始化场景，不在不支持的 CPU 上强制执行 SVE。核对新增接入代码遵循源头命名与组织方式。性能关键路径按原阶段 5 要求执行基准测试。交叉编译成功不代表 Native 运行或性能已验证。
