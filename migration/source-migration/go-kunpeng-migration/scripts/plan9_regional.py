@@ -1,6 +1,6 @@
 """Keep bounded SVE candidates independent of whole-function selection."""
 
-from plan9_workspace import WorkspaceError, read_json, ref, verify_ref
+from plan9_workspace import WorkspaceError, read_json, ref, verify_ref, write_json
 
 
 def automatic_opportunities(function):
@@ -127,7 +127,7 @@ def region_candidates(function):
             key = regional_key(child)
             if not any(region == key[0] for region, _ in rows):
                 rows[key] = {**child, "scope": "loop_block", "function_id": function["id"],
-                             "isa": "scalar", "generation_route": "compose", "next_action": "model_generate"}
+                             "isa": child.get("isa", "scalar"), "generation_route": "compose", "next_action": "model_generate"}
         lines = set(loop["source_lines"])
         vector = loop.get("requires_sve") or any(
             item.get("isa") == "sve" and (item["region_id"] in inner_ids or
@@ -193,8 +193,13 @@ def isa_eligibility(function, region):
                 return "supported"
     if available is None or context.get("target_features_known") is False:
         return "unknown"
-    unresolved = (context.get("build_context") or {}).get("unknown_features", [])
+    build = context.get("build_context") or {}
+    unresolved = build.get("unknown_features", [])
     missing = required.difference(available)
+    if "unsupported_features" in build:
+        if missing.intersection(build["unsupported_features"]):
+            return "unsupported"
+        return "unknown" if missing else "supported"
     if missing.difference(unresolved):
         return "unsupported"
     return "unknown" if missing else "supported"
@@ -217,8 +222,9 @@ def eligibility_reviews(function):
         required = row.get("required_features") or [ISA_FEATURE[row.get("isa", "sve")]]
         unknown = state == "unknown"
         context = function.get("context", {})
-        unavailable = (set(required) - set(context.get("features") or [])
-                       - set(context.get("build_context", {}).get("unknown_features", [])))
+        build = context.get("build_context", {})
+        unavailable = (set(required).intersection(build["unsupported_features"]) if "unsupported_features" in build
+                       else set(required) - set(context.get("features") or []) - set(build.get("unknown_features", [])))
         yield {key: row.get(key) for key in ("function_id", "region_id", "template_id", "isa")} | {
             "required_features": required, "status": "target_features_unknown" if unknown else "inapplicable",
             "next_action": "verify_target_support" if unknown else "continue_other_routes",
@@ -240,6 +246,8 @@ def checked_inspection(workspace, reference, active, plan, lineage):
     if task is None or not {item["id"] for item in contents["functions"]} <= set(task["functions"]):
         raise WorkspaceError("Regional inspection includes a function outside its current task")
     features = planned_features(workspace, plan)
+    if contents.get("runtime_context") != plan.get("runtime_context"):
+        raise WorkspaceError("Refresh the inspection for the active target and model runtime")
     if features is not None and set(contents["features"]) != set(features):
         raise WorkspaceError("Regional inspection omitted planned target features")
     if original != active:
@@ -249,6 +257,13 @@ def checked_inspection(workspace, reference, active, plan, lineage):
     sources = {item["id"]: item for item in plan["functions"]}
     result = {}
     for item in contents["functions"]:
+        if plan.get("runtime_context"):
+            ctx = item.get("context") or {}
+            build = ctx.get("build_context") or {}
+            if (ctx.get("target_features_known") is not True or ctx.get("features") != features or
+                    any(build.get(field) != plan["build_context"].get(field)
+                        for field in ("features", "unknown_features", "unsupported_features"))):
+                raise WorkspaceError("A source inspection lost its measured hardware capability evidence")
         name = item["id"]
         sealed = sources[name].get("loop_candidates", [])
         inspected = [{k: value for k, value in entry.items() if k not in
@@ -314,7 +329,10 @@ def check_plan(spec, functions, generation, observations):
     whole = [item for item in auto if item["region_id"] == region_id and (
         item.get("scope") == "whole_function" or item.get("scope") == "complete_loop"
         and template and item.get("template_id") == template)]
-    if whole:
+    alternative = generation.get("template_rejection") is not None
+    if alternative and (not scheduled or not template or generation["mode"] != "compose"):
+        raise WorkspaceError("Use a model alternative only for the same inspected template opportunity")
+    if whole and not alternative:
         if mode != "instantiate" or template != generation.get("template_id") or not any(
                 item["template_id"] == template for item in whole):
             raise WorkspaceError("Instantiate the exact confirmed whole-function SVE template for its source")
@@ -330,7 +348,7 @@ def check_plan(spec, functions, generation, observations):
         planned = next(item for item in functions if item["id"] == function)
         applied = {item["id"] for item in planned["resources"]["blocks"]
                    if item["status"] == "use" and item.get("region_id") == region_id}
-        if template and template not in applied:
+        if template and template not in applied and not alternative:
             raise WorkspaceError("Adopt the sealed regional template in its own source range")
     identity = {key: region[key] for key in ("function_id", "region_id", "template_id", "entry") if key in region}
     if scheduled:
@@ -343,7 +361,8 @@ def check_plan(spec, functions, generation, observations):
 
 def integration_for(region, entries):
     return next((item for item in entries if item["function_id"] == region["function_id"] and
-                 (region["entry"] == item["target"]["symbol"]
+                 ((item.get("first_entry_receipt") and item.get("business_entry") == region["entry"])
+                  or region["entry"] == item["target"]["symbol"]
                   or region["entry"].endswith("." + item["target"]["symbol"]))), None)
 
 
@@ -430,40 +449,75 @@ def matches_trial(row, saved, contexts):
 
 def loop_comparison(workspace, job, jobs, archive_ref, archive, saved, entry, *, execute, retry):
     """Bind a measured public comparison to this outer attempt, its inner work and result tree."""
+    from plan9_comparison_plan import prepare_comparison
     from plan9_loop_compare import load, run_prepared, validate
     from plan9_resources import verify_loop_generation
     from plan9_sve_execution import read_attempt
 
     attempt = read_attempt(workspace, job["attempt"])
-    verify_loop_generation(workspace, attempt, archive, saved)
+    outer = job["scope"] == "complete_loop"
+    task_plan = read_json(verify_ref(workspace, saved["task_plan"]))
+    strict = bool(task_plan.get("runtime_context"))
+    if outer:
+        verify_loop_generation(workspace, attempt, archive, saved)
     loop = read_json(verify_ref(workspace, attempt["job"]))["region"]
-    children = {child["region_id"]: child for child in loop["children"]}
+    children = {child["region_id"]: child for child in loop.get("children", [])} if outer else {job["region_id"]: loop}
+    if strict and outer and not children:
+        raise WorkspaceError("Review a real local alternative in the CFG before the required original/local/whole trial")
     folder = verify_ref(workspace, archive_ref).parent / "loop-comparisons" / job["attempt"]["sha256"]
     spec_path = folder / "spec.json"
     archived_inputs = {item["sha256"] for item in saved["inputs"]}
+    if execute and strict and not spec_path.exists():
+        owner = next(task for task in task_plan["tasks"] if task["id"] == job["task_id"])
+        prepare_comparison(workspace, job, jobs, archive_ref, archive, saved, loop, folder, owner)
     prepared = ref(workspace, spec_path) if spec_path.is_file() else None
 
     def binding(spec):
         local = set(spec["local_region_ids"])
-        if (bool(local) != bool(children) or not local <= children.keys()
-                or spec["test"] not in entry["differential_tests"]):
-            raise WorkspaceError("Use the archived differential and a scheduled local alternative for this loop")
+        if ((spec.get("trial_kind", "complete_loop") == "complete_loop") != outer
+                or bool(local) != bool(children) or not local <= children.keys()
+                or spec["test"] not in entry["differential_tests"]
+                or strict and spec["test"] != saved["first_entry"]["test"]):
+            raise WorkspaceError("Use the archived first-entry differential and a scheduled local alternative")
         inputs = [spec["input"], *(overlay["source"] for overlay in spec.get("overlays", []))]
+        if "activity_input" in spec:
+            inputs.append(spec["activity_input"])
         if any(item["sha256"] not in archived_inputs for item in inputs):
-            raise WorkspaceError("Freeze the loop comparison workload and differential overlays in the resource plan")
-        local_lines = {line for child in local for line in children[child]["source_lines"]}
-        effects = {f"{item['block']}:{item['line']}:{item['kind']}" for item in loop["effects"]
-                   if item["line"] not in local_lines}
+            raise WorkspaceError("Freeze the comparison workload and differential overlays in the resource plan")
+        if strict and spec.get("overlays", []) != saved["first_entry"]["overlays"]:
+            raise WorkspaceError("Use the same independent writable fixtures and test sources as the entry differential")
+        local_lines = {line for child in local for line in children[child].get("source_lines", [])}
+        all_effects = {f"{item['block']}:{item['line']}:{item['kind']}" for item in loop.get("effects", [])}
+        exclusive = {f"{item['block']}:{item['line']}:{item['kind']}" for item in loop.get("effects", [])
+                     if item["line"] not in local_lines}
+        effects = (all_effects if strict else exclusive) if outer else set()
+        if strict and outer and (set(spec["effects"]) != effects or set(spec.get("outer_effects", [])) != exclusive):
+            raise WorkspaceError("Verify every frozen loop effect and distinguish the outer commit before returning")
         local_jobs = [item for item in jobs if item["function_id"] == job["function_id"]
                       and item["region_id"] in local and item["status"] == "generated"]
+        if not outer:
+            local_jobs = [item for item in local_jobs if item["receipt"] == job["attempt"]]
         if {item["region_id"] for item in local_jobs} != local:
             raise WorkspaceError("Generate the measured local alternatives for the current parent")
+        if strict and outer:
+            archives = spec.get("local_archives", {})
+            if set(archives) != local:
+                raise WorkspaceError("Bind each measured local alternative to its generation archive")
+            selected = []
+            for region_id, reference in archives.items():
+                case = read_json(verify_ref(workspace, reference))
+                receipt = case["resources"]["generation_attempt"]
+                chosen = [row for row in local_jobs if row["region_id"] == region_id and row["receipt"] == receipt]
+                if len(chosen) != 1:
+                    raise WorkspaceError("The measured local archive differs from the scheduled generation")
+                selected.extend(chosen)
+            local_jobs = selected
         required = {}
         for isa in ("sve", "neon"):
             modes = set()
             if any(item.get("isa", "sve") == isa for item in local_jobs):
                 modes.add("local")
-            if loop.get("isa", "scalar") == isa:
+            if outer and loop.get("isa", "scalar") == isa:
                 modes.add("whole")
             required["require_" + isa] = modes
         expected = {"function_id": job["function_id"], "region_id": job["region_id"],
@@ -507,6 +561,50 @@ def stage4_integration(workspace, active, plan, execution, *, run_comparisons=Fa
     lineage = plan_lineage(workspace, active, plan)
     rows = list(handoff_rows(workspace, plan, execution))
 
+    pending_measurements = []
+    local_comparisons = {}
+    public_catalog = None
+    public_proofs = {}
+    observed_initializations = set()
+
+    def production(row, archive, reference, passed, entry):
+        nonlocal public_catalog
+        if not plan.get("runtime_context"):
+            return True
+        from plan9_public_dispatch import dispatch_key, find_dispatch, receipt_catalog
+
+        implementation_entry = {k: entry["target"][k] for k in ("file", "symbol")}
+        key = dispatch_key(archive["resources"]["plan"], archive["result_tree"], row["function_id"], implementation_entry)
+        if public_catalog is None:
+            public_catalog = receipt_catalog(workspace)
+        if key not in public_proofs:
+            try:
+                proof = find_dispatch(workspace, public_catalog, archive["resources"]["plan"], archive["result_tree"],
+                                      row["function_id"], implementation_entry)
+                public_proofs[key] = (proof, None)
+            except (KeyError, OSError, TypeError, ValueError) as exc:
+                public_proofs[key] = (None, str(exc))
+        proof, error = public_proofs[key]
+        if proof:
+            return proof
+        if row["status"] == "pending":
+            row.update(next_action="prove_public_dispatch", archive=reference, result_tree=archive["result_tree"],
+                       resource_plan=archive["resources"]["plan"], first_entry_receipt=passed, error=error,
+                       production_entry=implementation_entry)
+        return False
+
+    def integrated(row, archive, reference, passed, public):
+        row.pop("error", None)
+        row.pop("next_action", None)
+        row.pop("production_entry", None)
+        if isinstance(public, dict):
+            row["production_dispatch"] = public
+        row.update(status="integrated", archive=reference, first_entry_receipt=passed, result_tree=archive["result_tree"])
+        if row.get("business_entry"):
+            row.setdefault("verified_candidates", []).append({
+                "candidate_id": archive["candidate_id"], "revision": archive["revision"],
+                "archive": reference, "first_entry_receipt": passed, "result_tree": archive["result_tree"]})
+
     if rows:
         contexts = inspected_contexts(workspace, execution["jobs"])
         for path in sorted(workspace.path("asm_graph/resource-plans").glob("*/*.json")):
@@ -546,27 +644,47 @@ def stage4_integration(workspace, active, plan, execution, *, run_comparisons=Fa
                         row.update(next_action="repair_regional_archive", archive=ref(workspace, replay), error=str(exc))
                 continue
             for row in matches:
+                public = production(row, archive, reference, passed, entry)
                 try:
+                    if plan.get("runtime_context") and row["scope"] != "business_function" and not row.get("business_entry"):
+                        raise WorkspaceError("A runtime-bound opportunity must belong to a real production entry")
                     if row["scope"] == "complete_loop":
                         row["comparison"] = loop_comparison(workspace, row, execution["jobs"], reference, archive,
-                                                            saved, entry, execute=run_comparisons, retry=retry)
+                                                            saved, entry, execute=run_comparisons and bool(public), retry=retry)
+                        if plan.get("runtime_context"):
+                            trial = read_json(verify_ref(workspace, row["comparison"]))
+                            spec = read_json(verify_ref(workspace, trial["spec"]))
+                            for local in spec.get("local_archives", {}).values():
+                                local_comparisons[local["sha256"], archive["result_tree"], spec["entry"]] = row["comparison"]
                     elif row.get("business_entry") and row.get("attempt"):
                         verify_regional_generation(workspace, read_attempt(workspace, row["attempt"]), archive, saved, use)
+                        if plan.get("runtime_context") and row.get("isa") == "sve":
+                            pending_measurements.append((row, reference, archive, passed, saved, entry, public))
+                            continue
                 except (KeyError, OSError, TypeError, ValueError) as exc:
-                    if row["status"] == "pending":
+                    if public and row["status"] == "pending":
                         action = "run_loop_comparison" if row["scope"] == "complete_loop" else "replay_scheduled_region"
                         row.update(next_action=action, archive=reference, error=str(exc))
                     continue
-                row.pop("error", None)
-                row.pop("next_action", None)
-                row.update(status="integrated", archive=reference, first_entry_receipt=passed,
-                           result_tree=archive["result_tree"])
-                if row.get("business_entry"):
-                    row.setdefault("verified_candidates", []).append({
-                        "candidate_id": archive["candidate_id"], "revision": archive["revision"],
-                        "archive": reference, "first_entry_receipt": passed, "result_tree": archive["result_tree"]})
+                if public:
+                    integrated(row, archive, reference, passed, public)
+                    if (row["scope"] == "business_function" and saved.get("initialization")
+                            and saved["initialization"] in plan.get("business_entry_review", [])):
+                        observed_initializations.add((row["task_id"], row["function_id"], row["business_entry"]["entry"]))
+    for row, reference, archive, passed, saved, entry, public in pending_measurements:
+        try:
+            key = reference["sha256"], archive["result_tree"], saved["regional_sve"]["entry"]
+            row["comparison"] = local_comparisons.get(key) or loop_comparison(
+                workspace, row, execution["jobs"], reference, archive, saved, entry, execute=run_comparisons and bool(public), retry=retry)
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            if public:
+                row.update(next_action="measure_region_at_real_entry", archive=reference, error=str(exc))
+            continue
+        if public:
+            integrated(row, archive, reference, passed, public)
     # Retained Go can satisfy a business entry. Keep each regional trial and review independently open.
-    open_entries = [row for row in rows if row["scope"] == "business_function" and row["status"] == "pending"]
+    open_entries = [row for row in rows if row["scope"] == "business_function" and row["status"] == "pending"
+                    and row.get("next_action") != "prove_public_dispatch"]
     if open_entries and not plan.get("full_assembly"):
         from plan9_first_entry import fallback_root, verified_fallback
         if fallbacks is None:
@@ -588,7 +706,15 @@ def stage4_integration(workspace, active, plan, execution, *, run_comparisons=Fa
                                result_tree=tree, fallback_decision=saved["fallback_authorization"]["id"])
                     row.pop("next_action", None)
     errors = execution["errors"]
-    reviews = [*(row for row in execution["reviews"] if row.get("status") != "inapplicable"), *({"template_id": None, **row} for row in plan.get("business_entry_review", []))]
+    reviews = [row for row in execution["reviews"] if row.get("status") != "inapplicable"]
+    authorized_fallbacks = {(row["task_id"], row["function_id"], row["business_entry"]["entry"])
+                            for row in rows if row.get("route") == "pure_go" and row["status"] == "integrated"}
+    for review in plan.get("business_entry_review", []):
+        key = (review.get("task_id"), review.get("function_id"), review.get("entry"))
+        if review.get("next_action") == "plan_initialization_and_public_cache_consumption" and (
+                key in authorized_fallbacks or key in observed_initializations):
+            continue
+        reviews.append({"template_id": None, **review})
     ready = not errors and not reviews and all(row["status"] == "integrated" for row in rows)
     return {"status": "ready" if ready else "pending", "jobs": rows, "errors": errors, "reviews": reviews}
 

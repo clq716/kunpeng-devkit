@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
 
 from plan9_verify import (add_overlays, arm64_binary, ensure_tree, local_path, named_test_args,
@@ -34,7 +36,7 @@ def contract(spec, plan):
     elif (not {value["file"], value["implementation"]["file"]}.intersection(plan["write_paths"]) or
             not value["implementation"]["file"].endswith(".s") or value["test"] not in plan["differential_tests"]):
         raise WorkspaceError("Bind the first-entry differential to a planned test and scheduled entry or assembly target")
-    if "kind" in value and not fallback:
+    if "kind" in value and not fallback and value["kind"] != "initialization_cache":
         from plan9_resources import asm_symbol_name, go_implementation
         target = value["implementation"]
         if (value["kind"] != "assembly_declaration" or not go_implementation(value)
@@ -72,6 +74,8 @@ def configure(ws, task_plan, plan, spec, *, historical=False):
     if version is None and historical and not any(key in spec for key in ("first_entry", "promotion_from")):
         return {}
     require_current(spec)
+    if "initialization" in plan and spec.get("first_entry", {}).get("kind") != "initialization_cache":
+        raise WorkspaceError("Use the scalar lifecycle only for its declared initialization entry")
     if "promotion_from" in spec:
         if "first_entry" in spec:
             raise WorkspaceError("Choose a first-entry trial or propagation from its passing result")
@@ -81,6 +85,11 @@ def configure(ws, task_plan, plan, spec, *, historical=False):
         from plan9_resources import load_plan
 
         pilot = load_plan(ws, verify_ref(ws, pilot_ref))
+        selected = {item["id"] for item in plan["functions"]}
+        if pilot.get("initialization") or any(
+                review.get("next_action") == "plan_initialization_and_public_cache_consumption"
+                and review["function_id"] in selected for review in task_plan.get("business_entry_review", [])):
+            raise WorkspaceError("Verify each initialization producer, cache cell and public reader independently")
         if ("first_entry" not in pilot or pilot["task_plan"] != plan["task_plan"]
                 or len(pilot["functions"]) != 1
                 or pilot["toolchain"] != plan["toolchain"] or pilot["features"] != plan["features"]
@@ -98,12 +107,31 @@ def configure(ws, task_plan, plan, spec, *, historical=False):
                     or target != original and target["file"] not in plan["write_paths"]):
                 raise WorkspaceError("Schedule the assembly target of each promoted implementation")
         validate(ws, pilot, pilot_ref, evidence, plan["parent_tree"])
-        return {"promotion_from": evidence, "promotion_targets": targets}
+        proof = {}
+        if task_plan.get("runtime_context"):
+            from plan9_public_dispatch import require
+            require(ws, spec.get("production_dispatch"), pilot_ref, plan["parent_tree"], pilot)
+            proof["production_dispatch"] = spec["production_dispatch"]
+        return {"promotion_from": evidence, "promotion_targets": targets, **proof}
     if len(plan["functions"]) != 1:
         raise WorkspaceError("Before batch generation, pass the first real entry for one source and supply promotion_from")
     first = contract(spec, plan)
     region = spec.get("regional_sve")
     entries = planned_entries(task_plan, plan["task_id"], plan["functions"][0]["id"])
+    if first.get("kind") == "initialization_cache":
+        from plan9_scalar_lifecycle import binding
+        route = binding(task_plan, plan["functions"][0]["id"], first, regional=bool(region))
+        if historical and route != plan.get("initialization"):
+            raise WorkspaceError("The recorded initialization differs from its frozen producer, cell or public reader")
+        return {"first_entry": first, "initialization": route}
+    for review in task_plan.get("business_entry_review", []):
+        if (review.get("next_action") == "plan_initialization_and_public_cache_consumption"
+                and review["function_id"] == plan["functions"][0]["id"]
+                and (review["consumer"]["file"], review["consumer"]["symbol"]) == (first["file"], first["symbol"])):
+            producer = review["producer"]
+            raise WorkspaceError(f"{producer['file']}:{producer['line']} stores the result in {producer['cache']} "
+                                 "during initialization. This public entry only reads it. A same-stack first entry "
+                                 "cannot prove both events.")
     if entries and not any(entry["file"] == first["file"] and entry["symbol"] == first["symbol"]
                            and (not region or region.get("entry") == entry["entry"]) for entry in entries):
         raise WorkspaceError("Exercise the production file and symbol bound to this function's planned business entry")
@@ -200,8 +228,9 @@ def observed(log, entry):
             isolated = True
         if marker in output:
             item = json.loads(output.split(marker, 1)[1])
+            count = "public_reads" if entry.get("kind") == "initialization_cache" else "candidate_calls"
             if (item.get("entry") != entry["symbol"] or item.get("implementation") != entry["implementation"]["symbol"]
-                    or any(type(item.get(k)) is not int or item[k] <= 0 for k in ("candidate_calls", "checked_cases"))):
+                    or any(type(item.get(k)) is not int or item[k] <= 0 for k in (count, "checked_cases"))):
                 raise WorkspaceError("First-entry differential did not compare data through the planned implementation")
             results.append(item)
     if "writable_fixture" in entry and not isolated:
@@ -238,6 +267,10 @@ def direct_call_sites(ws, tree, entry):
     return [(line, column)]
 
 
+class MissingActivationSample(WorkspaceError):
+    """The scheduled CPU profiler completed without sampling the required call chain."""
+
+
 def sampled_entry(traces, package, asm_package, entry):
     """Read same-sample leaf-to-root frames from the locked Go tool's pprof -traces output."""
     from plan9_resources import asm_symbol_name
@@ -267,7 +300,7 @@ def sampled_entry(traces, package, asm_package, entry):
             parents = callers[callers.index(public) + 1:]
             if any(test.match(frame) for frame in parents) or worker_label.search(sample[:row.start()]):
                 return
-    raise WorkspaceError("No CPU sample ties the scheduled assembly to the business entry in its named differential. "
+    raise MissingActivationSample("No CPU sample ties the scheduled assembly to the business entry in its named differential. "
                          "Exercise that entry repeatedly with representative inputs in the external test, then retry")
 
 
@@ -352,6 +385,10 @@ def check_archive_toolchain(identity, archived):
 
 
 def activation_method(ws, plan, tree, entry):
+    if entry.get("kind") == "initialization_cache":
+        if not plan.get("initialization"):
+            raise WorkspaceError("The initial scalar value and later public read must be bound in the resource plan")
+        return "initialization_cache"
     if entry.get("kind") == "go_fallback" and same_target(entry, entry["implementation"]):
         return "go_entry"
     if plan.get("task_plan"):
@@ -369,6 +406,12 @@ def validate(ws, plan, plan_ref, evidence, result_tree, archive_toolchain=None):
     if (receipt.get("schema_version") != 1 or receipt.get("status") != "passed"
             or receipt.get("resource_plan") != plan_ref or receipt.get("result_tree") != result_tree):
         raise WorkspaceError("First-entry result belongs to another resource plan, revision or source tree")
+    if runtime := plan.get("runtime_context"):
+        from plan9_runtime import run_context
+        _, context = run_context(ws.root, runtime)
+        if (receipt.get("runtime_context") != runtime or receipt.get("target") != context["target"]
+                or receipt.get("runner") != {"native": True}):
+            raise WorkspaceError("First-entry differential does not attest the frozen target and process SVE VL")
     entry = contract(plan, plan)
     span = source_span(ws, result_tree, entry)
     source_span(ws, result_tree, entry["implementation"])
@@ -385,14 +428,26 @@ def validate(ws, plan, plan_ref, evidence, result_tree, archive_toolchain=None):
     if not fallback:
         names.update(("asmdecl.log", "linked.log"))
         commands.update(("asmdecl", "linked"))
+        if "frame" in receipt.get("exit_codes", {}):
+            names.add("frame.log")
+            commands.add("frame")
     method = activation_method(ws, plan, result_tree, entry)
-    if receipt.get("activation") != method:
+    precise = receipt.get("activation") == "gdb_after_profile"
+    if precise and (method != "cpu_profile" or fallback or receipt.get("runner") != {"native": True}):
+        raise WorkspaceError("Debugger activation requires a native first-entry assembly differential")
+    if not precise and receipt.get("activation") != method:
         raise WorkspaceError("The first-entry receipt lacks the scheduled proof of execution")
+    if method == "initialization_cache":
+        from plan9_public_dispatch import require
+        require(ws, [receipt.get("production_dispatch")], plan_ref, result_tree, plan)
     if method == "cpu_profile":
         if receipt.get("profile_command") != [plan["toolchain"]["path"], "tool", "pprof", *PROFILE_ARGS]:
             raise WorkspaceError("First-entry CPU stacks must be decoded by the scheduled Go tool")
         names.update(("activation.pprof", "activation-test.jsonl", "activation-traces.log"))
         commands.update(("activation-test", "activation-traces"))
+    if precise:
+        names.update(("activation-request.json", "activation-debug.jsonl", "activation-pc.json"))
+        commands.add("activation-debug")
     if entry.get("kind") == "assembly_declaration":
         names.add("go-files.log")
         commands.add("go-files")
@@ -410,6 +465,11 @@ def validate(ws, plan, plan_ref, evidence, result_tree, archive_toolchain=None):
     else:
         linked_symbol(path.parent / "linked.log", (path.parent / "implementation.log").read_text().strip(),
                       entry["implementation"])
+        if plan.get("regional_sve") and plan.get("runtime_context"):
+            from plan9_frame_writes import from_source
+            target = entry["implementation"]
+            source = ws.git_bytes("cat-file", "blob", f"{result_tree}:{target['file']}").decode()
+            from_source((path.parent / "linked.log").read_text(), source, target["symbol"])
     if "go-files.log" in files and Path(entry["file"]).name not in (path.parent / "go-files.log").read_text().splitlines():
         raise WorkspaceError("The public Go declaration file was not selected for this ARM64 build")
     package = (path.parent / "package.log").read_text().strip()
@@ -420,8 +480,19 @@ def validate(ws, plan, plan_ref, evidence, result_tree, archive_toolchain=None):
         if not (path.parent / "activation.pprof").stat().st_size:
             raise WorkspaceError("Missing first-entry CPU profile")
         observed(path.parent / "activation-test.jsonl", entry)
-        sampled_entry(path.parent / "activation-traces.log", package,
-                      (path.parent / "implementation.log").read_text().strip(), entry)
+        asm_package = (path.parent / "implementation.log").read_text().strip()
+        try:
+            sampled_entry(path.parent / "activation-traces.log", package, asm_package, entry)
+        except MissingActivationSample:
+            if not precise:
+                raise
+            from plan9_entry_trace import check
+            check(path.parent, package, asm_package, entry)
+            if observed(path.parent / "activation-debug.jsonl", entry) != receipt["observation"]:
+                raise WorkspaceError("Debugger differential observations differ from the successful first entry")
+        else:
+            if precise:
+                raise WorkspaceError("The supplied CPU profile already establishes this entry")
     if observed(path.parent / "differential.jsonl", entry) != receipt["observation"]:
         raise WorkspaceError("First-entry observation differs from the named differential output")
 
@@ -463,6 +534,13 @@ def run_trial(ws, path, plan, tree, span, out, qemu, timeout):
     from plan9_replay import fingerprint, in_directory, replace_project_path
     from plan9_resources import asm_symbol_name
 
+    live_target = None
+    if runtime := plan.get("runtime_context"):
+        from plan9_runtime import measured_target, run_context
+        _, context = run_context(ws.root, runtime)
+        live_target = measured_target()
+        if qemu or live_target != context["target"]:
+            raise WorkspaceError("Run the first-entry differential natively on the sealed target with the same SVE VL")
     entry = plan["first_entry"]
     target = entry["implementation"]
     codes = {}
@@ -530,6 +608,9 @@ def run_trial(ws, path, plan, tree, span, out, qemu, timeout):
         if not fallback:
             execute("linked", [go, "tool", "objdump", "-s", selected, binary], "linked.log")
             linked_symbol(out / "linked.log", asm_package, target)
+            if plan.get("regional_sve") and plan.get("runtime_context"):
+                execute("frame", [sys.executable, "-B", Path(__file__).with_name("plan9_frame_writes.py"),
+                                  out / "linked.log", checkout / target["file"], target["symbol"]], "frame.log")
         runner = []
         if qemu:
             executable = Path(qemu).resolve(strict=True)
@@ -541,6 +622,24 @@ def run_trial(ws, path, plan, tree, span, out, qemu, timeout):
             raw = out / "activation.pprof"
             execute("activation-test", [*trial, "-test.cpuprofile=" + str(raw)], "activation-test.jsonl")
             execute("activation-traces", [go, "tool", "pprof", *PROFILE_ARGS], "activation-traces.log", out)
+            package = (out / "package.log").read_text().strip()
+            try:
+                sampled_entry(out / "activation-traces.log", package, asm_package, entry)
+            except MissingActivationSample:
+                if qemu or fallback or os.uname().machine not in {"aarch64", "arm64"}:
+                    raise
+                from plan9_entry_trace import request
+                debugger = shutil.which("gdb")
+                if not debugger:
+                    raise WorkspaceError("The CPU profile missed this call; native GDB is required to observe it")
+                observed(out / "activation-test.jsonl", entry)
+                req = out / "activation-request.json"
+                write_json(req, request(out, package, asm_package, entry))
+                env["PLAN9_FIRST_ENTRY_REQUEST"] = str(req)
+                backend = Path(__file__).with_name("plan9_entry_trace.py").resolve()
+                execute("activation-debug", [go, "tool", "test2json", "-p", ".", debugger, "-nx", "-nh",
+                        "--batch", "-q", "-iex", "set auto-load off", "-x", backend, "--args", binary,
+                        "-test.v", "-test.count=1", *args], "activation-debug.jsonl")
         ensure_tree(ws, checkout, tree, installed)
         observation = observed(out / "differential.jsonl", entry)
         if coverage:
@@ -550,8 +649,14 @@ def run_trial(ws, path, plan, tree, span, out, qemu, timeout):
              "observation": observation, "exit_codes": codes, "toolchain": identity,
              "runner": {"path": str(executable), "sha256": sha256_file(executable)} if qemu else {"native": True},
              "files": {p.name: ref(ws, p) for p in out.iterdir()}}
+    if live_target:
+        value.update(runtime_context=runtime, target=live_target)
     if method:
-        value["activation"] = method
+        value["activation"] = "gdb_after_profile" if "activation-debug" in codes else method
+    if method == "initialization_cache":
+        from plan9_public_dispatch import find_dispatch, receipt_catalog
+        value["production_dispatch"] = find_dispatch(ws, receipt_catalog(ws), plan_ref, tree, plan["functions"][0]["id"],
+                                                     {k: entry[k] for k in ("file", "symbol")})
     if method == "cpu_profile":
         value["profile_command"] = [go, "tool", "pprof", *PROFILE_ARGS]
     path = out / "first-entry.json"
@@ -611,6 +716,8 @@ def fallback_plan(ws, active, task_plan, spec, tree):
             "toolchain": inspection["toolchain"], "write_paths": task["write_paths"],
             "differential_tests": [entry["test"]], "inputs": inputs, "first_entry": entry,
             "fallback_authorization": grants[0], "spec": spec}
+    if task_plan.get("runtime_context"):
+        plan["runtime_context"] = task_plan["runtime_context"]
     contract(plan, plan)
     if Path(plan["toolchain"]["path"]).resolve() != Path(task_plan["build_context"]["go"]).resolve():
         raise WorkspaceError("Use the project Go locked in the active plan for the Go fallback")

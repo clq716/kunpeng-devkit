@@ -35,6 +35,14 @@ class LoopComparison(unittest.TestCase):
         go = Path(shutil.which("go")).resolve()
         project = work / "project"
         shutil.copytree(fixture, project)
+        # Pilot and comparison must select exactly the writable fixture subtest, including its literal dot.
+        with (project / "scan_test.go").open("a") as driver:
+            driver.write("""
+func TestNestedScan(t *testing.T) {
+    t.Run("entryXcase", func(t *testing.T) { t.Fatal("sibling was selected") })
+    t.Run("entry.case", TestScan)
+}
+""")
         subprocess.run(["git", "init", "-q", project], check=True)
         ws = Workspace(work, project)
         ws.git("add", ".")
@@ -63,7 +71,7 @@ class LoopComparison(unittest.TestCase):
             data.extend(key + other)
         (work / "input.bin").write_bytes(data + b"final")
         spec = {"function_id": source["id"], "region_id": outer["region_id"], "entry": "Scan", "package": ".",
-                "test": "TestScan", "benchmark": "BenchmarkScan", "switch_env": "RECORD_SCAN_MODE",
+                "test": "TestNestedScan/entry.case", "benchmark": "BenchmarkScan", "switch_env": "RECORD_SCAN_MODE",
                 "local_region_ids": [local["region_id"]], "effects": writes, "input": ref(ws, "input.bin")}
         def compare(name, result_tree):
             write_json(work / (name + ".json"), {**spec, "result_tree": result_tree})

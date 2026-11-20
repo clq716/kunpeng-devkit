@@ -33,24 +33,6 @@ SVE_MARKER = re.compile(r"^\s*//\s*SVE:\s*(.*?)\s*$")
 PLACEHOLDER = re.compile(r"{{\s*([^{}]+?)\s*}}")
 # This is an encoding-helper vocabulary, not the scope of functions the skill can
 # migrate. Instructions outside it require model analysis or another checked path.
-SVE_MNEMONICS = set("""
-ptrue ptrues pfalse whilelo whilels whilelt whilele whilehi whilehs whilegt whilege
-cntb cnth cntw cntd incb inch incw incd decb dech decw decd incp decp
-addvl addpl rdvl cntp ptest pfirst pnext brka brkb brkn brkpa brkpb
-ld1b ld1h ld1w ld1d ld1sb ld1sh ld1sw st1b st1h st1w st1d
-ld2b ld2h ld2w ld2d ld3b ld3h ld3w ld3d ld4b ld4h ld4w ld4d
-st2b st2h st2w st2d st3b st3h st3w st3d st4b st4h st4w st4d
-ld1rb ld1rh ld1rw ld1rd ld1rsb ld1rsh ld1rsw
-add sub mul mla mls mad msb sdiv udiv abs neg not and orr eor bic eon orn
-lsl lsr asr asrd dup cpy mov movprfx sel index rev revb revh revw
-zip1 zip2 uzp1 uzp2 trn1 trn2 ext tbl tbx compact splice
-cmpeq cmpne cmpgt cmpge cmplt cmple cmphi cmphs cmplo cmpls
-smax smin umax umin smaxv sminv umaxv uminv saddv uaddv andv orv eorv
-clz cls cnt rbit sxtb sxth sxtw uxtb uxth uxtw
-fadd fsub fmul fdiv fmla fmls fmad fmsb fneg fabs fsqrt
-faddv fadda fmaxv fminv fmaxnmv fminnmv fmax fmin fmaxnm fminnm
-fcmeq fcmne fcmgt fcmge fcmlt fcmle fcvt scvtf ucvtf fcvtzs fcvtzu
-""".split())
 INHERENT_SVE = set("ptrue ptrues pfalse whilelo whilels whilelt whilele whilehi whilehs whilegt whilege cntb cnth cntw cntd incb inch incw incd decb dech decw decd incp decp addvl addpl rdvl cntp ptest pfirst pnext brka brkb brkn brkpa brkpb".split())
 
 
@@ -314,13 +296,16 @@ def search(index, args):
 
 
 def check_sve_instruction(instruction):
-    if not instruction or any(c in instruction for c in (";", "\n", "\r", "\x00")):
+    if not instruction or any(c in instruction for c in (";", "//", "/*", "\n", "\r", "\x00")):
         raise Plan9Error("SVE marker must contain one instruction", "needs_model_plan9_analysis")
     if not re.fullmatch(r"[A-Za-z0-9_.,{}\[\] /+#\-]+", instruction):
         raise Plan9Error("Unsupported symbol or syntax in SVE marker: " + instruction, "needs_model_plan9_analysis")
     tokens = instruction.lower().split(None, 1)
-    if not tokens or tokens[0] not in SVE_MNEMONICS:
-        raise Plan9Error("Unsupported encoding marker %r. Continue with model analysis of the complete Plan 9 function; the migration itself is not rejected." % instruction, "needs_model_plan9_analysis")
+    # The target encoder determines whether this opcode exists in the selected ISA.
+    # A local vocabulary only covers reviewed native Go spellings. It must not
+    # veto legitimate GNU forms before the verified WORD path can assemble them.
+    if not tokens or not re.fullmatch(r"[a-z][a-z0-9]*", tokens[0]):
+        raise Plan9Error("Expected an instruction mnemonic: " + instruction, "needs_model_plan9_analysis")
     if re.search(r"\b(?:sp|wsp|x(?:18|27|28|29|30)|w(?:18|27|28|29|30))\b", instruction, re.I):
         raise Plan9Error("Stack/reserved-register handling must remain explicit Plan 9 logic: " + instruction, "needs_model_plan9_analysis")
     if tokens[0] not in INHERENT_SVE and not re.search(r"\b[ZP]\d+(?:\b|\.)", instruction, re.I):
@@ -795,7 +780,7 @@ def encode_assembly(source, item, args, template_hash, assembly=None):
     return "\n".join(lines) + "\n", encoding, authorization
 
 
-def final_assembly(source_text, item, args, assembly, encoding):
+def final_assembly(source_text, item, args, assembly, encoding, *, callable_name=None, slot_spans=None, protect_frame=False):
     context, command, env, cwd = assembly
     check_assembler_version(context, item, args)
     try:
@@ -804,12 +789,30 @@ def final_assembly(source_text, item, args, assembly, encoding):
             source.write_text(source_text, encoding="utf-8")
             words = {row: int(match[1], 16) for row, line in enumerate(source_text.splitlines(), 1)
                      if (match := re.match(r"\s*WORD \$0x([\da-fA-F]{8}) // SVE:", line))}
-            result = probe_assembly(command, env, cwd, source, source.with_suffix(".o"), listing=bool(words))
+            result = probe_assembly(command, env, cwd, source, source.with_suffix(".o"), listing=bool(words or slot_spans))
             if result.returncode:
                 raise Plan9Error("Final candidate did not assemble: " + probe_diagnostic(result, source), "probe_error")
             if words:
                 verify_sve_listing(result.stdout, source, words)
                 encoding["verified_word_rows"] = len(words)
+            if slot_spans:
+                emitted = {int(match[3]) for line in result.stdout.splitlines()
+                           if (match := LISTING_INSTRUCTION.match(line)) and Path(match[2]).name == source.name
+                           and match[4] not in {"TEXT", "FUNCDATA", "PCDATA", "NOP"}}
+                for name, (first, last) in slot_spans.items():
+                    if not emitted.intersection(range(first, last + 1)):
+                        raise Plan9Error(f"Object listing contains no instruction for bound slot {name}")
+            if callable_name:
+                listing = run([context["path"], "tool", "nm", str(source.with_suffix(".o"))], env=env, cwd=cwd)
+                symbols = re.findall(r"^\s*[0-9a-fA-F]+ [Tt] (\S+)$", listing, re.M)
+                if len(symbols) != 1 or symbols[0].rsplit(".", 1)[-1] != callable_name:
+                    raise Plan9Error(f"Expected one assembled TEXT for {callable_name}; object contains {symbols}")
+                if protect_frame:
+                    from plan9_frame_writes import from_source
+
+                    objdump = run([context["path"], "tool", "objdump", str(source.with_suffix(".o"))], env=env, cwd=cwd)
+                    from_source(objdump, source_text, callable_name)
+                return symbols[0]
     except Plan9Error as exc:
         if encoding is not None:
             exc.details["probe"] = encoding["probe"]

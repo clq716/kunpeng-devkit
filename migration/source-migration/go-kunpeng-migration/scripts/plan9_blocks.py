@@ -310,8 +310,25 @@ def compose(root, catalog, corpus, args):
     item = {"min_go": max(required_versions, key=backend.go_version, default=args.go_version)}
     identity = backend.digest(backend.json_bytes({"recipe": recipe, "blocks": records, "sources": sources}))
     assembly_context = backend.assembler_context(args)
+    callable_proof = None
+    if "model_callable" in recipe:
+        from plan9_callable import bind_callable
+
+        original = recipe["model_callable"]["source_symbol"]
+        texts["asm"], texts["go"], seen = bind_callable(texts["asm"], texts["go"], args.package,
+                args.function, assembly_context[0]["path"], source_symbol=original,
+                check_frame=recipe.get("model_frame_operands") == 1)
+        callable_proof = {"source_symbol": original, "returned_symbol": seen,
+                          "function": args.function, "package": args.package}
+        if recipe.get("model_frame_operands") == 1:
+            callable_proof["frame_operands"] = 1
+        if recipe.get("model_frame_writes") == 1:
+            callable_proof["frame_writes"] = 1
     texts["asm"], encoding, authorization = backend.encode_assembly(texts["asm"], item, args, identity, assembly_context)
-    backend.final_assembly(texts["asm"], item, args, assembly_context, encoding)
+    obj_symbol = backend.final_assembly(texts["asm"], item, args, assembly_context, encoding,
+                                        callable_name=args.function if callable_proof else None,
+                                        slot_spans=positions if callable_proof else None,
+                                        protect_frame=bool(callable_proof and recipe.get("model_frame_writes") == 1))
     final_lines = texts["asm"].splitlines()
     for record in records:
         first, last = positions[record["id"]]
@@ -330,6 +347,8 @@ def compose(root, catalog, corpus, args):
                                             "runtime CPU dispatch", "target performance comparison"]}}
     if resource_plan is not None:
         manifest["resource_plan"] = resource_plan
+    if callable_proof:
+        manifest["callable"] = {**callable_proof, "object_text": obj_symbol}
     name = args.function.lower()
     if name.startswith("_"):
         name = "plan9" + name

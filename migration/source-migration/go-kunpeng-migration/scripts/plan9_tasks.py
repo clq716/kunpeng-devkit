@@ -13,11 +13,12 @@ from pathlib import Path, PurePosixPath
 import re
 import tempfile
 
+from plan9_indexed_reads import indexed_read_regions
 from plan9_region_scope import (
     direct_symbol_index, function_scope, incomplete_namespaces, resolve_symbol, strongly_connected_components,
 )
 from plan9_loop_scopes import loop_candidates
-from plan9_text_scope import build_proof, private_text_proof
+from plan9_text_scope import ARCH_TAGS, build_proof, private_text_proof
 from plan9_templates import hardware_features
 from plan9_scan import load_routes, source_kind, validate_scan as validate_routed_scan
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
@@ -206,11 +207,11 @@ def call_metadata(functions, dependencies):
     return {"recursion_groups": groups, "unresolved_calls": unresolved}
 
 
-def text_exclusions(rows, functions, dependencies, context, read_source, *, freeze=False):
+def text_exclusions(rows, functions, dependencies, context, read_source, *, freeze=False, private=None):
     """Only negative evidence can remove a TEXT from the conservative migration inventory."""
     result, sources = {}, {}
     for name, item in index(rows, "unreachable TEXT", "function").items():
-        if name not in functions or item.get("kind") not in {"build_constraint", "closed_dispatch"}:
+        if name not in functions or item.get("kind") not in {"build_constraint", "closed_dispatch", "package_private"}:
             raise WorkspaceError(f"Unknown function or reachability proof for {name}")
         reason = require_text(item.get("reason"), f"unreachable TEXT proof for {name}")
         locations = entries(item.get("sources"), "reachability proof source")
@@ -232,7 +233,13 @@ def text_exclusions(rows, functions, dependencies, context, read_source, *, free
             proof.append({"file": file, "line": line, "sha256": digest})
         target = functions[name]
         cited = {row["line"] for row in proof if row["file"] == target["file"]}
-        if cited:
+        if item["kind"] == "package_private":
+            verified = (private or {}).get(name, {})
+            lines = [{k: row[k] for k in ("file", "line")} for row in proof]
+            if verified.get("sources") != lines or verified.get("reason") != reason:
+                raise WorkspaceError(f"Rebuild the full module and test closure to exclude {name}")
+            supported = cited
+        elif cited:
             source = sources[target["file"]][2]
             supported = (build_proof(source, target, context) if item["kind"] == "build_constraint"
                          else private_text_proof(source, target))
@@ -304,13 +311,90 @@ def host_contracts(items, read_source, *, freeze):
     return result
 
 
-def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
+def measured_context(root, context, reference):
+    """Resolve the evidence at its origin; a caller may not downgrade or invent ISA support."""
+    from plan9_runtime import run_context
+
+    reference, record = run_context(root, reference)
+    measured = record["target"]
+    bound = dict(context)
+    for field in ("features", "unknown_features", "unsupported_features"):
+        observed = hardware_features(measured[field])
+        if field in context and hardware_features(context[field]) != observed:
+            raise WorkspaceError(f"Build context {field} conflicts with the measured target runtime")
+        bound[field] = observed
+    return reference, bound
+
+
+def check_cfg_coverage(root, cfg, functions, excluded, context, route_ref, read_source, *, original=None):
+    """Account for source declarations as well as the rows left in an optional CFG view."""
+    from plan9_corpus_inputs import remove_comments
+    from plan9_resources import TEXT
+    from plan9_workspace import matches_cfg_source
+
+    required = set(functions) - set(excluded)
+    graphs = {row["id"]: row for row in (cfg or {}).get("functions", [])}
+    missing = {key for key in required if key not in graphs or not any(
+        block["id"] == graphs[key].get("entry") and block.get("instructions") for block in graphs[key].get("blocks", []))}
+    # The official extractor writes this file before semantic analysis. A
+    # derived view may remove proven unreachable TEXTs but must retain exact
+    # extracted bodies for every other selected local function.
+    routes = load_routes(root, route_ref)[0] if route_ref else None
+    original_path = within(root, "asm_graph/cfg.json")
+    if original is None:
+        original = read_json(original_path) if original_path.is_file() else cfg
+    full = original or {}
+    if full:
+        for row in full.get("functions", []):
+            name = row["file"]
+            if PurePosixPath(name).is_absolute() or (routes is not None and source_kind(name, routes) != "plan9"):
+                continue
+            if row["id"] not in excluded and (row["id"] not in required or graphs.get(row["id"]) != row):
+                missing.add(row["id"])
+    local_digests = {name: value for name, value in full.get("source_sha256", {}).items()
+                     if not PurePosixPath(name).is_absolute()}
+    files = set(local_digests) | {f["file"] for f in functions.values()}
+    if routes is not None:
+        files.update(name for name, row in routes.items() if row["route"] == "plan9")
+        files = {name for name in files if source_kind(name, routes) == "plan9"}
+    covered = set(graphs) & required
+    accounted = covered | set(excluded)
+    file_arches = defaultdict(set)
+    for key in accounted:
+        file_arches[functions[key]["file"]].add(functions[key]["goarch"])
+    for name in sorted(files):
+        data = read_source(name)
+        if name in local_digests and not matches_cfg_source(data, local_digests[name]):
+            raise WorkspaceError(f"Restore the extractor output for the pinned source file: {name}")
+        source = data.decode("utf-8")
+        suffix = PurePosixPath(name).stem.removesuffix("_test").split("_")[-1]
+        arches = ({suffix} & set(context["goarches"]) if suffix in ARCH_TAGS else
+                  file_arches[name] or set(context["goarches"]))
+        # Join continued preprocessor directives first: an unexpanded TEXT in
+        # a macro definition is not a physical function declaration.
+        declarations = re.sub(r"\\\r?\n", " ", remove_comments(source))
+        names = {match[1] + "(SB)" for match in TEXT.finditer(declarations)}
+        for arch in arches:
+            if build_proof(source, {"file": name, "goarch": arch}, context):
+                continue
+            for symbol in names:
+                identity = f"{arch}:{name}:{symbol}"
+                if identity not in accounted:
+                    missing.add(identity)
+    if missing:
+        raise WorkspaceError("Restore the extracted CFG for every reachable ordinary Plan 9 TEXT. "
+                             "Use the original CFG and verified unreachable_texts; manual names or filtered views "
+                             "cannot replace executable blocks. Missing or changed: " + ", ".join(sorted(missing)))
+
+
+def create_handoff(work_dir, project_root, cfg_path, hints_path, output, *, require_runtime=False):
     root = Path(work_dir).resolve(strict=True)
     project = Path(project_root).resolve(strict=True)
     if project.is_relative_to(root) or root.is_relative_to(project):
         raise WorkspaceError("Stage 2 requires disjoint work and original project directories")
     hints = read_json(within(root, hints_path))
     context = build_context(hints.get("build_context"))
+    runtime = hints.get("runtime_context")
     cfg_ref, cfg_status, cfg_diagnostics = None, "unavailable", []
     scopes = {}
     if cfg_path:
@@ -331,6 +415,8 @@ def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
         require_text(item.get("evidence"), "manual function source evidence")
         functions.append({**source_record(project, item, digests), "evidence": item["evidence"]})
     known = index(functions, "handoff function")
+    if runtime is not None or functions and (require_runtime or (root / "reports/plan9-runtime.json").exists()):
+        runtime, context = measured_context(root, context, runtime)
     discoveries = defaultdict(list)
     for item in entries(hints.get("sve_regions", []), "detected SVE region"):
         name = require_text(item.get("function_id"), "SVE source function")
@@ -347,8 +433,31 @@ def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
         if name not in scopes:
             raise WorkspaceError(f"Bind the nominated loop to a source CFG function: {name}")
         nominations[name].append(row)
+    proposed = entries(hints.get("unreachable_texts", []), "unreachable TEXT")
+    exclusions = [row for row in proposed if row.get("kind") != "package_private"]
+    excluded_text = {row["function"] for row in exclusions}
+    private, private_error = {}, None
+    private_receipt = hints.get("package_private_proof")
+    if private_receipt:
+        from plan9_private_text import consume as consume_private
+        available = [f for f in functions if f["id"] not in excluded_text and not nominations.get(f["id"])]
+        try:
+            private = consume_private(root, project, available, context, private_receipt)
+        except (KeyError, TypeError, OSError, ValueError) as error:
+            private_error = str(error)
+        exclusions.extend(private.values())
+        excluded_text.update(private)
+    unverified = {row["function"] for row in proposed if row.get("kind") == "package_private"} - private.keys()
+    if unverified and not private_error:
+        private_error = "Retain private TEXTs without matching archived scope evidence: " + ", ".join(sorted(unverified))
     for name, scope in scopes.items():
+        if name in private:
+            continue  # Its source-only counterfactual was independently verified before nomination.
         source = known[name]
+        if name not in excluded_text:
+            directions = indexed_read_regions(scope, source.get("sve_regions", []))
+            if directions:
+                source["sve_regions"] = directions
         if nominations[name]:
             source["loop_contracts"] = host_contracts(
                 nominations[name], lambda file: within(project, file).read_bytes(), freeze=True)
@@ -375,14 +484,45 @@ def create_handoff(work_dir, project_root, cfg_path, hints_path, output):
         if not members or set(members) - known.keys():
             raise WorkspaceError(f"Unknown or empty suggested group: {item['id']}")
         require_text(item.get("reason"), "reason for suggested grouping")
-    result = {"schema_version": 1, "loop_candidate_version": 1, "cfg": cfg_ref, "cfg_status": cfg_status,
+    result = {"schema_version": 1, "loop_candidate_version": 1, "indexed_read_version": 1, "cfg": cfg_ref, "cfg_status": cfg_status,
               "cfg_diagnostics": cfg_diagnostics,
               "cfg_gap": hints.get("cfg_gap"), "build_context": context, "functions": functions,
               "groups": list(groups.values()), "dependencies": dependencies,
               **call_metadata(known, dependency_index)}
-    unreachable = text_exclusions(hints.get("unreachable_texts", []), known, dependencies, context,
-                                  lambda file: within(project, file).read_bytes(), freeze=True)
+    if private:
+        result["package_private_proof"] = private_receipt
+    if private_error:
+        result["package_private_review"] = {"status": "retained", "reason": private_error}
+    unreachable = text_exclusions(exclusions, known, dependencies, context,
+                                  lambda file: within(project, file).read_bytes(), freeze=True, private=private)
     result["unreachable_texts"] = list(unreachable.values())
+    if runtime is not None:
+        if cfg_path and cfg_status == "complete":
+            # A curated view and its complete extractor inventory must survive
+            # as a pair. Rerunning extraction later must not change an old plan.
+            original_path = within(root, "asm_graph/cfg.json")
+            original = cfg
+            if original_path.is_file() and original_path != within(root, cfg_path):
+                raw = original_path.read_bytes()
+                original = json.loads(raw)
+                digest = hashlib.sha256(raw).hexdigest()
+                if digest != cfg_ref["sha256"]:
+                    snapshot = within(root, f"asm_graph/cfg-extractions/{digest}.json")
+                    snapshot.parent.mkdir(parents=True, exist_ok=True)
+                    if not snapshot.is_file():
+                        with tempfile.NamedTemporaryFile(dir=snapshot.parent, delete=False) as tmp:
+                            tmp.write(raw)
+                        os.replace(tmp.name, snapshot)
+                    if sha256_file(snapshot) != digest:
+                        raise WorkspaceError("The archived complete CFG digest changed")
+                    result["cfg_extraction"] = {"path": snapshot.relative_to(root).as_posix(), "sha256": digest}
+            check_cfg_coverage(root, cfg, known, unreachable, context, source_routes,
+                               lambda file: within(project, file).read_bytes(), original=original)
+            result["cfg_coverage_version"] = 1
+        from plan9_init_edges import analyze
+        effects, _ = analyze(project, functions, context)
+        result["initialization_evidence"] = {"version": 1, "functions": effects}
+        result["runtime_context"] = runtime
     if source_routes is not None:
         result["source_routes"] = source_routes
     path = within(root, output)
@@ -437,6 +577,9 @@ def performance_target_features(scope, context):
 
 def planned_features(workspace, plan):
     """Resolve the target ISA even for archived plans that omitted the Stage 2 field."""
+    if "runtime_context" in plan:
+        _, bound = measured_context(workspace.root, plan["build_context"], plan["runtime_context"])
+        return bound["features"]
     selected = plan["build_context"].get("features")
     if plan.get("sve_execution_version") and selected is not None:
         return hardware_features(selected)
@@ -479,13 +622,14 @@ def task_batches(prerequisites, serial):
     return batches
 
 
-def business_entry_reviews(workspace, tasks, functions, scope, managed, base):
+def business_entry_reviews(workspace, tasks, functions, scope, managed, base, *, trial_context=None, new_trials=False):
     """Bind each planned Go entry to the source functions that can serve it."""
     targets, missing, checked_sources = {}, [], set()
     names = {row[key] for row in (scope or {}).get("workloads", []) for key in ("entry", "default_entry") if key in row}
     for task in tasks.values():
         members = set(task["functions"])
         covered = set()
+        trial_names = {trial.get("entry") for trial in task.get("entry_trials", [])}
         for row in entries(task.get("business_entries", []), "business entry"):
             if set(row) - {"source_file"} != {"entry", "file", "symbol", "functions"}:
                 raise WorkspaceError("Identify each business entry by entry, production Go file, symbol and functions")
@@ -493,28 +637,29 @@ def business_entry_reviews(workspace, tasks, functions, scope, managed, base):
             file = relative_file(row["file"])
             symbol = require_text(row["symbol"], "business Go symbol")
             linked = set(strings(row["functions"], "source function served by the business entry"))
+            alias_source = relative_file(row["source_file"]) if "source_file" in row else None
+            public_method = ".".join(name.split(".")[-2:])
+            alias_binding = (alias_source and "." in symbol and "." in public_method
+                             and public_method.split(".")[-1] == symbol.split(".")[-1]
+                             and (PurePosixPath(alias_source).parent != PurePosixPath(file).parent or public_method != symbol))
             if (not file.endswith(".go") or file.endswith("_test.go") or not linked or linked - members
                     or not all(part.isidentifier() for part in symbol.split("."))
-                    or name != symbol and not name.endswith("." + symbol)):
+                    or name != symbol and not name.endswith("." + symbol) and not alias_binding):
                 raise WorkspaceError(f"Bind {name} to its production Go symbol and functions owned by {task['id']}")
             if targets.setdefault(name, (file, symbol)) != (file, symbol):
                 raise WorkspaceError(f"Use a unique package-qualified identity for business entry {name}")
-            if "source_file" in row or names and name not in names:
-                # The performance scope may sample only part of the public API.
-                # An additional public entry must already exist on the baseline.
-                from plan9_resources import go_declaration
-                original = relative_file(row.get("source_file", file))
+            explicit_public = alias_source is not None or names and name not in names
+            if explicit_public or new_trials and name in trial_names:
+                from plan9_entry_location import verify_location
+                original = alias_source or file
                 if (not original.endswith(".go") or original.endswith("_test.go")
-                        or PurePosixPath(original).parent != PurePosixPath(file).parent
-                        or not symbol.split(".")[-1][0].isupper()):
+                        or PurePosixPath(original).parent != PurePosixPath(file).parent and not alias_binding
+                        or explicit_public and not symbol.split(".")[-1][0].isupper()):
                     raise WorkspaceError(f"Identify {name} through a frozen workload or its original public Go declaration")
-                if (original, symbol) not in checked_sources:
-                    code = workspace.git_bytes("cat-file", "blob", f"{base}:{original}").decode()
-                    try:
-                        go_declaration(code, symbol)
-                    except WorkspaceError:
-                        go_declaration(code, symbol, external=True)
-                    checked_sources.add((original, symbol))
+                identity = (original, file, public_method, symbol)
+                if identity not in checked_sources:
+                    verify_location(workspace, base, row, original, public_method if alias_binding else None, trial_context)
+                    checked_sources.add(identity)
             covered.update(linked)
         if "business_entries" in task and (covered != members or
                 len({row["entry"] for row in task["business_entries"]}) != len(task["business_entries"])):
@@ -575,6 +720,16 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
         if handoff.get("source_routes") not in route_chain:
             raise WorkspaceError("DevKit routes must reuse or extend the Stage 2 source routes")
     context = build_context(spec.get("build_context"), locked=True)
+    runtime = handoff.get("runtime_context")
+    if "runtime_context" in spec and spec["runtime_context"] != runtime:
+        raise WorkspaceError("Stage 4 must use the runtime context captured by Stage 2")
+    if runtime is not None:
+        runtime, context = measured_context(workspace.root, context, runtime)
+        measured_context(workspace.root, handoff["build_context"], runtime)
+        if spec.get("parent_plan"):
+            parent_runtime = read_json(check_artifact(workspace, spec["parent_plan"])).get("runtime_context")
+            if parent_runtime is not None and parent_runtime != runtime:
+                raise WorkspaceError("Start a new run after changing the target machine or selected model")
     performance_scope = None
     if "performance_scope" in spec:
         from plan9_performance_gate import validate_performance_scope
@@ -622,6 +777,10 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     if "text_scope_policy" in spec and (schema != 2 or not automatic_scope):
         raise WorkspaceError("Use the all_reachable TEXT scope for routed task plans")
     if automatic_scope:
+        private = {}
+        if any(row.get("kind") == "package_private" for row in handoff.get("unreachable_texts", [])):
+            from plan9_private_text import verified as verified_private
+            private = verified_private(workspace, base, functions, context, handoff)
         if handoff.get("cfg"):
             cfg = read_json(check_artifact(workspace, handoff["cfg"]))
             diagnostics = defaultdict(list)
@@ -629,6 +788,7 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
                 diagnostics[row.get("file")].append(row)
             verify_loops = spec.get("loop_candidate_version") and (
                 not allow_legacy or handoff.get("loop_candidate_version") != 1)
+            exclude_indexed = {row["function"] for row in handoff.get("unreachable_texts", [])}
             for source in cfg["functions"]:
                 if PurePosixPath(source["file"]).is_absolute():
                     continue  # External packages follow their dependency route.
@@ -636,8 +796,14 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
                 if not item or (item["file"], item["symbol"], item["goarch"]) != (
                         source["file"], source["name"], source["goarch"]):
                     raise WorkspaceError(f"Restore the Stage 2 CFG TEXT to the handoff: {source['id']}")
-                if verify_loops:
+                verify_indexed = (source["id"] not in exclude_indexed and (
+                    handoff.get("indexed_read_version") or (not allow_legacy and handoff.get("runtime_context"))))
+                review_loop = verify_loops and source["id"] not in private
+                if verify_indexed or review_loop:
                     scope = function_scope(source, diagnostics[source["file"]])
+                if verify_indexed and indexed_read_regions(scope, item.get("sve_regions", [])) != item.get("sve_regions", []):
+                    raise WorkspaceError("Regenerate Stage 2 handoff: missing reachable vector-indexed read in " + source["id"])
+                if review_loop:
                     computed = loop_candidates(cfg, scope, item.get("sve_regions", []), item.get("loop_contracts", []))
                     if handoff.get("loop_candidate_version") == 1 and item.get("loop_candidates", []) != computed:
                         raise WorkspaceError(f"Restore the complete Stage 2 loop inventory for {source['id']}")
@@ -650,13 +816,19 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
                              or set(context.get("features", [])) != set(static_context.get("features", []))):
             raise WorkspaceError("Refresh TEXT reachability evidence for the current build configuration")
         proven = text_exclusions(reachability, functions, handoff.get("dependencies", []), context,
-                                 lambda file: workspace.git_bytes("cat-file", "blob", f"{base}:{file}"))
+                                 lambda file: workspace.git_bytes("cat-file", "blob", f"{base}:{file}"), private=private)
         for member, row in exclusions.items():
             if functions.get(member, {}).get("sve_regions"):
                 raise WorkspaceError(f"Keep the function with detected SVE regions scheduled: {member}")
             if row != proven.get(member):
                 raise WorkspaceError(f"Schedule all reachable TEXTs; no matching Stage 2 exclusion evidence for {member}")
         exclusions = proven
+    if runtime and (not allow_legacy or handoff.get("cfg_coverage_version") == 1):
+        graph = read_json(check_artifact(workspace, handoff["cfg"])) if handoff.get("cfg") else None
+        extraction = handoff.get("cfg_extraction") or (handoff.get("cfg") if handoff.get("cfg_coverage_version") else None)
+        original = read_json(check_artifact(workspace, extraction)) if extraction else None
+        check_cfg_coverage(workspace.root, graph, functions, exclusions, context, handoff.get("source_routes"),
+                           lambda name: workspace.git_bytes("cat-file", "blob", f"{base}:{name}"), original=original)
     owners, writes, prerequisites, serial = {}, {}, {}, set()
     for key, task in tasks.items():
         if not TASK_ID.fullmatch(key):
@@ -747,9 +919,26 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
                 prerequisites[producer].add(consumer)
 
     entry_reviews = business_entry_reviews(workspace, tasks, functions, performance_scope,
-                                          spec.get("business_entry_version"), base)
+                                          spec.get("business_entry_version"), base,
+                                          trial_context=context if runtime is not None else None,
+                                          new_trials=runtime is not None and not allow_legacy)
+    lifecycle = handoff.get("initialization_evidence")
+    if runtime is not None and (lifecycle is not None or not allow_legacy):
+        from plan9_init_edges import verify_frozen
+        if lifecycle is not None and (not isinstance(lifecycle, dict) or lifecycle.get("version") != 1
+                                      or not isinstance(lifecycle.get("functions"), dict)):
+            raise WorkspaceError("Expected source initialization evidence version 1")
+        entry_reviews.extend(verify_frozen(workspace, base, functions, context, tasks,
+                                           (lifecycle or {}).get("functions", {}), require_match=lifecycle is not None))
+    if runtime is not None:
+        from plan9_auto_plan import entry_trials
+
+        for task in tasks.values():
+            entry_trials(workspace, task)
     batches = task_batches(prerequisites, serial)
     inputs = {key: spec[key] for key in ("schema_version", "base_commit", "handoff", "scan", "build_context", "tasks")}
+    if runtime is not None:
+        inputs["runtime_context"] = runtime
     inputs.update({key: spec[key] for key in ("revision", "parent_plan", "full_assembly",
                                              "regional_review_version", "sve_execution_version", "first_entry_version",
                                              "loop_candidate_version", "business_entry_version",
@@ -844,8 +1033,10 @@ def check_sve_revision(previous, current, workspace=None):
     # All new activations account for Stage 2, even when a legacy plan excluded its source.
     # Historic lineage checks still accept the policy in force when that revision was written.
     previous_scope = {source["id"] for source in previous["functions"]} if workspace else before
-    if discoveries(previous, previous_scope) - discoveries(current, after):
-        raise WorkspaceError("Retain detected SVE regions across task plan revisions")
+    missing = discoveries(previous, previous_scope) - discoveries(current, after)
+    if missing:
+        names = ", ".join(sorted({item[0] for item in missing}))
+        raise WorkspaceError(f"Retain detected SVE regions across task plan revisions. Keep the function scheduled: {names}")
     if previous.get("loop_candidate_version"):
         def loop_inventory(plan, selected):
             return {(source["id"], parent["region_id"], region["region_id"], line)
@@ -976,12 +1167,16 @@ def _seal_active_plan(workspace, spec, output=None, *, require_performance=False
     return reference, value
 
 
-def activate_plan(workspace, spec, output=None, *, require_performance=False, execution=None):
-    from plan9_sve_execution import start
+def activate_plan(workspace, spec, output=None, *, require_performance=False, execution=None, background=False):
+    from plan9_generation_inventory import start
 
     reference, value = _seal_active_plan(workspace, spec, output, require_performance=require_performance)
     # Inspections persist new discoveries under the same lock. Start only after activation is durable.
-    result = start(workspace, reference, value)
+    if background and value.get("runtime_context"):
+        from plan9_generation_queue import background as start_queue
+        result = start_queue(workspace, reference, value)
+    else:
+        result = start(workspace, reference, value)
     if execution is not None:
         execution.update(result)
     return reference, value
@@ -1015,7 +1210,7 @@ def task_contract(workspace, plan, task_id):
             "dependencies": links,
         }
         contracts[key].update({field: tasks[key][field] for field in (
-            "word_scope", "word_scopes", "business_entries", "function_semantics") if field in tasks[key]})
+            "word_scope", "word_scopes", "business_entries", "function_semantics", "entry_trials") if field in tasks[key]})
         if plan.get("loop_candidate_version"):
             loops = {name: functions[name]["loop_candidates"] for name in members if functions[name].get("loop_candidates")}
             if loops:
@@ -1056,6 +1251,7 @@ def main():
     check = commands.add_parser("check", help="Resume SVE jobs and verify real-entry integration before leaving Stage 4")
     for command in (plan, check):
         command.add_argument("--repo", required=True, type=Path)
+        command.add_argument("--foreground-generation", action="store_true", help="Run generation sequentially and wait")
     plan.add_argument("--spec", required=True, type=Path)
     plan.add_argument("--output", type=Path)
     options = check.add_mutually_exclusive_group()
@@ -1065,34 +1261,53 @@ def main():
     try:
         exit_code = 0
         if args.command == "handoff":
-            result = create_handoff(args.work_dir, args.project_root, args.cfg, args.hints, args.output)
+            result = create_handoff(args.work_dir, args.project_root, args.cfg, args.hints,
+                                    args.output, require_runtime=True)
         else:
             workspace = Workspace(args.work_dir, args.repo)
             execution = {}
             if args.command == "plan":
-                reference, value = activate_plan(workspace, read_json(workspace.path(args.spec)), args.output,
-                                                 require_performance=True, execution=execution)
+                spec = read_json(workspace.path(args.spec))
+                handoff = read_json(check_artifact(workspace, spec["handoff"]))
+                if handoff.get("functions") and not handoff.get("runtime_context"):
+                    raise WorkspaceError("Capture the target runtime and regenerate the Stage 2 handoff before planning")
+                reference, value = activate_plan(workspace, spec, args.output,
+                                                 require_performance=True, execution=execution,
+                                                 background=not args.foreground_generation)
             elif args.plan:
                 value = validate_plan(workspace, args.plan)
                 reference = ref(workspace, args.plan)
                 plan_lineage(workspace, reference, value)
             else:
                 reference, value = active_plan(workspace, required=True)
-                from plan9_sve_execution import start
+                from plan9_generation_inventory import start
                 check_current_text_scope(value)
                 require_sve_execution_plan(value)
-                execution = start(workspace, reference, value, retry=args.retry_failed)
+                if value.get("runtime_context") and not args.foreground_generation:
+                    from plan9_generation_queue import background
+                    execution = background(workspace, reference, value, retry=args.retry_failed)
+                else:
+                    execution = start(workspace, reference, value, retry=args.retry_failed)
             result = {"status": "planned" if args.command == "plan" else "plan_valid",
                       "plan": reference, "batches": value["batches"]}
-            if execution:
+            if execution.get("queue") and (args.command == "plan" or not execution["jobs"]):
+                result.update(status="pending", sve_execution=execution,
+                              stage4_integration={"status": "pending", "next_action": "check_generation_queue"})
+                exit_code = int(args.command == "check")
+            elif execution:
                 from plan9_regional import stage4_integration
                 stage_four = stage4_integration(workspace, reference, value, execution,
                                                  run_comparisons=args.command == "check",
                                                  retry=getattr(args, "retry_failed", False))
+                if execution.get("queue"):
+                    stage_four["status"] = "pending"
                 result["sve_execution"] = execution
                 result["stage4_integration"] = stage_four
                 if args.command == "check":
                     result["status"] = stage_four["status"]
+                elif value.get("runtime_context") and execution["status"] == "awaiting_plan_or_review":
+                    result["status"] = "awaiting_plan_or_review"
+                    exit_code = 1
                 elif execution["status"] == "generation_failed" and stage_four["status"] == "pending":
                     result["status"] = "generation_failed"
                 if stage_four["status"] == "pending" and (

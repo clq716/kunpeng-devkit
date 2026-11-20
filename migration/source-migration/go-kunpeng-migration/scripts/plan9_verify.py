@@ -1555,6 +1555,8 @@ def main():
             print(json.dumps({"status": "pass", "verification": ws.relative(args.verification),
                               "archived_checks": len(archived["checks"])}))
             return 0
+        from plan9_stage4 import require_current_protocol
+        require_current_protocol(ws)
         result = verify(ws, args.proposal, args.spec, args.output, args.resume)
         print(json.dumps({"status": result["status"], "verification": ws.relative(args.output),
                           "evidence_dir": result["evidence_dir"]}, ensure_ascii=False))

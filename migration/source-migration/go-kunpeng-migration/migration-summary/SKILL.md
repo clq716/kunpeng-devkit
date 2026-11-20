@@ -31,7 +31,7 @@ metadata:
 
 ## 1. 收集各阶段执行时长
 
-读取 `$WORK_DIR/reports/timeline.log`（由主编排在各阶段边界记录），计算各阶段时长。
+读取时间线计算阶段时长；普通 Plan 9 阶段 4 的完成状态和结束时间使用 `plan9_stage4.py status --work-dir "$WORK_DIR" --repo "$PROJECT_ROOT"` 返回的有效签收记录。没有凭证时展示未完成项，即使时间线已存在 END 或工作区有补丁。
 
 timeline.log 格式（每行一条）：
 ```

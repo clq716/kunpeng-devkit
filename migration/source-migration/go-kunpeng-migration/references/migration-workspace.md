@@ -22,7 +22,7 @@ BASELINE_ROOT="$SOURCE_RUN_DIR/baseline"
 PROJECT_ROOT="$SOURCE_RUN_DIR/candidate"
 mkdir -- "$BASELINE_ROOT" "$PROJECT_ROOT" || exit 1
 rsync -a --exclude='.git' -- "${ORIGINAL_PROJECT_ROOT:?}/" "$BASELINE_ROOT/" || exit 1
-rsync -a -- "$BASELINE_ROOT/" "$PROJECT_ROOT/" || exit 1
+rsync -a -- "${BASELINE_ROOT:?}/" "${PROJECT_ROOT:?}/" || exit 1
 ```
 
 为候选副本建立独立 Git 仓库，将本次纳入迁移的输入建立为初始提交，记录其完整 ID 为 `MIGRATION_BASE_REV`。这个提交代表快照内容，包括本次使用的现有未提交修改。后续 patch 以它为差异起点。若项目需要原 Git 历史、标签或子模块元数据，可在工作目录内独立克隆并还原实际输入，再建立差异基线。创建和调用候选仓库时使用其本地 Git 上下文，清除指向原仓库的 `GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 等环境覆盖。候选和补丁校验副本遵循同一套项目文件属性和换行规则，核对差异中没有无关的换行转换。
@@ -30,6 +30,8 @@ rsync -a -- "$BASELINE_ROOT/" "$PROJECT_ROOT/" || exit 1
 在运行会写文件的命令前解析实际工作目录和所有写入路径，确认它们位于本轮 `WORK_DIR` 内且不落在 `BASELINE_ROOT`。重点核对符号链接、`go.work use`、`replace`、继承的 `GOWORK` 与 `GOFLAGS=-modfile`、子模块、Git 目录/索引、构建脚本绝对路径、容器挂载和输出位置。Git 写操作前确认仓库顶层就是预期副本，仓库元数据和索引也在独立工作目录。路径核对或进入副本目录失败时，停止该命令。
 
 共享依赖、用户提供的外部依赖路径和缓存只读取源。需要写入的依赖复制到工作目录，构建缓存和重定向产物也留在其中。仅供验证的本地依赖映射和临时路径在验证副本或独立构建参数中设置，避免进入最终 patch。通过 SSH 执行时，在目标机单独建立或复用本轮独立工作目录和副本，并在该机重新核对实际路径。写目标无法隔离时记录受影响步骤，继续其余可执行工作。
+
+阶段 4 的普通 Plan 9 原版测量从已验证的 Git 快照创建独立副本。每次新 shell 先读取本次已登记的路径；调用 `python3 -B "$SKILL_DIR/scripts/plan9_baseline.py" --work-dir "${WORK_DIR:?}" --repo "${PROJECT_ROOT:?}" checkout --base "${MIGRATION_BASE_REV:?}" --output build/baseline-measure`。命令只接受工作副本中的完整提交 ID 与尚不存在的工作目录内目的路径。
 
 将原项目、原版快照、新版副本路径、快照标识及 `MIGRATION_BASE_REV` 写入 `$WORK_DIR/reports/source_changes.txt`，交给后续阶段与委托任务。阶段 5 的原版构建和 benchmark 使用从 `BASELINE_ROOT` 派生的测量副本。新版运行使用候选副本，需要注入临时用例或调整验证配置时再派生新版验证副本。记录实际被测版本及影响测量的差异。没有原版 arm64 基线时按性能参考只测新版。
 

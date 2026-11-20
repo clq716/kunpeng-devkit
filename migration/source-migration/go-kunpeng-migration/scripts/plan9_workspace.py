@@ -65,7 +65,17 @@ def verify_ref(workspace, reference):
     if raw.is_absolute() or ".." in raw.parts:
         raise WorkspaceError("Expected a work-directory relative artifact path")
     path = workspace.path(raw)
-    if sha256_file(path) != reference["sha256"]:
+    expected = reference["sha256"]
+    if raw.parent == Path("asm_graph/semantics") and re.fullmatch(r"[0-9a-f]{64}\.facts\.json", raw.name):
+        # Older inspections named facts by the function or by a partial context.
+        # Two legitimate source checkouts could therefore publish different bytes to the same name.
+        if re.fullmatch(r"[0-9a-f]{64}", expected):
+            snapshot = workspace.path(raw.parent / "facts" / (expected + ".facts.json"))
+            if snapshot.is_file():
+                if sha256_file(snapshot) != expected:
+                    raise WorkspaceError("Block facts snapshot digest mismatch: " + str(snapshot))
+                return snapshot
+    if sha256_file(path) != expected:
         raise WorkspaceError("Artifact digest mismatch: " + str(raw))
     return path
 

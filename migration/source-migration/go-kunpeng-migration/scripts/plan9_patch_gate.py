@@ -21,7 +21,7 @@ from plan9_workspace import Workspace, WorkspaceError, read_json, ref, verify_re
 BUILD_KINDS = {"amd64_build", "arm64_build"}
 CANDIDATE_KINDS = {"differential", "dispatch", "coverage", "performance"}
 CHECK_KINDS = BUILD_KINDS | CANDIDATE_KINDS | {"fallback", "asmdecl", "specialty"}
-DISPOSITIONS = {"not_generated", "generation_failed", "tested_not_selected", "unverified", "withdrawn"}
+DISPOSITIONS = {"not_generated", "generation_failed", "integration_failed", "tested_not_selected", "unverified", "withdrawn"}
 
 
 def candidate_key(entry):
@@ -140,6 +140,9 @@ def candidate_patch(workspace, replay_ref, base_commit):
         raise WorkspaceError(f"Revision {key[1]} of {key[0]} has no archived differential tests")
     for item in replay["validation_inputs"]:
         verify_ref(workspace, item["archived"])
+    if replay.get("resources"):
+        from plan9_entry_use import bind_use
+        replay["resources"] = bind_use(workspace, replay["resources"], replay["result_tree"], tests, replay.get("toolchain"))
     return key, replay
 
 
@@ -152,11 +155,15 @@ def excluded_revision(workspace, item, key, base_commit, current):
     state = prior["status"] if prior else "not_generated"
     if status not in DISPOSITIONS:
         raise WorkspaceError(f"Record an explicit exclusion status for revision {key}")
-    expected = status if status in {"not_generated", "generation_failed"} else "recorded"
+    expected = status if status in {"not_generated", "generation_failed", "integration_failed"} else "recorded"
     if state != expected:
         raise WorkspaceError(f"Exclusion status does not match the archive for revision {key}")
-    if status == "generation_failed":
+    if status in {"generation_failed","integration_failed"}:
         verify_ref(workspace, prior["failure_log"])
+    if status == "integration_failed":
+        from plan9_failed_entry import checked_failure
+        evidence = prior["resources"]
+        checked_failure(workspace, {**evidence,"resource_plan":evidence["plan"]})
     if status == "tested_not_selected" and "evidence" not in item:
         raise WorkspaceError(f"Tested revision {key} needs its validation evidence")
     if status != "withdrawn":
@@ -319,6 +326,9 @@ def selection_proposal(workspace, selection_ref, checkout, *, require_resources=
     }
     if stage_four is not None:
         proposal["sve_handoff"] = stage_four
+    if task_plan and task_plan.get("runtime_context"):
+        from plan9_stage4 import require_completion
+        proposal["stage4_completion"] = require_completion(workspace, task_plan_ref, task_plan)
     if resource_report is not None:
         from plan9_regional import check_delivery_context, integration_for
 
@@ -650,6 +660,9 @@ def main(argv=None):
     args.require_resources = True
     try:
         workspace = Workspace(args.work_dir, args.repo)
+        if args.command in {"prepare", "publish"}:
+            from plan9_stage4 import require_current_protocol
+            require_current_protocol(workspace)
         from plan9_first_entry import run_fallback
         result = {"prepare": prepare, "publish": publish, "report": report,
                   "fallback-entry": run_fallback}[args.command](workspace, args)

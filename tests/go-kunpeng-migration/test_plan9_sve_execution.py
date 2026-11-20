@@ -14,11 +14,31 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from generation_trials import SCRIPTS, trial
+from plan9_auto_plan import freeze_automatic
+from plan9_regional import opportunities
+from plan9_sve_execution import root_directory
 
 from plan9_sve_execution import after_inspect, command, read_attempt, start, validate_attempts, word_scope
+from plan9_templates import Plan9Error, check_sve_instruction, discover_encoder, encode_sve
 from plan9_tasks import PLAN_PATH
 from plan9_workspace import WorkspaceError, read_json, ref, verify_ref, write_json
+
+
+class EncoderBoundary(unittest.TestCase):
+    def test_rejects_directives_compound_lines_and_reserved_registers(self):
+        for marker in ('.inst 0x05723929', 'ptrue p0.b; ret', 'ld1b {z0.b}, p0/z, [sp]', 'ret'):
+            with self.subTest(marker=marker), self.assertRaises(Plan9Error):
+                check_sve_instruction(marker)
+
+    @unittest.skipUnless(shutil.which('clang') or shutil.which('llvm-mc'), 'AArch64 assembler required')
+    def test_only_sve1_instructions_encode_for_sve1(self):
+        encoder = discover_encoder()
+        words, _ = encode_sve(['uunpklo z9.h, z9.b'], 'test', encoder)
+        self.assertEqual(words, [0x05723929])
+        for marker in ('madeup z0.b, z1.b', 'eor3 z0.d, z0.d, z1.d, z2.d'):
+            with self.subTest(marker=marker), self.assertRaises(Plan9Error):
+                encode_sve([marker], 'test', encoder)
 
 
 class GenerationCommand(unittest.TestCase):
@@ -98,12 +118,27 @@ class SVEExecution(unittest.TestCase):
         self.case.setUp()
         self.addCleanup(self.case.doCleanups)
         self.ws = self.case.ws
+        body = "package copyblock\nfunc Copy(dst, src *byte) { *dst = *src }\n"
+        for repo in (self.case.original, self.case.repo):
+            (repo / "entry.go").write_text(body)
+        self.ws.git("add", ".")
+        self.ws.git("-c", "user.name=Test", "-c", "user.email=t@example.invalid", "commit", "-qm", "public entry")
+        self.case.base = self.ws.git("rev-parse", "HEAD")
         self.plan = self.case.activate(self.case.handoff(self.case.declaration))
         self.active = ref(self.ws, PLAN_PATH)
         self.model = self.case.root / "offline-opencode"
         self.env_patch = patch.dict(os.environ, {"PLAN9_SVE_OPENCODE": str(self.model)})
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
+
+    def seal(self, pending=None, *, region_id="copy-out"):
+        if pending is None:
+            pending = start(self.ws, self.active, self.plan)
+        reference = next(row["inspection"] for row in pending["reviews"] if row["region_id"] == region_id)
+        source, = read_json(verify_ref(self.ws, reference))["functions"]
+        region = next(row for row in opportunities(source) if row["region_id"] == region_id)
+        pilot = trial(self.ws, source["id"], package="copyblock", entry_file="entry.go", entry="Copy", target="copy_arm64.s")
+        freeze_automatic(self.ws, root_directory(self.ws, self.active), reference, source, region, pilot)
 
     def install_model(self, *, new_forms=False):
         body = {
@@ -117,7 +152,8 @@ class SVEExecution(unittest.TestCase):
             # Valid SVE forms for which the catalog has no native lowering.
             body["asm"] = ('#include "textflag.h"\nTEXT ·{{FUNCTION}}(SB), NOSPLIT, $0-8\n'
                            '    MOVD dst+0(FP), R0\n    // SVE: ptrue p0.b, vl1\n'
-                           '    // SVE: dup z0.b, #0\n    // SVE: st1b {z0.b}, p0, [x0]\n    RET\n')
+                           '    // SVE: dup z0.b, #0\n    // SVE: uunpklo z9.h, z9.b\n'
+                           '    // SVE: st1b {z0.b}, p0, [x0]\n    RET\n')
             body["go"] = "package {{PACKAGE}}\nfunc {{FUNCTION}}(dst *byte)\n"
         event = {"type": "text", "part": {"text": json.dumps(body)}}
         self.model.write_text("#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
@@ -128,6 +164,7 @@ class SVEExecution(unittest.TestCase):
         self.model.chmod(0o755)
 
     def test_missing_model_then_resume_assembles_word_and_preserves_sources(self):
+        self.seal()
         failed, = start(self.ws, self.active, self.plan)["jobs"]
         self.assertEqual(failed["status"], "generation_failed")
         receipt = read_attempt(self.ws, failed["receipt"])
@@ -154,19 +191,36 @@ class SVEExecution(unittest.TestCase):
             validate_attempts(self.ws, self.active, self.plan)
 
     def test_changed_catalog_refreshes_current_generation_with_discoveries_intact(self):
+        if not os.environ.get("PLAN9_TEST_ISOLATED_CATALOG"):
+            with tempfile.TemporaryDirectory(prefix="plan9-catalog-change-") as scratch:
+                root = Path(scratch)
+                # Both the planner and the real generator subprocess must load the new catalog.
+                sources = SCRIPTS.parent.relative_to(SCRIPTS.parents[3])
+                shutil.copytree(SCRIPTS.parent, root / sources)
+                cases = root / "tests/go-kunpeng-migration"
+                cases.mkdir(parents=True)
+                for name in ("generation_trials.py", Path(__file__).name):
+                    shutil.copy2(Path(__file__).with_name(name), cases / name)
+                trial_run = subprocess.run([sys.executable, "-B", "-m", "unittest",
+                                            "test_plan9_sve_execution.SVEExecution." + self._testMethodName],
+                                           cwd=cases, env={**os.environ, "PLAN9_TEST_ISOLATED_CATALOG": str(root)},
+                                           capture_output=True, text=True)
+                self.assertEqual(trial_run.returncode, 0, trial_run.stderr)
+            return
+        self.assertTrue(SCRIPTS.is_relative_to(Path(os.environ["PLAN9_TEST_ISOLATED_CATALOG"])))
+        self.seal()
         self.install_model()
         before, = start(self.ws, self.active, self.plan)["jobs"]
-        from plan9_resources import catalog_identity
-        changed = {**catalog_identity(), "example-template-update": "fixture-current-digest"}
-        with patch("plan9_sve_execution.catalog_identity", return_value=changed), \
-                patch("plan9_resources.catalog_identity", return_value=changed):
-            with self.assertRaisesRegex(WorkspaceError, "Missing automatic"):
-                validate_attempts(self.ws, self.active, self.plan)
-            after, = start(self.ws, self.active, self.plan)["jobs"]
-            self.assertEqual(after["status"], "generated")
-            self.assertNotEqual(before["receipt"], after["receipt"])
-            self.assertEqual(after["region_id"], before["region_id"])
-            self.assertEqual(validate_attempts(self.ws, self.active, self.plan)["jobs"], [after])
+        index = SCRIPTS.parent / "assets/plan9-arm64/index.json"
+        index.write_bytes(index.read_bytes() + b"\n")
+        with self.assertRaisesRegex(WorkspaceError, "Missing automatic"):
+            validate_attempts(self.ws, self.active, self.plan)
+        self.seal()
+        after, = start(self.ws, self.active, self.plan)["jobs"]
+        self.assertEqual(after["status"], "generated")
+        self.assertNotEqual(before["receipt"], after["receipt"])
+        self.assertEqual(after["region_id"], before["region_id"])
+        self.assertEqual(validate_attempts(self.ws, self.active, self.plan)["jobs"], [after])
 
     def test_explicit_word_scopes_preserve_same_package_unit_boundaries(self):
         (self.case.repo / "go.mod").write_text("module example.test/demo\n")
@@ -184,6 +238,7 @@ class SVEExecution(unittest.TestCase):
         self.assertIsNone(word_scope(self.ws, explicit, inspection, observed, {}, {"allowed": False}))
 
     def test_unknown_native_forms_probe_real_dialects_before_word(self):
+        self.seal()
         self.install_model(new_forms=True)
         result = start(self.ws, self.active, self.plan)
         job, = result["jobs"]
@@ -197,10 +252,11 @@ class SVEExecution(unittest.TestCase):
         else:
             encoding = read_json(verify_ref(self.ws, receipt["manifest"]))["encoding"]
             self.assertEqual(encoding["mode"], "word")
-            self.assertEqual(encoding["verified_word_rows"], 3)
+            self.assertEqual(encoding["verified_word_rows"], 4)
             self.assertTrue(all(row["dialect_opcode_rejected"] for row in encoding["probe"]["attempts"]))
 
     def test_later_inspection_retains_earlier_real_generation_and_sibling_failures(self):
+        self.seal()
         self.install_model()
         previous = start(self.ws, self.active, self.plan)
         self.assertEqual(previous["status"], "generated", previous)
@@ -213,7 +269,9 @@ class SVEExecution(unittest.TestCase):
         second = self.case.inspect("extra", semantics=ref(self.ws, semantic))
         after_inspect(self.ws, self.active, self.plan, second)
         fresh = self.case.inspect("narrow", query="unrelated")
-        result = after_inspect(self.ws, self.active, self.plan, fresh)
+        after_inspect(self.ws, self.active, self.plan, fresh)
+        self.seal(region_id="second-region")
+        result = start(self.ws, self.active, self.plan)
         self.assertEqual({row["region_id"] for row in result["jobs"]}, {"copy-out", "second-region"})
         self.assertEqual(len(result["errors"]), 0, result)
         scoped = next(r for r in result["jobs"] if r["region_id"] == "second-region")

@@ -3,6 +3,7 @@
 from collections import defaultdict
 
 from plan9_block_facts import instruction
+from plan9_indexed_reads import indexed_read, scatter_address
 from plan9_region_discovery import discover_regions
 from plan9_workspace import WorkspaceError
 
@@ -24,8 +25,10 @@ def local_regions(cfg, scope, declared):
         lines = region["source_lines"]
         blocks = set().union(*(blocks_by_line[line] for line in lines))
         if blocks and all(blocks_by_line[line] for line in lines):
-            found[region["region_id"]] = {"region_id": region["region_id"], "blocks": sorted(blocks),
-                                          "source_lines": lines}
+            key = region["region_id"]
+            existing = found.get(key, {})
+            found[key] = {"region_id": key, "blocks": sorted(blocks.union(existing.get("blocks", []))),
+                          "source_lines": sorted(set(lines).union(existing.get("source_lines", [])))}
     return list(found.values())
 
 
@@ -37,6 +40,11 @@ def scope_effects(scope):
         for ordinal, item in enumerate(block["instructions"]):
             fact = instruction(item, ordinal, scope["goarch"])
             position = {"block": key, "line": item["line"], "instruction_index": ordinal}
+            # Lane addresses and masks still require a reviewed contract. The destination
+            # alone suffices to preserve an enclosing loop with a real output effect.
+            masked_dest = scatter_address(item) if scope["goarch"] == "amd64" else None
+            if masked_dest:
+                effects[key].append({**position, "kind": "write", "address": masked_dest, "masked": True})
             for access in fact["memory_effects"]:
                 if access["kind"] == "write" and access["address"]["base"] not in {"SP", "pseudo-SP"}:
                     effects[key].append({**position, "kind": "write", "address": access["address"]["expression"]})
@@ -46,7 +54,7 @@ def scope_effects(scope):
             for register in sorted(used & defined):
                 writes[key].append({**position, "kind": "progress", "register": register})
             # A local alternative can compute data for its host without committing the outer result.
-            if defined and not any(access["kind"] == "write" for access in fact["memory_effects"]):
+            if defined and not masked_dest and not any(access["kind"] == "write" for access in fact["memory_effects"]):
                 fragment.append(item["line"])
             elif fragment:
                 computations[key].append(fragment)
@@ -139,6 +147,17 @@ def loop_candidates(cfg, scope, declared=(), contracts=()):
         children = [child for child in children if any(row["line"] not in child["source_lines"] for row in work)]
         if review and {item["region_id"] for item in review["children"]} - {item["region_id"] for item in children}:
             raise WorkspaceError("The reviewed complete loop needs an effect beyond each nominated local alternative")
+        if not children and scope["goarch"] == "amd64":
+            # If a compound lookup/packing region contains the loop's only store,
+            # the independently measurable inner scope is the gather itself. Its
+            # identity cannot replace the compound region, which also owns the store.
+            for block in scope["blocks"]:
+                if block["id"] not in body:
+                    continue
+                lookup = [ins["line"] for ins in block["instructions"] if indexed_read(ins)]
+                if lookup and any(effect["line"] not in lookup for effect in work):
+                    children.append({"region_id": "vector-indexed-read:" + block["id"], "blocks": [block["id"]],
+                                     "source_lines": sorted(set(lookup)), "isa": "sve"})
         if not children:
             # Without a catalogue hit, use a contiguous compute slice with real source evidence.
             fragments = [(key, fragment) for key in loop["blocks"] for fragment in computations[key]

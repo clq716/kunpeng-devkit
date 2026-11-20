@@ -569,27 +569,27 @@ def read_regular(path):
             return stream.read()
 
 
-def publish(path, artifact):
+def publish(path, data):
+    """Install a complete immutable snapshot, allowing concurrent identical writers."""
     with open_dir(path.parent, create=True) as parent:
-        try:
-            old = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            require(stat.S_ISREG(old.st_mode), "Facts output must be a regular file: " + str(path))
         temporary = ".facts-" + uuid.uuid4().hex + ".tmp"
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                      0o600, dir_fd=parent)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-                json.dump(artifact, stream, indent=2, ensure_ascii=False)
-                stream.write("\n")
-            os.replace(temporary, path.name, src_dir_fd=parent, dst_dir_fd=parent)
-        finally:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
             try:
-                os.unlink(temporary, dir_fd=parent)
-            except FileNotFoundError:
-                pass
+                os.link(temporary, path.name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+            except FileExistsError:
+                require(read_regular(path) == data, "Published block facts differ: " + str(path))
+        finally:
+            os.unlink(temporary, dir_fd=parent)
+
+
+def pin_facts(work, data):
+    path = Path(work) / "asm_graph" / "semantics" / "facts" / (digest(data) + ".facts.json")
+    publish(path, data)
+    return path
 
 
 def select_function(cfg, selector):
@@ -623,10 +623,10 @@ def run(args, *, cfg_data=None, cfg=None, output=None):
     require(isinstance(cfg, dict), "CFG must be a JSON object")
     function = select_function(cfg, args.function)
     key = digest(function["id"].encode("utf-8"))
-    output = output or work / "asm_graph" / "semantics" / (key + ".facts.json")
-    require(output != cfg_path and output != project and project not in output.parents,
+    directory = output.parent if output is not None else work / "asm_graph" / "semantics" / "facts"
+    require(output != cfg_path and directory != project and project not in directory.parents,
             "Facts output must be outside the project and distinct from the CFG input")
-    require(work in output.parents, "Facts output must remain in the work directory")
+    require(directory == work or work in directory.parents, "Facts output must remain in the work directory")
     relative_source = function["file"]
     source_path = absolute(project / relative_source)
     require(source_path.suffix == ".s", "Selected CFG source is not an assembly .s file")
@@ -662,7 +662,11 @@ def run(args, *, cfg_data=None, cfg=None, output=None):
         "blocks": blocks,
         "edges": edges,
     }
-    publish(output, artifact)
+    data = (json.dumps(artifact, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    if output is None:
+        output = pin_facts(work, data)
+    else:
+        publish(output, data)
     return {"status": status, "facts": str(output), "function_id": function["id"], "function_key": key}
 
 

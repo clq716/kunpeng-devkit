@@ -206,6 +206,8 @@ def generator_identity(mode, parsed, recipe, manifest):
             "scripts/plan9_blocks.py", "scripts/plan9_region_match.py",
             "source-migration-scan/scripts/query_plan9_mapping.py",
         ]
+        if recipe.get("model_callable"):
+            scripts += ["scripts/plan9_callable.py", "scripts/plan9_go_declarations.go"]
         catalog, _ = blocks.load_catalog(root)
         by_id = {entry["id"]: entry for entry in catalog["templates"]}
         instances = recipe["blocks"]
@@ -338,12 +340,24 @@ def capture_generator(workspace, directory, spec, mode, context):
 def record(workspace, source, *, require_resources=False):
     spec = read_json(workspace.path(source))
     directory = candidate_directory(workspace, spec)
-    resource_evidence = resources.check_record(workspace, spec, required=require_resources)
+    rejected = None
+    checked_spec = spec
+    if spec.get("status") == "integration_failed" or "first_entry_failure" in spec:
+        from plan9_failed_entry import checked_failure
+        if spec.get("status") != "integration_failed" or any(name in spec for name in
+                ("failure_log", "resource_use", "result_tree", "first_entry_receipt", "generator")):
+            raise WorkspaceError("Archive a failed integration separately from generation or a passing entry")
+        rejected = checked_failure(workspace, spec)
+        checked_spec = {**spec, "failure_log": rejected["first_entry_failure"]["path"]}
+    resource_evidence = resources.check_record(workspace, checked_spec, required=require_resources)
+    if resource_evidence and "first_entry_receipt" in resource_evidence:
+        from plan9_entry_use import bind_use
+        resource_evidence = bind_use(workspace, resource_evidence, spec["result_tree"], spec["differential_tests"])
     if (spec.get("schema_version") != SCHEMA_VERSION or spec.get("mode") not in MODES
             or spec.get("route", "plan9") != "plan9"):
         raise WorkspaceError("Expected schema_version=1 and mode instantiate, compose or patch")
     mode = spec["mode"]
-    failed = spec.get("failure_log")
+    failed = checked_spec.get("failure_log")
     unstarted = spec.get("status") == "not_generated"
     complete = not (failed or unstarted)
     if unstarted:
@@ -353,9 +367,12 @@ def record(workspace, source, *, require_resources=False):
     if not complete and resource_evidence:
         planned = read_json(verify_ref(workspace, resource_evidence["plan"]))
         from plan9_sve_execution import bind_failed_archive
-        attempt = bind_failed_archive(workspace, planned, failed)
-        if attempt:
-            resource_evidence["generation_attempt"] = attempt
+        if rejected:
+            resource_evidence.update(rejected)
+        else:
+            attempt = bind_failed_archive(workspace, planned, failed)
+            if attempt:
+                resource_evidence["generation_attempt"] = attempt
         spec.setdefault("differential_tests", planned["differential_tests"])
         files = spec.setdefault("inputs", [])
         if isinstance(files, list):
@@ -404,7 +421,7 @@ def record(workspace, source, *, require_resources=False):
 
     receipt = {
         "schema_version": SCHEMA_VERSION,
-        "status": "not_generated" if unstarted else "generation_failed" if failed else "recorded",
+        "status": "not_generated" if unstarted else "integration_failed" if rejected else "generation_failed" if failed else "recorded",
         "candidate_id": spec["candidate_id"], "revision": spec["revision"], "parent_revision": spec.get("parent_revision"),
         "base_commit": base, "parent_tree": parent, "source_file": source_file, "symbol": symbol,
         "source_sha256": templates.digest(original), "mode": mode, "route": "plan9",
@@ -455,7 +472,8 @@ def record(workspace, source, *, require_resources=False):
             if not validation_identities(old_inputs) <= validation_identities(receipt["validation_inputs"]):
                 raise WorkspaceError("The new revision must preserve the previously archived validation inputs")
         if failed:
-            receipt["failure_log"] = archive_file(workspace, failed, directory / "generation-failed.log")
+            label = "first-entry-failure.json" if rejected else "generation-failed.log"
+            receipt["failure_log"] = archive_file(workspace, failed, directory / label)
             if mode != "patch" and "generator" in spec:
                 receipt["generator_attempt"] = spec["generator"]
         elif complete:
@@ -466,6 +484,8 @@ def record(workspace, source, *, require_resources=False):
                 receipt["generator"] = capture_generator(workspace, directory, spec["generator"], mode, context)
         pin_prefix = f"refs/plan9/replay/{templates.digest(spec['candidate_id'])}/{spec['revision']}"
         trees = {"base": base, "parent": parent}
+        if rejected:
+            trees["rejected"] = rejected["failed_tree"]
         if complete:
             trees["result"] = result
         for role, tree in trees.items():
@@ -595,6 +615,8 @@ def replay(workspace, source, destination, go_override=None, encoder_override=No
         plan = read_json(verify_ref(workspace, recipe["resources"]["plan"]))
         task_plan = read_json(verify_ref(workspace, plan["task_plan"]))
         if task_plan.get("first_entry_version") or "first_entry" in plan or "promotion_from" in plan:
+            from plan9_entry_use import bind_use
+            recipe["resources"] = bind_use(workspace, recipe["resources"], expected, recipe["differential_tests"], recipe["toolchain"])
             resources.verify_archive(workspace, recipe)
     for artifact in recipe["validation_inputs"]:
         verify_ref(workspace, artifact["archived"])
@@ -687,7 +709,7 @@ def main(argv=None):
         print(json.dumps({"status": "failed", "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False))
-    return 1 if result.get("status") == "generation_failed" else 0
+    return 1 if result.get("status") in {"generation_failed", "integration_failed"} else 0
 
 
 if __name__ == "__main__":

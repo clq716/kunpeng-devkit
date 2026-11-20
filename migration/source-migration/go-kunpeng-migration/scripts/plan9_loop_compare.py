@@ -5,6 +5,7 @@ import argparse
 import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -26,10 +27,12 @@ from plan9_workspace import Workspace, WorkspaceError, read_json, ref, sha256_fi
 
 DIGEST = re.compile(r"[0-9a-f]{64}")
 CONTROL_ENV = {"PLAN9_ENTRY_INPUT", "PLAN9_LOOP_EFFECTS", "PLAN9_LOOP_CHILDREN", "PLAN9_LOOP_TRACE",
-               "GOOS", "GOARCH", "GOFLAGS", "GOROOT", "GOMAXPROCS", "GOTOOLCHAIN"}
+               "PLAN9_ENTRY_RAW_OUTPUT", "GOOS", "GOARCH", "GOFLAGS", "GOROOT", "GOMAXPROCS", "GOTOOLCHAIN"}
 
 
 def modes(spec):
+    if spec.get("trial_kind") == "region":
+        return ("original", "local")
     return ("original", "local", "whole") if spec["local_region_ids"] else ("original", "whole")
 
 
@@ -43,38 +46,70 @@ def names(items, field, *, empty=False):
 
 def load(ws, spec_ref):
     spec = read_json(verify_ref(ws, spec_ref))
+    from plan9_comparison_withdrawal import check_withdrawal
+    check_withdrawal(ws, spec_ref)
     ws.tree(spec["result_tree"])
     if any(not isinstance(spec.get(key), str) or not spec[key].strip()
            for key in ("function_id", "region_id", "entry", "package")):
         raise WorkspaceError("Bind the complete loop to its source and real entry")
     names(spec["local_region_ids"], "local_region_ids", empty=True)
-    names(spec["effects"], "effects")
+    if spec.get("trial_kind", "complete_loop") not in {"region", "complete_loop"}:
+        raise WorkspaceError("Unknown comparison scope")
+    names(spec["effects"], "effects", empty=spec.get("trial_kind") == "region")
     for field in ("require_sve", "require_neon"):
         required = names(spec.get(field, []), field, empty=True)
         if not set(required) <= set(modes(spec)) - {"original"}:
             raise WorkspaceError("Declare only scheduled local or whole routes for " + field)
-    if (not re.fullmatch(r"Test\w+", spec["test"]) or not re.fullmatch(r"Benchmark[\w/.-]+", spec["benchmark"])
+    if (not re.fullmatch(r"Test\w+(?:/[^\s/\x00]+)*", spec["test"]) or not re.fullmatch(r"Benchmark\w+(?:/[^\s/\x00]+)*", spec["benchmark"])
             or not re.fullmatch(r"[A-Za-z_]\w*", spec["switch_env"]) or spec["switch_env"] in CONTROL_ENV):
         raise WorkspaceError("Select named Go drivers and a dedicated host switch")
     verify_ref(ws, spec["input"])
+    if "activity_input" in spec:
+        verify_ref(ws, spec["activity_input"])
+        if spec["activity_input"]["sha256"] == spec["input"]["sha256"]:
+            raise WorkspaceError("The second activity workload must contain different data")
     for overlay in spec.get("overlays", []):
         verify_ref(ws, overlay["source"])
     if spec.get("attempt"):
         verify_ref(ws, spec["attempt"])
     if spec.get("archive"):
-        verify_ref(ws, spec["archive"])
+        archive = read_json(verify_ref(ws, spec["archive"]))
+        resource = read_json(verify_ref(ws, archive["resources"]["plan"]))
+        task_plan = read_json(verify_ref(ws, resource["task_plan"]))
+        task = next(t for t in task_plan["tasks"] if t["id"] == resource["task_id"])
+        trial = next((t for t in task.get("entry_trials", []) if (t["function_id"], t["entry"]) ==
+                      (spec["function_id"], spec["entry"])), {})
+        from plan9_auto_plan import trial_for_region
+        driver = trial_for_region(trial, spec["region_id"]).get("comparison", {})
+        if task_plan.get("runtime_context") and driver and any(
+                spec.get(key) != driver.get(key) for key in ("input", "activity_input", "benchmark", "package", "switch_env")):
+            raise WorkspaceError("Use the same frozen regional workload and public driver on every arm")
+        if any(spec.get(key) != driver.get(key)
+               for key in ("source_oracle", "source_effect_fields")):
+            raise WorkspaceError("Use the source oracle frozen for this production entry")
+        if spec.get("source_oracle"):
+            from plan9_source_oracle import read_oracle
+            source, _ = read_oracle(ws, spec["source_oracle"], spec["function_id"], spec["entry"], spec["input"])
+            original = ws.git_bytes("cat-file", "blob", task_plan["base_commit"] + ":" + source["source_file"])
+            from plan9_workspace import matches_cfg_source
+            if not matches_cfg_source(original, source["source"]["sha256"]):
+                raise WorkspaceError("Native source oracle does not use this migration's original assembly")
+        from plan9_commit_boundary import checked_effects, frozen_contract
+        if spec.get("boundary_contract") != frozen_contract(ws, resource, spec):
+            raise WorkspaceError("Use the commit boundary frozen in this resource revision")
+        if spec.get("boundary_contract"):
+            checked_effects(ws, archive, spec)
+    elif "boundary_contract" in spec:
+        raise WorkspaceError("Bind an explicit commit comparison to its archived resource revision")
     return spec
 
 
 def trial(path, spec, mode):
+    from plan9_source_oracle import output_lines
+
     test = spec["test"]
-    records = []
-    for line in path.read_text().splitlines():
-        item = json.loads(line)
-        if item.get("Test") == test and item.get("Action") == "output":
-            text = item.get("Output", "")
-            if "PLAN9_LOOP_TRIAL " in text:
-                records.append(json.loads(text.split("PLAN9_LOOP_TRIAL ", 1)[1]))
+    records = [json.loads(line.split("PLAN9_LOOP_TRIAL ", 1)[1]) for line in output_lines(path, test)
+               if "PLAN9_LOOP_TRIAL " in line]
     if len(records) != 1 or not test_results(path, [test])[1]:
         raise WorkspaceError("Require a passing differential with exactly one loop observation for " + mode)
     row = records[0]
@@ -107,14 +142,31 @@ def check_trials(ws, spec, trials):
     for key in ("output_sha256", "state_sha256", "consumed"):
         if len({row[key] for row in rows.values()}) != 1:
             raise WorkspaceError("Same-entry differential disagrees on " + key)
+    source = None
+    if spec.get("source_oracle"):
+        from plan9_source_oracle import checkpoints, read_oracle
+        _, source = read_oracle(ws, spec["source_oracle"], spec["function_id"], spec["entry"], spec["input"])
+        for mode, row in rows.items():
+            raw = verify_ref(ws, trials[mode]).with_suffix(".raw")
+            if (not raw.is_file() or raw.stat().st_size <= 0 or row.get("raw_size") != raw.stat().st_size
+                    or row.get("raw_sha256") != sha256_file(raw)):
+                raise WorkspaceError("Archive the actual raw public result for " + mode)
+            if ((row["output_sha256"], row["state_sha256"], row["consumed"]) !=
+                    (source["logical_sha256"], source["state_sha256"], source["consumed"])):
+                raise WorkspaceError("Public entry contract disagrees with the native source result")
+            if mode != "original" and checkpoints(row.get("source_boundaries")) != source["boundaries"]:
+                raise WorkspaceError("Every candidate must reproduce the complete native source boundary sequence")
+    if spec.get("trial_kind") == "region":
+        return rows
     # Capture at the outer call return BEFORE any caller-side repair or continuation.
     # The separately dispatched original computes its checkpoint at the same logical boundary.
     fields = set(spec["effects"])
     snapshots = {}
-    for mode in ("original", "whole"):
+    for mode in (("whole",) if source else ("original", "whole")):
         snap = rows[mode].get("checkpoint")
         if (not isinstance(snap, dict) or type(snap.get("iterations")) is not int
-                or snap["iterations"] < 2 or type(snap.get("progress")) is not int or snap["progress"] <= 0):
+                or snap["iterations"] < (1 if mode == "original" and spec.get("boundary_contract") else 2)
+                or type(snap.get("progress")) is not int or snap["progress"] <= 0):
             raise WorkspaceError("The complete loop must commit multiple items before returning to the caller")
         for key in ("before", "after"):
             values = snap.get(key)
@@ -122,9 +174,27 @@ def check_trials(ws, spec, trials):
                     or not all(DIGEST.fullmatch(str(value)) for value in values.values())):
                 raise WorkspaceError("Missing observed commit state at the " + mode + " loop boundary")
         snapshots[mode] = {key: snap[key] for key in ("iterations", "progress", "before", "after")}
-    if snapshots["whole"] != snapshots["original"]:
+    if spec.get("boundary_contract"):
+        from plan9_commit_boundary import checked_commits
+        checked_commits(ws, spec, rows, trials)
+    if source:
+        # Stamp each nominated effect with its observed state at this actual source
+        # boundary. A counter or the final public output alone cannot attest a commit.
+        snap = snapshots["whole"]
+        field_map = rows["whole"]["checkpoint"].get("source_fields", {})
+        frozen = read_json(verify_ref(ws, spec["source_effect_fields"]))
+        if field_map != {key:frozen.get(key) for key in fields} or not any(
+            (check["iterations"], check["progress"]) == (snap["iterations"], snap["progress"]) and
+            all(field_map[field] in check["before"] and
+                all(snap[moment][field] == check[moment][field_map[field]] for moment in ("before", "after"))
+                for field in fields) for check in source["boundaries"]
+        ):
+            raise WorkspaceError("The complete loop must commit its declared effects before its native source boundary")
+    elif not spec.get("boundary_contract") and snapshots["whole"] != snapshots["original"]:
         raise WorkspaceError("Complete-loop committed state or continuation differs from the original at its return")
-    if snapshots["whole"]["before"] == snapshots["whole"]["after"]:
+    outer = set(spec.get("outer_effects", fields))
+    if not outer or not outer <= fields or all(
+            snapshots["whole"]["before"][key] == snapshots["whole"]["after"][key] for key in outer):
         raise WorkspaceError("No parent-only effect was committed before the complete loop returned")
     return rows
 
@@ -155,6 +225,66 @@ def benchmark(path, name, size):
     return timing
 
 
+def runtime_evidence(ws, spec):
+    if not spec.get("archive"):
+        return None
+    from plan9_runtime import run_context
+    archive = read_json(verify_ref(ws, spec["archive"]))
+    resource = read_json(verify_ref(ws, archive["resources"]["plan"]))
+    task = read_json(verify_ref(ws, resource["task_plan"]))
+    if task.get("runtime_context"):
+        return run_context(ws.root, task["runtime_context"])
+    return None
+
+
+def activity_targets(ws, spec):
+    """Derive instrumentation locations from the actual generated/archive placement in the measured tree."""
+    from plan9_resources import verify_regional_generation
+    from plan9_sve_execution import read_attempt
+
+    if not spec.get("archive"):
+        return {}
+    archive = read_json(verify_ref(ws, spec["archive"]))
+    parent = read_json(verify_ref(ws, archive["resources"]["plan"]))
+    task = read_json(verify_ref(ws, parent["task_plan"]))
+    if not task.get("runtime_context"):
+        return {}
+    bound = {}
+    if spec.get("trial_kind") == "region":
+        bound["local"] = {spec["region_id"]: spec["archive"]}
+    else:
+        bound["whole"] = {spec["region_id"]: spec["archive"]}
+        bound["local"] = spec.get("local_archives", {})
+    targets = {}
+    for mode, references in bound.items():
+        for region_id, reference in references.items():
+            case = read_json(verify_ref(ws, reference))
+            resources = case["resources"]
+            plan = read_json(verify_ref(ws, resources["plan"]))
+            region = plan["regional_sve"]
+            if (region["region_id"] != region_id or region["entry"] != spec["entry"]
+                    or region["function_id"] != spec["function_id"] or plan["task_plan"] != parent["task_plan"]):
+                raise WorkspaceError("The comparison references another generated opportunity or entry")
+            if region.get("isa", "sve") != "sve":
+                continue
+            attempt = read_attempt(ws, resources["generation_attempt"])
+            use = read_json(verify_ref(ws, resources["use"]))
+            target = verify_regional_generation(ws, attempt, {**case, "result_tree": spec["result_tree"]}, plan, use)
+            targets.setdefault(mode, {})[region_id] = target
+    if set(targets) != set(spec.get("require_sve", [])):
+        raise WorkspaceError("The native activity probes must identify all compared SVE modes")
+    if targets:
+        targets["original"] = {key: value for regions in targets.values() for key, value in regions.items()}
+    return targets
+
+
+def check_linked_frame(activity):
+    from plan9_frame_writes import frame_writes
+    for binding in activity["bindings"].values():
+        frame_writes(binding["mapping"], disassembly=binding["disassembly"],
+                     head_line=binding["target"]["first_line"])
+
+
 def checked_measurement(ws, receipt, spec, *, goarch=None):
     binary = verify_ref(ws, receipt["binary"])
     actual_arch = native_machine(binary)
@@ -165,7 +295,19 @@ def checked_measurement(ws, receipt, spec, *, goarch=None):
     size = verify_ref(ws, spec["input"]).stat().st_size
     if type(receipt["samples"]) is not int or receipt["samples"] < 1:
         raise WorkspaceError("Missing an independent timing sample for each route")
-    check_trials(ws, spec, receipt["trials"])
+    differential = check_trials(ws, spec, receipt["trials"])
+    from plan9_vector_activity import verify as verify_activity
+    runtime = runtime_evidence(ws, spec)
+    if runtime and (receipt.get("runtime_context") != runtime[0] or receipt.get("target") != runtime[1]["target"]
+                    or type(receipt.get("cpu")) is not int or receipt["cpu"] < 0):
+        raise WorkspaceError("Measurement is missing the frozen target, toolchain or CPU affinity")
+    targets = activity_targets(ws, spec)
+    if set(receipt.get("sve_activity", {})) != set(targets):
+        raise WorkspaceError("Missing native SVE activity evidence for this comparison")
+    for mode, regions in targets.items():
+        check_linked_frame(receipt["sve_activity"][mode])
+        verify_activity(ws, receipt["sve_activity"][mode], receipt["binary"], spec, mode, regions,
+                        vl=runtime[1]["target"]["sve_vl_bytes"])
     runs = receipt["runs"]
     routes = modes(spec)
     expected = [m for i in range(receipt["samples"]) for m in (routes if i % 2 == 0 else routes[::-1])]
@@ -175,7 +317,13 @@ def checked_measurement(ws, receipt, spec, *, goarch=None):
     for run in runs:
         times[run["mode"]].append(benchmark(verify_ref(ws, run["log"]), spec["benchmark"], size))
     medians = {m: median(t) for m, t in times.items()}
-    return {"median_ns_op": medians,
+    raw = ({"raw_outputs": {mode: {"sha256": row["raw_sha256"], "bytes": row["raw_size"]}
+                            for mode, row in differential.items()}} if spec.get("source_oracle") else {})
+    if spec.get("boundary_contract"):
+        part = differential["whole"]["checkpoint"]["commit"]
+        raw["committed_range"] = {key: part[key] for key in ("unit", "start", "end")}
+        raw["algorithm_iterations"] = {mode: row["checkpoint"]["iterations"] for mode, row in differential.items()}
+    return {**raw, "median_ns_op": medians,
             "change_percent": {a + "_vs_" + b: round((medians[a] / medians[b] - 1) * 100, 3)
                                for a, b in (("whole", "local"), ("whole", "original"), ("local", "original"))
                                if a in medians and b in medians}}
@@ -244,6 +392,22 @@ def build_options(ws, spec, go, checkout, cwd, env, timeout):
 
 
 def run(ws, args):
+    spec = load(ws, ref(ws, args.spec))
+    runtime = runtime_evidence(ws, spec)
+    if not runtime:
+        return run_on_target(ws, args, None)
+    from plan9_runtime import measured_target
+    if measured_target() != runtime[1]["target"]:
+        raise WorkspaceError("Run the entry differential and A/B on the frozen migration target")
+    affinity = os.sched_getaffinity(0)
+    try:
+        os.sched_setaffinity(0, {min(affinity)})
+        return run_on_target(ws, args, runtime)
+    finally:
+        os.sched_setaffinity(0, affinity)
+
+
+def run_on_target(ws, args, runtime):
     if platform.system() != "Linux" or args.samples < 1 or args.timeout < 1:
         raise WorkspaceError("Use a native Linux host, positive samples and a positive timeout")
     spec_ref = ref(ws, args.spec)
@@ -275,11 +439,22 @@ def run(ws, args):
                           "PLAN9_LOOP_EFFECTS": " ".join(spec["effects"])}
             for mode in routes:
                 path = output / (mode + ".jsonl")
+                route = {**diagnostic, spec["switch_env"]: mode}
+                if spec.get("source_oracle") or spec.get("boundary_contract"):
+                    route["PLAN9_ENTRY_RAW_OUTPUT"] = str(path.with_suffix(".raw"))
                 execute([go, "tool", "test2json", "-p", spec["package"], binary, "-test.v", "-test.count=1",
-                         "-test.run=" + selection_pattern(spec["test"])], cwd, {**diagnostic, spec["switch_env"]: mode},
+                         "-test.run=" + selection_pattern(spec["test"])], cwd, route,
                         path, args.timeout)
                 trials[mode] = ref(ws, path)
             check_trials(ws, spec, trials)
+            from plan9_vector_activity import measure, verify as verify_activity
+            activity = {}
+            for mode, targets in activity_targets(ws, spec).items():
+                activity[mode] = measure(ws, output, binary, checkout, go, {**diagnostic, spec["switch_env"]: mode},
+                                         build_args, spec, mode, targets)
+                check_linked_frame(activity[mode])
+                verify_activity(ws, activity[mode], ref(ws, binary), spec, mode, targets,
+                                vl=runtime[1]["target"]["sve_vl_bytes"])
             runs = []
             for index in range(args.samples):
                 for mode in (routes if index % 2 == 0 else routes[::-1]):
@@ -295,6 +470,10 @@ def run(ws, args):
                    "goos": goos, "goarch": goarch, "go_sha256": go_digest, "host": platform.node(),
                    "binary": ref(ws, binary), "build": ref(ws, output / "build.log"), "trials": trials,
                    "samples": args.samples, "benchtime": args.benchtime, "runs": runs}
+        if runtime:
+            receipt.update(runtime_context=runtime[0], target=runtime[1]["target"], cpu=min(os.sched_getaffinity(0)))
+        if activity:
+            receipt["sve_activity"] = activity
         if identity:
             receipt.update(toolchain=identity, tags=tags)
         receipt.update(checked_measurement(ws, receipt, spec))

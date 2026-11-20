@@ -180,6 +180,9 @@ def main():
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--repo", type=Path, required=True)
     commands = parser.add_subparsers(dest="command", required=True)
+    checkout = commands.add_parser("checkout", help="Create an isolated measurement copy of the migration base commit")
+    checkout.add_argument("--base", required=True)
+    checkout.add_argument("--output", type=Path, required=True)
     author = commands.add_parser("record")
     author.add_argument("--spec", type=Path, required=True)
     author.add_argument("--output", type=Path, required=True)
@@ -188,6 +191,11 @@ def main():
     args = parser.parse_args()
     try:
         workspace = Workspace(args.work_dir, args.repo)
+        if args.command == "checkout":
+            tree = workspace.commit_tree(args.base)
+            destination = workspace.checkout(tree, args.output)
+            print(json.dumps({"checkout": workspace.relative(destination), "tree": tree, "base_commit": args.base}))
+            return
         if args.command == "record":
             reference, receipt = record(workspace, args.spec, args.output)
         else:

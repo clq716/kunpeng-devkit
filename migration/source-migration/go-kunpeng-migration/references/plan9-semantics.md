@@ -59,7 +59,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_block_facts.py" \
   --work-dir "$WORK_DIR" --function "$CFG_FUNCTION_ID"
 ```
 
-成功时返回 `function_key` 和 `facts` 产物路径。机器事实保存到 `$WORK_DIR/asm_graph/semantics/<function_key>.facts.json`。脚本只读源码与 CFG，使用 Python 标准库。当前规则覆盖选定的 amd64 源指令形式，状态为 `partial` 时按块查看缺口。汇编器插入的栈和 ABI 操作仍按项目工具链核对。
+成功时返回 `function_key` 和 `facts` 产物路径。机器事实保存到 `$WORK_DIR/asm_graph/semantics/facts/<sha256>.facts.json`。文件名取完整事实文件的字节摘要。重新检索其他工作树时保留原始检索的事实，调用方使用返回的产物路径。脚本只读源码与 CFG，使用 Python 标准库。当前规则覆盖选定的 amd64 源指令形式，状态为 `partial` 时按块查看缺口。汇编器插入的栈和 ABI 操作仍按项目工具链核对。
 
 | 脚本提取的事实 | 模型要核对的判断 |
 | --- | --- |
