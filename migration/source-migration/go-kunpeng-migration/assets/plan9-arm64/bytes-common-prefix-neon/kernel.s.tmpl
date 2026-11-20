@@ -1,0 +1,60 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// Original template implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+
+#include "textflag.h"
+
+TEXT ·{{FUNCTION}}(SB), NOSPLIT, $0-56
+	MOVD a_base+0(FP), R0
+	MOVD b_base+24(FP), R1
+	MOVD a_len+8(FP), R2
+	MOVD b_len+32(FP), R3
+	CMP R2, R3
+	CSEL LO, R3, R2, R2
+	MOVD ZR, R3
+	CMP $16, R2
+	BLO tail
+blocks:
+	VLD1.P 16(R0), [V0.B16]
+	VLD1.P 16(R1), [V1.B16]
+	VEOR V0.B16, V1.B16, V0.B16
+	VMOV V0.D[0], R4
+	VMOV V0.D[1], R5
+	ORR R4, R5, R6
+	CBNZ R6, unequal_vector
+	ADD $16, R3
+	SUB $16, R2
+	CMP $16, R2
+	BHS blocks
+tail:
+	TBZ $3, R2, bytes
+	MOVD.P 8(R0), R4
+	MOVD.P 8(R1), R5
+	EOR R4, R5, R4
+	CBNZ R4, unequal_word
+	ADD $8, R3
+	SUB $8, R2
+bytes:
+	CBZ R2, done
+byte_loop:
+	MOVBU.P 1(R0), R4
+	MOVBU.P 1(R1), R5
+	CMPW R4, R5
+	BNE done
+	ADD $1, R3
+	SUB $1, R2
+	CBNZ R2, byte_loop
+	B done
+unequal_vector:
+	CBNZ R4, unequal_word
+	MOVD R5, R4
+	ADD $8, R3
+unequal_word:
+	RBIT R4, R4
+	CLZ R4, R4
+	ADD R4>>3, R3, R3
+done:
+	MOVD R3, ret+48(FP)
+	RET

@@ -1,0 +1,11 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// SPDX-License-Identifier: MulanPSL-2.0
+
+package {{PACKAGE}}
+
+// {{FUNCTION}} adds src into dst over the shorter length.
+// Caller must check OS HWCAP_SVE. Touched spans may coincide or be disjoint.
+//go:noescape
+func {{FUNCTION}}(dst, src []float32)

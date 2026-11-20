@@ -1,0 +1,56 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// Original template implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+
+#include "textflag.h"
+
+TEXT ·{{FUNCTION}}(SB), NOSPLIT, $0-40
+	MOVD a_base+0(FP), R0
+	MOVD a_len+8(FP), R1
+	MOVBU first+24(FP), R2
+	MOVBU second+25(FP), R3
+	MOVD ZR, R4
+	CMP $16, R1
+	BLO tail
+	VMOV R2, V0.B16
+	VMOV R3, V1.B16
+blocks:
+	VLD1.P 16(R0), [V2.B16]
+	VCMEQ V0.B16, V2.B16, V3.B16
+	VCMEQ V1.B16, V2.B16, V2.B16
+	VORR V3.B16, V2.B16, V2.B16
+	VMOV V2.D[0], R5
+	VMOV V2.D[1], R6
+	ORR R5, R6, R7
+	CBNZ R7, vector_hit
+	ADD $16, R4
+	SUB $16, R1
+	CMP $16, R1
+	BHS blocks
+tail:
+	CBZ R1, absent
+byte_loop:
+	MOVBU.P 1(R0), R5
+	CMPW R2, R5
+	BEQ done
+	CMPW R3, R5
+	BEQ done
+	ADD $1, R4
+	SUB $1, R1
+	CBNZ R1, byte_loop
+absent:
+	MOVD $-1, R4
+	B done
+vector_hit:
+	CBNZ R5, bit_index
+	MOVD R6, R5
+	ADD $8, R4
+bit_index:
+	RBIT R5, R5
+	CLZ R5, R5
+	ADD R5>>3, R4, R4
+done:
+	MOVD R4, ret+32(FP)
+	RET

@@ -1,0 +1,37 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+MOVD ZR, {{maximum}}
+CBZ {{n}}, {{label}}_done
+MOVD ZR, {{index}}
+// Flip each lane's sign bit so unsigned order matches signed order.
+MOVD $0x80000000, {{value}}
+VDUP {{value}}, {{sign}}.S4
+VEOR {{partial}}.B16, {{partial}}.B16, {{partial}}.B16
+{{label}}_vector:
+    SUB {{index}}, {{n}}, {{value}}
+    CMP $4, {{value}}
+    BLO {{label}}_reduce
+    ADD {{index}}<<2, {{data}}, {{value}}
+    VLD1 ({{value}}), [{{vector}}.S4]
+    VEOR {{sign}}.B16, {{vector}}.B16, {{vector}}.B16
+    VUMAX {{vector}}.S4, {{partial}}.S4, {{partial}}.S4
+    ADD $4, {{index}}, {{index}}
+    B {{label}}_vector
+{{label}}_reduce:
+    VEXT $8, {{partial}}.B16, {{partial}}.B16, {{vector}}.B16
+    VUMAX {{vector}}.S4, {{partial}}.S4, {{partial}}.S4
+    VEXT $4, {{partial}}.B16, {{partial}}.B16, {{vector}}.B16
+    VUMAX {{vector}}.S4, {{partial}}.S4, {{partial}}.S4
+    VMOV {{partial}}.S[0], {{maximum}}
+    EORW $0x80000000, {{maximum}}, {{maximum}}
+{{label}}_scan:
+    CMP {{n}}, {{index}}
+    BHS {{label}}_extend
+    MOVW ({{data}})({{index}}<<2), {{value}}
+    CMPW {{value}}, {{maximum}}
+    CSELW GE, {{maximum}}, {{value}}, {{maximum}}
+    ADD $1, {{index}}, {{index}}
+    B {{label}}_scan
+{{label}}_extend:
+    MOVW {{maximum}}, {{maximum}}
+{{label}}_done:

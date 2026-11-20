@@ -1,0 +1,19 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// Original template implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Candidate: validate the instantiated function and benchmark on the target CPU.
+
+#include "textflag.h"
+#include "funcdata.h"
+// The assembler owns the prologue/epilogue and LR/FP handling.
+// The 16-byte local area holds an outgoing uint64 argument and result.
+TEXT ·{{FUNCTION}}(SB), $16-16
+	NO_LOCAL_POINTERS
+	MOVD value+0(FP), R0
+	MOVD R0, 8(RSP)
+	CALL ·{{FUNCTION}}Helper(SB)
+	MOVD 16(RSP), R0
+	MOVD R0, ret+8(FP)
+	RET

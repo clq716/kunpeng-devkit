@@ -1,0 +1,15 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// Original template implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Candidate: validate the instantiated function and benchmark on the target CPU.
+
+package {{PACKAGE}}
+
+// {{FUNCTION}}: abi0-parameters-results.
+// Demonstrates typed ABI0 parameter and result slots.
+// Addition is modulo 2^64.
+//
+//go:noescape
+func {{FUNCTION}}(a, b uint64) (ret uint64)

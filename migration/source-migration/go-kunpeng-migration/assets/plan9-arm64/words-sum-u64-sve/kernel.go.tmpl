@@ -1,0 +1,15 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// Original template implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Candidate: validate the instantiated function and benchmark on the target CPU.
+
+package {{PACKAGE}}
+
+// {{FUNCTION}}: words-sum-u64.
+// Unsigned sum modulo 2^64; empty slice returns zero.
+// Caller must gate entry on OS HWCAP_SVE.
+//
+//go:noescape
+func {{FUNCTION}}(a []uint64) (ret uint64)
