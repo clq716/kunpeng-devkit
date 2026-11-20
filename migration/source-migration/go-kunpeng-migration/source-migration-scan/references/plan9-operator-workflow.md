@@ -1,6 +1,6 @@
 # 普通 Plan 9 的语义匹配与算子迁移
 
-适用于阶段 3 已确认的普通汇编及其直接 Go 宿主。以下命令中 `SKILL_DIR` 是主 Skill，`WORK_DIR` 是项目之外的本轮工作目录，`PROJECT_ROOT` 是当前迁移源码树。一个工作目录中的图对应一次显式选取的源码集合。
+适用于阶段 3 已确认的普通汇编及其直接 Go 宿主。以下命令中 `SKILL_DIR` 是主 Skill，`WORK_DIR` 在原始源码区域外，`PROJECT_ROOT="$WORK_DIR/source"` 指向本轮临时源码树。选取的 `ASM_FILE` 和 Go 宿主均来自该树。一个工作目录中的图对应一次显式选取的源码集合。
 
 普通 Plan 9 的首要目标是目标机性能。以实际入口为单位检查可达区域，包括已有 ARM64 或纯 Go 路径的入口。对技术可行的 SVE 方案生成至少一份可接入的候选。同一入口中已被一份等价 SVE 候选覆盖的区域可以合并验证。
 
@@ -14,7 +14,7 @@ mkdir -p "$WORK_DIR/reports"
 python3 -B "$S/plan9-cfg/prepare.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"
 python3 -B "$S/plan9-cfg/run.py" --extractor "$WORK_DIR/build/plan9-cfg/plan9-cfg" \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --amd64 "$ASM_FILE" --project-go "$PROJECT_GO"
-CPG="$WORK_DIR/asm_graph/cpg.json"
+CPG="$WORK_DIR/cpg/cpg.json"
 python3 -B "$S/plan9_pipeline.py" coverage > "$WORK_DIR/reports/rule-coverage.json"
 python3 -B "$S/plan9_pipeline.py" match --cpg "$CPG" > "$WORK_DIR/asm_graph/matches.json"
 ```
@@ -91,7 +91,7 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 4. 整函数使用 function 范围，核对 Go 声明与目标模板的参数、结果和 ABI。签名不同或缺少声明时，在 host_evidence.signature_adapter 中指明真实包装入口及参数、返回值如何转换。整函数组件指定 `match_id` 和 `conditions_checked`（键为该函数模板的约束原文）。通过 `template_id` 指定实现，也可按下段的 `source_vector` 规则选择 SVE。局部组件在 recipe 旁提供 `asm_source`、`go_source`。汇编每个 `// BLOCK: slot` 正好对应组件的 `id`。块的 `bindings` 逐项绑定 parameters，`conditions_checked` 的键对应块的 conditions，`live_registers/live_flags` 声明区域后仍要保留的目标状态。Go 和汇编宿主可用 `{{FUNCTION}}`、`{{PACKAGE}}`。仅做兼容迁移时用原子命中的 `instruction_id/rule_id`、bindings、evidence。宿主代码可保留未替换的控制逻辑。
 5. 首版相邻融合支持同宽的逐元素浮点加、乘和字节 AND、OR、XOR，允许传递上一段产生的值。相邻循环融合使用 `template_id: fused-sve`。按命中的 fusion.parts 绑定两段的 spans、constants、counts 和 scratch，给出 label、fallback、done。fallback 对应覆盖原语义的续跑入口。只有证明相同执行域、可重排读写和中间状态之后才使用。生成代码为长度、重叠和尾部保留必要守卫。宿主维护仍活跃的 GP 寄存器、谓词、向量和 flags，核对模板声明的破坏范围。
 6. 用已有 `match_id` 从源向量区域生成候选时，在组件的 `source_vector` 中填写 `instructions` 和 `reason`。`instructions` 列出该匹配中经核对的、互不重复的可达向量工作指令 ID。`reason` 记录可达性和选择依据。省略 `template_id` 时，生成器从已证明的匹配中选择符合声明目标 `features` 的唯一 SVE 模板。存在多个 SVE 模板时，按约束显式指定。暂缺适用模板时，按生成缺口记录，并可显式选择适用的非 SVE 候选。生成清单的对应组件保存 `source_vector`。
-7. 运行生成器。它重新匹配源码、绑定实现，检查完整目标汇编，输出独立候选目录与 candidate.json。缺少现成模板时，先补充等价实现和绑定证据。目标汇编器支持的 SVE 形式发助记符，缺失形式直接由独立编码器生成并核验 `WORD`，同一函数允许混合。缺少编码工具时先补齐工具。候选中记录各组件的目标行、逐行编码、符号内偏移、工具和对象摘要。在隔离的候选项目树中安装输出，按 candidate.json 核对摘要，并将实际 CPU 分派和保底路径接回入口。
+7. 运行生成器。它重新匹配源码、绑定实现，检查完整目标汇编，输出独立候选目录与 candidate.json。缺少现成模板时，先补充等价实现和绑定证据。目标汇编器支持的 SVE 形式发助记符，缺失形式直接由独立编码器生成并核验 `WORD`，同一函数允许混合。缺少编码工具时先补齐工具。候选中记录各组件的目标行、逐行编码、符号内偏移、工具和对象摘要。在 `WORK_DIR` 下独立的候选项目树中安装输出，按 candidate.json 核对摘要，并将实际 CPU 分派和保底路径接回入口。
 
 ```bash
 python3 -B "$S/plan9_pipeline.py" generate --cpg "$CPG" --proofs "$WORK_DIR/proofs.json" \
@@ -109,7 +109,7 @@ python3 -B "$S/plan9_pipeline.py" generate --cpg "$CPG" --proofs "$WORK_DIR/proo
 
 内部首差要比较最终游标及重放后的外层可见状态。混合编码复用项目原测试，补测一个批次及实际 VL 边界两侧、恰满 64 位、容量 7/8 字节、停止后续跑。分别新建两侧输出及状态，比较完整字节（含未写哨兵）、输入消费量、输出长度、残留字和位数。阶段 6 记录 SVE 负责的字段/查表段、标量写出段及守卫失败后的续跑位置。性能样本取完整业务入口，含这些边界和宿主分派。
 
-验证清单按 `(package_dir, entry)` 唯一。以下为字段示例，项目测试名与路径换成实际值。tree 和 manifest 相对清单文件，install_dir 相对各源码树。已有 benchmark 可直接写函数名，包含多个 sub-benchmark 时自动按各个 workload 比较。
+验证清单按 `(package_dir, entry)` 唯一。以下为字段示例，项目测试名与路径换成实际值。tree 和 manifest 相对清单文件，install_dir 相对各源码树。基线树与候选树均由工作区内的副本提供。选型后仅将选中实现接入 `$PROJECT_ROOT`。已有 benchmark 可直接写函数名，包含多个 sub-benchmark 时自动按各个 workload 比较。
 
 ```json
 {"schema_version":1,"entries":[
@@ -127,7 +127,8 @@ python3 -B "$S/plan9_pipeline.py" generate --cpg "$CPG" --proofs "$WORK_DIR/proo
 python3 -B "$S/plan9_verify_entries.py" plan --spec "$WORK_DIR/entries.json"
 python3 -B "$S/plan9_verify_entries.py" run --spec "$WORK_DIR/entries.json" \
   --go "$PROJECT_GO" --matches "$WORK_DIR/asm_graph/matches.json" --output "$WORK_DIR/reports/entry-run"
-python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-run/results.json"
+python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-run/results.json" \
+  --operator-report "$WORK_DIR/reports/plan9_operator_optimization_report.md"
 ```
 
-在阶段 4 接入候选后，用 plan 输出逐入口功能清单及 benchmark 清单。run 或 report 为每份本轮 CPG 传入对应的 `--matches`，据此核对实际接入 ISA 和待补证事项。能产生 SVE 候选却未接入时，回阶段 4 补齐。已接入的 SVE 候选必须纳入同入口比较，优先与可信 ARM64 基线及其他已接入的 NEON、标量候选使用相同 workload 比较。可运行测试均应执行。缺实际 SVE 目标机时继续完成构建和可执行的功能验证，实机性能保留为待验证，QEMU 可用于功能差分。先跑具名功能和分派测试，再对功能通过的基线和候选轮换顺序采样。分派探针所需的标签放在 dispatch_tags 中，只用于具名分派测试；计时使用正常构建。SVE 候选还会在正常标签下链接真实包的测试程序，按符号和偏移核对机器字并保存 ELF 摘要。默认十轮，每个 workload 以配对符号检验和耗时中位数比判断方向。至少一个 workload 显著改善且没有显著退化时进入优选；多个合格实现继续逐对比较，无显著差异保留既有选择。保留不同规模之间的结果，便于决定是否另建带长度分派的候选。阶段 6 将 report 表及日志路径合并到迁移报告，未能生成/接入的匹配从 matches 的缺口另行记录。
+在阶段 4 接入候选后，用 plan 输出逐入口功能清单及 benchmark 清单。run 或 report 为每份本轮 CPG 传入对应的 `--matches`，据此核对实际接入 ISA 和待补证事项。能产生 SVE 候选却未接入时，回阶段 4 补齐。已接入的 SVE 候选必须纳入同入口比较，优先与可信 ARM64 基线及其他已接入的 NEON、标量候选使用相同 workload 比较。可运行测试均应执行。缺实际 SVE 目标机时继续完成构建和可执行的功能验证，实机性能保留为待验证，QEMU 可用于功能差分。先跑具名功能和分派测试，再对功能通过的基线和候选轮换顺序采样。分派探针所需的标签放在 dispatch_tags 中，只用于具名分派测试；计时使用正常构建。SVE 候选还会在正常标签下链接真实包的测试程序，按符号和偏移核对机器字并保存 ELF 摘要。默认十轮，每个 workload 以配对符号检验和耗时中位数比判断方向。至少一个 workload 显著改善且没有显著退化时进入优选；多个合格实现继续逐对比较，无显著差异保留既有选择。保留不同规模之间的结果，便于决定是否另建带长度分派的候选。阶段 6 按[迁移总结流程](../../migration-summary/SKILL.md)引用独立算子优化报告，汇总选型和日志证据，并从 matches 记录未能生成或接入的缺口。

@@ -473,12 +473,28 @@ def region_name(part):
     return ", ".join(regions)
 
 
-def report(results):
-    def line(values):
-        return (
-            "| " + " | ".join(str(v or "—").replace("|", "&#124;").replace("\n", " ") for v in values) + " |"
-        )
+def line(values):
+    return (
+        "| " + " | ".join(str(v or "—").replace("|", "&#124;").replace("\n", " ") for v in values) + " |"
+    )
 
+
+def fusion_members(results):
+    return {
+        (item["cpg_sha256"], k): v
+        for item in results.get("match_inventories", [])
+        for k, v in item.get("fused_operators", {}).items()
+    }
+
+
+def operator_name(part, row, members):
+    name = part.get("operator_id") or part.get("rule_id") or part.get("template_id")
+    if fused := members.get((row.get("cpg_sha256"), part.get("match_id"))):
+        return f"{name} ({' + '.join(fused)})"
+    return name
+
+
+def report(results):
     lines = [
         line(
             (
@@ -495,11 +511,7 @@ def report(results):
         ),
         "|" + "---|" * 9,
     ]
-    members = {
-        (item["cpg_sha256"], k): v
-        for item in results.get("match_inventories", [])
-        for k, v in item.get("fused_operators", {}).items()
-    }
+    members = fusion_members(results)
     for entry in results["entries"]:
         for ident, row in entry["variants"].items():
             components = row.get("components", [])
@@ -529,10 +541,8 @@ def report(results):
                 logs.append(row["benchmark_logs"][0])
             evidence = " · ".join(dict.fromkeys(str(x) for x in logs if x))
             for part in components or [{}]:
-                operator = part.get("operator_id") or part.get("rule_id") or part.get("template_id")
+                operator = operator_name(part, row, members)
                 scope = part.get("coverage", {}).get("kind") or part.get("scope")
-                if fused := members.get((row.get("cpg_sha256"), part.get("match_id"))):
-                    operator += " (" + " + ".join(fused) + ")"
                 encoding = part.get("encoding")
                 if isinstance(encoding, dict):
                     encoding = encoding.get("kind") or encoding.get("mode")
@@ -596,11 +606,81 @@ def report(results):
     return "\n".join(lines)
 
 
+def operator_report(results, evidence):
+    members = fusion_members(results)
+    applied, samples = [], []
+    effects = {"faster": "显著加快", "slower": "显著变慢", "unclear": "差异不明确"}
+    for entry in results["entries"]:
+        name = entry["package_dir"] + "/" + entry["entry"]
+        for ident, row in entry["variants"].items():
+            parts = [p for p in row.get("components", []) if p["kind"] in ("operator", "fusion")]
+            if not parts:
+                continue
+            rules = []
+            for part in parts:
+                scope = part.get("coverage", {}).get("kind") or part.get("scope")
+                rule = operator_name(part, row, members)
+                rules.append(" / ".join(filter(None, (rule, part["isa"].upper(), scope))))
+            status = " · ".join(
+                filter(None, (row["performance"], row.get("reason") or entry.get("reason")))
+            )
+            applied.append(
+                line((name, ident, " · ".join(rules), row.get("encoding"), row["functional"], status,
+                      row.get("manifest")))
+            )
+            for workload, data in row.get("measurements", {}).items():
+                base, candidate = data["median_baseline_ns"], data["median_candidate_ns"]
+                improvement = (base - candidate) / base * 100
+                samples.append(
+                    line((
+                        name,
+                        ident,
+                        workload,
+                        entry.get("baseline"),
+                        f"{base:g} → {candidate:g}",
+                        f"{improvement:+.2f}%",
+                        f"{base / candidate:.3g}×",
+                        effects[data["effect"]],
+                    ))
+                )
+
+    lines = [
+        "# Plan 9 算子优化报告",
+        "",
+        f"阶段 5 验证记录 `{evidence}`",
+        "",
+        "## 已接入的算子候选",
+        "",
+    ]
+    if applied:
+        lines += [
+            line(("真实入口", "候选", "规则 / ISA / 范围", "发码", "功能", "阶段 5 选型", "候选清单")),
+            "|" + "---|" * 7,
+            *applied,
+        ]
+    else:
+        lines.append("验证记录中未发现已接入的算子候选。")
+    lines += ["", "## 同入口实测", ""]
+    if samples:
+        lines += [
+            "耗时改善率为（基线中位数 − 候选中位数）÷ 基线中位数。负值表示耗时增加。",
+            "每行对应一个入口、候选和负载。多个算子共用该候选的入口性能结果。",
+            "",
+            line(("真实入口", "候选", "负载", "基线", "中位耗时 ns/op", "耗时改善率", "加速比", "实测结论")),
+            "|" + "---|" * 8,
+            *samples,
+        ]
+    else:
+        lines.append("验证记录中暂无同入口性能实测。")
+    return "\n".join(lines) + "\n"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["plan", "run", "report"])
     p.add_argument("--spec", required=True, type=Path)
     p.add_argument("--output", type=Path, help="New result directory for run")
+    p.add_argument("--operator-report", type=Path, help="Write a standalone operator report in Markdown")
     p.add_argument("--go", default="go")
     p.add_argument("--rounds", type=int, default=10)
     p.add_argument(
@@ -613,8 +693,15 @@ def main():
     a = p.parse_args()
     try:
         if a.action == "report":
-            print(report(with_matches(read(a.spec), a.matches)))
+            results = with_matches(read(a.spec), a.matches)
+            summary = report(results)
+            if a.operator_report:
+                document = operator_report(results, a.spec.resolve())
+                a.operator_report.parent.mkdir(parents=True, exist_ok=True)
+                a.operator_report.write_text(document, encoding="utf-8")
+            print(summary)
             return
+        check(not a.operator_report, "--operator-report is accepted by report")
         entries = prepare(a.spec.resolve().parent, read(a.spec))
         if a.action == "plan":
             check(not a.matches, "--matches is accepted by run and report")
