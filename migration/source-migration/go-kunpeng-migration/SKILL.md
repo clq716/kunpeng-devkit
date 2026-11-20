@@ -20,8 +20,8 @@ metadata:
 - **子仓库优先**：存在私有模块依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
 - **普通 Plan 9 的算子迁移**按[代码属性图与规则工作流](source-migration-scan/references/plan9-operator-workflow.md)执行。阶段 2 登记源码、入口和现有性能基线，阶段 3 确认迁移范围，阶段 4 在 DevKit 扫描后生成和接入候选，阶段 5 验证全部迁移入口并实测算子候选，阶段 6 记录选型及未完成项。
 - **Go Plan9 参考由阶段 4 按需加载**：汇编迁移参考归属 [源码迁移扫描与适配](source-migration-scan/SKILL.md)，由其 4.2.2 在选择方案或改写前读取；主控启动和阶段 2 不加载全文，阶段 5 使用阶段 4 的改造记录与验证计划，需要补充技术核查时返回 4.2.2。
-- **SIMD 汇编 SVE 专项路线按需委托**：性能敏感项目的手写 Plan9 SIMD 汇编（SSE2 及以上）在阶段 3 用户选择 SVE 性能路线时，由阶段 4.2.2 委托 [simd-sve-migration](simd-sve-migration/SKILL.md) 执行（P0 门禁 + 多候选转换）；其性能择优闭环在阶段 5 Go 汇编专项验证中执行。该路线与 CGO 的 `SIMD_STRATEGY` 决策相互独立，不影响 4.2.3 常规流程。
-- **内核路线决策矩阵预置（禁止逐项提问）**：具体内核选 NEON/SVE/等价映射/保持 Go 的决策，由 simd-sve-migration 的"第 0.5 步：内核分类与路线分派矩阵"预置（位流→NEON、哈希→逐指令映射、宽度敏感→SVE、已签收 arm64 资产→路线 D 整体移植）；阶段 3 仅做**一次性总体确认**（主攻瓶颈 + 分派表），不再逐内核问用户。交付必须附端到端 benchstat，禁止只拿微基准交付（fastgo 首迁教训：全推荐采纳仅 +0.8%）。
+- **SIMD 汇编 SVE 专项路线按需执行**：性能敏感项目的手写 Plan9 SIMD 汇编（SSE2 及以上）在阶段 3 用户选择 SVE 性能路线时，阶段 4.2.2 不走常规流程，改为按参考文档 [simd-sve-migration](source-migration-scan/references/simd-sve/simd-sve-migration.md) 执行（P0 门禁 + 多候选转换）；其性能择优闭环在阶段 5 Go 汇编专项验证中执行。该路线与 CGO 的 `SIMD_STRATEGY` 决策相互独立，不影响 4.2.3 常规流程。
+- **内核路线决策矩阵预置（禁止逐项提问）**：具体内核选 NEON/SVE/等价映射/保持 Go 的决策，由源码迁移扫描的 simd-sve 参考库"第 0.5 步：内核分类与路线分派矩阵"预置（位流→NEON、哈希→逐指令映射、宽度敏感→SVE、已有 arm64 资产→SVE 转换）；阶段 3 仅做**一次性总体确认**（主攻瓶颈 + 分派表），不再逐内核问用户。交付必须附端到端 benchstat，禁止只拿微基准交付（fastgo 首迁教训：全推荐采纳仅 +0.8%）。
 
 ---
 
@@ -299,8 +299,7 @@ options:
 |----------|----------|------|
 | `environment-prepare` | [environment-prepare/SKILL.md](environment-prepare/SKILL.md) | 阶段 1 子 Skill：环境检测与编译环境准备（Go 工具链、CGO C 编译器、构建工具，含输入/输出契约、待确认项格式） |
 | `dependency-analysis` | [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md) | 阶段 2 子 Skill：依赖分析与 Kunpeng 静态兼容性评估（go.mod 依赖、CGO C 依赖、Go 汇编、vendor 预编译二进制，含输入/输出契约、待确认项/待切换清单格式） |
-| `source-migration-scan` | [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md) | 阶段 4 子 Skill：源码迁移扫描与适配（DevKit `-s go` 扫描、Go 汇编迁移、CGO x86 代码适配、build tags 补全、平台特定代码处理；SIMD 汇编的 SVE 性能路线由此分流委托 simd-sve-migration） |
-| `simd-sve-migration` | [simd-sve-migration/SKILL.md](simd-sve-migration/SKILL.md) | 阶段 4 专项子 Skill：SIMD/SVE 性能迁移（P0 门禁实验、amd64 Plan9 SIMD→SVE 多候选转换与真值校验；性能择优闭环挂在阶段 5 §7.1 专项验证。仅用户选择 SVE 性能路线时委托。P0-1/P0-2 已在 920 V200 真机回填验证，P0-3 的 PMU 事件清单待补，详见子 Skill 内状态表与 references/p0-experiments-920v200-results.md） |
+| `source-migration-scan` | [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md) | 阶段 4 子 Skill：源码迁移扫描与适配（DevKit `-s go` 扫描、Go 汇编迁移、CGO x86 代码适配、build tags 补全、平台特定代码处理；SIMD 汇编的 SVE 性能路线按其 references/simd-sve/ 参考库执行） |
 | `sourcecode-build-verify` | [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md) | 阶段 5 子 Skill：编译验证与循环修复（go build 交叉编译/原生编译、build-error-quickfix 速查表、migration-cases 案例库） |
 | `migration-summary` | [migration-summary/SKILL.md](migration-summary/SKILL.md) | 阶段 6 子 Skill：迁移总结报告生成与 patch 导出（含各阶段时长统计、修改文件清单、重要提示、patch 生成排除二进制） |
 
