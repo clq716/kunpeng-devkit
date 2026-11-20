@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract Stage 2 assembly CFGs from an explicit list of source files."""
+"""Extract assembly control flow and a typed code property graph from selected Plan 9 sources."""
 
 import argparse
 import fcntl
@@ -15,14 +15,12 @@ from uuid import uuid4
 sys.dont_write_bytecode = True
 
 from render import items, render, unresolved
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from plan9_scan import load_routes, source_kind
-from plan9_workspace import sha256_file
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from cpg import build_cpg
 
 
 OUTPUT_DIRECTORY = "asm_graph"
-ARTIFACTS = ("cfg.json", "cfg.md")
+ARTIFACTS = ("cfg.json", "cfg.md", "cpg.json")
 ARCHITECTURES = ("amd64", "arm64")
 OPEN_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -73,6 +71,46 @@ def digest_inputs(selected):
                 hasher.update(piece)
             checksums[name] = hasher.hexdigest()
     return checksums
+
+
+def ordinary_routes(work, path):
+    # Old stage manifests may contain amendments referenced by SHA-256.
+    chain, seen = [], set()
+    expected = None
+    while True:
+        reject_symlinks(path)
+        if not path.is_relative_to(work) or ".." in path.parts or path in seen:
+            raise ValueError(f"invalid or cyclic route manifest: {path}")
+        seen.add(path)
+        content = path.read_bytes()
+        if expected is not None and sha256(content).hexdigest() != expected:
+            raise ValueError(f"route manifest digest mismatch: {path}")
+        data = json.loads(content)
+        if data.get("schema_version") != 1 or not isinstance(data.get("files"), list):
+            raise ValueError(f"invalid route manifest: {path}")
+        chain.append(data["files"])
+        parent = data.get("previous")
+        if parent is None:
+            break
+        previous = Path(parent["path"])
+        if previous.is_absolute():
+            raise ValueError("expected a work-directory relative route manifest")
+        path, expected = work / previous, parent["sha256"]
+    routes = {}
+    for files in reversed(chain):
+        unique = set()
+        for item in files:
+            name, route = item["path"], item["route"]
+            relative = Path(name)
+            if (relative.is_absolute() or ".." in relative.parts or ".git" in relative.parts
+                    or relative.as_posix() != name or name in unique or not item["evidence"].strip()
+                    or route not in {"plan9", "native", "cgo-gas", "go", "support", "unknown"}):
+                raise ValueError(f"duplicate or invalid route: {name}")
+            if routes.get(name) == "native" and route != "native":
+                raise ValueError(f"confirmed Native route cannot be reassigned: {name}")
+            unique.add(name)
+            routes[name] = route
+    return routes
 
 
 def validate_result(graph, selected, checksums):
@@ -134,7 +172,7 @@ def publish(work, data):
 
     staged = {}
     try:
-        # Serialize the two replacements without locking unrelated graph artifacts.
+        # Serialize the graph replacements without locking unrelated graph artifacts.
         fcntl.flock(directory_fd, fcntl.LOCK_EX)
         check_destinations(directory_fd)
         for name, content in zip(ARTIFACTS, data):
@@ -177,9 +215,9 @@ def run(args):
         reject_symlinks(path)
         if ".." in path.parts or not path.is_relative_to(work):
             raise ValueError("source route manifest must stay within the work directory")
-        routes, _ = load_routes(work, {"path": path.relative_to(work).as_posix(), "sha256": sha256_file(path)})
+        routes = ordinary_routes(work, path)
         for _, name in selected:
-            if not Path(name).is_absolute() and source_kind(name, routes) != "plan9":
+            if not Path(name).is_absolute() and routes.get(name) != "plan9":
                 raise ValueError(f"selected input is outside the ordinary Plan 9 source route: {name}")
 
     if ".." in args.extractor.parts:
@@ -189,7 +227,16 @@ def run(args):
     if extractor.is_relative_to(project) or not extractor.is_file() or not os.access(extractor, os.X_OK):
         raise ValueError("extractor must be an existing executable outside the project")
     checksums = digest_inputs(selected)
-    command = [str(extractor), "-root", str(project)]
+    command = [str(extractor), "-root", str(project), "-tags", args.tags,
+               "-amd64-level", str(args.amd64_level)]
+    if args.go_version:
+        command.extend(("-go-version", args.go_version))
+    else:
+        goversion = subprocess.run([args.project_go, "env", "GOVERSION"], cwd=project,
+                                   check=True, capture_output=True, text=True).stdout.strip()
+        command.extend(("-go-version", goversion))
+    if args.cgo:
+        command.append("-cgo")
     for option in ("module", "revision"):
         value = getattr(args, option)
         if value is not None:
@@ -204,9 +251,16 @@ def run(args):
     graph = json.loads(process.stdout)
     unresolved_count = validate_result(graph, selected, checksums)
     markdown = render(graph)
+    cfg = {key: value for key, value in graph.items() if key != "go_host_facts"}
+    cfg_bytes = json.dumps(cfg, ensure_ascii=False, indent=2).encode("utf-8")
+    cpg = build_cpg(graph)
+    cpg["source_root"] = str(project)
+    host_paths = {("go", name):project / name for name in cpg["go_source_sha256"]}
+    if digest_inputs(host_paths) != cpg["go_source_sha256"]:
+        raise ValueError("a Go host source changed during extraction")
     if digest_inputs(selected) != checksums:
-        raise ValueError("a selected source changed during extraction; neither output was published")
-    publish(work, [process.stdout, markdown.encode("utf-8")])
+        raise ValueError("a selected source changed during extraction; graph artifacts were not published")
+    publish(work, [cfg_bytes, markdown.encode("utf-8"), json.dumps(cpg, ensure_ascii=False).encode("utf-8")])
     return {
         "status": graph["status"],
         "goarch": graph["goarch"],
@@ -217,6 +271,8 @@ def run(args):
         "unresolved_transfers": unresolved_count,
         "json": str(destination / "cfg.json"),
         "markdown": str(destination / "cfg.md"),
+        "cpg": str(destination / "cpg.json"),
+        "cpg_status": cpg["cpg_status"],
     }
 
 
@@ -230,10 +286,15 @@ def main():
     parser.add_argument("--revision")
     parser.add_argument("--amd64", type=Path, action="append", default=[])
     parser.add_argument("--arm64", type=Path, action="append", default=[])
+    parser.add_argument("--go-version", help="effective project Go version (default: project go env GOVERSION)")
+    parser.add_argument("--project-go", default="go", help="project Go executable for version lookup")
+    parser.add_argument("--tags", default="", help="effective project build tags, comma separated")
+    parser.add_argument("--amd64-level", type=int, default=1, choices=range(1, 5), help="effective GOAMD64 level")
+    parser.add_argument("--cgo", action="store_true", help="enable the project cgo build tag")
     args = parser.parse_args()
     try:
         print(json.dumps(run(args), ensure_ascii=False))
-    except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 
 

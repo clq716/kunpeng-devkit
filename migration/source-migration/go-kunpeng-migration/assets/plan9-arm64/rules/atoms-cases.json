@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {"op":"MOVQ","args":["16(SI)","AX"],"select":"S02.movq.mem-g","reject":["S01.movq.g-g","S03.movq.g-mem"],"expected":["MOVD 16(R4), R0"]},
+    {"op":"MOVB","args":["BH","AL"],"select":"S17.movb.hi-b","reject":["S15.movb.b-b"],"expected":["UBFX $8, R1, $8, R7","BFI $0, R7, $8, R0"]},
+    {"op":"XCHGQ","args":["BX","BX"],"reject":["S22.xchgq.g-g"]},
+    {"op":"CMPQ","args":["BX","AX"],"select":"S34.cmpq.g-g","expected":["CMP R0, R1"]},
+    {"op":"BSFQ","args":["BX","AX"],"select":"S49.bsfq.g-g","expected":["RBIT R1, R0","CLZ R0, R0"]},
+    {"op":"SHRXQ","args":["CX","BX","AX"],"select":"S57.shrxq.g-g-g","expected":["LSR R2, R1, R0"]},
+    {"op":"CRC32L","args":["(SI)","AX"],"reject":["V45.crc32l.g-g"]},
+    {"op":"VPSRLQ","args":["$64","X1","X0"],"select":"V127.vpsrlq.over64-x-x","reject":["V127.vpsrlq.in64-x-x"],"expected":["VEOR V0.B16, V0.B16, V0.B16"]},
+    {"op":"VPSRLQ","args":["$256","X1","X0"],"reject":["V127.vpsrlq.over64-x-x"]},
+    {"op":"VPMULUDQ","args":["Y1","Y0","Y2"],"reject":["V128.vpmuludq.x-x-x"]},
+    {"op":"ADDL","args":["$2","(SI)"],"reject":["S145.addl.one-mem"]},
+    {"op":"VMOVDQU","args":["-8(SI)(DI*4)","Y0"],"select":"V04.vmovdqu.idx-y","reject":["V04.vmovdqu.idx-x","V04.vmovdqu.y-idx"],"expected":["ADD R5<<2, R4, R7","ADD $-8, R7, R7","VLD1 (R7), [V0.B16]","ADD $16, R7, R7","VLD1 (R7), [V5.B16]"]},
+    {"op":"VMOVDQA","args":["Y0","32(SI)"],"select":"V04.vmovdqa.y-mem","reject":["V04.vmovdqa.mem-y","V04.vmovdqa.x-mem"],"expected":["ADD $32, R4, R7","VST1 [V0.B16], (R7)","ADD $16, R7, R7","VST1 [V5.B16], (R7)"]},
+    {"op":"VMOVUPS","args":["Z0","(SI)"],"reject":["V04.vmovups.x-mem","V04.vmovups.y-mem"]},
+    {"op":"VMOVAPD","args":["16(SI)","X1"],"select":"V71.vmovapd.mem-x","reject":["V71.vmovapd.mem-y"],"expected":["ADD $16, R4, R7","VLD1 (R7), [V1.B16]"]},
+    {"op":"INSERTPS","args":["$228","4(SI)","X0"],"select":"V58.insertps.u8-mem-x","reject":["V58.insertps.u8-x-x"],"expected":["ADD $4, R4, R7","MOVWU (R7), R8","VMOV V0.B16, V20.B16","VMOV R8, V20.S[2]","VMOV ZR, V20.S[2]","VMOV V20.B16, V0.B16"]},
+    {"op":"VINSERTPS","args":["$240","8(SI)(DI*2)","X1","X1"],"select":"V58.vinsertps.u8-idx-x-x","reject":["V58.vinsertps.u8-x-x-x"],"expected":["ADD R5<<1, R4, R7","ADD $8, R7, R7","MOVWU (R7), R8","VMOV V1.B16, V20.B16","VMOV R8, V20.S[3]","VMOV V20.B16, V1.B16"]},
+    {"op":"VINSERTPS","args":["$16","8(SI)","Y0","X1"],"reject":["V58.vinsertps.u8-mem-x-x"]},
+    {"op":"INSERTPS","args":["$256","4(SI)","X0"],"reject":["V58.insertps.u8-mem-x"]}
+  ]
+}

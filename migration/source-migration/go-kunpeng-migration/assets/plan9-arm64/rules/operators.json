@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "function_families": {
+    "bytes-count-byte": "byte-count-equal",
+    "bytes-common-prefix": "bounded-first-difference",
+    "bytes-index-any2": "byte-find-any2",
+    "bytes-xor": "byte-xor",
+    "words-sum-u64": "u64-sum",
+    "bits-trailing-zero64": "u64-lowest-set-index",
+    "bits-highest-set-index64": "u64-highest-set-index"
+  },
+  "function_contracts": {
+    "bytes-equal": {"operation":"equal-bytes","result":"same-length-and-all-equal","effects":"read-only"},
+    "bytes-compare": {"operation":"lexicographic-compare","element_type":"uint8","result":"minus-one-zero-one","bounds":"shorter-of-both","effects":"read-only"},
+    "bytes-index-byte": {"operation":"find-byte","element_bits":8,"result":"first-match-or-minus-one","bounds":"bounded","effects":"read-only"},
+    "bytes-and": {"operation":"and","element_bits":8,"result":"store-each-element","bounds":"dst-length","alias":"exact-or-disjoint","dependency":"independent"},
+    "bytes-or": {"operation":"or","element_bits":8,"result":"store-each-element","bounds":"dst-length","alias":"exact-or-disjoint","dependency":"independent"},
+    "bytes-popcount": {"operation":"popcount-bytes","result":"sum-mod-2^64","bounds":"bounded","effects":"read-only"},
+    "words-reverse32": {"operation":"reverse-bytes-in-word","element_bits":32,"alias":"one-in-place-span","result":"store-each-element"},
+    "words-reverse64": {"operation":"reverse-bytes-in-word","element_bits":64,"alias":"one-in-place-span","result":"store-each-element"},
+    "vector-dot-f32": {"operation":"dot","element_bits":32,"element_type":"binary32","result":"ordered-sum-of-separately-rounded-products","initial":"positive-zero","effects":"read-only"},
+    "vector-dot-f64": {"operation":"dot","element_bits":64,"element_type":"binary64","result":"ordered-sum-of-separately-rounded-products","initial":"positive-zero","effects":"read-only"},
+    "vector-distance-squared-f64": {"operation":"squared-distance","element_bits":64,"result":"ordered-sum-of-separately-rounded-squared-differences","initial":"positive-zero","effects":"read-only"},
+    "vector-dot-u8": {"operation":"dot","element_bits":8,"element_type":"unsigned","result":"sum-of-zero-extended-products-mod-2^64","initial":0,"effects":"read-only"},
+    "bytes-ascii-lower": {"operation":"lowercase-ascii-A-Z","element_bits":8,"result":"store-each-element","bounds":"shorter-of-both","alias":"exact-or-disjoint"},
+    "bytes-internet-sum": {"operation":"internet-checksum","word_order":"big-endian","tail":"odd-byte-in-high-half","result":"uncomplemented-ones-complement-sum-with-seed","effects":"read-only"},
+    "bytes-hamming": {"operation":"count-differing-bits","element_bits":8,"bounds":"shorter-of-both","result":"sum-mod-2^64","effects":"read-only"},
+    "vector-add-f32": {"operation":"inplace-add","element_bits":32,"element_type":"binary32","bounds":"shorter-of-both","alias":"exact-or-disjoint","result":"only-active-elements-written"}
+  },
+  "host_block_families": ["literal-token", "token-cursors", "lz77-input-position"]
+}

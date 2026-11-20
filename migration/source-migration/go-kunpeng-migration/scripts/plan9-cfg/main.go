@@ -32,6 +32,8 @@ type result struct {
 	FileDigests map[string]string `json:"source_sha256"`
 	Functions   []function        `json:"functions"`
 	Diagnostics []diagnostic      `json:"diagnostics"`
+	Hosts       hostFacts         `json:"go_host_facts"`
+	Build       buildOptions      `json:"build_context"`
 }
 
 type diagnostic struct {
@@ -42,14 +44,17 @@ type diagnostic struct {
 }
 
 type function struct {
-	ID     string  `json:"id"`
-	Name   string  `json:"name"`
-	File   string  `json:"file"`
-	Arch   string  `json:"goarch"`
-	Line   int     `json:"line"`
-	Entry  string  `json:"entry"`
-	Blocks []block `json:"blocks"`
-	Edges  []edge  `json:"edges"`
+	ID     string    `json:"id"`
+	Name   string    `json:"name"`
+	File   string    `json:"file"`
+	Arch   string    `json:"goarch"`
+	Line   int       `json:"line"`
+	Entry  string    `json:"entry"`
+	Blocks []block   `json:"blocks"`
+	Edges  []edge    `json:"edges"`
+	Symbol asmSymbol `json:"symbol"`
+	Flags  []string  `json:"text_flags,omitempty"`
+	Frame  string    `json:"frame,omitempty"`
 }
 
 type block struct {
@@ -61,10 +66,13 @@ type block struct {
 }
 
 type instruction struct {
-	Line int      `json:"line"`
-	Op   string   `json:"op"`
-	Args []string `json:"args"`
-	Text string   `json:"text"`
+	Line     int          `json:"line"`
+	Op       string       `json:"op"`
+	Args     []string     `json:"args"`
+	Text     string       `json:"text"`
+	ID       string       `json:"id"`
+	Column   int          `json:"column"`
+	Operands []asmOperand `json:"operands"`
 }
 
 type edge struct {
@@ -220,6 +228,11 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 	}
 	f.ID = goarch + ":" + file + ":" + text.Name.Raw
 	f.Name = text.Name.Name
+	f.Symbol = symbolFacts(text.Name)
+	f.Flags = text.Flags
+	if text.Frame != nil {
+		f.Frame = text.Frame.Raw
+	}
 
 	var ins []*ast.Instr
 	labels := map[int][]label{}
@@ -264,7 +277,7 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 			targets[lab.name] = destination{b.ID, lab.line}
 			b.StartLine = min(b.StartLine, lab.line)
 		}
-		for _, node := range ins[start:end] {
+		for ordinal, node := range ins[start:end] {
 			op := strings.ToUpper(node.Mnemonic.Text)
 			args := make([]string, 0, len(node.Operands))
 			for _, operand := range node.Operands {
@@ -274,7 +287,14 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 			if len(args) != 0 {
 				repr += " " + strings.Join(args, ", ")
 			}
-			b.Instructions = append(b.Instructions, instruction{node.Pos().Line, op, args, repr})
+			operands := make([]asmOperand, 0, len(node.Operands))
+			for _, v := range node.Operands {
+				operands = append(operands, operandFacts(v, goarch))
+			}
+			b.Instructions = append(b.Instructions, instruction{
+				Line: node.Pos().Line, Column: node.Pos().Column, Op: op, Args: args, Text: repr,
+				ID: fmt.Sprintf("%s/%s/i%d", f.ID, b.ID, ordinal), Operands: operands,
+			})
 		}
 		f.Blocks = append(f.Blocks, b)
 	}
@@ -448,28 +468,60 @@ func (out *result) extract(file, goarch string, data []byte) {
 	if !ok {
 		return
 	}
+	defines := map[string]string{"GOOS_linux": "", "GOARCH_" + goarch: ""}
+	if goarch == "amd64" {
+		defines[fmt.Sprintf("GOAMD64_v%d", out.Build.AMD64Level)] = ""
+	}
 	tree, errors := parser.ParseWithOptions(file, source, parser.Options{
-		Expand: true, Predefines: map[string]string{"GOOS_linux": "", "GOARCH_" + goarch: ""},
+		Expand: true, Predefines: defines,
 	})
+	badLines := []int{}
 	for _, err := range errors {
 		line := 0
 		if diagnostic, ok := err.(parser.Error); ok {
 			line = diagnostic.Pos.Line
 		}
 		out.addDiagnostic(file, line, "parse-error", err.Error())
+		badLines = append(badLines, line)
 	}
+	// In an ordinary file with only the built-in header, a malformed
+	// instruction in one TEXT cannot change how another TEXT is parsed.
+	// Failed macros or conditional directives can change all later tokens.
 	if len(errors) != 0 {
-		return
+		if slices.Contains(badLines, 0) || tree == nil {
+			return
+		}
+		for _, line := range strings.Split(source, "\n") {
+			v := strings.TrimSpace(line)
+			if strings.HasPrefix(v, "#") && v != `#include "textflag.h"` {
+				return
+			}
+		}
+		for _, n := range badLines {
+			if n <= 0 || len(tree.Decls) == 0 || n < tree.Decls[0].Pos().Line {
+				return
+			}
+		}
 	}
 	if len(tree.Orphans) != 0 {
 		out.addDiagnostic(file, tree.Orphans[0].Pos().Line, "orphan-statement",
 			fmt.Sprintf("%d assembly statements occur outside any TEXT", len(tree.Orphans)))
 	}
 	seen := map[string]bool{}
-	for _, decl := range tree.Decls {
+	for idx, decl := range tree.Decls {
 		text, ok := decl.(*ast.Text)
 		if !ok {
 			continue
+		}
+		if len(badLines) > 0 {
+			start := text.Pos().Line
+			end := strings.Count(source, "\n") + 2
+			if idx+1 < len(tree.Decls) {
+				end = tree.Decls[idx+1].Pos().Line
+			}
+			if slices.ContainsFunc(badLines, func(n int) bool { return n >= start && n < end }) {
+				continue
+			}
 		}
 		f, err := buildCFG(file, goarch, text)
 		if err != nil {
@@ -589,7 +641,15 @@ func run() error {
 	root := flag.String("root", "", "absolute project root used for relative file names")
 	module := flag.String("module", "", "project module name for the report")
 	revision := flag.String("revision", "", "source revision for the report")
+	opts := buildOptions{}
+	flag.StringVar(&opts.Tags, "tags", "", "effective comma-separated project build tags")
+	flag.StringVar(&opts.GoVersion, "go-version", "", "target project Go version for go1.x build constraints")
+	flag.BoolVar(&opts.Cgo, "cgo", false, "project enables cgo")
+	flag.IntVar(&opts.AMD64Level, "amd64-level", 1, "project GOAMD64 feature level (1..4)")
 	flag.Parse()
+	if err := opts.validate(); err != nil {
+		return err
+	}
 	if flag.NArg() != 0 || len(amd64)+len(arm64) == 0 {
 		return fmt.Errorf("provide explicitly selected files with -amd64 and/or -arm64")
 	}
@@ -608,7 +668,7 @@ func run() error {
 		*root = canonical
 	}
 	out := result{
-		Module: *module, Revision: *revision, Parser: parserVersion, OS: "linux", Status: "complete",
+		Build: opts, Module: *module, Revision: *revision, Parser: parserVersion, OS: "linux", Status: "complete",
 		Files: []string{}, FileDigests: map[string]string{}, Functions: []function{}, Diagnostics: []diagnostic{},
 	}
 	files := map[string]bool{}
@@ -627,6 +687,7 @@ func run() error {
 		out.process(*root, "arm64", arm64, files)
 	}
 	slices.Sort(out.Files)
+	out.Hosts = collectHosts(*root, &out)
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)

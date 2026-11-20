@@ -13,7 +13,7 @@ import time
 
 GO_VERSION = "go1.27.3"
 BUILD_TIMEOUT = 300
-MODULE_FILES = ("go.mod", "go.sum", "main.go")
+MODULE_FILES = ("go.mod", "go.sum", "main.go", "syntax.go", "hosts.go")
 
 
 class PreparationError(ValueError):

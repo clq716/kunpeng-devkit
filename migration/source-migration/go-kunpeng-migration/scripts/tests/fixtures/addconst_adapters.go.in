@@ -1,0 +1,58 @@
+package f64
+
+import "math"
+
+// Each factory owns its entire backing array, including both write guards.
+// Registering that array makes writes outside the active slice observable.
+func plan9AddConstCase(n int, scenario string, seed int64, apply func(float64, []float64)) (func() int, []interface{}) {
+	backing := make([]float64, n+6)
+	for i := range backing {
+		backing[i] = float64(1000 + i)
+	}
+	data := backing[3 : 3+n : 3+n]
+	var alpha float64
+	switch scenario {
+	case "empty", "values":
+		alpha = -0.75
+		for i := range data {
+			data[i] = float64((int64(i)+seed)%13) - 4.5
+		}
+	case "subnormal":
+		alpha = math.SmallestNonzeroFloat64
+		for i := range data {
+			data[i] = float64(i%3-1) * math.SmallestNonzeroFloat64
+		}
+	case "nonfinite":
+		alpha = math.Inf(1)
+		values := [...]float64{math.Inf(-1), math.NaN(), 10, math.Inf(1)}
+		for i := range data {
+			data[i] = values[i%len(values)]
+		}
+	case "signed-zero":
+		alpha = math.Copysign(0, -1)
+		for i := range data {
+			if i%2 == 0 {
+				data[i] = math.Copysign(0, -1)
+			} else {
+				data[i] = 0
+			}
+		}
+	case "rounding":
+		// Half a unit in the last place above 1.0 distinguishes ties to even.
+		alpha = math.Ldexp(1, -53)
+		for i := range data {
+			data[i] = math.Float64frombits(math.Float64bits(1) + uint64(i%2))
+		}
+	default:
+		panic("unbound f64-add-constant scenario: " + scenario)
+	}
+	return func() int { apply(alpha, data); return len(data) }, []interface{}{backing}
+}
+
+func plan9AddConstActual(n int, scenario string, seed int64) (func() int, []interface{}) {
+	return plan9AddConstCase(n, scenario, seed, AddConst)
+}
+
+func plan9AddConstReference(n int, scenario string, seed int64) (func() int, []interface{}) {
+	return plan9AddConstCase(n, scenario, seed, plan9OriginalAddConst)
+}
