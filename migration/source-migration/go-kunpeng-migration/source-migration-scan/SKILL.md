@@ -124,9 +124,9 @@ python3 -B "$SKILL_DIR/scripts/plan9_baseline.py" --work-dir "$WORK_DIR" --repo 
 
 扫描完成后，按以下门控和依赖顺序进行源码与构建配置适配，并处理阶段 2 的静态热点线索、阶段 4 基线定位和阶段 5 反馈。报告没有 x86 问题时仍可在已确认范围内优化。遇到超出阶段 3 决策范围的事项，按无人值守规则登记。所有修改须遵循**双架构兼容**原则：修改后 x86 和 kunpeng 均能正常编译，不删除任何原有的 x86 实现。
 
-**按已登记的来源分流**。发现独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，读取 [Native 迁移参考](references/native-loader-migration.md) §2～§4。独立 C/C++（含 Native 生成链的非生成源码）限域委托 `cpp-kunpeng-migration`；对 Sonic Native 仅识别存在性及原 JIT/SL 模式，用于 `asm2arm_tool` 参数选择，所有阶段及委托子任务均不得分析生成的 Native 代码具体逻辑。按固定提交获取工具，所有 Native 产物仅由 `asm2arm_tool` 按原模式生成并集成。Native 以 NEON 保底；当前 CPU 支持 SVE 时，额外使用配套 SVE 输入和 `--features=+sve` 参数生成 SVE。运行时在该产物已生成且 CPU 支持全部所需特性时选择 SVE，否则选择 NEON。来源不明或必需输入、工具缺失时，将相应路线记录为未完成并继续独立工作。
+**按已登记的来源分流**。按阶段 2 的生成命令和实际消费位置区分独立 C/C++、普通 Plan 9、CGO、动态加载和专用静态绑定。对独立 C/C++ 限域委托 `cpp-kunpeng-migration`；对已确认的 Native 在可写副本按项目自己的生成规则、工具版本和 ABI 重建，保留原入口和分派。缺少 Native 生成器或选项时只影响依赖它的入口，同包普通 Plan 9 继续排程。目标机上已识别的 SVE 机会须实际尝试，并记录真实入口的结果或具体阻塞。详见 [Native 迁移参考](references/native-loader-migration.md) §2～§4。
 
-**沿用源头代码风格**：本次新增或修改的包、目录、文件、方法、函数、变量和类型均沿用目标项目原有组织与命名。已有 `avx` / `avx2` / `sse` 分层时，在同层增加 `neon` 和按需 `sve`，同一入口对外接口同名；同包架构实现沿用已有内部标识方式，不为迁移强制拆包或重命名无关代码。委托输出、生成模板和集成代码都遵循这一约束。
+**沿用源头代码风格**：本次新增或修改的包、目录、文件、方法、函数、变量和类型均沿用目标项目原有组织与命名。已有按 ISA 分层的项目沿用其组织方式接入实际生成的变体，保持入口接口一致；同包架构实现沿用已有内部标识方式，不为迁移强制拆包或重命名无关代码。委托输出、生成模板和集成代码都遵循这一约束。
 
 下列既有 CGO 与手写 Plan9 方法继续用于原有范围；Native 生成链不继承其中的纯 Go 替代或 CGO `SIMD_STRATEGY=disable` 决策，不擅自互换 JIT/SL。委托范围、实际 Native 改造、生成链与模式、重新生成命令及产物、集成与分发变更和未解决项按专用参考记入现有 `fix_history.txt` / `source_changes.txt`，供阶段 5 按来源排错、阶段 6 条件汇总。
 
@@ -219,7 +219,7 @@ go_binary(
 
 ### 4.2.2 普通 Plan 9 迁移与已有 arm64 热点优化
 
-**来源先行**：根据生成配置和绑定记录区分普通 Plan 9 与 Native；Native 的静态 `.s` 仍只走 [Native 参考](references/native-loader-migration.md) 的 `asm2arm_tool`，不能送入下述模板、编码或人工改写流程。
+**来源先行**。普通 Go 汇编按下述 CFG、模板及模型流程迁移。构建规则及专用绑定共同证明属于 Native 生成链的静态 `.s` 按 [Native 参考](references/native-loader-migration.md) 从可维护输入重新生成。
 
 函数较多或预计转换耗时较长时，先读取[批量并行转换](../references/plan9-parallel-migration.md)。扫描完成后核对函数调用、共享合同及写入范围，划分独立组和前置依赖；生成前登记后才派发隔离转换任务。主编排串行调用含探针的生成入口、处理公共改动与集成，阶段 5 仍前台串行验证。以下逐函数要求同时适用于每个子任务。按[任务计划](../references/plan9-parallel-migration.md#阶段-4-的任务计划)封存普通 Plan 9 的当前任务版本，按[资源检索和生成检查](../references/plan9-replay-and-delivery.md#阶段-4-的检索与生成检查)执行 `inspect` 和 `plan`。生成命令传入 `--resource-plan`。手写任务先通过同一计划检查，后续归档与发布核对该计划。
 
@@ -398,7 +398,7 @@ var size int64 = 0x7FFFFFFF
 
 ## 4.3 修改完整性验证
 
-独立 C/C++ 委托结果先按 [Native 迁移参考](references/native-loader-migration.md) §4～§5 核对修改范围。涉及 Native 生成物时，仅核对工具生成记录、产物存在性、接口声明及构建和分发配置。确认 NEON 保底，及当前 CPU 支持 SVE 时的工具生成和接入证据。其完整性由工具记录、构建和黑盒测试判断。
+独立 C/C++ 委托结果按 [Native 迁移参考](references/native-loader-migration.md) §4～§5 核对修改范围。有 Native 生成物时，逐入口核对生成记录、产物、构建与绑定接口、目标 ISA 和分发配置。用真实调用确认预期实现生效，已发现的 SVE 候选关联数据处理和对照证据。
 
 全部报告条目处理完毕后，执行以下检查，确认没有遗漏：
 
@@ -410,7 +410,7 @@ var size int64 = 0x7FFFFFFF
 
 ### 4.3.2 记录修改清单
 
-本次实际修改、重新生成或集成 Native 时，在既有 `fix_history.txt` / `source_changes.txt` 中保存对应源文件/入口、原模式与命名、NEON/按需 SVE 生成记录、产物路径、集成和分发变更及验证状态；不能只用 diff 统计代替这些证据，也不把仅识别到 Native 记为已改造。
+本次实际修改、重新生成或集成 Native 时，在既有 `fix_history.txt` / `source_changes.txt` 中保存对应源文件/入口、原模式与命名、各 ISA 候选的生成记录、产物路径、集成和分发变更及验证状态；不能只用 diff 统计代替这些证据，也不把仅识别到 Native 记为已改造。
 
 ```bash
 # 将本阶段的所有修改记录到工作目录
@@ -442,5 +442,5 @@ git -C "$PROJECT_ROOT" diff --stat "$MIGRATION_BASE_REV" 2>/dev/null \
 - [ ] 残留检查按来源和实际构建选择完成，已记录仍需阶段 5 核实的路径
 - [ ] 修改清单、实际 Go 工具链、语料及模板命中、应用后的模型改进、生成参数、WORD 作用范围和验证计划已按需写入 `$WORK_DIR/reports/source_changes.txt`
 - [ ] 扫描或授权缺口已注明受影响项、保留路径和恢复条件，未完成项已交阶段 6 汇总
-- [ ] 实际发生 Native 变更时，已记录源头风格、原 JIT/SL 模式、NEON/按需 SVE 的改造、重新生成和集成证据
+- [ ] 实际发生 Native 变更时，已记录源头风格、原 JIT/SL 模式、各 ISA 候选的改造、重新生成和集成证据
 - [ ] 确认所有修改中 x86 代码路径未被删除（最小侵入原则）

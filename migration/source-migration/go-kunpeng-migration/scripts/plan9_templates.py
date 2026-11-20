@@ -2,7 +2,7 @@
 """Search and instantiate reviewed Plan 9 candidates; encode SVE with an assembler.
 
 The index describes candidates, not proof of semantic or performance correctness.
-Native/Loader inputs belong to asm2arm_tool and are never accepted here.
+Use the generator identified by the source project for Native/Loader inputs.
 Only the Python standard library is required. Build tools are used as subprocesses.
 """
 
@@ -180,7 +180,7 @@ def validate_entry(root, item):
 
 def check_route(route):
     if route != "plan9":
-        raise Plan9Error("Native/Loader inputs must use asm2arm_tool; this helper only accepts the Plan 9 route", "native_route_not_supported")
+        raise Plan9Error("This helper accepts Plan 9 inputs. Use the source project's generator for Native/Loader inputs.", "native_route_not_supported")
 
 
 # Catalog signatures use simple Go value types. Keep unhandled forms on the
@@ -268,6 +268,17 @@ def compatible(item, args):
     return True
 
 
+def candidate_contract(entry, fields=("id", "kind", "semantic", "keywords", "corpus_ids", "variant",
+                                      "signature", "abi", "min_go", "max_go", "toolchain_flavor", "features",
+                                      "vl", "writable_slices", "constraints", "registers", "files", "scope")):
+    """Expose implementation requirements and template identity, leaving corpus history in the index."""
+    contract = {key: entry[key] for key in fields if key in entry}
+    if "validation" in entry:
+        validation = entry["validation"]
+        contract["validation"] = {key: validation[key] for key in ("status", "source_sha256") if key in validation}
+    return contract
+
+
 def search(index, args):
     # A pasted Plan 9 symbol locates the source. Its spelling carries no contract.
     query = re.sub(r"(?<!\S)(?:[^\s]*·[^\s]*|[^\s]+\(SB\))(?=\s|$)", "", args.query)
@@ -289,7 +300,7 @@ def search(index, args):
         elif (args.query.strip() and not tokens and not getattr(args, "signature", None)
               or not all(token in haystack for token in tokens)):
             continue
-        result.append(item)
+        result.append(candidate_contract(item))
     if ranked:
         result.sort(key=lambda item: -scores[item["id"]])
     return {"status": "ok", "candidates": result, "note": "Search matches are candidates; suitability, toolchain support and target performance still require validation."}
@@ -965,7 +976,7 @@ def make_parser():
     probe_parser.add_argument("--toolchain-flavor", help="User-reported toolchain family; defaults to unknown")
     probe_parser.add_argument("--sample", help="Complete Plan 9 sample in the actual vendor dialect")
     for sub in (search_parser, instantiate_parser, commands.choices["validate"], probe_parser):
-        sub.add_argument("--route", default="plan9", help="Only plan9 is accepted; Native inputs belong to asm2arm_tool")
+        sub.add_argument("--route", default="plan9", help="Accepts plan9. Native inputs use the generator identified by the source project.")
     return parser
 
 

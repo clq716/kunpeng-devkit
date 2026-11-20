@@ -433,7 +433,7 @@ def whole_template_reviews(current):
 
 def inspect_loop_templates(loops, current, catalog, features, go_version):
     """Search by loop behavior; require a separate boundary/state review to instantiate."""
-    from plan9_templates import compatible
+    from plan9_templates import candidate_contract, compatible
 
     reviews = {region["id"]: region for region in (current or {}).get("regions", [])}
     filters = SimpleNamespace(feature=features, go_version=go_version, kind="kernel")
@@ -462,7 +462,7 @@ def inspect_loop_templates(loops, current, catalog, features, go_version):
                 if (set(review.get("blocks", [])) != set(loop["blocks"]) or
                         set(review.get("source_lines", loop["source_lines"])) != set(loop["source_lines"])):
                     raise WorkspaceError("A complete loop template review must cover every parent block and instruction")
-                matched.append({**asset, "contract_review": proof})
+                matched.append({**candidate_contract(asset), "contract_review": proof})
         yield {**loop, "requires_sve": bool(review.get("sve")),
                "template_search": sorted(hits, key=lambda h: (-len(h["terms"]), h["id"])),
                "matched_templates": matched}
@@ -651,12 +651,12 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
                     or not isinstance(review, dict) or review.get("status") not in ("matched", "inapplicable")):
                 continue
             if templates.compatible(item, filters):
-                template_search["candidates"].append(item)
+                template_search["candidates"].append(templates.candidate_contract(item))
             elif review["status"] == "matched":
                 # Source equivalence survives an ISA correction. Keep the semantic evidence out of executable hits.
                 without_isa = SimpleNamespace(**{**vars(filters), "feature": None})
                 if templates.compatible(item, without_isa):
-                    template_search.setdefault("isa_filtered", []).append(item)
+                    template_search.setdefault("isa_filtered", []).append(templates.candidate_contract(item))
                 else:
                     raise WorkspaceError(f"Confirmed SVE template {item['id']} conflicts with the inspected ABI, "
                                          "signature or Go version; reconcile the inspection with the source review")

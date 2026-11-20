@@ -52,7 +52,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -118,7 +118,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -178,7 +178,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -236,7 +236,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -294,7 +294,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -361,7 +361,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -426,7 +426,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -492,7 +492,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -557,7 +557,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -623,7 +623,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -688,7 +688,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -754,7 +754,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -815,7 +815,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "validation_history": [
         {
           "source_sha256": {
@@ -888,7 +888,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -947,7 +947,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -1004,7 +1004,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -1069,7 +1069,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -1132,7 +1132,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -1187,7 +1187,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "call-overhead"
@@ -1249,7 +1249,7 @@
       "authorship": "Original structure example.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only"
     },
     {
       "id": "structure-nonleaf-go-call",
@@ -1303,7 +1303,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "call-overhead"
@@ -1359,7 +1359,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "call-overhead"
@@ -1416,7 +1416,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "call-overhead"
@@ -1478,7 +1478,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "call-overhead"
@@ -1550,7 +1550,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "microbenchmark"
@@ -1605,7 +1605,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "corpus_ids": [
         "S155"
       ],
@@ -1664,7 +1664,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "corpus_ids": [
         "S156"
       ],
@@ -1736,7 +1736,7 @@
       "authorship": "Original implementation with a project-independent contract.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "corpus_ids": [
         "V146",
         "V10",
@@ -1811,7 +1811,7 @@
       "authorship": "Original implementation with a project-independent contract.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "corpus_ids": [
         "V145",
         "V14",
@@ -1884,7 +1884,7 @@
       "authorship": "Original implementation with a project-independent contract.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "corpus_ids": [
         "S160",
         "V07",
@@ -1952,7 +1952,7 @@
       "authorship": "Original implementation with a project-independent contract.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "corpus_ids": [
         "S161",
         "S32",
@@ -2021,7 +2021,7 @@
       "authorship": "Original implementation; references describe ISA/ABI only.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "corpus_ids": [
         "V38",
         "V105"
@@ -2090,7 +2090,7 @@
       "authorship": "Original implementation; references describe ISA/ABI only.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "corpus_ids": [
         "V38",
         "V105"
@@ -2156,7 +2156,7 @@
       "authorship": "Original implementation; references describe ISA/ABI only.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "corpus_ids": [
         "V17",
         "V20"
@@ -2242,7 +2242,7 @@
       "authorship": "Original implementation; references describe ISA/ABI only.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native",
+      "scope": "ordinary-plan9-only",
       "corpus_ids": [
         "V07",
         "S53",
@@ -2318,7 +2318,7 @@
       "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
       "license": "MulanPSL-2.0",
       "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only; not Sonic Native"
+      "scope": "ordinary-plan9-only"
     }
   ]
 }

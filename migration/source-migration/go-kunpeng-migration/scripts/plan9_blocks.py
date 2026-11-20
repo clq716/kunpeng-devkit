@@ -180,6 +180,14 @@ def expand_block(root, entry, instance):
                       "rendered_sha256": backend.digest(expanded), "validation": entry["validation"]}
 
 
+def candidate_contract(entry):
+    """Return the catalog fields used to select, bind and verify a block for the current source."""
+    fields = ("id", "kind", "semantic", "keywords", "corpus_ids", "min_go", "features",
+              "parameters", "inputs", "outputs", "clobbers", "flags", "conditions", "distinct",
+              "memory_effects", "region_match", "file")
+    return backend.candidate_contract(entry, fields)
+
+
 def search(catalog, corpus, args):
     selected = []
     for entry in catalog["templates"]:
@@ -195,7 +203,7 @@ def search(catalog, corpus, args):
         if args.feature is not None and not set(entry["features"]).issubset(args.feature):
             continue
         selected.append(entry)
-    shown = selected[:args.limit]
+    shown = [candidate_contract(entry) for entry in selected[:args.limit]]
     identifiers = {rule for entry in shown for rule in entry["corpus_ids"]}
     rules = [row for row in corpus if row["id"] in identifiers]
     return {"status": "candidates", "total": len(selected), "truncated": len(shown) < len(selected),

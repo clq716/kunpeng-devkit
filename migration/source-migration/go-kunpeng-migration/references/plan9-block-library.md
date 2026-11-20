@@ -1,12 +1,12 @@
 # 普通 Plan 9 可执行指令规则与代码块模板
 
-阶段 4 完成 DevKit 扫描后，对整函数模板未覆盖或可独立优化的区域使用本参考。模型分析完整函数的控制流、Go ABI、寄存器与 flags 依赖、字段布局及访存边界，再选择能够满足局部契约的片段。外部调用、非叶函数及未覆盖形式继续按 [完整函数迁移参考](../source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md) 处理。来源属于 Native 的生成物继续使用 `asm2arm_tool`。
+阶段 4 完成 DevKit 扫描后，对整函数模板未覆盖或可独立优化的区域使用本参考。模型分析完整函数的控制流、Go ABI、寄存器与 flags 依赖、字段布局及访存边界，再选择能够满足局部契约的片段。外部调用、非叶函数及未覆盖形式继续按 [完整函数迁移参考](../source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md) 处理。已归属 Native 的产物按项目实际生成规则重新生成。
 
 ## 检索和契约
 
 阶段 4 使用 [`inspect`](plan9-replay-and-delivery.md#阶段-4-的检索与生成检查)进行实际迁移检索。以下命令用于单独查看资源和检查索引。
 
-[代码块工具](../scripts/plan9_blocks.py) 使用 [块索引](../assets/plan9-arm64/blocks/index.json)。索引中的 `corpus_ids` 关联 [映射语料与资源术语](../source-migration-scan/references/plan9-corpus-integration.md#资源术语)，查询命中后一起读取源形式、完整条件、父子规则和证据。D/E/U 保留原语料含义，片段的实现和验证状态单独记录。
+[代码块工具](../scripts/plan9_blocks.py) 使用 [块索引](../assets/plan9-arm64/blocks/index.json)。索引中的 `corpus_ids` 关联 [映射语料与资源术语](../source-migration-scan/references/plan9-corpus-integration.md#资源术语)，查询命中后一起读取源形式、完整条件、父子规则和证据。D/E/U 保留原语料含义，片段的实现和验证状态单独记录。阶段 4 交给模型的是模板契约、片段和本次命中的源位置。历史项目的路径、函数名和测量记录仅供追溯，候选选型以本项目同入口实测为准。
 
 ```bash
 python3 "$SKILL_DIR/scripts/plan9_blocks.py" search --corpus-id V45
@@ -59,8 +59,8 @@ python3 "$SKILL_DIR/scripts/plan9_blocks.py" validate
 {
   "schema_version": 1,
   "route": "plan9",
-  "asm_source": "lz77_arm64.s.in",
-  "go_source": "lz77_arm64.go.in",
+  "asm_source": "checksum_arm64.s.in",
+  "go_source": "checksum_arm64.go.in",
   "blocks": [
     {
       "id": "crc",
@@ -81,14 +81,14 @@ python3 "$SKILL_DIR/scripts/plan9_blocks.py" validate
 
 ```bash
 python3 "$SKILL_DIR/scripts/plan9_blocks.py" compose \
-  --recipe "$WORK_DIR/build/lz77-recipe.json" \
+  --recipe "$WORK_DIR/build/checksum-recipe.json" \
   --resource-plan "$RESOURCE_PLAN" \
   --phase 4 --route plan9 --package "$PACKAGE" --function "$FUNCTION" \
   --go "$PROJECT_GO" --go-version "$PROJECT_GO_VERSION" \
   --build-cwd "$PACKAGE_DIR" --encoding auto \
   --encoder "$ENCODER" --encoder-kind clang \
   --cache-dir "$WORK_DIR/build/plan9-encoding-cache" \
-  --output "$WORK_DIR/build/lz77-candidate"
+  --output "$WORK_DIR/build/checksum-candidate"
 ```
 
 工具检查已声明的参数、约束、活跃值及槽位，并对完整候选执行汇编核验。`conditions_checked` 保存模型核对得到的证据，工具校验其记录完整性，模型仍须分析任意宿主代码和实际控制流。特别要检查窄寄存器写回、F/V/Z 重叠、跨块 flags、字段布局、指针别名、所有退出路径及跨调用状态。

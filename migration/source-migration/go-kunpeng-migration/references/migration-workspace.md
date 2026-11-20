@@ -41,14 +41,14 @@ rsync -a -- "${BASELINE_ROOT:?}/" "${PROJECT_ROOT:?}/" || exit 1
 
 ## 按来源准备 DevKit 扫描
 
-阶段 2 根据已有配置、绑定声明和文件身份写入 `asm_graph/source-routes.json`。在 `files` 中逐文件记录所有已选汇编、已识别 Native 实现及生成物、需要暂缓的疑似项。混合目录保留路径级归属。常规 Go 和构建上下文可省略，未登记的汇编默认归为 `unknown`。归属取值为 `plan9`（Go 汇编器直接构建）、`native`（专用 Native 实现或生成物）、`cgo-gas`（C 工具链处理）、`go`、`support`、`unknown`。每个显式条目附证据。
+阶段 2 根据已有配置、绑定声明和文件身份写入 `asm_graph/source-routes.json`。在 `files` 中逐文件记录所有已选汇编、已识别 Native 实现及生成物、需要暂缓的疑似项。混合目录保留路径级归属。常规 Go 和构建上下文可省略，未登记的汇编默认归为 `unknown`。归属取值为 `plan9`（Go 汇编器直接构建）、`native`（专用 Native 实现或生成物）、`cgo-gas`（C 工具链处理）、`go`、`support`、`unknown`。每个显式条目附证据。Native 路径若已查明原生成方法，可在 `method` 中登记构建规则里的生成器或目标名称，供交付时核对。
 
 ```json
 {
   "schema_version": 1,
   "files": [
     {"path": "pkg/hash_amd64.s", "route": "plan9", "evidence": "Go 包构建选中该文件"},
-    {"path": "pkg/codec_arm64.go", "route": "native", "evidence": "生成配置登记为 asm2arm_tool 产物"},
+    {"path": "pkg/codec_arm64.go", "route": "native", "method": "generate-codec", "evidence": "Makefile 的 generate-codec 目标将该文件登记为输出"},
     {"path": "pkg/bridge.S", "route": "cgo-gas", "evidence": "CGO 对应的 C 构建目标引用"}
   ]
 }

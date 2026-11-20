@@ -37,7 +37,7 @@ def region_lines(observed, region):
 
 def regional_resources(observed, region, ws=None):
     """Project inspected matches onto this source range for every delegation scope."""
-    from plan9_blocks import DEFAULT_BLOCKS, binding_contract
+    from plan9_blocks import DEFAULT_BLOCKS, binding_contract, candidate_contract
     from plan9_resources import verify_block_contract
 
     lines = region_lines(observed, region)
@@ -78,7 +78,7 @@ def regional_resources(observed, region, ws=None):
     for item in rules:
         locations.setdefault(item["id"], []).append({"corpus_id": item["corpus_id"], "source_lines": item["source_lines"]})
     assets = read_json(DEFAULT_BLOCKS / "index.json")["templates"]
-    reusable = [{**item, "source_matches": sorted(locations[item["id"]], key=lambda hit: hit["source_lines"]),
+    reusable = [{**candidate_contract(item), "source_matches": sorted(locations[item["id"]], key=lambda hit: hit["source_lines"]),
                  "assembly": (DEFAULT_BLOCKS / item["file"]).read_text(encoding="utf-8")}
                 for item in assets if item["id"] in locations]
     forms = {form["source_form"]: form for lookup in observed.get("mappings", []) for form in lookup["forms"]}

@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import PurePosixPath
+import re
 import sys
 import tempfile
 
@@ -13,7 +14,7 @@ if __name__ == "__main__":
 
 import plan9_resources as resources
 from plan9_performance_gate import delivery_completion, performance_proposal
-from plan9_scan import ASSEMBLY_SUFFIXES, load_routes, route_artifact
+from plan9_scan import ASSEMBLY_SUFFIXES, bind_native_method, load_routes, route_artifact
 from plan9_tasks import active_plan, check_current_text_scope, task_plan_lock
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, verify_ref, write_json
 
@@ -368,11 +369,16 @@ def check_common_assembly(workspace, before, after, unit, scan_routes, prior_rou
         routes, chain = load_routes(workspace.root, unit.get("assembly_routes", scan_routes))
         if scan_routes not in chain:
             raise WorkspaceError("Common patch source routes must extend the routes used for DevKit")
-        for name in prior_routes.keys() & routes.keys():
-            if prior_routes[name]["route"] != "unknown" and routes[name]["route"] != prior_routes[name]["route"]:
+        for name, previous in prior_routes.items():
+            if name not in routes or previous["route"] == "unknown":
+                routes.setdefault(name, previous)
+                continue
+            if routes[name]["route"] != previous["route"]:
                 raise WorkspaceError(f"Cannot change a confirmed source route at delivery: {name}")
-        routes = {**prior_routes, **{name: item for name, item in routes.items()
-                                     if name not in prior_routes or prior_routes[name]["route"] == "unknown"}}
+            if previous["route"] == "native" and "method" in routes[name]:
+                routes[name] = bind_native_method(previous, routes[name]["method"])
+            else:
+                routes[name] = previous
         specialty = {}
         for path in sorted(changed):
             route = routes.get(path, {}).get("route")
@@ -397,11 +403,23 @@ def check_common_assembly(workspace, before, after, unit, scan_routes, prior_rou
                     (evidence.get("parent_tree"), evidence.get("result_tree")) != (before, after)):
                 raise WorkspaceError(f"Source validation evidence does not match this patch: {path}")
             method = evidence.get("method")
-            if not isinstance(method, str) or not method.strip() or (route == "native" and method != "asm2arm_tool"):
+            if not isinstance(method, str) or not method.strip():
                 raise WorkspaceError(f"Record the original generator or CGO build method for: {path}")
             log = route_artifact(workspace.root, evidence["log"])
             if log.is_relative_to(workspace.repo) or not log.stat().st_size:
                 raise WorkspaceError(f"Missing independent source validation log: {path}")
+            if route == "native":
+                recorded = routes[path].get("method")
+                bound_route = bind_native_method(routes[path], method)
+                if recorded is None:
+                    # Older route manifests named generators in free text or in the build log.
+                    pattern = re.compile(rb"(?<![\w.-])" + re.escape(method.encode()) + rb"(?![\w.-])")
+                    with log.open("rb") as stream:
+                        matches = pattern.search(routes[path]["evidence"].encode()) or any(
+                            pattern.search(line) for line in stream)
+                    if not matches:
+                        raise WorkspaceError(f"Native generation method does not match source or generation evidence: {path}")
+                routes[path] = bound_route
             if not any(check.get("kind") == "specialty" and path in check_paths(check.get("paths", [])) for check in checks):
                 raise WorkspaceError(f"Add a scoped final specialty runtime check for: {path}")
             declared.add(path)

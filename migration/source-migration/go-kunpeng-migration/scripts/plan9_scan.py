@@ -43,6 +43,15 @@ def source_path(value):
     return value
 
 
+def bind_native_method(route, method):
+    """Add a generator to a classified path without replacing its original evidence."""
+    if not isinstance(method, str) or not method.isprintable() or not method.strip():
+        raise WorkspaceError(f"Invalid Native generation method: {route['path']}")
+    if route.get("method", method) != method:
+        raise WorkspaceError(f"Cannot change a confirmed Native generation method: {route['path']}")
+    return {**route, "method": method}
+
+
 def load_routes(root, reference):
     """Resolve stage 2 classifications and their explicit later amendments."""
     chain, seen = [], set()
@@ -70,6 +79,10 @@ def load_routes(root, reference):
                 raise WorkspaceError(f"Duplicate or invalid source route: {name}")
             if name in result and result[name]["route"] == "native" and route != "native":
                 raise WorkspaceError(f"Cannot reassign a confirmed Native implementation: {name}")
+            if route == "native":
+                previous = result.get(name, {})
+                original = previous if previous.get("route") == "native" else item
+                item = bind_native_method(original, item["method"]) if "method" in item else original
             local.add(name)
             result[name] = item
     return result, [reference for reference, _ in chain]

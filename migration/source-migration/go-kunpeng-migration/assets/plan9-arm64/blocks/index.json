@@ -190,8 +190,7 @@
       "keywords": [
         "crc32c",
         "word",
-        "hash",
-        "lz77"
+        "hash"
       ],
       "corpus_ids": [
         "V45"
@@ -245,8 +244,7 @@
       "keywords": [
         "scaled",
         "address",
-        "arithmetic",
-        "lz77"
+        "arithmetic"
       ],
       "corpus_ids": [
         "S20"
@@ -311,8 +309,7 @@
         "signed",
         "compare",
         "branch",
-        "greater",
-        "lz77"
+        "greater"
       ],
       "corpus_ids": [
         "S34"
@@ -366,8 +363,7 @@
         "logical",
         "right",
         "variable",
-        "shift",
-        "lz77"
+        "shift"
       ],
       "corpus_ids": [
         "S57"
@@ -423,8 +419,7 @@
         "trailing",
         "zero",
         "bit",
-        "scan",
-        "lz77"
+        "scan"
       ],
       "corpus_ids": [
         "S49"
@@ -476,8 +471,7 @@
         "bzhi",
         "low",
         "bits",
-        "mask",
-        "lz77"
+        "mask"
       ],
       "corpus_ids": [
         "S59"
@@ -554,8 +548,7 @@
         "atomic",
         "memory",
         "increment",
-        "uint32",
-        "lz77"
+        "uint32"
       ],
       "corpus_ids": [
         "S145"
@@ -614,8 +607,7 @@
         "lz77",
         "input",
         "offset",
-        "normalization",
-        "lz77"
+        "normalization"
       ],
       "corpus_ids": [
         "S20",
@@ -876,8 +868,7 @@
         "bounded",
         "common",
         "prefix",
-        "scalar",
-        "lz77"
+        "scalar"
       ],
       "corpus_ids": [
         "S49",
@@ -1164,8 +1155,7 @@
         "bounded",
         "common",
         "prefix",
-        "neon",
-        "lz77"
+        "neon"
       ],
       "corpus_ids": [
         "V14",
@@ -1489,8 +1479,7 @@
         "bounded",
         "common",
         "prefix",
-        "sve",
-        "lz77"
+        "sve"
       ],
       "corpus_ids": [
         "V14",
@@ -1588,7 +1577,7 @@
         "evidence": [
           "Go 1.27.4 (GOEXPERIMENT=simd) and openEuler Go 1.24.6 native composition verified 16 SVE instruction encodings against independent Clang 21.1.8 for two distinct register bindings. Go 1.16.15 composed via the scope-authorized WORD path. Linked BRKB and CNTP bytes match in all three builds.",
           "Linux/arm64 link and go vet -asmdecl passed for all three toolchains. QEMU 10.2.1 independently matched the scalar reference across measured VLs of 128, 256, 512 and 2048 bits, 132,753 to 134,190 test cases per configuration and two bindings. Covered each first differing position for lengths 1–257, multi-vector tails, multiple differences, read-only overlap and guard pages.",
-          "Kunpeng 920B (Go 1.16.15 WORD, actual VL 32 bytes): scalar/NEON/previous SVE differential passed through tails to 300 bytes and 16 alignment pairs. Ten samples per kernel measured the 256-byte last-byte mismatch at 9.50 ns versus 25.74 ns previous SVE and 14.79 ns NEON. FastGo compression entry A/B found no significant gain. Measure each new host independently."
+          "Kunpeng 920B (Go 1.16.15 WORD, actual VL 32 bytes): scalar/NEON/previous SVE differential passed through tails to 300 bytes and 16 alignment pairs. Ten samples per kernel measured the 256-byte last-byte mismatch at 9.50 ns versus 25.74 ns previous SVE and 14.79 ns NEON."
         ],
         "artifact_sha256": {
           "prefix_arm64_test.go": "6c037cdb924eb369c91de483ddbb4692d1e61437433688ca78ec4bd92ebb61ec",
@@ -2813,8 +2802,7 @@
         "constant",
         "float64",
         "in-place",
-        "broadcast",
-        "gonum"
+        "broadcast"
       ],
       "corpus_ids": [],
       "min_go": "1.16",
@@ -2927,8 +2915,7 @@
         "constant",
         "float64",
         "in-place",
-        "broadcast",
-        "gonum"
+        "broadcast"
       ],
       "corpus_ids": [],
       "min_go": "1.27.3",
@@ -3049,8 +3036,7 @@
         "constant",
         "float64",
         "in-place",
-        "broadcast",
-        "gonum"
+        "broadcast"
       ],
       "corpus_ids": [],
       "min_go": "1.27.3",
@@ -3171,8 +3157,7 @@
         "constant",
         "float64",
         "in-place",
-        "broadcast",
-        "gonum"
+        "broadcast"
       ],
       "corpus_ids": [],
       "min_go": "1.16",
@@ -3285,8 +3270,7 @@
         "constant",
         "float64",
         "in-place",
-        "broadcast",
-        "gonum"
+        "broadcast"
       ],
       "corpus_ids": [],
       "min_go": "1.27.3",
@@ -3407,8 +3391,7 @@
         "constant",
         "float64",
         "in-place",
-        "broadcast",
-        "gonum"
+        "broadcast"
       ],
       "corpus_ids": [],
       "min_go": "1.27.3",

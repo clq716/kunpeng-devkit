@@ -143,7 +143,7 @@ printf 'build exit=%s log=%s\n' "$BUILD_EXIT_CODE" "$LOG_FILE"
 
 普通 Plan 9 的 SVE 修复回到[阶段 4.1](../simd-sve-migration/SKILL.md)，沿用原候选身份登记新代；同条件、同交付树已通过的公开入口实测按现有结果复用规则处理。
 
-**来源路由优先**：独立 C/C++ 与 Native 生成链（JIT/SL）先按阶段 4 记录和 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 回到原委托或生成流程；未记录来源的新错误先补查来源。仅涉及 Native 生成链时，只依据工具/构建日志修正输入配置、参数或集成代码，再通过 `asm2arm_tool` 重新生成；不得分析生成代码具体逻辑或手改生成机器码、静态汇编、元数据，不得用通用案例擅自互换 JIT/SL，或以新增纯 Go、CGO、标量实现规避 Native 适配；CGO 的 `disable` 决策不适用于该链。Native 修复继续沿用源头命名和 NEON 保底；当前 CPU 支持 SVE 时，重新生成也须添加 `--features=+sve` 的 SVE 生成轮，后续同时保留 NEON/SVE 两条路线与运行时分发条件。下方速查表、案例库和 Plan9 专项排错继续用于其原有代码范围。
+**来源路由优先**。依阶段 4 的构建与绑定证据，独立 C/C++ 错误交回原委托，Native 生成或接入错误按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 检查原项目输入、工具链、ABI 及分派配置；修复可维护输入后按原模式重新生成并验证。来源未知先核实构建规则及实际消费位置，普通 CGO 和 Plan 9 继续按各自流程处理。
 
 **首要依据**：先核对 `$WORK_DIR/reports/devkit-*/` 的扫描建议，再按下方速查表 → 案例库顺序修复。
 
@@ -198,7 +198,7 @@ printf 'build exit=%s log=%s\n' "$BUILD_EXIT_CODE" "$LOG_FILE"
 - 修复前将受影响的失败版本保存在 `WORK_DIR` 的隔离目录，记录副本或可相对明确基线重放的补丁路径及摘要。修改普通 Plan 9 候选的汇编、Go 宿主或生成输入前，沿用 `candidate_id` 增加 `revision`，在 `fix_history.txt` 关联失败证据并返回阶段 4。按[生成前检查](../references/plan9-replay-and-delivery.md#阶段-4-的检索与生成检查)完成 `inspect` 和 `plan` 后再改写、生成和归档。保留未受影响的检索及验证证据，按相同摘要复用。完成后追加前后版本、改动原因、实际优化点和资源应用变化，关联修复后同一反例的复验结果。生成失败且没有完整源码时，保留生成输入及错误日志。
 - 采用、撤回或未采用时追加处置与依据。回退前保全要移除的候选证据，回退后记录实际撤除或恢复的文件与入口、保留实现的版本及其复验日志或未验证原因。即使该候选没有出现在最终源码差异，仍保留原始生成、失败、修复和复验记录供阶段 6 查询。
 
-其他修复沿用下方格式。实际涉及 Native 改造、重新生成或集成变更时，同时续写既有 `source_changes.txt`，保留源文件/入口、JIT/SL 模式、NEON/按需 SVE 产物、生成命令、集成与分发变更和验证状态，供阶段 6 按条件汇总；仅识别或未执行的工作如实记录：
+其他修复沿用下方格式。实际涉及 Native 改造、重新生成或集成变更时，同时续写既有 `source_changes.txt`，保留源文件/入口、JIT/SL 模式、各 ISA 变体的实际产物、生成命令、集成与分发变更和验证状态，供阶段 6 按条件汇总；仅识别或未执行的工作如实记录：
 
 ```bash
 FIX_LOG="$WORK_DIR/reports/fix_history.txt"
@@ -220,7 +220,7 @@ EOF
 
 ## 7. 编译成功后收尾
 
-涉及 Native 生成链（JIT/SL）时，先按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 通过工具记录、构建结果及黑盒测试验证实际 Loader/静态调用路径与目标平台行为，不分析生成代码具体逻辑。当前 CPU 支持 SVE 时，后续同时保留并验证 NEON/SVE 两条路线；核对 NEON 保底及“对应 SVE 产物已生成且运行 CPU 支持全部所需特性才选择 SVE”的分发配置，并确认 x86 逻辑未改。将实际重新生成、集成和验证证据及未执行项写入 `fix_history.txt` / `source_changes.txt`；编译成功不能证明性能无劣化。下方 §7.1 验证普通 Plan9（含其纯 Go 对照/候选），不把工具生成的静态 Native 当作手写汇编；§7.2 的黑盒性能验证及 §7.3 通用收尾仍执行，Native 不适用普通 Plan9 的模板/WORD/反汇编流程。
+涉及 Native 生成链时，按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 检查本轮产物经原加载器或静态绑定接入，按运行时 ISA 条件验证实际分派，并在目标机进行真实入口差分和性能对照。已登记的 SVE 候选还须有处理非零数据的证据。已验证、失败及未执行项分别记入 `fix_history.txt` / `source_changes.txt`。§7.1 对应普通 Plan 9；Native 的生成与黑盒验证证据进入 §7.2～§7.3。
 
 ### 7.1 Go 汇编专项验证（条件执行）
 
