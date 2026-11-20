@@ -89,7 +89,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" plan \
 
 在目标机的主 OpenCode 会话中执行，`PLAN9_PARENT_SESSION_ID` 指启动器为这次迁移选择的真实会话。使用 `opencode run --session <id> --model <provider/model#variant>` 的启动器可以直接传入同一 ID。子任务继承工作目录和上下文引用。凭据由现有模型服务管理。
 
-新建计划或显式修订计划时，工具从 [4.1 SVE 子 Skill](../simd-sve-migration/SKILL.md) 封存生成指令，在 `sve_specialist` 中登记其文件引用。模板和模型作业都按此引用归档；实际请求的同名字段可核对模型收到的指令。同一计划中断恢复时沿用原来冻结的版本。历史计划要采用 4.1，使用当前活动计划作为 `parent_plan` 创建修订。
+新建计划或显式修订计划时，工具从 [4.1 SVE 子 Skill](../simd-sve-migration/SKILL.md) 封存生成指令及其中链接的 ISA 查证、WORD 排错、NEON 差分与 P0 复跑方法摘要，在 `sve_specialist` 中登记快照。模板和模型作业都按此引用归档。模型请求的 `sve_specialist.instructions` 包含实际下发的方法正文。同一计划中断恢复时沿用原来冻结的版本。历史计划要采用 4.1，使用当前活动计划作为 `parent_plan` 创建修订。
 
 每一次交给模型的局部或整循环请求都会携带实测架构、内核能力字、支持及未知或不支持的指令集、进程 SVE 向量字节数、原始证据摘要和主会话选定的模型。签收时复核实际交给源码生成模型的请求。早期仅在作业元数据中绑定目标机的模型回执可以查阅，当前流程需要重新生成。
 
