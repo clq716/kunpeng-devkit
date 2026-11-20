@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 
 	"sourcedock.dev/petrbalvin/gasm-sdk/arch"
@@ -37,6 +38,28 @@ type asmOperand struct {
 	Class    string     `json:"register_class,omitempty"`
 }
 
+// Go's x86 assembler names its low byte registers differently from the SDK
+// and accepts X16..X31 and Y16..Y31 in EVEX forms.
+func goRegister(raw, target string) (name, class string) {
+	if reg, ok := arch.ForArch(arch.Arch(target)).Register(raw); ok {
+		return strings.ToUpper(reg.Name), reg.Class.String()
+	}
+	if target != "amd64" {
+		return "", ""
+	}
+	name = strings.ToUpper(raw)
+	switch name {
+	case "SIB", "DIB", "BPB", "SPB":
+		return name, arch.GPRSub.String()
+	}
+	if len(name) == 3 && (name[0] == 'X' || name[0] == 'Y') {
+		if n, err := strconv.Atoi(name[1:]); err == nil && n >= 16 && n <= 31 {
+			return name, arch.Vector.String()
+		}
+	}
+	return "", ""
+}
+
 func operandFacts(o *ast.Operand, target string) asmOperand {
 	a := o.Addr
 	v := asmOperand{Raw: o.Raw, Base: a.Base, Index: a.Index, Scale: a.Scale, Offset: a.Offset, Shift: a.Shift}
@@ -44,17 +67,23 @@ func operandFacts(o *ast.Operand, target string) asmOperand {
 	if o.Kind == ast.OpImmediate {
 		v.Kind = "immediate"
 		v.Float, v.Literal = o.Imm.Float, o.Imm.Str
+		if o.Imm.Neg && v.Float != "" {
+			v.Float = "-" + v.Float
+		}
 		v.Base, v.Index, v.Scale = o.Imm.Base, o.Imm.Index, o.Imm.Scale
 		if o.Imm.HasVal {
 			val := o.Imm.Val
+			if o.Imm.Neg {
+				val = -val
+			}
 			v.Value = &val
 		}
 		sym = o.Imm.Sym
 	} else if a.Range != nil {
 		v.Kind = "register_range"
 		v.Range = []string{a.Range.Lo, a.Range.Hi}
-	} else if reg, ok := arch.ForArch(arch.Arch(target)).Register(o.Raw); ok {
-		v.Kind, v.Register, v.Class = "register", strings.ToUpper(reg.Name), reg.Class.String()
+	} else if name, class := goRegister(o.Raw, target); name != "" {
+		v.Kind, v.Register, v.Class = "register", name, class
 		return v
 	} else if a.Base != "" || a.Index != "" || a.HasOff || (sym != nil && sym.Pseudo != "") {
 		v.Kind = "memory"

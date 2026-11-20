@@ -74,10 +74,10 @@ ALIASES = {
         "BX": ("BL", "BH", "EBX", "RBX"),
         "CX": ("CL", "CH", "ECX", "RCX"),
         "DX": ("DL", "DH", "EDX", "RDX"),
-        "SI": ("SIL", "ESI", "RSI"),
-        "DI": ("DIL", "EDI", "RDI"),
-        "BP": ("BPL", "EBP", "RBP"),
-        "SP": ("SPL", "ESP", "RSP"),
+        "SI": ("SIB", "SIL", "ESI", "RSI"),
+        "DI": ("DIB", "DIL", "EDI", "RDI"),
+        "BP": ("BPB", "BPL", "EBP", "RBP"),
+        "SP": ("SPB", "SPL", "ESP", "RSP"),
     }.items()
     for small in parts
 }

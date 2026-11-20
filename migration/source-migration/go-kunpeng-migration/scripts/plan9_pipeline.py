@@ -73,7 +73,7 @@ def catalog():
 
 
 def site_forms(forms):
-    # Coverage owns examples and invariant descriptions. Each match carries just the binding contract.
+    # Each match records the fields needed for binding. Rule descriptions stay in the catalog.
     fields = (
         "rule_id",
         "corpus_ids",
@@ -131,7 +131,9 @@ def match(cpg_path, proofs_path):
                     else [blocks[e["from"]]["instructions"][-1] for e in incoming[block["id"]]]
                 )
                 prefixed = any(x["op"] in ("LOCK", "REP", "REPN", "REPNE", "REPE") for x in previous)
-                choices = [] if prefixed else site_forms(atoms.match_instruction(ins["op"], ins["args"]))
+                choices = [] if prefixed else site_forms(
+                    atoms.match_instruction(ins["op"], ins["args"], operands=ins.get("operands"))
+                )
                 ins["atomic_forms"] = [
                     {key: f[key] for key in ("rule_id", "corpus_ids", "op")} for f in choices
                 ]
@@ -142,6 +144,7 @@ def match(cpg_path, proofs_path):
                             "instruction_id": ins["id"],
                             "op": ins["op"],
                             "args": ins["args"],
+                            "operands": ins["operands"],
                             "source_effects": graph_evidence([ins]),
                             "forms": choices,
                         }
@@ -268,7 +271,7 @@ def generate(args):
     for key in ("entry", "candidate_id", "reference", "baseline", "dispatch"):
         require(isinstance(recipe.get(key), str) and recipe[key].strip(), "Missing " + key)
     evidence(recipe.get("host_evidence"), ("signature", "bounds", "effects"))
-    funcs = {f["id"]: f for f in emit.load_index(ROOT)["templates"]}
+    funcs = {f["id"]: f for f in emit.load_index(ROOT, check_files=False)["templates"]}
     blocks = {b["id"]: b for b in read(ROOT / "blocks/index.json")["templates"]}
     choices = {m["id"]: m for m in review["matches"] if m["function_id"] == fn["id"]}
     atom_forms = {
@@ -339,7 +342,10 @@ def generate(args):
                 f"Unmatched or overlapping atom {rid}",
             )
             protected.add(ins["instruction_id"])
-            body = atoms.emit_atom(rid, ins["op"], ins["args"], component["bindings"], component["evidence"])
+            body = atoms.emit_atom(
+                rid, ins["op"], ins["args"], component["bindings"], component["evidence"],
+                operands=ins["operands"],
+            )
             details = {
                 "kind": "atom",
                 "rule_id": rid,
@@ -347,6 +353,7 @@ def generate(args):
                 "forms": [x for x in ins["forms"] if x["rule_id"] == rid],
                 "evidence": component["evidence"],
                 "source_effects": ins["source_effects"],
+                "source_operands": ins["operands"],
             }
         else:
             require(
@@ -376,10 +383,7 @@ def generate(args):
                 evidence(recipe["host_evidence"], ["signature_adapter"])
             details["source_signatures"] = declarations
             details["target_signature"] = item["signature"]
-            whole = {
-                role: emit.asset_path(ROOT, path).read_text(encoding="utf-8")
-                for role, path in item["files"].items()
-            }
+            whole = emit.load_template(ROOT, item)
         elif tid in blocks:
             item = blocks[tid]
             body, details["binding"] = expand_block(ROOT / "blocks", item, component)
@@ -494,7 +498,7 @@ def test_subject(review, match_id):
     selected = matches.get(match_id)
     require(selected and selected["status"] == "matched", "Select a proved source region")
     member_ids = selected.get("fusion", {}).get("members", [match_id])
-    catalog = operators.catalog()["families"]
+    catalog = operators.catalog(include_tests=False)["families"]
     suites = read(ROOT / "tests/cases.json")["suites"]
     keys = {k for suite in suites for k in (*suite["selectors"], *suite.get("requires", {}))}
     keys.update(k for suite in suites for case in suite["cases"] for k in case.get("requires", {}))

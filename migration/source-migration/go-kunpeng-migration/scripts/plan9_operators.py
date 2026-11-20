@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from plan9_operators_fusion import proposals, render_fusion
-from plan9_operators_patterns import PATTERNS, anchors, query_graph
+from plan9_operators_patterns import PATTERNS, address_space, anchors, memory_accesses, query_graph
 from plan9_operators_recognize import (
     STACK,
     bit_index_full,
@@ -27,9 +27,9 @@ def read(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def catalog():
+def catalog(*, include_tests=True):
     registry = read(ASSETS / "rules/operators.json")
-    suites = {s["family"]: s for s in read(ASSETS / "tests/cases.json")["suites"]}
+    suites = {s["family"] for s in read(ASSETS / "tests/cases.json")["suites"]} if include_tests else set()
     families, structures, atomic = {}, [], []
 
     def add(family, required, binding, test_family):
@@ -47,19 +47,10 @@ def catalog():
             atomic.append(block["id"])
             continue
         metadata = block.get("region_match")
-        if metadata:
-            family, required, isa = metadata["family"], metadata["required"], metadata["isa"]
-            test = metadata.get("test_family", family)
-        else:
-            family = block["id"]
-            if family not in registry["host_block_families"]:
-                raise ValueError("Unclassified block " + family)
-            required = {
-                **suites[family]["selectors"],
-                **{"condition." + k: True for k in block["conditions"]},
-            }
-            isa = "scalar"
-            test = family
+        if not metadata:
+            raise ValueError("Block lacks region_match: " + block["id"])
+        family, required, isa = metadata["family"], metadata["required"], metadata["isa"]
+        test = metadata.get("test_family", family)
         add(
             family,
             required,
@@ -158,17 +149,21 @@ def host_evidence(cpg):
     return linked
 
 
-def contradiction(code, rule):
+EXCHANGES = {"XCHGB", "XCHGW", "XCHGL", "XCHGQ"}
+
+
+def contradiction(code, rule, arch="amd64"):
     for i in code:
         op = i["op"]
         if (
-            op in {"XCHGQ", "XCHGL"}
-            and any("(" in a for a in i["args"])
+            op in EXCHANGES
+            and (i.get("memory") or any(a.get("kind") == "memory" for a in i.get("operands", [])))
             or op.startswith(("LOCK", "CMPXCHG", "LDAXR", "STLXR"))
         ):
             return "atomic or synchronization effect in the replacement footprint", i["id"]
         if rule["required"].get("effects") == "read-only" and any(
-            "write" in m["access"] and "(FP)" not in i["args"][m["operand"]] for m in i.get("memory", [])
+            m.get("access") in ("write", "read-write") and address_space(a, arch) == "data"
+            for m, a in memory_accesses(i)
         ):
             return "observable memory write in a read-only operator", i["id"]
     return None
@@ -179,7 +174,18 @@ def checked_static(fn, region, rule):
     if not closed_region(fn, region) or region.get("gaps"):
         return False
     code = [i for b in fn["blocks"] if b["id"] in region["blocks"] for i in b["instructions"]]
-    return contradiction(code, rule) is None
+    for i in code:
+        if i["op"] in EXCHANGES and not (
+            len(i.get("operands", [])) == 2 and all(a.get("kind") == "register" for a in i["operands"])
+        ):
+            return False
+        if rule["required"].get("effects") == "read-only" and any(
+            m.get("access") not in ("read", "write", "read-write")
+            or (m["access"] != "read" and address_space(a, fn["goarch"]) != "abi-slot")
+            for m, a in memory_accesses(i)
+        ):
+            return False
+    return contradiction(code, rule, fn["goarch"]) is None
 
 
 def automatic(fn, reached):
@@ -368,7 +374,7 @@ def build_match(fn, proposal, library):
 def match(cpg, proofs=None):
     if cpg.get("schema_version") != 1 or not isinstance(cpg.get("nodes"), list):
         raise ValueError("Expected a version 1 CPG")
-    library = catalog()["families"]
+    library = catalog(include_tests=False)["families"]
     reviews = defaultdict(list)
     if proofs:
         if (
@@ -443,10 +449,10 @@ def match(cpg, proofs=None):
                 # Human evidence can complete a graph match. A citation alone
                 # cannot turn an unrelated sequence into a computation.
                 has_shape = proposed_id in selected or any(
-                    anchors([all_code[n] for n in reg["instructions"]], dependencies, (family,))
+                    anchors([all_code[n] for n in reg["instructions"]], dependencies, (family,), fn["goarch"])
                 )
                 if not has_shape or not checked_static(fn, reg, rule):
-                    conflict = contradiction([all_code[n] for n in reg["instructions"]], rule)
+                    conflict = contradiction([all_code[n] for n in reg["instructions"]], rule, fn["goarch"])
                     gaps.append(
                         {
                             "function_id": fn["id"],
@@ -487,7 +493,7 @@ def match(cpg, proofs=None):
             code = [all_code[n] for n in reg["instructions"]]
             if not closed_region(fn, reg) or reg["gaps"]:
                 continue
-            for family, found in anchors(code, dependencies, library):
+            for family, found in anchors(code, dependencies, library, fn["goarch"]):
                 if match_id(fn, family, reg["blocks"], scope) in selected:
                     continue
                 if not checked_static(fn, reg, library[family]):
@@ -525,7 +531,7 @@ def match(cpg, proofs=None):
             }
             fused.append(resolve(m, fn))
         if not selected:
-            conflict = contradiction(all_code.values(), {"required": {}})
+            conflict = contradiction(all_code.values(), {"required": {}}, fn["goarch"])
             gaps.append(
                 {
                     "function_id": fn["id"],

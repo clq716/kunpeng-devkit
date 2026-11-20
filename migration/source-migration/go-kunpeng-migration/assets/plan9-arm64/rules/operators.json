@@ -26,6 +26,5 @@
     "bytes-internet-sum": {"operation":"internet-checksum","word_order":"big-endian","tail":"odd-byte-in-high-half","result":"uncomplemented-ones-complement-sum-with-seed","effects":"read-only"},
     "bytes-hamming": {"operation":"count-differing-bits","element_bits":8,"bounds":"shorter-of-both","result":"sum-mod-2^64","effects":"read-only"},
     "vector-add-f32": {"operation":"inplace-add","element_bits":32,"element_type":"binary32","bounds":"shorter-of-both","alias":"exact-or-disjoint","result":"only-active-elements-written"}
-  },
-  "host_block_families": ["literal-token", "token-cursors", "lz77-input-position"]
+  }
 }

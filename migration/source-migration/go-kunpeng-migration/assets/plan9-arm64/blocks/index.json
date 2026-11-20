@@ -693,6 +693,17 @@
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "host-overhead"
+      },
+      "region_match": {
+        "family": "lz77-input-position",
+        "isa": "scalar",
+        "required": {
+          "operation": "lz77-input-position",
+          "element_bits": 64,
+          "condition.offset_contract": true,
+          "condition.length_contract": true,
+          "condition.source_flags_dead": true
+        }
       }
     },
     {
@@ -770,6 +781,16 @@
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "host-overhead"
+      },
+      "region_match": {
+        "family": "token-cursors",
+        "isa": "scalar",
+        "required": {
+          "operation": "token-cursors",
+          "element_bits": 64,
+          "condition.element_size": true,
+          "condition.token_bounds": true
+        }
       }
     },
     {
@@ -858,6 +879,19 @@
       "performance_review": {
         "evidence_id": "full-review-20261116",
         "kind": "host-overhead"
+      },
+      "region_match": {
+        "family": "literal-token",
+        "isa": "scalar",
+        "required": {
+          "operation": "literal-token",
+          "element_bits": 8,
+          "condition.literal_range": true,
+          "condition.histogram_layout": true,
+          "condition.token_space": true,
+          "condition.ordinary_state": true,
+          "condition.source_flags_dead": true
+        }
       }
     },
     {

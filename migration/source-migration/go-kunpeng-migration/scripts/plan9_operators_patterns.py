@@ -9,6 +9,10 @@ import re
 from collections import defaultdict
 from functools import cache, lru_cache
 
+from plan9_operators_recognize import REG
+
+ADDRESS_REGISTER = {"amd64": re.compile(REG), "arm64": re.compile(r"R(?:[0-9]|[12][0-9]|30)")}
+
 # Each row describes alternative value-flow chains. Terms are regexes over normalized opcodes.
 PATTERNS = {
     "bounded-first-difference": [
@@ -70,9 +74,57 @@ def expression(raw):
     return re.compile(raw)
 
 
-def anchors(code, deps, rules):
+def memory_accesses(ins):
+    """Resolve a memory effect to its ordered AST operand, including older ordinal-only records."""
+    operands = ins.get("operands", [])
+    for effect in ins.get("memory", []):
+        address = effect.get("address")
+        ordinal = effect.get("operand")
+        if address is None and type(ordinal) is int and 0 <= ordinal < len(operands):
+            address = operands[ordinal]
+        if not isinstance(address, dict) or address.get("kind") != "memory":
+            address = {}
+        yield effect, address
+
+
+def address_space(address, arch):
+    regs = ADDRESS_REGISTER.get(arch)
+    symbol = address.get("symbol", {})
+    if regs is None or not isinstance(symbol, dict):
+        return None
+    pseudo = symbol.get("pseudo")
+    base, index = address.get("base"), address.get("index")
+    if pseudo and base and pseudo != base:
+        return None
+    if "FP" in (pseudo, base):
+        # An indexed frame reference can extend beyond an individual ABI slot.
+        return "stack" if index else "abi-slot"
+    if pseudo == "SP" or base in ("SP", "RSP"):
+        return "stack"
+    if index and (not isinstance(index, str) or not regs.fullmatch(index)):
+        return None
+    if index and arch == "amd64" and address.get("scale") not in (1, 2, 4, 8):
+        return None
+    if not index and address.get("scale"):
+        return None
+    if pseudo == "SB" and symbol.get("name") and base in (None, "", "SB"):
+        return "data"
+    if (
+        not pseudo
+        and not symbol
+        and (base or index)
+        and (not base or isinstance(base, str) and regs.fullmatch(base))
+    ):
+        return "data"
+    return None
+
+
+def anchors(code, deps, rules, arch="amd64"):
     by_id = {i["id"]: i for i in code}
-    ordinary = lambda i: [m for m in i.get("memory", []) if "(FP)" not in i["args"][m["operand"]]]
+
+    @cache
+    def data_accesses(node):
+        return [(m, a) for m, a in memory_accesses(by_id[node]) if address_space(a, arch) == "data"]
 
     @cache
     def nodes(term):
@@ -94,15 +146,23 @@ def anchors(code, deps, rules):
                 )
             }
         if term == "@store":
-            return {k for k, i in by_id.items() if any("write" in m["access"] for m in ordinary(i))}
+            return {
+                k
+                for k in by_id
+                if any(m.get("access") in ("write", "read-write") for m, _ in data_accesses(k))
+            }
         if term in {"@index1", "@index4"}:
             scale = int(term[-1])
             return {
                 k
-                for k, i in by_id.items()
+                for k in by_id
                 if any(
-                    "read" in m["access"] and f"*{scale})" in i["args"][m["operand"]].replace(" ", "")
-                    for m in ordinary(i)
+                    m.get("access") == "read"
+                    and m.get("width_bits") == 8 * scale
+                    and a.get("scale") == scale
+                    and a.get("index")
+                    and not a.get("shift")
+                    for m, a in data_accesses(k)
                 )
             }
         r = expression(term)

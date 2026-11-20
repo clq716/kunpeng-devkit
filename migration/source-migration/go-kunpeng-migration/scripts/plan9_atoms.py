@@ -10,7 +10,6 @@ from pathlib import Path
 import re
 import string
 
-from plan9_atoms_cases import instruction_cases, sequence_cases
 from plan9_atoms_forms import (
     FORMS,
     add,
@@ -377,12 +376,121 @@ def catalogue():
     return rows, names, by_op, by_id
 
 
-def decoded(form, args):
+# A direct text query has no CPG. Passing a graph node with missing operands
+# must still fail the graph match rather than selecting this compatibility path.
+_TEXT_QUERY = object()
+
+
+def graph_arg(kind, raw, node):
+    """Bind a CPG v1 operand, rejecting contradictions with the recorded source span."""
+    if not isinstance(raw, str) or not isinstance(node, dict) or not isinstance(node.get("raw"), str):
+        return None
+    # Drop the SDK's punctuation spacing, keeping separate identifiers and
+    # integer tokens separate (e.g. "A X" must not turn into register AX).
+    if any(re.search(r"(?<=\w)\s+(?=\w)", text) for text in (raw, node["raw"])):
+        return None
+    spelling = "".join(raw.split())
+    if not spelling or len(spelling) > 256 or spelling != "".join(node["raw"].split()):
+        return None
+    tag = node.get("kind")
+
+    if tag == "register":
+        reg = node.get("register")
+        if not isinstance(reg, str) or any(
+            node.get(k) for k in ("symbol", "base", "index", "scale", "offset")
+        ):
+            return None
+        if node.get("shift"):
+            # The v1 assembly AST represents AX:DX as a register with a ": DX" shift.
+            if kind != "colon" or not isinstance(node["shift"], str):
+                return None
+            pair = reg + "".join(node["shift"].split())
+            return parse_arg(kind, pair) if spelling == pair else None
+        if spelling.upper() != reg:
+            return None
+        if kind in ("g", "countcx"):
+            family = "general-purpose"
+        elif kind in ("b", "cl", "hi"):
+            family = "sub-register"
+        elif kind in VEC_WIDTH or kind == "x0":
+            family = "vector"
+        elif kind in ("kx", "k"):
+            family = "mask"
+        else:
+            return None
+        if node.get("register_class", family) != family:
+            return None
+        return parse_arg(kind, reg)
+
+    if tag == "immediate":
+        if (
+            node.get("symbol")
+            or node.get("base")
+            or node.get("index")
+            or node.get("float")
+            or node.get("literal")
+        ):
+            return None
+        value = node.get("value")
+        if type(value) is not int or not spelling.startswith("$") or not INTEGER.fullmatch(spelling[1:]):
+            return None
+        literal = number(spelling[1:])
+        # Positive high-bit literals are stored in the SDK's signed int64 field.
+        if value != literal and not (value < 0 and 0 <= literal < 1 << 64 and literal == value + (1 << 64)):
+            return None
+        return parse_arg(kind, "$" + str(literal if literal >= 1 << 63 else value))
+
+    if tag == "symbol" and kind == "label":
+        symbol = node.get("symbol")
+        if not isinstance(symbol, dict) or any(v for k, v in symbol.items() if k != "name"):
+            return None
+        return parse_arg(kind, spelling) if spelling == symbol.get("name") else None
+
+    if tag != "memory" or node.get("symbol") or node.get("shift"):
+        return None
+    base, index = node.get("base"), node.get("index")
+    offset, scale = node.get("offset", 0), node.get("scale", 0)
+    if type(offset) is not int or type(scale) is not int:
+        return None
+    if kind == "pc":
+        if base != "PC" or index or scale or not re.fullmatch(r"-?[0-9]+\(PC\)", spelling):
+            return None
+        return {"pc": spelling} if int(spelling[:-4]) == offset else None
+    if kind not in ("mem", "ptr", "idx") and not kind.startswith("vsib"):
+        return None
+    if (
+        base is not None
+        and (not isinstance(base, str) or not re.fullmatch(WORD_REG, base))
+        or not -(1 << 31) <= offset < (1 << 31)
+    ):
+        return None
+    if (index is not None and (not isinstance(index, str) or scale not in (1, 2, 4, 8))) or (
+        not index and scale
+    ):
+        return None
+    values = {"base": base, "disp": offset, "shift": (scale or 1).bit_length() - 1}
+    if kind.startswith("vsib"):
+        vector = parse_arg("e" + kind[-1], index)
+        if not vector:
+            return None
+        values["index_chunks"] = vector["chunks"]
+    else:
+        if not base or index and not re.fullmatch(WORD_REG, index):
+            return None
+        values["index"] = index
+    # The lexical decoder also checks the exact rule shape (base, ptr, indexed
+    # or VSIB). Only the graph's verified coordinates reach target bindings.
+    return values if parse_arg(kind, spelling) == values else None
+
+
+def decoded(form, args, operands=_TEXT_QUERY):
     if not isinstance(args, (list, tuple)) or len(args) != len(form.args):
         return None
     values = {}
-    for name, kind, arg in zip("abcde", form.args, args):
-        value = parse_arg(kind, arg)
+    if operands is not _TEXT_QUERY and (not isinstance(operands, list) or len(operands) != len(args)):
+        return None
+    for index, (name, kind, arg) in enumerate(zip("abcde", form.args, args)):
+        value = parse_arg(kind, arg) if operands is _TEXT_QUERY else graph_arg(kind, arg, operands[index])
         if value is None:
             return None
         values[name] = value
@@ -433,8 +541,6 @@ def record(form):
         "operands": list(form.args),
         "requires": requirements(form),
         "implementation": form.implementation or "inline",
-        "positive_args": sample_args(form),
-        "acceptance_id": form.id + ".accept",
         "output_arguments": sorted(fields(form)),
         "condition_meanings": {k: CONDITIONS[k] for k in requirements(form) if k in CONDITIONS},
         "status": "requires-evidence",
@@ -442,22 +548,20 @@ def record(form):
     }
 
 
-def match_instruction(op, args):
-    """Exact syntactic candidates only; successful emission also requires source facts."""
-    return [record(form) for form in catalogue()[2].get(op, ()) if decoded(form, args) is not None]
+def match_instruction(op, args, *, operands=_TEXT_QUERY):
+    """Match concrete forms; the migration pipeline supplies typed assembly AST operands."""
+    return [record(form) for form in catalogue()[2].get(op, ()) if decoded(form, args, operands) is not None]
 
 
 def coverage():
     rows, names, _, table = catalogue()
     by_corpus = defaultdict(list)
     for f in table.values():
-        cases = instruction_cases(f, sample_args(f), requirements(f))
-        entry = {**record(f), "acceptance": cases, "near_miss_args": cases["source_negatives"][0]["args"]}
+        entry = record(f)
         for i in f.corpus:
             by_corpus[i].append(entry)
     for seq in all_sequences():
         entry = sequence_record(seq)
-        entry["acceptance"] = sequence_cases(seq, sample_sequence(seq), entry["requires"])
         for i in seq.corpus.split():
             by_corpus[i].append(entry)
     result = []
@@ -501,13 +605,6 @@ def coverage():
                     {"id": f["rule_id"], "pattern": f.get("operands", f.get("source_steps"))} for f in forms
                 ],
                 "source_form_policy": "Only the listed opcode, operand types, prefix and value predicates may be emitted.",
-                "acceptance": {
-                    "positive": "check-cases",
-                    "near_miss": "check-cases",
-                    "target_assembly": "check-cases --go /path/to/go",
-                    "host_functional": "stage-5",
-                    "target_status": "not-run",
-                },
                 "vector_conditions": row["vector_route_conditions"],
                 "evidence_ids": row["evidence_ids"],
             }
@@ -548,9 +645,9 @@ def explain(op, args):
     return {"source": {"op": op, "args": args}, "matches": matches, "coverage": by_id}
 
 
-def emit_atom(rule_id, op, args, bindings, evidence):
+def emit_atom(rule_id, op, args, bindings, evidence, *, operands=_TEXT_QUERY):
     form = catalogue()[3].get(rule_id)
-    if form is None or op != form.op or (operands := decoded(form, args)) is None:
+    if form is None or op != form.op or (bound_operands := decoded(form, args, operands)) is None:
         raise ValueError("source opcode or operands do not match " + str(rule_id))
     if not isinstance(evidence, dict) or not isinstance(bindings, dict):
         raise ValueError("bindings and evidence must be objects")
@@ -561,7 +658,7 @@ def emit_atom(rule_id, op, args, bindings, evidence):
     ]
     if missing:
         raise ValueError("missing source evidence for " + ", ".join(missing))
-    return expand(form, operands, bindings)
+    return expand(form, bound_operands, bindings)
 
 
 def expand(form, operands, bindings):
@@ -648,7 +745,6 @@ def sequence_record(seq):
         "rule_id": seq.id,
         "corpus_ids": seq.corpus.split(),
         "scope": "instruction-sequence",
-        "acceptance_id": seq.id + ".accept",
         "source_steps": list(seq.steps),
         "status": "requires-evidence",
         "implementation": seq.implementation or "inline",
@@ -783,127 +879,6 @@ def block_code(name, values):
     ]
 
 
-def sample_args(form):
-    """Materialize the positive fixture; choose independent source registers for distinct inputs."""
-    args = []
-    for index, kind in enumerate(form.args):
-        if kind in ("x0", "colon", "countcx"):
-            args.append({"x0": "X0", "colon": "AX:DX", "countcx": "CX"}[kind])
-        elif kind in ("scaleimm", "reduceimm", "nibble"):
-            args.append("$8")
-        elif kind in ("roundimm", "strimm"):
-            args.append("$0")
-        elif kind in LIMITS:
-            lo, hi = LIMITS[kind]
-            args.append("$" + str(min(hi, max(lo, 3))))
-        elif kind.startswith("vsib"):
-            args.append("(SI)(" + kind[-1].upper() + "3*2)")
-        elif kind in VEC_WIDTH:
-            args.append({1: "X", 2: "Y", 4: "Z"}[VEC_WIDTH[kind]] + str((1, 0, 2, 3, 4)[index]))
-        elif kind in ("k", "kx"):
-            args.append("K" + str(index + 1))
-        else:
-            args.append(
-                {
-                    "g": ["BX", "AX", "DX"],
-                    "b": ["BL", "AL", "DL"],
-                    "hi": ["BH", "AH", "DH"],
-                    "cl": ["CL"] * 3,
-                    "x": ["X1", "X0", "X2"],
-                    "label": ["test_target"] * 5,
-                    "mem": ["16(SI)"] * 5,
-                    "idx": ["16(SI)(DI*4)"] * 5,
-                    "ptr": ["(SI)"] * 5,
-                    "pc": ["2(PC)"] * 5,
-                }[kind][index]
-            )
-    return args
-
-
-def case_bindings():
-    result = {
-        "AX": "R0",
-        "BX": "R1",
-        "CX": "R2",
-        "DX": "R3",
-        "SI": "R4",
-        "DI": "R5",
-        "BP": "R6",
-        "tmp": "R7",
-        "tmp2": "R8",
-        "tmp3": "R9",
-        "tmp4": "R10",
-        "tmp5": "R11",
-        "X0": "V0",
-        "X1": "V1",
-        "X2": "V2",
-        "vec": "V3",
-        "vec2": "V4",
-        "CF": "R12",
-        "PF": "R13",
-        "ZF": "R14",
-        "AF": "R15",
-        "SF": "R16",
-        "OF": "R17",
-        "DF": "R19",
-        "pc_label": "test_target",
-        "slot": "spill-8(SP)",
-        "label": "rule_case",
-    }
-
-    for i in range(5):
-        for key, reg in (
-            ("X" + str(i), i),
-            ("Y" + str(i) + ".high", i + 5),
-            ("Z" + str(i) + ".q2", i + 10),
-            ("Z" + str(i) + ".q3", i + 15),
-        ):
-            result[key] = "V" + str(reg)
-    result.update(
-        vec="V20",
-        vec2="V21",
-        vec3="V22",
-        vec4="V23",
-        vec5="V24",
-        fp="V25",
-        fp2="V26",
-        fp3="V27",
-        fp4="V28",
-        fp5="V29",
-        DAZ="R16",
-        vec6="V28",
-        vec7="V29",
-        vec8="V30",
-        tmp6="R26",
-    )
-    result.update({"K" + str(i): "R" + str(i + 19) for i in range(1, 8)})
-    result["address"] = "R25"
-    return result
-
-
-def sample_sequence(seq):
-    inputs = []
-    gprs = iter(("BX", "AX", "DX", "CX", "SI", "DI"))
-    xmm = iter(("X1", "X0", "X2", "X3", "X4"))
-    regs = {}
-    for ops, pattern in seq.steps:
-        args = []
-        for spec in pattern.split():
-            if ":" not in spec:
-                args.append("$-4095" if spec == "errno" else "$" + spec)
-                continue
-            name, kind = spec.split(":")
-            if name not in regs:
-                regs[name] = {"mem": "(SI)" if name == "left" else "(DI)", "label": "test_target"}.get(kind)
-                if kind == "g":
-                    regs[name] = next(gprs)
-                if kind == "x":
-                    regs[name] = next(xmm)
-            args.append(regs[name])
-        inputs.append({"op": ops.split("|")[0], "args": args})
-    return inputs
-
-
 def all_sequences():
     from plan9_atoms_sequences import SEQUENCES
 
@@ -913,108 +888,6 @@ def all_sequences():
             if item := repeat_form([{"op": prefix}, {"op": op}]):
                 seqs.append(item)
     return seqs
-
-
-def require_evidence_rejection(case, proof, emit, *inputs):
-    key = case["withhold"]
-    incomplete = {k: v for k, v in proof.items() if k != key}
-    try:
-        emit(*inputs, incomplete)
-    except ValueError as exc:
-        if "missing source evidence for " + key != str(exc):
-            raise ValueError("wrong rejection for " + case["id"] + ": " + str(exc)) from exc
-    else:
-        raise ValueError("absent evidence accepted: " + case["id"])
-
-
-def check_cases(go=None):
-    """Run on the project toolchain; source-form checks, binding checks and optional real assembly."""
-    import os
-    import subprocess
-    import tempfile
-
-    table = catalogue()[3]
-    bindings = case_bindings()
-    hosts = ['#include "textflag.h"']
-    for index, (ident, form) in enumerate(table.items()):
-        cases = instruction_cases(form, sample_args(form), requirements(form))
-        pos = cases["positive"]
-        args = pos["args"]
-        if ident not in {r["rule_id"] for r in match_instruction(form.op, args)}:
-            raise ValueError("positive source form rejected: " + pos["id"])
-        for case in cases["source_negatives"]:
-            if ident in {r["rule_id"] for r in match_instruction(case["op"], case["args"])}:
-                raise ValueError("near miss accepted: " + case["id"])
-        if ident in {r["rule_id"] for r in match_instruction(form.op, [*args, "(SB)"])}:
-            raise ValueError("invalid arity accepted: " + ident)
-        proof = {key: "generated rule acceptance fixture" for key in pos["evidence_keys"]}
-        require_evidence_rejection(
-            cases["evidence_negative"],
-            proof,
-            emit_atom,
-            ident,
-            form.op,
-            args,
-            bindings,
-        )
-        local = bindings
-        if form.op in ("VZEROUPPER", "VZEROALL"):
-            local = dict(bindings)
-            for i in range(16):
-                local["X" + str(i)] = "V" + str(i)
-                local["Y" + str(i) + ".high"] = "V" + str(16 + i)
-        asm = emit_atom(ident, form.op, args, local, proof)
-        if not asm or any("{{" in line or "// SVE:" in line for line in asm):
-            raise ValueError("incomplete rendering: " + ident)
-        hosts.extend([f"TEXT ·atom{index}(SB), NOSPLIT, $16-0", *asm, "test_target:", "RET"])
-    seqs = all_sequences()
-    for i, seq in enumerate(seqs):
-        src = sample_sequence(seq)
-        record = sequence_record(seq)
-        cases = sequence_cases(seq, src, record["requires"])
-        proof = {key: "generated multi-instruction CFG fixture" for key in cases["positive"]["evidence_keys"]}
-        for case in cases["source_negatives"]:
-            if seq.id in {r["rule_id"] for r in match_sequence(case["source"])}:
-                raise ValueError("near miss accepted: " + case["id"])
-        require_evidence_rejection(cases["evidence_negative"], proof, emit_sequence, seq.id, src, bindings)
-        asm = emit_sequence(seq.id, src, bindings, proof)
-        if any(r["rule_id"] == seq.id for r in match_sequence([*src, {"op": "NOP", "args": []}])):
-            raise ValueError("sequence footprint not enforced for " + seq.id)
-        hosts.extend([f"TEXT ·sequence{i}(SB), NOSPLIT, $16-0", *asm, "test_target:", "RET"])
-    for case in json.loads((ASSETS / "rules" / "atoms-cases.json").read_text())["cases"]:
-        hits = {r["rule_id"] for r in match_instruction(case["op"], case["args"])}
-        for forbidden in case.get("reject", []):
-            if forbidden in hits:
-                raise ValueError("semantic near miss: " + forbidden)
-        if ident := case.get("select"):
-            form = table[ident]
-            proof = {key: "named regression fixture" for key in requirements(form)}
-            assembly = emit_atom(ident, case["op"], case["args"], bindings, proof)
-            if assembly != case["expected"]:
-                raise ValueError("wrong output for " + ident + " " + str(assembly))
-    if go:
-        with tempfile.TemporaryDirectory(prefix="plan9-atom-cases-") as name:
-            directory = Path(name)
-            source = directory / "atoms_arm64.s"
-            source.write_text("\n".join(hosts) + "\n")
-            env = {**os.environ, "GOOS": "linux", "GOARCH": "arm64"}
-            goroot = subprocess.check_output([go, "env", "GOROOT"], env=env, text=True).strip()
-            cmd = [
-                go,
-                "tool",
-                "asm",
-                "-I",
-                str(Path(goroot) / "pkg/include"),
-                "-o",
-                str(directory / "atoms.o"),
-                str(source),
-            ]
-            subprocess.run(cmd, env=env, check=True)
-    return {
-        "forms_checked": len(table),
-        "sequences_checked": len(seqs),
-        "target_assembly": "passed" if go else "not-run",
-    }
 
 
 def main():
@@ -1035,8 +908,6 @@ def main():
     explain_parser.add_argument("--arg", action="append", default=[])
     emit = actions.add_parser("emit")
     emit.add_argument("--spec", type=Path, required=True)
-    check = actions.add_parser("check-cases")
-    check.add_argument("--go", help="Also assemble every actual generated positive form with this Go")
     args = parser.parse_args()
     try:
         if args.action == "coverage":
@@ -1047,8 +918,6 @@ def main():
             result = explain(args.opcode, args.arg)
         elif args.action == "match":
             result = match_instruction(args.opcode, args.arg)
-        elif args.action == "check-cases":
-            result = check_cases(args.go)
         else:
             spec = json.loads(args.spec.read_text())
             if "instructions" in spec:

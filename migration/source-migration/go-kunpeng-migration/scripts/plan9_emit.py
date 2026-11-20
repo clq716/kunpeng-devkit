@@ -75,7 +75,7 @@ def asset_path(root, relative):
     return resolved
 
 
-def load_index(root, index_name="index.json"):
+def load_index(root, index_name="index.json", *, check_files=True):
     root = Path(root).resolve()
     index = read_json(asset_path(root, index_name))
     if (
@@ -86,7 +86,7 @@ def load_index(root, index_name="index.json"):
         raise Plan9Error("Expected schema_version=1 and templates array")
     seen = set()
     for item in index["templates"]:
-        validate_entry(root, item)
+        validate_entry(root, item, check_files=check_files)
         if item["id"] in seen:
             raise Plan9Error("Duplicate template id: " + item["id"])
         seen.add(item["id"])
@@ -134,7 +134,7 @@ def signature_shape(signature):
     return (parameters, results) if parameters is not None and results is not None else None
 
 
-def validate_entry(root, item):
+def validate_entry(root, item, *, check_files=True):
     if not isinstance(item, dict):
         raise Plan9Error("Each template must be an object")
     for field in ("id", "semantic", "signature", "min_go", "abi", "vl", "toolchain_flavor"):
@@ -177,9 +177,17 @@ def validate_entry(root, item):
     files = item.get("files", {})
     if not isinstance(files, dict) or set(files) not in ({"asm", "go"}, {"asm", "go", "test"}):
         raise Plan9Error("Template needs asm and go files, with an optional test file: " + item["id"])
+    if check_files:
+        load_template(root, item)
+
+
+def load_template(root, item):
+    """Read and validate the implementation text that will be bound to this source match."""
+    sources = {}
     found_sve = False
-    for role, relative in files.items():
+    for role, relative in item["files"].items():
         text = asset_path(root, relative).read_text(encoding="utf-8")
+        sources[role] = text
         unknown = set(PLACEHOLDER.findall(text)) - {"PACKAGE", "FUNCTION"}
         if unknown:
             raise Plan9Error("Unknown placeholders in %s: %s" % (relative, sorted(unknown)))
@@ -197,6 +205,7 @@ def validate_entry(root, item):
                 found_sve = True
     if found_sve and "sve" not in item["features"]:
         raise Plan9Error("SVE template must declare sve feature: " + item["id"])
+    return sources
 
 
 def check_sve_instruction(instruction):
