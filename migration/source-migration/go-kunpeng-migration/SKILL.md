@@ -33,7 +33,7 @@ metadata:
 
 ## 整体流程
 
-> **阶段 1（环境检测与准备，子 agent）** → **阶段 2（依赖分析，子 agent）** → **阶段 3（登记自动结果，按需确认）** → **阶段 4（先扫描，再适配；独立 Plan 9 任务可并行）** → **阶段 5（编译验证循环）** → **阶段 6（迁移总结报告）**
+> **阶段 1（环境检测与准备，子 agent）** → **阶段 2（依赖分析，子 agent）** → **阶段 3（登记自动结果，按需确认）** → **阶段 4（4.0 扫描，4.1 SVE 专项，4.2 源码集成与适配）** → **阶段 5（编译验证循环）** → **阶段 6（迁移总结报告）**
 
 > **关键约束**：
 > - 阶段 2 完成后，进入阶段 3 汇总并登记真实决定和委托；仅缺少必要决定时等待回复，已有明确决定不重复提问。完成后进入阶段 4
@@ -267,9 +267,9 @@ python3 -B "$SKILL_DIR/scripts/stage3_questions.py" \
 
 > **必须立即读取文件 `source-migration-scan/SKILL.md` 获取完整执行步骤。**
 
-阶段 4 以自动确定范围内的源 `TEXT` 建立普通 Plan 9 任务，固定最小差分用例并按[候选重放与补丁准入](references/plan9-replay-and-delivery.md)逐代归档。阶段 5 先比较候选，再逐项核对交付树中的 ARM64 实现、实际分派与差分结果。阶段 6 从该树生成并核对补丁。
+阶段 4 以自动确定范围内的源 `TEXT` 建立普通 Plan 9 任务，固定最小差分用例并按[候选重放与补丁准入](references/plan9-replay-and-delivery.md)逐代归档。阶段 4 负责同入口选型。阶段 5 按交付树逐项核对 ARM64 实现、实际分派与差分结果，复用条件一致的实测。阶段 6 从该树生成并核对补丁。
 
-**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要实机基线时，按[阶段 4 基线采样](source-migration-scan/SKILL.md#415-基线采样与归档)在扫描成功后、适配前登记锁定原版的基线结果，无可运行原版时记录原因，可对扫描树上已有的可运行入口另行采样。普通 Plan 9 的任务计划先列出待检索区域。主编排在首次生成前封存本代资源计划，基于已记录的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。按[首版候选的生成与小测](references/plan9-optimization-review.md#首版候选的生成与小测)选择符合源码约束的模板，在批量复用前取得首个真实入口的具名差分通过收据，双方独立构造可写状态。生成后核对实际用法及 Go 与汇编交接边界。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
+**本阶段目标**：先扫描工作目录内的新版副本，再处理架构问题和阶段 2/5 已登记的 arm64 性能热点。已有 arm64 实现也可进入性能优化。需要实机基线时，按[阶段 4 基线采样](source-migration-scan/SKILL.md#405-基线采样与归档)在扫描成功后、适配前登记锁定原版的基线结果，无可运行原版时记录原因，可对扫描树上已有的可运行入口另行采样。普通 Plan 9 的任务计划先列出待检索区域。主编排在首次生成前封存本代资源计划，基于已记录的函数和区域语义，逐函数将[整函数模板、代码块模板及指令映射](source-migration-scan/references/plan9-corpus-integration.md#资源术语)的拟用项或未命中依据写入 `$WORK_DIR/reports/source_changes.txt`，并关联已有测试、缺失用例及[覆盖取证计划](references/plan9-coverage.md)。按[首版候选的生成与小测](references/plan9-optimization-review.md#首版候选的生成与小测)选择符合源码约束的模板，在批量复用前取得首个真实入口的具名差分通过收据，双方独立构造可写状态。生成后核对实际用法及 Go 与汇编交接边界。生成、修复、差分失败与回退沿用同一候选标识，未采用的候选也进入总结报告。[记录要求](source-migration-scan/references/plan9-corpus-integration.md#阶段-4--5--6-的记录)
 
 普通 Plan 9 在首次检索后合并自动发现和阶段 2、4 的源码、调用入口及人工线索。已发现的整函数和局部 SVE 路径按[向量候选对账](references/plan9-replay-and-delivery.md#向量候选对账)登记并执行[生成](references/kunpeng-920b-performance.md#发现-sve-路径后的执行要求)。阶段 2 已登记的函数必须排入任务。已证实匹配的整函数 SVE 模板逐项实例化，按对应入口做差分和同入口 A/B，并取得该候选实际处理向量数据的计数。可独立验证的局部候选先做，标量全量迁移和覆盖进度只决定排程。缺少模板时补写实际候选。生成产物和实际失败证据随最小用例交阶段 5。
 
@@ -279,10 +279,9 @@ python3 -B "$SKILL_DIR/scripts/stage3_questions.py" \
 
 > **硬性约束（扫描与修改不可并行）**：
 >
-> 阶段 4 内部分为**两个有先后依赖的子步骤**：
->
-> 1. **4.1 DevKit 扫描**（门控步骤）：必须先完成 DevKit 扫描（`-s go`）并生成报告，**在此期间不得进行任何源码或构建配置修改**
-> 2. **4.2 构建配置 + 源码适配**：**必须等待 4.1 扫描结束后**，根据扫描报告的指导再开始修改。扫描报告会明确指出哪些文件存在 x86 专属问题及修改建议，直接指导 4.2 的修改范围和优先级
+> 1. **4.0 DevKit 扫描与基线**。先取得当前源码树的有效扫描报告。采集原版基线后再改源码或构建配置。
+> 2. **4.1 SVE 专项**。主编排将活动计划中的 SVE 整函数、整循环和内层区域委托给 [simd-sve-migration](simd-sve-migration/SKILL.md)。既有队列按候选代次调用模板生成器或主会话选定的模型；发现新的在范围内的向量机会时也走此入口。子 Skill 负责源语义、VL 和编码约束下的实现及实测。
+> 3. **4.2 构建配置与源码集成**。主编排将 4.1 的每个候选接入隔离副本中的真实业务入口，协同 4.1 完成差分、有效向量数据取证和同入口比较。独立的标量、NEON、CGO 或 Native 工作按原路执行。
 >
 > **不可并行的原因**：DevKit 扫描结果对后续修改有**直接指导作用**——它会定位需要修改的源文件、指出问题类型（Go 汇编 x86 指令 / CGO intrinsics / build tags 缺失 / 平台特定 API 等）、给出修改建议。如果先修改再扫描，可能遗漏问题或做重复/冲突修改。因此**必须先等扫描结束、拿到报告，再开始源码和构建适配**。
 >
@@ -331,13 +330,14 @@ python3 -B "$SKILL_DIR/scripts/stage3_questions.py" \
 
 ## 子 Skill
 
-本主 Skill 包含以下子模块，阶段 1、2 均为子 Skill（以子 agent 模式执行，含完整方法与输入/输出契约，由主编排拉起子 agent），阶段 4、5、6 为子 Skill（由主编排直接调用；阶段 4 可限域派发独立普通 Plan 9 转换任务，阶段 5 验证仍前台串行）：
+本主 Skill 包含以下子模块，阶段 1、2 均为子 Skill（以子 agent 模式执行，含完整方法与输入/输出契约，由主编排拉起子 agent），阶段 4、5、6 为子 Skill（由主编排直接调用；阶段 4 通过同一任务计划委托 4.1 的 SVE 作业及独立普通 Plan 9 转换任务，阶段 5 验证仍前台串行）：
 
 | 子模块 | 入口文件 | 用途 |
 |----------|----------|------|
 | `environment-prepare` | [environment-prepare/SKILL.md](environment-prepare/SKILL.md) | 阶段 1 子 Skill：环境检测与编译环境准备（Go 工具链、CGO C 编译器、构建工具，含输入/输出契约、待确认项格式） |
 | `dependency-analysis` | [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md) | 阶段 2 子 Skill：依赖分析与 Kunpeng 静态兼容性评估（go.mod 依赖、CGO C 依赖、Go 汇编、vendor 预编译二进制，含输入/输出契约、待确认项/待切换清单格式） |
 | `source-migration-scan` | [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md) | 阶段 4 子 Skill：源码迁移扫描与适配（DevKit `-s go` 扫描、Go 汇编迁移、CGO x86 代码适配、build tags 补全、平台特定代码处理） |
+| `simd-sve-migration` | [simd-sve-migration/SKILL.md](simd-sve-migration/SKILL.md) | 阶段 4.1 子 Skill。承接普通 Plan 9 向量机会，生成候选，与主流程在目标机完成真实入口验证及择优。 |
 | `sourcecode-build-verify` | [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md) | 阶段 5 子 Skill：编译验证与循环修复（go build 交叉编译/原生编译、build-error-quickfix 速查表、migration-cases 案例库） |
 | `migration-summary` | [migration-summary/SKILL.md](migration-summary/SKILL.md) | 阶段 6 子 Skill：迁移总结报告生成与 patch 导出（含各阶段时长统计、修改文件清单、重要提示、patch 生成排除二进制） |
 
@@ -348,6 +348,8 @@ python3 -B "$SKILL_DIR/scripts/stage3_questions.py" \
 ## 调起约定与跨助手适配
 
 本 Skill 的阶段 1、2 以**子 agent** 模式执行（阶段 1 用 environment-prepare/SKILL.md、阶段 2 用 dependency-analysis/SKILL.md 的提示词模板）。为支持不同编程助手，调起方式与工具调用统一采用语义描述，具体 API 按运行环境映射。
+
+阶段 4.1 复用已绑定的阶段 4 生成队列派发模型任务。主控和专项共享候选 ID、冻结的目标能力、工具链与主会话模型，模板路径复用同一专项契约。具体调度与恢复按[阶段 4 的任务计划](references/plan9-parallel-migration.md#阶段-4-的任务计划)。
 
 ### 子 agent 调起语义
 

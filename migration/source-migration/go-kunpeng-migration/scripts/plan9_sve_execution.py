@@ -18,6 +18,7 @@ from plan9_regional import checked_inspection, opportunities
 from plan9_runtime import (ModelServiceError, model_runtime_input, model_selector, model_service, opencode_binary, provider_failure,
                            run_context, session_model, source_session, verify_worker)
 from plan9_resources import asm_symbol_name, catalog_identity, declared_sve_regions, symbol_text, workspace_word_constraint
+from plan9_stage41 import specialist_contract
 from plan9_templates import Plan9Error
 from plan9_workspace import WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
 
@@ -330,6 +331,8 @@ def model_recipe(ws, directory, observed, region, record, symbol, package, paren
     if bound:
         from plan9_model_slots import plan_slots
         context["slot_contract"] = plan_slots(function, context["planned_slots"], inventory)
+    if record.get("sve_specialist"):
+        context["sve_specialist"] = specialist_contract(ws, record["sve_specialist"])
     if guidance:
         context["sve_guidance"] = guidance
     if observed.get("semantics"):
@@ -376,6 +379,8 @@ def model_recipe(ws, directory, observed, region, record, symbol, package, paren
             "An implementation of the child alone cannot satisfy this contract. "
             if region.get("scope") == "complete_loop" else
             "Produce the smallest callable bounded Go ARM64 assembly kernel for this specific source region. ")
+    if "sve_specialist" in context:
+        task += "Execute the Stage 4.1 SVE specialist's generation instructions in sve_specialist.instructions. "
     if vector:
         task += ("Use SVE lanes on the identified data. For each actual SVE instruction emit a separate "
                  "// SVE: <GNU AArch64 instruction> line. This marker emits the instruction itself, so omit any "
@@ -611,6 +616,12 @@ def read_attempt(ws, reference):
         frozen = read_json(verify_ref(ws, identity["resource_plan"]))
         if any(frozen[k] != identity[k] for k in ("candidate_id", "revision", "task_plan", "task_id", "parent_tree")):
             raise WorkspaceError("Attempt identity differs from the sealed candidate revision")
+        plan = read_json(verify_ref(ws, identity["task_plan"]))
+        specialist = plan.get("sve_specialist") if identity.get("isa", "sve") == "sve" else None
+        if record.get("sve_specialist") != specialist or identity.get("sve_specialist") != specialist:
+            raise WorkspaceError("Candidate differs from the Stage 4.1 specialist bound to the task plan")
+        if specialist:
+            specialist_contract(ws, specialist)
         if frozen["inspection"] != record["inspection"]:
             raise WorkspaceError("Attempt uses a different resource inspection")
         if record.get("recipe"):
@@ -630,6 +641,9 @@ def read_attempt(ws, reference):
                 model.get("argv", [])[-3:-1] != ["--file", str(owned_request)]):
             raise WorkspaceError("Model command and archived request do not belong to this attempt")
         context = json.loads(request.read_text(encoding="utf-8").rsplit("\n", 1)[-1])
+        specialist = identity.get("sve_specialist")
+        if context.get("sve_specialist") != (specialist_contract(ws, specialist) if specialist else None):
+            raise WorkspaceError("Source-producing model did not receive its frozen Stage 4.1 specialist instructions")
         if identity.get("model_request_schema") == 3 and context.get("measured_runtime") != model_runtime_input(
                 ws.root, identity.get("runtime_context")):
             raise WorkspaceError("Model request omitted or changed the measured target, probe or parent model")
@@ -864,6 +878,8 @@ def job(ws, active, plan, inspection_ref, inspection, observed, region, frozen, 
         if sorted(inspection["features"]) != runtime["target"]["features"]:
             raise WorkspaceError("Generation target does not match the measured runtime")
         identity["runtime_context"] = reference
+    if identity["isa"] == "sve" and plan.get("sve_specialist"):
+        identity["sve_specialist"] = plan["sve_specialist"]
     guidance = None
     if frozen["generation"]["mode"] == "compose" and not frozen["generation"].get("recipe"):
         from plan9_first_entry import planned_entries
@@ -897,7 +913,7 @@ def job(ws, active, plan, inspection_ref, inspection, observed, region, frozen, 
                 return None
             reference, record = saved
         fields = ("task_id", "function_id", "region_id", "template_id", "status", "outputs", "inspection",
-                  "scope", "isa", "model_request", "sve_guidance", "candidate_id", "revision",
+                  "scope", "isa", "model_request", "sve_guidance", "sve_specialist", "candidate_id", "revision",
                   "resource_plan", "recipe", "emitted_resources", "runtime_context", "model_execution", "failure_class")
         return {k: record[k] for k in fields if k in record} | {"receipt": reference}
 

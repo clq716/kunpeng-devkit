@@ -393,7 +393,7 @@ def handoff_rows(workspace, plan, execution):
         task, function = job["task_id"], job["function_id"]
         regional_functions.add((task, function))
         common = {key: job[key] for key in ("task_id", "function_id", "region_id", "template_id", "inspection", "scope")}
-        common.update({key: job[key] for key in ("isa", "model_request", "sve_guidance", "satisfied_regions",
+        common.update({key: job[key] for key in ("isa", "model_request", "sve_guidance", "sve_specialist", "satisfied_regions",
                                                  "resource_plan", "candidate_id", "revision", "emitted_resources")
                        if key in job})
         common.update(status="pending", attempt=job["receipt"], generation=job["status"],

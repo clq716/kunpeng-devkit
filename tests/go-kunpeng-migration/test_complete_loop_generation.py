@@ -18,6 +18,7 @@ from plan9_generation_queue import background, incomplete_queue
 from plan9_regional import stage4_integration
 from plan9_resources import verify_loop_generation
 from plan9_scan import run_scan
+from plan9_stage41 import specialist_contract
 from plan9_sve_execution import read_attempt, start
 from plan9_tasks import activate_plan, create_handoff
 from plan9_workspace import Workspace, WorkspaceError, read_json, ref, verify_ref, write_json
@@ -95,6 +96,19 @@ class LoopGeneration(unittest.TestCase):
                 parent, = [j for j in first["jobs"] if j["scope"] == "complete_loop"]
                 child, = [j for j in first["jobs"] if j["template_id"] == "prefix-sve"]
                 self.assertEqual((parent["status"], child["status"]), ("generation_failed", "generated"))
+                # A deterministic child and a model-generated parent both belong to Stage 4.1.
+                specialist = plan["sve_specialist"]
+                contract = specialist_contract(ws, specialist)
+                self.assertEqual(contract["phase"], "4.1")
+                self.assertEqual(contract["path"], "simd-sve-migration/SKILL.md")
+                child_record = read_attempt(ws, child["receipt"])
+                self.assertEqual([step["name"] for step in child_record["commands"]], ["generate"])
+                for job in first["jobs"]:
+                    if job["isa"] == "sve":
+                        self.assertEqual(job["sve_specialist"], specialist)
+                        self.assertEqual(read_attempt(ws, job["receipt"])["sve_specialist"], specialist)
+                    else:
+                        self.assertNotIn("sve_specialist", job)
                 import plan9_sve_execution as runner
                 # The scheduler corrects an attested source failure once and retains the failed receipt.
                 first_bad = {**parent, "model_execution":{"session":"actual-child"}}
@@ -143,6 +157,7 @@ class LoopGeneration(unittest.TestCase):
 
                 context = json.loads(prompt.rsplit("\n", 1)[1])
                 self.assertEqual(context["region"]["isa"], "sve")
+                self.assertEqual(context["sve_specialist"], contract)
                 self.assertEqual(ref(ws, runtime), plan["runtime_context"])
                 request_plan = read_json(verify_ref(ws, context["resource_plan"]))
                 self.assertEqual(request_plan["runtime_context"], ref(ws, runtime))
@@ -178,6 +193,7 @@ class LoopGeneration(unittest.TestCase):
                 self.assertEqual([c["name"] for c in generated["commands"]], ["model", "generate"])
                 self.assertEqual(stage4_integration(ws, active, plan, third)["status"], "pending")
                 self.assertEqual(generated["runtime_context"], ref(ws, runtime))
+                self.assertEqual(json.loads(request.rsplit("\n", 1)[1])["sve_specialist"], contract)
                 self.assertEqual(generated["model_execution"]["model"], {"providerID":"example", "id":"code"})
                 from plan9_sve_execution import require_measured_model_request
                 require_measured_model_request(ws, success["receipt"], ref(ws, runtime))
@@ -202,6 +218,18 @@ class LoopGeneration(unittest.TestCase):
                 ws.git("add", target.name)
                 with self.assertRaisesRegex(WorkspaceError, "differs from the generated assembly"):
                     verify_loop_generation(ws, generated, {**archive, "result_tree":ws.index_tree(repo)}, frozen)
+
+                # Rehashing an edited request cannot turn a generic model response into a
+                # specialist result. Exercise the production receipt reader on those bytes.
+                request_path = verify_ref(ws, generated["model_request"])
+                header, body = request.rsplit("\n", 1)
+                delegated = json.loads(body)
+                del delegated["sve_specialist"]
+                request_path.write_text(header + "\n" + json.dumps(delegated, ensure_ascii=False))
+                receipt_path = ws.path(success["receipt"]["path"])
+                receipt_path.write_text(json.dumps({**generated, "model_request": ref(ws, request_path)}))
+                with self.assertRaises(WorkspaceError):
+                    read_attempt(ws, ref(ws, receipt_path))
 
 
 

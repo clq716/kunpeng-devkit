@@ -218,11 +218,14 @@ def process(ws, active, plan, *, execute, retry=False, fill_missing=True, prepar
                     continue
                 if prepare_only:
                     current_target_check(ws, saved, anchor, confirmed=confirmed)
-                    jobs.append({"status": "scheduled", "resource_plan": ref(ws, path), "candidate_id": saved["candidate_id"],
-                                 "task_id": task_id, "function_id": key[0], "region_id": key[1], "entry": saved["regional_sve"]["entry"],
-                                 "scope": region.get("scope", "region"), "isa": region.get("isa", "sve"),
-                                 "model": saved["generation"]["mode"] == "compose" and not saved["generation"].get("recipe"),
-                                 "satisfied_regions": sorted(planned_region.get("satisfied_regions", []))})
+                    slot = {"status": "scheduled", "resource_plan": ref(ws, path), "candidate_id": saved["candidate_id"],
+                            "task_id": task_id, "function_id": key[0], "region_id": key[1], "entry": saved["regional_sve"]["entry"],
+                            "scope": region.get("scope", "region"), "isa": region.get("isa", "sve"),
+                            "model": saved["generation"]["mode"] == "compose" and not saved["generation"].get("recipe"),
+                            "satisfied_regions": sorted(planned_region.get("satisfied_regions", []))}
+                    if slot["isa"] == "sve" and "sve_specialist" in plan:
+                        slot["sve_specialist"] = plan["sve_specialist"]
+                    jobs.append(slot)
                     matched = True
                     continue
                 result = execute_plan(ws, ref(ws, path), execute=execute, retry=retry, confirmed=confirmed)

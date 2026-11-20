@@ -71,6 +71,18 @@ class CompletionTests(unittest.TestCase):
         with self.assertRaisesRegex(WorkspaceError, "No Stage 4 completion"):
             stage.certificate(self.ws, self.snapshot([self.row]))
 
+    def test_specialist_plan_cannot_close_using_a_result_from_another_contract(self):
+        from plan9_stage41 import freeze_specialist
+
+        specialist = freeze_specialist(self.ws)
+        self.plan["sve_specialist"] = specialist
+        for row in (self.row, {**self.row, "sve_specialist": self.handoff}):
+            with self.subTest(row=row), self.assertRaisesRegex(WorkspaceError, "specialist"):
+                self.snapshot([row])
+        snapshot = self.snapshot([{**self.row, "sve_specialist": specialist}])
+        self.assertEqual(snapshot["status"], "ready")
+        self.assertEqual(snapshot["jobs"][0]["sve_specialist"], specialist)
+
     def test_historical_filtered_cfg_rechecked_before_integration(self):
         self.plan["handoff"] = self.artifact("truncated", {"cfg": self.artifact("graph", {}),
                                                        "indexed_read_version": 1, "cfg_status": "complete"})

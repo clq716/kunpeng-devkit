@@ -82,13 +82,15 @@ def collect(ws, active, plan):
                 raise WorkspaceError("Missing same-entry activity and timing receipt for " + row["region_id"])
             verify_ref(ws, row["comparison"])
         if row.get("isa") == "sve":
+            if row.get("sve_specialist") != plan.get("sve_specialist"):
+                raise WorkspaceError("Missing the SVE specialist bound to this Stage 4 plan")
             for region in (row["region_id"], *row.get("satisfied_regions", [])):
                 covered.add((row["function_id"], region, entry))
         if row["scope"] == "complete_loop":
             completed_loops.add((row["function_id"], row["region_id"], row["isa"], entry))
         evidence.append({k: row[k] for k in (
             "function_id", "region_id", "template_id", "scope", "isa", "business_entry", "result_tree",
-            "first_entry_receipt", "comparison", "production_dispatch", "archive", "attempt", "satisfied_regions") if k in row})
+            "first_entry_receipt", "comparison", "production_dispatch", "archive", "attempt", "sve_specialist", "satisfied_regions") if k in row})
 
     inapplicable = {(row["function_id"], row["region_id"]) for row in execution["reviews"]
                     if row["status"] == "inapplicable" and row.get("isa") == "sve"}

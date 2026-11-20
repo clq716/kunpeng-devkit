@@ -939,6 +939,12 @@ def build_plan(workspace, spec, *, allow_legacy=True, check_current_scan=False):
     inputs = {key: spec[key] for key in ("schema_version", "base_commit", "handoff", "scan", "build_context", "tasks")}
     if runtime is not None:
         inputs["runtime_context"] = runtime
+    if "sve_specialist" in spec:
+        from plan9_stage41 import specialist_contract
+        if spec.get("sve_execution_version") != 1:
+            raise WorkspaceError("Stage 4.1 requires the Stage 4 generation queue")
+        specialist_contract(workspace, spec["sve_specialist"])
+        inputs["sve_specialist"] = spec["sve_specialist"]
     inputs.update({key: spec[key] for key in ("revision", "parent_plan", "full_assembly",
                                              "regional_review_version", "sve_execution_version", "first_entry_version",
                                              "loop_candidate_version", "business_entry_version",
@@ -1130,19 +1136,29 @@ def _seal_active_plan(workspace, spec, output=None, *, require_performance=False
         if ((previous or {}).get("business_entry_version") or require_performance and not retry
                 or any("business_entries" in task for task in spec.get("tasks", []))):
             data["business_entry_version"] = 1
+        # Reopening an existing plan must keep its original specialist contract, including
+        # plans from before Stage 4.1. A new revision pins the installed child skill.
         if retry:
+            if "sve_specialist" in previous:
+                data["sve_specialist"] = previous["sve_specialist"]
+            else:
+                data.pop("sve_specialist", None)
             data.update(revision=previous["revision"], parent_plan=previous["parent_plan"])
             if ((output is None or workspace.relative(output) == active["path"])
                     and build_plan(workspace, data, allow_legacy=False) == previous):
                 return active, previous
             raise WorkspaceError("Task plan parent differs from the active reference; review the latest plan")
+        data.pop("sve_specialist", None)
         path = workspace.path(output or (PLAN_PATH if revision == 1 else f"asm_graph/task-plans/{revision}.json"))
         if path.is_relative_to(workspace.repo) or path == workspace.path(ACTIVE_PLAN_PATH):
             raise WorkspaceError("Keep the immutable task plan separate from the repository and its active reference")
         same_scan = bool(previous and previous["scan"] == spec["scan"])
         value = build_plan(workspace, data, allow_legacy=False, check_current_scan=not same_scan)
         from plan9_resources import declared_sve_regions
+        from plan9_stage41 import freeze_specialist
 
+        if value["functions"] and "sve" not in value["build_context"].get("unsupported_features", []):
+            value["sve_specialist"] = freeze_specialist(workspace)
         excluded = {item["function"] for item in value["excluded"]}
         for source in value["functions"]:
             if source["id"] in excluded and declared_sve_regions(workspace, value["base_commit"], source):

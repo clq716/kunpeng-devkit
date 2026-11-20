@@ -2402,6 +2402,9 @@ def render_summary(report):
                 lines.append("  - 同一模板覆盖的区域 · " + "、".join(row["satisfied_regions"]))
             if row.get("model_request"):
                 lines.append(f"  - 模型补写请求 `{row['model_request']['path']}` · SHA-256 `{row['model_request']['sha256']}`")
+            if row.get("sve_specialist"):
+                lines.append(f"  - 阶段 4.1 SVE 子 Skill · `{row['sve_specialist']['path']}` · "
+                             f"SHA-256 `{row['sve_specialist']['sha256']}`")
             if row.get("sve_guidance"):
                 ids = "、".join(item["id"] for item in row["sve_guidance"]["items"])
                 lines.append(f"  - 请求中参考的 SVE 写法 · {ids}")

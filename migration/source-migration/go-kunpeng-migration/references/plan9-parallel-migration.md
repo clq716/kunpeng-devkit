@@ -49,7 +49,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" handoff \
 | `handoff` | 本轮 `task-handoff.json` 的路径和摘要 |
 | `scan` | 阶段 4 扫描命令返回的 `scan` 引用。记录实际扫描输入树、逐文件来源、参数、工具身份和成功日志及报告 |
 | `performance_scope` | 新任务计划填阶段 3 冻结的[负载和验收条件](plan9-replay-and-delivery.md#性能选型策略与默认入口)引用，供基线和候选比较复用。历史归档沿用原字段。 |
-| `baseline` | 有 `performance_scope` 时必填。[阶段 4 基线归档](../source-migration-scan/SKILL.md#415-基线采样与归档)返回的引用，关联同一迁移基线和扫描回执。原版不可实测时使用含具体原因的回执。 |
+| `baseline` | 有 `performance_scope` 时必填。[阶段 4 基线归档](../source-migration-scan/SKILL.md#405-基线采样与归档)返回的引用，关联同一迁移基线和扫描回执。原版不可实测时使用含具体原因的回执。 |
 | `build_context` | `{go, goos, goarches, tags, evidence}`。`go` 沿用阶段 1 已锁定并在阶段 3 复核的绝对路径；本机缺少可用 Go 时使用阶段 3 经确认准备并锁定的路径，`evidence` 关联实际 Go/汇编参数。目标 ISA 清单 `features` 使用硬件能力名（如 `asimd`、`sve`）。某项尚未查明时可列入 `unknown_features`，例如已确认 ASIMD 且未查明 SVE 时分别填 `["asimd"]` 和 `["sve"]`。可选的 `env` 固定影响 ARM64 文件选取的 `CGO_ENABLED`、`GOARM64`、`GOEXPERIMENT`、`GOFLAGS`，以便在准备和复核交付树时还原构建条件 |
 | `tasks` | 每项含 `id`、`functions`、`write_paths`，可填 `depends_on`（前置任务 ID 数组）和 `serial_reason`。公共修改可分配给只含路径的独立任务。路径为项目相对文件，每个文件只有一个编辑者。Go 包装、私有 ABI 声明、分派和状态改动需要一起验证时由同一任务负责。即使同文件独立函数分别设计，写入和合成由同一任务负责 |
 | `tasks[].business_entries` | 按业务调用的 Go 入口组织任务。`entry` 保留对外入口名，`functions` 列出它可调用的源函数。公开类型为别名或通过嵌入提供方法时，`source_file` 指向公开 API，`file/symbol` 和 `first_entry` 指向目标架构实际编译的方法声明，可以跨包。工具用项目 Go 定位接收者、文件和行号，供调用栈核对。共享内核可服务多个入口，纯公共文件编辑任务可省略此项。 |
@@ -88,6 +88,8 @@ python3 -B "$SKILL_DIR/scripts/plan9_tasks.py" --work-dir "$WORK_DIR" plan \
 ## 运行上下文和阶段签收
 
 在目标机的主 OpenCode 会话中执行，`PLAN9_PARENT_SESSION_ID` 指启动器为这次迁移选择的真实会话。使用 `opencode run --session <id> --model <provider/model#variant>` 的启动器可以直接传入同一 ID。子任务继承工作目录和上下文引用。凭据由现有模型服务管理。
+
+新建计划或显式修订计划时，工具从 [4.1 SVE 子 Skill](../simd-sve-migration/SKILL.md) 封存生成指令，在 `sve_specialist` 中登记其文件引用。模板和模型作业都按此引用归档；实际请求的同名字段可核对模型收到的指令。同一计划中断恢复时沿用原来冻结的版本。历史计划要采用 4.1，使用当前活动计划作为 `parent_plan` 创建修订。
 
 每一次交给模型的局部或整循环请求都会携带实测架构、内核能力字、支持及未知或不支持的指令集、进程 SVE 向量字节数、原始证据摘要和主会话选定的模型。签收时复核实际交给源码生成模型的请求。早期仅在作业元数据中绑定目标机的模型回执可以查阅，当前流程需要重新生成。
 
