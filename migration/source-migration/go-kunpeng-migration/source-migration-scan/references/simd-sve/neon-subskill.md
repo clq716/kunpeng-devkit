@@ -1,4 +1,4 @@
-# NEON 附属子 Skill（AVX Plan9 → NEON Plan9）
+# NEON 附属路线（AVX Plan9 → NEON Plan9，Skill 2）
 
 ## 触发条件（仅两种，不默认串联）
 
@@ -17,4 +17,4 @@
 
 ## 老 920 硬件事实（参考）
 
-老鲲鹏 920 仅 NEON（`/proc/cpuinfo` 标记：fp asimd aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma dcpop asimddp asimdfhm，无 sve）。如交付目标含老 920，本子 Skill 是唯一可用的迁移路径。
+老鲲鹏 920 仅 NEON（`/proc/cpuinfo` 标记：fp asimd aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma dcpop asimddp asimdfhm，无 sve）。如交付目标含老 920，Skill 2（NEON 路线）是唯一可用的迁移路径。

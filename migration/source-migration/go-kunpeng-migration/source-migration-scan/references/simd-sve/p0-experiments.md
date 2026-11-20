@@ -1,8 +1,8 @@
 # P0 门禁实验手册
 
-三个实验已在 Kunpeng 920 V200 真机执行并回填，**实测结果见 [p0-experiments-920v200-results.md](p0-experiments-920v200-results.md)**（本文保留原始步骤，供其他机型复跑）。
+三个实验是 SVE 路线的门禁，首轮已在鲲鹏 920 服务器真机验证通过（工具链路线 = WORD 编码、抢占零错误、VL=256bit）。本文保留原始步骤，供更换目标机/工具链时复跑。
 
-复跑时只需替换目标机，按下列步骤执行，并把新结果写入新的回填文件（不要覆盖 920 V200 的结论——微架构/VL 不同，数据不可迁移）。
+复跑时只需替换目标机，按下列步骤执行，结果写入当轮 `fix_history.txt`（微架构/VL 不同，历史数据不可迁移）。
 
 ## P0-1 工具链 SVE 汇编能力
 
@@ -20,7 +20,7 @@
 4. 记录：可行路线列表、每条的 SVE 指令语法差异、`cpu.ARM64.HasSVE` 等运行期检测方式。
 
 判定：
-- 有任一路线可行 → Skill 1 采用（优先 A > B > C，可维护性排序；编码生成方式的细分见 SKILL.md 工具链路线表——C 家族中 C'（gcc+objdump 提取编码）为 920 V200 实测推荐，已作为 WORD 编码的默认生成路径，见 go116-word-encoding.md）
+- 有任一路线可行 → Skill 1 采用（优先 A > B > C，可维护性排序；编码生成方式的细分见 SKILL.md 工具链路线表——C 家族中 C'（gcc+objdump 提取编码）为鲲鹏 920 实测推荐，已作为 WORD 编码的默认生成路径，见 go116-word-encoding.md）
 - 全部不可行 → 本 Skill 阻塞，需评估等待上游或自建汇编器
 
 ## P0-2 抢占安全
@@ -43,7 +43,7 @@
 
 ## P0-3 硬件勘察
 
-目的：确认 920B 的 SVE 真实能力与 perf 可用事件。
+目的：确认目标机的 SVE 真实能力与 perf 可用事件。
 
 步骤：
 1. `grep sve /proc/cpuinfo` —— 确认 SVE 标志存在。若无：老 920（TaiShan V110，仅 NEON），方案经济性重算，考虑 NEON 主线。
@@ -52,9 +52,9 @@
    - `/proc/sys/abi/sve_default_vector_length`（系统默认 VL）
    - Go 侧（若 P0-1 路线 A 可用）：读 `cpu.ARM64.HasSVE` 确认运行期检测路径
    记录具体值（128/256/512）。VL=128 时 SVE 相对充分展开的 NEON 无吞吐优势，SVE 主线收益存疑。
-3. `perf list | grep -i sve` 及常用事件逐个试跑，产出 920B 可用 PMU 事件清单。
+3. `perf list | grep -i sve` 及常用事件逐个试跑，产出目标机可用 PMU 事件清单。
 4. 确认拓扑：`lscpu` NUMA 节点数与 CPU 分布。
-5. perf 择优基准确认：在 920B 上验证 Skill 3 的 perf 采样脚本能跑通（依赖一个已通过 P0-1 的最小 SVE 函数）。
+5. perf 择优基准确认：在目标机上验证 Skill 3 的 perf 采样脚本能跑通（依赖一个已通过 P0-1 的最小 SVE 函数）。
 
 判定：
 - sve 标志在 + VL 有收益 + PMU 清单非空 → Skill 3 打分函数按此清单定稿
