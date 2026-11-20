@@ -90,10 +90,22 @@ def site_forms(forms):
     return [{key: form[key] for key in fields if key in form} for form in forms]
 
 
+def pointer_write_sites(graph):
+    return {
+        ins["id"]: (fn["id"], ins["gc_pointer_writes"])
+        for fn in graph["functions"]
+        for block in fn["blocks"]
+        if block.get("reachable")
+        for ins in block["instructions"]
+        if ins.get("gc_pointer_writes")
+    }
+
+
 def match(cpg_path, proofs_path):
     graph = read(cpg_path)
     require(graph.get("schema_version") == 1, "Unsupported CPG schema")
     atom_rows = []
+    pointer_writes = pointer_write_sites(graph)
     flow = ValueFlow(graph)
 
     def graph_evidence(nodes):
@@ -129,7 +141,7 @@ def match(cpg_path, proofs_path):
                 prefixed = any(x["op"] in ("LOCK", "REP", "REPN", "REPNE", "REPE") for x in previous)
                 choices = (
                     []
-                    if prefixed
+                    if prefixed or ins["id"] in pointer_writes
                     else site_forms(
                         atoms.match_instruction(ins["op"], ins["args"], operands=ins.get("operands"))
                     )
@@ -152,8 +164,10 @@ def match(cpg_path, proofs_path):
                 if prefixed:
                     continue
                 for path, roles, forms, proof in compounds.matches(ins):
-                    choices = site_forms(forms)
                     ids = [x["id"] for x in path]
+                    if pointer_writes.keys() & set(ids):
+                        continue
+                    choices = site_forms(forms)
                     footprints = path[-1].setdefault("atomic_sequence_footprints", {})
                     for f in choices:
                         footprints.setdefault(f["rule_id"], []).append(ids)
@@ -172,6 +186,22 @@ def match(cpg_path, proofs_path):
                         }
                     )
     matches = operators.match(graph, read(proofs_path) if proofs_path else None, flow=flow)
+    for ident, (function_id, fields) in pointer_writes.items():
+        matches["gaps"].append(
+            {
+                "function_id": function_id,
+                "status": "pending",
+                "reason": "Go pointer-field write requires a Go host update: "
+                + ", ".join(sorted({field["param"] + "." + field["field"] for field in fields})),
+                "requirements": ["host-go-pointer-writeback"],
+                "evidence": [ident, *sorted({field["host_id"] for field in fields})],
+                "gc_pointer_writes": fields,
+            }
+        )
+    for candidate in matches["matches"]:
+        if pointer_writes.keys() & set(candidate["instructions"]):
+            candidate["requirements"].append("host-go-pointer-writeback")
+            candidate["status"] = "pending"
     matches["cpg_sha256"] = emit.digest(cpg_path.read_bytes())
     matches["atoms"] = atom_rows
     normalized = {
@@ -241,7 +271,9 @@ def vector_template(component, match, function, features):
         for item in match["templates"]
         if item["isa"] == "sve" and set(item.get("features", [])) <= features
     ]
-    require(sve, "No SVE template for this match and target features; record the reason and select a fallback")
+    require(
+        sve, "No SVE template for this match and target features; record the reason and select a fallback"
+    )
     require(len(sve) == 1, "Select the SVE template whose constraints match the reviewed source region")
     return sve[0]
 
@@ -289,6 +321,13 @@ def generate(args):
     for key in ("entry", "candidate_id", "reference", "baseline", "dispatch"):
         require(isinstance(recipe.get(key), str) and recipe[key].strip(), "Missing " + key)
     evidence(recipe.get("host_evidence"), ("signature", "bounds", "effects"))
+    pointer_writes = {
+        ident: fields
+        for ident, (function_id, fields) in pointer_write_sites(graph).items()
+        if function_id == fn["id"]
+    }
+    if pointer_writes:
+        evidence(recipe.get("host_evidence"), ("gc_writeback",))
     funcs = {f["id"]: f for f in emit.load_index(ROOT, check_files=False)["templates"]}
     blocks = {b["id"]: b for b in read(ROOT / "blocks/index.json")["templates"]}
     choices = {m["id"]: m for m in review["matches"] if m["function_id"] == fn["id"]}
@@ -309,6 +348,13 @@ def generate(args):
     for component in recipe["components"]:
         mid = component.get("match_id")
         m = choices.get(mid)
+        source = (
+            m["instructions"] if m else component.get("instruction_ids", [component.get("instruction_id")])
+        )
+        require(
+            not pointer_writes.keys() & set(source),
+            "Assembly component covers a Go pointer write; return scalar progress and update the field in Go",
+        )
         tid = vector_template(component, m, fn, features)
         if mid is not None:
             require(m and m["status"] == "matched", f"Unproved operator {mid}")
