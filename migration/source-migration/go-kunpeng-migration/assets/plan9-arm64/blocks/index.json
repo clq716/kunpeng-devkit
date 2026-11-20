@@ -6943,10 +6943,7 @@
       "memory_effects": [],
       "file": "u32-wrapped-range.s.tmpl",
       "validation": {
-        "status": "candidate",
-        "evidence": [
-          "Standalone composed ARM64 hosts are checked against Go expressions by scripts/tests/test_plan9_integer_blocks.py."
-        ]
+        "status": "candidate"
       },
       "region_match": {
         "family": "u32-wrapped-range",
@@ -7007,10 +7004,7 @@
       "memory_effects": [],
       "file": "u64-shift-left-zero.s.tmpl",
       "validation": {
-        "status": "candidate",
-        "evidence": [
-          "Standalone composed ARM64 hosts are checked against Go expressions by scripts/tests/test_plan9_integer_blocks.py."
-        ]
+        "status": "candidate"
       },
       "region_match": {
         "family": "u64-shift-left-zero",
