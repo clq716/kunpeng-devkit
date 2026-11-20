@@ -7035,6 +7035,992 @@
           "result": "low-word"
         }
       }
+    },
+    {
+      "id": "bitstream-append-lsb-scalar",
+      "kind": "block",
+      "semantic": "Append one right-aligned code to an ordered little-endian bit writer. Flush one word only on strict overflow.",
+      "keywords": [
+        "bitstream",
+        "append",
+        "lsb"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "dst": {
+          "type": "gpr"
+        },
+        "available": {
+          "type": "gpr"
+        },
+        "word": {
+          "type": "gpr"
+        },
+        "bits": {
+          "type": "gpr"
+        },
+        "code": {
+          "type": "gpr"
+        },
+        "length": {
+          "type": "gpr"
+        },
+        "consumed": {
+          "type": "gpr"
+        },
+        "written": {
+          "type": "gpr"
+        },
+        "shift": {
+          "type": "gpr"
+        },
+        "tmp": {
+          "type": "gpr"
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "dst",
+        "available",
+        "word",
+        "bits",
+        "code",
+        "length"
+      ],
+      "outputs": [
+        "word",
+        "bits",
+        "consumed",
+        "written"
+      ],
+      "clobbers": [
+        "shift",
+        "tmp"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "packing": "Initial word and incoming code are normalized: only their low bits and length bits respectively are valid, each count in [0,64].",
+        "output": "Ordinary writable little-endian output of available bytes, with no aliases to live input. Host advances dst by written and input by consumed; fallback receives the unchanged state on zero consumption."
+      },
+      "distinct": [
+        [
+          "dst",
+          "available",
+          "word",
+          "bits",
+          "code",
+          "length",
+          "consumed",
+          "written",
+          "shift",
+          "tmp"
+        ]
+      ],
+      "memory_effects": [
+        "If bits+length exceeds 64 and eight bytes fit, writes exactly the low 64 bits. Otherwise touches no memory. On insufficient capacity all writer state is preserved and consumed=written=0."
+      ],
+      "file": "bitstream-append-lsb-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "bitstream-append-lsb",
+        "isa": "scalar",
+        "required": {
+          "operation": "append-variable-code",
+          "element_bits": 64,
+          "bit_order": "lsb-first",
+          "commit_policy": "flush-on-strict-overflow",
+          "result": "consumed-written-and-residual"
+        }
+      }
+    },
+    {
+      "id": "bounded-code-concat-neon",
+      "kind": "block",
+      "semantic": "Concatenate an ordered pair of right-aligned codes per lane and return total length.",
+      "keywords": [
+        "bounded",
+        "code",
+        "concat"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.27",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "first": {
+          "type": "vector"
+        },
+        "second": {
+          "type": "vector"
+        },
+        "first_len": {
+          "type": "vector"
+        },
+        "second_len": {
+          "type": "vector"
+        },
+        "combined": {
+          "type": "vector"
+        },
+        "total": {
+          "type": "vector"
+        }
+      },
+      "inputs": [
+        "first",
+        "second",
+        "first_len",
+        "second_len"
+      ],
+      "outputs": [
+        "combined",
+        "total"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "bounded_codes": "Both input codes are right-aligned with zero unused bits. Each length is in [0,32] and their sum is at most 32, statically or after a host guard with original fallback.",
+        "lanes": "Each live lane carries a complete independent pair in source order. Inactive outputs are unobservable."
+      },
+      "distinct": [
+        [
+          "first",
+          "second",
+          "first_len",
+          "second_len",
+          "combined",
+          "total"
+        ]
+      ],
+      "memory_effects": [
+        "Register-only."
+      ],
+      "file": "bounded-code-concat-neon.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "bounded-code-concat",
+        "isa": "neon",
+        "required": {
+          "operation": "concatenate-code-pair",
+          "element_bits": 32,
+          "bit_order": "first-code-low",
+          "result": "combined-code-and-length",
+          "bound": "sum-at-most-lane-width"
+        }
+      }
+    },
+    {
+      "id": "bounded-code-concat-scalar",
+      "kind": "block",
+      "semantic": "Concatenate an ordered pair of right-aligned codes per lane and return total length.",
+      "keywords": [
+        "bounded",
+        "code",
+        "concat"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "first": {
+          "type": "gpr"
+        },
+        "second": {
+          "type": "gpr"
+        },
+        "first_len": {
+          "type": "gpr"
+        },
+        "second_len": {
+          "type": "gpr"
+        },
+        "combined": {
+          "type": "gpr"
+        },
+        "total": {
+          "type": "gpr"
+        }
+      },
+      "inputs": [
+        "first",
+        "second",
+        "first_len",
+        "second_len"
+      ],
+      "outputs": [
+        "combined",
+        "total"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "bounded_codes": "Both input codes are right-aligned with zero unused bits. Each length is in [0,32] and their sum is at most 32, statically or after a host guard with original fallback."
+      },
+      "distinct": [
+        [
+          "first",
+          "second",
+          "first_len",
+          "second_len",
+          "combined",
+          "total"
+        ]
+      ],
+      "memory_effects": [
+        "Register-only."
+      ],
+      "file": "bounded-code-concat-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "bounded-code-concat",
+        "isa": "scalar",
+        "required": {
+          "operation": "concatenate-code-pair",
+          "element_bits": 32,
+          "bit_order": "first-code-low",
+          "result": "combined-code-and-length",
+          "bound": "sum-at-most-lane-width"
+        }
+      }
+    },
+    {
+      "id": "bounded-code-concat-sve",
+      "kind": "block",
+      "semantic": "Concatenate an ordered pair of right-aligned codes per lane and return total length.",
+      "keywords": [
+        "bounded",
+        "code",
+        "concat"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "first": {
+          "type": "vector"
+        },
+        "second": {
+          "type": "vector"
+        },
+        "first_len": {
+          "type": "vector"
+        },
+        "second_len": {
+          "type": "vector"
+        },
+        "combined": {
+          "type": "vector"
+        },
+        "total": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        }
+      },
+      "inputs": [
+        "first",
+        "second",
+        "first_len",
+        "second_len",
+        "active"
+      ],
+      "outputs": [
+        "combined",
+        "total"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "bounded_codes": "Both input codes are right-aligned with zero unused bits. Each length is in [0,32] and their sum is at most 32, statically or after a host guard with original fallback.",
+        "lanes": "Each live lane carries a complete independent pair in source order. Inactive outputs are unobservable."
+      },
+      "distinct": [
+        [
+          "first",
+          "second",
+          "first_len",
+          "second_len",
+          "combined",
+          "total",
+          "active"
+        ]
+      ],
+      "memory_effects": [
+        "Register-only."
+      ],
+      "file": "bounded-code-concat-sve.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "bounded-code-concat",
+        "isa": "sve",
+        "required": {
+          "operation": "concatenate-code-pair",
+          "element_bits": 32,
+          "bit_order": "first-code-low",
+          "result": "combined-code-and-length",
+          "bound": "sum-at-most-lane-width"
+        }
+      }
+    },
+    {
+      "id": "packed-fields-extract-neon",
+      "kind": "block",
+      "semantic": "Split each unsigned 32-bit input at a source-proved bit boundary into two fields.",
+      "keywords": [
+        "packed",
+        "fields",
+        "extract"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "asimd"
+      ],
+      "parameters": {
+        "word": {
+          "type": "vector"
+        },
+        "low": {
+          "type": "vector"
+        },
+        "high": {
+          "type": "vector"
+        },
+        "split": {
+          "type": "uint",
+          "min": 1,
+          "max": 31
+        },
+        "complement": {
+          "type": "uint",
+          "min": 1,
+          "max": 31
+        }
+      },
+      "inputs": [
+        "word"
+      ],
+      "outputs": [
+        "low",
+        "high"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "bindings": "Bind the original word and both observable result roles to the matching target registers. The split constant is derived from the source graph.",
+        "lanes": "Each live lane represents one independent 32-bit word at the same split. Preserve inactive results in the host if observable, and retain input order."
+      },
+      "distinct": [
+        [
+          "word",
+          "low",
+          "high"
+        ]
+      ],
+      "memory_effects": [
+        "Register-only."
+      ],
+      "file": "packed-fields-extract-neon.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "packed-fields-extract",
+        "isa": "neon",
+        "required": {
+          "operation": "split-packed-fields",
+          "element_bits": 32,
+          "layout": "contiguous-low-and-remaining-high",
+          "result": "two-zero-extended-fields"
+        }
+      }
+    },
+    {
+      "id": "packed-fields-extract-scalar",
+      "kind": "block",
+      "semantic": "Split each unsigned 32-bit input at a source-proved bit boundary into two fields.",
+      "keywords": [
+        "packed",
+        "fields",
+        "extract"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "word": {
+          "type": "gpr"
+        },
+        "low": {
+          "type": "gpr"
+        },
+        "high": {
+          "type": "gpr"
+        },
+        "split": {
+          "type": "uint",
+          "min": 1,
+          "max": 31
+        }
+      },
+      "inputs": [
+        "word"
+      ],
+      "outputs": [
+        "low",
+        "high"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "bindings": "Bind the original word and both observable result roles to the matching target registers. The split constant is derived from the source graph."
+      },
+      "distinct": [
+        [
+          "word",
+          "low",
+          "high"
+        ]
+      ],
+      "memory_effects": [
+        "Register-only."
+      ],
+      "file": "packed-fields-extract-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "packed-fields-extract",
+        "isa": "scalar",
+        "required": {
+          "operation": "split-packed-fields",
+          "element_bits": 32,
+          "layout": "contiguous-low-and-remaining-high",
+          "result": "two-zero-extended-fields"
+        }
+      }
+    },
+    {
+      "id": "packed-fields-extract-sve",
+      "kind": "block",
+      "semantic": "Split each unsigned 32-bit input at a source-proved bit boundary into two fields.",
+      "keywords": [
+        "packed",
+        "fields",
+        "extract"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "word": {
+          "type": "vector"
+        },
+        "low": {
+          "type": "vector"
+        },
+        "high": {
+          "type": "vector"
+        },
+        "split": {
+          "type": "uint",
+          "min": 1,
+          "max": 31
+        },
+        "complement": {
+          "type": "uint",
+          "min": 1,
+          "max": 31
+        }
+      },
+      "inputs": [
+        "word"
+      ],
+      "outputs": [
+        "low",
+        "high"
+      ],
+      "clobbers": [],
+      "flags": "preserve",
+      "conditions": {
+        "bindings": "Bind the original word and both observable result roles to the matching target registers. The split constant is derived from the source graph.",
+        "lanes": "Each live lane represents one independent 32-bit word at the same split. Preserve inactive results in the host if observable, and retain input order."
+      },
+      "distinct": [
+        [
+          "word",
+          "low",
+          "high"
+        ]
+      ],
+      "memory_effects": [
+        "Register-only."
+      ],
+      "file": "packed-fields-extract-sve.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "packed-fields-extract",
+        "isa": "sve",
+        "required": {
+          "operation": "split-packed-fields",
+          "element_bits": 32,
+          "layout": "contiguous-low-and-remaining-high",
+          "result": "two-zero-extended-fields"
+        }
+      }
+    },
+    {
+      "id": "table-code-encode-sve",
+      "kind": "block",
+      "semantic": "Predicated table lookup and code preparation with ordered scalar LSB-first serialization",
+      "keywords": [
+        "table",
+        "code",
+        "encode",
+        "sve",
+        "bitstream"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "src": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "table": {
+          "type": "gpr"
+        },
+        "dst": {
+          "type": "gpr"
+        },
+        "available": {
+          "type": "gpr"
+        },
+        "word": {
+          "type": "gpr"
+        },
+        "bits": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "lengths": {
+          "type": "gpr"
+        },
+        "lanes": {
+          "type": "gpr"
+        },
+        "lane": {
+          "type": "gpr"
+        },
+        "code": {
+          "type": "gpr"
+        },
+        "length": {
+          "type": "gpr"
+        },
+        "group": {
+          "type": "gpr"
+        },
+        "tmp": {
+          "type": "gpr"
+        },
+        "shift": {
+          "type": "gpr"
+        },
+        "written": {
+          "type": "gpr"
+        },
+        "consumed": {
+          "type": "gpr"
+        },
+        "a": {
+          "type": "vector"
+        },
+        "b": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "invalid": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        },
+        "literal_shift": {
+          "type": "uint",
+          "min": 1,
+          "max": 31
+        },
+        "literal_mask": {
+          "type": "uint",
+          "min": 1,
+          "max": 2147483647
+        },
+        "fallback": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "src",
+        "n",
+        "table",
+        "dst",
+        "available",
+        "word",
+        "bits",
+        "scratch"
+      ],
+      "outputs": [
+        "src",
+        "n",
+        "dst",
+        "available",
+        "word",
+        "bits"
+      ],
+      "clobbers": [
+        "lengths",
+        "lanes",
+        "lane",
+        "code",
+        "length",
+        "group",
+        "tmp",
+        "shift",
+        "written",
+        "consumed",
+        "a",
+        "b",
+        "active",
+        "invalid"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "tables": "Each indexed uint32 is readable. Literal fields use the contiguous split proved in the CPG.",
+        "bounds": "n input elements are readable. available counts writable bytes at dst. Table and input reads may be reordered ahead of destination writes (disjoint spans).",
+        "writer": "0 <= bits <= 64. Pending word, each table code, and token extra carry zero unused high bits. The original writer appends LSB first and flushes exactly on overflow past 64.",
+        "scratch": "scratch identifies 64 private writable bytes, disjoint from all visible data; its address survives both continuations.",
+        "resume": "The fallback label re-enters the retained source calculation on the uncommitted batch. src, n, dst, available, pending word and bit count are current. A capacity exit follows the ordinary post-region continuation without consuming the blocked element.",
+        "isa": "Call only on an SVE-enabled thread. Predicated batches cover at most eight uint32 lanes at the active VL."
+      },
+      "distinct": [
+        [
+          "src",
+          "n",
+          "table",
+          "dst",
+          "available",
+          "word",
+          "bits",
+          "scratch",
+          "lengths",
+          "lanes",
+          "lane",
+          "code",
+          "length",
+          "group",
+          "tmp",
+          "shift",
+          "written",
+          "consumed"
+        ],
+        [
+          "a",
+          "b"
+        ],
+        [
+          "active",
+          "invalid"
+        ]
+      ],
+      "memory_effects": [
+        "read input and code tables",
+        "write private 64-byte scratch",
+        "write committed little-endian uint64 words"
+      ],
+      "file": "table-code-encode-sve.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "table-code-encode",
+        "isa": "sve",
+        "required": {
+          "operation": "table-code-encode",
+          "element_bits": 8,
+          "writer": "lsb-first",
+          "flush": "strictly-over-64",
+          "result": "consumed-written-residual"
+        }
+      }
+    },
+    {
+      "id": "packed-token-encode-sve",
+      "kind": "block",
+      "semantic": "Predicated table lookup and code preparation with ordered scalar LSB-first serialization",
+      "keywords": [
+        "packed",
+        "token",
+        "encode",
+        "sve",
+        "bitstream"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [
+        "sve"
+      ],
+      "parameters": {
+        "src": {
+          "type": "gpr"
+        },
+        "n": {
+          "type": "gpr"
+        },
+        "table": {
+          "type": "gpr"
+        },
+        "dst": {
+          "type": "gpr"
+        },
+        "available": {
+          "type": "gpr"
+        },
+        "word": {
+          "type": "gpr"
+        },
+        "bits": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "dist": {
+          "type": "gpr"
+        },
+        "lengths": {
+          "type": "gpr"
+        },
+        "lanes": {
+          "type": "gpr"
+        },
+        "lane": {
+          "type": "gpr"
+        },
+        "code": {
+          "type": "gpr"
+        },
+        "length": {
+          "type": "gpr"
+        },
+        "group": {
+          "type": "gpr"
+        },
+        "tmp": {
+          "type": "gpr"
+        },
+        "shift": {
+          "type": "gpr"
+        },
+        "written": {
+          "type": "gpr"
+        },
+        "consumed": {
+          "type": "gpr"
+        },
+        "a": {
+          "type": "vector"
+        },
+        "b": {
+          "type": "vector"
+        },
+        "c": {
+          "type": "vector"
+        },
+        "d": {
+          "type": "vector"
+        },
+        "e": {
+          "type": "vector"
+        },
+        "f": {
+          "type": "vector"
+        },
+        "active": {
+          "type": "predicate"
+        },
+        "invalid": {
+          "type": "predicate"
+        },
+        "label": {
+          "type": "label"
+        },
+        "literal_shift": {
+          "type": "uint",
+          "min": 1,
+          "max": 31
+        },
+        "literal_mask": {
+          "type": "uint",
+          "min": 1,
+          "max": 2147483647
+        },
+        "literal_index_mask": {
+          "type": "uint",
+          "min": 1,
+          "max": 2147483647
+        },
+        "distance_index_shift": {
+          "type": "uint",
+          "min": 1,
+          "max": 31
+        },
+        "distance_index_mask": {
+          "type": "uint",
+          "min": 1,
+          "max": 2147483647
+        },
+        "extra_shift": {
+          "type": "uint",
+          "min": 1,
+          "max": 31
+        },
+        "fallback": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "src",
+        "n",
+        "table",
+        "dst",
+        "available",
+        "word",
+        "bits",
+        "scratch",
+        "dist"
+      ],
+      "outputs": [
+        "src",
+        "n",
+        "dst",
+        "available",
+        "word",
+        "bits"
+      ],
+      "clobbers": [
+        "lengths",
+        "lanes",
+        "lane",
+        "code",
+        "length",
+        "group",
+        "tmp",
+        "shift",
+        "written",
+        "consumed",
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "active",
+        "invalid"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "tables": "Each indexed uint32 is readable. Literal fields use the contiguous split proved in the CPG. Token index widths and extra shift must agree with the graph. Distance entries use a low 16-bit code, 8-bit extra count and high 8-bit length.",
+        "bounds": "n input elements are readable. available counts writable bytes at dst. Table and input reads may be reordered ahead of destination writes (disjoint spans).",
+        "writer": "0 <= bits <= 64. Pending word, each table code, and token extra carry zero unused high bits. The original writer appends LSB first and flushes exactly on overflow past 64.",
+        "scratch": "scratch identifies 64 private writable bytes, disjoint from all visible data; its address survives both continuations.",
+        "resume": "The fallback label re-enters the retained source calculation on the uncommitted batch. src, n, dst, available, pending word and bit count are current. A capacity exit follows the ordinary post-region continuation without consuming the blocked element.",
+        "isa": "Call only on an SVE-enabled thread. Predicated batches cover at most eight uint32 lanes at the active VL."
+      },
+      "distinct": [
+        [
+          "src",
+          "n",
+          "table",
+          "dst",
+          "available",
+          "word",
+          "bits",
+          "scratch",
+          "dist",
+          "lengths",
+          "lanes",
+          "lane",
+          "code",
+          "length",
+          "group",
+          "tmp",
+          "shift",
+          "written",
+          "consumed"
+        ],
+        [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f"
+        ],
+        [
+          "active",
+          "invalid"
+        ]
+      ],
+      "memory_effects": [
+        "read input and code tables",
+        "write private 64-byte scratch",
+        "write committed little-endian uint64 words"
+      ],
+      "file": "packed-token-encode-sve.s.tmpl",
+      "validation": {
+        "status": "candidate"
+      },
+      "region_match": {
+        "family": "packed-token-encode",
+        "isa": "sve",
+        "required": {
+          "operation": "packed-token-encode",
+          "element_bits": 32,
+          "writer": "lsb-first",
+          "flush": "strictly-over-64",
+          "result": "consumed-written-residual"
+        }
+      }
     }
   ]
 }

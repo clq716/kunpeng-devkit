@@ -814,6 +814,175 @@
           }
         }
       ]
+    },
+    {
+      "family": "packed-fields-extract",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "split-packed-fields",
+        "element_bits": 32
+      },
+      "cases": [
+        {
+          "id": "packed-fields-extract-zero-word",
+          "scenario": "zero-word",
+          "lengths": "single"
+        },
+        {
+          "id": "packed-fields-extract-field-high-bits",
+          "scenario": "field-high-bits",
+          "lengths": "single"
+        },
+        {
+          "id": "packed-fields-extract-adjacent-fields",
+          "scenario": "adjacent-fields",
+          "lengths": "single"
+        }
+      ]
+    },
+    {
+      "family": "bounded-code-concat",
+      "writable_slices": false,
+      "selectors": {
+        "operation": "concatenate-code-pair",
+        "element_bits": 32
+      },
+      "cases": [
+        {
+          "id": "bounded-code-concat-zero-length",
+          "scenario": "zero-length",
+          "lengths": "single"
+        },
+        {
+          "id": "bounded-code-concat-exact-width",
+          "scenario": "exact-width",
+          "lengths": "single"
+        },
+        {
+          "id": "bounded-code-concat-unequal-length-order",
+          "scenario": "unequal-length-order",
+          "lengths": "single"
+        }
+      ]
+    },
+    {
+      "family": "bitstream-append-lsb",
+      "writable_slices": true,
+      "selectors": {
+        "operation": "append-variable-code",
+        "element_bits": 64
+      },
+      "cases": [
+        {
+          "id": "bitstream-append-lsb-zero-length",
+          "scenario": "zero-length",
+          "lengths": "single"
+        },
+        {
+          "id": "bitstream-append-lsb-exact-word-deferred",
+          "scenario": "exact-word-deferred",
+          "lengths": "single"
+        },
+        {
+          "id": "bitstream-append-lsb-overflow-one-bit",
+          "scenario": "overflow-one-bit",
+          "lengths": "single"
+        },
+        {
+          "id": "bitstream-append-lsb-capacity-before-store",
+          "scenario": "capacity-before-store",
+          "lengths": "single"
+        }
+      ]
+    },
+    {
+      "family": "table-code-encode",
+      "lane_bits": 32,
+      "batch_elements": 8,
+      "writable_slices": true,
+      "selectors": {
+        "operation": "table-code-encode",
+        "element_bits": 8
+      },
+      "cases": [
+        {
+          "id": "table-code-encode-empty-input",
+          "scenario": "empty-input",
+          "lengths": "empty"
+        },
+        {
+          "id": "table-code-encode-literal-order",
+          "scenario": "literal-order",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "table-code-encode-batch-and-tail",
+          "scenario": "batch-and-tail",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "table-code-encode-exact-word-deferred",
+          "scenario": "exact-word-deferred",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "table-code-encode-capacity-stop-resume",
+          "scenario": "capacity-stop-resume",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "table-code-encode-output-sentinels",
+          "scenario": "output-sentinels",
+          "lengths": "nonempty"
+        }
+      ]
+    },
+    {
+      "family": "packed-token-encode",
+      "lane_bits": 32,
+      "batch_elements": 8,
+      "writable_slices": true,
+      "selectors": {
+        "operation": "packed-token-encode",
+        "element_bits": 32
+      },
+      "cases": [
+        {
+          "id": "packed-token-encode-empty-input",
+          "scenario": "empty-input",
+          "lengths": "empty"
+        },
+        {
+          "id": "packed-token-encode-token-field-boundaries",
+          "scenario": "token-field-boundaries",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "packed-token-encode-two-table-order",
+          "scenario": "two-table-order",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "packed-token-encode-batch-and-tail",
+          "scenario": "batch-and-tail",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "packed-token-encode-length-guard-resume",
+          "scenario": "length-guard-resume",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "packed-token-encode-capacity-stop-resume",
+          "scenario": "capacity-stop-resume",
+          "lengths": "nonempty"
+        },
+        {
+          "id": "packed-token-encode-output-sentinels",
+          "scenario": "output-sentinels",
+          "lengths": "nonempty"
+        }
+      ]
     }
   ]
 }

@@ -3,15 +3,18 @@
 
 import argparse
 import json
-from pathlib import Path
 import re
-import sys
 import tempfile
+from pathlib import Path
 
 import plan9_atoms as atoms
-import plan9_operators as operators
-from plan9_bindings import expand_block
 import plan9_emit as emit
+import plan9_operators as operators
+from plan9_bindings import check_host_label, expand_block, register_name
+from plan9_compound_flow import FLAGS, CompoundFlow
+from plan9_flow import ValueFlow
+from plan9_packing_flow import check_bindings as check_packing_bindings
+from plan9_prefix_region import adapt_prefix
 
 ROOT = emit.DEFAULT_ASSETS
 SLOT = re.compile(r"\s*// BLOCK: ([A-Za-z_]\w*)\s*")
@@ -91,21 +94,17 @@ def match(cpg_path, proofs_path):
     graph = read(cpg_path)
     require(graph.get("schema_version") == 1, "Unsupported CPG schema")
     atom_rows = []
-    from plan9_atoms_sequences import SEQUENCES
-
-    sequence_starts = {op for row in SEQUENCES for op in row.steps[0][0].split("|")}
-    sequence_starts.update({"REP", "REPN", "BYTE", "LONG", "WORD"})
-    consumers = {}
-    for edge in graph.get("edges", []):
-        if edge["kind"] == "reaching_def" and edge["value"] in {"CF", "OF", "SF", "ZF", "PF", "AF"}:
-            consumers.setdefault(edge["from"], {}).setdefault(edge["value"], []).append(edge["to"])
+    flow = ValueFlow(graph)
 
     def graph_evidence(nodes):
         return [
             {
                 **{key: n.get(key, []) for key in ("reads", "writes", "memory", "undefined_flags", "gaps")},
                 "instruction_id": n["id"],
-                "flag_consumers": consumers.get(n["id"], {}),
+                **({"lane_effect": n["lane_effect"]} if "lane_effect" in n else {}),
+                "flag_consumers": {
+                    v: sorted(uses) for v in n["writes"] if v in FLAGS and (uses := flow.uses(n["id"], v))
+                },
             }
             for n in nodes
         ]
@@ -114,14 +113,11 @@ def match(cpg_path, proofs_path):
         if fn["goarch"] != "amd64":
             continue
         blocks = {b["id"]: b for b in fn["blocks"] if b.get("reachable")}
-        node_blocks = {i["id"]: k for k, b in blocks.items() for i in b["instructions"]}
         incoming = {key: [] for key in blocks}
-        outgoing = {key: [] for key in blocks}
         for edge in fn["edges"]:
-            if edge["from"] in blocks:
-                outgoing[edge["from"]].append(edge)
-                if edge.get("to") in blocks:
-                    incoming[edge["to"]].append(edge)
+            if edge["from"] in blocks and edge.get("to") in blocks:
+                incoming[edge["to"]].append(edge)
+        compounds = CompoundFlow(fn, blocks, incoming, flow)
         for block in blocks.values():
             instructions = block["instructions"]
             for i, ins in enumerate(instructions):
@@ -131,8 +127,12 @@ def match(cpg_path, proofs_path):
                     else [blocks[e["from"]]["instructions"][-1] for e in incoming[block["id"]]]
                 )
                 prefixed = any(x["op"] in ("LOCK", "REP", "REPN", "REPNE", "REPE") for x in previous)
-                choices = [] if prefixed else site_forms(
-                    atoms.match_instruction(ins["op"], ins["args"], operands=ins.get("operands"))
+                choices = (
+                    []
+                    if prefixed
+                    else site_forms(
+                        atoms.match_instruction(ins["op"], ins["args"], operands=ins.get("operands"))
+                    )
                 )
                 ins["atomic_forms"] = [
                     {key: f[key] for key in ("rule_id", "corpus_ids", "op")} for f in choices
@@ -149,51 +149,29 @@ def match(cpg_path, proofs_path):
                             "forms": choices,
                         }
                     )
-                if prefixed or ins["op"] not in sequence_starts:
+                if prefixed:
                     continue
-                window = [ins]
-                block_id, offset = block["id"], i
-                while len(window) < 6:
-                    here = blocks[block_id]["instructions"]
-                    if offset + 1 < len(here):
-                        offset += 1
-                    else:
-                        next_edges = [e for e in outgoing[block_id] if e["kind"] in ("next", "fallthrough")]
-                        if len(next_edges) != 1 or here[-1]["op"] in ("CALL", "CALLQ"):
-                            break
-                        successor = next_edges[0].get("to")
-                        if successor not in blocks or len(incoming[successor]) != 1:
-                            break
-                        block_id, offset = successor, 0
-                    nxt = blocks[block_id]["instructions"][offset]
-                    if any(nxt["id"] == x["id"] for x in window):
-                        break
-                    window.append(nxt)
-                    forms = site_forms(atoms.match_sequence(window))
-                    if forms and any("join_is_next_instruction" in f["requires"] for f in forms):
-                        # The false arm writes the sentinel; the true arm must join
-                        # immediately after this write on the same continuation.
-                        arm = node_blocks[window[-2]["id"]]
-                        targets = [e.get("to") for e in outgoing[arm] if e["kind"] == "taken"]
-                        joins = [e.get("to") for e in outgoing[block_id] if e["kind"] == "next"]
-                        if (
-                            offset + 1 != len(blocks[block_id]["instructions"])
-                            or not targets
-                            or targets != joins
-                        ):
-                            forms = [f for f in forms if "join_is_next_instruction" not in f["requires"]]
-                    if forms:
-                        nxt.setdefault("atomic_sequences", []).extend(f["rule_id"] for f in forms)
-                        atom_rows.append(
-                            {
-                                "function_id": fn["id"],
-                                "instruction_ids": [x["id"] for x in window],
-                                "instructions": [{"op": x["op"], "args": x["args"]} for x in window],
-                                "forms": forms,
-                                "source_effects": graph_evidence(window),
-                            }
-                        )
-    matches = operators.match(graph, read(proofs_path) if proofs_path else None)
+                for path, roles, forms, proof in compounds.matches(ins):
+                    choices = site_forms(forms)
+                    ids = [x["id"] for x in path]
+                    footprints = path[-1].setdefault("atomic_sequence_footprints", {})
+                    for f in choices:
+                        footprints.setdefault(f["rule_id"], []).append(ids)
+                    path[-1].setdefault("atomic_sequences", []).extend(f["rule_id"] for f in choices)
+                    atom_rows.append(
+                        {
+                            "function_id": fn["id"],
+                            "instruction_ids": ids,
+                            "instructions": [
+                                {k: x[k] for k in ("id", "op", "args", "operands")} for x in path
+                            ],
+                            "role_instruction_ids": [x["id"] for x in roles],
+                            "forms": choices,
+                            "source_effects": graph_evidence(path),
+                            "flow_proof": proof,
+                        }
+                    )
+    matches = operators.match(graph, read(proofs_path) if proofs_path else None, flow=flow)
     matches["cpg_sha256"] = emit.digest(cpg_path.read_bytes())
     matches["atoms"] = atom_rows
     normalized = {
@@ -216,7 +194,12 @@ def match(cpg_path, proofs_path):
         ]
         if sequences:
             m["recognized_sequences"] = [
-                {"instructions": row["instruction_ids"], "forms": row["forms"]} for row in sequences
+                {
+                    "instructions": row["instruction_ids"],
+                    "forms": row["forms"],
+                    "flow_proof": row["flow_proof"],
+                }
+                for row in sequences
             ]
     return matches
 
@@ -226,6 +209,41 @@ def evidence(data, keys):
         isinstance(data, dict) and all(isinstance(data.get(k), str) and data[k].strip() for k in keys),
         "Missing evidence for " + ", ".join(keys),
     )
+
+
+def vector_template(component, match, function, features):
+    """Resolve an omitted template for a reviewed source vector computation."""
+    template = component.get("template_id")
+    source = component.get("source_vector")
+    if source is None:
+        return template
+    require(match and match["status"] == "matched", "Source vector evidence requires a proved operator match")
+    evidence(source, ("reason",))
+    instructions = source.get("instructions")
+    require(
+        isinstance(instructions, list)
+        and instructions
+        and all(isinstance(value, str) and value for value in instructions),
+        "Identify the source vector computation by CPG instruction IDs",
+    )
+    reachable = {
+        ins["id"] for block in function["blocks"] if block.get("reachable") for ins in block["instructions"]
+    }
+    require(
+        set(instructions) <= reachable.intersection(match["instructions"])
+        and len(set(instructions)) == len(instructions),
+        "Source vector evidence must identify distinct reachable instructions in the selected match",
+    )
+    if template is not None:
+        return template
+    sve = [
+        item["id"]
+        for item in match["templates"]
+        if item["isa"] == "sve" and set(item.get("features", [])) <= features
+    ]
+    require(sve, "No SVE template for this match and target features; record the reason and select a fallback")
+    require(len(sve) == 1, "Select the SVE template whose constraints match the reviewed source region")
+    return sve[0]
 
 
 def write_bundle(output, files, manifest):
@@ -289,9 +307,9 @@ def generate(args):
     versions = ["1.16"]
     whole = None
     for component in recipe["components"]:
-        tid = component.get("template_id")
         mid = component.get("match_id")
         m = choices.get(mid)
+        tid = vector_template(component, m, fn, features)
         if mid is not None:
             require(m and m["status"] == "matched", f"Unproved operator {mid}")
             implementations = {t["id"]: t for t in m["templates"]}
@@ -317,6 +335,10 @@ def generate(args):
                 "atomic_forms": m["atomic_forms"],
                 "recognized_sequences": m.get("recognized_sequences", []),
             }
+            if component.get("source_vector") is not None:
+                details["source_vector"] = component["source_vector"]
+            if "result_flow" in m:
+                details["result_flow"] = m["result_flow"]
         elif "instruction_ids" in component:
             ids = tuple(component["instruction_ids"])
             ins = sequences[ids]
@@ -325,12 +347,23 @@ def generate(args):
                 not protected.intersection(ids) and any(x["rule_id"] == rid for x in ins["forms"]),
                 f"Unmatched or overlapping source sequence {rid}",
             )
+            require(
+                ins["flow_proof"]["standalone"],
+                f"Source sequence {rid} needs host preservation of interleaved instructions or live outputs",
+            )
             protected.update(ids)
-            body = atoms.emit_sequence(rid, ins["instructions"], component["bindings"], component["evidence"])
+            by_id = {n["id"]: n for n in ins["instructions"]}
+            body = atoms.emit_sequence(
+                rid,
+                [by_id[n] for n in ins["role_instruction_ids"]],
+                component["bindings"],
+                component["evidence"],
+            )
             details = {
                 "kind": "atom",
                 "rule_id": rid,
                 "instructions": ids,
+                "flow_proof": ins["flow_proof"],
                 "evidence": component["evidence"],
                 "source_effects": ins["source_effects"],
             }
@@ -343,7 +376,11 @@ def generate(args):
             )
             protected.add(ins["instruction_id"])
             body = atoms.emit_atom(
-                rid, ins["op"], ins["args"], component["bindings"], component["evidence"],
+                rid,
+                ins["op"],
+                ins["args"],
+                component["bindings"],
+                component["evidence"],
                 operands=ins["operands"],
             )
             details = {
@@ -386,7 +423,32 @@ def generate(args):
             whole = emit.load_template(ROOT, item)
         elif tid in blocks:
             item = blocks[tid]
+            if m and m["family"] in operators.MIXED_FAMILIES:
+                layout = m["facts"]["layout"]
+                supplied = component["bindings"]
+                require(
+                    all(
+                        k not in supplied or type(supplied[k]) is int and supplied[k] == v
+                        for k, v in layout.items()
+                    ),
+                    "Layout binding contradicts the source graph",
+                )
+                component = {**component, "bindings": {**supplied, **layout}}
+                details["source_layout"] = layout
+            if m and m["family"] in operators.PACKING_FAMILIES:
+                check_packing_bindings(m, component)
             body, details["binding"] = expand_block(ROOT / "blocks", item, component)
+            if m and m["coverage"]["kind"] == "vector-byte-lookup":
+                count = component["bindings"]["n"]
+                require(
+                    register_name(count) not in {register_name(r) for r in component["live_registers"]},
+                    "Fixed lookup length overwrites a live host register",
+                )
+                body = f"MOVD ${m['facts']['elements']}, {count}\n" + body
+                details["source_addresses"] = {k: m["facts"][k] for k in ("source", "table", "output")}
+            if m and m["coverage"]["kind"] == "guarded-prefix-window":
+                body = adapt_prefix(m, component, body)
+                details["prefix_window"] = component["prefix_window"]
         elif m and m["kind"] == "fusion":
             require(tid == "fused-sve", "Unknown fusion implementation")
             item = {"features": ["sve"], "min_go": "1.16"}
@@ -433,6 +495,12 @@ def generate(args):
             name = marker.group(1)
             require(name in slots, "Missing or repeated slot " + name)
             body, details = slots.pop(name)
+            if "prefix_window" in details:
+                check_host_label(parts["asm"], name, details["prefix_window"]["replay_label"])
+            if details.get("operator_id") in operators.MIXED_FAMILIES:
+                fallback = details["binding"]["bindings"]["fallback"]
+                check_host_label(parts["asm"], name, fallback, separate_exit=True)
+                details["width_fallback"] = fallback
             start = len(lines) + 1
             lines.extend(body.splitlines())
             details["assembly_lines"] = [start, len(lines)]

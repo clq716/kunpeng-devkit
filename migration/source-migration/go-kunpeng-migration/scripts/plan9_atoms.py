@@ -500,7 +500,9 @@ def decoded(form, args, operands=_TEXT_QUERY):
             for v in values.values()
             if "chunks" in v or "index_chunks" in v
         ]
-        if len(vectors) != len(set(vectors)) or any(int(vec[1:]) > 15 for vec in vectors):
+        if len(vectors) != len(set(vectors)) or (
+            "kx" not in form.args and any(int(vec[1:]) > 15 for vec in vectors)
+        ):
             return None
     if any(values[left] == values[right] for left, right in form.distinct):
         return None
@@ -698,8 +700,10 @@ def expand(form, operands, bindings):
             base = bound(v["base"], ARM_GPR) if v["base"] else "ZR"
             args_out.update(base=base, disp=v["disp"], shift=v["shift"])
             args_out[name] = (str(v["disp"]) if v["disp"] else "") + f"({base})"
+            args_out[name + "_base"] = base
             if v.get("index"):
                 args_out["idx"] = bound(v["index"], ARM_GPR)
+                args_out[name + "_idx"] = args_out["idx"]
             for i, part in enumerate(v.get("index_chunks", ())):
                 args_out["idx" + str(i)] = bound(part, ARM_VEC)
         elif "label" in v:
@@ -746,6 +750,8 @@ def sequence_record(seq):
         "corpus_ids": seq.corpus.split(),
         "scope": "instruction-sequence",
         "source_steps": list(seq.steps),
+        "value_links": list(seq.links),
+        "control_links": list(seq.control_links),
         "status": "requires-evidence",
         "implementation": seq.implementation or "inline",
         "requires": [
@@ -757,27 +763,46 @@ def sequence_record(seq):
     }
 
 
+def bind_sequence_step(seq, role, ins, values):
+    ops, pattern = seq.steps[role]
+    args = ins.get("args", [])
+    operands = ins.get("operands", _TEXT_QUERY)
+    if ins.get("op") not in ops.split("|") or len(pattern.split()) != len(args):
+        return None
+    if operands is not _TEXT_QUERY and (not isinstance(operands, list) or len(operands) != len(args)):
+        return None
+    bound = dict(values)
+    for i, (spec, arg) in enumerate(zip(pattern.split(), args)):
+
+        def decode(kind):
+            if operands is _TEXT_QUERY:
+                return parse_arg(kind, arg)
+            return graph_arg(kind, arg, operands[i])
+
+        if ":" not in spec:
+            val = decode("imm")
+            expected = -4095 if spec == "errno" else int(spec)
+            if val is None or (val["imm"] - expected) % (1 << 64):
+                return None
+            continue
+        field, kind = spec.split(":")
+        val = decode(kind)
+        if val is None and kind == "mem" and seq.corpus == "S160":
+            val = decode("idx")
+        if val is None or (field in bound and bound[field] != val):
+            return None
+        bound[field] = val
+    return bound
+
+
 def sequence_args(seq, instructions):
     if len(seq.steps) != len(instructions):
         return None
     values = {}
-    for (ops, pattern), ins in zip(seq.steps, instructions):
-        args = ins.get("args", [])
-        if ins.get("op") not in ops.split("|") or len(pattern.split()) != len(args):
+    for role, ins in enumerate(instructions):
+        values = bind_sequence_step(seq, role, ins, values)
+        if values is None:
             return None
-        for spec, arg in zip(pattern.split(), args):
-            if ":" not in spec:
-                if not arg.startswith("$") or not INTEGER.fullmatch(arg[1:]):
-                    return None
-                n = number(arg[1:])
-                if (n & ((1 << 64) - 1)) != (((-4095) if spec == "errno" else int(spec)) & ((1 << 64) - 1)):
-                    return None
-                continue
-            field, kind = spec.split(":")
-            val = parse_arg(kind, arg)
-            if val is None or (field in values and values[field] != val):
-                return None
-            values[field] = val
     if seq.id.startswith("V145") and any(
         values[a] == values[b] for a, b in (("subject", "r1"), ("subject", "r2"), ("r1", "r2"))
     ):
@@ -860,6 +885,19 @@ def emit_sequence(rule_id, instructions, bindings, evidence):
     seq = next(s for s in multi_forms(instructions) if s.id == rule_id)
     vals = sequence_args(seq, instructions)
     target = seq.target
+    if seq.corpus == "S160":
+        # Nonzero XOR bounds the bit index to [0, 63], so both SHRL and SHRQ
+        # produce exactly the same byte position. Compute each address in its
+        # own source order, including the first load's update of value.
+        loads = []
+        for name, dest in (("left", "{value}"), ("right", "{tmp2}")):
+            location = vals[name]
+            address = "{" + name + "}"
+            if location.get("index"):
+                loads.append(f"ADD {{{name}_idx}}<<{location['shift']}, {{{name}_base}}, {{tmp}}")
+                address = (str(location["disp"]) if location["disp"] else "") + "({tmp})"
+            loads.append("MOVD " + address + ", " + dest)
+        target = (*loads, *target[2:])
     if seq.implementation == "branch-signed-greater":
         target = block_code(seq.implementation, {"lhs": "{lhs}", "rhs": "{rhs}", "target": "{exit}"})
     form = Form(tuple(seq.corpus.split()), "", (), tuple(target), (), seq.implementation, ())

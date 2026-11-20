@@ -1,4 +1,4 @@
-"""Exact multi-instruction forms. CFG/exit obligations appear in the match receipt."""
+"""Compound source roles, required value edges and their target expansions."""
 
 from dataclasses import dataclass
 
@@ -11,14 +11,25 @@ class Sequence:
     target: tuple
     conditions: str
     implementation: str = ""
+    links: tuple = ()  # (defining role, consuming role, bound value or architectural flag)
+    control_links: tuple = ()  # (branch role, role on its fallthrough arm)
 
 
 SEQUENCES = []
 
 
-def define(id, corpus, steps, target, conditions, implementation=""):
+def define(id, corpus, steps, target, conditions, implementation="", *, links=(), control_links=()):
     SEQUENCES.append(
-        Sequence(id, corpus, tuple(steps), tuple(target.split("; ")), conditions, implementation)
+        Sequence(
+            id,
+            corpus,
+            tuple(steps),
+            tuple(target.split("; ")),
+            conditions,
+            implementation,
+            tuple(links),
+            tuple(control_links),
+        )
     )
 
 
@@ -29,6 +40,7 @@ define(
     "CMP {rhs}, {lhs}; BGT {exit}",
     "signed_relation flags_consumers local_target",
     "branch-signed-greater",
+    links=((0, 1, "branch-flags"),),
 )
 define(
     "S161.end-around-carry",
@@ -36,6 +48,7 @@ define(
     [("ADDQ", "src:g dst:g"), ("ADCQ", "0 dst:g")],
     "ADDS {src}, {dst}, {dst}; ADC ZR, {dst}, {dst}",
     "flags_dead_or_rebuilt",
+    links=((0, 1, "dst"), (0, 1, "CF")),
 )
 for src, target, ident in (
     ("BSFQ", "RBIT {src}, {tmp}; CLZ {tmp}, {dst}", "S155"),
@@ -47,6 +60,8 @@ for src, target, ident in (
         [(src, "src:g dst:g"), ("JNE|JNZ", "join:label"), ("MOVQ", "64 dst:g")],
         target,
         "join_is_next_instruction flags_dead_or_rebuilt",
+        links=((0, 1, "ZF"),),
+        control_links=((1, 2),),
     )
 for branch, instr in (("JCS|JC|JLO|JB|JNAE", "BLO"), ("JLS|JBE|JNA", "BLS")):
     define(
@@ -55,6 +70,7 @@ for branch, instr in (("JCS|JC|JLO|JB|JNAE", "BLO"), ("JLS|JBE|JNA", "BLS")):
         [("CMPQ", "value:g errno"), (branch, "exit:label")],
         "MOVD $-4095, {tmp}; CMP {tmp}, {value}; " + instr + " {exit}",
         "local_target comparison_flags_contract",
+        links=((0, 1, "branch-flags"),),
     )
 define(
     "S160.first-different-byte",
@@ -64,10 +80,12 @@ define(
         ("XORQ", "right:mem value:g"),
         ("JEQ|JZ", "next:label"),
         ("BSFQ|TZCNTQ", "value:g pos:g"),
-        ("SHRQ", "3 pos:g"),
+        ("SHRQ|SHRL", "3 pos:g"),
     ],
-    "MOVD {left}, {tmp}; MOVD {right}, {tmp2}; EOR {tmp2}, {tmp}, {value}; CBZ {value}, {next}; RBIT {value}, {pos}; CLZ {pos}, {pos}; LSR $3, {pos}, {pos}",
+    "MOVD {left}, {value}; MOVD {right}, {tmp2}; EOR {tmp2}, {value}, {value}; CBZ {value}, {next}; RBIT {value}, {pos}; CLZ {pos}, {pos}; LSR $3, {pos}, {pos}",
     "ordinary_memory little_endian first_difference_contract flags_dead_or_rebuilt local_target",
+    links=((0, 1, "value"), (1, 2, "ZF"), (1, 3, "value"), (3, 4, "pos")),
+    control_links=((2, 3),),
 )
 for scan, last in (("BSFL", False), ("BSRL", True)):
     define(
@@ -88,6 +106,7 @@ for scan, last in (("BSFL", False), ("BSRL", True)):
         )
         + "; ADD {tmp}>>3, {tmp2}, {pos}",
         "asimd_available upper_state_contract input_masks_distinct nonzero_match mask_and_intermediate_vectors_dead flags_dead_or_rebuilt",
+        links=((0, 2, "r1"), (1, 2, "r2"), (2, 3, "r2"), (3, 4, "mask")),
     )
 define(
     "V146.ascii-lower-4",
@@ -100,4 +119,5 @@ define(
     ],
     "VSUB {offset}.B16, {value}.B16, {value}.B16; VCMGT {limit}.B16, {value}.B16, {value}.B16; VBIC {value}.B16, {increment}.B16, {value}.B16; VADD {value}.B16, {output}.B16, {output}.B16",
     "asimd_available upper_state_contract ascii_lower_constants unsigned_byte_contract",
+    links=((0, 1, "value"), (1, 2, "value"), (2, 3, "value")),
 )

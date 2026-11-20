@@ -356,6 +356,44 @@ def unsupported_sve_form(instruction, dialect):
     return None
 
 
+def packing_spelling(key):
+    """openEuler register forms used for packed dword lanes, checked again after binding."""
+    z, p = rf"z({_ZREG})", rf"p({_PREG})"
+    if m := re.fullmatch(rf"(lsl|lsr) {z}\.s, {z}\.s, #(\d+)", key):
+        op, out, src, count = m.groups()
+        if 0 < int(count) < 32:
+            return f"Z{op.upper()} ${count}, Z{src}.S, Z{out}.S"
+    if m := re.fullmatch(rf"lsl {z}\.s, {p}/m, z\1\.s, {z}\.s", key):
+        out, pred, count = m.groups()
+        return f"ZLSL Z{count}.S, Z{out}.S, P{pred}/M, Z{out}.S"
+    if m := re.fullmatch(rf"add {z}\.s, {z}\.s, {z}\.s", key):
+        out, left, right = m.groups()
+        return f"ZADD Z{right}.S, Z{left}.S, Z{out}.S"
+    if m := re.fullmatch(rf"mov {z}\.d, {z}\.d", key):
+        out, src = m.groups()
+        return f"ZORR Z{src}.D, Z{src}.D, Z{out}.D"
+    if m := re.fullmatch(rf"and {z}\.s, z\1\.s, #(0x[0-9a-f]+|\d+)", key):
+        out, raw = m.groups()
+        mask = int(raw, 0)
+        if 0 < mask < 0xffffffff and mask & (mask + 1) == 0:
+            # This assembler infers element width from the repeated 64-bit
+            # pattern. Passing only the low dword selects a different form.
+            return f"ZAND $0x{mask << 32 | mask:x}, Z{out}.S, Z{out}.S"
+    if m := re.fullmatch(rf"cmphi {p}\.s, {p}/z, {z}\.s, #(\d+)", key):
+        out, pred, src, imm = m.groups()
+        if int(imm) < 128:
+            return f"ZCMPHI ${imm}, Z{src}.S, P{pred}/Z, P{out}.S"
+    if m := re.fullmatch(rf"(ld1b|ld1w|st1w) \{{\s*{z}\.s\s*\}}, {p}(/z)?, \[x({_GPR})\]", key):
+        op, lane, pred, zero, base = m.groups()
+        if op.startswith("ld") and zero:
+            return f"Z{op.upper()} (R{base}), P{pred}/Z, [Z{lane}.S]"
+        if op == "st1w" and not zero:
+            return f"ZST1W [Z{lane}.S], P{pred}, (R{base})"
+    if m := re.fullmatch(rf"cntp x({_GPR}), {p}, {p}\.s", key):
+        out, pred, counted = m.groups()
+        return f"ZCNTP P{counted}.S, P{pred}, R{out}"
+
+
 def lower_sve(instruction, dialect):
     if dialect not in DIALECTS:
         return None
@@ -363,6 +401,8 @@ def lower_sve(instruction, dialect):
     if known:
         return known
     key = " ".join(instruction.lower().split())
+    if dialect == "go-openeuler" and (form := packing_spelling(key)):
+        return form, key, None
     spelling = unsupported_sve_form(key, dialect)
     merging = ".M" if dialect == "go-simd" else "/M"
     if match := re.fullmatch(rf"(fadd|fmul) z({_ZREG})\.([sd]), p({_PREG})/m, z\2\.\3, z({_ZREG})\.\3", key):

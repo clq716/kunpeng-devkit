@@ -6,8 +6,12 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
+from plan9_count_flow import recognize as count_flow
+from plan9_emit import signature_shape
+from plan9_flow import ValueFlow, guarded_regions
+from plan9_mixed_flow import mixed_encoders
 from plan9_operators_fusion import proposals, render_fusion
-from plan9_operators_patterns import PATTERNS, address_space, anchors, memory_accesses, query_graph
+from plan9_operators_patterns import PATTERNS, address_space, anchors, memory_accesses
 from plan9_operators_recognize import (
     STACK,
     bit_index_full,
@@ -16,9 +20,13 @@ from plan9_operators_recognize import (
     f64_full,
     integer_full,
     integer_loop,
-    prefix_full,
 )
 from plan9_operators_scan import byte_scan_full
+from plan9_packing_flow import FAMILIES as PACKING_FAMILIES
+from plan9_packing_flow import recognize as packing_flow
+from plan9_prefix_flow import recognize as prefix_flow
+from plan9_prefix_region import recognize_regions as prefix_windows
+from plan9_vector_lookup_flow import recognize as vector_lookup
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "plan9-arm64"
 
@@ -188,14 +196,81 @@ def checked_static(fn, region, rule):
     return contradiction(code, rule, fn["goarch"]) is None
 
 
-def automatic(fn, reached):
+RESULT_FAMILIES = {"byte-count-equal", "bounded-first-difference"}
+MIXED_FAMILIES = {"table-code-encode", "packed-token-encode"}
+GRAPH_ONLY_FAMILIES = RESULT_FAMILIES | PACKING_FAMILIES | MIXED_FAMILIES
+
+
+def source_result_layout(family, declarations, out_pointer):
+    """The same FP offset can be an input in another declaration."""
+    expected = ("[]uint8", "uint8" if family == "byte-count-equal" else "[]uint8")
+    words = {"int", "uint", "int64", "uint64", "uintptr"}
+    if not declarations:
+        return "unproved"
+    status = "proved"
+    for declaration in declarations:
+        shape = signature_shape(declaration["signature"])
+        if shape is None:
+            status = "unproved"
+            continue
+        params, results = shape
+        if out_pointer:
+            if len(params) != 3 or results:
+                return "incompatible"
+            args, result = params[:2], params[-1].removeprefix("*")
+            if not params[-1].startswith("*"):
+                return "incompatible"
+        else:
+            if len(params) != 2 or len(results) != 1:
+                return "incompatible"
+            args, result = params, results[0]
+        if args != expected or result not in words:
+            # An alias may match; concrete built-in types with the wrong layout cannot.
+            builtin = words | {
+                "bool",
+                "string",
+                "int8",
+                "uint8",
+                "int16",
+                "uint16",
+                "int32",
+                "uint32",
+                "float32",
+                "float64",
+                "complex64",
+                "complex128",
+            }
+            if any(got != want and got.lstrip("[]*") in builtin for got, want in zip(args, expected)):
+                return "incompatible"
+            if result not in words and result in builtin:
+                return "incompatible"
+            status = "unproved"
+    return status
+
+
+def automatic(fn, reached, flow):
     if fn["goarch"] != "amd64":
         return
+    yield from packing_flow(fn, reached, flow)
+    yield from vector_lookup(fn, reached, flow)
+    yield from mixed_encoders(fn, reached, flow)
+    yield from prefix_windows(fn, reached, flow)
+    result_proved = False
+    for recognize in (count_flow, prefix_flow):
+        result = recognize(fn, reached, flow)
+        if result:
+            result_proved = True
+            yield result
+    if not result_proved:
+        for sub_fn, arm, guard in guarded_regions(fn, reached, flow):
+            for recognize in (count_flow, prefix_flow):
+                result = recognize(sub_fn, arm, flow)
+                if result:
+                    yield {**result, "entry_guard": guard}
     # Separate recognizers verify the complete setup, body, exit, and tail
     # semantics before widening their conclusion to a whole function.
     for recognize in (
         f64_full,
-        prefix_full,
         bit_index_full,
         integer_full,
         contiguous_map_full,
@@ -243,6 +318,11 @@ def compute_body(fn, full, rule):
     if not any(t["scope"] == "region" for t in rule["templates"]):
         return
     ids, block_ids, inputs, exits = [], [], [], []
+    result_flow = full.get("result_flow", {})
+    out_stores = (
+        set(result_flow.get("writes", [])) if result_flow.get("destination") == "out-pointer" else set()
+    )
+    pointer_setup = set(result_flow.get("pointer_loads", []))
     for b in fn["blocks"]:
         if b["id"] not in full["blocks"]:
             continue
@@ -250,12 +330,30 @@ def compute_body(fn, full, rule):
             args = ["".join(a.split()) for a in i["args"]]
             if i["op"] in {"RET", "RETQ"}:
                 exits.append({"instruction": i["id"], "role": "return"})
+            elif i["id"] in out_stores:
+                exits.append(
+                    {
+                        "instruction": i["id"],
+                        "role": "write-through-result-pointer",
+                        "source": args[0],
+                        "address": i["operands"][1],
+                    }
+                )
             elif i["op"].startswith("MOV") and len(args) == 2 and STACK.fullmatch(args[1]):
                 exits.append(
                     {"instruction": i["id"], "role": "write-result", "source": args[0], "slot": args[1]}
                 )
             elif i["op"].startswith("MOV") and len(args) == 2 and STACK.fullmatch(args[0]):
                 inputs.append({"instruction": i["id"], "slot": args[0], "register": args[1]})
+            elif i["id"] in pointer_setup:
+                inputs.append(
+                    {
+                        "instruction": i["id"],
+                        "role": "result-pointer-copy",
+                        "source": args[0],
+                        "register": args[1],
+                    }
+                )
             else:
                 # A register-only block cannot consume a memory operand in situ.
                 if any(STACK.fullmatch(a) for a in args):
@@ -281,25 +379,31 @@ def compute_body(fn, full, rule):
     family = full["family"]
     if family == "bounded-first-difference":
         progress["on_first_difference"] = "return its exact zero-based byte offset"
+    elif family == "byte-count-equal":
+        progress["result_on_exhaustion"] = "count of all bytes equal to the needle"
     elif family in {"byte-find-any2", "bytes-index-byte"}:
         progress["on_match"] = "return first matching offset"
         progress["on_exhaustion"] = "return -1"
     elif family in {"ascii-valid", "ascii-printable"}:
         progress["on_invalid"] = "return false"
         progress["on_exhaustion"] = "return true"
+    guard = full.get("entry_guard")
+    guard_nodes = [guard["branch"]] if guard else []
     return {
         **full,
         "scope": scope,
         "blocks": block_ids,
         "instructions": ids,
-        "evidence": [i["id"] for b in fn["blocks"] if b["id"] in full["blocks"] for i in b["instructions"]],
+        "evidence": guard_nodes
+        + [i["id"] for b in fn["blocks"] if b["id"] in full["blocks"] for i in b["instructions"]],
         "coverage": {
             "kind": kind,
             "consumption": progress,
             "abi_inputs": inputs,
             "host_exits": exits,
             "resume": [e["instruction"] for e in exits],
-            "host_instructions": [r["instruction"] for r in inputs + exits],
+            "host_instructions": guard_nodes + [r["instruction"] for r in inputs + exits],
+            **({"entry_guard": guard} if guard else {}),
         },
         "subregion_id": kind,
     }
@@ -371,10 +475,11 @@ def build_match(fn, proposal, library):
     }
 
 
-def match(cpg, proofs=None):
+def match(cpg, proofs=None, *, flow=None):
     if cpg.get("schema_version") != 1 or not isinstance(cpg.get("nodes"), list):
         raise ValueError("Expected a version 1 CPG")
     library = catalog(include_tests=False)["families"]
+    anchor_families = library.keys() - (PACKING_FAMILIES | MIXED_FAMILIES)
     reviews = defaultdict(list)
     if proofs:
         if (
@@ -388,7 +493,7 @@ def match(cpg, proofs=None):
     obligations = dict((proofs or {}).get("obligations", {}))
     known = {n["id"] for n in cpg["nodes"]}
     hosts = host_evidence(cpg)
-    dependencies = query_graph(cpg)
+    flow = flow if flow is not None else ValueFlow(cpg)
     result = []
     gaps = []
 
@@ -397,6 +502,8 @@ def match(cpg, proofs=None):
         if set(verified) - set(m["requirements"]):
             raise ValueError("Unknown proof obligation for " + m["id"])
         for k, claim in verified.items():
+            if k in {"graph-observable-result", "graph-ordered-bitstream-writer"}:
+                raise ValueError("A source result-flow proof is required for " + m["id"])
             if k in {"no-region-implementation", "no-function-implementation"}:
                 raise ValueError("Missing an implementation resource")
             if k.startswith("fact."):
@@ -417,10 +524,32 @@ def match(cpg, proofs=None):
         reached = [b for b in fn["blocks"] if b.get("reachable")]
         if not reached:
             continue
+        declarations = [h for h in cpg.get("go_hosts", []) if fn["id"] in h.get("assembly", [])]
         selected = {}
-        for p in automatic(fn, reached):
-            m = build_match(fn, p, library)
-            selected[m["id"]] = m
+        incompatible = set()
+        for p in automatic(fn, reached, flow):
+            out_pointer = p.get("result_flow", {}).get("destination") == "out-pointer"
+            if p.get("result_flow"):
+                layout = source_result_layout(p["family"], declarations, out_pointer)
+                if layout == "incompatible":
+                    incompatible.add(p["family"])
+                    gaps.append(
+                        {
+                            "function_id": fn["id"],
+                            "scope": "function",
+                            "family": p["family"],
+                            "status": "not_applicable",
+                            "reason": "Go input/result layout conflicts with the ABI slots",
+                            "evidence": [h["id"] for h in declarations],
+                        }
+                    )
+                    continue
+                if layout == "unproved":
+                    p["requirements"].append("host-result-slot-and-input-layout")
+                p["result_flow"]["declarations"] = [h["id"] for h in declarations]
+            if not out_pointer and "entry_guard" not in p:
+                m = build_match(fn, p, library)
+                selected[m["id"]] = m
             if p["scope"] == "function":
                 body = compute_body(fn, p, library[p["family"]])
                 if body:
@@ -449,8 +578,10 @@ def match(cpg, proofs=None):
                 # Human evidence can complete a graph match. A citation alone
                 # cannot turn an unrelated sequence into a computation.
                 has_shape = proposed_id in selected or any(
-                    anchors([all_code[n] for n in reg["instructions"]], dependencies, (family,), fn["goarch"])
+                    anchors([all_code[n] for n in reg["instructions"]], flow, (family,), fn["goarch"])
                 )
+                if family in GRAPH_ONLY_FAMILIES and proposed_id not in selected:
+                    has_shape = False  # ABI or range citations cannot prove the producer of a result.
                 if not has_shape or not checked_static(fn, reg, rule):
                     conflict = contradiction([all_code[n] for n in reg["instructions"]], rule, fn["goarch"])
                     gaps.append(
@@ -491,9 +622,25 @@ def match(cpg, proofs=None):
         for reg in fn["regions"]:
             scope = {"function": "function", "loop": "loop", "block": "chunk"}[reg["kind"]]
             code = [all_code[n] for n in reg["instructions"]]
+            if reg["kind"] == "function" and reg["gaps"]:
+                for family, found in anchors(code, flow, sorted(RESULT_FAMILIES), fn["goarch"]):
+                    gaps.append(
+                        {
+                            "function_id": fn["id"],
+                            "region_id": reg["id"],
+                            "family": family,
+                            "scope": scope,
+                            "status": "pending",
+                            "evidence": found,
+                            "reason": "result flow unresolved in this function",
+                            "source_gaps": reg["gaps"],
+                        }
+                    )
             if not closed_region(fn, reg) or reg["gaps"]:
                 continue
-            for family, found in anchors(code, dependencies, library, fn["goarch"]):
+            for family, found in anchors(code, flow, sorted(anchor_families), fn["goarch"]):
+                if family in incompatible and scope == "function":
+                    continue
                 if match_id(fn, family, reg["blocks"], scope) in selected:
                     continue
                 if not checked_static(fn, reg, library[family]):
@@ -507,6 +654,7 @@ def match(cpg, proofs=None):
                         "facts": {},
                         "evidence": found,
                         "requirements": [
+                            *(["graph-observable-result"] if family in RESULT_FAMILIES else []),
                             *("fact." + key for key in library[family]["required"]),
                             "host-binding-and-exits",
                         ],
@@ -517,7 +665,6 @@ def match(cpg, proofs=None):
         for m in selected.values():
             resolve(m, fn)
         fused = []
-        declarations = [h for h in cpg.get("go_hosts", []) if fn["id"] in h.get("assembly", [])]
         for m in proposals(fn, selected.values(), declarations):
             m["function_id"] = fn["id"]
             m["id"] = match_id(fn, m["family"], m["blocks"], m["scope"])

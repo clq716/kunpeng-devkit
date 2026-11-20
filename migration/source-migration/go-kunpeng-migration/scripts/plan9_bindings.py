@@ -47,6 +47,28 @@ def bind_value(name, spec, value):
     return value
 
 
+def check_host_label(asm, slot, label, *, separate_exit=False):
+    """Locate a continuation in the original host TEXT, outside generated slots."""
+    sections = re.split(r"(?m)^\s*TEXT\s+", asm)
+    marker = re.compile(r"(?m)^[ \t]*// BLOCK: " + re.escape(slot) + r"[ \t]*$")
+    hosts = [section for section in sections[1:] if marker.search(section)]
+    if len(hosts) != 1:
+        raise ValueError("Expected one host TEXT containing slot " + slot)
+    (host,) = hosts
+    target = re.compile(r"(?m)^[ \t]*" + re.escape(label) + r"[ \t]*:[ \t]*(?://[^\n]*)?$")
+    labels = list(target.finditer(host))
+    if len(labels) != 1:
+        raise ValueError("Expected one retained host label in the same TEXT: " + label)
+    if separate_exit:
+        start, end = marker.search(host), labels[0]
+        between = host[min(start.end(), end.end()) : max(start.start(), end.start())]
+        lines = [line.partition("//")[0].strip() for line in between.splitlines()]
+        if not any(line and not line.endswith(":") for line in lines):
+            raise ValueError(
+                "The width fallback must have its own continuation, distinct from the slot and its normal exit"
+            )
+
+
 def expand_block(root, entry, instance):
     bindings = instance.get("bindings")
     if not isinstance(bindings, dict) or set(bindings) != set(entry["parameters"]):
@@ -87,6 +109,12 @@ def expand_block(root, entry, instance):
         elif spec["type"] == "predicate":
             values[name + "_p"] = value.lower()
     source = backend.asset_path(root, entry["file"]).read_text(encoding="utf-8")
+    if "{{ORDERED_WRITER}}" in source:
+        # Mixed encoders share the standalone append primitive and its physical
+        # register roles. Its branch labels must be local to the nested invocation.
+        writer = backend.asset_path(root, "bitstream-append-lsb-scalar.s.tmpl").read_text(encoding="utf-8")
+        writer = writer.replace("{{label}}_", "{{label}}_append_")
+        source = source.replace("{{ORDERED_WRITER}}", writer.rstrip())
     expanded = backend.PLACEHOLDER.sub(lambda match: values[match[1]], source)
     return expanded, {
         "id": instance["id"],

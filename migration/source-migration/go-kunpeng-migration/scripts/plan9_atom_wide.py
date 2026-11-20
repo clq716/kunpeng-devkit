@@ -99,6 +99,16 @@ def halves(add):
             SIMD + " ordinary_memory",
         )
 
+    for op in ("VEXTRACTI32X4", "VEXTRACTI64X2"):
+        for shape, mask in (("ey", 1), ("ez", 3)):
+            add(
+                "V64",
+                op,
+                f"u8 {shape} ex",
+                lambda imm, mask=mask: [f"VMOV {{b{imm & mask}}}.B16, {{c0}}.B16"],
+                SIMD,
+            )
+
     def insert(n, from_memory=False):
         new, retained = n & 1, 1 - (n & 1)
         return (
@@ -286,6 +296,29 @@ def indexed_access(add):
                         gather,
                         req + " distinct_vsib_mask_index_destination",
                     )
+            if suffix == "DD":
+                # EVEX gather has an opmask operand, merges inactive data
+                # lanes, and clears the consumed mask on successful completion.
+                gather = ["MOVD {base}, {tmp3}", "ADD ${disp}, {tmp3}, {tmp3}"]
+                for i in range(count):
+                    skip = f"{{label}}_next{i}"
+                    gather.extend(
+                        [
+                            f"TBZ ${i}, {{b}}, {skip}",
+                            *address(i),
+                            "MOVWU ({tmp}), {tmp2}",
+                            f"VMOV {{tmp2}}, {lane('c', i, data_bits)}",
+                            skip + ":",
+                        ]
+                    )
+                gather.append("MOVD ZR, {b}")
+                add(
+                    "V34",
+                    "VPGATHERDD",
+                    f"{idx} kx e{shapes[ds]}",
+                    gather,
+                    req + " distinct_vsib_mask_index_destination no_partial_restart virtual_mask_register",
+                )
             scatter = ["MOVD {base}, {tmp3}", "ADD ${disp}, {tmp3}, {tmp3}"]
             for i in range(count):
                 skip = f"{{label}}_next{i}"
@@ -308,12 +341,112 @@ def indexed_access(add):
             )
 
 
+def encoder_register_forms(add):
+    for opcode, target in (
+        ("VPANDD", "VAND"), ("VPANDQ", "VAND"),
+        ("VPORD", "VORR"), ("VPORQ", "VORR"),
+        ("VPXORD", "VEOR"), ("VPXORQ", "VEOR"),
+    ):
+        code = [f"{target} {{a{i}}}.B16, {{b{i}}}.B16, {{c{i}}}.B16" for i in range(4)]
+        add("V11", opcode, "ez ez ez", code, SIMD)
+    for opcode, arrangement in (("VPADDD", "S4"), ("VPADDQ", "D2")):
+        code = [
+            f"VADD {{a{i}}}.{arrangement}, {{b{i}}}.{arrangement}, {{c{i}}}.{arrangement}"
+            for i in range(4)
+        ]
+        add("V11", opcode, "ez ez ez", code, SIMD)
+
+    for opcode, width, arrangement in (("VPSRLD", 32, "S4"), ("VPSRLQ", 64, "D2")):
+        def immediate_right(count, width=width, arrangement=arrangement):
+            if not count:
+                return [f"VMOV {{b{i}}}.B16, {{c{i}}}.B16" for i in range(4)]
+            if count >= width:
+                return [f"VEOR {{c{i}}}.B16, {{c{i}}}.B16, {{c{i}}}.B16" for i in range(4)]
+            return [f"VUSHR ${count}, {{b{i}}}.{arrangement}, {{c{i}}}.{arrangement}" for i in range(4)]
+        add("V127", opcode, "u8 ez ez", immediate_right, SIMD)
+
+    for width, suffix in ((32, "D"), (64, "Q")):
+        for direction, shift in (("LL", "LSL"), ("RL", "LSR")):
+            arm = shift + ("W" if width == 32 else "")
+            opcode = "VPS" + direction + "V" + suffix
+            for masked, zero in ((False, False), (True, False), (True, True)):
+                dst = "d" if masked else "c"
+
+                def variable_shift(i):
+                    done = f"{{label}}_shift{i}"
+                    code = []
+                    if masked:
+                        code += [
+                            "MOVD ZR, {tmp}" if zero else f"VMOV {lane(dst, i, width)}, {{tmp}}",
+                            f"TBZ ${i}, {{c}}, {done}",
+                        ]
+                    code += [
+                        f"VMOV {lane('a', i, width)}, {{tmp2}}",
+                        f"VMOV {lane('b', i, width)}, {{tmp}}",
+                        f"{arm} {{tmp2}}, {{tmp}}, {{tmp}}",
+                        f"CMP ${width}, {{tmp2}}",
+                        "CSEL LO, {tmp}, ZR, {tmp}",
+                    ]
+                    if masked:
+                        code.append(done + ":")
+                    return code + [f"VMOV {{tmp}}, {result(i, width)}"]
+
+                add(
+                    "V30",
+                    opcode + (".Z" if zero else ""),
+                    "ez ez kx ez" if masked else "ez ez ez",
+                    all_lanes(4, width, variable_shift, dst),
+                    SIMD + " outputs_contract" + (" mask_registers" if masked else ""),
+                )
+
+    for zero in (False, True):
+        suffix = ".Z" if zero else ""
+
+        def permute(i):
+            done = f"{{label}}_permute{i}"
+            code = [
+                "MOVD ZR, {tmp2}" if zero else f"VMOV {lane('d', i, 64)}, {{tmp2}}",
+                f"TBZ ${i}, {{c}}, {done}",
+                f"VMOV {lane('b', i, 64)}, {{tmp}}",
+                "AND $7, {tmp}",
+                f"VMOV {lane('a', 0, 64)}, {{tmp2}}",
+            ]
+            for j in range(1, 8):
+                code += [
+                    f"VMOV {lane('a', j, 64)}, {{tmp3}}",
+                    f"CMP ${j}, {{tmp}}",
+                    "CSEL EQ, {tmp3}, {tmp2}, {tmp2}",
+                ]
+            return code + [done + ":", f"VMOV {{tmp2}}, {result(i, 64)}"]
+
+        add("V24", "VPERMQ" + suffix, "ez ez kx ez", all_lanes(4, 64, permute, "d"),
+            SIMD + " mask_registers outputs_contract")
+
+        def shuffle(imm, zero=zero):
+            def select(i):
+                group = i // 2
+                source = "c" if group < 2 else "b"
+                index = (imm >> (group * 2)) & 3
+                done = f"{{label}}_shuffle{i}"
+                return [
+                    "MOVD ZR, {tmp}" if zero else f"VMOV {lane('e', i, 64)}, {{tmp}}",
+                    f"TBZ ${i}, {{d}}, {done}",
+                    f"VMOV {lane(source, 2 * index + i % 2, 64)}, {{tmp}}",
+                    done + ":",
+                    f"VMOV {{tmp}}, {result(i, 64)}",
+                ]
+            return all_lanes(4, 64, select, "e")
+
+        add("V24", "VSHUFI64X2" + suffix, "u8 ez ez kx ez", shuffle, SIMD + " mask_registers")
+
+
 def add_wide_forms(add):
     vex_moves(with_effective_address(add))
     memory_insertps(with_effective_address(add))
     halves(with_effective_address(add))
     masked_access(with_effective_address(add))
     indexed_access(add)
+    encoder_register_forms(add)
     table_forms(add)
     for op, which in (("VZEROUPPER", ["hi"]), ("VZEROALL", ["lo", "hi"])):
         regs = ["{state_" + half + str(i) + "}" for half in which for i in range(16)]

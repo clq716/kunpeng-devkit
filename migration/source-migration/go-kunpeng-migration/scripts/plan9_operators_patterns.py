@@ -6,7 +6,6 @@ one another; co-occurring opcodes in unrelated computations cannot satisfy a cha
 """
 
 import re
-from collections import defaultdict
 from functools import cache, lru_cache
 
 from plan9_operators_recognize import REG
@@ -15,6 +14,9 @@ ADDRESS_REGISTER = {"amd64": re.compile(REG), "arm64": re.compile(r"R(?:[0-9]|[1
 
 # Each row describes alternative value-flow chains. Terms are regexes over normalized opcodes.
 PATTERNS = {
+    "packed-fields-extract": [("SHRL|VPSRLD",), ("ANDL|VPANDD",)],
+    "bounded-code-concat": [("SHLL|VPSLLVD", "ORL|VPORD")],
+    "bitstream-append-lsb": [("SHLQ", "ORQ", "@store")],
     "bounded-first-difference": [
         ("@sequence:S160",),
         ("V?PCMPEQB", "V?PMOVMSKB", "BSF[QL]|TZCNT[QL]"),
@@ -55,18 +57,13 @@ PATTERNS = {
     "u8-indexed-u32-lookup": [("@index1", "@index4", "@store")],
     "packed-bit-buffer-commit": [("SHR[QL]|SHRX[QL]", "@store"), ("@store", "@store")],
     "packed-bit-buffer-commit-exact": [("SHR[QL]|SHRX[QL]", "@store")],
+    # Mixed encoders require a proved graph for both the producer and the ordered writer.
+    "table-code-encode": [],
+    "packed-token-encode": [],
     "lz77-input-position": [("SUBQ|LEAQ", "LEAQ|ADDQ")],
     "token-cursors": [("SHLQ|LEAQ", "ADDQ|LEAQ")],
     "literal-token": [("ORL|ADDL|LEAL", "@store")],
 }
-
-
-def query_graph(cpg):
-    values = defaultdict(set)
-    for e in cpg["edges"]:
-        if e["kind"] == "reaching_def":
-            values[e["to"]].add(e["from"])
-    return values
 
 
 @lru_cache(maxsize=128)
@@ -119,7 +116,7 @@ def address_space(address, arch):
     return None
 
 
-def anchors(code, deps, rules, arch="amd64"):
+def anchors(code, flow, rules, arch="amd64"):
     by_id = {i["id"]: i for i in code}
 
     @cache
@@ -133,7 +130,10 @@ def anchors(code, deps, rules, arch="amd64"):
             return {
                 key
                 for key, ins in by_id.items()
-                if any(rule.startswith(corpus) for rule in ins.get("atomic_sequences", []))
+                if any(
+                    rule.startswith(corpus) and any(set(path) <= by_id.keys() for path in paths)
+                    for rule, paths in ins.get("atomic_sequence_footprints", {}).items()
+                )
             }
         if term.startswith("@atom:"):
             _, corpus, operation = term.split(":", 2)
@@ -173,14 +173,18 @@ def anchors(code, deps, rules, arch="amd64"):
             or (not i.get("atomic_forms", []) and r.fullmatch(i["op"]))
         }
 
+    @cache
+    def inputs(node):
+        return {producer for value in by_id[node]["reads"] for producer in flow.defs(node, value)}
+
     def links(term, later):
-        direct = deps.get(later, ())
+        direct = inputs(later)
         pool = set(direct)
         # Reaching values may be copied or zero/sign-extended before use. Avoid
         # unbounded transitive traversal through unrelated arithmetic or loops.
         for parent in direct:
             if parent in by_id and re.fullmatch(r"V?MOV[A-Z0-9]+", by_id[parent]["op"]):
-                pool.update(deps.get(parent, ()))
+                pool.update(inputs(parent))
         return sorted(nodes(term) & pool)
 
     def follow(terms, trail):

@@ -161,6 +161,11 @@ def load_assets():
             f"Invalid selectors for {family}",
         )
         need(type(suite.get("writable_slices")) is bool, f"Declare writable slice behavior for {family}")
+        lane_bits = suite.get("lane_bits", selector["element_bits"])
+        need(type(lane_bits) is int and lane_bits in (8, 16, 32, 64), f"Invalid lane width for {family}")
+        if "batch_elements" in suite:
+            need(type(suite["batch_elements"]) is int and 0 < suite["batch_elements"] <= MAX_LENGTH,
+                 f"Invalid batch size for {family}")
         key = (selector["operation"], selector["element_bits"])
         need(key not in selectors, "Duplicate semantic test family selector")
         families.add(family)
@@ -243,7 +248,7 @@ def reuse_records(doc):
     return tests
 
 
-def eligible_lengths(bits, vls, limit, facts):
+def eligible_lengths(bits, vls, limit, facts, *, batch=None):
     minimum = facts.get("min_elements", 0)
     maximum = facts.get("max_elements", MAX_LENGTH)
     multiple = facts.get("length_multiple", 1)
@@ -260,6 +265,8 @@ def eligible_lengths(bits, vls, limit, facts):
     for size in {16, *vls}:
         lanes = size * 8 // bits
         lengths.update((lanes - 1, lanes, lanes + 1, 2 * lanes + 1))
+    if batch is not None:
+        lengths.update((batch - 1, batch, batch + 1))
     return sorted(length for length in lengths if minimum <= length <= maximum and length % multiple == 0)
 
 
@@ -333,7 +340,10 @@ def select(doc, region_id, tests, vls, limit, catalog, asset_sha, previous=None)
     result["prior_case_ids"] = sorted(covered)
     if not suite:
         return result
-    stable_lengths = eligible_lengths(suite["selectors"]["element_bits"], vls, limit, facts)
+    stable_lengths = eligible_lengths(
+        suite.get("lane_bits", suite["selectors"]["element_bits"]), vls, limit, facts,
+        batch=suite.get("batch_elements"),
+    )
     if result["writable_slices"]:
         tests = [test for test in tests if has_text(test.get("independent_storage_evidence"))]
     reused = {case for test in tests for case in test["case_ids"]}

@@ -320,25 +320,28 @@ def prefix_full(fn, blocks):
     if not entry:
         return
     ins = entry["instructions"]
-    if len(ins) != 6 or any(i["op"] != "MOVQ" for i in ins[:3]) or ins[3]["op"] not in {"XORL", "XORQ"}:
+    if len(ins) != 6:
         return
-    slots = [stack_copy(i) for i in ins[:3]]
-    if not all(slots):
+    slots = [stack_copy(i) for i in ins[:-2] if i["op"] == "MOVQ"]
+    zero = [argv(i) for i in ins[:-2] if i["op"] in {"XORL", "XORQ", "SUBL", "SUBQ"}]
+    if len(slots) != 3 or not all(slots) or len(zero) != 1 or len(zero[0]) != 2 or zero[0][0] != zero[0][1]:
         return
-    (left, lreg), (right, rreg), (length, n) = slots
-    iregs = argv(ins[3])
-    idx = iregs[0] if len(iregs) == 2 and iregs[0] == iregs[1] else None
-    if (
-        not idx
-        or len({lreg, rreg, n, idx}) != 4
-        or not all(re.fullmatch(REG, r) for r in (lreg, rreg, n, idx))
-    ):
+    idx = zero[0][0]
+    lengths = [(slot, r) for slot, r in slots if STACK.fullmatch(slot)["field"].endswith("_len")]
+    if len(lengths) != 1:
         return
-    if (
-        not left.split("+")[0].endswith("_base")
-        or not right.split("+")[0].endswith("_base")
-        or not length.startswith(left.split("_base")[0] + "_len+")
-    ):
+    length, n = lengths[0]
+    base_field = STACK.fullmatch(length)["field"][:-4] + "_base"
+    bases = {
+        STACK.fullmatch(slot)["field"]: (slot, r)
+        for slot, r in slots
+        if STACK.fullmatch(slot)["field"].endswith("_base")
+    }
+    if len(bases) != 2 or base_field not in bases:
+        return
+    left, lreg = bases.pop(base_field)
+    right, rreg = next(iter(bases.values()))
+    if len({lreg, rreg, n, idx}) != 4 or not all(re.fullmatch(REG, r) for r in (lreg, rreg, n, idx)):
         return
 
     def cmpn(i, width):
@@ -389,8 +392,8 @@ def prefix_full(fn, blocks):
 
     if (
         len(e) != 4
-        or not advance(e[0], n, -8)
-        or not advance(e[1], idx, 8)
+        or not any(advance(i, n, -8) for i in e[:2])
+        or not any(advance(i, idx, 8) for i in e[:2])
         or not cmpn(e[2], 8)
         or e[3]["op"] not in AT_LEAST
     ):
@@ -431,7 +434,7 @@ def prefix_full(fn, blocks):
         if k == 1:
             if len(a) != 1 or a[0]["op"] not in {"INCL", "INCQ"} or argv(a[0]) != (idx,):
                 return
-        elif len(a) != 2 or not advance(a[0], n, -k) or not advance(a[1], idx, k):
+        elif len(a) != 2 or not any(advance(i, n, -k) for i in a) or not any(advance(i, idx, k) for i in a):
             return
         covered.update([guard["id"], pair["id"], bump["id"]])
         guard = following
@@ -502,20 +505,6 @@ def integer_loop(fn, region):
         source, acc = pairs[0][0], pairs[1][1]
         family = "u64-sum"
         size = 8
-    elif (
-        len(ops) == 5
-        and ops[0] in {"MOVB", "MOVBQZX", "MOVBLZX"}
-        and ops[1] == "CMPB"
-        and ops[2] in {"SETEQ", "SETZ"}
-        and ops[3] == "MOVBQZX"
-        and ops[4] == "ADDQ"
-        and [len(a) for a in pairs] == [2, 2, 1, 2, 2]
-    ):
-        (source, v), (a, b), (flag,), (tested, full), (term, acc) = pairs
-        if v not in (a, b) or tested != flag or full != term or term == acc:
-            return
-        family = "byte-count-equal"
-        size = 1
     elif ops in (
         ["MOVL", "CMPL", "CMOVLHI"],
         ["MOVL", "CMPL", "CMOVLGT"],
@@ -552,8 +541,6 @@ def integer_loop(fn, region):
         "only-final-result-observable",
         "resume-live-state",
     ]
-    if family == "byte-count-equal":
-        req.append("loop-invariant-needle")
     return {
         "family": family,
         "scope": "loop",
@@ -626,7 +613,7 @@ def bit_index_full(fn, blocks):
 
 
 def integer_full(fn, blocks):
-    """Prove final-only contiguous sums/counts/max with a zero-count exit."""
+    """Prove final-only contiguous sums/max with a zero-count exit."""
     if len(blocks) not in {3, 4}:
         return
     by_id = {b["id"]: b for b in blocks}
@@ -698,14 +685,11 @@ def integer_full(fn, blocks):
         or rs[0]["op"] != ("MOVL" if family == "u32-max" else "MOVQ")
     ):
         return
-    required = []
-    if family == "byte-count-equal":
-        required = ["loop-invariant-needle"]
     return {
         "family": family,
         "scope": "function",
         "blocks": [b["id"] for b in blocks],
-        "requirements": required,
+        "requirements": [],
         "facts": {"result_slot": args[1], "data": ptr, "count": count, "empty_result": 0},
     }
 

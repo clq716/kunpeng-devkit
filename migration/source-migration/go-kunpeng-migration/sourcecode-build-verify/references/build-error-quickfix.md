@@ -19,7 +19,7 @@
 
 | 错误信息 | 根因 | 修复 |
 |---------|------|------|
-| `asm: unknown instruction` | Go 汇编文件使用了 x86 专属指令 | 为 arm64 创建对应的 `*_arm64.s` 文件，使用 ARM 等价指令；或用纯 Go 替代 |
+| `asm: unknown instruction` | Go 汇编文件使用了 x86 专属指令 | 回到[普通 Plan 9 算子迁移流程](../../source-migration-scan/references/plan9-operator-workflow.md)生成 ARM64 候选。缺 SVE 助记符时直接发经核验的 `WORD` |
 | `asm: bad assembly` | 汇编语法在 arm64 上不兼容 | 检查汇编指令是否为 x86 专属，提供 arm64 版本 |
 | `asm: instruction doesn't use operand` | ARM 汇编指令操作数数量错误 | 参考 ARM 汇编手册修正指令格式 |
 | `build constraints exclude all Go files` | 缺少 arm64 版本的源文件 | 创建 `*_arm64.go` 文件，添加 `//go:build arm64` 约束 |

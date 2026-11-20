@@ -366,6 +366,8 @@ def omissions(results, path):
         f"Supply the match inventory from plan9_pipeline.py for {path}",
     )
     applied = set()
+    sve_applied = set()
+    sve_footprints = []
     for entry in results["entries"]:
         for row in entry["variants"].values():
             digest = row.get("cpg_sha256")
@@ -374,7 +376,13 @@ def omissions(results, path):
                 if old.is_file() and sha(old) == row["manifest_sha256"]:
                     digest = read(old).get("cpg_sha256")
             if digest == cpg:
-                applied.update(c["match_id"] for c in row.get("components", []) if c.get("match_id"))
+                for component in row.get("components", []):
+                    ident = component.get("match_id")
+                    if ident:
+                        applied.add(ident)
+                        if component.get("isa") == "sve":
+                            sve_applied.add(ident)
+                            sve_footprints.append(set(component.get("instructions", [])))
     members = {}
     families = {m["id"]: m["family"] for m in doc["matches"]}
     for m in doc["matches"]:
@@ -383,10 +391,20 @@ def omissions(results, path):
             if fused:
                 members[m["id"]] = [families.get(f, f) for f in fused]
                 applied.update(fused)
+                if m["id"] in sve_applied:
+                    sve_applied.update(fused)
     records = []
     for m in doc["matches"]:
-        if m["id"] in applied:
-            continue
+        instructions = set(m.get("instructions", []))
+        has_sve = any(t.get("isa") == "sve" for t in m.get("templates", []))
+        if has_sve:
+            if m["id"] in sve_applied or any(instructions and instructions <= part for part in sve_footprints):
+                continue
+            application = "SVE 待接入" if m["status"] == "matched" else "SVE 待补匹配证据"
+        else:
+            if m["id"] in applied:
+                continue
+            application = "已命中未接入" if m["status"] == "matched" else "待补匹配证据"
         records.append(
             {
                 "function_id": m["function_id"],
@@ -395,11 +413,11 @@ def omissions(results, path):
                 "operator": m["family"],
                 "scope": m["scope"],
                 "status": "待验证",
-                "application": "已命中未接入" if m["status"] == "matched" else "待补匹配证据",
+                "application": application,
                 "reason": m.get("reason"),
                 "requirements": m.get("requirements", []),
                 "evidence": m.get("evidence", []),
-                "performance": "无需性能测试",
+                "performance": "待验证" if has_sve else "无需性能测试",
             }
         )
     for gap in doc["gaps"]:
@@ -414,7 +432,7 @@ def omissions(results, path):
                 "reason": gap["reason"],
                 "requirements": gap.get("requirements", []),
                 "evidence": gap.get("evidence", []),
-                "performance": "无需性能测试",
+                "performance": "无需性能测试" if excluded else "待验证",
             }
         )
     return {
@@ -521,6 +539,19 @@ def report(results):
                 if not encoding and row.get("encoding"):
                     encoding = ("宿主发码 " if len(components) > 1 else "") + row["encoding"]
                 implementation = [part.get("isa", "").upper(), encoding]
+                coverage = part.get("coverage", {})
+                if coverage.get("kind") == "mixed-encoder-loop":
+                    implementation[0] = "SVE 查表/码字准备 + 标量顺序写出"
+                    scope = " → ".join(coverage["parts"])
+                    resume = coverage.get("consumption", {}).get("resume")
+                    if resume:
+                        scope += " · " + resume
+                    if part.get("width_fallback"):
+                        scope += " · 超宽续跑 " + part["width_fallback"]
+                elif coverage.get("kind") == "guarded-prefix-window":
+                    scope = f"内部首差扫描 · 按 {coverage['consumption']['round_down_to']} 字节源块重放"
+                if vector := part.get("source_vector"):
+                    scope = " · ".join(filter(None, (scope, "源向量依据 " + vector["reason"])))
                 if part.get("kind") in {"operator", "fusion"}:
                     implementation.append("已实测分派 " + ", ".join(dispatch) if dispatch else "分派待验证")
                 classification = MIGRATIONS[kind] if kind in MIGRATIONS else kind

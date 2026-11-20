@@ -2,6 +2,8 @@
 
 import re
 
+from plan9_flow import UnknownShape, require
+
 from plan9_operators_recognize import (
     AT_LEAST,
     BELOW,
@@ -14,15 +16,6 @@ from plan9_operators_recognize import (
     branch,
     immediate,
 )
-
-
-class UnknownShape(ValueError):
-    pass
-
-
-def require(ok):
-    if not ok:
-        raise UnknownShape
 
 
 def word(reg):
@@ -148,7 +141,7 @@ def parse_scan(fn, blocks):
         return path(dest, new_regs, seen | {bid}, advanced, budget - 1)
 
     tree = path(body, env, set())
-    require(set(by_id) == all_visited and len(outputs) == 1 and 1 <= len(bases) <= 2 and len(variables) <= 2)
+    require(set(by_id) == all_visited and len(outputs) == 1 and len(bases) == 1 and len(variables) <= 2)
     require(limit[:-4] + "_base" in bases)
     if variables:
         require(all(any(v[0] == "byte" for v in pair) for pair in variables))
@@ -187,28 +180,7 @@ def parse_scan(fn, blocks):
     absent = ("return", ("imm", -1))
     true = ("return", ("imm", 1))
     false = ("return", ("imm", 0))
-    if len(bases) == 2:
-        # Other byte/constant comparisons on the second stream would need two
-        # independent 8-bit domains. This proof handles byte equality only.
-        def pure_equality(node):
-            if node[0] != "if":
-                return True
-            return (
-                node[2][0] == "CMPB"
-                and all(x[0] == "byte" for x in node[2][1:])
-                and all(pure_equality(x) for x in node[3:])
-            )
-
-        require(
-            pure_equality(tree)
-            and len(checks) == 1
-            and eof in {index, ("return", ("length", limit))}
-            and output[0] == "MOVQ"
-        )
-        require(evaluate(tree, 0, 0) == index and evaluate(tree, 0, 1) == cont)
-        family = "bounded-first-difference"
-        requirements = ["both-readable-for-n"]
-    elif checks:
+    if checks:
         require(
             all({l[0], r[0]} == {"needle", "byte"} for l, r in checks)
             and eof == absent
