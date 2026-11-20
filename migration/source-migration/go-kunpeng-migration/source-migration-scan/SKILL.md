@@ -14,6 +14,8 @@ metadata:
 
 > **前置条件**：阶段 3 用户确认已完成，私有依赖的 kunpeng 兼容性信息已获取。
 
+按主流程的[工作目录约定](../SKILL.md#工作目录约定)使用 `PROJECT_ROOT="$WORK_DIR/source"`。独立调用时同样先按约定准备临时源码树。DevKit 扫描、构建配置修改、普通 Plan 9/CGO 迁移、Native 生成和委托的接入均使用工作区内的路径。在执行工具或委托前核对工作目录、写入目标和符号链接解析路径，写入须留在 `WORK_DIR` 内的指定目录。原始 `SOURCE_ROOT` 全程只读。
+
 ***
 
 ## 4.1 运行 DevKit 扫描
@@ -69,16 +71,17 @@ options:
 ### 4.1.3 执行扫描
 
 ```bash
+cd "$PROJECT_ROOT" || exit 1
 DEVKIT_REPORT_DIR="$WORK_DIR/reports/devkit-$(date +%Y%m%d%H%M%S)"
-mkdir -p $DEVKIT_REPORT_DIR
+mkdir -p "$DEVKIT_REPORT_DIR"
 
-$DEVKIT porting src-mig \
-  -i $PROJECT_ROOT \
+"$DEVKIT" porting src-mig \
+  -i "$PROJECT_ROOT" \
   -s go \
   -b <bazel|make|other> \
   -r all \
-  -o $DEVKIT_REPORT_DIR \
-  2>&1 | tee $WORK_DIR/reports/devkit-scan.log
+  -o "$DEVKIT_REPORT_DIR" \
+  2>&1 | tee "$WORK_DIR/reports/devkit-scan.log"
 ```
 
 > `-s go` 指定扫描 Go 源码类型。`-r all` 表示扫描所有问题类型。
@@ -427,9 +430,11 @@ grep -rn '__asm__\|asm volatile' --include="*.go" $PROJECT_ROOT \
 本次实际修改、重新生成或集成 Native 时，在既有 `fix_history.txt` / `source_changes.txt` 中保存对应源文件/入口、原模式与命名、NEON/按需 SVE 生成记录、产物路径、集成和分发变更及验证状态；不能只用 diff 统计代替这些证据，也不把仅识别到 Native 记为已改造。
 
 ```bash
-# 将本阶段的所有修改记录到工作目录
-git -C $PROJECT_ROOT diff --stat 2>/dev/null \
-  >> $WORK_DIR/reports/source_changes.txt
+# 记录临时源码相对迁移基线的改动，包含新增文件
+{
+  git -C "$PROJECT_ROOT" diff --stat HEAD
+  git -C "$PROJECT_ROOT" status --short --untracked-files=all
+} >> "$WORK_DIR/reports/source_changes.txt"
 ```
 
 ***

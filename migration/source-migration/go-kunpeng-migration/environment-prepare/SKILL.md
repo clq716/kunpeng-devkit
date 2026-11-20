@@ -18,14 +18,9 @@ metadata:
 
 **输入参数**：
 
-本子 Skill 接收以下三个路径变量作为输入：
+路径沿用[主 Skill 的工作目录约定](../SKILL.md#工作目录约定)。`SOURCE_ROOT` 是只读原始源码，`WORK_DIR` 是外部工作目录，`PROJECT_ROOT="$WORK_DIR/source"` 是迁移副本，`SKILL_DIR` 是本子 Skill 的上一级目录。主编排传入这些路径。独立调用且尚无副本时，先按同一约定初始化工作目录和副本。
 
-- `<项目绝对路径>` -> `PROJECT_ROOT`
-- `<工作目录绝对路径>` -> `WORK_DIR`
-- `<skill目录绝对路径>` -> `SKILL_DIR`（go-kunpeng-migration skill 目录）
-
-- `SKILL_DIR`：本 skill 自知（go-kunpeng-migration 目录 = 本子 skill 目录的上一层）。
-- `PROJECT_ROOT`、`WORK_DIR`：主编排调用时由主编排传入；独立调用时优先从用户提示词取，未提供则向用户提问获取。
+在工作目录中执行工具、下载和探测。项目文件检查使用迁移副本，编译能力探测使用工作目录中独立的小样例。
 
 # 使用流程
 
@@ -67,7 +62,7 @@ uname -m
 du -sm --exclude=.git --exclude=build --exclude=out --exclude=vendor $PROJECT_ROOT | awk '{print $1}'
 
 # 检查项目根目录所在分区可用空间
-df -h $PROJECT_ROOT
+df -h "$WORK_DIR"
 ```
 
 **空间阈值估算规则**：
@@ -136,8 +131,13 @@ go version
 Go 原生支持交叉编译。检查当前环境是否支持 arm64 编译：
 
 ```bash
-# 在 x86 环境上检查是否可交叉编译到 arm64
-GOOS=linux GOARCH=arm64 go build -o /dev/null $PROJECT_ROOT/... 2>&1 | head -5
+# 在 x86 环境上检查 Go 编译器是否支持 arm64
+PROBE_DIR="$(mktemp -d "$WORK_DIR/go-toolchain-probe.XXXXXX")" || exit 1
+printf 'package probe\n' > "$PROBE_DIR/probe.go"
+(
+  cd -- "$PROBE_DIR" || exit 1
+  GOTOOLCHAIN=local GOOS=linux GOARCH=arm64 go tool compile -o probe.o probe.go
+)
 
 # 在 ARM 环境上确认原生编译
 go env GOARCH  # 应输出 arm64
@@ -215,9 +215,10 @@ grep -r "bazel_version" $PROJECT_ROOT/.bazelrc 2>/dev/null
 ```bash
 BAZEL_VERSION="<项目所需版本>"
 DOWNLOAD_URL="<从 references/build-tools-reference.md 选取链接>"
-wget ${DOWNLOAD_URL} -O /tmp/bazel-${BAZEL_VERSION}
-chmod +x /tmp/bazel-${BAZEL_VERSION}
-sudo mv /tmp/bazel-${BAZEL_VERSION} /usr/local/bin/bazel-${BAZEL_VERSION}
+BAZEL_DOWNLOAD="$WORK_DIR/downloads/bazel-${BAZEL_VERSION}"
+wget "$DOWNLOAD_URL" -O "$BAZEL_DOWNLOAD"
+chmod +x "$BAZEL_DOWNLOAD"
+sudo mv "$BAZEL_DOWNLOAD" "/usr/local/bin/bazel-${BAZEL_VERSION}"
 sudo ln -sf /usr/local/bin/bazel-${BAZEL_VERSION} /usr/local/bin/bazel
 # 验证
 bazel --version

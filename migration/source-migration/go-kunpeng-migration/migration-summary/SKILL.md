@@ -16,14 +16,7 @@ metadata:
 
 **输入参数**：
 
-本子 Skill 接收以下三个路径变量作为输入：
-
-- `<项目绝对路径>` -> `PROJECT_ROOT`
-- `<工作目录绝对路径>` -> `WORK_DIR`
-- `<skill目录绝对路径>` -> `SKILL_DIR`（go-kunpeng-migration skill 目录）
-
-- `SKILL_DIR`：本 skill 自知（go-kunpeng-migration 目录 = 本子 skill 目录的上一层）。
-- `PROJECT_ROOT`、`WORK_DIR`：主编排调用时由主编排传入；独立调用时优先从用户提示词取，未提供则向用户提问获取。
+主编排传入 `SOURCE_ROOT`（原始项目，只读）、`PROJECT_ROOT="$WORK_DIR/source"`（临时副本）、`WORK_DIR` 和 `SKILL_DIR`。独立调用时使用本轮已有的副本和起始基线。两者缺失时报告缺项，保留原始项目状态。
 
 ---
 
@@ -60,7 +53,7 @@ PHASE_2_START|2024-01-01 10:16:00
 
 从以下来源汇总修改信息：
 
-1. **git diff**：执行 `git -C $PROJECT_ROOT diff --stat` 和 `git -C $PROJECT_ROOT diff --name-only` 获取完整修改文件列表
+1. **副本差异**：在 `PROJECT_ROOT` 对照本轮起始快照读取 `git diff HEAD`，并从阶段 3–5 的修改记录核对新增、删除、改名和未跟踪的拟交付文件。
 2. **fix_history.txt**：读取阶段 4/5 的文件路径、修改范围、根因描述，以及实际执行的 Native 源码改造、重生成或集成记录
 3. **DevKit 扫描报告**：读取 `$WORK_DIR/reports/devkit-*/` 中的扫描结果，获取阶段 4 源码修改记录
 4. **dependency-analysis 报告**：读取阶段 2 报告中的依赖切换记录（go.mod、BUILD 等构建配置文件修改）
@@ -74,7 +67,7 @@ PHASE_2_START|2024-01-01 10:16:00
 | 3 | go.mod | 新增 arm64 依赖或版本约束 | 需为 arm64 单独配置依赖版本 |
 | ... | | | |
 
-**合并去重**：修改文件清单需合并阶段 2（依赖切换）、阶段 4（DevKit 源码适配）、阶段 5（fix_history 修复）三个来源，按文件路径去重--同一文件在多阶段改动合并为一行。各列填充：
+**合并去重**：修改文件清单需合并阶段 3（依赖切换）、阶段 4（DevKit 源码适配）、阶段 5（fix_history 修复）三个来源，按文件路径去重--同一文件在多阶段改动合并为一行。各列填充：
 - `修改点描述`（怎么改的）：取自来源的修复操作
 - `修改原因`（x86->arm 为何要改）：取自来源的根因/问题描述
 
@@ -84,26 +77,7 @@ PHASE_2_START|2024-01-01 10:16:00
 
 将源码与构建配置的改动导出为 patch 文件，供归档与跨环境应用。二进制文件（如 `.so`/`.a`/`.o`/`.dll`/`.dylib`/`.exe`/`.bin` 及图片/压缩包等）不纳入 patch，改为在报告中说明。
 
-### 3.1. 识别二进制文件改动
-
-```bash
-# 列出所有改动文件及其 numstat（二进制文件显示 -\t-\t<路径>）
-git -C $PROJECT_ROOT diff --numstat HEAD > $WORK_DIR/reports/binary_changes.txt
-
-# 提取二进制文件清单
-grep $'^-\t-' $WORK_DIR/reports/binary_changes.txt | cut -f3 > $WORK_DIR/reports/binary_files.txt
-```
-
-### 3.2. 生成 patch
-
-```bash
-git -C $PROJECT_ROOT diff HEAD \
-  -- ':!*.so' ':!*.a' ':!*.o' ':!*.dll' ':!*.dylib' ':!*.exe' ':!*.bin' \
-  -- ':!*.png' ':!*.jpg' ':!*.jpeg' ':!*.gif' ':!*.bmp' ':!*.zip' ':!*.tar' ':!*.gz' ':!*.tgz' \
-  > $WORK_DIR/reports/migration.patch
-```
-
-patch 文件保存到：`$WORK_DIR/reports/migration.patch`
+按[校验与导出步骤](../references/migration-workspace.md#校验与导出)，用第 2 节确认的本轮改动文件导出 `$WORK_DIR/reports/migration.patch`，引用 `$WORK_DIR/reports/binary_files.txt` 说明二进制改动。生成报告后再次核对原始源码，校验通过才交付补丁。
 
 ---
 
@@ -121,7 +95,7 @@ patch 文件保存到：`$WORK_DIR/reports/migration.patch`
 | 阶段 5 编译日志 | x86 双架构兼容性验证提示、编译尝试次数、交叉编译 vs 原生编译 |
 | `$WORK_DIR/kunpeng_confirmed.md` | 本次迁移新增登记的 ARM 适配依赖（供后续项目复用） |
 
-**普通 Plan 9 入口记录**。从本轮 CPG 命中、candidate.json、阶段 5 results.json 和原始日志填入报告模板的算子表。一个业务入口可有多个候选。列出融合范围、源/目标符号、ISA 和发码方式、分派、功能结果、基线与各 workload 结果、采用理由。向量优先候选引用 candidate.json 的 `source_vector` 及阶段 4 的 `source_changes.txt`，列出选用的源符号和区域、同契约源变体的归并依据、目标分派和回退。未生成时保留缺证或不适用原因。区分不适用、待验证、已测未采用、已采用。可行 SVE 缺生成、接入、功能验证或性能结果时，记录具体缺项及阻塞，标为“待验证”。此时其他候选的测量可归档，最终选型仍待验证。“已测未采用”须有同入口性能结果。“无需性能测试”用于经评估只需兼容或原子迁移的入口。
+**普通 Plan 9 入口记录**。从本轮 CPG 命中、candidate.json、阶段 5 results.json 和原始日志汇总选型与待验证事项。一个业务入口可有多个候选。列出融合范围、源/目标符号、ISA 和发码方式、分派、功能结果、基线和采用理由。各 workload 的耗时与改善率见独立算子优化报告。向量优先候选引用 candidate.json 的 `source_vector` 及阶段 4 的 `source_changes.txt`，列出选用的源符号和区域、同契约源变体的归并依据、目标分派和回退。未生成时保留缺证或不适用原因。区分不适用、待验证、已测未采用、已采用。可行 SVE 缺生成、接入、功能验证或性能结果时，记录具体缺项及阻塞，标为“待验证”。此时其他候选的测量可归档，最终选型仍待验证。“已测未采用”须有同入口性能结果。“无需性能测试”用于经评估只需兼容或原子迁移的入口。
 
 **Native 平台提醒（条件输出）**：根据本次阶段 4/5 记录中的具体 Native 文件/函数、实际操作及结果，确认执行了 Native 生成链的源码改造、重生成或集成时，在报告和最终回复的“建议关注”中加入以下固定提醒：“Native迁移优化仅支持鲲鹏平台运行。此说明仅针对本次新增或更新的 arm64 Native 优化路径，原有 x86 分支保持原来的运行支持范围。”仅识别依赖、读取文档或准备工具不触发；不得仅因出现 Native 关键词或存在历史任务记录而输出。未执行时省略整条提醒。
 
@@ -186,6 +160,20 @@ $WORK_DIR/reports/migration_summary_report.md
 
 ---
 
+### 6.1. 归档普通 Plan 9 算子优化
+
+本次接入了普通 Plan 9 算子候选时，从阶段 5 的实际验证结果生成独立报告：
+
+```bash
+python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" report \
+  --spec "$WORK_DIR/reports/entry-run/results.json" \
+  --operator-report "$WORK_DIR/reports/plan9_operator_optimization_report.md"
+```
+
+使用阶段 5 实际保存的结果路径。标准输出保留逐入口验证表。独立文档列出已接入的规则、融合、ISA、功能和选型状态，以及每个 workload 对比基线的耗时、改善率和加速比。在总结报告中链接该文档，概述已采用规则、实测收益与待验证项。
+
+阶段 5 因缺少目标机未能生成验证记录时，仍在该路径归档本轮已接入的候选、规则和 ISA，引用阶段 4 的候选清单及接入证据，标记功能或性能的实际状态和待验证原因。仅有静态命中的候选按第 4 节记录缺项。
+
 ## 7. 输出要求（硬性约束）
 
 报告生成后，必须按以下结构向用户输出最终回复。这是用户看到的迁移收尾信息，**不得省略关键段、不得自由发挥**；完整明细落报告文件，终端只给摘要 + 可执行要点 + 路径。
@@ -203,7 +191,9 @@ $WORK_DIR/reports/migration_summary_report.md
 
 【产物】
 - 总结报告：$WORK_DIR/reports/migration_summary_report.md
-- 迁移 patch：$WORK_DIR/reports/migration.patch（源码+构建配置，排除二进制）
+- 算子优化报告：$WORK_DIR/reports/plan9_operator_optimization_report.md（已生成时列出）
+- 迁移 patch：$WORK_DIR/reports/migration.patch（本轮源码及构建配置）
+- 原始源码校验：<与本轮起始基线一致>
 - 编译命令：<实际执行的编译命令>
 - 编译产物路径：<实际产物路径>
 
@@ -233,12 +223,14 @@ $WORK_DIR/reports/migration_summary_report.md
 阶段 6 完成后，确认以下所有项均已完成：
 
 - [ ] timeline.log 已读取，各阶段时长已计算
-- [ ] git diff 已执行，修改文件完整列表已获取
+- [ ] 已核对副本的本轮修改文件清单，包括新增和删除
 - [ ] fix_history.txt 已读取，修改点描述已汇总
 - [ ] 重要提示与建议已从各阶段报告中提取
 - [ ] 迁移过程摘要指标已从各阶段报告抽取
 - [ ] 编译命令与编译产物路径已按第 5.1 节直接获取，填入报告与终端【产物】
 - [ ] patch 文件已生成（排除二进制文件），保存到 `$WORK_DIR/reports/migration.patch`
-- [ ] 二进制文件改动清单已记录到 `$WORK_DIR/reports/binary_changes.txt`
+- [ ] 二进制文件改动清单已记录到 `$WORK_DIR/reports/binary_files.txt`
+- [ ] 原始源码已与本轮起始基线核对一致，补丁已在副本基线检查可应用
 - [ ] 总结报告已生成并保存到 `$WORK_DIR/reports/migration_summary_report.md`
+- [ ] 本轮如有算子改造，独立算子优化报告已保存，已在总结中链接并概述实测和待验证事项
 - [ ] 已按「输出要求」（第7节）向用户输出最终回复

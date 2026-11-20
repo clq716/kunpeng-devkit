@@ -105,8 +105,10 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off"):
         raise PreparationError("--work-dir must not be a symlink")
     project = project_root.resolve(strict=True)
     work = work_dir.resolve()
-    if not project.is_dir() or overlaps(project, work):
-        raise PreparationError("The project must be a directory disjoint from the work directory")
+    if not project.is_dir() or work.is_relative_to(project):
+        raise PreparationError("The project must be a directory and the work directory must be outside it")
+    if overlaps(project, work / "build" / "plan9-cfg"):
+        raise PreparationError("The CFG helper output directory must be disjoint from the project")
 
     work.mkdir(parents=True, exist_ok=True)
     build_dir = output_directory(output_directory(work, "build"), "plan9-cfg")

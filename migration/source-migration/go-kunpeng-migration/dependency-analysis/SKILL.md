@@ -28,14 +28,9 @@ metadata:
 
 ### 输入参数
 
-本子 Skill 接收以下三个路径变量作为输入：
+路径沿用[主 Skill 的工作目录约定](../SKILL.md#工作目录约定)。主编排传入只读原始路径 `SOURCE_ROOT`、工作目录 `WORK_DIR` 和供静态检查的副本路径 `PROJECT_ROOT="$WORK_DIR/source"`。`SKILL_DIR` 是本子 Skill 的上一级目录。
 
-- `<项目绝对路径>` -> `PROJECT_ROOT`
-- `<工作目录绝对路径>` -> `WORK_DIR`
-- `<skill目录绝对路径>` -> `SKILL_DIR`（go-kunpeng-migration skill 目录）
-
-- `SKILL_DIR`：本 skill 自知（go-kunpeng-migration 目录 = 本子 skill 目录的上一层）。
-- `PROJECT_ROOT`、`WORK_DIR`：主编排调用时由主编排传入；独立调用时优先从用户提示词取，未提供则向用户提问获取。
+独立调用时可直接只读检查用户指定的 `SOURCE_ROOT`。此时本节只读命令中的 `PROJECT_ROOT` 指分析输入。报告和其他允许的写入放在与原始源码区分离的 `WORK_DIR`。
 
 支持以下 Go 构建系统的依赖分析：
 

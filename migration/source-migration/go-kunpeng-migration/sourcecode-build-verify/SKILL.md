@@ -16,14 +16,9 @@ metadata:
 
 **输入参数**：
 
-本子 Skill 接收以下三个路径变量作为输入：
+路径沿用[主 Skill 的工作目录约定](../SKILL.md#工作目录约定)。`SOURCE_ROOT` 是只读原始源码，`WORK_DIR` 是外部工作目录，`PROJECT_ROOT="$WORK_DIR/source"` 是迁移副本，`SKILL_DIR` 是本子 Skill 的上一级目录。主编排传入这些路径。独立调用且尚无副本时，先按同一约定初始化工作目录和副本。
 
-- `<项目绝对路径>` -> `PROJECT_ROOT`
-- `<工作目录绝对路径>` -> `WORK_DIR`
-- `<skill目录绝对路径>` -> `SKILL_DIR`（go-kunpeng-migration skill 目录）
-
-- `SKILL_DIR`：本 skill 自知（go-kunpeng-migration 目录 = 本子 skill 目录的上一层）。
-- `PROJECT_ROOT`、`WORK_DIR`：主编排调用时由主编排传入；独立调用时优先从用户提示词取，未提供则向用户提问获取。
+构建、生成和修复均在副本中执行。运行脚本前核对工作目录、符号链接、输出和缓存路径，以及 `go.work`、`replace` 等本地引用，确保写入落在工作目录。所有基线、候选和远端验证也使用临时副本。
 
 ---
 
@@ -45,23 +40,23 @@ uname -m  # 应输出 aarch64
 go version
 
 # 纯 Go 编译
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=0 go build -o <output> ./..."
+COMPILE_CMD="CGO_ENABLED=0 go build -o <output> ./..."
 
 # 含 CGO 编译（ARM 原生）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 go build -o <output> ./..."
+COMPILE_CMD="CGO_ENABLED=1 go build -o <output> ./..."
 
 # 指定主编译目标（如 cmd/app）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 go build -o bin/app ./cmd/app"
+COMPILE_CMD="CGO_ENABLED=1 go build -o bin/app ./cmd/app"
 ```
 
 **交叉编译**（在 x86 上编译 arm64）：
 
 ```bash
 # 纯 Go 交叉编译（无需 C 交叉编译器）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o <output> ./..."
+COMPILE_CMD="CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o <output> ./..."
 
 # 含 CGO 交叉编译（需 C 交叉编译器）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ go build -o <output> ./..."
+COMPILE_CMD="CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ go build -o <output> ./..."
 ```
 
 > **编译目标来源**：来自阶段 1 environment-prepare/SKILL.md 的检测结果（通常在 Makefile 或 build.sh 中），或用户在阶段 3 确认的目标名。
@@ -76,10 +71,10 @@ ARCH=$(uname -m)
 bazel version 2>&1 | head -3
 
 # 编译命令（ARM 配置）
-COMPILE_CMD="cd $PROJECT_ROOT && bazel build //<主编译目标> --verbose_failures --config=linux_arm64"
+COMPILE_CMD="bazel --output_base=\"$WORK_DIR/build/bazel-output\" build //<主编译目标> --verbose_failures --config=linux_arm64"
 
 # 若使用 build.sh 封装
-COMPILE_CMD="bash $PROJECT_ROOT/build.sh"
+COMPILE_CMD="bash build.sh"
 ```
 
 ### Make 项目
@@ -88,9 +83,9 @@ COMPILE_CMD="bash $PROJECT_ROOT/build.sh"
 # 确认 Makefile 中的 arm64 目标
 grep -E "arm64|aarch64" $PROJECT_ROOT/Makefile
 
-COMPILE_CMD="cd $PROJECT_ROOT && make build-arm64 2>&1"
+COMPILE_CMD="make build-arm64 2>&1"
 # 或直接使用 go build
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app 2>&1"
+COMPILE_CMD="CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app 2>&1"
 ```
 
 ### Blade 项目
@@ -99,7 +94,7 @@ COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build 
 # 确认 blade 可用（版本需 >= 3.0 以支持 arm64）
 blade --version 2>/dev/null
 
-COMPILE_CMD="cd $PROJECT_ROOT && blade build <目标> 2>&1"
+COMPILE_CMD="blade build <目标> 2>&1"
 ```
 
 ---
@@ -118,7 +113,7 @@ while true:
     └─────────────────────────────────────────┘
 
     LOG_FILE = $WORK_DIR/logs/build_${ATTEMPT}.log
-    执行 $COMPILE_CMD 并 tee 到 $LOG_FILE
+    在 $PROJECT_ROOT 中执行 $COMPILE_CMD 并 tee 到 $LOG_FILE
     BUILD_EXIT_CODE = $?
 
     ┌─────────────────────────────────────────┐
@@ -209,15 +204,15 @@ question:
 
 ### 2.1.3. 用户提供路径后的处理
 
-1. **校验路径**：确认用户提供的路径存在且包含代码仓内容（检查 `.git` 目录或关键文件如 `go.mod` / `WORKSPACE` / `Makefile`）
-2. **更新构建配置**：
+1. **校验路径并复制**：确认用户提供的路径存在且包含代码仓内容（检查 `.git` 目录或关键文件如 `go.mod` / `WORKSPACE` / `Makefile`）。把构建需要的依赖复制到 `$WORK_DIR/downloads` 下的独立目录，并检查链接和缓存路径与原始源码区隔离。
+2. **仅在迁移副本中更新构建配置**：
    - **go mod**：在 `go.mod` 中添加 `replace` 指令指向本地路径
      ```
-     replace <模块名> => /本地/路径
+     replace <模块名> => ../downloads/<依赖名>
      ```
-   - **Bazel**：`git_repository` → `local_repository`，或修改 `url` 为 `file://` 本地路径
+   - **Bazel**：`git_repository` → `local_repository`，或修改 `url` 为工作目录下依赖副本的 `file://` 路径
    - **Make/Blade**：更新依赖路径变量指向本地目录
-3. **记录到修复历史**：在 `$WORK_DIR/reports/fix_history.txt` 记录权限问题、用户提供的路径、配置变更
+3. **记录到修复历史**：本机验证专用路径与可交付配置分开记录。在 `$WORK_DIR/reports/fix_history.txt` 记录权限问题、用户提供的路径、配置变更
 4. **继续编译循环**：`ATTEMPT += 1`，重新执行编译
 
 ---
@@ -232,7 +227,7 @@ mkdir -p $WORK_DIR/logs
 
 echo "=== 第 ${ATTEMPT} 次编译 [$(date)] ===" | tee -a $WORK_DIR/reports/fix_history.txt
 
-cd $PROJECT_ROOT
+cd -- "$PROJECT_ROOT" || exit 1
 
 # 执行编译（go mod 原生编译示例）
 CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app \
@@ -359,7 +354,7 @@ EOF
 
 编译成功后还需向用户提示：
 
-- **x86 双架构验证**：提示用户在 x86 机器上验证编译未被破坏——执行 `cd $PROJECT_ROOT && go build -o /tmp/test_x86 ./...`（或项目的 x86 构建命令），确认 x86 编译不受影响。
+- **x86 双架构验证**：提示用户在 x86 机器的临时源码副本应用交付补丁，再用项目的 x86 构建命令验证。
 - **产物架构确认**：确认编译产物为 aarch64 架构——`file bin/app` 应输出 `ELF 64-bit LSB executable, ARM aarch64`。
 
 ```bash

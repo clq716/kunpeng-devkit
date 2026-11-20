@@ -14,7 +14,7 @@ metadata:
 - **最小侵入**：优先修改构建配置而非源码；纯 Go 代码原生跨平台，通常无需修改；源码修改必须有 build tags 保护
 - **CGO 重点关注**：Go 代码本身跨平台，但 CGO（`import "C"`）调用的 C 库和 C 代码是迁移核心痛点——需确保 C 依赖有 ARM 版本、C 代码有架构隔离
 - **普通 Go Plan 9 汇编迁移以目标机性能优化为第一优先级**。存在此类源码时，按迁移范围逐入口评估向量化，已有可编译实现也要作为基线评估。凡能等价实现且符合目标 SVE 特性的区域，必须生成 SVE 候选、接入真实入口并做功能验证和同入口实测比较。使用项目 Go 支持的助记符，缺少实际形式时直接使用经独立编码核验的 `WORD`。不得因维护成本、发码形式、一般性改造风险或静态收益预判省略候选或测试。语义等价、ABI、访存边界、CPU 特性分派及回退是实现与验证条件。
-- **非侵入式工作目录**：所有临时产物放到项目目录之外的专用工作目录，不污染源码树
+- **原始源码只读，补丁交付**。六个阶段及委托任务均不得修改 `SOURCE_ROOT` 的源码、配置或 Git 状态。修改、生成、编译和验证在 `WORK_DIR` 内的独立副本完成。阶段 6 校验原始源码后交付补丁，详见[原始源码隔离与补丁交付](references/migration-workspace.md)。
 - **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主编排在阶段 3 统一提问
 - **一次性信息收集**：所有需要用户提供的信息**在阶段 3 一次性问清楚**，不在后续流程中反复打断用户
 - **子仓库优先**：存在私有模块依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
@@ -42,15 +42,18 @@ metadata:
 **在开始任何操作前，先确定并创建统一工作目录**。工作目录放在 **workspace 根目录的同级**（不是项目子目录），不污染源码树。
 
 ```bash
-PROJECT_ROOT=<项目绝对路径>
+SOURCE_ROOT=<原始项目绝对路径>
 WORKSPACE_ROOT=<IDE工作区根目录绝对路径>
-WORK_DIR="$(dirname $WORKSPACE_ROOT)/$(basename $WORKSPACE_ROOT)-arm-migration"
-mkdir -p $WORK_DIR/{reports,downloads,build,logs,devkit}
+WORK_DIR="$(dirname "$WORKSPACE_ROOT")/$(basename "$WORKSPACE_ROOT")-arm-migration"
+PROJECT_ROOT="$WORK_DIR/source"
 ```
+
+创建目录前确认 `WORK_DIR` 与 `SOURCE_ROOT` 解析后的路径互不包含。阶段 1 前按[隔离工作区初始化步骤](references/migration-workspace.md#初始化与续跑)创建临时源码副本和本轮基线。下文的 `PROJECT_ROOT` 在六个阶段均指临时副本。
 
 | 目录 | 用途 |
 |------|------|
-| `reports/` | DevKit 扫描报告、依赖分析报告、修改清单 |
+| `source/` | 本轮临时源码副本和独立 Git 基线 |
+| `reports/` | DevKit 扫描报告、源文件基线、修改清单和交付补丁 |
 | `downloads/` | 依赖源码包、Go 模块缓存、CGO 依赖的 ARM 预编译库下载 |
 | `build/` | CGO 依赖 C 库临时编译安装目录、交叉编译工具链 |
 | `logs/` | 每轮编译日志（`build_1.log`、`build_2.log`…） |
@@ -207,7 +210,7 @@ options:
 
 本步骤在阶段 3 末尾一次性完成三件事：
 1. **登记**：把用户确认的依赖 Kunpeng 适配信息按依赖库写入 `$WORK_DIR/kunpeng_confirmed.md`
-2. **确认切换**：把待切换清单**逐项向用户确认**后，立即把构建配置分支/commit/URL/Go 版本约束切换为清单记录的 Kunpeng 版本
+2. **确认切换**：把待切换清单**逐项向用户确认**后，立即在 `PROJECT_ROOT` 副本中把构建配置分支/commit/URL/Go 版本约束切换为清单记录的 Kunpeng 版本
 3. **校验**：切换后逐项核对分支是否真切到 Kunpeng 版（一句话提醒：切错会让后续编译错误极难排查）
 
 > **分支切换必须用户确认**：清单记录的 ARM 分支未必与当前项目实际一致，切错会导致编译错误极难排查、迁移成本陡增——未获用户逐项确认不得执行任何切换命令。切换在阶段 3 末尾完成，阶段 4 不再涉及分支切换。
@@ -222,7 +225,7 @@ options:
 
 > **必须立即读取文件 `source-migration-scan/SKILL.md` 获取完整执行步骤。**
 
-**本阶段目标**：先运行 DevKit 扫描发现源码 x86 专属问题，**扫描结束后**再根据报告结果完成构建系统配置适配与源码修改。
+**本阶段目标**：在 `PROJECT_ROOT` 副本运行 DevKit 扫描发现源码 x86 专属问题，**扫描结束后**再根据报告结果完成构建系统配置适配与源码修改。
 
 涉及独立 C/C++ 或 Native 生成物时，扫描后按 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §2～§4 完成限域委托；仅涉及 Native 生成链时，遵循源头代码风格并保持原 JIT/SL 模式，仅通过 `asm2arm_tool` 生成 Native 产物，不分析生成代码具体逻辑。保留 NEON 路线；当前 CPU 支持 SVE 时添加工具的 SVE 参数，额外生成并接入 SVE 路线，将实际重新生成和集成证据写入既有 `fix_history.txt` / `source_changes.txt`。其余 CGO、手写 Plan9 及构建适配继续使用原流程。
 
@@ -249,7 +252,7 @@ options:
 
 > **必须立即读取文件 `sourcecode-build-verify/SKILL.md` 获取完整执行步骤。**
 
-**本阶段目标**：循环执行编译验证，直到编译成功或人工介入。
+**本阶段目标**：在 `WORK_DIR` 的临时源码和候选副本循环执行编译、测试与修复，直到验证成功或人工介入。
 
 **Go 编译方式**（根据环境选择）：
 - **ARM 原生编译**：在鲲鹏服务器上直接 `go build`（GOARCH=arm64 原生）
@@ -280,7 +283,9 @@ options:
 仅当本次实际发生 Native 源码改造、重新生成或集成变更时，按阶段 6 子 Skill 的条件报告要求汇总对应证据；只有识别记录或无需修改时不伪造 Native 改造结果。
 
 **报告保存路径**：`$WORK_DIR/reports/migration_summary_report.md`
-**patch 保存路径**：`$WORK_DIR/reports/migration.patch`（排除二进制文件）
+普通 Plan 9 算子优化明细单独保存到 `$WORK_DIR/reports/plan9_operator_optimization_report.md`，汇总本次算子规则和阶段 5 的同入口实测结果。
+
+**变更交付**保存到 `$WORK_DIR/reports/migration.patch`。只导出临时副本相对本轮基线的迁移改动，记录原始源码校验通过后交付。
 
 **报告生成后**：向用户醒目展示报告中的"必须执行"项和"建议关注"项。
 
@@ -309,7 +314,7 @@ options:
 
 ### 子 agent 调起语义
 
-主编排读取对应子 Skill 的 SKILL.md，把已知的三个路径变量（`PROJECT_ROOT` / `WORK_DIR` / `SKILL_DIR`）传入后，**作为提示词拉起一个独立上下文的子 agent 执行**。子 agent 在自己的上下文里完成检测/分析，把报告与待确认项写入中间文件，最终向主编排返回摘要。
+主编排读取对应子 Skill 的 SKILL.md，把 `PROJECT_ROOT`（临时副本）、`WORK_DIR`、`SKILL_DIR` 和 `SOURCE_ROOT` 的只读约束传入后，**作为提示词拉起一个独立上下文的子 agent 执行**。子 agent 在自己的上下文里完成检测/分析，把报告与待确认项写入中间文件，最终向主编排返回摘要。
 
 **阶段 2 派发限定**：任务目标必须写明“仅执行阶段 2 静态依赖分析，遵守该子 Skill 的执行边界；未知项写报告，完成即返回”。不得给阶段 2 子 agent 派发“确保编译通过”“验证工具链可用”或“修复直到成功”等阶段 4/5 目标。后续参考中的命令即使已被读取，也不构成本阶段的执行授权。
 
