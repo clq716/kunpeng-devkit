@@ -4,6 +4,7 @@ from collections import defaultdict, deque
 from pathlib import PurePosixPath
 
 from effects import effects
+from plan9_gc_safety import annotate_gc_pointer_writes
 from plan9_vnni import raw_vnni
 
 
@@ -577,6 +578,7 @@ def build_cpg(cfg):
                 gid = f"{cid}/condition/{guard['line']}/{index}"
                 graph["nodes"].append({"kind": "go_condition", "id": gid, **guard})
                 graph["edges"].append({"kind": "control_dependency", "from": gid, "to": cid})
+    annotate_gc_pointer_writes(graph)
     graph["cpg_status"] = (
         "partial"
         if (
