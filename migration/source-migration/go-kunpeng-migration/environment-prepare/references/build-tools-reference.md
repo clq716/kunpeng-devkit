@@ -45,14 +45,7 @@ aarch64-linux-gnu-gcc --version
 aarch64-linux-gnu-g++ --version
 ```
 
-**使用方式（CGO 交叉编译）：**
-
-```bash
-CGO_ENABLED=1 GOOS=linux GOARCH=arm64 \
-  CC=aarch64-linux-gnu-gcc \
-  CXX=aarch64-linux-gnu-g++ \
-  go build -o bin/app ./cmd/app
-```
+CGO 交叉编译时，将 `CGO_ENABLED=1`、目标 `GOOS/GOARCH` 和已选定的 `CC`（需要 C++ 时含 `CXX`）传给项目已有的构建命令，沿用其锁定工具链、目标、参数和输出路径。
 
 ---
 

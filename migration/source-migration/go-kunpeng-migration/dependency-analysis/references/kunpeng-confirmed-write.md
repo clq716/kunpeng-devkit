@@ -117,20 +117,9 @@ GOTOOLCHAIN=local "$PROJECT_GO" mod tidy
 # 检查 go.mod/go.sum 差异：Go 版本保持不变，依赖调整须与已记录的决定及委托范围一致
 ```
 
-#### Bazel 项目：WORKSPACE 切换
+#### Bazel 项目：按生效配置切换依赖
 
-```bash
-cd -- "${PROJECT_ROOT:?}" || exit 1
-
-# 1. 切到 ARM 版（若项目使用 WORKSPACE_arm）
-if [ -f WORKSPACE_arm ]; then
-    cp WORKSPACE_arm WORKSPACE
-    echo "WORKSPACE 已切换到 ARM 版"
-fi
-
-# 2. 将依赖声明更新为清单确认的 remote、commit 或分支
-# 使用本任务在 WORK_DIR 下的 Bazel output_base 校验依赖解析
-```
+从项目实际构建命令、目标和配置追踪到生效的依赖声明，按已记录的决定更新对应引用。项目已有选择 ARM 配置的命令时，在新版副本复用该命令及其实际路径。仅有文件存在不能证明构建会采用它。使用本任务在 `WORK_DIR` 下的 Bazel output_base 校验相同目标和配置的依赖解析。
 
 #### Make/Blade 项目：更新依赖路径变量
 
@@ -153,7 +142,7 @@ cd -- "${PROJECT_ROOT:?}" || exit 1
 - [ ] 待切换清单中每个依赖，对应的 ARM 分支/路径/URL 在项目里**确实存在**
 - [ ] go mod：已核对 require/replace 的目标与 Go 版本要求；适用时使用锁定工具链执行 `go mod verify`。阶段 3 不为校验执行项目构建，编译留阶段 5
 - [ ] 项目 Go 版本/发行方、`go`/`toolchain` 声明保持不变，依赖和构建工具没有隐式切换 SDK；amd64 兼容及功能契约未被改变
-- [ ] Bazel：实际采用的依赖 remote/commit 与决定一致；采用 `WORKSPACE_arm` 时核对复制后的差异，不覆盖锁定 Go SDK 和 amd64 支持
+- [ ] Bazel：按实际目标和配置核对解析出的依赖来源及版本与决定一致，检查相关配置差异及其对锁定 Go SDK 和 amd64 构建的影响
 - [ ] CGO 依赖的 C 库：`file /path/to/lib*.so` 输出含 `aarch64`
 - [ ] 对阶段 3 中用户回复「禁用该模块」的依赖，对应的构建目标已被注释/移除
 - [ ] `$WORK_DIR/reports/user_decisions.txt` 已更新本次执行和校验结果，实际变更在 `source_changes.txt` / `fix_history.txt` 中关联 `decision_id`

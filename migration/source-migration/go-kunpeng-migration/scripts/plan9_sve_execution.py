@@ -17,7 +17,8 @@ import time
 from plan9_regional import checked_inspection, opportunities
 from plan9_runtime import (ModelServiceError, model_runtime_input, model_selector, model_service, opencode_binary, provider_failure,
                            run_context, session_model, source_session, verify_worker)
-from plan9_resources import asm_symbol_name, catalog_identity, declared_sve_regions, symbol_text, workspace_word_constraint
+from plan9_resources import (asm_symbol_name, catalog_identity, declared_sve_regions, region_search_terms,
+                             symbol_text, workspace_word_constraint)
 from plan9_stage41 import specialist_contract
 from plan9_templates import Plan9Error
 from plan9_workspace import WorkspaceError, read_json, ref, sha256_file, verify_ref, write_json
@@ -31,18 +32,17 @@ def selected_guidance(ws, observed, region):
     """Retrieve conditional advice using only this region, its children and their pinned instructions."""
     lines = set(region.get("source_lines", []))
     children = region.get("children", [])
-    region_ids = {region["region_id"], *(item["region_id"] for item in children)}
-    terms = [region.get(key) for key in ("region_id", "evidence", "family", "pattern")]
-    if children:
-        for item in opportunities(observed):
-            if item["region_id"] in region_ids and item["region_id"] != region["region_id"]:
-                terms.extend(item.get(key) for key in ("region_id", "evidence", "family", "template_id"))
+    child_ids = {item["region_id"] for item in children}
+    region_ids = child_ids | {region["region_id"]}
+    records = [region, *children]
+    if child_ids:
+        records.extend(item for item in opportunities(observed) if item["region_id"] in child_ids)
+    records.extend(item for item in (observed.get("discovery") or {}).get("proposals", [])
+                   if item["id"] in region_ids)
     if observed.get("semantics"):
         reviewed = read_json(verify_ref(ws, observed["semantics"]))
-        terms.extend(item.get("semantic_facts", {}) for item in reviewed.get("regions", [])
-                     if item["id"] in region_ids)
-    terms.extend(text for line, text in observed["instructions"].items() if int(line) in lines)
-    evidence = json.dumps(terms, ensure_ascii=False).lower()
+        records.extend(item for item in reviewed.get("regions", []) if item["id"] in region_ids)
+    evidence = " ".join(term for record in records for term in region_search_terms(record)).lower()
     selectors = {
         "first-mismatch": r"prefix|first[- _](?:mismatch|diff)|公共前缀|首差",
         "find-any-two": r"(?:find|last|scan)[- _]any[- _]?2|(?:first|last)[- _]of[- _]two|两个字节中任一",
@@ -52,6 +52,15 @@ def selected_guidance(ws, observed, region):
         "ordered-float-reduction": r"dot[- _](?:f32|product)|(?:float|fp|f32|f64)[- _].{0,12}reduc|浮点归约|浮点点积",
     }
     wanted = {"vector-bounds-tail"} | {key for key, pattern in selectors.items() if re.search(pattern, evidence)}
+    opcode_guidance = {"PMULUDQ": "widening-product", "VPMULUDQ": "widening-product",
+                       "PSHUFB": "grouped-permutation", "VPSHUFB": "grouped-permutation",
+                       "VPERMPS": "grouped-permutation", "VPERMPD": "grouped-permutation"}
+    for line, code in observed["instructions"].items():
+        if int(line) in lines:
+            for statement in code.partition("//")[0].split(";"):
+                words = statement.split(maxsplit=1)
+                if words and words[0].upper() in opcode_guidance:
+                    wanted.add(opcode_guidance[words[0].upper()])
     if wanted & {"first-mismatch", "find-any-two", "overlapping-backreference"}:
         wanted.add("predicate-branch-progress")
     catalog = (SCRIPTS.parent / SVE_IDIOMS).read_text(encoding="utf-8")

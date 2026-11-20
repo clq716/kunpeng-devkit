@@ -239,23 +239,11 @@ apt-get install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 aarch64-linux-gnu-gcc --version
 ```
 
-然后使用正确的环境变量编译：
-
-```bash
-CGO_ENABLED=1 GOOS=linux GOARCH=arm64 \
-  CC=aarch64-linux-gnu-gcc \
-  CXX=aarch64-linux-gnu-g++ \
-  go build -o bin/app ./cmd/app
-```
+在阶段 5 已选定的项目构建命令中设置 `CGO_ENABLED=1`、目标 `GOOS/GOARCH`、已确认的交叉编译器 `CC`（需要 C++ 时含 `CXX`）。复跑同一构建目标，保留其余参数和项目 Go 版本。
 
 **方案二：改在 ARM 服务器上原生编译**
 
-如果无法安装交叉编译器，直接在鲲鹏服务器上编译：
-
-```bash
-# 在鲲鹏服务器上
-CGO_ENABLED=1 go build -o bin/app ./cmd/app
-```
+如果无法安装交叉编译器，在 arm64 构建机上使用项目锁定的 Go 版本和适用的本机 C 编译器，对同一项目目标执行启用 CGO 的原生构建。
 
 ---
 

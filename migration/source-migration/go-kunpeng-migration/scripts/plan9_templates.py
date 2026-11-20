@@ -268,14 +268,18 @@ def compatible(item, args):
     return True
 
 
+def template_validation(validation):
+    """Public template verification fields; the catalog retains the underlying audit evidence."""
+    return {key: validation[key] for key in ("status", "source_sha256") if key in validation}
+
+
 def candidate_contract(entry, fields=("id", "kind", "semantic", "keywords", "corpus_ids", "variant",
                                       "signature", "abi", "min_go", "max_go", "toolchain_flavor", "features",
                                       "vl", "writable_slices", "constraints", "registers", "files", "scope")):
     """Expose implementation requirements and template identity, leaving corpus history in the index."""
     contract = {key: entry[key] for key in fields if key in entry}
     if "validation" in entry:
-        validation = entry["validation"]
-        contract["validation"] = {key: validation[key] for key in ("status", "source_sha256") if key in validation}
+        contract["validation"] = template_validation(entry["validation"])
     return contract
 
 
@@ -867,7 +871,7 @@ def instantiate(root, index, args):
                 "go_version_requested": args.go_version, "package": args.package, "function": args.function,
                 "toolchain_flavor_requested": args.toolchain_flavor or "unknown",
                 "template_sha256": template_hash, "template_sources": source_hashes,
-                "template_validation": item["validation"], "source_references": item["sources"],
+                "template_validation": template_validation(item["validation"]), "source_references": item["sources"],
                 "constraints": item["constraints"], "signature": item["signature"].replace("{{FUNCTION}}", args.function),
                 "encoding": encoding, "word_authorization": authorization,
                 "outputs": {name: digest(text) for name, text in rendered.items()},

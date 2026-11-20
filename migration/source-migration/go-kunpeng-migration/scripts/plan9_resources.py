@@ -431,21 +431,35 @@ def whole_template_reviews(current):
     return reviews if isinstance(reviews, dict) else {}
 
 
-def inspect_loop_templates(loops, current, catalog, features, go_version):
+def region_search_terms(region):
+    """Only operation descriptors and fact values carry meaning; IDs and source citations locate them."""
+    for key in ("family", "pattern", "template_id"):
+        if isinstance(region.get(key), str):
+            yield region[key]
+    for fact in region.get("semantic_facts", {}).values():
+        if isinstance(fact, dict) and isinstance(fact.get("value"), str):
+            yield fact["value"]
+    # Automatic handoffs already unwrap the value of each proved fact.
+    yield from (value for value in region.get("facts", {}).values() if isinstance(value, str))
+
+
+def inspect_loop_templates(loops, current, catalog, features, go_version, *, proposals=()):
     """Search by loop behavior; require a separate boundary/state review to instantiate."""
     from plan9_templates import candidate_contract, compatible
 
     reviews = {region["id"]: region for region in (current or {}).get("regions", [])}
+    detected = {proposal["id"]: proposal for proposal in proposals}
     filters = SimpleNamespace(feature=features, go_version=go_version, kind="kernel")
     software = SimpleNamespace(feature=None, go_version=go_version, kind="kernel")
     available = [asset for asset in catalog["templates"] if compatible(asset, software)]
     for loop in loops:
         review = reviews.get(loop["region_id"], {})
         terms = [effect["kind"] for effect in loop["effects"]]
-        terms.extend(child["region_id"].partition(":")[0] for child in loop["children"])
-        terms.extend(str(fact.get("value", "")) for fact in review.get("semantic_facts", {}).values()
-                     if isinstance(fact, dict))
-        # Drop CFG identifiers. Source symbol names and prose do not constrain a semantic search.
+        terms.extend(region_search_terms(review))
+        for child in loop["children"]:
+            child_id = child["region_id"]
+            for record in (child, detected.get(child_id, {}), reviews.get(child_id, {})):
+                terms.extend(region_search_terms(record))
         tokens = set(re.findall(r"[a-z]{3,}", " ".join(terms).lower())) - {"loop", "block", "local", "complete"}
         hits, matched = [], []
         for asset in available:
@@ -696,7 +710,8 @@ def collect_function(workspace, source, live, context, graph, cfg_data, request,
     }
     if source.get("loop_candidates"):
         result["loop_candidates"] = list(inspect_loop_templates(
-            source["loop_candidates"], current, index, features, go_version))
+            source["loop_candidates"], current, index, features, go_version,
+            proposals=(discovery or {}).get("proposals", [])))
     result["sve_regions"] = semantic_sve_regions(current, result["match"], result)
     return result, old == context, same_source and bool(facts)
 

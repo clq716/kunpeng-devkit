@@ -136,7 +136,7 @@ python3 -B "$SKILL_DIR/scripts/migration_report_patch.py" \
 
 | 来源 | 提取内容 |
 |------|---------|
-| 阶段 1 环境报告 | 当前执行机、CPU 原始型号、是否鲲鹏及 ASIMD/SVE 等所需特性证据，项目Go完整版本、发行方、路径及原版本声明，CGO与构建工具准备情况 |
+| 阶段 1 环境报告 | 目标运行机、CPU 原始型号、是否鲲鹏及 ASIMD/SVE 等所需特性证据，交叉构建时另列构建机，项目Go完整版本、发行方、路径及原版本声明，CGO与构建工具准备情况 |
 | 阶段 2 依赖报告 | 需用户决策的依赖、静态证据不足或仍待编译/运行验证的私有库/CGO 依赖；阶段 2 结论不作为验证通过的证据 |
 | `user_decisions.txt` 中的阶段 3 决策及后续自动选择 | 用户直接选择与委托范围、代理后续选择及依据、依赖/路线/WORD 等选项的处理、原 arm64 基线状态和拟用对照；按决策来源区分 `user` 与 `agent_auto` |
 | 阶段 4 DevKit 报告 | 仍有潜在风险但未修改的扫描项、需人工验证的适配点 |
@@ -239,7 +239,7 @@ python3 -B "$SKILL_DIR/scripts/migration_report_patch.py" \
 
 | 阶段 | 关键结果 | 数据来源 |
 |------|---------|---------|
-| 1 环境检测 | 当前执行机CPU/SVE证据、构建系统、锁定Go版本/发行方/路径、CGO及准备缺口 | `$WORK_DIR/reports/environment_check_report.md` |
+| 1 环境检测 | 目标运行机 CPU/SVE 证据、构建机及构建系统、锁定Go版本/发行方/路径、CGO及准备缺口 | `$WORK_DIR/reports/environment_check_report.md` |
 | 2 依赖分析 | Go 模块依赖总数、CGO 依赖数、Go 汇编文件数、命中免检清单数、待确认数 | `$WORK_DIR/reports/dependency_analysis_<项目名>.md` + `stage_2_pending_items.md` + `stage_2_switch_list.md` |
 | 3 用户确认 | 用户直接选择项数、委托范围、切换依赖数；后续自动选择另计，不冒充用户确认项 | `$WORK_DIR/reports/user_decisions.txt` + `stage_2_switch_list.md` |
 | 4 源码迁移扫描 | 扫描问题数、已修复数、按类型分布；适用时汇总并行转换批次、函数数、集成与返工 | `$WORK_DIR/reports/devkit_summary.json`（`categories` 字段）+ `source_changes.txt` |

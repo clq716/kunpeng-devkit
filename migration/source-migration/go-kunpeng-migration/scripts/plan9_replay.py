@@ -199,6 +199,8 @@ def generator_identity(mode, parsed, recipe, manifest):
         expected = templates.digest(templates.json_bytes({"entry": item, "files": sources}))
         if manifest["template_sha256"] != expected or manifest["template_sources"] != sources:
             raise WorkspaceError("Template files or index entry differ from the generation manifest")
+        if manifest.get("template_validation") not in (templates.template_validation(item["validation"]), item["validation"]):
+            raise WorkspaceError("Template validation differs from the generation manifest")
         asset_files = sources
     else:
         root = blocks.DEFAULT_BLOCKS
@@ -217,7 +219,11 @@ def generator_identity(mode, parsed, recipe, manifest):
         for instance, recorded in zip(instances, manifest["blocks"]):
             entry = by_id[instance["template_id"]]
             _, expanded = blocks.expand_block(root, entry, instance)
-            if {key: value for key, value in recorded.items() if key != "emitted"} != expanded:
+            recorded_contract = {key: value for key, value in recorded.items() if key != "emitted"}
+            # Earlier manifests included the catalog's full validation object. Accept its exact contents only.
+            if recorded_contract.get("validation") == entry["validation"]:
+                recorded_contract["validation"] = expanded["validation"]
+            if recorded_contract != expanded:
                 raise WorkspaceError(f"Composition manifest differs for block {instance['id']}")
             asset_files[entry["file"]] = sha256_file(templates.asset_path(root, entry["file"]))
         if manifest["corpus_sha256"] != sha256_file(blocks.DEFAULT_CSV):

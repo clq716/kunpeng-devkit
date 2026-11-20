@@ -177,7 +177,7 @@ def expand_block(root, entry, instance):
                       "bindings": bindings, "conditions_checked": checked, "live_registers": live,
                       "live_flags": instance["live_flags"], "source": instance.get("source"),
                       "template_sha256": backend.digest(backend.json_bytes(entry) + source.encode("utf-8")),
-                      "rendered_sha256": backend.digest(expanded), "validation": entry["validation"]}
+                      "rendered_sha256": backend.digest(expanded), "validation": backend.template_validation(entry["validation"])}
 
 
 def candidate_contract(entry):
@@ -316,7 +316,9 @@ def compose(root, catalog, corpus, args):
         if backend.PLACEHOLDER.search(texts[role]):
             fail("Unexpanded placeholder in " + role)
     item = {"min_go": max(required_versions, key=backend.go_version, default=args.go_version)}
-    identity = backend.digest(backend.json_bytes({"recipe": recipe, "blocks": records, "sources": sources}))
+    # Existing replay records and WORD authorizations bind the complete catalog evidence in this digest.
+    identity_records = [{**record, "validation": by_id[record["template_id"]]["validation"]} for record in records]
+    identity = backend.digest(backend.json_bytes({"recipe": recipe, "blocks": identity_records, "sources": sources}))
     assembly_context = backend.assembler_context(args)
     callable_proof = None
     if "model_callable" in recipe:

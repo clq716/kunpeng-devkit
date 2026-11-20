@@ -30,11 +30,11 @@ go: github.com/myorg/private-lib@v1.2.3: could not read Username: terminal promp
 1. 优先复用已确认的代码仓路径。没有授权的可用路径或获取方式时，记录访问缺口及受影响目标，转向独立目标
 2. 将授权路径中的依赖复制到实际验证主机的 `WORK_DIR`。按[本地依赖验证流程](../../SKILL.md#213-复用已授权本地路径)在临时验证副本中使用 `replace`，让构建指向依赖副本。
 
-3. 或配置 GOPRIVATE 环境变量（如果有权限配置）：
+3. 如果问题涉及私有模块的代理或校验策略，按项目已有设置和失败模块的实际模块路径确定所需前缀，合并原有模式得到 `PRIVATE_MODULE_PATTERNS`。若缺少授权或仓库凭据，沿用前述访问缺口处理。
 
 ```bash
 # 仅在已有授权且凭据已就绪时，限定当前命令环境
-GOPRIVATE=github.com/myorg/* GOTOOLCHAIN=local "$PROJECT_GO" mod download
+GOPRIVATE="${PRIVATE_MODULE_PATTERNS:?}" GOTOOLCHAIN=local "$PROJECT_GO" mod download
 ```
 
 ### 验证方式
@@ -87,10 +87,7 @@ go version  # 确认 arm64 Go
 
 ### 验证方式
 
-```bash
-blade build //app:app
-file app  # 确认产物架构为 aarch64
-```
+按阶段 5 记录的 Blade 命令、目标和构建配置复跑，再用 `file` 检查该目标实际输出的产物架构。
 
 ---
 
@@ -181,9 +178,9 @@ COPY --from=builder /app /app
 ENTRYPOINT ["/app"]
 ```
 
-2. 使用 `docker buildx` 构建多架构镜像：
+2. 使用项目实际的镜像标签、Dockerfile 和构建上下文执行多架构构建，保留项目所需的其余构建参数。例如：
 ```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t myapp:latest .
+docker buildx build --platform linux/amd64,linux/arm64 -t "${PROJECT_IMAGE_TAG:?}" -f "${PROJECT_DOCKERFILE:?}" "${PROJECT_BUILD_CONTEXT:?}"
 ```
 
 ---
@@ -202,41 +199,13 @@ CGO 程序在 ARM 上运行时，链接的 C 动态库未安装或不在动态�
 
 ### 修复方法
 
-1. 确认动态库已安装且为 arm64 架构：
-```bash
-find / -name "libxxx.so*" 2>/dev/null
-file /usr/lib/libxxx.so
-```
-
-2. 如果未安装，安装 ARM 版本：
-```bash
-yum install libxxx  # CentOS
-apt-get install libxxx  # Ubuntu
-```
-
-3. 如果库在非标准路径，配置动态库搜索路径：
-```bash
-# 临时
-export LD_LIBRARY_PATH=/usr/local/lib:$LD_LIBRARY_PATH
-
-# 永久
-echo "/usr/local/lib" | sudo tee /etc/ld.so.conf.d/local.conf
-sudo ldconfig
-```
-
-4. 或在编译时使用静态链接：
-```bash
-# 静态链接 CGO
-CGO_ENABLED=1 go build -ldflags '-extldflags "-static"' -o app ./cmd/app
-```
+1. 从当前产物的加载错误或动态依赖表取缺失的库名，按该目标的链接参数、运行时搜索路径和发行版包记录定位候选文件，用 `file` 核对其架构。
+2. 需要准备库时，按实际发行版和目标 ABI 选择提供该库的包。库已存在时，沿用项目加载方式，在验证进程中加入实际库目录并复跑该入口。
+3. 若项目支持静态链接且能提供兼容的静态库，在原构建目标上应用其静态链接参数，保留实际包路径、构建标签和产物位置。
 
 ### 验证方式
 
-```bash
-# 确认动态库依赖
-ldd app
-# 所有库应显示路径且架构为 aarch64
-```
+在目标机检查本次构建产物的依赖解析，确认所需库的路径和架构，并通过原入口复跑先前失败的调用。
 
 ---
 
@@ -252,7 +221,7 @@ Makefile 中硬编码了 `GOARCH=amd64` 或使用了固定 amd64 的编译命令
 
 ### 修复方法
 
-1. 修改 Makefile 支持多架构：
+1. 修改原项目的构建目标以支持多架构。以下 Makefile 示例中的目标、包路径和产物路径须按当前项目原构建规则填写。
 
 ```makefile
 # 旧：硬编码 amd64
@@ -282,8 +251,4 @@ build-arm64-cgo:
 
 ### 验证方式
 
-```bash
-make build-arm64
-file bin/app-arm64
-# 期望：ELF 64-bit LSB executable, ARM aarch64
-```
+使用该项目实际的 arm64 Make 目标重新构建，对生成的二进制执行 `file` 并核对目标架构。
