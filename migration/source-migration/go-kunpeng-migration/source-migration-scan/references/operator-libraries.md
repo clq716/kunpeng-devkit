@@ -124,11 +124,15 @@ ARM64 展开引用                   （源端形状，amd64 世界）          
 从解析器常量生成；`--check` 除再生一致外，还对每个域取边界值跑解析器做行为一致性抽样
 （声明是权威，解析器是执行器，两者漂移即失败）。
 
-**门禁基线**（fastgo v7 + fixtures）：识别引擎与手写识别器差分 `changed=0`；
-展开循环正例获得 proof 级提案（`bindings/derives` 完整）、步长不匹配负例被拒；
-掩码扫描参数化 pattern 以宽度绑定命中 16/32 字节两种 ISA 拼写（fastgo 新增 8 个
-bounded-first-difference 召回，已有证明不被降级）；`export --check` 全绿且匹配输出
-逐字节不变。
+**门禁基线**（自带回归资产，全部仓内输入）：识别引擎与手写识别器差分
+`changed=0`（`python3 -B scripts/plan9_pipeline.py library-diff --cpg <fixtures CPG>
+--strict`，语料 `assets/plan9-arm64/fixtures/`）；展开循环正例获得 proof 级提案
+（`bindings/derives` 完整）、步长不匹配负例被拒；掩码扫描参数化 pattern 以宽度
+绑定命中 16/32 字节两种 ISA 拼写（bounded-first-difference 召回不减，已有证明
+不被降级）；`python3 -B scripts/plan9_atoms.py export --check` 全绿（域表再生
+一致 + 边界行为抽样）；用例集 `optimizations/tests/cases.json` 可加载。基线最初
+在 fastgo v7 迁移中校准，校准结论已沉淀为上述仓内资产；**不得以"fastgo 上跑过"
+替代门禁执行**。
 
 ## 3 识别引擎与接入
 
