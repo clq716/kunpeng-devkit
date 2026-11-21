@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -103,7 +104,13 @@ def run_go(executable, args, cwd, environment, deadline):
     return stdout
 
 
-def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off"):
+def version_key(version_string):
+    # "go1.26.10" -> (1, 26, 10); tolerate suffixes like "go1.27rc1" by best effort.
+    digits = re.findall(r"\d+", version_string)
+    return tuple(int(part) for part in digits[:3]) if len(digits) >= 3 else (0, 0, 0)
+
+
+def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb=""):
     if not project_root.is_absolute() or not work_dir.is_absolute():
         raise PreparationError("--project-root and --work-dir must be absolute paths")
     if work_dir.is_symlink():
@@ -132,6 +139,31 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off"):
         launcher = Path(launcher).resolve(strict=True)
         if project == launcher or project in launcher.parents:
             raise PreparationError("The Go launcher must be outside the migration project")
+
+        # Fail fast with actionable guidance when the launcher is older than the
+        # pinned toolchain: Go refuses toolchain downloads under GOSUMDB=off
+        # ("verifying module: checksum database disabled") and under GOPROXY=off.
+        launcher_environment = dict(environment)
+        launcher_environment["GOTOOLCHAIN"] = "local"
+        launcher_version = version_key(run_go(
+            launcher, ["version"], temporary, launcher_environment, deadline,
+        ).strip())
+        if launcher_version < version_key(GO_VERSION):
+            if gosumdb == "off":
+                raise PreparationError(
+                    f"Go launcher {launcher} is {GO_VERSION}-incompatible and --gosumdb=off blocks the "
+                    "toolchain download (Go requires checksum verification for toolchains). "
+                    "Either drop --gosumdb=off (checksum database is served through GOPROXY mirrors), "
+                    "or pre-download the go1.27.3 toolchain tarball and pass --build-go "
+                    "(see references/offline-dependencies.md)"
+                )
+            if goproxy == "off":
+                raise PreparationError(
+                    f"Go launcher {launcher} is older than {GO_VERSION} and --goproxy=off blocks the "
+                    "toolchain download. Either pass an authorized --goproxy, "
+                    "or pre-download the go1.27.3 toolchain tarball and pass --build-go "
+                    "(see references/offline-dependencies.md)"
+                )
 
         for name in MODULE_FILES:
             shutil.copyfile(source / name, temporary / name)
@@ -179,7 +211,7 @@ def main():
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--build-go", help="Go launcher path (default: go on PATH); pass the bin/go of a pre-downloaded go1.27.3 toolchain tarball for offline builds")
     parser.add_argument("--goproxy", default="https://goproxy.io,https://goproxy.cn", help="Helper-module GOPROXY (default: CN-reachable mirrors; pass off for strict offline with --build-go)")
-    parser.add_argument("--gosumdb", default="off", help="Authorized helper-module GOSUMDB (default: off)")
+    parser.add_argument("--gosumdb", default="", help="Helper-module GOSUMDB (default: checksum database enabled, served through GOPROXY — required for toolchain downloads; pass off only with --build-go on a fully offline host)")
     args = parser.parse_args()
     try:
         result = prepare(args.project_root, args.work_dir, args.build_go, args.goproxy, args.gosumdb)
