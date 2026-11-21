@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "id": "u32-indexed-lookup",
+  "title": "vector-indexed lookup of unsigned 32-bit table entries (gather)",
+  "contract": {
+    "operation": "indexed-lookup",
+    "element_bits": 32,
+    "index_bits": 32,
+    "index_type": "unsigned",
+    "indices": "in-range",
+    "access": "indexed-reads-contiguous-writes",
+    "alias": "disjoint-scratch",
+    "effects": "ordinary-memory",
+    "result": "ordered-table-entries",
+    "dependency": "independent-entries"
+  },
+  "recognition": {
+    "patterns": [
+      {
+        "id": "vpgatherdd-lookup-chunk",
+        "kind": "recall",
+        "scope": "chunk",
+        "comment": "Vector-index gather instruction reading a 32-bit-entry table through a 32-bit index vector (VEX VPGATHERDD and AVX-512 gather forms). The arm64 SVE target is the native vector-index load ld1w {z.s}, p/z, [table, z.s, uxtw #2], so the contract stays the u32-indexed-lookup semantics; the source-side mask-clearing behavior maps to SVE zeroing predication and the inactive-lane no-access obligation carries over.",
+        "variables": {},
+        "constraints": [],
+        "derives": {},
+        "shape": {
+          "kind": "chain",
+          "nodes": [
+            {
+              "node": "gather",
+              "op": "VPGATHERDD|VGATHERDPS|VGATHERDPD"
+            }
+          ],
+          "edges": []
+        },
+        "predicates": [
+          "closed_region",
+          "no_unresolved_gaps",
+          "no_gc_pointer_writes"
+        ],
+        "facts": {}
+      },
+      {
+        "id": "scalar-gather-lookup-loop",
+        "kind": "recall",
+        "scope": "loop",
+        "comment": "Scalar gather loop: per iteration load an index element, then load the table entry at that index and store it to the destination slot. Recognizing the scalar form lets the SVE u32-indexed-lookup template replace the loop wholesale; the in-range indices and disjoint scratch obligations must be proven by the host because the loop body alone cannot establish them.",
+        "variables": {
+          "table": {"domain": "gpr64"},
+          "indices": {"domain": "gpr64"},
+          "dst": {"domain": "gpr64"},
+          "i": {"domain": "gpr64"},
+          "n": {"domain": "gpr64"}
+        },
+        "constraints": [
+          "distinct(table, indices, dst, i, n)"
+        ],
+        "derives": {},
+        "shape": {
+          "kind": "loop-tail",
+          "single_block": true,
+          "body_repeat": {
+            "nodes": [
+              {
+                "node": "idx",
+                "op": "MOV[WL]",
+                "memory": {
+                  "access": "read",
+                  "width_bits": 32,
+                  "base": "indices",
+                  "scale": 4
+                }
+              },
+              {
+                "node": "entry",
+                "op": "MOV[WL]",
+                "memory": {
+                  "access": "read",
+                  "base": "table",
+                  "scale": 4
+                }
+              },
+              {
+                "node": "store",
+                "op": "MOV[WL]",
+                "memory": {
+                  "access": "write",
+                  "width_bits": 32,
+                  "base": "dst",
+                  "scale": 4
+                }
+              },
+              {
+                "node": "step",
+                "op": "ADD",
+                "imm": {"absent_value": 1},
+                "writes": ["i"]
+              }
+            ]
+          },
+          "tail": [
+            {
+              "node": "cond",
+              "op": "CMP",
+              "args": {"0": "i", "1": "n"}
+            },
+            {
+              "node": "branch",
+              "op": "JL|JLE|JB|JBE|JC|JCS|JNAE|JLO|JNA|JLS"
+            }
+          ]
+        },
+        "edges": [
+          ["idx", "entry"],
+          ["entry", "store"]
+        ],
+        "predicates": [
+          "closed_region",
+          "no_unresolved_gaps",
+          "no_gc_pointer_writes"
+        ],
+        "facts": {
+          "table": {"node": "entry", "field": "base"},
+          "indices": {"node": "idx", "field": "base"},
+          "dst": {"node": "store", "field": "base"},
+          "n": {"node": "cond", "arg": 1}
+        }
+      }
+    ]
+  }
+}
