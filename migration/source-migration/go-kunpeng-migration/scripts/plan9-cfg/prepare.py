@@ -1,4 +1,9 @@
-"""Build the pinned CFG analyzer independently of the migration project."""
+"""Build the pinned CFG analyzer independently of the migration project.
+
+Offline mode: the bundled ``vendor/`` tree supplies gasm-sdk (no module proxy
+needed) and ``--build-go`` can point at a pre-downloaded go1.27.3 toolchain
+(see references/offline-dependencies.md), making the build fully offline.
+"""
 
 import argparse
 import json
@@ -130,6 +135,12 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off"):
 
         for name in MODULE_FILES:
             shutil.copyfile(source / name, temporary / name)
+        # Bundled vendor tree (gasm-sdk) removes the module-proxy dependency;
+        # go build -mod=vendor reads it directly without touching GOMODCACHE.
+        vendored = False
+        if (source / "vendor").is_dir():
+            shutil.copytree(source / "vendor", temporary / "vendor")
+            vendored = True
         # Both Go commands see only the copied helper module and the same host environment.
         go_info = json.loads(run_go(
             launcher, ["env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOHOSTOS", "GOHOSTARCH"],
@@ -142,7 +153,9 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off"):
 
         fresh_binary = temporary / "plan9-cfg"
         run_go(
-            launcher, ["build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", str(fresh_binary), "."],
+            launcher,
+            ["build", "-mod=vendor" if vendored else "-mod=readonly",
+             "-trimpath", "-buildvcs=false", "-o", str(fresh_binary), "."],
             temporary, environment, deadline,
         )
         for name in ("go.mod", "go.sum"):
@@ -164,8 +177,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
-    parser.add_argument("--build-go", help="Go launcher path (default: go on PATH)")
-    parser.add_argument("--goproxy", default="off", help="Authorized helper-module GOPROXY (default: off)")
+    parser.add_argument("--build-go", help="Go launcher path (default: go on PATH); pass the bin/go of a pre-downloaded go1.27.3 toolchain tarball for offline builds")
+    parser.add_argument("--goproxy", default="https://goproxy.io,https://goproxy.cn", help="Helper-module GOPROXY (default: CN-reachable mirrors; pass off for strict offline with --build-go)")
     parser.add_argument("--gosumdb", default="off", help="Authorized helper-module GOSUMDB (default: off)")
     args = parser.parse_args()
     try:
