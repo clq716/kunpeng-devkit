@@ -25,7 +25,7 @@ from plan9_atoms_forms import (
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets" / "plan9-arm64"
-CSV = ROOT / "source-migration-scan" / "references" / "go-plan9-amd64-arm64-mapping.csv"
+CSV = ROOT / "assets" / "plan9-arm64" / "go-plan9-amd64-arm64-mapping.csv"
 WORD_REG = r"(?:AX|BX|CX|DX|SI|DI|BP|R(?:[89]|1[0-5]))"
 XMM = r"X(?:[0-9]|1[0-5])"
 VEC_WIDTH = {"x": 1, "y": 2, "z": 4, "ex": 1, "ey": 2, "ez": 4}

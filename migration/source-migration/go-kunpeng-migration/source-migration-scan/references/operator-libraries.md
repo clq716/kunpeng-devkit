@@ -20,7 +20,7 @@ ARM64 展开引用                   （源端形状，amd64 世界）          
 
 - **原子库**回答"这条指令有哪些可执行形式、需要什么证据"。`atoms.json` 由
   `plan9_atoms.py export` 从语料 CSV、助记符索引和 FORMS 目录生成，是生成物，不手改；
-  权威源仍是 `references/go-plan9-amd64-arm64-mapping.csv` 与 `scripts/plan9_atoms*.py`。
+  权威源仍是 `assets/plan9-arm64/go-plan9-amd64-arm64-mapping.csv` 与 `scripts/plan9_atoms*.py`。
 - **算子库**回答"这个算子的语义契约是什么、在源码里长什么形状"。每个 family 一个 JSON，
   `contract` 是契约唯一权威：已迁移 family 的模板 `region_match.required` 必须与其逐字段一致
   （加载校验强制）。
