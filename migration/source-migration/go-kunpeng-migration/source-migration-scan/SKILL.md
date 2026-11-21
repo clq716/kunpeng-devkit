@@ -353,6 +353,16 @@ func Bswap64(v uint64) uint64 {
 1. **检查文件内容是否架构相关**：如果文件内容是纯 Go 且无平台假设，移除 build tags 即可跨平台
 2. **如果是架构相关的实现**：创建对应的 arm64 版本文件
 
+**负向标签互斥规则（新增 arm64 实现文件的前置检查，强制）**：
+
+项目常带纯 Go 回退兜底文件，其 tag 含负向标签分支（典型形态 `(!amd64 && !arm64) || noasmtest`——`noasmtest` 等负向标签挂上时该文件对**任何架构**生效，用于阶段 5 的纯 Go 对拍）。新增 `*_arm64.go` 前**必须**：
+
+1. 读取阶段 2 登记的负向语义标签与兜底文件清单（`$WORK_DIR/reports/` 依赖分析记录；未登记时对包内 `grep -l "|| noasmtest"` 及同类 fallback tag 兜底）；
+2. 包内存在该类兜底文件时，新增实现文件的 tag **必须显式排除**对应的负向标签（`arm64 && !noasmtest`），否则挂上负向标签构建时实现与兜底同时入选，同名符号重声明；
+3. 顺带核对兜底文件自身的 tag：旧式裸 `!amd64` 形态未排除 arm64 时，建议同步升级为 `(!amd64 && !arm64) || noasmtest`，保持"实现文件互斥 + 兜底独占负向标签"的结构（参考 fastgo `internal/cpu` 的 detect 文件组）。
+
+违反第 2 条的后果（实测）：`GOARCH=arm64 go build -tags noasmtest` 报 `X redeclared in this block`。
+
 ```go
 // 原有：src/arch/cache_amd64.go
 //go:build amd64
@@ -366,7 +376,8 @@ func CacheLineSize() int {
 
 ```go
 // 新增：src/arch/cache_arm64.go
-//go:build arm64
+//go:build arm64 && !noasmtest
+// （noasmtest 属阶段 2 登记的负向标签时必须排除；项目无该机制时用 arm64 即可）
 
 package arch
 
@@ -434,6 +445,30 @@ grep -rn --exclude-dir={.git,.svn,.hg,.idea,.vscode,.vs,.zcode,.opencode,.claude
 
 普通 Plan 9 按阶段 2 登记的实际入口和已确认范围核对 arm64 的 Go 声明、源文件构建条件、调用路径和回退。对每个源符号标明对应的 arm64 实现、共用的内核或待补证项。实际选中的文件和真实分派由阶段 5 验证。
 
+### 4.3.1a 负向标签互斥检查（新增 arm64 文件后必做）
+
+对本次新增/修改 tag 的 Go 文件所在包，静态核查"同符号在任意构建标签组合下至多一个实现文件命中"。兜底标签（`noasmtest` 等阶段 2 登记的负向标签）挂上时，实现文件与纯 Go 兜底同时入选会直接重声明：
+
+```bash
+# 每个本次触碰过的包执行：负向标签下逐符号收集命中文件数
+PKG=<相对包路径>
+for SYM in $(GOOS=linux GOARCH=arm64 go list -f '{{.GoFiles}}' -tags noasmtest "$PKG" 2>/dev/null \
+    && grep -h '^func ' "$PKG"/*.go | grep -oE 'func [A-Za-z_][A-Za-z0-9_]*' | sort -u | awk '{print $2}'); do
+    HITS=$(GOOS=linux GOARCH=arm64 go list -f '{{range .GoFiles}}{{println .}}{{end}}' -tags noasmtest "$PKG" \
+        | while read -r F; do grep -l "func ${SYM}(" "$PKG/$F" 2>/dev/null; done | sort -u | wc -l)
+    [ "$HITS" -gt 1 ] && echo "互斥冲突: $SYM 命中 $HITS 个文件（noasmtest 下重声明）"
+done
+```
+
+更直接的对拍预检（快速路径，能抓绝大多数形态）：
+
+```bash
+GOOS=linux GOARCH=arm64 go build -tags noasmtest ./... && echo "noasmtest 构建通过"
+GOOS=linux GOARCH=amd64 go build -tags noasmtest ./... && echo "amd64 noasmtest 构建通过"
+```
+
+冲突处理：实现文件补 `!noasmtest` 排除（§4.2.5 互斥规则）；兜底文件 tag 非独占负向标签时同步升级为 `(!amd64 && !arm64) || noasmtest` 形态。检查结果记入 `fix_history.txt`。
+
 ### 4.3.2 记录修改清单
 
 本次实际修改、重新生成或集成 Native 时，在既有 `fix_history.txt` / `source_changes.txt` 中保存对应源文件/入口、原模式与命名、NEON/按需 SVE 生成记录、产物路径、集成和分发变更及验证状态；不能只用 diff 统计代替这些证据，也不把仅识别到 Native 记为已改造。
@@ -460,13 +495,14 @@ grep -rn --exclude-dir={.git,.svn,.hg,.idea,.vscode,.vs,.zcode,.opencode,.claude
 
 **Suggestion 级别（建议完成）：**
 
-- [ ] **4.2.5** 缺少 arm64 build tags 的文件已补全
+- [ ] **4.2.5** 缺少 arm64 build tags 的文件已补全，新增实现文件已通过负向标签互斥检查（§4.2.5 规则）
 - [ ] **4.2.6** 类型大小假设已排查并改用明确宽度类型
 - [ ] **4.2.7** 平台特定 API 调用已改用跨平台标准库
 
 **通用完整性检查：**
 
 - [ ] 残留检查通过（`grep` 无遗漏的未保护 x86 代码）
+- [ ] 负向标签互斥检查通过（§4.3.1a：noasmtest 等标签下构建无重声明）
 - [ ] 修改清单已记录到 `$WORK_DIR/reports/source_changes.txt`
 - [ ] 实际发生 Native 变更时，已记录源头风格、原 JIT/SL 模式、NEON/按需 SVE 的改造、重新生成和集成证据
 - [ ] 确认所有修改中 x86 代码路径未被删除（最小侵入原则）
