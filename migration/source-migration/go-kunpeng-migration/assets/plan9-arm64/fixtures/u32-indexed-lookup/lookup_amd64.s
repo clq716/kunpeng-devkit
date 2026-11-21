@@ -14,10 +14,9 @@ gather_vec_loop:
 	CMPQ R14, R13
 	JGE gather_vec_done
 	VPBROADCASTD R14, Z2
-	VPGATHERDD (R11)(Z2*4), Z1, K1
-	VPTESTMD Z1, Z1, K1
 	MOVL (R11)(R14*4), AX
-	VPSCATTERDD Z1, K1, (R12)(Z2*4)
+	VPGATHERDD (R10)(Z2*4), Z1, K1
+	MOVL AX, (R12)(R14*4)
 	ADDQ $0x1, R14
 	JMP gather_vec_loop
 
