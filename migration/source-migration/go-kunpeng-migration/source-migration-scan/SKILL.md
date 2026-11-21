@@ -232,6 +232,8 @@ go_binary(
 
 **SIMD 汇编 SVE 性能路线分流（条件执行）**：待迁移汇编确认为手写 Plan9 且含 SIMD 指令（SSE2 及以上），且阶段 3 用户决策选择了 SVE 性能路线时，本节不再走下方方法一/方法二，改为**按 [simd-sve-migration 参考](references/simd-sve/simd-sve-migration.md) 执行**（含 P0 门禁实验与多候选转换）。其 P0 失败时按该参考的回退规则回到本节常规流程。用户未选 SVE 路线、或汇编为标量/非 SIMD 代码时，本节常规流程（方法一/方法二）不变。Go 汇编的 SVE 决策与 CGO 的 `SIMD_STRATEGY` 相互独立，不互相继承。
 
+**多档位项目分流（条件执行）**：源码核查发现同一实际入口存在多个档位变体（`detect_*.s` 特性检测梯、`ArchV<n>`/`V<n>` 内核命名、宿主 `>=`/`switch` 档位分发、函数值分派）时，先用 `$SKILL_DIR/scripts/plan9_tier_select.py --cpg ... --matches ... [--coverage ...]` 输出源档排序提案，再**按 [isa-tier-dispatch 参考](references/isa-tier-dispatch.md) 执行**源档选择（E 覆盖驱动）、arm64 目标阶梯构建与默认双候选（NEON+SVE）规则。脚本输出为提案：agent 确认分组与契约等价后，只深读被选档位的区域，其余变体仅登记"合并覆盖"。单档位、无分派结构的项目本段不触发，常规流程不变。
+
 **方法一：创建 arm64 对应的汇编文件**
 
 Go 汇编文件可通过架构后缀或构建标签隔离。以业务入口和实际契约组织 arm64 实现，契约一致的多个源变体可共用一个内核。以下是单个入口按文件后缀隔离的示例。

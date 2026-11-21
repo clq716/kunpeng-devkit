@@ -12,7 +12,7 @@
 2. 阶段 3 用户决策对该汇编项选择了 **SVE 性能路线**（区别于 4.2.2 常规的手写 arm64 汇编 / 纯 Go 替代 / 禁用）——"是否性能敏感、是否值得为性能引入 SVE 专项成本"是用户在阶段 3 阻塞式提问中的显式判断，agent 不代为裁定；待确认项 context 已注明 P0 门禁与专项验证成本
 3. 用户接受 SVE 路线的附加成本（P0 实验、多候选验证、阶段 5 真机择优）
 
-架构决策：AVX→SVE 直连（VLA 范式强制），NEON 仅为独立附属参考（范式隔离，见 Skill 2），真机多候选择优。**本路线不与 CGO 的 `SIMD_STRATEGY`（neon/ksl/disable）共用决策**——Go Plan9 汇编与 CGO 各自独立决策（与 plan9 参考 §2.4 一致）。
+架构决策：AVX→SVE 直连（VLA 范式强制），NEON 为默认第二候选（双候选规则见 [isa-tier-dispatch.md](../isa-tier-dispatch.md) §4，范式隔离仍见 Skill 2），真机多候选择优、per-kernel 谁快交付谁。**本路线不与 CGO 的 `SIMD_STRATEGY`（neon/ksl/disable）共用决策**——Go Plan9 汇编与 CGO 各自独立决策（与 plan9 参考 §2.4 一致）。
 
 **当前状态：P0 三实验已在鲲鹏 920 服务器真机完成首轮验证**。实测结论：路线 C（WORD 机器码）可用、抢占零错误、VL=256bit。更换目标机/工具链时按 [p0-experiments.md](p0-experiments.md) 复跑，结果写入当轮 `fix_history.txt`。仍标 `[待验证]` 的仅剩 perf PMU 事件清单与 NUMA 绑核方案。
 
@@ -145,6 +145,7 @@ P0-2 在鲲鹏 920 服务器真机验证通过：32×2000 轮 + GC 压测零错�
 各 reference 的读取入口与读取权限以正文引用处为准（P0 节、第 0.5 步、Skill 1/2/3 各节内均已逐一链接）；本表只补充两项正文未覆盖的入口约定：
 
 - [neon-subskill.md](neon-subskill.md)：仅 Skill 2 可读取；Skill 1 禁止优先查阅（范式隔离）。
+- [isa-tier-dispatch.md](../isa-tier-dispatch.md)：多档位项目源档选择、目标阶梯与默认双候选规则的入口；本文件第 0.5 步内核矩阵与其互补（内核类型 → 目标 ISA 由彼处引用）。
 - ARM ACLE DDI0589、learn.arm.com SVE 迁移指南、Go doc/asm：外部资源（汇编参考入口见 [external-isa-references.md](external-isa-references.md)），P0-1 定路线后按选定工具链版本锚定。
 
 ---
@@ -171,6 +172,7 @@ var byteCopyFn = byteCopy
 - 分发三要素：**build tags 定架构、ArchLevel 定档位、直接调用定路径**。
 - 必须保留的运行期开关（负收益落选内核）放**冷路径**或用布尔变量 + if 包住直接调用，不用函数变量。
 - 实测教训：Go（尤其 1.16 一类无内联闭包优化的版本）中，热路径函数变量间接调用在稀疏/小包场景可放大 20-40% 回归——钩子抽象本身就是性能回归源。
+- 完整的目标档位阶梯（L0 纯 Go / L1 NEON / L2 SVE VLA / VL 特化带守卫）、逐路径档位保留原则（源侧停低档的热路径目标侧也不追高档）与 HWCAP 门控约定，见 [isa-tier-dispatch.md](../isa-tier-dispatch.md) §3。
 
 ### 定式 2：asm/Go 分工契约——"asm 做稳态，Go 做边界"
 

@@ -1,9 +1,12 @@
 # NEON 附属路线（AVX Plan9 → NEON Plan9，Skill 2）
 
-## 触发条件（仅两种，不默认串联）
+## 触发条件
 
+0. **默认双候选（isa-tier-dispatch §4）**：走 SVE 性能路线的内核默认同时生成 NEON 与 SVE 两份候选——NEON 保证仅支持 NEON 的机型（老鲲鹏 920）可用，SVE 机器上双候选同机同轮实测、per-kernel 谁快交付谁（Skill 3）。完整规则见 [isa-tier-dispatch.md](../isa-tier-dispatch.md) §4。
 1. Skill 1 的 SVE 输出反复真值对齐失败，需要 NEON 版本做**数值**交叉参考
 2. 业务需要交付仅支持 NEON 的老鲲鹏 920（TaiShan V110）版本
+
+双候选默认不改变下方任何生成隔离规则；触发 1/2 是双候选之外仍有效的补充入口。
 
 ## 规则
 
