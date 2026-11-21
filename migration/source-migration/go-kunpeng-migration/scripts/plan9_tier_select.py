@@ -57,17 +57,27 @@ def split_tier(name, tier_re):
 
 
 def host_references(host, by_id, by_name):
-    """Function ids a Go host declares or calls directly."""
-    refs = set()
+    """Function ids a Go host declares or calls directly, with evidence levels.
+
+    Returns (refs, evidence): refs is the union set used for reachability;
+    evidence maps function id -> {"declarations": n, "calls": n} counting the
+    two edge classes separately. A stub file declares every variant, so
+    declaration-only wiring is weak evidence and must not by itself mark a
+    variant as dispatched."""
+    refs, evidence = set(), {}
     for target in host.get("assembly", []):
         if target in by_id:
             refs.add(target)
+            row = evidence.setdefault(target, {"declarations": 0, "calls": 0})
+            row["declarations"] += 1
     for call in host.get("calls", []):
         target = call.get("target")
         resolved = target if target in by_id else by_name.get(target)
         if resolved is not None:
             refs.add(resolved)
-    return refs
+            row = evidence.setdefault(resolved, {"declarations": 0, "calls": 0})
+            row["calls"] += 1
+    return refs, evidence
 
 
 def asm_call_edges(functions, valid_ids):
@@ -105,20 +115,29 @@ def host_guards(host):
 
 
 def reachability(cpg, by_id, by_name):
-    """Map every wired function id to the hosts that can reach it."""
+    """Map every reachable function id to its wiring evidence.
+
+    Returns (wired, call_wired): wired carries all reachable ids (any evidence
+    level, used for candidate recall); call_wired carries only ids with at
+    least one real call edge (dispatch-level evidence, used for verdicts).
+    """
     edges = asm_call_edges(cpg.get("functions", []), set(by_id))
-    wired = {}
+    wired, call_wired = {}, {}
     for host in cpg.get("go_hosts", []):
-        frontier = list(host_references(host, by_id, by_name))
+        refs, evidence = host_references(host, by_id, by_name)
+        frontier = list(refs)
         seen = set(frontier)
         while frontier:
             current = frontier.pop()
             wired.setdefault(current, []).append(host["id"])
+            row = evidence.get(current)
+            if row and row["calls"]:
+                call_wired.setdefault(current, []).append(host["id"])
             for nxt in edges.get(current, ()):
                 if nxt not in seen:
                     seen.add(nxt)
                     frontier.append(nxt)
-    return wired
+    return wired, call_wired
 
 
 def match_evidence(matches_doc, function_id):
@@ -186,20 +205,36 @@ def sort_key(variant):
     )
 
 
-def build_variant(fn, tier, wired_hosts, matches_doc, coverage_map):
+def build_variant(fn, tier, wired_hosts, call_hosts, matches_doc, coverage_map):
     corpus, isa, records, matched = match_evidence(matches_doc, fn["id"])
     wired = bool(wired_hosts)
+    called = bool(call_hosts)
+    # Evidence levels: "call" (a real call edge exists) outranks
+    # "declaration" (stub /go:noescape lines only). dispatch_kind names what
+    # the host uses to reach this function.
+    if called:
+        level, dispatch = "call", "direct"
+    elif wired:
+        level, dispatch = "declaration", "unresolved"
+    else:
+        level, dispatch = "unwired", "none"
     return {
         "function_id": fn["id"],
         "symbol": function_name(fn),
         "tier": tier,
         "wired": wired,
         "wired_from_hosts": sorted(set(wired_hosts)),
+        "wiring": {
+            "level": level,
+            "declarations_from_hosts": wired and not called,
+            "call_edges_from_hosts": sorted(set(call_hosts)) if called else [],
+        },
+        "dispatch_kind": dispatch,
         "matched": matched,
         "isa_targets": sorted(isa),
         "corpus": corpus_score(corpus, coverage_map),
         "regions_to_read": records,
-        "recommendation": "candidate" if wired else "unwired",
+        "recommendation": ("candidate" if called else "stub-orphan" if wired else "unwired"),
     }
 
 
@@ -222,7 +257,7 @@ def select(args):
     by_name = {}
     for fn in functions:
         by_name.setdefault(function_name(fn), fn["id"])
-    wired = reachability(cpg, by_id, by_name)
+    wired, call_wired = reachability(cpg, by_id, by_name)
 
     groups, tiered = {}, 0
     for fn in functions:
@@ -232,25 +267,41 @@ def select(args):
         tiered += 1
         groups.setdefault(base, []).append((fn, tier))
 
-    entries, orphans, singles = [], [], 0
+    entries, orphans, stub_orphans, singles = [], [], [], 0
     for base, members in sorted(groups.items()):
         tiers = {tier for _, tier in members}
         if len(members) < 2 or len(tiers) < 2:
             singles += 1
             continue
         reaching_hosts = sorted({host for fn, _ in members for host in wired.get(fn["id"], [])})
+        call_hosts = sorted({host for fn, _ in members for host in call_wired.get(fn["id"], [])})
         if not reaching_hosts:
             orphans.append({"base": base, "members": [function_name(fn) for fn, _ in members]})
             continue
+        # Stub-orphan group: reachable only through stub declarations, no real
+        # call edge anywhere in the group. Excluded from tier proposals by
+        # default and listed for confirmation instead of silently dropped.
+        if not call_hosts:
+            stub_orphans.append(
+                {
+                    "base": base,
+                    "members": [function_name(fn) for fn, _ in members],
+                    "declaration_only_hosts": reaching_hosts,
+                    "action": "default-excluded; confirm dead variants or find indirect dispatch",
+                }
+            )
+            continue
         for host in cpg.get("go_hosts", []):
-            if host["id"] not in reaching_hosts or (args.entry and args.entry not in host.get("name", "")):
+            if host["id"] not in call_hosts or (args.entry and args.entry not in host.get("name", "")):
                 continue
             variants = [
-                build_variant(fn, tier, wired.get(fn["id"], []), matches_doc, coverage_map)
+                build_variant(
+                    fn, tier, wired.get(fn["id"], []), call_wired.get(fn["id"], []), matches_doc, coverage_map
+                )
                 for fn, tier in sorted(members, key=lambda item: function_name(item[0]))
             ]
             variants.sort(key=sort_key)
-            recommended = next((v for v in variants if v["wired"]), None)
+            recommended = next((v for v in variants if v["wiring"]["level"] == "call"), None)
             if recommended is not None:
                 recommended["recommendation"] = "recommended"
             entries.append(
@@ -279,6 +330,11 @@ def select(args):
         notes.append(f"{singles} tier-suffixed function(s) had no sibling variant and were skipped as single-tier.")
     if orphans:
         notes.append("unwired_groups lists tier groups no Go host reaches: dead variants or indirect dispatch; confirm before discarding.")
+    if stub_orphans:
+        notes.append(
+            "stub_orphans lists tier groups reachable only through stub declarations (no real call edge): "
+            "excluded from proposals by default; confirm dead variants or trace indirect dispatch."
+        )
 
     return {
         "schema_version": 1,
@@ -289,6 +345,7 @@ def select(args):
         "coverage_joined": bool(coverage_map),
         "tiered_functions": tiered,
         "entries": entries,
+        "stub_orphans": stub_orphans,
         "unwired_groups": orphans,
         "notes": notes,
     }
