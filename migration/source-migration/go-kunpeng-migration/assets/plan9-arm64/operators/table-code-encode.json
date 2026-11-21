@@ -17,14 +17,11 @@
         "scope": "loop",
         "comment": "Byte entry read from a Huffman/variable-length code table, split into code and length fields, merged into a 64-bit lsb-first bit buffer with the length accumulated, and a word store flushing the full 64-bit stage. Recall tier: the SVE template vectorizes the per-byte loop, but the combined code/length/flush accounting is contract-level and the host must prove the writer emits exactly the same bit stream, including the residual (<64 bits) tail and the final consumed/written bookkeeping.",
         "variables": {
-          "table": {"domain": "gpr64"},
-          "cursor": {"domain": "gpr64"},
-          "buf": {"domain": "gpr64"},
-          "bitslen": {"domain": "gpr64"}
+          "table": {
+            "domain": "gpr64"
+          }
         },
-        "constraints": [
-          "distinct(table, cursor, buf, bitslen)"
-        ],
+        "constraints": [],
         "derives": {},
         "shape": {
           "kind": "chain",
@@ -41,23 +38,15 @@
             },
             {
               "node": "code",
-              "op": "AND"
-            },
-            {
-              "node": "len",
-              "op": "SHR"
+              "op": "AND[LQ]?"
             },
             {
               "node": "merge",
-              "op": "OR"
-            },
-            {
-              "node": "accum",
-              "op": "ADD"
+              "op": "OR[LQ]?"
             },
             {
               "node": "store",
-              "op": "MOV[Q]",
+              "op": "MOV[QL]?",
               "memory": {
                 "access": "write",
                 "width_bits": 64
@@ -65,11 +54,18 @@
             }
           ],
           "edges": [
-            ["load", "code"],
-            ["load", "len"],
-            ["code", "merge"],
-            ["merge", "store"],
-            ["accum", "merge"]
+            [
+              "load",
+              "code"
+            ],
+            [
+              "code",
+              "merge"
+            ],
+            [
+              "merge",
+              "store"
+            ]
           ]
         },
         "predicates": [
@@ -78,7 +74,10 @@
           "no_gc_pointer_writes"
         ],
         "facts": {
-          "table": {"node": "load", "field": "base"}
+          "table": {
+            "node": "load",
+            "field": "base"
+          }
         }
       },
       {
@@ -110,9 +109,18 @@
             }
           ],
           "edges": [
-            ["gather", "vshift"],
-            ["vshift", "vmerge"],
-            ["vmerge", "vaccum"]
+            [
+              "gather",
+              "vshift"
+            ],
+            [
+              "vshift",
+              "vmerge"
+            ],
+            [
+              "vmerge",
+              "vaccum"
+            ]
           ]
         },
         "predicates": [

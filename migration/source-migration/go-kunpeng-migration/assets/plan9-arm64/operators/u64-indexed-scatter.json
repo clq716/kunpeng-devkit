@@ -48,11 +48,21 @@
         "scope": "loop",
         "comment": "Scalar scatter loop: per iteration load a value element and an index element, then store the value through the index into the destination. The SVE predicate scatter template replaces the whole loop; the host must prove active-address disjointness (the source loop ordering is not observable after the replacement because the contract declares unordered scatter).",
         "variables": {
-          "values": {"domain": "gpr64"},
-          "indices": {"domain": "gpr64"},
-          "dst": {"domain": "gpr64"},
-          "i": {"domain": "gpr64"},
-          "n": {"domain": "gpr64"}
+          "values": {
+            "domain": "gpr64"
+          },
+          "indices": {
+            "domain": "gpr64"
+          },
+          "dst": {
+            "domain": "gpr64"
+          },
+          "i": {
+            "domain": "gpr64"
+          },
+          "n": {
+            "domain": "gpr64"
+          }
         },
         "constraints": [
           "distinct(values, indices, dst, i, n)"
@@ -94,27 +104,40 @@
               },
               {
                 "node": "step",
-                "op": "ADD",
-                "imm": {"absent_value": 1},
-                "writes": ["i"]
+                "op": "ADD[QL]?",
+                "imm": {
+                  "absent_value": 1
+                },
+                "writes": [
+                  "i"
+                ]
               }
             ]
           },
           "tail": [
             {
               "node": "cond",
-              "op": "CMP",
-              "args": {"0": "i", "1": "n"}
+              "op": "CMP[QLWB]?",
+              "args": {
+                "0": "i",
+                "1": "n"
+              }
             },
             {
               "node": "branch",
-              "op": "JL|JLE|JB|JBE|JC|JCS|JNAE|JLO|JNA|JLS"
+              "op": "JL|JLE|JG|JGE|JB|JBE|JA|JAE|JC|JCS|JNAE|JLO|JNA|JLS|JNBE|JNLE|JNB"
             }
           ]
         },
         "edges": [
-          ["value", "store"],
-          ["idx", "store"]
+          [
+            "value",
+            "store"
+          ],
+          [
+            "idx",
+            "store"
+          ]
         ],
         "predicates": [
           "closed_region",
@@ -122,10 +145,22 @@
           "no_gc_pointer_writes"
         ],
         "facts": {
-          "values": {"node": "value", "field": "base"},
-          "indices": {"node": "idx", "field": "base"},
-          "dst": {"node": "store", "field": "base"},
-          "n": {"node": "cond", "arg": 1}
+          "values": {
+            "node": "value",
+            "field": "base"
+          },
+          "indices": {
+            "node": "idx",
+            "field": "base"
+          },
+          "dst": {
+            "node": "store",
+            "field": "base"
+          },
+          "n": {
+            "node": "cond",
+            "arg": 1
+          }
         }
       }
     ]

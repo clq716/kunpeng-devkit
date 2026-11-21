@@ -8515,7 +8515,8 @@
      "dependency": "order-insensitive",
      "result": "store-position-per-hash",
      "rehash_equivalence": "hash-is-filter-only"
-    }
+    },
+    "isa": "scalar"
    },
    "parameters": {
     "data": {
@@ -8636,7 +8637,8 @@
      "result": "unordered-scattered-values",
      "dependency": "independent-entries",
      "overlap": "disjoint-active-addresses"
-    }
+    },
+    "isa": "sve"
    },
    "parameters": {
     "values": {

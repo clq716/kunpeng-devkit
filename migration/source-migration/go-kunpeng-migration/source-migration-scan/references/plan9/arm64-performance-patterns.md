@@ -85,6 +85,25 @@ LZ77 parse、Huffman 构建这类多状态机内核不做算子化，迁移时�
 3. **策略可换**：回填策略允许不同（如 amd64 批量 x2 回填 vs arm64 按需展开），但必须满足同一契约（表内自洽 + 命中后全值比较）。
 4. **实测为准**：镜像后的内核与其他候选同 workload 比较，无显著改善则撤回。
 
+### 定式 8：位流解码状态机的模板组合配方
+
+串行位流解码内核（Huffman 12 位查表 + 多符号解码 + 位缓冲续装）不做整内核模板化（状态机无法泛化），迁移时用**现有区域模板组合 + 手写状态骨架**：
+
+| 解码阶段 | 复用模板/区域 | 说明 |
+|---|---|---|
+| 位缓冲续装 | `bitbuf-refill64` | 64 位缓冲 + 位计数的续装序列，编码已核验 |
+| 表项提取与消费 | `bitfield-extract-consume` | 从缓冲拆 code/len 与符号位域 |
+| 符号查表 | `u8-indexed-u32-lookup-sve` / `u32-indexed-lookup-sve` | 12 位查表即 2 级 8 位索引或直接 32 位索引 |
+| 位缓冲提交 | `bitbuf-commit-le64` / `bitbuf-commit-le-exact` | lsb-first 提交与精确尾部 |
+| 位流写出 | `bitstream-append-lsb-scalar` / `bounded-code-concat` | 编码方向复用 |
+
+组合纪律：
+
+1. **状态骨架手写、区域走模板**：主循环的分派/续跑状态（phase 游标、end-of-block）是 Go 层职责，asm 只接管"refill→lookup→emit"稳态序列；每段替换后以同入口差分验证（契约见定式 2）。
+2. **分场景快路是解码收益主源**：短 entry 连续命中时用寄存器内位缓冲的 short literal burst；distance=1 用 broadcast copy 专路；通用 match copy 按距离选 16/8/4/2/1 字节块防越界读（`min(块, dist)`，见 sve-idioms 重叠回引约束）。
+3. **组合分支优化以端到端为准**：单项分支优化（如 lit 分支重排）常为噪声级收益，组合后整体为正才保留；落选路径保留运行期开关（定式 5）。
+4. **NEON 优先**：串行位流是定宽串行依赖，按内核分派矩阵走 NEON 助记符；SVE 候选仅在同入口实测反超时交付。
+
 ---
 
 ## 待补项清单（按目标机环境补齐）

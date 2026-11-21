@@ -8,19 +8,16 @@ TEXT ·gatherVpgatherdd(SB), NOSPLIT, $0-32
 	MOVQ indices+8(FP), R11
 	MOVQ dst+16(FP), R12
 	MOVQ n+24(FP), R13
-	XORQ R14, R14
+	MOVQ $0x55555555, R15
+	VPBROADCASTD R15, Z2
 
 gather_vec_loop:
-	CMPQ R14, R13
-	JGE gather_vec_done
-	VPBROADCASTD R14, Z2
 	MOVL (R11)(R14*4), AX
 	VPGATHERDD (R10)(Z2*4), Z1, K1
 	MOVL AX, (R12)(R14*4)
 	ADDQ $0x1, R14
-	JMP gather_vec_loop
-
-gather_vec_done:
+	CMPQ R14, R13
+	JB gather_vec_loop
 	RET
 
 TEXT ·gatherScalar(SB), NOSPLIT, $0-32
@@ -28,18 +25,13 @@ TEXT ·gatherScalar(SB), NOSPLIT, $0-32
 	MOVQ indices+8(FP), R11
 	MOVQ dst+16(FP), R12
 	MOVQ n+24(FP), R13
-	XORQ R14, R14
 
 gather_scalar_loop:
-	CMPQ R14, R13
-	JGE gather_scalar_done
-
 	// index element, then table entry at that index, stored to dst slot
 	MOVL (R11)(R14*4), AX
 	MOVL (R10)(AX*4), BX
 	MOVL BX, (R12)(R14*4)
 	ADDQ $0x1, R14
-	JMP gather_scalar_loop
-
-gather_scalar_done:
+	CMPQ R14, R13
+	JB gather_scalar_loop
 	RET

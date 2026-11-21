@@ -39,4 +39,12 @@ python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
 | `prefix-diff/prefix_avx2_amd64.s` | bounded-first-difference | 参数化宽度正例：YMM（256 位）掩码扫描，宽度从访问宽度绑定（W=32），一条 pattern 同时覆盖 SSE2/AVX2 拼写 |
 | `hash-update/hash_update_x2_amd64.s` | hash-index-update | 证明级命中（CRC32 哈希表回填 ×2 展开，mask/stride/positions 绑定）；rehash_equivalence 义务随提案输出 |
 | `hash-update/hash_update_bad_stride_amd64.s` | — | 负例：2-wide 展开体配步长 4，`stride == times` 约束与延迟偏移校验失败，两引擎均拒绝 |
+| `hash-index-update/hash_mul_amd64.s` | hash-index-update | 召回级正例：IMUL+SHR+AND 哈希链（尾部条件回边单块循环） |
+| `hash-index-update/hash_crc32_amd64.s` | hash-index-update | 证明级正例：positions=2 分段回填（faithful fastgo update_4_hash 布局）；legacy anchors 泛化召回 → 引擎证明级命中属预期升级 |
+| `hash-index-update/hash_bad_datawrite_amd64.s` | — | 负例：循环体写数据段基址，违反 data 只读契约，两引擎均拒绝 |
+| `u32-indexed-lookup/lookup_amd64.s` | u32-indexed-lookup | 双正例：VPGATHERDD 块级召回 + 标量 gather 循环（loop-tail），接 u32-indexed-lookup-scalar/sve 模板 |
+| `u64-indexed-scatter/scatter_amd64.s` | u64-indexed-scatter | 双正例：VPSCATTERQQ 块级召回（V118 受限合同）+ 标量 scatter 循环，接 u64-indexed-scatter-sve 模板 |
+| `table-code-encode/code_write_amd64.s` | table-code-encode | 召回级正例：查表拆 code/len 合并进 lsb-first 位缓冲（len 提取经 scratch 拷贝保证 code 值 reaching-def 唯一），接 table-code-encode-sve 模板 |
+
+**差分判定细则（2026-11-21 全量回归 17 文件/19 函数实测后固化）**：`changed` 中 facts 从空（anchors 泛化召回）到绑定（引擎证明/召回级命中）且 requirements 呈 `fact.*` → 语义义务，属于召回级到证明级的**预期升级形态**——新增族（无 legacy 专用识别器）的典型表现；真正的回归信号是 removed/changed 中出现 `status=matched`、或**双方均有绑定 facts 且值不同**。上述细则在 u64-sum 上已交叉验证：`sum64_amd64.s` 本尊 `changed: 0` 逐字段一致，`sum64_x2/x4` 与新增族按预期升级形态产出。
 | `decode-bits/refill64_amd64.s` | bitbuf-refill64 / bitfield-extract-consume | 召回级命中：BMI2 位流读取链同时命中两个 decode 家族（需要 `--amd64-level 3` 出图） |

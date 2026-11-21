@@ -11,19 +11,14 @@ TEXT ·hashMulBackfill(SB), NOSPLIT, $0-32
 	MOVQ $0xffff, R15
 
 hash_mul_loop:
-	CMPQ R12, R13
-	JGE hash_mul_done
-
 	// multiply-shift hash: odd constant multiply, high bits, bucket mask
 	MOVL (R10)(R12*4), AX
 	IMULQ R14, AX
 	SHRQ $0x10, AX
 	ANDL R15, AX
-
 	// bucket store of the current position
 	MOVW R12, (R11)(AX*2)
 	ADDQ $0x1, R12
-	JMP hash_mul_loop
-
-hash_mul_done:
+	CMPQ R12, R13
+	JB hash_mul_loop
 	RET

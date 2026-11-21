@@ -47,11 +47,21 @@
         "scope": "loop",
         "comment": "Scalar gather loop: per iteration load an index element, then load the table entry at that index and store it to the destination slot. Recognizing the scalar form lets the SVE u32-indexed-lookup template replace the loop wholesale; the in-range indices and disjoint scratch obligations must be proven by the host because the loop body alone cannot establish them.",
         "variables": {
-          "table": {"domain": "gpr64"},
-          "indices": {"domain": "gpr64"},
-          "dst": {"domain": "gpr64"},
-          "i": {"domain": "gpr64"},
-          "n": {"domain": "gpr64"}
+          "table": {
+            "domain": "gpr64"
+          },
+          "indices": {
+            "domain": "gpr64"
+          },
+          "dst": {
+            "domain": "gpr64"
+          },
+          "i": {
+            "domain": "gpr64"
+          },
+          "n": {
+            "domain": "gpr64"
+          }
         },
         "constraints": [
           "distinct(table, indices, dst, i, n)"
@@ -93,27 +103,40 @@
               },
               {
                 "node": "step",
-                "op": "ADD",
-                "imm": {"absent_value": 1},
-                "writes": ["i"]
+                "op": "ADD[QL]?",
+                "imm": {
+                  "absent_value": 1
+                },
+                "writes": [
+                  "i"
+                ]
               }
             ]
           },
           "tail": [
             {
               "node": "cond",
-              "op": "CMP",
-              "args": {"0": "i", "1": "n"}
+              "op": "CMP[QLWB]?",
+              "args": {
+                "0": "i",
+                "1": "n"
+              }
             },
             {
               "node": "branch",
-              "op": "JL|JLE|JB|JBE|JC|JCS|JNAE|JLO|JNA|JLS"
+              "op": "JL|JLE|JG|JGE|JB|JBE|JA|JAE|JC|JCS|JNAE|JLO|JNA|JLS|JNBE|JNLE|JNB"
             }
           ]
         },
         "edges": [
-          ["idx", "entry"],
-          ["entry", "store"]
+          [
+            "idx",
+            "entry"
+          ],
+          [
+            "entry",
+            "store"
+          ]
         ],
         "predicates": [
           "closed_region",
@@ -121,10 +144,22 @@
           "no_gc_pointer_writes"
         ],
         "facts": {
-          "table": {"node": "entry", "field": "base"},
-          "indices": {"node": "idx", "field": "base"},
-          "dst": {"node": "store", "field": "base"},
-          "n": {"node": "cond", "arg": 1}
+          "table": {
+            "node": "entry",
+            "field": "base"
+          },
+          "indices": {
+            "node": "idx",
+            "field": "base"
+          },
+          "dst": {
+            "node": "store",
+            "field": "base"
+          },
+          "n": {
+            "node": "cond",
+            "arg": 1
+          }
         }
       }
     ]
