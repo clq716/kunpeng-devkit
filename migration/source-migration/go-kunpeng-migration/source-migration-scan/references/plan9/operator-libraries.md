@@ -131,7 +131,7 @@ ARM64 展开引用                   （源端形状，amd64 世界）          
 绑定命中 16/32 字节两种 ISA 拼写（bounded-first-difference 召回不减，已有证明
 不被降级）；`python3 -B scripts/plan9_atoms.py export --check` 全绿（域表再生
 一致 + 边界行为抽样）；用例集 `optimizations/tests/cases.json` 可加载。基线最初
-在 fastgo v7 迁移中校准，校准结论已沉淀为上述仓内资产；**不得以"fastgo 上跑过"
+在实际项目迁移中校准，校准结论已沉淀为上述仓内资产；**不得以"曾在其他项目跑过"
 替代门禁执行**。
 
 ## 3 识别引擎与接入

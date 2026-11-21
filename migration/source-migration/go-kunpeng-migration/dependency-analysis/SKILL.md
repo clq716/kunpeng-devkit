@@ -237,10 +237,12 @@ fi
 - 本阶段只评估与报告，**不改写汇编、不修改构建配置、不提前执行阶段 4**。
 
 ```bash
-# 汇编 SIMD 指令检测（启发式初筛；命中后人工复核再追加 SVE 待确认项）
+# 汇编 SIMD 指令检测（启发式初筛；命中后人工复核，登记自动启用的 SVE 路线——性能优先全局约束，不生成待确认项）
 # 注意：不含 MOVQ——它是 Plan9 amd64 的通用 64 位搬移，非 SIMD；族名与映射语料（SSE/AVX 规则）对齐
 rg -n -i '\b(MOVOU?|MOVDQA?|MOVDQU|MOVUPS|MOVAPS|MOVHPS|PADD\w*|PSUB\w*|PMUL\w*|PMADDWD|PANDN?|POR|PXOR|PCMPEQ\w*|PCMPGT\w*|PSHUF\w*|PUNPCK\w*|PBLEND\w*|PSLL\w*|PSRL\w*|PSRA\w*|CRC32L|CRC32Q|VPADD\w*|VPCMPEQ\w*|VPMUL\w*|VPSHUF\w*|VMOVDQ\w*)' -- "${STAGE2_ASM_FILES[@]}"
 ```
+
+**目标 ISA 对应物静态预警（强制登记，写入报告 3.2 入口登记表）**：对每个命中的 SIMD 内核，登记 arm64 侧对应物有无——NEON **无 gather/scatter**（`VGATHERDD`/`VPSCATTERQQ` 类）与**逐 lane 变长移位**（`VPSLLVQ` 类），命中即标注"NEON 侧必标量化/标量重写"；串行位流等**状态机内核**（工作流回炉判据桶 4）标注"手写工作量预期（三表前置 + 逐内核差分）"。该预警供阶段 3 向用户明示工作量、阶段 4 直接消费——避免进入阶段 4 后才发现只能手写。
 
 ```bash
 # 仅查看已确认的手写汇编文件头；Native 文件不进入此数组

@@ -115,13 +115,15 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 
 | 问题类型 | 修改级别 | 说明 |
 |----------|---------|------|
-| Go 汇编中使用 x86 专属指令 | **Rule（必须）** | 按 §4.2.2 评估并生成可行的 arm64 性能候选 |
+| Go 汇编中使用 x86 专属指令 | **Rule（必须）** | 按 §4.2.2 评估并生成可行的 arm64 性能候选（**DevKit 不覆盖 Plan 9 汇编，实际由阶段 2 登记检出**） |
 | CGO 代码中使用 x86 intrinsics（`_mm*` 等） | **Rule（必须）** | 必须用 NEON 替代或架构宏隔离 |
 | CGO 代码中使用 x86 内联汇编 | **Rule（必须）** | 必须用 ARM 等价指令或 GCC 内置函数替代 |
 | CGO 代码引用 x86 专属头文件 | **Rule（必须）** | 必须用架构条件编译保护 |
 | build tags 缺少 arm64 分支 | Suggestion（建议） | 建议补充 `//go:build arm64` 版本文件 |
 | 类型大小假设（`int`/`uintptr` 宽度） | Suggestion（建议） | 建议改用明确宽度类型 |
 | 字节序假设 | Suggestion（建议） | 建议使用 `encoding/binary` 标准库 |
+
+> **DevKit 对 Plan 9 汇编零覆盖（预期行为，实测确认）**：DevKit 的 Go 扫描器不做 Plan 9 汇编语法（`TEXT ·name(SB)`、`MOVQ x+0(FP)`、CRC32L、MOVOU 等）的 x86 专属指令识别——**0 规则项不等于无需迁移**。含手写 Plan 9 汇编的项目，迁移范围以阶段 2 入口登记 + 用户确认范围为准；含 CGO 的项目用 `-s go,c,c++,asm` 多类型扫描仍可获得 C 侧结果。
 
 ## 4.2 源码/构建适配修改
 
@@ -359,7 +361,7 @@ func Bswap64(v uint64) uint64 {
 
 1. 读取阶段 2 登记的负向语义标签与兜底文件清单（`$WORK_DIR/reports/` 依赖分析记录；未登记时对包内 `grep -l "|| noasmtest"` 及同类 fallback tag 兜底）；
 2. 包内存在该类兜底文件时，新增实现文件的 tag **必须显式排除**对应的负向标签（`arm64 && !noasmtest`），否则挂上负向标签构建时实现与兜底同时入选，同名符号重声明；
-3. 顺带核对兜底文件自身的 tag：旧式裸 `!amd64` 形态未排除 arm64 时，建议同步升级为 `(!amd64 && !arm64) || noasmtest`，保持"实现文件互斥 + 兜底独占负向标签"的结构（参考 fastgo `internal/cpu` 的 detect 文件组）。
+3. 顺带核对兜底文件自身的 tag：旧式裸 `!amd64` 形态未排除 arm64 时，建议同步升级为 `(!amd64 && !arm64) || noasmtest`，保持"实现文件互斥 + 兜底独占负向标签"的结构（参考典型多架构项目 `internal/cpu` 的 detect 文件组结构）。
 
 违反第 2 条的后果（实测）：`GOARCH=arm64 go build -tags noasmtest` 报 `X redeclared in this block`。
 
@@ -385,6 +387,8 @@ func CacheLineSize() int {
     return 128 // 鲲鹏 cache line（实际值需查询鲲鹏处理器规格）
 }
 ```
+
+> **新增架构时的排除式标签连锁（实测教训）**：项目已有的 `!amd64` 排除式回退文件（`*_other.go`、`detect.go` 等）在 arm64 上同样成立，新增 `*_arm64.go` 时会与之重声明冲突（`cpuArchLevel redeclared`，实测连锁 5 个文件）——所有 `!amd64` 排除式回退文件须统一重审为 `(!amd64 && !arm64) || noasmtest` 类条件（`+build` 行同步）；更稳妥的项目写法是 `amd64 || arm64` 排他式正向标签 + 显式回退。
 
 ***
 

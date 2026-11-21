@@ -38,7 +38,7 @@
 | 症状 | 根因 | 修复 |
 |------|------|------|
 | `SIGILL: illegal instruction`（PC 落在 WORD 处） | WORD 常量嵌入错值（手算/公式推导未经 gcc 断言） | 按 [go116-word-encoding.md](../../source-migration-scan/references/plan9/go116-word-encoding.md) 强制顺序重生成：gcc 输出逐条替换、断言全绿 |
-| `slice bounds out of range`（panic 在算子内核） | 同寄存器"移位加"直译：`ADD R13<<2, R13, R13` 语义 = 5×len（amd64 LEAQ 是两个独立寄存器的地址运算） | 统一先 `LSL` 再 `ADD`，或确认源目的寄存器互异 |
+| `slice bounds out of range`（panic 在算子内核） | 同寄存器"移位加"直译：`ADD Rn<<k, Rn, Rn` 语义 = (k+1)×n ≠ n<<k（amd64 LEAQ 是两个独立寄存器的地址运算） | 统一先 `LSL` 再 `ADD`，或确认源目的寄存器互异 |
 | 静默 no-op（候选不 crash、不脏写、state 原样返回） | 条件分支紧邻前一条为非置位 sub/add，分支消费调用方残留 flags | WORD 流校验每个条件分支前一条为置位类（subs/adds/ands/cmp），见 go116 §2.3 |
 | token 流/输出错位（下游无关位置爆炸） | 翻译漏隐式数据流重载或寄存器角色混用 | 写 debug 驱动直调内核、小输入逐值对拍真值；先单内核差分再接线（见 [算子流程](../../references/plan9-operator-workflow.md)） |
 
