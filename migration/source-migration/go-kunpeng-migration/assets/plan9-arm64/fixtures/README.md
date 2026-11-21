@@ -15,6 +15,10 @@ python3 -B scripts/plan9-cfg/run.py --extractor "$WORK_DIR/build/plan9-cfg/plan9
   --amd64 count-byte/countbyte_amd64.s --amd64 prefix-diff/prefix_amd64.s \
   --amd64 prefix-diff/prefix_avx2_amd64.s \
   --amd64 hash-update/hash_update_x2_amd64.s --amd64 hash-update/hash_update_bad_stride_amd64.s \
+  --amd64 hash-update/hash_crc32_amd64.s --amd64 hash-update/hash_mul_amd64.s \
+  --amd64 hash-update/hash_bad_datawrite_amd64.s \
+  --amd64 u32-indexed-lookup/lookup_amd64.s --amd64 u64-indexed-scatter/scatter_amd64.s \
+  --amd64 table-code-encode/code_write_amd64.s \
   --amd64 decode-bits/refill64_amd64.s
 python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
 ```
