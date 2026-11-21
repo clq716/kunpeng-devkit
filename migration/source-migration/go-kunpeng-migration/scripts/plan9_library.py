@@ -205,6 +205,10 @@ def report(root=ROOT):
                     parse_expression(text)
                 except ConstraintError as error:
                     raise ValueError(f"{ident}/{pattern['id']}: bad constraint {text!r}: {error}") from None
+            declared_vars = set((pattern.get("variables") or {}))
+            for tparam, var in (pattern.get("carried") or {}).items():
+                if var not in declared_vars:
+                    raise ValueError(f"{ident}/{pattern['id']}: carried var {var} is not a declared variable")
             for key, text in (pattern.get("derives") or {}).items():
                 try:
                     parse_expression(text)

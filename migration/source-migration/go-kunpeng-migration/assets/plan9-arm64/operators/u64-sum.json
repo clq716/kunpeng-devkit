@@ -154,7 +154,10 @@
           "contiguous-readable-span",
           "only-final-result-observable",
           "resume-live-state"
-        ]
+        ],
+        "carried": {
+          "sum": "accumulator"
+        }
       },
       {
         "id": "u64-sum-two-address-unrolled",
@@ -308,7 +311,10 @@
           "contiguous-readable-span",
           "only-final-result-observable",
           "resume-live-state"
-        ]
+        ],
+        "carried": {
+          "sum": "accumulator"
+        }
       }
     ]
   }

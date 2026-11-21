@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import tempfile
+from collections import defaultdict
 from pathlib import Path
 
 import plan9_atoms as atoms
@@ -75,6 +76,17 @@ def catalog():
             for s in suites
         ],
     }
+
+
+
+def pattern_carried(match):
+    """Pattern-declared carried map {template param: shape variable}.
+
+    Enforces the homestead contract at generation time: every declared
+    carried variable must be bound to a register that the kernel template
+    produces as an output, so the loop-carried value the source hands to the
+    host is never silently dropped."""
+    return match.get("carried") or {}
 
 
 def site_forms(forms):
@@ -544,6 +556,15 @@ def generate(args):
             body = "\n".join(body)
         else:
             raise ValueError(f"No renderer for {tid}")
+        # Homestead lint: a declared carried variable must land on a template
+        # output register - the loop-carried value the source hands to the host
+        # is produced by the kernel, never silently dropped.
+        carried = pattern_carried(m) if m else {}
+        for tparam, var in carried.items():
+            require(tparam in item.get("outputs", []),
+                    f"carried {var} -> {tparam} is not a template output: the kernel must produce the loop-carried value")
+            require(tparam in component.get("bindings", {}),
+                    f"carried {tparam} has no binding: the loop-carried value has no register homestead")
         require(set(item["features"]) <= features, f"Missing target features for {tid}: {item['features']}")
         versions.append(item["min_go"])
         if whole is None:
@@ -628,6 +649,99 @@ def generate(args):
         state="generated",
     )
     return write_bundle(args.output, {names[k]: v for k, v in parts.items()}, manifest)
+
+
+
+
+def profile_triage(args):
+    """四桶初筛：把迁移后的残余缺口按沉淀去向归类为机器可读 backlog。
+
+    桶2/桶3 纯机器判定（coverage 审计缺档 + verify_entries 无收益候选）；
+    桶1/桶4 产出证据与提示，待 agent 判断形状可否契约化。
+    """
+    matches = read(args.matches)
+    coverage_doc = catalog()
+    library_audit = coverage_doc["library"]["audit"] if "audit" in coverage_doc.get("library", {}) else coverage_doc["library"]
+    results = read(args.results) if getattr(args, "results", None) else {"entries": []}
+
+    # 桶2：已识别未生成 —— 算子库三档缺位 + no-*-implementation 义务
+    missing_tiers = []
+    for item in library_audit.get("operators", []):
+        isas = set(item.get("implementations", {}).get("isas", []))
+        missing = sorted({"scalar", "neon", "sve"} - isas)
+        if missing:
+            missing_tiers.append({"family": item["id"], "missing_isas": missing,
+                                  "region_templates": item["implementations"].get("region_templates", 0)})
+    impl_gaps = defaultdict(set)
+    for m in matches["matches"]:
+        for req in m.get("requirements", []):
+            if req.startswith("no-") and req.endswith("-implementation"):
+                impl_gaps[m.get("family", "?")].add(req)
+    for family, reqs in sorted(impl_gaps.items()):
+        missing_tiers.append({"family": family, "missing_isas": sorted(reqs),
+                              "source": "match-obligations"})
+
+    # 桶3：已生成无收益 —— verify_entries 判据（dominates 取反）
+    withdrawn = []
+    for entry in results.get("entries", []):
+        for ident, row in entry.get("variants", {}).items():
+            if row.get("role") == "baseline":
+                continue
+            measurements = row.get("measurements", {})
+            effects = {w: v.get("effect") for w, v in measurements.items()}
+            slower = [w for w, e in effects.items() if e == "slower"]
+            faster = [w for w, e in effects.items() if e == "faster"]
+            if slower or (measurements and not faster):
+                withdrawn.append({"entry": entry.get("entry"), "package_dir": entry.get("package_dir"),
+                                  "candidate": ident, "slower_workloads": slower,
+                                  "faster_workloads": faster, "reason": row.get("reason")})
+
+    # 桶1：新算子形状 —— no-operator-proof 的函数分组 + 原子提示
+    shape_backlog = defaultdict(lambda: {"atom_hints": set(), "pending_gaps": 0})
+    for g in matches.get("gaps", []):
+        if g.get("status") == "pending" and str(g.get("reason", "")).startswith("no operator proof"):
+            key = g["function_id"]
+            shape_backlog[key]["pending_gaps"] += 1
+    atoms_by_fn = defaultdict(set)
+    for row in matches.get("atoms", []):
+        ident = row.get("instruction_id") or ""
+        fn = ident.rsplit("/b", 1)[0]
+        for form in row.get("forms", []):
+            for cid in form.get("corpus_ids", []):
+                atoms_by_fn[fn].add(cid)
+    for key in list(shape_backlog):
+        shape_backlog[key]["atom_hints"] = sorted(atoms_by_fn.get(key, set()))[:8]
+
+    # 桶4：疑似状态机 —— result-flow unresolved / 带未建模效果的函数
+    state_machine = []
+    seen = set()
+    for g in matches.get("gaps", []):
+        reason = str(g.get("reason", ""))
+        if g.get("status") == "pending" and ("unresolved" in reason or "result flow" in reason):
+            key = (g["function_id"], reason[:40])
+            if key not in seen:
+                seen.add(key)
+                state_machine.append({"function_id": g["function_id"], "reason": reason,
+                                      "family": g.get("family")})
+
+    return {
+        "schema_version": 1,
+        "buckets": {
+            "shape_backlog": [
+                {"function_id": k, "pending_gaps": v["pending_gaps"], "atom_hints": v["atom_hints"],
+                 "action": "待 agent 判断形状可否契约化，可则按 §5 入库"}
+                for k, v in sorted(shape_backlog.items())
+            ],
+            "missing_tiers": missing_tiers,
+            "withdrawn_candidates": withdrawn,
+            "state_machine_candidates": state_machine,
+        },
+        "counts": {
+            "shape_backlog": len(shape_backlog), "missing_tiers": len(missing_tiers),
+            "withdrawn": len(withdrawn), "state_machine": len(state_machine),
+        },
+        "note": "桶1/桶4 需 agent 判断；桶2/桶3 为机器初筛，可直接入库/撤回",
+    }
 
 
 def library_diff(args):
@@ -721,6 +835,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("coverage")
+    triage = sub.add_parser("profile-triage")
+    triage.add_argument("--matches", required=True, help="library-diff/match 输出的 matches.json")
+    triage.add_argument("--results", help="plan9_verify_entries.py 的 results.json（桶3）")
     diff = sub.add_parser("library-diff")
     diff.add_argument("--cpg", type=Path, required=True)
     diff.add_argument("--proofs", type=Path)
@@ -753,6 +870,8 @@ def main():
             result = catalog()
         elif args.command == "library-diff":
             result = library_diff(args)
+        elif args.command == "profile-triage":
+            result = profile_triage(args)
         elif args.command in ("match", "test-subject"):
             result = match(args.cpg, args.proofs, engine_mode=args.engine)
             if args.command == "test-subject":

@@ -348,7 +348,7 @@ class Shape:
 class Pattern:
     __slots__ = (
         "id", "kind", "scope", "shape", "predicates", "facts", "requirements", "comment",
-        "variables", "constraints", "derives", "repeat_names",
+        "variables", "constraints", "derives", "repeat_names", "carried",
     )
 
     def __init__(self, family, raw, op_classes=None):
@@ -371,6 +371,7 @@ class Pattern:
                 raise ValueError(f"{self.id}: variable {name} needs const or a known domain")
         self.constraints = [parse_expression(text) for text in raw.get("constraints", [])]
         self.derives = {key: parse_expression(text) for key, text in (raw.get("derives") or {}).items()}
+        self.carried = raw.get("carried") or {}
         self.repeat_names = set()
         if self.shape.body_repeat:
             self.repeat_names = {spec.node for spec in self.shape.body_repeat.nodes} | {self.shape.body_repeat.times}
@@ -863,6 +864,8 @@ class Engine:
             }
         if pattern.derives:
             proposal["derives"] = derives
+        if pattern.carried:
+            proposal["carried"] = dict(pattern.carried)
         if pattern.kind == "proof":
             proposal["requirements"] = list(pattern.requirements or [])
         else:

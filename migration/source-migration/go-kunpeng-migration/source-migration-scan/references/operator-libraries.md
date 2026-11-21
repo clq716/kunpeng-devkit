@@ -195,6 +195,16 @@ python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
 每桶按"实证频次 x 收益"排优先级；`fixtures/` 同步补正负例；
 入库即受双引擎差分与三库审计门禁约束。
 
+桶 2/桶 3 已机器初筛：`plan9_pipeline.py profile-triage --matches <match 输出> [--results <results.json>]`
+输出四桶 backlog JSON（桶 2 缺档列表来自三库审计、桶 3 撤回候选来自 verify_entries 的
+dominates 判据、桶 1/4 附原子提示待 agent 判断）。配套**活值归宿 lint**：pattern 的
+`carried: {模板输出参数: 形状变量}` 声明在 generate 时强制"内核产出 = 源侧活值归宿"
+一一对应，违反即拒绝出候选。
+
+**L1/L2/L3 分诊纪律**：扩展失败先归层——L1 数据扩展（缺 family JSON，最常见）、
+L2 引擎能力扩展（pattern 语言缺构造，如 phases/宽度绑定/角色不变量）、L3 范式边界
+（状态机内核，走定式）。同一项目连续多个缺口落在 L2 时，优先补引擎构造而非堆积定式。
+
 
 **边界**：结果流族（byte-count-equal、bounded-first-difference）与打包、混合编码族
 的完整证明依赖路径敏感分析或结果流核对，现阶段以 recall pattern + obligations 补证
