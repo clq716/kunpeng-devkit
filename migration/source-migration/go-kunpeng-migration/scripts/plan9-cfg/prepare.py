@@ -18,7 +18,10 @@ import time
 
 
 GO_VERSION = "go1.27.3"
-BUILD_TIMEOUT = 300
+# Generous enough for the first-time toolchain module download (~250MB via a
+# mirror proxy); the cache persists in $WORK_DIR/build/plan9-cfg/cache/modules,
+# so subsequent runs on the same WORK_DIR skip the download.
+BUILD_TIMEOUT = 900
 MODULE_FILES = ("go.mod", "go.sum", "main.go", "syntax.go", "hosts.go")
 
 
@@ -210,7 +213,7 @@ def main():
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--build-go", help="Go launcher path (default: go on PATH); pass the bin/go of a pre-downloaded go1.27.3 toolchain tarball for offline builds")
-    parser.add_argument("--goproxy", default="https://goproxy.io,https://goproxy.cn", help="Helper-module GOPROXY (default: CN-reachable mirrors; pass off for strict offline with --build-go)")
+    parser.add_argument("--goproxy", default="https://goproxy.cn,https://goproxy.io", help="Helper-module GOPROXY (default: CN-reachable mirrors, goproxy.cn first — the io mirror has shown TLS timeouts on large files; pass off for strict offline with --build-go)")
     parser.add_argument("--gosumdb", default="", help="Helper-module GOSUMDB (default: checksum database enabled, served through GOPROXY — required for toolchain downloads; pass off only with --build-go on a fully offline host)")
     args = parser.parse_args()
     try:

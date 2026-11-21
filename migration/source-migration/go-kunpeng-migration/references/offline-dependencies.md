@@ -23,7 +23,7 @@ python3 -B "$SKILL_DIR/scripts/plan9-cfg/prepare.py" \
 find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 期望 0
 ```
 
-有网机器默认 `--goproxy` 已指向国内可达镜像（goproxy.io / goproxy.cn）；`GOVCS=*:off` 使 `direct` 回退无效，代理是唯一在线通道。
+有网机器默认 `--goproxy` 已指向国内可达镜像（**goproxy.cn 优先**，goproxy.io 兜底——io 镜像在大文件下载上实测出现过 TLS 超时）；`GOVCS=*:off` 使 `direct` 回退无效，代理是唯一在线通道。在线路径首次会下载 ~250MB 工具链模块（数分钟，超时已放宽到 900s），缓存随 `$WORK_DIR` 持久化，续跑不重复下载；**有 tarball 时优先 `--build-go`**，不必走该下载。
 
 **`GOSUMDB` 注意（2026-11-21 实测教训）**：**工具链模块下载强制要求 checksum database 校验，`GOSUMDB=off` 会被 Go 直接拒绝**（错误：`verifying module: checksum database disabled by GOSUMDB=off`）——gasm-sdk 已 vendor 化不受影响，但工具链自动下载路径会被此设置卡死。因此默认 `GOSUMDB` 保持启用（校验记录经 GOPROXY 的 sumdb 透传获取，goproxy.cn / goproxy.io 均支持）；仅在使用 `--build-go` 提供完整工具链、完全无下载的离线主机上才传 `--gosumdb=off`。prepare.py 会对「launcher 版本低于 1.27.3 且 GOSUMDB=off」组合快速失败并给出可操作提示。
 
