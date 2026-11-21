@@ -5,6 +5,8 @@ catpaw/
 .trae/
 .agents/
 CLAUDE.md
+/**/__pycache__/
+*.pyc
 
 # macOS
 .DS_Store
