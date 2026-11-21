@@ -98,7 +98,7 @@ def catalog(*, include_tests=True):
         )
     return {
         "schema_version": 1,
-        "families": {k: {**v, "source_patterns": PATTERNS[k]} for k, v in families.items()},
+        "families": {k: {**v, "source_patterns": PATTERNS.get(k, ())} for k, v in families.items()},
         "structures": structures,
         "atomic_blocks": atomic,
         "test_suites": sorted(suites),

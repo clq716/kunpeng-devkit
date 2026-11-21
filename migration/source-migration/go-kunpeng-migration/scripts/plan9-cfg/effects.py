@@ -175,7 +175,7 @@ def effects(ins, arch, flow):
             roles, width, lane = effect
             if lane["operation"] in {"ktest", "kortest", "test"}:
                 write.update(XFLAGS)
-        elif op in {"SHLXQ", "SHRXQ"} and count == 3:
+        elif op in {"SHLXQ", "SHRXQ", "SARXQ", "BZHIQ"} and count == 3:
             if (
                 operands[0].get("register_class") == "general-purpose"
                 and operands[1].get("kind") in {"register", "memory"}

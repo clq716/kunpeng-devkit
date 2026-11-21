@@ -180,6 +180,29 @@ python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
    每族的 pattern 数、三档实现有无、契约一致性、无悬空引用）。
 5. 扩充谓词或 shape 能力时改 `plan9_recognition.py`，并同步本文第 2 节的字典。
 
+## 6 缺失沉淀流程（项目迁移的持续飞轮）
+
+每次真实项目迁移结束（阶段 6），把 `library-diff` 的 removed/changed 与阶段 5
+端到端 profile 的残余瓶颈，按归纳决策树分四桶写入 backlog：
+
+| 桶 | 判定 | 沉淀动作 |
+|---|---|---|
+| 算子 family | 源形状可用契约描述 | `operators/<family>.json`（§5 五步） |
+| 优化模板 | 仅实现侧手法，源形状多样 | `optimizations/regions|kernels` 模板 + recall pattern |
+| 定式指引 | 多状态机内核，无法形状化 | simd-sve 附录定式 / isa-tier-dispatch |
+| 流程闭环 | 阶段性缺口而非资产缺口 | workflow 文档阶段闭环 |
+
+每桶按"实证频次 x 收益"排优先级；`fixtures/` 同步补正负例；
+入库即受双引擎差分与三库审计门禁约束。
+
+
 **边界**：结果流族（byte-count-equal、bounded-first-difference）与打包、混合编码族
 的完整证明依赖路径敏感分析或结果流核对，现阶段以 recall pattern + obligations 补证
-接入；`GRAPH_ONLY` 底线（引用不能代替结果流证明）不变。
+接入；`GRAPH_ONLY` 底线（引用不能代替结果流证明）不变。**多状态机内核**（LZ77 parse、
+Huffman 表构建等数据依赖复杂、无法用形状+契约描述的内核）明确不做算子化，走
+simd-sve 附录的定式指引与 agent 设计。
+
+**算法级替换算子**（如 hash-index-update 的 MUL+LSR → CRC32C）引入新义务类型
+`rehash_equivalence`：输出允许随多项式不同，但哈希仅用于候选筛选、表内自洽、
+命中后全值比较的宿主契约不变——该义务作为 contract 事实键（`fact.rehash_equivalence`）
+经 proofs.json 补证，验证管线零特判。

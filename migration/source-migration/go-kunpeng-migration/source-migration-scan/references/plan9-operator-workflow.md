@@ -136,3 +136,15 @@ python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-r
 ```
 
 在阶段 4 接入候选后，用 plan 输出逐入口功能清单及 benchmark 清单。run 或 report 为每份本轮 CPG 传入对应的 `--matches`，据此核对实际接入 ISA 和待补证事项。能产生 SVE 候选却未接入时，回阶段 4 补齐。已接入的 SVE 候选必须纳入同入口比较，优先与可信 ARM64 基线及其他已接入的 NEON、标量候选使用相同 workload 比较。可运行测试均应执行。缺实际 SVE 目标机时继续完成构建和可执行的功能验证，实机性能保留为待验证，QEMU 可用于功能差分。先跑具名功能和分派测试，再对功能通过的基线和候选轮换顺序采样。分派探针所需的标签放在 dispatch_tags 中，只用于具名分派测试；计时使用正常构建。SVE 候选还会在正常标签下链接真实包的测试程序，按符号和偏移核对机器字并保存 ELF 摘要。默认十轮，每个 workload 以配对符号检验和耗时中位数比判断方向。至少一个 workload 显著改善且没有显著退化时进入优选；多个合格实现继续逐对比较，无显著差异保留既有选择。保留不同规模之间的结果，便于决定是否另建带长度分派的候选。阶段 6 按[迁移总结流程](../../migration-summary/SKILL.md)引用独立算子优化报告，汇总选型和日志证据，并从 matches 记录未能生成或接入的缺口。
+
+
+### 端到端 profile 复查（回炉判据）
+
+全部入口实测完成后，对最终构建做一轮端到端 profile（真实负载或代表性 benchmark），把残余瓶颈按四类桶归类并写入 `fix_history.txt`：
+
+1. **新算子形状**——瓶颈代码存在可声明契约的循环/查表/位流形状：记入算子库 backlog（family 名 + 实证来源 + 频次），按 `operator-libraries.md` §5 入库后回阶段 4 二轮。
+2. **已识别未生成**——提案存在但缺实现档位（no-region-implementation / no-function-implementation）：补 SVE/NEON 模板后重生成。
+3. **已生成无收益**——候选实测无显著改善：在候选清单记录撤回依据与 workload，不回炉。
+4. **状态机内核**——多状态/数据依赖复杂无法形状化（如 LZ77 parse、Huffman 构建）：不做算子化，转入定式指引与 agent 设计（见 simd-sve 附录）。
+
+桶 1 或桶 2 非空时触发回阶段 4 二轮；全空则归档。禁止在未做端到端 profile 前宣布迁移完成。

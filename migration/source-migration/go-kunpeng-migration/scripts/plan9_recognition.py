@@ -28,6 +28,7 @@ from plan9_operators_patterns import expression, memory_accesses
 from plan9_operators_recognize import REG, argv
 
 COMPARISON_OPS = {"CMPB", "CMPL", "CMPQ", "TESTB", "TESTL", "TESTQ"}
+X86_FLAGS = frozenset(("CF", "OF", "SF", "ZF", "PF", "AF", "DF"))
 
 
 def unit(reg):
@@ -87,31 +88,6 @@ def _no_forbidden_effects(ctx):
     from plan9_operators import contradiction
 
     return contradiction(ctx["code"], {"required": dict(ctx["contract"])}, ctx["arch"]) is None
-
-
-@predicate("distinct_regs")
-def _distinct_regs(ctx, names):
-    values = []
-    for name in names.split(","):
-        value = unit(ctx["bound"].get(name, ""))
-        if not re.fullmatch(REG, value):
-            return False
-        values.append(value)
-    return len(set(values)) == len(values)
-
-
-@predicate("distinct_from")
-def _distinct_from(ctx, names):
-    """The first named value differs from every other named value."""
-    parts = names.split(",")
-    first = unit(ctx["bound"].get(parts[0], ""))
-    return all(first != unit(ctx["bound"].get(name, "")) for name in parts[1:])
-
-
-@predicate("distinct_pair")
-def _distinct_pair(ctx, names):
-    a, b = (unit(ctx["bound"].get(name, "")) for name in names.split(","))
-    return a != b
 
 
 @predicate("isolated_control_regs")
@@ -251,6 +227,23 @@ def evaluate(tree, env):
         if tree[1] not in env:
             raise ConstraintError(f"unbound variable {tree[1]}")
         return env[tree[1]]
+    if head == "distinct":
+        values = []
+        for name in tree[1]:
+            if name not in env:
+                raise ConstraintError(f"unbound variable {name}")
+            values.append(env[name])
+        return len(set(values)) == len(values)
+    if head == "distinct_from":
+        if tree[1] not in env:
+            raise ConstraintError(f"unbound variable {tree[1]}")
+        first = env[tree[1]]
+        rest = []
+        for name in tree[2]:
+            if name not in env:
+                raise ConstraintError(f"unbound variable {name}")
+            rest.append(env[name])
+        return all(first != v for v in rest)
     if head in ("+", "-", "*", "/"):
         left, right = evaluate(tree[1], env), evaluate(tree[2], env)
         if not all(isinstance(v, int) for v in (left, right)):
@@ -268,12 +261,6 @@ def evaluate(tree, env):
         return evaluate(tree[1], env) == evaluate(tree[2], env)
     if head == "!=":
         return evaluate(tree[1], env) != evaluate(tree[2], env)
-    if head == "distinct":
-        values = [env[name] for name in tree[1]]
-        return len(set(values)) == len(values)
-    if head == "distinct_from":
-        first = env[tree[1]]
-        return all(first != env[name] for name in tree[2])
     raise ConstraintError(f"unknown expression node {head}")
 
 
@@ -315,13 +302,29 @@ class NodeSpec:
 
 
 class RepeatSpec:
-    __slots__ = ("times", "low", "high", "nodes")
+    __slots__ = ("times", "low", "high", "nodes", "phases", "positions", "low_p", "high_p")
 
     def __init__(self, raw):
-        self.times = raw["times"]
+        self.times = raw.get("times")
         low, high = raw.get("range", [1, 8])
         self.low, self.high = int(low), int(high)
-        self.nodes = [NodeSpec(item) for item in raw["nodes"]]
+        self.nodes = [NodeSpec(item) for item in raw.get("nodes", [])]
+        self.phases = None
+        if "phases" in raw:
+            # Phased pipelined unroll: per loop body the phases are emitted in
+            # sequence (e.g. all key loads, then hash/mask, then store/advance),
+            # each phase repeated `positions` times.
+            self.phases = [
+                [NodeSpec(item) for item in (phase["nodes"] if isinstance(phase, dict) else phase)]
+                for phase in raw["phases"]
+            ]
+            self.positions = raw.get("positions")
+            low_p, high_p = raw.get("range_p", [1, 16])
+            self.low_p, self.high_p = int(low_p), int(high_p)
+            if self.nodes:
+                raise ValueError("body_repeat cannot declare both nodes and phases")
+            if not self.phases:
+                raise ValueError("phased body_repeat needs a non-empty phases list")
 
 
 class Shape:
@@ -373,8 +376,10 @@ class Pattern:
             self.repeat_names = {spec.node for spec in self.shape.body_repeat.nodes} | {self.shape.body_repeat.times}
         # Resolve op_class references against the operator entry now, failing fast.
         repeat = self.shape.body_repeat.nodes if self.shape.body_repeat else []
+        if self.shape.body_repeat and self.shape.body_repeat.phases:
+            repeat = [spec for phase in self.shape.body_repeat.phases for spec in phase]
         for spec in self.shape.tail + self.shape.body + repeat + self.shape.nodes:
-            spec.opcode(op_classes)
+            spec.op = spec.opcode(op_classes)
 
 
 class CompiledOperator:
@@ -387,11 +392,11 @@ class CompiledOperator:
         self.patterns = [Pattern(self.family, raw, self.op_classes) for raw in entry["recognition"]["patterns"]]
 
 
-def _match_memory(spec, disp, ins, bound, k=None):
+def _match_memory(spec, ins, bound):
     """Return the address AST satisfying the memory clause, plus new bindings.
 
-    `disp` is a parsed expression (or int) the effective offset must equal;
-    it evaluates against the current bindings plus the repetition counter k.
+    `disp` verification is deferred (see _match_node): offset expressions may
+    reference variables that later nodes in the same repetition unit bind.
     """
     new = {}
     for effect, address in memory_accesses(ins):
@@ -415,17 +420,6 @@ def _match_memory(spec, disp, ins, bound, k=None):
             continue
         if spec.get("scale") is not None and address.get("scale") != spec["scale"]:
             continue
-        if disp is not None:
-            try:
-                expected = evaluate(disp, {**bound, "k": k})
-            except ConstraintError:
-                continue
-            # The extractor omits a zero offset (omitempty), so absence means 0.
-            actual = address.get("offset")
-            if not isinstance(actual, int):
-                actual = 0
-            if not isinstance(expected, int) or actual != expected:
-                continue
         ok = True
         for key in ("base", "index"):
             want = spec.get(key)
@@ -446,17 +440,23 @@ def _match_memory(spec, disp, ins, bound, k=None):
     return None, None
 
 
-def _match_node(spec, ins, bound, k=None):
-    """Match one instruction against a node spec; return new bindings or None."""
+def _match_node(spec, ins, bound, k=None, deferred=None):
+    """Match one instruction against a node spec; return new bindings or None.
+
+    Offset expressions (spec.disp) are registered as deferred checks: their
+    variables may be bound by later nodes of the same repetition unit.
+    """
     if not isinstance(ins.get("op"), str) or not spec.op.fullmatch(ins["op"]):
         return None
     new = {}
     address = None
     if spec.memory is not None:
-        address, memory_new = _match_memory(spec.memory, spec.disp, ins, bound, k)
+        address, memory_new = _match_memory(spec.memory, ins, bound)
         if address is None:
             return None
         new.update(memory_new)
+        if spec.disp is not None and deferred is not None:
+            deferred.append((spec.disp, address, dict(bound), k))
     values = argv(ins)
     if spec.imm is not None:
         bind = spec.imm.get("bind")
@@ -499,15 +499,15 @@ def _match_node(spec, ins, bound, k=None):
     return new, address
 
 
-def _verify_edge(edge, by_node, flow):
-    producer, consumer, explicit = edge
-    src, dst = by_node.get(producer), by_node.get(consumer)
+def _verify_pair(src, dst, explicit, flow):
     if src is None or dst is None or src["id"] == dst["id"]:
         return False
     if explicit:
         candidates = [explicit]
     else:
-        overlap = set(src.get("writes", [])) & set(dst.get("reads", []))
+        # Inferred data edges exclude the x86 flags: they are architectural
+        # noise on every arithmetic op, not the value the edge carries.
+        overlap = set(src.get("writes", [])) & set(dst.get("reads", [])) - X86_FLAGS
         candidates = sorted(overlap)
     if len(candidates) != 1:
         return False
@@ -519,6 +519,11 @@ def _verify_edge(edge, by_node, flow):
     )
 
 
+def _verify_edge(edge, by_node, flow):
+    producer, consumer, explicit = edge
+    return _verify_pair(by_node.get(producer), by_node.get(consumer), explicit, flow)
+
+
 def _match_loop_tail(shape, code, bound, flow):
     """Match an exact body (or a repeated body unit) followed by an exact latch tail."""
     tail = shape.tail
@@ -526,8 +531,9 @@ def _match_loop_tail(shape, code, bound, flow):
         return None
     bound = dict(bound)
     by_node, by_address = {}, {}
+    deferred = []
     for spec, ins in zip(tail, code[len(code) - len(tail):]):
-        result = _match_node(spec, ins, bound, None)
+        result = _match_node(spec, ins, bound, None, deferred)
         if result is None:
             return None
         new, address = result
@@ -537,7 +543,49 @@ def _match_loop_tail(shape, code, bound, flow):
             by_address[spec.node] = address
     remaining = code[: len(code) - len(tail)]
     repetitions = []
-    if shape.body_repeat is not None:
+    if shape.body_repeat is not None and shape.body_repeat.phases is not None:
+        # Phased pipelined unroll: one loop body covers `positions` elements
+        # emitted as sequential phases (loads, then operate, then store).
+        repeat = shape.body_repeat
+        units_per_pos = sum(len(phase) for phase in repeat.phases)
+        positions = len(remaining) // units_per_pos
+        if positions * units_per_pos != len(remaining) or not repeat.low_p <= positions <= repeat.high_p:
+            return None
+        if repeat.positions in bound and bound[repeat.positions] != positions:
+            return None
+        bound[repeat.positions] = positions
+        node_stream = {}
+        cursor = 0
+        global_pos = 0
+        for phase in repeat.phases:
+            for i in range(positions):
+                rep_env = dict(bound)
+                rep_env["i"] = i
+                rep_env["p"] = global_pos
+                rep_nodes = {}
+                for spec, ins in zip(phase, remaining[cursor:cursor + len(phase)]):
+                    result = _match_node(spec, ins, rep_env, global_pos, deferred)
+                    if result is None:
+                        return None
+                    new, address = result
+                    rep_env.update(new)
+                    bound.update(new)
+                    rep_nodes[spec.node] = ins
+                    by_node[spec.node] = ins
+                    node_stream.setdefault(spec.node, []).append(ins)
+                    if address is not None:
+                        by_address[spec.node] = address
+                    cursor += 1
+                repetitions.append((rep_env, rep_nodes))
+                global_pos += 1
+        for head, consumer, explicit in shape.edges:
+            heads, consumers = node_stream.get(head, []), node_stream.get(consumer, [])
+            if len(heads) != len(consumers) or not heads:
+                return None
+            for src_ins, dst_ins in zip(heads, consumers):
+                if not _verify_pair(src_ins, dst_ins, explicit, flow):
+                    return None
+    elif shape.body_repeat is not None:
         repeat = shape.body_repeat
         unit_len = len(repeat.nodes)
         if unit_len == 0:
@@ -552,7 +600,7 @@ def _match_loop_tail(shape, code, bound, flow):
             rep_env = dict(bound)
             rep_nodes = {}
             for spec, ins in zip(repeat.nodes, remaining[k * unit_len:(k + 1) * unit_len]):
-                result = _match_node(spec, ins, rep_env, k)
+                result = _match_node(spec, ins, rep_env, k, deferred)
                 if result is None:
                     return None
                 new, address = result
@@ -567,7 +615,7 @@ def _match_loop_tail(shape, code, bound, flow):
         if len(remaining) != len(shape.body):
             return None
         for spec, ins in zip(shape.body, remaining):
-            result = _match_node(spec, ins, bound, None)
+            result = _match_node(spec, ins, bound, None, deferred)
             if result is None:
                 return None
             new, address = result
@@ -575,6 +623,18 @@ def _match_loop_tail(shape, code, bound, flow):
             by_node[spec.node] = ins
             if address is not None:
                 by_address[spec.node] = address
+    # Deferred offset checks: every disp expression is evaluated against the
+    # completed binding (stride/times are bound by the latch by now).
+    for expr, address, env, k in deferred:
+        try:
+            expected = evaluate(expr, {**env, **bound, "k": k})
+        except ConstraintError:
+            return None
+        actual = address.get("offset")
+        if not isinstance(actual, int):
+            actual = 0
+        if not isinstance(expected, int) or actual != expected:
+            return None
     repeat_names = {spec.node for spec in shape.body_repeat.nodes} if shape.body_repeat else set()
     for edge in shape.edges:
         head, consumer = edge[0], edge[1]
@@ -596,7 +656,7 @@ def _match_chain(shape, code, flow, bound=None):
     start_env = dict(bound or {})
     for start, ins in enumerate(code):
         bound, by_node, by_address = dict(start_env), {}, {}
-        result = _match_node(first, ins, bound, None)
+        result = _match_node(first, ins, bound, None, [])
         if result is None:
             continue
         new, address = result
@@ -611,7 +671,7 @@ def _match_chain(shape, code, flow, bound=None):
             found = None
             for j in range(cursor + 1, len(code)):
                 trial_bound, trial_by, trial_addr = dict(bound), dict(by_node), dict(by_address)
-                result = _match_node(spec, code[j], trial_bound, None)
+                result = _match_node(spec, code[j], trial_bound, None, [])
                 if result is None:
                     continue
                 new, address = result
@@ -639,8 +699,6 @@ def _match_chain(shape, code, flow, bound=None):
             cursor, bound, by_node, by_address, pending = found
         if matched and not pending:
             return bound, by_node, by_address, []
-        if matched and pending:
-            matched = False
     return None
 
 

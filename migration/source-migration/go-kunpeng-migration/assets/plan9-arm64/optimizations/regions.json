@@ -8021,6 +8021,468 @@
           "result": "consumed-written-residual"
         }
       }
+    },
+    {
+      "id": "hash-update-scalar",
+      "kind": "region",
+      "semantic": "rolling crc32c hash table index update scalar",
+      "keywords": [
+        "hash",
+        "crc32c",
+        "table",
+        "index",
+        "update",
+        "scalar"
+      ],
+      "corpus_ids": [
+        "V45"
+      ],
+      "min_go": "1.16",
+      "features": [
+        "crc32"
+      ],
+      "parameters": {
+        "data": {
+          "type": "gpr"
+        },
+        "pos": {
+          "type": "gpr"
+        },
+        "table": {
+          "type": "gpr"
+        },
+        "limit": {
+          "type": "gpr"
+        },
+        "hash": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "mask": {
+          "type": "uint",
+          "min": 1,
+          "max": 65535
+        },
+        "stride": {
+          "type": "uint",
+          "min": 1,
+          "max": 8
+        },
+        "label": {
+          "type": "label"
+        }
+      },
+      "inputs": [
+        "data",
+        "pos",
+        "table",
+        "limit"
+      ],
+      "outputs": [],
+      "clobbers": [
+        "hash",
+        "scratch"
+      ],
+      "flags": "clobber",
+      "conditions": {
+        "rehash_contract": "The hash only selects a bucket; positions stored under either polynomial keep the table self-consistent within one build, and the host performs a full compare on every candidate hit.",
+        "table_memory": "The table is a writable uint16 bucket array of (mask+1) entries at base table; stores at (table)(hash<<1) stay inside it.",
+        "progress": "pos advances by stride per unit over data[pos:limit]; limit and pos keep their source values on every exit.",
+        "isa_available": "Application dispatch establishes availability of the crc32 extension."
+      },
+      "distinct": [
+        [
+          "hash",
+          "data",
+          "pos",
+          "table"
+        ],
+        [
+          "hash",
+          "scratch"
+        ]
+      ],
+      "memory_effects": [
+        "Writes one uint16 bucket entry per unit inside the masked table; reads one 32-bit key per unit."
+      ],
+      "consumes": {
+        "mask": "derives.mask",
+        "stride": "derives.stride"
+      },
+      "file": "hash-update-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Shape distilled from fastgo lz77 update_4_hash (12 identical amd64 loops); arm64 expansion uses the CRC32CW Castagnoli form under the rehash-equivalence contract."
+        ]
+      },
+      "region_match": {
+        "family": "hash-index-update",
+        "isa": "scalar",
+        "required": {
+          "operation": "hash-table-index",
+          "element_bits": 32,
+          "access": "contiguous",
+          "bounds": "bounded",
+          "effects": "table-writes",
+          "dependency": "order-insensitive",
+          "result": "store-position-per-hash",
+          "rehash_equivalence": "hash-is-filter-only"
+        }
+      }
+    },
+    {
+      "id": "bitbuf-refill64-scalar",
+      "kind": "region",
+      "semantic": "bitstream-refill scalar",
+      "keywords": [
+        "bitbuf-refill64",
+        "scalar",
+        "decode"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "bitbuf": {
+          "type": "gpr"
+        },
+        "bitcnt": {
+          "type": "gpr"
+        },
+        "nbits": {
+          "type": "gpr"
+        },
+        "field": {
+          "type": "gpr"
+        },
+        "mask": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "extra": {
+          "type": "gpr"
+        },
+        "extra_bits": {
+          "type": "gpr"
+        },
+        "distbase": {
+          "type": "gpr"
+        },
+        "entry": {
+          "type": "gpr"
+        },
+        "dist": {
+          "type": "gpr"
+        },
+        "out": {
+          "type": "gpr"
+        },
+        "src": {
+          "type": "gpr"
+        },
+        "inptr": {
+          "type": "gpr"
+        },
+        "vec": {
+          "type": "vector"
+        }
+      },
+      "inputs": [],
+      "outputs": [],
+      "clobbers": [],
+      "flags": "clobber",
+      "conditions": {
+        "decode_contract": "The slot instantiates the decode helper described by the family contract; guards, cursor bookkeeping and the state machine stay with the host."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "bitbuf-refill64-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Distilled from fastgo decode_arm64.s (v7); amd64 counterpart decode_amd64.s documented in the family comment."
+        ]
+      },
+      "region_match": {
+        "family": "bitbuf-refill64",
+        "isa": "scalar",
+        "required": {
+          "operation": "bitstream-refill",
+          "element_bits": 64,
+          "bit_order": "lsb-first",
+          "access": "contiguous",
+          "effects": "read-only",
+          "result": "refilled-buffer-and-cursor"
+        }
+      }
+    },
+    {
+      "id": "bitfield-extract-consume-scalar",
+      "kind": "region",
+      "semantic": "bitfield-extract-consume scalar",
+      "keywords": [
+        "bitfield-extract-consume",
+        "scalar",
+        "decode"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "bitbuf": {
+          "type": "gpr"
+        },
+        "bitcnt": {
+          "type": "gpr"
+        },
+        "nbits": {
+          "type": "gpr"
+        },
+        "field": {
+          "type": "gpr"
+        },
+        "mask": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "extra": {
+          "type": "gpr"
+        },
+        "extra_bits": {
+          "type": "gpr"
+        },
+        "distbase": {
+          "type": "gpr"
+        },
+        "entry": {
+          "type": "gpr"
+        },
+        "dist": {
+          "type": "gpr"
+        },
+        "out": {
+          "type": "gpr"
+        },
+        "src": {
+          "type": "gpr"
+        },
+        "inptr": {
+          "type": "gpr"
+        },
+        "vec": {
+          "type": "vector"
+        }
+      },
+      "inputs": [],
+      "outputs": [],
+      "clobbers": [],
+      "flags": "clobber",
+      "conditions": {
+        "decode_contract": "The slot instantiates the decode helper described by the family contract; guards, cursor bookkeeping and the state machine stay with the host."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "bitfield-extract-consume-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Distilled from fastgo decode_arm64.s (v7); amd64 counterpart decode_amd64.s documented in the family comment."
+        ]
+      },
+      "region_match": {
+        "family": "bitfield-extract-consume",
+        "isa": "scalar",
+        "required": {
+          "operation": "bitfield-extract-consume",
+          "element_bits": 64,
+          "bit_order": "lsb-first",
+          "access": "contiguous",
+          "effects": "read-only",
+          "result": "field-and-advanced-cursor"
+        }
+      }
+    },
+    {
+      "id": "dist-addr-decode-scalar",
+      "kind": "region",
+      "semantic": "distance-decode scalar",
+      "keywords": [
+        "dist-addr-decode",
+        "scalar",
+        "decode"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "bitbuf": {
+          "type": "gpr"
+        },
+        "bitcnt": {
+          "type": "gpr"
+        },
+        "nbits": {
+          "type": "gpr"
+        },
+        "field": {
+          "type": "gpr"
+        },
+        "mask": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "extra": {
+          "type": "gpr"
+        },
+        "extra_bits": {
+          "type": "gpr"
+        },
+        "distbase": {
+          "type": "gpr"
+        },
+        "entry": {
+          "type": "gpr"
+        },
+        "dist": {
+          "type": "gpr"
+        },
+        "out": {
+          "type": "gpr"
+        },
+        "src": {
+          "type": "gpr"
+        },
+        "inptr": {
+          "type": "gpr"
+        },
+        "vec": {
+          "type": "vector"
+        }
+      },
+      "inputs": [],
+      "outputs": [],
+      "clobbers": [],
+      "flags": "clobber",
+      "conditions": {
+        "decode_contract": "The slot instantiates the decode helper described by the family contract; guards, cursor bookkeeping and the state machine stay with the host."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "dist-addr-decode-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Distilled from fastgo decode_arm64.s (v7); amd64 counterpart decode_amd64.s documented in the family comment."
+        ]
+      },
+      "region_match": {
+        "family": "dist-addr-decode",
+        "isa": "scalar",
+        "required": {
+          "operation": "distance-decode",
+          "element_bits": 16,
+          "access": "contiguous",
+          "effects": "read-only",
+          "result": "distance-and-source-pointer"
+        }
+      }
+    },
+    {
+      "id": "match-copy-chunk16-scalar",
+      "kind": "region",
+      "semantic": "match-copy scalar",
+      "keywords": [
+        "match-copy-chunk16",
+        "scalar",
+        "decode"
+      ],
+      "corpus_ids": [],
+      "min_go": "1.16",
+      "features": [],
+      "parameters": {
+        "bitbuf": {
+          "type": "gpr"
+        },
+        "bitcnt": {
+          "type": "gpr"
+        },
+        "nbits": {
+          "type": "gpr"
+        },
+        "field": {
+          "type": "gpr"
+        },
+        "mask": {
+          "type": "gpr"
+        },
+        "scratch": {
+          "type": "gpr"
+        },
+        "extra": {
+          "type": "gpr"
+        },
+        "extra_bits": {
+          "type": "gpr"
+        },
+        "distbase": {
+          "type": "gpr"
+        },
+        "entry": {
+          "type": "gpr"
+        },
+        "dist": {
+          "type": "gpr"
+        },
+        "out": {
+          "type": "gpr"
+        },
+        "src": {
+          "type": "gpr"
+        },
+        "inptr": {
+          "type": "gpr"
+        },
+        "vec": {
+          "type": "vector"
+        }
+      },
+      "inputs": [],
+      "outputs": [],
+      "clobbers": [],
+      "flags": "clobber",
+      "conditions": {
+        "decode_contract": "The slot instantiates the decode helper described by the family contract; guards, cursor bookkeeping and the state machine stay with the host."
+      },
+      "distinct": [],
+      "memory_effects": [],
+      "file": "match-copy-chunk16-scalar.s.tmpl",
+      "validation": {
+        "status": "candidate",
+        "evidence": [
+          "Distilled from fastgo decode_arm64.s (v7); amd64 counterpart decode_amd64.s documented in the family comment."
+        ]
+      },
+      "region_match": {
+        "family": "match-copy-chunk16",
+        "isa": "scalar",
+        "required": {
+          "operation": "match-copy",
+          "element_bits": 8,
+          "access": "contiguous",
+          "effects": "output-writes",
+          "dependency": "distance-dependent",
+          "result": "copied-match-bytes"
+        }
+      }
     }
   ]
 }

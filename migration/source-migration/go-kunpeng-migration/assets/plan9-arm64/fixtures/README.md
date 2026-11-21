@@ -8,12 +8,14 @@
 
 ```bash
 python3 -B scripts/plan9-cfg/run.py --extractor "$WORK_DIR/build/plan9-cfg/plan9-cfg" \
-  --project-root assets/plan9-arm64/fixtures --work-dir "$WORK_DIR" \
+  --project-root assets/plan9-arm64/fixtures --work-dir "$WORK_DIR" --amd64-level 3 \
   --amd64 sum-u64/sum64_amd64.s --amd64 sum-u64/sum64_lock_amd64.s \
   --amd64 sum-u64/sum64_alias_amd64.s --amd64 sum-unrolled/sum64_x2_amd64.s \
   --amd64 sum-unrolled/sum64_x4_amd64.s --amd64 sum-unrolled/sum64_bad_step_amd64.s \
   --amd64 count-byte/countbyte_amd64.s --amd64 prefix-diff/prefix_amd64.s \
-  --amd64 prefix-diff/prefix_avx2_amd64.s
+  --amd64 prefix-diff/prefix_avx2_amd64.s \
+  --amd64 hash-update/hash_update_x2_amd64.s --amd64 hash-update/hash_update_bad_stride_amd64.s \
+  --amd64 decode-bits/refill64_amd64.s
 python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
 ```
 
@@ -35,3 +37,6 @@ python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
 | `count-byte/countbyte_amd64.s` | byte-count-equal | 召回级命中（引擎较 anchors 多接受 ADDB 计数环；路径敏感证明仍归 count_flow 形状） |
 | `prefix-diff/prefix_amd64.s` | bounded-first-difference | 召回级命中（函数级 XOR→BSF→SHR 链，与 anchors 同 id 同字段） |
 | `prefix-diff/prefix_avx2_amd64.s` | bounded-first-difference | 参数化宽度正例：YMM（256 位）掩码扫描，宽度从访问宽度绑定（W=32），一条 pattern 同时覆盖 SSE2/AVX2 拼写 |
+| `hash-update/hash_update_x2_amd64.s` | hash-index-update | 证明级命中（CRC32 哈希表回填 ×2 展开，mask/stride/positions 绑定）；rehash_equivalence 义务随提案输出 |
+| `hash-update/hash_update_bad_stride_amd64.s` | — | 负例：2-wide 展开体配步长 4，`stride == times` 约束与延迟偏移校验失败，两引擎均拒绝 |
+| `decode-bits/refill64_amd64.s` | bitbuf-refill64 / bitfield-extract-consume | 召回级命中：BMI2 位流读取链同时命中两个 decode 家族（需要 `--amd64-level 3` 出图） |
