@@ -1,6 +1,6 @@
 # 多档位项目迁移参考（amd64 CPU 分层结构 → arm64 档位重建）
 
-> 定位：源侧 CPU 档位（GOAMD64 / ArchLevel / 多内核变体）识别、源档选择、arm64 目标阶梯构建、候选池与选型的**单一事实来源**。指令映射归 [go-plan9-amd64-arm64-mapping.md](go-plan9-amd64-arm64-mapping.md)，P0 门禁归 [simd-sve/p0-experiments.md](simd-sve/p0-experiments.md)，真机打分归 simd-sve-migration.md Skill 3——本文档不重复（见 §6）。
+> 定位：源侧 CPU 档位（GOAMD64 / ArchLevel / 多内核变体）识别、源档选择、arm64 目标阶梯构建、候选池与选型的**单一事实来源**。指令映射归 [go-plan9-amd64-arm64-mapping.md](go-plan9-amd64-arm64-mapping.md)，P0 门禁归 [p0-experiments.md](p0-experiments.md)，真机打分归 plan9-operator-workflow.md「阶段 5 及 6」——本文档不重复（见 §6）。
 
 > 由 4.2.2 的"多档位项目分流（条件执行）"段在检测到多档位结构时调用。机械排序用 `$SKILL_DIR/scripts/plan9_tier_select.py`，输入 `cpg.json` + `matches.json`（可选 `rule-coverage.json`），输出为**提案**；agent 确认分组后才进入深读。
 
@@ -50,7 +50,7 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 
 合同层（与 amd64 源侧同构）：
 
-- 单调档位整数 + `>=` / `switch` 分发 + 直接调用定路径（禁热路径函数变量钩子，见 [simd-sve-migration.md](simd-sve/simd-sve-migration.md) 定式 1）。
+- 单调档位整数 + `>=` / `switch` 分发 + 直接调用定路径（禁热路径函数变量钩子，见 [arm64-performance-patterns.md](arm64-performance-patterns.md) 定式 1）。
 - **逐路径档位保留**：源侧某热路径停在低档（如 LZ77 停在 SSE 档），目标侧对应路径也按实测选层，不盲目追高档。
 - 每层都有回退；`noasmtest` 类负向 build tag 语义保留，用于验证纯 Go 回退。
 
@@ -60,11 +60,11 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 |---|---|---|
 | L0 | 纯 Go | 必保；功能参考、实测基线、运行回退 |
 | L1 | NEON（定长 128 位） | SIMD 路线内核默认生成（§4）；标准 tail 收尾 |
-| L2 | SVE（VLA：`whilelt` + `incw/incd`，VL 无关） | 技术可行必须生成候选；硬约束见 simd-sve-migration.md Skill 1 |
+| L2 | SVE（VLA：`whilelt` + `incw/incd`，VL 无关） | 技术可行必须生成候选；硬约束见 plan9-operator-workflow.md「SVE/NEON 候选生成约束」 |
 | L2+ | 按实测 VL 特化版本 | 可选；必须带 VL 守卫（档位数字表达不了 VL，特化是例外不是默认） |
 | L3 | SVE2 | 预留，当前鲲鹏不支持，不生成 |
 
-源档 → 目标档的映射示例（由内核类型矩阵细化，见 simd-sve-migration.md 第 0.5 步）：AVX2/AVX-512 向量工作区域 → SVE 候选的源参考；定宽 32B 宽乘内核 → NEON；SSE 级 → NEON 或并入纯 Go；标量源 → 归纳 SVE。**一个 arm64 档的"出身"是择优选出的单一源参考，不是与 amd64 档位等级一一对应。**
+源档 → 目标档的映射示例（由内核类型矩阵细化，见 plan9-operator-workflow.md「SIMD 前置门禁（P0）与内核分派」）：AVX2/AVX-512 向量工作区域 → SVE 候选的源参考；定宽 32B 宽乘内核 → NEON；SSE 级 → NEON 或并入纯 Go；标量源 → 归纳 SVE。**一个 arm64 档的"出身"是择优选出的单一源参考，不是与 amd64 档位等级一一对应。**
 
 分派实现约定直接落在生成的 arm64 代码里（不生成显式档位清单产物）：
 
@@ -83,7 +83,7 @@ SIMD 性能路线的每个内核**默认生成 NEON 与 SVE 两份候选**：
 4. **NEON-only 机器**：HWCAP 门控只分发 NEON；SVE 候选留档不发。
 5. 规模分化出口不变：不同输入规模各有胜负时，按实测阈值准备分派候选或另建带长度分派的候选——把组合问题转为运行时分派，而非测全组合。
 
-范式隔离不变（见 [simd-sve/neon-subskill.md](simd-sve/neon-subskill.md)）：NEON 候选是独立交付物，永不喂给 SVE 生成器，其循环步进/分块/展开因子/谓词策略不得出现在 SVE 产物中；SVE 内核体内禁止混入 NEON 定宽指令，标量收尾/续跑不受限。
+范式隔离不变（规范见 plan9-operator-workflow.md「SVE/NEON 候选生成约束」）：NEON 候选是独立交付物，永不喂给 SVE 生成器，其循环步进/分块/展开因子/谓词策略不得出现在 SVE 产物中；SVE 内核体内禁止混入 NEON 定宽指令，标量收尾/续跑不受限。
 
 ## §5 验证清单（档位与分派）
 
@@ -99,7 +99,7 @@ SIMD 性能路线的每个内核**默认生成 NEON 与 SVE 两份候选**：
 | 主题 | 归属 |
 |---|---|
 | 逐指令映射规则（含 AVX-512 子族） | [go-plan9-amd64-arm64-mapping.md](go-plan9-amd64-arm64-mapping.md) |
-| P0 门禁实验 | [simd-sve/p0-experiments.md](simd-sve/p0-experiments.md) |
-| SVE 范式硬约束、内核矩阵、真机打分 | [simd-sve/simd-sve-migration.md](simd-sve/simd-sve-migration.md) |
-| WORD 编码 | [simd-sve/go116-word-encoding.md](simd-sve/go116-word-encoding.md) |
+| P0 门禁实验 | [p0-experiments.md](p0-experiments.md) |
+| SVE/NEON 候选生成约束、内核分派矩阵、择优纪律 | [plan9-operator-workflow.md](plan9-operator-workflow.md) |
+| WORD 编码 | [go116-word-encoding.md](go116-word-encoding.md) |
 | **档位识别、源档选择、目标阶梯、候选池、分派验证** | 本文档 |

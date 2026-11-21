@@ -61,7 +61,7 @@ DevKit 源码迁移扫描支持 Go 语言，关键参数：
 |------|------|------------|
 | `-i/--input-path` | 待扫描源码路径 | `$PROJECT_ROOT` |
 | `-s/--source-type` | 源码类型 | `go`（纯 Go）；`go,c,c++,asm`（含 CGO） |
-| `-b/--build-cmd` | 构建命令 | go mod 项目可不传或传 `other` |
+| `-b/--build-cmd` | 构建命令 | 按阶段 1 主构建系统取值（go mod 项目传 `other`） |
 | `-r/--rule` | 扫描规则 | `all`（扫描所有问题类型） |
 | `-o/--output-path` | 报告输出路径 | `$DEVKIT_REPORT_DIR` |
 

@@ -189,7 +189,7 @@ python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
 |---|---|---|
 | 算子 family | 源形状可用契约描述 | `operators/<family>.json`（§5 五步） |
 | 优化模板 | 仅实现侧手法，源形状多样 | `optimizations/regions|kernels` 模板 + recall pattern |
-| 定式指引 | 多状态机内核，无法形状化 | simd-sve 附录定式 / isa-tier-dispatch |
+| 定式指引 | 多状态机内核，无法形状化 | arm64-performance-patterns.md / isa-tier-dispatch |
 | 流程闭环 | 阶段性缺口而非资产缺口 | workflow 文档阶段闭环 |
 
 每桶按"实证频次 x 收益"排优先级；`fixtures/` 同步补正负例；
@@ -210,7 +210,7 @@ L2 引擎能力扩展（pattern 语言缺构造，如 phases/宽度绑定/角色
 的完整证明依赖路径敏感分析或结果流核对，现阶段以 recall pattern + obligations 补证
 接入；`GRAPH_ONLY` 底线（引用不能代替结果流证明）不变。**多状态机内核**（LZ77 parse、
 Huffman 表构建等数据依赖复杂、无法用形状+契约描述的内核）明确不做算子化，走
-simd-sve 附录的定式指引与 agent 设计。
+arm64-performance-patterns.md 的定式指引与 agent 设计。
 
 **算法级替换算子**（如 hash-index-update 的 MUL+LSR → CRC32C）引入新义务类型
 `rehash_equivalence`：输出允许随多项式不同，但哈希仅用于候选筛选、表内自洽、

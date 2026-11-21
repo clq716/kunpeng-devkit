@@ -20,8 +20,8 @@
 4. 记录：可行路线列表、每条的 SVE 指令语法差异、`cpu.ARM64.HasSVE` 等运行期检测方式。
 
 判定：
-- 有任一路线可行 → Skill 1 采用（优先 A > B > C，可维护性排序；编码生成方式的细分见 SKILL.md 工具链路线表——C 家族中 C'（gcc+objdump 提取编码）为鲲鹏 920 实测推荐，已作为 WORD 编码的默认生成路径，见 go116-word-encoding.md）
-- 全部不可行 → 本 Skill 阻塞，需评估等待上游或自建汇编器
+- 有任一路线可行 → 候选生成采用（优先 A > B > C，可维护性排序；编码生成方式的细分见 plan9-operator-workflow.md「SIMD 前置门禁（P0）与内核分派」工具链路线表——C 家族中 C'（gcc+objdump 提取编码）为鲲鹏 920 实测推荐，已作为 WORD 编码的默认生成路径，见 go116-word-encoding.md）
+- 全部不可行 → SVE 候选生成阻塞，需评估等待上游或自建汇编器
 
 ## P0-2 抢占安全
 
@@ -38,7 +38,7 @@
 
 判定（三选一）：
 - 零错误 → 无需特殊约束
-- 关抢占后零错误 → Skill 1 增加硬约束"交付物运行要求 asyncpreemptoff=1"，并评估性能影响
+- 关抢占后零错误 → 候选生成增加硬约束"交付物运行要求 asyncpreemptoff=1"，并评估性能影响
 - 均有错 → 需 runtime 补丁或每迭代从内存重建谓词的防御性写法（性能代价需评估）
 
 ## P0-3 硬件勘察
@@ -54,8 +54,8 @@
    记录具体值（128/256/512）。VL=128 时 SVE 相对充分展开的 NEON 无吞吐优势，SVE 主线收益存疑。
 3. `perf list | grep -i sve` 及常用事件逐个试跑，产出目标机可用 PMU 事件清单。
 4. 确认拓扑：`lscpu` NUMA 节点数与 CPU 分布。
-5. perf 择优基准确认：在目标机上验证 Skill 3 的 perf 采样脚本能跑通（依赖一个已通过 P0-1 的最小 SVE 函数）。
+5. perf 择优基准确认：在目标机上验证择优流程（plan9-operator-workflow.md「阶段 5 及 6」，执行器 `plan9_verify_entries.py`）的 perf 采样能跑通（依赖一个已通过 P0-1 的最小 SVE 函数）。
 
 判定：
-- sve 标志在 + VL 有收益 + PMU 清单非空 → Skill 3 打分函数按此清单定稿
-- 任何一项不成立 → 回到 SKILL.md 未完成事项清单重新评估主线
+- sve 标志在 + VL 有收益 + PMU 清单非空 → 择优打分函数按此清单定稿
+- 任何一项不成立 → 回到 arm64-performance-patterns.md 待补项清单重新评估主线

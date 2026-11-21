@@ -35,7 +35,7 @@ find /opt /usr/local -name "devkit" -maxdepth 8 -type f 2>/dev/null | head -3
 <devkit路径> --version
 ```
 
-若上述均未找到，**不得跳过扫描**，**必须**向用户提问让其决策如何处理：
+若上述均未找到，先核对阶段 1 环境检测报告的 DevKit 记录——缺失已作为待确认项在阶段 3 处理时，**沿用用户已确认的处理方式**（提供路径 / 自动下载），不重复提问。环境报告无记录时，**不得跳过扫描**，**必须**向用户提问让其决策如何处理：
 
 ```
 question: "未在系统中检测到 DevKit，如何继续阶段 4 扫描？"
@@ -65,6 +65,8 @@ options:
 | Make | `make` |
 | Blade/其他 | `other` |
 | go mod（Go 原生） | `other` |
+
+> **封装层项目**：按阶段 1 表五的**主构建系统**取 `-b`——主=go mod 时传 `other`（即使存在 Makefile 封装）；封装层仅写入报告记录，阶段 5 编译命令按封装层实际入口执行。
 
 > **Go 源码类型**：使用 `-s go` 指定扫描 Go 源码。若项目同时包含 CGO 的 C 代码和汇编，可使用 `-s go,c,c++,asm` 多类型扫描。
 
@@ -218,7 +220,7 @@ go_binary(
 
 > 阶段 3 确认范围内可达的 x86 汇编业务入口必须在 arm64 上具有等价实现。按构建条件与实际分派核对入口覆盖。
 
-在 DevKit 扫描完成后，对已确认迁移的普通 Plan 9 执行[属性图、原子规则及算子生成流程](references/plan9-operator-workflow.md)。涉及识别资产（原子库 / 算子库 / 算子优化库）的结构、新增算子或双引擎差分时，读取[三库架构参考](references/operator-libraries.md)。同一入口有可达且契约等价的 SSE2、AVX、AVX2、AVX-512 等源向量版本时，优先参考其实际向量工作区域。任何可行的 SVE 方案都必须生成候选，包括从标量源循环归纳的方案。按项目 Go 的实际支持逐形式使用助记符或经独立核验的 `WORD`，接入真实入口并保留适用回退。阶段 5 先验证差分与分派，再按同入口实测选型。仅 amd64 的 Plan 9 汇编（含标量与 SIMD）默认走方法一手写 arm64（性能优先全局约束，不经用户确认）；纯 Go 替代仅作回退基线保留，不作为性能优先约束下的交付选择。
+在 DevKit 扫描完成后，对已确认迁移的普通 Plan 9 执行[属性图、原子规则及算子生成流程](references/plan9-operator-workflow.md)。涉及识别资产（原子库 / 算子库 / 算子优化库）的结构、新增算子或双引擎差分时，读取[三库架构参考](references/operator-libraries.md)。同一入口有可达且契约等价的 SSE2、AVX、AVX2、AVX-512 等源向量版本时，优先参考其实际向量工作区域。任何可行的 SVE 方案都必须生成候选，包括从标量源循环归纳的方案。按项目 Go 的实际支持逐形式使用助记符或经独立核验的 `WORD`，接入真实入口并保留适用回退。阶段 5 先验证差分与分派，再按同入口实测选型。仅 amd64 的标量 Plan 9 汇编默认走方法一手写 arm64（性能优先全局约束，不经用户确认）；含 SIMD 指令（SSE2 及以上）的手写 Plan 9 统一走算子流程——前置 P0 门禁，按内核分派矩阵与「SVE/NEON 候选生成约束」生成候选；纯 Go 替代仅作回退基线保留，不作为性能优先约束下的交付选择。
 
 #### 4.2.2.1 Go 汇编迁移方法
 
@@ -229,8 +231,6 @@ go_binary(
 - 纯 Go 替代仍保留 amd64 能力，并隔离函数声明和实现，避免重复定义。记录文件/函数、方案、风险和验证要求到 `$WORK_DIR/reports/fix_history.txt`，供阶段 5 使用。
 - 仅凭 `.s` 后缀不能判断类型；CGO 的 GNU/GAS 汇编、C 内联汇编、编译器生成汇编不适用该参考。无相关问题时不加载。
 - 仍须遵循“扫描完成 → 读取用户决策和相关参考 → 源码适配”的顺序；参考不替代扫描、确认或目标机验证。
-
-**SIMD 汇编 SVE 性能路线分流（条件执行）**：待迁移汇编确认为手写 Plan9 且含 SIMD 指令（SSE2 及以上）时——**性能优先全局约束自动触发，不经用户确认**——本节不再走下方方法一/方法二，改为**按 [simd-sve-migration 参考](references/simd-sve/simd-sve-migration.md) 执行**（含 P0 门禁实验与多候选转换）。其 P0 失败时按该参考的回退规则回到本节常规流程。汇编为标量/非 SIMD 代码时走方法一（性能优先全局约束下的默认交付形态），本节常规流程不变。Go 汇编的 SVE 决策与 CGO 的 `SIMD_STRATEGY` 相互独立，不互相继承。
 
 **多档位项目分流（条件执行）**：源码核查发现同一实际入口存在多个档位变体（`detect_*.s` 特性检测梯、`ArchV<n>`/`V<n>` 内核命名、宿主 `>=`/`switch` 档位分发、函数值分派）时，先用 `$SKILL_DIR/scripts/plan9_tier_select.py --cpg ... --matches ... [--coverage ...]` 输出源档排序提案，再**按 [isa-tier-dispatch 参考](references/isa-tier-dispatch.md) 执行**源档选择（E 覆盖驱动）、arm64 目标阶梯构建与默认双候选（NEON+SVE）规则。脚本输出为提案：agent 确认分组与契约等价后，只深读被选档位的区域，其余变体仅登记"合并覆盖"。单档位、无分派结构的项目本段不触发，常规流程不变。
 
@@ -311,6 +311,8 @@ func Bswap64(v uint64) uint64 {
 | `ksl` | 用 `#if defined(__aarch64__)` 隔离，arm64 侧引入 `<avx2ki.h>` 兼容层 | 小，仅切换头文件 |
 | `disable` | 整体禁用该 SIMD 优化路径 | 最小，仅保留标量路径 |
 
+> **ksl 路线前置**：`<avx2ki.h>` 依赖鲲鹏加速库（KSL）已在目标环境安装；缺失时不静默切换策略，记录待确认项（安装 KSL / 改走 neon / disable）交用户确认。
+
 **CGO 代码中的架构隔离示例**：完整可编译示例（AVX/NEON/标量三路 `#if` 隔离的 `simd_add`）见 [migration-cases/generic-kunpeng-migration-cases.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-cases.md) GENERIC-02，此处不再重复贴码。
 
 > **NEON 方案注意**：AVX 寄存器宽 256 位，NEON 寄存器宽 128 位，一条 AVX 指令通常需拆成两条 NEON 指令。
@@ -333,6 +335,8 @@ func Bswap64(v uint64) uint64 {
 | `BSF`/`BSR` | 位扫描 | `rbit`+`clz` 组合 | `__builtin_ctz()` / `__builtin_clz()` |
 
 > **优先策略**：优先使用 GCC 内置函数（`__builtin_popcount` / `__builtin_ctz` / `__builtin_clz` / `__atomic_*`），编译器自动选择最优指令，无需手动区分架构。
+>
+> **与共享参考的关系**：本表是 CGO 内联汇编场景的速查；BSF/BSR/CMPXCHG/XADD/MFENCE/RDTSC 等指令的语义与映射方向权威规则见共享参考 §2.2（Go 汇编场景同一套语义）。
 
 ***
 
@@ -422,8 +426,9 @@ grep -rn '_mm\|_mm256\|_mm512\|__m128\|__m256\|__m512' \
 # 检查是否还有未隔离的 x86 内联汇编
 grep -rn '__asm__\|asm volatile' --include="*.go" $PROJECT_ROOT \
   | grep -v '__x86_64__\|__aarch64__\|#if'
-
 ```
+
+> **命中复核规则**：行级 grep 无法判断多行架构宏块——命中行位于 `#if defined(__x86_64__)` 等架构条件分支内的，视为已隔离（合法保留的 x86 实现），不算残留；只有既无架构宏保护、又无 arm64 等价实现的新增命中才算残留，逐条进入修复。
 
 普通 Plan 9 按阶段 2 登记的实际入口和已确认范围核对 arm64 的 Go 声明、源文件构建条件、调用路径和回退。对每个源符号标明对应的 arm64 实现、共用的内核或待补证项。实际选中的文件和真实分派由阶段 5 验证。
 

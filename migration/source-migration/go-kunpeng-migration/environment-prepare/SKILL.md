@@ -53,6 +53,13 @@ uname -m
 
 记录鲲鹏目标环境的 Go 版本、GOARCH、gcc 版本、glibc 版本、内核版本和操作系统版本。确认 `uname -m` 输出为 `aarch64`（鲲鹏环境）。
 
+```bash
+# 探测 DevKit CLI（阶段 4 扫描依赖；常见安装位置）
+which devkit 2>/dev/null || find /opt /usr/local -name "devkit" -maxdepth 8 -type f 2>/dev/null | head -3
+```
+
+记录 DevKit CLI 是否可用及路径（版本用 `<devkit路径> --version` 确认）。**未检出时不在本阶段安装**，写入待确认项（`env_` 前缀；选项：由 Skill 在阶段 4 自动下载安装 / 手动提供已有安装路径 / 中止），由阶段 3 统一提问；用户决策写入 `user_decisions.txt`，阶段 4 的扫描定位步骤直接沿用，不再重复提问。
+
 ### 1.1 检查磁盘可用空间
 
 在 **鲲鹏目标环境** 检查项目根目录所在分区的可用磁盘空间。迁移过程涉及 Go 模块下载、CGO 依赖编译、构建工具下载、编译产物和编译日志写入，空间不足会导致中途失败。所需空间与项目代码规模相关，需先统计代码大小再动态估算阈值。

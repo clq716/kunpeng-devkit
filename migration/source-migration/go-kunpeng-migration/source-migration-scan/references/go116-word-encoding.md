@@ -1,6 +1,6 @@
 # Go 1.16（及任何无 SVE 助记符的 Go 版本）Plan9 SVE 写法
 
-> 归属：Skill 1 的**工具链路线 C 实测补充**。
+> 归属：WORD 编码的**编码权威第三方核验 SOP**——生成与核验主链为本仓库 `plan9_emit.py`（llvm-mc/clang 汇编器核验），本文件是 P0-1 路线 C' 的实测补充。
 > 适用：Go `cmd/asm` 不支持 SVE 助记符（实测 go1.16.15 与 go1.24.6 均报 `unrecognized instruction "CNTB"`）。
 > 状态：**已在鲲鹏 920 服务器（VL=256bit）真机验证**，产物为 `*_arm64.s` + build tags。
 
@@ -117,9 +117,9 @@ return 4
 
 ---
 
-## 5. 与 Skill 1 硬约束的对应
+## 5. 与候选生成约束的对应
 
-| Skill 1 约束 | 本路线如何满足 |
+| 候选生成约束（plan9-operator-workflow.md「SVE/NEON 候选生成约束」） | 本路线如何满足 |
 |---|---|
 | 必须 VLA（whilelt + incw/cntb） | WORD 只是编码载体，循环结构完全按 VLA 写 |
 | 禁止硬编码通道数 | 生成器不做定宽展开；步进一律 `cntb`/`incw` |
