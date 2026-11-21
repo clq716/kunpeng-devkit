@@ -1,6 +1,6 @@
 # arm64 性能实现定式（写新内核前必读，实测提炼）
 
-> 来源：原 SIMD 专项性能路线归并至算子路线时抽出，适用全部 Plan 9 迁移路线（手写 arm64 / NEON / SVE）。各定式为通用 arm64 性能实现知识，与具体指令集路线无关；内核分派见 [plan9-operator-workflow.md](../../references/plan9-operator-workflow.md)「SIMD 前置门禁（P0）与内核分派」。
+> 来源：原 SIMD 专项性能路线归并至算子路线时抽出，适用全部 Plan 9 迁移路线（手写 arm64 / NEON / SVE）。各定式为通用 arm64 性能实现知识，与具体指令集路线无关；内核分派见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)「SIMD 前置门禁（P0）与内核分派」。
 
 ### 定式 1：分发用"编译期 build tags + 运行时档位门"，禁止热路径函数变量钩子
 
@@ -67,9 +67,9 @@ if cpu.ArchLevel >= 2 {
 
 1. **正确性门禁**（顺序固定）：`go build` → `go vet` → `-tags noasmtest` 对拍 → SVE 全套用例 → 全包测试 → `-race`。
 2. **性能三口径**：对照参数逐项对齐（-cpu、-count、benchtime、档位/环境 hint），口径不齐会产生 +15% 量级的假差距，掩盖真实 ±2% 内的结论。
-3. **回退/退化输入基准必跑（凡带输入守卫或回退路径的内核强制）**：`^Benchmark(Encode|Decode)$` 类正则测不到回退路径回归；退化输入是回退路径开销的放大器，曾出现常规基准全绿、退化场景残余 -40% 的案例（历史实测，DEFLATE 稀疏流）。
+3. **回退/退化输入基准必跑**（凡带输入守卫或回退路径的内核强制）：执行规范与历史案例见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)「阶段 5 及 6」择优纪律。
 4. **残余差距二分定位法**：对热路径所有文件逐个 diff；**内容相同的文件直接排除**，第一个语义差异即为嫌疑点。
-5. 结论只认端到端 benchstat geomean；微基准只作淘汰依据。
+5. 结论只认端到端 benchstat geomean；判定细则（配对符号检验、同进程同轮、隔离复核）见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)「阶段 5 及 6」。
 
 ### 定式 6：迁移工程的诚实报告规范
 

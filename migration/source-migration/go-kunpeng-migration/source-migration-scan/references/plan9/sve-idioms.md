@@ -9,7 +9,7 @@
 - 谓词寻址 `p/z`（zeroing）用于加载，`p`（merging）用于存储，语义上分别对应 AVX masked load / masked store；混用会引入脏 lane 数据
 - 加载连续数据前必须保证元素对齐（见 plan9-operator-workflow.md「SVE/NEON 候选生成约束」硬约束 5 的标量 prologue）
 - 所有变体在循环体内禁止 CALL（runtime 抢占不保存 Z 高位与 P 寄存器；P0-2 真机验证该防御性写法下零错误，此为长期硬约束）
-- **FMA 结构保真**：AVX 源码里已融合的 `vfmadd*` → SVE `fmad`/`fmla`（舍入行为一致，bitwise 可过）；AVX 源码里分立的 `vmulps`+`vaddps` → SVE **必须保持分立**，禁止"顺手"融合为 fmad——融合会单次舍入，与 AVX 的两次舍入结果不同，bitwise 直接挂。候选生成时按源码结构对齐，融合状态不可改变。
+- **FMA 结构保真**：融合状态跟随源码、禁止顺手融合（融合单次舍入 vs 分立两次舍入，bitwise 不过）——规则全文见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)「SVE/NEON 候选生成约束」硬约束 9。
 
 ## 等价候选维度总览
 

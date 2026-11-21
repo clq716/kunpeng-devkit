@@ -220,11 +220,11 @@ go_binary(
 
 > 阶段 3 确认范围内可达的 x86 汇编业务入口必须在 arm64 上具有等价实现。按构建条件与实际分派核对入口覆盖。
 
-在 DevKit 扫描完成后，对已确认迁移的普通 Plan 9 执行[属性图、原子规则及算子生成流程](../references/plan9-operator-workflow.md)。涉及识别资产（原子库 / 算子库 / 算子优化库）的结构、新增算子或双引擎差分时，读取[三库架构参考](references/operator-libraries.md)。同一入口有可达且契约等价的 SSE2、AVX、AVX2、AVX-512 等源向量版本时，优先参考其实际向量工作区域。任何可行的 SVE 方案都必须生成候选，包括从标量源循环归纳的方案。按项目 Go 的实际支持逐形式使用助记符或经独立核验的 `WORD`，接入真实入口并保留适用回退。阶段 5 先验证差分与分派，再按同入口实测选型。仅 amd64 的标量 Plan 9 汇编默认走方法一手写 arm64（性能优先全局约束，不经用户确认）；含 SIMD 指令（SSE2 及以上）的手写 Plan 9 统一走算子流程——前置 P0 门禁，按内核分派矩阵与「SVE/NEON 候选生成约束」生成候选；纯 Go 替代仅作回退基线保留，不作为性能优先约束下的交付选择。
+在 DevKit 扫描完成后，对已确认迁移的普通 Plan 9 执行[属性图、原子规则及算子生成流程](../references/plan9-operator-workflow.md)。涉及识别资产（原子库 / 算子库 / 算子优化库）的结构、新增算子或双引擎差分时，读取[三库架构参考](references/plan9/operator-libraries.md)。同一入口有可达且契约等价的 SSE2、AVX、AVX2、AVX-512 等源向量版本时，优先参考其实际向量工作区域。任何可行的 SVE 方案都必须生成候选，包括从标量源循环归纳的方案。按项目 Go 的实际支持逐形式使用助记符或经独立核验的 `WORD`，接入真实入口并保留适用回退。阶段 5 先验证差分与分派，再按同入口实测选型。仅 amd64 的标量 Plan 9 汇编默认走方法一手写 arm64（性能优先全局约束，不经用户确认）；含 SIMD 指令（SSE2 及以上）的手写 Plan 9 统一走算子流程——前置 P0 门禁，按内核分派矩阵与「SVE/NEON 候选生成约束」生成候选；纯 Go 替代仅作回退基线保留，不作为性能优先约束下的交付选择。
 
 #### 4.2.2.1 Go 汇编迁移方法
 
-**按需必读（阶段 4）**：报告或源码核查发现待迁移的 amd64 Go 手写 Plan9 汇编（如 `TEXT ... (SB)`、`*_amd64.s`）时，选择方案或改写前**必须读取** [Go Plan9 汇编迁移参考](references/go-plan9-asm-amd64-to-arm64-reference.md)。实际路径为 `$SKILL_DIR/source-migration-scan/references/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 指本子 Skill 上一级的 `go-kunpeng-migration` 目录，不是项目目录。阶段 5 反馈需补充技术核查的汇编问题时，也回到本节读取对应内容并更新改造记录。
+**按需必读（阶段 4）**：报告或源码核查发现待迁移的 amd64 Go 手写 Plan9 汇编（如 `TEXT ... (SB)`、`*_amd64.s`）时，选择方案或改写前**必须读取** [Go Plan9 汇编迁移参考](references/plan9/go-plan9-asm-amd64-to-arm64-reference.md)。实际路径为 `$SKILL_DIR/source-migration-scan/references/plan9/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 指本子 Skill 上一级的 `go-kunpeng-migration` 目录，不是项目目录。阶段 5 反馈需补充技术核查的汇编问题时，也回到本节读取对应内容并更新改造记录。
 
 - 先读取适用范围、§1～§3、§9；手写 arm64 时按 ABI/原子/向量/syscall 场景读取 §4～§6。两种方案均须读取 §7～§8：本阶段完成适配与静态风险核查，记录验证计划；最终双架构编译、运行、专项与性能验证由阶段 5 执行。
 - 先从 `$WORK_DIR/reports/user_decisions.txt` 读取阶段 3 的确认记录，核对迁移范围和基线路径。Go 汇编独立于 CGO 的 `SIMD_STRATEGY`。已确认范围内按性能优先规则生成候选。
@@ -232,7 +232,7 @@ go_binary(
 - 仅凭 `.s` 后缀不能判断类型；CGO 的 GNU/GAS 汇编、C 内联汇编、编译器生成汇编不适用该参考。无相关问题时不加载。
 - 仍须遵循“扫描完成 → 读取用户决策和相关参考 → 源码适配”的顺序；参考不替代扫描、确认或目标机验证。
 
-**多档位项目分流（条件执行）**：源码核查发现同一实际入口存在多个档位变体（`detect_*.s` 特性检测梯、`ArchV<n>`/`V<n>` 内核命名、宿主 `>=`/`switch` 档位分发、函数值分派）时，先用 `$SKILL_DIR/scripts/plan9_tier_select.py --cpg ... --matches ... [--coverage ...]` 输出源档排序提案，再**按 [isa-tier-dispatch 参考](references/isa-tier-dispatch.md) 执行**源档选择（E 覆盖驱动）、arm64 目标阶梯构建与默认双候选（NEON+SVE）规则。脚本输出为提案：agent 确认分组与契约等价后，只深读被选档位的区域，其余变体仅登记"合并覆盖"。单档位、无分派结构的项目本段不触发，常规流程不变。
+**多档位项目分流（条件执行）**：源码核查发现同一实际入口存在多个档位变体（`detect_*.s` 特性检测梯、`ArchV<n>`/`V<n>` 内核命名、宿主 `>=`/`switch` 档位分发、函数值分派）时，先用 `$SKILL_DIR/scripts/plan9_tier_select.py --cpg ... --matches ... [--coverage ...]` 输出源档排序提案，再**按 [isa-tier-dispatch 参考](references/plan9/isa-tier-dispatch.md) 执行**源档选择（E 覆盖驱动）、arm64 目标阶梯构建与默认双候选（NEON+SVE）规则。脚本输出为提案：agent 确认分组与契约等价后，只深读被选档位的区域，其余变体仅登记"合并覆盖"。单档位、无分派结构的项目本段不触发，常规流程不变。
 
 **方法一：创建 arm64 对应的汇编文件**
 

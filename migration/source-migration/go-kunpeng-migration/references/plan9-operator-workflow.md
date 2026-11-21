@@ -4,6 +4,15 @@
 
 政策基线：性能优先与候选生成要求见主控「核心原则」；入口路由与交付形态见 4.2.2 的普通 Plan 9 段。本文档描述执行过程。
 
+按场景阅读（Plan 9 参考库唯一导航，参考库位于 `source-migration-scan/references/plan9/`）：
+
+- 判断入口路线、P0 门禁、内核分派 → 本文档「SIMD 前置门禁（P0）与内核分派」
+- 多档位源档选择与目标阶梯 → [isa-tier-dispatch](../source-migration-scan/references/plan9/isa-tier-dispatch.md)
+- 生成候选 → 本文档「匹配、补证和生成」；语料缺口手写范式 → [sve-idioms](../source-migration-scan/references/plan9/sve-idioms.md)；WORD 编码核验 → [go116-word-encoding](../source-migration-scan/references/plan9/go116-word-encoding.md)
+- 写内核手法 → [arm64-performance-patterns](../source-migration-scan/references/plan9/arm64-performance-patterns.md)；通用 ABI 与风险 → [Go Plan9 汇编迁移参考](../source-migration-scan/references/plan9/go-plan9-asm-amd64-to-arm64-reference.md)
+- 维护算子资产 → [operator-libraries](../source-migration-scan/references/plan9/operator-libraries.md)；查指令语义 → [mapping 语料](../source-migration-scan/references/plan9/go-plan9-amd64-arm64-mapping.md)
+- P0 实验复跑 → [p0-experiments](../source-migration-scan/references/plan9/p0-experiments.md)；外部权威查证 → [external-isa-references](../source-migration-scan/references/plan9/external-isa-references.md)
+
 ## 阶段 4 生成图和盘点规则
 
 盘点以实际入口为单位检查可达区域，包括已有 ARM64 或纯 Go 路径的入口。完成 DevKit 扫描后，准备与项目 Go 分开构建的提取器。首次准备在 `WORK_DIR/build/plan9-cfg/cache/modules` 放好模块和固定 Go 工具链缓存，或通过 `--goproxy` 指定可用的模块镜像。已有本版提取器可直接传给运行入口。
@@ -23,7 +32,7 @@ python3 -B "$S/plan9_pipeline.py" match --cpg "$CPG" > "$WORK_DIR/asm_graph/matc
 
 覆盖清单中，kernels/regions/test_suites 是原资产索引。operators.families 连接算子到其 function/region 实现，structures 与 atomic_blocks 分别记录宿主结构和指令片段。atoms 按稳定的 CSV ID 保留具体形式、父条件和目标展开。has-executable-forms 只覆盖 forms 所列的操作数形态，implementation-gap 是仍待实现的 D/E 项，corpus-gap 是语料未给足通用转换条件的 U 项。某个宽度、前缀或地址形式未列出时，继续记录缺口。助记符族简称单列为 family_names_without_encoding。整函数、局部块、宿主结构和原子展开分别登记。原子命中的 source_effects 列出读写、访存、未定义 flags 以及到达其消费者的定义使用边，生成时另行绑定目标寄存器和仍活跃的 flags。旧的语料关联和模板验证摘要用于溯源。
 
-清单的 `library` 段是[三库架构](../source-migration-scan/references/operator-libraries.md)审计：`atoms/atoms.json` 原子库、`operators/<family>.json` 算子库（契约 + 识别 pattern + 形状变量/约束/生成参数）、`optimizations/`（kernels.json/regions.json 模板）构成的算子优化库，并给出每族的 pattern 数、三档实现有无和契约一致性。已入库 family 的识别默认先走声明式引擎（`plan9_pipeline.py match --engine default|legacy|library` 可切换）；引擎提案携带 `bindings`（形状变量）与 `derives`（生成参数），后者经模板 `consumes` 声明自动装配进生成绑定。引擎改动用 `library-diff --cpg ...` 对照 legacy 路径做双引擎差分，回归语料在 `$SKILL_DIR/assets/plan9-arm64/fixtures/`。识别引擎只产出提案，准入仍由本节的补证与验证规则裁决。
+清单的 `library` 段是[三库架构](../source-migration-scan/references/plan9/operator-libraries.md)审计：`atoms/atoms.json` 原子库、`operators/<family>.json` 算子库（契约 + 识别 pattern + 形状变量/约束/生成参数）、`optimizations/`（kernels.json/regions.json 模板）构成的算子优化库，并给出每族的 pattern 数、三档实现有无和契约一致性。已入库 family 的识别默认先走声明式引擎（`plan9_pipeline.py match --engine default|legacy|library` 可切换）；引擎提案携带 `bindings`（形状变量）与 `derives`（生成参数），后者经模板 `consumes` 声明自动装配进生成绑定。引擎改动用 `library-diff --cpg ...` 对照 legacy 路径做双引擎差分，回归语料在 `$SKILL_DIR/assets/plan9-arm64/fixtures/`。识别引擎只产出提案，准入仍由本节的补证与验证规则裁决。
 
 单指令原子从 CPG 指令的有序 `operands` 绑定寄存器、立即数或地址，并与该节点保留的源码拼写核对。生成使用同一组绑定条件，候选的 `source_operands` 可追溯到对应的指令 ID。旧图出现立即数符号矛盾或将寄存器记成符号时，用本版提取器从原源码重新生成图。命令行用文本查询某条语料时，得到的是规则和适用条件；应用时仍需要源图证据。
 
@@ -72,14 +81,14 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 
 ### CRC32C 与相邻窗口哈希
 
-- **等价指令迁移。** x86 寄存器形式的 `CRC32L` 复用 [V45 原子与 `crc32c-word`](../source-migration-scan/references/go-plan9-amd64-arm64-mapping.md#kr27) 生成 ARM64 `CRC32CW`。核对低 32 位初值、4 字节输入顺序、无隐式取反、结果零扩展和 flags 保留。内存源先核对原访问范围与读取时机。目标分派单独检查 CRC32 能力，并保留适用的回退。
+- **等价指令迁移。** x86 寄存器形式的 `CRC32L` 复用 [V45 原子与 `crc32c-word`](../source-migration-scan/references/plan9/go-plan9-amd64-arm64-mapping.md#kr27) 生成 ARM64 `CRC32CW`。核对低 32 位初值、4 字节输入顺序、无隐式取反、结果零扩展和 flags 保留。内存源先核对原访问范围与读取时机。目标分派单独检查 CRC32 能力，并保留适用的回退。
 - **更换哈希算法。** 乘法哈希改为 CRC32C 按新算法候选登记。先从宿主证明哈希用于筛选候选，命中后仍比较实际输入，并核对桶索引范围、覆盖旧表项的规则及对外输出约束。匹配选择允许变化的项目，用解压往返、压缩体积上限和端到端吞吐验收。要求输出逐字节一致的入口按原契约比较。
 - **相邻窗口算子候选。** CPG 中有相同基址及连续偏移时，核对从一次加载提取相邻窗口、预计算后续哈希的可行性。记录加载宽度和可读边界、窗口偏移与字节顺序、循环携带的游标和哈希、查表与写回次序、命中或尾部或容量退出时哪些值要重算。已证明的区域可在宿主配方组合 CRC32C 原子与项目循环逻辑。同次改动中的 literal 合并、token 格式、直方图和续跑状态由项目配方负责。
 - **独立比较。** CRC32C 哈希和预计算流水属于标量优化，可与公共前缀的 NEON 或 SVE 路径组合。按同一入口和输入分别比较哈希算法、相邻窗口流水和前缀实现，固定其他条件。
 
 ## 阶段 4 优先选用源向量版本
 
-> 同一入口存在多档位（GOAMD64 变体 / `ArchV<n>` 命名 / 档位分发）结构时，先按 [isa-tier-dispatch.md](../source-migration-scan/references/isa-tier-dispatch.md) §2 用 `plan9_tier_select.py` 机械排序并只深读被选档位；本节保留契约核对、代表性负载与登记要求。
+> 同一入口存在多档位（GOAMD64 变体 / `ArchV<n>` 命名 / 档位分发）结构时，先按 [isa-tier-dispatch.md](../source-migration-scan/references/plan9/isa-tier-dispatch.md) §2 用 `plan9_tier_select.py` 机械排序并只深读被选档位；本节保留契约核对、代表性负载与登记要求。
 
 同一实际入口有可达的 AVX、AVX2、AVX-512 等向量变体时，核对其与入口契约等价，并优先用实际向量工作区域作为 SVE 候选的源参考。核对构建选中、CPU 分派和输入守卫。直接调用可查看 CPG 的 Go 调用和控制依赖，函数值分派要追到赋值和调用点。只有符号声明或尚未解析的分派时，补查构建条件与宿主调用。
 
@@ -91,7 +100,7 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 
 > 适用于含 SIMD 指令（SSE2 及以上）的手写 Plan 9 入口；标量汇编入口跳过本节直接走「匹配、补证和生成」。性能优先全局约束自动触发（见主控「核心原则」），不经用户确认。
 
-门禁三实验（未通过前禁止生成 SVE/NEON 候选；详细步骤见 [p0-experiments.md](../source-migration-scan/references/p0-experiments.md)，更换机型必须复跑，微架构/VL 不同的历史数据不可迁移）：
+门禁三实验（未通过前禁止生成 SVE/NEON 候选；详细步骤见 [p0-experiments.md](../source-migration-scan/references/plan9/p0-experiments.md)，更换机型必须复跑，微架构/VL 不同的历史数据不可迁移）：
 
 | 编号 | 实验 | 决定的东西 | 执行时机 |
 |------|------|-----------|---------|
@@ -108,7 +117,7 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 | A. openEuler Golang 分支（已默认启用 SVE 汇编器支持，运行期 `cpu.ARM64.HasSVE` 决定） | 部署环境为 openEuler | 常规 `.s` 文件，SVE 指令直写 |
 | B. 上游 Go 1.28+（SVE 支持计划合入；1.27 的 archsimd 仅覆盖 NEON） | 可等、用官方工具链 | 同上 |
 | C. sve-as 生成 opcode 字节，以 WORD 常量嵌入 `.s`（klauspost/reedsolomon 生产先例） | 官方 stable 工具链且不能等 | 字节码嵌入的 `.s` + 生成脚本 |
-| C'. **gcc + objdump 提取编码（实测推荐）** | go1.16~1.24 等无 SVE 助记符的官方工具链；本机 gcc 支持 `-march=armv8-a+sve` | 同 C，编码由 binutils 权威生成、三重校验，见 [go116-word-encoding.md](../source-migration-scan/references/go116-word-encoding.md) |
+| C'. **gcc + objdump 提取编码（实测推荐）** | go1.16~1.24 等无 SVE 助记符的官方工具链；本机 gcc 支持 `-march=armv8-a+sve` | 同 C，编码由 binutils 权威生成、三重校验，见 [go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) |
 
 失败回退：P0-1 无可用路线或 P0-3 确认目标机无 SVE → 回退常规流程（手写 arm64 NEON 汇编或纯 Go 回退），`fix_history.txt` 记录回退原因，不强行继续 SVE。
 
@@ -138,7 +147,7 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 1. **必须使用 VLA（向量长度无关）范式**：`whilelt` 谓词驱动循环 + `incw`/`incd` 步进。禁止手动固定步长 + 单独 tail 分支。
 2. **禁止硬编码通道数**：不允许出现 `.4s`、`.8d` 等定宽后缀思维，禁止假设 VL=128/256/512。
 3. **禁止从 NEON 实现复制循环结构**：NEON 候选仅作数值真值对照，SVE 侧的循环步进、分块、展开因子完全独立推导。
-4. **SVE 内核中禁止 CALL，且单一入口单一出口**：调用其他函数会触发 goroutine 调度点，Go 1.16 runtime 不保存 Z 高位与 P 寄存器（P0-2 已在鲲鹏 920 服务器真机验证），CALL 前后状态不一致。所有计算状态放内存。**GAS 内核体内同样禁止出现多个 `ret`**——路线 C' 生成器只剥离最后一个 `ret`，中途 `ret` 会混入 WORD 流破坏 Go 调用约定（实测发现：体内第二处 `ret` 导致返回值高位脏数据）。所有出口收敛到单一标签（如 `9f`），由生成器统一补 Go 尾声。
+4. **SVE 内核中禁止 CALL，且单一入口单一出口**：调用其他函数会触发 goroutine 调度点，Go 1.16 runtime 不保存 Z 高位与 P 寄存器（P0-2 已在鲲鹏 920 服务器真机验证），CALL 前后状态不一致。所有计算状态放内存。**GAS 内核体内同样禁止出现多个 `ret`**，所有出口收敛到单一标签（如 `9f`），由生成器统一补 Go 尾声（生成器的 ret 剥离、置位变体与比对规则见 [go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) §2.3）。
 5. **对齐处理**：amd64 AVX 依赖非对齐访问（`MOVU*`），SVE 连续加载（LD1W/LD1D）要求元素对齐。入口必须有对齐探测 + 标量 prologue，对齐后再进入向量主循环。
 6. **正确性分级**（全路线统一标准，禁止一刀切 bitwise）：
    - 逐元素运算（对位 FMA 结构保持）：输出与 AVX 基准 bitwise 一致，不过即淘汰。
@@ -149,11 +158,11 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 
 runtime 抢占说明：P0-2 结论"无需关抢占"成立的前提是硬约束 4（SVE 内核禁止 CALL、单一入口单一出口）的防御性写法——runtime 抢占保存不覆盖 Z 寄存器高位与 P 谓词寄存器，任何引入调度点的写法（CALL、栈增长可能）都可能破坏 SVE 状态。因此硬约束 4 长期保留；择优判定无需"N≥10 次重复跑"协议，常规一次通过 + 抽样复跑即可。
 
-**双候选与范式隔离**：默认同时生成 SVE 与 NEON 两份候选（政策见 [isa-tier-dispatch.md](../source-migration-scan/references/isa-tier-dispatch.md) §4），per-kernel 谁快交付谁。NEON 候选规范：固定 128 位宽度范式 + 标准 tail 处理（剩余不足一个向量时标量收尾）；正确性与 AVX 基准 bitwise 对齐（NEON 逐元素结构可控，比 SVE 更严格）。**范式隔离**：NEON 候选是独立交付物，永不自动喂给 SVE 生成器；禁止其循环步进、分块、展开因子、谓词策略出现在 SVE 产物中；允许的用途是数值真值对照（`--use-neon-truth` 开关；关闭为默认，只用原始 AVX 输出当真值；打开为调试模式，SVE 正确性难调时启用二次交叉比对）。交付目标含仅支持 NEON 的老鲲鹏 920（TaiShan V110，`/proc/cpuinfo` 无 `sve`）时，NEON 候选是唯一可用的向量交付路径。
+**双候选与范式隔离**：默认同时生成 SVE 与 NEON 两份候选（政策见 [isa-tier-dispatch.md](../source-migration-scan/references/plan9/isa-tier-dispatch.md) §4），per-kernel 谁快交付谁。NEON 候选规范：固定 128 位宽度范式 + 标准 tail 处理（剩余不足一个向量时标量收尾）；正确性与 AVX 基准 bitwise 对齐（NEON 逐元素结构可控，比 SVE 更严格）。**范式隔离**：NEON 候选是独立交付物，永不自动喂给 SVE 生成器；禁止其循环步进、分块、展开因子、谓词策略出现在 SVE 产物中；允许的用途是数值真值对照（`--use-neon-truth` 开关；关闭为默认，只用原始 AVX 输出当真值；打开为调试模式，SVE 正确性难调时启用二次交叉比对）。交付目标含仅支持 NEON 的老鲲鹏 920（TaiShan V110，`/proc/cpuinfo` 无 `sve`）时，NEON 候选是唯一可用的向量交付路径。
 
-**WORD 编码主从**：SVE WORD 生成的**主链是本仓库 `plan9_emit.py`（`plan9_sve_syntax.py` lowering + llvm-mc/clang 汇编器核验）**；[go116-word-encoding.md](../source-migration-scan/references/go116-word-encoding.md) 的 gcc + objdump 流程定位为**编码权威第三方核验 SOP**（P0-1 选定 C' 路线时使用），两者不得各自为政。
+**WORD 编码主从**：SVE WORD 生成的**主链是本仓库 `plan9_emit.py`（`plan9_sve_syntax.py` lowering + llvm-mc/clang 汇编器核验）**；[go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) 的 gcc + objdump 流程定位为**编码权威第三方核验 SOP**（P0-1 选定 C' 路线时使用），两者不得各自为政。
 
-**语料缺口手写指引**：模板（`assets/plan9-arm64`）未覆盖的内核，按 [sve-idioms.md](../source-migration-scan/references/sve-idioms.md) 候选范式库手写——选 2~3 个有代表性的变体（基础 whilelt / 谓词复用 / 分块预取 × 展开因子等正交维度组合），禁止自由创造范式库之外的写法；手写候选遵守本节全部约束，照常进「阶段 5 及 6」择优。
+**语料缺口手写指引**：模板（`assets/plan9-arm64`）未覆盖的内核，按 [sve-idioms.md](../source-migration-scan/references/plan9/sve-idioms.md) 候选范式库手写——选 2~3 个有代表性的变体（基础 whilelt / 谓词复用 / 分块预取 × 展开因子等正交维度组合），禁止自由创造范式库之外的写法；手写候选遵守本节全部约束，照常进「阶段 5 及 6」择优。
 
 ## 匹配、补证和生成
 
@@ -222,6 +231,6 @@ python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-r
 1. **新算子形状**——瓶颈代码存在可声明契约的循环/查表/位流形状：记入算子库 backlog（family 名 + 实证来源 + 频次），按 `operator-libraries.md` §5 入库后回阶段 4 二轮。
 2. **已识别未生成**——提案存在但缺实现档位（no-region-implementation / no-function-implementation）：补 SVE/NEON 模板后重生成。
 3. **已生成无收益**——候选实测无显著改善：在候选清单记录撤回依据与 workload，不回炉。
-4. **状态机内核**——多状态/数据依赖复杂无法形状化（如 LZ77 parse、Huffman 构建）：不做算子化，转入定式指引与 agent 设计（见 [arm64-performance-patterns.md](../source-migration-scan/references/arm64-performance-patterns.md) 的匹配扫描分级调度与稳态循环架构镜像定式）。
+4. **状态机内核**——多状态/数据依赖复杂无法形状化（如 LZ77 parse、Huffman 构建）：不做算子化，转入定式指引与 agent 设计（见 [arm64-performance-patterns.md](../source-migration-scan/references/plan9/arm64-performance-patterns.md) 的匹配扫描分级调度与稳态循环架构镜像定式）。
 
 桶 1 或桶 2 非空时触发回阶段 4 二轮；全空则归档。禁止在未做端到端 profile 前宣布迁移完成。
