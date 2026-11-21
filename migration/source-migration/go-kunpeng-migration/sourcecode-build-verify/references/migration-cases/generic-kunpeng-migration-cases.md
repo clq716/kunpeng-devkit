@@ -49,7 +49,7 @@ cp src/math/byteswap_amd64.s src/math/byteswap_arm64.s
 
 **纯 Go 基线或回退**
 
-已有可行 SVE 方案时，继续按[算子迁移流程](../../../source-migration-scan/references/plan9-operator-workflow.md)生成和实测。
+已有可行 SVE 方案时，继续按[算子迁移流程](../../../references/plan9-operator-workflow.md)生成和实测。
 
 1. 保留 amd64 汇编文件
 2. 创建跨平台的纯 Go 实现文件（无 build tags 或 `//go:build !amd64`）：

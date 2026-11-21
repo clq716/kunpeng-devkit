@@ -19,7 +19,7 @@
 
 | 错误信息 | 根因 | 修复 |
 |---------|------|------|
-| `asm: unknown instruction` | Go 汇编文件使用了 x86 专属指令 | 回到[普通 Plan 9 算子迁移流程](../../source-migration-scan/references/plan9-operator-workflow.md)生成 ARM64 候选。缺 SVE 助记符时直接发经核验的 `WORD` |
+| `asm: unknown instruction` | Go 汇编文件使用了 x86 专属指令 | 回到[普通 Plan 9 算子迁移流程](../../references/plan9-operator-workflow.md)生成 ARM64 候选。缺 SVE 助记符时直接发经核验的 `WORD` |
 | `asm: bad assembly` | 汇编语法在 arm64 上不兼容 | 检查汇编指令是否为 x86 专属，提供 arm64 版本 |
 | `asm: instruction doesn't use operand` | ARM 汇编指令操作数数量错误 | 参考 ARM 汇编手册修正指令格式 |
 | `unrecognized instruction "CNTB"` / 任意 SVE 助记符 | Go 1.16~1.24 的 cmd/asm 无 SVE 助记符 | 改用 `WORD $0x...` 机器码；编码由 `gcc -march=armv8-a+sve` + `objdump` 提取，见 [go116-word-encoding.md](../../source-migration-scan/references/go116-word-encoding.md) |

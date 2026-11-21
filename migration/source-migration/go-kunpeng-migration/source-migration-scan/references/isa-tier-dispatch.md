@@ -20,7 +20,7 @@
 | 分发层 | Go 宿主 `if ArchLevel >= n` / `switch` / init 函数指针挑选内核；宿主守卫出现在 CPG 的 `go_condition` | `decode_amd64.go` 的 `cpu.ArchLevel >= 3` |
 | 文件层 | 真汇编 `*_amd64.go/.s` + 纯 Go 回退 `*_other.go` + build tag（如 `noasmtest` 强制 V0）三件套 | 共享参考 §2.4 |
 
-CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAMD64 出图，见 [plan9-operator-workflow.md](plan9-operator-workflow.md) 阶段 4）：
+CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAMD64 出图，见 [plan9-operator-workflow.md](../../references/plan9-operator-workflow.md) 阶段 4）：
 
 - `build_context.amd64_level`：本轮出图的 GOAMD64 档位（源构建条件不同时分别出图）。
 - `go_hosts[].assembly` / `go_hosts[].calls[].target`：入口 → 汇编函数的声明与调用边；`calls[].lexical_guards` 即分派守卫条件（如 `cpu.ArchLevel >= 3`），**逐入口登记为实际分派证据**。
@@ -38,7 +38,7 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 - 既有"AVX2 可优先于 AVX-512"的例外由此自然实现：AVX-512 的掩码访存、scatter/gather 形式通常为 `corpus-gap`，覆盖率更低即自然落选。E 覆盖并列时 agent 仍可按语义保持难度**显式降档**（选 AVX2），须在 `source_changes.txt` 登记理由。
 - 缺 `rule-coverage.json` 时脚本降级为"仅接线与匹配状态排序"，输出中标注 `coverage_joined: false`，此时 agent 补跑 `plan9_pipeline.py coverage` 后重跑。
 
-**第二步：agent 确认。** 脚本输出是提案：确认命名分组没有把无关函数并组（调 `--tier-pattern` 修正）；对推荐档执行契约等价核对——入口契约、代表性负载覆盖、实际并行计算区域（排除标量 VEX 形式与向量寄存器暂存）——核对要求见 [plan9-operator-workflow.md](plan9-operator-workflow.md)"阶段 4 优先选用源向量版本"，本节不重复。
+**第二步：agent 确认。** 脚本输出是提案：确认命名分组没有把无关函数并组（调 `--tier-pattern` 修正）；对推荐档执行契约等价核对——入口契约、代表性负载覆盖、实际并行计算区域（排除标量 VEX 形式与向量寄存器暂存）——核对要求见 [plan9-operator-workflow.md](../../references/plan9-operator-workflow.md)"阶段 4 优先选用源向量版本"，本节不重复。
 
 **第三步：深读纪律。** 只深读被选档位的区域（脚本输出的 `regions_to_read`）。其余变体仅在 `$WORK_DIR/reports/source_changes.txt` 按"合并覆盖的其他源符号"登记（符号、档位、未选原因），**正文不读**。
 
@@ -79,7 +79,7 @@ SIMD 性能路线的每个内核**默认生成 NEON 与 SVE 两份候选**：
 
 1. **NEON 候选默认必生成**：保证仅支持 NEON 的机型（老鲲鹏 920/TaiShan V110）可用；依据 §0 架构事实，它在任何交付机器上都是合法向量档。
 2. **SVE 候选可行即生成**（"任何可行的 SVE 方案都必须生成候选"不变）。
-3. **SVE 机器上双候选同机同轮实测**（外部保证运行机制支持 SVE，可直接比较）：per-kernel 谁快交付谁——判定沿用 dominates 规则（至少一个 workload 显著改善且无显著退化；多个合格逐对比较；无显著差异保留既有选择），见 [plan9-operator-workflow.md](plan9-operator-workflow.md) 阶段 5 与 `plan9_verify_entries.py`。NEON 更优的函数**交付 NEON 内核**，机器有 SVE 不代表每函数都用 SVE。
+3. **SVE 机器上双候选同机同轮实测**（外部保证运行机制支持 SVE，可直接比较）：per-kernel 谁快交付谁——判定沿用 dominates 规则（至少一个 workload 显著改善且无显著退化；多个合格逐对比较；无显著差异保留既有选择），见 [plan9-operator-workflow.md](../../references/plan9-operator-workflow.md) 阶段 5 与 `plan9_verify_entries.py`。NEON 更优的函数**交付 NEON 内核**，机器有 SVE 不代表每函数都用 SVE。
 4. **NEON-only 机器**：HWCAP 门控只分发 NEON；SVE 候选留档不发。
 5. 规模分化出口不变：不同输入规模各有胜负时，按实测阈值准备分派候选或另建带长度分派的候选——把组合问题转为运行时分派，而非测全组合。
 
@@ -87,7 +87,7 @@ SIMD 性能路线的每个内核**默认生成 NEON 与 SVE 两份候选**：
 
 ## §5 验证清单（档位与分派）
 
-随 [plan9-operator-workflow.md](plan9-operator-workflow.md) 阶段 5 执行，档位相关最小集：
+随 [plan9-operator-workflow.md](../../references/plan9-operator-workflow.md) 阶段 5 执行，档位相关最小集：
 
 - **分派测试先行**：`dispatch_tags` / `dispatch_tests` 具名分派测试通过后才计时；分派探针标签不参与计时构建。
 - **禁能回退**：模拟不支持目标档位（降档环境变量/遮蔽能力位），验证回退路径接管且状态交接正确。
@@ -100,6 +100,6 @@ SIMD 性能路线的每个内核**默认生成 NEON 与 SVE 两份候选**：
 |---|---|
 | 逐指令映射规则（含 AVX-512 子族） | [go-plan9-amd64-arm64-mapping.md](go-plan9-amd64-arm64-mapping.md) |
 | P0 门禁实验 | [p0-experiments.md](p0-experiments.md) |
-| SVE/NEON 候选生成约束、内核分派矩阵、择优纪律 | [plan9-operator-workflow.md](plan9-operator-workflow.md) |
+| SVE/NEON 候选生成约束、内核分派矩阵、择优纪律 | [plan9-operator-workflow.md](../../references/plan9-operator-workflow.md) |
 | WORD 编码 | [go116-word-encoding.md](go116-word-encoding.md) |
 | **档位识别、源档选择、目标阶梯、候选池、分派验证** | 本文档 |
