@@ -41,7 +41,10 @@ def coverage_rows(path):
 
 
 def function_name(fn):
-    return fn.get("symbol") or fn.get("name") or fn["id"]
+    # The extractor models fn["symbol"] as an asmSymbol object {name, ...};
+    # read the structured field first and keep name/id as true fallbacks.
+    symbol = fn.get("symbol")
+    return (symbol.get("name") if isinstance(symbol, dict) else symbol) or fn.get("name") or fn["id"]
 
 
 def split_tier(name, tier_re):
@@ -211,6 +214,9 @@ def select(args):
         raise ValueError(f"bad --tier-pattern: {exc}") from exc
     require(tier_re.groups >= 1, "--tier-pattern needs group 1 for the tier digit")
 
+    from plan9_library import validate_cpg_shape
+
+    validate_cpg_shape(cpg)
     functions = cpg.get("functions", [])
     by_id = {fn["id"]: fn for fn in functions}
     by_name = {}

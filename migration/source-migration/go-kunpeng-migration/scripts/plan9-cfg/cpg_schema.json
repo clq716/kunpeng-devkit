@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "source": "mechanically derived from plan9-cfg main.go/syntax.go/hosts.go struct tags; keep in sync with the extractor",
+  "types": {
+    "function": {
+      "symbol": "object",
+      "name": "string",
+      "id": "string",
+      "file": "string",
+      "goarch": "string",
+      "line": "int",
+      "entry": "string",
+      "blocks": "array",
+      "edges": "array",
+      "regions": "array",
+      "reachable_blocks": "array"
+    },
+    "asm_symbol": {
+      "name": "string",
+      "package": "string",
+      "abi": "string",
+      "pseudo": "string",
+      "static": "bool",
+      "offset": "int"
+    },
+    "instruction": {
+      "id": "string",
+      "op": "string",
+      "args": "array",
+      "operands": "array",
+      "line": "int",
+      "column": "int",
+      "flow": "string",
+      "gaps": "array",
+      "memory": "array",
+      "reads": "array",
+      "writes": "array",
+      "undefined_flags": "array"
+    },
+    "operand": {
+      "raw": "string",
+      "kind": "string",
+      "register": "string",
+      "base": "string",
+      "index": "string",
+      "scale": "int",
+      "offset": "int",
+      "symbol": "object",
+      "value": "int",
+      "shift": "string",
+      "register_class": "string"
+    },
+    "go_host": {
+      "id": "string",
+      "name": "string",
+      "package": "string",
+      "file": "string",
+      "goarch": "string",
+      "line": "int",
+      "signature": "string",
+      "assembly": "array",
+      "calls": "array"
+    }
+  }
+}

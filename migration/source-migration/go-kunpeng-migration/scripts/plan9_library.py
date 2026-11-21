@@ -29,6 +29,54 @@ def read(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+
+_SCHEMA_PATH = Path(__file__).resolve().parent / "plan9-cfg" / "cpg_schema.json"
+
+_TYPE_CHECK = {
+    "object": lambda v: isinstance(v, dict),
+    "string": lambda v: isinstance(v, str),
+    "int": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "bool": lambda v: isinstance(v, bool),
+    "array": lambda v: isinstance(v, list),
+}
+
+
+def validate_cpg_shape(cpg):
+    """Shallow schema gate on the fields scripts actually consume.
+
+    Failures here mean the extractor schema drifted (or a script misread it,
+    like tier_select's string-symbol assumption). Catching the mismatch at
+    load time keeps the error at the boundary instead of crashing downstream.
+    """
+    schema = json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))["types"]
+
+    def check(obj, kind, where):
+        fields = schema.get(kind, {})
+        for name, expected in fields.items():
+            value = obj.get(name)
+            if value is None:
+                continue  # optional fields (omitempty) and absent probes
+            checker = _TYPE_CHECK.get(expected)
+            if checker and not checker(value):
+                raise ValueError(
+                    f"CPG schema mismatch at {where}.{name}: expected {expected}, got {type(value).__name__}"
+                )
+
+    for fn in cpg.get("functions", []):
+        check(fn, "function", fn.get("id", "?"))
+        symbol = fn.get("symbol")
+        if isinstance(symbol, dict):
+            check(symbol, "asm_symbol", fn.get("id", "?") + ".symbol")
+        for block in fn.get("blocks", []):
+            for ins in block.get("instructions", []):
+                check(ins, "instruction", ins.get("id", "?"))
+                for operand in ins.get("operands", []) or []:
+                    check(operand, "operand", ins.get("id", "?") + ".operand")
+    for host in cpg.get("go_hosts", []):
+        check(host, "go_host", host.get("id", "?"))
+    return True
+
+
 def atoms_path(root=ROOT):
     return Path(root) / "atoms" / "atoms.json"
 

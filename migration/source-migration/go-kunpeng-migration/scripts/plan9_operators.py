@@ -22,6 +22,7 @@ from plan9_operators_recognize import (
     integer_loop,
 )
 from plan9_operators_scan import byte_scan_full
+import plan9_library
 import plan9_recognition as recognition
 from plan9_packing_flow import FAMILIES as PACKING_FAMILIES
 from plan9_packing_flow import recognize as packing_flow
@@ -505,6 +506,7 @@ def match(cpg, proofs=None, *, flow=None, engine_mode="default"):
     """
     if cpg.get("schema_version") != 1 or not isinstance(cpg.get("nodes"), list):
         raise ValueError("Expected a version 1 CPG")
+    plan9_library.validate_cpg_shape(cpg)
     library = catalog(include_tests=False)["families"]
     anchor_families = library.keys() - (PACKING_FAMILIES | MIXED_FAMILIES)
     migrated = frozenset() if engine_mode == "legacy" else recognition.migrated_families()
