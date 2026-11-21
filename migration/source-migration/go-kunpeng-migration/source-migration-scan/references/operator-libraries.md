@@ -11,7 +11,7 @@ schema、新增算子的步骤与双引擎回归方法；匹配流程本身见
 ## 1 概念与分层
 
 ```
-原子库 rules/atoms.json          算子库 rules/operators/<family>.json     算子优化库（现有资产）
+原子库 atoms/atoms.json             算子库 operators/<family>.json           算子优化库 optimizations/
 指令级：语料 ID、操作数形式、     语义级：算子契约 + 识别 pattern            目标级：scalar/neon/sve
 ARM64 展开引用                   （源端形状，amd64 世界）                  模板 + features + 测试套件
         │  多个原子组成                │  契约唯一权威                        │
@@ -25,7 +25,8 @@ ARM64 展开引用                   （源端形状，amd64 世界）          
   `contract` 是契约唯一权威：已迁移 family 的模板 `region_match.required` 必须与其逐字段一致
   （加载校验强制）。
 - **算子优化库**回答"识别出来后在 ARM64 上怎么实现"。就是现有
-  `assets/plan9-arm64/index.json`（整函数模板）与 `blocks/index.json`（区域模板），
+  `optimizations/kernels.json`（整函数模板，正文在 `optimizations/kernels/<id>/`）与
+  `optimizations/regions.json`（区域模板，正文在 `optimizations/regions/<id>.s.tmpl`），
   其 `region_match.required` / `semantic` / `variant` / `features` 即实现档位声明，
   本轮不迁移文件、只做字段级引用。
 
@@ -165,10 +166,10 @@ python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
 
 ## 5 新增一个算子的步骤
 
-1. 在 `rules/operators/<family>.json` 写契约与 pattern（契约复制该 family
+1. 在 `operators/<family>.json` 写契约与 pattern（契约复制该 family
    `region_match.required`，逐字段一致是加载校验的硬条件）。
-2. 若模板/测试尚缺，按既有资产约定补 `blocks/index.json` 条目与三档 `.s.tmpl`、
-   `tests/cases.json` 套件（算子优化库职责，与识别解耦）。
+2. 若模板/测试尚缺，按既有资产约定补 `optimizations/regions.json` 条目与三档 `.s.tmpl`、
+   `optimizations/tests/cases.json` 套件（算子优化库职责，与识别解耦）。
 3. 在 `assets/plan9-arm64/fixtures/<场景>/` 加正负例汇编，跑 `library-diff` 至
    proof 级逐字段一致或 recall 级与 anchors 对齐。
 4. `python3 -B scripts/plan9_pipeline.py coverage` 通过（含三库审计段：

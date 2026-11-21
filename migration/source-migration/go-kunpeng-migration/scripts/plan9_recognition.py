@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Declarative recognition engine over the operator library.
 
-The engine consumes rules/operators/<family>.json entries and yields proposals
+The engine consumes operators/<family>.json entries and yields proposals
 in exactly the schema the legacy recognizers produce, so the existing pipeline
 (build_match, resolve, compute_body, template binding) is unchanged. Matching
 here is candidate discovery plus structural proof of the declared shape only:

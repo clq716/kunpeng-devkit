@@ -349,7 +349,7 @@ def catalogue():
     scalar_float_forms(add)
     from plan9_atom_lanes import add_lane_forms
     from plan9_atoms_wide import add_wide_forms
-    from plan9_atom_wide import add_wide_forms as add_indexed_forms
+    from plan9_atoms_indexed import add_wide_forms as add_indexed_forms
     from plan9_atom_bits import add_bit_forms
 
     add_lane_forms(add)
@@ -363,7 +363,7 @@ def catalogue():
     with CSV.open(encoding="utf-8-sig", newline="") as stream:
         for row in csv.DictReader(stream):
             rows[row["id"]] = row
-    names = json.loads((ASSETS / "rules" / "atoms-mnemonics.json").read_text())["mnemonics_by_id"]
+    names = json.loads((ASSETS / "atoms" / "mnemonics.json").read_text())["mnemonics_by_id"]
     if set(names) != set(rows):
         raise ValueError("corpus and mnemonic index have different IDs")
     by_op = defaultdict(list)
@@ -849,7 +849,7 @@ def multi_forms(instructions):
 
 def match_sequence(instructions):
     """Return candidates for an ordered CFG path; prove entries and exits before lowering."""
-    from plan9_atom_wide import raw_vnni
+    from plan9_atoms_indexed import raw_vnni
 
     raw = raw_vnni(instructions)
     if raw:
@@ -878,7 +878,7 @@ def emit_sequence(rule_id, instructions, bindings, evidence):
         if not isinstance(evidence.get(key), str) or not evidence[key].strip():
             raise ValueError("missing source evidence for " + key)
     if chosen["scope"] == "encoded-sequence":
-        from plan9_atom_wide import raw_vnni
+        from plan9_atoms_indexed import raw_vnni
 
         raw = raw_vnni(instructions)
         return emit_atom(rule_id.removesuffix(".raw"), raw["op"], raw["args"], bindings, evidence)
@@ -905,7 +905,7 @@ def emit_sequence(rule_id, instructions, bindings, evidence):
 
 
 def block_code(name, values):
-    text = (ASSETS / "blocks" / (name + ".s.tmpl")).read_text(encoding="utf-8")
+    text = (ASSETS / "optimizations" / "regions" / (name + ".s.tmpl")).read_text(encoding="utf-8")
 
     def sub(m):
         return str(values[m[1]])
@@ -1028,7 +1028,7 @@ def export_library(output=None, *, check=False):
             ensure_ascii=False,
         )
     )
-    target = Path(output) if output else Path(__file__).resolve().parents[1] / "assets" / "plan9-arm64" / "rules" / "atoms.json"
+    target = Path(output) if output else Path(__file__).resolve().parents[1] / "assets" / "plan9-arm64" / "atoms" / "atoms.json"
     if check:
         committed = json.loads(target.read_text(encoding="utf-8"))
         if committed != document:

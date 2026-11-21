@@ -50,7 +50,7 @@ def bind_value(name, spec, value):
 def check_host_label(asm, slot, label, *, separate_exit=False):
     """Locate a continuation in the original host TEXT, outside generated slots."""
     sections = re.split(r"(?m)^\s*TEXT\s+", asm)
-    marker = re.compile(r"(?m)^[ \t]*// BLOCK: " + re.escape(slot) + r"[ \t]*$")
+    marker = re.compile(r"(?m)^[ \t]*// SLOT: " + re.escape(slot) + r"[ \t]*$")
     hosts = [section for section in sections[1:] if marker.search(section)]
     if len(hosts) != 1:
         raise ValueError("Expected one host TEXT containing slot " + slot)

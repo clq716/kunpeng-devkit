@@ -3,7 +3,7 @@
   "templates": [
     {
       "id": "bitbuf-commit-le-exact",
-      "kind": "block",
+      "kind": "region",
       "semantic": "Exact little-endian commit of complete low bytes from a bit buffer, preserving caller-visible output after the committed prefix.",
       "keywords": [
         "bit buffer",
@@ -94,7 +94,7 @@
     },
     {
       "id": "bitbuf-commit-le64",
-      "kind": "block",
+      "kind": "region",
       "semantic": "Guarded little-endian wide store of a packed bit buffer; commit its complete bytes in order and return the residual bits.",
       "keywords": [
         "bit buffer",
@@ -185,7 +185,7 @@
     },
     {
       "id": "crc32c-word",
-      "kind": "rule",
+      "kind": "atom-expansion",
       "semantic": "crc32c word hash",
       "keywords": [
         "crc32c",
@@ -239,7 +239,7 @@
     },
     {
       "id": "lea-indexed",
-      "kind": "rule",
+      "kind": "atom-expansion",
       "semantic": "scaled address arithmetic",
       "keywords": [
         "scaled",
@@ -303,7 +303,7 @@
     },
     {
       "id": "branch-signed-greater",
-      "kind": "rule",
+      "kind": "atom-expansion",
       "semantic": "signed compare branch greater",
       "keywords": [
         "signed",
@@ -357,7 +357,7 @@
     },
     {
       "id": "shift-right-u64",
-      "kind": "rule",
+      "kind": "atom-expansion",
       "semantic": "logical right variable shift",
       "keywords": [
         "logical",
@@ -412,7 +412,7 @@
     },
     {
       "id": "trailing-zero-u64",
-      "kind": "rule",
+      "kind": "atom-expansion",
       "semantic": "nonzero trailing zero bit scan",
       "keywords": [
         "nonzero",
@@ -465,7 +465,7 @@
     },
     {
       "id": "zero-high-u64",
-      "kind": "rule",
+      "kind": "atom-expansion",
       "semantic": "bzhi low bits mask",
       "keywords": [
         "bzhi",
@@ -541,7 +541,7 @@
     },
     {
       "id": "increment-u32",
-      "kind": "rule",
+      "kind": "atom-expansion",
       "semantic": "non atomic memory increment uint32",
       "keywords": [
         "non",
@@ -601,7 +601,7 @@
     },
     {
       "id": "lz77-input-position",
-      "kind": "block",
+      "kind": "region",
       "semantic": "lz77 input offset normalization",
       "keywords": [
         "lz77",
@@ -708,7 +708,7 @@
     },
     {
       "id": "token-cursors",
-      "kind": "block",
+      "kind": "region",
       "semantic": "token output cursors",
       "keywords": [
         "token",
@@ -795,7 +795,7 @@
     },
     {
       "id": "literal-token",
-      "kind": "block",
+      "kind": "region",
       "semantic": "literal histogram token emission",
       "keywords": [
         "literal",
@@ -896,7 +896,7 @@
     },
     {
       "id": "prefix-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded common prefix scalar",
       "keywords": [
         "bounded",
@@ -1183,7 +1183,7 @@
     },
     {
       "id": "prefix-neon",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded common prefix neon",
       "keywords": [
         "bounded",
@@ -1507,7 +1507,7 @@
     },
     {
       "id": "prefix-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded common prefix sve",
       "keywords": [
         "bounded",
@@ -1846,7 +1846,7 @@
     },
     {
       "id": "zero-extend-u32",
-      "kind": "rule",
+      "kind": "atom-expansion",
       "semantic": "zero extend the low 32 bits of a general register to 64 bits",
       "keywords": [
         "MOVLQZX",
@@ -1901,7 +1901,7 @@
     },
     {
       "id": "mul-even-u32-to-u64",
-      "kind": "rule",
+      "kind": "atom-expansion",
       "semantic": "multiply the even unsigned 32-bit lanes of two 128-bit vectors into two 64-bit lanes",
       "keywords": [
         "VPMULUDQ",
@@ -1986,7 +1986,7 @@
     },
     {
       "id": "byte-xor-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded elementwise byte xor scalar",
       "keywords": [
         "xor",
@@ -2109,7 +2109,7 @@
     },
     {
       "id": "byte-xor-neon",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded elementwise byte xor neon",
       "keywords": [
         "xor",
@@ -2255,7 +2255,7 @@
     },
     {
       "id": "byte-xor-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded elementwise byte xor sve",
       "keywords": [
         "xor",
@@ -2381,7 +2381,7 @@
     },
     {
       "id": "u64-sum-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded unsigned u64 sum reduction scalar",
       "keywords": [
         "sum",
@@ -2467,7 +2467,7 @@
     },
     {
       "id": "u64-sum-neon",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded unsigned u64 sum reduction neon",
       "keywords": [
         "sum",
@@ -2568,7 +2568,7 @@
     },
     {
       "id": "u64-sum-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded unsigned u64 sum reduction sve",
       "keywords": [
         "sum",
@@ -2673,7 +2673,7 @@
     },
     {
       "id": "u64-highest-set-index-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "single unsigned 64-bit highest set-bit index zero yields 64",
       "keywords": [
         "highest",
@@ -2757,7 +2757,7 @@
     },
     {
       "id": "u64-lowest-set-index-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "single unsigned 64-bit lowest set-bit index zero yields 64",
       "keywords": [
         "lowest",
@@ -2828,7 +2828,7 @@
     },
     {
       "id": "f64-add-constant-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "f64 add constant in place",
       "keywords": [
         "f64",
@@ -2941,7 +2941,7 @@
     },
     {
       "id": "f64-add-constant-neon",
-      "kind": "block",
+      "kind": "region",
       "semantic": "f64 add constant in place",
       "keywords": [
         "f64",
@@ -3062,7 +3062,7 @@
     },
     {
       "id": "f64-add-constant-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "f64 add constant in place",
       "keywords": [
         "f64",
@@ -3183,7 +3183,7 @@
     },
     {
       "id": "f64-multiply-constant-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "f64 multiply constant in place",
       "keywords": [
         "f64",
@@ -3296,7 +3296,7 @@
     },
     {
       "id": "f64-multiply-constant-neon",
-      "kind": "block",
+      "kind": "region",
       "semantic": "f64 multiply constant in place",
       "keywords": [
         "f64",
@@ -3417,7 +3417,7 @@
     },
     {
       "id": "f64-multiply-constant-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "f64 multiply constant in place",
       "keywords": [
         "f64",
@@ -3538,7 +3538,7 @@
     },
     {
       "id": "byte-count-equal-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded byte count matches equal target scalar",
       "keywords": [
         "bounded",
@@ -3666,7 +3666,7 @@
     },
     {
       "id": "byte-find-any2-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded byte find index first of two scalar",
       "keywords": [
         "bounded",
@@ -3789,7 +3789,7 @@
     },
     {
       "id": "byte-count-equal-neon",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded byte count matches equal target neon",
       "keywords": [
         "bounded",
@@ -3932,7 +3932,7 @@
     },
     {
       "id": "byte-find-any2-neon",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded byte find index first of two neon",
       "keywords": [
         "bounded",
@@ -4081,7 +4081,7 @@
     },
     {
       "id": "byte-count-equal-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded byte count matches equal target sve",
       "keywords": [
         "bounded",
@@ -4237,7 +4237,7 @@
     },
     {
       "id": "byte-find-any2-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded byte find index first of two sve",
       "keywords": [
         "bounded",
@@ -4393,7 +4393,7 @@
     },
     {
       "id": "ascii-valid-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded ASCII high-bit validity check",
       "keywords": [
         "ascii",
@@ -4516,7 +4516,7 @@
     },
     {
       "id": "ascii-valid-neon",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded ASCII high-bit validity check",
       "keywords": [
         "ascii",
@@ -4646,7 +4646,7 @@
     },
     {
       "id": "ascii-valid-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded ASCII high-bit validity check",
       "keywords": [
         "ascii",
@@ -4783,7 +4783,7 @@
     },
     {
       "id": "u32-max-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded unsigned 32-bit maximum reduction scalar",
       "keywords": [
         "max",
@@ -4908,7 +4908,7 @@
     },
     {
       "id": "u32-max-neon",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded unsigned 32-bit maximum reduction neon",
       "keywords": [
         "max",
@@ -5048,7 +5048,7 @@
     },
     {
       "id": "u32-max-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded unsigned 32-bit maximum reduction sve",
       "keywords": [
         "max",
@@ -5191,7 +5191,7 @@
     },
     {
       "id": "u32-indexed-lookup-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "ordered indexed lookup of unsigned 32-bit table entries",
       "keywords": [
         "u32",
@@ -5290,7 +5290,7 @@
     },
     {
       "id": "u32-indexed-lookup-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "ordered indexed lookup of unsigned 32-bit table entries with SVE",
       "keywords": [
         "u32",
@@ -5404,7 +5404,7 @@
     },
     {
       "id": "u8-indexed-u32-lookup-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "ordered byte-indexed lookup of unsigned 32-bit entries from a 256-entry table",
       "keywords": [
         "u8",
@@ -5503,7 +5503,7 @@
     },
     {
       "id": "u8-indexed-u32-lookup-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "ordered byte-indexed lookup of unsigned 32-bit entries from a 256-entry table with SVE",
       "keywords": [
         "u8",
@@ -5617,7 +5617,7 @@
     },
     {
       "id": "i32-max-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded signed 32-bit maximum reduction scalar",
       "keywords": [
         "max",
@@ -5789,7 +5789,7 @@
     },
     {
       "id": "i32-max-neon",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded signed 32-bit maximum reduction neon",
       "keywords": [
         "max",
@@ -5971,7 +5971,7 @@
     },
     {
       "id": "i32-max-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded signed 32-bit maximum reduction sve",
       "keywords": [
         "max",
@@ -6163,7 +6163,7 @@
     },
     {
       "id": "byte-last-any2-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded byte find index last of two scalar",
       "keywords": [
         "bounded",
@@ -6295,7 +6295,7 @@
     },
     {
       "id": "byte-last-any2-neon",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded byte find index last of two neon",
       "keywords": [
         "bounded",
@@ -6453,7 +6453,7 @@
     },
     {
       "id": "byte-last-any2-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded byte find index last of two sve",
       "keywords": [
         "bounded",
@@ -6639,7 +6639,7 @@
     },
     {
       "id": "ascii-printable-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded printable ASCII validation",
       "keywords": [
         "ascii",
@@ -6764,7 +6764,7 @@
     },
     {
       "id": "ascii-printable-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "bounded printable ASCII validation",
       "keywords": [
         "ascii",
@@ -6903,7 +6903,7 @@
     },
     {
       "id": "u32-wrapped-range",
-      "kind": "block",
+      "kind": "region",
       "semantic": "branch outside a half-open unsigned uint32 range after wrapping subtraction",
       "keywords": [
         "uint32",
@@ -6977,7 +6977,7 @@
     },
     {
       "id": "u64-shift-left-zero",
-      "kind": "block",
+      "kind": "region",
       "semantic": "Go uint64 left shift by an unsigned variable count, zero for counts at or above the word width",
       "keywords": [
         "uint64",
@@ -7038,7 +7038,7 @@
     },
     {
       "id": "bitstream-append-lsb-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "Append one right-aligned code to an ordered little-endian bit writer. Flush one word only on strict overflow.",
       "keywords": [
         "bitstream",
@@ -7141,7 +7141,7 @@
     },
     {
       "id": "bounded-code-concat-neon",
-      "kind": "block",
+      "kind": "region",
       "semantic": "Concatenate an ordered pair of right-aligned codes per lane and return total length.",
       "keywords": [
         "bounded",
@@ -7220,7 +7220,7 @@
     },
     {
       "id": "bounded-code-concat-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "Concatenate an ordered pair of right-aligned codes per lane and return total length.",
       "keywords": [
         "bounded",
@@ -7296,7 +7296,7 @@
     },
     {
       "id": "bounded-code-concat-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "Concatenate an ordered pair of right-aligned codes per lane and return total length.",
       "keywords": [
         "bounded",
@@ -7380,7 +7380,7 @@
     },
     {
       "id": "packed-fields-extract-neon",
-      "kind": "block",
+      "kind": "region",
       "semantic": "Split each unsigned 32-bit input at a source-proved bit boundary into two fields.",
       "keywords": [
         "packed",
@@ -7453,7 +7453,7 @@
     },
     {
       "id": "packed-fields-extract-scalar",
-      "kind": "block",
+      "kind": "region",
       "semantic": "Split each unsigned 32-bit input at a source-proved bit boundary into two fields.",
       "keywords": [
         "packed",
@@ -7518,7 +7518,7 @@
     },
     {
       "id": "packed-fields-extract-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "Split each unsigned 32-bit input at a source-proved bit boundary into two fields.",
       "keywords": [
         "packed",
@@ -7591,7 +7591,7 @@
     },
     {
       "id": "table-code-encode-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "Predicated table lookup and code preparation with ordered scalar LSB-first serialization",
       "keywords": [
         "table",
@@ -7785,7 +7785,7 @@
     },
     {
       "id": "packed-token-encode-sve",
-      "kind": "block",
+      "kind": "region",
       "semantic": "Predicated table lookup and code preparation with ordered scalar LSB-first serialization",
       "keywords": [
         "packed",

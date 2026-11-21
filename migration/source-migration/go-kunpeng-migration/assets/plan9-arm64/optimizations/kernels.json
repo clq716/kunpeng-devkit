@@ -31,8 +31,8 @@
         "R4"
       ],
       "files": {
-        "asm": "bytes-equal-scalar/kernel.s.tmpl",
-        "go": "bytes-equal-scalar/kernel.go.tmpl"
+        "asm": "kernels/bytes-equal-scalar/kernel.s.tmpl",
+        "go": "kernels/bytes-equal-scalar/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -96,8 +96,8 @@
         "P1"
       ],
       "files": {
-        "asm": "bytes-equal-sve/kernel.s.tmpl",
-        "go": "bytes-equal-sve/kernel.go.tmpl"
+        "asm": "kernels/bytes-equal-sve/kernel.s.tmpl",
+        "go": "kernels/bytes-equal-sve/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -157,8 +157,8 @@
         "R6"
       ],
       "files": {
-        "asm": "bytes-compare-scalar/kernel.s.tmpl",
-        "go": "bytes-compare-scalar/kernel.go.tmpl"
+        "asm": "kernels/bytes-compare-scalar/kernel.s.tmpl",
+        "go": "kernels/bytes-compare-scalar/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -215,8 +215,8 @@
         "R4"
       ],
       "files": {
-        "asm": "bytes-index-byte-scalar/kernel.s.tmpl",
-        "go": "bytes-index-byte-scalar/kernel.go.tmpl"
+        "asm": "kernels/bytes-index-byte-scalar/kernel.s.tmpl",
+        "go": "kernels/bytes-index-byte-scalar/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -273,8 +273,8 @@
         "R4"
       ],
       "files": {
-        "asm": "bytes-count-byte-scalar/kernel.s.tmpl",
-        "go": "bytes-count-byte-scalar/kernel.go.tmpl"
+        "asm": "kernels/bytes-count-byte-scalar/kernel.s.tmpl",
+        "go": "kernels/bytes-count-byte-scalar/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -339,8 +339,8 @@
         "P1"
       ],
       "files": {
-        "asm": "bytes-count-byte-sve/kernel.s.tmpl",
-        "go": "bytes-count-byte-sve/kernel.go.tmpl"
+        "asm": "kernels/bytes-count-byte-sve/kernel.s.tmpl",
+        "go": "kernels/bytes-count-byte-sve/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -405,8 +405,8 @@
         "V2"
       ],
       "files": {
-        "asm": "bytes-and-neon/kernel.s.tmpl",
-        "go": "bytes-and-neon/kernel.go.tmpl"
+        "asm": "kernels/bytes-and-neon/kernel.s.tmpl",
+        "go": "kernels/bytes-and-neon/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -470,8 +470,8 @@
         "P0"
       ],
       "files": {
-        "asm": "bytes-and-sve/kernel.s.tmpl",
-        "go": "bytes-and-sve/kernel.go.tmpl"
+        "asm": "kernels/bytes-and-sve/kernel.s.tmpl",
+        "go": "kernels/bytes-and-sve/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -536,8 +536,8 @@
         "V2"
       ],
       "files": {
-        "asm": "bytes-or-neon/kernel.s.tmpl",
-        "go": "bytes-or-neon/kernel.go.tmpl"
+        "asm": "kernels/bytes-or-neon/kernel.s.tmpl",
+        "go": "kernels/bytes-or-neon/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -601,8 +601,8 @@
         "P0"
       ],
       "files": {
-        "asm": "bytes-or-sve/kernel.s.tmpl",
-        "go": "bytes-or-sve/kernel.go.tmpl"
+        "asm": "kernels/bytes-or-sve/kernel.s.tmpl",
+        "go": "kernels/bytes-or-sve/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -667,8 +667,8 @@
         "V2"
       ],
       "files": {
-        "asm": "bytes-xor-neon/kernel.s.tmpl",
-        "go": "bytes-xor-neon/kernel.go.tmpl"
+        "asm": "kernels/bytes-xor-neon/kernel.s.tmpl",
+        "go": "kernels/bytes-xor-neon/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -732,8 +732,8 @@
         "P0"
       ],
       "files": {
-        "asm": "bytes-xor-sve/kernel.s.tmpl",
-        "go": "bytes-xor-sve/kernel.go.tmpl"
+        "asm": "kernels/bytes-xor-sve/kernel.s.tmpl",
+        "go": "kernels/bytes-xor-sve/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -795,8 +795,8 @@
         "V3"
       ],
       "files": {
-        "asm": "bytes-popcount-neon/kernel.s.tmpl",
-        "go": "bytes-popcount-neon/kernel.go.tmpl"
+        "asm": "kernels/bytes-popcount-neon/kernel.s.tmpl",
+        "go": "kernels/bytes-popcount-neon/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -867,8 +867,8 @@
         "V1"
       ],
       "files": {
-        "asm": "words-reverse32-neon/kernel.s.tmpl",
-        "go": "words-reverse32-neon/kernel.go.tmpl"
+        "asm": "kernels/words-reverse32-neon/kernel.s.tmpl",
+        "go": "kernels/words-reverse32-neon/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -926,8 +926,8 @@
         "V1"
       ],
       "files": {
-        "asm": "words-reverse64-neon/kernel.s.tmpl",
-        "go": "words-reverse64-neon/kernel.go.tmpl"
+        "asm": "kernels/words-reverse64-neon/kernel.s.tmpl",
+        "go": "kernels/words-reverse64-neon/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -983,8 +983,8 @@
         "R3"
       ],
       "files": {
-        "asm": "words-sum-u64-scalar/kernel.s.tmpl",
-        "go": "words-sum-u64-scalar/kernel.go.tmpl"
+        "asm": "kernels/words-sum-u64-scalar/kernel.s.tmpl",
+        "go": "kernels/words-sum-u64-scalar/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1047,8 +1047,8 @@
         "Z2"
       ],
       "files": {
-        "asm": "words-sum-u64-sve/kernel.s.tmpl",
-        "go": "words-sum-u64-sve/kernel.go.tmpl"
+        "asm": "kernels/words-sum-u64-sve/kernel.s.tmpl",
+        "go": "kernels/words-sum-u64-sve/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1111,8 +1111,8 @@
         "F3"
       ],
       "files": {
-        "asm": "vector-dot-f32-scalar/kernel.s.tmpl",
-        "go": "vector-dot-f32-scalar/kernel.go.tmpl"
+        "asm": "kernels/vector-dot-f32-scalar/kernel.s.tmpl",
+        "go": "kernels/vector-dot-f32-scalar/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1166,8 +1166,8 @@
         "R1"
       ],
       "files": {
-        "asm": "structure-abi0/kernel.s.tmpl",
-        "go": "structure-abi0/kernel.go.tmpl"
+        "asm": "kernels/structure-abi0/kernel.s.tmpl",
+        "go": "kernels/structure-abi0/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1227,9 +1227,9 @@
         "R30"
       ],
       "files": {
-        "asm": "structure-abi0-register-core/kernel.s.tmpl",
-        "go": "structure-abi0-register-core/kernel.go.tmpl",
-        "test": "structure-abi0-register-core/kernel_test.go.tmpl"
+        "asm": "kernels/structure-abi0-register-core/kernel.s.tmpl",
+        "go": "kernels/structure-abi0-register-core/kernel.go.tmpl",
+        "test": "kernels/structure-abi0-register-core/kernel_test.go.tmpl"
       },
       "validation": {
         "status": "candidate",
@@ -1282,8 +1282,8 @@
         "R30"
       ],
       "files": {
-        "asm": "structure-nonleaf-go-call/kernel.s.tmpl",
-        "go": "structure-nonleaf-go-call/kernel.go.tmpl"
+        "asm": "kernels/structure-nonleaf-go-call/kernel.s.tmpl",
+        "go": "kernels/structure-nonleaf-go-call/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1338,8 +1338,8 @@
         "R1"
       ],
       "files": {
-        "asm": "structure-symbol-relocation/kernel.s.tmpl",
-        "go": "structure-symbol-relocation/kernel.go.tmpl"
+        "asm": "kernels/structure-symbol-relocation/kernel.s.tmpl",
+        "go": "kernels/structure-symbol-relocation/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1395,8 +1395,8 @@
         "R2"
       ],
       "files": {
-        "asm": "structure-constant-table/kernel.s.tmpl",
-        "go": "structure-constant-table/kernel.go.tmpl"
+        "asm": "kernels/structure-constant-table/kernel.s.tmpl",
+        "go": "kernels/structure-constant-table/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1457,8 +1457,8 @@
         "V1"
       ],
       "files": {
-        "asm": "structure-neon-tail/kernel.s.tmpl",
-        "go": "structure-neon-tail/kernel.go.tmpl"
+        "asm": "kernels/structure-neon-tail/kernel.s.tmpl",
+        "go": "kernels/structure-neon-tail/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1527,8 +1527,8 @@
         "P0"
       ],
       "files": {
-        "asm": "vector-dot-f32-sve/kernel.s.tmpl",
-        "go": "vector-dot-f32-sve/kernel.go.tmpl"
+        "asm": "kernels/vector-dot-f32-sve/kernel.s.tmpl",
+        "go": "kernels/vector-dot-f32-sve/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1584,8 +1584,8 @@
         "R2"
       ],
       "files": {
-        "asm": "bits-trailing-zero64-scalar/kernel.s.tmpl",
-        "go": "bits-trailing-zero64-scalar/kernel.go.tmpl"
+        "asm": "kernels/bits-trailing-zero64-scalar/kernel.s.tmpl",
+        "go": "kernels/bits-trailing-zero64-scalar/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1643,8 +1643,8 @@
         "R3"
       ],
       "files": {
-        "asm": "bits-highest-set-index64-scalar/kernel.s.tmpl",
-        "go": "bits-highest-set-index64-scalar/kernel.go.tmpl"
+        "asm": "kernels/bits-highest-set-index64-scalar/kernel.s.tmpl",
+        "go": "kernels/bits-highest-set-index64-scalar/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1715,8 +1715,8 @@
         "V5"
       ],
       "files": {
-        "asm": "bytes-ascii-lower-neon/kernel.s.tmpl",
-        "go": "bytes-ascii-lower-neon/kernel.go.tmpl"
+        "asm": "kernels/bytes-ascii-lower-neon/kernel.s.tmpl",
+        "go": "kernels/bytes-ascii-lower-neon/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1790,8 +1790,8 @@
         "V3"
       ],
       "files": {
-        "asm": "bytes-index-any2-neon/kernel.s.tmpl",
-        "go": "bytes-index-any2-neon/kernel.go.tmpl"
+        "asm": "kernels/bytes-index-any2-neon/kernel.s.tmpl",
+        "go": "kernels/bytes-index-any2-neon/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1863,8 +1863,8 @@
         "V1"
       ],
       "files": {
-        "asm": "bytes-common-prefix-neon/kernel.s.tmpl",
-        "go": "bytes-common-prefix-neon/kernel.go.tmpl"
+        "asm": "kernels/bytes-common-prefix-neon/kernel.s.tmpl",
+        "go": "kernels/bytes-common-prefix-neon/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -1930,8 +1930,8 @@
         "R4"
       ],
       "files": {
-        "asm": "bytes-internet-sum-scalar/kernel.s.tmpl",
-        "go": "bytes-internet-sum-scalar/kernel.go.tmpl"
+        "asm": "kernels/bytes-internet-sum-scalar/kernel.s.tmpl",
+        "go": "kernels/bytes-internet-sum-scalar/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -2000,8 +2000,8 @@
         "F2"
       ],
       "files": {
-        "asm": "vector-dot-f64-scalar/kernel.s.tmpl",
-        "go": "vector-dot-f64-scalar/kernel.go.tmpl"
+        "asm": "kernels/vector-dot-f64-scalar/kernel.s.tmpl",
+        "go": "kernels/vector-dot-f64-scalar/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -2069,8 +2069,8 @@
         "F2"
       ],
       "files": {
-        "asm": "vector-distance-squared-f64-scalar/kernel.s.tmpl",
-        "go": "vector-distance-squared-f64-scalar/kernel.go.tmpl"
+        "asm": "kernels/vector-distance-squared-f64-scalar/kernel.s.tmpl",
+        "go": "kernels/vector-distance-squared-f64-scalar/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -2136,8 +2136,8 @@
         "R5"
       ],
       "files": {
-        "asm": "vector-dot-u8-scalar/kernel.s.tmpl",
-        "go": "vector-dot-u8-scalar/kernel.go.tmpl"
+        "asm": "kernels/vector-dot-u8-scalar/kernel.s.tmpl",
+        "go": "kernels/vector-dot-u8-scalar/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -2221,8 +2221,8 @@
         "V1"
       ],
       "files": {
-        "asm": "bytes-hamming-neon/kernel.s.tmpl",
-        "go": "bytes-hamming-neon/kernel.go.tmpl"
+        "asm": "kernels/bytes-hamming-neon/kernel.s.tmpl",
+        "go": "kernels/bytes-hamming-neon/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",
@@ -2296,8 +2296,8 @@
         "P0"
       ],
       "files": {
-        "asm": "vector-add-f32-sve/kernel.s.tmpl",
-        "go": "vector-add-f32-sve/kernel.go.tmpl"
+        "asm": "kernels/vector-add-f32-sve/kernel.s.tmpl",
+        "go": "kernels/vector-add-f32-sve/kernel.go.tmpl"
       },
       "validation": {
         "status": "functionally-validated",

@@ -3,9 +3,9 @@
 
 The three libraries live under assets/plan9-arm64 as data:
 
-- 原子库 atoms:            rules/atoms.json (generated from the corpus and FORMS)
-- 算子库 operators:        rules/operators/<family>.json (contract + recognition patterns)
-- 算子优化库 optimizations: index.json + blocks/index.json (target implementations)
+- 原子库 atoms:            atoms/atoms.json (generated from the corpus and FORMS)
+- 算子库 operators:        operators/<family>.json (contract + recognition patterns)
+- 算子优化库 optimizations: optimizations/kernels.json + optimizations/regions.json
 
 Loading is read-only and never changes matching behavior by itself:
 plan9_recognition consumes operator entries, and the existing pipeline keeps the
@@ -30,11 +30,11 @@ def read(path):
 
 
 def atoms_path(root=ROOT):
-    return Path(root) / "rules" / "atoms.json"
+    return Path(root) / "atoms" / "atoms.json"
 
 
 def operators_directory(root=ROOT):
-    return Path(root) / "rules" / "operators"
+    return Path(root) / "operators"
 
 
 def load_atoms(root=ROOT):
@@ -55,12 +55,12 @@ def load_atoms(root=ROOT):
 
 
 def load_operator_library(root=ROOT):
-    """Return {family: entry} from rules/operators/*.json; {} when the library is empty."""
+    """Return {family: entry} from operators/*.json; {} when the library is empty."""
     directory = operators_directory(root)
     entries = {}
     if not directory.exists():
         return entries
-    for path in sorted(directory.glob("*.json")):
+    for path in sorted(p for p in directory.glob("*.json") if p.name != "registry.json"):
         data = read(path)
         if data.get("schema_version") != 1:
             raise ValueError("operator entry needs schema_version 1: " + path.name)
@@ -102,13 +102,14 @@ def validate_pattern(family, pattern, seen):
 def implementation_index(root=ROOT):
     """Index optimization-library implementations per operator family.
 
-    Region implementations come from blocks/index.json region_match; function
-    implementations from index.json via the legacy semantic-family registry.
+    Region implementations come from optimizations/regions.json region_match;
+    function implementations from optimizations/kernels.json via the legacy
+    semantic-family registry.
     """
-    registry = read(Path(root) / "rules" / "operators.json")
+    registry = read(Path(root) / "operators" / "registry.json")
     families = registry["function_families"]
     index = {}
-    for template in read(Path(root) / "blocks" / "index.json")["templates"]:
+    for template in read(Path(root) / "optimizations" / "regions.json")["templates"]:
         metadata = template.get("region_match")
         if not metadata:
             continue
@@ -116,7 +117,7 @@ def implementation_index(root=ROOT):
         index.setdefault(family, {"region": [], "function": [], "contracts": set()})
         index[family]["region"].append(template["id"])
         index[family]["contracts"].add(json.dumps(metadata["required"], sort_keys=True))
-    for template in read(Path(root) / "index.json")["templates"]:
+    for template in read(Path(root) / "optimizations" / "kernels.json")["templates"]:
         name = template.get("semantic")
         family = families.get(name, name)
         index.setdefault(family, {"region": [], "function": [], "contracts": set()})
@@ -240,7 +241,7 @@ def _pattern_specs(pattern):
 def _validate_consumes(root, entries, index):
     """Consumes declarations must close over operator derives and template parameters."""
     parameters_by_id = {}
-    for template in read(Path(root) / "blocks" / "index.json")["templates"]:
+    for template in read(Path(root) / "optimizations" / "regions.json")["templates"]:
         consumes = template.get("consumes")
         if not consumes:
             continue

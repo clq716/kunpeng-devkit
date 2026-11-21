@@ -75,7 +75,7 @@ def asset_path(root, relative):
     return resolved
 
 
-def load_index(root, index_name="index.json", *, check_files=True):
+def load_index(root, index_name="kernels.json", *, check_files=True):
     root = Path(root).resolve()
     index = read_json(asset_path(root, index_name))
     if (

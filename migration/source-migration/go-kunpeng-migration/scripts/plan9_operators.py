@@ -37,8 +37,8 @@ def read(path):
 
 
 def catalog(*, include_tests=True):
-    registry = read(ASSETS / "rules/operators.json")
-    suites = {s["family"] for s in read(ASSETS / "tests/cases.json")["suites"]} if include_tests else set()
+    registry = read(ASSETS / "operators/registry.json")
+    suites = {s["family"] for s in read(ASSETS / "optimizations/tests/cases.json")["suites"]} if include_tests else set()
     families, structures, atomic = {}, [], []
 
     def add(family, required, binding, test_family):
@@ -51,8 +51,8 @@ def catalog(*, include_tests=True):
         if test_family in suites and test_family not in rule["test_suites"]:
             rule["test_suites"].append(test_family)
 
-    for block in read(ASSETS / "blocks/index.json")["templates"]:
-        if block["kind"] == "rule":
+    for block in read(ASSETS / "optimizations/regions.json")["templates"]:
+        if block["kind"] == "atom-expansion":
             atomic.append(block["id"])
             continue
         metadata = block.get("region_match")
@@ -73,7 +73,7 @@ def catalog(*, include_tests=True):
             },
             test,
         )
-    for item in read(ASSETS / "index.json")["templates"]:
+    for item in read(ASSETS / "optimizations/kernels.json")["templates"]:
         if item["kind"] == "structure":
             structures.append(item["id"])
             continue

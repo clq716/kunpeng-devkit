@@ -18,7 +18,7 @@ from plan9_packing_flow import check_bindings as check_packing_bindings
 from plan9_prefix_region import adapt_prefix
 
 ROOT = emit.DEFAULT_ASSETS
-SLOT = re.compile(r"\s*// BLOCK: ([A-Za-z_]\w*)\s*")
+SLOT = re.compile(r"\s*// SLOT: ([A-Za-z_]\w*)\s*")
 
 
 def read(path):
@@ -31,9 +31,9 @@ def require(ok, message):
 
 
 def catalog():
-    functions = emit.load_index(ROOT)["templates"]
-    blocks = read(ROOT / "blocks/index.json")["templates"]
-    suites = read(ROOT / "tests/cases.json")["suites"]
+    functions = emit.load_index(ROOT / "optimizations")["templates"]
+    regions = read(ROOT / "optimizations/regions.json")["templates"]
+    suites = read(ROOT / "optimizations/tests/cases.json")["suites"]
     library = operators.catalog()
     families = library["families"]
     rule_for = {t["id"]: key for key, family in families.items() for t in family["templates"]}
@@ -42,7 +42,7 @@ def catalog():
         "operators": library,
         "library": plan9_library.report(),
         "atoms": atoms.coverage(),
-        "functions": [
+        "kernels": [
             {
                 "id": f["id"],
                 "kind": f["kind"],
@@ -54,17 +54,17 @@ def catalog():
             }
             for f in functions
         ],
-        "blocks": [
+        "regions": [
             {
                 "id": b["id"],
                 "kind": b["kind"],
                 "region_match": b.get("region_match"),
                 "file": b["file"],
                 "rule": rule_for.get(b["id"]),
-                "role": "atomic-expansion" if b["kind"] == "rule" else "region",
+                "role": "atom-expansion" if b["kind"] == "atom-expansion" else "region",
                 "corpus_ids": b["corpus_ids"],
             }
-            for b in blocks
+            for b in regions
         ],
         "test_suites": [
             {
@@ -330,8 +330,8 @@ def generate(args):
     }
     if pointer_writes:
         evidence(recipe.get("host_evidence"), ("gc_writeback",))
-    funcs = {f["id"]: f for f in emit.load_index(ROOT, check_files=False)["templates"]}
-    blocks = {b["id"]: b for b in read(ROOT / "blocks/index.json")["templates"]}
+    funcs = {f["id"]: f for f in emit.load_index(ROOT / "optimizations", check_files=False)["templates"]}
+    blocks = {b["id"]: b for b in read(ROOT / "optimizations/regions.json")["templates"]}
     choices = {m["id"]: m for m in review["matches"] if m["function_id"] == fn["id"]}
     atom_forms = {
         m["instruction_id"]: m
@@ -470,7 +470,7 @@ def generate(args):
                 evidence(recipe["host_evidence"], ["signature_adapter"])
             details["source_signatures"] = declarations
             details["target_signature"] = item["signature"]
-            whole = emit.load_template(ROOT, item)
+            whole = emit.load_template(ROOT / "optimizations", item)
         elif tid in blocks:
             item = blocks[tid]
             # Parameter flow (dual-track): templates may declare consumes
@@ -506,7 +506,7 @@ def generate(args):
                 details["source_layout"] = layout
             if m and m["family"] in operators.PACKING_FAMILIES:
                 check_packing_bindings(m, component)
-            body, details["binding"] = expand_block(ROOT / "blocks", item, component)
+            body, details["binding"] = expand_block(ROOT / "optimizations/regions", item, component)
             if m and m["coverage"]["kind"] == "vector-byte-lookup":
                 count = component["bindings"]["n"]
                 require(
@@ -688,7 +688,7 @@ def test_subject(review, match_id):
     require(selected and selected["status"] == "matched", "Select a proved source region")
     member_ids = selected.get("fusion", {}).get("members", [match_id])
     catalog = operators.catalog(include_tests=False)["families"]
-    suites = read(ROOT / "tests/cases.json")["suites"]
+    suites = read(ROOT / "optimizations/tests/cases.json")["suites"]
     keys = {k for suite in suites for k in (*suite["selectors"], *suite.get("requires", {}))}
     keys.update(k for suite in suites for case in suite["cases"] for k in case.get("requires", {}))
     keys.update(("min_elements", "max_elements", "length_multiple", "effects"))
