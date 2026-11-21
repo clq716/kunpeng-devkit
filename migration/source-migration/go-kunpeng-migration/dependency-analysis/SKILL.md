@@ -60,7 +60,8 @@ cat "$REPORT"
 
 > **若环境检测报告不存在**（用户跳过阶段 1 直接执行阶段 2），仅根据已有文件识别构建系统；缺失信息记为未知，不补做环境搭建或验证：
 > ```bash
-> find "$PROJECT_ROOT" -maxdepth 3 -name .git -prune -o -type f \
+> STAGE2_PRUNE=(); for d in .git .svn .hg .idea .vscode .vs .zcode .opencode .claude .cursor .codex .continue .codeium .tabnine .windsurf .trae .cline .copilot .roo .augment .agent node_modules .venv venv __pycache__ .cache .gradle .tox .pytest_cache .mypy_cache .devcontainer; do STAGE2_PRUNE+=(-name "$d" -o); done; unset 'STAGE2_PRUNE[-1]'
+> find "$PROJECT_ROOT" \( "${STAGE2_PRUNE[@]}" \) -prune -o -maxdepth 3 -type f \
 >   \( -name "go.mod" -o -name "WORKSPACE" -o -name "Makefile" \
 >   -o -name "BLADE_ROOT" -o -name ".gitmodules" \) -print | sort
 > ```
@@ -87,9 +88,11 @@ cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
 
 **后续内容搜索范围**：先枚举文件路径，再以本节来源记录建立 Bash 文件数组 `STAGE2_GO_FILES`（普通 Go 源码）、`STAGE2_ASM_FILES`（手写汇编）、`STAGE2_BUILD_FILES`（普通构建声明）。每个元素必须是已确认非 Native 的具体文件绝对路径，不得填目录或通配符；Native 专用实现目录、生成物、疑似但来源未明的文件及 `.git` 元数据均不进入数组，不能在搜索后用 `grep -v` 才过滤。混合目录按文件排除，不排除整个依赖模块而漏掉普通 CGO/手写汇编。以下内容查询仅使用这些数组；未完成筛选或数组为空时跳过并记录缺口，不退回全目录搜索。目录枚举保留 `.gitmodules`，需要提交/来源证据时仅做定向只读 Git 查询。
 
-数组构建骨架（先枚举后逐文件确认，禁止先全量搜索后 `grep -v` 反滤）：
+数组构建骨架（先枚举后逐文件确认，禁止先全量搜索后 `grep -v` 反滤；非项目源码目录见排除约束，不进入数组）：
 
 ```bash
+# 非项目源码目录一律 prune(清单见 references/migration-workspace.md,与脚本 EXCLUDED_DIRS 一致)
+STAGE2_PRUNE=(); for d in .git .svn .hg .idea .vscode .vs .zcode .opencode .claude .cursor .codex .continue .codeium .tabnine .windsurf .trae .cline .copilot .roo .augment .agent node_modules .venv venv __pycache__ .cache .gradle .tox .pytest_cache .mypy_cache .devcontainer; do STAGE2_PRUNE+=(-name "$d" -o); done; unset 'STAGE2_PRUNE[-1]'
 STAGE2_GO_FILES=(); STAGE2_ASM_FILES=(); STAGE2_BUILD_FILES=()
 while IFS= read -r f; do
     case "$f" in
@@ -97,7 +100,7 @@ while IFS= read -r f; do
         *.go) STAGE2_GO_FILES+=("$f") ;;
         *)    STAGE2_BUILD_FILES+=("$f") ;;
     esac
-done < <(find "$PROJECT_ROOT" -name .git -prune -o -type f \
+done < <(find "$PROJECT_ROOT" \( "${STAGE2_PRUNE[@]}" \) -prune -o -type f \
     \( -name "*.go" -o -name "*.s" -o -name "*.S" -o -name "go.mod" \
        -o -name "WORKSPACE" -o -name "MODULE.bazel" -o -name "BUILD" \
        -o -name "BUILD.bazel" -o -name "Makefile" -o -name "*.mk" \
@@ -261,15 +264,16 @@ done
 ### 6. 分析 vendor 目录中的预编译二进制
 
 ```bash
-# 查找 vendor 目录中的预编译二进制文件
-find "$PROJECT_ROOT/vendor" -name .git -prune -o -type f \
+# 查找 vendor 目录中的预编译二进制文件(非项目源码目录 prune,清单同 §2 的 STAGE2_PRUNE)
+STAGE2_PRUNE=(); for d in .git .svn .hg .idea .vscode .vs .zcode .opencode .claude .cursor .codex .continue .codeium .tabnine .windsurf .trae .cline .copilot .roo .augment .agent node_modules .venv venv __pycache__ .cache .gradle .tox .pytest_cache .mypy_cache .devcontainer; do STAGE2_PRUNE+=(-name "$d" -o); done; unset 'STAGE2_PRUNE[-1]'
+find "$PROJECT_ROOT/vendor" \( "${STAGE2_PRUNE[@]}" \) -prune -o -type f \
     \( -name "*.so" -o -name "*.a" -o -name "*.dylib" -o -name "*.dll" \) -print 2>/dev/null
 
 # 检查每个二进制文件的架构
 while IFS= read -r -d '' f; do
     printf '%s\n' "$f"
     file "$f"
-done < <(find "$PROJECT_ROOT/vendor" -name .git -prune -o -type f \( -name "*.so" -o -name "*.a" \) -print0 2>/dev/null)
+done < <(find "$PROJECT_ROOT/vendor" \( "${STAGE2_PRUNE[@]}" \) -prune -o -type f \( -name "*.so" -o -name "*.a" \) -print0 2>/dev/null)
 ```
 
 **预编译二进制分析规则**：

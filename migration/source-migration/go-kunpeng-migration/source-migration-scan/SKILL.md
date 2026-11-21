@@ -419,12 +419,12 @@ var size int64 = 0x7FFFFFFF
 
 ```bash
 # 检查 CGO 代码中是否还有未隔离的 x86 intrinsics
-grep -rn '_mm\|_mm256\|_mm512\|__m128\|__m256\|__m512' \
+grep -rn --exclude-dir={.git,.svn,.hg,.idea,.vscode,.vs,.zcode,.opencode,.claude,.cursor,.codex,.continue,.codeium,.tabnine,.windsurf,.trae,.cline,.copilot,.roo,.augment,.agent,node_modules,.venv,venv,__pycache__,.cache,.gradle,.tox,.pytest_cache,.mypy_cache,.devcontainer} '_mm\|_mm256\|_mm512\|__m128\|__m256\|__m512' \
   --include="*.go" $PROJECT_ROOT \
   | grep -v '__x86_64__\|__aarch64__\|//.*_mm'
 
 # 检查是否还有未隔离的 x86 内联汇编
-grep -rn '__asm__\|asm volatile' --include="*.go" $PROJECT_ROOT \
+grep -rn --exclude-dir={.git,.svn,.hg,.idea,.vscode,.vs,.zcode,.opencode,.claude,.cursor,.codex,.continue,.codeium,.tabnine,.windsurf,.trae,.cline,.copilot,.roo,.augment,.agent,node_modules,.venv,venv,__pycache__,.cache,.gradle,.tox,.pytest_cache,.mypy_cache,.devcontainer} '__asm__\|asm volatile' --include="*.go" $PROJECT_ROOT \
   | grep -v '__x86_64__\|__aarch64__\|#if'
 ```
 

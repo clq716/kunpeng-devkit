@@ -7,6 +7,22 @@ import json
 import os
 from pathlib import Path
 import shutil
+
+# Non-project source directories: never copied into the migration snapshot and
+# never hashed by the source baseline (single source: references/migration-workspace.md).
+EXCLUDED_DIRS = frozenset({
+    # VCS metadata
+    ".git", ".svn", ".hg",
+    # AI assistants / agent workspaces
+    ".zcode", ".opencode", ".claude", ".cursor", ".codex", ".continue",
+    ".codeium", ".tabnine", ".windsurf", ".trae", ".cline", ".copilot",
+    ".roo", ".augment", ".agent",
+    # IDE / editor state
+    ".idea", ".vscode", ".vs",
+    # dependency & tool caches
+    "node_modules", ".venv", "venv", "__pycache__", ".cache", ".gradle",
+    ".tox", ".pytest_cache", ".mypy_cache", ".devcontainer",
+})
 import stat
 import subprocess
 import tempfile
@@ -23,7 +39,7 @@ def source_snapshot(root):
 
     def visit(directory):
         for path in directory.iterdir():
-            if path.name == ".git":
+            if path.name in EXCLUDED_DIRS:
                 continue
             mode = path.lstat().st_mode
             name = path.relative_to(root).as_posix()
@@ -71,7 +87,7 @@ def initialize(source, project, record):
     baseline = source_snapshot(source)
     with tempfile.TemporaryDirectory(prefix=".migration-", dir=project.parent) as temp:
         copy = Path(temp) / "source"
-        shutil.copytree(source, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        shutil.copytree(source, copy, symlinks=True, ignore=shutil.ignore_patterns(*EXCLUDED_DIRS))
         require_unchanged(copy, baseline)
         require_unchanged(source, baseline)
 
