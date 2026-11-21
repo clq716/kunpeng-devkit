@@ -144,7 +144,7 @@ def report(root=ROOT):
 
     # Predicate names are defined by the recognition engine; import lazily to
     # keep this module importable without the engine.
-    from plan9_recognition import predicate_names
+    from plan9_recognition import parse_expression, predicate_names, ConstraintError
 
     known_predicates = predicate_names()
     audit = {"atoms": None, "operators": [], "gaps": []}
@@ -195,6 +195,21 @@ def report(root=ROOT):
                 predicate = name.split(":", 1)[0]
                 if predicate not in known_predicates:
                     raise ValueError(f"{ident}/{pattern['id']}: unknown predicate {predicate}")
+            declared_op_classes = set(entry.get("op_classes") or {})
+            for spec in _pattern_specs(pattern):
+                if spec.get("op_class") and spec["op_class"] not in declared_op_classes:
+                    raise ValueError(f"{ident}/{pattern['id']}: unknown op_class {spec['op_class']}")
+            for text in pattern.get("constraints", []):
+                try:
+                    parse_expression(text)
+                except ConstraintError as error:
+                    raise ValueError(f"{ident}/{pattern['id']}: bad constraint {text!r}: {error}") from None
+            for key, text in (pattern.get("derives") or {}).items():
+                try:
+                    parse_expression(text)
+                except ConstraintError as error:
+                    raise ValueError(f"{ident}/{pattern['id']}: bad derives {key}={text!r}: {error}") from None
+        _validate_consumes(root, entries, index)
         audit["operators"].append(item)
     legacy = sorted(set(index) - set(entries))
     audit["legacy_families"] = legacy
@@ -206,7 +221,48 @@ def _pattern_terms(pattern):
     nodes = shape.get("nodes", [])
     tail = shape.get("tail", [])
     body = shape.get("body", [])
-    for spec in [*nodes, *tail, *body]:
+    repeat = (shape.get("body_repeat") or {}).get("nodes", [])
+    for spec in [*nodes, *tail, *body, *repeat]:
         term = spec.get("term") or spec.get("op")
         if isinstance(term, str):
             yield term
+
+
+def _pattern_specs(pattern):
+    shape = pattern.get("shape", {})
+    nodes = shape.get("nodes", [])
+    tail = shape.get("tail", [])
+    body = shape.get("body", [])
+    repeat = (shape.get("body_repeat") or {}).get("nodes", [])
+    yield from [*nodes, *tail, *body, *repeat]
+
+
+def _validate_consumes(root, entries, index):
+    """Consumes declarations must close over operator derives and template parameters."""
+    parameters_by_id = {}
+    for template in read(Path(root) / "blocks" / "index.json")["templates"]:
+        consumes = template.get("consumes")
+        if not consumes:
+            continue
+        family = (template.get("region_match") or {}).get("family")
+        parameters_by_id[template["id"]] = (
+            template.get("parameters", {}),
+            family,
+            consumes,
+        )
+    for template_id, (parameters, family, consumes) in parameters_by_id.items():
+        entry = entries.get(family)
+        derives_keys = set()
+        if entry:
+            for pattern in entry["recognition"]["patterns"]:
+                derives_keys.update((pattern.get("derives") or {}).keys())
+        for param, source in consumes.items():
+            if param not in parameters:
+                raise ValueError(f"{template_id}: consumed {param} is not a template parameter")
+            if not isinstance(source, str) or not source.startswith("derives."):
+                raise ValueError(f"{template_id}: consumes source for {param} must be derives.<key>")
+            key = source[len("derives."):]
+            if family not in entries:
+                raise ValueError(f"{template_id}: consumes derives for family {family} without an operator entry")
+            if derives_keys and key not in derives_keys:
+                raise ValueError(f"{template_id}: {family} derives lack the consumed key {key}")

@@ -134,27 +134,208 @@ def _no_gc_pointer_writes(ctx):
 
 
 # --- pattern compilation ------------------------------------------------------
+#
+# Parameter model: patterns declare shape variables (matched from the source),
+# constraints over them (checked after matching), and derives (generation
+# parameters evaluated for the optimization library). Contract facts stay in
+# "contract" and flow to the verification pipeline unchanged.
+
+
+class ConstraintError(ValueError):
+    """A constraint or expression cannot be evaluated against the binding."""
+
+
+_TOKEN = re.compile(r"\s*(==|!=|[()+\-*/,]|\d+|[A-Za-z_]\w*)")
+
+
+def tokenize(text):
+    position, tokens = 0, []
+    while position < len(text):
+        match = _TOKEN.match(text, position)
+        if match is None:
+            if text[position].isspace():
+                position += 1
+                continue
+            raise ConstraintError(f"bad constraint syntax at {text[position:]!r}")
+        tokens.append(match[1])
+        position = match.end()
+    return tokens
+
+
+class _Parser:
+    """Recursive descent for: cmp := distinct(...) | expr (('=='|'!=') expr)?"""
+
+    def __init__(self, tokens):
+        self.tokens, self.position = tokens, 0
+
+    def peek(self):
+        return self.tokens[self.position] if self.position < len(self.tokens) else None
+
+    def take(self, expected=None):
+        token = self.peek()
+        if token is None or (expected is not None and token != expected):
+            raise ConstraintError(f"expected {expected!r}, found {token!r}")
+        self.position += 1
+        return token
+
+    def factor(self):
+        token = self.take()
+        if token == "(":
+            inner = self.expr()
+            self.take(")")
+            return inner
+        if token == "-":
+            return ("neg", self.factor())
+        if token.isdigit():
+            return ("num", int(token))
+        if re.fullmatch(r"[A-Za-z_]\w*", token):
+            return ("var", token)
+        raise ConstraintError(f"unexpected token {token!r}")
+
+    def term(self):
+        node = self.factor()
+        while self.peek() in ("*", "/"):
+            op = self.take()
+            node = (op, node, self.factor())
+        return node
+
+    def expr(self):
+        node = self.term()
+        while self.peek() in ("+", "-"):
+            op = self.take()
+            node = (op, node, self.term())
+        return node
+
+    def arguments(self):
+        self.take("(")
+        names = [self.take()]
+        while self.peek() == ",":
+            self.take(",")
+            names.append(self.take())
+        self.take(")")
+        return names
+
+    def comparison(self):
+        if self.peek() == "distinct":
+            self.take()
+            return ("distinct", self.arguments())
+        if self.peek() == "distinct_from":
+            self.take()
+            names = self.arguments()
+            if len(names) < 2:
+                raise ConstraintError("distinct_from needs a head and at least one tail")
+            return ("distinct_from", names[0], names[1:])
+        left = self.expr()
+        if self.peek() in ("==", "!="):
+            op = self.take()
+            return (op, left, self.expr())
+        return left
+
+
+def parse_expression(text):
+    parser = _Parser(tokenize(text))
+    tree = parser.comparison()
+    if parser.peek() is not None:
+        raise ConstraintError(f"trailing tokens in {text!r}")
+    return tree
+
+
+def evaluate(tree, env):
+    """Evaluate a parsed expression; ValueError/ZeroDivisionError on bad bindings."""
+    head = tree[0]
+    if head == "num":
+        return tree[1]
+    if head == "neg":
+        return -evaluate(tree[1], env)
+    if head == "var":
+        if tree[1] not in env:
+            raise ConstraintError(f"unbound variable {tree[1]}")
+        return env[tree[1]]
+    if head in ("+", "-", "*", "/"):
+        left, right = evaluate(tree[1], env), evaluate(tree[2], env)
+        if not all(isinstance(v, int) for v in (left, right)):
+            raise ConstraintError(f"arithmetic on non-integer {left!r}, {right!r}")
+        if head == "+":
+            return left + right
+        if head == "-":
+            return left - right
+        if head == "*":
+            return left * right
+        if right == 0:
+            raise ConstraintError("division by zero")
+        return left // right
+    if head == "==":
+        return evaluate(tree[1], env) == evaluate(tree[2], env)
+    if head == "!=":
+        return evaluate(tree[1], env) != evaluate(tree[2], env)
+    if head == "distinct":
+        values = [env[name] for name in tree[1]]
+        return len(set(values)) == len(values)
+    if head == "distinct_from":
+        first = env[tree[1]]
+        return all(first != env[name] for name in tree[2])
+    raise ConstraintError(f"unknown expression node {head}")
+
+
+def evaluate_constraint(tree, env):
+    """True/False on comparable bindings; ConstraintError propagates to the caller."""
+    return bool(evaluate(tree, env))
 
 
 class NodeSpec:
-    __slots__ = ("node", "op", "memory", "args", "writes")
+    __slots__ = ("node", "op", "op_class", "memory", "args", "writes", "imm", "disp")
 
     def __init__(self, raw):
         self.node = raw["node"]
-        self.op = expression(raw["op"])
-        self.memory = raw.get("memory")
+        self.op_class = raw.get("op_class")
+        if "op" not in raw and self.op_class is None:
+            raise ValueError(f"node {self.node} needs op or op_class")
+        self.op = expression(raw["op"]) if raw.get("op") is not None else None
+        self.memory = dict(raw.get("memory")) if raw.get("memory") else None
+        self.disp = None
+        if self.memory is not None and "disp" in self.memory:
+            declared = self.memory.pop("disp")
+            if isinstance(declared, int):
+                self.disp = declared
+            else:
+                # {{k}} is the repetition counter placeholder; rewrite to the
+                # plain identifier so the expression parser can bind it.
+                self.disp = parse_expression(declared.replace("{{k}}", "k"))
         self.args = {int(k): v for k, v in (raw.get("args") or {}).items()}
         self.writes = raw.get("writes") or []
+        self.imm = raw.get("imm")
+
+    def opcode(self, op_classes):
+        if self.op_class is not None:
+            source = (op_classes or {}).get(self.op_class)
+            if source is None:
+                raise ValueError(f"node {self.node} references unknown op_class {self.op_class}")
+            return expression("|".join(source.split()))
+        return self.op
+
+
+class RepeatSpec:
+    __slots__ = ("times", "low", "high", "nodes")
+
+    def __init__(self, raw):
+        self.times = raw["times"]
+        low, high = raw.get("range", [1, 8])
+        self.low, self.high = int(low), int(high)
+        self.nodes = [NodeSpec(item) for item in raw["nodes"]]
 
 
 class Shape:
-    __slots__ = ("kind", "single_block", "tail", "body", "nodes", "edges")
+    __slots__ = ("kind", "single_block", "tail", "body", "body_repeat", "nodes", "edges")
 
     def __init__(self, raw):
         self.kind = raw["kind"]
         self.single_block = bool(raw.get("single_block"))
         self.tail = [NodeSpec(item) for item in raw.get("tail", [])]
         self.body = [NodeSpec(item) for item in raw.get("body", [])]
+        repeat = raw.get("body_repeat")
+        self.body_repeat = RepeatSpec(repeat) if repeat else None
+        if self.body and self.body_repeat:
+            raise ValueError("shape cannot declare both body and body_repeat")
         self.nodes = [NodeSpec(item) for item in raw.get("nodes", [])]
         self.edges = [
             (edge[0], edge[1], edge[2] if len(edge) > 2 else None) for edge in raw.get("edges", [])
@@ -162,9 +343,12 @@ class Shape:
 
 
 class Pattern:
-    __slots__ = ("id", "kind", "scope", "shape", "predicates", "facts", "requirements", "comment")
+    __slots__ = (
+        "id", "kind", "scope", "shape", "predicates", "facts", "requirements", "comment",
+        "variables", "constraints", "derives", "repeat_names",
+    )
 
-    def __init__(self, family, raw):
+    def __init__(self, family, raw, op_classes=None):
         self.id = f"{family}/{raw['id']}"
         self.kind = raw["kind"]
         self.scope = raw["scope"]
@@ -176,29 +360,72 @@ class Pattern:
         self.facts = raw.get("facts") or {}
         self.requirements = raw.get("requirements")
         self.comment = raw.get("comment", "")
+        self.variables = raw.get("variables") or {}
+        for name, spec in self.variables.items():
+            if "const" in spec and "domain" in spec:
+                raise ValueError(f"{self.id}: variable {name} cannot be both const and domain")
+            if "const" not in spec and spec.get("domain") not in ("gpr64", "imm", "int"):
+                raise ValueError(f"{self.id}: variable {name} needs const or a known domain")
+        self.constraints = [parse_expression(text) for text in raw.get("constraints", [])]
+        self.derives = {key: parse_expression(text) for key, text in (raw.get("derives") or {}).items()}
+        self.repeat_names = set()
+        if self.shape.body_repeat:
+            self.repeat_names = {spec.node for spec in self.shape.body_repeat.nodes} | {self.shape.body_repeat.times}
+        # Resolve op_class references against the operator entry now, failing fast.
+        repeat = self.shape.body_repeat.nodes if self.shape.body_repeat else []
+        for spec in self.shape.tail + self.shape.body + repeat + self.shape.nodes:
+            spec.opcode(op_classes)
 
 
 class CompiledOperator:
-    __slots__ = ("family", "contract", "patterns")
+    __slots__ = ("family", "contract", "patterns", "op_classes")
 
     def __init__(self, entry):
         self.family = entry["id"]
         self.contract = entry["contract"]
-        self.patterns = [Pattern(self.family, raw) for raw in entry["recognition"]["patterns"]]
+        self.op_classes = entry.get("op_classes") or {}
+        self.patterns = [Pattern(self.family, raw, self.op_classes) for raw in entry["recognition"]["patterns"]]
 
 
-def _match_memory(spec, ins, bound):
-    """Return the address AST satisfying the memory clause, plus new bindings."""
+def _match_memory(spec, disp, ins, bound, k=None):
+    """Return the address AST satisfying the memory clause, plus new bindings.
+
+    `disp` is a parsed expression (or int) the effective offset must equal;
+    it evaluates against the current bindings plus the repetition counter k.
+    """
     new = {}
     for effect, address in memory_accesses(ins):
         if address.get("kind") != "memory":
             continue
-        if spec.get("access") and effect.get("access") != spec["access"]:
+        width_spec = spec.get("width_bits")
+        if isinstance(width_spec, dict) and "bind" in width_spec:
+            # Bindable access width: the source instruction decides the value.
+            width = effect.get("width_bits")
+            if not isinstance(width, int):
+                continue
+            bind_name = width_spec["bind"]
+            if bind_name in bound:
+                if bound[bind_name] != width:
+                    continue
+            else:
+                new[bind_name] = width
+        elif width_spec is not None and effect.get("width_bits") != width_spec:
             continue
-        if spec.get("width_bits") is not None and effect.get("width_bits") != spec["width_bits"]:
+        if spec.get("access") and effect.get("access") != spec["access"]:
             continue
         if spec.get("scale") is not None and address.get("scale") != spec["scale"]:
             continue
+        if disp is not None:
+            try:
+                expected = evaluate(disp, {**bound, "k": k})
+            except ConstraintError:
+                continue
+            # The extractor omits a zero offset (omitempty), so absence means 0.
+            actual = address.get("offset")
+            if not isinstance(actual, int):
+                actual = 0
+            if not isinstance(expected, int) or actual != expected:
+                continue
         ok = True
         for key in ("base", "index"):
             want = spec.get(key)
@@ -219,22 +446,47 @@ def _match_memory(spec, ins, bound):
     return None, None
 
 
-def _match_node(spec, ins, bound):
+def _match_node(spec, ins, bound, k=None):
     """Match one instruction against a node spec; return new bindings or None."""
     if not isinstance(ins.get("op"), str) or not spec.op.fullmatch(ins["op"]):
         return None
     new = {}
     address = None
     if spec.memory is not None:
-        address, memory_new = _match_memory(spec.memory, ins, bound)
+        address, memory_new = _match_memory(spec.memory, spec.disp, ins, bound, k)
         if address is None:
             return None
         new.update(memory_new)
     values = argv(ins)
-    for pos, name in sorted(spec.args.items()):
-        if pos >= len(values):
+    if spec.imm is not None:
+        bind = spec.imm.get("bind")
+        found = next((text for text in values if text.startswith("$")), None)
+        if found is not None:
+            try:
+                value = int(found[1:], 0)
+            except ValueError:
+                return None
+            if bind:
+                if bind in bound:
+                    if bound[bind] != value:
+                        return None
+                else:
+                    new[bind] = value
+        elif "absent_value" not in spec.imm:
             return None
-        got = values[pos]
+        else:
+            absent = spec.imm["absent_value"]
+            if bind:
+                if bind in bound:
+                    if bound[bind] != absent:
+                        return None
+                else:
+                    new[bind] = absent
+    for pos, name in sorted(spec.args.items(), key=lambda item: (item[0] < 0, item[0])):
+        actual = pos if pos >= 0 else len(values) + pos
+        if not 0 <= actual < len(values):
+            return None
+        got = values[actual]
         if name in bound:
             if bound[name] != got:
                 return None
@@ -267,15 +519,15 @@ def _verify_edge(edge, by_node, flow):
     )
 
 
-def _match_loop_tail(shape, code, bound):
-    """Match an exact body followed by an exact latch tail, from the end."""
+def _match_loop_tail(shape, code, bound, flow):
+    """Match an exact body (or a repeated body unit) followed by an exact latch tail."""
     tail = shape.tail
-    if len(code) < len(tail) + len(shape.body):
+    if len(code) < len(tail):
         return None
     bound = dict(bound)
     by_node, by_address = {}, {}
-    for spec, ins in zip(tail, code[len(code) - len(tail) :]):
-        result = _match_node(spec, ins, bound)
+    for spec, ins in zip(tail, code[len(code) - len(tail):]):
+        result = _match_node(spec, ins, bound, None)
         if result is None:
             return None
         new, address = result
@@ -283,29 +535,68 @@ def _match_loop_tail(shape, code, bound):
         by_node[spec.node] = ins
         if address is not None:
             by_address[spec.node] = address
-    body = code[: len(code) - len(tail)]
-    if len(body) != len(shape.body):
-        return None
-    for spec, ins in zip(shape.body, body):
-        result = _match_node(spec, ins, bound)
-        if result is None:
+    remaining = code[: len(code) - len(tail)]
+    repetitions = []
+    if shape.body_repeat is not None:
+        repeat = shape.body_repeat
+        unit_len = len(repeat.nodes)
+        if unit_len == 0:
             return None
-        new, address = result
-        bound.update(new)
-        by_node[spec.node] = ins
-        if address is not None:
-            by_address[spec.node] = address
-    return bound, by_node, by_address
+        times = len(remaining) // unit_len
+        if times * unit_len != len(remaining) or not repeat.low <= times <= repeat.high:
+            return None
+        if repeat.times in bound and bound[repeat.times] != times:
+            return None
+        bound[repeat.times] = times
+        for k in range(times):
+            rep_env = dict(bound)
+            rep_nodes = {}
+            for spec, ins in zip(repeat.nodes, remaining[k * unit_len:(k + 1) * unit_len]):
+                result = _match_node(spec, ins, rep_env, k)
+                if result is None:
+                    return None
+                new, address = result
+                rep_env.update(new)
+                bound.update(new)
+                rep_nodes[spec.node] = ins
+                by_node[spec.node] = ins
+                if address is not None:
+                    by_address[spec.node] = address
+            repetitions.append((rep_env, rep_nodes))
+    else:
+        if len(remaining) != len(shape.body):
+            return None
+        for spec, ins in zip(shape.body, remaining):
+            result = _match_node(spec, ins, bound, None)
+            if result is None:
+                return None
+            new, address = result
+            bound.update(new)
+            by_node[spec.node] = ins
+            if address is not None:
+                by_address[spec.node] = address
+    repeat_names = {spec.node for spec in shape.body_repeat.nodes} if shape.body_repeat else set()
+    for edge in shape.edges:
+        head, consumer = edge[0], edge[1]
+        if shape.body_repeat is not None and head in repeat_names and consumer in repeat_names:
+            for _, rep_nodes in repetitions:
+                if not _verify_edge(edge, rep_nodes, flow):
+                    return None
+        elif not _verify_edge(edge, by_node, flow):
+            return None
+    return bound, by_node, by_address, repetitions
 
 
-def _match_chain(shape, code, flow):
-    """Bind the chain nodes in code order, verifying each edge while growing."""
+def _match_chain(shape, code, flow, bound=None):
+    """Bind the chain nodes in code order; verify each edge as soon as both of
+    its endpoints are bound, so edges may span non-adjacent nodes."""
     if not shape.nodes:
         return None
     first = shape.nodes[0]
+    start_env = dict(bound or {})
     for start, ins in enumerate(code):
-        bound, by_node, by_address = {}, {}, {}
-        result = _match_node(first, ins, bound)
+        bound, by_node, by_address = dict(start_env), {}, {}
+        result = _match_node(first, ins, bound, None)
         if result is None:
             continue
         new, address = result
@@ -315,11 +606,12 @@ def _match_chain(shape, code, flow):
             by_address[first.node] = address
         cursor = start
         matched = True
-        for spec, edge in zip(shape.nodes[1:], shape.edges):
+        pending = list(range(len(shape.edges)))
+        for spec in shape.nodes[1:]:
             found = None
             for j in range(cursor + 1, len(code)):
                 trial_bound, trial_by, trial_addr = dict(bound), dict(by_node), dict(by_address)
-                result = _match_node(spec, code[j], trial_bound)
+                result = _match_node(spec, code[j], trial_bound, None)
                 if result is None:
                     continue
                 new, address = result
@@ -327,16 +619,28 @@ def _match_chain(shape, code, flow):
                 trial_by[spec.node] = code[j]
                 if address is not None:
                     trial_addr[spec.node] = address
-                if not _verify_edge(edge, trial_by, flow):
+                still_pending = []
+                ok = True
+                for index in pending:
+                    edge = shape.edges[index]
+                    if edge[0] in trial_by and edge[1] in trial_by:
+                        if not _verify_edge(edge, trial_by, flow):
+                            ok = False
+                            break
+                    else:
+                        still_pending.append(index)
+                if not ok:
                     continue
-                found = (j, trial_bound, trial_by, trial_addr)
+                found = (j, trial_bound, trial_by, trial_addr, still_pending)
                 break
             if found is None:
                 matched = False
                 break
-            cursor, bound, by_node, by_address = found
-        if matched:
-            return bound, by_node, by_address
+            cursor, bound, by_node, by_address, pending = found
+        if matched and not pending:
+            return bound, by_node, by_address, []
+        if matched and pending:
+            matched = False
     return None
 
 
@@ -365,6 +669,32 @@ def recall_requirements(family, contract):
     requirements.extend("fact." + key for key in contract)
     requirements.append("host-binding-and-exits")
     return requirements
+
+
+def _referenced(tree):
+    names = set()
+
+    def walk(node):
+        if not isinstance(node, tuple):
+            return
+        head = node[0]
+        if head == "var":
+            names.add(node[1])
+        elif head == "num":
+            return
+        elif head == "neg":
+            walk(node[1])
+        elif head in ("+", "-", "*", "/", "==", "!="):
+            walk(node[1])
+            walk(node[2])
+        elif head == "distinct":
+            names.update(node[1])
+        elif head == "distinct_from":
+            names.add(node[1])
+            names.update(node[2])
+
+    walk(tree)
+    return names
 
 
 class Engine:
@@ -413,22 +743,41 @@ class Engine:
         code = code_by_region.get(id(region), [])
         if not code:
             return None
+        initial = {
+            name: spec["const"] for name, spec in pattern.variables.items() if "const" in spec
+        }
         if pattern.shape.kind == "loop-tail":
             if region["kind"] != "loop" or len(region["blocks"]) != 1:
                 return None
-            matched = _match_loop_tail(pattern.shape, code, {})
+            matched = _match_loop_tail(pattern.shape, code, initial, flow)
         elif pattern.shape.kind == "chain":
-            matched = _match_chain(pattern.shape, code, flow)
+            matched = _match_chain(pattern.shape, code, flow, initial)
         else:
             return None
         if matched is None:
             return None
-        bound, by_node, by_address = matched
+        bound, by_node, by_address, repetitions = matched
+        bound_ids = {ins["id"] for ins in by_node.values()}
+        for _, rep_nodes in repetitions:
+            bound_ids.update(ins["id"] for ins in rep_nodes.values())
+        # Derives run before validation: a derives entry may bind a declared
+        # variable (e.g. W from W_bits/8) that the shape cannot bind directly.
+        derives = {}
+        for key, tree in pattern.derives.items():
+            try:
+                bound[key] = evaluate(tree, bound)
+            except ConstraintError:
+                return None
+            derives[key] = bound[key]
+        if not self._check_variables(pattern, bound):
+            return None
+        if not self._check_constraints(pattern, bound, repetitions):
+            return None
         ctx = {
             "fn": fn,
             "region": region,
             "code": code,
-            "bound_ids": {ins["id"] for ins in by_node.values()},
+            "bound_ids": bound_ids,
             "bound": bound,
             "contract": operator.contract,
             "flow": flow,
@@ -450,6 +799,12 @@ class Engine:
             "blocks": list(region["blocks"]),
             "facts": _derive_facts(pattern.facts, bound, by_node, by_address),
         }
+        if pattern.variables:
+            proposal["bindings"] = {
+                name: bound[name] for name in pattern.variables if name in bound
+            }
+        if pattern.derives:
+            proposal["derives"] = derives
         if pattern.kind == "proof":
             proposal["requirements"] = list(pattern.requirements or [])
         else:
@@ -458,6 +813,46 @@ class Engine:
             proposal["evidence"] = [ins["id"] for ins in by_node.values()]
             proposal["requirements"] = recall_requirements(operator.family, operator.contract)
         return proposal
+
+    def _check_variables(self, pattern, bound):
+        """Every declared variable must be bound and satisfy its domain."""
+        for name, spec in pattern.variables.items():
+            if "const" in spec:
+                continue
+            if name not in bound:
+                return False
+            value = bound[name]
+            domain = spec.get("domain")
+            if domain == "gpr64":
+                if not (isinstance(value, str) and re.fullmatch(REG, value)):
+                    return False
+            else:
+                if not isinstance(value, int):
+                    return False
+                if "range" in spec:
+                    low, high = spec["range"]
+                    if not low <= value <= high:
+                        return False
+        return True
+
+    def _check_constraints(self, pattern, bound, repetitions):
+        """Evaluate constraints on the final binding and on each repetition env.
+
+        A constraint referencing repetition-only bindings (like a per-unit temp
+        register) is additionally evaluated inside every repetition so that
+        e.g. an alias between the temp and the accumulator fails in any unit.
+        """
+        for tree in pattern.constraints:
+            try:
+                if not evaluate_constraint(tree, bound):
+                    return False
+                names = _referenced(tree)
+                for rep_env, _ in repetitions:
+                    if names and names <= rep_env.keys() and not evaluate_constraint(tree, rep_env):
+                        return False
+            except ConstraintError:
+                return False
+        return True
 
 
 def make_engine(entries=None):

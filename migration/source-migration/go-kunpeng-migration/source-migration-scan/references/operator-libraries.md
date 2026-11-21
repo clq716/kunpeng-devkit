@@ -68,12 +68,66 @@ ARM64 展开引用                   （源端形状，amd64 世界）          
 
 **谓词字典**（`scripts/plan9_recognition.py` 的 `PREDICATES` 注册表，按需扩充）：
 `closed_region`、`no_unresolved_gaps`、`no_forbidden_effects`（包裹既有矛盾效果检查）、
-`distinct_regs` / `distinct_from` / `distinct_pair`、`isolated_control_regs`（控制寄存器
-不被未绑定指令改写）、`no_gc_pointer_writes`。带参谓词写作 `名字:参数1,参数2`。
+`distinct_regs` / `distinct_from` / `distinct_pair`（参数化判断，新 pattern 改用约束表达）、
+`isolated_control_regs`（控制寄存器不被未绑定指令改写）、`no_gc_pointer_writes`。
+带参谓词写作 `名字:参数1,参数2`。
 
-**shape 节点术语**：`op` 为归一化 opcode 的正则；`memory` 支持
-`access/width_bits/scale/base/index`（base/index 绑定或断言到值绑定）；`args` 按位置绑定；
-`writes` 断言写入值。链式边不指名值时取"生产者写入 ∩ 消费者读取且 reaching-def 唯一"的值。
+**shape 节点术语**：`op` 为归一化 opcode 的正则（或 `op_class` 引用条目级 `op_classes`
+指令组）；`memory` 支持 `access/scale/base/index`（绑定或断言）、`width_bits`（字面量，
+或 `{"bind": "变量"}` 从源指令绑定访问宽度）、`disp`（字面量或表达式）；`args` 按位置绑定，
+负位置从末尾计数；`imm: {"bind": 变量, "absent_value": n}` 绑定立即数（无立即数时取缺省值，
+如 `INCQ` 等价步长 1）；`writes` 断言写入值。链式边不指名值时取"生产者写入 ∩ 消费者读取
+且 reaching-def 唯一"的值；`loop-tail` 的 `body_repeat` 用量词展开循环体（`times`/`range`），
+单元内 `disp` 表达式的 `{{k}}` 为重复计数。
+
+## 2.5 形状与参数分离：variables / constraints / derives
+
+三库只描述**形状**；参数按三类显式流动，全部在 pattern 条目上声明：
+
+```jsonc
+{
+  "variables": {                      // 形状变量：匹配时从源码绑定
+    "E": {"const": 8},                          // 常量
+    "index": {"domain": "gpr64"},               // 寄存器类
+    "step_elems": {"domain": "imm", "range": [1, 16]},   // 立即数 + 值域
+    "times": {"domain": "int", "range": [1, 16]}
+  },
+  "constraints": [                    // 跨变量约束（求值失败即拒绝提案）
+    "step_elems == times",
+    "distinct_from(accumulator, base, index, count)",
+    "index != count"
+  ],
+  "derives": {                        // 生成参数：求值后随提案流入优化库
+    "unroll": "times", "step": "step_elems"
+  }
+}
+```
+
+约束/推导表达式支持 `+ - * / == !=`、`distinct(...)`、`distinct_from(a, 其余...)`，
+纯整数算术，寄存器值只参与比较；`derives` 可回填同名变量（先求值、后校验，如
+`"W": "W_bits / 8"` 把从访问宽度绑定的 `W_bits` 换算成字节宽度）。求值在**最终绑定**
+和**每个重复单元环境**上分别进行，别名（如临时寄存器撞累加器）在任一单元失败即整体拒绝。
+
+参数的三个去向：
+
+1. **识别判断** → `constraints`（替代谓词携带参数的旧写法，谓词库只留形状无关的语义判断）
+2. **提案输出** → match 的 `bindings`（形状变量）与 `derives`（生成参数），随候选清单
+   进入 components，供阶段 5/6 溯源
+3. **优化库消费** → 模板条目 `consumes: {模板参数: "derives.<键>"}`：generate 装配
+   bindings 时自动注入（recipe 人工绑定优先），`param_domains` 复用模板参数既有的
+   uint min/max 域机制。旧的三处参数特判（混合编码 layout、packing split 校验、
+   查表 elements 前导）保留为权威，与声明做一致性核对（双轨）。
+
+**原子库域表（双轨）**：`atoms.json` 顶层 `domains` 节声明操作数取值域（立即数 range、
+立即数谓词、寄存器别名表、向量宽度与寄存器上限、结构类清单），由 `plan9_atoms.py export`
+从解析器常量生成；`--check` 除再生一致外，还对每个域取边界值跑解析器做行为一致性抽样
+（声明是权威，解析器是执行器，两者漂移即失败）。
+
+**门禁基线**（fastgo v7 + fixtures）：识别引擎与手写识别器差分 `changed=0`；
+展开循环正例获得 proof 级提案（`bindings/derives` 完整）、步长不匹配负例被拒；
+掩码扫描参数化 pattern 以宽度绑定命中 16/32 字节两种 ISA 拼写（fastgo 新增 8 个
+bounded-first-difference 召回，已有证明不被降级）；`export --check` 全绿且匹配输出
+逐字节不变。
 
 ## 3 识别引擎与接入
 

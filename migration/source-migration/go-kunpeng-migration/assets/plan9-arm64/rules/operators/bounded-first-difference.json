@@ -34,6 +34,38 @@
           "no_gc_pointer_writes"
         ],
         "facts": {}
+      },
+      {
+        "id": "prefix-diff-mask-scan-loop",
+        "kind": "recall",
+        "scope": "loop",
+        "comment": "Vector prefix loop: load both streams at the cursor with one full vector each, compare bytes, and move the equality mask to a general register. The compare width is bound from the load's access width (128/256 bits), so one parameterized pattern covers the SSE2 and AVX2 spellings; the AVX-512 K-register spelling (VPCMPB+KTESTQ) has no PMOVMSKB stage and stays with its own future pattern. Recall tier: the proven guarded-prefix-window recognition keeps ownership of these regions and overwrites this proposal when it fires.",
+        "variables": {
+          "W_bits": {"domain": "imm", "range": [128, 512]},
+          "W": {"domain": "imm", "range": [16, 64]},
+          "a": {"domain": "gpr64"},
+          "b": {"domain": "gpr64"},
+          "cursor": {"domain": "gpr64"}
+        },
+        "constraints": ["W == W_bits / 8"],
+        "derives": {"W": "W_bits / 8", "width_bytes": "W"},
+        "shape": {
+          "kind": "chain",
+          "nodes": [
+            {"node": "load_a", "op": "MOVOU|VMOVDQU.*", "memory": {"access": "read", "width_bits": {"bind": "W_bits"}, "base": "a", "index": "cursor", "scale": 1}},
+            {"node": "load_b", "op": "MOVOU|VMOVDQU.*", "memory": {"access": "read", "width_bits": {"bind": "W_bits"}, "base": "b", "index": "cursor", "scale": 1}},
+            {"node": "cmp", "op": "[V]?PCMPEQB"},
+            {"node": "mask", "op": "V?PMOVMSKB"}
+          ],
+          "edges": [["load_a", "cmp"], ["load_b", "cmp"], ["cmp", "mask"]]
+        },
+        "predicates": [
+          "closed_region",
+          "no_unresolved_gaps",
+          "no_forbidden_effects",
+          "no_gc_pointer_writes"
+        ],
+        "facts": {}
       }
     ]
   }

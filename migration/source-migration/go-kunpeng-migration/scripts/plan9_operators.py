@@ -483,6 +483,18 @@ def build_match(fn, proposal, library):
     }
 
 
+def _claim(selected, match):
+    """Claim a match id, preserving the parameter flow when a legacy equivalent
+    overwrites an engine match: derives/bindings describe the same region and
+    the successor simply omits them."""
+    previous = selected.get(match["id"])
+    if previous is not None:
+        for key in ("derives", "bindings"):
+            if key not in match and key in previous:
+                match[key] = previous[key]
+    selected[match["id"]] = match
+
+
 def match(cpg, proofs=None, *, flow=None, engine_mode="default"):
     """Match operator regions.
 
@@ -567,12 +579,12 @@ def match(cpg, proofs=None, *, flow=None, engine_mode="default"):
                 p["result_flow"]["declarations"] = [h["id"] for h in declarations]
             if not out_pointer and "entry_guard" not in p:
                 m = build_match(fn, p, library)
-                selected[m["id"]] = m
+                _claim(selected, m)
             if p["scope"] == "function":
                 body = compute_body(fn, p, library[p["family"]])
                 if body:
                     local = build_match(fn, body, library)
-                    selected[local["id"]] = local
+                    _claim(selected, local)
         all_code = {i["id"]: i for b in reached for i in b["instructions"]}
         for r in reviews.pop(fn["id"], []):
             reg = next((q for q in fn["regions"] if q["id"] == r["region_id"]), None)
@@ -627,7 +639,7 @@ def match(cpg, proofs=None, *, flow=None, engine_mode="default"):
                 }
                 m = build_match(fn, p, library)
                 if m["id"] not in selected:
-                    selected[m["id"]] = m
+                    _claim(selected, m)
             if not matched:
                 gaps.append(
                     {
@@ -681,7 +693,7 @@ def match(cpg, proofs=None, *, flow=None, engine_mode="default"):
                     },
                     library,
                 )
-                selected[proposal["id"]] = proposal
+                _claim(selected, proposal)
         for m in selected.values():
             resolve(m, fn)
         fused = []

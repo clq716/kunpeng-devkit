@@ -382,6 +382,8 @@ def generate(args):
                 "source_atoms": m.get("source_atoms", []),
                 "atomic_forms": m["atomic_forms"],
                 "recognized_sequences": m.get("recognized_sequences", []),
+                "bindings": m.get("bindings", {}),
+                "derives": m.get("derives", {}),
             }
             if component.get("source_vector") is not None:
                 details["source_vector"] = component["source_vector"]
@@ -471,6 +473,25 @@ def generate(args):
             whole = emit.load_template(ROOT, item)
         elif tid in blocks:
             item = blocks[tid]
+            # Parameter flow (dual-track): templates may declare consumes
+            # {param: "derives.<key>"}; the recognition derives fill those
+            # template parameters automatically, with recipe bindings keeping
+            # priority. The legacy special-case paths below stay authoritative
+            # and now cross-check against the declaration when both exist.
+            consumes = item.get("consumes") or {}
+            if consumes:
+                require(m is not None, f"{tid} consumes derives but the component has no operator match")
+                source_derives = m.get("derives") or {}
+                for param, source in consumes.items():
+                    require(
+                        isinstance(source, str) and source.startswith("derives."),
+                        f"consumes source for {param} must be derives.<key>",
+                    )
+                    require(param in item.get("parameters", {}), f"consumed {param} is not a template parameter")
+                    key = source[len("derives."):]
+                    require(key in source_derives, f"consumed derives key missing for {param}: {source}")
+                    if param not in component.get("bindings", {}):
+                        component["bindings"][param] = source_derives[key]
             if m and m["family"] in operators.MIXED_FAMILIES:
                 layout = m["facts"]["layout"]
                 supplied = component["bindings"]
