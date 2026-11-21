@@ -99,6 +99,15 @@ dis = subprocess.check_output(["objdump", "-d", obj], text=True)
 
 > 编码值以 gcc 12.3.1 + binutils 实测生成；换工具链请重新生成，不要凭记忆硬编码。
 
+> **纪律 4（公式反推的资产化闭环）**：语料未覆盖的指令形式，允许"少量权威样本反推
+> 编码公式"作为应急手段，但公式**必须在当次迁移内完成资产化**——标量 SIMD 形式
+> （如 LSLV/LSRV = `base | Rm<<16 | Rn<<5 | Rd`，基址差 bit10）落入
+> `scripts/plan9_sve_syntax.py`（`shift_formula` + `_verify_shift_formula`
+> 全寄存器域自验证），SVE 形式入 `bodies.py` 语料走 gcc 生成主链。反推公式
+> 未入表即视为迁移未完成；全部 WORD 行（含历史产物）须通过
+> `plan9_word_audit.py` 域校验（SVE 域外一律 FLAG），
+> generate 管线对该审计内置为门禁。
+
 ---
 
 ## 4. 运行期能力探测（arm64 无 CPUID）
