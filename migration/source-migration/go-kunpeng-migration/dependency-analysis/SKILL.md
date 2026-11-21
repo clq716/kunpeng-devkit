@@ -72,7 +72,8 @@ cat "$REPORT"
 **在启动任何仓库分析之前**，先读取全局免检清单，复用已有适配记录，避免重复静态调查：
 
 ```bash
-# 实例不存在时从 skill 模板复制（首次使用）；实例随 $WORK_DIR 在同一 workspace 内跨项目积累
+# 实例不存在时从 skill 模板复制（首次使用）；实例按 WORK_DIR 隔离，同一 IDE 工作区内
+# 分析多个项目时随 WORK_DIR 复用积累；跨工作区不复用，需要迁移历史记录时手动合并文件
 [ -f "$WORK_DIR/kunpeng_confirmed.md" ] || \
   cp "$SKILL_DIR/dependency-analysis/assets/kunpeng_confirmed_template.md" "$WORK_DIR/kunpeng_confirmed.md"
 cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
@@ -85,6 +86,25 @@ cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
 > **在清单中命中的依赖，已知 ARM 适配方案**：在报告中**展示一条**并标注「已知 ARM 适配，待阶段 3 末尾切换」，把区块记录的 ARM 分支/commit/URL/备注记下供阶段 3 末尾切换，不再探测、不再询问用户。
 
 **后续内容搜索范围**：先枚举文件路径，再以本节来源记录建立 Bash 文件数组 `STAGE2_GO_FILES`（普通 Go 源码）、`STAGE2_ASM_FILES`（手写汇编）、`STAGE2_BUILD_FILES`（普通构建声明）。每个元素必须是已确认非 Native 的具体文件绝对路径，不得填目录或通配符；Native 专用实现目录、生成物、疑似但来源未明的文件及 `.git` 元数据均不进入数组，不能在搜索后用 `grep -v` 才过滤。混合目录按文件排除，不排除整个依赖模块而漏掉普通 CGO/手写汇编。以下内容查询仅使用这些数组；未完成筛选或数组为空时跳过并记录缺口，不退回全目录搜索。目录枚举保留 `.gitmodules`，需要提交/来源证据时仅做定向只读 Git 查询。
+
+数组构建骨架（先枚举后逐文件确认，禁止先全量搜索后 `grep -v` 反滤）：
+
+```bash
+STAGE2_GO_FILES=(); STAGE2_ASM_FILES=(); STAGE2_BUILD_FILES=()
+while IFS= read -r f; do
+    case "$f" in
+        *.s)  STAGE2_ASM_FILES+=("$f") ;;   # 仅小写 .s（Plan 9）；.S 大写按 C 侧登记，不入此数组
+        *.go) STAGE2_GO_FILES+=("$f") ;;
+        *)    STAGE2_BUILD_FILES+=("$f") ;;
+    esac
+done < <(find "$PROJECT_ROOT" -name .git -prune -o -type f \
+    \( -name "*.go" -o -name "*.s" -o -name "*.S" -o -name "go.mod" \
+       -o -name "WORKSPACE" -o -name "MODULE.bazel" -o -name "BUILD" \
+       -o -name "BUILD.bazel" -o -name "Makefile" -o -name "*.mk" \
+       -o -name "BLADE_ROOT" \) -print | sort)
+```
+
+枚举后逐文件按依赖声明、生成配置和路径证据确认非 Native；确认 Native 的文件移出数组并登记归属，`.S`（大写）文件按 CGO/C 侧登记（见 §5 后缀分流规则）。
 
 ---
 
@@ -138,6 +158,12 @@ else
 fi
 ```
 
+```bash
+# 顺带静态读取已缓存依赖自身 go.mod 的版本要求，与项目生效工具链（阶段 1 报告）比对
+# 依赖要求版本 > 项目生效版本 → 写待确认项（选项：升级工具链 / 降级依赖 / 忽略）
+rg -n "^go |^toolchain " --glob go.mod <已缓存依赖目录们>
+```
+
 ---
 
 ### 4. 分析 CGO 依赖（C/C++ 库）
@@ -150,7 +176,7 @@ fi
 # 仅搜索已确认非 Native 的 Go 文件，不递归扫描目录
 if ((${#STAGE2_GO_FILES[@]})); then
     rg -n 'import "C"|#cgo' -- "${STAGE2_GO_FILES[@]}"
-    rg -n '#cgo.*LDFLAGS' -- "${STAGE2_GO_FILES[@]}" | grep -oP '\-l\S+'
+    rg -n '#cgo.*LDFLAGS' -- "${STAGE2_GO_FILES[@]}" | grep -oE -- '-l[^[:space:]]+'
 fi
 ```
 
@@ -183,6 +209,8 @@ fi
 
 ### 5. 分析 Go 汇编文件（*.s）
 
+**后缀分流**：`.s`（小写）为 Plan 9 汇编，进 `STAGE2_ASM_FILES` 走本节流程；`.S`（大写）为 GNU as 汇编，按 CGO/C 侧登记（阶段 4 委托 `cpp-kunpeng-migration`），不入 Plan 9 数组。
+
 **生成物分流**：复用已有来源记录；Sonic Native 已移交 `asm2arm_tool`，不再读取其文件来重复判断归属。来源未知的疑似生成物记录待确认，不以读取机器码或指令来分类。本节仅处理 `STAGE2_ASM_FILES` 中已确认的手写汇编。
 
 本阶段只记录手写汇编的来源、arm64/纯 Go 候选实现及缺口，适配留到阶段 4。结合 Go 声明、`TEXT ... (SB)`、文件后缀和构建约束静态确认类型，不能仅凭 `.s` 判断；同样覆盖实际采用的依赖模块和 vendor 源码。
@@ -191,12 +219,25 @@ fi
 
 静态发现 AVX、AVX2、AVX-512 等向量版本时，记录实际向量工作所在的源函数和指令范围。区分已找到调用、在已检查的分派中未发现引用、间接分派待核实。相同入口下可能等价的变体可合并登记，保留各源符号，交阶段 4 核对契约和选择 SVE 候选的参考版本。按入口记录可复用的测试、benchmark 和 testdata 的源码位置。查表编码入口一并登记表项和输入字段的位布局、输出容量、残留位状态及续跑调用点的源码位置。
 
-**阶段边界（仅评估）**：发现待迁移的 amd64 Go 手写 Plan9 汇编，尤其仅有 amd64 实现时，本阶段记录来源、现有实现与待确认项；汇编迁移技术参考由阶段 4「源码迁移扫描与适配」的 4.2.2 在选择方案或改写前读取，本阶段不加载。
+按入口顺带登记以下四项（写入报告第三章入口登记表）：
+
+- **汇编规模**：`TEXT` 块源码行数与指令数，汇总为各内核占 amd64 全量汇编的占比——供阶段 3 主攻瓶颈一次性确认与阶段 4 第 0.5 步"占比静态预估"直接消费
+- **测试覆盖**：有 benchmark / 仅功能测试 / 无——覆盖缺口交阶段 4 补测（plan9_tests 生成），阶段 3 决策迁移范围时可见成本
+- **现有性能基线**：项目已有 benchstat 结果或 CI 性能数据时登记数值与采集环境（作为阶段 5 择优的对照锚点）；无则记"无现成基线"
+- **汇编构建参数**：`//go:asmflags` 指令与构建脚本中的 `-asmflags`——阶段 4 生成候选时须逐项传 `--asmflag`，阶段 2 先登记位置与取值
+
+**阶段边界（仅评估）**：发现待迁移的 amd64 Go 手写 Plan9 汇编，尤其仅有 amd64 实现时，本阶段记录来源、现有实现与待确认项；汇编迁移技术参考由阶段 4「源码迁移扫描与适配」的 4.2.2 在选择方案或改写前读取，本阶段不加载。本节登记为**静态粗筛**，用于圈定迁移范围与阶段 3.4 交接；阶段 4 以 CPG 重新精确登记入口、变体与指令范围，以阶段 4 结果为准，不要求本节与 CPG 逐条对齐。
 
 - 按文件/函数记录已有 arm64 或纯 Go 回退、符号/签名、build 约束、ABI/原子/向量/syscall 风险及推荐方案依据，写入依赖分析报告。
 - 缺少候选实现时，按入口记录静态向量化线索、性能基线及证据缺口，交阶段 3 确认迁移范围。已有 arm64 或纯 Go 实现可用作基线或回退，仍将已纳入范围的入口交给阶段 4 做性能优化评估。阶段 3 按业务入口确认范围、部署能力和回退要求，阶段 4 在该范围内选择具体源变体。Go 汇编决策与 CGO SIMD 决策独立。
-- **汇编含 SIMD 指令（SSE2 及以上）时，一律追加 SVE 性能路线选项并生成独立待确认项**（阶段 4 按源码迁移扫描的 simd-sve 参考库执行，见 simd-sve-migration.md 触发条件）——"项目是否性能敏感、是否值得为性能引入 SVE 专项成本"由用户在阶段 3 判断，本阶段**不得自行裁定项目性能敏感与否来增删该选项**；待确认项 context 须注明 SVE 路线含 P0 门禁实验与阶段 5 专项验证成本。依据已有静态证据记录候选方案及潜在影响，证据不足保留“待验证”，由阶段 3 统一决策；Go 汇编决策与 CGO SIMD 决策独立。
+- **汇编含 SIMD 指令（SSE2 及以上）时，一律追加 SVE 性能路线选项并生成独立待确认项**（阶段 4 按源码迁移扫描的 simd-sve 参考库执行，见 simd-sve-migration.md 触发条件）——"项目是否性能敏感、是否值得为性能引入 SVE 专项成本"由用户在阶段 3 判断，本阶段**不得自行裁定项目性能敏感与否来增删该选项**；待确认项 context 除注明 SVE 路线含 P0 门禁实验与阶段 5 专项验证成本外，须附**产物形态预判**（依据阶段 1 环境报告的项目 Go 版本：go1.16~1.24 无 SVE 助记符 → WORD 编码路线，成本更高）。依据已有静态证据记录候选方案及潜在影响，证据不足保留"待验证"，由阶段 3 统一决策；Go 汇编决策与 CGO SIMD 决策独立。
 - 本阶段只评估与报告，**不改写汇编、不修改构建配置、不提前执行阶段 4**。
+
+```bash
+# 汇编 SIMD 指令检测（启发式初筛；命中后人工复核再追加 SVE 待确认项）
+# 注意：不含 MOVQ——它是 Plan9 amd64 的通用 64 位搬移，非 SIMD；族名与映射语料（SSE/AVX 规则）对齐
+rg -n -i '\b(MOVOU?|MOVDQA?|MOVDQU|MOVUPS|MOVAPS|MOVHPS|PADD\w*|PSUB\w*|PMUL\w*|PMADDWD|PANDN?|POR|PXOR|PCMPEQ\w*|PCMPGT\w*|PSHUF\w*|PUNPCK\w*|PBLEND\w*|PSLL\w*|PSRL\w*|PSRA\w*|CRC32L|CRC32Q|VPADD\w*|VPCMPEQ\w*|VPMUL\w*|VPSHUF\w*|VMOVDQ\w*)' -- "${STAGE2_ASM_FILES[@]}"
+```
 
 ```bash
 # 仅查看已确认的手写汇编文件头；Native 文件不进入此数组
@@ -260,6 +301,8 @@ fi
 | 同时有 amd64 和 arm64 版本 | **存在双架构候选** | 静态记录构建约束覆盖情况，阶段 5 验证 |
 | 无 build tags 的纯 Go 文件 | **未声明显式 build tags** | 同时核对文件名及平台相关引用；未发现障碍时记为静态结论 |
 
+同时登记项目已有的**负向语义标签**（如 `noasmtest` 强制纯 Go 回退的验证开关）与纯 Go 回退验证机制——阶段 5 用它验证回退路径；项目不存在该机制时记为阶段 4 建议新建。
+
 ---
 
 ### 8. 分析平台特定代码
@@ -296,7 +339,7 @@ fi
 
 ### 10. 生成报告（写入文件 + 输出到客户端）
 
-> **输出方式**：报告以 Markdown 格式**写入** `$WORK_DIR/reports/dependency_analysis_<项目名>.md`，同时将完整内容**输出到客户端对话界面**。
+> **输出方式**：报告以 Markdown 格式**写入** `$WORK_DIR/reports/dependency_analysis_<项目名>.md`；子 agent 最终回复仅返回「输出要求」第 7 条的摘要，**不全文回传报告**——完整报告由主编排与阶段 3～6 按文件路径消费。
 
 #### 10.1 报告精简
 
@@ -329,7 +372,8 @@ fi
 - **CGO 依赖是核心痛点**：Go 项目迁移难度与 CGO 使用量正相关，纯 Go 项目几乎零成本迁移
 - **Go 汇编候选缺口**：缺少 arm64/纯 Go 候选时记录阶段 3 待决策项，阶段 2 不实现或验证
 - **开源免查分支名**：`github.com`/`gitlab.com` 等公开平台的 Go 模块默认跳过分支名分析
-- **输出方式**：报告以 Markdown 格式写入 `$WORK_DIR/reports/dependency_analysis_<项目名>.md`，同时输出到客户端对话界面
+- **搜索工具可移植性**：`rg` 不可用时以 `grep -rnE` 等价回退；`grep -oP`（PCRE）不可用时用 `grep -oE` + 字符类改写（如 `[-]l[^[:space:]]+`），不因工具缺失中断分析
+- **输出方式**：报告以 Markdown 格式写入 `$WORK_DIR/reports/dependency_analysis_<项目名>.md`；子 agent 最终回复仅返回「输出要求」第 7 条的摘要，不全文回传报告——完整报告由主编排与阶段 3～6 按文件路径消费
 
 ---
 
