@@ -2,11 +2,11 @@
 
 适用于阶段 3 已确认的普通汇编及其直接 Go 宿主。以下命令中 `SKILL_DIR` 是主 Skill，`WORK_DIR` 在原始源码区域外，`PROJECT_ROOT="$WORK_DIR/source"` 指向本轮临时源码树。选取的 `ASM_FILE` 和 Go 宿主均来自该树。一个工作目录中的图对应一次显式选取的源码集合。
 
-普通 Plan 9 的首要目标是目标机性能。以实际入口为单位检查可达区域，包括已有 ARM64 或纯 Go 路径的入口。对技术可行的 SVE 方案生成至少一份可接入的候选。同一入口中已被一份等价 SVE 候选覆盖的区域可以合并验证。
+政策基线：性能优先与候选生成要求见主控「核心原则」；入口路由与交付形态见 4.2.2 的普通 Plan 9 段。本文档描述执行过程。
 
 ## 阶段 4 生成图和盘点规则
 
-完成 DevKit 扫描后，准备与项目 Go 分开构建的提取器。首次准备在 `WORK_DIR/build/plan9-cfg/cache/modules` 放好模块和固定 Go 工具链缓存，或通过 `--goproxy` 指定可用的模块镜像。已有本版提取器可直接传给运行入口。
+盘点以实际入口为单位检查可达区域，包括已有 ARM64 或纯 Go 路径的入口。完成 DevKit 扫描后，准备与项目 Go 分开构建的提取器。首次准备在 `WORK_DIR/build/plan9-cfg/cache/modules` 放好模块和固定 Go 工具链缓存，或通过 `--goproxy` 指定可用的模块镜像。已有本版提取器可直接传给运行入口。
 
 ```bash
 S="$SKILL_DIR/scripts"
@@ -175,7 +175,7 @@ python3 -B "$S/plan9_pipeline.py" generate --cpg "$CPG" --proofs "$WORK_DIR/proo
 
 ## 阶段 5 及 6
 
-对阶段 4 优先生成的 SVE 候选，从同一实际入口验证快路径确实处理了数据。检查禁用能力后的回退、短输入、尾部和容量守卫后的状态交接，再在目标机用相同输入比较 SVE 与通过差分的基线及其他候选。采用基于相应负载的正确性、真实分派和性能证据。若只在部分输入范围有收益，按实测阈值准备分派候选并复验。将源符号到目标候选的归并、采用范围、回退及未采用原因随 `source_changes.txt` 和候选清单汇总。
+对阶段 4 优先生成的 SVE 候选，从同一实际入口验证快路径确实处理了数据；同一入口中已被一份等价 SVE 候选覆盖的区域合并验证，不重复验证。检查禁用能力后的回退、短输入、尾部和容量守卫后的状态交接，再在目标机用相同输入比较 SVE 与通过差分的基线及其他候选。采用基于相应负载的正确性、真实分派和性能证据。若只在部分输入范围有收益，按实测阈值准备分派候选并复验。将源符号到目标候选的归并、采用范围、回退及未采用原因随 `source_changes.txt` 和候选清单汇总。
 
 按实际业务入口复用现有 Go 测试及 benchmark。需要补测时，将匹配的语义传给选例器，用 `plan9_pipeline.py test-subject --cpg ... --proofs ... --match-id ...` 输出语义记录。用 `plan9_tests.py select --semantics ...` 选例；对局部区域另传 `--region <match_id>`。融合候选按各成员算子 ID 分别选例，最后用同一真实入口做差分。可传 `--reuse` 指向已覆盖用例的具名测试和输入摘要、`--vl-bytes` 指定实际 VL。核对后用 `plan9_tests.py render --selection ... --bindings ... --work-dir ... --project-root ...` 生成仍缺少的测试，按 manifest 的 overlays 安装到参与对比的各源码树。bindings 的 package_dir、package、test_name、actual、reference、reference_evidence 绑定项目内可调用的独立参考与实际入口。可写切片由两侧分别新建，差分返回值及写后状态。包含指针、map 或嵌套切片的可写宿主，可传 `"storage": "states"`，由两侧适配器分别列出状态根并检测共享可写存储。源契约允许时测空输入、VL 两侧、全相等/末元素失配、回绕及错位重叠。
 
