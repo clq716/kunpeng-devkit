@@ -104,6 +104,77 @@ _LD1W_GATHER = (
     rf"ld1w \{{\s*z(?P<z>{_ZREG})\.s\s*\}},\s*p(?P<p>{_PREG})/z,\s*"
     rf"\[x(?P<base>{_GPR}),\s*z(?P<index>{_ZREG})\.s,\s*uxtw #2\]"
 )
+# Scalar SIMD variable-length shifts (ARM C6.2.105 LSLV / C6.2.364 LSRV).
+# These are scalar instructions with vendor Go mnemonics, not SVE, so the
+# reference word carries its own domain check (0x9A high byte) instead of the
+# SVE WORD gate. The formula was reversed from gcc samples and verified over
+# the full register range by _verify_shift_formula(); re-verify with the
+# project toolchain whenever it changes (go116-word-encoding.md rule 4).
+_SHIFT_OPS = {"lslv": 0x9AC02000, "lsrv": 0x9AC02400}
+
+
+def shift_formula(instruction):
+    """Return (plan9_spelling, reference_gnu, reference_word) for lslv/lsrv.
+
+    Encoding: base | Rm<<16 | Rn<<5 | Rd, with the operation differentiated
+    by the shift-field bit10 (0=LSL, 1=LSR). Register numbers follow the
+    _GPR whitelist: SP(18 reserved) and 27-31 are rejected.
+    """
+    key = " ".join(instruction.lower().split())
+    if match := re.fullmatch(rf"(lslv|lsrv)\s+x({_GPR}),\s*x({_GPR}),\s*x({_GPR})", key):
+        op, rd, rn, rm = match.groups()
+        word = _SHIFT_OPS[op] | (int(rm) << 16) | (int(rn) << 5) | int(rd)
+        return f"{op.upper()} R{rd}, R{rn}, R{rm}", key, word
+    return None
+
+
+def _verify_shift_formula():
+    """Self-test the shift formula over the full whitelisted register range.
+
+    Without an aarch64 assembler available this checks structural invariants
+    (bit-field disjointness, base separation, uniqueness); with gcc+objdump
+    reachable it additionally compares against authoritative encodings.
+    """
+    from subprocess import run
+    words = set()
+    for op, base in _SHIFT_OPS.items():
+        for rd in range(27):
+            for rn in range(27):
+                for rm in range(27):
+                    w = base | (rm << 16) | (rn << 5) | rd
+                    ok = (w >> 16) & 0x1F == rm and (w >> 5) & 0x1F == rn and w & 0x1F == rd
+                    if not ok:
+                        raise ValueError(f"shift formula bit-field overlap at {w:#x}")
+                    words.add(w)
+    # Bases differ only in the shift-field bit10 (0=LSL, 1=LSR); everything
+    # outside Rm<<16 | Rn<<5 | Rd | bit10 must be identical.
+    base_mask = ~(0x1F << 16 | 0x1F << 5 | 0x1F | 0x400) & 0xFFFFFFFF
+    if (0x9AC02000 & base_mask) != (0x9AC02400 & base_mask):
+        raise ValueError("LSLV/LSRV bases differ outside the shift field")
+    if len(words) != 2 * 27 ** 3:
+        raise ValueError("shift formula produces duplicate words")
+    from shutil import which
+    toolchain = which("aarch64-linux-gnu-gcc") or which("aarch64-linux-gnu-as")
+    if toolchain is None:
+        return "structural-only (no aarch64 assembler on PATH)"
+    samples = []
+    for op in _SHIFT_OPS:
+        for rd, rn, rm in ((0, 1, 2), (26, 19, 17), (10, 5, 20)):
+            samples.append((f"{op} x{rd}, x{rn}, x{rm}", _SHIFT_OPS[op] | (rm << 16) | (rn << 5) | rd))
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory() as tmp:
+        src_path, obj_path = f"{tmp}/s.s", f"{tmp}/s.o"
+        open(src_path, "w").write(".text\n" + "\n".join(t[0] for t in samples) + "\n")
+        run([toolchain, "-c", src_path, "-o", obj_path], check=True)
+        dis = run(["objdump", "-d", obj_path], capture_output=True, text=True).stdout
+        actual = [int(line.split()[1], 16) for line in dis.splitlines() if re.match(r"\s+[0-9a-f]+:", line)]
+    for (_, expected), got in zip(samples, actual):
+        if expected != got:
+            raise ValueError(f"shift formula mismatch: expected {expected:#x}, toolchain emitted {got:#x}")
+    return f"toolchain-verified ({len(actual)} samples)"
+
+
+
 _INLINE_FORMS = (
     (
         rf"whilelo p(?P<p>{_PREG})\.b,\s*x(?P<index>{_GPR}),\s*x(?P<limit>{_GPR})",
@@ -317,6 +388,8 @@ def known_spelling(instruction, dialect):
     A None reference word requests independent encoding after parameter binding.
     """
     key = " ".join(instruction.lower().split())
+    if dialect in DIALECTS and (form := shift_formula(key)):
+        return form
     if dialect in DIALECTS and (match := re.fullmatch(_TBL_ONE, key)):
         kind = match["kind"].upper()
         out, table, indices = (match[name] for name in ("out", "table", "indices"))

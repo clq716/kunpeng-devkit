@@ -613,6 +613,11 @@ def generate(args):
     parts["asm"], encoding = emit.lower_assembly(
         parts["asm"], {"min_go": max(versions, key=emit.go_version)}, args
     )
+    # WORD audit: every raw instruction word must sit in the SVE encoding
+    # space (the same gate lower_assembly applies) or be a reviewed scalar
+    # form. Hand-computed words cannot ride into a candidate unnoticed.
+    from plan9_word_audit import audit_text
+    audit_text(parts["asm"], "generated candidate")
     for component in used:
         start, end = component["assembly_lines"]
         rows = {line: value for line, value in encoding["forms"].items() if start <= line <= end}
