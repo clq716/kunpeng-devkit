@@ -91,19 +91,37 @@ df -h "$WORK_DIR"
 | `Makefile`、`makefile`、`*.mk` 且含 `go build` | Make（封装 go build） |
 | `BLADE_ROOT`、`BUILD` 且含 `go_library`/`go_binary` | Blade |
 
-如果检测到多个构建系统，根据根目录级别的文件判断主构建系统。**Go 项目默认以 `go.mod` 为主要标志**。
+如果检测到多个构建系统，按以下默认顺序裁决主构建系统：
+
+1. 存在 `.bazelversion`，或 `WORKSPACE`/`MODULE.bazel` 存在且 `BUILD`/`BUILD.bazel` 含 `go_` 规则 → **Bazel 为主**，`go.mod` 记为依赖清单
+2. 否则存在 `go.mod` → go mod 为主
+3. 否则存在含 `go build` 的 `Makefile`/`makefile`/`*.mk` → Make 为主
+4. 否则 `BLADE_ROOT` 且含 `go_library`/`go_binary` 的 `BUILD` → Blade 为主
+
+结论按"**主构建系统 + 封装层**"二元写入报告（表五）：主系统决定阶段 5 的编译分支；封装层（常见为 Makefile）须顺带提取构建目标名与关键参数（`-ldflags`/`-tags`/GOOS/GOARCH 设置）写入报告，供阶段 5 直接消费。`go.mod` 与 Bazel 强信号并存且无法从标志文件判定实际编译入口时，写待确认项询问用户"项目实际以哪个构建系统编译？"（选项：Bazel / go mod / 其他）。阶段 2 从本报告读取构建系统结论，不再重复检测。
 
 ## 3. 检查 Go 工具链版本和可用性
 
-涉及普通 Plan 9 时，在环境报告保留项目 Go 可执行路径、版本和有效汇编参数，记录可用的 LLVM MC 或 Clang 和反汇编工具路径。同时登记目标环境的 SVE/SVE2 特性证据和可用的实测主机。具体 SVE 形式由阶段 4 用项目汇编器探测。
+无论项目是否包含汇编，均在环境报告登记以下工具链能力（项目是否涉及 Plan 9 汇编由阶段 2 判定；判涉及时直接消费本清单，阶段 1 不做项目侧判断）：
+
+```bash
+# 探测汇编工具链与特性证据
+llvm-mc --version 2>/dev/null || echo "llvm-mc 未安装"
+clang --version 2>/dev/null || echo "clang 未安装"
+objdump --version 2>/dev/null | head -1
+grep -oE '\bsve2?\b' /proc/cpuinfo | sort -u
+```
+
+在环境报告保留项目 Go 可执行路径、版本和有效汇编参数，记录可用的 LLVM MC 或 Clang 和反汇编工具路径。同时登记目标环境的 SVE/SVE2 特性证据和可用的实测主机。具体 SVE 形式由阶段 4 用项目汇编器探测。
 
 ### 3.1 确定项目所需的 Go 版本
 
 在项目中搜索 Go 版本约束：
 
 ```bash
-# 读取 go.mod 中的 go 指令（Go 最低版本要求）
+# 读取 go.mod 中的 go 指令（Go 最低版本要求）与 toolchain 指令（Go 1.21+，精确版本）
 head -5 $PROJECT_ROOT/go.mod | grep "^go "
+grep "^toolchain " $PROJECT_ROOT/go.mod 2>/dev/null
 
 # 搜索 go.sum 中是否有版本约束信息
 # 搜索 CI/CD 配置中的 Go 版本
@@ -111,10 +129,13 @@ grep -r "go-version\|golang:" --include="*.yml" --include="*.yaml" --include="Do
 ```
 
 版本确定优先级：
-1. `go.mod` 中 `go` 指令指定的版本（最高优先级）
-2. CI/CD 配置中使用的 Go 版本
-3. `.go-version` 文件（如使用 goenv 等版本管理工具）
-4. 如果以上均未找到，使用系统当前安装的 Go 版本
+1. `go.mod` 中 `toolchain` 指令指定的版本（Go 1.21+，精确版本，最高优先级）
+2. `go.mod` 中 `go` 指令指定的版本（最低版本要求）
+3. CI/CD 配置中使用的 Go 版本
+4. `.go-version` 文件（如使用 goenv 等版本管理工具）
+5. 如果以上均未找到，使用系统当前安装的 Go 版本
+
+**版本匹配规则**：已安装版本 ≥ 所需版本即为"匹配"（语义化版本逐段比较：先次版本号后补丁号，1.21 > 1.19.10）。`toolchain` 指令要求精确版本，≥ 判不匹配。
 
 ### 3.2 检查系统 Go 版本
 
@@ -144,6 +165,20 @@ go env GOARCH  # 应输出 arm64
 ```
 
 > **CGO 注意**：纯 Go 代码可直接交叉编译（`GOOS=linux GOARCH=arm64 go build`）。但如果项目使用 CGO（`import "C"`），交叉编译需要 C 交叉编译器（如 `aarch64-linux-gnu-gcc`），且需设置 `CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc`。在 ARM 环境原生编译则无需交叉编译器。
+
+### 3.4 版本不一致时的处理（GOTOOLCHAIN 优先）
+
+已安装版本低于所需版本时，按以下顺序处理：
+
+1. 系统 Go ≥ 1.21 时，优先用 GOTOOLCHAIN 自动切换（网络由运行环境保证）：
+
+   ```bash
+   GOTOOLCHAIN=go1.21.5 go version   # 自动下载并切换，输出 go1.21.5
+   ```
+
+   切换成功即在报告表四记录"已就绪"，安装方式填"GOTOOLCHAIN 自动切换（goX.Y.Z）"，**不生成待确认项**；表二"生效工具链"填实际版本，后续阶段的 Go 命令按报告带上 `GOTOOLCHAIN=<版本>` 前缀。
+2. 系统 Go < 1.21（无该机制）或自动切换失败时，回退为待确认项（安装项目指定版本 / 使用已安装版本 / 中止），安装方式见 build-tools-reference.md。
+3. §3.3 探针固定用 `GOTOOLCHAIN=local`，探测基础安装的实际能力，不受自动切换干扰。
 
 ## 4. 检查 CGO 的 C 编译器（按需）
 
@@ -210,7 +245,7 @@ grep -r "bazel_version" $PROJECT_ROOT/.bazelrc 2>/dev/null
 
 ### 6.2 检查系统 Bazel 版本并安装
 
-如果 Bazel 未安装或版本不匹配，**自动尝试安装**匹配版本。从 [build-tools-reference.md](references/build-tools-reference.md) 中查找对应版本的下载链接，优先使用内部定制版下载链接，若无内部定制版，使用官方下载链接。
+如果 Bazel 未安装或版本不匹配，**自动尝试安装**匹配版本（sudo 权限由运行环境保证）。从 [build-tools-reference.md](references/build-tools-reference.md) 中查找对应版本的下载链接，优先使用内部定制版下载链接，若无内部定制版，使用官方下载链接。
 
 ```bash
 BAZEL_VERSION="<项目所需版本>"

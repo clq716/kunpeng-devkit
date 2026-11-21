@@ -62,6 +62,8 @@ export PATH=$GOROOT/bin:$PATH
 go version  # go version go1.21.5 linux/arm64
 ```
 
+> **GOTOOLCHAIN 自动切换（Go 1.21+）**：系统 Go ≥ 1.21 时，`GOTOOLCHAIN=go<版本> go build ...` 可按需自动下载并使用指定版本工具链，无需手动安装多版本（网络由运行环境保证）。环境准备阶段优先用该机制满足版本要求（见 environment-prepare/SKILL.md §3.4），手动多版本安装仅在系统 Go < 1.21 或需离线固定工具链时使用。
+
 > **交叉编译说明**：Go 原生支持交叉编译。安装 arm64 版 Go 后，可直接在 arm64 上交叉编译 amd64 产物（`GOARCH=amd64 go build`），反之亦然。但 CGO 交叉编译需要对应的 C 交叉编译器（见下方）。
 
 ---
