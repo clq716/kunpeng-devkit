@@ -95,7 +95,7 @@ PHASE_2_START|2024-01-01 10:16:00
 | 阶段 5 编译日志 | x86 双架构兼容性验证提示、编译尝试次数、交叉编译 vs 原生编译 |
 | `$WORK_DIR/kunpeng_confirmed.md` | 本次迁移新增登记的 ARM 适配依赖（供后续项目复用） |
 
-**普通 Plan 9 入口记录**。从本轮 CPG 命中、candidate.json、阶段 5 results.json 和原始日志汇总选型与待验证事项。一个业务入口可有多个候选。列出融合范围、源/目标符号、ISA 和发码方式、分派、功能结果、基线和采用理由。各 workload 的耗时与改善率见独立算子优化报告。向量优先候选引用 candidate.json 的 `source_vector` 及阶段 4 的 `source_changes.txt`，列出选用的源符号和区域、同契约源变体的归并依据、目标分派和回退。未生成时保留缺证或不适用原因。区分不适用、待验证、已测未采用、已采用。可行 SVE 缺生成、接入、功能验证或性能结果时，记录具体缺项及阻塞，标为“待验证”。此时其他候选的测量可归档，最终选型仍待验证。“已测未采用”须有同入口性能结果。“无需性能测试”用于经评估只需兼容或原子迁移的入口。
+**普通 Plan 9 入口记录**。从本轮 CPG 命中、candidate.json、阶段 5 results.json 和原始日志汇总选型与待验证事项。一个业务入口可有多个候选。列出融合范围、源/目标符号、ISA 和发码方式、分派、功能结果、基线和采用理由。各 workload 的耗时与改善率见独立算子优化报告。向量优先候选引用 candidate.json 的 `source_vector` 及阶段 4 的 `source_changes.txt`，列出选用的源符号和区域、同契约源变体的归并依据、目标分派和回退。未生成时保留缺证或不适用原因。区分不适用、待验证、已测未采用、已采用、撤回（归因-回炉两轮修正仍失败）。可行 SVE 缺生成、接入、功能验证或性能结果时，记录具体缺项及阻塞，标为“待验证”。此时其他候选的测量可归档，最终选型仍待验证。“已测未采用”须有同入口性能结果。“无需性能测试”用于经评估只需兼容或原子迁移的入口。
 
 **Native 平台提醒（条件输出）**：根据本次阶段 4/5 记录中的具体 Native 文件/函数、实际操作及结果，确认执行了 Native 生成链的源码改造、重生成或集成时，在报告和最终回复的“建议关注”中加入以下固定提醒：“Native迁移优化仅支持鲲鹏平台运行。此说明仅针对本次新增或更新的 arm64 Native 优化路径，原有 x86 分支保持原来的运行支持范围。”仅识别依赖、读取文档或准备工具不触发；不得仅因出现 Native 关键词或存在历史任务记录而输出。未执行时省略整条提醒。
 
@@ -132,12 +132,12 @@ PHASE_2_START|2024-01-01 10:16:00
 | 1 环境检测 | 识别的构建系统、Go 版本、CGO 状态、安装/升级的工具及版本 | `$WORK_DIR/reports/environment_check_report.md` |
 | 2 依赖分析 | Go 模块依赖总数、CGO 依赖数、Go 汇编文件数、命中免检清单数、待确认数 | `$WORK_DIR/reports/dependency_analysis_<项目名>.md` + `stage_2_pending_items.md` + `stage_2_switch_list.md` |
 | 3 用户确认 | 确认项数、切换依赖数 | `$WORK_DIR/reports/user_decisions.txt` + `stage_2_switch_list.md` |
-| 4 源码迁移扫描 | 扫描问题数、已修复数、按类型分布 | `$WORK_DIR/reports/devkit_summary.json`（`categories` 字段）+ `source_changes.txt` |
+| 4 源码迁移扫描 | 扫描问题数、已修复数、按类型分布 | `$WORK_DIR/reports/devkit-*/`（CSV/HTML 扫描报告，见 4.1.4）+ `source_changes.txt` |
 | 5 编译验证 | 编译尝试次数、修复错误数、最终结果（成功）、编译方式 | `$WORK_DIR/reports/fix_history.txt` 中本次阶段 5 的实际编译尝试记录，并与对应 `logs/build_<N>.log` 核对；Native 改造、生成、集成及说明条目不计入编译次数；最终结果=成功（阶段6前置条件已保证） |
 
 ### 5.1 编译命令与编译产物路径（直接获取）
 
-报告「五、编译信息」需填入本次 ARM 编译**实际使用**的编译命令与**实际产物**路径。这两项不依赖阶段 5 额外登记，生成报告时直接获取。
+报告「六、编译产物与编译命令」需填入本次 ARM 编译**实际使用**的编译命令与**实际产物**路径。这两项不依赖阶段 5 额外登记，生成报告时直接获取。
 
 获取来源（优先用上下文，上下文不可得时退回最后一次编译日志）：
 
@@ -156,7 +156,7 @@ PHASE_2_START|2024-01-01 10:16:00
 $WORK_DIR/reports/migration_summary_report.md
 ```
 
-**报告完整结构模板**见 [assets/migration_summary_report_template.md](assets/migration_summary_report_template.md)。生成报告时按该模板填充 1 ~ 5 的内容；模板「五、编译信息」中的编译命令与编译产物路径按第 5.1 节直接获取。
+**报告完整结构模板**见 [assets/migration_summary_report_template.md](assets/migration_summary_report_template.md)。生成报告时按该模板填充 1 ~ 5 的内容；模板「六、编译产物与编译命令」中的编译命令与编译产物路径按第 5.1 节直接获取。
 
 ---
 
@@ -173,6 +173,23 @@ python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" report \
 使用阶段 5 实际保存的结果路径。标准输出保留逐入口验证表。独立文档列出已接入的规则、融合、ISA、功能和选型状态，以及每个 workload 对比基线的耗时、改善率和加速比。在总结报告中链接该文档，概述已采用规则、实测收益与待验证项。
 
 阶段 5 因缺少目标机未能生成验证记录时，仍在该路径归档本轮已接入的候选、规则和 ISA，引用阶段 4 的候选清单及接入证据，标记功能或性能的实际状态和待验证原因。仅有静态命中的候选按第 4 节记录缺项。
+
+### 6.2. 算子库匹配情况（并入算子优化报告）
+
+本轮存在普通 Plan 9 算子迁移时，在 6.1 生成的算子优化报告（`plan9_operator_optimization_report.md`）末尾**追加「算子库匹配情况」章节**——验证与择优表由脚本生成在前，匹配情况由本阶段归并在后，一份文档承载算子优化全部信息。数据全部来自既有产物，**不重新执行匹配或验证**。按以下层级组织，每行引用证据（candidate.json 路径、fix_history 行、results.json 变体 ID）：
+
+| 层级 | 内容 | 数据来源 |
+|---|---|---|
+| 1 未匹配 | 有手写汇编或算子形状的函数中，未匹配到任何算子的函数/区域，并标注后续处置（回炉 backlog / 保持标量 / 状态机内核走定式） | matches.json 的 `gaps[]`（缺口原因、family、requirements）；CPG 汇编函数 − 有 match 的函数（标注"未进入匹配"） |
+| 2 已匹配 | 匹配到算子的函数与区域 | matches.json 的 `matches[]`（match_id、family、scope、blocks、状态） |
+| 2.1 优化库优化 | 候选组件使用 `template_id`（optimizations 模板库）的算子 | candidate.json / recipe 的 components |
+| 2.1.1 一次性通过 | 首轮功能差分与分派测试即通过，且 fix_history 无该候选的功能失败返工记录 | entry-run/results.json（functional/performance）+ fix_history.txt |
+| 2.1.2 返工后通过 | 曾功能失败、按归因-回炉规则重新生成或修正后通过 | 同上 + fix_history.txt 返工记录、阶段 4 重生成记录 |
+| 2.2 手动优化 | 匹配到算子但优化库无合适模板，组件以 `asm_source`/`go_source` 手写（语料缺口，依 sve-idioms 范式库） | recipe 组件、阶段 4 `source_changes.txt`、fix_history.txt |
+
+**判定口径**：一次性通过 = 该候选首轮功能差分与分派测试通过且无功能失败返工记录；返工后通过 = 存在该候选的功能失败与重新生成/修正记录且最终 functional 通过；**撤回**（归因-回炉两轮修正仍失败）单独列出，不计入通过。手写候选无 candidate.json 时，按阶段 4 `source_changes.txt` 与 fix_history 记录归类。
+
+**追加顺序约束**：report 脚本重跑会重写优化报告文件——先运行 6.1 的 report 命令，再追加匹配情况章节；重跑后须重新并入。
 
 ## 7. 输出要求（硬性约束）
 
@@ -191,7 +208,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" report \
 
 【产物】
 - 总结报告：$WORK_DIR/reports/migration_summary_report.md
-- 算子优化报告：$WORK_DIR/reports/plan9_operator_optimization_report.md（已生成时列出）
+- 算子优化报告：$WORK_DIR/reports/plan9_operator_optimization_report.md（含验证选型与「算子库匹配情况」章节，已生成时列出）
 - 迁移 patch：$WORK_DIR/reports/migration.patch（本轮源码及构建配置）
 - 原始源码校验：<与本轮起始基线一致>
 - 编译命令：<实际执行的编译命令>
@@ -232,5 +249,5 @@ python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" report \
 - [ ] 二进制文件改动清单已记录到 `$WORK_DIR/reports/binary_files.txt`
 - [ ] 原始源码已与本轮起始基线核对一致，补丁已在副本基线检查可应用
 - [ ] 总结报告已生成并保存到 `$WORK_DIR/reports/migration_summary_report.md`
-- [ ] 本轮如有算子改造，独立算子优化报告已保存，已在总结中链接并概述实测和待验证事项
+- [ ] 本轮如有算子改造，独立算子优化报告已保存（含「算子库匹配情况」章节：未匹配 / 已匹配 / 优化库一次性通过 / 返工后通过 / 手动优化 / 撤回），已在总结中链接并概述实测和待验证事项
 - [ ] 已按「输出要求」（第7节）向用户输出最终回复

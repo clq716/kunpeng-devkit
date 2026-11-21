@@ -230,7 +230,7 @@ python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-r
 
 ### 端到端 profile 复查（回炉判据）
 
-全部入口实测完成后，对最终构建做一轮端到端 profile（真实负载或代表性 benchmark），把残余瓶颈按四类桶归类并写入 `fix_history.txt`：
+全部入口实测完成后，对最终构建做一轮端到端 profile（真实负载或代表性 benchmark），把残余瓶颈按四类桶归类并写入 `fix_history.txt`（桶 1 未匹配与桶 2 已识别未生成的清单来源 = 阶段 6 归并入算子优化报告的「算子库匹配情况」章节）：
 
 1. **新算子形状**——瓶颈代码存在可声明契约的循环/查表/位流形状：记入算子库 backlog（family 名 + 实证来源 + 频次），按 `operator-libraries.md` §5 入库后回阶段 4 二轮。
 2. **已识别未生成**——提案存在但缺实现档位（no-region-implementation / no-function-implementation）：补 SVE/NEON 模板后重生成。
