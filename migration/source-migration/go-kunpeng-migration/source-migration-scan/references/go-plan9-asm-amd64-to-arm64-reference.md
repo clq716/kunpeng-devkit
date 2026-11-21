@@ -88,7 +88,7 @@ MOVD R2, (R1)
 - arm64 无 CPUID：能力探测用 `prctl(PR_SVE_GET_VL)`（linux 专属，build tag 需 `arm64 && linux`）+ `RDVL`，映射到与 amd64 `ArchLevel` 对齐的整数；`arm64 && !linux` 必须提供返回 0 的回退文件。
 - 源项目本身存在 GOAMD64/`ArchLevel` 式多档位结构（`detect_*.s` 梯、`ArchV<n>` 命名、`>=`/`switch` 分发）时，源档选择与 arm64 档位阶梯重建见 [isa-tier-dispatch.md](isa-tier-dispatch.md)。
 - CGO 的 NEON/KSL 选择不自动适用于 Go Plan9 汇编；两者应有独立的用户决策。
-- 性能敏感项目的 SIMD 汇编（SSE2 及以上）选择 SVE 性能路线时，完整转换流程（P0 门禁、VLA 范式硬约束、多候选生成与真机择优）见 [simd-sve-migration 参考](simd-sve/simd-sve-migration.md)；本参考的通用差异速查与风险 Checklist 仍适用于其静态核查环节。
+- 含 SIMD 指令（SSE2 及以上）的手写 Plan9 汇编自动走 SVE 性能路线（性能优先全局约束，不经用户确认），完整转换流程（P0 门禁、VLA 范式硬约束、多候选生成与真机择优）见 [simd-sve-migration 参考](simd-sve/simd-sve-migration.md)；本参考的通用差异速查与风险 Checklist 仍适用于其静态核查环节。
 - **SSE4.2 CRC32 系列是逐指令可映射的（勿误判为"多项式/字节序不同"）**：x86 `CRC32L/CRC32Q` 即 CRC-32C（Castagnoli，0x11EDC6F4），与 ARMv8 `CRC32CW/CRC32CX`（FEAT_CRC32，ARMv8.1 起标配，鲲鹏 920 必有）计算完全相同的 CRC-32C（bit-reflected、raw，无前后取反差异）。Abseil、AWS Common Runtime、fio 的跨架构层均按等价互换处理。Go 汇编器自 **1.11** 起原生支持 arm64 CRC32 助记符（佐证：Go 标准库 `hash/crc32/crc32_arm64.s` 直接书写 `CRC32CW/CRC32CX`，无需 WORD）。迁移映射：`CRC32L Rm, Rn` → `CRC32CW Rm, Rn`；`CRC32Q` → `CRC32CX`。哈希用途下保持与 amd64 完全一致的哈希表布局与输出；鲲鹏 920 实测单步 micro +4.79%（lz77 哈希替换 MUL+LSR 标量哈希）。教训来源：实际迁移曾据"多项式/字节序不同"的错误判断放弃映射并改标量哈希，后被已签收的 arm64 参考实现（CRC32CW 实现）证伪。
 
 ## 3. 迁移难度分级
