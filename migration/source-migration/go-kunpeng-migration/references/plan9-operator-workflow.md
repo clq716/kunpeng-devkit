@@ -15,7 +15,7 @@
 
 ## 阶段 4 生成图和盘点规则
 
-盘点以实际入口为单位检查可达区域，包括已有 ARM64 或纯 Go 路径的入口。完成 DevKit 扫描后，准备与项目 Go 分开构建的提取器。默认 `vendor/`（随 Skill 内置）供应 gasm-sdk、`--goproxy` 默认走国内可达镜像；离线环境按 [离线依赖预检](offline-dependencies.md) 用 `--build-go` 指向预下载的 go1.27.3 工具链 tarball（也可在 `WORK_DIR/build/plan9-cfg/cache/modules` 预放模块与工具链缓存）。已有本版提取器可直接传给运行入口。
+盘点以实际入口为单位检查可达区域，包括已有 ARM64 或纯 Go 路径的入口；`--amd64`/`--arm64` 选取输入文件时按 `EXCLUDED_DIRS` 排除非源码目录（版本库元数据、AI 智能体目录、IDE 状态与依赖缓存，见[原始源码隔离与补丁交付](migration-workspace.md)）。完成 DevKit 扫描后，准备与项目 Go 分开构建的提取器。默认 `vendor/`（随 Skill 内置）供应 gasm-sdk、`--goproxy` 默认走国内可达镜像；离线环境按 [离线依赖预检](offline-dependencies.md) 用 `--build-go` 指向预下载的 go1.27.3 工具链 tarball（也可在 `WORK_DIR/build/plan9-cfg/cache/modules` 预放模块与工具链缓存）。已有本版提取器可直接传给运行入口。
 
 > **提取器准备失败必须升级，禁止静默降级（硬约束）**：`prepare.py`/`run.py` 返回 `status=unavailable` 或提取器缺失时，**不得**绕过算子/三库流程改走手动匹配路线续跑。必须按「子 agent 待确认项输出契约」写入待确认项（选项：按 [offline-dependencies.md](offline-dependencies.md) 预下载工具链后重试 / 指定可用 GOPROXY 镜像重试 / 用户显式确认放弃库匹配路线并接受识别质量降级）。历史上该失败被静默降级后，本轮产生 14 处识别缺陷——网络问题不得转化为质量问题。
 

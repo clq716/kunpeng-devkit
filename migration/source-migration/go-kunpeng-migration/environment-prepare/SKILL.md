@@ -68,7 +68,7 @@ which devkit 2>/dev/null || find /opt /usr/local -name "devkit" -maxdepth 8 -typ
 
 ```bash
 # 统计项目代码文件大小（排除 .git、构建产物、vendor 等），单位 MB
-du -sm --exclude=.git --exclude=.svn --exclude=.hg --exclude=.idea --exclude=.vscode --exclude=.vs --exclude=.zcode --exclude=.opencode --exclude=.claude --exclude=.cursor --exclude=.codex --exclude=.continue --exclude=.codeium --exclude=.tabnine --exclude=.windsurf --exclude=.trae --exclude=.cline --exclude=.copilot --exclude=.roo --exclude=.augment --exclude=.agent --exclude=node_modules --exclude=.venv --exclude=venv --exclude=__pycache__ --exclude=.cache --exclude=.gradle --exclude=.tox --exclude=.pytest_cache --exclude=.mypy_cache --exclude=.devcontainer --exclude=build --exclude=out --exclude=vendor $PROJECT_ROOT | awk '{print $1}'
+du -sm --exclude=.git --exclude=.svn --exclude=.hg --exclude=.idea --exclude=.vscode --exclude=.vs --exclude=.zcode --exclude=.opencode --exclude=.claude --exclude=.cursor --exclude=.codex --exclude=.continue --exclude=.codeium --exclude=.tabnine --exclude=.windsurf --exclude=.trae --exclude=.cline --exclude=.copilot --exclude=.roo --exclude=.augment --exclude=.agent --exclude=.gemini --exclude=.agents --exclude=.aider --exclude=node_modules --exclude=.venv --exclude=venv --exclude=__pycache__ --exclude=.cache --exclude=.gradle --exclude=.tox --exclude=.pytest_cache --exclude=.mypy_cache --exclude=.devcontainer --exclude=build --exclude=out --exclude=vendor $PROJECT_ROOT | awk '{print $1}'
 
 # 检查项目根目录所在分区可用空间
 df -h "$WORK_DIR"

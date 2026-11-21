@@ -59,7 +59,9 @@ COMPILE_CMD="CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o <output> ./..."
 COMPILE_CMD="CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ go build -o <output> ./..."
 ```
 
-> **编译目标来源**：来自阶段 1 environment-prepare/SKILL.md 的检测结果（通常在 Makefile 或 build.sh 中），或用户在阶段 3 确认的目标名。
+> **编译目标来源**：来自阶段 1 环境检测报告表五——主构建系统决定本节分支，「封装层」列提供构建目标名与关键参数（`-ldflags`/`-tags`/GOOS/GOARCH 设置）；或用户在阶段 3 确认的目标名。
+>
+> **生效工具链与缓存（所有 go 命令通用）**：编译前读取阶段 1 环境报告表二「生效工具链（GOTOOLCHAIN）」——记录了 `goX.Y.Z` 时，下述 go 命令统一加 `GOTOOLCHAIN=<版本>` 前缀；未记录则不设置，避免意外下载工具链。所有 go 命令同时指定工作目录内缓存 `GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"`（与原始源码区隔离，见工作目录约定）。
 
 ### Bazel 项目
 
@@ -76,6 +78,8 @@ COMPILE_CMD="bazel --output_base=\"$WORK_DIR/build/bazel-output\" build //<主�
 # 若使用 build.sh 封装
 COMPILE_CMD="bash build.sh"
 ```
+
+> **--config 前置核对**：`--config=linux_arm64` 要求项目 `.bazelrc` 已定义该配置；未定义时改用 `--platforms` 平台约束，或向用户确认项目既有的 ARM 构建配置名，不得虚构配置名。
 
 ### Make 项目
 
@@ -159,6 +163,15 @@ while true:
 
     每次执行第2级案例库查询时，必须在交互界面输出醒目标识（格式见第 5 节）
 
+    ┌─────────────────────────────────────────┐
+    │  收敛保护                               │
+    └─────────────────────────────────────────┘
+
+    if ATTEMPT > 20 或 连续 3 次编译的错误摘要与修复前相同（修复无效）:
+        → 停止自动修复，向用户提问（附错误摘要、已尝试的修复清单、剩余疑点）
+        → 选项：继续自动修复（按用户给定的方向重置计数）/ 按用户人工指引修复 / 中止迁移
+        → 用户选择与已尝试内容如实记录到 fix_history.txt；选择中止时交主编排处理
+
     记录修复操作到 $WORK_DIR/reports/fix_history.txt
 
     ATTEMPT += 1
@@ -228,6 +241,10 @@ mkdir -p $WORK_DIR/logs
 echo "=== 第 ${ATTEMPT} 次编译 [$(date)] ===" | tee -a $WORK_DIR/reports/fix_history.txt
 
 cd -- "$PROJECT_ROOT" || exit 1
+
+# 生效工具链与缓存：按阶段 1 环境报告与工作目录约束设置（见 §1）
+export GOTOOLCHAIN=<阶段 1 表二记录的生效版本；未记录则删除本行>
+export GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"
 
 # 执行编译（go mod 原生编译示例）
 CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app \
@@ -348,6 +365,7 @@ EOF
 - 按[逐入口验证](../references/plan9-operator-workflow.md#阶段-5-及-6)核对本轮匹配结果、已生成候选与实际接入的 ISA。缺少可行的 SVE 候选时返回阶段 4 补齐，包括需要 `WORD` 的版本。
 - 所有迁移入口做功能验证。每个接入的算子候选都必须在同一个真实入口参加性能比较。SVE 候选先执行功能差分、实际分派及链接后指令编码核验，通过后在目标机与基线及其他候选实测。缺少 benchmark 时按入口补齐。未接入的可行 SVE、缺证据或缺目标机的比较均保留“待验证”。确认只有兼容或原子迁移的入口写“无需性能测试”。
 - **SVE 择优专项（条件执行）**：阶段 4 按[算子流程](../references/plan9-operator-workflow.md)处理的 SIMD 汇编项（含 SIMD 前置 P0 门禁与 SVE/NEON 双候选），编译通过后须按其「阶段 5 及 6」择优纪律在交付目标鲲鹏服务器本尊上执行候选真机评估择优（含 P0-2 抢占压测、perf 归因、NEON 性能对照），执行器为 `plan9_verify_entries.py`；选定产物替换源码树中的候选版本并将结果写回 `fix_history.txt`。缺少目标机时整项标记"待验证"，不得以其他 SVE 开发机的择优结果替代交付。
+- **Plan 9 候选验证接口**（阶段 4 → 阶段 5）：输入契约 = 阶段 4 交付的 `matches.json` / `candidate.json` / recipe / 入口登记表；执行器 = `$SKILL_DIR/scripts/plan9_verify_entries.py`（设计归属阶段 4，本阶段负责执行与迭代）；纪律规范 = [plan9-operator-workflow.md](../references/plan9-operator-workflow.md)「阶段 5 及 6」。
 - 分别记录双架构构建、目标机运行、专项验证、性能结果与日志到 `$WORK_DIR/reports/fix_history.txt`，供阶段 6 总结。缺少目标机或未执行的测试标记“待验证”，不得用“交叉编译通过”宣称迁移已完全验证；测试失败则修复后重新构建/验证，无法解决时记录人工介入。
 
 ### 7.2 通用收尾
@@ -376,6 +394,7 @@ file $PROJECT_ROOT/bin/<产物名>
 - [ ] 已查询速查表 / migration-cases 案例库匹配已知问题（两级查询）
 - [ ] 每次修复均已记录到 `fix_history.txt`
 - [ ] 实际发生 Native 变更时，已在既有记录中保留原 JIT/SL 模式、NEON/按需 SVE 改造、重新生成、集成与分发验证证据
+- [ ] 编译循环未触发收敛保护；触发时已按用户选择处理并记录到 fix_history.txt
 - [ ] 最终编译成功（退出码 0，无 `error:` 行）
 - [ ] 产物架构已确认为 aarch64（`file` 命令验证）
 - [ ] 已提示进行 x86 双架构兼容性验证

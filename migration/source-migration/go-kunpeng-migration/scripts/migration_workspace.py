@@ -16,7 +16,7 @@ EXCLUDED_DIRS = frozenset({
     # AI assistants / agent workspaces
     ".zcode", ".opencode", ".claude", ".cursor", ".codex", ".continue",
     ".codeium", ".tabnine", ".windsurf", ".trae", ".cline", ".copilot",
-    ".roo", ".augment", ".agent",
+    ".roo", ".augment", ".agent", ".gemini", ".agents", ".aider",
     # IDE / editor state
     ".idea", ".vscode", ".vs",
     # dependency & tool caches
