@@ -12,9 +12,9 @@
 # DevKit CLI 下载页面
 # 官方文档：https://www.hikunpeng.com/developer/devkit
 
-# 动态匹配最新 DevKit-CLI-*-Linux-Kunpeng.tar.gz
-DEVKIT_DOWNLOAD_URL="https://mirrors.huaweicloud.com/kunpeng/archive/kunpengdevkit/portingadvisor/"
-# 具体下载地址请参考鲲鹏 DevKit 官方文档获取最新版本链接
+# 华为云镜像目录（2026-11 实测可达；历史路径 kunpeng/archive/kunpengdevkit/ 已下线）
+DEVKIT_MIRROR_DIR="https://mirrors.huaweicloud.com/kunpeng/archive/DevKit/Packages/"
+# 具体版本文件名以镜像目录列表或鲲鹏 DevKit 官方文档为准（DevKit-CLI-*-Linux-Kunpeng.tar.gz）
 
 # 下载到工作目录
 mkdir -p $WORK_DIR/devkit

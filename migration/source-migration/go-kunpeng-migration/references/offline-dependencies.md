@@ -6,10 +6,12 @@
 
 `scripts/plan9-cfg/` 已内置 `vendor/`（gasm-sdk v0.38.0，约 1.5MB），模块不再需要代理。剩余唯一网络点是 Go 工具链版本（`prepare.py` 钉死 go1.27.3），离线时用预下载 tarball 满足：
 
+> **镜像约定（国内网络实测）**：`go.dev`、`proxy.golang.org`、`sum.golang.org`、`github.com/releases` 直连均不可达或极慢。国内可达替换——Go tarball：`https://mirrors.aliyun.com/golang/`（实测 200，首选）/ `https://golang.google.cn/dl/`（官方中国镜像，备选）；Go 模块代理：`https://goproxy.cn` / `https://goproxy.io`（实测 200）；github releases 加速：前缀 `https://ghfast.top/` 或 `https://gh-proxy.com/`（第三方代理有时效性，失效时更换）。本文件所有下载命令已按此约定书写，**禁止在迁移执行中直连 go.dev / proxy.golang.org / github.com 下载**。
+
 ```bash
-# 有网机器：预下载 go1.27.3 工具链（amd64 与 arm64 各一份）
-curl -LO https://go.dev/dl/go1.27.3.linux-amd64.tar.gz
-curl -LO https://go.dev/dl/go1.27.3.linux-arm64.tar.gz
+# 有网机器：预下载 go1.27.3 工具链（amd64 与 arm64 各一份，阿里云镜像实测可达）
+curl -LO https://mirrors.aliyun.com/golang/go1.27.3.linux-amd64.tar.gz
+curl -LO https://mirrors.aliyun.com/golang/go1.27.3.linux-arm64.tar.gz
 
 # 迁移机：解压后指向其 bin/go 构建提取器（完全离线）
 tar -C "$WORK_DIR/build" -xzf go1.27.3.linux-arm64.tar.gz
@@ -27,18 +29,19 @@ find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 期望 0
 
 | 依赖 | 用途 | 获取方式 | 迁移机消费方式 |
 |---|---|---|---|
-| go1.27.3 工具链 tarball（目标机架构） | 提取器构建 | `https://go.dev/dl/`（或 mirrors.aliyun.com/golang） | `--build-go <解压路径>/bin/go` |
-| 项目指定 Go 版本 tarball | 项目编译/测试（阶段 1 检测） | 项目 go.mod `go` 指令版本 | 解压至 `$WORK_DIR/build/`，`GOROOT`/`PATH` 注入 |
-| DevKit CLI tarball（aarch64） | 阶段 4 DevKit 扫描 | 见 [devkit-download.md](../source-migration-scan/references/devkit-download.md)；本地已有包优先，镜像兜底 | 解压取 `devkit`，`$WORK_DIR/devkit/` |
-| benchstat（amd64+arm64 静态二进制） | 端到端基准对比交付（硬性要求） | 有网机器 `go install golang.org/x/perf/cmd/benchstat@latest` 后拷出二进制 | 放 `PATH` 或 `$WORK_DIR/build/bin/` |
-| 项目 Go 模块依赖 | 阶段 5 编译验证 | `go mod download all`（在项目副本执行，GOARCH 覆盖 linux/amd64 与 linux/arm64） | 打包 `$GOMODCACHE` 到 `downloads/gomodcache/`；迁移机解回同路径，`GOPROXY=off` 即可用 |
+| go1.27.3 工具链 tarball（目标机架构） | 提取器构建 | `https://mirrors.aliyun.com/golang/go1.27.3.linux-<arch>.tar.gz`（备选 golang.google.cn/dl） | `--build-go <解压路径>/bin/go` |
+| 项目指定 Go 版本 tarball | 项目编译/测试（阶段 1 检测） | `https://mirrors.aliyun.com/golang/go<版本>.linux-arm64.tar.gz` | 解压至 `$WORK_DIR/build/`，`GOROOT`/`PATH` 注入 |
+| DevKit CLI tarball（aarch64） | 阶段 4 DevKit 扫描 | 见 [devkit-download.md](../source-migration-scan/references/devkit-download.md)；本地已有包优先，华为云镜像 `kunpeng/archive/DevKit/Packages/` 兜底 | 解压取 `devkit`，`$WORK_DIR/devkit/` |
+| benchstat（amd64+arm64 静态二进制） | 端到端基准对比交付（硬性要求） | `GOPROXY=https://goproxy.cn,https://goproxy.io go install golang.org/x/perf/cmd/benchstat@latest` 后拷出二进制 | 放 `PATH` 或 `$WORK_DIR/build/bin/` |
+| 项目 Go 模块依赖 | 阶段 5 编译验证 | `GOPROXY=https://goproxy.cn,https://goproxy.io go mod download all`（在项目副本执行，GOARCH 覆盖 linux/amd64 与 linux/arm64） | 打包 `$GOMODCACHE` 到 `downloads/gomodcache/`；迁移机解回同路径，`GOPROXY=off` 即可用 |
 | CGO 的 ARM 依赖库 | CGO 项目（阶段 2 列出） | 阶段 2 依赖分析报告的待确认项 | `downloads/`（已有约定） |
 
 命令示例（有网机器，`<proj>` 为项目副本）：
 
 ```bash
-# 项目依赖：双架构下载并打包模块缓存
-cd <proj> && go mod download all
+# 项目依赖：双架构下载并打包模块缓存（必须显式指定国内可达代理；
+# go 默认 GOPROXY=proxy.golang.org 在国内网络不可达）
+cd <proj> && GOPROXY=https://goproxy.cn,https://goproxy.io go mod download all
 tar -czf gomodcache.tar.gz -C "$(go env GOMODCACHE)/.." "$(basename "$(go env GOMODCACHE)")"
 ```
 
