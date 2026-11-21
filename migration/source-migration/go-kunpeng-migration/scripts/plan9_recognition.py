@@ -1,0 +1,510 @@
+#!/usr/bin/env python3
+"""Declarative recognition engine over the operator library.
+
+The engine consumes rules/operators/<family>.json entries and yields proposals
+in exactly the schema the legacy recognizers produce, so the existing pipeline
+(build_match, resolve, compute_body, template binding) is unchanged. Matching
+here is candidate discovery plus structural proof of the declared shape only:
+admission still belongs to the verification pipeline (obligations, closed
+regions, protected footprints, template bindings, encoding checks).
+
+Pattern tiers:
+- proof patterns bind the complete control shape and run strong predicates, so
+  the proposal carries the same requirements as the hand-written recognizer.
+- recall patterns prove only the declared value chain; the proposal stays
+  pending with graph-observable-result, fact.* and host-binding obligations,
+  mirroring what the anchor scan produces for the same region.
+
+Shapes:
+- loop-tail: a single-block loop whose instruction list is an exact body
+  followed by an exact latch tail, matched from the end.
+- chain: named nodes anywhere in the region, consecutive nodes connected by a
+  reaching-def edge (optionally naming the value).
+"""
+
+import re
+
+from plan9_operators_patterns import expression, memory_accesses
+from plan9_operators_recognize import REG, argv
+
+COMPARISON_OPS = {"CMPB", "CMPL", "CMPQ", "TESTB", "TESTL", "TESTQ"}
+
+
+def unit(reg):
+    """Fold an 8-bit register alias onto its 64-bit name, like the recognizers do."""
+    return reg[0] + "X" if re.fullmatch(r"[ABCD][LH]", reg) else reg
+
+
+# --- predicates ---------------------------------------------------------------
+# Each predicate receives a context with: fn, region, code (region instructions),
+# bound_ids (instruction ids bound to pattern nodes), bound (value bindings),
+# contract, flow, pointer_writes, arch. Names with arguments are written
+# "name:arg1,arg2" in the pattern and split before dispatch.
+
+PREDICATES = {}
+
+
+def predicate(name):
+    def register(fn):
+        PREDICATES[name] = fn
+        return fn
+
+    return register
+
+
+def predicate_names():
+    return frozenset(PREDICATES)
+
+
+def region_closed(fn, blocks):
+    reached = set(fn["reachable_blocks"])
+    if not blocks <= reached:
+        return False
+    for edge in fn["edges"]:
+        if edge["from"] in blocks and (
+            edge.get("unresolved_reason") or edge["kind"] in {"call", "trap", "unresolved"}
+        ):
+            return False
+    return True
+
+
+@predicate("closed_region")
+def _closed_region(ctx):
+    return region_closed(ctx["fn"], set(ctx["region"]["blocks"]))
+
+
+@predicate("no_unresolved_gaps")
+def _no_unresolved_gaps(ctx):
+    if ctx["region"].get("gaps"):
+        return False
+    return all(not ins.get("gaps") for ins in ctx["code"])
+
+
+@predicate("no_forbidden_effects")
+def _no_forbidden_effects(ctx):
+    # Deferred import: plan9_operators owns the authoritative effect rules and
+    # imports this module at startup.
+    from plan9_operators import contradiction
+
+    return contradiction(ctx["code"], {"required": dict(ctx["contract"])}, ctx["arch"]) is None
+
+
+@predicate("distinct_regs")
+def _distinct_regs(ctx, names):
+    values = []
+    for name in names.split(","):
+        value = unit(ctx["bound"].get(name, ""))
+        if not re.fullmatch(REG, value):
+            return False
+        values.append(value)
+    return len(set(values)) == len(values)
+
+
+@predicate("distinct_from")
+def _distinct_from(ctx, names):
+    """The first named value differs from every other named value."""
+    parts = names.split(",")
+    first = unit(ctx["bound"].get(parts[0], ""))
+    return all(first != unit(ctx["bound"].get(name, "")) for name in parts[1:])
+
+
+@predicate("distinct_pair")
+def _distinct_pair(ctx, names):
+    a, b = (unit(ctx["bound"].get(name, "")) for name in names.split(","))
+    return a != b
+
+
+@predicate("isolated_control_regs")
+def _isolated_control_regs(ctx, names):
+    control = {unit(ctx["bound"].get(name, "")) for name in names.split(",")}
+    for ins in ctx["code"]:
+        if ins["id"] in ctx["bound_ids"] or ins["op"] in ("CMPB", "CMPL"):
+            continue
+        args = argv(ins)
+        if not args:
+            continue
+        if unit(args[-1]) in control:
+            return False
+    return True
+
+
+@predicate("no_gc_pointer_writes")
+def _no_gc_pointer_writes(ctx):
+    return all(ins["id"] not in ctx["pointer_writes"] for ins in ctx["code"])
+
+
+# --- pattern compilation ------------------------------------------------------
+
+
+class NodeSpec:
+    __slots__ = ("node", "op", "memory", "args", "writes")
+
+    def __init__(self, raw):
+        self.node = raw["node"]
+        self.op = expression(raw["op"])
+        self.memory = raw.get("memory")
+        self.args = {int(k): v for k, v in (raw.get("args") or {}).items()}
+        self.writes = raw.get("writes") or []
+
+
+class Shape:
+    __slots__ = ("kind", "single_block", "tail", "body", "nodes", "edges")
+
+    def __init__(self, raw):
+        self.kind = raw["kind"]
+        self.single_block = bool(raw.get("single_block"))
+        self.tail = [NodeSpec(item) for item in raw.get("tail", [])]
+        self.body = [NodeSpec(item) for item in raw.get("body", [])]
+        self.nodes = [NodeSpec(item) for item in raw.get("nodes", [])]
+        self.edges = [
+            (edge[0], edge[1], edge[2] if len(edge) > 2 else None) for edge in raw.get("edges", [])
+        ]
+
+
+class Pattern:
+    __slots__ = ("id", "kind", "scope", "shape", "predicates", "facts", "requirements", "comment")
+
+    def __init__(self, family, raw):
+        self.id = f"{family}/{raw['id']}"
+        self.kind = raw["kind"]
+        self.scope = raw["scope"]
+        self.shape = Shape(raw["shape"])
+        self.predicates = []
+        for name in raw["predicates"]:
+            head, _, args = name.partition(":")
+            self.predicates.append((head, args))
+        self.facts = raw.get("facts") or {}
+        self.requirements = raw.get("requirements")
+        self.comment = raw.get("comment", "")
+
+
+class CompiledOperator:
+    __slots__ = ("family", "contract", "patterns")
+
+    def __init__(self, entry):
+        self.family = entry["id"]
+        self.contract = entry["contract"]
+        self.patterns = [Pattern(self.family, raw) for raw in entry["recognition"]["patterns"]]
+
+
+def _match_memory(spec, ins, bound):
+    """Return the address AST satisfying the memory clause, plus new bindings."""
+    new = {}
+    for effect, address in memory_accesses(ins):
+        if address.get("kind") != "memory":
+            continue
+        if spec.get("access") and effect.get("access") != spec["access"]:
+            continue
+        if spec.get("width_bits") is not None and effect.get("width_bits") != spec["width_bits"]:
+            continue
+        if spec.get("scale") is not None and address.get("scale") != spec["scale"]:
+            continue
+        ok = True
+        for key in ("base", "index"):
+            want = spec.get(key)
+            if not want:
+                continue
+            got = address.get(key)
+            if not isinstance(got, str):
+                ok = False
+                break
+            if want in bound:
+                if bound[want] != got:
+                    ok = False
+                    break
+            else:
+                new[want] = got
+        if ok:
+            return address, new
+    return None, None
+
+
+def _match_node(spec, ins, bound):
+    """Match one instruction against a node spec; return new bindings or None."""
+    if not isinstance(ins.get("op"), str) or not spec.op.fullmatch(ins["op"]):
+        return None
+    new = {}
+    address = None
+    if spec.memory is not None:
+        address, memory_new = _match_memory(spec.memory, ins, bound)
+        if address is None:
+            return None
+        new.update(memory_new)
+    values = argv(ins)
+    for pos, name in sorted(spec.args.items()):
+        if pos >= len(values):
+            return None
+        got = values[pos]
+        if name in bound:
+            if bound[name] != got:
+                return None
+        else:
+            new[name] = got
+    for name in spec.writes:
+        target = bound.get(name, new.get(name))
+        if target is None or unit(target) not in {unit(v) for v in ins.get("writes", [])}:
+            return None
+    return new, address
+
+
+def _verify_edge(edge, by_node, flow):
+    producer, consumer, explicit = edge
+    src, dst = by_node.get(producer), by_node.get(consumer)
+    if src is None or dst is None or src["id"] == dst["id"]:
+        return False
+    if explicit:
+        candidates = [explicit]
+    else:
+        overlap = set(src.get("writes", [])) & set(dst.get("reads", []))
+        candidates = sorted(overlap)
+    if len(candidates) != 1:
+        return False
+    value = candidates[0]
+    return (
+        value in src.get("writes", [])
+        and value in dst.get("reads", [])
+        and flow.defs(dst["id"], value) == {src["id"]}
+    )
+
+
+def _match_loop_tail(shape, code, bound):
+    """Match an exact body followed by an exact latch tail, from the end."""
+    tail = shape.tail
+    if len(code) < len(tail) + len(shape.body):
+        return None
+    bound = dict(bound)
+    by_node, by_address = {}, {}
+    for spec, ins in zip(tail, code[len(code) - len(tail) :]):
+        result = _match_node(spec, ins, bound)
+        if result is None:
+            return None
+        new, address = result
+        bound.update(new)
+        by_node[spec.node] = ins
+        if address is not None:
+            by_address[spec.node] = address
+    body = code[: len(code) - len(tail)]
+    if len(body) != len(shape.body):
+        return None
+    for spec, ins in zip(shape.body, body):
+        result = _match_node(spec, ins, bound)
+        if result is None:
+            return None
+        new, address = result
+        bound.update(new)
+        by_node[spec.node] = ins
+        if address is not None:
+            by_address[spec.node] = address
+    return bound, by_node, by_address
+
+
+def _match_chain(shape, code, flow):
+    """Bind the chain nodes in code order, verifying each edge while growing."""
+    if not shape.nodes:
+        return None
+    first = shape.nodes[0]
+    for start, ins in enumerate(code):
+        bound, by_node, by_address = {}, {}, {}
+        result = _match_node(first, ins, bound)
+        if result is None:
+            continue
+        new, address = result
+        bound.update(new)
+        by_node[first.node] = ins
+        if address is not None:
+            by_address[first.node] = address
+        cursor = start
+        matched = True
+        for spec, edge in zip(shape.nodes[1:], shape.edges):
+            found = None
+            for j in range(cursor + 1, len(code)):
+                trial_bound, trial_by, trial_addr = dict(bound), dict(by_node), dict(by_address)
+                result = _match_node(spec, code[j], trial_bound)
+                if result is None:
+                    continue
+                new, address = result
+                trial_bound.update(new)
+                trial_by[spec.node] = code[j]
+                if address is not None:
+                    trial_addr[spec.node] = address
+                if not _verify_edge(edge, trial_by, flow):
+                    continue
+                found = (j, trial_bound, trial_by, trial_addr)
+                break
+            if found is None:
+                matched = False
+                break
+            cursor, bound, by_node, by_address = found
+        if matched:
+            return bound, by_node, by_address
+    return None
+
+
+def _derive_facts(spec_facts, bound, by_node, by_address):
+    facts = {}
+    for key, rule in spec_facts.items():
+        if not isinstance(rule, dict):
+            facts[key] = rule
+            continue
+        node = rule.get("node")
+        if "arg" in rule:
+            values = argv(by_node[node])
+            pos = rule["arg"]
+            if pos < len(values):
+                facts[key] = values[pos]
+        elif rule.get("field") and node in by_address:
+            facts[key] = by_address[node].get(rule["field"])
+    return facts
+
+
+def recall_requirements(family, contract):
+    """Mirror the anchor-scan obligation composition for the same region."""
+    from plan9_operators import RESULT_FAMILIES
+
+    requirements = ["graph-observable-result"] if family in RESULT_FAMILIES else []
+    requirements.extend("fact." + key for key in contract)
+    requirements.append("host-binding-and-exits")
+    return requirements
+
+
+class Engine:
+    """Yield legacy-schema proposals for operator-library families."""
+
+    def __init__(self, entries):
+        self.operators = [CompiledOperator(entry) for entry in entries.values()]
+        self.operators.sort(key=lambda op: op.family)
+
+    def __call__(self, fn, reached, flow):
+        if fn["goarch"] != "amd64":
+            return
+        regions = fn.get("regions", [])
+        by_kind = {"function": [], "loop": [], "block": []}
+        for region in regions:
+            by_kind.setdefault(region["kind"], []).append(region)
+        pointer_writes = {
+            ins["id"]
+            for block in reached
+            for ins in block["instructions"]
+            if ins.get("gc_pointer_writes")
+        }
+        code_by_region = {}
+        all_instructions = [i for b in reached for i in b["instructions"]]
+        for region in regions:
+            ids = set(region["instructions"])
+            code_by_region[id(region)] = [i for i in all_instructions if i["id"] in ids]
+        yielded = set()
+        scope_targets = {"function": "function", "loop": "loop", "chunk": "block"}
+        for operator in self.operators:
+            for pattern in operator.patterns:
+                targets = by_kind.get(scope_targets[pattern.scope], [])
+                for region in targets:
+                    proposal = self._match_region(
+                        fn, region, operator, pattern, flow, pointer_writes, code_by_region
+                    )
+                    if proposal is None:
+                        continue
+                    key = (operator.family, pattern.scope, tuple(region["blocks"]))
+                    if key in yielded:
+                        continue
+                    yielded.add(key)
+                    yield proposal
+
+    def _match_region(self, fn, region, operator, pattern, flow, pointer_writes, code_by_region):
+        code = code_by_region.get(id(region), [])
+        if not code:
+            return None
+        if pattern.shape.kind == "loop-tail":
+            if region["kind"] != "loop" or len(region["blocks"]) != 1:
+                return None
+            matched = _match_loop_tail(pattern.shape, code, {})
+        elif pattern.shape.kind == "chain":
+            matched = _match_chain(pattern.shape, code, flow)
+        else:
+            return None
+        if matched is None:
+            return None
+        bound, by_node, by_address = matched
+        ctx = {
+            "fn": fn,
+            "region": region,
+            "code": code,
+            "bound_ids": {ins["id"] for ins in by_node.values()},
+            "bound": bound,
+            "contract": operator.contract,
+            "flow": flow,
+            "pointer_writes": pointer_writes,
+            "arch": fn["goarch"],
+        }
+        for name, args in pattern.predicates:
+            handler = PREDICATES.get(name)
+            if handler is None:
+                return None
+            if args:
+                if not handler(ctx, args):
+                    return None
+            elif not handler(ctx):
+                return None
+        proposal = {
+            "family": operator.family,
+            "scope": pattern.scope,
+            "blocks": list(region["blocks"]),
+            "facts": _derive_facts(pattern.facts, bound, by_node, by_address),
+        }
+        if pattern.kind == "proof":
+            proposal["requirements"] = list(pattern.requirements or [])
+        else:
+            # Recall mirrors the anchor scan: no instruction narrowing, so the
+            # match id and proposal fields stay identical for the same region.
+            proposal["evidence"] = [ins["id"] for ins in by_node.values()]
+            proposal["requirements"] = recall_requirements(operator.family, operator.contract)
+        return proposal
+
+
+def make_engine(entries=None):
+    """Build an Engine from the operator library; None when nothing is migrated."""
+    from plan9_library import load_operator_library
+
+    entries = load_operator_library() if entries is None else entries
+    if not entries:
+        return None
+    return Engine(entries)
+
+
+def migrated_families(entries=None):
+    from plan9_library import load_operator_library
+
+    entries = load_operator_library() if entries is None else entries
+    return frozenset(entries)
+
+
+def main():
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--patterns", action="store_true", help="Print the loaded patterns and exit"
+    )
+    args = parser.parse_args()
+    engine = make_engine()
+    if engine is None:
+        parser.exit(2, "operator library is empty\n")
+    if args.patterns:
+        for operator in engine.operators:
+            for pattern in operator.patterns:
+                print(
+                    json.dumps(
+                        {
+                            "pattern": pattern.id,
+                            "kind": pattern.kind,
+                            "scope": pattern.scope,
+                            "shape": pattern.shape.kind,
+                            "predicates": [":".join(p) for p in pattern.predicates],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+
+
+if __name__ == "__main__":
+    main()

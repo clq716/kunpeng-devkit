@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "u64-sum",
+  "title": "contiguous unsigned 64-bit sum reduction loop",
+  "contract": {
+    "operation": "sum",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "bounded",
+    "result": "sum-mod-2^64",
+    "effects": "read-only",
+    "dependency": "associative-reduction"
+  },
+  "recognition": {
+    "patterns": [
+      {
+        "id": "u64-sum-single-block-loop",
+        "kind": "proof",
+        "scope": "loop",
+        "comment": "Direct translation of the integer_loop ADDQ reduction: one closed single-block loop whose body is exactly one read-modify-add from memory, followed by the INCQ/CMPQ/JB latch. Facts bind the four control registers; obligations match the legacy recognizer one for one.",
+        "shape": {
+          "kind": "loop-tail",
+          "single_block": true,
+          "tail": [
+            {"node": "step", "op": "INCQ", "args": {"0": "index"}},
+            {"node": "cond", "op": "CMPQ", "args": {"0": "index", "1": "count"}},
+            {"node": "branch", "op": "JB|JC|JCS|JNAE|JLO"}
+          ],
+          "body": [
+            {
+              "node": "acc",
+              "op": "ADDQ",
+              "memory": {"access": "read", "width_bits": 64, "base": "base", "index": "index", "scale": 8},
+              "args": {"1": "accumulator"},
+              "writes": ["accumulator"]
+            }
+          ]
+        },
+        "predicates": [
+          "closed_region",
+          "no_unresolved_gaps",
+          "no_forbidden_effects",
+          "distinct_from:accumulator,base,index,count",
+          "distinct_pair:index,count",
+          "isolated_control_regs:base,index,count,accumulator",
+          "no_gc_pointer_writes"
+        ],
+        "facts": {
+          "base": {"node": "acc", "field": "base"},
+          "index": {"node": "step", "arg": 0},
+          "count": {"node": "cond", "arg": 1},
+          "accumulator": {"node": "acc", "arg": 1},
+          "element_bits": 64
+        },
+        "requirements": [
+          "zero-or-contract-initializer",
+          "iteration-count-and-start",
+          "contiguous-readable-span",
+          "only-final-result-observable",
+          "resume-live-state"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "bounded-first-difference",
+  "title": "length of the common prefix of two byte streams",
+  "contract": {
+    "operation": "first-difference",
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "bounded",
+    "result": "first-difference-or-length",
+    "effects": "read-only",
+    "dependency": "early-exit"
+  },
+  "recognition": {
+    "patterns": [
+      {
+        "id": "prefix-diff-word-chain",
+        "kind": "recall",
+        "scope": "function",
+        "comment": "Word-at-a-time prefix loop: XOR two loaded words, scan the mismatch mask with BSF/TZCNT and shift the mask down toward a byte offset. The scan chain usually sits in the mismatch block just outside the natural loop, so the pattern binds at function scope like the anchor scan it replaces. Recall tier only: the exact cursor replay, both-readable bounds and the 4/2/1 tail contract stay with the verification pipeline. The zeroing idiom is excluded because an edge requires the scan to consume the XOR result by a single reaching def.",
+        "shape": {
+          "kind": "chain",
+          "nodes": [
+            {"node": "xor", "op": "XORQ"},
+            {"node": "scan", "op": "BSFQ|TZCNTQ"},
+            {"node": "shift", "op": "SHR[QL]"}
+          ],
+          "edges": [["xor", "scan"], ["scan", "shift"]]
+        },
+        "predicates": [
+          "closed_region",
+          "no_unresolved_gaps",
+          "no_forbidden_effects",
+          "no_gc_pointer_writes"
+        ],
+        "facts": {}
+      }
+    ]
+  }
+}

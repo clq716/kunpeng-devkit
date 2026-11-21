@@ -22,6 +22,7 @@ from plan9_operators_recognize import (
     integer_loop,
 )
 from plan9_operators_scan import byte_scan_full
+import plan9_recognition as recognition
 from plan9_packing_flow import FAMILIES as PACKING_FAMILIES
 from plan9_packing_flow import recognize as packing_flow
 from plan9_prefix_flow import recognize as prefix_flow
@@ -248,9 +249,14 @@ def source_result_layout(family, declarations, out_pointer):
     return status
 
 
-def automatic(fn, reached, flow):
+def automatic(fn, reached, flow, engine=None, skip_families=()):
+    """Yield proposals from the operator-library engine first, then the legacy
+    recognizers. Families in skip_families keep their library recognition only
+    (library mode); without it the recognizers stay the fallback as before."""
     if fn["goarch"] != "amd64":
         return
+    if engine is not None:
+        yield from engine(fn, reached, flow)
     yield from packing_flow(fn, reached, flow)
     yield from vector_lookup(fn, reached, flow)
     yield from mixed_encoders(fn, reached, flow)
@@ -259,13 +265,15 @@ def automatic(fn, reached, flow):
     for recognize in (count_flow, prefix_flow):
         result = recognize(fn, reached, flow)
         if result:
+            if result["family"] in skip_families:
+                continue
             result_proved = True
             yield result
     if not result_proved:
         for sub_fn, arm, guard in guarded_regions(fn, reached, flow):
             for recognize in (count_flow, prefix_flow):
                 result = recognize(sub_fn, arm, flow)
-                if result:
+                if result and result["family"] not in skip_families:
                     yield {**result, "entry_guard": guard}
     # Separate recognizers verify the complete setup, body, exit, and tail
     # semantics before widening their conclusion to a whole function.
@@ -277,17 +285,17 @@ def automatic(fn, reached, flow):
         byte_scan_full,
     ):
         result = recognize(fn, reached)
-        if result:
+        if result and result["family"] not in skip_families:
             yield result
     by_id = {b["id"]: b for b in reached}
     for region in fn["regions"]:
         if region["kind"] != "loop" or len(region["blocks"]) != 1 or not closed_region(fn, region):
             continue
         reduction = integer_loop(fn, region)
-        if reduction:
+        if reduction and reduction["family"] not in skip_families:
             yield reduction
         shape = counted_map(by_id[region["header"]])
-        if shape:
+        if shape and shape["family"] not in skip_families:
             requirements = [
                 "iteration-count-and-start",
                 "contiguous-readable-writable-spans",
@@ -475,11 +483,21 @@ def build_match(fn, proposal, library):
     }
 
 
-def match(cpg, proofs=None, *, flow=None):
+def match(cpg, proofs=None, *, flow=None, engine_mode="default"):
+    """Match operator regions.
+
+    engine_mode: "default" runs the operator-library engine before the legacy
+    recognizers; "library" additionally silences the legacy recognizers and
+    anchor recall for migrated families; "legacy" keeps the historical path.
+    Admission rules are identical in every mode.
+    """
     if cpg.get("schema_version") != 1 or not isinstance(cpg.get("nodes"), list):
         raise ValueError("Expected a version 1 CPG")
     library = catalog(include_tests=False)["families"]
     anchor_families = library.keys() - (PACKING_FAMILIES | MIXED_FAMILIES)
+    migrated = frozenset() if engine_mode == "legacy" else recognition.migrated_families()
+    engine = recognition.make_engine() if migrated and engine_mode != "legacy" else None
+    skip_families = migrated if engine_mode == "library" else frozenset()
     reviews = defaultdict(list)
     if proofs:
         if (
@@ -527,7 +545,7 @@ def match(cpg, proofs=None, *, flow=None):
         declarations = [h for h in cpg.get("go_hosts", []) if fn["id"] in h.get("assembly", [])]
         selected = {}
         incompatible = set()
-        for p in automatic(fn, reached, flow):
+        for p in automatic(fn, reached, flow, engine=engine, skip_families=skip_families):
             out_pointer = p.get("result_flow", {}).get("destination") == "out-pointer"
             if p.get("result_flow"):
                 layout = source_result_layout(p["family"], declarations, out_pointer)
@@ -639,6 +657,8 @@ def match(cpg, proofs=None, *, flow=None):
             if not closed_region(fn, reg) or reg["gaps"]:
                 continue
             for family, found in anchors(code, flow, sorted(anchor_families), fn["goarch"]):
+                if engine_mode == "library" and family in migrated:
+                    continue  # library mode: migrated families are engine-only
                 if family in incompatible and scope == "function":
                     continue
                 if match_id(fn, family, reg["blocks"], scope) in selected:

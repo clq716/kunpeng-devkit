@@ -928,6 +928,30 @@ def all_sequences():
     return seqs
 
 
+def export_library(output=None, *, check=False):
+    """Serialize the atom library manifest, or verify the committed copy is current.
+
+    atoms.json is generated data: the authoritative sources remain the mapping
+    CSV, the mnemonic index and the FORMS catalogue. Regenerating and comparing
+    keeps the committed manifest honest without hand edits.
+    """
+    document = json.loads(
+        json.dumps(
+            {"schema_version": 1, "generated_by": "plan9_atoms.py export", "corpus": coverage()},
+            ensure_ascii=False,
+        )
+    )
+    target = Path(output) if output else Path(__file__).resolve().parents[1] / "assets" / "plan9-arm64" / "rules" / "atoms.json"
+    if check:
+        committed = json.loads(target.read_text(encoding="utf-8"))
+        if committed != document:
+            raise ValueError(f"atoms.json is stale; regenerate with: plan9_atoms.py export --output {target}")
+        return {"status": "current", "path": str(target), "corpus_ids": len(document["corpus"])}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"status": "written", "path": str(target), "corpus_ids": len(document["corpus"])}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -935,6 +959,11 @@ def main():
     cov.add_argument("--id")
     cov.add_argument(
         "--strict", action="store_true", help="Exit unsuccessfully while any D/E row has no executable form"
+    )
+    export = actions.add_parser("export")
+    export.add_argument("--output", type=Path, help="Write the atom library manifest here")
+    export.add_argument(
+        "--check", action="store_true", help="Verify the committed manifest matches the current corpus"
     )
     match = actions.add_parser("match")
     match.add_argument("--opcode", required=True)
@@ -952,6 +981,8 @@ def main():
             result = coverage()
             if args.id:
                 result = [r for r in result if r["id"] == args.id]
+        elif args.action == "export":
+            result = export_library(args.output, check=args.check)
         elif args.action == "explain":
             result = explain(args.opcode, args.arg)
         elif args.action == "match":

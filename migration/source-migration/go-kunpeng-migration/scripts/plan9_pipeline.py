@@ -9,6 +9,7 @@ from pathlib import Path
 
 import plan9_atoms as atoms
 import plan9_emit as emit
+import plan9_library
 import plan9_operators as operators
 from plan9_bindings import check_host_label, expand_block, register_name
 from plan9_compound_flow import FLAGS, CompoundFlow
@@ -39,6 +40,7 @@ def catalog():
     return {
         "schema_version": 1,
         "operators": library,
+        "library": plan9_library.report(),
         "atoms": atoms.coverage(),
         "functions": [
             {
@@ -101,7 +103,7 @@ def pointer_write_sites(graph):
     }
 
 
-def match(cpg_path, proofs_path):
+def match(cpg_path, proofs_path, engine_mode="default"):
     graph = read(cpg_path)
     require(graph.get("schema_version") == 1, "Unsupported CPG schema")
     atom_rows = []
@@ -185,7 +187,7 @@ def match(cpg_path, proofs_path):
                             "flow_proof": proof,
                         }
                     )
-    matches = operators.match(graph, read(proofs_path) if proofs_path else None, flow=flow)
+    matches = operators.match(graph, read(proofs_path) if proofs_path else None, flow=flow, engine_mode=engine_mode)
     for ident, (function_id, fields) in pointer_writes.items():
         matches["gaps"].append(
             {
@@ -607,6 +609,58 @@ def generate(args):
     return write_bundle(args.output, {names[k]: v for k, v in parts.items()}, manifest)
 
 
+def library_diff(args):
+    """Run both recognition engines over one CPG and report the differences.
+
+    legacy mode keeps the historical recognizers and anchor recall; library
+    mode routes migrated operator families through the declarative engine
+    only. Differences on migrated families are the regression signal; run
+    with --strict to fail on any difference.
+    """
+    legacy = match(args.cpg, args.proofs, engine_mode="legacy")
+    library = match(args.cpg, args.proofs, engine_mode="library")
+    index = lambda result: {m["id"]: m for m in result["matches"]}
+    old, new = index(legacy), index(library)
+    added = sorted(set(new) - set(old))
+    removed = sorted(set(old) - set(new))
+    changed = []
+    compared = ("family", "scope", "blocks", "instructions", "facts", "requirements", "status")
+    for ident in sorted(set(old) & set(new)):
+        fields = {
+            key: {"legacy": old[ident].get(key), "library": new[ident].get(key)}
+            for key in compared
+            if old[ident].get(key) != new[ident].get(key)
+        }
+        if fields:
+            changed.append({"id": ident, "fields": fields})
+
+    def summary(ident, source):
+        m = source[ident]
+        return {
+            "id": ident,
+            "family": m.get("family"),
+            "scope": m.get("scope"),
+            "blocks": m.get("blocks"),
+            "status": m.get("status"),
+            "requirements": m.get("requirements"),
+        }
+
+    return {
+        "schema_version": 1,
+        "cpg_sha256": legacy["cpg_sha256"],
+        "added": [summary(i, new) for i in added],
+        "removed": [summary(i, old) for i in removed],
+        "changed": changed,
+        "counts": {
+            "legacy": len(old),
+            "library": len(new),
+            "added": len(added),
+            "removed": len(removed),
+            "changed": len(changed),
+        },
+    }
+
+
 def test_subject(review, match_id):
     matches = {m["id"]: m for m in review["matches"]}
     selected = matches.get(match_id)
@@ -646,10 +700,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("coverage")
+    diff = sub.add_parser("library-diff")
+    diff.add_argument("--cpg", type=Path, required=True)
+    diff.add_argument("--proofs", type=Path)
+    diff.add_argument("--strict", action="store_true", help="Exit 2 on any engine difference")
     for cmd in ("match", "test-subject", "generate"):
         p = sub.add_parser(cmd)
         p.add_argument("--cpg", type=Path, required=True)
         p.add_argument("--proofs", type=Path)
+        if cmd != "generate":
+            p.add_argument(
+                "--engine",
+                choices=("default", "legacy", "library"),
+                default="default",
+                help="default: engine first with recognizer fallback; library: migrated families are engine-only",
+            )
         if cmd == "test-subject":
             p.add_argument("--match-id", required=True)
     p.add_argument("--source-root", type=Path, help="Relocated source tree from the same CPG revision")
@@ -665,13 +730,19 @@ def main():
     try:
         if args.command == "coverage":
             result = catalog()
+        elif args.command == "library-diff":
+            result = library_diff(args)
         elif args.command in ("match", "test-subject"):
-            result = match(args.cpg, args.proofs)
+            result = match(args.cpg, args.proofs, engine_mode=args.engine)
             if args.command == "test-subject":
                 result = test_subject(result, args.match_id)
         else:
             result = generate(args)
         print(json.dumps(result, indent=2, ensure_ascii=False))
+        if args.command == "library-diff" and args.strict:
+            counts = result["counts"]
+            if counts["added"] or counts["removed"] or counts["changed"]:
+                parser.exit(2, f"library-diff: unexpected engine differences: {counts}\n")
     except (OSError, ValueError, KeyError, TypeError, emit.Plan9Error) as exc:
         parser.exit(2, f"Plan 9 {args.command}: {exc}\n")
 

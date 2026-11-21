@@ -1,0 +1,126 @@
+# 三库架构：原子库、算子库与算子优化库
+
+普通 Plan 9 的语义匹配资产按"识别什么 / 怎么识别 / 怎么实现"分为三个库。本文说明三库的结构、
+schema、新增算子的步骤与双引擎回归方法；匹配流程本身见
+[属性图、原子规则及算子生成流程](plan9-operator-workflow.md)。
+
+> **不变式**：验证管线不随三库变化。obligations 补证、区域闭合检查、效果矛盾检查、
+> protected 接管互斥、模板绑定校验与 SVE 编码核验始终是准入的唯一裁决者。
+> 识别引擎（无论声明式 pattern 还是手写识别器）只能产出提案。
+
+## 1 概念与分层
+
+```
+原子库 rules/atoms.json          算子库 rules/operators/<family>.json     算子优化库（现有资产）
+指令级：语料 ID、操作数形式、     语义级：算子契约 + 识别 pattern            目标级：scalar/neon/sve
+ARM64 展开引用                   （源端形状，amd64 世界）                  模板 + features + 测试套件
+        │  多个原子组成                │  契约唯一权威                        │
+        └────────────→ 一个算子 ←────────────┘                一个算子 → 多档实现
+```
+
+- **原子库**回答"这条指令有哪些可执行形式、需要什么证据"。`atoms.json` 由
+  `plan9_atoms.py export` 从语料 CSV、助记符索引和 FORMS 目录生成，是生成物，不手改；
+  权威源仍是 `references/go-plan9-amd64-arm64-mapping.csv` 与 `scripts/plan9_atoms*.py`。
+- **算子库**回答"这个算子的语义契约是什么、在源码里长什么形状"。每个 family 一个 JSON，
+  `contract` 是契约唯一权威：已迁移 family 的模板 `region_match.required` 必须与其逐字段一致
+  （加载校验强制）。
+- **算子优化库**回答"识别出来后在 ARM64 上怎么实现"。就是现有
+  `assets/plan9-arm64/index.json`（整函数模板）与 `blocks/index.json`（区域模板），
+  其 `region_match.required` / `semantic` / `variant` / `features` 即实现档位声明，
+  本轮不迁移文件、只做字段级引用。
+
+## 2 算子库条目 schema
+
+```jsonc
+{
+  "schema_version": 1,
+  "id": "u64-sum",                       // 语义身份，也是模板 region_match.family
+  "contract": { ... },                   // 契约事实；与 region_match.required 逐字段一致
+  "recognition": {
+    "patterns": [
+      {
+        "id": "u64-sum-single-block-loop",
+        "kind": "proof",                 // proof：谓词足够强，提案即等价旧识别器
+        "scope": "loop",                 // function | loop | chunk
+        "shape": {
+          "kind": "loop-tail",           // loop-tail（单块循环体+锁存尾）或 chain（def-use 链）
+          "single_block": true,
+          "tail":   [ {"node": "step", "op": "INCQ", "args": {"0": "index"}}, ... ],
+          "body":   [ {"node": "acc",  "op": "ADDQ", "memory": {...}, "writes": ["accumulator"]} ]
+        },
+        "edges": [["load", "acc", "loaded"]],     // chain 形：reaching-def 边（可指名值/flag）
+        "predicates": ["closed_region", "distinct_from:accumulator,base,index,count", ...],
+        "facts": {"base": {"node": "acc", "field": "base"}, "element_bits": 64},
+        "requirements": ["zero-or-contract-initializer", ...]   // proof 形必填；recall 形自动合成
+      }
+    ]
+  }
+}
+```
+
+**两级 pattern**：
+
+- `proof`：形状绑定 + 谓词足以完成旧识别器的全部静态检查，提案 requirements 与旧识别器
+  一致（如 u64-sum 单块循环）。双引擎差分要求 proof 级匹配逐字段一致。
+- `recall`：只证明声明的值链，提案保持 `pending`，requirements 由引擎按 anchors 规则合成
+  （`graph-observable-result`（结果流族）+ `fact.<契约键>` + `host-binding-and-exits`），
+  与 anchors 对同一区域产出的提案 id、字段完全一致。补证仍走 proofs.json 的 obligations。
+
+**谓词字典**（`scripts/plan9_recognition.py` 的 `PREDICATES` 注册表，按需扩充）：
+`closed_region`、`no_unresolved_gaps`、`no_forbidden_effects`（包裹既有矛盾效果检查）、
+`distinct_regs` / `distinct_from` / `distinct_pair`、`isolated_control_regs`（控制寄存器
+不被未绑定指令改写）、`no_gc_pointer_writes`。带参谓词写作 `名字:参数1,参数2`。
+
+**shape 节点术语**：`op` 为归一化 opcode 的正则；`memory` 支持
+`access/width_bits/scale/base/index`（base/index 绑定或断言到值绑定）；`args` 按位置绑定；
+`writes` 断言写入值。链式边不指名值时取"生产者写入 ∩ 消费者读取且 reaching-def 唯一"的值。
+
+## 3 识别引擎与接入
+
+`scripts/plan9_recognition.py` 是解释执行 pattern 的通用引擎：按 CPG 区域
+（function/loop/block）× pattern scope 遍历，产出与旧识别器完全相同的 proposal 结构，
+直接进入既有 `build_match` / `resolve` 管线。
+
+`plan9_operators.py match` 的三档模式（`plan9_pipeline.py match --engine`）：
+
+| 模式 | 行为 |
+|---|---|
+| `default`（默认） | 有库条目的 family 先走引擎，其余全部走旧识别器——生产路径行为不变 |
+| `library` | 已迁移 family 由引擎独占（识别器与 anchors 对其静默），其余同 default |
+| `legacy` | 完全历史路径 |
+
+## 4 双引擎差分回归
+
+```bash
+# 对fixtures出图后，对比两种引擎在同一 CPG 上的匹配
+python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json" [--strict]
+```
+
+报告 `added/removed/changed` 三段。解读：
+
+- **回归信号**：`removed`/`changed` 中出现 `status=matched` 条目、facts 或 requirements
+  变化、proof 级匹配不再逐字段一致。
+- **预期差异**：library 模式下迁移 family 由引擎独占，legacy 模式 anchors 的宽松召回
+  （例如 ADDQ 环携带自消费产生的 chunk/function 级 pending）会从 library 侧消失——
+  `removed` 中全部为 `status=pending` 的 anchors 条目属预期；引擎较 anchors 多接受的
+  形状出现在 `added`（如 ADDB 计数环）。
+- `--strict` 在存在任何差异时非零退出；出现预期差异时先核对上述分类再决定是否收紧 pattern。
+
+回归语料在 `assets/plan9-arm64/fixtures/`（每个试点 family 正例 + 负例，
+见其 README）。负例标准：两引擎都不得产生 `matched` 接管。
+
+## 5 新增一个算子的步骤
+
+1. 在 `rules/operators/<family>.json` 写契约与 pattern（契约复制该 family
+   `region_match.required`，逐字段一致是加载校验的硬条件）。
+2. 若模板/测试尚缺，按既有资产约定补 `blocks/index.json` 条目与三档 `.s.tmpl`、
+   `tests/cases.json` 套件（算子优化库职责，与识别解耦）。
+3. 在 `assets/plan9-arm64/fixtures/<场景>/` 加正负例汇编，跑 `library-diff` 至
+   proof 级逐字段一致或 recall 级与 anchors 对齐。
+4. `python3 -B scripts/plan9_pipeline.py coverage` 通过（含三库审计段：
+   每族的 pattern 数、三档实现有无、契约一致性、无悬空引用）。
+5. 扩充谓词或 shape 能力时改 `plan9_recognition.py`，并同步本文第 2 节的字典。
+
+**边界**：结果流族（byte-count-equal、bounded-first-difference）与打包、混合编码族
+的完整证明依赖路径敏感分析或结果流核对，现阶段以 recall pattern + obligations 补证
+接入；`GRAPH_ONLY` 底线（引用不能代替结果流证明）不变。
