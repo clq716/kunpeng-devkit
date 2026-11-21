@@ -8192,12 +8192,23 @@
      "type": "vector"
     }
    },
-   "inputs": [],
-   "outputs": [],
-   "clobbers": [],
+   "inputs": [
+    "inptr",
+    "extra"
+   ],
+   "outputs": [
+    "bitbuf",
+    "bitcnt",
+    "inptr"
+   ],
+   "clobbers": [
+    "scratch"
+   ],
    "flags": "clobber",
    "conditions": {
-    "decode_contract": "The slot instantiates the decode helper described by the family contract; guards, cursor bookkeeping and the state machine stay with the host."
+    "decode_contract": "The slot instantiates the decode helper described by the family contract; guards, cursor bookkeeping and the state machine stay with the host.",
+    "refill_slot": "{{extra}} carries the refill shift = 64 - consumed bits, maintained by the host (LSLV applies the count modulo 64, matching the x86 SHLX refill semantics).",
+    "margin": "Host guarantees an 8-byte readable margin at inptr before entering the block."
    },
    "distinct": [],
    "memory_effects": [],
@@ -8280,12 +8291,22 @@
      "type": "vector"
     }
    },
-   "inputs": [],
-   "outputs": [],
+   "inputs": [
+    "bitbuf",
+    "mask",
+    "nbits"
+   ],
+   "outputs": [
+    "field",
+    "bitbuf",
+    "bitcnt"
+   ],
    "clobbers": [],
    "flags": "clobber",
    "conditions": {
-    "decode_contract": "The slot instantiates the decode helper described by the family contract; guards, cursor bookkeeping and the state machine stay with the host."
+    "decode_contract": "The slot instantiates the decode helper described by the family contract; guards, cursor bookkeeping and the state machine stay with the host.",
+    "mask_slot": "{{mask}} is precomputed by the host from nbits (1..63); the nbits == 64 case is a host-level special path.",
+    "consume": "LSRV with a count >= 64 yields 0, matching the lsb-first consume semantics."
    },
    "distinct": [],
    "memory_effects": [],
@@ -8368,12 +8389,22 @@
      "type": "vector"
     }
    },
-   "inputs": [],
-   "outputs": [],
+   "inputs": [
+    "distbase",
+    "entry",
+    "extra",
+    "out"
+   ],
+   "outputs": [
+    "dist",
+    "src"
+   ],
    "clobbers": [],
    "flags": "clobber",
    "conditions": {
-    "decode_contract": "The slot instantiates the decode helper described by the family contract; guards, cursor bookkeeping and the state machine stay with the host."
+    "decode_contract": "The slot instantiates the decode helper described by the family contract; guards, cursor bookkeeping and the state machine stay with the host.",
+    "extra_merged": "{{extra}} carries the host-merged extra bits for this symbol; distbase holds 16-bit little-endian base values.",
+    "pointer": "src = out - dist; whether the source window overlaps the output is resolved by the match-copy paths, not here."
    },
    "distinct": [],
    "memory_effects": [],
@@ -8455,12 +8486,21 @@
      "type": "vector"
     }
    },
-   "inputs": [],
-   "outputs": [],
-   "clobbers": [],
+   "inputs": [
+    "src"
+   ],
+   "outputs": [
+    "src",
+    "out"
+   ],
+   "clobbers": [
+    "scratch",
+    "extra"
+   ],
    "flags": "clobber",
    "conditions": {
-    "decode_contract": "The slot instantiates the decode helper described by the family contract; guards, cursor bookkeeping and the state machine stay with the host."
+    "decode_contract": "The slot instantiates the decode helper described by the family contract; guards, cursor bookkeeping and the state machine stay with the host.",
+    "steady_chunk": "The block runs only when remaining >= 16 and dist >= 16; the host dispatches 8/4/2/1 byte paths for shorter distances (min(chunk, dist) rule), so one LDP/STP pair never reads past the write position."
    },
    "distinct": [],
    "memory_effects": [],

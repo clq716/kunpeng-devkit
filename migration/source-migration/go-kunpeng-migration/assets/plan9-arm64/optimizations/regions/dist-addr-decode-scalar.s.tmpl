@@ -1,0 +1,10 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Distance-code decode (dist-addr-decode contract, 16-bit base entries):
+// distance = distbase[entry] + extra, then the back-reference source pointer
+// out - dist. {{extra}} carries the already-merged extra bits for this symbol
+// (host-merged before entering the block, mirroring the amd64 distance
+// extra pre-merge); entries are 16-bit little-endian values in distbase.
+MOVW ({{distbase}})({{entry}}<<1), {{dist}}
+ADD {{dist}}, {{dist}}, {{extra}}
+SUB {{src}}, {{out}}, {{dist}}
