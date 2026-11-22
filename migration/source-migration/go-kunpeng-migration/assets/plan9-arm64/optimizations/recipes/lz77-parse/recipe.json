@@ -13,23 +13,56 @@
    "histogram (distanceCodes+literalCodes+lenCodes)",
    "prev_hash (for update_4_hash chain)"
   ],
-  "exits": ["input_end", "token_buffer_full", "match_too_far"]
+  "exits": [
+   "input_end",
+   "token_buffer_full",
+   "match_too_far"
+  ]
  },
  "skeleton_regions": [
-  {"id": "hash_update", "template": "hash-index-crc32c", "optional": false,
-   "description": "CRC32C rolling hash update + table store per position"},
-  {"id": "prefix_compare", "template": "prefix-sve|prefix-neon", "optional": false,
-   "description": "Common-prefix length comparison (first difference scan)"},
-  {"id": "match_copy", "template": "match-copy-chunk16-scalar", "optional": true,
-   "description": "Copy matched bytes to output (16-byte chunked)"},
-  {"id": "token_emit", "template": "literal-token", "optional": false,
-   "description": "Pack litLen/dist/extra into token and emit"}
+  {
+   "id": "hash_update",
+   "template": "hash-index-crc32c",
+   "optional": false,
+   "description": "CRC32C rolling hash update + table store per position"
+  },
+  {
+   "id": "prefix_compare",
+   "template": "prefix-sve|prefix-neon",
+   "optional": false,
+   "description": "Common-prefix length comparison (first difference scan)"
+  },
+  {
+   "id": "match_copy",
+   "template": "match-copy-chunk16-scalar",
+   "optional": true,
+   "description": "Copy matched bytes to output (16-byte chunked)"
+  },
+  {
+   "id": "token_emit",
+   "template": "literal-token",
+   "optional": false,
+   "description": "Pack litLen/dist/extra into token and emit"
+  }
  ],
  "constants_table": {
-  "window_mask": {"4k": 4095, "32k": 32767},
+  "window_mask": {
+   "4k": 4095,
+   "32k": 32767
+  },
   "hist_base": {
-   "L12": {"dist": 8192, "lit": 8316, "len": 9332, "large_len": 10364},
-   "L15": {"dist": 65536, "lit": 65660, "len": 66676, "large_len": 67708}
+   "L12": {
+    "dist": 8192,
+    "lit": 8316,
+    "len": 9332,
+    "large_len": 10364
+   },
+   "L15": {
+    "dist": 65536,
+    "lit": 65660,
+    "len": 66676,
+    "large_len": 67708
+   }
   },
   "source": "histogram struct Go type definition + level1/2context table sizes"
  },
@@ -39,5 +72,48 @@
   "word_encoding": "all SVE instructions gcc+objdump verified",
   "differential": "token-stream parity vs pure-Go reference, 62-byte well-formed input minimum"
  },
- "variants": ["4kL12", "32kL12", "4kL15", "32kL15"]
+ "variants": [
+  "4kL12",
+  "32kL12",
+  "4kL15",
+  "32kL15"
+ ],
+ "variants_spec": [
+  {
+   "name": "4kL12",
+   "symbol": "lz77Asm4kL12V1",
+   "hash_mask": 4095,
+   "window": 4096,
+   "hist_off": 8192,
+   "level": 1
+  },
+  {
+   "name": "32kL12",
+   "symbol": "lz77Asm32kL12V1",
+   "hash_mask": 4095,
+   "window": 32768,
+   "hist_off": 8192,
+   "level": 1
+  },
+  {
+   "name": "4kL15",
+   "symbol": "lz77Asm4kL15V1",
+   "hash_mask": 32767,
+   "window": 4096,
+   "hist_off": 65536,
+   "level": 2
+  },
+  {
+   "name": "32kL15",
+   "symbol": "lz77Asm32kL15V1",
+   "hash_mask": 32767,
+   "window": 32768,
+   "hist_off": 65536,
+   "level": 2
+  }
+ ],
+ "skeleton_files": {
+  "asm": "skeleton.s.tmpl",
+  "go": "skeleton.go.tmpl"
+ }
 }

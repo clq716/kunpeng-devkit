@@ -207,18 +207,50 @@ def gen_entries(args):
 def compose_recipe(args):
     """Compose a state-machine kernel skeleton from a recipe definition.
 
-    Reads the recipe JSON (skeleton_regions + constants_table + variants) and
-    generates per-variant TEXT skeletons with {{region:id}} placeholders for
-    the generate step to fill from optimization-library templates.
+    Two modes:
+    - File mode: the recipe directory carries skeleton templates (declared in
+      recipe["skeleton_files"]). Every recipe["variants_spec"] entry names its
+      symbol and constants; compose renders the templates per variant. The
+      tool stays project-agnostic — all naming lives in the recipe.
+    - Inline mode (legacy): synthesizes a stub skeleton with region
+      placeholders for the generate step to fill from library templates.
     """
     recipe = read(args.recipe)
+    recipe_dir = Path(args.recipe).parent
+    output_dir = Path(args.output)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    files_field = recipe.get("skeleton_files") or {}
+    variants_spec = recipe.get("variants_spec") or []
+    if files_field and variants_spec:
+        asm_tmpl = (recipe_dir / files_field["asm"]).read_text(encoding="utf-8")
+        go_tmpl = (recipe_dir / files_field["go"]).read_text(encoding="utf-8") if "go" in files_field else None
+        package = args.package or recipe.get("package", "")
+        generated = []
+        for spec in variants_spec:
+            vals = {k.upper(): str(v) for k, v in spec.items() if k != "name"}
+            vals["PACKAGE"] = package
+            asm = asm_tmpl
+            go_src = go_tmpl
+            for key, value in vals.items():
+                asm = asm.replace("{{" + key + "}}", value)
+                if go_src is not None:
+                    go_src = go_src.replace("{{" + key + "}}", value)
+            asm_file = output_dir / f"{spec['name']}_arm64.s"
+            asm_file.write_text(asm, encoding="utf-8")
+            entry = {"variant": spec["name"], "symbol": spec["symbol"], "asm": str(asm_file)}
+            if go_src is not None:
+                go_file = output_dir / f"{spec['name']}_arm64.go"
+                go_file.write_text(go_src, encoding="utf-8")
+                entry["go"] = str(go_file)
+            generated.append(entry)
+        return {"recipe": recipe.get("id"), "mode": "file", "variants_generated": len(generated), "files": generated}
+
     variants = recipe.get("variants", [])
     regions = recipe.get("skeleton_regions", [])
     constants = recipe.get("constants_table", {})
     window_masks = constants.get("window_mask", {})
     hist_bases = constants.get("hist_base", {})
-    output_dir = Path(args.output)
-    output_dir.mkdir(parents=True, exist_ok=True)
 
     generated = []
     for variant in variants:
@@ -265,7 +297,7 @@ input_end_{variant}:
         asm_file.write_text(asm, encoding="utf-8")
         generated.append({"variant": variant, "file": str(asm_file), "mask": mask})
 
-    return {"recipe": recipe["id"], "variants_generated": len(generated), "files": generated}
+    return {"recipe": recipe["id"], "mode": "inline", "variants_generated": len(generated), "files": generated}
 
 
 def main():
@@ -289,6 +321,7 @@ def main():
     compose = sub.add_parser("compose", help="Compose a state-machine skeleton from a recipe definition")
     compose.add_argument("--recipe", required=True, type=Path, help="Recipe JSON path")
     compose.add_argument("--output", required=True, type=Path)
+    compose.add_argument("--package", help="Go package for generated declarations (file mode)")
 
     args = p.parse_args()
     try:
