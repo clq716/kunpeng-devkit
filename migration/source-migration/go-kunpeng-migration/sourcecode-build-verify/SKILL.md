@@ -360,13 +360,22 @@ EOF
 
 先读取 `$WORK_DIR/reports/fix_history.txt` 的阶段 4 改造记录并核对实际源码。涉及 Go 汇编迁移（含纯 Go 替代）时，执行阶段 4 记录的验证计划和下列检查；原子、向量、syscall 等专项依据或验证要求缺失时，返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 的 4.2.2 补充技术核查与记录，不跳过适用验证。
 
+**测试复用三级优先（z04 强制，置于一切新测试编写之前）**：
+
+| 级别 | 来源 | 操作 |
+|---|---|---|
+| **1. 项目已有测试** | `grep -r "func Test\|func Benchmark" $PROJECT_ROOT --include="*_test.go"` + 与阶段 2 入口登记表匹配 | 已有测试名**直接填入 entries.json 的 tests/benchmarks 字段**（verify_entries 已支持在候选树上执行），跳过差分渲染 |
+| **2. 用例库匹配** | cases.json 按 family+selectors 匹配（`plan9_tests.py select --semantics`）+ **test_cache.json 结论缓存** | 同一入口已有 pass 结论的 case_ids **不重跑**；只跑增量 case + 新候选差分；跨项目同族内核结论直接引用（标注 cross-project） |
+| **3. 最小手写差分** | 仅当 1/2 都不覆盖 | `plan9_tests.py render` 生成（**必须引用用例库 case 模板**，仅绑定项目特定 actual/reference——禁止从零发明测试结构）；完成后**测试文件+case_ids+结论回写 test_cache.json**，下次同族免写 |
+
 - 按项目命令完成 linux/amd64 与 linux/arm64 构建，适用时执行目标平台 `go vet` 的 asmdecl 检查；交叉编译测试二进制不等于执行测试。
 - 在可用的鲲鹏目标机执行单元/差分、边界输入与 amd64 回归测试；原子增加内存序审查与并发压力测试，向量增加尾部和 CPU 回退验证，syscall 增加错误/中断/结构体/runtime 边界验证。`-race` 可补充并发验证，但无法覆盖所有手写汇编访问。
 - 按[逐入口验证](../references/plan9-operator-workflow.md#阶段-5-及-6)核对本轮匹配结果、已生成候选与实际接入的 ISA。缺少可行的 SVE 候选时返回阶段 4 补齐，包括需要 `WORD` 的版本。
-- 所有迁移入口做功能验证。每个接入的算子候选都必须在同一个真实入口参加性能比较。SVE 候选先执行功能差分、实际分派及链接后指令编码核验，通过后在目标机与基线及其他候选实测。缺少 benchmark 时按入口补齐。未接入的可行 SVE、缺证据或缺目标机的比较均保留“待验证”。确认只有兼容或原子迁移的入口写“无需性能测试”。
-- **SVE 择优专项（条件执行）**：阶段 4 按[算子流程](../references/plan9-operator-workflow.md)处理的 SIMD 汇编项（含 SIMD 前置 P0 门禁与 SVE/NEON 双候选），编译通过后须按其「阶段 5 及 6」择优纪律在交付目标鲲鹏服务器本尊上执行候选真机评估择优（含 P0-2 抢占压测、perf 归因、NEON 性能对照），执行器为 `plan9_verify_entries.py`；选定产物替换源码树中的候选版本并将结果写回 `fix_history.txt`。缺少目标机时整项标记"待验证"，不得以其他 SVE 开发机的择优结果替代交付。
+- 所有迁移入口做功能验证。每个接入的算子候选都必须在同一个真实入口参加性能比较。SVE 候选先执行功能差分、实际分派及链接后指令编码核验，通过后在目标机与基线及其他候选实测。缺少 benchmark 时按入口补齐。未接入的可行 SVE、缺证据或缺目标机的比较均保留"待验证"。确认只有兼容或原子迁移的入口写"无需性能测试"。
+- **SVE 择优专项（条件执行）**：阶段 4 按[算子流程](../references/plan9-operator-workflow.md)处理的 SIMD 汇编项（含 SIMD 前置 P0 门禁与 SVE/NEON 双候选），编译通过后须按其「阶段 5 及 6」择优纪律在交付目标鲲鹏服务器本尊上执行候选真机评估择优（含 P0-2 抢占压测、perf 归因、NEON 性能对照），执行器为 `plan9_verify_entries.py`（z04 起支持 `--rounds-adaptive` 自适应轮次、`--budget` 墙钟预算、`--test-cache` 用例结论缓存）；选定产物替换源码树中的候选版本并将结果写回 `fix_history.txt`。缺少目标机时整项标记"待验证"，不得以其他 SVE 开发机的择优结果替代交付。
 - **Plan 9 候选验证接口**（阶段 4 → 阶段 5）：输入契约 = 阶段 4 交付的 `matches.json` / `candidate.json` / recipe / 入口登记表；执行器 = `$SKILL_DIR/scripts/plan9_verify_entries.py`（设计归属阶段 4，本阶段负责执行与迭代）；纪律规范 = [plan9-operator-workflow.md](../references/plan9-operator-workflow.md)「阶段 5 及 6」。
-- 分别记录双架构构建、目标机运行、专项验证、性能结果与日志到 `$WORK_DIR/reports/fix_history.txt`，供阶段 6 总结。缺少目标机或未执行的测试标记“待验证”，不得用“交叉编译通过”宣称迁移已完全验证；测试失败则按[归因-回炉规则](../references/plan9-operator-workflow.md#阶段-5-及-6)处理——生成侧缺陷回阶段 4 修正 recipe 或模板后重新生成，手写候选按约束修正后重跑，两轮仍失败记录撤回并留档；无法解决时记录人工介入。
+- **单一命令编排（z04 推荐）**：上述步骤可经 `plan9_migrate.py run --cpg ... --recipe-dir ... --output ... --budget 40m` 一次执行（含 auto-proof/停滞检测/自适应轮次/测试缓存）；仅当 auto-proof 报 `needs-agent` 时，主编排直接构造剩余证明（不开子 agent）。
+- 分别记录双架构构建、目标机运行、专项验证、性能结果与日志到 `$WORK_DIR/reports/fix_history.txt`，供阶段 6 总结。缺少目标机或未执行的测试标记"待验证"，不得用"交叉编译通过"宣称迁移已完全验证；测试失败则按[归因-回炉规则](../references/plan9-operator-workflow.md#阶段-5-及-6)处理——生成侧缺陷回阶段 4 修正 recipe 或模板后重新生成，手写候选按约束修正后重跑，两轮仍失败记录撤回并留档；无法解决时记录人工介入。
 
 ### 7.2 通用收尾
 

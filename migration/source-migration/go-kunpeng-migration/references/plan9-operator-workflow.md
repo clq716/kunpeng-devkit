@@ -221,6 +221,18 @@ python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-r
 
 择优纪律（真机专项，SVE/NEON 候选适用；执行器为 `plan9_verify_entries.py`）：
 
+**测试复用三级优先（z04 强制）**——置于一切新测试编写之前，逐入口依序判定：
+
+| 级别 | 来源 | 操作 |
+|---|---|---|
+| 1 | 项目已有测试（清点 `_test.go` 与入口登记表匹配） | 直接填入 entries.json 的 tests/benchmarks，跳过差分渲染 |
+| 2 | 用例库 cases.json（`plan9_tests.py select --semantics`）+ test_cache.json 结论缓存 | 同入口已 pass 的 case_ids 不重跑；只跑增量 + 新候选差分；跨项目同族结论直接引用（标注 cross-project） |
+| 3 | 最小手写差分（1/2 均不覆盖时） | `plan9_tests.py render` 生成（必须引用用例库 case 模板，仅绑定项目 actual/reference，禁止从零发明测试结构）；**完成后测试文件+case_ids+结论回写 test_cache.json**——下次同族免写 |
+
+**停滞检测（强制）**：所有长操作（测试 / 基准 / 差分）>5min 无新产物更新 → 中止该操作、报告已完成部分、标记"运行停滞"——**禁止无限等待**（实测教训：后台任务死亡后 agent 无限 TaskOutput 循环，挂死 39 分钟且拖垮 sshd）。`plan9_migrate.py` 的 `run_step()` 内置此检测（`STALL_TIMEOUT_S=300`）。
+
+**自适应轮次（强制）**：基准首轮 3 轮探测，所有 workload 呈同向显著差异（中位数比 <0.90 或 >1.10）即停；不明确时补至默认轮次；关键交付结论用"隔离重跑复核"确认。`plan9_verify_entries.py --rounds-adaptive` 实现此逻辑。
+
 - **必须在交付目标鲲鹏服务器本尊执行**，不可在其他 SVE 开发机上替代（微架构、VL 可能不同，打分不可迁移）；先记录环境真值：`RDVL` 实际向量长度、`/proc/sys/abi/sve_default_vector_length`、核绑定的 NUMA 节点。
 - **多候选择优必须同进程同轮跑**，禁止跨进程拿数字直接比——进程级布局/热噪声实测可达 10%（首轮单独进程 4.73 GB/s vs 同进程复测 5.20 GB/s，会得出错误结论）。同进程长跑仍有**轮内位置效应**（基准在序列中的先后位置影响实测 ~8%，隔离重跑消失），关键交付结论须用"隔离重跑复核"确认后方可定稿。
 - 打分主判据用 ns/op；perf PMU 计数器（IPC、cache misses）只作归因不进主判据，事件清单按 P0-3 在目标机 `perf list` 确认可用性后再进打分函数；打分权重（吞吐 vs cache vs 稳定性）按 PMU 实际可用事件定稿。

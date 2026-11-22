@@ -176,9 +176,15 @@ python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
    `optimizations/tests/cases.json` 套件（算子优化库职责，与识别解耦）。
 3. 在 `assets/plan9-arm64/fixtures/<场景>/` 加正负例汇编，跑 `library-diff` 至
    proof 级逐字段一致或 recall 级与 anchors 对齐。
-4. `python3 -B scripts/plan9_pipeline.py coverage` 通过（含三库审计段：
+4. **语义差分门禁（z04 强制）**：每个 region 模板入库时必须附带最小语义差分
+   fixture——正例 = 契约语义（如"每单元复位"），负例 = 违反契约（如"循环外
+   一次清零+体内链接"）；门禁命令 = `plan9_tests.py select --semantics <该族
+   语义> --reuse <正例套件> && render && go test`——**语义差分不通过不入库**
+   （实测教训：模板语义缺陷在项目级差分测试才暴露，返工 43 分钟；入库时一例
+   即可拦截）。
+5. `python3 -B scripts/plan9_pipeline.py coverage` 通过（含三库审计段：
    每族的 pattern 数、三档实现有无、契约一致性、无悬空引用）。
-5. 扩充谓词或 shape 能力时改 `plan9_recognition.py`，并同步本文第 2 节的字典。
+6. 扩充谓词或 shape 能力时改 `plan9_recognition.py`，并同步本文第 2 节的字典。
 
 ## 6 缺失沉淀流程（项目迁移的持续飞轮）
 

@@ -254,6 +254,10 @@ options:
 
 **本阶段目标**：在 `WORK_DIR` 的临时源码和候选副本循环执行编译、测试与修复，直到验证成功或人工介入。
 
+**执行方式（z04）**：Plan 9 候选验证优先使用**单一命令管线** `plan9_migrate.py run`（含 auto-proof / 停滞检测 / 自适应轮次 / 测试缓存），主编排直调——**不开子 agent**。仅当 auto-proof 报 `needs-agent`（义务无法机械推导）时，主编排直接构造剩余证明并回写为可复用 proof pattern。通用编译修复循环仍按 `sourcecode-build-verify/SKILL.md` 执行。
+
+**执行预算**：全局目标 ≤40 分钟；超预算步骤自动降级（基准轮次减半 → 方向性判定 → 标记"预算内未完成"交用户），**禁止无限等待**。
+
 **Go 编译方式**（根据环境选择）：
 - **ARM 原生编译**：在鲲鹏服务器上直接 `go build`（GOARCH=arm64 原生）
 - **交叉编译**：在 x86 上 `GOOS=linux GOARCH=arm64 go build`（纯 Go 可直接交叉编译；CGO 需 C 交叉编译器）
