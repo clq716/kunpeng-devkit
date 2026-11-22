@@ -180,7 +180,7 @@ python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" report \
 
 | 层级 | 内容 | 数据来源 |
 |---|---|---|
-| 1 未匹配 | 有手写汇编或算子形状的函数中，未匹配到任何算子的函数/区域，并标注后续处置（回炉 backlog / 保持标量 / 状态机内核走定式） | matches.json 的 `gaps[]`（缺口原因、family、requirements）；CPG 汇编函数 − 有 match 的函数（标注"未进入匹配"） |
+| 1 未匹配 | 有手写汇编或算子形状的函数中，未匹配到任何算子的函数/区域，并标注后续处置（入库 backlog 待二轮 / 保持标量（纯 Go）/ 三库未覆盖跳过） | matches.json 的 `gaps[]`（缺口原因、family、requirements）；CPG 汇编函数 − 有 match 的函数（标注"未进入匹配"） |
 | 2 已匹配 | 匹配到算子的函数与区域 | matches.json 的 `matches[]`（match_id、family、scope、blocks、状态） |
 | 2.1 优化库优化 | 候选组件使用 `template_id`（optimizations 模板库）的算子 | candidate.json / recipe 的 components |
 | 2.1.1 一次性通过 | 首轮功能差分与分派测试即通过，且 fix_history 无该候选的功能失败返工记录 | entry-run/results.json（functional/performance）+ fix_history.txt |

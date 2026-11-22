@@ -78,6 +78,16 @@ MOVD R2, (R1)
 - 优先使用 `sync/atomic`、锁或已有维护良好的 arm64 实现。
 - 手写时按操作的同步语义选择 acquire/release、独占访问循环或 LSE 指令；不能统一要求给每个操作添加 `DMB/DSB`。
 - 核对访问宽度、自然对齐、CAS 返回语义、失败重试和发布/读取顺序。压力测试通过不能代替内存模型推理。
+
+**Go arm64 汇编器语义差异速查（实测，书写/评审候选手册必核）**：
+
+- **双操作数指令目的在后**：`CMP`/`CLZ`/`RBIT`/`EOR`/`NEG` 等——`CLZ R19, R14` 是 R14→R19（与 GAS 相反）
+- **`CMP Ra, Rb` ⇒ flags = Rb − Ra**（条件分支读"后减前"，与 GAS 方向不同——先探针核实再写分支）
+- **`RBIT`+`CLZ` 是尾零习语**（BSF 对应）；BSR（最高位）用 `CLZ` + `MOVD $62; SUB`
+- **无内存算术**：直方图自增等必须 load-add-store 三步，不能 `ADDL offset(FP)`
+- **FP 伪寄存器只作装载源**，不参与 ALU 运算（先 `MOVD offset+32(FP), R15` 再运算）
+- **同包符号带中间点 `·`**：漏写时编译期不报、链接期报 `relocation target not defined`（在使用方包）
+- **索引寻址不支持 `offset(R0)(R1)` 组合**；变长移位 `LSLV/LSRV/ASRV/RORV`、`BZHI`、`PRFM` 无助记符 → WORD（见 [go116-word-encoding.md](go116-word-encoding.md)）
 - LSE 等扩展需要目标 CPU/工具链支持或特性检测与回退，不得假定所有鲲鹏处理器都具备相同扩展。
 
 ### 2.4 向量与 CPU 特性

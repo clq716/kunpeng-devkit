@@ -8,7 +8,7 @@
 
 - 判断入口路线、P0 门禁、内核分派 → 本文档「SIMD 前置门禁（P0）与内核分派」
 - 多档位源档选择与目标阶梯 → [isa-tier-dispatch](../source-migration-scan/references/plan9/isa-tier-dispatch.md)
-- 生成候选 → 本文档「匹配、补证和生成」；语料缺口手写范式 → [sve-idioms](../source-migration-scan/references/plan9/sve-idioms.md)；WORD 编码核验 → [go116-word-encoding](../source-migration-scan/references/plan9/go116-word-encoding.md)
+- 生成候选 → 本文档「匹配、补证和生成」；WORD 编码核验 → [go116-word-encoding](../source-migration-scan/references/plan9/go116-word-encoding.md)；三库未覆盖 → 跳过并入库 backlog（见回炉判据）
 - 写内核手法 → [arm64-performance-patterns](../source-migration-scan/references/plan9/arm64-performance-patterns.md)；通用 ABI 与风险 → [Go Plan9 汇编迁移参考](../source-migration-scan/references/plan9/go-plan9-asm-amd64-to-arm64-reference.md)
 - 维护算子资产 → [operator-libraries](../source-migration-scan/references/plan9/operator-libraries.md)；查指令语义 → [mapping 语料](../source-migration-scan/references/plan9/go-plan9-amd64-arm64-mapping.md)
 - P0 实验复跑 → [p0-experiments](../source-migration-scan/references/plan9/p0-experiments.md)；外部权威查证 → [external-isa-references](../source-migration-scan/references/plan9/external-isa-references.md)
@@ -165,7 +165,7 @@ runtime 抢占说明：P0-2 结论"无需关抢占"成立的前提是硬约束 4
 
 **WORD 编码主从**：SVE WORD 生成的**主链是本仓库 `plan9_emit.py`（`plan9_sve_syntax.py` lowering + llvm-mc/clang 汇编器核验）**；[go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) 的 gcc + objdump 流程定位为**编码权威第三方核验 SOP**（P0-1 选定 C' 路线时使用），两者不得各自为政。
 
-**语料缺口手写指引**：模板（`assets/plan9-arm64`）未覆盖的内核，按 [sve-idioms.md](../source-migration-scan/references/plan9/sve-idioms.md) 候选范式库手写——选 2~3 个有代表性的变体（基础 whilelt / 谓词复用 / 分块预取 × 展开因子等正交维度组合），禁止自由创造范式库之外的写法；手写候选遵守本节全部约束，照常进「阶段 5 及 6」择优。
+**三库未覆盖处置**：优化库模板未覆盖的内核**跳过**（纯 Go 官方回退保持），登记算子匹配报告桶 4 层与算子库 backlog（[operator-libraries.md](../source-migration-scan/references/plan9/operator-libraries.md) §5），库补充（新增模板/算子入库，见该参考 §5）后回阶段 4 二轮；**不进行库外手写**。范式素材（[sve-idioms.md](../source-migration-scan/references/plan9/sve-idioms.md)）仅供模板作者与评审参考，不再作为手写入口。
 
 ## 匹配、补证和生成
 
@@ -236,6 +236,6 @@ python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-r
 1. **新算子形状**——瓶颈代码存在可声明契约的循环/查表/位流形状：记入算子库 backlog（family 名 + 实证来源 + 频次），按 `operator-libraries.md` §5 入库后回阶段 4 二轮。
 2. **已识别未生成**——提案存在但缺实现档位（no-region-implementation / no-function-implementation）：补 SVE/NEON 模板后重生成。
 3. **已生成无收益**——候选实测无显著改善：在候选清单记录撤回依据与 workload，不回炉。
-4. **状态机内核**——多状态/数据依赖复杂无法形状化（如 LZ77 parse、Huffman 构建）：不做算子化，转入定式指引与 agent 设计（见 [arm64-performance-patterns.md](../source-migration-scan/references/plan9/arm64-performance-patterns.md) 的匹配扫描分级调度与稳态循环架构镜像定式）。
+4. **状态机内核**——多状态/数据依赖复杂无法形状化（如 LZ77 parse、Huffman 构建）：不做算子化，**跳过该内核**（纯 Go 官方回退保持），登记算子匹配报告桶 4 层与算子库 backlog（[operator-libraries.md](../source-migration-scan/references/plan9/operator-libraries.md) §5），库补充后回阶段 4 二轮；不进行库外手写（定式 7 架构镜像已停用）。
 
 桶 1 或桶 2 非空时触发回阶段 4 二轮；全空则归档。禁止在未做端到端 profile 前宣布迁移完成。
