@@ -253,25 +253,27 @@ options:
 
 > **必须立即读取文件 `sourcecode-build-verify/SKILL.md` 获取完整执行步骤。**
 
-**本阶段目标**：在 `WORK_DIR` 的临时源码和候选副本循环执行编译、测试与修复，直到验证成功或人工介入。
+**本阶段目标**：循环执行编译、测试与修复，**直到全部通过**（无次数上限），然后进入阶段 6。
 
-**执行方式（z05 强制）**：Plan 9 候选验证**必须使用单一命令管线** `plan9_migrate.py run`（含 auto-proof / 停滞检测 / 自适应轮次 / 测试缓存），主编排直调——**不开子 agent、不得手动逐命令执行管线**。仅当 orchestrator 自身报错（非管线步骤失败）时降级为手动执行，且必须在 fix_history 登记降级原因与 orchestrator 错误日志。**验收检查：阶段 5 结束后 `$WORK_DIR/reports/migration_report.json` 必须存在；不存在即违规（须补跑或在报告中说明原因）**。仅当 auto-proof 报 `needs-agent`（义务无法机械推导）时，主编排直接构造剩余证明并回写为可复用 proof pattern。通用编译修复循环仍按 `sourcecode-build-verify/SKILL.md` 执行。
+**执行方式（z08 简化）**：
+1. 双架构编译（arm64 + amd64）
+2. 跑项目全量测试（有 noasmtest 则双配置）
+3. 基准测试（3 轮自适应，方向明确即停）
+4. 有失败 → 修复 → 回到 1（**循环直到正确**）
 
-**执行预算**：全局目标 ≤40 分钟；超预算步骤自动降级（基准轮次减半 → 方向性判定 → 标记"预算内未完成"交用户），**禁止无限等待**。
+**子 agent 政策（z08 绝对化）**：阶段 3-6 **禁止创建任何子 agent**——主编排自己处理全部工作（含 LZ77 等复杂内核的分段处理）。阶段 1、2 保持子 agent（不变）。
+
+**管线入口**：Plan 9 候选验证优先 `plan9_migrate.py run`（orchestrator 报错时降级手动+登记原因）。编译修复循环按 `sourcecode-build-verify/SKILL.md` 执行。
 
 **Go 编译方式**（根据环境选择）：
 - **ARM 原生编译**：在鲲鹏服务器上直接 `go build`（GOARCH=arm64 原生）
 - **交叉编译**：在 x86 上 `GOOS=linux GOARCH=arm64 go build`（纯 Go 可直接交叉编译；CGO 需 C 交叉编译器）
 
-涉及独立 C/C++ 或 Native 生成链（JIT/SL）的错误，先按阶段 4 的来源记录和 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §5 回到对应委托或生成步骤，并续写实际改造、重新生成和集成证据；下方通用错误修复不得撤销该分流、擅自切换生成模式或以性能降级绕过问题。
-
 **错误修复优先级（两级查询，详见 sourcecode-build-verify/SKILL.md 5.2/5.5 节）**：
-- **第1级**：查 [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md) 速查表（扁平关键字表，扫描快），命中则按「修复」列描述修复
-- **第2级**：速查表未命中时，查 [migration-cases/](sourcecode-build-verify/references/migration-cases/) 案例库（generic/version/project 路由索引 → 详细案例，结构化教案兜底），命中则按案例修复；**每次查询须在交互界面输出醒目标识**（格式见 sourcecode-build-verify/SKILL.md 5.5 节）
-- **代码仓权限问题**：遇到代码仓无权限时，**严禁在服务器其他目录查找代码仓**，必须向用户提问，请用户提供已下载的代码仓路径（详见 sourcecode-build-verify/SKILL.md 5.2.1 节）
-- **报告目录不存在**：回到阶段 4 重新执行 DevKit 扫描，不得跳过
+- **第1级**：查 [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md) 速查表，命中则按「修复」列描述修复
+- **第2级**：速查表未命中时，查 [migration-cases/](sourcecode-build-verify/references/migration-cases/) 案例库兜底
 
-**阶段 5 编译成功且适用专项验证通过后**，进入阶段 6；因缺少目标机而未执行的验证须记录“待验证”并在总结中醒目披露。专项测试失败未解决时停留修复或转人工介入，不得仅凭编译成功按正常完成流转。
+**全部通过后**进入阶段 6。因缺少目标机而未执行的验证须记录”待验证”并在总结中醒目披露。
 
 ---
 

@@ -191,12 +191,7 @@ python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
 每次真实项目迁移结束（阶段 6），把 `library-diff` 的 removed/changed 与阶段 5
 端到端 profile 的残余瓶颈，按归纳决策树分四桶写入 backlog：
 
-| 桶 | 判定 | 沉淀动作 |
-|---|---|---|
-| 算子 family | 源形状可用契约描述 | `operators/<family>.json`（§5 五步） |
-| 优化模板 | 仅实现侧手法，源形状多样 | `optimizations/regions|kernels` 模板 + recall pattern |
-| 定式指引 | 多状态机内核，无法形状化 | arm64-performance-patterns.md / isa-tier-dispatch |
-| 流程闭环 | 阶段性缺口而非资产缺口 | workflow 文档阶段闭环 |
+四桶定义见 [workflow「回炉判据」](../../../references/plan9-operator-workflow.md#端到端-profile-复查回炉判据)——本节不再重复。
 
 每桶按"实证频次 x 收益"排优先级；`fixtures/` 同步补正负例；
 入库即受双引擎差分与三库审计门禁约束。

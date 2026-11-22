@@ -74,6 +74,7 @@ def gen_recipe(args):
 
     # Build component from template parameters + bindings
     template_params = {}
+    template_conditions = {}
     regions = read(Path(args.assets) / "optimizations" / "regions.json") if args.assets else {}
     for r in (regions.get("regions", []) if regions else []):
         if r.get("id") == args.template_id:
@@ -81,23 +82,35 @@ def gen_recipe(args):
             template_conditions = r.get("conditions", {})
             break
 
+    # Go-safe component ID (no hyphens)
+    safe_id = re.sub(r'[^A-Za-z0-9_]', '_', match.get("coverage", {}).get("kind", "region"))
+
     component = {
-        "id": match.get("coverage", {}).get("kind", "region"),
+        "id": safe_id,
         "match_id": args.match_id,
         "template_id": args.template_id,
         "bindings": bindings,
+        "live_registers": [],
+        "live_flags": [],
     }
     if template_conditions:
         component["conditions_checked"] = template_conditions
 
+    import hashlib
     recipe = {
         "schema_version": 1,
         "function_id": match["function_id"],
         "entry": args.entry,
-        "candidate_id": args.candidate_id or f"{args.template_id}-{args.entry.lower()}",
+        "candidate_id": args.candidate_id or f"{args.template_id}-{args.entry.lower()}".replace("-", "_"),
         "package": host_info["package"] if host_info else "",
         "symbol": f"plan9_{args.entry[0].lower() + args.entry[1:]}Arm64",
         "features": ["sve"] if "sve" in args.template_id else [],
+        "reference": f"CPG match {args.match_id[:60]}",
+        "baseline": "project pure-Go fallback",
+        "dispatch": f"cpu.ArchLevel >= {'3' if 'sve' in args.template_id else '1'}",
+        "cpg_sha256": hashlib.sha256(Path(args.cpg).read_bytes()).hexdigest(),
+        "asm_source": "host_arm64.s",
+        "go_source": "host_arm64.go",
         "components": [component],
     }
 

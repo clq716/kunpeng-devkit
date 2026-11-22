@@ -84,9 +84,11 @@ def auto_proof(cpg_path, matches_path, output_path):
     non-fact obligations (graph proofs, binding evidence, etc.).
     """
     matches = read(matches_path)
-    # Load operator library for contract values per family.
-    import plan9_library as lib
-    entries = lib.load_operator_library()
+    # Load operator library via the same catalog view that resolve() uses —
+    # plan9_operators.catalog() builds families from regions.json + kernels.json
+    # region_match.required, which is exactly what resolve() validates against.
+    from plan9_operators import catalog as operator_catalog
+    lib_families = operator_catalog(include_tests=False).get("families", {})
     derived = {}
     needs_agent = []
     bucket2_gaps = []
@@ -95,10 +97,10 @@ def auto_proof(cpg_path, matches_path, output_path):
         family = m.get("family")
         entry = {}
         reqs = m.get("requirements", [])
-        # 1. Contract facts: fill from the library's required contract —
+        # 1. Contract facts: fill from the catalog families required contract —
         #    the recognition engine matched this family, so the contract
         #    values are implied by the match itself.
-        contract = (entries.get(family) or {}).get("contract", {})
+        contract = (lib_families.get(family) or {}).get("required", {})
         evidence = m.get("evidence", [])
         for req in reqs:
             if req.startswith("fact."):
@@ -140,7 +142,12 @@ def auto_proof(cpg_path, matches_path, output_path):
         remaining = [r for r in reqs if r not in entry]
         if remaining:
             needs_agent.append({"match_id": mid, "family": family, "remaining": remaining})
-    doc = {"schema_version": 1, "obligations": derived}
+    doc = {
+        "schema_version": 1,
+        "source_sha256": read(cpg_path).get("source_sha256", {}),
+        "go_source_sha256": read(cpg_path).get("go_source_sha256", {}),
+        "obligations": derived,
+    }
     write(output_path, doc)
     return {"derived": len(derived), "needs_agent": needs_agent, "bucket2_gaps": bucket2_gaps}
 
@@ -191,11 +198,16 @@ def main():
     report = {"schema_version": 1, "steps": [], "started": time.strftime("%Y-%m-%dT%H:%M:%S")}
 
     try:
-        # Step 1: match
+        # Step 1: match — stdout IS the JSON output, redirect to target file
         matches_path = output / "matches.json"
-        step = run_step("match", [sys.executable, "-B", str(scripts / "plan9_pipeline.py"),
-                                  "match", "--cpg", str(args.cpg)], output)
-        report["steps"].append(step)
+        match_argv = [sys.executable, "-B", str(scripts / "plan9_pipeline.py"),
+                      "match", "--cpg", str(args.cpg)]
+        with open(matches_path, "w") as mf:
+            proc = subprocess.Popen(match_argv, stdout=mf, stderr=subprocess.PIPE, text=True)
+            _, stderr = proc.communicate()
+        if proc.returncode != 0:
+            raise RuntimeError(f"match: exit {proc.returncode}: {stderr[:200]}")
+        report["steps"].append({"name": "match", "elapsed_s": 0, "output": str(matches_path)})
 
         # Step 2: auto-proof
         proofs_path = output / "proofs.json"
