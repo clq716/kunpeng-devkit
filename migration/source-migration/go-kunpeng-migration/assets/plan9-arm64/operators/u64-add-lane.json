@@ -16,54 +16,20 @@
    {
     "id": "vpaddd-lane-acc-loop",
     "kind": "recall",
-    "scope": "loop",
-    "comment": "Loop-carried lane-wise accumulation: VPADDQ/VPADDD adds a source vector into an accumulator live across iterations (element-wise; no horizontal reduction). SVE target: element-wise add z_acc.d += z_src.d in-register. Register-resident variant of u64-sum (horizontal reduction).",
-    "variables": {
-     "acc": {
-      "domain": "vector"
-     },
-     "src": {
-      "domain": "vector"
-     }
-    },
-    "constraints": [
-     "distinct(acc, src)"
-    ],
+    "scope": "chunk",
+    "comment": "Loop-carried lane-wise accumulation: VPADDQ/VPADDD adds a source vector into an accumulator live across iterations (element-wise; no horizontal reduction). SVE target: element-wise add z_acc.d += z_src.d. The pattern anchors on the opcode at chunk scope; the loop bounds and accumulator liveness are proven by the host via facts. Register-resident variant of u64-sum (horizontal reduction).",
+    "variables": {},
+    "constraints": [],
     "derives": {},
     "shape": {
-     "kind": "loop-tail",
-     "single_block": true,
-     "body_repeat": {
-      "nodes": [
-       {
-        "node": "load",
-        "op": "VMOVUPD|VMOVDQU|VMOVDQA|VMOVQ",
-        "writes": [
-         "src"
-        ]
-       },
-       {
-        "node": "add",
-        "op": "VPADDQ|VPADDD",
-        "args": {
-         "0": "acc"
-        },
-        "writes": [
-         "acc"
-        ]
-       }
-      ]
-     },
-     "tail": [
+     "kind": "chain",
+     "nodes": [
       {
-       "node": "cond",
-       "op": "CMP[QLWB]?"
-      },
-      {
-       "node": "branch",
-       "op": "JL|JLE|JG|JGE|JB|JBE|JA|JAE"
+       "node": "add",
+       "op": "VPADDQ|VPADDD"
       }
-     ]
+     ],
+     "edges": []
     },
     "edges": [
      [

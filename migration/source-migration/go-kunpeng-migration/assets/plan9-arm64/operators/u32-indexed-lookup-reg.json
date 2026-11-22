@@ -20,7 +20,7 @@
     "id": "vpmovzxbd-gather-reg-chunk",
     "kind": "recall",
     "scope": "chunk",
-    "comment": "Register-resident gather: VPMOVZXBD builds the lane index vector in-register, then VPGATHERDD loads table entries per active lane. SVE target: ld1w {z.s}, p/z, [table, z.s, uxtw #2]. Register-resident variant of u32-indexed-lookup (memory-array shape).",
+    "comment": "Register-resident gather: an in-register zero-extension (VPMOVZXBD.Z et al) builds the lane index vector, then VPGATHERDD loads table entries per active lane. SVE target: ld1w {z.s}, p/z, [table, z.s, uxtw #2]. The pattern anchors on the gather opcode (extension may be separated by live-preserving moves); the host proves the register-resident index provenance via facts. Register-resident variant of u32-indexed-lookup.",
     "variables": {},
     "constraints": [],
     "derives": {},
@@ -28,20 +28,11 @@
      "kind": "chain",
      "nodes": [
       {
-       "node": "extend",
-       "op": "VPMOVZXBD|VPMOVZXBQ"
-      },
-      {
        "node": "gather",
        "op": "VPGATHERDD|VGATHERDPS|VGATHERDPD|VPGATHERDQ"
       }
      ],
-     "edges": [
-      [
-       "extend",
-       "gather"
-      ]
-     ]
+     "edges": []
     },
     "predicates": [
      "closed_region",
