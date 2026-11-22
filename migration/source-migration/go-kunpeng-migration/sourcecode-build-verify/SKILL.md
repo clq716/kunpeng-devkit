@@ -374,7 +374,7 @@ EOF
 - 所有迁移入口做功能验证。每个接入的算子候选都必须在同一个真实入口参加性能比较。SVE 候选先执行功能差分、实际分派及链接后指令编码核验，通过后在目标机与基线及其他候选实测。缺少 benchmark 时按入口补齐。未接入的可行 SVE、缺证据或缺目标机的比较均保留"待验证"。确认只有兼容或原子迁移的入口写"无需性能测试"。
 - **SVE 择优专项（条件执行）**：阶段 4 按[算子流程](../references/plan9-operator-workflow.md)处理的 SIMD 汇编项（含 SIMD 前置 P0 门禁与 SVE/NEON 双候选），编译通过后须按其「阶段 5 及 6」择优纪律在交付目标鲲鹏服务器本尊上执行候选真机评估择优（含 P0-2 抢占压测、perf 归因、NEON 性能对照），执行器为 `plan9_verify_entries.py`（z04 起支持 `--rounds-adaptive` 自适应轮次、`--budget` 墙钟预算、`--test-cache` 用例结论缓存）；选定产物替换源码树中的候选版本并将结果写回 `fix_history.txt`。缺少目标机时整项标记"待验证"，不得以其他 SVE 开发机的择优结果替代交付。
 - **Plan 9 候选验证接口**（阶段 4 → 阶段 5）：输入契约 = 阶段 4 交付的 `matches.json` / `candidate.json` / recipe / 入口登记表；执行器 = `$SKILL_DIR/scripts/plan9_verify_entries.py`（设计归属阶段 4，本阶段负责执行与迭代）；纪律规范 = [plan9-operator-workflow.md](../references/plan9-operator-workflow.md)「阶段 5 及 6」。
-- **单一命令编排（z04 推荐）**：上述步骤可经 `plan9_migrate.py run --cpg ... --recipe-dir ... --output ... --budget 40m` 一次执行（含 auto-proof/停滞检测/自适应轮次/测试缓存）；仅当 auto-proof 报 `needs-agent` 时，主编排直接构造剩余证明（不开子 agent）。
+- **单一命令编排（z05 强制）**：上述步骤**必须**经 `plan9_migrate.py run --cpg ... --recipe-dir ... --output ... --budget 40m` 一次执行（含 auto-proof/停滞检测/自适应轮次/测试缓存），**不得手动逐命令执行管线**。仅当 orchestrator 自身报错时降级为手动，并在 fix_history 登记降级原因。**验收：`migration_report.json` 必须存在于输出目录**。仅当 auto-proof 报 `needs-agent` 时，主编排直接构造剩余证明（不开子 agent）。
 - 分别记录双架构构建、目标机运行、专项验证、性能结果与日志到 `$WORK_DIR/reports/fix_history.txt`，供阶段 6 总结。缺少目标机或未执行的测试标记"待验证"，不得用"交叉编译通过"宣称迁移已完全验证；测试失败则按[归因-回炉规则](../references/plan9-operator-workflow.md#阶段-5-及-6)处理——生成侧缺陷回阶段 4 修正 recipe 或模板后重新生成，手写候选按约束修正后重跑，两轮仍失败记录撤回并留档；无法解决时记录人工介入。
 
 ### 7.2 通用收尾

@@ -254,7 +254,7 @@ options:
 
 **本阶段目标**：在 `WORK_DIR` 的临时源码和候选副本循环执行编译、测试与修复，直到验证成功或人工介入。
 
-**执行方式（z04）**：Plan 9 候选验证优先使用**单一命令管线** `plan9_migrate.py run`（含 auto-proof / 停滞检测 / 自适应轮次 / 测试缓存），主编排直调——**不开子 agent**。仅当 auto-proof 报 `needs-agent`（义务无法机械推导）时，主编排直接构造剩余证明并回写为可复用 proof pattern。通用编译修复循环仍按 `sourcecode-build-verify/SKILL.md` 执行。
+**执行方式（z05 强制）**：Plan 9 候选验证**必须使用单一命令管线** `plan9_migrate.py run`（含 auto-proof / 停滞检测 / 自适应轮次 / 测试缓存），主编排直调——**不开子 agent、不得手动逐命令执行管线**。仅当 orchestrator 自身报错（非管线步骤失败）时降级为手动执行，且必须在 fix_history 登记降级原因与 orchestrator 错误日志。**验收检查：阶段 5 结束后 `$WORK_DIR/reports/migration_report.json` 必须存在；不存在即违规（须补跑或在报告中说明原因）**。仅当 auto-proof 报 `needs-agent`（义务无法机械推导）时，主编排直接构造剩余证明并回写为可复用 proof pattern。通用编译修复循环仍按 `sourcecode-build-verify/SKILL.md` 执行。
 
 **执行预算**：全局目标 ≤40 分钟；超预算步骤自动降级（基准轮次减半 → 方向性判定 → 标记"预算内未完成"交用户），**禁止无限等待**。
 

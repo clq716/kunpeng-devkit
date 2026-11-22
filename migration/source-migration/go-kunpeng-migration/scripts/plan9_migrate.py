@@ -218,10 +218,13 @@ def main():
             if bench_budget is not None:
                 verify_argv += ["--budget", str(int(bench_budget))]
             cache = output / "test_cache.json"
-            if cache.exists() or True:
-                verify_argv += ["--test-cache", str(cache)]
+            verify_argv += ["--test-cache", str(cache)]
             verify_argv += ["--output", str(output / "entry-run")]
             report["steps"].append(run_step("verify", verify_argv, output))
+        else:
+            report["steps"].append({"name": "verify", "status": "skipped",
+                                    "reason": f"entries.json not found in {args.recipe_dir}; "
+                                              f"provide it to enable functional+benchmark verification"})
 
         report["status"] = "completed"
     except (RuntimeError, OSError, ValueError, KeyError) as exc:

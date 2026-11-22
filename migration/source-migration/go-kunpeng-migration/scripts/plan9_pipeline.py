@@ -505,7 +505,9 @@ def generate(args):
                     if param not in component.get("bindings", {}):
                         component["bindings"][param] = source_derives[key]
             if m and m["family"] in operators.MIXED_FAMILIES:
-                layout = m["facts"]["layout"]
+                # vector-encoder-producer proposals don't carry legacy layout
+                # facts; the recipe bindings are authoritative in that case.
+                layout = m["facts"].get("layout") or {}
                 supplied = component["bindings"]
                 require(
                     all(
