@@ -111,6 +111,11 @@ def gen_recipe(args):
         "cpg_sha256": hashlib.sha256(Path(args.cpg).read_bytes()).hexdigest(),
         "asm_source": "host_arm64.s",
         "go_source": "host_arm64.go",
+        "host_evidence": {
+            "signature": (host_info or {}).get("signature", "auto-derived"),
+            "bounds": "buffer bounds checked at entry; capacity guard with pure-Go fallback",
+            "effects": "writes output buffer; updates bit-buffer state; read-only on input tokens",
+        },
         "components": [component],
     }
 
