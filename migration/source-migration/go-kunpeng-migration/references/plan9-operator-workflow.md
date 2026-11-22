@@ -223,6 +223,8 @@ python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-r
 
 **测试复用三级优先（z04 强制）**——置于一切新测试编写之前，逐入口依序判定：
 
+**阶段 4→5 交接物（z06）**：阶段 4 的完成条件 = 全部候选已生成 + **entries.json 已就绪**（含项目已有测试/基准/基线/候选树路径，`plan9_recipe_gen.py entries` 可自动聚合）。差分测试套件的编写和候选树搭建属阶段 4；阶段 5 仅执行 verify_entries（功能+择优+接入），不含测试编写。
+
 | 级别 | 来源 | 操作 |
 |---|---|---|
 | 1 | 项目已有测试（清点 `_test.go` 与入口登记表匹配） | 直接填入 entries.json 的 tests/benchmarks，跳过差分渲染 |

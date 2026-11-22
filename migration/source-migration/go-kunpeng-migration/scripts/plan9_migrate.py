@@ -89,6 +89,7 @@ def auto_proof(cpg_path, matches_path, output_path):
     entries = lib.load_operator_library()
     derived = {}
     needs_agent = []
+    bucket2_gaps = []
     for m in matches.get("matches", []):
         mid = m["id"]
         family = m.get("family")
@@ -112,14 +113,28 @@ def auto_proof(cpg_path, matches_path, output_path):
         for req in reqs:
             if req == "graph-ordered-bitstream-writer" and m.get("proofs", {}).get(req):
                 entry[req] = m["proofs"][req]
-        # 3. Function-scope matches: host-binding-and-exits is derivable from
-        #    the CPG host evidence (declarations, call sites, guard nodes).
-        if m.get("scope") == "function" and "host-binding-and-exits" in reqs:
+        # 3. host-binding-and-exits: derivable from CPG host evidence for
+        #    any scope — go_hosts[].assembly/calls covers all matched functions,
+        #    coverage.host_instructions are the match's own host instructions.
+        if "host-binding-and-exits" in reqs:
             hosts = m.get("coverage", {}).get("host_exits", [])
+            host_instructions = m.get("coverage", {}).get("host_instructions", [])
             entry["host-binding-and-exits"] = {
-                "nodes": (evidence + hosts)[:5],
-                "reason": "auto-derived: function-scope match with host evidence in CPG",
+                "nodes": (evidence + hosts + host_instructions)[:5],
+                "reason": "auto-derived from CPG host evidence (declarations, call sites, host instructions)",
             }
+        # 4. Structural library gaps: classify as bucket-2, not pending obligations.
+        #    These are families where the recognition engine matched but the
+        #    specific region/function template doesn't exist yet — they belong
+        #    in the operator library backlog, not as agent-closable proofs.
+        effective_reqs = []
+        for req in reqs:
+            if req in ("no-region-implementation", "no-function-implementation"):
+                bucket2_gaps.append({"match_id": mid, "family": family, "gap": req,
+                                     "scope": m.get("scope")})
+            else:
+                effective_reqs.append(req)
+        reqs = effective_reqs
         if entry:
             derived[mid] = entry
         remaining = [r for r in reqs if r not in entry]
@@ -127,7 +142,7 @@ def auto_proof(cpg_path, matches_path, output_path):
             needs_agent.append({"match_id": mid, "family": family, "remaining": remaining})
     doc = {"schema_version": 1, "obligations": derived}
     write(output_path, doc)
-    return {"derived": len(derived), "needs_agent": needs_agent}
+    return {"derived": len(derived), "needs_agent": needs_agent, "bucket2_gaps": bucket2_gaps}
 
 
 # ---------------------------------------------------------------------------
@@ -185,11 +200,19 @@ def main():
         # Step 2: auto-proof
         proofs_path = output / "proofs.json"
         ap = auto_proof(args.cpg, matches_path, proofs_path)
-        report["auto_proof"] = {"derived": ap["derived"], "needs_agent_count": len(ap["needs_agent"])}
+        report["auto_proof"] = {
+            "derived": ap["derived"],
+            "needs_agent_count": len(ap["needs_agent"]),
+            "bucket2_gaps_count": len(ap.get("bucket2_gaps", [])),
+        }
         if ap["needs_agent"]:
             write(output / "needs_agent.json", ap["needs_agent"])
             report["steps"].append({"name": "auto-proof", "status": "partial",
                                     "needs_agent": str(output / "needs_agent.json")})
+        if ap.get("bucket2_gaps"):
+            write(output / "bucket2_gaps.json", ap["bucket2_gaps"])
+            report["steps"].append({"name": "auto-proof-bucket2", "status": "classified",
+                                    "gaps": str(output / "bucket2_gaps.json")})
 
         # Step 3: generate (per recipe)
         recipes = sorted(args.recipe_dir.glob("*/recipe.json"))
