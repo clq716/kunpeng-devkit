@@ -1,0 +1,112 @@
+{
+ "schema_version": 1,
+ "id": "s2-encode",
+ "title": "S2 block encoder (hash-chain, dual-candidate, repeat path)",
+ "kind": "recipe",
+ "state_contract": {
+  "description": "Snappy/S2 block encoder: hash6 table probe, dual candidates, repeat with backward/forward extension, emit literal/copy/repeat formats; byte-identical to encodeBlockGo under the same tableBits",
+  "carried_state": [
+   "table (uint32[1<<tableBits])",
+   "s cursor",
+   "nextEmit",
+   "repeat",
+   "cv lookahead",
+   "d output cursor"
+  ]
+ },
+ "skeleton_regions": [
+  {
+   "id": "hash_probe",
+   "template": "hash-index-crc32c",
+   "description": "table probe/update loop (hash6 prime variant)"
+  },
+  {
+   "id": "prefix_compare",
+   "template": "prefix-neon",
+   "description": "word-wise match extension"
+  },
+  {
+   "id": "literal_emit",
+   "template": "literal-token",
+   "description": "emit store sequence"
+  }
+ ],
+ "constants_table": {
+  "hash_prime": 227718039650203,
+  "hash_shift": {
+   "14": 50,
+   "12": 52,
+   "10": 54,
+   "8": 56
+  },
+  "table_size": {
+   "14": 65536,
+   "12": 16384,
+   "10": 4096,
+   "8": 1024
+  },
+  "source": "s2/encode_all.go hash6 + encode_amd64.go variant table sizes"
+ },
+ "variants_spec": [
+  {
+   "name": "s2-def",
+   "symbol": "encodeBlockAsm",
+   "table_bits": 14,
+   "hash_shift": 50,
+   "table_mask": 16383,
+   "table_size": 65536,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "s2-4MB",
+   "symbol": "encodeBlockAsm4MB",
+   "table_bits": 14,
+   "hash_shift": 50,
+   "table_mask": 16383,
+   "table_size": 65536,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "s2-12B",
+   "symbol": "encodeBlockAsm12B",
+   "table_bits": 12,
+   "hash_shift": 52,
+   "table_mask": 4095,
+   "table_size": 16384,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "s2-10B",
+   "symbol": "encodeBlockAsm10B",
+   "table_bits": 10,
+   "hash_shift": 54,
+   "table_mask": 1023,
+   "table_size": 4096,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "s2-8B",
+   "symbol": "encodeBlockAsm8B",
+   "table_bits": 8,
+   "hash_shift": 56,
+   "table_mask": 255,
+   "table_size": 1024,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  }
+ ],
+ "skeleton_files": {
+  "asm": "skeleton.s.tmpl",
+  "go": "skeleton.go.tmpl"
+ },
+ "package": "s2"
+}
