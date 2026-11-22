@@ -368,6 +368,12 @@ EOF
 | **2. 用例库匹配** | cases.json 按 family+selectors 匹配（`plan9_tests.py select --semantics`）+ **test_cache.json 结论缓存** | 同一入口已有 pass 结论的 case_ids **不重跑**；只跑增量 case + 新候选差分；跨项目同族内核结论直接引用（标注 cross-project） |
 | **3. 最小手写差分** | 仅当 1/2 都不覆盖 | `plan9_tests.py render` 生成（**必须引用用例库 case 模板**，仅绑定项目特定 actual/reference——禁止从零发明测试结构）；完成后**测试文件+case_ids+结论回写 test_cache.json**，下次同族免写 |
 
+**候选树测试工件治理（z07）**：
+- 调试 / 二分 / 追踪测试文件**强制 `_dbg` 前缀**（如 `encv4_dbg_test.go`）——正式差分测试不带前缀
+- 交付前清理：候选树接入 PROJECT_ROOT 时，`_dbg*` 文件**不随接入**；完整候选树（含调试文件）保留在 `build/` 供溯源
+- 模型验证 / 精确边界测试：若语义等价于正式差分则合并入正式文件；否则同样 `_dbg` 前缀并在接入时排除
+- **P0-2 并发压测（硬性前置，z07）**：SVE 候选接入前必须通过最小压测（8 goroutine × 3000 迭代 ≈ 30 秒，开 GC+异步抢占），未通过 → 撤回——此门禁不再推迟到部署前
+
 - 按项目命令完成 linux/amd64 与 linux/arm64 构建，适用时执行目标平台 `go vet` 的 asmdecl 检查；交叉编译测试二进制不等于执行测试。
 - 在可用的鲲鹏目标机执行单元/差分、边界输入与 amd64 回归测试；原子增加内存序审查与并发压力测试，向量增加尾部和 CPU 回退验证，syscall 增加错误/中断/结构体/runtime 边界验证。`-race` 可补充并发验证，但无法覆盖所有手写汇编访问。
 - 按[逐入口验证](../references/plan9-operator-workflow.md#阶段-5-及-6)核对本轮匹配结果、已生成候选与实际接入的 ISA。缺少可行的 SVE 候选时返回阶段 4 补齐，包括需要 `WORD` 的版本。

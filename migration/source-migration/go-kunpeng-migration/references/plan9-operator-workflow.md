@@ -161,6 +161,8 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 
 runtime 抢占说明：P0-2 结论"无需关抢占"成立的前提是硬约束 4（SVE 内核禁止 CALL、单一入口单一出口）的防御性写法——runtime 抢占保存不覆盖 Z 寄存器高位与 P 谓词寄存器，任何引入调度点的写法（CALL、栈增长可能）都可能破坏 SVE 状态。因此硬约束 4 长期保留；择优判定无需"N≥10 次重复跑"协议，常规一次通过 + 抽样复跑即可。
 
+**P0-2 并发压测（z07 硬性门禁）**：SVE 候选接入 PROJECT_ROOT 前必须通过最小压测：8 goroutine × 3000 迭代（约 30 秒），开 GC + 异步抢占，逐次校验可观察状态（n/idx/bits/bitLen/output[:idx]）。未通过 → 候选撤回。此门禁不再推迟到"部署前"——它是阶段 5 接入的前置条件。
+
 **双候选与范式隔离**：默认同时生成 SVE 与 NEON 两份候选（政策见 [isa-tier-dispatch.md](../source-migration-scan/references/plan9/isa-tier-dispatch.md) §4），per-kernel 谁快交付谁。NEON 候选规范：固定 128 位宽度范式 + 标准 tail 处理（剩余不足一个向量时标量收尾）；正确性与 AVX 基准 bitwise 对齐（NEON 逐元素结构可控，比 SVE 更严格）。**范式隔离**：NEON 候选是独立交付物，永不自动喂给 SVE 生成器；禁止其循环步进、分块、展开因子、谓词策略出现在 SVE 产物中；允许的用途是数值真值对照（`--use-neon-truth` 开关；关闭为默认，只用原始 AVX 输出当真值；打开为调试模式，SVE 正确性难调时启用二次交叉比对）。交付目标含仅支持 NEON 的老鲲鹏 920（TaiShan V110，`/proc/cpuinfo` 无 `sve`）时，NEON 候选是唯一可用的向量交付路径。
 
 **WORD 编码主从**：SVE WORD 生成的**主链是本仓库 `plan9_emit.py`（`plan9_sve_syntax.py` lowering + llvm-mc/clang 汇编器核验）**；[go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) 的 gcc + objdump 流程定位为**编码权威第三方核验 SOP**（P0-1 选定 C' 路线时使用），两者不得各自为政。
@@ -250,6 +252,8 @@ python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-r
 1. **新算子形状**——瓶颈代码存在可声明契约的循环/查表/位流形状：记入算子库 backlog（family 名 + 实证来源 + 频次），按 `operator-libraries.md` §5 入库后回阶段 4 二轮。
 2. **已识别未生成**——提案存在但缺实现档位（no-region-implementation / no-function-implementation）：补 SVE/NEON 模板后重生成。
 3. **已生成无收益**——候选实测无显著改善：在候选清单记录撤回依据与 workload，不回炉。
-4. **状态机内核**——多状态/数据依赖复杂无法形状化（如 LZ77 parse、Huffman 构建）：不做算子化，**跳过该内核**（纯 Go 官方回退保持），登记算子匹配报告桶 4 层与算子库 backlog（[operator-libraries.md](../source-migration-scan/references/plan9/operator-libraries.md) §5），库补充后回阶段 4 二轮；不进行库外手写（定式 7 架构镜像已停用）。
+4. **状态机内核**——拆分为两个子桶：
+   **4a 有配方**（`assets/plan9-arm64/optimizations/recipes/` 中存在同族配方，如 `lz77-parse`）：按配方组合生成——骨架手写（状态链，配方声明 carried_state 与 exits）+ 子区域模板渲染（引用优化库 regions，配方声明 skeleton_regions 与对应 template）+ 常量表驱动（配方声明 constants_table，从 Go 类型定义机械推导）+ 断言清单（替换计数 / TEXT 数 / 标签唯一 / WORD 全绿 / 差分对拍，配方声明 assertion_manifest）。使用 `plan9_recipe_gen.py compose` 生成骨架框架；首次配方建设 = 从已有分析资产按 schema 重组；后续同族内核直接消费配方，骨架部分由 agent 填充非模板区域。
+   **4b 无配方**：跳过（纯 Go 官方回退保持），登记配方需求到算子库 backlog——同族内核第二次出现时触发配方建设（两现原则）。
 
 桶 1 或桶 2 非空时触发回阶段 4 二轮；全空则归档。禁止在未做端到端 profile 前宣布迁移完成。

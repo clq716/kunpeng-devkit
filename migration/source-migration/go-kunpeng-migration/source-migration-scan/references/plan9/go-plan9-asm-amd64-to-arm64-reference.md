@@ -88,6 +88,9 @@ MOVD R2, (R1)
 - **FP 伪寄存器只作装载源**，不参与 ALU 运算（先 `MOVD offset+32(FP), R15` 再运算）
 - **同包符号带中间点 `·`**：漏写时编译期不报、链接期报 `relocation target not defined`（在使用方包）
 - **索引寻址不支持 `offset(R0)(R1)` 组合**；变长移位 `LSLV/LSRV/ASRV/RORV`、`BZHI`、`PRFM` 无助记符 → WORD（见 [go116-word-encoding.md](go116-word-encoding.md)）
+- **CSEL 全条件码可用**：GT/LT/GE/LE/EQ/NE/HS/LS/HI/LO/MI/PL/VS/VC——条件在先、目的在后（`CSEL GT, R10, R12, R12` = if GT then R10 else R12 → R12）
+- **LSLV/LSRV 非常规边界**：移位量来自寄存器且 ≥64 时结果为 0（LSLV/LSRV 无符号）；Go 汇编器不支持助记符但语义遵循 ARM ARM
+- **VMOV 向量↔通用**：`VMOV R2, V13.D[1]`（读 D1 lane）、`VMOV V13.D[0], R22`、`VDUP R5, V1.B16`（广播）——均可用，与 GAS 语法一致
 - LSE 等扩展需要目标 CPU/工具链支持或特性检测与回退，不得假定所有鲲鹏处理器都具备相同扩展。
 
 ### 2.4 向量与 CPU 特性

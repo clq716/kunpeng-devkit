@@ -1,0 +1,43 @@
+{
+ "schema_version": 1,
+ "id": "lz77-parse",
+ "title": "LZ77 hash-chain parse state machine (skeleton + sub-region composition)",
+ "kind": "recipe",
+ "state_contract": {
+  "description": "Hash-chain match finder: per-position 4-byte hash → table probe → candidate match → token emit",
+  "carried_state": [
+   "hash_table (uint16[window_mask+1])",
+   "cursor (input position)",
+   "lookahead (8-byte window)",
+   "token_buffer ([]token)",
+   "histogram (distanceCodes+literalCodes+lenCodes)",
+   "prev_hash (for update_4_hash chain)"
+  ],
+  "exits": ["input_end", "token_buffer_full", "match_too_far"]
+ },
+ "skeleton_regions": [
+  {"id": "hash_update", "template": "hash-index-crc32c", "optional": false,
+   "description": "CRC32C rolling hash update + table store per position"},
+  {"id": "prefix_compare", "template": "prefix-sve|prefix-neon", "optional": false,
+   "description": "Common-prefix length comparison (first difference scan)"},
+  {"id": "match_copy", "template": "match-copy-chunk16-scalar", "optional": true,
+   "description": "Copy matched bytes to output (16-byte chunked)"},
+  {"id": "token_emit", "template": "literal-token", "optional": false,
+   "description": "Pack litLen/dist/extra into token and emit"}
+ ],
+ "constants_table": {
+  "window_mask": {"4k": 4095, "32k": 32767},
+  "hist_base": {
+   "L12": {"dist": 8192, "lit": 8316, "len": 9332, "large_len": 10364},
+   "L15": {"dist": 65536, "lit": 65660, "len": 66676, "large_len": 67708}
+  },
+  "source": "histogram struct Go type definition + level1/2context table sizes"
+ },
+ "assertion_manifest": {
+  "text_count": "4 (one per window×level variant)",
+  "label_uniqueness": "suffix per variant (_4kL12, _32kL12, _4kL15, _32kL15)",
+  "word_encoding": "all SVE instructions gcc+objdump verified",
+  "differential": "token-stream parity vs pure-Go reference, 62-byte well-formed input minimum"
+ },
+ "variants": ["4kL12", "32kL12", "4kL15", "32kL15"]
+}

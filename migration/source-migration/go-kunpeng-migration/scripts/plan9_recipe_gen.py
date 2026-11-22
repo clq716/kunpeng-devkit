@@ -186,6 +186,70 @@ def gen_entries(args):
     return {"entries_file": str(recipe_dir / "entries.json"), "count": len(entries)}
 
 
+def compose_recipe(args):
+    """Compose a state-machine kernel skeleton from a recipe definition.
+
+    Reads the recipe JSON (skeleton_regions + constants_table + variants) and
+    generates per-variant TEXT skeletons with {{region:id}} placeholders for
+    the generate step to fill from optimization-library templates.
+    """
+    recipe = read(args.recipe)
+    variants = recipe.get("variants", [])
+    regions = recipe.get("skeleton_regions", [])
+    constants = recipe.get("constants_table", {})
+    window_masks = constants.get("window_mask", {})
+    hist_bases = constants.get("hist_base", {})
+    output_dir = Path(args.output)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    generated = []
+    for variant in variants:
+        # Parse variant name like "4kL12" → window="4k", level="L12"
+        window = next((w for w in window_masks if w in variant), "4k")
+        level = next((l for l in hist_bases if l in variant), "L12")
+        mask = window_masks.get(window, 4095)
+        hist = hist_bases.get(level, hist_bases.get("L12", {}))
+
+        # Generate skeleton .s with region placeholders
+        region_lines = []
+        for r in regions:
+            optional = " (optional)" if r.get("optional") else ""
+            region_lines.append(f"\t// {{{{region:{r['id']}}}}}  ← template: {r['template']}{optional}")
+            region_lines.append(f"\t// {r.get('description', '')}")
+
+        asm = f"""// Composed by plan9_recipe_gen.py from recipe {recipe['id']} variant {variant}
+// State machine: {recipe.get('state_contract', {}).get('description', '')}
+// Window: {window} (mask={mask}) | Level: {level}
+#include "textflag.h"
+
+TEXT ·lz77Asm{variant.capitalize()}(SB), NOSPLIT, $0-48
+\t// ABI prologue (adjust per CPG Go declaration)
+\tMOVD data+0(FP), R0
+\tMOVD len+8(FP), R1
+\tMOVD tokens+16(FP), R2
+\tMOVD hist+24(FP), R3
+\tMOVD table+32(FP), R4
+\tMOVD maxTokens+40(FP), R5
+
+\t// Constants for variant {variant}
+\tMOVD ${mask}, R23                  // window_mask
+\tMOVD ${hist.get('dist', 0)}, R24   // hist.dist base
+\tMOVD ${hist.get('lit', 0)}, R25    // hist.lit base
+
+{chr(10).join(region_lines)}
+
+\t// Exit: input_end
+input_end_{variant}:
+\tMOVD R1, ret+48(FP)
+\tRET
+"""
+        asm_file = output_dir / f"lz77_{variant}_arm64.s"
+        asm_file.write_text(asm, encoding="utf-8")
+        generated.append({"variant": variant, "file": str(asm_file), "mask": mask})
+
+    return {"recipe": recipe["id"], "variants_generated": len(generated), "files": generated}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -204,10 +268,16 @@ def main():
     entries = sub.add_parser("entries", help="Aggregate recipes into entries.json")
     entries.add_argument("--recipe-dir", required=True, type=Path)
 
+    compose = sub.add_parser("compose", help="Compose a state-machine skeleton from a recipe definition")
+    compose.add_argument("--recipe", required=True, type=Path, help="Recipe JSON path")
+    compose.add_argument("--output", required=True, type=Path)
+
     args = p.parse_args()
     try:
         if args.command == "gen":
             result = gen_recipe(args)
+        elif args.command == "compose":
+            result = compose_recipe(args)
         else:
             result = gen_entries(args)
         print(json.dumps(result, ensure_ascii=False, indent=1))
