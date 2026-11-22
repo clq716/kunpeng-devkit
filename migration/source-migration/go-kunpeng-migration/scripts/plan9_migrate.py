@@ -89,6 +89,14 @@ def auto_proof(cpg_path, matches_path, output_path):
     # region_match.required, which is exactly what resolve() validates against.
     from plan9_operators import catalog as operator_catalog
     lib_families = operator_catalog(include_tests=False).get("families", {})
+    # The engine emits fact.* obligations from the operator JSON contract; the
+    # catalog region_match.required is the implementation-side subset. Fill
+    # from the declared contract first so engine-issued keys auto-close.
+    import plan9_library
+    contracts = {
+        fid: entry.get("contract", {})
+        for fid, entry in plan9_library.load_operator_library().items()
+    }
     derived = {}
     needs_agent = []
     bucket2_gaps = []
@@ -110,6 +118,12 @@ def auto_proof(cpg_path, matches_path, output_path):
                         "value": contract[key],
                         "nodes": evidence[:3],
                         "reason": "auto-derived from library contract (recognition engine matched this family)",
+                    }
+                elif key in (contracts.get(family) or {}):
+                    entry[req] = {
+                        "value": contracts[family][key],
+                        "nodes": evidence[:3],
+                        "reason": "auto-derived from operator contract (recognition engine matched this family)",
                     }
         # 2. Graph-produced writer proofs already attached.
         for req in reqs:

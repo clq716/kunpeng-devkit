@@ -561,6 +561,10 @@ def match(cpg, proofs=None, *, flow=None, engine_mode="default"):
         raise ValueError("Expected a version 1 CPG")
     plan9_library.validate_cpg_shape(cpg)
     library = catalog(include_tests=False)["families"]
+    contracts = {
+        fid: entry.get("contract", {})
+        for fid, entry in plan9_library.load_operator_library().items()
+    }
     anchor_families = library.keys() - (PACKING_FAMILIES | MIXED_FAMILIES)
     migrated = frozenset() if engine_mode == "legacy" else recognition.migrated_families()
     engine = recognition.make_engine() if migrated and engine_mode != "legacy" else None
@@ -601,7 +605,16 @@ def match(cpg, proofs=None, *, flow=None, engine_mode="default"):
             if k in {"no-region-implementation", "no-function-implementation"}:
                 raise ValueError("Missing an implementation resource")
             if k.startswith("fact."):
-                required = library[m["family"]]["required"][k[5:]]
+                key = k[5:]
+                required = (library.get(m["family"]) or {}).get("required", {}).get(key)
+                if required is None:
+                    # The recognition engine emits fact.* obligations from the
+                    # operator JSON contract; catalog region_match.required is
+                    # the implementation-side subset. Validate against the
+                    # declared contract when the catalog view lacks the key.
+                    required = (contracts.get(m["family"]) or {}).get(key)
+                    if required is None:
+                        raise ValueError("Unknown fact obligation for " + m["id"] + ": " + k)
                 if type(claim.get("value")) is not type(required) or claim["value"] != required:
                     raise ValueError("Source fact contradicts operator: " + k)
             refs = claim_nodes(claim, known)
