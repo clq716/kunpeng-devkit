@@ -1,0 +1,47 @@
+{
+ "schema_version": 1,
+ "id": "u64-indexed-scatter-reg",
+ "title": "register-resident scatter into a private output window",
+ "contract": {
+  "operation": "indexed-scatter",
+  "element_bits": 64,
+  "index_bits": 64,
+  "index_type": "unsigned",
+  "indices": "derived-in-register",
+  "access": "register-scatter-private-window",
+  "alias": "disjoint-active-windows",
+  "effects": "ordinary-memory",
+  "result": "unordered-scattered-values",
+  "dependency": "independent-lanes",
+  "overlap": "disjoint-active-addresses"
+ },
+ "recognition": {
+  "patterns": [
+   {
+    "id": "vpscatterqq-reg-window-chunk",
+    "kind": "recall",
+    "scope": "chunk",
+    "comment": "Register-resident scatter: lane values and derived indices live in vector registers; VPSCATTERQQ writes each lane into a private output window. Window privacy (scatter_overlap) closed via the vectorized-writer proof channel or host evidence. Register-resident variant of u64-indexed-scatter (memory-array shape).",
+    "variables": {},
+    "constraints": [],
+    "derives": {},
+    "shape": {
+     "kind": "chain",
+     "nodes": [
+      {
+       "node": "scatter",
+       "op": "VPSCATTERQQ|VPSCATTERDQ|VPSCATTERDD"
+      }
+     ],
+     "edges": []
+    },
+    "predicates": [
+     "closed_region",
+     "no_unresolved_gaps",
+     "no_gc_pointer_writes"
+    ],
+    "facts": {}
+   }
+  ]
+ }
+}

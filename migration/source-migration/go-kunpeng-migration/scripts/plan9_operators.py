@@ -161,6 +161,59 @@ def host_evidence(cpg):
 
 EXCHANGES = {"XCHGB", "XCHGW", "XCHGL", "XCHGQ"}
 
+# Structured five-dimension proof for vectorized bitstream writers (z02):
+# the built-in flow analysis only recognizes the scalar mixed_encoders write
+# shape; these dimensions give vectorized writers (K-mask scatter windows,
+# VMOVDQU+VEXTRACTI128 lanes) an explicit proof channel instead of a silent
+# drop. The proof is verification-backed (differential harness), not formally
+# derived - see workflow "AVX 编码写出等价性".
+_WRITER_FACT_DIMENSIONS = (
+    "write_order",
+    "scatter_overlap",
+    "capacity_exit",
+    "consumed",
+    "residual_bits",
+)
+
+
+def validate_vectorized_writer(claim, match, known, allowed_nodes):
+    """Validate the structured five-dimension facts map closing a
+    graph-ordered-bitstream-writer obligation for a vectorized writer."""
+    if claim.get("mode") != "vectorized-writer":
+        raise ValueError("vectorized-writer proof mode must be vectorized-writer")
+    facts = claim.get("facts")
+    if not isinstance(facts, dict) or not facts:
+        raise ValueError("vectorized-writer proof needs a non-empty facts map")
+    missing = [d for d in _WRITER_FACT_DIMENSIONS if d not in facts]
+    if missing:
+        raise ValueError("vectorized-writer proof missing dimensions: " + ", ".join(missing))
+    unknown_dims = [d for d in facts if d not in _WRITER_FACT_DIMENSIONS]
+    if unknown_dims:
+        raise ValueError("vectorized-writer proof has unknown dimensions: " + ", ".join(unknown_dims))
+    scope_nodes = set(match["instructions"]) | set(match.get("coverage", {}).get("host_instructions", []))
+    for dim, row in facts.items():
+        if not isinstance(row, dict):
+            raise ValueError("vectorized-writer fact %s must be an object" % dim)
+        nodes = row.get("nodes") or []
+        claim_text = row.get("claim")
+        if not nodes or not isinstance(claim_text, str) or not claim_text.strip():
+            raise ValueError("vectorized-writer fact %s needs nodes and a claim" % dim)
+        unknown = [n for n in nodes if n not in known]
+        if unknown:
+            raise ValueError(
+                "vectorized-writer fact %s cites unknown nodes: %s" % (dim, ", ".join(unknown)))
+        outside = [n for n in nodes if n not in scope_nodes and n not in allowed_nodes]
+        if outside:
+            raise ValueError(
+                "vectorized-writer fact %s cites out-of-scope instructions: %s" % (dim, ", ".join(outside)))
+    closed = {}
+    for dim, row in facts.items():
+        closed["vectorized-writer:" + dim] = {
+            "nodes": row.get("nodes") or [],
+            "claim": row.get("claim") or "",
+        }
+    return closed
+
 
 def contradiction(code, rule, arch="amd64"):
     for i in code:
@@ -534,8 +587,17 @@ def match(cpg, proofs=None, *, flow=None, engine_mode="default"):
         if set(verified) - set(m["requirements"]):
             raise ValueError("Unknown proof obligation for " + m["id"])
         for k, claim in verified.items():
-            if k in {"graph-observable-result", "graph-ordered-bitstream-writer"}:
+            if k in {"graph-observable-result"}:
                 raise ValueError("A source result-flow proof is required for " + m["id"])
+            if k == "graph-ordered-bitstream-writer":
+                if claim.get("mode") != "vectorized-writer":
+                    raise ValueError("A source result-flow proof is required for " + m["id"])
+                scope_nodes = set(m["instructions"]) | set(m.get("coverage", {}).get("host_instructions", []))
+                validate_vectorized_writer(claim, m, known, hosts[fn["id"]] | scope_nodes)
+                writer_refs = sorted(
+                    {n for row in claim.get("facts", {}).values() for n in row.get("nodes", [])})
+                m["evidence"] = list(dict.fromkeys([*m["evidence"], *writer_refs]))
+                continue
             if k in {"no-region-implementation", "no-function-implementation"}:
                 raise ValueError("Missing an implementation resource")
             if k.startswith("fact."):
