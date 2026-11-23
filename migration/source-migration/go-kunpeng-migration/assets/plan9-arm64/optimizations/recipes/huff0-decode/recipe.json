@@ -1,0 +1,43 @@
+{
+ "schema_version": 1,
+ "id": "huff0-decode",
+ "title": "Huff0 single-stream decoder main loop (shifted bit reader + 8-bit table)",
+ "kind": "recipe",
+ "state_contract": {
+  "description": "Per symbol: fillFast when bitsRead >= 32 (pull 4 bytes from the tail), peek value >> peekBits, table entry -> (byte, nbBits), consume, store. Exit when off < 8 or output full; error -> decoded = -1",
+  "carried_state": [
+   "pbr.off (counts down from len)",
+   "pbr.value",
+   "pbr.bitsRead",
+   "out cursor"
+  ]
+ },
+ "skeleton_regions": [
+  {
+   "id": "bit_fill",
+   "template": "bitbuf-refill64",
+   "description": "fillFast discipline (tail-relative 4-byte pull)"
+  },
+  {
+   "id": "table_decode",
+   "template": "u64-highest-set-index",
+   "description": "peek/decode entry split"
+  }
+ ],
+ "constants_table": {
+  "source": "decompress1x_main_loop_amd64 + bitReaderShifted contract"
+ },
+ "variants_spec": [
+  {
+   "name": "h1x",
+   "symbol": "decompress1xMainLoopArm64",
+   "frame": 0,
+   "level": 1
+  }
+ ],
+ "skeleton_files": {
+  "asm": "skeleton.s.tmpl",
+  "go": "skeleton.go.tmpl"
+ },
+ "package": "huff0"
+}
