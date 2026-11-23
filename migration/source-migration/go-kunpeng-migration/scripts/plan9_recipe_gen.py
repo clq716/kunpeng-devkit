@@ -227,13 +227,20 @@ def compose_recipe(args):
         go_tmpl = (recipe_dir / files_field["go"]).read_text(encoding="utf-8") if "go" in files_field else None
         package = args.package or recipe.get("package", "")
         emit_blocks = recipe.get("emit_blocks") or {}
+        shared = ""
+        for name in files_field.get("shared") or []:
+            shared += (recipe_dir / name).read_text(encoding="utf-8")
+        better_tmpl = (recipe_dir / files_field["better"]).read_text(encoding="utf-8") if "better" in files_field else None
+        better_go_tmpl = (recipe_dir / files_field["better_go"]).read_text(encoding="utf-8") if "better_go" in files_field else None
         generated = []
         for spec in variants_spec:
             vals = {k.upper(): str(v) for k, v in spec.items() if k != "name"}
             vals["PACKAGE"] = package
             blocks = emit_blocks.get(spec.get("format", "s2")) or {}
-            asm = asm_tmpl
-            go_src = go_tmpl
+            is_better = spec.get("skeleton") == "better" and better_tmpl
+            tmpl = better_tmpl if is_better else asm_tmpl
+            asm = tmpl + shared
+            go_src = (better_go_tmpl if is_better and better_go_tmpl else go_tmpl)
             for key, value in vals.items():
                 asm = asm.replace("{{" + key + "}}", value)
                 if go_src is not None:
