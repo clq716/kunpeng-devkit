@@ -295,6 +295,12 @@ se_hash:
 // ---- se_emit_lit: R1 = lit src, R2 = len, R3 = dst -> R0 = bytes written ----
 se_emit_lit:
 	MOVD  R3, R6                     // orig dst
+	// Empty literal (backward extension landed on nextEmit): the Go
+	// reference skips emission entirely (its helper guards b > a). Emitting
+	// with len 0 would compute n = -1 and fall into the 63-form header,
+	// writing 5 garbage bytes — return 0 instead.
+	CMP   $1, R2
+	BLT   se_litempty
 	SUB   $1, R2, R4                 // n = len-1
 	CMP   $60, R4
 	BHS   se_lit60
@@ -371,6 +377,9 @@ se_lit1:
 	B     se_lit1
 se_litdone:
 	SUB   R6, R3, R0
+	JMP   (R30)
+se_litempty:
+	MOVD  ZR, R0
 	JMP   (R30)
 
 // ---- se_emit_copy: R1 = offset, R2 = length, R3 = dst -> R0 ----
@@ -530,7 +539,8 @@ se_rp_5store:
 	ADD   $5, R3, R3
 	CMP   $0, R8
 	BLE   se_rp_end
-	MOVD  R8, R4                     // length(-4 already applied: left = orig-4)
+	MOVD  R8, R4
+	SUB   $4, R4, R4                 // re-entry mirrors the callee's entry length -= 4
 	B     se_rp_loop
 se_rp_4b:
 	SUB   $256, R4, R4               // length -= 1<<8
