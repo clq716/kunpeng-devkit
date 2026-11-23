@@ -1,0 +1,313 @@
+// zstd async sequence decoder — arm64 skeleton from the zstd-seqdecode
+// recipe. Mirrors sequenceDecs_decode_amd64 (the decode-only kernel of the
+// streaming path, the default whenever the decoder runs with concurrency
+// above 1) with the arm64 lessons of zstd-seqfused applied: three FSE
+// states and the bitReader cache stay in registers across iterations, the
+// fill is the careful one (4-byte pull, byte tail otherwise, uint8 wrap of
+// bitsRead) which subsumes the Go fast and slow branches, and the
+// repeat-offset tree updates ctx.prev in place.
+//
+// Per sequence, exactly the Go order: the extra bits are stored in REVERSE
+// order — mo first, then (only when maxBits > 32) another fill, then ml,
+// then ll — final() = baseline + addBits, no minMatch offset here. Then the
+// repeat-offset tree, a fill, the Go-order validations (zero offset with a
+// match, ml over maxMatchLen, seqSize over maxBlockSize, literals
+// exhausted), the seqVals store (ll, ml, mo) and the state update — skipped
+// on the last sequence. After the loop seqSize absorbs the remaining
+// literals and is checked once more. Returns 0 ok, 1 zero matchoff with a
+// match, 2 ml too big, 4 literals exhausted, 5 seqSize over maxBlockSize,
+// 6 overread; there is no hand-back: the kernel writes no output, so it can
+// always finish.
+//
+// Registers: R2-R4 states, R5-R7 tables, R8 seqs cursor, R9 iteration,
+// R10-R13 reader cache, R14 ll, R15 mo, R16 ml, R17 litRemain, R19 seqSize,
+// R20 maxBlockSize, R21 maxBits, R25 prev base. R0/R1 scratch (dc_fill
+// clobbers both). Flags only from CMP/SUBS — a plain SUB sets none. 0(RSP)
+// is the prologue's LR slot: untouched; ctx lives at 8(RSP), br at 16(RSP).
+//
+// decodeArm64Context (Go order): llTable[0:24] mlTable[24:48] ofTable[48:72]
+// llState[72:80] mlState[80:88] ofState[88:96] iteration[96:104] prev[104:112]
+// maxBits[112:120] seqs[120:128] litRemain[144:152] maxBlockSize[152:160]
+// seqSize[160:168] (out) ll[168:176] mo[176:184] ml[184:192] (diagnostics)
+// br[192:200]. decSymbol (uint64): nbBits[7:0] addBits[15:8] newState[31:16]
+// baseline[63:32]. seqVals: ll[0:8] ml[8:16] mo[16:24].
+#include "textflag.h"
+
+#define MAXTABLEMASK $511
+
+// func {{SYMBOL}}(ctx *decodeArm64Context) int
+TEXT ·{{SYMBOL}}(SB), NOSPLIT, $24-16
+	MOVD  ctx+0(FP), R0
+	MOVD  R0, 8(RSP)                 // spill ctx
+	MOVD  (R0), R5                   // llTable
+	MOVD  24(R0), R6                 // mlTable
+	MOVD  48(R0), R7                 // ofTable
+	MOVD  72(R0), R2                 // llState
+	MOVD  80(R0), R3                 // mlState
+	MOVD  88(R0), R4                 // ofState
+	MOVD  96(R0), R9                 // iteration (counts down, >= 0)
+	MOVD  104(R0), R25               // prev base
+	MOVD  112(R0), R21               // maxBits
+	MOVD  120(R0), R8                // seqs base
+	MOVD  144(R0), R17               // litRemain
+	MOVD  152(R0), R20               // maxBlockSize
+	MOVD  192(R0), R1
+	MOVD  R1, 16(RSP)                // spill br
+	MOVBU 32(R1), R10                // prime the reader cache
+	MOVD  24(R1), R11
+	MOVD  8(R1), R12
+	MOVD  (R1), R13
+	MOVD  ZR, R19                    // seqSize
+
+dc_loop:
+	// overread check: the careful fill keeps bitsRead < 64 while input
+	// remains, so this fires exactly where the Go slow branch would
+	CMP   $64, R10
+	BGT   dc_err6
+
+	BL    dc_fill
+
+	// mo = baseline(ofState) + getBits(addBits(ofState))   [R15 = mo]
+	// (extra bits are stored in reverse order: mo, ml, ll)
+	LSR   $32, R4, R15
+	LSR   $8, R4, R0
+	AND   $0xff, R0, R0
+	CBZ   R0, dc_mo_done
+	LSL   R10, R11, R22
+	MOVD  $64, R1
+	SUB   R0, R1, R1
+	LSR   R1, R22, R22
+	ADD   R22, R15, R15
+	ADD   R0, R10, R10
+dc_mo_done:
+	// [maxBits > 32: fill again before the ml/ll extra bits]
+	CMP   $32, R21
+	BLE   dc_ml_bits
+	BL    dc_fill
+dc_ml_bits:
+	// ml = baseline(mlState) + getBits(addBits(mlState))   [R16 = ml]
+	LSR   $32, R3, R16
+	LSR   $8, R3, R0
+	AND   $0xff, R0, R0
+	CBZ   R0, dc_ml_done
+	LSL   R10, R11, R22
+	MOVD  $64, R1
+	SUB   R0, R1, R1
+	LSR   R1, R22, R22
+	ADD   R22, R16, R16
+	ADD   R0, R10, R10
+dc_ml_done:
+	// ll = baseline(llState) + getBits(addBits(llState))   [R14 = ll]
+	LSR   $32, R2, R14
+	LSR   $8, R2, R0
+	AND   $0xff, R0, R0
+	CBZ   R0, dc_ll_done
+	LSL   R10, R11, R22
+	MOVD  $64, R1
+	SUB   R0, R1, R1
+	LSR   R1, R22, R22
+	ADD   R22, R14, R14
+	ADD   R0, R10, R10
+dc_ll_done:
+
+	// ---- adjustOffset (repeat-offset tree, prev in place via R25) ----
+	LSR   $8, R4, R0
+	AND   $0xff, R0, R0             // moB
+	CMP   $1, R0
+	BGT   dc_newoff
+	CBNZ  R14, dc_llnz              // ll != 0 → no shift
+	ADD   $1, R15, R15              // ll == 0: mo++
+dc_llnz:
+	CBNZ  R15, dc_repmo
+	MOVD  (R25), R15                // mo == 0: prev[0]
+	B     dc_fill2
+dc_repmo:
+	CMP   $3, R15
+	BNE   dc_not3
+	MOVD  (R25), R22
+	SUB   $1, R22, R22              // temp = prev[0] - 1
+	B     dc_temp
+dc_not3:
+	LSL   $3, R15, R22
+	MOVD  (R25)(R22), R22           // temp = prev[mo]
+dc_temp:
+	CBNZ  R22, dc_tempok
+	MOVD  $1, R22                    // 0 is invalid: force 1
+dc_tempok:
+	CMP   $1, R15
+	BEQ   dc_nosh2
+	MOVD  8(R25), R23
+	MOVD  R23, 16(R25)               // prev[2] = prev[1]
+dc_nosh2:
+	MOVD  (R25), R23
+	MOVD  R23, 8(R25)                // prev[1] = prev[0]
+	MOVD  R22, (R25)                 // prev[0] = temp
+	MOVD  R22, R15                   // mo = temp
+	B     dc_fill2
+dc_newoff:
+	MOVD  8(R25), R22
+	MOVD  R22, 16(R25)
+	MOVD  (R25), R22
+	MOVD  R22, 8(R25)
+	MOVD  R15, (R25)
+
+dc_fill2:
+	BL    dc_fill
+
+	// ---- validations in the Go order ----
+	CBNZ  R15, dc_check2
+	CBNZ  R16, dc_err1               // mo == 0 && ml > 0
+dc_check2:
+	MOVD  $131074, R0                // maxMatchLen
+	CMP   R0, R16
+	BGT   dc_err2                    // ml > maxMatchLen
+	ADD   R14, R19, R19              // seqSize += ll + ml
+	ADD   R16, R19, R19
+	CMP   R20, R19
+	BGT   dc_err5                    // seqSize > maxBlockSize
+	SUBS  R14, R17, R17              // litRemain -= ll
+	BMI   dc_err4                    // litRemain < 0
+
+	// ---- seqVals store: ll, ml, mo ----
+	MOVD  R14, (R8)
+	MOVD  R16, 8(R8)
+	MOVD  R15, 16(R8)
+	ADD   $24, R8, R8
+
+	CBZ   R9, dc_last                // last sequence: no state update
+	AND   $0xff, R2, R15             // llNb
+	AND   $0xff, R3, R23             // mlNb
+	AND   $0xff, R4, R26             // ofNb
+	ADD   R15, R23, R0
+	ADD   R26, R0, R0                // nBits
+	CBNZ  R0, dc_updbits
+
+	LSR   $16, R2, R22
+	AND   MAXTABLEMASK, R22, R22
+	MOVD  (R5)(R22<<3), R2
+	LSR   $16, R3, R22
+	AND   MAXTABLEMASK, R22, R22
+	MOVD  (R6)(R22<<3), R3
+	LSR   $16, R4, R22
+	AND   MAXTABLEMASK, R22, R22
+	MOVD  (R7)(R22<<3), R4
+	B     dc_next
+
+dc_updbits:
+	// bits = get32BitsFast(nBits)
+	LSL   R10, R11, R1
+	MOVD  $64, R22
+	SUB   R0, R22, R22
+	LSR   R22, R1, R1
+	ADD   R0, R10, R10
+	// ll: lowBits = bits >> (mlNb + ofNb)
+	AND   $0xff, R3, R23             // mlNb
+	AND   $0xff, R4, R26             // ofNb
+	ADD   R23, R26, R22
+	LSR   R22, R1, R22
+	AND   $0xffff, R22, R22
+	LSR   $16, R2, R14
+	ADD   R14, R22, R22
+	AND   MAXTABLEMASK, R22, R22
+	MOVD  (R5)(R22<<3), R2
+	// ml: lowBits = (bits >> ofNb) & ((1<<mlNb)-1)
+	LSR   R26, R1, R22
+	MOVD  $1, R14
+	LSL   R23, R14, R14
+	SUB   $1, R14, R14
+	AND   R14, R22, R22
+	LSR   $16, R3, R14
+	ADD   R14, R22, R22
+	AND   MAXTABLEMASK, R22, R22
+	MOVD  (R6)(R22<<3), R3
+	// of: lowBits = bits & ((1<<ofNb)-1)
+	MOVD  $1, R14
+	LSL   R26, R14, R14
+	SUB   $1, R14, R14
+	AND   R14, R1, R22
+	LSR   $16, R4, R14
+	ADD   R14, R22, R22
+	AND   MAXTABLEMASK, R22, R22
+	MOVD  (R7)(R22<<3), R4
+
+dc_next:
+	SUBS  $1, R9, R9
+	BGE   dc_loop
+
+dc_last:
+	ADD   R17, R19, R19              // seqSize += litRemain
+	CMP   R20, R19
+	BGT   dc_err5
+	MOVD  $0, R0
+	B     dc_writeback
+
+	// ---- error labels: store the diagnostics the wrapper maps ----
+dc_err6:
+	MOVD  $6, R0
+	B     dc_writeback
+dc_err5:
+	MOVD  $5, R0
+	B     dc_writeback
+dc_err4:
+	MOVD  8(RSP), R22
+	MOVD  R14, 168(R22)              // ctx.ll
+	MOVD  $4, R0
+	B     dc_writeback
+dc_err2:
+	MOVD  8(RSP), R22
+	MOVD  R16, 184(R22)              // ctx.ml
+	MOVD  $2, R0
+	B     dc_writeback
+dc_err1:
+	MOVD  8(RSP), R22
+	MOVD  R16, 184(R22)              // ctx.ml
+	MOVD  $1, R0
+	B     dc_writeback
+
+dc_writeback:
+	// reader cache back into br, then the ctx fields
+	MOVD  16(RSP), R1
+	MOVD  R11, 24(R1)                // value
+	MOVD  R12, 8(R1)                 // in len
+	MOVBU R10, 32(R1)                // bitsRead
+	MOVD  8(RSP), R22
+	MOVD  R19, 160(R22)              // seqSize
+	MOVD  R9, 96(R22)                // iteration remaining
+	MOVD  R2, 72(R22)                // states (diagnostic)
+	MOVD  R3, 80(R22)
+	MOVD  R4, 88(R22)
+	MOVD  R17, 144(R22)              // litRemain
+	MOVD  R0, ret+8(FP)
+	RET
+
+// ---- dc_fill: careful fill() on the reader cache. bitsRead >= 32: if
+// inLen >= 4 pull a little-endian u32 from the tail, else consume the
+// remaining bytes one at a time (bitsRead wraps like the Go uint8).
+// Clobbers only R0 and R1.
+dc_fill:
+	CMP   $32, R10
+	BLT   dc_fill_ret
+	CMP   $4, R12
+	BLT   dc_fill_bytes
+	SUB   $4, R12, R1
+	MOVWU (R13)(R1), R0
+	LSL   $32, R11, R11
+	ORR   R0, R11, R11
+	MOVD  R1, R12
+	SUB   $32, R10, R10
+	JMP   (R30)
+dc_fill_bytes:
+	MOVD  R12, R1
+	LSL   $3, R1, R1
+	SUB   R1, R10, R10             // bitsRead -= 8*inLen
+	AND   $0xff, R10, R10          // Go's bitsRead is uint8: wrap
+dc_fill_bl:
+	CBZ   R12, dc_fill_ret
+	SUB   $1, R12, R1
+	MOVBU (R13)(R1), R0
+	LSL   $8, R11, R11
+	ORR   R0, R11, R11
+	MOVD  R1, R12
+	B     dc_fill_bl
+dc_fill_ret:
+	JMP   (R30)
