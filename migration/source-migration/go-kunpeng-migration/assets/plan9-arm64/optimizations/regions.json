@@ -9322,6 +9322,97 @@
     "evidence_id": "template-draft-20261123",
     "kind": "host-overhead"
    }
+  },
+  {
+   "id": "exact-tail-copy32-scalar",
+   "kind": "region",
+   "semantic": "exact-tail copy: 32-byte steps closed by one overlapping 32-byte step, cursors land at start+len, no read or write past the range",
+   "keywords": [
+    "copy",
+    "exact-tail",
+    "literal",
+    "match",
+    "literals",
+    "memcpy",
+    "neon"
+   ],
+   "corpus_ids": [],
+   "min_go": "1.16",
+   "features": [],
+   "region_match": {
+    "family": "exact-tail-copy",
+    "required": {
+     "operation": "exact-tail-copy",
+     "element_bits": 8,
+     "step": "32",
+     "access": "contiguous",
+     "effects": "output-writes",
+     "dependency": "length-only",
+     "result": "copied-bytes-cursors-at-end"
+    },
+    "isa": "neon"
+   },
+   "parameters": {
+    "src": {
+     "type": "gpr"
+    },
+    "dst": {
+     "type": "gpr"
+    },
+    "len": {
+     "type": "gpr"
+    },
+    "tmp": {
+     "type": "gpr"
+    },
+    "end": {
+     "type": "gpr"
+    },
+    "label": {
+     "type": "label"
+    }
+   },
+   "inputs": [
+    "src",
+    "dst",
+    "len"
+   ],
+   "outputs": [
+    "src",
+    "dst"
+   ],
+   "clobbers": [
+    "tmp",
+    "end"
+   ],
+   "flags": "clobber",
+   "conditions": {
+    "len_floor": "{{len}} is the run length and is at least 32 on entry (the host dispatches smaller sizes to byte / word forms).",
+    "len_preserved": "{{len}} is not modified; {{src}} and {{dst}} leave pointing one past the copied range.",
+    "distinct_or_dst_below": "src and dst are distinct buffers or dst lies below src: this is a forward copy, so a dst inside src needs a backward copy instead."
+   },
+   "distinct": [
+    [
+     "src",
+     "dst",
+     "len",
+     "tmp",
+     "end"
+    ]
+   ],
+   "memory_effects": [
+    "Reads exactly src[0:len] and writes exactly dst[0:len] (the closing step re-reads and re-writes the last 32 bytes)."
+   ],
+   "file": "exact-tail-copy32-scalar.s.tmpl",
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "z08: the discipline is the copy engine of the zstd sequence-execution and fused sequence-decode kernels (30k-context differentials, full zstd suite); the s2 LZ4 converters use the same shape with 16/64-byte steps."
+    ],
+    "source_sha256": {
+     "asm": "0c873feb131f4e6807037e64db6161abb989da90cd203d8eddba3c08da81e6bc"
+    }
+   }
   }
  ],
  "regions": [

@@ -362,7 +362,10 @@
   "go": "skeleton.go.tmpl",
   "better": "skeleton-better.s.tmpl",
   "shared": [
-   "emit-subroutines.s.tmpl"
+   "emit-lit.s.tmpl",
+   "emit-copy.s.tmpl",
+   "emit-repeat.s.tmpl",
+   "emit-copy-nr.s.tmpl"
   ],
   "better_go": "skeleton-better.go.tmpl"
  },

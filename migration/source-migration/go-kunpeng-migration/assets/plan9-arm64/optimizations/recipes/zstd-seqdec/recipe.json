@@ -28,17 +28,17 @@
  "skeleton_regions": [
   {
    "id": "lit_copy",
-   "template": "exact-tail-copy32",
-   "description": "32B floor loop + one overlapping final chunk; cursors land exactly at start+ll (both R4 and R7)"
+   "template": "exact-tail-copy32-scalar",
+   "description": "literal copy: 32B floor loop + one overlapping final 32B chunk (never past ll); literal and out cursors land exactly at start+ll"
   },
   {
    "id": "hist_copy",
-   "template": "exact-tail-copy32",
-   "description": "two forms mirroring amd64 copy_4/copy_5: n=ml (then skip match copy) vs n=fromHist (then continue at out cursor-mo)"
+   "template": "exact-tail-copy32-scalar",
+   "description": "history/current match copy in the same exact-tail form: n=ml skips the current-buffer copy, n=fromHist continues at out cursor-mo (byte-wise when ml > mo)"
   },
   {
    "id": "cur_copy",
-   "template": "exact-tail-copy32",
+   "template": "exact-tail-copy32-scalar",
    "description": "non-overlapping current-buffer copy; overlapping (ml > mo) stays byte-wise like the reference"
   }
  ],

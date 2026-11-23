@@ -8,8 +8,8 @@
   "traits": [
    "three interleaved FSE states",
    "tail-relative bitreader fill",
-    "repeat-offset tree",
-    "sub-kernel factoring (per-sequence call)"
+   "repeat-offset tree",
+   "sub-kernel factoring (per-sequence call)"
   ]
  },
  "state_contract": {
@@ -26,18 +26,18 @@
  "skeleton_regions": [
   {
    "id": "fill",
-   "template": "bitbuf-fill4-tail",
-   "description": "fillFast discipline: >=4 bytes precondition from the caller's gate"
+   "template": "bitbuf-refill64-scalar",
+   "description": "fillFast discipline (tail-relative 4-byte pull): lineage of the bitbuf refill family"
   },
   {
    "id": "decode_core",
-   "template": "fse-final3-getbits",
-   "description": "final x3 + variable-n getBits via (value<<bitsRead)>>(64-n)"
+   "template": "bitfield-extract-consume-scalar",
+   "description": "final x3 + variable-n getBits: bitfield extract-and-consume lineage"
   },
   {
    "id": "adjust",
-   "template": "repeat-offset-tree",
-   "description": "prevOffset shift/select incl. the ll==0 +1 and temp==0 force-1"
+   "template": "dist-addr-decode-scalar",
+   "description": "repeat-offset tree (baseline + extra bits -> mo -> source pointer): distance-decode lineage"
   }
  ],
  "constants_table": {
