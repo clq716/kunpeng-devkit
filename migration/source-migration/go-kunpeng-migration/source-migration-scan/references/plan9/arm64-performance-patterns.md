@@ -70,6 +70,10 @@ if cpu.ArchLevel >= 2 {
 3. **回退/退化输入基准必跑**（凡带输入守卫或回退路径的内核强制）：执行规范与历史案例见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)「阶段 5 及 6」择优纪律。
 4. **残余差距二分定位法**：对热路径所有文件逐个 diff；**内容相同的文件直接排除**，第一个语义差异即为嫌疑点。
 5. 结论只认端到端 benchstat geomean；判定细则（配对符号检验、同进程同轮、隔离复核）见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)「阶段 5 及 6」。
+6. **差分 harness 三条执行纪律（z2 实测教训）**：
+   - 差分输入用**固定种子**（math/rand 显式 seed 或静态字节）——crypto/rand 使两个进程比较不同输入的输出，制造假性"差分失败"；
+   - debug 驱动的切片上限取 `len` 而非 `cap`（`[:80000]` 打在 cap=73728 上产生误导性 panic，一度疑似内核野写）；
+   - 内核部署（cp 到源码树）后**校验目标文件 mtime/哈希**——交互式别名拦截 `cp`/`rm` 会静默失败，语料差分跑在旧内核上结论作废。
 
 ### 定式 6：迁移工程的诚实报告规范
 

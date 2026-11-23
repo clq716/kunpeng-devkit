@@ -85,7 +85,10 @@
    "symbol": "encodeTokensArchV2",
    "skeleton": "sve",
    "frame": 128,
-   "level": 2
+   "level": 2,
+   "requires": {
+    "sve_vl_bytes": 32
+   }
   }
  ],
  "skeleton_files": {

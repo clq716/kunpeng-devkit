@@ -38,6 +38,8 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 - 既有"AVX2 可优先于 AVX-512"的例外由此自然实现：AVX-512 的掩码访存、scatter/gather 形式通常为 `corpus-gap`，覆盖率更低即自然落选。E 覆盖并列时 agent 仍可按语义保持难度**显式降档**（选 AVX2），须在 `source_changes.txt` 登记理由。
 - 缺 `rule-coverage.json` 时脚本降级为"仅接线与匹配状态排序"，输出中标注 `coverage_joined: false`，此时 agent 补跑 `plan9_pipeline.py coverage` 后重跑。
 
+**已知盲区（z2 实证）**：CPG 当前**不识别** `init()` 函数值赋值与 `switch` 分派形式的档位接线（go_hosts 的 calls/lexical_guards 只覆盖直接调用与 if 守卫）——此类入口必须人工核对全部变体的接线状态与 E 覆盖率（z2 案例：encodeTokens 的 V3/V4 双档经 init() 分派，E 覆盖手工计算 V3 0.58 > V4 0.49 后显式降档选 AVX2；hosts.go 的 init 追踪为登记的后续项）。未核对的变体一律按死变体处理，不进深读也不欠证明义务。
+
 **第二步：agent 确认。** 脚本输出是提案：确认命名分组没有把无关函数并组（调 `--tier-pattern` 修正）；对推荐档执行契约等价核对——入口契约、代表性负载覆盖、实际并行计算区域（排除标量 VEX 形式与向量寄存器暂存）——核对要求见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)"阶段 4 优先选用源向量版本"，本节不重复。
 
 **第三步：深读纪律。** 只深读被选档位的区域（脚本输出的 `regions_to_read`）。其余变体仅在 `$WORK_DIR/reports/source_changes.txt` 按"合并覆盖的其他源符号"登记（符号、档位、未选原因），**正文不读**。

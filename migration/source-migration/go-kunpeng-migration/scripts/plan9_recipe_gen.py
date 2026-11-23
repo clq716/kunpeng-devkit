@@ -298,10 +298,25 @@ def compose_recipe(args):
             asm_file = output_dir / f"{spec['name']}_arm64.s"
             asm_file.write_text(asm, encoding="utf-8")
             entry = {"variant": spec["name"], "symbol": spec["symbol"], "asm": str(asm_file)}
+            if spec.get("requires"):
+                # C2: structured dispatch metadata — host templates generate
+                # their guards from this (z2: the VL==32 gate was hand-written).
+                entry["requires"] = spec["requires"]
             if go_src is not None:
                 go_file = output_dir / f"{spec['name']}_arm64.go"
                 go_file.write_text(go_src, encoding="utf-8")
                 entry["go"] = str(go_file)
+                for line in go_src.splitlines():
+                    m = line.strip()
+                    if m.startswith("package "):
+                        declared = m[len("package "):].strip()
+                        if package and declared != package:
+                            raise ValueError(
+                                f"{go_file.name}: declares package {declared!r} but compose was told "
+                                f"{package!r} — fix recipe.json's package field or the --package flag "
+                                "(z2: decode skeletons generated as 'deflate' but live in 'flate')"
+                            )
+                        break
             generated.append(entry)
         return {"recipe": recipe.get("id"), "mode": "file", "variants_generated": len(generated), "files": generated}
 

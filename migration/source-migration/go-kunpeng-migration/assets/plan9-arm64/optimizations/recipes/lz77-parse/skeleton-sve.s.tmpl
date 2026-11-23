@@ -29,7 +29,7 @@ TEXT ·{{SYMBOL}}(SB), NOSPLIT, $0-112
 	ADD   R14, R15, R10             // cur (absolute) = relative + offset
 	MOVD  input_len+16(FP), R11
 	ADD   R14, R11, R11
-	SUB   $16, R11, R11             // end = relative + len(input) - 16 (amd64 baseline margin; see skeleton.s.tmpl)
+	SUB   ${{END_MARGIN}}, R11, R11            // end = relative + len(input) - {{END_MARGIN}} (project-level margin; see recipe semantic_params)
 	// token cursor: starts at tokens[len], stops at tokens.ptr + maxToken*4
 	MOVD  tokens_base+48(FP), R12
 	MOVD  tokens_len+56(FP), R14
@@ -44,6 +44,7 @@ TEXT ·{{SYMBOL}}(SB), NOSPLIT, $0-112
 	ADD   R8, R21, R21              // hist = &ctx.histogram.distanceCodes[0]
 	MOVD  ${{HASH_MASK}}, R22
 	MOVD  ${{WINDOW}}, R23
+{{HASH_PRIME}}
 
 main_loop:
 	CMP   R11, R10
@@ -51,8 +52,7 @@ main_loop:
 
 	// fb = U32[P+cur]; hash = crc32c(fb) & HASH_MASK
 	MOVWU (R9)(R10), R14
-	EOR   R15, R15, R15
-	CRC32CW R14, R15, R15
+	{{HASH_R14}}
 	AND   R22, R15, R15             // h
 	MOVHU (R8)(R15<<1), R16         // lookup
 	SUB   R16, R10, R16             // dist = (uint16(cur) - lookup), low 16
@@ -76,6 +76,10 @@ main_loop:
 	SUB   $8, R17, R17              // remaining = maxLength (may drop below 8 near the tail)
 	CMP   $8, R17
 	BLT   cmp_maxlt8                // maxLength < 8 → compare() returns 0 (Go contract, signed)
+	ADD   R9, R24, R24             // AddrA = P + A — SVE loads need real addresses; the NEON
+	                               // path does the same base addition before VLD1 (z2 SIGSEGV fix:
+	                               // x24/x4 held absolute positions, not addresses)
+	ADD   R9, R4, R4               // AddrB = P + B
 	MOVD  R17, R25                  // max0 (all-equal exit)
 	MOVD  ZR, R20                   // matched
 	B     cmp_sve_loop
@@ -86,8 +90,8 @@ cmp_sve_loop:
 	CMP   R17, R20
 	BHS   cmp_all_equal             // matched >= maxLength (unsigned-safe: the clamp above guarantees remaining >= 8)
 	// SVE: whilelo p0.b, x20, x17
-	// SVE: ld1b { z0.b }, p0/z, [x24, x20]
-	// SVE: ld1b { z1.b }, p0/z, [x4, x20]
+	// SVE: ld1b { z0.b }, p0/z, [x24, x20] ; base=x24(addr)
+	// SVE: ld1b { z1.b }, p0/z, [x4, x20] ; base=x4(addr)
 	// SVE: cmpne p1.b, p0/z, z0.b, z1.b
 	// SVE: ptest p0, p1.b
 	BNE   cmp_sve_mismatch
@@ -140,20 +144,17 @@ literal_emit:
 	// ---- match token: 3 hash updates, dist symbol, token, hist, cur += ml ----
 match_emit:
 	// update next 3 hashes at cur, cur+1, cur+2
-	EOR   R15, R15, R15
-	CRC32CW R14, R15, R15
+	{{HASH_R14}}
 	AND   R22, R15, R15
 	MOVH  R10, (R8)(R15<<1)
 	ADD   $1, R10, R0
 	MOVWU (R9)(R0), R1
-	EOR   R15, R15, R15
-	CRC32CW R1, R15, R15
+	{{HASH_R1}}
 	AND   R22, R15, R15
 	MOVH  R0, (R8)(R15<<1)
 	ADD   $2, R10, R0
 	MOVWU (R9)(R0), R1
-	EOR   R15, R15, R15
-	CRC32CW R1, R15, R15
+	{{HASH_R1}}
 	AND   R22, R15, R15
 	MOVH  R0, (R8)(R15<<1)
 	// getDistSymbol(dist) → R19 sym, R25 extra
@@ -206,20 +207,17 @@ match_token:
 	// ---- repeat path: ml > 258, token 512 with 258-byte repeats ----
 repeat_path:
 	// 3 hash updates at cur, cur+1, cur+2
-	EOR   R15, R15, R15
-	CRC32CW R14, R15, R15
+	{{HASH_R14}}
 	AND   R22, R15, R15
 	MOVH  R10, (R8)(R15<<1)
 	ADD   $1, R10, R0
 	MOVWU (R9)(R0), R1
-	EOR   R15, R15, R15
-	CRC32CW R1, R15, R15
+	{{HASH_R1}}
 	AND   R22, R15, R15
 	MOVH  R0, (R8)(R15<<1)
 	ADD   $2, R10, R0
 	MOVWU (R9)(R0), R1
-	EOR   R15, R15, R15
-	CRC32CW R1, R15, R15
+	{{HASH_R1}}
 	AND   R22, R15, R15
 	MOVH  R0, (R8)(R15<<1)
 	// getDistSymbol(dist) → R19 sym, R25 extra

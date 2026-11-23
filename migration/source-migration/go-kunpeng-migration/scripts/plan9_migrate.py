@@ -16,6 +16,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -203,6 +204,12 @@ def main():
     run.add_argument("--budget", type=float, default=2400, metavar="SECONDS",
                      help="Total wall-clock budget (default 2400s = 40min)")
     run.add_argument("--rounds", type=int, default=10)
+    run.add_argument("--resume", action="store_true",
+                     help="Skip steps already completed in migration_state.json whose artifacts still exist")
+    run.add_argument("--p0-stress", type=Path,
+                     help="P0-2 concurrency stress driver (a standalone Go main package file); "
+                          "required before verify when SVE candidates are present, unless the "
+                          "step may be marked needs_manual")
     args = p.parse_args()
 
     scripts = Path(__file__).resolve().parent
@@ -211,27 +218,74 @@ def main():
     budget = Budget(args.budget)
     report = {"schema_version": 1, "steps": [], "started": time.strftime("%Y-%m-%dT%H:%M:%S")}
 
+    state_path = output / "migration_state.json"
+    state = {"steps": []}
+    if args.resume and state_path.exists():
+        state = read(state_path)
+
+    def step_done(name, artifact=None):
+        """A completed step whose artifact still exists may be skipped on --resume."""
+        return any(
+            s.get("name") == name and s.get("status") == "completed"
+            and (artifact is None or Path(artifact).exists())
+            for s in state["steps"]
+        )
+
+    def record_step(name, artifact=None, status="completed"):
+        state["steps"].append({"name": name, "status": status, "artifact": artifact})
+        write(state_path, state)
+
     try:
         # Step 1: match — stdout IS the JSON output, redirect to target file
         matches_path = output / "matches.json"
-        match_argv = [sys.executable, "-B", str(scripts / "plan9_pipeline.py"),
-                      "match", "--cpg", str(args.cpg)]
-        with open(matches_path, "w") as mf:
-            proc = subprocess.Popen(match_argv, stdout=mf, stderr=subprocess.PIPE, text=True)
-            _, stderr = proc.communicate()
-        if proc.returncode != 0:
-            raise RuntimeError(f"match: exit {proc.returncode}: {stderr[:200]}")
-        report["steps"].append({"name": "match", "elapsed_s": 0, "output": str(matches_path)})
+        if step_done("match", matches_path):
+            report["steps"].append({"name": "match", "status": "skipped-resumed"})
+        else:
+            match_argv = [sys.executable, "-B", str(scripts / "plan9_pipeline.py"),
+                          "match", "--cpg", str(args.cpg)]
+            with open(matches_path, "w") as mf:
+                proc = subprocess.Popen(match_argv, stdout=mf, stderr=subprocess.PIPE, text=True)
+                _, stderr = proc.communicate()
+            if proc.returncode != 0:
+                raise RuntimeError(f"match: exit {proc.returncode}: {stderr[:200]}")
+            report["steps"].append({"name": "match", "elapsed_s": 0, "output": str(matches_path)})
+            record_step("match", matches_path)
 
         # Step 2: auto-proof
         proofs_path = output / "proofs.json"
-        ap = auto_proof(args.cpg, matches_path, proofs_path)
+        if step_done("auto-proof", proofs_path):
+            ap = read(proofs_path)
+            report["steps"].append({"name": "auto-proof", "status": "skipped-resumed"})
+        else:
+            ap = auto_proof(args.cpg, matches_path, proofs_path)
+            record_step("auto-proof", proofs_path)
         report["auto_proof"] = {
             "derived": ap["derived"],
             "needs_agent_count": len(ap["needs_agent"]),
             "bucket2_gaps_count": len(ap.get("bucket2_gaps", [])),
         }
         if ap["needs_agent"]:
+            # B4: drop obligations that point at tier variants the selection
+            # funnel already excluded — dead code owes no proofs (z2: 38
+            # needs_agent rows mostly targeted the eliminated V4). Filter key
+            # is the function symbol embedded in each row's match reference.
+            selected = set()
+            tier_proposals = output / "tier_select_proposal.txt"
+            if tier_proposals.exists():
+                import re as _re
+                selected = set(_re.findall(r"lz77Asm\w+|encodeTokensArch\w+|decodeHuffmanAsmArch\w+|encodeHuffmansArch\w+",
+                                           tier_proposals.read_text(encoding="utf-8")))
+            if selected:
+                def _row_symbol(row):
+                    text = json.dumps(row, ensure_ascii=False)
+                    hits = [s for s in selected if s in text]
+                    return hits[0] if len(hits) == 1 else None
+                kept, dropped = [], []
+                for row in ap["needs_agent"]:
+                    sym = _row_symbol(row)
+                    (dropped if sym is None else kept).append(row)
+                ap["needs_agent"] = kept
+                report["auto_proof"]["needs_agent_dropped_unselected"] = len(dropped)
             write(output / "needs_agent.json", ap["needs_agent"])
             report["steps"].append({"name": "auto-proof", "status": "partial",
                                     "needs_agent": str(output / "needs_agent.json")})
@@ -240,21 +294,69 @@ def main():
             report["steps"].append({"name": "auto-proof-bucket2", "status": "classified",
                                     "gaps": str(output / "bucket2_gaps.json")})
 
-        # Step 3: generate (per recipe)
+        # Step 3: generate (per recipe) — route by recipe schema:
+        # skeleton-style recipes (skeleton_files + variants_spec) go through
+        # recipe_gen compose; component-binding recipes (function_id) go
+        # through pipeline generate. Routing a skeleton recipe into the
+        # component-binding route crashes on recipe["function_id"] (z2:
+        # KeyError on generate-flate-decode).
         recipes = sorted(args.recipe_dir.glob("*/recipe.json"))
         for recipe in recipes:
             variant = recipe.parent.name
-            gen_argv = [sys.executable, "-B", str(scripts / "plan9_pipeline.py"),
-                        "generate", "--cpg", str(args.cpg), "--proofs", str(proofs_path),
-                        "--recipe", str(recipe), "--output", str(output / "build" / variant),
-                        "--go", args.go]
-            if args.build_cwd:
-                gen_argv += ["--build-cwd", str(args.build_cwd)]
-            if args.encoder:
-                gen_argv += ["--encoder", args.encoder, "--encoder-kind", args.encoder_kind or "llvm-mc"]
-            for flag in args.asmflag or []:
-                gen_argv += ["--asmflag", flag]
-            report["steps"].append(run_step(f"generate-{variant}", gen_argv, output))
+            recipe_doc = read(recipe)
+            if recipe_doc.get("skeleton_files") and recipe_doc.get("variants_spec"):
+                gen_argv = [sys.executable, "-B", str(scripts / "plan9_recipe_gen.py"),
+                            "compose", "--recipe", str(recipe),
+                            "--output", str(output / "build" / variant)]
+                package = recipe_doc.get("package")
+                if package:
+                    gen_argv += ["--package", package]
+            else:
+                gen_argv = [sys.executable, "-B", str(scripts / "plan9_pipeline.py"),
+                            "generate", "--cpg", str(args.cpg), "--proofs", str(proofs_path),
+                            "--recipe", str(recipe), "--output", str(output / "build" / variant),
+                            "--go", args.go]
+                if args.build_cwd:
+                    gen_argv += ["--build-cwd", str(args.build_cwd)]
+                if args.encoder:
+                    gen_argv += ["--encoder", args.encoder, "--encoder-kind", args.encoder_kind or "llvm-mc"]
+                for flag in args.asmflag or []:
+                    gen_argv += ["--asmflag", flag]
+            gen_name = f"generate-{variant}"
+            gen_artifact = str(output / "build" / variant)
+            if step_done(gen_name, gen_artifact):
+                report["steps"].append({"name": gen_name, "status": "skipped-resumed"})
+            else:
+                report["steps"].append(run_step(gen_name, gen_argv, output))
+                record_step(gen_name, gen_artifact)
+
+        # Step 3.5: P0-2 concurrency stress gate (z07 hard gate, now pipeline-
+        # enforced BEFORE verify instead of being honor-system). SVE candidates
+        # touch Z/P registers the runtime does not preserve across preemption;
+        # the stress driver must pass 8 goroutines x 3000 iterations with GC.
+        sve_artifacts = []
+        for built in sorted((output / "build").glob("*/")) if (output / "build").exists() else []:
+            for asm in built.rglob("*_arm64.s"):
+                text = asm.read_text(encoding="utf-8", errors="replace")
+                if "// SVE:" in text or "WORD $0x" in text:
+                    sve_artifacts.append(str(asm))
+        if not sve_artifacts:
+            report["steps"].append({"name": "p0-stress", "status": "skipped",
+                                    "reason": "no SVE candidates in build outputs"})
+        elif step_done("p0-stress"):
+            report["steps"].append({"name": "p0-stress", "status": "skipped-resumed"})
+        elif args.p0_stress is None:
+            report["steps"].append({"name": "p0-stress", "status": "needs_manual",
+                                    "reason": "SVE candidates present but no --p0-stress driver given; "
+                                              "run the 8x3000 gate manually and record it in fix_history "
+                                              "(see scripts/p0_stress_main.go.tmpl)"})
+        else:
+            stress_dir = output / "p0-stress"
+            stress_dir.mkdir(parents=True, exist_ok=True)
+            driver = stress_dir / args.p0_stress.name
+            shutil.copyfile(args.p0_stress, driver)
+            report["steps"].append(run_step("p0-stress", [args.go, "run", str(driver)], output))
+            record_step("p0-stress", str(stress_dir))
 
         # Step 4+5: functional + benchmark via verify_entries
         entries_spec = args.recipe_dir / "entries.json"
@@ -269,7 +371,11 @@ def main():
             cache = output / "test_cache.json"
             verify_argv += ["--test-cache", str(cache)]
             verify_argv += ["--output", str(output / "entry-run")]
-            report["steps"].append(run_step("verify", verify_argv, output))
+            if step_done("verify", output / "entry-run" / "results.json"):
+                report["steps"].append({"name": "verify", "status": "skipped-resumed"})
+            else:
+                report["steps"].append(run_step("verify", verify_argv, output))
+                record_step("verify", str(output / "entry-run" / "results.json"))
         else:
             report["steps"].append({"name": "verify", "status": "skipped",
                                     "reason": f"entries.json not found in {args.recipe_dir}; "
@@ -279,6 +385,12 @@ def main():
     except (RuntimeError, OSError, ValueError, KeyError) as exc:
         report["status"] = "failed"
         report["error"] = str(exc)
+        report["recovery"] = {
+            "completed_steps": [s.get("name") for s in state["steps"] if s.get("status") == "completed"],
+            "hint": "completed-step artifacts remain reusable (matches.json / build/<variant> compose "
+                    "outputs are standalone files consumable by the manual route); rerun with --resume "
+                    "to skip them",
+        }
     report["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     write(output / "migration_report.json", report)
     print(json.dumps(report, ensure_ascii=False, indent=1))

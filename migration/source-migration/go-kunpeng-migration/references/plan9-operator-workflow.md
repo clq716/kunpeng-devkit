@@ -191,6 +191,10 @@ python3 -B "$S/plan9_pipeline.py" generate --cpg "$CPG" --proofs "$WORK_DIR/proo
 
 ## 阶段 5 及 6
 
+**验收分层（先分层再差分，z2 教训——防假性差分失败）**：
+- **内核级验收** = 差分 oracle 逐 token / 逐字节一致（硬约束 11 锚定独立契约：项目 Go 参考或 amd64 原语义，二选一并写入 assertion_manifest 的 differential）。
+- **宿主级验收** = 流合法性 + round-trip 通过 + **块切割点差异定性**：宿主的 maxToken-N 预留会使内核提前 N token 退出 → 块切割点位移 → 动态 Huffman 块内容不同——这是与上游 amd64 asm 同类的行为差异，**非正确性缺陷**（z2 案例：flate.NewWriter(2) 输出比纯 Go 大 0.04%，定性后放行）。跨级比较（拿宿主级输出做逐字节断言）是假性失败的典型来源。
+
 对阶段 4 优先生成的 SVE 候选，从同一实际入口验证快路径确实处理了数据；同一入口中已被一份等价 SVE 候选覆盖的区域合并验证，不重复验证。检查禁用能力后的回退、短输入、尾部和容量守卫后的状态交接，再在目标机用相同输入比较 SVE 与通过差分的基线及其他候选。采用基于相应负载的正确性、真实分派和性能证据。若只在部分输入范围有收益，按实测阈值准备分派候选并复验。将源符号到目标候选的归并、采用范围、回退及未采用原因随 `source_changes.txt` 和候选清单汇总。
 
 按实际业务入口复用现有 Go 测试及 benchmark。需要补测时，将匹配的语义传给选例器，用 `plan9_pipeline.py test-subject --cpg ... --proofs ... --match-id ...` 输出语义记录。用 `plan9_tests.py select --semantics ...` 选例；对局部区域另传 `--region <match_id>`。融合候选按各成员算子 ID 分别选例，最后用同一真实入口做差分。可传 `--reuse` 指向已覆盖用例的具名测试和输入摘要、`--vl-bytes` 指定实际 VL。核对后用 `plan9_tests.py render --selection ... --bindings ... --work-dir ... --project-root ...` 生成仍缺少的测试，按 manifest 的 overlays 安装到参与对比的各源码树。bindings 的 package_dir、package、test_name、actual、reference、reference_evidence 绑定项目内可调用的独立参考与实际入口——"独立"指锚定独立契约（硬约束 11：amd64 原语义或独立 Go 参考，不得由被测候选自证）。可写切片由两侧分别新建，差分返回值及写后状态。包含指针、map 或嵌套切片的可写宿主，可传 `"storage": "states"`，由两侧适配器分别列出状态根并检测共享可写存储。源契约允许时测空输入、VL 两侧、全相等/末元素失配、回绕及错位重叠。

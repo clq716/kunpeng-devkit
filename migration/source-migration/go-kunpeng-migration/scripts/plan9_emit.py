@@ -201,17 +201,47 @@ def load_template(root, item):
             if marker:
                 if role != "asm":
                     raise Plan9Error("SVE markers must occur in asm files: " + relative)
-                check_sve_instruction(marker.group(1))
+                instruction, _ = split_base_declaration(marker.group(1))
+                check_sve_instruction(instruction)
+                check_base_declaration(marker.group(1), strict=False)
                 found_sve = True
     if found_sve and "sve" not in item["features"]:
         raise Plan9Error("SVE template must declare sve feature: " + item["id"])
     return sources
 
 
+BASE_DECL = re.compile(r"\s*;\s*base=x\d+\(addr\)\s*$", re.I)
+
+
+def split_base_declaration(marker_text):
+    """Split '; base=xN(addr)' metadata off an SVE marker; return (instruction, decl)."""
+    m = BASE_DECL.search(marker_text)
+    return (marker_text[: m.start()].rstrip(), m.group(0)) if m else (marker_text, None)
+
+
+def check_base_declaration(marker_text, strict=False):
+    """z2 SIGSEGV lesson: an SVE memory marker assumes its base register holds an
+    ADDRESS, but skeletons may pass absolute positions. The marker must declare
+    '; base=xN(addr)' so the assumption is reviewed against the skeleton's
+    dataflow. Pipeline mode warns (legacy templates migrate gradually); the
+    standalone CLI enforces."""
+    instruction, decl = split_base_declaration(marker_text)
+    if "[" not in instruction or decl:
+        return
+    message = (
+        "SVE memory marker lacks a base-register declaration '; base=xN(addr)' — "
+        "verify the base register holds a real address, not a position index "
+        "(z2 SIGSEGV: ld1b [x24, x20] with x24 holding a position): " + marker_text
+    )
+    if strict:
+        raise Plan9Error(message, "sve_base_semantics")
+    sys.stderr.write("[emit] warning: " + message + "\n")
+
+
 def check_sve_instruction(instruction):
     if not instruction or any(c in instruction for c in (";", "\n", "\r", "\x00")):
         raise Plan9Error("SVE marker must contain one instruction", "needs_model_plan9_analysis")
-    if not re.fullmatch(r"[A-Za-z0-9_.,{}\[\] /+#\-]+", instruction):
+    if not re.fullmatch(r"[A-Za-z0-9_.,{}\[\] /+#\-;()]+", instruction):
         raise Plan9Error(
             "Unsupported symbol or syntax in SVE marker: " + instruction, "needs_model_plan9_analysis"
         )
@@ -227,6 +257,7 @@ def check_sve_instruction(instruction):
         raise Plan9Error(
             "Marker is not an identifiable SVE instruction: " + instruction, "needs_model_plan9_analysis"
         )
+
 
 
 def run(command, **kwargs):
@@ -581,7 +612,7 @@ def verify_sve_listing(listing, source, expected):
 
 def sve_markers(source_text):
     return {
-        row: match[1]
+        row: split_base_declaration(match[1])[0]
         for row, line in enumerate(source_text.splitlines(), 1)
         if (match := SVE_MARKER.fullmatch(line))
     }
@@ -714,3 +745,68 @@ def lower_assembly(source_text, item, args):
             "encoder": encoder if markers else None,
             "object_sha256": digest(obj.read_bytes()),
         }
+
+
+# ---------------------------------------------------------------------------
+# Standalone CLI: WORD-encode every "// SVE:" marker in a .s file without the
+# orchestrator (z2: the pipeline generate route crashed and the documented
+# "main chain" was unreachable; the fallback was a manual SOP). Encodings come
+# from the same authoritative external encoder (llvm-mc/clang) used inside
+# lower_assembly, and the SVE base-semantics declaration is enforced strictly.
+# ---------------------------------------------------------------------------
+
+def _cli_main():
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Lower // SVE: markers in an arm64 Plan 9 .s file to WORD encodings "
+        "(route C' authoritative encoder + strict base-declaration check)."
+    )
+    parser.add_argument("--input", required=True, type=Path, help="source .s containing // SVE: markers")
+    parser.add_argument("--output", required=True, type=Path, help="destination .s with WORD lines")
+    parser.add_argument("--encoder", help="explicit encoder executable (default: discover llvm-mc/clang)")
+    parser.add_argument("--encoder-kind", choices=("llvm-mc", "clang"))
+    parser.add_argument("--cache-dir", type=Path, help="encoding cache directory")
+    args = parser.parse_args()
+
+    text = args.input.read_text(encoding="utf-8")
+    markers = sve_markers(text)
+    report = {
+        "input": str(args.input),
+        "output": str(args.output),
+        "markers": len(markers),
+        "words": {},
+        "strict_base_check": "enforced",
+    }
+    if not markers:
+        args.output.write_text(text, encoding="utf-8")
+        report["note"] = "no SVE markers found; file copied verbatim"
+        print(json.dumps(report, ensure_ascii=False, indent=1))
+        return 0
+
+    for row, line in enumerate(text.splitlines(), 1):
+        m = SVE_MARKER.fullmatch(line)
+        if m:
+            check_base_declaration(m.group(1), strict=True)
+    for ins in markers.values():
+        check_sve_instruction(ins)
+
+    encoder = discover_encoder(args.encoder, args.encoder_kind)
+    forms = list(dict.fromkeys(markers.values()))
+    words, _ = encode_sve(forms, digest(text), encoder, args.cache_dir)
+    report["encoder"] = str(encoder)
+    for ins, word in zip(forms, words):
+        report["words"][ins] = f"0x{word:08x}"
+
+    lines = text.splitlines()
+    for row, ins in markers.items():
+        lines[row - 1] = f"\tWORD $0x{words[forms.index(ins)]:08x} // {ins}"
+    args.output.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] in ("--input", "-h", "--help"):
+        sys.exit(_cli_main())
+    sys.dont_write_bytecode = True

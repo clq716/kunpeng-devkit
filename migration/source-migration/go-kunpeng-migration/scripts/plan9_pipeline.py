@@ -321,6 +321,14 @@ def generate(args):
     review = match(args.cpg, args.proofs)
     recipe = read(args.recipe)
     require(recipe.get("schema_version") == 1, "Expected recipe schema_version 1")
+    if "function_id" not in recipe:
+        require(
+            not (recipe.get("skeleton_files") and recipe.get("variants_spec")),
+            "skeleton-style recipe (skeleton_files + variants_spec) has no function_id — "
+            "it must go through plan9_recipe_gen.py compose, not the component-binding "
+            "generate route (z2: bare KeyError 'function_id' on generate-flate-decode)",
+        )
+        require(False, "recipe has no function_id — the component-binding generate route needs one")
     fn = next((f for f in graph["functions"] if f["id"] == recipe["function_id"]), None)
     require(fn is not None, "Unknown source function")
     if "cpg_sha256" in recipe:

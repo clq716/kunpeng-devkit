@@ -73,7 +73,8 @@
     "large_len": 67708
    }
   },
-  "source": "histogram struct Go type definition + level1/2context table sizes"
+  "source": "histogram struct Go type definition + level1/2context table sizes",
+  "semantic_params": "hash_kind / end_margin are PROJECT-LEVEL semantics derived mechanically from the target project's Go reference (or its amd64 asm, per the differential anchor choice) — the baked defaults are last project's calibration, NOT a universal rule (z2 lesson: CRC32C+len-16 vs the project's hash4+len-8 broke token-stream parity and write-count-sensitive tests)"
  },
  "assertion_manifest": {
   "text_count": "8 (one NEON + one SVE per window×level variant)",
@@ -98,7 +99,10 @@
    "hash_mask": 4095,
    "window": 4096,
    "hist_off": 8192,
-   "level": 1
+   "level": 1,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16
   },
   {
    "name": "32kL12",
@@ -106,7 +110,10 @@
    "hash_mask": 4095,
    "window": 32768,
    "hist_off": 8192,
-   "level": 1
+   "level": 1,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16
   },
   {
    "name": "4kL15",
@@ -114,7 +121,10 @@
    "hash_mask": 32767,
    "window": 4096,
    "hist_off": 65536,
-   "level": 2
+   "level": 2,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16
   },
   {
    "name": "32kL15",
@@ -122,7 +132,10 @@
    "hash_mask": 32767,
    "window": 32768,
    "hist_off": 65536,
-   "level": 2
+   "level": 2,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16
   },
   {
    "name": "4kL12-sve",
@@ -131,7 +144,13 @@
    "hash_mask": 4095,
    "window": 4096,
    "hist_off": 8192,
-   "level": 1
+   "level": 1,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16,
+   "requires": {
+    "sve_vl_bytes": 32
+   }
   },
   {
    "name": "32kL12-sve",
@@ -140,7 +159,13 @@
    "hash_mask": 4095,
    "window": 32768,
    "hist_off": 8192,
-   "level": 1
+   "level": 1,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16,
+   "requires": {
+    "sve_vl_bytes": 32
+   }
   },
   {
    "name": "4kL15-sve",
@@ -149,7 +174,13 @@
    "hash_mask": 32767,
    "window": 4096,
    "hist_off": 65536,
-   "level": 2
+   "level": 2,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16,
+   "requires": {
+    "sve_vl_bytes": 32
+   }
   },
   {
    "name": "32kL15-sve",
@@ -158,12 +189,30 @@
    "hash_mask": 32767,
    "window": 32768,
    "hist_off": 65536,
-   "level": 2
+   "level": 2,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16,
+   "requires": {
+    "sve_vl_bytes": 32
+   }
   }
  ],
  "skeleton_files": {
   "asm": "skeleton.s.tmpl",
   "go": "skeleton.go.tmpl",
   "sve": "skeleton-sve.s.tmpl"
+ },
+ "emit_blocks": {
+  "go-hash4": {
+   "HASH_R14": "MUL   R14, R26, R15            // hash4: h = (d * prime) — double multiply\n\tLSR   $16, R15, R15\n\tMUL   R15, R26, R15\n\tLSR   $16, R15, R15",
+   "HASH_R1": "MUL   R1, R26, R15             // hash4: h = (d * prime) — double multiply\n\tLSR   $16, R15, R15\n\tMUL   R15, R26, R15\n\tLSR   $16, R15, R15",
+   "HASH_PRIME": "\tMOVD  $0xB2D06057, R26         // hash4 prime (Go reference lz77.go)"
+  },
+  "crc32c": {
+   "HASH_R14": "EOR   R15, R15, R15\n\tCRC32CW R14, R15, R15",
+   "HASH_R1": "EOR   R15, R15, R15\n\tCRC32CW R1, R15, R15",
+   "HASH_PRIME": "\t// hash: CRC32C hardware form (requires FEAT_CRC32; no prime needed)"
+  }
  }
 }

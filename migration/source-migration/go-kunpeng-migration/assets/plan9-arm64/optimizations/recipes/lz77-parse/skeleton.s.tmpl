@@ -1,12 +1,9 @@
 // LZ77 hash-chain matcher — arm64 skeleton rendered from the lz77-parse recipe.
-// Semantics mirror the Go reference lz77() exactly: same table entry encoding
+// Semantic parameters (hash kind, end margin) are declared per variant and derived from the TARGET project's Go reference or amd64 asm (whichever the assertion_manifest differential anchors) — the baked defaults are one project's calibration, not a universal rule: same table entry encoding
 // (uint16 absolute positions), same distance validity window, same token
 // format (lit|dist<<10|extra<<19), same linear length symbols (+254, 512 for
 // repeats), same maxToken exit, and the same rule that the Go continuation
 // (flush=true) drains the tail — this kernel never flushes. The main-loop end
-// margin matches the amd64 baseline (len-16): do NOT tighten it for extra
-// matches — a smaller margin changes write counts and downstream threshold
-// behavior even when round-trip stays correct (920B lesson).
 // Region lineage (tool-checked: every skeleton_regions template branch must
 // exist in optimizations/regions.json):
 //   hash      — CRC32CW under the hash-is-filter-only contract (hash-index-crc32c)
@@ -31,7 +28,7 @@ TEXT ·{{SYMBOL}}(SB), NOSPLIT, $0-112
 	ADD   R14, R15, R10             // cur (absolute) = relative + offset
 	MOVD  input_len+16(FP), R11
 	ADD   R14, R11, R11
-	SUB   $16, R11, R11             // end = relative + len(input) - 16 (amd64 baseline margin; a
+	SUB   ${{END_MARGIN}}, R11, R11            // end = relative + len(input) - {{END_MARGIN}} (project-level margin; see recipe semantic_params)
 	                               // tighter margin changes write counts and downstream threshold
 	                               // behavior — 920B lesson: -1.8% smaller output broke a 256-write
 	                               // errorWriter threshold test)
@@ -49,6 +46,7 @@ TEXT ·{{SYMBOL}}(SB), NOSPLIT, $0-112
 	ADD   R8, R21, R21              // hist = &ctx.histogram.distanceCodes[0]
 	MOVD  ${{HASH_MASK}}, R22
 	MOVD  ${{WINDOW}}, R23
+{{HASH_PRIME}}
 
 main_loop:
 	CMP   R11, R10
@@ -56,8 +54,7 @@ main_loop:
 
 	// fb = U32[P+cur]; hash = crc32c(fb) & HASH_MASK
 	MOVWU (R9)(R10), R14
-	EOR   R15, R15, R15
-	CRC32CW R14, R15, R15
+	{{HASH_R14}}
 	AND   R22, R15, R15             // h
 	MOVHU (R8)(R15<<1), R16         // lookup
 	SUB   R16, R10, R16             // dist = (uint16(cur) - lookup), low 16
@@ -189,20 +186,17 @@ literal_emit:
 	// ---- match token: 3 hash updates, dist symbol, token, hist, cur += ml ----
 match_emit:
 	// update next 3 hashes at cur, cur+1, cur+2
-	EOR   R15, R15, R15
-	CRC32CW R14, R15, R15
+	{{HASH_R14}}
 	AND   R22, R15, R15
 	MOVH  R10, (R8)(R15<<1)
 	ADD   $1, R10, R0
 	MOVWU (R9)(R0), R1
-	EOR   R15, R15, R15
-	CRC32CW R1, R15, R15
+	{{HASH_R1}}
 	AND   R22, R15, R15
 	MOVH  R0, (R8)(R15<<1)
 	ADD   $2, R10, R0
 	MOVWU (R9)(R0), R1
-	EOR   R15, R15, R15
-	CRC32CW R1, R15, R15
+	{{HASH_R1}}
 	AND   R22, R15, R15
 	MOVH  R0, (R8)(R15<<1)
 	// getDistSymbol(dist) → R19 sym, R25 extra
@@ -255,20 +249,17 @@ match_token:
 	// ---- repeat path: ml > 258, token 512 with 258-byte repeats ----
 repeat_path:
 	// 3 hash updates at cur, cur+1, cur+2
-	EOR   R15, R15, R15
-	CRC32CW R14, R15, R15
+	{{HASH_R14}}
 	AND   R22, R15, R15
 	MOVH  R10, (R8)(R15<<1)
 	ADD   $1, R10, R0
 	MOVWU (R9)(R0), R1
-	EOR   R15, R15, R15
-	CRC32CW R1, R15, R15
+	{{HASH_R1}}
 	AND   R22, R15, R15
 	MOVH  R0, (R8)(R15<<1)
 	ADD   $2, R10, R0
 	MOVWU (R9)(R0), R1
-	EOR   R15, R15, R15
-	CRC32CW R1, R15, R15
+	{{HASH_R1}}
 	AND   R22, R15, R15
 	MOVH  R0, (R8)(R15<<1)
 	// getDistSymbol(dist) → R19 sym, R25 extra
