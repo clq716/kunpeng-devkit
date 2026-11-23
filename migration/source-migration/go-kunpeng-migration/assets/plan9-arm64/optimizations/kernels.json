@@ -1,2324 +1,2360 @@
 {
-  "schema_version": 1,
-  "templates": [
-    {
-      "id": "bytes-equal-scalar",
-      "semantic": "bytes-equal",
-      "variant": "scalar",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "bytes",
-        "equal",
-        "bytes-equal",
-        "scalar",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a, b []byte) (ret bool)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Returns true for equal contents including nil and empty slices."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4"
-      ],
-      "files": {
-        "asm": "kernels/bytes-equal-scalar/kernel.s.tmpl",
-        "go": "kernels/bytes-equal-scalar/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "04dc8bde1940b381fc9da1ef8f68a9bacb4323cc3e5dcc17741b58ec0837cb73",
-          "go": "1edb3703c4cbe4c51e57f0d108f912be393cbc65f319ff4df680212c87df1e65"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-equal-sve",
-      "semantic": "bytes-equal",
-      "variant": "sve",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "bytes",
-        "equal",
-        "bytes-equal",
-        "sve",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a, b []byte) (ret bool)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "sve"
-      ],
-      "vl": "agnostic",
-      "constraints": [
-        "Caller must gate entry on OS HWCAP_SVE.",
-        "Length-agnostic predication does not access masked-off bytes.",
-        "Not a constant-time equality function."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "Z0",
-        "Z1",
-        "P0",
-        "P1"
-      ],
-      "files": {
-        "asm": "kernels/bytes-equal-sve/kernel.s.tmpl",
-        "go": "kernels/bytes-equal-sve/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "7de05602f874152cb027a0d8c953e93bac28e853b00acc4075e0a577c5235141",
-          "go": "01e18971e1a641045b2ebb2b27a7c382632c0c06de76da85d13ac01e23317e3d"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
-        "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-compare-scalar",
-      "semantic": "bytes-compare",
-      "variant": "scalar",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "bytes",
-        "compare",
-        "bytes-compare",
-        "scalar",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a, b []byte) (ret int)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Unsigned lexicographic comparison; returns -1, 0, or 1.",
-        "Not constant time."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "R5",
-        "R6"
-      ],
-      "files": {
-        "asm": "kernels/bytes-compare-scalar/kernel.s.tmpl",
-        "go": "kernels/bytes-compare-scalar/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "d8ec14874d115d5f4c111c8ec0c1b58c133dc5b69d687ab82f69174a32fa06d5",
-          "go": "eff7fe18db3935dcd7723f13620a652fd02574296811180a2ba238f52050f0fb"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-index-byte-scalar",
-      "semantic": "bytes-index-byte",
-      "variant": "scalar",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "bytes",
-        "index",
-        "byte",
-        "bytes-index-byte",
-        "scalar",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a []byte, c byte) (ret int)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Returns the first matching byte index, or -1."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4"
-      ],
-      "files": {
-        "asm": "kernels/bytes-index-byte-scalar/kernel.s.tmpl",
-        "go": "kernels/bytes-index-byte-scalar/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "8df8fbfbf5b9f62f34ce341d9f2226a6ebb1ddd0c78937a3310051c33789f58a",
-          "go": "281dd20c65ca73d82fd6df034b4f4211831e39005580eaf7d4853fd29af33c52"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-count-byte-scalar",
-      "semantic": "bytes-count-byte",
-      "variant": "scalar",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "bytes",
-        "count",
-        "byte",
-        "bytes-count-byte",
-        "scalar",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a []byte, c byte) (ret int)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Counts matching bytes without reading beyond len(a)."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4"
-      ],
-      "files": {
-        "asm": "kernels/bytes-count-byte-scalar/kernel.s.tmpl",
-        "go": "kernels/bytes-count-byte-scalar/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "5d0e138b11aafc1645c9b01f4ab7bbb4eb7f2accf3d27182a4aa4f1cbbc95cbe",
-          "go": "cfd3b11f0b6bd3a3131a407c81a2e3ced190de96ee19fb6ff84ee85eb94c130b"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-count-byte-sve",
-      "semantic": "bytes-count-byte",
-      "variant": "sve",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "bytes",
-        "count",
-        "byte",
-        "bytes-count-byte",
-        "sve",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a []byte, c byte) (ret int)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "sve"
-      ],
-      "vl": "agnostic",
-      "constraints": [
-        "Caller must gate entry on OS HWCAP_SVE.",
-        "Length-agnostic byte-count loop."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "R5",
-        "Z0",
-        "Z1",
-        "P0",
-        "P1"
-      ],
-      "files": {
-        "asm": "kernels/bytes-count-byte-sve/kernel.s.tmpl",
-        "go": "kernels/bytes-count-byte-sve/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "4e526e82161bdca20038131ebd3d70cdaa364b61e90b3a3f8adda552388b9d09",
-          "go": "93d865e07f4a2f5bb871074b93f3309e4f95629e78884c1b463441287cc0077e"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
-        "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-and-neon",
-      "semantic": "bytes-and",
-      "variant": "neon",
-      "kind": "kernel",
-      "writable_slices": true,
-      "keywords": [
-        "bytes",
-        "and",
-        "bytes-and",
-        "neon",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(dst, a, b []byte)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "asimd"
-      ],
-      "vl": "none",
-      "constraints": [
-        "Requires len(a) >= len(dst) and len(b) >= len(dst); no bounds checks.",
-        "Exact dst==a or dst==b alias is supported; other overlapping regions are not."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "R5",
-        "R6",
-        "V0",
-        "V1",
-        "V2"
-      ],
-      "files": {
-        "asm": "kernels/bytes-and-neon/kernel.s.tmpl",
-        "go": "kernels/bytes-and-neon/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "3d283a10f59d56422eb2c9f86a79827afbcc944bd3b1f5d369288cf1579a77df",
-          "go": "61d522d4f12857d00e26dd5ee14f6ad452abd461bae765cacdccc16d621f3222"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-and-sve",
-      "semantic": "bytes-and",
-      "variant": "sve",
-      "kind": "kernel",
-      "writable_slices": true,
-      "keywords": [
-        "bytes",
-        "and",
-        "bytes-and",
-        "sve",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(dst, a, b []byte)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "sve"
-      ],
-      "vl": "agnostic",
-      "constraints": [
-        "Requires len(a) >= len(dst) and len(b) >= len(dst); no bounds checks.",
-        "Exact dst==a or dst==b alias is supported; other overlapping regions are not.",
-        "Caller must gate entry on OS HWCAP_SVE."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "Z0",
-        "Z1",
-        "Z2",
-        "P0"
-      ],
-      "files": {
-        "asm": "kernels/bytes-and-sve/kernel.s.tmpl",
-        "go": "kernels/bytes-and-sve/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "c5f33f7be8d545bf2a668d4cf0cc7b94d4b9b61ebbcc832a20c1a094dc92547a",
-          "go": "2bfad05de37fe2126b86b7d7425097aca278ba6ceb6cbee74ce5d142a8effe40"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
-        "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-or-neon",
-      "semantic": "bytes-or",
-      "variant": "neon",
-      "kind": "kernel",
-      "writable_slices": true,
-      "keywords": [
-        "bytes",
-        "or",
-        "bytes-or",
-        "neon",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(dst, a, b []byte)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "asimd"
-      ],
-      "vl": "none",
-      "constraints": [
-        "Requires len(a) >= len(dst) and len(b) >= len(dst); no bounds checks.",
-        "Exact dst==a or dst==b alias is supported; other overlapping regions are not."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "R5",
-        "R6",
-        "V0",
-        "V1",
-        "V2"
-      ],
-      "files": {
-        "asm": "kernels/bytes-or-neon/kernel.s.tmpl",
-        "go": "kernels/bytes-or-neon/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "ba6c2a1b655bebec229d059eeffbe891b382a9976fdf81d3d6aa4467d73a163a",
-          "go": "6574421702ee7f78a23f8d6dd4fca77c2e4d70acd55711aa08a2cfcb72cf6a46"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-or-sve",
-      "semantic": "bytes-or",
-      "variant": "sve",
-      "kind": "kernel",
-      "writable_slices": true,
-      "keywords": [
-        "bytes",
-        "or",
-        "bytes-or",
-        "sve",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(dst, a, b []byte)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "sve"
-      ],
-      "vl": "agnostic",
-      "constraints": [
-        "Requires len(a) >= len(dst) and len(b) >= len(dst); no bounds checks.",
-        "Exact dst==a or dst==b alias is supported; other overlapping regions are not.",
-        "Caller must gate entry on OS HWCAP_SVE."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "Z0",
-        "Z1",
-        "Z2",
-        "P0"
-      ],
-      "files": {
-        "asm": "kernels/bytes-or-sve/kernel.s.tmpl",
-        "go": "kernels/bytes-or-sve/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "06d876ef745d74e1adfc00754d67ca7fc1daceb72591722124d149bf37e0ff15",
-          "go": "4fc8594f0665fb008cd4a4ea4b16bc30372043d1f068b49146a1b0a3dc386c99"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
-        "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-xor-neon",
-      "semantic": "bytes-xor",
-      "variant": "neon",
-      "kind": "kernel",
-      "writable_slices": true,
-      "keywords": [
-        "bytes",
-        "xor",
-        "bytes-xor",
-        "neon",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(dst, a, b []byte)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "asimd"
-      ],
-      "vl": "none",
-      "constraints": [
-        "Requires len(a) >= len(dst) and len(b) >= len(dst); no bounds checks.",
-        "Exact dst==a or dst==b alias is supported; other overlapping regions are not."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "R5",
-        "R6",
-        "V0",
-        "V1",
-        "V2"
-      ],
-      "files": {
-        "asm": "kernels/bytes-xor-neon/kernel.s.tmpl",
-        "go": "kernels/bytes-xor-neon/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "afbd432562710999aa56db37d9f7e60c8d6aeed6e61a40a7f4680f0db580b269",
-          "go": "ce84672b7eb8d03ee5330ad0dd3417371d44609fd0d1ef963fca3365a9379b0a"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-xor-sve",
-      "semantic": "bytes-xor",
-      "variant": "sve",
-      "kind": "kernel",
-      "writable_slices": true,
-      "keywords": [
-        "bytes",
-        "xor",
-        "bytes-xor",
-        "sve",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(dst, a, b []byte)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "sve"
-      ],
-      "vl": "agnostic",
-      "constraints": [
-        "Requires len(a) >= len(dst) and len(b) >= len(dst); no bounds checks.",
-        "Exact dst==a or dst==b alias is supported; other overlapping regions are not.",
-        "Caller must gate entry on OS HWCAP_SVE."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "Z0",
-        "Z1",
-        "Z2",
-        "P0"
-      ],
-      "files": {
-        "asm": "kernels/bytes-xor-sve/kernel.s.tmpl",
-        "go": "kernels/bytes-xor-sve/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "a988733e3014a19d04117e0e9e50bc8005a1e21d12edcff921eea88d3346e3d9",
-          "go": "cdfe34893b4094c6dad3a997b64b6880dde7aa8f1181ba28ad0705c26878760c"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
-        "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-popcount-neon",
-      "semantic": "bytes-popcount",
-      "variant": "neon",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "bytes",
-        "popcount",
-        "bytes-popcount",
-        "neon",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a []byte) (ret uint64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "asimd"
-      ],
-      "vl": "none",
-      "constraints": [
-        "Counts set bits; returns the sum modulo 2^64."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "V0",
-        "V1",
-        "V2",
-        "V3"
-      ],
-      "files": {
-        "asm": "kernels/bytes-popcount-neon/kernel.s.tmpl",
-        "go": "kernels/bytes-popcount-neon/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "10659704508ba1e1d09e231578c6f4af240234357b3cdb7e9ee76be1ca9bd50f",
-          "go": "f7bb190f162dc61a4f533eced18fd5a0605f91276fed7d2624a99a155cbe5aab"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "validation_history": [
-        {
-          "source_sha256": {
-            "asm": "348e54f719c204b0e221858673335cff4fb9035bb9a0a961562801c6c2651c02",
-            "go": "f7bb190f162dc61a4f533eced18fd5a0605f91276fed7d2624a99a155cbe5aab"
-          },
-          "validation": {
-            "status": "functionally-validated",
-            "evidence": [
-              "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive."
-            ]
-          }
-        }
-      ],
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "words-reverse32-neon",
-      "semantic": "words-reverse32",
-      "variant": "neon",
-      "kind": "kernel",
-      "writable_slices": true,
-      "keywords": [
-        "words",
-        "reverse32",
-        "words-reverse32",
-        "neon",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a []uint32)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "asimd"
-      ],
-      "vl": "none",
-      "constraints": [
-        "Reverses byte order within each uint32 in place; preserves element order."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "V0",
-        "V1"
-      ],
-      "files": {
-        "asm": "kernels/words-reverse32-neon/kernel.s.tmpl",
-        "go": "kernels/words-reverse32-neon/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "187b40dec1c5fa5b904013c5172fdeae48978f7b5a80b0ca300536320f3bad72",
-          "go": "ac9593c0781143ad1fa5a1fa3558bdfeb9169ee557aae0e687df939af941aa5e"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "words-reverse64-neon",
-      "semantic": "words-reverse64",
-      "variant": "neon",
-      "kind": "kernel",
-      "writable_slices": true,
-      "keywords": [
-        "words",
-        "reverse64",
-        "words-reverse64",
-        "neon",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a []uint64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "asimd"
-      ],
-      "vl": "none",
-      "constraints": [
-        "Reverses byte order within each uint64 in place; preserves element order."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "V0",
-        "V1"
-      ],
-      "files": {
-        "asm": "kernels/words-reverse64-neon/kernel.s.tmpl",
-        "go": "kernels/words-reverse64-neon/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "206cbd0a2c6e5bf6cd6ac0f8cbb656f1af073edcfda8732e99e218d3d3fbb451",
-          "go": "183463a2015b010154e5e1d5c96f9dc044f75e6f4f179a0caeab1e93b7d43e96"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "words-sum-u64-scalar",
-      "semantic": "words-sum-u64",
-      "variant": "scalar",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "words",
-        "sum",
-        "u64",
-        "words-sum-u64",
-        "scalar",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a []uint64) (ret uint64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Unsigned sum modulo 2^64; empty slice returns zero."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3"
-      ],
-      "files": {
-        "asm": "kernels/words-sum-u64-scalar/kernel.s.tmpl",
-        "go": "kernels/words-sum-u64-scalar/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "109ae4969b9b4dfb84a74729383eb0c8355efe6bd8f45b100414a484ca066e8e",
-          "go": "e26f6ef4039cb90728c110dbc4e8808adc2e940cc04992f587a566f2d7d4f4ea"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "words-sum-u64-sve",
-      "semantic": "words-sum-u64",
-      "variant": "sve",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "words",
-        "sum",
-        "u64",
-        "words-sum-u64",
-        "sve",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a []uint64) (ret uint64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "sve"
-      ],
-      "vl": "agnostic",
-      "constraints": [
-        "Unsigned sum modulo 2^64; empty slice returns zero.",
-        "Caller must gate entry on OS HWCAP_SVE."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "Z0",
-        "V1",
-        "P0",
-        "Z2"
-      ],
-      "files": {
-        "asm": "kernels/words-sum-u64-sve/kernel.s.tmpl",
-        "go": "kernels/words-sum-u64-sve/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "9d389cc054bf939dedc4a578510612b8b4f890f0b372577c51885e0e36bca032",
-          "go": "6c58cc6e83839963dbf7b40b591ee416910986d3a08f1c71f055eae08de8ec61"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
-        "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "vector-dot-f32-scalar",
-      "semantic": "vector-dot-f32",
-      "variant": "scalar",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "vector",
-        "dot",
-        "f32",
-        "vector-dot-f32",
-        "scalar",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a, b []float32) (ret float32)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Requires len(b) >= len(a); no bounds checks.",
-        "Float32 multiply then add in increasing index order, starting at +0; no FMA or reassociation.",
-        "NaN classification is preserved; NaN payload/sign is not promised.",
-        "Assumes the normal Go floating-point environment; this template does not change FPCR."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "F0",
-        "F1",
-        "F2",
-        "F3"
-      ],
-      "files": {
-        "asm": "kernels/vector-dot-f32-scalar/kernel.s.tmpl",
-        "go": "kernels/vector-dot-f32-scalar/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "cb23058ffe0f7bdde2b6334b7668064d17ddff9d4528e2f674a2392e46e57c95",
-          "go": "0549bb89de4b467f67be4d1abef74a162672c4083409129a72c8162a8bee5fe7"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "structure-abi0",
-      "semantic": "abi0-parameters-results",
-      "variant": "structure",
-      "kind": "structure",
-      "keywords": [
-        "abi0",
-        "parameters",
-        "results",
-        "abi0-parameters-results",
-        "structure",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a, b uint64) (ret uint64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Demonstrates typed ABI0 parameter and result slots.",
-        "Addition is modulo 2^64."
-      ],
-      "registers": [
-        "R0",
-        "R1"
-      ],
-      "files": {
-        "asm": "kernels/structure-abi0/kernel.s.tmpl",
-        "go": "kernels/structure-abi0/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "b8d19f2dfbf19c74c3ba13fbd4a758587acc93b5aaa93ae5fe461c6899c21855",
-          "go": "503d29c7873c63cb691a8848f7655d74359641d36de8c1353fb91abee3b1999d"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "call-overhead"
-      }
-    },
-    {
-      "id": "structure-abi0-register-core",
-      "semantic": "abi0-wrapper-register-leaf",
-      "variant": "structure",
-      "kind": "structure",
-      "keywords": [
-        "abi0",
-        "wrapper",
-        "register",
-        "core",
-        "helper",
-        "nonleaf",
-        "stack",
-        "return",
-        "frame",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(left, right uint64) (delta uint64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Structure for an ABI0 wrapper and a private, pointer-free leaf with a fixed register contract.",
-        "Only the wrapper reads Go arguments and writes results at FP. Each TEXT returns through its own epilogue.",
-        "The leaf receives unsigned operands in R0 and R1 and returns their difference modulo 2^64 in R0."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R30"
-      ],
-      "files": {
-        "asm": "kernels/structure-abi0-register-core/kernel.s.tmpl",
-        "go": "kernels/structure-abi0-register-core/kernel.go.tmpl",
-        "test": "kernels/structure-abi0-register-core/kernel_test.go.tmpl"
-      },
-      "validation": {
-        "status": "candidate",
-        "evidence": [
-          "Go 1.16.15 and 1.26.10 linux/arm64: asmdecl, linked wrapper disassembly and the generated asymmetric-argument return test under QEMU 10.2.1. Native project validation remains per candidate."
-        ],
-        "source_sha256": {
-          "asm": "c49f63f5929fb48d3b685599f7ba0b31d2d25e317fd956032282db9fc4d47f54",
-          "go": "b6dd5c7b7ebce4c527605de65c14b0a20103d74fa3e466ec53ddaf39809c45ca",
-          "test": "ba558a1715f3c5659c4c8157b811dbf8298aa7c22eb17503e2fecd1a072fbde6"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/obj7.go"
-      ],
-      "authorship": "Original structure example.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only"
-    },
-    {
-      "id": "structure-nonleaf-go-call",
-      "semantic": "nonleaf-call-go",
-      "variant": "structure",
-      "kind": "structure",
-      "keywords": [
-        "nonleaf",
-        "call",
-        "go",
-        "nonleaf-call-go",
-        "structure",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(value uint64) (ret uint64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Demonstrates a real Go call through the compiler-generated ABI0 wrapper.",
-        "Pointer-free frame and signature; pointer-bearing nonleaf functions need separate GC metadata design.",
-        "Does not hold caller-clobbered registers or vector state live across CALL."
-      ],
-      "registers": [
-        "R0",
-        "RSP",
-        "R29",
-        "R30"
-      ],
-      "files": {
-        "asm": "kernels/structure-nonleaf-go-call/kernel.s.tmpl",
-        "go": "kernels/structure-nonleaf-go-call/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "325e1e647f64ba371482a9e9e7e3f9e61a5dba927460a04da945a83a90bb1359",
-          "go": "3b1516abddad80671e45ae9f933b567a2e9707ec4baa5135b6ebd78a02a5d117"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "call-overhead"
-      }
-    },
-    {
-      "id": "structure-symbol-relocation",
-      "semantic": "external-symbol-relocation",
-      "variant": "structure",
-      "kind": "structure",
-      "keywords": [
-        "external",
-        "symbol",
-        "relocation",
-        "external-symbol-relocation",
-        "structure",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}() (ret uint64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "External to the assembly file, the symbol is defined in the same Go package.",
-        "No concurrent writes to the mutable demonstration variable.",
-        "This is Go data relocation, not permission to call a C-ABI symbol directly."
-      ],
-      "registers": [
-        "R0",
-        "R1"
-      ],
-      "files": {
-        "asm": "kernels/structure-symbol-relocation/kernel.s.tmpl",
-        "go": "kernels/structure-symbol-relocation/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "5843783abbf7a60cdc2b5fee66f7c221009f7544fd59bf1dfb72e4778083d624",
-          "go": "4b4c286429a260b8878942f9fa7c03eceae393c86c0619bc918e015fee672a79"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "call-overhead"
-      }
-    },
-    {
-      "id": "structure-constant-table",
-      "semantic": "read-only-constant-table",
-      "variant": "structure",
-      "kind": "structure",
-      "keywords": [
-        "read",
-        "only",
-        "constant",
-        "table",
-        "read-only-constant-table",
-        "structure",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(index uint64) (ret uint64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Masks index to [0,3]; table is read-only and contains no Go pointers.",
-        "Symbol references remain visible to the Go linker."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2"
-      ],
-      "files": {
-        "asm": "kernels/structure-constant-table/kernel.s.tmpl",
-        "go": "kernels/structure-constant-table/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "65a92d9445f02952ec661bf54a6d241de5a78258564456513caca18385465eed",
-          "go": "34f564742f2677e8066efc5c07933e7ba5c161839050a0b7c90ecb71e37ad418"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "call-overhead"
-      }
-    },
-    {
-      "id": "structure-neon-tail",
-      "semantic": "full-vector-scalar-tail",
-      "variant": "structure",
-      "kind": "structure",
-      "keywords": [
-        "full",
-        "vector",
-        "scalar",
-        "tail",
-        "full-vector-scalar-tail",
-        "structure",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a []byte) (ret uint64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "asimd"
-      ],
-      "vl": "none",
-      "constraints": [
-        "Complete working byte-sum function illustrating a full-vector loop and scalar tail.",
-        "NEON/ASIMD is required; unsigned sum modulo 2^64."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "V0",
-        "V1"
-      ],
-      "files": {
-        "asm": "kernels/structure-neon-tail/kernel.s.tmpl",
-        "go": "kernels/structure-neon-tail/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "72e9554fe4cd6fb2256f3b51690c96bdce0f4f4560e20bec8f8649bec53c2dcd",
-          "go": "b49583b091be9940e36b7978a8f1a7fbef93ac793feafb4be04c8f8b6a477dfc"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "call-overhead"
-      }
-    },
-    {
-      "id": "vector-dot-f32-sve",
-      "semantic": "vector-dot-f32",
-      "variant": "sve",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "vector",
-        "dot",
-        "f32",
-        "vector-dot-f32",
-        "arm64",
-        "plan9",
-        "sve",
-        "ordered-reduction",
-        "fadda"
-      ],
-      "signature": "func {{FUNCTION}}(a, b []float32) (ret float32)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "sve"
-      ],
-      "vl": "agnostic",
-      "constraints": [
-        "Requires len(b) >= len(a); no bounds checks.",
-        "Float32 multiply then add in increasing index order, starting at +0; no FMA or reassociation.",
-        "NaN classification is preserved; NaN payload/sign is not promised.",
-        "Assumes the normal Go floating-point environment; this template does not change FPCR.",
-        "Caller must gate entry on OS HWCAP_SVE.",
-        "FADDA preserves increasing-index accumulation order; no FMA or FADDV tree reduction."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "Z0",
-        "Z1",
-        "F2",
-        "P0"
-      ],
-      "files": {
-        "asm": "kernels/vector-dot-f32-sve/kernel.s.tmpl",
-        "go": "kernels/vector-dot-f32-sve/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "68e72f0b29ecddb0541fe28f755470852f226943c1f534f3df9dacd7f3c0b406",
-          "go": "019e9d4ab88179e4c3d8889b1eecfeef94c7a5261048199f174a2941293a8a67"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
-        "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html",
-        "https://documentation-service.arm.com/static/67ab35a4091bfc3e0a9478b5"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bits-trailing-zero64-scalar",
-      "semantic": "bits-trailing-zero64",
-      "variant": "scalar",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "bsf",
-        "ctz",
-        "trailing",
-        "zero",
-        "bit-scan",
-        "uint64",
-        "width"
-      ],
-      "signature": "func {{FUNCTION}}(value uint64) (ret int)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Returns the count of low zero bits; returns 64 if the argument is zero."
-      ],
-      "registers": [
-        "R1",
-        "R2"
-      ],
-      "files": {
-        "asm": "kernels/bits-trailing-zero64-scalar/kernel.s.tmpl",
-        "go": "kernels/bits-trailing-zero64-scalar/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "85fd2db61057aa10f490700be0899c307448d6eda47f934cb334b014d36f88d5",
-          "go": "9eb7febeb52a7c4cae83a9543af99055f119643782f0f0631e0cb924908d0576"
-        }
-      },
-      "sources": [
-        "https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s",
-        "https://github.com/golang/go/blob/go1.16.15/src/math/bits/bits.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "corpus_ids": [
-        "S155"
-      ],
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bits-highest-set-index64-scalar",
-      "semantic": "bits-highest-set-index64",
-      "variant": "scalar",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "bsr",
-        "highest",
-        "set-bit",
-        "msb",
-        "bit-scan",
-        "uint64",
-        "index"
-      ],
-      "signature": "func {{FUNCTION}}(value uint64) (ret int)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Returns the highest set bit index in [0, 63]; returns 64 if the argument is zero."
-      ],
-      "registers": [
-        "R1",
-        "R2",
-        "R3"
-      ],
-      "files": {
-        "asm": "kernels/bits-highest-set-index64-scalar/kernel.s.tmpl",
-        "go": "kernels/bits-highest-set-index64-scalar/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "41ebe91160534ff43c2cde82d1a920abc379ba7ccb1805f9921e9d67bede7c0b",
-          "go": "31f0feaf2a2faf8faee24ef1d0632ccc16ec9b841b036f819fcf7e10a73d3cc6"
-        }
-      },
-      "sources": [
-        "https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s",
-        "https://github.com/golang/go/blob/go1.16.15/src/math/bits/bits.go"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "corpus_ids": [
-        "S156"
-      ],
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-ascii-lower-neon",
-      "semantic": "bytes-ascii-lower",
-      "variant": "neon",
-      "kind": "kernel",
-      "writable_slices": true,
-      "keywords": [
-        "ascii",
-        "lowercase",
-        "text",
-        "copy",
-        "case-fold",
-        "neon",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(dst, src []byte)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "asimd"
-      ],
-      "vl": "none",
-      "constraints": [
-        "Transforms ASCII A-Z to a-z and preserves every other byte.",
-        "Processes min(len(dst), len(src)); leaves the destination suffix untouched.",
-        "Source and destination must be disjoint or share their starting address."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "V0",
-        "V1",
-        "V2",
-        "V3",
-        "V4",
-        "V5"
-      ],
-      "files": {
-        "asm": "kernels/bytes-ascii-lower-neon/kernel.s.tmpl",
-        "go": "kernels/bytes-ascii-lower-neon/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "927014106abff3ca3bc21208bdca498f6233ce00d5b987728f42959b741f950a",
-          "go": "5ae1c7bd54ebc9c81dd1fd9f8b538b9a2b519d9186e0ab9ee46468525cf12468"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation with a project-independent contract.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "corpus_ids": [
-        "V146",
-        "V10",
-        "V13"
-      ],
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-index-any2-neon",
-      "semantic": "bytes-index-any2",
-      "variant": "neon",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "bytes",
-        "index",
-        "find",
-        "search",
-        "first",
-        "two-byte-set",
-        "neon",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a []byte, first, second byte) (ret int)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "asimd"
-      ],
-      "vl": "none",
-      "constraints": [
-        "Returns the first byte position matching either one of two bytes, or -1.",
-        "Needles may be equal. Loads stay within the slice length."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "R5",
-        "R6",
-        "R7",
-        "V0",
-        "V1",
-        "V2",
-        "V3"
-      ],
-      "files": {
-        "asm": "kernels/bytes-index-any2-neon/kernel.s.tmpl",
-        "go": "kernels/bytes-index-any2-neon/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "5b25e9611068f88063d1a96a75700972a28af697ce56898706fd8a38570e882b",
-          "go": "c5131fe461c853f20da6c48e0cd0199c744cc6e4dde29df28129823a81ae301d"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation with a project-independent contract.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "corpus_ids": [
-        "V145",
-        "V14",
-        "V26",
-        "S49"
-      ],
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-common-prefix-neon",
-      "semantic": "bytes-common-prefix",
-      "variant": "neon",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "bytes",
-        "common-prefix",
-        "prefix",
-        "match-length",
-        "first-mismatch",
-        "compare",
-        "neon",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a, b []byte) (ret int)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "asimd"
-      ],
-      "vl": "none",
-      "constraints": [
-        "Returns the length of the equal initial byte sequence, up to the shorter slice.",
-        "Read-only inputs may overlap. Loads stay within both slices."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "R5",
-        "R6",
-        "V0",
-        "V1"
-      ],
-      "files": {
-        "asm": "kernels/bytes-common-prefix-neon/kernel.s.tmpl",
-        "go": "kernels/bytes-common-prefix-neon/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "4d16adf64b26b3e45b02923cefaef726f90cd4a564126ee7a12e7c482907e57c",
-          "go": "f064d78663b51321c9b213463be36ce4c4c6df1d7458294b3f6ec6134cb1f834"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go"
-      ],
-      "authorship": "Original implementation with a project-independent contract.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "corpus_ids": [
-        "S160",
-        "V07",
-        "S49"
-      ],
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-internet-sum-scalar",
-      "semantic": "bytes-internet-sum",
-      "variant": "scalar",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "bytes",
-        "checksum",
-        "ones-complement",
-        "internet-sum",
-        "network-order",
-        "rfc1071",
-        "scalar",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a []byte, seed uint16) (ret uint16)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Returns the uncomplemented one's-complement sum of big-endian words plus seed.",
-        "An odd final byte occupies the high half of a word. Both zero representations are preserved.",
-        "Inputs split across calls can be combined at even-byte boundaries; odd splits need byte-parity state."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4"
-      ],
-      "files": {
-        "asm": "kernels/bytes-internet-sum-scalar/kernel.s.tmpl",
-        "go": "kernels/bytes-internet-sum-scalar/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "8947e220602fa163424823bfc04d5d38c044bad5443f3464183cde404c7c3237",
-          "go": "a704ea1c83708675a4b095fb78e05c08d158dab82cd09411023644016a0ccd1a"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go",
-        "https://www.rfc-editor.org/rfc/rfc1071.html"
-      ],
-      "authorship": "Original implementation with a project-independent contract.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "corpus_ids": [
-        "S161",
-        "S32",
-        "S23"
-      ],
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "vector-dot-f64-scalar",
-      "semantic": "vector-dot-f64",
-      "variant": "scalar",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "vector",
-        "dot",
-        "f64",
-        "float64",
-        "reduce",
-        "strict",
-        "vector-dot-f64-scalar",
-        "scalar",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a, b []float64) (ret float64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Requires len(b) >= len(a); input slices are read-only.",
-        "Multiply then accumulate separately rounded float64 values in index order starting at positive zero; no FMA or reassociation.",
-        "NaN classification is preserved; NaN sign or payload is implementation-dependent. Assumes the normal Go floating-point environment."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "F0",
-        "F1",
-        "F2"
-      ],
-      "files": {
-        "asm": "kernels/vector-dot-f64-scalar/kernel.s.tmpl",
-        "go": "kernels/vector-dot-f64-scalar/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "4e224eb80a0864d8034358d4b10eca58c0e31d017c7799cc268fccd5b9be1e43",
-          "go": "92c23a6318605b11251d388e6d16adb126c5eca4ea81adfc4bebc288380a2d85"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
-      ],
-      "authorship": "Original implementation; references describe ISA/ABI only.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "corpus_ids": [
-        "V38",
-        "V105"
-      ],
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "vector-distance-squared-f64-scalar",
-      "semantic": "vector-distance-squared-f64",
-      "variant": "scalar",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "vector",
-        "distance",
-        "l2",
-        "squared",
-        "f64",
-        "float64",
-        "strict",
-        "vector-distance-squared-f64-scalar",
-        "scalar",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a, b []float64) (ret float64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Requires len(b) >= len(a); input slices are read-only.",
-        "Returns the ordered sum of the separately rounded squared differences, starting at positive zero; no FMA, reassociation or sqrt.",
-        "NaN classification is preserved; NaN sign or payload is implementation-dependent. Assumes the normal Go floating-point environment."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "F0",
-        "F1",
-        "F2"
-      ],
-      "files": {
-        "asm": "kernels/vector-distance-squared-f64-scalar/kernel.s.tmpl",
-        "go": "kernels/vector-distance-squared-f64-scalar/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "d7555d4379d3252546125d91e0dc216aa9cfe9cc362d26225784fcd0fd031156",
-          "go": "bd3eb26e25d29caa9455058564d1874b97e7adac69f752469d61a804ee84191d"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
-      ],
-      "authorship": "Original implementation; references describe ISA/ABI only.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "corpus_ids": [
-        "V38",
-        "V105"
-      ],
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "vector-dot-u8-scalar",
-      "semantic": "vector-dot-u8",
-      "variant": "scalar",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "vector",
-        "dot",
-        "u8",
-        "uint8",
-        "byte",
-        "widening",
-        "vector-dot-u8-scalar",
-        "scalar",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a, b []uint8) (ret uint64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [],
-      "vl": "none",
-      "constraints": [
-        "Requires len(b) >= len(a); input slices are read-only.",
-        "Zero-extends both inputs, multiplies without saturation, and returns the sum modulo 2^64."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "R5"
-      ],
-      "files": {
-        "asm": "kernels/vector-dot-u8-scalar/kernel.s.tmpl",
-        "go": "kernels/vector-dot-u8-scalar/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "8d6fd5ac88d45a0407e65d802d6497cf6568e6ea343adb41fcf7b208c721bd39",
-          "go": "e216ce70a4ab8357a664ca3f75d3b3be5ff0cff0d93b890e8d7b35fe06f58d8d"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
-      ],
-      "authorship": "Original implementation; references describe ISA/ABI only.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "corpus_ids": [
-        "V17",
-        "V20"
-      ],
-      "validation_history": [
-        {
-          "source_sha256": {
-            "asm": "bbeca1ee25d1d21ea3590daff96b47fb112431350fa9fc56327b078758c013ec",
-            "go": "e216ce70a4ab8357a664ca3f75d3b3be5ff0cff0d93b890e8d7b35fe06f58d8d"
-          },
-          "validation": {
-            "status": "functionally-validated",
-            "evidence": [
-              "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive."
-            ]
-          }
-        }
-      ],
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "bytes-hamming-neon",
-      "semantic": "bytes-hamming",
-      "variant": "neon",
-      "kind": "kernel",
-      "writable_slices": false,
-      "keywords": [
-        "bytes",
-        "hamming",
-        "distance",
-        "popcount",
-        "xor",
-        "bits",
-        "bytes-hamming-neon",
-        "neon",
-        "arm64",
-        "plan9"
-      ],
-      "signature": "func {{FUNCTION}}(a, b []byte) (ret uint64)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "asimd"
-      ],
-      "vl": "none",
-      "constraints": [
-        "Counts differing individual bits, not differing byte positions.",
-        "Compares min(len(a), len(b)) byte pairs, returning a sum modulo 2^64. Read-only overlap is allowed.",
-        "Caller selects the ASIMD implementation only on a compatible target."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "R5",
-        "V0",
-        "V1"
-      ],
-      "files": {
-        "asm": "kernels/bytes-hamming-neon/kernel.s.tmpl",
-        "go": "kernels/bytes-hamming-neon/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-          "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently."
-        ],
-        "source_sha256": {
-          "asm": "3a43f2db26c84d635ac0199ffee7263d7572500ee44349394485f4fa611ed0e8",
-          "go": "5a6bc000d0a9a0aabe6677e1857a901e8279dc0663d5b796349b63b7e7b9b587"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
-      ],
-      "authorship": "Original implementation; references describe ISA/ABI only.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only",
-      "corpus_ids": [
-        "V07",
-        "S53",
-        "V84"
-      ],
-      "performance_review": {
-        "evidence_id": "full-review-20261116",
-        "kind": "microbenchmark"
-      }
-    },
-    {
-      "id": "vector-add-f32-sve",
-      "semantic": "vector-add-f32",
-      "variant": "sve",
-      "kind": "kernel",
-      "writable_slices": true,
-      "keywords": [
-        "float32",
-        "f32",
-        "contiguous",
-        "vector-add-f32",
-        "elementwise",
-        "in-place",
-        "predicated-tail",
-        "arm64",
-        "plan9",
-        "sve"
-      ],
-      "signature": "func {{FUNCTION}}(dst, src []float32)",
-      "min_go": "1.16",
-      "abi": "ABI0",
-      "features": [
-        "sve"
-      ],
-      "vl": "agnostic",
-      "constraints": [
-        "For n = min(len(dst), len(src)), set dst[i] = float32(dst[i] + src[i]) for i < n; leave the rest untouched.",
-        "The touched spans must be disjoint or exactly equal; partial overlap is outside the contract.",
-        "Elementwise binary32 addition using the Go floating-point environment; NaN classification, not payload or sign, is promised.",
-        "Caller must gate entry on OS HWCAP_SVE."
-      ],
-      "registers": [
-        "R0",
-        "R1",
-        "R2",
-        "R3",
-        "R4",
-        "R5",
-        "Z0",
-        "Z1",
-        "P0"
-      ],
-      "files": {
-        "asm": "kernels/vector-add-f32-sve/kernel.s.tmpl",
-        "go": "kernels/vector-add-f32-sve/kernel.go.tmpl"
-      },
-      "validation": {
-        "status": "functionally-validated",
-        "evidence": [
-          "sve-add-f32-20261119: bounded binary32 addition and a poisoned entry index passed guard-page differential checks on Kunpeng 920 7280Z (VL 256). Upstream Go 1.16.15 and 1.26.10 emitted WORD; Go 1.27.3 with GOEXPERIMENT=simd emitted verified native mnemonics. The Go 1.16.15 binary also passed QEMU at VL 128, 256, and 512."
-        ],
-        "source_sha256": {
-          "asm": "4dd3106f7deb70647d9ee871ecd12ea94afd450b2ff94267fca50fe989223dd1",
-          "go": "7f6c40cb005faf625de63540413a21dc733a207eaf2b5154f768013ac4606536"
-        }
-      },
-      "sources": [
-        "https://go.dev/doc/asm",
-        "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
-        "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html",
-        "https://documentation-service.arm.com/static/67ab35a4091bfc3e0a9478b5"
-      ],
-      "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
-      "license": "MulanPSL-2.0",
-      "toolchain_flavor": "upstream-go",
-      "scope": "ordinary-plan9-only"
+ "schema_version": 1,
+ "templates": [
+  {
+   "id": "bytes-equal-scalar",
+   "semantic": "bytes-equal",
+   "variant": "scalar",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "bytes",
+    "equal",
+    "bytes-equal",
+    "scalar",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a, b []byte) (ret bool)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Returns true for equal contents including nil and empty slices."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4"
+   ],
+   "files": {
+    "asm": "kernels/bytes-equal-scalar/kernel.s.tmpl",
+    "go": "kernels/bytes-equal-scalar/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "81861c0f7d0b86f780646ce4c4bddb5931e8b7d81a0a01fda0d43b75f1dea0b5",
+     "go": "fead6cd2fbbcec385255f801b325cc2e20bf78bfe5c02cf021b4afee328c6b5a"
     }
-  ]
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-equal-sve",
+   "semantic": "bytes-equal",
+   "variant": "sve",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "bytes",
+    "equal",
+    "bytes-equal",
+    "sve",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a, b []byte) (ret bool)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "sve"
+   ],
+   "vl": "agnostic",
+   "constraints": [
+    "Caller must gate entry on OS HWCAP_SVE.",
+    "Length-agnostic predication does not access masked-off bytes.",
+    "Not a constant-time equality function."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "Z0",
+    "Z1",
+    "P0",
+    "P1"
+   ],
+   "files": {
+    "asm": "kernels/bytes-equal-sve/kernel.s.tmpl",
+    "go": "kernels/bytes-equal-sve/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "5c8c3cf09c6a9cea22f433e87fc521a4b8692a8752d1d8b281567e993c4dd3c1",
+     "go": "d3f3e0bc4b0f524a90bed7afe33f68a13e6c2e25a6226a0459c9a0c8988ae51a"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
+    "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-compare-scalar",
+   "semantic": "bytes-compare",
+   "variant": "scalar",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "bytes",
+    "compare",
+    "bytes-compare",
+    "scalar",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a, b []byte) (ret int)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Unsigned lexicographic comparison; returns -1, 0, or 1.",
+    "Not constant time."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "R6"
+   ],
+   "files": {
+    "asm": "kernels/bytes-compare-scalar/kernel.s.tmpl",
+    "go": "kernels/bytes-compare-scalar/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "3eb271dd9d9ba4f32b5a5cf304a1c9c6ef971f4eb2f6428d114136c7b7e0bf33",
+     "go": "c0493a6bf7b7eb39e68b44470edb812f7867afb0c54f2e543e7c0334f99e9cd9"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-index-byte-scalar",
+   "semantic": "bytes-index-byte",
+   "variant": "scalar",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "bytes",
+    "index",
+    "byte",
+    "bytes-index-byte",
+    "scalar",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a []byte, c byte) (ret int)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Returns the first matching byte index, or -1."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4"
+   ],
+   "files": {
+    "asm": "kernels/bytes-index-byte-scalar/kernel.s.tmpl",
+    "go": "kernels/bytes-index-byte-scalar/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "c17bab5fb48462cf744ba3b1e8adefcd44a7e300a428395e85a1544b32c564ce",
+     "go": "a5d5b3a9344d7b85f324b1328b277b215ef4fc09d832b865bfb8df77432d6637"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-count-byte-scalar",
+   "semantic": "bytes-count-byte",
+   "variant": "scalar",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "bytes",
+    "count",
+    "byte",
+    "bytes-count-byte",
+    "scalar",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a []byte, c byte) (ret int)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Counts matching bytes without reading beyond len(a)."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4"
+   ],
+   "files": {
+    "asm": "kernels/bytes-count-byte-scalar/kernel.s.tmpl",
+    "go": "kernels/bytes-count-byte-scalar/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "bd0174edf9803b9725498c7aad3a5c6195ef96d4b401fd3e07dd18ed8d183c42",
+     "go": "7c472261de1920be37d4d5e50eb58c2f6bbb438a2f0e84625b663331ca4e51d4"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-count-byte-sve",
+   "semantic": "bytes-count-byte",
+   "variant": "sve",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "bytes",
+    "count",
+    "byte",
+    "bytes-count-byte",
+    "sve",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a []byte, c byte) (ret int)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "sve"
+   ],
+   "vl": "agnostic",
+   "constraints": [
+    "Caller must gate entry on OS HWCAP_SVE.",
+    "Length-agnostic byte-count loop."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "Z0",
+    "Z1",
+    "P0",
+    "P1"
+   ],
+   "files": {
+    "asm": "kernels/bytes-count-byte-sve/kernel.s.tmpl",
+    "go": "kernels/bytes-count-byte-sve/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "ceda16c070079536c1447c1c2f8822e47710eebfffa683bbe1cfde091e60a01f",
+     "go": "8dc3f02351c3e4569c44430c6771468da44f31b950b7459a615fb442838a403f"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
+    "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-and-neon",
+   "semantic": "bytes-and",
+   "variant": "neon",
+   "kind": "kernel",
+   "writable_slices": true,
+   "keywords": [
+    "bytes",
+    "and",
+    "bytes-and",
+    "neon",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(dst, a, b []byte)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "asimd"
+   ],
+   "vl": "none",
+   "constraints": [
+    "Requires len(a) >= len(dst) and len(b) >= len(dst); no bounds checks.",
+    "Exact dst==a or dst==b alias is supported; other overlapping regions are not."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "R6",
+    "V0",
+    "V1",
+    "V2"
+   ],
+   "files": {
+    "asm": "kernels/bytes-and-neon/kernel.s.tmpl",
+    "go": "kernels/bytes-and-neon/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "9b5cbc9745b35407bdfcba283090a71f70000d47ef57e6bf6081182584f879b9",
+     "go": "abec671e9aa98d28b1412d77f80126c5eb88190c90a179bcd4d44362a19627e0"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-and-sve",
+   "semantic": "bytes-and",
+   "variant": "sve",
+   "kind": "kernel",
+   "writable_slices": true,
+   "keywords": [
+    "bytes",
+    "and",
+    "bytes-and",
+    "sve",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(dst, a, b []byte)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "sve"
+   ],
+   "vl": "agnostic",
+   "constraints": [
+    "Requires len(a) >= len(dst) and len(b) >= len(dst); no bounds checks.",
+    "Exact dst==a or dst==b alias is supported; other overlapping regions are not.",
+    "Caller must gate entry on OS HWCAP_SVE."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "Z0",
+    "Z1",
+    "Z2",
+    "P0"
+   ],
+   "files": {
+    "asm": "kernels/bytes-and-sve/kernel.s.tmpl",
+    "go": "kernels/bytes-and-sve/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "939831bca88dd5931f6617a3720a249c1ae520a58da1026a6e28747b5e4a509e",
+     "go": "dd7bda65d94ae627c403717cfdab839b31ae28a9c7d264eb19992a4c5dd1fcf9"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
+    "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-or-neon",
+   "semantic": "bytes-or",
+   "variant": "neon",
+   "kind": "kernel",
+   "writable_slices": true,
+   "keywords": [
+    "bytes",
+    "or",
+    "bytes-or",
+    "neon",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(dst, a, b []byte)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "asimd"
+   ],
+   "vl": "none",
+   "constraints": [
+    "Requires len(a) >= len(dst) and len(b) >= len(dst); no bounds checks.",
+    "Exact dst==a or dst==b alias is supported; other overlapping regions are not."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "R6",
+    "V0",
+    "V1",
+    "V2"
+   ],
+   "files": {
+    "asm": "kernels/bytes-or-neon/kernel.s.tmpl",
+    "go": "kernels/bytes-or-neon/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "87bbbc35b104316c583b79024a5b238f4bcbf71eaf94939907ce120aa58724a1",
+     "go": "337d649d6058a9038aed1864d830045cc8cb91502700b97604dad624049344bf"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-or-sve",
+   "semantic": "bytes-or",
+   "variant": "sve",
+   "kind": "kernel",
+   "writable_slices": true,
+   "keywords": [
+    "bytes",
+    "or",
+    "bytes-or",
+    "sve",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(dst, a, b []byte)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "sve"
+   ],
+   "vl": "agnostic",
+   "constraints": [
+    "Requires len(a) >= len(dst) and len(b) >= len(dst); no bounds checks.",
+    "Exact dst==a or dst==b alias is supported; other overlapping regions are not.",
+    "Caller must gate entry on OS HWCAP_SVE."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "Z0",
+    "Z1",
+    "Z2",
+    "P0"
+   ],
+   "files": {
+    "asm": "kernels/bytes-or-sve/kernel.s.tmpl",
+    "go": "kernels/bytes-or-sve/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "38086009a70a1f76000e273d2464d67ac5991ae237f5c5f2b6c42305aabd1364",
+     "go": "4a2dd03db2f0a61c1db8c6485ec73ee8ab70ea16ef8f1535b4dfe6d51c943fd2"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
+    "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-xor-neon",
+   "semantic": "bytes-xor",
+   "variant": "neon",
+   "kind": "kernel",
+   "writable_slices": true,
+   "keywords": [
+    "bytes",
+    "xor",
+    "bytes-xor",
+    "neon",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(dst, a, b []byte)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "asimd"
+   ],
+   "vl": "none",
+   "constraints": [
+    "Requires len(a) >= len(dst) and len(b) >= len(dst); no bounds checks.",
+    "Exact dst==a or dst==b alias is supported; other overlapping regions are not."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "R6",
+    "V0",
+    "V1",
+    "V2"
+   ],
+   "files": {
+    "asm": "kernels/bytes-xor-neon/kernel.s.tmpl",
+    "go": "kernels/bytes-xor-neon/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "d21f9c9fe4c717247c00816c3ebec59b66792c95c5ba67011928e98c41c31591",
+     "go": "94700959c641fa932c43d537524f5ff3f7f92f81bdfedfd070be2b2334006cdf"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-xor-sve",
+   "semantic": "bytes-xor",
+   "variant": "sve",
+   "kind": "kernel",
+   "writable_slices": true,
+   "keywords": [
+    "bytes",
+    "xor",
+    "bytes-xor",
+    "sve",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(dst, a, b []byte)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "sve"
+   ],
+   "vl": "agnostic",
+   "constraints": [
+    "Requires len(a) >= len(dst) and len(b) >= len(dst); no bounds checks.",
+    "Exact dst==a or dst==b alias is supported; other overlapping regions are not.",
+    "Caller must gate entry on OS HWCAP_SVE."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "Z0",
+    "Z1",
+    "Z2",
+    "P0"
+   ],
+   "files": {
+    "asm": "kernels/bytes-xor-sve/kernel.s.tmpl",
+    "go": "kernels/bytes-xor-sve/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "de1ca814c5ad2d711928656c5f28788ce08100d0d121d79e16bb3ee98048430e",
+     "go": "b60ef77b6d0d9c6a5f2bb9b1467c9245118e2fc95eadf303c11a3e53f1d49999"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
+    "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-popcount-neon",
+   "semantic": "bytes-popcount",
+   "variant": "neon",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "bytes",
+    "popcount",
+    "bytes-popcount",
+    "neon",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a []byte) (ret uint64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "asimd"
+   ],
+   "vl": "none",
+   "constraints": [
+    "Counts set bits; returns the sum modulo 2^64."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "V0",
+    "V1",
+    "V2",
+    "V3"
+   ],
+   "files": {
+    "asm": "kernels/bytes-popcount-neon/kernel.s.tmpl",
+    "go": "kernels/bytes-popcount-neon/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "c47a451354e7ec5db2750360e8b4a0e1789ac80d079714e935dbcdda265825d7",
+     "go": "bd31bef2f23c4ccedea230259e01504c81486f6b6f9c4890c2d567eba20970a8"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "validation_history": [
+    {
+     "source_sha256": {
+      "asm": "348e54f719c204b0e221858673335cff4fb9035bb9a0a961562801c6c2651c02",
+      "go": "f7bb190f162dc61a4f533eced18fd5a0605f91276fed7d2624a99a155cbe5aab"
+     },
+     "validation": {
+      "status": "functionally-validated",
+      "evidence": [
+       "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive."
+      ]
+     }
+    }
+   ],
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "words-reverse32-neon",
+   "semantic": "words-reverse32",
+   "variant": "neon",
+   "kind": "kernel",
+   "writable_slices": true,
+   "keywords": [
+    "words",
+    "reverse32",
+    "words-reverse32",
+    "neon",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a []uint32)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "asimd"
+   ],
+   "vl": "none",
+   "constraints": [
+    "Reverses byte order within each uint32 in place; preserves element order."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "V0",
+    "V1"
+   ],
+   "files": {
+    "asm": "kernels/words-reverse32-neon/kernel.s.tmpl",
+    "go": "kernels/words-reverse32-neon/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "8a22596c26950981adde15478e0353546eec1ee12b0457e10f95c4078c058ab0",
+     "go": "036964371dac5b283ed2b66381599ef9f1c4ca43fbc1f50a2c1687d67c5612ef"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "words-reverse64-neon",
+   "semantic": "words-reverse64",
+   "variant": "neon",
+   "kind": "kernel",
+   "writable_slices": true,
+   "keywords": [
+    "words",
+    "reverse64",
+    "words-reverse64",
+    "neon",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a []uint64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "asimd"
+   ],
+   "vl": "none",
+   "constraints": [
+    "Reverses byte order within each uint64 in place; preserves element order."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "V0",
+    "V1"
+   ],
+   "files": {
+    "asm": "kernels/words-reverse64-neon/kernel.s.tmpl",
+    "go": "kernels/words-reverse64-neon/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "7ebcdad0d49276d3e60a7523b2c7e577e0a9b8934878125f515533b978f98b1b",
+     "go": "64b4c635326f3d394aff843e7796b763aa1f48931007ef61215e42b6830c6dd3"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "words-sum-u64-scalar",
+   "semantic": "words-sum-u64",
+   "variant": "scalar",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "words",
+    "sum",
+    "u64",
+    "words-sum-u64",
+    "scalar",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a []uint64) (ret uint64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Unsigned sum modulo 2^64; empty slice returns zero."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3"
+   ],
+   "files": {
+    "asm": "kernels/words-sum-u64-scalar/kernel.s.tmpl",
+    "go": "kernels/words-sum-u64-scalar/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "4dfd99878fc039895c6c96ca53139926de8e38fdfb8cfb4dab96cda739f7ac82",
+     "go": "d46b3f5655e1dcecdc65b6ba72c6f7400ca27a0edd7e8c2e97f02630419bb097"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "words-sum-u64-sve",
+   "semantic": "words-sum-u64",
+   "variant": "sve",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "words",
+    "sum",
+    "u64",
+    "words-sum-u64",
+    "sve",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a []uint64) (ret uint64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "sve"
+   ],
+   "vl": "agnostic",
+   "constraints": [
+    "Unsigned sum modulo 2^64; empty slice returns zero.",
+    "Caller must gate entry on OS HWCAP_SVE."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "Z0",
+    "V1",
+    "P0",
+    "Z2"
+   ],
+   "files": {
+    "asm": "kernels/words-sum-u64-sve/kernel.s.tmpl",
+    "go": "kernels/words-sum-u64-sve/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "f7c112409e386c08b0095a46d06d116b936d200f33285720c2d2011864115a60",
+     "go": "fbc2b4d5093e31fe3cb7f6733bc8a0bb6058d678798d4dabedde974dbd011454"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
+    "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "vector-dot-f32-scalar",
+   "semantic": "vector-dot-f32",
+   "variant": "scalar",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "vector",
+    "dot",
+    "f32",
+    "vector-dot-f32",
+    "scalar",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a, b []float32) (ret float32)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Requires len(b) >= len(a); no bounds checks.",
+    "Float32 multiply then add in increasing index order, starting at +0; no FMA or reassociation.",
+    "NaN classification is preserved; NaN payload/sign is not promised.",
+    "Assumes the normal Go floating-point environment; this template does not change FPCR."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "F0",
+    "F1",
+    "F2",
+    "F3"
+   ],
+   "files": {
+    "asm": "kernels/vector-dot-f32-scalar/kernel.s.tmpl",
+    "go": "kernels/vector-dot-f32-scalar/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "951cf2647377ed4156fb0c4ed41ed4d8de90adfe35f04ef6e1fbf401334d504b",
+     "go": "134cc8b0d6d84f0ea44b899be5a72a76648c29ce1db67f8177138e7312d9b868"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "structure-abi0",
+   "semantic": "abi0-parameters-results",
+   "variant": "structure",
+   "kind": "structure",
+   "keywords": [
+    "abi0",
+    "parameters",
+    "results",
+    "abi0-parameters-results",
+    "structure",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a, b uint64) (ret uint64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Demonstrates typed ABI0 parameter and result slots.",
+    "Addition is modulo 2^64."
+   ],
+   "registers": [
+    "R0",
+    "R1"
+   ],
+   "files": {
+    "asm": "kernels/structure-abi0/kernel.s.tmpl",
+    "go": "kernels/structure-abi0/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "build-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "809828ad1409c93c3d1124462c9e76a331b4ac9c734fdec40bdf28cfe1cc0783",
+     "go": "361942bde2228a3ce5178ee33bb58a374fc4b567bd95288e9411876233934ae8"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "call-overhead"
+   }
+  },
+  {
+   "id": "structure-abi0-register-core",
+   "semantic": "abi0-wrapper-register-leaf",
+   "variant": "structure",
+   "kind": "structure",
+   "keywords": [
+    "abi0",
+    "wrapper",
+    "register",
+    "core",
+    "helper",
+    "nonleaf",
+    "stack",
+    "return",
+    "frame",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(left, right uint64) (delta uint64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Structure for an ABI0 wrapper and a private, pointer-free leaf with a fixed register contract.",
+    "Only the wrapper reads Go arguments and writes results at FP. Each TEXT returns through its own epilogue.",
+    "The leaf receives unsigned operands in R0 and R1 and returns their difference modulo 2^64 in R0."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R30"
+   ],
+   "files": {
+    "asm": "kernels/structure-abi0-register-core/kernel.s.tmpl",
+    "go": "kernels/structure-abi0-register-core/kernel.go.tmpl",
+    "test": "kernels/structure-abi0-register-core/kernel_test.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "Go 1.16.15 and 1.26.10 linux/arm64: asmdecl, linked wrapper disassembly and the generated asymmetric-argument return test under QEMU 10.2.1. Native project validation remains per candidate.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "73d1971fbceab0e6f9b2c370d1d045b5b0b3c149ddfdf2b0fbb99304d5080d0f",
+     "go": "637542f9e613f6f5c5419769c9ad622e51111f44499444e46931659d2af8cbfb",
+     "test": "b5eee72ea0ab40eebc5eb388b8042fd021fdd5d09b80e164c12ef9704a5e2875"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/obj7.go"
+   ],
+   "authorship": "Original structure example.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only"
+  },
+  {
+   "id": "structure-nonleaf-go-call",
+   "semantic": "nonleaf-call-go",
+   "variant": "structure",
+   "kind": "structure",
+   "keywords": [
+    "nonleaf",
+    "call",
+    "go",
+    "nonleaf-call-go",
+    "structure",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(value uint64) (ret uint64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Demonstrates a real Go call through the compiler-generated ABI0 wrapper.",
+    "Pointer-free frame and signature; pointer-bearing nonleaf functions need separate GC metadata design.",
+    "Does not hold caller-clobbered registers or vector state live across CALL."
+   ],
+   "registers": [
+    "R0",
+    "RSP",
+    "R29",
+    "R30"
+   ],
+   "files": {
+    "asm": "kernels/structure-nonleaf-go-call/kernel.s.tmpl",
+    "go": "kernels/structure-nonleaf-go-call/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "build-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "38b7783fb93306d1c551e39624fd44018732ed40339eececd810703f0e62454f",
+     "go": "37d05594960309aa4db18e1a35435c82a881368b6b322660b8a8ed3313c1cc4a"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "call-overhead"
+   }
+  },
+  {
+   "id": "structure-symbol-relocation",
+   "semantic": "external-symbol-relocation",
+   "variant": "structure",
+   "kind": "structure",
+   "keywords": [
+    "external",
+    "symbol",
+    "relocation",
+    "external-symbol-relocation",
+    "structure",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}() (ret uint64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "External to the assembly file, the symbol is defined in the same Go package.",
+    "No concurrent writes to the mutable demonstration variable.",
+    "This is Go data relocation, not permission to call a C-ABI symbol directly."
+   ],
+   "registers": [
+    "R0",
+    "R1"
+   ],
+   "files": {
+    "asm": "kernels/structure-symbol-relocation/kernel.s.tmpl",
+    "go": "kernels/structure-symbol-relocation/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "build-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "54be852d0fbd2a00ef8bd59b62fc508c9a2d5e19ebf76fc2573d9c9071e35407",
+     "go": "0519685c07bfca671e42e4033e8a2b3cbe0c1a1f8ac386dfc493713efaafc266"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "call-overhead"
+   }
+  },
+  {
+   "id": "structure-constant-table",
+   "semantic": "read-only-constant-table",
+   "variant": "structure",
+   "kind": "structure",
+   "keywords": [
+    "read",
+    "only",
+    "constant",
+    "table",
+    "read-only-constant-table",
+    "structure",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(index uint64) (ret uint64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Masks index to [0,3]; table is read-only and contains no Go pointers.",
+    "Symbol references remain visible to the Go linker."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2"
+   ],
+   "files": {
+    "asm": "kernels/structure-constant-table/kernel.s.tmpl",
+    "go": "kernels/structure-constant-table/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "build-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "0cc1cfdc715fcb0234ee97289084b53e540cde320ef4c69d6bb7fbbe629d4ec3",
+     "go": "c8835128aec9424e16d202d21f07ec5d91d6efd4e9f9426c56772dbc228557ce"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "call-overhead"
+   }
+  },
+  {
+   "id": "structure-neon-tail",
+   "semantic": "full-vector-scalar-tail",
+   "variant": "structure",
+   "kind": "structure",
+   "keywords": [
+    "full",
+    "vector",
+    "scalar",
+    "tail",
+    "full-vector-scalar-tail",
+    "structure",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a []byte) (ret uint64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "asimd"
+   ],
+   "vl": "none",
+   "constraints": [
+    "Complete working byte-sum function illustrating a full-vector loop and scalar tail.",
+    "NEON/ASIMD is required; unsigned sum modulo 2^64."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "V0",
+    "V1"
+   ],
+   "files": {
+    "asm": "kernels/structure-neon-tail/kernel.s.tmpl",
+    "go": "kernels/structure-neon-tail/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "build-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "5284c3d07ead27126c4197f1e2b7c6e7e6e617a9a0cd8ad9a6a17f073b677520",
+     "go": "235b2a8f5d5a1276aa378e0981698d9fbac218a3675773f8e7925e5378929a90"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "call-overhead"
+   }
+  },
+  {
+   "id": "vector-dot-f32-sve",
+   "semantic": "vector-dot-f32",
+   "variant": "sve",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "vector",
+    "dot",
+    "f32",
+    "vector-dot-f32",
+    "arm64",
+    "plan9",
+    "sve",
+    "ordered-reduction",
+    "fadda"
+   ],
+   "signature": "func {{FUNCTION}}(a, b []float32) (ret float32)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "sve"
+   ],
+   "vl": "agnostic",
+   "constraints": [
+    "Requires len(b) >= len(a); no bounds checks.",
+    "Float32 multiply then add in increasing index order, starting at +0; no FMA or reassociation.",
+    "NaN classification is preserved; NaN payload/sign is not promised.",
+    "Assumes the normal Go floating-point environment; this template does not change FPCR.",
+    "Caller must gate entry on OS HWCAP_SVE.",
+    "FADDA preserves increasing-index accumulation order; no FMA or FADDV tree reduction."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "Z0",
+    "Z1",
+    "F2",
+    "P0"
+   ],
+   "files": {
+    "asm": "kernels/vector-dot-f32-sve/kernel.s.tmpl",
+    "go": "kernels/vector-dot-f32-sve/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "da39d6175dd2d2bc15b9eaedaedd908a92f545c83b5b63e3515b65880130e1d0",
+     "go": "25b63c41ce9551feb9e59cb48553fcead6b115533e2381bac17915b01d946dc1"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
+    "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html",
+    "https://documentation-service.arm.com/static/67ab35a4091bfc3e0a9478b5"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bits-trailing-zero64-scalar",
+   "semantic": "bits-trailing-zero64",
+   "variant": "scalar",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "bsf",
+    "ctz",
+    "trailing",
+    "zero",
+    "bit-scan",
+    "uint64",
+    "width"
+   ],
+   "signature": "func {{FUNCTION}}(value uint64) (ret int)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Returns the count of low zero bits; returns 64 if the argument is zero."
+   ],
+   "registers": [
+    "R1",
+    "R2"
+   ],
+   "files": {
+    "asm": "kernels/bits-trailing-zero64-scalar/kernel.s.tmpl",
+    "go": "kernels/bits-trailing-zero64-scalar/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "508586beb3d77fc8cfc6fa4a4d5490198bcf456e8921fd3da250055873aad837",
+     "go": "57ec8c61e151a62b8eab669b75b8a87c718c59d2fa2227bdf708acc22091accf"
+    }
+   },
+   "sources": [
+    "https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s",
+    "https://github.com/golang/go/blob/go1.16.15/src/math/bits/bits.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "corpus_ids": [
+    "S155"
+   ],
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bits-highest-set-index64-scalar",
+   "semantic": "bits-highest-set-index64",
+   "variant": "scalar",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "bsr",
+    "highest",
+    "set-bit",
+    "msb",
+    "bit-scan",
+    "uint64",
+    "index"
+   ],
+   "signature": "func {{FUNCTION}}(value uint64) (ret int)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Returns the highest set bit index in [0, 63]; returns 64 if the argument is zero."
+   ],
+   "registers": [
+    "R1",
+    "R2",
+    "R3"
+   ],
+   "files": {
+    "asm": "kernels/bits-highest-set-index64-scalar/kernel.s.tmpl",
+    "go": "kernels/bits-highest-set-index64-scalar/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "5f2a721a10ebac9df30312cacd2def07d1e9d42ccba1bddf0bd6ebe31df799a9",
+     "go": "31058259ce430adc429087f2a9383e355667288d5a19e36a1b8ff50c5e88b3c8"
+    }
+   },
+   "sources": [
+    "https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s",
+    "https://github.com/golang/go/blob/go1.16.15/src/math/bits/bits.go"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "corpus_ids": [
+    "S156"
+   ],
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-ascii-lower-neon",
+   "semantic": "bytes-ascii-lower",
+   "variant": "neon",
+   "kind": "kernel",
+   "writable_slices": true,
+   "keywords": [
+    "ascii",
+    "lowercase",
+    "text",
+    "copy",
+    "case-fold",
+    "neon",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(dst, src []byte)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "asimd"
+   ],
+   "vl": "none",
+   "constraints": [
+    "Transforms ASCII A-Z to a-z and preserves every other byte.",
+    "Processes min(len(dst), len(src)); leaves the destination suffix untouched.",
+    "Source and destination must be disjoint or share their starting address."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "V0",
+    "V1",
+    "V2",
+    "V3",
+    "V4",
+    "V5"
+   ],
+   "files": {
+    "asm": "kernels/bytes-ascii-lower-neon/kernel.s.tmpl",
+    "go": "kernels/bytes-ascii-lower-neon/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "9fc4ca2130eb4c483ee5b9c31993acbaf3afa36392ecd5152cd356935d745f3e",
+     "go": "7930b17a274d872732ce7bf3dd35616dde9173fac21c9d7882388ef007e18c6f"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation with a project-independent contract.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "corpus_ids": [
+    "V146",
+    "V10",
+    "V13"
+   ],
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-index-any2-neon",
+   "semantic": "bytes-index-any2",
+   "variant": "neon",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "bytes",
+    "index",
+    "find",
+    "search",
+    "first",
+    "two-byte-set",
+    "neon",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a []byte, first, second byte) (ret int)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "asimd"
+   ],
+   "vl": "none",
+   "constraints": [
+    "Returns the first byte position matching either one of two bytes, or -1.",
+    "Needles may be equal. Loads stay within the slice length."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "R6",
+    "R7",
+    "V0",
+    "V1",
+    "V2",
+    "V3"
+   ],
+   "files": {
+    "asm": "kernels/bytes-index-any2-neon/kernel.s.tmpl",
+    "go": "kernels/bytes-index-any2-neon/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "d0d03eb87426ba9a0b32f6a77586ee0754e6aca5b900562e5ceb7e6853ab1a55",
+     "go": "1bba6049a376ba109f6e7b341ddbc28569c58342006e1ff96196443fd9999e00"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation with a project-independent contract.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "corpus_ids": [
+    "V145",
+    "V14",
+    "V26",
+    "S49"
+   ],
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-common-prefix-neon",
+   "semantic": "bytes-common-prefix",
+   "variant": "neon",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "bytes",
+    "common-prefix",
+    "prefix",
+    "match-length",
+    "first-mismatch",
+    "compare",
+    "neon",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a, b []byte) (ret int)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "asimd"
+   ],
+   "vl": "none",
+   "constraints": [
+    "Returns the length of the equal initial byte sequence, up to the shorter slice.",
+    "Read-only inputs may overlap. Loads stay within both slices."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "R6",
+    "V0",
+    "V1"
+   ],
+   "files": {
+    "asm": "kernels/bytes-common-prefix-neon/kernel.s.tmpl",
+    "go": "kernels/bytes-common-prefix-neon/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "355fff27e0f42c3dbe4908e04c1762bda9cd2852af637ad8eae47959c850a05d",
+     "go": "b11b2887795b8cda0dc951ef42c18a538f9228f63ec4e3703f9f8cc11044e6b5"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go"
+   ],
+   "authorship": "Original implementation with a project-independent contract.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "corpus_ids": [
+    "S160",
+    "V07",
+    "S49"
+   ],
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-internet-sum-scalar",
+   "semantic": "bytes-internet-sum",
+   "variant": "scalar",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "bytes",
+    "checksum",
+    "ones-complement",
+    "internet-sum",
+    "network-order",
+    "rfc1071",
+    "scalar",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a []byte, seed uint16) (ret uint16)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Returns the uncomplemented one's-complement sum of big-endian words plus seed.",
+    "An odd final byte occupies the high half of a word. Both zero representations are preserved.",
+    "Inputs split across calls can be combined at even-byte boundaries; odd splits need byte-parity state."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4"
+   ],
+   "files": {
+    "asm": "kernels/bytes-internet-sum-scalar/kernel.s.tmpl",
+    "go": "kernels/bytes-internet-sum-scalar/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "6e9e0b943daf26fbaa59df2d8603f523cf22d9242cb085e243a7b83a0cc2366f",
+     "go": "5e0d78f27ed8fa14e16e4c1303a10f12b5f5baf49cc06ccd0d5cd3255f1d117c"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go",
+    "https://www.rfc-editor.org/rfc/rfc1071.html"
+   ],
+   "authorship": "Original implementation with a project-independent contract.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "corpus_ids": [
+    "S161",
+    "S32",
+    "S23"
+   ],
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "vector-dot-f64-scalar",
+   "semantic": "vector-dot-f64",
+   "variant": "scalar",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "vector",
+    "dot",
+    "f64",
+    "float64",
+    "reduce",
+    "strict",
+    "vector-dot-f64-scalar",
+    "scalar",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a, b []float64) (ret float64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Requires len(b) >= len(a); input slices are read-only.",
+    "Multiply then accumulate separately rounded float64 values in index order starting at positive zero; no FMA or reassociation.",
+    "NaN classification is preserved; NaN sign or payload is implementation-dependent. Assumes the normal Go floating-point environment."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "F0",
+    "F1",
+    "F2"
+   ],
+   "files": {
+    "asm": "kernels/vector-dot-f64-scalar/kernel.s.tmpl",
+    "go": "kernels/vector-dot-f64-scalar/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "a2a5fc4634cef12c02b4db5bf9f5d7632a7c9e435a85cacdc4179d0d18ff8a27",
+     "go": "87a79364d36e6f44ad089918ea30d9a456d2d85fe671f35fa690f1716ae736af"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
+   ],
+   "authorship": "Original implementation; references describe ISA/ABI only.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "corpus_ids": [
+    "V38",
+    "V105"
+   ],
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "vector-distance-squared-f64-scalar",
+   "semantic": "vector-distance-squared-f64",
+   "variant": "scalar",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "vector",
+    "distance",
+    "l2",
+    "squared",
+    "f64",
+    "float64",
+    "strict",
+    "vector-distance-squared-f64-scalar",
+    "scalar",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a, b []float64) (ret float64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Requires len(b) >= len(a); input slices are read-only.",
+    "Returns the ordered sum of the separately rounded squared differences, starting at positive zero; no FMA, reassociation or sqrt.",
+    "NaN classification is preserved; NaN sign or payload is implementation-dependent. Assumes the normal Go floating-point environment."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "F0",
+    "F1",
+    "F2"
+   ],
+   "files": {
+    "asm": "kernels/vector-distance-squared-f64-scalar/kernel.s.tmpl",
+    "go": "kernels/vector-distance-squared-f64-scalar/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "356d55650f9a248afc6f923e96e7f110551cd2dd932f71e1b07de298c2c0a475",
+     "go": "f02f395ed59ebf11e760fca17ce208bda759602baef98d395d6e9719436a3ceb"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
+   ],
+   "authorship": "Original implementation; references describe ISA/ABI only.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "corpus_ids": [
+    "V38",
+    "V105"
+   ],
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "vector-dot-u8-scalar",
+   "semantic": "vector-dot-u8",
+   "variant": "scalar",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "vector",
+    "dot",
+    "u8",
+    "uint8",
+    "byte",
+    "widening",
+    "vector-dot-u8-scalar",
+    "scalar",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a, b []uint8) (ret uint64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [],
+   "vl": "none",
+   "constraints": [
+    "Requires len(b) >= len(a); input slices are read-only.",
+    "Zero-extends both inputs, multiplies without saturation, and returns the sum modulo 2^64."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5"
+   ],
+   "files": {
+    "asm": "kernels/vector-dot-u8-scalar/kernel.s.tmpl",
+    "go": "kernels/vector-dot-u8-scalar/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "1d04f09bbc655adcb0bb975da183b01a5a862a234b6c226c57e9e9186029923f",
+     "go": "755afb1ecfd2b539ae0fc825f1b36a4635ba5072c0c55bc107972c7fd0bcd000"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
+   ],
+   "authorship": "Original implementation; references describe ISA/ABI only.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "corpus_ids": [
+    "V17",
+    "V20"
+   ],
+   "validation_history": [
+    {
+     "source_sha256": {
+      "asm": "bbeca1ee25d1d21ea3590daff96b47fb112431350fa9fc56327b078758c013ec",
+      "go": "e216ce70a4ab8357a664ca3f75d3b3be5ff0cff0d93b890e8d7b35fe06f58d8d"
+     },
+     "validation": {
+      "status": "functionally-validated",
+      "evidence": [
+       "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive."
+      ]
+     }
+    }
+   ],
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "bytes-hamming-neon",
+   "semantic": "bytes-hamming",
+   "variant": "neon",
+   "kind": "kernel",
+   "writable_slices": false,
+   "keywords": [
+    "bytes",
+    "hamming",
+    "distance",
+    "popcount",
+    "xor",
+    "bits",
+    "bytes-hamming-neon",
+    "neon",
+    "arm64",
+    "plan9"
+   ],
+   "signature": "func {{FUNCTION}}(a, b []byte) (ret uint64)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "asimd"
+   ],
+   "vl": "none",
+   "constraints": [
+    "Counts differing individual bits, not differing byte positions.",
+    "Compares min(len(a), len(b)) byte pairs, returning a sum modulo 2^64. Read-only overlap is allowed.",
+    "Caller selects the ASIMD implementation only on a compatible target."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "V0",
+    "V1"
+   ],
+   "files": {
+    "asm": "kernels/bytes-hamming-neon/kernel.s.tmpl",
+    "go": "kernels/bytes-hamming-neon/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
+     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "95ab3cda8267544f7843f4d90c659cd2aa27f6fe9d032c091c6f823a48625abc",
+     "go": "d812763756942572668cdffa98a1cc89020411a60497f59ac2430caa1236bf48"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
+   ],
+   "authorship": "Original implementation; references describe ISA/ABI only.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only",
+   "corpus_ids": [
+    "V07",
+    "S53",
+    "V84"
+   ],
+   "performance_review": {
+    "evidence_id": "full-review-20261116",
+    "kind": "microbenchmark"
+   }
+  },
+  {
+   "id": "vector-add-f32-sve",
+   "semantic": "vector-add-f32",
+   "variant": "sve",
+   "kind": "kernel",
+   "writable_slices": true,
+   "keywords": [
+    "float32",
+    "f32",
+    "contiguous",
+    "vector-add-f32",
+    "elementwise",
+    "in-place",
+    "predicated-tail",
+    "arm64",
+    "plan9",
+    "sve"
+   ],
+   "signature": "func {{FUNCTION}}(dst, src []float32)",
+   "min_go": "1.16",
+   "abi": "ABI0",
+   "features": [
+    "sve"
+   ],
+   "vl": "agnostic",
+   "constraints": [
+    "For n = min(len(dst), len(src)), set dst[i] = float32(dst[i] + src[i]) for i < n; leave the rest untouched.",
+    "The touched spans must be disjoint or exactly equal; partial overlap is outside the contract.",
+    "Elementwise binary32 addition using the Go floating-point environment; NaN classification, not payload or sign, is promised.",
+    "Caller must gate entry on OS HWCAP_SVE."
+   ],
+   "registers": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "Z0",
+    "Z1",
+    "P0"
+   ],
+   "files": {
+    "asm": "kernels/vector-add-f32-sve/kernel.s.tmpl",
+    "go": "kernels/vector-add-f32-sve/kernel.go.tmpl"
+   },
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "sve-add-f32-20261119: bounded binary32 addition and a poisoned entry index passed guard-page differential checks on Kunpeng 920 7280Z (VL 256). Upstream Go 1.16.15 and 1.26.10 emitted WORD; Go 1.27.3 with GOEXPERIMENT=simd emitted verified native mnemonics. The Go 1.16.15 binary also passed QEMU at VL 128, 256, and 512.",
+     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+    ],
+    "source_sha256": {
+     "asm": "5e632b6f3260d01687f84e4293c2f3c1aaa50d6c5cd5ebcb10a648ea5766d28a",
+     "go": "d14e6c338aa97016e070b32b935fec0edd1a9ce3ec3effbf64b0593e78bef492"
+    }
+   },
+   "sources": [
+    "https://go.dev/doc/asm",
+    "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
+    "https://www.kernel.org/doc/html/latest/arch/arm64/sve.html",
+    "https://documentation-service.arm.com/static/67ab35a4091bfc3e0a9478b5"
+   ],
+   "authorship": "Original implementation; sources document ISA/ABI only, not copied implementations.",
+   "license": "MulanPSL-2.0",
+   "toolchain_flavor": "upstream-go",
+   "scope": "ordinary-plan9-only"
+  }
+ ]
 }

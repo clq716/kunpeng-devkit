@@ -22,3 +22,31 @@
 模板起草批次二（2026-11-23）：huffman-entry-decode（12 位 peek 短表解码）、
 match-copy-broadcast（dist==1 VDUP）、match-copy-chunk16 NEON 注册。
 状态 `candidate`——同上，蓝本出处见各模板头注释（fastgo v7 系列，门禁通过实现）。
+
+## asset-selftest-20261124
+
+资产自测战役（z5，920B 远程真机，鲲鹏 920 7280Z / go1.26.11 / gcc10.3.1 / clang12.0.1 / VL=256bit）。
+验证器为 `scripts/plan9_asset_selftest.py`，分层证据（用户确认的口径）：
+**build-validated** = 真机组装/构建过；**functionally-validated** = 另过独立纯 Go oracle 差分；
+**candidate** = 未验证。模板正文其后任何修改仍使证据降级为历史参考（沿用 full-review-20261116 规则）。
+
+**可复现命令**（20261116 复核未存命令的教训——本轮起锚点必须带命令）：
+
+```bash
+# 远程 920B（root@172.38.4.92，工作目录 .../asset-selftest = skill 的 scripts/ + assets/plan9-arm64/）
+python3 -B scripts/plan9_asset_selftest.py integrity            # 镜像一致/引用存在/sha 漂移
+python3 -B scripts/plan9_asset_selftest.py atoms                # CSV↔atoms.json 一致 + 逐语句组装探针（73/73）
+bash    assets/plan9-arm64/probe_templates/run_probes.sh /tmp/p  # 3 探针模板真机运行
+python3 -B scripts/plan9_asset_selftest.py operators --work-dir /tmp/b2  # 29 族 schema + 19 fixtures 识别回归
+python3 -B scripts/plan9_asset_selftest.py build-check --work-dir /tmp/b3 # 82 区域模板 T1（渲染+SVE 降码+组装+WORD 审计）
+python3 -B scripts/plan9_asset_selftest.py kernel-build --work-dir /tmp/b4 # 36 内核 build+vet+test+oracle 差分
+python3 -B scripts/plan9_asset_selftest.py recipe-check         # 12 配方 compose+冒烟 + 差分模板语法门禁
+python3 -B scripts/plan9_asset_selftest.py repin                # 证据回填（本锚点）
+```
+
+结果：区域 82（14 fv 证据仍覆盖现体 / 68 build-validated）；内核 36（31 fv 含 30 个
+oracle 差分 + structure-abi0-register-core 自带 ABI 测试 / 5 build-validated）；
+配方 12×44 变体冒烟全绿；原子 390 行 73 语句探针全过；fixtures 19 样例识别零回归。
+已知缺口（显式登记，非静默）：3 个区域模板 DIALECT GAP（向量道 FPADD/FPMUL 与
+寄存器量变移 ushl 无 plan9 拼写）；emit 对资产内 SVE ld/st 标记缺 base 声明有 19 条
+警告（生成时由 harness 注解，资产本体补声明留作 backlog）。

@@ -166,13 +166,16 @@ def validate_entry(root, item, *, check_files=True):
     validation = item.get("validation", {})
     if (
         not isinstance(validation, dict)
-        or validation.get("status") not in ("candidate", "functionally-validated")
+        or validation.get("status") not in ("candidate", "build-validated", "functionally-validated")
         or not isinstance(validation.get("evidence"), list)
     ):
-        raise Plan9Error("Expected candidate/functionally-validated status and evidence array: " + item["id"])
+        # build-validated (z5): scoped build passed on a real ARM64 host;
+        # functional evidence pending — may not be cited as functionally
+        # validated but is no longer an unverified candidate either.
+        raise Plan9Error("Expected candidate/build-validated/functionally-validated status and evidence array: " + item["id"])
     if any(not isinstance(evidence, str) or not evidence.strip() for evidence in validation["evidence"]):
         raise Plan9Error("Validation evidence must contain nonempty scoped strings: " + item["id"])
-    if validation["status"] == "functionally-validated" and not validation["evidence"]:
+    if validation["status"] in ("functionally-validated", "build-validated") and not validation["evidence"]:
         raise Plan9Error("Functionally validated template must carry scoped evidence: " + item["id"])
     files = item.get("files", {})
     if not isinstance(files, dict) or set(files) not in ({"asm", "go"}, {"asm", "go", "test"}):

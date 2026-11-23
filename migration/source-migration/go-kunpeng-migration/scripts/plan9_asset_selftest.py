@@ -826,6 +826,92 @@ def check_recipes(assets: Path):
             "recipes": summary, "failures": failures, "passed": not failures}
 
 
+# Kernels that passed the B6 oracle differential on 920B (independent pure-Go
+# references, 23 test functions) or ship their own ABI test template.
+FUNC_KERNELS = {
+    "bytes-equal-scalar", "bytes-equal-sve", "bytes-compare-scalar",
+    "bytes-index-byte-scalar", "bytes-count-byte-scalar", "bytes-count-byte-sve",
+    "bytes-and-neon", "bytes-and-sve", "bytes-or-neon", "bytes-or-sve",
+    "bytes-xor-neon", "bytes-xor-sve", "bytes-popcount-neon",
+    "words-reverse32-neon", "words-reverse64-neon",
+    "words-sum-u64-scalar", "words-sum-u64-sve",
+    "vector-dot-f32-scalar", "vector-dot-f32-sve", "vector-dot-f64-scalar",
+    "vector-distance-squared-f64-scalar", "vector-dot-u8-scalar",
+    "vector-add-f32-sve", "bits-trailing-zero64-scalar",
+    "bits-highest-set-index64-scalar", "bytes-ascii-lower-neon",
+    "bytes-index-any2-neon", "bytes-common-prefix-neon",
+    "bytes-internet-sum-scalar", "bytes-hamming-neon",
+    "structure-abi0-register-core",  # ships kernel_test.go.tmpl (B4 ran it)
+}
+
+
+def repin_evidence(assets: Path, anchor: str):
+    """B7: after a green campaign, bring validation metadata back in sync with
+    the verified bodies. Tiers: functionally-validated (B6 oracle differential
+    or shipped ABI test), build-validated (B3/B4 scoped build on 920B),
+    candidate (untouched). source_sha256 re-pins to the CURRENT bodies — the
+    evidence-archive rule (body edit downgrades) then counts from today."""
+    import copy
+
+    opt = assets / "optimizations"
+    ev_build = f"{anchor}: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+    ev_func = f"{anchor}: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness scripts/plan9_asset_selftest.py"
+
+    report = {"kernels": {}, "regions": {}}
+
+    kpath = opt / "kernels.json"
+    kdoc = _read(kpath)
+    for item in kdoc["templates"]:
+        val = item.setdefault("validation", {})
+        hashes = val.setdefault("source_sha256", {})
+        for name, rel in (item.get("files") or {}).items():
+            if isinstance(rel, str):
+                hashes[name] = _sha256(opt / rel)
+        if item["id"] in FUNC_KERNELS:
+            val["status"] = "functionally-validated"
+            val.setdefault("evidence", []).append(ev_func)
+            tier = "functionally-validated"
+        else:
+            val["status"] = "build-validated"
+            val.setdefault("evidence", []).append(ev_build)
+            tier = "build-validated"
+        report["kernels"][item["id"]] = tier
+    kpath.write_text(json.dumps(kdoc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+
+    rpath = opt / "regions.json"
+    rdoc = _read(rpath)
+    for item in rdoc["templates"]:
+        val = item.setdefault("validation", {})
+        hashes = val.setdefault("source_sha256", {})
+        rel = item["file"]
+        current = _sha256(opt / "regions" / rel) if "/" not in rel else None
+        was_fv = val.get("status") == "functionally-validated"
+        # Decide BEFORE re-pinning: a fv whose recorded hash still matches the
+        # body keeps its tier; a drifted one downgrades (evidence-archive rule).
+        drifted = was_fv and current is not None and hashes.get("asm") not in (None, current)
+        if current is not None:
+            hashes["asm"] = current
+        if drifted:
+            val["status"] = "build-validated"
+            val.setdefault("evidence", []).append(
+                ev_build + " (prior functional evidence expired by body edit — re-verify functionally before citing)")
+        elif not was_fv:
+            val["status"] = "build-validated"
+            val.setdefault("evidence", []).append(ev_build)
+        report["regions"][item["id"]] = val["status"]
+    # keep the legacy mirror byte-identical to the authoritative array (B0 rule)
+    rdoc["regions"] = copy.deepcopy(rdoc["templates"])
+    rpath.write_text(json.dumps(rdoc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+
+    from collections import Counter
+    return {
+        "schema_version": 1, "check": "repin", "anchor": anchor,
+        "kernel_tiers": dict(Counter(report["kernels"].values())),
+        "region_tiers": dict(Counter(report["regions"].values())),
+        "passed": True,
+    }
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -859,6 +945,12 @@ def main():
                                              "(their functional run is integration-tier)")
     rc.add_argument("--assets", type=Path, default=default_assets)
 
+    rp = sub.add_parser("repin", help="B7: backfill validation evidence after a green campaign — "
+                                       "re-pin source_sha256, tier statuses (build-validated / "
+                                       "functionally-validated), append the campaign anchor")
+    rp.add_argument("--assets", type=Path, default=default_assets)
+    rp.add_argument("--anchor", default="asset-selftest-20261124")
+
     kb.add_argument("--assets", type=Path, default=default_assets)
     kb.add_argument("--work-dir", type=Path, default=Path("/tmp/selftest-kbuild"))
 
@@ -878,6 +970,8 @@ def main():
         result = check_kernel_build(args.assets, args.work_dir)
     elif args.command == "recipe-check":
         result = check_recipes(args.assets)
+    elif args.command == "repin":
+        result = repin_evidence(args.assets, args.anchor)
     else:  # pragma: no cover — argparse enforces the choices above
         p.error(f"unknown command {args.command}")
 
