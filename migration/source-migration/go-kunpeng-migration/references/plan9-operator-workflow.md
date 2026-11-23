@@ -110,16 +110,15 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 | P0-2 | 抢占安全：多 goroutine 并发压测 SVE 函数（开 GC、异步抢占） | 候选安全约束；是否需要 `GODEBUG=asyncpreemptoff=1` | 静态核查本阶段；压测在阶段 5 |
 | P0-3 | 硬件勘察：`/proc/cpuinfo` 的 `sve` 标志、RDVL 实测、perf PMU 可用事件清单 | 择优打分事件表；SVE 相对 NEON 收益上限 | 本阶段，按目标机每轮实测 |
 
-历史校准：首轮已在鲲鹏 920 真机验证——go1.16.15/go1.24.6 均无 SVE 助记符（WORD 编码可行）、32×2000 轮抢占压测零错误、VL=256bit；历史数据不可迁移。
+历史校准：首轮已在鲲鹏 920 真机验证——go1.16.15/go1.24.6/go1.26.11 均无 SVE 助记符（WORD 编码可行；1.27 需 GOEXPERIMENT=simd）、32×2000 轮抢占压测零错误、VL=256bit；历史数据不可迁移。
 
-工具链路线表（P0-1 的结局；通过哪条路线，语法标准就按哪家的写，禁止混用）：
+工具链路线表（P0-1 的结局；通过哪条路线，语法标准就按哪家的写，禁止混用）。openEuler Golang 分支不在路线表内：实际项目无落地，不考虑。
 
 | 路线 | 适用条件 | 候选产物形态 |
 |------|---------|-------------|
-| A. openEuler Golang 分支（已默认启用 SVE 汇编器支持，运行期 `cpu.ARM64.HasSVE` 决定） | 部署环境为 openEuler | 常规 `.s` 文件，SVE 指令直写 |
-| B. 上游 Go 1.28+（SVE 支持计划合入；1.27 的 archsimd 仅覆盖 NEON） | 可等、用官方工具链 | 同上 |
+| B. 上游 Go 原生 SVE 助记符（go1.26.11 实测稳定线仍无；1.27.3 需 `GOEXPERIMENT=simd`，默认未开启；语法按上游 `arm64sveenc.s`，即 `plan9_sve_syntax.py` 的 `go-simd` 方言） | 项目工具链开启后 P0-1 探针通过 | 常规 `.s` 文件，SVE 指令直写；`plan9_emit` 逐条探针，未通过的形式落 WORD |
 | C. sve-as 生成 opcode 字节，以 WORD 常量嵌入 `.s`（klauspost/reedsolomon 生产先例） | 官方 stable 工具链且不能等 | 字节码嵌入的 `.s` + 生成脚本 |
-| C'. **gcc + objdump 提取编码（实测推荐）** | go1.16~1.24 等无 SVE 助记符的官方工具链；本机 gcc 支持 `-march=armv8-a+sve` | 同 C，编码由 binutils 权威生成、三重校验，见 [go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) |
+| C'. **gcc + objdump 提取编码（实测推荐，当前常态路线）** | go1.16~1.26 实测均无 SVE 助记符（go1.16.15/go1.24.6/go1.26.11 实测报 unrecognized，GOROOT arm64 指令表无 SVE） 的官方工具链；本机 gcc 支持 `-march=armv8-a+sve` | 同 C，编码由 binutils 权威生成、三重校验，见 [go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) |
 
 失败回退：P0-1 无可用路线或 P0-3 确认目标机无 SVE → 回退常规流程（手写 arm64 NEON 汇编或纯 Go 回退），`fix_history.txt` 记录回退原因，不强行继续 SVE。
 
@@ -142,6 +141,8 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 
 矩阵纪律：矩阵已覆盖的内核**不再逐项提问**；未覆盖或 profile 与静态预估矛盾时，随阶段 3 迁移范围确认一并追加提问。全部候选择优完成后必须汇报**端到端 benchstat**，禁止只拿微基准交付。
 
+**路线列 ≠ 生成授权**：矩阵的"路线"列只是 ISA 方向预置；生成授权仍受「三库未覆盖处置」与回炉桶 4a/4b 约束——某行（如串行位流→NEON）命中但优化库/配方未覆盖该内核时，按桶 4b 跳过并登记 backlog（两现原则），**不因矩阵给了路线而转为库外手写**。
+
 ## SVE/NEON 候选生成约束（写死，不可协商）
 
 适用范围：amd64 Plan9 汇编，SSE2 及以上任意 SIMD 代际（SSE2/SSE4.x/AVX/AVX2/FMA3/AVX-512）。Go amd64 基线是 SSE2，stdlib 与历史内核多为 SSE2 写法 + 运行期特性分发，纯 AVX 起手是少数——识别输入属于哪一代后按同一流程转换。真值基准：原始 amd64 内核在同代指令集上的输出。
@@ -158,6 +159,7 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 8. **AMX 排除**：输入若含 AMX tile 指令（TDPBF16PS/TDPBSSD 类），拒绝转换并报告——arm64 侧对应物是 SME（矩阵扩展），目标鲲鹏服务器不具备，AMX 内核需算法级重写而非指令级翻译。同理，SSE 之前的 MMX/x87 时代的代码不在迁移范围。
 9. **FMA 结构保真**：已融合的 `vfmadd*` → SVE `fmad`/`fmla`；分立的 `vmulps`+`vaddps` 必须保持分立，禁止顺手融合（单次舍入 vs 两次舍入，bitwise 直接挂）。融合状态跟随源码，不可改变。
 10. **接线与验证顺序（强制，实测教训）**：每个内核在候选树内完成小输入对拍（debug 驱动直调逐值比对，或 `plan9_verify_entries.py` 逐入口差分）通过后，才接线下一个内核；全量 `go test ./...` 只做回归兜底，**不做定位工具**——实测案例：多内核全部接线后才跑全量测试，上游内核的数据损坏在下游无关位置以异常形态爆炸（越界 panic、GC 崩溃），定位被迫逐内核分派开关二分，成本放大数倍。全量失败时先怀疑最近接线的内核；分派开关修改与临时 debug 驱动**集中登记**（fix_history），debug 驱动交付前删除。
+11. **差分 oracle 锚定独立契约（强制，实测教训）**：差分 oracle（仿真参考、debug 驱动对拍、test_cache 结论）必须锚定**独立契约**——原始 amd64 内核输出，或从 amd64 原语义/项目 Go 参考独立推导的参考实现；**禁止由被测骨架/候选自身或同一推导链自证**（含仿真 oracle 复用骨架的状态机结论、共享同一处边界语义缺陷）。实测案例：一个尾边界缺陷最初"差分干净"，正是因为仿真 oracle 与骨架共享了同一处错误推导——缺陷最终靠压缩比异常而非差分暴露。配方路线的 assertion_manifest 必须写明 oracle 锚定来源（参见 recipes/lz77-parse/recipe.json 的 differential 字段）。
 
 runtime 抢占说明：P0-2 结论"无需关抢占"成立的前提是硬约束 4（SVE 内核禁止 CALL、单一入口单一出口）的防御性写法——runtime 抢占保存不覆盖 Z 寄存器高位与 P 谓词寄存器，任何引入调度点的写法（CALL、栈增长可能）都可能破坏 SVE 状态。因此硬约束 4 长期保留；择优判定无需"N≥10 次重复跑"协议，常规一次通过 + 抽样复跑即可。
 
@@ -167,7 +169,7 @@ runtime 抢占说明：P0-2 结论"无需关抢占"成立的前提是硬约束 4
 
 **WORD 编码主从**：SVE WORD 生成的**主链是本仓库 `plan9_emit.py`（`plan9_sve_syntax.py` lowering + llvm-mc/clang 汇编器核验）**；[go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) 的 gcc + objdump 流程定位为**编码权威第三方核验 SOP**（P0-1 选定 C' 路线时使用），两者不得各自为政。
 
-**三库未覆盖处置**：优化库模板未覆盖的内核**跳过**（纯 Go 官方回退保持），登记算子匹配报告桶 4 层与算子库 backlog（[operator-libraries.md](../source-migration-scan/references/plan9/operator-libraries.md) §5），库补充（新增模板/算子入库，见该参考 §5）后回阶段 4 二轮；**不进行库外手写**。范式素材（[sve-idioms.md](../source-migration-scan/references/plan9/sve-idioms.md)）仅供模板作者与评审参考，不再作为手写入口。
+**三库未覆盖处置**：优化库模板未覆盖的内核**跳过**（纯 Go 官方回退保持），登记算子匹配报告桶 4 层与算子库 backlog（[operator-libraries.md](../source-migration-scan/references/plan9/operator-libraries.md) §5），库补充（新增模板/算子入库，见该参考 §5）后回阶段 4 二轮；**不进行库外手写**（内核类型的 ISA 方向预置见「内核类型 → 候选分派矩阵」，矩阵路线不构成生成授权）。范式素材（[sve-idioms.md](../source-migration-scan/references/plan9/sve-idioms.md)）仅供模板作者与评审参考，不再作为手写入口。
 
 ## 匹配、补证和生成
 
@@ -191,7 +193,7 @@ python3 -B "$S/plan9_pipeline.py" generate --cpg "$CPG" --proofs "$WORK_DIR/proo
 
 对阶段 4 优先生成的 SVE 候选，从同一实际入口验证快路径确实处理了数据；同一入口中已被一份等价 SVE 候选覆盖的区域合并验证，不重复验证。检查禁用能力后的回退、短输入、尾部和容量守卫后的状态交接，再在目标机用相同输入比较 SVE 与通过差分的基线及其他候选。采用基于相应负载的正确性、真实分派和性能证据。若只在部分输入范围有收益，按实测阈值准备分派候选并复验。将源符号到目标候选的归并、采用范围、回退及未采用原因随 `source_changes.txt` 和候选清单汇总。
 
-按实际业务入口复用现有 Go 测试及 benchmark。需要补测时，将匹配的语义传给选例器，用 `plan9_pipeline.py test-subject --cpg ... --proofs ... --match-id ...` 输出语义记录。用 `plan9_tests.py select --semantics ...` 选例；对局部区域另传 `--region <match_id>`。融合候选按各成员算子 ID 分别选例，最后用同一真实入口做差分。可传 `--reuse` 指向已覆盖用例的具名测试和输入摘要、`--vl-bytes` 指定实际 VL。核对后用 `plan9_tests.py render --selection ... --bindings ... --work-dir ... --project-root ...` 生成仍缺少的测试，按 manifest 的 overlays 安装到参与对比的各源码树。bindings 的 package_dir、package、test_name、actual、reference、reference_evidence 绑定项目内可调用的独立参考与实际入口。可写切片由两侧分别新建，差分返回值及写后状态。包含指针、map 或嵌套切片的可写宿主，可传 `"storage": "states"`，由两侧适配器分别列出状态根并检测共享可写存储。源契约允许时测空输入、VL 两侧、全相等/末元素失配、回绕及错位重叠。
+按实际业务入口复用现有 Go 测试及 benchmark。需要补测时，将匹配的语义传给选例器，用 `plan9_pipeline.py test-subject --cpg ... --proofs ... --match-id ...` 输出语义记录。用 `plan9_tests.py select --semantics ...` 选例；对局部区域另传 `--region <match_id>`。融合候选按各成员算子 ID 分别选例，最后用同一真实入口做差分。可传 `--reuse` 指向已覆盖用例的具名测试和输入摘要、`--vl-bytes` 指定实际 VL。核对后用 `plan9_tests.py render --selection ... --bindings ... --work-dir ... --project-root ...` 生成仍缺少的测试，按 manifest 的 overlays 安装到参与对比的各源码树。bindings 的 package_dir、package、test_name、actual、reference、reference_evidence 绑定项目内可调用的独立参考与实际入口——"独立"指锚定独立契约（硬约束 11：amd64 原语义或独立 Go 参考，不得由被测候选自证）。可写切片由两侧分别新建，差分返回值及写后状态。包含指针、map 或嵌套切片的可写宿主，可传 `"storage": "states"`，由两侧适配器分别列出状态根并检测共享可写存储。源契约允许时测空输入、VL 两侧、全相等/末元素失配、回绕及错位重叠。
 
 内部首差要比较最终游标及重放后的外层可见状态。混合编码复用项目原测试，补测一个批次及实际 VL 边界两侧、恰满 64 位、容量 7/8 字节、停止后续跑。分别新建两侧输出及状态，比较完整字节（含未写哨兵）、输入消费量、输出长度、残留字和位数。阶段 6 记录 SVE 负责的字段/查表段、标量写出段及守卫失败后的续跑位置。性能样本取完整业务入口，含这些边界和宿主分派。
 
@@ -253,7 +255,7 @@ python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-r
 2. **已识别未生成**——提案存在但缺实现档位（no-region-implementation / no-function-implementation）：补 SVE/NEON 模板后重生成。
 3. **已生成无收益**——候选实测无显著改善：在候选清单记录撤回依据与 workload，不回炉。
 4. **状态机内核**——拆分为两个子桶：
-   **4a 有配方**（`assets/plan9-arm64/optimizations/recipes/` 中存在同族配方，如 `lz77-parse`）：按配方组合生成——骨架手写（状态链，配方声明 carried_state 与 exits）+ 子区域模板渲染（引用优化库 regions，配方声明 skeleton_regions 与对应 template）+ 常量表驱动（配方声明 constants_table，从 Go 类型定义机械推导）+ 断言清单（替换计数 / TEXT 数 / 标签唯一 / WORD 全绿 / 差分对拍，配方声明 assertion_manifest）。使用 `plan9_recipe_gen.py compose` 生成骨架框架；首次配方建设 = 从已有分析资产按 schema 重组；后续同族内核直接消费配方，骨架部分由 agent 填充非模板区域。
-   **4b 无配方**：跳过（纯 Go 官方回退保持），登记配方需求到算子库 backlog——同族内核第二次出现时触发配方建设（两现原则）。
+   **4a 有配方**（`assets/plan9-arm64/optimizations/recipes/` 中存在同族配方，如 `lz77-parse`）：按配方组合生成——骨架手写（状态链，配方声明 carried_state 与 exits）+ 子区域模板渲染（引用优化库 regions，配方声明 skeleton_regions 与对应 template，compose 会校验每个 template 分支存在于 regions.json）+ 常量表驱动（配方声明 constants_table，从 Go 类型定义机械推导）+ 断言清单（替换计数 / TEXT 数 / 标签唯一 / WORD 全绿 / 差分对拍，配方声明 assertion_manifest；差分 oracle 锚定按硬约束 11，manifest 的 differential 字段写明来源）。使用 `plan9_recipe_gen.py compose` 生成骨架框架；首次配方建设 = 从已有分析资产按 schema 重组；后续同族内核直接消费配方，骨架部分由 agent 填充非模板区域。配方候选参与同入口性能择优：entries.json 的候选行声明 `"perf": true` 并给出入口 benchmarks（verify_entries 对无 operator/fusion 组件的候选择此显式开关放行 perf），NEON/SVE 双骨架变体（variants_spec 的 `skeleton` 键）同机同轮实测。
+   **4b 无配方**：跳过（纯 Go 官方回退保持），登记配方需求到算子库 backlog——同族内核第二次出现时触发配方建设（两现原则）；内核类型的 ISA 方向见「内核类型 → 候选分派矩阵」，矩阵路线不构成绕过本桶的生成授权。
 
 桶 1 或桶 2 非空时触发回阶段 4 二轮；全空则归档。禁止在未做端到端 profile 前宣布迁移完成。

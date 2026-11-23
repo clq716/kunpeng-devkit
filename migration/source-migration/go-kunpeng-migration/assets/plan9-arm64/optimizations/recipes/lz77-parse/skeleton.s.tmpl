@@ -3,10 +3,17 @@
 // (uint16 absolute positions), same distance validity window, same token
 // format (lit|dist<<10|extra<<19), same linear length symbols (+254, 512 for
 // repeats), same maxToken exit, and the same rule that the Go continuation
-// (flush=true) drains the tail — this kernel never flushes.
-// Region lineage:
+// (flush=true) drains the tail — this kernel never flushes. The main-loop end
+// margin matches the amd64 baseline (len-16): do NOT tighten it for extra
+// matches — a smaller margin changes write counts and downstream threshold
+// behavior even when round-trip stays correct (920B lesson).
+// Region lineage (tool-checked: every skeleton_regions template branch must
+// exist in optimizations/regions.json):
 //   hash      — CRC32CW under the hash-is-filter-only contract (hash-index-crc32c)
-//   compare   — bounded 16/8-byte + tail scan (prefix-neon region semantics)
+//   compare   — bounded 16/8-byte + tail scan (prefix-neon region semantics);
+//               keep the ORR-into-third-register + test-D0-first shape of
+//               regions/prefix-neon.s.tmpl, and the maxLength<8→0 clamp of the
+//               Go compare() contract before entering the ladder
 //   literal   — histogram increment + token store (literal-token region sequence)
 // Constants are injected per variant from the recipe constants_table.
 #include "textflag.h"
@@ -24,7 +31,10 @@ TEXT ·{{SYMBOL}}(SB), NOSPLIT, $0-112
 	ADD   R14, R15, R10             // cur (absolute) = relative + offset
 	MOVD  input_len+16(FP), R11
 	ADD   R14, R11, R11
-	SUB   $8, R11, R11              // end = relative + len(input) - 8
+	SUB   $16, R11, R11             // end = relative + len(input) - 16 (amd64 baseline margin; a
+	                               // tighter margin changes write counts and downstream threshold
+	                               // behavior — 920B lesson: -1.8% smaller output broke a 256-write
+	                               // errorWriter threshold test)
 	// token cursor: starts at tokens[len], stops at tokens.ptr + maxToken*4
 	MOVD  tokens_base+48(FP), R12
 	MOVD  tokens_len+56(FP), R14
@@ -68,9 +78,15 @@ main_loop:
 	MOVD  R10, R4
 	ADD   $8, R4, R4                // B = cur+8
 	SUB   R10, R11, R17
-	SUB   $8, R17, R17              // remaining
+	SUB   $8, R17, R17              // remaining = maxLength (may drop below 8 near the tail)
+	CMP   $8, R17
+	BLT   cmp_maxlt8                // maxLength < 8 → compare() returns 0 (Go contract, signed)
 	MOVD  R17, R25                  // max0 (all-equal exit)
 	MOVD  ZR, R20                   // matched
+	B     cmp_vec
+cmp_maxlt8:
+	MOVD  ZR, R20                   // compare() = 0
+	B     cmp_long_done             // ml = 0 + 8 = 8
 cmp_vec:
 	CMP   $16, R17
 	BLE   cmp_words
@@ -83,8 +99,8 @@ cmp_vec:
 	VEOR  V1.B16, V0.B16, V0.B16
 	VMOV  V0.D[0], R6
 	VMOV  V0.D[1], R7
-	ORR   R7, R6, R6
-	CBNZ  R6, cmp_vec_diff
+	ORR   R6, R7, R5               // R5 = D0|D1 (Go asm: dst last); R6 keeps D0
+	CBNZ  R5, cmp_vec_diff
 	ADD   $16, R20, R20
 	SUB   $16, R17, R17
 	B     cmp_vec

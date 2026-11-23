@@ -212,24 +212,56 @@ def compose_recipe(args):
       recipe["skeleton_files"]). Every recipe["variants_spec"] entry names its
       symbol and constants; compose renders the templates per variant. The
       tool stays project-agnostic — all naming lives in the recipe.
-    - Inline mode (legacy): synthesizes a stub skeleton with region
-      placeholders for the generate step to fill from library templates.
+    - Inline mode (legacy, --allow-stub): synthesizes a stub skeleton with
+      region placeholders. The stub matches no real ABI and is refused by
+      default — it exists only as an explicit scaffolding escape hatch.
     """
     recipe = read(args.recipe)
     recipe_dir = Path(args.recipe).parent
     output_dir = Path(args.output)
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    # C2: template files resolve against the recipe directory first, then the
+    # bundled SKILL assets — a copied recipe without its template files still
+    # composes from the upstream originals.
+    assets_recipes = Path(__file__).resolve().parent.parent / "assets" / "plan9-arm64" / "optimizations" / "recipes"
+
+    def resolve_recipe_file(name):
+        candidate = recipe_dir / name
+        if candidate.exists():
+            return candidate
+        fallback = assets_recipes / recipe.get("id", "") / name
+        if fallback.exists():
+            return fallback
+        raise ValueError(
+            f"template file {name!r} not found next to the recipe ({recipe_dir}) "
+            f"nor in the SKILL assets ({assets_recipes / recipe.get('id', '')})"
+        )
+
     files_field = recipe.get("skeleton_files") or {}
     variants_spec = recipe.get("variants_spec") or []
     if files_field and variants_spec:
-        asm_tmpl = (recipe_dir / files_field["asm"]).read_text(encoding="utf-8")
-        go_tmpl = (recipe_dir / files_field["go"]).read_text(encoding="utf-8") if "go" in files_field else None
+        # B1 lineage check: every skeleton_regions template branch must exist
+        # in the optimization library, so a hand-maintained skeleton cannot
+        # silently drift from the region semantics it claims (the cmp_vec_diff
+        # register bug came exactly from such a drift).
+        regions_json = assets_recipes.parent / "regions.json"
+        region_ids = {t["id"] for t in read(regions_json)["templates"]}
+        for region in recipe.get("skeleton_regions") or []:
+            for branch in str(region.get("template", "")).split("|"):
+                branch = branch.strip()
+                if branch and branch not in region_ids:
+                    raise ValueError(
+                        f"skeleton_regions[{region.get('id')}] names unknown region template "
+                        f"{branch!r} (known: regions.json ids) — fix the lineage or add the template"
+                    )
+        asm_tmpl = resolve_recipe_file(files_field["asm"]).read_text(encoding="utf-8")
+        go_tmpl = resolve_recipe_file(files_field["go"]).read_text(encoding="utf-8") if "go" in files_field else None
         package = args.package or recipe.get("package", "")
         emit_blocks = recipe.get("emit_blocks") or {}
         shared = ""
         for name in files_field.get("shared") or []:
-            shared += (recipe_dir / name).read_text(encoding="utf-8")
+            shared += resolve_recipe_file(name).read_text(encoding="utf-8")
 
         def alt_templates(spec):
             """Resolve variant-selected skeleton templates: files_field may
@@ -238,11 +270,11 @@ def compose_recipe(args):
             key = spec.get("skeleton")
             if not key or key not in files_field:
                 return None, None
-            alt = (recipe_dir / files_field[key]).read_text(encoding="utf-8")
+            alt = resolve_recipe_file(files_field[key]).read_text(encoding="utf-8")
             alt_go = None
             go_key = key + "_go"
             if go_key in files_field:
-                alt_go = (recipe_dir / files_field[go_key]).read_text(encoding="utf-8")
+                alt_go = resolve_recipe_file(files_field[go_key]).read_text(encoding="utf-8")
             return alt, alt_go
 
         generated = []
@@ -273,6 +305,12 @@ def compose_recipe(args):
             generated.append(entry)
         return {"recipe": recipe.get("id"), "mode": "file", "variants_generated": len(generated), "files": generated}
 
+    if not getattr(args, "allow_stub", False):
+        raise ValueError(
+            "inline stub mode matches no real ABI (placeholder prologue, no region "
+            "rendering) — provide skeleton_files in the recipe, or pass --allow-stub "
+            "to scaffold explicitly"
+        )
     variants = recipe.get("variants", [])
     regions = recipe.get("skeleton_regions", [])
     constants = recipe.get("constants_table", {})
@@ -324,7 +362,7 @@ input_end_{variant}:
         asm_file.write_text(asm, encoding="utf-8")
         generated.append({"variant": variant, "file": str(asm_file), "mask": mask})
 
-    return {"recipe": recipe["id"], "mode": "inline", "variants_generated": len(generated), "files": generated}
+    return {"recipe": recipe["id"], "mode": "inline", "stub": True, "variants_generated": len(generated), "files": generated}
 
 
 def main():
@@ -349,6 +387,7 @@ def main():
     compose.add_argument("--recipe", required=True, type=Path, help="Recipe JSON path")
     compose.add_argument("--output", required=True, type=Path)
     compose.add_argument("--package", help="Go package for generated declarations (file mode)")
+    compose.add_argument("--allow-stub", action="store_true", help="Permit the legacy inline stub mode (placeholder ABI, no region rendering)")
 
     args = p.parse_args()
     try:

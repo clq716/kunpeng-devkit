@@ -642,6 +642,22 @@ def lower_assembly(source_text, item, args):
             forms = list(dict.fromkeys(markers.values()))
             words, _ = encode_sve(forms, digest(source_text), encoder, cache)
             encodings = dict(zip(forms, words))
+            # C3: the dictionary's precomputed words used to be dead data (never
+            # read). Cross-check them against the encoder now — a disagreement
+            # fails loudly instead of letting one side silently win.
+            for form in forms:
+                dict_word = None
+                for dialect in DIALECTS:
+                    lowered = lower_sve(form, dialect)
+                    if lowered:
+                        dict_word = lowered[2]
+                        break
+                if dict_word is not None and dict_word != encodings[form]:
+                    raise Plan9Error(
+                        f"SVE dictionary word 0x{dict_word:08x} disagrees with the encoder "
+                        f"0x{encodings[form]:08x} for {form}",
+                        "dictionary_mismatch",
+                    )
             bindings = {}
             for ins in forms:
                 selected = ("word", f"WORD $0x{encodings[ins]:08x}", encodings[ins])
@@ -667,7 +683,9 @@ def lower_assembly(source_text, item, args):
                     except Plan9Error as exc:
                         if exc.code != "probe_encoding_mismatch":
                             raise
-                        # The same indexed syntax can exchange base and index in another dialect.
+                        # A spelling that assembles to other bytes than the independent
+                        # reference (e.g. an indexed form with swapped base and index) is
+                        # not trusted: keep the WORD form.
                         continue
                     selected = ("native", spelling, word)
                     break

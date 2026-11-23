@@ -76,7 +76,7 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 
 - 能力探测：arm64 无 CPUID，用 `prctl(PR_SVE_GET_VL)` + `RDVL` 映射到与 amd64 `ArchLevel` 对齐的整数（build tag `arm64 && linux`，非 linux 提供返回 0 的回退文件）——详见共享参考 §2.4。
 - 正交能力位单独探测、不挂档位：CRC32（`FEAT_CRC32`，鲲鹏 920 必有）、LSE 等逐特性核对与回退。
-- SVE 快路守卫 `HWCAP_SVE`（及 VL 子门槛如 `ZCNTW==8`），不满足落 NEON；NEON-only 机器永不分发 SVE 代码路径。
+- SVE 快路守卫 `HWCAP_SVE`（及 VL 子门槛如 `ZCNTW==8`），不满足落 NEON；NEON-only 机器永不分发 SVE 代码路径。**auxv 不可信环境（沙箱屏蔽 AT_HWCAP，920B 实测：cpuinfo 报 SVE、C 探针可执行，但 auxv 的 ASIMD/SVE 位缺失）必须回退**：检测层解析 `/proc/cpuinfo` 的 `Features` 行（标准做法），或直接用 `prctl(PR_SVE_GET_VL)` 探测（系统调用，不经 auxv，天然免疫）；仅依赖 Go runtime `cpu.ARM64.HasSVE`（内部读 auxv）的分发在此环境会误判无 SVE。
 - 内核命名沿用 `ArchV<n>` 式约定，`<n>` = 分发最低门槛。
 
 ## §4 候选池与选型（默认双候选）

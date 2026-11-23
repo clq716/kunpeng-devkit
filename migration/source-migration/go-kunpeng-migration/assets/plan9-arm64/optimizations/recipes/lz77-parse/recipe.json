@@ -67,16 +67,20 @@
   "source": "histogram struct Go type definition + level1/2context table sizes"
  },
  "assertion_manifest": {
-  "text_count": "4 (one per window×level variant)",
-  "label_uniqueness": "suffix per variant (_4kL12, _32kL12, _4kL15, _32kL15)",
-  "word_encoding": "all SVE instructions gcc+objdump verified",
-  "differential": "token-stream parity vs pure-Go reference, 62-byte well-formed input minimum"
+  "text_count": "8 (one NEON + one SVE per window×level variant)",
+  "label_uniqueness": "suffix per variant (_4kL12, _32kL12, _4kL15, _32kL15; V1=NEON, V2=SVE)",
+  "word_encoding": "all SVE instructions gcc+objdump verified (route C' three-way check)",
+  "differential": "amd64-faithful simulation oracle (a CRC32C-hashed Go port mirroring the amd64 asm semantics — the oracle must NOT be derived from this skeleton, see workflow hard constraint 11) + round-trip equality + compression ratio not worse than the pure-Go baseline; token-stream parity with the pure-Go fallback is NOT expected (hash differs by the filter-only contract)"
  },
  "variants": [
   "4kL12",
   "32kL12",
   "4kL15",
-  "32kL15"
+  "32kL15",
+  "4kL12-sve",
+  "32kL12-sve",
+  "4kL15-sve",
+  "32kL15-sve"
  ],
  "variants_spec": [
   {
@@ -110,10 +114,47 @@
    "window": 32768,
    "hist_off": 65536,
    "level": 2
+  },
+  {
+   "name": "4kL12-sve",
+   "symbol": "lz77Asm4kL12V2",
+   "skeleton": "sve",
+   "hash_mask": 4095,
+   "window": 4096,
+   "hist_off": 8192,
+   "level": 1
+  },
+  {
+   "name": "32kL12-sve",
+   "symbol": "lz77Asm32kL12V2",
+   "skeleton": "sve",
+   "hash_mask": 4095,
+   "window": 32768,
+   "hist_off": 8192,
+   "level": 1
+  },
+  {
+   "name": "4kL15-sve",
+   "symbol": "lz77Asm4kL15V2",
+   "skeleton": "sve",
+   "hash_mask": 32767,
+   "window": 4096,
+   "hist_off": 65536,
+   "level": 2
+  },
+  {
+   "name": "32kL15-sve",
+   "symbol": "lz77Asm32kL15V2",
+   "skeleton": "sve",
+   "hash_mask": 32767,
+   "window": 32768,
+   "hist_off": 65536,
+   "level": 2
   }
  ],
  "skeleton_files": {
   "asm": "skeleton.s.tmpl",
-  "go": "skeleton.go.tmpl"
+  "go": "skeleton.go.tmpl",
+  "sve": "skeleton-sve.s.tmpl"
  }
 }

@@ -104,6 +104,11 @@ def load_variant(root, entry, row, baseline=False):
             baseline or row.get("migration") in ("compatibility", "atom-only", "unapplied"),
             "Specify an installed manifest or a functional-only migration",
         )
+    # C1: recipe-route candidates (bucket 4a) carry no operator/fusion component,
+    # so they opt into the same-entry performance comparison explicitly.
+    variant["perf_opt_in"] = row.get("perf") is True
+    if variant["perf_opt_in"]:
+        check(not baseline, "The baseline row does not declare perf")
     return variant
 
 
@@ -118,7 +123,9 @@ def prepare(root, spec):
         variants = [load_variant(root, e, v) for v in e["candidates"]]
         check(variants and len({v["id"] for v in variants}) == len(variants), "Missing or repeated candidate")
         perf = [
-            v["id"] for v in variants if any(c["kind"] in ("operator", "fusion") for c in v["components"])
+            v["id"]
+            for v in variants
+            if any(c["kind"] in ("operator", "fusion") for c in v["components"]) or v.get("perf_opt_in")
         ]
         base = load_variant(root, e, e["baseline"], True) if perf else None
         check(not base or base["id"] not in {v["id"] for v in variants}, "Baseline and candidate IDs collide")
@@ -135,7 +142,7 @@ def prepare(root, spec):
         check(
             not perf
             or (benches and len(benches) == len(set(benches)) and all(BENCH.fullmatch(b) for b in benches)),
-            "Installed operator variants require named entry benchmarks",
+            "Performance-compared variants (operator/fusion components or perf opt-in) require named entry benchmarks",
         )
         entries.append(
             dict(

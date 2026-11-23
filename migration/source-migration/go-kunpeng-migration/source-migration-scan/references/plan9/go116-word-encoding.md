@@ -1,7 +1,7 @@
 # Go 1.16（及任何无 SVE 助记符的 Go 版本）Plan9 SVE 写法
 
 > 归属：WORD 编码的**编码权威第三方核验 SOP**——生成与核验主链为本仓库 `plan9_emit.py`（llvm-mc/clang 汇编器核验），本文件是 P0-1 路线 C' 的实测补充。
-> 适用：Go `cmd/asm` 不支持 SVE 助记符（实测 go1.16.15 与 go1.24.6 均报 `unrecognized instruction "CNTB"`）。
+> 适用：Go `cmd/asm` 不支持 SVE 助记符（go1.16~1.26 实测均无 SVE 助记符（go1.16.15/go1.24.6/go1.26.11 实测报 unrecognized，GOROOT arm64 指令表无 SVE）；1.27 需 `GOEXPERIMENT=simd` 且默认未开启）。上游 1.28 落地前，路线 C'（WORD 编码）是常态路线而非临时方案。
 > 状态：**已在鲲鹏 920 服务器（VL=256bit）真机验证**，产物为 `*_arm64.s` + build tags。
 
 ---
@@ -142,6 +142,21 @@ return 4
 配合 `RDVL`（`WORD $0x04bf5020`）记录实际 VL，供分块/阈值决策。
 注意：`PR_SVE_GET_VL` 是 **linux 专属**，build tag 需写 `arm64 && linux`，并为
 `arm64 && !linux` 提供返回 0 的回退文件，否则 darwin/arm64 会因缺符号而编译失败。
+
+**auxv 不可信环境的回退（920B 实测教训）**：沙箱可能屏蔽 auxv 的 `AT_HWCAP`（ASIMD/SVE 位缺失），而 `/proc/cpuinfo` 仍如实报告 SVE、SVE 指令也确实可执行——此时 Go runtime 的 `cpu.ARM64.HasSVE`（内部读 auxv）会误判无 SVE。本节的 `prctl` 探测是系统调用、不经 auxv，天然免疫；再加 `/proc/cpuinfo` 的 `Features` 行解析作标准回退（`strings.Contains(data, " sve")` 需词边界匹配，防 `svei8mm` 类子串误报——按空白分词后精确比对特性名）：
+
+```go
+// /proc/cpuinfo Features fallback (standard practice when AT_HWCAP is untrusted)
+if data, err := os.ReadFile("/proc/cpuinfo"); err == nil {
+    for _, line := range strings.Split(string(data), "\n") {
+        if strings.HasPrefix(line, "Features") {
+            for _, feat := range strings.Fields(line[len("Features"):]) {
+                if feat == "sve" { return 4 }
+            }
+        }
+    }
+}
+```
 
 ---
 

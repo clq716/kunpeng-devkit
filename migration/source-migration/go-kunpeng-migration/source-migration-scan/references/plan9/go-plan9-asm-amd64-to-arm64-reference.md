@@ -98,7 +98,7 @@ MOVD R2, (R1)
 - SSE/AVX 与 NEON 的向量宽度、排列、加载对齐和运算语义不同，算法需按 arm64 重写。
 - 检查尾部长度、越界读取、溢出、浮点舍入和 NaN 等边界语义。
 - SVE/SVE2、加密指令及 LSE 等可选特性必须依据目标 CPU 和 Go 版本确认，并提供必要的特性分派或回退。项目 Go 汇编器缺少可行 SVE 形式的助记符时，直接使用经独立编码核验的 `WORD`。
-- **Go 1.16~1.24 的 `cmd/asm` 均不支持 SVE 助记符**（实测 `CNTB` 报 `unrecognized instruction`）。若项目锁定这些版本，SVE 需以 `WORD $0x...` 机器码写入，编码由 `gcc -march=armv8-a+sve` + `objdump` 提取；完整方法、三重校验与编码速查见 [go116-word-encoding.md](go116-word-encoding.md)。
+- **Go 1.16~1.26 的 `cmd/asm` 实测均不支持 SVE 助记符**（go1.16.15/go1.24.6/go1.26.11 报 `unrecognized instruction`，GOROOT 无 SVE 指令表；1.27 需 GOEXPERIMENT=simd）。若项目锁定这些版本，SVE 需以 `WORD $0x...` 机器码写入，编码由 `gcc -march=armv8-a+sve` + `objdump` 提取；完整方法、三重校验与编码速查见 [go116-word-encoding.md](go116-word-encoding.md)。
 - arm64 无 CPUID：能力探测用 `prctl(PR_SVE_GET_VL)`（linux 专属，build tag 需 `arm64 && linux`）+ `RDVL`，映射到与 amd64 `ArchLevel` 对齐的整数；`arm64 && !linux` 必须提供返回 0 的回退文件。
 - 源项目本身存在 GOAMD64/`ArchLevel` 式多档位结构（`detect_*.s` 梯、`ArchV<n>` 命名、`>=`/`switch` 分发）时，源档选择与 arm64 档位阶梯重建见 [isa-tier-dispatch.md](isa-tier-dispatch.md)。
 - CGO 的 NEON/KSL 选择不自动适用于 Go Plan9 汇编；两者应有独立的用户决策。
