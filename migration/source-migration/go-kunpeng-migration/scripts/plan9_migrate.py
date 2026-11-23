@@ -206,6 +206,9 @@ def main():
     run.add_argument("--rounds", type=int, default=10)
     run.add_argument("--resume", action="store_true",
                      help="Skip steps already completed in migration_state.json whose artifacts still exist")
+    run.add_argument("--only", action="append", metavar="NAME",
+                     help="Restrict generate to the named recipe(s) (repeatable) — the per-group "
+                          "slice a parallel stage-4 subagent runs; other recipes are skipped")
     run.add_argument("--p0-stress", type=Path,
                      help="P0-2 concurrency stress driver (a standalone Go main package file); "
                           "required before verify when SVE candidates are present, unless the "
@@ -301,8 +304,11 @@ def main():
         # component-binding route crashes on recipe["function_id"] (z2:
         # KeyError on generate-flate-decode).
         recipes = sorted(args.recipe_dir.glob("*/recipe.json"))
+        only = set(args.only or [])
         for recipe in recipes:
             variant = recipe.parent.name
+            if only and variant not in only:
+                continue
             recipe_doc = read(recipe)
             if recipe_doc.get("skeleton_files") and recipe_doc.get("variants_spec"):
                 gen_argv = [sys.executable, "-B", str(scripts / "plan9_recipe_gen.py"),
