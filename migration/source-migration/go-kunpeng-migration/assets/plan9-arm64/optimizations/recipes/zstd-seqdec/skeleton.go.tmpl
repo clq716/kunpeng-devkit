@@ -1,0 +1,10 @@
+//go:build arm64 && !appengine && !noasm && gc
+// +build arm64,!appengine,!noasm,gc
+
+// Generated from the zstd-seqdec recipe (compose). Mirrors
+// sequenceDecs_executeSimple_amd64 (unsafe 16B-chunk discipline).
+
+package {{PACKAGE}}
+
+//go:noescape
+func {{SYMBOL}}(ctx *executeAsmContext) bool

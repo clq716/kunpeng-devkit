@@ -4,6 +4,8 @@
 // when any stream off < 8 or slot+2 passes the limit; the Go caller drains
 // the tails. bitReaderShifted is 48 bytes, stream i at pbr + 48*i.
 // Scratch discipline: R27 (REGTMP), R28 (g), R30 (LR) never touched.
+#include "textflag.h"
+
 TEXT ·{{SYMBOL}}(SB), NOSPLIT, $16-8
 	MOVD  ctx+0(FP), R0
 	MOVD  (R0), R1                 // pbr base

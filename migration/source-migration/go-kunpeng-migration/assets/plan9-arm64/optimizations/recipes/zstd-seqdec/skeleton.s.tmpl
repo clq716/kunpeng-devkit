@@ -1,0 +1,434 @@
+// zstd sequence execution — arm64 skeleton from the zstd-seqdec recipe.
+// Mirrors sequenceDecs_executeSimple_amd64 (the unsafe variant) with the
+// copy granularity adapted for Kunpeng 920: every bulk copy uses exact-tail
+// 32B chunks (floor loop + one overlapping final chunk) so a copy never
+// reads or writes past its logical end — no compressedBlockOverAlloc margin
+// dependency on either side. Per sequence: copy ll literal bytes, validate
+// mo <= outPosition+len(hist) and mo <= windowSize, copy the match from
+// history then the current buffer (byte-wise when overlapping), and advance
+// seqIndex/outPosition/litPosition. Returns false on an offset that is too
+// big. Scratch discipline: R27(REGTMP)/R28(g)/R30(LR) untouched; flags only
+// from CMP/SUBS (arm64 plain SUB sets none).
+// executeAsmContext (Go order): seqs[0:24] seqIndex[24:32] out[32:56]
+// history[56:80] literals[80:104] outPosition[104:112] litPosition[112:120]
+// windowSize[120:128]. seqVals: ll[0:8] ml[8:16] mo[16:24].
+#include "textflag.h"
+
+// func {{SYMBOL}}(ctx *executeAsmContext) bool
+TEXT ·{{SYMBOL}}(SB), NOSPLIT, $16-16
+	MOVD  ctx+0(FP), R0
+	MOVD  8(R0), R1                 // len(seqs)
+	CBZ   R1, zsx_empty
+	MOVD  (R0), R2                  // seqs base
+	MOVD  24(R0), R3                // seqIndex
+	MOVD  32(R0), R4                // out.ptr
+	MOVD  56(R0), R5                // history.ptr
+	MOVD  64(R0), R6                // len(history)
+	MOVD  80(R0), R7                // literals.ptr
+	MOVD  104(R0), R8               // outPosition
+	MOVD  112(R0), R9               // litPosition
+	MOVD  120(R0), R10              // windowSize
+	MOVD  R0, (RSP)                 // spill ctx
+
+	// seqsBase += 24 * seqIndex
+	ADD   R3<<3, R3, R11
+	ADD   R3<<1, R11, R11
+	ADD   R11, R2, R2
+	// outBase += outPosition
+	ADD   R8, R4, R4
+	// lenHist kept for the offset check; histEnd = ptr + len
+	MOVD  R6, 8(RSP)
+	ADD   R6, R5, R6
+
+zsx_main:
+	// ll = seq[0]; ml = seq[8]; mo = seq[16]
+	MOVD  (R2), R11                 // ll
+	MOVD  8(R2), R12                // ml
+	MOVD  16(R2), R13               // mo
+	CBZ   R11, zsx_check_offset
+	// copy ll literals: exact-tail chunks (floor loop + overlapping final
+	// chunk lands the cursors exactly at start+ll)
+	CMP   $32, R11
+	BLT   zsx_lit16
+	SUBS  $32, R11, R17
+zsx_lit32:
+	VLD1  (R7), [V0.B16, V1.B16]
+	VST1  [V0.B16, V1.B16], (R4)
+	ADD   $32, R7, R7
+	ADD   $32, R4, R4
+	SUBS  $32, R17, R17
+	BGE   zsx_lit32
+	ADD   R17, R7, R7               // src = start + ll - 32
+	ADD   R17, R4, R19              // dst = start + ll - 32
+	VLD1  (R7), [V0.B16, V1.B16]
+	VST1  [V0.B16, V1.B16], (R19)
+	ADD   $32, R19, R4              // cursor = start + ll
+	B     zsx_lit_done
+zsx_lit16:
+	CMP   $16, R11
+	BLT   zsx_litsmall
+	SUBS  $16, R11, R17
+zsx_lit16loop:
+	VLD1  (R7), [V0.B16]
+	VST1  [V0.B16], (R4)
+	ADD   $16, R7, R7
+	ADD   $16, R4, R4
+	SUBS  $16, R17, R17
+	BGE   zsx_lit16loop
+	ADD   R17, R7, R7
+	ADD   R17, R4, R19
+	VLD1  (R7), [V0.B16]
+	VST1  [V0.B16], (R19)
+	ADD   $16, R19, R4
+	B     zsx_lit_done
+zsx_litsmall:
+	CMP   $3, R11
+	BEQ   zsx_lit_3
+	BLT   zsx_lit_12
+	CMP   $8, R11
+	BLT   zsx_lit_47
+	B     zsx_lit_816
+zsx_lit_12:
+	SUB   $1, R11, R22              // last-byte index
+	MOVBU (R7), R20
+	MOVBU (R7)(R22), R21
+	MOVB  R20, (R4)
+	MOVB  R21, (R4)(R22)
+	ADD   R11, R7, R7
+	ADD   R11, R4, R4
+	B     zsx_lit_done
+zsx_lit_3:
+	MOVHU (R7), R20
+	MOVBU 2(R7), R21
+	MOVHU R20, (R4)
+	MOVB  R21, 2(R4)
+	ADD   $3, R7, R7
+	ADD   $3, R4, R4
+	B     zsx_lit_done
+zsx_lit_47:
+	ADD   R11, R7, R17
+	SUB   $4, R17, R17
+	MOVWU (R7), R20
+	MOVWU (R17), R21
+	MOVW  R20, (R4)
+	ADD   R11, R4, R19
+	SUB   $4, R19, R19
+	MOVW  R21, (R19)
+	ADD   R11, R7, R7
+	ADD   R11, R4, R4
+	B     zsx_lit_done
+zsx_lit_816:
+	ADD   R11, R7, R17
+	SUB   $8, R17, R17
+	MOVD  (R7), R20
+	MOVD  (R17), R21
+	MOVD  R20, (R4)
+	ADD   R11, R4, R19
+	SUB   $8, R19, R19
+	MOVD  R21, (R19)
+	ADD   R11, R7, R7
+	ADD   R11, R4, R4
+zsx_lit_done:
+	ADD   R11, R8, R8               // outPosition += ll
+	ADD   R11, R9, R9               // litPosition += ll
+
+zsx_check_offset:
+	// mo > outPosition + len(hist) || mo > windowSize → error
+	MOVD  8(RSP), R15
+	ADD   R8, R15, R15              // bound = outPosition + len(hist)
+	CMP   R15, R13                  // computes mo - bound
+	BGT   zsx_error
+	CMP   R10, R13
+	BGT   zsx_error
+	// match from history: fromHist = mo - outPosition (if > 0)
+	SUBS  R8, R13, R15
+	BLE   zsx_copy_match            // mo <= outPosition: all from current
+	// histStart = histEnd - fromHist
+	SUB   R15, R6, R16
+	// n = min(ml, fromHist): fromHist >= ml → n = ml and the whole match
+	// is served from history (skip the current-buffer copy, as amd64
+	// copy_4_end does); otherwise n = fromHist, remainder from current
+	CMP   R12, R15                  // computes fromHist - ml
+	BGE   zsx_h4_entry
+	// ---- n = fromHist (ml > fromHist): copy_5 ----
+	CMP   $32, R15
+	BLT   zsx_h5_16
+	SUBS  $32, R15, R17
+zsx_h5_32:
+	VLD1  (R16), [V0.B16, V1.B16]
+	VST1  [V0.B16, V1.B16], (R4)
+	ADD   $32, R16, R16
+	ADD   $32, R4, R4
+	SUBS  $32, R17, R17
+	BGE   zsx_h5_32
+	ADD   R17, R16, R16
+	ADD   R17, R4, R19
+	VLD1  (R16), [V0.B16, V1.B16]
+	VST1  [V0.B16, V1.B16], (R19)
+	ADD   $32, R19, R4              // R4 = outStart + n
+	B     zsx_h5_done
+zsx_h5_16:
+	CMP   $16, R15
+	BLT   zsx_h5_small
+	SUBS  $16, R15, R17
+zsx_h5_16loop:
+	VLD1  (R16), [V0.B16]
+	VST1  [V0.B16], (R4)
+	ADD   $16, R16, R16
+	ADD   $16, R4, R4
+	SUBS  $16, R17, R17
+	BGE   zsx_h5_16loop
+	ADD   R17, R16, R16
+	ADD   R17, R4, R19
+	VLD1  (R16), [V0.B16]
+	VST1  [V0.B16], (R19)
+	ADD   $16, R19, R4
+	B     zsx_h5_done
+zsx_h5_small:
+	CMP   $3, R15
+	BEQ   zsx_h5_3
+	BLT   zsx_h5_12
+	CMP   $8, R15
+	BLT   zsx_h5_47
+	B     zsx_h5_816
+zsx_h5_12:
+	SUB   $1, R15, R22              // last-byte index n-1
+	MOVBU (R16), R20
+	MOVBU (R16)(R22), R21
+	MOVB  R20, (R4)
+	MOVB  R21, (R4)(R22)
+	ADD   R15, R4, R4
+	B     zsx_h5_done
+zsx_h5_3:
+	MOVHU (R16), R20
+	MOVBU 2(R16), R21
+	MOVHU R20, (R4)
+	MOVB  R21, 2(R4)
+	ADD   $3, R4, R4
+	B     zsx_h5_done
+zsx_h5_47:
+	ADD   R15, R16, R17
+	SUB   $4, R17, R17
+	MOVWU (R16), R20
+	MOVWU (R17), R21
+	MOVW  R20, (R4)
+	ADD   R15, R4, R19
+	SUB   $4, R19, R19
+	MOVW  R21, (R19)
+	ADD   R15, R4, R4
+	B     zsx_h5_done
+zsx_h5_816:
+	ADD   R15, R16, R17
+	SUB   $8, R17, R17
+	MOVD  (R16), R20
+	MOVD  (R17), R21
+	MOVD  R20, (R4)
+	ADD   R15, R4, R19
+	SUB   $8, R19, R19
+	MOVD  R21, (R19)
+	ADD   R15, R4, R4
+zsx_h5_done:
+	ADD   R15, R8, R8               // outPosition += fromHist
+	SUB   R15, R12, R12             // ml -= fromHist
+
+zsx_copy_match:
+	// match from current buffer: src = outCursor - mo
+	SUB   R13, R4, R16
+	CMP   R13, R12                  // computes ml - mo
+	BGT   zsx_overlap               // ml > mo → overlapping byte-wise
+	CBZ   R12, zsx_handle           // ml = 0: nothing to copy
+	ADD   R12, R8, R8               // outPosition += ml
+	// exact-tail copy of ml bytes R16 → R4
+	CMP   $32, R12
+	BLT   zsx_c16
+	SUBS  $32, R12, R17
+zsx_c32:
+	VLD1  (R16), [V0.B16, V1.B16]
+	VST1  [V0.B16, V1.B16], (R4)
+	ADD   $32, R16, R16
+	ADD   $32, R4, R4
+	SUBS  $32, R17, R17
+	BGE   zsx_c32
+	ADD   R17, R16, R16
+	ADD   R17, R4, R19
+	VLD1  (R16), [V0.B16, V1.B16]
+	VST1  [V0.B16, V1.B16], (R19)
+	ADD   $32, R19, R4              // R4 = outStart + ml
+	B     zsx_handle
+zsx_c16:
+	CMP   $16, R12
+	BLT   zsx_csmall
+	SUBS  $16, R12, R17
+zsx_c16loop:
+	VLD1  (R16), [V0.B16]
+	VST1  [V0.B16], (R4)
+	ADD   $16, R16, R16
+	ADD   $16, R4, R4
+	SUBS  $16, R17, R17
+	BGE   zsx_c16loop
+	ADD   R17, R16, R16
+	ADD   R17, R4, R19
+	VLD1  (R16), [V0.B16]
+	VST1  [V0.B16], (R19)
+	ADD   $16, R19, R4
+	B     zsx_handle
+zsx_csmall:
+	CMP   $3, R12
+	BEQ   zsx_c_3
+	BLT   zsx_c_12
+	CMP   $8, R12
+	BLT   zsx_c_47
+	B     zsx_c_816
+zsx_c_12:
+	SUB   $1, R12, R22              // last-byte index ml-1
+	MOVBU (R16), R20
+	MOVBU (R16)(R22), R21
+	MOVB  R20, (R4)
+	MOVB  R21, (R4)(R22)
+	ADD   R12, R4, R4
+	B     zsx_handle
+zsx_c_3:
+	MOVHU (R16), R20
+	MOVBU 2(R16), R21
+	MOVHU R20, (R4)
+	MOVB  R21, 2(R4)
+	ADD   $3, R4, R4
+	B     zsx_handle
+zsx_c_47:
+	ADD   R12, R16, R17
+	SUB   $4, R17, R17
+	MOVWU (R16), R20
+	MOVWU (R17), R21
+	MOVW  R20, (R4)
+	ADD   R12, R4, R19
+	SUB   $4, R19, R19
+	MOVW  R21, (R19)
+	ADD   R12, R4, R4
+	B     zsx_handle
+zsx_c_816:
+	ADD   R12, R16, R17
+	SUB   $8, R17, R17
+	MOVD  (R16), R20
+	MOVD  (R17), R21
+	MOVD  R20, (R4)
+	ADD   R12, R4, R19
+	SUB   $8, R19, R19
+	MOVD  R21, (R19)
+	ADD   R12, R4, R4
+	B     zsx_handle
+
+zsx_overlap:
+	ADD   R12, R8, R8
+zsx_o_loop:
+	MOVBU (R16), R20
+	MOVB  R20, (R4)
+	ADD   $1, R16, R16
+	ADD   $1, R4, R4
+	SUBS  $1, R12, R12
+	BNE   zsx_o_loop
+	B     zsx_handle
+
+	// ---- n = ml (fromHist >= ml): copy_4, then skip match copy ----
+zsx_h4_entry:
+	CMP   $32, R12
+	BLT   zsx_h4_16
+	SUBS  $32, R12, R17
+zsx_h4_32:
+	VLD1  (R16), [V0.B16, V1.B16]
+	VST1  [V0.B16, V1.B16], (R4)
+	ADD   $32, R16, R16
+	ADD   $32, R4, R4
+	SUBS  $32, R17, R17
+	BGE   zsx_h4_32
+	ADD   R17, R16, R16
+	ADD   R17, R4, R19
+	VLD1  (R16), [V0.B16, V1.B16]
+	VST1  [V0.B16, V1.B16], (R19)
+	ADD   $32, R19, R4              // R4 = outStart + ml
+	B     zsx_h4_done
+zsx_h4_16:
+	CMP   $16, R12
+	BLT   zsx_h4_small
+	SUBS  $16, R12, R17
+zsx_h4_16loop:
+	VLD1  (R16), [V0.B16]
+	VST1  [V0.B16], (R4)
+	ADD   $16, R16, R16
+	ADD   $16, R4, R4
+	SUBS  $16, R17, R17
+	BGE   zsx_h4_16loop
+	ADD   R17, R16, R16
+	ADD   R17, R4, R19
+	VLD1  (R16), [V0.B16]
+	VST1  [V0.B16], (R19)
+	ADD   $16, R19, R4
+	B     zsx_h4_done
+zsx_h4_small:
+	CMP   $3, R12
+	BEQ   zsx_h4_3
+	BLT   zsx_h4_12
+	CMP   $8, R12
+	BLT   zsx_h4_47
+	B     zsx_h4_816
+zsx_h4_12:
+	SUB   $1, R12, R22              // last-byte index ml-1
+	MOVBU (R16), R20
+	MOVBU (R16)(R22), R21
+	MOVB  R20, (R4)
+	MOVB  R21, (R4)(R22)
+	ADD   R12, R4, R4
+	B     zsx_h4_done
+zsx_h4_3:
+	MOVHU (R16), R20
+	MOVBU 2(R16), R21
+	MOVHU R20, (R4)
+	MOVB  R21, 2(R4)
+	ADD   $3, R4, R4
+	B     zsx_h4_done
+zsx_h4_47:
+	ADD   R12, R16, R17
+	SUB   $4, R17, R17
+	MOVWU (R16), R20
+	MOVWU (R17), R21
+	MOVW  R20, (R4)
+	ADD   R12, R4, R19
+	SUB   $4, R19, R19
+	MOVW  R21, (R19)
+	ADD   R12, R4, R4
+	B     zsx_h4_done
+zsx_h4_816:
+	ADD   R12, R16, R17
+	SUB   $8, R17, R17
+	MOVD  (R16), R20
+	MOVD  (R17), R21
+	MOVD  R20, (R4)
+	ADD   R12, R4, R19
+	SUB   $8, R19, R19
+	MOVD  R21, (R19)
+	ADD   R12, R4, R4
+zsx_h4_done:
+	ADD   R12, R8, R8               // outPosition += ml (match done)
+
+zsx_handle:
+	ADD   $24, R2, R2               // next seq
+	ADD   $1, R3, R3                // seqIndex++
+	CMP   R1, R3
+	BLO   zsx_main
+
+zsx_ok:
+	MOVD  $1, R20
+	B     zsx_writeback
+zsx_error:
+	MOVD  ZR, R20
+zsx_writeback:
+	// ret + ctx{seqIndex, outPosition, litPosition}
+	MOVB  R20, ret+8(FP)
+	MOVD  (RSP), R0
+	MOVD  R3, 24(R0)
+	MOVD  R8, 104(R0)
+	MOVD  R9, 112(R0)
+	RET
+zsx_empty:
+	MOVD  $1, R20
+	MOVB  R20, ret+8(FP)
+	RET

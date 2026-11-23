@@ -3,6 +3,14 @@
  "id": "huff-encode",
  "title": "Huffman-only literal encoder (byte-wise gather + ordered LSB bitpack)",
  "kind": "recipe",
+ "kernel_shape": {
+  "family": "serial-bitstream-encode",
+  "traits": [
+   "literal-only",
+   "single-table",
+   "byte-sync-entry"
+  ]
+ },
  "state_contract": {
   "description": "Per literal: table[byte] -> (code,count); pack LSB-first into 64-bit word, flush past 64. Same BitBuf contract as encodeBytes (bits/bitLen carry, Sync discipline, EOB at end)",
   "carried_state": [
@@ -10,6 +18,11 @@
    "bit count",
    "output idx",
    "input cursor"
+  ],
+  "exits": [
+   "input_end",
+   "output_capacity",
+   "finish (EOB stays with the Go fallback — never written by asm)"
   ]
  },
  "skeleton_regions": [
@@ -21,6 +34,12 @@
  ],
  "constants_table": {
   "source": "encodeBytes loop contract in huffmanonly.go / huffmanonly_amd64.go"
+ },
+ "assertion_manifest": {
+  "text_count": "1 (hv-sve)",
+  "label_uniqueness": "single symbol encodeHuffmansArm64",
+  "word_encoding": "SVE instructions gcc+objdump verified via route C'",
+  "differential": "amd64-faithful simulation oracle mirroring huffmanonly_amd64.go/huffmanonly_amd64.s semantics (oracle NOT derived from this skeleton — workflow hard constraint 11) + consumed-byte count parity + output byte equality + EOB written only by the Go fallback"
  },
  "variants_spec": [
   {

@@ -3,6 +3,14 @@
  "id": "s2-encode",
  "title": "S2 block encoder (hash-chain, dual-candidate, repeat path)",
  "kind": "recipe",
+ "kernel_shape": {
+  "family": "block-entropy-coder",
+  "traits": [
+   "varint-format",
+   "hash6-chain",
+   "no-bitstream"
+  ]
+ },
  "state_contract": {
   "description": "Snappy/S2 block encoder: hash6 table probe, dual candidates, repeat with backward/forward extension, emit literal/copy/repeat formats; byte-identical to encodeBlockGo under the same tableBits",
   "carried_state": [

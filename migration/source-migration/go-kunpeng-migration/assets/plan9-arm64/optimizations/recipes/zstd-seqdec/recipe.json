@@ -1,0 +1,51 @@
+{
+ "schema_version": 1,
+ "id": "zstd-seqdec",
+ "title": "zstd sequence execution (literal copy + match copy from history/current)",
+ "kind": "recipe",
+ "kernel_shape": {
+  "family": "sequence-execute",
+  "traits": [
+   "literal-copy",
+   "match-copy",
+   "no-bitstream"
+  ]
+ },
+ "state_contract": {
+  "description": "Per seq: copy ll literals, validate mo against outPosition+len(hist) and windowSize, copy match from history then current buffer (overlapping byte-wise), advance seqIndex/outPosition/litPosition",
+  "carried_state": [
+   "outPosition",
+   "litPosition",
+   "seqIndex",
+   "literal/match cursors"
+  ]
+ },
+ "skeleton_regions": [
+  {
+   "id": "literal_copy",
+   "template": "match-copy-chunk16-scalar",
+   "description": "16B chunk literal copy"
+  },
+  {
+   "id": "match_copy",
+   "template": "match-copy-chunk16-scalar",
+   "description": "history + current match copy with overlap"
+  }
+ ],
+ "constants_table": {
+  "source": "seqdec_amd64.s sequenceDecs_executeSimple + seqdec_generic.go reference"
+ },
+ "variants_spec": [
+  {
+   "name": "sx1",
+   "symbol": "sequenceDecsExecuteSimpleArm64",
+   "frame": 16,
+   "level": 1
+  }
+ ],
+ "skeleton_files": {
+  "asm": "skeleton.s.tmpl",
+  "go": "skeleton.go.tmpl"
+ },
+ "package": "zstd"
+}

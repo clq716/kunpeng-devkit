@@ -3,6 +3,15 @@
  "id": "lz77-parse",
  "title": "LZ77 hash-chain parse state machine (skeleton + sub-region composition)",
  "kind": "recipe",
+ "kernel_shape": {
+  "family": "hash-chain-matcher",
+  "traits": [
+   "rolling-hash",
+   "candidate-match",
+   "tokenize",
+   "crc32c"
+  ]
+ },
  "state_contract": {
   "description": "Hash-chain match finder: per-position 4-byte hash → table probe → candidate match → token emit",
   "carried_state": [

@@ -1,0 +1,11 @@
+// Code generated from the token-encode recipe. DO NOT EDIT.
+
+//go:build arm64 && !noasmtest
+// +build arm64,!noasmtest
+
+package {{PACKAGE}}
+
+// {{SYMBOL}} mirrors encodeTokensArch on arm64; buf.Sync() discipline, the
+// token tail, capacity edges and long codes stay with the Go fallback
+// (encode_arm64.go contract). Returns the number of fully consumed tokens.
+func {{SYMBOL}}(hist *histogram, tokens []token, buf *BitBuf) int

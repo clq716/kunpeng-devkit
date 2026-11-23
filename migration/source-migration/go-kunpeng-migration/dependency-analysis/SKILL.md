@@ -242,7 +242,7 @@ fi
 rg -n -i '\b(MOVOU?|MOVDQA?|MOVDQU|MOVUPS|MOVAPS|MOVHPS|PADD\w*|PSUB\w*|PMUL\w*|PMADDWD|PANDN?|POR|PXOR|PCMPEQ\w*|PCMPGT\w*|PSHUF\w*|PUNPCK\w*|PBLEND\w*|PSLL\w*|PSRL\w*|PSRA\w*|CRC32L|CRC32Q|VPADD\w*|VPCMPEQ\w*|VPMUL\w*|VPSHUF\w*|VMOVDQ\w*)' -- "${STAGE2_ASM_FILES[@]}"
 ```
 
-**目标 ISA 对应物静态预警（强制登记，写入报告 3.2 入口登记表）**：对每个命中的 SIMD 内核，登记 arm64 侧对应物有无——NEON **无 gather/scatter**（`VGATHERDD`/`VPSCATTERQQ` 类）与**逐 lane 变长移位**（`VPSLLVQ` 类），命中即标注"NEON 侧必标量化/标量重写"；串行位流等**状态机内核**（工作流回炉判据桶 4）按配方有无预判工作量——有配方（4a）标注"配方组合生成 + 差分"；无配方（4b）标注"跳过保回退、登记配方 backlog（两现原则）"。该预警供阶段 3 向用户明示工作量、阶段 4 直接消费——避免进入阶段 4 后才发现只能手写。
+**目标 ISA 对应物静态预警（强制登记，写入报告 3.2 入口登记表）**：对每个命中的 SIMD 内核，登记 arm64 侧对应物有无——NEON **无 gather/scatter**（`VGATHERDD`/`VPSCATTERQQ` 类）与**逐 lane 变长移位**（`VPSLLVQ` 类），命中即标注"NEON 侧必标量化/标量重写"；串行位流等**状态机内核**（工作流回炉判据桶 4）按配方有无预判工作量——本阶段即可用 `plan9_recipe_gen.py list --family <形状族>` 机械预查（kernel_shape 词表见桶 4a）：有配方（4a）标注"配方组合生成 + 差分"；无配方（4b）标注"跳过保回退、登记配方 backlog（两现原则）"。该预警供阶段 3 向用户明示工作量、阶段 4 直接消费——避免进入阶段 4 后才发现只能手写。
 
 ```bash
 # 仅查看已确认的手写汇编文件头；Native 文件不进入此数组

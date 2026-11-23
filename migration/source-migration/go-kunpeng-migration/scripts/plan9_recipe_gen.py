@@ -365,6 +365,38 @@ input_end_{variant}:
     return {"recipe": recipe["id"], "mode": "inline", "stub": True, "variants_generated": len(generated), "files": generated}
 
 
+
+def list_recipes(args):
+    """Summarize the bundled recipes with their kernel shapes.
+
+    The bucket-4a "same-family" decision runs this first: match the CPG-derived
+    kernel shape (family + traits, vocabulary aligned with the dispatch
+    matrix's detectable attributes) against the declared kernel_shape, then the
+    agent confirms ABI/table specifics. Recipes without kernel_shape are
+    reported as missing — new recipes must declare it (workflow bucket 4a).
+    """
+    recipes_root = Path(__file__).resolve().parent.parent / "assets" / "plan9-arm64" / "optimizations" / "recipes"
+    rows = []
+    for recipe_path in sorted(recipes_root.glob("*/recipe.json")):
+        recipe = read(recipe_path)
+        shape = recipe.get("kernel_shape") or {}
+        rows.append(
+            {
+                "id": recipe.get("id", recipe_path.parent.name),
+                "package": recipe.get("package", ""),
+                "family": shape.get("family"),
+                "traits": shape.get("traits", []),
+                "variants": len(recipe.get("variants_spec") or []),
+                "shape_declared": bool(shape),
+            }
+        )
+    if args.family:
+        rows = [r for r in rows if r["family"] == args.family]
+    if args.trait:
+        rows = [r for r in rows if args.trait in r["traits"]]
+    return {"recipes_root": str(recipes_root), "matched": len(rows), "recipes": rows}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -389,12 +421,18 @@ def main():
     compose.add_argument("--package", help="Go package for generated declarations (file mode)")
     compose.add_argument("--allow-stub", action="store_true", help="Permit the legacy inline stub mode (placeholder ABI, no region rendering)")
 
+    listing = sub.add_parser("list", help="List bundled recipes with kernel shapes (bucket-4a family lookup)")
+    listing.add_argument("--family", help="Filter by kernel-shape family (e.g. serial-bitstream-decode)")
+    listing.add_argument("--trait", help="Filter by a required trait (e.g. match-copy)")
+
     args = p.parse_args()
     try:
         if args.command == "gen":
             result = gen_recipe(args)
         elif args.command == "compose":
             result = compose_recipe(args)
+        elif args.command == "list":
+            result = list_recipes(args)
         else:
             result = gen_entries(args)
         print(json.dumps(result, ensure_ascii=False, indent=1))
