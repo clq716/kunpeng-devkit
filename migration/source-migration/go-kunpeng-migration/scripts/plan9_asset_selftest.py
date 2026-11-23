@@ -759,6 +759,65 @@ def check_kernel_build(assets: Path, work_dir: Path):
     }
 
 
+def check_recipes(assets: Path):
+    """B5: compose each recipe (production generator) and require every
+    variant's smoke assemble; differential_test.go.tmpl files get a gofmt
+    parse gate. Their functional runs consume project deps by design
+    (integrate.py + mirrors) and are exercised at integration time."""
+    import subprocess as _sp
+    import sys as _sys
+
+    scripts = Path(__file__).resolve().parent
+    opt = assets / "optimizations"
+    failures, summary = [], []
+    for rd in sorted((opt / "recipes").iterdir()):
+        rj = rd / "recipe.json"
+        if not rj.exists():
+            continue
+        doc = _read(rj)
+        package = doc.get("package", "kselftest")
+        out = Path("/tmp/selftest-recipes") / rd.name
+        r = _sp.run([_sys.executable, "-B", str(scripts / "plan9_recipe_gen.py"),
+                     "compose", "--recipe", str(rj), "--output", str(out),
+                     "--package", package],
+                    capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            failures.append({"recipe": rd.name, "stage": "compose",
+                             "error": (r.stderr or r.stdout).strip().splitlines()[-3:]})
+            continue
+        try:
+            result = _read(out / "compose-result.json")
+        except (OSError, ValueError):
+            failures.append({"recipe": rd.name, "stage": "result-json",
+                             "error": "compose-result.json unreadable"})
+            continue
+        bad = [f for f in result.get("files", []) if f.get("assembled") is False]
+        entry = {"recipe": rd.name, "variants": len(result.get("files", [])),
+                 "sve_variants": sum(1 for f in result.get("files", []) if f.get("sve_markers")),
+                 "smoke_failed": len(bad)}
+        dt = rd / "differential_test.go.tmpl"
+        if dt.exists():
+            # Render template placeholders first — {{SYMBOL}} is not Go
+            # syntax (z5-b5: raw gofmt on unrendered templates false-fails).
+            import re as _re3
+            rendered = _re3.sub(r"\{\{PACKAGE\}\}", "kselftest", dt.read_text(encoding="utf-8"))
+            rendered = _re3.sub(r"\{\{SYMBOL\}\}", rd.name.replace("-", "_") + "Probe", rendered)
+            tmp_dt = Path("/tmp/selftest-recipes") / f"{rd.name}.diff.go"
+            tmp_dt.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dt.write_text(rendered, encoding="utf-8")
+            g = _sp.run(["gofmt", "-e", str(tmp_dt)], capture_output=True, text=True, timeout=60)
+            entry["diff_tmpl"] = "parse-ok" if g.returncode == 0 else "parse-fail"
+            if g.returncode != 0:
+                failures.append({"recipe": rd.name, "stage": "diff-template",
+                                 "error": g.stderr.strip().splitlines()[:3]})
+        summary.append(entry)
+        if bad:
+            failures.append({"recipe": rd.name, "stage": "smoke",
+                             "variants": [f["variant"] for f in bad]})
+    return {"schema_version": 1, "check": "recipe-check",
+            "recipes": summary, "failures": failures, "passed": not failures}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -787,6 +846,11 @@ def main():
 
     kb = sub.add_parser("kernel-build", help="B4: kernels scoped Go build — render go+asm pair "
                                              "into one module, go build + go vet (asmdecl), run shipped tests")
+    rc = sub.add_parser("recipe-check", help="B5: compose every recipe + per-variant smoke assemble; "
+                                             "differential_test templates get a gofmt syntax gate "
+                                             "(their functional run is integration-tier)")
+    rc.add_argument("--assets", type=Path, default=default_assets)
+
     kb.add_argument("--assets", type=Path, default=default_assets)
     kb.add_argument("--work-dir", type=Path, default=Path("/tmp/selftest-kbuild"))
 
@@ -804,6 +868,8 @@ def main():
         result = check_build(args.assets, args.work_dir, args.only or [], args.kernels)
     elif args.command == "kernel-build":
         result = check_kernel_build(args.assets, args.work_dir)
+    elif args.command == "recipe-check":
+        result = check_recipes(args.assets)
     else:  # pragma: no cover — argparse enforces the choices above
         p.error(f"unknown command {args.command}")
 
