@@ -157,19 +157,41 @@ h4x_s3_d:
 	B     h4x_cond
 
 h4x_done:
-	// write back reader states and decoded
+	// Rebuild each stream's value in the sentinel form restoreFromAsm
+	// requires: (Load64(in, off) | 1) << bitsRead. The working value's low
+	// bitsRead bits are the raw consumed bits from prepareForAsm's window
+	// (not zeros), so TrailingZeros64 of the working value is meaningless;
+	// the amd64 loop does the same reload | 1 dance before its writeback.
+	// (920B compress round: raw writeback over-counted consumed and
+	// under-decoded tails — TestDecompress4X failed 1 byte short.)
 	MOVD  (RSP), R1
+	MOVD  (R1), R25              // br0.in.ptr
+	MOVD  (R25)(R2), R26         // Load64(in, off)
+	ORR   $1, R26, R26
+	LSL   R10, R26, R26
 	MOVD  R2, 24(R1)
-	MOVD  R6, 32(R1)
+	MOVD  R26, 32(R1)
 	MOVB  R10, 40(R1)
+	MOVD  48(R1), R25            // br1.in.ptr
+	MOVD  (R25)(R3), R26
+	ORR   $1, R26, R26
+	LSL   R11, R26, R26
 	MOVD  R3, 72(R1)
-	MOVD  R7, 80(R1)
+	MOVD  R26, 80(R1)
 	MOVB  R11, 88(R1)
+	MOVD  96(R1), R25            // br2.in.ptr
+	MOVD  (R25)(R4), R26
+	ORR   $1, R26, R26
+	LSL   R12, R26, R26
 	MOVD  R4, 120(R1)
-	MOVD  R8, 128(R1)
+	MOVD  R26, 128(R1)
 	MOVB  R12, 136(R1)
+	MOVD  144(R1), R25           // br3.in.ptr
+	MOVD  (R25)(R5), R26
+	ORR   $1, R26, R26
+	LSL   R13, R26, R26
 	MOVD  R5, 168(R1)
-	MOVD  R9, 176(R1)
+	MOVD  R26, 176(R1)
 	MOVB  R13, 184(R1)
 	MOVD  ctx+0(FP), R0
 	SUB   R20, R24, R25           // slot bytes consumed per stream

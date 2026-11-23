@@ -18495,6 +18495,339 @@
      "result": "ordered-lane-values"
     }
    }
+  },
+  {
+   "id": "huffman-entry-decode-scalar",
+   "kind": "region",
+   "semantic": "short-table Huffman entry decode: peek 12 bits, lookup, split payload/count/extra, long-code marker branch",
+   "keywords": [
+    "huffman",
+    "decode",
+    "peek",
+    "short",
+    "table",
+    "literal",
+    "entry"
+   ],
+   "corpus_ids": [],
+   "min_go": "1.16",
+   "features": [],
+   "region_match": {
+    "family": "huffman-entry-decode",
+    "required": {
+     "operation": "huffman-entry-decode",
+     "element_bits": 32,
+     "peek_bits": 12,
+     "table": "short-code-lookup",
+     "access": "read-only",
+     "effects": "no-memory-writes",
+     "result": "symbol-payload-count-longmarker",
+     "long_code": "marker-bit-host-resolved"
+    },
+    "isa": "scalar"
+   },
+   "parameters": {
+    "bitbuf": {
+     "type": "gpr"
+    },
+    "table": {
+     "type": "gpr"
+    },
+    "idx": {
+     "type": "gpr"
+    },
+    "entry": {
+     "type": "gpr"
+    },
+    "cnt": {
+     "type": "gpr"
+    },
+    "symextra": {
+     "type": "gpr"
+    },
+    "label": {
+     "type": "label"
+    }
+   },
+   "inputs": [
+    "bitbuf",
+    "table"
+   ],
+   "outputs": [
+    "entry",
+    "cnt",
+    "symextra"
+   ],
+   "clobbers": [
+    "idx"
+   ],
+   "flags": "clobber",
+   "conditions": {
+    "bitbuf_state": "{{bitbuf}} carries at least 12 valid low bits (host refills before entering).",
+    "short_table": "{{table}} is the first-level short-code lookup (4096 packed uint32 entries); the long table and its consumption stay with the host.",
+    "marker": "Entry bit 25 is the long-code marker; the block branches to {{label}}_long and the host resolves the second-level lookup."
+   },
+   "distinct": [
+    [
+     "bitbuf",
+     "table",
+     "idx",
+     "entry",
+     "cnt",
+     "symextra"
+    ]
+   ],
+   "memory_effects": [
+    "Reads one uint32 table entry per invocation; writes nothing."
+   ],
+   "file": "huffman-entry-decode-scalar.s.tmpl",
+   "validation": {
+    "status": "candidate"
+   },
+   "performance_review": {
+    "evidence_id": "template-draft-20261123",
+    "kind": "host-overhead"
+   }
+  },
+  {
+   "id": "match-copy-broadcast-scalar",
+   "kind": "region",
+   "semantic": "distance==1 RLE match copy: 16-byte vector broadcast forward fill",
+   "keywords": [
+    "match",
+    "copy",
+    "broadcast",
+    "rle",
+    "distance",
+    "vdup",
+    "inflate"
+   ],
+   "corpus_ids": [],
+   "min_go": "1.16",
+   "features": [],
+   "region_match": {
+    "family": "match-copy-broadcast",
+    "required": {
+     "operation": "broadcast-copy",
+     "element_bits": 8,
+     "distance": "1",
+     "access": "in-place-forward-fill",
+     "effects": "output-writes",
+     "dependency": "distance-dependent",
+     "result": "filled-run-bytes"
+    },
+    "isa": "neon"
+   },
+   "parameters": {
+    "out": {
+     "type": "gpr"
+    },
+    "len": {
+     "type": "gpr"
+    },
+    "vec": {
+     "type": "vector"
+    },
+    "label": {
+     "type": "label"
+    }
+   },
+   "inputs": [
+    "out",
+    "len"
+   ],
+   "outputs": [
+    "out",
+    "len"
+   ],
+   "clobbers": [
+    "vec"
+   ],
+   "flags": "clobber",
+   "conditions": {
+    "dist_one": "The host dispatches here only for distance == 1 (every output byte equals its predecessor).",
+    "len_guard": "{{len}} is the remaining run length (>= 1); the final partial 16-byte store overwrites bytes the host's written-count keeps.",
+    "no_overlap_hazard": "The broadcast load happens before any store touches the window."
+   },
+   "distinct": [
+    [
+     "out",
+     "len"
+    ]
+   ],
+   "memory_effects": [
+    "Reads 16 bytes at out (first window), writes out[0:len] rounded up to 16-byte steps."
+   ],
+   "file": "match-copy-broadcast-scalar.s.tmpl",
+   "validation": {
+    "status": "candidate"
+   },
+   "performance_review": {
+    "evidence_id": "template-draft-20261123",
+    "kind": "host-overhead"
+   }
+  },
+  {
+   "id": "match-copy-chunk16-neon",
+   "kind": "region",
+   "semantic": "single 16-byte NEON match-copy step (usable for dist < 16 overlap windows)",
+   "keywords": [
+    "match",
+    "copy",
+    "16",
+    "neon",
+    "vld1",
+    "vst1",
+    "overlap"
+   ],
+   "corpus_ids": [],
+   "min_go": "1.16",
+   "features": [],
+   "region_match": {
+    "family": "match-copy-chunk16",
+    "required": {
+     "operation": "match-copy",
+     "element_bits": 8,
+     "access": "contiguous",
+     "effects": "output-writes",
+     "dependency": "distance-dependent",
+     "result": "copied-match-bytes"
+    },
+    "isa": "neon"
+   },
+   "parameters": {
+    "src": {
+     "type": "gpr"
+    },
+    "out": {
+     "type": "gpr"
+    },
+    "vec": {
+     "type": "vector"
+    }
+   },
+   "inputs": [
+    "src"
+   ],
+   "outputs": [
+    "out"
+   ],
+   "clobbers": [
+    "vec"
+   ],
+   "flags": "clobber",
+   "conditions": {
+    "single_step": "One load/store pair per invocation; the host owns the loop, the remaining-length guard and the step dispatch.",
+    "overlap": "For dist < 16 the load window must not read past the write position (min(chunk, dist) rule); dist >= 16 is always safe."
+   },
+   "distinct": [
+    [
+     "src",
+     "out"
+    ]
+   ],
+   "memory_effects": [
+    "Reads 16 bytes at src, writes 16 bytes at out."
+   ],
+   "file": "match-copy-chunk16.s.tmpl",
+   "validation": {
+    "status": "candidate"
+   },
+   "performance_review": {
+    "evidence_id": "template-draft-20261123",
+    "kind": "host-overhead"
+   }
+  },
+  {
+   "id": "exact-tail-copy32-scalar",
+   "kind": "region",
+   "semantic": "exact-tail copy: 32-byte steps closed by one overlapping 32-byte step, cursors land at start+len, no read or write past the range",
+   "keywords": [
+    "copy",
+    "exact-tail",
+    "literal",
+    "match",
+    "literals",
+    "memcpy",
+    "neon"
+   ],
+   "corpus_ids": [],
+   "min_go": "1.16",
+   "features": [],
+   "region_match": {
+    "family": "exact-tail-copy",
+    "required": {
+     "operation": "exact-tail-copy",
+     "element_bits": 8,
+     "step": "32",
+     "access": "contiguous",
+     "effects": "output-writes",
+     "dependency": "length-only",
+     "result": "copied-bytes-cursors-at-end"
+    },
+    "isa": "neon"
+   },
+   "parameters": {
+    "src": {
+     "type": "gpr"
+    },
+    "dst": {
+     "type": "gpr"
+    },
+    "len": {
+     "type": "gpr"
+    },
+    "tmp": {
+     "type": "gpr"
+    },
+    "end": {
+     "type": "gpr"
+    },
+    "label": {
+     "type": "label"
+    }
+   },
+   "inputs": [
+    "src",
+    "dst",
+    "len"
+   ],
+   "outputs": [
+    "src",
+    "dst"
+   ],
+   "clobbers": [
+    "tmp",
+    "end"
+   ],
+   "flags": "clobber",
+   "conditions": {
+    "len_floor": "{{len}} is the run length and is at least 32 on entry (the host dispatches smaller sizes to byte / word forms).",
+    "len_preserved": "{{len}} is not modified; {{src}} and {{dst}} leave pointing one past the copied range.",
+    "distinct_or_dst_below": "src and dst are distinct buffers or dst lies below src: this is a forward copy, so a dst inside src needs a backward copy instead."
+   },
+   "distinct": [
+    [
+     "src",
+     "dst",
+     "len",
+     "tmp",
+     "end"
+    ]
+   ],
+   "memory_effects": [
+    "Reads exactly src[0:len] and writes exactly dst[0:len] (the closing step re-reads and re-writes the last 32 bytes)."
+   ],
+   "file": "exact-tail-copy32-scalar.s.tmpl",
+   "validation": {
+    "status": "functionally-validated",
+    "evidence": [
+     "z08: the discipline is the copy engine of the zstd sequence-execution and fused sequence-decode kernels (30k-context differentials, full zstd suite); the s2 LZ4 converters use the same shape with 16/64-byte steps."
+    ],
+    "source_sha256": {
+     "asm": "0c873feb131f4e6807037e64db6161abb989da90cd203d8eddba3c08da81e6bc"
+    }
+   }
   }
  ]
 }

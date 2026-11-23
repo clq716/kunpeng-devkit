@@ -4,8 +4,9 @@
 // pulls 4 bytes when bitsRead >= 32 (subtract 32 first, then merge the
 // little-endian word shifted by the new bitsRead), each symbol peeks
 // value >> peekBits, splits the uint16 table entry into (byte, nbBits),
-// consumes, and stores one output byte. Exit when off < 8; overflow when
-// out would pass the cap (decoded = -1). Region lineage: bitbuf-refill64
+// consumes, and stores one output byte. Exit when off < 8; overflow exits
+// hand back partial progress (never decoded = -1 — host slices unchecked).
+// Region lineage: bitbuf-refill64
 // discipline for the fill, u64-highest-set-index-style entry split.
 #include "textflag.h"
 
@@ -127,7 +128,17 @@ h1x_cond:
 	RET
 
 h1x_err:
+	// Exit like the amd64 loop: never signal an error via ctx.decoded.
+	// The host does dst = dst[:ctx.decoded] unchecked, so a negative value
+	// panics; instead hand back the (partial) progress and the reader
+	// state, and let the Go tail produce ErrMaxDecodedSizeExceeded.
+	// (920B compress round: corrupt-input fuzz caught the old decoded=-1.)
 	MOVD  ctx+0(FP), R0
-	MOVD  $-1, R1
-	MOVD  R1, 40(R0)
+	MOVD  16(R0), R2               // out base
+	SUB   R2, R1, R2               // decoded = cursor - base (0 on initial-cap exit)
+	MOVD  R2, 40(R0)
+	MOVD  (R0), R3
+	MOVD  R5, 24(R3)
+	MOVD  R6, 32(R3)
+	MOVB  R7, 40(R3)
 	RET
