@@ -1,0 +1,30 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// SPDX-License-Identifier: MulanPSL-2.0
+package kselftest
+
+import (
+	"encoding/binary"
+	"os"
+)
+
+// arm64HasSVE reads AT_HWCAP from /proc/self/auxv and checks HWCAP_SVE
+// (bit 20). SVE kernels must not be invoked without it (SIGILL otherwise);
+// the differential tier skips them on non-SVE hosts instead.
+func arm64HasSVE() bool {
+	data, err := os.ReadFile("/proc/self/auxv")
+	if err != nil {
+		return false
+	}
+	const atHWCAP = 16
+	const hwcapSVE = 1 << 20
+	for i := 0; i+16 <= len(data); i += 16 {
+		tag := binary.LittleEndian.Uint64(data[i:])
+		val := binary.LittleEndian.Uint64(data[i+8:])
+		if tag == atHWCAP {
+			return val&hwcapSVE != 0
+		}
+	}
+	return false
+}

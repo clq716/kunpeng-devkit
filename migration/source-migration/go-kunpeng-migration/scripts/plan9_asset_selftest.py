@@ -730,6 +730,14 @@ def check_kernel_build(assets: Path, work_dir: Path):
         except Exception as exc:  # noqa: BLE001
             failures.append({"id": kid, "stage": "render", "error": [str(exc)[:200]]})
 
+    # B6 oracle tier: drop the differential templates into the module (they
+    # reference the rendered FUNCTION names — no placeholders to expand).
+    oracle_dir = assets / "selftest_oracles"
+    if oracle_dir.is_dir():
+        for ot in sorted(oracle_dir.glob("*.go.tmpl")):
+            dest = mod / (ot.name[: -len(".tmpl")])
+            dest.write_text(ot.read_text(encoding="utf-8"), encoding="utf-8")
+
     build = _sp.run([go, "build", "./..."], cwd=mod, capture_output=True, text=True,
                     timeout=900, env=env)
     if build.returncode != 0:
