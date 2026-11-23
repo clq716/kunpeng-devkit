@@ -669,6 +669,96 @@ def check_build(assets: Path, work_dir: Path, only, with_kernels):
     }
 
 
+def check_kernel_build(assets: Path, work_dir: Path):
+    """B4: the strongest asset-local tier — render every kernel's go+asm
+    template pair into one Go module (PACKAGE=kselftest, FUNCTION=<id>), then
+    a single `go build` + `go vet` (asmdecl catches frame/decl drift) and
+    `go test` for kernels shipping a test template."""
+    import os
+    import shutil as _sh
+    import subprocess as _sp
+    import sys as _sys
+
+    scripts = Path(__file__).resolve().parent
+    opt = assets / "optimizations"
+    doc = _read(opt / "kernels.json")
+    go = _sh.which("go")
+    if not go:
+        return {"schema_version": 1, "check": "kernel-build", "passed": False,
+                "failures": [{"check": "env", "error": "go toolchain not found"}]}
+    if work_dir.exists():
+        _sh.rmtree(work_dir)
+    mod = work_dir / "module"
+    mod.mkdir(parents=True)
+    (mod / "go.mod").write_text("module kselftest\n\ngo 1.16\n", encoding="utf-8")
+    env = dict(os.environ, GOOS="linux", GOARCH="arm64", GOTOOLCHAIN="local",
+               GOCACHE=str(work_dir / "gocache"))
+    failures = []
+    rendered = []
+    for item in doc["templates"]:
+        kid = item["id"]
+        func = kid.replace("-", "_")
+        files = item.get("files") or {}
+        try:
+            go_src = (opt / files["go"]).read_text(encoding="utf-8")
+            asm_src = (opt / files["asm"]).read_text(encoding="utf-8")
+            import re as _re
+            for ph, val in ((r"\{\{PACKAGE\}\}", "kselftest"), (r"\{\{FUNCTION\}\}", func)):
+                go_src = _re.sub(ph, val, go_src)
+                asm_src = _re.sub(ph, val, asm_src)
+            if "// SVE:" in asm_src:
+                tmp_in = work_dir / f"{kid}.body.s"
+                tmp_in.write_text(_annotate_sve_bases(asm_src), encoding="utf-8")
+                tmp_out = work_dir / f"{kid}.lowered.s"
+                r = _sp.run([_sys.executable, "-B", str(scripts / "plan9_emit.py"),
+                             "--input", str(tmp_in), "--output", str(tmp_out)],
+                            capture_output=True, text=True, timeout=300, env=env)
+                if r.returncode != 0:
+                    failures.append({"id": kid, "stage": "lower",
+                                     "error": (r.stderr or r.stdout).strip().splitlines()[-2:]})
+                    continue
+                asm_src = tmp_out.read_text(encoding="utf-8")
+            (mod / f"{kid}_arm64.go").write_text(go_src, encoding="utf-8")
+            (mod / f"{kid}_arm64.s").write_text(asm_src, encoding="utf-8")
+            if "test" in files:
+                test_src = (opt / files["test"]).read_text(encoding="utf-8")
+                import re as _re2
+                test_src = _re2.sub(r"\{\{PACKAGE\}\}", "kselftest", test_src)
+                test_src = _re2.sub(r"\{\{FUNCTION\}\}", func, test_src)
+                (mod / f"{kid}_test.go").write_text(test_src, encoding="utf-8")
+            rendered.append(kid)
+        except Exception as exc:  # noqa: BLE001
+            failures.append({"id": kid, "stage": "render", "error": [str(exc)[:200]]})
+
+    build = _sp.run([go, "build", "./..."], cwd=mod, capture_output=True, text=True,
+                    timeout=900, env=env)
+    if build.returncode != 0:
+        failures.append({"stage": "go-build", "error": build.stderr.strip().splitlines()[:12]})
+    vet = _sp.run([go, "vet", "./..."], cwd=mod, capture_output=True, text=True,
+                  timeout=900, env=env)
+    if vet.returncode != 0:
+        failures.append({"stage": "go-vet", "error": vet.stderr.strip().splitlines()[:12]})
+    import platform as _plat
+    test_skipped = _plat.machine() not in ("aarch64", "arm64")
+    if test_skipped:
+        # arm64 test binaries cannot exec on an x86 host — the authoritative
+        # test pass runs on the 920B target (build+vet already ran here).
+        test = type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+    else:
+        test = _sp.run([go, "test", "-count=1", "./..."], cwd=mod, capture_output=True,
+                       text=True, timeout=900, env=env)
+        if test.returncode != 0:
+            failures.append({"stage": "go-test", "error": test.stderr.strip().splitlines()[:8]})
+    return {
+        "schema_version": 1, "check": "kernel-build",
+        "kernels": len(doc["templates"]), "rendered": len(rendered),
+        "module": str(mod),
+        "test_skipped_non_arm64": test_skipped,
+        "test_output_tail": [l for l in test.stdout.splitlines() if l.startswith(("ok", "FAIL", "---"))][:6],
+        "failures": failures, "passed": not failures,
+    }
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -695,6 +785,11 @@ def main():
                     help="restrict to templates whose id contains this substring (repeatable)")
     bc.add_argument("--kernels", action="store_true", help="also check kernels/ templates")
 
+    kb = sub.add_parser("kernel-build", help="B4: kernels scoped Go build — render go+asm pair "
+                                             "into one module, go build + go vet (asmdecl), run shipped tests")
+    kb.add_argument("--assets", type=Path, default=default_assets)
+    kb.add_argument("--work-dir", type=Path, default=Path("/tmp/selftest-kbuild"))
+
     # Later batches register their subcommands here (atoms / build-check /
     # func-check) — one commit per batch keeps each addition reviewable.
     args = p.parse_args()
@@ -707,6 +802,8 @@ def main():
         result = check_operators(args.assets, args.work_dir)
     elif args.command == "build-check":
         result = check_build(args.assets, args.work_dir, args.only or [], args.kernels)
+    elif args.command == "kernel-build":
+        result = check_kernel_build(args.assets, args.work_dir)
     else:  # pragma: no cover — argparse enforces the choices above
         p.error(f"unknown command {args.command}")
 
