@@ -226,16 +226,20 @@ def compose_recipe(args):
         asm_tmpl = (recipe_dir / files_field["asm"]).read_text(encoding="utf-8")
         go_tmpl = (recipe_dir / files_field["go"]).read_text(encoding="utf-8") if "go" in files_field else None
         package = args.package or recipe.get("package", "")
+        emit_blocks = recipe.get("emit_blocks") or {}
         generated = []
         for spec in variants_spec:
             vals = {k.upper(): str(v) for k, v in spec.items() if k != "name"}
             vals["PACKAGE"] = package
+            blocks = emit_blocks.get(spec.get("format", "s2")) or {}
             asm = asm_tmpl
             go_src = go_tmpl
             for key, value in vals.items():
                 asm = asm.replace("{{" + key + "}}", value)
                 if go_src is not None:
                     go_src = go_src.replace("{{" + key + "}}", value)
+            for key, value in blocks.items():
+                asm = asm.replace("{{" + key.upper() + "}}", value)
             asm_file = output_dir / f"{spec['name']}_arm64.s"
             asm_file.write_text(asm, encoding="utf-8")
             entry = {"variant": spec["name"], "symbol": spec["symbol"], "asm": str(asm_file)}

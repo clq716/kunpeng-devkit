@@ -102,11 +102,81 @@
    "table_off": 0,
    "frame": 16,
    "level": 1
+  },
+  {
+   "name": "sn-def",
+   "symbol": "encodeSnappyBlockAsm",
+   "format": "snappy",
+   "table_bits": 14,
+   "hash_shift": 50,
+   "table_mask": 16383,
+   "table_size": 65536,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "sn-64K",
+   "symbol": "encodeSnappyBlockAsm64K",
+   "format": "snappy",
+   "table_bits": 14,
+   "hash_shift": 50,
+   "table_mask": 16383,
+   "table_size": 65536,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "sn-12B",
+   "symbol": "encodeSnappyBlockAsm12B",
+   "format": "snappy",
+   "table_bits": 12,
+   "hash_shift": 52,
+   "table_mask": 4095,
+   "table_size": 16384,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "sn-10B",
+   "symbol": "encodeSnappyBlockAsm10B",
+   "format": "snappy",
+   "table_bits": 10,
+   "hash_shift": 54,
+   "table_mask": 1023,
+   "table_size": 4096,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "sn-8B",
+   "symbol": "encodeSnappyBlockAsm8B",
+   "format": "snappy",
+   "table_bits": 8,
+   "hash_shift": 56,
+   "table_mask": 255,
+   "table_size": 1024,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
   }
  ],
  "skeleton_files": {
   "asm": "skeleton.s.tmpl",
   "go": "skeleton.go.tmpl"
  },
- "package": "s2"
+ "package": "s2",
+ "emit_blocks": {
+  "s2": {
+   "rep_emit": "\tCMP   $0, R23\n\tBEQ   se_rep_emitcopy\n\tBL    se_emit_repeat\n\tB     se_rep_emitted\nse_rep_emitcopy:\n\tBL    se_emit_copy\nse_rep_emitted:",
+   "copy_emit": "\tBL    se_emit_copy"
+  },
+  "snappy": {
+   "rep_emit": "\tBL    se_emit_copy_nr",
+   "copy_emit": "\tBL    se_emit_copy_nr"
+  }
+ }
 }
