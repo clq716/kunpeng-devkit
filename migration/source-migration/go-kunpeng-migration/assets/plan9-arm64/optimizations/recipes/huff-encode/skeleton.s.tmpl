@@ -60,9 +60,8 @@ hv_main:
 	LSL   R8, R13, R13
 	ORR   R13, R7, R7
 	ADD   R14, R8, R8
-	// store word + re-base
-	LSL   $3, R6, R15
-	ADD   R4, R15, R15
+	// store word + re-base (byte-offset overlapping store, as the reference)
+	ADD   R6, R4, R15
 	MOVD  R7, (R15)
 	LSR   $3, R8, R16                // size = bitLen / 8
 	ADD   R16, R6, R6
@@ -86,17 +85,10 @@ hv_tailloop:
 	B     hv_tailloop
 
 hv_finale:
-	// final store + re-base. The EOB token is left to the Go continuation
-	// (the amd64 kernel does the same: its wrapper encodeBytes appends it),
-	// so the carried state is exactly "all input literals packed".
-	LSL   $3, R6, R15
-	ADD   R4, R15, R15
-	MOVD  R7, (R15)
-	LSR   $3, R8, R16
-	ADD   R16, R6, R6
-	LSL   $3, R16, R16
-	LSR   R16, R7, R7
-	SUB   R16, R8, R8
+	// No final store: pending bits stay carried (tail packs at most 3
+	// literals, so bitLen < 8 + 45 < 64). The Go continuation's single
+	// finale store is the authoritative one — mirroring the amd64 kernel,
+	// which also returns with pending state for its wrapper to drain.
 
 hv_return:
 	MOVD  R6, 24(R3)                 // buf.idx
@@ -115,6 +107,7 @@ hv_zero:
 hv_litcode:
 	LSL   $2, R12, R12
 	MOVD  8(RSP), R15                // hist base
+	ADD   $124, R15, R15             // skip distanceCodes[31]uint32
 	ADD   R12, R15, R15
 	MOVWU (R15), R12                 // entry (u32, code | count<<24)
 	LSR   $24, R12, R14              // count
