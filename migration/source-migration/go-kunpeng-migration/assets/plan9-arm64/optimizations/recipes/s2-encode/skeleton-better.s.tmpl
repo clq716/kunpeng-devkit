@@ -36,11 +36,10 @@ TEXT ·{{SYMBOL}}(SB), NOSPLIT, $40-104
 bt_outer:
 	MOVD  ZR, R11                    // candidateL = 0
 bt_inner:
-	// nextS = s + (s-nextEmit)>>7 + 1
+	// nextS = s + (s-nextEmit)>>7 + 1 (snappy caps the skip at 100)
 	SUB   R23, R21, R13
 	LSR   $7, R13, R13
-	ADD   R21, R13, R13
-	ADD   $1, R13, R13               // nextS
+{{NEXTS_BLOCK}}
 	CMP   R22, R13
 	BGT   bt_remainder
 	// hashL = hash7(cv); hashS = hash4(cv); candidates + stores
@@ -54,25 +53,13 @@ bt_inner:
 	MOVWU (R26)(R7<<2), R14          // candidateS
 	MOVW  R21, (R25)(R6<<2)          // lTable[hashL] = s
 	MOVW  R21, (R26)(R7<<2)          // sTable[hashS] = s
-	// valLong = load64(candidateL); valShort = load64(candidateS)
-	MOVD  (R20)(R11), R5             // valLong
-	MOVD  (R20)(R14), R15            // valShort
-	// cv == valLong: break
-	CMP   R5, R12
-	BEQ   bt_match
-	// cv == valShort: candidateL = candidateS; break
-	CMP   R15, R12
-	BNE   bt_no_short8
-	MOVD  R14, R11
-	B     bt_match
-bt_no_short8:
-	// uint32(cv) == uint32(valLong): break
-	AND   $0xffffffff, R12, R16
-	AND   $0xffffffff, R5, R17
+{{MATCH8B_BLOCK}}
+	AND   $0xffffffff, R12, R16      // U32(cv)
+	MOVWU (R20)(R11), R17            // U32(load32(candidateL))
 	CMP   R17, R16
 	BEQ   bt_match
-	// uint32(cv) == uint32(valShort): retry long at s+1, else short candidate
-	AND   $0xffffffff, R15, R17
+	// U32(cv) == U32(candidateS): retry long at s+1, else short candidate
+	MOVWU (R20)(R14), R17
 	CMP   R17, R16
 	BNE   bt_advance
 	LSR   $8, R12, R4
@@ -179,25 +166,7 @@ bt_emit:
 	SUB   R23, R14, R2
 	BL    se_emit_lit
 	ADD   R0, R19, R19
-	// repeat == offset ? emitRepeat : emitCopy + repeat = offset
-	MOVD  32(RSP), R15
-	CMP   R15, R24
-	BNE   bt_emit_copy
-	MOVD  8(RSP), R3
-	ADD   R19, R3, R3
-	MOVD  R15, R1
-	SUB   R14, R21, R2
-	BL    se_emit_repeat
-	ADD   R0, R19, R19
-	B     bt_after_emit
-bt_emit_copy:
-	MOVD  8(RSP), R3
-	ADD   R19, R3, R3
-	MOVD  R15, R1
-	SUB   R14, R21, R2
-	BL    se_emit_copy
-	ADD   R0, R19, R19
-	MOVD  R15, R24                   // repeat = offset
+{{EMIT_BLOCK}}
 bt_after_emit:
 	// nextEmit = s; if s >= sLimit goto remainder
 	MOVD  R21, R23

@@ -252,6 +252,101 @@
    "table_off": 0,
    "frame": 40,
    "level": 1
+  },
+  {
+   "name": "sbt-def",
+   "symbol": "encodeSnappyBetterBlockAsm",
+   "skeleton": "better",
+   "format": "better-snappy",
+   "l_bits": 16,
+   "lshift_l": 48,
+   "lmask": 65535,
+   "s_bits": 14,
+   "lshift_s": 18,
+   "smask": 16383,
+   "table_bits": 16,
+   "hash_shift": 48,
+   "table_mask": 65535,
+   "table_size": 262144,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  },
+  {
+   "name": "sbt-64K",
+   "symbol": "encodeSnappyBetterBlockAsm64K",
+   "skeleton": "better",
+   "format": "better-snappy",
+   "l_bits": 16,
+   "lshift_l": 48,
+   "lmask": 65535,
+   "s_bits": 14,
+   "lshift_s": 18,
+   "smask": 16383,
+   "table_bits": 16,
+   "hash_shift": 48,
+   "table_mask": 65535,
+   "table_size": 262144,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  },
+  {
+   "name": "sbt-12B",
+   "symbol": "encodeSnappyBetterBlockAsm12B",
+   "skeleton": "better",
+   "format": "better-snappy",
+   "l_bits": 14,
+   "lshift_l": 50,
+   "lmask": 16383,
+   "s_bits": 12,
+   "lshift_s": 20,
+   "smask": 4095,
+   "table_bits": 14,
+   "hash_shift": 50,
+   "table_mask": 16383,
+   "table_size": 65536,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  },
+  {
+   "name": "sbt-10B",
+   "symbol": "encodeSnappyBetterBlockAsm10B",
+   "skeleton": "better",
+   "format": "better-snappy",
+   "l_bits": 12,
+   "lshift_l": 52,
+   "lmask": 4095,
+   "s_bits": 10,
+   "lshift_s": 22,
+   "smask": 1023,
+   "table_bits": 12,
+   "hash_shift": 52,
+   "table_mask": 4095,
+   "table_size": 16384,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  },
+  {
+   "name": "sbt-8B",
+   "symbol": "encodeSnappyBetterBlockAsm8B",
+   "skeleton": "better",
+   "format": "better-snappy",
+   "l_bits": 10,
+   "lshift_l": 54,
+   "lmask": 1023,
+   "s_bits": 8,
+   "lshift_s": 24,
+   "smask": 255,
+   "table_bits": 10,
+   "hash_shift": 54,
+   "table_mask": 1023,
+   "table_size": 4096,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
   }
  ],
  "skeleton_files": {
@@ -272,6 +367,16 @@
   "snappy": {
    "rep_emit": "\tBL    se_emit_copy_nr",
    "copy_emit": "\tBL    se_emit_copy_nr"
+  },
+  "better": {
+   "nexts_block": "\tADD   R21, R13, R13\n\tADD   $1, R13, R13               // nextS",
+   "match8b_block": "\t// cv == valLong: break\n\tMOVD  (R20)(R11), R5             // valLong\n\tMOVD  (R20)(R14), R15            // valShort\n\tCMP   R5, R12\n\tBEQ   bt_match\n\tCMP   R15, R12\n\tBNE   bt_no_short8\n\tMOVD  R14, R11\n\tB     bt_match\nbt_no_short8:",
+   "emit_block": "\t// repeat == offset ? emitRepeat : emitCopy + repeat = offset\n\tMOVD  32(RSP), R15\n\tCMP   R15, R24\n\tBNE   bt_emit_copy\n\tMOVD  8(RSP), R3\n\tADD   R19, R3, R3\n\tMOVD  R15, R1\n\tSUB   R14, R21, R2\n\tBL    se_emit_repeat\n\tADD   R0, R19, R19\n\tB     bt_after_emit\nbt_emit_copy:\n\tMOVD  8(RSP), R3\n\tADD   R19, R3, R3\n\tMOVD  R15, R1\n\tSUB   R14, R21, R2\n\tBL    se_emit_copy\n\tADD   R0, R19, R19\n\tMOVD  R15, R24                   // repeat = offset"
+  },
+  "better-snappy": {
+   "nexts_block": "\tCMP   $100, R13\n\tBLS   bt_nexts_ok\n\tMOVD  $100, R13\nbt_nexts_ok:\n\tADD   R21, R13, R13\n\tADD   $1, R13, R13               // nextS (capped at s+100)",
+   "match8b_block": "",
+   "emit_block": "\t// emitCopyNoRepeat + repeat = offset\n\tMOVD  8(RSP), R3\n\tADD   R19, R3, R3\n\tMOVD  32(RSP), R15\n\tMOVD  R15, R1\n\tSUB   R14, R21, R2\n\tBL    se_emit_copy_nr\n\tADD   R0, R19, R19\n\tMOVD  R15, R24                   // repeat = offset"
   }
  }
 }

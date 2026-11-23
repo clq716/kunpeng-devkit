@@ -238,6 +238,9 @@ def compose_recipe(args):
             vals["PACKAGE"] = package
             blocks = emit_blocks.get(spec.get("format", "s2")) or {}
             is_better = spec.get("skeleton") == "better" and better_tmpl
+            if is_better:
+                base = emit_blocks.get("better") or {}
+                blocks = {**base, **blocks}
             tmpl = better_tmpl if is_better else asm_tmpl
             asm = tmpl + shared
             go_src = (better_go_tmpl if is_better and better_go_tmpl else go_tmpl)

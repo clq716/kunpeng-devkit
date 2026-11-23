@@ -1,0 +1,38 @@
+{
+ "schema_version": 1,
+ "id": "huff-encode",
+ "title": "Huffman-only literal encoder (byte-wise gather + ordered LSB bitpack)",
+ "kind": "recipe",
+ "state_contract": {
+  "description": "Per literal: table[byte] -> (code,count); pack LSB-first into 64-bit word, flush past 64. Same BitBuf contract as encodeBytes (bits/bitLen carry, Sync discipline, EOB at end)",
+  "carried_state": [
+   "bit word",
+   "bit count",
+   "output idx",
+   "input cursor"
+  ]
+ },
+ "skeleton_regions": [
+  {
+   "id": "literal_emit",
+   "template": "literal-token",
+   "description": "gather + emit per literal"
+  }
+ ],
+ "constants_table": {
+  "source": "encodeBytes loop contract in huffmanonly.go / huffmanonly_amd64.go"
+ },
+ "variants_spec": [
+  {
+   "name": "hv-sve",
+   "symbol": "encodeHuffmansArm64",
+   "frame": 16,
+   "level": 1
+  }
+ ],
+ "skeleton_files": {
+  "asm": "skeleton.s.tmpl",
+  "go": "skeleton.go.tmpl"
+ },
+ "package": "deflate"
+}
