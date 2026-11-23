@@ -1,0 +1,71 @@
+{
+ "schema_version": 1,
+ "id": "zstd-seqnext",
+ "title": "zstd sequence-decode nextFast core (final x3 + fillFast + extra bits + repeat-offset tree + state update)",
+ "kind": "recipe",
+ "kernel_shape": {
+  "family": "serial-bitstream-decode",
+  "traits": [
+   "three interleaved FSE states",
+   "tail-relative bitreader fill",
+    "repeat-offset tree",
+    "sub-kernel factoring (per-sequence call)"
+  ]
+ },
+ "state_contract": {
+  "description": "Per call: baseline/addBits on the three states, fillFast, mo/ml/ll extra bits, the prevOffset adjustment tree, fillFast again, and the three-state update from the CURRENT states (get32BitsFast when nBits > 0, skipped when noUpdate set — the last sequence breaks before the Go tail). Writes (ll, mo, ml) + updated states + prev back into the context",
+  "carried_state": [
+   "br reader cache regs R10(bitsRead) R11(value) R12(in.len) R13(in.ptr) — primed ONCE (nfa_fill_load); mid-sequence fills operate on registers only",
+   "ll/ml/of states R2-R4",
+   "prev[3] via ctx-embedded address (ADD $104, R0, R8 — NOT a pointer field)"
+  ],
+  "exits": [
+   "single return (no error paths — the caller gates the fast branch on len(br.in))"
+  ]
+ },
+ "skeleton_regions": [
+  {
+   "id": "fill",
+   "template": "bitbuf-fill4-tail",
+   "description": "fillFast discipline: >=4 bytes precondition from the caller's gate"
+  },
+  {
+   "id": "decode_core",
+   "template": "fse-final3-getbits",
+   "description": "final x3 + variable-n getBits via (value<<bitsRead)>>(64-n)"
+  },
+  {
+   "id": "adjust",
+   "template": "repeat-offset-tree",
+   "description": "prevOffset shift/select incl. the ll==0 +1 and temp==0 force-1"
+  }
+ ],
+ "constants_table": {
+  "source": "seqdec.go decodeSync fast branch (verbatim) + fse_decoder.go decSymbol layout + bitreader.go fillFast/get32BitsFast"
+ },
+ "assertion_manifest": {
+  "text_count": "1 (nx1)",
+  "label_uniqueness": "nfa_ prefix",
+  "word_encoding": "none (plain mnemonic-table instructions; MAXTABLEMASK macro $511 = (1<<9)-1)",
+  "differential": "30000 random contexts vs a Go mirror that drives the REAL bitReader/decSymbol methods (values, states, prev, and full reader state equality); offset tables constrained to the stream invariant baseline+extras<=3 for repeat-coded entries; plus in-loop shadow oracle (KP_SEQNEXT_SHADOW=1) recomputing the inline on a snapshot"
+ },
+ "measured": {
+  "verdict": "REGRESSION: -30~40% vs the Go inline on DecodeAll (kppkn 214 vs 353, geo 638 vs 926 MB/s, 3 rounds x 2s). The per-sequence context round-trip through memory defeats the Go compiler's cross-iteration register allocation of the states",
+  "wiring": "pure-Go default; KP_SEQNEXT=asm opts in (full zstd suite passes with asm on: ok 203.8s RET=0)",
+  "path_to_a_win": "only a FULLY FUSED decode loop wins: states live in registers across iterations, bitreader cached in registers, seqVals written straight to the array, error paths returning codes — the amd64 sequenceDecs_decode shape (~800-1000 lines). Factored sub-kernels cannot beat the Go inline here"
+ },
+ "variants_spec": [
+  {
+   "name": "nx1",
+   "symbol": "sequenceDecsNextFastArm64",
+   "frame": 24,
+   "level": 1
+  }
+ ],
+ "skeleton_files": {
+  "asm": "skeleton.s.tmpl",
+  "go": "skeleton.go.tmpl",
+  "test": "differential (zsx2 pattern): random tables/states/reader, mirror drives real methods"
+ },
+ "package": "zstd"
+}
