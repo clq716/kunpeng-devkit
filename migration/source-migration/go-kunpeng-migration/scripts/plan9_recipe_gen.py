@@ -294,6 +294,12 @@ def compose_recipe(args):
                 if go_src is not None:
                     go_src = go_src.replace("{{" + key + "}}", value)
             for key, value in blocks.items():
+                # A block value is inline text, or the name of a template
+                # file next to the recipe (resolved like skeleton_files).
+                # s2-cvtlz4: 4 emitters/end rules would bloat the JSON.
+                ref = recipe_dir / str(value)
+                if ref.is_file():
+                    value = ref.read_text(encoding="utf-8")
                 asm = asm.replace("{{" + key.upper() + "}}", value)
             asm_file = output_dir / f"{spec['name']}_arm64.s"
             asm_file.write_text(asm, encoding="utf-8")
@@ -328,6 +334,9 @@ def compose_recipe(args):
         )
     variants = recipe.get("variants", [])
     regions = recipe.get("skeleton_regions", [])
+    specs = recipe.get("variants_spec") or []
+    stub_symbol = (specs[0].get("symbol", "kernel") if specs else str(recipe.get("id", "kernel")))
+    stub_symbol = "".join(ch for ch in stub_symbol if ch.isalpha())  # strip tier suffix digits
     constants = recipe.get("constants_table", {})
     window_masks = constants.get("window_mask", {})
     hist_bases = constants.get("hist_base", {})
@@ -352,7 +361,7 @@ def compose_recipe(args):
 // Window: {window} (mask={mask}) | Level: {level}
 #include "textflag.h"
 
-TEXT ·lz77Asm{variant.capitalize()}(SB), NOSPLIT, $0-48
+TEXT ·{stub_symbol}{variant.capitalize()}(SB), NOSPLIT, $0-48
 \t// ABI prologue (adjust per CPG Go declaration)
 \tMOVD data+0(FP), R0
 \tMOVD len+8(FP), R1

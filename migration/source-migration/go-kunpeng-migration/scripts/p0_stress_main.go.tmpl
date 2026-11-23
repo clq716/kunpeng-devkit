@@ -24,7 +24,7 @@ const (
 // made two processes compare outputs of different inputs).
 func input() []byte {
 	data := make([]byte, 4096)
-	seed := uint32(20261123)
+	seed := uint32(20261123) // any fixed value works — determinism is the discipline, not the number
 	for i := range data {
 		seed = seed*1664525 + 1013904223
 		data[i] = byte(seed >> 24)

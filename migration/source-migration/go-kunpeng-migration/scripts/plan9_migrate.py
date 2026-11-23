@@ -270,25 +270,22 @@ def main():
         if ap["needs_agent"]:
             # B4: drop obligations that point at tier variants the selection
             # funnel already excluded — dead code owes no proofs (z2: 38
-            # needs_agent rows mostly targeted the eliminated V4). Filter key
-            # is the function symbol embedded in each row's match reference.
-            selected = set()
-            tier_proposals = output / "tier_select_proposal.txt"
-            if tier_proposals.exists():
-                import re as _re
-                selected = set(_re.findall(r"lz77Asm\w+|encodeTokensArch\w+|decodeHuffmanAsmArch\w+|encodeHuffmansArch\w+",
-                                           tier_proposals.read_text(encoding="utf-8")))
-            if selected:
-                def _row_symbol(row):
-                    text = json.dumps(row, ensure_ascii=False)
-                    hits = [s for s in selected if s in text]
-                    return hits[0] if len(hits) == 1 else None
+            # needs_agent rows mostly targeted the eliminated V4). The active
+            # symbol set is derived from THIS project's matches.json (every
+            # assembly symbol the CPG actually matched), so the filter adapts
+            # to any project instead of baked naming conventions.
+            active_symbols = set(
+                re.findall(r"·(\w+)\(SB\)", matches_path.read_text(encoding="utf-8"))
+            )
+            if active_symbols:
                 kept, dropped = [], []
                 for row in ap["needs_agent"]:
-                    sym = _row_symbol(row)
-                    (dropped if sym is None else kept).append(row)
+                    text = json.dumps(row, ensure_ascii=False)
+                    hits = [s for s in active_symbols if s in text]
+                    (kept if len(hits) == 1 else dropped).append(row)
                 ap["needs_agent"] = kept
                 report["auto_proof"]["needs_agent_dropped_unselected"] = len(dropped)
+                report["auto_proof"]["filter_source"] = "active symbols from matches.json"
             write(output / "needs_agent.json", ap["needs_agent"])
             report["steps"].append({"name": "auto-proof", "status": "partial",
                                     "needs_agent": str(output / "needs_agent.json")})

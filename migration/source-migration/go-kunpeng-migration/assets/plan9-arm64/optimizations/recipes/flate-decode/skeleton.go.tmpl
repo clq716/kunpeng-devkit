@@ -7,4 +7,4 @@ package {{PACKAGE}}
 
 // {{SYMBOL}} mirrors decodeHuffmanAsmArch on arm64; guards and the errno
 // mapping stay with the Go host (decode_arm64.go contract).
-func {{SYMBOL}}(state *inflate, output []byte, offset int) (written int, errno int)
+func {{SYMBOL}}(state *{{STATE_TYPE}}, output []byte, offset int) (written int, errno int)

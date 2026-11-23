@@ -74,7 +74,10 @@
    }
   },
   "source": "histogram struct Go type definition + level1/2context table sizes",
-  "semantic_params": "hash_kind / end_margin are PROJECT-LEVEL semantics derived mechanically from the target project's Go reference (or its amd64 asm, per the differential anchor choice) — the baked defaults are last project's calibration, NOT a universal rule (z2 lesson: CRC32C+len-16 vs the project's hash4+len-8 broke token-stream parity and write-count-sensitive tests)"
+  "semantic_params": "hash_kind / end_margin are PROJECT-LEVEL semantics derived mechanically from the target project's Go reference (or its amd64 asm, per the differential anchor choice) — the baked defaults are last project's calibration, NOT a universal rule (z2 lesson: CRC32C+len-16 vs the project's hash4+len-8 broke token-stream parity and write-count-sensitive tests)",
+  "struct_offsets": {
+   "lit_off": "histogram.literalCodes relative to hist base — derive from the target project's histogram Go type"
+  }
  },
  "assertion_manifest": {
   "text_count": "8 (one NEON + one SVE per window×level variant)",
@@ -102,7 +105,8 @@
    "level": 1,
    "format": "crc32c",
    "hash_kind": "crc32c",
-   "end_margin": 16
+   "end_margin": 16,
+   "lit_off": 124
   },
   {
    "name": "32kL12",
@@ -113,7 +117,8 @@
    "level": 1,
    "format": "crc32c",
    "hash_kind": "crc32c",
-   "end_margin": 16
+   "end_margin": 16,
+   "lit_off": 124
   },
   {
    "name": "4kL15",
@@ -124,7 +129,8 @@
    "level": 2,
    "format": "crc32c",
    "hash_kind": "crc32c",
-   "end_margin": 16
+   "end_margin": 16,
+   "lit_off": 124
   },
   {
    "name": "32kL15",
@@ -135,7 +141,8 @@
    "level": 2,
    "format": "crc32c",
    "hash_kind": "crc32c",
-   "end_margin": 16
+   "end_margin": 16,
+   "lit_off": 124
   },
   {
    "name": "4kL12-sve",
@@ -150,7 +157,8 @@
    "end_margin": 16,
    "requires": {
     "sve_vl_bytes": 32
-   }
+   },
+   "lit_off": 124
   },
   {
    "name": "32kL12-sve",
@@ -165,7 +173,8 @@
    "end_margin": 16,
    "requires": {
     "sve_vl_bytes": 32
-   }
+   },
+   "lit_off": 124
   },
   {
    "name": "4kL15-sve",
@@ -180,7 +189,8 @@
    "end_margin": 16,
    "requires": {
     "sve_vl_bytes": 32
-   }
+   },
+   "lit_off": 124
   },
   {
    "name": "32kL15-sve",
@@ -195,7 +205,8 @@
    "end_margin": 16,
    "requires": {
     "sve_vl_bytes": 32
-   }
+   },
+   "lit_off": 124
   }
  ],
  "skeleton_files": {

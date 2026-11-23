@@ -172,7 +172,7 @@ literal_emit:
 	ORR   R17, R7, R17             // token in R17
 	MOVW  R17, (R12)
 	ADD   $4, R12, R12
-	ADD   $124, R21, R2            // &hist.literalCodes[0]
+	ADD   ${{LIT_OFF}}, R21, R2            // &hist.literalCodes[0]
 	LSL   $2, R7, R3
 	ADD   R3, R2, R2
 	MOVWU (R2), R5
@@ -228,7 +228,7 @@ match_token:
 	MOVW  R7, (R12)
 	ADD   $4, R12, R12
 	// hist.lit[ml+254]++
-	ADD   $124, R21, R2
+	ADD   ${{LIT_OFF}}, R21, R2
 	ADD   $254, R20, R3
 	LSL   $2, R3, R3
 	ADD   R3, R2, R2
@@ -302,7 +302,7 @@ repeat_loop:
 	B     repeat_loop
 repeat_overflow:
 	// hist.lit[512] += repeat; hist.dist[sym] += repeat; return
-	ADD   $124, R21, R2
+	ADD   ${{LIT_OFF}}, R21, R2
 	MOVWU 2048(R2), R5
 	ADDW  R6, R5, R5
 	MOVW  R5, 2048(R2)
@@ -314,7 +314,7 @@ repeat_overflow:
 	B     return_exit
 repeat_done:
 	// hist.lit[512] += repeat; hist.dist[sym] += repeat
-	ADD   $124, R21, R2
+	ADD   ${{LIT_OFF}}, R21, R2
 	MOVWU 2048(R2), R5
 	ADDW  R6, R5, R5
 	MOVW  R5, 2048(R2)

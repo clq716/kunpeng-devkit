@@ -18,7 +18,7 @@
 // Constants are injected per variant (inflate/huffcode struct layout).
 #include "textflag.h"
 
-// func {{SYMBOL}}(state *inflate, output []byte, offset int) (written int, errno int)
+// func {{SYMBOL}}(state *{{STATE_TYPE}}, output []byte, offset int) (written int, errno int)
 //
 // Register plan:
 //   R9  = state
@@ -41,7 +41,7 @@ TEXT ·{{SYMBOL}}(SB), NOSPLIT, $0-56
 	MOVD output_base+8(FP), R10
 	MOVD offset+32(FP), R21
 	ADD R21, R10, R10
-	MOVD $·rfcLookupTable(SB), R12
+	MOVD $·{{RFC_SYM}}(SB), R12
 	ADD ${{SHORT_OFF}}, R9, R23
 	ADD ${{LONG_OFF}}, R9, R24
 	ADD ${{DIST_OFF}}, R9, R25

@@ -70,7 +70,8 @@
    "dist_off": 18964,
    "rfc_off": 32
   },
-  "source": "inflate/largeHuffCodeTable Go type layout (inflate.go + huffcode.go): litLenTable.shortCodeLookup / longCodeLookup / distTable / rfcLookupTable DistStart"
+  "source": "inflate/largeHuffCodeTable Go type layout (inflate.go + huffcode.go): litLenTable.shortCodeLookup / longCodeLookup / distTable / rfcLookupTable DistStart",
+  "semantic_params": "rfc_sym / state_type are PROJECT-LEVEL names (the RFC1951 distance-base table symbol and the decoder state struct type) derived from the target project's source — defaults are one project's calibration, not a universal rule"
  },
  "assertion_manifest": {
   "text_count": "1 (dd1)",
@@ -87,7 +88,9 @@
    "dist_off": 18964,
    "rfc_off": 32,
    "frame": 0,
-   "level": 1
+   "level": 1,
+   "rfc_sym": "rfcLookupTable",
+   "state_type": "inflate"
   }
  ],
  "skeleton_files": {
