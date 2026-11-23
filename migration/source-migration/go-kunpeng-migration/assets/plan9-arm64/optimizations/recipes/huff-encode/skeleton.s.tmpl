@@ -35,29 +35,29 @@ hv_main:
 	BGE   hv_tailloop
 	// three literals: input[num], [num+1], [num+2]
 	ADD   R1, R9, R11
-	LDURB (R11), R12                 // b0 (plain unsigned byte load)
-	LDURB 1(R11), R13                // b1
-	LDURB 2(R11), R14                // b2
+	MOVBU (R11), R12                 // b0
+	MOVBU 1(R11), R13                // b1
+	MOVBU 2(R11), R14                // b2
 	ADD   $3, R9, R9
 	// pack b0
 	BL    hv_litcode                 // R12 in -> R13=code R14=count (clobbers R15)
-	LSLV  R8, R13, R13
+	LSL   R8, R13, R13
 	ORR   R13, R7, R7
 	ADD   R14, R8, R8
 	// pack b1
 	ADD   R1, R9, R11
 	SUB   $2, R11, R11
-	LDURB (R11), R12
+	MOVBU (R11), R12
 	BL    hv_litcode
-	LSLV  R8, R13, R13
+	LSL   R8, R13, R13
 	ORR   R13, R7, R7
 	ADD   R14, R8, R8
 	// pack b2
 	ADD   R1, R9, R11
 	SUB   $1, R11, R11
-	LDURB (R11), R12
+	MOVBU (R11), R12
 	BL    hv_litcode
-	LSLV  R8, R13, R13
+	LSL   R8, R13, R13
 	ORR   R13, R7, R7
 	ADD   R14, R8, R8
 	// store word + re-base
@@ -67,39 +67,36 @@ hv_main:
 	LSR   $3, R8, R16                // size = bitLen / 8
 	ADD   R16, R6, R6
 	LSL   $3, R16, R16
-	LSRV  R16, R7, R7
+	LSR   R16, R7, R7
 	SUB   R16, R8, R8
 	CMP   R5, R6
-	BLE   hv_main
+	BLO   hv_main                     // continue while idx < end
 	B     hv_return                   // capacity exit: no EOB
 
 hv_tailloop:
 	CMP   R2, R9
 	BGE   hv_finale
 	ADD   R1, R9, R11
-	LDURB (R11), R12
+	MOVBU (R11), R12
 	ADD   $1, R9, R9
 	BL    hv_litcode
-	LSLV  R8, R13, R13
+	LSL   R8, R13, R13
 	ORR   R13, R7, R7
 	ADD   R14, R8, R8
 	B     hv_tailloop
 
 hv_finale:
-	// final store + re-base, then fold the EOB token into the carried state
+	// final store + re-base. The EOB token is left to the Go continuation
+	// (the amd64 kernel does the same: its wrapper encodeBytes appends it),
+	// so the carried state is exactly "all input literals packed".
 	LSL   $3, R6, R15
 	ADD   R4, R15, R15
 	MOVD  R7, (R15)
 	LSR   $3, R8, R16
 	ADD   R16, R6, R6
 	LSL   $3, R16, R16
-	LSRV  R16, R7, R7
+	LSR   R16, R7, R7
 	SUB   R16, R8, R8
-	MOVD  $256, R12
-	BL    hv_litcode
-	LSLV  R8, R13, R13
-	ORR   R13, R7, R7
-	ADD   R14, R8, R8
 
 hv_return:
 	MOVD  R6, 24(R3)                 // buf.idx
