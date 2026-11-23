@@ -235,7 +235,10 @@ def main():
         )
 
     def record_step(name, artifact=None, status="completed"):
-        state["steps"].append({"name": name, "status": status, "artifact": artifact})
+        # artifact may be a PosixPath — json.dumps chokes on it (z3: match-step
+        # crash); serialize before writing.
+        state["steps"].append({"name": name, "status": status,
+                               "artifact": str(artifact) if artifact is not None else None})
         write(state_path, state)
 
     try:
@@ -349,10 +352,52 @@ def main():
         elif step_done("p0-stress"):
             report["steps"].append({"name": "p0-stress", "status": "skipped-resumed"})
         elif args.p0_stress is None:
-            report["steps"].append({"name": "p0-stress", "status": "needs_manual",
-                                    "reason": "SVE candidates present but no --p0-stress driver given; "
-                                              "run the 8x3000 gate manually and record it in fix_history "
-                                              "(see scripts/p0_stress_main.go.tmpl)"})
+            # z4 (B1): auto-instantiate a stress driver from the template using
+            # compose metadata (symbol + requires) of the first SVE candidate;
+            # needs_manual is the fallback when generation itself fails.
+            driver_meta = None
+            try:
+                for built in sorted((output / "build").glob("*/")):
+                    manifest = built / "compose-result.json"
+                    if not manifest.exists():
+                        continue
+                    composed = read(manifest)
+                    for variant in composed.get("files", []):
+                        if variant.get("sve_markers") and variant.get("requires"):
+                            driver_meta = variant
+                            break
+                    if driver_meta:
+                        break
+            except (OSError, ValueError):
+                driver_meta = None
+            if driver_meta:
+                stress_dir = output / "p0-stress"
+                stress_dir.mkdir(parents=True, exist_ok=True)
+                driver = stress_dir / "p0_stress_auto_main.go"
+                template = Path(__file__).resolve().parent / "p0_stress_main.go.tmpl"
+                text = template.read_text(encoding="utf-8")
+                pkg_path = str(driver_meta.get("package", ""))
+                text = text.replace("{{PACKAGE}}", pkg_path)
+                # Qualified identifiers use the package NAME, not the import
+                # path (s2.Encode..., never github.com/.../s2.Encode...).
+                text = text.replace("{{PKG_NAME}}", pkg_path.rsplit("/", 1)[-1] or "main")
+                text = text.replace("{{SYMBOL}}", str(driver_meta.get("symbol", "")))
+                text = text.replace("{{SEED}}", "42")
+                # z4-B1: surface the compose-declared capabilities (e.g.
+                # sve_vl_bytes) in the driver's VL-gate comment so the agent
+                # knows which auxv/features probe to wire.
+                text = text.replace("{{REQUIRES}}", str(driver_meta.get("requires") or "no capabilities"))
+                driver.write_text(text, encoding="utf-8")
+                report["steps"].append({"name": "p0-stress", "status": "auto-generated",
+                                        "driver": str(driver),
+                                        "note": "auto-instantiated from template; oracle/equal stubs are TODO "
+                                                "— fill them, then rerun or record manually"})
+            else:
+                report["steps"].append({"name": "p0-stress", "status": "needs_manual",
+                                        "reason": "SVE candidates present but no --p0-stress driver given and "
+                                                  "auto-instantiation found no compose metadata; run the 8x3000 "
+                                                  "gate manually and record it in fix_history (see "
+                                                  "scripts/p0_stress_main.go.tmpl)"})
         else:
             stress_dir = output / "p0-stress"
             stress_dir.mkdir(parents=True, exist_ok=True)

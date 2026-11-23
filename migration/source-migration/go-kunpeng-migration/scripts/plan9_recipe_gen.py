@@ -9,6 +9,7 @@ entries.json for verify_entries. Eliminates the z04 pattern of hand-writing
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -204,6 +205,28 @@ def gen_entries(args):
     return {"entries_file": str(recipe_dir / "entries.json"), "count": len(entries)}
 
 
+def _smoke_assemble(asm_file):
+    """Best-effort go tool asm smoke check (z4-A2): catches syntax and
+    addressing defects at compose time instead of on the target machine.
+    Returns True/False (None when unverifiable in this environment)."""
+    try:
+        import shutil as _sh
+        import subprocess as _sp
+        go = _sh.which("go")
+        if not go:
+            return None
+        root = _sp.run([go, "env", "GOROOT"], capture_output=True, text=True).stdout.strip()
+        env = dict(os.environ, GOOS="linux", GOARCH="arm64")
+        probe = _sp.run(
+            [go, "tool", "asm", "-I", root + "/pkg/include", "-p", "smoke",
+             "-o", os.devnull, str(asm_file)],
+            capture_output=True, text=True, timeout=60, env=env,
+        )
+        return probe.returncode == 0
+    except Exception:
+        return None
+
+
 def compose_recipe(args):
     """Compose a state-machine kernel skeleton from a recipe definition.
 
@@ -303,11 +326,40 @@ def compose_recipe(args):
                 asm = asm.replace("{{" + key.upper() + "}}", value)
             asm_file = output_dir / f"{spec['name']}_arm64.s"
             asm_file.write_text(asm, encoding="utf-8")
-            entry = {"variant": spec["name"], "symbol": spec["symbol"], "asm": str(asm_file)}
+            # The package goes into the entry (z4-B1): plan9_migrate's p0-stress
+            # auto-instantiation fills the driver's import from it.
+            entry = {
+                "variant": spec["name"], "symbol": spec["symbol"],
+                "asm": str(asm_file), "package": package,
+            }
             if spec.get("requires"):
                 # C2: structured dispatch metadata — host templates generate
                 # their guards from this (z2: the VL==32 gate was hand-written).
                 entry["requires"] = spec["requires"]
+            # z4 (A1/A2): per-variant product evidence, computed from the actual
+            # rendered file — wiring decisions cite these counts instead of
+            # re-grepping or trusting stale outputs (z3: te2 carried 52 SVE
+            # WORDs and BL=0 but was rejected as "no vector instructions").
+            entry["sve_markers"] = len(re.findall(r"//\s*SVE:|WORD\s+\$0x", asm))
+            entry["bl_count"] = len(re.findall(r"\bBL\b", asm))
+            # requires keys are capability names like "sve_vl_bytes" — match by
+            # prefix, not exact key (the literal "sve" key never exists).
+            if entry["sve_markers"] and not any(
+                str(k).startswith("sve") for k in (spec.get("requires") or {})
+            ):
+                print(
+                    f"[compose] warning: {asm_file.name} has {entry['sve_markers']} SVE markers "
+                    f"but the variant declares no SVE requires — check the skeleton wiring",
+                    file=sys.stderr,
+                )
+            assembled = _smoke_assemble(asm_file)
+            entry["assembled"] = assembled
+            if assembled is False:
+                print(
+                    f"[compose] warning: {asm_file.name} failed the go tool asm smoke check "
+                    f"— the variant is recorded but unusable as-is",
+                    file=sys.stderr,
+                )
             if go_src is not None:
                 go_file = output_dir / f"{spec['name']}_arm64.go"
                 go_file.write_text(go_src, encoding="utf-8")
@@ -324,7 +376,15 @@ def compose_recipe(args):
                             )
                         break
             generated.append(entry)
-        return {"recipe": recipe.get("id"), "mode": "file", "variants_generated": len(generated), "files": generated}
+        result = {"recipe": recipe.get("id"), "mode": "file",
+                  "variants_generated": len(generated), "files": generated}
+        # Persist the result next to the artifacts (z4-B1): plan9_migrate's
+        # p0-stress auto-instantiation reads package/symbol/requires from
+        # here — stdout alone lands in a run log the tooling cannot grep
+        # structurally.
+        (output_dir / "compose-result.json").write_text(
+            json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+        return result
 
     if not getattr(args, "allow_stub", False):
         raise ValueError(

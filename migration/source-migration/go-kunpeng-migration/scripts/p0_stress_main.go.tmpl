@@ -34,6 +34,10 @@ func input() []byte {
 
 func main() {
 	runtime.GOMAXPROCS(8)
+	// VL gate (z4-B1): the candidate's compose metadata declares
+	// {{REQUIRES}} — verify the target offers it (auxv HWCAP / features
+	// probe) before stressing, otherwise the call silently takes the
+	// non-SVE fallback and the gate tests nothing.
 	corpus := input()
 	var wg sync.WaitGroup
 	fail := make(chan error, goroutines)
@@ -42,7 +46,7 @@ func main() {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < iterations; i++ {
-				got := {{PACKAGE}}.{{SYMBOL}}(corpus) // adapt the call to the kernel's signature
+				got := {{PKG_NAME}}.{{SYMBOL}}(corpus) // adapt the call to the kernel's signature
 				want := reference(corpus)            // independent oracle — hard constraint 11
 				if !equal(got, want) {
 					fail <- fmt.Errorf("iteration %d: mismatch", i)
@@ -66,5 +70,5 @@ func main() {
 
 // reference and equal are project-specific: implement them against the pure-Go
 // fallback (or amd64 semantics) — never against the kernel under test.
-func reference(in []byte) {{PACKAGE}}.ResultType { panic("implement reference oracle") }
-func equal(a, b {{PACKAGE}}.ResultType) bool     { panic("implement equality") }
+func reference(in []byte) {{PKG_NAME}}.ResultType { panic("implement reference oracle") }
+func equal(a, b {{PKG_NAME}}.ResultType) bool     { panic("implement equality") }

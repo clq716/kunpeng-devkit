@@ -37,9 +37,9 @@ TEXT ·{{SYMBOL}}(SB), NOSPLIT, $32-48
 
 neon_loop:
 	CMP	R11, R8
-	BGT	neon_finish
+	BGE	neon_finish	// leave >=8B (>=1B non-aligned) for the Go continuation — BGT starved it and dropped EOB (z3)
 	CMP	R5, R4
-	BGT	neon_finish
+	BGE	neon_finish
 
 	// NEON has no indexed gather. Widen eight literal bytes into word lanes,
 	// then use scalar table loads while keeping the batch load and lane

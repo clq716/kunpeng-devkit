@@ -45,11 +45,15 @@
   {
    "name": "hv-sve",
    "symbol": "encodeHuffmansArm64",
-   "frame": 16,
+   "frame": 64,
    "level": 1,
    "lit_off": 124,
    "out_margin": 40,
-   "reserve": 16
+   "reserve": 16,
+   "skeleton": "sve",
+   "requires": {
+    "sve_vl_bytes": 32
+   }
   },
   {
    "name": "hn1",
@@ -65,7 +69,12 @@
  "skeleton_files": {
   "asm": "skeleton.s.tmpl",
   "go": "skeleton.go.tmpl",
-  "neon": "skeleton-neon.s.tmpl"
+  "neon": "skeleton-neon.s.tmpl",
+  "sve": "skeleton-sve.s.tmpl"
  },
- "package": "deflate"
+ "package": "deflate",
+ "variants": [
+  "hv-sve",
+  "hn1"
+ ]
 }
