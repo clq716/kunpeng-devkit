@@ -33,11 +33,19 @@
    "symbol": "decompress1xMainLoopArm64",
    "frame": 0,
    "level": 1
+  },
+  {
+   "name": "h4x",
+   "symbol": "decompress4xMainLoopArm64",
+   "frame": 0,
+   "level": 1
   }
  ],
  "skeleton_files": {
   "asm": "skeleton.s.tmpl",
-  "go": "skeleton.go.tmpl"
+  "go": "skeleton.go.tmpl",
+  "4x": "skeleton-4x.s.tmpl",
+  "4x_go": "skeleton-4x.go.tmpl"
  },
  "package": "huff0"
 }

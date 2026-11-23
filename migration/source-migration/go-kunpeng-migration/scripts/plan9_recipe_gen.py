@@ -230,20 +230,33 @@ def compose_recipe(args):
         shared = ""
         for name in files_field.get("shared") or []:
             shared += (recipe_dir / name).read_text(encoding="utf-8")
-        better_tmpl = (recipe_dir / files_field["better"]).read_text(encoding="utf-8") if "better" in files_field else None
-        better_go_tmpl = (recipe_dir / files_field["better_go"]).read_text(encoding="utf-8") if "better_go" in files_field else None
+
+        def alt_templates(spec):
+            """Resolve variant-selected skeleton templates: files_field may
+            declare additional named skeletons; spec["skeleton"] picks one
+            (with optional "<name>_go" for its declaration)."""
+            key = spec.get("skeleton")
+            if not key or key not in files_field:
+                return None, None
+            alt = (recipe_dir / files_field[key]).read_text(encoding="utf-8")
+            alt_go = None
+            go_key = key + "_go"
+            if go_key in files_field:
+                alt_go = (recipe_dir / files_field[go_key]).read_text(encoding="utf-8")
+            return alt, alt_go
+
         generated = []
         for spec in variants_spec:
             vals = {k.upper(): str(v) for k, v in spec.items() if k != "name"}
             vals["PACKAGE"] = package
             blocks = emit_blocks.get(spec.get("format", "s2")) or {}
-            is_better = spec.get("skeleton") == "better" and better_tmpl
-            if is_better:
-                base = emit_blocks.get("better") or {}
+            alt_tmpl, alt_go = alt_templates(spec)
+            if alt_tmpl is not None:
+                base = emit_blocks.get(spec.get("skeleton")) or {}
                 blocks = {**base, **blocks}
-            tmpl = better_tmpl if is_better else asm_tmpl
+            tmpl = alt_tmpl if alt_tmpl is not None else asm_tmpl
             asm = tmpl + shared
-            go_src = (better_go_tmpl if is_better and better_go_tmpl else go_tmpl)
+            go_src = (alt_go if alt_go is not None else go_tmpl)
             for key, value in vals.items():
                 asm = asm.replace("{{" + key + "}}", value)
                 if go_src is not None:
