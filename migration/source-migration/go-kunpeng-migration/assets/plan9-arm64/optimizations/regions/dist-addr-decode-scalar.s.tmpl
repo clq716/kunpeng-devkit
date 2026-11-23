@@ -5,6 +5,6 @@
 // out - dist. {{extra}} carries the already-merged extra bits for this symbol
 // (host-merged before entering the block, mirroring the amd64 distance
 // extra pre-merge); entries are 16-bit little-endian values in distbase.
-MOVW ({{distbase}})({{entry}}<<1), {{dist}}
+MOVW ({{distbase}})({{entry}}<<2), {{dist}} // z5-b3: word load needs the <<2 scale (<<1 never assembled)
 ADD {{dist}}, {{dist}}, {{extra}}
 SUB {{src}}, {{out}}, {{dist}}

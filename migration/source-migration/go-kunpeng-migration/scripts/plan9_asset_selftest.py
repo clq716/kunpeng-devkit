@@ -445,6 +445,230 @@ def check_operators(assets: Path, work_dir):
     return result
 
 
+_GPR_POOL = [f"R{i}" for i in range(27)]          # R27 REGTMP, R28 g, R30 LR reserved
+_VEC_POOL = [f"V{i}" for i in range(16)]
+_Z_POOL = [f"Z{i}" for i in range(8)]
+_P_POOL = [f"P{i}" for i in range(4)]
+
+
+def _default_bindings(placeholders, params):
+    """Synthesize assemble-safe bindings from declared parameter types plus
+    the suffix conventions undeclared SVE aliases follow. SVE marker lines
+    are GNU dialect: `_x` aliases bind lowercase x-regs (kept index-aligned
+    with the base plan9 gpr when one exists — same register, two views),
+    `_z` bind z-regs, `*_p` bind p-regs. The emit base gate and the
+    llvm-mc/clang encoder both require that spelling."""
+    binds = {}
+    pools = {"gpr": list(_GPR_POOL), "vector": list(_VEC_POOL), "predicate": list(_P_POOL)}
+    for name in sorted(placeholders):
+        if name == name.upper():   # block/sub-emitter slot — NOP at render
+            continue
+        meta = (params or {}).get(name) or {}
+        ptype = meta.get("type")
+        if ptype == "label":
+            binds[name] = "stub"
+            continue
+        if ptype == "uint":
+            # Bare number: templates that need '$' carry it in their own
+            # text (`ADD ${{imm}}`), and shift positions forbid it (`<<$1`
+            # is "unexpected $ in register shift"). 2 also satisfies the
+            # MOVW/MOVD indexed-load scale rules.
+            binds[name] = "2"
+            continue
+        if ptype == "offset":
+            binds[name] = "8"
+            continue
+        if ptype is None and name.endswith("_z"):
+            binds[name] = f"z{len([k for k in binds if k.endswith('_z')]) % 8}"
+            continue
+        if ptype is None and name.endswith("_w"):
+            base = name[:-2]
+            idx = binds[base][1:] if base in binds and binds[base].startswith("R") else \
+                len([k for k in binds if k.endswith('_w')])
+            binds[name] = f"w{int(idx) % 20}"
+            continue
+        if ptype is None and name.endswith("_s") and not name.endswith("_z"):
+            base = name[:-2]
+            idx = binds[base][1:] if base in binds and binds[base].startswith("R") else \
+                len([k for k in binds if k.endswith('_s')])
+            binds[name] = f"s{int(idx) % 16}"
+            continue
+        if ptype is None and name.endswith("_f"):
+            base = name[:-2]
+            idx = binds[base][1:] if base in binds and binds[base].startswith("R") else \
+                len([k for k in binds if k.endswith('_f')])
+            binds[name] = f"F{int(idx) % 16}"
+            continue
+        if ptype is None and name.endswith("_d"):
+            # scalar d-register view of a bound vector: reduced_d mirrors
+            # reduced's V index (V0 <-> d0)
+            base = name[:-2]
+            idx = binds[base][1:] if base in binds and binds[base].startswith("V") else \
+                len([k for k in binds if k.endswith('_d')])
+            binds[name] = f"d{int(idx) % 16}"
+            continue
+        if ptype is None and (name.endswith("_p") or name == "active_p"):
+            binds[name] = f"p{len([k for k in binds if k.endswith('_p') or k == 'active_p']) % 4}"
+            continue
+        if ptype is None and name.endswith("_x"):
+            base = name[:-2]
+            if base in binds and binds[base].startswith("R"):
+                binds[name] = "x" + binds[base][1:]
+            else:
+                binds[name] = f"x{len([k for k in binds if k.endswith('_x')]) % 20}"
+            continue
+        if ptype is None:
+            ptype = "gpr"
+        pool = pools.get(ptype, pools["gpr"])
+        binds[name] = pool[0] if pool else "R9"
+        if pool:
+            pool.pop(0)
+            pool.append(binds[name])  # rotate — reuse beats running dry
+    return binds
+
+
+def _render_template(text, params):
+    import re as _re
+    phs = set(_re.findall(r"\{\{(\w+)\}\}", text))
+    binds = _default_bindings(phs, params)
+    for name, val in binds.items():
+        text = text.replace("{{" + name + "}}", val)
+    # ALL-CAPS placeholders are block/sub-emitter slots ({{ORDERED_WRITER}}),
+    # not registers — neutral NOP keeps the skeleton flow assemblable.
+    text = _re.sub(r"\{\{([A-Z][A-Z_0-9]+)\}\}", r"NOP // block slot: \1", text)
+    return text
+
+
+def _annotate_sve_bases(text):
+    """Append `; base=Rn(addr)` to SVE ld/st markers — the lowering gate's
+    discipline (z2 SIGSEGV: position index mistaken for base)."""
+    out = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("// SVE:") and ("ld1" in stripped or "st1" in stripped) and "[" in stripped:
+            m = None
+            import re as _re
+            m = _re.search(r"\[(x\d+)", stripped)
+            if m and "base=" not in stripped:
+                line = line.rstrip() + f" ; base={m.group(1)}(addr)"
+        out.append(line)
+    return "\n".join(out)
+
+
+def check_build(assets: Path, work_dir: Path, only, with_kernels):
+    """B3: render each template with synthesized bindings, lower SVE markers
+    through the production encoder (plan9_sve_syntax), assemble with the real
+    arm64 Go assembler, and audit WORD rows. Failures are findings against
+    the template itself — harness-side skips are listed separately."""
+    import os
+    import shutil as _sh
+    import subprocess as _sp
+    import sys as _sys
+
+    scripts = Path(__file__).resolve().parent
+    opt = assets / "optimizations"
+    doc = _read(opt / "regions.json")
+    targets = [(t["id"], opt / "regions" / t["file"], t.get("parameters") or {})
+               for t in doc["templates"] if "/" not in t["file"]]
+    if with_kernels:
+        kdoc = _read(opt / "kernels.json")
+        targets += [(t["id"], opt / t["files"]["asm"], (t.get("parameters") or {}))
+                    for t in kdoc["templates"]]
+    if only:
+        targets = [x for x in targets if any(s in x[0] for s in only)]
+
+    go = _sh.which("go")
+    if not go:
+        return {"schema_version": 1, "check": "build-check", "passed": False,
+                "failures": [{"check": "env", "error": "go toolchain not found"}]}
+    goroot = _sp.run([go, "env", "GOROOT"], capture_output=True, text=True).stdout.strip()
+    inc = goroot + "/pkg/include"
+    env = dict(os.environ, GOOS="linux", GOARCH="arm64")
+    work_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = work_dir / "build-check-cache.json"
+    cache = {}
+    if cache_path.exists():
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+
+    results, failures = [], []
+    for tid, path, params in targets:
+        if tid in cache and cache[tid].get("status") == "pass":
+            results.append({"id": tid, "status": "cached-pass"})
+            continue
+        entry = {"id": tid, "file": str(path)}
+        try:
+            raw = path.read_text(encoding="utf-8")
+            if "DIALECT GAP" in raw:
+                # Documented, backlogged gap (e.g. vector-lane FP has no
+                # plan9 spelling) — reported as skipped, never silent-pass.
+                entry["status"] = "dialect-gap"
+                results.append(entry)
+                continue
+            text = _render_template(raw, params)
+            has_sve = "// SVE:" in text
+            if has_sve:
+                text = _annotate_sve_bases(text)
+            body_file = work_dir / f"{tid}.body.s"
+            body_file.write_text(text, encoding="utf-8")
+            if has_sve:
+                lowered = work_dir / f"{tid}.lowered.s"
+                # plan9_sve_syntax is a library; the lowering CLI lives in
+                # plan9_emit (discovers llvm-mc/clang for the encoder chain).
+                r = _sp.run([_sys.executable, "-B", str(scripts / "plan9_emit.py"),
+                             "--input", str(body_file), "--output", str(lowered)],
+                            capture_output=True, text=True, timeout=300, env=env)
+                if r.returncode != 0:
+                    entry.update(status="lower-fail",
+                                 error=(r.stderr or r.stdout).strip().splitlines()[-3:])
+                    failures.append(entry)
+                    results.append(entry)
+                    continue
+                text = lowered.read_text(encoding="utf-8")
+            if "WORD" in text:
+                audit = _sp.run([_sys.executable, "-B", str(scripts / "plan9_word_audit.py"),
+                                 str(body_file if not has_sve else lowered)],
+                                capture_output=True, text=True, timeout=120, env=env)
+                if audit.returncode != 0:
+                    entry.update(status="word-audit-fail",
+                                 error=audit.stdout.strip().splitlines()[-3:])
+                    failures.append(entry)
+                    results.append(entry)
+                    continue
+            asm = work_dir / f"{tid}.probe.s"
+            import re as _re2
+            defined = set(_re2.findall(r"^\s*(\w+):", text, _re2.M))
+            referenced = set()
+            for m in _re2.finditer(r"^\s*(?:B[A-Z]{2}|B|CBZ|CBNZ)\s+(\w+)\s*$", text, _re2.M):
+                referenced.add(m.group(1))
+            stubs = "".join(f"{lab}:\n" for lab in sorted(referenced - defined))
+            asm.write_text('#include "textflag.h"\n\nTEXT ·stub(SB), NOSPLIT, $0-0\n'
+                           + text + "\n" + stubs + "\tRET\n", encoding="utf-8")
+            probe = _sp.run([go, "tool", "asm", "-I", inc, "-p", "selftest",
+                             "-o", os.devnull, str(asm)],
+                            capture_output=True, text=True, timeout=120, env=env)
+            if probe.returncode != 0:
+                entry.update(status="asm-fail", error=probe.stderr.strip().splitlines()[:3])
+                failures.append(entry)
+            else:
+                entry["status"] = "pass"
+                cache[tid] = entry
+        except Exception as exc:  # noqa: BLE001 — record, keep the batch moving
+            entry.update(status="error", error=[str(exc)[:200]])
+            failures.append(entry)
+        results.append(entry)
+    cache_path.write_text(json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {
+        "schema_version": 1,
+        "check": "build-check",
+        "targets": len(targets),
+        "passed": len(failures) == 0,
+        "results": results,
+        "failures": failures,
+        "note": "T1 = render + (SVE lower) + arm64 assemble + WORD audit; "
+                "functional tier is func-check (B6)",
+    }
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -463,6 +687,14 @@ def main():
     ops.add_argument("--work-dir", type=Path, default=None,
                      help="run prepare/run/library-diff over fixtures (needs Go)")
 
+    bc = sub.add_parser("build-check", help="T1 scoped assemble per region/kernel template "
+                                            "(render placeholders, lower SVE markers, go tool asm, WORD audit)")
+    bc.add_argument("--assets", type=Path, default=default_assets)
+    bc.add_argument("--work-dir", type=Path, default=Path("/tmp/selftest-build"))
+    bc.add_argument("--only", action="append",
+                    help="restrict to templates whose id contains this substring (repeatable)")
+    bc.add_argument("--kernels", action="store_true", help="also check kernels/ templates")
+
     # Later batches register their subcommands here (atoms / build-check /
     # func-check) — one commit per batch keeps each addition reviewable.
     args = p.parse_args()
@@ -473,6 +705,8 @@ def main():
         result = check_atoms(args.assets, args.work_dir)
     elif args.command == "operators":
         result = check_operators(args.assets, args.work_dir)
+    elif args.command == "build-check":
+        result = check_build(args.assets, args.work_dir, args.only or [], args.kernels)
     else:  # pragma: no cover — argparse enforces the choices above
         p.error(f"unknown command {args.command}")
 

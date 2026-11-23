@@ -6,7 +6,7 @@
 // dist >= 16 (shorter distances are served by the host's 8/4/2/1 byte paths,
 // because one LDP/STP pair must never read past the write position — the
 // min(chunk, dist) rule from the overlap back-reference constraint).
-LDP ({{src}}), {{scratch}}, {{extra}}
-STP {{scratch}}, {{extra}}, ({{out}})
+LDP ({{src}}), ({{scratch}}, {{extra}}) // z5-b3: plan9 pair loads take the destination pair in parens
+STP ({{scratch}}, {{extra}}), ({{out}}) // z5-b3: source pair in parens (testdata form)
 ADD $16, {{src}}
 ADD $16, {{out}}
