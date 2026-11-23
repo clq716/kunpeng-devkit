@@ -14,14 +14,18 @@ python3 -B scripts/plan9-cfg/run.py --extractor "$WORK_DIR/build/plan9-cfg/plan9
   --amd64 sum-unrolled/sum64_x4_amd64.s --amd64 sum-unrolled/sum64_bad_step_amd64.s \
   --amd64 count-byte/countbyte_amd64.s --amd64 prefix-diff/prefix_amd64.s \
   --amd64 prefix-diff/prefix_avx2_amd64.s \
-  --amd64 hash-update/hash_update_x2_amd64.s --amd64 hash-update/hash_update_bad_stride_amd64.s \
-  --amd64 hash-update/hash_crc32_amd64.s --amd64 hash-update/hash_mul_amd64.s \
-  --amd64 hash-update/hash_bad_datawrite_amd64.s \
+  --amd64 hash-index-update/hash_update_x2_amd64.s --amd64 hash-index-update/hash_update_bad_stride_amd64.s \
+  --amd64 hash-index-update/hash_crc32_amd64.s --amd64 hash-index-update/hash_mul_amd64.s \
+  --amd64 hash-index-update/hash_bad_datawrite_amd64.s \
   --amd64 u32-indexed-lookup/lookup_amd64.s --amd64 u64-indexed-scatter/scatter_amd64.s \
-  --amd64 table-code-encode/code_write_amd64.s \
+  --amd64 table-code-encode/code_write_amd64.s --amd64 table-code-encode/code_write_layout_gap_amd64.s \
   --amd64 decode-bits/refill64_amd64.s
 python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
 ```
+
+<!-- z5-b2: 出图命令以 fixtures/**/*.s 全集为准（plan9_asset_selftest.py operators
+     --work-dir 即按 glob 自动纳入）；上表命令曾滞后于目录改名 hash-update→
+     hash-index-update，并漏登 code_write_layout_gap_amd64.s。 -->
 
 **差分解读**：迁移 family 在 library 模式由引擎独占，legacy 模式 anchors 的宽松召回
 （如 ADDQ 环携带自消费产生的 chunk/function 级 pending）会从 library 侧消失——

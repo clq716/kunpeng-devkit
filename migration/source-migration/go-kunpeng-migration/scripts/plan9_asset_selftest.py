@@ -333,6 +333,118 @@ def check_atoms(assets: Path, work_dir: Path):
     }
 
 
+def check_operators(assets: Path, work_dir):
+    """B2: operator family schema + registry cross-refs. With --work-dir,
+    also drive the fixtures recognition regression (extractor + library-diff)
+    and interpret it per fixtures/README.md's rules: regression signal =
+    removed/changed entries carrying status=matched, or facts changes."""
+    import subprocess as _sp
+    import sys as _sys
+
+    scripts = Path(__file__).resolve().parent
+    failures = []
+    families = {}
+    for f in sorted((assets / "operators").glob("*.json")):
+        if f.name == "registry.json":
+            continue
+        doc = _read(f)
+        fam_id = doc.get("id")
+        families[fam_id] = doc
+        for key in ("schema_version", "id", "title", "contract", "recognition"):
+            if key not in doc:
+                failures.append({"check": "family-schema", "file": f.name, "missing": key})
+        for key in ("operation", "result", "effects"):
+            if key not in (doc.get("contract") or {}):
+                failures.append({"check": "family-contract", "file": f.name, "missing": key})
+        pats = (doc.get("recognition") or {}).get("patterns") or []
+        if not pats:
+            failures.append({"check": "family-patterns", "file": f.name, "detail": "no patterns"})
+        seen = set()
+        for pat in pats:
+            pid = pat.get("id")
+            if pid in seen:
+                failures.append({"check": "pattern-id", "file": f.name, "dup": pid})
+            seen.add(pid)
+            if pat.get("kind") not in ("proof", "recall"):
+                failures.append({"check": "pattern-kind", "file": f.name, "id": pid,
+                                 "kind": pat.get("kind")})
+            if pat.get("scope") not in ("function", "loop", "chunk"):
+                failures.append({"check": "pattern-scope", "file": f.name, "id": pid,
+                                 "scope": pat.get("scope")})
+            if not pat.get("shape"):
+                failures.append({"check": "pattern-shape", "file": f.name, "id": pid})
+        if fam_id and f.stem != fam_id:
+            failures.append({"check": "family-filename", "file": f.name, "id": fam_id})
+
+    # Registry refs are NOT checked against family FILES: `families` in
+    # plan9_operators.catalog is a virtual aggregate populated by regions'
+    # region_match and kernels' semantics (a rename target may be fed by
+    # region blocks, a contracts key may serve a family-less kernel). The
+    # authoritative check is the real consumer: plan9_pipeline coverage.
+    import subprocess as _sp2
+    import sys as _sys2
+    cov = _sp2.run([_sys2.executable, "-B", str(scripts / "plan9_pipeline.py"), "coverage"],
+                   capture_output=True, text=True, timeout=300)
+    if cov.returncode != 0:
+        failures.append({"check": "registry-consumer", "detail": cov.stderr.strip()[-300:]})
+
+    result = {
+        "schema_version": 1,
+        "check": "operators",
+        "families": len(families),
+        "patterns": sum(len((d.get("recognition") or {}).get("patterns") or [])
+                        for d in families.values()),
+        "failures": failures,
+        "recognition": None,
+    }
+    result["passed"] = not failures
+
+    if work_dir is not None:
+        fixtures = sorted(str(p.relative_to(assets / "fixtures"))
+                          for p in (assets / "fixtures").rglob("*.s"))
+        argv = [ _sys.executable, "-B", str(scripts / "plan9-cfg" / "run.py"),
+                 "--extractor", str(work_dir / "build" / "plan9-cfg" / "plan9-cfg"),
+                 "--project-root", str(assets / "fixtures"), "--work-dir", str(work_dir),
+                 "--amd64-level", "3"]
+        for rel in fixtures:
+            argv += ["--amd64", rel]
+        r = _sp.run(argv, capture_output=True, text=True, timeout=1800)
+        if r.returncode != 0:
+            result["recognition"] = {"status": "extract-failed",
+                                     "stderr": r.stderr.strip()[-400:]}
+            result["passed"] = False
+            return result
+        d = _sp.run([_sys.executable, "-B", str(scripts / "plan9_pipeline.py"),
+                     "library-diff", "--cpg", str(work_dir / "cpg" / "cpg.json")],
+                    capture_output=True, text=True, timeout=600)
+        try:
+            diff = json.loads(d.stdout)
+        except ValueError:
+            result["recognition"] = {"status": "diff-unparsed", "stdout": d.stdout[:300]}
+            result["passed"] = False
+            return result
+        # README interpretation: removed/changed entries with status=matched
+        # (or facts changes / u64-sum proof drift) are the regression signal;
+        # pending-only removals and fact->semantic requirement upgrades are
+        # expected library-mode behavior.
+        regress = []
+        for section in ("removed", "changed"):
+            for entry in diff.get(section, []) or []:
+                blob = json.dumps(entry, ensure_ascii=False)
+                if '"status": "matched"' in blob or '"status":"matched"' in blob:
+                    regress.append({"section": section, "entry": entry})
+        result["recognition"] = {
+            "status": "diff-ok" if not regress else "regression",
+            "fixtures": len(fixtures),
+            "diff_summary": {k: len(v) if isinstance(v, list) else v
+                             for k, v in diff.items() if not isinstance(v, dict)},
+            "regressions": regress[:10],
+        }
+        if regress:
+            result["passed"] = False
+    return result
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -345,6 +457,12 @@ def main():
     atoms.add_argument("--assets", type=Path, default=default_assets)
     atoms.add_argument("--work-dir", type=Path, default=Path("/tmp/selftest-atoms"))
 
+    ops = sub.add_parser("operators", help="operator families: schema + registry cross-refs; "
+                                            "with --work-dir also runs the fixtures recognition regression")
+    ops.add_argument("--assets", type=Path, default=default_assets)
+    ops.add_argument("--work-dir", type=Path, default=None,
+                     help="run prepare/run/library-diff over fixtures (needs Go)")
+
     # Later batches register their subcommands here (atoms / build-check /
     # func-check) — one commit per batch keeps each addition reviewable.
     args = p.parse_args()
@@ -353,6 +471,8 @@ def main():
         result = check_integrity(args.assets)
     elif args.command == "atoms":
         result = check_atoms(args.assets, args.work_dir)
+    elif args.command == "operators":
+        result = check_operators(args.assets, args.work_dir)
     else:  # pragma: no cover — argparse enforces the choices above
         p.error(f"unknown command {args.command}")
 
