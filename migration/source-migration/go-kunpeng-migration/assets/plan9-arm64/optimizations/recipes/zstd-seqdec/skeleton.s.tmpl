@@ -15,7 +15,7 @@
 #include "textflag.h"
 
 // func {{SYMBOL}}(ctx *executeAsmContext) bool
-TEXT ·{{SYMBOL}}(SB), NOSPLIT, $16-16
+TEXT ·{{SYMBOL}}(SB), NOSPLIT, $16-9
 	MOVD  ctx+0(FP), R0
 	MOVD  8(R0), R1                 // len(seqs)
 	CBZ   R1, zsx_empty
@@ -62,7 +62,8 @@ zsx_lit32:
 	ADD   R17, R4, R19              // dst = start + ll - 32
 	VLD1  (R7), [V0.B16, V1.B16]
 	VST1  [V0.B16, V1.B16], (R19)
-	ADD   $32, R19, R4              // cursor = start + ll
+	ADD   $32, R19, R4              // out cursor = start + ll
+	ADD   $32, R7, R7               // literal cursor = start + ll
 	B     zsx_lit_done
 zsx_lit16:
 	CMP   $16, R11
@@ -80,6 +81,7 @@ zsx_lit16loop:
 	VLD1  (R7), [V0.B16]
 	VST1  [V0.B16], (R19)
 	ADD   $16, R19, R4
+	ADD   $16, R7, R7               // literal cursor = start + ll
 	B     zsx_lit_done
 zsx_litsmall:
 	CMP   $3, R11

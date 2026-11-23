@@ -1,39 +1,60 @@
 {
  "schema_version": 1,
  "id": "zstd-seqdec",
- "title": "zstd sequence execution (literal copy + match copy from history/current)",
+ "title": "zstd sequence execution main loop (literals + history/current match copy)",
  "kind": "recipe",
  "kernel_shape": {
-  "family": "sequence-execute",
+  "family": "copy-engine-loop",
   "traits": [
-   "literal-copy",
-   "match-copy",
-   "no-bitstream"
+   "per-sequence literal copy",
+   "history-window match copy",
+   "overlap-aware current-buffer copy",
+   "exact-tail chunk discipline (no over-read/over-write)"
   ]
  },
  "state_contract": {
-  "description": "Per seq: copy ll literals, validate mo against outPosition+len(hist) and windowSize, copy match from history then current buffer (overlapping byte-wise), advance seqIndex/outPosition/litPosition",
+  "description": "Per sequence: copy ll literals, validate mo <= outPosition+len(hist) and mo <= windowSize, n = min(ml, mo-outPosition) bytes from history (n=ml skips the current-buffer copy entirely), remainder from out cursor-mo (byte-wise when ml > mo), advance seqIndex/outPosition/litPosition. Returns false on offset too big",
   "carried_state": [
-   "outPosition",
-   "litPosition",
-   "seqIndex",
-   "literal/match cursors"
+   "out cursor (R4, must land exactly at start+n after every copy form)",
+   "literal cursor (R7, exact landing too)",
+   "outPosition/litPosition counters",
+   "lenHist spill at 8(RSP) for the offset bound check"
+  ],
+  "exits": [
+   "sequences_done (ret=true)",
+   "match_offset_too_big (ret=false, ctx still written back)"
   ]
  },
  "skeleton_regions": [
   {
-   "id": "literal_copy",
-   "template": "match-copy-chunk16-scalar",
-   "description": "16B chunk literal copy"
+   "id": "lit_copy",
+   "template": "exact-tail-copy32",
+   "description": "32B floor loop + one overlapping final chunk; cursors land exactly at start+ll (both R4 and R7)"
   },
   {
-   "id": "match_copy",
-   "template": "match-copy-chunk16-scalar",
-   "description": "history + current match copy with overlap"
+   "id": "hist_copy",
+   "template": "exact-tail-copy32",
+   "description": "two forms mirroring amd64 copy_4/copy_5: n=ml (then skip match copy) vs n=fromHist (then continue at out cursor-mo)"
+  },
+  {
+   "id": "cur_copy",
+   "template": "exact-tail-copy32",
+   "description": "non-overlapping current-buffer copy; overlapping (ml > mo) stays byte-wise like the reference"
   }
  ],
  "constants_table": {
-  "source": "seqdec_amd64.s sequenceDecs_executeSimple + seqdec_generic.go reference"
+  "source": "sequenceDecs_executeSimple_amd64 (seqdec_amd64.s:1175) + seqdec_generic.go executeSimple reference"
+ },
+ "assertion_manifest": {
+  "text_count": "1 (sx1)",
+  "label_uniqueness": "zsx_ prefix",
+  "word_encoding": "none needed (plain VLD1/VST1/CMP/SUBS all in the Go arm64 mnemonic table)",
+  "differential": "differential_test.go.tmpl: 30000 random contexts (seq count 1-8, ll/ml/mo randomized, hist up to 300B) vs verbatim pure-Go reference — byte equality + ctx state; plus full zstd suite + P0-2 8gx1500 digest stress"
+ },
+ "measured": {
+  "verdict": "parity: asm within ±1% of pure-Go across 12 DecodeAll corpora (4 rounds, benchtime 2s) on Kunpeng 920B — sequence execution is not the decode bottleneck (FSE/bitreader layer is; see fse_decoder backlog)",
+  "wiring": "pure-Go by default; KP_SEQEXEC=asm opts into the kernel",
+  "notes": "root causes fixed en route, worth remembering: (1) arm64 plain SUB sets no flags — SUB+Bcc loops read stale flags and run away; use SUBS. (2) CMP a,b computes b-a; check every branch direction against the amd64 Jcc reading. (3) copy cursors must land exactly at start+n after EVERY copy form (chunk-loop final chunk included) or subsequent sequences misplace. (4) the 1-2 byte small path takes the LAST byte at n-1, not n. (5) Go arm64 NOSPLIT TEXT args: $frame-9 for (ptr,bool)."
  },
  "variants_spec": [
   {
@@ -45,7 +66,8 @@
  ],
  "skeleton_files": {
   "asm": "skeleton.s.tmpl",
-  "go": "skeleton.go.tmpl"
+  "go": "skeleton.go.tmpl",
+  "test": "differential_test.go.tmpl"
  },
  "package": "zstd"
 }
