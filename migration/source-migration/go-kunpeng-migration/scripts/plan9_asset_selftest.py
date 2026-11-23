@@ -152,6 +152,187 @@ def check_integrity(assets: Path):
     }
 
 
+# Spellings that only exist in the amd64 encoding — their presence in an
+# expansion cell is a quoted amd64 form (normalization preamble), never an
+# arm64 claim. Keep list narrow; anything else failing the probe is a finding.
+AMD64_ONLY_MNEMONICS = {
+    "SHLQ", "SHRQ", "SHLL", "SHRL", "SARQ", "SARL", "SALQ", "SALL",
+    "ROLQ", "RORQ", "ROLL", "RORL", "RCLQ", "RCRQ",
+}
+
+
+def _extract_probeable_stmts(csv_path):
+    """Pull ASCII-clean arm64 statements out of the corpus.
+
+    Expansions mix machine statements with Chinese prose ("分别为 A；B",
+    "先用 X，再用 Y"). Probing prose is unreliable, so only statements that
+    are fully ASCII after stripping // comments are probed; prose-bearing
+    expansions are counted as skipped (their correctness rides on the region
+    templates the build-check batch assembles anyway)."""
+    import csv
+    import re
+
+    rows = list(csv.DictReader(open(csv_path, encoding="utf-8-sig")))
+    stmt_rows = {}
+    skipped = {}
+    for row in rows:
+        exp = (row.get("arm64_plan9_or_expansion") or "").strip()
+        for part in re.split(r"[;\n]", exp):
+            part = re.split(r"//", part.strip())[0].strip()
+            for alt in re.split(r"\s+or\s+| 或 |/|、", part):
+                alt = alt.strip()
+                if not alt:
+                    continue
+                # ASCII-only, mnemonic-shaped, no operand ellipsis
+                if not alt.isascii():
+                    continue
+                if not re.match(r"^[A-Z][A-Z0-9]*(\.[A-Z0-9]+)?(\s|$)", alt):
+                    continue
+                if "..." in alt or "…" in alt:
+                    continue
+                # Bare mnemonics (no operands) are prose mentions ("用 BFI
+                # 插入") — only true zero-operand forms are probeable.
+                zero_ok = alt in ("NOP", "RET", "WFI", "WFE", "YIELD", "ISB", "DMB", "DSB")
+                if not zero_ok and not re.search(r"\s", alt):
+                    continue
+                # E-category rows may quote the amd64 spelling inside a
+                # normalization preamble ("先规范为 SHLQ … 再套用 S94") — the
+                # quoted form is not an arm64 claim; skip it with a reason.
+                first = alt.split()[0]
+                if first in AMD64_ONLY_MNEMONICS:
+                    skipped.setdefault("amd64-quoted", []).append(alt)
+                    continue
+                # Vector mnemonics with <2 operands are prose fragments
+                # ("VUSHR $1" names the op; the full form needs lanes+regs).
+                if first.startswith("V") and len(alt.split()) < 3:
+                    skipped.setdefault("vector-fragment", []).append(alt)
+                    continue
+                stmt_rows.setdefault(alt, []).append(row["id"])
+    return rows, stmt_rows, skipped
+
+
+def _assemble_probe(stmt, work_dir, idx, go, goroot_include, cache):
+    """Assemble one statement wrapped in a NOSPLIT TEXT; branch targets get
+    a local label. Returns True/False/None (None = assembler unavailable)."""
+    import os
+    import re as _re
+    import shutil as _sh
+    import subprocess as _sp
+
+    key = stmt
+    if key in cache:
+        return cache[key]
+    # Only branches carry a bare label operand — rewrite THEIR last operand
+    # to a locally defined target. Registers in arithmetic forms must stay.
+    mnem = stmt.split()[0]
+    if _re.match(r"^B(EQ|NE|CS|HS|CC|LO|MI|PL|VS|VC|HI|LS|GE|LT|GT|LE|AL)?$", mnem) or mnem in ("JMP",):
+        probe = mnem + " Lprobe"
+        is_branch = True
+    elif mnem in ("BL", "CALL"):
+        probe = "BL ·probe_target(SB)"
+        is_branch = False
+    elif _re.match(r"^CB(N?Z)W?$", mnem):
+        probe = mnem + (" R0, Lprobe" if mnem.endswith("W") else " R0, Lprobe")
+        is_branch = True
+    elif _re.match(r"^(TBZ|TBNZ)$", mnem):
+        probe = mnem + " $0, R0, Lprobe"
+        is_branch = True
+    else:
+        probe = stmt
+        is_branch = False
+    body = '// +build ignore\n#include "textflag.h"\n\nTEXT ·probe(SB), NOSPLIT, $0-0\n'
+    body += "\t" + probe + "\n"
+    if is_branch:
+        body += "Lprobe:\n"
+    body += "\tRET\n"
+    f = work_dir / f"probe_{idx:04d}.s"
+    f.write_text(body, encoding="utf-8")
+    env = dict(os.environ, GOOS="linux", GOARCH="arm64")
+    try:
+        r = _sp.run([go, "tool", "asm", "-I", goroot_include, "-p", "selftest",
+                     "-o", os.devnull, str(f)],
+                    capture_output=True, text=True, timeout=60, env=env)
+        ok = r.returncode == 0
+        err = r.stderr.strip().splitlines()[:2] if not ok else None
+    except Exception:
+        return None
+    cache[key] = (ok, err)
+    return (ok, err)
+
+
+def check_atoms(assets: Path, work_dir: Path):
+    """B1: corpus<->manifest consistency (plan9_atoms export --check) +
+    mnemonics coverage + per-statement arm64 assemble probe."""
+    import shutil as _sh
+    import subprocess as _sp
+    import sys as _sys
+
+    scripts = Path(__file__).resolve().parent
+    failures = []
+    consistency = None
+    try:
+        r = _sp.run([_sys.executable, "-B", str(scripts / "plan9_atoms.py"),
+                     "export", "--check", "--output", str(assets / "atoms" / "atoms.json")],
+                    capture_output=True, text=True, timeout=120)
+        try:
+            consistency = json.loads(r.stdout)
+        except ValueError:
+            consistency = {"status": "unparsed", "stdout": r.stdout[:200],
+                           "stderr": r.stderr[:200]}
+        if r.returncode != 0 or consistency.get("status") != "current":
+            failures.append({"check": "atoms-manifest", "detail": consistency})
+    except Exception as exc:  # noqa: BLE001 — report, don't crash the batch
+        consistency = {"status": "error", "error": str(exc)}
+        failures.append({"check": "atoms-manifest", "detail": consistency})
+
+    # mnemonics.json covers every corpus id
+    mnem = _read(assets / "atoms" / "mnemonics.json").get("mnemonics_by_id", {})
+    import csv as _csv
+    csv_ids = {row["id"] for row in _csv.DictReader(
+        open(assets / "go-plan9-amd64-arm64-mapping.csv", encoding="utf-8-sig"))}
+    missing_mnem = sorted(csv_ids - set(mnem))
+    if missing_mnem:
+        failures.append({"check": "mnemonics-coverage", "missing": missing_mnem[:20]})
+
+    # assemble probe
+    rows, stmt_rows, skipped = _extract_probeable_stmts(
+        assets / "go-plan9-amd64-arm64-mapping.csv")
+    go = _sh.which("go")
+    goroot_include = None
+    probed = passed = 0
+    failed = []
+    if go:
+        root = _sp.run([go, "env", "GOROOT"], capture_output=True, text=True).stdout.strip()
+        goroot_include = root + "/pkg/include"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        cache = {}
+        for idx, (stmt, ids) in enumerate(sorted(stmt_rows.items())):
+            res = _assemble_probe(stmt, work_dir, idx, go, goroot_include, cache)
+            probed += 1
+            if res is None:
+                failed.append({"stmt": stmt, "rows": ids, "error": "assembler unavailable"})
+            elif isinstance(res, tuple):
+                if res[0]:
+                    passed += 1
+                else:
+                    failed.append({"stmt": stmt, "rows": ids[:6], "error": res[1]})
+            elif res is True:
+                passed += 1
+    return {
+        "schema_version": 1,
+        "check": "atoms",
+        "corpus_rows": len(rows),
+        "manifest_consistency": consistency,
+        "mnemonics_missing": missing_mnem,
+        "probe": {"probed": probed, "passed": passed,
+                  "failed": len(failed), "skipped": skipped,
+                  "note": "ASCII-clean statements only; "
+                          "prose expansions ride on the region build-check"},
+        "failures": failures + failed,
+        "passed": not failures and not failed,
+    }
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -160,12 +341,18 @@ def main():
     integ = sub.add_parser("integrity", help="schema/consistency checks (run anywhere)")
     integ.add_argument("--assets", type=Path, default=default_assets)
 
+    atoms = sub.add_parser("atoms", help="atom corpus: manifest consistency + arm64 assemble probe")
+    atoms.add_argument("--assets", type=Path, default=default_assets)
+    atoms.add_argument("--work-dir", type=Path, default=Path("/tmp/selftest-atoms"))
+
     # Later batches register their subcommands here (atoms / build-check /
     # func-check) — one commit per batch keeps each addition reviewable.
     args = p.parse_args()
 
     if args.command == "integrity":
         result = check_integrity(args.assets)
+    elif args.command == "atoms":
+        result = check_atoms(args.assets, args.work_dir)
     else:  # pragma: no cover — argparse enforces the choices above
         p.error(f"unknown command {args.command}")
 

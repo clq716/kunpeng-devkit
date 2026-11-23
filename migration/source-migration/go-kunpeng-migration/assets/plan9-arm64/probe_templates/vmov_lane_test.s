@@ -1,15 +1,18 @@
 // VMOV vector↔GPR lane access probe (z07).
 #include "textflag.h"
 
-TEXT ·vmovLaneRead(SB), NOSPLIT, $0-8
-	VLD1 (R0), [V13.B16]  // load 16 bytes
-	VMOV R2, V13.D[1]     // hmm — this reads D1 lane into R2? No: VMOV V13.D[1], R2 reads
-	// Correct form for reading: VMOV V13.D[0], R22
-	// Correct form for writing: VMOV R22, V13.D[0]
+TEXT ·vmovLaneRead(SB), NOSPLIT, $0-16
+	// (z5-b1: the original body read uninitialized registers and never
+	// wrote the return slot — it passed vacuously. Broadcast the input and
+	// read lane D[0] back; callers assert the round trip.)
+	VDUP R0, V1.B16       // broadcast v to all 16 byte lanes
+	VMOV V1.D[0], R2      // read D[0] back into a GPR
+	MOVD R2, ret+8(FP)
 	RET
 
-TEXT ·vmovLaneWrite(SB), NOSPLIT, $0-8
-	VDUP R5, V1.B16       // broadcast byte to all lanes
-	VMOV V1.D[0], R22     // read D0 lane into R22
-	MOVD R22, ret+0(FP)
+TEXT ·vmovLaneWrite(SB), NOSPLIT, $0-24
+	VDUP R0, V1.B16       // broadcast v to all lanes
+	VMOV R1, V2.D[0]      // overwrite lane D[0] with b (GPR -> vector lane)
+	VMOV V2.D[0], R3      // read the lane back (vector -> GPR)
+	MOVD R3, ret+16(FP)
 	RET
