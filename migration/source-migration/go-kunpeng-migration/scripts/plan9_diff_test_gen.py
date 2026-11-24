@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Generate differential test skeletons from a recipe.json.
 
-z4 (D2): every migration round hand-writes the same harness scaffolding
-(~700 lines in z3) — build tags, fixed-seed corpus, oracle stubs, P0-2 stress
-skeleton. This tool emits that scaffolding per variant so the agent fills only
-the project-specific parts (oracle implementation, call adaptation), never the
-frame.
+Every migration round hand-writes the same harness scaffolding (~700 lines
+observed in practice) — build tags, fixed-seed corpus, oracle stubs, P0-2
+stress skeleton. This tool emits that scaffolding per variant so the agent
+fills only the project-specific parts (oracle implementation, call
+adaptation), never the frame.
 
 The generated files carry explicit TODO markers. Oracle independence is the
 plan9 workflow's hard constraint 11: the oracle must mirror the amd64 asm or

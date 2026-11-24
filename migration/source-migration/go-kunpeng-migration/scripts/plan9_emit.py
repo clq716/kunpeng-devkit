@@ -135,19 +135,16 @@ def signature_shape(signature):
 
 
 def validate_entry(root, item, *, check_files=True):
-    """Trust mode (skill-purity principle): assets are assumed correct at
-    use time — no schema/evidence gating here. The external harness
-    (go-kunpeng-migration-selftest) owns asset validation; this loader only
-    resolves what generation actually needs."""
+    """Assets are trusted at use time — no schema/evidence gating here.
+    This loader only resolves what generation actually needs."""
     if check_files and isinstance(item, dict):
         load_template(root, item)
 
 
 def load_template(root, item):
-    """Read a template's implementation texts (trust mode: no authoring-style
-    gates — placeholder whitelists and WORD provenance checks live in the
-    external harness). SVE marker recognition stays: the encoding path needs
-    it to drive per-binding WORD generation for the target project."""
+    """Read a template's implementation texts (no authoring-style gates —
+    assets are trusted). SVE marker recognition stays: the encoding path
+    needs it to drive per-binding WORD generation for the target project."""
     sources = {}
     for role, relative in item["files"].items():
         sources[role] = asset_path(root, relative).read_text(encoding="utf-8")

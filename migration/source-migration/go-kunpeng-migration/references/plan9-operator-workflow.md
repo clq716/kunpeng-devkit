@@ -34,7 +34,7 @@ python3 -B "$S/plan9_pipeline.py" match --cpg "$CPG" > "$WORK_DIR/asm_graph/matc
 
 覆盖清单中，kernels/regions/test_suites 是原资产索引。operators.families 连接算子到其 function/region 实现，structures 与 atomic_blocks 分别记录宿主结构和指令片段。atoms 按稳定的 CSV ID 保留具体形式、父条件和目标展开。has-executable-forms 只覆盖 forms 所列的操作数形态，implementation-gap 是仍待实现的 D/E 项，corpus-gap 是语料未给足通用转换条件的 U 项。某个宽度、前缀或地址形式未列出时，继续记录缺口。助记符族简称单列为 family_names_without_encoding。整函数、局部块、宿主结构和原子展开分别登记。原子命中的 source_effects 列出读写、访存、未定义 flags 以及到达其消费者的定义使用边，生成时另行绑定目标寄存器和仍活跃的 flags。旧的语料关联和模板验证摘要用于溯源。
 
-清单的 `library` 段是[三库架构](../source-migration-scan/references/plan9/operator-libraries.md)审计：`atoms/atoms.json` 原子库、`operators/<family>.json` 算子库（契约 + 识别 pattern + 形状变量/约束/生成参数）、`optimizations/`（kernels.json/regions.json 模板）构成的算子优化库，并给出每族的 pattern 数、三档实现有无和契约一致性。已入库 family 的识别默认先走声明式引擎（`plan9_pipeline.py match --engine default|legacy|library` 可切换）；引擎提案携带 `bindings`（形状变量）与 `derives`（生成参数），后者经模板 `consumes` 声明自动装配进生成绑定。引擎回归（双引擎差分与识别语料）属 Skill 自测，已按纯洁性原则外置到 `source-migration-test/go-kunpeng-migration-selftest/`（fixtures 随迁，harness 复刻双引擎对比），Skill 内不保留。识别引擎只产出提案，准入仍由本节的补证与验证规则裁决。
+清单的 `library` 段是[三库架构](../source-migration-scan/references/plan9/operator-libraries.md)审计：`atoms/atoms.json` 原子库、`operators/<family>.json` 算子库（契约 + 识别 pattern + 形状变量/约束/生成参数）、`optimizations/`（kernels.json/regions.json 模板）构成的算子优化库，并给出每族的 pattern 数、三档实现有无和契约一致性。已入库 family 的识别默认先走声明式引擎（`plan9_pipeline.py match --engine default|legacy|library` 可切换）；引擎提案携带 `bindings`（形状变量）与 `derives`（生成参数），后者经模板 `consumes` 声明自动装配进生成绑定。引擎回归（双引擎差分与识别语料）不属于 Skill 内容，Skill 内不维护。识别引擎只产出提案，准入仍由本节的补证与验证规则裁决。
 
 单指令原子从 CPG 指令的有序 `operands` 绑定寄存器、立即数或地址，并与该节点保留的源码拼写核对。生成使用同一组绑定条件，候选的 `source_operands` 可追溯到对应的指令 ID。旧图出现立即数符号矛盾或将寄存器记成符号时，用本版提取器从原源码重新生成图。命令行用文本查询某条语料时，得到的是规则和适用条件；应用时仍需要源图证据。
 
