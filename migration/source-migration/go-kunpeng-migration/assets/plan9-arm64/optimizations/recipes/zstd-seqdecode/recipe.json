@@ -50,26 +50,6 @@
  "assertion_manifest": {
   "differential": "differential_test.go.tmpl: 30000 random contexts (FSE tables, entry states, reader bits, literals, window size, 1..16 sequences; two profiles A/B around the ll==0 offset_value<=2 stream invariant) vs the real decodeGo — error text, seqVals, seqSize, prevOffset and the reader compared on every exit. Coverage: ~12k mid-loop error exits (err1/2/4/5/6 all exercised) and ~16k runs whose loop completes to br.close() (random input is never consumed exactly; real streams are, and TestSeqDecodeArm64RealData covers those byte-exactly) — 128k state updates, ~2.2k ll==0 resolutions, ~5k short inputs (byte-tail fill + overread). Plus KP_SEQDECODE_SHADOW=1: after every kernel call the Go loop re-runs on a clone with br.close() folded into both verdicts and panics on the first divergence"
  },
- "measured": {
-  "hardware": "Kunpeng 920B (aarch64, 8 cores, openEuler 22.03, go1.26.11)",
-  "differential": "30000 contexts PASS first deploy: 12222 mid-loop error exits + 16543 completed runs (128357 state updates, 2196 ll==0, 4988 short inputs), every exit compared on error text/seqVals/seqSize/prevOffset/reader; real frames byte-identical at concurrency 1/2/4",
-  "streaming": "BenchmarkDecoder_DecoderSmall (buffered+unbuffered x 12 corpora, 3 interleaved rounds x 2s, KP_SEQDECODE=go control): GOMAXPROCS=8 (decoder concurrency 8) geometric mean asm/go 0.995 — flat, the per-worker decode time is hidden by the execute/copy phases of the other workers; GOMAXPROCS=2 geometric mean 1.021, unbuffered-only 1.042 (plrabn12 1.086, alice29 1.070, kppkn 1.046, html_x_4 1.045). cpuprofile (GOMAXPROCS=2, kernel live): DecodeArm64 17.5% flat, executeSimple 33.1% cum + memmove 18.2%, fused DecodeSyncArm64 34.6% (sync share of the same benchmark)",
-  "gates": "build+vet clean first deploy; full zstd suite ok 218.9s (RET=0, default wiring); shadow suite (KP_SEQDECODE_SHADOW=1, Go oracle re-run after every kernel call) ok 217.2s (RET=0); P0-2 8g x 1500 round-trips over all encoder levels x both decode paths 0 failures; whole library ./... 16 packages ok (RET=0)",
-  "wiring": "default on via the decodeAsmHook init registration; KP_SEQDECODE=go forces the Go loop, KP_SEQDECODE_SHADOW=1 enables the oracle",
-  "why_kept_at_parity": "the streaming win at full concurrency is pipelined away (async workers overlap decode with execute), and the unbuffered low-concurrency case — the realistic single-stream scenario — gains ~4%; amd64 upstream keeps sequenceDecs_decode_amd64 for the same function, so arm64 parity is the mission, and the kernel removes the last pure-Go hot loop from the arm64 zstd decode paths at zero measured regression"
- },
- "lessons": [
-  "the wire order of the extra bits is REVERSE: mo, then ml, then ll — getBits has no internal fill, the fills sit at loop top, between mo and ml (only when maxBits > 32) and after the adjust tree; ll-first extraction bit-shifts the whole stream (caught against the source before the first deploy)",
-  "br.close() releases br.in (sets it to nil): a shadow oracle must fold close() into both verdicts before comparing readers, or every success looks like a divergence",
-  "a repeat-coded offset_value 3 with ll == 0 would index prevOffset[4]: the pure-Go loop panics there, the asm kernels (amd64 upstream included) trust the encoder — the differential harness must constrain its tables to the invariant (profile A: ll >= 1; profile B: repeat entries <= 2)",
-  "the states are NOT written back on any exit: the Go loop keeps them in locals and re-initializes per block — the ctx fields are diagnostics only",
-  "partial seqSize, litRemain and the reader survive the error exits exactly like the Go loop's early returns: write them back on every path",
-  "RET expands to an epilogue that restores R30 from 0(RSP): never spill anything there",
-  "SUB sets no flags: every loop counter and every value tested right after a subtraction needs SUBS",
-  "bitsRead is uint8: the byte-tail fill wraps (AND $0xff after the subtract); the wrap keeps the loop-top overread check equivalent to the Go slow branch",
-  "cross-arch safe dispatch: the generic file declares var decodeAsmHook and dispatches; the arm64 file registers in init(); nil elsewhere — no generic source may reference an arm64 symbol",
-  "a narrow -run filter trips zstd's TestMain goroutine-leak check (15 s wait, exit 1) on the untouched tree too: read per-test results, not the package exit code"
- ],
  "variants_spec": [
   {
    "name": "sd1",
@@ -83,6 +63,5 @@
   "go": "skeleton.go.tmpl",
   "test": "differential_test.go.tmpl"
  },
- "integration": "integrate.py <tree>/zstd <composed-dir>: copy the composed kernel/wrapper in as seqdec_arm64.s/.go plus the differential test, and split decode into decode (decodeAsmHook dispatch) + decodeGo (the verbatim Go loop: oracle and non-arm64 fallback)",
  "package": "zstd"
 }

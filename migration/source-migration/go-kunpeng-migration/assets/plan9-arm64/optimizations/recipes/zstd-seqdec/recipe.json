@@ -48,11 +48,6 @@
  "assertion_manifest": {
   "differential": "differential_test.go.tmpl: 30000 random contexts (seq count 1-8, ll/ml/mo randomized, hist up to 300B) vs verbatim pure-Go reference — byte equality + ctx state; plus full zstd suite + P0-2 8gx1500 digest stress"
  },
- "measured": {
-  "verdict": "parity: asm within ±1% of pure-Go across 12 DecodeAll corpora (4 rounds, benchtime 2s) on Kunpeng 920B — sequence execution is not the decode bottleneck (FSE/bitreader layer is; see fse_decoder backlog)",
-  "wiring": "pure-Go by default; KP_SEQEXEC=asm opts into the kernel",
-  "notes": "root causes fixed en route, worth remembering: (1) arm64 plain SUB sets no flags — SUB+Bcc loops read stale flags and run away; use SUBS. (2) CMP a,b computes b-a; check every branch direction against the amd64 Jcc reading. (3) copy cursors must land exactly at start+n after EVERY copy form (chunk-loop final chunk included) or subsequent sequences misplace. (4) the 1-2 byte small path takes the LAST byte at n-1, not n. (5) Go arm64 NOSPLIT TEXT args: $frame-9 for (ptr,bool)."
- },
  "variants_spec": [
   {
    "name": "sx1",

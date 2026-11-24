@@ -46,11 +46,6 @@
  "assertion_manifest": {
   "differential": "30000 random contexts vs a Go mirror that drives the REAL bitReader/decSymbol methods (values, states, prev, and full reader state equality); offset tables constrained to the stream invariant baseline+extras<=3 for repeat-coded entries; plus in-loop shadow oracle (KP_SEQNEXT_SHADOW=1) recomputing the inline on a snapshot"
  },
- "measured": {
-  "verdict": "REGRESSION: -30~40% vs the Go inline on DecodeAll (kppkn 214 vs 353, geo 638 vs 926 MB/s, 3 rounds x 2s). The per-sequence context round-trip through memory defeats the Go compiler's cross-iteration register allocation of the states",
-  "wiring": "pure-Go default; KP_SEQNEXT=asm opts in (full zstd suite passes with asm on: ok 203.8s RET=0)",
-  "path_to_a_win": "only a FULLY FUSED decode loop wins: states live in registers across iterations, bitreader cached in registers, seqVals written straight to the array, error paths returning codes — the amd64 sequenceDecs_decode shape (~800-1000 lines). Factored sub-kernels cannot beat the Go inline here"
- },
  "variants_spec": [
   {
    "name": "nx1",

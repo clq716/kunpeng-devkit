@@ -49,24 +49,6 @@
  "assertion_manifest": {
   "differential": "differential_test.go.tmpl: 30000 random fseDecoders (log 5..9, symbolLen 1..256, valid distributions where sum(norm) == tableSize plus corrupt patterns, stale dt garbage) vs the real buildDtableGo — error text (embedding the diagnostics), stateTable on every exit, the full struct on success. Plus KP_BUILDDTABLE_SHADOW=1: after every kernel call the Go loop re-runs on a deep copy (all-value struct) and panics on the first divergence"
  },
- "measured": {
-  "hardware": "Kunpeng 920B (aarch64, 8 cores, openEuler 22.03, go1.26.11)",
-  "differential": "30000 contexts PASS: 12042 error exits + 17958 valid tables (15431 lowprob-carrying), error text/stateTable compared always, full struct on success",
-  "decodeall": "12 corpora x 3 interleaved rounds (KP_BUILDDTABLE=go control): geometric mean 0.997 — flat, no regression (an earlier wrapper-side norm pre-scan for the lowprob guard cost ~1% and was moved into the kernel's phase-1 walk: one CMP per lowprob symbol, error code 4 defers to the Go loop)",
-  "streaming": "DecoderSmall 8 sub-benchmarks x 3 interleaved rounds: geometric mean 0.995 (per-item +/-2% noise both directions; an earlier 1.18 on plrabn12-unbuffered did not reproduce on the final build)",
-  "gates": "final-tree chain gate all green: differential 30000 (12042 error + 17958 valid, 15431 lowprob-carrying); zstd suite SUITE=0; shadow suite SHADOW=0; P0-2 8gx1500 failures=0; whole library LIB=0",
-  "wiring": "default on via the buildDtableAsmHook init registration; KP_BUILDDTABLE=go forces the Go loop, KP_BUILDDTABLE_SHADOW=1 enables the oracle; log > 9 or symbolLen > 256 stays on the Go path (out of contract)",
-  "why_kept_at_parity": "amd64 ships buildDtable_asm as the ONLY implementation (fse_decoder_generic.go does not build there) — arm64 default-on is behavioral parity with upstream; zero measured regression, every gate green on the final bits"
- },
- "lessons": [
-  "the nBits arithmetic wraps in uint8: highBits(nextState) = 63 - CLZ64(zext(nextState)), byte-truncated — the truncation makes even the unreachable nextState == 0 case agree with Go's byte(uint32(-1))",
-  "the newState shift is uint16: a count >= 16 must yield 0, but arm64 register shifts take the count mod 64 — the count has to be tested explicitly (CMP $16, BGE zero)",
-  "the newState subtraction truncates to uint16 before the > tableSize comparison, so the reported diagnostic matches the Go text on wrapped values",
-  "Go's buildDtable writes setNBits BEFORE the error checks: on error paths the failing entry differs between Go and a single-RMW kernel — compare dt only on success, stateTable and error text always",
-  "stale dt contents survive on untouched fields (baselines, entries beyond tableSize): the oracle must seed identical garbage, not zeros",
-  "the amd64 wrapper and the generic loop spell the first error differently ('position=%d, expected 0' vs 'position != 0') — arm64 must keep the generic spelling to not change the tree's observable behaviour",
-  "a wrapper-side guard scan over norm (<= 256 loads per call) ate the whole kernel gain on per-block DecodeAll — move precondition checks into the kernel's existing walk (one CMP per lowprob symbol) instead"
- ],
  "variants_spec": [
   {
    "name": "bt1",
@@ -80,6 +62,5 @@
   "go": "skeleton.go.tmpl",
   "test": "differential_test.go.tmpl"
  },
- "integration": "integrate.py <tree>/zstd <composed-dir>: copy the composed kernel/wrapper in as fse_decoder_arm64.s/.go plus the differential test, and split buildDtable into buildDtable (buildDtableAsmHook dispatch) + buildDtableGo (the verbatim Go loop: oracle and non-arm64 fallback)",
  "package": "zstd"
 }

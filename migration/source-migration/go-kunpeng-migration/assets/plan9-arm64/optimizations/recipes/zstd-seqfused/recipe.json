@@ -55,25 +55,6 @@
  "assertion_manifest": {
   "differential": "differential_test.go.tmpl: 30000 random contexts (tables, states, reader bits, history, window size; large startSize; out too small) vs a Go mirror driving the real bitReader/decSymbol methods — exit code, output bytes, literals, states, reader and prevOffset, also on the error exits; every hand-back is replayed through the wrapper and its state restore verified. Plus KP_SEQFUSED_SHADOW=1: after every kernel call the Go loop re-runs on a clone and output/error/prevOffset/reader are compared (whole zstd suite passes with it on)"
  },
- "measured": {
-  "hardware": "Kunpeng 920B (aarch64, 8 cores, openEuler 22.03, go1.26.11)",
-  "decode_all": "asm/go geometric mean 0.848 over the 12 BenchmarkDecoder_DecodeAll corpora (3 interleaved rounds x 3s, Go spread 0.1-2.7%): text 0.77-0.86 (plrabn 0.773, lcet10 0.774, alice29 0.786), urls 0.849, geo 0.864, incompressible jpeg 0.999",
-  "gates": "shadow oracle on the full zstd suite ok 258.6s; full library ./... 16 packages ok; P0-2 8g x 1500 digests PASS",
-  "wiring": "default on (decodeSyncSimple); KP_SEQFUSED=go forces the Go loop, KP_SEQFUSED_SHADOW=1 enables the oracle",
-  "why_fusion_wins": "the factored nextFast sub-kernel (zstd-seqnext) lost 30-40% to the per-sequence context round-trip; keeping the states and the reader cache in registers across iterations is the whole gain"
- },
- "lessons": [
-  "RET expands to an epilogue that restores R30 from 0(RSP): never spill anything there",
-  "ADD/ SUB with a memory operand cannot be the first of three operands: load first",
-  "cmp a, b computes b - a: check every branch direction against the amd64 Jcc it mirrors (the fromHist >= ml test was inverted once)",
-  "SUB sets no flags: every loop counter and every value tested right after a subtraction needs SUBS (hit twice in this kernel, once more in s2-cvtlz4)",
-  "bitsRead is uint8: the byte-tail fill wraps (AND $0xff after the subtract)",
-  "an exit after the copy section must use the spilled reader slots: the registers are copy temps by then",
-  "a bound made absolute at entry must be reloaded in that absolute form",
-  "Go grows out where an asm kernel cannot: return a dedicated code, restore br/prevOffset in the wrapper and let the Go loop redo the block",
-  "the shadow oracle must compare the Go loop's final verdict including br.close(), not an intermediate state",
-  "a narrow -run filter trips zstd's TestMain goroutine-leak check (15 s wait, exit 1) on the untouched tree too: read per-test results, not the package exit code"
- ],
  "variants_spec": [
   {
    "name": "sf1",
@@ -87,6 +68,5 @@
   "go": "skeleton.go.tmpl",
   "test": "differential_test.go.tmpl"
  },
- "integration": "integrate.py <tree>/zstd: split decodeSync into decodeSync + decodeSyncGo and drop the generic decodeSyncSimple stub; copy the kernel, the wrapper and the differential test",
  "package": "zstd"
 }

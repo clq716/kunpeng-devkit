@@ -108,20 +108,5 @@
   ],
   "test": "differential_test.go.tmpl"
  },
- "integration": "integrate.py <tree>/s2 <composed-dir>: copy the composed files, generate cvtlz4_fallback_arm64.go from the tree's own converter sources (gen_mirror.py), drop the cvtLZ4* panic stubs from emit_go_arm64.go and route the converters to the kernels from encode_arm64.go",
- "package": "s2",
- "measured": {
-  "hardware": "Kunpeng 920B (aarch64, 8 cores, openEuler 22.03, go1.26.11)",
-  "convert_block": "256 KiB Twain text, 5 interleaved rounds: asm/go 0.81-0.86 (lz4-s2 1.18x, lz4-snappy 1.28x, lz4s-s2 1.21x, lz4s-snappy 1.27x); incompressible zip (one 256 KiB literal run) 0.85-0.88: the 64-byte NEON copy loop stays behind runtime memmove, which package assembly cannot call (ABIInternal symbol not nameable, no callee-saved registers)",
-  "gates": "random differential 40000 blocks x 4 converters (66289 ok / 22906 dst-too-small / 70805 corrupt, all identical to the Go mirrors incl. error identity), real data 120 conversions + 36 round-trips through the S2 / reference Snappy decoders, overlapping buffers 16000 conversions through the Go fallback, upstream lz4convert / lz4sconvert tests, s2 and full-library suites",
-  "wiring": "the converters' existing hasAmd64Asm gate is open on arm64 (encode_arm64.go); KP_CVTGO=1 closes it for attribution"
- },
- "lessons": [
-  "LZ4 block field order: token, ll extension, literals, offset, then ml extension — a generator that swaps the last two is rejected 88% of the time and hides it behind 'corrupt'",
-  "a 0-match token ends a plain LZ4 block: only LZ4s may carry it mid-block",
-  "plain SUB sets no flags: the copy-loop guard read the flags of the header compare (s2-cvtlz4 hit it after zstd-seqfused did)",
-  "inline fast paths must account for every emitted byte (the one header byte was missing from the cursor)",
-  "overlap of src and dst goes to the Go loop: forward copies cannot reproduce copy()'s memmove semantics nor the reference's read/write order",
-  "the Go fallback is derived from the tree being integrated (gen_mirror.py), never transcribed, and doubles as the differential's oracle"
- ]
+ "package": "s2"
 }
