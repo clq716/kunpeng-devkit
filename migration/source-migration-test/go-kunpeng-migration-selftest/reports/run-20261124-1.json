@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "test_version": "20261124-1",
- "started": "2026-11-24T11:10:55",
+ "started": "2026-11-24T11:23:55",
  "env": {
   "python": "3.14.4",
   "machine": "x86_64",
@@ -22,13 +22,25 @@
      "id": "assets:atoms",
      "file": "plan9_asset_selftest.py",
      "status": "pass",
-     "detail": "{\"probe\": {\"probed\": 73, \"passed\": 73, \"failed\": 0, \"skipped\": {\"amd64-quoted\": [\"SHLQ $7, DX, AX\"], \"vector-fragment\": [\"VUSHR $1\"]}, \"note\": \"ASCII-clean statements only; prose expansions ride on the region build-check\"}}"
+     "detail": "{\"probe\": {\"probed\": 76, \"passed\": 76, \"failed\": 0, \"skipped\": {\"amd64-quoted\": [\"SHLQ $7, DX, AX\"], \"vector-fragment\": [\"VUSHR $1\"]}, \"note\": \"ASCII-clean statements only; prose expansions ride on the region build-check\"}}"
     },
     {
      "id": "assets:recipe-check",
      "file": "plan9_asset_selftest.py",
      "status": "pass",
      "detail": "{\"recipes\": [{\"recipe\": \"flate-decode\", \"variants\": 1, \"sve_variants\": 0, \"smoke_failed\": 0, \"self_assembled\": true}, {\"recipe\": \"huff-encode\", \"variants\": 2, \"sve_variants\": 1, \"smoke_failed\": 0, \"self_assembled\": true}, {\"recipe\": \"huff0-decode\", \"variants\": 2, \"sve_variants\": 0, \"smoke_failed\": 0, \"self_assembled\": true}, {\"recipe\": \"lz77-parse\", \"variants\": 8, \"sve_variants\": 4, \"smoke_failed\""
+    },
+    {
+     "id": "assets:region-func",
+     "file": "plan9_asset_selftest.py",
+     "status": "pass",
+     "detail": "{}"
+    },
+    {
+     "id": "assets:testcases-pytest",
+     "file": "testcases/test_assets",
+     "status": "pass",
+     "detail": "12 passed, 2 xfailed in 0.53s"
     },
     {
      "id": "assets:build-check",
@@ -38,7 +50,7 @@
     }
    ],
    "counts": {
-    "pass": 4
+    "pass": 6
    }
   },
   {
@@ -57,5 +69,5 @@
   }
  ],
  "problems": [],
- "finished": "2026-11-24T11:11:01"
+ "finished": "2026-11-24T11:24:03"
 }

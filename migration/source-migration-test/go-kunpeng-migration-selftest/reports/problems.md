@@ -13,3 +13,12 @@
 | 20261124-1 | optimizations/tests/ | cases.json + 4 渲染模板未被任何测试行使（P1 首次接入） |
 | 20261124-1 | scripts 7 个 | migration_workspace / diff_test_gen / linked / migrate / tier_select / tests / verify_entries 完全未触达（P2 补） |
 | 20261124-1 | provenance 漂移 5 处 | z6 轮模板修改使旧证据钉过期（dist-addr-decode-scalar、match-copy-chunk16-scalar、bounded-code-concat-neon、f64-add/multiply-constant-neon）——integrity 如实报告，按只记录政策不重钉 |
+
+## P1 实测新发现（20261124-1）
+
+| 对象 | 现象 |
+|---|---|
+| recipes/s2-cvtlz4/gen_mirror.py | 无 CLI 解析：`--help` 被当作位置路径参数（FileNotFoundError）；xfail 记录型断言在 testcases |
+| recipes/zstd-seqfused/integrate.py | `--help` 崩溃（main 内 traceback）；xfail 记录型断言在 testcases |
+| regions 78/82 | 无功能规格（region_specs 首批仅 4 族：u64-shift-left-zero / u64-highest / u64-lowest-set-index / u32-wrapped-range）——按"框架先行、逐步补充"登记为覆盖缺口 |
+| integrate.py ×3 | `--help` 以 print+exit(1) 呈现横幅（非 argparse）——已按真实行为断言（横幅存在即通过） |

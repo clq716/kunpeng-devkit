@@ -189,7 +189,7 @@ def _extract_probeable_stmts(csv_path):
         exp = (row.get("arm64_plan9_or_expansion") or "").strip()
         for part in re.split(r"[;\n]", exp):
             part = re.split(r"//", part.strip())[0].strip()
-            for alt in re.split(r"\s+or\s+| 或 |/|、", part):
+            for alt in re.split(r"\s+or\s+| 或 |/|、|，再用|；先用|，再以|，然后|，最后|后用|，用|后以", part):
                 alt = alt.strip()
                 if not alt:
                     continue
@@ -348,10 +348,43 @@ def check_atoms(assets: Path, work_dir: Path):
                     failed.append({"stmt": stmt, "rows": ids[:6], "error": res[1]})
             elif res is True:
                 passed += 1
+    # Per-row coverage: statement probe ∪ schema assertion = 100% rows.
+    # Schema assertions are structural (category/conditions/evidence/links);
+    # they validate every row that contributes no probeable statement.
+    row_status = {}
+    for row in rows:
+        rid = row["id"]
+        has_stmt = any(rid in ids for ids in stmt_rows.values())
+        problems = []
+        if row.get("category") not in ("D", "E", "U"):
+            problems.append("category")
+        if not (row.get("conditions") or "").strip():
+            problems.append("conditions-empty")
+        if not (row.get("arm64_plan9_or_expansion") or "").strip():
+            problems.append("expansion-empty")
+        ev = (row.get("evidence_ids") or "").strip()
+        if not ev:
+            problems.append("evidence-empty")
+        # parent linkage is OPTIONAL (47/217 E-rows carry one); when present
+        # it must reference an existing corpus id.
+        pid = (row.get("parent_id") or "").strip()
+        if pid and pid not in {r["id"] for r in rows}:
+            problems.append("dangling-parent")
+        row_status[rid] = {"stmt": has_stmt,
+                           "status": "ok" if not problems else "schema-fail",
+                           "problems": problems}
+    schema_fail = [r for r, v in row_status.items() if v["status"] == "schema-fail"]
+    for r in schema_fail:
+        failures.append({"check": "row-schema", "row": r,
+                         "problems": row_status[r]["problems"]})
+    probed_rows = sum(1 for v in row_status.values() if v["stmt"])
     return {
         "schema_version": 1,
         "check": "atoms",
         "corpus_rows": len(rows),
+        "row_coverage": {"probed_stmt": probed_rows,
+                         "schema_only": len(rows) - probed_rows - len(schema_fail),
+                         "schema_fail": len(schema_fail)},
         "manifest_consistency": consistency,
         "mnemonics_missing": missing_mnem,
         "probe": {"probed": probed, "passed": passed,
@@ -943,6 +976,128 @@ def _verify_domain_behavior(mod):
                 raise ValueError(f"alias domain {group}: {alias} no longer binds {canonical}")
 
 
+def check_region_func(assets: Path, work_dir: Path):
+    """Region functional tier (P1): per-spec wrapper synthesis + oracle diff.
+    Builds one Go module; tests run only on arm64 (skip recorded elsewhere).
+    Families without a spec are reported as gaps — record-only, never fixed
+    silently."""
+    import importlib.util as _ilu
+    import os as _os
+    import platform as _plat
+    import re as _re
+    import shutil as _sh
+    import subprocess as _sp
+
+    spec_path = Path(__file__).resolve().parent / "testcases" / "region_specs.py"
+    sspec = _ilu.spec_from_file_location("region_specs", spec_path)
+    rspecs = _ilu.module_from_spec(sspec)
+    sspec.loader.exec_module(rspecs)
+
+    opt = assets / "optimizations"
+    rdoc = _read(opt / "regions.json")
+    tby = {x["id"]: x for x in rdoc["templates"]}
+    go = _sh.which("go")
+    results, failures = [], []
+    mod = work_dir / "module"
+    mod.mkdir(parents=True, exist_ok=True)
+    (mod / "go.mod").write_text("module regionfunc\n\ngo 1.16\n", encoding="utf-8")
+    env = dict(_os.environ, GOOS="linux", GOARCH="arm64", GOTOOLCHAIN="local",
+               GOCACHE=str(work_dir / "gocache"))
+
+    for spec in rspecs.SPECS:
+        tid = spec["id"]
+        entry = {"id": tid}
+        try:
+            tmpl = tby[tid]
+            params = tmpl.get("parameters") or {}
+            text = (opt / "regions" / tmpl["file"]).read_text(encoding="utf-8")
+            binds = rspecs._reg_bindings(spec["inputs"], params)
+            for name, reg in binds.items():
+                text = text.replace("{{" + name + "}}", reg)
+            outs = tmpl.get("outputs") or []
+            if outs:
+                text = text.replace("{{" + outs[0] + "}}", spec["result_reg"])
+            branch_stub = ""
+            for label, retval in (spec.get("branch_returns") or {}).items():
+                text = text.replace("{{" + label + "}}", "br_" + label)
+            for ph in set(_re.findall(r"\{\{(\w+)\}\}", text)):
+                if ph == ph.upper():
+                    text = text.replace("{{" + ph + "}}", "NOP")
+                else:
+                    text = text.replace("{{" + ph + "}}", "R20")
+            go_name = spec["go"].split("func ", 1)[1].split("(", 1)[0].strip()
+            ret_off = 8 * len(spec["inputs"])
+            for label, retval in (spec.get("branch_returns") or {}).items():
+                branch_stub += ("br_" + label + ":\n\tMOVD $" + retval
+                                + ", ret+" + str(ret_off) + "(FP)\n\tRET\n")
+            asm = ('#include "textflag.h"\n\n'
+                   "TEXT ·" + go_name + "(SB), NOSPLIT, $0-"
+                   + str(ret_off + 8) + "\n\t"
+                   + text.strip()
+                   + "\n\tMOVD " + spec["result_reg"] + ", ret+" + str(ret_off) + "(FP)\n\tRET\n"
+                   + branch_stub)
+            (mod / (tid + "_arm64.s")).write_text(asm, encoding="utf-8")
+            needs_bits = "bits." in spec["oracle"]
+            imp = "import \"math/bits\"\n\n" if needs_bits else ""
+            go_src = ("package regionfunc\n\n" + imp
+                      + "//go:noescape\n" + spec["go"] + "\n" + spec["oracle"] + "\n")
+            (mod / (tid + "_oracle.go")).write_text(go_src, encoding="utf-8")
+            entry["rendered"] = True
+        except Exception as exc:  # noqa: BLE001
+            entry.update(status="render-fail", detail=[str(exc)[:200]])
+            failures.append(entry)
+        results.append(entry)
+
+    arm64 = _plat.machine() in ("aarch64", "arm64")
+    if arm64:
+        for spec in rspecs.SPECS:
+            tid = spec["id"]
+            fname = tid.replace("-", "_")
+            n_in = len(spec["inputs"])
+            rows = "\n".join(
+                "\t\t{" + ", ".join(str(c) for c in case) + "}," for case in spec["cases"])
+            inv = ", ".join("c.x%d" % i for i in range(n_in))
+            oracle_inv = ", ".join("c.x%d" % i for i in range(n_in))
+            struct_fields = " ".join("x%d uint64" % i for i in range(n_in)) + " wantDummy uint64"
+            head = ["package regionfunc", "", "import \"testing\"", "",
+                    "func Test" + fname.title().replace("_", "") + "(t *testing.T) {",
+                    "\tfor _, c := range []struct{" + struct_fields + "}{", rows, "\t} {"]
+            head.append("\t\tgot := " + fname + "(" + inv + ")")
+            head.append("\t\twant := oracle_" + fname + "(" + oracle_inv + ")")
+            head.append("\t\tif got != want {")
+            head.append("\t\t\tt.Fatalf(\"case %v: got %d want %d\", []uint64{" + inv + "}, got, want)")
+            head.append("\t\t}")
+            head.append("\t}")
+            head.append("}")
+            (mod / (tid + "_test.go")).write_text("\n".join(head) + "\n", encoding="utf-8")
+
+    stage_fail = []
+    if go:
+        build = _sp.run([go, "build", "./..."], cwd=mod, capture_output=True, text=True,
+                        timeout=600, env=env)
+        if build.returncode != 0:
+            stage_fail.append({"stage": "go-build", "error": build.stderr.splitlines()[:6]})
+        vet = _sp.run([go, "vet", "./..."], cwd=mod, capture_output=True, text=True,
+                      timeout=600, env=env)
+        if vet.returncode != 0:
+            stage_fail.append({"stage": "go-vet", "error": vet.stderr.splitlines()[:6]})
+        if arm64:
+            tr = _sp.run([go, "test", "-count=1", "./..."], cwd=mod, capture_output=True,
+                         text=True, timeout=600, env=env)
+            if tr.returncode != 0:
+                stage_fail.append({"stage": "go-test", "error": tr.stdout.splitlines()[:6]})
+    for r in results:
+        if r.get("rendered"):
+            r["status"] = "fail" if stage_fail else ("pass" if arm64 else "build-pass(test-skipped-x86)")
+    failures.extend(stage_fail)
+    specd = {s["id"] for s in rspecs.SPECS}
+    gaps = [x["id"] for x in rdoc["templates"] if x["id"] not in specd]
+    return {"schema_version": 1, "check": "region-func",
+            "specs": len(rspecs.SPECS), "results": results,
+            "gap_families_no_spec": gaps,
+            "failures": failures, "passed": not stage_fail}
+
+
 def check_syntax():
     """Shift-formula self-test (migrated out of the skill's sve_syntax module,
     which no longer carries it): structural invariants over the full
@@ -1027,6 +1182,9 @@ def main():
                                              "(their functional run is integration-tier)")
     rc.add_argument("--assets", type=Path, default=default_assets)
 
+    rfn = sub.add_parser("region-func", help="Region functional tier: wrapper synthesis + oracle diff (arm64-run)")
+    rfn.add_argument("--assets", type=Path, default=default_assets)
+    rfn.add_argument("--work-dir", type=Path, default=Path("/tmp/selftest-regionfunc"))
     syn = sub.add_parser("syntax", help="SVE shift-encoding formula self-test "
                                         "(ported from the skill's sve_syntax module)")
     syn.add_argument("--assets", type=Path, default=default_assets)
@@ -1050,6 +1208,8 @@ def main():
         result = check_kernel_build(args.assets, args.work_dir)
     elif args.command == "recipe-check":
         result = check_recipes(args.assets)
+    elif args.command == "region-func":
+        result = check_region_func(args.assets, args.work_dir)
     elif args.command == "syntax":
         result = check_syntax()
     else:  # pragma: no cover — argparse enforces the choices above

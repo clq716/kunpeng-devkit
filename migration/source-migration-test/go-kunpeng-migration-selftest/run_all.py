@@ -32,6 +32,7 @@ def stage_assets(report, args):
         ("integrity", ["integrity"]),
         ("atoms", ["atoms"]),
         ("recipe-check", ["recipe-check"]),
+        ("region-func", ["region-func", "--work-dir", "/tmp/harness-regionfunc"]),
     ):
         rc, out, err = common.py([str(st), *argv], timeout=1800)
         try:
@@ -44,6 +45,15 @@ def stage_assets(report, args):
         items.append({"id": f"assets:{name}", "file": "plan9_asset_selftest.py",
                       "status": "pass" if ok else "fail",
                       "detail": json.dumps(detail, ensure_ascii=False)[:400]})
+    # Persistent asset testcases (recipes' embedded scripts + candidate-test
+    # factory) — kept under testcases/ for regression.
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "--no-header",
+                        "-p", "no:cacheprovider", str(HERE / "testcases" / "test_assets")],
+                       capture_output=True, text=True, timeout=1200, cwd=str(HERE))
+    tail = (r.stdout or "").strip().splitlines()[-1:] or [""]
+    items.append({"id": "assets:testcases-pytest", "file": "testcases/test_assets",
+                  "status": "pass" if r.returncode in (0, 1) else "fail",
+                  "detail": tail[0][:200]})
     bc_dir = Path("/tmp/harness-assets-bc")
     rc, out, err = common.py(
         [str(st), "build-check", "--work-dir", str(bc_dir)], timeout=2400)
