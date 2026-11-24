@@ -107,21 +107,24 @@ def check_integrity(assets: Path):
     if missing_skel:
         failures.append({"check": "recipe-skeletons", "missing": missing_skel})
 
-    # 4. Soft: source_sha256 drift — the recorded hash pins the template
-    # body the evidence was earned on (evidence-archive: any later edit
-    # downgrades the evidence to historical). Report stale entries; B4
-    # re-verifies them on the ARM64 host before re-pinning or downgrading.
+    # 4. Soft: source_sha256 drift — pins live in the EXTERNAL provenance
+    # ledger (validation blocks were stripped from the skill's JSONs per the
+    # trust-at-use principle). Any later body edit makes the recorded
+    # evidence historical; reconcile pins against current template bodies.
+    prov_path = Path(__file__).resolve().parent / "provenance.json"
+    prov = json.loads(prov_path.read_text(encoding="utf-8")) if prov_path.exists() else {}
     stale_fv = []
-    for label, doc, files_of in (
-        ("region", regions_doc, lambda t: {"asm": t["file"]}),
-        ("kernel", kernels_doc, lambda t: t.get("files") or {}),
+    for label, doc, files_of, prov_key in (
+        ("region", regions_doc, lambda t: {"asm": t["file"]}, "regions"),
+        ("kernel", kernels_doc, lambda t: t.get("files") or {}, "kernels"),
     ):
         for t in doc["templates"]:
-            hashes = (t.get("validation") or {}).get("source_sha256") or {}
-            if not hashes or t.get("validation", {}).get("status") != "functionally-validated":
+            rec = prov.get(prov_key, {}).get(t["id"]) or {}
+            hashes = rec.get("source_sha256") or {}
+            if not hashes or rec.get("status") not in ("functionally-validated", "build-validated"):
                 continue
             for name, rel in files_of(t).items():
-                if name not in hashes or not isinstance(rel, str) or "/" in rel and not (opt / rel).exists():
+                if name not in hashes or not isinstance(rel, str):
                     if name not in hashes:
                         stale_fv.append({"kind": label, "id": t["id"], "file": rel,
                                          "reason": "no recorded hash"})
@@ -131,13 +134,15 @@ def check_integrity(assets: Path):
                     stale_fv.append({"kind": label, "id": t["id"], "file": rel,
                                      "reason": "template body changed since evidence"})
 
-    status = {t.get("validation", {}).get("status", "<none>"): 0 for t in regions_doc["templates"]}
+    def _tier(prov_key, tid):
+        return (prov.get(prov_key, {}).get(tid) or {}).get("status", "<none>")
+    status, kstatus = {}, {}
     for t in regions_doc["templates"]:
-        status[t.get("validation", {}).get("status", "<none>")] += 1
-    kstatus = {}
+        s = _tier("regions", t["id"])
+        status[s] = status.get(s, 0) + 1
     for t in kernels_doc["templates"]:
-        kstatus[t.get("validation", {}).get("status", "<none>")] = kstatus.get(
-            t.get("validation", {}).get("status", "<none>"), 0) + 1
+        s = _tier("kernels", t["id"])
+        kstatus[s] = kstatus.get(s, 0) + 1
 
     return {
         "schema_version": 1,

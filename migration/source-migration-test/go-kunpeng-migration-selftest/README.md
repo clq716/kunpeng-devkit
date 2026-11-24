@@ -17,6 +17,10 @@
   往返），真机运行 `bash run_probes.sh <work_dir>`。
 - `selftest_oracles/` —— 内核模板的独立纯 Go oracle 差分（硬约束 11：oracle
   锚定族契约而非候选转写）+ auxv SVE 探测。
+- `provenance.json` —— 模板出处台账（status 分层 / evidence 锚点 /
+  source_sha256 钉），从 skill 的 kernels/regions JSON 外移；`integrity`
+  用它对照当前模板体做漂移检测。
+- `evidence-archive.md` —— 验证证据历史锚点（随台账一并外移）。
 - `fixtures/` —— 识别回归语料（19 个 amd64 正负例样本 + README 期望表）。
   skill 内的 `library-diff` 子命令已按纯洁性原则删除，本 harness 的
   `operators --work-dir` 以 `match --engine legacy|library` 双跑并对比匹配集

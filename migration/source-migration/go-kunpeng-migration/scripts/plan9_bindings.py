@@ -127,5 +127,4 @@ def expand_block(root, entry, instance):
         "source": instance.get("source"),
         "template_sha256": backend.digest(backend.json_bytes(entry) + source.encode("utf-8")),
         "rendered_sha256": backend.digest(expanded),
-        "validation": entry["validation"],
     }

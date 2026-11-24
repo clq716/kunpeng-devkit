@@ -34,18 +34,6 @@
     "asm": "kernels/bytes-equal-scalar/kernel.s.tmpl",
     "go": "kernels/bytes-equal-scalar/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "81861c0f7d0b86f780646ce4c4bddb5931e8b7d81a0a01fda0d43b75f1dea0b5",
-     "go": "fead6cd2fbbcec385255f801b325cc2e20bf78bfe5c02cf021b4afee328c6b5a"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
@@ -100,18 +88,6 @@
     "asm": "kernels/bytes-equal-sve/kernel.s.tmpl",
     "go": "kernels/bytes-equal-sve/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "5c8c3cf09c6a9cea22f433e87fc521a4b8692a8752d1d8b281567e993c4dd3c1",
-     "go": "d3f3e0bc4b0f524a90bed7afe33f68a13e6c2e25a6226a0459c9a0c8988ae51a"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
@@ -162,18 +138,6 @@
     "asm": "kernels/bytes-compare-scalar/kernel.s.tmpl",
     "go": "kernels/bytes-compare-scalar/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "3eb271dd9d9ba4f32b5a5cf304a1c9c6ef971f4eb2f6428d114136c7b7e0bf33",
-     "go": "c0493a6bf7b7eb39e68b44470edb812f7867afb0c54f2e543e7c0334f99e9cd9"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
@@ -221,18 +185,6 @@
     "asm": "kernels/bytes-index-byte-scalar/kernel.s.tmpl",
     "go": "kernels/bytes-index-byte-scalar/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "c17bab5fb48462cf744ba3b1e8adefcd44a7e300a428395e85a1544b32c564ce",
-     "go": "a5d5b3a9344d7b85f324b1328b277b215ef4fc09d832b865bfb8df77432d6637"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
@@ -279,18 +231,6 @@
    "files": {
     "asm": "kernels/bytes-count-byte-scalar/kernel.s.tmpl",
     "go": "kernels/bytes-count-byte-scalar/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "bd0174edf9803b9725498c7aad3a5c6195ef96d4b401fd3e07dd18ed8d183c42",
-     "go": "7c472261de1920be37d4d5e50eb58c2f6bbb438a2f0e84625b663331ca4e51d4"
-    }
    },
    "sources": [
     "https://go.dev/doc/asm",
@@ -347,18 +287,6 @@
     "asm": "kernels/bytes-count-byte-sve/kernel.s.tmpl",
     "go": "kernels/bytes-count-byte-sve/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "ceda16c070079536c1447c1c2f8822e47710eebfffa683bbe1cfde091e60a01f",
-     "go": "8dc3f02351c3e4569c44430c6771468da44f31b950b7459a615fb442838a403f"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
@@ -414,18 +342,6 @@
     "asm": "kernels/bytes-and-neon/kernel.s.tmpl",
     "go": "kernels/bytes-and-neon/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "9b5cbc9745b35407bdfcba283090a71f70000d47ef57e6bf6081182584f879b9",
-     "go": "abec671e9aa98d28b1412d77f80126c5eb88190c90a179bcd4d44362a19627e0"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
@@ -479,18 +395,6 @@
    "files": {
     "asm": "kernels/bytes-and-sve/kernel.s.tmpl",
     "go": "kernels/bytes-and-sve/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "939831bca88dd5931f6617a3720a249c1ae520a58da1026a6e28747b5e4a509e",
-     "go": "dd7bda65d94ae627c403717cfdab839b31ae28a9c7d264eb19992a4c5dd1fcf9"
-    }
    },
    "sources": [
     "https://go.dev/doc/asm",
@@ -547,18 +451,6 @@
     "asm": "kernels/bytes-or-neon/kernel.s.tmpl",
     "go": "kernels/bytes-or-neon/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "87bbbc35b104316c583b79024a5b238f4bcbf71eaf94939907ce120aa58724a1",
-     "go": "337d649d6058a9038aed1864d830045cc8cb91502700b97604dad624049344bf"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
@@ -612,18 +504,6 @@
    "files": {
     "asm": "kernels/bytes-or-sve/kernel.s.tmpl",
     "go": "kernels/bytes-or-sve/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "38086009a70a1f76000e273d2464d67ac5991ae237f5c5f2b6c42305aabd1364",
-     "go": "4a2dd03db2f0a61c1db8c6485ec73ee8ab70ea16ef8f1535b4dfe6d51c943fd2"
-    }
    },
    "sources": [
     "https://go.dev/doc/asm",
@@ -680,18 +560,6 @@
     "asm": "kernels/bytes-xor-neon/kernel.s.tmpl",
     "go": "kernels/bytes-xor-neon/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "d21f9c9fe4c717247c00816c3ebec59b66792c95c5ba67011928e98c41c31591",
-     "go": "94700959c641fa932c43d537524f5ff3f7f92f81bdfedfd070be2b2334006cdf"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
@@ -746,18 +614,6 @@
     "asm": "kernels/bytes-xor-sve/kernel.s.tmpl",
     "go": "kernels/bytes-xor-sve/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "de1ca814c5ad2d711928656c5f28788ce08100d0d121d79e16bb3ee98048430e",
-     "go": "b60ef77b6d0d9c6a5f2bb9b1467c9245118e2fc95eadf303c11a3e53f1d49999"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
@@ -809,17 +665,6 @@
    "files": {
     "asm": "kernels/bytes-popcount-neon/kernel.s.tmpl",
     "go": "kernels/bytes-popcount-neon/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "c47a451354e7ec5db2750360e8b4a0e1789ac80d079714e935dbcdda265825d7",
-     "go": "bd31bef2f23c4ccedea230259e01504c81486f6b6f9c4890c2d567eba20970a8"
-    }
    },
    "sources": [
     "https://go.dev/doc/asm",
@@ -883,18 +728,6 @@
     "asm": "kernels/words-reverse32-neon/kernel.s.tmpl",
     "go": "kernels/words-reverse32-neon/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "8a22596c26950981adde15478e0353546eec1ee12b0457e10f95c4078c058ab0",
-     "go": "036964371dac5b283ed2b66381599ef9f1c4ca43fbc1f50a2c1687d67c5612ef"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
@@ -943,18 +776,6 @@
     "asm": "kernels/words-reverse64-neon/kernel.s.tmpl",
     "go": "kernels/words-reverse64-neon/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "7ebcdad0d49276d3e60a7523b2c7e577e0a9b8934878125f515533b978f98b1b",
-     "go": "64b4c635326f3d394aff843e7796b763aa1f48931007ef61215e42b6830c6dd3"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
@@ -1000,18 +821,6 @@
    "files": {
     "asm": "kernels/words-sum-u64-scalar/kernel.s.tmpl",
     "go": "kernels/words-sum-u64-scalar/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "4dfd99878fc039895c6c96ca53139926de8e38fdfb8cfb4dab96cda739f7ac82",
-     "go": "d46b3f5655e1dcecdc65b6ba72c6f7400ca27a0edd7e8c2e97f02630419bb097"
-    }
    },
    "sources": [
     "https://go.dev/doc/asm",
@@ -1066,18 +875,6 @@
     "asm": "kernels/words-sum-u64-sve/kernel.s.tmpl",
     "go": "kernels/words-sum-u64-sve/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "f7c112409e386c08b0095a46d06d116b936d200f33285720c2d2011864115a60",
-     "go": "fbc2b4d5093e31fe3cb7f6733bc8a0bb6058d678798d4dabedde974dbd011454"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
@@ -1131,18 +928,6 @@
     "asm": "kernels/vector-dot-f32-scalar/kernel.s.tmpl",
     "go": "kernels/vector-dot-f32-scalar/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "951cf2647377ed4156fb0c4ed41ed4d8de90adfe35f04ef6e1fbf401334d504b",
-     "go": "134cc8b0d6d84f0ea44b899be5a72a76648c29ce1db67f8177138e7312d9b868"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
@@ -1186,18 +971,6 @@
    "files": {
     "asm": "kernels/structure-abi0/kernel.s.tmpl",
     "go": "kernels/structure-abi0/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "build-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "809828ad1409c93c3d1124462c9e76a331b4ac9c734fdec40bdf28cfe1cc0783",
-     "go": "361942bde2228a3ce5178ee33bb58a374fc4b567bd95288e9411876233934ae8"
-    }
    },
    "sources": [
     "https://go.dev/doc/asm",
@@ -1250,18 +1023,6 @@
     "go": "kernels/structure-abi0-register-core/kernel.go.tmpl",
     "test": "kernels/structure-abi0-register-core/kernel_test.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "Go 1.16.15 and 1.26.10 linux/arm64: asmdecl, linked wrapper disassembly and the generated asymmetric-argument return test under QEMU 10.2.1. Native project validation remains per candidate.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "73d1971fbceab0e6f9b2c370d1d045b5b0b3c149ddfdf2b0fbb99304d5080d0f",
-     "go": "637542f9e613f6f5c5419769c9ad622e51111f44499444e46931659d2af8cbfb",
-     "test": "b5eee72ea0ab40eebc5eb388b8042fd021fdd5d09b80e164c12ef9704a5e2875"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/obj7.go"
@@ -1304,18 +1065,6 @@
    "files": {
     "asm": "kernels/structure-nonleaf-go-call/kernel.s.tmpl",
     "go": "kernels/structure-nonleaf-go-call/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "build-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "38b7783fb93306d1c551e39624fd44018732ed40339eececd810703f0e62454f",
-     "go": "37d05594960309aa4db18e1a35435c82a881368b6b322660b8a8ed3313c1cc4a"
-    }
    },
    "sources": [
     "https://go.dev/doc/asm",
@@ -1362,18 +1111,6 @@
     "asm": "kernels/structure-symbol-relocation/kernel.s.tmpl",
     "go": "kernels/structure-symbol-relocation/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "build-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "54be852d0fbd2a00ef8bd59b62fc508c9a2d5e19ebf76fc2573d9c9071e35407",
-     "go": "0519685c07bfca671e42e4033e8a2b3cbe0c1a1f8ac386dfc493713efaafc266"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go"
@@ -1419,18 +1156,6 @@
    "files": {
     "asm": "kernels/structure-constant-table/kernel.s.tmpl",
     "go": "kernels/structure-constant-table/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "build-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "0cc1cfdc715fcb0234ee97289084b53e540cde320ef4c69d6bb7fbbe629d4ec3",
-     "go": "c8835128aec9424e16d202d21f07ec5d91d6efd4e9f9426c56772dbc228557ce"
-    }
    },
    "sources": [
     "https://go.dev/doc/asm",
@@ -1482,18 +1207,6 @@
    "files": {
     "asm": "kernels/structure-neon-tail/kernel.s.tmpl",
     "go": "kernels/structure-neon-tail/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "build-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "5284c3d07ead27126c4197f1e2b7c6e7e6e617a9a0cd8ad9a6a17f073b677520",
-     "go": "235b2a8f5d5a1276aa378e0981698d9fbac218a3675773f8e7925e5378929a90"
-    }
    },
    "sources": [
     "https://go.dev/doc/asm",
@@ -1554,18 +1267,6 @@
     "asm": "kernels/vector-dot-f32-sve/kernel.s.tmpl",
     "go": "kernels/vector-dot-f32-sve/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-arm64-20261116: scoped native functional checks passed for this entry; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. WORD execution was checked for this SVE entry. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "da39d6175dd2d2bc15b9eaedaedd908a92f545c83b5b63e3515b65880130e1d0",
-     "go": "25b63c41ce9551feb9e59cb48553fcead6b115533e2381bac17915b01d946dc1"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16/src/cmd/internal/obj/arm64/doc.go",
@@ -1611,18 +1312,6 @@
    "files": {
     "asm": "kernels/bits-trailing-zero64-scalar/kernel.s.tmpl",
     "go": "kernels/bits-trailing-zero64-scalar/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "508586beb3d77fc8cfc6fa4a4d5490198bcf456e8921fd3da250055873aad837",
-     "go": "57ec8c61e151a62b8eab669b75b8a87c718c59d2fa2227bdf708acc22091accf"
-    }
    },
    "sources": [
     "https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s",
@@ -1671,18 +1360,6 @@
    "files": {
     "asm": "kernels/bits-highest-set-index64-scalar/kernel.s.tmpl",
     "go": "kernels/bits-highest-set-index64-scalar/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "5f2a721a10ebac9df30312cacd2def07d1e9d42ccba1bddf0bd6ebe31df799a9",
-     "go": "31058259ce430adc429087f2a9383e355667288d5a19e36a1b8ff50c5e88b3c8"
-    }
    },
    "sources": [
     "https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s",
@@ -1744,18 +1421,6 @@
    "files": {
     "asm": "kernels/bytes-ascii-lower-neon/kernel.s.tmpl",
     "go": "kernels/bytes-ascii-lower-neon/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "9fc4ca2130eb4c483ee5b9c31993acbaf3afa36392ecd5152cd356935d745f3e",
-     "go": "7930b17a274d872732ce7bf3dd35616dde9173fac21c9d7882388ef007e18c6f"
-    }
    },
    "sources": [
     "https://go.dev/doc/asm",
@@ -1821,18 +1486,6 @@
     "asm": "kernels/bytes-index-any2-neon/kernel.s.tmpl",
     "go": "kernels/bytes-index-any2-neon/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "d0d03eb87426ba9a0b32f6a77586ee0754e6aca5b900562e5ceb7e6853ab1a55",
-     "go": "1bba6049a376ba109f6e7b341ddbc28569c58342006e1ff96196443fd9999e00"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go"
@@ -1895,18 +1548,6 @@
     "asm": "kernels/bytes-common-prefix-neon/kernel.s.tmpl",
     "go": "kernels/bytes-common-prefix-neon/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "355fff27e0f42c3dbe4908e04c1762bda9cd2852af637ad8eae47959c850a05d",
-     "go": "b11b2887795b8cda0dc951ef42c18a538f9228f63ec4e3703f9f8cc11044e6b5"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/doc.go"
@@ -1962,18 +1603,6 @@
    "files": {
     "asm": "kernels/bytes-internet-sum-scalar/kernel.s.tmpl",
     "go": "kernels/bytes-internet-sum-scalar/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "6e9e0b943daf26fbaa59df2d8603f523cf22d9242cb085e243a7b83a0cc2366f",
-     "go": "5e0d78f27ed8fa14e16e4c1303a10f12b5f5baf49cc06ccd0d5cd3255f1d117c"
-    }
    },
    "sources": [
     "https://go.dev/doc/asm",
@@ -2034,18 +1663,6 @@
     "asm": "kernels/vector-dot-f64-scalar/kernel.s.tmpl",
     "go": "kernels/vector-dot-f64-scalar/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "a2a5fc4634cef12c02b4db5bf9f5d7632a7c9e435a85cacdc4179d0d18ff8a27",
-     "go": "87a79364d36e6f44ad089918ea30d9a456d2d85fe671f35fa690f1716ae736af"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
@@ -2104,18 +1721,6 @@
     "asm": "kernels/vector-distance-squared-f64-scalar/kernel.s.tmpl",
     "go": "kernels/vector-distance-squared-f64-scalar/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "356d55650f9a248afc6f923e96e7f110551cd2dd932f71e1b07de298c2c0a475",
-     "go": "f02f395ed59ebf11e760fca17ce208bda759602baef98d395d6e9719436a3ceb"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
@@ -2171,17 +1776,6 @@
    "files": {
     "asm": "kernels/vector-dot-u8-scalar/kernel.s.tmpl",
     "go": "kernels/vector-dot-u8-scalar/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "1d04f09bbc655adcb0bb975da183b01a5a862a234b6c226c57e9e9186029923f",
-     "go": "755afb1ecfd2b539ae0fc825f1b36a4635ba5072c0c55bc107972c7fd0bcd000"
-    }
    },
    "sources": [
     "https://go.dev/doc/asm",
@@ -2258,18 +1852,6 @@
     "asm": "kernels/bytes-hamming-neon/kernel.s.tmpl",
     "go": "kernels/bytes-hamming-neon/kernel.go.tmpl"
    },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
-     "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "95ab3cda8267544f7843f4d90c659cd2aa27f6fe9d032c091c6f823a48625abc",
-     "go": "d812763756942572668cdffa98a1cc89020411a60497f59ac2430caa1236bf48"
-    }
-   },
    "sources": [
     "https://go.dev/doc/asm",
     "https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go"
@@ -2333,17 +1915,6 @@
    "files": {
     "asm": "kernels/vector-add-f32-sve/kernel.s.tmpl",
     "go": "kernels/vector-add-f32-sve/kernel.go.tmpl"
-   },
-   "validation": {
-    "status": "functionally-validated",
-    "evidence": [
-     "sve-add-f32-20261119: bounded binary32 addition and a poisoned entry index passed guard-page differential checks on Kunpeng 920 7280Z (VL 256). Upstream Go 1.16.15 and 1.26.10 emitted WORD; Go 1.27.3 with GOEXPERIMENT=simd emitted verified native mnemonics. The Go 1.16.15 binary also passed QEMU at VL 128, 256, and 512.",
-     "asset-selftest-20261124: independent pure-Go oracle differential passed on Kunpeng 920B (fixed-seed corpus, boundary-length discipline); harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
-    ],
-    "source_sha256": {
-     "asm": "5e632b6f3260d01687f84e4293c2f3c1aaa50d6c5cd5ebcb10a648ea5766d28a",
-     "go": "d14e6c338aa97016e070b32b935fec0edd1a9ce3ec3effbf64b0593e78bef492"
-    }
    },
    "sources": [
     "https://go.dev/doc/asm",
