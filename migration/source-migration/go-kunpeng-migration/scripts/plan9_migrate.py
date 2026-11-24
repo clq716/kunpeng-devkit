@@ -336,10 +336,34 @@ def main():
                 report["steps"].append(run_step(gen_name, gen_argv, output))
                 record_step(gen_name, gen_artifact)
 
-        # Step 3.5: P0-2 concurrency stress gate (z07 hard gate, now pipeline-
-        # enforced BEFORE verify instead of being honor-system). SVE candidates
-        # touch Z/P registers the runtime does not preserve across preemption;
-        # the stress driver must pass 8 goroutines x 3000 iterations with GC.
+        # Step 4+5: functional + benchmark via verify_entries
+        entries_spec = args.recipe_dir / "entries.json"
+        if entries_spec.exists():
+            verify_argv = [sys.executable, "-B", str(scripts / "plan9_verify_entries.py"),
+                           "run", "--spec", str(entries_spec),
+                           "--go", args.go, "--rounds", str(args.rounds),
+                           "--rounds-adaptive"]
+            bench_budget = budget.phase("benchmark", 0.5)
+            if bench_budget is not None:
+                verify_argv += ["--budget", str(int(bench_budget))]
+            cache = output / "test_cache.json"
+            verify_argv += ["--test-cache", str(cache)]
+            verify_argv += ["--output", str(output / "entry-run")]
+            if step_done("verify", output / "entry-run" / "results.json"):
+                report["steps"].append({"name": "verify", "status": "skipped-resumed"})
+            else:
+                report["steps"].append(run_step("verify", verify_argv, output))
+                record_step("verify", str(output / "entry-run" / "results.json"))
+        else:
+            report["steps"].append({"name": "verify", "status": "skipped",
+                                    "reason": f"entries.json not found in {args.recipe_dir}; "
+                                              f"provide it to enable functional+benchmark verification"})
+
+        report["status"] = "completed"
+        # Step 5b: P0-2 concurrency stress — part of the phase-5 test pass
+        # (final-artifact adjudication). SVE candidates touch Z/P registers
+        # the runtime does not preserve across preemption; the driver must
+        # pass 8 goroutines x 3000 iterations with GC.
         sve_artifacts = []
         for built in sorted((output / "build").glob("*/")) if (output / "build").exists() else []:
             for asm in built.rglob("*_arm64.s"):
@@ -406,30 +430,6 @@ def main():
             report["steps"].append(run_step("p0-stress", [args.go, "run", str(driver)], output))
             record_step("p0-stress", str(stress_dir))
 
-        # Step 4+5: functional + benchmark via verify_entries
-        entries_spec = args.recipe_dir / "entries.json"
-        if entries_spec.exists():
-            verify_argv = [sys.executable, "-B", str(scripts / "plan9_verify_entries.py"),
-                           "run", "--spec", str(entries_spec),
-                           "--go", args.go, "--rounds", str(args.rounds),
-                           "--rounds-adaptive"]
-            bench_budget = budget.phase("benchmark", 0.5)
-            if bench_budget is not None:
-                verify_argv += ["--budget", str(int(bench_budget))]
-            cache = output / "test_cache.json"
-            verify_argv += ["--test-cache", str(cache)]
-            verify_argv += ["--output", str(output / "entry-run")]
-            if step_done("verify", output / "entry-run" / "results.json"):
-                report["steps"].append({"name": "verify", "status": "skipped-resumed"})
-            else:
-                report["steps"].append(run_step("verify", verify_argv, output))
-                record_step("verify", str(output / "entry-run" / "results.json"))
-        else:
-            report["steps"].append({"name": "verify", "status": "skipped",
-                                    "reason": f"entries.json not found in {args.recipe_dir}; "
-                                              f"provide it to enable functional+benchmark verification"})
-
-        report["status"] = "completed"
     except (RuntimeError, OSError, ValueError, KeyError) as exc:
         report["status"] = "failed"
         report["error"] = str(exc)

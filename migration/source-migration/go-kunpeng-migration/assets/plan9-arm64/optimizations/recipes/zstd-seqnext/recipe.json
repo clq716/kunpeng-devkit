@@ -44,9 +44,6 @@
   "source": "seqdec.go decodeSync fast branch (verbatim) + fse_decoder.go decSymbol layout + bitreader.go fillFast/get32BitsFast"
  },
  "assertion_manifest": {
-  "text_count": "1 (nx1)",
-  "label_uniqueness": "nfa_ prefix",
-  "word_encoding": "none (plain mnemonic-table instructions; MAXTABLEMASK macro $511 = (1<<9)-1)",
   "differential": "30000 random contexts vs a Go mirror that drives the REAL bitReader/decSymbol methods (values, states, prev, and full reader state equality); offset tables constrained to the stream invariant baseline+extras<=3 for repeat-coded entries; plus in-loop shadow oracle (KP_SEQNEXT_SHADOW=1) recomputing the inline on a snapshot"
  },
  "measured": {

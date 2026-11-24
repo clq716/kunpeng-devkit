@@ -47,9 +47,6 @@
   "source": "fse_decoder_generic.go buildDtable (verbatim reference, split out as buildDtableGo by integrate.py) + fse_decoder.go fseDecoder layout, decSymbol accessors, tableStep + fse_decoder_amd64.go ctx/error-code numbering"
  },
  "assertion_manifest": {
-  "text_count": "1 (bt1)",
-  "label_uniqueness": "bt1_/bt2_/bt3_ prefixes; no internal subroutines (all loops inlined)",
-  "word_encoding": "none needed (plain mnemonic-table instructions)",
   "differential": "differential_test.go.tmpl: 30000 random fseDecoders (log 5..9, symbolLen 1..256, valid distributions where sum(norm) == tableSize plus corrupt patterns, stale dt garbage) vs the real buildDtableGo — error text (embedding the diagnostics), stateTable on every exit, the full struct on success. Plus KP_BUILDDTABLE_SHADOW=1: after every kernel call the Go loop re-runs on a deep copy (all-value struct) and panics on the first divergence"
  },
  "measured": {

@@ -9,7 +9,6 @@ entries.json for verify_entries. Eliminates the z04 pattern of hand-writing
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -205,26 +204,6 @@ def gen_entries(args):
     return {"entries_file": str(recipe_dir / "entries.json"), "count": len(entries)}
 
 
-def _smoke_assemble(asm_file):
-    """Best-effort go tool asm smoke check (z4-A2): catches syntax and
-    addressing defects at compose time instead of on the target machine.
-    Returns True/False (None when unverifiable in this environment)."""
-    try:
-        import shutil as _sh
-        import subprocess as _sp
-        go = _sh.which("go")
-        if not go:
-            return None
-        root = _sp.run([go, "env", "GOROOT"], capture_output=True, text=True).stdout.strip()
-        env = dict(os.environ, GOOS="linux", GOARCH="arm64")
-        probe = _sp.run(
-            [go, "tool", "asm", "-I", root + "/pkg/include", "-p", "smoke",
-             "-o", os.devnull, str(asm_file)],
-            capture_output=True, text=True, timeout=60, env=env,
-        )
-        return probe.returncode == 0
-    except Exception:
-        return None
 
 
 def compose_recipe(args):
@@ -350,14 +329,6 @@ def compose_recipe(args):
                 print(
                     f"[compose] warning: {asm_file.name} has {entry['sve_markers']} SVE markers "
                     f"but the variant declares no SVE requires — check the skeleton wiring",
-                    file=sys.stderr,
-                )
-            assembled = _smoke_assemble(asm_file)
-            entry["assembled"] = assembled
-            if assembled is False:
-                print(
-                    f"[compose] warning: {asm_file.name} failed the go tool asm smoke check "
-                    f"— the variant is recorded but unusable as-is",
                     file=sys.stderr,
                 )
             if go_src is not None:

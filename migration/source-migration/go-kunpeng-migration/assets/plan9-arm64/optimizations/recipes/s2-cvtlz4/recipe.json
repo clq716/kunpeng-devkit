@@ -38,9 +38,6 @@
   "source": "lz4convert.go / lz4sconvert.go ConvertBlock(Snappy) inline loops; tagLiteral=0 tagCopy1=1 tagCopy2=2; LZ4 minMatch 4, LZ4s minMatch 3; the LZ4 token/length/offset parse and the S2/Snappy match-tag emitters are kernel-specific blocks without a library lineage"
  },
  "assertion_manifest": {
-  "text_count": "4 kernels + 4 Go wrappers (one per variant file; the shared se_emit_lit label is file-local)",
-  "label_uniqueness": "cv_ prefix",
-  "word_encoding": "none needed",
   "differential": "differential_test.go.tmpl: random LZ4-shaped blocks (valid, truncated, too small dst) vs a verbatim mirror of the Go loops; plus the upstream lz4convert / lz4sconvert tests"
  },
  "variants_spec": [

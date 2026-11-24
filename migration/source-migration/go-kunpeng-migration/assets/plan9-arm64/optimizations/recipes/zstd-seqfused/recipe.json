@@ -53,9 +53,6 @@
   "source": "seqdec.go decodeSync (verbatim reference, split out as decodeSyncGo by integrate.py) + fse_decoder.go decSymbol layout + bitreader.go"
  },
  "assertion_manifest": {
-  "text_count": "1 (sf1)",
-  "label_uniqueness": "dsx_ prefix; internal subroutine dsx_fill returns with JMP (R30)",
-  "word_encoding": "none needed (plain mnemonic-table instructions)",
   "differential": "differential_test.go.tmpl: 30000 random contexts (tables, states, reader bits, history, window size; large startSize; out too small) vs a Go mirror driving the real bitReader/decSymbol methods — exit code, output bytes, literals, states, reader and prevOffset, also on the error exits; every hand-back is replayed through the wrapper and its state restore verified. Plus KP_SEQFUSED_SHADOW=1: after every kernel call the Go loop re-runs on a clone and output/error/prevOffset/reader are compared (whole zstd suite passes with it on)"
  },
  "measured": {

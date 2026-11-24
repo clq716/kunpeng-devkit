@@ -48,9 +48,6 @@
   "source": "seqdec_generic.go decode (verbatim reference, split out as decodeGo by integrate.py) + fse_decoder.go decSymbol layout + bitreader.go + blockdec.go maxMatchLen/maxCompressedBlockSize"
  },
  "assertion_manifest": {
-  "text_count": "1 (sd1)",
-  "label_uniqueness": "dc_ prefix; internal subroutine dc_fill returns with JMP (R30)",
-  "word_encoding": "none needed (plain mnemonic-table instructions)",
   "differential": "differential_test.go.tmpl: 30000 random contexts (FSE tables, entry states, reader bits, literals, window size, 1..16 sequences; two profiles A/B around the ll==0 offset_value<=2 stream invariant) vs the real decodeGo — error text, seqVals, seqSize, prevOffset and the reader compared on every exit. Coverage: ~12k mid-loop error exits (err1/2/4/5/6 all exercised) and ~16k runs whose loop completes to br.close() (random input is never consumed exactly; real streams are, and TestSeqDecodeArm64RealData covers those byte-exactly) — 128k state updates, ~2.2k ll==0 resolutions, ~5k short inputs (byte-tail fill + overread). Plus KP_SEQDECODE_SHADOW=1: after every kernel call the Go loop re-runs on a clone with br.close() folded into both verdicts and panics on the first divergence"
  },
  "measured": {

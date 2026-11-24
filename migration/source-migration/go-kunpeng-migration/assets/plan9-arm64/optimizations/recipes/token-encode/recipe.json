@@ -68,9 +68,6 @@
   "source": "histogram/BitBuf/token Go type layout (huffcodes.go + bitbuf.go + token.go); guard constants are correctness boundaries — do not widen them for coverage"
  },
  "assertion_manifest": {
-  "text_count": "2 (te1 NEON + te2 SVE)",
-  "label_uniqueness": "encodeTokensArchV1 / encodeTokensArchV2",
-  "word_encoding": "all SVE WORD lines gcc+objdump verified via route C' with the intended spelling kept in comments",
   "differential": "amd64-faithful simulation oracle mirroring encode_amd64.s encodeTokensArchV4 pre-pack semantics (oracle NOT derived from this skeleton — workflow hard constraint 11) + consumed-token count parity + output byte equality + long-code batch hand-back verified + fixed token corpus (scalar lz77-generated) for microbenchmarks"
  },
  "variants_spec": [

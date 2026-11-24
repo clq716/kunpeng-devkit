@@ -74,9 +74,6 @@
   "semantic_params": "rfc_sym / state_type are PROJECT-LEVEL names (the RFC1951 distance-base table symbol and the decoder state struct type) derived from the target project's source — defaults are one project's calibration, not a universal rule"
  },
  "assertion_manifest": {
-  "text_count": "1 (dd1)",
-  "label_uniqueness": "single symbol decodeHuffmanAsmArchV1",
-  "word_encoding": "no SVE instructions in this skeleton (NEON + scalar only)",
   "differential": "amd64-faithful simulation oracle mirroring decode_amd64.s decodeHuffmanAsmArchV3 semantics (oracle NOT derived from this skeleton — workflow hard constraint 11) + written-count parity + output byte equality + errno parity on all five exit classes + sparse-input regression (fallback path amplifier)"
  },
  "variants_spec": [

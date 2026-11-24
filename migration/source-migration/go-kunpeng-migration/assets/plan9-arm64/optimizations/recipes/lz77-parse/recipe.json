@@ -80,9 +80,6 @@
   }
  },
  "assertion_manifest": {
-  "text_count": "8 (one NEON + one SVE per window×level variant)",
-  "label_uniqueness": "suffix per variant (_4kL12, _32kL12, _4kL15, _32kL15; V1=NEON, V2=SVE)",
-  "word_encoding": "all SVE instructions gcc+objdump verified (route C' three-way check)",
   "differential": "amd64-faithful simulation oracle (a CRC32C-hashed Go port mirroring the amd64 asm semantics — the oracle must NOT be derived from this skeleton, see workflow hard constraint 11) + round-trip equality + compression ratio not worse than the pure-Go baseline; token-stream parity with the pure-Go fallback is NOT expected (hash differs by the filter-only contract)"
  },
  "variants": [

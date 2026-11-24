@@ -46,9 +46,6 @@
   "source": "sequenceDecs_executeSimple_amd64 (seqdec_amd64.s:1175) + seqdec_generic.go executeSimple reference"
  },
  "assertion_manifest": {
-  "text_count": "1 (sx1)",
-  "label_uniqueness": "zsx_ prefix",
-  "word_encoding": "none needed (plain VLD1/VST1/CMP/SUBS all in the Go arm64 mnemonic table)",
   "differential": "differential_test.go.tmpl: 30000 random contexts (seq count 1-8, ll/ml/mo randomized, hist up to 300B) vs verbatim pure-Go reference — byte equality + ctx state; plus full zstd suite + P0-2 8gx1500 digest stress"
  },
  "measured": {
