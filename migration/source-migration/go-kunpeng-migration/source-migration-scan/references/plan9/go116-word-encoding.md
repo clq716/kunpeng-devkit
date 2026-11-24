@@ -125,7 +125,7 @@ dis = subprocess.check_output(["objdump", "-d", obj], text=True)
 > 全寄存器域自验证），SVE 形式入 `bodies.py` 语料走 gcc 生成主链。反推公式
 > 未入表即视为迁移未完成；全部 WORD 行（含历史产物）须通过
 > `plan9_word_audit.py` 域校验（SVE 域外一律 FLAG），
-> generate 管线对该审计内置为门禁。
+> WORD 行由编码链生成；正确性由阶段 5 对最终产物测试裁决，失败时按失败处置流程回溯（word_audit 为手工诊断工具）。
 
 ---
 

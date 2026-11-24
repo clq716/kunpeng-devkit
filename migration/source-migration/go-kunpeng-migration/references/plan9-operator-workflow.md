@@ -158,12 +158,12 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 7. **产物与测试**：`_arm64.s` 文件（build tags 保护）+ 单元测试（与原始 amd64 输出比对的测试用例，含边界长度：0、1、VL-1、VL、VL+1、非对齐起点）。非对齐维度必须覆盖起点偏移 1..7 的每个切片偏移（实测教训：仅测长度边界不足以暴露谓词窗口类 bug）——边界清单与 `plan9_tests.py`/cases.json 的用例集对齐，不另设一套。真值测试必须附**状态变化哨兵断言**：n 超过块阈值时输出/state 必须发生变化（实测教训：谓词残留型静默 no-op——候选不 crash、不脏写、state 原样返回，等值测试虽能兜住但定位极难；哨兵断言直接钉死症状，常见根因是生成器把 "sub+条件跳转" 直译为非置位 sub，条件分支消费调用方残留 flags）。
 8. **AMX 排除**：输入若含 AMX tile 指令（TDPBF16PS/TDPBSSD 类），拒绝转换并报告——arm64 侧对应物是 SME（矩阵扩展），目标鲲鹏服务器不具备，AMX 内核需算法级重写而非指令级翻译。同理，SSE 之前的 MMX/x87 时代的代码不在迁移范围。
 9. **FMA 结构保真**：已融合的 `vfmadd*` → SVE `fmad`/`fmla`；分立的 `vmulps`+`vaddps` 必须保持分立，禁止顺手融合（单次舍入 vs 两次舍入，bitwise 直接挂）。融合状态跟随源码，不可改变。
-10. **接线与验证顺序（强制，实测教训）**：每个内核在候选树内完成小输入对拍（debug 驱动直调逐值比对，或 `plan9_verify_entries.py` 逐入口差分）通过后，才接线下一个内核；全量 `go test ./...` 只做回归兜底，**不做定位工具**——实测案例：多内核全部接线后才跑全量测试，上游内核的数据损坏在下游无关位置以异常形态爆炸（越界 panic、GC 崩溃），定位被迫逐内核分派开关二分，成本放大数倍。全量失败时先怀疑最近接线的内核；分派开关修改与临时 debug 驱动**集中登记**（fix_history），debug 驱动交付前删除。
+10. **接线顺序与验证归属（强制，实测教训）**：集成接线按数据流依赖串行；正确性验证归属阶段 5——verify_entries 按接入顺序逐入口执行（功能差分 + P0-2 压测），全量 `go test ./...` 作回归兜底。实测教训：多内核全部接线后才跑全量测试时，上游内核的数据损坏会在下游无关位置以异常形态爆炸（越界 panic、GC 崩溃），定位被迫逐内核二分——因此验证按接入顺序执行，失败先查最近接入的内核。分派开关修改与临时 debug 驱动集中登记（fix_history），debug 驱动交付前删除。
 11. **差分 oracle 锚定独立契约（强制，实测教训）**：差分 oracle（仿真参考、debug 驱动对拍、test_cache 结论）必须锚定**独立契约**——原始 amd64 内核输出，或从 amd64 原语义/项目 Go 参考独立推导的参考实现；**禁止由被测骨架/候选自身或同一推导链自证**（含仿真 oracle 复用骨架的状态机结论、共享同一处边界语义缺陷）。实测案例：一个尾边界缺陷最初"差分干净"，正是因为仿真 oracle 与骨架共享了同一处错误推导——缺陷最终靠压缩比异常而非差分暴露。配方路线的 assertion_manifest 必须写明 oracle 锚定来源（参见 recipes/lz77-parse/recipe.json 的 differential 字段）。
 
 runtime 抢占说明：P0-2 结论"无需关抢占"成立的前提是硬约束 4（SVE 内核禁止 CALL、单一入口单一出口）的防御性写法——runtime 抢占保存不覆盖 Z 寄存器高位与 P 谓词寄存器，任何引入调度点的写法（CALL、栈增长可能）都可能破坏 SVE 状态。因此硬约束 4 长期保留；择优判定无需"N≥10 次重复跑"协议，常规一次通过 + 抽样复跑即可。
 
-**P0-2 并发压测（z07 硬性门禁）**：SVE 候选接入 PROJECT_ROOT 前必须通过最小压测：8 goroutine × 3000 迭代（约 30 秒），开 GC + 异步抢占，逐次校验可观察状态（n/idx/bits/bitLen/output[:idx]）。未通过 → 候选撤回。此门禁不再推迟到"部署前"——它是阶段 5 接入的前置条件。
+**P0-2 并发压测（阶段 5 组成部分）**：SVE 候选在阶段 5 通过最小压测：8 goroutine × 3000 迭代（约 30 秒），开 GC + 异步抢占，逐次校验可观察状态（n/idx/bits/bitLen/output[:idx]）。未通过 → 候选撤回。
 
 **双候选与范式隔离**：默认同时生成 SVE 与 NEON 两份候选（政策见 [isa-tier-dispatch.md](../source-migration-scan/references/plan9/isa-tier-dispatch.md) §4），per-kernel 谁快交付谁。NEON 候选规范：固定 128 位宽度范式 + 标准 tail 处理（剩余不足一个向量时标量收尾）；正确性与 AVX 基准 bitwise 对齐（NEON 逐元素结构可控，比 SVE 更严格）。**范式隔离**：NEON 候选是独立交付物，永不自动喂给 SVE 生成器；禁止其循环步进、分块、展开因子、谓词策略出现在 SVE 产物中；允许的用途是数值真值对照（`--use-neon-truth` 开关；关闭为默认，只用原始 AVX 输出当真值；打开为调试模式，SVE 正确性难调时启用二次交叉比对）。交付目标含仅支持 NEON 的老鲲鹏 920（TaiShan V110，`/proc/cpuinfo` 无 `sve`）时，NEON 候选是唯一可用的向量交付路径。
 
@@ -191,13 +191,13 @@ python3 -B "$S/plan9_pipeline.py" generate --cpg "$CPG" --proofs "$WORK_DIR/proo
 
 ### 阶段 4 并行分派（多内核可选）
 
-多函数/多内核迁移时，阶段 4 内部按数据流存在一个**天然并行窗口**，主编排可用并行子 agent 加速（z2 实测：生成+对拍约占阶段 4 的 2/3 且按组完全独立，4 组并行理论上限 ~3 倍）：
+多函数/多内核迁移时，阶段 4 内部按数据流存在一个**天然并行窗口**，主编排可用并行子 agent 加速（实测：生成+对拍约占阶段 4 的 2/3 且按组完全独立，4 组并行理论上限 ~3 倍）：
 
 | 环节 | 并行性 | 依据 |
 |---|---|---|
 | DevKit 扫描 / CPG / match / auto-proof / 源档选择 / 桶 4a 判定 | ❌ 全局单点 | E 覆盖排序、同族判定是跨内核决策；产物一份，后续只读共享 |
-| **候选生成（compose）→ WORD 落地（emit CLI）→ 候选树内差分对拍** | ✅ 天然并行 | 每配方独立目录独立产物；emit CLI 独立于编排器；差分 harness per-kernel 独立 |
-| 语义参数推导（hash/margin 类） | ⚠️ 上收主编排 | 各 agent 独立推导会不一致——主编排从项目 Go 参考一次性推导，写入任务卡下发（z3-A2 教训） |
+| **候选生成（compose）→ WORD 落地（emit CLI）→ 差分套件准备（diff_test_gen + 候选树）** | ✅ 天然并行 | 每配方独立目录独立产物；emit CLI 独立于编排器；差分套件 per-kernel 独立（套件的运行在阶段 5） |
+| 语义参数推导（hash/margin 类） | ⚠️ 上收主编排 | 各 agent 独立推导会不一致——主编排从项目 Go 参考一次性推导，写入任务卡下发 |
 | 集成接线（宿主 .go + 源码树 + 标签升级）/ 全量测试 / fix_history | ❌ 收敛串行 | 硬约束 10；共享文件多处写冲突 |
 
 **分派协议**：
@@ -222,13 +222,17 @@ python3 -B "$S/plan9_pipeline.py" generate --cpg "$CPG" --proofs "$WORK_DIR/proo
 
 ## 阶段 5 及 6
 
-**验收分层（先分层再差分，z2 教训——防假性差分失败）**：
+**验收分层（先分层再差分，防假性差分失败）**：
 - **内核级验收** = 差分 oracle 逐 token / 逐字节一致（硬约束 11 锚定独立契约：项目 Go 参考或 amd64 原语义，二选一并写入 assertion_manifest 的 differential）。
 - **宿主级验收** = 流合法性 + round-trip 通过 + **块切割点差异定性**：宿主的 maxToken-N 预留会使内核提前 N token 退出 → 块切割点位移 → 动态 Huffman 块内容不同——这是与上游 amd64 asm 同类的行为差异，**非正确性缺陷**（z2 案例：flate.NewWriter(2) 输出比纯 Go 大 0.04%，定性后放行）。跨级比较（拿宿主级输出做逐字节断言）是假性失败的典型来源。
 
 对阶段 4 优先生成的 SVE 候选，从同一实际入口验证快路径确实处理了数据；同一入口中已被一份等价 SVE 候选覆盖的区域合并验证，不重复验证。检查禁用能力后的回退、短输入、尾部和容量守卫后的状态交接，再在目标机用相同输入比较 SVE 与通过差分的基线及其他候选。采用基于相应负载的正确性、真实分派和性能证据。若只在部分输入范围有收益，按实测阈值准备分派候选并复验。将源符号到目标候选的归并、采用范围、回退及未采用原因随 `source_changes.txt` 和候选清单汇总。
 
-按实际业务入口复用现有 Go 测试及 benchmark。需要补测时，将匹配的语义传给选例器，用 `plan9_pipeline.py test-subject --cpg ... --proofs ... --match-id ...` 输出语义记录。用 `plan9_tests.py select --semantics ...` 选例；对局部区域另传 `--region <match_id>`。融合候选按各成员算子 ID 分别选例，最后用同一真实入口做差分。可传 `--reuse` 指向已覆盖用例的具名测试和输入摘要、`--vl-bytes` 指定实际 VL。核对后用 `plan9_tests.py render --selection ... --bindings ... --work-dir ... --project-root ...` 生成仍缺少的测试，按 manifest 的 overlays 安装到参与对比的各源码树。bindings 的 package_dir、package、test_name、actual、reference、reference_evidence 绑定项目内可调用的独立参考与实际入口——"独立"指锚定独立契约（硬约束 11：amd64 原语义或独立 Go 参考，不得由被测候选自证）。可写切片由两侧分别新建，差分返回值及写后状态。包含指针、map 或嵌套切片的可写宿主，可传 `"storage": "states"`，由两侧适配器分别列出状态根并检测共享可写存储。源契约允许时测空输入、VL 两侧、全相等/末元素失配、回绕及错位重叠。
+按实际业务入口复用现有 Go 测试及 benchmark；需要补测时的流程：
+- 选例：`plan9_pipeline.py test-subject --cpg ... --proofs ... --match-id ...` 输出语义记录，`plan9_tests.py select --semantics ...` 选例；局部区域另传 `--region <match_id>`；融合候选按各成员算子 ID 分别选例，最后用同一真实入口做差分。可传 `--reuse` 指向已覆盖用例的具名测试和输入摘要、`--vl-bytes` 指定实际 VL。
+- 生成与安装：核对后用 `plan9_tests.py render --selection ... --bindings ... --work-dir ... --project-root ...` 生成缺少的测试，按 manifest 的 overlays 安装到参与对比的各源码树。
+- bindings：package_dir/package/test_name/actual/reference/reference_evidence 绑定项目内可调用的独立参考与实际入口；"独立"指锚定独立契约（硬约束 11：amd64 原语义或独立 Go 参考，不由被测候选自证）。可写切片由两侧分别新建，比较差分返回值及写后状态。
+- 复杂宿主：包含指针、map 或嵌套切片的可写宿主传 `"storage": "states"`，由两侧适配器分别列出状态根并检测共享可写存储。源契约允许时覆盖空输入、VL 两侧、全相等/末元素失配、回绕及错位重叠。
 
 内部首差要比较最终游标及重放后的外层可见状态。混合编码复用项目原测试，补测一个批次及实际 VL 边界两侧、恰满 64 位、容量 7/8 字节、停止后续跑。分别新建两侧输出及状态，比较完整字节（含未写哨兵）、输入消费量、输出长度、残留字和位数。阶段 6 记录 SVE 负责的字段/查表段、标量写出段及守卫失败后的续跑位置。性能样本取完整业务入口，含这些边界和宿主分派。
 
@@ -262,7 +266,7 @@ python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-r
 
 **测试复用三级优先（z04 强制）**——置于一切新测试编写之前，逐入口依序判定：
 
-**阶段 4→5 交接物（z06）**：阶段 4 的完成条件 = 全部候选已生成 + **entries.json 已就绪**（含项目已有测试/基准/基线/候选树路径，`plan9_recipe_gen.py entries` 可自动聚合）。差分测试套件的编写和候选树搭建属阶段 4；阶段 5 仅执行 verify_entries（功能+择优+接入），不含测试编写。
+**阶段 4→5 交接物**：阶段 4 的完成条件 = 全部候选已生成 + **entries.json 已就绪**（含项目已有测试/基准/基线/候选树路径，`plan9_recipe_gen.py entries` 可自动聚合）。差分测试套件的编写和候选树搭建属阶段 4（测试材料的生产）；阶段 5 执行 verify_entries（功能+择优+接入）与 P0-2 压测，对最终产物裁决。
 
 | 级别 | 来源 | 操作 |
 |---|---|---|
@@ -290,9 +294,13 @@ python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-r
 2. **已识别未生成**——提案存在但缺实现档位（no-region-implementation / no-function-implementation）：补 SVE/NEON 模板后重生成。
 3. **已生成无收益**——候选实测无显著改善：在候选清单记录撤回依据与 workload，不回炉。
 4. **状态机内核**——拆分为两个子桶：
-   **4a 有配方**——**同族判定两步走（固化，禁止只按包名/项目窄口径误判 4b）**：① 机械查形状——`python3 scripts/plan9_recipe_gen.py list --family <形状族> [--trait <特征>]`，形状族词表与分派矩阵检测属性对齐（serial-bitstream-decode / serial-bitstream-encode / hash-chain-matcher / block-entropy-coder / sequence-execute；配方在 recipe.json 的 `kernel_shape.family` + `traits` 声明，新配方必填）；② agent 覆核——对命中候选按 CPG 检测属性核对 traits 与 ABI/表结构（如两级 Huffman 表 + match-copy → flate-decode 而非 huff0-decode），并确认包形态可套（compose 是 project-agnostic 的）。两步均过才按配方组合生成：按配方组合生成——骨架手写（状态链，配方声明 carried_state 与 exits）+ 子区域模板渲染（引用优化库 regions，配方声明 skeleton_regions 与对应 template，compose 会校验每个 template 分支存在于 regions.json）+ 常量表驱动（配方声明 constants_table，从 Go 类型定义机械推导）+ 断言清单（替换计数 / TEXT 数 / 标签唯一 / WORD 全绿 / 差分对拍，配方声明 assertion_manifest；差分 oracle 锚定按硬约束 11，manifest 的 differential 字段写明来源）。使用 `plan9_recipe_gen.py compose` 生成骨架框架；首次配方建设 = 从已有分析资产按 schema 重组；后续同族内核直接消费配方，骨架部分由 agent 填充非模板区域。**接线判断锚定产物证据（硬约束，z3 教训）**：对任何候选的接线/拒绝判断，必须引用 `build/migrate/build/<配方>/` 产物文件路径并附实测计数（compose 输出 JSON 的 `sve_markers`/`bl_count`/`assembled` 字段已自动携带），**禁止凭记忆、凭印象或旧目录产物下结论**——z3 曾把含 52 处 SVE WORD、BL=0 的 te2 误判为"无向量指令"拒绝接线，直接丢失 encode 的 SVE 快路。SVE 骨架产物的 `sve_markers` 为 0 时本身即为接线不合格信号（hv-sve 类名不符实资产）。
+   **4a 有配方**——同族判定两步走，两步均过才组合生成：
+   1. 机械查形状：`python3 scripts/plan9_recipe_gen.py list --family <形状族> [--trait <特征>]`。形状族词表与分派矩阵检测属性对齐（serial-bitstream-decode / serial-bitstream-encode / hash-chain-matcher / block-entropy-coder / sequence-execute）；配方在 recipe.json 的 `kernel_shape.family` + `traits` 声明，新配方必填。
+   2. agent 覆核：对命中候选按 CPG 检测属性核对 traits 与 ABI/表结构（如两级 Huffman 表 + match-copy → flate-decode 而非 huff0-decode），并确认包形态可套（compose 是 project-agnostic 的）。
+   3. 组合生成四要素：骨架（手写状态链，配方声明 carried_state 与 exits）、子区域模板渲染（引用优化库 regions，配方声明 skeleton_regions 与对应 template，compose 校验分支存在）、常量表驱动（配方声明 constants_table，从 Go 类型定义机械推导）、差分锚定（assertion_manifest 的 differential 字段写明阶段 5 oracle 来源，锚定按硬约束 11）。使用 `plan9_recipe_gen.py compose` 生成骨架框架；首次配方建设 = 从已有分析资产按 schema 重组；后续同族内核直接消费配方，骨架部分由 agent 填充非模板区域。
+   4. 接线判断锚定产物证据：对任何候选的接线/拒绝判断，引用 `build/migrate/build/<配方>/` 产物文件路径并附实测计数（compose 输出 JSON 的 `sve_markers`/`bl_count` 字段自动携带）；判断只基于当前产物的实测计数（曾发生：含 52 处 SVE WORD、BL=0 的变体被凭印象判为"无向量指令"而错误拒绝接线）。SVE 骨架产物的 `sve_markers` 为 0 即接线不合格信号。
 
-**差分 harness 用生成器起步**：`scripts/plan9_diff_test_gen.py --recipe <recipe.json> --output <dir> --package <pkg> --oracle amd64|pure-go` 生成差分测试骨架（固定种子语料、oracle 桩、比较函数桩、P0-2 压测骨架），agent 只填 oracle 实现与调用适配两个 TODO，**不从零手写**（z3 手写约 700 行占阶段 4 耗时大头）。
+**差分 harness 用生成器起步**：`scripts/plan9_diff_test_gen.py --recipe <recipe.json> --output <dir> --package <pkg> --oracle amd64|pure-go` 生成差分测试骨架（固定种子语料、oracle 桩、比较函数桩、P0-2 压测骨架），agent 只填 oracle 实现与调用适配两个 TODO，直接从生成器起步（手写同类骨架实测约 700 行，占阶段 4 耗时大头）。
 
 配方候选参与同入口性能择优：entries.json 的候选行声明 `"perf": true` 并给出入口 benchmarks（verify_entries 对无 operator/fusion 组件的候选择此显式开关放行 perf），NEON/SVE 双骨架变体（variants_spec 的 `skeleton` 键）同机同轮实测。
    **4b 无配方**（`list --family` 零命中，或命中候选的 traits/ABI 覆核全不匹配）：跳过（纯 Go 官方回退保持），登记配方需求到算子库 backlog（family 名 + 实证来源 + 频次 + kernel_shape 词）——同族内核第二次出现时触发配方建设（两现原则）；内核类型的 ISA 方向见「内核类型 → 候选分派矩阵」，矩阵路线不构成绕过本桶的生成授权。
