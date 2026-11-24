@@ -90,6 +90,165 @@ def shift_formula(instruction):
 
 
 
+_INLINE_FORMS = (
+    (
+        rf"whilelo p(?P<p>{_PREG})\.b,\s*x(?P<index>{_GPR}),\s*x(?P<limit>{_GPR})",
+        "PWHILELO R{limit}, R{index}, P{p}.B",
+        "whilelo p{p}.b, x{index}, x{limit}",
+    ),
+    (
+        rf"ld1b \{{\s*z(?P<z>{_ZREG})\.b\s*\}},\s*p(?P<p>{_PREG})/z,\s*\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR})\]",
+        "ZLD1B (R{index})(R{base}), P{p}.Z, [Z{z}.B]",
+        "ld1b {{z{z}.b}}, p{p}/z, [x{base}, x{index}]",
+    ),
+    (
+        rf"ld1b \{{\s*z(?P<z>{_ZREG})\.s\s*\}},\s*p(?P<p>{_PREG})/z,\s*\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR})\]",
+        "ZLD1B (R{index})(R{base}), P{p}.Z, [Z{z}.S]",
+        "ld1b {{z{z}.s}}, p{p}/z, [x{base}, x{index}]",
+    ),
+    (
+        rf"cmpeq p(?P<out>{_PREG})\.b,\s*p(?P<p>{_PREG})/z,\s*z(?P<left>{_ZREG})\.b,\s*z(?P<right>{_ZREG})\.b",
+        "ZCMPEQ Z{right}.B, Z{left}.B, P{p}.Z, P{out}.B",
+        "cmpeq p{out}.b, p{p}/z, z{left}.b, z{right}.b",
+    ),
+    (
+        rf"cmpne p(?P<out>{_PREG})\.b,\s*p(?P<p>{_PREG})/z,\s*z(?P<left>{_ZREG})\.b,\s*z(?P<right>{_ZREG})\.b",
+        "ZCMPNE Z{right}.B, Z{left}.B, P{p}.Z, P{out}.B",
+        "cmpne p{out}.b, p{p}/z, z{left}.b, z{right}.b",
+    ),
+    (
+        rf"sub z(?P<value>{_ZREG})\.b,\s*z(?P=value)\.b,\s*#32",
+        "ZSUB $32, Z{value}.B, Z{value}.B",
+        "sub z{value}.b, z{value}.b, #32",
+    ),
+    (
+        rf"cmphi p(?P<out>{_PREG})\.b,\s*p(?P<p>{_PREG})/z,\s*z(?P<value>{_ZREG})\.b,\s*#94",
+        "ZCMPHI $94, Z{value}.B, P{p}.Z, P{out}.B",
+        "cmphi p{out}.b, p{p}/z, z{value}.b, #94",
+    ),
+    (
+        rf"cmplt p(?P<out>{_PREG})\.b,\s*p(?P<p>{_PREG})/z,\s*z(?P<value>{_ZREG})\.b,\s*#0",
+        "ZCMPLT $0, Z{value}.B, P{p}.Z, P{out}.B",
+        "cmplt p{out}.b, p{p}/z, z{value}.b, #0",
+    ),
+    (
+        rf"ptest p(?P<p>{_PREG}),\s*p(?P<tested>{_PREG})\.b",
+        "PPTEST P{tested}.B, P{p}",
+        "ptest p{p}, p{tested}.b",
+    ),
+    (
+        rf"brkb p(?P<out>{_PREG})\.b,\s*p(?P<p>{_PREG})/z,\s*p(?P<first>{_PREG})\.b",
+        "PBRKB P{first}.B, P{p}.Z, P{out}.B",
+        "brkb p{out}.b, p{p}/z, p{first}.b",
+    ),
+    (
+        rf"incb x(?P<index>{_GPR})",
+        # ADDVL is the reviewed stand-in: same register result and NZCV as INC
+        # with the default ALL pattern (see _GO_SIMD_EQUIVALENTS).
+        "ADDVL $1, R{index}, R{index}",
+        "addvl x{index}, x{index}, #1",
+    ),
+    (
+        rf"cntp x(?P<out>{_GPR}),\s*p(?P<p>{_PREG}),\s*p(?P<counted>{_PREG})\.b",
+        "PCNTP P{counted}.B, P{p}, R{out}",
+        "cntp x{out}, p{p}, p{counted}.b",
+    ),
+    (
+        rf"dup z(?P<out>{_ZREG})\.b,\s*w(?P<value>{_GPR})",
+        "ZDUPW R{value}, Z{out}.B",
+        "dup z{out}.b, w{value}",
+    ),
+    (
+        rf"dup z(?P<out>{_ZREG})\.d,\s*x(?P<value>{_GPR})",
+        "ZDUP R{value}, Z{out}.D",
+        "dup z{out}.d, x{value}",
+    ),
+    (
+        rf"fadd z(?P<out>{_ZREG})\.d,\s*p(?P<p>{_PREG})/m,\s*z(?P=out)\.d,\s*z(?P<right>{_ZREG})\.d",
+        "ZFADD Z{right}.D, Z{out}.D, P{p}.M, Z{out}.D",
+        "fadd z{out}.d, p{p}/m, z{out}.d, z{right}.d",
+    ),
+    (
+        rf"fmul z(?P<out>{_ZREG})\.d,\s*p(?P<p>{_PREG})/m,\s*z(?P=out)\.d,\s*z(?P<right>{_ZREG})\.d",
+        "ZFMUL Z{right}.D, Z{out}.D, P{p}.M, Z{out}.D",
+        "fmul z{out}.d, p{p}/m, z{out}.d, z{right}.d",
+    ),
+    (
+        rf"eor z(?P<out>{_ZREG})\.d,\s*z(?P<left>{_ZREG})\.d,\s*z(?P<right>{_ZREG})\.d",
+        "ZEOR Z{right}.D, Z{left}.D, Z{out}.D",
+        "eor z{out}.d, z{left}.d, z{right}.d",
+    ),
+    (
+        rf"st1b \{{\s*z(?P<z>{_ZREG})\.b\s*\}},\s*p(?P<p>{_PREG}),\s*\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR})\]",
+        "ZST1B [Z{z}.B], P{p}, (R{index})(R{base})",
+        "st1b {{z{z}.b}}, p{p}, [x{base}, x{index}]",
+    ),
+    (
+        rf"st1d \{{\s*z(?P<z>{_ZREG})\.d\s*\}},\s*p(?P<p>{_PREG}),\s*"
+        rf"\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR}),\s*lsl #3\]",
+        "ZST1D [Z{z}.D], P{p}, (R{index}<<3)(R{base})",
+        "st1d {{z{z}.d}}, p{p}, [x{base}, x{index}, lsl #3]",
+    ),
+    (
+        rf"whilelo p(?P<p>{_PREG})\.d,\s*x(?P<index>{_GPR}),\s*x(?P<limit>{_GPR})",
+        "PWHILELO R{limit}, R{index}, P{p}.D",
+        "whilelo p{p}.d, x{index}, x{limit}",
+    ),
+    (
+        rf"whilelo p(?P<p>{_PREG})\.s,\s*x(?P<index>{_GPR}),\s*x(?P<limit>{_GPR})",
+        "PWHILELO R{limit}, R{index}, P{p}.S",
+        "whilelo p{p}.s, x{index}, x{limit}",
+    ),
+    (
+        rf"ld1w \{{\s*z(?P<z>{_ZREG})\.s\s*\}},\s*p(?P<p>{_PREG})/z,\s*"
+        rf"\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR}),\s*lsl #2\]",
+        "ZLD1W (R{index}<<2)(R{base}), P{p}.Z, [Z{z}.S]",
+        "ld1w {{z{z}.s}}, p{p}/z, [x{base}, x{index}, lsl #2]",
+    ),
+    (
+        _LD1W_GATHER,
+        "ZLD1W (Z{index}.S.UXTW<<2)(R{base}), P{p}.Z, [Z{z}.S]",
+        "ld1w {{z{z}.s}}, p{p}/z, [x{base}, z{index}.s, uxtw #2]",
+    ),
+    (
+        rf"st1w \{{\s*z(?P<z>{_ZREG})\.s\s*\}},\s*p(?P<p>{_PREG}),\s*"
+        rf"\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR}),\s*lsl #2\]",
+        "ZST1W [Z{z}.S], P{p}, (R{index}<<2)(R{base})",
+        "st1w {{z{z}.s}}, p{p}, [x{base}, x{index}, lsl #2]",
+    ),
+    (
+        rf"ld1d \{{\s*z(?P<z>{_ZREG})\.d\s*\}},\s*p(?P<p>{_PREG})/z,\s*"
+        rf"\[x(?P<base>{_GPR}),\s*x(?P<index>{_GPR}),\s*lsl #3\]",
+        "ZLD1D (R{index}<<3)(R{base}), P{p}.Z, [Z{z}.D]",
+        "ld1d {{z{z}.d}}, p{p}/z, [x{base}, x{index}, lsl #3]",
+    ),
+    (
+        rf"uaddv d(?P<out>{_ZREG}),\s*p(?P<p>{_PREG}),\s*z(?P<z>{_ZREG})\.d",
+        "ZUADDVD Z{z}.D, P{p}, V{out}",
+        "uaddv d{out}, p{p}, z{z}.d",
+    ),
+    (
+        rf"incd x(?P<index>{_GPR})",
+        "ADDPL $1, R{index}, R{index}",
+        "addpl x{index}, x{index}, #1",
+    ),
+    (
+        rf"incw x(?P<index>{_GPR})",
+        "ADDPL $2, R{index}, R{index}",
+        "addpl x{index}, x{index}, #2",
+    ),
+    (
+        _UMAXV_WORD,
+        "ZUMAXVS Z{z}.S, P{p}, V{out}",
+        "umaxv s{out}, p{p}, z{z}.s",
+    ),
+    (
+        _SMAXV_WORD,
+        "ZSMAXVS Z{z}.S, P{p}, V{out}",
+        "smaxv s{out}, p{p}, z{z}.s",
+    ),
+)
+
 def lower_inline_form(key, dialect):
     """Return a reviewed spelling and a reference needing independent encoding."""
     for pattern, spelling, reference in _INLINE_FORMS:
