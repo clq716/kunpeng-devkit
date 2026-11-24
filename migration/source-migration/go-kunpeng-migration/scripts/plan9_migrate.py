@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Single-command Plan 9 migration pipeline (z04 happy path).
+"""Single-command Plan 9 migration pipeline (one-command happy path).
 
 Orchestrates the existing pipeline components without rewriting their logic:
 match → auto-proof → generate → functional (project-tests-first) →
 benchmark (adaptive rounds + wall-clock budget) → integrate → report.
 
-The orchestrator replaces the z03 pattern of running these steps inside an
+The orchestrator replaces the older pattern of running these steps inside an
 agent conversation. The agent only intervenes when auto-proof reports
 needs-agent obligations; its output is written back as a proof pattern for
 reuse. Every long operation has a stall watchdog: no output for
@@ -235,7 +235,7 @@ def main():
         )
 
     def record_step(name, artifact=None, status="completed"):
-        # artifact may be a PosixPath — json.dumps chokes on it (z3: match-step
+        # artifact may be a PosixPath — json.dumps chokes on it (a past match-step
         # crash); serialize before writing.
         state["steps"].append({"name": name, "status": status,
                                "artifact": str(artifact) if artifact is not None else None})
@@ -272,7 +272,7 @@ def main():
         }
         if ap["needs_agent"]:
             # B4: drop obligations that point at tier variants the selection
-            # funnel already excluded — dead code owes no proofs (z2: 38
+            # funnel already excluded — dead code owes no proofs (historically 38
             # needs_agent rows mostly targeted the eliminated V4). The active
             # symbol set is derived from THIS project's matches.json (every
             # assembly symbol the CPG actually matched), so the filter adapts
@@ -301,7 +301,7 @@ def main():
         # skeleton-style recipes (skeleton_files + variants_spec) go through
         # recipe_gen compose; component-binding recipes (function_id) go
         # through pipeline generate. Routing a skeleton recipe into the
-        # component-binding route crashes on recipe["function_id"] (z2:
+        # component-binding route crashes on recipe["function_id"] (observed when
         # KeyError on generate-flate-decode).
         recipes = sorted(args.recipe_dir.glob("*/recipe.json"))
         only = set(args.only or [])
@@ -376,7 +376,7 @@ def main():
         elif step_done("p0-stress"):
             report["steps"].append({"name": "p0-stress", "status": "skipped-resumed"})
         elif args.p0_stress is None:
-            # z4 (B1): auto-instantiate a stress driver from the template using
+            # Auto-instantiate a stress driver from the template using
             # compose metadata (symbol + requires) of the first SVE candidate;
             # needs_manual is the fallback when generation itself fails.
             driver_meta = None

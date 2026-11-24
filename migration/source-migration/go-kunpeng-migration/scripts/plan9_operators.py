@@ -161,7 +161,7 @@ def host_evidence(cpg):
 
 EXCHANGES = {"XCHGB", "XCHGW", "XCHGL", "XCHGQ"}
 
-# Structured five-dimension proof for vectorized bitstream writers (z02):
+# Structured five-dimension proof for vectorized bitstream writers:
 # the built-in flow analysis only recognizes the scalar mixed_encoders write
 # shape; these dimensions give vectorized writers (K-mask scatter windows,
 # VMOVDQU+VEXTRACTI128 lanes) an explicit proof channel instead of a silent

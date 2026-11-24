@@ -161,7 +161,7 @@ def split_base_declaration(marker_text):
 
 
 def check_base_declaration(marker_text, strict=False):
-    """z2 SIGSEGV lesson: an SVE memory marker assumes its base register holds an
+    """An SVE memory marker assumes its base register holds an
     ADDRESS, but skeletons may pass absolute positions. The marker must declare
     '; base=xN(addr)' so the assumption is reviewed against the skeleton's
     dataflow. Pipeline mode warns (legacy templates migrate gradually); the
@@ -172,7 +172,7 @@ def check_base_declaration(marker_text, strict=False):
     message = (
         "SVE memory marker lacks a base-register declaration '; base=xN(addr)' — "
         "verify the base register holds a real address, not a position index "
-        "(z2 SIGSEGV: ld1b [x24, x20] with x24 holding a position): " + marker_text
+        "(observed SIGSEGV: ld1b [x24, x20] with x24 holding a position): " + marker_text
     )
     if strict:
         raise Plan9Error(message, "sve_base_semantics")

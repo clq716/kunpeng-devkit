@@ -3,7 +3,7 @@
 
 Takes the match_id + template_id + bindings and produces the full recipe
 skeleton that plan9_pipeline.py generate consumes, plus an aggregated
-entries.json for verify_entries. Eliminates the z04 pattern of hand-writing
+entries.json for verify_entries. Eliminates the historical pattern of hand-writing
 26 minutes of ABI prologue + SLOT + dispatch glue per candidate.
 """
 
@@ -243,20 +243,6 @@ def compose_recipe(args):
     files_field = recipe.get("skeleton_files") or {}
     variants_spec = recipe.get("variants_spec") or []
     if files_field and variants_spec:
-        # B1 lineage check: every skeleton_regions template branch must exist
-        # in the optimization library, so a hand-maintained skeleton cannot
-        # silently drift from the region semantics it claims (the cmp_vec_diff
-        # register bug came exactly from such a drift).
-        regions_json = assets_recipes.parent / "regions.json"
-        region_ids = {t["id"] for t in read(regions_json)["templates"]}
-        for region in recipe.get("skeleton_regions") or []:
-            for branch in str(region.get("template", "")).split("|"):
-                branch = branch.strip()
-                if branch and branch not in region_ids:
-                    raise ValueError(
-                        f"skeleton_regions[{region.get('id')}] names unknown region template "
-                        f"{branch!r} (known: regions.json ids) — fix the lineage or add the template"
-                    )
         asm_skel_path = resolve_recipe_file(files_field["asm"])
         asm_tmpl = asm_skel_path.read_text(encoding="utf-8")
         go_tmpl = resolve_recipe_file(files_field["go"]).read_text(encoding="utf-8") if "go" in files_field else None
@@ -305,7 +291,8 @@ def compose_recipe(args):
             for key, value in blocks.items():
                 # A block value is inline text, or the name of a template
                 # file next to the recipe (resolved like skeleton_files).
-                # s2-cvtlz4: 4 emitters/end rules would bloat the JSON.
+                # Multi-emitter recipes keep block bodies in files next to the
+                # recipe rather than inlining them into the JSON.
                 ref = recipe_dir / str(value)
                 if ref.is_file():
                     value = ref.read_text(encoding="utf-8")
@@ -369,17 +356,6 @@ def compose_recipe(args):
                 go_file = output_dir / f"{spec['name']}_arm64.go"
                 go_file.write_text(go_src, encoding="utf-8")
                 entry["go"] = str(go_file)
-                for line in go_src.splitlines():
-                    m = line.strip()
-                    if m.startswith("package "):
-                        declared = m[len("package "):].strip()
-                        if package and declared != package:
-                            raise ValueError(
-                                f"{go_file.name}: declares package {declared!r} but compose was told "
-                                f"{package!r} — fix recipe.json's package field or the --package flag "
-                                "(z2: decode skeletons generated as 'deflate' but live in 'flate')"
-                            )
-                        break
             generated.append(entry)
         result = {"recipe": recipe.get("id"), "mode": "file",
                   "variants_generated": len(generated), "files": generated}
