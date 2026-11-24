@@ -1012,11 +1012,14 @@ def check_region_func(assets: Path, work_dir: Path):
             params = tmpl.get("parameters") or {}
             text = (opt / "regions" / tmpl["file"]).read_text(encoding="utf-8")
             binds = rspecs._reg_bindings(spec["inputs"], params)
-            for name, reg in binds.items():
-                text = text.replace("{{" + name + "}}", reg)
             outs = tmpl.get("outputs") or []
             if outs:
-                text = text.replace("{{" + outs[0] + "}}", spec["result_reg"])
+                # outputs[0] binds to the wrapper's result register FIRST —
+                # never the scratch pool (the harness's own early wrappers
+                # stored the un-shifted input because of this exact miss).
+                binds[outs[0]] = spec["result_reg"]
+            for name, reg in binds.items():
+                text = text.replace("{{" + name + "}}", reg)
             branch_stub = ""
             for label, retval in (spec.get("branch_returns") or {}).items():
                 text = text.replace("{{" + label + "}}", "br_" + label)
@@ -1028,13 +1031,30 @@ def check_region_func(assets: Path, work_dir: Path):
             go_name = spec["go"].split("func ", 1)[1].split("(", 1)[0].strip()
             ret_off = 8 * len(spec["inputs"])
             for label, retval in (spec.get("branch_returns") or {}).items():
-                branch_stub += ("br_" + label + ":\n\tMOVD $" + retval
-                                + ", ret+" + str(ret_off) + "(FP)\n\tRET\n")
+                # plan9 arm64 cannot MOVD an immediate straight to memory —
+                # stage it through a callee scratch register first.
+                branch_stub += ("br_" + label + ":\n\tMOVD $" + retval + ", R21\n"
+                                "\tMOVD R21, ret+" + str(ret_off) + "(FP)\n\tRET\n")
+            fall_ret = spec.get("fallthrough_return")
+            if fall_ret is not None:
+                epilogue = ("\n\tMOVD $" + fall_ret + ", R21\n"
+                            "\tMOVD R21, ret+" + str(ret_off) + "(FP)\n\tRET\n")
+            else:
+                epilogue = ("\n\tMOVD " + spec["result_reg"] + ", ret+" + str(ret_off)
+                            + "(FP)\n\tRET\n")
+            # ABI0 prologue: asm-function args live on the STACK (FP offsets),
+            # not in registers — load each input into its arg register first
+            # (kernel templates read FP offsets directly for the same reason).
+            prologue = "".join(
+                "\tMOVD " + spec["inputs"][i] + "+" + str(8 * i) + "(FP), "
+                + rspecs.ARG_REGS[i] + "\n"
+                for i in range(len(spec["inputs"])))
             asm = ('#include "textflag.h"\n\n'
                    "TEXT ·" + go_name + "(SB), NOSPLIT, $0-"
-                   + str(ret_off + 8) + "\n\t"
-                   + text.strip()
-                   + "\n\tMOVD " + spec["result_reg"] + ", ret+" + str(ret_off) + "(FP)\n\tRET\n"
+                   + str(ret_off + 8) + "\n"
+                   + prologue
+                   + "\t" + text.strip()
+                   + epilogue
                    + branch_stub)
             (mod / (tid + "_arm64.s")).write_text(asm, encoding="utf-8")
             needs_bits = "bits." in spec["oracle"]
@@ -1058,12 +1078,14 @@ def check_region_func(assets: Path, work_dir: Path):
                 "\t\t{" + ", ".join(str(c) for c in case) + "}," for case in spec["cases"])
             inv = ", ".join("c.x%d" % i for i in range(n_in))
             oracle_inv = ", ".join("c.x%d" % i for i in range(n_in))
-            struct_fields = " ".join("x%d uint64" % i for i in range(n_in)) + " wantDummy uint64"
+            struct_fields = "; ".join("x%d uint64" % i for i in range(n_in))
             head = ["package regionfunc", "", "import \"testing\"", "",
                     "func Test" + fname.title().replace("_", "") + "(t *testing.T) {",
                     "\tfor _, c := range []struct{" + struct_fields + "}{", rows, "\t} {"]
-            head.append("\t\tgot := " + fname + "(" + inv + ")")
-            head.append("\t\twant := oracle_" + fname + "(" + oracle_inv + ")")
+            callee = spec["go"].split("func ", 1)[1].split("(", 1)[0].strip()
+            oracle_callee = "oracle_" + callee.split("region_", 1)[-1]
+            head.append("\t\tgot := " + callee + "(" + inv + ")")
+            head.append("\t\twant := " + oracle_callee + "(" + oracle_inv + ")")
             head.append("\t\tif got != want {")
             head.append("\t\t\tt.Fatalf(\"case %v: got %d want %d\", []uint64{" + inv + "}, got, want)")
             head.append("\t\t}")

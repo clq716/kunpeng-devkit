@@ -26,3 +26,5 @@
 | P2 | scripts 行覆盖 36.4% | 文件级 39/39 全触达（导入矩阵+进程内 main）；行级深度受限于识别器需 CPG 真实输入（经 fixtures 双引擎子进程行使，coverage 不跨进程计量）——方法论边界，登记 |
 | P2 | plan9_word_audit.py 无 --help（位置参数 CLI） | 记录型 xfail |
 | P2 | plan9_operators_scan.parse_scan 空入口块抛 UnknownShape | 记录型 xfail（假设 ≥1 条指令） |
+| P3 | compress/fastgo match 首级输出全为 pending | 无 --proofs 输入时 match 只产提案（设计行为，auto-proof 步骤晋级）——记录为流程语义说明，非缺陷 |
+| P3 | pid/gomonkey 零族命中 | 小标量 .s 无算子族形状——预期结果，非缺陷 |

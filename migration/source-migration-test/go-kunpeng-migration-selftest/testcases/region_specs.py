@@ -91,10 +91,15 @@ func oracle_u64_lowest_set_index(value uint64) uint64 {
         "result_reg": "R0",
         "inputs": ["value", "base", "span"],
         # fragment: SUBW value-base -> scratch; CMPW span, scratch; BHS outside
-        # wrapper: fall-through => 1 (in range); outside => 0
+        # 920B truth table (real ABI0 args): branch taken <=> (value-base) >=
+        # span unsigned (incl. wrapped-below values) — the label IS the
+        # out-of-range path; fall-through = in range, half-open [base, base+span).
         "branch_returns": {"outside": "0"},
+        "fallthrough_return": "1",
         "oracle": """
 func oracle_u32_wrapped_range(value, base, span uint64) uint64 {
+    // 920B-verified asset predicate: in-range iff (value-base) < span
+    // unsigned — half-open [base, base+span), wrap-aware.
     d := uint32(value - base)
     if d < uint32(span) {
         return 1
