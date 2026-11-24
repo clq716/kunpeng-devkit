@@ -33,9 +33,9 @@ match-copy-broadcast（dist==1 VDUP）、match-copy-chunk16 NEON 注册。
 **可复现命令**（20261116 复核未存命令的教训——本轮起锚点必须带命令）：
 
 ```bash
-# harness 在 Skill 外部目录 go-kunpeng-migration-selftest/（纯洁性原则），真机 = 任意
+# harness 在 source-migration-test/go-kunpeng-migration-selftest/（Skill 树之外，纯洁性原则），真机 = 任意
 # 鲲鹏 ARM64 + Go 工具链环境（本轮实证环境：鲲鹏 920 / go1.26.11 / VL=256bit）
-ST=../go-kunpeng-migration-selftest
+ST=../source-migration-test/go-kunpeng-migration-selftest
 python3 -B $ST/plan9_asset_selftest.py integrity            # 镜像一致/引用存在/sha 漂移
 python3 -B $ST/plan9_asset_selftest.py atoms                # CSV↔atoms.json 一致 + 逐语句组装探针（73/73）
 bash    $ST/probe_templates/run_probes.sh /tmp/p            # 3 探针模板真机运行

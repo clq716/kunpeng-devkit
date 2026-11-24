@@ -273,7 +273,7 @@ def check_atoms(assets: Path, work_dir: Path):
     import sys as _sys
 
     # Production pipeline scripts live in the SIBLING skill tree.
-    scripts = Path(__file__).resolve().parent.parent / "go-kunpeng-migration" / "scripts"
+    scripts = _skill_scripts()
     failures = []
     consistency = None
     try:
@@ -348,7 +348,7 @@ def check_operators(assets: Path, work_dir):
     import sys as _sys
 
     # Production pipeline scripts live in the SIBLING skill tree.
-    scripts = Path(__file__).resolve().parent.parent / "go-kunpeng-migration" / "scripts"
+    scripts = _skill_scripts()
     failures = []
     families = {}
     for f in sorted((assets / "operators").glob("*.json")):
@@ -450,6 +450,20 @@ def check_operators(assets: Path, work_dir):
         if regress:
             result["passed"] = False
     return result
+
+
+def _skill_scripts():
+    """Skill pipeline scripts, resolved from the candidate layouts (see the
+    default_assets note in main())."""
+    here = Path(__file__).resolve().parent
+    for cand in (
+        here.parent.parent / "source-migration" / "go-kunpeng-migration",
+        here.parent / "go-kunpeng-migration",
+        here.parent.parent / "go-kunpeng-migration",
+    ):
+        if (cand / "scripts" / "plan9_recipe_gen.py").exists():
+            return cand / "scripts"
+    return here.parent / "go-kunpeng-migration" / "scripts"
 
 
 _GPR_POOL = [f"R{i}" for i in range(27)]          # R27 REGTMP, R28 g, R30 LR reserved
@@ -573,7 +587,7 @@ def check_build(assets: Path, work_dir: Path, only, with_kernels):
     import sys as _sys
 
     # Production pipeline scripts live in the SIBLING skill tree.
-    scripts = Path(__file__).resolve().parent.parent / "go-kunpeng-migration" / "scripts"
+    scripts = _skill_scripts()
     opt = assets / "optimizations"
     doc = _read(opt / "regions.json")
     targets = [(t["id"], opt / "regions" / t["file"], t.get("parameters") or {})
@@ -688,7 +702,7 @@ def check_kernel_build(assets: Path, work_dir: Path):
     import sys as _sys
 
     # Production pipeline scripts live in the SIBLING skill tree.
-    scripts = Path(__file__).resolve().parent.parent / "go-kunpeng-migration" / "scripts"
+    scripts = _skill_scripts()
     opt = assets / "optimizations"
     doc = _read(opt / "kernels.json")
     go = _sh.which("go")
@@ -785,7 +799,7 @@ def check_recipes(assets: Path):
     import sys as _sys
 
     # Production pipeline scripts live in the SIBLING skill tree.
-    scripts = Path(__file__).resolve().parent.parent / "go-kunpeng-migration" / "scripts"
+    scripts = _skill_scripts()
     opt = assets / "optimizations"
     failures, summary = [], []
     for rd in sorted((opt / "recipes").iterdir()):
@@ -925,10 +939,21 @@ def repin_evidence(assets: Path, anchor: str):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
-    # External harness (skill-purity principle): resolve the SIBLING skill
-    # tree by default; override with --assets when laid out differently.
+    # External harness (skill-purity principle): the skill tree is resolved
+    # from a few candidate layouts — repo layout (.../source-migration-test/
+    # <selftest> next to .../source-migration/go-kunpeng-migration) or a flat
+    # side-by-side mirror; override with --assets when laid out differently.
     here = Path(__file__).resolve().parent
-    default_assets = here.parent / "go-kunpeng-migration" / "assets" / "plan9-arm64"
+    skill_candidates = [
+        here.parent.parent / "source-migration" / "go-kunpeng-migration",  # repo layout
+        here.parent / "go-kunpeng-migration",                              # flat mirror
+        here.parent.parent / "go-kunpeng-migration",                       # nested mirror
+    ]
+    skill_root = next(
+        (c for c in skill_candidates if (c / "scripts" / "plan9_recipe_gen.py").exists()),
+        skill_candidates[0],
+    )
+    default_assets = skill_root / "assets" / "plan9-arm64"
 
     integ = sub.add_parser("integrity", help="schema/consistency checks (run anywhere)")
     integ.add_argument("--assets", type=Path, default=default_assets)

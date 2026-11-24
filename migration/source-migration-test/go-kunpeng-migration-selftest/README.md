@@ -20,12 +20,13 @@
 
 ## 运行
 
-harness 需要 Skill 的资产树，默认解析**同级**的 `../go-kunpeng-migration/`，
-也可用 `--assets` 显式指定：
+harness 需要 Skill 的资产树，默认按候选布局解析：仓库布局（本目录在
+`source-migration-test/` 下、Skill 在 `../source-migration/go-kunpeng-migration/`）
+或平铺镜像（两者同级）；也可用 `--assets` 显式指定：
 
 ```bash
-SELFTEST=../go-kunpeng-migration-selftest
-SKILL=../go-kunpeng-migration
+SELFTEST=migration/source-migration-test/go-kunpeng-migration-selftest
+SKILL=migration/source-migration/go-kunpeng-migration
 
 python3 -B $SELFTEST/plan9_asset_selftest.py integrity            # --assets 默认取同级 skill
 python3 -B $SELFTEST/plan9_asset_selftest.py atoms
