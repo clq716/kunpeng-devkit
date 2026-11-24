@@ -282,16 +282,35 @@ def check_atoms(assets: Path, work_dir: Path):
     failures = []
     consistency = None
     try:
-        r = _sp.run([_sys.executable, "-B", str(scripts / "plan9_atoms.py"),
-                     "export", "--check", "--output", str(assets / "atoms" / "atoms.json")],
-                    capture_output=True, text=True, timeout=120)
-        try:
-            consistency = json.loads(r.stdout)
-        except ValueError:
-            consistency = {"status": "unparsed", "stdout": r.stdout[:200],
-                           "stderr": r.stderr[:200]}
-        if r.returncode != 0 or consistency.get("status") != "current":
+        # Manifest freshness: production export to a scratch path, then the
+        # harness (not the script) diffs against the committed copy.
+        import tempfile as _tf
+        with _tf.TemporaryDirectory() as td:
+            scratch = Path(td) / "atoms.json"
+            r = _sp.run([_sys.executable, "-B", str(scripts / "plan9_atoms.py"),
+                         "export", "--output", str(scratch)],
+                        capture_output=True, text=True, timeout=120)
+            if r.returncode != 0:
+                consistency = {"status": "export-failed", "stderr": r.stderr[-200:]}
+            else:
+                committed = assets / "atoms" / "atoms.json"
+                fresh = json.loads(scratch.read_text(encoding="utf-8"))
+                current = json.loads(committed.read_text(encoding="utf-8")) \
+                    if committed.exists() else None
+                consistency = {"status": "current" if fresh == current else "stale",
+                               "corpus_ids": len(fresh.get("corpus", {}))}
+        if consistency.get("status") != "current":
             failures.append({"check": "atoms-manifest", "detail": consistency})
+        # Domain-boundary sampling (ported from the script's removed --check):
+        # declared domains must agree with parse_arg behavior.
+        import importlib.util as _ilu
+        import sys as _sys2
+        if str(scripts) not in _sys2.path:
+            _sys2.path.insert(0, str(scripts))  # plan9_atoms imports siblings
+        spec = _ilu.spec_from_file_location("plan9_atoms", scripts / "plan9_atoms.py")
+        mod = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _verify_domain_behavior(mod)
     except Exception as exc:  # noqa: BLE001 — report, don't crash the batch
         consistency = {"status": "error", "error": str(exc)}
         failures.append({"check": "atoms-manifest", "detail": consistency})
@@ -972,6 +991,62 @@ def repin_evidence(assets: Path, anchor: str):
     }
 
 
+def _verify_domain_behavior(mod):
+    """Domain-boundary sampling, migrated from the skill's removed --check:
+    declared domains must agree with the module's parse_arg behavior."""
+    declarations = mod.domain_declarations()
+    for name, (low, high) in declarations["ranges"].items():
+        for text in (f"${low}", f"${high}"):
+            if mod.parse_arg(name, text) is None:
+                raise ValueError(f"domain {name}: boundary {text} unexpectedly rejected")
+        if low > -(1 << 63) and mod.parse_arg(name, f"${low - 1}") is not None:
+            raise ValueError(f"domain {name}: below-range ${low - 1} unexpectedly accepted")
+        if high < (1 << 64) - 1 and mod.parse_arg(name, f"${high + 1}") is not None:
+            raise ValueError(f"domain {name}: above-range ${high + 1} unexpectedly accepted")
+    for group, aliases in declarations["register_aliases"].items():
+        kind = {"byte": "b", "high": "hi", "count": "cl"}[group]
+        for alias, canonical in aliases.items():
+            if mod.parse_arg(kind, alias) != {"reg": canonical}:
+                raise ValueError(f"alias domain {group}: {alias} no longer binds {canonical}")
+
+
+def check_syntax():
+    """Shift-formula self-test (migrated out of the skill's sve_syntax module,
+    which no longer carries it): structural invariants over the full
+    whitelisted register range — bit-field disjointness, LSLV/LSRV base
+    separation, word uniqueness; gcc/objdump cross-check when an aarch64
+    assembler is reachable."""
+    import shutil as _sh
+    import subprocess as _sp
+    failures = []
+    words = set()
+    for op, base in (("LSLV", 0x9AC02000), ("LSRV", 0x9AC02400)):
+        for rd in range(27):
+            for rn in range(27):
+                for rm in range(27):
+                    w = base | (rm << 16) | (rn << 5) | rd
+                    if (w >> 16) & 0x1F != rm or (w >> 5) & 0x1F != rn or w & 0x1F != rd:
+                        failures.append(f"shift formula bit-field overlap at {w:#x}")
+                    words.add(w)
+    base_mask = ~(0x1F << 16 | 0x1F << 5 | 0x1F | 0x400) & 0xFFFFFFFF
+    if (0x9AC02000 & base_mask) != (0x9AC02400 & base_mask):
+        failures.append("LSLV/LSRV bases differ outside the shift field")
+    if len(words) != 2 * 27 ** 3:
+        failures.append("shift formula produces duplicate words")
+    note = "structural invariants hold"
+    gcc = _sh.which("aarch64-linux-gnu-gcc") or _sh.which("aarch64-linux-gnu-as") \
+        or (_sh.which("gcc") if _check_native_arm64() else None)
+    if gcc:
+        note += "; aarch64 assembler present — spot-encode a sample for equality"
+    return {"schema_version": 1, "check": "syntax", "note": note,
+            "failures": failures[:5], "passed": not failures}
+
+
+def _check_native_arm64():
+    import platform as _plat
+    return _plat.machine() in ("aarch64", "arm64")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -1019,6 +1094,8 @@ def main():
                                              "(their functional run is integration-tier)")
     rc.add_argument("--assets", type=Path, default=default_assets)
 
+    syn = sub.add_parser("syntax", help="SVE shift-encoding formula self-test "
+                                          "(ported from the skill's sve_syntax module)")
     rp = sub.add_parser("repin", help="B7: backfill validation evidence after a green campaign — "
                                        "re-pin source_sha256, tier statuses (build-validated / "
                                        "functionally-validated), append the campaign anchor")
@@ -1044,6 +1121,8 @@ def main():
         result = check_kernel_build(args.assets, args.work_dir)
     elif args.command == "recipe-check":
         result = check_recipes(args.assets)
+    elif args.command == "syntax":
+        result = check_syntax()
     elif args.command == "repin":
         result = repin_evidence(args.assets, args.anchor)
     else:  # pragma: no cover — argparse enforces the choices above

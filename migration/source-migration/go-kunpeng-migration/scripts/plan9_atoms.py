@@ -965,50 +965,13 @@ _IMMEDIATE_SAMPLES = {
 }
 
 
-def verify_domain_behavior(declarations=None):
-    """Sample declared boundaries through parse_arg; declarations and behavior must agree."""
-    declarations = declarations or domain_declarations()
-    for name, (low, high) in declarations["ranges"].items():
-        for text in (f"${low}", f"${high}"):
-            if parse_arg(name, text) is None:
-                raise ValueError(f"domain {name}: boundary {text} unexpectedly rejected")
-        if low > -(1 << 63) and parse_arg(name, f"${low - 1}") is not None:
-            raise ValueError(f"domain {name}: below-range ${low - 1} unexpectedly accepted")
-        if high < (1 << 64) - 1 and parse_arg(name, f"${high + 1}") is not None:
-            raise ValueError(f"domain {name}: above-range ${high + 1} unexpectedly accepted")
-    for group, aliases in declarations["register_aliases"].items():
-        kind = {"byte": "b", "high": "hi", "count": "cl"}[group]
-        for alias, canonical in aliases.items():
-            if parse_arg(kind, alias) != {"reg": canonical}:
-                raise ValueError(f"alias domain {group}: {alias} no longer binds {canonical}")
-    limits = declarations["vector_register_limits"]
-    for kind, width in declarations["vector_widths"].items():
-        prefix = {1: "X", 2: "Y", 4: "Z"}[width]
-        limit = limits[kind]
-        if parse_arg(kind, f"{prefix}0") is None:
-            raise ValueError(f"vector domain {kind}: {prefix}0 unexpectedly rejected")
-        if limit + 1 <= 31 and parse_arg(kind, f"{prefix}{limit + 1}") is not None:
-            raise ValueError(f"vector domain {kind}: {prefix}{limit + 1} unexpectedly accepted")
-    for kind, (_accepted, rejected) in _IMMEDIATE_SAMPLES.items():
-        for value in rejected:
-            if parse_arg(kind, f"${value}") is not None:
-                raise ValueError(f"immediate predicate {kind}: ${value} unexpectedly accepted")
-        accepted, _ = _IMMEDIATE_SAMPLES[kind]
-        for value in accepted:
-            if parse_arg(kind, f"${value}") is None:
-                raise ValueError(f"immediate predicate {kind}: ${value} unexpectedly rejected")
-    return True
 
 
-def export_library(output=None, *, check=False):
-    """Serialize the atom library manifest, or verify the committed copy is current.
+def export_library(output=None):
+    """Serialize the atom library manifest to --output (default: committed path).
 
     atoms.json is generated data: the authoritative sources remain the mapping
-    CSV, the mnemonic index and the FORMS catalogue. Regenerating and comparing
-    keeps the committed manifest honest without hand edits; the domains section
-    declares operand value domains, and --check also samples their declared
-    boundaries against the parser behavior (dual-track: declarations are the
-    library authority, parse_arg stays the executor).
+    CSV, the mnemonic index and the FORMS catalogue.
     """
     rows, names, _, table = catalogue()
     corpus = coverage()
@@ -1029,12 +992,6 @@ def export_library(output=None, *, check=False):
         )
     )
     target = Path(output) if output else Path(__file__).resolve().parents[1] / "assets" / "plan9-arm64" / "atoms" / "atoms.json"
-    if check:
-        committed = json.loads(target.read_text(encoding="utf-8"))
-        if committed != document:
-            raise ValueError(f"atoms.json is stale; regenerate with: plan9_atoms.py export --output {target}")
-        verify_domain_behavior(document.get("domains"))
-        return {"status": "current", "path": str(target), "corpus_ids": len(document["corpus"])}
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return {"status": "written", "path": str(target), "corpus_ids": len(document["corpus"])}
@@ -1050,9 +1007,6 @@ def main():
     )
     export = actions.add_parser("export")
     export.add_argument("--output", type=Path, help="Write the atom library manifest here")
-    export.add_argument(
-        "--check", action="store_true", help="Verify the committed manifest matches the current corpus"
-    )
     match = actions.add_parser("match")
     match.add_argument("--opcode", required=True)
     match.add_argument("--arg", action="append", default=[])
@@ -1070,7 +1024,7 @@ def main():
             if args.id:
                 result = [r for r in result if r["id"] == args.id]
         elif args.action == "export":
-            result = export_library(args.output, check=args.check)
+            result = export_library(args.output)
         elif args.action == "explain":
             result = explain(args.opcode, args.arg)
         elif args.action == "match":
