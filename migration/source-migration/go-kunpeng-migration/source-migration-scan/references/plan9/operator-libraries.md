@@ -125,8 +125,7 @@ ARM64 展开引用                   （源端形状，amd64 世界）          
 （声明是权威，解析器是执行器，两者漂移即失败）。
 
 **门禁基线**（自带回归资产，全部仓内输入）：识别引擎与手写识别器差分
-`changed=0`（`python3 -B scripts/plan9_pipeline.py library-diff --cpg <fixtures CPG>
---strict`，语料 `assets/plan9-arm64/fixtures/`）；展开循环正例获得 proof 级提案
+`changed=0`（外部 harness 的双引擎对比，语料在 `source-migration-test/go-kunpeng-migration-selftest/fixtures/`）；展开循环正例获得 proof 级提案
 （`bindings/derives` 完整）、步长不匹配负例被拒；掩码扫描参数化 pattern 以宽度
 绑定命中 16/32 字节两种 ISA 拼写（bounded-first-difference 召回不减，已有证明
 不被降级）；`python3 -B scripts/plan9_atoms.py export --check` 全绿（域表再生
@@ -152,7 +151,7 @@ ARM64 展开引用                   （源端形状，amd64 世界）          
 
 ```bash
 # 对fixtures出图后，对比两种引擎在同一 CPG 上的匹配
-python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json" [--strict]
+# skill 内无 library-diff；外部 harness 以 match --engine legacy|library 双跑并对比
 ```
 
 报告 `added/removed/changed` 三段。解读：
@@ -165,7 +164,7 @@ python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
   形状出现在 `added`（如 ADDB 计数环）。
 - `--strict` 在存在任何差异时非零退出；出现预期差异时先核对上述分类再决定是否收紧 pattern。
 
-回归语料在 `assets/plan9-arm64/fixtures/`（每个试点 family 正例 + 负例，
+回归语料已外置 `source-migration-test/go-kunpeng-migration-selftest/fixtures/`（每个试点 family 正例 + 负例，
 见其 README）。负例标准：两引擎都不得产生 `matched` 接管。
 
 ## 5 新增一个算子的步骤
@@ -174,7 +173,7 @@ python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
    `region_match.required`，逐字段一致是加载校验的硬条件）。
 2. 若模板/测试尚缺，按既有资产约定补 `optimizations/regions.json` 条目与三档 `.s.tmpl`、
    `optimizations/tests/cases.json` 套件（算子优化库职责，与识别解耦）。
-3. 在 `assets/plan9-arm64/fixtures/<场景>/` 加正负例汇编，跑 `library-diff` 至
+3. 在外部 harness 的 `fixtures/<场景>/` 加正负例汇编，跑双引擎对比至
    proof 级逐字段一致或 recall 级与 anchors 对齐。
 4. **语义差分门禁（z04 强制）**：每个 region 模板入库时必须附带最小语义差分
    fixture——正例 = 契约语义（如"每单元复位"），负例 = 违反契约（如"循环外
@@ -188,12 +187,12 @@ python3 -B scripts/plan9_pipeline.py library-diff --cpg "$WORK_DIR/cpg/cpg.json"
 
 ## 6 缺失沉淀流程（项目迁移的持续飞轮）
 
-每次真实项目迁移结束（阶段 6），把 `library-diff` 的 removed/changed 与阶段 5
+每次真实项目迁移结束（阶段 6），把外部 harness 双引擎对比的 removed/changed 与阶段 5
 端到端 profile 的残余瓶颈，按归纳决策树分四桶写入 backlog：
 
 四桶定义见 [workflow「回炉判据」](../../../references/plan9-operator-workflow.md#端到端-profile-复查回炉判据)——本节不再重复。
 
-每桶按"实证频次 x 收益"排优先级；`fixtures/` 同步补正负例；
+每桶按"实证频次 x 收益"排优先级；外部 `fixtures/` 同步补正负例；
 入库即受双引擎差分与三库审计门禁约束。
 
 桶 2/桶 3 已机器初筛：`plan9_pipeline.py profile-triage --matches <match 输出> [--results <results.json>]`

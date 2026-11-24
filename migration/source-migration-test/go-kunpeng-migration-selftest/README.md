@@ -17,6 +17,10 @@
   往返），真机运行 `bash run_probes.sh <work_dir>`。
 - `selftest_oracles/` —— 内核模板的独立纯 Go oracle 差分（硬约束 11：oracle
   锚定族契约而非候选转写）+ auxv SVE 探测。
+- `fixtures/` —— 识别回归语料（19 个 amd64 正负例样本 + README 期望表）。
+  skill 内的 `library-diff` 子命令已按纯洁性原则删除，本 harness 的
+  `operators --work-dir` 以 `match --engine legacy|library` 双跑并对比匹配集
+  复刻同等回归。
 
 ## 运行
 

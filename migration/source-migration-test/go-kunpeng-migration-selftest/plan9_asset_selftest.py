@@ -407,12 +407,25 @@ def check_operators(assets: Path, work_dir):
     result["passed"] = not failures
 
     if work_dir is not None:
-        fixtures = sorted(str(p.relative_to(assets / "fixtures"))
-                          for p in (assets / "fixtures").rglob("*.s"))
-        argv = [ _sys.executable, "-B", str(scripts / "plan9-cfg" / "run.py"),
-                 "--extractor", str(work_dir / "build" / "plan9-cfg" / "plan9-cfg"),
-                 "--project-root", str(assets / "fixtures"), "--work-dir", str(work_dir),
-                 "--amd64-level", "3"]
+        # Build the extractor when absent (prepare.py is vendored/offline).
+        extractor = work_dir / "build" / "plan9-cfg" / "plan9-cfg"
+        if not extractor.exists():
+            prep = _sp.run([_sys.executable, "-B", str(scripts / "plan9-cfg" / "prepare.py"),
+                            "--project-root", str(Path(__file__).resolve().parent / "fixtures"),
+                            "--work-dir", str(work_dir)],
+                           capture_output=True, text=True, timeout=1800)
+            if prep.returncode != 0 or not extractor.exists():
+                result["recognition"] = {"status": "prepare-failed",
+                                         "stderr": (prep.stderr or prep.stdout).strip()[-300:]}
+                result["passed"] = False
+                return result
+        fixtures_root = Path(__file__).resolve().parent / "fixtures"
+        fixtures = sorted(str(p.relative_to(fixtures_root))
+                          for p in fixtures_root.rglob("*.s"))
+        argv = [_sys.executable, "-B", str(scripts / "plan9-cfg" / "run.py"),
+                "--extractor", str(work_dir / "build" / "plan9-cfg" / "plan9-cfg"),
+                "--project-root", str(fixtures_root), "--work-dir", str(work_dir),
+                "--amd64-level", "3"]
         for rel in fixtures:
             argv += ["--amd64", rel]
         r = _sp.run(argv, capture_output=True, text=True, timeout=1800)
@@ -421,15 +434,33 @@ def check_operators(assets: Path, work_dir):
                                      "stderr": r.stderr.strip()[-400:]}
             result["passed"] = False
             return result
-        d = _sp.run([_sys.executable, "-B", str(scripts / "plan9_pipeline.py"),
-                     "library-diff", "--cpg", str(work_dir / "cpg" / "cpg.json")],
-                    capture_output=True, text=True, timeout=600)
-        try:
-            diff = json.loads(d.stdout)
-        except ValueError:
-            result["recognition"] = {"status": "diff-unparsed", "stdout": d.stdout[:300]}
-            result["passed"] = False
-            return result
+        # Dual-engine regression (library-diff subcommand was removed from the
+        # skill per the purity principle — the external harness replicates it:
+        # match --engine legacy vs library, diff the matched sets).
+        engines = {}
+        for mode in ("legacy", "library"):
+            d = _sp.run([_sys.executable, "-B", str(scripts / "plan9_pipeline.py"),
+                         "match", "--cpg", str(work_dir / "cpg" / "cpg.json"),
+                         "--engine", mode],
+                        capture_output=True, text=True, timeout=600)
+            try:
+                engines[mode] = json.loads(d.stdout)
+            except ValueError:
+                result["recognition"] = {"status": f"{mode}-unparsed", "stdout": d.stdout[:300]}
+                result["passed"] = False
+                return result
+        idx = lambda r: {m["id"]: m for m in r.get("matches", [])}
+        old_m, new_m = idx(engines["legacy"]), idx(engines["library"])
+        diff = {
+            "added": sorted(set(new_m) - set(old_m)),
+            "removed": sorted(set(old_m) - set(new_m)),
+            "changed": [],
+        }
+        for ident in sorted(set(old_m) & set(new_m)):
+            compared = ("family", "scope", "blocks", "instructions", "facts",
+                        "requirements", "status")
+            if any(old_m[ident].get(k) != new_m[ident].get(k) for k in compared):
+                diff["changed"].append(ident)
         # README interpretation: removed/changed entries with status=matched
         # (or facts changes / u64-sum proof drift) are the regression signal;
         # pending-only removals and fact->semantic requirement upgrades are

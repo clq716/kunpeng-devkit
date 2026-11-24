@@ -759,56 +759,6 @@ def profile_triage(args):
     }
 
 
-def library_diff(args):
-    """Run both recognition engines over one CPG and report the differences.
-
-    legacy mode keeps the historical recognizers and anchor recall; library
-    mode routes migrated operator families through the declarative engine
-    only. Differences on migrated families are the regression signal; run
-    with --strict to fail on any difference.
-    """
-    legacy = match(args.cpg, args.proofs, engine_mode="legacy")
-    library = match(args.cpg, args.proofs, engine_mode="library")
-    index = lambda result: {m["id"]: m for m in result["matches"]}
-    old, new = index(legacy), index(library)
-    added = sorted(set(new) - set(old))
-    removed = sorted(set(old) - set(new))
-    changed = []
-    compared = ("family", "scope", "blocks", "instructions", "facts", "requirements", "status")
-    for ident in sorted(set(old) & set(new)):
-        fields = {
-            key: {"legacy": old[ident].get(key), "library": new[ident].get(key)}
-            for key in compared
-            if old[ident].get(key) != new[ident].get(key)
-        }
-        if fields:
-            changed.append({"id": ident, "fields": fields})
-
-    def summary(ident, source):
-        m = source[ident]
-        return {
-            "id": ident,
-            "family": m.get("family"),
-            "scope": m.get("scope"),
-            "blocks": m.get("blocks"),
-            "status": m.get("status"),
-            "requirements": m.get("requirements"),
-        }
-
-    return {
-        "schema_version": 1,
-        "cpg_sha256": legacy["cpg_sha256"],
-        "added": [summary(i, new) for i in added],
-        "removed": [summary(i, old) for i in removed],
-        "changed": changed,
-        "counts": {
-            "legacy": len(old),
-            "library": len(new),
-            "added": len(added),
-            "removed": len(removed),
-            "changed": len(changed),
-        },
-    }
 
 
 def test_subject(review, match_id):
@@ -853,10 +803,6 @@ def main():
     triage = sub.add_parser("profile-triage")
     triage.add_argument("--matches", required=True, help="library-diff/match 输出的 matches.json")
     triage.add_argument("--results", help="plan9_verify_entries.py 的 results.json（桶3）")
-    diff = sub.add_parser("library-diff")
-    diff.add_argument("--cpg", type=Path, required=True)
-    diff.add_argument("--proofs", type=Path)
-    diff.add_argument("--strict", action="store_true", help="Exit 2 on any engine difference")
     for cmd in ("match", "test-subject", "generate"):
         p = sub.add_parser(cmd)
         p.add_argument("--cpg", type=Path, required=True)
@@ -883,8 +829,6 @@ def main():
     try:
         if args.command == "coverage":
             result = catalog()
-        elif args.command == "library-diff":
-            result = library_diff(args)
         elif args.command == "profile-triage":
             result = profile_triage(args)
         elif args.command in ("match", "test-subject"):
@@ -894,10 +838,6 @@ def main():
         else:
             result = generate(args)
         print(json.dumps(result, indent=2, ensure_ascii=False))
-        if args.command == "library-diff" and args.strict:
-            counts = result["counts"]
-            if counts["added"] or counts["removed"] or counts["changed"]:
-                parser.exit(2, f"library-diff: unexpected engine differences: {counts}\n")
     except (OSError, ValueError, KeyError, TypeError, emit.Plan9Error) as exc:
         parser.exit(2, f"Plan 9 {args.command}: {exc}\n")
 
