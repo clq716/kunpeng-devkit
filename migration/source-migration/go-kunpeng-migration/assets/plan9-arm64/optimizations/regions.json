@@ -81,7 +81,7 @@
      "asm": "b94defbb1ed91e272443efe40a5c1f23237512bbbe3cdddd3895586e0ffdd331"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -178,7 +178,7 @@
      "asm": "b37bd5461cd489046459f8cf399d1c74a7486837005fc10ce7faaffa96611b41"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -239,7 +239,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "4007bc00185f1f362084c532fc06de178fb4727e645347f1765b49ceb5ffc014"
@@ -304,7 +304,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "2980fd42059c9b7118c41fa88ba301df49a55ab1cfa600fea8607b9e52b7e4a3"
@@ -359,7 +359,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "7b5ca2101399d1355981600e543a8b832b3a158559479fc4ac5746fe462c89ab"
@@ -415,7 +415,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "b0d0253ce4a0ce49e4d80a5f41208f45662c42c000769da1c16363bdb72772d4"
@@ -469,7 +469,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "405109f7c70436385fd9e987638203f089d3135ac01ee64385fc9d65dfaa2802"
@@ -546,7 +546,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "798365d9f6f305ea79baedcc7900c560397edf46074e57710159c2f998f1dd3e"
@@ -607,7 +607,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "06d32bc03fc0b473a59f6dde2f396423e15684aa0998b04cebabe38e9d0197f1"
@@ -704,7 +704,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "02e3cf687cc62076a00eb4ee492eb8eae14d4c0308608f0d6c51530636ed244e"
@@ -793,7 +793,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "cc70049ddba21bda53307cf7859d2ab726de84ec3e5b67b9f1e62a24dba4c92c"
@@ -892,7 +892,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "b2d57f17783bb24323c86dea812a70fb0cbabe34eb06d2a8a17eeb002b243825"
@@ -990,7 +990,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "0d4710a0e6da3becc66180140b493118765c6c92ebd41b9cbc9ea031662e7955"
@@ -1304,7 +1304,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "50324bde2e85320b86e63b560c2c9b1107788a25dba251b8fda30c3e9c807b5b"
@@ -1636,7 +1636,7 @@
      "Go 1.27.4 (GOEXPERIMENT=simd) and openEuler Go 1.24.6 native composition verified 16 SVE instruction encodings against independent Clang 21.1.8 for two distinct register bindings. Go 1.16.15 composed via the scope-authorized WORD path. Linked BRKB and CNTP bytes match in all three builds.",
      "Linux/arm64 link and go vet -asmdecl passed for all three toolchains. QEMU 10.2.1 independently matched the scalar reference across measured VLs of 128, 256, 512 and 2048 bits, 132,753 to 134,190 test cases per configuration and two bindings. Covered each first differing position for lengths 1–257, multi-vector tails, multiple differences, read-only overlap and guard pages.",
      "Kunpeng 920B (Go 1.16.15 WORD, actual VL 32 bytes): scalar/NEON/previous SVE differential passed through tails to 300 bytes and 16 alignment pairs. Ten samples per kernel measured the 256-byte last-byte mismatch at 9.50 ns versus 25.74 ns previous SVE and 14.79 ns NEON.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "artifact_sha256": {
      "prefix_arm64_test.go": "6c037cdb924eb369c91de483ddbb4692d1e61437433688ca78ec4bd92ebb61ec",
@@ -1914,7 +1914,7 @@
     "evidence": [
      "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "f245716f13c89b3c95d64727e16d79b472d403305e9a3da19dc0dbf24804e723"
@@ -2000,7 +2000,7 @@
     "evidence": [
      "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "a05df1a39bb891f271fd4c6f2644e1dafd67bc4e09a13301232f4e547ad1fac3"
@@ -2104,7 +2104,7 @@
      "asm": "4dc7c94f07e8f3519a0329507fcd657c7d2c7c909289b282597403d526b9fd08"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -2256,7 +2256,7 @@
      "asm": "a9a6075c6022aac5bbea09f21b55a31908a476081bddf3dba1a54cc5109ed02e"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -2388,7 +2388,7 @@
      "asm": "268313f40b09649956dc990390954e6032c2c18a640746d673f902043677c0b8"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -2499,7 +2499,7 @@
      "asm": "24a1a6cdc628da7d08dff4d3b6dad572563d91b85d516db266253611e09b4001"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -2606,7 +2606,7 @@
      "asm": "7917bf7fdf1303e1326e765f0b9bbf954320ca67c22add458a5ae087d30e2423"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -2717,7 +2717,7 @@
      "asm": "cd22629e43c5eb8bb23010480de4b1d0041f84d0bfc467caf41f655e8ba5938f"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -2790,7 +2790,7 @@
     "status": "build-validated",
     "evidence": [
      "ARM64 composed host assembled with project Go 1.26.10 and passed QEMU differential tests against Go math/bits.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "878e0483db4af660c22d6441c892594189748400632a629b26a3d63c74901f01"
@@ -2865,7 +2865,7 @@
     "status": "build-validated",
     "evidence": [
      "ARM64 composed host assembled with project Go 1.26.10 and passed QEMU differential tests against Go math/bits.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "40f7701270609f23fa66dfad9b20e144df92108506cb6aad8185da350101153d"
@@ -2973,7 +2973,7 @@
     "evidence": [
      "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
      "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "8d254aea5b63f15bad80f8ca4dacd545590eb221fa6af4106beb55d31550dabe"
@@ -3095,7 +3095,7 @@
     "evidence": [
      "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
      "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "8a61aafe9eb0c029341e7eadc088251a23568f2fac996a785f3478173ef805d3"
@@ -3217,7 +3217,7 @@
      "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
      "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
      "GOEXPERIMENT=simd native Plan 9 SVE encoding compared against independent Clang reference; no WORD emission.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "6d8c3ed977682ed66a26fa32fec60b3498042637aad5b7e795f02d905ce4bb60"
@@ -3331,7 +3331,7 @@
     "evidence": [
      "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
      "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "16fe1ea1f06153a399830b24310072f37a5310fa7b04c997fcd46cb398006739"
@@ -3453,7 +3453,7 @@
     "evidence": [
      "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
      "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "1ad17f3ced7af976aa83a063e8be395e69c6efb2066090fadeb45a3fddbd9fe6"
@@ -3575,7 +3575,7 @@
      "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
      "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
      "GOEXPERIMENT=simd native Plan 9 SVE encoding compared against independent Clang reference; no WORD emission.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "953569c6d2870d176d2c85ade2845d57990c7555a164b457893b46776ee63275"
@@ -4558,7 +4558,7 @@
      "Isolated ARM64 compose, asmdecl and link. Both Skaffold and Inngest source examples matched; printable ASCII was rejected.",
      "QEMU 10.2.1 Go byte-oracle differential at observed VL 128/256/512 bits; nil, short and alignment cases, every high-bit byte value and each failing position at both protected-page boundaries.",
      "Also assembled using upstream Go 1.26.10.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "22ea195139d86b3354ed8c3b625fe817b8bc6184abe82f00b28ef04f96f3540b"
@@ -4689,7 +4689,7 @@
      "Isolated ARM64 compose, asmdecl and link. Both Skaffold and Inngest source examples matched; printable ASCII was rejected.",
      "QEMU 10.2.1 Go byte-oracle differential at observed VL 128/256/512 bits; nil, short and alignment cases, every high-bit byte value and each failing position at both protected-page boundaries.",
      "Also assembled using upstream Go 1.26.10.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "fc2efc1150ebbabc5e66df3d347dc655b4f4b337f0fa49c4edf7ee07ac1b6894"
@@ -4827,7 +4827,7 @@
      "Isolated ARM64 compose, asmdecl and link. Both Skaffold and Inngest source examples matched; printable ASCII was rejected.",
      "QEMU 10.2.1 Go byte-oracle differential at observed VL 128/256/512 bits; nil, short and alignment cases, every high-bit byte value and each failing position at both protected-page boundaries.",
      "Upstream Go 1.27.3 GOEXPERIMENT=simd and openEuler Go 1.24.6 Plan 9 native instructions compared against an independent Clang reference.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "3d79bc2a14b470f57c35527947f37da8e3f73608557e40b0eb9a9bdc2f70cfe6"
@@ -5808,7 +5808,7 @@
      "Composed and passed the same Linux/arm64 build, asmdecl and QEMU matrix using Go 1.16.15.",
      "920B runtime throughput has not been measured for this block.",
      "Cortex Parquet 0.30.1 overlay passed Go 1.27.0 compose, build/link, asmdecl and 4,114 guarded cases per QEMU CPU configuration through original int32Page.max and maxInt32 entry against original pure-Go reference. Dispatch selected NEON without SVE, and SVE at observed 128/256/512-bit vectors.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "artifact_sha256": {
      "signed_max_arm64_test.go": "7465f432b2d07aa0d720c4a10f89ae274b77ec119c636782da15e79df1d62a02",
@@ -6000,7 +6000,7 @@
      "QEMU 10.2.1 matched 4,114 guard-page differential cases per CPU configuration, including signed order, all-negative, INT32_MIN, signed extension, vector tails and empty input. Measured no-SVE fallback and 128/256/512-bit SVE on the current test thread.",
      "920B runtime throughput has not been measured for this block.",
      "Cortex Parquet 0.30.1 overlay passed Go 1.27.0 compose, build/link, asmdecl and 4,114 guarded cases per QEMU CPU configuration through original int32Page.max and maxInt32 entry against original pure-Go reference. Dispatch selected NEON without SVE, and SVE at observed 128/256/512-bit vectors.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "artifact_sha256": {
      "signed_max_arm64_test.go": "7465f432b2d07aa0d720c4a10f89ae274b77ec119c636782da15e79df1d62a02",
@@ -6184,7 +6184,7 @@
      "Go 1.27.0 native assembly matched four independent Clang 21.1.8 instruction encodings. Go 1.16.15 and Go 1.26.10 used the scope-authorized WORD path.",
      "920B runtime throughput has not been measured for this block.",
      "Cortex Parquet 0.30.1 overlay passed Go 1.27.0 compose, build/link, asmdecl and 4,114 guarded cases per QEMU CPU configuration through original int32Page.max and maxInt32 entry against original pure-Go reference. Dispatch selected NEON without SVE, and SVE at observed 128/256/512-bit vectors.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "artifact_sha256": {
      "signed_max_arm64_test.go": "7465f432b2d07aa0d720c4a10f89ae274b77ec119c636782da15e79df1d62a02",
@@ -6369,7 +6369,7 @@
     "evidence": [
      "Standalone ARM64 composition, linking, and go vet -asmdecl passed using Go 1.16.15. SVE generated authorized WORD; scalar and NEON used normal Plan 9 mnemonics.",
      "QEMU 10.2.1 differential passed at measured SVE VL 128, 256, and 512 bits, plus scalar/NEON on Cortex-A72. Checked guard pages, ignored end sentinels, exhaustive edge positions, equal needles, unsigned bytes, and 1,024 seeded inputs. Target performance pending.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "cd455caa2653c2e3fca7d4361937d1bb71e2e59ed0db16a2200b94569f95bd88"
@@ -6528,7 +6528,7 @@
     "evidence": [
      "Standalone ARM64 composition, linking, and go vet -asmdecl passed using Go 1.16.15. SVE generated authorized WORD; scalar and NEON used normal Plan 9 mnemonics.",
      "QEMU 10.2.1 differential passed at measured SVE VL 128, 256, and 512 bits, plus scalar/NEON on Cortex-A72. Checked guard pages, ignored end sentinels, exhaustive edge positions, equal needles, unsigned bytes, and 1,024 seeded inputs. Target performance pending.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "44c5bb6116ad14a77fe8f3e8d5c8bcd641ced38d215ab73cd7925da6c24412b5"
@@ -6708,7 +6708,7 @@
      "QEMU 10.2.1 differential passed at measured SVE VL 128, 256, and 512 bits, plus scalar/NEON on Cortex-A72. Checked guard pages, ignored end sentinels, exhaustive edge positions, equal needles, unsigned bytes, and 1,024 seeded inputs. Target performance pending.",
      "Go 1.27.4 GOEXPERIMENT=simd native SVE composition independently checked the emitted instruction encodings against Clang.",
      "The Go 1.27.4 native build linked, passed go vet -asmdecl, and passed the same QEMU differential matrix. No Kunpeng performance claim.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "31e1373e35605c1be7c886996179108d69111052919d1aa3dbf57a4a995099e8"
@@ -6834,7 +6834,7 @@
     "evidence": [
      "go1.27.4 linux/arm64 compose, vet -asmdecl and test link. Native SVE machine code compared against Clang.",
      "QEMU 10.2.1 differential with original byte-loop oracle, all 256 values at each tested position, guard pages, empty and tail cases; measured SVE VL 128/256/512, scalar without SVE.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "evidence_id": "plan9-github-corpus/ascii-printable"
    },
@@ -6974,7 +6974,7 @@
     "evidence": [
      "go1.27.4 linux/arm64 compose, vet -asmdecl and test link. Native SVE machine code compared against Clang.",
      "QEMU 10.2.1 differential with original byte-loop oracle, all 256 values at each tested position, guard pages, empty and tail cases; measured SVE VL 128/256/512, scalar without SVE.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "evidence_id": "plan9-github-corpus/ascii-printable"
    },
@@ -7092,7 +7092,7 @@
      "asm": "4f2e1624e2c0cf73b74690b5537c65c5da3880a6aaced7318c5a8f99c38e7dcb"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -7159,7 +7159,7 @@
      "asm": "8d423adf62d5198fbdc3e705a7ba71f4b7b515478d0408c0010b4a3722ca3ed0"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -7269,7 +7269,7 @@
      "asm": "e2f29fd84af2ce377f824737003410ebd27790fe6290153905e2911a18eaf2f0"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -7354,7 +7354,7 @@
      "asm": "bb0848f1c1b832b5d52fe487e163e72a59e7b4878d6d1c63814907a00fbd64dc"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -7436,7 +7436,7 @@
      "asm": "171989c1064005584f0d69deb02b1d5f9186042aa277cce852d61e9d19eef565"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -7527,7 +7527,7 @@
      "asm": "ed6277b8058380fd5245bde55c5c92c5f38009438f7f877785dc124fd5af9a31"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -7607,7 +7607,7 @@
      "asm": "267a28066ed7acae27f8b3ebb5384eceb26dbb3c8ebed16055b9fd6b197aacb2"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -7678,7 +7678,7 @@
      "asm": "31adb3155ab4f2f221a3a31690e55b42c2163a4b875a4ac4a158f6311a808667"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -7757,7 +7757,7 @@
      "asm": "6ca247b979b2b692d27768d669bd7a0c8595a1d3267ed34a25c476dcc68e0d2c"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -7956,7 +7956,7 @@
      "asm": "6457ce680d74bcbe0513c5c93bf70ae9f0490b44c1b5c0e6fa1d0df02efec1dc"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -8201,7 +8201,7 @@
      "asm": "5657402ffa2827e01f72465dc8d53bc92c883c319948a8ec4c627a247e8a0ece"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -8310,7 +8310,7 @@
     "status": "build-validated",
     "evidence": [
      "Shape distilled from fastgo lz77 update_4_hash (12 identical amd64 loops); arm64 expansion uses the CRC32CW Castagnoli form under the rehash-equivalence contract.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "68dadd63802774d9f4d2175113950b9bae9cd690759f614c0ca001cf1a899cc4"
@@ -8415,7 +8415,7 @@
     "status": "build-validated",
     "evidence": [
      "Distilled from fastgo decode_arm64.s (v7); amd64 counterpart decode_amd64.s documented in the family comment.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "60385e9e05ba4c72dbd8200ac42aebb3e1c5cb876210ec0aea2039c45af84b11"
@@ -8517,7 +8517,7 @@
     "status": "build-validated",
     "evidence": [
      "Distilled from fastgo decode_arm64.s (v7); amd64 counterpart decode_amd64.s documented in the family comment.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "ca71c269a143f128543467b4c2958eea1c74f6a610dcf95fb916bf1d3725e0c9"
@@ -8619,7 +8619,7 @@
     "status": "build-validated",
     "evidence": [
      "Distilled from fastgo decode_arm64.s (v7); amd64 counterpart decode_amd64.s documented in the family comment.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "9566bceaadc3bdc544e099d77da402fff5e906350f2f37403566d75a50579b07"
@@ -8719,7 +8719,7 @@
     "status": "build-validated",
     "evidence": [
      "Distilled from fastgo decode_arm64.s (v7); amd64 counterpart decode_amd64.s documented in the family comment.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "0c0e460d58f152fe6a505989b2c3f2163c0578abd7bed8787e12cd3b5b903df7"
@@ -8855,7 +8855,7 @@
      "asm": "26dedff066515fae389e5cf9ea60ad8f4a410625883252be0f6e77c3c111207a"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "performance_review": {
@@ -8974,7 +8974,7 @@
      "asm": "b792641478c056e590c7949733f722846ec41a3458bc1d9cfd7d27553587da69"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "performance_review": {
@@ -9043,7 +9043,7 @@
      "asm": "4fa77fab14e755c363c8915ad5213008187cf170974030fe4d1b1e1f516845d5"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -9116,7 +9116,7 @@
      "asm": "b898015ec8aab4ce5518433249aea72bf8f92da17a6d00b97c9a9148cde0627d"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -9178,7 +9178,7 @@
      "asm": "7ad3b6ef536e66c638da94839b3f83414f77b06e62efb9fa9fad2adb5b87ad4d"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -9250,7 +9250,7 @@
      "asm": "442fde6066bf33c93a33c9f2786ccf52e0bf550a40b2e5cd39f5215aa4cf3438"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -9322,7 +9322,7 @@
      "asm": "b84833260f698009921f346b6ad6b68bcf37e1b6b6f739b94c90dc673715b9d3"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -9427,7 +9427,7 @@
      "asm": "da909e9b3ed25d080dd3a3dde25e69555887f81a57a8e40a20c96e35bb6bdfa0"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "performance_review": {
@@ -9511,7 +9511,7 @@
      "asm": "60a85336bf516182502212df3c4c26a7b80b13d468688792c4576332fa5ded7f"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "performance_review": {
@@ -9588,7 +9588,7 @@
      "asm": "889bb7dea0712ddf7857d7cb4ebd5171edafb5fa0e0ba536f071118dc2e00ac2"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "performance_review": {
@@ -9769,7 +9769,7 @@
      "asm": "b94defbb1ed91e272443efe40a5c1f23237512bbbe3cdddd3895586e0ffdd331"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -9866,7 +9866,7 @@
      "asm": "b37bd5461cd489046459f8cf399d1c74a7486837005fc10ce7faaffa96611b41"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -9927,7 +9927,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "4007bc00185f1f362084c532fc06de178fb4727e645347f1765b49ceb5ffc014"
@@ -9992,7 +9992,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "2980fd42059c9b7118c41fa88ba301df49a55ab1cfa600fea8607b9e52b7e4a3"
@@ -10047,7 +10047,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "7b5ca2101399d1355981600e543a8b832b3a158559479fc4ac5746fe462c89ab"
@@ -10103,7 +10103,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "b0d0253ce4a0ce49e4d80a5f41208f45662c42c000769da1c16363bdb72772d4"
@@ -10157,7 +10157,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "405109f7c70436385fd9e987638203f089d3135ac01ee64385fc9d65dfaa2802"
@@ -10234,7 +10234,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "798365d9f6f305ea79baedcc7900c560397edf46074e57710159c2f998f1dd3e"
@@ -10295,7 +10295,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "06d32bc03fc0b473a59f6dde2f396423e15684aa0998b04cebabe38e9d0197f1"
@@ -10392,7 +10392,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "02e3cf687cc62076a00eb4ee492eb8eae14d4c0308608f0d6c51530636ed244e"
@@ -10481,7 +10481,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "cc70049ddba21bda53307cf7859d2ab726de84ec3e5b67b9f1e62a24dba4c92c"
@@ -10580,7 +10580,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "b2d57f17783bb24323c86dea812a70fb0cbabe34eb06d2a8a17eeb002b243825"
@@ -10678,7 +10678,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "0d4710a0e6da3becc66180140b493118765c6c92ebd41b9cbc9ea031662e7955"
@@ -10992,7 +10992,7 @@
     "status": "build-validated",
     "evidence": [
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "50324bde2e85320b86e63b560c2c9b1107788a25dba251b8fda30c3e9c807b5b"
@@ -11324,7 +11324,7 @@
      "Go 1.27.4 (GOEXPERIMENT=simd) and openEuler Go 1.24.6 native composition verified 16 SVE instruction encodings against independent Clang 21.1.8 for two distinct register bindings. Go 1.16.15 composed via the scope-authorized WORD path. Linked BRKB and CNTP bytes match in all three builds.",
      "Linux/arm64 link and go vet -asmdecl passed for all three toolchains. QEMU 10.2.1 independently matched the scalar reference across measured VLs of 128, 256, 512 and 2048 bits, 132,753 to 134,190 test cases per configuration and two bindings. Covered each first differing position for lengths 1–257, multi-vector tails, multiple differences, read-only overlap and guard pages.",
      "Kunpeng 920B (Go 1.16.15 WORD, actual VL 32 bytes): scalar/NEON/previous SVE differential passed through tails to 300 bytes and 16 alignment pairs. Ten samples per kernel measured the 256-byte last-byte mismatch at 9.50 ns versus 25.74 ns previous SVE and 14.79 ns NEON.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "artifact_sha256": {
      "prefix_arm64_test.go": "6c037cdb924eb369c91de483ddbb4692d1e61437433688ca78ec4bd92ebb61ec",
@@ -11602,7 +11602,7 @@
     "evidence": [
      "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "f245716f13c89b3c95d64727e16d79b472d403305e9a3da19dc0dbf24804e723"
@@ -11688,7 +11688,7 @@
     "evidence": [
      "template-qemu-qualification: scoped build and functional checks passed in emulation; see the experiment archive.",
      "full-review-20261116: scoped build/link and functional checks passed for the bound template source. Validate the current project independently.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "a05df1a39bb891f271fd4c6f2644e1dafd67bc4e09a13301232f4e547ad1fac3"
@@ -11792,7 +11792,7 @@
      "asm": "4dc7c94f07e8f3519a0329507fcd657c7d2c7c909289b282597403d526b9fd08"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -11944,7 +11944,7 @@
      "asm": "a9a6075c6022aac5bbea09f21b55a31908a476081bddf3dba1a54cc5109ed02e"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -12076,7 +12076,7 @@
      "asm": "268313f40b09649956dc990390954e6032c2c18a640746d673f902043677c0b8"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -12187,7 +12187,7 @@
      "asm": "24a1a6cdc628da7d08dff4d3b6dad572563d91b85d516db266253611e09b4001"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -12294,7 +12294,7 @@
      "asm": "7917bf7fdf1303e1326e765f0b9bbf954320ca67c22add458a5ae087d30e2423"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -12405,7 +12405,7 @@
      "asm": "cd22629e43c5eb8bb23010480de4b1d0041f84d0bfc467caf41f655e8ba5938f"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -12478,7 +12478,7 @@
     "status": "build-validated",
     "evidence": [
      "ARM64 composed host assembled with project Go 1.26.10 and passed QEMU differential tests against Go math/bits.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "878e0483db4af660c22d6441c892594189748400632a629b26a3d63c74901f01"
@@ -12553,7 +12553,7 @@
     "status": "build-validated",
     "evidence": [
      "ARM64 composed host assembled with project Go 1.26.10 and passed QEMU differential tests against Go math/bits.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "40f7701270609f23fa66dfad9b20e144df92108506cb6aad8185da350101153d"
@@ -12661,7 +12661,7 @@
     "evidence": [
      "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
      "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "8d254aea5b63f15bad80f8ca4dacd545590eb221fa6af4106beb55d31550dabe"
@@ -12783,7 +12783,7 @@
     "evidence": [
      "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
      "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "8a61aafe9eb0c029341e7eadc088251a23568f2fac996a785f3478173ef805d3"
@@ -12905,7 +12905,7 @@
      "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
      "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
      "GOEXPERIMENT=simd native Plan 9 SVE encoding compared against independent Clang reference; no WORD emission.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "6d8c3ed977682ed66a26fa32fec60b3498042637aad5b7e795f02d905ce4bb60"
@@ -13019,7 +13019,7 @@
     "evidence": [
      "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
      "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "16fe1ea1f06153a399830b24310072f37a5310fa7b04c997fcd46cb398006739"
@@ -13141,7 +13141,7 @@
     "evidence": [
      "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
      "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "1ad17f3ced7af976aa83a063e8be395e69c6efb2066090fadeb45a3fddbd9fe6"
@@ -13263,7 +13263,7 @@
      "Go 1.27.3 linux/arm64 isolated compose, asmdecl and link; 32-byte ABI0 wrapper with varied register bindings.",
      "QEMU 10.2.1 differential at observed SVE VL 128/256/512 bits; Go binary64 oracle, signed zeros, subnormals, infinity/NaN classification, empty/unrolled/tail cases and protected pages.",
      "GOEXPERIMENT=simd native Plan 9 SVE encoding compared against independent Clang reference; no WORD emission.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "953569c6d2870d176d2c85ade2845d57990c7555a164b457893b46776ee63275"
@@ -14246,7 +14246,7 @@
      "Isolated ARM64 compose, asmdecl and link. Both Skaffold and Inngest source examples matched; printable ASCII was rejected.",
      "QEMU 10.2.1 Go byte-oracle differential at observed VL 128/256/512 bits; nil, short and alignment cases, every high-bit byte value and each failing position at both protected-page boundaries.",
      "Also assembled using upstream Go 1.26.10.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "22ea195139d86b3354ed8c3b625fe817b8bc6184abe82f00b28ef04f96f3540b"
@@ -14377,7 +14377,7 @@
      "Isolated ARM64 compose, asmdecl and link. Both Skaffold and Inngest source examples matched; printable ASCII was rejected.",
      "QEMU 10.2.1 Go byte-oracle differential at observed VL 128/256/512 bits; nil, short and alignment cases, every high-bit byte value and each failing position at both protected-page boundaries.",
      "Also assembled using upstream Go 1.26.10.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "fc2efc1150ebbabc5e66df3d347dc655b4f4b337f0fa49c4edf7ee07ac1b6894"
@@ -14515,7 +14515,7 @@
      "Isolated ARM64 compose, asmdecl and link. Both Skaffold and Inngest source examples matched; printable ASCII was rejected.",
      "QEMU 10.2.1 Go byte-oracle differential at observed VL 128/256/512 bits; nil, short and alignment cases, every high-bit byte value and each failing position at both protected-page boundaries.",
      "Upstream Go 1.27.3 GOEXPERIMENT=simd and openEuler Go 1.24.6 Plan 9 native instructions compared against an independent Clang reference.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "3d79bc2a14b470f57c35527947f37da8e3f73608557e40b0eb9a9bdc2f70cfe6"
@@ -15496,7 +15496,7 @@
      "Composed and passed the same Linux/arm64 build, asmdecl and QEMU matrix using Go 1.16.15.",
      "920B runtime throughput has not been measured for this block.",
      "Cortex Parquet 0.30.1 overlay passed Go 1.27.0 compose, build/link, asmdecl and 4,114 guarded cases per QEMU CPU configuration through original int32Page.max and maxInt32 entry against original pure-Go reference. Dispatch selected NEON without SVE, and SVE at observed 128/256/512-bit vectors.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "artifact_sha256": {
      "signed_max_arm64_test.go": "7465f432b2d07aa0d720c4a10f89ae274b77ec119c636782da15e79df1d62a02",
@@ -15688,7 +15688,7 @@
      "QEMU 10.2.1 matched 4,114 guard-page differential cases per CPU configuration, including signed order, all-negative, INT32_MIN, signed extension, vector tails and empty input. Measured no-SVE fallback and 128/256/512-bit SVE on the current test thread.",
      "920B runtime throughput has not been measured for this block.",
      "Cortex Parquet 0.30.1 overlay passed Go 1.27.0 compose, build/link, asmdecl and 4,114 guarded cases per QEMU CPU configuration through original int32Page.max and maxInt32 entry against original pure-Go reference. Dispatch selected NEON without SVE, and SVE at observed 128/256/512-bit vectors.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "artifact_sha256": {
      "signed_max_arm64_test.go": "7465f432b2d07aa0d720c4a10f89ae274b77ec119c636782da15e79df1d62a02",
@@ -15872,7 +15872,7 @@
      "Go 1.27.0 native assembly matched four independent Clang 21.1.8 instruction encodings. Go 1.16.15 and Go 1.26.10 used the scope-authorized WORD path.",
      "920B runtime throughput has not been measured for this block.",
      "Cortex Parquet 0.30.1 overlay passed Go 1.27.0 compose, build/link, asmdecl and 4,114 guarded cases per QEMU CPU configuration through original int32Page.max and maxInt32 entry against original pure-Go reference. Dispatch selected NEON without SVE, and SVE at observed 128/256/512-bit vectors.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "artifact_sha256": {
      "signed_max_arm64_test.go": "7465f432b2d07aa0d720c4a10f89ae274b77ec119c636782da15e79df1d62a02",
@@ -16057,7 +16057,7 @@
     "evidence": [
      "Standalone ARM64 composition, linking, and go vet -asmdecl passed using Go 1.16.15. SVE generated authorized WORD; scalar and NEON used normal Plan 9 mnemonics.",
      "QEMU 10.2.1 differential passed at measured SVE VL 128, 256, and 512 bits, plus scalar/NEON on Cortex-A72. Checked guard pages, ignored end sentinels, exhaustive edge positions, equal needles, unsigned bytes, and 1,024 seeded inputs. Target performance pending.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "cd455caa2653c2e3fca7d4361937d1bb71e2e59ed0db16a2200b94569f95bd88"
@@ -16216,7 +16216,7 @@
     "evidence": [
      "Standalone ARM64 composition, linking, and go vet -asmdecl passed using Go 1.16.15. SVE generated authorized WORD; scalar and NEON used normal Plan 9 mnemonics.",
      "QEMU 10.2.1 differential passed at measured SVE VL 128, 256, and 512 bits, plus scalar/NEON on Cortex-A72. Checked guard pages, ignored end sentinels, exhaustive edge positions, equal needles, unsigned bytes, and 1,024 seeded inputs. Target performance pending.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "44c5bb6116ad14a77fe8f3e8d5c8bcd641ced38d215ab73cd7925da6c24412b5"
@@ -16396,7 +16396,7 @@
      "QEMU 10.2.1 differential passed at measured SVE VL 128, 256, and 512 bits, plus scalar/NEON on Cortex-A72. Checked guard pages, ignored end sentinels, exhaustive edge positions, equal needles, unsigned bytes, and 1,024 seeded inputs. Target performance pending.",
      "Go 1.27.4 GOEXPERIMENT=simd native SVE composition independently checked the emitted instruction encodings against Clang.",
      "The Go 1.27.4 native build linked, passed go vet -asmdecl, and passed the same QEMU differential matrix. No Kunpeng performance claim.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "source_sha256": {
      "asm": "31e1373e35605c1be7c886996179108d69111052919d1aa3dbf57a4a995099e8"
@@ -16522,7 +16522,7 @@
     "evidence": [
      "go1.27.4 linux/arm64 compose, vet -asmdecl and test link. Native SVE machine code compared against Clang.",
      "QEMU 10.2.1 differential with original byte-loop oracle, all 256 values at each tested position, guard pages, empty and tail cases; measured SVE VL 128/256/512, scalar without SVE.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "evidence_id": "plan9-github-corpus/ascii-printable"
    },
@@ -16662,7 +16662,7 @@
     "evidence": [
      "go1.27.4 linux/arm64 compose, vet -asmdecl and test link. Native SVE machine code compared against Clang.",
      "QEMU 10.2.1 differential with original byte-loop oracle, all 256 values at each tested position, guard pages, empty and tail cases; measured SVE VL 128/256/512, scalar without SVE.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py (prior functional evidence expired by body edit — re-verify functionally before citing)"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill) (prior functional evidence expired by body edit — re-verify functionally before citing)"
     ],
     "evidence_id": "plan9-github-corpus/ascii-printable"
    },
@@ -16780,7 +16780,7 @@
      "asm": "4f2e1624e2c0cf73b74690b5537c65c5da3880a6aaced7318c5a8f99c38e7dcb"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -16847,7 +16847,7 @@
      "asm": "8d423adf62d5198fbdc3e705a7ba71f4b7b515478d0408c0010b4a3722ca3ed0"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -16957,7 +16957,7 @@
      "asm": "e2f29fd84af2ce377f824737003410ebd27790fe6290153905e2911a18eaf2f0"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -17042,7 +17042,7 @@
      "asm": "bb0848f1c1b832b5d52fe487e163e72a59e7b4878d6d1c63814907a00fbd64dc"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -17124,7 +17124,7 @@
      "asm": "171989c1064005584f0d69deb02b1d5f9186042aa277cce852d61e9d19eef565"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -17215,7 +17215,7 @@
      "asm": "ed6277b8058380fd5245bde55c5c92c5f38009438f7f877785dc124fd5af9a31"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -17295,7 +17295,7 @@
      "asm": "267a28066ed7acae27f8b3ebb5384eceb26dbb3c8ebed16055b9fd6b197aacb2"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -17366,7 +17366,7 @@
      "asm": "31adb3155ab4f2f221a3a31690e55b42c2163a4b875a4ac4a158f6311a808667"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -17445,7 +17445,7 @@
      "asm": "6ca247b979b2b692d27768d669bd7a0c8595a1d3267ed34a25c476dcc68e0d2c"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -17644,7 +17644,7 @@
      "asm": "6457ce680d74bcbe0513c5c93bf70ae9f0490b44c1b5c0e6fa1d0df02efec1dc"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -17889,7 +17889,7 @@
      "asm": "5657402ffa2827e01f72465dc8d53bc92c883c319948a8ec4c627a247e8a0ece"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -17998,7 +17998,7 @@
     "status": "build-validated",
     "evidence": [
      "Shape distilled from fastgo lz77 update_4_hash (12 identical amd64 loops); arm64 expansion uses the CRC32CW Castagnoli form under the rehash-equivalence contract.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "68dadd63802774d9f4d2175113950b9bae9cd690759f614c0ca001cf1a899cc4"
@@ -18103,7 +18103,7 @@
     "status": "build-validated",
     "evidence": [
      "Distilled from fastgo decode_arm64.s (v7); amd64 counterpart decode_amd64.s documented in the family comment.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "60385e9e05ba4c72dbd8200ac42aebb3e1c5cb876210ec0aea2039c45af84b11"
@@ -18205,7 +18205,7 @@
     "status": "build-validated",
     "evidence": [
      "Distilled from fastgo decode_arm64.s (v7); amd64 counterpart decode_amd64.s documented in the family comment.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "ca71c269a143f128543467b4c2958eea1c74f6a610dcf95fb916bf1d3725e0c9"
@@ -18307,7 +18307,7 @@
     "status": "build-validated",
     "evidence": [
      "Distilled from fastgo decode_arm64.s (v7); amd64 counterpart decode_amd64.s documented in the family comment.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "9566bceaadc3bdc544e099d77da402fff5e906350f2f37403566d75a50579b07"
@@ -18407,7 +18407,7 @@
     "status": "build-validated",
     "evidence": [
      "Distilled from fastgo decode_arm64.s (v7); amd64 counterpart decode_amd64.s documented in the family comment.",
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ],
     "source_sha256": {
      "asm": "0c0e460d58f152fe6a505989b2c3f2163c0578abd7bed8787e12cd3b5b903df7"
@@ -18543,7 +18543,7 @@
      "asm": "26dedff066515fae389e5cf9ea60ad8f4a410625883252be0f6e77c3c111207a"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "performance_review": {
@@ -18662,7 +18662,7 @@
      "asm": "b792641478c056e590c7949733f722846ec41a3458bc1d9cfd7d27553587da69"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "performance_review": {
@@ -18731,7 +18731,7 @@
      "asm": "4fa77fab14e755c363c8915ad5213008187cf170974030fe4d1b1e1f516845d5"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -18804,7 +18804,7 @@
      "asm": "b898015ec8aab4ce5518433249aea72bf8f92da17a6d00b97c9a9148cde0627d"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -18866,7 +18866,7 @@
      "asm": "7ad3b6ef536e66c638da94839b3f83414f77b06e62efb9fa9fad2adb5b87ad4d"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -18938,7 +18938,7 @@
      "asm": "442fde6066bf33c93a33c9f2786ccf52e0bf550a40b2e5cd39f5215aa4cf3438"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -19010,7 +19010,7 @@
      "asm": "b84833260f698009921f346b6ad6b68bcf37e1b6b6f739b94c90dc673715b9d3"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "region_match": {
@@ -19115,7 +19115,7 @@
      "asm": "da909e9b3ed25d080dd3a3dde25e69555887f81a57a8e40a20c96e35bb6bdfa0"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "performance_review": {
@@ -19199,7 +19199,7 @@
      "asm": "60a85336bf516182502212df3c4c26a7b80b13d468688792c4576332fa5ded7f"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "performance_review": {
@@ -19276,7 +19276,7 @@
      "asm": "889bb7dea0712ddf7857d7cb4ebd5171edafb5fa0e0ba536f071118dc2e00ac2"
     },
     "evidence": [
-     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness scripts/plan9_asset_selftest.py"
+     "asset-selftest-20261124: scoped arm64 build (+vet/asmdecl) passed on Kunpeng 920B, go1.26.11, VL=256bit; harness go-kunpeng-migration-selftest/plan9_asset_selftest.py (external to the skill)"
     ]
    },
    "performance_review": {

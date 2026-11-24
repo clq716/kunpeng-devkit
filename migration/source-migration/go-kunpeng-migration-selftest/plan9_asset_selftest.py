@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Asset self-test campaign driver (z5).
+"""Asset self-test campaign driver (z5) — EXTERNAL to the skill tree.
+
+Lives in go-kunpeng-migration-selftest/ per the skill-purity principle:
+logic that tests the skill's own assets stays out of the skill directory;
+the skill keeps only production logic and project-facing gates.
+
 
 Validates the plan9-arm64 three libraries against a real ARM64 host with
 MINIMAL unit tests, in resumable batches:
@@ -267,7 +272,8 @@ def check_atoms(assets: Path, work_dir: Path):
     import subprocess as _sp
     import sys as _sys
 
-    scripts = Path(__file__).resolve().parent
+    # Production pipeline scripts live in the SIBLING skill tree.
+    scripts = Path(__file__).resolve().parent.parent / "go-kunpeng-migration" / "scripts"
     failures = []
     consistency = None
     try:
@@ -341,7 +347,8 @@ def check_operators(assets: Path, work_dir):
     import subprocess as _sp
     import sys as _sys
 
-    scripts = Path(__file__).resolve().parent
+    # Production pipeline scripts live in the SIBLING skill tree.
+    scripts = Path(__file__).resolve().parent.parent / "go-kunpeng-migration" / "scripts"
     failures = []
     families = {}
     for f in sorted((assets / "operators").glob("*.json")):
@@ -565,7 +572,8 @@ def check_build(assets: Path, work_dir: Path, only, with_kernels):
     import subprocess as _sp
     import sys as _sys
 
-    scripts = Path(__file__).resolve().parent
+    # Production pipeline scripts live in the SIBLING skill tree.
+    scripts = Path(__file__).resolve().parent.parent / "go-kunpeng-migration" / "scripts"
     opt = assets / "optimizations"
     doc = _read(opt / "regions.json")
     targets = [(t["id"], opt / "regions" / t["file"], t.get("parameters") or {})
@@ -679,7 +687,8 @@ def check_kernel_build(assets: Path, work_dir: Path):
     import subprocess as _sp
     import sys as _sys
 
-    scripts = Path(__file__).resolve().parent
+    # Production pipeline scripts live in the SIBLING skill tree.
+    scripts = Path(__file__).resolve().parent.parent / "go-kunpeng-migration" / "scripts"
     opt = assets / "optimizations"
     doc = _read(opt / "kernels.json")
     go = _sh.which("go")
@@ -775,7 +784,8 @@ def check_recipes(assets: Path):
     import subprocess as _sp
     import sys as _sys
 
-    scripts = Path(__file__).resolve().parent
+    # Production pipeline scripts live in the SIBLING skill tree.
+    scripts = Path(__file__).resolve().parent.parent / "go-kunpeng-migration" / "scripts"
     opt = assets / "optimizations"
     failures, summary = [], []
     for rd in sorted((opt / "recipes").iterdir()):
@@ -915,7 +925,10 @@ def repin_evidence(assets: Path, anchor: str):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
-    default_assets = Path(__file__).resolve().parent.parent / "assets" / "plan9-arm64"
+    # External harness (skill-purity principle): resolve the SIBLING skill
+    # tree by default; override with --assets when laid out differently.
+    here = Path(__file__).resolve().parent
+    default_assets = here.parent / "go-kunpeng-migration" / "assets" / "plan9-arm64"
 
     integ = sub.add_parser("integrity", help="schema/consistency checks (run anywhere)")
     integ.add_argument("--assets", type=Path, default=default_assets)

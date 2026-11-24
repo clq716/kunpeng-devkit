@@ -33,15 +33,17 @@ match-copy-broadcast（dist==1 VDUP）、match-copy-chunk16 NEON 注册。
 **可复现命令**（20261116 复核未存命令的教训——本轮起锚点必须带命令）：
 
 ```bash
-# 远程 920B（root@172.38.4.92，工作目录 .../asset-selftest = skill 的 scripts/ + assets/plan9-arm64/）
-python3 -B scripts/plan9_asset_selftest.py integrity            # 镜像一致/引用存在/sha 漂移
-python3 -B scripts/plan9_asset_selftest.py atoms                # CSV↔atoms.json 一致 + 逐语句组装探针（73/73）
-bash    assets/plan9-arm64/probe_templates/run_probes.sh /tmp/p  # 3 探针模板真机运行
-python3 -B scripts/plan9_asset_selftest.py operators --work-dir /tmp/b2  # 29 族 schema + 19 fixtures 识别回归
-python3 -B scripts/plan9_asset_selftest.py build-check --work-dir /tmp/b3 # 82 区域模板 T1（渲染+SVE 降码+组装+WORD 审计）
-python3 -B scripts/plan9_asset_selftest.py kernel-build --work-dir /tmp/b4 # 36 内核 build+vet+test+oracle 差分
-python3 -B scripts/plan9_asset_selftest.py recipe-check         # 12 配方 compose+冒烟 + 差分模板语法门禁
-python3 -B scripts/plan9_asset_selftest.py repin                # 证据回填（本锚点）
+# harness 在 Skill 外部目录 go-kunpeng-migration-selftest/（纯洁性原则），真机 = 任意
+# 鲲鹏 ARM64 + Go 工具链环境（本轮实证环境：鲲鹏 920 / go1.26.11 / VL=256bit）
+ST=../go-kunpeng-migration-selftest
+python3 -B $ST/plan9_asset_selftest.py integrity            # 镜像一致/引用存在/sha 漂移
+python3 -B $ST/plan9_asset_selftest.py atoms                # CSV↔atoms.json 一致 + 逐语句组装探针（73/73）
+bash    $ST/probe_templates/run_probes.sh /tmp/p            # 3 探针模板真机运行
+python3 -B $ST/plan9_asset_selftest.py operators --work-dir /tmp/b2  # 29 族 schema + 19 fixtures 识别回归
+python3 -B $ST/plan9_asset_selftest.py build-check --work-dir /tmp/b3 # 82 区域模板 T1（渲染+SVE 降码+组装+WORD 审计）
+python3 -B $ST/plan9_asset_selftest.py kernel-build --work-dir /tmp/b4 # 36 内核 build+vet+test+oracle 差分
+python3 -B $ST/plan9_asset_selftest.py recipe-check         # 12 配方 compose+冒烟 + 差分模板语法门禁
+python3 -B $ST/plan9_asset_selftest.py repin                # 证据回填（本锚点）
 ```
 
 结果：区域 82（14 fv 证据仍覆盖现体 / 68 build-validated）；内核 36（31 fv 含 30 个
