@@ -856,6 +856,13 @@ def check_recipes(assets: Path):
     # Production pipeline scripts live in the SIBLING skill tree.
     scripts = _skill_scripts()
     opt = assets / "optimizations"
+    import os as _os
+    import shutil as _sh2
+    go_bin = _sh2.which("go")
+    goroot_inc = None
+    if go_bin:
+        goroot_inc = _sp.run([go_bin, "env", "GOROOT"],
+                              capture_output=True, text=True).stdout.strip() + "/pkg/include"
     failures, summary = [], []
     for rd in sorted((opt / "recipes").iterdir()):
         rj = rd / "recipe.json"
@@ -878,10 +885,21 @@ def check_recipes(assets: Path):
             failures.append({"recipe": rd.name, "stage": "result-json",
                              "error": "compose-result.json unreadable"})
             continue
-        bad = [f for f in result.get("files", []) if f.get("assembled") is False]
+        # The skill no longer smoke-assembles (P3 trust-at-use) — the
+        # harness owns that check now: assemble each rendered variant itself.
+        bad = []
+        if go_bin:
+            for f in result.get("files", []):
+                probe = _sp.run([go_bin, "tool", "asm", "-I", goroot_inc, "-p", "selftest",
+                                 "-o", _os.devnull, str(Path(f["asm"]))],
+                                capture_output=True, text=True, timeout=120,
+                                env=dict(_os.environ, GOOS="linux", GOARCH="arm64"))
+                if probe.returncode != 0:
+                    bad.append(f)
         entry = {"recipe": rd.name, "variants": len(result.get("files", [])),
                  "sve_variants": sum(1 for f in result.get("files", []) if f.get("sve_markers")),
-                 "smoke_failed": len(bad)}
+                 "smoke_failed": len(bad),
+                 "self_assembled": go_bin is not None}
         dt = rd / "differential_test.go.tmpl"
         if dt.exists():
             # Render template placeholders first — {{SYMBOL}} is not Go
