@@ -257,13 +257,17 @@ def compose_recipe(args):
                         f"skeleton_regions[{region.get('id')}] names unknown region template "
                         f"{branch!r} (known: regions.json ids) — fix the lineage or add the template"
                     )
-        asm_tmpl = resolve_recipe_file(files_field["asm"]).read_text(encoding="utf-8")
+        asm_skel_path = resolve_recipe_file(files_field["asm"])
+        asm_tmpl = asm_skel_path.read_text(encoding="utf-8")
         go_tmpl = resolve_recipe_file(files_field["go"]).read_text(encoding="utf-8") if "go" in files_field else None
         package = args.package or recipe.get("package", "")
         emit_blocks = recipe.get("emit_blocks") or {}
         shared = ""
+        shared_paths = []
         for name in files_field.get("shared") or []:
-            shared += resolve_recipe_file(name).read_text(encoding="utf-8")
+            spath = resolve_recipe_file(name)
+            shared += spath.read_text(encoding="utf-8")
+            shared_paths.append(spath)
 
         def alt_templates(spec):
             """Resolve variant-selected skeleton templates: files_field may
@@ -271,20 +275,23 @@ def compose_recipe(args):
             (with optional "<name>_go" for its declaration)."""
             key = spec.get("skeleton")
             if not key or key not in files_field:
-                return None, None
-            alt = resolve_recipe_file(files_field[key]).read_text(encoding="utf-8")
+                return None, None, None
+            alt_path = resolve_recipe_file(files_field[key])
+            alt = alt_path.read_text(encoding="utf-8")
             alt_go = None
+            alt_go_path = None
             go_key = key + "_go"
             if go_key in files_field:
-                alt_go = resolve_recipe_file(files_field[go_key]).read_text(encoding="utf-8")
-            return alt, alt_go
+                alt_go_path = resolve_recipe_file(files_field[go_key])
+                alt_go = alt_go_path.read_text(encoding="utf-8")
+            return alt, alt_go, (alt_path, alt_go_path)
 
         generated = []
         for spec in variants_spec:
             vals = {k.upper(): str(v) for k, v in spec.items() if k != "name"}
             vals["PACKAGE"] = package
             blocks = emit_blocks.get(spec.get("format", "s2")) or {}
-            alt_tmpl, alt_go = alt_templates(spec)
+            alt_tmpl, alt_go, alt_paths = alt_templates(spec)
             if alt_tmpl is not None:
                 base = emit_blocks.get(spec.get("skeleton")) or {}
                 blocks = {**base, **blocks}
@@ -305,20 +312,47 @@ def compose_recipe(args):
                 asm = asm.replace("{{" + key.upper() + "}}", value)
             asm_file = output_dir / f"{spec['name']}_arm64.s"
             asm_file.write_text(asm, encoding="utf-8")
-            # The package goes into the entry (z4-B1): plan9_migrate's p0-stress
-            # auto-instantiation fills the driver's import from it.
+            # Provenance (P3 failure path): which recipe assets produced this
+            # variant — skeleton files + emit-block template files + shared
+            # includes, each with its sha256, plus the recipe's own digest.
+            # Pure record-keeping for "record the script logic and assets that
+            # produced the artifact" when a phase-5 test fails.
+            import hashlib as _hl
+            lineage_files = {}
+            for role, path in (
+                ("skeleton", alt_paths[0] if alt_paths else asm_skel_path),
+                ("skeleton_go", alt_paths[1] if alt_paths else None),
+                ("go_decl", None if alt_paths else None),
+            ):
+                if path is not None and Path(path).exists():
+                    lineage_files[role] = {
+                        "file": Path(path).name,
+                        "sha256": _hl.sha256(Path(path).read_bytes()).hexdigest(),
+                    }
+            for idx, spath in enumerate(shared_paths):
+                lineage_files[f"shared:{idx}"] = {
+                    "file": Path(spath).name,
+                    "sha256": _hl.sha256(Path(spath).read_bytes()).hexdigest(),
+                }
+            for bkey, bval in blocks.items():
+                ref = recipe_dir / str(bval)
+                if ref.is_file():
+                    lineage_files[f"block:{bkey}"] = {
+                        "file": ref.name,
+                        "sha256": _hl.sha256(ref.read_bytes()).hexdigest(),
+                    }
+            lineage = {
+                "recipe_sha256": _hl.sha256(Path(args.recipe).read_bytes()).hexdigest(),
+                "files": lineage_files,
+                "spec": {k: v for k, v in spec.items() if k != "name"},
+            }
             entry = {
                 "variant": spec["name"], "symbol": spec["symbol"],
                 "asm": str(asm_file), "package": package,
             }
+            entry["lineage"] = lineage
             if spec.get("requires"):
-                # C2: structured dispatch metadata — host templates generate
-                # their guards from this (z2: the VL==32 gate was hand-written).
                 entry["requires"] = spec["requires"]
-            # z4 (A1/A2): per-variant product evidence, computed from the actual
-            # rendered file — wiring decisions cite these counts instead of
-            # re-grepping or trusting stale outputs (z3: te2 carried 52 SVE
-            # WORDs and BL=0 but was rejected as "no vector instructions").
             entry["sve_markers"] = len(re.findall(r"//\s*SVE:|WORD\s+\$0x", asm))
             entry["bl_count"] = len(re.findall(r"\bBL\b", asm))
             # requires keys are capability names like "sve_vl_bytes" — match by

@@ -207,6 +207,19 @@ python3 -B "$S/plan9_pipeline.py" generate --cpg "$CPG" --proofs "$WORK_DIR/proo
 - **子 agent 边界**：沿用阶段 1/2 契约（不向用户提问、待确认项写中间文件）；**不写 PROJECT_ROOT、不动共享文件**。
 - **收敛协议**：主编排按依赖序（数据流上游先接，如 lz77→encode→huffmanonly→decode）**串行接线**（硬约束 10 不放松），合并 per-group 报告到 fix_history，负向标签一次升级完成，全量测试兜底。
 
+## 失败处置（最终产物测试失败时）
+
+阶段 5 对最终产物测试失败时，按三步处置：
+
+1. **定位生产资产**：配方路线读 `compose-result.json` 对应变体的 `lineage`
+   （渲染消费的 skeleton/emit-block/shared 文件名与 sha256、recipe.json 摘要、
+   变体参数）；组件路线读 `candidate.json` 内 binding 记录的
+   `template_sha256`/`rendered_sha256` 与 CPG 源摘要。
+2. **登记**：把失败用例、上述血缘与所用脚本入口记入 `fix_history.txt`。
+3. **手工更正最终结果**：直接修正产物；`plan9_word_audit.py`（WORD 行审计）与
+   `plan9_emit.py --input/--output`（严格基址声明与编码诊断）为手工诊断工具。
+   修正确认后随补丁交付；资产层面的修正走既有回写流程。
+
 ## 阶段 5 及 6
 
 **验收分层（先分层再差分，z2 教训——防假性差分失败）**：
