@@ -22,3 +22,7 @@
 | recipes/zstd-seqfused/integrate.py | `--help` 崩溃（main 内 traceback）；xfail 记录型断言在 testcases |
 | regions 78/82 | 无功能规格（region_specs 首批仅 4 族：u64-shift-left-zero / u64-highest / u64-lowest-set-index / u32-wrapped-range）——按"框架先行、逐步补充"登记为覆盖缺口 |
 | integrate.py ×3 | `--help` 以 print+exit(1) 呈现横幅（非 argparse）——已按真实行为断言（横幅存在即通过） |
+| P2 首轮 | scripts/plan9_sve_syntax.py | `known_spelling`/`lower_sve` 回退路径 NameError(_INLINE_FORMS)——purity-5 正则误伤；测试发现后已按授权回归修复单独提交恢复（登记追溯） |
+| P2 | scripts 行覆盖 36.4% | 文件级 39/39 全触达（导入矩阵+进程内 main）；行级深度受限于识别器需 CPG 真实输入（经 fixtures 双引擎子进程行使，coverage 不跨进程计量）——方法论边界，登记 |
+| P2 | plan9_word_audit.py 无 --help（位置参数 CLI） | 记录型 xfail |
+| P2 | plan9_operators_scan.parse_scan 空入口块抛 UnknownShape | 记录型 xfail（假设 ≥1 条指令） |
