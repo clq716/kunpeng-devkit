@@ -1,0 +1,15 @@
+# 问题台账（只记录，不修改 skill）
+
+> 按首见测试版本累积。每条含：对象、现象、影响面、（可选）建议处置方向。
+> 本台账是唯一的问题出口——skill 项目本身不做任何修改。
+
+## 已知缺口（登记，非缺陷）
+
+| 首见版本 | 对象 | 现象 |
+|---|---|---|
+| 20261124-1 | regions: f64-add-constant-neon / f64-multiply-constant-neon / bounded-code-concat-neon | 方言缺口：向量道 FPADD/FPMUL 与寄存器量变移 ushl 无 plan9 拼写，build-check 按 dialect-gap 跳过 |
+| 20261124-1 | atoms CSV | 329/390 行含中文散文展开，语句级探测仅覆盖 ASCII-clean 语句（P1 扩展散文抽取） |
+| 20261124-1 | regions 82 | 功能层测试为零（P1 经 cases.json 套件驱动 ~63 个；~19 个无套件记缺口） |
+| 20261124-1 | optimizations/tests/ | cases.json + 4 渲染模板未被任何测试行使（P1 首次接入） |
+| 20261124-1 | scripts 7 个 | migration_workspace / diff_test_gen / linked / migrate / tier_select / tests / verify_entries 完全未触达（P2 补） |
+| 20261124-1 | provenance 漂移 5 处 | z6 轮模板修改使旧证据钉过期（dist-addr-decode-scalar、match-copy-chunk16-scalar、bounded-code-concat-neon、f64-add/multiply-constant-neon）——integrity 如实报告，按只记录政策不重钉 |
