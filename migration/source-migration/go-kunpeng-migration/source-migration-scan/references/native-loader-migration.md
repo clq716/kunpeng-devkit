@@ -61,44 +61,44 @@ fi
 
 **阶段门控**：本节获取、构建与功能核实仅在阶段 4 或阶段 5 按来源返回修复时执行。阶段 2 只读取工具链版本/来源要求并查询已有安装信息，不执行本节命令，也不通过最小 C/Go/汇编样例、`go-frame` 编译探针或临时链接验证功能；无法确认时记录“待阶段 4 准备/阶段 5 验证”。读取本参考不代表可以提前执行后续阶段。
 
-工具来自 [BoostKit sonic 的 asm2arm_tool](https://gitcode.com/clq716/sonic/tree/f5427d00284373ef9cc2930e7579143f67e4eadb/tools/asm2arm_tool)，从 `https://gitcode.com/clq716/sonic.git`（boostkit/sonic 的国内镜像，固定提交与上游一致）按固定提交 `f5427d00284373ef9cc2930e7579143f67e4eadb` 获取到 `$WORK_DIR/downloads/`，不跟随浮动分支。Skill 只保留获取和调用说明，不携带工具源码、校验清单或构建产物。保留下载仓库中的上游 README、Apache-2.0 LICENSE 和源码声明，不修改上游工具。
+工具来自 [clq716/sonic](https://gitcode.com/clq716/sonic)（boostkit/sonic 的国内镜像）的 `tools/asm2arm_tool`，从 `https://gitcode.com/clq716/sonic.git` **获取最新代码，不指定分支或提交**；实际取得的提交记录到 `fix_history.txt` 供追溯。Skill 只保留获取和调用说明，不携带工具源码、校验清单或构建产物。保留下载仓库中的上游 README、Apache-2.0 LICENSE 和源码声明，不修改上游工具。
 
 工具输入是 **ARM64 汇编**，不会把 x86 指令或 C/C++ 算法自动迁移到 ARM。Clang 仅用于准备该工具的中间输入，不能作为 Native 产物的替代生成流程；最终 Native 机器码、静态汇编及元数据均由 `asm2arm_tool` 生成。上游 README 包含完整 Sonic 仓库的构建/测试说明；本流程使用以下独立构建和参数化调用，不直接运行上游批量生成脚本。该脚本有固定目录假设，并同时生成 JIT/SL 多种模式，不能直接套用目标项目。
 
-构建需 CMake ≥ 3.16、支持 C++17 的编译器及 LLVM19 的 clang/lld 开发库。普通发行版 LLVM19 不等同于支持 `go-frame` 的定制版本。使用 [kitex-contrib/llvm-project](https://github.com/kitex-contrib/llvm-project/tree/b1facfe9bd0e0d7fe78648807e835c1ed56487a0) 的 `hw_dev` 来源提交 `b1facfe9bd0e0d7fe78648807e835c1ed56487a0`；阶段 2 仅登记已有安装的版本、来源证据及未知项，能否复用留到阶段 4 工具准备和实际生成时核实。缺少依赖时报告准备项，不能在阶段 2 试编译补证据，也不能改用普通 Clang 绕过 ABI 要求。
+构建需 CMake ≥ 3.16、支持 C++17 的编译器及 LLVM19 的 clang/lld 开发库。普通发行版 LLVM19 不等同于支持 `go-frame` 的定制版本。LLVM 获取地址**以 `clq716/sonic` 仓库内 `tools/asm2arm_tool/scripts/build_tool.sh` 脚本指定的为准**（当前为 `https://gitcode.com/clq716/llvm-project.git`，即 kitex-contrib/llvm-project 的国内镜像，`hw_dev` 分支），跟随脚本取分支最新，不另行指定提交，实际提交记录到 `fix_history.txt`；阶段 2 仅登记已有安装的版本、来源证据及未知项，能否复用留到阶段 4 工具准备和实际生成时核实。缺少依赖时报告准备项，不能在阶段 2 试编译补证据，也不能改用普通 Clang 绕过 ABI 要求。
 
-以下为在具备条件的 Linux/arm64 构建机上的命令；下载、构建和安装全部位于迁移工作目录。按资源设置 `SONIC_BUILD_JOBS`，默认 2。仅对新的空源码目录执行初始化；已有目录须核对固定提交和工具文件无本地修改后复用（镜像与上游 boostkit/sonic 同提交等价，复用判定以固定提交为准，不因 origin 为上游或镜像而重取），跳过初始化/获取步骤，不覆盖。下载失败、提交不可用或已有副本不符时记录阻塞，不改取最新分支。
+以下为在具备条件的 Linux/arm64 构建机上的命令；下载、构建和安装全部位于迁移工作目录。按资源设置 `SONIC_BUILD_JOBS`，默认 2。仅对新的空源码目录执行初始化；已有目录在工具文件完整且无本地修改时直接复用（记录其提交即可），确需更新时删除后按最新重新获取，不覆盖。获取失败或文件校验不过时记录阻塞。
 
 ```bash
 SONIC_REPO_URL=https://gitcode.com/clq716/sonic.git
-SONIC_COMMIT=f5427d00284373ef9cc2930e7579143f67e4eadb
-SONIC_REPO_DIR="$WORK_DIR/downloads/boostkit-sonic-$SONIC_COMMIT"
+SONIC_REPO_DIR="$WORK_DIR/downloads/clq716-sonic"
 SONIC_TOOL_DIR="$SONIC_REPO_DIR/tools/asm2arm_tool"
+SONIC_LLVM_URL=https://gitcode.com/clq716/llvm-project.git
+SONIC_LLVM_BRANCH=hw_dev
 SONIC_LLVM_SRC="$WORK_DIR/downloads/sonic-llvm"
 SONIC_LLVM_BUILD="$WORK_DIR/build/sonic-llvm"
 SONIC_LLVM_INSTALL="$WORK_DIR/build/sonic-llvm-install"
 SONIC_TOOL_BUILD="$WORK_DIR/build/sonic-asm2arm"
-SONIC_LLVM_COMMIT=b1facfe9bd0e0d7fe78648807e835c1ed56487a0
 SONIC_BUILD_JOBS=${SONIC_BUILD_JOBS:-2}
 
 git init "$SONIC_REPO_DIR"
 git -C "$SONIC_REPO_DIR" remote add origin "$SONIC_REPO_URL"
-git -C "$SONIC_REPO_DIR" fetch --depth=1 origin "$SONIC_COMMIT"
+git -C "$SONIC_REPO_DIR" fetch --depth=1 origin HEAD
 git -C "$SONIC_REPO_DIR" sparse-checkout init --cone
 git -C "$SONIC_REPO_DIR" sparse-checkout set tools/asm2arm_tool
-git -C "$SONIC_REPO_DIR" checkout --detach "$SONIC_COMMIT"
+git -C "$SONIC_REPO_DIR" checkout --detach FETCH_HEAD
 test "$(git -C "$SONIC_REPO_DIR" remote get-url origin)" = "$SONIC_REPO_URL"
-test "$(git -C "$SONIC_REPO_DIR" rev-parse HEAD)" = "$SONIC_COMMIT"
 test -z "$(git -C "$SONIC_REPO_DIR" status --porcelain --untracked-files=all -- tools/asm2arm_tool LICENSE)"
 test -f "$SONIC_TOOL_DIR/src/CMakeLists.txt"
 test -f "$SONIC_TOOL_DIR/scripts/link.ld"
 test -f "$SONIC_REPO_DIR/LICENSE"
+git -C "$SONIC_REPO_DIR" rev-parse HEAD
 
 git init "$SONIC_LLVM_SRC"
-git -C "$SONIC_LLVM_SRC" remote add origin https://github.com/kitex-contrib/llvm-project.git
-git -C "$SONIC_LLVM_SRC" fetch --depth=1 origin "$SONIC_LLVM_COMMIT"
-git -C "$SONIC_LLVM_SRC" checkout --detach "$SONIC_LLVM_COMMIT"
-test "$(git -C "$SONIC_LLVM_SRC" rev-parse HEAD)" = "$SONIC_LLVM_COMMIT"
+git -C "$SONIC_LLVM_SRC" remote add origin "$SONIC_LLVM_URL"
+git -C "$SONIC_LLVM_SRC" fetch --depth=1 origin "$SONIC_LLVM_BRANCH"
+git -C "$SONIC_LLVM_SRC" checkout --detach FETCH_HEAD
+git -C "$SONIC_LLVM_SRC" rev-parse HEAD
 
 cmake -S "$SONIC_LLVM_SRC/llvm" -B "$SONIC_LLVM_BUILD" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SONIC_LLVM_INSTALL" \
