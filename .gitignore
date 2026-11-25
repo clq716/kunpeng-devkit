@@ -15,3 +15,4 @@ CLAUDE.md
 migration/application-migration/cpp-kunpeng-migration/sourcecode-build-verify-workspace/
 /.idea/
 /.zcode/
+/source-migration-doc/

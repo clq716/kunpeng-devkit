@@ -16,18 +16,33 @@ from pathlib import Path
 SVE_GATE = lambda w: (w & 0x1E000000) == 0x04000000
 WORD_RE = re.compile(r"^\s*WORD\s+\$(0x[0-9a-fA-F]+)\b\s*(?://\s*(.*))?$")
 
+# Reviewed scalar/system WORD encodings outside the SVE domain.
+# Each entry requires independent encoding verification (gcc/clang + go tool
+# asm cross-check) and a Go-assembler mnemonic-gap confirmation; see
+# go116-word-encoding.md §3 for the encoding provenance table.
+REVIEWED_WORDS = {
+    0xD50B7520,  # IC IVAU (x0): instruction cache maintenance by VA to PoU.
+                 # Go arm64 assembler lacks the mnemonic (SPOP enum gap).
+                 # Verified: clang -c (gomonkey migration, 2026-11-25).
+}
+
+
+def word_ok(word):
+    """SVE encoding space or a reviewed scalar/system encoding."""
+    return SVE_GATE(word) or word in REVIEWED_WORDS
+
 
 def audit_text(text, label):
-    """In-process gate for generated candidates: flag non-SVE WORD rows."""
+    """In-process gate for generated candidates: flag unreviewed WORD rows."""
     flagged = []
     for lineno, line in enumerate(text.splitlines(), 1):
         if match := WORD_RE.match(line):
             word = int(match[1], 16)
-            if not SVE_GATE(word):
+            if not word_ok(word):
                 flagged.append((lineno, word))
     if flagged:
         rows = ", ".join(f"line {n}: {w:#010x}" for n, w in flagged)
-        raise ValueError(f"{label}: non-SVE WORD word(s) not routed through plan9_sve_syntax: {rows}")
+        raise ValueError(f"{label}: unreviewed WORD word(s) not routed through plan9_sve_syntax: {rows}")
     return flagged
 
 
@@ -37,9 +52,9 @@ def audit_file(path):
         if match := WORD_RE.match(line):
             word = int(match[1], 16)
             comment = (match[2] or "").strip()
-            domain = "sve" if SVE_GATE(word) else "non-sve"
+            domain = "sve" if SVE_GATE(word) else "reviewed" if word in REVIEWED_WORDS else "unreviewed"
             rows.append((lineno, word, domain, comment))
-            if domain == "non-sve":
+            if domain == "unreviewed":
                 flagged.append((lineno, word, comment))
     return rows, flagged
 
@@ -63,11 +78,11 @@ def main():
     print(f"audited {len(files)} file(s), {total} WORD row(s)")
     if flagged_all:
         for f, lineno, word, comment in flagged_all:
-            print(f"  FLAG {f}:{lineno} word={word:#010x} non-SVE domain // {comment}")
-        print(f"  -> {len(flagged_all)} row(s) outside the SVE encoding space: "
-              "route through plan9_sve_syntax (scalar forms) or re-encode via the pipeline")
+            print(f"  FLAG {f}:{lineno} word={word:#010x} unreviewed // {comment}")
+        print(f"  -> {len(flagged_all)} unreviewed WORD row(s): "
+              "route through plan9_sve_syntax, extend REVIEWED_WORDS with verified encodings, or re-encode via the pipeline")
         return 1
-    print("all WORD rows in the SVE encoding space (or no WORD rows)")
+    print("all WORD rows reviewed (SVE domain or whitelisted scalar/system encodings)")
     return 0
 
 

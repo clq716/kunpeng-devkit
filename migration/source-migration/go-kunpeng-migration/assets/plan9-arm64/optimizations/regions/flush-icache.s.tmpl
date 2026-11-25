@@ -1,0 +1,44 @@
+// arm64 instruction cache maintenance for self-modifying code.
+// Algorithm mirrors Linux kernel flush_icache_range:
+//   DC CVAC (by CTR.DlineSize stride) → DSB → IC IVAU (by CTR.IminLine stride) → DSB → ISB.
+// Line sizes are read from CTR_EL0 at runtime; the stride is materialized
+// with a doubling loop (LSLV has no Go assembler mnemonic).
+// IC IVAU has no Go assembler mnemonic either — the WORD encoding 0xd50b7520
+// is specific to x0, so {{work}} must be bound to R0 (see conditions).
+// The caller invokes this after writing code and before restoring RX permissions.
+	MRS CTR_EL0, {{ctr}}
+	UBFX $16, {{ctr}}, $4, {{log2}}
+	ADD $2, {{log2}}, {{log2}}
+	MOVD $1, {{linesz}}
+{{label}}_dshift:
+	CBZ {{log2}}, {{label}}_ddone
+	ADD {{linesz}}, {{linesz}}, {{linesz}}
+	SUB $1, {{log2}}, {{log2}}
+	B {{label}}_dshift
+{{label}}_ddone:
+	SUB $1, {{linesz}}, {{mask}}
+	BIC {{mask}}, {{start}}, {{work}}
+{{label}}_dloop:
+	DC CVAC, {{work}}
+	ADD {{linesz}}, {{work}}, {{work}}
+	CMP {{work}}, {{end}}
+	BHI {{label}}_dloop
+	DSB $15
+	UBFX $0, {{ctr}}, $4, {{log2}}
+	ADD $2, {{log2}}, {{log2}}
+	MOVD $1, {{linesz}}
+{{label}}_ishift:
+	CBZ {{log2}}, {{label}}_idone
+	ADD {{linesz}}, {{linesz}}, {{linesz}}
+	SUB $1, {{log2}}, {{log2}}
+	B {{label}}_ishift
+{{label}}_idone:
+	SUB $1, {{linesz}}, {{mask}}
+	BIC {{mask}}, {{start}}, {{work}}
+{{label}}_iloop:
+	WORD $0xd50b7520 // IC IVAU ({{work}}) — encoding fixed to x0
+	ADD {{linesz}}, {{work}}, {{work}}
+	CMP {{work}}, {{end}}
+	BHI {{label}}_iloop
+	DSB $15
+	ISB $15

@@ -7,7 +7,7 @@
 - 原表基线 Go 语法核对版本：**Go 1.26.10**，源码固定到提交 [`4e8c85f5319d999bfd7617fdc191631e5634e3c5`](https://github.com/golang/go/commit/4e8c85f5319d999bfd7617fdc191631e5634e3c5)。目标名采用 Go 的 `amd64`、`arm64`。
 - 鲲鹏向量路线：优先 **SVE2 → SVE → NEON**；基础路线及[补充形式](#corpus-usage-forms)共覆盖 139 条向量相关记录。SVE 路线为语义描述，不绑定 Go 语法快照，落码经 `plan9_emit.py`（原生探针或 `WORD`）。见[鲲鹏向量路线](#kunpeng-vector-routes)。
 - 文档性质：面向转换器设计和人工迁移的条件化参考。规则和模板的实际执行证据按具体形式记录。
-- 覆盖记录：**381 条指令/形式/指令族规则，加 9 条 Go 函数与元数据规则，共 390 条**。D 94、E 217、U 79。另附 16 行条件跳转及别名对照；遗漏形式补充新增 183 条，V96–V125 保留于基础表，[补充形式](#corpus-usage-forms)按实际源语义另列。
+- 覆盖记录：**384 条指令/形式/指令族规则，加 9 条 Go 函数与元数据规则，共 393 条**。D 94、E 217、U 79。另附 16 行条件跳转及别名对照；遗漏形式补充新增 183 条，V96–V125 保留于基础表，[补充形式](#corpus-usage-forms)按实际源语义另列。
 - 可筛选附件：[CSV 映射表](../../../assets/plan9-arm64/go-plan9-amd64-arm64-mapping.csv)。记录数、分类统计与导出字段见文末。
 
 **分类描述的是本资料给出的转换规则，不是当前 kpmigrate 的支持状态。** 本工程已有一部分标量、向量和特定 AVX-512 路径；本表中的“暂不支持”表示没有在此给出可通用套用的完整规则，不表示硬件做不到，也不能据此推断现有工具不支持某个特定用法。工程现状另见 [README](plan9-corpus-integration.md#missing-project) 和 [验证说明](plan9-corpus-integration.md#missing-project)。
@@ -932,10 +932,10 @@ ZSUB Z3.B, Z2.B, Z2.B
 | --- | --- | --- | --- | --- | --- |
 | C01 | `JMP L`，函数内已知标签 | D | `JMP L` | 重建后的标签指向同一逻辑位置；分支距离由目标汇编器/链接器处理。跨函数尾调用另需 ABI 分析。 | [GC2]、[GC8]、[QC] C01 |
 | C02 | `JMP 2(PC)` 等数值 PC 相对目标 | E | 先解析源目标位置，生成标签，再输出 `JMP L` | 不得把源 `2(PC)` 原样带到展开后的目标程序；Go 的 PC 记法与最终字节位移也不能混同。 | [GC7]、[QC] C01 |
-| C03 | `JMP AX` 等间接跳转 | U | 无通用规则；若已证明为目标原生代码地址，语法候选为 `JMP (R0)` | 需要完整目标集合、跳转表重定位与函数内/跨函数性质；源 x86 代码地址不能直接成为 ARM64 代码地址。解除条件是目标集合可重写且 ABI/栈状态已验证。 | [GC8]、[QC] C02 |
+| C03 | `JMP AX` 等间接跳转 | U | 无通用规则；若已证明为目标原生代码地址，语法候选为 `JMP (R0)` | 需要完整目标集合、跳转表重定位与函数内/跨函数性质；源 x86 代码地址不能直接成为 ARM64 代码地址。解除条件是目标集合可重写且 ABI/栈状态已验证；受限解除路径见 C92。 | [GC8]、[QC] C02 |
 | C04 | 普通 ABI0 函数的 `RET` | D | `RET` | ARM64 `TEXT` 帧、返回值位置、R30 保存/恢复及 R29 已按目标 ABI 正确建立；D 只评价结尾这条语句。源手工弹出返回地址、清理参数或伪造返回地址不属于此项。 | [GC2]、[GC6] |
 | C05 | `CALL ·f(SB)` | U | 无通用规则；目标 Go 语法仍可为 `CALL ·f(SB)` | 同名语句不保证 ABI 等价；需函数签名、ABI0/ABIInternal、传参/返回布局、调用前后寄存器活跃性、帧与 GC 信息。补齐完整调用约定后可形成 E 级函数变换。 | [GC6]、[GC7]、[QC] C07 |
-| C06 | `CALL AX` 等间接调用 | U | 无通用规则；语法候选 `CALL (R0)` | 除 C05 的条件，还必须证明指针指向 ARM64 函数、调用签名及闭包上下文。函数地址数值与 x86 返回地址栈协议不能照搬。 | [GC8]、[GC6]、[QC] C07 |
+| C06 | `CALL AX` 等间接调用 | U | 无通用规则；语法候选 `CALL (R0)` | 除 C05 的条件，还必须证明指针指向 ARM64 函数、调用签名及闭包上下文。函数地址数值与 x86 返回地址栈协议不能照搬。闭包上下文寄存器合同（amd64 RDX / arm64 R26）见 go-runtime-abi 参考。 | [GC8]、[GC6]、[QC] C07 |
 | C07 | `PUSHQ AX`，已证明为可重建的局部保存 | E | 在目标 `TEXT` 预分配栈槽，再以 `MOVD R0, slot-8(SP)` 等保存 | 需跨基本块分析逻辑栈深度、槽位与指针属性；不能逐次将硬件 `RSP` 减 8，否则违反 ARM64 的 16 字节栈对齐。对 SP 自身或任意栈别名的操作不适用。 立即数、内存、窄宽度与特殊 SP/段形式见 C53–C58。 | [GC6]、[GC7]、[QC] C09 |
 | C08 | `POPQ AX`，与 C07 匹配的局部恢复 | E | 按重建槽位执行 `MOVD slot-8(SP), R0`，更新编译期逻辑栈状态 | 配对不一定是相邻语句；需处理控制流合并与槽位生命周期。`POPQ SP`、任意内存目的及不可知栈深度须另行处理。 立即数、内存、窄宽度与特殊 SP/段形式见 C53–C58。 | [GC6]、[GC7]、[QC] C10 |
 | C09 | `PUSHFQ` / `POPFQ` | U | 无通用规则；不可只用 `MRS NZCV` / `MSR NZCV` 替代 | 完整 x86 FLAGS 含 PF、AF、DF、TF、权限相关位等；需明确读取/写入哪些位以及执行环境。若限定仅保存算术标志，可另写状态物化规则。 | [GC3]、[QC] C11–C12 |
@@ -1158,6 +1158,7 @@ Go 指令形式的证据来自 **Go1.26.10** 的源码和测试，提交 `4e8c85
 | S157 | S63 | `DIVQ divisor` 无符号双宽形式，调用路径已保证 `0 < divisor` 且 `DX < divisor` | E | 将初始低半、初始高半、除数分别绑定 R1、R2、R3。若已证明高半为 0，可直接 UDIV R3, R1, R8；MSUB R3, R1, R8, R2；MOVD R8, R1，得到商和余数。是否在通用路径增加 CBNZ R2 分派须用同机基准验证；非零高半沿用以下恢复除法。<br>将初始低半、初始高半、除数分别绑定 `R1`、`R2`、`R3`，循环计数 `R6 = 64`。<br>循环 `ADDS R1, R1, R1`、`ADCS R2, R2, R2`、`BCS sub`，否则 `CMP R3, R2`、`BLO next`。<br>减法路径 `SUB R3, R2, R2`、`ORR $1, R1, R1`。<br>共同路径 `SUB $1, R6`、`CBNZ R6, loop`。最终 `R1` 是商，`R2` 是余数。 | 使用无符号比较证明源路径避开除零与商溢出异常，不能从源存在分支就推断证明已经完成。每轮先移入余数的位来自低半左移的进位，依余数移位进位或与除数比较选择减法。保留源前置错误合同和目标暂存器约束。数据依赖分支可能暴露操作数信息，允许数据依赖控制流的合同才适用。 快路径同样要求除数非零；R8 必须是空闲临时值，余数在覆盖旧低半 R1 前计算。MSUB 的 Go 次序为 Rm、Ra、Rn、Rd，因此此处 R2=旧R1−R8×R3。高半已静态证明为零时可省分派；动态分派只在同环境统计验证收益且非零高半关键场景无显著回退后启用。 | [依据 1](https://github.com/golang/go/blob/go1.16.15/src/cmd/asm/internal/asm/testdata/arm64.s)、[依据 2](https://github.com/golang/go/blob/go1.16.15/src/math/bits/bits.go)、[依据 3](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html) |
 | S160 | S49 | 等值比较路径中的 8 字节 MOVQ/XORQ，非零时 BSFQ 或 TZCNTQ 后右移 3，返回首个不等字节 | E | 两侧已确认各有 8 字节可读时使用 MOVD；EOR 得差异，CBZ 跳到继续比较，非零值 RBIT 后 CLZ 再右移 3。 | 小端字节顺序。限定非零差异上的计数，源 flags、临时掩码及零输入的计数结果独立核对。读取范围为两片实际可读长度的较短值。任意未对齐地址只在目标普通内存允许该访问时采用。短尾按实际剩余长度处理。 | [依据 1](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64enc.s)、[依据 2](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/internal/obj/arm64/doc.go) |
 | S161 | S32 | ADDQ 后紧接 ADCQ $0，回加 64 位无符号加法进位以构造反码和 | E | 用 ADDS 获取 64 位进位，随即 ADC ZR 回加到结果。网络序反码求和可将完整 8 字节小端加载经 REV 处理，再以 64 位进位链累加与分段折叠。 | 只在两个源操作数的无符号和以及最终回加结果可观察时使用。进位消费前不得插入改标志操作。折叠到 16 位需要回加所有高位并保留 0x0000 与 0xffff 两种零，奇数尾字节处在高半，校验字段是否取反按 API 决定。跨调用奇数字节拆分要保留对齐奇偶状态。 | [依据 1](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64enc.s)、[依据 2](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/amd64enc.s)、[依据 3](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/internal/obj/arm64/doc.go)、[依据 4](https://www.rfc-editor.org/rfc/rfc1071.html) |
+| S162 | — | `MOVQ $imm64, AX`（imm64 超出 32 位有符号范围，无法以单条 arm64 MOVD 立即数编码） | E | 展开为 MOVZ + 3×MOVK 四条。编码：MOVZ `0xd2800000\|imm16<<5\|Rd`，MOVK LSL#16/32/48 分别为 `0xf2a00000`/`0xf2c00000`/`0xf2e00000` 基。运行时生成机器码时逐条以小端 uint32 写入（16 字节序列）。 | 仅当 imm64 不能以单条 arm64 指令编码时使用。目标寄存器不含 R18/R27–R30；若承载闭包上下文（arm64 R26）须确认 Go 内部 ABI 合同（见 go-runtime-abi 参考）。MOVZ/MOVK 不影响 NZCV。 | [依据 1](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64enc.s)、[依据 2](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/internal/obj/arm64/asm7.go) |
 
 ### 向量移动、运算与重排
 
@@ -1185,6 +1186,8 @@ Go 指令形式的证据来自 **Go1.26.10** 的源码和测试，提交 `4e8c85
 | C89 | — | Go Plan 9 `FSTCW m16`、`FLDCW m16` 的 x87 控制字序列 | U | 根据调用方实际可观察的精度、舍入、异常和保存格式重建接口。 | x87 控制字保存与装载为 16 位，并具有 x87 的控制语义。Go 的 `FSTCW` 实际编码需按汇编器核对，包括源是否另有等待指令。若状态参与作用域内浮点运算、跨调用保存或二进制协议，须按目标实现逐项处理。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/x86/asm6.go) |
 | C90 | C39 | 将 AX、DX、BX、CX 置零后执行 `LOCK CMPXCHG16B (base)` 并使用 AX:DX 作为原值的快照惯用法 | U | 使用经确认的目标 128 位原子快照或由所有相关读取和写入共同遵守的同步协议。保留返回的完整内存对及调用方所需的排序。 | 源操作对齐和内存可写条件仍适用。对比成功时写回相同值，失败时返回比较到的原对。目标需要证明不撕裂的快照以及成功、失败路径的排序。不得从 `LDP` 或单次 `LDAXP` 推断所需原子性。Go 的 `CASPD` 是不含取得和释放位的编码，是否满足合同需独立论证。涉及 GC 指针还须检查生命周期与写屏障。 | [依据 1](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)、[依据 2](https://github.com/golang/go/blob/go1.16.15/src/cmd/internal/obj/arm64/asm7.go) |
 | C91 | C16 | `CMPQ AX, $0xfffffffffffff001; JLS ok` 或严格边界的 `JCS ok` | E | 对 64 位原返回值保留无符号比较。源 `JLS` 用 `MOVD $-4095, Rt`、`CMP Rt, R0`、`BLS ok`。源 `JCS` 用 `CMP Rt, R0; BLO ok`，此常量也可用 `CMN $4095, R0; BCC ok`。 | 源 `JLS` 使 -4095 落入成功分支，源 `JCS` 和目标 `CMN/BCC` 则把 -4095 留给错误分支。按源行为迁移时保持边界；若按目标 Linux 约定把无符号 [-4095,-1] 分类为错误，先确认调用方合同。比较本身不覆盖系统调用号、寄存器或运行时记账，参见 C30。核对 -4096、-4095、-4094、-1、0 与比较之后的标志活性。 | [依据 1](https://github.com/golang/go/blob/go1.16.15/src/syscall/asm_linux_amd64.s)、[依据 2](https://github.com/golang/go/blob/go1.16.15/src/syscall/asm_linux_arm64.s)、[依据 3](https://github.com/bminor/glibc/blob/glibc-2.40/sysdeps/unix/sysv/linux/x86_64/sysdep.h) |
+| C92 | C03 | `JMP (Rn)` 等经寄存器间接跳转（指针已证明为 Go funcval 或已验证的 arm64 代码入口） | E | 展开为 `LDR Rm, [Rn]` 取 funcval 首字即代码入口，再 `BR (Rm)`。若 Rn 为闭包上下文寄存器（amd64 RDX / arm64 R26），LDR+BR 与源 `JMP [RDX]` 语义精确对齐。 | 指针来源必须已证明：指向 Go funcval（闭包上下文寄存器合同见 go-runtime-abi 参考）或经阶段 5 验证的 arm64 代码入口。源 x86 代码地址不能直接用作 ARM64 目标。Rm 不得与 Rn 相同。本行是 C03 U 分类的受限解除路径。 | [依据 1](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/runtime/asm_arm64.s)、[依据 2](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/runtime/abi-internal.md)、[依据 3](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64enc.s) |
+| C93 | — | 运行时生成的 JMP rel32 相对跳转编码（如函数打桩库在运行时写入跳转指令字节） | E | 改为 B rel26 编码：`0x14000000\|imm26`。语义差异：①基准——amd64 以指令尾（PC+5）为基准，arm64 以指令自身地址为基准；②范围——amd64 ±2GiB，arm64 ±128MiB，超范围经 C92 间接跳转；③对齐——arm64 要求 4 字节对齐。 | 仅用于运行时机器码生成场景；汇编文本层 JMP L 直接翻译不走本行。基准差异是最高频错因：arm64 偏移 = 目标地址 − 分支指令地址（不减 4）。范围校验和 4 字节对齐须在生成侧强制执行。 | [依据 1](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/internal/obj/arm64/asm7.go)、[依据 2](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64enc.s) |
 
 ### Go 函数入口和元数据
 
@@ -1198,11 +1201,11 @@ Go 指令形式的证据来自 **Go1.26.10** 的源码和测试，提交 `4e8c85
 
 | 范围 | D 可直接转换 | E 展开或整体改写 | U 暂不支持 | 合计 |
 | --- | ---: | ---: | ---: | ---: |
-| 标量整数 | 67 | 79 | 5 | 151 |
+| 标量整数 | 67 | 80 | 5 | 152 |
 | SIMD/浮点/密码学 | 18 | 101 | 20 | 139 |
-| 控制流/栈/原子/系统 | 9 | 28 | 54 | 91 |
+| 控制流/栈/原子/系统 | 9 | 30 | 54 | 93 |
 | Go函数与元数据 | 0 | 9 | 0 | 9 |
-| **全部记录** | **94** | **217** | **79** | **390** |
+| **全部记录** | **94** | **220** | **79** | **393** |
 
 这些是形式或指令族的记录数，不是唯一助记符数、机器指令数或现有工具覆盖率。同一操作可因 flags 活跃性分成多行，寄存器交换也在标量和控制章节各有一行以便查阅。9 条元数据规则描述函数级工作，不属于硬件指令；16 行条件跳转补充表已经由 C16/C17 覆盖，不重复计入 CSV。
 

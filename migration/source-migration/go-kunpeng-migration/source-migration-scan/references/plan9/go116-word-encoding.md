@@ -18,7 +18,7 @@ TEXT ·sveVectorLength(SB), NOSPLIT, $0-8
 	RET
 ```
 
-**WORD 的使用范围**：SVE 指令，以及 Go 汇编器缺失助记符的标量指令（实测：标量变长移位 `LSLV`/`LSRV`/`ASRV`/`RORV`，见 §3 速查表）；其余标量指令（`MOVD`/`ADD`/`CMP`/`CSEL`/`B`/`CBZ`）仍用 Go 原生助记符，
+**WORD 的使用范围**：SVE 指令，以及 Go 汇编器缺失助记符的标量/系统指令（实测：标量变长移位 `LSLV`/`LSRV`/`ASRV`/`RORV`，系统指令 `IC IVAU`，见 §3 速查表）；其余标量指令（`MOVD`/`ADD`/`CMP`/`CSEL`/`B`/`CBZ`）仍用 Go 原生助记符，
 可读性与可维护性最好。
 
 ---
@@ -114,9 +114,15 @@ dis = subprocess.check_output(["objdump", "-d", obj], text=True)
 | `mrs x0, id_aa64pfr0_el1` | `0xd5380400` |
 | `lslv Xd, Xn, Xm`（标量变长左移） | `0x9ac02000 \| Rm<<16 \| Rn<<5 \| Rd`（例 `lslv x15,x15,x13` → `0x9acd21ef`） |
 | `lsrv Xd, Xn, Xm`（标量变长右移） | `0x9ac02400 \| Rm<<16 \| Rn<<5 \| Rd`（例 `lsrv x9,x9,x13` → `0x9acd2529`） |
+| `movz Xd, #imm16`（64 位立即数低 16 位装载，S162） | `0xd2800000 \| imm16<<5 \| Rd`（例 `movz x26, #0x9abc` → `0xd293579a`） |
+| `movk Xd, #imm16, lsl #16/#32/#48`（高半装载，S162） | LSL#16: `0xf2a00000 \| imm16<<5 \| Rd`；#32: `0xf2c0...`；#48: `0xf2e0...`（例 `movk x26, #0x3456, lsl #16` → `0xf2aacf1a`） |
+| `ldr Xt, [Xn]`（funcval 首字取代码入口，C92） | `0xf9400000 \| imm12<<10 \| Rn<<5 \| Rt`（imm12=0；例 `ldr x17, [x26]` → `0xf9400351`） |
+| `br Xn`（寄存器间接跳转，C92） | `0xd61f0000 \| Rn<<5`... 实际编码 `br x17` → `0xd61f0220` |
+| `b .+imm26×4`（PC 相对跳转，C93；基准=指令自身地址，非指令尾） | `0x14000000 \| imm26`（imm26 = (目标−分支地址)/4） |
+| `ic ivau, Xn`（指令缓存按 VA 失效到 PoU，系统指令） | `0xd50b7520`（Go 汇编器无助记符，clang 独立核验；Xn 固定为 x0，其他寄存器需换编码） |
 
 > 编码值以 gcc 12.3.1 + binutils 实测生成；换工具链请重新生成，不要凭记忆硬编码。
-> **标量变长移位（`LSLV`/`LSRV`/`ASRV`/`RORV`）Go 汇编器无助记符**（实测确认，基础 ISA 缺口、非 SVE 特有），必须 WORD——公式经 gcc 真值表验证，但嵌入值仍须逐条来自 gcc 输出（见 §2 强制顺序），公式仅用于断言比对。
+> **标量变长移位（`LSLV`/`LSRV`/`ASRV`/`RORV`）与系统指令 `IC IVAU` Go 汇编器无助记符**（实测确认，基础 ISA / SPOP 枚举缺口、非 SVE 特有），必须 WORD——公式经 gcc 真值表验证，但嵌入值仍须逐条来自 gcc 输出（见 §2 强制顺序），公式仅用于断言比对。
 
 > **纪律 4（公式反推的资产化闭环）**：语料未覆盖的指令形式，允许"少量权威样本反推
 > 编码公式"作为应急手段，但公式**必须在当次迁移内完成资产化**——标量 SIMD 形式

@@ -373,6 +373,7 @@
     "S157": ["DIVQ"],
     "S160": ["BSFQ", "MOVQ", "TZCNTQ", "XORQ"],
     "S161": ["ADCQ", "ADDQ"],
+    "S162": ["MOVQ"],
     "V126": ["MOVO", "MOVOA"],
     "V127": ["VPSRLD", "VPSRLQ"],
     "V128": ["VPMULUDQ"],
@@ -390,6 +391,8 @@
     "C89": ["FLDCW", "FSTCW"],
     "C90": ["CMPXCHG16B", "LOCK"],
     "C91": ["CMPQ", "JB", "JBE", "JC", "JCS", "JLO", "JLS", "JNA", "JNAE"],
+    "C92": ["JMP"],
+    "C93": ["JMP"],
     "M09": ["JMP", "TEXT"]
   }
 }

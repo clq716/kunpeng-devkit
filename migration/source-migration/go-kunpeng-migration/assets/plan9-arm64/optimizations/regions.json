@@ -8603,6 +8603,125 @@
     "Reads exactly src[0:len] and writes exactly dst[0:len] (the closing step re-reads and re-writes the last 32 bytes)."
    ],
    "file": "exact-tail-copy32-scalar.s.tmpl"
+  },
+  {
+   "id": "flush-icache",
+   "kind": "atom-expansion",
+   "semantic": "arm64 instruction cache maintenance for self-modifying code (DC CVAC + IC IVAU + DSB + ISB)",
+   "keywords": [
+    "icache",
+    "flush",
+    "self-modifying",
+    "cache",
+    "dc cvac",
+    "ic ivau",
+    "ctr_el0"
+   ],
+   "corpus_ids": [],
+   "min_go": "1.16",
+   "features": [],
+   "parameters": {
+    "start": {
+     "type": "gpr"
+    },
+    "end": {
+     "type": "gpr"
+    },
+    "ctr": {
+     "type": "gpr"
+    },
+    "log2": {
+     "type": "gpr"
+    },
+    "linesz": {
+     "type": "gpr"
+    },
+    "mask": {
+     "type": "gpr"
+    },
+    "work": {
+     "type": "gpr"
+    },
+    "label": {
+     "type": "label"
+    }
+   },
+   "inputs": [
+    "start",
+    "end"
+   ],
+   "outputs": [],
+   "clobbers": [
+    "ctr",
+    "log2",
+    "linesz",
+    "mask",
+    "work"
+   ],
+   "flags": "clobber",
+   "conditions": {
+    "range": "{{start}} <= {{end}}; [start, end) is the code region whose instruction cache must be invalidated.",
+    "page_permissions": "DC CVAC and IC IVAU require the pages to be mapped. Invoke after writing code and before restoring RX permissions (pages still RW during the call).",
+    "iciva_register": "{{work}} must be bound to R0: the IC IVAU WORD encoding (0xd50b7520) is register-specific to x0.",
+    "flags_clobber": "CMP and BHI modify NZCV; source flags must be dead or independently preserved by the caller."
+   },
+   "distinct": [
+    [
+     "start",
+     "end"
+    ],
+    [
+     "start",
+     "ctr"
+    ],
+    [
+     "start",
+     "log2"
+    ],
+    [
+     "start",
+     "linesz"
+    ],
+    [
+     "start",
+     "mask"
+    ],
+    [
+     "start",
+     "work"
+    ],
+    [
+     "end",
+     "ctr"
+    ],
+    [
+     "end",
+     "log2"
+    ],
+    [
+     "end",
+     "linesz"
+    ],
+    [
+     "end",
+     "mask"
+    ],
+    [
+     "end",
+     "work"
+    ]
+   ],
+   "memory_effects": [
+    "reads CTR_EL0 system register",
+    "performs cache maintenance on [start, end)"
+   ],
+   "file": "flush-icache.s.tmpl",
+   "validation": {
+    "status": "candidate",
+    "evidence": [
+     "Encoding verified with clang -c (gomonkey migration, 2026-11-25); algorithm mirrors Linux kernel flush_icache_range; full suite passed on Kunpeng 920 (go1.26.11, linux/arm64)."
+    ]
+   }
   }
  ],
  "regions": [
@@ -17208,6 +17327,125 @@
     "Reads exactly src[0:len] and writes exactly dst[0:len] (the closing step re-reads and re-writes the last 32 bytes)."
    ],
    "file": "exact-tail-copy32-scalar.s.tmpl"
+  },
+  {
+   "id": "flush-icache",
+   "kind": "atom-expansion",
+   "semantic": "arm64 instruction cache maintenance for self-modifying code (DC CVAC + IC IVAU + DSB + ISB)",
+   "keywords": [
+    "icache",
+    "flush",
+    "self-modifying",
+    "cache",
+    "dc cvac",
+    "ic ivau",
+    "ctr_el0"
+   ],
+   "corpus_ids": [],
+   "min_go": "1.16",
+   "features": [],
+   "parameters": {
+    "start": {
+     "type": "gpr"
+    },
+    "end": {
+     "type": "gpr"
+    },
+    "ctr": {
+     "type": "gpr"
+    },
+    "log2": {
+     "type": "gpr"
+    },
+    "linesz": {
+     "type": "gpr"
+    },
+    "mask": {
+     "type": "gpr"
+    },
+    "work": {
+     "type": "gpr"
+    },
+    "label": {
+     "type": "label"
+    }
+   },
+   "inputs": [
+    "start",
+    "end"
+   ],
+   "outputs": [],
+   "clobbers": [
+    "ctr",
+    "log2",
+    "linesz",
+    "mask",
+    "work"
+   ],
+   "flags": "clobber",
+   "conditions": {
+    "range": "{{start}} <= {{end}}; [start, end) is the code region whose instruction cache must be invalidated.",
+    "page_permissions": "DC CVAC and IC IVAU require the pages to be mapped. Invoke after writing code and before restoring RX permissions (pages still RW during the call).",
+    "iciva_register": "{{work}} must be bound to R0: the IC IVAU WORD encoding (0xd50b7520) is register-specific to x0.",
+    "flags_clobber": "CMP and BHI modify NZCV; source flags must be dead or independently preserved by the caller."
+   },
+   "distinct": [
+    [
+     "start",
+     "end"
+    ],
+    [
+     "start",
+     "ctr"
+    ],
+    [
+     "start",
+     "log2"
+    ],
+    [
+     "start",
+     "linesz"
+    ],
+    [
+     "start",
+     "mask"
+    ],
+    [
+     "start",
+     "work"
+    ],
+    [
+     "end",
+     "ctr"
+    ],
+    [
+     "end",
+     "log2"
+    ],
+    [
+     "end",
+     "linesz"
+    ],
+    [
+     "end",
+     "mask"
+    ],
+    [
+     "end",
+     "work"
+    ]
+   ],
+   "memory_effects": [
+    "reads CTR_EL0 system register",
+    "performs cache maintenance on [start, end)"
+   ],
+   "file": "flush-icache.s.tmpl",
+   "validation": {
+    "status": "candidate",
+    "evidence": [
+     "Encoding verified with clang -c (gomonkey migration, 2026-11-25); algorithm mirrors Linux kernel flush_icache_range; full suite passed on Kunpeng 920 (go1.26.11, linux/arm64)."
+    ]
+   }
   }
  ]
 }

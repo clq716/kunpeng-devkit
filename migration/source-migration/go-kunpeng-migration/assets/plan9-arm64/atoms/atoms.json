@@ -104384,6 +104384,28 @@
       "evidence_ids": "GS-ARM;GS-AMD;GS-SYN;RFC1071"
     },
     {
+      "id": "S162",
+      "category": "E",
+      "status": "implementation-gap",
+      "reason": "展开为 MOVZ Rd, imm[15:0] + MOVK Rd, imm[31:16], LSL #16 + MOVK Rd, imm[47:32], LSL #32 + MOVK Rd, imm[63:48], LSL #48 四条。编码：MOVZ 0xd2800000|imm16<<5|Rd；MOVK LSL#16/#32/#48 分别为 0xf2a00000/0xf2c00000/0xf2e00000|imm16<<5|Rd。运行时生成机器码时逐条以小端 uint32 写入（16 字节序列），编码经 go tool asm 对拍确认。",
+      "forms": [],
+      "source_forms": "MOVQ $imm64, AX（imm64 超出 32 位有符号范围，无法以单条 arm64 MOVD 立即数编码）",
+      "catalogued_mnemonics": 1,
+      "mnemonics": [
+        "MOVQ"
+      ],
+      "conditions": "仅当 imm64 不能以单条 arm64 指令编码时使用（arm64 MOVD 立即数为可选位模式或移位 16 位立即数，多数 64 位常量不满足）。目标寄存器合法且不含 R18/R27–R30。若目标寄存器承载闭包上下文（arm64 R26），须先确认 Go 内部 ABI 寄存器合同（见 go-runtime-abi.md 参考）。不改变 flags（MOVZ/MOVK 均不影响 NZCV）。",
+      "parent_id": "",
+      "unbound_mnemonics": [
+        "MOVQ"
+      ],
+      "family_names_without_encoding": [],
+      "operand_forms": [],
+      "source_form_policy": "Only the listed opcode, operand types, prefix and value predicates may be emitted.",
+      "vector_conditions": "",
+      "evidence_ids": "GS-ARM;QS"
+    },
+    {
       "id": "V126",
       "category": "D",
       "status": "has-executable-forms",
@@ -107927,6 +107949,50 @@
       "source_form_policy": "Only the listed opcode, operand types, prefix and value predicates may be emitted.",
       "vector_conditions": "",
       "evidence_ids": "GC-SAMPLE-ERRNO-X86;GC-SAMPLE-ERRNO-ARM;GC-SAMPLE-ERRNO-ABI"
+    },
+    {
+      "id": "C92",
+      "category": "E",
+      "status": "implementation-gap",
+      "reason": "展开为 LDR Rm, [Rn]（取 funcval 首字即代码入口）+ BR (Rm) 两条。若 Rn 为闭包上下文寄存器（amd64 RDX / arm64 R26），LDR+BR 与源 JMP [RDX] 语义精确对齐：均解引用 funcval 首字取代码指针后跳转。编码：LDR x17,[x26] = 0xf9400351，BR x17 = 0xd61f0220。",
+      "forms": [],
+      "source_forms": "JMP (Rn) 等经寄存器间接跳转（指针已证明为 Go funcval 或已验证的 arm64 代码入口）",
+      "catalogued_mnemonics": 1,
+      "mnemonics": [
+        "JMP"
+      ],
+      "conditions": "指针来源必须已证明：指向 Go funcval（闭包调用路径，上下文寄存器合同见 go-runtime-abi.md 参考）或经阶段 5 验证的 arm64 代码入口。源 x86 代码地址不能直接作为 ARM64 跳转目标（跨架构地址不等价）。临时寄存器 Rm 不得与 Rn 相同。本行是 C03 U 分类的受限解除路径：证明集满足时按 E 级处理，否则仍为 U。",
+      "parent_id": "C03",
+      "unbound_mnemonics": [
+        "JMP"
+      ],
+      "family_names_without_encoding": [],
+      "operand_forms": [],
+      "source_form_policy": "Only the listed opcode, operand types, prefix and value predicates may be emitted.",
+      "vector_conditions": "",
+      "evidence_ids": "GS-ARM;GC6"
+    },
+    {
+      "id": "C93",
+      "category": "E",
+      "status": "implementation-gap",
+      "reason": "改为 B rel26 编码：0x14000000|imm26。语义差异：①基准——amd64 JMP rel32 以指令尾（PC+5）为基准，arm64 B 以指令自身地址（PC+0）为基准，偏移计算不扣除指令长度；②范围——amd64 ±2GiB，arm64 ±128MiB，超范围须经寄存器间接跳转（见 C92）；③对齐——arm64 B 要求目标 4 字节对齐。编码已在 go tool asm 对拍确认。",
+      "forms": [],
+      "source_forms": "运行时生成的 JMP rel32 相对跳转编码（如函数打桩库在运行时写入跳转指令字节）",
+      "catalogued_mnemonics": 1,
+      "mnemonics": [
+        "JMP"
+      ],
+      "conditions": "仅用于运行时机器码生成场景（Go 代码拼装跳转字节序列）；汇编文本层 JMP L 直接翻译不走本行。基准差异是最高频错因：从 amd64 迁移分支编码逻辑时，arm64 偏移 = 目标地址 - 分支指令地址（不减 4）。范围校验（±128MiB）和 4 字节对齐须在生成侧强制执行。",
+      "parent_id": "",
+      "unbound_mnemonics": [
+        "JMP"
+      ],
+      "family_names_without_encoding": [],
+      "operand_forms": [],
+      "source_form_policy": "Only the listed opcode, operand types, prefix and value predicates may be emitted.",
+      "vector_conditions": "",
+      "evidence_ids": "GS-ARM;QS"
     },
     {
       "id": "M09",
