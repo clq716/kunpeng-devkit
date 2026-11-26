@@ -107,6 +107,8 @@ COMPILE_CMD="blade build <目标> 2>&1"
 
 涉及独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，先读取阶段 4 的来源/委托记录及 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5，再按下方循环处理。Sonic Native 仅按已识别的存在性与 JIT/SL 模式确定工具参数，排错也不得分析生成代码具体逻辑，所有生成及重新生成必须且只能通过 `asm2arm_tool`。普通 Go 文件内嵌 CGO、手写 Plan9 和其他错误继续走原有两级查询；生成物的文件后缀不能改变其来源分类，原 JIT/SL 模式不得因报错擅自互换。
 
+avo 来源内核按阶段 3 选择分流：选 avo 生成路线的产物同属生成器产物，`.s` 后缀不把手写 Plan9 规则套用其上；生成与再生成只能经 avo 生成器（arm64 分支），排错回到 avo 源文件修改后重新生成，验证按黑盒口径（双架构构建、功能/差分、边界输入）执行，详见 [avo 生成链迁移参考](../source-migration-scan/references/avo-generation.md) §5。
+
 ```
 ATTEMPT = 1
 

@@ -27,6 +27,8 @@ metadata:
 
 **Sonic Native 识别即停止（优先于通用分析）**：只依据依赖声明、文件路径、已有生成配置和非生成的绑定声明，记录存在性及 `JIT / SL / 混合 / 未知`。确认存在后，转换/生成职责直接标记为“阶段 4：`asm2arm_tool`”，结束该 Native 项的实现分析；阶段 2 不阅读其 C/C++ 实现、生成的 Go 包装/机器码数组或汇编，不追踪 Loader 函数体、算法、ABI、栈元数据、转换可行性或 SVE 实现。模式证据不足就填“未知”并记录缺口，不通过研究实现补齐；同一项不重复识别。随后仅记录 LLVM/Clang 准备信息，继续分析其他普通依赖，不在本阶段运行工具。
 
+**avo 生成源识别即登记（与 Native 识别同优先级）**：发现 avo 生成器（`_generate/` 目录、`//go:build ignore` 生成器 Go 文件、go.mod 的 `github.com/mmcloughlin/avo` 依赖）时，仅登记生成器位置、其产物对应的内核文件及 arm64 生成分支的来源与可用性——上游 avo 仅支持 x86，arm64 生成须来自 fork 或项目自带分支，按已有文件与版本信息登记，证据不足标“待验证”。不读取生成器实现、不试编译、不跑探针；识别后停止该项深入分析，将路线选择（avo 再生成 / 算子匹配）写入 `stage_2_pending_items.md`，由阶段 3 统一提问。细则见 [avo 生成链迁移参考](../source-migration-scan/references/avo-generation.md)。
+
 ### 输入参数
 
 路径沿用[主 Skill 的工作目录约定](../SKILL.md#工作目录约定)。主编排传入只读原始路径 `SOURCE_ROOT`、工作目录 `WORK_DIR` 和供静态检查的副本路径 `PROJECT_ROOT="$WORK_DIR/source"`。`SKILL_DIR` 是本子 Skill 的上一级目录。
@@ -217,7 +219,7 @@ fi
 
 **后缀分流**：`.s`（小写）为 Plan 9 汇编，进 `STAGE2_ASM_FILES` 走本节流程；`.S`（大写）为 GNU as 汇编，按 CGO/C 侧登记（阶段 4 委托 `cpp-kunpeng-migration`），不入 Plan 9 数组。
 
-**生成物分流**：复用已有来源记录；Sonic Native 已移交 `asm2arm_tool`，不再读取其文件来重复判断归属。来源未知的疑似生成物记录待确认，不读取内容分类。本节仅处理 `STAGE2_ASM_FILES` 中已确认的手写汇编。
+**生成物分流**：复用已有来源记录；Sonic Native 已移交 `asm2arm_tool`，不再读取其文件来重复判断归属。avo 生成源已按执行边界节登记，同样不再读取其生成器或产物内容。来源未知的疑似生成物记录待确认，不读取内容分类。本节仅处理 `STAGE2_ASM_FILES` 中已确认的手写汇编。
 
 **本节允许的操作（文件级元数据，不读内容）**：
 

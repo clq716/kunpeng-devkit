@@ -2,6 +2,8 @@
 
 适用于阶段 3 已确认的普通汇编及其直接 Go 宿主。以下命令中 `SKILL_DIR` 是主 Skill，`WORK_DIR` 在原始源码区域外，`PROJECT_ROOT="$WORK_DIR/source"` 指向本轮临时源码树。选取的 `ASM_FILE` 和 Go 宿主均来自该树。一个工作目录中的图对应一次显式选取的源码集合。
 
+avo 生成源的内核在用户选择 avo 生成路线时不进入本流程（见 [avo 生成链迁移参考](../source-migration-scan/references/avo-generation.md)）；选择算子匹配路线的 avo 内核与全部手写 Plan9 内核均按本文执行。
+
 政策基线：性能优先与候选生成要求见主控「核心原则」；入口路由与交付形态见 4.2.2 的普通 Plan 9 段。本文档描述执行过程。
 
 按场景阅读（Plan 9 参考库唯一导航，参考库位于 `source-migration-scan/references/plan9/`）：
