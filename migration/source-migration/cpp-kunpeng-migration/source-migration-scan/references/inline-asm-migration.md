@@ -80,6 +80,66 @@ inline uint64_t get_timestamp() {
 #endif
 ```
 
+### 模式 4：对照表其余指令最小片段（MOV / XCHG / mfence / sfence / lock xadd / bsf / bsr）
+
+```cpp
+// MOV：数据传送无需内联汇编，直接用 C 赋值语句
+long dst = src;
+
+// XCHG：原子交换 → GCC __atomic 内置（aarch64 下编译器自动生成 LSE swp 或 ldxr+stxr 循环）
+long old = __atomic_exchange_n(&val, newv, __ATOMIC_SEQ_CST);
+// 次选 aarch64 指令（ARMv8.1-A LSE）：swp 新值入 x0、旧值出 x1
+__asm__ volatile("swp %1, %0, [%2]" : "=r"(old) : "r"(newv), "r"(&val) : "memory");
+
+// mfence/sfence：全内存屏障 / 写内存屏障 → dmb ish / dsb ish
+__asm__ volatile("dmb ish" ::: "memory");
+// 跨平台替代：__atomic_thread_fence(__ATOMIC_SEQ_CST) 或 __sync_synchronize()
+
+// lock xadd：原子读-改-写加 → __atomic_fetch_add（aarch64 下生成 ldaddal）
+int prev = __atomic_fetch_add(&counter, 1, __ATOMIC_SEQ_CST);
+// 次选 aarch64 LSE 指令（ARMv8.1-A）：ldaddal 返回旧值
+__asm__ volatile("ldaddal %1, %0, [%2]" : "=r"(prev) : "r"(1), "r"(&counter) : "memory");
+
+// bsf：最低置位位索引 → __builtin_ctz（aarch64 编译器生成 rbit+clz 组合）
+int low  = __builtin_ctz(mask);
+// bsr：最高置位位索引 → 31 - clz 组合（64 位用 63 - __builtin_clzll）
+int high = 31 - __builtin_clz(mask);
+```
+
+> `swp`/`ldaddal` 为 ARMv8.1-A LSE 指令，需 `-march=armv8.1-a` 或更高；基线 ARMv8.0 上 GCC 会自动回退到 `ldxr`+`stxr` 循环，因此优先使用 `__atomic_*` 内置函数。
+
+### 模式 5：x87 FPU 浮点指令（fld/fmul/fstp）
+
+aarch64 上**没有 x87 FPU**（栈式浮点寄存器、80 位中间精度均无对应），不能像整数指令那样找单条等价指令，**必须改写为高级语言或 intrinsics**：
+
+```cpp
+// 原始代码：x87 标量乘法（fld/fmul/fstp，AT&T 语法，仅 x86 可用）
+inline double x87_mul(double a, double b) {
+    double r;
+#if defined(__x86_64__)
+    __asm__ volatile(
+        "fldl  %1\n\t"    // 压栈：st(0) = a
+        "fmull %2\n\t"    // st(0) = st(0) * b
+        "fstpl %0\n\t"    // 结果存回 r 并出栈
+        : "=m"(r)
+        : "m"(a), "m"(b));
+    return r;
+#elif defined(__aarch64__)
+    // 改写为高级语言，编译器生成 aarch64 标量浮点指令（fmul d0, d0, d1）
+    return a * b;
+#endif
+}
+
+// x87 累加循环（fldz/fld/fmul/fadd/fstp）改写为标量 double 循环
+double dot(const double* a, const double* b, int n) {
+    double acc = 0.0;
+    for (int i = 0; i < n; i++) acc += a[i] * b[i];   // 编译器可自动向量化为 NEON float64x2_t（vfmaq_f64 / FMLA）
+    return acc;
+}
+```
+
+> 迁移要点：结果为 double 时，标量改写的舍入行为与 x87 存回 double 一致；若原代码依赖 x87 的 80 位中间精度（`long double`），aarch64 上需重新评估精度与性能差异。
+
 ## 优先策略
 
 > **优先使用 GCC 内置函数替代内联汇编**：
@@ -109,3 +169,4 @@ inline uint64_t get_timestamp() {
 | `__builtin_clzll(0)` 行为未定义 | 在调用前确保输入非零，或参考 `_BitScanReverse64` 案例先判断 |
 | aarch64 `mrs` 指令权限异常 | 检查是否在内核态或 EL0；用户态可访问的寄存器有限 |
 | 性能下降 | 内置函数已为编译器优化；如仍不满足，检查是否漏掉 `-O2/-O3` 编译选项 |
+| aarch64 编译报 x87 指令不支持 | x87 FPU 在 aarch64 无对应，参考模式 5 改写为高级语言/intrinsics |

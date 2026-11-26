@@ -76,11 +76,11 @@ MKL 侧通常统一 `-lmkl_rt`，KML 无统一运行时，**按实际使用的�
 |---------|---------|---------|
 | 仅 BLAS（`cblas_*`） | `-lmkl_rt` | `-lkblas` |
 | BLAS + LAPACK | `-lmkl_rt` | `-lklapack_full -lkblas -lkservice` |
-| VML / MATH（`v?*`、imf） | `-lmkl_rt` | `-lkm` |
+| VML / MATH（`v?*`、imf） | `-lmkl_rt` | VML：`-lkvml -lkm`；MATH：`-lkm` |
 | SPBLAS（稀疏） | `-lmkl_rt` | `-lkspblas`（部分场景另加 `-lkblas`） |
 | FFT | `-lmkl_rt` | `-lkfft`（单精度 `-lkfftf`） |
-| ISS 迭代求解器 | `-lmkl_rt` | `-lkiss` |
-| SCADSS 直接法（PARDISO 场景） | `-lmkl_rt` | `-lkscasolver -lkservice -lklapack_full -lkblas -lkm`（需 mpicc） |
+| ISS 迭代求解器 | `-lmkl_rt` | `-lksolver -lklapack_full -lkservice -lkblas -lstdc++` |
+| SCADSS 直接法（PARDISO 场景） | `-lmkl_rt` | `-lkscasolver -lklapack_full -lkservice -lkblas -lstdc++`（需 mpicc） |
 
 > **注意**：`-lkml_blas`/`-lkml_lapack` 不是有效链接名（`libkml_blas.so` 不存在），以 `-lkblas`/`-lklapack_full` 为准。
 
@@ -108,5 +108,5 @@ MKL 侧通常统一 `-lmkl_rt`，KML 无统一运行时，**按实际使用的�
 | [kml/](./kml/index.md) 按规则类型分级知识库 | R2 头文件案例（headers-types.md）、R6 链接案例（build-linking.md） |
 | [build-system-flags.md](./build-system-flags.md) | R3/R4/R5 完整模板与 `-march` 检测命令 |
 | [kml/index.md](./kml/index.md) | MKL 全子库映射与导航（VML/FFT/SOLVER/PARDISO 等） |
-| [mkl-migration.md](./mkl-migration.md) | MKL→KML/OpenBLAS 主链路（含 install-kml 命令契约） |
+| [mkl-migration.md](./mkl-migration.md) | MKL→KML/OpenBLAS 主链路映射与专有扩展接口表（`mkl_malloc`/`mkl_free`/`mkl_set_num_threads` 等）；install-kml 命令契约见 [kml/build-linking.md](./kml/build-linking.md) |
 | [intrinsics-migration.md](./intrinsics-migration.md) | R1 后续 `_mm*` 函数级替换（avx2ki/NEON/手动） |

@@ -1,6 +1,40 @@
-# 报告不覆盖场景特例（置空条目出路 + 非 MKL 库直换速查）
+# 报告不覆盖场景特例（变形替换改写手册 + 非 MKL 库直换速查）
 
-> 报告直换条目（replacement 非空）按报告直接执行，无需本文。本文覆盖两类报告不处理的内容：① **白名单置空条目的改写出路**——LAPACKE C 接口（KML 无封装）、SVML 非等宽/无对应、FFTW Fortran 接口差异；② **非 MKL 白名单库直换速查**——FFTW/OpenBLAS/LIBM 等不在 MKL 白名单内的符号，报告不覆盖，本文是唯一出处。
+> 报告直换条目（replacement 非空）按报告直接执行，无需本文；本文覆盖报告不完整处理的两类内容——**白名单置空条目与 MKL 专有扩展的变形改写出路**（LAPACKE/SVML/内存管理族/FFTW f77）与**非 MKL 白名单库直换速查**（后者为唯一出处）。
+
+---
+
+## MKL 内存管理族变形替换（mkl_malloc/mkl_calloc/mkl_realloc/mkl_free）
+
+`mkl_malloc` 族在 KML 无同名对应，走 C 标准库变形替换：`mkl_free` 直换 `free`，其余三个需调整参数顺序或组合多步。索引与裁决见 [../mkl-migration.md](../mkl-migration.md) 专有扩展表，本节为代码级改写手册：
+
+```cpp
+// 迁移前（MKL）
+double *p = (double *)mkl_malloc(bytes, 64);
+double *q = (double *)mkl_calloc(n, sizeof(double), 64);
+double *r = (double *)mkl_realloc(p, new_bytes);
+mkl_free(p);
+
+// 迁移后（C 标准库）
+#include <stdlib.h>
+#include <string.h>
+size_t p_al = ((bytes + 63) / 64) * 64;               // aligned_alloc 要求 size 为 alignment 整数倍，须向上取整
+double *p = (double *)aligned_alloc(64, p_al);         // mkl_malloc(size, align) → aligned_alloc(align, size)，参数顺序相反
+double *q = (double *)aligned_alloc(64, ((n * sizeof(double) + 63) / 64) * 64);
+memset(q, 0, n * sizeof(double));                     // mkl_calloc = aligned_alloc + memset 清零
+double *r = (double *)aligned_alloc(64, ((new_bytes + 63) / 64) * 64);
+memcpy(r, p, bytes < new_bytes ? bytes : new_bytes);  // mkl_realloc = 新块 + memcpy + free 旧块
+free(p);   // mkl_free → free，配对关系不变
+free(r);
+```
+
+**约束**：
+
+- **成对替换**：分配/释放两端必须同文件/同调用链一起改，只改一端会报 `undefined reference to mkl_malloc|mkl_free` 链接错误；`mkl_free` 只替换释放原 MKL 分配内存的调用，不得误替换标准 `malloc` 配对的 `free`
+- **不得交叉配对**：标准库路径内 `aligned_alloc` 配 `free`；若采用 KML 未文档化接口 `KmlAllocate`/`KmlCalloc`/`KmlFree`（kml_service.h，签名与 MKL 一致、实参零改动、需链接 `-lkservice`），须按 [../mkl-migration.md](../mkl-migration.md)「新符号引入门槛」第 2 档验证，且不得与标准库交叉配对
+- `kml_fft_malloc`/`kml_fft_free` 仅限 KML_FFT 内部配对使用，不能用于替换 `mkl_malloc`/`mkl_free`
+- `mkl_free_buffers`/`mkl_mem_stat`（MKL 内存统计服务）无对应，按最小修改原则宏隔离保留
+- 编译要求：`aligned_alloc` 需 C11（`-std=c11`/`-std=gnu11`）或 C++17；旧标准项目可退 `posix_memalign(&ptr, alignment, size)`（返回 int 状态码，参数顺序又不同）
 
 ---
 
@@ -39,9 +73,31 @@ gcc app.c -o app -fopenmp \
 
 **非等宽条目**（如 `__svml_sin4`——double 4-wide，KML 仅有 2-wide `_ZGVnN2v_sin`）：按 KML 支持的宽度分块循环调用，或改回标量函数。
 
-**KML 无对应函数**（acos/asin/erf/log2/exp10/cbrt/hypot 等）：改回标准标量 `acos`/`erf` 等，交给编译器自动向量化——GCC 向量化调用 KML_SVML 见《Kunpeng HPCKit 开发指南》"KML_SVML库函数说明 > 编译器自动向量化 > GCC向量化方法"；毕昇编译器见同章节"毕昇编译器向量化方法"。
+**KML 无对应函数**（acos/asin/erf/log2/exp10/cbrt/hypot 等）：改回标准标量 `acos`/`erf` 等，交给编译器自动向量化（GCC/毕昇向量化调用 KML_SVML 的方法均见《Kunpeng HPCKit 开发指南》"KML_SVML库函数说明 > 编译器自动向量化"章节）。
 
 **手工调用 `__svml_*` 的特殊场景**（罕见，见于手工向量化代码）：推荐删除手工调用改回标量函数交编译器向量化；坚持保留的按等宽符号对照替换并链接 KML_SVML。
+
+---
+
+## MKL VML（vsSin/vdExp → vssin/vdexp，仅函数名差异）
+
+官方迁移指南确认 KML_VML 与 MKL VML **所有接口入参完全一致，仅函数名存在差异**（`v?Sin`→`v?sin`、`v?Exp`→`v?exp`），改名后源码其余部分不动：
+
+```cpp
+// 迁移前（MKL VML）
+#include "mkl_vml.h"
+int n = 1024;
+vsSin(n, a, y);        // y[i] = sin(a[i])，单精度
+vdExp(n, a, y);        // y[i] = exp(a[i])，双精度
+
+// 迁移后（KML_VML）
+#include "kvml.h"
+int n = 1024;
+vssin(n, a, y);
+vdexp(n, a, y);
+```
+
+链接：`gcc ... -lkvml -lkm`（VML 无线程设置函数，单/多线程能力由库版本路径 `.../kvml/single|multi` 决定）。
 
 ---
 
@@ -55,15 +111,7 @@ gcc app.c -o app -fopenmp \
 
 ## 非 MKL 白名单库直换速查（advisor 报告与 MKL 白名单均不覆盖）
 
-**FFTW → KML_FFT 前缀全局替换**：
-
-```text
-fftw_ 前缀接口  → kml_fft_ 前缀
-fftwf_ 前缀接口 → kml_fftf_ 前缀
-FFTW_ 宏常量   → KML_FFT_ 宏常量
-#include <fftw.h> → #include <kfft.h>
-链接 -lfftw3 → -lkfft，-lfftw3f → -lkfftf
-```
+**FFTW → KML_FFT 前缀全局替换**（`fftw_` → `kml_fft_`，单精度 `fftwf_` → `kml_fftf_`，宏 `FFTW_*` → `KML_FFT_*`，头文件替换见下方代码；链接 `-lfftw3` → `-lkfft`、`-lfftw3f` → `-lkfftf`）：
 
 ```cpp
 // 迁移前                          // 迁移后

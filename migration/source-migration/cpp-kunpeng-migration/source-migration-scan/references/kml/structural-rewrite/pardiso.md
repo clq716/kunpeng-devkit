@@ -50,7 +50,7 @@ ierr = KmlScadssFactorize(solver, A, &optFact, &scaOptFact);       // 对应 pha
 ierr = KmlScadssSolve(solver, B, X, &optSolve, &scaOptSolve);      // 对应 phase=33
 ```
 
-链接：`-lkscasolver -lkservice -lklapack_full -lkblas -lkm`。注意：SCADSS 依赖 MPI（mpicc 编译），即使单机场景。
+链接：`mpicc ... -lkscasolver -lklapack_full -lkservice -lkblas -lstdc++`（毕昇编译器用 `-lc++`）。注意：SCADSS 依赖 MPI（mpicc 编译），即使单机场景。
 
 ---
 
@@ -58,7 +58,7 @@ ierr = KmlScadssSolve(solver, B, X, &optSolve, &scaOptSolve);      // 对应 pha
 
 ## 案例：PARDISO phase 拆解（直调式风格）
 
-迁移前代码见上方规则节迁移示例。除对象式接口外，SCADSS 亦提供**直调式阶段函数**（`mtype=2`（SPD）用 Spd 系列，`mtype=4`（HPD）用 Hpd 系列；组合 phase=12/23 依次调用对应阶段函数）：
+迁移前代码见上方规则节迁移示例。此处采用**直调式阶段函数**，`mtype` 与 phase 的对应关系见上方 phase 映射规则：
 
 ```cpp
 // 迁移后（KML SCADSS，Spd 系列）
@@ -72,4 +72,4 @@ ierr = KmlScadssSpdSolveDI(&handle, nrhs, x, ldx, b, ldb); // phase=33
 ierr = KmlScadssSpdCleanDI(&handle);        // phase=-1
 ```
 
-链接：`mpicc ... -lkscasolver -lkservice -lklapack_full -lkblas -lkm`。**SCADSS 依赖 MPI（mpicc 编译），即使单机场景**。
+链接：同上方规则节（链接命令、毕昇 `-lc++` 及依赖 MPI 注意事项均见上）。

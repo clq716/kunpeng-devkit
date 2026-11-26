@@ -46,9 +46,11 @@ options:
 
 按用户选择处理：
 
-- **provide\_path**（自定义输入）：用户提供包含 `ai-migration` 的目录或 `.tar.gz` 压缩包后，传入 `--tool-dir <目录>` 或 `--archive <tar.gz路径>` 重新执行脚本，脚本将其保存到 `/opt/kunpeng-migration/tools` 下并完成校验与路径写入；校验失败则回到本提问。
-- **download**：用户确认重试时重新执行脚本；若用户从 DevKit 下载门户 `https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew` 手动下载了 `Linux-Kunpeng` 工具包，传入 `--archive <tar.gz路径>` 执行脚本，解压保存到 `/opt/kunpeng-migration/tools` 下并完成校验，就绪后进入 4.1.2。
-- **abort**：终止阶段 4，不进入 4.2。
+- **provide\_path**：用户给出包含 `ai-migration` 的目录或 `.tar.gz` 压缩包，传 `--tool-dir <目录>` 或 `--archive <路径>` 重新执行脚本
+- **download**：用户确认重试时重新执行脚本；手动下载时从 DevKit 门户 `https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew` 获取 `Linux-Kunpeng` 工具包，传 `--archive <路径>`
+- **abort**：终止阶段 4，不进入 4.2
+
+前两种路径脚本均保存到 `/opt/kunpeng-migration/tools` 并完成校验与路径写入；校验失败回到本提问，就绪后进入 4.1.2。
 
 #### 4.1.1.1 AI Migration Tool 命令接口
 
@@ -138,11 +140,7 @@ SCAN_RC=${PIPESTATUS[0]}
 (( SCAN_RC == 0 )) || exit "$SCAN_RC"
 ```
 
-> `-r all` 表示输出全部报告格式（json / html / csv）。
-
-> `-np` 指定扫描线程数，取当前机器 CPU 数的一半，避免占满 CPU 影响其他任务。
-
-> `-s` 按 4.1.2 普查结果取值：无 Fortran 省略（用默认），有 Fortran 用 `'c, c++, asm, fortran'`，并按项目实际编译器追加 `-f <gfortran9|flang2.5.0.1 等>`（未知时省略，用默认 `flang2.5.0.1`）。
+> 参数取值：`-r all` 输出全部报告格式（json/html/csv）；`-np` 取 CPU 数一半避免占满；`-s`/`-f` 按 4.1.2 普查结果取值。
 
 > **扫描命令调不起来时**：若 `"${AI_MIGRATION_DIR}/ai-migration" porting src-mig` 无法启动（命令找不到、二进制报错、段错误、缺动态库或不支持该子命令等），不要尝试获取其他扫描可执行文件。回到 4.1.1 重新校验工具包架构和 `porting src-mig --help`；当前工具包无效时，按默认配置重新获取 AI Migration Tool，仍失败再向用户提问。
 
@@ -156,62 +154,15 @@ SCAN_RC=${PIPESTATUS[0]}
 "${AI_MIGRATION_DIR}/ai-migration" source-migration scan "$DEVKIT_REPORT_DIR" --work-dir "$WORK_DIR"
 ```
 
-> **命令前置条件**：`${AI_MIGRATION_DIR}/ai-migration` 已在 4.1.1 验证；`$DEVKIT_REPORT_DIR` 作为 `scan` 的位置参数传入；`--work-dir` 指定摘要输出工作目录。原子命令自动探测 CSV 表头列索引（兼容不同工具版本的列顺序差异）。
->
-> **命令输出**：
-> - `$DEVKIT_REPORT_DIR/summary.txt`
-> - `$WORK_DIR/reports/devkit_summary.json` 
->
-> **命令退出码**：
->
-> | 退出码 | 含义 |
-> |-------|------|
-> | 0 | 成功（已找到并汇总 CSV 报告） |
-> | 1 | 环境校验失败（`DEVKIT_REPORT_DIR` 未设置或不存在） |
-> | 2 | 未找到 CSV，或目录中仅有 HTML 报告（当前原子命令不处理 HTML） |
-> | 3 | CSV 表头格式不符合预期（无 `PortingCategory` 或 `Level` 列） |
-> | 4 | JSON 摘要输出失败 |
->
-> 失败时按退出码定位：检查目录与文件存在性（1/2）、表头兼容性（3）或磁盘/权限问题（4）。
->
-> **JSON 摘要生成工具自动降级**（原子命令内部处理，无需手动干预，纯 shell 实现不依赖 python）：
->
-> | 优先级 | 工具 | 适用场景 |
-> |-------|------|----------|
-> | 1 | `jq` | 服务器标准工具（首选） |
-> | 2 | `awk` 手工拼接 | jq 不可用时的兜底（语法未校验，标记 `_fallback: awk_manual_no_jq`） |
->
-> 脚本按 jq → awk 顺序自动选择可用工具，**任何环境下均能生成可读取的 JSON 摘要**，但仅 jq 路径会做语法校验。降级路径下若需严格 JSON 校验，事后用 `jq . devkit_summary.json` 或 `python3 -m json.tool devkit_summary.json` 二次校验即可。
+> 输出 `$DEVKIT_REPORT_DIR/summary.txt` 与 `$WORK_DIR/reports/devkit_summary.json`。退出码：`0` 成功、`1` 环境校验失败、`2` 无 CSV/仅有 HTML、`3` 表头不兼容、`4` JSON 输出失败；失败时按对应环节（目录/文件存在性、表头兼容性、磁盘/权限）排查。JSON 摘要生成内置 jq → awk 自动降级（纯 shell，无需手动干预），任何环境均可生成；降级路径需严格校验时事后执行 `jq . devkit_summary.json`。
 
 **读取 JSON 摘要供后续阶段使用：**
 
 ```bash
-# 后续阶段统一通过 AI Migration Tool 命令读取摘要，二级工具（jq / awk）兜底已封装
 "${AI_MIGRATION_DIR}/ai-migration" source-migration read-summary <field> --work-dir "$WORK_DIR"
 ```
 
-> **命令实现**：封装 jq → awk 降级路径（纯 shell 实现，不依赖 python），**任何环境下均可读取生成的 JSON 摘要**，无需 agent 自行判断工具可用性。
->
-> **支持的字段**：
->
-> | 字段 | 用途 | 典型用法 |
-> |------|------|---------|
-> | `rule_categories` | Rule 级问题类别列表（每行一个） | 4.2.0-prelude / 4.2.0 / 4.2.5 触发条件判定 |
-> | `categories` | 按 Category 统计的总数 | 输出 `category<TAB>total<TAB>rule` 三列 |
-> | `rule_detail_sample` | Rule 明细示例 | 输出 `[CATEGORY] LOCATION: SUGGESTION` |
-> | `all` | 依次输出以上三段（空行分隔） | 调试/全量预览 |
-> | `has_rule` | 判定 Rule 类别是否非空 | `if "${AI_MIGRATION_DIR}/ai-migration" source-migration read-summary has_rule --work-dir "$WORK_DIR" >/dev/null; then ...` |
-> | `has <CATEGORY>` | 判定指定类别是否在 Rule 列表中 | `"${AI_MIGRATION_DIR}/ai-migration" source-migration read-summary has INTRINSICS --work-dir "$WORK_DIR"` |
->
-> **命令退出码**：
->
-> | 退出码 | 含义 |
-> |-------|------|
-> | 0 | 成功（has_rule/has 检查且条件满足） |
-> | 1 | 参数/环境错误（参数缺失、`WORK_DIR` 未设置、JSON 文件不存在或为空） |
-> | 2 | 字段名无效 |
-> | 11 | `has_rule` 检查：Rule 类别列表为空 |
-> | 12 | `has <CATEGORY>` 检查：未找到该类别 |
+> 支持字段：`rule_categories`（Rule 级类别列表，用于 4.2.0-prelude/4.2.0/4.2.5 触发判定）、`categories`（类别统计 `category<TAB>total<TAB>rule`）、`rule_detail_sample`（`[CATEGORY] LOCATION: SUGGESTION`）、`all`（依次输出以上三段）、`has_rule`（判定 Rule 类别非空）、`has <CATEGORY>`（判定指定类别在 Rule 列表中）。退出码：`0` 成功/条件满足、`1` 参数/环境错误、`2` 字段无效、`11` Rule 类别列表为空、`12` 未找到类别。
 >
 > **后续阶段读取约定**：4.2.0-prelude、4.2.0、4.2.5 等章节统一通过 `"${AI_MIGRATION_DIR}/ai-migration" source-migration read-summary <field> --work-dir "$WORK_DIR"` 读取摘要，**不得**直接 `cat` 报告 CSV 文件或内联 `jq`/`awk` 代码，避免上下文膨胀与工具可用性判断逻辑散落。
 
@@ -220,7 +171,7 @@ SCAN_RC=${PIPESTATUS[0]}
 | DevKit 问题修改级别 | 修改策略 |
 | --- | --- |
 | 规则项（Rule） | **必须**采用 DevKit 扫描报告中的建议进行修改，不可跳过 |
-| 建议项（Suggestion） | 参考 DevKit 扫描报告中的建议进行修改，酌情执行 |
+| 建议项（Suggestion） | 逐条评估 DevKit 建议：可安全替换的直接替换；无法确定影响的将处置决定（替换/不替换及理由）记录到 `$WORK_DIR/reports/user_decisions.txt`，禁止静默跳过 |
 
 **报告中常见问题类型（PortingCategory）及对应修改级别：**
 
@@ -236,17 +187,60 @@ SCAN_RC=${PIPESTATUS[0]}
 | `PRECOMPILED_MACRO`（#if 缺少 aarch64 分支） | Suggestion（建议） | 建议补充 `#elif defined(__aarch64__)` 分支 |
 | `BUILTIN_ASSEMBLES`（x86 内联汇编指令） | Suggestion（建议） | 建议改为 ARM 等价指令或跨平台替代 |
 
+### 4.1.5 获取替换建议（处理报告条目前的必经步骤）
+
+> **执行要求**：处理报告条目前，按以下步骤确定每个条目的替换内容；Suggestion 已含明确替换接口名的条目直接采用并进入 4.2 对应小节，**禁止跳过条目**。
+
+**步骤 1 — 检查 Suggestion**：读取 `devkit_summary.json` / `summary.txt` 中条目的 Suggestion 字段；含明确替换接口名时采用，不含则进入步骤 2。
+
+**步骤 2 — 解析 `*_en.json` 详细报告**：4.1.3 扫描使用 `-r all`，`$DEVKIT_REPORT_DIR` 下会生成 `*_en.json` 详细报告（含逐条目完整 description/suggestion 字段）。按「文件 + 行号」定位对应条目，提取替换建议：
+
+```bash
+ls "$DEVKIT_REPORT_DIR"/*_en.json
+# 按 location（文件+行号）过滤条目，读取该条目的完整 suggestion 字段作为替换内容
+```
+
+**步骤 3 — patch 兜底**：步骤 2 仍无替换内容时，检查 `$DEVKIT_REPORT_DIR` 下是否存在 DevKit 生成的补丁文件（`*.patch` / `*.diff`），直接读取补丁内容获取替换代码。
+
+**步骤 4 — 规则库映射**：以上均无替换内容时，必须用文件读取工具**打开并读取**下表对应规则文件，依据其中的映射关系确定替换接口、头文件与链接库：
+
+| 报告类别 | 规则文件 |
+| --- | --- |
+| MKL 及库映射（BLAS/LAPACK/VML/FFT/SPBLAS/SOLVER/SCALAPACK） | [references/kml/index.md](./references/kml/index.md) 决策树选择子库文件；MKL 专有扩展（`mkl_malloc`/`mkl_free`/`mkl_set_num_threads` 等）直接见 [references/mkl-migration.md](./references/mkl-migration.md) 专有扩展接口表 |
+| INTRINSICS / INTRINSICS_LIBRARY | [references/intrinsics-migration.md](./references/intrinsics-migration.md) |
+| INLINE_ASM | [references/inline-asm-migration.md](./references/inline-asm-migration.md) |
+| 头文件 / 编译选项 | [references/x86-header-migration.md](./references/x86-header-migration.md) / [references/header-compiler-option-rules.md](./references/header-compiler-option-rules.md) / [references/build-system-flags.md](./references/build-system-flags.md) |
+
+**步骤 5 — 主动发现（工具白名单 + 目标机头文件 + agent 语义推理）**：步骤 4 规则库仍无映射时，按顺序主动查找替换依据，**禁止直接跳到宏隔离**：
+
+1. **工具白名单直查**：检索 AI Migration 工具包目录（4.1.1 定位）内的 MKL→KML 替换白名单 `migration/cc_mkl_kml.json`，按符号名查条目 description 获取替换说明（文件不存在则跳过本条）
+2. **目标机头文件原型**：`grep -rn "<符号名>" "$KML_INCLUDE/"` 命中原型时，按 [references/mkl-migration.md](./references/mkl-migration.md)「新符号引入门槛」第 2 档验证后采用（如 `kml_service.h` 的 `KmlAllocate` 族）
+3. **agent 语义推理**：基于 KML 子库语义映射（如 `Dfti*` → kml_fft 结构改写、稀疏接口 → KML_SPBLAS）推理替换方案，仅在结论明确（目标接口在官方开发指南或 `$KML_INCLUDE` 头文件中可查证）时采用，代码注释标注 `/* agent 推理替换，请复核 */`
+4. 本步骤第 2/3 档替换均须登记到 `$WORK_DIR/reports/agent_free_replacements.txt`（一行一条：`符号 | 文件:行号 | 替换为 | 证据级别（头文件原型/语义推理）`），供阶段 6 汇总供用户复核
+
+**输出**：替换内容落实后回到 4.2 对应小节执行修改；5 个步骤均确认无对应实现的功能点，按 4.2 最小修改原则以宏隔离保留，不得删除，并执行以下两项：
+
+- **无对应清单留痕**：将「位置（文件+行号）、问题类型（函数/头文件/编译选项/汇编）、处置方式（宏隔离保留 x86 路径/降级实现/禁用分支）」汇总记录到 `$WORK_DIR/reports/no_replacement.txt`，供用户事后审计哪些功能被降级或禁用。
+- **核心功能须用户确认**：确认无对应的功能点属于核心功能（非可选的性能优化路径）时，**必须向用户提问**确认处置方式（保留 x86 路径仅在 x86 可用 / 降级实现 / 禁用该功能），不得由 agent 自行选择禁用。
+
 ## 4.2 源码/构建适配修改
 
 扫描完成后，按以下顺序进行源码与构建配置适配。所有修改须遵循**双架构兼容**原则：修改后 x86 和 kunpeng 均能正常编译，不删除任何原有的 x86 实现。
 
+> **最小修改原则（强制，迁移前后文件内容不得缺失）**：
+>
+> 1. **只改报告条目指向的位置**：仅修改扫描报告条目指向的代码行及为其编译所需的构建配置，不重排、不重构、不"顺手"清理无关代码，不整文件重写。
+> 2. **禁止以删除代替迁移**：x86 专属内容（intrinsics、内联汇编、专有头文件、MKL 调用）一律用架构宏隔离保留原实现；无 aarch64 对应实现的功能，用 `#if defined(__x86_64__)` 保留原路径 + `#else` 分支给出降级实现或 `/* TODO: aarch64 无对应，暂走 x86 禁用 */`，**不得直接删除函数、调用点、代码块或整个文件**。
+> 3. **结果复核**：迁移后单文件行数不应大幅缩减（仅允许减少被替换的行）；完成后按 4.3.4 用 `git diff --numstat` 复核，出现"删除行远多于新增行"的文件必须回查是否误删内容。
+
 > **修改顺序**：
 > 1. 4.2.0-prelude（确定 AVX/MKL 替代策略）— 须最先完成，读取阶段 2 用户决策，确定后续 4.2.0~4.2.5 采用的替代方案
-> 2. 4.2.0（安装 avx2ki KSL 库）— **仅当报告中存在 `INTRINSICS_LIBRARY`（avx2ki_option）或 `INTRINSICS` 类型的 Rule 级别问题，且用户在阶段 2 选择鲲鹏方案 KSL/avx2ki 时执行**；若用户选择开源 NEON 方案则跳过 KSL 安装，改走 4.2.0-alt
-> 3. 4.2.1（aarch64 全局编译选项）— 编译前必做基础配置
-> 4. 4.2.2 ~ 4.2.7 按 DevKit 扫描报告逐条处理源码问题（Rule 级别优先）
+> 2. 4.1.5（获取替换建议）— 处理报告条目前执行：Suggestion 无明确替换接口名的条目，按步骤依次加载 `*_en.json` 报告、patch 兜底、规则库映射，形成替换内容后再修改
+> 3. 4.2.0（安装 avx2ki KSL 库）— **仅当报告中存在 `INTRINSICS_LIBRARY`（avx2ki_option）或 `INTRINSICS` 类型的 Rule 级别问题，且用户在阶段 2 选择鲲鹏方案 KSL/avx2ki 时执行**；若用户选择开源 NEON 方案则跳过 KSL 安装，改走 4.2.0-alt
+> 4. 4.2.1（aarch64 全局编译选项）— 编译前必做基础配置
+> 5. 4.2.2 ~ 4.2.7 按 DevKit 扫描报告逐条处理源码问题（Rule 级别优先）
 
-> **规则检索总入口**：全部"头文件替换 + 编译选项替换"规则按「DevKit 扫描分类 × 用户决策（`AVX_STRATEGY`/`MKL_STRATEGY`）× 修改级别（Rule/Suggestion）」交叉索引，见 [references/header-compiler-option-rules.md](./references/header-compiler-option-rules.md)；命中规则类别后跳转对应锚点文档获取完整模板。
+> **规则检索总入口**：全部"头文件替换 + 编译选项替换"规则按「DevKit 扫描分类 × 用户决策（`AVX_STRATEGY`/`MKL_STRATEGY`）× 修改级别（Rule/Suggestion）」交叉索引，必须读取 [references/header-compiler-option-rules.md](./references/header-compiler-option-rules.md)；命中规则类别后打开对应锚点文档获取完整模板。
 
 ***
 
@@ -303,20 +297,7 @@ cat $WORK_DIR/reports/user_decisions.txt
 > - stdout 打印 `KSL_INCLUDE=<路径>` 与 `KSL_LIB=<路径>`
 > - 路径同时写入 `$WORK_DIR/reports/ksl_path.txt`，供后续编译选项使用
 >
-> **命令退出码**：
->
-> | 退出码 | 含义 |
-> |-------|------|
-> | 0 | 成功 |
-> | 1 | 参数/环境校验失败（`WORK_DIR` 未设置、缺少 `wget`/`unzip`/`find` 或 RPM 安装工具） |
-> | 2 | 下载失败或文件不完整 |
-> | 3 | 解压失败 |
-> | 4 | 解压后未找到 RPM 包 |
-> | 5 | RPM 安装失败 |
-> | 6 | 安装后验证失败（未找到 `avx2ki.h` 或 `libavx2ki.so`） |
-> | 7 | 路径持久化写入失败 |
->
-> 失败时按退出码定位问题：检查网络（2）、zip 完整性（3）、包结构（4）、RPM 依赖（5）、安装路径（6）、磁盘/权限（7）。
+> 退出码见 4.1.1.1 的 install-ksl 说明（`0` 成功，`1`~`7` 为环境校验/下载/解压/无 RPM/RPM 安装/安装验证/路径写入失败）；失败时按对应环节（网络、zip 完整性、RPM 依赖、安装路径、磁盘/权限）排查后重试。
 
 #### 4.2.0.2 读取安装路径
 
@@ -390,10 +371,10 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 
 **按构建系统添加全局编译选项：**
 
-**详细修改案例（Bazel `.bazelrc` / CMake `CMakeLists.txt` / Make `Makefile` 三个完整模板、全局编译选项对照表、`-march` 检测命令、执行流程、失败处置）见** [references/build-system-flags.md](./references/build-system-flags.md)。本节仅给出执行摘要：
+**详细修改案例（Bazel `.bazelrc` / CMake `CMakeLists.txt` / Make `Makefile` 三个完整模板、全局编译选项对照表、`-march` 检测命令、执行流程、失败处置）必须读取** [references/build-system-flags.md](./references/build-system-flags.md)。本节仅给出执行摘要：
 
 - **Bazel**：在 `.bazelrc` 的 `build:linux_aarch64` 配置段追加 `--copt` / `--cxxopt` / `--linkopt`
-- **CMake**：用 `if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")` 隔离，必要时 `string(REPLACE ...)` 移除 `-mavx*`
+- **CMake**：用 `if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")` 隔离，原配置含 `-mavx*` 时用 `string(REPLACE ...)` 移除
 - **Make**：用 `ifeq ($(shell uname -m),aarch64)` 隔离，`$(filter-out ...)` 移除 x86 指令
 - **关键策略**：
   - `AVX_STRATEGY=ksl` → 添加 `-I/usr/local/ksl/include/` 与 `-L/usr/local/ksl/lib/ -lavx2ki -lm`
@@ -409,7 +390,7 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 
 **问题定位**：DevKit 报告给出了包含 x86 专属头文件的源文件路径和行号，直接跳转到对应行。
 
-**详细修改案例、头文件对照表与失败处置见** [references/x86-header-migration.md](./references/x86-header-migration.md)。本节仅给出执行摘要：
+**详细修改案例、头文件对照表与失败处置必须读取** [references/x86-header-migration.md](./references/x86-header-migration.md)。本节仅给出执行摘要：
 
 - **修改方法**：用架构宏将 `#include` 语句包裹，鲲鹏侧按 `AVX_STRATEGY` 引入 `<avx2ki.h>`（`ksl`）或 `<arm_neon.h>`（`neon`）
 - **整体保护**：若整个源文件都是 x86 专属 SIMD，在文件顶部用 `#if defined(__x86_64__)` 整体包裹
@@ -426,7 +407,7 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 
 #### 4.2.3.1 按 AVX_STRATEGY 选择替代策略
 
-替代方案由 4.2.0-prelude 确定的 `AVX_STRATEGY` 决定。**详细修改案例（avx2ki 兼容层代码、NEON 改写样例、常见 intrinsics 映射对照表、avx2ki 不覆盖函数的手动替换）见** [references/intrinsics-migration.md](./references/intrinsics-migration.md)。本节仅给出策略摘要：
+替代方案由 4.2.0-prelude 确定的 `AVX_STRATEGY` 决定。**详细修改案例（avx2ki 兼容层代码、NEON 改写样例、常见 intrinsics 映射对照表、avx2ki 不覆盖函数的手动替换）必须读取** [references/intrinsics-migration.md](./references/intrinsics-migration.md)。本节仅给出策略摘要：
 
 | `AVX_STRATEGY` | 推荐案例 | 改造量 |
 |----------------|---------|--------|
@@ -438,7 +419,7 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 
 #### 4.2.3.2 对于 avx2ki 不覆盖的 intrinsics，使用架构宏隔离 + ARM 替代
 
-**详细修改案例（`_BitScanReverse64` 位扫描、策略 A/B/C 完整代码模板、策略与 `AVX_STRATEGY` 对应关系）见** [references/intrinsics-migration.md](./references/intrinsics-migration.md) 案例 3 与案例 4。
+**详细修改案例（`_BitScanReverse64` 位扫描、策略 A/B/C 完整代码模板、策略与 `AVX_STRATEGY` 对应关系）必须读取** [references/intrinsics-migration.md](./references/intrinsics-migration.md) 案例 3 与案例 4。
 
 **策略选择速查**：
 - **策略 A**（架构宏隔离 + ARM NEON 替代）— 性能不退化，推荐用于热点路径
@@ -455,28 +436,15 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 
 **修改方法**：架构宏隔离，并为 aarch64 提供等价实现。
 
-**报告中出现的 x86 汇编指令及 ARM 替代方式：**
+**常见指令**（`MOV`/`CPUID`/`XCHG`/`XGETBV`/`rdtsc`/`mfence`/`lock xadd`/`bsf`/`bsr`）的 ARM 等价指令与跨平台替代对照必须读取 [references/inline-asm-migration.md](./references/inline-asm-migration.md)。
 
-| x86 汇编指令 | 用途 | ARM aarch64 替代 | 跨平台替代 |
-| --- | --- | --- | --- |
-| `MOV` | 数据传送 | `LDR`/`MOV`/`STR`（视操作数） | 直接使用 C 赋值语句 |
-| `CPUID` | 读取 CPU 信息 | `mrs x0, MIDR_EL1` 读 CPU 型号 | `getauxval(AT_HWCAP)` |
-| `XCHG` | 原子交换 | `SWP` / `LDXR`+`STXR` | `__atomic_exchange_n()` |
-| `XGETBV` | 读取 XCR 寄存器 | `mrs %0, fpcr` 读浮点控制寄存器 | 条件编译禁用 |
-| `rdtsc` | 读 CPU 时钟周期 | `mrs %0, cntvct_el0` | `clock_gettime(CLOCK_MONOTONIC)` |
-| `mfence`/`sfence` | 内存屏障 | `dmb ish` / `dsb ish` | `__sync_synchronize()` |
-| `lock xadd` | 原子加 | `ldadd` / `ldaddal` | `__atomic_fetch_add()` |
-| `bsf`/`bsr` | 位扫描 | `rbit`+`clz` 组合 | `__builtin_ctz()` / `__builtin_clz()` |
-
-> **详细修改模式（CPUID 案例、rdtsc 时钟周期案例、通用修改框架）见** [references/inline-asm-migration.md](./references/inline-asm-migration.md)。本节仅给出执行摘要：
+> **详细修改模式（CPUID 案例、rdtsc 时钟周期案例、通用修改框架）必须读取** [references/inline-asm-migration.md](./references/inline-asm-migration.md)。本节仅给出执行摘要：
 >
 > - **修改方法**：架构宏隔离（保留 x86 实现，aarch64 侧用 ARM 指令或 GCC 内置函数替代）
 > - **优先策略**：优先使用 GCC 内置函数（`__builtin_popcount` / `__builtin_ctz` / `__builtin_clz` / `__atomic_*`），编译器自动选择最优指令，无需手动区分架构
-> - **agent 工作流**：阅读 references → 在上表查找指令 → 按优先级选择替代 → 双架构编译验证
+> - **agent 工作流**：阅读 references → 在对照表查找指令 → 按优先级选择替代 → 双架构编译验证
 
 ***
-
-
 
 ### 4.2.5 替换 Intel MKL 函数为 KML 或 OpenBLAS（`INVALID_CATEGORY` 类型，Rule 级别）
 
@@ -494,13 +462,13 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 - KML 迁移指南：`https://www.hikunpeng.com/document/detail/en/kunpengaccel/math-lib/migration/kunpengaccel_12_0001.html`
 - OpenBLAS 获取：`https://www.openblas.net` 或通过系统包管理器安装
 
-**详细修改案例（KML/OpenBLAS 安装命令、头文件引用修改、API 兼容函数表、Bazel/CMake/Make 链接模板、MKL 专有扩展接口处理）见** [references/mkl-migration.md](./references/mkl-migration.md)。若报告涉及 BLAS/LAPACK 之外的数学库（VML/SPBLAS/FFT/SOLVER/PARDISO/SCALAPACK，或 FFTW/PETSc/MUMPs/HYPRE/OpenBLAS/LIBM），完整子库映射规则与迁移代码示例见 [references/kml/index.md](./references/kml/index.md)（按规则类型分级的知识库导航）。本节仅给出执行摘要：
+**`MKL_STRATEGY` 策略选择（含 OpenBLAS 安装与链接）与 MKL 专有扩展接口处理见** [references/mkl-migration.md](./references/mkl-migration.md)；KML 安装命令与退出码、Bazel/CMake/Make 链接模板见 [references/kml/build-linking.md](./references/kml/build-linking.md)；头文件引用修改（mkl.h 拆分、双架构隔离）见 [references/kml/headers-types.md](./references/kml/headers-types.md)。若报告涉及 BLAS/LAPACK 之外的数学库（VML/SPBLAS/FFT/SOLVER/PARDISO/SCALAPACK，或 FFTW/PETSc/MUMPs/HYPRE/OpenBLAS/LIBM），完整子库映射规则与迁移代码示例见 [references/kml/index.md](./references/kml/index.md)（按规则类型分级的知识库导航）。本节仅给出执行摘要：
 
 - **4.2.5.1 安装**：按 `MKL_STRATEGY` 二选一（`kml` → 执行 `install-kml` 自动安装 BoostKit KML RPM，见下方 4.2.5.1 小节；`openblas` → dnf/apt/源码安装）
 - **4.2.5.2 头文件**：用 `#if defined(__aarch64__)` 切换 `kblas.h`（KML）/ `cblas.h`（OpenBLAS）与 `mkl.h`（x86）
 - **4.2.5.3 函数调用**：CBLAS/LAPACK 接口与 MKL 完全兼容，**无需改函数调用代码**，仅切换链接库
 - **4.2.5.4 构建系统**：按 `MKL_STRATEGY` 二选一修改 Bazel/CMake/Make 链接选项
-- **MKL 专有扩展**：参考报告条目 description，落地前与 `$KML_INCLUDE` 下 KML 头文件原型核对：`mkl_malloc` → `aligned_alloc` 注意参数顺序相反；`mkl_set_num_threads` KML 无全局接口，BLAS 用 `BlasSetNumThreads` / SPBLAS 用 `kml_set_thread_num`
+- **MKL 专有扩展**：参考报告条目 description，落地前与 `$KML_INCLUDE` 下 KML 头文件原型核对：`mkl_malloc` → `aligned_alloc` 注意参数顺序相反；`mkl_set_num_threads` KML 无全局接口，BLAS 用 `BlasSetNumThreads` / SPBLAS 用 `kml_set_thread_num`；头文件有原型但指南未收录的接口（如 kml_service.h 的 `KmlAllocate`）按 mkl-migration.md 新符号引入门槛验证后可用
 - **Fortran 源文件**（4.1.2 普查 `FORTRAN_SOURCE_COUNT>0` 或报告条目位于 `.f`/`.f90` 等文件）：BLAS/LAPACK Fortran 接口 KML 与 MKL 完全一致，同名函数零改动，仅切换链接库；MKL 专有服务函数跨名直换（如 `mkl_free`→`free`、`mkl_get_num_threads`→`omp_get_num_threads`、`mkl_set_dynamic`→`omp_set_dynamic`）；`mkl*.fi` / `mkl*.f90` INCLUDE 语句参考报告条目 description，以 `$KML_INCLUDE` 下的 KML 头文件原型核对为准：可删除的整行删除，不可直换的按核对结果改写
 - **agent 工作流**：阅读 references → 按 `MKL_STRATEGY` 二选一应用 → 双架构编译验证
 
@@ -522,20 +490,7 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 > - stdout 打印 `KML_ROOT=<路径>`、`KML_INCLUDE=<路径>` 与 `KML_LIB=<路径>`
 > - 路径同时写入 `$WORK_DIR/reports/kml_path.txt`，供 4.2.5.4 构建系统修改使用
 >
-> **命令退出码**：
->
-> | 退出码 | 含义 |
-> |-------|------|
-> | 0 | 成功 |
-> | 1 | 参数/环境校验失败（`WORK_DIR` 未设置、缺少 `wget`/`unzip`/`find` 或 RPM 安装工具） |
-> | 2 | 下载失败或文件不完整（主+兜底链路重试后仍失败） |
-> | 3 | 解压失败（仅 zip 链路） |
-> | 4 | 解压后未找到 RPM 包 |
-> | 5 | RPM 安装失败 |
-> | 6 | 安装后验证失败（未找到 `kblas.h`/`klapack.h`/`libkblas.so`/`libklapack_full.so`） |
-> | 7 | 路径持久化写入失败 |
->
-> 失败时按退出码定位问题：检查网络（2）、zip 完整性（3）、包结构（4）、RPM 依赖（5）、安装路径（6）、磁盘/权限（7）。
+> 退出码含义与 install-ksl 一致（见 4.1.1.1），仅 `6` 的验证对象为 `kblas.h`/`klapack.h`/`libkblas.so`/`libklapack_full.so`。
 
 命令执行成功后，从 `$WORK_DIR/reports/kml_path.txt` 读取后续编译选项所需的路径并导出：
 
@@ -621,13 +576,55 @@ grep -rn "_mm256_\|_mm512_\|_mm_\|__m128\|__m256\|__m512" \
   | grep -v "__x86_64__\|aarch64\|//.*_mm" | head -20
 ```
 
-### 4.3.3 记录修改清单
+### 4.3.3 残留 MKL 专有符号检查
+
+`mkl_malloc` 等专有扩展的分配/释放调用分属不同报告条目，容易只替换一端（漏替换会报 `undefined reference to mkl_malloc|mkl_free` 链接错误）。迁移完成后按 [references/mkl-migration.md](./references/mkl-migration.md) 专有扩展接口表逐符号 grep 复检：
+
+```bash
+# 检查 MKL 专有扩展符号是否仍有未替换/未宏隔离的残留
+grep -rnE "mkl_malloc|mkl_calloc|mkl_realloc|mkl_free|mkl_set_num_threads|mkl_get_version_string|mkl_free_buffers|mkl_mem_stat" \
+  $PROJECT_ROOT --include="*.cc" --include="*.cpp" --include="*.c" --include="*.h" \
+  | grep -v "__x86_64__\|_M_X64\|aarch64\|#if\|#else"
+# 若有输出，说明存在未替换且未隔离的专有扩展调用：按 mkl-migration.md 专有扩展表补齐替换
+# （分配端与释放端必须成对处理）；MKL_STRATEGY=disable 场景下确认残留已全部处于宏隔离内即可
+# 反向核验替换引入的新符号（门槛式，见 mkl-migration.md 新符号引入门槛）：
+# ① 头文件与 C 标准库均无原型 → 真幻觉，回退按专有扩展表重做
+# ② 头文件有原型但官方指南未收录（如 kml_service.h 的 KmlAllocate/KmlCalloc/KmlFree）→ 放行，
+#    但须确认依赖库可链接（-lkservice）且双架构编译通过，并已标注"未文档化接口，KML 升级时复核"
+grep -rnE "KmlAllocate|KmlCalloc|KmlFree" $PROJECT_ROOT --include="*.cc" --include="*.cpp" --include="*.c" --include="*.h"
+# 有输出时逐个核对：$KML_INCLUDE 下原型存在、配对关系一致（KmlAllocate/KmlCalloc 配 KmlFree，不得与 free/aligned_alloc 交叉）
+```
+
+### 4.3.4 记录修改清单
 
 ```bash
 # 将本阶段的所有修改记录到工作目录
 git -C $PROJECT_ROOT diff --stat 2>/dev/null \
   >> $WORK_DIR/reports/source_changes.txt
+
+# 最小修改原则复核：列出"删除行 > 新增行"的文件，逐一回查是否误删内容（而非迁移）
+git -C $PROJECT_ROOT diff --numstat 2>/dev/null \
+  | awk -F'\t' '$1 > $2 {print "WARN 内容缩减需回查:", $3}' \
+  | tee -a $WORK_DIR/reports/source_changes.txt
+# 有 WARN 输出时：git diff 查看对应文件，确认删除的仅为被替换行；误删内容必须恢复
 ```
+
+### 4.3.5 MKL 漏识别审计（特征模式雷达，不依赖报告与规则库）
+
+DevKit 扫描与规则库均为已知符号白名单式覆盖，存在识别盲区（vdAdd 类 Suggestion 为空条目、扫描语言参数未覆盖的文件）。对源码全量跑 MKL 特征模式 grep，与已处理条目做差集，捕获"报告与规则库均未覆盖但源码真实存在"的 MKL 内容：
+
+```bash
+# MKL 特征模式：专有函数前缀、特有类型、头文件引用、链接行、DFTI/LAPACKE 接口
+grep -rEno "\bmkl_[a-zA-Z_0-9]+\b|\bMKL_(INT|UINT64|LONG|Complex8|Complex16)\b|#include\s*[<\"]mkl[^>\"]*[>\"]|[-/]lmkl[a-z_]*|\bDfti[A-Z]\w+|\bLAPACKE_[a-z]\w+" \
+  --include="*.c" --include="*.cc" --include="*.cpp" --include="*.cxx" \
+  --include="*.h" --include="*.hpp" --include="*.f" --include="*.F" \
+  --include="*.f90" --include="*.F90" \
+  "$PROJECT_ROOT" | grep -v "__x86_64__\|_M_X64\|#if\|#else" \
+  | tee "$WORK_DIR/reports/mkl_feature_grep.txt"
+# 输出为空 → 审计通过；有输出 → 逐条比对：已被报告条目处理/已替换/已宏隔离覆盖的行剔除，剩余即为疑似漏识别
+```
+
+疑似漏识别条目按 4.1.5 步骤 5 同款降序处置（工具白名单直查 → 头文件原型门槛第 2 档 → agent 语义推理并标注复核），全部无对应则按最小修改原则宏隔离保留并记入 `no_replacement.txt`。**所有经步骤 5 处置的替换必须通过阶段 5 双架构编译验证**，编不过即回退宏隔离。
 
 ***
 
@@ -636,13 +633,13 @@ git -C $PROJECT_ROOT diff --stat 2>/dev/null \
 **Rule 级别（必须完成）：**
 
 - [ ] **4.2.0-prelude** 已读取 `user_decisions.txt` 并确定 `AVX_STRATEGY`（ksl/neon/disable）与 `MKL_STRATEGY`（kml/openblas/disable）
-- [ ] **4.2.0** 若报告含 `INTRINSICS_LIBRARY`（avx2ki_option）或 `INTRINSICS` 类型 Rule 条目且 `AVX_STRATEGY=ksl`：`"${AI_MIGRATION_DIR}/ai-migration" source-migration install-ksl --work-dir "$WORK_DIR"` 执行成功（exit 0），`$WORK_DIR/reports/ksl_path.txt` 已生成且 `avx2ki.h`/`libavx2ki.so` 可访问；若 `AVX_STRATEGY=neon` 则走 4.2.0-alt 确认 NEON 工具链可用；否则跳过
+- [ ] **4.2.0** 按 4.2.0 触发条件执行：`AVX_STRATEGY=ksl` 时 install-ksl 成功（exit 0）且 `ksl_path.txt` 可用（`avx2ki.h`/`libavx2ki.so` 可访问）；`neon` 时 4.2.0-alt 的 NEON 工具链可用性确认完成；否则跳过
 - [ ] **4.2.1（avx2ki）** 若 4.2.0 已执行（`AVX_STRATEGY=ksl`）：aarch64 编译选项中已添加 `-lavx2ki` 链接选项；若 `AVX_STRATEGY=neon` 则不添加 avx2ki 链接（NEON 无需额外库）；否则跳过
 - [ ] **4.2.1** `-mavx`/`-mavx2` 等不支持选项已从 aarch64 构建中移除（Rule 必须）
 - [ ] **4.2.2** 所有 `ATTRIBUTE` 类型问题（x86 专属头文件）已用架构宏保护，鲲鹏侧按 `AVX_STRATEGY` 引入 `avx2ki.h`（ksl）或 `arm_neon.h`（neon）
 - [ ] **4.2.3** 所有 `INTRINSICS`/`INTRINSICS_LIBRARY` 类型问题已处理（`AVX_STRATEGY=ksl` 用 avx2ki.h 兼容层；`AVX_STRATEGY=neon` 手写 NEON 实现；或架构宏隔离 + ARM 替代）
 - [ ] **4.2.5** 所有 `INVALID_CATEGORY` 类型问题（MKL 函数）已按 `MKL_STRATEGY` 替换：`kml` 切换 `kblas.h` 并链接 `-lkblas`（含 LAPACK 时 `-lklapack_full -lkblas -lkservice`）；`openblas` 替换为 OpenBLAS 并链接 `-lopenblas`
-- [ ] **4.2.5.1** 若报告含 `INVALID_CATEGORY` 类型 Rule 条目且 `MKL_STRATEGY=kml`：`"${AI_MIGRATION_DIR}/ai-migration" source-migration install-kml --work-dir "$WORK_DIR"` 执行成功（exit 0），`$WORK_DIR/reports/kml_path.txt` 已生成且 `kblas.h`/`libkblas.so` 可访问；若 `MKL_STRATEGY=openblas` 或 `disable` 则跳过
+- [ ] **4.2.5.1** 按 4.2.5.1 触发条件执行：`MKL_STRATEGY=kml` 时 install-kml 成功（exit 0）且 `kml_path.txt` 可用（`kblas.h`/`libkblas.so` 可访问）；否则跳过
 
 **Suggestion 级别（建议完成）：**
 
@@ -653,7 +650,10 @@ git -C $PROJECT_ROOT diff --stat 2>/dev/null \
 
 - [ ] **4.2.6** 所有 `type size` 类型问题已改用明确宽度类型（`int32_t`、`int64_t` 等）
 - [ ] **4.2.7** 所有 `memory align` 类型问题已排查并处理（使用 `aligned_alloc` 或带 `u` 后缀的加载指令）
-- [ ] 残留检查通过（`grep` 无遗漏的未保护 x86 头文件和 intrinsics 调用）
+- [ ] 残留检查通过（`grep` 无遗漏的未保护 x86 头文件和 intrinsics 调用；无未替换且未隔离的 MKL 专有扩展符号残留，见 4.3.3）
 - [ ] 修改清单已记录到 `$WORK_DIR/reports/source_changes.txt`
-- [ ] 确认所有修改中 x86 代码路径未被删除（最小侵入原则）
+- [ ] 最小修改原则复核通过：`git diff --numstat` 无"删除行 > 新增行"告警文件（或已逐一回查确认仅删除了被替换行）；x86 代码路径与无 aarch64 对应的功能点均以宏隔离保留，未被删除
+- [ ] CSV 无明确 replacement 的条目已按信息源优先级（CSV → `*_en.json` 报告 → patch → 规则库 → 步骤 5 主动发现）完成替换，无遗漏条目
+- [ ] **4.3.5** MKL 漏识别审计已执行：`mkl_feature_grep.txt` 差集为空，或差集内条目已按步骤 5 处置（其中第 2/3 档已登记 `agent_free_replacements.txt`，第 1 档白名单直查按报告同源处理无需登记），并纳入阶段 5 双架构编译验证（编不过回退宏隔离）
+- [ ] 确无对应实现的功能点已记录到 `$WORK_DIR/reports/no_replacement.txt`（含位置、类型、处置方式）；其中核心功能均已向用户确认处置方式，无 agent 自行禁用的情况
 

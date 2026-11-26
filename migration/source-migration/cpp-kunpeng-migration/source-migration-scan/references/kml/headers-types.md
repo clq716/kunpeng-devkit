@@ -1,6 +1,6 @@
 # 规则类型：头文件替换（mkl.h 聚合头拆分 / 双架构隔离）
 
-> 单个头文件直换（mkl_cblas.h→kblas.h 等）报告 quickfix 已给；MKL_INT/MKL_Complex/服务函数参考白名单条目 description，以 `$KML_INCLUDE` 下的 KML 头文件原型核对为准。本文仅覆盖 mkl.h 聚合头拆分（白名单置空条目）与双架构隔离模板。
+> 单个头文件直换（mkl_cblas.h→kblas.h 等）报告 quickfix 已给；MKL_INT/MKL_Complex/服务函数参考报告条目 description，以 `$KML_INCLUDE` 下的 KML 头文件原型核对为准。本文仅覆盖 mkl.h 聚合头拆分（白名单置空条目）与双架构隔离模板。
 
 ## A.1 `mkl.h` 单头 → KML 多头拆分
 
@@ -10,7 +10,7 @@
 |----------------------|------------|-----------|
 | CBLAS（Level1/2/3 及扩展） | `cblas_sgemm`、`cblas_daxpy` | `kblas.h` |
 | LAPACK Fortran 接口 | `dgetrf_`、`dpotrf_` | `klapack.h` |
-| VML | `vssin`、`vdexp` | `kvml.h` |
+| VML | `vsSin`、`vdExp`（KML 侧改为小写 `vssin`、`vdexp`） | `kvml.h` |
 | FFT（原 `Dfti*`） | `kml_fft_plan_*`、`kml_fft_execute*` | `kfft.h` |
 | SPBLAS | `kml_sparse_dcsrgemv` | `kspblas.h` |
 | 直接法求解（原 `pardiso`） | `KmlScadssSpd*DI` | `kml_scadss.h` |

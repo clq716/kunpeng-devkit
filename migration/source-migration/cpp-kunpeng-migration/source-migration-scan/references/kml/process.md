@@ -4,16 +4,9 @@
 
 ## Agent 执行流程
 
-1. **识别**（[index.md](index.md) MKL 识别）：确认代码使用的数学库类型与子库
+1. **识别**（[index.md](index.md) 加载决策树）：确认代码使用的数学库类型与子库
 2. **查表定位**（[index.md](index.md) 总映射表）：确定目标 KML 子库
-3. **按子库规则修改**：
-   - BLAS/LAPACK/SCALAPACK/LIBM/VML → 报告直换条目按报告执行，仅改头文件+链接库（VML 函数名小写化）
-   - SPBLAS → 函数名映射 + 参数模型核对（[spblas.md](spblas.md)）
-   - FFT → 按 plan 模型重写（[fft.md](structural-rewrite/fft.md)）
-   - 迭代求解器 → 按接口映射重写（[iss-rci.md](structural-rewrite/iss-rci.md)、[adapters.md](adapters.md)）
-   - PARDISO → phase 拆解为阶段函数（[pardiso.md](structural-rewrite/pardiso.md)）
-   - FFTW → 前缀替换（报告直换条目）或适配层（[special-cases.md](special-cases.md)）
-   - MUMPs/HYPRE → 适配层（[adapters.md](adapters.md)）
+3. **按子库规则修改**：按 [index.md](index.md) 决策树加载对应库级文件执行改写（BLAS/LAPACK/SCALAPACK/LIBM/VML 直换条目仅改头文件+链接库，VML 函数名小写化）
 4. **构建系统修改**（[build-linking.md](build-linking.md)）：移除 -lmkl*/-lopenblas/-lfftw*，加入 KML 链接
 5. **检查专有扩展**：mkl_malloc/MKL_Complex 等参考报告置空条目的 description，以 KML 头文件原型核对为准（参数顺序陷阱、成员访问改写等线索见条目说明）
 6. **验证**：双架构编译通过；数值结果与 x86 侧对比（容差内一致）

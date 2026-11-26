@@ -29,6 +29,34 @@
 >   && echo "支持 armv8.5-a" || echo "不支持，请降级为 armv8-a"
 > ```
 
+## MSVC → GCC/Clang 选项对照（Windows 项目迁移）
+
+> Windows/MSVC 项目迁移到鲲鹏（Linux + GCC/Clang）时按下表映射。仅列高频项；MSVC 与 GCC 选项并非一一对应，映射后须双架构编译验证。
+
+| MSVC 选项 | GCC/Clang 等价 | 说明 / 风险 |
+|-----------|---------------|-------------|
+| `/arch:AVX2`（x64） | `-march=armv8.2-a+fp16+dotprod` | AVX2 世代对应 aarch64 的 Armv8.2-A（FP16 + Dot Product）；实际取值须按目标鲲鹏 CPU 能力调整，见下方 `-march` 与 `-mcpu` 说明。MSVC ARM64 目标对应 `/arch:armv8.2`（VS 2022 17.10 起可加 `+dotprod` 等功能后缀） |
+| `/O2` | `-O2` | 语义近似（`/O2` 是 MSVC 一组加速选项的组合），不保证逐项等价 |
+| `/fp:fast` | `-ffast-math` | 等价映射。**风险**：打破 IEEE 754 语义（NaN/Inf 判定、有符号零、表达式重结合），数值敏感代码禁用；依赖 IEEE 754 语义的代码退回默认（对应 MSVC `/fp:precise`，GCC 无需额外选项） |
+| `/MD` `/MDd` | 默认动态链接（无等价开关） | `/MD` 动态链接 MSVC CRT（MSVCRT.lib 导入库 + vcruntime DLL）；Linux 下 GCC 默认动态链接 glibc/libstdc++，部署受目标机 glibc 版本（`GLIBC_2.xx` 符号版本）约束 |
+| `/MT` `/MTd` | `-static-libstdc++ -static-libgcc`（近似） | `/MT` 静态链接 CRT；全静态用 `-static`，但 glibc 静态链接存在 NSS/dlopen 等限制，不推荐 |
+| `/Zi` `/Z7` | `-g` | 生成调试信息，GCC 用级别（`-g`/`-g3`）控制详细程度 |
+| `/W4` | `-Wall -Wextra` | 两家警告集合不同，需按告警逐条核对 |
+| `/EHsc` | 默认（无需选项） | GCC/Clang 默认启用 C++ 异常与栈展开；MSVC 必须显式 `/EHsc` |
+| `/GR-` | `-fno-rtti` | 关闭 RTTI（`/GR` 为 MSVC 默认开启，GCC 默认同样开启） |
+
+## `-march` 与 `-mcpu` 的选择（aarch64）
+
+| 场景 | 推荐写法 | 说明 |
+|------|---------|------|
+| 只约束 ISA 基线（跨机型分发） | `-march=armv8.5-a`（或 `armv8-a` + `+fp16+dotprod` 等扩展） | 不含 CPU 名，只决定可发射的指令集，调度面向通用目标；与上文对照表中 `-march=armv8.5-a` 建议一致 |
+| 明确单一目标机型 | `-mcpu=tsv110`（鲲鹏 920 TaiShan 核心，GCC 8+；Neoverse 系机型用 `-mcpu=neoverse-v1`，GCC 11+） | GCC 接受 CPU 名，等价于该 CPU 的全部 `-march` 扩展 + `-mtune` 调度模型，一次到位 |
+| 编译机 = 运行机 | `-mcpu=native`（或 `-march=native`） | native AArch64 GNU/Linux 上可用，编译器探测主机 CPU；交叉编译时不可用 |
+
+> **icc 选项映射**：icc 的 `-xHOST`（按编译主机最高指令集生成代码）→ GCC aarch64 用 `-mcpu=native`；icc 的 `-xCODE`（如 `-xAVX2`，锁定具体指令集世代）→ 用 `-march=armv8-a+扩展` 表达同等 ISA 约束（或 `-mcpu=<cpu>` 指定机型）。icc 已停止演进，鲲鹏侧以 GCC/Clang 为准。
+>
+> 与上文建议的关系：默认仍用 `-march=armv8.5-a` 这类 ISA 基线写法；仅当目标机型唯一且工具链足够新时，改用 `-mcpu=<cpu>` 获取更优调度。
+
 ## 修改案例
 
 ### 案例 1：Bazel 项目
