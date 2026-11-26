@@ -194,7 +194,29 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 
 **Plan 9 跳过告知（存在时必须）**：阶段 2 依赖分析报告对三库未覆盖的入口登记了预警（状态机内核——算子流程回炉判据桶 4；NEON 无对应物——gather/scatter、逐 lane 变长移位）时，提问前向用户明示——**这些内核将跳过性能优化（保持纯 Go 官方回退）**，登记于算子匹配报告与算子库 backlog，待库补充后二轮启用；不再手写。该告知为信息同步，不新增提问项。
 
-**avo 路线选择（存在 avo 生成源时必须）**：先请用户确认“这些 avo 源文件能否用于生成 arm64 汇编？”。可生成时向用户出示两条路线——① **avo 生成路线**：用 avo 源文件重新生成 arm64 汇编，交付快、工作量小；这些内核不进入算子优化流程，性能以 avo 产物为准（直译形态），后续可回阶段 4 二轮走算子优化；② **算子匹配路线**：基于 amd64 汇编产物，经 CPG 匹配 + recipe/骨架移植生成 arm64 逻辑，耗时更长、工作量更大，但可按 SVE 等特性重构内核，性能上限更高。不可生成或不确定时默认走算子匹配路线。确认与选择均记录到 `user_decisions.txt`，不承诺任何验证结果。
+**avo 路线选择（存在 avo 生成源时必须）**：先请用户确认”这些 avo 源文件能否用于生成 arm64 汇编？”。可生成时向用户出示两条路线——① **avo 生成路线**：用 avo 源文件重新生成 arm64 汇编，交付快、工作量小；这些内核不进入算子优化流程，性能以 avo 产物为准（直译形态），后续可回阶段 4 二轮走算子优化；② **算子匹配路线**：基于 amd64 汇编产物，经 CPG 匹配 + recipe/骨架移植生成 arm64 逻辑，耗时更长、工作量更大，但可按 SVE 等特性重构内核，性能上限更高。不可生成或不确定时默认走算子匹配路线。确认与选择均记录到 `user_decisions.txt`，不承诺任何验证结果。
+
+**环境部署确认（manifest 缺失或存在缺失项时必须）**：阶段 1 写入 `env_provision_missing` 待确认项（manifest 不存在或缺失工具）时，本阶段向用户出示缺失项清单并确认处置方式：
+
+```
+question id=”env_provision_missing”
+prompt=”以下依赖未安装在 /opt/kunpeng-migration/：{缺失项列表}。是否由 Skill 自动下载并安装？”
+options:
+  - id=”install” label=”自动下载安装（推荐）”
+  - id=”manual”  label=”我手动安装后重新运行预检”
+  - id=”skip”    label=”跳过缺失项继续”
+```
+
+用户选择 `install` 后，在阶段 3.4 校验前执行：
+
+```bash
+bash “$SKILL_DIR/scripts/env_provision.sh” \
+    --project-root “$PROJECT_ROOT” \
+    --install-root /opt/kunpeng-migration \
+    --install
+```
+
+部署完成后重新读取 manifest，阶段 1 报告更新为最新工具路径。用户选择 `manual` 或 `skip` 时记录到 `user_decisions.txt`，缺失工具对应的阶段 4 操作在执行时按实际可用性降级。
 
 ### 3.2 向用户提问（强制）
 
