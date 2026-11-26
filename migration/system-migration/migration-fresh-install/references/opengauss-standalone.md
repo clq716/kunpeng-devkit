@@ -4,6 +4,7 @@
 
 - [阶段 3 计划、确认与预检](#阶段-3-计划确认与预检)
 - [阶段 4 执行与组件验收](#阶段-4-执行与组件验收)
+  - [业务库兼容模式](#业务库兼容模式)
   - [修复与恢复](#修复与恢复)
 - [阶段 5 结果交付](#阶段-5-结果交付)
 
@@ -74,6 +75,7 @@ getconf GNU_LIBC_VERSION
 | `prepare-instance` | 用 `write` 生成单节点 XML，核对安装账户对 `gaussdbAppPath` 父目录的写入和进入权限，以及端口和完整 socket 路径。只准备 `installer-logs`、介质、配置及报告等计划自用目录和 `tmpMppdbPath` 实例专用短目录，按实际安装账户设置所属用户、组和权限。首次预安装前勿预建 `app`（即便是空目录）以及 XML 指定的 `logs`、`om`（`gaussdbToolPath`）、`core`、`data`（`dataNode1` 所在目录）。这些集群路径由 OM 的 `createDirs` 准备。 |
 | `preinstall` | 校验 `OPENGAUSS_ADMIN_PASSWORD` 后，在实际 OM 脚本目录以 root 运行 `gs_preinstall`。保存原始日志，命令成功后生成 `preinstall.ok`。 |
 | `install` | 切换到指定的数据库 OS 用户，校验其环境中的 `OG_INSTALL_PASSWORD` 后运行 `gs_install`。保存原始日志，命令成功后生成 `install.ok`。 |
+| `prepare-business-db` | 创建或核对实际业务库。涉及数据库切换且目标支持相应模式时，按“业务库兼容模式”设置并查询生效值；不支持时跳过兼容模式设置。 |
 | `verify` | 核对集群、端口、实际版本和 SQL。需要服务接管时，再验证服务启停和接管后的 SQL。 |
 
 OM 在预安装的 `Creating cluster's path` 步骤中创建 `app → app_<hash>` 版本链接并指向 `$GAUSSHOME`。发现误建的真实 `app` 目录时，按“修复与恢复”中的 `GAUSS-50200` 核对归属并清理，再运行预安装。
@@ -394,6 +396,71 @@ INSTALL
 )
 ```
 
+### 业务库兼容模式
+
+目标构建支持对应源库模式时，按源数据库选择业务库的 `DBCOMPATIBILITY`。未提供相应模式时跳过本项，按常规流程创建业务库并继续 SQL 适配。下表的三种建库语句分别表示三条路线，计划只采用已确认的一条，库名替换为实际业务库。Oracle 路线也显式指定 `A`。 [openGauss CREATE DATABASE](https://docs.opengauss.org/zh/docs/7.0.0/sql_reference/create_database.html)
+
+| 源数据库 | 预期模式 | 建库语句 |
+| --- | --- | --- |
+| MySQL | `B` | `CREATE DATABASE target_db DBCOMPATIBILITY 'B';` |
+| Oracle | `A`（默认模式） | `CREATE DATABASE target_db DBCOMPATIBILITY 'A';` |
+| PostgreSQL | `PG` | `CREATE DATABASE target_db DBCOMPATIBILITY 'PG';` |
+
+采用 `B` 时，介质准备阶段核对同版本 Dolphin 及其依赖文件，纳入所需的插件准备。openGauss 7.0.0 首次连接 B 库时自动加载 Dolphin，加载成功后才能连接。须验证实际业务库可连接，之后再初始化业务对象。 [Dolphin 安装与限制](https://docs.opengauss.org/zh/docs/7.0.0/extension_reference/extension_reference/plugin/dolphin.html)
+
+在计划中将下列命令作为业务库准备步骤，置于实例安装之后、业务 SQL 之前。设置 `OG_BUSINESS_DB` 为已确认的库名，`OG_DB_COMPATIBILITY` 为对应的 `A`、`B` 或 `PG`。命令沿用实际安装账户及管理 socket，认证按任务已有配置提供。示例接受不超过 63 字节的小写字母、数字、下划线库名。
+
+```bash
+(
+  set -euo pipefail
+  export LC_ALL=C
+  : "${OG_BUSINESS_DB:?Set the confirmed business database}"
+  : "${OG_DB_COMPATIBILITY:?Set the confirmed source-compatible mode}"
+  if [[ ! "$OG_BUSINESS_DB" =~ ^[a-z_][a-z0-9_]{0,62}$ ]]; then
+    printf '%s\n' 'Invalid OG_BUSINESS_DB for this example' >&2
+    exit 1
+  fi
+  case "$OG_DB_COMPATIBILITY" in
+    A|B|PG) ;;
+    *) printf '%s\n' 'Expected OG_DB_COMPATIBILITY=A, B or PG' >&2; exit 1 ;;
+  esac
+  gsql_db() {
+    local database=$1
+    shift
+    runuser -u "$OG_OS_USER" -- env \
+      LD_LIBRARY_PATH="$OG_APP_PATH/lib" PGHOST="$OG_SOCKET_DIR" \
+      "$OG_APP_PATH/bin/gsql" -X -d "$database" -p "$OG_PORT" \
+      -v ON_ERROR_STOP=1 "$@"
+  }
+  mode_query="SELECT datcompatibility FROM pg_database WHERE datname = '$OG_BUSINESS_DB';"
+  actual=$(gsql_db postgres -t -A -c "$mode_query")
+  if [[ -z "$actual" ]]; then
+    gsql_db postgres -c \
+      "CREATE DATABASE \"$OG_BUSINESS_DB\" DBCOMPATIBILITY '$OG_DB_COMPATIBILITY';"
+  fi
+  actual=$(gsql_db "$OG_BUSINESS_DB" -t -A -c \
+    "SELECT datcompatibility FROM pg_database WHERE datname = current_database();")
+  if [[ "$actual" != "$OG_DB_COMPATIBILITY" ]]; then
+    printf 'Database %s compatibility mismatch: expected %s, found %s\n' \
+      "$OG_BUSINESS_DB" "$OG_DB_COMPATIBILITY" "$actual" >&2
+    exit 1
+  fi
+  printf 'COMPATIBILITY_OK %s %s\n' "$OG_BUSINESS_DB" "$actual"
+)
+```
+
+如需指定 OWNER、编码和 locale，在新建语句中加入已确认的参数。已有库模式冲突时，停止业务初始化，展示现有对象和影响，再按确认方案处理。兼容模式的作用对象为应用实际连接的业务库。
+
+采用兼容模式时，使用业务库连接，以 `gsql -X -t -A -v ON_ERROR_STOP=1` 查询库名和模式，并用完整输出断言预期值。例如，MySQL 路线的 `target_db` 期望输出为 `target_db|B`，可使用 `stdout_regex: "(?m)^target_db\\|B$"`。可在 `adaptation.database_compatibility` 记录模式、`scope: "database"`、实际库名及对应步骤和查询引用。
+
+```sql
+SELECT datname || '|' || datcompatibility
+FROM pg_database
+WHERE datname = current_database();
+```
+
+查询值取自目标业务库的系统目录，验收时同时确认库名和模式。 [PG_DATABASE 字段](https://docs.opengauss.org/zh/docs/7.0.0/database_reference/pg_database.html)
+
 ### 验收与服务接管
 
 1. 用安装用户和已确认环境运行实际 `gs_om -t status`，核对集群处于 `Normal`。分别验证进程对应当前任务的数据目录及端口监听符合计划。
@@ -443,6 +510,8 @@ WantedBy=multi-user.target
 
 | 现象 | 优先检查 |
 | --- | --- |
+| 业务库已存在且模式不符，或模式配置失败 | 核对源数据库、选定模式与实际业务库，按“业务库兼容模式”查询 `pg_database.datcompatibility`。保留原库与成功步骤，确认处理方案后恢复业务库准备。 |
+| B 库创建后无法连接 | 检查与服务端构建一致的 Dolphin 及依赖，核对首次加载日志和目标库模式，修复后重新连接并查询模式，再执行业务初始化。 |
 | `GAUSS-51405` | 按日志和所选 OM 介质的依赖清单确认缺少的 RPM 及 Java 检测口径。 |
 | `GAUSS-52400`、`Set and check OS parameter` 失败，`gs_checkos -i A` 报 `Abnormal` | 查看 `gs_checkos -i A --skip-item-num=A11 --detail` 的阻塞项与期望值，核对实际预安装命令是否误加 `--skip-os-set`。常规新装按标准命令由 OM 运行 SET 后重新检查。确需保留该选项时，按“预安装”中的主机基线场景先处理异常项。 |
 | `GAUSS-51248` | 实际主机名、`/etc/hostname`、`/etc/hosts` 与 XML 的节点及 IP 是否一致。 |

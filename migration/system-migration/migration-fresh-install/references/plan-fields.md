@@ -60,6 +60,21 @@
 
 `mode` 为 `install`、`retain` 或 `replace`。替换时填写 `adaptation.strategy`，用 `step_refs` 指向实际改造步骤，用 `check_refs` 指向兼容性及业务检查。引用格式为 `组件ID/步骤或检查ID`，可引用受影响的其他组件。
 
+### 数据库兼容模式
+
+`adaptation.database_compatibility` 为可选的结果说明。目标支持对应源库模式时设置，不支持时跳过。源数据库沿用路线的 `reference_technology`，具体参数见 `references/planning.md` 的“数据库兼容模式”及产品小节。
+
+| 字段 | 要求 |
+| --- | --- |
+| `supported` | 布尔值，表示目标是否支持相应模式。可用 `{"supported": false}` 记录跳过结果。 |
+| `basis` | 可选的目标版本资料或能力查询依据。 |
+| `mode`、`scope`、`object` | 可记录实际采用的模式、作用层级和业务库或实例。 |
+| `step_refs` | 可关联常规计划中的模式配置及回查步骤。 |
+| `check_refs` | 可关联实际生效值查询，按所选模式设置输出断言。 |
+| `reason` | 可说明目标未支持对应源库模式的情况。 |
+
+设置兼容模式时，将相应操作纳入常规计划；不支持时省略相关配置和验收。业务继续按实际 SQL 适配结果验收。
+
 版本替代时，在 `versions` 保留 `requested` 和 `expected`，用 `deviation_id` 关联偏离记录。`checks` 引用使用 `component_id/check_id`。
 
 | 验收状态 | 填写规则 |

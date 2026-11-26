@@ -6,6 +6,7 @@
   - [共用准备](#共用准备)
   - [中间件](#中间件)
   - [数据库](#数据库)
+    - [数据库兼容模式](#数据库兼容模式)
     - [实例初始化与数据导入](#实例初始化与数据导入)
     - [业务扩展与应用适配](#业务扩展与应用适配)
     - [金仓 KingbaseES](#金仓-kingbasees)
@@ -53,6 +54,17 @@ RPM 可先读取介质元数据和依赖，核对目标库的 ABI 及仓库可�
 | 静默安装 | `install.bin`（ISO 内） | `DMInstall.bin`、`dminit` | `gs_preinstall`、`gs_install` |
 | 资源要求 | — | — | 内存 ≥4GB，安装目录磁盘 ≥10GB |
 
+#### 数据库兼容模式
+
+数据库兼容模式按目标能力条件执行。数据库切换时，依据源数据库类型及 SQL 方言，结合目标产品、版本和发行构建判断支持情况。目标支持相应模式时设置并查询生效值，目标不支持时直接跳过该项，继续 SQL 适配和部署。可用 `adaptation.database_compatibility` 记录处理结果，字段见 `references/plan-fields.md`。
+
+1. 区分实例级、数据库级及连接级设置。按厂商要求在初始化实例、创建业务库或建立应用连接时设置，所需扩展、重启和连接初始化列入同一计划。多源 SQL 方言存在冲突时，先确认各自的目标库或实例。
+2. 在配置命令中查询生效值并与预期逐项比较，SQL 执行失败、模式不符或插件不可用时返回非零，停止后续业务初始化。最终验收再次使用目标库连接查询模式，并以实际应用角色验证业务 SQL。
+3. 恢复时先查询原目标对象。模式一致时复用，缺失时按计划创建，模式冲突时停止并报告。已有对象的重建、全实例参数修改和重启影响须纳入用户确认的计划。
+4. 目标版本未提供对应源库模式时，跳过兼容模式配置及对应的模式验收，继续按选定路线做 SQL、驱动及方言适配。该项的支持说明和结果记录均为可选，按实际可用资料处理。
+
+模式生效后仍按 [业务扩展与应用适配](#业务扩展与应用适配) 验证空字符串与 NULL、标识符大小写、类型、函数、分页和事务等实际行为。
+
 #### 实例初始化与数据导入
 
 - 按资料要求创建新实例并执行业务初始化。明确端口、目录占用和专属账户，将角色、数据库、扩展、表、数据、索引及授权按可恢复边界拆分，使用目标库支持的事务或存在性检查。
@@ -81,6 +93,8 @@ sys_ctl start -D "$KINGBASE_DATA_DIR"
 ```
 
 **初始化参数**。在创建实例前确定 `DATABASE_MODE`（`ORACLE`、`PG` 或 `MySQL`）、`CASE_SENSITIVE`、`ENCODING`（`UTF8`、`GBK` 或 `GB18030`）、`BLOCK_SIZE`（`8k`、`16k` 或 `32k`）、认证方式（如 `scram-sha-256`）和安装集（`Full`）。这些参数在创建后不可修改。
+
+**兼容模式**。源库为 Oracle、PostgreSQL、MySQL 时，核对所选构建支持的对应模式。使用 `initdb` 初始化时，支持的版本可通过 `--dbmode=oracle`、`--dbmode=pg` 或 `--dbmode=mysql` 显式指定。安装器响应文件采用该版本的参数格式。初始化后查询 `SHOW database_mode;` 并断言预期值，再执行业务 SQL。 [金仓 initdb 参数](https://help.kingbase.com.cn/v8/admin/reference/ref-server/initdb.html) · [参数生效范围](https://help.kingbase.com.cn/v8/faq/faq-new/parameter.html)
 
 **常见问题**。安装失败时核对运行账户、`nofile` 和 `stack` 限制、端口及目录占用。资料示例要求密码至少 8 位，包含大小写字母和数字。找不到 `sys_ctl` 时，检查 `KESRealPro` 下的实际版本目录。
 
@@ -114,6 +128,8 @@ SELECT version();
 3. 将 `disql` 所需运行库放在该客户端的执行环境中。核对本次客户端的实际动态库解析，在初始化、验收等调用中复用同一环境。系统工具继续使用其自身库路径。
 
 **初始化参数**。创建实例前按业务确定 `PAGE_SIZE`（建议 16）、`EXTENT_SIZE`（32）、`CHARSET`（`1=UTF-8`、`0=GB18030`）、`CASE_SENSITIVE`（`Y` 或 `N`，源自 MySQL 的业务须评估取值）、`LENGTH_IN_CHAR`（1）、`TIME_ZONE`、`INSTANCE_NAME`、`PORT_NUM`。`dminit` 创建后不可修改，变更需另行确认并重新初始化。
+
+**兼容模式**。按目标版本手册在 `dm.ini` 显式设置 `COMPATIBLE_MODE`，Oracle 对应 `2`、MySQL 对应 `4`、支持 PostgreSQL 模式的构建对应 `7`。该设置影响整个实例，须在业务初始化前完成并按要求重启。连接目标实例查询 `SELECT PARA_VALUE FROM V$DM_INI WHERE PARA_NAME = 'COMPATIBLE_MODE';`，断言实际值后继续。 [达梦兼容性设置](https://eco.dameng.com/document/dm/zh-cn/start/mysql_dm.html)
 
 **常见问题**。核对安装目录是否为空、`DMInstall.bin` 的执行权限、`dmdba` 的 `nofile` 限制及端口占用。
 

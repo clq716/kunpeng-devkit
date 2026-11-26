@@ -347,6 +347,13 @@ def write_result_summary(layout, result, delivered, run_dir, secrets=()):
     table('组件国产化结果', ('组件', '路线', '目标技术', '目标版本', '验收状态'), [
         (item['component_id'], item['mode'], item['target_technology'], item.get('target_version'), item['status'])
         for item in delivered['component_localization']])
+    table('数据库兼容模式', ('组件', '源数据库', '模式', '作用范围', '目标对象', '处理结果'), [
+        (item['component_id'], item['reference_technology'],
+         setting.get('mode') if setting['supported'] else None,
+         setting.get('scope'), setting.get('object'), item['status'] if setting['supported'] else '已跳过')
+        for item in delivered['component_localization']
+        for setting in [(item.get('adaptation') or {}).get('database_compatibility')]
+        if isinstance(setting, dict) and type(setting.get('supported')) is bool])
     network = {item['entry']: item.get('network') for item in delivered['access']}
     table('待验收事项', ('事项', '状态', '原因或后续动作'), [
         (item['description'], item['status'], ' · '.join(str(note) for note in

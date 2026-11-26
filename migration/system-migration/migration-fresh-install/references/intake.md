@@ -70,6 +70,8 @@ python3 "$FRESH_INSTALL_CLI" read-guide --path "$GUIDE_FILE"
 
 替换组件时，识别直接和间接受影响的调用方，记录实际连接或调用依赖、可用的源码或制品、需要适配的接口和业务验收。按适用的组件引导核对重建和部署条件。
 
+涉及数据库切换时，从部署文档、连接配置、驱动及业务 SQL 识别源数据库及其方言。按 `references/planning.md` 的“数据库兼容模式”处理目标版本支持的模式，可在 `changes` 中说明。目标不支持相应模式时跳过该项，继续原有路线分析。
+
 ### 保存并展示分析
 
 将汇总写到本任务 `$TASK_ROOT/work/control/input-analysis.json`。保留真实出处和凭据引用，以便把确认后的内容带入计划。
