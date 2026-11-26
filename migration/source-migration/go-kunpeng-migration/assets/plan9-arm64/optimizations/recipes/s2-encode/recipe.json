@@ -1,0 +1,393 @@
+{
+ "schema_version": 1,
+ "id": "s2-encode",
+ "title": "S2 block encoder (hash-chain, dual-candidate, repeat path)",
+ "kind": "recipe",
+ "kernel_shape": {
+  "family": "block-entropy-coder",
+  "traits": [
+   "varint-format",
+   "hash6-chain",
+   "no-bitstream"
+  ]
+ },
+ "state_contract": {
+  "description": "Snappy/S2 block encoder: hash6 table probe, dual candidates, repeat with backward/forward extension, emit literal/copy/repeat formats; byte-identical to encodeBlockGo under the same tableBits",
+  "carried_state": [
+   "table (uint32[1<<tableBits])",
+   "s cursor",
+   "nextEmit",
+   "repeat",
+   "cv lookahead",
+   "d output cursor"
+  ]
+ },
+ "skeleton_regions": [
+  {
+   "id": "hash_probe",
+   "template": "hash-index-crc32c",
+   "description": "table probe/update loop (hash6 prime variant)"
+  },
+  {
+   "id": "prefix_compare",
+   "template": "prefix-neon",
+   "description": "word-wise match extension"
+  },
+  {
+   "id": "literal_emit",
+   "template": "literal-token",
+   "description": "emit store sequence"
+  }
+ ],
+ "constants_table": {
+  "hash_prime": 227718039650203,
+  "hash_shift": {
+   "14": 50,
+   "12": 52,
+   "10": 54,
+   "8": 56
+  },
+  "table_size": {
+   "14": 65536,
+   "12": 16384,
+   "10": 4096,
+   "8": 1024
+  },
+  "source": "s2/encode_all.go hash6 + encode_amd64.go variant table sizes"
+ },
+ "variants_spec": [
+  {
+   "name": "s2-def",
+   "symbol": "encodeBlockAsm",
+   "table_bits": 14,
+   "hash_shift": 50,
+   "table_mask": 16383,
+   "table_size": 65536,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "s2-4MB",
+   "symbol": "encodeBlockAsm4MB",
+   "table_bits": 14,
+   "hash_shift": 50,
+   "table_mask": 16383,
+   "table_size": 65536,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "s2-12B",
+   "symbol": "encodeBlockAsm12B",
+   "table_bits": 12,
+   "hash_shift": 52,
+   "table_mask": 4095,
+   "table_size": 16384,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "s2-10B",
+   "symbol": "encodeBlockAsm10B",
+   "table_bits": 10,
+   "hash_shift": 54,
+   "table_mask": 1023,
+   "table_size": 4096,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "s2-8B",
+   "symbol": "encodeBlockAsm8B",
+   "table_bits": 8,
+   "hash_shift": 56,
+   "table_mask": 255,
+   "table_size": 1024,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "sn-def",
+   "symbol": "encodeSnappyBlockAsm",
+   "format": "snappy",
+   "table_bits": 14,
+   "hash_shift": 50,
+   "table_mask": 16383,
+   "table_size": 65536,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "sn-64K",
+   "symbol": "encodeSnappyBlockAsm64K",
+   "format": "snappy",
+   "table_bits": 14,
+   "hash_shift": 50,
+   "table_mask": 16383,
+   "table_size": 65536,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "sn-12B",
+   "symbol": "encodeSnappyBlockAsm12B",
+   "format": "snappy",
+   "table_bits": 12,
+   "hash_shift": 52,
+   "table_mask": 4095,
+   "table_size": 16384,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "sn-10B",
+   "symbol": "encodeSnappyBlockAsm10B",
+   "format": "snappy",
+   "table_bits": 10,
+   "hash_shift": 54,
+   "table_mask": 1023,
+   "table_size": 4096,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "sn-8B",
+   "symbol": "encodeSnappyBlockAsm8B",
+   "format": "snappy",
+   "table_bits": 8,
+   "hash_shift": 56,
+   "table_mask": 255,
+   "table_size": 1024,
+   "table_off": 0,
+   "frame": 16,
+   "level": 1
+  },
+  {
+   "name": "bt-def",
+   "symbol": "encodeBetterBlockAsm",
+   "skeleton": "better",
+   "l_bits": 17,
+   "lshift_l": 47,
+   "lmask": 131071,
+   "s_bits": 14,
+   "lshift_s": 18,
+   "smask": 16383,
+   "table_bits": 17,
+   "hash_shift": 47,
+   "table_mask": 131071,
+   "table_size": 524288,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  },
+  {
+   "name": "bt-4MB",
+   "symbol": "encodeBetterBlockAsm4MB",
+   "skeleton": "better",
+   "l_bits": 17,
+   "lshift_l": 47,
+   "lmask": 131071,
+   "s_bits": 14,
+   "lshift_s": 18,
+   "smask": 16383,
+   "table_bits": 17,
+   "hash_shift": 47,
+   "table_mask": 131071,
+   "table_size": 524288,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  },
+  {
+   "name": "bt-12B",
+   "symbol": "encodeBetterBlockAsm12B",
+   "skeleton": "better",
+   "l_bits": 14,
+   "lshift_l": 50,
+   "lmask": 16383,
+   "s_bits": 12,
+   "lshift_s": 20,
+   "smask": 4095,
+   "table_bits": 14,
+   "hash_shift": 50,
+   "table_mask": 16383,
+   "table_size": 65536,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  },
+  {
+   "name": "bt-10B",
+   "symbol": "encodeBetterBlockAsm10B",
+   "skeleton": "better",
+   "l_bits": 12,
+   "lshift_l": 52,
+   "lmask": 4095,
+   "s_bits": 10,
+   "lshift_s": 22,
+   "smask": 1023,
+   "table_bits": 12,
+   "hash_shift": 52,
+   "table_mask": 4095,
+   "table_size": 16384,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  },
+  {
+   "name": "bt-8B",
+   "symbol": "encodeBetterBlockAsm8B",
+   "skeleton": "better",
+   "l_bits": 10,
+   "lshift_l": 54,
+   "lmask": 1023,
+   "s_bits": 8,
+   "lshift_s": 24,
+   "smask": 255,
+   "table_bits": 10,
+   "hash_shift": 54,
+   "table_mask": 1023,
+   "table_size": 4096,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  },
+  {
+   "name": "sbt-def",
+   "symbol": "encodeSnappyBetterBlockAsm",
+   "skeleton": "better",
+   "format": "better-snappy",
+   "l_bits": 16,
+   "lshift_l": 48,
+   "lmask": 65535,
+   "s_bits": 14,
+   "lshift_s": 18,
+   "smask": 16383,
+   "table_bits": 16,
+   "hash_shift": 48,
+   "table_mask": 65535,
+   "table_size": 262144,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  },
+  {
+   "name": "sbt-64K",
+   "symbol": "encodeSnappyBetterBlockAsm64K",
+   "skeleton": "better",
+   "format": "better-snappy",
+   "l_bits": 16,
+   "lshift_l": 48,
+   "lmask": 65535,
+   "s_bits": 14,
+   "lshift_s": 18,
+   "smask": 16383,
+   "table_bits": 16,
+   "hash_shift": 48,
+   "table_mask": 65535,
+   "table_size": 262144,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  },
+  {
+   "name": "sbt-12B",
+   "symbol": "encodeSnappyBetterBlockAsm12B",
+   "skeleton": "better",
+   "format": "better-snappy",
+   "l_bits": 14,
+   "lshift_l": 50,
+   "lmask": 16383,
+   "s_bits": 12,
+   "lshift_s": 20,
+   "smask": 4095,
+   "table_bits": 14,
+   "hash_shift": 50,
+   "table_mask": 16383,
+   "table_size": 65536,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  },
+  {
+   "name": "sbt-10B",
+   "symbol": "encodeSnappyBetterBlockAsm10B",
+   "skeleton": "better",
+   "format": "better-snappy",
+   "l_bits": 12,
+   "lshift_l": 52,
+   "lmask": 4095,
+   "s_bits": 10,
+   "lshift_s": 22,
+   "smask": 1023,
+   "table_bits": 12,
+   "hash_shift": 52,
+   "table_mask": 4095,
+   "table_size": 16384,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  },
+  {
+   "name": "sbt-8B",
+   "symbol": "encodeSnappyBetterBlockAsm8B",
+   "skeleton": "better",
+   "format": "better-snappy",
+   "l_bits": 10,
+   "lshift_l": 54,
+   "lmask": 1023,
+   "s_bits": 8,
+   "lshift_s": 24,
+   "smask": 255,
+   "table_bits": 10,
+   "hash_shift": 54,
+   "table_mask": 1023,
+   "table_size": 4096,
+   "table_off": 0,
+   "frame": 40,
+   "level": 1
+  }
+ ],
+ "skeleton_files": {
+  "asm": "skeleton.s.tmpl",
+  "go": "skeleton.go.tmpl",
+  "better": "skeleton-better.s.tmpl",
+  "shared": [
+   "emit-lit.s.tmpl",
+   "emit-copy.s.tmpl",
+   "emit-repeat.s.tmpl",
+   "emit-copy-nr.s.tmpl"
+  ],
+  "better_go": "skeleton-better.go.tmpl"
+ },
+ "package": "s2",
+ "emit_blocks": {
+  "s2": {
+   "rep_emit": "\tCMP   $0, R23\n\tBEQ   se_rep_emitcopy\n\tBL    se_emit_repeat\n\tB     se_rep_emitted\nse_rep_emitcopy:\n\tBL    se_emit_copy\nse_rep_emitted:",
+   "copy_emit": "\tBL    se_emit_copy"
+  },
+  "snappy": {
+   "rep_emit": "\tBL    se_emit_copy_nr",
+   "copy_emit": "\tBL    se_emit_copy_nr"
+  },
+  "better": {
+   "nexts_block": "\tADD   R21, R13, R13\n\tADD   $1, R13, R13               // nextS",
+   "match8b_block": "\t// cv == valLong: break\n\tMOVD  (R20)(R11), R5             // valLong\n\tMOVD  (R20)(R14), R15            // valShort\n\tCMP   R5, R12\n\tBEQ   bt_match\n\tCMP   R15, R12\n\tBNE   bt_no_short8\n\tMOVD  R14, R11\n\tB     bt_match\nbt_no_short8:",
+   "emit_block": "\t// repeat == offset ? emitRepeat : emitCopy + repeat = offset\n\tMOVD  32(RSP), R15\n\tCMP   R15, R24\n\tBNE   bt_emit_copy\n\tMOVD  8(RSP), R3\n\tADD   R19, R3, R3\n\tMOVD  R15, R1\n\tSUB   R14, R21, R2\n\tBL    se_emit_repeat\n\tADD   R0, R19, R19\n\tB     bt_after_emit\nbt_emit_copy:\n\tMOVD  8(RSP), R3\n\tADD   R19, R3, R3\n\tMOVD  R15, R1\n\tSUB   R14, R21, R2\n\tBL    se_emit_copy\n\tADD   R0, R19, R19\n\tMOVD  R15, R24                   // repeat = offset"
+  },
+  "better-snappy": {
+   "nexts_block": "\tCMP   $100, R13\n\tBLS   bt_nexts_ok\n\tMOVD  $100, R13\nbt_nexts_ok:\n\tADD   R21, R13, R13\n\tADD   $1, R13, R13               // nextS (capped at s+100)",
+   "match8b_block": "",
+   "emit_block": "\t// emitCopyNoRepeat + repeat = offset\n\tMOVD  8(RSP), R3\n\tADD   R19, R3, R3\n\tMOVD  32(RSP), R15\n\tMOVD  R15, R1\n\tSUB   R14, R21, R2\n\tBL    se_emit_copy_nr\n\tADD   R0, R19, R19\n\tMOVD  R15, R24                   // repeat = offset"
+  }
+ }
+}

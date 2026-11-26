@@ -1,0 +1,14 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// Original template implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Candidate: validate the instantiated function and benchmark on the target CPU.
+
+package {{PACKAGE}}
+
+// {{FUNCTION}}: bytes-count-byte.
+// Counts matching bytes without reading beyond len(a).
+//
+//go:noescape
+func {{FUNCTION}}(a []byte, c byte) (ret int)

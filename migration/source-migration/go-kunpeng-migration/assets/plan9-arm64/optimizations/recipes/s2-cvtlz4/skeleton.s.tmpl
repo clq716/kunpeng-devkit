@@ -1,0 +1,236 @@
+// LZ4 block -> S2/Snappy block converter — arm64 skeleton from the s2-cvtlz4
+// recipe. Mirrors the pure-Go loops of LZ4Converter/LZ4sConverter
+// ConvertBlock and ConvertBlockSnappy (s2/lz4convert.go, s2/lz4sconvert.go):
+// parse the block sequence by sequence (token, 255-extended lengths, 2-byte
+// little-endian offset), re-emit the literals through se_emit_lit and each
+// match through the variant's emitter, tracking lastOffset for the S2 repeat
+// codes. Returns (uncompressed, dstUsed); a negative uncompressed value is
+// a failure: -1 corrupt block, -2 destination too small, -3 dst and src
+// overlap (the kernel copies literals forward only; the Go wrapper then
+// runs the Go loop, which keeps the memmove semantics of copy()).
+//
+// Registers live across the literal emitter (it clobbers R0-R6 and R9
+// only): R7 src base, R8 src len, R10 s, R11 dst base, R12 d, R13 dLimit,
+// R14 dst len, R15 uncompressed, R16 ml, R17 offset, R19 lastOffset,
+// R21 minMatch. R0-R6, R9, R20, R22-R26 scratch. Flags only from CMP/SUBS
+// (a plain SUB sets none: every conditional branch follows CMP/SUBS/CBZ).
+// Two variant blocks are composed in: the end-of-block rule (LZ4 vs LZ4s)
+// and the match emitter (S2 vs Snappy); both end at cv_seq_done or an error
+// label.
+#include "textflag.h"
+
+// func {{SYMBOL}}(dst []byte, src []byte) (uncompressed int, dstUsed int)
+TEXT ·{{SYMBOL}}(SB), NOSPLIT, $16-64
+	MOVD  dst_base+0(FP), R11
+	MOVD  dst_len+8(FP), R14
+	MOVD  src_base+24(FP), R7
+	MOVD  src_len+32(FP), R8
+	SUB   $10, R14, R13              // dLimit = len(dst) - 10
+	MOVD  ZR, R10                   // s
+	MOVD  ZR, R12                   // d
+	MOVD  ZR, R15                   // uncompressed
+	MOVD  ZR, R19                   // lastOffset
+	MOVD  ${{MINMATCH}}, R21
+
+	// Overlapping buffers go to the Go loop (code -3): the kernel's copies
+	// are plain forward copies, while the reference relies on copy()'s
+	// memmove semantics and on its exact order of reads and writes. Overlap
+	// iff srcEnd > dst && dstEnd > src.
+	ADD   R8, R7, R0                // src end
+	CMP   R11, R0                   // computes srcEnd - dst
+	BLE   cv_entry                  // src ends at or below dst
+	ADD   R14, R11, R0              // dst end
+	CMP   R7, R0                    // computes dstEnd - src
+	BLE   cv_entry                  // dst ends at or below src
+	B     cv_err_overlap
+cv_entry:
+
+cv_loop:
+	// a sequence must start with a token
+	CMP   R8, R10                   // computes s - len(src)
+	BGE   cv_err_corrupt
+	MOVBU (R7)(R10), R0             // token
+	LSR   $4, R0, R20               // ll
+	AND   $0xf, R0, R0
+	ADD   R21, R0, R16              // ml = minMatch + low nibble
+
+	// literal length extension (nibble 15)
+	CMP   $15, R20
+	BNE   cv_ll_done
+cv_ll_ext:
+	ADD   $1, R10, R10
+	CMP   R8, R10
+	BGE   cv_err_corrupt
+	MOVBU (R7)(R10), R0
+	ADD   R0, R20, R20               // ll += val
+	CMP   $255, R0
+	BEQ   cv_ll_ext
+cv_ll_done:
+	// the literals must not run into the end of the block
+	ADD   R10, R20, R0               // s + ll
+	CMP   R8, R0
+	BGE   cv_err_corrupt
+	ADD   $1, R10, R10               // past the token
+
+	CBZ   R20, cv_no_lit
+	ADD   R12, R20, R0               // d + ll
+	CMP   R13, R0
+	BGT   cv_err_dst
+	ADD   R11, R12, R3               // p = dst[d:]
+	ADD   R10, R7, R1                // q = src[s:]
+	CMP   $16, R20
+	BHI   cv_lit_mid                 // most literal runs are short: inline them
+	// 1..16 bytes: a one-byte header, then an exact-tail copy (the second
+	// access overlaps the first when ll is below the pair size)
+	SUB   $1, R20, R0
+	LSL   $2, R0, R0                 // (ll-1)<<2 | tagLiteral
+	MOVB  R0, (R3)
+	ADD   $1, R3, R3
+	CMP   $8, R20
+	BLO   cv_lit_lt8
+	MOVD  (R1), R0
+	MOVD  R0, (R3)
+	SUB   $8, R20, R5
+	MOVD  (R1)(R5), R0
+	MOVD  R0, (R3)(R5)
+	B     cv_lit_copied
+cv_lit_lt8:
+	CMP   $4, R20
+	BLO   cv_lit_lt4
+	MOVWU (R1), R0
+	MOVW  R0, (R3)
+	SUB   $4, R20, R5
+	MOVWU (R1)(R5), R0
+	MOVW  R0, (R3)(R5)
+	B     cv_lit_copied
+cv_lit_lt4:
+	MOVBU (R1), R0
+	MOVB  R0, (R3)
+	CMP   $2, R20
+	BLO   cv_lit_copied
+	MOVBU 1(R1), R0
+	MOVB  R0, 1(R3)
+	CMP   $3, R20
+	BLO   cv_lit_copied
+	MOVBU 2(R1), R0
+	MOVB  R0, 2(R3)
+cv_lit_copied:
+	ADD   R20, R12, R12               // d += ll ...
+	ADD   $1, R12, R12               // ... plus the one header byte
+	B     cv_lit_done
+cv_lit_mid:
+	CMP   $64, R20
+	BHS   cv_lit_long                 // 64 bytes and up: header + runtime memmove
+	MOVD  R20, R2                     // 17..63 bytes: the shared emitter (a few 16-byte steps)
+	BL    se_emit_lit                // R0 = bytes written
+	ADD   R0, R12, R12               // d += n
+	B     cv_lit_done
+cv_lit_long:                           // 64 bytes and up
+	// The 16-byte steps of se_emit_lit lose to the Go copy() on long runs
+	// (measured 1.4x slower on incompressible input): 64 bytes per step
+	// here, closed by one overlapping 64-byte chunk (exact tail, never a
+	// write past ll). runtime memmove itself is out of reach from package
+	// assembly: its ABIInternal symbol cannot be named and Go keeps no
+	// callee-saved registers for an ABI0 call. Same header layout as
+	// emitLiteralGo: n = ll-1 in 1..5 bytes, tag 60..63.
+	SUB   $1, R20, R4                 // n
+	MOVD  R4, R9
+	MOVD  $1, R5                      // header size
+	LSL   $2, R4, R0                  // tag for the 1-byte form
+	MOVD  $60, R6
+	CMP   R6, R4
+	BLO   cv_lh_done
+	MOVD  $240, R0                    // 60<<2 | tagLiteral
+	MOVD  $2, R5
+	MOVD  $256, R6
+	CMP   R6, R4
+	BLO   cv_lh_done
+	MOVD  $244, R0                    // 61<<2
+	MOVD  $3, R5
+	MOVD  $65536, R6
+	CMP   R6, R4
+	BLO   cv_lh_done
+	MOVD  $248, R0                    // 62<<2
+	MOVD  $4, R5
+	MOVD  $16777216, R6
+	CMP   R6, R4
+	BLO   cv_lh_done
+	MOVD  $252, R0                    // 63<<2
+	MOVD  $5, R5
+cv_lh_done:
+	MOVB  R0, (R3)
+	MOVD  R9, 1(R3)                   // length, little-endian (surplus bytes are overwritten by the copy)
+	ADD   R5, R3, R3
+	SUBS  $64, R20, R6                // whole 64-byte steps, then the overlapping last 64
+	BLT   cv_lc_last                  // (flags: plain SUB sets none — SUBS does)
+cv_lc_loop:
+	VLD1.P 64(R1), [V0.B16, V1.B16, V2.B16, V3.B16]
+	VST1.P [V0.B16, V1.B16, V2.B16, V3.B16], 64(R3)
+	SUBS  $64, R6, R6
+	BGE   cv_lc_loop
+cv_lc_last:
+	ADD   R6, R1, R1                  // src + ll - 64
+	ADD   R6, R3, R0                  // dst + header + ll - 64
+	VLD1  (R1), [V0.B16, V1.B16, V2.B16, V3.B16]
+	VST1  [V0.B16, V1.B16, V2.B16, V3.B16], (R0)
+	ADD   R20, R12, R12               // d += header + ll
+	ADD   R5, R12, R12
+	B     cv_lit_done
+
+cv_lit_done:
+	ADD   R20, R10, R10              // s += ll
+	ADD   R20, R15, R15              // uncompressed += ll
+cv_no_lit:
+{{END_CHECK}}
+cv_notend:
+	// the 2-byte offset must lie inside the block
+	SUB   $2, R8, R0                 // len(src) - 2
+	CMP   R0, R10
+	BGE   cv_err_corrupt
+	MOVHU (R7)(R10), R17             // offset (little-endian host)
+	ADD   $2, R10, R10
+	CBZ   R17, cv_err_corrupt
+	CMP   R15, R17                   // computes offset - uncompressed
+	BGT   cv_err_corrupt
+
+	// match length extension (nibble 15): recomputed from ml, the literal
+	// emitter call above clobbers R0
+	SUB   R21, R16, R0
+	CMP   $15, R0
+	BNE   cv_emit
+cv_ml_ext:
+	CMP   R8, R10
+	BGE   cv_err_corrupt
+	MOVBU (R7)(R10), R0
+	ADD   $1, R10, R10
+	ADD   R0, R16, R16               // ml += val
+	CMP   $255, R0
+	BEQ   cv_ml_ext
+	CMP   R8, R10                   // the last length byte is never the last block byte
+	BGE   cv_err_corrupt
+
+cv_emit:
+{{EMIT}}
+cv_seq_done:
+	ADD   R16, R15, R15              // uncompressed += ml
+	CMP   R13, R12                   // computes d - dLimit
+	BGT   cv_err_dst
+	B     cv_loop
+
+cv_done:
+	MOVD  R15, uncompressed+48(FP)
+	MOVD  R12, dstUsed+56(FP)
+	RET
+
+cv_err_dst:
+	MOVD  $-2, R0
+	B     cv_fail
+cv_err_overlap:
+	MOVD  $-3, R0
+	B     cv_fail
+cv_err_corrupt:
+	MOVD  $-1, R0
+cv_fail:
+	MOVD  R0, uncompressed+48(FP)
+	MOVD  ZR, dstUsed+56(FP)
+	RET

@@ -1,0 +1,6 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// NEON variant: scalar table lookups (12-bit tables exceed NEON TBL capacity)
+// with NEON bit-packing for consecutive short codes. Long codes (>13 bits)
+// fall back to a scalar tail with the bit-buffer flush contract.
+// Capacity guard and tail are host responsibilities (contract: bounded_codes).

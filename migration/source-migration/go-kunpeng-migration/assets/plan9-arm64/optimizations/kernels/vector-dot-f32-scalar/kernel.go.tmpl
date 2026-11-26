@@ -1,0 +1,17 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// Original template implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Candidate: validate the instantiated function and benchmark on the target CPU.
+
+package {{PACKAGE}}
+
+// {{FUNCTION}}: vector-dot-f32.
+// Requires len(b) >= len(a); no bounds checks.
+// Float32 multiply then add in increasing index order, starting at +0; no FMA or reassociation.
+// NaN classification is preserved; NaN payload/sign is not promised.
+// Assumes the normal Go floating-point environment; this template does not change FPCR.
+//
+//go:noescape
+func {{FUNCTION}}(a, b []float32) (ret float32)

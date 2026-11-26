@@ -1,0 +1,151 @@
+//go:build arm64 && !appengine && !noasm && gc
+
+package zstd
+
+import (
+	"math/rand"
+	"testing"
+)
+
+// goMirrorNextFast is a verbatim copy of the decodeSync fast branch
+// (nextFast inline + state update) driven on explicit state, using the REAL
+// bitReader/decSymbol methods so the oracle semantics are exact.
+func goMirrorNextFast(br *bitReader, llState, mlState, ofState decSymbol,
+	llTable, mlTable, ofTable []decSymbol, prev *[3]int, maxBits int) (int, int, int, decSymbol, decSymbol, decSymbol) {
+	var ll, mo, ml int
+	var llB, mlB, moB uint8
+	ll, llB = llState.final()
+	ml, mlB = mlState.final()
+	mo, moB = ofState.final()
+
+	br.fillFast()
+	mo += br.getBits(moB)
+	if maxBits > 32 {
+		br.fillFast()
+	}
+	ml += br.getBits(mlB)
+	ll += br.getBits(llB)
+
+	if moB > 1 {
+		prev[2] = prev[1]
+		prev[1] = prev[0]
+		prev[0] = mo
+	} else {
+		if ll == 0 {
+			mo++
+		}
+		if mo == 0 {
+			mo = prev[0]
+		} else {
+			var temp int
+			if mo == 3 {
+				temp = prev[0] - 1
+			} else {
+				temp = prev[mo]
+			}
+			if temp == 0 {
+				temp = 1
+			}
+			if mo != 1 {
+				prev[2] = prev[1]
+			}
+			prev[1] = prev[0]
+			prev[0] = temp
+			mo = temp
+		}
+	}
+	br.fillFast()
+
+	// state update
+	nb := llState.nbBits() + mlState.nbBits() + ofState.nbBits()
+	if nb == 0 {
+		llState = llTable[llState.newState()&maxTableMask]
+		mlState = mlTable[mlState.newState()&maxTableMask]
+		ofState = ofTable[ofState.newState()&maxTableMask]
+	} else {
+		bits := br.get32BitsFast(nb)
+		lowBits := uint16(bits >> ((ofState.nbBits() + mlState.nbBits()) & 31))
+		llState = llTable[(llState.newState()+lowBits)&maxTableMask]
+		lowBits = uint16(bits >> (ofState.nbBits() & 31))
+		lowBits &= bitMask[mlState.nbBits()&15]
+		mlState = mlTable[(mlState.newState()+lowBits)&maxTableMask]
+		lowBits = uint16(bits) & bitMask[ofState.nbBits()&15]
+		ofState = ofTable[(ofState.newState()+lowBits)&maxTableMask]
+	}
+	return ll, mo, ml, llState, mlState, ofState
+}
+
+func TestSeqNextArm64Differential(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	for iter := 0; iter < 30000; iter++ {
+		mkState := func(tbl []decSymbol) decSymbol { return tbl[rng.Intn(len(tbl))] }
+		mkTable := func(addBitsMax uint8) []decSymbol {
+			tbl := make([]decSymbol, 512)
+			for i := range tbl {
+				nb := uint8(rng.Intn(3))            // nbBits 0..2 (update bits)
+				ab := uint8(rng.Intn(int(addBitsMax))) // addBits 0..max-1
+				ns := uint16(rng.Intn(512))
+				bl := uint32(rng.Intn(1 << 12))
+				tbl[i] = newDecSymbol(nb, ab, ns, bl)
+			}
+			return tbl
+		}
+		llTable := mkTable(16)
+		mlTable := mkTable(16)
+		// offset tables must respect the stream invariant: repeat-coded
+		// entries (addBits <= 1) carry baseline+extras <= 3
+		ofTable := mkTable(30)
+		for i := range ofTable {
+			if ofTable[i].addBits() <= 1 {
+				lim := 4 - (1 << ofTable[i].addBits())
+				ofTable[i] = newDecSymbol(ofTable[i].nbBits(), ofTable[i].addBits(),
+					ofTable[i].newState(), uint32(rng.Intn(int(lim))))
+			}
+		}
+		llState, mlState, ofState := mkState(llTable), mkState(mlTable), mkState(ofTable)
+
+		// bitreader with plenty of input (fast-path precondition)
+		in := make([]byte, 32+rng.Intn(16))
+		rng.Read(in)
+		brGo := &bitReader{in: in}
+		brAsm := &bitReader{in: in}
+		brGo.fillFastStart()
+		brAsm.fillFastStart()
+
+		prevGo := [3]int{1 + rng.Intn(1000), 1 + rng.Intn(1000), 1 + rng.Intn(1000)}
+		prevAsm := prevGo
+		maxBits := 20 + rng.Intn(20)
+
+		ll1, mo1, ml1, lls1, mls1, ofs1 := goMirrorNextFast(brGo, llState, mlState, ofState,
+			llTable, mlTable, ofTable, &prevGo, maxBits)
+
+		ctx := seqNextAsmContext{
+			br:      brAsm,
+			llState: llState,
+			mlState: mlState,
+			ofState: ofState,
+			llTable: llTable,
+			mlTable: mlTable,
+			ofTable: ofTable,
+			prev:    prevAsm,
+			maxBits: maxBits,
+		}
+		{{SYMBOL}}(&ctx)
+
+		if ll1 != ctx.ll || mo1 != ctx.mo || ml1 != ctx.ml {
+			t.Fatalf("iter %d: ll %d/%d mo %d/%d ml %d/%d (go/asm)", iter, ll1, ctx.ll, mo1, ctx.mo, ml1, ctx.ml)
+		}
+		if lls1 != ctx.llState || mls1 != ctx.mlState || ofs1 != ctx.ofState {
+			t.Fatalf("iter %d: state mismatch ll %x/%x ml %x/%x of %x/%x", iter,
+				uint64(lls1), uint64(ctx.llState), uint64(mls1), uint64(ctx.mlState), uint64(ofs1), uint64(ctx.ofState))
+		}
+		if prevGo != ctx.prev {
+			t.Fatalf("iter %d: prev %v/%v", iter, prevGo, ctx.prev)
+		}
+		if brGo.value != brAsm.value || brGo.bitsRead != brAsm.bitsRead || len(brGo.in) != len(brAsm.in) {
+			t.Fatalf("iter %d: br diverged value %x/%x bitsRead %d/%d inlen %d/%d", iter,
+				brGo.value, brAsm.value, brGo.bitsRead, brAsm.bitsRead, len(brGo.in), len(brAsm.in))
+		}
+	}
+	t.Log("30000 random nextFast contexts: OK")
+}

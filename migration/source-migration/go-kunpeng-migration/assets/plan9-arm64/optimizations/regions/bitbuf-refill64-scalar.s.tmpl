@@ -1,0 +1,15 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Scalar lsb-first bitstream refill (bitbuf-refill64 contract): load the next
+// 8 LE bytes and merge them above the consumed prefix of the bit buffer.
+// Slot mapping: {{extra}} carries the refill shift = 64 - consumed bits for the
+// current state; the host maintains that value (mirrors the amd64
+// SHLXQ mem, shift form). LSLV applies its shift count modulo 64, which is
+// exactly the semantics the x86 refill relies on — no Go shift-of-64 trap here.
+// Guards (bitcnt < nbits, input margin >= 8) and cursor bookkeeping stay with
+// the host per the decode contract; the block itself is the steady refill.
+MOVD ({{inptr}}), {{scratch}}
+LSL {{scratch}}, {{scratch}}, {{extra}}
+ORR {{bitbuf}}, {{bitbuf}}, {{scratch}}
+ADD $64, {{bitcnt}}
+ADD $8, {{inptr}}

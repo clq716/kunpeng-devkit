@@ -1,0 +1,20 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Exact-tail copy of {{len}} bytes ({{len}} >= 32) from {{src}} to {{dst}}:
+// whole 32-byte steps, then one overlapping 32-byte step closes the tail.
+// Nothing is read past src + {{len}} and nothing is written past dst + {{len}};
+// both cursors land exactly on the first byte after the range. A forward
+// copy: exact for distinct buffers and for a destination below the source.
+// Blueprinted from the zstd sequence-execution and sequence-decode kernels.
+// {{tmp}} and {{end}} are general-purpose scratch; flags do not survive.
+SUB $32, {{len}}, {{tmp}}
+{{label}}_loop:
+VLD1.P 32({{src}}), [V0.B16, V1.B16]
+VST1.P [V0.B16, V1.B16], 32({{dst}})
+SUBS $32, {{tmp}}, {{tmp}}
+BGE {{label}}_loop
+ADD {{tmp}}, {{src}}, {{src}}
+ADD {{tmp}}, {{dst}}, {{end}}
+VLD1 ({{src}}), [V0.B16, V1.B16]
+VST1 [V0.B16, V1.B16], ({{end}})
+ADD $32, {{end}}, {{dst}}

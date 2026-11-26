@@ -1,0 +1,35 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// SPDX-License-Identifier: MulanPSL-2.0
+
+#include "textflag.h"
+
+TEXT ·{{FUNCTION}}(SB), NOSPLIT, $0-48
+	MOVD dst_base+0(FP), R0
+	MOVD src_base+24(FP), R1
+	MOVD dst_len+8(FP), R2
+	MOVD src_len+32(FP), R4
+	CMP R4, R2
+	CSEL LO, R2, R4, R2
+	MOVD ZR, R3             // Initialize the element index on every path.
+	CBZ R2, done
+	MOVD R2, R4             // Remaining element count.
+	MOVD ZR, R5
+	// SVE: incw x5
+
+predicate:
+	// SVE: whilelo p0.s, x3, x2
+batch:
+	// SVE: ld1w {z0.s}, p0/z, [x0, x3, lsl #2]
+	// SVE: ld1w {z1.s}, p0/z, [x1, x3, lsl #2]
+	// SVE: fadd z0.s, p0/m, z0.s, z1.s
+	// SVE: st1w {z0.s}, p0, [x0, x3, lsl #2]
+	ADD R5, R3
+	SUBS R5, R4, R4
+	BLS done                // Previous remaining count was at most one vector.
+	CMP R5, R4
+	BHS batch               // The previous full predicate is still valid.
+	B predicate             // Build the mask for the final partial vector.
+done:
+	RET

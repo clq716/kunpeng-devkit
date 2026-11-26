@@ -2,11 +2,11 @@
 
 > 本文件是「查到分支 → 用户确认 → 切换并校验」闭环的写入端与切换端，描述阶段 3 中的两个连续动作：
 > 1. **阶段 3 登记与确认**：用户确认某依赖的 ARM 适配分支后，按**依赖库**将其登记到 `$WORK_DIR/kunpeng_confirmed.md`（仅写清单文件），再就每个待切换依赖**逐项经用户确认**
-> 2. **阶段 3 末尾切换**：确认通过后，立即把构建配置里这些依赖的分支 / commit / URL / Go 版本约束替换为清单记录的 ARM 版本，并做基础校验，让项目在进入阶段 4（源码迁移扫描）前就已是 ARM 版本
+> 2. **阶段 3 末尾切换**：确认通过后，立即在迁移副本的构建配置里把这些依赖的分支 / commit / URL / Go 版本约束替换为清单记录的 ARM 版本，并做基础校验，让项目在进入阶段 4（源码迁移扫描）前就已是 ARM 版本
 >
 > 切换放在阶段 3 末尾（而非阶段 4）的原因：用户刚确认完、信息最全时顺手切掉，避免拖到阶段 4 与源码适配交织；阶段 4 因此可专注源码迁移扫描与适配。
 
-> **顺序约束**：登记可逆（仅改一个清单文件），必须在用户明确确认后才执行；切换会修改项目源码树，必须在登记后、用户逐项确认切换后立即执行，并在进入阶段 4 前完成校验。
+> **顺序约束**：登记可逆（仅改一个清单文件），必须在用户明确确认后才执行；切换、依赖解析和校验均在迁移副本 `PROJECT_ROOT="$WORK_DIR/source"` 运行，`SOURCE_ROOT` 全程只读。获得逐项确认后，在进入阶段 4 前完成切换和校验。
 
 ---
 
@@ -92,17 +92,17 @@ options:
   - "不切换（保持现状）"
 ```
 
-确认后，按构建系统执行切换：
+确认后，先记录受影响文件的原有内容与存在状态，备份存入工作目录，再按构建系统执行切换。运行工具前核对本地依赖、符号链接和输出路径，防止写入原始源码区。
 
 #### go mod 项目：replace 指令切换
 
 ```bash
-cd $PROJECT_ROOT
+cd -- "$PROJECT_ROOT" || exit 1
 
 # 对 Go 模块依赖：在 go.mod 中添加 replace 指令指向 ARM 版本
 # 示例：依赖名 = github.com/myorg/private-lib，ARM 分支 = arm64
-# 方式一：replace 到本地路径（用户提供的 ARM 版本源码）
-#   replace github.com/myorg/private-lib => /path/to/arm64/version
+# 方式一：验证时使用工作目录中的 ARM 依赖副本
+#   replace github.com/myorg/private-lib => ../downloads/private-lib
 # 方式二：replace 到特定 commit（需先 fetch）
 #   replace github.com/myorg/private-lib v1.0.0 => github.com/myorg/private-lib v1.0.1-arm64
 
@@ -112,34 +112,25 @@ go mod tidy  # 整理依赖
 #### Bazel 项目：WORKSPACE 切换
 
 ```bash
-cd $PROJECT_ROOT
+cd -- "$PROJECT_ROOT" || exit 1
 
-# 1. 备份原 WORKSPACE
-[ -f WORKSPACE ] && [ ! -f WORKSPACE.x86_backup ] && cp WORKSPACE WORKSPACE.x86_backup
-
-# 2. 切到 ARM 版（若项目使用 WORKSPACE_arm）
+# 切到 ARM 版（若项目使用 WORKSPACE_arm）
 if [ -f WORKSPACE_arm ]; then
     cp WORKSPACE_arm WORKSPACE
-    echo "WORKSPACE 已切换到 ARM 版"
 fi
 
-# 3. 把 git 类依赖切到清单记录的 ARM 分支
-ARM_BRANCH=<取自清单记录>
-DEP_DIR=$(bazel info output_base 2>/dev/null)/external/<依赖名>
-if [ -d "$DEP_DIR" ]; then
-    git -C "$DEP_DIR" fetch origin "$ARM_BRANCH"
-    git -C "$DEP_DIR" checkout "$ARM_BRANCH"
-fi
+# 在 WORKSPACE 或 MODULE.bazel 中更新依赖的分支、commit 或地址。
+# 核对依赖时使用 --output_base="$WORK_DIR/build/bazel-output"。
 ```
 
 #### Make/Blade 项目：更新依赖路径变量
 
 ```bash
-cd $PROJECT_ROOT
+cd -- "$PROJECT_ROOT" || exit 1
 
 # 更新 Makefile 或 BUILD 文件中的依赖路径指向 ARM 版本
 # 示例：Makefile 中
-#   CGO_LDFLAGS = -L/path/to/arm64/libs -lxxx
+#   CGO_LDFLAGS = -L<工作目录中的 ARM 依赖库路径> -lxxx
 ```
 
 ---
@@ -148,11 +139,11 @@ cd $PROJECT_ROOT
 
 > 切换完别忘了校验：每个依赖是否真切到了清单记录的 ARM 分支/路径。
 
-进入阶段 4 前校验清单：
+从迁移副本执行以下校验。本机专用的依赖路径只用于验证，导出补丁时选择可移植的依赖配置。
 
 - [ ] 待切换清单中每个依赖，对应的 ARM 分支/路径/URL 在项目里**确实存在**
 - [ ] go mod：`go mod verify` 通过，`go build` 可解析所有依赖
-- [ ] Bazel：`WORKSPACE` 当前内容来自 `WORKSPACE_arm`（`diff WORKSPACE WORKSPACE_arm` 应无差异）
+- [ ] Bazel：核对副本中采用的 ARM 构建配置及实际解析的依赖版本
 - [ ] CGO 依赖的 C 库：`file /path/to/lib*.so` 输出含 `aarch64`
 - [ ] 对阶段 3 中用户回复「禁用该模块」的依赖，对应的构建目标已被注释/移除
 - [ ] `$WORK_DIR/reports/user_decisions.txt` 与本次切换实际动作一致
@@ -163,15 +154,6 @@ cd $PROJECT_ROOT
 
 ## 失败回滚
 
-```bash
-# go mod
-git -C $PROJECT_ROOT checkout -- go.mod go.sum
-
-# Bazel
-[ -f WORKSPACE.x86_backup ] && cp WORKSPACE.x86_backup WORKSPACE
-
-# Make/Blade
-git -C $PROJECT_ROOT checkout -- Makefile BUILD
-```
+依据本次切换前保存的文件和存在状态，仅在迁移副本中回滚本次尝试，保留此前已确认成功的切换。
 
 回滚后将失败原因记录到 `$WORK_DIR/reports/switch_failures.txt`，再回到阶段 2 重新分析。

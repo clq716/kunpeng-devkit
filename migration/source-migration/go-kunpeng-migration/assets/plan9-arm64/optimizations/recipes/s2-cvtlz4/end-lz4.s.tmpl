@@ -1,0 +1,5 @@
+	// LZ4: done when the literals end the block and the token has no match
+	CMP   R8, R10                   // s == len(src)?
+	BNE   cv_notend
+	CMP   R21, R16                  // ml == minMatch?
+	BEQ   cv_done

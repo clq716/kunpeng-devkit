@@ -1,0 +1,43 @@
+{
+ "schema_version": 1,
+ "id": "bytes-internet-sum",
+ "title": "Internet checksum (16-bit ones-complement sum)",
+ "contract": {
+  "operation": "internet-sum",
+  "element_bits": 16,
+  "access": "contiguous",
+  "bounds": "bounded",
+  "result": "checksum",
+  "effects": "read-only",
+  "dependency": "associative-reduction"
+ },
+ "recognition": {
+  "patterns": [
+   {
+    "id": "internet-sum-chunk",
+    "kind": "recall",
+    "scope": "chunk",
+    "comment": "Anchor on PADDW|ADC opcode chain.",
+    "variables": {},
+    "constraints": [],
+    "derives": {},
+    "shape": {
+     "kind": "chain",
+     "nodes": [
+      {
+       "node": "op",
+       "op": "PADDW|ADC"
+      }
+     ],
+     "edges": []
+    },
+    "predicates": [
+     "closed_region",
+     "no_unresolved_gaps",
+     "no_gc_pointer_writes"
+    ],
+    "facts": {}
+   }
+  ]
+ }
+}

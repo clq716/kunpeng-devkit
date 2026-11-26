@@ -1,0 +1,188 @@
+//go:build arm64 && !appengine && !noasm && gc
+// +build arm64,!appengine,!noasm,gc
+
+package zstd
+
+import (
+	"fmt"
+	"io"
+	"os"
+)
+
+// decodeArm64Context carries the decode-only state between the streaming
+// loop and the arm64 kernel. Field order is load-bearing (see the asm
+// header comment).
+type decodeArm64Context struct {
+	llTable      []decSymbol
+	mlTable      []decSymbol
+	ofTable      []decSymbol
+	llState      uint64
+	mlState      uint64
+	ofState      uint64
+	iteration    int
+	prev         *[3]int
+	maxBits      int
+	seqs         []seqVals
+	litRemain    int
+	maxBlockSize int
+	seqSize      int // out
+	ll           int // diagnostics
+	mo           int
+	ml           int
+	br           *bitReader
+}
+
+//go:noescape
+func {{SYMBOL}}(ctx *decodeArm64Context) int
+
+var (
+	// seqDecodeAsm gates the arm64 decode kernel. KP_SEQDECODE=go forces
+	// the pure-Go loop; KP_SEQDECODE_SHADOW=1 re-runs the Go loop after
+	// every kernel call and panics on divergence.
+	seqDecodeAsm    = os.Getenv("KP_SEQDECODE") != "go"
+	seqDecodeShadow = os.Getenv("KP_SEQDECODE_SHADOW") == "1"
+)
+
+func init() {
+	// the generic decode() dispatches through this hook; nil (other
+	// arches, or KP_SEQDECODE=go) leaves the pure-Go loop in charge
+	if seqDecodeAsm {
+		decodeAsmHook = func(s *sequenceDecs, seqs []seqVals) error {
+			return s.decodeArm64Wrapper(seqs)
+		}
+	}
+}
+
+// decodeArm64Wrapper mirrors the Go loop's observable behaviour: error
+// texts and their arguments in the same order, the partial s.seqSize on
+// the error paths, s.prevOffset in place, s.br consumed, the FSE entry
+// states NOT written back (the Go loop keeps them in locals and
+// re-initializes them per block). The shadow oracle re-runs decodeGo on a
+// clone; both verdicts include br.close(), which releases br.in on both
+// sides, so the readers stay comparable.
+func (s *sequenceDecs) decodeArm64Wrapper(seqs []seqVals) error {
+	br := s.br
+	maxBlockSize := maxCompressedBlockSize
+	if s.windowSize < maxBlockSize {
+		maxBlockSize = s.windowSize
+	}
+
+	s.seqSize = 0
+	if len(seqs) == 0 {
+		// the Go loop skips the body; the final check still applies
+		s.seqSize = len(s.literals)
+		if s.seqSize > maxBlockSize {
+			return fmt.Errorf("output bigger than max block size (%d)", maxBlockSize)
+		}
+		return br.close()
+	}
+
+	var shadow *sequenceDecs
+	if seqDecodeShadow {
+		shadow = &sequenceDecs{
+			litLengths:  s.litLengths,
+			matchLengths: s.matchLengths,
+			offsets:     s.offsets,
+			prevOffset:  s.prevOffset,
+			literals:    s.literals,
+			br:          &bitReader{in: s.br.in, value: s.br.value, bitsRead: s.br.bitsRead},
+			windowSize:  s.windowSize,
+			maxBits:     s.maxBits,
+		}
+	}
+
+	ctx := decodeArm64Context{
+		llTable:      s.litLengths.fse.dt[:maxTablesize],
+		mlTable:      s.matchLengths.fse.dt[:maxTablesize],
+		ofTable:      s.offsets.fse.dt[:maxTablesize],
+		llState:      uint64(s.litLengths.state.state),
+		mlState:      uint64(s.matchLengths.state.state),
+		ofState:      uint64(s.offsets.state.state),
+		iteration:    len(seqs) - 1,
+		prev:         &s.prevOffset,
+		maxBits:      int(s.maxBits),
+		seqs:         seqs,
+		litRemain:    len(s.literals),
+		maxBlockSize: maxBlockSize,
+		br:           br,
+	}
+	errCode := {{SYMBOL}}(&ctx)
+	s.seqSize = ctx.seqSize
+
+	var kerr error
+	switch errCode {
+	case noError:
+		kerr = nil
+	case errorMatchLenOfsMismatch:
+		kerr = fmt.Errorf("zero matchoff and matchlen (%d) > 0", ctx.ml)
+	case errorMatchLenTooBig:
+		kerr = fmt.Errorf("match len (%d) bigger than max allowed length", ctx.ml)
+	case errorNotEnoughLiterals:
+		kerr = fmt.Errorf("unexpected literal count, want %d bytes, but only %d is available",
+			ctx.ll, ctx.litRemain+ctx.ll)
+	case errorNotEnoughSpace:
+		kerr = fmt.Errorf("output bigger than max block size (%d)", maxBlockSize)
+	case errorOverread:
+		kerr = io.ErrUnexpectedEOF
+	default:
+		kerr = fmt.Errorf("sequenceDecs_decodeArm64 returned erronous code %d", errCode)
+	}
+
+	if shadow != nil {
+		asmSeqs := append([]seqVals(nil), seqs...)
+		asmPrev := s.prevOffset
+		asmSeqSize := s.seqSize
+		// fold the final br.close() into the verdict, exactly like the
+		// Go loop's return; close releases s.br.in on both sides
+		asmVerdict := kerr
+		if asmVerdict == nil {
+			asmVerdict = br.close()
+		}
+		gerr := shadow.decodeGo(seqs)
+		if errString(gerr) != errString(asmVerdict) {
+			panic(fmt.Sprintf("seqdecode shadow divergence: error go=%q asm=%q (code %d, ctx ll/mo/ml=%d/%d/%d, seqSize=%d)",
+				errString(gerr), errString(asmVerdict), errCode, ctx.ll, ctx.mo, ctx.ml, asmSeqSize))
+		}
+		if !equalSeqVals(asmSeqs, seqs) {
+			for i := range asmSeqs {
+				if asmSeqs[i] != seqs[i] {
+					panic(fmt.Sprintf("seqdecode shadow divergence: seqs[%d] go=%v asm=%v (err=%v)",
+						i, seqs[i], asmSeqs[i], gerr))
+				}
+			}
+			panic("seqdecode shadow divergence: seqVals differ")
+		}
+		if shadow.seqSize != asmSeqSize {
+			panic(fmt.Sprintf("seqdecode shadow divergence: seqSize go=%d asm=%d (err=%v)",
+				shadow.seqSize, asmSeqSize, gerr))
+		}
+		if shadow.prevOffset != asmPrev {
+			panic(fmt.Sprintf("seqdecode shadow divergence: prevOffset go=%v asm=%v (err=%v)",
+				shadow.prevOffset, asmPrev, gerr))
+		}
+		if shadow.br.value != s.br.value || shadow.br.bitsRead != s.br.bitsRead || len(shadow.br.in) != len(s.br.in) {
+			panic(fmt.Sprintf("seqdecode shadow divergence: reader go=%x/%d/%d asm=%x/%d/%d (err=%v)",
+				shadow.br.value, shadow.br.bitsRead, len(shadow.br.in),
+				s.br.value, s.br.bitsRead, len(s.br.in), gerr))
+		}
+	}
+
+	if kerr != nil {
+		return kerr
+	}
+	// idempotent on success: close already ran inside the shadow check
+	// (or the kernel path owns the only close when no shadow is on)
+	return br.close()
+}
+
+func equalSeqVals(a, b []seqVals) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

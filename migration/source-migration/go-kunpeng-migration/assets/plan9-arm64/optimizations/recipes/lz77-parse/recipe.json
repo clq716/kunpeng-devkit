@@ -1,0 +1,226 @@
+{
+ "schema_version": 1,
+ "id": "lz77-parse",
+ "title": "LZ77 hash-chain parse state machine (skeleton + sub-region composition)",
+ "kind": "recipe",
+ "kernel_shape": {
+  "family": "hash-chain-matcher",
+  "traits": [
+   "rolling-hash",
+   "candidate-match",
+   "tokenize",
+   "crc32c"
+  ]
+ },
+ "state_contract": {
+  "description": "Hash-chain match finder: per-position 4-byte hash → table probe → candidate match → token emit",
+  "carried_state": [
+   "hash_table (uint16[window_mask+1])",
+   "cursor (input position)",
+   "lookahead (8-byte window)",
+   "token_buffer ([]token)",
+   "histogram (distanceCodes+literalCodes+lenCodes)",
+   "prev_hash (for update_4_hash chain)"
+  ],
+  "exits": [
+   "input_end",
+   "token_buffer_full",
+   "match_too_far"
+  ]
+ },
+ "skeleton_regions": [
+  {
+   "id": "hash_update",
+   "template": "hash-index-crc32c",
+   "optional": false,
+   "description": "CRC32C rolling hash update + table store per position"
+  },
+  {
+   "id": "prefix_compare",
+   "template": "prefix-sve|prefix-neon",
+   "optional": false,
+   "description": "Common-prefix length comparison (first difference scan)"
+  },
+  {
+   "id": "match_copy",
+   "template": "match-copy-chunk16-scalar",
+   "optional": true,
+   "description": "Copy matched bytes to output (16-byte chunked)"
+  },
+  {
+   "id": "token_emit",
+   "template": "literal-token",
+   "optional": false,
+   "description": "Pack litLen/dist/extra into token and emit"
+  }
+ ],
+ "constants_table": {
+  "window_mask": {
+   "4k": 4095,
+   "32k": 32767
+  },
+  "hist_base": {
+   "L12": {
+    "dist": 8192,
+    "lit": 8316,
+    "len": 9332,
+    "large_len": 10364
+   },
+   "L15": {
+    "dist": 65536,
+    "lit": 65660,
+    "len": 66676,
+    "large_len": 67708
+   }
+  },
+  "source": "histogram struct Go type definition + level1/2context table sizes",
+  "semantic_params": "hash_kind / end_margin are PROJECT-LEVEL semantics derived mechanically from the target project's Go reference (or its amd64 asm, per the differential anchor choice) — the baked defaults are last project's calibration, NOT a universal rule (z2 lesson: CRC32C+len-16 vs the project's hash4+len-8 broke token-stream parity and write-count-sensitive tests)",
+  "struct_offsets": {
+   "lit_off": "histogram.literalCodes relative to hist base — derive from the target project's histogram Go type"
+  }
+ },
+ "assertion_manifest": {
+  "differential": "amd64-faithful simulation oracle (a CRC32C-hashed Go port mirroring the amd64 asm semantics — the oracle must NOT be derived from this skeleton, see workflow hard constraint 11) + round-trip equality + compression ratio not worse than the pure-Go baseline; token-stream parity with the pure-Go fallback is NOT expected (hash differs by the filter-only contract)"
+ },
+ "variants": [
+  "4kL12",
+  "32kL12",
+  "4kL15",
+  "32kL15",
+  "4kL12-sve",
+  "32kL12-sve",
+  "4kL15-sve",
+  "32kL15-sve"
+ ],
+ "variants_spec": [
+  {
+   "name": "4kL12",
+   "symbol": "lz77Asm4kL12V1",
+   "hash_mask": 4095,
+   "window": 4096,
+   "hist_off": 8192,
+   "level": 1,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16,
+   "lit_off": 124
+  },
+  {
+   "name": "32kL12",
+   "symbol": "lz77Asm32kL12V1",
+   "hash_mask": 4095,
+   "window": 32768,
+   "hist_off": 8192,
+   "level": 1,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16,
+   "lit_off": 124
+  },
+  {
+   "name": "4kL15",
+   "symbol": "lz77Asm4kL15V1",
+   "hash_mask": 32767,
+   "window": 4096,
+   "hist_off": 65536,
+   "level": 2,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16,
+   "lit_off": 124
+  },
+  {
+   "name": "32kL15",
+   "symbol": "lz77Asm32kL15V1",
+   "hash_mask": 32767,
+   "window": 32768,
+   "hist_off": 65536,
+   "level": 2,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16,
+   "lit_off": 124
+  },
+  {
+   "name": "4kL12-sve",
+   "symbol": "lz77Asm4kL12V2",
+   "skeleton": "sve",
+   "hash_mask": 4095,
+   "window": 4096,
+   "hist_off": 8192,
+   "level": 1,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16,
+   "requires": {
+    "sve_vl_bytes": 32
+   },
+   "lit_off": 124
+  },
+  {
+   "name": "32kL12-sve",
+   "symbol": "lz77Asm32kL12V2",
+   "skeleton": "sve",
+   "hash_mask": 4095,
+   "window": 32768,
+   "hist_off": 8192,
+   "level": 1,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16,
+   "requires": {
+    "sve_vl_bytes": 32
+   },
+   "lit_off": 124
+  },
+  {
+   "name": "4kL15-sve",
+   "symbol": "lz77Asm4kL15V2",
+   "skeleton": "sve",
+   "hash_mask": 32767,
+   "window": 4096,
+   "hist_off": 65536,
+   "level": 2,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16,
+   "requires": {
+    "sve_vl_bytes": 32
+   },
+   "lit_off": 124
+  },
+  {
+   "name": "32kL15-sve",
+   "symbol": "lz77Asm32kL15V2",
+   "skeleton": "sve",
+   "hash_mask": 32767,
+   "window": 32768,
+   "hist_off": 65536,
+   "level": 2,
+   "format": "crc32c",
+   "hash_kind": "crc32c",
+   "end_margin": 16,
+   "requires": {
+    "sve_vl_bytes": 32
+   },
+   "lit_off": 124
+  }
+ ],
+ "skeleton_files": {
+  "asm": "skeleton.s.tmpl",
+  "go": "skeleton.go.tmpl",
+  "sve": "skeleton-sve.s.tmpl"
+ },
+ "emit_blocks": {
+  "go-hash4": {
+   "HASH_R14": "MUL   R14, R26, R15            // hash4: h = (d * prime) — double multiply\n\tLSR   $16, R15, R15\n\tMUL   R15, R26, R15\n\tLSR   $16, R15, R15",
+   "HASH_R1": "MUL   R1, R26, R15             // hash4: h = (d * prime) — double multiply\n\tLSR   $16, R15, R15\n\tMUL   R15, R26, R15\n\tLSR   $16, R15, R15",
+   "HASH_PRIME": "\tMOVD  $0xB2D06057, R26         // hash4 prime (Go reference lz77.go)"
+  },
+  "crc32c": {
+   "HASH_R14": "EOR   R15, R15, R15\n\tCRC32CW R14, R15, R15",
+   "HASH_R1": "EOR   R15, R15, R15\n\tCRC32CW R1, R15, R15",
+   "HASH_PRIME": "\t// hash: CRC32C hardware form (requires FEAT_CRC32; no prime needed)"
+  }
+ }
+}

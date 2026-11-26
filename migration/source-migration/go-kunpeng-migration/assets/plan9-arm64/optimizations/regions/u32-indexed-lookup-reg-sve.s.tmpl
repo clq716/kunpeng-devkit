@@ -1,0 +1,9 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Register-resident gather lookup (u32-indexed-lookup-reg): per active lane,
+// load a 32-bit table entry through the in-register zero-extended index.
+// Predicate gather: inactive lanes neither fault nor write.
+// Guards (index bounds) stay with the host per the decode contract.
+// SVE: whilelo p0.s, {{i_x}}, {{n_x}}
+// SVE: ld1w { {{value_vector_z}}.s }, {{active_p}}/z, [{{table_x}}, {{idx_vec_z}}.s, uxtw #2]
+// SVE: incw {{i_x}}

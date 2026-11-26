@@ -1,0 +1,49 @@
+{
+ "schema_version": 1,
+ "id": "u64-add-lane",
+ "title": "register-resident lane-wise 64-bit accumulation (element-wise add, not horizontal reduction)",
+ "contract": {
+  "operation": "lane-wise-add",
+  "element_bits": 64,
+  "access": "register-resident",
+  "alias": "none-required",
+  "effects": "none",
+  "result": "lane-wise-sums",
+  "dependency": "independent-lanes"
+ },
+ "recognition": {
+  "patterns": [
+   {
+    "id": "vpaddd-lane-acc-loop",
+    "kind": "recall",
+    "scope": "chunk",
+    "comment": "Loop-carried lane-wise accumulation: VPADDQ/VPADDD adds a source vector into an accumulator live across iterations (element-wise; no horizontal reduction). SVE target: element-wise add z_acc.d += z_src.d. The pattern anchors on the opcode at chunk scope; the loop bounds and accumulator liveness are proven by the host via facts. Register-resident variant of u64-sum (horizontal reduction).",
+    "variables": {},
+    "constraints": [],
+    "derives": {},
+    "shape": {
+     "kind": "chain",
+     "nodes": [
+      {
+       "node": "add",
+       "op": "VPADDQ|VPADDD"
+      }
+     ],
+     "edges": []
+    },
+    "edges": [
+     [
+      "load",
+      "add"
+     ]
+    ],
+    "predicates": [
+     "closed_region",
+     "no_unresolved_gaps",
+     "no_gc_pointer_writes"
+    ],
+    "facts": {}
+   }
+  ]
+ }
+}

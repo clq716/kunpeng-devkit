@@ -1,6 +1,8 @@
 # DevKit CLI 下载与安装
 
 > 本文件描述鲲鹏 DevKit CLI 工具的下载、安装与验证流程。当 `which devkit` 返回空时，由 agent 按本文件步骤自动下载安装。
+>
+> **本地优先**：目标环境为离线/弱网时，先使用用户提供的已有安装包或按 [离线依赖预检清单](../../references/offline-dependencies.md) 预下载的 tarball，镜像下载仅作兜底；不得在迁移执行中途临机下载。
 
 ## 下载步骤
 
@@ -10,9 +12,9 @@
 # DevKit CLI 下载页面
 # 官方文档：https://www.hikunpeng.com/developer/devkit
 
-# 动态匹配最新 DevKit-CLI-*-Linux-Kunpeng.tar.gz
-DEVKIT_DOWNLOAD_URL="https://mirrors.huaweicloud.com/kunpeng/archive/kunpengdevkit/portingadvisor/"
-# 具体下载地址请参考鲲鹏 DevKit 官方文档获取最新版本链接
+# 华为云镜像目录（2026-11 实测可达；历史路径 kunpeng/archive/kunpengdevkit/ 已下线）
+DEVKIT_MIRROR_DIR="https://mirrors.huaweicloud.com/kunpeng/archive/DevKit/Packages/"
+# 具体版本文件名以镜像目录列表或鲲鹏 DevKit 官方文档为准（DevKit-CLI-*-Linux-Kunpeng.tar.gz）
 
 # 下载到工作目录
 mkdir -p $WORK_DIR/devkit
@@ -61,7 +63,7 @@ DevKit 源码迁移扫描支持 Go 语言，关键参数：
 |------|------|------------|
 | `-i/--input-path` | 待扫描源码路径 | `$PROJECT_ROOT` |
 | `-s/--source-type` | 源码类型 | `go`（纯 Go）；`go,c,c++,asm`（含 CGO） |
-| `-b/--build-cmd` | 构建命令 | go mod 项目可不传或传 `other` |
+| `-b/--build-cmd` | 构建命令 | 按阶段 1 主构建系统取值（go mod 项目传 `other`） |
 | `-r/--rule` | 扫描规则 | `all`（扫描所有问题类型） |
 | `-o/--output-path` | 报告输出路径 | `$DEVKIT_REPORT_DIR` |
 

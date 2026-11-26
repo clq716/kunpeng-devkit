@@ -1,0 +1,116 @@
+//go:build arm64 && !appengine && !noasm && gc
+// +build arm64,!appengine,!noasm,gc
+
+package zstd
+
+import (
+	"errors"
+	"fmt"
+	"os"
+)
+
+// buildDtableArm64Ctx carries the raw arrays and scalars between the wrapper
+// and the kernel. Field order is load-bearing (see the asm header comment).
+type buildDtableArm64Ctx struct {
+	norm           *int16
+	stateTable     *uint16
+	dt             *uint64
+	tableSize      uint32
+	actualTableLog uint8
+	symbolLen      uint16
+	errParam1      uint64 // diagnostics the error texts embed
+	errParam2      uint64
+}
+
+//go:noescape
+func {{SYMBOL}}(ctx *buildDtableArm64Ctx) int
+
+var (
+	// buildDtableAsm gates the arm64 kernel. KP_BUILDDTABLE=go forces the
+	// pure-Go loop; KP_BUILDDTABLE_SHADOW=1 re-runs the Go loop after every
+	// kernel call and panics on divergence.
+	buildDtableAsmEnabled = os.Getenv("KP_BUILDDTABLE") != "go"
+	buildDtableShadow     = os.Getenv("KP_BUILDDTABLE_SHADOW") == "1"
+)
+
+func init() {
+	// the generic buildDtable dispatches through this hook; nil (other
+	// arches, or KP_BUILDDTABLE=go) leaves the pure-Go loop in charge
+	if buildDtableAsmEnabled {
+		buildDtableAsmHook = func(s *fseDecoder) error {
+			return s.buildDtableArm64Wrapper()
+		}
+	}
+}
+
+// buildDtableArm64Wrapper mirrors the pure-Go loop exactly, down to the
+// error texts the generic file produces on arm64 (the amd64 wrapper spells
+// the first one differently — irrelevant there, kept identical here so the
+// tree's observable behaviour does not change). On error the Go loop leaves
+// the failing dt entry with nBits set but newState stale; the kernel keeps
+// the whole entry stale — the decoder is dead either way, so the shadow
+// compares the full struct only on success (stateTable and the error text
+// are compared always).
+func (s *fseDecoder) buildDtableArm64Wrapper() error {
+	// out of the kernel's contract: stay on the Go path so the behaviour
+	// (including its panics) is the generic loop's, bit for bit
+	if s.actualTableLog > 9 || s.symbolLen > maxSymbolValue+1 {
+		return s.buildDtableGo()
+	}
+
+	var shadow *fseDecoder
+	if buildDtableShadow {
+		c := *s // all-value struct: a deep copy
+		shadow = &c
+	}
+
+	ctx := buildDtableArm64Ctx{
+		norm:           &s.norm[0],
+		stateTable:     &s.stateTable[0],
+		dt:             (*uint64)(&s.dt[0]),
+		tableSize:      uint32(1) << s.actualTableLog,
+		actualTableLog: s.actualTableLog,
+		symbolLen:      s.symbolLen,
+	}
+	code := {{SYMBOL}}(&ctx)
+
+	if code == 4 {
+		// more lowprob symbols than the table holds: Go's uint32
+		// highThreshold would wrap and its next dt write panics — defer to
+		// the Go loop for exactly that behaviour
+		return s.buildDtableGo()
+	}
+
+	var err error
+	switch code {
+	case 0:
+	case 1:
+		err = errors.New("corrupted input (position != 0)")
+	case 2:
+		err = fmt.Errorf("newState (%d) outside table size (%d)",
+			uint16(ctx.errParam1), uint16(ctx.errParam2))
+	case 3:
+		err = fmt.Errorf("newState (%d) == oldState (%d) and no bits",
+			uint16(ctx.errParam1), uint16(ctx.errParam2))
+	default:
+		err = fmt.Errorf("buildDtableArm64 returned unhandled nonzero code = %d", code)
+	}
+
+	if shadow != nil {
+		gerr := shadow.buildDtableGo()
+		if errString(gerr) != errString(err) {
+			panic(fmt.Sprintf("fsedtable shadow divergence: error go=%q asm=%q (log=%d symbolLen=%d)",
+				errString(gerr), errString(err), s.actualTableLog, s.symbolLen))
+		}
+		if gerr == nil && *shadow != *s {
+			for i := range s.dt {
+				if shadow.dt[i] != s.dt[i] {
+					panic(fmt.Sprintf("fsedtable shadow divergence: dt[%d] go=%x asm=%x",
+						i, uint64(shadow.dt[i]), uint64(s.dt[i])))
+				}
+			}
+			panic("fsedtable shadow divergence: decoder struct differs")
+		}
+	}
+	return err
+}

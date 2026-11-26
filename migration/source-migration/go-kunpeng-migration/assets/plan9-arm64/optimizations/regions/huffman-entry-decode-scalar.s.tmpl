@@ -1,0 +1,19 @@
+// Original implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Scalar Huffman short-table entry decode (first level): peek the low 12 bits
+// of the bit buffer, index the short table, split the packed entry into
+// (symbol payload, symCount, extra-symbol count). The long-code marker
+// (entry bit 25) is tested here and branches to the host's second-level
+// table path — the template never touches the long table. Consumption of
+// codeLen bits is the host's bitfield-extract-consume step, not this block.
+// Blueprinted from fastgo decode_arm64.s litlen decode (short-table path).
+AND $4095, {{bitbuf}}, {{idx}}
+MOVWU ({{table}})({{idx}}<<2), {{entry}}
+LSR $28, {{entry}}, {{cnt}}
+LSR $26, {{entry}}, {{symextra}}
+AND $3, {{symextra}}, {{symextra}}
+AND $67108863, {{entry}}, {{entry}}
+TBZ $25, {{entry}}, {{label}}_short
+B {{label}}_long
+{{label}}_short:
+{{label}}_long:

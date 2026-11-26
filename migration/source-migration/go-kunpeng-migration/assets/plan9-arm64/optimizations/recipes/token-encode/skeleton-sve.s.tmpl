@@ -1,0 +1,482 @@
+// dynamic token encoder — arm64 SVE skeleton rendered from the token-encode recipe.
+// Follows the amd64 V4 pre-pack shape: SVE extracts token fields and gathers
+// literal/length + distance Huffman entries for a full 8-token batch, merges
+// distance extra bits and the total bit length in vectors, then a scalar
+// serializer packs the variable-length bit stream (long codes >32 bit hand the
+// whole batch back; pairs >56 bit take the per-lane slow path).
+// Region lineage (tool-checked): packed-fields-extract-sve / u32-indexed-lookup-reg-sve
+// (vector-index gather) / bounded-code-concat-sve (pair pre-pack) /
+// bitbuf-commit-le64 (overflow wide store) / packed-token-encode-sve (whole-chain
+// alternate).
+// WORD MAINTENANCE DUTY: the custom Go assembler does not expose vector-index
+// gather (LD1W {Zt.S}, Pg/Z, [Xn, Zm.S, UXTW #2]) nor the scalar-plus-immediate
+// ST1W spill spelling — those use fixed-register WORD encodings with the intended
+// spelling kept in comments. When a toolchain gains the mnemonics, replace WORD
+// lines one by one and re-verify via the route C' cross-check.
+// Constants injected per variant (histogram/BitBuf layout).
+#include "textflag.h"
+
+// func {{SYMBOL}}(hist *histogram, tokens []token, buf *BitBuf) int
+// Requires: ARM64 Level 2 (SVE), vector length exactly 8 32-bit lanes.
+TEXT ·{{SYMBOL}}(SB), NOSPLIT, $128-48
+	MOVD	hist+0(FP), R19
+	MOVD	tokens_base+8(FP), R8
+	MOVD	tokens_len+16(FP), R9
+	CBZ	R9, ret_zero
+	LSL	$2, R9, R9
+	ADD	R8, R9, R9
+
+	MOVD	buf+32(FP), R3
+	MOVD	0(R3), R4
+	MOVD	8(R3), R5
+	CMP	$24, R5
+	BLE	ret_zero
+	MOVD	24(R3), R10
+	ADD	R10, R4, R4
+	SUB	$8, R5, R5
+	MOVD	0(R3), R10
+	ADD	R10, R5, R5
+	CMP	R5, R4
+	BGE	ret_zero
+
+	MOVD	32(R3), R6
+	MOVD	40(R3), R7
+	CMP	$64, R7
+	BNE	check_zero_bitlen
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	MOVD	$0, R6
+	MOVD	$0, R7
+check_zero_bitlen:
+	MOVD	$0, R20
+
+	WORD	$0x2598e3e0	// ptrue p0.s
+	WORD	$0x04a0e3f6	// cntw x22
+	CMP	$8, R22
+	BNE	finish
+	MOVD	$0x3ff, R10
+	WORD	$0x05a03944	// dup z4.s, w10
+	MOVD	$0x1ff, R10
+	WORD	$0x05a03945	// dup z5.s, w10
+	MOVD	$0xffffff, R10
+	WORD	$0x05a03948	// dup z8.s, w10
+	MOVD	$0xffff, R10
+	WORD	$0x05a03949	// dup z9.s, w10
+	MOVD	$0xff, R10
+	WORD	$0x05a0394a	// dup z10.s, w10
+	MOVD	RSP, R21
+	WORD	$0x25d8e3e1	// ptrue p1.d
+
+batch_loop:
+	SUB	R8, R9, R10
+	CMP	$32, R10
+	BLT	finish
+	// REVIEW: Eight full length/distance tokens can need 344 bits before
+	// accounting for the current bit buffer. The last possible 8-byte overflow
+	// store starts 48 bytes from the batch start, so this keeps the store inside
+	// the caller's guarded output slice while leaving less work for the Go tail.
+	ADD	$48, R4, R10
+	CMP	R5, R10
+	BGT	finish
+
+	WORD	$0xa540a100	// ld1w {z0.s}, p0/z, [x8]
+	WORD	$0x04243001	// and z1.d, z0.d, z4.d
+	WORD	$0x04769402	// lsr z2.s, z0.s, #10
+	WORD	$0x04253042	// and z2.d, z2.d, z5.d
+	WORD	$0x046d9403	// lsr z3.s, z0.s, #19
+
+	ADD	$124, R19, R0
+	// ld1w {z6.s}, p0/z, [x0, z1.s, uxtw #2]
+	WORD	$0x85214006
+	MOVD	R19, R0
+	// ld1w {z7.s}, p0/z, [x0, z2.s, uxtw #2]
+	WORD	$0x85224007
+
+	// OPT: Mirror the amd64 V4 pre-pack step in SVE. The vector code merges
+	// distance extra bits into the distance code, then merges that into the
+	// litlen code and computes the total bit length for each token. The scalar
+	// loop below only has to serialize already-merged code/length pairs.
+	WORD	$0x046894cb	// lsr z11.s, z6.s, #24
+	WORD	$0x042830c6	// and z6.d, z6.d, z8.d
+	WORD	$0x046894ec	// lsr z12.s, z7.s, #24
+	WORD	$0x047094ed	// lsr z13.s, z7.s, #16
+	WORD	$0x042a31ad	// and z13.d, z13.d, z10.d
+	WORD	$0x042930e7	// and z7.d, z7.d, z9.d
+	WORD	$0x04938183	// lsl z3.s, p0/m, z3.s, z12.s
+	WORD	$0x046330e7	// orr z7.d, z7.d, z3.d
+	WORD	$0x048001ac	// add z12.s, p0/m, z12.s, z13.s
+	WORD	$0x04938167	// lsl z7.s, p0/m, z7.s, z11.s
+	WORD	$0x046730c6	// orr z6.d, z6.d, z7.d
+	WORD	$0x0480018b	// add z11.s, p0/m, z11.s, z12.s
+
+	// REVIEW: The vector pre-pack keeps each merged token code in a 32-bit
+	// lane. A length/distance token can need more than 32 bits after combining
+	// literal/length, distance, and distance-extra codes; processing that here
+	// would truncate the high bits and corrupt the stream. Leave the current
+	// batch untouched and let the Go fallback serialize these rare long codes.
+	WORD	$0x24a80173	// cmphi p3.s, p0/z, z11.s, #32
+	WORD	$0x2550c060	// ptest p0, p3.b
+	BNE	finish
+
+	// OPT: Pre-pack adjacent token codes into four pairs in SVE, then merge
+	// adjacent pairs into two four-token groups before entering the scalar
+	// bit-buffer writer. This keeps the measured-hot vector-index scatter out
+	// of the path while cutting scalar writer work for the common <=56-bit pair
+	// case.
+	WORD	$0x04e09cce	// lsl z14.d, z6.d, #32
+	WORD	$0x04e095ce	// lsr z14.d, z14.d, #32
+	WORD	$0x04e094cf	// lsr z15.d, z6.d, #32
+	WORD	$0x04e09d70	// lsl z16.d, z11.d, #32
+	WORD	$0x04e09610	// lsr z16.d, z16.d, #32
+	WORD	$0x04e09571	// lsr z17.d, z11.d, #32
+	WORD	$0x04d3860f	// lsl z15.d, p1/m, z15.d, z16.d
+	WORD	$0x046f31ce	// orr z14.d, z14.d, z15.d
+	WORD	$0x04c00630	// add z16.d, p1/m, z16.d, z17.d
+	WORD	$0x24ee0613	// cmphi p3.d, p1/z, z16.d, #56
+	WORD	$0x2550c460	// ptest p1, p3.b
+	BNE	scalar_serializer
+
+	MOVD	R21, R1
+	// st1d {z14.d}, p1, [x1]
+	WORD	$0xe5e0e42e
+	// st1d {z16.d}, p1, [x1, #1, mul vl]
+	WORD	$0xe5e1e430
+
+	LDP	(R21), (R13, R14)
+	LDP	32(R21), (R10, R11)
+	ADD	R11, R10, R12
+	CMP	$64, R12
+	BGT	packed_pair0_single
+	LSL	R10, R14, R27
+	ORR	R27, R13, R13
+	MOVD	R12, R10
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	packed_pair2
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, packed_pair2
+	MOVD	$0, R6
+	JMP	packed_pair2
+
+packed_pair0_single:
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	packed_pair1_single
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R12
+	LSR	R12, R13, R6
+	CBNZ	R7, packed_pair1_single
+	MOVD	$0, R6
+packed_pair1_single:
+	MOVD	R14, R13
+	MOVD	R11, R10
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	packed_pair2
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R12
+	LSR	R12, R13, R6
+	CBNZ	R7, packed_pair2
+	MOVD	$0, R6
+packed_pair2:
+	LDP	16(R21), (R13, R14)
+	LDP	48(R21), (R10, R11)
+	ADD	R11, R10, R12
+	CMP	$64, R12
+	BGT	packed_pair2_single
+	LSL	R10, R14, R27
+	ORR	R27, R13, R13
+	MOVD	R12, R10
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	store_batch
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, store_batch
+	MOVD	$0, R6
+	JMP	store_batch
+
+packed_pair2_single:
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	packed_pair3_single
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R12
+	LSR	R12, R13, R6
+	CBNZ	R7, packed_pair3_single
+	MOVD	$0, R6
+packed_pair3_single:
+	MOVD	R14, R13
+	MOVD	R11, R10
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	store_batch
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R12
+	LSR	R12, R13, R6
+	CBNZ	R7, store_batch
+	MOVD	$0, R6
+	JMP	store_batch
+
+scalar_serializer:
+	MOVD	R21, R1
+	// st1w {z6.s}, p0, [x1]
+	WORD	$0xe540e026
+	// st1w {z11.s}, p0, [x1, #1, mul vl]
+	WORD	$0xe541e02b
+
+	// OPT: Pair adjacent short codes before entering the bit-buffer serializer.
+	// This copies the useful half of amd64 V4's short-code strategy without
+	// needing vector scatter support: two lanes inside the same 56-bit short-code
+	// boundary are serialized as one code. Rare long pairs fall back to the exact
+	// same per-lane overflow rule as BitBuf.
+	MOVWU	0(R21), R13
+	MOVWU	4(R21), R14
+	MOVWU	32(R21), R10
+	MOVWU	36(R21), R12
+	ADD	R10, R12, R12
+	CMP	$56, R12
+	BGT	pair0_slow
+	LSL	R10, R14, R27
+	ORR	R27, R13, R13
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R12, R7, R7
+	CMP	$64, R7
+	BLT	pair1
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R12, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, pair1
+	MOVD	$0, R6
+	JMP	pair1
+pair0_slow:
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	pair0_slow_lane1
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, pair0_slow_lane1
+	MOVD	$0, R6
+pair0_slow_lane1:
+	MOVD	R14, R13
+	MOVWU	36(R21), R10
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	pair1
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, pair1
+	MOVD	$0, R6
+pair1:
+	MOVWU	8(R21), R13
+	MOVWU	12(R21), R14
+	MOVWU	40(R21), R10
+	MOVWU	44(R21), R12
+	ADD	R10, R12, R12
+	CMP	$56, R12
+	BGT	pair1_slow
+	LSL	R10, R14, R27
+	ORR	R27, R13, R13
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R12, R7, R7
+	CMP	$64, R7
+	BLT	pair2
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R12, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, pair2
+	MOVD	$0, R6
+	JMP	pair2
+pair1_slow:
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	pair1_slow_lane1
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, pair1_slow_lane1
+	MOVD	$0, R6
+pair1_slow_lane1:
+	MOVD	R14, R13
+	MOVWU	44(R21), R10
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	pair2
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, pair2
+	MOVD	$0, R6
+pair2:
+	MOVWU	16(R21), R13
+	MOVWU	20(R21), R14
+	MOVWU	48(R21), R10
+	MOVWU	52(R21), R12
+	ADD	R10, R12, R12
+	CMP	$56, R12
+	BGT	pair2_slow
+	LSL	R10, R14, R27
+	ORR	R27, R13, R13
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R12, R7, R7
+	CMP	$64, R7
+	BLT	pair3
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R12, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, pair3
+	MOVD	$0, R6
+	JMP	pair3
+pair2_slow:
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	pair2_slow_lane1
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, pair2_slow_lane1
+	MOVD	$0, R6
+pair2_slow_lane1:
+	MOVD	R14, R13
+	MOVWU	52(R21), R10
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	pair3
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, pair3
+	MOVD	$0, R6
+pair3:
+	MOVWU	24(R21), R13
+	MOVWU	28(R21), R14
+	MOVWU	56(R21), R10
+	MOVWU	60(R21), R12
+	ADD	R10, R12, R12
+	CMP	$56, R12
+	BGT	pair3_slow
+	LSL	R10, R14, R27
+	ORR	R27, R13, R13
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R12, R7, R7
+	CMP	$64, R7
+	BLT	store_batch
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R12, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, store_batch
+	MOVD	$0, R6
+	JMP	store_batch
+pair3_slow:
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	pair3_slow_lane1
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, pair3_slow_lane1
+	MOVD	$0, R6
+pair3_slow_lane1:
+	MOVD	R14, R13
+	MOVWU	60(R21), R10
+	LSL	R7, R13, R27
+	ORR	R27, R6, R6
+	ADD	R10, R7, R7
+	CMP	$64, R7
+	BLT	store_batch
+	MOVD	R6, (R4)
+	ADD	$8, R4, R4
+	SUB	$64, R7, R7
+	SUB	R7, R10, R11
+	LSR	R11, R13, R6
+	CBNZ	R7, store_batch
+	MOVD	$0, R6
+
+store_batch:
+	ADD	$32, R8, R8
+	ADD	$8, R20, R20
+	JMP	batch_loop
+
+finish:
+	MOVD	0(R3), R10
+	SUB	R10, R4, R4
+	MOVD	R4, 24(R3)
+	MOVD	R6, 32(R3)
+	MOVD	R7, 40(R3)
+	MOVD	R20, ret+40(FP)
+	RET
+
+ret_zero:
+	MOVD	$0, R0
+	MOVD	R0, ret+40(FP)
+	RET
+

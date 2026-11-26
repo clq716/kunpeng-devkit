@@ -1,0 +1,458 @@
+//go:build arm64 && !appengine && !noasm && gc
+// +build arm64,!appengine,!noasm,gc
+
+package s2
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/klauspost/compress/internal/lz4ref"
+	"github.com/klauspost/compress/internal/snapref"
+)
+
+// The Go mirrors (cvtGoLZ4S2, ...) come from cvtlz4_fallback_arm64.go,
+// generated from the tree's own converter sources by gen_mirror.py.
+
+// ---- differential: the four arm64 kernels (reached through the converters)
+// vs the Go mirrors above.
+
+type cvtVariant struct {
+	name  string
+	asm   func(dst, src []byte) ([]byte, int, error)
+	goRef func(dst, src []byte) ([]byte, int, error)
+}
+
+func ext255(b []byte, v int) []byte {
+	for v >= 255 {
+		b = append(b, 255)
+		v -= 255
+	}
+	return append(b, byte(v))
+}
+
+// genLZ4Block emits an LZ4-shaped block for the given minMatch (4: LZ4,
+// 3: LZ4s): sequences of token, optional 255-extended lengths, literals
+// and a 2-byte offset, with lengths and offsets chosen to reach every
+// emitter branch. It also returns a generous upper bound of the output.
+func genLZ4Block(rng *rand.Rand, lz4s bool, seqs int) ([]byte, int) {
+	// lz4s blocks may carry 0-match tokens mid-block (the LZ4s "0 bytes"
+	// rule); plain LZ4 blocks never do, so all four converters parse them.
+	minMatch := 4
+	if lz4s {
+		minMatch = 3
+	}
+	b := make([]byte, 0, 1<<16)
+	uncompressed := 0
+	bound := 16
+	pool := []int{1, 2, 3, 7, 2047, 2048, 3000, 65535}
+	for i := 0; i < seqs; i++ {
+		last := i == seqs-1
+		var ll int
+		switch rng.Intn(10) {
+		case 0:
+			ll = 15 + rng.Intn(70000)
+		case 1, 2, 3:
+			ll = rng.Intn(60)
+		case 4:
+			ll = 60 + rng.Intn(1000)
+		default:
+			ll = rng.Intn(15)
+		}
+		var ml int
+		switch rng.Intn(12) {
+		case 0, 1, 2:
+			ml = 4 + rng.Intn(8) // 4..11: 2-byte copy
+		case 3, 4, 5, 6:
+			ml = 12 + rng.Intn(53) // 12..64: 3-byte copy2
+		case 7, 8:
+			ml = 65 + rng.Intn(300) // > 64: split copy
+		case 9:
+			ml = 400 + rng.Intn(2000) // > 260
+		case 10:
+			ml = 66000 + rng.Intn(3000) // > 65792: 4/5-byte repeat forms
+		case 11:
+			ml = minMatch // 0-byte sequence token
+		}
+		if last {
+			ml = minMatch // the end token
+		} else if ml == minMatch && !lz4s {
+			ml++ // a 0-match nibble ends a plain LZ4 block: turn it into a match
+		}
+		if i == 0 && ll == 0 && ml != minMatch {
+			ll = 1 + rng.Intn(20) // a first match needs bytes in the history
+		}
+		// output bound: literal header + bytes, and a copy split in 64-byte
+		// pieces of at most 5 bytes each (the Snappy emitter's worst case)
+		bound += 8 + ll + 5*(ml/64+1) + 8
+		mlField := ml - minMatch
+		if mlField < 0 {
+			mlField = 0
+		}
+		llN, mlN := ll, mlField
+		if llN > 15 {
+			llN = 15
+		}
+		if mlN > 15 {
+			mlN = 15
+		}
+		b = append(b, byte(llN<<4|mlN))
+		if llN == 15 {
+			b = ext255(b, ll-15)
+		}
+		for j := 0; j < ll; j++ {
+			b = append(b, byte(rng.Intn(256)))
+		}
+		uncompressed += ll
+		if mlN != 0 {
+			// LZ4 block order: token, ll extension, literals, offset, ml extension
+			off := 1
+			if uncompressed > 0 {
+				if rng.Intn(2) == 0 {
+					off = pool[rng.Intn(len(pool))] // a small pool: repeats are likely
+					if off > uncompressed {
+						off = uncompressed
+					}
+				} else {
+					off = 1 + rng.Intn(imin(uncompressed, 65535))
+				}
+			}
+			var o [2]byte
+			binary.LittleEndian.PutUint16(o[:], uint16(off))
+			b = append(b, o[:]...)
+			if mlN == 15 {
+				b = ext255(b, mlField-15)
+			}
+			uncompressed += ml
+		}
+	}
+	return b, bound + 2*len(b)
+}
+
+func TestCvtLZ4Arm64Differential(t *testing.T) {
+	if !hasAmd64Asm {
+		t.Skip("asm gate closed (KP_CVTGO set)")
+	}
+	rng := rand.New(rand.NewSource(2024))
+	variants := []cvtVariant{
+		{"lz4-s2", (&LZ4Converter{}).ConvertBlock, cvtGoLZ4S2},
+		{"lz4-snappy", (&LZ4Converter{}).ConvertBlockSnappy, cvtGoLZ4Snappy},
+		{"lz4s-s2", (&LZ4sConverter{}).ConvertBlock, cvtGoLZ4sS2},
+		{"lz4s-snappy", (&LZ4sConverter{}).ConvertBlockSnappy, cvtGoLZ4sSnappy},
+	}
+	counts := map[string]int{}
+	const iters = 40000
+	for iter := 0; iter < iters; iter++ {
+		lz4s := rng.Intn(3) == 0
+		block, maxOut := genLZ4Block(rng, lz4s, 1+rng.Intn(40))
+		kind := "valid"
+		switch rng.Intn(10) {
+		case 0, 1, 2:
+			block = block[:rng.Intn(len(block)+1)]
+			kind = "truncated"
+		case 3:
+			i := rng.Intn(len(block))
+			block[i] = byte(rng.Intn(256))
+			kind = "mutated"
+		case 4:
+			// an offset word to zero (hard corrupt)
+			if n := len(block); n >= 2 {
+				i := rng.Intn(n - 1)
+				block[i], block[i+1] = 0, 0
+			}
+			kind = "zeroed"
+		}
+		for _, v := range variants {
+			capN := maxOut * (1 + rng.Intn(2)) // room for the whole block
+			switch rng.Intn(8) {
+			case 0:
+				capN = rng.Intn(maxOut + 1) // often too small
+			case 1:
+				capN = rng.Intn(40) // tiny
+			}
+			pre := 0
+			if rng.Intn(4) == 0 {
+				pre = 1 + rng.Intn(64) // converted block appended after existing bytes
+			}
+			prefix := make([]byte, pre)
+			rng.Read(prefix)
+
+			dstA := append(make([]byte, 0, pre+capN), prefix...)
+			outA, nA, errA := v.asm(dstA, block)
+			outG, nG, errG := v.goRef(make([]byte, 0, capN), block)
+
+			where := "iter " + itoa(iter) + " " + v.name + " (" + kind + ", lz4s " + itoa(boolInt(lz4s)) + ", block " + itoa(len(block)) + ", pre " + itoa(pre) + ", cap " + itoa(capN) + ")"
+			if (errA == nil) != (errG == nil) || (errA != nil && !errors.Is(errA, errG)) {
+				t.Fatalf("%s: error asm=%v go=%v", where, errA, errG)
+			}
+			status := "ok"
+			if errA != nil {
+				status = "err:" + errA.Error()
+			} else {
+				if !bytes.HasPrefix(outA, prefix) {
+					t.Fatalf("%s: asm overwrote the %d-byte dst prefix", where, pre)
+				}
+				if !bytes.Equal(outA[pre:], outG) {
+					pos := -1
+					for i := 0; i < len(outG) && i < len(outA)-pre; i++ {
+						if outA[pre+i] != outG[i] {
+							pos = i
+							break
+						}
+					}
+					t.Fatalf("%s: output differs: len asm=%d go=%d firstDiff=%d\n asm=%x\n go =%x", where,
+						len(outA)-pre, len(outG), pos, outA[pre:imin(len(outA), pre+64)], outG[:imin(len(outG), 64)])
+				}
+				if nA != nG {
+					t.Fatalf("%s: uncompressed asm=%d go=%d", where, nA, nG)
+				}
+			}
+			counts[v.name+"/"+kind+"/"+status]++
+		}
+	}
+	okN, dstN, corruptN := 0, 0, 0
+	for k, n := range counts {
+		switch {
+		case strings.HasSuffix(k, "/ok"):
+			okN += n
+		case strings.HasSuffix(k, ErrDstTooSmall.Error()):
+			dstN += n
+		default:
+			corruptN += n
+		}
+	}
+	t.Logf("%d blocks x 4 converters: ok=%d dstTooSmall=%d corrupt=%d (%d distinct classes)", iters, okN, dstN, corruptN, len(counts))
+}
+
+func itoa(v int) string { return strconv.Itoa(v) }
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func imin(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// ---- real data: reference-compressed LZ4 / LZ4s blocks of the repository
+// corpora, kernels vs mirrors, plus an independent round-trip (the converted
+// block must decode back to the original). As in the upstream test the raw
+// block is framed with a uvarint of the decoded length and handed to the S2
+// decoder (S2 variants) or the reference Snappy decoder (Snappy variants);
+// that the Snappy output is strict Snappy (not an S2 extension) follows
+// from its byte equality with the upstream Go emitter, the mirror.
+
+func TestCvtLZ4Arm64RealData(t *testing.T) {
+	if !hasAmd64Asm {
+		t.Skip("asm gate closed (KP_CVTGO set)")
+	}
+	// input: the block format the converter is defined for. LZ4 and LZ4s
+	// differ in minMatch (4 vs 3), so a cross-format conversion decodes to
+	// something else by definition; it is still compared with its mirror.
+	variants := []struct {
+		name, input string
+		asm         func(dst, src []byte) ([]byte, int, error)
+		goRef       func(dst, src []byte) ([]byte, int, error)
+		decode      func(dst, src []byte) ([]byte, error)
+	}{
+		{"lz4-s2", "lz4", (&LZ4Converter{}).ConvertBlock, cvtGoLZ4S2, Decode},
+		{"lz4-snappy", "lz4", (&LZ4Converter{}).ConvertBlockSnappy, cvtGoLZ4Snappy, snapref.Decode},
+		{"lz4s-s2", "lz4s", (&LZ4sConverter{}).ConvertBlock, cvtGoLZ4sS2, Decode},
+		{"lz4s-snappy", "lz4s", (&LZ4sConverter{}).ConvertBlockSnappy, cvtGoLZ4sSnappy, snapref.Decode},
+	}
+	compressors := []struct {
+		name string
+		comp func(src, dst []byte) (int, error)
+	}{
+		{"lz4", lz4ref.CompressBlock},
+		{"lz4s", lz4ref.CompressBlockLZ4s},
+	}
+	corpora := []string{
+		"../testdata/Mark.Twain-Tom.Sawyer.txt",
+		"testdata/Mark.Twain-Tom.Sawyer.txt",
+		"testdata/enc_regressions.zip",
+		"testdata/random",
+		"testdata/s2-dict.bin.gz",
+	}
+	checked, roundtrips := 0, 0
+	for _, fn := range corpora {
+		raw, err := os.ReadFile(fn)
+		if err != nil {
+			continue
+		}
+		for _, limit := range []int{4 << 10, 64 << 10, 512 << 10} {
+			data := raw
+			if limit < len(data) {
+				data = data[:limit]
+			}
+			for _, c := range compressors {
+				block := make([]byte, lz4ref.CompressBlockBound(len(data)))
+				n, err := c.comp(data, block)
+				if err != nil || n == 0 {
+					continue // incompressible
+				}
+				block = block[:n]
+				for _, v := range variants {
+					capN := MaxEncodedLen(len(data))
+					outA, nA, errA := v.asm(make([]byte, 0, capN), block)
+					outG, nG, errG := v.goRef(make([]byte, 0, capN), block)
+					where := filepath.Base(fn) + "/" + itoa(len(data)) + "/" + c.name + " -> " + v.name
+					if (errA == nil) != (errG == nil) || (errA != nil && !errors.Is(errA, errG)) {
+						t.Fatalf("%s: error asm=%v go=%v", where, errA, errG)
+					}
+					checked++
+					if errA != nil {
+						continue
+					}
+					if !bytes.Equal(outA, outG) || nA != nG {
+						t.Fatalf("%s: output differs (len asm=%d go=%d, uncompressed asm=%d go=%d)",
+							where, len(outA), len(outG), nA, nG)
+					}
+					if v.input != c.name {
+						continue // cross-format: compared with the mirror only
+					}
+					// independent of the mirror: the converted block must decode to the original
+					var lenBuf [binary.MaxVarintLen32]byte
+					framed := append(lenBuf[:binary.PutUvarint(lenBuf[:], uint64(len(data)))], outA...)
+					dec, err := v.decode(nil, framed)
+					if err != nil || !bytes.Equal(dec, data) {
+						t.Fatalf("%s: round-trip failed: err=%v decoded=%d want %d", where, err, len(dec), len(data))
+					}
+					roundtrips++
+				}
+			}
+		}
+	}
+	t.Logf("real LZ4/LZ4s blocks: %d conversions identical to the Go mirrors, %d round-trips decoded to the original",
+		checked, roundtrips)
+}
+
+// BenchmarkCvtLZ4Arm64 converts real LZ4 / LZ4s blocks (Twain text and a
+// zip archive, 256 KiB each) through the four kernels; KP_CVTGO=1 closes the
+// asm gate for the Go baseline.
+func BenchmarkCvtLZ4Arm64(b *testing.B) {
+	corpora := []struct{ name, path string }{
+		{"text", "../testdata/Mark.Twain-Tom.Sawyer.txt"},
+		{"zip", "testdata/enc_regressions.zip"},
+	}
+	variants := []struct {
+		name, input string
+		asm         func(dst, src []byte) ([]byte, int, error)
+	}{
+		{"lz4-s2", "lz4", (&LZ4Converter{}).ConvertBlock},
+		{"lz4-snappy", "lz4", (&LZ4Converter{}).ConvertBlockSnappy},
+		{"lz4s-s2", "lz4s", (&LZ4sConverter{}).ConvertBlock},
+		{"lz4s-snappy", "lz4s", (&LZ4sConverter{}).ConvertBlockSnappy},
+	}
+	for _, c := range corpora {
+		raw, err := os.ReadFile(c.path)
+		if err != nil {
+			continue
+		}
+		data := raw
+		if len(data) > 256<<10 {
+			data = data[:256<<10]
+		}
+		blocks := map[string][]byte{}
+		for name, comp := range map[string]func(src, dst []byte) (int, error){
+			"lz4": lz4ref.CompressBlock, "lz4s": lz4ref.CompressBlockLZ4s,
+		} {
+			buf := make([]byte, lz4ref.CompressBlockBound(len(data)))
+			n, err := comp(data, buf)
+			if err == nil && n > 0 {
+				blocks[name] = buf[:n]
+			}
+		}
+		for _, v := range variants {
+			block := blocks[v.input]
+			if block == nil {
+				continue
+			}
+			b.Run(c.name+"/"+v.name, func(b *testing.B) {
+				dst := make([]byte, 0, MaxEncodedLen(len(data)))
+				b.ReportAllocs()
+				b.SetBytes(int64(len(data)))
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					if _, _, err := v.asm(dst[:0], block); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// ---- overlapping buffers (dst inside src, or dst below src) must reach the
+// Go fallback through the wrapper and equal the Go mirror run on a pristine
+// copy of the same buffer; the kernel itself only ever sees distinct buffers.
+
+func TestCvtLZ4Arm64Overlap(t *testing.T) {
+	if !hasAmd64Asm {
+		t.Skip("asm gate closed (KP_CVTGO set)")
+	}
+	rng := rand.New(rand.NewSource(7))
+	variants := []struct {
+		name  string
+		asm   func(dst, src []byte) ([]byte, int, error)
+		goRef func(dst, src []byte) ([]byte, int, error)
+	}{
+		{"lz4-s2", (&LZ4Converter{}).ConvertBlock, cvtGoLZ4S2},
+		{"lz4-snappy", (&LZ4Converter{}).ConvertBlockSnappy, cvtGoLZ4Snappy},
+		{"lz4s-s2", (&LZ4sConverter{}).ConvertBlock, cvtGoLZ4sS2},
+		{"lz4s-snappy", (&LZ4sConverter{}).ConvertBlockSnappy, cvtGoLZ4sSnappy},
+	}
+	inside, below := 0, 0
+	for iter := 0; iter < 4000; iter++ {
+		block, _ := genLZ4Block(rng, rng.Intn(2) == 0, 1+rng.Intn(30))
+		const total = 1 << 20
+		// layout A (insideSrc): src at 0, dst starts inside it (dst > src)
+		// layout B:          dst at 0, src starts after it (dst < src) — both overlap
+		insideSrc := rng.Intn(2) == 0
+		dstOff, srcOff := 0, 0
+		if insideSrc {
+			dstOff = 1 + rng.Intn(len(block))
+		} else {
+			srcOff = 1 + rng.Intn(4096)
+		}
+		for _, v := range variants {
+			run := func(f func(dst, src []byte) ([]byte, int, error)) ([]byte, int, error) {
+				buf := make([]byte, total)
+				copy(buf[srcOff:], block)
+				return f(buf[dstOff:dstOff:total], buf[srcOff:srcOff+len(block)])
+			}
+			outA, nA, errA := run(v.asm)
+			outG, nG, errG := run(v.goRef)
+			where := "iter " + itoa(iter) + " " + v.name + " insideSrc=" + itoa(boolInt(insideSrc)) +
+				" dstOff=" + itoa(dstOff) + " srcOff=" + itoa(srcOff)
+			if (errA == nil) != (errG == nil) || (errA != nil && !errors.Is(errA, errG)) {
+				t.Fatalf("%s: error asm=%v go=%v", where, errA, errG)
+			}
+			if insideSrc {
+				inside++
+			} else {
+				below++
+			}
+			if errA != nil {
+				continue
+			}
+			if !bytes.Equal(outA, outG) || nA != nG {
+				t.Fatalf("%s: output differs (len asm=%d go=%d, uncompressed asm=%d go=%d)", where, len(outA), len(outG), nA, nG)
+			}
+		}
+	}
+	t.Logf("overlapping buffers: %d conversions with dst inside src, %d with dst below src — all through the Go fallback", inside, below)
+}

@@ -16,14 +16,9 @@ metadata:
 
 **输入参数**：
 
-本子 Skill 接收以下三个路径变量作为输入：
+路径沿用[主 Skill 的工作目录约定](../SKILL.md#工作目录约定)。`SOURCE_ROOT` 是只读原始源码，`WORK_DIR` 是外部工作目录，`PROJECT_ROOT="$WORK_DIR/source"` 是迁移副本，`SKILL_DIR` 是本子 Skill 的上一级目录。主编排传入这些路径。独立调用且尚无副本时，先按同一约定初始化工作目录和副本。
 
-- `<项目绝对路径>` -> `PROJECT_ROOT`
-- `<工作目录绝对路径>` -> `WORK_DIR`
-- `<skill目录绝对路径>` -> `SKILL_DIR`（go-kunpeng-migration skill 目录）
-
-- `SKILL_DIR`：本 skill 自知（go-kunpeng-migration 目录 = 本子 skill 目录的上一层）。
-- `PROJECT_ROOT`、`WORK_DIR`：主编排调用时由主编排传入；独立调用时优先从用户提示词取，未提供则向用户提问获取。
+构建、生成和修复均在副本中执行。运行脚本前核对工作目录、符号链接、输出和缓存路径，以及 `go.work`、`replace` 等本地引用，确保写入落在工作目录。所有基线、候选和远端验证也使用临时副本。
 
 ---
 
@@ -45,26 +40,28 @@ uname -m  # 应输出 aarch64
 go version
 
 # 纯 Go 编译
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=0 go build -o <output> ./..."
+COMPILE_CMD="CGO_ENABLED=0 go build -o <output> ./..."
 
 # 含 CGO 编译（ARM 原生）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 go build -o <output> ./..."
+COMPILE_CMD="CGO_ENABLED=1 go build -o <output> ./..."
 
 # 指定主编译目标（如 cmd/app）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 go build -o bin/app ./cmd/app"
+COMPILE_CMD="CGO_ENABLED=1 go build -o bin/app ./cmd/app"
 ```
 
 **交叉编译**（在 x86 上编译 arm64）：
 
 ```bash
 # 纯 Go 交叉编译（无需 C 交叉编译器）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o <output> ./..."
+COMPILE_CMD="CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o <output> ./..."
 
 # 含 CGO 交叉编译（需 C 交叉编译器）
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ go build -o <output> ./..."
+COMPILE_CMD="CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ go build -o <output> ./..."
 ```
 
-> **编译目标来源**：来自阶段 1 environment-prepare/SKILL.md 的检测结果（通常在 Makefile 或 build.sh 中），或用户在阶段 3 确认的目标名。
+> **编译目标来源**：来自阶段 1 环境检测报告表五——主构建系统决定本节分支，「封装层」列提供构建目标名与关键参数（`-ldflags`/`-tags`/GOOS/GOARCH 设置）；或用户在阶段 3 确认的目标名。
+>
+> **生效工具链与缓存（所有 go 命令通用）**：编译前读取阶段 1 环境报告表二「生效工具链（GOTOOLCHAIN）」——记录了 `goX.Y.Z` 时，下述 go 命令统一加 `GOTOOLCHAIN=<版本>` 前缀；未记录则不设置，避免意外下载工具链。所有 go 命令同时指定工作目录内缓存 `GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"`（与原始源码区隔离，见工作目录约定）。
 
 ### Bazel 项目
 
@@ -76,11 +73,13 @@ ARCH=$(uname -m)
 bazel version 2>&1 | head -3
 
 # 编译命令（ARM 配置）
-COMPILE_CMD="cd $PROJECT_ROOT && bazel build //<主编译目标> --verbose_failures --config=linux_arm64"
+COMPILE_CMD="bazel --output_base=\"$WORK_DIR/build/bazel-output\" build //<主编译目标> --verbose_failures --config=linux_arm64"
 
 # 若使用 build.sh 封装
-COMPILE_CMD="bash $PROJECT_ROOT/build.sh"
+COMPILE_CMD="bash build.sh"
 ```
+
+> **--config 前置核对**：`--config=linux_arm64` 要求项目 `.bazelrc` 已定义该配置；未定义时改用 `--platforms` 平台约束，或向用户确认项目既有的 ARM 构建配置名，不得虚构配置名。
 
 ### Make 项目
 
@@ -88,9 +87,9 @@ COMPILE_CMD="bash $PROJECT_ROOT/build.sh"
 # 确认 Makefile 中的 arm64 目标
 grep -E "arm64|aarch64" $PROJECT_ROOT/Makefile
 
-COMPILE_CMD="cd $PROJECT_ROOT && make build-arm64 2>&1"
+COMPILE_CMD="make build-arm64 2>&1"
 # 或直接使用 go build
-COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app 2>&1"
+COMPILE_CMD="CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app 2>&1"
 ```
 
 ### Blade 项目
@@ -99,12 +98,16 @@ COMPILE_CMD="cd $PROJECT_ROOT && CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build 
 # 确认 blade 可用（版本需 >= 3.0 以支持 arm64）
 blade --version 2>/dev/null
 
-COMPILE_CMD="cd $PROJECT_ROOT && blade build <目标> 2>&1"
+COMPILE_CMD="blade build <目标> 2>&1"
 ```
 
 ---
 
 ## 2. 循环编译修复主流程
+
+涉及独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，先读取阶段 4 的来源/委托记录及 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5，再按下方循环处理。Sonic Native 仅按已识别的存在性与 JIT/SL 模式确定工具参数，排错也不得分析生成代码具体逻辑，所有生成及重新生成必须且只能通过 `asm2arm_tool`。普通 Go 文件内嵌 CGO、手写 Plan9 和其他错误继续走原有两级查询；生成物的文件后缀不能改变其来源分类，原 JIT/SL 模式不得因报错擅自互换。
+
+avo 来源内核按阶段 3 选择分流：选 avo 生成路线的产物同属生成器产物，`.s` 后缀不把手写 Plan9 规则套用其上；生成与再生成只能经 avo 生成器（arm64 分支），排错回到 avo 源文件修改后重新生成，验证按黑盒口径（双架构构建、功能/差分、边界输入）执行，详见 [avo 生成链迁移参考](../source-migration-scan/references/avo-generation.md) §5。
 
 ```
 ATTEMPT = 1
@@ -116,7 +119,7 @@ while true:
     └─────────────────────────────────────────┘
 
     LOG_FILE = $WORK_DIR/logs/build_${ATTEMPT}.log
-    执行 $COMPILE_CMD 并 tee 到 $LOG_FILE
+    在 $PROJECT_ROOT 中执行 $COMPILE_CMD 并 tee 到 $LOG_FILE
     BUILD_EXIT_CODE = $?
 
     ┌─────────────────────────────────────────┐
@@ -141,6 +144,13 @@ while true:
         → 用户提供代码仓路径后，更新构建配置并继续编译
         → ATTEMPT += 1，继续循环
 
+    依据阶段 4 记录核对报错来源；未记录的新错误先补查来源
+    if current_errors 涉及独立 C/C++ 或 Native 生成链（JIT/SL）:
+        → 独立 C/C++ 错误按原委托范围交给 cpp-kunpeng-migration 修复并回传
+        → Loader/静态生成物错误按专用参考 §5 修复源码、工具或集成配置，保持原模式重新生成
+        → 来源不明或阻塞未解决时记录并停止该项自动修复，交主编排处理，不进入下方通用修复
+        → 在 fix_history.txt / source_changes.txt 续写实际改造、重新生成与集成证据，ATTEMPT += 1，继续循环
+
     ┌─────────────────────────────────────────┐
     │  分析错误并修复（两级查询）             │
     └─────────────────────────────────────────┘
@@ -154,6 +164,15 @@ while true:
     若案例库命中 → 按案例修复方法修复
 
     每次执行第2级案例库查询时，必须在交互界面输出醒目标识（格式见第 5 节）
+
+    ┌─────────────────────────────────────────┐
+    │  收敛保护                               │
+    └─────────────────────────────────────────┘
+
+    if ATTEMPT > 20 或 连续 3 次编译的错误摘要与修复前相同（修复无效）:
+        → 停止自动修复，向用户提问（附错误摘要、已尝试的修复清单、剩余疑点）
+        → 选项：继续自动修复（按用户给定的方向重置计数）/ 按用户人工指引修复 / 中止迁移
+        → 用户选择与已尝试内容如实记录到 fix_history.txt；选择中止时交主编排处理
 
     记录修复操作到 $WORK_DIR/reports/fix_history.txt
 
@@ -200,15 +219,15 @@ question:
 
 ### 2.1.3. 用户提供路径后的处理
 
-1. **校验路径**：确认用户提供的路径存在且包含代码仓内容（检查 `.git` 目录或关键文件如 `go.mod` / `WORKSPACE` / `Makefile`）
-2. **更新构建配置**：
+1. **校验路径并复制**：确认用户提供的路径存在且包含代码仓内容（检查 `.git` 目录或关键文件如 `go.mod` / `WORKSPACE` / `Makefile`）。把构建需要的依赖复制到 `$WORK_DIR/downloads` 下的独立目录，并检查链接和缓存路径与原始源码区隔离。
+2. **仅在迁移副本中更新构建配置**：
    - **go mod**：在 `go.mod` 中添加 `replace` 指令指向本地路径
      ```
-     replace <模块名> => /本地/路径
+     replace <模块名> => ../downloads/<依赖名>
      ```
-   - **Bazel**：`git_repository` → `local_repository`，或修改 `url` 为 `file://` 本地路径
+   - **Bazel**：`git_repository` → `local_repository`，或修改 `url` 为工作目录下依赖副本的 `file://` 路径
    - **Make/Blade**：更新依赖路径变量指向本地目录
-3. **记录到修复历史**：在 `$WORK_DIR/reports/fix_history.txt` 记录权限问题、用户提供的路径、配置变更
+3. **记录到修复历史**：本机验证专用路径与可交付配置分开记录。在 `$WORK_DIR/reports/fix_history.txt` 记录权限问题、用户提供的路径、配置变更
 4. **继续编译循环**：`ATTEMPT += 1`，重新执行编译
 
 ---
@@ -223,7 +242,11 @@ mkdir -p $WORK_DIR/logs
 
 echo "=== 第 ${ATTEMPT} 次编译 [$(date)] ===" | tee -a $WORK_DIR/reports/fix_history.txt
 
-cd $PROJECT_ROOT
+cd -- "$PROJECT_ROOT" || exit 1
+
+# 生效工具链与缓存：按阶段 1 环境报告与工作目录约束设置（见 §1）
+export GOTOOLCHAIN=<阶段 1 表二记录的生效版本；未记录则删除本行>
+export GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"
 
 # 执行编译（go mod 原生编译示例）
 CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app \
@@ -262,9 +285,11 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 ## 5. 错误修复查询（两级）
 
+**来源路由优先**：独立 C/C++ 与 Native 生成链（JIT/SL）先按阶段 4 记录和 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 回到原委托或生成流程；未记录来源的新错误先补查来源。仅涉及 Native 生成链时，只依据工具/构建日志修正输入配置、参数或集成代码，再通过 `asm2arm_tool` 重新生成；不得分析生成代码具体逻辑或手改生成机器码、静态汇编、元数据，不得用通用案例擅自互换 JIT/SL，或以新增纯 Go、CGO、标量实现规避 Native 适配；CGO 的 `disable` 决策不适用于该链。Native 修复继续沿用源头命名和 NEON 保底；当前 CPU 支持 SVE 时，重新生成也须添加 `--features=+sve` 的 SVE 生成轮，后续同时保留 NEON/SVE 两条路线与运行时分发条件。下方速查表、案例库和 Plan9 专项排错继续用于其原有代码范围。
+
 **首要依据**：先核对 `$WORK_DIR/reports/devkit-*/` 的扫描建议，再按下方速查表 → 案例库顺序修复。
 
-**Go Plan9 专项引用**：错误涉及 Go 手写汇编指令、操作数、栈帧、参数/返回值或 ABI 时，修复前**必须读取** [共享汇编迁移参考](../references/go-plan9-asm-amd64-to-arm64-reference.md) 的 §2、对应 §6 示例及 §8～§9。实际路径为 `$SKILL_DIR/references/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 是 `go-kunpeng-migration` 根目录。该参考仅补充技术依据，不替代 DevKit/速查表/案例库；规则有冲突时以实际工具链、目标内核官方定义核对，不机械套用。无相关问题时不加载，CGO GAS 汇编不适用。
+**Go Plan9 专项排错**：错误涉及 Go 手写汇编指令、操作数、栈帧、参数/返回值或 ABI 时，先核对 `$WORK_DIR/reports/fix_history.txt` 中阶段 4 的方案、技术依据和风险记录；需补充技术核查时返回 [阶段 4 源码适配](../source-migration-scan/SKILL.md) 的 4.2.2，由该阶段读取迁移参考并更新修复与验证要求，再继续本阶段编译循环。原有 DevKit/速查表/案例库查询顺序不变，CGO GAS 汇编不适用此分支。
 
 > **修复优先级（两级查询）**：
 > 1. **第1级 — 速查表**：查 [build-error-quickfix.md](references/build-error-quickfix.md)（扁平关键字表，扫描快）；命中则按「修复」列描述修复
@@ -309,7 +334,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 ## 6. 记录修复历史
 
-每次修复后，立即追加记录到修复历史文件：
+每次修复后，立即追加记录到修复历史文件。实际涉及 Native 改造、重新生成或集成变更时，同时续写既有 `source_changes.txt`，保留源文件/入口、JIT/SL 模式、NEON/按需 SVE 产物、生成命令、集成与分发变更和验证状态，供阶段 6 按条件汇总；仅识别或未执行的工作如实记录：
 
 ```bash
 FIX_LOG="$WORK_DIR/reports/fix_history.txt"
@@ -320,7 +345,7 @@ cat >> $FIX_LOG << EOF
 错误摘要：<错误类型，如 "asm: unknown instruction MOVD in foo_arm64.s">
 错误根因：<根因分析，如 "arm64 汇编使用了错误的指令助记符">
 修复操作：<具体修改，如 "在 src/math/foo_arm64.s:23 将 MOVD 改为 MOVD ">
-参考案例：<速查表表名 / migration-cases 案例ID / 共享汇编参考章节，若有>
+参考案例：<速查表表名 / migration-cases 案例ID / 阶段 4 汇编技术核查记录，若有>
 修改文件：<文件路径>
 修改范围：<行号>
 
@@ -331,20 +356,32 @@ EOF
 
 ## 7. 编译成功后收尾
 
+涉及 Native 生成链（JIT/SL）时，先按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 通过工具记录、构建结果及黑盒测试验证实际 Loader/静态调用路径与目标平台行为，不分析生成代码具体逻辑。当前 CPU 支持 SVE 时，后续同时保留并验证 NEON/SVE 两条路线；核对 NEON 保底及“对应 SVE 产物已生成且运行 CPU 支持全部所需特性才选择 SVE”的分发配置，并确认 x86 逻辑未改。将实际重新生成、集成和验证证据及未执行项写入 `fix_history.txt` / `source_changes.txt`；编译成功不能证明性能无劣化。下方 §7.1 继续验证原有手写 Plan9（含其纯 Go 替代），不把工具生成的静态 Native 当作手写汇编；§7.2 通用收尾仍执行。
+
 ### 7.1 Go 汇编专项验证（条件执行）
 
-先读取 `$WORK_DIR/reports/fix_history.txt` 的阶段 4 改造记录并核对实际源码。涉及 Go 汇编迁移（含纯 Go 替代）时，**必须读取** [共享汇编迁移参考](../references/go-plan9-asm-amd64-to-arm64-reference.md) 的 §7～§8；原子/向量补读 §2 对应小节，syscall 补读 §4～§6。
+先读取 `$WORK_DIR/reports/fix_history.txt` 的阶段 4 改造记录并核对实际源码。涉及 Go 汇编迁移（含纯 Go 替代）时，执行阶段 4 记录的验证计划和下列检查；专项依据缺失时返回阶段 4 的 4.2.2 补充技术核查。
 
-- 按项目命令完成 linux/amd64 与 linux/arm64 构建，适用时执行目标平台 `go vet` 的 asmdecl 检查；交叉编译测试二进制不等于执行测试。
-- 在可用的鲲鹏目标机执行单元/差分、边界输入与 amd64 回归测试；原子增加内存序审查与并发压力测试，向量增加尾部和 CPU 回退验证，syscall 增加错误/中断/结构体/runtime 边界验证。
-- 性能关键路径在目标鲲鹏 CPU 上执行基准测试。`-race` 仅作补充，不能保证覆盖全部手写汇编访问。
-- 分别记录双架构构建、目标机运行、专项验证、性能结果与日志到 `$WORK_DIR/reports/fix_history.txt`，供阶段 6 总结。缺少目标机或未执行的测试标记“待验证”，不得用“交叉编译通过”宣称迁移已完全验证；测试失败则修复后重新构建/验证，无法解决时记录人工介入。
+**验证步骤（z08 精简，循环直到全部通过）**：
+
+1. **双架构编译**：arm64 + amd64 `go build`，加 `go vet`
+2. **全量测试**：项目已有测试 + noasmtest 双配置
+3. **基准测试**：3 轮自适应（`plan9_verify_entries.py --rounds-adaptive`），方向明确即停
+4. **修复循环**：有失败 → 修复 → 回到 1（**无次数上限，直到正确**）
+
+详细纪律（测试复用三级优先 / P0-2 压测 / 停滞检测 / 择优规则）见 [workflow「阶段 5 及 6」](../references/plan9-operator-workflow.md#阶段-5-及-6)——本节不重复。
+
+**测试工件治理**：调试/二分/追踪测试文件强制 `_dbg` 前缀，接入 PROJECT_ROOT 时排除；候选树完整保留在 `build/` 供溯源。
+
+**管线入口**：优先 `plan9_migrate.py run`（含 auto-proof/停滞检测）；orchestrator 报错时降级手动+登记原因。执行器 `plan9_verify_entries.py`（`--rounds-adaptive` `--budget` `--test-cache`）。
+
+分别记录双架构构建、目标机运行、专项验证、性能结果到 `$WORK_DIR/reports/fix_history.txt`。缺少目标机的验证标记"待验证"。
 
 ### 7.2 通用收尾
 
 编译成功后还需向用户提示：
 
-- **x86 双架构验证**：提示用户在 x86 机器上验证编译未被破坏——执行 `cd $PROJECT_ROOT && go build -o /tmp/test_x86 ./...`（或项目的 x86 构建命令），确认 x86 编译不受影响。
+- **x86 双架构验证**：提示用户在 x86 机器的临时源码副本应用交付补丁，再用项目的 x86 构建命令验证。
 - **产物架构确认**：确认编译产物为 aarch64 架构——`file bin/app` 应输出 `ELF 64-bit LSB executable, ARM aarch64`。
 
 ```bash
@@ -365,6 +402,8 @@ file $PROJECT_ROOT/bin/<产物名>
 - [ ] 遇到代码仓权限问题时，已向用户提供本地路径（未在服务器其他目录查找代码仓）
 - [ ] 已查询速查表 / migration-cases 案例库匹配已知问题（两级查询）
 - [ ] 每次修复均已记录到 `fix_history.txt`
+- [ ] 实际发生 Native 变更时，已在既有记录中保留原 JIT/SL 模式、NEON/按需 SVE 改造、重新生成、集成与分发验证证据
+- [ ] 编译循环未触发收敛保护；触发时已按用户选择处理并记录到 fix_history.txt
 - [ ] 最终编译成功（退出码 0，无 `error:` 行）
 - [ ] 产物架构已确认为 aarch64（`file` 命令验证）
 - [ ] 已提示进行 x86 双架构兼容性验证

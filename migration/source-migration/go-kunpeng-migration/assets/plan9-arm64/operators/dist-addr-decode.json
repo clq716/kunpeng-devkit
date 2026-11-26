@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "id": "dist-addr-decode",
+  "title": "decode a distance symbol and synthesize the back-reference source pointer",
+  "contract": {
+    "operation": "distance-decode",
+    "element_bits": 16,
+    "access": "contiguous",
+    "effects": "read-only",
+    "result": "distance-and-source-pointer"
+  },
+  "recognition": {
+    "patterns": [
+      {
+        "id": "dist-addr-decode-chain",
+        "kind": "recall",
+        "scope": "loop",
+        "comment": "Distance table entry: low 5 bits index the distBase table, high bits are the extra-bit count; distBase[base] + extra is the distance, and src = out - distance. The trailing prefetch and bounds check stay with the host.",
+        "variables": {
+          "distbase": {
+            "domain": "gpr64"
+          },
+          "entry": {
+            "domain": "gpr64"
+          },
+          "dist": {
+            "domain": "gpr64"
+          },
+          "out": {
+            "domain": "gpr64"
+          },
+          "src": {
+            "domain": "gpr64"
+          }
+        },
+        "constraints": [
+          "distinct(dist, out, src)",
+          "distbase != dist"
+        ],
+        "derives": {},
+        "shape": {
+          "kind": "chain",
+          "nodes": [
+            {
+              "node": "tblload",
+              "op": "MOVW",
+              "memory": {
+                "access": "read",
+                "width_bits": 16,
+                "base": "distbase",
+                "index": "entry",
+                "scale": 2
+              },
+              "args": {
+                "1": "dist"
+              }
+            },
+            {
+              "node": "distadd",
+              "op": "ADD[QL]",
+              "args": {
+                "1": "dist"
+              },
+              "writes": [
+                "dist"
+              ]
+            },
+            {
+              "node": "srcsub",
+              "op": "SUB[QL]",
+              "args": {
+                "1": "src"
+              },
+              "writes": [
+                "src"
+              ]
+            }
+          ],
+          "edges": [
+            [
+              "tblload",
+              "distadd"
+            ],
+            [
+              "distadd",
+              "srcsub"
+            ]
+          ]
+        },
+        "predicates": [
+          "closed_region",
+          "no_unresolved_gaps",
+          "no_forbidden_effects",
+          "no_gc_pointer_writes"
+        ],
+        "facts": {}
+      }
+    ]
+  }
+}

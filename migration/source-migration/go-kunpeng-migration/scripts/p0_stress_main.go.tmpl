@@ -1,0 +1,74 @@
+// P0-2 concurrency stress driver template — adapt per kernel before use.
+// Copy into a standalone main package, fill {{PACKAGE}}/{{SYMBOL}} and the
+// reference oracle, then pass the file to plan9_migrate.py --p0-stress.
+// Gate (z07, enforced before verify): 8 goroutines x 3000 iterations, GC on,
+// async preemption on, output checked EVERY iteration — one mismatch fails.
+package main
+
+import (
+	"fmt"
+	"os"
+	"runtime"
+	"sync"
+
+	"{{PACKAGE}}"
+)
+
+const (
+	goroutines = 8
+	iterations = 3000
+)
+
+// input returns the stress corpus; use a FIXED seed / static bytes so every
+// process (and every rerun) compares the same input (z2 lesson: crypto/rand
+// made two processes compare outputs of different inputs).
+func input() []byte {
+	data := make([]byte, 4096)
+	seed := uint32(20261123) // any fixed value works — determinism is the discipline, not the number
+	for i := range data {
+		seed = seed*1664525 + 1013904223
+		data[i] = byte(seed >> 24)
+	}
+	return data
+}
+
+func main() {
+	runtime.GOMAXPROCS(8)
+	// VL gate (z4-B1): the candidate's compose metadata declares
+	// {{REQUIRES}} — verify the target offers it (auxv HWCAP / features
+	// probe) before stressing, otherwise the call silently takes the
+	// non-SVE fallback and the gate tests nothing.
+	corpus := input()
+	var wg sync.WaitGroup
+	fail := make(chan error, goroutines)
+	for g := 0; g < goroutines; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < iterations; i++ {
+				got := {{PKG_NAME}}.{{SYMBOL}}(corpus) // adapt the call to the kernel's signature
+				want := reference(corpus)            // independent oracle — hard constraint 11
+				if !equal(got, want) {
+					fail <- fmt.Errorf("iteration %d: mismatch", i)
+					return
+				}
+				if i%64 == 0 {
+					runtime.GC() // preemption + GC pressure
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	select {
+	case err := <-fail:
+		fmt.Fprintln(os.Stderr, "P0-2 FAILED:", err)
+		os.Exit(1)
+	default:
+		fmt.Println("P0-2 PASSED:", goroutines*iterations, "iterations, zero mismatches")
+	}
+}
+
+// reference and equal are project-specific: implement them against the pure-Go
+// fallback (or amd64 semantics) — never against the kernel under test.
+func reference(in []byte) {{PKG_NAME}}.ResultType { panic("implement reference oracle") }
+func equal(a, b {{PKG_NAME}}.ResultType) bool     { panic("implement equality") }
