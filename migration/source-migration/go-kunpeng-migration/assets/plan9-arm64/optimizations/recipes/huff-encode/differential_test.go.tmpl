@@ -1,0 +1,88 @@
+// Differential regression for the huff-encode arm64 kernel — generated from
+// plan9_diff_test_gen.py and adapted. Oracle (workflow hard constraint 11):
+// the host's own pure-Go encodeBytes (huffmanonly_other.go) — independent of
+// the arm64 candidate; the kernel mirrors encodeBytes exactly (every-3
+// normalization, EOB fold, Sync discipline), so full BitBuf state (output
+// prefix, idx, bits, bitLen) and the returned consumed count must agree.
+//
+// Histogram packing note: literalCodes[b] = |0-15 code|16-23 extraCount|
+// 24-31 count|; any (code < 1<<count, count ∈ [1,15]) pair is mechanics-valid
+// — both sides emit the identical bit sequence, so no canonical-Huffman
+// validity is required.
+//
+//go:build arm64 && !noasmtest
+// +build arm64,!noasmtest
+
+package {{PACKAGE}}
+
+import (
+	"math/rand"
+	"testing"
+)
+
+func huffDiffHist(rng *rand.Rand) *histogram {
+	h := &histogram{}
+	for b := 0; b < 256; b++ {
+		count := 1 + rng.Intn(15)
+		code := rng.Intn(1 << count)
+		h.literalCodes[b] = uint32(code) | uint32(count)<<24
+	}
+	// EOB (literal 256) gets a short code so inputs exercise the EOB fold
+	h.literalCodes[256] = uint32(0) | uint32(1)<<24
+	return h
+}
+
+func huffDiffCorpus() [][]byte {
+	rng := rand.New(rand.NewSource(77))
+	var out [][]byte
+	for _, n := range []int{1, 2, 3, 4, 5, 6, 9, 30, 90, 900, 9000} {
+		b := make([]byte, n)
+		for i := range b {
+			// bias toward low byte values so codes repeat and bitLen grows
+			b[i] = byte(rng.Intn(64))
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+func huffRunCandidate(hist *histogram, data []byte, output []byte) (num int, idx int, bits uint64, bitLen int) {
+	buf := &BitBuf{output: output}
+	num = {{SYMBOL}}(hist, data, buf)
+	return num, buf.idx, buf.bits, buf.bitLen
+}
+
+func huffRunOracle(hist *histogram, data []byte, output []byte) (num int, idx int, bits uint64, bitLen int) {
+	buf := &BitBuf{output: output}
+	num = encodeBytes(hist, data, buf)
+	return num, buf.idx, buf.bits, buf.bitLen
+}
+
+func TestHuffEncodeArm64Diff(t *testing.T) {
+	for ti, data := range huffDiffCorpus() {
+		outputC := make([]byte, 1<<16)
+		outputO := make([]byte, 1<<16)
+		rng := rand.New(rand.NewSource(int64(2000 + ti)))
+		hCand := huffDiffHist(rng)
+		codes := *hCand // value copy: both sides must see the same table
+		hRef := &codes
+		gotNum, gotIdx, gotBits, gotBitLen := huffRunCandidate(hCand, data, outputC)
+		wantNum, wantIdx, wantBits, wantBitLen := huffRunOracle(hRef, data, outputO)
+		if gotNum != wantNum || gotIdx != wantIdx || gotBits != wantBits || gotBitLen != wantBitLen {
+			t.Fatalf("case %d len=%d: num=%d/%d idx=%d/%d bits=%#x/%#x bitLen=%d/%d",
+				ti, len(data), gotNum, wantNum, gotIdx, wantIdx, gotBits, wantBits, gotBitLen, wantBitLen)
+		}
+		for i := 0; i < gotIdx; i++ {
+			if outputC[i] != outputO[i] {
+				t.Fatalf("case %d: output[%d] got=%#x want=%#x", ti, i, outputC[i], outputO[i])
+			}
+		}
+		// the histogram is read-only for both sides; assert no in-place drift
+		for b := 0; b < 256; b++ {
+			if hCand.literalCodes[b] != hRef.literalCodes[b] {
+				t.Fatalf("case %d: literalCodes[%d] drifted: got=%#x want=%#x",
+					ti, b, hCand.literalCodes[b], hRef.literalCodes[b])
+			}
+		}
+	}
+}

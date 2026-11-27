@@ -72,3 +72,18 @@ oracle 差分 + structure-abi0-register-core 自带 ABI 测试 / 5 build-validat
 - 教训：harness 桩模块的流输入 buffer 仅经裸指针被内核引用时必须包级保活——GC 看不见
   裸指针，回收后内核读复用内存产生非确定 decoded（本轮 decoded 0/576/608 漂移的根因）。
   真实宿主 ctx 内含 bitReaderShifted 值（真 slice 引用）天然安全。
+
+## 2026-11-27 — 早期配方差分模板回补（huff-encode / lz77-parse）+ 宿主漂移登记
+
+- 范围：huff-encode / lz77-parse 新增 differential_test.go.tmpl（oracle = 宿主
+  encodeBytes / lz77() 纯 Go 函数，硬约束 11）；token-encode / flate-decode
+  登记宿主漂移 host_contract（V1/V2 → V3/V4、decodeHuffmanAsmArchV1 → V3，
+  实查 fastgo 现行树）——门禁将拒绝接线直至内核重 derive。
+- 命令（skill 树）：`python3 -B plan9_asset_selftest.py recipe-check`
+  （14 配方渲染+gofmt 全绿）
+- 命令（920B fastgo 树类型检查）：渲染两个差分模板 + 内核声明 → throwaway
+  放入 compress/flate/internal/deflate → `go vet .` 零输出（语法+宿主类型
+  全解析；临时文件即删）。
+- 登记簿变化：lz77-parse/luff 变体增 context_type/table_len 标量；4 配方
+  skeleton_files["test"] 登记；token-encode/flate-decode host_contract 漂移
+  声明。provenance 不涉及（配方骨架模板不在钉住范围）。

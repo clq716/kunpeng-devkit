@@ -67,7 +67,8 @@
   "asm": "skeleton.s.tmpl",
   "go": "skeleton.go.tmpl",
   "neon": "skeleton-neon.s.tmpl",
-  "sve": "skeleton-sve.s.tmpl"
+  "sve": "skeleton-sve.s.tmpl",
+  "test": "differential_test.go.tmpl"
  },
  "package": "deflate",
  "variants": [

@@ -92,5 +92,13 @@
   "asm": "skeleton.s.tmpl",
   "go": "skeleton.go.tmpl",
   "sve": "skeleton-sve.s.tmpl"
+ },
+ "host_contract": {
+  "canonical": "fastgo compress/flate/internal/deflate 现行树（2026-11-27 实查）",
+  "required_symbols": [
+   "encodeTokensArchV1",
+   "encodeTokensArchV2"
+  ],
+  "notes": "宿主已演进：现行树只有 encodeTokensArchV3/V4（encode_amd64.go:19-20）+ 纯 Go encodeTokens（encode_other.go:13）；V1/V2 已被移除——本配方的内核镜像 V1/V2 时代语义，重derive到 V3/V4 前接线会被本门禁拒绝。差分模板回补以现行宿主 encodeTokens 为 oracle，待内核重derive后启用"
  }
 }

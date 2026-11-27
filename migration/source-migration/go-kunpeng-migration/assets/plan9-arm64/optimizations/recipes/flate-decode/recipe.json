@@ -93,5 +93,12 @@
  "skeleton_files": {
   "asm": "skeleton.s.tmpl",
   "go": "skeleton.go.tmpl"
+ },
+ "host_contract": {
+  "canonical": "fastgo compress/flate 现行树（2026-11-27 实查）",
+  "required_symbols": [
+   "decodeHuffmanAsmArchV1"
+  ],
+  "notes": "宿主已演进：现行树只有 decodeHuffmanAsmArchV3（decode_amd64.go:17，state *inflate）——V1 已被移除。本配方 dd1 镜像 V1 时代语义，重derive到 V3 前接线会被本门禁拒绝。STATE_TYPE=*inflate（inflate.go:25 litLenTable largeHuffCodeTable）"
  }
 }
