@@ -3,7 +3,14 @@
 ## 1. 输入与目录
 
 1. 目标验收环境是 Linux aarch64，需预构建的 `ai-migration` 工具和目标 PHP CLI；Composer 项目需 Composer 2.x 和锁文件，原生扩展按需使用 phpize、php-config、make 和开发库。缺少这些组件时，Agent 按[组件获取与安装](component-installation.md)确认后补齐；prepare 的引导条件为 `ai-migration` 可执行与目录权限，其余组件可在任务创建后准备。
-   任务开始记录实际加载的 Skill 绝对路径/版本，确认入口提供本任务所需命令，避免同名旧副本造成行为差异。只按阶段读取参考文档；长构建见 [build-job](long-builds.md)，摘要用 summarize --report，最终 Markdown 报告必须实际调用 render-report --input（见 [全局规则](../SKILL.md#2-全局规则各阶段通用)）。
+   任务开始记录实际加载的 Skill 绝对路径/版本，并读取发布包中与 `ai-migration` 可执行文件同级的 `VERSION` 文件记录工具构建版本；`VERSION` 缺失或实际构建不在 [assets/migration-tools.json](../assets/migration-tools.json) 的 `accepted_versions` 中时按旧构建处理，避免同名旧副本造成行为差异。assets 的 `version` 是当前发布基线，`accepted_versions` 列出已验证兼容的构建；不在其中时不按版本号推断能力，对本次要用的能力逐项执行 `--help` 自检：
+
+   | 能力 | 自检判定 | 缺失时 |
+   |---|---|---|
+   | 报告覆盖 | `render-report --help` 含 `--force` | 归档旧报告代替原地覆盖 |
+   | 报告输入路径 | `render-report --help` 说明相对 `--input` 按 `--work-dir` 解析 | 传绝对路径，或在任务目录内执行 render-report |
+
+   缺必需能力的旧构建不得用于对应步骤；改用 assets 指向的构建，或记录为待补充条件。只按阶段读取参考文档；长构建见 [build-job](long-builds.md)，摘要用 summarize --report，最终 Markdown 报告必须实际调用 render-report --input（见 [全局规则](../SKILL.md#2-全局规则各阶段通用)）。
 2. 先按[主流程的工作目录约定](../SKILL.md#3-工作目录约定)确定 `TASKS_ROOT`、`SOURCE_ROOT`、`TASK_ID`、`WORK_DIR` 和 `PROJECT_ROOT`。原项目与任务目录不能互相包含，任务目录必须不存在且仅执行用户可写。原项目在复制期间保持静止；脚本默认拒绝符号链接、硬链接、重解析点和不可读目录（防链接逃逸/环攻击）。
 
    合法符号链接需跟随时，给 `prepare` 传 `--dereference`：解析链接目标并按目标内容复制，仍拒绝重解析点与硬链接，并守卫符号链接环。其语义匹配 `rsync -aL`——目标可能位于 `--project-path` 之外，由调用方显式 opt-in，确认这些外部目标确属本次交付范围后再用。若不便用工具跟随，可在外部暂存后再准备：

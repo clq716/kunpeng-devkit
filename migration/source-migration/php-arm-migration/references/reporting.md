@@ -7,9 +7,26 @@ Agent 在已有约束和授权内完成可修改、下载安装、替换和构�
 ## 2. 一份过程记录与最终报告
 
 - 默认只维护一份简短过程记录 `reports/analysis.md`：保存任务/目标路径、版本、授权范围、问题与修改决定、当前步骤和证据链接。复杂迁移计划/原生调查才另成文档，不重复解释同一事实。
-- 最终报告沿用模板的四部分和既定 Markdown 文件名；整理 reports/delivery-summary.json，使用 render-report 同源生成 Markdown 报告，不另撰写第二套结论（见 [全局规则](../SKILL.md#2-全局规则各阶段通用)）。普通项目正文约 800—1500 中文字，人工事项和必要交付索引不受篇幅目标限制。依赖/原生清单、文件哈希、完整扫描及命令诊断留在结构化证据，正文只给摘要和链接。
+- 最终报告沿用[报告骨架](../assets/migration-report-template.md)的四部分和既定 Markdown 文件名；整理 reports/delivery-summary.json，使用 render-report 同源生成 Markdown 报告，不另撰写第二套结论（见 [全局规则](../SKILL.md#2-全局规则各阶段通用)）。普通项目正文约 800—1500 中文字，人工事项和必要交付索引不受篇幅目标限制。依赖/原生清单、文件哈希、完整扫描及命令诊断留在结构化证据，正文只给摘要和链接。
 - 无修改时说明“已检查，无需修改”及检查范围；无人工事项或条件时写“无”。不以整体负面构建标签或内部状态码代替具体结果；未处理或未验证的内容不能概括为全部完成。
 - 过程记录、交付 JSON 与 Markdown 不增加性能、阶段耗时、token 或费用统计（见 [全局规则](../SKILL.md#2-全局规则各阶段通用)）。
+
+### delivery-summary.json 的字段与填写要求
+
+字段结构见 [assets/delivery-summary.schema.json](../assets/delivery-summary.schema.json)；实际校验以工具输出为准。
+
+工具强制（schema 无法静态表达）：
+
+- `artifacts[].path` 必须是单链接常规文件（`S_ISREG && st_nlink==1`，工作副本目录会被拒）。
+- `completed` 每条 `evidence` 非空。
+- 所有 `evidence` 引用的 id 必须存在于 `artifacts` 中。
+
+纯文本填写：
+
+- 所有展示字段按纯文本提供，不要预先插入 Markdown 转义或反引号。
+- `location.path`/`artifacts[].path` 使用任务相对 POSIX 路径；`sources` 只接受无凭据 HTTP(S) URL。
+- 代码段、转义、标题去重和标点整理由 render-report 统一负责：只转义结构性 Markdown 字符，`PHP_INT_SIZE`、`->`、`+08:00` 等标识符和值保持原样；标题已以条目 ID 开头时不重复拼接；`details`/`next_step` 为空时输出“未填写”而非悬空冒号。
+- 发现报告被错误转义时修数据或工具，不在 JSON 里预转义。
 
 ## 3. 人工事项与位置
 
@@ -26,4 +43,6 @@ Agent 在已有约束和授权内完成可修改、下载安装、替换和构�
 
 报告链接工作副本、patch、修改清单、产物、安装记录、环境/依赖/覆盖证据及未验证范围。退出码、真实诊断和内部检查状态保留在原始记录，不改为通过。最终状态和证据必须对应实际输入；架构头匹配不单独证明完整 ABI 或业务正确。
 
-Markdown 报告完整展示人工适配清单，将条件与源码问题分开；位置、用户行动和后续验证须在正文中可见。核对报告与交付数据一致，最后向用户给出 Markdown 路径。已有报告先归档再生成。
+Markdown 报告完整展示人工适配清单，将条件与源码问题分开；位置、用户行动和后续验证须在正文中可见。核对报告与交付数据一致，最后向用户给出 Markdown 路径。
+
+render-report 默认拒绝覆盖已存在的 `output/migration-report.md`。归档 = 把旧报告移出 `output/`（如 `mv output/migration-report.md backups/`），只复制不算归档（原路径仍被占用）。确需原地覆盖时传 `--force`（工具先校验目标仍是单链接常规文件）；归档旧报告仍是首选。

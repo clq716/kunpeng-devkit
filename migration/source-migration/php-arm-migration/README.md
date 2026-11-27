@@ -19,7 +19,9 @@
 |---|---|
 | SKILL.md | 工作目录、阶段流程与完成条件 |
 | references/ | 准备、分析修改、依赖构建、验收和恢复 |
-| assets/migration-tools.json | 工具名称、包文件名和下载地址 |
-| assets/migration-report.md | 交付报告模板 |
+| assets/migration-tools.json | 工具名称、版本基线、包文件名和下载地址 |
+| assets/migration-report.md | 交付报告内容要求 |
+| assets/migration-report-template.md | 交付报告骨架（占位符模板） |
+| assets/delivery-summary.schema.json | 交付数据 delivery-summary.json 的字段结构 |
 
 > 迁移脚本已并入 `ai-migration` 工具包，作为 `source-migration` 下的 `php-arm-migration` 子命令提供。本目录不再包含运行时脚本，调用方式见各文档中的 `ai-migration php-arm-migration ...` 示例。
