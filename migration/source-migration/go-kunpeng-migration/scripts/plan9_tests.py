@@ -49,7 +49,8 @@ def read_json(path):
 
 
 SKILL = Path(__file__).resolve().parent.parent
-ASSETS = SKILL / "assets" / "plan9-arm64" / "optimizations" / "tests"
+_V7_TESTS = SKILL / "assets" / "plan9-arm64" / "tests"
+ASSETS = _V7_TESTS if _V7_TESTS.is_dir() else (SKILL / "assets" / "plan9-arm64" / "optimizations" / "tests")
 LENGTH_FILTERS = {
     "empty": lambda n: n == 0,
     "single": lambda n: n == 1,

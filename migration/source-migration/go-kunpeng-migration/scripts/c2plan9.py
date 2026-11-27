@@ -896,7 +896,8 @@ def main() -> int:
     ap.add_argument("--clang", help="Explicit clang executable path")
     ap.add_argument("--objdump", help="Explicit objdump/llvm-objdump path")
     ap.add_argument("--go", dest="go_bin", help="Verify generated .s with this Go binary's `go tool asm`")
-    ap.add_argument("--cflag", action="append", help="Extra Clang compiler flag (repeatable)")
+    ap.add_argument("-I", "--include-dir", action="append", type=Path, help="Header include directory (repeatable)")
+    ap.add_argument("--cflag", action="append", help="Extra Clang compiler flag (repeatable; use --cflag=... for leading dash)")
     ap.add_argument("--no-vectorize", action="store_true", help="Disable Clang auto-vectorization (true scalar tier)")
     ap.add_argument("--emit-go-decl", type=Path, help="Optional: also emit matching *_arm64.go declaration file")
     ap.add_argument("--package", help="Go package name (required with --emit-go-decl)")
@@ -906,6 +907,8 @@ def main() -> int:
         clang_path = find_executable(args.clang, DEFAULT_CLANG_CANDIDATES, ("sonic_llvm19", "clang", "encoder"))
         objdump_path = find_executable(args.objdump, DEFAULT_OBJDUMP_CANDIDATES, ("objdump",))
         extra_cflags = list(args.cflag or [])
+        for inc in args.include_dir or []:
+            extra_cflags.append(f"-I{inc}")
         if args.no_vectorize:
             extra_cflags.extend(["-fno-vectorize", "-fno-slp-vectorize"])
         res = transpile(

@@ -1,0 +1,20 @@
+//go:build linux && arm64
+// +build linux,arm64
+
+// Original template implementation for Kunpeng DevKit.
+// SPDX-License-Identifier: MulanPSL-2.0
+// Candidate: validate the instantiated function and benchmark on the target CPU.
+
+#include "textflag.h"
+DATA {{FUNCTION}}Table<>+0(SB)/8, $0x0123456789abcdef
+DATA {{FUNCTION}}Table<>+8(SB)/8, $0xfedcba9876543210
+DATA {{FUNCTION}}Table<>+16(SB)/8, $0x0f0f0f0f0f0f0f0f
+DATA {{FUNCTION}}Table<>+24(SB)/8, $0xf0f0f0f0f0f0f0f0
+GLOBL {{FUNCTION}}Table<>(SB), RODATA|NOPTR, $32
+TEXT ·{{FUNCTION}}(SB), NOSPLIT, $0-16
+	MOVD index+0(FP), R1
+	AND $3, R1
+	MOVD ${{FUNCTION}}Table<>(SB), R0
+	MOVD (R0)(R1<<3), R2
+	MOVD R2, ret+8(FP)
+	RET

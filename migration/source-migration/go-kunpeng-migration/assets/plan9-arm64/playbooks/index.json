@@ -1,0 +1,35 @@
+{
+  "schema_version": 2,
+  "description": "Project-agnostic optimization playbooks for host-coupled state machines. Synthesize against the target project's real pure-Go reference and go_layout_probe.py offsets; never hardcode project symbols or struct offsets.",
+  "playbooks": [
+    {
+      "id": "lz77-hash-matcher",
+      "file": "lz77-hash-matcher.md",
+      "traits": ["rolling-hash", "hash-table-probe", "match-extension", "token-or-block-emit"],
+      "recommended_tiers": ["scalar+crc32", "neon", "sve"],
+      "building_blocks": ["hash_ops.h", "match_ops.h"]
+    },
+    {
+      "id": "huffman-bitstream-decode",
+      "file": "huffman-bitstream-decode.md",
+      "traits": ["serial-bitstream", "huffman-lookup-table", "bitbuf-refill", "optional-match-copy"],
+      "recommended_tiers": ["scalar", "neon"],
+      "anti_patterns": ["do-not-vectorize-serial-bitstream-with-sve"],
+      "building_blocks": ["bitbuf_ops.h", "match_ops.h"]
+    },
+    {
+      "id": "bitstream-token-encode",
+      "file": "bitstream-token-encode.md",
+      "traits": ["table-code-lookup", "bitfield-pack", "ordered-bitstream-commit"],
+      "recommended_tiers": ["scalar", "neon", "sve"],
+      "building_blocks": ["bitbuf_ops.h"]
+    },
+    {
+      "id": "zstd-fse-sequence",
+      "file": "zstd-fse-sequence.md",
+      "traits": ["multi-fse-state", "reverse-extra-bits", "repeat-offset-tree", "sequence-execute"],
+      "recommended_tiers": ["scalar", "neon"],
+      "building_blocks": ["bitbuf_ops.h", "match_ops.h"]
+    }
+  ]
+}

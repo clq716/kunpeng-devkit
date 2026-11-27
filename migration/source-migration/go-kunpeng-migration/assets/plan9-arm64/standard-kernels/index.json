@@ -1,0 +1,62 @@
+{
+  "schema_version": 2,
+  "description": "Zero-host-coupling standard ARM64 kernels compiled via c2plan9.py (Clang -> Go 1.16+ Plan 9 .s). Pass -I <assets>/building-blocks when compiling.",
+  "kernels": [
+    {
+      "id": "u64-sum",
+      "contract": "u64-sum",
+      "go_sig": "func SumU64(a []uint64) uint64",
+      "tiers": {
+        "scalar": {"src": "u64-sum/scalar.c", "march": "armv8-a", "no_vectorize": true, "requires": []},
+        "neon":   {"src": "u64-sum/neon.c",   "march": "armv8-a+simd", "requires": []},
+        "sve":    {"src": "u64-sum/sve.c",    "march": "armv8-a+sve",  "requires": ["sve"]}
+      }
+    },
+    {
+      "id": "bytes-xor",
+      "contract": "byte-xor",
+      "go_sig": "func XorBytes(dst, a, b []byte)",
+      "tiers": {
+        "scalar": {"src": "bytes-xor/scalar.c", "march": "armv8-a", "no_vectorize": true, "requires": []},
+        "neon":   {"src": "bytes-xor/neon.c",   "march": "armv8-a+simd", "requires": []},
+        "sve":    {"src": "bytes-xor/sve.c",    "march": "armv8-a+sve",  "requires": ["sve"]}
+      }
+    },
+    {
+      "id": "bounded-first-difference",
+      "contract": "bounded-first-difference",
+      "go_sig": "func MatchLen(a, b []byte) int",
+      "tiers": {
+        "scalar": {"src": "bounded-first-difference/scalar.c", "march": "armv8-a", "no_vectorize": true, "requires": []},
+        "neon":   {"src": "bounded-first-difference/neon.c",   "march": "armv8-a+simd", "requires": []},
+        "sve":    {"src": "bounded-first-difference/sve.c",    "march": "armv8-a+sve",  "requires": ["sve"]}
+      }
+    },
+    {
+      "id": "crc32c",
+      "contract": "crc32c-update",
+      "go_sig": "func UpdateCRC32C(crc uint32, p []byte) uint32",
+      "tiers": {
+        "hw_crc32": {"src": "crc32c/hw_crc32.c", "march": "armv8-a+crc", "requires": ["crc32"]}
+      }
+    },
+    {
+      "id": "xxhash64",
+      "contract": "xxhash64-blocks",
+      "go_sig": "func WriteBlocksXXH64(v *[4]uint64, p []byte) int",
+      "tiers": {
+        "scalar": {"src": "xxhash64/scalar.c", "march": "armv8-a", "requires": []}
+      }
+    },
+    {
+      "id": "utf8-ascii-valid",
+      "contract": "ascii-valid",
+      "go_sig": "func IsASCII(p []byte) bool",
+      "tiers": {
+        "scalar": {"src": "utf8-ascii-valid/scalar.c", "march": "armv8-a", "no_vectorize": true, "requires": []},
+        "neon":   {"src": "utf8-ascii-valid/neon.c",   "march": "armv8-a+simd", "requires": []},
+        "sve":    {"src": "utf8-ascii-valid/sve.c",    "march": "armv8-a+sve",  "requires": ["sve"]}
+      }
+    }
+  ]
+}
