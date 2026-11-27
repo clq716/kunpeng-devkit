@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "id": "vector-dot-f32-u8",
+  "aliases": [],
+  "title": "Mixed-precision binary32 x unsigned 8-bit asymmetric dot product",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-dot-f32-u8",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "mixed-dot",
+    "element_bits": 32,
+    "element_type": "binary32-x-u8",
+    "initial": "positive-zero",
+    "effects": "read-only"
+  },
+  "go_sig": "func DotF32U8(a []float32, b []byte) float32",
+  "match_rules": {
+    "name_tokens": [
+      "dotf32u8",
+      "dotfloatbyte",
+      "dotf32byte",
+      "dotfloatu8"
+    ],
+    "require_all_tokens": [
+      [
+        "dot",
+        "float",
+        "byte"
+      ],
+      [
+        "dot",
+        "f32",
+        "u8"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "f64",
+      "float64",
+      "nibble",
+      "u4"
+    ],
+    "priority": 115
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 4
+  },
+  "uses_atoms": [
+    "atoms/primitives/quant_ops.h"
+  ]
+}

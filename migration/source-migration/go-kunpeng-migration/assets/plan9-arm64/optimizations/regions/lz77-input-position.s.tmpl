@@ -1,7 +1,0 @@
-// Original implementation for Kunpeng DevKit.
-// SPDX-License-Identifier: MulanPSL-2.0
-SUB {{offset}}, {{processed}}, {{delta}}
-    SUB {{delta}}, {{input}}, {{base}}
-    MOVD {{processed}}, {{cursor}}
-    SUB ${{lookahead}}, {{length}}, {{limit}}
-    ADD {{delta}}, {{limit}}, {{limit}}

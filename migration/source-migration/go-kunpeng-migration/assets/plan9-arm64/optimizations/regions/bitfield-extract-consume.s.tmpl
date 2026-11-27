@@ -1,8 +1,0 @@
-// Original implementation for Kunpeng DevKit.
-// SPDX-License-Identifier: MulanPSL-2.0
-MOVD $1, {{mask}}
-LSL {{nbits}}, {{mask}}, {{mask}}
-SUB $1, {{mask}}, {{mask}}
-AND {{mask}}, {{bitbuf}}, {{field}}
-LSR {{nbits}}, {{bitbuf}}, {{bitbuf}}
-SUB {{nbits}}, {{bitcnt}}, {{bitcnt}}

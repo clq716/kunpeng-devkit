@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "words-reverse64",
+  "aliases": [
+    "words-bswap64"
+  ],
+  "title": "words-reverse64",
+  "domain": "codec-parse",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/words-reverse64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "reverse-bytes-in-word",
+    "element_bits": 64,
+    "alias": "one-in-place-span",
+    "result": "store-each-element"
+  },
+  "go_sig": "func Bswap64(dst, src []uint64)",
+  "match_rules": {
+    "name_tokens": [
+      "bswap64",
+      "reverse64",
+      "swap64",
+      "reversebytes64",
+      "wordsreverse64"
+    ],
+    "priority": 115
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/codec_ops.h"
+  ]
+}

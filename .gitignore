@@ -16,3 +16,11 @@ migration/application-migration/cpp-kunpeng-migration/sourcecode-build-verify-wo
 /.idea/
 /.zcode/
 /source-migration-doc/
+/.vscode
+/AGENTS.md
+migration/source-migration-test
+tools-test
+/answers.json
+/evolution_contract.yaml
+/.digivice
+/.digivice-tmp

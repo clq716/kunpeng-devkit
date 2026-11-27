@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "bitstream-1x-decode",
+  "operator_id": "bitstream-1x-decode",
+  "header": "skeleton.h",
+  "domain": "compression",
+  "traits": [
+    "1x-bitstream",
+    "table-decode",
+    "packed-writeback"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/bitbuf_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-random-table-1x-bitstream"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [
+    "scalar"
+  ],
+  "solves_hazards": [
+    "unchecked outer-bound branchless refill",
+    "4/8B packed register writeback"
+  ],
+  "compiler": "c2plan9"
+}

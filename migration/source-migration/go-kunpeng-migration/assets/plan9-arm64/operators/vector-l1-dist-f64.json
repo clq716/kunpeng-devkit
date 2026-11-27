@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "id": "vector-l1-dist-f64",
+  "aliases": [],
+  "title": "Binary64 L1 Manhattan distance",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-l1-dist-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "l1-distance",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "initial": "positive-zero",
+    "effects": "read-only"
+  },
+  "go_sig": "func L1DistF64(a, b []float64) float64",
+  "match_rules": {
+    "name_tokens": [
+      "l1distf64",
+      "l1dist",
+      "l1distance",
+      "manhattandist",
+      "manhattandistance"
+    ],
+    "require_all_tokens": [
+      [
+        "l1",
+        "dist"
+      ],
+      [
+        "manhattan",
+        "f64"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "f32",
+      "float32",
+      "l2",
+      "linf"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 4
+  },
+  "uses_atoms": []
+}

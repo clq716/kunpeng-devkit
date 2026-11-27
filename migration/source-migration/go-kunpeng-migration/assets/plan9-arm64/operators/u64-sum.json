@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
   "id": "u64-sum",
+  "aliases": [
+    "words-sum-u64"
+  ],
   "title": "contiguous unsigned 64-bit sum reduction loop",
-  "op_classes": {
-    "sum-add": [
-      "ADDQ"
-    ],
-    "sum-load": [
-      "MOVQ"
-    ]
-  },
-  "contract": {
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/u64-sum",
+  "playbook_ref": null,
+  "semantic_contract": {
     "operation": "sum",
     "element_bits": 64,
     "access": "contiguous",
@@ -19,303 +19,32 @@
     "effects": "read-only",
     "dependency": "associative-reduction"
   },
-  "recognition": {
-    "patterns": [
-      {
-        "id": "u64-sum-unrolled-loop",
-        "kind": "proof",
-        "scope": "loop",
-        "comment": "Parameterized in-place accumulation: the body repeats ADDQ (base+index*8+k*8), accumulator units, and the latch advances the index by exactly the unroll width. step_elems binds from INCQ (absent immediate = 1) or the ADDQ immediate; the constraint step_elems == times pins the parameterization. Covers the legacy single-unit shape (times=1) and any unroll width with one declarative pattern.",
-        "variables": {
-          "E": {
-            "const": 8
-          },
-          "index": {
-            "domain": "gpr64"
-          },
-          "count": {
-            "domain": "gpr64"
-          },
-          "base": {
-            "domain": "gpr64"
-          },
-          "accumulator": {
-            "domain": "gpr64"
-          },
-          "step_elems": {
-            "domain": "imm",
-            "range": [
-              1,
-              16
-            ]
-          },
-          "times": {
-            "domain": "int",
-            "range": [
-              1,
-              16
-            ]
-          }
-        },
-        "constraints": [
-          "step_elems == times",
-          "distinct_from(accumulator, base, index, count)",
-          "index != count"
-        ],
-        "derives": {
-          "unroll": "times",
-          "step": "step_elems"
-        },
-        "shape": {
-          "kind": "loop-tail",
-          "single_block": true,
-          "body_repeat": {
-            "times": "times",
-            "range": [
-              1,
-              16
-            ],
-            "nodes": [
-              {
-                "node": "acc",
-                "op": "ADDQ",
-                "memory": {
-                  "access": "read",
-                  "width_bits": 64,
-                  "base": "base",
-                  "index": "index",
-                  "scale": 8,
-                  "disp": "{{k}}*E"
-                },
-                "args": {
-                  "1": "accumulator"
-                },
-                "writes": [
-                  "accumulator"
-                ]
-              }
-            ]
-          },
-          "tail": [
-            {
-              "node": "step",
-              "op": "INCQ|ADDQ",
-              "args": {
-                "-1": "index"
-              },
-              "imm": {
-                "bind": "step_elems",
-                "absent_value": 1
-              }
-            },
-            {
-              "node": "cond",
-              "op": "CMPQ",
-              "args": {
-                "0": "index",
-                "1": "count"
-              }
-            },
-            {
-              "node": "branch",
-              "op": "JB|JC|JCS|JNAE|JLO"
-            }
-          ]
-        },
-        "predicates": [
-          "closed_region",
-          "no_unresolved_gaps",
-          "no_forbidden_effects",
-          "isolated_control_regs:base,index,count,accumulator",
-          "no_gc_pointer_writes"
-        ],
-        "facts": {
-          "base": {
-            "node": "acc",
-            "field": "base"
-          },
-          "index": {
-            "node": "step",
-            "arg": -1
-          },
-          "count": {
-            "node": "cond",
-            "arg": 1
-          },
-          "accumulator": {
-            "node": "acc",
-            "arg": 1
-          },
-          "element_bits": 64
-        },
-        "requirements": [
-          "zero-or-contract-initializer",
-          "iteration-count-and-start",
-          "contiguous-readable-span",
-          "only-final-result-observable",
-          "resume-live-state"
-        ],
-        "carried": {
-          "sum": "accumulator"
-        }
-      },
-      {
-        "id": "u64-sum-two-address-unrolled",
-        "kind": "proof",
-        "scope": "loop",
-        "comment": "Two-address unrolled accumulation: each unit loads one element into a scratch register and adds it into the accumulator; the reaching-def edge is verified per repetition, and the scratch may not alias the accumulator. Same latch contract as the in-place variant.",
-        "variables": {
-          "E": {
-            "const": 8
-          },
-          "index": {
-            "domain": "gpr64"
-          },
-          "count": {
-            "domain": "gpr64"
-          },
-          "base": {
-            "domain": "gpr64"
-          },
-          "accumulator": {
-            "domain": "gpr64"
-          },
-          "loaded": {
-            "domain": "gpr64"
-          },
-          "step_elems": {
-            "domain": "imm",
-            "range": [
-              1,
-              16
-            ]
-          },
-          "times": {
-            "domain": "int",
-            "range": [
-              1,
-              16
-            ]
-          }
-        },
-        "constraints": [
-          "step_elems == times",
-          "distinct_from(accumulator, base, index, count)",
-          "distinct_from(accumulator, loaded)",
-          "index != count"
-        ],
-        "derives": {
-          "unroll": "times",
-          "step": "step_elems"
-        },
-        "shape": {
-          "kind": "loop-tail",
-          "single_block": true,
-          "body_repeat": {
-            "times": "times",
-            "range": [
-              1,
-              16
-            ],
-            "nodes": [
-              {
-                "node": "load",
-                "op": "MOVQ",
-                "memory": {
-                  "access": "read",
-                  "width_bits": 64,
-                  "base": "base",
-                  "index": "index",
-                  "scale": 8,
-                  "disp": "{{k}}*E"
-                },
-                "args": {
-                  "1": "loaded"
-                }
-              },
-              {
-                "node": "acc",
-                "op": "ADDQ",
-                "args": {
-                  "0": "loaded",
-                  "1": "accumulator"
-                },
-                "writes": [
-                  "accumulator"
-                ]
-              }
-            ]
-          },
-          "tail": [
-            {
-              "node": "step",
-              "op": "INCQ|ADDQ",
-              "args": {
-                "-1": "index"
-              },
-              "imm": {
-                "bind": "step_elems",
-                "absent_value": 1
-              }
-            },
-            {
-              "node": "cond",
-              "op": "CMPQ",
-              "args": {
-                "0": "index",
-                "1": "count"
-              }
-            },
-            {
-              "node": "branch",
-              "op": "JB|JC|JCS|JNAE|JLO"
-            }
-          ]
-        },
-        "edges": [
-          [
-            "load",
-            "acc",
-            "loaded"
-          ]
-        ],
-        "predicates": [
-          "closed_region",
-          "no_unresolved_gaps",
-          "no_forbidden_effects",
-          "isolated_control_regs:base,index,count,accumulator",
-          "no_gc_pointer_writes"
-        ],
-        "facts": {
-          "base": {
-            "node": "load",
-            "field": "base"
-          },
-          "index": {
-            "node": "step",
-            "arg": -1
-          },
-          "count": {
-            "node": "cond",
-            "arg": 1
-          },
-          "accumulator": {
-            "node": "acc",
-            "arg": 1
-          },
-          "element_bits": 64
-        },
-        "requirements": [
-          "zero-or-contract-initializer",
-          "iteration-count-and-start",
-          "contiguous-readable-span",
-          "only-final-result-observable",
-          "resume-live-state"
-        ],
-        "carried": {
-          "sum": "accumulator"
-        }
-      }
-    ]
-  }
+  "go_sig": "func SumU64(a []uint64) uint64",
+  "match_rules": {
+    "name_tokens": [
+      "sumu64",
+      "sum64",
+      "addu64",
+      "u64sum"
+    ],
+    "exclude_name_tokens": [
+      "xxhash"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
 }

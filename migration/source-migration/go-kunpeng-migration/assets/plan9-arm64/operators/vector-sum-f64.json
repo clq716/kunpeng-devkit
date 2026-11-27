@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "vector-sum-f64",
+  "aliases": [],
+  "title": "Binary64 vector horizontal sum reduction",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-sum-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "sum-reduction",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "initial": "positive-zero",
+    "effects": "read-only"
+  },
+  "go_sig": "func SumF64(src []float64) float64",
+  "match_rules": {
+    "name_tokens": [
+      "sumf64",
+      "f64sum",
+      "sumfloat64",
+      "vecsumf64",
+      "vectorsumf64"
+    ],
+    "require_all_tokens": [
+      [
+        "sum",
+        "f64"
+      ],
+      [
+        "sum",
+        "float64"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "u64",
+      "uint64",
+      "u32",
+      "xxhash",
+      "checksum",
+      "internet",
+      "prefix",
+      "cumsum",
+      "abssum"
+    ],
+    "priority": 105
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 4
+  },
+  "uses_atoms": []
+}

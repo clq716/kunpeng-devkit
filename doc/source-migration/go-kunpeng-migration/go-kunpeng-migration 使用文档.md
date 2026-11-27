@@ -1,181 +1,92 @@
+# `go-kunpeng-migration` 使用文档（v9.0）
 
-> go-kunpeng-migration 是Agent Skill，拉取项目后，把 migration/source-migration 下的四个Skill目录，放到用户级或项目级的agent skills 目录下即可
+把仓库下的 `migration/source-migration/go-kunpeng-migration` 整个目录复制到用户级或项目级 skills 目录即可使用（目录内已包含 `environment-prepare`、`dependency-analysis`、`source-migration-scan`、`sourcecode-build-verify`、`migration-summary` 5 个子 Skill）。
+
+如果待迁移的 Go 项目还包含独立的 `.c`/`.cpp` 源码（非 Go 内嵌 CGO），需把同级的 `cpp-kunpeng-migration` 一并放到同一 skills 目录下。
 
 ## 1. 环境要求
 
-| 项目     | 要求                                                                                          |
-| ------ | ------------------------------------------------------------------------------------------- |
-| 服务器    | 鲲鹏（aarch64）Linux 服务器。支持 SVE 的机型（如 920B，实测向量长度 256 位）才能生成并实测 SVE 候选；不支持 SVE 的老款 920 只能用 NEON |
-| 工具链    | 见第 2 节。资产验证记录里用过 Go 1.16.15 到 1.27.4、gcc 10.3.1、clang 12.0.1 和 21.1.8                       |
-| 网络     | 能访问国内镜像（goproxy.cn、阿里云 Go 镜像、华为云 DevKit 镜像），或者已备好离线包                                        |
-| 磁盘     | 代码体积的 5 倍，最低 1 GB                                                                           |
-| 权限     | 普通用户即可。只有把 Go、Bazel 装进系统目录时需要 sudo                                                          |
-| x86 机器 | 可选，用于迁移后的 x86 回归验证                                                                          |
-| 编程助手   | 能交互式提问、执行 shell、读写文件。                                                                       |
+| 项目 | 要求 |
+| :--- | :--- |
+| 服务器 | 鲲鹏 Linux（aarch64）服务器。支持 SVE 的机型（如实测向量长度为 256 位的服务器）会额外编译并实测 SVE 候选；不支持 SVE 的机型使用标量与 NEON |
+| 工具链 | 资产验证覆盖 Go 1.16.15 到 1.27.4、GCC 10.3.1、Clang 12.0.1 至 21.1.8；内置 CPG 提取器需要 Go 1.23+ |
+| 网络 | 能访问国内镜像（`goproxy.cn`、`mirrors.aliyun.com/golang/`、Kunpeng AI Migration Tool 直链），或提前备好离线包 |
+| 磁盘 | 预留项目代码体积 5 倍以上空间，最低 1 GB |
+| 权限 | 阶段 1 自动安装写 `/opt/kunpeng-migration/tools` 与系统包，需要 `sudo` 或可写目录；`--no-sudo` 可改为手动安装 |
+| x86 机器 | 可选，用于在交付后拉取独立副本打上补丁跑 x86 回归 |
 
-确认服务器支持 SVE：`grep -oE '\bsve2?\b' /proc/cpuinfo | sort -u`，有输出即支持。
+确认目标机是否支持 SVE：`grep -oE '\bsve2?\b' /proc/cpuinfo | sort -u`，有输出即支持。
 
-## 2. 提前安装的软件
+## 2. 软件准备
 
-- 在服务器上首次执行迁移的时候，skill会调用脚本检查公共依赖的包，并且维护依赖包路径。缺失时会进行下载和路径维护。
-- 因此首次迁移需要增加公共依赖的安装时间消耗，相同机器的后续迁移会跳过该过程。
+阶段 1 先只读探测当前环境与 `/opt/kunpeng-migration/manifest.json`，再由 `scripts/tool_installer.py` 自动补齐缺失或版本不符的工具（Go 工具链、系统 Clang 与 `objdump`、C 编译器、AI Migration Tool、`git`、`file` 与构建系统工具），统一装到 `/opt/kunpeng-migration/tools/<工具>/` 并登记到该文件。工具每台机器安装一次，之后的迁移任务直接复用，不再重复构建或解压（`python3 scripts/tool_registry.py list` 可查看已登记项与失效路径）。自动装不上的项（Sonic Native 定制工具链、SVE VL、主机架构、磁盘、同级 C/C++ Skill 等）写入阶段 1 待确认项，在阶段 3 汇总提问后处理；安装结果与失败原因见 `reports/tool_install_report.json`。
 
-**必装**
+必装软件：
 
-| 软件 | 用途 | 何时需要 | 检查方法 |
-|---|---|---|---|
-| Go（项目要求的版本） | 编译项目 | 始终 | `go version` |
-| Go 1.27.3 | 构建 CPG 提取器，与项目用的 Go 无关，版本必须是 1.27.3 | 有手写汇编时 | 解压到任意目录，迁移时传 `--build-go <目录>/bin/go` |
-| Python 3.9 以上 | 运行 Skill 脚本，只依赖标准库 | 始终 | `python3 --version` |
-| git | 建立副本基线、导出补丁 | 始终 | `git --version` |
-| LLVM | SVE 指令编码，需要 `llvm-mc` 或 `clang` | 生成 SVE 候选时 | `which llvm-mc clang` |
-| GCC、binutils | CGO 编译、WORD 编码核验、SVE 能力探测 | CGO 项目或有 SIMD 汇编时 | `gcc --version`、`objdump --version` |
-| DevKit CLI（aarch64 包） | 阶段 4 的源码扫描，不能跳过 | 始终 | `devkit --version` |
+| 软件 | 用途 | 检查命令 |
+| :--- | :--- | :--- |
+| Go（项目要求版本，且含 Go 1.23+ 用于内置 CPG） | 编译项目并构建分析提取器 | `go version` |
+| Python 3.9+ | 运行 Skill 内置编排与门禁脚本（仅用标准库） | `python3 --version` |
+| git | 初始化工作副本基线、包级检查点及导出补丁 | `git --version` |
 
-`llvm-mc` 不在 PATH 时，脚本会到 `/usr/lib/llvm-*/bin/` 和 `/opt/llvm-*/bin/` 找。没有 root 权限时，把 LLVM 解压到自己的目录，运行时用 `--encoder` 指定路径。
+按需软件：
 
-**按需**
+| 软件 | 何时需要 | 说明 |
+| :--- | :--- | :--- |
+| Clang + objdump | 项目含 Plan 9 `.s` 汇编迁移 | 使用系统标准 `clang`（支持 `--target=aarch64-linux-gnu`）与 `objdump` / `llvm-objdump`，由 Skill 内置 `scripts/c2plan9.py` 编译并生成 Go 1.16+ Plan 9 `.s`，无需定制 LLVM |
+| 定制 LLVM19 与 `asm2arm_tool`（仅 Sonic Native） | 项目含 Sonic Native JIT/SL Loader 专有配置 | 常规 Go Plan 9 迁移不依赖任何定制编译器或外部反编译器；仅当项目采用 Sonic Native 原路径时按需安装 |
+| GCC / `aarch64-linux-gnu-gcc` | CGO 项目原生编译或 x86 交叉编译 | 鲲鹏原生编译使用系统 `gcc` 即可 |
+| AI Migration Tool（`ai-migration`，aarch64 版） | 阶段 4 按 `ai_migration_required == true` 扫描 CGO、内联汇编或 C/C++ | 纯 Go 或纯 Plan 9 汇编项目无需安装，阶段 4 自动跳过 |
+| `benchstat` | 可选，人工复核原始基准日志对比（流程内置 ABBA 统计检验不依赖它） | `go install golang.org/x/perf/cmd/benchstat@latest` |
+| `make` / `bazel` / `blade` / `ripgrep` / `perf` / 鲲鹏 KSL | 按项目构建系统或调优需要选用 | Bazel 需配好 arm64 平台；Go 目标建议 Blade 3.0+ |
+| `cpp-kunpeng-migration` Skill | 项目含独立 C/C++ 源码 | 需与本 Skill 安装在同一级目录下 |
 
-| 软件                            | 什么时候需要              | 说明                                                         |
-| ----------------------------- | ------------------- | ---------------------------------------------------------- |
-| make、bazel、blade              | 项目用对应的构建系统时         | Bazel 需要项目自己定义 arm64 配置；Blade 2.0 起支持 arm64，Go 项目建议 3.0 以上 |
-| aarch64 交叉编译器                 | 在 x86 主机上交叉编译 CGO 时 | 鲲鹏上原生编译用系统 gcc 即可                                          |
-| benchstat                     | 有汇编性能优化时            | `go install golang.org/x/perf/cmd/benchstat@latest`        |
-| ripgrep                       | 可选                  | 加速依赖分析，缺失时回退到 grep                                         |
-| perf                          | 可选                  | 性能归因时使用                                                    |
-| 鲲鹏加速库 KSL                     | CGO 选 ksl 策略时       | 由你在阶段 3 决定是否选它                                             |
-| `cpp-kunpeng-migration` Skill | 项目含独立 C/C++ 时       | 必须和本 Skill 安装在同一级目录                                        |
-| CMake 3.16 以上、C++17 编译器       | 项目含 Sonic Native 时  | Skill 还会从源码构建定制 LLVM，不能用发行版 LLVM 代替                        |
+## 3. 触发方式与交互时机
 
-
-## 3. 什么时候需要你介入
-
-Skill 没有规定的固定口令，助手按意图触发：把 Go 项目适配到鲲鹏，或做 x86 与鲲鹏双架构兼容。非 Go 项目、非鲲鹏平台不适用。
-
-**推荐的首条提示词**：
+用自然语言提出迁移或排查诉求即可触发，推荐首条提示词：
 
 ```text
-使用 go-kunpeng-migration 把 <项目绝对路径> 迁移到鲲鹏（arm64），同时保持 x86 可构建。
+请用 go-kunpeng-migration 把 <项目绝对路径> 迁移到鲲鹏（arm64），同时保持 x86 可编译。
 ```
 
-只做其中一步时，在提示词里点名子 Skill：
+只执行单个环节时，可对应说明需求（如仅检查机器环境、仅评估依赖兼容性、仅适配源码、仅双架构回归排错或仅导出最终报告与补丁）。
 
-| 想做什么 | 提示词里写 |
-|---|---|
-| 只检查环境 | 用 environment-prepare 检查 <项目> 在鲲鹏上的编译环境 |
-| 只评估依赖 | 用 dependency-analysis 静态评估 <项目> 依赖的鲲鹏兼容性 |
-| 只扫描和适配源码 | 用 source-migration-scan 扫描并适配 |
-| 排查编译错误 | 用 sourcecode-build-verify 排查 |
-| 补总结报告 | 用 migration-summary 生成 |
+用户主要在两个时机介入：
+1. 启动时任务复用：若固定任务根目录下已存在同 `source_root` 的未完成任务，助手会先询问继续原任务还是新建任务。
+2. 阶段 3 条件确认：阶段 1 自动补齐工具、阶段 2 只做静态分析，都不会提问。只有当待确认项清单或 `preflight.json` 出现阻断项（生成器路线选择、CGO 策略、非 arm64 主机、多模块歧义，或阶段 1 自动安装失败的工具）时，才在阶段 3 一次性阻塞提问，并逐项确认依赖切换。无待确认项时自动确认并直接进入阶段 4。
 
-**需要你介入的时点**
+## 4. 6 阶段流程与三条路径
 
-| 时点        | 为什么找你                                  | 你要做什么                           |
-| --------- | -------------------------------------- | ------------------------------- |
-| 阶段 3，必然发生 | 汇总前两个阶段的全部待确认项（含汇编迁移范围、CGO 策略），并请求开始许可 | 逐项选择。重点看迁移范围、CGO 的 SIMD 策略、依赖切换 |
-| 任何时候，异常   | 见第 5 节                                 |                                 |
+| 阶段 | 执行内容 | 主要产出 |
+| :--- | :--- | :--- |
+| 阶段 1 环境检测与准备 | 运行只读预检脚本采集 CPU ISA、Go/Clang/AI Migration Tool 工具链、构建系统与磁盘 | `preflight.json`、`environment_check_report.md`、`stage_1_pending_items.md` |
+| 阶段 2 依赖分析与静态兼容性评估 | 复用预检结果产出逐模块静态结论、汇编与标签清单、待确认项与待切换清单 | `dependency_analysis_<项目名>.md`、`stage_2_pending_items.md`、`stage_2_switch_list.md` |
+| 阶段 3 汇总待确认项与条件确认 | 合并两份待确认项一次问清，逐项确认后登记免检清单并在副本内切换依赖、校验与回滚，最后锁定路径 | `migration_state.json`、`user_decisions.md`、`kunpeng_confirmed.md` |
+| 阶段 4 源码适配与按包优化 | 按条件运行 AI Migration Tool 扫描，修复 CGO、构建配置、`accel-tag` 与负向标签互斥使 arm64 基线编译通过；`perf-kernel` 路径静态排序后由单 Agent 按包串行跑 CPG、三库算子匹配与 `c2plan9.py`（自动挂载 `atoms/primitives/`，直出单档位 `*_arm64.s`），并运行 1 次 `pkg --stage quick` 完成快速校验 | `*_briefs.md`、`*_arm64.s`、`entry` 登记 |
+| 阶段 5 全仓回归与验收 | 清理临时探针，执行 1 次全仓 `repo`（双架构编译/vet、全仓非竞态、`short -race` 与负向标签回归）与 1 次轻量 `quick-verify` ABBA，再跑 `state_manager.py gate` 放行 | `repo_gate_receipt.json`、`build/verify/abba/final/results.json`、`migration_state.json` |
+| 阶段 6 报告、补丁与交付 | `state_manager.py render` 生成总结报告与算子报告，`migration_workspace.py patch` 导出补丁，闭合阶段 6 后按固定结构输出交付回复 | `migration_summary_report.md`、`plan9_operator_optimization_report.md`、`user_decisions.md`、`migration.patch` |
 
-阶段 1、2 由子 agent 执行，不会打断你，它们的问题都攒到阶段 3 一起问。
+三条执行路径在阶段 3 锁定后严禁擅自切换：
+- `perf-kernel`：含可迁移 `amd64` `.s` 汇编（或含生成器但用户选 `skill-builtin`），阶段 4 通过三库资产与 `c2plan9.py` 为所有可迁移 `.s` 产出并验证 `*_arm64.s`，不回退纯 Go。
+- `generator`：含 `avo` 或 Sonic Native 生成器且用户选择走原生成器路线，生成器产物由 `avo` 或原路径生成，同仓其余手写 `.s` 统一走三库算子 + `c2plan9.py`。
+- `lightweight`：纯 Go 项目或仅含静态 CPU 能力探测 `hw-probe`（无任何可迁移计算 `.s`），阶段 4 修完构建标签并完成基线构建后直接进入阶段 5，验收通过后进阶段 6。
 
-## 4. 正常的迁移过程与预期收益
+## 5. 工作目录、产物与续跑
 
-| 阶段 | 做什么 | 产出 |
-|---|---|---|
-| 1 环境检测 | 检测 Go、编译器、构建工具、磁盘、SVE 能力 | 环境报告 |
-| 2 依赖分析 | 静态盘点 Go 模块、CGO 依赖、手写汇编入口、预编译二进制 | 依赖报告、待确认清单 |
-| 3 用户确认 | 一次性提问；确认后在副本里切换依赖 | 你的决策记录 |
-| 4 扫描与适配 | 先用 DevKit 扫描，再改构建配置、CGO、汇编 | 扫描报告、修改清单、候选实现 |
-| 5 编译验证 | 编译与修复循环，双架构构建，全量测试，基准择优，并发压测 | 编译日志、验证结果 |
-| 6 总结 | 汇总报告，导出补丁，复核原始源码没有被改动 | 总结报告、`migration.patch` |
+统一工作目录位于：`/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks/<源码目录名>-<YYYYMMDD-HHMMSS>`（同秒重名追加 `-2`、`-3`）。原始 `SOURCE_ROOT` 全程只读，所有修改均在工作副本 `$WORK_DIR/source` 中完成。
 
-**正常结束的标志**
+正常结束时的核心交付物位于 `$WORK_DIR/reports/`：
+- `migration_summary_report.md`：重要提示与建议、各阶段执行时长、待验证与未实测项、修改文件清单、依赖切换与迁移过程摘要。
+- `user_decisions.md`：阶段 3 的逐条用户决策（问题、选择与备注）。
+- `plan9_operator_optimization_report.md`：各目标包、`*_arm64.s` 产出情况及同入口 ABBA 性能实测对比。
+- `migration.patch`：基于初始基线的全量文本补丁，交付前会逐字节复核 `SOURCE_ROOT` 未被改动。
 
-- `$WORK_DIR/reports/` 下有 `migration_summary_report.md` 和 `migration.patch`，原始源码校验一致。
-- 有手写汇编时另有 `plan9_operator_optimization_report.md`。
-- 报告里可能带"待验证"，表示因缺目标机等原因没做的验证。
+中断后需要续跑时，仍使用原 `WORK_DIR` 和 `taskId`，先执行 `migration_workspace.py check --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"` 核对原源码基线一致，再读取 `reports/migration_state.json` 恢复当前阶段与未完成目标；严禁删掉重来或跳过全仓校验输出不完整补丁。
 
-**耗时与续跑**
+## 6. 异常情况与处理约定
 
-- 耗时取决于项目规模和汇编数量，事先不可知。
-- 工作目录默认是 `<工作区名>-arm-migration`，与工作区同级。
-- 中断后在同一个 `WORK_DIR` 续跑：先执行 `migration_workspace.py check`，`plan9_migrate.py` 加 `--resume`。
-- 大项目按阶段拆分会话。
-
-**预期收益**
-
-- **兼容性**：项目同时能在 amd64 和 arm64 上构建，x86 实现不被删除，改动以补丁交付。
-- **性能**：只对手写汇编、且资产库覆盖到的内核有收益。920 上的历史实测（来自提交记录）：
-  - zstd 解码（huff0 主循环）：三种负载 +13% 到 +46%
-  - zstd 融合解码：DecodeAll 快约 18%
-  - snappy 编码器：文本负载 +143%
-  - flate HuffmanOnly：+17% 到 +19%
-  - 也有测得持平、最终保持纯 Go 的候选
-
-  这些是特定内核和负载的数据，不能外推到你的项目。端到端收益通常小于内核级。
-- **沉淀**：确认过 ARM 适配的依赖记入 `kunpeng_confirmed.md`，后续项目可复用。
-- **纯 Go 项目**：代码改动接近零，收益主要是环境与依赖核对、双架构构建验证和报告。
-
-## 5. 异常情况与处理
-
-**该叫停的信号**
-
-- 同一个错误反复出现，助手一直在修。
-- 长时间没有新输出。
-- 助手提议跳过扫描、改走手写汇编、用纯 Go 绕开 Native。这些违反 Skill 的规则，应当拒绝。修改 Skill 目录里的脚本则需要你明确授权。
-- 报告说完成，但还有阻塞项或"待验证"，不要当成已完成。
-
-**环境与工具**
-
-| 现象 | 怎么处理 |
-|---|---|
-| 提取器构建失败 | 常见原因是网络不通、`GOSUMDB=off`、Go 版本不是 1.27.3。Skill 会请你决定：预下载 Go 1.27.3 后带 `--build-go` 重试，指定可达的 GOPROXY 重试，或确认放弃。不要接受"改走手动匹配继续" |
-| 找不到 `llvm-mc` 或 `clang` | 生成 SVE 候选时报错，不会静默跳过。安装 LLVM 或用 `--encoder` 指定路径后重跑 |
-| DevKit 缺失、损坏或启动不了 | Skill 会提问。提供安装路径，或同意重新下载 |
-| Go 版本低于项目要求，自动切换失败 | 待确认项：安装指定版本、使用已装版本或中止 |
-| 磁盘不足 | 待确认项：更改产物位置或中止。Skill 不会自己删文件 |
-| CGO 缺 C 编译器、KSL 未安装、Bazel 安装失败 | 转为待确认项，或提示你手动安装 |
-
-**依赖与权限**
-
-| 现象                                | 怎么处理                                             |
-| --------------------------------- | ------------------------------------------------ |
-| 私有依赖没有 ARM 版本，或 vendor 里是 x86 二进制 | 待确认项：从源码编译、提供已有包路径、禁用或移除                         |
-
-
-**编译与验证**
-
-| 现象           | 怎么处理                                          |
-| ------------ | --------------------------------------------- |
-| 编译反复失败       | 超过 20 次，或连续 3 次错误不变，Skill 停下问你：给定方向继续、人工指引或中止 |
-| 测试反复失败       | 专项验证里的"修复直到正确"没有次数上限，需要你叫停：缩小范围，或把该入口标为待验证    |
-| 任务挂起         | 停滞检测实际不生效，需要人工中断后续跑                           |
-
-
-**手写汇编**
-
-| 现象                      | 怎么处理                                                         |
-| ----------------------- | ------------------------------------------------------------ |
-| 资产库没覆盖这个内核              | 正常结果：保持原实现，登记待补，不算失败                                         |
-| 候选的差分测试失败               | Skill 归因后修模板、重新生成；同一候选两轮仍失败就撤回留档                             |
-| 候选性能不达标                 | 记为"已测未采用"，不返工                                                |
-| 目标机不支持 SVE，或工具链汇编不了 SVE | 回退 NEON 或纯 Go，记录原因                                           |
-| 并发压测出错                  | 加运行约束 `GODEBUG=asyncpreemptoff=1`，或改防御性写法，并评估性能影响            |
-| 缺目标机                    | 对应验证记"待验证"，补齐目标机后再补做                                         |
-
-
-**独立 C/C++ 与 Sonic Native**
-
-| 现象                                               | 怎么处理                                                                                |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| `cpp-kunpeng-migration` 未安装                      | 记为阻塞项。装好后重启阶段 4                                                                     |
-| `asm2arm_tool` 或定制 LLVM 构建失败、产物不全、JIT Loader 不兼容 | 记为阻塞并保持。Skill 不会改走纯 Go、CGO 或标量，也不会交换 JIT 和静态链接模式。修复网络、磁盘或编译器后重试，或与负责人商量推迟 Native 部分 |
-
-
-**流程与状态**
-
-| 现象                 | 怎么处理                                                     |
-| ------------------ | -------------------------------------------------------- |
-| 助手要修改 Skill 目录里的脚本 | 需要你授权，并要求它登记改动和原因                                        |
-| 排除目录里发现疑似业务源码      | 转为待确认项，由你决定是否纳入                                          |
-
-> *当前skill还处于优化迭代状态，部分项目优化效果不够理想，需要持续迭代补充算子库和recipe等资产，逐步增强迁移能力*
+- 缺少源码路径或工作目录无写权限：立即反问用户补齐路径或确认可写目录，不盲目搜索服务器磁盘。
+- 私有 Go 模块鉴权失败：严禁扫描服务器其他目录，直接向用户询问已下载的本地仓路径并在工作副本 `go.mod` 添加 `replace`。
+- 目标机非鲲鹏 ARM64：先由用户确认是否继续做交叉编译，实机回归与性能项按实标记待验证，交叉编译通过不能替代真机测试。
+- 编译排错不收敛：同一错误摘要连续修复 3 次仍未变化或累计尝试超过 20 次时停止自动修改，向用户报告现有日志与瓶颈并请求指导。
+- 无基准包或性能不达标：缺基准时先用 `go_verify_gate.py render-bench` 生成微基准再做 ABBA 筛选；拷贝/扫描/归约类内核须实测 NEON（可行时含 SVE）后再决定是否采纳标量档，严禁放弃汇编回退纯 Go。

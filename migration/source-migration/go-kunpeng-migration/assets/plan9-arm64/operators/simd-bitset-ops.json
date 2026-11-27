@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "simd-bitset-ops",
+  "aliases": [],
+  "title": "bitset-and-or, fused-and-popcount, hamming-vcnt",
+  "domain": "numeric-vector",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/simd-bitset-ops",
+  "playbook_ref": "optimizations/playbooks/numeric-vector-search.md",
+  "semantic_contract": {
+    "operation": "simd-bitset-ops",
+    "traits": [
+      "bitset-and-or",
+      "fused-and-popcount",
+      "hamming-vcnt"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "bitset",
+      "roaring",
+      "hamming",
+      "popcnt"
+    ],
+    "amd64_signals_any": [
+      "bitwise_vec_logic"
+    ],
+    "priority": 75
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

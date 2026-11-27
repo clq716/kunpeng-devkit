@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "id": "xxhash64-sum64",
+  "operator_id": "xxhash64-sum64",
+  "go_sig": "func Sum64XXH64(p []byte) uint64",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": []
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

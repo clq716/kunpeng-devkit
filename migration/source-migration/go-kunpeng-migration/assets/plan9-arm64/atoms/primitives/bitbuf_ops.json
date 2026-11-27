@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "id": "bitbuf_ops",
+  "header": "bitbuf_ops.h",
+  "domain": "compression",
+  "replaces_x86": [
+    "BSWAP",
+    "PEXT",
+    "SHRX",
+    "TZCNT",
+    "GATHER",
+    "SCATTER"
+  ],
+  "tiers": [
+    "scalar",
+    "sve"
+  ],
+  "guard_page_safe": false,
+  "functions": [
+    {
+      "name": "kp_load_le64",
+      "signature": "uint64_t kp_load_le64(const uint8_t *p)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_load_le32",
+      "signature": "uint32_t kp_load_le32(const uint8_t *p)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_store_le64",
+      "signature": "void kp_store_le64(uint8_t *p, uint64_t v)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bitbuf_refill_lsb64",
+      "signature": "void kp_bitbuf_refill_lsb64( const uint8_t **src, uint64_t *bits, uint32_t *nbits )",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bitbuf_append_lsb64",
+      "signature": "void kp_bitbuf_append_lsb64( uint8_t **dst, uint64_t *bits, uint32_t *nbits, uint64_t code, uint32_t len )",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bitbuf_refill_tail32",
+      "signature": "void kp_bitbuf_refill_tail32( const uint8_t *base, uint64_t *off, uint64_t *value, uint8_t *bits_read )",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bitbuf_refill_tail64",
+      "signature": "void kp_bitbuf_refill_tail64( const uint8_t *base, uint64_t *off, uint64_t *value, uint32_t *bits_consumed )",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bitbuf_refill_tail64_unchecked",
+      "signature": "void kp_bitbuf_refill_tail64_unchecked( const uint8_t *base, uint64_t *off, uint64_t *value, uint32_t *bits_consumed )",
+      "tier": "generic",
+      "guard_page_safe": false
+    },
+    {
+      "name": "kp_bitbuf_pack4_u8",
+      "signature": "void kp_bitbuf_pack4_u8( uint8_t *dst, uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3 )",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bitbuf_pack8_u8",
+      "signature": "void kp_bitbuf_pack8_u8( uint8_t *dst, uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3, uint8_t b4, uint8_t b5, uint8_t b6, uint8_t b7 )",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_prefetch_read",
+      "signature": "void kp_prefetch_read(const void *p)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bitbuf_extract_msb",
+      "signature": "uint32_t kp_bitbuf_extract_msb(uint64_t value, uint32_t bits_consumed, uint32_t n)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_code_concat_batch4_u64",
+      "signature": "void kp_code_concat_batch4_u64( uint8_t **dst, uint64_t *bitbuf, uint32_t *bitcnt, uint64_t c0, uint32_t n0, uint64_t c1, uint32_t n1, uint64_t c2, uint32_t n2, uint64_t c3, uint32_t n3 )",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_gather_u32_sve",
+      "signature": "void kp_gather_u32_sve( uint32_t *dst, const uint32_t *tbl, const uint32_t *idx, int64_t n )",
+      "tier": "sve",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_scatter_u64_sve",
+      "signature": "void kp_scatter_u64_sve( uint64_t *tbl, const uint64_t *idx, const uint64_t *vals, int64_t n )",
+      "tier": "sve",
+      "guard_page_safe": true
+    }
+  ]
+}

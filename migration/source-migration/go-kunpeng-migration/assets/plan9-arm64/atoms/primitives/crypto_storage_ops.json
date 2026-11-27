@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "id": "crypto_storage_ops",
+  "header": "crypto_storage_ops.h",
+  "domain": "crypto-storage",
+  "replaces_x86": [
+    "PCLMULQDQ",
+    "VPCLMULQDQ",
+    "AESENC",
+    "VPSHUFB",
+    "XOR"
+  ],
+  "tiers": [
+    "neon",
+    "pmull",
+    "scalar",
+    "sve"
+  ],
+  "guard_page_safe": true,
+  "functions": [
+    {
+      "name": "kp_gf256_mul_xor_scalar",
+      "signature": "void kp_gf256_mul_xor_scalar( uint8_t *dst, const uint8_t *src, int64_t n, const uint8_t tbl_lo[16], const uint8_t tbl_hi[16] )",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_gf256_mul_xor_neon",
+      "signature": "void kp_gf256_mul_xor_neon( uint8_t *dst, const uint8_t *src, int64_t n, const uint8_t tbl_lo[16], const uint8_t tbl_hi[16] )",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_gf256_mul_xor_sve",
+      "signature": "void kp_gf256_mul_xor_sve( uint8_t *dst, const uint8_t *src, int64_t n, const uint8_t tbl_lo[16], const uint8_t tbl_hi[16] )",
+      "tier": "sve",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_clmul128_neon",
+      "signature": "kp_clmul256_t kp_clmul128_neon(uint64x2_t a, uint64x2_t b)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_ghash_reduce_std_neon",
+      "signature": "uint64x2_t kp_ghash_reduce_std_neon(kp_clmul256_t p)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_ghash_mul_std_neon",
+      "signature": "uint64x2_t kp_ghash_mul_std_neon(uint64x2_t a_std, uint64x2_t b_std)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_ghash_update_pmull",
+      "signature": "void kp_ghash_update_pmull(uint8_t state[16], const uint8_t h_key[16], const uint8_t *blocks, int64_t nblocks)",
+      "tier": "pmull",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_ghash_update_4x_pmull",
+      "signature": "void kp_ghash_update_4x_pmull(uint8_t state[16], const uint8_t h_key[16], const uint8_t *blocks, int64_t nblocks)",
+      "tier": "pmull",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_rotl32_16_neon",
+      "signature": "uint32x4_t kp_rotl32_16_neon(uint32x4_t x)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_arx_qround4_neon",
+      "signature": "void kp_arx_qround4_neon(uint32x4_t *a, uint32x4_t *b, uint32x4_t *c, uint32x4_t *d)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_transpose4x4_store_u32",
+      "signature": "void kp_transpose4x4_store_u32( uint8_t *out, int64_t word_off, uint32x4_t r0, uint32x4_t r1, uint32x4_t r2, uint32x4_t r3 )",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_chacha20_blocks4_neon",
+      "signature": "void kp_chacha20_blocks4_neon( uint8_t out[256], const uint32_t key[8], const uint32_t nonce[3], uint32_t counter )",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_internet_sum_fold16",
+      "signature": "uint16_t kp_internet_sum_fold16(uint64_t acc)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_internet_sum_scalar",
+      "signature": "uint16_t kp_internet_sum_scalar(const uint8_t *p, int64_t n)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_internet_sum_neon",
+      "signature": "uint16_t kp_internet_sum_neon(const uint8_t *p, int64_t n)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_internet_sum_sve",
+      "signature": "uint16_t kp_internet_sum_sve(const uint8_t *p, int64_t n)",
+      "tier": "sve",
+      "guard_page_safe": true
+    }
+  ]
+}

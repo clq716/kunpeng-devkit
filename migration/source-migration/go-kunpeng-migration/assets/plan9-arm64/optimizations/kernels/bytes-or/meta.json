@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "bytes-or",
+  "operator_id": "bytes-or",
+  "go_sig": "func OrBytes(dst, a, b []byte)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": []
+    },
+    "sve": {
+      "src": "sve.c",
+      "march": "armv8-a+sve",
+      "requires": [
+        "sve"
+      ]
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

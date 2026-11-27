@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "crc32c",
+  "aliases": [
+    "crc32",
+    "crc32c-update"
+  ],
+  "title": "crc32c",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/crc32c",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "crc32c-update"
+  },
+  "go_sig": "func UpdateCRC32C(crc uint32, p []byte) uint32",
+  "match_rules": {
+    "name_tokens": [
+      "crc32c",
+      "castagnoli"
+    ],
+    "isa_tags_any": [
+      "CRC32"
+    ],
+    "magic_constants": {
+      "0x82F63B78": "CRC32C-Castagnoli"
+    },
+    "magic_constant_substrings": [
+      "CRC32C"
+    ],
+    "exclude_name_tokens": [
+      "lz77",
+      "matchfind",
+      "hashmatch",
+      "encodeblock",
+      "ieee"
+    ],
+    "exclude_magic_substrings": [
+      "CRC32-IEEE"
+    ],
+    "magic_bypasses_exclude": true,
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/hash_ops.h"
+  ]
+}

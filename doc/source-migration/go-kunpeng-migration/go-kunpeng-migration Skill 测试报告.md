@@ -101,7 +101,7 @@
 - [ ] **合入时同步 AGENTS.md 与 CI**：本补丁按你的授权推翻了 fork 的 "never reintroduce arm64 output" 约定，AGENTS.md 相关段落与 CI 矩阵需随之更新（治理决策，未包含在补丁中）
 
 【建议关注】
-- zip 包 3 个 Zip64 大内存测试（设计上分配 ~4GB）在 3GB 可用内存的本机被 OOM 杀死——**noasm 对照同样被杀**，属环境问题；内存 ≥6GB 环境可跑
+- zip 包 3 个 Zip64 大内存测试（设计上分配 ~4GB）在 3GB 可用内存的本机被 OOM 杀死（**noasm 对照同样被杀**，属环境问题；内存 ≥6GB 环境可跑）
 - Go 1.26 的 cmd/asm 无 SVE 助记符；SVE 优化已登记算子库 backlog（本机 SVE1），待二轮
 - avo 降级打印机标注 EXPERIMENTAL，建议关注 fork 更新；另有可选调优开关（默认关闭）可实测评估
 
@@ -114,9 +114,9 @@
 
 | 入口 | 优化内容 | 实现形态 | 结果 |
 | --- | --- | --- | --- |
-| gomonkey buildCorePatchDirective（arm64 路由） | 弃用 amd64 式 256×16B 槽位中转机制（其为规避 x86 JMP rel32 ±2GB 限制的正确性手段），改走 default 绝对地址直接跳转——被补丁函数经 1 跳直达 double，省去“槽位→double”的第二次间接跳转及其分支预测/I-cache 开销 | 标量（控制流，无向量） | 已采用（互斥核查 + 全量测试通过） |
+| gomonkey buildCorePatchDirective（arm64 路由） | 弃用 amd64 式 256×16B 槽位中转机制（其为规避 x86 JMP rel32 ±2GB 限制的正确性手段），改走 default 绝对地址直接跳转：被补丁函数经 1 跳直达 double，省去“槽位→double”的第二次间接跳转及其分支预测/I-cache 开销 | 标量（控制流，无向量） | 已采用（互斥核查 + 全量测试通过） |
 | gomonkey buildJmpDirective（jmp_arm64.go） | 3 指令/20B 紧凑序列（LDR X26,#12 字面量 + LDR X16,(X26) + BR X16），对比官方 master 的 6 指令/24B（MOVZ/MOVK×4 建址 + LDR + BR）：指令数减半、对目标函数前导的破坏 footprint 更小；代价是多一次字面量访存（见下表 +1.35%） | 标量 | 已采用（已测：vs 官方基线差异见性能表） |
-| gomonkey modifyBinary/flush_arm64.s | 新增 ARMv8 规范要求的指令缓存维护（DC CVAU + IC IVAU + DSB ISH + ISB，逐 64B 行）——非性能优化而是正确性增强（官方 master 在 linux/arm64 无任何缓存维护，存在取旧指令的偶发失效隐患）；经 benchstat 验证其成本不可测 | 标量 | 已采用（成本淹没于 mprotect，p=0.165） |
+| gomonkey modifyBinary/flush_arm64.s | 新增 ARMv8 规范要求的指令缓存维护（DC CVAU + IC IVAU + DSB ISH + ISB，逐 64B 行），属于正确性增强而非性能优化（官方 master 在 linux/arm64 无任何缓存维护，存在取旧指令的偶发失效隐患）；经 benchstat 验证其成本不可测 | 标量 | 已采用（成本淹没于 mprotect，p=0.165） |
 | — | 本项目迁移范围内无 SIMD 汇编入口（既有 .s 均为 amd64/darwin 专属，不在 linux/arm64 编译集），故无 NEON/SVE 向量化项 | 不适用 | 不适用 |
 **性能提升**
 
@@ -143,7 +143,7 @@
 
 **【核心成果】**
 
-- **`jmp_arm64.go`（新写）**：20 字节跳转 `LDR X26,#12 / LDR X16,(X26) / BR X16 / .quad funcval`——严格镜像 amd64 `MOV rdx,double; JMP [rdx]` 的间接跳转语义，并把 funcval 装入 **R26（arm64 REGCTXT 闭包上下文寄存器）**。首轮 SIGSEGV 的根因正是缺失这两点（工具链源码 `REGCTXT=REG_R26` 与 `reflect/asm_arm64.s` makeFuncStub 读取 R26 双重佐证）
+- **`jmp_arm64.go`（新写）**：20 字节跳转 `LDR X26,#12 / LDR X16,(X26) / BR X16 / .quad funcval`，严格镜像 amd64 `MOV rdx,double; JMP [rdx]` 的间接跳转语义，并把 funcval 装入 **R26（arm64 REGCTXT 闭包上下文寄存器）**。首轮 SIGSEGV 的根因正是缺失这两点（工具链源码 `REGCTXT=REG_R26` 与 `reflect/asm_arm64.s` makeFuncStub 读取 R26 双重佐证）
 - **`flush_arm64.s`（新写）**：指令缓存维护 `DC CVAU + IC IVAU + DSB ISH + ISB`（`IC IVAU` 无 Go 助记符，WORD 编码经 GNU objdump 独立复核）
 - **`modify_binary_linux_arm64.go`（新写）**：mprotect → 拷贝 → **icache 维护** → 还原权限
 - 28 个文件剥离/拆分 `!arm64` 负向标签；双架构文件集对拍确认 **amd64 集与迁移前逐字节一致**
@@ -188,7 +188,7 @@
 
 | 入口                                    | 优化内容                                                                                                                             | 实现形态                                   | 结果                                              |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- | ----------------------------------------------- |
-| inst/proxy_arm64.go · b.cond 栈检查分支    | 对被拷贝前缀中指向 morestack 的 b.ls 重编码为页内 veneer 绝对跳转（amd64 为原样拷贝，栈检查失败时分支跳飞）——正确性增强，换来构建期多一层重定位计划（+22 allocs/次）                         | 标量（imm19/26/14 位域重编码 + 16B 绝对跳 veneer） | 已采用（全量测试 4 配置全绿）                                |
+| inst/proxy_arm64.go · b.cond 栈检查分支    | 对被拷贝前缀中指向 morestack 的 b.ls 重编码为页内 veneer 绝对跳转（amd64 为原样拷贝，栈检查失败时分支跳飞），这是正确性增强，代价是构建期多一层重定位计划（+22 allocs/次）                         | 标量（imm19/26/14 位域重编码 + 16B 绝对跳 veneer） | 已采用（全量测试 4 配置全绿）                                |
 | inst/inst_arm64.go · BranchInto       | 入口补丁以 MOVZ/MOVK 四条指令嵌入 funcval 地址 + X26 装载闭包上下文，全指令序列可被二次解码（支撑分层补丁），每调用开销与官方无显著差异                                                | 标量                                     | 已采用（LayeredPatch 测试通过，MockedCall p=0.072 无显著差异） |
 | mem/write_linux_arm64.s · write 路径    | 完整缓存维护序列（DC CVAU 循环 → DSB ISH → IC IVAU 循环 → ISB，WORD 编码）+ 64KB NOP 雪橇隔离；对照侧（官方 main）同场景 2/10 轮执行到全零 proxy 页 SIGILL，本实现 10/10 全绿 | 标量（系统指令）                               | 已采用（稳定性收益实测；官方崩溃根因未归因，仅记录现象）                    |
 | inst/disasm_arm64.go · GetGenericAddr | ADRP 页基对齐（(addr &^ 0xFFF) + PCRel）+ ADRP+ADD/BL 模式匹配，泛型字典定位一次命中，无 fallback 二次执行开销                                                | 标量                                     | 已采用（泛型测试全过，fallback 统计 0/N）                     |
@@ -197,7 +197,7 @@
 
 | 基准                               | 层级  | 迁移前 ns/op    | 迁移后 ns/op    | 提升     | 结论                                           |
 | -------------------------------- | --- | ------------ | ------------ | ------ | -------------------------------------------- |
-| PatchCycle（Build+UnPatch 全链路）    | 端到端 | 369,800（±1%） | 384,400（±2%） | -3.95% | 显著变慢（p=0.000；绝对差 ~15µs/次，属 setup 期成本）        |
+| PatchCycle（Build+UnPatch 完整流程）   | 端到端 | 369,800（±1%） | 384,400（±2%） | -3.95% | 显著变慢（p=0.000；绝对差 ~15µs/次，属 setup 期成本）        |
 | LayeredPatch（两层嵌套构建）             | 端到端 | 759,700      | 786,600      | -3.54% | 显著变慢（p=0.000）                                |
 | ConcurrentPatch-8（8 worker 并发构建） | 端到端 | 415,200      | 430,700      | -3.73% | 显著变慢（p=0.000）                                |
 | MockedCall（补丁热调用）                | 内核  | 3,393        | 3,483        | -2.65% | 差异不明确（p=0.072 > 0.05）                        |
@@ -261,7 +261,7 @@
 
 | 基准                                          | 层级  | 迁移前 ns/op                                                          | 迁移后 ns/op                   | 提升          | 结论                                                               |
 | ------------------------------------------- | --- | ------------------------------------------------------------------ | --------------------------- | ----------- | ---------------------------------------------------------------- |
-| BenchmarkGet（Get() 单次调用，-benchmem -count=5） | 内核  | 3266~3319（64 B/op，1 alloc）—— 实测 getSlow()，即迁移前 arm64 上 Get() 的真实实现 | 2.423~2.433（0 B/op，0 alloc） | ≈1365×，分配归零 | 显著加快（5 轮采样波动 <0.5%，方向第 1 轮即明确）                                   |
+| BenchmarkGet（Get() 单次调用，-benchmem -count=5） | 内核  | 3266~3319（64 B/op，1 alloc），实测 getSlow()，即迁移前 arm64 上 Get() 的真实实现 | 2.423~2.433（0 B/op，0 alloc） | ≈1365×，分配归零 | 显著加快（5 轮采样波动 <0.5%，方向第 1 轮即明确）                                   |
 
 **迁移报告**
 
@@ -285,9 +285,9 @@
 
 【修改统计】
 - 修改文件 3 个：源码（.go）2 / Go 汇编（.s）1 / 构建配置 0
-  1. 新增 goid_go1.5_arm64.go —— Get() 声明（arm64 && gc && go1.5）
-  2. 新增 goid_go1.5_arm64.s —— arm64 快路径汇编（MOVD g,R14; MOVD g_goid(R14),R13; MOVD R13,ret+0(FP)）
-  3. 修改 goid_slow.go —— 四个版本子句追加 !arm64（互斥处理，防重声明）
+  1. 新增 goid_go1.5_arm64.go：Get() 声明（arm64 && gc && go1.5）
+  2. 新增 goid_go1.5_arm64.s：arm64 快路径汇编（MOVD g,R14; MOVD g_goid(R14),R13; MOVD R13,ret+0(FP)）
+  3. 修改 goid_slow.go：四个版本子句追加 !arm64（互斥处理，防重声明）
 - 编译尝试 1 次，修复错误 0 处（一次通过）
 
 【必须执行】

@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "id": "vector-scal-f64",
+  "aliases": [],
+  "title": "Scale binary64 vector by scalar constant (BLAS DSCAL)",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-scal-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "vector-scale",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "bounds": "shorter-of-both",
+    "alias": "exact-or-disjoint",
+    "result": "only-active-elements-written"
+  },
+  "go_sig": "func ScalF64(dst, src []float64, alpha float64)",
+  "match_rules": {
+    "name_tokens": [
+      "scalf64",
+      "dscalunitary",
+      "dscalinc",
+      "scalunitaryto",
+      "scalunitary",
+      "scalevecf64"
+    ],
+    "require_all_tokens": [
+      [
+        "scal",
+        "f64"
+      ],
+      [
+        "scale",
+        "float64"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "f32",
+      "float32",
+      "c64",
+      "c128",
+      "complex"
+    ],
+    "priority": 105
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 1
+  },
+  "uses_atoms": []
+}

@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "prefix-sum-u32",
+  "aliases": [
+    "delta-decode-u32"
+  ],
+  "title": "Running prefix sum of unsigned 32-bit integers with initial seed",
+  "domain": "codec-parse",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/prefix-sum-u32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "inclusive-prefix-sum",
+    "element_bits": 32,
+    "element_type": "unsigned",
+    "bounds": "shorter-of-both",
+    "effects": "writes-dst"
+  },
+  "go_sig": "func PrefixSumU32(dst, src []uint32, init uint32)",
+  "match_rules": {
+    "name_tokens": [
+      "prefixsumu32",
+      "prefixsum32",
+      "deltadecodeu32",
+      "deltadecode32",
+      "cumulativesumu32"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/codec_ops.h"
+  ]
+}

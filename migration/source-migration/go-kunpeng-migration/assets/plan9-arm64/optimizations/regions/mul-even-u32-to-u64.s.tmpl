@@ -1,9 +1,0 @@
-// SPDX-License-Identifier: MulanPSL-2.0
-VMOV {{left}}.S[0], {{lane_a}}
-VMOV {{right}}.S[0], {{lane_b}}
-MUL {{lane_b}}, {{lane_a}}, {{lane_a}}
-VMOV {{lane_a}}, {{result}}.D[0]
-VMOV {{left}}.S[2], {{lane_a}}
-VMOV {{right}}.S[2], {{lane_b}}
-MUL {{lane_b}}, {{lane_a}}, {{lane_a}}
-VMOV {{lane_a}}, {{result}}.D[1]

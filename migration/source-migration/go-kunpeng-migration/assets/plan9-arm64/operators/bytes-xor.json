@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "bytes-xor",
+  "aliases": [
+    "byte-xor"
+  ],
+  "title": "bytes-xor",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bytes-xor",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "byte-xor"
+  },
+  "go_sig": "func XorBytes(dst, a, b []byte)",
+  "match_rules": {
+    "name_tokens": [
+      "xorbytes",
+      "xorwords",
+      "xorblock",
+      "bytesxor"
+    ],
+    "soft_name_tokens_with_simd_or_loop": [
+      "xor"
+    ],
+    "exclude_name_tokens": [
+      "xxhash",
+      "crc32",
+      "sha256",
+      "sha1",
+      "sha512",
+      "aes",
+      "gcm",
+      "ghash",
+      "galois",
+      "reedsolomon",
+      "gf2"
+    ],
+    "exclude_isa_tags": [
+      "AES_CRYPTO",
+      "CRC32"
+    ],
+    "exclude_magic_substrings": [
+      "CRC32",
+      "SHA256",
+      "MD5/SHA1"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

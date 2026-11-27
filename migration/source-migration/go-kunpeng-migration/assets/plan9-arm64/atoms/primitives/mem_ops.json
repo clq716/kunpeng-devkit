@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "mem_ops",
+  "header": "mem_ops.h",
+  "domain": "memory",
+  "replaces_x86": [
+    "REPMOVSB",
+    "REPSTOSB",
+    "REPCMPSB"
+  ],
+  "tiers": [
+    "scalar"
+  ],
+  "guard_page_safe": true,
+  "functions": [
+    {
+      "name": "kp_memcpy_inline",
+      "signature": "void kp_memcpy_inline(void *dst, const void *src, int64_t n)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_memset_inline",
+      "signature": "void kp_memset_inline(void *dst, uint8_t val, int64_t n)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_memzero_inline",
+      "signature": "void kp_memzero_inline(void *dst, int64_t n)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_memcmp_inline",
+      "signature": "int64_t kp_memcmp_inline(const void *a, const void *b, int64_t n)",
+      "tier": "generic",
+      "guard_page_safe": true
+    }
+  ]
+}

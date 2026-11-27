@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "sha256-block",
+  "operator_id": "sha256-block",
+  "go_sig": "func Sha256Block(state *[8]uint32, src []byte)",
+  "default_tier": "hw_sha2",
+  "default_tier_order": [
+    "scalar",
+    "hw_sha2"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "hw_sha2": {
+      "src": "hw_sha2.c",
+      "march": "armv8-a+sha2",
+      "requires": [
+        "sha2"
+      ]
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "simd-int-dotprod",
+  "aliases": [],
+  "title": "quantized-u8-i8-dot, asimddp-vdotq, chunked-u32-overflow-guard",
+  "domain": "numeric-vector",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/simd-int-dotprod",
+  "playbook_ref": "optimizations/playbooks/numeric-vector-search.md",
+  "semantic_contract": {
+    "operation": "simd-int-dotprod",
+    "traits": [
+      "quantized-u8-i8-dot",
+      "asimddp-vdotq",
+      "chunked-u32-overflow-guard"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "dotu8",
+      "doti8",
+      "udot",
+      "sdot",
+      "quant"
+    ],
+    "amd64_signals_any": [
+      "wide_mul_acc"
+    ],
+    "priority": 75
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

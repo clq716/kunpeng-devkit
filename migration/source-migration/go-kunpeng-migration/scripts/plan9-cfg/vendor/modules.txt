@@ -1,5 +1,5 @@
 # sourcedock.dev/petrbalvin/gasm-sdk v0.38.0
-## explicit; go 1.27.3
+## explicit; go 1.23
 sourcedock.dev/petrbalvin/gasm-sdk/arch
 sourcedock.dev/petrbalvin/gasm-sdk/ast
 sourcedock.dev/petrbalvin/gasm-sdk/lexer

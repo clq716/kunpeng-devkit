@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "bitstream-4x-decode",
+  "aliases": [],
+  "title": "4x-bitstream, multi-stream, independent-gprs",
+  "domain": "compression",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/bitstream-4x-decode",
+  "playbook_ref": "optimizations/playbooks/huffman-bitstream-decode.md",
+  "semantic_contract": {
+    "operation": "bitstream-4x-decode",
+    "traits": [
+      "4x-bitstream",
+      "multi-stream",
+      "independent-gprs"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "require_all_tokens": [
+      [
+        "4x",
+        "huff"
+      ],
+      [
+        "4x",
+        "decode"
+      ],
+      [
+        "4x",
+        "bitstream"
+      ]
+    ],
+    "exclude_fn_tokens": [
+      "encode"
+    ],
+    "priority": 85
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/bitbuf_ops.h"
+  ]
+}

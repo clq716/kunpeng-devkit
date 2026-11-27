@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "xxhash64-sum64",
+  "aliases": [],
+  "title": "xxhash64-sum64",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/xxhash64-sum64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "xxhash64-sum64"
+  },
+  "go_sig": "func Sum64XXH64(p []byte) uint64",
+  "match_rules": {
+    "require_magic_or_name_tokens": [
+      "xxhash"
+    ],
+    "magic_constant_substrings": [
+      "xxHash"
+    ],
+    "fn_name_tokens_or_suffix": {
+      "tokens": [
+        "sum64"
+      ],
+      "suffixes": [
+        "sum"
+      ]
+    },
+    "exclude_fn_tokens": [
+      "block"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

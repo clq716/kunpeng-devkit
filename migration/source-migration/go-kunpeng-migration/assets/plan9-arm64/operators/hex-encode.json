@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "hex-encode",
+  "aliases": [
+    "bytes-hex-encode"
+  ],
+  "title": "Encode byte slice into lowercase ASCII hexadecimal bytes",
+  "domain": "codec-parse",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/hex-encode",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "hex-encode-lower",
+    "element_bits": 8,
+    "bounds": "bounded-by-min-slen-dlen-div2",
+    "effects": "writes-dst"
+  },
+  "go_sig": "func HexEncode(dst, src []byte) int",
+  "match_rules": {
+    "name_tokens": [
+      "hexencode",
+      "encodehex",
+      "tohex",
+      "hex_encode"
+    ],
+    "exclude_name_tokens": [
+      "decode",
+      "fromhex"
+    ],
+    "priority": 105
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

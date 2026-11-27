@@ -1,43 +1,48 @@
 {
- "schema_version": 1,
- "id": "bytes-internet-sum",
- "title": "Internet checksum (16-bit ones-complement sum)",
- "contract": {
-  "operation": "internet-sum",
-  "element_bits": 16,
-  "access": "contiguous",
-  "bounds": "bounded",
-  "result": "checksum",
-  "effects": "read-only",
-  "dependency": "associative-reduction"
- },
- "recognition": {
-  "patterns": [
-   {
-    "id": "internet-sum-chunk",
-    "kind": "recall",
-    "scope": "chunk",
-    "comment": "Anchor on PADDW|ADC opcode chain.",
-    "variables": {},
-    "constraints": [],
-    "derives": {},
-    "shape": {
-     "kind": "chain",
-     "nodes": [
-      {
-       "node": "op",
-       "op": "PADDW|ADC"
-      }
-     ],
-     "edges": []
-    },
-    "predicates": [
-     "closed_region",
-     "no_unresolved_gaps",
-     "no_gc_pointer_writes"
+  "schema_version": 1,
+  "id": "bytes-internet-sum",
+  "aliases": [],
+  "title": "Internet checksum (16-bit ones-complement sum)",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bytes-internet-sum",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "internet-sum",
+    "element_bits": 16,
+    "access": "contiguous",
+    "bounds": "bounded",
+    "result": "checksum",
+    "effects": "read-only",
+    "dependency": "associative-reduction"
+  },
+  "go_sig": "func InternetSum(p []byte) uint16",
+  "match_rules": {
+    "name_tokens": [
+      "internetsum",
+      "ipchecksum",
+      "tcpchecksum",
+      "rfc1071",
+      "csum16"
     ],
-    "facts": {}
-   }
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
   ]
- }
 }

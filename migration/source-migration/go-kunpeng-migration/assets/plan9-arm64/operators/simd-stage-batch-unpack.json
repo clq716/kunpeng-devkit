@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "simd-stage-batch-unpack",
+  "aliases": [],
+  "title": "two-stage-batch, kogge-stone-prefix, bitunpack",
+  "domain": "codec-parse",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/simd-stage-batch-unpack",
+  "playbook_ref": "optimizations/playbooks/codec-lut-bitpack.md",
+  "semantic_contract": {
+    "operation": "simd-stage-batch-unpack",
+    "traits": [
+      "two-stage-batch",
+      "kogge-stone-prefix",
+      "bitunpack"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "bitpack",
+      "varint",
+      "delta",
+      "unpack"
+    ],
+    "amd64_signals_any": [
+      "bit_compress_pext",
+      "endian_bswap"
+    ],
+    "priority": 75
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/codec_ops.h"
+  ]
+}

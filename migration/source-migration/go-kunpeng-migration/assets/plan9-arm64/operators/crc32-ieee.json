@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "id": "crc32-ieee",
+  "aliases": [
+    "crc32-ieee-update"
+  ],
+  "title": "CRC32 IEEE 802.3 (0xEDB88320) incremental checksum update",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/crc32-ieee",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "crc32-ieee-update",
+    "polynomial": "0xEDB88320",
+    "effects": "read-only"
+  },
+  "go_sig": "func UpdateCRC32IEEE(crc uint32, p []byte) uint32",
+  "match_rules": {
+    "name_tokens": [
+      "crc32ieee",
+      "ieeecrc",
+      "updateieee",
+      "crc32_ieee"
+    ],
+    "require_all_tokens": [
+      [
+        "crc32",
+        "ieee"
+      ]
+    ],
+    "magic_constants": {
+      "0xEDB88320": "CRC32-IEEE"
+    },
+    "magic_constant_substrings": [
+      "CRC32-IEEE"
+    ],
+    "exclude_name_tokens": [
+      "crc32c",
+      "castagnoli",
+      "lz77",
+      "matchfind",
+      "hashmatch",
+      "encodeblock"
+    ],
+    "exclude_magic_substrings": [
+      "CRC32C"
+    ],
+    "magic_bypasses_exclude": true,
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/hash_ops.h"
+  ]
+}

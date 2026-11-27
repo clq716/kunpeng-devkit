@@ -1,0 +1,4122 @@
+{
+  "schema_version": 1,
+  "target_skill": "go-kunpeng-migration",
+  "created_at": "2026-12-08T09:57:40Z",
+  "updated_at": "2026-12-08T12:06:03Z",
+  "last_920b_audit": {
+    "verified_at": "2026-12-08T11:55:36Z",
+    "arch": "arm64",
+    "has_sve": true,
+    "has_dotprod": true,
+    "has_crc32": true,
+    "has_pmull": true,
+    "kernel_count": 56,
+    "passed": 56,
+    "failed": 0
+  },
+  "projects": {
+    "baseline-pre-harvester": {
+      "project_id": "baseline-pre-harvester",
+      "display_name": "既有存量基线资产（自动化沉淀前）",
+      "go_module": "",
+      "git_rev": "",
+      "mode": "baseline",
+      "first_seen_at": "2026-12-08T09:57:40Z",
+      "last_updated_at": "2026-12-08T09:57:40Z",
+      "contributions": []
+    },
+    "gonum": {
+      "project_id": "gonum",
+      "display_name": "gonum",
+      "go_module": "gonum.org/v1/gonum",
+      "git_rev": "bda3a37c92f9",
+      "mode": "amd64-gap-mine",
+      "first_seen_at": "2026-12-08T11:29:04Z",
+      "last_updated_at": "2026-12-08T11:29:04Z",
+      "contributions": [
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-add-const-f64",
+          "asset_id": "vector-add-const-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision vector-plus-scalar addition with scalar, NEON, and SVE tiers."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-add-f64",
+          "asset_id": "vector-add-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision element-wise vector addition with scalar, NEON, and SVE tiers."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-axpy-f32",
+          "asset_id": "vector-axpy-f32",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Single-precision AXPY (dst[i] = alpha*x[i] + y[i]) with scalar, NEON FMA, and SVE FMA tiers."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-axpy-f64",
+          "asset_id": "vector-axpy-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision AXPY (dst[i] = alpha*x[i] + y[i]) with scalar, NEON FMA, and SVE FMA tiers."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-l1-dist-f64",
+          "asset_id": "vector-l1-dist-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision L1 distance sum(|a[i]-b[i]|) using NEON VABD and SVE SVABD."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-l1-norm-f64",
+          "asset_id": "vector-l1-norm-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision absolute value sum (L1 norm) with 4-way NEON and 2-way SVE tiers."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-linf-dist-f64",
+          "asset_id": "vector-linf-dist-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision L-infinity distance max(|a[i]-b[i]|) using NEON VABD+VMAX and SVE SVABD+SVMAX."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-scal-f64",
+          "asset_id": "vector-scal-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision vector scaling (dst[i] = alpha * src[i]) with scalar, NEON, and SVE tiers."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-sum-f64",
+          "asset_id": "vector-sum-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision vector sum reduction with 4-way unrolled NEON and SVE accumulators."
+        }
+      ]
+    },
+    "weaviate": {
+      "project_id": "weaviate",
+      "display_name": "weaviate",
+      "go_module": "github.com/weaviate/weaviate",
+      "git_rev": "927ec35cc360",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-08T11:33:11Z",
+      "last_updated_at": "2026-12-08T11:51:04Z",
+      "contributions": [
+        {
+          "batch_id": "batch2a-quant-primitives",
+          "asset_key": "primitive:quant_ops",
+          "asset_id": "quant_ops",
+          "asset_kind": "primitive",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:33:11Z",
+          "summary": "Freestanding ARM64 NEON/DotProd/SVE primitives for uint8 L2, mixed FP32xU8 dot, and 4-bit nibble packed dot products."
+        },
+        {
+          "batch_id": "batch2b-quant-kernels",
+          "asset_key": "kernel:vector-dot-f32-u8",
+          "asset_id": "vector-dot-f32-u8",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:36:27Z",
+          "summary": "Asymmetric quantized dot product between float32 query and uint8 vector with scalar, NEON, and SVE tiers."
+        },
+        {
+          "batch_id": "batch2b-quant-kernels",
+          "asset_key": "kernel:vector-dot-u4-u4",
+          "asset_id": "vector-dot-u4-u4",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:36:27Z",
+          "summary": "Symmetric 4-bit nibble packed vector dot product with scalar, NEON UMULL/UADALP, and DotProd UDOT tiers."
+        },
+        {
+          "batch_id": "batch2b-quant-kernels",
+          "asset_key": "kernel:vector-dot-u8-u4",
+          "asset_id": "vector-dot-u8-u4",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:36:27Z",
+          "summary": "Asymmetric 8-bit query against split-plane 4-bit nibble packed vector with scalar, NEON UMULL/UADALP, and DotProd UDOT tiers."
+        },
+        {
+          "batch_id": "batch2b-quant-kernels",
+          "asset_key": "kernel:vector-l2-u8",
+          "asset_id": "vector-l2-u8",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:36:27Z",
+          "summary": "Unsigned byte vector squared L2 distance with scalar, NEON UMULL+UADALP, and ARMv8.2 DotProd UDOT tiers."
+        },
+        {
+          "batch_id": "batch4-utf8-text-isa-routing",
+          "asset_key": "isa-mapping:isa-mapping-batch4",
+          "asset_id": "isa-mapping-batch4",
+          "asset_kind": "isa-mapping",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:51:04Z",
+          "summary": "Add 3 verified ISA mappings (V154 VPMADDUBSW, V155 SHA256MSG1/2, C94 LOCK AND/OR to LDCLRAL/LDSETAL)."
+        }
+      ]
+    },
+    "magpie": {
+      "project_id": "magpie",
+      "display_name": "magpie",
+      "go_module": "github.com/yetone/magpie",
+      "git_rev": "7af2a18c975a",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-08T11:33:11Z",
+      "last_updated_at": "2026-12-08T11:33:11Z",
+      "contributions": [
+        {
+          "batch_id": "batch2a-quant-primitives",
+          "asset_key": "primitive:quant_ops",
+          "asset_id": "quant_ops",
+          "asset_kind": "primitive",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:33:11Z",
+          "summary": "Freestanding ARM64 NEON/DotProd/SVE primitives for uint8 L2, mixed FP32xU8 dot, and 4-bit nibble packed dot products."
+        }
+      ]
+    },
+    "ws": {
+      "project_id": "ws",
+      "display_name": "ws",
+      "go_module": "github.com/gobwas/ws",
+      "git_rev": "c74a7c3cebd1",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-08T11:45:19Z",
+      "last_updated_at": "2026-12-08T11:45:19Z",
+      "contributions": [
+        {
+          "batch_id": "batch3-crypto-mask",
+          "asset_key": "kernel:bytes-xor-key32",
+          "asset_id": "bytes-xor-key32",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:45:19Z",
+          "summary": "Repeating 4-byte key XOR byte-stream masking kernel with scalar, 64B-unrolled NEON, and SVE tiers."
+        }
+      ]
+    },
+    "go-ethereum": {
+      "project_id": "go-ethereum",
+      "display_name": "go-ethereum",
+      "go_module": "github.com/ethereum/go-ethereum",
+      "git_rev": "2e6235ff705d",
+      "mode": "amd64-gap-mine",
+      "first_seen_at": "2026-12-08T11:45:19Z",
+      "last_updated_at": "2026-12-08T11:45:19Z",
+      "contributions": [
+        {
+          "batch_id": "batch3-crypto-mask",
+          "asset_key": "kernel:keccak-f1600",
+          "asset_id": "keccak-f1600",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:45:19Z",
+          "summary": "Keccak-f[1600] 24-round register-resident ARM64 scalar permutation (308ns on 920B; 1-lane SHA3 vector avoided per 920B ABBA)."
+        }
+      ]
+    },
+    "cfssl": {
+      "project_id": "cfssl",
+      "display_name": "cfssl",
+      "go_module": "github.com/cloudflare/cfssl",
+      "git_rev": "e5d686ddb7af",
+      "mode": "amd64-gap-mine",
+      "first_seen_at": "2026-12-08T11:45:19Z",
+      "last_updated_at": "2026-12-08T11:51:04Z",
+      "contributions": [
+        {
+          "batch_id": "batch3-crypto-mask",
+          "asset_key": "kernel:sha256-block",
+          "asset_id": "sha256-block",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:45:19Z",
+          "summary": "FIPS 180-4 SHA-256 64-byte block compression with scalar and ARMv8-Crypto hardware (SHA256H/H2/SU0/SU1) tiers."
+        },
+        {
+          "batch_id": "batch4-utf8-text-isa-routing",
+          "asset_key": "isa-mapping:isa-mapping-batch4",
+          "asset_id": "isa-mapping-batch4",
+          "asset_kind": "isa-mapping",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:51:04Z",
+          "summary": "Add 3 verified ISA mappings (V154 VPMADDUBSW, V155 SHA256MSG1/2, C94 LOCK AND/OR to LDCLRAL/LDSETAL)."
+        }
+      ]
+    },
+    "gvisor": {
+      "project_id": "gvisor",
+      "display_name": "gvisor",
+      "go_module": "gvisor.dev/gvisor",
+      "git_rev": "89cacadae21e",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-08T11:51:04Z",
+      "last_updated_at": "2026-12-08T11:51:04Z",
+      "contributions": [
+        {
+          "batch_id": "batch4-utf8-text-isa-routing",
+          "asset_key": "operator:bitscan-routing-sync",
+          "asset_id": "bitscan-routing-sync",
+          "asset_kind": "operator",
+          "action": "added",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-08T11:51:04Z",
+          "summary": "Enrich match_rules for u64-highest-set-index (mostsignificantone64) and u64-lowest-set-index (trailingzeros64)."
+        },
+        {
+          "batch_id": "batch4-utf8-text-isa-routing",
+          "asset_key": "isa-mapping:isa-mapping-batch4",
+          "asset_id": "isa-mapping-batch4",
+          "asset_kind": "isa-mapping",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:51:04Z",
+          "summary": "Add 3 verified ISA mappings (V154 VPMADDUBSW, V155 SHA256MSG1/2, C94 LOCK AND/OR to LDCLRAL/LDSETAL)."
+        }
+      ]
+    },
+    "sonic": {
+      "project_id": "sonic",
+      "display_name": "sonic",
+      "go_module": "github.com/bytedance/sonic",
+      "git_rev": "4640e45556c4",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-08T11:51:04Z",
+      "last_updated_at": "2026-12-08T11:51:04Z",
+      "contributions": [
+        {
+          "batch_id": "batch4-utf8-text-isa-routing",
+          "asset_key": "kernel:bytes-skip-whitespace",
+          "asset_id": "bytes-skip-whitespace",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:51:04Z",
+          "summary": "ASCII whitespace prefix skipping kernel with scalar, NEON nibble-mask CTZ, and SVE BRKB+CNTP tiers."
+        },
+        {
+          "batch_id": "batch4-utf8-text-isa-routing",
+          "asset_key": "kernel:utf8-validate",
+          "asset_id": "utf8-validate",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:51:04Z",
+          "summary": "Full RFC 3629 UTF-8 validation kernel with scalar fast-ASCII and NEON vqtbl1q_u8 LUT SIMD tiers."
+        }
+      ]
+    }
+  },
+  "assets": {
+    "primitive:bitbuf_ops": {
+      "asset_key": "primitive:bitbuf_ops",
+      "kind": "primitive",
+      "id": "bitbuf_ops",
+      "domain": "compression",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "primitive:codec_ops": {
+      "asset_key": "primitive:codec_ops",
+      "kind": "primitive",
+      "id": "codec_ops",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "primitive:crypto_storage_ops": {
+      "asset_key": "primitive:crypto_storage_ops",
+      "kind": "primitive",
+      "id": "crypto_storage_ops",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "primitive:hash_ops": {
+      "asset_key": "primitive:hash_ops",
+      "kind": "primitive",
+      "id": "hash_ops",
+      "domain": "hashing",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "primitive:match_ops": {
+      "asset_key": "primitive:match_ops",
+      "kind": "primitive",
+      "id": "match_ops",
+      "domain": "compression",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "primitive:mem_ops": {
+      "asset_key": "primitive:mem_ops",
+      "kind": "primitive",
+      "id": "mem_ops",
+      "domain": "memory",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "primitive:numeric_ops": {
+      "asset_key": "primitive:numeric_ops",
+      "kind": "primitive",
+      "id": "numeric_ops",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "primitive:simd_scan_ops": {
+      "asset_key": "primitive:simd_scan_ops",
+      "kind": "primitive",
+      "id": "simd_scan_ops",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "abi-pattern:flush-icache": {
+      "asset_key": "abi-pattern:flush-icache",
+      "kind": "abi-pattern",
+      "id": "flush-icache",
+      "domain": "abi",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "abi-pattern:structure-abi0": {
+      "asset_key": "abi-pattern:structure-abi0",
+      "kind": "abi-pattern",
+      "id": "structure-abi0",
+      "domain": "abi",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "abi-pattern:structure-abi0-register-core": {
+      "asset_key": "abi-pattern:structure-abi0-register-core",
+      "kind": "abi-pattern",
+      "id": "structure-abi0-register-core",
+      "domain": "abi",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "abi-pattern:structure-constant-table": {
+      "asset_key": "abi-pattern:structure-constant-table",
+      "kind": "abi-pattern",
+      "id": "structure-constant-table",
+      "domain": "abi",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "abi-pattern:structure-neon-tail": {
+      "asset_key": "abi-pattern:structure-neon-tail",
+      "kind": "abi-pattern",
+      "id": "structure-neon-tail",
+      "domain": "abi",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "abi-pattern:structure-nonleaf-go-call": {
+      "asset_key": "abi-pattern:structure-nonleaf-go-call",
+      "kind": "abi-pattern",
+      "id": "structure-nonleaf-go-call",
+      "domain": "abi",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "abi-pattern:structure-symbol-relocation": {
+      "asset_key": "abi-pattern:structure-symbol-relocation",
+      "kind": "abi-pattern",
+      "id": "structure-symbol-relocation",
+      "domain": "abi",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:bitset-and-popcount": {
+      "asset_key": "kernel:bitset-and-popcount",
+      "kind": "kernel",
+      "id": "bitset-and-popcount",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 0.972,
+              "64": 0.998
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.14,
+              "16384": 3.26,
+              "64": 1.322
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.119,
+              "16384": 3.281,
+              "64": 1.579
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bounded-first-difference": {
+      "asset_key": "kernel:bounded-first-difference",
+      "kind": "kernel",
+      "id": "bounded-first-difference",
+      "domain": "compression",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 0.996,
+              "64": 1.003
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.372,
+              "16384": 1.436,
+              "64": 1.054
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.755,
+              "16384": 2.209,
+              "64": 1.237
+            }
+          }
+        ]
+      }
+    },
+    "kernel:byte-find-any2": {
+      "asset_key": "kernel:byte-find-any2",
+      "kind": "kernel",
+      "id": "byte-find-any2",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1,
+              "16384": 0.997,
+              "64": 1.011
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 13.644,
+              "16384": 14.987,
+              "64": 5.933
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 14.905,
+              "16384": 16.989,
+              "64": 7.522
+            }
+          }
+        ]
+      }
+    },
+    "kernel:byte-last-any2": {
+      "asset_key": "kernel:byte-last-any2",
+      "kind": "kernel",
+      "id": "byte-last-any2",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.007,
+              "16384": 0.996,
+              "64": 0.995
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 17.45,
+              "16384": 20.163,
+              "64": 7.078
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 20.473,
+              "16384": 23.697,
+              "64": 9.817
+            }
+          }
+        ]
+      }
+    },
+    "kernel:byte-search-count": {
+      "asset_key": "kernel:byte-search-count",
+      "kind": "kernel",
+      "id": "byte-search-count",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.987,
+              "16384": 0.998,
+              "64": 0.997
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 9.987,
+              "16384": 10.164,
+              "64": 4.078
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 15.668,
+              "16384": 18.587,
+              "64": 5.17
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-and": {
+      "asset_key": "kernel:bytes-and",
+      "kind": "kernel",
+      "id": "bytes-and",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.964,
+              "16384": 0.889,
+              "64": 1.028
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 13.94,
+              "16384": 15.954,
+              "64": 4.996
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 14.456,
+              "16384": 18.263,
+              "64": 5.033
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-ascii-lower": {
+      "asset_key": "kernel:bytes-ascii-lower",
+      "kind": "kernel",
+      "id": "bytes-ascii-lower",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 1.003,
+              "64": 0.995
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 16.18,
+              "16384": 18.985,
+              "64": 6.641
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 19.999,
+              "16384": 14.373,
+              "64": 7.426
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-ascii-printable": {
+      "asset_key": "kernel:bytes-ascii-printable",
+      "kind": "kernel",
+      "id": "bytes-ascii-printable",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.84,
+              "16384": 1.121,
+              "64": 1.069
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 15.192,
+              "16384": 16.846,
+              "64": 5.155
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 15.44,
+              "16384": 17.756,
+              "64": 7.171
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-compare": {
+      "asset_key": "kernel:bytes-compare",
+      "kind": "kernel",
+      "id": "bytes-compare",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.991,
+              "16384": 0.996,
+              "64": 0.998
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.377,
+              "16384": 1.359,
+              "64": 1.086
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.805,
+              "16384": 2.215,
+              "64": 1.266
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-compress-filter": {
+      "asset_key": "kernel:bytes-compress-filter",
+      "kind": "kernel",
+      "id": "bytes-compress-filter",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.012,
+              "16384": 1.001,
+              "64": 0.992
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 7.7,
+              "16384": 8.12,
+              "64": 4.686
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.445,
+              "16384": 3.541,
+              "64": 3.638
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-equal": {
+      "asset_key": "kernel:bytes-equal",
+      "kind": "kernel",
+      "id": "bytes-equal",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.985,
+              "16384": 1,
+              "64": 0.957
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.145,
+              "16384": 2.608,
+              "64": 1.425
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.952,
+              "16384": 3.962,
+              "64": 1.681
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-hamming": {
+      "asset_key": "kernel:bytes-hamming",
+      "kind": "kernel",
+      "id": "bytes-hamming",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 1.042,
+              "64": 1.019
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.123,
+              "16384": 3.233,
+              "64": 1.335
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.111,
+              "16384": 3.456,
+              "64": 1.581
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-index-byte": {
+      "asset_key": "kernel:bytes-index-byte",
+      "kind": "kernel",
+      "id": "bytes-index-byte",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.009,
+              "16384": 1.015,
+              "64": 0.996
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 9.836,
+              "16384": 10.485,
+              "64": 4.217
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 16.926,
+              "16384": 18.492,
+              "64": 5.615
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-internet-sum": {
+      "asset_key": "kernel:bytes-internet-sum",
+      "kind": "kernel",
+      "id": "bytes-internet-sum",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.02,
+              "16384": 0.997,
+              "64": 1.08
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 4.568,
+              "16384": 7.693,
+              "64": 1.304
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.599,
+              "16384": 2.845,
+              "64": 1.336
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-or": {
+      "asset_key": "kernel:bytes-or",
+      "kind": "kernel",
+      "id": "bytes-or",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.972,
+              "16384": 0.899,
+              "64": 1.026
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 13.736,
+              "16384": 16.387,
+              "64": 4.964
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 14.05,
+              "16384": 17.999,
+              "64": 5.033
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-xor": {
+      "asset_key": "kernel:bytes-xor",
+      "kind": "kernel",
+      "id": "bytes-xor",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.013,
+              "16384": 0.999,
+              "64": 0.997
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.998,
+              "16384": 1.992,
+              "64": 1.531
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.037,
+              "16384": 2.635,
+              "64": 1.477
+            }
+          }
+        ]
+      }
+    },
+    "kernel:crc32-ieee": {
+      "asset_key": "kernel:crc32-ieee",
+      "kind": "kernel",
+      "id": "crc32-ieee",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 1.003,
+              "64": 1
+            }
+          },
+          {
+            "tier": "hw_crc32",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 61.189,
+              "16384": 54.626,
+              "64": 33.298
+            }
+          }
+        ]
+      }
+    },
+    "kernel:crc32c": {
+      "asset_key": "kernel:crc32c",
+      "kind": "kernel",
+      "id": "crc32c",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "hw_crc32",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.002,
+              "16384": 0.999,
+              "64": 1.001
+            }
+          },
+          {
+            "tier": "hw_crc32_3way",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.016,
+              "16384": 2.608,
+              "64": 1.002
+            }
+          }
+        ]
+      }
+    },
+    "kernel:gf256-mul-xor": {
+      "asset_key": "kernel:gf256-mul-xor",
+      "kind": "kernel",
+      "id": "gf256-mul-xor",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.994,
+              "16384": 0.998,
+              "64": 0.993
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 18.908,
+              "16384": 19.955,
+              "64": 8.579
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 14.035,
+              "16384": 16.871,
+              "64": 8.233
+            }
+          }
+        ]
+      }
+    },
+    "kernel:hex-encode": {
+      "asset_key": "kernel:hex-encode",
+      "kind": "kernel",
+      "id": "hex-encode",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.001,
+              "16384": 1,
+              "64": 1.003
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 14.208,
+              "16384": 15.81,
+              "64": 6.923
+            }
+          }
+        ]
+      }
+    },
+    "kernel:popcount-bitset": {
+      "asset_key": "kernel:popcount-bitset",
+      "kind": "kernel",
+      "id": "popcount-bitset",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.01,
+              "16384": 0.99,
+              "64": 1.065
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.49,
+              "16384": 4.336,
+              "64": 1.56
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.356,
+              "16384": 3.523,
+              "64": 1.72
+            }
+          }
+        ]
+      }
+    },
+    "kernel:prefix-sum-u32": {
+      "asset_key": "kernel:prefix-sum-u32",
+      "kind": "kernel",
+      "id": "prefix-sum-u32",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.014,
+              "16384": 1.001,
+              "64": 1.032
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.918,
+              "16384": 0.873,
+              "64": 1.33
+            }
+          }
+        ]
+      }
+    },
+    "kernel:u32-max": {
+      "asset_key": "kernel:u32-max",
+      "kind": "kernel",
+      "id": "u32-max",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1,
+              "16384": 1.001,
+              "64": 1.035
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 10.704,
+              "16384": 10.044,
+              "64": 5.024
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 13.213,
+              "16384": 13.182,
+              "64": 5.183
+            }
+          }
+        ]
+      }
+    },
+    "kernel:u64-highest-set-index": {
+      "asset_key": "kernel:u64-highest-set-index",
+      "kind": "kernel",
+      "id": "u64-highest-set-index",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "63": 0.995
+            }
+          }
+        ]
+      }
+    },
+    "kernel:u64-lowest-set-index": {
+      "asset_key": "kernel:u64-lowest-set-index",
+      "kind": "kernel",
+      "id": "u64-lowest-set-index",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "63": 0.989
+            }
+          }
+        ]
+      }
+    },
+    "kernel:u64-sum": {
+      "asset_key": "kernel:u64-sum",
+      "kind": "kernel",
+      "id": "u64-sum",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.006,
+              "16384": 0.999,
+              "64": 1.056
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2,
+              "16384": 1.91,
+              "64": 1.806
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.529,
+              "16384": 2.563,
+              "64": 1.785
+            }
+          }
+        ]
+      }
+    },
+    "kernel:utf8-ascii-valid": {
+      "asset_key": "kernel:utf8-ascii-valid",
+      "kind": "kernel",
+      "id": "utf8-ascii-valid",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.014,
+              "16384": 1.005,
+              "64": 1.045
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.417,
+              "16384": 1.979,
+              "64": 1.273
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.287,
+              "16384": 3.951,
+              "64": 1.501
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-add-f32": {
+      "asset_key": "kernel:vector-add-f32",
+      "kind": "kernel",
+      "id": "vector-add-f32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.981,
+              "16384": 1.003,
+              "64": 1.074
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.779,
+              "16384": 3.656,
+              "64": 2.287
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 4.101,
+              "16384": 3.628,
+              "64": 2.55
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-dot-f32": {
+      "asset_key": "kernel:vector-dot-f32",
+      "kind": "kernel",
+      "id": "vector-dot-f32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.995,
+              "16384": 1,
+              "64": 1.005
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 10.53,
+              "16384": 9.621,
+              "64": 3.545
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 7.39,
+              "16384": 7.597,
+              "64": 3.388
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-dot-f64": {
+      "asset_key": "kernel:vector-dot-f64",
+      "kind": "kernel",
+      "id": "vector-dot-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.001,
+              "16384": 1.009,
+              "64": 0.965
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 5.776,
+              "16384": 4.954,
+              "64": 2.367
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.854,
+              "16384": 3.943,
+              "64": 2.19
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-dot-i8": {
+      "asset_key": "kernel:vector-dot-i8",
+      "kind": "kernel",
+      "id": "vector-dot-i8",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.995,
+              "16384": 1.002,
+              "64": 1.006
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 10.144,
+              "16384": 10.661,
+              "64": 3.818
+            }
+          },
+          {
+            "tier": "dotprod",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 19.354,
+              "16384": 26.033,
+              "64": 4.153
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-dot-u8": {
+      "asset_key": "kernel:vector-dot-u8",
+      "kind": "kernel",
+      "id": "vector-dot-u8",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.002,
+              "16384": 0.993,
+              "64": 1.035
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 9.27,
+              "16384": 11.259,
+              "64": 3.825
+            }
+          },
+          {
+            "tier": "dotprod",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 19.298,
+              "16384": 25.995,
+              "64": 4.598
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-l2-f32": {
+      "asset_key": "kernel:vector-l2-f32",
+      "kind": "kernel",
+      "id": "vector-l2-f32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 1,
+              "64": 1.017
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 7.346,
+              "16384": 7.423,
+              "64": 3.496
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 6.862,
+              "16384": 6.742,
+              "64": 3.196
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-l2-f64": {
+      "asset_key": "kernel:vector-l2-f64",
+      "kind": "kernel",
+      "id": "vector-l2-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.002,
+              "16384": 0.997,
+              "64": 1.014
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.822,
+              "16384": 3.632,
+              "64": 2.207
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.671,
+              "16384": 3.362,
+              "64": 2.063
+            }
+          }
+        ]
+      }
+    },
+    "kernel:words-bswap": {
+      "asset_key": "kernel:words-bswap",
+      "kind": "kernel",
+      "id": "words-bswap",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.996,
+              "16384": 0.995,
+              "64": 1
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 6.236,
+              "16384": 6.748,
+              "64": 3.285
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 5.579,
+              "16384": 6.087,
+              "64": 2.927
+            }
+          }
+        ]
+      }
+    },
+    "kernel:words-reverse64": {
+      "asset_key": "kernel:words-reverse64",
+      "kind": "kernel",
+      "id": "words-reverse64",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 1,
+              "64": 0.998
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.252,
+              "16384": 3.334,
+              "64": 2.111
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.964,
+              "16384": 3.099,
+              "64": 1.829
+            }
+          }
+        ]
+      }
+    },
+    "kernel:xxhash64": {
+      "asset_key": "kernel:xxhash64",
+      "kind": "kernel",
+      "id": "xxhash64",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1,
+              "16384": 1.001,
+              "64": 0.997
+            }
+          }
+        ]
+      }
+    },
+    "kernel:xxhash64-sum64": {
+      "asset_key": "kernel:xxhash64-sum64",
+      "kind": "kernel",
+      "id": "xxhash64-sum64",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.992,
+              "16384": 1.003,
+              "64": 1.078
+            }
+          }
+        ]
+      }
+    },
+    "skeleton:bitstream-1x-decode": {
+      "asset_key": "skeleton:bitstream-1x-decode",
+      "kind": "skeleton",
+      "id": "bitstream-1x-decode",
+      "domain": "compression",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:bitstream-4x-decode": {
+      "asset_key": "skeleton:bitstream-4x-decode",
+      "kind": "skeleton",
+      "id": "bitstream-4x-decode",
+      "domain": "compression",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:bitstream-table-encode": {
+      "asset_key": "skeleton:bitstream-table-encode",
+      "kind": "skeleton",
+      "id": "bitstream-table-encode",
+      "domain": "compression",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:crypto-arx-4way": {
+      "asset_key": "skeleton:crypto-arx-4way",
+      "kind": "skeleton",
+      "id": "crypto-arx-4way",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:crypto-gf256-tbl": {
+      "asset_key": "skeleton:crypto-gf256-tbl",
+      "kind": "skeleton",
+      "id": "crypto-gf256-tbl",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:crypto-pmull-fold": {
+      "asset_key": "skeleton:crypto-pmull-fold",
+      "kind": "skeleton",
+      "id": "crypto-pmull-fold",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:entropy-dtable-build": {
+      "asset_key": "skeleton:entropy-dtable-build",
+      "kind": "skeleton",
+      "id": "entropy-dtable-build",
+      "domain": "compression",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:lz-hash-block-encode": {
+      "asset_key": "skeleton:lz-hash-block-encode",
+      "kind": "skeleton",
+      "id": "lz-hash-block-encode",
+      "domain": "compression",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:lz-hash-table-zero": {
+      "asset_key": "skeleton:lz-hash-table-zero",
+      "kind": "skeleton",
+      "id": "lz-hash-table-zero",
+      "domain": "compression",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:lz-seq-exec-dual": {
+      "asset_key": "skeleton:lz-seq-exec-dual",
+      "kind": "skeleton",
+      "id": "lz-seq-exec-dual",
+      "domain": "compression",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:net-internet-checksum": {
+      "asset_key": "skeleton:net-internet-checksum",
+      "kind": "skeleton",
+      "id": "net-internet-checksum",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:simd-bitset-ops": {
+      "asset_key": "skeleton:simd-bitset-ops",
+      "kind": "skeleton",
+      "id": "simd-bitset-ops",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:simd-fp-reduction": {
+      "asset_key": "skeleton:simd-fp-reduction",
+      "kind": "skeleton",
+      "id": "simd-fp-reduction",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:simd-int-dotprod": {
+      "asset_key": "skeleton:simd-int-dotprod",
+      "kind": "skeleton",
+      "id": "simd-int-dotprod",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:simd-lut-codec": {
+      "asset_key": "skeleton:simd-lut-codec",
+      "kind": "skeleton",
+      "id": "simd-lut-codec",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:simd-mask-scan-loop": {
+      "asset_key": "skeleton:simd-mask-scan-loop",
+      "kind": "skeleton",
+      "id": "simd-mask-scan-loop",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:simd-stage-batch-unpack": {
+      "asset_key": "skeleton:simd-stage-batch-unpack",
+      "kind": "skeleton",
+      "id": "simd-stage-batch-unpack",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:bitstream-token-encode": {
+      "asset_key": "playbook:bitstream-token-encode",
+      "kind": "playbook",
+      "id": "bitstream-token-encode",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:codec-lut-bitpack": {
+      "asset_key": "playbook:codec-lut-bitpack",
+      "kind": "playbook",
+      "id": "codec-lut-bitpack",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:crypto-hash-pipeline": {
+      "asset_key": "playbook:crypto-hash-pipeline",
+      "kind": "playbook",
+      "id": "crypto-hash-pipeline",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:huffman-bitstream-decode": {
+      "asset_key": "playbook:huffman-bitstream-decode",
+      "kind": "playbook",
+      "id": "huffman-bitstream-decode",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:lz-decode-execution": {
+      "asset_key": "playbook:lz-decode-execution",
+      "kind": "playbook",
+      "id": "lz-decode-execution",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:lz77-hash-matcher": {
+      "asset_key": "playbook:lz77-hash-matcher",
+      "kind": "playbook",
+      "id": "lz77-hash-matcher",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:multi-state-entropy-sequence": {
+      "asset_key": "playbook:multi-state-entropy-sequence",
+      "kind": "playbook",
+      "id": "multi-state-entropy-sequence",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:numeric-vector-search": {
+      "asset_key": "playbook:numeric-vector-search",
+      "kind": "playbook",
+      "id": "numeric-vector-search",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:simd-parser-scanner": {
+      "asset_key": "playbook:simd-parser-scanner",
+      "kind": "playbook",
+      "id": "simd-parser-scanner",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-add-const-f64": {
+      "asset_key": "kernel:vector-add-const-f64",
+      "kind": "kernel",
+      "id": "vector-add-const-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.007,
+              "16384": 1.003,
+              "64": 1.057
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.877,
+              "16384": 1.883,
+              "64": 1.611
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.927,
+              "16384": 1.945,
+              "64": 1.614
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-add-f64": {
+      "asset_key": "kernel:vector-add-f64",
+      "kind": "kernel",
+      "id": "vector-add-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.984,
+              "16384": 1.009,
+              "64": 1.015
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.477,
+              "16384": 2.293,
+              "64": 1.956
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.183,
+              "16384": 2.064,
+              "64": 1.562
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-axpy-f32": {
+      "asset_key": "kernel:vector-axpy-f32",
+      "kind": "kernel",
+      "id": "vector-axpy-f32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.002,
+              "16384": 0.981,
+              "64": 1
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.672,
+              "16384": 3.533,
+              "64": 2.246
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.354,
+              "16384": 3.635,
+              "64": 2.272
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-axpy-f64": {
+      "asset_key": "kernel:vector-axpy-f64",
+      "kind": "kernel",
+      "id": "vector-axpy-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.005,
+              "16384": 1.002,
+              "64": 0.996
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.939,
+              "16384": 1.924,
+              "64": 1.526
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.111,
+              "16384": 1.969,
+              "64": 1.542
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-l1-dist-f64": {
+      "asset_key": "kernel:vector-l1-dist-f64",
+      "kind": "kernel",
+      "id": "vector-l1-dist-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.998,
+              "16384": 1.005,
+              "64": 0.999
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 4.952,
+              "16384": 4.57,
+              "64": 3.223
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 4.726,
+              "16384": 4.831,
+              "64": 3.199
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-l1-norm-f64": {
+      "asset_key": "kernel:vector-l1-norm-f64",
+      "kind": "kernel",
+      "id": "vector-l1-norm-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.001,
+              "16384": 0.989,
+              "64": 1.065
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 5.139,
+              "16384": 4.936,
+              "64": 3.208
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 5.42,
+              "16384": 5.484,
+              "64": 3.995
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-linf-dist-f64": {
+      "asset_key": "kernel:vector-linf-dist-f64",
+      "kind": "kernel",
+      "id": "vector-linf-dist-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 0.983,
+              "64": 1.007
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 17.962,
+              "16384": 16.632,
+              "64": 9.079
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 15.423,
+              "16384": 15.671,
+              "64": 8.407
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-scal-f64": {
+      "asset_key": "kernel:vector-scal-f64",
+      "kind": "kernel",
+      "id": "vector-scal-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.991,
+              "16384": 0.962,
+              "64": 1.056
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.923,
+              "16384": 1.885,
+              "64": 1.626
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.923,
+              "16384": 1.948,
+              "64": 1.512
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-sum-f64": {
+      "asset_key": "kernel:vector-sum-f64",
+      "kind": "kernel",
+      "id": "vector-sum-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.004,
+              "16384": 1.003,
+              "64": 1.021
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 7.182,
+              "16384": 7.818,
+              "64": 2.906
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 7.191,
+              "16384": 7.731,
+              "64": 3.107
+            }
+          }
+        ]
+      }
+    },
+    "primitive:quant_ops": {
+      "asset_key": "primitive:quant_ops",
+      "kind": "primitive",
+      "id": "quant_ops",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "weaviate",
+        "magpie"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch2a-quant-primitives"
+      ],
+      "arm64_920b": null
+    },
+    "kernel:vector-dot-f32-u8": {
+      "asset_key": "kernel:vector-dot-f32-u8",
+      "kind": "kernel",
+      "id": "vector-dot-f32-u8",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "weaviate"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch2b-quant-kernels"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.003,
+              "16384": 1,
+              "64": 1.015
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 4.987,
+              "16384": 5.017,
+              "64": 2.983
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 7.197,
+              "16384": 7.107,
+              "64": 3.552
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-dot-u4-u4": {
+      "asset_key": "kernel:vector-dot-u4-u4",
+      "kind": "kernel",
+      "id": "vector-dot-u4-u4",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "weaviate"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch2b-quant-kernels"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1,
+              "16384": 0.998,
+              "64": 1
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 10.376,
+              "16384": 11.176,
+              "64": 5.903
+            }
+          },
+          {
+            "tier": "dotprod",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 19.199,
+              "16384": 21.729,
+              "64": 7.409
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-dot-u8-u4": {
+      "asset_key": "kernel:vector-dot-u8-u4",
+      "kind": "kernel",
+      "id": "vector-dot-u8-u4",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "weaviate"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch2b-quant-kernels"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.002,
+              "16384": 1.001,
+              "64": 0.998
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 14.026,
+              "16384": 17.731,
+              "64": 4.533
+            }
+          },
+          {
+            "tier": "dotprod",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 25.52,
+              "16384": 35.983,
+              "64": 4.879
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-l2-u8": {
+      "asset_key": "kernel:vector-l2-u8",
+      "kind": "kernel",
+      "id": "vector-l2-u8",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "weaviate"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch2b-quant-kernels"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 0.999,
+              "64": 0.987
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 9.887,
+              "16384": 11.147,
+              "64": 4.423
+            }
+          },
+          {
+            "tier": "dotprod",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 16.791,
+              "16384": 21.159,
+              "64": 4.702
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-xor-key32": {
+      "asset_key": "kernel:bytes-xor-key32",
+      "kind": "kernel",
+      "id": "bytes-xor-key32",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "ws"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch3-crypto-mask"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.027,
+              "16384": 0.998,
+              "64": 1.064
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.612,
+              "16384": 3.238,
+              "64": 1.496
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.224,
+              "16384": 2.732,
+              "64": 1.432
+            }
+          }
+        ]
+      }
+    },
+    "kernel:keccak-f1600": {
+      "asset_key": "kernel:keccak-f1600",
+      "kind": "kernel",
+      "id": "keccak-f1600",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "go-ethereum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch3-crypto-mask"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "63": 0.999
+            }
+          }
+        ]
+      }
+    },
+    "kernel:sha256-block": {
+      "asset_key": "kernel:sha256-block",
+      "kind": "kernel",
+      "id": "sha256-block",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "cfssl"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch3-crypto-mask"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.003,
+              "16384": 1.001,
+              "64": 0.973
+            }
+          },
+          {
+            "tier": "hw_sha2",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 4.984,
+              "16384": 4.983,
+              "64": 4.824
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-skip-whitespace": {
+      "asset_key": "kernel:bytes-skip-whitespace",
+      "kind": "kernel",
+      "id": "bytes-skip-whitespace",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "sonic"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch4-utf8-text-isa-routing"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.088,
+              "16384": 1.073,
+              "64": 1.08
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.096,
+              "16384": 1.095,
+              "64": 1.079
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.081,
+              "16384": 1.091,
+              "64": 1.101
+            }
+          }
+        ]
+      }
+    },
+    "kernel:utf8-validate": {
+      "asset_key": "kernel:utf8-validate",
+      "kind": "kernel",
+      "id": "utf8-validate",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "sonic"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch4-utf8-text-isa-routing"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.034,
+              "16384": 1.004,
+              "64": 0.999
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.798,
+              "16384": 2.22,
+              "64": 1.064
+            }
+          }
+        ]
+      }
+    },
+    "operator:bitscan-routing-sync": {
+      "asset_key": "operator:bitscan-routing-sync",
+      "kind": "operator",
+      "id": "bitscan-routing-sync",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gvisor"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "param_only",
+      "batches": [
+        "batch4-utf8-text-isa-routing"
+      ],
+      "arm64_920b": null
+    },
+    "isa-mapping:isa-mapping-batch4": {
+      "asset_key": "isa-mapping:isa-mapping-batch4",
+      "kind": "isa-mapping",
+      "id": "isa-mapping-batch4",
+      "domain": "atoms",
+      "origin_projects": [
+        "weaviate",
+        "cfssl",
+        "gvisor"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch4-utf8-text-isa-routing"
+      ],
+      "arm64_920b": null
+    }
+  },
+  "batches": [
+    {
+      "batch_id": "batch1-numeric-blas",
+      "promoted_at": "2026-12-08T11:29:04Z",
+      "item_count": 9,
+      "items": [
+        {
+          "asset_key": "kernel:vector-add-const-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-add-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-axpy-f32",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-axpy-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-l1-dist-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-l1-norm-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-linf-dist-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-scal-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-sum-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch2a-quant-primitives",
+      "promoted_at": "2026-12-08T11:33:11Z",
+      "item_count": 1,
+      "items": [
+        {
+          "asset_key": "primitive:quant_ops",
+          "action": "added",
+          "projects": [
+            "weaviate",
+            "magpie"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch2b-quant-kernels",
+      "promoted_at": "2026-12-08T11:36:27Z",
+      "item_count": 4,
+      "items": [
+        {
+          "asset_key": "kernel:vector-dot-f32-u8",
+          "action": "added",
+          "projects": [
+            "weaviate"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-dot-u4-u4",
+          "action": "added",
+          "projects": [
+            "weaviate"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-dot-u8-u4",
+          "action": "added",
+          "projects": [
+            "weaviate"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-l2-u8",
+          "action": "added",
+          "projects": [
+            "weaviate"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch3-crypto-mask",
+      "promoted_at": "2026-12-08T11:45:19Z",
+      "item_count": 3,
+      "items": [
+        {
+          "asset_key": "kernel:bytes-xor-key32",
+          "action": "added",
+          "projects": [
+            "ws"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:keccak-f1600",
+          "action": "added",
+          "projects": [
+            "go-ethereum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:sha256-block",
+          "action": "added",
+          "projects": [
+            "cfssl"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch4-utf8-text-isa-routing",
+      "promoted_at": "2026-12-08T11:51:04Z",
+      "item_count": 4,
+      "items": [
+        {
+          "asset_key": "operator:bitscan-routing-sync",
+          "action": "added",
+          "projects": [
+            "gvisor"
+          ],
+          "variant_triage": "param_only"
+        },
+        {
+          "asset_key": "kernel:bytes-skip-whitespace",
+          "action": "added",
+          "projects": [
+            "sonic"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "isa-mapping:isa-mapping-batch4",
+          "action": "added",
+          "projects": [
+            "weaviate",
+            "cfssl",
+            "gvisor"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:utf8-validate",
+          "action": "added",
+          "projects": [
+            "sonic"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    }
+  ]
+}
