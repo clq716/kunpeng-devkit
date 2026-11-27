@@ -17,10 +17,10 @@ import tempfile
 import time
 
 
-GO_VERSION = "go1.27.3"
-# Generous enough for the first-time toolchain module download (~250MB via a
-# mirror proxy); the cache persists in $WORK_DIR/build/plan9-cfg/cache/modules,
-# so subsequent runs on the same WORK_DIR skip the download.
+MIN_GO_VERSION = "go1.23.0"
+GO_VERSION = "go1.23"
+# Generous enough for first-time fallback builds; with bundled vendor/ and a host
+# Go >= 1.22, prepare completes fully offline in a few seconds.
 BUILD_TIMEOUT = 900
 MODULE_FILES = ("go.mod", "go.sum", "main.go", "syntax.go", "hosts.go")
 
@@ -68,7 +68,7 @@ def build_environment(project, build_dir, temporary, goproxy="off", gosumdb="off
         GOFLAGS="",
         GOWORK="off",
         GOTMPDIR=str(sandbox_tmp),
-        GOTOOLCHAIN=GO_VERSION,
+        GOTOOLCHAIN="local",
         GOPATH=str(gopath),
         GOMODCACHE=str(module_cache),
         GOCACHE=str(build_cache),
@@ -148,41 +148,28 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb=""):
         # ("verifying module: checksum database disabled") and under GOPROXY=off.
         launcher_environment = dict(environment)
         launcher_environment["GOTOOLCHAIN"] = "local"
-        launcher_version = version_key(run_go(
+        launcher_version_str = run_go(
             launcher, ["version"], temporary, launcher_environment, deadline,
-        ).strip())
-        if launcher_version < version_key(GO_VERSION):
-            if gosumdb == "off":
-                raise PreparationError(
-                    f"Go launcher {launcher} is {GO_VERSION}-incompatible and --gosumdb=off blocks the "
-                    "toolchain download (Go requires checksum verification for toolchains). "
-                    "Either drop --gosumdb=off (checksum database is served through GOPROXY mirrors), "
-                    "or pre-download the go1.27.3 toolchain tarball and pass --build-go "
-                    "(see references/offline-dependencies.md)"
-                )
-            if goproxy == "off":
-                raise PreparationError(
-                    f"Go launcher {launcher} is older than {GO_VERSION} and --goproxy=off blocks the "
-                    "toolchain download. Either pass an authorized --goproxy, "
-                    "or pre-download the go1.27.3 toolchain tarball and pass --build-go "
-                    "(see references/offline-dependencies.md)"
-                )
+        ).strip()
+        launcher_version = version_key(launcher_version_str)
+        if launcher_version < version_key(MIN_GO_VERSION):
+            raise PreparationError(
+                f"Go launcher {launcher} ({launcher_version_str}) is older than {MIN_GO_VERSION}; "
+                "pass --build-go pointing at any installed Go >= 1.23 binary"
+            )
 
         for name in MODULE_FILES:
             shutil.copyfile(source / name, temporary / name)
-        # Bundled vendor tree (gasm-sdk) removes the module-proxy dependency;
-        # go build -mod=vendor reads it directly without touching GOMODCACHE.
         vendored = False
         if (source / "vendor").is_dir():
             shutil.copytree(source / "vendor", temporary / "vendor")
             vendored = True
-        # Both Go commands see only the copied helper module and the same host environment.
         go_info = json.loads(run_go(
             launcher, ["env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOHOSTOS", "GOHOSTARCH"],
             temporary, environment, deadline,
         ))
-        if go_info["GOVERSION"] != GO_VERSION:
-            raise PreparationError(f"Expected {GO_VERSION}, found {go_info['GOVERSION']}")
+        if version_key(go_info["GOVERSION"]) < version_key(MIN_GO_VERSION):
+            raise PreparationError(f"Expected Go >= {MIN_GO_VERSION}, found {go_info['GOVERSION']}")
         if (go_info["GOOS"], go_info["GOARCH"]) != (go_info["GOHOSTOS"], go_info["GOHOSTARCH"]):
             raise PreparationError("CFG helper must be built for the Go host platform")
 
@@ -203,7 +190,7 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb=""):
         os.replace(fresh_binary, destination)
 
     return {
-        "status": "available", "binary": str(destination), "go_version": GO_VERSION,
+        "status": "available", "binary": str(destination), "go_version": go_info["GOVERSION"],
         "host": f"{go_info['GOHOSTOS']}/{go_info['GOHOSTARCH']}",
     }
 

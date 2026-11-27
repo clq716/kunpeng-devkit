@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""Generate compact, high-signal Function Briefs from plan9-cfg CPG output (v7).
+
+Replaces rigid CPG subgraph-isomorphism matching with a lightweight deterministic
+analyzer that summarizes each amd64 Plan 9 assembly function for LLM routing and
+synthesis:
+  - Go host declaration, ABI0 FP slots, callers, and linked pure-Go fallback snippet
+  - GC pointer-write safety alerts (gc_pointer_writes)
+  - Feature fingerprints: ISA tags, magic constants (CRC/xxHash/SHA/Adler/S2),
+    loop/branch/jump-table stats, memory access pattern, cross-block vector regs
+  - Advisory route hints (standard-kernel / playbook / short-scalar / open-c2plan9)
+
+Python 3.9+ compatible, stdlib only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+sys.dont_write_bytecode = True
+
+MAGIC_CONSTANTS = {
+    0xEDB88320: "CRC32-IEEE",
+    0x82F63B78: "CRC32C-Castagnoli",
+    0x9E3779B185EBCA87: "xxHash64-prime1",
+    0xC2B2AE3D27D4EB4F: "xxHash64-prime2",
+    0x165667B19E3779F9: "xxHash64-prime3",
+    0x6A09E667: "SHA256-H0",
+    0x428A2F98: "SHA256-K0",
+    0x67452301: "MD5/SHA1-H0",
+    0x1E35A7BD: "Snappy/S2-hash4",
+    0xCF1BBCDCB7A56463: "S2-hash6",
+    65521: "Adler32-MOD",
+    0x100000001B3: "FNV-64-prime",
+    0xB2D06057: "LZ77-hash4-prime",
+}
+
+ISA_OP_RULES: List[Tuple[str, re.Pattern]] = [
+    ("AVX512", re.compile(r"^(?:VP.*|V.*)(?:Z)?$|K(?:AND|OR|XOR|MOV|NOT|SHIFTL|SHIFTR)")),
+    ("CRC32", re.compile(r"^CRC32[BWLQ]$")),
+    ("AES_CRYPTO", re.compile(r"^(?:AES(?:ENC|DEC|IMC|KEYGEN).*|PCLMULQDQ|VPCLMULQDQ|SHA1.*|SHA256.*)$")),
+    ("BMI", re.compile(r"^(?:TZCNT|LZCNT|POPCNT|SHRX|SHLX|SARX|BZHI|PEXT|PDEP|RORX|MULX|ADCX|ADOX)[LQ]?$")),
+    ("ATOMIC_LOCK", re.compile(r"^(?:LOCK|MFENCE|SFENCE|LFENCE|XCHG[BWLQ]|CMPXCHG.*)$")),
+    ("AVX2", re.compile(r"^V[A-Z0-9]+$")),
+    ("SSE", re.compile(r"^(?:MOVO[UA]|MOVDQ[UA]|PXOR|PANDN?|POR|PSHUF[BDW]|PMOVMSKB|PCMPEQ[BWDQ]|PCMPGT[BWDQ]|PADD[BWDQ]|PSUB[BWDQ]|PMUL.*|PSRL.*|PSLL.*|PSRA.*|PUNPCK.*|PACK.*|ADD[SP][SD]|SUB[SP][SD]|MUL[SP][SD]|MAX[SP][SD]|MIN[SP][SD])$")),
+]
+
+
+def classify_instruction_isa(op: str, args: List[str]) -> Set[str]:
+    tags: Set[str] = set()
+    op_u = op.upper()
+    arg_blob = " ".join(args)
+    if re.search(r"\bZ\d+\b|\bK[0-7]\b", arg_blob):
+        tags.add("AVX512")
+    elif re.search(r"\bY\d+\b", arg_blob):
+        tags.add("AVX2")
+    for tag, pat in ISA_OP_RULES:
+        if tag == "AVX512":
+            continue
+        if pat.match(op_u):
+            tags.add(tag)
+    return tags
+
+
+def extract_magic_constants(instructions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    found: Dict[int, str] = {}
+    for ins in instructions:
+        for operand in ins.get("operands", []):
+            val = operand.get("value")
+            if isinstance(val, int):
+                uval = val & 0xFFFFFFFFFFFFFFFF
+                u32 = val & 0xFFFFFFFF
+                if uval in MAGIC_CONSTANTS:
+                    found[uval] = MAGIC_CONSTANTS[uval]
+                elif u32 in MAGIC_CONSTANTS:
+                    found[u32] = MAGIC_CONSTANTS[u32]
+        for a in ins.get("args", []):
+            m = re.match(r"^\$(-?(?:0x[0-9a-fA-F]+|\d+))$", str(a).strip())
+            if m:
+                try:
+                    v = int(m.group(1), 0)
+                    uval = v & 0xFFFFFFFFFFFFFFFF
+                    u32 = v & 0xFFFFFFFF
+                    if uval in MAGIC_CONSTANTS:
+                        found[uval] = MAGIC_CONSTANTS[uval]
+                    elif u32 in MAGIC_CONSTANTS:
+                        found[u32] = MAGIC_CONSTANTS[u32]
+                except ValueError:
+                    pass
+    return [{"value": hex(k), "meaning": v} for k, v in sorted(found.items())]
+
+
+def find_pure_go_fallback(
+    project_root: Optional[Path],
+    asm_file: str,
+    go_name: str,
+) -> Optional[Dict[str, Any]]:
+    if not project_root or not go_name:
+        return None
+    pkg_dir = (project_root / asm_file).parent
+    if not pkg_dir.is_dir():
+        return None
+
+    # Candidate names: exact same func in non-amd64 file, or <name>Go / <name>Generic / <name>PureGo
+    base = re.sub(r"(?:Asm|AVX2?|SSE\d*|ArchV\d+|Amd64)$", "", go_name, flags=re.I)
+    cand_names = [go_name]
+    if base and base != go_name:
+        cand_names.extend([base, base + "Go", base + "Generic", base + "PureGo"])
+    cand_names.extend([go_name + "Go", go_name + "Generic", go_name + "PureGo"])
+    seen_cands: List[str] = []
+    for c in cand_names:
+        if c and c not in seen_cands:
+            seen_cands.append(c)
+
+    # Search sibling .go files (skip *_test.go and *_amd64.go declarations without body)
+    go_files = sorted(
+        p for p in pkg_dir.glob("*.go")
+        if not p.name.endswith("_test.go")
+    )
+    for cname in seen_cands:
+        fn_re = re.compile(rf"(?m)^func\s+(?:\([^)]*\)\s*)?{re.escape(cname)}\s*\([^)]*\)[^{{]*\{{")
+        for gf in go_files:
+            txt = gf.read_text(encoding="utf-8", errors="ignore")
+            m = fn_re.search(txt)
+            if not m:
+                continue
+            start_line = txt[: m.start()].count("\n") + 1
+            lines = txt.splitlines()
+            # Grab balanced brace block up to 60 lines
+            depth = 0
+            end_line = start_line
+            for idx in range(start_line - 1, min(len(lines), start_line + 80)):
+                depth += lines[idx].count("{") - lines[idx].count("}")
+                end_line = idx + 1
+                if depth <= 0 and idx >= start_line - 1:
+                    break
+            snippet = "\n".join(lines[start_line - 1 : min(end_line, start_line + 59)])
+            return {
+                "file": gf.relative_to(project_root).as_posix(),
+                "func": cname,
+                "lines": [start_line, end_line],
+                "snippet": snippet,
+            }
+    return None
+
+
+def suggest_routes(
+    go_name: str,
+    sig: str,
+    isa_tags: List[str],
+    magic: List[Dict[str, Any]],
+    loop_count: int,
+    insn_count: int,
+    has_indirect_jump: bool,
+    mem_pattern: str,
+    gc_writes: List[Dict[str, Any]],
+) -> Tuple[List[str], List[str]]:
+    routes: List[str] = []
+    tiers: List[str] = ["scalar"]
+    name_l = go_name.lower()
+    magic_names = {m["meaning"] for m in magic}
+
+    if any("CRC32" in m for m in magic_names) or "CRC32" in isa_tags or "crc32" in name_l:
+        routes.append("standard-kernel:crc32")
+    if any("xxHash" in m for m in magic_names) or "xxhash" in name_l:
+        routes.append("standard-kernel:xxhash64")
+    if any("SHA256" in m for m in magic_names) or "sha256" in name_l:
+        routes.append("standard-kernel:sha256")
+    if "base64" in name_l or "hex" in name_l:
+        routes.append("standard-kernel:encoding")
+    if "utf8" in name_l or "ascii" in name_l:
+        routes.append("standard-kernel:utf8-ascii")
+    if any(k in name_l for k in ("matchlen", "commonprefix", "firstdiff")):
+        routes.append("standard-kernel:bounded-first-difference")
+    if any(k in name_l for k in ("lz77", "encodeblock", "matchfind")):
+        routes.append("playbook:lz77-hash-matcher")
+    if any(k in name_l for k in ("huff", "inflate", "decompress")):
+        routes.append("playbook:huffman-bitstream-decode")
+    if any(k in name_l for k in ("token", "encodesym", "bitstream")):
+        routes.append("playbook:bitstream-token-encode")
+    if any(k in name_l for k in ("seqdec", "fse", "sequence")):
+        routes.append("playbook:zstd-fse-sequence")
+
+    if not routes:
+        if insn_count <= 45 and not any(t in ("SSE", "AVX2", "AVX512") for t in isa_tags):
+            routes.append("short-scalar-plan9")
+        else:
+            routes.append("open-c2plan9")
+
+    # Recommended ISA tiers based on kernel traits
+    is_serial_bitstream = any(p in r for r in routes for p in ("huffman", "zstd-fse"))
+    has_simd = any(t in ("SSE", "AVX2", "AVX512") for t in isa_tags)
+    if is_serial_bitstream:
+        tiers = ["scalar", "neon"]
+    elif "AES_CRYPTO" in isa_tags or "CRC32" in isa_tags:
+        tiers = ["scalar+hw-ext", "neon"]
+    elif has_simd or (loop_count > 0 and insn_count > 25 and not has_indirect_jump):
+        tiers = ["scalar", "neon", "sve"]
+    elif insn_count <= 45:
+        tiers = ["scalar"]
+
+    if gc_writes:
+        routes.insert(0, "WARN:move-gc-pointer-writes-to-go")
+
+    return routes, tiers
+
+
+def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str, Any]:
+    # Map asm function_id -> Go host records
+    host_by_fn: Dict[str, Dict[str, Any]] = {}
+    for host in cpg.get("go_hosts", []):
+        for fid in host.get("assembly", []):
+            host_by_fn[fid] = host
+
+    briefs: List[Dict[str, Any]] = []
+    for fn in cpg.get("functions", []):
+        if fn.get("goarch") != "amd64":
+            continue
+
+        fid = fn["id"]
+        blocks = [b for b in fn.get("blocks", []) if b.get("reachable", True)]
+        insns = [ins for b in blocks for ins in b.get("instructions", [])]
+
+        isa_tags: Set[str] = set()
+        gc_writes: List[Dict[str, Any]] = []
+        reads_mem = False
+        writes_mem = False
+        indexed_mem = False
+        has_calls = False
+        has_indirect_jump = False
+        cross_block_vecs: Set[str] = set()
+
+        for b in blocks:
+            for r in b.get("live_in", []):
+                if re.match(r"^[XYZ]\d+", str(r)):
+                    cross_block_vecs.add(str(r))
+
+        for ins in insns:
+            op = ins.get("op", "")
+            args = ins.get("args", [])
+            isa_tags.update(classify_instruction_isa(op, args))
+            if ins.get("gc_pointer_writes"):
+                gc_writes.append({
+                    "line": ins.get("line"),
+                    "op": op,
+                    "fields": ins["gc_pointer_writes"],
+                })
+            for mem in ins.get("memory", []):
+                acc = mem.get("access", "")
+                if "read" in acc:
+                    reads_mem = True
+                if "write" in acc:
+                    writes_mem = True
+                if mem.get("index") or mem.get("scale", 1) > 1:
+                    indexed_mem = True
+            flow = ins.get("flow", "")
+            if flow == "call":
+                has_calls = True
+            if flow == "indirect" or (op.upper() == "JMP" and any("(" in str(a) for a in args)):
+                has_indirect_jump = True
+
+        if not isa_tags:
+            isa_tags.add("SCALAR")
+
+        if gc_writes:
+            mem_pattern = "pointer-writeback"
+        elif reads_mem and writes_mem:
+            mem_pattern = "read-write-indexed" if indexed_mem else "read-write"
+        elif reads_mem:
+            mem_pattern = "read-only-indexed" if indexed_mem else "read-only"
+        elif writes_mem:
+            mem_pattern = "write-only"
+        else:
+            mem_pattern = "register-only"
+
+        regions = fn.get("regions", [])
+        loop_regions = [r for r in regions if r.get("kind") == "loop"]
+        edges = fn.get("edges", [])
+        loop_block_sets = [set(r.get("blocks", [])) for r in loop_regions]
+        has_early_exit = any(
+            e.get("from") in lb and e.get("to") not in lb
+            for lb in loop_block_sets
+            for e in edges
+            if e.get("kind") == "conditional"
+        )
+
+        magic = extract_magic_constants(insns)
+        host = host_by_fn.get(fid, {})
+        go_name = host.get("name") or fn.get("name", "").lstrip("·")
+        sig = host.get("signature", "")
+        fallback = find_pure_go_fallback(project_root, fn.get("file", ""), go_name)
+
+        routes, tiers = suggest_routes(
+            go_name=go_name,
+            sig=sig,
+            isa_tags=sorted(isa_tags),
+            magic=magic,
+            loop_count=len(loop_regions),
+            insn_count=len(insns),
+            has_indirect_jump=has_indirect_jump,
+            mem_pattern=mem_pattern,
+            gc_writes=gc_writes,
+        )
+
+        briefs.append({
+            "function_id": fid,
+            "symbol": fn.get("name", ""),
+            "file": fn.get("file", ""),
+            "line": fn.get("line", 0),
+            "go_host": {
+                "name": go_name,
+                "package": host.get("package", ""),
+                "file": host.get("file", ""),
+                "signature": sig,
+                "gc_pointer_slots": host.get("gc_pointer_slots", []),
+            },
+            "pure_go_fallback": fallback,
+            "gc_pointer_writes": gc_writes,
+            "fingerprints": {
+                "isa_tags": sorted(isa_tags),
+                "has_lock_or_barrier": "ATOMIC_LOCK" in isa_tags,
+                "magic_constants": magic,
+                "memory_pattern": mem_pattern,
+                "block_count": len(blocks),
+                "instruction_count": len(insns),
+                "natural_loop_count": len(loop_regions),
+                "has_early_exit": has_early_exit,
+                "has_indirect_jump": has_indirect_jump,
+                "has_calls": has_calls,
+                "cross_block_vec_regs": sorted(cross_block_vecs),
+            },
+            "suggested_routes": routes,
+            "recommended_tiers": tiers,
+        })
+
+    return {
+        "schema_version": 2,
+        "function_count": len(briefs),
+        "briefs": briefs,
+    }
+
+
+def render_markdown(doc: Dict[str, Any]) -> str:
+    lines = [
+        f"# Plan 9 Function Briefs ({doc['function_count']} amd64 function(s))",
+        "",
+    ]
+    for b in doc["briefs"]:
+        fp = b["fingerprints"]
+        gh = b["go_host"]
+        lines.append(f"## `{b['symbol']}` ({b['file']}:{b['line']})")
+        lines.append(f"- **Go Signature**: `{gh['signature'] or 'undeclared'}` (`{gh['package']}` / `{gh['file']}`)")
+        if b["pure_go_fallback"]:
+            fb = b["pure_go_fallback"]
+            lines.append(f"- **Pure-Go Oracle**: `{fb['file']}:{fb['lines'][0]}-{fb['lines'][1]}` (`func {fb['func']}`)")
+        else:
+            lines.append("- **Pure-Go Oracle**: none detected in package")
+        lines.append(
+            f"- **Fingerprints**: ISA=`{','.join(fp['isa_tags'])}` | "
+            f"blocks={fp['block_count']} insns={fp['instruction_count']} loops={fp['natural_loop_count']} "
+            f"early_exit={fp['has_early_exit']} indirect_jmp={fp['has_indirect_jump']} | mem=`{fp['memory_pattern']}`"
+        )
+        if fp["magic_constants"]:
+            mc = ", ".join(f"{m['meaning']}({m['value']})" for m in fp["magic_constants"])
+            lines.append(f"- **Magic Constants**: {mc}")
+        if fp["cross_block_vec_regs"]:
+            lines.append(f"- **Cross-Block Vector Regs**: `{', '.join(fp['cross_block_vec_regs'])}`")
+        if b["gc_pointer_writes"]:
+            lines.append(f"- **GC SAFETY ALERT**: {len(b['gc_pointer_writes'])} direct Go pointer field write(s) — MUST move to Go host!")
+        lines.append(
+            f"- **Advisory Route**: `{', '.join(b['suggested_routes'])}` | "
+            f"**Candidate Tiers**: `{', '.join(b['recommended_tiers'])}`"
+        )
+        lines.append("")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--cpg", required=True, type=Path, help="Path to plan9-cfg cpg.json")
+    ap.add_argument("--project-root", type=Path, help="Project root (used to locate pure-Go fallback snippets)")
+    ap.add_argument("--output-json", type=Path, help="Write compact JSON briefs here")
+    ap.add_argument("--output-md", type=Path, help="Write concise Markdown briefs here")
+    args = ap.parse_args()
+
+    cpg = json.loads(args.cpg.read_text(encoding="utf-8"))
+    doc = build_briefs(cpg, args.project_root.resolve() if args.project_root else None)
+
+    json_text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+    if args.output_json:
+        args.output_json.parent.mkdir(parents=True, exist_ok=True)
+        args.output_json.write_text(json_text, encoding="utf-8")
+    elif not args.output_md:
+        sys.stdout.write(json_text)
+
+    if args.output_md:
+        args.output_md.parent.mkdir(parents=True, exist_ok=True)
+        args.output_md.write_text(render_markdown(doc), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

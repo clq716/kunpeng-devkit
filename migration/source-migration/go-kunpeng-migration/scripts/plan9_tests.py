@@ -12,7 +12,10 @@ import tempfile
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
-from plan9_emit import GO_KEYWORDS, PLACEHOLDER
+GO_KEYWORDS = set(
+    "break default func interface select case defer go map struct chan else goto package switch const fallthrough if range type continue for import return var".split()
+)
+PLACEHOLDER = re.compile(r"{{\s*([^{}]+?)\s*}}")
 
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]*")
 
@@ -66,6 +69,7 @@ TEMPLATES = {
     "writable_states.go.tmpl": {"ACTUAL", "REFERENCE", "NAN_CLASS"},
     "writable_calls.go.tmpl": {"ACTUAL", "REFERENCE", "NAN_CLASS"},
     "benchmark_test.go.tmpl": {"PACKAGE", "BENCH_NAME", "WORKLOADS", "PREPARE"},
+    "guard_page_test.go.tmpl": {"PACKAGE", "TEST_NAME", "CALL_GUARDED"},
 }
 GO_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 TEST_NAME = re.compile(r"Test[A-Z0-9_][A-Za-z0-9_]*(?:/[^\s/]+)*")

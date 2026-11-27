@@ -16,6 +16,9 @@ func {{BENCH_NAME}}(b *testing.B) {
 			if run == nil {
 				b.Fatal("benchmark adapter did not provide an operation")
 			}
+			if workload.length > 0 {
+				b.SetBytes(int64(workload.length))
+			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
