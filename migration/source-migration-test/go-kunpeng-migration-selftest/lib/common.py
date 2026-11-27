@@ -24,7 +24,7 @@ def skill_root() -> Path:
         here.parent / "go-kunpeng-migration",                              # flat mirror
         here.parent.parent / "go-kunpeng-migration",                       # nested mirror
     ):
-        if (cand / "scripts" / "plan9_recipe_gen.py").exists():
+        if (cand / "scripts" / "c2plan9.py").exists():
             return cand
     return here.parent.parent / "source-migration" / "go-kunpeng-migration"
 

@@ -13,7 +13,7 @@ from . import common
 
 DEFAULT_HOST = "root@172.38.4.92"
 DEFAULT_KEY = str(Path.home() / ".ssh" / "ahses-windows")
-REMOTE_BASE = "/home/clq716/Workspace/kunpeng-migration"
+REMOTE_BASE = "/home/clq716/antigravity/selftest"
 
 PROJECTS_JSON = Path(__file__).resolve().parent / "projects.json"
 

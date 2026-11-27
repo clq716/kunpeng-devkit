@@ -1,1310 +1,255 @@
 {
- "schema_version": 1,
+ "schema_version": 2,
  "files": [
   {
    "kind": "asset",
-   "file": "atoms/atoms.json",
-   "stage": "assets:atoms"
+   "file": "abi-examples/structure-abi0/kernel.go.tmpl",
+   "stage": "assets:integrity"
   },
   {
    "kind": "asset",
-   "file": "atoms/mnemonics.json",
-   "stage": "assets:atoms"
+   "file": "abi-examples/structure-abi0/kernel.s.tmpl",
+   "stage": "assets:integrity"
+  },
+  {
+   "kind": "asset",
+   "file": "abi-examples/structure-abi0-register-core/kernel.go.tmpl",
+   "stage": "assets:integrity"
+  },
+  {
+   "kind": "asset",
+   "file": "abi-examples/structure-abi0-register-core/kernel.s.tmpl",
+   "stage": "assets:integrity"
+  },
+  {
+   "kind": "asset",
+   "file": "abi-examples/structure-abi0-register-core/kernel_test.go.tmpl",
+   "stage": "assets:integrity"
+  },
+  {
+   "kind": "asset",
+   "file": "abi-examples/structure-constant-table/kernel.go.tmpl",
+   "stage": "assets:integrity"
+  },
+  {
+   "kind": "asset",
+   "file": "abi-examples/structure-constant-table/kernel.s.tmpl",
+   "stage": "assets:integrity"
+  },
+  {
+   "kind": "asset",
+   "file": "abi-examples/structure-neon-tail/kernel.go.tmpl",
+   "stage": "assets:integrity"
+  },
+  {
+   "kind": "asset",
+   "file": "abi-examples/structure-neon-tail/kernel.s.tmpl",
+   "stage": "assets:integrity"
+  },
+  {
+   "kind": "asset",
+   "file": "abi-examples/structure-nonleaf-go-call/kernel.go.tmpl",
+   "stage": "assets:integrity"
+  },
+  {
+   "kind": "asset",
+   "file": "abi-examples/structure-nonleaf-go-call/kernel.s.tmpl",
+   "stage": "assets:integrity"
+  },
+  {
+   "kind": "asset",
+   "file": "abi-examples/structure-symbol-relocation/kernel.go.tmpl",
+   "stage": "assets:integrity"
+  },
+  {
+   "kind": "asset",
+   "file": "abi-examples/structure-symbol-relocation/kernel.s.tmpl",
+   "stage": "assets:integrity"
+  },
+  {
+   "kind": "asset",
+   "file": "building-blocks/bitbuf_ops.h",
+   "stage": "remote:large-state-machine"
+  },
+  {
+   "kind": "asset",
+   "file": "building-blocks/flush-icache.s.tmpl",
+   "stage": "remote:large-state-machine"
+  },
+  {
+   "kind": "asset",
+   "file": "building-blocks/hash_ops.h",
+   "stage": "remote:large-state-machine"
+  },
+  {
+   "kind": "asset",
+   "file": "building-blocks/match_ops.h",
+   "stage": "remote:large-state-machine"
+  },
+  {
+   "kind": "asset",
+   "file": "contracts/contracts.json",
+   "stage": "assets:integrity"
   },
   {
    "kind": "asset",
    "file": "go-plan9-amd64-arm64-mapping.csv",
-   "stage": "assets:atoms"
+   "stage": "assets:integrity"
   },
   {
    "kind": "asset",
-   "file": "operators/bitbuf-refill64.json",
-   "stage": "assets:operators"
+   "file": "playbooks/bitstream-token-encode.md",
+   "stage": "assets:integrity"
   },
   {
    "kind": "asset",
-   "file": "operators/bitfield-extract-consume.json",
-   "stage": "assets:operators"
+   "file": "playbooks/huffman-bitstream-decode.md",
+   "stage": "assets:integrity"
   },
   {
    "kind": "asset",
-   "file": "operators/bounded-code-concat.json",
-   "stage": "assets:operators"
+   "file": "playbooks/index.json",
+   "stage": "assets:integrity"
   },
   {
    "kind": "asset",
-   "file": "operators/bounded-first-difference.json",
-   "stage": "assets:operators"
+   "file": "playbooks/lz77-hash-matcher.md",
+   "stage": "assets:integrity"
   },
   {
    "kind": "asset",
-   "file": "operators/byte-count-equal.json",
-   "stage": "assets:operators"
+   "file": "playbooks/zstd-fse-sequence.md",
+   "stage": "assets:integrity"
   },
   {
    "kind": "asset",
-   "file": "operators/bytes-and.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/bounded-first-difference/neon.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/bytes-ascii-lower.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/bounded-first-difference/scalar.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/bytes-equal.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/bounded-first-difference/sve.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/bytes-internet-sum.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/bytes-xor/neon.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/bytes-or.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/bytes-xor/scalar.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/dist-addr-decode.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/bytes-xor/sve.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/exact-tail-copy.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/crc32c/hw_crc32.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/hash-index-update.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/index.json",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/huffman-entry-decode.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/u64-sum/neon.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/lz77-input-position.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/u64-sum/scalar.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/match-copy-broadcast.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/u64-sum/sve.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/match-copy-chunk16.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/utf8-ascii-valid/neon.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/packed-fields-extract.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/utf8-ascii-valid/scalar.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/registry.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/utf8-ascii-valid/sve.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/table-code-encode.json",
-   "stage": "assets:operators"
+   "file": "standard-kernels/xxhash64/scalar.c",
+   "stage": "remote:standard-kernels"
   },
   {
    "kind": "asset",
-   "file": "operators/token-cursors.json",
-   "stage": "assets:operators"
+   "file": "tests/benchmark_test.go.tmpl",
+   "stage": "assets:testcases"
   },
   {
    "kind": "asset",
-   "file": "operators/u32-indexed-lookup-reg.json",
-   "stage": "assets:operators"
+   "file": "tests/cases.json",
+   "stage": "assets:testcases"
   },
   {
    "kind": "asset",
-   "file": "operators/u32-indexed-lookup.json",
-   "stage": "assets:operators"
+   "file": "tests/differential_test.go.tmpl",
+   "stage": "assets:testcases"
   },
   {
    "kind": "asset",
-   "file": "operators/u64-add-lane.json",
-   "stage": "assets:operators"
+   "file": "tests/guard_page_test.go.tmpl",
+   "stage": "assets:testcases"
   },
   {
    "kind": "asset",
-   "file": "operators/u64-highest-set-index.json",
-   "stage": "assets:operators"
+   "file": "tests/writable_calls.go.tmpl",
+   "stage": "assets:testcases"
   },
   {
    "kind": "asset",
-   "file": "operators/u64-indexed-scatter-reg.json",
-   "stage": "assets:operators"
+   "file": "tests/writable_states.go.tmpl",
+   "stage": "assets:testcases"
   },
   {
-   "kind": "asset",
-   "file": "operators/u64-indexed-scatter.json",
-   "stage": "assets:operators"
-  },
-  {
-   "kind": "asset",
-   "file": "operators/u64-lowest-set-index.json",
-   "stage": "assets:operators"
-  },
-  {
-   "kind": "asset",
-   "file": "operators/u64-shift-left-zero.json",
-   "stage": "assets:operators"
-  },
-  {
-   "kind": "asset",
-   "file": "operators/u64-sum.json",
-   "stage": "assets:operators"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bits-highest-set-index64-scalar/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bits-highest-set-index64-scalar/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bits-trailing-zero64-scalar/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bits-trailing-zero64-scalar/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-and-neon/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-and-neon/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-and-sve/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-and-sve/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-ascii-lower-neon/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-ascii-lower-neon/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-common-prefix-neon/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-common-prefix-neon/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-compare-scalar/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-compare-scalar/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-count-byte-scalar/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-count-byte-scalar/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-count-byte-sve/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-count-byte-sve/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-equal-scalar/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-equal-scalar/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-equal-sve/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-equal-sve/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-hamming-neon/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-hamming-neon/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-index-any2-neon/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-index-any2-neon/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-index-byte-scalar/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-index-byte-scalar/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-internet-sum-scalar/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-internet-sum-scalar/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-or-neon/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-or-neon/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-or-sve/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-or-sve/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-popcount-neon/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-popcount-neon/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-xor-neon/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-xor-neon/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-xor-sve/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/bytes-xor-sve/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/structure-abi0/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/structure-abi0/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/structure-abi0-register-core/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/structure-abi0-register-core/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/structure-abi0-register-core/kernel_test.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/structure-constant-table/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/structure-constant-table/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/structure-neon-tail/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/structure-neon-tail/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/structure-nonleaf-go-call/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/structure-nonleaf-go-call/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/structure-symbol-relocation/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/structure-symbol-relocation/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/vector-add-f32-sve/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/vector-add-f32-sve/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/vector-distance-squared-f64-scalar/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/vector-distance-squared-f64-scalar/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/vector-dot-f32-scalar/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/vector-dot-f32-scalar/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/vector-dot-f32-sve/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/vector-dot-f32-sve/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/vector-dot-f64-scalar/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/vector-dot-f64-scalar/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/vector-dot-u8-scalar/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/vector-dot-u8-scalar/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/words-reverse32-neon/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/words-reverse32-neon/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/words-reverse64-neon/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/words-reverse64-neon/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/words-sum-u64-scalar/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/words-sum-u64-scalar/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/words-sum-u64-sve/kernel.go.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels/words-sum-u64-sve/kernel.s.tmpl",
-   "stage": "assets:kernel-build"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/kernels.json",
+   "kind": "script",
+   "file": "c2plan9.py",
    "stage": "scripts:unit-tests"
   },
   {
-   "kind": "asset",
-   "file": "optimizations/recipes/flate-decode/recipe.json",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/flate-decode/skeleton.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/flate-decode/skeleton.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/huff-encode/recipe.json",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/huff-encode/skeleton-neon.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/huff-encode/skeleton-sve.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/huff-encode/skeleton.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/huff-encode/skeleton.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/huff0-decode/recipe.json",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/huff0-decode/skeleton-4x.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/huff0-decode/skeleton-4x.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/huff0-decode/skeleton.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/huff0-decode/skeleton.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/lz77-parse/recipe.json",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/lz77-parse/skeleton-sve.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/lz77-parse/skeleton.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/lz77-parse/skeleton.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-cvtlz4/differential_test.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-cvtlz4/emit-s2.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-cvtlz4/emit-snappy.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-cvtlz4/end-lz4.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-cvtlz4/end-lz4s.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-cvtlz4/gen_mirror.py",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-cvtlz4/integrate.py",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-cvtlz4/recipe.json",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-cvtlz4/skeleton.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-cvtlz4/skeleton.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-encode/emit-copy-nr.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-encode/emit-copy.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-encode/emit-lit.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-encode/emit-repeat.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-encode/recipe.json",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-encode/skeleton-better.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-encode/skeleton-better.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-encode/skeleton.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/s2-encode/skeleton.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/token-encode/recipe.json",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/token-encode/skeleton-sve.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/token-encode/skeleton.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/token-encode/skeleton.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-fsedtable/differential_test.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-fsedtable/integrate.py",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-fsedtable/recipe.json",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-fsedtable/skeleton.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-fsedtable/skeleton.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqdec/differential_test.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqdec/recipe.json",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqdec/skeleton.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqdec/skeleton.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqdecode/differential_test.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqdecode/integrate.py",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqdecode/recipe.json",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqdecode/skeleton.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqdecode/skeleton.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqfused/differential_test.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqfused/integrate.py",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqfused/recipe.json",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqfused/skeleton.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqfused/skeleton.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqnext/differential_test.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqnext/recipe.json",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqnext/skeleton.go.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/recipes/zstd-seqnext/skeleton.s.tmpl",
-   "stage": "assets:recipe-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/ascii-printable-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/ascii-printable-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/ascii-valid-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/ascii-valid-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/ascii-valid-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/bitbuf-commit-le-exact.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/bitbuf-commit-le64.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/bitbuf-refill64-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/bitbuf-refill64.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/bitfield-extract-consume-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/bitfield-extract-consume.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/bitstream-append-lsb-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/bounded-code-concat-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/bounded-code-concat-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/bounded-code-concat-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/branch-signed-greater.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/byte-count-equal-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/byte-count-equal-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/byte-count-equal-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/byte-find-any2-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/byte-find-any2-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/byte-find-any2-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/byte-last-any2-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/byte-last-any2-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/byte-last-any2-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/byte-xor-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/byte-xor-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/byte-xor-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/crc32c-word.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/dist-addr-decode-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/dist-addr-decode.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/exact-tail-copy32-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/f64-add-constant-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/f64-add-constant-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/f64-add-constant-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/f64-multiply-constant-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/f64-multiply-constant-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/f64-multiply-constant-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/hash-index-crc32c.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/hash-update-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/huffman-entry-decode-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/i32-max-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/i32-max-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/i32-max-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/increment-u32.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/lea-indexed.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/literal-token.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/lz77-input-position.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/match-copy-broadcast-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/match-copy-chunk16-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/match-copy-chunk16.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/mul-even-u32-to-u64.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/packed-fields-extract-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/packed-fields-extract-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/packed-fields-extract-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/packed-token-encode-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/packed-token-encode-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/prefix-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/prefix-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/prefix-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/shift-right-u64.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/table-code-encode-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/table-code-encode-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/token-cursors.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/trailing-zero-u64.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u32-indexed-lookup-reg-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u32-indexed-lookup-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u32-indexed-lookup-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u32-max-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u32-max-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u32-max-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u32-wrapped-range.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u64-add-lane-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u64-highest-set-index-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u64-indexed-scatter-reg-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u64-indexed-scatter-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u64-lowest-set-index-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u64-shift-left-zero.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u64-sum-neon.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u64-sum-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u64-sum-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u8-indexed-u32-lookup-scalar.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/u8-indexed-u32-lookup-sve.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/zero-extend-u32.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions/zero-high-u64.s.tmpl",
-   "stage": "assets:build-check"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/regions.json",
+   "kind": "script",
+   "file": "env_dependencies.json",
    "stage": "scripts:unit-tests"
   },
   {
-   "kind": "asset",
-   "file": "optimizations/tests/benchmark_test.go.tmpl",
-   "stage": "assets:tests-render"
+   "kind": "script",
+   "file": "env_provision.sh",
+   "stage": "scripts:unit-tests"
   },
   {
-   "kind": "asset",
-   "file": "optimizations/tests/cases.json",
-   "stage": "assets:tests-render"
+   "kind": "script",
+   "file": "go_layout_probe.py",
+   "stage": "scripts:unit-tests"
   },
   {
-   "kind": "asset",
-   "file": "optimizations/tests/differential_test.go.tmpl",
-   "stage": "assets:tests-render"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/tests/writable_calls.go.tmpl",
-   "stage": "assets:tests-render"
-  },
-  {
-   "kind": "asset",
-   "file": "optimizations/tests/writable_states.go.tmpl",
-   "stage": "assets:tests-render"
+   "kind": "script",
+   "file": "isa_lookup.py",
+   "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
@@ -1314,226 +259,71 @@
   {
    "kind": "script",
    "file": "p0_stress_main.go.tmpl",
-   "stage": "scripts:templates"
+   "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
    "file": "plan9-cfg/avx_effects.py",
-   "stage": "scripts:plan9-cfg"
+   "stage": "scripts:unit-tests"
+  },
+  {
+   "kind": "script",
+   "file": "plan9-cfg/brief.py",
+   "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
    "file": "plan9-cfg/cpg.py",
-   "stage": "scripts:plan9-cfg"
+   "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
    "file": "plan9-cfg/cpg_schema.json",
-   "stage": "scripts:plan9-cfg"
+   "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
    "file": "plan9-cfg/effects.py",
-   "stage": "scripts:plan9-cfg"
+   "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
    "file": "plan9-cfg/go.mod",
-   "stage": "scripts:plan9-cfg"
+   "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
    "file": "plan9-cfg/go.sum",
-   "stage": "scripts:plan9-cfg"
+   "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
    "file": "plan9-cfg/hosts.go",
-   "stage": "scripts:plan9-cfg"
+   "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
    "file": "plan9-cfg/main.go",
-   "stage": "scripts:plan9-cfg"
+   "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
    "file": "plan9-cfg/prepare.py",
-   "stage": "scripts:plan9-cfg"
+   "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
    "file": "plan9-cfg/render.py",
-   "stage": "scripts:plan9-cfg"
+   "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
    "file": "plan9-cfg/run.py",
-   "stage": "scripts:plan9-cfg"
+   "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
    "file": "plan9-cfg/syntax.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/arch/amd64.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/arch/amd64_ext.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/arch/amd64_gen.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/arch/arch.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/arch/arm64.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/arch/arm64_ext.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/arch/arm64_gen.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/arch/common_gen.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/arch/loong64.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/arch/loong64_gen.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/arch/riscv.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/arch/riscv_gen.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/ast/ast.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/lexer/lexer.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/parser/expr.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/parser/flags.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/parser/parser.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/parser/preproc.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9-cfg/vendor/sourcedock.dev/petrbalvin/gasm-sdk/token/token.go",
-   "stage": "scripts:plan9-cfg"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_atom_bits.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_atom_lanes.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_atoms.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_atoms_float.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_atoms_forms.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_atoms_indexed.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_atoms_sequences.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_atoms_wide.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_bindings.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_compound_flow.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_count_flow.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_diff_test_gen.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_emit.py",
    "stage": "scripts:unit-tests"
   },
   {
@@ -1548,102 +338,12 @@
   },
   {
    "kind": "script",
-   "file": "plan9_library.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
    "file": "plan9_linked.py",
    "stage": "scripts:unit-tests"
   },
   {
    "kind": "script",
-   "file": "plan9_migrate.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_mixed_flow.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_operators.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_operators_fusion.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_operators_patterns.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_operators_recognize.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_operators_scan.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_packing_flow.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_pipeline.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_prefix_flow.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_prefix_region.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_recipe_gen.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_recognition.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_sve_syntax.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
    "file": "plan9_tests.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_tier_select.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_vector_encoder_flow.py",
-   "stage": "scripts:unit-tests"
-  },
-  {
-   "kind": "script",
-   "file": "plan9_vector_lookup_flow.py",
    "stage": "scripts:unit-tests"
   },
   {
@@ -1658,20 +358,21 @@
   },
   {
    "kind": "script",
-   "file": "plan9_word_audit.py",
+   "file": "preflight_scan.py",
+   "stage": "scripts:unit-tests"
+  },
+  {
+   "kind": "script",
+   "file": "state_manager.py",
    "stage": "scripts:unit-tests"
   }
  ],
  "by_stage": {
-  "assets:atoms": 3,
-  "assets:operators": 30,
-  "assets:kernel-build": 73,
-  "scripts:unit-tests": 41,
-  "assets:recipe-check": 63,
-  "assets:build-check": 85,
-  "assets:tests-render": 5,
-  "scripts:templates": 1,
-  "scripts:plan9-cfg": 31
+  "assets:integrity": 20,
+  "remote:large-state-machine": 4,
+  "remote:standard-kernels": 15,
+  "assets:testcases": 6,
+  "scripts:unit-tests": 28
  },
- "total": 332
+ "total": 73
 }
