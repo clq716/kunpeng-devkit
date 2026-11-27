@@ -4,7 +4,6 @@ description: 将 Linux x86_64 PHP 项目迁移到鲲鹏 ARM64，分析 Composer�
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit
-  version: 1.11.0-dts
 ---
 
 # PHP 鲲鹏 ARM64 源码迁移
