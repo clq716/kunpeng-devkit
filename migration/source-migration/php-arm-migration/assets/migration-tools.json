@@ -2,6 +2,9 @@
   "migration_tools": [
     {
       "name": "devKit-ai-migration-tool",
+      "version": "26.3.T1",
+      "accepted_versions": ["26.3.T1"],
+      "version_policy": "version 是当前发布基线，accepted_versions 列出已验证兼容的构建",
       "file_name": "DevKit-AI-Migration-Tool-26.3.T1-Linux-Kunpeng.tar.gz",
       "download_url": "https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit/Kunpeng%20DevKit%2026.3.T1/DevKit-AI-Migration-Tool-26.3.T1-Linux-Kunpeng.tar.gz"
     }
