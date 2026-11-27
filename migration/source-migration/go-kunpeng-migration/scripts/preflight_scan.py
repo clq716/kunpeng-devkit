@@ -1,0 +1,533 @@
+#!/usr/bin/env python3
+"""Fast deterministic preflight scanner for Go -> Kunpeng (arm64) migration.
+
+Replaces manual Stage 1 + Stage 2 LLM shell loops with a single ~3-second
+read-only scan producing structured JSON (preflight.json) covering:
+  - Target host CPU/HWCAP/SVE-VL, toolchains (Go/Clang/objdump/DevKit/benchstat/qemu), disk
+  - Project build system, go.mod constraints, CGO, vendor binaries
+  - Generator detection (avo / Sonic Native) without compiling or running probes
+  - Plan 9 .s lightweight metadata + rough ISA tags + arm64/pure-Go coverage
+  - Build tags & negative fallback tags (!arm64, !amd64, noasmtest/purego)
+  - Recommended migration track: lightweight | generator | perf-kernel
+
+Strictly read-only on PROJECT_ROOT; Python 3.9+ compatible, stdlib only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from typing import Any, Dict, List, Optional, Tuple
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+try:
+    from migration_workspace import EXCLUDED_DIRS
+except ImportError:
+    EXCLUDED_DIRS = frozenset({
+        ".git", ".svn", ".hg", ".idea", ".vscode", ".vs", ".zcode", ".opencode",
+        ".claude", ".cursor", ".codex", ".continue", ".trae", ".gemini",
+        "node_modules", ".venv", "venv", "__pycache__", ".cache",
+    })
+
+MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
+
+ISA_PATTERNS = {
+    "AVX512": re.compile(r"\b(?:Z\d+|K[0-7]|VP[A-Z0-9]+Z|EVEX)\b"),
+    "AVX2": re.compile(r"\b(?:Y\d+|V[A-Z]{2,}[A-Z0-9]*)\b"),
+    "SSE": re.compile(r"\b(?:X\d+|MOVOU|MOVOA|MOVDQU|MOVDQA|PXOR|PAND|POR|PSHUFB|PMOVMSKB|PCMPEQ|PADD[BWDQ]|PSUB[BWDQ]|MULPS|MULPD|ADDPS|ADDPD)\b"),
+    "CRC32": re.compile(r"\bCRC32[BWLQ]\b"),
+    "AES_CRYPTO": re.compile(r"\b(?:AESENC|AESDEC|AESKEYGENASSIST|PCLMULQDQ|SHA1|SHA256)\b"),
+    "BMI": re.compile(r"\b(?:TZCNT[LQ]|LZCNT[LQ]|POPCNT[LQ]|SHRX[LQ]|SHLX[LQ]|SARX[LQ]|BZHI[LQ]|PEXT[LQ]|PDEP[LQ]|RORX[LQ]|MULX[LQ]|ADCX[LQ]|ADOX[LQ])\b"),
+    "ATOMIC_LOCK": re.compile(r"\b(?:LOCK|XCHG[BWLQ]|CMPXCHG|MFENCE|SFENCE|LFENCE)\b"),
+}
+
+NEGATIVE_TAGS = ("noasmtest", "noasm", "purego", "appengine")
+
+
+def run_cmd(argv: List[str], timeout: int = 10) -> Tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode, (proc.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        return -1, ""
+
+
+def load_manifest(path: Path) -> Dict[str, Any]:
+    if path.is_file():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+    return {}
+
+
+def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
+    manifest = load_manifest(manifest_path)
+    arch = platform.machine()
+
+    features: List[str] = []
+    cpu_model = ""
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.is_file():
+        txt = cpuinfo.read_text(encoding="utf-8", errors="ignore")
+        m_feat = re.search(r"(?m)^Features\s*:\s*(.+)$", txt)
+        if m_feat:
+            features = sorted(set(m_feat.group(1).split()))
+        m_mod = re.search(r"(?m)^(?:Model name|Hardware)\s*:\s*(.+)$", txt)
+        if m_mod:
+            cpu_model = m_mod.group(1).strip()
+
+    if not cpu_model:
+        rc, out = run_cmd(["lscpu"])
+        if rc == 0:
+            m = re.search(r"(?m)^(?:BIOS )?Model name:\s*(.+)$", out)
+            if m:
+                cpu_model = m.group(1).strip()
+
+    sve_vl_bytes: Optional[int] = None
+    vl_file = Path("/proc/sys/abi/sve_default_vector_length")
+    if vl_file.is_file():
+        try:
+            sve_vl_bytes = int(vl_file.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            sve_vl_bytes = None
+
+    def find_tool(manifest_keys: List[str], candidates: List[str]) -> Optional[str]:
+        for k in manifest_keys:
+            val = manifest.get(k)
+            if isinstance(val, str) and val and os.access(val, os.X_OK):
+                return val
+        for c in candidates:
+            if "/" in c:
+                if os.access(c, os.X_OK):
+                    return c
+            else:
+                found = shutil.which(c)
+                if found:
+                    return found
+        return None
+
+    go_bins: List[Dict[str, str]] = []
+    seen_go: set = set()
+    go_candidates = [shutil.which("go")]
+    for k in ("go", "go_cpg"):
+        if manifest.get(k):
+            go_candidates.append(manifest[k])
+    for pattern_root in (Path("/usr/local"), Path("/opt"), Path("/opt/kunpeng-migration")):
+        if pattern_root.is_dir():
+            for child in sorted(pattern_root.glob("go*")):
+                gb = child / "bin" / "go"
+                if gb.is_file():
+                    go_candidates.append(str(gb))
+    for g in go_candidates:
+        if not g or not os.access(g, os.X_OK):
+            continue
+        real = str(Path(g).resolve())
+        if real in seen_go:
+            continue
+        seen_go.add(real)
+        rc, out = run_cmd([g, "version"])
+        if rc == 0:
+            go_bins.append({"path": g, "version": out.splitlines()[0]})
+
+    clang_path = find_tool(
+        ["sonic_llvm19", "clang", "encoder"],
+        ["/opt/kunpeng-migration/llvm-19/bin/clang", "clang"],
+    )
+    clang_ver = ""
+    if clang_path:
+        rc, out = run_cmd([clang_path, "--version"])
+        if rc == 0 and out:
+            clang_ver = out.splitlines()[0]
+
+    objdump_path = find_tool(
+        ["objdump"],
+        ["/opt/kunpeng-migration/llvm-19/bin/llvm-objdump", "llvm-objdump", "objdump"],
+    )
+    readelf_path = find_tool(["readelf"], ["readelf", "llvm-readelf"])
+    devkit_path = find_tool(["devkit"], ["devkit"])
+    benchstat_path = find_tool(
+        ["benchstat"],
+        ["/opt/kunpeng-migration/benchstat/benchstat", "benchstat"],
+    )
+    qemu_x86 = shutil.which("qemu-x86_64")
+
+    disk_target = work_dir if (work_dir and work_dir.exists()) else Path.cwd()
+    st = shutil.disk_usage(disk_target)
+
+    os_release = ""
+    osr = Path("/etc/os-release")
+    if osr.is_file():
+        m = re.search(r'(?m)^PRETTY_NAME="?(.*?)"?$', osr.read_text(encoding="utf-8", errors="ignore"))
+        if m:
+            os_release = m.group(1)
+
+    return {
+        "arch": arch,
+        "os": os_release or platform.platform(),
+        "kernel": platform.release(),
+        "cpu_model": cpu_model,
+        "cpu_count": os.cpu_count() or 1,
+        "features": features,
+        "capabilities": {
+            "asimd": "asimd" in features,
+            "sve": "sve" in features,
+            "sve2": "sve2" in features,
+            "sve_vl_bytes": sve_vl_bytes,
+            "crc32": "crc32" in features,
+            "aes": "aes" in features,
+            "pmull": "pmull" in features,
+            "sha2": "sha2" in features,
+            "sha3": "sha3" in features,
+            "sha512": "sha512" in features,
+            "atomics_lse": "atomics" in features,
+            "asimddp": "asimddp" in features,
+            "i8mm": "i8mm" in features,
+            "bf16": "bf16" in features,
+        },
+        "manifest_loaded": bool(manifest),
+        "tools": {
+            "go_installations": go_bins,
+            "clang": {"path": clang_path, "version": clang_ver} if clang_path else None,
+            "objdump": objdump_path,
+            "readelf": readelf_path,
+            "devkit": devkit_path,
+            "benchstat": benchstat_path,
+            "qemu_x86_64": qemu_x86,
+            "python": platform.python_version(),
+        },
+        "disk_free_gb": round(st.free / (1024 ** 3), 2),
+    }
+
+
+def walk_project(project_root: Path) -> List[Path]:
+    files: List[Path] = []
+    for root, dirs, filenames in os.walk(project_root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in EXCLUDED_DIRS)
+        root_path = Path(root)
+        for fn in sorted(filenames):
+            files.append(root_path / fn)
+    return files
+
+
+def detect_build_system(project_root: Path, all_files: List[Path]) -> Dict[str, Any]:
+    top_names = {p.name for p in project_root.iterdir() if p.name not in EXCLUDED_DIRS}
+    has_gomod = (project_root / "go.mod").is_file()
+    has_bazel = (
+        ".bazelversion" in top_names
+        or (project_root / "WORKSPACE").is_file()
+        or (project_root / "MODULE.bazel").is_file()
+    )
+    has_make = any((project_root / n).is_file() for n in ("Makefile", "makefile", "GNUmakefile"))
+    has_blade = (project_root / "BLADE_ROOT").is_file()
+
+    primary = "go_mod"
+    if has_bazel:
+        primary = "bazel"
+    elif has_gomod:
+        primary = "go_mod"
+    elif has_make:
+        primary = "make"
+    elif has_blade:
+        primary = "blade"
+
+    wrappers = []
+    if has_make and primary != "make":
+        wrappers.append("make")
+
+    go_mod_info: Dict[str, Any] = {}
+    if has_gomod:
+        txt = (project_root / "go.mod").read_text(encoding="utf-8", errors="ignore")
+        m_mod = re.search(r"(?m)^module\s+(\S+)", txt)
+        m_go = re.search(r"(?m)^go\s+(\S+)", txt)
+        m_tc = re.search(r"(?m)^toolchain\s+(\S+)", txt)
+        replaces = re.findall(r"(?m)^replace\s+(.+)$", txt)
+        requires = re.findall(r"(?m)^\s*([a-zA-Z0-9._\-/]+\.[a-zA-Z0-9._\-/]+)\s+(v\S+)", txt)
+        go_mod_info = {
+            "module": m_mod.group(1) if m_mod else "",
+            "go_version": m_go.group(1) if m_go else "",
+            "toolchain": m_tc.group(1) if m_tc else "",
+            "require_count": len(requires),
+            "replaces": replaces[:20],
+        }
+
+    return {
+        "primary": primary,
+        "wrappers": wrappers,
+        "go_mod": go_mod_info,
+        "has_vendor": (project_root / "vendor").is_dir(),
+    }
+
+
+def extract_build_tags(text: str) -> List[str]:
+    tags: List[str] = []
+    for line in text.splitlines()[:25]:
+        s = line.strip()
+        if s.startswith("//go:build ") or s.startswith("// +build "):
+            tags.append(s)
+        elif s.startswith("package "):
+            break
+    return tags
+
+
+def scan_asm_file(path: Path, rel: str, pkg_files: List[str]) -> Dict[str, Any]:
+    txt = path.read_text(encoding="utf-8", errors="ignore")
+    lines = txt.splitlines()
+    text_syms = re.findall(r"(?m)^\s*TEXT\s+([^\s(]+)", txt)
+    tags = extract_build_tags(txt)
+    isa_tags = [name for name, pat in ISA_PATTERNS.items() if pat.search(txt)]
+    if not isa_tags:
+        isa_tags = ["SCALAR"]
+
+    name = path.name
+    arch_hint = "unknown"
+    if "_amd64" in name:
+        arch_hint = "amd64"
+    elif "_arm64" in name:
+        arch_hint = "arm64"
+    elif any("amd64" in t and "!amd64" not in t for t in tags):
+        arch_hint = "amd64"
+    elif any("arm64" in t and "!arm64" not in t for t in tags):
+        arch_hint = "arm64"
+
+    sibling_arm64 = False
+    if arch_hint == "amd64" and "_amd64" in name:
+        arm_name = name.replace("_amd64", "_arm64")
+        sibling_arm64 = arm_name in pkg_files
+
+    is_generated = any(
+        "code generated" in line.lower() or "do not edit" in line.lower()
+        for line in lines[:10]
+    )
+
+    return {
+        "path": rel,
+        "arch": arch_hint,
+        "bytes": path.stat().st_size,
+        "lines": len(lines),
+        "text_symbols": text_syms,
+        "text_count": len(text_syms),
+        "isa_tags": isa_tags,
+        "build_tags": tags,
+        "has_sibling_arm64": sibling_arm64,
+        "is_generated": is_generated,
+    }
+
+
+def scan_project(project_root: Path) -> Dict[str, Any]:
+    all_files = walk_project(project_root)
+    total_bytes = sum(p.stat().st_size for p in all_files if p.is_file() and not p.is_symlink())
+
+    build_sys = detect_build_system(project_root, all_files)
+
+    by_dir: Dict[str, List[str]] = {}
+    for p in all_files:
+        rel_dir = p.parent.relative_to(project_root).as_posix()
+        by_dir.setdefault(rel_dir, []).append(p.name)
+
+    cgo_files: List[Dict[str, Any]] = []
+    asm_files: List[Dict[str, Any]] = []
+    gnu_asm_files: List[str] = []
+    avo_generators: List[Dict[str, Any]] = []
+    sonic_native = False
+    vendor_bins: List[Dict[str, str]] = []
+    negative_tag_files: List[Dict[str, Any]] = []
+    not_arm64_files: List[Dict[str, Any]] = []
+    not_amd64_fallback_files: List[Dict[str, Any]] = []
+
+    for p in all_files:
+        if p.is_symlink() or not p.is_file():
+            continue
+        rel = p.relative_to(project_root).as_posix()
+        suf = p.suffix
+
+        # Vendor binaries
+        if rel.startswith("vendor/") and suf in (".so", ".a", ".dylib", ".dll"):
+            rc, out = run_cmd(["file", str(p)])
+            vendor_bins.append({"path": rel, "file_info": out if rc == 0 else "unknown"})
+            continue
+
+        # Sonic native heuristic (metadata/path only, never reads generated logic)
+        if "native_amd64" in rel or "sonic/loader" in rel or "/native/" in rel and suf in (".c", ".go"):
+            if "loader" in rel or "native" in rel:
+                if "bytedance/sonic" in build_sys.get("go_mod", {}).get("module", ""):
+                    sonic_native = True
+
+        if suf == ".S":
+            gnu_asm_files.append(rel)
+            continue
+
+        if suf == ".s":
+            rel_dir = p.parent.relative_to(project_root).as_posix()
+            asm_files.append(scan_asm_file(p, rel, by_dir.get(rel_dir, [])))
+            continue
+
+        if suf != ".go":
+            continue
+
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        tags = extract_build_tags(txt)
+        tag_str = " ".join(tags)
+
+        # avo generator detection (lightweight, read-only)
+        if ("_generate/" in rel or "generate" in p.name.lower()) and (
+            "mmcloughlin/avo" in txt or "avo/build" in txt or "avo/gotypes" in txt
+        ):
+            mentions_arm64 = bool(re.search(r"\barm64\b", txt, re.I))
+            avo_generators.append({
+                "path": rel,
+                "mentions_arm64": mentions_arm64,
+            })
+
+        # CGO detection
+        if 'import "C"' in txt or "#cgo " in txt:
+            has_x86_intrinsics = bool(re.search(r"\b(?:_mm|_mm256|_mm512|__m128|__m256|__m512)\w*", txt))
+            has_inline_asm = bool(re.search(r"\b(?:__asm__|asm\s+volatile)\b", txt))
+            cgo_files.append({
+                "path": rel,
+                "has_x86_intrinsics": has_x86_intrinsics,
+                "has_inline_asm": has_inline_asm,
+            })
+
+        # Build tag audit
+        if any(nt in tag_str for nt in NEGATIVE_TAGS):
+            negative_tag_files.append({"path": rel, "tags": tags})
+        if "!arm64" in tag_str:
+            not_arm64_files.append({"path": rel, "tags": tags})
+        if "!amd64" in tag_str and "!arm64" not in tag_str:
+            not_amd64_fallback_files.append({"path": rel, "tags": tags})
+
+    amd64_asms = [a for a in asm_files if a["arch"] == "amd64"]
+    missing_arm64_asms = [a for a in amd64_asms if not a["has_sibling_arm64"]]
+    simd_asms = [
+        a for a in amd64_asms
+        if any(t in ("SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO") for t in a["isa_tags"])
+    ]
+    total_amd64_lines = sum(a["lines"] for a in amd64_asms)
+    has_c_code = bool(cgo_files) or bool(gnu_asm_files)
+
+    # Track classification
+    if sonic_native or (avo_generators and len(missing_arm64_asms) > 0):
+        recommended_track = "generator"
+        track_reason = "Detected avo or Sonic Native generator sources"
+    elif simd_asms or total_amd64_lines >= 120:
+        recommended_track = "perf-kernel"
+        track_reason = (
+            f"Detected {len(amd64_asms)} amd64 Plan 9 asm file(s) "
+            f"({total_amd64_lines} lines, {len(simd_asms)} with SIMD/crypto/CRC)"
+        )
+    else:
+        recommended_track = "lightweight"
+        track_reason = (
+            f"Pure Go / small scalar runtime stubs only "
+            f"({len(amd64_asms)} amd64 asm file(s), {total_amd64_lines} lines)"
+        )
+
+    return {
+        "project_root": str(project_root),
+        "source_size_mb": round(total_bytes / (1024 * 1024), 2),
+        "file_count": len(all_files),
+        "build_system": build_sys,
+        "cgo": {
+            "enabled": bool(cgo_files),
+            "files": cgo_files,
+            "gnu_asm_files": gnu_asm_files,
+        },
+        "generators": {
+            "avo": avo_generators,
+            "sonic_native": sonic_native,
+        },
+        "vendor_binaries": vendor_bins,
+        "plan9_asm": {
+            "total_files": len(asm_files),
+            "amd64_files": len(amd64_asms),
+            "missing_arm64_count": len(missing_arm64_asms),
+            "simd_file_count": len(simd_asms),
+            "total_amd64_lines": total_amd64_lines,
+            "files": asm_files,
+        },
+        "build_tags": {
+            "negative_fallback_files": negative_tag_files,
+            "not_arm64_files": not_arm64_files,
+            "bare_not_amd64_files": not_amd64_fallback_files,
+        },
+        "routing": {
+            "recommended_track": recommended_track,
+            "reason": track_reason,
+            "devkit_required": has_c_code,
+        },
+    }
+
+
+def render_summary(doc: Dict[str, Any]) -> str:
+    host = doc["host"]
+    proj = doc["project"]
+    caps = host["capabilities"]
+    route = proj["routing"]
+    lines = [
+        "=== Preflight Summary ===",
+        f"Host      : {host['arch']} | {host['cpu_model']} ({host['cpu_count']} CPUs) | Disk free: {host['disk_free_gb']} GB",
+        f"ISA Caps  : ASIMD={caps['asimd']} SVE={caps['sve']}(VL={caps['sve_vl_bytes']}B) SVE2={caps['sve2']} "
+        f"CRC32={caps['crc32']} AES={caps['aes']} PMULL={caps['pmull']} LSE={caps['atomics_lse']} DotProd={caps['asimddp']}",
+        f"Tools     : Go={len(host['tools']['go_installations'])} installed | "
+        f"Clang={(host['tools']['clang'] or {}).get('path') or 'MISSING'} | "
+        f"DevKit={host['tools']['devkit'] or 'none'} | benchstat={host['tools']['benchstat'] or 'none'}",
+        f"Project   : {proj['build_system']['primary']} | {proj['source_size_mb']} MB | "
+        f"CGO={proj['cgo']['enabled']} | avo={len(proj['generators']['avo'])} | "
+        f"amd64 .s={proj['plan9_asm']['amd64_files']} (missing arm64={proj['plan9_asm']['missing_arm64_count']}, "
+        f"SIMD={proj['plan9_asm']['simd_file_count']}, lines={proj['plan9_asm']['total_amd64_lines']})",
+        f"Track     : {route['recommended_track']} (devkit_required={route['devkit_required']}) — {route['reason']}",
+    ]
+    return "\n".join(lines)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--project-root", required=True, type=Path)
+    ap.add_argument("--work-dir", type=Path)
+    ap.add_argument("--manifest", type=Path, default=MANIFEST_DEFAULT)
+    ap.add_argument("--output", type=Path, help="Write JSON report to this path")
+    ap.add_argument("--summary", action="store_true", help="Print human-readable summary to stderr")
+    args = ap.parse_args()
+
+    project_root = args.project_root.resolve()
+    if not project_root.is_dir():
+        sys.stderr.write(f"preflight_scan: project root not found: {project_root}\n")
+        return 2
+
+    doc = {
+        "schema_version": 2,
+        "host": probe_host(args.manifest, args.work_dir),
+        "project": scan_project(project_root),
+    }
+
+    text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+
+    if args.summary:
+        sys.stderr.write(render_summary(doc) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
