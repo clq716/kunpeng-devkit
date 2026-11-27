@@ -514,6 +514,8 @@ def map_gpr(reg: str) -> str:
         return "ZR"
     if r in ("sp", "wsp"):
         return "RSP"
+    if r == "fp":
+        return "R29"
     m = re.fullmatch(r"[xw](\d+)", r)
     if m:
         return f"R{m.group(1)}"
@@ -771,7 +773,7 @@ def lower_clang_assembly(
             continue
 
         # Defer .rodata `adrp` until its `:lo12:` consumer
-        m_adrp = re.match(r"^adrp\s+(x\d+),\s*([A-Za-z0-9_.$]+)$", insn, re.I)
+        m_adrp = re.match(r"^adrp\s+(x\d+|fp),\s*([A-Za-z0-9_.$]+)$", insn, re.I)
         if m_adrp:
             ro_lbl = m_adrp.group(2)
             if ro_lbl not in rodata_syms:
@@ -780,9 +782,9 @@ def lower_clang_assembly(
             continue
 
         if ":lo12:" in insn:
-            m_add = re.match(r"^add\s+(x\d+),\s*(x\d+),\s*:lo12:([A-Za-z0-9_.$]+)$", insn, re.I)
+            m_add = re.match(r"^add\s+(x\d+|fp),\s*(x\d+|fp),\s*:lo12:([A-Za-z0-9_.$]+)$", insn, re.I)
             m_ldr = re.match(
-                r"^(ldr|ldrb|ldrh|ldrsw|ldrsh|ldrsb)\s+([qdsxw]\d+),\s*\[\s*(x\d+),\s*:lo12:([A-Za-z0-9_.$]+)\s*\]$",
+                r"^(ldr|ldrb|ldrh|ldrsw|ldrsh|ldrsb)\s+([qdsxw]\d+|fp),\s*\[\s*(x\d+|fp),\s*:lo12:([A-Za-z0-9_.$]+)\s*\]$",
                 insn, re.I,
             )
             if m_add:
@@ -804,26 +806,27 @@ def lower_clang_assembly(
                 used_rodata[ro_lbl] = (sym_name, blob)
                 p9_base = map_gpr(base_x)
                 plan9_ops.append(("raw", f"\tMOVD ${sym_name}<>(SB), {p9_base}"))
+                dst_reg = "R29" if dst == "fp" else (f"R{dst[1:]}" if dst[0] in ("x", "w") else dst[1:])
                 if ld_op == "ldr" and dst.startswith("q"):
                     plan9_ops.append(("raw", f"\tVLD1 ({p9_base}), [V{dst[1:]}.B16]"))
                 elif ld_op == "ldr" and dst.startswith("d"):
                     plan9_ops.append(("raw", f"\tFMOVD ({p9_base}), F{dst[1:]}"))
                 elif ld_op == "ldr" and dst.startswith("s"):
                     plan9_ops.append(("raw", f"\tFMOVS ({p9_base}), F{dst[1:]}"))
-                elif ld_op == "ldr" and dst.startswith("x"):
-                    plan9_ops.append(("raw", f"\tMOVD ({p9_base}), R{dst[1:]}"))
+                elif ld_op == "ldr" and (dst.startswith("x") or dst == "fp"):
+                    plan9_ops.append(("raw", f"\tMOVD ({p9_base}), {dst_reg}"))
                 elif ld_op == "ldr" and dst.startswith("w"):
-                    plan9_ops.append(("raw", f"\tMOVWU ({p9_base}), R{dst[1:]}"))
+                    plan9_ops.append(("raw", f"\tMOVWU ({p9_base}), {dst_reg}"))
                 elif ld_op == "ldrb":
-                    plan9_ops.append(("raw", f"\tMOVBU ({p9_base}), R{dst[1:]}"))
+                    plan9_ops.append(("raw", f"\tMOVBU ({p9_base}), {dst_reg}"))
                 elif ld_op == "ldrh":
-                    plan9_ops.append(("raw", f"\tMOVHU ({p9_base}), R{dst[1:]}"))
+                    plan9_ops.append(("raw", f"\tMOVHU ({p9_base}), {dst_reg}"))
                 elif ld_op == "ldrsw":
-                    plan9_ops.append(("raw", f"\tMOVW ({p9_base}), R{dst[1:]}"))
+                    plan9_ops.append(("raw", f"\tMOVW ({p9_base}), {dst_reg}"))
                 elif ld_op == "ldrsh":
-                    plan9_ops.append(("raw", f"\tMOVH ({p9_base}), R{dst[1:]}"))
+                    plan9_ops.append(("raw", f"\tMOVH ({p9_base}), {dst_reg}"))
                 elif ld_op == "ldrsb":
-                    plan9_ops.append(("raw", f"\tMOVB ({p9_base}), R{dst[1:]}"))
+                    plan9_ops.append(("raw", f"\tMOVB ({p9_base}), {dst_reg}"))
                 else:
                     raise TranspileError(f"Unsupported :lo12: load form: {insn!r}")
                 i += 1

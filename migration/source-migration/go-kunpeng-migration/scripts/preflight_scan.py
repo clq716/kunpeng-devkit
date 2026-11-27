@@ -344,9 +344,9 @@ def strip_go_comments(txt: str) -> str:
 
 
 def is_missing_arm64_accel_file(rel: str, txt: str, tags: List[str]) -> bool:
-    """Detect non-test Go files gating fast paths on amd64 + other archs while omitting arm64."""
+    """Detect non-test pure-Go fast-path files gating on amd64 + other archs while omitting arm64."""
     name = Path(rel).name
-    if name.endswith("_amd64.go") or name.endswith("_test.go") or not tags:
+    if name.endswith(("_amd64.go", "_asm.go", "_test.go")) or not tags:
         return False
     tag_str = " ".join(tags)
     if "arm64" in tag_str:
