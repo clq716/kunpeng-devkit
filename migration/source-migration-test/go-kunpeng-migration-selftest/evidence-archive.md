@@ -52,3 +52,23 @@ oracle 差分 + structure-abi0-register-core 自带 ABI 测试 / 5 build-validat
 已知缺口（显式登记，非静默）：3 个区域模板 DIALECT GAP（向量道 FPADD/FPMUL 与
 寄存器量变移 ushl 无 plan9 拼写）；emit 对资产内 SVE ld/st 标记缺 base 声明有 19 条
 警告（生成时由 harness 注解，资产本体补声明留作 backlog）。
+
+
+## 2026-11-27 — V2 per-host 派生 + SKILL-11/12 资产修订验证
+
+- 范围：skill 侧 zstd-seqdecode 偏移参数化（{{BR_CURSOR_OFF}}/{{BR_BITS_READ_OFF}}）、
+  plan9_host_contract.py probe 子命令、plan9_recipe_gen.py compose --binding + 残留占位符
+  护栏、s2-encode NEON 清零 + pool wrapper + 差分模板、huff0-decode skeleton-4x8 +
+  分派 wrapper + mirror 差分。
+- 命令（skill 树）：
+  - `python3 scripts/plan9_host_contract.py probe --recipe assets/.../zstd-seqdecode/recipe.json --project-root <host>`（绑定输出/缺失字段报错）
+  - `python3 scripts/plan9_recipe_gen.py compose --recipe ... --binding BR_CURSOR_OFF=32 --binding BR_BITS_READ_OFF=40`
+  - `python3 -B plan9_asset_selftest.py recipe-check`（12 配方 compose+asm 烟测+差分模板 gofmt 全绿）
+- 命令（920B /tmp/z08perf 聚焦包）：
+  - `go test ./s2 ./huff0`（s2 垃圾表差分 + huff0 镜像差分 tableLog 5/8/9/11 全过）
+  - `go test -run '^$' -bench 'S2Tier|Huff0' -benchtime 2s -count 3 ./s2tier ./huff0`
+- 结论：SKILL-11 档位效应实证（4KB 块 10B 档 6061 MB/s vs 错档 14B 2518 MB/s，2.4×）；
+  huff0 两内核 vs 镜像全等；合成微基准 8b 持平（真树收益待集成实测，见 BACKLOG）。
+- 教训：harness 桩模块的流输入 buffer 仅经裸指针被内核引用时必须包级保活——GC 看不见
+  裸指针，回收后内核读复用内存产生非确定 decoded（本轮 decoded 0/576/608 漂移的根因）。
+  真实宿主 ctx 内含 bitReaderShifted 值（真 slice 引用）天然安全。

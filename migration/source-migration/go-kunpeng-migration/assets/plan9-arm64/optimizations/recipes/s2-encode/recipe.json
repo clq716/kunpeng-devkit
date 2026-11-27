@@ -12,7 +12,7 @@
   ]
  },
  "state_contract": {
-  "description": "Snappy/S2 block encoder: hash6 table probe, dual candidates, repeat with backward/forward extension, emit literal/copy/repeat formats; byte-identical to encodeBlockGo under the same tableBits",
+  "description": "Snappy/S2 block encoder: hash6 table probe, dual candidates, repeat with backward/forward extension, emit literal/copy/repeat formats; byte-identical to encodeBlockGo under the same tableBits. Table discipline mirrors upstream encodeblock_amd64.s: the caller passes a POOLED buffer (dirty from the previous block is fine) and the kernel ZEROES it at entry with NEON stores before the search loop — every entry is then a valid position of the current src, candidates need no bounds check, and the wrapper only pools (never zeroes)",
   "carried_state": [
    "table (uint32[1<<tableBits])",
    "s cursor",
@@ -65,7 +65,8 @@
    "table_size": 65536,
    "table_off": 0,
    "frame": 16,
-   "level": 1
+   "level": 1,
+   "table_words": 512
   },
   {
    "name": "s2-4MB",
@@ -76,7 +77,8 @@
    "table_size": 65536,
    "table_off": 0,
    "frame": 16,
-   "level": 1
+   "level": 1,
+   "table_words": 512
   },
   {
    "name": "s2-12B",
@@ -87,7 +89,8 @@
    "table_size": 16384,
    "table_off": 0,
    "frame": 16,
-   "level": 1
+   "level": 1,
+   "table_words": 128
   },
   {
    "name": "s2-10B",
@@ -98,7 +101,8 @@
    "table_size": 4096,
    "table_off": 0,
    "frame": 16,
-   "level": 1
+   "level": 1,
+   "table_words": 32
   },
   {
    "name": "s2-8B",
@@ -109,7 +113,8 @@
    "table_size": 1024,
    "table_off": 0,
    "frame": 16,
-   "level": 1
+   "level": 1,
+   "table_words": 8
   },
   {
    "name": "sn-def",
@@ -121,7 +126,8 @@
    "table_size": 65536,
    "table_off": 0,
    "frame": 16,
-   "level": 1
+   "level": 1,
+   "table_words": 512
   },
   {
    "name": "sn-64K",
@@ -133,7 +139,8 @@
    "table_size": 65536,
    "table_off": 0,
    "frame": 16,
-   "level": 1
+   "level": 1,
+   "table_words": 512
   },
   {
    "name": "sn-12B",
@@ -145,7 +152,8 @@
    "table_size": 16384,
    "table_off": 0,
    "frame": 16,
-   "level": 1
+   "level": 1,
+   "table_words": 128
   },
   {
    "name": "sn-10B",
@@ -157,7 +165,8 @@
    "table_size": 4096,
    "table_off": 0,
    "frame": 16,
-   "level": 1
+   "level": 1,
+   "table_words": 32
   },
   {
    "name": "sn-8B",
@@ -169,7 +178,8 @@
    "table_size": 1024,
    "table_off": 0,
    "frame": 16,
-   "level": 1
+   "level": 1,
+   "table_words": 8
   },
   {
    "name": "bt-def",
@@ -187,7 +197,10 @@
    "table_size": 524288,
    "table_off": 0,
    "frame": 40,
-   "level": 1
+   "level": 1,
+   "table_words": 4096,
+   "l_table_words": 4096,
+   "s_table_words": 512
   },
   {
    "name": "bt-4MB",
@@ -205,7 +218,10 @@
    "table_size": 524288,
    "table_off": 0,
    "frame": 40,
-   "level": 1
+   "level": 1,
+   "table_words": 4096,
+   "l_table_words": 4096,
+   "s_table_words": 512
   },
   {
    "name": "bt-12B",
@@ -223,7 +239,10 @@
    "table_size": 65536,
    "table_off": 0,
    "frame": 40,
-   "level": 1
+   "level": 1,
+   "table_words": 512,
+   "l_table_words": 512,
+   "s_table_words": 128
   },
   {
    "name": "bt-10B",
@@ -241,7 +260,10 @@
    "table_size": 16384,
    "table_off": 0,
    "frame": 40,
-   "level": 1
+   "level": 1,
+   "table_words": 128,
+   "l_table_words": 128,
+   "s_table_words": 32
   },
   {
    "name": "bt-8B",
@@ -259,7 +281,10 @@
    "table_size": 4096,
    "table_off": 0,
    "frame": 40,
-   "level": 1
+   "level": 1,
+   "table_words": 32,
+   "l_table_words": 32,
+   "s_table_words": 8
   },
   {
    "name": "sbt-def",
@@ -278,7 +303,10 @@
    "table_size": 262144,
    "table_off": 0,
    "frame": 40,
-   "level": 1
+   "level": 1,
+   "table_words": 2048,
+   "l_table_words": 2048,
+   "s_table_words": 512
   },
   {
    "name": "sbt-64K",
@@ -297,7 +325,10 @@
    "table_size": 262144,
    "table_off": 0,
    "frame": 40,
-   "level": 1
+   "level": 1,
+   "table_words": 2048,
+   "l_table_words": 2048,
+   "s_table_words": 512
   },
   {
    "name": "sbt-12B",
@@ -316,7 +347,10 @@
    "table_size": 65536,
    "table_off": 0,
    "frame": 40,
-   "level": 1
+   "level": 1,
+   "table_words": 512,
+   "l_table_words": 512,
+   "s_table_words": 128
   },
   {
    "name": "sbt-10B",
@@ -335,7 +369,10 @@
    "table_size": 16384,
    "table_off": 0,
    "frame": 40,
-   "level": 1
+   "level": 1,
+   "table_words": 128,
+   "l_table_words": 128,
+   "s_table_words": 32
   },
   {
    "name": "sbt-8B",
@@ -354,7 +391,10 @@
    "table_size": 4096,
    "table_off": 0,
    "frame": 40,
-   "level": 1
+   "level": 1,
+   "table_words": 32,
+   "l_table_words": 32,
+   "s_table_words": 8
   }
  ],
  "skeleton_files": {
@@ -367,7 +407,9 @@
    "emit-repeat.s.tmpl",
    "emit-copy-nr.s.tmpl"
   ],
-  "better_go": "skeleton-better.go.tmpl"
+  "better_go": "skeleton-better.go.tmpl",
+  "wrapper": "wrapper.go.tmpl",
+  "test": "differential_test.go.tmpl"
  },
  "package": "s2",
  "emit_blocks": {
@@ -389,5 +431,9 @@
    "match8b_block": "",
    "emit_block": "\t// emitCopyNoRepeat + repeat = offset\n\tMOVD  8(RSP), R3\n\tADD   R19, R3, R3\n\tMOVD  32(RSP), R15\n\tMOVD  R15, R1\n\tSUB   R14, R21, R2\n\tBL    se_emit_copy_nr\n\tADD   R0, R19, R19\n\tMOVD  R15, R24                   // repeat = offset"
   }
+ },
+ "assertion_manifest": {
+  "differential": "differential_test.go.tmpl: fixed-seed corpus spanning the dispatch tiers and the boundary-length convention (minNonLiteralBlockSize=32 between 31/32); oracle = the host's own encodeBlockGo (same tableBits) byte-identical, encoded size and bytes both compared. Core regression: tables PRE-FILLED with garbage before every call must produce byte-identical output (entry zero loop contract), plus a clean-vs-dirty direct comparison per corpus entry. Better variants (dual tables) share the zero discipline; deeper better-path coverage rides the host tree integration testing",
+  "wrapper": "wrapper.go.tmpl ships the sync.Pool dirty-buffer pattern (mirror of upstream encode_amd64.go:39-45); the pool saves the allocation, never the zeroing"
  }
 }

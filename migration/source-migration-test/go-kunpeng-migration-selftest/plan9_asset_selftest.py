@@ -937,9 +937,20 @@ def check_recipes(assets: Path):
         if dt.exists():
             # Render template placeholders first — {{SYMBOL}} is not Go
             # syntax (z5-b5: raw gofmt on unrendered templates false-fails).
+            # z8: substitute ALL first-variant scalars too (per-host derivation
+            # templates carry {{TABLE_SIZE}}-style scalars), keeping the
+            # canonical {{SYMBOL}} rename for parse purposes.
             import re as _re3
             rendered = _re3.sub(r"\{\{PACKAGE\}\}", "kselftest", dt.read_text(encoding="utf-8"))
             rendered = _re3.sub(r"\{\{SYMBOL\}\}", rd.name.replace("-", "_") + "Probe", rendered)
+            try:
+                _spec0 = (json.loads((rd / "recipe.json").read_text(encoding="utf-8"))
+                          .get("variants_spec") or [{}])[0]
+                for _k, _v in _spec0.items():
+                    if _k != "name":
+                        rendered = _re3.sub(r"\{\{" + _k.upper() + _re3.escape("}}"), str(_v), rendered)
+            except (OSError, ValueError):
+                pass
             tmp_dt = Path("/tmp/selftest-recipes") / f"{rd.name}.diff.go"
             tmp_dt.parent.mkdir(parents=True, exist_ok=True)
             tmp_dt.write_text(rendered, encoding="utf-8")

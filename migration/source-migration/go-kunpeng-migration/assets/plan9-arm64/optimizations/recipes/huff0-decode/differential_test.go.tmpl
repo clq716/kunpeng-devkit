@@ -1,0 +1,184 @@
+// Differential regression for the huff0-decode arm64 4X kernels — generated
+// from plan9_diff_test_gen.py and adapted. Oracle (workflow hard constraint
+// 11): a pure-Go mirror of the generic 4X loop semantics (fillFast / peek /
+// advance over the shifted reader), independent of the arm64 candidate.
+//
+// The mirror uses the KERNEL's documented exit contract (any stream off < 8,
+// slot+syms over limit; the Go caller drains the tails) — the generic host
+// loop runs to off < 4 and the caller drains, so the comparison anchors on
+// the same decoded prefix rather than the full stream.
+//
+// Table construction note: decode mechanics are table-content-agnostic —
+// each step consumes the entry's nbBits and emits its symbol, so ANY
+// (nbBits, symbol) table pairs with an arbitrary stream and both sides see
+// the identical symbol sequence. No canonical-Huffman validity is required
+// for a mechanics differential.
+//
+//go:build arm64 && !noasmtest
+// +build arm64,!noasmtest
+
+package {{PACKAGE}}
+
+import (
+	"encoding/binary"
+	"math/rand"
+	"testing"
+	"unsafe"
+)
+
+//go:noescape
+func decompress4xMainLoopArm64(ctx *decompress4xContext)
+
+//go:noescape
+func decompress4xMainLoopArm648B(ctx *decompress4xContext)
+
+func h4x8KernelFor(symIter int) func(*decompress4xContext) {
+	if symIter == 4 {
+		return decompress4xMainLoopArm648B
+	}
+	return decompress4xMainLoopArm64
+}
+
+func h4x8CtxOutput(ctx *decompress4xContext) []byte {
+	// out is a 256×4 byte plane; decoded = slot_bytes << 2 (4 streams)
+	n := ctx.decoded / 4
+	return h4x8OutBytes(ctx)[:n]
+}
+
+// the out plane is held in the test and registered into ctx before the call
+var h4x8OutPlane []byte
+
+func h4x8OutBytes(ctx *decompress4xContext) []byte {
+	return h4x8OutPlane
+}
+
+type h4x8MirrorStream struct {
+	in       []byte
+	off      int64
+	value    uint64
+	bitsRead uint8
+}
+
+func (s *h4x8MirrorStream) fill() {
+	if s.bitsRead < 32 || s.off < 4 {
+		return
+	}
+	s.bitsRead -= 32
+	s.off -= 4
+	w := binary.LittleEndian.Uint32(s.in[s.off : s.off+4])
+	s.value |= uint64(w) << s.bitsRead
+}
+
+func h4x8Mirror(tbl []uint16, peekBits uint8, streams []h4x8MirrorStream,
+	limit int, symsPerIter int) (decoded int, out []byte) {
+	dstEvery := 256
+	out = make([]byte, dstEvery*4)
+	slot := 0
+	for {
+		if streams[0].off < 8 || streams[1].off < 8 || streams[2].off < 8 || streams[3].off < 8 {
+			break
+		}
+		if slot+symsPerIter > limit {
+			break
+		}
+		for s := 0; s < 4; s++ {
+			st := &streams[s]
+			st.fill()
+			for k := 0; k < symsPerIter; k++ {
+				idx := st.value >> peekBits
+				e := tbl[int(idx)%len(tbl)] // the kernel relies on peekBits bounding the index
+				nb := int(e & 0xff)
+				sym := byte(e >> 8)
+				st.value <<= nb
+				st.bitsRead += nb
+				out[s*dstEvery+slot+k] = sym
+			}
+		}
+		slot += symsPerIter
+	}
+	return 4 * slot, out
+}
+
+func h4x8BuildTable(rng *rand.Rand, log int) []uint16 {
+	tbl := make([]uint16, 1<<log)
+	for i := range tbl {
+		nb := 1 + rng.Intn(log) // 1..log, never 0 (0 would stall the loop)
+		tbl[i] = uint16(nb&0xff) | uint16(rng.Intn(256))<<8
+	}
+	return tbl
+}
+
+type h4x8Case struct {
+	log     int
+	symIter int
+}
+
+func h4x8BuildCtx(rng *rand.Rand, tbl []uint16, peekBits uint8, limit int) (*decompress4xContext, []h4x8MirrorStream) {
+	states := make([]h4x8MirrorStream, 4)
+	brs := make([]byte, 48*4)
+	h4x8OutPlane = make([]byte, 256*4)
+	ctx := &decompress4xContext{
+		peekBits: int(peekBits),
+		dstEvery: 256,
+		tbl:      &tbl[0],
+		limit:    limit,
+	}
+	for s := 0; s < 4; s++ {
+		in := make([]byte, 64)
+		rng.Read(in)
+		off := int64(56) // len-8: the shifted reader's initial window
+		val := uint64(binary.LittleEndian.Uint64(in[off:off+8])) | 1
+		states[s] = h4x8MirrorStream{in: in, off: off, value: val, bitsRead: 0}
+		base := s * 48
+		binary.LittleEndian.PutUint64(brs[base+24:base+32], uint64(off))
+		binary.LittleEndian.PutUint64(brs[base+32:base+40], val)
+		brs[base+40] = 0
+		binary.LittleEndian.PutUint64(brs[base+0:base+8], uint64(uintptr(unsafe.Pointer(&in[0]))))
+	}
+	ctx.pbr = &brs[0]
+	ctx.out = &h4x8OutPlane[0]
+	return ctx, states
+}
+
+func TestHuff0DecodeArm64Diff(t *testing.T) {
+	cases := []h4x8Case{
+		{log: 5, symIter: 4}, // 8-bit tier
+		{log: 8, symIter: 4}, // 8-bit tier boundary
+		{log: 9, symIter: 2}, // generic tier
+		{log: 11, symIter: 2},
+	}
+	for _, tc := range cases {
+		seed := int64(100 + tc.log)
+		limit := 200
+		for round := 0; round < 8; round++ {
+			// candidate — same seed as the mirror: identical table/streams
+			rngK := rand.New(rand.NewSource(seed*1000 + int64(round)))
+			tbl := h4x8BuildTable(rngK, tc.log)
+			ctx, _ := h4x8BuildCtx(rngK, tbl, uint8(64-tc.log), limit)
+			h4x8KernelFor(tc.symIter)(ctx)
+			gotDecoded := ctx.decoded
+			gotOut := h4x8OutPlane
+
+			// mirror — rebuilt from the same seed: identical artifacts
+			rngM := rand.New(rand.NewSource(seed*1000 + int64(round)))
+			tblM := h4x8BuildTable(rngM, tc.log)
+			_, mstreams := h4x8BuildCtx(rngM, tblM, uint8(64-tc.log), limit)
+			wantDecoded, wantOut := h4x8Mirror(tblM, uint8(64-tc.log), mstreams, limit, tc.symIter)
+
+			if gotDecoded != wantDecoded {
+				t.Fatalf("log=%d round=%d: decoded got=%d want=%d", tc.log, round, gotDecoded, wantDecoded)
+			}
+			per := wantDecoded / 4
+			for s := 0; s < 4; s++ {
+				a := gotOut[s*256 : s*256+per]
+				b := wantOut[s*256 : s*256+per]
+				for i := range a {
+					if a[i] != b[i] {
+						t.Fatalf("log=%d round=%d stream=%d byte=%d: got=%d want=%d",
+							tc.log, round, s, i, a[i], b[i])
+					}
+				}
+			}
+		}
+	}
+}

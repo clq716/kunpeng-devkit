@@ -6,7 +6,10 @@
 // sparse re-indexing. The repeat-check shortcut in the Go reference is
 // compile-time disabled (if false && ...) and is therefore omitted here.
 // Emit subroutines are shared with the s2-encode skeleton (appended by
-// compose from emit-subroutines.s.tmpl). Tables are caller-allocated.
+// compose from emit-subroutines.s.tmpl). Tables are caller-POOLED (dirty is
+// fine): this kernel zeroes both at entry with NEON stores — every entry is
+// then a valid position of the current src, mirroring the official
+// zero-per-call discipline.
 #include "textflag.h"
 
 // func {{SYMBOL}}(dst, src, lTable, sTable []byte) int
@@ -16,10 +19,29 @@ TEXT ·{{SYMBOL}}(SB), NOSPLIT, $40-104
 	MOVD  dst_base+0(FP), R8
 	MOVD  src_base+24(FP), R20
 	MOVD  src_len+32(FP), R9
-	MOVD  lTable_base+48(FP), R25    // long table
-	MOVD  sTable_base+72(FP), R26    // short table
+	MOVD  lTable_base+48(FP), R25    // long table (zeroed below)
+	MOVD  sTable_base+72(FP), R26    // short table (zeroed below)
 	MOVD  R8, 8(RSP)                 // dstBase
 	MOVD  R9, 16(RSP)                // srcLen
+	// ---- table zero: long {{L_TABLE_WORDS}}×128B + short {{S_TABLE_WORDS}}×128B ----
+	VMOVI $0, V0.B16
+	VMOVI $0, V1.B16
+	VMOVI $0, V2.B16
+	VMOVI $0, V3.B16
+	MOVD  R25, R2
+	MOVD  ${{L_TABLE_WORDS}}, R3
+bt_zero_l:
+	VST1.P [V0.B16, V1.B16, V2.B16, V3.B16], 64(R2)
+	VST1.P [V0.B16, V1.B16, V2.B16, V3.B16], 64(R2)
+	SUB   $1, R3, R3
+	CBNZ  R3, bt_zero_l
+	MOVD  R26, R2
+	MOVD  ${{S_TABLE_WORDS}}, R3
+bt_zero_s:
+	VST1.P [V0.B16, V1.B16, V2.B16, V3.B16], 64(R2)
+	VST1.P [V0.B16, V1.B16, V2.B16, V3.B16], 64(R2)
+	SUB   $1, R3, R3
+	CBNZ  R3, bt_zero_s
 	// sLimit = len(src) - 8; dstLimit = len - len>>5 - 6
 	SUB   $8, R9, R22
 	LSR   $5, R9, R10

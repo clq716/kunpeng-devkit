@@ -1,0 +1,112 @@
+// Differential regression for the s2-encode arm64 kernel — generated from
+// plan9_diff_test_gen.py and adapted. Oracle (workflow hard constraint 11):
+// the host's own encodeBlockGo (encode_all.go) — independent of the arm64
+// candidate, same tableBits ⇒ byte-identical output expected.
+//
+// Core regression (SKILL-11 dirty-table discipline): the kernel zeroes the
+// caller-pooled table at entry, so a table PRE-FILLED WITH GARBAGE before
+// every call must produce output byte-identical to a clean-table run. If
+// garbage leaks into the output, the zero loop is broken.
+
+//go:build arm64 && !noasmtest
+// +build arm64,!noasmtest
+
+package {{PACKAGE}}
+
+import (
+	"bytes"
+	"math/rand"
+	"testing"
+)
+
+// s2DiffCorpus spans the dispatch tiers and the boundary-length convention
+// (0/1/7/8/9/15/16/17/31/32/33 — minNonLiteralBlockSize = 32 sits between
+// 31 and 32: below it the kernel bails "not compressible" and must agree
+// with the oracle's bail).
+func s2DiffCorpus() [][]byte {
+	rng := rand.New(rand.NewSource(42))
+	corpus := [][]byte{{}, {0x41}, {0x41, 0x42}}
+	for _, n := range []int{1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 255, 256, 257,
+		511, 512, 513, 4095, 4096, 4097, 16383, 16384, 16385} {
+		b := make([]byte, n)
+		rng.Read(b)
+		corpus = append(corpus, b)
+	}
+	// long repetitive (max-length / repeat paths)
+	long := make([]byte, 4096)
+	for i := range long {
+		long[i] = byte(i % 7)
+	}
+	corpus = append(corpus, long)
+	// structured matches at increasing distance + a larger random block
+	for _, size := range []int{2048, 16384, 65536} {
+		b := make([]byte, size)
+		rng.Read(b)
+		for i := 100; i < size-300; i += 700 {
+			copy(b[i:], b[i-90:i-10])
+		}
+		corpus = append(corpus, b)
+	}
+	return corpus
+}
+
+// dirtyTable returns a table pre-filled with garbage — the kernel must zero
+// it at entry before its first probe.
+func s2DirtyTable(size int) []uint32 {
+	t := make([]uint32, size)
+	for i := range t {
+		t[i] = uint32(0x9e3779b9*(i+1)) | 0x80000000 // garbage, large positions
+	}
+	return t
+}
+
+func TestS2EncodeArm64Diff(t *testing.T) {
+	for ti, src := range s2DiffCorpus() {
+		if len(src) == 0 {
+			continue // caller-level bail (below min block), not a kernel case
+		}
+		dst := make([]byte, len(src)+len(src)/8+64)
+		got := {{SYMBOL}}(dst, src, s2DirtyTable({{TABLE_SIZE}}))
+		wantBuf := make([]byte, len(src)+len(src)/8+64)
+		want := encodeBlockGo(wantBuf, src) // oracle: host pure-Go, same tableBits
+		if got != want {
+			t.Fatalf("case %d len=%d: encoded size got=%d want=%d", ti, len(src), got, want)
+		}
+		if !bytes.Equal(dst[:got], wantBuf[:want]) {
+			t.Fatalf("case %d len=%d: output differs from encodeBlockGo (first diff at %d)",
+				ti, len(src), firstDiff(dst[:got], wantBuf[:want]))
+		}
+	}
+}
+
+// TestS2EncodeArm64CleanEqualsDirty: the same input through a freshly
+// zeroed table and a garbage-prefilled table must give byte-identical
+// output — the entry zero loop's whole contract.
+func TestS2EncodeArm64CleanEqualsDirty(t *testing.T) {
+	for ti, src := range s2DiffCorpus() {
+		if len(src) < 32 {
+			continue
+		}
+		dst1 := make([]byte, len(src)+len(src)/8+64)
+		n1 := {{SYMBOL}}(dst1, src, make([]uint32, {{TABLE_SIZE}})) // clean
+		dst2 := make([]byte, len(src)+len(src)/8+64)
+		n2 := {{SYMBOL}}(dst2, src, s2DirtyTable({{TABLE_SIZE}})) // dirty
+		if n1 != n2 || !bytes.Equal(dst1[:n1], dst2[:n2]) {
+			t.Fatalf("case %d len=%d: clean(n=%d) vs dirty(n=%d) differ — entry zero loop broken",
+				ti, len(src), n1, n2)
+		}
+	}
+}
+
+func firstDiff(a, b []byte) int {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	for i := 0; i < n; i++ {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	return n
+}

@@ -4,24 +4,47 @@
 // reference under the same tableBits; same dual-candidate search, repeat path
 // with backward/forward extension, dstLimit "not compressible" bail (return
 // 0), and emit formats (literal 5 forms / copy 8 branches / repeat 5 branches
-// with iterative tail). The hash table lives in this frame (NEON zeroed),
-// mirroring the amd64 large-frame design.
+// with iterative tail).
+//
+// Table discipline mirrors upstream encodeblock_amd64.s: the table buffer is
+// caller-POOLED (dirty from the previous block is fine) and THIS kernel
+// zeroes it at entry with NEON stores before the search loop — every entry
+// is therefore a valid position of the current src, so candidates need no
+// bounds check, exactly like the official zero-per-call discipline.
 // Region lineage: prefix-neon compare semantics for match extension;
 // hash-index loop contract for table probing; literal-token store sequence.
 #include "textflag.h"
 
 // func {{SYMBOL}}(dst, src []byte, table []uint32) int
-// table is caller-allocated and pre-zeroed (len >= 1<<tableBits); a small
-// frame avoids the big-frame stack-growth path entirely.
+// table is caller-allocated (pooled, dirty is fine); len >= 1<<tableBits.
+// This kernel zeroes it at entry (NEON, {{TABLE_WORDS}}×128B iterations).
 TEXT ·{{SYMBOL}}(SB), NOSPLIT, $16-80
 	// ---- prologue ----
 	MOVD  R30, (RSP)                 // link save (inner BL clobbers R30)
 	MOVD  dst_base+0(FP), R8
 	MOVD  src_base+24(FP), R20
 	MOVD  src_len+32(FP), R9
-	MOVD  table_base+48(FP), R25     // table base (pre-zeroed by caller)
+	MOVD  table_base+48(FP), R25     // table base (zeroed below)
 	MOVD  R8, 8(RSP)                 // dstBase (slot 0 keeps the link)
 	MOVD  R9, 16(RSP)                // srcLen
+	// ---- table zero: {{TABLE_WORDS}} iterations of 128B (2× VST1 64B) ----
+	// mirrors upstream encodeblock_amd64.s zero_loop_encodeBlockAsm
+	MOVD  R25, R2
+	MOVD  ${{TABLE_WORDS}}, R3
+	VMOVI $0, V0.B16
+	VMOVI $0, V1.B16
+	VMOVI $0, V2.B16
+	VMOVI $0, V3.B16
+	VMOVI $0, V4.B16
+	VMOVI $0, V5.B16
+	VMOVI $0, V6.B16
+	VMOVI $0, V7.B16
+se_table_zero:
+	VST1.P [V0.B16, V1.B16, V2.B16, V3.B16], 64(R2)
+	VST1.P [V4.B16, V5.B16, V6.B16, V7.B16], 64(R2)
+	SUB   $1, R3, R3
+	CBNZ  R3, se_table_zero
+	// ---- search setup ----
 	// sLimit = len(src) - 8; dstLimit = len - len>>5 - 5
 	SUB   $8, R9, R22
 	LSR   $5, R9, R10

@@ -1,0 +1,8 @@
+// func {{SYMBOL}}(ctx *decompress4xContext) — the 8-bit tier dispatch target
+// (actualTableLog <= 8): 4 symbols per stream per iteration, four output
+// bytes coalesced into one 32-bit store. Declared alongside the generic 4x
+// loop; the host dispatch template (wrapper.go.tmpl) selects between them.
+package {{PACKAGE}}
+
+//go:noescape
+func {{SYMBOL}}(ctx *decompress4xContext)

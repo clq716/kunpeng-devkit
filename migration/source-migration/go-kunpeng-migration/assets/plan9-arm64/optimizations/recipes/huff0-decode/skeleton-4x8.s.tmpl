@@ -1,0 +1,278 @@
+// func {{SYMBOL}}(ctx *decompress4xContext)
+// The 8-bit tier of the 4X loop — mirrors decompress4x_8b_main_loop_amd64:
+// used when actualTableLog <= 8, where every entry is ≤ 8 bits so FOUR
+// symbols decode per stream per iteration from ONE fill, and the four
+// output bytes coalesce into a single 32-bit store (vs 2 symbols / 16-bit
+// store in the generic 4x loop). peekBits stays a runtime ctx value
+// (decompress4x_8b_main_loop_amd64 takes the same ctx), the index needs no
+// mask because peekBits ≥ 56 bounds it to 2^tableLog ≤ 256 entries.
+// Same per-stream state layout and exit contract as skeleton-4x.s.tmpl:
+// exit when any stream off < 8 or slot+4 passes the limit; the Go caller
+// drains the tails. bitReaderShifted is 48 bytes, stream i at pbr + 48*i.
+// Scratch discipline: R27 (REGTMP), R28 (g), R30 (LR) never touched.
+#include "textflag.h"
+
+TEXT ·{{SYMBOL}}(SB), NOSPLIT, $16-8
+	MOVD  ctx+0(FP), R0
+	MOVD  (R0), R1                 // pbr base
+	MOVD  R1, (RSP)                // spill pbr base
+	MOVD  8(R0), R19               // peekBits
+	MOVD  16(R0), R20              // out base
+	MOVD  24(R0), R21              // dstEvery
+	MOVD  32(R0), R22              // tbl
+	MOVD  48(R0), R23              // limit
+	MOVD  R20, R24                 // slot cursor (stream-0 address)
+	// per-stream state: off R2..R5, value R6..R9, bitsRead R10..R13
+	MOVD  24(R1), R2
+	MOVD  32(R1), R6
+	MOVBU 40(R1), R10
+	MOVD  72(R1), R3
+	MOVD  80(R1), R7
+	MOVBU 88(R1), R11
+	MOVD  120(R1), R4
+	MOVD  128(R1), R8
+	MOVBU 136(R1), R12
+	MOVD  168(R1), R5
+	MOVD  176(R1), R9
+	MOVBU 184(R1), R13
+
+h4x8_cond:
+	CMP   $8, R2
+	BLT   h4x8_done
+	CMP   $8, R3
+	BLT   h4x8_done
+	CMP   $8, R4
+	BLT   h4x8_done
+	CMP   $8, R5
+	BLT   h4x8_done
+	ADD   $4, R24, R25
+	CMP   R23, R25
+	BHI   h4x8_done
+
+	// ---- stream 0: fill + 4 symbols merged at (R24) ----
+	CMP   $32, R10
+	BLT   h4x8_s0_d
+	SUB   $32, R10, R10
+	SUB   $4, R2, R2
+	MOVD  (RSP), R25
+	MOVD  (R25), R26              // br0.in.ptr
+	MOVWU (R26)(R2), R25
+	LSL   R10, R25, R25
+	ORR   R25, R6, R6
+h4x8_s0_d:
+	MOVD  ZR, R14                 // merged byte word (b0<<24 build-up)
+	LSR   R19, R6, R25
+	MOVHU (R22)(R25<<1), R26
+	AND   $0xff, R26, R0          // nbBits
+	LSR   $8, R26, R26            // symbol byte
+	ORR   R26, R14, R14
+	LSL   R0, R6, R6
+	ADD   R0, R10, R10
+	LSR   R19, R6, R25
+	MOVHU (R22)(R25<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	LSL   $8, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R6, R6
+	ADD   R0, R10, R10
+	LSR   R19, R6, R25
+	MOVHU (R22)(R25<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	LSL   $16, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R6, R6
+	ADD   R0, R10, R10
+	LSR   R19, R6, R25
+	MOVHU (R22)(R25<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	LSL   $24, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R6, R6
+	ADD   R0, R10, R10
+	MOVW  R14, (R24)              // 4 bytes coalesced
+
+	// ---- stream 1 at R24 + dstEvery ----
+	ADD   R21, R24, R25
+	CMP   $32, R11
+	BLT   h4x8_s1_d
+	SUB   $32, R11, R11
+	SUB   $4, R3, R3
+	MOVD  (RSP), R26
+	MOVD  48(R26), R26            // br1.in.ptr
+	MOVWU (R26)(R3), R26
+	LSL   R11, R26, R26
+	ORR   R26, R7, R7
+h4x8_s1_d:
+	MOVD  ZR, R14
+	LSR   R19, R7, R26
+	MOVHU (R22)(R26<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R7, R7
+	ADD   R0, R11, R11
+	LSR   R19, R7, R26
+	MOVHU (R22)(R26<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	LSL   $8, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R7, R7
+	ADD   R0, R11, R11
+	LSR   R19, R7, R26
+	MOVHU (R22)(R26<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	LSL   $16, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R7, R7
+	ADD   R0, R11, R11
+	LSR   R19, R7, R26
+	MOVHU (R22)(R26<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	LSL   $24, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R7, R7
+	ADD   R0, R11, R11
+	MOVW  R14, (R25)
+
+	// ---- stream 2 at R24 + 2*dstEvery ----
+	ADD   R21, R24, R25
+	ADD   R21, R25, R25
+	CMP   $32, R12
+	BLT   h4x8_s2_d
+	SUB   $32, R12, R12
+	SUB   $4, R4, R4
+	MOVD  (RSP), R26
+	MOVD  96(R26), R26            // br2.in.ptr
+	MOVWU (R26)(R4), R26
+	LSL   R12, R26, R26
+	ORR   R26, R8, R8
+h4x8_s2_d:
+	MOVD  ZR, R14
+	LSR   R19, R8, R26
+	MOVHU (R22)(R26<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R8, R8
+	ADD   R0, R12, R12
+	LSR   R19, R8, R26
+	MOVHU (R22)(R26<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	LSL   $8, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R8, R8
+	ADD   R0, R12, R12
+	LSR   R19, R8, R26
+	MOVHU (R22)(R26<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	LSL   $16, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R8, R8
+	ADD   R0, R12, R12
+	LSR   R19, R8, R26
+	MOVHU (R22)(R26<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	LSL   $24, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R8, R8
+	ADD   R0, R12, R12
+	MOVW  R14, (R25)
+
+	// ---- stream 3 at R24 + 3*dstEvery ----
+	ADD   R21, R24, R25
+	ADD   R21, R25, R25
+	ADD   R21, R25, R25
+	CMP   $32, R13
+	BLT   h4x8_s3_d
+	SUB   $32, R13, R13
+	SUB   $4, R5, R5
+	MOVD  (RSP), R26
+	MOVD  144(R26), R26           // br3.in.ptr
+	MOVWU (R26)(R5), R26
+	LSL   R13, R26, R26
+	ORR   R26, R9, R9
+h4x8_s3_d:
+	MOVD  ZR, R14
+	LSR   R19, R9, R26
+	MOVHU (R22)(R26<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R9, R9
+	ADD   R0, R13, R13
+	LSR   R19, R9, R26
+	MOVHU (R22)(R26<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	LSL   $8, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R9, R9
+	ADD   R0, R13, R13
+	LSR   R19, R9, R26
+	MOVHU (R22)(R26<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	LSL   $16, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R9, R9
+	ADD   R0, R13, R13
+	LSR   R19, R9, R26
+	MOVHU (R22)(R26<<1), R26
+	AND   $0xff, R26, R0
+	LSR   $8, R26, R26
+	LSL   $24, R26, R26
+	ORR   R26, R14, R14
+	LSL   R0, R9, R9
+	ADD   R0, R13, R13
+	MOVW  R14, (R25)
+
+	ADD   $4, R24, R24
+	B     h4x8_cond
+
+h4x8_done:
+	// Same sentinel-form restore as skeleton-4x.s.tmpl: value =
+	// (Load64(in, off) | 1) << bitsRead per stream (raw writeback
+	// over-counted consumed and under-decoded tails — 920B round lesson).
+	MOVD  (RSP), R1
+	MOVD  (R1), R25              // br0.in.ptr
+	MOVD  (R25)(R2), R26         // Load64(in, off)
+	ORR   $1, R26, R26
+	LSL   R10, R26, R26
+	MOVD  R2, 24(R1)
+	MOVD  R26, 32(R1)
+	MOVB  R10, 40(R1)
+	MOVD  48(R1), R25            // br1.in.ptr
+	MOVD  (R25)(R3), R26
+	ORR   $1, R26, R26
+	LSL   R11, R26, R26
+	MOVD  R3, 72(R1)
+	MOVD  R26, 80(R1)
+	MOVB  R11, 88(R1)
+	MOVD  96(R1), R25            // br2.in.ptr
+	MOVD  (R25)(R4), R26
+	ORR   $1, R26, R26
+	LSL   R12, R26, R26
+	MOVD  R4, 120(R1)
+	MOVD  R26, 128(R1)
+	MOVB  R12, 136(R1)
+	MOVD  144(R1), R25           // br3.in.ptr
+	MOVD  (R25)(R5), R26
+	ORR   $1, R26, R26
+	LSL   R13, R26, R26
+	MOVD  R5, 168(R1)
+	MOVD  R26, 176(R1)
+	MOVB  R13, 184(R1)
+	MOVD  ctx+0(FP), R0
+	SUB   R20, R24, R25           // slot bytes consumed per stream
+	LSL   $2, R25, R25            // decoded counts all 4 streams
+	MOVD  R25, 40(R0)             // ctx.decoded
+	RET

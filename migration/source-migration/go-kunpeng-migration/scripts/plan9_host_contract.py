@@ -50,10 +50,14 @@ def gate_symbols(contract, root: pathlib.Path):
     return missing
 
 
-def gate_layouts(contract, root: pathlib.Path, keep_probe: bool):
+def run_layout_probe(contract, root: pathlib.Path, keep_probe: bool):
+    """Probe the host's real struct layouts. Returns {name.field: offset} for
+    every declared struct field; fields the probe could not measure (compile
+    failure — the field does not exist on this host) are absent from the dict,
+    with failures listed in the second return value."""
     structs = contract.get("structs") or {}
     if not structs:
-        return None  # nothing to assert
+        return {}, []
     # group by package dir: the probe file must live in the same package as the type
     pkg_dirs = {}
     for name in structs:
@@ -65,15 +69,18 @@ def gate_layouts(contract, root: pathlib.Path, keep_probe: bool):
             fail(f"structs.{name}.package={pkg} 目录不存在于 {root}")
         pkg_dirs[pkg] = d
 
-    verdicts = []
+    got = {}
+    failures = []
     tmp_files = []
     for pkg, d in pkg_dirs.items():
         body = []
+        wanted = []
         for name, spec in structs.items():
             if spec["package"] != pkg:
                 continue
             typ = spec["type"]
-            for field, want in (spec.get("fields") or {}).items():
+            for field in (spec.get("fields") or {}):
+                wanted.append((name, field))
                 body.append(f'\tfmt.Printf("OFFSET {name}.{field}=%d\\n",')
                 body.append(f'\t\tunsafe.Offsetof({typ}{{}}.{field}))')
         src = "\n".join(
@@ -86,17 +93,16 @@ def gate_layouts(contract, root: pathlib.Path, keep_probe: bool):
                               cwd=root, capture_output=True, text=True)
         out = proc.stdout
         probe_err = (proc.stderr or "").strip().splitlines()
-        for name, spec in structs.items():
-            if spec["package"] != pkg:
-                continue
-            for field, want in (spec.get("fields") or {}).items():
-                m = re.search(rf"OFFSET {re.escape(name)}.{re.escape(field)}=(\d+)", out)
-                verdicts.append((f"{name}.{field}", int(want), int(m.group(1)) if m else None, pkg,
-                                 probe_err[-2:] if not m else []))
+        for name, field in wanted:
+            m = re.search(rf"OFFSET {re.escape(name)}.{re.escape(field)}=(\d+)", out)
+            if m:
+                got[f"{name}.{field}"] = int(m.group(1))
+            else:
+                failures.append((f"{name}.{field}", probe_err[-2:] if probe_err else ["no probe output"]))
     if not keep_probe:
         for pf in tmp_files:
             pf.unlink(missing_ok=True)
-    return verdicts
+    return got, failures
 
 
 def _pkg_name(d: pathlib.Path):
@@ -108,8 +114,50 @@ def _pkg_name(d: pathlib.Path):
     return d.name
 
 
+def gate_layouts(contract, root: pathlib.Path, keep_probe: bool):
+    """Verify mode: probe the host and compare against the declared offsets."""
+    structs = contract.get("structs") or {}
+    if not structs:
+        return None  # nothing to assert
+    got, failures = run_layout_probe(contract, root, keep_probe)
+    verdicts = []
+    for name, spec in structs.items():
+        for field, want in (spec.get("fields") or {}).items():
+            key = f"{name}.{field}"
+            g = got.get(key)
+            err = next((e for k, e in failures if k == key), ["no probe output"]) if g is None else []
+            verdicts.append((key, int(want), g, spec["package"], err))
+    return verdicts
+
+
+def probe_bindings(contract, root: pathlib.Path, keep_probe: bool):
+    """Probe mode for per-host derivation (V2): emit KEY=VALUE lines for the
+    recipe's layout_bindings (KEY → struct.field), ready for
+    `plan9_recipe_gen.py compose --binding`. A missing field is a hard stop —
+    compose would otherwise render an unbound placeholder."""
+    bindings = contract.get("layout_bindings") or {}
+    if not bindings:
+        print("PROBE_SKIP: recipe 无 layout_bindings（无 per-host 派生占位符）")
+        return
+    # structs declarations carry package/type; bindings reference them
+    struct_names = {b["struct"] for b in bindings.values()}
+    probe_contract = {"structs": {n: s for n, s in (contract.get("structs") or {}).items() if n in struct_names}}
+    for n in struct_names:
+        if n not in probe_contract["structs"]:
+            fail(f"layout_bindings 引用的 struct {n!r} 未在 host_contract.structs 声明")
+    got, failures = run_layout_probe(probe_contract, root, keep_probe)
+    for key, spec in bindings.items():
+        ref = f"{spec['struct']}.{spec['field']}"
+        if ref not in got:
+            _, err = next(((k, e) for k, e in failures if k == ref), (ref, ["no probe output"]))
+            fail(f"layout_bindings.{key}: 宿主无 {ref}（探针错误: {' | '.join(err)}）——该字段在此宿主上不存在，per-host 派生无法进行")
+        print(f"{key}={got[ref]}")
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("mode", nargs="?", choices=["verify", "probe"], default="verify",
+                    help="verify=接线前契约核对（默认）；probe=按 layout_bindings 输出 KEY=VALUE 渲染绑定（V2 per-host 派生）")
     ap.add_argument("--recipe", required=True)
     ap.add_argument("--project-root", required=True)
     ap.add_argument("--keep-probe", action="store_true")
@@ -123,6 +171,10 @@ def main():
     root = pathlib.Path(a.project_root).resolve()
     if not root.is_dir():
         fail(f"PROJECT_ROOT 不存在: {root}")
+
+    if a.mode == "probe":
+        probe_bindings(contract, root, a.keep_probe)
+        return
 
     missing = gate_symbols(contract, root)
     if missing:

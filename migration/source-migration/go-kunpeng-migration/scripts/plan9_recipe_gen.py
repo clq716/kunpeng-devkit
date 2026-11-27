@@ -273,9 +273,17 @@ def compose_recipe(args):
             return alt, alt_go, (alt_path, alt_go_path)
 
         generated = []
+        # per-host derivation (V2): --binding KEY=VALUE overrides spec scalars
+        cli_bindings = {}
+        for pair in getattr(args, "binding", None) or []:
+            k, _, v = pair.partition("=")
+            if not k or not v:
+                raise ValueError(f"--binding 需要 KEY=VALUE 形式，得到 {pair!r}")
+            cli_bindings[k.upper()] = v
         for spec in variants_spec:
             vals = {k.upper(): str(v) for k, v in spec.items() if k != "name"}
             vals["PACKAGE"] = package
+            vals.update(cli_bindings)
             blocks = emit_blocks.get(spec.get("format", "s2")) or {}
             alt_tmpl, alt_go, alt_paths = alt_templates(spec)
             if alt_tmpl is not None:
@@ -297,6 +305,18 @@ def compose_recipe(args):
                 if ref.is_file():
                     value = ref.read_text(encoding="utf-8")
                 asm = asm.replace("{{" + key.upper() + "}}", value)
+            # Leftover-placeholder guard: an unbound {{PLACEHOLDER}} would
+            # silently land in the emitted assembly/Go (e.g. a per-host
+            # derivation binding the host cannot supply) — fail loudly here.
+            for out_name, rendered in (("asm", asm), ("go", go_src)):
+                if rendered is None:
+                    continue
+                leftover = re.findall(r"\{\{[A-Z_][A-Z0-9_]*\}\}", rendered)
+                if leftover:
+                    raise ValueError(
+                        f"{spec['name']} {out_name}: 渲染后残留未绑定占位符 {sorted(set(leftover))} "
+                        "——补 variants_spec 默认值或传 --binding（per-host 派生缺宿主字段时 "
+                        "host_contract probe 会先行报错）")
             asm_file = output_dir / f"{spec['name']}_arm64.s"
             asm_file.write_text(asm, encoding="utf-8")
             # Provenance (P3 failure path): which recipe assets produced this
@@ -512,6 +532,8 @@ def main():
     compose.add_argument("--recipe", required=True, type=Path, help="Recipe JSON path")
     compose.add_argument("--output", required=True, type=Path)
     compose.add_argument("--package", help="Go package for generated declarations (file mode)")
+    compose.add_argument("--binding", action="append", metavar="KEY=VALUE",
+                         help="Override a template scalar (per-host derivation: probe-emitted offsets)")
     compose.add_argument("--allow-stub", action="store_true", help="Permit the legacy inline stub mode (placeholder ABI, no region rendering)")
 
     listing = sub.add_parser("list", help="List bundled recipes with kernel shapes (bucket-4a family lookup)")

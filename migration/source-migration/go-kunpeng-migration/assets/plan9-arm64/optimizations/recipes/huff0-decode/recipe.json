@@ -38,7 +38,11 @@
   }
  ],
  "constants_table": {
-  "source": "decompress1x_main_loop_amd64 + bitReaderShifted contract"
+  "source": "decompress1x_main_loop_amd64 + bitReaderShifted contract",
+  "dispatch_thresholds": {
+   "use8bit": "actualTableLog <= 8 (decompress_amd64.go:53)",
+   "fallback_go": "cap(dst) < 800 (fallback8BitSize, decompress_amd64.go:28-29)"
+  }
  },
  "assertion_manifest": {
   "differential": "amd64-faithful simulation oracle mirroring decompress1x/4x_main_loop_amd64 semantics (oracle NOT derived from this skeleton — workflow hard constraint 11) + decoded-count parity + output byte equality; 62-byte well-formed input minimum"
@@ -56,13 +60,24 @@
    "frame": 0,
    "level": 1,
    "skeleton": "4x"
+  },
+  {
+   "name": "h4x8",
+   "symbol": "decompress4xMainLoopArm648B",
+   "skeleton": "4x8",
+   "frame": 0,
+   "level": 1
   }
  ],
  "skeleton_files": {
   "asm": "skeleton.s.tmpl",
   "go": "skeleton.go.tmpl",
   "4x": "skeleton-4x.s.tmpl",
-  "4x_go": "skeleton-4x.go.tmpl"
+  "4x_go": "skeleton-4x.go.tmpl",
+  "4x8": "skeleton-4x8.s.tmpl",
+  "4x8_go": "skeleton-4x8.go.tmpl",
+  "wrapper": "wrapper.go.tmpl",
+  "test": "differential_test.go.tmpl"
  },
  "package": "huff0"
 }
