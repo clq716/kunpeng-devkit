@@ -123,9 +123,15 @@ PY
 run() { "$@" 2>&1 | tail -5; return ${PIPESTATUS[0]}; }
 
 # ── 检测项目特征 ──
+# 宿主 GOROOT 泄漏到自部署工具链会导致安装失败（实测：env -u GOROOT 重试才成功）
+unset GOROOT
 HAS_ASM=0; HAS_CGO=0; BUILD_SYS=""
 if [[ -d "$PROJECT_ROOT" ]]; then
     find "$PROJECT_ROOT" -name "*.s" -not -path "*/.git/*" -type f | head -1 | grep -q . && HAS_ASM=1
+# Sonic Native 探测：仅这类项目需要 asm2arm_tool（实测无 Sonic Native 项目白装 60-90 分钟 LLVM）
+SONIC_NATIVE=0
+grep -qs "sonic" "$PROJECT_ROOT/go.mod" "$PROJECT_ROOT/go.sum" 2>/dev/null && SONIC_NATIVE=1
+grep -rqs --include="*.go" "bytedance/sonic" "$PROJECT_ROOT" 2>/dev/null && SONIC_NATIVE=1
     grep -rl 'import "C"' "$PROJECT_ROOT" --include="*.go" 2>/dev/null | head -1 | grep -q . && HAS_CGO=1
     [[ -f "$PROJECT_ROOT/go.mod" ]] && BUILD_SYS="go_mod"
     [[ -f "$PROJECT_ROOT/WORKSPACE" ]] && BUILD_SYS="bazel"
@@ -455,6 +461,7 @@ for key in go_cpg devkit encoder objdump gcc benchstat asm2arm_tool; do
     case "$when" in
         always)    needed=1 ;;
         has_asm)   [[ "$HAS_ASM" == "1" ]] && needed=1 ;;
+        sonic_native) [[ "$SONIC_NATIVE" == "1" ]] && needed=1 ;;
         aarch64)   [[ "$IS_AARCH64" == "yes" ]] && needed=1 ;;
     esac
     if (( needed == 0 )); then

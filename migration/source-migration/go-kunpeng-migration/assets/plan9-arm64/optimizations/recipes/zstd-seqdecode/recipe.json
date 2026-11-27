@@ -63,5 +63,26 @@
   "go": "skeleton.go.tmpl",
   "test": "differential_test.go.tmpl"
  },
- "package": "zstd"
+ "package": "zstd",
+ "host_contract": {
+  "canonical": "上游 klauspost/compress v1.18.0 布局（without-arm 基线）",
+  "required_symbols": [
+   "decodeAsmHook",
+   "decodeGo",
+   "seqVals",
+   "maxCompressedBlockSize"
+  ],
+  "structs": {
+   "bitReader": {
+    "package": "zstd",
+    "type": "bitReader",
+    "fields": {
+     "value": 24,
+     "cursor": 32,
+     "bitsRead": 40
+    }
+   }
+  },
+  "notes": "偏移按上游 v1.18.0（in[0:24] value[24] cursor[32] bitsRead[40]）。旧 3 字段 fork 树（bitsRead@32 无 cursor，如 z08 候选树）不匹配本声明：以 Gate-1 探针实测为准，须改模板偏移或使用宿主 overlay。decodeAsmHook/decodeGo 由 integrate.py 拆分产生，接线前必须已存在"
+ }
 }

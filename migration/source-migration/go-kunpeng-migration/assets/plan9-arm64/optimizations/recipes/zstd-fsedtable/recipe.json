@@ -62,5 +62,15 @@
   "go": "skeleton.go.tmpl",
   "test": "differential_test.go.tmpl"
  },
- "package": "zstd"
+ "package": "zstd",
+ "host_contract": {
+  "canonical": "上游 fseDecoder/decSymbol 布局（ctx 经指针传字段，asm 不硬编码 struct 偏移）",
+  "required_symbols": [
+   "buildDtableAsmHook",
+   "buildDtableGo",
+   "maxSymbolValue",
+   "maxTablesize"
+  ],
+  "notes": "buildDtableAsmHook/buildDtableGo 由 integrate.py 拆分产生；宿主 fseDecoder 字段顺序变化不影响内核（指针间接），但 decSymbol 位域 [7:0]/[15:8]/[31:16]/[63:32] 若上游变更须同步模板"
+ }
 }

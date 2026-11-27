@@ -59,3 +59,6 @@
 判定：
 - sve 标志在 + VL 有收益 + PMU 清单非空 → 择优打分函数按此清单定稿
 - 任何一项不成立 → 回到 arm64-performance-patterns.md 待补项清单重新评估主线
+
+（P0-1 实测产出的 ISA 知识与工具链注意项归 arm64-performance-patterns.md 定式 9 与工作流工具链路线表，本文只保留门禁定义与判定。）
+

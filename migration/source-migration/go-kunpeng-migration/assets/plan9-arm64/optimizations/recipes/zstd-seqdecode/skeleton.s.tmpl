@@ -29,7 +29,8 @@
 // llState[72:80] mlState[80:88] ofState[88:96] iteration[96:104] prev[104:112]
 // maxBits[112:120] seqs[120:128] litRemain[144:152] maxBlockSize[152:160]
 // seqSize[160:168] (out) ll[168:176] mo[176:184] ml[184:192] (diagnostics)
-// br[192:200]. decSymbol (uint64): nbBits[7:0] addBits[15:8] newState[31:16]
+// br[192:200] (*bitReader: in[0:24] value[24:32] cursor[32:40] bitsRead[40]).
+// decSymbol (uint64): nbBits[7:0] addBits[15:8] newState[31:16]
 // baseline[63:32]. seqVals: ll[0:8] ml[8:16] mo[16:24].
 #include "textflag.h"
 
@@ -53,9 +54,9 @@ TEXT ·{{SYMBOL}}(SB), NOSPLIT, $24-16
 	MOVD  152(R0), R20               // maxBlockSize
 	MOVD  192(R0), R1
 	MOVD  R1, 16(RSP)                // spill br
-	MOVBU 32(R1), R10                // prime the reader cache
+	MOVBU 40(R1), R10                // bitsRead
 	MOVD  24(R1), R11
-	MOVD  8(R1), R12
+	MOVD  32(R1), R12                // cursor
 	MOVD  (R1), R13
 	MOVD  ZR, R19                    // seqSize
 
@@ -268,8 +269,8 @@ dc_writeback:
 	// reader cache back into br, then the ctx fields
 	MOVD  16(RSP), R1
 	MOVD  R11, 24(R1)                // value
-	MOVD  R12, 8(R1)                 // in len
-	MOVBU R10, 32(R1)                // bitsRead
+	MOVD  R12, 32(R1)                // cursor
+	MOVBU R10, 40(R1)                // bitsRead
 	MOVD  8(RSP), R22
 	MOVD  R19, 160(R22)              // seqSize
 	MOVD  R9, 96(R22)                // iteration remaining

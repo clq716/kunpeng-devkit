@@ -108,5 +108,16 @@
   ],
   "test": "differential_test.go.tmpl"
  },
- "package": "s2"
+ "package": "s2",
+ "host_contract": {
+  "canonical": "宿主 s2/lz4convert.go + lz4sconvert.go 及 hasAmd64Asm 门控",
+  "required_files": [
+   "s2/lz4convert.go",
+   "s2/lz4sconvert.go"
+  ],
+  "required_symbols": [
+   "hasAmd64Asm"
+  ],
+  "notes": "SKILL-09 实证：包装曾引用上游独有 cvtGoLZ4*，fork 已重构为 LZ4Converter API——镜像生成（gen_mirror.py）以宿主现行转换器源为准，不假设符号名"
+ }
 }

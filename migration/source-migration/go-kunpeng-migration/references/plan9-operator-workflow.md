@@ -118,7 +118,7 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 
 | 路线 | 适用条件 | 候选产物形态 |
 |------|---------|-------------|
-| B. 上游 Go 原生 SVE 助记符（go1.26.11 实测稳定线仍无；1.27.3 需 `GOEXPERIMENT=simd`，默认未开启；语法按上游 `arm64sveenc.s`，即 `plan9_sve_syntax.py` 的 `go-simd` 方言） | 项目工具链开启后 P0-1 探针通过 | 常规 `.s` 文件，SVE 指令直写；`plan9_emit` 逐条探针，未通过的形式落 WORD |
+| B. 上游 Go 原生 SVE 助记符（go1.26.11 实测稳定线仍无；1.27.3 需 `GOEXPERIMENT=simd`，默认未开启；语法按上游 `arm64sveenc.s`，即 `plan9_sve_syntax.py` 的 `go-simd` 方言）；调用须 `env -u GOROOT`（宿主 GOROOT 泄漏会串工具链，实测致编译失败） | 项目工具链开启后 P0-1 探针通过 | 常规 `.s` 文件，SVE 指令直写；`plan9_emit` 逐条探针，未通过的形式落 WORD |
 | C. sve-as 生成 opcode 字节，以 WORD 常量嵌入 `.s`（klauspost/reedsolomon 生产先例） | 官方 stable 工具链且不能等 | 字节码嵌入的 `.s` + 生成脚本 |
 | C'. **gcc + objdump 提取编码（实测推荐，当前常态路线）** | go1.16~1.26 实测均无 SVE 助记符（go1.16.15/go1.24.6/go1.26.11 实测报 unrecognized，GOROOT arm64 指令表无 SVE） 的官方工具链；本机 gcc 支持 `-march=armv8-a+sve` | 同 C，编码由 binutils 权威生成、三重校验，见 [go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) |
 
@@ -297,10 +297,11 @@ python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-r
 3. **已生成无收益**——候选实测无显著改善：在候选清单记录撤回依据与 workload，不回炉。
 4. **状态机内核**——拆分为两个子桶：
    **4a 有配方**——同族判定两步走，两步均过才组合生成：
-   1. 机械查形状：`python3 scripts/plan9_recipe_gen.py list --family <形状族> [--trait <特征>]`。形状族词表与分派矩阵检测属性对齐（serial-bitstream-decode / serial-bitstream-encode / hash-chain-matcher / block-entropy-coder / sequence-execute）；配方在 recipe.json 的 `kernel_shape.family` + `traits` 声明，新配方必填。
+   1. 机械查形状：`python3 scripts/plan9_recipe_gen.py list --family <形状族> [--trait <特征>]`。形状族以配方库实际声明为准——先不带 --family 运行 list 枚举全部（当前库含 serial-bitstream-decode / serial-bitstream-encode / hash-chain-matcher / block-entropy-coder / copy-engine-loop / table-scatter-build / serial-format-convert；旧词表中的 sequence-execute 在库中无配方，实测曾因按文档词表查询漏检全部 zstd 序列配方）；配方在 recipe.json 的 `kernel_shape.family` + `traits` 声明，新配方必填。
    2. agent 覆核：对命中候选按 CPG 检测属性核对 traits 与 ABI/表结构（如两级 Huffman 表 + match-copy → flate-decode 而非 huff0-decode），并确认包形态可套（compose 是 project-agnostic 的）。
    3. 组合生成四要素：骨架（手写状态链，配方声明 carried_state 与 exits）、子区域模板渲染（引用优化库 regions，配方声明 skeleton_regions 与对应 template，compose 校验分支存在）、常量表驱动（配方声明 constants_table，从 Go 类型定义机械推导）、差分锚定（assertion_manifest 的 differential 字段写明阶段 5 oracle 来源，锚定按硬约束 11）。使用 `plan9_recipe_gen.py compose` 生成骨架框架；首次配方建设 = 从已有分析资产按 schema 重组；后续同族内核直接消费配方，骨架部分由 agent 填充非模板区域。
    4. 接线判断锚定产物证据：对任何候选的接线/拒绝判断，引用 `build/migrate/build/<配方>/` 产物文件路径并附实测计数（compose 输出 JSON 的 `sve_markers`/`bl_count` 字段自动携带）；判断只基于当前产物的实测计数（曾发生：含 52 处 SVE WORD、BL=0 的变体被凭印象判为"无向量指令"而错误拒绝接线）。SVE 骨架产物的 `sve_markers` 为 0 即接线不合格信号。
+   5. **接线前宿主契约门禁（强制）**：`python3 scripts/plan9_host_contract.py --recipe <recipe.json> --project-root "$PROJECT_ROOT"`——核对配方 `host_contract` 声明：Gate-2 宿主符号/文件存在性（SKILL-10 类）；Gate-1 结构体偏移探针断言（SKILL-01 类——同名字段偏移错在覆核与测试前都不可见，实测曾致 seqdecode 首序列全线失败）。声明与宿主不符时禁止接线：先修模板偏移或 host_contract（canonical 见各配方声明；旧 fork 基线如 3 字段 bitReader 树按声明内 overlay 说明处理）。配方无 host_contract 声明则跳过本门禁（新配方建议必填）。
 
 **差分 harness 用生成器起步**：`scripts/plan9_diff_test_gen.py --recipe <recipe.json> --output <dir> --package <pkg> --oracle amd64|pure-go` 生成差分测试骨架（固定种子语料、oracle 桩、比较函数桩、P0-2 压测骨架），agent 只填 oracle 实现与调用适配两个 TODO，直接从生成器起步（手写同类骨架实测约 700 行，占阶段 4 耗时大头）。
 

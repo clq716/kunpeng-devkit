@@ -462,6 +462,34 @@ def list_recipes(args):
     return {"recipes_root": str(recipes_root), "matched": len(rows), "recipes": rows}
 
 
+def merge_variants(args):
+    """Concatenate variant .s files into one assembly file, deduplicating the
+    repeated header includes (SKILL-13: each variant carries
+    `#include "textflag.h"`; naive concatenation trips the arm64 assembler's
+    `redefinition of macro: NOPROF`). Include lines keep their first occurrence;
+    a blank line separates variants."""
+    inputs = args.inputs
+    outputs = []
+    seen_includes = set()
+    for i, src in enumerate(inputs):
+        text = src.read_text(encoding="utf-8")
+        if i:
+            outputs.append("")
+        for line in text.splitlines():
+            if line.startswith("#include"):
+                key = line.strip()
+                if key in seen_includes:
+                    continue
+                seen_includes.add(key)
+            outputs.append(line)
+    args.output.write_text("\n".join(outputs) + "\n", encoding="utf-8")
+    return {
+        "output": str(args.output),
+        "inputs": [str(s) for s in inputs],
+        "deduped_includes": len(seen_includes),
+    }
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -490,6 +518,10 @@ def main():
     listing.add_argument("--family", help="Filter by kernel-shape family (e.g. serial-bitstream-decode)")
     listing.add_argument("--trait", help="Filter by a required trait (e.g. match-copy)")
 
+    merge = sub.add_parser("merge", help="Merge variant .s files into one, deduping repeated #include lines (SKILL-13)")
+    merge.add_argument("--inputs", nargs="+", required=True, type=Path)
+    merge.add_argument("--output", required=True, type=Path)
+
     args = p.parse_args()
     try:
         if args.command == "gen":
@@ -498,6 +530,8 @@ def main():
             result = compose_recipe(args)
         elif args.command == "list":
             result = list_recipes(args)
+        elif args.command == "merge":
+            result = merge_variants(args)
         else:
             result = gen_entries(args)
         print(json.dumps(result, ensure_ascii=False, indent=1))

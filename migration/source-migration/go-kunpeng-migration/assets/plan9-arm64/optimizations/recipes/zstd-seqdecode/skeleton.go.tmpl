@@ -85,7 +85,7 @@ func (s *sequenceDecs) decodeArm64Wrapper(seqs []seqVals) error {
 			offsets:     s.offsets,
 			prevOffset:  s.prevOffset,
 			literals:    s.literals,
-			br:          &bitReader{in: s.br.in, value: s.br.value, bitsRead: s.br.bitsRead},
+			br:          &bitReader{in: s.br.in, value: s.br.value, cursor: s.br.cursor, bitsRead: s.br.bitsRead},
 			windowSize:  s.windowSize,
 			maxBits:     s.maxBits,
 		}
@@ -152,18 +152,22 @@ func (s *sequenceDecs) decodeArm64Wrapper(seqs []seqVals) error {
 			}
 			panic("seqdecode shadow divergence: seqVals differ")
 		}
-		if shadow.seqSize != asmSeqSize {
-			panic(fmt.Sprintf("seqdecode shadow divergence: seqSize go=%d asm=%d (err=%v)",
-				shadow.seqSize, asmSeqSize, gerr))
-		}
-		if shadow.prevOffset != asmPrev {
-			panic(fmt.Sprintf("seqdecode shadow divergence: prevOffset go=%v asm=%v (err=%v)",
-				shadow.prevOffset, asmPrev, gerr))
-		}
-		if shadow.br.value != s.br.value || shadow.br.bitsRead != s.br.bitsRead || len(shadow.br.in) != len(s.br.in) {
-			panic(fmt.Sprintf("seqdecode shadow divergence: reader go=%x/%d/%d asm=%x/%d/%d (err=%v)",
-				shadow.br.value, shadow.br.bitsRead, len(shadow.br.in),
-				s.br.value, s.br.bitsRead, len(s.br.in), gerr))
+		// 状态写回仅两侧均成功时比对：decodeGo 中途错误不写回本地状态，而内核
+		// 交回部分状态；出错的序列流已死，错误值是唯一可观察量。
+		if gerr == nil && asmVerdict == nil {
+			if shadow.seqSize != asmSeqSize {
+				panic(fmt.Sprintf("seqdecode shadow divergence: seqSize go=%d asm=%d",
+					shadow.seqSize, asmSeqSize))
+			}
+			if shadow.prevOffset != asmPrev {
+				panic(fmt.Sprintf("seqdecode shadow divergence: prevOffset go=%v asm=%v",
+					shadow.prevOffset, asmPrev))
+			}
+			if shadow.br.value != s.br.value || shadow.br.cursor != s.br.cursor || shadow.br.bitsRead != s.br.bitsRead || len(shadow.br.in) != len(s.br.in) {
+				panic(fmt.Sprintf("seqdecode shadow divergence: reader go=%x/%d/%d/%d asm=%x/%d/%d/%d",
+					shadow.br.value, shadow.br.cursor, shadow.br.bitsRead, len(shadow.br.in),
+					s.br.value, s.br.cursor, s.br.bitsRead, len(s.br.in)))
+			}
 		}
 	}
 

@@ -33,8 +33,11 @@ var seqExecAsm = func() bool {
 
 // arm64 dispatch mirroring the amd64 executeSimple.
 func (s *sequenceDecs) executeSimple(seqs []seqVals, hist []byte) error {
-	// Ensure we have enough output size...
-	if len(s.out)+s.seqSize+compressedBlockOverAlloc > cap(s.out) {
+	// Grow only if the block does not fit; lacking just the slack is handled
+	// by the safe copies below, so a buffer sized exactly to the frame is not
+	// reallocated (the old overAlloc condition reallocates exact-capacity
+	// buffers and fails TestDecodeAllExactCapacity on klauspost/compress).
+	if len(s.out)+s.seqSize > cap(s.out) {
 		addBytes := s.seqSize + len(s.out) + compressedBlockOverAlloc
 		s.out = append(s.out, make([]byte, addBytes)...)
 		s.out = s.out[:len(s.out)-addBytes]
