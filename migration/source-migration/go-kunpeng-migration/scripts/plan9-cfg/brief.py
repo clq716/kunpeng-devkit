@@ -211,6 +211,54 @@ def suggest_routes(
     return routes, tiers
 
 
+TIER_SUFFIX_RE = re.compile(
+    r"(?:_?(?:avx512\w*|avx2|avx|bmi2|bmi|sse\d*|amd64|archv\d+|v\d+))+$",
+    re.I,
+)
+
+
+def annotate_variant_families(briefs: List[Dict[str, Any]]) -> None:
+    """Group multi-tier x86 sibling variants (e.g. *_amd64 vs *_bmi2) and flag redundant x86 tiers.
+
+    Absorbs the useful variant-deduplication capability of deleted `plan9_tier_select.py`.
+    """
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for b in briefs:
+        raw_sym = b.get("symbol", "").lstrip("·")
+        fam = TIER_SUFFIX_RE.sub("", raw_sym) or raw_sym
+        key = f"{b.get('file', '')}::{fam}"
+        b["variant_family"] = fam
+        groups.setdefault(key, []).append(b)
+
+    def tier_rank(item: Dict[str, Any]) -> Tuple[int, int, str]:
+        sym = item.get("symbol", "").lower()
+        tags = set(item.get("fingerprints", {}).get("isa_tags", []))
+        # Prefer portable baseline/AVX2/SSE variant over x86-specific BMI2/AVX-512 duplicates
+        is_bmi2 = 1 if ("bmi2" in sym or "bmi" in sym) else 0
+        is_avx512 = 1 if ("avx512" in sym or "AVX512" in tags) else 0
+        is_amd64 = 0 if "amd64" in sym else 1
+        return (is_bmi2, is_avx512, is_amd64, sym)
+
+    for _, members in groups.items():
+        if len(members) <= 1:
+            members[0]["variant_role"] = "primary"
+            members[0]["skip_reason"] = ""
+            continue
+        ranked = sorted(members, key=tier_rank)
+        primary = ranked[0]
+        primary_sym = primary.get("symbol", "").lstrip("·")
+        primary["variant_role"] = "primary"
+        primary["skip_reason"] = ""
+        for dup in ranked[1:]:
+            sym_l = dup.get("symbol", "").lower()
+            if "bmi2" in sym_l or "bmi" in sym_l or "avx512" in sym_l:
+                dup["variant_role"] = "redundant-x86-tier"
+                dup["skip_reason"] = f"Redundant x86 ISA tier of `{primary_sym}`; ARM64 merges into primary dispatch"
+            else:
+                dup["variant_role"] = "sibling-variant"
+                dup["skip_reason"] = ""
+
+
 def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str, Any]:
     # Map asm function_id -> Go host records
     host_by_fn: Dict[str, Dict[str, Any]] = {}
@@ -309,6 +357,11 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
             gc_writes=gc_writes,
         )
 
+        std_match = next((r for r in routes if r.startswith("standard-kernel:")), "")
+        c2p9_rec = bool(std_match) or len(insns) > 60 or any(
+            t in ("SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO") for t in isa_tags
+        )
+
         briefs.append({
             "function_id": fid,
             "symbol": fn.get("name", ""),
@@ -338,10 +391,14 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
             },
             "suggested_routes": routes,
             "recommended_tiers": tiers,
+            "matched_standard_kernel": std_match,
+            "c2plan9_recommended": c2p9_rec,
         })
 
+    annotate_variant_families(briefs)
+
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "function_count": len(briefs),
         "briefs": briefs,
     }
@@ -374,9 +431,12 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             lines.append(f"- **Cross-Block Vector Regs**: `{', '.join(fp['cross_block_vec_regs'])}`")
         if b["gc_pointer_writes"]:
             lines.append(f"- **GC SAFETY ALERT**: {len(b['gc_pointer_writes'])} direct Go pointer field write(s) — MUST move to Go host!")
+        if b.get("variant_role") == "redundant-x86-tier":
+            lines.append(f"- **Variant Role**: `redundant-x86-tier` — {b.get('skip_reason', '')}")
         lines.append(
             f"- **Advisory Route**: `{', '.join(b['suggested_routes'])}` | "
-            f"**Candidate Tiers**: `{', '.join(b['recommended_tiers'])}`"
+            f"**Candidate Tiers**: `{', '.join(b['recommended_tiers'])}` | "
+            f"**c2plan9 Recommended**: `{'yes' if b.get('c2plan9_recommended') else 'no'}`"
         )
         lines.append("")
     return "\n".join(lines)

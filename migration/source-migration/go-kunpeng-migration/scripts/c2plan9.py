@@ -4,21 +4,26 @@
 Design (Clang-only, Go 1.16+ compatible):
   1. Compiles C source with Clang using Go-runtime-safe flags:
        -O3 -ffreestanding -fno-builtin -fno-stack-protector
-       -ffixed-x28 -ffixed-x18 -mno-outline-atomics -fno-asynchronous-unwind-tables
-       -fomit-frame-pointer -march=armv8-a[+ext] -S
+       -ffixed-x28 -ffixed-x18 -ffixed-x30 -mno-outline-atomics
+       -fno-asynchronous-unwind-tables -fno-unwind-tables
+       -fomit-frame-pointer -fno-jump-tables -march=armv8-a[+ext] -S
   2. Parses Clang assembly output:
-       - Hard-rejects BL/BLR/SVC/BRK, external relocations, and any touch of x28/w28/x18/w18.
+       - Hard-rejects BL/BLR/SVC/BRK, external relocations, and any touch of
+         reserved registers (x28/g, x18/platform, x30/lr).
+       - Allows x29/fp ONLY when saved and restored in paired stack prologue/epilogue;
+         rejects unpaired x29 modifications.
+       - Translates stack adjustments (sub/add sp, pre/post-indexed [sp, #-N]! / [sp], #N)
+         to native Go Plan 9 `SUB/ADD $N, RSP` (preserving exact Go runtime `pcsp` tables)
+         within the 512B NOSPLIT budget.
        - Extracts local .rodata constant pools into Go Plan 9 DATA/GLOBL RODATA symbols.
        - Keeps control-flow labels & translates all ARM64 branch instructions to native
          Go Plan 9 branches (B, BEQ, BNE, ..., CBZ/CBNZ/CBZW/CBNZW, TBZ/TBNZ).
-       - Rewrites every internal `ret` to `B _c2p9_epilogue` (handles multi-return safely).
-       - Rewrites local .rodata `adrp + add/ldr` pairs to Plan 9 `MOVD $sym<>(SB), Rn` + load.
-       - Batch-assembles all remaining data/NEON/SVE/CRC/Crypto instructions in ONE
-         `clang -c` + `objdump -d` pass to emit verified `WORD $0x<hex> // <asm>` lines.
-  3. Synthesizes exact Go ABI0 prologue (FP -> AAPCS64 R0..R7 / F0..F7) and epilogue
-     (R0[, R1] / F0 -> ret+offset(FP); RET) directly from `--go-sig`.
-  4. Optional `--go` verification runs `go tool asm` on the generated `.s` to guarantee
-     the target Go toolchain (including Go 1.16) accepts every line cleanly.
+       - Rewrites every internal `ret` to `B <epilogue>` (handles multi-return safely).
+       - Batch-assembles all remaining data/NEON/SVE/CRC/Crypto instructions via
+         `clang -c` + `objdump -d` to emit verified `WORD $0x<hex> // <asm>` lines.
+  3. Supports single-file mode OR `--batch <manifest.json>` to compile multiple C/macro
+     variants into a single combined `*_arm64.s` + `*_arm64.go` (compatible with Go 1.16+).
+  4. Optional `--go` verification runs `go tool asm` on the generated `.s`.
 
 Python 3.9+ compatible, stdlib only.
 """
@@ -49,7 +54,8 @@ DEFAULT_OBJDUMP_CANDIDATES = (
     "objdump",
 )
 
-FORBIDDEN_REGS_RE = re.compile(r"\b(?:x28|w28|x18|w18)\b", re.I)
+FORBIDDEN_ALWAYS_RE = re.compile(r"\b(?:x28|w28|x18|w18|x30|w30|lr)\b", re.I)
+FP_REG_RE = re.compile(r"\b(?:x29|w29|fp)\b", re.I)
 FORBIDDEN_OPS = frozenset({"bl", "blr", "blraa", "blrab", "blraaz", "blrabz", "svc", "hvc", "smc", "brk"})
 
 # ARM64 condition code aliases -> Go Plan 9 B<cc>
@@ -94,6 +100,14 @@ GO_SCALAR_TYPES = {
 
 class TranspileError(RuntimeError):
     pass
+
+
+def to_legacy_build_tags(build_tags: str) -> str:
+    """Convert Go 1.17+ `//go:build` expression into Go 1.16 `// +build` line."""
+    s = " ".join(build_tags.strip().split())
+    if "||" not in s and "(" not in s:
+        return s.replace(" && ", ",")
+    return s.replace(" && ", ",").replace(" || ", " ")
 
 
 def find_executable(explicit: Optional[str], candidates: Tuple[str, ...], manifest_keys: Tuple[str, ...]) -> str:
@@ -171,8 +185,6 @@ def parse_param_list(text: str, prefix: str) -> List[Tuple[str, str]]:
         return name
 
     for item in raw_items:
-        # Check if item has both name and type: e.g. "a []byte" or "dst, src []byte"
-        # Single token that looks like a type (starts with * or [] or known type or pkg.Type)
         tokens = item.split(None, 1)
         if len(tokens) == 2:
             name, typ = tokens[0].strip(), tokens[1].strip()
@@ -201,7 +213,6 @@ def parse_param_list(text: str, prefix: str) -> List[Tuple[str, str]]:
                 pending_names.append(tok)
 
     if pending_names:
-        # All items were unnamed types (e.g., custom struct names or single return)
         for pn in pending_names:
             out.append((next_unnamed(), pn))
     return out
@@ -284,7 +295,6 @@ def parse_go_signature(sig: str, slice_mode: str = "ptr-len") -> Dict[str, Any]:
                 f"Unsupported Go parameter type {typ!r} in {sig!r}; pass pointer (*{typ}) or scalar/slice"
             )
 
-    # Go ABI0: return values start at 8-byte aligned offset after arguments
     if results:
         offset = align_up(offset, 8)
 
@@ -329,11 +339,11 @@ def parse_go_signature(sig: str, slice_mode: str = "ptr-len") -> Dict[str, Any]:
     }
 
 
-def sanitize_label(lbl: str) -> str:
+def sanitize_label(lbl: str, prefix: str = "") -> str:
     s = re.sub(r"[^A-Za-z0-9_]", "_", lbl.lstrip("."))
-    if not s or s[0].isdigit():
+    if not s or (not prefix and s[0].isdigit()):
         s = "L_" + s
-    return s
+    return f"{prefix}{s}"
 
 
 def decode_gas_string(lit: str) -> bytes:
@@ -374,10 +384,7 @@ def decode_gas_string(lit: str) -> bytes:
 
 
 def parse_rodata_and_func(asm_text: str, target_func: Optional[str]) -> Tuple[str, List[Tuple[str, str]], Dict[str, bytes]]:
-    """Parse Clang -S ARM64 assembly into (func_name, body_items, rodata_blobs).
-
-    body_items entries are ("label", raw_label) or ("insn", raw_instruction).
-    """
+    """Parse Clang -S ARM64 assembly into (func_name, body_items, rodata_blobs)."""
     lines = asm_text.splitlines()
     section = ".text"
     rodata: Dict[str, bytearray] = {}
@@ -387,12 +394,10 @@ def parse_rodata_and_func(asm_text: str, target_func: Optional[str]) -> Tuple[st
     cur_func: Optional[str] = None
 
     for raw in lines:
-        # Strip inline // comments (Clang ARM64 uses // comments)
         line = re.sub(r"//.*$", "", raw).strip()
         if not line:
             continue
 
-        # Section switches
         m_sec = re.match(r"^\.section\s+([^,\s]+)", line)
         if m_sec:
             section = m_sec.group(1)
@@ -407,7 +412,6 @@ def parse_rodata_and_func(asm_text: str, target_func: Optional[str]) -> Tuple[st
                 cur_func = None
             continue
 
-        # Handle .rodata constant pools
         if section.startswith(".rodata"):
             m_lbl = re.match(r"^([A-Za-z0-9_.$]+):$", line)
             if m_lbl:
@@ -446,9 +450,7 @@ def parse_rodata_and_func(asm_text: str, target_func: Optional[str]) -> Tuple[st
         if not section.startswith(".text"):
             continue
 
-        # Skip metadata directives in .text
         if line.startswith("."):
-            # Local labels like .LBB0_1:
             m_local = re.match(r"^(\.[A-Za-z0-9_.$]+):$", line)
             if m_local and cur_func is not None:
                 functions[cur_func].append(("label", m_local.group(1)))
@@ -456,7 +458,6 @@ def parse_rodata_and_func(asm_text: str, target_func: Optional[str]) -> Tuple[st
                 cur_func = None
             continue
 
-        # Global/function label
         m_flbl = re.match(r"^([A-Za-z_][A-Za-z0-9_.$]*):$", line)
         if m_flbl:
             lbl = m_flbl.group(1)
@@ -488,6 +489,23 @@ def parse_rodata_and_func(asm_text: str, target_func: Optional[str]) -> Tuple[st
         chosen = next(iter(functions))
 
     return chosen, functions[chosen], {k: bytes(v) for k, v in rodata.items() if v}
+
+
+def has_paired_fp_spill_restore(body_items: List[Tuple[str, str]]) -> bool:
+    """Return True iff Clang emits both a stack spill and a stack reload for fp/x29."""
+    saves = 0
+    restores = 0
+    for kind, val in body_items:
+        if kind != "insn":
+            continue
+        s = val.strip()
+        m_st = re.match(r"^(?:str|stp)\s+([^[]+),\s*\[\s*sp\b", s, re.I)
+        if m_st and FP_REG_RE.search(m_st.group(1)):
+            saves += 1
+        m_ld = re.match(r"^(?:ldr|ldp)\s+([^[]+),\s*\[\s*sp\b", s, re.I)
+        if m_ld and FP_REG_RE.search(m_ld.group(1)):
+            restores += 1
+    return saves >= 1 and restores >= 1
 
 
 def map_gpr(reg: str) -> str:
@@ -562,7 +580,6 @@ def batch_encode_words(
         if proc.returncode != 0:
             raise TranspileError(f"Clang batch encoding failed:\n{proc.stdout}")
 
-        # Verify zero relocations in batch.o
         readelf = shutil.which("readelf") or shutil.which("llvm-readelf")
         if readelf:
             rp = subprocess.run([readelf, "-r", str(o_path)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -573,7 +590,6 @@ def batch_encode_words(
         if dp.returncode != 0:
             raise TranspileError(f"objdump failed:\n{dp.stdout}")
 
-        # Parse lines like: "   0: 25d8e3e0  ptrue p0.d" or llvm-objdump "       0: 25d8e3e0  ptrue p0.d"
         encoded: List[Tuple[str, str]] = []
         for line in dp.stdout.splitlines():
             m = re.match(r"^\s*[0-9a-f]+:\s+([0-9a-f]{8})\s+(.*)$", line, re.I)
@@ -591,7 +607,6 @@ def emit_rodata_plan9(rodata_map: Dict[str, Tuple[str, bytes]]) -> List[str]:
     """Emit Go Plan 9 RODATA DATA/GLOBL declarations for constant pools."""
     out: List[str] = []
     for _, (sym_name, blob) in rodata_map.items():
-        # Pad to 8-byte boundary for clean DATA lines
         n = len(blob)
         off = 0
         while off < n:
@@ -617,68 +632,65 @@ def emit_rodata_plan9(rodata_map: Dict[str, Tuple[str, bytes]]) -> List[str]:
     return out
 
 
-def transpile(
-    c_path: Path,
+def verify_go_asm(asm_output: str, go_bin: str) -> None:
+    """Verify generated Plan 9 .s cleanly passes `go tool asm` (down to Go 1.16)."""
+    with tempfile.TemporaryDirectory(prefix="c2plan9-goasm-") as td:
+        test_s = Path(td) / "verify_arm64.s"
+        test_o = Path(td) / "verify.o"
+        test_s.write_text(asm_output, encoding="utf-8")
+        env = dict(os.environ)
+        env.pop("GOROOT", None)
+        env["GOOS"] = "linux"
+        env["GOARCH"] = "arm64"
+        rc_goroot = subprocess.run(
+            [go_bin, "env", "GOROOT"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        )
+        inc_dir = Path(rc_goroot.stdout.strip()) / "pkg" / "include"
+        vp = subprocess.run(
+            [go_bin, "tool", "asm", "-I", str(inc_dir), "-o", str(test_o), str(test_s)],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+        )
+        if vp.returncode != 0:
+            raise TranspileError(f"Go assembler ({go_bin}) rejected generated .s:\n{vp.stdout}")
+
+
+def lower_clang_assembly(
+    asm_text: str,
     go_sig: str,
     march: str,
     clang_path: str,
     objdump_path: str,
     c_func: Optional[str] = None,
     slice_mode: str = "ptr-len",
-    build_tags: str = "arm64 && !noasmtest",
-    extra_cflags: Optional[List[str]] = None,
-    go_bin: Optional[str] = None,
+    label_prefix: str = "",
 ) -> Dict[str, Any]:
+    """Lower Clang -S output into isolated Plan 9 rodata + TEXT blocks (callable in unit tests)."""
     sig_info = parse_go_signature(go_sig, slice_mode=slice_mode)
-
-    with tempfile.TemporaryDirectory(prefix="c2plan9-") as td:
-        s_out = Path(td) / "compiled.s"
-        clang_cmd = [
-            clang_path,
-            "-O3",
-            "-ffreestanding",
-            "-fno-builtin",
-            "-fno-stack-protector",
-            "-ffixed-x28",
-            "-ffixed-x18",
-            "-mno-outline-atomics",
-            "-fno-asynchronous-unwind-tables",
-            "-fno-unwind-tables",
-            "-fomit-frame-pointer",
-            "-march=" + march,
-            *(extra_cflags or []),
-            "-S",
-            str(c_path),
-            "-o",
-            str(s_out),
-        ]
-        proc = subprocess.run(clang_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if proc.returncode != 0:
-            raise TranspileError(f"Clang compilation failed:\n{proc.stdout}")
-
-        asm_text = s_out.read_text(encoding="utf-8")
-
     func_name, body_items, rodata_blobs = parse_rodata_and_func(asm_text, c_func)
 
-    # Collect all local labels inside function
+    go_name = sig_info["go_name"]
     local_labels: Dict[str, str] = {}
     for kind, val in body_items:
         if kind == "label":
-            local_labels[val] = sanitize_label(val)
+            local_labels[val] = sanitize_label(val, prefix=label_prefix)
 
-    epilogue_label = "_c2p9_epilogue"
+    epilogue_label = f"_{label_prefix}c2p9_epilogue" if label_prefix else "_c2p9_epilogue"
+    sym_prefix = f"__c2p9_{go_name}_"
+    rodata_syms: Dict[str, Tuple[str, bytes]] = {
+        raw_lbl: (f"{sym_prefix}ro{idx}", blob)
+        for idx, (raw_lbl, blob) in enumerate(sorted(rodata_blobs.items()))
+    }
 
-    # Build rodata symbol map for referenced constants
-    rodata_syms: Dict[str, Tuple[str, bytes]] = {}
-    sym_prefix = f"__c2p9_{sig_info['go_name']}_"
-    for idx, (raw_lbl, blob) in enumerate(sorted(rodata_blobs.items())):
-        rodata_syms[raw_lbl] = (f"{sym_prefix}ro{idx}", blob)
+    fp_paired = has_paired_fp_spill_restore(body_items)
 
-    # Walk body items: enforce hard safety gates, handle branches & adrp/.rodata, collect data insns
-    plan9_ops: List[Tuple[str, Any]] = []  # ("raw", line) or ("word", insn_idx)
+    plan9_ops: List[Tuple[str, Any]] = []
     raw_insns_to_encode: List[str] = []
     used_rodata: Dict[str, Tuple[str, bytes]] = {}
     stack_delta_max = 0
+    sp_depth = 0
+    sp_allocs = 0
+    sp_frees = 0
 
     i = 0
     n_items = len(body_items)
@@ -698,41 +710,77 @@ def transpile(
                 f"Forbidden instruction {op!r} in {func_name}: {insn!r} "
                 "(no BL/BLR/calls allowed in leaf Go Plan 9 / SVE kernels)"
             )
-        if FORBIDDEN_REGS_RE.search(insn):
+        if FORBIDDEN_ALWAYS_RE.search(insn):
             raise TranspileError(
-                f"Forbidden reserved Go register (x28/g or x18) touched: {insn!r}"
+                f"Forbidden reserved Go register (x28/g, x18, x30/lr) touched: {insn!r}"
             )
-        if re.search(r"\b(?:x29|w29|x30|w30|fp|lr)\b", insn, re.I):
+        if FP_REG_RE.search(insn) and not fp_paired:
             raise TranspileError(
-                f"Frame/link register (x29/x30) modified in leaf kernel: {insn!r}"
+                f"Frame pointer (x29/fp) modified without paired stack spill/restore in {func_name}: {insn!r}"
             )
 
-        # Track leaf stack adjustment (must stay well within Go NOSPLIT guard <= 512B)
+        # Native Go Plan 9 stack adjustments (keeps Go runtime `pcsp` tables exact)
         m_sub_sp = re.match(r"^sub\s+sp,\s*sp,\s*#(\d+|0x[0-9a-f]+)$", insn, re.I)
         if m_sub_sp:
-            stack_delta_max = max(stack_delta_max, int(m_sub_sp.group(1), 0))
+            imm = int(m_sub_sp.group(1), 0)
+            sp_depth += imm
+            sp_allocs += 1
+            stack_delta_max = max(stack_delta_max, sp_depth)
             if stack_delta_max > 512:
-                raise TranspileError(
-                    f"Stack allocation {stack_delta_max}B exceeds safe NOSPLIT budget (512B)"
-                )
+                raise TranspileError(f"Stack allocation {stack_delta_max}B exceeds safe NOSPLIT budget (512B)")
+            plan9_ops.append(("raw", f"\tSUB ${imm}, RSP"))
+            i += 1
+            continue
 
-        # Handle local .rodata adrp (deferred: Clang scheduler may insert independent
-        # instructions between `adrp xN, sym` and its `:lo12:sym` consumer).
+        m_add_sp = re.match(r"^add\s+sp,\s*sp,\s*#(\d+|0x[0-9a-f]+)$", insn, re.I)
+        if m_add_sp:
+            imm = int(m_add_sp.group(1), 0)
+            sp_depth = max(0, sp_depth - imm)
+            sp_frees += 1
+            plan9_ops.append(("raw", f"\tADD ${imm}, RSP"))
+            i += 1
+            continue
+
+        m_pre_sp = re.match(r"^(str|stp)\s+(.+?),\s*\[\s*sp\s*,\s*#-(\d+|0x[0-9a-f]+)\s*\]!$", insn, re.I)
+        if m_pre_sp:
+            st_op, st_regs, imm_s = m_pre_sp.group(1), m_pre_sp.group(2), m_pre_sp.group(3)
+            imm = int(imm_s, 0)
+            sp_depth += imm
+            sp_allocs += 1
+            stack_delta_max = max(stack_delta_max, sp_depth)
+            if stack_delta_max > 512:
+                raise TranspileError(f"Stack allocation {stack_delta_max}B exceeds safe NOSPLIT budget (512B)")
+            plan9_ops.append(("raw", f"\tSUB ${imm}, RSP"))
+            idx = len(raw_insns_to_encode)
+            raw_insns_to_encode.append(f"{st_op} {st_regs}, [sp]")
+            plan9_ops.append(("word", idx))
+            i += 1
+            continue
+
+        m_post_sp = re.match(r"^(ldr|ldp)\s+(.+?),\s*\[\s*sp\s*\]\s*,\s*#(\d+|0x[0-9a-f]+)$", insn, re.I)
+        if m_post_sp:
+            ld_op, ld_regs, imm_s = m_post_sp.group(1), m_post_sp.group(2), m_post_sp.group(3)
+            imm = int(imm_s, 0)
+            sp_depth = max(0, sp_depth - imm)
+            sp_frees += 1
+            idx = len(raw_insns_to_encode)
+            raw_insns_to_encode.append(f"{ld_op} {ld_regs}, [sp]")
+            plan9_ops.append(("word", idx))
+            plan9_ops.append(("raw", f"\tADD ${imm}, RSP"))
+            i += 1
+            continue
+
+        # Defer .rodata `adrp` until its `:lo12:` consumer
         m_adrp = re.match(r"^adrp\s+(x\d+),\s*([A-Za-z0-9_.$]+)$", insn, re.I)
         if m_adrp:
             ro_lbl = m_adrp.group(2)
             if ro_lbl not in rodata_syms:
                 raise TranspileError(f"Unsupported external symbol in adrp: {insn!r}")
-            # Emit nothing here; materialized directly when the :lo12: consumer runs.
             i += 1
             continue
 
-        # Handle `:lo12:` consumers of local .rodata symbols (add or ldr/ldrb/ldrh)
         if ":lo12:" in insn:
-            m_add = re.match(
-                r"^add\s+(x\d+),\s*(x\d+),\s*:lo12:([A-Za-z0-9_.$]+)$",
-                insn, re.I,
-            )
+            m_add = re.match(r"^add\s+(x\d+),\s*(x\d+),\s*:lo12:([A-Za-z0-9_.$]+)$", insn, re.I)
             m_ldr = re.match(
                 r"^(ldr|ldrb|ldrh|ldrsw|ldrsh|ldrsb)\s+([qdsxw]\d+),\s*\[\s*(x\d+),\s*:lo12:([A-Za-z0-9_.$]+)\s*\]$",
                 insn, re.I,
@@ -782,14 +830,11 @@ def transpile(
                 continue
             raise TranspileError(f"Unsupported :lo12: relocation expression: {insn!r}")
 
-        # Reject any other symbolic relocation tokens
-        if ":got:" in insn or "@PAGE" in insn:
+        if ":got:" in insn or "@PAGE" in insn or ".LJTI" in insn:
             raise TranspileError(f"Unsupported relocation expression: {insn!r}")
 
-        # Branch / ret translation
         br = try_translate_branch(insn, local_labels, epilogue_label)
         if br is not None:
-            # Skip redundant trailing branch straight to epilogue if it's the final item
             if i == n_items - 1 and br.strip() == f"B {epilogue_label}":
                 i += 1
                 continue
@@ -797,98 +842,285 @@ def transpile(
             i += 1
             continue
 
-        # Ordinary / NEON / SVE / CRC / Crypto instruction -> batch encode as WORD
         idx = len(raw_insns_to_encode)
         raw_insns_to_encode.append(insn)
         plan9_ops.append(("word", idx))
         i += 1
 
+    if sp_allocs > 0 and sp_frees == 0:
+        raise TranspileError(f"Unbalanced stack allocation in {func_name}: SUB SP without matching ADD SP")
+
     encoded = batch_encode_words(raw_insns_to_encode, clang_path, objdump_path, march)
 
-    # Assemble final Plan 9 .s text
-    legacy_tags = build_tags.replace(" && ", ",").replace(" || ", " ")
-    out_lines: List[str] = [
-        f"// Code generated by c2plan9.py from {c_path.name} ({func_name}); DO NOT EDIT.",
-        f"// Clang: {clang_path} | -march={march}",
-        f"// Go signature: {sig_info['signature']}",
-        f"//go:build {build_tags}",
-        f"// +build {legacy_tags}",
-        "",
-        '#include "textflag.h"',
-        "",
+    rodata_lines = emit_rodata_plan9(used_rodata) if used_rodata else []
+    text_lines: List[str] = [
+        f"// {sig_info['signature']} (-march={march}, c_func={func_name})",
+        f"TEXT ·{go_name}(SB), NOSPLIT, $0-{sig_info['argsize']}",
     ]
-
-    if used_rodata:
-        out_lines.extend(emit_rodata_plan9(used_rodata))
-
-    out_lines.append(f"TEXT ·{sig_info['go_name']}(SB), NOSPLIT, $0-{sig_info['argsize']}")
     if sig_info["prologue"]:
-        out_lines.append("\t// ABI0 prologue (" + "; ".join(sig_info["c_params_desc"]) + ")")
-        out_lines.extend(sig_info["prologue"])
-        out_lines.append("")
+        text_lines.append("\t// ABI0 prologue (" + "; ".join(sig_info["c_params_desc"]) + ")")
+        text_lines.extend(sig_info["prologue"])
+        text_lines.append("")
 
     has_epilogue_branch = False
     for kind, val in plan9_ops:
         if kind == "raw":
             if epilogue_label in val:
                 has_epilogue_branch = True
-            out_lines.append(val)
+            text_lines.append(val)
         else:
             word_hex, disasm = encoded[val]
-            out_lines.append(f"\tWORD $0x{word_hex} // {disasm}")
+            text_lines.append(f"\tWORD $0x{word_hex} // {disasm}")
 
     if has_epilogue_branch:
-        out_lines.append(f"{epilogue_label}:")
+        text_lines.append(f"{epilogue_label}:")
     if sig_info["epilogue"]:
-        out_lines.extend(sig_info["epilogue"])
-    out_lines.append("\tRET")
-    out_lines.append("")
-
-    asm_output = "\n".join(out_lines)
-
-    # Optional Go assembler verification (works down to Go 1.16!)
-    go_asm_verified = False
-    if go_bin:
-        with tempfile.TemporaryDirectory(prefix="c2plan9-goasm-") as td:
-            test_s = Path(td) / "verify_arm64.s"
-            test_o = Path(td) / "verify.o"
-            test_s.write_text(asm_output, encoding="utf-8")
-            env = dict(os.environ)
-            env.pop("GOROOT", None)
-            env["GOOS"] = "linux"
-            env["GOARCH"] = "arm64"
-            # Go 1.16+ requires -gensymabis or direct asm -I $(go env GOROOT)/pkg/include
-            rc_goroot = subprocess.run(
-                [go_bin, "env", "GOROOT"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-            )
-            inc_dir = Path(rc_goroot.stdout.strip()) / "pkg" / "include"
-            vp = subprocess.run(
-                [go_bin, "tool", "asm", "-I", str(inc_dir), "-o", str(test_o), str(test_s)],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
-            )
-            if vp.returncode != 0:
-                raise TranspileError(f"Go assembler ({go_bin}) rejected generated .s:\n{vp.stdout}")
-            go_asm_verified = True
+        text_lines.extend(sig_info["epilogue"])
+    text_lines.append("\tRET")
+    text_lines.append("")
 
     return {
-        "go_name": sig_info["go_name"],
+        "go_name": go_name,
         "c_func": func_name,
         "march": march,
+        "signature": sig_info["signature"],
         "argsize": sig_info["argsize"],
         "word_count": len(encoded),
         "rodata_symbols": len(used_rodata),
         "stack_delta_max": stack_delta_max,
+        "fp_spilled_paired": fp_paired,
+        "rodata_lines": rodata_lines,
+        "text_lines": text_lines,
+    }
+
+
+def compile_c_to_asm(
+    c_path: Path,
+    march: str,
+    clang_path: str,
+    extra_cflags: Optional[List[str]] = None,
+) -> str:
+    with tempfile.TemporaryDirectory(prefix="c2plan9-") as td:
+        s_out = Path(td) / "compiled.s"
+        clang_cmd = [
+            clang_path,
+            "-O3",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-fno-stack-protector",
+            "-ffixed-x28",
+            "-ffixed-x18",
+            "-ffixed-x30",
+            "-mno-outline-atomics",
+            "-fno-asynchronous-unwind-tables",
+            "-fno-unwind-tables",
+            "-fomit-frame-pointer",
+            "-fno-jump-tables",
+            "-march=" + march,
+            *(extra_cflags or []),
+            "-S",
+            str(c_path),
+            "-o",
+            str(s_out),
+        ]
+        proc = subprocess.run(clang_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if proc.returncode != 0:
+            raise TranspileError(f"Clang compilation failed:\n{proc.stdout}")
+        return s_out.read_text(encoding="utf-8")
+
+
+def transpile(
+    c_path: Path,
+    go_sig: str,
+    march: str,
+    clang_path: str,
+    objdump_path: str,
+    c_func: Optional[str] = None,
+    slice_mode: str = "ptr-len",
+    build_tags: str = "arm64 && !noasmtest",
+    extra_cflags: Optional[List[str]] = None,
+    go_bin: Optional[str] = None,
+) -> Dict[str, Any]:
+    asm_text = compile_c_to_asm(c_path, march, clang_path, extra_cflags=extra_cflags)
+    unit = lower_clang_assembly(
+        asm_text=asm_text,
+        go_sig=go_sig,
+        march=march,
+        clang_path=clang_path,
+        objdump_path=objdump_path,
+        c_func=c_func,
+        slice_mode=slice_mode,
+        label_prefix="",
+    )
+
+    legacy_tags = to_legacy_build_tags(build_tags)
+    out_lines: List[str] = [
+        f"// Code generated by c2plan9.py from {c_path.name} ({unit['c_func']}); DO NOT EDIT.",
+        f"// Clang: {clang_path} | -march={march}",
+        f"//go:build {build_tags}",
+        f"// +build {legacy_tags}",
+        "",
+        '#include "textflag.h"',
+        "",
+    ]
+    out_lines.extend(unit["rodata_lines"])
+    out_lines.extend(unit["text_lines"])
+    asm_output = "\n".join(out_lines)
+
+    go_asm_verified = False
+    if go_bin:
+        verify_go_asm(asm_output, go_bin)
+        go_asm_verified = True
+
+    return {
+        "go_name": unit["go_name"],
+        "c_func": unit["c_func"],
+        "march": march,
+        "argsize": unit["argsize"],
+        "word_count": unit["word_count"],
+        "rodata_symbols": unit["rodata_symbols"],
+        "stack_delta_max": unit["stack_delta_max"],
+        "fp_spilled_paired": unit["fp_spilled_paired"],
         "go_asm_verified": go_asm_verified,
         "asm": asm_output,
     }
 
 
+def transpile_batch(
+    manifest_path: Path,
+    clang_path: str,
+    objdump_path: str,
+    cli_include_dirs: Optional[List[Path]] = None,
+    cli_cflags: Optional[List[str]] = None,
+    cli_output: Optional[Path] = None,
+    cli_emit_go: Optional[Path] = None,
+    cli_package: Optional[str] = None,
+    go_bin: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Compile multiple C/macro variants into one combined *_arm64.s + *_arm64.go."""
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    base_dir = manifest_path.resolve().parent
+
+    def res_path(p_str: str) -> Path:
+        p = Path(p_str)
+        return p if p.is_absolute() else (base_dir / p).resolve()
+
+    build_tags = manifest.get("build_tags") or "arm64 && !noasmtest"
+    pkg_name = cli_package or manifest.get("package")
+    output_s = cli_output or (res_path(manifest["output_s"]) if manifest.get("output_s") else None)
+    output_go = cli_emit_go or (res_path(manifest["output_go"]) if manifest.get("output_go") else None)
+    if not output_s:
+        raise TranspileError("Batch manifest must set `output_s` or pass --output")
+
+    shared_cflags: List[str] = list(manifest.get("cflags") or []) + list(cli_cflags or [])
+    for inc in manifest.get("include_dirs") or []:
+        shared_cflags.append(f"-I{res_path(inc)}")
+    for inc in cli_include_dirs or []:
+        shared_cflags.append(f"-I{inc}")
+
+    variants = manifest.get("variants") or []
+    if not variants:
+        raise TranspileError("Batch manifest `variants` must be a non-empty array")
+
+    rodata_all: List[str] = []
+    text_all: List[str] = []
+    go_decls: List[str] = []
+    summaries: List[Dict[str, Any]] = []
+
+    for idx, v in enumerate(variants):
+        c_path = res_path(v["input"])
+        go_sig = v["go_sig"]
+        march = v.get("march") or "armv8-a+sve"
+        c_func = v.get("c_func")
+        slice_mode = v.get("slice_mode") or "ptr-len"
+
+        vcflags = list(shared_cflags)
+        defines = v.get("defines") or {}
+        if isinstance(defines, dict):
+            for dk, dv in defines.items():
+                vcflags.append(f"-D{dk}" if dv is True else f"-D{dk}={dv}")
+        elif isinstance(defines, list):
+            for d in defines:
+                vcflags.append(f"-D{d}")
+        vcflags.extend(v.get("cflags") or [])
+        if v.get("no_vectorize"):
+            vcflags.extend(["-fno-vectorize", "-fno-slp-vectorize"])
+
+        asm_text = compile_c_to_asm(c_path, march, clang_path, extra_cflags=vcflags)
+        unit = lower_clang_assembly(
+            asm_text=asm_text,
+            go_sig=go_sig,
+            march=march,
+            clang_path=clang_path,
+            objdump_path=objdump_path,
+            c_func=c_func,
+            slice_mode=slice_mode,
+            label_prefix=f"v{idx}_{sanitize_label(v.get('c_func') or go_sig.split('(')[0].split()[-1])}_",
+        )
+        rodata_all.extend(unit["rodata_lines"])
+        text_all.extend(unit["text_lines"])
+        go_decls.append(f"//go:noescape\n{unit['signature']}")
+        summaries.append({
+            "go_name": unit["go_name"],
+            "c_func": unit["c_func"],
+            "march": march,
+            "argsize": unit["argsize"],
+            "word_count": unit["word_count"],
+            "rodata_symbols": unit["rodata_symbols"],
+            "stack_delta_max": unit["stack_delta_max"],
+        })
+
+    legacy_tags = to_legacy_build_tags(build_tags)
+    header: List[str] = [
+        f"// Code generated by c2plan9.py (batch) from {manifest_path.name}; DO NOT EDIT.",
+        f"// Clang: {clang_path} | variants={len(variants)}",
+        f"//go:build {build_tags}",
+        f"// +build {legacy_tags}",
+        "",
+        '#include "textflag.h"',
+        "",
+    ]
+    asm_output = "\n".join(header + rodata_all + text_all)
+
+    go_asm_verified = False
+    if go_bin:
+        verify_go_asm(asm_output, go_bin)
+        go_asm_verified = True
+
+    output_s.parent.mkdir(parents=True, exist_ok=True)
+    output_s.write_text(asm_output, encoding="utf-8")
+
+    if output_go:
+        if not pkg_name:
+            raise TranspileError("Batch manifest with `output_go` requires `package` or --package")
+        go_src = (
+            "// Code generated by c2plan9.py (batch); DO NOT EDIT.\n"
+            f"//go:build {build_tags}\n"
+            f"// +build {legacy_tags}\n\n"
+            f"package {pkg_name}\n\n"
+            + "\n\n".join(go_decls)
+            + "\n"
+        )
+        output_go.parent.mkdir(parents=True, exist_ok=True)
+        output_go.write_text(go_src, encoding="utf-8")
+
+    return {
+        "mode": "batch",
+        "output": str(output_s),
+        "output_go": str(output_go) if output_go else None,
+        "variant_count": len(variants),
+        "total_words": sum(s["word_count"] for s in summaries),
+        "go_asm_verified": go_asm_verified,
+        "variants": summaries,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--input", required=True, type=Path, help="Input freestanding C file")
-    ap.add_argument("--output", required=True, type=Path, help="Output Go Plan 9 *_arm64.s file")
-    ap.add_argument("--go-sig", required=True, help='Go function signature, e.g. "func SumU64(a []uint64) uint64"')
+    ap.add_argument("--batch", type=Path, help="Batch manifest JSON to compile & merge multiple variants")
+    ap.add_argument("--input", type=Path, help="Input freestanding C file (single-variant mode)")
+    ap.add_argument("--output", type=Path, help="Output Go Plan 9 *_arm64.s file")
+    ap.add_argument("--go-sig", help='Go function signature, e.g. "func SumU64(a []uint64) uint64"')
     ap.add_argument("--c-func", help="C function name (optional when C file defines one function)")
     ap.add_argument("--march", default="armv8-a+sve", help="Clang -march value (default: armv8-a+sve)")
     ap.add_argument("--slice-mode", choices=["ptr-len", "ptr-len-cap"], default="ptr-len")
@@ -897,7 +1129,7 @@ def main() -> int:
     ap.add_argument("--objdump", help="Explicit objdump/llvm-objdump path")
     ap.add_argument("--go", dest="go_bin", help="Verify generated .s with this Go binary's `go tool asm`")
     ap.add_argument("-I", "--include-dir", action="append", type=Path, help="Header include directory (repeatable)")
-    ap.add_argument("--cflag", action="append", help="Extra Clang compiler flag (repeatable; use --cflag=... for leading dash)")
+    ap.add_argument("--cflag", action="append", help="Extra Clang compiler flag (repeatable; use --cflag=...)")
     ap.add_argument("--no-vectorize", action="store_true", help="Disable Clang auto-vectorization (true scalar tier)")
     ap.add_argument("--emit-go-decl", type=Path, help="Optional: also emit matching *_arm64.go declaration file")
     ap.add_argument("--package", help="Go package name (required with --emit-go-decl)")
@@ -911,6 +1143,25 @@ def main() -> int:
             extra_cflags.append(f"-I{inc}")
         if args.no_vectorize:
             extra_cflags.extend(["-fno-vectorize", "-fno-slp-vectorize"])
+
+        if args.batch:
+            res = transpile_batch(
+                manifest_path=args.batch,
+                clang_path=clang_path,
+                objdump_path=objdump_path,
+                cli_include_dirs=args.include_dir,
+                cli_cflags=args.cflag,
+                cli_output=args.output,
+                cli_emit_go=args.emit_go_decl,
+                cli_package=args.package,
+                go_bin=args.go_bin,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+
+        if not args.input or not args.output or not args.go_sig:
+            raise TranspileError("Single-variant mode requires --input, --output, and --go-sig (or pass --batch)")
+
         res = transpile(
             c_path=args.input,
             go_sig=args.go_sig,
@@ -929,7 +1180,7 @@ def main() -> int:
         if args.emit_go_decl:
             if not args.package:
                 raise TranspileError("--package is required with --emit-go-decl")
-            legacy = args.build_tags.replace(" && ", ",").replace(" || ", " ")
+            legacy = to_legacy_build_tags(args.build_tags)
             decl = (
                 f"// Code generated by c2plan9.py; DO NOT EDIT.\n"
                 f"//go:build {args.build_tags}\n"

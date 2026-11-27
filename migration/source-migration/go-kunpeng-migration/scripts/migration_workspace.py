@@ -107,7 +107,29 @@ def initialize(source, project, record):
         temporary_record.rename(record)
 
 
+def collect_changed_paths(project, baseline_head):
+    """Collect all modified/added/deleted/untracked paths relative to baseline_head."""
+    raw = bytearray()
+    raw.extend(git(project, "diff", "--name-only", "--no-renames", "-z", baseline_head))
+    raw.extend(git(project, "ls-files", "--others", "--exclude-standard", "-z"))
+    out = []
+    seen = set()
+    for token in bytes(raw).split(b"\0"):
+        if not token:
+            continue
+        rel = os.fsdecode(token)
+        parts = Path(rel).parts
+        if not parts or any(part in EXCLUDED_DIRS or part == ".git" for part in parts):
+            continue
+        if rel not in seen:
+            seen.add(rel)
+            out.append(rel)
+    return sorted(out)
+
+
 def export_patch(project, reports, baseline_head, paths):
+    if not paths:
+        paths = collect_changed_paths(project, baseline_head)
     selected = []
     for name in dict.fromkeys(paths):
         path = Path(name)
@@ -156,7 +178,8 @@ def main():
     parser.add_argument("action", choices=("init", "check", "patch"))
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
-    parser.add_argument("--path", action="append", default=[], help="Migration file relative to the source copy")
+    parser.add_argument("--path", action="append", default=[], help="Optional filter: migration file relative to source copy (defaults to all changes vs baseline)")
+    parser.add_argument("--allow-partial", action="store_true", help="Allow patch export even if state_manager gate has pending targets")
     args = parser.parse_args()
     try:
         source, work = args.source.resolve(strict=True), args.work_dir.resolve()
@@ -179,6 +202,16 @@ def main():
         if args.action == "patch":
             if not (project / ".git").is_dir() or (project / ".git").is_symlink():
                 raise ValueError("Expected the private migration repository")
+            state_file = reports / "migration_state.json"
+            if state_file.is_file() and not args.allow_partial:
+                import sys
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                from state_manager import evaluate_gate, load_state
+                state_doc = load_state(work)
+                if state_doc.get("required_targets"):
+                    gate = evaluate_gate(state_doc, work, project, source)
+                    if not gate["passed"]:
+                        raise ValueError("Release gate blocked patch export:\n- " + "\n- ".join(gate["failures"]))
             export_patch(project, reports, data["head"], args.path)
         print("Original source matches the migration baseline.")
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:

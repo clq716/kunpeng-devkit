@@ -330,6 +330,34 @@ def scan_asm_file(path: Path, rel: str, pkg_files: List[str]) -> Dict[str, Any]:
     }
 
 
+_GO_COMMENT_OR_STR_RE = re.compile(
+    r'`[^`]*`|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/',
+)
+
+
+def strip_go_comments(txt: str) -> str:
+    """Remove Go // line comments and /* ... */ block comments for accurate signal detection."""
+    return _GO_COMMENT_OR_STR_RE.sub(
+        lambda m: "" if m.group(0).startswith(("//", "/*")) else m.group(0),
+        txt,
+    )
+
+
+def is_missing_arm64_accel_file(rel: str, txt: str, tags: List[str]) -> bool:
+    """Detect non-test Go files gating fast paths on amd64 + other archs while omitting arm64."""
+    name = Path(rel).name
+    if name.endswith("_amd64.go") or name.endswith("_test.go") or not tags:
+        return False
+    tag_str = " ".join(tags)
+    if "arm64" in tag_str:
+        return False
+    has_other_arch = any(arch in tag_str for arch in ("ppc64le", "riscv64", "s390x", "386", "wasm"))
+    has_accel_neg = ("!nounsafe" in tag_str or "!purego" in tag_str or "nounsafe" in tag_str)
+    if "amd64" in tag_str and (has_other_arch or has_accel_neg):
+        return True
+    return False
+
+
 def scan_project(project_root: Path) -> Dict[str, Any]:
     all_files = walk_project(project_root)
     total_bytes = sum(p.stat().st_size for p in all_files if p.is_file() and not p.is_symlink())
@@ -350,6 +378,7 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
     negative_tag_files: List[Dict[str, Any]] = []
     not_arm64_files: List[Dict[str, Any]] = []
     not_amd64_fallback_files: List[Dict[str, Any]] = []
+    missing_arm64_accel_files: List[Dict[str, Any]] = []
 
     for p in all_files:
         if p.is_symlink() or not p.is_file():
@@ -385,14 +414,20 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
         tags = extract_build_tags(txt)
         tag_str = " ".join(tags)
 
-        # avo generator detection (lightweight, read-only)
+        # avo generator detection (comment-stripped check to distinguish docs vs real arm64 codegen)
         if ("_generate/" in rel or "generate" in p.name.lower()) and (
             "mmcloughlin/avo" in txt or "avo/build" in txt or "avo/gotypes" in txt
         ):
             mentions_arm64 = bool(re.search(r"\barm64\b", txt, re.I))
+            code_only = strip_go_comments(txt)
+            has_real_arm64_codegen = bool(
+                re.search(r'"[^"]*\barm64\b[^"]*"|\barm64\b', code_only)
+                and not re.search(r"\bConstraintExpr\(\"!arm64\"\)", code_only)
+            )
             avo_generators.append({
                 "path": rel,
                 "mentions_arm64": mentions_arm64,
+                "has_real_arm64_codegen": has_real_arm64_codegen,
             })
 
         # CGO detection
@@ -412,6 +447,8 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
             not_arm64_files.append({"path": rel, "tags": tags})
         if "!amd64" in tag_str and "!arm64" not in tag_str:
             not_amd64_fallback_files.append({"path": rel, "tags": tags})
+        if is_missing_arm64_accel_file(rel, txt, tags):
+            missing_arm64_accel_files.append({"path": rel, "tags": tags})
 
     amd64_asms = [a for a in asm_files if a["arch"] == "amd64"]
     missing_arm64_asms = [a for a in amd64_asms if not a["has_sibling_arm64"]]
@@ -421,11 +458,12 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
     ]
     total_amd64_lines = sum(a["lines"] for a in amd64_asms)
     has_c_code = bool(cgo_files) or bool(gnu_asm_files)
+    has_avo_arm64 = any(g.get("has_real_arm64_codegen") for g in avo_generators)
 
     # Track classification
-    if sonic_native or (avo_generators and len(missing_arm64_asms) > 0):
+    if sonic_native or (has_avo_arm64 and len(missing_arm64_asms) > 0):
         recommended_track = "generator"
-        track_reason = "Detected avo or Sonic Native generator sources"
+        track_reason = "Detected Sonic Native or avo generator with active ARM64 codegen"
     elif simd_asms or total_amd64_lines >= 120:
         recommended_track = "perf-kernel"
         track_reason = (
@@ -466,6 +504,7 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
             "negative_fallback_files": negative_tag_files,
             "not_arm64_files": not_arm64_files,
             "bare_not_amd64_files": not_amd64_fallback_files,
+            "missing_arm64_accel_files": missing_arm64_accel_files,
         },
         "routing": {
             "recommended_track": recommended_track,

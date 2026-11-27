@@ -115,4 +115,72 @@ static inline void kp_match_copy_exact(uint8_t *dst, int64_t offset, int64_t len
     }
 }
 
+/* Non-overlapping bulk copy via NEON (zero external runtime.memmove calls). */
+static inline void kp_copy_nonoverlap_neon(uint8_t *dst, const uint8_t *src, int64_t length) {
+    int64_t i = 0;
+#if defined(__ARM_NEON)
+    while (i + 64 <= length) {
+        uint8x16_t v0 = vld1q_u8(src + i);
+        uint8x16_t v1 = vld1q_u8(src + i + 16);
+        uint8x16_t v2 = vld1q_u8(src + i + 32);
+        uint8x16_t v3 = vld1q_u8(src + i + 48);
+        vst1q_u8(dst + i, v0);
+        vst1q_u8(dst + i + 16, v1);
+        vst1q_u8(dst + i + 32, v2);
+        vst1q_u8(dst + i + 48, v3);
+        i += 64;
+    }
+    while (i + 16 <= length) {
+        vst1q_u8(dst + i, vld1q_u8(src + i));
+        i += 16;
+    }
+#endif
+    while (i + 8 <= length) {
+        uint64_t w;
+        __builtin_memcpy(&w, src + i, 8);
+        __builtin_memcpy(dst + i, &w, 8);
+        i += 8;
+    }
+    while (i < length) {
+        dst[i] = src[i];
+        i++;
+    }
+}
+
+#if defined(__ARM_FEATURE_SVE)
+/* Non-overlapping bulk copy via VLA SVE predicated loop (zero over-read/write). */
+static inline void kp_copy_nonoverlap_sve(uint8_t *dst, const uint8_t *src, int64_t length) {
+    if (length <= 0) return;
+    uint64_t i = 0;
+    uint64_t un = (uint64_t)length;
+    svbool_t pg = svwhilelt_b8(i, un);
+    while (svptest_any(svptrue_b8(), pg)) {
+        svst1_u8(pg, dst + i, svld1_u8(pg, src + i));
+        i += svcntb();
+        pg = svwhilelt_b8(i, un);
+    }
+}
+#endif
+
+/* Wild 16-byte stepped match copy for unsafe fast paths guaranteed to have
+ * >= 16 bytes of writable output tail slack (e.g. compressedBlockOverAlloc).
+ */
+static inline void kp_match_copy_wild16(uint8_t *dst, int64_t offset, int64_t length) {
+    if (length <= 0 || offset <= 0) return;
+    if (offset < 16) {
+        kp_match_copy_exact(dst, offset, length);
+        return;
+    }
+    const uint8_t *src = dst - offset;
+#if defined(__ARM_NEON)
+    int64_t i = 0;
+    do {
+        vst1q_u8(dst + i, vld1q_u8(src + i));
+        i += 16;
+    } while (i < length);
+#else
+    kp_match_copy_exact(dst, offset, length);
+#endif
+}
+
 #endif /* KUNPENG_MATCH_OPS_H */
