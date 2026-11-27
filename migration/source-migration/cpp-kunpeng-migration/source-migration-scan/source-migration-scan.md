@@ -614,8 +614,9 @@ git -C $PROJECT_ROOT diff --numstat 2>/dev/null \
 DevKit 扫描与规则库均为已知符号白名单式覆盖，存在识别盲区（vdAdd 类 Suggestion 为空条目、扫描语言参数未覆盖的文件）。对源码全量跑 MKL 特征模式 grep，与已处理条目做差集，捕获"报告与规则库均未覆盖但源码真实存在"的 MKL 内容：
 
 ```bash
-# MKL 特征模式：专有函数前缀、特有类型、头文件引用、链接行、DFTI/LAPACKE 接口
-grep -rEno "\bmkl_[a-zA-Z_0-9]+\b|\bMKL_(INT|UINT64|LONG|Complex8|Complex16)\b|#include\s*[<\"]mkl[^>\"]*[>\"]|[-/]lmkl[a-z_]*|\bDfti[A-Z]\w+|\bLAPACKE_[a-z]\w+" \
+# MKL 特征模式：专有函数前缀、特有类型、头文件引用、链接行、DFTI/LAPACKE/VSL 接口
+# VSL 组说明：vsl\w+ 抓 vslNewStream/vsldConvNewTask1D 等流与卷积接口；v[dsi]Rng\w+ 抓 vdRngUniform 等分布生成（均无 mkl_ 前缀，报告/白名单对 VSL 覆盖最弱，故必须入雷达）
+grep -rEno "\bmkl_[a-zA-Z_0-9]+\b|\bMKL_(INT|UINT64|LONG|Complex8|Complex16)\b|#include\s*[<\"]mkl[^>\"]*[>\"]|[-/]lmkl[a-z_]*|\bDfti[A-Z]\w+|\bLAPACKE_[a-z]\w+|\bvsl\w+|\bv[dsi]Rng\w+|\bVSL_BRNG_\w+|\bVSLStreamStatePtr\b|\bdfit\w+" \
   --include="*.c" --include="*.cc" --include="*.cpp" --include="*.cxx" \
   --include="*.h" --include="*.hpp" --include="*.f" --include="*.F" \
   --include="*.f90" --include="*.F90" \

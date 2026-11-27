@@ -42,7 +42,7 @@
 | MKL-SOLVER（迭代法） | mkl.h / mkl_rci.h | KML_SOLVER | kml_iss.h | -lksolver -lklapack_full -lkservice -lkblas -lstdc++ |
 | MKL-PARDISO / PARDISO-cluster | mkl_pardiso.h / mkl_cluster_sparse_solver.h | KML_SOLVER（直接法） | kml_scadss.h | -lkscasolver |
 | MKL-SCALAPACK | mkl.h / mkl_scalapack.h | KML_SCALAPACK | kscalapack.h, klapack.h, kml_service.h | -lkscalapack |
-| MKL-VSL（随机数统计） | mkl.h / mkl_vsl.h | KML_VSL（接口模型不同，需重写） | kvsl.h | -lkvsl |
+| MKL-VSL（随机数统计） | mkl.h / mkl_vsl.h | KML_VSL（接口模型不同，需重写） | kvsl.h（KML ≤23.0.x）/ krng.h（25.1.RC1+，以目标机 $KML_INCLUDE 实际为准） | -lkvsl（头文件曾改名，库名恒定，见下方 VSL 节） |
 | MKL-CONV（vslConv*/vslCor* 卷积相关） | mkl.h / mkl_vsl.h | 无对应 | — | — |
 | Intel IPL/IPP（图像处理） | ippi.h 等 | 无对应（KML_IPL 是插值库，非图像库） | — | — |
 | 大型部分特征值（MKL 无独立组件；ARPACK/FEAST 场景） | 自研/第三方 | KML_EIGENSOLVER | 官方文档未列明头文件名 | -lkes -lklapack_full -lkscalapack_full -lkservice -lkblas -lstdc++ |
@@ -65,10 +65,12 @@
 
 KML_VSL **不兼容 MKL VSL 接口**：开发指南 KML_VSL 章节函数列表仅含 kml_vsl_* 系列（初始化/内存释放/设置 RNG 算法/设置种子/各分布生成），无 MKL 的 vslNewStream/vslFreeStream/vdRngUniform 等 VSLStreamStatePtr 模型符号。需改写：
 
+> **头文件随 KML 版本变化**：≤23.0.x 为 `kvsl.h`，25.1.RC1 起为 `krng.h`，以目标机实际为准（`ls $KML_INCLUDE | grep -iE "vsl|rng"`）；库名恒为 `-lkvsl`，勿从头文件名推断链接名。
+
 ```cpp
 // 迁移前（MKL）：vslNewStream(&stream, VSL_BRNG_MRG32K3A, seed); vdRngUniform(..., r[], n, a, b); vslDeleteStream(&stream);
 // 迁移后（KML_VSL）：
-#include "kvsl.h"
+#include "krng.h"                                            // 25.1.RC1+；KML ≤23.0.x 为 "kvsl.h"，以目标机为准
 VslPolicy *policy;
 kml_vsl_init(&policy, LECUYER_CMRG, seed);                 // RNGtype 枚举：LECUYER_CMRG、WICHMANN_HILL 等
 kml_vsl_runif(policy, BOX_MULLER, len, dst, min, max);     // 均匀分布；第二参数为 N01type 枚举（官方签名如此，均匀分布也须传）
