@@ -57,13 +57,9 @@
 - **来源项目**：填当前主仓名，便于溯源
 - **备注**：特殊操作说明，如「需 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc」「纯 Go 替代汇编」等；无则填 `—`
 
-### 步骤 3：在 user_decisions.txt 中同步留痕
+### 步骤 3：在 `migration_state.json` 中同步留痕
 
-```
-[<时间戳>] <依赖名> → 已确认 ARM 适配，kunpeng_confirmed.md 已登记（ARM 分支：<分支>）
-[<时间戳>] <依赖名> → 用户选择「禁用该模块」
-[<时间戳>] <依赖名> → 用户提供本地 ARM 包路径：<路径>
-```
+通过 `scripts/state_manager.py decision --id "<依赖名>" --choice "<选择>"` 或在 Phase 2 `state_manager.py confirm --decision ...` 中集中登记。
 
 ---
 
@@ -146,7 +142,7 @@ cd -- "$PROJECT_ROOT" || exit 1
 - [ ] Bazel：核对副本中采用的 ARM 构建配置及实际解析的依赖版本
 - [ ] CGO 依赖的 C 库：`file /path/to/lib*.so` 输出含 `aarch64`
 - [ ] 对阶段 3 中用户回复「禁用该模块」的依赖，对应的构建目标已被注释/移除
-- [ ] `$WORK_DIR/reports/user_decisions.txt` 与本次切换实际动作一致
+- [ ] `$WORK_DIR/reports/migration_state.json` 的决策记录与本次切换实际动作一致
 
 校验通过后，阶段 3 结束，进入阶段 4（源码迁移扫描）。
 

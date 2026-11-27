@@ -19,27 +19,28 @@ metadata:
 ## 2. 生成器来源分流（优先于手写 Plan 9）
 
 * **Sonic Native**：按 [native-loader-migration.md](references/native-loader-migration.md) 仅通过 `asm2arm_tool` 生成并接入 NEON / 按需 SVE 产物，不手改生成物。
-* **`avo` 生成源**：若 Phase 2 选定 `avo` 路线，按 [avo-generation.md](references/avo-generation.md) 使用 arm64 生成分支重新生成（注意检查上游性能优化标志，如 `-arm64-promote-stack-slots` / `-arm64-pair-vector-moves`）；选定优化路线或无 arm64 生成分支时进入第 4 节 Plan 9 闭环。
+* **`avo` 生成源**：若 `preflight.json` 显示 `has_real_arm64_codegen == true` 且 Phase 2 选定 `avo` 路线，按 [avo-generation.md](references/avo-generation.md) 使用 arm64 生成分支重新生成（注意检查上游性能优化标志）；否则直接进入第 4 节 Plan 9 闭环。
 
 ## 3. 构建配置与 Build Tags 互斥修复（打通绿基线）
 
 1. **构建配置**：按需补齐 `Makefile` / `.bazelrc`（`--platforms=@io_bazel_rules_go//go/toolchain:linux_arm64`）或 Blade（确保支持 arm64，建议 `>= 3.0`）。
-2. **负向标签互斥（强制）**：
-   - 依据 `preflight.json` 的 `build_tags` 清单，新增 `*_arm64.go` / `*_arm64.s` 时若包内存在 `noasmtest`/`purego` 兜底文件，实现文件必须写成 `//go:build arm64 && !noasmtest`（并同步 `// +build arm64,!noasmtest` 兼容 Go 1.16）；
+2. **修复纯 Go 加速标签（`missing_arm64_accel_files`）**：对 `preflight.json` 检出的小端/非安全纯 Go 加速文件（例如 `internal/le/unsafe_enabled.go` 及其对照禁用文件只列了 `amd64 || ppc64le || riscv64` 却漏了 `arm64`），同步补入 `arm64` 并调用 `state_manager.py accel-tag --status done` 销账。
+3. **负向标签互斥（强制）**：
+   - 依据 `preflight.json` 的 `build_tags` 清单，新增 `*_arm64.go` / `*_arm64.s` 时若包内存在 `noasmtest`/`purego`/`noasm` 兜底文件，实现文件必须写成双兼容头 `//go:build arm64 && !noasmtest` + `// +build arm64,!noasmtest`；
    - 将旧式裸 `!amd64` 兜底升级为 `(!amd64 && !arm64) || noasmtest`；
    - 若项目曾用 `!arm64` 整体禁用 arm64，逐文件剥离纯 Go 文件中的 `!arm64`，保留范围外 OS 约束（如 `darwin/arm64`）。
-3. **快速互斥核查**：
+4. **快速互斥核查**：
    ```bash
    GOOS=linux GOARCH=arm64 go build ./...
    GOOS=linux GOARCH=arm64 go build -tags noasmtest ./...
    GOOS=linux GOARCH=amd64 go build ./...
    ```
 
-## 4. Plan 9 汇编迁移与优化（逐热点小闭环）
+## 4. Plan 9 汇编迁移与优化（无人值守按热度队列推进）
 
 绿基线通过后：
-- **`lightweight` 轨**：直接完成少量无纯 Go 回退的标量/运行时汇编（参考 [go-plan9-asm-amd64-to-arm64-reference.md](references/plan9/go-plan9-asm-amd64-to-arm64-reference.md) 与 `scripts/isa_lookup.py`），进入 Phase 5 回归。
-- **`perf-kernel` 轨**：先跑端到端 benchmark + `-cpuprofile` 排热点（过滤占比 `< 5%` 且已有纯 Go 回退的冷入口），再对每个热点入口严格按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 执行 **Brief → 路由 → `c2plan9` 多档生成 → 5 关验证 → 多尺寸/端到端择优 → 分级分派合入** 闭环。
+- **`lightweight` 轨**：直接完成少量无纯 Go 回退的标量/运行时汇编（参考 [go-plan9-asm-amd64-to-arm64-reference.md](references/plan9/go-plan9-asm-amd64-to-arm64-reference.md) 与 `scripts/isa_lookup.py`），销账 `required_targets` 后进入 Phase 5 回归。
+- **`perf-kernel` 轨**：先跑端到端 benchmark + `-cpuprofile`，执行 `state_manager.py prioritize` 按 CPU 占比降序排列热点；随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 循环 `state_manager.py next-target` 逐个（或派发单内核子 Agent）攻克直至 `remaining == 0`。
 
 ## 5. 残留检查
 

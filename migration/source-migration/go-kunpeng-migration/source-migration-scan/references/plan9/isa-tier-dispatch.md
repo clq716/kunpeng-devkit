@@ -2,7 +2,7 @@
 
 > 定位：源侧 CPU 档位（GOAMD64 / ArchLevel / 多内核变体）识别、源档选择、arm64 目标阶梯构建、候选池与选型的**单一事实来源**。指令映射归 [go-plan9-amd64-arm64-mapping.md](go-plan9-amd64-arm64-mapping.md)，P0 门禁归 [p0-experiments.md](p0-experiments.md)，真机打分归 plan9-operator-workflow.md「阶段 5 及 6」——本文档不重复（见 §6）。
 
-> 由 4.2.2 的"多档位项目分流（条件执行）"段在检测到多档位结构时调用。机械排序用 `$SKILL_DIR/scripts/plan9_tier_select.py`，输入 `cpg.json` + `matches.json`（可选 `rule-coverage.json`），输出为**提案**；agent 确认分组后才进入深读。
+> 由多档位入口分析流程调用。v7.1 中同族多档位变体归组与 x86 专用指令集冗余变体（如 `*_bmi2`、`*_avx512`）去重已直接并入 `$SKILL_DIR/scripts/plan9-cfg/brief.py`（输出 `variant_family`、`variant_role` 与 `skip_reason`），无需单独运行旧脚本。
 
 ## 架构事实（分发设计的依据）
 
@@ -31,7 +31,7 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 
 同一入口存在多个档位变体时，**按本漏斗执行，禁止逐档通读汇编正文**。
 
-**第一步：机械排序（`plan9_tier_select.py`，提案）。** 脚本按命名约定剥离 tier 后缀分组变体，剔除未接线成员，输出排序表和每变体的待深读区域 ID（在 v7 中优先搭配 `brief.py` 摘要与 `isa_lookup.py` 指令映射查询使用）：
+**第一步：机械归组（`brief.py`，提案）。** `brief.py` 按命名约定剥离 `_amd64`/`_bmi2`/`_avx2`/`_avx512`/`_archv*` 等后缀将同入口变体归组，标出 `primary` 变体以及可跳过的 `redundant-x86-tier` 重复变体（优先搭配 `isa_lookup.py` 指令映射查询核对）：
 
 - **可执行度与语义清晰度优先**：在无额外覆盖率表时，脚本按接线状态与档位结构排序；推荐优先选结构清晰且在 ARM64 有自然等价向量模型的源档（如 AVX2 往往比 AVX-512 掩码/scatter-gather 更贴合 NEON/SVE 语义）。
 - 若显式选定某源档（例如选择 AVX2 而非 AVX-512），须在 `migration_state.json` 或 `source_changes.txt` 中登记理由。

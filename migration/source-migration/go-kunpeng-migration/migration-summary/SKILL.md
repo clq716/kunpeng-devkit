@@ -6,11 +6,22 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Phase 5 收尾：报告渲染与补丁交付（v7）
+# Phase 5 收尾：硬闸门验收、报告渲染与补丁交付（v7.1）
 
-当全仓库双架构回归通过后，执行以下 3 步确定性交付（不再手工拼抄零散日志）：
+**严禁中途停工并生成 `CONTINUATION_NOTES.md` 等续作笔记**。当全仓库双架构回归通过后，执行以下 3 步确定性交付（不再手工拼抄零散日志）：
 
-## 1. 一键渲染迁移总结报告
+## 1. 执行完结硬闸门校验
+
+```bash
+python3 -B "$SKILL_DIR/scripts/state_manager.py" gate \
+  --work-dir "$WORK_DIR" \
+  --project-root "$PROJECT_ROOT" \
+  --source-root "$SOURCE_ROOT"
+```
+
+闸门强制校验 `required_targets` 全部结案（`pending == 0`）、纯 Go 加速标签（`accel_tag_targets`）全部完成、全部已迁移内核 `.abi0` 符号与 Go 1.16+ 双标签校验通过、无未修性能回归，且原始源码只读未变。未通过时必须补齐缺口后再继续。
+
+## 2. 一键渲染迁移总结报告（自动按基线统计改动）
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 5 --event end
@@ -19,7 +30,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" render \
   --project-root "$PROJECT_ROOT"
 ```
 
-输出路径：`$WORK_DIR/reports/migration_summary_report.md`。若本次生成了 `plan9_verify_entries.py` 性能结果，同步渲染算子优化报告：
+输出路径：`$WORK_DIR/reports/migration_summary_report.md`（内部基于 `source_baseline.json` `head` 对比，即使副本中执行了 `git commit` 也能精确列出全部新增/修改/删除文件）。若本次生成了 `plan9_verify_entries.py` 性能结果，同步渲染算子优化报告：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" report \
@@ -27,18 +38,18 @@ python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" report \
   --operator-report "$WORK_DIR/reports/plan9_operator_optimization_report.md"
 ```
 
-## 2. 校验原始源码只读并导出补丁
+## 3. 校验原始源码只读并自动导出全量补丁
 
-按 [migration-workspace.md](../references/migration-workspace.md) 校验 `SOURCE_ROOT` 与起始基线逐字节一致，再将本轮改动导出为 `$WORK_DIR/reports/migration.patch`（自动排除 `.so`/`.a`/`.o` 等二进制文件）：
+按 [migration-workspace.md](../references/migration-workspace.md) 校验 `SOURCE_ROOT` 与起始基线逐字节一致，再省略 `--path` 自动基于 `baseline_head` 导出全量变动补丁 `$WORK_DIR/reports/migration.patch`（自动排除 `.so`/`.a`/`.o` 等二进制文件；脚本内已联动完结闸门）：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" check \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch \
-  --source "$SOURCE_ROOT" --work-dir "$WORK_DIR" --path <相对改动文件1> --path <相对改动文件2>
+  --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 ```
 
-## 3. 向用户输出最终摘要
+## 4. 向用户输出最终摘要
 
 在回复中简洁展示：
 - 迁移状态、轨道（`lightweight` / `generator` / `perf-kernel`）与总耗时；

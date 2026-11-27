@@ -128,4 +128,4 @@ LZ77 parse、Huffman 构建这类多状态机内核不做算子化，迁移时�
 - [ ] NUMA 绑核方案（P0-3 中确认目标机多路拓扑，基准前绑核）
 - [ ] perf PMU 事件清单按目标机实测（P0-3 每轮执行）
 - [ ] 与 DevKit 天成 Code Optimizer（`--simd-target=sve`）的交叉验证流程
-- [ ] 内核矩阵检测属性的 CPG 辅助识别（循环携带边/位宽指令族/访存形态；与 `plan9_tier_select.py` 同思路的机械辅助）
+- [x] 多档位同族变体的 CPG 机械归组与冗余变体过滤（已在 `scripts/plan9-cfg/brief.py` `annotate_variant_families()` 实现）

@@ -73,7 +73,7 @@
 | 依赖分析报告 | $WORK_DIR/reports/dependency_analysis_<项目名>.md |
 | 修复历史 | $WORK_DIR/reports/fix_history.txt |
 | DevKit 扫描报告 | $WORK_DIR/reports/devkit-<时间戳>/ |
-| 用户决策记录 | $WORK_DIR/reports/user_decisions.txt |
+| 单一真相源状态账本 | $WORK_DIR/reports/migration_state.json |
 | 时间线日志 | $WORK_DIR/reports/timeline.log |
 | 编译日志 | $WORK_DIR/logs/build_<N>.log |
 | 迁移 patch | $WORK_DIR/reports/migration.patch（源码+构建配置，排除二进制） |

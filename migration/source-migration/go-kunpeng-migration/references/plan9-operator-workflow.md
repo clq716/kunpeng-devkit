@@ -6,6 +6,13 @@
 
 ---
 
+## 0. 主控调度与单内核子 Agent 分治（无人值守核心纪律）
+
+- **按热度降序逐个清零**：Phase 3 跑完端到端 Profile 后用 `state_manager.py prioritize` 排序，然后主控循环 `state_manager.py next-target` 依次取出最热 `pending` 入口。**严禁中途放弃高占比热点或输出 `CONTINUATION_NOTES.md`**。
+- **单内核独立子 Agent 原则**：当 `required_targets >= 2` 或单个 `.s` 文件 `> 300` 行时，主控每次为 1 个目标（超大 `.s` 可按函数族拆分）派发全新上下文 Worker 子 Agent，防止上下文膨胀后退化为半成品。每个 Worker 必须交回：可编译双标签产物、`.abi0` 符号链接证据、5 关验证绿灯、多尺寸 + 端到端基准（无未修 `<128B` 回归），并执行 `state_manager.py entry` 销账。
+
+---
+
 ## 1. 核心原则与资产体系
 
 资产根目录 `$SKILL_DIR/assets/plan9-arm64/` 按“跨项目通用性”分为 6 层（详见 [operator-libraries.md](../source-migration-scan/references/plan9/operator-libraries.md)）：
@@ -39,6 +46,7 @@ python3 -B "$S/plan9-cfg/brief.py" \
   --output-md "$WORK_DIR/reports/briefs.md"
 ```
 
+* **变体自动归组**：`brief.py` 会自动把 `*_amd64` / `*_bmi2` / `*_avx512` 聚成同族并标出 `redundant-x86-tier`（如 `_bmi2`），ARM64 只需围绕 `primary` 入口生成，无需机械重复翻译 x86 ISA 分身。
 * **GC 安全红线**：若 `briefs.md` 报 `GC SAFETY ALERT`（汇编直接写 Go 指针字段），**必须将指针写回移到 Go 宿主层**，汇编只返回整数消费量/状态码。
 * **实时结构体偏移**：若内核需要读取宿主结构体，禁止手算或硬编码偏移，直接用 `go_layout_probe.py` 探测：
   ```bash
@@ -59,13 +67,16 @@ python3 -B "$S/plan9-cfg/brief.py" \
 | 串行位流状态机（Huffman/FSE 解码）或定宽宽乘（`VPMULUDQ`） | `scalar` + `neon`（**禁 SVE**） | 串行依赖/指令集差异导致 SVE 负收益 |
 | 硬件原语（CRC32 / AES / PMULL / SHA） | `scalar+hw-ext`（单独探 `HWCAP`） | 例：CRC32 独立检测 `HasCRC32`，不挂在 SIMD 档位下 |
 | 控制密集 / 跳转表 / 占比 < 5% 且有纯 Go 回退 | **保持纯 Go** | 向量化/ABI0 收益为负 |
-| `<50` 行极短标量或 Go runtime 系统指令（`g` 指针、icache 刷新） | 直接手写精简 Plan 9 | 参考 `isa_lookup.py` 与 `abi-examples/` |
+| `<60` 行极短标量或 Go runtime 系统指令（`g` 指针、icache 刷新） | 直接手写精简 Plan 9 | 参考 `isa_lookup.py` 与 `abi-examples/` |
 
-### 3.2 主力通道：Clang `c2plan9.py`（NEON / SVE / CRC / Crypto）
+> **强约束**：命中 `standard-kernels/` 时必须编译实测其 `scalar`/`neon`/`sve` 候选；`> 60` 行或含循环/SIMD 的内核默认**必须**以 C Intrinsics + `c2plan9.py` 生成（严禁绕过直接手写低效标量汇编导致 `R15` clobber / 位宽读错 / `memmove` +8 偏移等低级错误）。
 
-将 freestanding C 源码放于工作目录 `$WORK_DIR/build/csrc/`（**切勿把 `.c` 文件直接放在非 CGO 的 Go 包目录下**），调用 `c2plan9.py` 一次完成编译、安全门禁、ABI0 序言生成、全量 `WORD $0x...` 编码（向下兼容 Go 1.16+）与 `go tool asm` 校验：
+### 3.2 主力通道：Clang `c2plan9.py`（单变体 & `--batch` 多变体合并）
+
+将 freestanding C 源码放于工作目录 `$WORK_DIR/build/csrc/`（**切勿把 `.c` 文件直接放在非 CGO 的 Go 包目录下**），调用 `c2plan9.py` 一次完成编译、安全门禁、ABI0 序言生成、原生 `SUB/ADD RSP` 帧兼容、全量 `WORD $0x...` 编码（向下兼容 Go 1.16+，双 build tag）与 `go tool asm` 校验：
 
 ```bash
+# 单函数入口
 python3 -B "$S/c2plan9.py" \
   --input "$WORK_DIR/build/csrc/kernel_sve.c" \
   --output "$WORK_DIR/build/cand_sve/kernel_sve_arm64.s" \
@@ -75,10 +86,17 @@ python3 -B "$S/c2plan9.py" \
   --march "armv8-a+sve" \
   -I "$SKILL_DIR/assets/plan9-arm64/building-blocks" \
   --go "$PROJECT_GO"
+
+# 多变体状态机家族（如 seqdec safe/56、huff0、s2 encodeBlock）-> 合并为单一 *_arm64.{s,go}
+python3 -B "$S/c2plan9.py" \
+  --batch "$WORK_DIR/build/csrc/seqdec_batch.json" \
+  -I "$SKILL_DIR/assets/plan9-arm64/building-blocks" \
+  --go "$PROJECT_GO"
 ```
 
 * 生成纯标量对照时附加 `--no-vectorize`（否则 Clang `-O3` 会自动 NEON 向量化）。
-* `c2plan9.py` 自动强制 `-ffixed-x28 -ffixed-x18 -mno-outline-atomics`，并硬拦截 `BL`/`BLR`/外部重定位/`x28`/`x18`/`x29`/`x30` 修改，机械保障 SVE 抢占安全与 Go runtime 稳定。
+* `c2plan9.py` 默认开启 `-ffixed-x28 -ffixed-x18 -ffixed-x30 -fno-jump-tables -mno-outline-atomics`：机械硬拦截 `BL`/`BLR`/外部重定位与 `x28`/`x18`/`x30` 触碰；仅在检测到高寄存器压力函数对 `fp (x29)` 做了成对栈保存/恢复时才放行，且自动把栈帧调整转译为原生 `SUB/ADD $N, RSP` 以保证 Go `cpuprofile`/异步抢占下的 `pcsp` 精确。
+* 遇到大块无 `memmove` 拷贝或重叠回引，直接 `#include "match_ops.h"` 复用 `kp_copy_nonoverlap_neon` / `kp_match_copy_exact` / `kp_match_copy_wild16`，绝不手写 `CALL runtime.memmove(SB)`。
 * **VLA 原则**：所有 SVE C 代码必须使用 `svwhilelt_*` + `svcnt*()` 编写向量长度无关循环，禁止假设固定 VL=128/256/512。
 
 ---
@@ -119,4 +137,5 @@ python3 -B "$S/c2plan9.py" \
   }
   ```
   既保证 SVE 机型发挥最大吞吐，又保证非 SVE ARM64 机型平滑回退 NEON（绝不 `SIGILL`），同时避免极小输入因 ABI0 调优开销倒挂。
-* 每次单入口闭环完成后，用 `scripts/state_manager.py entry` 写入选型与实测数据，再推进下一个热点。
+* **小输入退化当场闭环规则**：如果多尺寸实测显示 `< 128B` 输入相对纯 Go 出现 `> 3%` 性能回归（例如 `xxhash Sum64/4B`），**当场补全上述长度阈值分派并重新 ABBA 复测确认归零**（登记 `--cutoff-applied`），禁止以 follow-up 遗留。
+* 每次单入口闭环完成后，用 `scripts/state_manager.py entry --target-id <id> --asm-file <path> --project-root "$PROJECT_ROOT" --abi0-verified` 销账，再推进下一个热点。

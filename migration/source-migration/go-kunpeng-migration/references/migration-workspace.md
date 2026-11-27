@@ -21,15 +21,14 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,devkit}
 
 ## 校验与导出
 
-阶段 3–5 按仓库相对路径记录本轮拟交付的源码和构建配置，包含新增、删除和改名的两侧。阶段 6 汇总路径，只传入拟交付的文件。测试专用临时文件、缓存和工具输出留在工作目录。
+最终交付可直接省略 `--path`，由脚本自动对比起始基线收集全部新增、修改与删除的文本文件（测试专用缓存、C 源码须放于工作目录 `$WORK_DIR/build/` 而非副本内）；也可显式传多个 `--path` 过滤特定文件：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch \
-  --source "$SOURCE_ROOT" --work-dir "$WORK_DIR" \
-  --path '<改动文件的仓库相对路径>' --path '<另一个改动文件的仓库相对路径>'
+  --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 ```
 
-脚本先校验原始源码的路径、权限和内容摘要，再从临时副本的起始快照生成 `$WORK_DIR/reports/migration.patch`，检查补丁可应用于快照。二进制变动路径写入 `binary_files.txt`。本轮无改动时省略全部 `--path`，归档空补丁并注明。子仓库自身的改动以其独立快照生成补丁，按仓库归档。
+脚本先校验原始源码的路径、权限和内容摘要，并联动 `state_manager.py gate` 检查无未结案目标（紧急调试需加 `--allow-partial`），再从临时副本起始快照生成 `$WORK_DIR/reports/migration.patch`，并检验补丁可干净应用。二进制变动路径写入 `binary_files.txt`。子仓库自身的改动以其独立快照生成补丁，按仓库归档。
 
 最终输出前再次核对原始源码，包括未跟踪文件和忽略文件：
 

@@ -124,14 +124,7 @@ dis = subprocess.check_output(["objdump", "-d", obj], text=True)
 > 编码值以 gcc 12.3.1 + binutils 实测生成；换工具链请重新生成，不要凭记忆硬编码。
 > **标量变长移位（`LSLV`/`LSRV`/`ASRV`/`RORV`）与系统指令 `IC IVAU` Go 汇编器无助记符**（实测确认，基础 ISA / SPOP 枚举缺口、非 SVE 特有），必须 WORD——公式经 gcc 真值表验证，但嵌入值仍须逐条来自 gcc 输出（见 §2 强制顺序），公式仅用于断言比对。
 
-> **纪律 4（公式反推的资产化闭环）**：语料未覆盖的指令形式，允许"少量权威样本反推
-> 编码公式"作为应急手段，但公式**必须在当次迁移内完成资产化**——标量 SIMD 形式
-> （如 LSLV/LSRV = `base | Rm<<16 | Rn<<5 | Rd`，基址差 bit10）落入
-> `scripts/plan9_sve_syntax.py`（`shift_formula` + `_verify_shift_formula`
-> 全寄存器域自验证），SVE 形式入 `bodies.py` 语料走 gcc 生成主链。反推公式
-> 未入表即视为迁移未完成；全部 WORD 行（含历史产物）须通过
-> `plan9_word_audit.py` 域校验（SVE 域外一律 FLAG），
-> WORD 行由编码链生成；正确性由阶段 5 对最终产物测试裁决，失败时按失败处置流程回溯（word_audit 为手工诊断工具）。
+> **纪律 4（Clang `c2plan9.py` 权威生成与 `go tool asm` 闭环）**：在 v7.1 中，一切 SVE 与缺少 Go 助记符的指令统一通过 C Intrinsics + `scripts/c2plan9.py` 经 Clang 编译、反汇编校验并自动落码为 `WORD $0x... // <disasm>`，再以 `go tool asm` 验通过即可（无需维护旧式手工符号白名单或公式反推脚本）。
 
 ---
 
