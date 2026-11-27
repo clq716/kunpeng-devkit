@@ -31,12 +31,10 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 
 同一入口存在多个档位变体时，**按本漏斗执行，禁止逐档通读汇编正文**。
 
-**第一步：机械排序（`plan9_tier_select.py`，提案）。** 脚本按命名约定剥离 tier 后缀分组变体，剔除未接线成员，对每个变体统计其命中的映射语料规则的 E 覆盖情况，输出排序表和每变体的待深读区域 ID：
+**第一步：机械排序（`plan9_tier_select.py`，提案）。** 脚本按命名约定剥离 tier 后缀分组变体，剔除未接线成员，输出排序表和每变体的待深读区域 ID（在 v7 中优先搭配 `brief.py` 摘要与 `isa_lookup.py` 指令映射查询使用）：
 
-- 语料状态三值来自 `plan9_pipeline.py coverage` 输出的 `atoms[].status`：`has-executable-forms`（可执行）/ `implementation-gap`（部分实现缺口）/ `corpus-gap`（语料缺口）；`host-metadata` 不计入分母。
-- **E 覆盖完整度优先**：`E 覆盖率 = has-executable-forms 数 ÷ 可执行+缺口总数`，完整者胜出。E 覆盖并列时按档位号降序（结构更丰富且证据齐备者优先）。
-- 既有"AVX2 可优先于 AVX-512"的例外由此自然实现：AVX-512 的掩码访存、scatter/gather 形式通常为 `corpus-gap`，覆盖率更低即自然落选。E 覆盖并列时 agent 仍可按语义保持难度**显式降档**（选 AVX2），须在 `source_changes.txt` 登记理由。
-- 缺 `rule-coverage.json` 时脚本降级为"仅接线与匹配状态排序"，输出中标注 `coverage_joined: false`，此时 agent 补跑 `plan9_pipeline.py coverage` 后重跑。
+- **可执行度与语义清晰度优先**：在无额外覆盖率表时，脚本按接线状态与档位结构排序；推荐优先选结构清晰且在 ARM64 有自然等价向量模型的源档（如 AVX2 往往比 AVX-512 掩码/scatter-gather 更贴合 NEON/SVE 语义）。
+- 若显式选定某源档（例如选择 AVX2 而非 AVX-512），须在 `migration_state.json` 或 `source_changes.txt` 中登记理由。
 
 **已知盲区（z2 实证）**：CPG 当前**不识别** `init()` 函数值赋值与 `switch` 分派形式的档位接线（go_hosts 的 calls/lexical_guards 只覆盖直接调用与 if 守卫）——此类入口必须人工核对全部变体的接线状态与 E 覆盖率（z2 案例：encodeTokens 的 V3/V4 双档经 init() 分派，E 覆盖手工计算 V3 0.58 > V4 0.49 后显式降档选 AVX2；hosts.go 的 init 追踪为登记的后续项）。未核对的变体一律按死变体处理，不进深读也不欠证明义务。
 

@@ -1,6 +1,6 @@
 // P0-2 concurrency stress driver template — adapt per kernel before use.
-// Copy into a standalone main package, fill {{PACKAGE}}/{{SYMBOL}} and the
-// reference oracle, then pass the file to plan9_migrate.py --p0-stress.
+// Copy into a standalone main package (or test), fill {{PACKAGE}}/{{SYMBOL}}
+// and the reference oracle, then run under `go run -race` / `go test -race`.
 // Gate (z07, enforced before verify): 8 goroutines x 3000 iterations, GC on,
 // async preemption on, output checked EVERY iteration — one mismatch fails.
 package main

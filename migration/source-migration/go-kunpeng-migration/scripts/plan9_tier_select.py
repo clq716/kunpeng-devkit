@@ -31,7 +31,7 @@ def require(ok, message):
 
 
 def coverage_rows(path):
-    """Rule id -> status from 'plan9_pipeline.py coverage' output (or raw atoms rows)."""
+    """Rule id -> status from optional coverage JSON rows."""
     if path is None:
         return {}
     doc = read(path)
@@ -249,9 +249,7 @@ def select(args):
         raise ValueError(f"bad --tier-pattern: {exc}") from exc
     require(tier_re.groups >= 1, "--tier-pattern needs group 1 for the tier digit")
 
-    from plan9_library import validate_cpg_shape
-
-    validate_cpg_shape(cpg)
+    require(isinstance(cpg.get("functions"), list), "CPG missing functions list")
     functions = cpg.get("functions", [])
     by_id = {fn["id"]: fn for fn in functions}
     by_name = {}
@@ -324,7 +322,7 @@ def select(args):
         notes.append("Corpus coverage joined from rule-coverage rows; host-metadata rules are excluded from e_ratio.")
     else:
         notes.append(
-            "No --coverage input: ranked by wiring and match status only. Re-run 'plan9_pipeline.py coverage' for e_ratio."
+            "No --coverage input: ranked by wiring and match status only."
         )
     if singles:
         notes.append(f"{singles} tier-suffixed function(s) had no sibling variant and were skipped as single-tier.")
@@ -353,9 +351,9 @@ def select(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cpg", type=Path, required=True, help="cpg.json from the stage 4 extractor")
-    parser.add_argument("--matches", type=Path, required=True, help="matches.json from 'plan9_pipeline.py match'")
-    parser.add_argument("--coverage", type=Path, help="rule-coverage.json from 'plan9_pipeline.py coverage'")
+    parser.add_argument("--cpg", type=Path, required=True, help="cpg.json from plan9-cfg extractor")
+    parser.add_argument("--matches", type=Path, required=True, help="match inventory JSON")
+    parser.add_argument("--coverage", type=Path, help="optional rule-coverage JSON")
     parser.add_argument("--entry", help="only entries whose Go host name contains this substring")
     parser.add_argument(
         "--tier-pattern",

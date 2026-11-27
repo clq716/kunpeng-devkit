@@ -98,17 +98,15 @@ LZ77 parse、Huffman 构建这类多状态机内核不做算子化，迁移时�
 7. **同寄存器"移位加"陷阱**：amd64 `LEAQ (SI)(DI*4)` 类地址运算直译为 `ADD Rn<<k, Rn, Rn` 时源/目的重合，语义变为 (n<<k)+n = (k+1)×n——统一先 `LSL` 再 `ADD`，或确认源目的互异。
 8. **实测为准**：镜像后的内核与其他候选同 workload 比较，无显著改善则撤回；接线前先用小体积良构输入的 debug 驱动直调内核、逐值对拍真值（实测：一次对拍即可同时暴露角色混用/漏重载/次序颠倒三类缺陷）。
 
-### 定式 8：位流解码状态机的模板组合配方
+### 定式 8：位流解码状态机的 Playbook + Building Blocks 组合模式
 
-串行位流解码内核（Huffman 12 位查表 + 多符号解码 + 位缓冲续装）不做整内核模板化（状态机无法泛化），迁移时用**现有区域模板组合 + 手写状态骨架**。前提是回炉桶 4 判定为 4a——同族判定两步走（`plan9_recipe_gen.py list --family serial-bitstream-decode` 机械查形状 + agent 按 traits/ABI 覆核，如两级表+match-copy 选 `flate-decode`、单级表选 `huff0-decode`）；零命中或覆核全不匹配按 4b 跳过登记 backlog，不因此转库外手写（矩阵的"串行位流→NEON"只是 ISA 方向，不是生成授权）：
+串行位流解码内核（Huffman 12 位查表 + 多符号解码 + 位缓冲续装）不做硬编码的整内核模板（不同项目结构体字段与状态机差异大），v7 迁移时直接参考 `assets/plan9-arm64/playbooks/huffman-bitstream-decode.md`（或 `zstd-fse-sequence.md`），用 `go_layout_probe.py` 探测宿主结构体布局，在 C 中 `#include` `assets/plan9-arm64/building-blocks/` 的内联原语（`bitbuf_ops.h` / `match_ops.h`）编写算法，再经 `c2plan9.py` 编译生成 Go 1.16+ Plan 9 汇编：
 
-| 解码阶段 | 复用模板/区域 | 说明 |
+| 解码阶段 | 复用 Building Block / Playbook | 说明 |
 |---|---|---|
-| 位缓冲续装 | `bitbuf-refill64` | 64 位缓冲 + 位计数的续装序列，编码已核验 |
-| 表项提取与消费 | `bitfield-extract-consume` | 从缓冲拆 code/len 与符号位域 |
-| 符号查表 | `u8-indexed-u32-lookup-sve` / `u32-indexed-lookup-sve` | 12 位查表即 2 级 8 位索引或直接 32 位索引 |
-| 位缓冲提交 | `bitbuf-commit-le64` / `bitbuf-commit-le-exact` | lsb-first 提交与精确尾部 |
-| 位流写出 | `bitstream-append-lsb-scalar` / `bounded-code-concat` | 编码方向复用 |
+| 位缓冲续装与提取 | `building-blocks/bitbuf_ops.h` | 64 位小端缓冲续装、位域提取、LSB 提交原语 |
+| 符号查表与回引拷贝 | `building-blocks/match_ops.h` + `playbooks/huffman-bitstream-decode.md` | 12 位查表、RLE/重叠短距离安全拷贝、快慢路径分流 |
+| 状态机骨架 | `playbooks/huffman-bitstream-decode.md` / `playbooks/zstd-fse-sequence.md` | 按项目实际 Go 结构体偏移（`go_layout_probe.py`）绑定，不依赖固定宿主模板 |
 
 组合纪律：
 

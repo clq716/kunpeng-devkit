@@ -1,6 +1,6 @@
 # Go 1.16（及任何无 SVE 助记符的 Go 版本）Plan9 SVE 写法
 
-> 归属：WORD 编码的**编码权威第三方核验 SOP**——生成与核验主链为本仓库 `plan9_emit.py`（llvm-mc/clang 汇编器核验），本文件是 P0-1 路线 C' 的实测补充。
+> 归属：WORD 编码的**编码权威第三方核验 SOP**——v7 生成与核验主链为本仓库 `c2plan9.py`（Clang 19 编译 + `objdump` 提取 + `go tool asm` 验证），本文件是路线 C'（`WORD` 编码）的实测与原理补充。
 > 适用：Go `cmd/asm` 不支持 SVE 助记符（go1.16~1.26 实测均无 SVE 助记符（go1.16.15/go1.24.6/go1.26.11 实测报 unrecognized，GOROOT arm64 指令表无 SVE）；1.27 需 `GOEXPERIMENT=simd` 且默认未开启）。上游 1.28 落地前，路线 C'（WORD 编码）是常态路线而非临时方案。
 > 状态：**已在鲲鹏 920 服务器（VL=256bit）真机验证**，产物为 `*_arm64.s` + build tags。
 

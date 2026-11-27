@@ -131,10 +131,9 @@ def gate_layouts(contract, root: pathlib.Path, keep_probe: bool):
 
 
 def probe_bindings(contract, root: pathlib.Path, keep_probe: bool):
-    """Probe mode for per-host derivation (V2): emit KEY=VALUE lines for the
-    recipe's layout_bindings (KEY → struct.field), ready for
-    `plan9_recipe_gen.py compose --binding`. A missing field is a hard stop —
-    compose would otherwise render an unbound placeholder."""
+    """Probe mode for per-host derivation: emit KEY=VALUE lines for
+    layout_bindings (KEY → struct.field). For general struct layout probing
+    in v7, prefer `go_layout_probe.py inspect`."""
     bindings = contract.get("layout_bindings") or {}
     if not bindings:
         print("PROBE_SKIP: recipe 无 layout_bindings（无 per-host 派生占位符）")

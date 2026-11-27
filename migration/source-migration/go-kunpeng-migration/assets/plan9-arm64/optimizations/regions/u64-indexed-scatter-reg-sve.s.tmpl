@@ -1,7 +1,0 @@
-// Original implementation for Kunpeng DevKit.
-// SPDX-License-Identifier: MulanPSL-2.0
-// Register-resident scatter (u64-indexed-scatter-reg): per active lane,
-// store a 64-bit value into the private output window through the in-register
-// index. Window privacy (scatter_overlap) must be closed by the host or the
-// vectorized-writer proof channel in plan9_operators.resolve.
-// SVE: st1d { {{val_vec_z}}.d }, {{active_p}}, [{{out_x}}, {{idx_vec_z}}.d]

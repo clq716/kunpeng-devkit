@@ -1,6 +1,0 @@
-	// LZ4s: a token without a match is a 0-byte sequence unless it ends the block
-	CMP   R21, R16
-	BNE   cv_notend
-	CMP   R8, R10
-	BEQ   cv_done
-	B     cv_loop                    // skip it: no offset, nothing counted

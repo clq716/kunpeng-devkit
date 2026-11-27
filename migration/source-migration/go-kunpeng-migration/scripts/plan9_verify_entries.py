@@ -413,7 +413,7 @@ def omissions(results, path):
     cpg = doc.get("cpg_sha256")
     check(
         isinstance(cpg, str) and re.fullmatch(r"[a-f0-9]{64}", cpg),
-        f"Supply the match inventory from plan9_pipeline.py for {path}",
+        f"Invalid cpg_sha256 in match inventory: {path}",
     )
     applied = set()
     sve_applied = set()
@@ -744,7 +744,7 @@ def main():
         type=Path,
         action="append",
         default=[],
-        help="Phase 4 plan9_pipeline.py match JSON; repeat for additional graphs",
+        help="Optional legacy/external match inventory JSON; repeat for additional graphs",
     )
     a = p.parse_args()
     try:

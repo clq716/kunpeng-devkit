@@ -151,6 +151,7 @@ def find_pure_go_fallback(
 
 def suggest_routes(
     go_name: str,
+    pkg_name: str,
     sig: str,
     isa_tags: List[str],
     magic: List[Dict[str, Any]],
@@ -162,7 +163,7 @@ def suggest_routes(
 ) -> Tuple[List[str], List[str]]:
     routes: List[str] = []
     tiers: List[str] = ["scalar"]
-    name_l = go_name.lower()
+    name_l = (pkg_name + "." + go_name).lower()
     magic_names = {m["meaning"] for m in magic}
 
     if any("CRC32" in m for m in magic_names) or "CRC32" in isa_tags or "crc32" in name_l:
@@ -297,6 +298,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
 
         routes, tiers = suggest_routes(
             go_name=go_name,
+            pkg_name=host.get("package", ""),
             sig=sig,
             isa_tags=sorted(isa_tags),
             magic=magic,
