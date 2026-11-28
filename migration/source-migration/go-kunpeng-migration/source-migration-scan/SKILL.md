@@ -135,7 +135,7 @@ avo 生成源按阶段 3 的路线选择分流：选 avo 生成的按 [avo 生�
 
 **沿用源头代码风格**：本次新增或修改的包、目录、文件、方法、函数、变量和类型均沿用目标项目原有组织与命名。已有 `avx` / `avx2` / `sse` 分层时，在同层增加 `neon` 和按需 `sve`，同一入口对外接口同名；同包架构实现沿用已有内部标识方式，不为迁移强制拆包或重命名无关代码。委托输出、生成模板和集成代码都遵循这一约束。
 
-下列既有 CGO 与手写 Plan9 方法继续用于原有范围；Native 生成链不继承其中的纯 Go 替代或 CGO `SIMD_STRATEGY=disable` 决策，不擅自互换 JIT/SL。委托范围、实际 Native 改造、生成链与模式、重新生成命令及产物、集成与分发变更和未解决项按专用参考记入现有 `fix_history.txt` / `source_changes.txt`，供阶段 5 按来源排错、阶段 6 条件汇总。
+下列既有 CGO 与手写 Plan9 方法继续用于原有范围；独立 C/C++ 与 Sonic Native 生成链的委托、生成与记录规范详见 [Native 迁移参考](references/native-loader-migration.md) §2～§5。
 
 > **修改顺序**：
 > 1. 4.2.0-prelude（确定 SIMD/CGO 替代策略）— 须最先完成，读取阶段 2 用户决策
@@ -226,17 +226,16 @@ go_binary(
 
 > 阶段 3 确认范围内可达的 x86 汇编业务入口必须在 arm64 上具有等价实现。按构建条件与实际分派核对入口覆盖。
 
-在 DevKit 扫描完成后，对已确认迁移的普通 Plan 9 执行[属性图、原子规则及算子生成流程](../references/plan9-operator-workflow.md)。涉及识别资产（原子库 / 算子库 / 算子优化库）的结构、新增算子或双引擎差分时，读取[三库架构参考](references/plan9/operator-libraries.md)。同一入口有可达且契约等价的 SSE2、AVX、AVX2、AVX-512 等源向量版本时，优先参考其实际向量工作区域。**候选生成仅来自三库（三库未覆盖跳过政策见主控「核心原则」）。含 SIMD 指令（SSE2 及以上）的手写 Plan 9 统一走算子流程——前置 P0 门禁，按内核分派矩阵与「SVE/NEON 候选生成约束」生成候选；按项目 Go 的实际支持逐形式使用助记符或经独立核验的 `WORD`，接入真实入口并保留适用回退；阶段 5 先验证差分与分派，再按同入口实测选型。** 方法一（手写 arm64）仅用于无 SIMD 向量化需求的兼容迁移场景。
+在 DevKit 扫描完成后，对已确认迁移的普通 Plan 9 按 [算子工作流](../references/plan9-operator-workflow.md) 与 [三库架构参考](references/plan9/operator-libraries.md) 执行 CPG 匹配、P0 门禁、按分派矩阵生成候选（仅来自三库；含 SIMD 指令的统一走算子流程，未覆盖的内核保持纯 Go/既有实现并登记 backlog）。方法一（手写 arm64）仅用于无 SIMD 向量化需求的兼容迁移场景。
 
 #### 4.2.2.1 Go 汇编迁移方法
 
-**按需必读（阶段 4）**：报告或源码核查发现待迁移的 amd64 Go 手写 Plan9 汇编（如 `TEXT ... (SB)`、`*_amd64.s`）时，选择方案或改写前**必须读取** [Go Plan9 汇编迁移参考](references/plan9/go-plan9-asm-amd64-to-arm64-reference.md)。实际路径为 `$SKILL_DIR/source-migration-scan/references/plan9/go-plan9-asm-amd64-to-arm64-reference.md`，`SKILL_DIR` 指本子 Skill 上一级的 `go-kunpeng-migration` 目录，不是项目目录。阶段 5 反馈需补充技术核查的汇编问题时，也回到本节读取对应内容并更新改造记录。
+**按需必读（阶段 4）**：报告或源码核查发现待迁移的 amd64 Go 手写 Plan9 汇编（如 `TEXT ... (SB)`、`*_amd64.s`）时，选择方案或改写前**必须读取** [Go Plan9 汇编迁移参考](references/plan9/go-plan9-asm-amd64-to-arm64-reference.md)。阶段 5 反馈需补充技术核查的汇编问题时，也回到本节读取对应内容并更新改造记录。
 
 - 先读取适用范围、§1～§3、§9；手写 arm64 时按 ABI/原子/向量/syscall 场景读取 §4～§6。两种方案均须读取 §7～§8：本阶段完成适配与静态风险核查，记录验证计划；最终双架构编译、运行、专项与性能验证由阶段 5 执行。
 - 先从 `$WORK_DIR/reports/user_decisions.txt` 读取阶段 3 的确认记录，核对迁移范围和基线路径。Go 汇编独立于 CGO 的 `SIMD_STRATEGY`。已确认范围内按性能优先规则生成候选。
 - 纯 Go 替代仍保留 amd64 能力，并隔离函数声明和实现，避免重复定义。记录文件/函数、方案、风险和验证要求到 `$WORK_DIR/reports/fix_history.txt`，供阶段 5 使用。
 - 仅凭 `.s` 后缀不能判断类型；CGO 的 GNU/GAS 汇编、C 内联汇编、编译器生成汇编不适用该参考。无相关问题时不加载。
-- 仍须遵循“扫描完成 → 读取用户决策和相关参考 → 源码适配”的顺序；参考不替代扫描、确认或目标机验证。
 
 **多档位项目分流（条件执行）**：源码核查发现同一实际入口存在多个档位变体（`detect_*.s` 特性检测梯、`ArchV<n>`/`V<n>` 内核命名、宿主 `>=`/`switch` 档位分发、函数值分派）时，先用 `$SKILL_DIR/scripts/plan9_tier_select.py --cpg ... --matches ... [--coverage ...]` 输出源档排序提案，再**按 [isa-tier-dispatch 参考](references/plan9/isa-tier-dispatch.md) 执行**源档选择（E 覆盖驱动）、arm64 目标阶梯构建与默认双候选（NEON+SVE）规则。脚本输出为提案：agent 确认分组与契约等价后，只深读被选档位的区域，其余变体仅登记"合并覆盖"。单档位、无分派结构的项目本段不触发，常规流程不变。
 
@@ -363,7 +362,7 @@ func Bswap64(v uint64) uint64 {
 
 1. 读取阶段 2 登记的负向语义标签与兜底文件清单（`$WORK_DIR/reports/` 依赖分析记录；未登记时对包内 `grep -l "|| noasmtest"` 及同类 fallback tag 兜底）；
 2. 包内存在该类兜底文件时，新增实现文件的 tag **必须显式排除**对应的负向标签（`arm64 && !noasmtest`），否则挂上负向标签构建时实现与兜底同时入选，同名符号重声明；
-3. 顺带核对兜底文件自身的 tag：旧式裸 `!amd64` 形态未排除 arm64 时，建议同步升级为 `(!amd64 && !arm64) || noasmtest`，保持"实现文件互斥 + 兜底独占负向标签"的结构（参考典型多架构项目 `internal/cpu` 的 detect 文件组结构）。
+3. 顺带核对兜底文件自身的 tag：旧式 `!amd64` 排除式回退文件（`*_other.go`、`detect.go` 等）未排除 arm64 时会与新增 `*_arm64.go` 重声明冲突，须统一升级为 `(!amd64 && !arm64) || noasmtest`（`+build` 行同步）；更稳妥的项目写法是 `amd64 || arm64` 正向标签配显式回退。
 
 违反第 2 条的后果：`GOARCH=arm64 go build -tags noasmtest` 会报 `X redeclared in this block`。
 
@@ -389,8 +388,6 @@ func CacheLineSize() int {
     return 128 // 鲲鹏 cache line（实际值需查询鲲鹏处理器规格）
 }
 ```
-
-> **新增架构时的排除式标签连锁**：项目已有的 `!amd64` 排除式回退文件（`*_other.go`、`detect.go` 等）在 arm64 上同样成立，新增 `*_arm64.go` 时会与之重声明冲突——所有 `!amd64` 排除式回退文件须统一重审为 `(!amd64 && !arm64) || noasmtest` 类条件（`+build` 行同步）；更稳妥的项目写法是 `amd64 || arm64` 排他式正向标签 + 显式回退。
 
 #### 4.2.5a 负向标签恢复（项目曾整体禁用 arm64 的场景）
 
@@ -456,7 +453,7 @@ var size int64 = 0x7FFFFFFF
 
 ## 4.3 修改完整性验证
 
-独立 C/C++ 委托结果先按 [Native 迁移参考](references/native-loader-migration.md) §4～§5 核对修改范围；涉及 Native 生成物时，仅核对工具生成记录、产物存在性、接口声明及构建/分发配置，不分析生成代码逻辑或元数据内部含义。确认 NEON 保底，且当前 CPU 支持 SVE 时已通过工具额外生成并接入 SVE 路线。下方 CGO 残留检查与普通 Plan 9 入口核对各自使用已确认的源码范围，排除 Native 生成物与已选 avo 生成路线的产物。JIT/SL 产物保持工具生成形态（即使 JIT 产物无同名 `_arm64.s`、SL 产物是 `.s`）；其完整性由工具记录与后续构建、黑盒测试结果判断。
+独立 C/C++ 与 Native 生成物的改造核对见 [Native 迁移参考](references/native-loader-migration.md) §4～§5。下方 CGO 残留检查与普通 Plan 9 入口核对各自使用已确认的源码范围，排除 Native 生成物与已选 avo 生成路线的产物。
 
 全部报告条目处理完毕后，执行以下检查，确认没有遗漏：
 
@@ -504,7 +501,7 @@ GOOS=linux GOARCH=amd64 go build -tags noasmtest ./... && echo "amd64 noasmtest 
 
 ### 4.3.2 记录修改清单
 
-本次实际修改、重新生成或集成 Native 时，在既有 `fix_history.txt` / `source_changes.txt` 中保存对应源文件/入口、原模式与命名、NEON/按需 SVE 生成记录、产物路径、集成和分发变更及验证状态；不能只用 diff 统计代替这些证据，也不把仅识别到 Native 记为已改造。
+实际执行 Native 改造、重生成或集成时，按 [Native 迁移参考](references/native-loader-migration.md) §5 将生成、接入与验证证据同步记录到 `fix_history.txt` / `source_changes.txt`。
 
 ```bash
 # 记录临时源码相对迁移基线的改动，包含新增文件
@@ -522,7 +519,7 @@ GOOS=linux GOARCH=amd64 go build -tags noasmtest ./... && echo "amd64 noasmtest 
 
 - [ ] **4.2.0-prelude** 已读取 `user_decisions.txt` 并确定 `SIMD_STRATEGY`（neon/ksl/disable）
 - [ ] **4.2.1** arm64 构建配置已添加（go mod 环境变量 / Bazel 配置段 / Blade 版本）
-- [ ] **4.2.2** 已评估迁移范围内各 Plan 9 入口，已生成并接入可行的 SVE 候选，已将候选和基线交给阶段 5。仍待补齐的技术证据随入口记录。
+- [ ] **4.2.2** 已评估迁移范围内各 Plan 9 入口，已生成并接入可行的 SVE/NEON 候选，已将候选和基线交给阶段 5。仍待补齐的技术证据随入口记录。
 - [ ] **4.2.3** 所有 CGO 代码中的 x86 intrinsics 已按 `SIMD_STRATEGY` 处理（NEON 替代 / avx2ki 兼容层 / 禁用）
 - [ ] **4.2.4** 所有 CGO 代码中的 x86 内联汇编已用 ARM 等价或 GCC 内置函数替代
 

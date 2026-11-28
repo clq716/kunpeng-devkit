@@ -13,18 +13,12 @@ metadata:
 - **双架构兼容**：所有修改必须使项目**同时**支持 x86（amd64）和 鲲鹏架构（arm64）编译。通过 Go build tags（`//go:build arm64` / `//go:build amd64`）或构建系统约束（Bazel `select()` / Make `ifeq`）区隔，**不破坏原有 x86 能力**
 - **最小侵入**：优先修改构建配置而非源码；纯 Go 代码原生跨平台，通常无需修改；源码修改必须有 build tags 保护
 - **CGO 重点关注**：Go 代码本身跨平台，但 CGO（`import "C"`）调用的 C 库和 C 代码是迁移核心痛点——需确保 C 依赖有 ARM 版本、C 代码有架构隔离
-- **Go Plan 9 汇编迁移（性能优先与算子路线）**：存在普通手写 Plan 9 汇编时，以目标机性能优化为第一优先级，按迁移范围逐入口评估向量化，已有 arm64 或纯 Go 实现也作为基线参与同入口实测比较（CGO 的 SIMD 决策独立于此）：
-  - **三库覆盖与候选来源**：候选仅来自三库（原子库 / 算子库 / 算子优化库）的原子替换或优化模板渲染；对覆盖且等价的区域生成 SVE/NEON 候选、接入真实入口、执行功能差分与同入口实测，择优交付，并附端到端 `benchstat` 对比。助记符采用项目 Go 所支持的形式，缺失时使用经独立编码核验的 `WORD`。
-  - **三库未覆盖处置**：未覆盖的内核保持现状（纯 Go 或既有实现），登记算子匹配报告与算子库 backlog，待库补充后可回阶段 4 二轮启用，不在库外手写。
-  - **跨阶段职责与分派矩阵**：阶段 2 仅登记汇编文件清单（名称、大小、有无 arm64 对应物，不读内容）；阶段 3 做迁移范围一次性总体确认（不逐内核提问）；阶段 4 在 DevKit 扫描后按需读取 [Plan 9 迁移参考](source-migration-scan/references/plan9/go-plan9-asm-amd64-to-arm64-reference.md)，通过 CPG 提取与[算子工作流](references/plan9-operator-workflow.md)的「SIMD 前置门禁（P0）与内核分派」矩阵按检测属性自动分派（串行位流依赖→NEON、硬件哈希指令→逐指令映射、变长批量吞吐→SVE、已有 arm64 资产→SVE 转换），不再逐项询问；阶段 5 完成功能差分、P0-2 压测与同入口实测择优；阶段 6 记录选型与未完成项。
-- **avo 生成源分流**：项目内存在以 Go 程序生成 Plan 9 汇编的生成器源文件（avo 形态）时，按 [avo 生成链迁移参考](source-migration-scan/references/avo-generation.md) 处理——生成器产物的分类由生成链决定，不由 `.s` 后缀决定。阶段 3 先请用户确认这些源文件能否生成 arm64 再选择路线（avo 再生成 / 算子匹配）：选 avo 的内核只能经生成器修改再生成、不手改产物、不进 CPG/算子流程；选算子的按算子流程处理。其余手写 Plan 9 内核不受影响。
-- **原始源码只读，补丁交付**：六个阶段及委托任务均不得修改 `SOURCE_ROOT` 的源码、配置或 Git 状态。修改、生成、编译和验证在 `WORK_DIR` 内的独立副本完成。阶段 6 校验原始源码后交付补丁，详见[原始源码隔离与补丁交付](references/migration-workspace.md)。
-- **Skill 目录只读**：迁移执行期间不得修改 `$SKILL_DIR` 内的脚本、资产与文档，所有改动与临时产物均须落在 `$WORK_DIR` 内。
-- **资产直接应用**：脚本与资产按既有规则直接应用，不在流程中额外做资产级自检；最终产物由阶段 5 测试裁决。测试失败时记录生成血缘（配方路线看 `compose-result` 的 `lineage`，组件路线看 `candidate.json` 模板摘要），登记后按失败处置流程修正。
-- **扫描、统计与范围确认排除非源码目录**：版本库元数据（`.git/.svn/.hg`）、AI 智能体/编程助手目录（`.zcode/.opencode/.claude/.cursor` 等）、IDE 状态（`.idea/.vscode`）与依赖工具缓存（`node_modules/__pycache__` 等）**不复制进副本、不读取、不扫描、不统计、不入迁移范围**；磁盘估算、依赖盘点、DevKit 扫描、CPG 出图、范围确认一律按排除清单执行。清单唯一权威为 `scripts/migration_workspace.py` 的 `EXCLUDED_DIRS`（副本复制与基线摘要由其强制），完整约束见[原始源码隔离与补丁交付](references/migration-workspace.md)。`vendor`/`testdata`/`.gitmodules`/`.github` 属项目内容不在排除之列；排除目录内发现疑似业务源码时登记待确认项，不得静默丢弃。
-- **子 agent 使用边界**：阶段 1、2 固定以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主编排在阶段 3 统一提问。阶段 3、5、6 由主编排直接执行（仅涉及独立 C/C++ 限域委托 `cpp-kunpeng-migration` 时按参考派发子 agent）。阶段 4 默认由主编排串行执行，仅在独立 C/C++ 限域委托或满足「阶段 4 并行分派」条件的多内核候选准备时，按入口×配方组派发子 agent（任务卡下发统一推导的语义参数，子 agent 不写 `PROJECT_ROOT`），集成接线保持严格串行。
+- **Go Plan 9 汇编迁移**：存在手写 Plan 9 汇编时，以目标机性能优先为原则，按阶段 3 确认的范围在阶段 4 通过 CPG 与三库（原子库 / 算子库 / 算子优化库）生成 SVE/NEON 候选、在阶段 5 完成功能差分与同入口实测择优；三库未覆盖的内核保持纯 Go 或既有实现并登记 backlog，不在库外手写（详见[算子工作流](references/plan9-operator-workflow.md)）
+- **特殊汇编来源分流**：Sonic Native 生成物统一归属阶段 4 `asm2arm_tool`；avo 生成源在阶段 3 确认路线（avo 再生成 / 算子匹配），各按对应参考处理，不与手写 Plan 9 混用
+- **原始源码只读，补丁交付**：六个阶段及委托任务均不得修改 `SOURCE_ROOT` 的源码、配置或 Git 状态，所有修改、生成、编译、验证及临时产物均在 `WORK_DIR` 内完成；阶段 6 校验原始源码后交付补丁，详见[原始源码隔离与补丁交付](references/migration-workspace.md)
+- **排除非源码目录**：扫描、统计与副本复制统一按 `scripts/migration_workspace.py` 的 `EXCLUDED_DIRS` 排除版本库元数据、IDE/AI 助手配置与依赖缓存（`vendor`/`testdata`/`.gitmodules`/`.github` 保留，详见[原始源码隔离与补丁交付](references/migration-workspace.md)）
+- **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项按契约写入中间文件，由主编排在阶段 3 统一提问；阶段 3–6 由主编排直接执行（仅独立 C/C++ 限域委托或阶段 4 多内核候选准备按对应参考派发子 agent）
 - **一次性信息收集**：所有需要用户提供的信息**在阶段 3 一次性问清楚**，不在后续流程中反复打断用户
-- **子仓库优先**：存在私有模块依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
 
 ---
 
@@ -99,24 +93,24 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 ```yaml
 - id: env_go_version              # 全局唯一，env_ 前缀=阶段1，dep_ 前缀=阶段2
   category: 环境检测               # 环境检测 / 依赖分析
-  question: "Go 是本项目的核心编译器。检测到项目声明需要 Go 1.21，而当前鲲鹏环境已安装 Go 1.19，版本偏低可能导致新语法编译失败。如何处理？"
+  question: "Go 是本项目的核心编译器。检测到项目声明需要 Go 1.xx，而当前鲲鹏环境已安装 Go 1.xx，版本偏低可能导致新语法编译失败。如何处理？"
   options:
     - id: install_required
-      label: "安装项目指定版本 Go 1.21（推荐）"
+      label: "安装项目指定版本 Go 1.xx（推荐）"
       description: "严格匹配项目要求，兼容性最稳妥"
     - id: use_installed
-      label: "使用已安装版本 Go 1.19"
-      description: "无需安装即可继续，但若项目用到 1.21 新特性会编译报错"
+      label: "使用已安装版本 Go 1.xx"
+      description: "无需安装即可继续，但若项目用到 1.xx 新特性会编译报错"
     - id: abort
       label: "中止"
       description: "终止迁移流程，不做任何修改"
-  context: "项目 go.mod 中声明 go 1.21；arm64 go version 输出 go1.19"  # 可选，决策依据
+  context: "项目 go.mod 中声明 go 1.xx；arm64 go version 输出 go1.xx"  # 可选，决策依据
   priority: P1                     # 可选，仅阶段2，P0/P1/P2/P3
 ```
 
 ### 输出规则
 
-1. 无待确认项时文件标注"无待确认项"（主编排据此跳过提问）；**环境全部就绪同样写"无待确认项"——"是否继续"由阶段 3 的 `confirm_proceed` 总确认覆盖，不重复确认**。用户回复由主编排写入 `$WORK_DIR/reports/user_decisions.txt`
+1. 无待确认项（含环境全部就绪）时文件标注"无待确认项"，由阶段 3 的 `confirm_proceed` 统一确认是否继续；用户回复由主编排写入 `$WORK_DIR/reports/user_decisions.txt`
 2. **命中 `kunpeng_confirmed.md` 的依赖不生成待确认项**：改为写入待切换清单（stage_2_switch_list.md）
 
 ---
@@ -133,7 +127,7 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 | 检测场景 | 问题示例 |
 |---|---|
-| 项目 go.mod 要求 Go X.Y，已装版本**均低于** X.Y（多版本共存自动取最高，≥ 即匹配不询问；GOTOOLCHAIN 自动切换也不询问） | `"Go 是本项目的核心编译器。项目要求 Go X.Y，当前鲲鹏环境已安装版本均低于 X.Y，版本过低可能导致编译报错。如何处理？"` 选项：安装项目指定版本（推荐）/ 使用已安装版本 / 中止 |
+| 项目 go.mod 要求 Go X.Y，已装版本**均低于** X.Y（且无法通过 GOTOOLCHAIN 自动切换） | `"Go 是本项目的核心编译器。项目要求 Go X.Y，当前鲲鹏环境已安装版本均低于 X.Y，版本过低可能导致编译报错。如何处理？"` 选项：安装项目指定版本（推荐）/ 使用已安装版本 / 中止 |
 | CGO 项目需要 C 交叉编译器但未安装 | `"本项目通过 CGO（Go 调用 C 代码的机制）调用 C 代码，在 x86 上交叉编译鲲鹏产物需要 C 交叉编译器（aarch64-linux-gnu-gcc），当前未检测到。如何处理？"` 选项：安装 C 交叉编译器（推荐）/ 改在鲲鹏机器原生编译 / 中止 |
 | Bazel 项目要求 X.Y，Kunpeng 已装 X'.Y' | `"Bazel 是本项目的构建工具（所有模块编译都要经过它）。项目要求 X.Y，鲲鹏环境已安装 X'.Y'，版本不一致可能导致构建失败。如何处理？"` 选项：安装项目指定版本（推荐）/ 使用已安装版本 / 中止 |
 | Blade 版本不支持 arm64 | `"Blade 是本项目的构建工具。当前版本过旧，不支持鲲鹏架构，不升级无法正常编译。是否确认升级？"` 选项：确认升级（推荐）/ 中止 |
@@ -147,10 +141,7 @@ echo "PHASE_1_END|$(date '+%Y-%m-%d %H:%M:%S')" >> $WORK_DIR/reports/timeline.lo
 
 **本阶段目标**：依据已有文件和只读元数据，静态评估项目外部依赖（Go 模块依赖 + CGO 的 C 依赖）的 Kunpeng 兼容性，输出依赖分析报告、待确认项清单与待切换清单；证据不足可保留"未知/待验证"，不以编译或运行成功作为阶段完成条件。
 
-**阶段 2 执行边界**：必须将 [依赖分析的执行边界](dependency-analysis/SKILL.md#阶段-2-执行边界强制独立调用同样适用) 一并传入子 agent：仅静态分析和报告，不执行构建、编译、链接、代码生成、测试或运行探针，不通过脚本或子任务间接执行，不读取 `.s` 汇编文件内容。缺证据时记录后续阶段待办，主编排收到报告后检查未验证项，再进入阶段 3。
-
-- **Sonic Native 识别即停止**：依据路径、生成配置与非生成绑定声明识别是否存在 Sonic Native（JIT/SL/混合/未知）并检查 LLVM/Clang 准备条件（不读取 Native 实现或机器码内容，不验证运行环境），即标记归属"阶段 4 `asm2arm_tool`"，停止深入分析，将所需准备决策写入 `stage_2_pending_items.md`。
-- **avo 生成源识别即登记**：发现以 Go 程序生成 Plan 9 汇编的生成器源文件（如 `_generate/` 目录、`//go:build ignore` 生成器文件）时，仅登记生成器位置与对应产物文件（不读实现、不试编译、不预判能否生成 arm64），将路线选择写入 `stage_2_pending_items.md`，交阶段 3 统一提问。
+**阶段 2 执行边界**：派发子 agent 时须同步传入 [阶段 2 执行边界](dependency-analysis/SKILL.md#阶段-2-执行边界强制独立调用同样适用)——仅做静态分析与报告，不执行构建、编译、生成、测试或探针，不读取 `.s` 汇编文件内容；识别到 Sonic Native 或 avo 生成源时仅按边界登记位置与模式、不深入分析实现，待决策项写入 `stage_2_pending_items.md`。
 
 **阶段 2 完成后**：读取待确认项清单与待切换清单，进入阶段 3（待确认项在阶段 3 统一提问，待切换清单在阶段 3.4 经用户确认后切换）。
 
@@ -181,24 +172,12 @@ cat $WORK_DIR/reports/stage_2_pending_items.md
 
 合并去重后形成统一待确认清单。每条待确认项含 `id`、`category`（环境检测 / 依赖分析）、`question`、`options`。
 
-**Sonic Native 告知（存在时必须）**：读取阶段 2 依赖分析报告，在提问前用通俗语言向用户说明已识别的 Native 生成路径（动态 JIT 或静态链接 SL）、定制 LLVM 是否需要下载与当前 Clang 工具链准备情况，并明确告知："阶段 2 未对 Native 运行环境进行整体验证，后续将由 `asm2arm_tool`（鲲鹏官方 Native 转换工具）按原模式重新生成并进行构建和运行验证；若目标 CPU 支持 SVE（鲲鹏可扩展向量指令），将同时生成并接入 NEON、SVE 两条路线。"需用户决策的准备项合并到本阶段提问中。
+**特殊源码形态同步与确认（仅阶段 2 识别到时执行）**：
+- **Sonic Native 告知**：向用户简要说明已识别的 Native 生成模式（JIT 或静态 SL）及定制 LLVM/Clang 准备状态，告知阶段 2 未做运行环境整体验证，后续阶段 4 将使用 `asm2arm_tool` 按原模式生成并接入（目标 CPU 支持 SVE 时同时接入 NEON 与 SVE）；需要确认的准备项随本阶段一并提问。
+- **Plan 9 跳过告知**：若阶段 2 登记了手写 Plan 9 汇编文件，向用户说明指令识别与算子分派将在阶段 4 CPG 提取后自动完成，三库未覆盖的内核将保持纯 Go 回退并登记 backlog，不再手写。阶段 3 的迁移范围确认即授权在确认范围内生成并验证候选（缺少 SVE 助记符时直接发 `WORD`，不再逐项询问）。
+- **avo 路线选择**：若存在 avo 汇编生成源文件，先请用户确认能否生成 arm64 汇编，可生成时在“avo 生成路线（生成快、改动小，不进算子流程，后续可回阶段 4 二轮优化）”与“算子匹配路线（基于 amd64 汇编走 CPG 与模板重构，可充分适配 SVE）”间二选一；不可生成或不确定时默认走算子匹配路线。确认结果记入 `user_decisions.txt`。
 
-**Plan 9 跳过告知（存在时必须）**：若阶段 2 登记了手写 Plan 9 汇编文件，在提问前向用户说明：具体指令识别、性能评估与算子分派将在阶段 4 CPG 提取后自动判定；对于算子库暂未覆盖的复杂状态机或无对应向量指令的内核，**将自动跳过向量化改造并保持纯 Go 官方回退**，同时登记到算子匹配报告与 backlog，后续不再手写。该告知为信息同步，不新增提问项。
-
-**avo 路线选择（存在 avo 生成源时必须）**：先请用户确认："项目中的 avo 汇编生成源文件能否用于生成 arm64 汇编？"可生成时提供两条路线由用户选择——① **avo 生成路线（生成速度更快、改动小）**：用 avo 源文件直接生成 arm64 汇编，不进入算子优化流程，性能以 avo 产物为准，后续也可回阶段 4 二轮做算子优化；② **算子匹配路线（耗时更长、上限更高）**：基于 amd64 汇编产物经 CPG 匹配与模板重构生成 arm64 逻辑，可充分适配 SVE 等特性。不可生成或不确定时默认走算子匹配路线。确认与选择均记录到 `user_decisions.txt`。
-
-**环境部署确认（manifest 缺失或存在缺失项时必须）**：阶段 1 写入 `env_provision_missing` 待确认项（manifest 不存在或缺失工具）时，本阶段向用户出示缺失项清单并确认处置方式：
-
-```
-question id="env_provision_missing"
-prompt="以下迁移工具或环境依赖尚未在 /opt/kunpeng-migration/ 就绪：{缺失项列表}。是否由 Skill 自动下载并安装？"
-options:
-  - id="install" label="自动下载安装（推荐）"
-  - id="manual"  label="我手动安装后重新运行预检"
-  - id="skip"    label="跳过缺失项继续"
-```
-
-用户选择 `install` 后，在阶段 3.4 校验前执行：
+**环境部署确认（`env_provision_missing` 时执行）**：阶段 1 已将 `/opt/kunpeng-migration/` 缺失的工具与依赖写入 `stage_1_pending_items.md` 并随本阶段统一提问。若用户选择 `install`，在进入 3.4 校验前执行下述命令并刷新 manifest 与环境报告中的工具路径；选择 `manual` 或 `skip` 时记录到 `user_decisions.txt`，阶段 4 按实际可用工具降级：
 
 ```bash
 bash "$SKILL_DIR/scripts/env_provision.sh" \
@@ -206,8 +185,6 @@ bash "$SKILL_DIR/scripts/env_provision.sh" \
     --install-root /opt/kunpeng-migration \
     --install
 ```
-
-部署完成后重新读取 manifest，更新阶段 1 环境报告中的工具路径。用户选择 `manual` 或 `skip` 时记录到 `user_decisions.txt`，缺失工具对应的阶段 4 操作在执行时按实际可用性降级。
 
 ### 3.2 向用户提问（强制）
 
@@ -239,11 +216,9 @@ options:
 本步骤在阶段 3 末尾一次性完成三件事：
 1. **登记**：把用户确认的依赖 Kunpeng 适配信息按依赖库写入 `$WORK_DIR/kunpeng_confirmed.md`
 2. **确认切换**：把待切换清单**逐项向用户确认**后，立即在 `PROJECT_ROOT` 副本中把构建配置分支/commit/URL/Go 版本约束切换为清单记录的 Kunpeng 版本
-3. **校验**：切换后逐项核对分支是否真切到 Kunpeng 版（一句话提醒：切错会让后续编译错误极难排查）
+3. **校验**：切换后逐项核对分支是否真切到 Kunpeng 版
 
 > **分支切换必须用户确认**：清单记录的 ARM 分支未必与当前项目实际一致，切错会导致编译错误极难排查、迁移成本陡增——未获用户逐项确认不得执行任何切换命令。切换在阶段 3 末尾完成，阶段 4 不再涉及分支切换。
-
-普通 Plan 9 随已确认的迁移范围交接真实入口、可用基线和 SVE 实测环境。阶段 3 的范围确认同时授权该范围内按全局规则生成并验证候选。缺少 SVE 助记符时直接发 `WORD`，无需单独确认。
 
 **校验通过后**，阶段 3 结束，进入阶段 4。
 
@@ -255,16 +230,14 @@ options:
 
 **本阶段目标**：在 `PROJECT_ROOT` 副本运行 DevKit 扫描发现源码 x86 专属问题，**扫描结束后**再根据报告结果完成构建系统配置适配与源码修改。
 
-涉及独立 C/C++ 或 Native 生成物时，扫描后按 [Native 迁移参考](source-migration-scan/references/native-loader-migration.md) §2～§4 完成限域委托；仅涉及 Native 生成链时，遵循源头代码风格并保持原 JIT/SL 模式，仅通过 `asm2arm_tool` 生成 Native 产物，不分析生成代码具体逻辑。保留 NEON 路线；当前 CPU 支持 SVE 时添加工具的 SVE 参数，额外生成并接入 SVE 路线，将实际重新生成和集成证据写入既有 `fix_history.txt` / `source_changes.txt`。其余 CGO、手写 Plan9 及构建适配继续使用原流程。
-
-avo 来源内核按阶段 3 的路线选择分流：选 avo 生成的按 [avo 生成链迁移参考](source-migration-scan/references/avo-generation.md) §4 再生成并集成，其文件不进 CPG/算子匹配；选算子匹配的维持原流程。同一路径只走一条，不双重处理。
+涉及独立 C/C++、Sonic Native 或 avo 生成源时，扫描完成后按 `source-migration-scan/SKILL.md` §4.2 对应参考分流处理。
 
 > **硬性约束（严格串行，不可并行）**：
 >
 > 1. **4.1 DevKit 扫描**（门控步骤）：先完成 DevKit 扫描（`-s go`）并拿到报告，**期间不得修改源码或构建配置**；扫描结果将直接指导 4.2 的修改范围与优先级。
 > 2. **4.2 构建配置 + 源码适配**：等待 4.1 扫描结束后，再根据报告执行配置适配与源码修改（依赖分支切换已在阶段 3 末尾完成，此处不再切换）。
 >
-> `which devkit` 返回空时不允许跳过扫描，必须向用户提问让其决策：手动提供安装路径 / 由 Skill 自动下载安装 / 中止（详见 source-migration-scan/SKILL.md 4.1.1）。
+> DevKit 不可用时不允许跳过扫描，按 `source-migration-scan/SKILL.md` 4.1.1 沿用阶段 3 决策或向用户提问（手动提供安装路径 / 自动下载安装 / 中止）。
 >
 > **DevKit 扫描报告是阶段 5 错误修复的最高优先级参考依据，路径 `$WORK_DIR/reports/devkit-*/`。**
 
@@ -276,15 +249,7 @@ avo 来源内核按阶段 3 的路线选择分流：选 avo 生成的按 [avo �
 
 > **必须立即读取文件 `sourcecode-build-verify/SKILL.md` 获取完整执行步骤。**
 
-**本阶段目标**：循环执行编译、测试与修复，直至验证通过或触发收敛保护交由用户决策，通过后进入阶段 6。
-
-**核心验证步骤**：
-1. **双架构编译**：arm64 + amd64 构建
-2. **全量测试**：项目已有测试（存在 `noasmtest` 等负向回退标签时双配置验证）
-3. **基准测试**：自适应轮次，方向明确即停
-4. **修复循环**：有失败 → 按两级查询或专项归因修复 → 回到 1（受阶段 5 收敛保护与候选两轮修正撤回规则约束）
-
-**管线入口**：Plan 9 候选验证优先 `plan9_migrate.py run`（orchestrator 报错时降级手动并登记原因）。编译修复循环按 `sourcecode-build-verify/SKILL.md` 执行。
+**本阶段目标**：循环执行编译、测试与修复，直至验证通过或触发收敛保护（`ATTEMPT > 20` 或连续 3 次同错暂停提问），通过后进入阶段 6。
 
 **Go 编译方式**（根据环境选择）：
 - **ARM 原生编译**：在鲲鹏服务器上直接 `go build`（GOARCH=arm64 原生）
@@ -294,7 +259,7 @@ avo 来源内核按阶段 3 的路线选择分流：选 avo 生成的按 [avo �
 - **第1级**：查 [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md) 速查表，命中则按「修复」列描述修复
 - **第2级**：速查表未命中时，查 [migration-cases/](sourcecode-build-verify/references/migration-cases/) 案例库兜底
 
-**全部通过后**进入阶段 6。因缺少目标机而未执行的验证须记录"待验证"并在总结中醒目披露。
+**专项验证（条件执行）**：涉及 Plan 9 汇编、Sonic Native 或 avo 生成物时，按 `sourcecode-build-verify/SKILL.md` 第 7 节执行双架构全量测试、负向标签（如 `noasmtest`）验证、功能差分与同入口基准择优（Plan 9 候选优先通过 `plan9_migrate.py run`）。因缺少目标机而未执行的验证须记录"待验证"并在总结中醒目披露。
 
 ---
 
@@ -307,8 +272,6 @@ avo 来源内核按阶段 3 的路线选择分流：选 avo 生成的按 [avo �
 **触发条件**：
 - 阶段 5 编译成功且适用专项验证通过 → 正常生成完整总结报告
 - 编译成功但目标机验证未执行 → 生成包含“待验证”状态、未执行项和后续要求的总结，不宣称迁移已完全验证；专项失败未解决不满足正常完成条件
-
-仅当本次实际发生 Native 源码改造、重新生成或集成变更时，按阶段 6 子 Skill 的条件报告要求汇总对应证据；只有识别记录或无需修改时不伪造 Native 改造结果。
 
 **报告保存路径**：`$WORK_DIR/reports/migration_summary_report.md`
 普通 Plan 9 算子优化明细单独保存到 `$WORK_DIR/reports/plan9_operator_optimization_report.md`，汇总本次算子规则和阶段 5 的同入口实测结果。
@@ -342,8 +305,6 @@ avo 来源内核按阶段 3 的路线选择分流：选 avo 生成的按 [avo �
 ### 子 agent 调起语义
 
 主编排读取对应子 Skill 的 SKILL.md，把 `PROJECT_ROOT`（临时副本）、`WORK_DIR`、`SKILL_DIR` 和 `SOURCE_ROOT` 的只读约束传入后，**作为提示词拉起一个独立上下文的子 agent 执行**。子 agent 在自己的上下文里完成检测/分析，把报告与待确认项写入中间文件，最终向主编排返回摘要。
-
-**阶段 2 派发限定**：任务目标必须写明“仅执行阶段 2 静态依赖分析，遵守该子 Skill 的执行边界；未知项写报告，完成即返回”。不得给阶段 2 子 agent 派发“确保编译通过”“验证工具链可用”或“修复直到成功”等阶段 4/5 目标。后续参考中的命令即使已被读取，也不构成本阶段的执行授权。
 
 **子 agent 边界（重要）**：子 agent **不向用户提问**--所有需用户决策的项一律按「子 agent 待确认项输出契约」写入中间文件，由主编排在阶段 3 统一提问。这条边界是阶段 1、2 的核心约束：避免子 agent 在独立上下文里打断用户、也避免主编排漏收待确认项。正文各阶段不再重复此约束，统一以本节为准。
 

@@ -105,7 +105,7 @@ COMPILE_CMD="blade build <目标> 2>&1"
 
 ## 2. 循环编译修复主流程
 
-涉及独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，先读取阶段 4 的来源/委托记录及 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5，再按下方循环处理：所有 Sonic Native 生成及重生成必须且只能通过 `asm2arm_tool` 按原模式执行，不分析生成代码逻辑，也不得因后缀或报错转交手写 Plan 9 或 CGO。
+涉及独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，先读取阶段 4 的来源/委托记录及 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5（所有 Sonic Native 生成及重生成统一由 `asm2arm_tool` 执行，不手改生成逻辑），再按下方循环处理：
 
 avo 来源内核按阶段 3 选择分流：选 avo 生成路线的产物排错须回到 avo 源文件修改后重新生成，按黑盒口径（双架构构建、功能/差分、边界输入）验证，详见 [avo 生成链迁移参考](../source-migration-scan/references/avo-generation.md) §5。
 
@@ -285,7 +285,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 ## 5. 错误修复查询（两级）
 
-**来源路由优先**：独立 C/C++ 与 Native 生成链（JIT/SL）错误按阶段 4 记录和 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 回到原委托或 `asm2arm_tool` 流程（不分析生成代码逻辑、不擅自互换 JIT/SL 或改用纯 Go/CGO 规避；CPU 支持 SVE 时保持 NEON/SVE 双路线重新生成）。下方速查表、案例库与 Plan 9 专项排错用于其原有代码范围。
+**来源路由优先**：独立 C/C++ 与 Native 生成链（JIT/SL）错误按阶段 4 记录和 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 回到原委托或 `asm2arm_tool` 流程，不转交下方通用修复。以下速查表、案例库与 Plan 9 专项排错用于其余常规 Go/CGO/Plan 9 源码范围。
 
 **首要依据**：先核对 `$WORK_DIR/reports/devkit-*/` 的扫描建议，再按下方速查表 → 案例库顺序修复。
 
@@ -305,7 +305,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 ### 第1级：速查表
 
-速查表已独立为 [build-error-quickfix.md](references/build-error-quickfix.md)，按错误类别分表（Go 汇编 / CGO 编译 / 链接错误 / build tags / 模块依赖），扁平关键字匹配，扫描快。命中即按「修复」列描述修复，未命中进入第2级。
+按错误类别分表（Go 汇编 / CGO 编译 / 链接错误 / build tags / 模块依赖），位于 [build-error-quickfix.md](references/build-error-quickfix.md)，未命中再进入第2级。
 
 ### 第2级：案例库路由查询流程
 
@@ -334,7 +334,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 ## 6. 记录修复历史
 
-每次修复后，立即追加记录到修复历史文件。实际涉及 Native 改造、重新生成或集成变更时，同时续写既有 `source_changes.txt`，保留源文件/入口、JIT/SL 模式、NEON/按需 SVE 产物、生成命令、集成与分发变更和验证状态，供阶段 6 按条件汇总；仅识别或未执行的工作如实记录：
+每次修复后，立即追加记录到修复历史文件。涉及 Native 生成链的改造、重生成或集成变更时，按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 同步更新 `source_changes.txt`：
 
 ```bash
 FIX_LOG="$WORK_DIR/reports/fix_history.txt"
@@ -356,7 +356,7 @@ EOF
 
 ## 7. 编译成功后收尾
 
-涉及 Native 生成链（JIT/SL）时，按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 执行黑盒与构建验证（确认 NEON 保底、按需 SVE 双路线分发配置以及 x86 逻辑未改），并将生成、集成和验证证据记入 `fix_history.txt` / `source_changes.txt`。下方 §7.1 继续验证原有手写 Plan 9（含其纯 Go 替代），§7.2 执行通用收尾。
+涉及 Native 生成链时，先按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 完成双路线构建与黑盒验证并记录证据；下文 §7.1 验证手写 Plan 9（含其纯 Go 替代），§7.2 执行通用收尾。
 
 ### 7.1 Go 汇编专项验证（条件执行）
 
@@ -399,7 +399,7 @@ file $PROJECT_ROOT/bin/<产物名>
 - [ ] 已确定正确的编译命令（含 GOOS=linux GOARCH=arm64 或等效参数）
 - [ ] 第 1 次编译已执行，日志已保存到 `$WORK_DIR/logs/build_1.log`
 - [ ] 若失败，已提取并分析关键错误信息
-- [ ] 遇到代码仓权限问题时，已向用户提供本地路径（未在服务器其他目录查找代码仓）
+- [ ] 遇到代码仓权限问题时，已向用户提问获取本地路径（未在服务器其他目录查找代码仓）
 - [ ] 已查询速查表 / migration-cases 案例库匹配已知问题（两级查询）
 - [ ] 每次修复均已记录到 `fix_history.txt`
 - [ ] 实际发生 Native 变更时，已在既有记录中保留原 JIT/SL 模式、NEON/按需 SVE 改造、重新生成、集成与分发验证证据
