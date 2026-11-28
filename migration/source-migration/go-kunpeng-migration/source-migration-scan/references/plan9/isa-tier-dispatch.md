@@ -1,6 +1,6 @@
 # 多档位项目迁移参考（amd64 CPU 分层结构 → arm64 档位重建）
 
-> 定位：源侧 CPU 档位（GOAMD64 / ArchLevel / 多内核变体）识别、源档选择、arm64 目标阶梯构建、候选池与选型的**单一事实来源**。指令映射归 [go-plan9-amd64-arm64-mapping.md](go-plan9-amd64-arm64-mapping.md)，P0 门禁与真机打分归 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)——本文档不重复（见 §6）。
+> 定位：源侧 CPU 档位（GOAMD64 / ArchLevel / 多内核变体）识别、源档选择、arm64 目标阶梯构建、候选池与选型的**单一事实来源**。指令映射归 [go-plan9-amd64-arm64-mapping.md](go-plan9-amd64-arm64-mapping.md)，P0 门禁与真机打分归 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)——本文档不重复（见 6）。
 
 > 由 4.2.2 的"多档位项目分流（条件执行）"段在检测到多档位结构时调用。机械排序用 `$SKILL_DIR/scripts/plan9_tier_select.py`，输入 `cpg.json` + `matches.json`（可选 `rule-coverage.json`），输出为**提案**；agent 确认分组后才进入深读。
 
@@ -9,7 +9,7 @@
 - **AArch64 强制包含 NEON（ASIMD）**：不存在不带 NEON 的 ARMv8-A 64 位 CPU。SVE（FEAT_SVE）是可选拓展，必须叠加在完整 AArch64 基线之上——**支持 SVE 的机器必然支持 NEON**，架构上不存在"只有 SVE 没有 NEON"的 CPU。寄存器设计即证据：SVE 的 Z0–Z31 低 128 位复用 NEON 的 V0–V31。
 - 因此目标侧分发链 **纯 Go → NEON → SVE** 单调安全：NEON 档是所有 arm64 机器（含 SVE 机器）都合法可用的最低向量档，无需为"SVE 机器跑 NEON"做额外能力探测；唯一门控是 SVE 快路用 HWCAP_SVE（及 VL 检查）守卫，不支持则落 NEON。
 
-## §1 识别源侧多档位结构
+## 1 识别源侧多档位结构
 
 满足以下任一形态即按本文档执行；全部不满足时不触发，常规流程不变。
 
@@ -18,7 +18,7 @@
 | 检测层 | `detect_*.s` 用 CPUID/特性寄存器掩码阶梯返回单调档位，缓存到包级变量 | `internal/cpu/detect_amd64.s` → `cpu.ArchLevel` |
 | 命名层 | 汇编内核符号带 `ArchV<n>` / `V<n>` / `v<n>` 后缀 = 分发的最低门槛 | `kernelAsmV1`、`decodeAsmArchV3` |
 | 分发层 | Go 宿主 `if ArchLevel >= n` / `switch` / init 函数指针挑选内核；宿主守卫出现在 CPG 的 `go_condition` | `decode_amd64.go` 的 `cpu.ArchLevel >= 3` |
-| 文件层 | 真汇编 `*_amd64.go/.s` + 纯 Go 回退 `*_other.go` + build tag（如 `noasmtest` 强制 V0）三件套 | 共享参考 §2.4 |
+| 文件层 | 真汇编 `*_amd64.go/.s` + 纯 Go 回退 `*_other.go` + build tag（如 `noasmtest` 强制 V0）三件套 | 共享参考 2.4 |
 
 CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAMD64 出图，见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) 阶段 4）：
 
@@ -27,7 +27,7 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 - 未被任何宿主声明或调用链可达的汇编函数：抽取器标为 inactive（块级 `reachable=false`）——**未接线的档位变体不作为迁移源**（例：项目里存在但 Go 宿主从未引用的 V3/V4 内核）。
 - 汇编内部的直接调用沿指令 `callee` 边可达（包装函数 → 各档内核）。
 
-## §2 源档选择漏斗（E 覆盖驱动）
+## 2 源档选择漏斗（E 覆盖驱动）
 
 同一入口存在多个档位变体时，**按本漏斗执行，禁止逐档通读汇编正文**。
 
@@ -46,7 +46,7 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 
 源侧没有向量版本的入口不适用本漏斗，按算子流程从标量源图归纳 SVE 候选（"任何可行的 SVE 方案都必须生成候选"不变）。
 
-## §3 arm64 目标阶梯构建
+## 3 arm64 目标阶梯构建
 
 **分发合同不变，层级内容按 arm64 自身谱系重建；源阶梯是输入不是模板，不强求一比一。**
 
@@ -67,7 +67,7 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 | 目标档 | 内容 | 生成要求 |
 |---|---|---|
 | L0 | 纯 Go | 必保；功能参考、实测基线、运行回退 |
-| L1 | NEON（定长 128 位） | SIMD 路线内核默认生成（§4）；标准 tail 收尾 |
+| L1 | NEON（定长 128 位） | SIMD 路线内核默认生成（4）；标准 tail 收尾 |
 | L2 | SVE（VLA：`whilelt` + `incw/incd`，VL 无关） | 技术可行必须生成候选；硬约束见 plan9-operator-workflow.md「SVE/NEON 候选生成约束」 |
 | L2+ | 按实测 VL 特化版本 | 可选；必须带 VL 守卫（档位数字表达不了 VL，特化是例外不是默认） |
 | L3 | SVE2 | 预留，当前鲲鹏不支持，不生成 |
@@ -76,12 +76,12 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 
 分派实现约定直接落在生成的 arm64 代码里（不生成显式档位清单产物）：
 
-- 能力探测：arm64 无 CPUID，用 `prctl(PR_SVE_GET_VL)` + `RDVL` 映射到与 amd64 `ArchLevel` 对齐的整数（build tag `arm64 && linux`，非 linux 提供返回 0 的回退文件）——详见共享参考 §2.4。
+- 能力探测：arm64 无 CPUID，用 `prctl(PR_SVE_GET_VL)` + `RDVL` 映射到与 amd64 `ArchLevel` 对齐的整数（build tag `arm64 && linux`，非 linux 提供返回 0 的回退文件）——详见共享参考 2.4。
 - 正交能力位单独探测、不挂档位：CRC32（`FEAT_CRC32`，鲲鹏 920 必有）、LSE 等逐特性核对与回退。
 - SVE 快路守卫 `HWCAP_SVE`（及 VL 子门槛如 `ZCNTW==8`），不满足落 NEON；NEON-only 机器永不分发 SVE 代码路径。**auxv 不可信环境（容器或沙箱屏蔽 `AT_HWCAP` 时，cpuinfo 报 SVE 但 auxv 位缺失）必须回退**：检测层解析 `/proc/cpuinfo` 的 `Features` 行（按空白分词精确匹配），或直接用 `prctl(PR_SVE_GET_VL)` 探测（系统调用，不经 auxv，天然免疫）；仅依赖 Go runtime `cpu.ARM64.HasSVE`（内部读 auxv）的分发在此环境会误判无 SVE。
 - 内核命名沿用 `ArchV<n>` 式约定，`<n>` = 分发最低门槛。
 
-## §4 候选池与选型（默认双候选）
+## 4 候选池与选型（默认双候选）
 
 SIMD 性能路线的每个内核**默认生成 NEON 与 SVE 两份候选**（分派矩阵判定禁走 SVE 的内核类型除外——串行位流、定宽宽乘等仅生成 NEON 候选，见 plan9-operator-workflow.md 内核分派矩阵）：
 
@@ -93,7 +93,7 @@ SIMD 性能路线的每个内核**默认生成 NEON 与 SVE 两份候选**（分
 
 范式隔离与 NEON 候选规范（含 `--use-neon-truth`、仅支持 NEON 的机型交付边界）：见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)「SVE/NEON 候选生成约束」，不在此复述。
 
-## §5 验证清单（档位与分派）
+## 5 验证清单（档位与分派）
 
 随 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) 阶段 5 执行，档位相关最小集：
 
@@ -102,7 +102,7 @@ SIMD 性能路线的每个内核**默认生成 NEON 与 SVE 两份候选**（分
 - **机器字核对**：向量候选在正常标签下链接真实包测试程序，按符号和偏移核对机器字并保存 ELF 摘要——证明运行时真分派到了该档内核。
 - **逐档 × workload 覆盖**：性能样本取完整业务入口（含守卫与宿主分派），workload 覆盖不同输入规模三档。
 
-## §6 分工边界
+## 6 分工边界
 
 | 主题 | 归属 |
 |---|---|
