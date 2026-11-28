@@ -239,7 +239,10 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         })
     doc["accel_tag_targets"] = accels
     now = now_iso()
-    ph1_end = doc["phases"].get("1", {}).get("end")
+    ph1 = doc["phases"].get("1")
+    if ph1 is not None and not ph1.get("end"):
+        ph1["end"] = now
+    ph1_end = (ph1 or {}).get("end")
     doc["phases"].setdefault("2", {}).setdefault("start", ph1_end or now)
     doc["phases"]["2"]["end"] = now
     doc["phases"].setdefault("3", {}).setdefault("start", now)
