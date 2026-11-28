@@ -84,7 +84,7 @@ cat "$WORK_DIR/kunpeng_confirmed.md" 2>/dev/null
 
 将免检清单的内容缓存在上下文中，供后续静态评估时比对；引用历史记录不代表本次已验证。
 
-> **Native 免检边界**：应用下方免检规则前，仅依据当前项目及实际选用依赖（含 vendor、replace）的路径、生成配置和非生成声明识别独立 C/C++ 与 Sonic Native。按需读取 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §1；Sonic Native 一经识别就按上述停止规则移交阶段 4 的 `asm2arm_tool`，已记录项不再重复识别。不能因产物是 Go 字节数组而省略记录，也不能把生成的 `.s` 归入手写 Plan9。
+> **Native 免检边界**：应用下方免检规则前，仅依据当前项目及实际选用依赖（含 vendor、replace）的路径、生成配置和非生成声明识别独立 C/C++ 与 Sonic Native。按需读取 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) 第 1 节；Sonic Native 一经识别就按上述停止规则移交阶段 4 的 `asm2arm_tool`，已记录项不再重复识别。不能因产物是 Go 字节数组而省略记录，也不能把生成的 `.s` 归入手写 Plan9。
 
 > **在清单中命中的依赖，已知 ARM 适配方案**：在报告中**展示一条**并标注「已知 ARM 适配，待阶段 3 末尾切换」，把区块记录的 ARM 分支/commit/URL/备注记下供阶段 3 末尾切换，不再探测、不再询问用户。
 
@@ -109,7 +109,7 @@ done < <(find "$PROJECT_ROOT" \( "${STAGE2_PRUNE[@]}" \) -prune -o -type f \
        -o -name "BLADE_ROOT" \) -print | sort)
 ```
 
-枚举后逐文件按依赖声明、生成配置和路径证据确认非 Native；确认 Native 的文件移出数组并登记归属，`.S`（大写）文件按 CGO/C 侧登记（见 §5 后缀分流规则）。
+枚举后逐文件按依赖声明、生成配置和路径证据确认非 Native；确认 Native 的文件移出数组并登记归属，`.S`（大写）文件按 CGO/C 侧登记（见第 5 节后缀分流规则）。
 
 ---
 
@@ -247,7 +247,7 @@ rg -n -E 'go:linkname|//go:cgo_import|func.*\bSym\b.*asm' -- "${STAGE2_GO_FILES[
 ### 6. 分析 vendor 目录中的预编译二进制
 
 ```bash
-# 查找 vendor 目录中的预编译二进制文件(非项目源码目录 prune,清单同 §2 的 STAGE2_PRUNE)
+# 查找 vendor 目录中的预编译二进制文件(非项目源码目录 prune,清单同第 2 节的 STAGE2_PRUNE)
 STAGE2_PRUNE=(); for d in .git .svn .hg .idea .vscode .vs .zcode .opencode .claude .cursor .codex .continue .codeium .tabnine .windsurf .trae .cline .copilot .roo .augment .agent .gemini .agents .aider node_modules .venv venv __pycache__ .cache .gradle .tox .pytest_cache .mypy_cache .devcontainer; do STAGE2_PRUNE+=(-name "$d" -o); done; unset 'STAGE2_PRUNE[-1]'
 find "$PROJECT_ROOT/vendor" \( "${STAGE2_PRUNE[@]}" \) -prune -o -type f \
     \( -name "*.so" -o -name "*.a" -o -name "*.dylib" -o -name "*.dll" \) -print 2>/dev/null
@@ -288,7 +288,7 @@ fi
 | 同时有 amd64 和 arm64 版本 | **存在双架构候选** | 静态记录构建约束覆盖情况，阶段 5 验证 |
 | 无 build tags 的纯 Go 文件 | **未声明显式 build tags** | 同时核对文件名及平台相关引用；未发现障碍时记为静态结论 |
 
-同时登记项目已有的**负向语义标签**（如 `noasmtest` 强制纯 Go 回退的验证开关）与纯 Go 回退验证机制——阶段 5 用它验证回退路径；项目不存在该机制时记为阶段 4 建议新建。登记内容须包含**持有该标签分支的兜底文件清单**（文件名 + tag 原文），此清单是阶段 4 §4.2.5 新增 arm64 文件时负向标签互斥检查的强制输入（缺失会导致挂标签构建时实现与兜底同时入选、同名符号重声明）。
+同时登记项目已有的**负向语义标签**（如 `noasmtest` 强制纯 Go 回退的验证开关）与纯 Go 回退验证机制——阶段 5 用它验证回退路径；项目不存在该机制时记为阶段 4 建议新建。登记内容须包含**持有该标签分支的兜底文件清单**（文件名 + tag 原文），此清单是阶段 4 的 4.2.5 节新增 arm64 文件时负向标签互斥检查的强制输入（缺失会导致挂标签构建时实现与兜底同时入选、同名符号重声明）。
 
 ---
 
@@ -330,7 +330,7 @@ fi
 
 #### 10.1 报告精简
 
-独立 C/C++ 与 Sonic Native 不适用下方“纯 Go 模块”省略规则；Sonic Native 报告明细按执行边界与 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §1 精简记录，不为填写报告扩展检查范围。
+独立 C/C++ 与 Sonic Native 不适用下方“纯 Go 模块”省略规则；Sonic Native 报告明细按执行边界与 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) 第 1 节精简记录，不为填写报告扩展检查范围。
 
 以下项目在已有静态证据未发现架构障碍或额外准备需求时，从报告明细中省略，仍计入总数；省略不表示本次已编译/运行验证。发现问题或证据不足的项必须保留，不能为满足省略条件追加实验：
 

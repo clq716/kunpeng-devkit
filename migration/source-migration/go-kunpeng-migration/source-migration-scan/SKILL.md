@@ -35,7 +35,7 @@ find /opt /usr/local -name "devkit" -maxdepth 8 -type f 2>/dev/null | head -3
 <devkit路径> --version
 ```
 
-若上述均未找到，先核对阶段 1 环境检测报告的 DevKit 记录——缺失已作为待确认项在阶段 3 处理时，**沿用用户已确认的处理方式**（提供路径 / 自动下载），不重复提问。环境报告无记录时，**不得跳过扫描**，**必须**向用户提问让其决策如何处理（若当前处于非 aarch64 宿主机导致无法本地运行 DevKit CLI，请一并参考 [devkit-download.md](references/devkit-download.md) §3 处理）：
+若上述均未找到，先核对阶段 1 环境检测报告的 DevKit 记录——缺失已作为待确认项在阶段 3 处理时，**沿用用户已确认的处理方式**（提供路径 / 自动下载），不重复提问。环境报告无记录时，**不得跳过扫描**，**必须**向用户提问让其决策如何处理（若当前处于非 aarch64 宿主机导致无法本地运行 DevKit CLI，请一并参考 [devkit-download.md](references/devkit-download.md) 第 3 节处理）：
 
 ```
 question: "未在系统中检测到 DevKit（鲲鹏源码迁移扫描工具，用于定位 x86 专属语法和依赖问题）。如何继续阶段 4 扫描？"
@@ -115,7 +115,7 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 
 | 问题类型 | 修改级别 | 说明 |
 |----------|---------|------|
-| Go 汇编中使用 x86 专属指令 | **Rule（必须）** | 按 §4.2.2 评估并生成可行的 arm64 性能候选（**DevKit 不覆盖 Plan 9 汇编，实际由阶段 2 登记检出**） |
+| Go 汇编中使用 x86 专属指令 | **Rule（必须）** | 按 4.2.2 节评估并生成可行的 arm64 性能候选（**DevKit 不覆盖 Plan 9 汇编，实际由阶段 2 登记检出**） |
 | CGO 代码中使用 x86 intrinsics（`_mm*` 等） | **Rule（必须）** | 必须用 NEON 替代或架构宏隔离 |
 | CGO 代码中使用 x86 内联汇编 | **Rule（必须）** | 必须用 ARM 等价指令或 GCC 内置函数替代 |
 | CGO 代码引用 x86 专属头文件 | **Rule（必须）** | 必须用架构条件编译保护 |
@@ -129,13 +129,13 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 
 扫描完成后，按以下顺序进行源码与构建配置适配。所有修改须遵循**双架构兼容**原则：修改后 x86 和 kunpeng 均能正常编译，不删除任何原有的 x86 实现。
 
-**先按来源分流（仅在命中时执行）**：核对阶段 2 报告，发现独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，读取 [Native 迁移参考](references/native-loader-migration.md) §2～§4 并按该参考执行——独立 C/C++ 限域委托 `cpp-kunpeng-migration`；Sonic Native 仅通过 `asm2arm_tool` 按原模式生成并集成（不分析生成代码逻辑；NEON 保底，CPU 支持 SVE 时额外用 `--features=+sve` 生成并接入 SVE 路线）。来源不明、必需输入或工具缺失时记录阻塞，不转交手写 Plan9 或 CGO 流程。
+**先按来源分流（仅在命中时执行）**：核对阶段 2 报告，发现独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，读取 [Native 迁移参考](references/native-loader-migration.md) 第 2～4 节并按该参考执行——独立 C/C++ 限域委托 `cpp-kunpeng-migration`；Sonic Native 仅通过 `asm2arm_tool` 按原模式生成并集成（不分析生成代码逻辑；NEON 保底，CPU 支持 SVE 时额外用 `--features=+sve` 生成并接入 SVE 路线）。来源不明、必需输入或工具缺失时记录阻塞，不转交手写 Plan9 或 CGO 流程。
 
-avo 生成源按阶段 3 的路线选择分流：选 avo 生成的按 [avo 生成链迁移参考](references/avo-generation.md) §4 再生成并集成，其文件不进 CPG/算子匹配；选算子匹配的按 §4.2.2 原流程。同一路径只走一条，不双重处理。
+avo 生成源按阶段 3 的路线选择分流：选 avo 生成的按 [avo 生成链迁移参考](references/avo-generation.md) 第 4 节再生成并集成，其文件不进 CPG/算子匹配；选算子匹配的按 4.2.2 节原流程。同一路径只走一条，不双重处理。
 
 **沿用源头代码风格**：本次新增或修改的包、目录、文件、方法、函数、变量和类型均沿用目标项目原有组织与命名。已有 `avx` / `avx2` / `sse` 分层时，在同层增加 `neon` 和按需 `sve`，同一入口对外接口同名；同包架构实现沿用已有内部标识方式，不为迁移强制拆包或重命名无关代码。委托输出、生成模板和集成代码都遵循这一约束。
 
-下列既有 CGO 与手写 Plan9 方法继续用于原有范围；独立 C/C++ 与 Sonic Native 生成链的委托、生成与记录规范详见 [Native 迁移参考](references/native-loader-migration.md) §2～§5。
+下列既有 CGO 与手写 Plan9 方法继续用于原有范围；独立 C/C++ 与 Sonic Native 生成链的委托、生成与记录规范详见 [Native 迁移参考](references/native-loader-migration.md) 第 2～5 节。
 
 > **修改顺序**：
 > 1. 4.2.0-prelude（确定 SIMD/CGO 替代策略）— 须最先完成，读取阶段 2 用户决策
@@ -232,7 +232,7 @@ go_binary(
 
 **按需必读（阶段 4）**：报告或源码核查发现待迁移的 amd64 Go 手写 Plan9 汇编（如 `TEXT ... (SB)`、`*_amd64.s`）时，选择方案或改写前**必须读取** [Go Plan9 汇编迁移参考](references/plan9/go-plan9-asm-amd64-to-arm64-reference.md)。阶段 5 反馈需补充技术核查的汇编问题时，也回到本节读取对应内容并更新改造记录。
 
-- 先读取适用范围、§1～§3、§9；手写 arm64 时按 ABI/原子/向量/syscall 场景读取 §4～§6。两种方案均须读取 §7～§8：本阶段完成适配与静态风险核查，记录验证计划；最终双架构编译、运行、专项与性能验证由阶段 5 执行。
+- 先读取适用范围、第 1～3、9 节；手写 arm64 时按 ABI/原子/向量/syscall 场景读取第 4～6 节。两种方案均须读取第 7～8 节：本阶段完成适配与静态风险核查，记录验证计划；最终双架构编译、运行、专项与性能验证由阶段 5 执行。
 - 先从 `$WORK_DIR/reports/user_decisions.txt` 读取阶段 3 的确认记录，核对迁移范围和基线路径。Go 汇编独立于 CGO 的 `SIMD_STRATEGY`。已确认范围内按性能优先规则生成候选。
 - 纯 Go 替代仍保留 amd64 能力，并隔离函数声明和实现，避免重复定义。记录文件/函数、方案、风险和验证要求到 `$WORK_DIR/reports/fix_history.txt`，供阶段 5 使用。
 - 仅凭 `.s` 后缀不能判断类型；CGO 的 GNU/GAS 汇编、C 内联汇编、编译器生成汇编不适用该参考。无相关问题时不加载。
@@ -251,7 +251,7 @@ src/math/byteswap_amd64.s   // x86 汇编实现
 src/math/byteswap_arm64.s   // ARM 汇编实现
 ```
 
-**禁止机械映射指令**：Go 汇编语法不是 GAS；标量位计数不能直接替换为向量计数，原子与屏障须按内存序实现，LSE 等可选指令须核对 CPU 支持和回退。详见共享参考 §2。
+**禁止机械映射指令**：Go 汇编语法不是 GAS；标量位计数不能直接替换为向量计数，原子与屏障须按内存序实现，LSE 等可选指令须核对 CPU 支持和回退。详见共享参考第 2 节。
 
 **方法二：使用纯 Go 替代**
 
@@ -341,7 +341,7 @@ func Bswap64(v uint64) uint64 {
 
 > **优先策略**：优先使用 GCC 内置函数（`__builtin_popcount` / `__builtin_ctz` / `__builtin_clz` / `__atomic_*`），编译器自动选择最优指令，无需手动区分架构。
 >
-> **与共享参考的关系**：本表是 CGO 内联汇编场景的速查；BSF/BSR/CMPXCHG/XADD/MFENCE/RDTSC 等指令的语义与映射方向权威规则见共享参考 §2.2（Go 汇编场景同一套语义）。
+> **与共享参考的关系**：本表是 CGO 内联汇编场景的速查；BSF/BSR/CMPXCHG/XADD/MFENCE/RDTSC 等指令的语义与映射方向权威规则见共享参考 2.2 节（Go 汇编场景同一套语义）。
 
 ***
 
@@ -453,7 +453,7 @@ var size int64 = 0x7FFFFFFF
 
 ## 4.3 修改完整性验证
 
-独立 C/C++ 与 Native 生成物的改造核对见 [Native 迁移参考](references/native-loader-migration.md) §4～§5。下方 CGO 残留检查与普通 Plan 9 入口核对各自使用已确认的源码范围，排除 Native 生成物与已选 avo 生成路线的产物。
+独立 C/C++ 与 Native 生成物的改造核对见 [Native 迁移参考](references/native-loader-migration.md) 第 4～5 节。下方 CGO 残留检查与普通 Plan 9 入口核对各自使用已确认的源码范围，排除 Native 生成物与已选 avo 生成路线的产物。
 
 全部报告条目处理完毕后，执行以下检查，确认没有遗漏：
 
@@ -497,11 +497,11 @@ GOOS=linux GOARCH=arm64 go build -tags noasmtest ./... && echo "noasmtest 构建
 GOOS=linux GOARCH=amd64 go build -tags noasmtest ./... && echo "amd64 noasmtest 构建通过"
 ```
 
-冲突处理：实现文件补 `!noasmtest` 排除（§4.2.5 互斥规则）；兜底文件 tag 非独占负向标签时同步升级为 `(!amd64 && !arm64) || noasmtest` 形态。检查结果记入 `fix_history.txt`。
+冲突处理：实现文件补 `!noasmtest` 排除（4.2.5 节互斥规则）；兜底文件 tag 非独占负向标签时同步升级为 `(!amd64 && !arm64) || noasmtest` 形态。检查结果记入 `fix_history.txt`。
 
 ### 4.3.2 记录修改清单
 
-实际执行 Native 改造、重生成或集成时，按 [Native 迁移参考](references/native-loader-migration.md) §5 将生成、接入与验证证据同步记录到 `fix_history.txt` / `source_changes.txt`。
+实际执行 Native 改造、重生成或集成时，按 [Native 迁移参考](references/native-loader-migration.md) 第 5 节将生成、接入与验证证据同步记录到 `fix_history.txt` / `source_changes.txt`。
 
 ```bash
 # 记录临时源码相对迁移基线的改动，包含新增文件
@@ -525,14 +525,14 @@ GOOS=linux GOARCH=amd64 go build -tags noasmtest ./... && echo "amd64 noasmtest 
 
 **Suggestion 级别（建议完成）：**
 
-- [ ] **4.2.5** 缺少 arm64 build tags 的文件已补全，新增实现文件已通过负向标签互斥检查（§4.2.5 规则）
+- [ ] **4.2.5** 缺少 arm64 build tags 的文件已补全，新增实现文件已通过负向标签互斥检查（4.2.5 节规则）
 - [ ] **4.2.6** 类型大小假设已排查并改用明确宽度类型
 - [ ] **4.2.7** 平台特定 API 调用已改用跨平台标准库
 
 **通用完整性检查：**
 
 - [ ] 残留检查通过（`grep` 无遗漏的未保护 x86 代码）
-- [ ] 负向标签互斥检查通过（§4.3.1a：noasmtest 等标签下构建无重声明）
+- [ ] 负向标签互斥检查通过（4.3.1a 节：noasmtest 等标签下构建无重声明）
 - [ ] 修改清单已记录到 `$WORK_DIR/reports/source_changes.txt`
 - [ ] 实际发生 Native 变更时，已记录源头风格、原 JIT/SL 模式、NEON/按需 SVE 的改造、重新生成和集成证据
 - [ ] 确认所有修改中 x86 代码路径未被删除（最小侵入原则）

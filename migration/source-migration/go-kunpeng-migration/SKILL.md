@@ -230,7 +230,7 @@ options:
 
 **本阶段目标**：在 `PROJECT_ROOT` 副本运行 DevKit 扫描发现源码 x86 专属问题，**扫描结束后**再根据报告结果完成构建系统配置适配与源码修改。
 
-涉及独立 C/C++、Sonic Native 或 avo 生成源时，扫描完成后按 `source-migration-scan/SKILL.md` §4.2 对应参考分流处理。
+涉及独立 C/C++、Sonic Native 或 avo 生成源时，扫描完成后按 `source-migration-scan/SKILL.md` 4.2 节对应参考分流处理。
 
 > **硬性约束（严格串行，不可并行）**：
 >

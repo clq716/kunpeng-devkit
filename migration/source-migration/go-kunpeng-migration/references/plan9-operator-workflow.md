@@ -90,11 +90,11 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 
 ## 阶段 4 优先选用源向量版本
 
-> 同一入口存在多档位（GOAMD64 变体 / `ArchV<n>` 命名 / 档位分发）结构时，先按 [isa-tier-dispatch.md](../source-migration-scan/references/plan9/isa-tier-dispatch.md) §2 用 `plan9_tier_select.py` 机械排序并只深读被选档位；本节保留契约核对、代表性负载与登记要求。
+> 同一入口存在多档位（GOAMD64 变体 / `ArchV<n>` 命名 / 档位分发）结构时，先按 [isa-tier-dispatch.md](../source-migration-scan/references/plan9/isa-tier-dispatch.md) 第 2 节用 `plan9_tier_select.py` 机械排序并只深读被选档位；本节保留契约核对、代表性负载与登记要求。
 
 同一实际入口有可达的 AVX、AVX2、AVX-512 等向量变体时，核对其与入口契约等价，并优先用实际向量工作区域作为 SVE 候选的源参考。核对构建选中、CPU 分派和输入守卫。直接调用可查看 CPG 的 Go 调用和控制依赖，函数值分派要追到赋值和调用点。只有符号声明或尚未解析的分派时，补查构建条件与宿主调用。
 
-按代表性负载、实际向量计算区域和等价性证据选参考。核对向量结果的使用点、有效 lane、掩码和异常访存、尾部、写入顺序、退出和续跑状态。遇到标量 VEX 形式或向量寄存器暂存时，继续查实际并行计算。AVX2 路径若更容易保持语义和覆盖代表性负载，可以优先迁移该路径——与 isa-tier-dispatch §2 的语料 E 覆盖默认链一致（E 覆盖并列时 agent 可按语义保持难度显式降档，在 `source_changes.txt` 登记理由）。SVE 按目标向量长度及谓词处理批次，固定长度特化须有相应守卫。没有源向量版本的入口仍可从源图发现可向量化的区域。
+按代表性负载、实际向量计算区域和等价性证据选参考。核对向量结果的使用点、有效 lane、掩码和异常访存、尾部、写入顺序、退出和续跑状态。遇到标量 VEX 形式或向量寄存器暂存时，继续查实际并行计算。AVX2 路径若更容易保持语义和覆盖代表性负载，可以优先迁移该路径——与 isa-tier-dispatch 第 2 节的语料 E 覆盖默认链一致（E 覆盖并列时 agent 可按语义保持难度显式降档，在 `source_changes.txt` 登记理由）。SVE 按目标向量长度及谓词处理批次，固定长度特化须有相应守卫。没有源向量版本的入口仍可从源图发现可向量化的区域。
 
 在 `$WORK_DIR/reports/source_changes.txt` 按入口和候选代次登记所选源符号、指令范围、实际分派证据、合并覆盖的其他源符号及契约等价依据。保留各源符号的作用域、适用回退和未迁移的原因。候选 recipe 的 `reference` 引用对应记录和差分对照，`dispatch` 记录目标 CPU 能力、输入守卫及回退。验证范围覆盖各源路径的可观察行为，也覆盖共用目标实现时各自的入参和守卫。
 
@@ -106,9 +106,9 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 
 | 编号 | 实验 | 决定的东西 | 执行时机 |
 |---|---|---|---|
-| P0-1 | **工具链 SVE 汇编能力**：在候选工具链上编写最小 SVE Plan 9 函数（`whilelt` 建谓词 + `LD1W` 加载 + 向量 `ADD` + `incw` 步进），`go build` + `go test` 验证通过；同时记录运行期探测方式（`prctl(PR_SVE_GET_VL)`，见 [go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) §4） | 候选产物形态与语法标准（见下表）；若全部路线不可行则 SVE 候选生成阻塞 | 本阶段，可与 P0-3 并行 |
+| P0-1 | **工具链 SVE 汇编能力**：在候选工具链上编写最小 SVE Plan 9 函数（`whilelt` 建谓词 + `LD1W` 加载 + 向量 `ADD` + `incw` 步进），`go build` + `go test` 验证通过；同时记录运行期探测方式（`prctl(PR_SVE_GET_VL)`，见 [go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) 第 4 节） | 候选产物形态与语法标准（见下表）；若全部路线不可行则 SVE 候选生成阻塞 | 本阶段，可与 P0-3 并行 |
 | P0-2 | **抢占安全**：编写含长循环的 SVE 函数（循环体内不 `CALL`），多 goroutine 并发调用 + 高频 `runtime.GC()` + 正常异步抢占压测（默认 8 goroutine × 3000 迭代，逐次校验可观察状态）：零错误则无需特殊约束；加 `GODEBUG=asyncpreemptoff=1` 才零错误则须在交付约束注明并评估性能影响；未通过则候选撤回 | 候选安全约束；是否需要 `GODEBUG=asyncpreemptoff=1` | 静态核查在本阶段；并发压测在阶段 5 |
-| P0-3 | **硬件勘察**：① `grep sve /proc/cpuinfo`（无则仅为 NEON 机型，回退 NEON/纯 Go 主线）；② 对比 `AT_HWCAP` 与 `/proc/cpuinfo`（若容器/沙箱屏蔽 `AT_HWCAP` 导致 auxv 不可信，探测层须用 `prctl(PR_SVE_GET_VL)` 或 `/proc/cpuinfo` `Features` 解析，见 [go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) §4）；③ 通过 C 探针 `svcntb()` 与 `/proc/sys/abi/sve_default_vector_length` 实测 VL（VL=128bit 时 SVE 相对充分展开的 NEON 通常无吞吐优势）；④ `perf list \| grep -i sve` 确认可用 PMU 事件、`lscpu` 确认 NUMA 拓扑，并用一个 P0-1 最小函数确认 `plan9_verify_entries.py` perf 采样可执行 | 择优归因事件清单；SVE 相对 NEON 收益边界 | 本阶段，按目标机每轮实测 |
+| P0-3 | **硬件勘察**：① `grep sve /proc/cpuinfo`（无则仅为 NEON 机型，回退 NEON/纯 Go 主线）；② 对比 `AT_HWCAP` 与 `/proc/cpuinfo`（若容器/沙箱屏蔽 `AT_HWCAP` 导致 auxv 不可信，探测层须用 `prctl(PR_SVE_GET_VL)` 或 `/proc/cpuinfo` `Features` 解析，见 [go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) 第 4 节）；③ 通过 C 探针 `svcntb()` 与 `/proc/sys/abi/sve_default_vector_length` 实测 VL（VL=128bit 时 SVE 相对充分展开的 NEON 通常无吞吐优势）；④ `perf list \| grep -i sve` 确认可用 PMU 事件、`lscpu` 确认 NUMA 拓扑，并用一个 P0-1 最小函数确认 `plan9_verify_entries.py` perf 采样可执行 | 择优归因事件清单；SVE 相对 NEON 收益边界 | 本阶段，按目标机每轮实测 |
 
 工具链路线表（通过哪条路线，语法标准就按对应规范书写，禁止混用）：
 
@@ -129,7 +129,7 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 | 内核类型 | 特征 | 路线 | 依据 |
 |---|---|---|---|
 | 串行位流内核（循环携带逐位/逐字节状态依赖，主干不可并行；示例：Huffman 表解码、bit-reader、token 打包） | 串行依赖、定宽数据、寄存器驻留表 | **NEON 候选**，禁走 SVE | 串行位流依赖无法从 SVE 变长宽度获益；NEON 原生助记符支持完善，无 WORD 维护成本 |
-| 哈希/校验指令（CRC32、Adler 类） | 单指令硬件原语 | **逐指令等价映射**（`CRC32L`→`CRC32CW` 等，见参考 §2.4），禁改标量 | 硬件原语语义等价且直接受 `FEAT_CRC32` 加速（参见参考 §2.4） |
+| 哈希/校验指令（CRC32、Adler 类） | 单指令硬件原语 | **逐指令等价映射**（`CRC32L`→`CRC32CW` 等，见参考 2.4 节），禁改标量 | 硬件原语语义等价且直接受 `FEAT_CRC32` 加速（参见参考 2.4 节） |
 | 变长批量吞吐内核（变长比较/拷贝、大块 gather/copy，批次宽度由输入分布决定） | 数据并行、宽度可变收益 | **SVE 候选（路线 C'）** | VLA 一次覆盖不同 VL 的目标机型 |
 | 查找表/散列桶遍历（gather/scatter） | 不规则访存 | 谓词化 `ld1w`/`st1w` | 按同入口实测验证收益 |
 | 标量敏感/控制密集（跳转表、启发式） | 分支为主 | **保持 Go**，不动 | 向量化收益通常为负 |
@@ -146,7 +146,7 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 1. **必须使用 VLA（向量长度无关）范式**：`whilelt` 谓词驱动循环 + `incw`/`incd` 步进。禁止手动固定步长 + 单独 tail 分支。
 2. **禁止硬编码通道数**：不允许出现 `.4s`、`.8d` 等定宽后缀思维，禁止假设 VL=128/256/512。
 3. **禁止从 NEON 实现复制循环结构**：NEON 候选仅作数值真值对照，SVE 侧的循环步进、分块、展开因子完全独立推导。
-4. **SVE 内核中禁止 `CALL`，且单一入口单一出口**：调用其他函数会触发 goroutine 调度点，而 Go runtime 调度与异步抢占不保存 SVE Z 寄存器高位与 P 谓词寄存器，会导致 `CALL` 前后状态不一致；所有计算状态放内存。**GAS 内核体内同样禁止出现多个 `ret`**，所有出口收敛到单一标签（如 `9f`），由生成器统一补 Go 尾声（ret 剥离、置位变体与比对规则见 [go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) §2.3）。
+4. **SVE 内核中禁止 `CALL`，且单一入口单一出口**：调用其他函数会触发 goroutine 调度点，而 Go runtime 调度与异步抢占不保存 SVE Z 寄存器高位与 P 谓词寄存器，会导致 `CALL` 前后状态不一致；所有计算状态放内存。**GAS 内核体内同样禁止出现多个 `ret`**，所有出口收敛到单一标签（如 `9f`），由生成器统一补 Go 尾声（ret 剥离、置位变体与比对规则见 [go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) 2.3 节）。
 5. **对齐处理**：amd64 AVX 依赖非对齐访问（`MOVU*`），SVE 连续加载（`LD1W`/`LD1D`）要求元素对齐。入口必须有对齐探测 + 标量 prologue，对齐后再进入向量主循环。
 6. **正确性分级**（全路线统一标准，禁止一刀切 bitwise）：
    - 逐元素运算（对位 FMA 结构保持）：输出与 AVX 基准 bitwise 一致，不过即淘汰。
@@ -157,11 +157,11 @@ AVX 编码入口从新版提取器重新出图。以指令的 `lane_effect` 核�
 10. **接线顺序与验证归属（强制）**：集成接线按数据流依赖串行；正确性验证归属阶段 5——`verify_entries` 按接入顺序逐入口执行（功能差分 + P0-2 压测），全量 `go test ./...` 作回归兜底，避免上游数据损坏在下游无关位置触发连锁异常。分派开关修改与临时 debug 驱动集中登记到 `fix_history.txt`，debug 驱动交付前删除。
 11. **差分 oracle 锚定独立契约（强制）**：差分 oracle（仿真参考、debug 驱动对拍、`test_cache` 结论）必须锚定**独立契约**（原始 amd64 内核输出，或从 amd64 原语义/项目 Go 参考独立推导的参考实现），**禁止由被测骨架或候选自身推导链自证**。配方路线的 `assertion_manifest` 须在 `differential` 字段写明 oracle 锚定来源。
 
-**双候选与范式隔离**：默认同时生成 SVE 与 NEON 两份候选（政策见 [isa-tier-dispatch.md](../source-migration-scan/references/plan9/isa-tier-dispatch.md) §4），per-kernel 谁快交付谁。NEON 候选规范：固定 128 位宽度范式 + 标准 tail 处理（剩余不足一个向量时标量收尾）；正确性与 AVX 基准 bitwise 对齐（NEON 逐元素结构可控，比 SVE 更严格）。**范式隔离**：NEON 候选是独立交付物，永不自动喂给 SVE 生成器；禁止其循环步进、分块、展开因子、谓词策略出现在 SVE 产物中；仅允许用 `--use-neon-truth` 开关（默认关闭）作数值真值交叉对照。交付目标包含仅支持 NEON 的鲲鹏机型（`/proc/cpuinfo` 无 `sve`）时，NEON 候选是唯一可用的向量交付路径。
+**双候选与范式隔离**：默认同时生成 SVE 与 NEON 两份候选（政策见 [isa-tier-dispatch.md](../source-migration-scan/references/plan9/isa-tier-dispatch.md) 第 4 节），per-kernel 谁快交付谁。NEON 候选规范：固定 128 位宽度范式 + 标准 tail 处理（剩余不足一个向量时标量收尾）；正确性与 AVX 基准 bitwise 对齐（NEON 逐元素结构可控，比 SVE 更严格）。**范式隔离**：NEON 候选是独立交付物，永不自动喂给 SVE 生成器；禁止其循环步进、分块、展开因子、谓词策略出现在 SVE 产物中；仅允许用 `--use-neon-truth` 开关（默认关闭）作数值真值交叉对照。交付目标包含仅支持 NEON 的鲲鹏机型（`/proc/cpuinfo` 无 `sve`）时，NEON 候选是唯一可用的向量交付路径。
 
 **WORD 编码主从**：SVE WORD 生成的主链是本仓库 `plan9_emit.py`（`plan9_sve_syntax.py` lowering + `llvm-mc`/`clang` 汇编器核验）；[go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md) 的 gcc + objdump 流程定位为**编码权威第三方核验 SOP**（P0-1 选定 C' 路线时使用），两者不得各自为政。
 
-**三库未覆盖处置**：优化库模板未覆盖的内核**跳过**（保持纯 Go 官方回退），登记算子匹配报告桶 4 层与算子库 backlog（[operator-libraries.md](../source-migration-scan/references/plan9/operator-libraries.md) §5），库补充后可回阶段 4 二轮启用；**不进行库外手写**（内核分派矩阵的路线仅为 ISA 方向预置，不构成绕过三库的生成授权）。
+**三库未覆盖处置**：优化库模板未覆盖的内核**跳过**（保持纯 Go 官方回退），登记算子匹配报告桶 4 层与算子库 backlog（[operator-libraries.md](../source-migration-scan/references/plan9/operator-libraries.md) 第 5 节），库补充后可回阶段 4 二轮启用；**不进行库外手写**（内核分派矩阵的路线仅为 ISA 方向预置，不构成绕过三库的生成授权）。
 
 ## 匹配、补证和生成
 
@@ -288,7 +288,7 @@ python3 -B "$S/plan9_verify_entries.py" report --spec "$WORK_DIR/reports/entry-r
 
 全部入口实测完成后，对最终构建做一轮端到端 profile（真实负载或代表性 benchmark），把残余瓶颈按四类桶归类并写入 `fix_history.txt`（桶 1 未匹配与桶 2 已识别未生成的清单来源 = 阶段 6 归并入算子优化报告的「算子库匹配情况」章节）：
 
-1. **新算子形状**——瓶颈代码存在可声明契约的循环/查表/位流形状：记入算子库 backlog（family 名 + 实证来源 + 频次），按 `operator-libraries.md` §5 入库后回阶段 4 二轮。
+1. **新算子形状**——瓶颈代码存在可声明契约的循环/查表/位流形状：记入算子库 backlog（family 名 + 实证来源 + 频次），按 `operator-libraries.md` 第 5 节入库后回阶段 4 二轮。
 2. **已识别未生成**——提案存在但缺实现档位（no-region-implementation / no-function-implementation）：补 SVE/NEON 模板后重生成。
 3. **已生成无收益**——候选实测无显著改善：在候选清单记录撤回依据与 workload，不回炉。
 4. **状态机内核**——拆分为两个子桶：

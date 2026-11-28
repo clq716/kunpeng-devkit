@@ -17,7 +17,7 @@ TEXT ·sveVectorLength(SB), NOSPLIT, $0-8
 	RET
 ```
 
-**WORD 的使用范围**：SVE 指令，以及 Go 汇编器缺失助记符的标量/系统指令（如标量变长移位 `LSLV`/`LSRV`/`ASRV`/`RORV`，系统指令 `IC IVAU`，见 §3 速查表）；其余标量指令（`MOVD`/`ADD`/`CMP`/`CSEL`/`B`/`CBZ`）仍用 Go 原生助记符，可读性与可维护性最好。
+**WORD 的使用范围**：SVE 指令，以及 Go 汇编器缺失助记符的标量/系统指令（如标量变长移位 `LSLV`/`LSRV`/`ASRV`/`RORV`，系统指令 `IC IVAU`，见第 3 节速查表）；其余标量指令（`MOVD`/`ADD`/`CMP`/`CSEL`/`B`/`CBZ`）仍用 Go 原生助记符，可读性与可维护性最好。
 
 ---
 
@@ -46,7 +46,7 @@ dis = subprocess.check_output(["objdump", "-d", obj], text=True)
 
 1. 写 GAS 语义源（bodies）；
 2. gcc 批量汇编 → objdump 提取 → `enc/<name>.txt`；
-3. **断言脚本逐值比对**：生成值与语义源逐条对应、与权威真值（§3 速查表等）交叉核对——**断言失败即中止本轮嵌入**；
+3. **断言脚本逐值比对**：生成值与语义源逐条对应、与权威真值（第 3 节速查表等）交叉核对——**断言失败即中止本轮嵌入**；
 4. 断言全绿后才允许 emit 嵌入；
 5. 生成记录（`enc/*.txt`）落盘归档（如 `build/word-enc/`），作为交付审计依据。
 
@@ -120,7 +120,7 @@ dis = subprocess.check_output(["objdump", "-d", obj], text=True)
 | `ic ivau, Xn`（指令缓存按 VA 失效到 PoU，系统指令） | `0xd50b7520`（Go 汇编器无助记符，clang 独立核验；Xn 固定为 x0，其他寄存器需换编码） |
 
 > 编码值以 gcc + binutils 生成为例；不同工具链环境请重新生成，不要凭记忆硬编码。
-> **标量变长移位（`LSLV`/`LSRV`/`ASRV`/`RORV`）与系统指令 `IC IVAU` Go 汇编器无助记符**（基础 ISA 枚举缺口、非 SVE 特有），必须使用 `WORD`，嵌入值须逐条来自工具链输出（见 §2 强制顺序）。
+> **标量变长移位（`LSLV`/`LSRV`/`ASRV`/`RORV`）与系统指令 `IC IVAU` Go 汇编器无助记符**（基础 ISA 枚举缺口、非 SVE 特有），必须使用 `WORD`，嵌入值须逐条来自工具链输出（见第 2 节强制顺序）。
 
 > **编码生成与诊断原则**：未覆盖的指令形式统一由 `plan9_emit.py`（`llvm-mc`/`clang`）或 `gcc + objdump` 生成并校验，禁止手工公式推算直接嵌入；最终正确性由阶段 5 对最终产物的测试裁决，测试失败时可用 `scripts/plan9_word_audit.py` 对 `WORD` 行做辅助诊断。
 

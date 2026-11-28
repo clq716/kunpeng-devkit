@@ -105,9 +105,9 @@ COMPILE_CMD="blade build <目标> 2>&1"
 
 ## 2. 循环编译修复主流程
 
-涉及独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，先读取阶段 4 的来源/委托记录及 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5（所有 Sonic Native 生成及重生成统一由 `asm2arm_tool` 执行，不手改生成逻辑），再按下方循环处理：
+涉及独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，先读取阶段 4 的来源/委托记录及 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) 第 5 节（所有 Sonic Native 生成及重生成统一由 `asm2arm_tool` 执行，不手改生成逻辑），再按下方循环处理：
 
-avo 来源内核按阶段 3 选择分流：选 avo 生成路线的产物排错须回到 avo 源文件修改后重新生成，按黑盒口径（双架构构建、功能/差分、边界输入）验证，详见 [avo 生成链迁移参考](../source-migration-scan/references/avo-generation.md) §5。
+avo 来源内核按阶段 3 选择分流：选 avo 生成路线的产物排错须回到 avo 源文件修改后重新生成，按黑盒口径（双架构构建、功能/差分、边界输入）验证，详见 [avo 生成链迁移参考](../source-migration-scan/references/avo-generation.md) 第 5 节。
 
 ```
 ATTEMPT = 1
@@ -147,7 +147,7 @@ while true:
     依据阶段 4 记录核对报错来源；未记录的新错误先补查来源
     if current_errors 涉及独立 C/C++ 或 Native 生成链（JIT/SL）:
         → 独立 C/C++ 错误按原委托范围交给 cpp-kunpeng-migration 修复并回传
-        → Loader/静态生成物错误按专用参考 §5 修复源码、工具或集成配置，保持原模式重新生成
+        → Loader/静态生成物错误按专用参考第 5 节修复源码、工具或集成配置，保持原模式重新生成
         → 来源不明或阻塞未解决时记录并停止该项自动修复，交主编排处理，不进入下方通用修复
         → 在 fix_history.txt / source_changes.txt 续写实际改造、重新生成与集成证据，ATTEMPT += 1，继续循环
 
@@ -244,7 +244,7 @@ echo "=== 第 ${ATTEMPT} 次编译 [$(date)] ===" | tee -a $WORK_DIR/reports/fix
 
 cd -- "$PROJECT_ROOT" || exit 1
 
-# 生效工具链与缓存：按阶段 1 环境报告与工作目录约束设置（见 §1）
+# 生效工具链与缓存：按阶段 1 环境报告与工作目录约束设置（见第 1 节）
 export GOTOOLCHAIN=<阶段 1 表二记录的生效版本；未记录则删除本行>
 export GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"
 
@@ -285,7 +285,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 ## 5. 错误修复查询（两级）
 
-**来源路由优先**：独立 C/C++ 与 Native 生成链（JIT/SL）错误按阶段 4 记录和 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 回到原委托或 `asm2arm_tool` 流程，不转交下方通用修复。以下速查表、案例库与 Plan 9 专项排错用于其余常规 Go/CGO/Plan 9 源码范围。
+**来源路由优先**：独立 C/C++ 与 Native 生成链（JIT/SL）错误按阶段 4 记录和 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) 第 5 节回到原委托或 `asm2arm_tool` 流程，不转交下方通用修复。以下速查表、案例库与 Plan 9 专项排错用于其余常规 Go/CGO/Plan 9 源码范围。
 
 **首要依据**：先核对 `$WORK_DIR/reports/devkit-*/` 的扫描建议，再按下方速查表 → 案例库顺序修复。
 
@@ -334,7 +334,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 ## 6. 记录修复历史
 
-每次修复后，立即追加记录到修复历史文件。涉及 Native 生成链的改造、重生成或集成变更时，按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 同步更新 `source_changes.txt`：
+每次修复后，立即追加记录到修复历史文件。涉及 Native 生成链的改造、重生成或集成变更时，按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) 第 5 节同步更新 `source_changes.txt`：
 
 ```bash
 FIX_LOG="$WORK_DIR/reports/fix_history.txt"
@@ -356,7 +356,7 @@ EOF
 
 ## 7. 编译成功后收尾
 
-涉及 Native 生成链时，先按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 完成双路线构建与黑盒验证并记录证据；下文 §7.1 验证手写 Plan 9（含其纯 Go 替代），§7.2 执行通用收尾。
+涉及 Native 生成链时，先按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) 第 5 节完成双路线构建与黑盒验证并记录证据；下文 7.1 节验证手写 Plan 9（含其纯 Go 替代），7.2 节执行通用收尾。
 
 ### 7.1 Go 汇编专项验证（条件执行）
 
