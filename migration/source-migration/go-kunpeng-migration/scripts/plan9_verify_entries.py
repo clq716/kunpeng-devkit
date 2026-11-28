@@ -3,10 +3,12 @@
 
 import argparse
 from collections import defaultdict
+import fcntl
 import hashlib
 import json
-from math import comb
+import math
 from pathlib import Path
+import os
 import re
 import statistics
 import subprocess
@@ -161,9 +163,13 @@ def prepare(root, spec):
     return entries
 
 
-def go_test(go, variant, flags, path):
+def go_test(go, variant, flags, path, extra_env=None):
     argv = [go, "test", *variant["flags"], *flags, "."]
-    result = subprocess.run(argv, cwd=variant["package"], capture_output=True, text=True)
+    env = None
+    if extra_env:
+        env = dict(os.environ)
+        env.update(extra_env)
+    result = subprocess.run(argv, cwd=variant["package"], env=env, capture_output=True, text=True)
     path.write_text(result.stdout + result.stderr, encoding="utf-8")
     check(result.returncode == 0, f"go test failed; see {path}")
     return result.stdout
@@ -211,14 +217,17 @@ def benchmark_groups(names):
         yield "/".join([*prefix, leaf]), ["/".join([*parent, child]) for child in children]
 
 
-def measure(go, variant, names, path, logs=None):
+def measure(go, variant, names, path, logs=None, benchtime=None, extra_env=None):
     values = {}
     groups = list(benchmark_groups(names))
     for index, (pattern, expected) in enumerate(groups):
         log = path if len(groups) == 1 else path.with_name(f"{path.stem}-group-{index}{path.suffix}")
         if logs is not None:
             logs.append(str(log))
-        output = go_test(go, variant, ["-run", "^$", "-bench", pattern, "-count=1"], log)
+        bench_flags = ["-run", "^$", "-bench", pattern, "-count=1"]
+        if benchtime:
+            bench_flags.extend(["-benchtime", str(benchtime)])
+        output = go_test(go, variant, bench_flags, log, extra_env=extra_env)
         observed = set()
         for line in output.splitlines():
             hit = RESULT.match(line.strip())
@@ -249,7 +258,7 @@ def compare(left, right):
         ratios = [r[key] / l[key] for l, r in zip(left, right)]
         wins, losses = sum(x < 1 for x in ratios), sum(x > 1 for x in ratios)
         pairs = wins + losses
-        p = min(1.0, 2 * sum(comb(pairs, i) for i in range(min(wins, losses) + 1)) / 2**pairs)
+        p = min(1.0, 2 * sum(math.comb(pairs, i) for i in range(min(wins, losses) + 1)) / 2**pairs)
         results[key] = {
             "median_baseline_ns": statistics.median(x[key] for x in left),
             "median_candidate_ns": statistics.median(x[key] for x in right),
@@ -265,7 +274,46 @@ def dominates(results):
     return "faster" in effects and "slower" not in effects
 
 
-def verify(go, entry, directory, rounds, adaptive=False, budget_s=None, test_cache=None):
+def _geomean(values):
+    if not values:
+        return 1.0
+    return math.exp(sum(math.log(max(v, 1e-9)) for v in values) / len(values))
+
+
+def _evaluate_adaptive_stop(data, base_id, candidate_ids):
+    """Check whether all candidates are settled by geomean win or regression."""
+    win_cands = []
+    reg_cands = []
+    for cid in candidate_ids:
+        diffs = compare(data[base_id], data[cid])
+        ratios = [d["paired_median_ratio"] for d in diffs.values()]
+        if not ratios:
+            return None
+        gm = _geomean(ratios)
+        if gm <= 0.90 and max(ratios) <= 1.03:
+            win_cands.append(cid)
+        elif gm >= 1.05:
+            reg_cands.append(cid)
+    total = len(candidate_ids)
+    if reg_cands and len(reg_cands) == total:
+        return "decisive_regression"
+    if win_cands and (len(win_cands) + len(reg_cands) == total):
+        return "decisive_win"
+    return None
+
+
+def verify(
+    go,
+    entry,
+    directory,
+    rounds,
+    adaptive=False,
+    budget_s=None,
+    test_cache=None,
+    benchtime=None,
+    gomaxprocs=None,
+    lock_file=None,
+):
     directory.mkdir()
     base, candidates = entry["baseline"], entry["candidates"]
     tested = {}
@@ -315,8 +363,15 @@ def verify(go, entry, directory, rounds, adaptive=False, budget_s=None, test_cac
     if len(active) == 1:
         return outcome
     data = defaultdict(list)
-    started = time.monotonic()
+    extra_env = {"GOMAXPROCS": str(gomaxprocs)} if gomaxprocs else None
+    lock_fh = None
     try:
+        if lock_file is not None:
+            lock_path = Path(lock_file)
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            lock_fh = lock_path.open("a+")
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        started = time.monotonic()
         i = 0
         while i < rounds:
             order = active[i % len(active) :] + active[: i % len(active)]
@@ -328,27 +383,19 @@ def verify(go, entry, directory, rounds, adaptive=False, budget_s=None, test_cac
                         entry["benchmarks"],
                         directory / f"{v['id']}-bench-{i}.txt",
                         tested[v["id"]]["benchmark_logs"],
+                        benchtime=benchtime,
+                        extra_env=extra_env,
                     )
                 )
             i += 1
-            # Adaptive early-exit: after 3 probe rounds, a decisive direction
-            # (>10% median improvement on every workload with no reversal)
-            # allows stopping without burning the full round budget.
             if adaptive and i >= 3:
-                probe = {}
-                decisive = True
-                for cand in active[1:]:
-                    diffs = compare(data[base["id"]], data[cand["id"]])
-                    probe[cand["id"]] = diffs
-                    ratios = [d["paired_median_ratio"] for d in diffs.values()]
-                    if not ratios or not all(r < 0.90 for r in ratios):
-                        decisive = False
-                if decisive:
-                    outcome["adaptive_stopped"] = {"after_rounds": i, "reason": "decisive_direction"}
+                reason = _evaluate_adaptive_stop(data, base["id"], [c["id"] for c in active[1:]])
+                if reason:
+                    outcome["adaptive_stopped"] = {"after_rounds": i, "reason": reason}
                     break
-            # Wall-clock budget: degrade gracefully (halve remaining rounds →
+            # Wall-clock budget: degrade gracefully (halve remaining rounds ->
             # stop entirely) rather than running past the declared budget.
-            if budget_s is not None:
+            if budget_s is not None and budget_s > 0:
                 elapsed = time.monotonic() - started
                 if elapsed > budget_s * 0.7 and i < rounds:
                     rounds = max(i + 1, (i + rounds) // 2)
@@ -389,6 +436,12 @@ def verify(go, entry, directory, rounds, adaptive=False, budget_s=None, test_cac
         outcome["reason"] = str(exc)
         for v in active:
             tested[v["id"]]["performance"] = "待验证"
+    finally:
+        if lock_fh is not None:
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                lock_fh.close()
     return outcome
 
 
@@ -656,6 +709,13 @@ def report(results):
     return "\n".join(lines)
 
 
+MODE_DEFAULTS = {
+    "screen": {"rounds": 3, "benchtime": "150ms", "budget": 60.0, "min_rounds": 3, "max_rounds": 20},
+    "final": {"rounds": 6, "benchtime": "300ms", "budget": 180.0, "min_rounds": 5, "max_rounds": 100},
+}
+V7_CANDIDATE_MIGRATIONS = {"operator", "c2plan9", "standard-kernel", "playbook", "synthesized"}
+
+
 def operator_report(results, evidence):
     members = fusion_members(results)
     applied, samples = [], []
@@ -663,24 +723,32 @@ def operator_report(results, evidence):
     for entry in results["entries"]:
         name = entry["package_dir"] + "/" + entry["entry"]
         for ident, row in entry["variants"].items():
-            parts = [p for p in row.get("components", []) if p["kind"] in ("operator", "fusion")]
-            if not parts:
+            if ident == entry.get("baseline"):
+                continue
+            parts = [p for p in row.get("components", []) if p.get("kind") in ("operator", "fusion")]
+            is_v7_cand = row.get("migration") in V7_CANDIDATE_MIGRATIONS or bool(row.get("measurements"))
+            if not parts and not is_v7_cand:
                 continue
             rules = []
             for part in parts:
                 scope = part.get("coverage", {}).get("kind") or part.get("scope")
                 rule = operator_name(part, row, members)
                 rules.append(" / ".join(filter(None, (rule, part["isa"].upper(), scope))))
+            if not rules:
+                feats = ",".join(row.get("features") or [])
+                rules.append(" / ".join(filter(None, (row.get("migration"), ident, feats))))
             status = " · ".join(
-                filter(None, (row["performance"], row.get("reason") or entry.get("reason")))
+                filter(None, (row.get("performance"), row.get("reason") or entry.get("reason")))
             )
+            encoding = row.get("encoding") or row.get("migration")
             applied.append(
-                line((name, ident, " · ".join(rules), row.get("encoding"), row["functional"], status,
-                      row.get("manifest")))
+                line((name, ident, " · ".join(rules), encoding, row.get("functional"), status,
+                      row.get("manifest") or entry.get("logs")))
             )
             for workload, data in row.get("measurements", {}).items():
                 base, candidate = data["median_baseline_ns"], data["median_candidate_ns"]
-                improvement = (base - candidate) / base * 100
+                improvement = ((base - candidate) / base * 100) if base > 0 else 0.0
+                speedup = f"{base / candidate:.3g}×" if candidate > 0 else "—"
                 samples.append(
                     line((
                         name,
@@ -689,8 +757,8 @@ def operator_report(results, evidence):
                         entry.get("baseline"),
                         f"{base:g} → {candidate:g}",
                         f"{improvement:+.2f}%",
-                        f"{base / candidate:.3g}×",
-                        effects[data["effect"]],
+                        speedup,
+                        effects.get(data["effect"], data["effect"]),
                     ))
                 )
 
@@ -704,7 +772,7 @@ def operator_report(results, evidence):
     ]
     if applied:
         lines += [
-            line(("真实入口", "候选", "规则 / ISA / 范围", "发码", "功能", "阶段 5 选型", "候选清单")),
+            line(("真实入口", "候选", "规则 / ISA / 范围", "发码 / 路线", "功能", "阶段 5 选型", "候选清单 / 日志")),
             "|" + "---|" * 7,
             *applied,
         ]
@@ -725,18 +793,34 @@ def operator_report(results, evidence):
     return "\n".join(lines) + "\n"
 
 
+def _merge_results(spec_paths, matches):
+    merged = {"schema_version": 1, "entries": [], "match_inventories": []}
+    for sp in spec_paths:
+        doc = read(sp)
+        merged["entries"].extend(doc.get("entries", []))
+        if doc.get("match_inventories"):
+            merged["match_inventories"].extend(doc["match_inventories"])
+    return with_matches(merged, matches)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["plan", "run", "report"])
-    p.add_argument("--spec", required=True, type=Path)
+    p.add_argument("--spec", action="append", required=True, type=Path, help="Verification spec/results JSON (repeatable for report)")
     p.add_argument("--output", type=Path, help="New result directory for run")
     p.add_argument("--operator-report", type=Path, help="Write a standalone operator report in Markdown")
     p.add_argument("--go", default="go")
-    p.add_argument("--rounds", type=int, default=10)
+    p.add_argument("--mode", choices=["screen", "final"], default="final",
+                   help="screen: 3 rounds/150ms/60s fast filter; final: 6 rounds/300ms/180s sign-test confirmation")
+    p.add_argument("--rounds", type=int, default=None)
+    p.add_argument("--benchtime", default=None, help="Override go test -benchtime (e.g. 150ms, 300ms)")
     p.add_argument("--rounds-adaptive", action="store_true",
-                   help="Stop benchmarks early when all workloads show a decisive (>10%%) direction after 3 probe rounds")
+                   help="Stop benchmarks early on decisive geomean win or decisive regression after 3 probe rounds")
     p.add_argument("--budget", type=float, default=None, metavar="SECONDS",
-                   help="Wall-clock budget for benchmark sampling; degrades rounds gracefully on overrun")
+                   help="Wall-clock budget for benchmark sampling (pass 0 to disable)")
+    p.add_argument("--gomaxprocs", type=int, default=None, help="Pin GOMAXPROCS during benchmark measurement (e.g. 1)")
+    p.add_argument("--lock-file", type=Path, default=None,
+                   help="Exclusive file lock path acquired only during ABBA benchmark sampling across parallel workers")
     p.add_argument("--test-cache", type=Path, default=None,
                    help="Read/write functional test conclusions per entry; passed tests are recorded for reuse")
     p.add_argument(
@@ -749,21 +833,31 @@ def main():
     a = p.parse_args()
     try:
         if a.action == "report":
-            results = with_matches(read(a.spec), a.matches)
+            results = _merge_results(a.spec, a.matches)
             summary = report(results)
             if a.operator_report:
-                document = operator_report(results, a.spec.resolve())
+                evidence = ", ".join(str(sp.resolve()) for sp in a.spec)
+                document = operator_report(results, evidence)
                 a.operator_report.parent.mkdir(parents=True, exist_ok=True)
                 a.operator_report.write_text(document, encoding="utf-8")
             print(summary)
             return
+        check(len(a.spec) == 1, "--spec may only be passed once for plan or run")
+        spec_path = a.spec[0]
         check(not a.operator_report, "--operator-report is accepted by report")
-        entries = prepare(a.spec.resolve().parent, read(a.spec))
+        entries = prepare(spec_path.resolve().parent, read(spec_path))
         if a.action == "plan":
             check(not a.matches, "--matches is accepted by run and report")
             print(json.dumps(entries, ensure_ascii=False, indent=2, default=str))
             return
-        check(a.output and 6 <= a.rounds <= 100, "run needs --output and 6–100 paired samples")
+        cfg = MODE_DEFAULTS[a.mode]
+        rounds = cfg["rounds"] if a.rounds is None else a.rounds
+        benchtime = cfg["benchtime"] if a.benchtime is None else a.benchtime
+        budget_s = cfg["budget"] if a.budget is None else (None if a.budget <= 0 else a.budget)
+        check(
+            a.output and cfg["min_rounds"] <= rounds <= cfg["max_rounds"],
+            f"run ({a.mode}) needs --output and {cfg['min_rounds']}–{cfg['max_rounds']} paired samples",
+        )
         a.output.mkdir(parents=True, exist_ok=False)
         cache_doc = {}
         if a.test_cache and a.test_cache.exists():
@@ -773,12 +867,17 @@ def main():
         for i, e in enumerate(entries):
             results.append(
                 verify(
-                    a.go, e, a.output / f"entry-{i}", a.rounds,
-                    adaptive=a.rounds_adaptive, budget_s=a.budget, test_cache=cache_doc,
+                    a.go, e, a.output / f"entry-{i}", rounds,
+                    adaptive=a.rounds_adaptive,
+                    budget_s=budget_s,
+                    test_cache=cache_doc,
+                    benchtime=benchtime,
+                    gomaxprocs=a.gomaxprocs,
+                    lock_file=a.lock_file,
                 )
             )
             with tempfile.NamedTemporaryFile(mode="w", dir=a.output, encoding="utf-8", delete=False) as f:
-                document = {"schema_version": 1, "spec_sha256": sha(a.spec), "entries": results}
+                document = {"schema_version": 1, "spec_sha256": sha(spec_path), "entries": results}
                 if i == len(entries) - 1:
                     document = with_matches(document, a.matches)
                 json.dump(document, f, ensure_ascii=False, indent=2)

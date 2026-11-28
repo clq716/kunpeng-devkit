@@ -113,7 +113,7 @@ def version_key(version_string):
     return tuple(int(part) for part in digits[:3]) if len(digits) >= 3 else (0, 0, 0)
 
 
-def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb=""):
+def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="", force=False):
     if not project_root.is_absolute() or not work_dir.is_absolute():
         raise PreparationError("--project-root and --work-dir must be absolute paths")
     if work_dir.is_symlink():
@@ -132,6 +132,14 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb=""):
         raise PreparationError(f"Expected a regular CFG helper output: {destination}")
 
     source = Path(__file__).resolve().parent
+    if not force and destination.is_file() and os.access(destination, os.X_OK):
+        src_mtime = max((source / f).stat().st_mtime for f in MODULE_FILES if (source / f).exists())
+        if destination.stat().st_mtime >= src_mtime:
+            return {
+                "status": "available",
+                "binary": str(destination),
+                "cached": True,
+            }
     deadline = time.monotonic() + BUILD_TIMEOUT
     with tempfile.TemporaryDirectory(prefix="prepare-", dir=build_dir) as temporary_path:
         temporary = Path(temporary_path)
@@ -202,9 +210,10 @@ def main():
     parser.add_argument("--build-go", help="Go launcher path (default: go on PATH); pass the bin/go of a pre-downloaded go1.27.3 toolchain tarball for offline builds")
     parser.add_argument("--goproxy", default="https://goproxy.cn,https://goproxy.io", help="Helper-module GOPROXY (default: CN-reachable mirrors, goproxy.cn first — the io mirror has shown TLS timeouts on large files; pass off for strict offline with --build-go)")
     parser.add_argument("--gosumdb", default="", help="Helper-module GOSUMDB (default: checksum database enabled, served through GOPROXY — required for toolchain downloads; pass off only with --build-go on a fully offline host)")
+    parser.add_argument("--force", action="store_true", help="Rebuild plan9-cfg even if a cached up-to-date binary exists")
     args = parser.parse_args()
     try:
-        result = prepare(args.project_root, args.work_dir, args.build_go, args.goproxy, args.gosumdb)
+        result = prepare(args.project_root, args.work_dir, args.build_go, args.goproxy, args.gosumdb, force=args.force)
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         print(json.dumps({"status": "unavailable", "binary": None, "message": str(error)}))
         return 1

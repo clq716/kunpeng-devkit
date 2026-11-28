@@ -286,7 +286,12 @@ def extract_build_tags(text: str) -> List[str]:
     return tags
 
 
-def scan_asm_file(path: Path, rel: str, pkg_files: List[str]) -> Dict[str, Any]:
+def scan_asm_file(
+    path: Path,
+    rel: str,
+    pkg_files: List[str],
+    pkg_go_info: Optional[List[Tuple[str, List[str]]]] = None,
+) -> Dict[str, Any]:
     txt = path.read_text(encoding="utf-8", errors="ignore")
     lines = txt.splitlines()
     text_syms = re.findall(r"(?m)^\s*TEXT\s+([^\s(]+)", txt)
@@ -316,6 +321,21 @@ def scan_asm_file(path: Path, rel: str, pkg_files: List[str]) -> Dict[str, Any]:
         for line in lines[:10]
     )
 
+    fallback_suffixes = ("_generic.go", "_other.go", "_purego.go", "_noasm.go", "_go.go", "_ref.go")
+    has_go_fallback = any(fn.endswith(fallback_suffixes) for fn in pkg_files)
+    neg_tags_pkg: List[str] = []
+    seen_neg = set()
+    for go_name, go_tags in pkg_go_info or []:
+        if go_name.endswith("_test.go"):
+            continue
+        tblob = " ".join(go_tags)
+        if "!amd64" in tblob or any(nt in tblob for nt in ("noasm", "noasmtest", "purego")):
+            has_go_fallback = True
+        for nt in ("noasmtest", "noasm", "purego", "nounsafe"):
+            if nt not in seen_neg and re.search(rf"\b{nt}\b", tblob):
+                seen_neg.add(nt)
+                neg_tags_pkg.append(nt)
+
     return {
         "path": rel,
         "arch": arch_hint,
@@ -326,6 +346,8 @@ def scan_asm_file(path: Path, rel: str, pkg_files: List[str]) -> Dict[str, Any]:
         "isa_tags": isa_tags,
         "build_tags": tags,
         "has_sibling_arm64": sibling_arm64,
+        "has_go_fallback": has_go_fallback,
+        "negative_tags_in_pkg": neg_tags_pkg,
         "is_generated": is_generated,
     }
 
@@ -365,6 +387,9 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
     build_sys = detect_build_system(project_root, all_files)
 
     by_dir: Dict[str, List[str]] = {}
+    go_info_by_dir: Dict[str, List[Tuple[str, List[str]]]] = {}
+    detected_neg_tags: set = set()
+    pending_asms: List[Tuple[Path, str, str]] = []
     for p in all_files:
         rel_dir = p.parent.relative_to(project_root).as_posix()
         by_dir.setdefault(rel_dir, []).append(p.name)
@@ -404,7 +429,7 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
 
         if suf == ".s":
             rel_dir = p.parent.relative_to(project_root).as_posix()
-            asm_files.append(scan_asm_file(p, rel, by_dir.get(rel_dir, [])))
+            pending_asms.append((p, rel, rel_dir))
             continue
 
         if suf != ".go":
@@ -413,6 +438,13 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
         txt = p.read_text(encoding="utf-8", errors="ignore")
         tags = extract_build_tags(txt)
         tag_str = " ".join(tags)
+        rel_dir = p.parent.relative_to(project_root).as_posix()
+        go_info_by_dir.setdefault(rel_dir, []).append((p.name, tags))
+
+        if not p.name.endswith("_test.go") and tags:
+            for nt in ("noasmtest", "noasm", "purego", "nounsafe"):
+                if re.search(rf"\b{nt}\b", tag_str):
+                    detected_neg_tags.add(nt)
 
         # avo generator detection (comment-stripped check to distinguish docs vs real arm64 codegen)
         if ("_generate/" in rel or "generate" in p.name.lower()) and (
@@ -450,6 +482,9 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
         if is_missing_arm64_accel_file(rel, txt, tags):
             missing_arm64_accel_files.append({"path": rel, "tags": tags})
 
+    for p, rel, rel_dir in pending_asms:
+        asm_files.append(scan_asm_file(p, rel, by_dir.get(rel_dir, []), go_info_by_dir.get(rel_dir, [])))
+
     amd64_asms = [a for a in asm_files if a["arch"] == "amd64"]
     missing_arm64_asms = [a for a in amd64_asms if not a["has_sibling_arm64"]]
     simd_asms = [
@@ -477,6 +512,8 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
             f"({len(amd64_asms)} amd64 asm file(s), {total_amd64_lines} lines)"
         )
 
+    neg_order = [nt for nt in ("noasmtest", "noasm", "purego", "nounsafe") if nt in detected_neg_tags]
+
     return {
         "project_root": str(project_root),
         "source_size_mb": round(total_bytes / (1024 * 1024), 2),
@@ -501,6 +538,7 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
             "files": asm_files,
         },
         "build_tags": {
+            "detected_negative_tags": neg_order,
             "negative_fallback_files": negative_tag_files,
             "not_arm64_files": not_arm64_files,
             "bare_not_amd64_files": not_amd64_fallback_files,

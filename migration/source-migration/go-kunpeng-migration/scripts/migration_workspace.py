@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 
 # Non-project source directories: never copied into the migration snapshot and
@@ -26,6 +27,9 @@ EXCLUDED_DIRS = frozenset({
 import stat
 import subprocess
 import tempfile
+
+
+WORKTREE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 BINARY_SUFFIXES = {
@@ -173,11 +177,84 @@ def export_patch(project, reports, baseline_head, paths):
         patch.replace(reports / patch.name)
 
 
+def _validate_wt_name(name):
+    if not name or not WORKTREE_NAME_RE.fullmatch(name):
+        raise ValueError(f"Invalid worktree worker name: {name!r}")
+    return name
+
+
+def _git_ident_args():
+    return ("-c", "user.name=Migration worker", "-c", "user.email=migration@local")
+
+
+def wt_add(project, work, name):
+    name = _validate_wt_name(name)
+    wt_root = work / "wt"
+    wt_root.mkdir(parents=True, exist_ok=True)
+    wt_dir = wt_root / name
+    if wt_dir.exists():
+        raise ValueError(f"Worker worktree already exists: {wt_dir}")
+    branch = f"mig/{name}"
+    git(project, "worktree", "add", "-b", branch, str(wt_dir), "HEAD")
+    return wt_dir
+
+
+def wt_merge(project, work, name):
+    name = _validate_wt_name(name)
+    wt_dir = work / "wt" / name
+    if not wt_dir.is_dir():
+        raise ValueError(f"Worker worktree not found: {wt_dir}")
+    branch = f"mig/{name}"
+    status_out = git(wt_dir, "status", "--short", "--untracked-files=all").decode("utf-8", errors="ignore").strip()
+    if status_out:
+        git(wt_dir, "add", "--all")
+        git(wt_dir, *_git_ident_args(), "commit", "--quiet", "-m", f"Worker {name} changes")
+    head_main = git(project, "rev-parse", "HEAD").decode().strip()
+    head_wt = git(project, "rev-parse", branch).decode().strip()
+    if head_wt != head_main:
+        try:
+            git(project, *_git_ident_args(), "merge", "--no-ff", "--quiet", "-m", f"Merge worker {name}", branch)
+        except subprocess.CalledProcessError as exc:
+            try:
+                git(project, "merge", "--abort")
+            except subprocess.CalledProcessError:
+                pass
+            raise ValueError(f"Merge conflict in worker worktree {name} (preserved at {wt_dir}): {exc}") from exc
+    git(project, "worktree", "remove", "--force", str(wt_dir))
+    git(project, "branch", "-D", branch)
+
+
+def wt_clean(project, work):
+    wt_root = work / "wt"
+    if wt_root.is_dir():
+        for child in list(wt_root.iterdir()):
+            try:
+                git(project, "worktree", "remove", "--force", str(child))
+            except subprocess.CalledProcessError:
+                pass
+            if child.exists():
+                shutil.rmtree(child, ignore_errors=True)
+        try:
+            wt_root.rmdir()
+        except OSError:
+            pass
+    git(project, "worktree", "prune")
+    branches = git(project, "branch", "--list", "mig/*").decode("utf-8", errors="ignore").splitlines()
+    for b in branches:
+        bname = b.lstrip("*+ ").strip()
+        if bname:
+            try:
+                git(project, "branch", "-D", bname)
+            except subprocess.CalledProcessError:
+                pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("init", "check", "patch"))
+    parser.add_argument("action", choices=("init", "check", "patch", "wt-add", "wt-merge", "wt-clean"))
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--name", help="Worker worktree name (for wt-add / wt-merge)")
     parser.add_argument("--path", action="append", default=[], help="Optional filter: migration file relative to source copy (defaults to all changes vs baseline)")
     parser.add_argument("--allow-partial", action="store_true", help="Allow patch export even if state_manager gate has pending targets")
     args = parser.parse_args()
@@ -199,9 +276,25 @@ def main():
         if source != Path(data["source"]):
             raise ValueError("This work directory belongs to a different original source")
         require_unchanged(source, data["entries"])
+        if args.action in ("wt-add", "wt-merge", "wt-clean"):
+            if not (project / ".git").is_dir() or (project / ".git").is_symlink():
+                raise ValueError("Expected the private migration repository")
+            if args.action == "wt-add":
+                wt_dir = wt_add(project, work, args.name)
+                print(wt_dir)
+            elif args.action == "wt-merge":
+                wt_merge(project, work, args.name)
+                print(f"Merged and removed worker worktree {args.name}.")
+            else:
+                wt_clean(project, work)
+                print("Cleaned worker worktrees.")
+            return
         if args.action == "patch":
             if not (project / ".git").is_dir() or (project / ".git").is_symlink():
                 raise ValueError("Expected the private migration repository")
+            wt_root = work / "wt"
+            if wt_root.is_dir() and any(wt_root.iterdir()) and not args.allow_partial:
+                raise ValueError("Active worker worktrees remain in $WORK_DIR/wt; merge or clean them before patch export")
             state_file = reports / "migration_state.json"
             if state_file.is_file() and not args.allow_partial:
                 import sys

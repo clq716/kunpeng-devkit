@@ -110,7 +110,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "work_dir": str(args.work_dir),
         "created_at": now_iso(),
         "track": None,
-        "phases": {},
+        "phases": {"1": {"start": now_iso()}},
         "decisions": {},
         "required_targets": [],
         "accel_tag_targets": [],
@@ -162,6 +162,11 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     for k, v in _parse_kv_list(args.decision).items():
         doc["decisions"][k] = {"choice": v, "note": "Phase 2 confirm", "recorded_at": now_iso()}
     doc["decisions"].setdefault("confirm_proceed", {"choice": "yes", "note": "Phase 2 confirm", "recorded_at": now_iso()})
+    hot_threshold = args.hot_threshold if args.hot_threshold is not None else 5.0
+    doc["decisions"].setdefault(
+        "hot_threshold",
+        {"choice": str(hot_threshold), "note": "CPU% below which fallback-capable asm is pruned", "recorded_at": now_iso()},
+    )
 
     na_map = _parse_kv_list(args.na)
     existing_by_id = {t.get("id"): t for t in doc.get("required_targets", []) if t.get("id")}
@@ -201,6 +206,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
             "symbols": list(f.get("text_symbols") or []),
             "lines": int(f.get("lines", 0)),
             "isa_tags": isa_tags,
+            "has_go_fallback": bool(f.get("has_go_fallback", prev.get("has_go_fallback", False))),
             "cpu_pct": float(prev.get("cpu_pct", 0.0)),
             "status": status,
             "route": prev.get("route", ""),
@@ -232,7 +238,11 @@ def cmd_confirm(args: argparse.Namespace) -> int:
             "note": pa.get("note", ""),
         })
     doc["accel_tag_targets"] = accels
-    doc["phases"].setdefault("2", {})["end"] = now_iso()
+    now = now_iso()
+    ph1_end = doc["phases"].get("1", {}).get("end")
+    doc["phases"].setdefault("2", {}).setdefault("start", ph1_end or now)
+    doc["phases"]["2"]["end"] = now
+    doc["phases"].setdefault("3", {}).setdefault("start", now)
 
     save_state(args.work_dir, doc)
     print(json.dumps({
@@ -257,15 +267,55 @@ def cmd_prioritize(args: argparse.Namespace) -> int:
     for k, v in _parse_kv_list(args.target).items():
         weights[k] = float(v)
 
+    weighted_idxs = set()
     for key, pct in weights.items():
         idx = _match_target_idx(targets, key)
         if idx is not None:
             targets[idx]["cpu_pct"] = pct
+            weighted_idxs.add(idx)
+
+    if args.auto_prune_cold:
+        if args.hot_threshold is not None:
+            threshold = float(args.hot_threshold)
+        else:
+            try:
+                threshold = float(doc.get("decisions", {}).get("hot_threshold", {}).get("choice", 5.0))
+            except (TypeError, ValueError):
+                threshold = 5.0
+        for idx, t in enumerate(targets):
+            if t.get("status") != "pending":
+                continue
+            if not t.get("has_go_fallback", False):
+                continue
+            if idx not in weighted_idxs and not args.prune_unprofiled:
+                continue
+            pct = float(t.get("cpu_pct", 0.0))
+            if pct < threshold:
+                t["status"] = "pure-go-verified"
+                t["route"] = "pure-go"
+                t["selected_isa"] = "pure-go"
+                t["exempt_reason"] = (
+                    f"cold-path ({pct:.1f}% < {threshold:.1f}% threshold; pure-Go ARM64 fallback verified)"
+                )
 
     targets.sort(key=lambda t: (-float(t.get("cpu_pct", 0.0)), -int(t.get("lines", 0)), str(t.get("id", ""))))
+    now = now_iso()
+    doc["phases"].setdefault("3", {}).setdefault("start", doc["phases"].get("2", {}).get("end") or now)
+    doc["phases"]["3"]["end"] = now
+    doc["phases"].setdefault("4", {}).setdefault("start", now)
     save_state(args.work_dir, doc)
     print(json.dumps(
-        [{"id": t["id"], "cpu_pct": t["cpu_pct"], "lines": t["lines"], "status": t["status"]} for t in targets],
+        [
+            {
+                "id": t["id"],
+                "cpu_pct": t["cpu_pct"],
+                "lines": t["lines"],
+                "status": t["status"],
+                "has_go_fallback": bool(t.get("has_go_fallback", False)),
+                "exempt_reason": t.get("exempt_reason", ""),
+            }
+            for t in targets
+        ],
         ensure_ascii=False, indent=2,
     ))
     return 0
@@ -281,6 +331,54 @@ def cmd_next_target(args: argparse.Namespace) -> int:
         "next": pending[0] if pending else None,
         "pending_accel_tags": pending_accel,
     }, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_next_batch(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    targets = doc.get("required_targets", [])
+    active_pkgs = {t.get("package") for t in targets if t.get("status") == "in_progress"}
+    pending = [t for t in targets if t.get("status") == "pending"]
+    pending.sort(key=lambda t: (-float(t.get("cpu_pct", 0.0)), -int(t.get("lines", 0)), str(t.get("id", ""))))
+
+    batch: List[Dict[str, Any]] = []
+    limit = max(1, int(args.max_parallel))
+    for t in pending:
+        pkg = t.get("package") or "."
+        if pkg in active_pkgs:
+            continue
+        t["status"] = "in_progress"
+        active_pkgs.add(pkg)
+        batch.append(t)
+        if len(batch) >= limit:
+            break
+
+    if batch:
+        doc["phases"].setdefault("4", {}).setdefault("start", now_iso())
+        save_state(args.work_dir, doc)
+
+    remaining_pending = sum(1 for t in targets if t.get("status") == "pending")
+    in_progress_count = sum(1 for t in targets if t.get("status") == "in_progress")
+    pending_accel = [a for a in doc.get("accel_tag_targets", []) if a.get("status") == "pending"]
+    print(json.dumps({
+        "batch": batch,
+        "remaining_pending": remaining_pending,
+        "in_progress_count": in_progress_count,
+        "pending_accel_tags": pending_accel,
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_release_target(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    targets = doc.get("required_targets", [])
+    idx = _match_target_idx(targets, args.target_id)
+    if idx is None:
+        raise ValueError(f"Target not found: {args.target_id}")
+    if targets[idx].get("status") == "in_progress":
+        targets[idx]["status"] = "pending"
+        save_state(args.work_dir, doc)
+    print(targets[idx]["id"])
     return 0
 
 
@@ -304,26 +402,52 @@ def cmd_accel_tag(args: argparse.Namespace) -> int:
     return 0
 
 
+def _merge_note(old_note: str, new_note: str, replace: bool) -> str:
+    if replace:
+        return new_note
+    if not new_note:
+        return old_note
+    if not old_note or new_note == old_note:
+        return new_note
+    # Protect detailed existing notes from being wiped by short status updates
+    if len(new_note) < len(old_note):
+        return f"{old_note} | {new_note}"
+    return new_note
+
+
 def cmd_entry(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
     metrics = json.loads(args.metrics_json) if args.metrics_json else {}
-    rec = {
-        "package": args.pkg,
-        "symbol": args.symbol,
-        "route": args.route,
-        "selected_isa": args.selected_isa or "pure-go",
-        "status": args.status,
-        "note": args.note or "",
-        "metrics": metrics,
-        "updated_at": now_iso(),
-    }
+    new_note = args.note or ""
+    replace_note = bool(getattr(args, "replace_note", False))
+
     entries: List[Dict[str, Any]] = doc["entries"]
     for i, e in enumerate(entries):
         if e["package"] == args.pkg and e["symbol"] == args.symbol:
-            entries[i] = rec
+            merged_metrics = {**(e.get("metrics") or {}), **metrics} if metrics else (e.get("metrics") or {})
+            final_note = _merge_note(str(e.get("note") or ""), new_note, replace_note)
+            entries[i] = {
+                "package": args.pkg,
+                "symbol": args.symbol,
+                "route": args.route,
+                "selected_isa": args.selected_isa or e.get("selected_isa") or "pure-go",
+                "status": args.status,
+                "note": final_note,
+                "metrics": merged_metrics,
+                "updated_at": now_iso(),
+            }
             break
     else:
-        entries.append(rec)
+        entries.append({
+            "package": args.pkg,
+            "symbol": args.symbol,
+            "route": args.route,
+            "selected_isa": args.selected_isa or "pure-go",
+            "status": args.status,
+            "note": new_note,
+            "metrics": metrics,
+            "updated_at": now_iso(),
+        })
 
     # Sync mandatory target ledger when applicable
     targets: List[Dict[str, Any]] = doc.get("required_targets", [])
@@ -345,8 +469,8 @@ def cmd_entry(args: argparse.Namespace) -> int:
             t["selected_isa"] = args.selected_isa
         if args.exempt_reason:
             t["exempt_reason"] = args.exempt_reason
-        if args.note:
-            t["note"] = args.note
+        if new_note or replace_note:
+            t["note"] = _merge_note(str(t.get("note") or ""), new_note, replace_note)
 
         if args.asm_file:
             t["arm64_file"] = args.asm_file
@@ -357,6 +481,15 @@ def cmd_entry(args: argparse.Namespace) -> int:
                 insp = _inspect_asm_artifact(asm_p)
                 t["c2plan9_generated"] = t.get("c2plan9_generated", False) or insp["c2plan9_generated"]
                 t["dual_tags_ok"] = t.get("dual_tags_ok", False) or insp["dual_tags_ok"]
+        if args.gate_receipt and args.gate_receipt.is_file():
+            receipt = json.loads(args.gate_receipt.read_text(encoding="utf-8"))
+            if not receipt.get("passed"):
+                raise ValueError(f"pkg gate receipt reported failure: {args.gate_receipt}")
+            t["abi0_verified"] = bool(t.get("abi0_verified") or receipt.get("abi0_verified"))
+            t["dual_tags_ok"] = bool(t.get("dual_tags_ok") or receipt.get("dual_tags_ok"))
+            t["c2plan9_generated"] = bool(t.get("c2plan9_generated") or receipt.get("c2plan9_generated"))
+            if receipt.get("total_elapsed_s") is not None:
+                t["pkg_gate_elapsed_s"] = receipt["total_elapsed_s"]
         if args.c2plan9_generated or "c2plan9" in args.route or "standard-kernel" in args.route:
             t["c2plan9_generated"] = True
         if args.dual_tags_ok:
@@ -472,9 +605,22 @@ def evaluate_gate(
     if pending:
         failures.append(f"Incomplete required_targets still pending ({len(pending)}): {', '.join(pending)}")
 
+    in_prog = [t["id"] for t in targets if t.get("status") == "in_progress"]
+    if in_prog:
+        failures.append(f"Unmerged in_progress parallel targets ({len(in_prog)}): {', '.join(in_prog)}")
+
     pending_accels = [a["path"] for a in accels if a.get("status") == "pending"]
     if pending_accels:
         failures.append(f"Unresolved missing_arm64_accel_files ({len(pending_accels)}): {', '.join(pending_accels)}")
+
+    repo_receipt = work_dir / "reports" / "repo_gate_receipt.json"
+    if repo_receipt.is_file():
+        try:
+            rdoc = json.loads(repo_receipt.read_text(encoding="utf-8"))
+            if not rdoc.get("passed"):
+                failures.append(f"Full-repo Phase 5 gate receipt failed: {repo_receipt}")
+        except (OSError, ValueError):
+            failures.append(f"Corrupt repo_gate_receipt.json: {repo_receipt}")
 
     for t in targets:
         tid = t.get("id", "<unknown>")
@@ -540,6 +686,7 @@ def evaluate_gate(
     counts = {
         "total": len(targets),
         "pending": len(pending),
+        "in_progress": len(in_prog),
         "migrated": sum(1 for t in targets if t.get("status") == "migrated"),
         "pure_go_verified": sum(1 for t in targets if t.get("status") == "pure-go-verified"),
         "na": sum(1 for t in targets if t.get("status") == "na"),
@@ -550,6 +697,15 @@ def evaluate_gate(
 def cmd_gate(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
     res = evaluate_gate(doc, args.work_dir, args.project_root, args.source_root)
+    if res["passed"]:
+        now = now_iso()
+        ph4 = doc["phases"].get("4")
+        if ph4 is not None and not ph4.get("end"):
+            ph4["end"] = now
+        ph5 = doc["phases"].setdefault("5", {})
+        ph5.setdefault("start", (ph4 or {}).get("end") or now)
+        ph5["end"] = now
+        save_state(args.work_dir, doc)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res["passed"] else 1
 
@@ -677,15 +833,27 @@ def main() -> int:
     p_conf.add_argument("--reason")
     p_conf.add_argument("--decision", action="append", default=[], help="KEY=VALUE user decision (repeatable)")
     p_conf.add_argument("--scope", choices=["all", "simd-only"], default="all")
+    p_conf.add_argument("--hot-threshold", type=float, default=5.0, help="CPU%% threshold for cold-path pruning (default: 5.0)")
     p_conf.add_argument("--na", action="append", default=[], help="PATH_OR_SUBSTR=REASON (repeatable)")
 
     p_prio = sub.add_parser("prioritize")
     p_prio.add_argument("--work-dir", required=True, type=Path)
     p_prio.add_argument("--target", action="append", default=[], help="TARGET_OR_PKG=CPU_PCT (repeatable)")
     p_prio.add_argument("--profile-json", type=Path, help="Optional JSON mapping target_or_pkg -> cpu_pct")
+    p_prio.add_argument("--auto-prune-cold", action="store_true", help="Auto-close <hot_threshold targets with pure-Go fallback as pure-go-verified")
+    p_prio.add_argument("--hot-threshold", type=float, default=None, help="Override hot threshold CPU%%")
+    p_prio.add_argument("--prune-unprofiled", action="store_true", help="Also prune fallback-capable targets omitted from weights (treated as 0.0%%)")
 
     p_next = sub.add_parser("next-target")
     p_next.add_argument("--work-dir", required=True, type=Path)
+
+    p_batch = sub.add_parser("next-batch")
+    p_batch.add_argument("--work-dir", required=True, type=Path)
+    p_batch.add_argument("--max-parallel", type=int, default=3, help="Max disjoint Go packages to claim concurrently (default: 3)")
+
+    p_rel = sub.add_parser("release-target")
+    p_rel.add_argument("--work-dir", required=True, type=Path)
+    p_rel.add_argument("--target-id", required=True)
 
     p_acc = sub.add_parser("accel-tag")
     p_acc.add_argument("--work-dir", required=True, type=Path)
@@ -710,6 +878,8 @@ def main() -> int:
     p_ent.add_argument("--cutoff-applied", action="store_true")
     p_ent.add_argument("--c2plan9-generated", action="store_true")
     p_ent.add_argument("--dual-tags-ok", action="store_true")
+    p_ent.add_argument("--gate-receipt", type=Path, help="Receipt JSON from go_verify_gate.py pkg")
+    p_ent.add_argument("--replace-note", action="store_true", help="Overwrite existing note instead of merging")
     p_ent.add_argument("--exempt-reason")
 
     p_fix = sub.add_parser("fix")
@@ -738,6 +908,8 @@ def main() -> int:
         "confirm": cmd_confirm,
         "prioritize": cmd_prioritize,
         "next-target": cmd_next_target,
+        "next-batch": cmd_next_batch,
+        "release-target": cmd_release_target,
         "accel-tag": cmd_accel_tag,
         "entry": cmd_entry,
         "fix": cmd_fix,

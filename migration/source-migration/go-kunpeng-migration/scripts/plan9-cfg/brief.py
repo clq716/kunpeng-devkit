@@ -24,6 +24,23 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
 
+STD_KERNEL_ALIAS = {
+    "crc32": "crc32c",
+    "utf8-ascii": "utf8-ascii-valid",
+}
+
+
+def load_standard_kernel_index() -> Dict[str, Dict[str, Any]]:
+    idx_path = Path(__file__).resolve().parents[2] / "assets" / "plan9-arm64" / "standard-kernels" / "index.json"
+    if not idx_path.is_file():
+        return {}
+    try:
+        doc = json.loads(idx_path.read_text(encoding="utf-8"))
+        return {k["id"]: k for k in doc.get("kernels", []) if isinstance(k, dict) and k.get("id")}
+    except (OSError, ValueError):
+        return {}
+
+
 MAGIC_CONSTANTS = {
     0xEDB88320: "CRC32-IEEE",
     0x82F63B78: "CRC32C-Castagnoli",
@@ -260,6 +277,7 @@ def annotate_variant_families(briefs: List[Dict[str, Any]]) -> None:
 
 
 def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str, Any]:
+    std_index = load_standard_kernel_index()
     # Map asm function_id -> Go host records
     host_by_fn: Dict[str, Dict[str, Any]] = {}
     for host in cpg.get("go_hosts", []):
@@ -358,6 +376,26 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
         )
 
         std_match = next((r for r in routes if r.startswith("standard-kernel:")), "")
+        fast_path = False
+        std_sources: Dict[str, Dict[str, Any]] = {}
+        if std_match:
+            raw_id = std_match.split(":", 1)[1]
+            canon_id = STD_KERNEL_ALIAS.get(raw_id, raw_id)
+            if raw_id == "crc32" and "CRC32C-Castagnoli" not in {m["meaning"] for m in magic} and "crc32c" not in (host.get("package", "") + "." + go_name).lower():
+                canon_id = raw_id
+            kmeta = std_index.get(canon_id)
+            if kmeta and isinstance(kmeta.get("tiers"), dict) and kmeta["tiers"]:
+                tiers = list(kmeta["tiers"].keys())
+                fast_path = True
+                std_sources = {
+                    t: {
+                        "src": info.get("src", ""),
+                        "march": info.get("march", "armv8-a"),
+                        "no_vectorize": bool(info.get("no_vectorize", False)),
+                        "requires": list(info.get("requires") or []),
+                    }
+                    for t, info in kmeta["tiers"].items()
+                }
         c2p9_rec = bool(std_match) or len(insns) > 60 or any(
             t in ("SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO") for t in isa_tags
         )
@@ -392,6 +430,8 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
             "suggested_routes": routes,
             "recommended_tiers": tiers,
             "matched_standard_kernel": std_match,
+            "fast_path": fast_path,
+            "standard_kernel_sources": std_sources,
             "c2plan9_recommended": c2p9_rec,
         })
 
@@ -433,6 +473,12 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             lines.append(f"- **GC SAFETY ALERT**: {len(b['gc_pointer_writes'])} direct Go pointer field write(s) — MUST move to Go host!")
         if b.get("variant_role") == "redundant-x86-tier":
             lines.append(f"- **Variant Role**: `redundant-x86-tier` — {b.get('skip_reason', '')}")
+        if b.get("fast_path"):
+            srcs = ", ".join(f"{t}={info['src']}" for t, info in (b.get("standard_kernel_sources") or {}).items())
+            lines.append(
+                f"- **FAST PATH (Standard Kernel)**: LOCKED tiers=`{', '.join(b['recommended_tiers'])}` "
+                f"({srcs}) — compile ONLY declared asset C file(s) via c2plan9.py; do NOT invent extra tiers!"
+            )
         lines.append(
             f"- **Advisory Route**: `{', '.join(b['suggested_routes'])}` | "
             f"**Candidate Tiers**: `{', '.join(b['recommended_tiers'])}` | "
