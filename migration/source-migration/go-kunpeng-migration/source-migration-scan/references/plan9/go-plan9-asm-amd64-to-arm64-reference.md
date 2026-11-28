@@ -11,7 +11,7 @@
 
 | 使用阶段/场景 | 必读内容 | 输出或约束 |
 |---|---|---|
-| 阶段 4：核对来源、方案与风险 | 适用范围、§1～§3、§9 | 核对阶段 2 记录和逐项用户决策 |
+| 阶段 4：核对来源、方案与风险 | 适用范围、§1～§3、§9 | 核对阶段 2 记录和阶段 3 确认的迁移范围与策略 |
 | 阶段 4：实施 ABI/原子/向量/syscall 适配 | §2 对应小节、§4～§6 | 完成适配，不机械映射指令 |
 | 阶段 4：静态核查与验证计划 | §7～§8 | 将适用验证项和依据记入改造记录，最终验证由阶段 5 执行 |
 | 阶段 4：处理阶段 5 反馈的汇编/ABI 问题 | §2、对应 §6 示例、§8～§9 | 补充技术核查和修复记录，再由阶段 5 验证 |
@@ -23,6 +23,7 @@
 - 禁止仅替换寄存器名或机械映射助记符。先明确算法语义，再选择等价的 arm64 指令序列。
 - 以目标机性能优化为首要目标。已有 arm64 实现或等价纯 Go 实现可用作基线，按[算子迁移流程](../../../references/plan9-operator-workflow.md)生成并比较可行的 SVE 候选。
 - 保留原 amd64 实现，通过架构文件后缀、build tags 和构建系统约束隔离。使用纯 Go 替代也不能破坏 amd64 或引入重复定义。
+- **asm / Go 分工契约（稳态主循环与边界收尾）**：Go 侧先做缓冲余量与档位预检（不满足直接走 Go 路径），并将尾部保留给 Go 处理（避免汇编越界写入）；汇编仅处理稳态主循环，遇到边界、畸形输入或缓冲尾部时提前返回 `errno` 整数状态码，由 Go 侧映射为 `error`，禁止汇编内部调用 Go 运行时。
 
 ## 2. 核心差异速查
 
@@ -79,7 +80,7 @@ MOVD R2, (R1)
 - 手写时按操作的同步语义选择 acquire/release、独占访问循环或 LSE 指令；不能统一要求给每个操作添加 `DMB/DSB`。
 - 核对访问宽度、自然对齐、CAS 返回语义、失败重试和发布/读取顺序。压力测试通过不能代替内存模型推理。
 
-**Go arm64 汇编器语义差异速查（实测，书写/评审候选手册必核）**：
+**Go arm64 汇编器语法与语义差异速查（书写与评审必核）**：
 
 - **双操作数指令目的在后**：`CMP`/`CLZ`/`RBIT`/`EOR`/`NEG` 等——`CLZ R19, R14` 是 R14→R19（与 GAS 相反）
 - **`CMP Ra, Rb` ⇒ flags = Rb − Ra**（条件分支读"后减前"，与 GAS 方向不同——先探针核实再写分支）
@@ -98,12 +99,12 @@ MOVD R2, (R1)
 - SSE/AVX 与 NEON 的向量宽度、排列、加载对齐和运算语义不同，算法需按 arm64 重写。
 - 检查尾部长度、越界读取、溢出、浮点舍入和 NaN 等边界语义。
 - SVE/SVE2、加密指令及 LSE 等可选特性必须依据目标 CPU 和 Go 版本确认，并提供必要的特性分派或回退。项目 Go 汇编器缺少可行 SVE 形式的助记符时，直接使用经独立编码核验的 `WORD`。
-- **Go 1.16~1.26 的 `cmd/asm` 实测均不支持 SVE 助记符**（go1.16.15/go1.24.6/go1.26.11 报 `unrecognized instruction`，GOROOT 无 SVE 指令表；1.27 需 GOEXPERIMENT=simd）。若项目锁定这些版本，SVE 需以 `WORD $0x...` 机器码写入，编码由 `gcc -march=armv8-a+sve` + `objdump` 提取；完整方法、三重校验与编码速查见 [go116-word-encoding.md](go116-word-encoding.md)。
+- **Go 1.16~1.26 的 `cmd/asm` 原生不支持 SVE 助记符**（1.27 需 `GOEXPERIMENT=simd` 且默认未开启）。若项目使用这些版本，SVE 需以 `WORD $0x...` 机器码写入，编码由 `gcc -march=armv8-a+sve` + `objdump` 提取；完整方法、三重校验与编码速查见 [go116-word-encoding.md](go116-word-encoding.md)。
 - arm64 无 CPUID：能力探测用 `prctl(PR_SVE_GET_VL)`（linux 专属，build tag 需 `arm64 && linux`）+ `RDVL`，映射到与 amd64 `ArchLevel` 对齐的整数；`arm64 && !linux` 必须提供返回 0 的回退文件。
 - 源项目本身存在 GOAMD64/`ArchLevel` 式多档位结构（`detect_*.s` 梯、`ArchV<n>` 命名、`>=`/`switch` 分发）时，源档选择与 arm64 档位阶梯重建见 [isa-tier-dispatch.md](isa-tier-dispatch.md)。
-- CGO 的 NEON/KSL 选择不自动适用于 Go Plan9 汇编；两者应有独立的用户决策。
+- CGO 的 NEON/KSL 选择不自动适用于 Go Plan9 汇编；两者应有独立决策。
 - 含 SIMD 指令（SSE2 及以上）的手写 Plan9 汇编自动走 SVE 性能路线（性能优先全局约束，不经用户确认），完整转换流程（P0 门禁、内核分派矩阵、SVE/NEON 候选生成约束与真机择优）见 [plan9-operator-workflow](../../../references/plan9-operator-workflow.md)；本参考的通用差异速查与风险 Checklist 仍适用于其静态核查环节。
-- **SSE4.2 CRC32 系列是逐指令可映射的（勿误判为"多项式/字节序不同"）**：x86 `CRC32L/CRC32Q` 即 CRC-32C（Castagnoli，0x11EDC6F4），与 ARMv8 `CRC32CW/CRC32CX`（FEAT_CRC32，ARMv8.1 起标配，鲲鹏 920 必有）计算完全相同的 CRC-32C（bit-reflected、raw，无前后取反差异）。Abseil、AWS Common Runtime、fio 的跨架构层均按等价互换处理。Go 汇编器自 **1.11** 起原生支持 arm64 CRC32 助记符（佐证：Go 标准库 `hash/crc32/crc32_arm64.s` 直接书写 `CRC32CW/CRC32CX`，无需 WORD）。迁移映射：`CRC32L Rm, Rn` → `CRC32CW Rm, Rn`；`CRC32Q` → `CRC32CX`。哈希用途下保持与 amd64 完全一致的哈希表布局与输出；鲲鹏 920 实测单步 micro +4.79%（lz77 哈希替换 MUL+LSR 标量哈希）。教训来源：实际迁移曾据"多项式/字节序不同"的错误判断放弃映射并改标量哈希，后被已签收的 arm64 参考实现（CRC32CW 实现）证伪。
+- **SSE4.2 CRC32 系列可逐指令等价映射**：x86 `CRC32L`/`CRC32Q` 即 CRC-32C（Castagnoli，0x11EDC6F4），与 ARMv8 `CRC32CW`/`CRC32CX`（`FEAT_CRC32`，ARMv8.1 起标配）计算完全相同的 CRC-32C（bit-reflected、raw，无前后取反差异）。Go 汇编器自 1.11 起原生支持 arm64 CRC32 助记符（可直接书写 `CRC32CW`/`CRC32CX`，无需 `WORD`）。迁移映射：`CRC32L Rm, Rn` → `CRC32CW Rm, Rn`；`CRC32Q` → `CRC32CX`，保持哈希表布局与输出完全一致。
 
 ## 3. 迁移难度分级
 
@@ -252,7 +253,7 @@ SVC $0
 
 阶段 4 执行步骤 1～3 并读取后续验证要求，将适用验证项及技术依据写入 `$WORK_DIR/reports/fix_history.txt`；阶段 5 根据该记录执行步骤 4～7。§8 的静态风险项在阶段 4 核查，运行验证项由阶段 5 完成或明确标记待验证。纯 Go 替代和手写 arm64 方案均适用，专项检查按实际涉及的功能选择。
 
-1. **方案确认**：读取阶段 3 的逐项 Go 汇编决策。缺失时回到确认流程，不自行假定，也不继承 CGO SIMD 策略。
+1. **方案确认**：读取阶段 3 确认的迁移范围与策略决策，不继承 CGO SIMD 策略。
 2. **基准实现**：优先复用可信纯 Go 实现或 amd64 测试结果，形成正确性基准。
 3. **逐函数适配**：保留 amd64 文件，核对 arm64 的声明、ABI、build tags、CPU 特性与回退。构建约束包含 OS 时保留相同 OS 限制。
 4. **静态与编译验证**：使用项目实际 Go 版本，按项目构建命令构建 linux/amd64 与 linux/arm64；适用时运行目标平台 `go vet` 的 asmdecl 检查。交叉编译测试二进制不等于执行测试。
@@ -263,7 +264,7 @@ SVC $0
 ## 8. 迁移风险 Checklist
 
 - [ ] 已确认是 Go 手写 Plan9 风格汇编，而非 GAS/CGO 或编译器输出。
-- [ ] 已按用户逐项决策选择 arm64 汇编、纯 Go 替代或明确的功能降级。
+- [ ] 已按阶段 3 确认的迁移范围与策略选择 arm64 汇编、纯 Go 替代或明确的功能降级。
 - [ ] 已保留 amd64 实现，核对两架构符号/签名和文件选择，无重复定义。
 - [ ] 已区分 ABI0、ABIInternal、AAPCS64 和 Linux syscall ABI。
 - [ ] 已按实际工具链核对 FP 偏移、帧/参数大小、专用寄存器、SP 对齐、LR 和 GC 元数据。
@@ -295,3 +296,5 @@ SVC $0
 - Go syscall/runtime 参考：`src/syscall/zsysnum_linux_amd64.go`、`src/syscall/zsysnum_linux_arm64.go`、`src/runtime/sys_linux_amd64.s`、`src/runtime/sys_linux_arm64.s`。
 - `golang.org/x/sys/unix`：`zsysnum_linux_*.go`、`ztypes_linux_*.go` 和 Linux 平台 syscall 封装。
 - Linux 内核：`arch/x86/entry/syscalls/syscall_64.tbl`、`arch/arm64/include/uapi/asm/unistd.h`、`include/uapi/asm-generic/unistd.h`、`include/uapi/linux/eventpoll.h`。
+- ARM ISA 权威参考：Arm A-Profile Architecture Reference Manual（Arm ARM）、Arm Intrinsics Search Engine 与 DDI0589 SVE Programmer's Guide（仅作离线/预研期指令语义查证，指令编码以当前主机 `gcc`/`llvm-mc` 工具链为准）。
+- x86 ISA 权威参考：Intel 64 and IA-32 SDM Vol.2 与 Intel Intrinsics Guide（核对源指令 flags 副作用、舍入与边界语义）。

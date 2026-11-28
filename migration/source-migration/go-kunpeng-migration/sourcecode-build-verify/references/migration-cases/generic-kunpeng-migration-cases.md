@@ -35,7 +35,7 @@ cp src/math/byteswap_amd64.s src/math/byteswap_arm64.s
 | x86 指令 | ARM 等价 |
 |---------|---------|
 | `BSWAP` | `REV` |
-| `POPCNT` | `CNT` |
+| `POPCNT` | 纯 Go `math/bits.OnesCount` 或向量 `VCNT` + 归约（向量 `VCNT` 不可直接替换标量） |
 | `LZCNT` | `CLZ` |
 | `BSF` | `RBIT` + `CLZ` |
 | `MOVD` (x86) | `MOVD` (arm64，但操作数格式不同) |

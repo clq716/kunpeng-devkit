@@ -43,38 +43,39 @@ fi
 
 **Manifest 中缺失的工具或 Manifest 不存在时**：
 
+在阶段 1 先以**检查模式**运行 `env_provision.sh`（不带 `--install`），汇总当前环境缺失项：
+
 ```bash
 bash "$SKILL_DIR/scripts/env_provision.sh" \
     --project-root "$PROJECT_ROOT" \
-    --install-root /opt/kunpeng-migration \
-    --install
+    --install-root /opt/kunpeng-migration
 ```
 
-- 首次运行时脚本会下载 Go 1.27.3、DevKit CLI、benchstat 到 `/opt/kunpeng-migration/`
-- 如果项目包含 Sonic Native，还会构建定制 LLVM19 和 asm2arm_tool（需要 30-60 分钟）
-- 部署完成后**重新读取 manifest**，缺失项已补齐则继续后续流程
-- 仍缺失的项写入 `$WORK_DIR/reports/stage_1_pending_items.md`（`env_` 前缀），由主编排在阶段 3 统一提问
+- 将脚本报告的缺失项（如 Go 1.27.3 CPG 提取器、DevKit CLI、benchstat、或项目含 Sonic Native 时所需构建的定制 LLVM19 与 `asm2arm_tool`）写入 `$WORK_DIR/reports/stage_1_pending_items.md`（`env_provision_missing`），**不在阶段 1 直接执行下载或耗时构建**，由主编排在阶段 3 经用户确认后执行 `--install`。
 
-**写入待确认项的格式**（供阶段 3 首次执行时确认）：
+**写入待确认项的格式**（供阶段 3 统一提问）：
 
 ```yaml
 - id: env_provision_missing
   category: 环境检测
-  question: "以下依赖未安装在公共路径 /opt/kunpeng-migration/：{缺失项列表}。是否由 Skill 自动下载并安装？"
+  question: "迁移工具与环境依赖尚未在公共路径 /opt/kunpeng-migration/ 就绪（缺失：{缺失项列表}）。是否由 Skill 自动下载安装？（若项目含 Sonic Native，首次构建定制 LLVM 与转换工具约需 30-60 分钟）"
   options:
     - id: install
       label: "自动下载安装（推荐）"
+      description: "自动补齐缺失的迁移工具并写入公共路径，后续同机项目可直接复用"
     - id: manual
       label: "我手动安装后重新运行预检"
+      description: "暂停安装，由您自行就位工具路径后再继续"
     - id: skip
       label: "跳过缺失项继续（仅限非必需工具）"
+      description: "继续流程，但依赖缺失工具的步骤将按降级或待验证处理"
 ```
 
 **多项目复用**：manifest 和已安装工具在 `/opt/kunpeng-migration/` 下跨项目共享。同机器第二个项目的阶段 1 直接读取 manifest，已有工具全部跳过（秒级完成），只有项目特有依赖才触发下载。
 
 ## 1. 收集系统环境信息
 
-> **优先从 manifest 读取**：manifest 中已记录的工具（`go`/`devkit`/`encoder`/`gcc`）直接使用其路径和版本，跳过以下重复检测。仅对 manifest 中没有的工具执行系统搜索。
+> **Manifest 优先**：若 `/opt/kunpeng-migration/manifest.json` 已记录工具（`go`/`devkit`/`encoder`/`gcc`/`objdump`）路径与版本，直接使用并跳过对应重复探测。
 
 在 **鲲鹏目标环境** 执行以下命令，收集基线信息（manifest 未覆盖的项目）：
 
@@ -103,8 +104,6 @@ uname -m
 
 记录鲲鹏目标环境的 Go 版本、GOARCH、gcc 版本、glibc 版本、内核版本和操作系统版本。确认 `uname -m` 输出为 `aarch64`（鲲鹏环境）。
 
-> **Manifest 优先**：若 manifest 中已记录 `go`/`gcc` 路径，直接使用 manifest 中的路径和版本作为环境报告的值，不重复执行 `go version` / `gcc --version`。
-
 ```bash
 # 探测 DevKit CLI：manifest 已有则直接使用，未有时才搜索
 DEVKIT_MANIFEST=$(python3 -c "
@@ -120,7 +119,7 @@ else
 fi
 ```
 
-记录 DevKit CLI 是否可用及路径。**Manifest 中已有的工具视为已就绪，跳过检测和待确认项**。仅 manifest 中缺失的工具走原有检测和待确认流程。
+记录 DevKit CLI 是否可用及路径。**Manifest 中已有的工具视为已就绪，不重复生成待确认项**。仅缺失项按第 0 节或对应章节写入待确认项。
 
 **离线预检（目标环境为弱网/离线时必须）**：本阶段确认的环境信息（Go 版本、DevKit 可用性、磁盘）与阶段 2 依赖分析报告共同构成 [离线依赖预检清单](../references/offline-dependencies.md) 的输入；需要在有网环境预下载的资产（Go 工具链 tarball、DevKit 包、benchstat、项目模块缓存）在该清单中逐项核对，缺失项写入待确认项（`env_` 前缀），不得在迁移执行中途临机联网下载。
 
@@ -173,7 +172,7 @@ df -h "$WORK_DIR"
 
 ## 3. 检查 Go 工具链版本和可用性
 
-> **Manifest 优先**：manifest 中已记录 `encoder`（llvm-mc/clang）和 `objdump` 路径时，直接使用并跳过以下探测。仅对 manifest 未覆盖的项目执行系统搜索。
+> **Manifest 优先**：manifest 已记录 `encoder`（llvm-mc/clang）和 `objdump` 路径时直接使用，跳过对应系统搜索。
 
 ```bash
 # 从 manifest 读取编码器和 objdump 路径（若存在）
@@ -264,14 +263,14 @@ go env GOARCH  # 应输出 arm64
 
 已安装版本低于所需版本时，按以下顺序处理：
 
-1. 系统 Go ≥ 1.21 时，优先用 GOTOOLCHAIN 自动切换（网络由运行环境保证）：
+1. 系统 Go ≥ 1.21 且网络/代理可达时，优先用 GOTOOLCHAIN 自动切换：
 
    ```bash
    GOTOOLCHAIN=go1.21.5 go version   # 自动下载并切换，输出 go1.21.5
    ```
 
    切换成功即在报告表四记录"已就绪"，安装方式填"GOTOOLCHAIN 自动切换（goX.Y.Z）"，**不生成待确认项**；表二"生效工具链"填实际版本，后续阶段的 Go 命令按报告带上 `GOTOOLCHAIN=<版本>` 前缀。
-2. 系统 Go < 1.21（无该机制）或自动切换失败时，回退为待确认项（安装项目指定版本 / 使用已安装版本 / 中止），安装方式见 build-tools-reference.md。
+2. 系统 Go < 1.21（无该机制）、离线环境或自动切换失败时，回退写入待确认项（安装项目指定版本 / 使用已安装版本 / 中止），安装方式见 [build-tools-reference.md](references/build-tools-reference.md)。
 3. §3.3 探针固定用 `GOTOOLCHAIN=local`，探测基础安装的实际能力，不受自动切换干扰。
 
 ## 4. 检查 CGO 的 C 编译器（按需）
@@ -339,7 +338,9 @@ grep -r "bazel_version" $PROJECT_ROOT/.bazelrc 2>/dev/null
 
 ### 6.2 检查系统 Bazel 版本并安装
 
-如果 Bazel 未安装或版本不匹配，**自动尝试安装**匹配版本（sudo 权限由运行环境保证）。从 [build-tools-reference.md](references/build-tools-reference.md) 中查找对应版本的下载链接，优先使用内部定制版下载链接，若无内部定制版，使用官方下载链接。
+如果 Bazel 未安装或版本不匹配，将其作为 `env_bazel_version` 待确认项写入 `$WORK_DIR/reports/stage_1_pending_items.md`，交由阶段 3 用户确认处置方案（安装指定版本 / 使用已安装版本 / 中止）。**阶段 1 子 agent 不直接执行 `sudo` 或覆盖系统路径的 Bazel 安装。**
+
+阶段 3 用户确认安装匹配版本后，从 [build-tools-reference.md](references/build-tools-reference.md) 选取对应版本链接（优先内部定制版，其次官方链接）执行安装：
 
 ```bash
 BAZEL_VERSION="<项目所需版本>"
@@ -365,7 +366,7 @@ find $PROJECT_ROOT -name "blade*.zip" -o -name "blade-*.zip"
 blade --version 2>/dev/null
 ```
 
-**2.0 之前**的 blade 版本不支持鲲鹏和 Python3。如果版本不支持鲲鹏，**优先升级到 Blade 2.0**（而非直接跳到 3.0），以减少版本跨度过大导致的兼容性问题。从 [build-tools-reference.md](references/build-tools-reference.md) 中查找对应版本的下载链接。
+Blade 2.0 起支持鲲鹏和 Python3，Go 目标建议升级到 **3.0+**；若项目当前版本低于 2.0、跨度过大时，可先升级到 Blade 2.0 过渡，再按需升级到 3.0。需要升级时写入待确认项由阶段 3 确认，下载链接见 [build-tools-reference.md](references/build-tools-reference.md)。
 
 ## 8 生成环境检测与修复报告
 

@@ -12,7 +12,7 @@
 # DevKit CLI 下载页面
 # 官方文档：https://www.hikunpeng.com/developer/devkit
 
-# 华为云镜像目录（2026-11 实测可达；历史路径 kunpeng/archive/kunpengdevkit/ 已下线）
+# 华为云鲲鹏 DevKit 镜像目录
 DEVKIT_MIRROR_DIR="https://mirrors.huaweicloud.com/kunpeng/archive/DevKit/Packages/"
 # 具体版本文件名以镜像目录列表或鲲鹏 DevKit 官方文档为准（DevKit-CLI-*-Linux-Kunpeng.tar.gz）
 

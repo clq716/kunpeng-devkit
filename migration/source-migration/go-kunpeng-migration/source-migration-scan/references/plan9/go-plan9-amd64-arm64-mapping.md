@@ -1,16 +1,13 @@
 # Go amd64 Plan 9 → arm64 Plan 9 汇编映射参考
 
-> **Skill 集成说明**：本文件为用户收集语料的接入副本；语料在本仓库的落地结构见[三库架构参考](operator-libraries.md)（原 `plan9-corpus-integration.md` 接入说明未随附，其来源缺口保持原状）。下文“本工程/本机/已核对”均指原资料环境，不表示本仓库具备转换器或本次已验证。未随附的原工程/QEMU/工具链链接指向该说明的来源缺口；原始条目和外部证据保留。
+> **Skill 集成说明**：本文件汇总了 Go Plan 9 amd64 → arm64 汇编映射规则；规则在本仓库中的原子库、算子库与优化模板落地结构见[三库架构参考](operator-libraries.md)。表中的“暂不支持（U）”表示尚未给出通用规则，不代表硬件无法实现；实际转换需结合具体语境与阶段 4/5 核验。
 
-- 初版日期：2026-11-12；补充核对日期：2026-11-13。
-- 基础资料：[QEMU x86-64 → AArch64 汇编语义映射参考](plan9-corpus-integration.md#missing-qemu)。本表将其中的语义边界进一步落实到 Go 汇编语法；并非 QEMU 自带或导出的源码转换规则。
-- 原表基线 Go 语法核对版本：**Go 1.26.10**，源码固定到提交 [`4e8c85f5319d999bfd7617fdc191631e5634e3c5`](https://github.com/golang/go/commit/4e8c85f5319d999bfd7617fdc191631e5634e3c5)。目标名采用 Go 的 `amd64`、`arm64`。
+- 基础资料：基于 QEMU x86-64 → AArch64 汇编语义映射规范整理，并将语义边界进一步落实到 Go 汇编语法。
+- 原表基线 Go 语法核对版本：**Go 1.26.10**，源码提交 [`4e8c85f5319d999bfd7617fdc191631e5634e3c5`](https://github.com/golang/go/commit/4e8c85f5319d999bfd7617fdc191631e5634e3c5)。目标名采用 Go 的 `amd64`、`arm64`。
 - 鲲鹏向量路线：优先 **SVE2 → SVE → NEON**；基础路线及[补充形式](#corpus-usage-forms)共覆盖 139 条向量相关记录。SVE 路线为语义描述，不绑定 Go 语法快照，落码经 `plan9_emit.py`（原生探针或 `WORD`）。见[鲲鹏向量路线](#kunpeng-vector-routes)。
-- 文档性质：面向转换器设计和人工迁移的条件化参考。规则和模板的实际执行证据按具体形式记录。
-- 覆盖记录：**384 条指令/形式/指令族规则，加 9 条 Go 函数与元数据规则，共 393 条**。D 94、E 217、U 79。另附 16 行条件跳转及别名对照；遗漏形式补充新增 183 条，V96–V125 保留于基础表，[补充形式](#corpus-usage-forms)按实际源语义另列。
+- 文档性质：面向算子设计与人工迁移的条件化参考。规则和模板的实际执行证据按具体形式记录。
+- 覆盖记录：**384 条指令/形式/指令族规则，加 9 条 Go 函数与元数据规则，共 393 条**。D 94、E 217、U 79。另附 16 行条件跳转及别名对照；补充受限形式按实际源语义另列。
 - 可筛选附件：[CSV 映射表](../../../assets/plan9-arm64/go-plan9-amd64-arm64-mapping.csv)。记录数、分类统计与导出字段见文末。
-
-**分类描述的是本资料给出的转换规则，不是当前 kpmigrate 的支持状态。** 本工程已有一部分标量、向量和特定 AVX-512 路径；本表中的“暂不支持”表示没有在此给出可通用套用的完整规则，不表示硬件做不到，也不能据此推断现有工具不支持某个特定用法。工程现状另见 [README](plan9-corpus-integration.md#missing-project) 和 [验证说明](plan9-corpus-integration.md#missing-project)。
 
 ## 如何使用分类
 
@@ -69,7 +66,7 @@
 
 ## 标量整数：145 条 Go Plan 9 形式映射
 
-本节承接[QEMU 映射文档](plan9-corpus-integration.md#missing-qemu)的“标量整数与条件运算”及“标志位不能当作同名寄存器直接对应”两节。QEMU 的指令语义、TCG 运算和 AArch64 后端帮助判断可行性；下表目标栏另按 **Go 1.26.10 ARM64 汇编语法**整理，不是把 QEMU 输出直接改写为 Go 文本。
+本节承接 QEMU 汇编语义映射规范的“标量整数与条件运算”及“标志位不能当作同名寄存器直接对应”两部分内容，并按 **Go 1.26.10 ARM64 汇编语法**整理。
 
 为使每个例子可读，局部约定 `AX→R0`、`BX→R1`、`CX→R2`、`DX→R3`，`R8/R9` 为已确认空闲的临时寄存器。这只是表内记号，不能作为跨函数、跨调用的寄存器分配方案。源操作数 `AL/AH` 分别对应 `AX` 的位 0–7/8–15，`BL` 对应 `BX` 的位 0–7，`CL` 对应 `CX` 的位 0–7。单元格中的“；”分隔候选语句或不同形式，不能将整个单元格当作一行汇编复制。
 
@@ -288,7 +285,7 @@ AMD64 `B/W/L/Q` 是 8/16/32/64 位；ARM64 Go 内存指令的 `B/H/W/D` 是 8/16
 
 以下 Go 来源固定为 **Go 1.26.10**。已只读核对本机同版本源码与编码样例；表内候选组合没有运行汇编器、链接器或执行测试。编码样例证明助记符与操作数形态，语义归纳仍需同时阅读 QEMU 前端与 flags 说明；表格不是完整的等价性证明。
 
-- **QS**：[既有 QEMU 映射文档](plan9-corpus-integration.md#missing-qemu)的“标量整数与条件运算：65 条指令/形式索引”“标志位不能当作同名寄存器直接对应”及其中固定版本的 QEMU 源码链接。
+- **QS**：QEMU 汇编语义映射参考中的“标量整数与条件运算：65 条指令/形式索引”与“标志位不能当作同名寄存器直接对应”。
 - **GS-SYN**：[Go ARM64 汇编语法说明 `doc.go`](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/internal/obj/arm64/doc.go#L10)，说明目的在后、`MOVB/MOVBU/MOVH/MOVHU/MOVW/MOVWU/MOVD` 及移位记法；另参见 [Go 汇编总说明](https://go.dev/doc/asm)。
 - **GS-AMD**：[AMD64 官方编码样例全集 `amd64enc.s`](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/amd64enc.s)，用于查所列源助记符与 Go 操作数次序。
 - **GS-MOV**：[AMD64 MOV/扩展编码样例](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/amd64enc.s#L2346)，尤其 2746–2785 的符号扩展、2826–2857 的零扩展；地址计算及普通 MOV 可在同文件按助记符查找。
@@ -302,7 +299,6 @@ AMD64 `B/W/L/Q` 是 8/16/32/64 位；ARM64 Go 内存指令的 `B/H/W/D` 是 8/16
 - **GS-CSEL**：[ARM64 CSET/CSEL 样例](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64.s#L725)，条件在首、目的在末。
 - **GS-BF**：[ARM64 BFI/UBFIZ 样例](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64.s#L1096)，并参见 [`arm64enc.s` 的 UBFX](https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64enc.s#L412)，证明 `BFI $lsb, Rsrc, $width, Rdst` / `UBFX $lsb, Rsrc, $width, Rdst` 的 Go 操作数顺序。
 
-[QS]: plan9-corpus-integration.md#missing-qemu
 [GS-SYN]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/internal/obj/arm64/doc.go#L10
 [GS-AMD]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/amd64enc.s
 [GS-MOV]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/amd64enc.s#L2346
@@ -687,21 +683,16 @@ Intel链接沿用2024-12固定版SDM，页号为物理PDF页；这些算法依�
 
 本节的基础表共 **125 项：D 14 项、E 91 项、U 20 项**。这是按表中具体范围和前提计数，不是按 x86 opcode 数量统计，也不是整个转换工具的覆盖率。U保留通用EVEX、完整浮点状态、x87及未覆盖的SHA、字符串比较、特殊访存、scatter、GFNI和特殊浮点形式；其中可落实的受限形式已另列V96–V125；若某个受限子形式有明确算法，另列为有条件的 E，不能据此推定整个族已支持。
 
-### SIMD 文档规则与当前工具状态的区别
-
-只读检查现有实现可见：[vector.go](plan9-corpus-integration.md#missing-project)、[GV-LOCAL-V] 已含多种 XMM/YMM 分片操作、`PSHUFB` 的 `0x8f` 掩码处理、平均数的位逻辑展开，以及受约束的 gather；[legacy_vector.go](plan9-corpus-integration.md#missing-project)、[GV-LOCAL-L] 中还有 `PMOVMSKB` 聚合和软件 CRC32C 路线。这些实现帮助确认具体可行路线，但不构成本表所有 E 行都已实现的证据。
-
-[avx512.go](plan9-corpus-integration.md#missing-project)、[GV-LOCAL-512] 已有受限 AVX-512/EVEX 解析与状态展开，包括部分 move、broadcast、widening、extract、mask 和 gather 检查，不能描述成“项目完全不支持 AVX-512”。V37 的 U 专指本表未提供完整通用规则；某个子集已实现，与完整 EVEX 尚未覆盖可以同时成立。
+### SIMD 规则与阶段 4 生成说明
 
 阶段 4 生成 SVE 候选时，实际项目汇编器支持的形式使用助记符，其余已绑定且可独立编码的 SVE 形式直接发 `WORD`，核对实际机器字、分派特性和寄存器约束，再交阶段 5 验证和实测。本表不把一条原始机器字包装成已经核实的 Go 命名指令，也不因缺少名称就把可展开的算术算法归为 U。
 
-后续把这些文档规则转成实现前，需要逐项验证：源编码及别名确实被 Go 汇编器接受；目的语句的排列/寄存器组合合法；所有输入别名、lane 边界、imm8 边界和高位状态均正确；使用临时 NZCV 的展开没有破坏活跃 x86 flags；目标扩展可用；访存宽度及屏蔽行为符合合同。本次仅核对源码与已有测试文本，**没有新增汇编文件、执行构建或运行新的差分测试**。
+将这些规则应用于候选生成前，需逐项确认：源编码及别名被 Go 汇编器接受；目的语句排列与寄存器组合合法；输入别名、lane 边界、imm8 边界和高位状态正确；使用临时 NZCV 的展开未破坏活跃 x86 flags；目标扩展可用；访存宽度及屏蔽行为符合合同。
 
 ### 本节证据
 
-下面 Go 链接固定到 Go 1.26.10 对应提交 `4e8c85f5319d999bfd7617fdc191631e5634e3c5`。汇编测试证明所引助记符/排列存在；语义仍需结合 QEMU 文档里的指令合同与本表推导。项目文件是当前工作区观察，不是稳定的第三方 ISA 规范。
+下面 Go 链接固定到 Go 1.26.10 对应提交 `4e8c85f5319d999bfd7617fdc191631e5634e3c5`（表中 `[GV-Q]` 对应 QEMU 汇编语义参考）。
 
-[GV-Q]: plan9-corpus-integration.md#missing-qemu
 [GV-XN]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/internal/obj/x86/anames.go#L583
 [GV-XA]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/arch/arch.go#L177
 [GV-XENC]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/amd64enc.s
@@ -719,15 +710,12 @@ Intel链接沿用2024-12固定版SDM，页号为物理PDF页；这些算法依�
 [GV-ATCOND]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64.s#L724
 [GV-AES]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/crypto/internal/fips140/aes/aes_arm64.s#L25
 [GV-CRC]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/hash/crc32/crc32_arm64.s#L19
-[GV-LOCAL-V]: plan9-corpus-integration.md#missing-project
-[GV-LOCAL-L]: plan9-corpus-integration.md#missing-project
-[GV-LOCAL-512]: plan9-corpus-integration.md#missing-project
 
 <a id="kunpeng-vector-routes"></a>
 
 ## 鲲鹏目标：SVE2 → SVE → NEON 向量转换路线
 
-本节按部署要求，将**支持 SVE 的鲲鹏型号作为主要优化目标，重点考虑当前线程 VL=256/512 bit**，并采用 **SVE2 → SVE → NEON** 的候选选择顺序。原 V01–V95 表保留 Go 1.26.10 基线规则；本节增加独立的目标路线，保留原336条记录的编号和基线分类，并为新增30条受限E子规则提供路线。本节只描述目标指令与语义，不规定 Plan 9 拼写：候选里的 SVE 以 GNU 形式写在模板的 `// SVE:` 标记中，由 `plan9_emit.py` 按项目汇编器逐条落码（上游原生拼写探针通过则写原生指令，否则写 `WORD`）。openEuler Golang 分支已放弃（实际项目无落地），不再是目标工具链或语法标准；本节的 D/E/U 分类与「表达边界」记录是按该分支快照定稿的，沿用作出处，重新核定前不改类。
+本节按部署要求，将**支持 SVE 的鲲鹏型号作为主要优化目标，重点考虑当前线程 VL=256/512 bit**，并采用 **SVE2 → SVE → NEON** 的候选选择顺序。原 V01–V95 表保留 Go 1.26.10 基线规则；本节增加独立的目标路线，保留原记录的编号和基线分类，并为受限 E 子规则提供路线。本节只描述目标指令与语义，不规定 Plan 9 拼写：候选里的 SVE 以 GNU 形式写在模板的 `// SVE:` 标记中，由 `plan9_emit.py` 按项目汇编器逐条落码（原生拼写探针通过则写原生指令，否则写 `WORD`）。本节的 D/E/U 分类与「表达边界」记录沿用既有核对口径。
 
 华为资料区分了鲲鹏920不同型号的 NEON、SVE、SVE512 适配；湘江鲲鹏 RH221T-C 产品页也明确有支持 SVE2 的920新型号，但未给出其 VL。因而这里的256/512位是目标配置，不能由“920”名称、汇编器能表达某条 SVE 指令或“2×256位”吞吐描述推导某台机器的当前 VL、SVE2 或可选扩展。汇编器可表达形式的清单不是服务器硬件特性的探测结果。[KP-HUAWEI]；[KP-SERVER]
 
@@ -782,7 +770,7 @@ AES、PMULL、BITPERM、I8MM 等需要另查对应能力；`HWCAP2_SVE2` 不代�
 | AES、WHILE 双谓词 | 表中有 `ZAESE/ZAESD/ZAESMC/ZAESIMC`；也有 `WHILE*` predicate pair | AES 另需 SVE AES；双谓词形式需更高扩展，不能放进普通 SVE/SVE2 基线 |
 | 本快照未提供的常用形式 | 未注册 `ZURHADD`、`ZTBL`、`ZCOMPACT`、`ZFADD/ZFMLA`、`ZSQXTNB/ZSQXTNT`、`ZUDOT`、`ZPMULLB`；所列 `ZLD1*` 地址不能据此推定支持 vector-index gather | 缺少命名形式不等于 ISA 缺失。先用表内明确展开或回退；ARM 名称不得机械加 `Z` 作为 Go 语句 |
 
-工具链收录一条指令不表示它属于基础 SVE，也不表示 CPU 支持。后续若采用 `WORD`，需单独完成字段编码、独立反汇编和语义测试；本表**不借一条 WORD 将未核对路线计为 D**。已有局部 WORD 演示见[工具链说明](plan9-corpus-integration.md#missing-toolchains)，不能外推为完整编码器。[KP-OE-ENC]；[KP-ARM-ISA]
+工具链收录一条指令不表示它属于基础 SVE，也不表示 CPU 支持。后续若采用 `WORD`，需单独完成字段编码、独立反汇编和语义测试；本表**不借一条 `WORD` 将未核对路线计为 D**。[KP-OE-ENC]；[KP-ARM-ISA]
 
 **该固定快照的两个源序细节须以编码器为准。** `sve.md` 的 `WHILE*` 与 `INDEX` 参数展示容易误导：`asmoutsve` case 10 把 Go 第一源写入 ARM 的 Rm、第二源写入 Rn，因此生成 `start+i<limit` 应使用 **`WHILELO Rlimit, Rstart, P0.S`**；case 26 把 Go 第一源放 step 字段、第二源放 start 字段，因此生成 `0,1,2,…` 应使用 **`ZINDEX $1, $0, Z0.S`**。官方编码样例 `WHILELO R0, R1, P0.B // 201c2025`、`ZINDEX $0, $1, Z0.S // 2040a004` 与上述字段分配一致。这里是源码和编码字段的静态核对，未执行新汇编测试，也未修改上游文档。[KP-OE-WHILE]；[KP-OE-INDEX]；[KP-OE-GOLDEN]；[KP-ARM-ISA]
 
@@ -1113,7 +1101,7 @@ ZSUB Z3.B, Z2.B, Z2.B
 
 ### 本节证据索引
 
-Go 指令形式的证据来自 **Go1.26.10** 的源码和测试，提交 `4e8c85f5319d999bfd7617fdc191631e5634e3c5`。QEMU 语义索引复用[上一份参考文档](plan9-corpus-integration.md#missing-qemu)。
+Go 指令形式的证据来自 **Go1.26.10** 的源码和测试，提交 `4e8c85f5319d999bfd7617fdc191631e5634e3c5`；表中 `[QC]` 对应 QEMU 汇编语义参考中的 C01–C40。
 
 [GC1]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/arch/arch.go#L132 "GC1：Go amd64 Jcc 主名与别名"
 [GC2]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/arm64.s#L84 "GC2：Go arm64 指令语法与编码测试；CMP、DMB、CBZ、RET、JMP/CALL 等"
@@ -1126,21 +1114,18 @@ Go 指令形式的证据来自 **Go1.26.10** 的源码和测试，提交 `4e8c85
 [GC9]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/cmd/asm/internal/asm/testdata/amd64enc.s#L1205 "GC9：Go CMPQ 操作数与实际编码"
 [GC10]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/runtime/funcdata.h "GC10：PCDATA/FUNCDATA 索引及 GO_ARGS/NO_LOCAL_POINTERS 宏"
 [GC11]: https://github.com/golang/go/blob/4e8c85f5319d999bfd7617fdc191631e5634e3c5/src/runtime/textflag.h "GC11：NOSPLIT/NOFRAME 等 TEXT 标志定义"
-[QC]: plan9-corpus-integration.md#missing-qemu "QC：QEMU 语义参考中的 C01–C40"
 
 <a id="supplement-20261113"></a>
 
-## 2026-11-13 补充范围与记录
+## 补充规则覆盖范围
 
-本次沿用 Go 1.26.10 和原 QEMU 固定提交，按前次缺口审计补充，原有条目编号不变。新增 **183 条**：S68–S145 共 78 条，V46–V95 共 50 条，C34–C88 共 55 条；其中 D 27、E 104、U 52。新增范围包括：
+在基础表之外补充的 183 条规则（S68–S145、V46–V95、C34–C88；其中 D 27、E 104、U 52）涵盖：
 
 - **标量及条件形式**：ADX 双进位链、MULX、BLS/RORX、MOVBE、隐式符号扩展、标志位操作、立即数乘法、双精度移位，以及 CMOV/SET 的条件、宽度和内存形式；同时补充窄位宽算术、比较、位扫描与 BMI 形式。
-- **SIMD 与密码学**：水平计算、差值累加、符号选择、舍入乘法、局部搬运/复制/插取、特殊访存、SSE4.2 字符串比较、AES 密钥辅助，以及已有广播、排列、gather 等家族的成员。EVEX/AVX-512 按掩码、压缩/展开、scatter、三输入逻辑、冲突检测和其他子族分别记录条件与缺口。
-- **控制、访存与系统状态**：预取与 NOP、双宽比较交换、寄存器读改写、字符串窄位宽、PUSH/POP 其他形式、随机数、FS/GS 基址、扩展状态保存、缓存维护、硬件事务及相关系统指令。
+- **SIMD 与密码学**：水平计算、差值累加、符号选择、舍入乘法、局部搬运/复制/插取、特殊访存、SSE4.2 字符串比较、AES 密钥辅助，以及广播、排列、gather 等家族成员；EVEX/AVX-512 按掩码、压缩/展开、scatter、三输入逻辑、冲突检测等子族分别记录条件与缺口。
+- **控制、访存与系统状态**：预取与 NOP、双宽比较交换、寄存器读改写、字符串窄位宽、PUSH/POP、随机数、FS/GS 基址、扩展状态保存、缓存维护及相关系统指令。
 
-新增条目与初版使用同一 D/E/U 口径。未给出完整语义规则的形式仍列 U，并注明需要补足的条件；现有 U 类总览保留，避免把某个受限子形式的 D/E 推广到整个指令族。不存在命名汇编支持的源形式会明确注明，不以测试文件中的 TODO 注释作为已支持证据。
-
-本轮补充覆盖了审计列出的指令族和形式缺口，仍不是逐 opcode、前缀和操作数组合穷举的完整 AMD64 ISA 数据库。统计按表格记录计算；完整条件族、同族不同宽度及汇编别名可能共用一行。
+补充条目沿用同一 D/E/U 口径：未给出完整通用规则的形式仍列 U 并注明解锁条件，不以受限子形式的 D/E 推及整个指令族。
 
 <a id="corpus-usage-forms"></a>
 
@@ -1213,9 +1198,9 @@ Go 指令形式的证据来自 **Go1.26.10** 的源码和测试，提交 `4e8c85
 
 ### CSV 字段
 
-实际源指令的检索键保存在同目录的 [amd64 助记符索引](go-plan9-amd64-mnemonics.json)。通过稳定 ID 关联 CSV 的完整规则。缩写、已确认的 Go 别名和各宽度的完整助记符按[维护约定](plan9-corpus-integration.md#更新检查)同步登记。
+实际源指令的检索键保存在 [amd64 助记符索引](../../../assets/plan9-arm64/atoms/mnemonics.json)，通过稳定 ID 关联 CSV 的完整规则。
 
-[CSV 附件](../../../assets/plan9-arm64/go-plan9-amd64-arm64-mapping.csv) 使用 UTF-8 BOM，便于电子表格软件识别中文；包含与主表对应的全部 390 行。原11列和13列鲲鹏路线字段保留，本轮追加 `parent_id`，共25列；已有向量记录和补充的受限向量形式按 CSV 逐条记录路线。其他记录按适用性填写路线字段。KR01–KR57为路线索引，不作为额外指令记录重复计数。字段如下：
+[CSV 附件](../../../assets/plan9-arm64/go-plan9-amd64-arm64-mapping.csv) 使用 UTF-8 BOM，包含与主表对应的全部 390 行及 `parent_id` 等共 25 列。KR01–KR57 为路线索引，不作为额外指令记录重复计数。字段如下：
 
 | 字段 | 含义 |
 | --- | --- |
@@ -1232,16 +1217,8 @@ Go 指令形式的证据来自 **Go1.26.10** 的源码和测试，提交 `4e8c85
 | `sve2_route` / `sve_route` / `neon_route` | 相应分组的路线全文；混合/标量辅助与尚缺命名形式明确标注。 |
 | `vector_route_conditions` | 此组补充条件；同时继承原 `conditions` 和鲲鹏章节共同合同。 |
 | `vector_evidence_ids` / `vector_evidence_urls` | 目标路线附加证据；源语义仍沿用原证据列。多个URL在单元格内换行。 |
-| `vector_go_version` / `vector_go_commit` | SVE 路线定稿时核对的语法快照（openEuler Go 1.24.6及固定提交），仅作出处：该分支已放弃，不再是目标语法，落码方式见[鲲鹏向量路线](#kunpeng-vector-routes)；NEON基线仍见原版本列。 |
+| `vector_go_version` / `vector_go_commit` | 历史 SVE 路线核对记录（非当前目标语法，实际落码见[鲲鹏向量路线](#kunpeng-vector-routes)；NEON 基线见原版本列）。 |
 
-### 本次核对及后续更新方法
+### 维护与核对说明
 
-本轮对24个存在U分类的向量相关父项复查，新增30条受限E子规则，覆盖其中23个父项；x87完整模型仍U。另将V21、V42、V44、V69的SVE路线缺口补为有条件E。检查366条记录、57条路线、父子关联、证据和CSV一致性；未执行构建、汇编、差分或实机性能验证。
-
-本轮新增鲲鹏路线时，远端核对了固定 openEuler 提交的命名表、编码器、测试与运行时文件，并结合 Linux 能力/VL 文档、厂家能力说明及 Arm A64 ISA 的具体 Operation；发现并记录 `sve.md` 的 WHILELO/ZINDEX 源序与编码器差异。上一轮静态检查27组路线对原95条V记录的完整覆盖、CSV追加字段、分类和证据引用；未执行这些新路线的汇编、差分或性能测试。
-
-本次只读核对了 Go 1.26.10 的助记符表、别名注册、编码器、官方汇编样例、ABI 与 runtime 用例，并参照原 QEMU 文档的语义路径。核心 Go 助记符表、别名表及 amd64/arm64 编码样例的本机文件与上述固定提交的 Git blob 指纹一致。本轮另核对 x86/arm64 编码器、附加编码样例和 AVX-512F 样例的 Git blob 指纹，并读取了 SIMD 补充证据中注明的 Intel 手册章节。另检查了文档表格列数、条目编号、D/E/U 单值、证据引用、链接目标和 CSV 与 Markdown 的一致性。
-
-这属于文档与源码核对，**不构成转换器实现、目标汇编通过或语义等价执行验证**。本轮只更新本 Markdown 及配套 CSV，没有修改 QEMU 参考文档、工程代码或汇编实现，也没有运行构建和差分测试。
-
-后续维护应同时更新 Go 语法快照与所依据的 QEMU 语义快照，逐行复查实际助记符、参数排列和版本条件。若将条目转成程序规则，还需分别验证输入别名、32 位清高/部分寄存器写入、flags 来源与消费者、移位和立即数边界、向量高位/掩码、访存宽度，以及函数级 ABI/GC 信息；之后才能把文档类别与实现支持状态建立明确关联。不能仅凭一段可以汇编的目标代码，将某条 U 改为已支持。
+本映射表与配套 CSV 属静态语义规则参考，不替代目标平台的实际汇编、链接与差分测试。后续更新规则或新增条目时，需同步核对项目 Go 汇编器助记符表、参数排列、flags 活性与访存宽度，并通过阶段 5 对最终产物执行验证，不可仅凭单条可汇编指令将 U 类规则推广为通用 D/E。

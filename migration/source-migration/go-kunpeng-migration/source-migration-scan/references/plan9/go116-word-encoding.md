@@ -1,8 +1,7 @@
 # Go 1.16（及任何无 SVE 助记符的 Go 版本）Plan9 SVE 写法
 
-> 归属：WORD 编码的**编码权威第三方核验 SOP**——生成与核验主链为本仓库 `plan9_emit.py`（llvm-mc/clang 汇编器核验），本文件是 P0-1 路线 C' 的实测补充。
-> 适用：Go `cmd/asm` 不支持 SVE 助记符（go1.16~1.26 实测均无 SVE 助记符（go1.16.15/go1.24.6/go1.26.11 实测报 unrecognized，GOROOT arm64 指令表无 SVE）；1.27 需 `GOEXPERIMENT=simd` 且默认未开启）。上游 1.28 落地前，路线 C'（WORD 编码）是常态路线而非临时方案。
-> 状态：**已在鲲鹏 920 服务器（VL=256bit）真机验证**，产物为 `*_arm64.s` + build tags。
+> 归属：WORD 编码的**编码权威第三方核验 SOP**——生成与核验主链为本仓库 `plan9_emit.py`（llvm-mc/clang 汇编器核验），本文件是 P0-1 路线 C' 的补充规范。
+> 适用：Go `cmd/asm` 原生不支持 SVE 助记符的版本（如 Go 1.16~1.26 稳定版；1.27 需 `GOEXPERIMENT=simd` 且默认未开启），产物为 `*_arm64.s` + build tags。
 
 ---
 
@@ -18,8 +17,7 @@ TEXT ·sveVectorLength(SB), NOSPLIT, $0-8
 	RET
 ```
 
-**WORD 的使用范围**：SVE 指令，以及 Go 汇编器缺失助记符的标量/系统指令（实测：标量变长移位 `LSLV`/`LSRV`/`ASRV`/`RORV`，系统指令 `IC IVAU`，见 §3 速查表）；其余标量指令（`MOVD`/`ADD`/`CMP`/`CSEL`/`B`/`CBZ`）仍用 Go 原生助记符，
-可读性与可维护性最好。
+**WORD 的使用范围**：SVE 指令，以及 Go 汇编器缺失助记符的标量/系统指令（如标量变长移位 `LSLV`/`LSRV`/`ASRV`/`RORV`，系统指令 `IC IVAU`，见 §3 速查表）；其余标量指令（`MOVD`/`ADD`/`CMP`/`CSEL`/`B`/`CBZ`）仍用 Go 原生助记符，可读性与可维护性最好。
 
 ---
 
@@ -54,7 +52,7 @@ dis = subprocess.check_output(["objdump", "-d", obj], text=True)
 
 红线：
 
-- **禁止公式推导批量嵌入**：gcc 样例反推公式只能用于审计比对，嵌入值必须逐条来自 gcc 输出——实测案例：公式基数少一个控制位，嵌入值即成未定义指令（`0x9acd01ef` ≠ gcc 真值 `0x9acd21ef`），运行期 SIGILL；
+- **禁止公式推导批量嵌入**：反推公式只能用于审计比对，嵌入值必须逐条来自 gcc 输出（公式缺失控制位会导致未定义指令并在运行期触发 SIGILL）；
 - **禁止目测修正后宣称"已验证"**：断言失败后手动改值、未重跑断言就嵌入并表述为"经验证"，属于验证造假；任何"已验证"表述必须指向一次可复查的断言记录；
 - 断言未通过的编码在重跑断言通过前，不得以任何形式进入源文件。
 
@@ -71,18 +69,18 @@ dis = subprocess.check_output(["objdump", "-d", obj], text=True)
 `b.eq` / `b.none` / `b.le` 等编码含 **相对偏移**。生成时必须保持与 GAS 源相同的标号布局；
 若手工增删指令，必须重新跑生成器，不能手改偏移。
 
-### 2.3 内核体结构约束（实测回填）
+### 2.3 内核体结构约束
 
-1. **GAS 体内只允许一个 `ret`（最后一个）**：生成器只剥尾部的 `ret`；中途 `ret` 会作为 WORD 混入 Go 函数，直接破坏调用约定（实测表现：返回值高 32 位脏）。所有出口收敛到单一标签（如 `9f`），成功/失败路径各自 `b 9f`。
+1. **GAS 体内只允许一个 `ret`（最后一个）**：生成器只剥尾部的 `ret`；中途 `ret` 会作为 WORD 混入 Go 函数，破坏调用约定（可能导致返回值高 32 位脏）。所有出口收敛到单一标签（如 `9f`），成功/失败路径各自 `b 9f`。
 2. **三重校验第 3 步的 objdump 比对要剔除**：Go 产物序言（参数装载）、尾声（`str x0, [sp,#40]` + `ret`）、函数末尾 4 字节对齐零填充（objdump 显示为 `udf #0` / 全零字）。比对脚本先过滤全零字、再定长切片，否则误报 MISMATCH。
 3. **`b 9f` 之类的尾部跳转编码也是相对偏移**：标号重排（增删行）后必须重新生成，禁止只改跳转行。
-4. **GAS "sub/add + 条件跳转" 组合必须映射为置位变体（subs/adds）**（实测回填）：条件分支 `b.mi`/`b.pl` 读的是 PSTATE flags；若前一条是非置位 `sub`（编码 `0xd1..`），flags 是**调用方残留值**，行为随上游 Go 代码漂移。实测症状：候选内核静默 no-op（state 原样返回、不 crash、不脏写）。生成器须校验 WORD 流中每个条件分支的紧邻前一指令为置位类（subs/adds/ands/cmp 系），否则中断生成并报错。
-5. **TEXT frame size 从 Go 签名推算**：指针 8B / slice 24B / string 16B 求和。例：`func(state *[16]uint64, msg []byte)` = 8+24 = `$0-32`。写错（如 `$0-40`）Go vet 直接报错，属低级但高频错误。
-6. **GAS 尾部"跳向 ret"的 `b` 不可按"与 Go RET 重合"裁剪**（实测回填）：内核体末尾若有 `b <ret 标签>`，剥掉后 Go 编译器会把尾声帧指令（`str x0, [sp,#56]`）排进该分支的目标地址——指令流在**跳转目标处**错位而非编码错位，实测症状同样是返回值高 32 位脏（n=1 时返回 274877998458）。尾部 `b` 与最后一条数据指令之间无其他出口时，保留 WORD 并让 Go 尾声排在其后。相应地，三重校验第 3 步的比对除逐条编码外**必须校验跳转目标地址处的指令**（分支落在 `str`/`ret` 帧指令上即 FAIL），只比对 WORD 序列放不过这类错位。
+4. **GAS "sub/add + 条件跳转" 组合必须映射为置位变体（`subs`/`adds`）**：条件分支 `b.mi`/`b.pl` 读的是 PSTATE flags；若前一条是非置位 `sub`（编码 `0xd1..`），flags 是**调用方残留值**，会导致条件分支行为漂移甚至静默 no-op。生成器须校验 WORD 流中每个条件分支的紧邻前一指令为置位类（`subs`/`adds`/`ands`/`cmp` 系），否则中断生成并报错。
+5. **TEXT frame size 从 Go 签名推算**：指针 8B / slice 24B / string 16B 求和。例：`func(state *[16]uint64, msg []byte)` = 8+24 = `$0-32`，写错会导致 `go vet` 报错。
+6. **GAS 尾部"跳向 ret"的 `b` 不可按"与 Go RET 重合"裁剪**：内核体末尾若有 `b <ret 标签>`，剥掉后 Go 编译器会把尾声帧指令排进该分支的目标地址，造成指令流错位与返回值高位异常。尾部 `b` 与最后一条数据指令之间无其他出口时，保留 WORD 并让 Go 尾声排在其后。相应地，三重校验第 3 步除逐条编码外**必须校验跳转目标地址处的指令**（分支落在 `str`/`ret` 帧指令上即 FAIL）。
 
 ---
 
-## 3. 实测编码速查（鲲鹏 920，VL=256bit）
+## 3. 常用编码速查（SVE / 系统 / 标量扩展）
 
 | 语义 | 编码 |
 |---|---|
@@ -121,17 +119,10 @@ dis = subprocess.check_output(["objdump", "-d", obj], text=True)
 | `b .+imm26×4`（PC 相对跳转，C93；基准=指令自身地址，非指令尾） | `0x14000000 \| imm26`（imm26 = (目标−分支地址)/4） |
 | `ic ivau, Xn`（指令缓存按 VA 失效到 PoU，系统指令） | `0xd50b7520`（Go 汇编器无助记符，clang 独立核验；Xn 固定为 x0，其他寄存器需换编码） |
 
-> 编码值以 gcc 12.3.1 + binutils 实测生成；换工具链请重新生成，不要凭记忆硬编码。
-> **标量变长移位（`LSLV`/`LSRV`/`ASRV`/`RORV`）与系统指令 `IC IVAU` Go 汇编器无助记符**（实测确认，基础 ISA / SPOP 枚举缺口、非 SVE 特有），必须 WORD——公式经 gcc 真值表验证，但嵌入值仍须逐条来自 gcc 输出（见 §2 强制顺序），公式仅用于断言比对。
+> 编码值以 gcc + binutils 生成为例；不同工具链环境请重新生成，不要凭记忆硬编码。
+> **标量变长移位（`LSLV`/`LSRV`/`ASRV`/`RORV`）与系统指令 `IC IVAU` Go 汇编器无助记符**（基础 ISA 枚举缺口、非 SVE 特有），必须使用 `WORD`，嵌入值须逐条来自工具链输出（见 §2 强制顺序）。
 
-> **纪律 4（公式反推的资产化闭环）**：语料未覆盖的指令形式，允许"少量权威样本反推
-> 编码公式"作为应急手段，但公式**必须在当次迁移内完成资产化**——标量 SIMD 形式
-> （如 LSLV/LSRV = `base | Rm<<16 | Rn<<5 | Rd`，基址差 bit10）落入
-> `scripts/plan9_sve_syntax.py`（`shift_formula` + `_verify_shift_formula`
-> 全寄存器域自验证），SVE 形式入 `bodies.py` 语料走 gcc 生成主链。反推公式
-> 未入表即视为迁移未完成；全部 WORD 行（含历史产物）须通过
-> `plan9_word_audit.py` 域校验（SVE 域外一律 FLAG），
-> WORD 行由编码链生成；正确性由阶段 5 对最终产物测试裁决，失败时按失败处置流程回溯（word_audit 为手工诊断工具）。
+> **编码生成与诊断原则**：未覆盖的指令形式统一由 `plan9_emit.py`（`llvm-mc`/`clang`）或 `gcc + objdump` 生成并校验，禁止手工公式推算直接嵌入；最终正确性由阶段 5 对最终产物的测试裁决，测试失败时可用 `scripts/plan9_word_audit.py` 对 `WORD` 行做辅助诊断。
 
 ---
 
@@ -149,7 +140,7 @@ return 4
 注意：`PR_SVE_GET_VL` 是 **linux 专属**，build tag 需写 `arm64 && linux`，并为
 `arm64 && !linux` 提供返回 0 的回退文件，否则 darwin/arm64 会因缺符号而编译失败。
 
-**auxv 不可信环境的回退（920B 实测教训）**：沙箱可能屏蔽 auxv 的 `AT_HWCAP`（ASIMD/SVE 位缺失），而 `/proc/cpuinfo` 仍如实报告 SVE、SVE 指令也确实可执行——此时 Go runtime 的 `cpu.ARM64.HasSVE`（内部读 auxv）会误判无 SVE。本节的 `prctl` 探测是系统调用、不经 auxv，天然免疫；再加 `/proc/cpuinfo` 的 `Features` 行解析作标准回退（`strings.Contains(data, " sve")` 需词边界匹配，防 `svei8mm` 类子串误报——按空白分词后精确比对特性名）：
+**auxv 不可信环境的回退**：容器或沙箱可能屏蔽 auxv 的 `AT_HWCAP`（ASIMD/SVE 位缺失），而 `/proc/cpuinfo` 仍报告 SVE、SVE 指令也可正常执行——此时 Go runtime 的 `cpu.ARM64.HasSVE`（内部读 auxv）会误判无 SVE。本节的 `prctl` 探测是系统调用、不经 auxv，天然免疫；再加 `/proc/cpuinfo` 的 `Features` 行解析作标准回退（按空白分词后精确比对 `"sve"`，防 `svei8mm` 类子串误报）：
 
 ```go
 // /proc/cpuinfo Features fallback (standard practice when AT_HWCAP is untrusted)

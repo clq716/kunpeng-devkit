@@ -1,6 +1,6 @@
 # 多档位项目迁移参考（amd64 CPU 分层结构 → arm64 档位重建）
 
-> 定位：源侧 CPU 档位（GOAMD64 / ArchLevel / 多内核变体）识别、源档选择、arm64 目标阶梯构建、候选池与选型的**单一事实来源**。指令映射归 [go-plan9-amd64-arm64-mapping.md](go-plan9-amd64-arm64-mapping.md)，P0 门禁归 [p0-experiments.md](p0-experiments.md)，真机打分归 plan9-operator-workflow.md「阶段 5 及 6」——本文档不重复（见 §6）。
+> 定位：源侧 CPU 档位（GOAMD64 / ArchLevel / 多内核变体）识别、源档选择、arm64 目标阶梯构建、候选池与选型的**单一事实来源**。指令映射归 [go-plan9-amd64-arm64-mapping.md](go-plan9-amd64-arm64-mapping.md)，P0 门禁与真机打分归 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)——本文档不重复（见 §6）。
 
 > 由 4.2.2 的"多档位项目分流（条件执行）"段在检测到多档位结构时调用。机械排序用 `$SKILL_DIR/scripts/plan9_tier_select.py`，输入 `cpg.json` + `matches.json`（可选 `rule-coverage.json`），输出为**提案**；agent 确认分组后才进入深读。
 
@@ -16,7 +16,7 @@
 | 层 | 约定 | 例子 |
 |---|---|---|
 | 检测层 | `detect_*.s` 用 CPUID/特性寄存器掩码阶梯返回单调档位，缓存到包级变量 | `internal/cpu/detect_amd64.s` → `cpu.ArchLevel` |
-| 命名层 | 汇编内核符号带 `ArchV<n>` / `V<n>` / `v<n>` 后缀 = 分发的最低门槛 | `lz77Asm4kL12V1`、`decodeHuffmanAsmArchV3` |
+| 命名层 | 汇编内核符号带 `ArchV<n>` / `V<n>` / `v<n>` 后缀 = 分发的最低门槛 | `kernelAsmV1`、`decodeAsmArchV3` |
 | 分发层 | Go 宿主 `if ArchLevel >= n` / `switch` / init 函数指针挑选内核；宿主守卫出现在 CPG 的 `go_condition` | `decode_amd64.go` 的 `cpu.ArchLevel >= 3` |
 | 文件层 | 真汇编 `*_amd64.go/.s` + 纯 Go 回退 `*_other.go` + build tag（如 `noasmtest` 强制 V0）三件套 | 共享参考 §2.4 |
 
@@ -38,7 +38,7 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 - 既有"AVX2 可优先于 AVX-512"的例外由此自然实现：AVX-512 的掩码访存、scatter/gather 形式通常为 `corpus-gap`，覆盖率更低即自然落选。E 覆盖并列时 agent 仍可按语义保持难度**显式降档**（选 AVX2），须在 `source_changes.txt` 登记理由。
 - 缺 `rule-coverage.json` 时脚本降级为"仅接线与匹配状态排序"，输出中标注 `coverage_joined: false`，此时 agent 补跑 `plan9_pipeline.py coverage` 后重跑。
 
-**已知盲区（z2 实证）**：CPG 当前**不识别** `init()` 函数值赋值与 `switch` 分派形式的档位接线（go_hosts 的 calls/lexical_guards 只覆盖直接调用与 if 守卫）——此类入口必须人工核对全部变体的接线状态与 E 覆盖率（z2 案例：encodeTokens 的 V3/V4 双档经 init() 分派，E 覆盖手工计算 V3 0.58 > V4 0.49 后显式降档选 AVX2；hosts.go 的 init 追踪为登记的后续项）。未核对的变体一律按死变体处理，不进深读也不欠证明义务。
+**已知盲区**：CPG 当前**不识别** `init()` 函数值赋值与 `switch` 分派形式的档位接线（`go_hosts` 的 `calls`/`lexical_guards` 只覆盖直接调用与 `if` 守卫）——此类入口必须人工核对全部变体的接线状态与 E 覆盖率（E 覆盖率并列时按语义保持难度可显式降档选 AVX2）。未核对的变体一律按死变体处理，不进深读也不欠证明义务。
 
 **第二步：agent 确认。** 脚本输出是提案：确认命名分组没有把无关函数并组（调 `--tier-pattern` 修正）；对推荐档执行契约等价核对——入口契约、代表性负载覆盖、实际并行计算区域（排除标量 VEX 形式与向量寄存器暂存）——核对要求见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)"阶段 4 优先选用源向量版本"，本节不重复。
 
@@ -52,8 +52,8 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 
 合同层（与 amd64 源侧同构）：
 
-- 单调档位整数 + `>=` / `switch` 分发 + 直接调用定路径（禁热路径函数变量钩子，见 [arm64-performance-patterns.md](arm64-performance-patterns.md) 定式 1）。
-- **逐路径档位保留**：源侧某热路径停在低档（如 LZ77 停在 SSE 档），目标侧对应路径也按实测选层，不盲目追高档。
+- **分发三要素（build tags 定架构、ArchLevel 定档位、直接调用定路径）**：在编译期用 build tags 选择架构文件，在运行期用单调档位整数（`>=` / `switch`）直接调用目标函数；**禁止在热路径使用函数变量钩子**（如 `init()` 替换函数指针），避免额外间接调用开销导致稀疏/小输入场景性能退化（必须保留的运行期开关应放冷路径或用布尔条件包裹直接调用）。
+- **逐路径档位保留**：源侧某热路径停在低档时，目标侧对应路径也按实测选层，不盲目追高档；正交能力位（如 `FEAT_CRC32`、LSE）必须独立探测，不能挂在 `ArchLevel` 下。
 - 每层都有回退；`noasmtest` 类负向 build tag 语义保留，用于验证纯 Go 回退。
 
 漏斗输出自带证据分级：每个变体的 `wiring.level` 区分 `call`（真实调用边，裁决级）与
@@ -78,20 +78,20 @@ CPG 中的档位证据字段（提取器以 `--amd64-level` 对应构建时 GOAM
 
 - 能力探测：arm64 无 CPUID，用 `prctl(PR_SVE_GET_VL)` + `RDVL` 映射到与 amd64 `ArchLevel` 对齐的整数（build tag `arm64 && linux`，非 linux 提供返回 0 的回退文件）——详见共享参考 §2.4。
 - 正交能力位单独探测、不挂档位：CRC32（`FEAT_CRC32`，鲲鹏 920 必有）、LSE 等逐特性核对与回退。
-- SVE 快路守卫 `HWCAP_SVE`（及 VL 子门槛如 `ZCNTW==8`），不满足落 NEON；NEON-only 机器永不分发 SVE 代码路径。**auxv 不可信环境（沙箱屏蔽 AT_HWCAP，920B 实测：cpuinfo 报 SVE、C 探针可执行，但 auxv 的 ASIMD/SVE 位缺失）必须回退**：检测层解析 `/proc/cpuinfo` 的 `Features` 行（标准做法），或直接用 `prctl(PR_SVE_GET_VL)` 探测（系统调用，不经 auxv，天然免疫）；仅依赖 Go runtime `cpu.ARM64.HasSVE`（内部读 auxv）的分发在此环境会误判无 SVE。
+- SVE 快路守卫 `HWCAP_SVE`（及 VL 子门槛如 `ZCNTW==8`），不满足落 NEON；NEON-only 机器永不分发 SVE 代码路径。**auxv 不可信环境（容器或沙箱屏蔽 `AT_HWCAP` 时，cpuinfo 报 SVE 但 auxv 位缺失）必须回退**：检测层解析 `/proc/cpuinfo` 的 `Features` 行（按空白分词精确匹配），或直接用 `prctl(PR_SVE_GET_VL)` 探测（系统调用，不经 auxv，天然免疫）；仅依赖 Go runtime `cpu.ARM64.HasSVE`（内部读 auxv）的分发在此环境会误判无 SVE。
 - 内核命名沿用 `ArchV<n>` 式约定，`<n>` = 分发最低门槛。
 
 ## §4 候选池与选型（默认双候选）
 
 SIMD 性能路线的每个内核**默认生成 NEON 与 SVE 两份候选**（分派矩阵判定禁走 SVE 的内核类型除外——串行位流、定宽宽乘等仅生成 NEON 候选，见 plan9-operator-workflow.md 内核分派矩阵）：
 
-1. **NEON 候选默认必生成**：保证仅支持 NEON 的机型（老鲲鹏 920/TaiShan V110）可用；依据 §0 架构事实，它在任何交付机器上都是合法向量档。
+1. **NEON 候选默认必生成**：保证仅支持 NEON 的鲲鹏机型可用；依据架构事实，它在任何交付机器上都是合法向量档。
 2. **SVE 候选可行即生成**（"任何可行的 SVE 方案都必须生成候选"不变）。
 3. **SVE 机器上双候选同机同轮实测**（外部保证运行机制支持 SVE，可直接比较）：per-kernel 谁快交付谁——判定沿用 dominates 规则（至少一个 workload 显著改善且无显著退化；多个合格逐对比较；无显著差异保留既有选择），见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) 阶段 5 与 `plan9_verify_entries.py`。NEON 更优的函数**交付 NEON 内核**，机器有 SVE 不代表每函数都用 SVE。
 4. **NEON-only 机器**：HWCAP 门控只分发 NEON；SVE 候选留档不发。
 5. 规模分化出口不变：不同输入规模各有胜负时，按实测阈值准备分派候选或另建带长度分派的候选——把组合问题转为运行时分派，而非测全组合。
 
-范式隔离与 NEON 候选规范（含 `--use-neon-truth`、老鲲鹏 920 交付边界）：见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)「SVE/NEON 候选生成约束」，不在此复述。
+范式隔离与 NEON 候选规范（含 `--use-neon-truth`、仅支持 NEON 的机型交付边界）：见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md)「SVE/NEON 候选生成约束」，不在此复述。
 
 ## §5 验证清单（档位与分派）
 
@@ -107,7 +107,6 @@ SIMD 性能路线的每个内核**默认生成 NEON 与 SVE 两份候选**（分
 | 主题 | 归属 |
 |---|---|
 | 逐指令映射规则（含 AVX-512 子族） | [go-plan9-amd64-arm64-mapping.md](go-plan9-amd64-arm64-mapping.md) |
-| P0 门禁实验 | [p0-experiments.md](p0-experiments.md) |
-| SVE/NEON 候选生成约束、内核分派矩阵、择优纪律 | [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) |
+| P0 门禁实验、SVE/NEON 候选约束、内核分派矩阵、择优纪律 | [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) |
 | WORD 编码 | [go116-word-encoding.md](go116-word-encoding.md) |
 | **档位识别、源档选择、目标阶梯、候选池、分派验证** | 本文档 |

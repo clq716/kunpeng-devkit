@@ -187,7 +187,7 @@ avo 生成路线的内核不进入上述算子报告：在修改文件清单中�
 | 2.1 优化库优化 | 候选组件使用 `template_id`（optimizations 模板库）的算子 | candidate.json / recipe 的 components |
 | 2.1.1 一次性通过 | 首轮功能差分与分派测试即通过，且 fix_history 无该候选的功能失败返工记录 | entry-run/results.json（functional/performance）+ fix_history.txt |
 | 2.1.2 返工后通过 | 曾功能失败、按归因-回炉规则重新生成或修正后通过 | 同上 + fix_history.txt 返工记录、阶段 4 重生成记录 |
-| 2.2 手动优化 | 匹配到算子但优化库无合适模板，组件以 `asm_source`/`go_source` 手写（语料缺口，依 sve-idioms 范式库） | recipe 组件、阶段 4 `source_changes.txt`、fix_history.txt |
+| 2.2 手动优化 | 匹配到算子但优化库无合适模板，局部组件以定制模板或骨架 `asm_source`/`go_source` 实现 | recipe 组件、阶段 4 `source_changes.txt`、fix_history.txt |
 
 **判定口径**：一次性通过 = 该候选首轮功能差分与分派测试通过且无功能失败返工记录；返工后通过 = 存在该候选的功能失败与重新生成/修正记录且最终 functional 通过；**撤回**（归因-回炉两轮修正仍失败）单独列出，不计入通过。手写候选无 candidate.json 时，按阶段 4 `source_changes.txt` 与 fix_history 记录归类。
 

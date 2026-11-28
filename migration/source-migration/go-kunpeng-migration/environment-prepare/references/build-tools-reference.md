@@ -4,7 +4,7 @@
 
 > 下载链接格式说明：`<version>` 需替换为实际版本号。
 >
-> **国内镜像约定（2026-11 实测）**：`go.dev`、`proxy.golang.org`、`github.com` releases 直连在国内网络不可达或极慢。替换规则——Go tarball：`https://mirrors.aliyun.com/golang/`（首选，实测 200）或官方中国镜像 `https://golang.google.cn/dl/`；github releases：链接前加代理前缀 `https://ghfast.top/` 或 `https://gh-proxy.com/`（第三方代理有时效性，失效时更换）。下表官方链接保留原值，**实际执行 wget/curl 时按本约定替换**；`go mod download`/`go install` 一律显式加 `GOPROXY=https://goproxy.cn,https://goproxy.io`。
+> **国内镜像约定**：若运行环境访问 `go.dev`、`proxy.golang.org` 或 `github.com` 受限，可改用国内镜像或离线预下载包——Go tarball 可用阿里云镜像 `https://mirrors.aliyun.com/golang/` 或官方中国镜像 `https://golang.google.cn/dl/`；`go mod download`/`go install` 可显式指定 `GOPROXY=https://goproxy.cn,https://goproxy.io`；GitHub releases 下载受限时可替换为内部镜像或离线预下载包。
 
 ---
 
@@ -116,7 +116,7 @@ Go 项目使用 Bazel 时通常配合 `rules_go`。Bazel 的 arm64 版本可直�
 | 4.0.0  | `https://github.com/bazelbuild/bazel/releases/download/4.0.0/bazel-4.0.0-linux-arm64` | <!-- 内部定制版链接待补充 --> |
 | 6.0.0  | `https://github.com/bazelbuild/bazel/releases/download/6.0.0/bazel-6.0.0-linux-arm64` | <!-- 内部定制版链接待补充 --> |
 
-> **国内下载**：github releases 直连不可达时，在上表链接前加代理前缀（2026-11 实测可达：`https://ghfast.top/`、`https://gh-proxy.com/`；第三方代理有时效性，失效时更换），如 `wget https://ghfast.top/https://github.com/bazelbuild/bazel/releases/download/6.0.0/bazel-6.0.0-linux-arm64`。Blade 的 github 链接同理。
+> **网络受限下载说明**：若直连 GitHub releases 不可达，可替换为内部镜像或使用离线预下载安装包（见 [离线依赖预检](../../references/offline-dependencies.md)）。Blade 链接同理。
 
 **安装方式：**
 
@@ -144,7 +144,7 @@ Blade 构建系统支持 Go 目标（`go_library` / `go_binary`）。Blade 2.0 �
 | 3.0（最新） | `https://github.com/blade-build/blade-build/releases/latest` | <!-- 内部定制版链接待补充 --> |
 | 2.0（最新） | `https://github.com/blade-build/blade-build/releases/tag/v2.0` | <!-- 内部定制版链接待补充 --> |
 
-> **注意**：Blade 2.0 起支持 arm64 架构和 Python3。如果项目使用 2.0 之前的旧版 Blade，**优先升级到 2.0**（而非直接跳到 3.0），以减少版本跨度过大导致的兼容性问题。仅当 2.0 不满足项目需求时再升级到 3.0。Go 目标建议使用 Blade 3.0+ 以获得更好的 arm64 支持。
+> **注意**：Blade 2.0 起支持 arm64 架构和 Python3，Go 目标建议升级到 Blade 3.0+ 以获得完整 arm64 支持；若项目当前版本跨度过大，可先升级至 2.0 过渡，再评估升级 3.0。
 
 **安装方式：**
 

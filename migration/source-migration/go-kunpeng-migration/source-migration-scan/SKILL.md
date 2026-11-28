@@ -22,7 +22,7 @@ metadata:
 
 ### 4.1.1 定位 DevKit 工具
 
-首先确认 DevKit 是否已安装，以及可执行文件的路径：
+首先从阶段 1 环境检测报告或 `/opt/kunpeng-migration/manifest.json` 读取 DevKit 路径；未记录或路径无效时，再按以下方式探测：
 
 ```bash
 # 尝试从系统 PATH 中查找
@@ -35,13 +35,13 @@ find /opt /usr/local -name "devkit" -maxdepth 8 -type f 2>/dev/null | head -3
 <devkit路径> --version
 ```
 
-若上述均未找到，先核对阶段 1 环境检测报告的 DevKit 记录——缺失已作为待确认项在阶段 3 处理时，**沿用用户已确认的处理方式**（提供路径 / 自动下载），不重复提问。环境报告无记录时，**不得跳过扫描**，**必须**向用户提问让其决策如何处理：
+若上述均未找到，先核对阶段 1 环境检测报告的 DevKit 记录——缺失已作为待确认项在阶段 3 处理时，**沿用用户已确认的处理方式**（提供路径 / 自动下载），不重复提问。环境报告无记录时，**不得跳过扫描**，**必须**向用户提问让其决策如何处理（若当前处于非 aarch64 宿主机导致无法本地运行 DevKit CLI，请一并参考 [devkit-download.md](references/devkit-download.md) §3 处理）：
 
 ```
-question: "未在系统中检测到 DevKit，如何继续阶段 4 扫描？"
+question: "未在系统中检测到 DevKit（鲲鹏源码迁移扫描工具，用于定位 x86 专属语法和依赖问题）。如何继续阶段 4 扫描？"
 options:
-  - id: provide_path   label: "我知道路径，手动提供 DevKit 安装路径"
-  - id: download       label: "由 Skill 自动下载安装 DevKit"
+  - id: provide_path   label: "我已知晓路径，手动提供 DevKit 安装路径"
+  - id: download       label: "由 Skill 自动下载安装 DevKit（推荐）"
   - id: abort          label: "中止阶段 4"
 ```
 
@@ -123,13 +123,13 @@ cat $DEVKIT_REPORT_DIR/*.csv 2>/dev/null | head -50
 | 类型大小假设（`int`/`uintptr` 宽度） | Suggestion（建议） | 建议改用明确宽度类型 |
 | 字节序假设 | Suggestion（建议） | 建议使用 `encoding/binary` 标准库 |
 
-> **DevKit 对 Plan 9 汇编零覆盖（预期行为，实测确认）**：DevKit 的 Go 扫描器不做 Plan 9 汇编语法（`TEXT ·name(SB)`、`MOVQ x+0(FP)`、CRC32L、MOVOU 等）的 x86 专属指令识别——**0 规则项时，迁移范围仍以阶段 2 入口登记 + 用户确认范围为准**（含手写 Plan 9 汇编的项目）；含 CGO 的项目用 `-s go,c,c++,asm` 多类型扫描仍可获得 C 侧结果。
+> **DevKit 对 Plan 9 汇编零覆盖（预期行为）**：DevKit 的 Go 扫描器不做 Plan 9 汇编语法（`TEXT ·name(SB)`、`MOVQ x+0(FP)`、CRC32L、MOVOU 等）的 x86 专属指令识别——**0 规则项时，迁移范围仍以阶段 2 入口登记 + 用户确认范围为准**（含手写 Plan 9 汇编的项目）；含 CGO 的项目用 `-s go,c,c++,asm` 多类型扫描仍可获得 C 侧结果。
 
 ## 4.2 源码/构建适配修改
 
 扫描完成后，按以下顺序进行源码与构建配置适配。所有修改须遵循**双架构兼容**原则：修改后 x86 和 kunpeng 均能正常编译，不删除任何原有的 x86 实现。
 
-**先按来源分流（仅在命中时执行）**：核对阶段 2 报告，发现独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，必须读取 [Native 迁移参考](references/native-loader-migration.md) §2～§4。独立 C/C++（含 Native 生成链的非生成源码）限域委托 `cpp-kunpeng-migration`；对 Sonic Native 仅识别是否存在及原 JIT/SL 模式，用于 `asm2arm_tool` 参数选择，所有阶段及委托子任务均不得分析生成的 Native 代码具体逻辑。按最新代码获取工具（见 Native 迁移参考 §3），所有 Native 产物仅由 `asm2arm_tool` 按原模式生成并集成。Native 以 NEON 保底；当前 CPU 支持 SVE 时，额外使用配套 SVE 输入和 `--features=+sve` 参数生成 SVE，后续同时保留 NEON/SVE 两条路线；运行时该 SVE 产物已生成且 CPU 支持全部所需特性才选择 SVE，否则选择 NEON。来源不明、必需输入或工具缺失时记录阻塞，不把生成物转交手写 Plan9 或 CGO 流程。
+**先按来源分流（仅在命中时执行）**：核对阶段 2 报告，发现独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，读取 [Native 迁移参考](references/native-loader-migration.md) §2～§4 并按该参考执行——独立 C/C++ 限域委托 `cpp-kunpeng-migration`；Sonic Native 仅通过 `asm2arm_tool` 按原模式生成并集成（不分析生成代码逻辑；NEON 保底，CPU 支持 SVE 时额外用 `--features=+sve` 生成并接入 SVE 路线）。来源不明、必需输入或工具缺失时记录阻塞，不转交手写 Plan9 或 CGO 流程。
 
 avo 生成源按阶段 3 的路线选择分流：选 avo 生成的按 [avo 生成链迁移参考](references/avo-generation.md) §4 再生成并集成，其文件不进 CPG/算子匹配；选算子匹配的按 §4.2.2 原流程。同一路径只走一条，不双重处理。
 
@@ -207,7 +207,7 @@ build:linux_arm64_cgo --define=CGO_ENABLED=1
 
 #### Blade
 
-确保 Blade 版本 >= 3.0 以支持 arm64。在 BUILD 文件中：
+确保 Blade 版本支持的架构满足项目需求（Blade 2.0 起支持 arm64，Go 目标建议 >= 3.0）。在 BUILD 文件中：
 
 ```python
 go_binary(
@@ -226,7 +226,7 @@ go_binary(
 
 > 阶段 3 确认范围内可达的 x86 汇编业务入口必须在 arm64 上具有等价实现。按构建条件与实际分派核对入口覆盖。
 
-在 DevKit 扫描完成后，对已确认迁移的普通 Plan 9 执行[属性图、原子规则及算子生成流程](../references/plan9-operator-workflow.md)。涉及识别资产（原子库 / 算子库 / 算子优化库）的结构、新增算子或双引擎差分时，读取[三库架构参考](references/plan9/operator-libraries.md)。同一入口有可达且契约等价的 SSE2、AVX、AVX2、AVX-512 等源向量版本时，优先参考其实际向量工作区域。**候选生成仅来自三库（三库未覆盖跳过政策见主控「核心原则」）。含 SIMD 指令的手写 Plan 9 统一走算子流程（P0 门禁+候选约束）。按项目 Go 的实际支持逐形式使用助记符或经独立核验的 `WORD`，接入真实入口并保留适用回退。阶段 5 先验证差分与分派，再按同入口实测选型。含 SIMD 指令（SSE2 及以上）的手写 Plan 9 统一走算子流程——前置 P0 门禁，按内核分派矩阵与「SVE/NEON 候选生成约束」生成候选；性能交付形态统一为算子流程；方法一（手写 arm64）仅用于兼容迁移场景。
+在 DevKit 扫描完成后，对已确认迁移的普通 Plan 9 执行[属性图、原子规则及算子生成流程](../references/plan9-operator-workflow.md)。涉及识别资产（原子库 / 算子库 / 算子优化库）的结构、新增算子或双引擎差分时，读取[三库架构参考](references/plan9/operator-libraries.md)。同一入口有可达且契约等价的 SSE2、AVX、AVX2、AVX-512 等源向量版本时，优先参考其实际向量工作区域。**候选生成仅来自三库（三库未覆盖跳过政策见主控「核心原则」）。含 SIMD 指令（SSE2 及以上）的手写 Plan 9 统一走算子流程——前置 P0 门禁，按内核分派矩阵与「SVE/NEON 候选生成约束」生成候选；按项目 Go 的实际支持逐形式使用助记符或经独立核验的 `WORD`，接入真实入口并保留适用回退；阶段 5 先验证差分与分派，再按同入口实测选型。** 方法一（手写 arm64）仅用于无 SIMD 向量化需求的兼容迁移场景。
 
 #### 4.2.2.1 Go 汇编迁移方法
 
@@ -365,7 +365,7 @@ func Bswap64(v uint64) uint64 {
 2. 包内存在该类兜底文件时，新增实现文件的 tag **必须显式排除**对应的负向标签（`arm64 && !noasmtest`），否则挂上负向标签构建时实现与兜底同时入选，同名符号重声明；
 3. 顺带核对兜底文件自身的 tag：旧式裸 `!amd64` 形态未排除 arm64 时，建议同步升级为 `(!amd64 && !arm64) || noasmtest`，保持"实现文件互斥 + 兜底独占负向标签"的结构（参考典型多架构项目 `internal/cpu` 的 detect 文件组结构）。
 
-违反第 2 条的后果（实测）：`GOARCH=arm64 go build -tags noasmtest` 报 `X redeclared in this block`。
+违反第 2 条的后果：`GOARCH=arm64 go build -tags noasmtest` 会报 `X redeclared in this block`。
 
 ```go
 // 原有：src/arch/cache_amd64.go
@@ -390,11 +390,11 @@ func CacheLineSize() int {
 }
 ```
 
-> **新增架构时的排除式标签连锁（实测教训）**：项目已有的 `!amd64` 排除式回退文件（`*_other.go`、`detect.go` 等）在 arm64 上同样成立，新增 `*_arm64.go` 时会与之重声明冲突（`cpuArchLevel redeclared`，实测连锁 5 个文件）——所有 `!amd64` 排除式回退文件须统一重审为 `(!amd64 && !arm64) || noasmtest` 类条件（`+build` 行同步）；更稳妥的项目写法是 `amd64 || arm64` 排他式正向标签 + 显式回退。
+> **新增架构时的排除式标签连锁**：项目已有的 `!amd64` 排除式回退文件（`*_other.go`、`detect.go` 等）在 arm64 上同样成立，新增 `*_arm64.go` 时会与之重声明冲突——所有 `!amd64` 排除式回退文件须统一重审为 `(!amd64 && !arm64) || noasmtest` 类条件（`+build` 行同步）；更稳妥的项目写法是 `amd64 || arm64` 排他式正向标签 + 显式回退。
 
 #### 4.2.5a 负向标签恢复（项目曾整体禁用 arm64 的场景）
 
-> 适用条件：阶段 2 登记"上游通过 `!arm64` 负向标签禁用了全部或大量 arm64 构建"（如 without-arm 分支恢复支持）。
+> 适用条件：阶段 2 登记"上游通过 `!arm64` 负向标签禁用了全部或大量 arm64 构建"的场景。
 > 此场景的修改主体是**剥离负向标签**而非新增 arm64 实现文件，与上文"补全"路径互为反向。
 
 **分类判定（每处 `!arm64` 逐一过表）**：
@@ -417,8 +417,6 @@ GOARCH=amd64 go list -f '{{.GoFiles}}' ./... > /tmp/amd64_files.txt
 - 同一包内 arm64 与 amd64 文件集**不得有交集**（同名符号重声明）。
 - 兜底文件（`!amd64 && !arm64` 形态）在两个架构下都不得与实现文件同时入选。
 - 版本拆分后的文件（如 `go1.17`）须确认在目标 Go 版本下正确入选/排除。
-
-**实测案例规模参考**：gomonkey without-arm 分支恢复 linux/arm64——27 处 `!arm64` 剥离 + 7 个新增 arm64 实现文件，互斥核查通过后全量测试一次性全绿。
 
 ***
 
@@ -466,12 +464,12 @@ var size int64 = 0x7FFFFFFF
 
 ```bash
 # 检查 CGO 代码中是否还有未隔离的 x86 intrinsics
-grep -rn --exclude-dir={.git,.svn,.hg,.idea,.vscode,.vs,.zcode,.opencode,.claude,.cursor,.codex,.continue,.codeium,.tabnine,.windsurf,.trae,.cline,.copilot,.roo,.augment,.agent,node_modules,.venv,venv,__pycache__,.cache,.gradle,.tox,.pytest_cache,.mypy_cache,.devcontainer} '_mm\|_mm256\|_mm512\|__m128\|__m256\|__m512' \
+grep -rn --exclude-dir={.git,.svn,.hg,.idea,.vscode,.vs,.zcode,.opencode,.claude,.cursor,.codex,.continue,.codeium,.tabnine,.windsurf,.trae,.cline,.copilot,.roo,.augment,.agent,.gemini,.agents,.aider,node_modules,.venv,venv,__pycache__,.cache,.gradle,.tox,.pytest_cache,.mypy_cache,.devcontainer} '_mm\|_mm256\|_mm512\|__m128\|__m256\|__m512' \
   --include="*.go" $PROJECT_ROOT \
   | grep -v '__x86_64__\|__aarch64__\|//.*_mm'
 
 # 检查是否还有未隔离的 x86 内联汇编
-grep -rn --exclude-dir={.git,.svn,.hg,.idea,.vscode,.vs,.zcode,.opencode,.claude,.cursor,.codex,.continue,.codeium,.tabnine,.windsurf,.trae,.cline,.copilot,.roo,.augment,.agent,node_modules,.venv,venv,__pycache__,.cache,.gradle,.tox,.pytest_cache,.mypy_cache,.devcontainer} '__asm__\|asm volatile' --include="*.go" $PROJECT_ROOT \
+grep -rn --exclude-dir={.git,.svn,.hg,.idea,.vscode,.vs,.zcode,.opencode,.claude,.cursor,.codex,.continue,.codeium,.tabnine,.windsurf,.trae,.cline,.copilot,.roo,.augment,.agent,.gemini,.agents,.aider,node_modules,.venv,venv,__pycache__,.cache,.gradle,.tox,.pytest_cache,.mypy_cache,.devcontainer} '__asm__\|asm volatile' --include="*.go" $PROJECT_ROOT \
   | grep -v '__x86_64__\|__aarch64__\|#if'
 ```
 
@@ -486,12 +484,13 @@ grep -rn --exclude-dir={.git,.svn,.hg,.idea,.vscode,.vs,.zcode,.opencode,.claude
 ```bash
 # 每个本次触碰过的包执行：负向标签下逐符号收集命中文件数
 PKG=<相对包路径>
-for SYM in $(GOOS=linux GOARCH=arm64 go list -f '{{.GoFiles}}' -tags noasmtest "$PKG" 2>/dev/null \
-    && grep -h '^func ' "$PKG"/*.go | grep -oE 'func [A-Za-z_][A-Za-z0-9_]*' | sort -u | awk '{print $2}'); do
-    HITS=$(GOOS=linux GOARCH=arm64 go list -f '{{range .GoFiles}}{{println .}}{{end}}' -tags noasmtest "$PKG" \
-        | while read -r F; do grep -l "func ${SYM}(" "$PKG/$F" 2>/dev/null; done | sort -u | wc -l)
-    [ "$HITS" -gt 1 ] && echo "互斥冲突: $SYM 命中 $HITS 个文件（noasmtest 下重声明）"
-done
+if GOOS=linux GOARCH=arm64 go list -f '{{.GoFiles}}' -tags noasmtest "$PKG" >/dev/null 2>&1; then
+    for SYM in $(grep -h '^func ' "$PKG"/*.go 2>/dev/null | grep -oE 'func [A-Za-z_][A-Za-z0-9_]*' | sort -u | awk '{print $2}'); do
+        HITS=$(GOOS=linux GOARCH=arm64 go list -f '{{range .GoFiles}}{{println .}}{{end}}' -tags noasmtest "$PKG" \
+            | while read -r F; do grep -l "func ${SYM}(" "$PKG/$F" 2>/dev/null; done | sort -u | wc -l)
+        [ "$HITS" -gt 1 ] && echo "互斥冲突: $SYM 命中 $HITS 个文件（noasmtest 下重声明）"
+    done
+fi
 ```
 
 更直接的对拍预检（快速路径，能抓绝大多数形态）：

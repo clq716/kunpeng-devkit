@@ -64,7 +64,7 @@ Blade 构建系统的版本过旧不支持 arm64，或 BUILD 文件中的 Go 目
 
 ### 修复方法
 
-1. 确认 Blade 版本 >= 3.0：
+1. 确认 Blade 版本支持 arm64（Blade 2.0 起支持，Go 目标建议 >= 3.0）：
 ```bash
 blade --version
 ```

@@ -95,7 +95,7 @@ COMPILE_CMD="CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app ./cmd/app
 ### Blade 项目
 
 ```bash
-# 确认 blade 可用（版本需 >= 3.0 以支持 arm64）
+# 确认 blade 可用（Blade 2.0 起支持 arm64，Go 目标建议 >= 3.0）
 blade --version 2>/dev/null
 
 COMPILE_CMD="blade build <目标> 2>&1"
@@ -105,9 +105,9 @@ COMPILE_CMD="blade build <目标> 2>&1"
 
 ## 2. 循环编译修复主流程
 
-涉及独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，先读取阶段 4 的来源/委托记录及 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5，再按下方循环处理。Sonic Native 仅按已识别的存在性与 JIT/SL 模式确定工具参数，排错也不得分析生成代码具体逻辑，所有生成及重新生成必须且只能通过 `asm2arm_tool`。普通 Go 文件内嵌 CGO、手写 Plan9 和其他错误继续走原有两级查询；生成物的文件后缀不能改变其来源分类，原 JIT/SL 模式不得因报错擅自互换。
+涉及独立 C/C++、Sonic Loader JIT 或工具生成的静态 Native 时，先读取阶段 4 的来源/委托记录及 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5，再按下方循环处理：所有 Sonic Native 生成及重生成必须且只能通过 `asm2arm_tool` 按原模式执行，不分析生成代码逻辑，也不得因后缀或报错转交手写 Plan 9 或 CGO。
 
-avo 来源内核按阶段 3 选择分流：选 avo 生成路线的产物同属生成器产物，`.s` 后缀不把手写 Plan9 规则套用其上；生成与再生成只能经 avo 生成器（arm64 分支），排错回到 avo 源文件修改后重新生成，验证按黑盒口径（双架构构建、功能/差分、边界输入）执行，详见 [avo 生成链迁移参考](../source-migration-scan/references/avo-generation.md) §5。
+avo 来源内核按阶段 3 选择分流：选 avo 生成路线的产物排错须回到 avo 源文件修改后重新生成，按黑盒口径（双架构构建、功能/差分、边界输入）验证，详见 [avo 生成链迁移参考](../source-migration-scan/references/avo-generation.md) §5。
 
 ```
 ATTEMPT = 1
@@ -206,14 +206,14 @@ while true:
 ```
 question:
   header: "代码仓权限"
-  question: "编译过程中检测到代码仓 <仓库名/URL> 无访问权限（错误：<错误摘要>）。请提供已下载好的代码仓本地路径，或选择处理方式："
+  question: "编译过程中无法访问私有代码仓库 <仓库名/URL>（原因：<错误摘要>），需要您协助提供本地已下载的代码路径或选择处理方式："
   options:
-    - label: "提供本地路径"
-      description: "我已在本地下载好该代码仓，将在后续提供路径"
+    - label: "提供本地代码仓路径（推荐）"
+      description: "在自定义输入中填写已下载好的代码仓本地路径，Skill 将隔离复制到工作目录继续编译"
     - label: "跳过该依赖"
-      description: "暂不处理该依赖，继续编译其他目标（可能导致后续链接错误）"
+      description: "暂不处理该依赖并继续编译其他目标（若主流程强依赖它，后续可能出现链接报错）"
     - label: "中止迁移"
-      description: "中止整个迁移流程"
+      description: "终止整个迁移流程，保留现有工作目录产物"
   multiSelect: false
 ```
 
@@ -285,7 +285,7 @@ REAL_ERRORS=$(grep -cE "^# |: error:|error: |undefined:" $LOG_FILE 2>/dev/null |
 
 ## 5. 错误修复查询（两级）
 
-**来源路由优先**：独立 C/C++ 与 Native 生成链（JIT/SL）先按阶段 4 记录和 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 回到原委托或生成流程；未记录来源的新错误先补查来源。仅涉及 Native 生成链时，只依据工具/构建日志修正输入配置、参数或集成代码，再通过 `asm2arm_tool` 重新生成；不得分析生成代码具体逻辑或手改生成机器码、静态汇编、元数据，不得用通用案例擅自互换 JIT/SL，或以新增纯 Go、CGO、标量实现规避 Native 适配；CGO 的 `disable` 决策不适用于该链。Native 修复继续沿用源头命名和 NEON 保底；当前 CPU 支持 SVE 时，重新生成也须添加 `--features=+sve` 的 SVE 生成轮，后续同时保留 NEON/SVE 两条路线与运行时分发条件。下方速查表、案例库和 Plan9 专项排错继续用于其原有代码范围。
+**来源路由优先**：独立 C/C++ 与 Native 生成链（JIT/SL）错误按阶段 4 记录和 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 回到原委托或 `asm2arm_tool` 流程（不分析生成代码逻辑、不擅自互换 JIT/SL 或改用纯 Go/CGO 规避；CPU 支持 SVE 时保持 NEON/SVE 双路线重新生成）。下方速查表、案例库与 Plan 9 专项排错用于其原有代码范围。
 
 **首要依据**：先核对 `$WORK_DIR/reports/devkit-*/` 的扫描建议，再按下方速查表 → 案例库顺序修复。
 
@@ -344,7 +344,7 @@ cat >> $FIX_LOG << EOF
 时间：$(date)
 错误摘要：<错误类型，如 "asm: unknown instruction MOVD in foo_arm64.s">
 错误根因：<根因分析，如 "arm64 汇编使用了错误的指令助记符">
-修复操作：<具体修改，如 "在 src/math/foo_arm64.s:23 将 MOVD 改为 MOVD ">
+修复操作：<具体修改，如 "在 src/math/foo_arm64.s:23 将 MOVQ 改为 MOVD">
 参考案例：<速查表表名 / migration-cases 案例ID / 阶段 4 汇编技术核查记录，若有>
 修改文件：<文件路径>
 修改范围：<行号>
@@ -356,18 +356,18 @@ EOF
 
 ## 7. 编译成功后收尾
 
-涉及 Native 生成链（JIT/SL）时，先按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 通过工具记录、构建结果及黑盒测试验证实际 Loader/静态调用路径与目标平台行为，不分析生成代码具体逻辑。当前 CPU 支持 SVE 时，后续同时保留并验证 NEON/SVE 两条路线；核对 NEON 保底及“对应 SVE 产物已生成且运行 CPU 支持全部所需特性才选择 SVE”的分发配置，并确认 x86 逻辑未改。将实际重新生成、集成和验证证据及未执行项写入 `fix_history.txt` / `source_changes.txt`；编译成功不能证明性能无劣化。下方 §7.1 继续验证原有手写 Plan9（含其纯 Go 替代），不把工具生成的静态 Native 当作手写汇编；§7.2 通用收尾仍执行。
+涉及 Native 生成链（JIT/SL）时，按 [Native 迁移参考](../source-migration-scan/references/native-loader-migration.md) §5 执行黑盒与构建验证（确认 NEON 保底、按需 SVE 双路线分发配置以及 x86 逻辑未改），并将生成、集成和验证证据记入 `fix_history.txt` / `source_changes.txt`。下方 §7.1 继续验证原有手写 Plan 9（含其纯 Go 替代），§7.2 执行通用收尾。
 
 ### 7.1 Go 汇编专项验证（条件执行）
 
 先读取 `$WORK_DIR/reports/fix_history.txt` 的阶段 4 改造记录并核对实际源码。涉及 Go 汇编迁移（含纯 Go 替代）时，执行阶段 4 记录的验证计划和下列检查；专项依据缺失时返回阶段 4 的 4.2.2 补充技术核查。
 
-**验证步骤（z08 精简，循环直到全部通过）**：
+**核心验证步骤**：
 
 1. **双架构编译**：arm64 + amd64 `go build`，加 `go vet`
-2. **全量测试**：项目已有测试 + noasmtest 双配置
-3. **基准测试**：3 轮自适应（`plan9_verify_entries.py --rounds-adaptive`），方向明确即停
-4. **修复循环**：有失败 → 修复 → 回到 1（**无次数上限，直到正确**）
+2. **全量测试**：项目已有测试 + `noasmtest` 等负向回退标签双配置
+3. **基准测试**：自适应轮次（`plan9_verify_entries.py --rounds-adaptive`），方向明确即停
+4. **修复循环**：有失败 → 按归因规则修复 → 回到 1（受第 2 节收敛保护与候选两轮修正撤回规则约束）
 
 详细纪律（测试复用三级优先 / P0-2 压测 / 停滞检测 / 择优规则）见 [workflow「阶段 5 及 6」](../references/plan9-operator-workflow.md#阶段-5-及-6)——本节不重复。
 

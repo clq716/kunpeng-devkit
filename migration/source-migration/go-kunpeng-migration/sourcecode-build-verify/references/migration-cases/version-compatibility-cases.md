@@ -171,8 +171,7 @@ Bazel 项目使用的 rules_go 版本过旧，不支持 arm64 平台工具链。
 # go_rules_version = "v0.29.0"
 
 # 升级到支持 arm64 的版本
-# 国内网络注意：mirror.bazel.build 与 github.com 直连不可达时，
-# 在 urls 前加代理前缀 https://ghfast.top/ 或 https://gh-proxy.com/（见 build-tools-reference.md 镜像约定）
+# 网络受限时，可替换为可达内部镜像或离线预下载包（见 build-tools-reference.md 镜像约定）
 go_rules_version = "v0.39.1"
 http_archive(
     name = "io_bazel_rules_go",

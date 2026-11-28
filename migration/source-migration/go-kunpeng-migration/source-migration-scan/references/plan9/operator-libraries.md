@@ -28,7 +28,7 @@ ARM64 展开引用                   （源端形状，amd64 世界）          
   `optimizations/kernels.json`（整函数模板，正文在 `optimizations/kernels/<id>/`）与
   `optimizations/regions.json`（区域模板，正文在 `optimizations/regions/<id>.s.tmpl`），
   其 `region_match.required` / `semantic` / `variant` / `features` 即实现档位声明，
-  本轮不迁移文件、只做字段级引用。
+  由算子优化库提供字段级引用。
 
 ## 2 算子库条目 schema
 
@@ -129,9 +129,7 @@ ARM64 展开引用                   （源端形状，amd64 世界）          
 （`bindings/derives` 完整）、步长不匹配负例被拒；掩码扫描参数化 pattern 以宽度
 绑定命中 16/32 字节两种 ISA 拼写（bounded-first-difference 召回不减，已有证明
 不被降级）；`python3 -B scripts/plan9_atoms.py export --check` 全绿（域表再生
-一致 + 边界行为抽样）；用例集 `optimizations/tests/cases.json` 可加载。基线最初
-在实际项目迁移中校准，校准结论已沉淀为上述仓内资产；**不得以"曾在其他项目跑过"
-替代门禁执行**。
+一致 + 边界行为抽样）；用例集 `optimizations/tests/cases.json` 可加载。每次变更须实际执行上述门禁检查。
 
 ## 3 识别引擎与接入
 
@@ -175,12 +173,10 @@ ARM64 展开引用                   （源端形状，amd64 世界）          
    `optimizations/tests/cases.json` 套件（算子优化库职责，与识别解耦）。
 3. 在维护语料库的 `<场景>/` 加正负例汇编，跑双引擎对比至
    proof 级逐字段一致或 recall 级与 anchors 对齐。
-4. **语义差分门禁（z04 强制）**：每个 region 模板入库时必须附带最小语义差分
+4. **语义差分门禁（强制）**：每个 region 模板入库时必须附带最小语义差分
    fixture——正例 = 契约语义（如"每单元复位"），负例 = 违反契约（如"循环外
    一次清零+体内链接"）；门禁命令 = `plan9_tests.py select --semantics <该族
-   语义> --reuse <正例套件> && render && go test`——**语义差分不通过不入库**
-   （实测教训：模板语义缺陷在项目级差分测试才暴露，返工 43 分钟；入库时一例
-   即可拦截）。
+   语义> --reuse <正例套件> && render && go test`——**语义差分不通过不入库**。
 5. `python3 -B scripts/plan9_pipeline.py coverage` 通过（含三库审计段：
    每族的 pattern 数、三档实现有无、契约一致性、无悬空引用）。
 6. 扩充谓词或 shape 能力时改 `plan9_recognition.py`，并同步本文第 2 节的字典。
@@ -208,9 +204,7 @@ L2 引擎能力扩展（pattern 语言缺构造，如 phases/宽度绑定/角色
 
 **边界**：结果流族（byte-count-equal、bounded-first-difference）与打包、混合编码族
 的完整证明依赖路径敏感分析或结果流核对，现阶段以 recall pattern + obligations 补证
-接入；`GRAPH_ONLY` 底线（引用不能代替结果流证明）不变。**多状态机内核**（LZ77 parse、
-Huffman 表构建等数据依赖复杂、无法用形状+契约描述的内核）明确不做算子化，走
-arm64-performance-patterns.md 的定式指引与 agent 设计。
+接入；`GRAPH_ONLY` 底线（引用不能代替结果流证明）不变。**多状态机内核**（数据依赖复杂、无法用单一形状+契约描述的内核）不做整函数算子化，按 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) 桶 4 的配方组合或跳过策略处理。
 
 **算法级替换算子**（如 hash-index-update 的 MUL+LSR → CRC32C）引入新义务类型
 `rehash_equivalence`：输出允许随多项式不同，但哈希仅用于候选筛选、表内自洽、

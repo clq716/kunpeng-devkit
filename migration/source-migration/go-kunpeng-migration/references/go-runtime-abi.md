@@ -21,8 +21,7 @@
 **迁移含义**：
 - amd64 上 `MOVQ double, DX; JMP (DX)` 的正确 arm64 对应是
   `MOVZ/MOVK → R26` + `LDR R17, [R26]` + `BR (R17)`——**不是**任意非参数寄存器。
-- 初版用 R17 装载 funcval 会导致 R26 在进入 makeFuncStub 前被覆盖，
-  所有经 `reflect.MakeFunc` 构造的函数桩在运行时读垃圾 rtype 而崩溃（SIGSEGV）。
+- 若误用非 R26 寄存器（如 R17）装载 funcval，会在进入 `makeFuncStub` 前破坏闭包上下文，导致所有经 `reflect.MakeFunc` 构造的函数桩在运行时读到无效 `rtype` 而触发崩溃（SIGSEGV）。
 - 映射规则：C06（间接调用）、C92（受限间接跳转）、S162（MOVZ/MOVK 立即数装载）。
 
 ## 2. 寄存器角色总表
