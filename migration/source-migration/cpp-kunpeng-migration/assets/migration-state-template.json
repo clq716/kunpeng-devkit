@@ -2,12 +2,9 @@
   "task_id": "<TASK_ID，如 myproj-20261022-153000>",
   "source_root": "<原始源码目录绝对路径>",
   "work_dir": "<WORK_DIR 绝对路径>",
-  "overall_goal": {
-    "description": "<用一句话描述本次迁移任务，须注明要编译的主要产物作为目标，如：将 foo-1.2.3 从 x86_64 迁移到鲲鹏 aarch64，实现双架构兼容构建，aarch64 下编译产出 foo 可执行文件与 libfoo.so>"
-  },
+  "overall_goal_description": "<用一句话描述本次迁移任务，须注明要编译的主要产物作为目标，如：将 foo-1.2.3 从 x86_64 迁移到鲲鹏 aarch64，实现双架构兼容构建，aarch64 下编译产出 foo 可执行文件与 libfoo.so>",
   "skill": {
-    "main_skill_md": "migration/source-migration/cpp-kunpeng-migration/SKILL.md",
-    "expected_phase_count": 3
+    "main_skill_md": "migration/source-migration/cpp-kunpeng-migration/SKILL.md"
   },
   "timeline": [
     { "id": 1, "name": "环境检测与准备", "start_time": "<YYYY-MM-DD HH:MM:SS，未开始时为 null>", "end_time": "<YYYY-MM-DD HH:MM:SS，未结束时为 null>" },
@@ -18,6 +15,30 @@
     { "id": 6, "name": "迁移总结报告", "start_time": null, "end_time": null }
   ],
   "phases": [
+    {
+      "id": 1,
+      "name": "环境检测与准备",
+      "goal": "<确认 Kunpeng 环境具备编译条件，输出环境检测报告与待确认项清单>",
+      "skill_md": "migration/source-migration/cpp-kunpeng-migration/environment-prepare/environment-prepare.md",
+      "status": "pending",
+      "detail": null
+    },
+    {
+      "id": 2,
+      "name": "依赖分析与 Kunpeng 兼容性探测",
+      "goal": "<分析项目全部外部依赖并评估 Kunpeng 兼容性，输出依赖分析报告、待确认项清单与待切换清单>",
+      "skill_md": "migration/source-migration/cpp-kunpeng-migration/dependency-analysis/dependency-analysis.md",
+      "status": "pending",
+      "detail": null
+    },
+    {
+      "id": 3,
+      "name": "汇总待确认项与用户确认",
+      "goal": "<汇总阶段 1、2 的待确认项并获得用户明确确认，未确认前不得进入阶段 4>",
+      "skill_md": "migration/source-migration/cpp-kunpeng-migration/SKILL.md",
+      "status": "pending",
+      "detail": null
+    },
     {
       "id": 4,
       "name": "源码迁移扫描与适配",

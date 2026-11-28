@@ -16,7 +16,7 @@ metadata:
 - **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主 agent 在阶段 3 统一提问
 - **一次性信息收集**：所有需要用户提供的信息**在阶段 3 一次性问清楚**，不在后续流程中反复打断用户
 - **子仓库优先**：存在私有仓库依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
-- **压缩恢复**：上下文被压缩（compact）后，立即重新读取本 SKILL.md 与 `$WORK_DIR/migration-state.json`，再读取当前阶段的执行文档（阶段 4/5/6 直接取 `phases[].skill_md`；阶段 1/2 按「子 Skill」表定位入口文档；阶段 3 无子 Skill，按本 SKILL.md 阶段 3 章节执行），再继续执行——防止压缩丢失阶段状态与执行细节
+- **阶段状态恢复**：每个阶段开始时，必须重新读取 `$WORK_DIR/migration-state.json`，并根据当前 phase 的 `skill_md` 重新读取对应执行文档（阶段 3 指向本 SKILL.md，按阶段 3 章节执行）。若当前阶段规划与 migration-state.json 记录的状态不一致，一律以 migration-state.json 中的状态为准
 
 ---
 
@@ -78,16 +78,16 @@ PROJECT_ROOT="$WORK_DIR/source/$(basename $SOURCE_ROOT)"   # 后续阶段统一�
 - `task_id`：本次迁移任务目录名（创建时填入，任务复用与压缩恢复时以此定位 `WORK_DIR`）
 - `source_root`：用户指定的原始源码目录绝对路径（用于识别同一项目的未完成任务）
 - `work_dir`：工作目录绝对路径（创建时填入）
-- `overall_goal`：`description`（一句话描述本次迁移任务，须注明要编译的主要产物作为目标，创建时从用户任务描述提炼）
-- `skill`：`main_skill_md`（主 SKILL 路径）/ `expected_phase_count: 3`
+- `overall_goal_description`：一句话描述本次迁移任务，须注明要编译的主要产物作为目标，创建时从用户任务描述提炼
+- `skill`：`main_skill_md`（主 SKILL 路径）
 - `timeline[]`：全部 6 个阶段的起止时间记录，每项含 `id`（阶段编号 1-6）、`name`、`start_time`、`end_time`，时间字段统一在此结构体维护
-- `phases[]`：仅跟踪阶段 4、5、6，每个 phase 含 `id`（与 `timeline[]` 阶段编号一致：4 / 5 / 6）、`name`、`goal`、`skill_md`（该阶段子 Skill 入口文档路径）、`status`、`detail`；仅 phase 5（编译验证循环）另含 `steps[]` 字段预留（承载编译循环内部子步骤，暂不启用），phase 4、6 无此字段
+- `phases[]`：跟踪全部 6 个阶段，每个 phase 含 `id`（与 `timeline[]` 阶段编号一致：1 / 2 / 3 / 4 / 5 / 6）、`name`、`goal`、`skill_md`（该阶段执行文档路径）、`status`、`detail`；仅 phase 5（编译验证循环）另含 `steps[]` 字段预留（承载编译循环内部子步骤，暂不启用），其余 phase 无此字段
 
 时间记录：所有 `start_time` / `end_time` 格式均为 `YYYY-MM-DD HH:MM:SS`，未开始/未结束时为 `null`。阶段 1-6 各阶段开始/结束时，写入 `timeline[]` 对应项（`id` 即阶段编号）的起止时间。
 
-更新规则：阶段 4-6 每个 phase 开始/结束时更新 `status`；阶段 5 每次编译后更新 `detail`（累计次数、失败报错数）。若某 phase 因人工介入中止，`status` 记为 `aborted`。
+更新规则：创建状态文件时，6 个 phase 的 `status` 均为 `pending`。每个阶段开始时，将对应 phase 置为 `in_progress` 并写入 `timeline[]` 的 `start_time`；正常完成时，将对应 phase 置为 `completed` 并写入 `end_time`。阶段 3 等待用户回复期间保持 `in_progress`。阶段 5 每次编译后更新 `detail`（累计次数、失败报错数）。若某 phase 因人工介入中止，`status` 记为 `aborted`。
 
-**压缩检测闸门（每个 phase 开始前强制执行）**：主 agent 读取 migration-state.json 并核验两项——`phases` 数量与 `expected_phase_count` 一致、当前待执行 phase 与 SKILL.md 阶段定义对应。任一不符即判定上下文已被压缩，**必须重新读取 SKILL.md 及对应子 Skill 文档后再继续，不得凭记忆执行**。核验通过后，将当前阶段名、步骤、累计进度打印到输出头部，再执行阶段操作。
+**压缩检测闸门（每个 phase 开始前强制执行）**：主 agent 读取 migration-state.json 并核验两项——`phases[]` 含且仅含 `id` 1-6 的六个阶段，并与 `timeline[]` 及 SKILL.md 阶段定义一一对应；当前待执行 phase 与实际流程一致。任一不符即判定上下文已被压缩，**必须重新读取 SKILL.md 及当前阶段 `skill_md` 指向的执行文档后再继续，不得凭记忆执行**。核验通过后，将当前阶段名、步骤、累计进度打印到输出头部，再执行阶段操作。
 
 ---
 
@@ -138,7 +138,7 @@ PROJECT_ROOT="$WORK_DIR/source/$(basename $SOURCE_ROOT)"   # 后续阶段统一�
 
 **本阶段目标**：确认 Kunpeng 环境具备编译条件，输出环境检测报告到 `$WORK_DIR/reports/environment_check_report.md`，并输出待确认项清单到 `$WORK_DIR/reports/stage_1_pending_items.md`。
 
-**阶段 1 执行边界**：主 agent 拉起子 agent 前写入 `timeline[]` 阶段 1 的 `start_time`；**阶段 1 完成后**（子 agent 返回）写入 `end_time`，读取待确认项清单，直接进入阶段 2（待确认项在阶段 3 统一提问）。
+**阶段 1 执行边界**：主 agent 拉起子 agent 前执行「压缩检测闸门」，将 phase 1 置为 `in_progress`，并写入 `timeline[]` 阶段 1 的 `start_time`；**阶段 1 完成后**（子 agent 返回），将 phase 1 置为 `completed` 并写入 `end_time`，再读取待确认项清单，直接进入阶段 2（待确认项在阶段 3 统一提问）。
 
 **待确认项场景**（每个冲突项 = 一条待确认项，子 agent 写入中间文件而非直接提问）：
 
@@ -158,7 +158,7 @@ PROJECT_ROOT="$WORK_DIR/source/$(basename $SOURCE_ROOT)"   # 后续阶段统一�
 
 **本阶段目标**：全面分析项目所有外部依赖，评估每个依赖的 Kunpeng 兼容性，输出依赖分析报告，并输出待确认项清单与待切换清单。
 
-**阶段 2 执行边界**：主 agent 拉起子 agent 前写入 `timeline[]` 阶段 2 的 `start_time`；**阶段 2 完成后**（子 agent 返回）写入 `end_time`，读取待确认项清单与待切换清单，进入阶段 3（待确认项在阶段 3 统一提问，待切换清单在阶段 3.4 经用户确认后切换）。
+**阶段 2 执行边界**：主 agent 拉起子 agent 前执行「压缩检测闸门」，将 phase 2 置为 `in_progress`，并写入 `timeline[]` 阶段 2 的 `start_time`；**阶段 2 完成后**（子 agent 返回），将 phase 2 置为 `completed` 并写入 `end_time`，再读取待确认项清单与待切换清单，进入阶段 3（待确认项在阶段 3 统一提问，待切换清单在阶段 3.4 经用户确认后切换）。
 
 **待确认项场景**（每个冲突项 = 一条待确认项，子 agent 写入中间文件而非直接提问）：
 
@@ -222,9 +222,9 @@ options:
 
 > **分支切换必须用户确认**：清单记录的 ARM 分支未必与当前项目实际一致，切错会导致编译错误极难排查、迁移成本陡增——未获用户逐项确认不得执行任何切换命令。切换在阶段 3 末尾完成，阶段 4 不再涉及分支切换。
 
-**阶段 3 执行边界**：进入本阶段时写入 `timeline[]` 阶段 3 的 `start_time`。
+**阶段 3 执行边界**：进入本阶段时执行「压缩检测闸门」，将 phase 3 置为 `in_progress`，并写入 `timeline[]` 阶段 3 的 `start_time`；等待用户回复及执行确认、切换期间保持 `in_progress`。
 
-**校验通过后**，核对 migration-state.json 的 `overall_goal.description` 与阶段 3 确认结果一致（用户确认改变了迁移目标时同步更新），随后写入 `timeline[]` 阶段 3 的 `end_time`，阶段 3 结束，进入阶段 4。
+**校验通过后**，核对 migration-state.json 的 `overall_goal_description` 与阶段 3 确认结果一致（用户确认改变了迁移目标时同步更新），随后将 phase 3 置为 `completed` 并写入 `timeline[]` 阶段 3 的 `end_time`，阶段 3 结束，进入阶段 4。
 
 ---
 
@@ -232,7 +232,7 @@ options:
 
 > 进入本阶段前，执行「压缩检测闸门」：读 migration-state.json、核验 phase 结构、打印状态头（当前阶段 4/6），并把 phase 4 置为 `in_progress`、写入 `timeline[]` 阶段 4 的 `start_time`。
 
-> **必须立即读取文件 `source-migration-scan.md` 获取完整执行步骤。**
+> **必须立即读取 [source-migration-scan/source-migration-scan.md](source-migration-scan/source-migration-scan.md) 获取完整执行步骤。**
 
 **本阶段目标**：先运行 DevKit 扫描发现源码 x86 专属问题，**扫描结束后**再根据报告结果完成构建系统配置适配与源码修改。
 
@@ -258,7 +258,7 @@ options:
 
 > 进入本阶段前，执行「压缩检测闸门」：读 migration-state.json、核验 phase 结构、打印状态头（当前阶段 5/6 及编译进度），并把 phase 5 置为 `in_progress`、写入 `timeline[]` 阶段 5 的 `start_time`。phase 5 每次编译后更新 `detail`（累计编译次数、失败报错数）；`steps[]` 字段保留用于承载编译循环内部子步骤，具体子步骤划分暂不启用。
 
-> **必须立即读取文件 `sourcecode-build-verify.md` 获取完整执行步骤。**
+> **必须立即读取 [sourcecode-build-verify/sourcecode-build-verify.md](sourcecode-build-verify/sourcecode-build-verify.md) 获取完整执行步骤。**
 
 **本阶段目标**：循环执行编译验证，直到编译成功或人工介入。
 
@@ -276,7 +276,7 @@ options:
 
 > 进入本阶段前，执行「压缩检测闸门」：读 migration-state.json、核验 phase 结构、打印状态头（当前阶段 6/6），并把 phase 6 置为 `in_progress`、写入 `timeline[]` 阶段 6 的 `start_time`。
 
-> **必须立即读取文件 `migration-summary.md` 获取完整执行步骤。**
+> **必须立即读取 [migration-summary/migration-summary.md](migration-summary/migration-summary.md) 获取完整执行步骤。**
 
 **本阶段目标**：汇总整个迁移过程，生成结构化总结报告，各阶段执行时长**从 migration-state.json 的 `timeline[]` 各项 `start_time`/`end_time` 读取**，报告还包含修改文件清单及修改点描述、重要提示与建议；并生成 patch 文件（含源码 + 构建配置改动，排除 `.so`/`.a` 等二进制文件）供归档与跨环境应用。
 
