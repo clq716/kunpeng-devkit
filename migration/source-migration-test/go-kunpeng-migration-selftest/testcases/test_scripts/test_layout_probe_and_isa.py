@@ -65,8 +65,8 @@ def test_flow_gc_safety_and_verify_entries_helpers():
 
 
 @pytest.mark.parametrize("script", [
-    "c2plan9.py", "go_layout_probe.py", "isa_lookup.py", "migration_workspace.py",
-    "plan9_tests.py", "plan9_verify_entries.py", "preflight_scan.py", "state_manager.py",
+    "c2plan9.py", "go_layout_probe.py", "go_verify_gate.py", "isa_lookup.py",
+    "migration_workspace.py", "plan9_verify_entries.py", "preflight_scan.py", "state_manager.py",
 ])
 def test_active_cli_help_smoke(script):
     r = subprocess.run([sys.executable, "-B", str(SCRIPTS / script), "--help"], capture_output=True, text=True, timeout=30)

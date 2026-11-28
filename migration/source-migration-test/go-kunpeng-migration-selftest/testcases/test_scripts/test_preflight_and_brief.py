@@ -34,6 +34,9 @@ def test_preflight_detects_missing_arm64_accel_and_comment_only_avo(tmp_path):
     res = preflight_scan.scan_project(tmp_path)
     accel_paths = [x["path"] for x in res["build_tags"]["missing_arm64_accel_files"]]
     assert accel_paths == ["internal/le/unsafe_enabled.go"]
+    assert "nounsafe" in res["build_tags"]["detected_negative_tags"]
+    assert "purego" in res["build_tags"]["detected_negative_tags"]
+    assert res["plan9_asm"]["files"][0]["has_go_fallback"] is False
     assert res["generators"]["avo"][0]["mentions_arm64"] is True
     assert res["generators"]["avo"][0]["has_real_arm64_codegen"] is False
     # Should route perf-kernel instead of misrouting to generator
@@ -107,3 +110,77 @@ def test_brief_groups_bmi2_and_detects_magic_and_gc_writes():
     assert any("CRC32C" in m["meaning"] for m in b0["fingerprints"]["magic_constants"])
     assert any("gc-pointer-writes" in r for r in b1["suggested_routes"])
     assert b1["c2plan9_recommended"] is False or isinstance(b1["c2plan9_recommended"], bool)
+    assert b0["fast_path"] is True
+    assert b0["recommended_tiers"] == ["hw_crc32"]
+
+
+def test_brief_locks_xxhash64_to_scalar_fast_path():
+    fake_cpg = {
+        "go_hosts": [{
+            "name": "writeBlocks",
+            "package": "xxhash",
+            "file": "xxhash/xxhash_asm.go",
+            "signature": "func writeBlocks(d *[4]uint64, b []byte) int",
+            "gc_pointer_slots": [],
+            "assembly": ["fn_xxh"],
+        }],
+        "functions": [{
+            "id": "fn_xxh",
+            "goarch": "amd64",
+            "name": "·writeBlocks",
+            "file": "xxhash/xxhash_amd64.s",
+            "line": 10,
+            "regions": [{"kind": "loop", "blocks": ["b0"]}],
+            "edges": [],
+            "blocks": [{
+                "id": "b0",
+                "reachable": True,
+                "live_in": [],
+                "instructions": [
+                    {"op": "IMULQ", "args": ["AX", "BX"], "operands": [{"value": 0x9E3779B185EBCA87}], "memory": [{"access": "read"}], "flow": ""}
+                    for _ in range(30)
+                ],
+            }],
+        }],
+    }
+    doc = brief.build_briefs(fake_cpg, None)
+    b = doc["briefs"][0]
+    assert b["matched_standard_kernel"] == "standard-kernel:xxhash64"
+    assert b["fast_path"] is True
+    assert b["recommended_tiers"] == ["scalar"]
+    assert "xxhash64/scalar.c" in b["standard_kernel_sources"]["scalar"]["src"]
+
+
+def test_prepare_uses_mtime_cache(tmp_path):
+    import prepare
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    work = tmp_path / "work"
+    bin_path = work / "build" / "plan9-cfg" / "plan9-cfg"
+    bin_path.parent.mkdir(parents=True)
+    bin_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    bin_path.chmod(0o755)
+    res = prepare.prepare(proj, work, build_go=None, force=False)
+    assert res["status"] == "available" and res["cached"] is True
+
+
+def test_preflight_excludes_negated_amd64_fallback_from_accel_tags(tmp_path):
+    import preflight_scan
+
+    assert (
+        preflight_scan.is_missing_arm64_accel_file(
+            "pkg/fallback.go",
+            "package pkg\n",
+            ["!amd64 || noasm || nounsafe"],
+        )
+        is False
+    )
+    assert (
+        preflight_scan.is_missing_arm64_accel_file(
+            "pkg/accel.go",
+            "package pkg\n",
+            ["(amd64 || ppc64le) && !nounsafe"],
+        )
+        is True
+    )

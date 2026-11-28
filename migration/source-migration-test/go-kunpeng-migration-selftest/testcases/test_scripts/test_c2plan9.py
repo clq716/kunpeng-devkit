@@ -124,3 +124,26 @@ def test_transpile_batch_merges_variants(tmp_path, monkeypatch):
     assert "// +build arm64,!noasm,gc" in s_txt
     assert "v0_k_LBB0_1" in s_txt and "v1_k_LBB0_1" in s_txt
     assert "func K0(x int) int" in go_txt and "func K1(x int) int" in go_txt
+
+
+def test_opt_level_passthrough(tmp_path, monkeypatch):
+    c_src = tmp_path / "k.c"
+    c_src.write_text("int k(int x) { return x; }\n", encoding="utf-8")
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        out_idx = cmd.index("-o") + 1
+        from pathlib import Path
+        Path(cmd[out_idx]).write_text(".text\nk:\n\tret\n", encoding="utf-8")
+        class R:
+            returncode = 0
+            stdout = ""
+        return R()
+
+    monkeypatch.setattr(c2plan9.subprocess, "run", fake_run)
+    monkeypatch.setattr(c2plan9, "batch_encode_words", lambda insns, *_: [])
+    res = c2plan9.transpile(c_src, "func K(x int) int", "armv8-a", "clang", "objdump", opt_level="O2")
+    assert res["opt_level"] == "O2"
+    assert "-O2" in seen["cmd"]
+    assert "// Clang: clang | -march=armv8-a | -O2" in res["asm"]

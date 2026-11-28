@@ -1,0 +1,83 @@
+{
+ "schema_version": 1,
+ "test_version": "20261129-1",
+ "started": "2026-11-29T00:33:18",
+ "env": {
+  "python": "3.14.4",
+  "machine": "x86_64",
+  "node": "DESKTOP-5UHGQC1",
+  "go": false
+ },
+ "stages": [
+  {
+   "name": "assets",
+   "items": [
+    {
+     "id": "assets:integrity",
+     "file": "plan9_asset_selftest.py",
+     "status": "pass",
+     "detail": "{\"contracts\": 40, \"standard_kernels\": 6, \"standard_kernel_tiers\": 14, \"playbooks\": 4, \"building_blocks\": 4, \"abi_examples\": 6, \"test_suites\": 28, \"isa_csv_rows\": 393}"
+    },
+    {
+     "id": "assets:links-and-refs",
+     "file": "plan9_asset_selftest.py",
+     "status": "pass",
+     "detail": "{\"passed\": true, \"scripts\": 19, \"failures\": []}"
+    },
+    {
+     "id": "assets:testcases-pytest",
+     "file": "testcases/test_assets",
+     "status": "pass",
+     "detail": "rc=0 3 passed in 0.02s"
+    }
+   ],
+   "counts": {
+    "pass": 3
+   }
+  },
+  {
+   "name": "scripts",
+   "items": [
+    {
+     "id": "scripts:pytest",
+     "file": "testcases/test_scripts",
+     "status": "pass",
+     "detail": "rc=0 60 passed in 4.68s"
+    }
+   ],
+   "counts": {
+    "pass": 1
+   }
+  },
+  {
+   "name": "remote",
+   "items": [
+    {
+     "id": "remote:arm64-verify",
+     "file": "plan9_asset_selftest.py",
+     "status": "pass",
+     "detail": "{\"passed\": true, \"compiled_standard_kernel_tiers\": 14, \"batch_variants\": 4, \"batch_total_words\": 861, \"go_runs\": {\"go1.16\": \"PASS\", \"go1.26\": \"PASS\"}}"
+    }
+   ],
+   "counts": {
+    "pass": 1
+   }
+  },
+  {
+   "name": "sentinel",
+   "items": [
+    {
+     "id": "skill-tree-unchanged",
+     "file": "/home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration",
+     "status": "pass",
+     "detail": "af5307887272e396"
+    }
+   ],
+   "counts": {
+    "pass": 1
+   }
+  }
+ ],
+ "problems": [],
+ "finished": "2026-11-29T00:33:33"
+}

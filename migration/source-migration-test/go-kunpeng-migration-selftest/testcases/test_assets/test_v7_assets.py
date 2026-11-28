@@ -39,52 +39,29 @@ def test_match_ops_includes_nonoverlap_and_wild16_primitives():
         assert fn in txt, f"Missing helper {fn} in match_ops.h"
 
 
-def test_plan9_tests_loads_five_templates_and_renders_guard_page(tmp_path):
-    import plan9_tests
+def test_five_test_templates_and_guard_page_render(tmp_path):
+    import go_verify_gate
 
-    catalog, templates, asset_sha = plan9_tests.load_assets()
+    tests_dir = ASSETS / "tests"
+    catalog = json.loads((tests_dir / "cases.json").read_text(encoding="utf-8"))
+    assert catalog.get("schema_version") == 1
     assert len(catalog["suites"]) == 28
-    assert set(templates) == {
+
+    expected_tmpls = {
         "differential_test.go.tmpl",
         "benchmark_test.go.tmpl",
         "guard_page_test.go.tmpl",
         "writable_states.go.tmpl",
         "writable_calls.go.tmpl",
     }
-    assert asset_sha
+    for name in expected_tmpls:
+        assert (tests_dir / name).is_file(), f"Missing test asset template: {name}"
 
-    doc = {
-        "schema_version": 1,
-        "function_id": "selftest-u64-sum",
-        "regions": [{
-            "id": "r0",
-            "semantic_facts": {
-                "operation": {"value": "sum", "evidence": "synthetic"},
-                "element_bits": {"value": 64, "evidence": "synthetic"},
-                "access": {"value": "contiguous", "evidence": "synthetic"},
-                "dependency": {"value": "associative-reduction", "evidence": "synthetic"},
-                "bounds": {"value": "bounded", "evidence": "synthetic"},
-                "result": {"value": "sum-mod-2^64", "evidence": "synthetic"},
-                "permits_empty": {"value": True, "evidence": "synthetic"},
-            },
-        }],
-    }
-    selection = plan9_tests.select(doc, "r0", [], [], None, catalog, asset_sha)
-    assert selection["family"] == "u64-sum"
-
-    bindings = {
-        "package_dir": "harnesssynth",
-        "package": "harnesssynth",
-        "test_name": "TestHarnessSynthU64Sum",
-        "actual": "sumActual",
-        "reference": "sumReference",
-        "reference_evidence": "synthetic oracle for selftest render",
-    }
-    project = tmp_path / "proj"
-    (project / "harnesssynth").mkdir(parents=True)
-    work = tmp_path / "work"
-    work.mkdir()
-    manifest = plan9_tests.render(selection, bindings, work, project, catalog, templates, asset_sha)
-    assert manifest.get("differential_tests")
-    guard_rendered = templates["guard_page_test.go.tmpl"]
-    assert "PROT_NONE" in guard_rendered
+    out_go = tmp_path / "guard_test.go"
+    rendered = go_verify_gate.render_guard_source("harnesssynth", "TestGuardSynth", "_ = SumU64(guarded)")
+    out_go.write_text(rendered, encoding="utf-8")
+    txt = out_go.read_text(encoding="utf-8")
+    assert "package harnesssynth" in txt
+    assert "func TestGuardSynth(t *testing.T)" in txt
+    assert "PROT_NONE" in txt
+    assert "{{" not in txt
