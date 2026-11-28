@@ -6,10 +6,14 @@
 
 ---
 
-## 0. 主控调度与单内核子 Agent 分治（无人值守核心纪律）
+## 0. 包级并行 Worktree 调度、测速互斥锁与三级预算（无人值守核心纪律）
 
-- **按热度降序逐个清零**：Phase 3 跑完端到端 Profile 后用 `state_manager.py prioritize` 排序，然后主控循环 `state_manager.py next-target` 依次取出最热 `pending` 入口。**严禁中途放弃高占比热点或输出 `CONTINUATION_NOTES.md`**。
-- **单内核独立子 Agent 原则**：当 `required_targets >= 2` 或单个 `.s` 文件 `> 300` 行时，主控每次为 1 个目标（超大 `.s` 可按函数族拆分）派发全新上下文 Worker 子 Agent，防止上下文膨胀后退化为半成品。每个 Worker 必须交回：可编译双标签产物、`.abi0` 符号链接证据、5 关验证绿灯、多尺寸 + 端到端基准（无未修 `<128B` 回归），并执行 `state_manager.py entry` 销账。
+- **冷热点自动剪枝**：Phase 3 跑完端到端 Profile 后调用 `state_manager.py prioritize --auto-prune-cold`，自动将 `cpu_pct < hot_threshold`（默认 `5.0%`）且已有纯 Go 回退的入口结案为 `pure-go-verified`；无纯 Go 回退的刚需入口保留处理。
+- **按 Go 包并行分治**：当待迁移 `required_targets >= 2` 时，主控执行 `state_manager.py next-batch --max-parallel 3` 领取至多 3 个**互不重叠的 Go 包**目标，为每个目标通过 `migration_workspace.py wt-add --name <worker>` 创建独立 `$WORK_DIR/wt/<worker>` 并派发全新上下文 Worker 子 Agent；同包内多 `.s` 文件保持顺序合入。每个 Worker 在独立 Worktree 完成分析、生成与单包门禁，仅在 ABBA 测速区间抢占 `$WORK_DIR/build/bench.lock` 独占 CPU，结束后由主控 `wt-merge` 合入 `PROJECT_ROOT` 并刷新下一批。**严禁中途放弃热点或输出 `CONTINUATION_NOTES.md`**。
+- **三级时间与调优预算（防“性能炼丹”与超时空转）**：
+  - **L1（标准内核快路径，`fast_path=true`）**：严格按 `briefs.json` 锁定的档位编译验证与门禁，目标 **`≤ 10 分钟`**。
+  - **L2（普通独立内核，`≤ 1000` 行）**：最多 `2` 轮性能优化（正确性排错 `≤ 5` 轮），目标 **`≤ 20 分钟`**。
+  - **L3（超大复杂状态机，`> 1000` 行）**：最多 `2` 轮性能优化，可按函数族拆分并按需选用 `--opt-level O2/Os` 控制代码膨胀，目标 **`≤ 40 分钟`**。到达阈值后若已有正收益且无未修 `<128B` 回归则直接冻结收口，若端到端无收益则果断回滚保留纯 Go。
 
 ---
 
@@ -69,7 +73,9 @@ python3 -B "$S/plan9-cfg/brief.py" \
 | 控制密集 / 跳转表 / 占比 < 5% 且有纯 Go 回退 | **保持纯 Go** | 向量化/ABI0 收益为负 |
 | `<60` 行极短标量或 Go runtime 系统指令（`g` 指针、icache 刷新） | 直接手写精简 Plan 9 | 参考 `isa_lookup.py` 与 `abi-examples/` |
 
-> **强约束**：命中 `standard-kernels/` 时必须编译实测其 `scalar`/`neon`/`sve` 候选；`> 60` 行或含循环/SIMD 的内核默认**必须**以 C Intrinsics + `c2plan9.py` 生成（严禁绕过直接手写低效标量汇编导致 `R15` clobber / 位宽读错 / `memmove` +8 偏移等低级错误）。
+> **强约束**：
+> - **标准内核快路径（`fast_path: true`）**：当 `brief.json` 命中 `standard-kernels/` 时，`recommended_tiers` 已强绑定至 `index.json` 声明的档位与源 `.c` 文件（如纯标量原语仅声明 `scalar` 时只编译 `scalar`），**严禁额外发明或强试未声明的 NEON/SVE 变体**；小输入分派阈值尽量收敛在 Go 侧，避免手改 `c2plan9` 产物头部注释。
+> - `> 60` 行或含循环/SIMD 的内核默认**必须**以 C Intrinsics + `c2plan9.py` 生成（严禁绕过直接手写低效标量汇编导致 `R15` clobber / 位宽读错 / `memmove` +8 偏移等低级错误）；超大规模状态机出现 I-cache 膨胀时可传 `--opt-level O2` 或 `Os`。
 
 ### 3.2 主力通道：Clang `c2plan9.py`（单变体 & `--batch` 多变体合并）
 
@@ -101,27 +107,52 @@ python3 -B "$S/c2plan9.py" \
 
 ---
 
-## 4. Step 4：5 关动态正确性裁决（先正确，再测速）
+## 4. Step 4：单包正交动态门禁（先正确，再测速；严禁跨包与 `-race` 膨胀）
 
-每个候选在进入性能测试前必须按顺序全部通过以下 5 关（失败时将具体反例/日志反馈修复，单档最多 5 轮，仍失败则淘汰该档）：
+每个候选进入测速前必须通过以下最小单包门禁（失败反馈修复 `≤ 5` 轮，否则淘汰该档）：
 
-1. **双架构编译 & `go vet`**：`arm64`、`amd64` 与 `-tags noasmtest` 三配置构建零错误，且 `go vet`（`asmdecl`）零警告。
-2. **独立 Oracle 差分对拍**：
-   - Oracle 必须独立锚定目标项目的纯 Go 实现（或原 `amd64` 语义），禁止由被测候选自证；
-   - 复用 `assets/plan9-arm64/tests/`（`cases.json` + `writable_calls.go.tmpl` / `writable_states.go.tmpl` 检测底层内存隔离），强制覆盖长度 `0..65`、`VL±1`、`4KB+`、非对齐偏移 `1..15` 与切片别名重叠。
-3. **尾部保护页防越界读**：渲染 `assets/plan9-arm64/tests/guard_page_test.go.tmpl`，将输入/输出切片紧贴 `PROT_NONE` 保护页尾运行，拦截任何 1 字节 SIMD 越界访问。
-4. **SVE 并发抢占压测（仅 SVE 候选）**：使用 `scripts/p0_stress_main.go.tmpl` 执行 8 goroutine × 3000 迭代 + GC 异步抢占校验（确保无 Z/P 寄存器状态损坏）。
-5. **项目包全量回归**：`go test -race ./...` 全绿。
+1. **独立 Oracle 差分 + 尾保护页测试**：
+   - Oracle 锚定项目纯 Go 实现（覆盖 `0..65`、`VL±1`、`4KB+`、非对齐偏移 `1..15` 与重叠边界）；
+   - 用 `python3 -B "$S/go_verify_gate.py" render-guard --package <pkg> --test-name <TestName> --call '<call>' --out <pkg_test.go>` 一键生成 `PROT_NONE` 保护页防越界读测试（零手拼 JSON）。
+2. **仅 SVE 候选 — P0-2 并发抢占压测**：使用 `scripts/p0_stress_main.go.tmpl` 运行 8 goroutine × 3000 迭代 + GC 压测。
+3. **一键正交单包门禁（`go_verify_gate.py pkg`）**：
+   ```bash
+   python3 -B "$S/go_verify_gate.py" pkg \
+     --project-root "$WORKER_TREE" \
+     --work-dir "$WORK_DIR" \
+     --pkg "$PKG_REL" \
+     --preflight "$WORK_DIR/reports/preflight.json" \
+     --asm-file "$ASM_ARM64_REL" \
+     --go "$PROJECT_GO" \
+     --out "$WORK_DIR/build/verify/${TARGET_SLUG}_gate.json"
+   ```
+   脚本自动严格执行：`arm64/amd64` `build+vet`、`go tool nm` `.abi0` 与双标签校验、当前单包全功能测试（不加 `-race`）、当前单包 `go test -short -race`、以及自动检出负向标签的 `build/vet` + `go test -short`（**绝不加 `-race`**）。
+
+> **4 条测试硬禁令（Phase 4 违禁操作）**：
+> 1. **严禁冒泡跑父包或 `./...` 全量 `-race`**（如改 `pkg/internal/leaf` 只允许测 `./pkg/internal/leaf`，全仓回归统一留待 Phase 5 跑 1 次）。
+> 2. **严禁对 `noasm` / `noasmtest` / `nounsafe` / `purego` 负向回退标签开启 `-race`**（纯 Go 兜底只需编译/静态检查 + `-short` 冒烟）。
+> 3. **严禁子 Agent 自发追加耗时 `go test -fuzz`、`-asan` 或 `nohup` 后台长循环等待脚本**。
+> 4. **确认保持纯 Go 并回滚删除汇编文件后，严禁再重跑耗时全量 `-race`**。
 
 ---
 
-## 5. Step 5：多尺寸 + 端到端 Benchstat 择优与分级分派
+## 5. Step 5：两阶段 ABBA 择优（互斥锁）与分级分派
 
-对通过第 4 节的全部候选（`pure-go`、`scalar`、`neon`、`sve`），在目标鲲鹏服务器使用 `scripts/plan9_verify_entries.py run --rounds-adaptive` 执行**同进程同轮 ABBA** 基准对比：
+对通过第 4 节的全部候选，在目标鲲鹏服务器使用 `scripts/plan9_verify_entries.py` 执行**同进程同轮 ABBA** 基准对比（优先在同一工作树通过 `-tags <neg_tag>` 对比纯 Go 基线，无需重复拷贝整仓）：
 
-* **多尺寸梯度 + 退化输入**：覆盖 `16B / 64B / 256B / 1KB / 16KB / 256KB` 以及稀疏/高重复等退化分布，识别不同档位的收益交叉点。
-* **端到端裁决**：内核微基准与端到端基准冲突时以端到端为准；端到端无显著正收益时坚决保留纯 Go。
-* **分级分派合入（禁止热路径函数变量钩子）**：
+* **Phase A — 快速筛选（多档候选对比时）**：`--mode screen --rounds-adaptive`（默认 `3` 轮、`150ms`、`60s` 预算，遇几何均值显著退化直接提前淘汰）。
+* **Phase B — 最终加锁确认**：胜出候选执行：
+  ```bash
+  python3 -B "$S/plan9_verify_entries.py" run \
+    --spec "$VERIFY_SPEC" \
+    --output "$WORK_DIR/build/verify/${TARGET_SLUG}_abba" \
+    --mode final --rounds-adaptive --gomaxprocs 1 \
+    --lock-file "$WORK_DIR/build/bench.lock" \
+    --go "$PROJECT_GO"
+  ```
+  （默认 `6` 轮满足双侧符号检验 $p = 0.03125 < 0.05$、`300ms`、硬预算 `180s`，几何均值 `≤ 0.90` 且无 `> 3%` 回归即可早停，多并行 Worker 自动排队独占 CPU）。
+* **多尺寸梯度 + 端到端裁决**：覆盖 `16B / 64B / 256B / 1KB / 16KB / 256KB` 与端到端基准；冲突时以端到端为准，端到端无显著正收益坚决保留纯 Go。
+* **分级分派与小输入当场闭环**：
   ```go
   //go:build arm64 && !noasmtest
   // +build arm64,!noasmtest
@@ -136,6 +167,4 @@ python3 -B "$S/c2plan9.py" \
       return processGo(dst, src)
   }
   ```
-  既保证 SVE 机型发挥最大吞吐，又保证非 SVE ARM64 机型平滑回退 NEON（绝不 `SIGILL`），同时避免极小输入因 ABI0 调优开销倒挂。
-* **小输入退化当场闭环规则**：如果多尺寸实测显示 `< 128B` 输入相对纯 Go 出现 `> 3%` 性能回归（例如 `xxhash Sum64/4B`），**当场补全上述长度阈值分派并重新 ABBA 复测确认归零**（登记 `--cutoff-applied`），禁止以 follow-up 遗留。
-* 每次单入口闭环完成后，用 `scripts/state_manager.py entry --target-id <id> --asm-file <path> --project-root "$PROJECT_ROOT" --abi0-verified` 销账，再推进下一个热点。
+  如果 `< 128B` 相对纯 Go 退化 `> 3%`，**当场补全长度阈值 `cutoff` 并复测确认消除回归**（传入 `--cutoff-applied`）。闭环完成后用 `state_manager.py entry --target-id <id> --asm-file <path> --project-root "$WORKER_TREE" --gate-receipt "$WORK_DIR/build/verify/${TARGET_SLUG}_gate.json"` 销账。

@@ -40,7 +40,7 @@ metadata:
 
 绿基线通过后：
 - **`lightweight` 轨**：直接完成少量无纯 Go 回退的标量/运行时汇编（参考 [go-plan9-asm-amd64-to-arm64-reference.md](references/plan9/go-plan9-asm-amd64-to-arm64-reference.md) 与 `scripts/isa_lookup.py`），销账 `required_targets` 后进入 Phase 5 回归。
-- **`perf-kernel` 轨**：先跑端到端 benchmark + `-cpuprofile`，执行 `state_manager.py prioritize` 按 CPU 占比降序排列热点；随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 循环 `state_manager.py next-target` 逐个（或派发单内核子 Agent）攻克直至 `remaining == 0`。
+- **`perf-kernel` 轨**：先跑端到端 benchmark + `-cpuprofile`，执行 `state_manager.py prioritize --auto-prune-cold` 自动将 `< hot_threshold`（默认 `5%`）且已有纯 Go 回退的冷入口标为 `pure-go-verified`，剩余热点按热度降序排列；随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 通过 `state_manager.py next-batch` + `migration_workspace.py wt-add/wt-merge` 按包并行推进独立 Worker（单包由 `go_verify_gate.py pkg` 验证，`bench.lock` 串行测速）直至全部结案。
 
 ## 5. 残留检查
 

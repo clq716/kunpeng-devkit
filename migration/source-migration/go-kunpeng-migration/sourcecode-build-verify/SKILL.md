@@ -10,23 +10,25 @@ metadata:
 
 本指南既服务于 Phase 3（绿基线）、Phase 4（单入口 5 关验证），也负责 Phase 5 的全仓库双架构最终回归。所有构建均在 `PROJECT_ROOT="$WORK_DIR/source"` 内执行，工作缓存隔离于 `GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"`。
 
-## 1. 全仓库双架构回归检查
+## 1. 全仓库正交双架构回归检查（Phase 5 仅执行 1 次）
+
+Phase 4 单内核闭环统一使用 `go_verify_gate.py pkg` 限定在当前最小包内验证；**全仓库多包回归统一收敛到 Phase 5 执行 1 次**，采用正交分层避免负向标签与无 `-short` 的 `-race` 相乘爆炸：
 
 ```bash
-cd "$PROJECT_ROOT" || exit 1
-# 1. ARM64 原生构建、vet 与全量测试（默认 + 负向回退标签）
-GOOS=linux GOARCH=arm64 go build ./...
-GOOS=linux GOARCH=arm64 go vet ./...
-GOOS=linux GOARCH=arm64 go test -race ./...
-# 若项目存在 noasmtest / purego 等负向回退标签：
-GOOS=linux GOARCH=arm64 go test -tags noasmtest ./...
-
-# 2. AMD64 交叉编译与 vet（确保未破坏 x86 兼容性）
-GOOS=linux GOARCH=amd64 go build ./...
-GOOS=linux GOARCH=amd64 go vet ./...
+python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
+  --project-root "$PROJECT_ROOT" \
+  --work-dir "$WORK_DIR" \
+  --preflight "$WORK_DIR/reports/preflight.json" \
+  --go "$PROJECT_GO" \
+  --compat-go "$COMPAT_GO_OPTIONAL"
 ```
 
-> 若在含多个 Go 版本的机器上切换工具链（例如用 Go 1.16.15 验证向下兼容），务必加 `env -u GOROOT` 避免宿主 `GOROOT` 泄漏。
+脚本内部自动按可用内存限定 `-p` 并发度防止 OOM，并顺序执行：
+1. `arm64` + `amd64` 全仓 `go build ./...` & `go vet ./...`；
+2. `arm64` 默认配置**全量非 `-race` 功能回归** `go test -count=1 -p <p> ./...`；
+3. `arm64` 默认配置**全仓并发竞争测试** `go test -short -race -count=1 -p <p> ./...`；
+4. 自动检出的负向回退标签（如 `noasm`/`noasmtest`/`nounsafe`/`purego`）`go build/vet` + `go test -short ./...`（**严禁叠加 `-race`**）；
+5. 传入 `--compat-go`（如 Go 1.16.15）时自动 `env -u GOROOT` 验证向下兼容构建；同时写出 `$WORK_DIR/reports/repo_gate_receipt.json` 供 Phase 5 硬闸门核验。
 
 ## 2. 编译/测试失败排错（两级查询 + 收敛保护）
 
@@ -45,4 +47,4 @@ GOOS=linux GOARCH=amd64 go vet ./...
 
 ## 3. 性能择优验收
 
-对涉及 Plan 9 性能候选的入口，统一通过 `scripts/plan9_verify_entries.py run --rounds-adaptive` 在目标鲲鹏服务器执行同进程 ABBA 对比，并以端到端 `benchstat` 作为最终采纳依据（详见 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) §5）。确认最终可执行产物为 `ELF 64-bit LSB executable, ARM aarch64`（`file <binary>`），并提示用户在 x86 机器补跑 `amd64` 运行测试。
+对涉及 Plan 9 性能候选的入口，统一通过 `scripts/plan9_verify_entries.py run --mode final --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock"` 在目标鲲鹏服务器执行同进程 ABBA 对比，并以端到端 `benchstat` 作为最终采纳依据（详见 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) §5）。确认最终可执行产物为 `ELF 64-bit LSB executable, ARM aarch64`（`file <binary>`），并提示用户在 x86 机器补跑 `amd64` 运行测试。

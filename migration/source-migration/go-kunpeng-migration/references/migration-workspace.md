@@ -19,6 +19,24 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,devkit}
 
 执行扫描、生成、切换或构建前，检查实际工作目录和可写目标，包括符号链接目标、`go.work`、本地 `replace`、构建脚本绝对路径、输出目录、挂载和缓存。将需要写入的依赖、子仓库和工具输出放到 `WORK_DIR`，从副本解析并重新绑定路径。运行 Go 命令时指定工作目录内的 `GOCACHE`、`GOMODCACHE` 和项目实际所需的 `GOWORK`。临时路径重定位仅用于验证，交付配置保持可移植。执行前无法确认写入范围的命令先修正路径。
 
+## 并行 Worker 工作树（Phase 4 按包分治）
+
+当多个独立 Go 包在 Phase 4 并发推进时，基于 `PROJECT_ROOT="$WORK_DIR/source"` 的独立 Git 仓库按包分配轻量 worktree（共享对象库与 `GOCACHE`）：
+
+```bash
+# 1. 创建独占 worktree（$WORK_DIR/wt/<worker_id>）
+WORKER_TREE=$(python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-add \
+  --source "$SOURCE_ROOT" --work-dir "$WORK_DIR" --name "$WORKER_ID")
+
+# 2. Worker 验证收口后干净合入并删除 worktree（冲突时立即报错保留现场）
+python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-merge \
+  --source "$SOURCE_ROOT" --work-dir "$WORK_DIR" --name "$WORKER_ID"
+
+# 3. 异常残留或 Phase 5 收尾前统一清理
+python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-clean \
+  --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
+```
+
 ## 校验与导出
 
 最终交付可直接省略 `--path`，由脚本自动对比起始基线收集全部新增、修改与删除的文本文件（测试专用缓存、C 源码须放于工作目录 `$WORK_DIR/build/` 而非副本内）；也可显式传多个 `--path` 过滤特定文件：

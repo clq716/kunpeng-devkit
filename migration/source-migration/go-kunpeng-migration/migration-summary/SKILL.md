@@ -30,11 +30,12 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" render \
   --project-root "$PROJECT_ROOT"
 ```
 
-输出路径：`$WORK_DIR/reports/migration_summary_report.md`（内部基于 `source_baseline.json` `head` 对比，即使副本中执行了 `git commit` 也能精确列出全部新增/修改/删除文件）。若本次生成了 `plan9_verify_entries.py` 性能结果，同步渲染算子优化报告：
+输出路径：`$WORK_DIR/reports/migration_summary_report.md`（内部基于 `source_baseline.json` `head` 对比，即使副本中执行了 `git commit` 也能精确列出全部新增/修改/删除文件）。若本次生成了 `plan9_verify_entries.py` 性能结果，同步传入全部内核的 `--spec`（可重复指定）汇总渲染非空算子优化报告：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" report \
-  --spec "$WORK_DIR/reports/entry-run/results.json" \
+  --spec "$WORK_DIR/build/verify/kernel1_abba/results.json" \
+  --spec "$WORK_DIR/build/verify/kernel2_abba/results.json" \
   --operator-report "$WORK_DIR/reports/plan9_operator_optimization_report.md"
 ```
 
