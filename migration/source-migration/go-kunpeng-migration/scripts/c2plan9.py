@@ -1168,20 +1168,7 @@ def transpile_batch(
     if not variants:
         raise TranspileError("Batch manifest `variants` must be a non-empty array")
 
-    rodata_all: List[str] = []
-    text_all: List[str] = []
-    go_decls: List[str] = []
-    summaries: List[Dict[str, Any]] = []
-    seen_fingerprints: Dict[Tuple[Any, ...], str] = {}
-
-    for idx, v in enumerate(variants):
-        c_path = res_path(v["input"])
-        go_sig = v["go_sig"]
-        march = v.get("march") or "armv8-a+sve"
-        c_func = v.get("c_func")
-        slice_mode = v.get("slice_mode") or "ptr-len"
-        v_opt = v.get("opt_level") or manifest.get("opt_level") or cli_opt_level or "O3"
-
+    def _variant_cflags(v: Dict[str, Any]) -> List[str]:
         vcflags = list(shared_cflags)
         defines = v.get("defines") or {}
         if isinstance(defines, dict):
@@ -1193,7 +1180,17 @@ def transpile_batch(
         vcflags.extend(v.get("cflags") or [])
         if v.get("no_vectorize"):
             vcflags.extend(["-fno-vectorize", "-fno-slp-vectorize"])
+        return vcflags
 
+    seen_fingerprints: Dict[Tuple[Any, ...], str] = {}
+    for v in variants:
+        c_path = res_path(v["input"])
+        go_sig = v["go_sig"]
+        march = v.get("march") or "armv8-a+sve"
+        c_func = v.get("c_func")
+        slice_mode = v.get("slice_mode") or "ptr-len"
+        v_opt = v.get("opt_level") or manifest.get("opt_level") or cli_opt_level or "O3"
+        vcflags = _variant_cflags(v)
         fp_key = (str(c_path), c_func or "", march, v_opt, tuple(sorted(vcflags)), slice_mode)
         if fp_key in seen_fingerprints and not v.get("allow_duplicate"):
             raise TranspileError(
@@ -1201,6 +1198,20 @@ def transpile_batch(
                 "share a single .s symbol from Go wrappers to avoid I-cache bloat, or set allow_duplicate: true"
             )
         seen_fingerprints.setdefault(fp_key, go_sig)
+
+    rodata_all: List[str] = []
+    text_all: List[str] = []
+    go_decls: List[str] = []
+    summaries: List[Dict[str, Any]] = []
+
+    for idx, v in enumerate(variants):
+        c_path = res_path(v["input"])
+        go_sig = v["go_sig"]
+        march = v.get("march") or "armv8-a+sve"
+        c_func = v.get("c_func")
+        slice_mode = v.get("slice_mode") or "ptr-len"
+        v_opt = v.get("opt_level") or manifest.get("opt_level") or cli_opt_level or "O3"
+        vcflags = _variant_cflags(v)
 
         lbl_prefix = f"v{idx}_{sanitize_label(v.get('c_func') or go_sig.split('(')[0].split()[-1])}_"
         chosen_opt, unit, health, opt_cmp = _compile_and_lower_with_opt(
