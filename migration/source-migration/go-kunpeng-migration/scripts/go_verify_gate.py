@@ -852,8 +852,30 @@ def cmd_profile(args: argparse.Namespace) -> int:
             ln.strip() for ln in list_step.get("output_tail", "").splitlines()
             if ln.strip().startswith("Benchmark")
         ]
-        # Re-run cleanly if output_tail could have truncated long lists
-        if list_step["passed"]:
+        if not list_step["passed"]:
+            pkg_reports[pkg_spec] = {
+                "benchmarks_total": 0,
+                "selected_benchmarks": [],
+                "status": "error-list-failed",
+                "error_tail": list_step.get("output_tail", ""),
+            }
+            for t in pkg_targets:
+                tid = str(t.get("path", ""))
+                target_reports[tid] = {
+                    "target_id": tid,
+                    "pkg": pkg_spec,
+                    "has_benchmarks": False,
+                    "covered": False,
+                    "profile_status": "error-list-failed",
+                    "cpu_pct": 0.0,
+                    "covering_benchmarks": [],
+                    "covered_fallback_files": [],
+                    "matched_pprof_funcs": [],
+                }
+            continue
+
+        # Re-read without 1500-char tail limit if benchmark list is large
+        if len(list_step.get("output_tail", "")) >= 1400:
             full_list = subprocess.run(
                 [args.go, "test", "-list", "^Benchmark", pkg_spec],
                 cwd=str(project_root), env=env, capture_output=True, text=True, check=False,
