@@ -22,7 +22,7 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
   --go "$PROJECT_GO"
 ```
 
-脚本内部按 `MemAvailable` 分层设定 `-p` 并发度防 OOM（全量非 `-short` 为 `MemAvailable // 6`，`-short`/`-race` 为 `MemAvailable // 4`；若遇无 `--- FAIL:` 的 `signal: killed` OOM 包，自动以 `-p 1` 单包重试恢复并继续后续阶段，绝不重试真实单测失败），顺序执行：
+脚本内部按 `MemAvailable` 分层设定 `-p` 并发度防 OOM（全量非 `-short` 为 `MemAvailable // 6`，`-short`/`-race` 为 `MemAvailable // 3` 且 `-short -race` 采用完整 `--timeout-sec` 避免低内存主机提前截断；若遇无 `--- FAIL:` 的 `signal: killed` OOM 包，自动以 `-p 1` 单包重试恢复并继续后续阶段，绝不重试真实单测失败），顺序执行：
 1. `arm64` + `amd64` 全仓 `go build ./...` & `go vet ./...`；
 2. `arm64` 默认配置**全量非 `-race` 功能回归** `go test -count=1 -p <p> ./...`；
 3. `arm64` 默认配置**全仓并发竞争测试** `go test -short -race -count=1 -p <p> ./...`；

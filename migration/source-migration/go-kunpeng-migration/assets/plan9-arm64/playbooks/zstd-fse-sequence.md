@@ -16,7 +16,7 @@
 ## 2. 鲲鹏 / ARM64 优化要点
 
 1. **FSE 序列解码与 27-GPR 寄存器提升（标量常驻，禁 SVE）**：
-   - **充分利用 ARM64 27 GPR**：循环前将三张表基址、`prevOffset[0..2]` 与 `litRemain` 提升至 C 局部变量（退出时写回），**严禁照搬 amd64 15-GPR 每轮读写结构体内存的布局**；当 `maxBits <= 56` 时每轮只做 1 次 `kp_bitbuf_refill_tail64` 与 1 次越界检查，控制 `NOSPLIT` 栈帧 `<= 128B`（`<= 1000 WORD`）。
+   - **充分利用 ARM64 27 GPR**：解码与融合执行循环（含同步执行路径）前必须将三张表基址、`prevOffset[0..2]` 与 `litRemain` 按值提升至 C 局部变量（退出/错误时写回），**严禁照搬 amd64 15-GPR 每轮调用 `in-memory` 指针写回辅助函数或每迭代回写内存字段**；当 `maxBits <= 56` 时每轮只做 1 次 `kp_bitbuf_refill_tail64` 与 1 次越界检查，控制 `NOSPLIT` 栈帧 `<= 128B`（`<= 1000 WORD`）。
    - 严格保持目标协议的附加位逆序读取顺序与 Go 侧一致的校验顺序和错误码。
 2. **序列执行拷贝（热慢严格分离）**：
    - `ll<=16 && ml<=16` 短拷贝快路径用 `match_ops.h` 的 `kp_copy16_fast`；变长/重叠慢拷贝保持常规 `static inline`（**严禁加 `always_inline`**）；`safe` 与主变体在 Go 侧共享同一 `.s` 入口（不重复编机器码），必要时用 `c2plan9 --opt-level auto`。

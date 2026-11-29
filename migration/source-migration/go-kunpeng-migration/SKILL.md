@@ -1,12 +1,12 @@
 ---
 name: go-kunpeng-migration
-description: Go 项目 x86→鲲鹏（aarch64）源码迁移与向量优化主控 Skill（v7.4）。支持 go mod、Bazel、Make、Blade 等构建系统，涵盖确定性预检与三轨分流、CGO 与依赖适配、Plan 9 汇编轻量 CPG 摘要、Standard Kernels / Playbooks / 开放世界合成、Clang c2plan9（自动代码膨胀与 Spill 诊断）、覆盖率守卫、防 OOM 恢复与强制闭环门禁。
+description: Go 项目 x86→鲲鹏（aarch64）源码迁移与向量优化主控 Skill（v7.5）。支持 go mod、Bazel、Make、Blade 等构建系统，涵盖确定性预检与三轨分流、CGO 与依赖适配、Plan 9 汇编轻量 CPG 摘要、Standard Kernels / Playbooks / 开放世界合成、Clang c2plan9（默认 auto 档位与健康诊断）、覆盖率守卫、防 OOM 恢复与双报告自动闭环门禁。
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit
 ---
 
-# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v7.4）
+# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v7.5）
 
 ## 核心原则
 
@@ -16,7 +16,7 @@ metadata:
    - 优先匹配 `standard-kernels/` / `playbooks/` / `building-blocks/`，未命中时走开放世界合成，最终由 `scripts/go_verify_gate.py` 与 `scripts/plan9_verify_entries.py` 动态裁决。
    - **严禁盲目剪枝**：`preflight_scan.py` 先静态剔除纯 x86 硬件探测（`hw-probe`）；剩余计算汇编**必须通过 `go_verify_gate.py profile` 的覆盖率证明**（对应纯 Go 回退在真实基准中被执行覆盖且占比 `< hot_threshold`），方可标为 `pure-go-verified`；无基准或未覆盖目标**绝不剪枝**。
 4. **先快筛后重门禁（正交分层）**：Phase 4 单包候选先走 `go_verify_gate.py pkg --stage fast`（~15s）+ `screen` ABBA（~30s），**仅对确认胜出保留的内核执行 `pkg --stage full`（全量非 `-race` + `-short -race` + 负向标签）与加锁 `final` ABBA**；无收益内核 2 分钟内回滚。严禁对负向标签叠加 `-race`。
-5. **Clang `c2plan9` 主力通道 & 健康体检**：`> 60` 行、含循环或 SIMD 的内核**必须**通过 freestanding C + `scripts/c2plan9.py`（支持 `--opt-level auto`、重复 `c_func` 拦截、`CODE_BLOAT`/`REG_SPILL` 自动诊断）生成 `WORD $0x...` Plan 9 `.s`；**严禁手改 `c2plan9` 生成的零帧 `NOSPLIT, $0-N` 头为虚假 `$128-N`**。
+5. **Clang `c2plan9` 主力通道 & 健康体检**：`> 60` 行、含循环或 SIMD 的内核**必须**通过 freestanding C + `scripts/c2plan9.py`（默认 `--opt-level auto`，支持重复 `c_func` 拦截、`CODE_BLOAT`/`REG_SPILL` 自动诊断）生成 `WORD $0x...` Plan 9 `.s`；**严禁手改 `c2plan9` 生成的零帧 `NOSPLIT, $0-N` 头为虚假 `$128-N`**。
 6. **包级并行与无人值守硬闸门**：Phase 4 由 `state_manager.py next-batch` + `migration_workspace.py wt-add/wt-merge` 按包并行派发干净上下文子 Agent（`bench.lock` 串行测速）；严禁生成 `CONTINUATION_NOTES.md`。
 7. **内容通用 & 按需加载 & 零内嵌自测**：Skill 不含特定项目硬编码或自测用例；参考文档严格按需读取（见文末导航表），禁止启动时批量预读。
 
@@ -93,8 +93,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" confirm \
 
 ### Phase 5：单次全仓门禁与交付（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md) 与 [migration-summary/SKILL.md](migration-summary/SKILL.md)）
 
-1. `migration_workspace.py wt-clean` → `go_verify_gate.py repo --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json" --go "$PROJECT_GO"`（内存分层 `-p` + `signal: killed` 自动 `-p 1` 恢复，产出 `reports/repo_gate_receipt.json`）。
-2. `state_manager.py gate`（强制要求通过 `repo_gate_receipt.json`，自动闭合 Phase 4/5 并生成/刷新 `migration_summary_report.md`）→ `plan9_verify_entries.py report` → `migration_workspace.py patch`（最终交付**严禁** `--allow-partial`）。
+1. `migration_workspace.py wt-clean` → `go_verify_gate.py repo --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json" --go "$PROJECT_GO"`（全量 `Mem//6`、`-short` `Mem//3` 且 `-short -race` 采用完整 `--timeout-sec` + OOM `-p 1` 自动恢复，产出含起止时间戳的 `reports/repo_gate_receipt.json`）。
+2. `state_manager.py gate`（强制要求通过 `repo_gate_receipt.json`，按实际耗时拆分 Phase 4/5 计时并自动生成/刷新 `migration_summary_report.md` 与 `plan9_operator_optimization_report.md`）→ `migration_workspace.py patch`（最终交付**严禁** `--allow-partial`）。
 
 ---
 

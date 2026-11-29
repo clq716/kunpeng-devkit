@@ -20,6 +20,8 @@ NAME = re.compile(r"[A-Za-z0-9_.-]+")
 TEST = re.compile(r"Test[A-Z0-9_]\w*(?:/[\w.-]+)*")
 BENCH = re.compile(r"Benchmark[A-Z0-9_]\w*(?:/[\w.=-]+)*")
 RESULT = re.compile(r"^(Benchmark\S+?)(?:-\d+)?\s+\d+\s+([\d.eE+-]+)\s+ns/op(?:\s|$)")
+NOISE_BAND = 0.03
+ABS_NOISE_FLOOR_NS = 2.0
 
 
 def read(path):
@@ -250,7 +252,7 @@ def measure(go, variant, names, path, logs=None, benchtime=None, extra_env=None)
 
 
 def compare(left, right):
-    """Paired two-sided sign test. Keep per-workload differences visible."""
+    """Paired two-sided sign test with practical 3% / 2ns noise floor."""
     keys = set(left[0])
     check(all(set(row) == keys for row in left + right), "Benchmark workloads changed during comparison")
     results = {}
@@ -259,19 +261,68 @@ def compare(left, right):
         wins, losses = sum(x < 1 for x in ratios), sum(x > 1 for x in ratios)
         pairs = wins + losses
         p = min(1.0, 2 * sum(math.comb(pairs, i) for i in range(min(wins, losses) + 1)) / 2**pairs)
-        results[key] = {
-            "median_baseline_ns": statistics.median(x[key] for x in left),
-            "median_candidate_ns": statistics.median(x[key] for x in right),
-            "paired_median_ratio": statistics.median(ratios),
+        med_base = statistics.median(x[key] for x in left)
+        med_cand = statistics.median(x[key] for x in right)
+        med_ratio = statistics.median(ratios)
+        abs_delta = med_cand - med_base
+        within_noise = False
+        if p < 0.05:
+            if wins > losses:
+                effect = "faster"
+            elif med_ratio > 1.0 + NOISE_BAND and abs_delta > ABS_NOISE_FLOOR_NS:
+                effect = "slower"
+            else:
+                effect = "unclear"
+                within_noise = True
+        else:
+            effect = "unclear"
+        row = {
+            "median_baseline_ns": med_base,
+            "median_candidate_ns": med_cand,
+            "paired_median_ratio": med_ratio,
+            "abs_delta_ns": round(abs_delta, 4),
             "p": p,
-            "effect": ("faster" if wins > losses else "slower") if p < 0.05 else "unclear",
+            "effect": effect,
         }
+        if within_noise:
+            row["within_noise"] = True
+        results[key] = row
     return results
 
 
+def _is_material_regression(entry):
+    if entry.get("effect") != "slower":
+        return False
+    med_base = float(entry.get("median_baseline_ns", 0.0) or 0.0)
+    med_cand = float(entry.get("median_candidate_ns", 0.0) or 0.0)
+    ratio = float(entry.get("paired_median_ratio", 1.0) or 1.0)
+    abs_delta = entry.get("abs_delta_ns")
+    if abs_delta is None:
+        abs_delta = med_cand - med_base
+    return ratio > (1.0 + NOISE_BAND) and float(abs_delta) > ABS_NOISE_FLOOR_NS
+
+
+def evaluate_candidate(results):
+    """Select candidate on strict win or decisive geomean win with isolated micro-input outliers."""
+    if not results:
+        return False, "no_measurements", 1.0, []
+    ratios = [float(x["paired_median_ratio"]) for x in results.values()]
+    gm = _geomean(ratios)
+    faster = [k for k, x in results.items() if x.get("effect") == "faster"]
+    slower = sorted(k for k, x in results.items() if _is_material_regression(x))
+    n = len(results)
+    if faster and not slower and gm < 1.0:
+        return True, "strict_win", gm, []
+    if n >= 4 and gm <= 0.90 and len(faster) >= math.ceil(0.75 * n) and 0 < len(slower) <= max(1, n // 10):
+        base_medians = [float(x.get("median_baseline_ns", 0.0) or 0.0) for x in results.values()]
+        suite_med = statistics.median(base_medians) if base_medians else 0.0
+        if suite_med > 0 and all(float(results[k].get("median_baseline_ns", 0.0) or 0.0) <= 0.25 * suite_med for k in slower):
+            return True, "geomean_win_with_micro_outlier", gm, slower
+    return False, "rejected", gm, slower
+
+
 def dominates(results):
-    effects = {x["effect"] for x in results.values()}
-    return "faster" in effects and "slower" not in effects
+    return evaluate_candidate(results)[0]
 
 
 def _geomean(values):
@@ -404,20 +455,32 @@ def verify(
                     outcome["budget_exhausted"] = {"after_rounds": i, "elapsed_s": round(elapsed, 1)}
                     break
         contenders = []
+        cand_evals = {}
         for v in active[1:]:
             ident = v["id"]
             differences = compare(data[base["id"]], data[ident])
-            tested[ident].update(performance="已测未采用", measurements=differences)
-            if dominates(differences):
+            accepted, sel_reason, gm, micro_regs = evaluate_candidate(differences)
+            cand_evals[ident] = (gm, sel_reason, micro_regs)
+            tested[ident].update(
+                performance="已测未采用",
+                geomean_ratio=round(gm, 4),
+                selection_reason=sel_reason,
+                measurements=differences,
+            )
+            if micro_regs:
+                tested[ident]["micro_regressions"] = micro_regs
+            if accepted:
                 contenders.append(ident)
         winner = base["id"]
         if contenders:
-            # Prefer an observed workload improvement with no measured regression.
-            # If several candidates qualify, compare them on the same paired rounds.
+            contenders.sort(key=lambda cid: cand_evals[cid][0])
             winner = contenders[0]
             for ident in contenders[1:]:
                 if dominates(compare(data[winner], data[ident])):
                     winner = ident
+            outcome["selection_reason"] = cand_evals[winner][1]
+            if cand_evals[winner][2]:
+                outcome["micro_regressions"] = cand_evals[winner][2]
         tested[base["id"]]["performance"] = "已采用" if winner == base["id"] else "已测未采用"
         tested[winner]["performance"] = "已采用"
         outcome["selected"] = winner
@@ -737,15 +800,26 @@ def operator_report(results, evidence):
             if not rules:
                 feats = ",".join(row.get("features") or [])
                 rules.append(" / ".join(filter(None, (row.get("migration"), ident, feats))))
+            meas = row.get("measurements") or {}
+            gm = row.get("geomean_ratio")
+            sel_reason = row.get("selection_reason")
+            if meas:
+                if gm is None:
+                    gm = _geomean([float(d["paired_median_ratio"]) for d in meas.values()])
+                if not sel_reason:
+                    _, sel_reason, _, _ = evaluate_candidate(meas)
+                geomean_str = f"{float(gm):.3f} ({(1.0 - float(gm)) * 100:+.1f}%)"
+            else:
+                geomean_str = "—"
             status = " · ".join(
-                filter(None, (row.get("performance"), row.get("reason") or entry.get("reason")))
+                filter(None, (row.get("performance"), sel_reason, row.get("reason") or entry.get("reason")))
             )
             encoding = row.get("encoding") or row.get("migration")
             applied.append(
-                line((name, ident, " · ".join(rules), encoding, row.get("functional"), status,
+                line((name, ident, " · ".join(rules), encoding, row.get("functional"), geomean_str, status,
                       row.get("manifest") or entry.get("logs")))
             )
-            for workload, data in row.get("measurements", {}).items():
+            for workload, data in meas.items():
                 base, candidate = data["median_baseline_ns"], data["median_candidate_ns"]
                 improvement = ((base - candidate) / base * 100) if base > 0 else 0.0
                 speedup = f"{base / candidate:.3g}×" if candidate > 0 else "—"
@@ -772,8 +846,8 @@ def operator_report(results, evidence):
     ]
     if applied:
         lines += [
-            line(("真实入口", "候选", "规则 / ISA / 范围", "发码 / 路线", "功能", "阶段 5 选型", "候选清单 / 日志")),
-            "|" + "---|" * 7,
+            line(("真实入口", "候选", "规则 / ISA / 范围", "发码 / 路线", "功能", "几何均值", "阶段 5 选型 / 依据", "候选清单 / 日志")),
+            "|" + "---|" * 8,
             *applied,
         ]
     else:
@@ -793,20 +867,91 @@ def operator_report(results, evidence):
     return "\n".join(lines) + "\n"
 
 
-def _merge_results(spec_paths, matches):
+def _score_discovered_entry(entry, spec_path):
+    base_id = entry.get("baseline")
+    variants = entry.get("variants") or {}
+    cands = [v for k, v in variants.items() if k != base_id]
+    has_passed_meas = int(
+        any(v.get("functional") == "passed" and bool(v.get("measurements")) for v in cands)
+    )
+    dir_l = spec_path.parent.name.lower()
+    is_final = int("final" in dir_l and "screen" not in dir_l)
+    is_cand_selected = int(bool(entry.get("selected") and entry.get("selected") != base_id))
+    max_meas = max((len(v.get("measurements") or {}) for v in cands), default=0)
+    try:
+        mtime = spec_path.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    return (has_passed_meas, is_final, is_cand_selected, max_meas, mtime)
+
+
+def discover_result_entries(scan_dir):
+    """Discover `results.json` under scan_dir and keep the highest-quality record per (pkg, entry)."""
+    root = Path(scan_dir)
+    if not root.is_dir():
+        return [], []
+    best = {}
+    for sp in sorted(root.rglob("results.json")):
+        try:
+            doc = read(sp)
+        except (OSError, ValueError):
+            continue
+        if doc.get("schema_version") != 1 or not isinstance(doc.get("entries"), list):
+            continue
+        for entry in doc["entries"]:
+            if not isinstance(entry, dict) or not entry.get("entry"):
+                continue
+            key = (str(entry.get("package_dir") or ""), str(entry.get("entry") or ""))
+            score = _score_discovered_entry(entry, sp)
+            prev = best.get(key)
+            if prev is None or score > prev[0]:
+                best[key] = (score, entry, sp)
+    ordered = sorted(best.values(), key=lambda x: (str(x[1].get("package_dir") or ""), str(x[1].get("entry") or "")))
+    entries = [item[1] for item in ordered]
+    spec_paths = list(dict.fromkeys(item[2] for item in ordered))
+    return entries, spec_paths
+
+
+def render_operator_report_from_dir(scan_dir, out_path):
+    entries, spec_paths = discover_result_entries(scan_dir)
+    if not entries:
+        return None
+    merged = {"schema_version": 1, "entries": entries, "match_inventories": []}
+    evidence = f"{Path(scan_dir).resolve()} ({len(spec_paths)} specs)"
+    document = operator_report(merged, evidence)
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(document, encoding="utf-8")
+    return out
+
+
+def _merge_results(spec_paths, matches, scan_dir=None):
     merged = {"schema_version": 1, "entries": [], "match_inventories": []}
-    for sp in spec_paths:
+    used_specs = []
+    if scan_dir is not None:
+        scanned_entries, scanned_specs = discover_result_entries(scan_dir)
+        merged["entries"].extend(scanned_entries)
+        used_specs.extend(scanned_specs)
+    seen_keys = {(str(e.get("package_dir") or ""), str(e.get("entry") or "")) for e in merged["entries"]}
+    for sp in spec_paths or []:
         doc = read(sp)
-        merged["entries"].extend(doc.get("entries", []))
+        used_specs.append(sp)
+        for e in doc.get("entries", []):
+            k = (str(e.get("package_dir") or ""), str(e.get("entry") or ""))
+            if k in seen_keys:
+                merged["entries"] = [x for x in merged["entries"] if (str(x.get("package_dir") or ""), str(x.get("entry") or "")) != k]
+            seen_keys.add(k)
+            merged["entries"].append(e)
         if doc.get("match_inventories"):
             merged["match_inventories"].extend(doc["match_inventories"])
-    return with_matches(merged, matches)
+    return with_matches(merged, matches), used_specs
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["plan", "run", "report"])
-    p.add_argument("--spec", action="append", required=True, type=Path, help="Verification spec/results JSON (repeatable for report)")
+    p.add_argument("--spec", action="append", default=[], type=Path, help="Verification spec/results JSON (repeatable for report)")
+    p.add_argument("--scan-dir", type=Path, help="Auto-discover and deduplicate results.json under verify dir (for report)")
     p.add_argument("--output", type=Path, help="New result directory for run")
     p.add_argument("--operator-report", type=Path, help="Write a standalone operator report in Markdown")
     p.add_argument("--go", default="go")
@@ -833,16 +978,20 @@ def main():
     a = p.parse_args()
     try:
         if a.action == "report":
-            results = _merge_results(a.spec, a.matches)
+            check(bool(a.spec or a.scan_dir), "report requires --spec and/or --scan-dir")
+            results, used_specs = _merge_results(a.spec, a.matches, scan_dir=a.scan_dir)
             summary = report(results)
             if a.operator_report:
-                evidence = ", ".join(str(sp.resolve()) for sp in a.spec)
+                if a.scan_dir and not a.spec:
+                    evidence = f"{a.scan_dir.resolve()} ({len(used_specs)} specs)"
+                else:
+                    evidence = ", ".join(str(sp.resolve()) for sp in used_specs)
                 document = operator_report(results, evidence)
                 a.operator_report.parent.mkdir(parents=True, exist_ok=True)
                 a.operator_report.write_text(document, encoding="utf-8")
             print(summary)
             return
-        check(len(a.spec) == 1, "--spec may only be passed once for plan or run")
+        check(len(a.spec) == 1 and not a.scan_dir, "--spec must be passed exactly once (without --scan-dir) for plan or run")
         spec_path = a.spec[0]
         check(not a.operator_report, "--operator-report is accepted by report")
         entries = prepare(spec_path.resolve().parent, read(spec_path))

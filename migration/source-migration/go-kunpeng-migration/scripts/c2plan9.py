@@ -1076,7 +1076,7 @@ def transpile(
     build_tags: str = "arm64 && !noasmtest",
     extra_cflags: Optional[List[str]] = None,
     go_bin: Optional[str] = None,
-    opt_level: str = "O3",
+    opt_level: str = "auto",
 ) -> Dict[str, Any]:
     chosen_opt, unit, health, opt_cmp = _compile_and_lower_with_opt(
         c_path=c_path,
@@ -1141,7 +1141,7 @@ def transpile_batch(
     cli_emit_go: Optional[Path] = None,
     cli_package: Optional[str] = None,
     go_bin: Optional[str] = None,
-    cli_opt_level: str = "O3",
+    cli_opt_level: str = "auto",
 ) -> Dict[str, Any]:
     """Compile multiple C/macro variants into one combined *_arm64.s + *_arm64.go."""
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1189,7 +1189,7 @@ def transpile_batch(
         march = v.get("march") or "armv8-a+sve"
         c_func = v.get("c_func")
         slice_mode = v.get("slice_mode") or "ptr-len"
-        v_opt = v.get("opt_level") or manifest.get("opt_level") or cli_opt_level or "O3"
+        v_opt = v.get("opt_level") or manifest.get("opt_level") or cli_opt_level or "auto"
         vcflags = _variant_cflags(v)
         fp_key = (str(c_path), c_func or "", march, v_opt, tuple(sorted(vcflags)), slice_mode)
         if fp_key in seen_fingerprints and not v.get("allow_duplicate"):
@@ -1210,7 +1210,7 @@ def transpile_batch(
         march = v.get("march") or "armv8-a+sve"
         c_func = v.get("c_func")
         slice_mode = v.get("slice_mode") or "ptr-len"
-        v_opt = v.get("opt_level") or manifest.get("opt_level") or cli_opt_level or "O3"
+        v_opt = v.get("opt_level") or manifest.get("opt_level") or cli_opt_level or "auto"
         vcflags = _variant_cflags(v)
 
         lbl_prefix = f"v{idx}_{sanitize_label(v.get('c_func') or go_sig.split('(')[0].split()[-1])}_"
@@ -1299,7 +1299,7 @@ def main() -> int:
     ap.add_argument("--go-sig", help='Go function signature, e.g. "func SumU64(a []uint64) uint64"')
     ap.add_argument("--c-func", help="C function name (optional when C file defines one function)")
     ap.add_argument("--march", default="armv8-a+sve", help="Clang -march value (default: armv8-a+sve)")
-    ap.add_argument("--opt-level", choices=list(VALID_OPT_LEVELS), default="O3", help="Clang optimization level (default: O3; use auto to test O2/Os on CODE_BLOAT/REG_SPILL)")
+    ap.add_argument("--opt-level", choices=list(VALID_OPT_LEVELS), default="auto", help="Clang optimization level (default: auto; tries O2/Os only on CODE_BLOAT/REG_SPILL)")
     ap.add_argument("--slice-mode", choices=["ptr-len", "ptr-len-cap"], default="ptr-len")
     ap.add_argument("--build-tags", default="arm64 && !noasmtest")
     ap.add_argument("--clang", help="Explicit clang executable path")

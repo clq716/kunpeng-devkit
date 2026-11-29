@@ -1,4 +1,4 @@
-# Plan 9 汇编迁移与向量优化工作流（v7.4）
+# Plan 9 汇编迁移与向量优化工作流（v7.5）
 
 本文档定义 **Phase 4（单热点并行小闭环）** 中 Plan 9 汇编迁移从 CPG 摘要、多档生成、**先快筛后重门禁**到分级分派合入的标准流程。
 
@@ -55,7 +55,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/cpg.json" \
 | 硬件原语（CRC32 / AES / SHA） | `scalar+hw-ext` | 独立探测 `HWCAP`，不混入 SIMD 档位 |
 | `≤ 60` 行无循环短存根 | 精简手写 Plan 9 或纯 Go | 仅无纯 Go 回退且刚需时保留汇编 |
 
-- **默认参数 `--opt-level auto`**：`c2plan9.py` 先用 `-O3` 编译并运行 `analyze_unit_health()`；若无 `CODE_BLOAT`/`REG_SPILL` 直接通过；若单符号 `> 1000 WORD` 或栈 `> 128B` / `spill_ops >= 24`，自动对比 `-O2`/`-Os` 并在体积/栈显著下降时自动切换。
+- **默认参数 `--opt-level auto`**：`c2plan9.py` 默认即启用 `auto`——先用 `-O3` 编译并运行 `analyze_unit_health()`；若无 `CODE_BLOAT`/`REG_SPILL` 直接通过；若单符号 `> 1000 WORD` 或栈 `> 128B` / `spill_ops >= 24`，自动对比 `-O2`/`-Os` 并在体积/栈显著下降时自动切换。
 - **严禁重复编译同体变体**：`c2plan9.py --batch` 默认拒绝相同编译指纹的多变体（如安全与非安全模式共享等价边界体时，**必须在 Go 侧调用同一 `.s` 符号**），防止双倍机器码挤爆 L1 I-Cache。
 - **严禁手改 `c2plan9` 帧头与慢路径内联**：禁止把零帧 `NOSPLIT, $0-N` 手改放大为虚假 `$128-N`；主循环只内联定长短拷贝（`kp_copy16_fast`），变长/重叠慢拷贝保持常规调用或独立小函数。
 
@@ -87,5 +87,5 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/cpg.json" \
        --asm-file "$ASM_ARM64_REL" --go "$PROJECT_GO" \
        --out "$WORK_DIR/build/verify/${TARGET_SLUG}_gate.json"
      ```
-   - 运行最终确认测速 `plan9_verify_entries.py run --mode final --rounds-adaptive --gomaxprocs 1 --lock-file "$WORK_DIR/build/bench.lock"`；
-   - 若 `< 128B` 小输入退化 `> 3%`（非单调用全包式短内核时），当场补长度 `cutoff` 复测消除并传 `--cutoff-applied`；最后执行 `state_manager.py entry ... --gate-receipt "$WORK_DIR/build/verify/${TARGET_SLUG}_gate.json"` 销账。
+   - 运行最终确认测速 `plan9_verify_entries.py run --mode final --rounds-adaptive --gomaxprocs 1 --lock-file "$WORK_DIR/build/bench.lock"`（内置 `>3%` 实用噪声带、`2ns` 底噪及多负载 `geomean <= 0.90` 孤立微输入识别）；
+   - 若 `< 128B` 小输入（或 `micro_regressions`）退化 `> 3%`（非单调用全包式短内核时），当场补长度 `cutoff` 复测消除并传 `--cutoff-applied`；最后执行 `state_manager.py entry ... --gate-receipt "$WORK_DIR/build/verify/${TARGET_SLUG}_gate.json"` 销账。

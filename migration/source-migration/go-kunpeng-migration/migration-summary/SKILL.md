@@ -6,7 +6,7 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Phase 5 收尾：硬闸门验收、报告渲染与补丁交付（v7.4）
+# Phase 5 收尾：硬闸门验收、报告渲染与补丁交付（v7.5）
 
 **严禁中途停工并生成 `CONTINUATION_NOTES.md`，最终交付严禁使用 `migration_workspace.py patch --allow-partial` 绕过门禁**。当全仓库双架构回归通过（产出 `$WORK_DIR/reports/repo_gate_receipt.json`）后，执行以下 3 步确定性交付：
 
@@ -19,24 +19,21 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" gate \
   --source-root "$SOURCE_ROOT"
 ```
 
-闸门强制校验 `required_targets` 全部结案（无 `pending`/`in_progress`）、`accel_tag_targets` 全部完成、存在且通过的 `repo_gate_receipt.json`（凡含 `migrated` 目标则缺失即阻断）、全部已迁移内核 `.abi0` & Go 1.16+ 双标签通过、无未修性能回归且原始源码只读未变；通过时自动闭合 Phase 4/5 计时并强制生成/刷新 `migration_summary_report.md`。
+闸门强制校验 `required_targets` 全部结案（无 `pending`/`in_progress`）、`accel_tag_targets` 全部完成、存在且通过的 `repo_gate_receipt.json`（凡含 `migrated` 目标则缺失即阻断）、全部已迁移内核 `.abi0` & Go 1.16+ 双标签通过、无未修性能回归且原始源码只读未变；通过时按 `repo_gate_receipt.json` 精确拆分 Phase 4/5 计时并强制自动生成/刷新 `migration_summary_report.md` 与 `plan9_operator_optimization_report.md`。
 
-## 2. 一键渲染迁移总结报告（自动按基线统计改动）
+## 2. 报告自动闭环与按需手动汇总
+
+`state_manager.py gate` 通过后会自动扫描 `$WORK_DIR/build/verify` 渲染两份核心报告；如需手动重渲染或合并指定 ABBA 结果，可执行：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/state_manager.py" render \
-  --work-dir "$WORK_DIR" \
-  --project-root "$PROJECT_ROOT"
-```
-
-输出路径：`$WORK_DIR/reports/migration_summary_report.md`（内部基于 `source_baseline.json` `head` 对比，即使副本中执行了 `git commit` 也能精确列出全部新增/修改/删除文件）。若本次生成了 `plan9_verify_entries.py` 性能结果，同步传入全部内核的 `--spec`（可重复指定）汇总渲染非空算子优化报告：
-
-```bash
+  --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT"
 python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" report \
-  --spec "$WORK_DIR/build/verify/kernel1_abba/results.json" \
-  --spec "$WORK_DIR/build/verify/kernel2_abba/results.json" \
+  --scan-dir "$WORK_DIR/build/verify" \
   --operator-report "$WORK_DIR/reports/plan9_operator_optimization_report.md"
 ```
+
+两份报告输出路径固定为 `$WORK_DIR/reports/migration_summary_report.md` 与 `$WORK_DIR/reports/plan9_operator_optimization_report.md`。
 
 ## 3. 校验原始源码只读并自动导出全量补丁
 

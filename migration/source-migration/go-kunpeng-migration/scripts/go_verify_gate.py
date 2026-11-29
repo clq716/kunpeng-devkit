@@ -15,6 +15,7 @@ Python 3.9+ compatible, stdlib only.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -93,7 +94,7 @@ def compute_repo_parallelism(override: Optional[int] = None) -> Tuple[int, int]:
         return val, val
     return (
         compute_safe_parallel(max_cap=4, gb_per_worker=6),
-        compute_safe_parallel(max_cap=4, gb_per_worker=4),
+        compute_safe_parallel(max_cap=4, gb_per_worker=3),
     )
 
 
@@ -587,8 +588,8 @@ def build_repo_plan(
     full_parallel: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     fp = full_parallel if (full_parallel and full_parallel > 0) else parallel
-    race_to = min(600, timeout_sec)
-    neg_to = min(300, timeout_sec)
+    race_to = timeout_sec
+    neg_to = min(600 if parallel == 1 else 300, timeout_sec)
     plan: List[Dict[str, Any]] = [
         {"name": "arm64_build_all", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "build", "./..."], "timeout": 180},
         {"name": "arm64_vet_all", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "vet", "./..."], "timeout": 180},
@@ -761,6 +762,7 @@ def cmd_repo(args: argparse.Namespace) -> int:
         print(json.dumps(receipt, ensure_ascii=False, indent=2))
         return 0
 
+    started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     started = time.monotonic()
     steps: List[Dict[str, Any]] = []
     all_ok = True
@@ -788,9 +790,12 @@ def cmd_repo(args: argparse.Namespace) -> int:
             all_ok = False
             break
 
+    finished_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     receipt = {
         "schema_version": 1,
         "mode": "repo",
+        "started_at": started_at,
+        "finished_at": finished_at,
         "parallel": short_parallel,
         "full_parallel": full_parallel,
         "short_parallel": short_parallel,

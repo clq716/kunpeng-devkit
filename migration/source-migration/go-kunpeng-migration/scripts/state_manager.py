@@ -835,24 +835,94 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
     return summary_path
 
 
-def _close_phase4_and_5(doc: Dict[str, Any]) -> None:
+def _resolve_repo_receipt_start(work_dir: Optional[Path]) -> Optional[str]:
+    if not work_dir:
+        return None
+    for candidate in (
+        work_dir / "reports" / "repo_gate_receipt.json",
+        work_dir / "build" / "verify" / "repo_gate_receipt.json",
+    ):
+        if not candidate.is_file():
+            continue
+        try:
+            rdoc = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        started_at = str(rdoc.get("started_at") or "").strip()
+        if started_at:
+            try:
+                datetime.strptime(started_at, "%Y-%m-%d %H:%M:%S")
+                return started_at
+            except ValueError:
+                pass
+        elapsed = rdoc.get("total_elapsed_s")
+        if isinstance(elapsed, (int, float)) and elapsed > 0:
+            try:
+                ts = max(0.0, candidate.stat().st_mtime - float(elapsed))
+                return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+            except (OSError, ValueError, OverflowError):
+                pass
+    return None
+
+
+def _clamp_phase_ts(candidate_s: Optional[str], low_s: Optional[str], high_s: str) -> Optional[str]:
+    if not candidate_s:
+        return None
+    try:
+        cand_dt = datetime.strptime(candidate_s, "%Y-%m-%d %H:%M:%S")
+        high_dt = datetime.strptime(high_s, "%Y-%m-%d %H:%M:%S")
+        if cand_dt > high_dt:
+            cand_dt = high_dt
+        if low_s:
+            low_dt = datetime.strptime(low_s, "%Y-%m-%d %H:%M:%S")
+            if cand_dt < low_dt:
+                cand_dt = low_dt
+        return cand_dt.strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def _close_phase4_and_5(doc: Dict[str, Any], work_dir: Optional[Path] = None) -> None:
     now = now_iso()
     ph4 = doc["phases"].get("4")
+    repo_start = _clamp_phase_ts(
+        _resolve_repo_receipt_start(work_dir),
+        (ph4 or {}).get("start"),
+        now,
+    )
     if ph4 is not None and not ph4.get("end"):
-        ph4["end"] = now
+        ph4["end"] = repo_start or now
     ph5 = doc["phases"].setdefault("5", {})
-    ph5.setdefault("start", (ph4 or {}).get("end") or now)
+    ph5.setdefault("start", repo_start or (ph4 or {}).get("end") or now)
     ph5["end"] = now
+
+
+def _auto_render_operator_report(work_dir: Path) -> Optional[Path]:
+    verify_dir = work_dir / "build" / "verify"
+    if not verify_dir.is_dir():
+        return None
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        import plan9_verify_entries
+        out_path = work_dir / "reports" / "plan9_operator_optimization_report.md"
+        return plan9_verify_entries.render_operator_report_from_dir(verify_dir, out_path)
+    except (ImportError, OSError, ValueError):
+        return None
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
     res = evaluate_gate(doc, args.work_dir, args.project_root, args.source_root)
     if res["passed"]:
-        _close_phase4_and_5(doc)
+        _close_phase4_and_5(doc, args.work_dir)
         save_state(args.work_dir, doc)
         proj = args.project_root or (args.work_dir / "source")
         _write_summary_markdown(doc, args.work_dir, proj)
+        op_rep = _auto_render_operator_report(args.work_dir)
+        if op_rep is not None:
+            res["operator_report"] = str(op_rep)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res["passed"] else 1
 
@@ -867,8 +937,9 @@ def cmd_render(args: argparse.Namespace) -> int:
             for f in gate["failures"]:
                 sys.stderr.write(f"  - {f}\n")
             return 1
-        _close_phase4_and_5(doc)
+        _close_phase4_and_5(doc, args.work_dir)
         save_state(args.work_dir, doc)
+        _auto_render_operator_report(args.work_dir)
 
     summary_path = _write_summary_markdown(doc, args.work_dir, proj)
     print(str(summary_path))
