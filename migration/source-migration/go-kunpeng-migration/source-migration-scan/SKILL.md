@@ -39,8 +39,8 @@ metadata:
 ## 4. Plan 9 汇编迁移与优化（无人值守按热度队列推进）
 
 绿基线通过后：
-- **`lightweight` 轨**：直接完成少量无纯 Go 回退的标量/运行时汇编（参考 [go-plan9-asm-amd64-to-arm64-reference.md](references/plan9/go-plan9-asm-amd64-to-arm64-reference.md) 与 `scripts/isa_lookup.py`），销账 `required_targets` 后进入 Phase 5 回归。
-- **`perf-kernel` 轨**：先跑端到端 benchmark + `-cpuprofile`，执行 `state_manager.py prioritize --auto-prune-cold` 自动将 `< hot_threshold`（默认 `5%`）且已有纯 Go 回退的冷入口标为 `pure-go-verified`，剩余热点按热度降序排列；随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 通过 `state_manager.py next-batch` + `migration_workspace.py wt-add/wt-merge` 按包并行推进独立 Worker（单包由 `go_verify_gate.py pkg` 验证，`bench.lock` 串行测速）直至全部结案。
+- **`lightweight` 轨**：直接完成少量无纯 Go 回退的短存根（用 `scripts/isa_lookup.py` 查表 + 参考 `abi-examples/`），销账 `required_targets` 后进入 Phase 5 回归。
+- **`perf-kernel` 轨**：先执行 `go_verify_gate.py profile` 运行覆盖计算入口功能面的基准采样（生成带 `-coverprofile` + `-cpuprofile` 证据的 `profile_coverage.json`），再调用 `state_manager.py prioritize --profile-report ... --auto-prune-cold`（**仅当覆盖率证明 `covered == true` 且 `< hot_threshold` 时剪枝，无基准或未覆盖目标绝不剪枝**）；随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 通过 `next-batch` + `wt-add/wt-merge` 按包并行推进（先 `pkg --stage fast` + `screen` ABBA，仅胜出内核跑 `pkg --stage full` + 加锁 `final` ABBA）直至全部结案。
 
 ## 5. 残留检查
 

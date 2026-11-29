@@ -12,23 +12,22 @@ metadata:
 
 ## 1. 全仓库正交双架构回归检查（Phase 5 仅执行 1 次）
 
-Phase 4 单内核闭环统一使用 `go_verify_gate.py pkg` 限定在当前最小包内验证；**全仓库多包回归统一收敛到 Phase 5 执行 1 次**，采用正交分层避免负向标签与无 `-short` 的 `-race` 相乘爆炸：
+Phase 4 单内核闭环统一先用 `go_verify_gate.py pkg --stage fast` 快速验正确性并跑 `screen` ABBA 快筛，仅对胜出保留内核再执行 `pkg --stage full`；**全仓库多包回归统一收敛到 Phase 5 执行 1 次**，采用正交分层避免负向标签与无 `-short` 的 `-race` 相乘爆炸：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
   --project-root "$PROJECT_ROOT" \
   --work-dir "$WORK_DIR" \
   --preflight "$WORK_DIR/reports/preflight.json" \
-  --go "$PROJECT_GO" \
-  --compat-go "$COMPAT_GO_OPTIONAL"
+  --go "$PROJECT_GO"
 ```
 
-脚本内部自动按可用内存限定 `-p` 并发度防止 OOM，并顺序执行：
+脚本内部优先按 `MemAvailable` 自动限定 `-p` 并发度防止 OOM，并顺序执行：
 1. `arm64` + `amd64` 全仓 `go build ./...` & `go vet ./...`；
 2. `arm64` 默认配置**全量非 `-race` 功能回归** `go test -count=1 -p <p> ./...`；
 3. `arm64` 默认配置**全仓并发竞争测试** `go test -short -race -count=1 -p <p> ./...`；
 4. 自动检出的负向回退标签（如 `noasm`/`noasmtest`/`nounsafe`/`purego`）`go build/vet` + `go test -short ./...`（**严禁叠加 `-race`**）；
-5. 传入 `--compat-go`（如 Go 1.16.15）时自动 `env -u GOROOT` 验证向下兼容构建；同时写出 `$WORK_DIR/reports/repo_gate_receipt.json` 供 Phase 5 硬闸门核验。
+5. 自动从 `preflight.json` 读取（且满足 `go.mod` 最低版本要求的）旧版 `compat_go`（如 Go 1.16.15，亦可用 `--compat-go` 指定或 `--no-compat-go` 关闭）`env -u GOROOT` 验证向下兼容构建；同时写出 `$WORK_DIR/reports/repo_gate_receipt.json` 供 Phase 5 硬闸门核验。
 
 ## 2. 编译/测试失败排错（两级查询 + 收敛保护）
 

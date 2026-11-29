@@ -54,11 +54,11 @@
    记录具体值（128/256/512）。VL=128 时 SVE 相对充分展开的 NEON 无吞吐优势，SVE 主线收益存疑。
 3. `perf list | grep -i sve` 及常用事件逐个试跑，产出目标机可用 PMU 事件清单。
 4. 确认拓扑：`lscpu` NUMA 节点数与 CPU 分布。
-5. perf 择优基准确认：在目标机上验证择优流程（plan9-operator-workflow.md「阶段 5 及 6」，执行器 `plan9_verify_entries.py`）的 perf 采样能跑通（依赖一个已通过 P0-1 的最小 SVE 函数）。
+5. perf 择优基准确认：在目标机上验证择优流程（见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) Step 4，执行器 `plan9_verify_entries.py`）的采样能跑通（依赖一个已通过 P0-1 的最小 SVE 函数）。
 
 判定：
-- sve 标志在 + VL 有收益 + PMU 清单非空 → 择优打分函数按此清单定稿
-- 任何一项不成立 → 回到 arm64-performance-patterns.md 待补项清单重新评估主线
+- sve 标志在 + VL 有收益 + PMU 清单非空 → 确定性进入 SVE 候选评估
+- 任何一项不成立 → 降级采用 NEON / 标量为主线
 
 （P0-1 实测产出的 ISA 知识与工具链注意项归 arm64-performance-patterns.md 定式 9 与工作流工具链路线表，本文只保留门禁定义与判定。）
 

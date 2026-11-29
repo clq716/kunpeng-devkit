@@ -6,9 +6,9 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Phase 5 收尾：硬闸门验收、报告渲染与补丁交付（v7.1）
+# Phase 5 收尾：硬闸门验收、报告渲染与补丁交付（v7.3）
 
-**严禁中途停工并生成 `CONTINUATION_NOTES.md` 等续作笔记**。当全仓库双架构回归通过后，执行以下 3 步确定性交付（不再手工拼抄零散日志）：
+**严禁中途停工并生成 `CONTINUATION_NOTES.md` 等续作笔记**。当全仓库双架构回归通过（产出 `$WORK_DIR/reports/repo_gate_receipt.json`）后，执行以下 3 步确定性交付：
 
 ## 1. 执行完结硬闸门校验
 
@@ -19,12 +19,11 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" gate \
   --source-root "$SOURCE_ROOT"
 ```
 
-闸门强制校验 `required_targets` 全部结案（`pending == 0`）、纯 Go 加速标签（`accel_tag_targets`）全部完成、全部已迁移内核 `.abi0` 符号与 Go 1.16+ 双标签校验通过、无未修性能回归，且原始源码只读未变。未通过时必须补齐缺口后再继续。
+闸门强制校验 `required_targets` 全部结案（无 `pending`/`in_progress`）、`accel_tag_targets` 全部完成、`repo_gate_receipt.json` 绿灯、全部已迁移内核 `.abi0` & Go 1.16+ 双标签通过、无未修性能回归且原始源码只读未变；通过时自动闭合 Phase 4/5 计时（若总结报告已存在并自动刷新）。
 
 ## 2. 一键渲染迁移总结报告（自动按基线统计改动）
 
 ```bash
-python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 5 --event end
 python3 -B "$SKILL_DIR/scripts/state_manager.py" render \
   --work-dir "$WORK_DIR" \
   --project-root "$PROJECT_ROOT"
