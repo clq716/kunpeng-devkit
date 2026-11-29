@@ -99,9 +99,23 @@ def test_unattended_queue_gate_and_post_commit_patch(tmp_path):
         "--status", "done", "--asm-file", "zstd/seqdec_arm64.s", "--project-root", str(proj),
         "--abi0-verified", "--cutoff-applied", "--metrics-json", '{"regressed": []}')
 
+    # Missing repo_gate_receipt.json when migrated targets exist MUST block gate (and --allow-partial warns)
+    r_missing_repo = _py("state_manager.py", "gate", "--work-dir", str(work), "--project-root", str(proj), check=False)
+    assert r_missing_repo.returncode == 1 and "repo_gate_receipt.json" in r_missing_repo.stdout
+    r_partial = _py("migration_workspace.py", "patch", "--source", str(src), "--work-dir", str(work), "--allow-partial")
+    assert "WARNING: --allow-partial" in r_partial.stderr
+
+    # Write passing repo gate receipt -> gate MUST pass and auto-create migration_summary_report.md even before render
+    (work / "reports" / "repo_gate_receipt.json").write_text(json.dumps({"passed": True}), encoding="utf-8")
+    summary_md = work / "reports" / "migration_summary_report.md"
+    assert not summary_md.exists()
     _py("state_manager.py", "gate", "--work-dir", str(work), "--project-root", str(proj), "--source-root", str(src))
+    assert summary_md.is_file()
+    rep_auto = summary_md.read_text(encoding="utf-8")
+    assert "zstd/seqdec_arm64.s" in rep_auto and "无源码改动" not in rep_auto
+
     _py("state_manager.py", "render", "--work-dir", str(work), "--project-root", str(proj))
-    rep = (work / "reports" / "migration_summary_report.md").read_text(encoding="utf-8")
+    rep = summary_md.read_text(encoding="utf-8")
     assert "zstd/seqdec_arm64.s" in rep and "无源码改动" not in rep
 
     _py("migration_workspace.py", "patch", "--source", str(src), "--work-dir", str(work))

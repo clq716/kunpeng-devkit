@@ -1,6 +1,8 @@
 """Unit tests for v7.2 go_verify_gate (orthogonal pkg/repo gates, timeout cleanup, render-guard) and plan9_verify_entries."""
 
 import json
+import os
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -266,3 +268,98 @@ def test_profile_surface_selection_and_parsers():
         "Showing top 2 nodes\n      1.20s 40.00% 40.00%      1.50s 50.00%  example.com/codec.decodeGo\n"
     )
     assert len(pp) == 1 and pp[0]["cum_pct"] == 50.0 and pp[0]["func"].endswith("decodeGo")
+
+
+def test_compute_repo_parallelism_and_oom_detection(monkeypatch):
+    orig_read_text = Path.read_text
+    meminfo_kb = {"val": 7480868}
+
+    def fake_read_text(self, *args, **kwargs):
+        if self == Path("/proc/meminfo"):
+            return f"MemTotal:       15020832 kB\nMemAvailable:    {meminfo_kb['val']} kB\n"
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fake_read_text)
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+
+    assert go_verify_gate.compute_repo_parallelism() == (1, 1)
+    meminfo_kb["val"] = 16777216
+    assert go_verify_gate.compute_repo_parallelism() == (2, 4)
+    assert go_verify_gate.compute_repo_parallelism(override=3) == (3, 3)
+
+    assert go_verify_gate.detect_oom_killed_packages(
+        "ok  \texample.com/ok\t0.1s\nsignal: killed\nFAIL\texample.com/zip\t27.430s\n"
+    ) == ["example.com/zip"]
+    assert go_verify_gate.detect_oom_killed_packages(
+        "--- FAIL: TestX (0.01s)\nsignal: killed\nFAIL\texample.com/zip\t1.0s\n"
+    ) == []
+    assert go_verify_gate.detect_oom_killed_packages(
+        "signal: killed\nFAIL\texample.com/zip [build failed]\n"
+    ) == []
+    assert go_verify_gate.detect_oom_killed_packages(
+        "FAIL\texample.com/zip\t1.0s\n"
+    ) == []
+
+
+def test_repo_gate_oom_auto_recovery(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+
+    fake_go = tmp_path / "fake-go"
+    fake_go.write_text(
+        "#!/bin/sh\n"
+        "args=\"$*\"\n"
+        "case \"$args\" in\n"
+        "  *\"test -count=1 -p 2\"*\"./...\"*)\n"
+        "    printf 'ok  \\texample.com/ok\\t0.100s\\n'\n"
+        "    if [ \"${FAKE_REAL_FAIL:-0}\" = \"1\" ]; then\n"
+        "      printf -- '--- FAIL: TestRealBug (0.01s)\\n'\n"
+        "    fi\n"
+        "    printf 'signal: killed\\nFAIL\\texample.com/heavy\\t12.300s\\n'\n"
+        "    exit 1\n"
+        "    ;;\n"
+        "  *\"test -count=1 -p 1\"*\"example.com/heavy\"*)\n"
+        "    printf 'ok  \\texample.com/heavy\\t0.200s\\n'\n"
+        "    exit 0\n"
+        "    ;;\n"
+        "  *)\n"
+        "    printf 'ok\\n'\n"
+        "    exit 0\n"
+        "    ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    fake_go.chmod(0o755)
+
+    r_ok = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS / "go_verify_gate.py"), "repo",
+         "--project-root", str(proj), "--work-dir", str(work),
+         "--go", str(fake_go), "--parallel", "2", "--no-compat-go"],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_ok.returncode == 0
+    doc_ok = json.loads(r_ok.stdout)
+    assert doc_ok["passed"] is True
+    assert doc_ok["oom_recovered"] is True
+    step_names = [s["name"] for s in doc_ok["steps"]]
+    assert "oom_retry_arm64_test_full_norace" in step_names
+    assert "arm64_test_short_race" in step_names
+    retry_step = next(s for s in doc_ok["steps"] if s["name"] == "oom_retry_arm64_test_full_norace")
+    assert retry_step["passed"] is True
+
+    # Real --- FAIL: must never be retried as OOM
+    env_fail = dict(os.environ)
+    env_fail["FAKE_REAL_FAIL"] = "1"
+    r_fail = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS / "go_verify_gate.py"), "repo",
+         "--project-root", str(proj), "--work-dir", str(work),
+         "--go", str(fake_go), "--parallel", "2", "--no-compat-go"],
+        capture_output=True, text=True, timeout=30, env=env_fail,
+    )
+    assert r_fail.returncode == 1
+    doc_fail = json.loads(r_fail.stdout)
+    assert doc_fail["passed"] is False
+    assert doc_fail["oom_recovered"] is False
+    assert not any(s["name"].startswith("oom_retry_") for s in doc_fail["steps"])
