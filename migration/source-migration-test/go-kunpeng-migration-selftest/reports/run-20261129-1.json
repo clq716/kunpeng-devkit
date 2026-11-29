@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "test_version": "20261129-1",
- "started": "2026-11-29T17:03:28",
+ "started": "2026-11-29T21:51:56",
  "env": {
   "python": "3.14.4",
   "machine": "x86_64",
@@ -42,7 +42,7 @@
      "id": "scripts:pytest",
      "file": "testcases/test_scripts",
      "status": "pass",
-     "detail": "rc=0 68 passed in 5.24s"
+     "detail": "rc=0 71 passed in 5.87s"
     }
    ],
    "counts": {
@@ -70,7 +70,7 @@
      "id": "skill-tree-unchanged",
      "file": "/home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration",
      "status": "pass",
-     "detail": "2548d7e4de1bd2a7"
+     "detail": "01b5a1d2e65711c4"
     }
    ],
    "counts": {
@@ -79,5 +79,5 @@
   }
  ],
  "problems": [],
- "finished": "2026-11-29T17:03:44"
+ "finished": "2026-11-29T21:52:16"
 }

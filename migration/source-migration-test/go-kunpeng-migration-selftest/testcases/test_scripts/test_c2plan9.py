@@ -185,3 +185,8 @@ def test_health_diagnostics_dup_guard_and_opt_auto(tmp_path, monkeypatch):
     res_auto = c2plan9.transpile(c_src, "func F(x int) int", "armv8-a", "clang", "objdump", c_func="f", opt_level="auto")
     assert res_auto["opt_level"] == "O2"
     assert res_auto["opt_comparison"]["selected"] == "O2"
+
+    # Calling transpile without opt_level defaults to auto
+    res_default = c2plan9.transpile(c_src, "func F(x int) int", "armv8-a", "clang", "objdump", c_func="f")
+    assert res_default["opt_level"] == "O2"
+    assert res_default["opt_comparison"]["mode"] == "auto"

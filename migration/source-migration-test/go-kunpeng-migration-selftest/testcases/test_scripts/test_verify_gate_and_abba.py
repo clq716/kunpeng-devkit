@@ -282,10 +282,20 @@ def test_compute_repo_parallelism_and_oom_detection(monkeypatch):
     monkeypatch.setattr(Path, "read_text", fake_read_text)
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
 
+    meminfo_kb["val"] = 5242880
     assert go_verify_gate.compute_repo_parallelism() == (1, 1)
+    meminfo_kb["val"] = 7480868
+    assert go_verify_gate.compute_repo_parallelism() == (1, 2)
     meminfo_kb["val"] = 16777216
     assert go_verify_gate.compute_repo_parallelism() == (2, 4)
     assert go_verify_gate.compute_repo_parallelism(override=3) == (3, 3)
+
+    plan_steps = {
+        s["name"]: s
+        for s in go_verify_gate.build_repo_plan("go", ["noasm"], parallel=2, timeout_sec=900, full_parallel=1)
+    }
+    assert "900s" in plan_steps["arm64_test_short_race"]["cmd"]
+    assert plan_steps["arm64_test_short_race"]["timeout"] == 930
 
     assert go_verify_gate.detect_oom_killed_packages(
         "ok  \texample.com/ok\t0.1s\nsignal: killed\nFAIL\texample.com/zip\t27.430s\n"
@@ -363,3 +373,138 @@ def test_repo_gate_oom_auto_recovery(tmp_path):
     assert doc_fail["passed"] is False
     assert doc_fail["oom_recovered"] is False
     assert not any(s["name"].startswith("oom_retry_") for s in doc_fail["steps"])
+
+
+def test_abba_noise_band_and_evaluate_candidate():
+    left = [
+        {"sub3pct": 1000.0, "sub2ns": 5.0, "real_slow": 1000.0, "fast": 100.0}
+        for _ in range(6)
+    ]
+    right = [
+        {"sub3pct": 1018.5, "sub2ns": 5.8, "real_slow": 1080.0, "fast": 70.0}
+        for _ in range(6)
+    ]
+    cmp_res = plan9_verify_entries.compare(left, right)
+    assert cmp_res["sub3pct"]["effect"] == "unclear" and cmp_res["sub3pct"]["within_noise"] is True
+    assert cmp_res["sub2ns"]["effect"] == "unclear" and cmp_res["sub2ns"]["within_noise"] is True
+    assert cmp_res["real_slow"]["effect"] == "slower"
+    assert cmp_res["fast"]["effect"] == "faster"
+
+    # 1. Strict win (with sub-noise neutral items)
+    ok_strict, reason_strict, _, micro_strict = plan9_verify_entries.evaluate_candidate({
+        "a": {"effect": "faster", "median_baseline_ns": 500.0, "paired_median_ratio": 0.70, "abs_delta_ns": -150.0},
+        "b": {"effect": "unclear", "median_baseline_ns": 200.0, "paired_median_ratio": 1.015, "abs_delta_ns": 3.0},
+    })
+    assert ok_strict and reason_strict == "strict_win" and micro_strict == []
+
+    # 2. Decisive geomean win with single isolated bottom-quartile micro-outlier (n >= 4)
+    suite_micro = {
+        f"w{i}": {"effect": "faster", "median_baseline_ns": 10000.0, "paired_median_ratio": 0.60, "abs_delta_ns": -4000.0}
+        for i in range(9)
+    }
+    suite_micro["tiny_wrapper"] = {
+        "effect": "slower", "median_baseline_ns": 100.0, "paired_median_ratio": 1.20, "abs_delta_ns": 20.0,
+    }
+    ok_micro, reason_micro, gm_micro, micro_list = plan9_verify_entries.evaluate_candidate(suite_micro)
+    assert ok_micro and reason_micro == "geomean_win_with_micro_outlier" and gm_micro < 0.90
+    assert micro_list == ["tiny_wrapper"]
+
+    # 3. Large workload regression must still be strictly rejected
+    suite_large_reg = dict(suite_micro)
+    del suite_large_reg["tiny_wrapper"]
+    suite_large_reg["large_reg"] = {
+        "effect": "slower", "median_baseline_ns": 20000.0, "paired_median_ratio": 1.15, "abs_delta_ns": 3000.0,
+    }
+    ok_large, reason_large, _, _ = plan9_verify_entries.evaluate_candidate(suite_large_reg)
+    assert not ok_large and reason_large == "rejected"
+
+    # 4. Small suite (<4 workloads) with material regression must be rejected
+    ok_small, reason_small, _, _ = plan9_verify_entries.evaluate_candidate({
+        "a": {"effect": "faster", "median_baseline_ns": 10000.0, "paired_median_ratio": 0.50, "abs_delta_ns": -5000.0},
+        "b": {"effect": "faster", "median_baseline_ns": 10000.0, "paired_median_ratio": 0.50, "abs_delta_ns": -5000.0},
+        "c": {"effect": "slower", "median_baseline_ns": 100.0, "paired_median_ratio": 1.20, "abs_delta_ns": 20.0},
+    })
+    assert not ok_small and reason_small == "rejected"
+
+
+def test_operator_report_scan_dir_deduplicates_screen_and_final(tmp_path):
+    vdir = tmp_path / "verify"
+    (vdir / "kern_screen").mkdir(parents=True)
+    (vdir / "kern_final").mkdir(parents=True)
+    (vdir / "kern_fail_screen").mkdir(parents=True)
+
+    screen_doc = {
+        "schema_version": 1,
+        "entries": [{
+            "entry": "Sum64",
+            "package_dir": "hashpkg",
+            "logs": str(vdir / "kern_screen"),
+            "baseline": "go-base",
+            "selected": "go-base",
+            "variants": {
+                "go-base": {"migration": "baseline", "functional": "passed", "performance": "已采用"},
+                "arm64-scalar": {
+                    "migration": "standard-kernel", "functional": "passed", "performance": "已测未采用",
+                    "measurements": {
+                        "BenchmarkSum/Old": {
+                            "median_baseline_ns": 200.0, "median_candidate_ns": 160.0,
+                            "paired_median_ratio": 0.80, "p": 0.03, "effect": "faster",
+                        },
+                    },
+                },
+            },
+        }],
+    }
+    final_doc = {
+        "schema_version": 1,
+        "entries": [{
+            "entry": "Sum64",
+            "package_dir": "hashpkg",
+            "logs": str(vdir / "kern_final"),
+            "baseline": "go-base",
+            "selected": "arm64-scalar",
+            "variants": {
+                "go-base": {"migration": "baseline", "functional": "passed", "performance": "已测未采用"},
+                "arm64-scalar": {
+                    "migration": "standard-kernel", "functional": "passed", "performance": "已采用",
+                    "geomean_ratio": 0.72, "selection_reason": "strict_win",
+                    "measurements": {
+                        "BenchmarkSum/FinalA": {
+                            "median_baseline_ns": 1000.0, "median_candidate_ns": 720.0,
+                            "paired_median_ratio": 0.72, "p": 0.002, "effect": "faster",
+                        },
+                    },
+                },
+            },
+        }],
+    }
+    fail_doc = {
+        "schema_version": 1,
+        "entries": [{
+            "entry": "FailedOp",
+            "package_dir": "other",
+            "logs": str(vdir / "kern_fail_screen"),
+            "baseline": "go-base",
+            "selected": None,
+            "variants": {
+                "go-base": {"migration": "baseline", "functional": "failed", "performance": "待验证"},
+            },
+        }],
+    }
+    (vdir / "kern_screen" / "results.json").write_text(json.dumps(screen_doc), encoding="utf-8")
+    (vdir / "kern_final" / "results.json").write_text(json.dumps(final_doc), encoding="utf-8")
+    (vdir / "kern_fail_screen" / "results.json").write_text(json.dumps(fail_doc), encoding="utf-8")
+
+    out_md = tmp_path / "op_report.md"
+    r = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS / "plan9_verify_entries.py"), "report",
+         "--scan-dir", str(vdir), "--operator-report", str(out_md)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r.returncode == 0
+    md = out_md.read_text(encoding="utf-8")
+    assert "几何均值" in md
+    assert "BenchmarkSum/FinalA" in md
+    assert "BenchmarkSum/Old" not in md
+    assert "0.720 (+28.0%)" in md
+    assert "other/FailedOp" not in md
