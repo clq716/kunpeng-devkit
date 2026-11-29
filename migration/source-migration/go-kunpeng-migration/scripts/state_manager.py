@@ -182,7 +182,14 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         isa_tags = list(f.get("isa_tags") or ["SCALAR"])
         prev = existing_by_id.get(rel, {})
 
+        kernel_kind = str(f.get("kernel_kind") or prev.get("kernel_kind") or "compute-kernel")
+        has_fallback = bool(f.get("has_go_fallback", prev.get("has_go_fallback", False)))
+        has_benchmarks = bool(f.get("pkg_benchmarks") or prev.get("has_benchmarks", False))
+        fb_files = list(f.get("go_fallback_files") or prev.get("go_fallback_files") or [])
+
         status = prev.get("status") or "pending"
+        route = prev.get("route", "")
+        selected_isa = prev.get("selected_isa", "")
         exempt_reason = prev.get("exempt_reason") or ""
 
         if rel in na_map:
@@ -195,6 +202,12 @@ def cmd_confirm(args: argparse.Namespace) -> int:
                     exempt_reason = reason
                     break
 
+        if status == "pending" and kernel_kind == "hw-probe" and has_fallback:
+            status = "na"
+            route = "na"
+            selected_isa = "na"
+            exempt_reason = "x86-only hardware probe (CPUID/XGETBV); ARM64 uses build tags / HWCAP"
+
         if status == "pending" and args.scope == "simd-only" and isa_tags == ["SCALAR"]:
             status = "na"
             exempt_reason = "scope=simd-only"
@@ -206,11 +219,17 @@ def cmd_confirm(args: argparse.Namespace) -> int:
             "symbols": list(f.get("text_symbols") or []),
             "lines": int(f.get("lines", 0)),
             "isa_tags": isa_tags,
-            "has_go_fallback": bool(f.get("has_go_fallback", prev.get("has_go_fallback", False))),
+            "kernel_kind": kernel_kind,
+            "has_go_fallback": has_fallback,
+            "has_benchmarks": has_benchmarks,
+            "go_fallback_files": fb_files,
+            "covered": bool(prev.get("covered", False)),
+            "profile_status": prev.get("profile_status", "pending"),
+            "covering_benchmarks": list(prev.get("covering_benchmarks") or []),
             "cpu_pct": float(prev.get("cpu_pct", 0.0)),
             "status": status,
-            "route": prev.get("route", ""),
-            "selected_isa": prev.get("selected_isa", ""),
+            "route": route,
+            "selected_isa": selected_isa,
             "arm64_file": prev.get("arm64_file", ""),
             "c2plan9_generated": bool(prev.get("c2plan9_generated", False)),
             "abi0_verified": bool(prev.get("abi0_verified", False)),
@@ -257,10 +276,36 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     return 0
 
 
+def _target_sort_key(t: Dict[str, Any]) -> Tuple[float, int, int, str]:
+    has_simd = 1 if any(x in ("SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO") for x in (t.get("isa_tags") or [])) else 0
+    return (-float(t.get("cpu_pct", 0.0)), -has_simd, -int(t.get("lines", 0)), str(t.get("id", "")))
+
+
 def cmd_prioritize(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
     targets: List[Dict[str, Any]] = doc["required_targets"]
     weights: Dict[str, float] = {}
+    coverage_verified_idxs = set()
+
+    if args.profile_report and args.profile_report.is_file():
+        rep = json.loads(args.profile_report.read_text(encoding="utf-8"))
+        rep_targets = rep.get("targets") if isinstance(rep, dict) else {}
+        if isinstance(rep_targets, dict):
+            for tid, info in rep_targets.items():
+                idx = _match_target_idx(targets, str(tid))
+                if idx is None or not isinstance(info, dict):
+                    continue
+                t = targets[idx]
+                t["cpu_pct"] = float(info.get("cpu_pct", 0.0))
+                t["has_benchmarks"] = bool(info.get("has_benchmarks", False))
+                covered = bool(info.get("covered", False))
+                pstatus = str(info.get("profile_status") or ("covered" if covered else "unprofiled"))
+                benches = [str(b) for b in (info.get("covering_benchmarks") or []) if b]
+                t["covered"] = covered
+                t["profile_status"] = pstatus
+                t["covering_benchmarks"] = benches
+                if covered and pstatus == "covered" and benches:
+                    coverage_verified_idxs.add(idx)
 
     if args.profile_json:
         pdata = json.loads(args.profile_json.read_text(encoding="utf-8"))
@@ -270,14 +315,17 @@ def cmd_prioritize(args: argparse.Namespace) -> int:
     for k, v in _parse_kv_list(args.target).items():
         weights[k] = float(v)
 
-    weighted_idxs = set()
     for key, pct in weights.items():
         idx = _match_target_idx(targets, key)
         if idx is not None:
             targets[idx]["cpu_pct"] = pct
-            weighted_idxs.add(idx)
 
     if args.auto_prune_cold:
+        if not args.profile_report:
+            sys.stderr.write(
+                "state_manager: WARN: --auto-prune-cold requires --profile-report with coverage proof; "
+                "skipping pruning for manual/unverified targets.\n"
+            )
         if args.hot_threshold is not None:
             threshold = float(args.hot_threshold)
         else:
@@ -290,18 +338,19 @@ def cmd_prioritize(args: argparse.Namespace) -> int:
                 continue
             if not t.get("has_go_fallback", False):
                 continue
-            if idx not in weighted_idxs and not args.prune_unprofiled:
+            if idx not in coverage_verified_idxs:
                 continue
             pct = float(t.get("cpu_pct", 0.0))
             if pct < threshold:
+                benches = ", ".join(t.get("covering_benchmarks") or [])
                 t["status"] = "pure-go-verified"
                 t["route"] = "pure-go"
                 t["selected_isa"] = "pure-go"
                 t["exempt_reason"] = (
-                    f"cold-path ({pct:.1f}% < {threshold:.1f}% threshold; pure-Go ARM64 fallback verified)"
+                    f"cold-path ({pct:.1f}% < {threshold:.1f}% threshold; covered by {benches}; pure-Go ARM64 fallback verified)"
                 )
 
-    targets.sort(key=lambda t: (-float(t.get("cpu_pct", 0.0)), -int(t.get("lines", 0)), str(t.get("id", ""))))
+    targets.sort(key=_target_sort_key)
     now = now_iso()
     doc["phases"].setdefault("3", {}).setdefault("start", doc["phases"].get("2", {}).get("end") or now)
     doc["phases"]["3"]["end"] = now
@@ -314,6 +363,8 @@ def cmd_prioritize(args: argparse.Namespace) -> int:
                 "cpu_pct": t["cpu_pct"],
                 "lines": t["lines"],
                 "status": t["status"],
+                "covered": bool(t.get("covered", False)),
+                "profile_status": t.get("profile_status", "pending"),
                 "has_go_fallback": bool(t.get("has_go_fallback", False)),
                 "exempt_reason": t.get("exempt_reason", ""),
             }
@@ -327,7 +378,7 @@ def cmd_prioritize(args: argparse.Namespace) -> int:
 def cmd_next_target(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
     pending = [t for t in doc.get("required_targets", []) if t.get("status") == "pending"]
-    pending.sort(key=lambda t: (-float(t.get("cpu_pct", 0.0)), -int(t.get("lines", 0)), str(t.get("id", ""))))
+    pending.sort(key=_target_sort_key)
     pending_accel = [a for a in doc.get("accel_tag_targets", []) if a.get("status") == "pending"]
     print(json.dumps({
         "remaining": len(pending),
@@ -342,7 +393,7 @@ def cmd_next_batch(args: argparse.Namespace) -> int:
     targets = doc.get("required_targets", [])
     active_pkgs = {t.get("package") for t in targets if t.get("status") == "in_progress"}
     pending = [t for t in targets if t.get("status") == "pending"]
-    pending.sort(key=lambda t: (-float(t.get("cpu_pct", 0.0)), -int(t.get("lines", 0)), str(t.get("id", ""))))
+    pending.sort(key=_target_sort_key)
 
     batch: List[Dict[str, Any]] = []
     limit = max(1, int(args.max_parallel))
@@ -617,6 +668,10 @@ def evaluate_gate(
         failures.append(f"Unresolved missing_arm64_accel_files ({len(pending_accels)}): {', '.join(pending_accels)}")
 
     repo_receipt = work_dir / "reports" / "repo_gate_receipt.json"
+    if not repo_receipt.is_file():
+        alt_receipt = work_dir / "build" / "verify" / "repo_gate_receipt.json"
+        if alt_receipt.is_file():
+            repo_receipt = alt_receipt
     if repo_receipt.is_file():
         try:
             rdoc = json.loads(repo_receipt.read_text(encoding="utf-8"))
@@ -697,37 +752,10 @@ def evaluate_gate(
     return {"passed": len(failures) == 0, "failures": failures, "warnings": warnings, "counts": counts}
 
 
-def cmd_gate(args: argparse.Namespace) -> int:
-    doc = load_state(args.work_dir)
-    res = evaluate_gate(doc, args.work_dir, args.project_root, args.source_root)
-    if res["passed"]:
-        now = now_iso()
-        ph4 = doc["phases"].get("4")
-        if ph4 is not None and not ph4.get("end"):
-            ph4["end"] = now
-        ph5 = doc["phases"].setdefault("5", {})
-        ph5.setdefault("start", (ph4 or {}).get("end") or now)
-        ph5["end"] = now
-        save_state(args.work_dir, doc)
-    print(json.dumps(res, ensure_ascii=False, indent=2))
-    return 0 if res["passed"] else 1
-
-
-def cmd_render(args: argparse.Namespace) -> int:
-    doc = load_state(args.work_dir)
-    reports = args.work_dir / "reports"
+def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[Path]) -> Path:
+    reports = work_dir / "reports"
     reports.mkdir(parents=True, exist_ok=True)
-
-    proj = args.project_root or (args.work_dir / "source")
-    if doc.get("required_targets") and not args.allow_partial:
-        gate = evaluate_gate(doc, args.work_dir, proj if proj.is_dir() else None)
-        if not gate["passed"]:
-            sys.stderr.write("ERROR: Release gate failed; complete all required_targets before rendering final summary (or pass --allow-partial):\n")
-            for f in gate["failures"]:
-                sys.stderr.write(f"  - {f}\n")
-            return 1
-
-    changed = changed_files_from_baseline(args.work_dir, proj if proj.is_dir() else None)
+    changed = changed_files_from_baseline(work_dir, proj if (proj and proj.is_dir()) else None)
 
     lines = [
         "# Kunpeng (ARM64) Go 迁移总结报告",
@@ -801,6 +829,46 @@ def cmd_render(args: argparse.Namespace) -> int:
 
     summary_path = reports / "migration_summary_report.md"
     summary_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return summary_path
+
+
+def _close_phase4_and_5(doc: Dict[str, Any]) -> None:
+    now = now_iso()
+    ph4 = doc["phases"].get("4")
+    if ph4 is not None and not ph4.get("end"):
+        ph4["end"] = now
+    ph5 = doc["phases"].setdefault("5", {})
+    ph5.setdefault("start", (ph4 or {}).get("end") or now)
+    ph5["end"] = now
+
+
+def cmd_gate(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    res = evaluate_gate(doc, args.work_dir, args.project_root, args.source_root)
+    if res["passed"]:
+        _close_phase4_and_5(doc)
+        save_state(args.work_dir, doc)
+        if (args.work_dir / "reports" / "migration_summary_report.md").is_file():
+            proj = args.project_root or (args.work_dir / "source")
+            _write_summary_markdown(doc, args.work_dir, proj)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res["passed"] else 1
+
+
+def cmd_render(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    proj = args.project_root or (args.work_dir / "source")
+    if doc.get("required_targets") and not args.allow_partial:
+        gate = evaluate_gate(doc, args.work_dir, proj if proj.is_dir() else None)
+        if not gate["passed"]:
+            sys.stderr.write("ERROR: Release gate failed; complete all required_targets before rendering final summary (or pass --allow-partial):\n")
+            for f in gate["failures"]:
+                sys.stderr.write(f"  - {f}\n")
+            return 1
+        _close_phase4_and_5(doc)
+        save_state(args.work_dir, doc)
+
+    summary_path = _write_summary_markdown(doc, args.work_dir, proj)
     print(str(summary_path))
     return 0
 
@@ -842,10 +910,10 @@ def main() -> int:
     p_prio = sub.add_parser("prioritize")
     p_prio.add_argument("--work-dir", required=True, type=Path)
     p_prio.add_argument("--target", action="append", default=[], help="TARGET_OR_PKG=CPU_PCT (repeatable)")
-    p_prio.add_argument("--profile-json", type=Path, help="Optional JSON mapping target_or_pkg -> cpu_pct")
-    p_prio.add_argument("--auto-prune-cold", action="store_true", help="Auto-close <hot_threshold targets with pure-Go fallback as pure-go-verified")
+    p_prio.add_argument("--profile-json", type=Path, help="Optional JSON mapping target_or_pkg -> cpu_pct (sorting only)")
+    p_prio.add_argument("--profile-report", type=Path, help="Coverage-guarded JSON from go_verify_gate.py profile (required for --auto-prune-cold)")
+    p_prio.add_argument("--auto-prune-cold", action="store_true", help="Auto-close <hot_threshold targets ONLY when coverage-verified by --profile-report")
     p_prio.add_argument("--hot-threshold", type=float, default=None, help="Override hot threshold CPU%%")
-    p_prio.add_argument("--prune-unprofiled", action="store_true", help="Also prune fallback-capable targets omitted from weights (treated as 0.0%%)")
 
     p_next = sub.add_parser("next-target")
     p_next.add_argument("--work-dir", required=True, type=Path)

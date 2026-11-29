@@ -15,13 +15,13 @@
 
 ## 2. 鲲鹏 / ARM64 优化要点
 
-1. **FSE 序列解码（标量寄存器驻留为主，禁 SVE）**：
-   - 三条 FSE 状态、三张表基址、位缓冲缓存（`value/bitsRead/off/base`）和 `prevOffset[3]` 全部驻留通用寄存器；
-   - 严格保持目标协议的附加位逆序读取顺序（`mo → [maxBits>32 时二次 refill] → ml → ll`）与 Go 侧一致的校验顺序和错误码。
-2. **序列执行拷贝（Copy Engine）**：
-   - 将“字面量拷贝 + 重叠匹配拷贝”拆分为独立热循环，复用 `building-blocks/match_ops.h` 的 `kp_match_copy_exact`（NEON 16B 块拷贝 + `dist==1` 广播），对超短拷贝保持零函数调用开销。
+1. **FSE 序列解码与紧凑热循环（标量寄存器驻留，禁 SVE）**：
+   - 三条 FSE 状态、三张表基址、`value/bitsRead` 与 `prevOffset[3]` 尽量常驻通用寄存器；**使用 `kp_bitbuf_refill_tail64` 单次 64-bit 无分支续装**替代循环内逐字段 32-bit 续装，并控制 **`NOSPLIT` 栈帧 `<= 128B`**（单符号 `<= 1000 WORD`，严防 spill/I-Cache 膨胀）。
+   - 严格保持目标协议的附加位逆序读取顺序与 Go 侧一致的校验顺序和错误码。
+2. **序列执行拷贝（热慢严格分离）**：
+   - `ll<=16 && ml<=16` 短拷贝快路径用 `match_ops.h` 的 `kp_copy16_fast`；变长/重叠慢拷贝保持常规 `static inline`（**严禁加 `always_inline`**）；`safe` 与主变体在 Go 侧共享同一 `.s` 入口（不重复编机器码），必要时用 `c2plan9 --opt-level auto`。
 3. **FSE 解码表构建（`buildDtable`）**：
-   - 以标量紧凑循环配合直接寻址为主；仅在端到端 profile 确认占比 ≥ 5% 时才单独汇编化，否则保持纯 Go。
+   - 以标量紧凑循环配合直接寻址为主；仅在端到端 profile 确认占比显著且 ABBA 净胜后保留，否则回滚纯 Go。
 
 ## 3. 差分验证与影子对拍
 

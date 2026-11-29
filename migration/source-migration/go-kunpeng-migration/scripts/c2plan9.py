@@ -693,6 +693,7 @@ def lower_clang_assembly(
     sp_depth = 0
     sp_allocs = 0
     sp_frees = 0
+    spill_ops = 0
 
     i = 0
     n_items = len(body_items)
@@ -845,6 +846,9 @@ def lower_clang_assembly(
             i += 1
             continue
 
+        if op in ("ldr", "ldp", "str", "stp") and re.search(r"\[\s*sp(?:\s*,|\s*\])", insn, re.I):
+            spill_ops += 1
+
         idx = len(raw_insns_to_encode)
         raw_insns_to_encode.append(insn)
         plan9_ops.append(("word", idx))
@@ -891,13 +895,136 @@ def lower_clang_assembly(
         "word_count": len(encoded),
         "rodata_symbols": len(used_rodata),
         "stack_delta_max": stack_delta_max,
+        "spill_ops": spill_ops,
         "fp_spilled_paired": fp_paired,
         "rodata_lines": rodata_lines,
         "text_lines": text_lines,
     }
 
 
-VALID_OPT_LEVELS = ("O3", "O2", "Os")
+VALID_OPT_LEVELS = ("O3", "O2", "Os", "auto")
+
+
+def analyze_unit_health(unit: Dict[str, Any], c_source: str = "") -> Dict[str, Any]:
+    """Check generated kernel size & stack-spill metrics to surface I-cache bloat early."""
+    word_count = int(unit.get("word_count", 0))
+    stack_delta_max = int(unit.get("stack_delta_max", 0))
+    spill_ops = int(unit.get("spill_ops", 0))
+    code_bytes = word_count * 4
+    has_always_inline = "always_inline" in (c_source or "")
+
+    warnings: List[Dict[str, Any]] = []
+    if word_count > 1000:
+        warnings.append({
+            "code": "CODE_BLOAT",
+            "detail": f"Symbol emits {word_count} WORDs ({code_bytes}B > 4000B L1 I-cache budget); consider splitting slow copy paths out of loop or trying -O2/-Os.",
+        })
+    if stack_delta_max > 128 or spill_ops >= 24:
+        warnings.append({
+            "code": "REG_SPILL",
+            "detail": f"Stack frame {stack_delta_max}B with {spill_ops} SP load/store op(s) (>128B or >=24 ops); high register pressure causes stack spill reloads.",
+        })
+    if stack_delta_max > 384:
+        warnings.append({
+            "code": "NOSPLIT_PRESSURE",
+            "detail": f"Stack frame {stack_delta_max}B approaches 512B NOSPLIT safety ceiling.",
+        })
+    if has_always_inline and word_count > 600:
+        warnings.append({
+            "code": "ALWAYS_INLINE_BLOAT",
+            "detail": f"`always_inline` present with {word_count} WORDs; keep variable-length/fallback copy helpers out-of-line inside state-machine loops.",
+        })
+    return {
+        "code_bytes": code_bytes,
+        "spill_ops": spill_ops,
+        "stack_delta_max": stack_delta_max,
+        "health_warnings": warnings,
+    }
+
+
+def _compile_and_lower_with_opt(
+    c_path: Path,
+    go_sig: str,
+    march: str,
+    clang_path: str,
+    objdump_path: str,
+    c_func: Optional[str],
+    slice_mode: str,
+    extra_cflags: Optional[List[str]],
+    opt_level: str,
+    label_prefix: str = "",
+) -> Tuple[str, Dict[str, Any], Dict[str, Any], Optional[Dict[str, Any]]]:
+    c_src = c_path.read_text(encoding="utf-8", errors="ignore") if c_path.is_file() else ""
+
+    def run_one(lvl: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        ckwargs: Dict[str, Any] = {"extra_cflags": extra_cflags}
+        if lvl != "O3":
+            ckwargs["opt_level"] = lvl
+        asm_text = compile_c_to_asm(c_path, march, clang_path, **ckwargs)
+        u = lower_clang_assembly(
+            asm_text=asm_text,
+            go_sig=go_sig,
+            march=march,
+            clang_path=clang_path,
+            objdump_path=objdump_path,
+            c_func=c_func,
+            slice_mode=slice_mode,
+            label_prefix=label_prefix,
+        )
+        return u, analyze_unit_health(u, c_src)
+
+    if opt_level != "auto":
+        unit, health = run_one(opt_level)
+        return opt_level, unit, health, None
+
+    o3_unit, o3_health = run_one("O3")
+    o3_codes = {w["code"] for w in o3_health["health_warnings"]}
+    if not (o3_codes & {"CODE_BLOAT", "REG_SPILL"}):
+        return "O3", o3_unit, o3_health, {
+            "mode": "auto",
+            "selected": "O3",
+            "reason": "O3 passed I-cache & stack-spill health gates directly",
+            "tried": {"O3": {"word_count": o3_unit["word_count"], "stack_delta_max": o3_unit["stack_delta_max"]}},
+        }
+
+    candidates: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {"O3": (o3_unit, o3_health)}
+    o2_unit, o2_health = run_one("O2")
+    candidates["O2"] = (o2_unit, o2_health)
+    if any(w["code"] == "CODE_BLOAT" for w in o2_health["health_warnings"]):
+        os_unit, os_health = run_one("Os")
+        candidates["Os"] = (os_unit, os_health)
+
+    best_lvl = "O3"
+    qualifying: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
+    for lvl in ("O2", "Os"):
+        if lvl not in candidates:
+            continue
+        cu, ch = candidates[lvl]
+        stack_drop = (
+            (o3_unit["stack_delta_max"] - cu["stack_delta_max"]) >= max(16, int(0.25 * o3_unit["stack_delta_max"]))
+            if o3_unit["stack_delta_max"] > 0
+            else False
+        )
+        word_drop = (
+            (o3_unit["word_count"] - cu["word_count"]) >= max(10, int(0.20 * o3_unit["word_count"]))
+            if o3_unit["word_count"] > 0
+            else False
+        )
+        if stack_drop or word_drop:
+            qualifying.append((lvl, cu, ch))
+
+    if qualifying:
+        qualifying.sort(key=lambda item: (item[1]["stack_delta_max"], item[1]["word_count"]))
+        best_lvl = qualifying[0][0]
+    best_unit, best_health = candidates[best_lvl]
+    return best_lvl, best_unit, best_health, {
+        "mode": "auto",
+        "selected": best_lvl,
+        "tried": {
+            lvl: {"word_count": u["word_count"], "stack_delta_max": u["stack_delta_max"], "spill_ops": u.get("spill_ops", 0)}
+            for lvl, (u, _) in candidates.items()
+        },
+    }
 
 
 def compile_c_to_asm(
@@ -951,25 +1078,23 @@ def transpile(
     go_bin: Optional[str] = None,
     opt_level: str = "O3",
 ) -> Dict[str, Any]:
-    compile_kwargs: Dict[str, Any] = {"extra_cflags": extra_cflags}
-    if opt_level != "O3":
-        compile_kwargs["opt_level"] = opt_level
-    asm_text = compile_c_to_asm(c_path, march, clang_path, **compile_kwargs)
-    unit = lower_clang_assembly(
-        asm_text=asm_text,
+    chosen_opt, unit, health, opt_cmp = _compile_and_lower_with_opt(
+        c_path=c_path,
         go_sig=go_sig,
         march=march,
         clang_path=clang_path,
         objdump_path=objdump_path,
         c_func=c_func,
         slice_mode=slice_mode,
+        extra_cflags=extra_cflags,
+        opt_level=opt_level,
         label_prefix="",
     )
 
     legacy_tags = to_legacy_build_tags(build_tags)
     out_lines: List[str] = [
         f"// Code generated by c2plan9.py from {c_path.name} ({unit['c_func']}); DO NOT EDIT.",
-        f"// Clang: {clang_path} | -march={march} | -{opt_level}",
+        f"// Clang: {clang_path} | -march={march} | -{chosen_opt}",
         f"//go:build {build_tags}",
         f"// +build {legacy_tags}",
         "",
@@ -985,19 +1110,25 @@ def transpile(
         verify_go_asm(asm_output, go_bin)
         go_asm_verified = True
 
-    return {
+    out: Dict[str, Any] = {
         "go_name": unit["go_name"],
         "c_func": unit["c_func"],
         "march": march,
-        "opt_level": opt_level,
+        "opt_level": chosen_opt,
         "argsize": unit["argsize"],
         "word_count": unit["word_count"],
+        "code_bytes": health["code_bytes"],
+        "spill_ops": health["spill_ops"],
         "rodata_symbols": unit["rodata_symbols"],
         "stack_delta_max": unit["stack_delta_max"],
         "fp_spilled_paired": unit["fp_spilled_paired"],
+        "health_warnings": health["health_warnings"],
         "go_asm_verified": go_asm_verified,
         "asm": asm_output,
     }
+    if opt_cmp is not None:
+        out["opt_comparison"] = opt_cmp
+    return out
 
 
 def transpile_batch(
@@ -1041,6 +1172,7 @@ def transpile_batch(
     text_all: List[str] = []
     go_decls: List[str] = []
     summaries: List[Dict[str, Any]] = []
+    seen_fingerprints: Dict[Tuple[Any, ...], str] = {}
 
     for idx, v in enumerate(variants):
         c_path = res_path(v["input"])
@@ -1062,33 +1194,46 @@ def transpile_batch(
         if v.get("no_vectorize"):
             vcflags.extend(["-fno-vectorize", "-fno-slp-vectorize"])
 
-        compile_kwargs: Dict[str, Any] = {"extra_cflags": vcflags}
-        if v_opt != "O3":
-            compile_kwargs["opt_level"] = v_opt
-        asm_text = compile_c_to_asm(c_path, march, clang_path, **compile_kwargs)
-        unit = lower_clang_assembly(
-            asm_text=asm_text,
+        fp_key = (str(c_path), c_func or "", march, v_opt, tuple(sorted(vcflags)), slice_mode)
+        if fp_key in seen_fingerprints and not v.get("allow_duplicate"):
+            raise TranspileError(
+                f"Duplicate identical variant in batch manifest ({go_sig} duplicates {seen_fingerprints[fp_key]}); "
+                "share a single .s symbol from Go wrappers to avoid I-cache bloat, or set allow_duplicate: true"
+            )
+        seen_fingerprints.setdefault(fp_key, go_sig)
+
+        lbl_prefix = f"v{idx}_{sanitize_label(v.get('c_func') or go_sig.split('(')[0].split()[-1])}_"
+        chosen_opt, unit, health, opt_cmp = _compile_and_lower_with_opt(
+            c_path=c_path,
             go_sig=go_sig,
             march=march,
             clang_path=clang_path,
             objdump_path=objdump_path,
             c_func=c_func,
             slice_mode=slice_mode,
-            label_prefix=f"v{idx}_{sanitize_label(v.get('c_func') or go_sig.split('(')[0].split()[-1])}_",
+            extra_cflags=vcflags,
+            opt_level=v_opt,
+            label_prefix=lbl_prefix,
         )
         rodata_all.extend(unit["rodata_lines"])
         text_all.extend(unit["text_lines"])
         go_decls.append(f"//go:noescape\n{unit['signature']}")
-        summaries.append({
+        v_summary: Dict[str, Any] = {
             "go_name": unit["go_name"],
             "c_func": unit["c_func"],
             "march": march,
-            "opt_level": v_opt,
+            "opt_level": chosen_opt,
             "argsize": unit["argsize"],
             "word_count": unit["word_count"],
+            "code_bytes": health["code_bytes"],
+            "spill_ops": health["spill_ops"],
             "rodata_symbols": unit["rodata_symbols"],
             "stack_delta_max": unit["stack_delta_max"],
-        })
+            "health_warnings": health["health_warnings"],
+        }
+        if opt_cmp is not None:
+            v_summary["opt_comparison"] = opt_cmp
+        summaries.append(v_summary)
 
     legacy_tags = to_legacy_build_tags(build_tags)
     header: List[str] = [
@@ -1143,7 +1288,7 @@ def main() -> int:
     ap.add_argument("--go-sig", help='Go function signature, e.g. "func SumU64(a []uint64) uint64"')
     ap.add_argument("--c-func", help="C function name (optional when C file defines one function)")
     ap.add_argument("--march", default="armv8-a+sve", help="Clang -march value (default: armv8-a+sve)")
-    ap.add_argument("--opt-level", choices=list(VALID_OPT_LEVELS), default="O3", help="Clang optimization level (default: O3; use O2 or Os to reduce I-cache bloat on huge state machines)")
+    ap.add_argument("--opt-level", choices=list(VALID_OPT_LEVELS), default="O3", help="Clang optimization level (default: O3; use auto to test O2/Os on CODE_BLOAT/REG_SPILL)")
     ap.add_argument("--slice-mode", choices=["ptr-len", "ptr-len-cap"], default="ptr-len")
     ap.add_argument("--build-tags", default="arm64 && !noasmtest")
     ap.add_argument("--clang", help="Explicit clang executable path")

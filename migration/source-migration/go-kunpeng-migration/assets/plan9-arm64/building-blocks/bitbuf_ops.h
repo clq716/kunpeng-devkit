@@ -53,7 +53,7 @@ static inline void kp_bitbuf_append_lsb64(
     }
 }
 
-/* MSB-first tail-relative bitReader refill (huff0 / zstd shifted reader style). */
+/* MSB-first tail-relative bitReader refill (single conditional, 32-bit stride). */
 static inline void kp_bitbuf_refill_tail32(
     const uint8_t *base, uint64_t *off, uint64_t *value, uint8_t *bits_read
 ) {
@@ -63,6 +63,33 @@ static inline void kp_bitbuf_refill_tail32(
         *value = (*value << 32) | (uint64_t)low;
         *bits_read -= 32;
     }
+}
+
+/* Branchless MSB-first 64-bit tail refill: consumes whole-byte slack in one unaligned load.
+ * Use once per iteration instead of repeated 32-bit checks to cut branch pressure inside FSE loops.
+ */
+static inline void kp_bitbuf_refill_tail64(
+    const uint8_t *base, uint64_t *off, uint64_t *value, uint32_t *bits_consumed
+) {
+    if (*off >= 8) {
+        uint32_t skip = *bits_consumed >> 3;
+        *off -= skip;
+        *value = kp_load_le64(base + *off);
+        *bits_consumed &= 7u;
+        return;
+    }
+    if (*bits_consumed >= 32 && *off >= 4) {
+        *off -= 4;
+        *value = (*value << 32) | (uint64_t)kp_load_le32(base + *off);
+        *bits_consumed -= 32u;
+    }
+}
+
+/* Branchless MSB bit extraction (valid for 0 <= n <= 32, bits_consumed < 64). */
+static inline uint32_t kp_bitbuf_extract_msb(uint64_t value, uint32_t bits_consumed, uint32_t n) {
+    uint64_t shifted = value << (bits_consumed & 63u);
+    uint64_t mask = (n >= 64u) ? ~0ULL : ((1ULL << n) - 1ULL);
+    return (uint32_t)((shifted >> ((64u - n) & 63u)) & mask);
 }
 
 #endif /* KUNPENG_BITBUF_OPS_H */

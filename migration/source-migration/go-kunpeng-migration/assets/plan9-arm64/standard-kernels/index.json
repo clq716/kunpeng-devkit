@@ -49,6 +49,14 @@
       }
     },
     {
+      "id": "xxhash64-sum64",
+      "contract": "xxhash64-sum64",
+      "go_sig": "func Sum64XXH64(p []byte) uint64",
+      "tiers": {
+        "scalar": {"src": "xxhash64/sum64_scalar.c", "march": "armv8-a", "requires": []}
+      }
+    },
+    {
       "id": "utf8-ascii-valid",
       "contract": "ascii-valid",
       "go_sig": "func IsASCII(p []byte) bool",

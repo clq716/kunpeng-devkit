@@ -12,9 +12,9 @@
 1. **asm 做稳态，Go 做边界（errno 整数协议）**：
    - Go 侧预检输入/输出缓冲余量（`inSlop`/`outSlop`）及阈值（如小输出回退纯 Go）；
    - 汇编只在安全稳态内循环，遇到块尾符号、输入将尽、输出将满或非法码字时，写回位缓冲/游标并返回整数 `errno`，由 Go 侧映射为 `error` 或接管收尾。
-2. **多流寄存器驻留（4X 场景）**：
-   - 将 4 条流的位缓冲与游标尽量驻留于 ARM64 丰富的通用寄存器（`R0..R26`，避免触碰 `R18/R27/R28`），大幅减少栈 spill。
-   - 若解码表存在 `tableLog <= 8` 窄表档位（单次查表无二次跳转），可在每流每轮连续 peek 4 字节后合并为一个 32-bit 存储，并在 Go 侧按 `tableLog` 阈值静态/直接分派。
+2. **多流寄存器驻留（4X 场景）与紧凑体积**：
+   - 将 4 条流的位缓冲与游标尽量驻留于 ARM64 通用寄存器（`R0..R26`，避开 `R18/R27/R28`），优先使用 `bitbuf_ops.h` 的 **`kp_bitbuf_refill_tail64`** 降低续装分支，控制热循环栈帧 `<= 128B`（`c2plan9 --opt-level auto`）；
+   - 若解码表存在 `tableLog <= 8` 窄表档位（单次查表无二次跳转），可在每流每轮连续 peek 4 字节后合并为一个 32-bit 存储，并在 Go 侧按 `tableLog` 阈值静态/直接分派，避免重复编译相同 `.s` 入口。
 3. **重叠 Match Copy（DEFLATE 等含回引拷贝的解码器）**：
    - 复用 `building-blocks/match_ops.h` 的 `kp_match_copy_exact` 思路：显式分流 `dist == 1`（NEON `VDUP` 广播）、`dist >= 16`（NEON 16B 块拷贝）、`2 <= dist < 16`（安全重叠拷贝），严禁对小距离直接用 16B `VLD1/VST1` 导致读脏。
 4. **宿主结构体布局**：涉及 `bitReader` / `inflate` 等宿主结构体时，先运行 `scripts/go_layout_probe.py inspect` 获取当前版本真实字段偏移，绝不硬编码。

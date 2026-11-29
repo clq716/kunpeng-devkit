@@ -50,7 +50,43 @@ ISA_PATTERNS = {
     "ATOMIC_LOCK": re.compile(r"\b(?:LOCK|XCHG[BWLQ]|CMPXCHG|MFENCE|SFENCE|LFENCE)\b"),
 }
 
+HW_PROBE_RE = re.compile(r"\b(?:CPUID|XGETBV|RDTSC|RDTSCP)\b")
+FALLBACK_SUFFIXES = ("_generic.go", "_other.go", "_purego.go", "_noasm.go", "_go.go", "_ref.go")
 NEGATIVE_TAGS = ("noasmtest", "noasm", "purego", "appengine")
+
+
+def _parse_go_semver(ver: str) -> Optional[Tuple[int, int, int]]:
+    m = re.search(r"\bgo(\d+)\.(\d+)(?:\.(\d+))?", ver or "")
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+
+def classify_asm_kernel(txt: str, line_count: int, isa_tags: List[str]) -> str:
+    """Classify an amd64 .s file into hw-probe, runtime-stub, or compute-kernel."""
+    seen_labels: set = set()
+    has_backward_branch = False
+    for raw in txt.splitlines():
+        line = raw.split("//", 1)[0].strip()
+        if not line:
+            continue
+        m_lbl = re.match(r"^([A-Za-z_.$][A-Za-z0-9_.$]*):", line)
+        if m_lbl:
+            seen_labels.add(m_lbl.group(1))
+            continue
+        m_jmp = re.match(r"^(?:J[A-Z0-9]+|JMP|LOOP[A-Z]*)\s+([A-Za-z_.$][A-Za-z0-9_.$]*)\b", line)
+        if m_jmp and m_jmp.group(1) in seen_labels:
+            has_backward_branch = True
+            break
+
+    has_vec_or_hw = any(
+        t in ("SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO", "BMI") for t in isa_tags
+    )
+    if HW_PROBE_RE.search(txt) and line_count <= 80 and not has_vec_or_hw and not has_backward_branch:
+        return "hw-probe"
+    if line_count <= 60 and isa_tags == ["SCALAR"] and not has_backward_branch:
+        return "runtime-stub"
+    return "compute-kernel"
 
 
 def run_cmd(argv: List[str], timeout: int = 10) -> Tuple[int, str]:
@@ -135,6 +171,18 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
                 gb = child / "bin" / "go"
                 if gb.is_file():
                     go_candidates.append(str(gb))
+    # Generic sibling toolchain discovery relative to any already-found Go binary
+    extra_siblings: List[str] = []
+    for g in list(go_candidates):
+        if not g or not os.access(g, os.X_OK):
+            continue
+        parent_tc = Path(g).resolve().parent.parent.parent
+        if parent_tc.is_dir():
+            for child in sorted(parent_tc.glob("go*/bin/go")):
+                if child.is_file():
+                    extra_siblings.append(str(child))
+    go_candidates.extend(extra_siblings)
+
     for g in go_candidates:
         if not g or not os.access(g, os.X_OK):
             continue
@@ -145,6 +193,18 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
         rc, out = run_cmd([g, "version"])
         if rc == 0:
             go_bins.append({"path": g, "version": out.splitlines()[0]})
+
+    compat_go: Optional[str] = None
+    if len(go_bins) >= 2:
+        parsed_bins = []
+        primary_ver = _parse_go_semver(go_bins[0]["version"])
+        for gb_info in go_bins[1:]:
+            sv = _parse_go_semver(gb_info["version"])
+            if sv and primary_ver and (sv[0], sv[1]) < (primary_ver[0], primary_ver[1]) and (sv[0], sv[1]) >= (1, 16):
+                parsed_bins.append((sv, gb_info["path"]))
+        if parsed_bins:
+            parsed_bins.sort(key=lambda item: item[0])
+            compat_go = parsed_bins[0][1]
 
     clang_path = find_tool(
         ["sonic_llvm19", "clang", "encoder"],
@@ -204,6 +264,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
         "manifest_loaded": bool(manifest),
         "tools": {
             "go_installations": go_bins,
+            "compat_go": compat_go,
             "clang": {"path": clang_path, "version": clang_ver} if clang_path else None,
             "objdump": objdump_path,
             "readelf": readelf_path,
@@ -291,6 +352,7 @@ def scan_asm_file(
     rel: str,
     pkg_files: List[str],
     pkg_go_info: Optional[List[Tuple[str, List[str]]]] = None,
+    pkg_benchmarks: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     txt = path.read_text(encoding="utf-8", errors="ignore")
     lines = txt.splitlines()
@@ -321,8 +383,12 @@ def scan_asm_file(
         for line in lines[:10]
     )
 
-    fallback_suffixes = ("_generic.go", "_other.go", "_purego.go", "_noasm.go", "_go.go", "_ref.go")
-    has_go_fallback = any(fn.endswith(fallback_suffixes) for fn in pkg_files)
+    go_fallback_files: List[str] = []
+    seen_fb = set()
+    for fn in pkg_files:
+        if fn.endswith(FALLBACK_SUFFIXES) and fn not in seen_fb:
+            seen_fb.add(fn)
+            go_fallback_files.append(fn)
     neg_tags_pkg: List[str] = []
     seen_neg = set()
     for go_name, go_tags in pkg_go_info or []:
@@ -330,11 +396,16 @@ def scan_asm_file(
             continue
         tblob = " ".join(go_tags)
         if "!amd64" in tblob or any(nt in tblob for nt in ("noasm", "noasmtest", "purego")):
-            has_go_fallback = True
+            if go_name not in seen_fb:
+                seen_fb.add(go_name)
+                go_fallback_files.append(go_name)
         for nt in ("noasmtest", "noasm", "purego", "nounsafe"):
             if nt not in seen_neg and re.search(rf"\b{nt}\b", tblob):
                 seen_neg.add(nt)
                 neg_tags_pkg.append(nt)
+
+    has_go_fallback = bool(go_fallback_files)
+    kernel_kind = classify_asm_kernel(txt, len(lines), isa_tags) if arch_hint == "amd64" else "other"
 
     return {
         "path": rel,
@@ -347,6 +418,9 @@ def scan_asm_file(
         "build_tags": tags,
         "has_sibling_arm64": sibling_arm64,
         "has_go_fallback": has_go_fallback,
+        "go_fallback_files": sorted(go_fallback_files),
+        "pkg_benchmarks": sorted(set(pkg_benchmarks or [])),
+        "kernel_kind": kernel_kind,
         "negative_tags_in_pkg": neg_tags_pkg,
         "is_generated": is_generated,
     }
@@ -388,6 +462,7 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
 
     by_dir: Dict[str, List[str]] = {}
     go_info_by_dir: Dict[str, List[Tuple[str, List[str]]]] = {}
+    benchmarks_by_dir: Dict[str, List[str]] = {}
     detected_neg_tags: set = set()
     pending_asms: List[Tuple[Path, str, str]] = []
     for p in all_files:
@@ -441,6 +516,11 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
         rel_dir = p.parent.relative_to(project_root).as_posix()
         go_info_by_dir.setdefault(rel_dir, []).append((p.name, tags))
 
+        if p.name.endswith("_test.go"):
+            benches = re.findall(r"(?m)^func\s+(Benchmark\w+)\s*\(", txt)
+            if benches:
+                benchmarks_by_dir.setdefault(rel_dir, []).extend(benches)
+
         if not p.name.endswith("_test.go") and tags:
             for nt in ("noasmtest", "noasm", "purego", "nounsafe"):
                 if re.search(rf"\b{nt}\b", tag_str):
@@ -483,7 +563,15 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
             missing_arm64_accel_files.append({"path": rel, "tags": tags})
 
     for p, rel, rel_dir in pending_asms:
-        asm_files.append(scan_asm_file(p, rel, by_dir.get(rel_dir, []), go_info_by_dir.get(rel_dir, [])))
+        asm_files.append(
+            scan_asm_file(
+                p,
+                rel,
+                by_dir.get(rel_dir, []),
+                go_info_by_dir.get(rel_dir, []),
+                benchmarks_by_dir.get(rel_dir, []),
+            )
+        )
 
     amd64_asms = [a for a in asm_files if a["arch"] == "amd64"]
     missing_arm64_asms = [a for a in amd64_asms if not a["has_sibling_arm64"]]

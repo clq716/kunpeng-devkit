@@ -186,7 +186,11 @@ def suggest_routes(
     if any("CRC32" in m for m in magic_names) or "CRC32" in isa_tags or "crc32" in name_l:
         routes.append("standard-kernel:crc32")
     if any("xxHash" in m for m in magic_names) or "xxhash" in name_l:
-        routes.append("standard-kernel:xxhash64")
+        fn_l = go_name.lower()
+        if ("sum64" in fn_l or fn_l.endswith("sum")) and "block" not in fn_l:
+            routes.append("standard-kernel:xxhash64-sum64")
+        else:
+            routes.append("standard-kernel:xxhash64")
     if any("SHA256" in m for m in magic_names) or "sha256" in name_l:
         routes.append("standard-kernel:sha256")
     if "base64" in name_l or "hex" in name_l:
@@ -436,17 +440,28 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
         })
 
     annotate_variant_families(briefs)
+    distinct_primary = []
+    seen_fam = set()
+    for b in briefs:
+        if b.get("variant_role") != "redundant-x86-tier":
+            fam = b.get("variant_family") or b.get("symbol", "").lstrip("·")
+            if fam and fam not in seen_fam:
+                seen_fam.add(fam)
+                distinct_primary.append(fam)
 
     return {
         "schema_version": 3,
         "function_count": len(briefs),
+        "distinct_primary_families": distinct_primary,
         "briefs": briefs,
     }
 
 
 def render_markdown(doc: Dict[str, Any]) -> str:
+    fams = doc.get("distinct_primary_families") or []
     lines = [
         f"# Plan 9 Function Briefs ({doc['function_count']} amd64 function(s))",
+        f"- **Distinct Primary Families ({len(fams)})**: `{'`, `'.join(fams)}`" if fams else "- **Distinct Primary Families**: none",
         "",
     ]
     for b in doc["briefs"]:

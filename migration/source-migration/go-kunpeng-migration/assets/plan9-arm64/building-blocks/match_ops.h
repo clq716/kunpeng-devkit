@@ -75,9 +75,24 @@ static inline int64_t kp_match_len_sve(const uint8_t *a, const uint8_t *b, int64
 }
 #endif
 
+/* Compact 16-byte fast copy for bounded short tokens inside register-tight hot loops. */
+static inline __attribute__((always_inline)) void kp_copy16_fast(uint8_t *dst, const uint8_t *src) {
+#if defined(__ARM_NEON)
+    vst1q_u8(dst, vld1q_u8(src));
+#else
+    uint64_t w0, w1;
+    __builtin_memcpy(&w0, src, 8);
+    __builtin_memcpy(&w1, src + 8, 8);
+    __builtin_memcpy(dst, &w0, 8);
+    __builtin_memcpy(dst + 8, &w1, 8);
+#endif
+}
+
 /* Exact overlapping LZ77 copy: copies `length` bytes from `dst - offset` to `dst`.
  * Safe for offset == 1 (RLE broadcast), 1 < offset < 16 (doubling), and offset >= 16.
  * Never writes past dst + length (strict exact-length variant).
+ * WARNING: Keep variable-length copy/overlap helpers static inline (NEVER force `always_inline`)
+ * inside multi-state decoder loops to avoid >4KB I-cache bloat & >128B stack spill.
  */
 static inline void kp_match_copy_exact(uint8_t *dst, int64_t offset, int64_t length) {
     if (length <= 0 || offset <= 0) return;
