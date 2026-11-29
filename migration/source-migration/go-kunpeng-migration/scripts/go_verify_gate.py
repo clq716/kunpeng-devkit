@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Orthogonal tiered Go verification gate and guard-page test generator (v7.2).
+"""Orthogonal tiered Go verification gate and guard-page test generator (v7.4).
 
 Replaces ad-hoc multi-tag `-race` loops and unused v6 spec renderers with three
 deterministic commands:
   - `pkg`: Phase 4 minimal single-package orthogonal gate (non-race full pkg +
     `-short -race` pkg + negative-tag `-short` without `-race` + `.abi0` nm).
   - `repo`: Phase 5 once-per-migration full-repo orthogonal regression with
-    memory-aware `-p` concurrency and optional Go 1.16 compat build.
+    memory-tiered `-p` concurrency, OOM `-p 1` auto-recovery, and optional Go 1.16 compat build.
   - `render-guard`: Zero-friction `PROT_NONE` guard-page test generator.
 
 Python 3.9+ compatible, stdlib only.
@@ -73,7 +73,8 @@ def slugify(text: str) -> str:
     return s or "root"
 
 
-def compute_safe_parallel(max_cap: int = 4) -> int:
+def compute_safe_parallel(max_cap: int = 4, gb_per_worker: int = 4) -> int:
+    """Compute OOM-safe go test -p concurrency from CPU count and available memory."""
     cpus = os.cpu_count() or 1
     mem_gb = 8
     meminfo = Path("/proc/meminfo")
@@ -82,7 +83,55 @@ def compute_safe_parallel(max_cap: int = 4) -> int:
         m = re.search(r"(?m)^MemAvailable:\s+(\d+)\s+kB", txt) or re.search(r"(?m)^MemTotal:\s+(\d+)\s+kB", txt)
         if m:
             mem_gb = max(1, int(m.group(1)) // (1024 * 1024))
-    return max(1, min(max_cap, cpus, max(1, mem_gb // 2)))
+    return max(1, min(max_cap, cpus, max(1, mem_gb // max(1, gb_per_worker))))
+
+
+def compute_repo_parallelism(override: Optional[int] = None) -> Tuple[int, int]:
+    """Return (full_parallel, short_parallel) for Phase 5 full-repo `go test` steps."""
+    if override is not None and override > 0:
+        val = int(override)
+        return val, val
+    return (
+        compute_safe_parallel(max_cap=4, gb_per_worker=6),
+        compute_safe_parallel(max_cap=4, gb_per_worker=4),
+    )
+
+
+def detect_oom_killed_packages(output: str) -> List[str]:
+    """Identify Go packages terminated purely by OS OOM killer (`signal: killed`)."""
+    text = output or ""
+    low = text.lower()
+    if "signal: killed" not in low:
+        return []
+    if "--- FAIL:" in text or "[build failed]" in low or "[setup failed]" in low:
+        return []
+    pkgs: List[str] = []
+    seen = set()
+    for m in re.finditer(r"(?m)^FAIL\t([^\s]+)", text):
+        pkg = m.group(1).strip()
+        if pkg and pkg not in seen:
+            seen.add(pkg)
+            pkgs.append(pkg)
+    return pkgs
+
+
+def _build_oom_retry_cmd(cmd: List[str], killed_pkgs: List[str]) -> Optional[List[str]]:
+    """Convert a `-p > 1 ./...` test command into a sequential `-p 1` retry over OOM packages."""
+    if not killed_pkgs or "test" not in cmd or not cmd or cmd[-1] != "./...":
+        return None
+    if "-p" not in cmd:
+        return None
+    p_idx = cmd.index("-p")
+    if p_idx + 1 >= len(cmd):
+        return None
+    try:
+        if int(cmd[p_idx + 1]) <= 1:
+            return None
+    except ValueError:
+        return None
+    retry = list(cmd)
+    retry[p_idx + 1] = "1"
+    return retry[:-1] + list(killed_pkgs)
 
 
 def _parse_go_ver_pair(ver_str: str) -> Optional[Tuple[int, int]]:
@@ -326,7 +375,8 @@ def run_step(
             out, _ = proc.communicate()
             rc = -9
     elapsed = round(time.monotonic() - started, 3)
-    return {
+    full_out = out or ""
+    step: Dict[str, Any] = {
         "name": name,
         "cmd": cmd,
         "goos": env.get("GOOS", ""),
@@ -335,8 +385,13 @@ def run_step(
         "elapsed_s": elapsed,
         "passed": (rc == 0) and not timed_out,
         "timed_out": timed_out,
-        "output_tail": (out or "").strip()[-1500:],
+        "output_tail": full_out.strip()[-1500:],
     }
+    if not step["passed"] and not timed_out:
+        oom_pkgs = detect_oom_killed_packages(full_out)
+        if oom_pkgs:
+            step["oom_killed_pkgs"] = oom_pkgs
+    return step
 
 
 def _inspect_asm_headers(asm_path: Path) -> Tuple[bool, bool, List[str]]:
@@ -529,7 +584,9 @@ def build_repo_plan(
     parallel: int,
     timeout_sec: int,
     compat_go: Optional[str] = None,
+    full_parallel: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
+    fp = full_parallel if (full_parallel and full_parallel > 0) else parallel
     race_to = min(600, timeout_sec)
     neg_to = min(300, timeout_sec)
     plan: List[Dict[str, Any]] = [
@@ -541,7 +598,7 @@ def build_repo_plan(
             "name": "arm64_test_full_norace",
             "goos": "linux",
             "goarch": "arm64",
-            "cmd": [go_bin, "test", "-count=1", "-p", str(parallel), "-timeout", f"{timeout_sec}s", "./..."],
+            "cmd": [go_bin, "test", "-count=1", "-p", str(fp), "-timeout", f"{timeout_sec}s", "./..."],
             "timeout": timeout_sec + 30,
         },
         {
@@ -668,14 +725,21 @@ def cmd_repo(args: argparse.Namespace) -> int:
     project_root = args.project_root.resolve()
     work_dir = args.work_dir.resolve()
     neg_tags = detect_negative_tags(args.preflight, args.neg_tag)
-    parallel = args.parallel if args.parallel and args.parallel > 0 else compute_safe_parallel()
+    full_parallel, short_parallel = compute_repo_parallelism(args.parallel)
     if args.compat_go:
         compat_go: Optional[str] = str(args.compat_go)
     elif getattr(args, "no_compat_go", False):
         compat_go = None
     else:
         compat_go = resolve_auto_compat_go(args.preflight)
-    plan = build_repo_plan(args.go, neg_tags, parallel, args.timeout_sec, compat_go=compat_go)
+    plan = build_repo_plan(
+        args.go,
+        neg_tags,
+        short_parallel,
+        args.timeout_sec,
+        compat_go=compat_go,
+        full_parallel=full_parallel,
+    )
 
     out_path = args.out or (work_dir / "reports" / "repo_gate_receipt.json")
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -685,7 +749,9 @@ def cmd_repo(args: argparse.Namespace) -> int:
             "schema_version": 1,
             "mode": "repo",
             "dry_run": True,
-            "parallel": parallel,
+            "parallel": short_parallel,
+            "full_parallel": full_parallel,
+            "short_parallel": short_parallel,
             "compat_go": compat_go,
             "neg_tags": neg_tags,
             "passed": True,
@@ -698,6 +764,7 @@ def cmd_repo(args: argparse.Namespace) -> int:
     started = time.monotonic()
     steps: List[Dict[str, Any]] = []
     all_ok = True
+    oom_recovered = False
     for item in plan:
         env = build_go_env(
             work_dir,
@@ -708,13 +775,27 @@ def cmd_repo(args: argparse.Namespace) -> int:
         res = run_step(item["name"], item["cmd"], project_root, env, item["timeout"])
         steps.append(res)
         if not res["passed"]:
+            oom_pkgs = res.get("oom_killed_pkgs") or []
+            retry_cmd = _build_oom_retry_cmd(item["cmd"], oom_pkgs) if (not res["timed_out"] and oom_pkgs) else None
+            if retry_cmd is not None:
+                retry_res = run_step(f"oom_retry_{item['name']}", retry_cmd, project_root, env, item["timeout"])
+                steps.append(retry_res)
+                if retry_res["passed"]:
+                    res["oom_recovered"] = True
+                    res["passed"] = True
+                    oom_recovered = True
+                    continue
             all_ok = False
             break
 
     receipt = {
         "schema_version": 1,
         "mode": "repo",
-        "parallel": parallel,
+        "parallel": short_parallel,
+        "full_parallel": full_parallel,
+        "short_parallel": short_parallel,
+        "compat_go": compat_go,
+        "oom_recovered": oom_recovered,
         "neg_tags": neg_tags,
         "passed": all_ok,
         "total_elapsed_s": round(time.monotonic() - started, 3),

@@ -6,9 +6,9 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Phase 5 收尾：硬闸门验收、报告渲染与补丁交付（v7.3）
+# Phase 5 收尾：硬闸门验收、报告渲染与补丁交付（v7.4）
 
-**严禁中途停工并生成 `CONTINUATION_NOTES.md` 等续作笔记**。当全仓库双架构回归通过（产出 `$WORK_DIR/reports/repo_gate_receipt.json`）后，执行以下 3 步确定性交付：
+**严禁中途停工并生成 `CONTINUATION_NOTES.md`，最终交付严禁使用 `migration_workspace.py patch --allow-partial` 绕过门禁**。当全仓库双架构回归通过（产出 `$WORK_DIR/reports/repo_gate_receipt.json`）后，执行以下 3 步确定性交付：
 
 ## 1. 执行完结硬闸门校验
 
@@ -19,7 +19,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" gate \
   --source-root "$SOURCE_ROOT"
 ```
 
-闸门强制校验 `required_targets` 全部结案（无 `pending`/`in_progress`）、`accel_tag_targets` 全部完成、`repo_gate_receipt.json` 绿灯、全部已迁移内核 `.abi0` & Go 1.16+ 双标签通过、无未修性能回归且原始源码只读未变；通过时自动闭合 Phase 4/5 计时（若总结报告已存在并自动刷新）。
+闸门强制校验 `required_targets` 全部结案（无 `pending`/`in_progress`）、`accel_tag_targets` 全部完成、存在且通过的 `repo_gate_receipt.json`（凡含 `migrated` 目标则缺失即阻断）、全部已迁移内核 `.abi0` & Go 1.16+ 双标签通过、无未修性能回归且原始源码只读未变；通过时自动闭合 Phase 4/5 计时并强制生成/刷新 `migration_summary_report.md`。
 
 ## 2. 一键渲染迁移总结报告（自动按基线统计改动）
 

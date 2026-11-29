@@ -672,6 +672,7 @@ def evaluate_gate(
         alt_receipt = work_dir / "build" / "verify" / "repo_gate_receipt.json"
         if alt_receipt.is_file():
             repo_receipt = alt_receipt
+    has_migrated = any(t.get("status") == "migrated" for t in targets)
     if repo_receipt.is_file():
         try:
             rdoc = json.loads(repo_receipt.read_text(encoding="utf-8"))
@@ -679,6 +680,8 @@ def evaluate_gate(
                 failures.append(f"Full-repo Phase 5 gate receipt failed: {repo_receipt}")
         except (OSError, ValueError):
             failures.append(f"Corrupt repo_gate_receipt.json: {repo_receipt}")
+    elif has_migrated:
+        failures.append("Missing required Phase 5 full-repo gate receipt: reports/repo_gate_receipt.json (run go_verify_gate.py repo)")
 
     for t in targets:
         tid = t.get("id", "<unknown>")
@@ -848,9 +851,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
     if res["passed"]:
         _close_phase4_and_5(doc)
         save_state(args.work_dir, doc)
-        if (args.work_dir / "reports" / "migration_summary_report.md").is_file():
-            proj = args.project_root or (args.work_dir / "source")
-            _write_summary_markdown(doc, args.work_dir, proj)
+        proj = args.project_root or (args.work_dir / "source")
+        _write_summary_markdown(doc, args.work_dir, proj)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res["passed"] else 1
 

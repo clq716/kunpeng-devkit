@@ -1,4 +1,4 @@
-# Plan 9 汇编迁移与向量优化工作流（v7.3）
+# Plan 9 汇编迁移与向量优化工作流（v7.4）
 
 本文档定义 **Phase 4（单热点并行小闭环）** 中 Plan 9 汇编迁移从 CPG 摘要、多档生成、**先快筛后重门禁**到分级分派合入的标准流程。
 
@@ -57,7 +57,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/cpg.json" \
 
 - **默认参数 `--opt-level auto`**：`c2plan9.py` 先用 `-O3` 编译并运行 `analyze_unit_health()`；若无 `CODE_BLOAT`/`REG_SPILL` 直接通过；若单符号 `> 1000 WORD` 或栈 `> 128B` / `spill_ops >= 24`，自动对比 `-O2`/`-Os` 并在体积/栈显著下降时自动切换。
 - **严禁重复编译同体变体**：`c2plan9.py --batch` 默认拒绝相同编译指纹的多变体（如安全与非安全模式共享等价边界体时，**必须在 Go 侧调用同一 `.s` 符号**），防止双倍机器码挤爆 L1 I-Cache。
-- **严禁对慢路径或大拷贝函数加 `always_inline`**：状态机主循环内只内联定长短拷贝（如 `kp_copy16_fast`）；变长循环/重叠慢拷贝保持常规调用或独立小函数。
+- **严禁手改 `c2plan9` 帧头与慢路径内联**：禁止把零帧 `NOSPLIT, $0-N` 手改放大为虚假 `$128-N`；主循环只内联定长短拷贝（`kp_copy16_fast`），变长/重叠慢拷贝保持常规调用或独立小函数。
 
 ---
 
@@ -77,7 +77,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/cpg.json" \
 2. **ABBA 快速筛选（~30 秒）**：
    - 执行 `plan9_verify_entries.py run --mode screen --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock"` 对比同树 `-tags <neg_tag>` 纯 Go 基线；
    - 若多尺寸退化且无可挽回空间、或本身无收益，**立即回滚删除临时 `.s`/胶水并结案为 `pure-go-verified`**（总耗时 ≤ 2 分钟，绝不再跑 `-race`）；
-   - **高占比热点弱收益诊断规则**：对 `cpu_pct >= 20%`（或基准中位耗时占比主导）的头号热点，若首版仅快 `< 10%` 且纯 Go 并未触及带宽上限，或触发了 `CODE_BLOAT` / `REG_SPILL` 告警，**必须在预算内（最多 1 轮补充调优）排查并消除瓶颈**：① 拆出慢路径 `always_inline`；② 改用 `kp_bitbuf_refill_tail64` 减少 refill 分支；③ 把 `ctz` 等长延迟链移出循环携带链；④ 切 `--opt-level O2/Os` 并消除重复变体；随后重跑 `--stage fast` + `screen` ABBA。
+   - **高占比热点弱收益诊断规则**：对 `cpu_pct >= 20%`（或基准中位耗时占比主导）的头号热点，若首版仅快 `< 10%` 且纯 Go 并未触及带宽上限，或触发了 `CODE_BLOAT` / `REG_SPILL` 告警，**必须在预算内（最多 1 轮补充调优）排查并消除瓶颈**：① 拆出慢路径 `always_inline`；② 改用 `kp_bitbuf_refill_tail64` 减少 refill 分支；③ 把 `ctz` 等长延迟链移出循环携带链；④ 切 `--opt-level O2/Os` 并消除重复变体；⑤ 将热结构体字段提升到 ARM64 局部变量（充分利用 27 GPR）及 1X 合并写回；随后重跑 `--stage fast` + `screen` ABBA。
 3. **胜出者完整正交门禁 & 加锁 Final ABBA**：
    - 确认汇编方案在端到端快筛净胜后，运行完整单包门禁（全量功能回归 + `-short -race` + 负向标签 `-short` + `.abi0`）：
      ```bash

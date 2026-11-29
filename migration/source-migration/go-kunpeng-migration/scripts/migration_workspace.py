@@ -26,6 +26,7 @@ EXCLUDED_DIRS = frozenset({
 })
 import stat
 import subprocess
+import sys
 import tempfile
 
 
@@ -295,9 +296,10 @@ def main():
             wt_root = work / "wt"
             if wt_root.is_dir() and any(wt_root.iterdir()) and not args.allow_partial:
                 raise ValueError("Active worker worktrees remain in $WORK_DIR/wt; merge or clean them before patch export")
+            if args.allow_partial:
+                sys.stderr.write("WARNING: --allow-partial bypasses Phase 5 release gate; never use for final delivery.\n")
             state_file = reports / "migration_state.json"
             if state_file.is_file() and not args.allow_partial:
-                import sys
                 sys.path.insert(0, str(Path(__file__).resolve().parent))
                 from state_manager import evaluate_gate, load_state
                 state_doc = load_state(work)
