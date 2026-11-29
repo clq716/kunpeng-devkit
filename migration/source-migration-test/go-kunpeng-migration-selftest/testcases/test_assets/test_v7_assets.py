@@ -12,9 +12,9 @@ sys.path.insert(0, str(SKILL / "scripts"))
 
 def test_six_asset_layers_and_indexes():
     sk = json.loads((ASSETS / "standard-kernels" / "index.json").read_text(encoding="utf-8"))
-    assert len(sk["kernels"]) == 6
+    assert len(sk["kernels"]) == 7
     tier_total = sum(len(k["tiers"]) for k in sk["kernels"])
-    assert tier_total == 14
+    assert tier_total == 15
     for k in sk["kernels"]:
         for _, meta in k["tiers"].items():
             assert (ASSETS / "standard-kernels" / meta["src"]).is_file()
@@ -31,12 +31,16 @@ def test_six_asset_layers_and_indexes():
     assert len(contracts) == 40
 
 
-def test_match_ops_includes_nonoverlap_and_wild16_primitives():
+def test_match_ops_and_bitbuf_primitives():
     txt = (ASSETS / "building-blocks" / "match_ops.h").read_text(encoding="utf-8")
     for fn in ("kp_match_len_scalar", "kp_match_len_neon", "kp_match_len_sve",
                "kp_match_copy_exact", "kp_copy_nonoverlap_neon", "kp_copy_nonoverlap_sve",
-               "kp_match_copy_wild16"):
+               "kp_match_copy_wild16", "kp_copy16_fast"):
         assert fn in txt, f"Missing helper {fn} in match_ops.h"
+    btxt = (ASSETS / "building-blocks" / "bitbuf_ops.h").read_text(encoding="utf-8")
+    for fn in ("kp_bitbuf_refill_lsb64", "kp_bitbuf_append_lsb64",
+               "kp_bitbuf_refill_tail32", "kp_bitbuf_refill_tail64", "kp_bitbuf_extract_msb"):
+        assert fn in btxt, f"Missing helper {fn} in bitbuf_ops.h"
 
 
 def test_five_test_templates_and_guard_page_render(tmp_path):
@@ -65,3 +69,9 @@ def test_five_test_templates_and_guard_page_render(tmp_path):
     assert "func TestGuardSynth(t *testing.T)" in txt
     assert "PROT_NONE" in txt
     assert "{{" not in txt
+
+    btxt = go_verify_gate.render_bench_source("harnesssynth", "BenchmarkSynthSizes", "prep", [16, 1024])
+    assert "package harnesssynth" in btxt
+    assert "func BenchmarkSynthSizes(b *testing.B)" in btxt
+    assert '"1KB"' in btxt
+    assert "{{" not in btxt

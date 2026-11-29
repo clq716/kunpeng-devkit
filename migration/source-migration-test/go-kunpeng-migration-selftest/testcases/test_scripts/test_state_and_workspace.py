@@ -159,17 +159,35 @@ def test_cold_prune_parallel_batch_non_destructive_entry_and_worktree(tmp_path):
     _py("state_manager.py", "confirm", "--work-dir", str(work), "--preflight", str(pf_path),
         "--track", "perf-kernel", "--hot-threshold", "5.0")
 
-    # Prioritize with auto-prune: pkgC (2.1%) prunes cleanly; pkgRT (0.5%, no fallback!) MUST NOT prune!
+    # Reject removed --prune-unprofiled flag and block manual --target pruning without coverage proof!
+    assert _py("state_manager.py", "prioritize", "--work-dir", str(work), "--prune-unprofiled", check=False).returncode != 0
+    prio_manual = json.loads(_py(
+        "state_manager.py", "prioritize", "--work-dir", str(work), "--auto-prune-cold",
+        "--target", "pkgC/c_amd64.s=2.1",
+    ).stdout)
+    assert all(x["status"] == "pending" for x in prio_manual)
+
+    # Coverage-verified profile report: pkgC covered at 2.1% -> pruned; pkgUnprof uncovered at 0.0% -> stays pending!
+    # Also pkgRT (no fallback) at 1.0% -> never pruned even if covered.
+    prof_rep = work / "reports" / "profile_coverage.json"
+    prof_rep.write_text(json.dumps({
+        "schema_version": 1,
+        "targets": {
+            "pkgA/a_amd64.s": {"covered": True, "profile_status": "covered", "cpu_pct": 20.0, "has_benchmarks": True, "covering_benchmarks": ["BenchmarkA"]},
+            "pkgB/b_amd64.s": {"covered": False, "profile_status": "unprofiled-zero-coverage", "cpu_pct": 0.0, "has_benchmarks": True, "covering_benchmarks": []},
+            "pkgC/c_amd64.s": {"covered": True, "profile_status": "covered", "cpu_pct": 2.1, "has_benchmarks": True, "covering_benchmarks": ["BenchmarkC"]},
+            "pkgRT/rt_amd64.s": {"covered": True, "profile_status": "covered", "cpu_pct": 0.5, "has_benchmarks": True, "covering_benchmarks": ["BenchmarkRT"]},
+        },
+    }), encoding="utf-8")
     prio = json.loads(_py(
         "state_manager.py", "prioritize", "--work-dir", str(work), "--auto-prune-cold",
-        "--target", "pkgA/a_amd64.s=20.0",
+        "--profile-report", str(prof_rep),
         "--target", "pkgB/b_amd64.s=12.0",
-        "--target", "pkgC/c_amd64.s=2.1",
-        "--target", "pkgRT/rt_amd64.s=0.5",
     ).stdout)
     by_id = {x["id"]: x for x in prio}
     assert by_id["pkgC/c_amd64.s"]["status"] == "pure-go-verified"
-    assert "cold-path" in by_id["pkgC/c_amd64.s"]["exempt_reason"]
+    assert "BenchmarkC" in by_id["pkgC/c_amd64.s"]["exempt_reason"]
+    assert by_id["pkgB/b_amd64.s"]["status"] == "pending"
     assert by_id["pkgRT/rt_amd64.s"]["status"] == "pending"
 
     # Parallel batch claims disjoint packages
@@ -214,10 +232,32 @@ def test_cold_prune_parallel_batch_non_destructive_entry_and_worktree(tmp_path):
         "--dual-tags-ok", "--abi0-verified")
     (work / "reports" / "repo_gate_receipt.json").write_text(json.dumps({"passed": False}), encoding="utf-8")
     assert _py("state_manager.py", "gate", "--work-dir", str(work), check=False).returncode == 1
+    # Render a pre-gate report (simulating render before gate) then run gate -> gate MUST auto-refresh summary!
     (work / "reports" / "repo_gate_receipt.json").write_text(json.dumps({"passed": True}), encoding="utf-8")
+    _py("state_manager.py", "render", "--work-dir", str(work), "--project-root", str(proj), "--allow-partial")
+    (work / "reports" / "migration_summary_report.md").write_text("stale phase4 未完成", encoding="utf-8")
     assert _py("state_manager.py", "gate", "--work-dir", str(work), "--project-root", str(proj), "--source-root", str(src)).returncode == 0
-    _py("state_manager.py", "render", "--work-dir", str(work), "--project-root", str(proj))
     rep = (work / "reports" / "migration_summary_report.md").read_text(encoding="utf-8")
     for ph in ("Phase 1", "Phase 2", "Phase 3", "Phase 4", "Phase 5"):
         assert ph in rep
     assert "未完成" not in rep.split("## 一、阶段耗时")[1].split("## 二、")[0]
+
+
+def test_confirm_auto_exempts_hw_probe(tmp_path):
+    src = tmp_path / "src"
+    work = tmp_path / "work"
+    (src / "internal" / "cpuinfo").mkdir(parents=True)
+    (src / "go.mod").write_text("module example.com/hw\ngo 1.22\n", encoding="utf-8")
+    (src / "internal" / "cpuinfo" / "cpuinfo_amd64.s").write_text(
+        "//go:build amd64\nTEXT ·cpuid(SB), $0-24\n\tCPUID\n\tRET\n",
+        encoding="utf-8",
+    )
+    (src / "internal" / "cpuinfo" / "cpuinfo_other.go").write_text("//go:build !amd64\npackage cpuinfo\n", encoding="utf-8")
+    pf_path = work / "reports" / "preflight.json"
+    _py("preflight_scan.py", "--project-root", str(src), "--work-dir", str(work), "--output", str(pf_path))
+    _py("state_manager.py", "init", "--work-dir", str(work), "--source-root", str(src))
+    conf = json.loads(_py(
+        "state_manager.py", "confirm", "--work-dir", str(work), "--preflight", str(pf_path), "--track", "perf-kernel",
+    ).stdout)
+    assert conf["required_targets"] == 1
+    assert conf["pending_targets"] == 0

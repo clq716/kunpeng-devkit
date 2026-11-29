@@ -63,8 +63,8 @@ def check_integrity(assets: Path):
                 if not src.is_file():
                     failures.append({"check": "standard-kernels", "id": f"{k.get('id')}:{tname}", "missing": str(src)})
         counts["standard_kernel_tiers"] = tier_cnt
-        if len(kernels) != 6 or tier_cnt != 14:
-            failures.append({"check": "standard-kernels", "error": f"expected 6 kernels / 14 tiers, got {len(kernels)}/{tier_cnt}"})
+        if len(kernels) != 7 or tier_cnt != 15:
+            failures.append({"check": "standard-kernels", "error": f"expected 7 kernels / 15 tiers, got {len(kernels)}/{tier_cnt}"})
 
     # 3. playbooks/index.json & markdown + building-blocks
     pb_idx = assets / "playbooks" / "index.json"
@@ -149,7 +149,8 @@ def check_links_and_refs(skill: Path):
         r"plan9_host_contract|plan9_word_audit|plan9_tier_select|env_manifest|"
         r"user_decisions\.txt|plan9_migrate\.py|plan9_pipeline\.py|plan9_recipe|"
         r"plan9_emit\.py|plan9_atoms|plan9_library|plan9_cpg|"
-        r"assets/plan9-arm64/(?:atoms|operators|optimizations)"
+        r"assets/plan9-arm64/(?:atoms|operators|optimizations)|"
+        r"go-plan9-amd64-arm64-mapping\.md|--prune-unprofiled"
     )
     stale_hits = []
     for p in sorted(skill.rglob("*")):
@@ -317,6 +318,20 @@ def run_remote_verify(skill: Path, fixtures: Path, work_dir: Path):
     if r_bad.returncode == 0:
         return {"passed": False, "stage": "negative-bl-gate", "error": "Expected c2plan9 to reject external BL call"}
 
+    # 3b. Negative gate: --batch duplicate variant rejection on real manifest
+    dup_mf = csrc_dir / "dup_batch.json"
+    dup_mf.write_text(json.dumps({
+        "package": "selftestarm64",
+        "output_s": str(csrc_dir / "dup_arm64.s"),
+        "variants": [
+            {"input": str(sm_c_copy), "c_func": "sm_exec_variant", "go_sig": "func DupA(ctx *smCtx) int64", "march": "armv8-a+simd"},
+            {"input": str(sm_c_copy), "c_func": "sm_exec_variant", "go_sig": "func DupB(ctx *smCtx) int64", "march": "armv8-a+simd"},
+        ],
+    }), encoding="utf-8")
+    r_dup = subprocess.run([sys.executable, "-B", str(c2p9), "--batch", str(dup_mf)], capture_output=True, text=True)
+    if r_dup.returncode == 0:
+        return {"passed": False, "stage": "negative-dup-batch", "error": "Expected c2plan9 --batch to reject duplicate c_func variant"}
+
     # 4. Write Go types + differential + PROT_NONE guard page + concurrency tests (Go 1.16+ compatible!)
     has_sve = " sve " in (" " + Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore").replace("\t", " ") + " ")
     (gomod_dir / "types_arm64.go").write_text(
@@ -445,7 +460,65 @@ func refSM(src []byte, dst []byte, safe, lte56 int) (int64, uint64) {{
 \treturn int64(out), acc
 }}
 
-func TestStandardKernelsAll14Tiers(t *testing.T) {{
+func refXXH64(p []byte) uint64 {{
+\tvar (
+\t\tp1 uint64 = 11400714785074694791
+\t\tp2 uint64 = 14029467366897019727
+\t\tp3 uint64 = 1609587929392839161
+\t\tp4 uint64 = 9650029242287828579
+\t\tp5 uint64 = 2870177450012600261
+\t)
+\trotl := func(x uint64, r uint) uint64 {{ return (x << r) | (x >> (64 - r)) }}
+\tround := func(acc, inp uint64) uint64 {{
+\t\tacc += inp * p2
+\t\tacc = rotl(acc, 31)
+\t\treturn acc * p1
+\t}}
+\tmerge := func(acc, v uint64) uint64 {{
+\t\treturn (acc^round(0, v))*p1 + p4
+\t}}
+\tvar h uint64
+\ti := 0
+\tn := len(p)
+\tif n >= 32 {{
+\t\tv1, v2, v3, v4 := p1+p2, p2, uint64(0), 0-p1
+\t\tfor ; i+32 <= n; i += 32 {{
+\t\t\tv1 = round(v1, binary.LittleEndian.Uint64(p[i:]))
+\t\t\tv2 = round(v2, binary.LittleEndian.Uint64(p[i+8:]))
+\t\t\tv3 = round(v3, binary.LittleEndian.Uint64(p[i+16:]))
+\t\t\tv4 = round(v4, binary.LittleEndian.Uint64(p[i+24:]))
+\t\t}}
+\t\th = rotl(v1, 1) + rotl(v2, 7) + rotl(v3, 12) + rotl(v4, 18)
+\t\th = merge(h, v1)
+\t\th = merge(h, v2)
+\t\th = merge(h, v3)
+\t\th = merge(h, v4)
+\t}} else {{
+\t\th = p5
+\t}}
+\th += uint64(n)
+\tfor ; i+8 <= n; i += 8 {{
+\t\th ^= round(0, binary.LittleEndian.Uint64(p[i:]))
+\t\th = rotl(h, 27)*p1 + p4
+\t}}
+\tif i+4 <= n {{
+\t\th ^= uint64(binary.LittleEndian.Uint32(p[i:])) * p1
+\t\th = rotl(h, 23)*p2 + p3
+\t\ti += 4
+\t}}
+\tfor ; i < n; i++ {{
+\t\th ^= uint64(p[i]) * p5
+\t\th = rotl(h, 11) * p1
+\t}}
+\th ^= h >> 33
+\th *= p2
+\th ^= h >> 29
+\th *= p3
+\th ^= h >> 32
+\treturn h
+}}
+
+func TestStandardKernelsAll15Tiers(t *testing.T) {{
 \trng := rand.New(rand.NewSource(42))
 \ttableC := crc32.MakeTable(crc32.Castagnoli)
 \tfor _, n := range []int{{0, 1, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 513, 4097}} {{
@@ -513,7 +586,17 @@ func TestStandardKernelsAll14Tiers(t *testing.T) {{
 \tif consumed != 128 {{
 \t\tt.Fatalf("WriteBlocksXXH64 consumed=%d want 128", consumed)
 \t}}
-\t_ = binary.LittleEndian.Uint64(buf)
+\tfor _, sz := range []int{{0, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 513, 4097}} {{
+\t\txin := make([]byte, sz)
+\t\trng.Read(xin)
+\t\tgx, cx := allocGuardTrailing(t, xin)
+\t\tgotX := Sum64XXH64_scalar(gx)
+\t\tcx()
+\t\twantXXH := refXXH64(xin)
+\t\tif gotX != wantXXH {{
+\t\t\tt.Fatalf("Sum64XXH64_scalar(%d)=%#x want %#x", sz, gotX, wantXXH)
+\t\t}}
+\t}}
 }}
 
 func TestBatchLargeStateMachineDiffAndGuardPage(t *testing.T) {{

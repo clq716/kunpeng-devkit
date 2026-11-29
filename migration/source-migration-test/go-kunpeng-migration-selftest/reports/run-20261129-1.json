@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "test_version": "20261129-1",
- "started": "2026-11-29T00:33:18",
+ "started": "2026-11-29T12:32:17",
  "env": {
   "python": "3.14.4",
   "machine": "x86_64",
@@ -16,7 +16,7 @@
      "id": "assets:integrity",
      "file": "plan9_asset_selftest.py",
      "status": "pass",
-     "detail": "{\"contracts\": 40, \"standard_kernels\": 6, \"standard_kernel_tiers\": 14, \"playbooks\": 4, \"building_blocks\": 4, \"abi_examples\": 6, \"test_suites\": 28, \"isa_csv_rows\": 393}"
+     "detail": "{\"contracts\": 40, \"standard_kernels\": 7, \"standard_kernel_tiers\": 15, \"playbooks\": 4, \"building_blocks\": 4, \"abi_examples\": 6, \"test_suites\": 28, \"isa_csv_rows\": 393}"
     },
     {
      "id": "assets:links-and-refs",
@@ -28,7 +28,7 @@
      "id": "assets:testcases-pytest",
      "file": "testcases/test_assets",
      "status": "pass",
-     "detail": "rc=0 3 passed in 0.02s"
+     "detail": "rc=0 3 passed in 0.01s"
     }
    ],
    "counts": {
@@ -42,7 +42,7 @@
      "id": "scripts:pytest",
      "file": "testcases/test_scripts",
      "status": "pass",
-     "detail": "rc=0 60 passed in 4.68s"
+     "detail": "rc=0 66 passed in 5.02s"
     }
    ],
    "counts": {
@@ -56,7 +56,7 @@
      "id": "remote:arm64-verify",
      "file": "plan9_asset_selftest.py",
      "status": "pass",
-     "detail": "{\"passed\": true, \"compiled_standard_kernel_tiers\": 14, \"batch_variants\": 4, \"batch_total_words\": 861, \"go_runs\": {\"go1.16\": \"PASS\", \"go1.26\": \"PASS\"}}"
+     "detail": "{\"passed\": true, \"compiled_standard_kernel_tiers\": 15, \"batch_variants\": 4, \"batch_total_words\": 861, \"go_runs\": {\"go1.16\": \"PASS\", \"go1.26\": \"PASS\"}}"
     }
    ],
    "counts": {
@@ -70,7 +70,7 @@
      "id": "skill-tree-unchanged",
      "file": "/home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration",
      "status": "pass",
-     "detail": "af5307887272e396"
+     "detail": "b21b6a72f943d07b"
     }
    ],
    "counts": {
@@ -79,5 +79,5 @@
   }
  ],
  "problems": [],
- "finished": "2026-11-29T00:33:33"
+ "finished": "2026-11-29T12:32:33"
 }

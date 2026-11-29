@@ -184,3 +184,90 @@ def test_preflight_excludes_negated_amd64_fallback_from_accel_tags(tmp_path):
         )
         is True
     )
+
+
+def test_preflight_classifies_hw_probe_benchmarks_and_sibling_compat_go(tmp_path, monkeypatch):
+    (tmp_path / "go.mod").write_text("module example.com/cls\ngo 1.16\n", encoding="utf-8")
+    (tmp_path / "cpuinfo").mkdir()
+    (tmp_path / "cpuinfo" / "cpuinfo_amd64.s").write_text(
+        "//go:build amd64\nTEXT ·cpuid(SB), $0-24\n\tCPUID\n\tXGETBV\n\tRET\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "cpuinfo" / "cpuinfo_other.go").write_text("//go:build !amd64\npackage cpuinfo\n", encoding="utf-8")
+    (tmp_path / "codec").mkdir()
+    (tmp_path / "codec" / "decode_amd64.s").write_text(
+        "TEXT ·dec(SB), $0-8\nloop:\n\tPXOR X0, X0\n\tJNZ loop\n\tRET\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "codec" / "decode_generic.go").write_text("//go:build !amd64 || noasm\npackage codec\n", encoding="utf-8")
+    (tmp_path / "codec" / "decode_test.go").write_text("package codec\nfunc BenchmarkDecode(b *testing.B) {}\n", encoding="utf-8")
+
+    proj = preflight_scan.scan_project(tmp_path)
+    by_path = {f["path"]: f for f in proj["plan9_asm"]["files"]}
+    assert by_path["cpuinfo/cpuinfo_amd64.s"]["kernel_kind"] == "hw-probe"
+    assert by_path["codec/decode_amd64.s"]["kernel_kind"] == "compute-kernel"
+    assert by_path["codec/decode_amd64.s"]["pkg_benchmarks"] == ["BenchmarkDecode"]
+    assert "decode_generic.go" in by_path["codec/decode_amd64.s"]["go_fallback_files"]
+
+    # Generic sibling toolchain discovery
+    tc = tmp_path / "toolchains"
+    go_new = tc / "go" / "bin" / "go"
+    go_old = tc / "go1.16.15" / "bin" / "go"
+    for g in (go_new, go_old):
+        g.parent.mkdir(parents=True)
+        g.write_text("#!/bin/sh\n", encoding="utf-8")
+        g.chmod(0o755)
+    monkeypatch.setattr(preflight_scan.shutil, "which", lambda name: str(go_new) if name == "go" else None)
+    monkeypatch.setattr(
+        preflight_scan,
+        "run_cmd",
+        lambda argv, timeout=10: (0, "go version go1.26.1 linux/arm64") if "go1.16" not in argv[0] else (0, "go version go1.16.15 linux/arm64"),
+    )
+    host = preflight_scan.probe_host(tmp_path / "missing_manifest.json", tmp_path)
+    assert host["tools"]["compat_go"] == str(go_old)
+
+
+def test_brief_routes_xxhash_sum64_and_lists_distinct_families():
+    fake_cpg = {
+        "go_hosts": [{
+            "name": "Sum64",
+            "package": "xxhash",
+            "file": "xxhash/sum64_asm.go",
+            "signature": "func Sum64(b []byte) uint64",
+            "gc_pointer_slots": [],
+            "assembly": ["fn_sum", "fn_sum_bmi2"],
+        }],
+        "functions": [
+            {
+                "id": "fn_sum",
+                "goarch": "amd64",
+                "name": "·Sum64_amd64",
+                "file": "xxhash/xxhash_amd64.s",
+                "line": 10,
+                "regions": [{"kind": "loop", "blocks": ["b0"]}],
+                "edges": [],
+                "blocks": [{
+                    "id": "b0",
+                    "reachable": True,
+                    "live_in": [],
+                    "instructions": [{"op": "IMULQ", "args": ["AX", "BX"], "operands": [{"value": 0x9E3779B185EBCA87}], "memory": [{"access": "read"}], "flow": ""}],
+                }],
+            },
+            {
+                "id": "fn_sum_bmi2",
+                "goarch": "amd64",
+                "name": "·Sum64_bmi2",
+                "file": "xxhash/xxhash_amd64.s",
+                "line": 60,
+                "regions": [],
+                "edges": [],
+                "blocks": [{"id": "b0", "reachable": True, "live_in": [], "instructions": []}],
+            },
+        ],
+    }
+    doc = brief.build_briefs(fake_cpg, None)
+    assert doc["distinct_primary_families"] == ["Sum64"]
+    b0 = doc["briefs"][0]
+    assert b0["matched_standard_kernel"] == "standard-kernel:xxhash64-sum64"
+    assert "xxhash64/sum64_scalar.c" in b0["standard_kernel_sources"]["scalar"]["src"]
+    assert "Distinct Primary Families (1)" in brief.render_markdown(doc)

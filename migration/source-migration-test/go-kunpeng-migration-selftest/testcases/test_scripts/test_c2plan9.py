@@ -147,3 +147,41 @@ def test_opt_level_passthrough(tmp_path, monkeypatch):
     assert res["opt_level"] == "O2"
     assert "-O2" in seen["cmd"]
     assert "// Clang: clang | -march=armv8-a | -O2" in res["asm"]
+
+
+def test_health_diagnostics_dup_guard_and_opt_auto(tmp_path, monkeypatch):
+    # 1. Health diagnostics check
+    c_src = tmp_path / "seq.c"
+    c_src.write_text("static inline __attribute__((always_inline)) int f(int x) { return x; }\n", encoding="utf-8")
+    health = c2plan9.analyze_unit_health(
+        {"word_count": 1200, "stack_delta_max": 400, "spill_ops": 30},
+        c_src.read_text(encoding="utf-8"),
+    )
+    codes = {w["code"] for w in health["health_warnings"]}
+    assert {"CODE_BLOAT", "REG_SPILL", "NOSPLIT_PRESSURE", "ALWAYS_INLINE_BLOAT"} <= codes
+
+    # 2. Batch rejects duplicate identical c_func unless allow_duplicate=true
+    mf = tmp_path / "dup.json"
+    mf.write_text(json.dumps({
+        "package": "demo",
+        "output_s": "out.s",
+        "variants": [
+            {"input": "seq.c", "c_func": "f", "go_sig": "func F1(x int) int", "march": "armv8-a"},
+            {"input": "seq.c", "c_func": "f", "go_sig": "func F2(x int) int", "march": "armv8-a"},
+        ],
+    }), encoding="utf-8")
+    with pytest.raises(c2plan9.TranspileError, match="Duplicate identical variant"):
+        c2plan9.transpile_batch(mf, "/usr/bin/clang", "/usr/bin/objdump")
+
+    # 3. --opt-level auto selects O2 when O3 exhibits heavy stack spill / bloat
+    def fake_compile(c_path, march, clang_path, extra_cflags=None, opt_level="O3"):
+        if opt_level == "O3":
+            body = "\n".join("\tadd x0, x0, #1" for _ in range(1100))
+            return f".text\nf:\n\tsub sp, sp, #256\n{body}\n\tadd sp, sp, #256\n\tret\n"
+        return ".text\nf:\n\tsub sp, sp, #32\n\tadd x0, x0, #1\n\tadd sp, sp, #32\n\tret\n"
+
+    monkeypatch.setattr(c2plan9, "compile_c_to_asm", fake_compile)
+    monkeypatch.setattr(c2plan9, "batch_encode_words", lambda insns, *_: [("91000400", x) for x in insns])
+    res_auto = c2plan9.transpile(c_src, "func F(x int) int", "armv8-a", "clang", "objdump", c_func="f", opt_level="auto")
+    assert res_auto["opt_level"] == "O2"
+    assert res_auto["opt_comparison"]["selected"] == "O2"

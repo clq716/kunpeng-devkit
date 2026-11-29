@@ -189,3 +189,80 @@ def test_adaptive_early_stop_and_mode_defaults():
         "cand": [{"16B": 11.0, "4KB": 108.0} for _ in range(3)],
     }
     assert plan9_verify_entries._evaluate_adaptive_stop(reg_data, "base", ["cand"]) == "decisive_regression"
+
+
+def test_pkg_gate_stage_fast_and_auto_compat_go(tmp_path):
+    proj = tmp_path / "proj"
+    (proj / "subpkg").mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    fake_go_16 = tmp_path / "go1.16"
+    fake_go_16.write_text("#!/bin/sh\necho go version go1.16.15 linux/arm64\n", encoding="utf-8")
+    fake_go_16.chmod(0o755)
+    pf = work / "preflight.json"
+    pf.write_text(json.dumps({
+        "host": {"tools": {"compat_go": str(fake_go_16), "go_installations": [{"path": str(fake_go_16), "version": "go version go1.16.15 linux/arm64"}]}},
+        "project": {"build_system": {"go_mod": {"go_version": "1.16"}}, "build_tags": {"detected_negative_tags": ["noasm"]}},
+    }), encoding="utf-8")
+
+    # stage fast skips -race and negative tags
+    r_fast = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS / "go_verify_gate.py"), "pkg",
+         "--stage", "fast", "--test-run", "TestDiff", "--project-root", str(proj),
+         "--work-dir", str(work), "--pkg", "subpkg", "--preflight", str(pf), "--dry-run"],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_fast.returncode == 0
+    fast_doc = json.loads(r_fast.stdout)
+    assert fast_doc["stage"] == "fast"
+    fast_steps = {s["name"]: s for s in fast_doc["planned_steps"]}
+    assert "arm64_test_fast" in fast_steps and "arm64_test_short_race" not in fast_steps
+    assert "neg_noasm_test_short" not in fast_steps
+    assert "TestDiff" in fast_steps["arm64_test_fast"]["cmd"]
+
+    # repo auto-enables compat_go from preflight when go.mod <= compat_go
+    r_repo = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS / "go_verify_gate.py"), "repo",
+         "--project-root", str(proj), "--work-dir", str(work), "--preflight", str(pf), "--dry-run"],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r_repo.returncode == 0
+    repo_doc = json.loads(r_repo.stdout)
+    assert repo_doc["compat_go"] == str(fake_go_16)
+    assert any(s["name"] == "compat_go_build_all" for s in repo_doc["planned_steps"])
+
+    # If go.mod requires newer Go (1.22), auto-compat_go skips 1.16 automatically!
+    pf.write_text(json.dumps({
+        "host": {"tools": {"compat_go": str(fake_go_16), "go_installations": [{"path": str(fake_go_16), "version": "go version go1.16.15 linux/arm64"}]}},
+        "project": {"build_system": {"go_mod": {"go_version": "1.22"}}, "build_tags": {"detected_negative_tags": ["noasm"]}},
+    }), encoding="utf-8")
+    r_repo2 = subprocess.run(
+        [sys.executable, "-B", str(SCRIPTS / "go_verify_gate.py"), "repo",
+         "--project-root", str(proj), "--work-dir", str(work), "--preflight", str(pf), "--dry-run"],
+        capture_output=True, text=True, timeout=30,
+    )
+    repo_doc2 = json.loads(r_repo2.stdout)
+    assert repo_doc2["compat_go"] is None
+
+
+def test_profile_surface_selection_and_parsers():
+    targets = [
+        {"path": "codec/encode_amd64.s", "text_symbols": ["·encodeBlockAsm"]},
+        {"path": "codec/decode_amd64.s", "text_symbols": ["·decodeStreamAsm"]},
+    ]
+    benches = ["BenchmarkRandomEncodeBlock1MB", "BenchmarkStreamDecode1MB", "BenchmarkMisc"]
+    selected, per_t = go_verify_gate.select_covering_benchmarks(targets, benches)
+    assert "BenchmarkRandomEncodeBlock1MB" in selected
+    assert "BenchmarkStreamDecode1MB" in selected
+    assert "BenchmarkStreamDecode1MB" in per_t["codec/decode_amd64.s"]
+
+    cov = go_verify_gate.parse_coverprofile(
+        "mode: set\nexample.com/codec/dec_other.go:10.1,20.2 5 3\nexample.com/codec/unused.go:1.1,2.1 2 0\n"
+    )
+    assert cov["example.com/codec/dec_other.go"] == (5, 5)
+    assert cov["example.com/codec/unused.go"] == (0, 2)
+
+    pp = go_verify_gate.parse_pprof_top(
+        "Showing top 2 nodes\n      1.20s 40.00% 40.00%      1.50s 50.00%  example.com/codec.decodeGo\n"
+    )
+    assert len(pp) == 1 and pp[0]["cum_pct"] == 50.0 and pp[0]["func"].endswith("decodeGo")
