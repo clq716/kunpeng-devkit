@@ -6,7 +6,7 @@
 
 ### 单机版（kml_iss.h）
 
-**可替换性**：KML_SOLVER 单机版仅支持单节点多线程，无法替代 PETSc 多节点功能。
+**可替换性**：KML_SOLVER 单机版仅支持单节点多线程，无法替代 PETSc 多节点功能。链接 `-lksolver`。
 
 | PETSc 接口 | KML_SOLVER 接口 |
 |-----------|----------------|
@@ -38,9 +38,9 @@ error = KmlIssCgGetDII(&handle, KMLSS_ITERATION_COUNT, &itercount, nd);
 error = KmlIssCgCleanDI(&handle);
 ```
 
-### 集群版（kml_scaiss.h，推荐适配层）
+### 集群版（kml_scaiss.h）
 
-**直接迁移**：KML_SCASOLVER 支持多节点多进程多线程。接口映射见下方代码；另 KSPGetIterationNumber/ResidualNorm→KmlScaissCgGetDII/GetDID。
+直接迁移：KML_SCASOLVER 支持多节点多进程多线程。接口映射见下方代码，KSPGetIterationNumber/ResidualNorm→KmlScaissCgGetDII/GetDID。
 
 ```cpp
 // 迁移后（集群版直接迁移）
@@ -63,9 +63,9 @@ err = KmlScaissCgSolveDI(&handle, nb, x, ldx, b, ldb);
 err = KmlScaissCgCleanDI(&handle);
 ```
 
-**注意**：`KmlScaissCgInitStripesDI` 的 `a/ja/ia` 参数为二级指针（`const double * const *` 等），须传入指针变量的地址（如上 `&a_holder`），不能直接传数组名。
+注意：`KmlScaissCgInitStripesDI` 的 `a/ja/ia` 参数为二级指针（`const double * const *` 等），须传入指针变量的地址（如上 `&a_holder`），不能直接传数组名。
 
-**适配层迁移（不改源码）**：将 `#include "petscksp.h"` 改为 `#include "petscksp_kp.h"`；`MatCreateMPIAIJWithArrays` 与 `VecCreateMPIWithArray` 第二参数位置新增 `ilower`（当前进程矩阵首行全局下标）。重新编译（适配层场景 KML 库链统一为 `-lkscasolver -lkservice -lklapack_full -lkblas -lkm -lm`，下文 MUMPs/HYPRE 命令中该链相同）：
+适配层迁移（不改源码）：将 `#include "petscksp.h"` 改为 `#include "petscksp_kp.h"`；`MatCreateMPIAIJWithArrays` 与 `VecCreateMPIWithArray` 第二参数位置新增 `ilower`（当前进程矩阵首行全局下标）。重新编译（适配层场景 KML 库链统一为 `-lkscasolver -lkservice -lklapack_full -lkblas -lkm -lm`，下文 MUMPs/HYPRE 命令中该链相同）：
 
 ```bash
 mpicc program.c -lpetsc -lkscasolver -lkservice -lklapack_full -lkblas -lkm -lm
@@ -79,7 +79,7 @@ mpicc program.c -lpetsc -lkscasolver -lkservice -lklapack_full -lkblas -lkm -lm
 
 **可替换性**：KML_SCASOLVER 可替代 MUMPs 多节点功能（多节点多进程多线程支持见上文 PETSc 集群版）。已实现 double 类型接口，JOB 参数支持 -1、-2、1、2、3、6；支持一般矩阵、对称正定矩阵和一般对称矩阵。
 
-**迁移步骤**：
+迁移步骤：
 
 1. 将 `#include "dmumps_c.h"` 改为 `#include "MUMPS_kp.h"`
 2. 加载 HPCKit 环境变量后编译生成适配层动态库：
@@ -94,13 +94,13 @@ mpicc dmumps_kunpeng.c -o libdmumps.so -lkscasolver --shared -fPIC
 mpicc program.c -ldmumps -lkscasolver -lkservice -lklapack_full -lkblas -lkm -lm
 ```
 
-**注意**：MUMPs 原生初始化在传入 A 矩阵之前（`id.job = JOB_INIT; dmumps_c(&id);` 后再填 id.n/nnz/irn/jcn/a/rhs），KML 适配层要求**先填充矩阵数据再调用初始化**，迁移时需调整代码顺序（把矩阵赋值块移到 `dmumps_c(&id)` 初始化之前）。其余调用（`id.job = 6` 求解、`JOB_END` 结束）保持不变。
+注意：MUMPs 原生初始化在传入 A 矩阵之前（`id.job = JOB_INIT; dmumps_c(&id);` 后再填 id.n/nnz/irn/jcn/a/rhs），KML 适配层要求先填充矩阵数据再调用初始化，迁移时需把矩阵赋值块移到 `dmumps_c(&id)` 之前。其余调用（`id.job = 6` 求解、`JOB_END` 结束）保持不变。
 
 ---
 
 ## HYPRE → KML_SOLVER（适配层）
 
-**迁移步骤**：将 `#include "HYPRE.h"` 改为 `#include "HYPRE_kp.h"`，去除其余 HYPRE 相关头文件；若使用 ILU/BoomerAMG 预条件子，需去除其创建与设置接口（HYPRE_ILUCreate、HYPRE_BoomerAMGCreate 等）。
+迁移步骤：将 `#include "HYPRE.h"` 改为 `#include "HYPRE_kp.h"`，去除其余 HYPRE 相关头文件；若使用 ILU/BoomerAMG 预条件子，需去除其创建与设置接口（HYPRE_ILUCreate、HYPRE_BoomerAMGCreate 等）。
 
 ```bash
 mpicc program.c -I /PATH_TO_KML_INCLUDE -L /PATH_TO_KML_ADAPTER -lHYPRE \

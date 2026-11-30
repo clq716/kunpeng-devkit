@@ -6,9 +6,9 @@
 
 **可替换性**：KML_FFT 与 MKL DFTI 接口不一致，需根据代码逻辑替换。
 
-**核心差异**：MKL 用「CreateDescriptor → SetValue(逐项设置参数) → CommitDescriptor」三步构建；KML 仿 FFTW 风格，根据问题类型（1d/2d/3d、c2c/r2c/c2r/r2r、split/guru/many）直接选用对应 `kml_fft_plan_*` 接口，参数通过结构体传入。
+MKL 用「CreateDescriptor → SetValue → CommitDescriptor」三步构建；KML 仿 FFTW 风格，根据问题类型（1d/2d/3d、c2c/r2c/c2r/r2r、split/guru/many）直接选用对应 `kml_fft_plan_*` 接口，参数通过结构体传入。
 
-**接口映射**：
+接口映射：
 
 | MKL 接口 | KML 对应接口 | 说明 |
 |----------|-------------|------|
@@ -18,7 +18,15 @@
 | DftiFreeDescriptor | kml_fft_destroy_plan、kml_fft_free | 释放资源 |
 | DftiCopyDescriptor / DftiGetValue / DftiErrorClass / DftiErrorMessage | 无对应 | 需删除或自行实现 |
 
-**一对多替换的定位方法（三步定位法）**：MKL 用「一个描述符 + 参数键值对」表达所有 FFT 问题，KML 用几十个专用 plan 接口。Agent 迁移时按以下三步从 DFTI 参数组合推导出**唯一**的 KML plan 接口（三步结果按顺序拼接即接口名 `kml_fft_plan_<形态>_<split?><方向>_<维度>`）：
+三步定位法（从 DFTI 参数组合推导 KML plan 接口名，按官方清单槽位顺序组成；勿机械套公式，以下方组合示例与映射表为准）：
+
+```text
+kml_fft_plan_ + 形态前缀（空 | many | guru | guru64）
+             + split（仅 guru/guru64 且分离存储）
+             + dft（c2c/c2r/r2c 有该段；r2r 系无，如 many_r2r/r2r_1d）
+             + 方向段（空 = C2C | c2r | r2c）
+             + 维度段（仅基础形态：_1d/_2d/_3d；many/guru 系无维度段）
+```
 
 **第一步：定方向**（读 `DftiCreateDescriptor` 的 domain 参数 + `DftiCompute*` 调用）：
 
@@ -56,9 +64,9 @@ DFTI_REAL + Backward + rank=3 + 交织 + 单变换
   → kml_fft_plan_dft_c2r_3d                （方向=c2r, 存储=交织, 形态=3d）
 ```
 
-**execute 函数跟随 plan 类型**（具体选法见上表 `DftiComputeForward`/`DftiComputeBackward` 两行）。
+execute 函数跟随 plan 类型（选法见上表 `DftiComputeForward`/`DftiComputeBackward` 两行）。
 
-**DFTI 参数 → KML 参数落点**：
+DFTI 参数 → KML 参数落点：
 
 | DFTI 参数 | KML 承载位置 |
 |---|---|
@@ -71,7 +79,7 @@ DFTI_REAL + Backward + rank=3 + 交织 + 单变换
 | DFTI_FORWARD_SCALE / DFTI_BACKWARD_SCALE | 无对应 scale 参数（execute 后自行乘缩放系数；仅半精度 kml_ffth 提供 *_scale 执行接口） |
 | DFTI_CONJUGATE_EVEN_STORAGE | R2C/C2R 输出格式（交织用 complex，分离用 split） |
 
-**迁移示例（C2C 变换）**：
+迁移示例（C2C 变换）：
 
 ```cpp
 // 迁移前（MKL DFTI）
@@ -199,4 +207,4 @@ kml_fft_execute_dft_c2r(plan, cin, rout);  // 签名：(const kml_fft_plan p, km
 kml_fft_destroy_plan(plan);
 ```
 
-链接：`gcc ... -lkfft`。**单精度变体**：接口整体前缀 `kml_fft_` → `kml_fftf_`（类型 `kml_fftf_complex`/`kml_fftf_plan`，如 `kml_fftf_plan_dft_c2r_1d`/`kml_fftf_execute_dft_c2r`，输出为 float），链接 `-lkfftf`。
+链接：`gcc ... -lkfft`。单精度变体：接口整体前缀 `kml_fft_` → `kml_fftf_`（类型 `kml_fftf_complex`/`kml_fftf_plan`，如 `kml_fftf_plan_dft_c2r_1d`/`kml_fftf_execute_dft_c2r`，输出为 float），链接 `-lkfftf`。

@@ -122,6 +122,7 @@ patch 文件保存到：`$WORK_DIR/output/migration.patch`
 | 阶段 4 DevKit 报告 | 仍有潜在风险但未修改的扫描项、需人工验证的适配点 |
 | 阶段 5 编译日志 | x86 双架构兼容性验证提示、编译尝试次数 |
 | `$WORK_DIR/reports/agent_free_replacements.txt` | agent 主动发现/推理替换的符号清单（原符号 → 替换 → 证据级别：头文件原型或语义推理），供用户复核替换正确性 |
+| `$WORK_DIR/reports/no_replacement.txt` | 无对应实现而宏隔离保留/降级/禁用的功能点清单（位置、类型、处置方式），供用户事后审计降级功能 |
 | `$WORK_DIR/kunpeng_confirmed.md` | 本次迁移新增登记的 ARM 适配依赖（供后续项目复用） |
 
 ### 报告中的提示格式
@@ -134,6 +135,7 @@ patch 文件保存到：`$WORK_DIR/output/migration.patch`
 - <依赖名> 的 ARM 兼容性未完全验证，建议在生产环境部署前进行完整功能测试
 - <文件名> 中的 <函数名> 使用标量退化替代 SIMD，性能可能下降，建议后续优化为 NEON 实现
 - <N> 处替换来自 agent 主动发现（头文件原型）或语义推理（明细见 agent_free_replacements.txt），建议人工复核替换正确性
+- <M> 处功能因 KML/鲲鹏无对应实现而宏隔离保留或降级（明细见 no_replacement.txt），建议人工确认降级功能是否影响业务
 
 ### 本次迁移产出
 - `$WORK_DIR/kunpeng_confirmed.md` 新增登记： <依赖名1>、<依赖名2>

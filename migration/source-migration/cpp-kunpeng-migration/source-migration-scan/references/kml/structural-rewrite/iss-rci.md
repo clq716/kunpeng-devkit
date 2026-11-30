@@ -1,4 +1,4 @@
-# 规则类型：结构性重写 —— RCI 迭代求解器（dcg → KML ISS）
+# 规则类型：结构性重写 —— RCI（Reverse Communication Interface，反向通信接口）迭代求解器（dcg → KML ISS）
 
 ---
 
@@ -6,14 +6,14 @@
 
 **可替换性**：KML_SOLVER（单机版 kml_iss.h）与 MKL RCI 接口名和参数不一致，且 MKL 的 `rci_request` 轮询模型需改为直接调用模型，需修改源码。
 
-**接口映射**：
+接口映射：
 
 | MKL 接口 | KML 接口 |
 |----------|----------|
 | dcg_init | KmlIssCgInit?I |
 | dcg | KmlIssCgSolve?I |
 | dcg_get | KmlIssCgGet?I? |
-| mkl_sparse_d_create_csr + mkl_sparse_destroy | 无对应：KML ISS 无矩阵句柄模型，CSR 三元组 (a, ja, ia) 直接传入 KmlIssCgInitDI；清理统一由 KmlIssCgCleanDI 承担（**注意**：mkl_sparse_destroy 是 MKL 通用稀疏句柄析构，在非 RCI CG 场景下无此映射，见 [spblas.md](../spblas.md)） |
+| mkl_sparse_d_create_csr + mkl_sparse_destroy | 无对应：KML ISS 无矩阵句柄模型，CSR 三元组 (a, ja, ia) 直接传入 KmlIssCgInitDI；清理统一由 KmlIssCgCleanDI 承担（注意：mkl_sparse_destroy 是 MKL 通用稀疏句柄析构，在非 RCI CG 场景下无此映射，见 [spblas.md](../spblas.md)） |
 | dcgmres_init / dcgmres / dcgmres_get / dcgmrfs | 单机版无对应：KML ISS 仅提供 CG 与 GCR 两个算法族，GMRES/BiCGStab 仅集群版 SCAISS 提供，见下节 |
 
 **迁移示例**：
@@ -50,9 +50,9 @@ error = KmlIssCgCleanDI(&handle);                            // 清理
 
 ## MKL RCI GMRES（dcgmres/dcgmrfs）→ KML：单机版无对应，集群版 SCAISS 才有
 
-**可替换性**：KML 单机版迭代求解器（kml_iss.h）官方「函数定义（单机版）」仅含 CG（KmlIssCg*）与 GCR（KmlIssGcr*）两个算法族，**不存在 KmlIssGmres* / KmlIssBicgstab* 单机接口**（22.0.0～26.1.RC1 各版开发指南均无此接口），不可凭命名规律臆造 `KmlIssGmresInitDI` 等符号。GMRES 于 24.0.RC2 才纳入 KML_SOLVER，且仅以集群版 SCAISS（kml_scaiss.h、`KmlScasolverTask *` 句柄、-lkscasolver）提供；BiCGStab 同样仅集群版。单机非对称矩阵可改用 GCR（官方定位即「求解大型非对称稀疏线性方程组的 Krylov 子空间方法」，接口形态与上节 CG 完全同构：KmlIssGcrInitDI 的 n 按值传，其余结论可对照上节逐条平移）。
+**可替换性**：KML 单机版迭代求解器（kml_iss.h）官方「函数定义（单机版）」仅含 CG（KmlIssCg*）与 GCR（KmlIssGcr*）两个算法族，不存在 KmlIssGmres* / KmlIssBicgstab* 单机接口（22.0.0～26.1.RC1 各版开发指南均无此接口），不可凭命名规律臆造 `KmlIssGmresInitDI` 等符号。GMRES 于 24.0.RC2 才纳入 KML_SOLVER，且仅以集群版 SCAISS（kml_scaiss.h、`KmlScasolverTask *` 句柄、-lkscasolver）提供；BiCGStab 同样仅集群版。单机非对称矩阵可改用 GCR（官方定位即「求解大型非对称稀疏线性方程组的 Krylov 子空间方法」，接口形态与上节 CG 完全同构：KmlIssGcrInitDI 的 n 按值传，其余结论可对照上节逐条平移）。
 
-**接口映射**：
+接口映射：
 
 | MKL 接口 | KML 接口 |
 |----------|----------|
@@ -98,7 +98,7 @@ error = KmlScaissGmresSolveDxDI(&handle, nrhs, &x[n_beg], ldx, &b[n_beg], ldb); 
 error = KmlScaissGmresCleanDI(&handle);
 ```
 
-**注意点**：
+注意点：
 - 集群版句柄类型为 `KmlScasolverTask **`（非单机版 `KmlSolverTask **`），头文件 kml_scaiss.h；
 - InitStripesDI 中 mat_size、分条数按值传，`&n`、`&n_beg` 与三个 CSR holder 均按址传；
 - 求解接口名为 `SolveDxDI`（非 `SolveDI`）；23.0.0 时期 BiCGStab 求解接口名尚为 SolveDI，24.0.RC1 起文档示例为 SolveDxDI；

@@ -206,17 +206,16 @@ ls "$DEVKIT_REPORT_DIR"/*_en.json
 
 | 报告类别 | 规则文件 |
 | --- | --- |
-| MKL 及库映射（BLAS/LAPACK/VML/FFT/SPBLAS/SOLVER/SCALAPACK） | [references/kml/index.md](./references/kml/index.md) 决策树选择子库文件；MKL 专有扩展（`mkl_malloc`/`mkl_free`/`mkl_set_num_threads` 等）直接见 [references/mkl-migration.md](./references/mkl-migration.md) 专有扩展接口表 |
+| MKL 及库映射（BLAS/LAPACK/VML/FFT/SPBLAS/SOLVER/SCALAPACK） | [references/mkl-migration.md](./references/mkl-migration.md) |
 | INTRINSICS / INTRINSICS_LIBRARY | [references/intrinsics-migration.md](./references/intrinsics-migration.md) |
 | INLINE_ASM | [references/inline-asm-migration.md](./references/inline-asm-migration.md) |
 | 头文件 / 编译选项 | [references/x86-header-migration.md](./references/x86-header-migration.md) / [references/header-compiler-option-rules.md](./references/header-compiler-option-rules.md) / [references/build-system-flags.md](./references/build-system-flags.md) |
 
-**步骤 5 — 主动发现（工具白名单 + 目标机头文件 + agent 语义推理）**：步骤 4 规则库仍无映射时，按顺序主动查找替换依据，**禁止直接跳到宏隔离**：
+**步骤 5 — 主动发现（目标机头文件 + agent 语义推理）**：步骤 4 规则库仍无映射时，按顺序主动查找替换依据，**禁止直接跳到宏隔离**：
 
-1. **工具白名单直查**：检索 AI Migration 工具包目录（4.1.1 定位）内的 MKL→KML 替换白名单 `migration/cc_mkl_kml.json`，按符号名查条目 description 获取替换说明（文件不存在则跳过本条）
-2. **目标机头文件原型**：`grep -rn "<符号名>" "$KML_INCLUDE/"` 命中原型时，按 [references/mkl-migration.md](./references/mkl-migration.md)「新符号引入门槛」第 2 档验证后采用（如 `kml_service.h` 的 `KmlAllocate` 族）
-3. **agent 语义推理**：基于 KML 子库语义映射（如 `Dfti*` → kml_fft 结构改写、稀疏接口 → KML_SPBLAS）推理替换方案，仅在结论明确（目标接口在官方开发指南或 `$KML_INCLUDE` 头文件中可查证）时采用，代码注释标注 `/* agent 推理替换，请复核 */`
-4. 本步骤第 2/3 档替换均须登记到 `$WORK_DIR/reports/agent_free_replacements.txt`（一行一条：`符号 | 文件:行号 | 替换为 | 证据级别（头文件原型/语义推理）`），供阶段 6 汇总供用户复核
+1. **目标机头文件原型**：`grep -rn "<符号名>" "$KML_INCLUDE/"` 命中原型时，按 [references/mkl-migration.md](./references/mkl-migration.md) 路由的 KML 接口使用门槛验证后采用
+2. **agent 语义推理**：基于 KML 子库语义映射（如 `Dfti*` → kml_fft 结构改写、稀疏接口 → KML_SPBLAS）推理替换方案，仅在结论明确（目标接口在官方开发指南或 `$KML_INCLUDE` 头文件中可查证）时采用，代码注释标注 `/* agent 推理替换，请复核 */`
+3. 本步骤第 1/2 档替换均须登记到 `$WORK_DIR/reports/agent_free_replacements.txt`（一行一条：`符号 | 文件:行号 | 替换为 | 证据级别（头文件原型/语义推理）`），供阶段 6 汇总供用户复核
 
 **输出**：替换内容落实后回到 4.2 对应小节执行修改；5 个步骤均确认无对应实现的功能点，按 4.2 最小修改原则以宏隔离保留，不得删除，并执行以下两项：
 
@@ -462,15 +461,9 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 - KML 迁移指南：`https://www.hikunpeng.com/document/detail/en/kunpengaccel/math-lib/migration/kunpengaccel_12_0001.html`
 - OpenBLAS 获取：`https://www.openblas.net` 或通过系统包管理器安装
 
-**`MKL_STRATEGY` 策略选择（含 OpenBLAS 安装与链接）与 MKL 专有扩展接口处理见** [references/mkl-migration.md](./references/mkl-migration.md)；KML 安装命令与退出码、Bazel/CMake/Make 链接模板见 [references/kml/build-linking.md](./references/kml/build-linking.md)；头文件引用修改（mkl.h 拆分、双架构隔离）见 [references/kml/headers-types.md](./references/kml/headers-types.md)。若报告涉及 BLAS/LAPACK 之外的数学库（VML/SPBLAS/FFT/SOLVER/PARDISO/SCALAPACK，或 FFTW/PETSc/MUMPs/HYPRE/OpenBLAS/LIBM），完整子库映射规则与迁移代码示例见 [references/kml/index.md](./references/kml/index.md)（按规则类型分级的知识库导航）。本节仅给出执行摘要：
+**`MKL_STRATEGY` 策略选择与全部子库映射规则见** [references/mkl-migration.md](./references/mkl-migration.md)。
 
-- **4.2.5.1 安装**：按 `MKL_STRATEGY` 二选一（`kml` → 执行 `install-kml` 自动安装 BoostKit KML RPM，见下方 4.2.5.1 小节；`openblas` → dnf/apt/源码安装）
-- **4.2.5.2 头文件**：用 `#if defined(__aarch64__)` 切换 `kblas.h`（KML）/ `cblas.h`（OpenBLAS）与 `mkl.h`（x86）
-- **4.2.5.3 函数调用**：CBLAS/LAPACK 接口与 MKL 完全兼容，**无需改函数调用代码**，仅切换链接库
-- **4.2.5.4 构建系统**：按 `MKL_STRATEGY` 二选一修改 Bazel/CMake/Make 链接选项
-- **MKL 专有扩展**：参考报告条目 description，落地前与 `$KML_INCLUDE` 下 KML 头文件原型核对：`mkl_malloc` → `aligned_alloc` 注意参数顺序相反；`mkl_set_num_threads` KML 无全局接口，BLAS 用 `BlasSetNumThreads` / SPBLAS 用 `kml_set_thread_num`；头文件有原型但指南未收录的接口（如 kml_service.h 的 `KmlAllocate`）按 mkl-migration.md 新符号引入门槛验证后可用
 - **Fortran 源文件**（4.1.2 普查 `FORTRAN_SOURCE_COUNT>0` 或报告条目位于 `.f`/`.f90` 等文件）：BLAS/LAPACK Fortran 接口 KML 与 MKL 完全一致，同名函数零改动，仅切换链接库；MKL 专有服务函数跨名直换（如 `mkl_free`→`free`、`mkl_get_num_threads`→`omp_get_num_threads`、`mkl_set_dynamic`→`omp_set_dynamic`）；`mkl*.fi` / `mkl*.f90` INCLUDE 语句参考报告条目 description，以 `$KML_INCLUDE` 下的 KML 头文件原型核对为准：可删除的整行删除，不可直换的按核对结果改写
-- **agent 工作流**：阅读 references → 按 `MKL_STRATEGY` 二选一应用 → 双架构编译验证
 
 #### 4.2.5.1 安装 KML（`MKL_STRATEGY=kml` 时）
 
@@ -480,7 +473,7 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 >
 > `MKL_STRATEGY=openblas` 时按包管理器安装 OpenBLAS（见 [references/mkl-migration.md](./references/mkl-migration.md)），跳过本节；`disable` 时跳过 4.2.5 全节。
 
-通过 AI Migration Tool 的 KML 安装命令完成下载（主链路 OBS zip，兜底 oepkgs RPM）、解压、安装 RPM 及验证，命令封装了重试、完整性校验、RPM 工具自动选择（dnf > yum > rpm）和路径持久化逻辑：
+通过 AI Migration Tool 的 KML 安装命令完成下载（优先 OBS 源站 zip 包，退化 oepkgs 社区源 RPM）、解压、安装 RPM 及验证，命令封装了重试、完整性校验、RPM 工具自动选择（dnf > yum > rpm）和路径持久化逻辑：
 
 ```bash
 "${AI_MIGRATION_DIR}/ai-migration" source-migration install-kml --work-dir "$WORK_DIR"
@@ -488,7 +481,7 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 
 > **命令输出**：
 > - stdout 打印 `KML_ROOT=<路径>`、`KML_INCLUDE=<路径>` 与 `KML_LIB=<路径>`
-> - 路径同时写入 `$WORK_DIR/reports/kml_path.txt`，供 4.2.5.4 构建系统修改使用
+> - 路径同时写入 `$WORK_DIR/reports/kml_path.txt`，供构建系统修改使用
 >
 > 退出码含义与 install-ksl 一致（见 4.1.1.1），仅 `6` 的验证对象为 `kblas.h`/`klapack.h`/`libkblas.so`/`libklapack_full.so`。
 
@@ -501,7 +494,7 @@ export KML_ROOT KML_INCLUDE KML_LIB
 echo "KML_ROOT=$KML_ROOT KML_INCLUDE=$KML_INCLUDE KML_LIB=$KML_LIB"
 ```
 
-> **默认安装路径**：BoostKit KML RPM 通常安装至 `/usr/local/kml/`（库在按线程模型分的子目录，微架构/线程变体选择见 [references/kml/build-linking.md](./references/kml/build-linking.md)）；oepkgs 兜底链路装入系统目录，此时 `KML_ROOT` 退化为 `/usr`，以 `kml_path.txt` 实际输出为准。
+> **默认安装路径**：BoostKit KML RPM 通常安装至 `/usr/local/kml/`（库在按线程模型分的子目录，`KML_LIB` 已指向正确变体子目录）；oepkgs 兜底链路装入系统目录，此时 `KML_ROOT` 退化为 `/usr`，以 `kml_path.txt` 实际输出为准。
 
 ### 4.2.6 处理类型大小/字节序依赖（`type size` 类型）
 
@@ -587,7 +580,7 @@ grep -rnE "mkl_malloc|mkl_calloc|mkl_realloc|mkl_free|mkl_set_num_threads|mkl_ge
   | grep -v "__x86_64__\|_M_X64\|aarch64\|#if\|#else"
 # 若有输出，说明存在未替换且未隔离的专有扩展调用：按 mkl-migration.md 专有扩展表补齐替换
 # （分配端与释放端必须成对处理）；MKL_STRATEGY=disable 场景下确认残留已全部处于宏隔离内即可
-# 反向核验替换引入的新符号（门槛式，见 mkl-migration.md 新符号引入门槛）：
+# 反向核验替换引入的符号（按 KML 接口使用门槛，入口见 mkl-migration.md）：
 # ① 头文件与 C 标准库均无原型 → 真幻觉，回退按专有扩展表重做
 # ② 头文件有原型但官方指南未收录（如 kml_service.h 的 KmlAllocate/KmlCalloc/KmlFree）→ 放行，
 #    但须确认依赖库可链接（-lkservice）且双架构编译通过，并已标注"未文档化接口，KML 升级时复核"
@@ -611,12 +604,13 @@ git -C $PROJECT_ROOT diff --numstat 2>/dev/null \
 
 ### 4.3.5 MKL 漏识别审计（特征模式雷达，不依赖报告与规则库）
 
-DevKit 扫描与规则库均为已知符号白名单式覆盖，存在识别盲区（vdAdd 类 Suggestion 为空条目、扫描语言参数未覆盖的文件）。对源码全量跑 MKL 特征模式 grep，与已处理条目做差集，捕获"报告与规则库均未覆盖但源码真实存在"的 MKL 内容：
+DevKit 扫描与规则库均只覆盖已知符号，存在识别盲区（vdAdd 类 Suggestion 为空条目、扫描语言参数未覆盖的文件）。对源码全量跑 MKL 特征模式 grep，与已处理条目做差集，捕获"报告与规则库均未覆盖但源码真实存在"的 MKL 内容：
 
 ```bash
 # MKL 特征模式：专有函数前缀、特有类型、头文件引用、链接行、DFTI/LAPACKE/VSL 接口
-# VSL 组说明：vsl\w+ 抓 vslNewStream/vsldConvNewTask1D 等流与卷积接口；v[dsi]Rng\w+ 抓 vdRngUniform 等分布生成（均无 mkl_ 前缀，报告/白名单对 VSL 覆盖最弱，故必须入雷达）
-grep -rEno "\bmkl_[a-zA-Z_0-9]+\b|\bMKL_(INT|UINT64|LONG|Complex8|Complex16)\b|#include\s*[<\"]mkl[^>\"]*[>\"]|[-/]lmkl[a-z_]*|\bDfti[A-Z]\w+|\bLAPACKE_[a-z]\w+|\bvsl\w+|\bv[dsi]Rng\w+|\bVSL_BRNG_\w+|\bVSLStreamStatePtr\b|\bdfit\w+" \
+# VSL 组说明：vsl\w+ 抓 vslNewStream/vsldConvNewTask1D 等流与卷积接口；v[dsi]Rng\w+ 抓 vdRngUniform 等分布生成（均无 mkl_ 前缀，报告对 VSL 覆盖最弱，故必须入雷达）
+# -rEn（不带 -o）：保留整行内容，供后续 grep -v 剔除已被宏隔离/__x86_64__ 守卫的行
+grep -rEn "\bmkl_[a-zA-Z_0-9]+\b|\bMKL_(INT|UINT64|LONG|Complex8|Complex16)\b|#include\s*[<\"]mkl[^>\"]*[>\"]|[-/]lmkl[a-z_]*|\bDfti[A-Z]\w+|\bLAPACKE_[a-z]\w+|\bvsl\w+|\bv[dsi]Rng\w+|\bVSL_BRNG_\w+|\bVSLStreamStatePtr\b|\bdfit\w+" \
   --include="*.c" --include="*.cc" --include="*.cpp" --include="*.cxx" \
   --include="*.h" --include="*.hpp" --include="*.f" --include="*.F" \
   --include="*.f90" --include="*.F90" \
@@ -625,7 +619,7 @@ grep -rEno "\bmkl_[a-zA-Z_0-9]+\b|\bMKL_(INT|UINT64|LONG|Complex8|Complex16)\b|#
 # 输出为空 → 审计通过；有输出 → 逐条比对：已被报告条目处理/已替换/已宏隔离覆盖的行剔除，剩余即为疑似漏识别
 ```
 
-疑似漏识别条目按 4.1.5 步骤 5 同款降序处置（工具白名单直查 → 头文件原型门槛第 2 档 → agent 语义推理并标注复核），全部无对应则按最小修改原则宏隔离保留并记入 `no_replacement.txt`。**所有经步骤 5 处置的替换必须通过阶段 5 双架构编译验证**，编不过即回退宏隔离。
+疑似漏识别条目按 4.1.5 步骤 5 同款降序处置（目标机头文件原型按 [references/mkl-migration.md](./references/mkl-migration.md) 路由的 KML 接口使用门槛验证 → agent 语义推理并标注复核），全部无对应则按最小修改原则宏隔离保留并记入 `no_replacement.txt`。**所有经步骤 5 处置的替换必须通过阶段 5 双架构编译验证**，编不过即回退宏隔离。
 
 ***
 
@@ -655,6 +649,6 @@ grep -rEno "\bmkl_[a-zA-Z_0-9]+\b|\bMKL_(INT|UINT64|LONG|Complex8|Complex16)\b|#
 - [ ] 修改清单已记录到 `$WORK_DIR/reports/source_changes.txt`
 - [ ] 最小修改原则复核通过：`git diff --numstat` 无"删除行 > 新增行"告警文件（或已逐一回查确认仅删除了被替换行）；x86 代码路径与无 aarch64 对应的功能点均以宏隔离保留，未被删除
 - [ ] CSV 无明确 replacement 的条目已按信息源优先级（CSV → `*_en.json` 报告 → patch → 规则库 → 步骤 5 主动发现）完成替换，无遗漏条目
-- [ ] **4.3.5** MKL 漏识别审计已执行：`mkl_feature_grep.txt` 差集为空，或差集内条目已按步骤 5 处置（其中第 2/3 档已登记 `agent_free_replacements.txt`，第 1 档白名单直查按报告同源处理无需登记），并纳入阶段 5 双架构编译验证（编不过回退宏隔离）
+- [ ] **4.3.5** MKL 漏识别审计已执行：`mkl_feature_grep.txt` 差集为空，或差集内条目已按步骤 5 处置（各处置档均已登记 `agent_free_replacements.txt`），并纳入阶段 5 双架构编译验证（编不过回退宏隔离）
 - [ ] 确无对应实现的功能点已记录到 `$WORK_DIR/reports/no_replacement.txt`（含位置、类型、处置方式）；其中核心功能均已向用户确认处置方式，无 agent 自行禁用的情况
 

@@ -6,7 +6,7 @@
 
 **可替换性**：PARDISO（单机）与 PARDISO-Cluster（MPI+OpenMP 混合）均可迁移到 SCADSS（kml_scadss.h）。SCADSS 提供两种调用风格：**对象式**（`KmlScadssInit/Analyze/Factorize/Solve` + `KmlScasolverMatrix` 矩阵对象，官方 26.1.RC1 迁移示例采用此风格）与**直调式**阶段函数（下表 phase 映射）。
 
-**phase 映射规则**（`mtype=2` 为 SPD 实对称矩阵用 Spd 系列，`mtype=4` 为 HPD Hermitian 矩阵用 Hpd 系列；接口名后缀 D=双精度、Z=双精度复数、I=int32）：
+phase 映射规则（`mtype=2` 为 SPD 实对称矩阵用 Spd 系列，`mtype=4` 为 HPD Hermitian 矩阵用 Hpd 系列；接口名后缀 D=双精度、Z=双精度复数、I=int32）：
 
 | MKL 调用（phase 值） | SCADSS 接口 | 阶段 |
 |---------------------|-------------|------|
@@ -72,4 +72,4 @@ ierr = KmlScadssSpdSolveDI(&handle, nrhs, x, ldx, b, ldb); // phase=33
 ierr = KmlScadssSpdCleanDI(&handle);        // phase=-1
 ```
 
-链接：同上方规则节（链接命令、毕昇 `-lc++` 及依赖 MPI 注意事项均见上）。
+链接与 MPI 依赖同上方规则节（毕昇编译器用 `-lc++`）。

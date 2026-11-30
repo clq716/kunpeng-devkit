@@ -11,11 +11,11 @@
 | # | 规则类别 | 触发条件 | 级别 | 要点 | 详细出处 |
 |---|---------|---------|------|------|---------|
 | R1 | x86 专属头文件保护 | `ATTRIBUTE` 类型 Rule 条目 | **Rule** | 架构宏包裹 x86 头，鲲鹏侧按 `AVX_STRATEGY` 引入替代头 | [x86-header-migration.md](./x86-header-migration.md) |
-| R2 | MKL 聚合头拆分 | `INVALID_CATEGORY`（MKL 函数）+ `MKL_STRATEGY=kml` | **Rule** | `mkl.h` 按函数族拆为 KML 多头（多引无碍、漏引必错） | [kml/headers-types.md](./kml/headers-types.md) |
+| R2 | MKL 聚合头拆分 | `INVALID_CATEGORY`（MKL 函数）+ `MKL_STRATEGY=kml` | **Rule** | `mkl.h` 按函数族拆为 KML 多头（多引无碍、漏引必错） | [mkl-migration.md](./mkl-migration.md) 路由的 KML 知识库 |
 | R3 | 移除 x86 AVX/SSE 编译选项 | `COMPILER_OPTION`（`-mavx`/`-msse*` 等） | **Rule** | aarch64 构建段移除全部 x86 指令集选项 | [build-system-flags.md](./build-system-flags.md) |
 | R4 | avx2ki 链接选项 | `INTRINSICS_LIBRARY`/`INTRINSICS` Rule 条目 + `AVX_STRATEGY=ksl` | **Rule** | `-I/-L/-lavx2ki -lm`；`neon` 策略不添加链接 | [build-system-flags.md](./build-system-flags.md) |
 | R5 | 基础兼容选项 | 所有场景 | Suggestion | `-fsigned-char` / `-march=armv8.5-a` / `-Werror=conversion` | [build-system-flags.md](./build-system-flags.md) |
-| R6 | KML 链接选项 | `MKL_STRATEGY=kml` | **Rule** | 按子库选链接组合，`-L` 指向变体子目录 | [kml/build-linking.md](./kml/build-linking.md) |
+| R6 | KML 链接选项 | `MKL_STRATEGY=kml` | **Rule** | 按子库选链接组合，`-L` 指向变体子目录 | [mkl-migration.md](./mkl-migration.md) 路由的 KML 知识库 |
 
 ## 2. 头文件替换规则
 
@@ -51,7 +51,7 @@
 
 类型定义替换：`MKL_INT`→`int`、`MKL_LONG`→`int64_t`、`MKL_Complex8/16`→`float/double complex`（`stdint.h`）、`DFTI_DESCRIPTOR_HANDLE`→`kml_fft_plan`、`sparse_matrix_t`→无对应（CSR 三元组直传）。
 
-双架构模板：`#if defined(__aarch64__)` 切 KML 头（x86 侧 `#else` 保留 `mkl.h`），并与 §3.2 链接选项配合，否则 undefined reference。完整 before/after 见 [kml/headers-types.md](./kml/headers-types.md)。
+双架构模板：`#if defined(__aarch64__)` 切 KML 头（x86 侧 `#else` 保留 `mkl.h`），并与 §3.2 链接选项配合，否则 undefined reference。完整 before/after 见 [mkl-migration.md](./mkl-migration.md) 路由的 KML 知识库。
 
 ## 3. 编译选项替换规则
 
@@ -90,7 +90,7 @@ MKL 侧通常统一 `-lmkl_rt`，KML 无统一运行时，**按实际使用的�
 - **HPCKit 布局**（`$KMLROOT`，按微架构分目录）：`lib/{neon,sve512,sme}`
 - 运行期需 `export LD_LIBRARY_PATH=<变体子目录>:$LD_LIBRARY_PATH`，否则运行时找不到 `.so`
 - install-kml 输出的 `KML_LIB` 已含正确子目录：`source "$WORK_DIR/reports/kml_path.txt"` 后直接 `-I$KML_INCLUDE -L$KML_LIB`；Make 侧用 `$(patsubst -lmkl%,,$(LDFLAGS))` 清除旧 MKL 链接
-- Bazel/CMake/Make 完整模板见 [kml/build-linking.md](./kml/build-linking.md)
+- Bazel/CMake/Make 完整模板见 [mkl-migration.md](./mkl-migration.md) 路由的 KML 知识库
 
 ## 4. Agent 决策流程
 
@@ -105,8 +105,6 @@ MKL 侧通常统一 `-lmkl_rt`，KML 无统一运行时，**按实际使用的�
 | 文档 | 覆盖规则 |
 |------|---------|
 | [x86-header-migration.md](./x86-header-migration.md) | R1 完整对照表与模板 |
-| [kml/](./kml/index.md) 按规则类型分级知识库 | R2 头文件案例（headers-types.md）、R6 链接案例（build-linking.md） |
 | [build-system-flags.md](./build-system-flags.md) | R3/R4/R5 完整模板与 `-march` 检测命令 |
-| [kml/index.md](./kml/index.md) | MKL 全子库映射与导航（VML/FFT/SOLVER/PARDISO 等） |
-| [mkl-migration.md](./mkl-migration.md) | MKL→KML/OpenBLAS 主链路映射与专有扩展接口表（`mkl_malloc`/`mkl_free`/`mkl_set_num_threads` 等）；install-kml 命令契约见 [kml/build-linking.md](./kml/build-linking.md) |
+| [mkl-migration.md](./mkl-migration.md) | MKL→KML/OpenBLAS 主链路映射与专有扩展接口表（`mkl_malloc`/`mkl_free`/`mkl_set_num_threads` 等）；R2 头文件案例、R6 链接案例经其路由的 KML 知识库；install-kml 命令契约见其「KML 安装与环境准备」节 |
 | [intrinsics-migration.md](./intrinsics-migration.md) | R1 后续 `_mm*` 函数级替换（avx2ki/NEON/手动） |
