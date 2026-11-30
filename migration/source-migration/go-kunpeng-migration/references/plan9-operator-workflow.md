@@ -1,4 +1,4 @@
-# Plan 9 汇编迁移与向量优化工作流（v7.5）
+# Plan 9 汇编迁移与向量优化工作流（v7.6）
 
 本文档定义 **Phase 4（单热点并行小闭环）** 中 Plan 9 汇编迁移从 CPG 摘要、多档生成、**先快筛后重门禁**到分级分派合入的标准流程。
 
@@ -8,7 +8,7 @@
 
 ## 0. 包级并行 Worktree、无基准兜底与分级预算
 
-- **覆盖率守卫（零遗漏前提）**：只有经 `go_verify_gate.py profile` 证明回退函数已被执行覆盖且 CPU 占比 `< hot_threshold` 的目标，才会在 Phase 3 自动标为 `pure-go-verified`；`unprofiled` 目标必须在本阶段审视验证，不得跳过。
+- **零 Go 回退强制改造**：`profile` 仅用于确定最热包优先并行攻关；除静态 `hw-probe` 外，所有 `amd64` `.s` 必须交付并验证 `*_arm64.s`，严禁 `pure-go-verified` / `na`。
 - **无 Benchmark 项目兜底**：若目标包没有现成 `Benchmark*`，Worker 在独立 worktree 内先运行 `go_verify_gate.py render-bench` 渲染涵盖 `16B..256KB` 的标准微基准测试（绑定当前入口与纯 Go 对照），再进入快筛与 ABBA 裁决；若原基准仅覆盖单尺寸或噪声过大，也可补充规模微基准。
 - **按 Go 包并行分治**：当待迁目标 `>= 2` 时，主控循环执行 `state_manager.py next-batch --max-parallel 3` + `migration_workspace.py wt-add`，为至多 3 个不同 Go 包派发干净上下文 Worker；测速阶段加锁 `$WORK_DIR/build/bench.lock` 独占 CPU；完成后主控 `wt-merge`。**严禁生成 `CONTINUATION_NOTES.md`**。
 - **三级时间与调优预算**：
@@ -76,8 +76,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/cpg.json" \
      ```
 2. **ABBA 快速筛选（~30 秒）**：
    - 执行 `plan9_verify_entries.py run --mode screen --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock"` 对比同树 `-tags <neg_tag>` 纯 Go 基线；
-   - 若多尺寸退化且无可挽回空间、或本身无收益，**立即回滚删除临时 `.s`/胶水并结案为 `pure-go-verified`**（总耗时 ≤ 2 分钟，绝不再跑 `-race`）；
-   - **高占比热点弱收益诊断规则**：对 `cpu_pct >= 20%`（或基准中位耗时占比主导）的头号热点，若首版仅快 `< 10%` 且纯 Go 并未触及带宽上限，或触发了 `CODE_BLOAT` / `REG_SPILL` 告警，**必须在预算内（最多 1 轮补充调优）排查并消除瓶颈**：① 拆出慢路径 `always_inline`；② 改用 `kp_bitbuf_refill_tail64` 减少 refill 分支；③ 把 `ctz` 等长延迟链移出循环携带链；④ 切 `--opt-level O2/Os` 并消除重复变体；⑤ 将热结构体字段提升到 ARM64 局部变量（充分利用 27 GPR）及 1X 合并写回；随后重跑 `--stage fast` + `screen` ABBA。
+   - **若宽 SIMD / SVE 首轮未胜出、出现 `CODE_BLOAT` / `REG_SPILL` 或主热点增益 `< 10%`，禁止放弃汇编退回纯 Go，必须在预算内切换/调优至紧凑零帧标量或单调用 ARM64 `.s`**：① 拆出慢路径 `always_inline`；② 改用 `kp_bitbuf_refill_tail64` 减少 refill 分支；③ 把 `ctz` 等长延迟链移出循环携带链；④ 切 `--opt-level O2/Os` 并消除重复变体；⑤ 将热结构体字段提升到 ARM64 局部变量（充分利用 27 GPR）及 1X 合并写回；随后重跑 `--stage fast` + `screen` ABBA。
 3. **胜出者完整正交门禁 & 加锁 Final ABBA**：
    - 确认汇编方案在端到端快筛净胜后，运行完整单包门禁（全量功能回归 + `-short -race` + 负向标签 `-short` + `.abi0`）：
      ```bash

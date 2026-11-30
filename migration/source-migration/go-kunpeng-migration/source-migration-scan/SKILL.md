@@ -24,7 +24,7 @@ metadata:
 ## 3. 构建配置与 Build Tags 互斥修复（打通绿基线）
 
 1. **构建配置**：按需补齐 `Makefile` / `.bazelrc`（`--platforms=@io_bazel_rules_go//go/toolchain:linux_arm64`）或 Blade（确保支持 arm64，建议 `>= 3.0`）。
-2. **修复纯 Go 加速标签（`missing_arm64_accel_files`）**：对 `preflight.json` 检出的小端/非安全纯 Go 加速文件（例如 `internal/le/unsafe_enabled.go` 及其对照禁用文件只列了 `amd64 || ppc64le || riscv64` 却漏了 `arm64`），同步补入 `arm64` 并调用 `state_manager.py accel-tag --status done` 销账。
+2. **修复纯 Go 加速标签（`missing_arm64_accel_files`）**：对 `preflight.json` 检出的小端/非安全纯 Go 加速文件及其对照禁用文件，**必须真实在头部构建标签补入 `arm64`**（门禁静态校验）并调用 `state_manager.py accel-tag --status done` 销账；**严禁改写无关纯 Go 文件（如引入 `min()` / `for range N`）**。
 3. **负向标签互斥（强制）**：
    - 依据 `preflight.json` 的 `build_tags` 清单，新增 `*_arm64.go` / `*_arm64.s` 时若包内存在 `noasmtest`/`purego`/`noasm` 兜底文件，实现文件必须写成双兼容头 `//go:build arm64 && !noasmtest` + `// +build arm64,!noasmtest`；
    - 将旧式裸 `!amd64` 兜底升级为 `(!amd64 && !arm64) || noasmtest`；
@@ -39,8 +39,8 @@ metadata:
 ## 4. Plan 9 汇编迁移与优化（无人值守按热度队列推进）
 
 绿基线通过后：
-- **`lightweight` 轨**：直接完成少量无纯 Go 回退的短存根（用 `scripts/isa_lookup.py` 查表 + 参考 `abi-examples/`），销账 `required_targets` 后进入 Phase 5 回归。
-- **`perf-kernel` 轨**：先执行 `go_verify_gate.py profile` 运行覆盖计算入口功能面的基准采样（生成带 `-coverprofile` + `-cpuprofile` 证据的 `profile_coverage.json`），再调用 `state_manager.py prioritize --profile-report ... --auto-prune-cold`（**仅当覆盖率证明 `covered == true` 且 `< hot_threshold` 时剪枝，无基准或未覆盖目标绝不剪枝**）；随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 通过 `next-batch` + `wt-add/wt-merge` 按包并行推进（先 `pkg --stage fast` + `screen` ABBA，仅胜出内核跑 `pkg --stage full` + 加锁 `final` ABBA）直至全部结案。
+- **`lightweight` 轨**：仅当项目为纯 Go 或仅含静态 `hw-probe`（无任何可迁移 `amd64` `.s`）时适用；完成构建标签后直接进入 Phase 5 回归。
+- **`perf-kernel` 轨**：先执行 `go_verify_gate.py profile` 采集各包热度覆盖率（`profile_coverage.json`），再调用 `state_manager.py prioritize --profile-report ...` **仅作优先级排序（严禁剪枝回退纯 Go）**；随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 通过 `next-batch` + `wt-add/wt-merge` 按包并行推进（先 `pkg --stage fast` + `screen` ABBA，再跑 `pkg --stage full` + 加锁 `final` ABBA）直至全部目标交付 `*_arm64.s`。
 
 ## 5. 残留检查
 

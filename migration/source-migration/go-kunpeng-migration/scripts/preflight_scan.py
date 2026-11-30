@@ -454,7 +454,7 @@ def is_missing_arm64_accel_file(rel: str, txt: str, tags: List[str]) -> bool:
     return False
 
 
-def scan_project(project_root: Path) -> Dict[str, Any]:
+def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     all_files = walk_project(project_root)
     total_bytes = sum(p.stat().st_size for p in all_files if p.is_file() and not p.is_symlink())
 
@@ -575,30 +575,46 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
 
     amd64_asms = [a for a in asm_files if a["arch"] == "amd64"]
     missing_arm64_asms = [a for a in amd64_asms if not a["has_sibling_arm64"]]
+    actionable_amd64_asms = [a for a in missing_arm64_asms if a.get("kernel_kind") != "hw-probe"]
     simd_asms = [
         a for a in amd64_asms
         if any(t in ("SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO") for t in a["isa_tags"])
     ]
     total_amd64_lines = sum(a["lines"] for a in amd64_asms)
+    actionable_lines = sum(a["lines"] for a in actionable_amd64_asms)
     has_c_code = bool(cgo_files) or bool(gnu_asm_files)
     has_avo_arm64 = any(g.get("has_real_arm64_codegen") for g in avo_generators)
 
-    # Track classification
-    if sonic_native or (has_avo_arm64 and len(missing_arm64_asms) > 0):
+    # Track classification: ANY actionable amd64 Plan 9 asm mandates ARM64 asm migration (no Go fallback)
+    if sonic_native or (has_avo_arm64 and len(actionable_amd64_asms) > 0):
         recommended_track = "generator"
         track_reason = "Detected Sonic Native or avo generator with active ARM64 codegen"
-    elif simd_asms or total_amd64_lines >= 120:
+    elif actionable_amd64_asms:
         recommended_track = "perf-kernel"
         track_reason = (
-            f"Detected {len(amd64_asms)} amd64 Plan 9 asm file(s) "
-            f"({total_amd64_lines} lines, {len(simd_asms)} with SIMD/crypto/CRC)"
+            f"Detected {len(actionable_amd64_asms)} actionable amd64 Plan 9 asm file(s) "
+            f"({actionable_lines} lines, {len(simd_asms)} with SIMD/crypto/CRC); mandatory ARM64 asm migration (no Go fallback)"
         )
     else:
         recommended_track = "lightweight"
         track_reason = (
-            f"Pure Go / small scalar runtime stubs only "
-            f"({len(amd64_asms)} amd64 asm file(s), {total_amd64_lines} lines)"
+            f"No actionable amd64 Plan 9 asm missing arm64 "
+            f"({len(amd64_asms)} total amd64 asm file(s), {total_amd64_lines} lines)"
         )
+
+    confirmation_blockers: List[str] = []
+    if host:
+        tools = host.get("tools", {})
+        if not (tools.get("go_installations") or []):
+            confirmation_blockers.append("missing_go")
+        if recommended_track == "perf-kernel" and not tools.get("clang"):
+            confirmation_blockers.append("missing_clang")
+    if has_c_code:
+        confirmation_blockers.append("cgo_strategy_needed")
+    if recommended_track == "generator":
+        confirmation_blockers.append("generator_route_choice")
+
+    arm64_asm_policy = "mandatory-no-go-fallback" if actionable_amd64_asms else "none"
 
     neg_order = [nt for nt in ("noasmtest", "noasm", "purego", "nounsafe") if nt in detected_neg_tags]
 
@@ -621,6 +637,7 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
             "total_files": len(asm_files),
             "amd64_files": len(amd64_asms),
             "missing_arm64_count": len(missing_arm64_asms),
+            "actionable_amd64_count": len(actionable_amd64_asms),
             "simd_file_count": len(simd_asms),
             "total_amd64_lines": total_amd64_lines,
             "files": asm_files,
@@ -636,6 +653,11 @@ def scan_project(project_root: Path) -> Dict[str, Any]:
             "recommended_track": recommended_track,
             "reason": track_reason,
             "devkit_required": has_c_code,
+            "has_actionable_amd64_asm": bool(actionable_amd64_asms),
+            "actionable_amd64_asm_count": len(actionable_amd64_asms),
+            "arm64_asm_policy": arm64_asm_policy,
+            "requires_user_confirmation": bool(confirmation_blockers),
+            "confirmation_blockers": confirmation_blockers,
         },
     }
 
@@ -656,8 +678,10 @@ def render_summary(doc: Dict[str, Any]) -> str:
         f"Project   : {proj['build_system']['primary']} | {proj['source_size_mb']} MB | "
         f"CGO={proj['cgo']['enabled']} | avo={len(proj['generators']['avo'])} | "
         f"amd64 .s={proj['plan9_asm']['amd64_files']} (missing arm64={proj['plan9_asm']['missing_arm64_count']}, "
-        f"SIMD={proj['plan9_asm']['simd_file_count']}, lines={proj['plan9_asm']['total_amd64_lines']})",
+        f"actionable={proj['plan9_asm']['actionable_amd64_count']}, SIMD={proj['plan9_asm']['simd_file_count']}, "
+        f"lines={proj['plan9_asm']['total_amd64_lines']})",
         f"Track     : {route['recommended_track']} (devkit_required={route['devkit_required']}) — {route['reason']}",
+        f"Policy    : {route['arm64_asm_policy']} | requires_user_confirmation={route['requires_user_confirmation']} | blockers={route['confirmation_blockers']}",
     ]
     return "\n".join(lines)
 
@@ -676,10 +700,11 @@ def main() -> int:
         sys.stderr.write(f"preflight_scan: project root not found: {project_root}\n")
         return 2
 
+    host = probe_host(args.manifest, args.work_dir)
     doc = {
         "schema_version": 2,
-        "host": probe_host(args.manifest, args.work_dir),
-        "project": scan_project(project_root),
+        "host": host,
+        "project": scan_project(project_root, host=host),
     }
 
     text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"

@@ -133,6 +133,9 @@ def cmd_phase(args: argparse.Namespace) -> int:
 
 def cmd_set_track(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
+    has_actionable = any(t.get("kernel_kind") != "hw-probe" for t in doc.get("required_targets", []))
+    if has_actionable and args.track == "lightweight":
+        raise ValueError("Forbidden: actionable amd64 Plan 9 asm targets exist; cannot switch track to lightweight")
     doc["track"] = args.track
     if args.reason:
         doc["track_reason"] = args.reason
@@ -155,29 +158,53 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
     preflight = json.loads(args.preflight.read_text(encoding="utf-8"))
     proj = preflight.get("project", {})
+    routing = preflight.get("routing") or proj.get("routing") or {}
 
-    doc["track"] = args.track
-    doc["track_reason"] = args.reason or preflight.get("routing", {}).get("reason") or proj.get("routing", {}).get("reason", "")
+    asm_files = [
+        f for f in proj.get("plan9_asm", {}).get("files", [])
+        if f.get("arch") == "amd64" and not f.get("has_sibling_arm64") and f.get("path")
+    ]
+    actionable_files = [f for f in asm_files if str(f.get("kernel_kind") or "compute-kernel") != "hw-probe"]
+
+    req_track = getattr(args, "track", "auto") or "auto"
+    if req_track == "auto":
+        track = str(routing.get("recommended_track") or ("perf-kernel" if actionable_files else "lightweight"))
+    else:
+        track = req_track
+    if actionable_files and track == "lightweight":
+        raise ValueError(
+            "Forbidden: project contains actionable amd64 Plan 9 asm file(s); "
+            "--track lightweight / Go-source fallback is prohibited (use perf-kernel or generator)"
+        )
+
+    doc["track"] = track
+    doc["track_reason"] = args.reason or str(routing.get("reason") or "")
 
     for k, v in _parse_kv_list(args.decision).items():
         doc["decisions"][k] = {"choice": v, "note": "Phase 2 confirm", "recorded_at": now_iso()}
-    doc["decisions"].setdefault("confirm_proceed", {"choice": "yes", "note": "Phase 2 confirm", "recorded_at": now_iso()})
-    hot_threshold = args.hot_threshold if args.hot_threshold is not None else 5.0
     doc["decisions"].setdefault(
-        "hot_threshold",
-        {"choice": str(hot_threshold), "note": "CPU% below which fallback-capable asm is pruned", "recorded_at": now_iso()},
+        "arm64_asm_policy",
+        {
+            "choice": "mandatory-no-go-fallback" if actionable_files else "none",
+            "note": "auto-locked from preflight",
+            "recorded_at": now_iso(),
+        },
+    )
+    doc["decisions"].setdefault(
+        "confirm_proceed",
+        {
+            "choice": "auto" if not routing.get("requires_user_confirmation") else "yes",
+            "note": "Phase 2 confirm",
+            "recorded_at": now_iso(),
+        },
     )
 
     na_map = _parse_kv_list(args.na)
     existing_by_id = {t.get("id"): t for t in doc.get("required_targets", []) if t.get("id")}
     targets: List[Dict[str, Any]] = []
 
-    for f in proj.get("plan9_asm", {}).get("files", []):
-        if f.get("arch") != "amd64" or f.get("has_sibling_arm64"):
-            continue
+    for f in asm_files:
         rel = str(f.get("path", ""))
-        if not rel:
-            continue
         pkg = Path(rel).parent.as_posix() if "/" in rel else "."
         isa_tags = list(f.get("isa_tags") or ["SCALAR"])
         prev = existing_by_id.get(rel, {})
@@ -192,25 +219,29 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         selected_isa = prev.get("selected_isa", "")
         exempt_reason = prev.get("exempt_reason") or ""
 
+        matched_na_reason: Optional[str] = None
         if rel in na_map:
-            status = "na"
-            exempt_reason = na_map[rel]
+            matched_na_reason = na_map[rel]
         else:
             for pat, reason in na_map.items():
                 if pat in rel:
-                    status = "na"
-                    exempt_reason = reason
+                    matched_na_reason = reason
                     break
+
+        if matched_na_reason is not None:
+            if kernel_kind != "hw-probe":
+                raise ValueError(
+                    f"Forbidden: cannot exempt actionable amd64 Plan 9 target {rel} via --na "
+                    "(only hw-probe is exempt; Go fallback is prohibited)"
+                )
+            status = "na"
+            exempt_reason = matched_na_reason
 
         if status == "pending" and kernel_kind == "hw-probe" and has_fallback:
             status = "na"
             route = "na"
             selected_isa = "na"
             exempt_reason = "x86-only hardware probe (CPUID/XGETBV); ARM64 uses build tags / HWCAP"
-
-        if status == "pending" and args.scope == "simd-only" and isa_tags == ["SCALAR"]:
-            status = "na"
-            exempt_reason = "scope=simd-only"
 
         targets.append({
             "id": rel,
@@ -269,6 +300,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     save_state(args.work_dir, doc)
     print(json.dumps({
         "track": doc["track"],
+        "arm64_asm_policy": doc["decisions"]["arm64_asm_policy"]["choice"],
         "required_targets": len(targets),
         "pending_targets": sum(1 for t in targets if t["status"] == "pending"),
         "accel_tag_targets": len(accels),
@@ -285,7 +317,6 @@ def cmd_prioritize(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
     targets: List[Dict[str, Any]] = doc["required_targets"]
     weights: Dict[str, float] = {}
-    coverage_verified_idxs = set()
 
     if args.profile_report and args.profile_report.is_file():
         rep = json.loads(args.profile_report.read_text(encoding="utf-8"))
@@ -304,8 +335,6 @@ def cmd_prioritize(args: argparse.Namespace) -> int:
                 t["covered"] = covered
                 t["profile_status"] = pstatus
                 t["covering_benchmarks"] = benches
-                if covered and pstatus == "covered" and benches:
-                    coverage_verified_idxs.add(idx)
 
     if args.profile_json:
         pdata = json.loads(args.profile_json.read_text(encoding="utf-8"))
@@ -319,36 +348,6 @@ def cmd_prioritize(args: argparse.Namespace) -> int:
         idx = _match_target_idx(targets, key)
         if idx is not None:
             targets[idx]["cpu_pct"] = pct
-
-    if args.auto_prune_cold:
-        if not args.profile_report:
-            sys.stderr.write(
-                "state_manager: WARN: --auto-prune-cold requires --profile-report with coverage proof; "
-                "skipping pruning for manual/unverified targets.\n"
-            )
-        if args.hot_threshold is not None:
-            threshold = float(args.hot_threshold)
-        else:
-            try:
-                threshold = float(doc.get("decisions", {}).get("hot_threshold", {}).get("choice", 5.0))
-            except (TypeError, ValueError):
-                threshold = 5.0
-        for idx, t in enumerate(targets):
-            if t.get("status") != "pending":
-                continue
-            if not t.get("has_go_fallback", False):
-                continue
-            if idx not in coverage_verified_idxs:
-                continue
-            pct = float(t.get("cpu_pct", 0.0))
-            if pct < threshold:
-                benches = ", ".join(t.get("covering_benchmarks") or [])
-                t["status"] = "pure-go-verified"
-                t["route"] = "pure-go"
-                t["selected_isa"] = "pure-go"
-                t["exempt_reason"] = (
-                    f"cold-path ({pct:.1f}% < {threshold:.1f}% threshold; covered by {benches}; pure-Go ARM64 fallback verified)"
-                )
 
     targets.sort(key=_target_sort_key)
     now = now_iso()
@@ -509,11 +508,20 @@ def cmd_entry(args: argparse.Namespace) -> int:
     if idx is not None:
         t = targets[idx]
         t_status = args.target_status
+        if t.get("kernel_kind") != "hw-probe":
+            if (
+                args.status == "na"
+                or t_status in ("na", "pure-go-verified")
+                or "pure-go" in (args.route or "").lower()
+                or (args.selected_isa or "").lower() == "pure-go"
+            ):
+                raise ValueError(
+                    f"Forbidden: actionable amd64 Plan 9 target {t['id']} cannot use Go fallback or na status; "
+                    "implement and verify *_arm64.s"
+                )
         if not t_status:
             if args.status == "na":
                 t_status = "na"
-            elif (args.selected_isa or "pure-go") == "pure-go" and "pure-go" in args.route:
-                t_status = "pure-go-verified"
             elif args.status == "done":
                 t_status = "migrated"
         if t_status:
@@ -652,6 +660,9 @@ def evaluate_gate(
 
     if not doc.get("track"):
         failures.append("Track not selected in migration_state.json (run state_manager.py confirm)")
+    actionable = [t for t in targets if t.get("kernel_kind") != "hw-probe"]
+    if actionable and doc.get("track") == "lightweight":
+        failures.append("Forbidden track 'lightweight' while actionable amd64 Plan 9 asm targets exist")
     if targets and not doc.get("decisions"):
         failures.append("No Phase 2 user decisions recorded in migration_state.json")
 
@@ -666,6 +677,20 @@ def evaluate_gate(
     pending_accels = [a["path"] for a in accels if a.get("status") == "pending"]
     if pending_accels:
         failures.append(f"Unresolved missing_arm64_accel_files ({len(pending_accels)}): {', '.join(pending_accels)}")
+
+    proj = project_root or (work_dir / "source")
+    if proj.is_dir():
+        for a in accels:
+            if a.get("status") != "done" or not a.get("path"):
+                continue
+            af = proj / a["path"]
+            if af.is_file():
+                head_lines = af.read_text(encoding="utf-8", errors="ignore").splitlines()[:30]
+                tag_lines = [ln for ln in head_lines if ln.lstrip().startswith(("//go:build", "// +build"))]
+                if tag_lines and not any("arm64" in ln for ln in tag_lines):
+                    failures.append(
+                        f"accel_tag_target {a['path']} marked done but still lacks 'arm64' in build tags"
+                    )
 
     repo_receipt = work_dir / "reports" / "repo_gate_receipt.json"
     if not repo_receipt.is_file():
@@ -687,6 +712,11 @@ def evaluate_gate(
         tid = t.get("id", "<unknown>")
         if t.get("regressed_unfixed"):
             failures.append(f"Target {tid} has unresolved micro-input performance regression (apply cutoff dispatch or exempt_reason)")
+        if t.get("kernel_kind") != "hw-probe" and t.get("status") != "migrated":
+            failures.append(
+                f"Actionable amd64 Plan 9 target {tid} must be migrated to arm64 asm "
+                f"(got status={t.get('status')!r}; pure-Go fallback / na is forbidden)"
+            )
         if t.get("status") == "migrated":
             if not t.get("abi0_verified"):
                 failures.append(f"Target {tid} missing --abi0-verified confirmation (`go tool nm` symbol check)")
@@ -696,13 +726,18 @@ def evaluate_gate(
                 failures.append(
                     f"Target {tid} ({t.get('lines')}L > 60L) must use c2plan9 / standard-kernels unless explicit --exempt-reason is recorded"
                 )
+            if t.get("arm64_file") and proj.is_dir():
+                ap = Path(t["arm64_file"])
+                if not ap.is_absolute():
+                    ap = proj / ap
+                if not ap.is_file():
+                    failures.append(f"Target {tid} declared arm64_file does not exist: {t['arm64_file']}")
 
     # Check forbidden halfway artifacts and stray .c files in project
     for note_path in (work_dir / "reports" / "CONTINUATION_NOTES.md", work_dir / "CONTINUATION_NOTES.md"):
         if note_path.is_file():
             failures.append(f"Forbidden partial continuation artifact present: {note_path}")
 
-    proj = project_root or (work_dir / "source")
     if proj.is_dir():
         cont = list(proj.rglob("CONTINUATION_NOTES.md"))
         if cont:
@@ -882,19 +917,32 @@ def _clamp_phase_ts(candidate_s: Optional[str], low_s: Optional[str], high_s: st
         return None
 
 
-def _close_phase4_and_5(doc: Dict[str, Any], work_dir: Optional[Path] = None) -> None:
+def _close_open_phases(doc: Dict[str, Any], work_dir: Optional[Path] = None) -> None:
     now = now_iso()
-    ph4 = doc["phases"].get("4")
-    repo_start = _clamp_phase_ts(
-        _resolve_repo_receipt_start(work_dir),
-        (ph4 or {}).get("start"),
-        now,
-    )
-    if ph4 is not None and not ph4.get("end"):
-        ph4["end"] = repo_start or now
-    ph5 = doc["phases"].setdefault("5", {})
-    ph5.setdefault("start", repo_start or (ph4 or {}).get("end") or now)
+    phases = doc["phases"]
+    repo_start = _clamp_phase_ts(_resolve_repo_receipt_start(work_dir), None, now)
+    existing_ph5_start = (phases.get("5") or {}).get("start")
+    ph5_start = _clamp_phase_ts(existing_ph5_start or repo_start, None, now) or now
+
+    ordered = ("1", "2", "3", "4")
+    for idx, ph_id in enumerate(ordered):
+        ph = phases.get(ph_id)
+        if not ph or not ph.get("start") or ph.get("end"):
+            continue
+        next_boundary = ph5_start
+        for later_id in ordered[idx + 1:]:
+            later_start = (phases.get(later_id) or {}).get("start")
+            if later_start:
+                next_boundary = later_start
+                break
+        ph["end"] = _clamp_phase_ts(next_boundary, ph.get("start"), now) or now
+
+    ph5 = phases.setdefault("5", {})
+    ph5.setdefault("start", ph5_start)
     ph5["end"] = now
+
+
+_close_phase4_and_5 = _close_open_phases
 
 
 def _auto_render_operator_report(work_dir: Path) -> Optional[Path]:
@@ -916,7 +964,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
     res = evaluate_gate(doc, args.work_dir, args.project_root, args.source_root)
     if res["passed"]:
-        _close_phase4_and_5(doc, args.work_dir)
+        _close_open_phases(doc, args.work_dir)
         save_state(args.work_dir, doc)
         proj = args.project_root or (args.work_dir / "source")
         _write_summary_markdown(doc, args.work_dir, proj)
@@ -937,7 +985,7 @@ def cmd_render(args: argparse.Namespace) -> int:
             for f in gate["failures"]:
                 sys.stderr.write(f"  - {f}\n")
             return 1
-        _close_phase4_and_5(doc, args.work_dir)
+        _close_open_phases(doc, args.work_dir)
         save_state(args.work_dir, doc)
         _auto_render_operator_report(args.work_dir)
 
@@ -973,20 +1021,16 @@ def main() -> int:
     p_conf = sub.add_parser("confirm")
     p_conf.add_argument("--work-dir", required=True, type=Path)
     p_conf.add_argument("--preflight", required=True, type=Path)
-    p_conf.add_argument("--track", required=True, choices=["lightweight", "generator", "perf-kernel"])
+    p_conf.add_argument("--track", default="auto", choices=["auto", "lightweight", "generator", "perf-kernel"])
     p_conf.add_argument("--reason")
     p_conf.add_argument("--decision", action="append", default=[], help="KEY=VALUE user decision (repeatable)")
-    p_conf.add_argument("--scope", choices=["all", "simd-only"], default="all")
-    p_conf.add_argument("--hot-threshold", type=float, default=5.0, help="CPU%% threshold for cold-path pruning (default: 5.0)")
-    p_conf.add_argument("--na", action="append", default=[], help="PATH_OR_SUBSTR=REASON (repeatable)")
+    p_conf.add_argument("--na", action="append", default=[], help="PATH_OR_SUBSTR=REASON (hw-probe only; repeatable)")
 
     p_prio = sub.add_parser("prioritize")
     p_prio.add_argument("--work-dir", required=True, type=Path)
     p_prio.add_argument("--target", action="append", default=[], help="TARGET_OR_PKG=CPU_PCT (repeatable)")
     p_prio.add_argument("--profile-json", type=Path, help="Optional JSON mapping target_or_pkg -> cpu_pct (sorting only)")
-    p_prio.add_argument("--profile-report", type=Path, help="Coverage-guarded JSON from go_verify_gate.py profile (required for --auto-prune-cold)")
-    p_prio.add_argument("--auto-prune-cold", action="store_true", help="Auto-close <hot_threshold targets ONLY when coverage-verified by --profile-report")
-    p_prio.add_argument("--hot-threshold", type=float, default=None, help="Override hot threshold CPU%%")
+    p_prio.add_argument("--profile-report", type=Path, help="Coverage-guarded JSON from go_verify_gate.py profile (sorting only)")
 
     p_next = sub.add_parser("next-target")
     p_next.add_argument("--work-dir", required=True, type=Path)
@@ -1015,7 +1059,7 @@ def main() -> int:
     p_ent.add_argument("--note")
     p_ent.add_argument("--metrics-json")
     p_ent.add_argument("--target-id", help="Matching entry ID in required_targets")
-    p_ent.add_argument("--target-status", choices=["pending", "migrated", "pure-go-verified", "na"])
+    p_ent.add_argument("--target-status", choices=["pending", "migrated", "na"])
     p_ent.add_argument("--asm-file", help="Generated *_arm64.s path to inspect c2plan9/build-tag headers")
     p_ent.add_argument("--project-root", type=Path)
     p_ent.add_argument("--abi0-verified", action="store_true")
@@ -1060,7 +1104,11 @@ def main() -> int:
         "gate": cmd_gate,
         "render": cmd_render,
     }
-    return int(handlers[args.cmd](args) or 0)
+    try:
+        return int(handlers[args.cmd](args) or 0)
+    except (ValueError, FileNotFoundError, KeyError) as exc:
+        sys.stderr.write(f"state_manager: ERROR: {exc}\n")
+        return 2
 
 
 if __name__ == "__main__":
