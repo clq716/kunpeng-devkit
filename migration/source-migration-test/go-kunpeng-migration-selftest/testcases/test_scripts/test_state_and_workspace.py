@@ -41,8 +41,15 @@ def test_unattended_queue_gate_and_post_commit_patch(tmp_path):
     _py("preflight_scan.py", "--project-root", str(src), "--work-dir", str(work), "--output", str(pf_path))
     _py("migration_workspace.py", "init", "--source", str(src), "--work-dir", str(work))
     _py("state_manager.py", "init", "--work-dir", str(work), "--source-root", str(src))
-    _py("state_manager.py", "confirm", "--work-dir", str(work), "--preflight", str(pf_path),
-        "--track", "perf-kernel", "--decision", "scope=all")
+
+    # Downgrading to lightweight when actionable amd64 asm exists MUST fail
+    r_bad_track = _py("state_manager.py", "confirm", "--work-dir", str(work), "--preflight", str(pf_path),
+                      "--track", "lightweight", check=False)
+    assert r_bad_track.returncode != 0
+
+    # Auto-confirm (omitting --track and --decision) auto-locks perf-kernel + mandatory-no-go-fallback
+    conf = json.loads(_py("state_manager.py", "confirm", "--work-dir", str(work), "--preflight", str(pf_path)).stdout)
+    assert conf["track"] == "perf-kernel" and conf["arm64_asm_policy"] == "mandatory-no-go-fallback"
 
     # Prioritize hottest kernel first
     _py("state_manager.py", "prioritize", "--work-dir", str(work),
@@ -126,14 +133,19 @@ def test_unattended_queue_gate_and_post_commit_patch(tmp_path):
     assert "obsolete.txt" in patch_txt
 
 
-def test_gate_blocks_continuation_notes_and_handport_large_kernel(tmp_path):
+def test_gate_blocks_continuation_notes_handport_and_missing_accel_arm64(tmp_path):
     src, work = _setup_sample_repo(tmp_path)
     pf_path = work / "reports" / "preflight.json"
     _py("preflight_scan.py", "--project-root", str(src), "--work-dir", str(work), "--output", str(pf_path))
     _py("migration_workspace.py", "init", "--source", str(src), "--work-dir", str(work))
     _py("state_manager.py", "init", "--work-dir", str(work), "--source-root", str(src))
-    _py("state_manager.py", "confirm", "--work-dir", str(work), "--preflight", str(pf_path),
-        "--track", "perf-kernel", "--decision", "scope=all", "--na", "huff0=skip")
+
+    # --na on compute-kernel target MUST be rejected
+    assert _py("state_manager.py", "confirm", "--work-dir", str(work), "--preflight", str(pf_path),
+               "--na", "huff0=skip", check=False).returncode != 0
+
+    _py("state_manager.py", "confirm", "--work-dir", str(work), "--preflight", str(pf_path))
+    # Marking accel-tag done without adding arm64 to build tags MUST be caught by gate!
     _py("state_manager.py", "accel-tag", "--work-dir", str(work), "--path", "internal/le/unsafe_enabled.go", "--status", "done")
 
     proj = work / "source"
@@ -149,15 +161,16 @@ def test_gate_blocks_continuation_notes_and_handport_large_kernel(tmp_path):
     msg = "\n".join(out["failures"])
     assert "CONTINUATION_NOTES.md" in msg
     assert "c2plan9" in msg
+    assert "lacks 'arm64'" in msg
 
 
-def test_cold_prune_parallel_batch_non_destructive_entry_and_worktree(tmp_path):
+def test_no_go_fallback_priority_sort_parallel_batch_and_worktree(tmp_path):
     src = tmp_path / "src"
     work = tmp_path / "work"
     for d in ("pkgA", "pkgB", "pkgC", "pkgRT"):
         (src / d).mkdir(parents=True)
-    (src / "go.mod").write_text("module example.com/v72\ngo 1.24\n", encoding="utf-8")
-    # pkgA, pkgB, pkgC all have pure-Go fallbacks; pkgRT does not!
+    (src / "go.mod").write_text("module example.com/v76\ngo 1.24\n", encoding="utf-8")
+    # pkgA, pkgB, pkgC have pure-Go fallbacks; pkgRT does not! All 4 must still migrate to arm64 asm.
     (src / "pkgA" / "a_amd64.s").write_text("TEXT ·a(SB), $0-8\n\tRET\n" * 70, encoding="utf-8")
     (src / "pkgA" / "a_generic.go").write_text("//go:build !amd64 || noasm\npackage pkgA\n", encoding="utf-8")
     (src / "pkgB" / "b_amd64.s").write_text("TEXT ·b(SB), $0-8\n\tRET\n" * 65, encoding="utf-8")
@@ -170,19 +183,13 @@ def test_cold_prune_parallel_batch_non_destructive_entry_and_worktree(tmp_path):
     _py("preflight_scan.py", "--project-root", str(src), "--work-dir", str(work), "--output", str(pf_path))
     _py("migration_workspace.py", "init", "--source", str(src), "--work-dir", str(work))
     _py("state_manager.py", "init", "--work-dir", str(work), "--source-root", str(src))
-    _py("state_manager.py", "confirm", "--work-dir", str(work), "--preflight", str(pf_path),
-        "--track", "perf-kernel", "--hot-threshold", "5.0")
+    _py("state_manager.py", "confirm", "--work-dir", str(work), "--preflight", str(pf_path))
 
-    # Reject removed --prune-unprofiled flag and block manual --target pruning without coverage proof!
+    # Deleted --prune-unprofiled and --auto-prune-cold flags MUST be rejected
     assert _py("state_manager.py", "prioritize", "--work-dir", str(work), "--prune-unprofiled", check=False).returncode != 0
-    prio_manual = json.loads(_py(
-        "state_manager.py", "prioritize", "--work-dir", str(work), "--auto-prune-cold",
-        "--target", "pkgC/c_amd64.s=2.1",
-    ).stdout)
-    assert all(x["status"] == "pending" for x in prio_manual)
+    assert _py("state_manager.py", "prioritize", "--work-dir", str(work), "--auto-prune-cold", check=False).returncode != 0
 
-    # Coverage-verified profile report: pkgC covered at 2.1% -> pruned; pkgUnprof uncovered at 0.0% -> stays pending!
-    # Also pkgRT (no fallback) at 1.0% -> never pruned even if covered.
+    # Even low-CPU% covered fallback target MUST remain pending (no Go fallback!)
     prof_rep = work / "reports" / "profile_coverage.json"
     prof_rep.write_text(json.dumps({
         "schema_version": 1,
@@ -194,20 +201,24 @@ def test_cold_prune_parallel_batch_non_destructive_entry_and_worktree(tmp_path):
         },
     }), encoding="utf-8")
     prio = json.loads(_py(
-        "state_manager.py", "prioritize", "--work-dir", str(work), "--auto-prune-cold",
+        "state_manager.py", "prioritize", "--work-dir", str(work),
         "--profile-report", str(prof_rep),
         "--target", "pkgB/b_amd64.s=12.0",
     ).stdout)
-    by_id = {x["id"]: x for x in prio}
-    assert by_id["pkgC/c_amd64.s"]["status"] == "pure-go-verified"
-    assert "BenchmarkC" in by_id["pkgC/c_amd64.s"]["exempt_reason"]
-    assert by_id["pkgB/b_amd64.s"]["status"] == "pending"
-    assert by_id["pkgRT/rt_amd64.s"]["status"] == "pending"
+    assert all(x["status"] == "pending" for x in prio)
+    assert [x["id"] for x in prio] == ["pkgA/a_amd64.s", "pkgB/b_amd64.s", "pkgC/c_amd64.s", "pkgRT/rt_amd64.s"]
 
-    # Parallel batch claims disjoint packages
+    # entry --status na or pure-go-fallback on compute target MUST fail
+    assert _py(
+        "state_manager.py", "entry", "--work-dir", str(work), "--pkg", "pkgC", "--symbol", "c",
+        "--target-id", "pkgC/c_amd64.s", "--route", "pure-go-fallback", "--selected-isa", "pure-go", "--status", "na",
+        check=False,
+    ).returncode != 0
+
+    # Parallel batch claims hottest 2 packages first
     batch = json.loads(_py("state_manager.py", "next-batch", "--work-dir", str(work), "--max-parallel", "2").stdout)
     assert [b["package"] for b in batch["batch"]] == ["pkgA", "pkgB"]
-    assert batch["remaining_pending"] == 1
+    assert batch["remaining_pending"] == 2
 
     # Parallel worktrees add, edit independently, and merge cleanly
     wt_a = Path(_py("migration_workspace.py", "wt-add", "--source", str(src), "--work-dir", str(work), "--name", "w_pkga").stdout.strip())
@@ -217,6 +228,7 @@ def test_cold_prune_parallel_batch_non_destructive_entry_and_worktree(tmp_path):
     _py("migration_workspace.py", "wt-merge", "--source", str(src), "--work-dir", str(work), "--name", "w_pkga")
     _py("migration_workspace.py", "wt-merge", "--source", str(src), "--work-dir", str(work), "--name", "w_pkgb")
     proj = work / "source"
+    (proj / "pkgC" / "c_arm64.s").write_text("// Code generated by c2plan9.py; DO NOT EDIT.\n//go:build arm64 && !noasm\n// +build arm64,!noasm\n", encoding="utf-8")
     assert (proj / "pkgA" / "a_arm64.s").is_file() and (proj / "pkgB" / "b_arm64.s").is_file()
     assert not wt_a.exists() and not wt_b.exists()
 
@@ -226,6 +238,7 @@ def test_cold_prune_parallel_batch_non_destructive_entry_and_worktree(tmp_path):
     receipt_a.write_text(json.dumps({"passed": True, "abi0_verified": True, "dual_tags_ok": True, "c2plan9_generated": True, "total_elapsed_s": 4.2}), encoding="utf-8")
     _py("state_manager.py", "entry", "--work-dir", str(work), "--pkg", "pkgA", "--symbol", "a",
         "--target-id", "pkgA/a_amd64.s", "--route", "c2plan9", "--selected-isa", "neon", "--status", "done",
+        "--asm-file", "pkgA/a_arm64.s", "--project-root", str(proj),
         "--gate-receipt", str(receipt_a), "--metrics-json", '{"speedup": 1.8}',
         "--note", "Detailed benchmark evidence: 1KB -45%, 16KB -52%, zero <128B regression.")
     _py("state_manager.py", "entry", "--work-dir", str(work), "--pkg", "pkgA", "--symbol", "a",
@@ -241,6 +254,9 @@ def test_cold_prune_parallel_batch_non_destructive_entry_and_worktree(tmp_path):
     _py("state_manager.py", "entry", "--work-dir", str(work), "--pkg", "pkgB", "--symbol", "b",
         "--target-id", "pkgB/b_amd64.s", "--route", "c2plan9", "--selected-isa", "scalar", "--status", "done",
         "--asm-file", "pkgB/b_arm64.s", "--project-root", str(proj), "--abi0-verified")
+    _py("state_manager.py", "entry", "--work-dir", str(work), "--pkg", "pkgC", "--symbol", "c",
+        "--target-id", "pkgC/c_amd64.s", "--route", "c2plan9", "--selected-isa", "scalar", "--status", "done",
+        "--asm-file", "pkgC/c_arm64.s", "--project-root", str(proj), "--abi0-verified")
     _py("state_manager.py", "entry", "--work-dir", str(work), "--pkg", "pkgRT", "--symbol", "rt",
         "--target-id", "pkgRT/rt_amd64.s", "--route", "short-scalar", "--selected-isa", "scalar", "--status", "done",
         "--dual-tags-ok", "--abi0-verified")
@@ -271,10 +287,51 @@ def test_confirm_auto_exempts_hw_probe(tmp_path):
     _py("preflight_scan.py", "--project-root", str(src), "--work-dir", str(work), "--output", str(pf_path))
     _py("state_manager.py", "init", "--work-dir", str(work), "--source-root", str(src))
     conf = json.loads(_py(
-        "state_manager.py", "confirm", "--work-dir", str(work), "--preflight", str(pf_path), "--track", "perf-kernel",
+        "state_manager.py", "confirm", "--work-dir", str(work), "--preflight", str(pf_path),
     ).stdout)
+    assert conf["track"] == "lightweight"
     assert conf["required_targets"] == 1
     assert conf["pending_targets"] == 0
+
+
+def test_gate_blocks_tampered_na_and_closes_phase3_on_pure_go(tmp_path):
+    # Case A: tampered lightweight track / na status on compute-kernel MUST be rejected by gate
+    src, work = _setup_sample_repo(tmp_path / "case_a")
+    pf_path = work / "reports" / "preflight.json"
+    _py("preflight_scan.py", "--project-root", str(src), "--work-dir", str(work), "--output", str(pf_path))
+    _py("migration_workspace.py", "init", "--source", str(src), "--work-dir", str(work))
+    _py("state_manager.py", "init", "--work-dir", str(work), "--source-root", str(src))
+    _py("state_manager.py", "confirm", "--work-dir", str(work), "--preflight", str(pf_path))
+
+    st_file = work / "reports" / "migration_state.json"
+    st_doc = json.loads(st_file.read_text(encoding="utf-8"))
+    st_doc["track"] = "lightweight"
+    for t in st_doc["required_targets"]:
+        t["status"] = "na"
+        t["route"] = "pure-go-fallback"
+    st_file.write_text(json.dumps(st_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    r_tamper = _py("state_manager.py", "gate", "--work-dir", str(work), "--project-root", str(work / "source"), check=False)
+    assert r_tamper.returncode == 1
+    msg = "\n".join(json.loads(r_tamper.stdout)["failures"])
+    assert "lightweight" in msg and "must be migrated to arm64 asm" in msg
+
+    # Case B: pure-Go repo skipping Phase 4 closes Phase 3 cleanly without leaving 未完成
+    src_b = tmp_path / "case_b_src"
+    work_b = tmp_path / "case_b_work"
+    src_b.mkdir()
+    (src_b / "go.mod").write_text("module example.com/pure\ngo 1.24\n", encoding="utf-8")
+    (src_b / "main.go").write_text("package main\nfunc main() {}\n", encoding="utf-8")
+    pf_b = work_b / "reports" / "preflight.json"
+    _py("preflight_scan.py", "--project-root", str(src_b), "--work-dir", str(work_b), "--output", str(pf_b))
+    _py("migration_workspace.py", "init", "--source", str(src_b), "--work-dir", str(work_b))
+    _py("state_manager.py", "init", "--work-dir", str(work_b), "--source-root", str(src_b))
+    _py("state_manager.py", "confirm", "--work-dir", str(work_b), "--preflight", str(pf_b))
+    (work_b / "reports" / "repo_gate_receipt.json").write_text(json.dumps({"passed": True, "total_elapsed_s": 5.0}), encoding="utf-8")
+    assert _py("state_manager.py", "gate", "--work-dir", str(work_b), "--project-root", str(work_b / "source")).returncode == 0
+    rep_b = (work_b / "reports" / "migration_summary_report.md").read_text(encoding="utf-8")
+    assert "Phase 3" in rep_b
+    assert "未完成" not in rep_b.split("## 一、阶段耗时")[1].split("## 二、")[0]
 
 
 def test_gate_phase5_timing_and_auto_operator_report(tmp_path):

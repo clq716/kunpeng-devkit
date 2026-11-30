@@ -271,3 +271,38 @@ def test_brief_routes_xxhash_sum64_and_lists_distinct_families():
     assert b0["matched_standard_kernel"] == "standard-kernel:xxhash64-sum64"
     assert "xxhash64/sum64_scalar.c" in b0["standard_kernel_sources"]["scalar"]["src"]
     assert "Distinct Primary Families (1)" in brief.render_markdown(doc)
+
+
+def test_preflight_mandatory_arm64_policy_and_auto_confirm(tmp_path):
+    # Even a small <120L scalar amd64 .s must force perf-kernel + zero user confirm when tools exist
+    p_small = tmp_path / "small_scalar"
+    (p_small / "mathpkg").mkdir(parents=True)
+    (p_small / "go.mod").write_text("module example.com/smallscalar\ngo 1.24\n", encoding="utf-8")
+    (p_small / "mathpkg" / "sum_amd64.s").write_text("TEXT ·sum(SB), $0-8\n\tADDQ $1, AX\n\tRET\n", encoding="utf-8")
+    (p_small / "mathpkg" / "sum_other.go").write_text("//go:build !amd64 || noasm\npackage mathpkg\n", encoding="utf-8")
+
+    ready_host = {"tools": {"go_installations": [{"path": "/usr/bin/go"}], "clang": {"path": "/usr/bin/clang"}}}
+    r_ready = preflight_scan.scan_project(p_small, host=ready_host)["routing"]
+    assert r_ready["recommended_track"] == "perf-kernel"
+    assert r_ready["has_actionable_amd64_asm"] is True
+    assert r_ready["actionable_amd64_asm_count"] == 1
+    assert r_ready["arm64_asm_policy"] == "mandatory-no-go-fallback"
+    assert r_ready["requires_user_confirmation"] is False
+    assert r_ready["confirmation_blockers"] == []
+
+    no_clang_host = {"tools": {"go_installations": [{"path": "/usr/bin/go"}], "clang": None}}
+    r_miss = preflight_scan.scan_project(p_small, host=no_clang_host)["routing"]
+    assert r_miss["requires_user_confirmation"] is True
+    assert "missing_clang" in r_miss["confirmation_blockers"]
+
+    # hw-probe-only or pure-Go repo routes to lightweight with no actionable asm
+    p_hw = tmp_path / "hw_only"
+    (p_hw / "cpuinfo").mkdir(parents=True)
+    (p_hw / "go.mod").write_text("module example.com/hwonly\ngo 1.24\n", encoding="utf-8")
+    (p_hw / "cpuinfo" / "cpuid_amd64.s").write_text("TEXT ·cpuid(SB), $0-8\n\tCPUID\n\tRET\n", encoding="utf-8")
+    (p_hw / "cpuinfo" / "cpuid_other.go").write_text("//go:build !amd64\npackage cpuinfo\n", encoding="utf-8")
+    r_hw = preflight_scan.scan_project(p_hw, host=ready_host)["routing"]
+    assert r_hw["recommended_track"] == "lightweight"
+    assert r_hw["has_actionable_amd64_asm"] is False
+    assert r_hw["arm64_asm_policy"] == "none"
+    assert r_hw["requires_user_confirmation"] is False
