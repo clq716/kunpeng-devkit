@@ -1,6 +1,6 @@
 ---
 name: source-migration-scan
-description: Go 鲲鹏迁移的源码适配与热点优化子 Skill（v7）。按 preflight.json 条件执行 DevKit 扫描（仅 CGO/C/C++），完成构建配置、build tags 互斥修复、生成器路线处理及 Plan 9 汇编优化接入。
+description: Go 鲲鹏迁移的源码适配与热点优化（Phase 3/4）：构建配置、build tags 互斥修复、条件 DevKit 扫描与 ARM64 汇编接入。不适用于首次环境预检或最终补丁导出。
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit
@@ -41,6 +41,8 @@ metadata:
    GOOS=linux GOARCH=arm64 go build -tags noasmtest ./...
    GOOS=linux GOARCH=amd64 go build ./...
    ```
+   - 正例（Good）：`//go:build arm64 && !noasmtest` 与 `// +build arm64,!noasmtest` 成对书写；旧 `!amd64` 兜底改为 `(!amd64 && !arm64) || noasmtest`。
+   - 反例（Bad）：只写单行 `//go:build arm64`（Go 1.16 忽略且与 `noasmtest` 冲突），或顺手把无关 Go 循环改写为 `for range N`。
 
 ## 4. Plan 9 汇编迁移与优化（按热度顺序推进）
 
@@ -51,6 +53,6 @@ metadata:
   - 随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 通过 `next-batch` + `wt-add/wt-merge` 按包并行推进。
   - 单包内部先跑 `pkg --stage fast` + `screen` ABBA，再跑 `pkg --stage full` + 加锁 `final` ABBA，直至全部目标交付 `*_arm64.s`。
 
-## 5. 残留检查
+## 5. 残留检查（由 `state_manager.py gate` 自动校验）
 
-涉及 CGO 时确认无未隔离的 `_mm*`/`__m128`/`__m256`/`__m512` 与 `__asm__` 残留；所有非 CGO Go 包目录下不得遗留 `.c` 源码文件（C 源码统一存放于 `$WORK_DIR/build/csrc/`）。
+涉及 CGO 时确认无未用 `#if defined(__x86_64__)` 隔离的 `_mm*`/`__m128`/`__m256`/`__m512` 与 `__asm__` 残留；所有非 CGO Go 包目录下不得遗留 `.c` 源码文件（C 源码统一存放于 `$WORK_DIR/build/csrc/`）。两项均已由 `state_manager.py gate` 自动拦截。

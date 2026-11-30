@@ -470,6 +470,7 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
         by_dir.setdefault(rel_dir, []).append(p.name)
 
     cgo_files: List[Dict[str, Any]] = []
+    go_file_count = 0
     asm_files: List[Dict[str, Any]] = []
     gnu_asm_files: List[str] = []
     avo_generators: List[Dict[str, Any]] = []
@@ -516,6 +517,7 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
         if suf != ".go":
             continue
 
+        go_file_count += 1
         txt = p.read_text(encoding="utf-8", errors="ignore")
         tags = extract_build_tags(txt)
         tag_str = " ".join(tags)
@@ -609,6 +611,8 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
         )
 
     confirmation_blockers: List[str] = []
+    if go_file_count == 0 and len(asm_files) == 0:
+        confirmation_blockers.append("no_go_sources")
     if host:
         tools = host.get("tools", {})
         if not (tools.get("go_installations") or []):
@@ -628,6 +632,7 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
         "project_root": str(project_root),
         "source_size_mb": round(total_bytes / (1024 * 1024), 2),
         "file_count": len(all_files),
+        "go_file_count": go_file_count,
         "build_system": build_sys,
         "cgo": {
             "enabled": bool(cgo_files),

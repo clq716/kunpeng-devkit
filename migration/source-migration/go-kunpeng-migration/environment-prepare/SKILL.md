@@ -1,6 +1,6 @@
 ---
 name: environment-prepare
-description: Go 鲲鹏迁移的环境检测子 Skill（v7）。依托 scripts/preflight_scan.py 执行只读环境与硬件能力探测（Go/Clang/DevKit/benchstat/HWCAP/SVE-VL/磁盘）。不擅自安装或修改系统工具。
+description: Go 鲲鹏迁移前只读探测主机 ISA、Go/Clang/DevKit 工具链与磁盘空间（经 preflight_scan.py）。不适用于安装系统软件、修改环境或改写源码。
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit

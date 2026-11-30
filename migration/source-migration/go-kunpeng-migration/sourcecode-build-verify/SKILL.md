@@ -1,6 +1,6 @@
 ---
 name: sourcecode-build-verify
-description: Go 鲲鹏迁移的编译验证与排错子 Skill（v7）。负责双架构编译与 vet、两级错误速查与案例库排错、全量测试与性能择优验收。
+description: Go 鲲鹏迁移的双架构编译与 vet、全仓回归测试、编译报错排查及 ABBA 性能验收。不适用于首次环境预检或补丁打包交付。
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit

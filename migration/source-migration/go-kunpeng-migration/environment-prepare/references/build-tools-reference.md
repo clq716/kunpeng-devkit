@@ -115,7 +115,8 @@ Go 项目使用 Bazel 时通常配合 `rules_go`。Bazel 的 arm64 版本可直�
 | 4.0.0  | `https://github.com/bazelbuild/bazel/releases/download/4.0.0/bazel-4.0.0-linux-arm64` | <!-- 内部定制版链接待补充 --> |
 | 6.0.0  | `https://github.com/bazelbuild/bazel/releases/download/6.0.0/bazel-6.0.0-linux-arm64` | <!-- 内部定制版链接待补充 --> |
 
-> 国内下载：github releases 直连不可达时，在上表链接前加代理前缀（`https://ghfast.top/` 或 `https://gh-proxy.com/`，失效时更换），例如：`wget https://ghfast.top/https://github.com/bazelbuild/bazel/releases/download/6.0.0/bazel-6.0.0-linux-arm64`。Blade 链接同理。
+> 国内下载：github releases 直连不可达时，在上表链接前加代理前缀（`https://ghfast.top/` 或 `https://gh-proxy.com/`，失效时更换）。
+> 示例：`wget https://ghfast.top/https://github.com/bazelbuild/bazel/releases/download/6.0.0/bazel-6.0.0-linux-arm64`。Blade 链接同理。
 
 **安装方式：**
 

@@ -1,6 +1,6 @@
 ---
 name: dependency-analysis
-description: Go 鲲鹏迁移的静态依赖与源码核对子 Skill（v7）。基于 preflight_scan.py 输出与 kunpeng_confirmed.md 免检清单汇总依赖冲突、CGO、vendor 二进制、生成器与 build tags，不执行编译或代码修改。
+description: Go 鲲鹏迁移前静态核对模块依赖、CGO、vendor 二进制、生成器与 build tags。不适用于执行编译、修改 go.mod 或迁移汇编。
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit

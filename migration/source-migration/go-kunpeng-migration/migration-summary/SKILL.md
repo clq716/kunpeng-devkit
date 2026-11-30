@@ -1,6 +1,6 @@
 ---
 name: migration-summary
-description: Go 鲲鹏迁移的总结报告与补丁交付子 Skill（v7）。由 scripts/state_manager.py 与 scripts/migration_workspace.py 一键汇总阶段耗时、修改清单、Plan 9 选型数据并导出 migration.patch。
+description: Go 鲲鹏迁移全仓回归通过后的交付校验、报告生成与 migration.patch 导出（Phase 5）。不适用于迁移未完成的中途汇总。
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit
@@ -50,8 +50,9 @@ python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch \
 
 ## 4. 向用户输出最终摘要
 
-在回复中简洁展示：
-- 迁移状态、轨道（`lightweight` / `generator` / `perf-kernel`）与总耗时；
-- 产物路径（`migration_summary_report.md`、`plan9_operator_optimization_report.md`、`migration.patch`）；
-- 核心修改统计与实测性能变化（端到端 `benchstat`）；
-- 必须执行（如在 x86 机器对干净副本应用补丁并运行 `go test ./...`）与建议关注（若实际改造了 Sonic Native 则附上鲲鹏平台限定说明；未触及则省略）。
+交付回复必须包含以下 5 项可核对字段：
+1. 迁移状态、实际运行轨道（`lightweight` / `generator` / `perf-kernel`）与总耗时（取自 `migration_summary_report.md`）。
+2. 三项交付物绝对路径：`migration_summary_report.md`、`plan9_operator_optimization_report.md`、`migration.patch`。
+3. 修改文件总数、新增 `*_arm64.s` 数量及实测性能变化（带单位的端到端 `benchstat` 对比数值）。
+4. 必须执行的后续验证命令（例如在 x86 机器对干净副本应用补丁并运行 `go test ./...`）。
+5. 条件说明：仅当实际改造并接入了 Sonic Native 时附上「Native迁移优化仅支持鲲鹏平台运行。」；未触及则省略。

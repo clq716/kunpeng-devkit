@@ -144,13 +144,14 @@ def check_links_and_refs(skill: Path):
     if leaked_tests:
         failures.append({"check": "no-selftests-in-skill", "files": leaked_tests})
 
-    # 3. Stale script/asset refs check
+    # 3. Stale script/asset/doc refs check
     stale_re = re.compile(
         r"plan9_host_contract|plan9_word_audit|plan9_tier_select|env_manifest|"
         r"user_decisions\.txt|plan9_migrate\.py|plan9_pipeline\.py|plan9_recipe|"
         r"plan9_emit\.py|plan9_atoms|plan9_library|plan9_cpg|"
         r"assets/plan9-arm64/(?:atoms|operators|optimizations)|"
-        r"go-plan9-amd64-arm64-mapping\.md|--prune-unprofiled"
+        r"go-plan9-amd64-arm64-mapping\.md|--prune-unprofiled|"
+        r"六阶段|阶段\s*6|fix_history\.txt|source_changes\.txt|stage_2_pending_items\.md|bodies\.py"
     )
     stale_hits = []
     for p in sorted(skill.rglob("*")):
@@ -167,17 +168,15 @@ def check_links_and_refs(skill: Path):
     if stale_hits:
         failures.append({"check": "stale-refs", "hits": stale_hits[:30]})
 
-    # 4. Relative links in active docs
-    docs = [
-        skill / "SKILL.md",
-        skill / "references" / "plan9-operator-workflow.md",
-        skill / "references" / "migration-workspace.md",
-        skill / "source-migration-scan" / "SKILL.md",
-        skill / "migration-summary" / "SKILL.md",
+    # 4. Relative links & orphan check across ALL non-vendor markdown docs
+    md_docs = [
+        p for p in sorted(skill.rglob("*.md"))
+        if not any(part in p.parts for part in ("vendor", "__pycache__", ".ruff_cache", ".git"))
     ]
+    all_md_texts = {str(d.relative_to(skill)): d.read_text(encoding="utf-8") for d in md_docs}
     broken = []
-    for doc in docs:
-        txt = doc.read_text(encoding="utf-8")
+    for doc in md_docs:
+        txt = all_md_texts[str(doc.relative_to(skill))]
         for m in re.finditer(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)\s]*)?\)", txt):
             t = m.group(1)
             if t.startswith(("http://", "https://", "mailto:")):
@@ -186,6 +185,15 @@ def check_links_and_refs(skill: Path):
                 broken.append(f"{doc.relative_to(skill)} -> {t}")
     if broken:
         failures.append({"check": "markdown-links", "broken": broken})
+
+    orphans = [
+        rel for rel in sorted(all_md_texts)
+        if rel != "SKILL.md"
+        and not rel.startswith("assets/plan9-arm64/playbooks/")
+        and not any(o != rel and (Path(rel).name in txt or rel in txt) for o, txt in all_md_texts.items())
+    ]
+    if orphans:
+        failures.append({"check": "orphan-docs", "files": orphans})
 
     return {"passed": len(failures) == 0, "scripts": len(py_files), "failures": failures}
 

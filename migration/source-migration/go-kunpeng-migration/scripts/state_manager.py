@@ -646,6 +646,109 @@ def changed_files_from_baseline(work_dir: Path, project_root: Optional[Path]) ->
         return []
 
 
+_CGO_X86_INTRINSIC_RE = re.compile(
+    r"#\s*include\s*[<\"](?:x86intrin|immintrin|emmintrin|xmmintrin|pmmintrin|"
+    r"tmmintrin|smmintrin|nmmintrin|avxintrin|avx2intrin|cpuid)\.h[>\"]|"
+    r"\b(?:_mm_pause|_mm(?:128|256|512)?_[A-Za-z0-9_]+|__m(?:128|256|512)[id]?|__asm__|asm\s+volatile)\b"
+)
+_X86_GUARD_RE = re.compile(r"\b(?:__x86_64__|__amd64__|__i386__|_M_X64)\b")
+
+
+def _is_amd64_only_go_file(path: Path, txt: str) -> bool:
+    if "_amd64." in path.name:
+        return True
+    for ln in txt.splitlines()[:25]:
+        s = ln.strip()
+        if s.startswith("package "):
+            break
+        if (s.startswith("//go:build ") or s.startswith("// +build ")) and "amd64" in s and "!amd64" not in s and "arm64" not in s:
+            return True
+    return False
+
+
+def _scan_c_lines_for_unguarded_x86(lines: List[Tuple[int, str]], rel: str) -> List[str]:
+    hits: List[str] = []
+    guard_stack: List[bool] = []
+    for ln_no, raw in lines:
+        s = raw.strip()
+        if s.startswith("#"):
+            if re.match(r"#\s*(?:if|ifdef|ifndef)\b", s):
+                is_x86 = bool(_X86_GUARD_RE.search(s)) and "!" not in s.split("__")[0]
+                guard_stack.append(is_x86)
+                continue
+            if re.match(r"#\s*elif\b", s):
+                if guard_stack:
+                    guard_stack[-1] = bool(_X86_GUARD_RE.search(s))
+                continue
+            if re.match(r"#\s*else\b", s):
+                if guard_stack:
+                    guard_stack[-1] = False
+                continue
+            if re.match(r"#\s*endif\b", s):
+                if guard_stack:
+                    guard_stack.pop()
+                continue
+        if any(guard_stack):
+            continue
+        if s.startswith("//"):
+            continue
+        if _CGO_X86_INTRINSIC_RE.search(s):
+            hits.append(
+                f"Unguarded x86 CGO intrinsic/header in {rel}:{ln_no} "
+                "(wrap with #if defined(__x86_64__) or provide ARM64 branch)"
+            )
+    return hits
+
+
+def _check_unguarded_cgo_x86(proj: Path) -> List[str]:
+    if not proj.is_dir():
+        return []
+    hits: List[str] = []
+    cgo_dirs_non_amd64_only: Dict[Path, bool] = {}
+    go_cgo_files: List[Tuple[Path, str]] = []
+    for gp in sorted(proj.rglob("*.go")):
+        rel = gp.relative_to(proj).as_posix()
+        if rel.startswith(".git/") or gp.name.endswith("_test.go"):
+            continue
+        txt = gp.read_text(encoding="utf-8", errors="ignore")
+        if 'import "C"' not in txt:
+            continue
+        amd64_only = _is_amd64_only_go_file(gp, txt)
+        if not amd64_only:
+            cgo_dirs_non_amd64_only[gp.parent] = True
+            go_cgo_files.append((gp, txt))
+        else:
+            cgo_dirs_non_amd64_only.setdefault(gp.parent, False)
+
+    for gp, txt in go_cgo_files:
+        rel = gp.relative_to(proj).as_posix()
+        c_lines: List[Tuple[int, str]] = []
+        in_block = False
+        for i, ln in enumerate(txt.splitlines(), 1):
+            if ln.strip() == 'import "C"':
+                break
+            if "/*" in ln:
+                in_block = True
+            if in_block:
+                c_lines.append((i, ln))
+            elif ln.strip().startswith("//") and not ln.strip().startswith(("//go:build", "// +build")):
+                c_lines.append((i, ln.strip()[2:]))
+            if "*/" in ln:
+                in_block = False
+        hits.extend(_scan_c_lines_for_unguarded_x86(c_lines, rel))
+
+    for ext in ("*.c", "*.h"):
+        for cp in sorted(proj.rglob(ext)):
+            rel = cp.relative_to(proj).as_posix()
+            if rel.startswith(".git/") or "_amd64." in cp.name:
+                continue
+            if not cgo_dirs_non_amd64_only.get(cp.parent, False):
+                continue
+            txt = cp.read_text(encoding="utf-8", errors="ignore")
+            hits.extend(_scan_c_lines_for_unguarded_x86(list(enumerate(txt.splitlines(), 1)), rel))
+    return hits
+
+
 def evaluate_gate(
     doc: Dict[str, Any],
     work_dir: Path,
@@ -761,6 +864,8 @@ def evaluate_gate(
             )
             if not pkg_has_cgo:
                 failures.append(f"Stray non-CGO .c file inside Go package dir (move to $WORK_DIR/build/csrc/): {rel}")
+
+        failures.extend(_check_unguarded_cgo_x86(proj))
 
     # Verify original SOURCE_ROOT is byte-for-byte untouched
     baseline_file = work_dir / "reports" / "source_baseline.json"
