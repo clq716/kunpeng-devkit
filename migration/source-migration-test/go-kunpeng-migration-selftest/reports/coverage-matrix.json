@@ -118,7 +118,7 @@
   },
   {
    "kind": "asset",
-   "file": "playbooks/zstd-fse-sequence.md",
+   "file": "playbooks/multi-state-entropy-sequence.md",
    "stage": "assets:integrity"
   },
   {

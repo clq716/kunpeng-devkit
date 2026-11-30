@@ -1,6 +1,6 @@
 # Playbook: 查表打包与有序位流编码（`bitstream-token-encode`）
 
-> 适用形态：DEFLATE / Huff0 动态码表批量查表、字面量/距离附加位拼装、以及 LSB-first/MSB-first 有序位缓冲提交的编码内核。
+> 适用形态：动态码表批量查表、字面量/距离附加位拼装、以及 LSB-first/MSB-first 有序位缓冲提交的编码内核。
 
 ## 1. 架构拆分：并行查表段 + 标量有序写出段
 

@@ -19,7 +19,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" gate \
   --source-root "$SOURCE_ROOT"
 ```
 
-校验 `required_targets` 全部结案（无 `pending`/`in_progress`）、`accel_tag_targets` 全部完成、存在且通过的 `repo_gate_receipt.json`（凡含 `migrated` 目标则缺失即阻断）、全部已迁移内核 `.abi0` & Go 1.16+ 双标签通过、无未修性能回归且原始源码只读未变；通过时按 `repo_gate_receipt.json` 精确拆分 Phase 4/5 计时并自动生成或刷新 `migration_summary_report.md` 与 `plan9_operator_optimization_report.md`。
+校验目标：`required_targets` 全部结案（无 `pending`/`in_progress`）、`accel_tag_targets` 全部完成、存在且通过的 `repo_gate_receipt.json`（凡含 `migrated` 目标则缺失即阻断）、全部已迁移内核 `.abi0` 与 Go 1.16+ 双标签通过、无未修性能回归且原始源码只读未变。
+通过时按 `repo_gate_receipt.json` 精确拆分 Phase 4/5 计时，并自动生成或刷新 `migration_summary_report.md` 与 `plan9_operator_optimization_report.md`。
 
 ## 2. 报告自动生成与按需重渲染
 
@@ -37,7 +38,8 @@ python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" report \
 
 ## 3. 校验原始源码只读并导出全量补丁
 
-按 [migration-workspace.md](../references/migration-workspace.md) 校验 `SOURCE_ROOT` 与起始基线逐字节一致，再省略 `--path` 基于 `baseline_head` 导出全量变动补丁 `$WORK_DIR/reports/migration.patch`（自动排除 `.so`/`.a`/`.o` 等二进制文件；脚本内已联动 `gate` 校验）：
+按 [migration-workspace.md](../references/migration-workspace.md) 校验 `SOURCE_ROOT` 与起始基线逐字节一致。
+再省略 `--path` 基于 `baseline_head` 导出全量变动补丁 `$WORK_DIR/reports/migration.patch`（自动排除 `.so`/`.a`/`.o` 等二进制文件；脚本内已联动 `gate` 校验）：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" check \

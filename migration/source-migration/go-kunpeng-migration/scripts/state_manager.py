@@ -483,7 +483,7 @@ def cmd_entry(args: argparse.Namespace) -> int:
                 "package": args.pkg,
                 "symbol": args.symbol,
                 "route": args.route,
-                "selected_isa": args.selected_isa or e.get("selected_isa") or "pure-go",
+                "selected_isa": args.selected_isa or e.get("selected_isa") or ("na" if args.status == "na" else ""),
                 "status": args.status,
                 "note": final_note,
                 "metrics": merged_metrics,
@@ -495,7 +495,7 @@ def cmd_entry(args: argparse.Namespace) -> int:
             "package": args.pkg,
             "symbol": args.symbol,
             "route": args.route,
-            "selected_isa": args.selected_isa or "pure-go",
+            "selected_isa": args.selected_isa or ("na" if args.status == "na" else ""),
             "status": args.status,
             "note": new_note,
             "metrics": metrics,
@@ -784,7 +784,6 @@ def evaluate_gate(
         "pending": len(pending),
         "in_progress": len(in_prog),
         "migrated": sum(1 for t in targets if t.get("status") == "migrated"),
-        "pure_go_verified": sum(1 for t in targets if t.get("status") == "pure-go-verified"),
         "na": sum(1 for t in targets if t.get("status") == "na"),
     }
     return {"passed": len(failures) == 0, "failures": failures, "warnings": warnings, "counts": counts}

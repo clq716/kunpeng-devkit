@@ -199,14 +199,14 @@ def suggest_routes(
         routes.append("standard-kernel:utf8-ascii")
     if any(k in name_l for k in ("matchlen", "commonprefix", "firstdiff")):
         routes.append("standard-kernel:bounded-first-difference")
-    if any(k in name_l for k in ("lz77", "encodeblock", "matchfind")):
+    if any("hash4" in m.lower() or "lz77" in m.lower() for m in magic_names) or any(k in name_l for k in ("lz77", "matchfind", "hashmatch")):
         routes.append("playbook:lz77-hash-matcher")
     if any(k in name_l for k in ("huff", "inflate", "decompress")):
         routes.append("playbook:huffman-bitstream-decode")
     if any(k in name_l for k in ("token", "encodesym", "bitstream")):
         routes.append("playbook:bitstream-token-encode")
-    if any(k in name_l for k in ("seqdec", "fse", "sequence")):
-        routes.append("playbook:zstd-fse-sequence")
+    if any(k in name_l for k in ("fse", "sequence", "ans", "entropy")):
+        routes.append("playbook:multi-state-entropy-sequence")
 
     if not routes:
         if insn_count <= 45 and not any(t in ("SSE", "AVX2", "AVX512") for t in isa_tags):
@@ -215,7 +215,7 @@ def suggest_routes(
             routes.append("open-c2plan9")
 
     # Recommended ISA tiers based on kernel traits
-    is_serial_bitstream = any(p in r for r in routes for p in ("huffman", "zstd-fse"))
+    is_serial_bitstream = any(p in r for r in routes for p in ("huffman", "multi-state-entropy"))
     has_simd = any(t in ("SSE", "AVX2", "AVX512") for t in isa_tags)
     if is_serial_bitstream:
         tiers = ["scalar", "neon"]

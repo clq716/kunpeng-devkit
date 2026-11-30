@@ -1,6 +1,6 @@
 ---
 name: source-migration-scan
-description: Go 鲲鹏迁移的源码适配与热点优化子 Skill（v7）。按 preflight.json 条件执行 DevKit 扫描（仅 CGO/C/C++），完成构建配置、build tags 互斥修复、生成器路线分流及 Plan 9 汇编优化接入。
+description: Go 鲲鹏迁移的源码适配与热点优化子 Skill（v7）。按 preflight.json 条件执行 DevKit 扫描（仅 CGO/C/C++），完成构建配置、build tags 互斥修复、生成器路线处理及 Plan 9 汇编优化接入。
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit
@@ -14,17 +14,23 @@ metadata:
 
 * 读取 `$WORK_DIR/reports/preflight.json` 的 `project.routing.devkit_required`：
   - `false`（纯 Go + Plan 9 汇编）：直接跳过 DevKit 扫描（DevKit 对 Plan 9 汇编零覆盖），由 Go 工具链 + `plan9-cfg/brief.py` 接管。
-  - `true`（含 CGO / `.S` / 独立 C/C++）：运行 DevKit 扫描（`-s go,c,c++,asm`），按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编（详见 [generic-kunpeng-migration-cases.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-cases.md)）；缺失 DevKit 时参见 [devkit-download.md](references/devkit-download.md)。
+  - `true`（含 CGO / `.S` / 独立 C/C++）：运行 DevKit 扫描（`-s go,c,c++,asm`），按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编。
+    - 具体报错可查 [generic-kunpeng-migration-index.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-index.md)。
+    - 缺失 DevKit 时参见 [devkit-download.md](references/devkit-download.md)。
 
 ## 2. 按生成器来源处理（优先于手写 Plan 9）
 
 * Sonic Native：按 [native-loader-migration.md](references/native-loader-migration.md) 仅通过 `asm2arm_tool` 生成并接入 NEON / 按需 SVE 产物，不手改生成物。
-* `avo` 生成源：若 `preflight.json` 显示 `has_real_arm64_codegen == true` 且 Phase 2 选定 `avo` 路线，按 [avo-generation.md](references/avo-generation.md) 使用 arm64 生成分支重新生成（注意检查上游性能优化标志）；否则直接进入第 4 节 Plan 9 迁移流程。
+* `avo` 生成源：
+  - 若 `preflight.json` 显示 `has_real_arm64_codegen == true` 且 Phase 2 选定 `avo` 路线，按 [avo-generation.md](references/avo-generation.md) 使用 arm64 生成分支重新生成（注意检查上游性能优化标志）。
+  - 否则直接进入第 4 节 Plan 9 迁移流程。
 
 ## 3. 构建配置与 Build Tags 互斥修复（使基线构建通过）
 
 1. 构建配置：按需补齐 `Makefile` / `.bazelrc`（`--platforms=@io_bazel_rules_go//go/toolchain:linux_arm64`）或 Blade（确保支持 arm64，建议 `>= 3.0`）。
-2. 修复纯 Go 加速标签（`missing_arm64_accel_files`）：对 `preflight.json` 检出的小端/非安全纯 Go 加速文件及其对照禁用文件，必须在头部构建标签补入 `arm64`（静态检查必核）并调用 `state_manager.py accel-tag --status done` 登记完成；严禁改写无关纯 Go 文件（如引入 `min()` / `for range N`）。
+2. 修复纯 Go 加速标签（`missing_arm64_accel_files`）：
+   - 对 `preflight.json` 检出的小端/非安全纯 Go 加速文件及其对照禁用文件，必须在头部构建标签补入 `arm64`（静态检查必核）并调用 `state_manager.py accel-tag --status done` 登记完成。
+   - 严禁改写无关纯 Go 文件（如引入 `min()` / `for range N`）。
 3. 负向标签互斥（强制）：
    - 依据 `preflight.json` 的 `build_tags` 清单，新增 `*_arm64.go` / `*_arm64.s` 时若包内存在 `noasmtest`/`purego`/`noasm` 兜底文件，实现文件必须写成双兼容头 `//go:build arm64 && !noasmtest` + `// +build arm64,!noasmtest`；
    - 将旧式裸 `!amd64` 兜底升级为 `(!amd64 && !arm64) || noasmtest`；
@@ -40,7 +46,10 @@ metadata:
 
 基线构建通过后：
 - `lightweight` 轨：仅当项目为纯 Go 或仅含静态 `hw-probe`（无任何可迁移 `amd64` `.s`）时适用；完成构建标签后直接进入 Phase 5 回归。
-- `perf-kernel` 轨：先执行 `go_verify_gate.py profile` 采集各包热度覆盖率（`profile_coverage.json`），再调用 `state_manager.py prioritize --profile-report ...` 仅作优先级排序（严禁剪枝回退纯 Go）；随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 通过 `next-batch` + `wt-add/wt-merge` 按包并行推进（先 `pkg --stage fast` + `screen` ABBA，再跑 `pkg --stage full` + 加锁 `final` ABBA）直至全部目标交付 `*_arm64.s`。
+- `perf-kernel` 轨：
+  - 先执行 `go_verify_gate.py profile` 采集各包热度覆盖率（`profile_coverage.json`），再调用 `state_manager.py prioritize --profile-report ...` 仅作优先级排序（严禁剪枝回退纯 Go）。
+  - 随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 通过 `next-batch` + `wt-add/wt-merge` 按包并行推进。
+  - 单包内部先跑 `pkg --stage fast` + `screen` ABBA，再跑 `pkg --stage full` + 加锁 `final` ABBA，直至全部目标交付 `*_arm64.s`。
 
 ## 5. 残留检查
 

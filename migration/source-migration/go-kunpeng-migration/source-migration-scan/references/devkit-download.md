@@ -53,7 +53,7 @@ $DEVKIT --version
 2. 检查解压是否成功（`ls -la`）
 3. 检查文件架构（`file $DEVKIT`，应输出 `ELF 64-bit LSB executable, ARM aarch64`）
 4. 检查执行权限（`chmod +x $DEVKIT`）
-5. 若仍失败，回到 4.1.1 向用户提问
+5. 若仍失败，向用户报告失败原因并请求处理
 
 ## DevKit Go 扫描参数说明
 
@@ -63,7 +63,7 @@ DevKit 源码迁移扫描支持 Go 语言，关键参数：
 |------|------|------------|
 | `-i/--input-path` | 待扫描源码路径 | `$PROJECT_ROOT` |
 | `-s/--source-type` | 源码类型 | `go`（纯 Go）；`go,c,c++,asm`（含 CGO） |
-| `-b/--build-cmd` | 构建命令 | 按阶段 1 主构建系统取值（go mod 项目传 `other`） |
+| `-b/--build-cmd` | 构建命令 | 按 Phase 1 主构建系统取值（go mod 项目传 `other`） |
 | `-r/--rule` | 扫描规则 | `all`（扫描所有问题类型） |
 | `-o/--output-path` | 报告输出路径 | `$DEVKIT_REPORT_DIR` |
 

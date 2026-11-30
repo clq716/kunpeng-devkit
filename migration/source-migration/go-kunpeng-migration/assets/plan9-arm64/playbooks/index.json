@@ -25,9 +25,9 @@
       "building_blocks": ["bitbuf_ops.h"]
     },
     {
-      "id": "zstd-fse-sequence",
-      "file": "zstd-fse-sequence.md",
-      "traits": ["multi-fse-state", "reverse-extra-bits", "repeat-offset-tree", "sequence-execute"],
+      "id": "multi-state-entropy-sequence",
+      "file": "multi-state-entropy-sequence.md",
+      "traits": ["multi-state-entropy", "reverse-extra-bits", "repeat-offset-cache", "sequence-execute"],
       "recommended_tiers": ["scalar", "neon"],
       "building_blocks": ["bitbuf_ops.h", "match_ops.h"]
     }

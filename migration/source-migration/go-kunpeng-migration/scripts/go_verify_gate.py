@@ -43,17 +43,19 @@ TOKEN_STOPWORDS = frozenset({
     "internal", "fast", "safe",
 })
 TOKEN_SYNONYMS = {
-    "dec": ("dec", "decode", "decompress", "uncompress", "decodesync", "seqdec"),
+    "dec": ("dec", "decode", "decompress", "uncompress"),
     "decode": ("dec", "decode", "decompress", "uncompress"),
     "decompress": ("dec", "decode", "decompress", "uncompress"),
-    "enc": ("enc", "encode", "compress", "encodeblock"),
+    "enc": ("enc", "encode", "compress"),
     "encode": ("enc", "encode", "compress"),
     "compress": ("enc", "encode", "compress"),
-    "sum": ("sum", "sum64", "hash", "digest", "writeblocks"),
+    "sum": ("sum", "sum64", "hash", "digest"),
     "hash": ("hash", "sum", "sum64", "digest"),
     "match": ("match", "matchlen", "prefix", "diff"),
     "crc": ("crc", "crc32", "crc32c"),
     "utf": ("utf", "utf8", "ascii", "valid"),
+    "copy": ("copy", "move", "memcpy"),
+    "xor": ("xor", "mask"),
 }
 
 
@@ -192,7 +194,7 @@ def _expand_tokens(tokens: List[str]) -> set:
         if t in TOKEN_SYNONYMS:
             expanded.update(TOKEN_SYNONYMS[t])
         for stem, syns in TOKEN_SYNONYMS.items():
-            if len(stem) >= 3 and (t.startswith(stem) or stem.startswith(t)):
+            if len(stem) >= 3 and (t.startswith(stem) or t.endswith(stem) or stem.startswith(t)):
                 expanded.add(stem)
                 expanded.update(syns)
     return expanded

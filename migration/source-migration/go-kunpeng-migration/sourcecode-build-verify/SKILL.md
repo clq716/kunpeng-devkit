@@ -1,6 +1,6 @@
 ---
 name: sourcecode-build-verify
-description: Go 鲲鹏迁移的编译验证与排错子 Skill（v7）。负责双架构编译与 vet、两级错误速查与案例库排错、全量测试与性能择优收尾。
+description: Go 鲲鹏迁移的编译验证与排错子 Skill（v7）。负责双架构编译与 vet、两级错误速查与案例库排错、全量测试与性能择优验收。
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit
@@ -12,7 +12,7 @@ metadata:
 
 ## 1. 全仓库双架构回归检查（Phase 5 仅执行 1 次）
 
-Phase 4 单内核验证先用 `go_verify_gate.py pkg --stage fast` 快速验正确性并跑 `screen` ABBA 快筛，仅对胜出保留内核再执行 `pkg --stage full`；全仓库多包回归统一放到 Phase 5 执行 1 次，采用分层验证避免负向标签与无 `-short` 的 `-race` 组合过多、耗时剧增：
+Phase 4 单内核验证先用 `go_verify_gate.py pkg --stage fast` 验正确性并跑 `screen` ABBA 快筛，仅对胜出保留内核执行 `pkg --stage full`。全仓库多包回归统一放到 Phase 5 执行 1 次，分层执行避免负向标签与无 `-short` 的 `-race` 组合过多导致耗时剧增：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
@@ -22,18 +22,21 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
   --go "$PROJECT_GO"
 ```
 
-脚本内部按 `MemAvailable` 分层设定 `-p` 并发度防 OOM（全量非 `-short` 为 `MemAvailable // 6`，`-short`/`-race` 为 `MemAvailable // 3` 且 `-short -race` 采用完整 `--timeout-sec` 避免低内存主机提前截断；若遇无 `--- FAIL:` 的 `signal: killed` OOM 包，自动以 `-p 1` 单包重试恢复并继续后续阶段，不重试真实单测失败），顺序执行：
+脚本按 `MemAvailable` 分层设定 `-p` 并发度防 OOM（全量非 `-short` 为 `MemAvailable // 6`，`-short`/`-race` 为 `MemAvailable // 3`）；遇无 `--- FAIL:` 的 `signal: killed` OOM 包会自动以 `-p 1` 重试恢复（不重试真实单测失败），顺序执行：
 1. `arm64` + `amd64` 全仓 `go build ./...` & `go vet ./...`；
 2. `arm64` 默认配置全量非 `-race` 功能回归 `go test -count=1 -p <p> ./...`；
 3. `arm64` 默认配置全仓并发竞争测试 `go test -short -race -count=1 -p <p> ./...`；
 4. 自动检出的负向回退标签（如 `noasm`/`noasmtest`/`nounsafe`/`purego`）`go build/vet` + `go test -short ./...`（严禁叠加 `-race`）；
-5. 自动从 `preflight.json` 读取（且满足 `go.mod` 最低版本要求的）旧版 `compat_go`（如 Go 1.16.15，亦可用 `--compat-go` 指定或 `--no-compat-go` 关闭）`env -u GOROOT` 验证向下兼容构建；同时写出 `$WORK_DIR/reports/repo_gate_receipt.json` 供 Phase 5 交付校验核验。
+5. 用满足 `go.mod` 最低版本的旧版 `compat_go`（来自 `preflight.json`，也可用 `--compat-go` 指定或 `--no-compat-go` 关闭）执行 `env -u GOROOT` 兼容构建，并写出 `$WORK_DIR/reports/repo_gate_receipt.json`。
 
 ## 2. 编译/测试失败排错（两级查询 + 收敛保护）
 
 1. 权限类错误：命中 SSH/HTTPS 鉴权失败（`Permission denied` / `403` / `Repository not found`）时，严禁搜索服务器其他目录，立即向用户询问本地仓库路径并在副本 `go.mod` 添加 `replace`。
 2. 第 1 级（速查表）：查 [build-error-quickfix.md](references/build-error-quickfix.md) 按关键字修复。
-3. 第 2 级（案例库）：未命中时查 `references/migration-cases/`（`generic` / `version` / `project` 索引与案例库），并将修复记录写入 `state_manager.py fix`：
+3. 第 2 级（案例库）：未命中时按报错类别查索引定位案例 ID 与行号范围，再按行号范围分段读取案例正文（不整份加载），并将修复记录写入 `state_manager.py fix`：
+   - 通用适配：[generic-kunpeng-migration-index.md](references/migration-cases/generic-kunpeng-migration-index.md)
+   - 版本兼容：[version-compatibility-index.md](references/migration-cases/version-compatibility-index.md)
+   - 项目构建与环境：[project-specific-index.md](references/migration-cases/project-specific-index.md)
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" fix \
      --work-dir "$WORK_DIR" \
@@ -46,4 +49,5 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
 
 ## 3. 性能择优验收
 
-对涉及 Plan 9 性能候选的入口，统一通过 `scripts/plan9_verify_entries.py run --mode final --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock"` 在目标鲲鹏服务器执行同进程 ABBA 对比，并以端到端 `benchstat` 作为最终采纳依据（详见 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) §4）。确认最终可执行产物为 `ELF 64-bit LSB executable, ARM aarch64`（`file <binary>`），并提示用户在 x86 机器补跑 `amd64` 运行测试。
+- 对 Plan 9 性能候选，通过 `scripts/plan9_verify_entries.py run --mode final --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock"` 在目标鲲鹏服务器执行同进程 ABBA 对比。
+- 以端到端 `benchstat` 为准（见 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) §4），确认产物为 `ELF 64-bit LSB executable, ARM aarch64`（`file <binary>`），并提示用户在 x86 机器补跑 `amd64` 运行测试。

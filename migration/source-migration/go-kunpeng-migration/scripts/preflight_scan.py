@@ -492,11 +492,17 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
             vendor_bins.append({"path": rel, "file_info": out if rc == 0 else "unknown"})
             continue
 
-        # Sonic native heuristic (metadata/path only, never reads generated logic)
-        if "native_amd64" in rel or "sonic/loader" in rel or "/native/" in rel and suf in (".c", ".go"):
-            if "loader" in rel or "native" in rel:
-                if "bytedance/sonic" in build_sys.get("go_mod", {}).get("module", ""):
-                    sonic_native = True
+        # Native loader heuristic (metadata/path/binding APIs only, never reads generated logic)
+        if not sonic_native and suf in (".go", ".c", ".mk", ".sh") or p.name in ("Makefile", "makefile"):
+            if "native_amd64" in rel or "/native/" in rel or "/loader/" in rel:
+                if suf == ".go" and not p.name.endswith("_test.go"):
+                    head_txt = p.read_text(encoding="utf-8", errors="ignore")[:4096]
+                    if re.search(r"\b(?:WrapGoC|loader\.Load|loader\.CFunc)\b|asm2arm|asm2asm", head_txt):
+                        sonic_native = True
+                elif p.name in ("Makefile", "makefile") or suf in (".mk", ".sh"):
+                    cfg_txt = p.read_text(encoding="utf-8", errors="ignore")[:8192]
+                    if re.search(r"asm2arm|asm2asm|--goproto", cfg_txt):
+                        sonic_native = True
 
         if suf == ".S":
             gnu_asm_files.append(rel)

@@ -21,8 +21,8 @@
 迁移要求：
 - amd64 上 `MOVQ double, DX; JMP (DX)` 在 arm64 上必须对应
   `MOVZ/MOVK → R26` + `LDR R17, [R26]` + `BR (R17)`，不能用任意非参数寄存器。
-- 若用 R17 装载 funcval，R26 在进入 `makeFuncStub` 前不会被正确设置，
-  导致经 `reflect.MakeFunc` 构造的函数桩在运行时读到无效 `rtype` 而触发 SIGSEGV。
+- 若用 R17 等非 R26 寄存器装载 funcval，进入 `makeFuncStub` 时 R26 指向无效地址，
+  经 `reflect.MakeFunc` 构造的函数桩在运行时会读到无效 `rtype` 而触发 SIGSEGV。
 - 映射规则：C06（间接调用）、C92（受限间接跳转）、S162（MOVZ/MOVK 立即数装载）。
 
 ## 2. 寄存器角色总表
@@ -55,7 +55,7 @@
 
 - 符号存在性与布局按 Go 大版本变化；**编译期校验在 Go 1.23+ 收紧**。
 - 依赖内部结构布局（如自建 `rtype`）时须与目标 Go 版本源码逐字段核对。
-- 处置预案：阶段 2 登记 + 阶段 5 运行时验证（`verify_first`），失败再评估替代路径。
+- 处置预案：Phase 2 登记 + Phase 5 运行时验证，失败再评估替代路径。
 
 ## 5. 实测探针
 
@@ -69,3 +69,14 @@ func main() { println(args(0, 1, ..., 19)) }
 
 - 反汇编 `args` 确认参数传递策略（寄存器 vs 栈）。
 - `go tool objdump` 查看 `runtime.makeFuncStub` / `runtime.callReflect` 入口指令确认上下文寄存器。
+
+## 6. Go arm64 汇编器语法要点（<60 行手写汇编核对）
+
+- 双操作数指令目的在后：`CMP`/`CLZ`/`RBIT`/`EOR`/`NEG` 等中，例如 `CLZ R19, R14` 是将 `R19` 结果写入 `R14`（与 GAS 相反）。
+- `CMP Ra, Rb` 计算 `Rb - Ra`：条件分支读后减前，方向与 GAS 相反，编写前须用探针确认。
+- `FP` 伪寄存器只能作数据搬运源：不能直接参与 ALU 运算，需先 `MOVD offset+32(FP), R15` 再计算。
+- 同包符号必须加中间点前缀 `·`（如 `·myTable`）：漏写时编译期不报错，链接期在使用方包的测试二进制报 `relocation target not defined`。
+- arm64 无内存操作数算术：修改内存必须拆为 load-ALU-store 三步（且该序列不是原子操作）。
+- `CSEL` 条件码在前、目的在后：例如 `CSEL GT, R10, R12, R12` 表示 `if GT then R10 else R12 -> R12`。
+- 变长标量移位（`LSLV`/`LSRV`/`ASRV`/`RORV`）与 `IC IVAU` 无 Go 助记符：需用 `WORD` 编码（见 [go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md)）。
+- `NOSPLIT`/`NOFRAME` 仅适用于无调用且无栈增长需求的函数：非叶子函数或含指针局部栈必须单独核对 SP 16 字节对齐与 GC 元数据。

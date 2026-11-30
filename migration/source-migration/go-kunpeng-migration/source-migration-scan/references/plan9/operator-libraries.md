@@ -6,7 +6,7 @@
 | :--- | :--- | :--- | :--- |
 | `standard-kernels/` | 零宿主耦合通用纯函数原语 | `scalar.c` / `neon.c` / `sve.c` + `index.json` | 语义或魔数命中后经 `c2plan9.py` 直接生成多档 `.s`（如 `u64-sum`、`bytes-xor`、`bounded-first-difference`、`crc32c`、`xxhash64`、`utf8-ascii-valid`） |
 | `building-blocks/` | 可组合高频微构件 | C `static inline` 头文件（`bitbuf_ops.h`、`match_ops.h`、`hash_ops.h`）与系统指令模板（`flush-icache.s.tmpl`） | 供 Playbook 或自定义内核通过 `-I building-blocks` 直接 `#include` |
-| `playbooks/` | 复杂状态机优化参考 | 项目无关 Markdown + `index.json`（含解耦约定、鲲鹏注意事项、差分模式） | 指导 Agent 结合目标项目纯 Go 源码与 `go_layout_probe.py` 偏移现场合成（如 `lz77`、`huffman`、`token-encode`、`zstd-fse`） |
+| `playbooks/` | 复杂状态机优化参考 | 项目无关 Markdown + `index.json`（含解耦约定、鲲鹏注意事项、差分模式） | 指导 Agent 结合目标项目纯 Go 源码与 `go_layout_probe.py` 偏移现场合成（如 `lz77-hash-matcher`、`huffman-bitstream-decode`、`bitstream-token-encode`、`multi-state-entropy-sequence`） |
 | `contracts/` | 算子语义约定库 | `contracts.json`（40 项纯语义约定） | 明确别名、边界、溢出、舍入与重哈希等价条件，驱动测试选例 |
 | `abi-examples/` | Go Plan 9 ABI0 样板 | 6 个 `structure-*` 样板目录 | 指导 `<50` 行极短标量/系统指令汇编手写 |
 | `tests/` | 通用测试模板与用例 | `cases.json`（28 族 146 边界）+ `writable_calls/states` + `guard_page_test.go.tmpl` + `benchmark_test.go.tmpl` | 为候选实现提供独立 Oracle 差分、内存隔离检查、尾保护页防越界读及多尺寸基准 |

@@ -23,47 +23,8 @@ Go 汇编文件（`*.s`）是平台特定的。文件名含 `_amd64.s` 的汇编
 
 ### 修复方法
 
-**方法一：创建 arm64 对应汇编文件（性能优先）**
-
-1. 复制 amd64 汇编文件为 arm64 版本：
-```bash
-cp src/math/byteswap_amd64.s src/math/byteswap_arm64.s
-```
-
-2. 修改 arm64 版本中的指令为 ARM 等价指令：
-
-| x86 指令 | ARM 等价 |
-|---------|---------|
-| `BSWAP` | `REV` |
-| `POPCNT` | `CNT` |
-| `LZCNT` | `CLZ` |
-| `BSF` | `RBIT` + `CLZ` |
-| `MOVD` (x86) | `MOVD` (arm64，但操作数格式不同) |
-
-3. 确保文件头部 build tags 正确：
-```
-//go:build arm64
-
-#include "textflag.h"
-```
-
-**纯 Go 基线或回退**
-
-已有可行 SVE 方案时，继续按[算子迁移流程](../../../references/plan9-operator-workflow.md)生成和实测。
-
-1. 保留 amd64 汇编文件
-2. 创建跨平台的纯 Go 实现文件（无 build tags 或 `//go:build !amd64`）：
-
-```go
-// src/math/byteswap_generic.go
-//go:build !amd64
-
-package math
-
-func Bswap32(v uint32) uint32 {
-    return v<<24 | v>>24 | (v&0xFF00)<<8 | (v&0xFF0000)>>8
-}
-```
+按 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) 与 [build-error-quickfix.md](../build-error-quickfix.md) 生成并验证对应的 `*_arm64.s` 文件（严禁回退为纯 Go 实现）。
+确保 `*_arm64.s` 与对应 Go 声明保留 `//go:build arm64` 与 `// +build arm64` 约束（存在 `noasmtest`/`purego` 兜底文件时写成互斥标签），且保留原 `*_amd64.s` 不动。
 
 ### 验证方式
 
