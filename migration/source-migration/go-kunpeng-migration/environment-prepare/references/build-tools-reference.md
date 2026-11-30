@@ -1,12 +1,10 @@
 # 构建工具下载链接参考
 
-本文档提供 Go 项目构建工具的版本号、官方下载链接和内部定制版下载链接。环境检测与安装流程优先使用内部定制版链接，如无内部定制版则使用官方链接。
+环境检测与安装流程优先使用内部定制版链接，无内部定制版时使用官方链接。
 
 > 下载链接格式说明：`<version>` 需替换为实际版本号。
 >
-> **国内镜像约定（2026-11 实测）**：`go.dev`、`proxy.golang.org`、`github.com` releases 直连在国内网络不可达或极慢。替换规则——Go tarball：`https://mirrors.aliyun.com/golang/`（首选，实测 200）或官方中国镜像 `https://golang.google.cn/dl/`；github releases：链接前加代理前缀 `https://ghfast.top/` 或 `https://gh-proxy.com/`（第三方代理有时效性，失效时更换）。下表官方链接保留原值，**实际执行 wget/curl 时按本约定替换**；`go mod download`/`go install` 一律显式加 `GOPROXY=https://goproxy.cn,https://goproxy.io`。
-
----
+> 国内镜像约定（2026-11 实测）：`go.dev`、`proxy.golang.org`、`github.com` releases 直连在国内网络不可达或极慢。替换规则为：Go tarball 用 `https://mirrors.aliyun.com/golang/`（首选，实测 200）或官方中国镜像 `https://golang.google.cn/dl/`；github releases 链接前加代理前缀 `https://ghfast.top/` 或 `https://gh-proxy.com/`（第三方代理有时效性，失效时更换）。下表官方链接保留原值，实际执行 `wget`/`curl` 时按此约定替换；`go mod download`/`go install` 一律显式加 `GOPROXY=https://goproxy.cn,https://goproxy.io`。
 
 ## Go 工具链
 
@@ -66,9 +64,7 @@ go version  # go version go1.21.5 linux/arm64
 
 > **GOTOOLCHAIN 自动切换（Go 1.21+）**：系统 Go ≥ 1.21 时，`GOTOOLCHAIN=go<版本> go build ...` 可按需自动下载并使用指定版本工具链，无需手动安装多版本。**注意**：工具链下载走模块代理，国内网络必须显式 `GOPROXY=https://goproxy.cn,https://goproxy.io`，否则默认 proxy.golang.org 超时；完全离线时改用预下载 tarball（见 [离线依赖预检](../../references/offline-dependencies.md)）。环境准备阶段优先用该机制满足版本要求（见 environment-prepare/SKILL.md §3.4），手动多版本安装仅在系统 Go < 1.21 或需离线固定工具链时使用。
 
-> **交叉编译说明**：Go 原生支持交叉编译。安装 arm64 版 Go 后，可直接在 arm64 上交叉编译 amd64 产物（`GOARCH=amd64 go build`），反之亦然。但 CGO 交叉编译需要对应的 C 交叉编译器（见下方）。
-
----
+> 交叉编译说明：Go 原生支持交叉编译。安装 arm64 版 Go 后，可直接在 arm64 上交叉编译 amd64 产物（`GOARCH=amd64 go build`），反之亦然。但 CGO 交叉编译需要对应的 C 交叉编译器（见下方）。
 
 ## CGO 交叉编译器（aarch64-linux-gnu-gcc）
 
@@ -104,8 +100,6 @@ CGO_ENABLED=1 GOOS=linux GOARCH=arm64 \
   go build -o bin/app ./cmd/app
 ```
 
----
-
 ## Bazel
 
 Go 项目使用 Bazel 时通常配合 `rules_go`。Bazel 的 arm64 版本可直接从官方下载。
@@ -131,9 +125,7 @@ sudo ln -sf /usr/local/bin/bazel-${BAZEL_VERSION} /usr/local/bin/bazel
 bazel --version  # 验证
 ```
 
-> **rules_go 版本要求**：Bazel 构建 Go 项目需要 `rules_go`。`rules_go` v0.31.0+ 支持 arm64 工具链，建议升级到 v0.39.1 或更高版本。详见阶段 5 案例库 VERSION-04。
-
----
+> rules_go 版本要求：Bazel 构建 Go 项目需要 `rules_go`。`rules_go` v0.31.0+ 支持 arm64 工具链，建议升级到 v0.39.1 或更高版本。详见阶段 5 案例库 VERSION-04。
 
 ## Blade
 
@@ -158,8 +150,6 @@ cp /tmp/blade.zip <项目中的blade zip包路径>
 python3 -m blade --version
 ```
 
----
-
 ## Make
 
 Make 是 Go 项目常用的构建封装工具（在 Makefile 中封装 `go build` 命令）。大多数 Linux 发行版自带 Make。
@@ -181,12 +171,10 @@ apt-get install make
 make --version
 ```
 
----
-
 ## 链接选取规则
 
 环境检测与安装流程按以下规则选取下载链接：
 
-1. **优先使用内部定制版链接**：如果内部定制版链接已填写（非注释状态），使用内部定制版
-2. **回退到官方链接**：如果内部定制版链接为空，使用官方下载链接
-3. **链接不可用时的处理**：如果链接无法访问，记录错误并提示用户手动安装
+1. 优先使用内部定制版链接：如果内部定制版链接已填写（非注释状态），使用内部定制版
+2. 回退到官方链接：如果内部定制版链接为空，使用官方下载链接
+3. 链接不可用时的处理：如果链接无法访问，记录错误并提示用户手动安装

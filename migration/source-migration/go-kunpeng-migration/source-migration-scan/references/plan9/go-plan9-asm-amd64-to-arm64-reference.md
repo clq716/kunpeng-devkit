@@ -39,8 +39,8 @@
 - Go arm64 汇编通常将整数寄存器写作 `R0`、`R1` 等，而不是 GAS 的 `X0`、`W0`；32/64 位访问由具体指令及操作数决定。向量寄存器及排列形式按 Go 汇编器文档使用。
 - 不得因为 AAPCS64 将 X19～X28 定义为被调用者保存寄存器，就要求所有 Go 汇编保存同一集合。Go ABI 不沿用通用 C ABI 的被调用者保存规则。
 - 按工具链版本核对专用/保留寄存器，例如 arm64 的平台寄存器 R18、Go `g` 寄存器 R28，以及 R16/R17 的临时用途、R29 的帧指针和 R30 的链接寄存器；不得任意用作普通临时寄存器。
-- `FP` 是参数访问的伪寄存器，不是硬件帧指针。硬件栈指针在 Go arm64 汇编中使用 `RSP`，不要混淆伪 `SP` 与硬件栈指针。FP 只能作数据搬运源（`MOVD offset+32(FP), R15`），**不能直接参与 ALU 运算**——`ADD offset+32(FP), R8, R8` 报 `illegal combination`，先装载再相加。
-- 同包符号必须带中间点前缀 `·`（如 `·myTable`）。漏写时**编译期不报错、链接期报** `relocation target xxx not defined`，且报错位置在使用方包的测试二进制、与根因文件不同包，定位时注意跳转。
+- `FP` 是参数访问的伪寄存器，不是硬件帧指针。硬件栈指针在 Go arm64 汇编中使用 `RSP`，不要混淆伪 `SP` 与硬件栈指针。FP 只能作数据搬运源（`MOVD offset+32(FP), R15`），不能直接参与 ALU 运算（`ADD offset+32(FP), R8, R8` 会报 `illegal combination`，需先装载再相加）。
+- 同包符号必须带中间点前缀 `·`（如 `·myTable`）。漏写时编译期不报错、链接期报 `relocation target xxx not defined`，且报错位置在使用方包的测试二进制、与根因文件不同包，定位时注意跳转。
 - amd64 与 arm64 都是 64 位架构，不少 ABI0 签名的 FP 偏移相同；不能断言偏移必然不同，也不能未经核对直接复用。以签名、类型大小/对齐和 ABI 为依据重新核对。
 - `TEXT` 的帧大小、参数/返回区大小、调用其他函数时的 LR/栈处理、栈增长和 GC 元数据按官方文档核对。栈对齐需满足 arm64 工具链约束，尤其是硬件 SP 的 16 字节对齐要求。
 - `NOSPLIT`、`NOFRAME`、指针栈槽等不是可随意添加的优化标记；非叶子函数和包含指针的局部栈帧需要单独审查。
@@ -79,18 +79,18 @@ MOVD R2, (R1)
 - 手写时按操作的同步语义选择 acquire/release、独占访问循环或 LSE 指令；不能统一要求给每个操作添加 `DMB/DSB`。
 - 核对访问宽度、自然对齐、CAS 返回语义、失败重试和发布/读取顺序。压力测试通过不能代替内存模型推理。
 
-**Go arm64 汇编器语义差异速查（实测，书写/评审候选手册必核）**：
+Go arm64 汇编器语义差异速查（实测，书写或评审候选手册必核）：
 
-- **双操作数指令目的在后**：`CMP`/`CLZ`/`RBIT`/`EOR`/`NEG` 等——`CLZ R19, R14` 是 R14→R19（与 GAS 相反）
-- **`CMP Ra, Rb` ⇒ flags = Rb − Ra**（条件分支读"后减前"，与 GAS 方向不同——先探针核实再写分支）
-- **`RBIT`+`CLZ` 是尾零习语**（BSF 对应）；BSR（最高位）用 `CLZ` + `MOVD $62; SUB`
-- **无内存算术**：直方图自增等必须 load-add-store 三步，不能 `ADDL offset(FP)`
-- **FP 伪寄存器只作装载源**，不参与 ALU 运算（先 `MOVD offset+32(FP), R15` 再运算）
-- **同包符号带中间点 `·`**：漏写时编译期不报、链接期报 `relocation target not defined`（在使用方包）
-- **索引寻址不支持 `offset(R0)(R1)` 组合**；变长移位 `LSLV/LSRV/ASRV/RORV`、`BZHI`、`PRFM` 无助记符 → WORD（见 [go116-word-encoding.md](go116-word-encoding.md)）
-- **CSEL 全条件码可用**：GT/LT/GE/LE/EQ/NE/HS/LS/HI/LO/MI/PL/VS/VC——条件在先、目的在后（`CSEL GT, R10, R12, R12` = if GT then R10 else R12 → R12）
-- **LSLV/LSRV 非常规边界**：移位量来自寄存器且 ≥64 时结果为 0（LSLV/LSRV 无符号）；Go 汇编器不支持助记符但语义遵循 ARM ARM
-- **VMOV 向量↔通用**：`VMOV R2, V13.D[1]`（读 D1 lane）、`VMOV V13.D[0], R22`、`VDUP R5, V1.B16`（广播）——均可用，与 GAS 语法一致
+- 双操作数指令目的在后：`CMP`/`CLZ`/`RBIT`/`EOR`/`NEG` 等（如 `CLZ R19, R14` 是 R14→R19，与 GAS 相反）
+- `CMP Ra, Rb` 表示 `flags = Rb − Ra`（条件分支读"后减前"，与 GAS 方向不同，先探针核实再写分支）
+- `RBIT`+`CLZ` 是尾零习语（BSF 对应）；BSR（最高位）用 `CLZ` + `MOVD $62; SUB`
+- 无内存算术：直方图自增等必须 load-add-store 三步，不能 `ADDL offset(FP)`
+- FP 伪寄存器只作装载源，不参与 ALU 运算（先 `MOVD offset+32(FP), R15` 再运算）
+- 同包符号带中间点 `·`：漏写时编译期不报、链接期报 `relocation target not defined`（在使用方包）
+- 索引寻址不支持 `offset(R0)(R1)` 组合；变长移位 `LSLV/LSRV/ASRV/RORV`、`BZHI`、`PRFM` 无助记符 → WORD（见 [go116-word-encoding.md](go116-word-encoding.md)）
+- CSEL 全条件码可用：GT/LT/GE/LE/EQ/NE/HS/LS/HI/LO/MI/PL/VS/VC，条件在先、目的在后（`CSEL GT, R10, R12, R12` = if GT then R10 else R12 → R12）
+- LSLV/LSRV 非常规边界：移位量来自寄存器且 ≥64 时结果为 0（LSLV/LSRV 无符号）；Go 汇编器不支持助记符但语义遵循 ARM ARM
+- VMOV 向量↔通用：`VMOV R2, V13.D[1]`（读 D1 lane）、`VMOV V13.D[0], R22`、`VDUP R5, V1.B16`（广播）均可用，与 GAS 语法一致
 - LSE 等扩展需要目标 CPU/工具链支持或特性检测与回退，不得假定所有鲲鹏处理器都具备相同扩展。
 
 ### 2.4 向量与 CPU 特性

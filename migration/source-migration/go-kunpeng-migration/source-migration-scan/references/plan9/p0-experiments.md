@@ -21,7 +21,7 @@
 4. 记录：可行路线列表、每条的 SVE 指令语法差异、运行期检测方式（`prctl(PR_SVE_GET_VL)`，见 [go116-word-encoding.md](go116-word-encoding.md) §4）。
 
 判定：
-- 有任一路线可行 → 候选生成采用（优先 B > C，可维护性排序：原生助记符优先，其次 WORD；编码生成方式的细分见 plan9-operator-workflow.md「SIMD 前置门禁（P0）与内核分派」工具链路线表——C 家族中 C'（gcc+objdump 提取编码）为鲲鹏 920 实测推荐，已作为 WORD 编码的默认生成路径，见 go116-word-encoding.md）
+- 有任一路线可行 → 候选生成采用（优先 B > C，可维护性排序：原生助记符优先，其次 WORD；编码生成方式的细分见 plan9-operator-workflow.md「SIMD 前置门禁（P0）与内核分派」工具链路线表，C 家族中 C' 即 gcc+objdump 提取编码为鲲鹏 920 实测推荐，已作为 WORD 编码的默认生成路径，见 go116-word-encoding.md）
 - 全部不可行 → SVE 候选生成阻塞，需评估等待上游或自建汇编器
 
 ## P0-2 抢占安全
@@ -46,8 +46,8 @@
 目的：确认目标机的 SVE 真实能力与 perf 可用事件。
 
 步骤：
-1. `grep sve /proc/cpuinfo` —— 确认 SVE 标志存在。若无：老 920（TaiShan V110，仅 NEON），方案经济性重算，考虑 NEON 主线。
-1a. **auxv 可信性检查（920B 实测教训）**：对比 `getauxval AT_HWCAP` 的 SVE/ASIMD 位与 cpuinfo——沙箱可能屏蔽 auxv（cpuinfo 报 SVE、C 探针可执行，但 auxv 位缺失）。auxv 不可信时，分发检测层不得依赖 Go runtime `cpu.ARM64.HasSVE`，改用 `prctl(PR_SVE_GET_VL)`（不经 auxv）或 `/proc/cpuinfo` Features 解析（见 go116-word-encoding.md §4）。
+1. `grep sve /proc/cpuinfo`：确认 SVE 标志存在。若无，属老 920（TaiShan V110，仅 NEON），方案经济性重算，考虑 NEON 主线。
+1a. auxv 可信性检查（920B 实测）：对比 `getauxval AT_HWCAP` 的 SVE/ASIMD 位与 cpuinfo，沙箱可能屏蔽 auxv（cpuinfo 报 SVE、C 探针可执行，但 auxv 位缺失）。auxv 不可信时，分发检测层不得依赖 Go runtime `cpu.ARM64.HasSVE`，改用 `prctl(PR_SVE_GET_VL)`（不经 auxv）或 `/proc/cpuinfo` Features 解析（见 go116-word-encoding.md §4）。
 2. 读实际 VL，三种方式交叉验证：
    - C 探测程序（learn.arm.com 官方实例）：`#include <arm_sve.h>` 后打印 `svcntb()`（返回 VL 字节数），用 `gcc -march=armv8-a+sve` 编译。注意：硬件不支持 SVE 时该程序以 illegal instruction 崩溃，这本身就是探测手段之一。
    - `/proc/sys/abi/sve_default_vector_length`（系统默认 VL）
@@ -57,7 +57,7 @@
 5. perf 择优基准确认：在目标机上验证择优流程（见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) Step 4，执行器 `plan9_verify_entries.py`）的采样能跑通（依赖一个已通过 P0-1 的最小 SVE 函数）。
 
 判定：
-- sve 标志在 + VL 有收益 + PMU 清单非空 → 确定性进入 SVE 候选评估
+- sve 标志在 + VL 有收益 + PMU 清单非空 → 直接进入 SVE 候选评估
 - 任何一项不成立 → 降级采用 NEON / 标量为主线
 
 （P0-1 实测产出的 ISA 知识与工具链注意项归 arm64-performance-patterns.md 定式 9 与工作流工具链路线表，本文只保留门禁定义与判定。）

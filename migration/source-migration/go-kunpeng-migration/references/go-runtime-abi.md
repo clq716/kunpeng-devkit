@@ -6,23 +6,23 @@
 > 权威来源：`src/runtime/abi-internal.md` 与 `src/runtime/asm_arm64.s` / `asm_amd64.s`。
 > Go 大版本升级时本表须重新核对（内部 ABI 非 Go 兼容性承诺的一部分）。
 
-## 1. 闭包上下文寄存器（最高频错因）
+## 1. 闭包上下文寄存器（常见错因）
 
 | 架构 | 寄存器 | 语义 |
 |---|---|---|
-| amd64 | **RDX** | 闭包上下文指针（funcval 地址） |
-| arm64 | **R26** | 闭包上下文指针（funcval 地址） |
+| amd64 | RDX | 闭包上下文指针（funcval 地址） |
+| arm64 | R26 | 闭包上下文指针（funcval 地址） |
 
-**关键事实**：`makeFuncStub` / `callReflect` 入口**第一件事**就是读该寄存器：
+`makeFuncStub` / `callReflect` 在入口处首先读取该寄存器：
 
 - amd64：`MOVQ DX, ctx`（`runtime/asm_amd64.s`）
 - arm64：`MOVD R26, 32(RSP)`（`runtime/asm_arm64.s`）
 
-**迁移含义**：
-- amd64 上 `MOVQ double, DX; JMP (DX)` 的正确 arm64 对应是
-  `MOVZ/MOVK → R26` + `LDR R17, [R26]` + `BR (R17)`——**不是**任意非参数寄存器。
-- 初版用 R17 装载 funcval 会导致 R26 在进入 makeFuncStub 前被覆盖，
-  所有经 `reflect.MakeFunc` 构造的函数桩在运行时读垃圾 rtype 而崩溃（SIGSEGV）。
+迁移要求：
+- amd64 上 `MOVQ double, DX; JMP (DX)` 在 arm64 上必须对应
+  `MOVZ/MOVK → R26` + `LDR R17, [R26]` + `BR (R17)`，不能用任意非参数寄存器。
+- 若用 R17 装载 funcval，R26 在进入 `makeFuncStub` 前不会被正确设置，
+  导致经 `reflect.MakeFunc` 构造的函数桩在运行时读到无效 `rtype` 而触发 SIGSEGV。
 - 映射规则：C06（间接调用）、C92（受限间接跳转）、S162（MOVZ/MOVK 立即数装载）。
 
 ## 2. 寄存器角色总表
@@ -30,22 +30,22 @@
 | 角色 | amd64 | arm64 | 迁移约束 |
 |---|---|---|---|
 | 整数参数 0–15 | AX, BX, CX, DI, SI, R8, R9, R10, R11, R12, R13, R14, R15（前 9 个传参，后 4 个保留） | R0–R15（前 16 个传参，16 参起落栈） | 参数计数与栈布局按各自 ABI 独立计算 |
-| 闭包上下文 | RDX（同时是整数第 3 参数） | R26（**专用于闭包**，非参数寄存器） | arm64 侧 R26 不参与参数传递 |
+| 闭包上下文 | RDX（同时是整数第 3 参数） | R26（专用于闭包，非参数寄存器） | arm64 侧 R26 不参与参数传递 |
 | 链接器临时 | — | R17, R16 | 入口处无活值；可用作 LDR/BR 的临时 |
-| REGTMP | R15 | R27 | 汇编器内部使用，**不得触碰** |
-| g（Goroutine） | R14 | R28 | **不得触碰** |
+| REGTMP | R15 | R27 | 汇编器内部使用，不得触碰 |
+| g（Goroutine） | R14 | R28 | 不得触碰 |
 | FP（帧指针） | RBP | R29 | 仅在有帧的函数中合法 |
 | LR（链接寄存器） | —（栈上） | R30 | arm64 特有；叶子函数可不保存 |
 | 平台保留 | — | R18 | Linux 上未使用，但仍视为保留 |
 | SP | RSP | RSP / R31 | 各自 ABI 独立管理 |
 | 零寄存器 | — | ZR / R31 | `MOVD ZR, Rn` 清零 |
 
-## 3. 自修改代码的 i-cache 合同
+## 3. 自修改代码的 i-cache 行为
 
 | 架构 | 行为 |
 |---|---|
 | amd64 | 数据与指令缓存自动一致；写入后可直接执行（无需显式刷新） |
-| arm64 | **不自动一致**；修改代码后必须 `DC CVAC → DSB → IC IVAU → DSB → ISB` 序列刷新，否则执行旧指令 |
+| arm64 | 不自动一致；修改代码后必须执行 `DC CVAC → DSB → IC IVAU → DSB → ISB` 序列刷新，否则会执行旧指令 |
 
 刷新例程见优化库 region 模板 `flush-icache`；接入时机为写入后、恢复 RX 权限前。
 

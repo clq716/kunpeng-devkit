@@ -1,12 +1,12 @@
 # 离线依赖预检（弱网/离线鲲鹏环境）
 
-> 目标环境通常为离线或受限网络（proxy.golang.org / sum.golang.org 不可达）。本清单把迁移全程所需的网络获取**前置到有网环境一次性完成**，迁移机上只做本地读取。阶段 1 环境检测和阶段 2 依赖分析报告是本清单的输入。
+> 目标环境通常为离线或受限网络（proxy.golang.org / sum.golang.org 不可达）。迁移全程所需的网络获取须在有网环境提前完成，迁移机上只做本地读取。阶段 1 环境检测和阶段 2 依赖分析报告是预下载的输入。
 
 ## 1. 提取器构建（CPG，阶段 4）
 
 `scripts/plan9-cfg/` 已内置 `vendor/`（gasm-sdk v0.38.0，约 1.5MB），模块不再需要代理。剩余唯一网络点是 Go 工具链版本（`prepare.py` 钉死 go1.27.3），离线时用预下载 tarball 满足：
 
-> **镜像约定（国内网络实测）**：`go.dev`、`proxy.golang.org`、`sum.golang.org`、`github.com/releases` 直连均不可达或极慢。国内可达替换——Go tarball：`https://mirrors.aliyun.com/golang/`（实测 200，首选）/ `https://golang.google.cn/dl/`（官方中国镜像，备选）；Go 模块代理：`https://goproxy.cn` / `https://goproxy.io`（实测 200）；github releases 加速：前缀 `https://ghfast.top/` 或 `https://gh-proxy.com/`（第三方代理有时效性，失效时更换）。本文件所有下载命令已按此约定书写，**禁止在迁移执行中直连 go.dev / proxy.golang.org / github.com 下载**。
+> 镜像约定（国内网络实测）：`go.dev`、`proxy.golang.org`、`sum.golang.org`、`github.com/releases` 直连均不可达或极慢。国内可达替换为：Go tarball 用 `https://mirrors.aliyun.com/golang/`（实测 200，首选）或 `https://golang.google.cn/dl/`（官方中国镜像，备选）；Go 模块代理用 `https://goproxy.cn` / `https://goproxy.io`（实测 200）；github releases 加速前缀用 `https://ghfast.top/` 或 `https://gh-proxy.com/`（第三方代理有时效性，失效时更换）。以下下载命令已按此约定书写，禁止在迁移执行中直连 `go.dev` / `proxy.golang.org` / `github.com` 下载。
 
 ```bash
 # 有网机器：预下载 go1.27.3 工具链（amd64 与 arm64 各一份，阿里云镜像实测可达）
@@ -23,9 +23,9 @@ python3 -B "$SKILL_DIR/scripts/plan9-cfg/prepare.py" \
 find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 期望 0
 ```
 
-有网机器默认 `--goproxy` 已指向国内可达镜像（**goproxy.cn 优先**，goproxy.io 兜底——io 镜像在大文件下载上实测出现过 TLS 超时）；`GOVCS=*:off` 使 `direct` 回退无效，代理是唯一在线通道。在线路径首次会下载 ~250MB 工具链模块（数分钟，超时已放宽到 900s），缓存随 `$WORK_DIR` 持久化，续跑不重复下载；**有 tarball 时优先 `--build-go`**，不必走该下载。
+有网机器默认 `--goproxy` 已指向国内可达镜像（`goproxy.cn` 优先，`goproxy.io` 兜底，因为 io 镜像在大文件下载上实测出现过 TLS 超时）；`GOVCS=*:off` 使 `direct` 回退无效，代理是唯一在线通道。在线路径首次会下载 ~250MB 工具链模块（数分钟，超时已放宽到 900s），缓存随 `$WORK_DIR` 持久化，续跑不重复下载；有 tarball 时优先用 `--build-go`，不必走该下载。
 
-**`GOSUMDB` 注意（2026-11-21 实测教训）**：**工具链模块下载强制要求 checksum database 校验，`GOSUMDB=off` 会被 Go 直接拒绝**（错误：`verifying module: checksum database disabled by GOSUMDB=off`）——gasm-sdk 已 vendor 化不受影响，但工具链自动下载路径会被此设置卡死。因此默认 `GOSUMDB` 保持启用（校验记录经 GOPROXY 的 sumdb 透传获取，goproxy.cn / goproxy.io 均支持）；仅在使用 `--build-go` 提供完整工具链、完全无下载的离线主机上才传 `--gosumdb=off`。prepare.py 会对「launcher 版本低于 1.27.3 且 GOSUMDB=off」组合快速失败并给出可操作提示。
+`GOSUMDB` 注意（2026-11-21 实测）：工具链模块下载要求 checksum database 校验，`GOSUMDB=off` 会被 Go 直接拒绝（错误：`verifying module: checksum database disabled by GOSUMDB=off`）。gasm-sdk 已 vendor 化不受影响，但工具链自动下载路径会被此设置卡死。因此默认 `GOSUMDB` 保持启用（校验记录经 GOPROXY 的 sumdb 透传获取，goproxy.cn / goproxy.io 均支持）；仅在使用 `--build-go` 提供完整工具链、完全无下载的离线主机上才传 `--gosumdb=off`。`prepare.py` 会对「launcher 版本低于 1.27.3 且 GOSUMDB=off」组合直接报错并给出操作提示。
 
 ## 2. 预下载清单（有网机器按阶段 1/2 产出执行）
 
@@ -57,6 +57,6 @@ GOMODCACHE="$WORK_DIR/downloads/gomodcache/pkg/mod" GOPROXY=off <go> build ./...
 export GOROOT="$WORK_DIR/build/go" && export PATH="$GOROOT/bin:$PATH"
 ```
 
-## 4. 失败升级（硬约束关联）
+## 4. 失败处理
 
-提取器 prepare 失败的升级条款见 [plan9-operator-workflow.md](plan9-operator-workflow.md) 阶段 4：**禁止静默降级**，必须写待确认项交用户决策。本清单执行完毕后，提取器构建应可在完全断网环境复现成功。
+提取器 `prepare` 失败的处理要求见 [plan9-operator-workflow.md](plan9-operator-workflow.md) 阶段 4：禁止静默降级，必须写入待确认项交用户决策。按上述清单准备完毕后，提取器可在断网环境构建成功。
