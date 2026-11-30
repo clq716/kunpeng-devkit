@@ -508,3 +508,16 @@ def test_operator_report_scan_dir_deduplicates_screen_and_final(tmp_path):
     assert "BenchmarkSum/Old" not in md
     assert "0.720 (+28.0%)" in md
     assert "other/FailedOp" not in md
+
+
+def test_load_variant_accepts_avo_route(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    entry = {"entry": "Decode", "package_dir": "pkg"}
+    v = plan9_verify_entries.load_variant(
+        tmp_path,
+        entry,
+        {"id": "arm64-avo", "tree": ".", "migration": "avo"},
+        baseline=False,
+    )
+    assert v["migration"] == "avo"
+    assert v["perf_opt_in"] is True

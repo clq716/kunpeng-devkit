@@ -74,7 +74,10 @@ def test_progressive_disclosure_and_doc_hygiene():
     stale_rx = re.compile(
         r"六阶段|阶段\s*6|Phase\s*6|fix_history\.txt|source_changes\.txt|"
         r"stage_2_pending_items\.md|bodies\.py|zstd-fse|"
-        r"回滚纯\s*Go|保持纯\s*Go|纯\s*Go\s*替代|纯\s*Go\s*已最快|纯\s*Go\s*基线或回退"
+        r"回滚纯\s*Go|保持纯\s*Go|纯\s*Go\s*替代|纯\s*Go\s*已最快|纯\s*Go\s*基线或回退|"
+        r"env_provision\.sh|go1\.27\.3|has_real_arm64_codegen\s*==\s*true|"
+        r"gcc\s*\+\s*objdump|gcc\s+-march|共享参考|仅在\s*profile\s*确认|"
+        r"仅无纯\s*Go\s*回退且必需时保留汇编|紧急调试需加\s*--allow-partial"
     )
     buzz_rx = re.compile(
         r"闭环|硬闸门|重门禁|定轨|建账|销账|打通|止损|挤爆|暴跌|健康体检|健康诊断|"
@@ -170,3 +173,23 @@ def test_exception_handling_doc_and_good_bad_cases_present():
     ):
         txt = (SKILL / rel).read_text(encoding="utf-8")
         assert "正例（Good）" in txt and "反例（Bad）" in txt, f"Missing Good/Bad case in {rel}"
+
+
+def test_referenced_skill_scripts_all_exist():
+    existing = {
+        p.relative_to(SCRIPTS).as_posix()
+        for p in SCRIPTS.rglob("*")
+        if p.is_file() and "vendor" not in p.parts
+    }
+    md_files = sorted(
+        p for p in SKILL.rglob("*.md")
+        if not any(part in p.parts for part in ("vendor", "__pycache__", ".ruff_cache", ".git"))
+    )
+    missing = []
+    for md in md_files:
+        txt = md.read_text(encoding="utf-8")
+        for m in re.finditer(r"scripts/([A-Za-z0-9_./-]+\.(?:py|sh))", txt):
+            ref = m.group(1)
+            if ref not in existing:
+                missing.append(f"{md.relative_to(SKILL)} -> scripts/{ref}")
+    assert not missing, f"Nonexistent scripts referenced in docs: {missing}"
