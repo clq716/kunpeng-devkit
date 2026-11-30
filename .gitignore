@@ -17,3 +17,4 @@ migration/application-migration/cpp-kunpeng-migration/sourcecode-build-verify-wo
 /.zcode/
 /source-migration-doc/
 /.vscode
+/AGENTS.md

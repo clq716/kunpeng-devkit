@@ -6,7 +6,7 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v7.8）
+# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v7.9）
 
 ## 基本原则
 
@@ -18,16 +18,23 @@ metadata:
 6. 包级并行与交付检查：Phase 4 由 `next-batch` + `wt-add/wt-merge` 按包并行派发子 Agent；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。
 7. 按需加载、保持通用、不在 Skill 内嵌自测：参考文档按触发条件读取，禁止启动时批量预读。
 
-## 工作目录初始化
+## 工作目录约定
+
+**在开始任何操作前，先确定任务目录并创建统一工作目录**。任务根目录固定为 `/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks`，每次新建迁移都在这之下创建独立的 `taskId` 子目录；迁移全程只在任务目录内进行，原始源码目录不做任何修改。任务根缺少写权限时，按 [exception-handling.md](references/exception-handling.md) 反问确认可写目录或准备目录。
 
 ```bash
 SOURCE_ROOT=<原始项目绝对路径>
-WORKSPACE_ROOT=<IDE工作区根目录绝对路径>
-WORK_DIR="$(dirname "$WORKSPACE_ROOT")/$(basename "$WORKSPACE_ROOT")-arm-migration"
+TASKS_ROOT=/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks
+TASK_ID="$(basename $SOURCE_ROOT)-$(date +%Y%m%d-%H%M%S)"   # 同名目录已存在时追加 -2、-3
+WORK_DIR="$TASKS_ROOT/$TASK_ID"
 PROJECT_ROOT="$WORK_DIR/source"
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" init --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
-python3 -B "$SKILL_DIR/scripts/state_manager.py" init --work-dir "$WORK_DIR" --source-root "$SOURCE_ROOT"
+python3 -B "$SKILL_DIR/scripts/state_manager.py" init --work-dir "$WORK_DIR" --source-root "$SOURCE_ROOT" --task-id "$TASK_ID"
 ```
+
+> `taskId` 规则：`<源码目录名>-<YYYYMMDD-HHMMSS>`；同一秒重复时追加 `-2`、`-3` 兜底，保证每个项目、每次迁移的目录都不同。`taskId` 同时写入 `reports/migration_state.json` 的 `task_id` 字段，中断重跑或压缩恢复时以它定位 `WORK_DIR`。
+
+**任务复用（启动时检查）**：执行上面两条 `init` 前，扫描 `$TASKS_ROOT/*/reports/migration_state.json`：若存在 `source_root` 与本次源码目录相同、且 Phase 1–5 仍有未结束（无 `end`）阶段的任务，询问用户「继续 taskId=`<id>`（保留已有进度，沿用该 `WORK_DIR` 并跳过两条 `init`）／ 新建任务（按上述规则生成新 `taskId`）」。选择新建时不受旧任务干扰；`migration_workspace.py init` 遇到已存在副本会拒绝并提示 Resume，严禁删除或重建旧副本。
 
 > 异常处理与反问：若用户输入缺少源码路径、目标机非鲲鹏 ARM64 或脚本报错/返回空结果，先按 [exception-handling.md](references/exception-handling.md) 反问或降级，禁止盲目猜测。
 

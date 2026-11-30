@@ -1,12 +1,12 @@
 {
  "schema_version": 1,
  "test_version": "20261130-1",
- "started": "2026-11-30T20:53:23",
+ "started": "2026-11-30T21:05:05",
  "env": {
   "python": "3.14.4",
   "machine": "x86_64",
   "node": "DESKTOP-5UHGQC1",
-  "go": false
+  "go": true
  },
  "stages": [
   {
@@ -42,21 +42,7 @@
      "id": "scripts:pytest",
      "file": "testcases/test_scripts",
      "status": "pass",
-     "detail": "rc=0 88 passed in 12.56s"
-    }
-   ],
-   "counts": {
-    "pass": 1
-   }
-  },
-  {
-   "name": "remote",
-   "items": [
-    {
-     "id": "remote:arm64-verify",
-     "file": "plan9_asset_selftest.py",
-     "status": "pass",
-     "detail": "{\"passed\": true, \"compiled_standard_kernel_tiers\": 15, \"batch_variants\": 4, \"batch_total_words\": 861, \"go_runs\": {\"go1.16\": \"PASS\", \"go1.26\": \"PASS\"}}"
+     "detail": "rc=0 88 passed in 13.70s"
     }
    ],
    "counts": {
@@ -70,7 +56,7 @@
      "id": "skill-tree-unchanged",
      "file": "/home/ashes/Workspace/kunpeng-devkit_dev/migration/source-migration/go-kunpeng-migration",
      "status": "pass",
-     "detail": "185bbfa53fa0b680"
+     "detail": "62622b9b316c5512"
     }
    ],
    "counts": {
@@ -79,5 +65,5 @@
   }
  ],
  "problems": [],
- "finished": "2026-11-30T20:54:27"
+ "finished": "2026-11-30T21:05:20"
 }

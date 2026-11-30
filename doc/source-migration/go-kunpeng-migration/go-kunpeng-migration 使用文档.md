@@ -97,8 +97,8 @@ Skill 没有规定的固定口令，助手按意图触发：把 Go 项目适配�
 **耗时与续跑**
 
 - 耗时取决于项目规模和汇编数量，事先不可知。
-- 工作目录默认是 `<工作区名>-arm-migration`，与工作区同级。
-- 中断后在同一个 `WORK_DIR` 续跑：先执行 `migration_workspace.py check`，`plan9_migrate.py` 加 `--resume`。
+- 工作目录固定在 `/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks/<源码目录名>-<YYYYMMDD-HHMMSS>`（每次迁移独立 `taskId` 子目录，重名追加 `-2`、`-3`）。
+- 中断后在同一个 `WORK_DIR` 续跑：启动时的任务复用检查会按 `source_root` 找到未完成任务，询问继续或新建；先执行 `migration_workspace.py check`，`plan9_migrate.py` 加 `--resume`。
 - 大项目按阶段拆分会话。
 
 **预期收益**

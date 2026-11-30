@@ -123,6 +123,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     doc: Dict[str, Any] = {
         "schema_version": 3,
         "source_root": str(args.source_root),
+        "task_id": str(args.task_id or Path(args.work_dir).name),
         "work_dir": str(args.work_dir),
         "created_at": now_iso(),
         "track": None,
@@ -1278,6 +1279,7 @@ def main() -> int:
     p_init = sub.add_parser("init")
     p_init.add_argument("--work-dir", required=True, type=Path)
     p_init.add_argument("--source-root", required=True, type=Path)
+    p_init.add_argument("--task-id", default=None, help="Task directory name under $TASKS_ROOT (defaults to basename of work dir)")
 
     p_ph = sub.add_parser("phase")
     p_ph.add_argument("--work-dir", required=True, type=Path)
