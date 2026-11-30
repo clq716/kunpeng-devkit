@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""测试用例注册表与跳过规则 (供 verify_all.py / remote_runner.py 使用)。
+"""测试用例注册表与跳过规则 (供 verify.py / remote_runner.py 使用)。
 
 - SPECIFIC: 为"值得深度验证"的包手写的测试用例 (按包名 key)。其余包由
   remote_runner 依据 RPM 文件清单自动生成通用用例 (generic)。

@@ -4,16 +4,16 @@
 
 ## 本机 QEMU 虚拟机管理
 
-仅 `local_vm` 模式需要启动本机虚拟机。镜像、固件、内存、vCPU、端口、日志及 monitor 等参数均从 `assets/vm_config.yaml` 的 `vm` 段读取；启动与生命周期由 `scripts/vm_ctl.py` 管理：
+仅 `local_vm` 模式需要启动本机虚拟机。镜像、固件、内存、vCPU、端口、日志及 monitor 等参数均从 `assets/vm_config.yaml` 的 `vm` 段读取；启动与生命周期由 `scripts/vm.py` 管理：
 
 ```bash
 cd scripts
-python3 vm_ctl.py start --wait          # 启动并等待 SSH 就绪
-python3 vm_ctl.py status                # 查看 VM 状态及 SSH 端口
-python3 vm_ctl.py stop                  # 优雅关机；可用 --force 强制退出
-python3 vm_ctl.py restart               # 重启
-python3 vm_ctl.py wait-ssh              # 单独等待 SSH 就绪
-python3 vm_ctl.py monitor "info status" # 执行 QEMU HMP 命令
+python3 vm.py start --wait             # 启动并等待 SSH 就绪
+python3 vm.py status                   # 查看 VM 状态及 SSH 端口
+python3 vm.py stop                     # 优雅关机；可用 --force 强制退出
+python3 vm.py restart                  # 重启
+python3 vm.py wait-ssh                 # 单独等待 SSH 就绪
+python3 vm.py monitor "info status"    # 执行 QEMU HMP 命令
 ```
 
 镜像应为可启动的 qcow2（含 GPT/EFI 引导）。TCG 软模拟启动可能需要数分钟；具体等待时间取决于宿主机和镜像。不要依赖某台机器的绝对路径或固定 QEMU 参数，实际配置以 `vm_config.yaml` 为准。

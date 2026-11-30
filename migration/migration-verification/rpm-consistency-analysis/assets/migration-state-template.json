@@ -1,0 +1,68 @@
+{
+  "task_id": "<TASK_ID，仓库模式如 openEuler-22.03-LTS-SP4-to-24.03-LTS-20261130-153000，本地目录模式如 rpms-20261130-153000>",
+  "package_source": "<源 RPM 仓库 URL 或本地 RPM 目录绝对路径>",
+  "work_dir": "<WORK_DIR 绝对路径>",
+  "overall_goal_description": "<用一句话描述本次验证任务，须注明源版本、目标版本与验证范围，如：验证 openEuler 22.03 LTS SP4 aarch64 仓库的全部 RPM 包在 openEuler 24.03 LTS 上能否正确安装且功能可用>",
+  "skill": {
+    "main_skill_md": "migration/migration-verification/rpm-consistency-analysis/SKILL.md"
+  },
+  "timeline": [
+    { "id": 1, "name": "环境检测与准备", "start_time": "<YYYY-MM-DD HH:MM:SS，未开始时为 null>", "end_time": "<YYYY-MM-DD HH:MM:SS，未结束时为 null>" },
+    { "id": 2, "name": "包清单获取与依赖分析", "start_time": null, "end_time": null },
+    { "id": 3, "name": "汇总待确认项与用户确认", "start_time": null, "end_time": null },
+    { "id": 4, "name": "RPM 安装与功能测试", "start_time": null, "end_time": null },
+    { "id": 5, "name": "失败分析与用例补充循环", "start_time": null, "end_time": null },
+    { "id": 6, "name": "验证总结报告", "start_time": null, "end_time": null }
+  ],
+  "phases": [
+    {
+      "id": 1,
+      "name": "环境检测与准备",
+      "goal": "<确认本机工具、验证目标与 RPM 来源具备验证条件，输出环境检测报告与待确认项清单>",
+      "skill_md": "migration/migration-verification/rpm-consistency-analysis/environment-prepare/environment-prepare.md",
+      "status": "pending",
+      "detail": null
+    },
+    {
+      "id": 2,
+      "name": "包清单获取与依赖分析",
+      "goal": "<获取 RPM 包清单与元数据，应用跳过规则并形成验证计划，输出包计划报告与待确认项清单>",
+      "skill_md": "migration/migration-verification/rpm-consistency-analysis/package-plan/package-plan.md",
+      "status": "pending",
+      "detail": null
+    },
+    {
+      "id": 3,
+      "name": "汇总待确认项与用户确认",
+      "goal": "<汇总阶段 1、2 的待确认项并获得用户明确确认，未确认前不得进入阶段 4>",
+      "skill_md": "migration/migration-verification/rpm-consistency-analysis/SKILL.md",
+      "status": "pending",
+      "detail": null
+    },
+    {
+      "id": 4,
+      "name": "RPM 安装与功能测试",
+      "goal": "<先为计划内带可执行文件的包设计功能用例并登记 SPECIFIC，再在验证目标上安装 RPM 并逐用例执行功能测试，落盘逐包报告与原始 JSON>",
+      "skill_md": "migration/migration-verification/rpm-consistency-analysis/rpm-install-test/rpm-install-test.md",
+      "status": "pending",
+      "detail": null
+    },
+    {
+      "id": 5,
+      "name": "失败分析与用例补充循环",
+      "goal": "<分析未通过的包，补充功能用例并重跑，直到全部处理完毕或转人工介入>",
+      "skill_md": "migration/migration-verification/rpm-consistency-analysis/failure-analysis/failure-analysis.md",
+      "status": "pending",
+      "detail": null,
+      "steps": []
+    },
+    {
+      "id": 6,
+      "name": "验证总结报告",
+      "goal": "<生成 report_summary.md 与 verification_summary_report.md，输出各阶段执行时长>",
+      "skill_md": "migration/migration-verification/rpm-consistency-analysis/verification-summary/verification-summary.md",
+      "status": "pending",
+      "detail": null
+    }
+  ]
+}

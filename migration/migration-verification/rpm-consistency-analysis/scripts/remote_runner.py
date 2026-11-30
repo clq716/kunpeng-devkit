@@ -286,6 +286,7 @@ def verify_target(target):
     # 1.5 Obtain RPM files and gather metadata.
     # local_files 模式: 编排器已把 RPM 上传到目标机, 直接用其路径 (跳过 curl 下载);
     # repo 模式 (默认): 从 mirror_base curl 下载到临时目录。
+    local_files = []
     if target.get("local_files"):
         local_files = [os.path.join(work, os.path.basename(p)) for p in target["local_files"]]
         for src, dest in zip(target["local_files"], local_files):
