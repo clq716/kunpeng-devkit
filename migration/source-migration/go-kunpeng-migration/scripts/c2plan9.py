@@ -2041,7 +2041,11 @@ def analyze_unit_health(unit: Dict[str, Any], c_source: str = "") -> Dict[str, A
     if effective_stack > 128 or spill_ops >= 24:
         warnings.append({
             "code": "REG_SPILL",
-            "detail": f"Stack frame {effective_stack}B with {spill_ops} SP load/store op(s) (>128B or >=24 ops); high register pressure causes stack spill reloads.",
+            "detail": (
+                f"Stack frame {effective_stack}B with {spill_ops} SP load/store op(s) (>128B or >=24 ops); "
+                "try --opt-level O2/Os, lifting hot struct fields into locals, or outlining cold/slow paths into "
+                "static __attribute__((noinline)) local helpers."
+            ),
         })
     if effective_stack > 384:
         warnings.append({
@@ -2318,6 +2322,9 @@ def _compile_and_lower_with_opt(
         unit, health = run_one(opt_level)
         return opt_level, unit, health, None
 
+    def _eff_stack(u: Dict[str, Any]) -> int:
+        return max(int(u.get("stack_delta_max", 0)), int(u.get("total_stack_max", u.get("stack_delta_max", 0))))
+
     o3_unit, o3_health = run_one("O3")
     o3_codes = {w["code"] for w in o3_health["health_warnings"]}
     if not (o3_codes & {"CODE_BLOAT", "REG_SPILL"}):
@@ -2325,44 +2332,68 @@ def _compile_and_lower_with_opt(
             "mode": "auto",
             "selected": "O3",
             "reason": "O3 passed I-cache & stack-spill health gates directly",
-            "tried": {"O3": {"word_count": o3_unit["word_count"], "stack_delta_max": o3_unit["stack_delta_max"]}},
+            "tried": {
+                "O3": {
+                    "word_count": o3_unit["word_count"],
+                    "stack_delta_max": o3_unit["stack_delta_max"],
+                    "effective_stack": _eff_stack(o3_unit),
+                    "spill_ops": int(o3_unit.get("spill_ops", 0)),
+                }
+            },
         }
 
     candidates: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {"O3": (o3_unit, o3_health)}
     o2_unit, o2_health = run_one("O2")
     candidates["O2"] = (o2_unit, o2_health)
-    if any(w["code"] == "CODE_BLOAT" for w in o2_health["health_warnings"]):
+    if any(w["code"] in ("CODE_BLOAT", "REG_SPILL") for w in o2_health["health_warnings"]):
         os_unit, os_health = run_one("Os")
         candidates["Os"] = (os_unit, os_health)
 
     best_lvl = "O3"
     qualifying: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
+    o3_stack = _eff_stack(o3_unit)
+    o3_spill = int(o3_unit.get("spill_ops", 0))
+    o3_words = int(o3_unit.get("word_count", 0))
     for lvl in ("O2", "Os"):
         if lvl not in candidates:
             continue
         cu, ch = candidates[lvl]
+        cu_stack = _eff_stack(cu)
+        cu_spill = int(cu.get("spill_ops", 0))
+        cu_words = int(cu.get("word_count", 0))
         stack_drop = (
-            (o3_unit["stack_delta_max"] - cu["stack_delta_max"]) >= max(16, int(0.25 * o3_unit["stack_delta_max"]))
-            if o3_unit["stack_delta_max"] > 0
+            (o3_stack - cu_stack) >= max(16, int(0.25 * o3_stack))
+            if o3_stack > 0
+            else False
+        )
+        stack_under_budget = (o3_stack > 128 and cu_stack <= 128)
+        spill_drop = (
+            (cu_stack <= o3_stack and (o3_spill - cu_spill) >= max(6, int(0.25 * o3_spill)))
+            if o3_spill > 0
             else False
         )
         word_drop = (
-            (o3_unit["word_count"] - cu["word_count"]) >= max(10, int(0.20 * o3_unit["word_count"]))
-            if o3_unit["word_count"] > 0
+            (o3_words - cu_words) >= max(10, int(0.20 * o3_words))
+            if o3_words > 0
             else False
         )
-        if stack_drop or word_drop:
+        if stack_drop or stack_under_budget or spill_drop or word_drop:
             qualifying.append((lvl, cu, ch))
 
     if qualifying:
-        qualifying.sort(key=lambda item: (item[1]["stack_delta_max"], item[1]["word_count"]))
+        qualifying.sort(key=lambda item: (_eff_stack(item[1]), int(item[1].get("spill_ops", 0)), item[1]["word_count"]))
         best_lvl = qualifying[0][0]
     best_unit, best_health = candidates[best_lvl]
     return best_lvl, best_unit, best_health, {
         "mode": "auto",
         "selected": best_lvl,
         "tried": {
-            lvl: {"word_count": u["word_count"], "stack_delta_max": u["stack_delta_max"], "spill_ops": u.get("spill_ops", 0)}
+            lvl: {
+                "word_count": u["word_count"],
+                "stack_delta_max": u["stack_delta_max"],
+                "effective_stack": _eff_stack(u),
+                "spill_ops": int(u.get("spill_ops", 0)),
+            }
             for lvl, (u, _) in candidates.items()
         },
     }

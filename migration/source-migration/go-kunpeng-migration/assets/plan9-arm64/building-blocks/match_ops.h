@@ -12,7 +12,7 @@
 #include <arm_sve.h>
 #endif
 
-/* Bounded first-difference (common prefix length) — scalar 8B-word + ctzll (RBIT+CLZ). */
+/* Bounded first-difference (common prefix length) — scalar 8B+4B + ctzll (RBIT+CLZ). */
 static inline int64_t kp_match_len_scalar(const uint8_t *a, const uint8_t *b, int64_t n) {
     int64_t i = 0;
     while (i + 8 <= n) {
@@ -25,6 +25,16 @@ static inline int64_t kp_match_len_scalar(const uint8_t *a, const uint8_t *b, in
         }
         i += 8;
     }
+    if (i + 4 <= n) {
+        uint32_t va, vb;
+        __builtin_memcpy(&va, a + i, 4);
+        __builtin_memcpy(&vb, b + i, 4);
+        uint32_t diff = va ^ vb;
+        if (diff != 0) {
+            return i + (__builtin_ctz(diff) >> 3);
+        }
+        i += 4;
+    }
     while (i < n && a[i] == b[i]) {
         i++;
     }
@@ -32,8 +42,19 @@ static inline int64_t kp_match_len_scalar(const uint8_t *a, const uint8_t *b, in
 }
 
 #if defined(__ARM_NEON)
+/* 8B scalar GPR fast head avoids FP->GPR fmov latency on short matches before 16B NEON loop. */
 static inline int64_t kp_match_len_neon(const uint8_t *a, const uint8_t *b, int64_t n) {
     int64_t i = 0;
+    if (n >= 8) {
+        uint64_t va, vb;
+        __builtin_memcpy(&va, a, 8);
+        __builtin_memcpy(&vb, b, 8);
+        uint64_t diff = va ^ vb;
+        if (diff != 0) {
+            return __builtin_ctzll(diff) >> 3;
+        }
+        i = 8;
+    }
     while (i + 16 <= n) {
         uint8x16_t va = vld1q_u8(a + i);
         uint8x16_t vb = vld1q_u8(b + i);
@@ -54,11 +75,21 @@ static inline int64_t kp_match_len_neon(const uint8_t *a, const uint8_t *b, int6
 #endif
 
 #if defined(__ARM_FEATURE_SVE)
-/* VLA SVE bounded common-prefix scan: zero over-read past n (guard-page safe). */
+/* VLA SVE bounded common-prefix scan with guard-page-safe 8B scalar GPR fast head. */
 static inline int64_t kp_match_len_sve(const uint8_t *a, const uint8_t *b, int64_t n) {
     if (n <= 0) return 0;
     uint64_t i = 0;
     uint64_t un = (uint64_t)n;
+    if (un >= 8) {
+        uint64_t va, vb;
+        __builtin_memcpy(&va, a, 8);
+        __builtin_memcpy(&vb, b, 8);
+        uint64_t diff = va ^ vb;
+        if (diff != 0) {
+            return (int64_t)(__builtin_ctzll(diff) >> 3);
+        }
+        i = 8;
+    }
     svbool_t pg = svwhilelt_b8(i, un);
     while (svptest_any(svptrue_b8(), pg)) {
         svuint8_t va = svld1_u8(pg, a + i);

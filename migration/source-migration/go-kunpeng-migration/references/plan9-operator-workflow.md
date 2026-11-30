@@ -9,7 +9,7 @@
   - 若目标包没有现成 `Benchmark*`，Worker 在独立 worktree 内先运行 `go_verify_gate.py render-bench` 渲染涵盖 `16B..256KB` 的标准微基准测试，再进入快筛与 ABBA 判定（基准已绑定当前入口与纯 Go 对照）。
   - 若原基准仅覆盖单尺寸或噪声过大，也可补充规模微基准。
 - 按 Go 包并行：
-  - 待迁目标 `>= 2` 时，主控循环执行 `state_manager.py next-batch --max-parallel 3` + `migration_workspace.py wt-add`，为至多 3 个不同 Go 包派发干净上下文 Worker。
+  - 待迁目标 `>= 2` 时，主控执行 `state_manager.py next-batch --max-parallel 3` + `wt-add`，按包整组认领（`package_batches`）至多 3 个 Go 包，同包多 `.s` 共享 1 次完整门禁。
   - 测速阶段加锁 `$WORK_DIR/build/bench.lock` 独占 CPU，完成后主控 `wt-merge`；严禁生成 `CONTINUATION_NOTES.md`。
 - 三级时间与调优预算：
   - L1（标准内核快路径，`fast_path=true`）：严格按声明档位编译验证，目标 `≤ 10 分钟`。
@@ -51,7 +51,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/cpg.json" \
 
 - 默认参数 `--opt-level auto`：
   - `c2plan9.py` 默认启用 `auto`，先用 `-O3` 编译并运行 `analyze_unit_health()`；若无 `CODE_BLOAT`/`REG_SPILL` 直接通过。
-  - 若单符号 `> 1000 WORD` 或栈 `> 128B` / `spill_ops >= 24`，自动对比 `-O2`/`-Os` 并在体积或栈显著下降时切换。
+  - 若出现 `CODE_BLOAT` 或 `REG_SPILL`（`> 1000 WORD`、栈 `> 128B` 或 `spill_ops >= 24`），自动对比 `-O2` 与 `-Os`，在栈降入 `<= 128B`、spill 或体积显著下降时切换。
 - C 原型校验、多参数与多函数导出：
   - `c2plan9.py` 默认通过 Clang AST 校验 `--go-sig` 与 C 原型的参数槽位、类型类别和位宽一致性（省略 `--go-sig` 时自动从唯一导出函数推导；单文件多函数可用 `--export-all` 一次导出）。
   - 支持最多 15 个 GPR/栈传参槽位（超出 8 个自动按 AAPCS64 在 `SUB $S, RSP` 前读取 `FP` 并压栈）；超过 7 个栈槽再打包为结构体指针。
@@ -79,20 +79,20 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/cpg.json" \
 2. ABBA 快速筛选（~30 秒）：
    - 执行 `plan9_verify_entries.py run --mode screen --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock"` 对比同树 `-tags <neg_tag>` 纯 Go 基线；
    - 若宽 SIMD / SVE 首轮未胜出、出现 `CODE_BLOAT` / `REG_SPILL` 或主热点增益 `< 10%`，严禁放弃汇编退回纯 Go，必须在预算内切换或调优至紧凑零帧标量或单调用 ARM64 `.s`：
-     1. 拆出慢路径 `always_inline`；
+     1. 热字段升至局部变量（27 GPR），慢路径拆为 `static __attribute__((noinline))` 局部助手，勿 `always_inline`；
      2. 改用 `kp_bitbuf_refill_tail64` 减少 refill 分支；
      3. 把 `ctz` 等长延迟链移出循环携带链；
      4. 切 `--opt-level O2/Os` 并消除重复变体；
-     5. 将热结构体字段提升到 ARM64 局部变量（充分利用 27 GPR）及 1X 合并写回，随后重跑 `--stage fast` + `screen` ABBA。
+     5. 1X 单流采用 4/8 字节寄存器打包写回替代逐字节 `STRB`，随后重跑 `--stage fast` + `screen` ABBA。
 3. 胜出者完整检查与加锁确认：
-   - 确认汇编方案在端到端快筛净胜后，运行完整单包检查（全量功能回归 + `-short -race` + 负向标签 `-short` + `.abi0`）：
+   - 同包全部 `.s` 在快筛净胜后，统一跑 1 次完整单包检查（可重复传 `--asm-file` 汇总检查 `.abi0`）：
      ```bash
      python3 -B "$S/go_verify_gate.py" pkg --stage full \
        --project-root "$WORKER_TREE" --work-dir "$WORK_DIR" --pkg "$PKG_REL" \
        --preflight "$WORK_DIR/reports/preflight.json" \
        --asm-file "$ASM_ARM64_REL" --go "$PROJECT_GO" \
-       --out "$WORK_DIR/build/verify/${TARGET_SLUG}_gate.json"
+       --out "$WORK_DIR/build/verify/${PKG_SLUG}_gate.json"
      ```
    - 运行最终确认测速 `plan9_verify_entries.py run --mode final --rounds-adaptive --gomaxprocs 1 --lock-file "$WORK_DIR/build/bench.lock"`（内置 `>3%` 实用噪声带、`2ns` 底噪及多负载 `geomean <= 0.90` 孤立微输入识别）；
    - 若 `< 128B` 小输入（或 `micro_regressions`）退化 `> 3%`（非单调用全包式短内核时），当场补长度 `cutoff` 复测消除并传 `--cutoff-applied`。
-   - 最后执行 `state_manager.py entry ... --gate-receipt "$WORK_DIR/build/verify/${TARGET_SLUG}_gate.json"` 登记完成。
+   - 包内各目标分别执行 `state_manager.py entry ...`，共用该 `--gate-receipt`（脚本按 `asm_results` 自动提取各自校验字段）登记完成。

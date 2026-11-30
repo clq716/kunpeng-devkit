@@ -683,3 +683,32 @@ int64_t dispatch_jt(int64_t *a, int64_t n, int32_t mode) {
         assert res_sm["go_asm_verified"] is True
         assert "_c2p9_jtbl_0:" in res_sm["asm"]
 
+
+def test_opt_auto_tries_os_on_reg_spill_without_code_bloat(tmp_path, monkeypatch):
+    c_src = tmp_path / "spill.c"
+    c_src.write_text("#include <stdint.h>\nint64_t f(int64_t x) { return x + 1; }\n", encoding="utf-8")
+
+    # REG_SPILL guidance mentions noinline local helpers
+    h = c2plan9.analyze_unit_health({"word_count": 300, "stack_delta_max": 192, "spill_ops": 28}, "")
+    spill_w = next(w for w in h["health_warnings"] if w["code"] == "REG_SPILL")
+    assert "noinline" in spill_w["detail"]
+
+    # Mock O3 & O2 with REG_SPILL (<= 1000 words, no CODE_BLOAT) and Os dropping under <=128B budget
+    def fake_compile(c_path, march, clang_path, extra_cflags=None, opt_level="O3"):
+        spills = {"O3": 26, "O2": 24, "Os": 8}[opt_level]
+        frame = {"O3": 192, "O2": 160, "Os": 96}[opt_level]
+        spill_lines = "\n".join(f"\tstr x0, [sp, #{8 + (i % 8) * 8}]" for i in range(spills))
+        body = "\n".join("\tadd x0, x0, #1" for _ in range(90))
+        return f".text\nf:\n\tsub sp, sp, #{frame}\n{spill_lines}\n{body}\n\tadd sp, sp, #{frame}\n\tret\n"
+
+    monkeypatch.setattr(c2plan9, "compile_c_to_asm", fake_compile)
+    monkeypatch.setattr(c2plan9, "batch_encode_words", lambda insns, *_: [("91000400", x) for x in insns])
+
+    res = c2plan9.transpile(c_src, "func F(x int64) int64", "armv8-a", "clang", "objdump", c_func="f", opt_level="auto")
+    assert res["opt_level"] == "Os"
+    assert res["opt_comparison"]["selected"] == "Os"
+    assert "Os" in res["opt_comparison"]["tried"]
+    assert res["opt_comparison"]["tried"]["O2"]["effective_stack"] == 160
+    assert res["opt_comparison"]["tried"]["Os"]["effective_stack"] == 96
+
+

@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 sys.dont_write_bytecode = True
 
@@ -416,16 +416,20 @@ def verify_asm_and_nm(
     project_root: Path,
     work_dir: Path,
     pkg_spec: str,
-    asm_file: Optional[Path],
+    asm_file: Union[None, Path, Sequence[Path]],
     expect_symbols: List[str],
     timeout_sec: int,
 ) -> Dict[str, Any]:
-    dual_tags_ok = False
-    c2p9_generated = False
-    symbols = list(expect_symbols)
+    if asm_file is None:
+        asm_list: List[Path] = []
+    elif isinstance(asm_file, (str, Path)):
+        asm_list = [Path(asm_file)]
+    else:
+        asm_list = [Path(p) for p in asm_file if p]
 
-    if asm_file:
-        ap = asm_file if asm_file.is_absolute() else (project_root / asm_file)
+    asm_meta: List[Tuple[str, bool, bool, List[str]]] = []
+    for raw_p in asm_list:
+        ap = raw_p if raw_p.is_absolute() else (project_root / raw_p)
         if not ap.is_file():
             return {
                 "step": {
@@ -440,10 +444,24 @@ def verify_asm_and_nm(
                 "abi0_verified": False,
                 "dual_tags_ok": False,
                 "c2plan9_generated": False,
+                "asm_results": {},
             }
-        dual_tags_ok, c2p9_generated, parsed_syms = _inspect_asm_headers(ap)
-        if not symbols:
-            symbols = parsed_syms
+        if not raw_p.is_absolute():
+            rel_key = raw_p.as_posix().lstrip("./")
+        else:
+            try:
+                rel_key = ap.resolve().relative_to(project_root.resolve()).as_posix()
+            except ValueError:
+                rel_key = ap.as_posix()
+        d_ok, c2_ok, parsed_syms = _inspect_asm_headers(ap)
+        asm_meta.append((rel_key, d_ok, c2_ok, parsed_syms))
+
+    dual_tags_ok = bool(asm_meta) and all(d for _, d, _, _ in asm_meta)
+    c2p9_generated = bool(asm_meta) and all(c for _, _, c, _ in asm_meta)
+    if len(asm_meta) == 1 and expect_symbols:
+        symbols = list(dict.fromkeys(expect_symbols))
+    else:
+        symbols = list(dict.fromkeys(list(expect_symbols) + [s for _, _, _, psyms in asm_meta for s in psyms]))
 
     env = build_go_env(work_dir, "linux", "arm64")
     started = time.monotonic()
@@ -462,6 +480,7 @@ def verify_asm_and_nm(
                 "abi0_verified": False,
                 "dual_tags_ok": dual_tags_ok,
                 "c2plan9_generated": c2p9_generated,
+                "asm_results": {},
             }
 
         target_obj: Optional[Path] = out_bin if out_bin.is_file() else None
@@ -491,6 +510,7 @@ def verify_asm_and_nm(
                 "abi0_verified": False,
                 "dual_tags_ok": dual_tags_ok,
                 "c2plan9_generated": c2p9_generated,
+                "asm_results": {},
             }
 
         nm_step = run_step("nm_abi0", [go_bin, "tool", "nm", str(target_obj)], project_root, env, 60)
@@ -500,6 +520,7 @@ def verify_asm_and_nm(
                 "abi0_verified": False,
                 "dual_tags_ok": dual_tags_ok,
                 "c2plan9_generated": c2p9_generated,
+                "asm_results": {},
             }
 
         # Read full nm stdout separately so large binaries aren't truncated at 1500 chars
@@ -511,11 +532,24 @@ def verify_asm_and_nm(
             text=True,
             check=False,
         ).stdout
-        missing = [
-            sym for sym in symbols
-            if not re.search(rf"(?m)\s[Tt]\s+(?:[^\s]*[./·])?{re.escape(sym)}(?:\.abi0)?$", full_nm)
-        ]
-        passed = not missing
+
+        def _sym_present(sym: str) -> bool:
+            return bool(re.search(rf"(?m)\s[Tt]\s+(?:[^\s]*[./·])?{re.escape(sym)}(?:\.abi0)?$", full_nm))
+
+        asm_results: Dict[str, Dict[str, Any]] = {}
+        for key, d_ok, c2_ok, psyms in asm_meta:
+            f_check = list(dict.fromkeys(expect_symbols)) if (len(asm_meta) == 1 and expect_symbols) else list(psyms)
+            f_missing = [sym for sym in f_check if not _sym_present(sym)]
+            asm_results[key] = {
+                "abi0_verified": not f_missing,
+                "dual_tags_ok": d_ok,
+                "c2plan9_generated": c2_ok,
+                "checked_symbols": f_check,
+                "missing_symbols": f_missing,
+            }
+
+        missing = [sym for sym in symbols if not _sym_present(sym)]
+        passed = (not missing) and all(v["abi0_verified"] for v in asm_results.values())
         nm_step["passed"] = passed
         if missing:
             nm_step["rc"] = 1
@@ -527,6 +561,7 @@ def verify_asm_and_nm(
             "c2plan9_generated": c2p9_generated,
             "checked_symbols": symbols,
             "missing_symbols": missing,
+            "asm_results": asm_results,
         }
 
 
@@ -668,6 +703,8 @@ def cmd_pkg(args: argparse.Namespace) -> int:
             "abi0_verified": False,
             "dual_tags_ok": False,
             "c2plan9_generated": False,
+            "asm_files": [p.as_posix() for p in (args.asm_file or [])],
+            "asm_results": {},
             "planned_steps": plan,
         }
         out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -688,6 +725,7 @@ def cmd_pkg(args: argparse.Namespace) -> int:
     abi0_verified = False
     dual_tags_ok = False
     c2p9_generated = False
+    asm_results: Dict[str, Any] = {}
     if all_ok and (args.asm_file or args.expect_symbol):
         nm_info = verify_asm_and_nm(
             args.go,
@@ -702,6 +740,7 @@ def cmd_pkg(args: argparse.Namespace) -> int:
         abi0_verified = bool(nm_info["abi0_verified"])
         dual_tags_ok = bool(nm_info["dual_tags_ok"])
         c2p9_generated = bool(nm_info["c2plan9_generated"])
+        asm_results = dict(nm_info.get("asm_results") or {})
         if not nm_info["step"]["passed"]:
             all_ok = False
 
@@ -715,6 +754,7 @@ def cmd_pkg(args: argparse.Namespace) -> int:
         "abi0_verified": abi0_verified,
         "dual_tags_ok": dual_tags_ok,
         "c2plan9_generated": c2p9_generated,
+        "asm_results": asm_results,
         "neg_tags": neg_tags,
         "receipt_path": str(out_path),
         "steps": steps,
@@ -1096,7 +1136,13 @@ def main() -> int:
     p_pkg.add_argument("--test-run", help="Optional -run regex for Go test step")
     p_pkg.add_argument("--preflight", type=Path, help="Optional preflight.json to auto-detect negative tags")
     p_pkg.add_argument("--neg-tag", action="append", default=[], help="Additional negative fallback tag (repeatable)")
-    p_pkg.add_argument("--asm-file", type=Path, help="Generated *_arm64.s to inspect dual build tags & nm symbols")
+    p_pkg.add_argument(
+        "--asm-file",
+        action="append",
+        default=[],
+        type=Path,
+        help="Generated *_arm64.s to inspect dual build tags & nm symbols (repeatable)",
+    )
     p_pkg.add_argument("--expect-symbol", action="append", default=[], help="Expected symbol in go tool nm (repeatable)")
     p_pkg.add_argument("--go", default="go")
     p_pkg.add_argument("--timeout-sec", type=int, default=180)

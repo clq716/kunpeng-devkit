@@ -6,14 +6,14 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v7.7）
+# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v7.8）
 
 ## 基本原则
 
 1. 双架构兼容与补丁隔离：通过 `//go:build` + `// +build`（兼容 Go 1.16+）或构建配置隔离修改，不破坏 `amd64`；严禁混入无关 Go 语法糖重构（如 `min()`/`for range N`）。
 2. 原始源码只读，补丁交付：全程不得修改 `SOURCE_ROOT`，在 `WORK_DIR/source` 副本内修改验证，收尾导出 `$WORK_DIR/reports/migration.patch`（见 [migration-workspace.md](references/migration-workspace.md)）。
 3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` Plan 9 `.s` 必须产出并验证 `*_arm64.s`，严禁降级 `lightweight`、`simd-only` 或 `pure-go-fallback` / `na`。
-4. 分层验证（先快筛再全量）：Phase 4 单包先跑 `pkg --stage fast` + `screen` ABBA，未胜出则在预算内切换零帧标量或单调用 ARM64 `.s` 调优；胜出后跑 `pkg --stage full` + 加锁 `final` ABBA。严禁对负向标签叠加 `-race`。
+4. 分层验证（先快筛再全量）：Phase 4 单包按目标先跑 `pkg --stage fast` + `screen` ABBA，未胜出则在预算内切零帧标量或单调用 ARM64 `.s` 调优；同包目标全部胜出后合并跑 1 次 `pkg --stage full` + `final` ABBA。严禁对负向标签叠加 `-race`。
 5. Clang `c2plan9` 转译：`> 60` 行、含循环或 SIMD 的内核必须经 freestanding C + `scripts/c2plan9.py`（默认 `--opt-level auto`）生成 `WORD $0x...` Plan 9 `.s`；严禁手改 `NOSPLIT, $0-N` 零帧头。
 6. 包级并行与交付检查：Phase 4 由 `next-batch` + `wt-add/wt-merge` 按包并行派发子 Agent；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。
 7. 按需加载、保持通用、不在 Skill 内嵌自测：参考文档按触发条件读取，禁止启动时批量预读。
@@ -77,11 +77,11 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" confirm \
 
 ### Phase 4：并行 Worktree 与快筛验证（细则见 [plan9-operator-workflow.md](references/plan9-operator-workflow.md)）
 
-主控循环执行 `state_manager.py next-batch --max-parallel 3` + `migration_workspace.py wt-add` 派发 Worker（无基准包先用 `render-bench` 补标准微基准），完成后 `wt-merge` 合入：
+主控执行 `state_manager.py next-batch --max-parallel 3`（按 Go 包整组认领 `package_batches`）+ `migration_workspace.py wt-add` 派发 Worker（无基准包先用 `render-bench` 补标准微基准），完成后 `wt-merge` 合入：
 1. CPG 与布局探测：`plan9-cfg/prepare.py` + `run.py` + `brief.py`，涉及宿主偏移先跑 `go_layout_probe.py inspect`。
 2. 候选生成：`fast_path=true` 只编译声明档位；自定义内核用 `c2plan9.py --opt-level auto` 生成，禁止重复编译等价变体。
-3. 快筛与调优：跑 `go_verify_gate.py pkg --stage fast` + `plan9_verify_entries.py run --mode screen`；未胜出则在预算内切换紧凑零帧标量或单调用 ARM64 `.s`。
-4. 完整验证与登记：对胜出内核跑 `pkg --stage full` + 加锁 `final` ABBA（必要时补长度 `cutoff`），最后执行 `state_manager.py entry --gate-receipt ...`。
+3. 快筛与调优：包内每个 `.s` 跑 `go_verify_gate.py pkg --stage fast` + `plan9_verify_entries.py run --mode screen`；未胜出则在预算内切换紧凑零帧标量或单调用 ARM64 `.s`。
+4. 完整验证与登记：同包全部 `.s` 胜出后统一跑 1 次 `pkg --stage full`（可重复传 `--asm-file`）+ 加锁 `final` ABBA（必要时补长度 `cutoff`），再共用该回执执行 `state_manager.py entry --gate-receipt ...`。
 
 ### Phase 5：全仓回归与交付（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md) 与 [migration-summary/SKILL.md](migration-summary/SKILL.md)）
 

@@ -779,12 +779,34 @@ MODE_DEFAULTS = {
 V7_CANDIDATE_MIGRATIONS = {"operator", "c2plan9", "standard-kernel", "playbook", "synthesized"}
 
 
-def operator_report(results, evidence):
+def _norm_pkg_dir(pkg: Any) -> str:
+    return str(pkg or "").strip().lstrip("./").rstrip("/") or "."
+
+
+def operator_report(results, evidence, state_doc=None):
     members = fusion_members(results)
+    migrated_pkgs = set()
+    migrated_isas_by_pkg = {}
+    if isinstance(state_doc, dict):
+        for t in state_doc.get("required_targets", []) or []:
+            if isinstance(t, dict) and t.get("status") == "migrated":
+                pnorm = _norm_pkg_dir(t.get("package"))
+                migrated_pkgs.add(pnorm)
+                isa = str(t.get("selected_isa") or "").strip().lower()
+                if isa:
+                    migrated_isas_by_pkg.setdefault(pnorm, set()).add(isa)
     applied, samples = [], []
     effects = {"faster": "显著加快", "slower": "显著变慢", "unclear": "差异不明确"}
     for entry in results["entries"]:
         name = entry["package_dir"] + "/" + entry["entry"]
+        pkg_norm = _norm_pkg_dir(entry.get("package_dir"))
+        non_base_ids = [k for k in entry["variants"] if k != entry.get("baseline")]
+        entry_has_accepted = bool(
+            entry.get("selected") and entry.get("selected") != entry.get("baseline")
+        ) or any(
+            (entry["variants"][k] or {}).get("performance") == "已采用"
+            for k in non_base_ids
+        )
         for ident, row in entry["variants"].items():
             if ident == entry.get("baseline"):
                 continue
@@ -811,8 +833,15 @@ def operator_report(results, evidence):
                 geomean_str = f"{float(gm):.3f} ({(1.0 - float(gm)) * 100:+.1f}%)"
             else:
                 geomean_str = "—"
+            perf_label = row.get("performance")
+            if not entry_has_accepted and perf_label == "已测未采用" and pkg_norm in migrated_pkgs:
+                pkg_isas = migrated_isas_by_pkg.get(pkg_norm, set())
+                ident_l = str(ident or "").lower()
+                feats_l = {str(f).lower() for f in (row.get("features") or [])}
+                if len(non_base_ids) == 1 or any(isa in ident_l or isa in feats_l for isa in pkg_isas):
+                    perf_label = "已接入（强制汇编约束）"
             status = " · ".join(
-                filter(None, (row.get("performance"), sel_reason, row.get("reason") or entry.get("reason")))
+                filter(None, (perf_label, sel_reason, row.get("reason") or entry.get("reason")))
             )
             encoding = row.get("encoding") or row.get("migration")
             applied.append(
@@ -912,13 +941,13 @@ def discover_result_entries(scan_dir):
     return entries, spec_paths
 
 
-def render_operator_report_from_dir(scan_dir, out_path):
+def render_operator_report_from_dir(scan_dir, out_path, state_doc=None):
     entries, spec_paths = discover_result_entries(scan_dir)
     if not entries:
         return None
     merged = {"schema_version": 1, "entries": entries, "match_inventories": []}
     evidence = f"{Path(scan_dir).resolve()} ({len(spec_paths)} specs)"
-    document = operator_report(merged, evidence)
+    document = operator_report(merged, evidence, state_doc=state_doc)
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(document, encoding="utf-8")

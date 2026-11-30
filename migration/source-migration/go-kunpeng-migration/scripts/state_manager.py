@@ -242,7 +242,23 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         sys.stderr.write(f"state_manager: WARNING: unconfirmed host/module blockers present: {env_blockers}\n")
 
     doc["track"] = track
-    doc["track_reason"] = args.reason or str(routing.get("reason") or "")
+    if args.reason:
+        doc["track_reason"] = args.reason
+    elif needs_gen_choice:
+        rec_track = str(routing.get("recommended_track") or "")
+        base_reason = str(routing.get("reason") or "")
+        if rec_track and track != rec_track:
+            doc["track_reason"] = (
+                f"User confirmed generator_route={gen_choice} -> track={track} "
+                f"(overriding preflight recommendation {rec_track})"
+            )
+        else:
+            doc["track_reason"] = (
+                f"User confirmed generator_route={gen_choice} -> track={track}"
+                + (f" ({base_reason})" if base_reason else "")
+            )
+    else:
+        doc["track_reason"] = str(routing.get("reason") or "")
 
     for k, v in dec_map.items():
         doc["decisions"][k] = {"choice": v, "note": "Phase 2 confirm", "recorded_at": now_iso()}
@@ -461,17 +477,27 @@ def cmd_next_batch(args: argparse.Namespace) -> int:
     pending = [t for t in targets if t.get("status") == "pending"]
     pending.sort(key=_target_sort_key)
 
-    batch: List[Dict[str, Any]] = []
-    limit = max(1, int(args.max_parallel))
+    pkg_groups: Dict[str, List[Dict[str, Any]]] = {}
     for t in pending:
         pkg = t.get("package") or "."
         if pkg in active_pkgs:
             continue
-        t["status"] = "in_progress"
+        pkg_groups.setdefault(pkg, []).append(t)
+
+    batch: List[Dict[str, Any]] = []
+    package_batches: List[Dict[str, Any]] = []
+    limit = max(1, int(args.max_parallel))
+    for pkg, group in list(pkg_groups.items())[:limit]:
+        for t in group:
+            t["status"] = "in_progress"
+            batch.append(t)
         active_pkgs.add(pkg)
-        batch.append(t)
-        if len(batch) >= limit:
-            break
+        package_batches.append({
+            "package": pkg,
+            "target_ids": [t["id"] for t in group],
+            "target_count": len(group),
+            "targets": group,
+        })
 
     if batch:
         doc["phases"].setdefault("4", {}).setdefault("start", now_iso())
@@ -482,6 +508,7 @@ def cmd_next_batch(args: argparse.Namespace) -> int:
     pending_accel = [a for a in doc.get("accel_tag_targets", []) if a.get("status") == "pending"]
     print(json.dumps({
         "batch": batch,
+        "package_batches": package_batches,
         "remaining_pending": remaining_pending,
         "in_progress_count": in_progress_count,
         "pending_accel_tags": pending_accel,
@@ -634,9 +661,33 @@ def cmd_entry(args: argparse.Namespace) -> int:
             receipt = json.loads(args.gate_receipt.read_text(encoding="utf-8"))
             if not receipt.get("passed"):
                 raise ValueError(f"pkg gate receipt reported failure: {args.gate_receipt}")
-            t["abi0_verified"] = bool(t.get("abi0_verified") or receipt.get("abi0_verified"))
-            t["dual_tags_ok"] = bool(t.get("dual_tags_ok") or receipt.get("dual_tags_ok"))
-            t["c2plan9_generated"] = bool(t.get("c2plan9_generated") or receipt.get("c2plan9_generated"))
+            src_rec = receipt
+            asm_results = receipt.get("asm_results")
+            if isinstance(asm_results, dict) and asm_results:
+                cand_raw = str(args.asm_file or t.get("arm64_file") or "").strip()
+                norm_map = {
+                    Path(str(k)).as_posix().lstrip("./"): v
+                    for k, v in asm_results.items()
+                    if isinstance(v, dict)
+                }
+                if cand_raw:
+                    cand_keys = [cand_raw, Path(cand_raw).as_posix().lstrip("./")]
+                    if args.project_root and Path(cand_raw).is_absolute():
+                        try:
+                            cand_keys.append(Path(cand_raw).resolve().relative_to(args.project_root.resolve()).as_posix())
+                        except ValueError:
+                            pass
+                    matched_rec = next((norm_map[ck] for ck in cand_keys if ck in norm_map), None)
+                    if matched_rec is None:
+                        bname = Path(cand_raw).name
+                        bname_matches = [v for k, v in norm_map.items() if Path(k).name == bname]
+                        if len(bname_matches) == 1:
+                            matched_rec = bname_matches[0]
+                    if matched_rec is not None:
+                        src_rec = matched_rec
+            t["abi0_verified"] = bool(t.get("abi0_verified") or src_rec.get("abi0_verified"))
+            t["dual_tags_ok"] = bool(t.get("dual_tags_ok") or src_rec.get("dual_tags_ok"))
+            t["c2plan9_generated"] = bool(t.get("c2plan9_generated") or src_rec.get("c2plan9_generated"))
             if receipt.get("total_elapsed_s") is not None:
                 t["pkg_gate_elapsed_s"] = receipt["total_elapsed_s"]
         if args.c2plan9_generated or "c2plan9" in args.route or "standard-kernel" in args.route:
@@ -1171,7 +1222,7 @@ def _close_open_phases(doc: Dict[str, Any], work_dir: Optional[Path] = None) -> 
 _close_phase4_and_5 = _close_open_phases
 
 
-def _auto_render_operator_report(work_dir: Path) -> Optional[Path]:
+def _auto_render_operator_report(work_dir: Path, doc: Optional[Dict[str, Any]] = None) -> Optional[Path]:
     verify_dir = work_dir / "build" / "verify"
     if not verify_dir.is_dir():
         return None
@@ -1181,7 +1232,7 @@ def _auto_render_operator_report(work_dir: Path) -> Optional[Path]:
     try:
         import plan9_verify_entries
         out_path = work_dir / "reports" / "plan9_operator_optimization_report.md"
-        return plan9_verify_entries.render_operator_report_from_dir(verify_dir, out_path)
+        return plan9_verify_entries.render_operator_report_from_dir(verify_dir, out_path, state_doc=doc)
     except (ImportError, OSError, ValueError):
         return None
 
@@ -1194,7 +1245,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         save_state(args.work_dir, doc)
         proj = args.project_root or (args.work_dir / "source")
         _write_summary_markdown(doc, args.work_dir, proj)
-        op_rep = _auto_render_operator_report(args.work_dir)
+        op_rep = _auto_render_operator_report(args.work_dir, doc)
         if op_rep is not None:
             res["operator_report"] = str(op_rep)
     print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -1213,7 +1264,7 @@ def cmd_render(args: argparse.Namespace) -> int:
             return 1
         _close_open_phases(doc, args.work_dir)
         save_state(args.work_dir, doc)
-        _auto_render_operator_report(args.work_dir)
+        _auto_render_operator_report(args.work_dir, doc)
 
     summary_path = _write_summary_markdown(doc, args.work_dir, proj)
     print(str(summary_path))

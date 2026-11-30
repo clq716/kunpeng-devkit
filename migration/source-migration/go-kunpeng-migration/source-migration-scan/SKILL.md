@@ -50,8 +50,8 @@ metadata:
 - `lightweight` 轨：仅当项目为纯 Go 或仅含静态 `hw-probe`（无任何可迁移 `amd64` `.s`）时适用；完成构建标签后直接进入 Phase 5 回归。
 - `perf-kernel` 轨：
   - 先执行 `go_verify_gate.py profile` 采集各包热度覆盖率（`profile_coverage.json`），再调用 `state_manager.py prioritize --profile-report ...` 仅作优先级排序（严禁剪枝回退纯 Go）。
-  - 随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 通过 `next-batch` + `wt-add/wt-merge` 按包并行推进。
-  - 单包内部先跑 `pkg --stage fast` + `screen` ABBA，再跑 `pkg --stage full` + 加锁 `final` ABBA，直至全部目标交付 `*_arm64.s`。
+  - 随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 通过 `next-batch`（`package_batches` 按包整组认领）+ `wt-add/wt-merge` 并行推进。
+  - 包内各 `.s` 先跑 `pkg --stage fast` + `screen` ABBA，全部胜出后合并跑 1 次 `pkg --stage full`（可重复传 `--asm-file`）+ 加锁 `final` ABBA。
 
 ## 5. 残留检查（由 `state_manager.py gate` 自动校验）
 
