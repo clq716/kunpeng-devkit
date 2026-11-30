@@ -58,7 +58,7 @@ python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 ```
 
-脚本先校验原始源码的路径、权限和内容摘要，并联动 `state_manager.py gate` 检查无未结案目标（紧急调试需加 `--allow-partial`），再从临时副本起始快照生成 `$WORK_DIR/reports/migration.patch`，并检验补丁可干净应用。二进制变动路径写入 `binary_files.txt`。子仓库自身的改动以其独立快照生成补丁，按仓库归档。
+脚本先校验原始源码的路径、权限和内容摘要，并联动 `state_manager.py gate` 检查无未结案目标（最终交付严禁使用 `--allow-partial`），再从临时副本起始快照生成 `$WORK_DIR/reports/migration.patch` 并检验可干净应用。二进制变动写入 `binary_files.txt`，子仓库改动单独归档。
 
 最终输出前再次核对原始源码，包括未跟踪文件和忽略文件：
 

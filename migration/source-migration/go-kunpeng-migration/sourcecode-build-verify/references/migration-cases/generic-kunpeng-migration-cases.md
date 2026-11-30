@@ -178,6 +178,7 @@ build constraints exclude all Go files in src/arch/
 ```go
 // 原有：src/arch/cache_amd64.go
 //go:build amd64
+// +build amd64
 
 package arch
 
@@ -189,6 +190,7 @@ func CacheLineSize() int {
 ```go
 // 新增：src/arch/cache_arm64.go
 //go:build arm64
+// +build arm64
 
 package arch
 

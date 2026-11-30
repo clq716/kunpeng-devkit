@@ -6,7 +6,7 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v7.6）
+# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v7.7）
 
 ## 基本原则
 
@@ -45,18 +45,22 @@ python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
 
 ### Phase 2：条件确认与路径锁定
 
-检查 `preflight.json` 的 `project.routing`：`requires_user_confirmation == false` 时直接执行下方命令自动锁定；仅 `confirmation_blockers` 非空时用阻塞提问工具一次问清，且严禁提供回退纯 Go 的选项：
+检查 `preflight.json` 的 `project.routing`：
+- `confirmation_blockers` 为空时，直接执行 `confirm` 自动确认轨道；
+- 只要包含 `generator_route_choice`、`cgo_strategy_needed`、`non_arm64_host`、`multi_module_ambiguous` 或工具缺失，先用阻塞提问工具一次问清（严禁提供纯 Go 回退选项），再把选择通过 `--decision` 传给 `confirm`；
+- Phase 2 经用户确认的路线优先于目标仓库 `AGENTS.md` 的默认约定，Phase 3/4 严禁未经确认私自切换轨道。
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/state_manager.py" confirm \
-  --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json"
+  --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json" \
+  [--decision generator_route=avo|skill-builtin]
 ```
 
-| 轨道 | 适用项目 | 后续路径 |
+| 轨道 | 适用项目与用户确认 | 后续路径 |
 | :--- | :--- | :--- |
-| `perf-kernel` | 存在任意可迁移 `amd64` Plan 9 `.s`（默认路径） | Phase 3 → Phase 4（全部产出 `*_arm64.s`）→ Phase 5 |
-| `generator` | 含真实 arm64 生成能力的 `avo` 或 Sonic Native | 先走生成器重生成 → 其余 `.s` 进 Phase 4 |
-| `lightweight` | 纯 Go 或仅含 `hw-probe`（无计算 `.s`） | 跳过向量管线 → Phase 3 修标签 → Phase 5 |
+| `perf-kernel` | 含手写 `.s`，或含生成器但用户选 `generator_route=skill-builtin` | Phase 3 → Phase 4（全部经 `c2plan9` 产出 `*_arm64.s`，严禁改跑生成器）→ Phase 5 |
+| `generator` | 含 `avo` / Sonic Native 且用户选 `generator_route=avo|sonic-native` | 生成器产物用生成器重新生成 → 同仓手写 `.s` 进 Phase 4 `c2plan9` |
+| `lightweight` | 纯 Go 或仅含 `hw-probe`（无任何可迁移计算 `.s`） | 跳过向量管线 → Phase 3 修构建标签 → Phase 5 |
 
 ### Phase 3：基线构建与热点排序（详见 [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md)）
 
@@ -97,7 +101,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" confirm \
 | 判断 CGO/依赖/工具链兼容或修改 `kunpeng_confirmed.md` | [environment-prepare/SKILL.md](environment-prepare/SKILL.md)、[dependency-analysis/SKILL.md](dependency-analysis/SKILL.md) |
 | 弱网或离线环境准备 Go 工具链、模块缓存或 DevKit | [offline-dependencies.md](references/offline-dependencies.md) |
 | 项目含独立 `.c`/`.cpp` 源码（非 Go 内嵌 CGO）需委托适配 | [cpp-delegation.md](source-migration-scan/references/cpp-delegation.md) |
-| `avo` 或 Sonic Native 生成器轨（`track == generator`） | [avo-generation.md](source-migration-scan/references/avo-generation.md)、[native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) |
+| `preflight.json` 含 `generators.avo` 非空、`sonic_native == true` 或 `track == generator` | [avo-generation.md](source-migration-scan/references/avo-generation.md)、[native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) |
 | 多档位 Go 宿主的 `.s` 归组、HWCAP 探测与 ARM64 阶梯设计 | [isa-tier-dispatch.md](source-migration-scan/references/plan9/isa-tier-dispatch.md)、[go-runtime-abi.md](references/go-runtime-abi.md) |
 | 汇编包含 `SYSCALL`/`SVC` 或直接 Linux 系统调用封装 | [linux-syscall-abi.md](source-migration-scan/references/plan9/linux-syscall-abi.md) |
 | 编写 `c2plan9` 复杂状态机、处理 `CODE_BLOAT`/`REG_SPILL` 或调优 SVE | [arm64-performance-patterns.md](source-migration-scan/references/plan9/arm64-performance-patterns.md)、[sve-idioms.md](source-migration-scan/references/plan9/sve-idioms.md)、`playbooks/*.md` |

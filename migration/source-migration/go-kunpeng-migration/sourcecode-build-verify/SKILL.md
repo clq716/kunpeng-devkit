@@ -6,7 +6,7 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# 编译验证与循环排错指南（v7）
+# 编译验证与循环排错指南
 
 所有构建均在 `PROJECT_ROOT="$WORK_DIR/source"` 内执行，工作缓存隔离于 `GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"`。
 

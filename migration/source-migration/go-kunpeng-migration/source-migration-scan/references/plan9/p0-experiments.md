@@ -9,7 +9,7 @@
 目的：确认 SVE 编译与编码生成路径可用。
 
 步骤：
-1. 列出候选工具链：上游 Go（1.27.3 需 `GOEXPERIMENT=simd`，默认未开启）、以及实测推荐的 `c2plan9.py` / `gcc + objdump` 提取 `WORD` 编码（见 [go116-word-encoding.md](go116-word-encoding.md)）。
+1. 列出候选工具链：上游 Go（1.27+ 需 `GOEXPERIMENT=simd`，默认未开启）、以及实测推荐的 `c2plan9.py`（`clang` + `objdump` 提取 `WORD` 编码，见 [go116-word-encoding.md](go116-word-encoding.md)）。
 2. 在候选工具链上写最小 SVE 函数：
    - `whilelt` 谓词建立循环
    - `LD1W` 谓词加载与向量 `ADD`
@@ -48,7 +48,7 @@
    - 沙箱可能屏蔽 auxv 导致 `cpu.ARM64.HasSVE` 误报 `false`。
    - 此时改用 `prctl(PR_SVE_GET_VL)` 或 `/proc/cpuinfo` `Features` 解析（见 [go116-word-encoding.md](go116-word-encoding.md) §4）。
 2. 交叉验证实际 VL：
-   - C 探测程序（`#include <arm_sve.h>` 打印 `svcntb()`，`gcc -march=armv8-a+sve` 编译）；硬件不支持 SVE 时会触发 `SIGILL`。
+   - C 探测程序（`#include <arm_sve.h>` 打印 `svcntb()`，`clang -march=armv8-a+sve` 编译）；硬件不支持 SVE 时会触发 `SIGILL`。
    - 读取 `/proc/sys/abi/sve_default_vector_length` 记录实际 VL（128/256/512）；VL=128 时 SVE 相对充分展开的 NEON 通常无吞吐优势。
 3. 运行 `perf list | grep -i sve` 并试跑常用事件，记录可用 PMU 事件；用 `lscpu` 确认 NUMA 节点与 CPU 分布。
 4. 验证 `plan9_verify_entries.py` 在目标机上可正常完成最小函数的 ABBA 测速（见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) §4）。

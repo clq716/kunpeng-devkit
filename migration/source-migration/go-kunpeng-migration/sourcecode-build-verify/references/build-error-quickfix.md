@@ -17,11 +17,11 @@
 | `asm: unknown instruction` | Go 汇编文件使用了 x86 专属指令 | 回到[普通 Plan 9 算子迁移流程](../../references/plan9-operator-workflow.md)生成 ARM64 候选。缺 SVE 助记符时直接发经核验的 `WORD` |
 | `asm: bad assembly` | 汇编语法在 arm64 上不兼容 | 检查汇编指令是否为 x86 专属，提供 arm64 版本 |
 | `asm: instruction doesn't use operand` | ARM 汇编指令操作数数量错误 | 参考 ARM 汇编手册修正指令格式 |
-| `unrecognized instruction "CNTB"` / 任意 SVE 助记符 | Go 1.16~1.26 实测均无 SVE 助记符（1.27 需 GOEXPERIMENT=simd） | 改用 `WORD $0x...` 机器码；编码由 `gcc -march=armv8-a+sve` + `objdump` 提取，见 [go116-word-encoding.md](../../source-migration-scan/references/plan9/go116-word-encoding.md) |
+| `unrecognized instruction "CNTB"` / 任意 SVE 助记符 | Go 1.16~1.26 实测均无 SVE 助记符（1.27+ 需 GOEXPERIMENT=simd） | 改用 `WORD $0x...` 机器码；通过 `c2plan9.py`（`clang -march=armv8-a+sve` + `objdump`）提取，见 [go116-word-encoding.md](../../source-migration-scan/references/plan9/go116-word-encoding.md) |
 | `compile: version "go1.16.15" does not match go tool version "go1.24.6"` | 只设了 GOROOT 或 PATH 之一，go 二进制与标准库版本错配 | `export GOROOT=<目标go> && export PATH=$GOROOT/bin:$PATH` 分两条命令执行（同一行 `$GOROOT` 会取旧值） |
-| `build constraints exclude all Go files` | 缺少 arm64 版本的源文件 | 创建 `*_arm64.go` 文件，添加 `//go:build arm64` 约束 |
+| `build constraints exclude all Go files` | 缺少 arm64 版本的源文件 | 创建 `*_arm64.go`，补全双标签 `//go:build arm64` + `// +build arm64`（若含 `noasm`/`noasmtest` 兜底须写互斥交集） |
 | `invalid index shift amount: 00200` | amd64 `MOVW`=16 位存储，arm64 `MOVW`=32 位，16 位表项存储应 `MOVH` 且索引比例 `<<1`（报错指向移位量，实为位宽） | 访存宽度按字节数对齐：amd64 W→arm64 H；批量核对表项存储 |
-| `illegal or missing addressing mode for symbol R18` | R18 是 AArch64 平台保留寄存器（报错伪装成寻址模式问题） | 换 R19 等自由寄存器；R28=g、R30=LR 同理（见共享参考 §2.1） |
+| `illegal or missing addressing mode for symbol R18` | R18 是 AArch64 平台保留寄存器（报错伪装成寻址模式问题） | 换 R19 等自由寄存器；R28=g、R30=LR 同理（见 [go-runtime-abi.md](../../references/go-runtime-abi.md)） |
 | `illegal combination ... ADD offset+32(FP), R8, R8` | FP 伪寄存器只能做数据搬运源，不能直接参与 ALU 运算 | 先装载再运算：`MOVD offset+32(FP), R15; ADD R15, R8, R8` |
 | `relocation target xxx not defined`（报在使用方包的测试二进制） | 同包符号漏写中间点 `·`（U+00B7）；编译期不报、链接期报 | 在符号引用/定义处补 `·` 前缀；注意报错位置与根因文件不同包 |
 | `label "xxx" multiply defined` | 同一 TEXT 作用域内重复标签（常见于生成脚本缺 TEXT 边界；两架构标签均按 TEXT 作用域管理） | 按 TEXT 重建指令体并唯一化标签；生成脚本必须输出前断言（替换计数/TEXT 数） |

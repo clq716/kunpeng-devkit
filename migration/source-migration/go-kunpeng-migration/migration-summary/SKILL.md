@@ -6,7 +6,7 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Phase 5 收尾：交付校验、报告生成与补丁导出（v7.5）
+# Phase 5 收尾：交付校验、报告生成与补丁导出
 
 严禁中途停工并生成 `CONTINUATION_NOTES.md`，最终交付严禁使用 `migration_workspace.py patch --allow-partial` 绕过检查。当全仓库双架构回归通过（产出 `$WORK_DIR/reports/repo_gate_receipt.json`）后，按以下步骤完成交付：
 

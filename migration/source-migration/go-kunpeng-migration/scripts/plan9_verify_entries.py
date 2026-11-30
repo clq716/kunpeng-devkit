@@ -107,12 +107,12 @@ def load_variant(root, entry, row, baseline=False):
         check(
             baseline
             or row.get("migration")
-            in ("compatibility", "atom-only", "unapplied", "c2plan9", "standard-kernel", "playbook", "synthesized"),
+            in ("compatibility", "atom-only", "unapplied", "c2plan9", "standard-kernel", "playbook", "synthesized", "avo"),
             "Specify an installed manifest or a valid migration route",
         )
-    # C1 / v7: recipe-route and c2plan9/standard-kernel/playbook/synthesized candidates
+    # C1 / v7: recipe-route and c2plan9/standard-kernel/playbook/synthesized/avo candidates
     # opt into same-entry performance comparison cleanly without legacy operator manifests.
-    v7_perf_route = row.get("migration") in ("c2plan9", "standard-kernel", "playbook", "synthesized")
+    v7_perf_route = row.get("migration") in ("c2plan9", "standard-kernel", "playbook", "synthesized", "avo")
     variant["perf_opt_in"] = (row.get("perf") is True) or (v7_perf_route and row.get("perf") is not False)
     if variant["perf_opt_in"]:
         check(not baseline, "The baseline row does not declare perf")

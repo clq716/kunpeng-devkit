@@ -1,7 +1,7 @@
 """Build the pinned CFG analyzer independently of the migration project.
 
 Offline mode: the bundled ``vendor/`` tree supplies gasm-sdk (no module proxy
-needed) and ``--build-go`` can point at a pre-downloaded go1.27.3 toolchain
+needed) and ``--build-go`` can point at a pre-downloaded Go >= 1.23 toolchain
 (see references/offline-dependencies.md), making the build fully offline.
 """
 
@@ -207,9 +207,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
-    parser.add_argument("--build-go", help="Go launcher path (default: go on PATH); pass the bin/go of a pre-downloaded go1.27.3 toolchain tarball for offline builds")
-    parser.add_argument("--goproxy", default="https://goproxy.cn,https://goproxy.io", help="Helper-module GOPROXY (default: CN-reachable mirrors, goproxy.cn first — the io mirror has shown TLS timeouts on large files; pass off for strict offline with --build-go)")
-    parser.add_argument("--gosumdb", default="", help="Helper-module GOSUMDB (default: checksum database enabled, served through GOPROXY — required for toolchain downloads; pass off only with --build-go on a fully offline host)")
+    parser.add_argument("--build-go", help="Go launcher path (default: go on PATH); pass the bin/go of a pre-downloaded Go >= 1.23 toolchain tarball for offline builds")
+    parser.add_argument("--goproxy", default="https://goproxy.cn,https://goproxy.io", help="Helper-module GOPROXY (default: CN-reachable mirrors, goproxy.cn first; the io mirror has shown TLS timeouts on large files; pass off for strict offline with --build-go)")
+    parser.add_argument("--gosumdb", default="", help="Helper-module GOSUMDB (default: checksum database enabled, served through GOPROXY; required for toolchain downloads; pass off only with --build-go on a fully offline host)")
     parser.add_argument("--force", action="store_true", help="Rebuild plan9-cfg even if a cached up-to-date binary exists")
     args = parser.parse_args()
     try:

@@ -4,7 +4,7 @@
 
 ## 1. 提取器构建（CPG，Phase 4）
 
-`scripts/plan9-cfg/` 已内置 `vendor/`（gasm-sdk v0.38.0，约 1.5MB），模块不再需要代理。唯一外部依赖是 Go 工具链版本（`prepare.py` 钉死 go1.27.3），离线时用预下载 tarball 满足。
+`scripts/plan9-cfg/` 已内置 `vendor/`（gasm-sdk v0.38.0，约 1.5MB），模块不再需要代理。唯一外部依赖是 `Go >= 1.23` 工具链（`prepare.py` 校验最低版本 `go1.23.0`），主机已有更高版本 Go 时可直接复用；完全离线且主机 Go 过旧时通过预下载 tarball 提供。
 
 国内镜像约定（禁止在迁移中直连 `go.dev` / `proxy.golang.org` / `github.com` 下载）：
 - Go tarball：首选 `https://mirrors.aliyun.com/golang/`，备选官方中国镜像 `https://golang.google.cn/dl/`。
@@ -12,12 +12,12 @@
 - GitHub releases 加速前缀：`https://ghfast.top/` 或 `https://gh-proxy.com/`（第三方代理有时效性，失效时更换）。
 
 ```bash
-# 有网机器：预下载 go1.27.3 工具链（amd64 与 arm64 各一份，阿里云镜像实测可达）
-curl -LO https://mirrors.aliyun.com/golang/go1.27.3.linux-amd64.tar.gz
-curl -LO https://mirrors.aliyun.com/golang/go1.27.3.linux-arm64.tar.gz
+# 有网机器：预下载 Go >= 1.23 工具链（示例 go1.23.12，阿里云镜像实测可达）
+curl -LO https://mirrors.aliyun.com/golang/go1.23.12.linux-amd64.tar.gz
+curl -LO https://mirrors.aliyun.com/golang/go1.23.12.linux-arm64.tar.gz
 
 # 迁移机：解压后指向其 bin/go 构建提取器（完全离线）
-tar -C "$WORK_DIR/build" -xzf go1.27.3.linux-arm64.tar.gz
+tar -C "$WORK_DIR/build" -xzf go1.23.12.linux-arm64.tar.gz
 python3 -B "$SKILL_DIR/scripts/plan9-cfg/prepare.py" \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
   --build-go "$WORK_DIR/build/go/bin/go"
@@ -35,7 +35,7 @@ find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 期望 0
 
 | 依赖 | 用途 | 获取方式 | 迁移机消费方式 |
 |---|---|---|---|
-| go1.27.3 工具链 tarball（目标机架构） | 提取器构建 | `https://mirrors.aliyun.com/golang/go1.27.3.linux-<arch>.tar.gz`（备选 golang.google.cn/dl） | `--build-go <解压路径>/bin/go` |
+| `Go >= 1.23` 工具链 tarball（主机 Go 过旧时） | 提取器构建 | `https://mirrors.aliyun.com/golang/go1.23.12.linux-<arch>.tar.gz`（备选 golang.google.cn/dl） | `--build-go <解压路径>/bin/go` |
 | 项目指定 Go 版本 tarball | 项目编译/测试（Phase 1 检测） | `https://mirrors.aliyun.com/golang/go<版本>.linux-arm64.tar.gz` | 解压至 `$WORK_DIR/build/`，`GOROOT`/`PATH` 注入 |
 | DevKit CLI tarball（aarch64） | Phase 3 DevKit 扫描 | 见 [devkit-download.md](../source-migration-scan/references/devkit-download.md)；本地已有包优先，华为云镜像 `kunpeng/archive/DevKit/Packages/` 兜底 | 解压取 `devkit`，`$WORK_DIR/devkit/` |
 | benchstat（amd64+arm64 静态二进制） | 端到端基准对比 | `GOPROXY=https://goproxy.cn,https://goproxy.io go install golang.org/x/perf/cmd/benchstat@latest` 后拷出二进制 | 放 `PATH` 或 `$WORK_DIR/build/bin/` |
@@ -63,4 +63,4 @@ export GOROOT="$WORK_DIR/build/go" && export PATH="$GOROOT/bin:$PATH"
 
 ## 4. 失败处理
 
-提取器 `prepare` 失败的处理要求见 [plan9-operator-workflow.md](plan9-operator-workflow.md) Phase 4：禁止静默降级，必须写入待确认项交用户决策。按上述清单准备完毕后，提取器可在断网环境构建成功。
+提取器 `prepare` 失败的处理要求见 [exception-handling.md](exception-handling.md) 第 2 节：禁止静默降级，必须写入待确认项交用户决策。按上述清单准备完毕后，提取器可在断网环境构建成功。

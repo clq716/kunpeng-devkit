@@ -1,4 +1,4 @@
-# Plan 9 汇编迁移与向量优化工作流（v7.6）
+# Plan 9 汇编迁移与向量优化工作流
 
 `avo` 与 Sonic Native 分别按 [avo-generation.md](../source-migration-scan/references/avo-generation.md) 和 [native-loader-migration.md](../source-migration-scan/references/native-loader-migration.md) 处理。
 
@@ -47,7 +47,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/cpg.json" \
 | 数据并行 / 扫描拷贝 / 数值归约 | `scalar` + `neon` + `sve` (VLA) | 无 SVE 时省去 SVE；VLA 严禁硬编码向量宽度 |
 | 串行位流状态机（Huffman/FSE） | `scalar` + `neon`（禁 SVE） | 控制 `NOSPLIT <= 128B`，使用 64-bit `kp_bitbuf_refill_tail64` |
 | 硬件原语（CRC32 / AES / SHA） | `scalar+hw-ext` | 独立探测 `HWCAP`，不混入 SIMD 档位 |
-| `≤ 60` 行无循环短存根 | 精简手写 Plan 9 或纯 Go | 仅无纯 Go 回退且必需时保留汇编 |
+| `≤ 60` 行无循环短存根 | 精简手写 Plan 9 或 `c2plan9` | 除 `hw-probe` 外均须交付并验证 `*_arm64.s`，严禁回退纯 Go |
 
 - 默认参数 `--opt-level auto`：
   - `c2plan9.py` 默认启用 `auto`，先用 `-O3` 编译并运行 `analyze_unit_health()`；若无 `CODE_BLOAT`/`REG_SPILL` 直接通过。

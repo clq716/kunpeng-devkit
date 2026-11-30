@@ -6,7 +6,7 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Phase 3 & 4：源码适配与热点优化（v7）
+# Phase 3 & 4：源码适配与热点优化
 
 所有修改均在隔离副本 `PROJECT_ROOT="$WORK_DIR/source"` 中执行，`SOURCE_ROOT` 全程只读，且必须保持 `amd64` / `arm64` 双架构兼容。
 
@@ -16,14 +16,14 @@ metadata:
   - `false`（纯 Go + Plan 9 汇编）：直接跳过 DevKit 扫描（DevKit 对 Plan 9 汇编零覆盖），由 Go 工具链 + `plan9-cfg/brief.py` 接管。
   - `true`（含 CGO / `.S` / 独立 C/C++）：运行 DevKit 扫描（`-s go,c,c++,asm`），按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编。
     - 具体报错可查 [generic-kunpeng-migration-index.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-index.md)。
-    - 缺失 DevKit 时参见 [devkit-download.md](references/devkit-download.md)。
+    - 缺失 DevKit 且获 Phase 2 授权后，参见 [devkit-download.md](references/devkit-download.md)。
 
-## 2. 按生成器来源处理（优先于手写 Plan 9）
+## 2. 按 Phase 2 锁定路线处理生成器
 
-* Sonic Native：按 [native-loader-migration.md](references/native-loader-migration.md) 仅通过 `asm2arm_tool` 生成并接入 NEON / 按需 SVE 产物，不手改生成物。
-* `avo` 生成源：
-  - 若 `preflight.json` 显示 `has_real_arm64_codegen == true` 且 Phase 2 选定 `avo` 路线，按 [avo-generation.md](references/avo-generation.md) 使用 arm64 生成分支重新生成（注意检查上游性能优化标志）。
-  - 否则直接进入第 4 节 Plan 9 迁移流程。
+按 Phase 2 写入 `migration_state.json` 的 `track` 和 `decisions.generator_route` 执行（该选择优先于目标仓库 `AGENTS.md` 的默认约定，严禁未经确认擅自切轨）：
+* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md) 仅通过 `asm2arm_tool` 生成并接入 NEON / 按需 SVE 产物，不手改生成物。
+* `generator_route == avo`（且 `track == generator`）：按 [avo-generation.md](references/avo-generation.md) 对 `generated_by == avo` 目标重新生成 `*_arm64.s`；同仓非 `avo` 手写 `.s` 仍进第 4 节 `c2plan9` 流程。
+* `generator_route == skill-builtin`（或无生成器、`track == perf-kernel`）：所有可迁移 `.s` 直接走第 4 节 `c2plan9` 流程，保持原 `*_amd64.s` 不动，新增独立的 `*_arm64.s`，严禁擅自运行 `avo`。
 
 ## 3. 构建配置与 Build Tags 互斥修复（使基线构建通过）
 

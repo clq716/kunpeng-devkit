@@ -23,7 +23,7 @@
 |---|---|---|
 | `rdvl x0, #1` | `0x04bf5020` | 读取当前 SVE 向量字节长度到 `X0` |
 | `ic ivau, x0` | `0xd50b7520` | 按虚拟地址失效指令缓存（`X0` 参数） |
-| `lslv` / `lsrv` | 用 `c2plan9.py` 或 `gcc + objdump` 生成 | 寄存器变长移位，禁止手算替换 |
+| `lslv` / `lsrv` | 用 `c2plan9.py`（`clang` + `objdump`）生成 | 寄存器变长移位，禁止手算替换 |
 
 ## 4. 运行期 SVE 能力探测（规避 `AT_HWCAP` 屏蔽）
 

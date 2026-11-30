@@ -1,36 +1,34 @@
-# avo 生成链迁移参考（avo 来源的 Plan9 内核）
+# avo 生成链迁移参考（avo 来源的 Plan 9 内核）
 
-> 适用范围：存在 Go 程序生成 Plan 9 汇编（avo）的源文件时按需读取。
-> Sonic Native 见 [native-loader-migration.md](native-loader-migration.md)；手写 Plan 9 走 [plan9-operator-workflow.md](../../references/plan9-operator-workflow.md)。
+> 适用范围：`preflight.json` 含 `generators.avo` 非空，或 Phase 2 选定 `generator_route == avo` 时按需读取。
+> Sonic Native 见 [native-loader-migration.md](native-loader-migration.md)；Skill 内置算子路线见 [plan9-operator-workflow.md](../../references/plan9-operator-workflow.md)。
 
-## 1. 来源分类（与所有生成器产物统一）
+## 1. 来源分类与轨道边界
 
-- 生成器产物按生成链分类，不按文件后缀：avo 产物即使也是 `.s`，也不按手写 Plan9 处理。选了 avo 生成路线的内核不进入 CPG/算子匹配流程；其余手写 Plan9 内核仍走算子路线。
-- avo 产物的可读性不构成手改许可：任何修改都回到 avo 源文件，修改后重新生成。
+- 选定 `generator_route=avo`（`track=generator`）时，标有 `generated_by == avo` 的文件用 `avo` 重新生成，不手工修改生成结果；同仓其余手写 `.s` 仍走 `c2plan9` 流程。
+- 选定 `generator_route=skill-builtin`（`track=perf-kernel`）时，所有可迁移 `.s` 都走 Skill 内置的 `plan9-cfg` 和 `c2plan9` 流程，新增独立的 `*_arm64.s`，保持原 `*_amd64.s` 不动；严禁改跑 `avo`，也不要因为目标仓库自带 `AGENTS.md` 的提示私自切轨。
 
-## 2. Phase 1 & 2：静态识别与确认（不预读、不验证）
+## 2. Phase 1 & 2：静态识别与强制确认
 
-仅做静态登记，不绑定具体仓库路径。`preflight_scan.py` 按形态识别 avo 生成器（如 `_generate/` 目录、`//go:build ignore` 生成器源文件或 `go.mod` 中含 Plan 9 生成器依赖），登记生成器位置、产物清单及是否含 arm64 关键词，不在本阶段读取实现或试编译。
+`preflight_scan.py` 会按 Go import 扫描项目里的 `avo` 生成器，同时检查是否用了自定义 fork（含 `replace`）或 `arm64` 生成代码，并把对应 `.s` 标为 `generated_by: "avo"`。只要存在可迁移 `.s` 且含 `avo` 生成源，就会加入 `generator_route_choice` 确认项。
 
-存在 avo 生成源时，在 Phase 2 请用户确认：「这些 avo 源文件能否用于生成 arm64 汇编？」并按结果选路：
+Phase 2 必须通过阻塞提问工具请用户二选一（严禁提供纯 Go 回退选项），再用 `confirm` 写入状态：
+- 选项目 `avo` 工具链：`state_manager.py confirm --work-dir "$WORK_DIR" --preflight "$PF" --track generator --decision generator_route=avo`
+- 选 Skill 内置能力：`state_manager.py confirm --work-dir "$WORK_DIR" --preflight "$PF" --track perf-kernel --decision generator_route=skill-builtin`
 
-- 可生成时选路：
-  1. avo 生成路线（`generator` 轨）：用 avo 源文件重新生成 arm64 汇编；这些内核不进入 Phase 4 算子优化流程，后续可按需二轮优化。
-  2. 算子匹配路线（`perf-kernel` 轨）：基于 amd64 汇编产物进入 Phase 4 CPG 与 `c2plan9` 流程。
-- 不可生成或不确定：直接进入 Phase 4 的 Plan 9 `*_arm64.s` 流程，不手写产物冒充生成，也不回退纯 Go。
+正例（Good）：检测到 `avo` 生成器后阻塞提问二选一，并将 `generator_route` 写入 `--decision`。
+反例（Bad）：未问用户直接锁 `perf-kernel`，却在 Phase 4 擅自改跑 `avo`；或省略 `--decision` 强行自动 `confirm`。
 
-确认结果通过 `state_manager.py confirm` 写入 `migration_state.json`。
+## 3. Phase 3 & 4：`generator_route=avo` 路线执行
 
-## 3. Phase 3 & 4：avo 生成路线的执行
+仅当 Phase 2 选定 `generator_route=avo` 时执行：
 
-仅当 Phase 2 选定 avo 生成路线时执行：
-
-1. arm64 分支核实：获取或复用 avo arm64 生成分支（项目自带分支优先；外部 fork 地址与 commit 记入验证日志）。此时才允许构建生成准备。
-2. 再生成：以 avo 源文件为输入运行生成器，产出 `*_arm64.s` 与对应 stub，保持构建标签（如 `arm64 && !go1.27`）与 amd64 原实现完整保留。
-3. 集成：按项目原有方式接入声明、分派与负向回退标签，并将完整生成命令写入 `state_manager.py entry` 备注。
-4. 生成链不可用：arm64 分支缺失或生成失败时，不手写产物冒充生成，直接转入 Phase 4 Plan 9 算子流程产出并验证 `*_arm64.s`。
+1. arm64 生成能力核实：核查生成器依赖模块（如 `go.mod` 中的 `avo` fork 或 arm64 lowering 参数）及可构建标志，写入验证日志。
+2. 再生成：以 `avo` 源文件为输入运行生成器，产出独立 `*_arm64.s` 与对应 Go 声明，头部补全 Go 1.16+ 双构建标签（`//go:build arm64 && !noasm` + `// +build arm64,!noasm`）并保持原 `amd64` 文件不变。
+3. 集成与登记：通过 `go_verify_gate.py pkg --stage full` 验证 `.abi0` 与双标签后，调用 `state_manager.py entry --route avo ... --gate-receipt ...` 登记。
+4. 生成失败切换：若该 `avo` 不支持 arm64 或生成失败，先执行 `state_manager.py` 的 `decision --id generator_route --choice skill-builtin` 和 `set-track --track perf-kernel`，再转入 Phase 4 的 `c2plan9` 流程，严禁回退纯 Go。
 
 ## 4. Phase 5：验证与总结
 
-- 对 avo 产物做黑盒验证：双架构构建、全量测试、与 amd64 行为的差分比对和边界输入；不直接修补生成物，问题回到 avo 源文件修改并重新生成。
-- 最终报告通过 `state_manager.py gate` 汇总每个目标所选路线、生成命令及实测结果。
+- 对 `avo` 产物与同仓其他 `*_arm64.s` 一并做差分比对、双架构回归（`go_verify_gate.py repo`）和 ABBA 测速（`plan9_verify_entries.py` 支持 `migration: "avo"`）。
+- 最后用 `state_manager.py gate` 校核：选定 `avo` 时，只对 `generated_by == avo` 的目标免检 `c2plan9_generated`，同仓其余 `> 60` 行手写 `.s` 仍必须走 `c2plan9`。
