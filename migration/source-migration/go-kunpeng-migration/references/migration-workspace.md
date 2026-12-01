@@ -4,7 +4,7 @@
 
 ## 初始化与续跑
 
-在 Phase 1 前以绝对路径运行一次：
+在 阶段 1 前以绝对路径运行一次：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" init \
@@ -31,9 +31,9 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,devkit}
 - 需要写入的依赖、子仓库和工具输出一律放到 `WORK_DIR`，从副本解析并重新绑定路径；临时重定位仅用于验证，交付配置保持可移植。
 - 运行 Go 命令时指定工作目录内的 `GOCACHE`、`GOMODCACHE` 和项目所需的 `GOWORK`。执行前无法确认写入范围的命令先修正路径。
 
-## 并行 Worker 工作树（Phase 4 按包并行）
+## 并行 Worker 工作树（阶段 4 按包并行）
 
-当多个独立 Go 包在 Phase 4 并发推进时，基于 `PROJECT_ROOT="$WORK_DIR/source"` 的独立 Git 仓库按包分配轻量 worktree（共享对象库与 `GOCACHE`）：
+当多个独立 Go 包在 阶段 4 并发推进时，基于 `PROJECT_ROOT="$WORK_DIR/source"` 的独立 Git 仓库按包分配轻量 worktree（共享对象库与 `GOCACHE`）：
 
 ```bash
 # 1. 创建独占 worktree（$WORK_DIR/wt/<worker_id>）
@@ -44,7 +44,7 @@ WORKER_TREE=$(python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-add \
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-merge \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR" --name "$WORKER_ID"
 
-# 3. 异常残留或 Phase 5 收尾前统一清理
+# 3. 异常残留或 阶段 5 收尾前统一清理
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-clean \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 ```

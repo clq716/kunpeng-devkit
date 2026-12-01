@@ -39,7 +39,7 @@ def test_preflight_detects_missing_arm64_accel_and_comment_only_avo(tmp_path):
     assert res["plan9_asm"]["files"][0]["has_go_fallback"] is False
     assert res["generators"]["avo"][0]["mentions_arm64"] is True
     assert res["generators"]["avo"][0]["has_real_arm64_codegen"] is False
-    # Comment-only upstream avo keeps perf-kernel track recommendation, YET still forces Phase 2 confirmation
+    # Comment-only upstream avo keeps perf-kernel track recommendation, YET still forces 阶段 2 confirmation
     assert res["routing"]["recommended_track"] == "perf-kernel"
     assert res["routing"]["requires_user_confirmation"] is True
     assert "generator_route_choice" in res["routing"]["confirmation_blockers"]

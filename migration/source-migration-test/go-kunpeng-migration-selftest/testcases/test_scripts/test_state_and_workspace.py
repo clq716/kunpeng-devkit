@@ -268,7 +268,7 @@ def test_no_go_fallback_priority_sort_parallel_batch_and_worktree(tmp_path):
     (work / "reports" / "migration_summary_report.md").write_text("stale phase4 未完成", encoding="utf-8")
     assert _py("state_manager.py", "gate", "--work-dir", str(work), "--project-root", str(proj), "--source-root", str(src)).returncode == 0
     rep = (work / "reports" / "migration_summary_report.md").read_text(encoding="utf-8")
-    for ph in ("Phase 1", "Phase 2", "Phase 3", "Phase 4", "Phase 5"):
+    for ph in ("阶段 1", "阶段 2", "阶段 3", "阶段 4", "阶段 5"):
         assert ph in rep
     assert "未完成" not in rep.split("## 一、阶段耗时")[1].split("## 二、")[0]
 
@@ -316,7 +316,7 @@ def test_gate_blocks_tampered_na_and_closes_phase3_on_pure_go(tmp_path):
     msg = "\n".join(json.loads(r_tamper.stdout)["failures"])
     assert "lightweight" in msg and "must be migrated to arm64 asm" in msg
 
-    # Case B: pure-Go repo skipping Phase 4 closes Phase 3 cleanly without leaving 未完成
+    # Case B: pure-Go repo skipping 阶段 4 closes 阶段 3 cleanly without leaving 未完成
     src_b = tmp_path / "case_b_src"
     work_b = tmp_path / "case_b_work"
     src_b.mkdir()
@@ -330,7 +330,7 @@ def test_gate_blocks_tampered_na_and_closes_phase3_on_pure_go(tmp_path):
     (work_b / "reports" / "repo_gate_receipt.json").write_text(json.dumps({"passed": True, "total_elapsed_s": 5.0}), encoding="utf-8")
     assert _py("state_manager.py", "gate", "--work-dir", str(work_b), "--project-root", str(work_b / "source")).returncode == 0
     rep_b = (work_b / "reports" / "migration_summary_report.md").read_text(encoding="utf-8")
-    assert "Phase 3" in rep_b
+    assert "阶段 3" in rep_b
     assert "未完成" not in rep_b.split("## 一、阶段耗时")[1].split("## 二、")[0]
 
 
@@ -355,7 +355,7 @@ def test_gate_phase5_timing_and_auto_operator_report(tmp_path):
         "--target-id", "pkgx/k_amd64.s", "--route", "c2plan9", "--selected-isa", "scalar",
         "--status", "done", "--asm-file", "pkgx/k_arm64.s", "--project-root", str(proj), "--abi0-verified")
 
-    # Backdate Phase 4 start by 10m and set repo_gate_receipt started_at to 5m ago
+    # Backdate 阶段 4 start by 10m and set repo_gate_receipt started_at to 5m ago
     st_file = work / "reports" / "migration_state.json"
     st_doc = json.loads(st_file.read_text(encoding="utf-8"))
     now_dt = datetime.now()
@@ -401,8 +401,8 @@ def test_gate_phase5_timing_and_auto_operator_report(tmp_path):
     assert st_after["phases"]["5"]["start"] == repo_start
     assert st_after["phases"]["4"]["end"] == repo_start
     summary_md = (work / "reports" / "migration_summary_report.md").read_text(encoding="utf-8")
-    assert "Phase 5" in summary_md
-    assert f"| Phase 5 | {repo_start} |" in summary_md
+    assert "阶段 5" in summary_md
+    assert f"| 阶段 5 | {repo_start} |" in summary_md
     op_md = (work / "reports" / "plan9_operator_optimization_report.md").read_text(encoding="utf-8")
     assert "pkgx/k" in op_md and "BenchmarkK/4KB" in op_md and "0.650 (+35.0%)" in op_md
 

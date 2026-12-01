@@ -6,15 +6,15 @@
 - 任何阶段（包括排错）都不得反汇编或分析生成的 Native 机器码与汇编逻辑，也不得手改机器码或栈元数据（`EntryOff`、`TextSize`、`MaxStack`、`Pcsp`）。
 - 所有 Native 代码生成与重新生成必须且只能通过 `asm2arm_tool` 完成，按入口保留原 JIT 或静态链接（SL）模式，不得互换。
 
-## 1. Phase 1 & 2：来源识别与登记
+## 1. 阶段 1 & 2：来源识别与登记
 
 仅依据路径、生成配置和非生成绑定声明判断来源，不打开机器码字节数组或生成物，也不运行构建探针：
 
 | 来源 | 判断依据 | 后续归属 |
 |---|---|---|
-| 独立 C/C++ | `.c` / `.cc` / `.cpp` / `.cxx` 及头文件 | Phase 4 按 [cpp-delegation.md](cpp-delegation.md) 委托 |
-| Native JIT | 生成配置、机器码字节数组与 Loader 注册声明 | Phase 4 用 `asm2arm_tool --mode JIT` 生成并接入 |
-| Native 静态链接 | 生成配置、工具生成的 `.s` 与 Go 静态声明 | Phase 4 用 `asm2arm_tool --mode SL` 生成并保留静态绑定 |
+| 独立 C/C++ | `.c` / `.cc` / `.cpp` / `.cxx` 及头文件 | 阶段 4 按 [cpp-delegation.md](cpp-delegation.md) 委托 |
+| Native JIT | 生成配置、机器码字节数组与 Loader 注册声明 | 阶段 4 用 `asm2arm_tool --mode JIT` 生成并接入 |
+| Native 静态链接 | 生成配置、工具生成的 `.s` 与 Go 静态声明 | 阶段 4 用 `asm2arm_tool --mode SL` 生成并保留静态绑定 |
 
 定向检查配置文件与绑定声明（不遍历字节数组）：
 
@@ -25,13 +25,13 @@ if ((${#STAGE2_NATIVE_CONFIG_FILES[@]})); then
 fi
 ```
 
-Phase 2 停止条件：
-- 记录存在性、模式（`JIT / SL / 混合 / 未知`）及已有 LLVM/Clang 版本；配置不足记为 `未知` 并交 Phase 2 确认。
-- 本阶段不测试 Native/Loader 运行环境，也不下载、编译或生成代码；CPU 是否支持 SVE 留到 Phase 4 判断。
+阶段 2 停止条件：
+- 记录存在性、模式（`JIT / SL / 混合 / 未知`）及已有 LLVM/Clang 版本；配置不足记为 `未知` 并交 阶段 2 确认。
+- 本阶段不测试 Native/Loader 运行环境，也不下载、编译或生成代码；CPU 是否支持 SVE 留到 阶段 4 判断。
 
-## 2. Phase 3 & 4：获取工具与独立构建
+## 2. 阶段 3 & 4：获取工具与独立构建
 
-仅在 Phase 3/4 执行，不修改 `SOURCE_ROOT`，源码与构建全放在 `$WORK_DIR`。
+仅在 阶段 3/4 执行，不修改 `SOURCE_ROOT`，源码与构建全放在 `$WORK_DIR`。
 工具来自 `https://gitcode.com/clq716/sonic.git` 的 `tools/asm2arm_tool`，配套定制 LLVM19 来自 `build_tool.sh` 指定仓库（`https://gitcode.com/clq716/llvm-project.git` 的 `hw_dev` 分支）。
 普通发行版 LLVM19 不支持 `--go-frame`，不能替代定制工具链。
 
@@ -121,7 +121,7 @@ esac
 - 补齐 `arm64` 与既有 OS/`!noasm`/`!appengine` 等构建标签交集；目录名包含 `arm64`/`neon`/`sve` 不能替代 Go 构建标签。
 - 运行时默认走 NEON；仅当已接入 SVE 产物且运行环境满足全部所需 CPU 特性时才切换 SVE（JIT 在选路后加载）。
 
-## 4. Phase 5：验证与失败处置
+## 4. 阶段 5：验证与失败处置
 
 - 执行双架构构建与鲲鹏目标机黑盒测试（功能差分、边界输入、未选路径隔离、SVE/非 SVE 运行切换及性能基准）。
 - 交叉编译成功不代表运行或性能已验证；缺少目标机时如实标记待验证，工具失败未解决时不得宣称完成。

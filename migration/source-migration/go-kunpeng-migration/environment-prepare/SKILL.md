@@ -28,5 +28,5 @@ python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
 ## 缺失或版本不一致处置
 
 若存在缺失必需工具（如 `go` 版本低于 `go.mod` 要求、存在可迁移 `.s` 但缺少 `clang`、含 CGO/C/C++ 缺少 `devkit`/`gcc`、Blade `< 3.0` 或磁盘不足）：
-- 全部汇总到 Phase 2 一次性向用户提问确认。
+- 全部汇总到 阶段 2 一次性向用户提问确认。
 - 获得用户授权后再参考 [build-tools-reference.md](references/build-tools-reference.md) 或 [offline-dependencies.md](../references/offline-dependencies.md) 执行按需安装。

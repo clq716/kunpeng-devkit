@@ -204,7 +204,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         gen_choice = dec_map.get("generator_route", "")
         if gen_choice not in VALID_GENERATOR_ROUTES:
             raise ValueError(
-                "Confirmation required: project contains avo/Sonic generator(s); ask user in Phase 2 "
+                "Confirmation required: project contains avo/Sonic generator(s); ask user in 阶段 2 "
                 "and pass --decision generator_route=avo|skill-builtin|sonic-native"
             )
         if gen_choice == "skill-builtin":
@@ -228,7 +228,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
 
     if "cgo_strategy_needed" in blockers and not dec_map.get("cgo_strategy"):
         raise ValueError(
-            "Confirmation required: project contains CGO or standalone C/C++; ask user in Phase 2 "
+            "Confirmation required: project contains CGO or standalone C/C++; ask user in 阶段 2 "
             "and pass --decision cgo_strategy=neon|ksl|disable|delegate|keep"
         )
 
@@ -262,7 +262,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         doc["track_reason"] = str(routing.get("reason") or "")
 
     for k, v in dec_map.items():
-        doc["decisions"][k] = {"choice": v, "note": "Phase 2 confirm", "recorded_at": now_iso()}
+        doc["decisions"][k] = {"choice": v, "note": "阶段 2 confirm", "recorded_at": now_iso()}
     doc["decisions"].setdefault(
         "arm64_asm_policy",
         {
@@ -276,7 +276,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         "confirm_proceed",
         {
             "choice": confirm_choice,
-            "note": "Phase 2 confirm",
+            "note": "阶段 2 confirm",
             "recorded_at": now_iso(),
         },
     )
@@ -602,7 +602,7 @@ def cmd_entry(args: argparse.Namespace) -> int:
     if skill_builtin:
         if _is_avo_route(args.route):
             raise ValueError(
-                "Forbidden: Phase 2 locked perf-kernel (skill-builtin); cannot switch to avo/generator route "
+                "Forbidden: 阶段 2 locked perf-kernel (skill-builtin); cannot switch to avo/generator route "
                 "without explicit user confirmation"
             )
         if args.exempt_reason and "avo" in args.exempt_reason.lower():
@@ -894,7 +894,7 @@ def evaluate_gate(
     project_root: Optional[Path] = None,
     source_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Enforce Phase 5 release readiness gate (prevents partial hand-offs)."""
+    """Enforce 阶段 5 release readiness gate (prevents partial hand-offs)."""
     failures: List[str] = []
     warnings: List[str] = []
     targets: List[Dict[str, Any]] = doc.get("required_targets", [])
@@ -906,7 +906,7 @@ def evaluate_gate(
     if actionable and doc.get("track") == "lightweight":
         failures.append("Forbidden track 'lightweight' while actionable amd64 Plan 9 asm targets exist")
     if targets and not doc.get("decisions"):
-        failures.append("No Phase 2 user decisions recorded in migration_state.json")
+        failures.append("No 阶段 2 user decisions recorded in migration_state.json")
 
     pending = [t["id"] for t in targets if t.get("status") == "pending"]
     if pending:
@@ -944,11 +944,11 @@ def evaluate_gate(
         try:
             rdoc = json.loads(repo_receipt.read_text(encoding="utf-8"))
             if not rdoc.get("passed"):
-                failures.append(f"Full-repo Phase 5 gate receipt failed: {repo_receipt}")
+                failures.append(f"Full-repo 阶段 5 gate receipt failed: {repo_receipt}")
         except (OSError, ValueError):
             failures.append(f"Corrupt repo_gate_receipt.json: {repo_receipt}")
     elif has_migrated:
-        failures.append("Missing required Phase 5 full-repo gate receipt: reports/repo_gate_receipt.json (run go_verify_gate.py repo)")
+        failures.append("Missing required 阶段 5 full-repo gate receipt: reports/repo_gate_receipt.json (run go_verify_gate.py repo)")
 
     skill_builtin = _is_skill_builtin_locked(doc)
     gen_choice = str(((doc.get("decisions") or {}).get("generator_route") or {}).get("choice", "")).strip()
@@ -1088,7 +1088,7 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
     for ph_id in sorted(doc["phases"], key=lambda x: int(x) if x.isdigit() else 99):
         p = doc["phases"][ph_id]
         lines.append(
-            f"| Phase {ph_id} | {p.get('start', '-')} | {p.get('end', p.get('abort', '-'))} | "
+            f"| 阶段 {ph_id} | {p.get('start', '-')} | {p.get('end', p.get('abort', '-'))} | "
             f"{fmt_duration(p.get('start', ''), p.get('end', ''))} |"
         )
 

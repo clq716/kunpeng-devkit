@@ -131,7 +131,7 @@ sudo ln -sf /usr/local/bin/bazel-${BAZEL_VERSION} /usr/local/bin/bazel
 bazel --version  # 验证
 ```
 
-> rules_go 版本要求：Bazel 构建 Go 项目需要 `rules_go`。`rules_go` v0.31.0+ 支持 arm64 工具链，建议升级到 v0.39.1 或更高版本。详见 Phase 5 案例库 VERSION-04。
+> rules_go 版本要求：Bazel 构建 Go 项目需要 `rules_go`。`rules_go` v0.31.0+ 支持 arm64 工具链，建议升级到 v0.39.1 或更高版本。详见 阶段 5 案例库 VERSION-04。
 
 ## Blade
 

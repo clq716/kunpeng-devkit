@@ -1,6 +1,6 @@
 # DevKit CLI 下载与安装
 
-> 仅当 `preflight.json` 中 `devkit_required == true` 且在 Phase 2 获得用户授权后，再按以下步骤下载安装鲲鹏 DevKit CLI。
+> 仅当 `preflight.json` 中 `devkit_required == true` 且在 阶段 2 获得用户授权后，再按以下步骤下载安装鲲鹏 DevKit CLI。
 >
 > **本地优先**：目标环境为离线/弱网时，先使用用户提供的已有安装包或按 [离线依赖预检清单](../../references/offline-dependencies.md) 预下载的 tarball，镜像下载仅作兜底；不得在迁移执行中途临机下载。
 
@@ -63,7 +63,7 @@ DevKit 源码迁移扫描支持 Go 语言，关键参数：
 |------|------|------------|
 | `-i/--input-path` | 待扫描源码路径 | `$PROJECT_ROOT` |
 | `-s/--source-type` | 源码类型 | `go`（纯 Go）；`go,c,c++,asm`（含 CGO） |
-| `-b/--build-cmd` | 构建命令 | 按 Phase 1 主构建系统取值（go mod 项目传 `other`） |
+| `-b/--build-cmd` | 构建命令 | 按 阶段 1 主构建系统取值（go mod 项目传 `other`） |
 | `-r/--rule` | 扫描规则 | `all`（扫描所有问题类型） |
 | `-o/--output-path` | 报告输出路径 | `$DEVKIT_REPORT_DIR` |
 

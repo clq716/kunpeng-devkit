@@ -72,7 +72,7 @@ def test_progressive_disclosure_and_doc_hygiene():
 
     # 2. Zero stale 6-stage / old log / pure-go conflict / AI buzzwords / prose em-dashes / oversized paragraphs
     stale_rx = re.compile(
-        r"六阶段|阶段\s*6|Phase\s*6|fix_history\.txt|source_changes\.txt|"
+        r"六阶段|阶段\s*6|fix_history\.txt|source_changes\.txt|"
         r"stage_2_pending_items\.md|bodies\.py|zstd-fse|"
         r"回滚纯\s*Go|保持纯\s*Go|纯\s*Go\s*替代|纯\s*Go\s*已最快|纯\s*Go\s*基线或回退|"
         r"env_provision\.sh|go1\.27\.3|has_real_arm64_codegen\s*==\s*true|"

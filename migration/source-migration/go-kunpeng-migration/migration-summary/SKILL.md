@@ -1,12 +1,12 @@
 ---
 name: migration-summary
-description: Go 鲲鹏迁移全仓回归通过后的交付校验、报告生成与 migration.patch 导出（Phase 5）。不适用于迁移未完成的中途汇总。
+description: Go 鲲鹏迁移全仓回归通过后的交付校验、报告生成与 migration.patch 导出（阶段 5）。不适用于迁移未完成的中途汇总。
 license: MulanPSL-2.0
 metadata:
   author: Kunpeng DevKit
 ---
 
-# Phase 5 收尾：交付校验、报告生成与补丁导出
+# 阶段 5 收尾：交付校验、报告生成与补丁导出
 
 严禁中途停工并生成 `CONTINUATION_NOTES.md`，最终交付严禁使用 `migration_workspace.py patch --allow-partial` 绕过检查。当全仓库双架构回归通过（产出 `$WORK_DIR/reports/repo_gate_receipt.json`）后，按以下步骤完成交付：
 
@@ -20,7 +20,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" gate \
 ```
 
 校验目标：`required_targets` 全部结案（无 `pending`/`in_progress`）、`accel_tag_targets` 全部完成、存在且通过的 `repo_gate_receipt.json`（凡含 `migrated` 目标则缺失即阻断）、全部已迁移内核 `.abi0` 与 Go 1.16+ 双标签通过、无未修性能回归且原始源码只读未变。
-通过时按 `repo_gate_receipt.json` 精确拆分 Phase 4/5 计时，并自动生成或刷新 `migration_summary_report.md` 与 `plan9_operator_optimization_report.md`。
+通过时按 `repo_gate_receipt.json` 精确拆分 阶段 4/5 计时，并自动生成或刷新 `migration_summary_report.md` 与 `plan9_operator_optimization_report.md`。
 
 ## 2. 报告自动生成与按需重渲染
 
