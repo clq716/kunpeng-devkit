@@ -1,7 +1,8 @@
 ---
 name: go-kunpeng-migration
-description: Go 项目 x86→鲲鹏（Linux/arm64、aarch64）源码迁移与向量优化（支持 go mod/Bazel/Make/Blade、Plan 9 汇编、CGO 与双架构补丁交付）。不适用于纯 C/C++（改用 cpp-kunpeng-migration）、Java/SQL/Docker 镜像迁移、非 Linux/arm64 平台或纯概念问答。
+description: 当用户需要将 Go 项目从 x86 迁移到鲲鹏或其他 Linux ARM64 服务器、排查 aarch64 编译与构建标签兼容问题、或为现有 x86 汇编和 CGO 补齐并优化 ARM64 实现时使用本 Skill（即使只提到迁到 ARM 或提升 ARM64 性能也应触发）。不适用于纯 C/C++（改用 cpp-kunpeng-migration）、Java、SQL、Docker 镜像迁移、非 Linux/arm64 平台或纯概念问答。
 license: MulanPSL-2.0
+compatibility: 需要 Linux/arm64（鲲鹏）目标环境（或具备 Go 交叉编译能力）、Go、Python 3.9+ 与 git；涉及 Plan 9 汇编转译需 Clang/LLVM 与 objdump，涉及 CGO 需 GCC 与 DevKit CLI。
 metadata:
   author: Kunpeng DevKit
 ---
@@ -20,7 +21,8 @@ metadata:
 
 ## 工作目录约定
 
-**开始任何操作前先确定统一工作目录**。任务根目录固定为 `/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks`。
+开始任何操作前先确定统一工作目录，任务根目录固定为 `/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks`。
+
 每次新建迁移均在该目录下创建独立 `taskId` 子目录，全程仅在任务目录内修改，原始源码目录只读。缺少写权限时按 [exception-handling.md](references/exception-handling.md) 反问确认可写目录。
 
 ```bash
@@ -33,10 +35,10 @@ python3 -B "$SKILL_DIR/scripts/migration_workspace.py" init --source "$SOURCE_RO
 python3 -B "$SKILL_DIR/scripts/state_manager.py" init --work-dir "$WORK_DIR" --source-root "$SOURCE_ROOT" --task-id "$TASK_ID"
 ```
 
-> `taskId` 规则：`<源码目录名>-<YYYYMMDD-HHMMSS>`；同一秒重复时追加 `-2`、`-3` 兜底，保证每个项目、每次迁移的目录都不同。`taskId` 同时写入 `reports/migration_state.json` 的 `task_id` 字段，中断重跑或压缩恢复时以它定位 `WORK_DIR`。
+> `taskId` 规则：`<源码目录名>-<YYYYMMDD-HHMMSS>`；同一秒重名时追加 `-2`、`-3` 避免冲突，保证每次迁移目录独立。`taskId` 同时写入 `reports/migration_state.json`，中断恢复时以它定位 `WORK_DIR`。
 
-**任务复用（启动检查）**：执行 `init` 前先扫描 `$TASKS_ROOT/*/reports/migration_state.json`。
-若存在 `source_root` 相同且阶段 1–5 尚未结束（无 `end`）的任务，询问用户继续原 `taskId`（保留进度、沿用 `WORK_DIR` 并跳过两条 `init`）还是新建任务。
+**任务复用（启动检查）**：执行 `init` 前先扫描 `$TASKS_ROOT/*/reports/migration_state.json`。若存在 `source_root` 相同且阶段 1–5 未结束（无 `end`）的任务，先询问用户继续原 `taskId`（沿用 `WORK_DIR` 并跳过 `init`）还是新建任务。
+
 `migration_workspace.py init` 遇到已存在副本会拒绝并提示 Resume，严禁删除或重建旧副本。
 
 > 异常处理与反问：若用户输入缺少源码路径、目标机非鲲鹏 ARM64 或脚本报错/返回空结果，先按 [exception-handling.md](references/exception-handling.md) 反问或降级，禁止盲目猜测。

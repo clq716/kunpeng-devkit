@@ -183,40 +183,64 @@ def suggest_routes(
     name_l = (pkg_name + "." + go_name).lower()
     magic_names = {m["meaning"] for m in magic}
 
+    def _add_route(r: str) -> None:
+        if r not in routes:
+            routes.append(r)
+
+    has_simd = any(t in ("SSE", "AVX2", "AVX512") for t in isa_tags)
+    is_crypto_or_crc = (
+        any(k in m for m in magic_names for k in ("CRC32", "SHA256", "MD5/SHA1"))
+        or "CRC32" in isa_tags
+        or "AES_CRYPTO" in isa_tags
+        or any(k in name_l for k in ("crc32", "sha256", "sha1", "sha512", "aes", "gcm", "ghash", "galois", "reedsolomon", "gf2"))
+    )
+
     if any("CRC32" in m for m in magic_names) or "CRC32" in isa_tags or "crc32" in name_l:
-        routes.append("standard-kernel:crc32")
+        _add_route("standard-kernel:crc32")
     if any("xxHash" in m for m in magic_names) or "xxhash" in name_l:
         fn_l = go_name.lower()
         if ("sum64" in fn_l or fn_l.endswith("sum")) and "block" not in fn_l:
-            routes.append("standard-kernel:xxhash64-sum64")
+            _add_route("standard-kernel:xxhash64-sum64")
         else:
-            routes.append("standard-kernel:xxhash64")
-    if any("SHA256" in m for m in magic_names) or "sha256" in name_l:
-        routes.append("standard-kernel:sha256")
-    if "base64" in name_l or "hex" in name_l:
-        routes.append("standard-kernel:encoding")
+            _add_route("standard-kernel:xxhash64")
     if "utf8" in name_l or "ascii" in name_l:
-        routes.append("standard-kernel:utf8-ascii")
+        _add_route("standard-kernel:utf8-ascii")
     if any(k in name_l for k in ("matchlen", "commonprefix", "firstdiff")):
-        routes.append("standard-kernel:bounded-first-difference")
+        _add_route("standard-kernel:bounded-first-difference")
     if any(k in name_l for k in ("countbyte", "indexbyte", "bytecount")):
-        routes.append("standard-kernel:byte-search-count")
+        _add_route("standard-kernel:byte-search-count")
     if any(k in name_l for k in ("popcnt", "popcount", "bitcount")):
-        routes.append("standard-kernel:popcount-bitset")
+        _add_route("standard-kernel:popcount-bitset")
+    if not is_crypto_or_crc and "xxhash" not in name_l and (
+        any(k in name_l for k in ("xorbytes", "xorwords", "xorblock", "bytesxor"))
+        or ("xor" in name_l and (has_simd or loop_count > 0))
+    ):
+        _add_route("standard-kernel:bytes-xor")
+    if "xxhash" not in name_l and any(k in name_l for k in ("sumu64", "sum64", "addu64", "u64sum")):
+        _add_route("standard-kernel:u64-sum")
+
+    if is_crypto_or_crc:
+        _add_route("playbook:crypto-hash-pipeline")
     if any("hash4" in m.lower() or "lz77" in m.lower() for m in magic_names) or any(k in name_l for k in ("lz77", "matchfind", "hashmatch", "encodeblock")):
-        routes.append("playbook:lz77-hash-matcher")
-        routes.append("template:lz-hash-block-encode")
+        _add_route("playbook:lz77-hash-matcher")
+        _add_route("template:lz-hash-block-encode")
     if any(k in name_l for k in ("huff", "inflate", "decompress")):
-        routes.append("playbook:huffman-bitstream-decode")
+        _add_route("playbook:huffman-bitstream-decode")
         if "4x" in name_l:
-            routes.append("template:bitstream-4x-decode")
+            _add_route("template:bitstream-4x-decode")
         elif "1x" in name_l:
-            routes.append("template:bitstream-1x-decode")
+            _add_route("template:bitstream-1x-decode")
+    if any(k in name_l for k in ("decodeblock", "decodeseq", "lzdecode", "snappydecode", "matchcopy", "execseq", "decompress")) or ("lz" in name_l and "decode" in name_l):
+        _add_route("playbook:lz-decode-execution")
     if any(k in name_l for k in ("token", "encodesym", "bitstream")):
-        routes.append("playbook:bitstream-token-encode")
+        _add_route("playbook:bitstream-token-encode")
     if any(k in name_l for k in ("fse", "sequence", "ans", "entropy")):
-        routes.append("playbook:multi-state-entropy-sequence")
-        routes.append("template:lz-seq-exec-dual")
+        _add_route("playbook:multi-state-entropy-sequence")
+        _add_route("template:lz-seq-exec-dual")
+    if any(k in name_l for k in ("base64", "hex", "utf8", "ascii", "escape", "quote", "delim", "whitespace", "scanbyte", "indexbyte", "countbyte", "json")) or (
+        has_simd and not any(p in r for r in routes for p in ("lz77", "huffman", "lz-decode", "multi-state-entropy", "crypto-hash-pipeline"))
+    ):
+        _add_route("playbook:simd-parser-scanner")
 
     if not routes:
         if insn_count <= 45 and not any(t in ("SSE", "AVX2", "AVX512") for t in isa_tags):
@@ -226,7 +250,6 @@ def suggest_routes(
 
     # Recommended ISA tiers based on kernel traits
     is_serial_bitstream = any(p in r for r in routes for p in ("huffman", "multi-state-entropy"))
-    has_simd = any(t in ("SSE", "AVX2", "AVX512") for t in isa_tags)
     if is_serial_bitstream:
         tiers = ["scalar", "neon"]
     elif "AES_CRYPTO" in isa_tags or "CRC32" in isa_tags:

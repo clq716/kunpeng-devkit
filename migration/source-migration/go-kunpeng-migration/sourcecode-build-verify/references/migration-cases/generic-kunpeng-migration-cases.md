@@ -2,8 +2,6 @@
 
 > 本文件是通用 ARM 适配案例的详细修复方法。通过 [generic-kunpeng-migration-index.md](generic-kunpeng-migration-index.md) 路由定位案例 ID 后，按 ID 查看完整修复方法。
 
----
-
 ## GENERIC-01：Go 汇编文件缺少 arm64 版本
 
 ### 错误现象
@@ -23,8 +21,9 @@ Go 汇编文件（`*.s`）是平台特定的。文件名含 `_amd64.s` 的汇编
 
 ### 修复方法
 
-按 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) 与 [build-error-quickfix.md](../build-error-quickfix.md) 生成并验证对应的 `*_arm64.s` 文件（严禁回退为纯 Go 实现）。
-确保 `*_arm64.s` 与对应 Go 声明保留 `//go:build arm64` 与 `// +build arm64` 约束（存在 `noasmtest`/`purego` 兜底文件时写成互斥标签），且保留原 `*_amd64.s` 不动。
+按 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) 与 [build-error-quickfix.md](../build-error-quickfix.md) 生成并验证对应的 `*_arm64.s` 文件，严禁回退为纯 Go 实现。
+
+确保 `*_arm64.s` 与对应 Go 声明保留 `//go:build arm64` 与 `// +build arm64` 约束（存在 `noasmtest`/`purego` 兜底文件时写成互斥标签），同时保留原 `*_amd64.s` 不动。
 
 ### 验证方式
 
@@ -35,8 +34,6 @@ GOOS=linux GOARCH=arm64 go build ./...
 # 原生编译验证（在 ARM 上）
 go build ./...
 ```
-
----
 
 ## GENERIC-02：CGO 代码中使用 x86 AVX intrinsics
 
@@ -105,8 +102,6 @@ CGO_ENABLED=1 go build ./...
 
 交叉编译命令模板（含 CC/CXX 完整参数）见 [environment-prepare/references/build-tools-reference.md](../../../environment-prepare/references/build-tools-reference.md) 的"CGO 交叉编译"节。
 
----
-
 ## GENERIC-03：CGO 代码中使用 x86 内联汇编
 
 ### 错误现象
@@ -153,8 +148,6 @@ static inline uint64_t rdtsc() {
 #endif
 ```
 
----
-
 ## GENERIC-04：build tags 缺少 arm64 分支
 
 ### 错误现象
@@ -198,8 +191,6 @@ func CacheLineSize() int {
     return 128 // 鲲鹏处理器 cache line
 }
 ```
-
----
 
 ## GENERIC-05：CGO 交叉编译缺少 C 交叉编译器
 
@@ -246,8 +237,6 @@ CGO_ENABLED=1 GOOS=linux GOARCH=arm64 \
 CGO_ENABLED=1 go build -o bin/app ./cmd/app
 ```
 
----
-
 ## GENERIC-06：Go 汇编指令在 arm64 上语法不兼容
 
 ### 错误现象
@@ -280,8 +269,6 @@ arm64 汇编文件中使用了错误的指令助记符或操作数格式。Go �
 # 单独编译汇编文件验证
 GOOS=linux GOARCH=arm64 go vet ./src/foo/
 ```
-
----
 
 ## GENERIC-07：vendor 预编译 .so 为 x86 架构
 
@@ -321,8 +308,6 @@ file vendor/lib/libxxx.so
 # 期望输出：ELF 64-bit LSB shared object, ARM aarch64
 ```
 
----
-
 ## GENERIC-08：unsafe.Pointer 操作在 arm64 上行为不一致
 
 ### 错误现象
@@ -350,8 +335,6 @@ ptr := unsafe.Pointer(uintptr(basePtr) + 8) // 假设第二个字段在 8 字节
 ptr := unsafe.Pointer(uintptr(basePtr) + unsafe.Offsetof(struct.field))
 ```
 
----
-
 ## GENERIC-09：CGO 头文件引用 x86 专属头文件
 
 ### 错误现象
@@ -375,8 +358,6 @@ CGO 代码引用了 x86 专属头文件（`<immintrin.h>`、`<emmintrin.h>`、`<
 #include <arm_neon.h>
 #endif
 ```
-
----
 
 ## GENERIC-10：Go 模块依赖含 x86 汇编需提供 arm64 实现
 

@@ -2,8 +2,6 @@
 
 > 本文件是版本兼容性案例的详细修复方法。通过 [version-compatibility-index.md](version-compatibility-index.md) 路由定位案例 ID 后，按 ID 查看完整修复方法。
 
----
-
 ## VERSION-01：Go 版本过低不支持 arm64 特性
 
 ### 错误现象
@@ -57,8 +55,6 @@ go version  # 确认版本
 go build ./...
 ```
 
----
-
 ## VERSION-02：CGO 依赖的 C 库版本与 ARM 环境不匹配
 
 ### 错误现象
@@ -111,8 +107,6 @@ file /usr/local/lib/libxxx.so
 nm -D /usr/local/lib/libxxx.so | grep xxx_function
 ```
 
----
-
 ## VERSION-03：Go 模块依赖版本在 arm64 上有已知 bug
 
 ### 错误现象
@@ -146,8 +140,6 @@ replace github.com/xxx/yyy => github.com/myfork/yyy v1.0.1-arm64fix
 # 运行测试
 GOOS=linux GOARCH=arm64 go test ./...
 ```
-
----
 
 ## VERSION-04：Bazel rules_go 版本过旧不支持 arm64
 
@@ -197,8 +189,6 @@ build:linux_arm64 --platforms=@io_bazel_rules_go//go/toolchain:linux_arm64
 bazel build //... --config=linux_arm64 --verbose_failures
 ```
 
----
-
 ## VERSION-05：Go 模块 replace 指向的本地路径在 ARM 上不存在
 
 ### 错误现象
@@ -231,8 +221,6 @@ replace github.com/xxx/yyy => github.com/myorg/yyy v1.0.1-arm64
 go mod verify
 go build ./...
 ```
-
----
 
 ## VERSION-06：CGO 编译器版本不兼容导致链接失败
 

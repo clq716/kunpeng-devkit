@@ -2,8 +2,6 @@
 
 > 本文件是项目特有案例的详细修复方法。通过 [project-specific-index.md](project-specific-index.md) 路由定位案例 ID 后，按 ID 查看完整修复方法。
 
----
-
 ## PROJECT-01：私有 Go 模块仓库无权限访问
 
 ### 错误现象
@@ -47,8 +45,6 @@ go mod download
 go mod verify
 go build ./...
 ```
-
----
 
 ## PROJECT-02：Blade 构建系统 Go 目标在 arm64 上编译失败
 
@@ -95,8 +91,6 @@ go version  # 确认 arm64 Go
 blade build //app:app
 file app  # 确认产物架构为 aarch64
 ```
-
----
 
 ## PROJECT-03：CI/CD 流水线缺少 arm64 构建节点
 
@@ -148,8 +142,6 @@ build-cross-cgo:
     - CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build -o bin/app-arm64 ./cmd/app
 ```
 
----
-
 ## PROJECT-04：Docker 构建缺少 arm64 基础镜像
 
 ### 错误现象
@@ -188,8 +180,6 @@ ENTRYPOINT ["/app"]
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 -t myapp:latest .
 ```
-
----
 
 ## PROJECT-05：Go 程序运行时找不到 ARM 版动态库
 
@@ -240,8 +230,6 @@ CGO_ENABLED=1 go build -ldflags '-extldflags "-static"' -o app ./cmd/app
 ldd app
 # 所有库应显示路径且架构为 aarch64
 ```
-
----
 
 ## PROJECT-06：Makefile 中硬编码了 x86 编译目标
 

@@ -1,7 +1,8 @@
 ---
 name: sourcecode-build-verify
-description: Go 鲲鹏迁移的双架构编译与 vet、全仓回归测试、编译报错排查及 ABBA 性能验收。不适用于首次环境预检或补丁打包交付。
+description: 当需要对 Go 项目执行 amd64 与 arm64 双架构编译、全仓回归测试、排查 ARM64 编译或运行报错，或对比汇编改动前后性能时使用本 Skill（即使只问为什么 arm64 单测报错或慢了也应触发）。不适用于首次环境预检或补丁打包交付。
 license: MulanPSL-2.0
+compatibility: 需要 Linux/arm64 环境、目标版本 Go 与 Python 3.9+；性能对比需 benchstat。
 metadata:
   author: Kunpeng DevKit
 ---

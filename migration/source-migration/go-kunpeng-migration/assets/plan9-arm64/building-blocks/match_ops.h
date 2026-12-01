@@ -42,7 +42,7 @@ static inline int64_t kp_match_len_scalar(const uint8_t *a, const uint8_t *b, in
 }
 
 #if defined(__ARM_NEON)
-/* Start 16B NEON loop aligned at offset 0 (920B showed an i=8 scalar head regresses >=32B via unaligned crossings). */
+/* Start 16B NEON loop aligned at offset 0 (an 8-byte scalar head shifts 16B loads across cache-line boundaries and regresses >=32B inputs on Kunpeng ARM64 cores). */
 static inline int64_t kp_match_len_neon(const uint8_t *a, const uint8_t *b, int64_t n) {
     int64_t i = 0;
     while (i + 16 <= n) {

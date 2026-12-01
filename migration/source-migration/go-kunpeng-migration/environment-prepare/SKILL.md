@@ -1,7 +1,8 @@
 ---
 name: environment-prepare
-description: Go 鲲鹏迁移前只读探测主机 ISA、Go/Clang/DevKit 工具链与磁盘空间（经 preflight_scan.py）。不适用于安装系统软件、修改环境或改写源码。
+description: 当需要在迁移 Go 项目前只读检查目标机的 CPU 架构、指令集特性、Go/Clang/DevKit 工具链及磁盘空间时使用本 Skill（即使只问当前机器能否编译或跑通 ARM64 Go 项目也应触发）。不适用于安装系统软件、修改环境变量或改动项目源码。
 license: MulanPSL-2.0
+compatibility: 需要 Linux 环境与 Python 3.9+，在目标 ARM64 主机上运行以采集真实 CPU 特性与工具链信息。
 metadata:
   author: Kunpeng DevKit
 ---

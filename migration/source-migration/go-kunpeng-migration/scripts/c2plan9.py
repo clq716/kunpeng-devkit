@@ -3300,7 +3300,7 @@ def main() -> int:
     args = ap.parse_args()
 
     try:
-        clang_path = find_executable(args.clang, DEFAULT_CLANG_CANDIDATES, ("sonic_llvm19", "clang", "encoder"))
+        clang_path = find_executable(args.clang, DEFAULT_CLANG_CANDIDATES, ("llvm19", "clang", "encoder"))
         objdump_path = find_executable(args.objdump, DEFAULT_OBJDUMP_CANDIDATES, ("objdump",))
         extra_cflags = list(args.cflag or [])
         for inc in args.include_dir or []:

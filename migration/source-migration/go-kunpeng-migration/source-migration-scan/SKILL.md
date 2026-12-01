@@ -1,7 +1,8 @@
 ---
 name: source-migration-scan
-description: Go 鲲鹏迁移的源码适配与热点优化（阶段 3/4）：构建配置、build tags 互斥修复、条件 DevKit 扫描与 ARM64 汇编接入。不适用于首次环境预检或最终补丁导出。
+description: 当需要改造 Go 项目源码以兼容 Linux ARM64（修复构建配置、build tags 互斥、CGO 架构宏或接入 ARM64 汇编与向量优化）时使用本 Skill（即使只说解决 ARM64 编译报错或补齐汇编也应触发）。不适用于首次环境预检或最终补丁导出。
 license: MulanPSL-2.0
+compatibility: 需要 Go、Python 3.9+ 与 git；汇编转译需 Clang/LLVM，CGO 扫描需 DevKit CLI。
 metadata:
   author: Kunpeng DevKit
 ---

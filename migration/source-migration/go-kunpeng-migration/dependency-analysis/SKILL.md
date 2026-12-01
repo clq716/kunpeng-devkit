@@ -1,7 +1,8 @@
 ---
 name: dependency-analysis
-description: Go 鲲鹏迁移前静态核对模块依赖、CGO、vendor 二进制、生成器与 build tags。不适用于执行编译、修改 go.mod 或迁移汇编。
+description: 当需要在改动代码前静态盘点 Go 项目的模块依赖、CGO 风险、vendor 预编译二进制、汇编生成器与构建标签约束时使用本 Skill（即使只问项目里哪些包不支持 ARM64 也应触发）。不适用于实际编译构建、修改 go.mod 或编写汇编实现。
 license: MulanPSL-2.0
+compatibility: 需要 Python 3.9+ 与可读的本地 Go 源码副本。
 metadata:
   author: Kunpeng DevKit
 ---

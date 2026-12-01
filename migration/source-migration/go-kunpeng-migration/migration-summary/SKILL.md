@@ -1,7 +1,8 @@
 ---
 name: migration-summary
-description: Go 鲲鹏迁移全仓回归通过后的交付校验、报告生成与 migration.patch 导出（阶段 5）。不适用于迁移未完成的中途汇总。
+description: 当 Go 项目全仓双架构回归验证通过后，需要核对所有改造项完成度、生成迁移与性能报告并导出干净补丁交付时使用本 Skill（即使只说收尾出报告和 patch 也应触发）。不适用于迁移尚未完成的中途汇总。
 license: MulanPSL-2.0
+compatibility: 需要 Python 3.9+、git 及已完成回归验证的隔离工作目录。
 metadata:
   author: Kunpeng DevKit
 ---
@@ -19,8 +20,9 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" gate \
   --source-root "$SOURCE_ROOT"
 ```
 
-校验目标：`required_targets` 全部结案（无 `pending`/`in_progress`）、`accel_tag_targets` 全部完成、存在且通过的 `repo_gate_receipt.json`（凡含 `migrated` 目标则缺失即阻断）、全部已迁移内核 `.abi0` 与 Go 1.16+ 双标签通过、无未修性能回归且原始源码只读未变。
-通过时按 `repo_gate_receipt.json` 精确拆分 阶段 4/5 计时，并自动生成或刷新 `migration_summary_report.md` 与 `plan9_operator_optimization_report.md`。
+校验目标包括：`required_targets` 全部结案（无 `pending`/`in_progress`）、`accel_tag_targets` 全部完成、`repo_gate_receipt.json` 存在且通过（含 `migrated` 目标时缺失即阻断）。
+
+同时校验全部已迁移内核 `.abi0` 与 Go 1.16+ 双标签通过、无未修性能回归且原始源码未变。通过时按回执拆分阶段 4/5 计时，并生成或刷新两份报告。
 
 ## 2. 报告自动生成与按需重渲染
 
@@ -39,7 +41,8 @@ python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" report \
 ## 3. 校验原始源码只读并导出全量补丁
 
 按 [migration-workspace.md](../references/migration-workspace.md) 校验 `SOURCE_ROOT` 与起始基线逐字节一致。
-再省略 `--path` 基于 `baseline_head` 导出全量变动补丁 `$WORK_DIR/reports/migration.patch`（自动排除 `.so`/`.a`/`.o` 等二进制文件；脚本内已联动 `gate` 校验）：
+
+再省略 `--path` 导出全量变动补丁 `$WORK_DIR/reports/migration.patch`（自动排除 `.so`/`.a`/`.o` 等二进制文件；脚本内部联动 `gate` 校验）：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" check \

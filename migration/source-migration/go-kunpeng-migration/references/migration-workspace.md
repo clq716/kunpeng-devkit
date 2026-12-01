@@ -25,8 +25,8 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,devkit}
 
 ### Git 基线与续跑
 副本使用独立 Git 仓库，其初始提交作为本轮差异基线；原始仓库的分支和暂存状态保持原样。
-续跑沿用同一副本和 `$WORK_DIR/reports/source_baseline.json`，先执行下文的 `check`。
-中断重跑时按主控 SKILL.md 检查任务复用，以 `task_id` / `source_root` 在 `$TASKS_ROOT` 下定位原任务目录；另起迁移时新建 `taskId` 目录。
+
+续跑时沿用同一副本和 `$WORK_DIR/reports/source_baseline.json`，并先执行下文 `check`。中断重跑按主控 `SKILL.md` 检查任务复用，以 `task_id` / `source_root` 在 `$TASKS_ROOT` 下定位原目录；另起迁移时新建 `taskId` 目录。
 
 ### 可写目标与路径重绑定
 - 执行扫描、生成、切换或构建前，检查符号链接目标、`go.work`、本地 `replace`、构建脚本绝对路径、输出目录、挂载和缓存。

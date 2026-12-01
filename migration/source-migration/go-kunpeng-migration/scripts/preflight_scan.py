@@ -207,7 +207,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             compat_go = parsed_bins[0][1]
 
     clang_path = find_tool(
-        ["sonic_llvm19", "clang", "encoder"],
+        ["llvm19", "clang", "encoder"],
         ["/opt/kunpeng-migration/llvm-19/bin/clang", "clang"],
     )
     clang_ver = ""
