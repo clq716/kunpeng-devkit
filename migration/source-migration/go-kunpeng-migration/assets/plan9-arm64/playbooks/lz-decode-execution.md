@@ -1,7 +1,7 @@
 # Playbook: LZ 解码执行循环（`lz-decode-execution`）
 
 > 适用形态：从压缩码流读取控制字/tag 分派，执行字面量拷贝与回引匹配拷贝（offset/length）的解码热路径内核
-> （LZ4/Snappy/S2/zstd 序列执行等）。仅匹配形态时读取本文，不针对具体项目。
+> 适用形态：从压缩码流读取控制字或 tag 分派，执行字面量拷贝与回引匹配拷贝的解码热路径内核（如 LZ4、Snappy 与通用多序列执行器）。仅匹配形态时读取本文，不针对具体项目。
 
 ## 1. 宿主解耦约定（避免结构体偏移漂移）
 
@@ -26,8 +26,8 @@
    与匹配拷贝共用同一 NEON 档位声明。
 3. 控制字处理：64 位控制字一次装载，按 tag 位序批量分派；游标寄存器常驻（27 GPR），
    把 `ctz` 等长延迟链移出循环携带链。
-4. 多流位流（4X 类）refill 用 `building-blocks/bitbuf_ops.h` 的 `kp_bitbuf_refill4x_lsb64`
-   批量推进 4 个游标，替代逐流 refill 分支（低熵流收益最大）。
+4. 多流与双轨执行：选用 `templates/lz_seq_exec_dual.h` 分别生成超额写档（`KP_SEQ_OVERRUN_SLACK=1`）与精确边界档（`KP_SEQ_OVERRUN_SLACK=0`），
+   严禁将两种语义合并，也不得禁用宿主两遍预取；4X 多流参考 `templates/bitstream_4x_decode.h` 保持独立寄存器局部变量并逐流调用 `kp_bitbuf_refill_tail64_unchecked`。
 5. 档位纪律：拷贝主体属于拷贝/扫描类，必须生成 `scalar` + `neon` 候选并逐档实测
    （见 `plan9-operator-workflow.md` Step 3）；只有 NEON 档实测劣于标量档才允许交付标量档，
    并通过 `state_manager.py entry --note` 登记实测依据。参考实现（官方 arm64 / 上游）

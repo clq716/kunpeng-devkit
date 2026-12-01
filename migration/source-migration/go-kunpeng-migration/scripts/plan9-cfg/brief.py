@@ -199,14 +199,24 @@ def suggest_routes(
         routes.append("standard-kernel:utf8-ascii")
     if any(k in name_l for k in ("matchlen", "commonprefix", "firstdiff")):
         routes.append("standard-kernel:bounded-first-difference")
-    if any("hash4" in m.lower() or "lz77" in m.lower() for m in magic_names) or any(k in name_l for k in ("lz77", "matchfind", "hashmatch")):
+    if any(k in name_l for k in ("countbyte", "indexbyte", "bytecount")):
+        routes.append("standard-kernel:byte-search-count")
+    if any(k in name_l for k in ("popcnt", "popcount", "bitcount")):
+        routes.append("standard-kernel:popcount-bitset")
+    if any("hash4" in m.lower() or "lz77" in m.lower() for m in magic_names) or any(k in name_l for k in ("lz77", "matchfind", "hashmatch", "encodeblock")):
         routes.append("playbook:lz77-hash-matcher")
+        routes.append("template:lz-hash-block-encode")
     if any(k in name_l for k in ("huff", "inflate", "decompress")):
         routes.append("playbook:huffman-bitstream-decode")
+        if "4x" in name_l:
+            routes.append("template:bitstream-4x-decode")
+        elif "1x" in name_l:
+            routes.append("template:bitstream-1x-decode")
     if any(k in name_l for k in ("token", "encodesym", "bitstream")):
         routes.append("playbook:bitstream-token-encode")
     if any(k in name_l for k in ("fse", "sequence", "ans", "entropy")):
         routes.append("playbook:multi-state-entropy-sequence")
+        routes.append("template:lz-seq-exec-dual")
 
     if not routes:
         if insn_count <= 45 and not any(t in ("SSE", "AVX2", "AVX512") for t in isa_tags):
@@ -236,13 +246,14 @@ TIER_SUFFIX_RE = re.compile(
     r"(?:_?(?:avx512\w*|avx2|avx|bmi2|bmi|sse\d*|amd64|archv\d+|v\d+))+$",
     re.I,
 )
+SEMANTIC_MODE_SUFFIX_RE = re.compile(
+    r"(?:_?(?:safe|unsafe|exact|overrun|slack|lte56|56bits|56))$",
+    re.I,
+)
 
 
 def annotate_variant_families(briefs: List[Dict[str, Any]]) -> None:
-    """Group multi-tier x86 sibling variants (e.g. *_amd64 vs *_bmi2) and flag redundant x86 tiers.
-
-    Absorbs the useful variant-deduplication capability of deleted `plan9_tier_select.py`.
-    """
+    """Group multi-tier x86 sibling variants while protecting distinct safe/unsafe semantic modes."""
     groups: Dict[str, List[Dict[str, Any]]] = {}
     for b in briefs:
         raw_sym = b.get("symbol", "").lstrip("·")
@@ -251,18 +262,30 @@ def annotate_variant_families(briefs: List[Dict[str, Any]]) -> None:
         b["variant_family"] = fam
         groups.setdefault(key, []).append(b)
 
-    def tier_rank(item: Dict[str, Any]) -> Tuple[int, int, str]:
+    def _semantic_tag(sym_name: str) -> str:
+        base = TIER_SUFFIX_RE.sub("", sym_name.lstrip("·"))
+        m = SEMANTIC_MODE_SUFFIX_RE.search(base)
+        return m.group(0).lstrip("_").lower() if m else ""
+
+    def tier_rank(item: Dict[str, Any]) -> Tuple[int, int, int, int, str]:
         sym = item.get("symbol", "").lower()
         tags = set(item.get("fingerprints", {}).get("isa_tags", []))
-        # Prefer portable baseline/AVX2/SSE variant over x86-specific BMI2/AVX-512 duplicates
+        is_sem = 1 if _semantic_tag(sym) else 0
         is_bmi2 = 1 if ("bmi2" in sym or "bmi" in sym) else 0
         is_avx512 = 1 if ("avx512" in sym or "AVX512" in tags) else 0
         is_amd64 = 0 if "amd64" in sym else 1
-        return (is_bmi2, is_avx512, is_amd64, sym)
+        return (is_sem, is_bmi2, is_avx512, is_amd64, sym)
 
     for _, members in groups.items():
         if len(members) <= 1:
-            members[0]["variant_role"] = "primary"
+            sym = members[0].get("symbol", "")
+            if _semantic_tag(sym):
+                members[0]["variant_role"] = "distinct-semantic-mode"
+                members[0]["keep_separate_reason"] = (
+                    "Distinct memory-slack or bit-budget semantics; MUST keep separate arm64 kernel and dispatch (do NOT merge safe/unsafe)"
+                )
+            else:
+                members[0]["variant_role"] = "primary"
             members[0]["skip_reason"] = ""
             continue
         ranked = sorted(members, key=tier_rank)
@@ -272,7 +295,14 @@ def annotate_variant_families(briefs: List[Dict[str, Any]]) -> None:
         primary["skip_reason"] = ""
         for dup in ranked[1:]:
             sym_l = dup.get("symbol", "").lower()
-            if "bmi2" in sym_l or "bmi" in sym_l or "avx512" in sym_l:
+            if _semantic_tag(sym_l) != _semantic_tag(primary_sym):
+                dup["variant_role"] = "distinct-semantic-mode"
+                dup["skip_reason"] = ""
+                dup["keep_separate_reason"] = (
+                    f"Distinct memory-slack/bit-budget semantic mode from `{primary_sym}`; "
+                    "MUST preserve separate overrun-fast vs bounds-exact arm64 kernel and Go dispatch"
+                )
+            elif "bmi2" in sym_l or "bmi" in sym_l or "avx512" in sym_l:
                 dup["variant_role"] = "redundant-x86-tier"
                 dup["skip_reason"] = f"Redundant x86 ISA tier of `{primary_sym}`; ARM64 merges into primary dispatch"
             else:
@@ -488,6 +518,8 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             lines.append(f"- **GC SAFETY ALERT**: {len(b['gc_pointer_writes'])} direct Go pointer field write(s) — MUST move to Go host!")
         if b.get("variant_role") == "redundant-x86-tier":
             lines.append(f"- **Variant Role**: `redundant-x86-tier` — {b.get('skip_reason', '')}")
+        elif b.get("variant_role") == "distinct-semantic-mode":
+            lines.append(f"- **Variant Role**: `distinct-semantic-mode` — {b.get('keep_separate_reason', '')}")
         if b.get("fast_path"):
             srcs = ", ".join(f"{t}={info['src']}" for t, info in (b.get("standard_kernel_sources") or {}).items())
             lines.append(

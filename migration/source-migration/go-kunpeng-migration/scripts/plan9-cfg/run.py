@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -159,7 +160,15 @@ def check_destinations(directories):
             raise ValueError(f"refusing to replace a symlink or non-file output: {name}")
 
 
-def publish(work, data):
+def _validate_tag(tag):
+    if tag is None:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", str(tag)):
+        raise ValueError(f"--tag contains invalid characters: {tag!r}")
+    return str(tag)
+
+
+def publish(work, data, tag=None):
     reject_symlinks(work)
     work.mkdir(parents=True, exist_ok=True)
     with ExitStack() as resources:
@@ -173,7 +182,16 @@ def publish(work, data):
                 pass
             directory_fd = os.open(directory, OPEN_DIRECTORY, dir_fd=work_fd)
             resources.callback(os.close, directory_fd)
-            directories[directory] = directory_fd
+            if tag:
+                try:
+                    os.mkdir(tag, dir_fd=directory_fd)
+                except FileExistsError:
+                    pass
+                tag_fd = os.open(tag, OPEN_DIRECTORY, dir_fd=directory_fd)
+                resources.callback(os.close, tag_fd)
+                directories[directory] = tag_fd
+            else:
+                directories[directory] = directory_fd
 
         # Use the CFG directory lock for the whole graph artifact set.
         fcntl.flock(directories[CFG_DIRECTORY], fcntl.LOCK_EX)
@@ -203,13 +221,17 @@ def publish(work, data):
 def run(args):
     project = absolute_directory(args.project_root, "--project-root", must_exist=True)
     work = absolute_directory(args.work_dir, "--work-dir", must_exist=False)
+    tag = _validate_tag(getattr(args, "tag", None))
     if work.is_relative_to(project):
         raise ValueError("work directory must be outside the project")
     for directory in set(ARTIFACTS.values()):
         output = work / directory
         if output.is_relative_to(project) or project.is_relative_to(output):
             raise ValueError(f"graph artifact directory must be disjoint from the project: {output}")
-    destinations = {name: work / directory / name for name, directory in ARTIFACTS.items()}
+    destinations = {
+        name: (work / directory / tag / name if tag else work / directory / name)
+        for name, directory in ARTIFACTS.items()
+    }
     for path in destinations.values():
         reject_symlinks(path)
 
@@ -271,7 +293,7 @@ def run(args):
         "cfg.json": cfg_bytes,
         "cfg.md": markdown.encode("utf-8"),
         "cpg.json": json.dumps(cpg, ensure_ascii=False).encode("utf-8"),
-    })
+    }, tag=tag)
     return {
         "status": graph["status"],
         "goarch": graph["goarch"],
@@ -302,6 +324,7 @@ def main():
     parser.add_argument("--tags", default="", help="effective project build tags, comma separated")
     parser.add_argument("--amd64-level", type=int, default=1, choices=range(1, 5), help="effective GOAMD64 level")
     parser.add_argument("--cgo", action="store_true", help="enable the project cgo build tag")
+    parser.add_argument("--tag", help="Optional target slug to publish under cpg/<tag>/ and asm_graph/<tag>/ without contending on cpg.lock")
     args = parser.parse_args()
     try:
         print(json.dumps(run(args), ensure_ascii=False))

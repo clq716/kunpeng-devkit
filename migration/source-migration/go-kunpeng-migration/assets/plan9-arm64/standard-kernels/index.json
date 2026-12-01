@@ -37,7 +37,8 @@
       "contract": "crc32c-update",
       "go_sig": "func UpdateCRC32C(crc uint32, p []byte) uint32",
       "tiers": {
-        "hw_crc32": {"src": "crc32c/hw_crc32.c", "march": "armv8-a+crc", "requires": ["crc32"]}
+        "hw_crc32": {"src": "crc32c/hw_crc32.c", "march": "armv8-a+crc", "requires": ["crc32"]},
+        "hw_crc32_3way": {"src": "crc32c/hw_crc32_3way.c", "march": "armv8-a+crc+crypto", "requires": ["crc32", "pmull"]}
       }
     },
     {
@@ -64,6 +65,26 @@
         "scalar": {"src": "utf8-ascii-valid/scalar.c", "march": "armv8-a", "no_vectorize": true, "requires": []},
         "neon":   {"src": "utf8-ascii-valid/neon.c",   "march": "armv8-a+simd", "requires": []},
         "sve":    {"src": "utf8-ascii-valid/sve.c",    "march": "armv8-a+sve",  "requires": ["sve"]}
+      }
+    },
+    {
+      "id": "byte-search-count",
+      "contract": "byte-count-equal",
+      "go_sig": "func CountByte(p []byte, needle byte) int64",
+      "tiers": {
+        "scalar": {"src": "byte-search-count/scalar.c", "march": "armv8-a", "no_vectorize": true, "requires": []},
+        "neon":   {"src": "byte-search-count/neon.c",   "march": "armv8-a+simd", "requires": []},
+        "sve":    {"src": "byte-search-count/sve.c",    "march": "armv8-a+sve",  "requires": ["sve"]}
+      }
+    },
+    {
+      "id": "popcount-bitset",
+      "contract": "popcount-bytes",
+      "go_sig": "func PopcountBytes(p []byte) uint64",
+      "tiers": {
+        "scalar": {"src": "popcount-bitset/scalar.c", "march": "armv8-a", "no_vectorize": true, "requires": []},
+        "neon":   {"src": "popcount-bitset/neon.c",   "march": "armv8-a+simd", "requires": []},
+        "sve":    {"src": "popcount-bitset/sve.c",    "march": "armv8-a+sve",  "requires": ["sve"]}
       }
     }
   ]

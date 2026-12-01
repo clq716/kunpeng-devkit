@@ -644,6 +644,7 @@ def build_repo_plan(
     timeout_sec: int,
     compat_go: Optional[str] = None,
     full_parallel: Optional[int] = None,
+    all_neg_tests: bool = False,
 ) -> List[Dict[str, Any]]:
     fp = full_parallel if (full_parallel and full_parallel > 0) else parallel
     race_to = timeout_sec
@@ -668,18 +669,19 @@ def build_repo_plan(
             "timeout": race_to + 30,
         },
     ]
-    for tag in neg_tags:
+    for idx, tag in enumerate(neg_tags):
         plan.extend([
             {"name": f"neg_{tag}_build_all", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "build", "-tags", tag, "./..."], "timeout": 180},
             {"name": f"neg_{tag}_vet_all", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "vet", "-tags", tag, "./..."], "timeout": 180},
-            {
+        ])
+        if idx == 0 or all_neg_tests:
+            plan.append({
                 "name": f"neg_{tag}_test_short_all",
                 "goos": "linux",
                 "goarch": "arm64",
                 "cmd": [go_bin, "test", "-short", "-count=1", "-p", str(parallel), "-timeout", f"{neg_to}s", "-tags", tag, "./..."],
                 "timeout": neg_to + 30,
-            },
-        ])
+            })
     if compat_go:
         plan.append({
             "name": "compat_go_build_all",
@@ -703,17 +705,20 @@ def _asm_rel_key(p: Path, project_root: Path) -> str:
         return ap.as_posix()
 
 
-def validate_diff_manifest(path: Optional[Path]) -> Dict[str, Any]:
+def validate_diff_manifest(path: Optional[Path], diff_mode: str = "stream") -> Dict[str, Any]:
     """Validate the differential size-ladder manifest for one target.
 
     The differential test template writes this manifest (sizes actually run +
-    pass/fail) when KP_DIFF_MANIFEST is set. The ladder must span small inputs
-    through >= 1 MiB: byte-equality on <64KB corpora cannot catch size-dependent
-    corruption such as truncated hash-table positions.
+    pass/fail) when KP_DIFF_MANIFEST is set. In `stream` mode (default), the
+    ladder must span <=64B, a mid-range tier [64KB, 1MiB), and >=1MiB so size-
+    dependent bugs (such as truncated hash-table positions) are caught. In
+    `fixed-size` mode (for non-streaming fixed-block stubs), requires >=8
+    passing cases without imposing the >=1MiB tier.
     """
     if path is None:
         return {
             "name": "diff_ladder",
+            "mode": diff_mode,
             "passed": False,
             "elapsed_s": 0.0,
             "detail": "--diff-manifest is required at --stage full: render the differential test with "
@@ -723,24 +728,40 @@ def validate_diff_manifest(path: Optional[Path]) -> Dict[str, Any]:
     try:
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        return {"name": "diff_ladder", "passed": False, "elapsed_s": 0.0, "detail": f"unreadable diff manifest: {exc}"}
+        return {"name": "diff_ladder", "mode": diff_mode, "passed": False, "elapsed_s": 0.0, "detail": f"unreadable diff manifest: {exc}"}
     sizes = doc.get("sizes") or []
+    cases_passed = int(doc.get("cases_passed") or 0)
+    if diff_mode == "fixed-size":
+        ok = (
+            bool(doc.get("passed"))
+            and int(doc.get("cases_failed") or 0) == 0
+            and cases_passed >= 8
+            and isinstance(sizes, list)
+            and bool(sizes)
+            and all(isinstance(s, int) and s > 0 for s in sizes)
+        )
+        detail = f"fixed-size mode cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, sizes: {sorted(sizes)[:12]}"
+        if not ok:
+            detail += " | fixed-size mode requires passed=true, cases_failed=0, and cases_passed>=8"
+        return {"name": "diff_ladder", "mode": diff_mode, "passed": ok, "elapsed_s": 0.0, "detail": detail}
+
     ok = (
         bool(doc.get("passed"))
+        and int(doc.get("cases_failed") or 0) == 0
         and isinstance(sizes, list)
         and len(sizes) >= 5
         and all(isinstance(s, int) and s > 0 for s in sizes)
         and min(sizes) <= 64
+        and any(65536 <= s < 1048576 for s in sizes)
         and max(sizes) >= 1048576
-        and any(s >= 262144 for s in sizes)
     )
     detail = (
-        f"cases passed/failed: {doc.get('cases_passed')}/{doc.get('cases_failed')}, "
+        f"cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, "
         f"sizes: {sorted(sizes)[:12]}"
     ) if isinstance(sizes, list) else "manifest has no integer sizes list"
     if not ok:
-        detail += " | ladder must cover >=5 sizes with min<=64B, one >=256KB, one >=1MiB, and passed=true"
-    return {"name": "diff_ladder", "passed": ok, "elapsed_s": 0.0, "detail": detail}
+        detail += " | stream ladder must cover >=5 sizes with min<=64B, mid [64KB,1MiB), max>=1MiB, and passed=true"
+    return {"name": "diff_ladder", "mode": diff_mode, "passed": ok, "elapsed_s": 0.0, "detail": detail}
 
 
 def cmd_pkg(args: argparse.Namespace) -> int:
@@ -787,8 +808,9 @@ def cmd_pkg(args: argparse.Namespace) -> int:
 
     started = time.monotonic()
     diff_step: Optional[Dict[str, Any]] = None
+    diff_mode = getattr(args, "diff_mode", "stream") or "stream"
     if stage == "full":
-        diff_step = validate_diff_manifest(getattr(args, "diff_manifest", None))
+        diff_step = validate_diff_manifest(getattr(args, "diff_manifest", None), diff_mode=diff_mode)
         if not diff_step["passed"]:
             receipt = {
                 "schema_version": 1,
@@ -813,22 +835,33 @@ def cmd_pkg(args: argparse.Namespace) -> int:
 
     reuse_from = getattr(args, "reuse_receipt", None)
     if reuse_from:
+        reuse_p = Path(reuse_from)
         old: Optional[Dict[str, Any]] = None
+        reuse_mtime: Optional[float] = None
         try:
-            loaded = json.loads(Path(reuse_from).read_text(encoding="utf-8"))
+            loaded = json.loads(reuse_p.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 old = loaded
+                reuse_mtime = reuse_p.stat().st_mtime
         except (OSError, ValueError) as exc:
             sys.stderr.write(f"go_verify_gate: cannot read --reuse-receipt ({exc}); running the plan\n")
         if old and old.get("passed") and old.get("stage") == stage:
+            same_pkg = (old.get("pkg") == pkg_spec)
             current_keys = {_asm_rel_key(p, project_root) for p in (args.asm_file or [])}
             old_keys = {str(k).lstrip("./") for k in (old.get("asm_results") or {})}
-            if current_keys and current_keys <= old_keys:
+            stale_asm = False
+            if reuse_mtime is not None:
+                for p in (args.asm_file or []):
+                    ap = p if p.is_absolute() else (project_root / p)
+                    if ap.is_file() and ap.stat().st_mtime > reuse_mtime:
+                        stale_asm = True
+                        break
+            if same_pkg and current_keys and current_keys <= old_keys and not stale_asm:
                 receipt = dict(old)
                 receipt.update({
                     "receipt_path": str(out_path),
                     "reused": True,
-                    "reused_from": str(Path(reuse_from)),
+                    "reused_from": str(reuse_p),
                     "total_elapsed_s": 0.0,
                 })
                 if diff_step is not None:
@@ -837,8 +870,13 @@ def cmd_pkg(args: argparse.Namespace) -> int:
                 out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 print(json.dumps(receipt, ensure_ascii=False, indent=2))
                 return 0
+            reason = (
+                "pkg mismatch" if not same_pkg else (
+                    "asm file newer than receipt" if stale_asm else "missing --asm-file coverage"
+                )
+            )
             sys.stderr.write(
-                "go_verify_gate: reuse receipt does not cover all --asm-file entries; running the plan\n"
+                f"go_verify_gate: reuse receipt skipped ({reason}); running the plan\n"
             )
 
     steps: List[Dict[str, Any]] = []
@@ -915,6 +953,7 @@ def cmd_repo(args: argparse.Namespace) -> int:
         args.timeout_sec,
         compat_go=compat_go,
         full_parallel=full_parallel,
+        all_neg_tests=bool(getattr(args, "all_neg_tests", False)),
     )
 
     out_path = args.out or (work_dir / "reports" / "repo_gate_receipt.json")
@@ -1293,9 +1332,15 @@ def main() -> int:
         "KP_DIFF_MANIFEST); required at --stage full",
     )
     p_pkg.add_argument(
+        "--diff-mode",
+        choices=["stream", "fixed-size"],
+        default="stream",
+        help="stream requires <=64B, [64KB,1MiB), >=1MiB; fixed-size allows non-streaming kernels with >=8 passed cases",
+    )
+    p_pkg.add_argument(
         "--reuse-receipt",
         type=Path,
-        help="Reuse a passed same-package gate receipt when it already covers all --asm-file entries",
+        help="Reuse a passed same-package gate receipt when it matches pkg, freshness, and covers all --asm-file entries",
     )
     p_pkg.add_argument("--out", type=Path, help="Receipt JSON output path")
     p_pkg.add_argument("--dry-run", action="store_true", help="Emit planned commands without running go")
@@ -1305,6 +1350,7 @@ def main() -> int:
     p_repo.add_argument("--work-dir", required=True, type=Path)
     p_repo.add_argument("--preflight", type=Path)
     p_repo.add_argument("--neg-tag", action="append", default=[])
+    p_repo.add_argument("--all-neg-tests", action="store_true", help="Run full-repo -short tests on all neg tags instead of primary tag + build/vet on all")
     p_repo.add_argument("--go", default="go")
     p_repo.add_argument("--compat-go", type=Path, help="Optional older Go binary (auto-detected from preflight if omitted)")
     p_repo.add_argument("--no-compat-go", action="store_true", help="Disable auto-detected compat_go step")

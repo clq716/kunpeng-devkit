@@ -273,6 +273,18 @@
         "dependency": "independent-elements"
       }
     },
+    "popcount-bytes": {
+      "title": "Population count of all set bits across a bounded byte slice",
+      "contract": {
+        "operation": "popcount",
+        "element_bits": 8,
+        "element_type": "unsigned",
+        "access": "contiguous",
+        "bounds": "bounded",
+        "effects": "read-only",
+        "result": "uint64-bit-count"
+      }
+    },
     "table-code-encode": {
       "title": "table-driven variable-length code emission into an lsb-first bitstream",
       "contract": {

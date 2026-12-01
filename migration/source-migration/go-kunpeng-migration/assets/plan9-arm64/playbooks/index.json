@@ -37,6 +37,20 @@
       "traits": ["control-word-dispatch", "literal-copy", "match-copy", "distance-tiers", "exact-tail"],
       "recommended_tiers": ["scalar", "neon"],
       "building_blocks": ["match_ops.h"]
+    },
+    {
+      "id": "simd-parser-scanner",
+      "file": "simd-parser-scanner.md",
+      "traits": ["byte-scan", "nibble-classify", "movemask", "popcount", "utf8-parse"],
+      "recommended_tiers": ["scalar", "neon", "sve"],
+      "building_blocks": ["simd_scan_ops.h"]
+    },
+    {
+      "id": "crypto-hash-pipeline",
+      "file": "crypto-hash-pipeline.md",
+      "traits": ["crc32-3way", "pmull-fold", "aes-interleave", "sha2-round", "gf256"],
+      "recommended_tiers": ["scalar+hw-ext", "neon"],
+      "building_blocks": ["hash_ops.h"]
     }
   ]
 }

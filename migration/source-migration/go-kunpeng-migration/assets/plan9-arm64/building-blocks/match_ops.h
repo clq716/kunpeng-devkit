@@ -42,19 +42,9 @@ static inline int64_t kp_match_len_scalar(const uint8_t *a, const uint8_t *b, in
 }
 
 #if defined(__ARM_NEON)
-/* 8B scalar GPR fast head avoids FP->GPR fmov latency on short matches before 16B NEON loop. */
+/* Start 16B NEON loop aligned at offset 0 (920B showed an i=8 scalar head regresses >=32B via unaligned crossings). */
 static inline int64_t kp_match_len_neon(const uint8_t *a, const uint8_t *b, int64_t n) {
     int64_t i = 0;
-    if (n >= 8) {
-        uint64_t va, vb;
-        __builtin_memcpy(&va, a, 8);
-        __builtin_memcpy(&vb, b, 8);
-        uint64_t diff = va ^ vb;
-        if (diff != 0) {
-            return __builtin_ctzll(diff) >> 3;
-        }
-        i = 8;
-    }
     while (i + 16 <= n) {
         uint8x16_t va = vld1q_u8(a + i);
         uint8x16_t vb = vld1q_u8(b + i);
@@ -269,8 +259,39 @@ static inline void kp_copy_nonoverlap_sve(uint8_t *dst, const uint8_t *src, int6
 }
 #endif
 
+/* Wild 16-byte stepped non-overlapping copy for unsafe fast paths guaranteed to
+ * have >= 16 bytes of readable src slack and writable dst tail slack.
+ */
+static inline void kp_copy_wild16(uint8_t *dst, const uint8_t *src, int64_t length) {
+    if (length <= 0) return;
+#if defined(__ARM_NEON)
+    int64_t i = 0;
+    if (length <= 16) {
+        vst1q_u8(dst, vld1q_u8(src));
+        return;
+    }
+    while (i + 64 <= length) {
+        uint8x16_t v0 = vld1q_u8(src + i);
+        uint8x16_t v1 = vld1q_u8(src + i + 16);
+        uint8x16_t v2 = vld1q_u8(src + i + 32);
+        uint8x16_t v3 = vld1q_u8(src + i + 48);
+        vst1q_u8(dst + i, v0);
+        vst1q_u8(dst + i + 16, v1);
+        vst1q_u8(dst + i + 32, v2);
+        vst1q_u8(dst + i + 48, v3);
+        i += 64;
+    }
+    while (i < length) {
+        vst1q_u8(dst + i, vld1q_u8(src + i));
+        i += 16;
+    }
+#else
+    kp_copy_nonoverlap_neon(dst, src, length);
+#endif
+}
+
 /* Wild 16-byte stepped match copy for unsafe fast paths guaranteed to have
- * >= 16 bytes of writable output tail slack (e.g. compressedBlockOverAlloc).
+ * >= 16 bytes of writable output tail slack (e.g. overrun block slack).
  */
 static inline void kp_match_copy_wild16(uint8_t *dst, int64_t offset, int64_t length) {
     if (length <= 0 || offset <= 0) return;
@@ -281,10 +302,23 @@ static inline void kp_match_copy_wild16(uint8_t *dst, int64_t offset, int64_t le
     const uint8_t *src = dst - offset;
 #if defined(__ARM_NEON)
     int64_t i = 0;
-    do {
+    if (offset >= 64) {
+        while (i + 64 <= length) {
+            uint8x16_t v0 = vld1q_u8(src + i);
+            uint8x16_t v1 = vld1q_u8(src + i + 16);
+            uint8x16_t v2 = vld1q_u8(src + i + 32);
+            uint8x16_t v3 = vld1q_u8(src + i + 48);
+            vst1q_u8(dst + i, v0);
+            vst1q_u8(dst + i + 16, v1);
+            vst1q_u8(dst + i + 32, v2);
+            vst1q_u8(dst + i + 48, v3);
+            i += 64;
+        }
+    }
+    while (i < length) {
         vst1q_u8(dst + i, vld1q_u8(src + i));
         i += 16;
-    } while (i < length);
+    }
 #else
     kp_match_copy_exact(dst, offset, length);
 #endif

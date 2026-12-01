@@ -89,6 +89,48 @@ static inline void kp_bitbuf_refill_tail64(
     }
 }
 
+/* Unchecked branchless MSB-first 64-bit tail refill when outer loop guarantees *off >= 8.
+ * Eliminates the inner-loop branch check once the enclosing batch loop verifies *off >= 8.
+ */
+static inline void kp_bitbuf_refill_tail64_unchecked(
+    const uint8_t *base, uint64_t *off, uint64_t *value, uint32_t *bits_consumed
+) {
+    uint32_t skip = *bits_consumed >> 3;
+    *off -= skip;
+    *value = kp_load_le64(base + *off);
+    *bits_consumed &= 7u;
+}
+
+/* Pack 4 decoded bytes into one 32-bit GPR writeback (avoids byte-by-byte STRB overhead). */
+static inline void kp_bitbuf_pack4_u8(
+    uint8_t *dst, uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3
+) {
+    uint32_t w = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
+    __builtin_memcpy(dst, &w, 4);
+}
+
+/* Pack 8 decoded bytes into one 64-bit GPR writeback (avoids byte-by-byte STRB overhead). */
+static inline void kp_bitbuf_pack8_u8(
+    uint8_t *dst,
+    uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3,
+    uint8_t b4, uint8_t b5, uint8_t b6, uint8_t b7
+) {
+    uint64_t w = (uint64_t)b0
+        | ((uint64_t)b1 << 8)
+        | ((uint64_t)b2 << 16)
+        | ((uint64_t)b3 << 24)
+        | ((uint64_t)b4 << 32)
+        | ((uint64_t)b5 << 40)
+        | ((uint64_t)b6 << 48)
+        | ((uint64_t)b7 << 56);
+    kp_store_le64(dst, w);
+}
+
+/* Streaming read prefetch hint (maps to ARM64 PRFM PLDL1STRM). */
+static inline void kp_prefetch_read(const void *p) {
+    __builtin_prefetch(p, 0, 0);
+}
+
 /* Branchless MSB bit extraction (valid for 0 <= n <= 32, bits_consumed < 64). */
 static inline uint32_t kp_bitbuf_extract_msb(uint64_t value, uint32_t bits_consumed, uint32_t n) {
     uint64_t shifted = value << (bits_consumed & 63u);

@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 import os
 import re
+import shutil
 import statistics
 import subprocess
 import tempfile
@@ -251,6 +252,106 @@ def measure(go, variant, names, path, logs=None, benchtime=None, extra_env=None)
     return values
 
 
+def _stratified_sample_list(matched_names, max_workloads):
+    """Deterministically sample expanded benchmark names by prefix family (first/mid/tail per family)."""
+    ordered = list(dict.fromkeys(matched_names))
+    if max_workloads <= 0 or len(ordered) <= max_workloads:
+        return ordered
+    families = defaultdict(list)
+    for name in ordered:
+        fam = name.split("/", 1)[0]
+        families[fam].append(name)
+    fam_keys = list(families.keys())
+    if len(fam_keys) >= max_workloads:
+        step = len(fam_keys) / float(max_workloads)
+        return [families[fam_keys[int(i * step)]][0] for i in range(max_workloads)]
+    chosen = []
+    chosen_set = set()
+    # Pass 1: anchor each family's smallest & largest
+    for fam in fam_keys:
+        items = families[fam]
+        for idx in (0, len(items) - 1):
+            nm = items[idx]
+            if nm not in chosen_set and len(chosen) < max_workloads:
+                chosen.append(nm)
+                chosen_set.add(nm)
+    # Pass 2: evenly fill remaining quota proportionally
+    remaining = max_workloads - len(chosen)
+    if remaining > 0:
+        pool = [n for n in ordered if n not in chosen_set]
+        if len(pool) <= remaining:
+            chosen.extend(pool)
+        else:
+            step = len(pool) / float(remaining)
+            for i in range(remaining):
+                nm = pool[min(len(pool) - 1, int(i * step + step * 0.5))]
+                if nm not in chosen_set:
+                    chosen.append(nm)
+                    chosen_set.add(nm)
+    return [n for n in ordered if n in chosen_set][:max_workloads]
+
+
+def _resolve_sampled_benchmarks(go, variant, names, max_workloads, extra_env=None):
+    if not names or not max_workloads or max_workloads <= 0:
+        return list(names), None
+    expanded = []
+    env = None
+    if extra_env:
+        env = dict(os.environ)
+        env.update(extra_env)
+    for pattern, _ in benchmark_groups(names):
+        res = subprocess.run(
+            [go, "test", *variant["flags"], "-run", "^$", "-list", pattern, "."],
+            cwd=variant["package"], env=env, capture_output=True, text=True, check=False,
+        )
+        if res.returncode != 0:
+            return list(names), None
+        for ln in (res.stdout or "").splitlines():
+            s = ln.strip()
+            if s.startswith("Benchmark") and s != "Benchmark":
+                expanded.append(s)
+    if len(expanded) <= max_workloads:
+        return list(names), {"total": len(expanded), "selected": len(expanded), "sampled": False}
+    sampled = _stratified_sample_list(expanded, max_workloads)
+    return sampled, {"total": len(expanded), "selected": len(sampled), "sampled": True}
+
+
+def _collect_perf_stat(go, variant, names, benchtime, extra_env=None):
+    perf_bin = shutil.which("perf")
+    if not perf_bin or not names:
+        return None
+    sample_names = _stratified_sample_list(names, 4)
+    pattern = "^(" + "|".join(re.escape(s) for s in sample_names) + ")$"
+    bt = str(benchtime or "100ms")
+    env = dict(os.environ)
+    if extra_env:
+        env.update(extra_env)
+    cmd = [
+        perf_bin, "stat", "-x,", "-e", "cycles,instructions,L1-icache-load-misses,branch-misses",
+        go, "test", *variant["flags"], "-run", "^$", "-bench", pattern, "-benchtime", bt, "-count=1", ".",
+    ]
+    try:
+        proc = subprocess.run(cmd, cwd=variant["package"], env=env, capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    metrics = {}
+    for ln in (proc.stderr or "").splitlines():
+        cols = [c.strip() for c in ln.split(",")]
+        if len(cols) >= 3 and cols[0] and cols[0][0].isdigit():
+            try:
+                metrics[cols[2]] = float(cols[0])
+            except ValueError:
+                pass
+    if not metrics:
+        return None
+    if metrics.get("cycles"):
+        if "instructions" in metrics:
+            metrics["ipc"] = round(metrics["instructions"] / metrics["cycles"], 3)
+    return metrics
+
+
 def compare(left, right):
     """Paired two-sided sign test with practical 3% / 2ns noise floor."""
     keys = set(left[0])
@@ -367,6 +468,8 @@ def verify(
     gomaxprocs=None,
     lock_file=None,
     screen_mode=False,
+    max_workloads=None,
+    perf_stat=False,
 ):
     directory.mkdir()
     base, candidates = entry["baseline"], entry["candidates"]
@@ -418,6 +521,11 @@ def verify(
         return outcome
     data = defaultdict(list)
     extra_env = {"GOMAXPROCS": str(gomaxprocs)} if gomaxprocs else None
+    selected_benchmarks, sample_meta = _resolve_sampled_benchmarks(
+        go, base, entry["benchmarks"], max_workloads, extra_env=extra_env
+    )
+    if sample_meta is not None:
+        outcome["sampled_workloads"] = sample_meta
     lock_fh = None
     try:
         if lock_file is not None:
@@ -434,7 +542,7 @@ def verify(
                     measure(
                         go,
                         v,
-                        entry["benchmarks"],
+                        selected_benchmarks,
                         directory / f"{v['id']}-bench-{i}.txt",
                         tested[v["id"]]["benchmark_logs"],
                         benchtime=benchtime,
@@ -492,6 +600,16 @@ def verify(
         tested[base["id"]]["performance"] = "已采用" if winner == base["id"] else "已测未采用"
         tested[winner]["performance"] = "已采用"
         outcome["selected"] = winner
+        if perf_stat:
+            ps = {}
+            for pv in dict.fromkeys((base["id"], winner)):
+                vobj = next((x for x in active if x["id"] == pv), None)
+                if vobj:
+                    st = _collect_perf_stat(go, vobj, selected_benchmarks, benchtime, extra_env=extra_env)
+                    if st is not None:
+                        ps[pv] = st
+            if ps:
+                outcome["perf_stat"] = ps
         # Persist functional conclusions for test-cache reuse: the same entry
         # probed by a different candidate skips re-running passed tests.
         if test_cache is not None:
@@ -1001,6 +1119,10 @@ def main():
     p.add_argument("--budget", type=float, default=None, metavar="SECONDS",
                    help="Wall-clock budget for benchmark sampling (pass 0 to disable)")
     p.add_argument("--gomaxprocs", type=int, default=None, help="Pin GOMAXPROCS during benchmark measurement (e.g. 1)")
+    p.add_argument("--max-workloads", type=int, default=None,
+                   help="Cap expanded benchmark count via stratified sampling (default: 16 screen / 32 final; 0 disables)")
+    p.add_argument("--perf-stat", action="store_true",
+                   help="Collect optional single-pass perf stat PMU counters on baseline vs winner")
     p.add_argument("--lock-file", type=Path, default=None,
                    help="Exclusive file lock path acquired only during ABBA benchmark sampling across parallel workers")
     p.add_argument("--test-cache", type=Path, default=None,
@@ -1040,6 +1162,8 @@ def main():
         rounds = cfg["rounds"] if a.rounds is None else a.rounds
         benchtime = cfg["benchtime"] if a.benchtime is None else a.benchtime
         budget_s = cfg["budget"] if a.budget is None else (None if a.budget <= 0 else a.budget)
+        default_cap = 16 if a.mode == "screen" else 32
+        max_workloads = default_cap if a.max_workloads is None else a.max_workloads
         check(
             a.output and cfg["min_rounds"] <= rounds <= cfg["max_rounds"],
             f"run ({a.mode}) needs --output and {cfg['min_rounds']}–{cfg['max_rounds']} paired samples",
@@ -1061,6 +1185,8 @@ def main():
                     gomaxprocs=a.gomaxprocs,
                     lock_file=a.lock_file,
                     screen_mode=(a.mode == "screen"),
+                    max_workloads=max_workloads,
+                    perf_stat=a.perf_stat,
                 )
             )
             with tempfile.NamedTemporaryFile(mode="w", dir=a.output, encoding="utf-8", delete=False) as f:

@@ -18,7 +18,7 @@
 3. 最长公共前缀扩展：
    - 短匹配为主（多数匹配 < 16B）：用 `building-blocks/match_ops.h` 的 `kp_match_len_scalar`（64-bit `EOR` + `RBIT` + `CLZ`）或 `kp_match_len_neon`（已内置 8B 标量 GPR 快头，消除短匹配 FP 跨域延迟）。
    - 长匹配占比较高且宿主机支持 SVE：单独生成 `kp_match_len_sve`（8B 标量快头 + VLA 谓词扫描，零越界读），按短/中/长分布实测后决定是否选用 SVE。
-4. 代码生成路径：优先用 freestanding C + `#include "hash_ops.h"` + `#include "match_ops.h"` 经 `scripts/c2plan9.py` 编译生成 `scalar` / `neon` / `sve` 候选。
+4. 代码生成与骨架复用：优先 `#include` `templates/lz_hash_block_encode.h`（内置 `_Static_assert` 强制 `>= 32` 位表项宽、内联 NEON 字面量拷贝与可去重冷发射助手）结合 `hash_ops.h` 与 `match_ops.h` 生成多档变体。
 
 ## 3. 差分验证与基准验收要求
 

@@ -31,6 +31,7 @@ Python 3.9+ compatible, stdlib only.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import inspect
 import json
 import os
@@ -84,6 +85,7 @@ ELF_RELOC_CALL_TYPES = frozenset({
 })
 
 _FIXED_X30_CACHE: Dict[Tuple[str, Tuple[str, ...]], bool] = {}
+_CFLAG_CACHE: Dict[Tuple[str, Tuple[str, ...], str], bool] = {}
 
 # ARM64 condition code aliases -> Go Plan 9 B<cc>
 COND_TO_PLAN9 = {
@@ -254,6 +256,29 @@ def resolve_target_args(target: Optional[str] = None) -> List[str]:
     if platform.machine().lower() not in ("aarch64", "arm64"):
         return ["--target=aarch64-linux-gnu"]
     return []
+
+
+def _clang_supports_cflag(clang_path: str, target_args: Tuple[str, ...], flag: str) -> bool:
+    """Probe and cache whether Clang accepts a backend tuning/alignment flag."""
+    if subprocess.run is not _ORIG_SUBPROCESS_RUN:
+        return False
+    key = (clang_path, target_args, flag)
+    if key in _CFLAG_CACHE:
+        return _CFLAG_CACHE[key]
+    try:
+        proc = _ORIG_SUBPROCESS_RUN(
+            [clang_path, *target_args, flag, "-S", "-x", "c", "-", "-o", os.devnull],
+            input="int _c2p9_flag_probe(void) { return 0; }\n",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=15,
+        )
+        supported = proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        supported = False
+    _CFLAG_CACHE[key] = supported
+    return supported
 
 
 def _clang_supports_fixed_x30(clang_path: str, target_args: Tuple[str, ...]) -> bool:
@@ -1114,8 +1139,20 @@ def parse_clang_asm_unit(asm_text: str, target_func: Optional[str]) -> Dict[str,
         cur_jti_targets = []
 
     for raw in lines:
+        m_lh = re.search(r"//\s*=>\s*This Inner Loop Header:\s*Depth=(\d+)", raw)
+        m_il = re.search(r"//\s*in Loop:.*?\bDepth=(\d+)", raw)
+        raw_loop_depth: Optional[int] = (
+            int(m_lh.group(1)) if m_lh else (int(m_il.group(1)) if m_il else None)
+        )
+        raw_is_bb_comment = bool(re.match(r"^\s*//\s*%bb\.\d+:", raw))
+
         line = re.sub(r"//.*$", "", raw).strip()
         if not line:
+            if section.startswith(".text") and cur_func is not None:
+                if raw_loop_depth is not None:
+                    functions[cur_func].append(("loop_depth", str(raw_loop_depth)))
+                elif raw_is_bb_comment:
+                    functions[cur_func].append(("loop_depth", "0"))
             continue
 
         m_sec = re.match(r"^\.section\s+([^,\s]+)", line)
@@ -1215,8 +1252,19 @@ def parse_clang_asm_unit(asm_text: str, target_func: Optional[str]) -> Dict[str,
             m_local = re.match(r"^(\.[A-Za-z0-9_.$]+):$", line)
             if m_local and cur_func is not None:
                 functions[cur_func].append(("label", m_local.group(1)))
-            elif line.startswith(".Lfunc_end"):
-                cur_func = None
+                if raw_loop_depth is not None:
+                    functions[cur_func].append(("loop_depth", str(raw_loop_depth)))
+                elif raw_is_bb_comment:
+                    functions[cur_func].append(("loop_depth", "0"))
+            elif cur_func is not None:
+                m_align = re.match(r"^\.(p2align|balign|align)\s+(\d+)(?:\s*,.*)?$", line)
+                if m_align:
+                    dname, raw_n = m_align.group(1), int(m_align.group(2))
+                    align_bytes = (1 << raw_n) if dname in ("p2align", "align") else raw_n
+                    if align_bytes in (16, 32, 64):
+                        functions[cur_func].append(("raw_plan9", f"\tPCALIGN ${align_bytes}"))
+                elif line.startswith(".Lfunc_end"):
+                    cur_func = None
             continue
 
         m_flbl = re.match(r"^([A-Za-z_][A-Za-z0-9_.$]*):$", line)
@@ -1225,6 +1273,8 @@ def parse_clang_asm_unit(asm_text: str, target_func: Optional[str]) -> Dict[str,
             if lbl.startswith(".L"):
                 if cur_func is not None:
                     functions[cur_func].append(("label", lbl))
+                    if raw_loop_depth is not None:
+                        functions[cur_func].append(("loop_depth", str(raw_loop_depth)))
             else:
                 cur_func = lbl
                 functions.setdefault(cur_func, [])
@@ -1744,11 +1794,19 @@ def _lower_single_function(
     sp_allocs = 0
     sp_frees = 0
     spill_ops = 0
+    cur_loop_depth = 0
+    hot_loop_calls = 0
+    hot_loop_spills = 0
+    hot_loop_cross_domain = 0
 
     i = 0
     n_items = len(body_items)
     while i < n_items:
         kind, val = body_items[i]
+        if kind == "loop_depth":
+            cur_loop_depth = int(val)
+            i += 1
+            continue
         if kind == "label":
             plan9_ops.append(("raw", f"{local_labels[val]}:"))
             i += 1
@@ -1765,6 +1823,8 @@ def _lower_single_function(
         if op == "bl":
             callee = insn.split(None, 1)[1].strip() if len(insn.split(None, 1)) > 1 else ""
             if allow_local_calls and callee in all_functions:
+                if cur_loop_depth >= 1:
+                    hot_loop_calls += 1
                 plan9_ops.append(("raw", f"\tCALL __c2p9_{helper_scope}_{callee}<>(SB)"))
                 i += 1
                 continue
@@ -1948,6 +2008,19 @@ def _lower_single_function(
 
         if op in ("ldr", "ldp", "str", "stp") and re.search(r"\[\s*sp(?:\s*,|\s*\])", insn, re.I):
             spill_ops += 1
+            if cur_loop_depth >= 1:
+                hot_loop_spills += 1
+        elif (
+            cur_loop_depth >= 1
+            and op in ("ldrb", "strb", "ldrh", "strh", "ldrsw", "ldur", "stur")
+            and re.search(r"\[\s*sp(?:\s*,|\s*\])", insn, re.I)
+        ):
+            hot_loop_spills += 1
+
+        if cur_loop_depth >= 1 and re.match(
+            r"^(?:fmov\s+[xw]\d+,\s*[ds]\d+|(?:u?mov|smov)\s+[xw]\d+,\s*v\d+\.)", insn, re.I
+        ):
+            hot_loop_cross_domain += 1
 
         idx = len(raw_insns_to_encode)
         raw_insns_to_encode.append(insn)
@@ -1994,6 +2067,8 @@ def _lower_single_function(
 
     return {
         "c_func": func_name,
+        "helper_sym": f"__c2p9_{helper_scope}_{func_name}" if is_local_helper else func_name,
+        "fn_label_prefix": label_prefix,
         "word_count": len(encoded),
         "stack_delta_max": stack_delta_max,
         "stack_arg_alloc": stack_arg_alloc,
@@ -2001,6 +2076,9 @@ def _lower_single_function(
         "has_local_call": has_local_call,
         "callees": callees,
         "spill_ops": spill_ops,
+        "hot_loop_calls": hot_loop_calls,
+        "hot_loop_spills": hot_loop_spills,
+        "hot_loop_cross_domain": hot_loop_cross_domain,
         "fp_spilled_paired": fp_paired,
         "lr_spilled_paired": lr_paired,
         "used_rodata": used_rodata,
@@ -2096,6 +2174,7 @@ def lower_clang_assembly(
     lowered_by_fn: Dict[str, Dict[str, Any]] = {}
     combined_used_rodata: Dict[str, Tuple[str, bytes]] = {}
     combined_text: List[str] = []
+    helper_blocks: List[Dict[str, Any]] = []
     local_helpers_emitted: List[str] = []
 
     for fn in reachable_order:
@@ -2125,6 +2204,14 @@ def lower_clang_assembly(
         combined_text.extend(res["text_lines"])
         if is_helper:
             local_helpers_emitted.append(fn)
+            helper_blocks.append({
+                "fn": fn,
+                "sym": res["helper_sym"],
+                "label_prefix": res["fn_label_prefix"],
+                "lines": list(res["text_lines"]),
+                "word_count": res["word_count"],
+                "spill_ops": res["spill_ops"],
+            })
             if emitted_helpers is not None:
                 emitted_helpers.add(fn)
 
@@ -2177,9 +2264,14 @@ def lower_clang_assembly(
         "stack_delta_max": entry_res["stack_delta_max"],
         "total_stack_max": total_stack_max,
         "spill_ops": sum(r["spill_ops"] for r in lowered_by_fn.values()),
+        "hot_loop_calls": sum(r.get("hot_loop_calls", 0) for r in lowered_by_fn.values()),
+        "hot_loop_spills": sum(r.get("hot_loop_spills", 0) for r in lowered_by_fn.values()),
+        "hot_loop_cross_domain": sum(r.get("hot_loop_cross_domain", 0) for r in lowered_by_fn.values()),
         "fp_spilled_paired": entry_res["fp_spilled_paired"],
         "lr_spilled_paired": entry_res["lr_spilled_paired"],
         "local_helpers": local_helpers_emitted,
+        "entry_text_lines": list(entry_res["text_lines"]),
+        "helper_blocks": helper_blocks,
         "rodata_lines": rodata_lines,
         "text_lines": combined_text,
     }
@@ -2195,6 +2287,9 @@ def analyze_unit_health(unit: Dict[str, Any], c_source: str = "") -> Dict[str, A
     total_stack_max = int(unit.get("total_stack_max", stack_delta_max))
     effective_stack = max(stack_delta_max, total_stack_max)
     spill_ops = int(unit.get("spill_ops", 0))
+    hot_loop_calls = int(unit.get("hot_loop_calls", 0))
+    hot_loop_spills = int(unit.get("hot_loop_spills", 0))
+    hot_loop_cross_domain = int(unit.get("hot_loop_cross_domain", 0))
     code_bytes = word_count * 4
     has_always_inline = "always_inline" in (c_source or "")
 
@@ -2213,6 +2308,30 @@ def analyze_unit_health(unit: Dict[str, Any], c_source: str = "") -> Dict[str, A
                 "static __attribute__((noinline)) local helpers."
             ),
         })
+    if hot_loop_calls > 0:
+        warnings.append({
+            "code": "HOT_LOOP_CALL",
+            "detail": (
+                f"{hot_loop_calls} local CALL(s) occur inside inner loop(s) (Depth >= 1), forcing caller-saved "
+                "register spills; inline hot literal/copy paths and restrict noinline to cold/rare paths."
+            ),
+        })
+    if hot_loop_spills >= 8:
+        warnings.append({
+            "code": "HOT_LOOP_SPILL",
+            "detail": (
+                f"{hot_loop_spills} stack SP load/store op(s) occur inside inner loop(s) (Depth >= 1); "
+                "try -O2/-Os, lift hot struct fields to locals, or split cold slow paths out of the loop."
+            ),
+        })
+    if hot_loop_cross_domain > 0:
+        warnings.append({
+            "code": "HOT_LOOP_CROSS_DOMAIN",
+            "detail": (
+                f"{hot_loop_cross_domain} FP/NEON-to-GPR cross-domain move(s) (fmov/umov) inside inner loop(s); "
+                "check whether an 8B GPR fast path or keeping reductions in GPR/NEON avoids domain crossings."
+            ),
+        })
     if effective_stack > 384:
         warnings.append({
             "code": "NOSPLIT_PRESSURE",
@@ -2226,6 +2345,9 @@ def analyze_unit_health(unit: Dict[str, Any], c_source: str = "") -> Dict[str, A
     return {
         "code_bytes": code_bytes,
         "spill_ops": spill_ops,
+        "hot_loop_calls": hot_loop_calls,
+        "hot_loop_spills": hot_loop_spills,
+        "hot_loop_cross_domain": hot_loop_cross_domain,
         "stack_delta_max": stack_delta_max,
         "total_stack_max": total_stack_max,
         "health_warnings": warnings,
@@ -2241,6 +2363,8 @@ def _build_clang_base_cmd(
     allow_jump_tables: bool = False,
     target: Optional[str] = None,
     reserve_x30: Optional[bool] = None,
+    mtune: str = "auto",
+    align_loops: int = 64,
 ) -> List[str]:
     target_args = resolve_target_args(target)
     cmd = [
@@ -2266,6 +2390,15 @@ def _build_clang_base_cmd(
     if not allow_jump_tables:
         cmd.append("-fno-jump-tables")
     cmd.append("-march=" + march)
+    if mtune and mtune != "none":
+        tune_cpu = "tsv110" if mtune == "auto" else mtune
+        mtune_flag = f"-mtune={tune_cpu}"
+        if mtune != "auto" or _clang_supports_cflag(clang_path, tuple(target_args), mtune_flag):
+            cmd.append(mtune_flag)
+    if align_loops and align_loops > 0:
+        align_flag = f"-falign-loops={align_loops}"
+        if _clang_supports_cflag(clang_path, tuple(target_args), align_flag):
+            cmd.append(align_flag)
     cmd.extend(extra_cflags or [])
     return cmd
 
@@ -2280,6 +2413,8 @@ def compile_c_to_asm(
     allow_jump_tables: bool = False,
     target: Optional[str] = None,
     reserve_x30: Optional[bool] = None,
+    mtune: str = "auto",
+    align_loops: int = 64,
 ) -> str:
     if opt_level not in VALID_OPT_LEVELS:
         raise TranspileError(f"Unsupported --opt-level {opt_level!r}; expected one of {VALID_OPT_LEVELS}")
@@ -2294,6 +2429,8 @@ def compile_c_to_asm(
             allow_jump_tables=allow_jump_tables,
             target=target,
             reserve_x30=reserve_x30,
+            mtune=mtune,
+            align_loops=align_loops,
         ) + ["-S", str(c_path), "-o", str(s_out)]
         proc = subprocess.run(clang_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if proc.returncode != 0:
@@ -2314,6 +2451,8 @@ def compile_c_to_obj(
     allow_jump_tables: bool = False,
     target: Optional[str] = None,
     reserve_x30: Optional[bool] = None,
+    mtune: str = "auto",
+    align_loops: int = 64,
 ) -> bytes:
     """Compile C source to relocatable ELF64 object for exact .rodata and relocation checks."""
     with tempfile.TemporaryDirectory(prefix="c2plan9-obj-") as td:
@@ -2327,6 +2466,8 @@ def compile_c_to_obj(
             allow_jump_tables=allow_jump_tables,
             target=target,
             reserve_x30=reserve_x30,
+            mtune=mtune,
+            align_loops=align_loops,
         ) + ["-c", str(c_path), "-o", str(o_out)]
         proc = _ORIG_SUBPROCESS_RUN(clang_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if proc.returncode != 0:
@@ -2430,6 +2571,8 @@ def _compile_and_lower_with_opt(
     allow_jump_tables: bool = False,
     target: Optional[str] = None,
     reserve_x30: Optional[bool] = None,
+    mtune: str = "auto",
+    align_loops: int = 64,
 ) -> Tuple[str, Dict[str, Any], Dict[str, Any], Optional[Dict[str, Any]]]:
     c_src = c_path.read_text(encoding="utf-8", errors="ignore") if c_path.is_file() else ""
     real_pipeline = _is_real_clang_pipeline()
@@ -2445,6 +2588,10 @@ def _compile_and_lower_with_opt(
             ckwargs["allow_jump_tables"] = True
         if target is not None and "target" in accepted_params:
             ckwargs["target"] = target
+        if mtune != "auto" and "mtune" in accepted_params:
+            ckwargs["mtune"] = mtune
+        if align_loops != 64 and "align_loops" in accepted_params:
+            ckwargs["align_loops"] = align_loops
         eff_reserve_x30 = reserve_x30
         if eff_reserve_x30 and "reserve_x30" in accepted_params:
             ckwargs["reserve_x30"] = True
@@ -2466,6 +2613,8 @@ def _compile_and_lower_with_opt(
                 allow_jump_tables=allow_jump_tables,
                 target=target,
                 reserve_x30=eff_reserve_x30,
+                mtune=mtune,
+                align_loops=align_loops,
             )
             elf_info = parse_elf64_aarch64(o_bytes)
         u = lower_clang_assembly(
@@ -2493,7 +2642,7 @@ def _compile_and_lower_with_opt(
 
     o3_unit, o3_health = run_one("O3")
     o3_codes = {w["code"] for w in o3_health["health_warnings"]}
-    if not (o3_codes & {"CODE_BLOAT", "REG_SPILL"}):
+    if not (o3_codes & {"CODE_BLOAT", "REG_SPILL", "HOT_LOOP_SPILL"}):
         return "O3", o3_unit, o3_health, {
             "mode": "auto",
             "selected": "O3",
@@ -2504,6 +2653,7 @@ def _compile_and_lower_with_opt(
                     "stack_delta_max": o3_unit["stack_delta_max"],
                     "effective_stack": _eff_stack(o3_unit),
                     "spill_ops": int(o3_unit.get("spill_ops", 0)),
+                    "hot_loop_spills": int(o3_unit.get("hot_loop_spills", 0)),
                 }
             },
         }
@@ -2511,7 +2661,7 @@ def _compile_and_lower_with_opt(
     candidates: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {"O3": (o3_unit, o3_health)}
     o2_unit, o2_health = run_one("O2")
     candidates["O2"] = (o2_unit, o2_health)
-    if any(w["code"] in ("CODE_BLOAT", "REG_SPILL") for w in o2_health["health_warnings"]):
+    if any(w["code"] in ("CODE_BLOAT", "REG_SPILL", "HOT_LOOP_SPILL") for w in o2_health["health_warnings"]):
         os_unit, os_health = run_one("Os")
         candidates["Os"] = (os_unit, os_health)
 
@@ -2519,6 +2669,7 @@ def _compile_and_lower_with_opt(
     qualifying: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
     o3_stack = _eff_stack(o3_unit)
     o3_spill = int(o3_unit.get("spill_ops", 0))
+    o3_hot_spills = int(o3_unit.get("hot_loop_spills", 0))
     o3_words = int(o3_unit.get("word_count", 0))
     for lvl in ("O2", "Os"):
         if lvl not in candidates:
@@ -2526,6 +2677,7 @@ def _compile_and_lower_with_opt(
         cu, ch = candidates[lvl]
         cu_stack = _eff_stack(cu)
         cu_spill = int(cu.get("spill_ops", 0))
+        cu_hot_spills = int(cu.get("hot_loop_spills", 0))
         cu_words = int(cu.get("word_count", 0))
         stack_drop = (
             (o3_stack - cu_stack) >= max(16, int(0.25 * o3_stack))
@@ -2538,12 +2690,15 @@ def _compile_and_lower_with_opt(
             if o3_spill > 0
             else False
         )
+        hot_spill_drop = (
+            (o3_hot_spills >= 8 and cu_stack <= o3_stack and (o3_hot_spills - cu_hot_spills) >= max(4, int(0.25 * o3_hot_spills)))
+        )
         word_drop = (
             (o3_words - cu_words) >= max(10, int(0.20 * o3_words))
             if o3_words > 0
             else False
         )
-        if stack_drop or stack_under_budget or spill_drop or word_drop:
+        if stack_drop or stack_under_budget or spill_drop or hot_spill_drop or word_drop:
             qualifying.append((lvl, cu, ch))
 
     if qualifying:
@@ -2559,6 +2714,7 @@ def _compile_and_lower_with_opt(
                 "stack_delta_max": u["stack_delta_max"],
                 "effective_stack": _eff_stack(u),
                 "spill_ops": int(u.get("spill_ops", 0)),
+                "hot_loop_spills": int(u.get("hot_loop_spills", 0)),
             }
             for lvl, (u, _) in candidates.items()
         },
@@ -2606,6 +2762,8 @@ def transpile(
     allow_jump_tables: bool = False,
     check_c_proto: bool = True,
     target: Optional[str] = None,
+    mtune: str = "auto",
+    align_loops: int = 64,
 ) -> Dict[str, Any]:
     resolved_sig, resolved_c_func, protos = _resolve_c_proto_and_go_sig(
         c_path=c_path,
@@ -2642,6 +2800,8 @@ def transpile(
         allow_jump_tables=allow_jump_tables,
         target=target,
         reserve_x30=reserve_x30,
+        mtune=mtune,
+        align_loops=align_loops,
     )
     health["health_warnings"].extend(
         narrow_cast_health_warnings(
@@ -2705,6 +2865,8 @@ def transpile_export_all(
     allow_local_calls: bool = True,
     allow_jump_tables: bool = False,
     target: Optional[str] = None,
+    mtune: str = "auto",
+    align_loops: int = 64,
 ) -> Dict[str, Any]:
     """Compile a single C file once and export all non-static functions into one Plan 9 .s."""
     chosen_opt = "O3" if opt_level == "auto" else opt_level
@@ -2733,6 +2895,8 @@ def transpile_export_all(
             allow_jump_tables=allow_jump_tables,
             target=target,
             reserve_x30=reserve_x30,
+            mtune=mtune,
+            align_loops=align_loops,
         )
     except TranspileError:
         if reserve_x30 and allow_local_calls:
@@ -2747,6 +2911,8 @@ def transpile_export_all(
                 allow_jump_tables=allow_jump_tables,
                 target=target,
                 reserve_x30=False,
+                mtune=mtune,
+                align_loops=align_loops,
             )
         else:
             raise
@@ -2760,6 +2926,8 @@ def transpile_export_all(
         allow_jump_tables=allow_jump_tables,
         target=target,
         reserve_x30=reserve_x30,
+        mtune=mtune,
+        align_loops=align_loops,
     )
     elf_info = parse_elf64_aarch64(o_bytes)
 
@@ -2838,6 +3006,35 @@ def transpile_export_all(
     }
 
 
+def _apply_helper_sym_rewrites(lines: List[str], rewrites: Dict[str, str]) -> List[str]:
+    if not rewrites:
+        return lines
+    out: List[str] = []
+    for ln in lines:
+        nl = ln
+        if "CALL __c2p9_" in nl:
+            for old_sym, new_sym in rewrites.items():
+                nl = nl.replace(f"CALL {old_sym}<>(SB)", f"CALL {new_sym}<>(SB)")
+        out.append(nl)
+    return out
+
+
+def _fingerprint_helper_block(sym: str, label_prefix: str, lines: List[str]) -> Optional[str]:
+    if any(re.search(r"__c2p9_\S+_ro\d+<>", ln) for ln in lines):
+        return None
+    norm: List[str] = []
+    for ln in lines:
+        s = ln
+        if s.startswith("// local static helper"):
+            continue
+        if f"TEXT {sym}<>" in s:
+            s = s.replace(f"TEXT {sym}<>", "TEXT <SELF><>")
+        elif label_prefix:
+            s = s.replace(label_prefix, "<P>")
+        norm.append(s)
+    return hashlib.sha256("\n".join(norm).encode("utf-8")).hexdigest()
+
+
 def transpile_batch(
     manifest_path: Path,
     clang_path: str,
@@ -2853,6 +3050,8 @@ def transpile_batch(
     cli_allow_jump_tables: Optional[bool] = None,
     cli_check_c_proto: Optional[bool] = None,
     cli_target: Optional[str] = None,
+    cli_mtune: str = "auto",
+    cli_align_loops: int = 64,
 ) -> Dict[str, Any]:
     """Compile multiple C/macro variants into one combined *_arm64.s + *_arm64.go."""
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -2923,6 +3122,8 @@ def transpile_batch(
     go_decls: List[str] = []
     summaries: List[Dict[str, Any]] = []
     narrow_cache: Dict[Path, Dict[str, List[Dict[str, Any]]]] = {}
+    emitted_helpers_by_fp: Dict[str, str] = {}
+    deduped_helpers = 0
 
     for idx, v in enumerate(variants):
         c_path = res_path(v["input"])
@@ -2973,13 +3174,39 @@ def transpile_batch(
             allow_jump_tables=v_jt,
             target=v_target,
             reserve_x30=v_reserve_x30,
+            mtune=cli_mtune,
+            align_loops=cli_align_loops,
         )
         if c_path not in narrow_cache:
             narrow_cache[c_path] = scan_narrow_casts(
                 c_path, clang_path, march, extra_cflags=vcflags, target=v_target
             )
         rodata_all.extend(unit["rodata_lines"])
-        text_all.extend(unit["text_lines"])
+
+        hblocks = unit.get("helper_blocks") or []
+        if hblocks:
+            sym_rewrites: Dict[str, str] = {}
+            kept_helper_lines: List[str] = []
+            # Process callees (later in reachable BFS order) before callers
+            kept_rev: List[List[str]] = []
+            for hb in reversed(hblocks):
+                hlines = _apply_helper_sym_rewrites(hb["lines"], sym_rewrites)
+                fp = _fingerprint_helper_block(hb["sym"], hb["label_prefix"], hlines)
+                if fp is not None and fp in emitted_helpers_by_fp:
+                    sym_rewrites[hb["sym"]] = emitted_helpers_by_fp[fp]
+                    deduped_helpers += 1
+                else:
+                    if fp is not None:
+                        emitted_helpers_by_fp[fp] = hb["sym"]
+                    kept_rev.append(hlines)
+            for hlines in reversed(kept_rev):
+                kept_helper_lines.extend(hlines)
+            entry_lines = _apply_helper_sym_rewrites(unit["entry_text_lines"], sym_rewrites)
+            text_all.extend(entry_lines)
+            text_all.extend(kept_helper_lines)
+        else:
+            text_all.extend(unit["text_lines"])
+
         go_decls.append(unit["signature"])
         v_summary: Dict[str, Any] = {
             "go_name": unit["go_name"],
@@ -2990,6 +3217,9 @@ def transpile_batch(
             "word_count": unit["word_count"],
             "code_bytes": health["code_bytes"],
             "spill_ops": health["spill_ops"],
+            "hot_loop_calls": health.get("hot_loop_calls", 0),
+            "hot_loop_spills": health.get("hot_loop_spills", 0),
+            "hot_loop_cross_domain": health.get("hot_loop_cross_domain", 0),
             "rodata_symbols": unit["rodata_symbols"],
             "stack_arg_alloc": unit.get("stack_arg_alloc", 0),
             "stack_delta_max": unit["stack_delta_max"],
@@ -3034,6 +3264,7 @@ def transpile_batch(
         "output": str(output_s),
         "output_go": str(output_go) if output_go else None,
         "variant_count": len(variants),
+        "deduped_helpers": deduped_helpers,
         "total_words": sum(s["word_count"] for s in summaries),
         "go_asm_verified": go_asm_verified,
         "variants": summaries,
@@ -3062,6 +3293,8 @@ def main() -> int:
     ap.add_argument("--no-check-c-proto", action="store_true", help="Skip Clang AST Go/C signature consistency check")
     ap.add_argument("--forbid-local-calls", action="store_true", help="Reject same-TU static helper BL calls")
     ap.add_argument("--allow-jump-tables", action="store_true", help="Allow Clang .LJTI jump tables via 4B branch trampolines")
+    ap.add_argument("--mtune", default="auto", help="Clang -mtune target (default: auto -> tsv110 when supported, or pass 'none')")
+    ap.add_argument("--align-loops", type=int, default=64, choices=[0, 16, 32, 64], help="Inner-loop alignment bytes (default: 64)")
     ap.add_argument("--emit-go-decl", type=Path, help="Optional: also emit matching *_arm64.go declaration file")
     ap.add_argument("--package", help="Go package name (required with --emit-go-decl)")
     args = ap.parse_args()
@@ -3095,6 +3328,8 @@ def main() -> int:
                 cli_allow_jump_tables=(True if args.allow_jump_tables else None),
                 cli_check_c_proto=(False if args.no_check_c_proto else None),
                 cli_target=args.target,
+                cli_mtune=args.mtune,
+                cli_align_loops=args.align_loops,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0
@@ -3114,6 +3349,8 @@ def main() -> int:
                 allow_local_calls=allow_local_calls,
                 allow_jump_tables=allow_jump_tables,
                 target=args.target,
+                mtune=args.mtune,
+                align_loops=args.align_loops,
             )
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(res["asm"], encoding="utf-8")
@@ -3150,6 +3387,8 @@ def main() -> int:
             allow_jump_tables=allow_jump_tables,
             check_c_proto=check_c_proto,
             target=args.target,
+            mtune=args.mtune,
+            align_loops=args.align_loops,
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(res["asm"], encoding="utf-8")

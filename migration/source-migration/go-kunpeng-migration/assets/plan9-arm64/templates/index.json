@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "description": "Parameterized C99 skeleton headers compiled via c2plan9.py (replaces v6 assembly recipes with compiler-optimized C skeletons).",
+  "templates": [
+    {
+      "id": "bitstream-1x-decode",
+      "file": "bitstream_1x_decode.h",
+      "traits": ["1x-bitstream", "table-decode", "packed-writeback"],
+      "building_blocks": ["bitbuf_ops.h"],
+      "recommended_tiers": ["scalar"],
+      "solves_hazards": ["unchecked outer-bound branchless refill", "4/8B packed register writeback", "zero redundant shift masking"]
+    },
+    {
+      "id": "bitstream-4x-decode",
+      "file": "bitstream_4x_decode.h",
+      "traits": ["4x-bitstream", "multi-stream", "independent-gprs"],
+      "building_blocks": ["bitbuf_ops.h"],
+      "recommended_tiers": ["scalar"],
+      "solves_hazards": ["4-stream register residency in 27 GPRs", "interleaved per-stream refill (avoids pointer-array spill)"]
+    },
+    {
+      "id": "lz-seq-exec-dual",
+      "file": "lz_seq_exec_dual.h",
+      "traits": ["lz-sequence-execute", "overrun-vs-exact", "prefetch"],
+      "building_blocks": ["match_ops.h", "bitbuf_ops.h"],
+      "recommended_tiers": ["scalar+neon"],
+      "solves_hazards": ["separate overrun slack vs bounds-exact tiers", "inline hot literal/match copies with cold-only noinline small overlap"]
+    },
+    {
+      "id": "lz-hash-block-encode",
+      "file": "lz_hash_block_encode.h",
+      "traits": ["lz-hash-encode", "rolling-hash", "u32-table-width"],
+      "building_blocks": ["match_ops.h", "hash_ops.h"],
+      "recommended_tiers": ["scalar+neon"],
+      "solves_hazards": ["32-bit position table width static assert", "inline literal copies and deduplicable cold emitters"]
+    }
+  ]
+}

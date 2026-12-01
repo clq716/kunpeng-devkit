@@ -6,7 +6,7 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v8.0）
+# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v8.1）
 
 ## 基本原则
 
@@ -20,7 +20,8 @@ metadata:
 
 ## 工作目录约定
 
-**在开始任何操作前，先确定任务目录并创建统一工作目录**。任务根目录固定为 `/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks`，每次新建迁移都在这之下创建独立的 `taskId` 子目录；迁移全程只在任务目录内进行，原始源码目录不做任何修改。任务根缺少写权限时，按 [exception-handling.md](references/exception-handling.md) 反问确认可写目录或准备目录。
+**开始任何操作前先确定统一工作目录**。任务根目录固定为 `/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks`。
+每次新建迁移均在该目录下创建独立 `taskId` 子目录，全程仅在任务目录内修改，原始源码目录只读。缺少写权限时按 [exception-handling.md](references/exception-handling.md) 反问确认可写目录。
 
 ```bash
 SOURCE_ROOT=<原始项目绝对路径>
@@ -34,7 +35,9 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" init --work-dir "$WORK_DIR" --s
 
 > `taskId` 规则：`<源码目录名>-<YYYYMMDD-HHMMSS>`；同一秒重复时追加 `-2`、`-3` 兜底，保证每个项目、每次迁移的目录都不同。`taskId` 同时写入 `reports/migration_state.json` 的 `task_id` 字段，中断重跑或压缩恢复时以它定位 `WORK_DIR`。
 
-**任务复用（启动时检查）**：执行上面两条 `init` 前，扫描 `$TASKS_ROOT/*/reports/migration_state.json`：若存在 `source_root` 与本次源码目录相同、且 阶段 1–5 仍有未结束（无 `end`）阶段的任务，询问用户「继续 taskId=`<id>`（保留已有进度，沿用该 `WORK_DIR` 并跳过两条 `init`）／ 新建任务（按上述规则生成新 `taskId`）」。选择新建时不受旧任务干扰；`migration_workspace.py init` 遇到已存在副本会拒绝并提示 Resume，严禁删除或重建旧副本。
+**任务复用（启动检查）**：执行 `init` 前先扫描 `$TASKS_ROOT/*/reports/migration_state.json`。
+若存在 `source_root` 相同且阶段 1–5 尚未结束（无 `end`）的任务，询问用户继续原 `taskId`（保留进度、沿用 `WORK_DIR` 并跳过两条 `init`）还是新建任务。
+`migration_workspace.py init` 遇到已存在副本会拒绝并提示 Resume，严禁删除或重建旧副本。
 
 > 异常处理与反问：若用户输入缺少源码路径、目标机非鲲鹏 ARM64 或脚本报错/返回空结果，先按 [exception-handling.md](references/exception-handling.md) 反问或降级，禁止盲目猜测。
 
@@ -84,15 +87,18 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" confirm \
 
 ### 阶段 4：并行 Worktree 与快筛验证（细则见 [plan9-operator-workflow.md](references/plan9-operator-workflow.md)）
 
-主控执行 `state_manager.py next-batch --max-parallel 4`（按 Go 包整组认领 `package_batches`）+ `migration_workspace.py wt-add` 派发 Worker（无基准包先用 `render-bench` 补标准微基准），完成后 `wt-merge` 合入：
-1. CPG 与布局探测：`plan9-cfg/prepare.py` + `run.py` + `brief.py`，涉及宿主偏移先跑 `go_layout_probe.py inspect`。
-2. 候选生成：`fast_path=true` 只编译声明档位；自定义内核用 `c2plan9.py --opt-level auto` 生成，禁止重复编译等价变体；出现 `NARROW_CAST` 告警必须逐一与 amd64 源存储宽度核对后才可交付。
-3. 快筛与调优：包内每个 `.s` 跑 `go_verify_gate.py pkg --stage fast` + `plan9_verify_entries.py run --mode screen`；未胜出则在预算内切换紧凑零帧标量或单调用 ARM64 `.s`；拷贝/扫描/归约主体必须生成并实测 NEON 档候选（可行时含 SVE），实测劣于标量才允许交付标量档。
-4. 完整验证与登记：同包全部 `.s` 胜出后统一跑 1 次 `pkg --stage full`（可重复传 `--asm-file`，传 `--diff-manifest` 差分阶梯清单；同包已有可覆盖的通过回执时传 `--reuse-receipt` 复用）+ 加锁 `final` ABBA（必要时补长度 `cutoff`），再共用该回执执行 `state_manager.py entry --gate-receipt ... --abba-receipt screen=<path> --abba-receipt final=<path>`。
+主控执行 `state_manager.py next-batch --max-parallel 4`（按包组 `package_batches` 认领）与 `migration_workspace.py wt-add` 派发 Worker（无基准包先运行 `render-bench`），完成后 `wt-merge` 合入：
+1. CPG 与模板路由：`plan9-cfg/prepare.py` + `run.py --tag` + `brief.py`，命中模板时优先套用 `assets/plan9-arm64/templates/` 参数化骨架，涉及宿主偏移先跑 `go_layout_probe.py inspect`。
+2. 候选生成：`fast_path=true` 仅编译声明档位；自定义内核用 `c2plan9.py --opt-level auto`（默认启用 `-mtune=tsv110` 与 `PCALIGN $64`），禁止编译同指纹变体。
+   生成后核对 `NARROW_CAST`（对照 amd64 源宽度）与 `HOT_LOOP_CALL` / `HOT_LOOP_SPILL`（消除热循环内调用与寄存器溢出，否则在 `entry --note` 记录原因）。
+3. 快筛与调优：单包 `.s` 跑 `go_verify_gate.py pkg --stage fast` + `plan9_verify_entries.py run --mode screen`（默认抽取 16 个代表负载）。
+   拷贝/扫描/归约主体必须生成并实测 NEON（可行时含 SVE）候选，仅实测劣于标量才交付标量档。
+4. 完整验证与登记：同包全部 `.s` 胜出后跑 1 次 `pkg --stage full`（传 `--diff-manifest` 或 `--diff-mode fixed-size`，复用已有回执传 `--reuse-receipt`）+ 加锁 `final` ABBA（默认至多 32 个负载，必要时补 `cutoff`）。
+   共用同一 gate 回执执行 `state_manager.py entry --gate-receipt ... --abba-receipt screen=<path> --abba-receipt final=<path>`。
 
 ### 阶段 5：全仓回归与交付（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md) 与 [migration-summary/SKILL.md](migration-summary/SKILL.md)）
 
-1. 执行 `migration_workspace.py wt-clean`，再运行 `go_verify_gate.py repo`（防 OOM 策略与执行顺序见校验指南）：
+1. 执行 `migration_workspace.py wt-clean`，清理临时诊断测试（`*_probe_test.go`、`*_debug_*_test.go`），再运行 `go_verify_gate.py repo`：
    ```bash
    python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
      --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \

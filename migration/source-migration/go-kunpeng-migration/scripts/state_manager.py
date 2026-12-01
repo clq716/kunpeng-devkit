@@ -574,7 +574,8 @@ def _read_abba_receipts(values: Optional[List[str]]) -> Dict[str, Dict[str, Any]
         entries = doc.get("entries") or []
         if not entries:
             raise ValueError(f"--abba-receipt {path!r} has no entries")
-        rounds_total = elapsed_total = 0.0
+        rounds_total = 0
+        elapsed_total = 0.0
         for e in entries:
             rounds_total += int(e.get("rounds_run") or 0)
             elapsed_total += float(e.get("elapsed_s") or 0.0)
@@ -1065,6 +1066,14 @@ def evaluate_gate(
             )
             if not pkg_has_cgo:
                 failures.append(f"Stray non-CGO .c file inside Go package dir (move to $WORK_DIR/build/csrc/): {rel}")
+
+        stray_debug_re = re.compile(r"(?:_probe_test|_debug_.*_test|_tier_bench_test)\.go$")
+        for gp in proj.rglob("*_test.go"):
+            rel = gp.relative_to(proj).as_posix()
+            if rel.startswith(".git/") or rel in baseline_entries:
+                continue
+            if stray_debug_re.search(gp.name):
+                failures.append(f"Stray debug/probe test file must be removed before patch export: {rel}")
 
         failures.extend(_check_unguarded_cgo_x86(proj))
 
