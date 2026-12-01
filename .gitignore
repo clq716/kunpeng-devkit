@@ -18,3 +18,4 @@ migration/application-migration/cpp-kunpeng-migration/sourcecode-build-verify-wo
 /source-migration-doc/
 /.vscode
 /AGENTS.md
+migration/source-migration-test
