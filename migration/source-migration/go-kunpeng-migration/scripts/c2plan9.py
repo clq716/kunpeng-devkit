@@ -1808,7 +1808,7 @@ def _lower_single_function(
         re.I,
     )
     sve_op_re = re.compile(
-        r"(?:\bz\d+\.[bhsd]\b|\bp\d+/[mz]\b|^(?:whilel[to]|whileh[is]|whilel[s]|ptest|cnt[bhwdp]|brk[abn]\w*|compact|rdvl|sv\w+)\b)",
+        r"(?:\bz\d+\.[bhsd]\b|\bp\d+/[mz]\b|^(?:whilel[to]|whileh[is]|whilel[s]|ptest|cnt[bhwdp]|brk[abn]\w*|compact|rdvl|inc[bhwd]|dec[bhwd]|add[vp]l|ld1[bhwd]|st1[bhwd]|sv\w+)\b)",
         re.I,
     )
     neon_vec_re = re.compile(
@@ -2444,7 +2444,7 @@ def analyze_unit_health(unit: Dict[str, Any], c_source: str = "") -> Dict[str, A
             "code": "ALWAYS_INLINE_BLOAT",
             "detail": f"`always_inline` present with {word_count} WORDs; keep variable-length/fallback copy helpers out-of-line inside state-machine loops.",
         })
-    if not no_vec and ("+simd" in march_l or "+sve" in march_l) and hot_loop_insns >= 12:
+    if not no_vec and ("+simd" in march_l or "+sve" in march_l or "+dotprod" in march_l) and hot_loop_insns >= 12:
         if "+sve" in march_l and hot_loop_sve_ops == 0:
             warnings.append({
                 "code": "FAKE_SIMD_TIER",

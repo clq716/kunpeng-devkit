@@ -48,9 +48,9 @@
     {
       "id": "crypto-hash-pipeline",
       "file": "crypto-hash-pipeline.md",
-      "traits": ["crc32-3way", "pmull-fold", "aes-interleave", "sha2-round", "gf256"],
-      "recommended_tiers": ["scalar+hw-ext", "neon"],
-      "building_blocks": ["hash_ops.h"]
+      "traits": ["crc32-3way", "pmull-fold", "aes-interleave", "sha2-round", "gf256", "arx-4way", "rfc1071"],
+      "recommended_tiers": ["scalar+hw-ext", "neon", "sve"],
+      "building_blocks": ["hash_ops.h", "crypto_storage_ops.h"]
     },
     {
       "id": "codec-lut-bitpack",
@@ -58,6 +58,13 @@
       "traits": ["vqtbl-64b-lut", "nibble-mask", "compress-filter", "kogge-stone-prefix", "bswap"],
       "recommended_tiers": ["scalar", "neon", "sve"],
       "building_blocks": ["codec_ops.h", "simd_scan_ops.h"]
+    },
+    {
+      "id": "numeric-vector-search",
+      "file": "numeric-vector-search.md",
+      "traits": ["fma-4way", "l2-cosine", "udot-sdot", "bitset-popcount", "float-ulp"],
+      "recommended_tiers": ["scalar", "neon", "dotprod", "sve"],
+      "building_blocks": ["numeric_ops.h"]
     }
   ]
 }

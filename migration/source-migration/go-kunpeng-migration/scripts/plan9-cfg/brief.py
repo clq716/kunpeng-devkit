@@ -75,7 +75,7 @@ ISA_OP_RULES: List[Tuple[str, re.Pattern]] = [
     ("BMI", re.compile(r"^(?:TZCNT|LZCNT|POPCNT|SHRX|SHLX|SARX|BZHI|PEXT|PDEP|RORX|MULX|ADCX|ADOX)[LQ]?$")),
     ("ATOMIC_LOCK", re.compile(r"^(?:LOCK|MFENCE|SFENCE|LFENCE|XCHG[BWLQ]|CMPXCHG.*)$")),
     ("AVX2", re.compile(r"^V[A-Z0-9]+$")),
-    ("SSE", re.compile(r"^(?:MOVO[UA]|MOVDQ[UA]|PXOR|PANDN?|POR|PSHUF[BDW]|PMOVMSKB|PCMPEQ[BWDQ]|PCMPGT[BWDQ]|PADD[BWDQ]|PSUB[BWDQ]|PMUL.*|PSRL.*|PSLL.*|PSRA.*|PUNPCK.*|PACK.*|ADD[SP][SD]|SUB[SP][SD]|MUL[SP][SD]|MAX[SP][SD]|MIN[SP][SD])$")),
+    ("SSE", re.compile(r"^(?:MOVO[UA]|MOVDQ[UA]|MOV[UA]P[SD]|PXOR|PANDN?|POR|PSHUF[BDW]|PMOVMSKB|PCMPEQ[BWDQ]|PCMPGT[BWDQ]|PADD[BWDQ]|PSUB[BWDQ]|PMUL.*|PMADD.*|PMAX.*|PMIN.*|PSRL.*|PSLL.*|PSRA.*|PUNPCK.*|PACK.*|ADD[SP][SD]|SUB[SP][SD]|MUL[SP][SD]|DIV[SP][SD]|SQRT[SP][SD]|HADD[SP][SD]|DP[PS][SD]|MAX[SP][SD]|MIN[SP][SD])$")),
 ]
 
 
@@ -99,14 +99,18 @@ AMD64_IDIOM_RULES: List[Tuple[str, re.Pattern]] = [
     ("mask_extract", re.compile(r"^(?:V?PMOVMSKB|KMOV[BWDQ]?)$")),
     ("byte_shuffle_lut", re.compile(r"^(?:V?PSHUFB|VPERM[BW])$")),
     ("bit_compress_pext", re.compile(r"^(?:(?:PEXT|PDEP)[LQ]?|VPCOMPRESS[BWDQ])$")),
-    ("byte_compare_scan", re.compile(r"^(?:V?PCMPEQ[BWDQ]|V?PCMPGT[BWDQ]|V?PCMP[EI]STR[IM])$")),
+    ("byte_compare_scan", re.compile(r"^(?:V?PCMPEQ[BWDQ]|V?PCMPGT[BWDQ]|VPCMPU?[BWDQ]|V?PCMP[EI]STR[IM])$")),
     ("carryless_mul", re.compile(r"^V?PCLMULQDQ$")),
-    ("wide_mul_acc", re.compile(r"^(?:V?PMADD(?:WD|UBSW)|V?FMADD.*|V?FNMADD.*|V?DP[PS][SD])$")),
+    ("wide_mul_acc", re.compile(r"^(?:V?PMADD(?:WD|UBSW)|VPDP(?:BUSD|WSSD)S?|V?FMADD.*|V?FNMADD.*|V?FN?MSUB.*|V?DP[PS][SD])$")),
     ("endian_bswap", re.compile(r"^(?:BSWAP[LQ]?|MOVBE[WLQ]?)$")),
     ("gather_scatter", re.compile(r"^V?P?(?:GATHER|SCATTER)[A-Z0-9]*$")),
+    ("vec_var_shift", re.compile(r"^(?:V?PS(?:LL|RL|RA)V[WDQ])$")),
+    ("fp_vec_arith", re.compile(r"^(?:V?(?:ADD|SUB|MUL|DIV|MIN|MAX|SQRT|HADD)[SP][SD]|V?MOV[UA]P[SD])$")),
+    ("bitwise_vec_logic", re.compile(r"^(?:V?P(?:ANDN?|OR|XOR|TERNLOG)[BWDQ]?|V?PMAX[SU][BWDQ]|V?PMIN[SU][BWDQ])$")),
+    ("aes_sha_crypto", re.compile(r"^(?:V?AES(?:ENC|DEC|IMC|KEYGEN).*|SHA(?:1|256|512).*)$")),
 ]
 
-BULK_MOVE_RE = re.compile(r"^(?:VMOVDQ[UA]|MOVO[UA]|MOVDQ[UA]|VMOVNT[A-Z]*)$")
+BULK_MOVE_RE = re.compile(r"^(?:VMOVDQ[UA](?:8|16|32|64)?|MOVO[UA]|MOVDQ[UA]|VMOVNT[A-Z]*)$")
 
 
 def analyze_simd_profile(
@@ -149,13 +153,14 @@ def analyze_simd_profile(
     route_set = set(routes)
 
     is_serial = any(p in r for r in routes for p in ("huffman-bitstream-decode", "multi-state-entropy-sequence"))
-    if is_serial and not (idioms & {"mask_extract", "byte_shuffle_lut", "bit_compress_pext"}):
+    if is_serial and not (idioms & {"mask_extract", "bit_compress_pext", "vec_var_shift"}):
         strategy = "serial-keep-scalar"
-    elif idioms & {"carryless_mul"} or "CRC32" in signal_set or "AES_CRYPTO" in signal_set:
+    elif idioms & {"carryless_mul", "aes_sha_crypto"} or "CRC32" in signal_set or "AES_CRYPTO" in signal_set:
         strategy = "multi-stream-interleave"
     elif idioms & {
         "mask_extract", "byte_shuffle_lut", "bit_compress_pext",
         "byte_compare_scan", "wide_mul_acc", "endian_bswap", "gather_scatter",
+        "vec_var_shift", "fp_vec_arith", "bitwise_vec_logic",
     }:
         strategy = "direct-simd-port"
     elif natural_loop_count >= 1 and ("bulk_zero_copy" in idioms or has_indirect_jump or total_insns >= 80):
@@ -165,10 +170,15 @@ def analyze_simd_profile(
 
     matched_templates: List[str] = []
     matched_bbs: List[str] = []
+    pure_serial_decomp = is_serial and not (idioms & {"mask_extract", "bit_compress_pext", "vec_var_shift"})
+    has_explicit_lut_route = any(p in r for r in routes for p in ("codec-lut-bitpack", "simd-parser-scanner", "crypto-hash-pipeline", "gf256"))
     for tpl in template_index:
         tid = tpl["id"]
         sig_reqs = set(tpl.get("amd64_signals") or [])
-        if f"template:{tid}" in route_set or (sig_reqs and (sig_reqs & signal_set)):
+        sig_hits = sig_reqs & signal_set
+        if pure_serial_decomp and tid in ("simd-lut-codec", "crypto-gf256-tbl") and sig_hits <= {"byte_shuffle_lut"} and not has_explicit_lut_route:
+            sig_hits = set()
+        if f"template:{tid}" in route_set or sig_hits:
             matched_templates.append(tid)
             for bb in tpl.get("building_blocks") or []:
                 if bb not in matched_bbs:
@@ -288,17 +298,18 @@ def suggest_routes(
             routes.append(r)
 
     has_simd = any(t in ("SSE", "AVX2", "AVX512") for t in isa_tags)
+    fn_l = go_name.lower()
+    is_lz77_name = any(k in name_l for k in ("lz77", "matchfind", "hashmatch", "encodeblock"))
     is_crypto_or_crc = (
         any(k in m for m in magic_names for k in ("CRC32", "SHA256", "MD5/SHA1"))
-        or "CRC32" in isa_tags
+        or ("CRC32" in isa_tags and not is_lz77_name)
         or "AES_CRYPTO" in isa_tags
         or any(k in name_l for k in ("crc32", "sha256", "sha1", "sha512", "aes", "gcm", "ghash", "galois", "reedsolomon", "gf2"))
     )
 
-    if any("CRC32" in m for m in magic_names) or "CRC32" in isa_tags or "crc32" in name_l:
+    if any("CRC32" in m for m in magic_names) or (("CRC32" in isa_tags or "crc32" in name_l) and not is_lz77_name):
         _add_route("standard-kernel:crc32")
     if any("xxHash" in m for m in magic_names) or "xxhash" in name_l:
-        fn_l = go_name.lower()
         if ("sum64" in fn_l or fn_l.endswith("sum")) and "block" not in fn_l:
             _add_route("standard-kernel:xxhash64-sum64")
         else:
@@ -328,13 +339,29 @@ def suggest_routes(
         _add_route("standard-kernel:bytes-xor")
     if "xxhash" not in name_l and any(k in name_l for k in ("sumu64", "sum64", "addu64", "u64sum")):
         _add_route("standard-kernel:u64-sum")
+    if any(k in name_l for k in ("dotf32", "dotproductf32", "f32dot")):
+        _add_route("standard-kernel:vector-dot-f32")
+    if any(k in name_l for k in ("l2sq", "distancesquared", "euclideansq", "l2f64")):
+        _add_route("standard-kernel:vector-l2-f64")
+    if any(k in name_l for k in ("dotu8", "u8dot", "dotbytes", "udot", "sdot")):
+        _add_route("standard-kernel:vector-dot-u8")
+    if any(k in name_l for k in ("hamming", "bitdiff")):
+        _add_route("standard-kernel:bytes-hamming")
+    if any(k in name_l for k in ("internetsum", "ipchecksum", "tcpchecksum", "rfc1071", "csum16")):
+        _add_route("standard-kernel:bytes-internet-sum")
+    if any(k in name_l for k in ("gf256", "galois", "reedsolomon", "mulxor", "erasure")):
+        _add_route("standard-kernel:gf256-mul-xor")
+    if not is_crypto_or_crc and "xxhash" not in name_l and any(
+        k in name_l for k in ("dotf32", "dotf64", "dotu8", "doti8", "l2sq", "distancesquared", "cosine", "gemv", "bitset", "roaring", "hamming", "vecadd")
+    ):
+        _add_route("playbook:numeric-vector-search")
 
     if is_crypto_or_crc:
         _add_route("playbook:crypto-hash-pipeline")
     if any("hash4" in m.lower() or "lz77" in m.lower() for m in magic_names) or any(k in name_l for k in ("lz77", "matchfind", "hashmatch", "encodeblock")):
         _add_route("playbook:lz77-hash-matcher")
         _add_route("template:lz-hash-block-encode")
-    if any(k in name_l for k in ("huff", "inflate", "decompress")):
+    if (any(k in name_l for k in ("huff", "inflate", "decompress")) and "encode" not in fn_l) or "decode" in fn_l and "huff" in name_l:
         _add_route("playbook:huffman-bitstream-decode")
         if "4x" in name_l:
             _add_route("template:bitstream-4x-decode")
@@ -348,7 +375,7 @@ def suggest_routes(
         _add_route("playbook:multi-state-entropy-sequence")
         _add_route("template:lz-seq-exec-dual")
     if any(k in name_l for k in ("base64", "hex", "utf8", "ascii", "escape", "quote", "delim", "whitespace", "scanbyte", "indexbyte", "countbyte", "json")) or (
-        has_simd and not any(p in r for r in routes for p in ("lz77", "huffman", "lz-decode", "multi-state-entropy", "crypto-hash-pipeline"))
+        has_simd and not any(p in r for r in routes for p in ("lz77", "huffman", "lz-decode", "multi-state-entropy", "crypto-hash-pipeline", "numeric-vector-search"))
     ):
         _add_route("playbook:simd-parser-scanner")
 

@@ -7,7 +7,7 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v8.2）
+# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v8.5）
 
 ## 基本原则
 
@@ -95,7 +95,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" confirm \
    生成后核对 `NARROW_CAST`（对照 amd64 源宽度）与 `HOT_LOOP_CALL` / `HOT_LOOP_SPILL` / `FAKE_SIMD_TIER` / `VECTORIZATION_MISSED`，未消解原因须记入 `entry --note`。
 3. 快筛与调优：单包 `.s` 跑 `go_verify_gate.py pkg --stage fast` + `plan9_verify_entries.py run --mode screen`（默认抽取 16 个代表负载）。
    拷贝/扫描/归约主体必须生成并实测 NEON（可行时含 SVE）候选，仅实测劣于标量才交付标量档。
-4. 完整验证与登记：同包全部 `.s` 胜出后跑 1 次 `pkg --stage full`（传 `--diff-manifest` 或 `--diff-mode fixed-size`，复用已有回执传 `--reuse-receipt`）+ 加锁 `final` ABBA（默认至多 32 个负载，必要时补 `cutoff`）。
+4. 完整验证与登记：同包全部 `.s` 胜出后跑 1 次 `pkg --stage full`（传 `--diff-manifest` 或 `--diff-mode fixed-size|float-ulp`，复用已有回执传 `--reuse-receipt`）+ 加锁 `final` ABBA（默认至多 32 个负载，必要时补 `cutoff`）。
    共用同一 gate 回执执行 `state_manager.py entry --gate-receipt ... --abba-receipt screen=<path> --abba-receipt final=<path>`。
 
 ### 阶段 5：全仓回归与交付（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md) 与 [migration-summary/SKILL.md](migration-summary/SKILL.md)）

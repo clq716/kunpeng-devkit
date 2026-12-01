@@ -71,14 +71,17 @@
       "id": "bitstream-table-encode",
       "file": "bitstream_table_encode.h",
       "domain": "compression",
-      "amd64_signals": ["gather_scatter", "bit_compress_pext"],
+      "amd64_signals": ["gather_scatter", "bit_compress_pext", "vec_var_shift"],
       "traits": ["table-code-encode", "batch4-concat", "branchless-commit"],
       "building_blocks": ["bitbuf_ops.h"],
       "recommended_tiers": ["scalar", "neon"],
-      "anti_patterns": ["avoid-scalar-byte-flush-inside-inner-loop"],
+      "anti_patterns": [
+        "avoid-scalar-byte-flush-inside-inner-loop",
+        "avoid-sve-gather-for-variable-bitlen-table-encode"
+      ],
       "min_effective_bytes": 64,
       "verified_920b_tiers": ["scalar"],
-      "solves_hazards": ["grouped 4-symbol code concatenation into 64-bit accumulator"]
+      "solves_hazards": ["grouped 4-symbol code concatenation into 64-bit accumulator (2.3x vs Go on 920B; SVE gather 34% slower)"]
     },
     {
       "id": "entropy-dtable-build",
@@ -134,6 +137,100 @@
       "min_effective_bytes": 64,
       "verified_920b_tiers": ["scalar", "neon"],
       "solves_hazards": ["L1 stack staging decouples unpack from NEON transform; <=256B prefix or bswap/bitunpack wins"]
+    },
+    {
+      "id": "simd-fp-reduction",
+      "file": "simd_fp_reduction.h",
+      "domain": "numeric-vector",
+      "amd64_signals": ["wide_mul_acc", "fp_vec_arith"],
+      "traits": ["fma-4way", "l2-distance", "cosine-single-pass", "micro-gemv"],
+      "building_blocks": ["numeric_ops.h"],
+      "recommended_tiers": ["scalar", "neon", "sve"],
+      "anti_patterns": [
+        "avoid-single-accumulator-vfma-serial-latency-chain",
+        "avoid-single-acc-sve-on-920b-prefer-4way-neon-for-f32-f64-streaming"
+      ],
+      "min_effective_bytes": 64,
+      "verified_920b_tiers": ["neon"],
+      "solves_hazards": ["4-way NEON hits 56.9 GB/s DotF32 (4.93x Go) / 43.6 GB/s L2F64 / 36.3 GB/s CosineF32 (6.43x Go)"]
+    },
+    {
+      "id": "simd-int-dotprod",
+      "file": "simd_int_dotprod.h",
+      "domain": "numeric-vector",
+      "amd64_signals": ["wide_mul_acc"],
+      "traits": ["quantized-u8-i8-dot", "asimddp-vdotq", "chunked-u32-overflow-guard"],
+      "building_blocks": ["numeric_ops.h"],
+      "recommended_tiers": ["scalar", "neon", "dotprod"],
+      "anti_patterns": ["do-not-accumulate-two-vmull-products-in-16bit"],
+      "min_effective_bytes": 64,
+      "verified_920b_tiers": ["neon", "dotprod"],
+      "solves_hazards": ["asimddp vdotq reaches 56.5 GB/s (32.3x scalar DotU8, 20.1x Go DotI8); <=16KB chunk prevents overflow"]
+    },
+    {
+      "id": "simd-bitset-ops",
+      "file": "simd_bitset_ops.h",
+      "domain": "numeric-vector",
+      "amd64_signals": ["bitwise_vec_logic"],
+      "traits": ["bitset-and-or", "fused-and-popcount", "hamming-vcnt"],
+      "building_blocks": ["numeric_ops.h"],
+      "recommended_tiers": ["scalar", "neon", "sve"],
+      "anti_patterns": ["do-not-run-separate-and-pass-before-popcount"],
+      "min_effective_bytes": 64,
+      "verified_920b_tiers": ["neon"],
+      "solves_hazards": ["4x NEON vcnt reaches 33.9 GB/s (11.8x Go) and avoids SVE horizontal addv overhead"]
+    },
+    {
+      "id": "crypto-gf256-tbl",
+      "file": "crypto_gf256_tbl.h",
+      "domain": "crypto-storage",
+      "amd64_signals": ["byte_shuffle_lut"],
+      "traits": ["gf256-dual-tbl16", "constant-time", "predicated-16b-tbl-load"],
+      "building_blocks": ["crypto_storage_ops.h"],
+      "recommended_tiers": ["scalar", "neon", "sve"],
+      "anti_patterns": ["never-unpredicated-svld1-on-16b-gf256-table"],
+      "min_effective_bytes": 64,
+      "verified_920b_tiers": ["neon"],
+      "solves_hazards": ["4x NEON vqtbl1q_u8 reaches 21.4 GB/s (24.4x Go); SVE requires svwhilelt_b8(0, 16) for guard safety"]
+    },
+    {
+      "id": "crypto-pmull-fold",
+      "file": "crypto_pmull_fold.h",
+      "domain": "crypto-storage",
+      "amd64_signals": ["carryless_mul"],
+      "traits": ["pmull-karatsuba", "ghash-4x-fold", "vrbitq-nist-order"],
+      "building_blocks": ["crypto_storage_ops.h"],
+      "recommended_tiers": ["scalar+hw-ext", "neon"],
+      "anti_patterns": ["do-not-forget-nist-sp800-38d-vrbitq-byte-order"],
+      "min_effective_bytes": 64,
+      "verified_920b_tiers": ["neon"],
+      "solves_hazards": ["vrbitq_u8 bit-order alignment + 4-block PMULL folding hits 4.93 GB/s (3.43x 1-block)"]
+    },
+    {
+      "id": "crypto-arx-4way",
+      "file": "crypto_arx_4way.h",
+      "domain": "crypto-storage",
+      "amd64_signals": ["aes_sha_crypto", "bitwise_vec_logic"],
+      "traits": ["arx-4way-vertical", "vrev32-rot16", "register-4x4-transpose"],
+      "building_blocks": ["crypto_storage_ops.h"],
+      "recommended_tiers": ["neon"],
+      "anti_patterns": ["avoid-horizontal-intra-block-shuffles-inside-arx-rounds"],
+      "min_effective_bytes": 256,
+      "verified_920b_tiers": ["neon"],
+      "solves_hazards": ["4-block vertical NEON ChaCha20 achieves 1.14 GB/s (3.87x Go) with 4x4 vtrn exit transpose"]
+    },
+    {
+      "id": "net-internet-checksum",
+      "file": "net_internet_checksum.h",
+      "domain": "crypto-storage",
+      "amd64_signals": ["bulk_zero_copy", "endian_bswap"],
+      "traits": ["rfc1071-16bit-fold", "vpadalq-u16", "odd-byte-safe"],
+      "building_blocks": ["crypto_storage_ops.h"],
+      "recommended_tiers": ["scalar", "neon", "sve"],
+      "anti_patterns": ["do-not-branch-inside-hot-16b-checksum-loop"],
+      "min_effective_bytes": 64,
+      "verified_920b_tiers": ["neon"],
+      "solves_hazards": ["4-way NEON vpadalq_u16 reaches 89.8 GB/s (7.79x scalar) with exact odd-byte handling"]
     }
   ]
 }

@@ -212,6 +212,51 @@ static inline void kp_match_copy_exact(uint8_t *dst, int64_t offset, int64_t len
     for (; i < length; i++) dst[i] = dst[i - e];
 }
 
+/* Small-offset (2..15B) NEON TBL match expansion (replaces x86 PSHUFB period expand).
+ * Reads only written bytes in [dst - offset, dst) and stores exact-length output.
+ */
+static inline void kp_match_expand_small_neon(uint8_t *dst, int64_t offset, int64_t length) {
+    if (length <= 0 || offset <= 0) return;
+    if (offset == 1 || offset >= 16 || length <= 16) {
+        kp_match_copy_exact(dst, offset, length);
+        return;
+    }
+    const uint8_t *src = dst - offset;
+    int64_t first = (length < offset) ? length : offset;
+    for (int64_t k = 0; k < first; k++) dst[k] = src[k];
+    if (first >= length) return;
+#if defined(__ARM_NEON)
+    uint8_t seed[16];
+    uint8_t perm[16];
+    int64_t rem = 16;
+    while (rem >= offset) rem -= offset;
+    for (int64_t j = 0, sp = 0, pp = rem; j < 16; j++) {
+        seed[j] = dst[sp];
+        perm[j] = (uint8_t)pp;
+        sp++;
+        if (sp == offset) sp = 0;
+        pp++;
+        if (pp == offset) pp = 0;
+    }
+    uint8x16_t pat = vld1q_u8(seed);
+    uint8x16_t vperm = vld1q_u8(perm);
+    int64_t i = 0;
+    for (; i + 16 <= length; i += 16) {
+        vst1q_u8(dst + i, pat);
+        pat = vqtbl1q_u8(pat, vperm);
+    }
+    if (i < length) {
+        uint8_t tail_buf[16];
+        vst1q_u8(tail_buf, pat);
+        for (int64_t k = 0; i + k < length; k++) {
+            dst[i + k] = tail_buf[k];
+        }
+    }
+#else
+    kp_match_copy_exact(dst, offset, length);
+#endif
+}
+
 /* Non-overlapping bulk copy via NEON (zero external runtime.memmove calls). */
 static inline void kp_copy_nonoverlap_neon(uint8_t *dst, const uint8_t *src, int64_t length) {
     int64_t i = 0;

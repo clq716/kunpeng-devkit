@@ -11,11 +11,9 @@
 
 ## 1. 资产目录（按需选用）
 
-资产根目录 `$SKILL_DIR/assets/plan9-arm64/`（总览见 [operator-libraries.md](../source-migration-scan/references/plan9/operator-libraries.md)）：
-- `templates/`：10 套参数化骨架，按 `briefs.json` 的 `matched_templates` 套用；
-- `standard-kernels/`：13 个零宿主原语（34 档，含 CRC32C 3 路、双字节查找、小写/过滤、端序反转）；
-- `building-blocks/`：`codec_ops.h`、`simd_scan_ops.h`、`bitbuf_ops.h`、`match_ops.h`、`hash_ops.h`、`flush-icache.s.tmpl`；
-- `playbooks/` 与 `contracts/contracts.json`：8 篇手册与 44 份契约（按形态仅读 1 篇）。
+资产根目录 `$SKILL_DIR/assets/plan9-arm64/`（见 [operator-libraries.md](../source-migration-scan/references/plan9/operator-libraries.md)）：
+- `templates/`（17 套骨架）与 `standard-kernels/`（19 内核 / 52 档）；
+- `building-blocks/`（8 文件）与 `playbooks/`（9 篇）+ `contracts/contracts.json`（48 份）。
 
 ## 2. Step 1：CPG 摘要与结构偏移探测
 
@@ -59,8 +57,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
 2. ABBA 快速筛选：
    - 运行 `plan9_verify_entries.py run --mode screen --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock"`（默认按尺寸与变体分层抽取 `--max-workloads 16`，需要全量传 `--max-workloads 0`）。
    - 若增益 `< 10%` 或未胜出，在预算内优先用 5 步调整：热字段进局部标量、64-bit `tail64` 续装、`ctz` 移出循环、`--opt-level O2/Os`、单流 4/8B 打包写回。
-3. 完整验证与登记：
-   - 同包全部 `.s` 胜出后统一跑 1 次 `go_verify_gate.py pkg --stage full`（带 `--diff-manifest` 或 `--diff-mode fixed-size`）。
+   - 完整验证与登记：同包全部 `.s` 胜出后统一跑 1 次 `go_verify_gate.py pkg --stage full`（带 `--diff-manifest` 或 `--diff-mode fixed-size|float-ulp`）。
    - 同包后续 `.s` 传入 `--reuse-receipt`（脚本校验同包归属与文件修改时间，过期或未覆盖时自动重跑）。
    - 跑 `plan9_verify_entries.py run --mode final --rounds-adaptive --gomaxprocs 1 --lock-file "$WORK_DIR/build/bench.lock"`（默认上限 `32` 负载，可选 `--perf-stat`）。
    - `< 128B` 退化 `> 3%` 时补 `cutoff` 并传 `--cutoff-applied`。

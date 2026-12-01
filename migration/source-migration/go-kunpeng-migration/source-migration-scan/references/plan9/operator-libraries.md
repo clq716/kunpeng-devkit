@@ -4,11 +4,11 @@
 
 | 资产层 | 目录 / 文件 | 用途 | 适用触发时机 |
 | :--- | :--- | :--- | :--- |
-| 骨架模板 | `templates/`（10 套参数化 `.h`） | 解压、位流、大表编解码、掩码扫描与批解包骨架 | `briefs.json` `matched_templates` 命中且非短存根 |
-| 通用标准内核 | `standard-kernels/`（13 内核 / 34 档位） | 零宿主耦合标准算子直用与单调用入口 | 匹配哈希、CRC32C、双字节查找、小写/过滤、端序反转 |
-| 可复用积木 | `building-blocks/`（6 文件） | 新增 `codec_ops.h`、`simd_scan_ops.h` 与表清零原语 | 编写自定义 C 内核供 `c2plan9.py` 编译时 `#include` |
-| 领域调优手册 | `playbooks/`（8 篇领域指南） | 压缩、位流、解析扫描、哈希、大表编解码/位解包 | 遇到复杂状态机或 SIMD 重构时按形态选读 1 篇 |
-| 契约与测试 | `contracts/contracts.json`（44 份）与 `tests/` | 标准算子契约定义、差分与保护页模板 | 执行 Step 4 验证脚本前自动或按需参照 |
+| 骨架模板 | `templates/`（17 套参数化 `.h`） | 解压、编解码、数值向量、密码存储与网络校验骨架 | `briefs.json` `matched_templates` 命中且非短存根 |
+| 通用标准内核 | `standard-kernels/`（19 内核 / 52 档位） | 零宿主原语（含点积/L2、`asimddp`、汉明、RFC 1071、GF256） | 匹配对应算子或需要单调用入口 |
+| 可复用积木 | `building-blocks/`（8 文件） | 含 `numeric_ops.h`、`crypto_storage_ops.h`、`codec_ops.h` 等 | 编写自定义 C 内核供 `c2plan9.py` 编译时 `#include` |
+| 领域调优手册 | `playbooks/`（9 篇领域指南） | 解压、位流、解析、编解码、数值检索、密码存储 | 遇到复杂状态机或 SIMD 重构时按形态选读 1 篇 |
+| 契约与测试 | `contracts/contracts.json`（48 份）与 `tests/` | 标准算子契约、差分与 `float-ulp`/保护页模板 | 执行 Step 4 验证脚本前自动或按需参照 |
 | 指令映射表 | `go-plan9-amd64-arm64-mapping.csv` | amd64 到 ARM64 Plan 9 指令对照 | 手写短函数需要查指令记号时通过 `isa_lookup.py` 查询 |
 | Go 运行期工具 | `go_layout_probe.py`、`flush-icache.s.tmpl` | 宿主偏移与类型校验、指令缓存同步 | 涉及宿主结构体偏移或动态机器码生成（JIT/eBPF） |
 

@@ -33,6 +33,7 @@ sys.dont_write_bytecode = True
 SKILL_DIR = Path(__file__).resolve().parent.parent
 GUARD_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "guard_page_test.go.tmpl"
 BENCH_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "benchmark_test.go.tmpl"
+FLOAT_DIFF_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "differential_float_test.go.tmpl"
 RECOGNIZED_NEG_TAGS = ("noasmtest", "noasm", "purego", "nounsafe")
 VALID_TAG_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 PLACEHOLDER_RE = re.compile(r"{{\s*([A-Z0-9_]+)\s*}}")
@@ -745,6 +746,30 @@ def validate_diff_manifest(path: Optional[Path], diff_mode: str = "stream") -> D
             detail += " | fixed-size mode requires passed=true, cases_failed=0, and cases_passed>=8"
         return {"name": "diff_ladder", "mode": diff_mode, "passed": ok, "elapsed_s": 0.0, "detail": detail}
 
+    if diff_mode == "float-ulp":
+        ulp_tol = doc.get("ulp_tolerance")
+        max_ulp = doc.get("max_observed_ulp")
+        has_ulp = isinstance(ulp_tol, int) and ulp_tol >= 0 and isinstance(max_ulp, int) and max_ulp >= 0
+        ok = (
+            bool(doc.get("passed"))
+            and int(doc.get("cases_failed") or 0) == 0
+            and has_ulp
+            and max_ulp <= ulp_tol
+            and isinstance(sizes, list)
+            and len(sizes) >= 5
+            and all(isinstance(s, int) and s > 0 for s in sizes)
+            and min(sizes) <= 64
+            and any(65536 <= s < 1048576 for s in sizes)
+            and max(sizes) >= 1048576
+        )
+        detail = (
+            f"float-ulp cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, "
+            f"ulp={max_ulp}/{ulp_tol}, sizes: {sorted(sizes)[:12] if isinstance(sizes, list) else []}"
+        )
+        if not ok:
+            detail += " | float-ulp requires passed=true, max_observed_ulp<=ulp_tolerance, and full size ladder"
+        return {"name": "diff_ladder", "mode": diff_mode, "passed": ok, "elapsed_s": 0.0, "detail": detail}
+
     ok = (
         bool(doc.get("passed"))
         and int(doc.get("cases_failed") or 0) == 0
@@ -1088,6 +1113,53 @@ def cmd_render_bench(args: argparse.Namespace) -> int:
     return 0
 
 
+def render_float_diff_source(
+    package: str,
+    test_name: str,
+    cases_code: str,
+    calls_code: str,
+    ulp_tolerance: int = 8,
+    storage_imports: str = "",
+    pass_marker: str = "",
+) -> str:
+    if not FLOAT_DIFF_TEMPLATE.is_file():
+        raise FileNotFoundError(f"Float differential template not found: {FLOAT_DIFF_TEMPLATE}")
+    if ulp_tolerance < 0:
+        raise ValueError("ulp_tolerance must be non-negative")
+    raw = FLOAT_DIFF_TEMPLATE.read_text(encoding="utf-8")
+    values = {
+        "PACKAGE": package.strip(),
+        "STORAGE_IMPORTS": storage_imports,
+        "TEST_NAME": test_name.strip(),
+        "ULP_TOLERANCE": str(int(ulp_tolerance)),
+        "CASES": cases_code,
+        "CALLS": calls_code,
+        "PASS_MARKER": pass_marker,
+    }
+    rendered = PLACEHOLDER_RE.sub(lambda m: values[m.group(1)], raw)
+    leftover = PLACEHOLDER_RE.findall(rendered)
+    if leftover:
+        raise ValueError(f"Unresolved template placeholders: {leftover}")
+    return rendered
+
+
+def cmd_render_float_diff(args: argparse.Namespace) -> int:
+    rendered = render_float_diff_source(
+        package=args.package,
+        test_name=args.test_name,
+        cases_code=args.cases,
+        calls_code=args.calls,
+        ulp_tolerance=args.ulp_tolerance,
+    )
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(rendered, encoding="utf-8")
+        print(str(args.out))
+    else:
+        sys.stdout.write(rendered)
+    return 0
+
+
 def cmd_profile(args: argparse.Namespace) -> int:
     project_root = args.project_root.resolve()
     work_dir = args.work_dir.resolve()
@@ -1333,9 +1405,9 @@ def main() -> int:
     )
     p_pkg.add_argument(
         "--diff-mode",
-        choices=["stream", "fixed-size"],
+        choices=["stream", "fixed-size", "float-ulp"],
         default="stream",
-        help="stream requires <=64B, [64KB,1MiB), >=1MiB; fixed-size allows non-streaming kernels with >=8 passed cases",
+        help="stream requires <=64B, [64KB,1MiB), >=1MiB; fixed-size allows non-streaming kernels with >=8 passed cases; float-ulp verifies ULP tolerance",
     )
     p_pkg.add_argument(
         "--reuse-receipt",
@@ -1383,6 +1455,14 @@ def main() -> int:
     p_bench.add_argument("--sizes", default="16,64,256,1024,16384,262144")
     p_bench.add_argument("--out", type=Path)
 
+    p_fdiff = sub.add_parser("render-float-diff", help="Render ULP-tolerant floating-point differential Go test")
+    p_fdiff.add_argument("--package", required=True)
+    p_fdiff.add_argument("--test-name", default="TestFloatULPDiff")
+    p_fdiff.add_argument("--ulp-tolerance", type=int, default=8)
+    p_fdiff.add_argument("--cases", default='\t\t{name: "default", scenario: "values", length: 64, seed: 1},')
+    p_fdiff.add_argument("--calls", default="\t\t\tcaseULP, ok = kpWithinULP32(0, 0, ulpTol)")
+    p_fdiff.add_argument("--out", type=Path)
+
     args = ap.parse_args()
     try:
         handlers = {
@@ -1391,6 +1471,7 @@ def main() -> int:
             "profile": cmd_profile,
             "render-guard": cmd_render_guard,
             "render-bench": cmd_render_bench,
+            "render-float-diff": cmd_render_float_diff,
         }
         return int(handlers[args.cmd](args) or 0)
     except (ValueError, OSError, KeyError) as exc:
