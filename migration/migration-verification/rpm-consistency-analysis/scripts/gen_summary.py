@@ -12,29 +12,39 @@
 用法:
   python3 gen_summary.py                  # 汇总当前会话时间戳目录
   python3 gen_summary.py --dir reports_20261020_0930   # 汇总指定历史时间戳目录
-输出: <工作目录>/reports_YYYYMMDD_HHMM/report_summary.md (时间戳目录, 精确到分;
-      也可通过 OE_REPORTS_DIR 显式覆盖输出目录)
+  python3 gen_summary.py --out ../report_summary.md    # 输出到指定文件 (或目录), 链接按相对路径指向逐包报告
+输出: 默认 <工作目录>/reports_YYYYMMDD_HHMM/report_summary.md (时间戳目录, 精确到分;
+      也可通过 OE_REPORTS_DIR 显式覆盖报告目录, --out 显式覆盖输出位置)
 """
 import glob
 import json
 import os
 import re
 import sys
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import test_registry as reg  # should_skip / is_source_rpm / is_debuginfo
-import vm_config  # vm_config.yaml 配置加载
-import report_dir  # 时间戳报告目录 (reports_YYYYMMDD_HHMM/)
+import vm_config  # vm_config.yaml 配置加载 + 时间戳报告目录 (reports_YYYYMMDD_HHMM/, 原 report_dir.py)
 
 # 默认汇总当前会话时间戳目录; --dir 可指定历史时间戳目录 (相对工作目录或绝对路径)
-REPORTS_DIR = report_dir.resolve()
+REPORTS_DIR = vm_config.resolve_reports_dir()
 PACKAGES_JSON = os.path.join(REPORTS_DIR, "packages.json")
 OUT_PATH = os.path.join(REPORTS_DIR, "report_summary.md")
 MIRROR_BASE = vm_config.mirror_base()
 SOURCE_OS = vm_config.source_os()
 TARGET_OS = vm_config.target_os()
 SOURCE_DESC = vm_config.source_desc()  # RPM 来源描述 (本地目录 / 源仓库 URL)
+
+
+def report_link(stem):
+    """逐包报告 report_<stem>.md 的链接, 相对于汇总报告所在目录; 报告文件不存在时不输出链接"""
+    target = os.path.join(REPORTS_DIR, "report_%s.md" % stem)
+    if not os.path.isfile(target):
+        return "（缺少报告）"
+    rel = os.path.relpath(target, os.path.dirname(os.path.abspath(OUT_PATH)))
+    return "[查看](%s)" % urllib.parse.quote(rel.replace(os.sep, "/"), safe="/")
 
 _STATUS = {
     "pass": "通过", "partial": "部分通过", "test_failed": "测试失败",
@@ -215,7 +225,11 @@ def generate(rows, env, skipped):
     L = []
     L.append("# %s → %s 软件包兼容性验证 — 汇总索引报告" % (SOURCE_OS["name"], TARGET_OS["name"]))
     L.append("")
-    L.append("> 本报告汇总 %d 个 RPM 包在 %s (aarch64) 上的验证结论。每个包的详细报告见同目录 `report_<包名>.md` 与 `results_<包名>.json`。" % (n, TARGET_OS["name"]))
+    if os.path.dirname(os.path.abspath(OUT_PATH)) == os.path.abspath(REPORTS_DIR):
+        where = "每个包的详细报告见同目录 `report_<包名>.md` 与 `results_<包名>.json`。"
+    else:
+        where = "每个包的详细报告 `report_<包名>.md` 与 `results_<包名>.json` 保存在 `%s`，下表「查看」链接为相对路径。" % REPORTS_DIR
+    L.append("> 本报告汇总 %d 个 RPM 包在 %s (aarch64) 上的验证结论。%s" % (n, TARGET_OS["name"], where))
     L.append("")
 
     # env
@@ -318,10 +332,10 @@ def generate(rows, env, skipped):
         rr = "—" if tt == 0 else "%.0f%%" % (100.0 * tp / tt)
         stem = r.get("_file_stem", r.get("name", "?"))
         name = r.get("name", stem)
-        L.append("| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | [查看](report_%s.md) |" % (
+        L.append("| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
             i, name, meta.get("version", "—"), meta.get("arch", "—"),
             ilabel, str(tt), str(tp), str(tf), rr,
-            status_label(ov), stem,
+            status_label(ov), report_link(stem),
         ))
     L.append("")
 
@@ -335,8 +349,8 @@ def generate(rows, env, skipped):
             meta = first_meta(r)
             stem = r.get("_file_stem", r.get("name", "?"))
             name = r.get("name", stem)
-            L.append("| %d | %s | %s | %s | %s | [查看](report_%s.md) |" % (
-                i, name, meta.get("version", "—"), _fail_category(r), failure_reason(r), stem))
+            L.append("| %d | %s | %s | %s | %s | %s |" % (
+                i, name, meta.get("version", "—"), _fail_category(r), failure_reason(r), report_link(stem)))
         L.append("")
 
     # 跳过清单
@@ -401,8 +415,8 @@ def generate(rows, env, skipped):
                 desc = "验证目标磁盘空间不足 (需清理后重试)"
             else:
                 desc = "远程仓库下载失败 (可能包不存在)"
-            L.append("| %d | %s | %s | %s | [查看](report_%s.md) |" % (
-                i, name, status_label(ov), desc, stem))
+            L.append("| %d | %s | %s | %s | %s |" % (
+                i, name, status_label(ov), desc, report_link(stem)))
         L.append("")
 
     # pass list
@@ -420,9 +434,9 @@ def generate(rows, env, skipped):
             rr = "%.0f%%" % (100.0 * tp / tt) if tt else "—"
             stem = r.get("_file_stem", r.get("name", "?"))
             name = r.get("name", stem)
-            L.append("| %d | %s | %s | %s | %ss | %s | %s | [查看](report_%s.md) |" % (
+            L.append("| %d | %s | %s | %s | %ss | %s | %s | %s |" % (
                 i, name, meta.get("version", "—"), meta.get("arch", "—"),
-                inst.get("duration", "—"), str(tt), rr, stem))
+                inst.get("duration", "—"), str(tt), rr, report_link(stem)))
         L.append("")
 
     # conclusion
@@ -484,7 +498,7 @@ def generate(rows, env, skipped):
     L.append("")
     L.append("---")
     L.append("")
-    L.append("*本汇总报告与全部逐包报告保存在 `%s` 目录下。由 `scripts/gen_summary.py` 生成。*" % REPORTS_DIR)
+    L.append("*全部逐包报告保存在 `%s` 目录下。由 `scripts/gen_summary.py` 生成。*" % REPORTS_DIR)
     return "\n".join(L)
 
 
@@ -512,13 +526,24 @@ def main():
         elif a.startswith("--dir="):
             run_dir = a.split("=", 1)[1]
     if run_dir:
-        REPORTS_DIR = report_dir.resolve(run_dir=run_dir)
+        REPORTS_DIR = vm_config.resolve_reports_dir(run_dir=run_dir)
         PACKAGES_JSON = os.path.join(REPORTS_DIR, "packages.json")
         OUT_PATH = os.path.join(REPORTS_DIR, "report_summary.md")
+    # --out <文件|目录>: 汇总报告输出位置 (默认与逐包报告同目录)
+    for i, a in enumerate(sys.argv[1:]):
+        if a == "--out" and i + 1 < len(sys.argv[1:]):
+            out = sys.argv[2 + i]
+        elif a.startswith("--out="):
+            out = a.split("=", 1)[1]
+        else:
+            continue
+        if os.path.isdir(out) or out.endswith(os.sep) or out.endswith("/"):
+            out = os.path.join(out, "report_summary.md")
+        OUT_PATH = os.path.abspath(out)
     rows, env = load_results()
     skipped = load_skipped()
     if not rows and not skipped:
-        print("未找到 results_*.json, 请先运行 verify_all.py")
+        print("未找到 results_*.json, 请先运行 verify.py all")
         return 1
     text = generate(rows, env, skipped)
     with open(OUT_PATH, "w", encoding="utf-8") as f:
