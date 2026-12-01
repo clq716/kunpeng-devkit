@@ -20,6 +20,9 @@
   - 保留源算法的状态分派（如 `twoPass` 快/慢路径切换）与有效预取，严禁为减少分支删除已证实提速的策略分支；`safe` 与 `unsafe` 等互异边界模式各自导出独立入口，不得强行合并。
   - 仅对极少命中的冷异常路径保留 `static __attribute__((noinline))`（`c2plan9.py` 默认降级为私有局部 `CALL`，合并栈深 `<= 512B`）；严禁把热循环内高频调用的匹配/拷贝助手标为 `noinline`，须消除 `HOT_LOOP_CALL` 与 `HOT_LOOP_SPILL`。
   - 默认开启 `-mtune=tsv110` 与循环首地址 64B 对齐（`PCALIGN $64`），匹配拷贝在 `offset >= 64` 时使用 64B NEON 循环，短匹配直走 16B 重叠写，禁止加未命中率高的 8B 标量先导头。
+- 非对称 SIMD 重构与真向量化审计：
+  - `PSHUFB` 查表优先使用 ARM64 `vqtbl2q/vqtbl4q` 32B/64B 大表并把越界校验延后至循环外汇总；`PMOVMSKB` 改为 NEON `kp_nibble_mask_neon` 或 SVE `svbrkb`/`svcntp`；流压缩在 SVE1 上先拓宽 32 位调 `svcompact_u32`。
+  - `+simd`/`+sve` 目标若触发 `FAKE_SIMD_TIER` 或 `VECTORIZATION_MISSED`，改用 `__restrict__`、分阶段批处理解耦或显式 Intrinsics 消除伪向量化；禁止在热循环用 `UMOV`/`FMOV` 传进位。
 - 循环携带依赖与位流打包：
   - 扫描循环内切忌让 `ctz`/`rbit+clz` 进循环携带更新链，循环内固定步长累加，仅在退出路径计算一次 `ctz`。
   - 串行解码使用 `bitbuf_ops.h` 的 `kp_bitbuf_refill_tail64` 与 `kp_bitbuf_pack4/8_u8` 打包写回；多流维持各流独立寄存器并展开 refill；CRC32C 硬件校验优先采用 3 路交织折半掩盖延迟。

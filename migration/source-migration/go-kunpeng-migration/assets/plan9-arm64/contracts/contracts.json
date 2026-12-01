@@ -69,6 +69,18 @@
         "result": "count-all-matches"
       }
     },
+    "byte-find-any2": {
+      "title": "index of first byte matching either target c0 or c1, else -1",
+      "contract": {
+        "operation": "find-any-two",
+        "element_bits": 8,
+        "access": "contiguous",
+        "bounds": "bounded",
+        "effects": "read-only",
+        "dependency": "early-exit",
+        "result": "first-match-index-or-minus-one"
+      }
+    },
     "bytes-and": {
       "title": "Byte-wise bitwise AND",
       "contract": {
@@ -101,6 +113,18 @@
         "result": "minus-one-zero-one",
         "bounds": "shorter-of-both",
         "effects": "read-only"
+      }
+    },
+    "bytes-compress-filter": {
+      "title": "compact src bytes != drop into dst and return written count",
+      "contract": {
+        "operation": "stream-compact-neq",
+        "element_bits": 8,
+        "access": "contiguous",
+        "bounds": "bounded",
+        "alias": "disjoint-or-in-place",
+        "effects": "ordinary-memory",
+        "result": "compacted-byte-count"
       }
     },
     "bytes-equal": {

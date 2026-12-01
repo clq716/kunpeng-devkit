@@ -324,4 +324,44 @@ static inline void kp_match_copy_wild16(uint8_t *dst, int64_t offset, int64_t le
 #endif
 }
 
+/* Bulk u32 table zeroing (64B unrolled NEON / predicated SVE) for hash-encoder entry clear. */
+static inline void kp_zero_table_u32_scalar(uint32_t *tbl, int64_t count) {
+    for (int64_t i = 0; i < count; i++) {
+        tbl[i] = 0;
+    }
+}
+
+#if defined(__ARM_NEON)
+static inline void kp_zero_table_u32_neon(uint32_t *tbl, int64_t count) {
+    int64_t i = 0;
+    uint32x4_t z = vdupq_n_u32(0);
+    for (; i + 16 <= count; i += 16) {
+        vst1q_u32(tbl + i, z);
+        vst1q_u32(tbl + i + 4, z);
+        vst1q_u32(tbl + i + 8, z);
+        vst1q_u32(tbl + i + 12, z);
+    }
+    for (; i + 4 <= count; i += 4) {
+        vst1q_u32(tbl + i, z);
+    }
+    for (; i < count; i++) {
+        tbl[i] = 0;
+    }
+}
+#endif
+
+#if defined(__ARM_FEATURE_SVE)
+static inline void kp_zero_table_u32_sve(uint32_t *tbl, int64_t count) {
+    if (count <= 0) return;
+    uint64_t i = 0, un = (uint64_t)count;
+    svuint32_t z = svdup_n_u32(0);
+    svbool_t pg = svwhilelt_b32(i, un);
+    while (svptest_any(svptrue_b32(), pg)) {
+        svst1_u32(pg, tbl + i, z);
+        i += svcntw();
+        pg = svwhilelt_b32(i, un);
+    }
+}
+#endif
+
 #endif /* KUNPENG_MATCH_OPS_H */

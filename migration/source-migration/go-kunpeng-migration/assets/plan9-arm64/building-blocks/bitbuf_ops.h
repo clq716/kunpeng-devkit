@@ -138,4 +138,67 @@ static inline uint32_t kp_bitbuf_extract_msb(uint64_t value, uint32_t bits_consu
     return (uint32_t)((shifted >> ((64u - n) & 63u)) & mask);
 }
 
+/* Batch-concatenate up to 4 LSB-first variable-bit codes into a 64-bit accumulator and flush full bytes. */
+static inline void kp_code_concat_batch4_u64(
+    uint8_t **dst, uint64_t *bitbuf, uint32_t *bitcnt,
+    uint64_t c0, uint32_t n0, uint64_t c1, uint32_t n1,
+    uint64_t c2, uint32_t n2, uint64_t c3, uint32_t n3
+) {
+    uint64_t b = *bitbuf;
+    uint32_t cnt = *bitcnt;
+    b |= (c0 << (cnt & 63u)); cnt += n0;
+    b |= (c1 << (cnt & 63u)); cnt += n1;
+    if (cnt >= 32u) {
+        uint32_t lo = (uint32_t)b;
+        __builtin_memcpy(*dst, &lo, 4);
+        *dst += 4;
+        b >>= 32;
+        cnt -= 32u;
+    }
+    b |= (c2 << (cnt & 63u)); cnt += n2;
+    b |= (c3 << (cnt & 63u)); cnt += n3;
+    if (cnt >= 32u) {
+        uint32_t lo = (uint32_t)b;
+        __builtin_memcpy(*dst, &lo, 4);
+        *dst += 4;
+        b >>= 32;
+        cnt -= 32u;
+    }
+    *bitbuf = b;
+    *bitcnt = cnt;
+}
+
+#if defined(__ARM_FEATURE_SVE)
+#include <arm_sve.h>
+
+static inline void kp_gather_u32_sve(
+    uint32_t *dst, const uint32_t *tbl, const uint32_t *idx, int64_t n
+) {
+    if (n <= 0) return;
+    uint64_t i = 0, un = (uint64_t)n;
+    svbool_t pg = svwhilelt_b32(i, un);
+    while (svptest_any(svptrue_b32(), pg)) {
+        svuint32_t vi = svld1_u32(pg, idx + i);
+        svst1_u32(pg, dst + i, svld1_gather_u32index_u32(pg, tbl, vi));
+        i += svcntw();
+        pg = svwhilelt_b32(i, un);
+    }
+}
+
+static inline void kp_scatter_u64_sve(
+    uint64_t *tbl, const uint64_t *idx, const uint64_t *vals, int64_t n
+) {
+    if (n <= 0) return;
+    uint64_t i = 0, un = (uint64_t)n;
+    svbool_t pg = svwhilelt_b64(i, un);
+    while (svptest_any(svptrue_b64(), pg)) {
+        svuint64_t vi = svld1_u64(pg, idx + i);
+        svuint64_t vv = svld1_u64(pg, vals + i);
+        svst1_scatter_u64index_u64(pg, tbl, vi, vv);
+        i += svcntd();
+        pg = svwhilelt_b64(i, un);
+    }
+}
+#endif
+
 #endif /* KUNPENG_BITBUF_OPS_H */

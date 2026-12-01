@@ -1798,6 +1798,23 @@ def _lower_single_function(
     hot_loop_calls = 0
     hot_loop_spills = 0
     hot_loop_cross_domain = 0
+    hot_loop_insns = 0
+    hot_loop_vec_mem = 0
+    hot_loop_vec_arith = 0
+    hot_loop_sve_ops = 0
+
+    vec_mem_re = re.compile(
+        r"^(?:ld[1-4]|st[1-4]|svld\w*|svst\w*)\b|^(?:ldr|str|ldp|stp|ldur|stur)\s+q\d+",
+        re.I,
+    )
+    sve_op_re = re.compile(
+        r"(?:\bz\d+\.[bhsd]\b|\bp\d+/[mz]\b|^(?:whilel[to]|whileh[is]|whilel[s]|ptest|cnt[bhwdp]|brk[abn]\w*|compact|rdvl|sv\w+)\b)",
+        re.I,
+    )
+    neon_vec_re = re.compile(
+        r"\bv\d+\.(?:16b|8b|8h|4h|4s|2s|2d|1q|1d|4b)\b|^(?:tbl|tbx|pmull|pmull2|aese|aesd|aesmc|aesimc|sha\w+|eor3|bcax|rax1|xar|sdot|udot)\b",
+        re.I,
+    )
 
     i = 0
     n_items = len(body_items)
@@ -2022,6 +2039,15 @@ def _lower_single_function(
         ):
             hot_loop_cross_domain += 1
 
+        if cur_loop_depth >= 1:
+            hot_loop_insns += 1
+            if vec_mem_re.search(insn):
+                hot_loop_vec_mem += 1
+            elif sve_op_re.search(insn):
+                hot_loop_sve_ops += 1
+            elif op != "mov" and neon_vec_re.search(insn):
+                hot_loop_vec_arith += 1
+
         idx = len(raw_insns_to_encode)
         raw_insns_to_encode.append(insn)
         plan9_ops.append(("word", idx))
@@ -2079,6 +2105,10 @@ def _lower_single_function(
         "hot_loop_calls": hot_loop_calls,
         "hot_loop_spills": hot_loop_spills,
         "hot_loop_cross_domain": hot_loop_cross_domain,
+        "hot_loop_insns": hot_loop_insns,
+        "hot_loop_vec_mem": hot_loop_vec_mem,
+        "hot_loop_vec_arith": hot_loop_vec_arith,
+        "hot_loop_sve_ops": hot_loop_sve_ops,
         "fp_spilled_paired": fp_paired,
         "lr_spilled_paired": lr_paired,
         "used_rodata": used_rodata,
@@ -2267,6 +2297,10 @@ def lower_clang_assembly(
         "hot_loop_calls": sum(r.get("hot_loop_calls", 0) for r in lowered_by_fn.values()),
         "hot_loop_spills": sum(r.get("hot_loop_spills", 0) for r in lowered_by_fn.values()),
         "hot_loop_cross_domain": sum(r.get("hot_loop_cross_domain", 0) for r in lowered_by_fn.values()),
+        "hot_loop_insns": sum(r.get("hot_loop_insns", 0) for r in lowered_by_fn.values()),
+        "hot_loop_vec_mem": sum(r.get("hot_loop_vec_mem", 0) for r in lowered_by_fn.values()),
+        "hot_loop_vec_arith": sum(r.get("hot_loop_vec_arith", 0) for r in lowered_by_fn.values()),
+        "hot_loop_sve_ops": sum(r.get("hot_loop_sve_ops", 0) for r in lowered_by_fn.values()),
         "fp_spilled_paired": entry_res["fp_spilled_paired"],
         "lr_spilled_paired": entry_res["lr_spilled_paired"],
         "local_helpers": local_helpers_emitted,
@@ -2279,9 +2313,68 @@ def lower_clang_assembly(
 
 VALID_OPT_LEVELS = ("O3", "O2", "Os", "auto")
 
+_VEC_REMARK_RE = re.compile(
+    r"^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+):\s*remark:\s*(?P<msg>.+?)\s*"
+    r"\[-Rpass(?P<kind>|-missed|-analysis)=loop-vectorize\]\s*$"
+)
+
+
+def _classify_vec_reason(msg: str) -> Tuple[str, str]:
+    ml = msg.lower()
+    if any(k in ml for k in ("array bounds", "dependent memory", "alias", "overlap", "pointer")):
+        return "pointer-alias", "add __restrict__ pointers or hoist bounds checks outside the loop"
+    if any(k in ml for k in ("dependent", "reorder", "carried", "reduction", "unsafe")):
+        return "loop-carried-dep", "decouple loop-carried dependency or use explicit NEON/SVE intrinsics"
+    if any(k in ml for k in ("control flow", "multiple exits", "switch", "not understood")):
+        return "control-flow", "split early-exit tail or flatten conditional into branchless compare"
+    if any(k in ml for k in ("cost", "beneficial", "width")):
+        return "cost-model", "unroll, widen element accumulators, or rewrite with explicit NEON/SVE"
+    return "other", "inspect loop structure or apply parameterized SIMD template/building-block"
+
+
+def _parse_clang_vec_remarks(diag_text: str) -> List[Dict[str, Any]]:
+    by_loc: Dict[Tuple[str, int], Dict[str, Any]] = {}
+    ordered_keys: List[Tuple[str, int]] = []
+    for raw in (diag_text or "").splitlines():
+        m = _VEC_REMARK_RE.match(raw.strip())
+        if not m:
+            continue
+        loc = (m.group("file"), int(m.group("line")))
+        kind = m.group("kind")
+        msg = m.group("msg").strip()
+        if loc not in by_loc:
+            by_loc[loc] = {
+                "file": Path(loc[0]).name,
+                "line": loc[1],
+                "status": "vectorized" if kind == "" else "missed",
+                "message": msg,
+                "reason_tag": "ok" if kind == "" else "other",
+                "hint": "",
+            }
+            ordered_keys.append(loc)
+        rec = by_loc[loc]
+        if kind == "":
+            rec["status"] = "vectorized"
+            rec["message"] = msg
+            rec["reason_tag"] = "ok"
+            rec["hint"] = ""
+        elif kind == "-missed":
+            rec["status"] = "missed"
+            if rec["message"] == "loop not vectorized" or not rec.get("analysis"):
+                rec["message"] = msg
+        elif kind == "-analysis":
+            rec["status"] = "missed"
+            rec["analysis"] = msg
+            rec["message"] = msg
+        if rec["status"] == "missed":
+            tag, hint = _classify_vec_reason(rec.get("analysis") or rec["message"])
+            rec["reason_tag"] = tag
+            rec["hint"] = hint
+    return [by_loc[k] for k in ordered_keys]
+
 
 def analyze_unit_health(unit: Dict[str, Any], c_source: str = "") -> Dict[str, Any]:
-    """Check generated kernel size & stack-spill metrics to surface I-cache bloat early."""
+    """Check generated kernel size, spill, and vectorization metrics cleanly."""
     word_count = int(unit.get("word_count", 0))
     stack_delta_max = int(unit.get("stack_delta_max", 0))
     total_stack_max = int(unit.get("total_stack_max", stack_delta_max))
@@ -2290,8 +2383,17 @@ def analyze_unit_health(unit: Dict[str, Any], c_source: str = "") -> Dict[str, A
     hot_loop_calls = int(unit.get("hot_loop_calls", 0))
     hot_loop_spills = int(unit.get("hot_loop_spills", 0))
     hot_loop_cross_domain = int(unit.get("hot_loop_cross_domain", 0))
+    hot_loop_insns = int(unit.get("hot_loop_insns", 0))
+    hot_loop_vec_mem = int(unit.get("hot_loop_vec_mem", 0))
+    hot_loop_vec_arith = int(unit.get("hot_loop_vec_arith", 0))
+    hot_loop_sve_ops = int(unit.get("hot_loop_sve_ops", 0))
+    hot_loop_vec_ratio = round((hot_loop_vec_mem + hot_loop_vec_arith + hot_loop_sve_ops) / max(1, hot_loop_insns), 3)
     code_bytes = word_count * 4
     has_always_inline = "always_inline" in (c_source or "")
+    march_l = str(unit.get("march", "")).lower()
+    no_vec = bool(unit.get("no_vectorize", False))
+    vec_remarks = list(unit.get("vectorize_remarks") or [])
+    missed_remarks = [r for r in vec_remarks if r.get("status") == "missed"]
 
     warnings: List[Dict[str, Any]] = []
     if word_count > 1000:
@@ -2342,16 +2444,59 @@ def analyze_unit_health(unit: Dict[str, Any], c_source: str = "") -> Dict[str, A
             "code": "ALWAYS_INLINE_BLOAT",
             "detail": f"`always_inline` present with {word_count} WORDs; keep variable-length/fallback copy helpers out-of-line inside state-machine loops.",
         })
-    return {
+    if not no_vec and ("+simd" in march_l or "+sve" in march_l) and hot_loop_insns >= 12:
+        if "+sve" in march_l and hot_loop_sve_ops == 0:
+            warnings.append({
+                "code": "FAKE_SIMD_TIER",
+                "detail": (
+                    f"SVE tier (-march={unit.get('march')}) emitted 0 SVE ops across {hot_loop_insns} hot-loop insns "
+                    "(vec_mem=" + str(hot_loop_vec_mem) + f", vec_arith={hot_loop_vec_arith}); "
+                    "add explicit arm_sve.h predicates/compact/gather or drop SVE tier."
+                ),
+            })
+        elif (hot_loop_vec_arith + hot_loop_sve_ops) == 0:
+            is_bulk_vec_mem = (hot_loop_vec_mem > 0) and ((hot_loop_vec_mem / max(1, hot_loop_insns)) >= 0.25)
+            if not is_bulk_vec_mem:
+                mode_note = (
+                    f"only {hot_loop_vec_mem} sparse vector load/store(s) (<25%) with 0 SIMD compute ops"
+                    if hot_loop_vec_mem > 0
+                    else "0 NEON/SVE instructions"
+                )
+                warnings.append({
+                    "code": "FAKE_SIMD_TIER",
+                    "detail": (
+                        f"SIMD tier (-march={unit.get('march')}) emitted {mode_note} across {hot_loop_insns} hot-loop insns; "
+                        "use explicit NEON/SVE intrinsics, stage decoupling, or document scalar preference after ABBA."
+                    ),
+                })
+    is_bulk_mem_loop = (hot_loop_vec_mem > 0) and ((hot_loop_vec_mem / max(1, hot_loop_insns)) >= 0.25)
+    if not no_vec and missed_remarks and (hot_loop_vec_arith + hot_loop_sve_ops) == 0 and not is_bulk_mem_loop:
+        summary = "; ".join(
+            f"{r.get('file')}:{r.get('line')} ({r.get('reason_tag')}: {r.get('hint')})"
+            for r in missed_remarks[:3]
+        )
+        warnings.append({
+            "code": "VECTORIZATION_MISSED",
+            "detail": f"Clang skipped loop vectorization ({len(missed_remarks)} site(s)): {summary}",
+        })
+    out_h: Dict[str, Any] = {
         "code_bytes": code_bytes,
         "spill_ops": spill_ops,
         "hot_loop_calls": hot_loop_calls,
         "hot_loop_spills": hot_loop_spills,
         "hot_loop_cross_domain": hot_loop_cross_domain,
+        "hot_loop_insns": hot_loop_insns,
+        "hot_loop_vec_mem": hot_loop_vec_mem,
+        "hot_loop_vec_arith": hot_loop_vec_arith,
+        "hot_loop_sve_ops": hot_loop_sve_ops,
+        "hot_loop_vec_ratio": hot_loop_vec_ratio,
         "stack_delta_max": stack_delta_max,
         "total_stack_max": total_stack_max,
         "health_warnings": warnings,
     }
+    if vec_remarks:
+        out_h["vectorize_remarks"] = vec_remarks
+    return out_h
 
 
 def _build_clang_base_cmd(
@@ -2415,6 +2560,7 @@ def compile_c_to_asm(
     reserve_x30: Optional[bool] = None,
     mtune: str = "auto",
     align_loops: int = 64,
+    remarks_out: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     if opt_level not in VALID_OPT_LEVELS:
         raise TranspileError(f"Unsupported --opt-level {opt_level!r}; expected one of {VALID_OPT_LEVELS}")
@@ -2431,10 +2577,24 @@ def compile_c_to_asm(
             reserve_x30=reserve_x30,
             mtune=mtune,
             align_loops=align_loops,
-        ) + ["-S", str(c_path), "-o", str(s_out)]
+        )
+        want_remarks = (
+            remarks_out is not None
+            and ("simd" in march.lower() or "sve" in march.lower())
+            and "-fno-vectorize" not in (extra_cflags or [])
+        )
+        if want_remarks:
+            clang_cmd.extend([
+                "-Rpass=loop-vectorize",
+                "-Rpass-missed=loop-vectorize",
+                "-Rpass-analysis=loop-vectorize",
+            ])
+        clang_cmd.extend(["-S", str(c_path), "-o", str(s_out)])
         proc = subprocess.run(clang_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if proc.returncode != 0:
             raise TranspileError(f"Clang compilation failed:\n{proc.stdout}")
+        if want_remarks and remarks_out is not None:
+            remarks_out.extend(_parse_clang_vec_remarks(proc.stdout))
         return s_out.read_text(encoding="utf-8")
 
 
@@ -2595,10 +2755,14 @@ def _compile_and_lower_with_opt(
         eff_reserve_x30 = reserve_x30
         if eff_reserve_x30 and "reserve_x30" in accepted_params:
             ckwargs["reserve_x30"] = True
+        vec_remarks: List[Dict[str, Any]] = []
+        if real_pipeline and "remarks_out" in accepted_params:
+            ckwargs["remarks_out"] = vec_remarks
         try:
             asm_text = compile_c_to_asm(c_path, march, clang_path, **ckwargs)
         except TranspileError:
             if eff_reserve_x30 and allow_local_calls and "reserve_x30" in accepted_params:
+                vec_remarks.clear()
                 eff_reserve_x30 = False
                 ckwargs["reserve_x30"] = False
                 asm_text = compile_c_to_asm(c_path, march, clang_path, **ckwargs)
@@ -2631,6 +2795,8 @@ def _compile_and_lower_with_opt(
             target=target,
             elf_info=elf_info,
         )
+        u["vectorize_remarks"] = vec_remarks
+        u["no_vectorize"] = ("-fno-vectorize" in (extra_cflags or []))
         return u, analyze_unit_health(u, c_src)
 
     if opt_level != "auto":
@@ -2844,10 +3010,17 @@ def transpile(
         "stack_delta_max": unit["stack_delta_max"],
         "total_stack_max": unit.get("total_stack_max", unit["stack_delta_max"]),
         "local_helpers": unit.get("local_helpers", []),
+        "hot_loop_insns": health.get("hot_loop_insns", 0),
+        "hot_loop_vec_mem": health.get("hot_loop_vec_mem", 0),
+        "hot_loop_vec_arith": health.get("hot_loop_vec_arith", 0),
+        "hot_loop_sve_ops": health.get("hot_loop_sve_ops", 0),
+        "hot_loop_vec_ratio": health.get("hot_loop_vec_ratio", 0.0),
         "health_warnings": health["health_warnings"],
         "go_asm_verified": go_asm_verified,
         "asm": asm_output,
     }
+    if health.get("vectorize_remarks"):
+        out["vectorize_remarks"] = health["vectorize_remarks"]
     if opt_cmp is not None:
         out["opt_comparison"] = opt_cmp
     return out
@@ -3220,6 +3393,11 @@ def transpile_batch(
             "hot_loop_calls": health.get("hot_loop_calls", 0),
             "hot_loop_spills": health.get("hot_loop_spills", 0),
             "hot_loop_cross_domain": health.get("hot_loop_cross_domain", 0),
+            "hot_loop_insns": health.get("hot_loop_insns", 0),
+            "hot_loop_vec_mem": health.get("hot_loop_vec_mem", 0),
+            "hot_loop_vec_arith": health.get("hot_loop_vec_arith", 0),
+            "hot_loop_sve_ops": health.get("hot_loop_sve_ops", 0),
+            "hot_loop_vec_ratio": health.get("hot_loop_vec_ratio", 0.0),
             "rodata_symbols": unit["rodata_symbols"],
             "stack_arg_alloc": unit.get("stack_arg_alloc", 0),
             "stack_delta_max": unit["stack_delta_max"],
@@ -3228,6 +3406,8 @@ def transpile_batch(
             "health_warnings": health["health_warnings"]
             + narrow_cast_health_warnings(narrow_cache[c_path], unit["c_func"]),
         }
+        if health.get("vectorize_remarks"):
+            v_summary["vectorize_remarks"] = health["vectorize_remarks"]
         if opt_cmp is not None:
             v_summary["opt_comparison"] = opt_cmp
         summaries.append(v_summary)
@@ -3300,7 +3480,7 @@ def main() -> int:
     args = ap.parse_args()
 
     try:
-        clang_path = find_executable(args.clang, DEFAULT_CLANG_CANDIDATES, ("llvm19", "clang", "encoder"))
+        clang_path = find_executable(args.clang, DEFAULT_CLANG_CANDIDATES, ("sonic_llvm19", "llvm19", "clang", "encoder"))
         objdump_path = find_executable(args.objdump, DEFAULT_OBJDUMP_CANDIDATES, ("objdump",))
         extra_cflags = list(args.cflag or [])
         for inc in args.include_dir or []:

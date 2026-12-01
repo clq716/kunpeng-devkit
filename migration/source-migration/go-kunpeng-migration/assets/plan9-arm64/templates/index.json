@@ -1,38 +1,139 @@
 {
-  "schema_version": 1,
-  "description": "Parameterized C99 skeleton headers compiled via c2plan9.py (replaces v6 assembly recipes with compiler-optimized C skeletons).",
+  "schema_version": 2,
+  "description": "Parameterized C99/ACLE skeleton headers compiled via c2plan9.py (extensible across algorithm domains).",
   "templates": [
     {
       "id": "bitstream-1x-decode",
       "file": "bitstream_1x_decode.h",
+      "domain": "compression",
+      "amd64_signals": [],
       "traits": ["1x-bitstream", "table-decode", "packed-writeback"],
       "building_blocks": ["bitbuf_ops.h"],
       "recommended_tiers": ["scalar"],
-      "solves_hazards": ["unchecked outer-bound branchless refill", "4/8B packed register writeback", "zero redundant shift masking"]
+      "anti_patterns": ["do-not-vectorize-random-table-1x-bitstream"],
+      "min_effective_bytes": 64,
+      "verified_920b_tiers": ["scalar"],
+      "solves_hazards": ["unchecked outer-bound branchless refill", "4/8B packed register writeback"]
     },
     {
       "id": "bitstream-4x-decode",
       "file": "bitstream_4x_decode.h",
+      "domain": "compression",
+      "amd64_signals": [],
       "traits": ["4x-bitstream", "multi-stream", "independent-gprs"],
       "building_blocks": ["bitbuf_ops.h"],
       "recommended_tiers": ["scalar"],
-      "solves_hazards": ["4-stream register residency in 27 GPRs", "interleaved per-stream refill (avoids pointer-array spill)"]
+      "anti_patterns": ["do-not-pack-4x-bitbuf-states-in-array-or-simd"],
+      "min_effective_bytes": 256,
+      "verified_920b_tiers": ["scalar"],
+      "solves_hazards": ["4-stream register residency in 27 GPRs", "interleaved per-stream refill"]
     },
     {
       "id": "lz-seq-exec-dual",
       "file": "lz_seq_exec_dual.h",
+      "domain": "compression",
+      "amd64_signals": ["bulk_zero_copy"],
       "traits": ["lz-sequence-execute", "overrun-vs-exact", "prefetch"],
       "building_blocks": ["match_ops.h", "bitbuf_ops.h"],
-      "recommended_tiers": ["scalar+neon"],
-      "solves_hazards": ["separate overrun slack vs bounds-exact tiers", "inline hot literal/match copies with cold-only noinline small overlap"]
+      "recommended_tiers": ["scalar", "neon"],
+      "anti_patterns": ["do-not-merge-slack-overrun-and-bounds-exact-modes"],
+      "min_effective_bytes": 64,
+      "verified_920b_tiers": ["neon"],
+      "solves_hazards": ["separate overrun slack vs bounds-exact tiers", "inline hot copies with cold small overlap"]
     },
     {
       "id": "lz-hash-block-encode",
       "file": "lz_hash_block_encode.h",
+      "domain": "compression",
+      "amd64_signals": ["bulk_zero_copy"],
       "traits": ["lz-hash-encode", "rolling-hash", "u32-table-width"],
       "building_blocks": ["match_ops.h", "hash_ops.h"],
-      "recommended_tiers": ["scalar+neon"],
-      "solves_hazards": ["32-bit position table width static assert", "inline literal copies and deduplicable cold emitters"]
+      "recommended_tiers": ["scalar", "neon"],
+      "anti_patterns": ["do-not-narrow-u32-pos-table-to-u16"],
+      "min_effective_bytes": 256,
+      "verified_920b_tiers": ["neon"],
+      "solves_hazards": ["32-bit position table width static assert", "inline literal copies and cold emitter dedup"]
+    },
+    {
+      "id": "lz-hash-table-zero",
+      "file": "lz_hash_table_zero.h",
+      "domain": "compression",
+      "amd64_signals": ["bulk_zero_copy"],
+      "traits": ["hash-table-zero", "size-tiered-table", "unrolled-simd-clear"],
+      "building_blocks": ["match_ops.h"],
+      "recommended_tiers": ["scalar", "neon", "sve"],
+      "anti_patterns": ["do-not-zero-large-hash-table-for-small-inputs"],
+      "min_effective_bytes": 256,
+      "verified_920b_tiers": ["neon", "sve"],
+      "solves_hazards": ["eliminate oversized table zero overhead on <=4KB blocks"]
+    },
+    {
+      "id": "bitstream-table-encode",
+      "file": "bitstream_table_encode.h",
+      "domain": "compression",
+      "amd64_signals": ["gather_scatter", "bit_compress_pext"],
+      "traits": ["table-code-encode", "batch4-concat", "branchless-commit"],
+      "building_blocks": ["bitbuf_ops.h"],
+      "recommended_tiers": ["scalar", "neon"],
+      "anti_patterns": ["avoid-scalar-byte-flush-inside-inner-loop"],
+      "min_effective_bytes": 64,
+      "verified_920b_tiers": ["scalar"],
+      "solves_hazards": ["grouped 4-symbol code concatenation into 64-bit accumulator"]
+    },
+    {
+      "id": "entropy-dtable-build",
+      "file": "entropy_dtable_build.h",
+      "domain": "compression",
+      "amd64_signals": ["gather_scatter"],
+      "traits": ["dtable-build", "simd-seed", "unrolled-stride-scatter"],
+      "building_blocks": ["match_ops.h"],
+      "recommended_tiers": ["scalar", "neon"],
+      "anti_patterns": ["avoid-scalar-zero-before-stride-scatter"],
+      "min_effective_bytes": 256,
+      "verified_920b_tiers": ["neon"],
+      "solves_hazards": ["vector seed fill followed by 4x unrolled masked stride spread"]
+    },
+    {
+      "id": "simd-mask-scan-loop",
+      "file": "simd_mask_scan_loop.h",
+      "domain": "codec-parse",
+      "amd64_signals": ["mask_extract", "byte_compare_scan"],
+      "traits": ["pmovmskb-replacement", "nibble-mask", "sve-predicate-scan"],
+      "building_blocks": ["simd_scan_ops.h"],
+      "recommended_tiers": ["scalar", "neon", "sve"],
+      "anti_patterns": ["avoid-umov-per-byte-inside-hot-loop"],
+      "min_effective_bytes": 64,
+      "verified_920b_tiers": ["neon", "sve"],
+      "solves_hazards": ["4-bit SHRN nibble mask replacing x86 PMOVMSKB"]
+    },
+    {
+      "id": "simd-lut-codec",
+      "file": "simd_lut_codec.h",
+      "domain": "codec-parse",
+      "amd64_signals": ["byte_shuffle_lut"],
+      "traits": ["vqtbl-64b-lut", "deferred-validation", "pshufb-replacement"],
+      "building_blocks": ["codec_ops.h", "simd_scan_ops.h"],
+      "recommended_tiers": ["scalar", "neon"],
+      "anti_patterns": ["do-not-branch-validate-every-16b-vector"],
+      "min_effective_bytes": 64,
+      "verified_920b_tiers": ["neon"],
+      "solves_hazards": ["vqtbl4q 64B LUT lookup + loop-deferred error bit check"]
+    },
+    {
+      "id": "simd-stage-batch-unpack",
+      "file": "simd_stage_batch_unpack.h",
+      "domain": "codec-parse",
+      "amd64_signals": ["bit_compress_pext", "endian_bswap"],
+      "traits": ["two-stage-batch", "kogge-stone-prefix", "bitunpack"],
+      "building_blocks": ["codec_ops.h"],
+      "recommended_tiers": ["scalar", "neon"],
+      "anti_patterns": [
+        "avoid-gpr-neon-cross-domain-carry",
+        "avoid-1x4lane-kogge-stone-prefix-above-4kb-prefer-scalar-or-bswap-only"
+      ],
+      "min_effective_bytes": 64,
+      "verified_920b_tiers": ["scalar", "neon"],
+      "solves_hazards": ["L1 stack staging decouples unpack from NEON transform; <=256B prefix or bswap/bitunpack wins"]
     }
   ]
 }

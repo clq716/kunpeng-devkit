@@ -86,6 +86,46 @@
         "neon":   {"src": "popcount-bitset/neon.c",   "march": "armv8-a+simd", "requires": []},
         "sve":    {"src": "popcount-bitset/sve.c",    "march": "armv8-a+sve",  "requires": ["sve"]}
       }
+    },
+    {
+      "id": "byte-find-any2",
+      "contract": "byte-find-any2",
+      "go_sig": "func FindAny2(p []byte, c0, c1 byte) int64",
+      "tiers": {
+        "scalar": {"src": "byte-find-any2/scalar.c", "march": "armv8-a", "no_vectorize": true, "requires": []},
+        "neon":   {"src": "byte-find-any2/neon.c",   "march": "armv8-a+simd", "requires": []},
+        "sve":    {"src": "byte-find-any2/sve.c",    "march": "armv8-a+sve",  "requires": ["sve"]}
+      }
+    },
+    {
+      "id": "bytes-ascii-lower",
+      "contract": "bytes-ascii-lower",
+      "go_sig": "func ASCIILower(dst, src []byte)",
+      "tiers": {
+        "scalar": {"src": "bytes-ascii-lower/scalar.c", "march": "armv8-a", "no_vectorize": true, "requires": []},
+        "neon":   {"src": "bytes-ascii-lower/neon.c",   "march": "armv8-a+simd", "requires": []},
+        "sve":    {"src": "bytes-ascii-lower/sve.c",    "march": "armv8-a+sve",  "requires": ["sve"]}
+      }
+    },
+    {
+      "id": "bytes-compress-filter",
+      "contract": "bytes-compress-filter",
+      "go_sig": "func CompressFilterNeq(dst, src []byte, drop byte) int64",
+      "tiers": {
+        "scalar": {"src": "bytes-compress-filter/scalar.c", "march": "armv8-a", "no_vectorize": true, "requires": []},
+        "neon":   {"src": "bytes-compress-filter/neon.c",   "march": "armv8-a+simd", "requires": []},
+        "sve":    {"src": "bytes-compress-filter/sve.c",    "march": "armv8-a+sve",  "requires": ["sve"]}
+      }
+    },
+    {
+      "id": "words-bswap",
+      "contract": "words-reverse32",
+      "go_sig": "func Bswap32(dst, src []uint32)",
+      "tiers": {
+        "scalar": {"src": "words-bswap/scalar.c", "march": "armv8-a", "no_vectorize": true, "requires": []},
+        "neon":   {"src": "words-bswap/neon.c",   "march": "armv8-a+simd", "requires": []},
+        "sve":    {"src": "words-bswap/sve.c",    "march": "armv8-a+sve",  "requires": ["sve"]}
+      }
     }
   ]
 }

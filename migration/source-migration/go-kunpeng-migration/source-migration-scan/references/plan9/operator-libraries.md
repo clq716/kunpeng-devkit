@@ -4,10 +4,17 @@
 
 | 资产层 | 目录 / 文件 | 用途 | 适用触发时机 |
 | :--- | :--- | :--- | :--- |
-| 骨架模板 | `templates/`（4 套参数化 `.h`） | 位流、双路解码、LZ 哈希匹配标准骨架 | `briefs.json` 命中 `template:*` 且代码量 `> 120` 行 |
-| 通用标准内核 | `standard-kernels/`（9 内核 / 22 档位） | 零宿主耦合标准算子直用与单调用入口 | 匹配哈希、CRC32C、字节扫描、popcount 等标准算子 |
-| 可复用积木 | `building-blocks/`（5 文件） | 位流续装/打包、匹配拷贝、3 路 CRC32C、SIMD 扫描 | 编写自定义 C 内核以供 `c2plan9.py` 编译时直接 `#include` |
-| 领域调优手册 | `playbooks/`（7 篇领域指南） | Huffman/LZ77/LZ 解码/哈希/加密/SIMD 扫描 | 遇到对应复杂状态机或需要首轮调优时按形态选读 1 篇 |
-| 契约与测试 | `contracts/contracts.json`（42 份）与 `tests/` | 标准算子契约定义、差分与保护页模板 | 执行 Step 4 验证脚本前自动或按需参照 |
+| 骨架模板 | `templates/`（10 套参数化 `.h`） | 解压、位流、大表编解码、掩码扫描与批解包骨架 | `briefs.json` `matched_templates` 命中且非短存根 |
+| 通用标准内核 | `standard-kernels/`（13 内核 / 34 档位） | 零宿主耦合标准算子直用与单调用入口 | 匹配哈希、CRC32C、双字节查找、小写/过滤、端序反转 |
+| 可复用积木 | `building-blocks/`（6 文件） | 新增 `codec_ops.h`、`simd_scan_ops.h` 与表清零原语 | 编写自定义 C 内核供 `c2plan9.py` 编译时 `#include` |
+| 领域调优手册 | `playbooks/`（8 篇领域指南） | 压缩、位流、解析扫描、哈希、大表编解码/位解包 | 遇到复杂状态机或 SIMD 重构时按形态选读 1 篇 |
+| 契约与测试 | `contracts/contracts.json`（44 份）与 `tests/` | 标准算子契约定义、差分与保护页模板 | 执行 Step 4 验证脚本前自动或按需参照 |
 | 指令映射表 | `go-plan9-amd64-arm64-mapping.csv` | amd64 到 ARM64 Plan 9 指令对照 | 手写短函数需要查指令记号时通过 `isa_lookup.py` 查询 |
 | Go 运行期工具 | `go_layout_probe.py`、`flush-icache.s.tmpl` | 宿主偏移与类型校验、指令缓存同步 | 涉及宿主结构体偏移或动态机器码生成（JIT/eBPF） |
+
+## 资产沉淀与防退化准则
+
+1. 去项目耦合：只抽算法形态与硬件机制（以宏参数注入差异），严禁写入具体仓库名或私有结构体偏移。
+2. 自测纳管：新增积木、模板或标准内核必须登记至外置自测的完整性检查与 920B 守护页验证。
+3. 双档实测：合入前在 920B 实测 `scalar / neon / sve` 对比数据，有效阈值与负优化反例写回 `templates/index.json`。
+4. 数据驱动扩展：扩新领域算法时在 `templates/index.json` 注册 `amd64_signals`，`brief.py` 自动匹配。

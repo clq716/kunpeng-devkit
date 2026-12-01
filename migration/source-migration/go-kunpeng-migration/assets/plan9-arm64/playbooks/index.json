@@ -51,6 +51,13 @@
       "traits": ["crc32-3way", "pmull-fold", "aes-interleave", "sha2-round", "gf256"],
       "recommended_tiers": ["scalar+hw-ext", "neon"],
       "building_blocks": ["hash_ops.h"]
+    },
+    {
+      "id": "codec-lut-bitpack",
+      "file": "codec-lut-bitpack.md",
+      "traits": ["vqtbl-64b-lut", "nibble-mask", "compress-filter", "kogge-stone-prefix", "bswap"],
+      "recommended_tiers": ["scalar", "neon", "sve"],
+      "building_blocks": ["codec_ops.h", "simd_scan_ops.h"]
     }
   ]
 }

@@ -7,7 +7,7 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v8.1）
+# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v8.2）
 
 ## 基本原则
 
@@ -92,7 +92,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" confirm \
 主控执行 `state_manager.py next-batch --max-parallel 4`（按包组 `package_batches` 认领）与 `migration_workspace.py wt-add` 派发 Worker（无基准包先运行 `render-bench`），完成后 `wt-merge` 合入：
 1. CPG 与模板路由：`plan9-cfg/prepare.py` + `run.py --tag` + `brief.py`，命中模板时优先套用 `assets/plan9-arm64/templates/` 参数化骨架，涉及宿主偏移先跑 `go_layout_probe.py inspect`。
 2. 候选生成：`fast_path=true` 仅编译声明档位；自定义内核用 `c2plan9.py --opt-level auto`（默认启用 `-mtune=tsv110` 与 `PCALIGN $64`），禁止编译同指纹变体。
-   生成后核对 `NARROW_CAST`（对照 amd64 源宽度）与 `HOT_LOOP_CALL` / `HOT_LOOP_SPILL`（消除热循环内调用与寄存器溢出，否则在 `entry --note` 记录原因）。
+   生成后核对 `NARROW_CAST`（对照 amd64 源宽度）与 `HOT_LOOP_CALL` / `HOT_LOOP_SPILL` / `FAKE_SIMD_TIER` / `VECTORIZATION_MISSED`，未消解原因须记入 `entry --note`。
 3. 快筛与调优：单包 `.s` 跑 `go_verify_gate.py pkg --stage fast` + `plan9_verify_entries.py run --mode screen`（默认抽取 16 个代表负载）。
    拷贝/扫描/归约主体必须生成并实测 NEON（可行时含 SVE）候选，仅实测劣于标量才交付标量档。
 4. 完整验证与登记：同包全部 `.s` 胜出后跑 1 次 `pkg --stage full`（传 `--diff-manifest` 或 `--diff-mode fixed-size`，复用已有回执传 `--reuse-receipt`）+ 加锁 `final` ABBA（默认至多 32 个负载，必要时补 `cutoff`）。
