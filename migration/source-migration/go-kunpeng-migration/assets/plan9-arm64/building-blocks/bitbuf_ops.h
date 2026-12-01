@@ -22,7 +22,11 @@ static inline void kp_store_le64(uint8_t *p, uint64_t v) {
     __builtin_memcpy(p, &v, 8);
 }
 
-/* LSB-first 64-bit bit-buffer refill from forward stream (requires caller >=8B readable slack). */
+/* LSB-first 64-bit bit-buffer refill from forward stream (requires caller >=8B readable slack).
+ * Multi-stream decoders keep each stream's state in its own locals/registers and
+ * call this per stream, interleaved with decode work; array-batching streams was
+ * measured slower than per-stream calls on Kunpeng 920 (pointer-array indexing
+ * defeats register residency), so no 4x batching helper is provided. */
 static inline void kp_bitbuf_refill_lsb64(
     const uint8_t **src, uint64_t *bits, uint32_t *nbits
 ) {

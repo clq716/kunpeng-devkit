@@ -573,6 +573,7 @@ def build_pkg_plan(
     short_test: bool = False,
     stage: str = "full",
     test_run: Optional[str] = None,
+    exhaustive: bool = False,
 ) -> List[Dict[str, Any]]:
     plan: List[Dict[str, Any]] = [
         {"name": "arm64_build", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "build", pkg_spec], "timeout": timeout_sec},
@@ -589,6 +590,26 @@ def build_pkg_plan(
             fast_cmd.append("-short")
         fast_cmd.extend(["-count=1", "-timeout", f"{fast_to}s", pkg_spec])
         plan.append({"name": "arm64_test_fast", "goos": "linux", "goarch": "arm64", "cmd": fast_cmd, "timeout": fast_to + 10})
+        return plan
+
+    if not exhaustive:
+        # The stage-5 repo gate re-runs the full suite, `-short -race`, and
+        # negative-tag tests once over ./...; the package gate keeps only the
+        # -short suite and compile guards to avoid running them per package.
+        short_to = min(300, timeout_sec)
+        plan.append({
+            "name": "arm64_test_short",
+            "goos": "linux",
+            "goarch": "arm64",
+            "cmd": [go_bin, "test", "-short", "-count=1", "-timeout", f"{short_to}s", pkg_spec],
+            "timeout": short_to + 15,
+        })
+        neg_to = min(90, timeout_sec)
+        for tag in neg_tags:
+            plan.extend([
+                {"name": f"neg_{tag}_build", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "build", "-tags", tag, pkg_spec], "timeout": neg_to},
+                {"name": f"neg_{tag}_vet", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "vet", "-tags", tag, pkg_spec], "timeout": neg_to},
+            ])
         return plan
 
     test_cmd = [go_bin, "test"]
@@ -671,6 +692,57 @@ def build_repo_plan(
     return plan
 
 
+def _asm_rel_key(p: Path, project_root: Path) -> str:
+    """Normalize an asm file path to the same key verify_asm_and_nm uses."""
+    ap = p if p.is_absolute() else project_root / p
+    if not p.is_absolute():
+        return p.as_posix().lstrip("./")
+    try:
+        return ap.resolve().relative_to(project_root.resolve()).as_posix()
+    except ValueError:
+        return ap.as_posix()
+
+
+def validate_diff_manifest(path: Optional[Path]) -> Dict[str, Any]:
+    """Validate the differential size-ladder manifest for one target.
+
+    The differential test template writes this manifest (sizes actually run +
+    pass/fail) when KP_DIFF_MANIFEST is set. The ladder must span small inputs
+    through >= 1 MiB: byte-equality on <64KB corpora cannot catch size-dependent
+    corruption such as truncated hash-table positions.
+    """
+    if path is None:
+        return {
+            "name": "diff_ladder",
+            "passed": False,
+            "elapsed_s": 0.0,
+            "detail": "--diff-manifest is required at --stage full: render the differential test with "
+                      "KP_DIFF_MANIFEST=<path> (assets/plan9-arm64/tests/differential_test.go.tmpl) covering "
+                      "16B..256KB plus one >=1MiB case, run it, and pass the manifest path",
+        }
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {"name": "diff_ladder", "passed": False, "elapsed_s": 0.0, "detail": f"unreadable diff manifest: {exc}"}
+    sizes = doc.get("sizes") or []
+    ok = (
+        bool(doc.get("passed"))
+        and isinstance(sizes, list)
+        and len(sizes) >= 5
+        and all(isinstance(s, int) and s > 0 for s in sizes)
+        and min(sizes) <= 64
+        and max(sizes) >= 1048576
+        and any(s >= 262144 for s in sizes)
+    )
+    detail = (
+        f"cases passed/failed: {doc.get('cases_passed')}/{doc.get('cases_failed')}, "
+        f"sizes: {sorted(sizes)[:12]}"
+    ) if isinstance(sizes, list) else "manifest has no integer sizes list"
+    if not ok:
+        detail += " | ladder must cover >=5 sizes with min<=64B, one >=256KB, one >=1MiB, and passed=true"
+    return {"name": "diff_ladder", "passed": ok, "elapsed_s": 0.0, "detail": detail}
+
+
 def cmd_pkg(args: argparse.Namespace) -> int:
     project_root = args.project_root.resolve()
     work_dir = args.work_dir.resolve()
@@ -678,6 +750,7 @@ def cmd_pkg(args: argparse.Namespace) -> int:
     stage = getattr(args, "stage", "full") or "full"
     test_run = getattr(args, "test_run", None)
     neg_tags = detect_negative_tags(args.preflight, args.neg_tag)
+    exhaustive = bool(getattr(args, "exhaustive", False))
     plan = build_pkg_plan(
         args.go,
         pkg_spec,
@@ -686,6 +759,7 @@ def cmd_pkg(args: argparse.Namespace) -> int:
         short_test=args.short_test,
         stage=stage,
         test_run=test_run,
+        exhaustive=exhaustive,
     )
 
     out_path = args.out or (work_dir / "build" / "verify" / f"pkg_{slugify(pkg_spec)}_gate.json")
@@ -712,7 +786,64 @@ def cmd_pkg(args: argparse.Namespace) -> int:
         return 0
 
     started = time.monotonic()
+    diff_step: Optional[Dict[str, Any]] = None
+    if stage == "full":
+        diff_step = validate_diff_manifest(getattr(args, "diff_manifest", None))
+        if not diff_step["passed"]:
+            receipt = {
+                "schema_version": 1,
+                "mode": "pkg",
+                "stage": stage,
+                "pkg": pkg_spec,
+                "passed": False,
+                "total_elapsed_s": 0.0,
+                "abi0_verified": False,
+                "dual_tags_ok": False,
+                "c2plan9_generated": False,
+                "asm_files": [p.as_posix() for p in (args.asm_file or [])],
+                "asm_results": {},
+                "exhaustive": exhaustive,
+                "diff_ladder": diff_step,
+                "receipt_path": str(out_path),
+                "steps": [diff_step],
+            }
+            out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            print(json.dumps(receipt, ensure_ascii=False, indent=2))
+            return 1
+
+    reuse_from = getattr(args, "reuse_receipt", None)
+    if reuse_from:
+        old: Optional[Dict[str, Any]] = None
+        try:
+            loaded = json.loads(Path(reuse_from).read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                old = loaded
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"go_verify_gate: cannot read --reuse-receipt ({exc}); running the plan\n")
+        if old and old.get("passed") and old.get("stage") == stage:
+            current_keys = {_asm_rel_key(p, project_root) for p in (args.asm_file or [])}
+            old_keys = {str(k).lstrip("./") for k in (old.get("asm_results") or {})}
+            if current_keys and current_keys <= old_keys:
+                receipt = dict(old)
+                receipt.update({
+                    "receipt_path": str(out_path),
+                    "reused": True,
+                    "reused_from": str(Path(reuse_from)),
+                    "total_elapsed_s": 0.0,
+                })
+                if diff_step is not None:
+                    receipt["diff_ladder"] = diff_step
+                    receipt["steps"] = list(old.get("steps", [])) + [diff_step]
+                out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                print(json.dumps(receipt, ensure_ascii=False, indent=2))
+                return 0
+            sys.stderr.write(
+                "go_verify_gate: reuse receipt does not cover all --asm-file entries; running the plan\n"
+            )
+
     steps: List[Dict[str, Any]] = []
+    if diff_step is not None:
+        steps.append(diff_step)
     all_ok = True
     for item in plan:
         env = build_go_env(work_dir, item["goos"], item["goarch"])
@@ -756,6 +887,8 @@ def cmd_pkg(args: argparse.Namespace) -> int:
         "c2plan9_generated": c2p9_generated,
         "asm_results": asm_results,
         "neg_tags": neg_tags,
+        "exhaustive": exhaustive,
+        "diff_ladder": diff_step,
         "receipt_path": str(out_path),
         "steps": steps,
     }
@@ -1147,6 +1280,23 @@ def main() -> int:
     p_pkg.add_argument("--go", default="go")
     p_pkg.add_argument("--timeout-sec", type=int, default=180)
     p_pkg.add_argument("--short-test", action="store_true", help="Also pass -short on non-race package tests")
+    p_pkg.add_argument(
+        "--exhaustive",
+        action="store_true",
+        help="Restore the old full plan (full non-short test + -short -race + negative-tag tests); "
+        "default full gate leaves those to the stage-5 repo gate",
+    )
+    p_pkg.add_argument(
+        "--diff-manifest",
+        type=Path,
+        help="Differential size-ladder manifest (written by the differential test template via "
+        "KP_DIFF_MANIFEST); required at --stage full",
+    )
+    p_pkg.add_argument(
+        "--reuse-receipt",
+        type=Path,
+        help="Reuse a passed same-package gate receipt when it already covers all --asm-file entries",
+    )
     p_pkg.add_argument("--out", type=Path, help="Receipt JSON output path")
     p_pkg.add_argument("--dry-run", action="store_true", help="Emit planned commands without running go")
 

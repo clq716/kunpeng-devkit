@@ -547,6 +547,172 @@ def extract_c_prototypes(
     return protos
 
 
+_INT_TYPE_WIDTHS = {
+    "_Bool": 8, "bool": 8,
+    "char": 8, "signed char": 8, "unsigned char": 8, "int8_t": 8, "uint8_t": 8,
+    "short": 16, "unsigned short": 16, "int16_t": 16, "uint16_t": 16,
+    "int": 32, "unsigned int": 32, "int32_t": 32, "uint32_t": 32,
+    "long": 64, "unsigned long": 64, "long long": 64, "unsigned long long": 64,
+    "int64_t": 64, "uint64_t": 64,
+}
+
+
+def _qual_type_width(qual: str) -> Optional[int]:
+    """Map a Clang qualType string to its integer bit width; None when not a plain integer."""
+    t = qual.strip().split("[")[0].split(":")[0].strip()
+    if "*" in t or "&" in t:
+        return None
+    tokens = [w for w in t.split() if w not in ("const", "volatile", "restrict", "_Nullable")]
+    return _INT_TYPE_WIDTHS.get(" ".join(tokens))
+
+
+def scan_narrow_casts(
+    c_path: Path,
+    clang_path: str,
+    march: str,
+    extra_cflags: Optional[List[str]] = None,
+    target: Optional[str] = None,
+    max_sites: int = 60,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Scan C source for narrowing integer casts via Clang JSON AST.
+
+    Translation-fidelity hazard: amd64 generators store positions with MOVL/MOVQ
+    (32/64-bit); a C template narrowing the same value to uint16_t/uint8_t breaks
+    hash-table or index semantics for large inputs. Returns cast sites grouped by
+    enclosing function name ("" for file scope), main file only; casts inside
+    #included helper headers are pre-reviewed assets and skipped. Degrades to {}
+    when the AST pass is unavailable; never blocks generation.
+    """
+    if not _is_real_clang_pipeline():
+        return {}
+    cmd = [
+        clang_path,
+        *resolve_target_args(target),
+        "-ffreestanding",
+        "-fsyntax-only",
+        "-Xclang",
+        "-ast-dump=json",
+        "-march=" + march,
+        *(extra_cflags or []),
+        str(c_path),
+    ]
+    try:
+        proc = _ORIG_SUBPROCESS_RUN(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180
+        )
+        if proc.returncode != 0:
+            return {}
+        ast = json.loads(proc.stdout)
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return {}
+
+    main_file = c_path.resolve()
+    src_text = c_path.read_text(encoding="utf-8", errors="ignore")
+    results: Dict[str, List[Dict[str, Any]]] = {"": []}
+    state = {"count": 0}
+
+    def _node_file(node: Dict[str, Any]) -> Optional[str]:
+        loc = node.get("loc") or {}
+        f = loc.get("file")
+        if not f and isinstance(loc.get("expansionLoc"), dict):
+            f = loc["expansionLoc"].get("file")
+        return f
+
+    def _is_main_file(node: Dict[str, Any]) -> bool:
+        nf = _node_file(node)
+        if not nf:
+            return True
+        try:
+            return Path(nf).resolve() == main_file
+        except OSError:
+            return True
+
+    def _node_line(node: Dict[str, Any]) -> Optional[int]:
+        loc = node.get("loc") or {}
+        if isinstance(loc.get("line"), int):
+            return loc["line"]
+        exp = loc.get("expansionLoc") or {}
+        if isinstance(exp.get("line"), int):
+            return exp["line"]
+        rb = (node.get("range") or {}).get("begin") or {}
+        if isinstance(rb.get("offset"), int) and not rb.get("file"):
+            return src_text.count("\n", 0, rb["offset"]) + 1
+        return None
+
+    def _record(func: Optional[str], node: Dict[str, Any], inner: Dict[str, Any]) -> None:
+        if func is None:
+            return
+        src_qual = ((inner or {}).get("type") or {}).get("qualType", "?")
+        dst_qual = (node.get("type") or {}).get("qualType", "?")
+        results.setdefault(func, []).append({
+            "line": _node_line(node),
+            "cast": f"{src_qual} -> {dst_qual}",
+            "kind": node.get("kind"),
+        })
+        state["count"] += 1
+
+    def _is_const_expr(node: Dict[str, Any]) -> bool:
+        k = node.get("kind")
+        if k in ("IntegerLiteral", "CharacterLiteral", "FloatingLiteral", "BoolLiteral", "StringLiteral"):
+            return True
+        if k in ("UnaryOperator", "ParenExpr") and node.get("inner"):
+            return _is_const_expr(node["inner"][0])
+        return False
+
+    def _visit(node: Any, func: Optional[str], depth: int) -> None:
+        if state["count"] >= max_sites or not isinstance(node, dict):
+            return
+        kind = node.get("kind")
+        if depth == 1 and kind in ("FunctionDecl", "VarDecl"):
+            own = _is_main_file(node)
+            if kind == "FunctionDecl" and any(
+                ch.get("kind") == "CompoundStmt" for ch in node.get("inner", []) or []
+            ):
+                func = (node.get("name") or "") if own else None
+            else:
+                func = "" if own else None
+        if kind in ("CStyleCastExpr", "FunctionalCastExpr", "ImplicitCastExpr"):
+            inner_list = node.get("inner") or []
+            dst_w = _qual_type_width((node.get("type") or {}).get("qualType", ""))
+            src_w = _qual_type_width(((inner_list[0].get("type") or {}).get("qualType", "")) if inner_list else "")
+            if dst_w and src_w and dst_w < src_w:
+                if kind != "ImplicitCastExpr":
+                    _record(func, node, inner_list[0] if inner_list else {})
+                else:
+                    # implicit 64->32 is idiomatic; keep only drastic, state-derived drops
+                    drastic = dst_w <= 16 and src_w >= 32
+                    if drastic and inner_list and not _is_const_expr(inner_list[0]):
+                        _record(func, node, inner_list[0])
+        for ch in node.get("inner") or []:
+            _visit(ch, func, depth + 1)
+
+    _visit(ast, "", 0)
+    if not results.get(""):
+        results.pop("")
+    return results
+
+
+def narrow_cast_health_warnings(
+    scans: Dict[str, List[Dict[str, Any]]], func_name: str
+) -> List[Dict[str, Any]]:
+    """Build NARROW_CAST health warnings for one unit from file-level scan results."""
+    if not scans:
+        return []
+    sites = (scans.get(func_name) or []) + (scans.get("") or [])
+    if not sites:
+        return []
+    shown = "; ".join(f"line {s.get('line')}: {s.get('cast')}" for s in sites[:4])
+    suffix = "; ..." if len(sites) > 4 else ""
+    return [{
+        "code": "NARROW_CAST",
+        "detail": (
+            f"{len(sites)} narrowing integer cast(s) in {func_name} ({shown}{suffix}); "
+            "verify each against the amd64 source store width (MOVL/MOVQ): a 32-bit "
+            "store must keep a 32-bit C type, never uint16_t/uint8_t."
+        ),
+    }]
+
+
 def validate_go_c_signature(
     sig_info: Dict[str, Any],
     c_proto: Dict[str, Any],
@@ -2477,6 +2643,12 @@ def transpile(
         target=target,
         reserve_x30=reserve_x30,
     )
+    health["health_warnings"].extend(
+        narrow_cast_health_warnings(
+            scan_narrow_casts(c_path, clang_path, march, extra_cflags=extra_cflags, target=target),
+            unit["c_func"],
+        )
+    )
 
     legacy_tags = to_legacy_build_tags(build_tags)
     out_lines: List[str] = [
@@ -2599,6 +2771,9 @@ def transpile_export_all(
     go_sigs: List[str] = []
     summaries: List[Dict[str, Any]] = []
     c_src = c_path.read_text(encoding="utf-8", errors="ignore")
+    narrow_scans = scan_narrow_casts(
+        c_path, clang_path, march, extra_cflags=extra_cflags, target=target
+    )
 
     for idx, proto in enumerate(exported):
         go_sig = derive_go_signature(proto)
@@ -2631,7 +2806,8 @@ def transpile_export_all(
             "stack_delta_max": unit["stack_delta_max"],
             "total_stack_max": unit["total_stack_max"],
             "local_helpers": unit["local_helpers"],
-            "health_warnings": health["health_warnings"],
+            "health_warnings": health["health_warnings"]
+            + narrow_cast_health_warnings(narrow_scans, unit["c_func"]),
         })
 
     legacy_tags = to_legacy_build_tags(build_tags)
@@ -2746,6 +2922,7 @@ def transpile_batch(
     text_all: List[str] = []
     go_decls: List[str] = []
     summaries: List[Dict[str, Any]] = []
+    narrow_cache: Dict[Path, Dict[str, List[Dict[str, Any]]]] = {}
 
     for idx, v in enumerate(variants):
         c_path = res_path(v["input"])
@@ -2797,6 +2974,10 @@ def transpile_batch(
             target=v_target,
             reserve_x30=v_reserve_x30,
         )
+        if c_path not in narrow_cache:
+            narrow_cache[c_path] = scan_narrow_casts(
+                c_path, clang_path, march, extra_cflags=vcflags, target=v_target
+            )
         rodata_all.extend(unit["rodata_lines"])
         text_all.extend(unit["text_lines"])
         go_decls.append(unit["signature"])
@@ -2814,7 +2995,8 @@ def transpile_batch(
             "stack_delta_max": unit["stack_delta_max"],
             "total_stack_max": unit.get("total_stack_max", unit["stack_delta_max"]),
             "local_helpers": unit.get("local_helpers", []),
-            "health_warnings": health["health_warnings"],
+            "health_warnings": health["health_warnings"]
+            + narrow_cast_health_warnings(narrow_cache[c_path], unit["c_func"]),
         }
         if opt_cmp is not None:
             v_summary["opt_comparison"] = opt_cmp

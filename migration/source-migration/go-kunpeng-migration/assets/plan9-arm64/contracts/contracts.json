@@ -251,6 +251,17 @@
         "result": "copied-match-bytes"
       }
     },
+    "match-copy-expand-small-offset": {
+      "title": "expand a 2..15 byte match distance in place until the period is >= 8 bytes, then copy with 8-byte moves",
+      "contract": {
+        "operation": "match-copy",
+        "element_bits": 8,
+        "access": "contiguous",
+        "effects": "output-writes",
+        "dependency": "distance-periodic",
+        "result": "copied-match-bytes"
+      }
+    },
     "packed-fields-extract": {
       "title": "Split each unsigned 32-bit word at a bit boundary into two zero-extended fields",
       "contract": {

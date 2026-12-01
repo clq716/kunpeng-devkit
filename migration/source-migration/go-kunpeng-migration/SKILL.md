@@ -6,7 +6,7 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v7.9）
+# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v8.0）
 
 ## 基本原则
 
@@ -84,11 +84,11 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" confirm \
 
 ### 阶段 4：并行 Worktree 与快筛验证（细则见 [plan9-operator-workflow.md](references/plan9-operator-workflow.md)）
 
-主控执行 `state_manager.py next-batch --max-parallel 3`（按 Go 包整组认领 `package_batches`）+ `migration_workspace.py wt-add` 派发 Worker（无基准包先用 `render-bench` 补标准微基准），完成后 `wt-merge` 合入：
+主控执行 `state_manager.py next-batch --max-parallel 4`（按 Go 包整组认领 `package_batches`）+ `migration_workspace.py wt-add` 派发 Worker（无基准包先用 `render-bench` 补标准微基准），完成后 `wt-merge` 合入：
 1. CPG 与布局探测：`plan9-cfg/prepare.py` + `run.py` + `brief.py`，涉及宿主偏移先跑 `go_layout_probe.py inspect`。
-2. 候选生成：`fast_path=true` 只编译声明档位；自定义内核用 `c2plan9.py --opt-level auto` 生成，禁止重复编译等价变体。
-3. 快筛与调优：包内每个 `.s` 跑 `go_verify_gate.py pkg --stage fast` + `plan9_verify_entries.py run --mode screen`；未胜出则在预算内切换紧凑零帧标量或单调用 ARM64 `.s`。
-4. 完整验证与登记：同包全部 `.s` 胜出后统一跑 1 次 `pkg --stage full`（可重复传 `--asm-file`）+ 加锁 `final` ABBA（必要时补长度 `cutoff`），再共用该回执执行 `state_manager.py entry --gate-receipt ...`。
+2. 候选生成：`fast_path=true` 只编译声明档位；自定义内核用 `c2plan9.py --opt-level auto` 生成，禁止重复编译等价变体；出现 `NARROW_CAST` 告警必须逐一与 amd64 源存储宽度核对后才可交付。
+3. 快筛与调优：包内每个 `.s` 跑 `go_verify_gate.py pkg --stage fast` + `plan9_verify_entries.py run --mode screen`；未胜出则在预算内切换紧凑零帧标量或单调用 ARM64 `.s`；拷贝/扫描/归约主体必须生成并实测 NEON 档候选（可行时含 SVE），实测劣于标量才允许交付标量档。
+4. 完整验证与登记：同包全部 `.s` 胜出后统一跑 1 次 `pkg --stage full`（可重复传 `--asm-file`，传 `--diff-manifest` 差分阶梯清单；同包已有可覆盖的通过回执时传 `--reuse-receipt` 复用）+ 加锁 `final` ABBA（必要时补长度 `cutoff`），再共用该回执执行 `state_manager.py entry --gate-receipt ... --abba-receipt screen=<path> --abba-receipt final=<path>`。
 
 ### 阶段 5：全仓回归与交付（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md) 与 [migration-summary/SKILL.md](migration-summary/SKILL.md)）
 

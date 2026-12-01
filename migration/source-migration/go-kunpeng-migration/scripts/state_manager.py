@@ -563,11 +563,38 @@ def _merge_note(old_note: str, new_note: str, replace: bool) -> str:
     return new_note
 
 
+def _read_abba_receipts(values: Optional[List[str]]) -> Dict[str, Dict[str, Any]]:
+    """Parse repeatable --abba-receipt '<mode>=<results.json>' args into per-mode summaries."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for raw in values or []:
+        mode, _, path = str(raw).partition("=")
+        if not path:
+            raise ValueError(f"--abba-receipt expects '<mode>=<results.json>', got {raw!r}")
+        doc = json.loads(Path(path.strip()).read_text(encoding="utf-8"))
+        entries = doc.get("entries") or []
+        if not entries:
+            raise ValueError(f"--abba-receipt {path!r} has no entries")
+        rounds_total = elapsed_total = 0.0
+        for e in entries:
+            rounds_total += int(e.get("rounds_run") or 0)
+            elapsed_total += float(e.get("elapsed_s") or 0.0)
+        out[mode.strip()] = {
+            "receipt": path.strip(),
+            "rounds": rounds_total,
+            "elapsed_s": round(elapsed_total, 1),
+            "mode": doc.get("mode") or mode.strip(),
+        }
+    return out
+
+
 def cmd_entry(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
     metrics = json.loads(args.metrics_json) if args.metrics_json else {}
     new_note = args.note or ""
     replace_note = bool(getattr(args, "replace_note", False))
+    abba = _read_abba_receipts(getattr(args, "abba_receipt", None))
+    if abba:
+        metrics = {**(metrics or {}), "abba": abba}
 
     entries: List[Dict[str, Any]] = doc["entries"]
     for i, e in enumerate(entries):
@@ -1337,6 +1364,14 @@ def main() -> int:
     p_ent.add_argument("--status", required=True)
     p_ent.add_argument("--note")
     p_ent.add_argument("--metrics-json")
+    p_ent.add_argument(
+        "--abba-receipt",
+        action="append",
+        default=[],
+        metavar="MODE=RESULTS_JSON",
+        help="plan9_verify_entries results.json per ABBA mode (e.g. screen=<path> final=<path>); "
+        "records rounds and elapsed seconds into the entry metrics",
+    )
     p_ent.add_argument("--target-id", help="Matching entry ID in required_targets")
     p_ent.add_argument("--target-status", choices=["pending", "migrated", "na"])
     p_ent.add_argument("--asm-file", help="Generated *_arm64.s path to inspect c2plan9/build-tag headers")

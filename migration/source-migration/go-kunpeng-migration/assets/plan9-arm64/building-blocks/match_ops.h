@@ -120,8 +120,11 @@ static inline __attribute__((always_inline)) void kp_copy16_fast(uint8_t *dst, c
 }
 
 /* Exact overlapping LZ77 copy: copies `length` bytes from `dst - offset` to `dst`.
- * Safe for offset == 1 (RLE broadcast), 1 < offset < 16 (doubling), and offset >= 16.
- * Never writes past dst + length (strict exact-length variant).
+ * Tiers: offset == 1 (RLE broadcast), 2..15 (in-place period expansion to >= 8/16
+ * bytes, then 8/16-byte moves; never reads unwritten output), offset >= 16
+ * (16-byte vector moves + 8-byte tail), plus an overlapping-ends fast path for
+ * short (<= 16B) copies at offset >= 16. Never writes past dst + length
+ * (strict exact-length variant).
  * WARNING: Keep variable-length copy/overlap helpers static inline (NEVER force `always_inline`)
  * inside multi-state decoder loops to avoid >4KB I-cache bloat & >128B stack spill.
  */
@@ -141,6 +144,31 @@ static inline void kp_match_copy_exact(uint8_t *dst, int64_t offset, int64_t len
         return;
     }
     if (offset >= 16) {
+        /* Short copy (<= 16B): two overlapping loads/stores cover it without loops. */
+        if (length <= 16) {
+            if (length >= 8) {
+                uint64_t a, b;
+                __builtin_memcpy(&a, src, 8);
+                __builtin_memcpy(&b, src + length - 8, 8);
+                __builtin_memcpy(dst, &a, 8);
+                __builtin_memcpy(dst + length - 8, &b, 8);
+            } else if (length >= 4) {
+                uint32_t a, b;
+                __builtin_memcpy(&a, src, 4);
+                __builtin_memcpy(&b, src + length - 4, 4);
+                __builtin_memcpy(dst, &a, 4);
+                __builtin_memcpy(dst + length - 4, &b, 4);
+            } else if (length >= 2) {
+                uint16_t a, b;
+                __builtin_memcpy(&a, src, 2);
+                __builtin_memcpy(&b, src + length - 2, 2);
+                __builtin_memcpy(dst, &a, 2);
+                __builtin_memcpy(dst + length - 2, &b, 2);
+            } else {
+                dst[0] = src[0];
+            }
+            return;
+        }
         int64_t i = 0;
 #if defined(__ARM_NEON)
         for (; i + 16 <= length; i += 16) {
@@ -155,10 +183,43 @@ static inline void kp_match_copy_exact(uint8_t *dst, int64_t offset, int64_t len
         for (; i < length; i++) dst[i] = src[i];
         return;
     }
-    /* Small overlap 2..15: byte-exact safe loop */
-    for (int64_t i = 0; i < length; i++) {
-        dst[i] = src[i];
+    /* Small overlap 2..15: seed from history, double the written span in place
+     * until the period e >= 8 (16 with NEON), then bulk moves at distance e.
+     * Every load stays behind the write frontier because e >= 8/16.
+     * Short copies stay on the byte loop: tier dispatch costs more than <=16 stores. */
+    if (length <= 16) {
+        for (int64_t k = 0; k < length; k++) dst[k] = src[k];
+        return;
     }
+    int64_t first = (length < offset) ? length : offset;
+    for (int64_t k = 0; k < first; k++) dst[k] = src[k];
+    if (first >= length) return;
+    int64_t e = offset;
+#if defined(__ARM_NEON)
+    while (e < 16 && e < length) {
+        int64_t chunk = (length - e < e) ? (length - e) : e;
+        for (int64_t k = 0; k < chunk; k++) dst[e + k] = dst[k];
+        e += chunk;
+    }
+#else
+    while (e < 8 && e < length) {
+        int64_t chunk = (length - e < e) ? (length - e) : e;
+        for (int64_t k = 0; k < chunk; k++) dst[e + k] = dst[k];
+        e += chunk;
+    }
+#endif
+    int64_t i = e;
+#if defined(__ARM_NEON)
+    for (; i + 16 <= length; i += 16) {
+        vst1q_u8(dst + i, vld1q_u8(dst + i - e));
+    }
+#endif
+    for (; i + 8 <= length; i += 8) {
+        uint64_t w;
+        __builtin_memcpy(&w, dst + i - e, 8);
+        __builtin_memcpy(dst + i, &w, 8);
+    }
+    for (; i < length; i++) dst[i] = dst[i - e];
 }
 
 /* Non-overlapping bulk copy via NEON (zero external runtime.memmove calls). */

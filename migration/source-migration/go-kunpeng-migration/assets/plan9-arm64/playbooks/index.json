@@ -30,6 +30,13 @@
       "traits": ["multi-state-entropy", "reverse-extra-bits", "repeat-offset-cache", "sequence-execute"],
       "recommended_tiers": ["scalar", "neon"],
       "building_blocks": ["bitbuf_ops.h", "match_ops.h"]
+    },
+    {
+      "id": "lz-decode-execution",
+      "file": "lz-decode-execution.md",
+      "traits": ["control-word-dispatch", "literal-copy", "match-copy", "distance-tiers", "exact-tail"],
+      "recommended_tiers": ["scalar", "neon"],
+      "building_blocks": ["match_ops.h"]
     }
   ]
 }

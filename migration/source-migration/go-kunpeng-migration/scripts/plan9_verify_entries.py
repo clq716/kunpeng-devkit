@@ -331,7 +331,7 @@ def _geomean(values):
     return math.exp(sum(math.log(max(v, 1e-9)) for v in values) / len(values))
 
 
-def _evaluate_adaptive_stop(data, base_id, candidate_ids):
+def _evaluate_adaptive_stop(data, base_id, candidate_ids, big_win=False):
     """Check whether all candidates are settled by geomean win or regression."""
     win_cands = []
     reg_cands = []
@@ -341,7 +341,9 @@ def _evaluate_adaptive_stop(data, base_id, candidate_ids):
         if not ratios:
             return None
         gm = _geomean(ratios)
-        if gm <= 0.90 and max(ratios) <= 1.03:
+        if big_win and gm <= 0.85 and max(ratios) <= 0.95:
+            win_cands.append(cid)
+        elif gm <= 0.90 and max(ratios) <= 1.03:
             win_cands.append(cid)
         elif gm >= 1.05:
             reg_cands.append(cid)
@@ -364,6 +366,7 @@ def verify(
     benchtime=None,
     gomaxprocs=None,
     lock_file=None,
+    screen_mode=False,
 ):
     directory.mkdir()
     base, candidates = entry["baseline"], entry["candidates"]
@@ -439,8 +442,11 @@ def verify(
                     )
                 )
             i += 1
-            if adaptive and i >= 3:
-                reason = _evaluate_adaptive_stop(data, base["id"], [c["id"] for c in active[1:]])
+            stop_from = 2 if screen_mode else 3
+            if adaptive and i >= stop_from:
+                reason = _evaluate_adaptive_stop(
+                    data, base["id"], [c["id"] for c in active[1:]], big_win=screen_mode
+                )
                 if reason:
                     outcome["adaptive_stopped"] = {"after_rounds": i, "reason": reason}
                     break
@@ -454,6 +460,8 @@ def verify(
                 if elapsed > budget_s:
                     outcome["budget_exhausted"] = {"after_rounds": i, "elapsed_s": round(elapsed, 1)}
                     break
+        outcome["rounds_run"] = i
+        outcome["elapsed_s"] = round(time.monotonic() - started, 1)
         contenders = []
         cand_evals = {}
         for v in active[1:]:
@@ -1052,10 +1060,18 @@ def main():
                     benchtime=benchtime,
                     gomaxprocs=a.gomaxprocs,
                     lock_file=a.lock_file,
+                    screen_mode=(a.mode == "screen"),
                 )
             )
             with tempfile.NamedTemporaryFile(mode="w", dir=a.output, encoding="utf-8", delete=False) as f:
-                document = {"schema_version": 1, "spec_sha256": sha(spec_path), "entries": results}
+                document = {
+                    "schema_version": 1,
+                    "spec_sha256": sha(spec_path),
+                    "mode": a.mode,
+                    "rounds": rounds,
+                    "benchtime": benchtime,
+                    "entries": results,
+                }
                 if i == len(entries) - 1:
                     document = with_matches(document, a.matches)
                 json.dump(document, f, ensure_ascii=False, indent=2)

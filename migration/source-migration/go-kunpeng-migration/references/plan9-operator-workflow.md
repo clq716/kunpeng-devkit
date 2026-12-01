@@ -9,12 +9,12 @@
   - 若目标包没有现成 `Benchmark*`，Worker 在独立 worktree 内先运行 `go_verify_gate.py render-bench` 渲染涵盖 `16B..256KB` 的标准微基准测试，再进入快筛与 ABBA 判定（基准已绑定当前入口与纯 Go 对照）。
   - 若原基准仅覆盖单尺寸或噪声过大，也可补充规模微基准。
 - 按 Go 包并行：
-  - 待迁目标 `>= 2` 时，主控执行 `state_manager.py next-batch --max-parallel 3` + `wt-add`，按包整组认领（`package_batches`）至多 3 个 Go 包，同包多 `.s` 共享 1 次完整门禁。
+  - 待迁目标 `>= 2` 时，主控执行 `state_manager.py next-batch --max-parallel 4` + `wt-add`，按包整组认领（`package_batches`）至多 4 个 Go 包，同包多 `.s` 共享 1 次完整门禁（`go_verify_gate.py pkg --reuse-receipt`）。
   - 测速阶段加锁 `$WORK_DIR/build/bench.lock` 独占 CPU，完成后主控 `wt-merge`；严禁生成 `CONTINUATION_NOTES.md`。
 - 三级时间与调优预算：
   - L1（标准内核快路径，`fast_path=true`）：严格按声明档位编译验证，目标 `≤ 10 分钟`。
-  - L2（普通内核，`≤ 1000` 行）：最多 `2` 轮性能优化，目标 `≤ 20 分钟`。
-  - L3（复杂状态机，`> 1000` 行）：最多 `2` 轮性能优化（含 1 轮体积与溢出排查），目标 `≤ 40 分钟`。
+  - L2（普通内核，`≤ 1000` 行）：首轮 screen 胜出即定稿（`geomean ≤ 0.95` 且退化全部处置）；仅未胜出或存在未处置退化时追加第 `2` 轮，目标 `≤ 20 分钟`。
+  - L3（复杂状态机，`> 1000` 行）：同 L2 的定稿规则；最多 `2` 轮性能优化（含 1 轮体积与溢出排查），目标 `≤ 40 分钟`；严禁在首轮已严格胜出时投入投机性第二轮打磨。
 
 ## 1. 资产目录（按需选用）
 
@@ -52,6 +52,8 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/cpg.json" \
 - 默认参数 `--opt-level auto`：
   - `c2plan9.py` 默认启用 `auto`，先用 `-O3` 编译并运行 `analyze_unit_health()`；若无 `CODE_BLOAT`/`REG_SPILL` 直接通过。
   - 若出现 `CODE_BLOAT` 或 `REG_SPILL`（`> 1000 WORD`、栈 `> 128B` 或 `spill_ops >= 24`），自动对比 `-O2` 与 `-Os`，在栈降入 `<= 128B`、spill 或体积显著下降时切换。
+- NARROW_CAST 窄化核对（生成后必查）：`c2plan9.py` 会用 Clang AST 扫描 C 源中的窄化整型强转并产出 `NARROW_CAST` 告警（含行号与类型对）。出现告警时必须逐一与 amd64 源的存储宽度核对：amd64 `MOVL` 是 32 位存储，对应 C 必须保持 `uint32_t`，严禁 `(uint16_t)`/`(uint8_t)` 截断位置、索引或游标。
+- 候选档位强制实测（一次迁移达到最优性能）：按上表生成全部可行档位并逐档实测，拷贝/扫描/归约主体禁止只编译标量档即交付；交付标量档必须有 NEON 档实测劣于它的 ABBA 数据，并通过 `state_manager.py entry --note` 登记实测依据。NEON 档优先复用 `building-blocks/match_ops.h`（距离分档 match-copy、NEON 16B/64B 块拷贝）等资产原语。
 - C 原型校验、多参数与多函数导出：
   - `c2plan9.py` 默认通过 Clang AST 校验 `--go-sig` 与 C 原型的参数槽位、类型类别和位宽一致性（省略 `--go-sig` 时自动从唯一导出函数推导；单文件多函数可用 `--export-all` 一次导出）。
   - 支持最多 15 个 GPR/栈传参槽位（超出 8 个自动按 AAPCS64 在 `SUB $S, RSP` 前读取 `FP` 并压栈）；超过 7 个栈槽再打包为结构体指针。
@@ -69,6 +71,8 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/cpg.json" \
 
 1. 正确性快速检查（~15 秒）：
    - 运行差分对比（锚定纯 Go）+ `go_verify_gate.py render-guard` 尾保护页测试 +（仅 SVE 候选）P0-2 并发压测；
+   - 差分语料必须覆盖尺寸阶梯 `16B / 64B / 1KB / 64KB / 256KB` 且至少含 1 个 `≥ 1MiB` 用例（模板 `assets/plan9-arm64/tests/differential_test.go.tmpl` 按环境变量 `KP_DIFF_MANIFEST=<path>` 输出阶梯清单）；< 64KB 语料探不到尺寸相关退化（如哈希表位置截断），`round-trip` 通过不代表压缩输出未退化；
+   - 差分与测速输入必须由基线（`-tags <neg_tag>` 纯 Go）或冻结语料产生，禁止由被测变体自身生成；出现 `> 5x` 异常大增益必须核对两侧输入分布一致后再采信；
    - 执行轻量单包检查：
      ```bash
      python3 -B "$S/go_verify_gate.py" pkg --stage fast \
@@ -77,22 +81,24 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/cpg.json" \
        --out "$WORK_DIR/build/verify/${TARGET_SLUG}_fast_gate.json"
      ```
 2. ABBA 快速筛选（~30 秒）：
-   - 执行 `plan9_verify_entries.py run --mode screen --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock"` 对比同树 `-tags <neg_tag>` 纯 Go 基线；
+   - 执行 `plan9_verify_entries.py run --mode screen --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock"` 对比同树 `-tags <neg_tag>` 纯 Go 基线（screen 模式自第 2 轮起对全尺寸大胜提前收，final 模式仍从第 3 轮起判定）；
    - 若宽 SIMD / SVE 首轮未胜出、出现 `CODE_BLOAT` / `REG_SPILL` 或主热点增益 `< 10%`，严禁放弃汇编退回纯 Go，必须在预算内切换或调优至紧凑零帧标量或单调用 ARM64 `.s`：
      1. 热字段升至局部变量（27 GPR），慢路径拆为 `static __attribute__((noinline))` 局部助手，勿 `always_inline`；
-     2. 改用 `kp_bitbuf_refill_tail64` 减少 refill 分支；
+     2. 改用 `kp_bitbuf_refill_tail64` 减少 refill 分支（多流保持各流状态独立寄存器驻留、按流展开 refill）；
      3. 把 `ctz` 等长延迟链移出循环携带链；
      4. 切 `--opt-level O2/Os` 并消除重复变体；
      5. 1X 单流采用 4/8 字节寄存器打包写回替代逐字节 `STRB`，随后重跑 `--stage fast` + `screen` ABBA。
 3. 胜出者完整检查与加锁确认：
-   - 同包全部 `.s` 在快筛净胜后，统一跑 1 次完整单包检查（可重复传 `--asm-file` 汇总检查 `.abi0`）：
+   - 同包全部 `.s` 在快筛净胜后，统一跑 1 次完整单包检查（可重复传 `--asm-file` 汇总检查 `.abi0`；`--diff-manifest` 传差分阶梯清单，缺失时门禁拒绝）。包级 full 门禁只保留双架构 build/vet、`-short` 测试、负向标签编译守卫与 `nm_abi0`；全量测试、`-short -race` 与负向标签测试统一由阶段 5 repo 门禁跑 1 次，需要包级全量时传 `--exhaustive`：
      ```bash
      python3 -B "$S/go_verify_gate.py" pkg --stage full \
        --project-root "$WORKER_TREE" --work-dir "$WORK_DIR" --pkg "$PKG_REL" \
        --preflight "$WORK_DIR/reports/preflight.json" \
-       --asm-file "$ASM_ARM64_REL" --go "$PROJECT_GO" \
+       --asm-file "$ASM_ARM64_REL" --diff-manifest "$DIFF_MANIFEST" --go "$PROJECT_GO" \
+       [--reuse-receipt "$WORK_DIR/build/verify/${PKG_SLUG}_gate.json"] \
        --out "$WORK_DIR/build/verify/${PKG_SLUG}_gate.json"
      ```
+   - 同包第二个 `.s` 收尾且已有能覆盖其 `--asm-file` 的通过回执时，必须传 `--reuse-receipt` 复用而非重跑（回执未覆盖当前文件时脚本自动回退全跑）；
    - 运行最终确认测速 `plan9_verify_entries.py run --mode final --rounds-adaptive --gomaxprocs 1 --lock-file "$WORK_DIR/build/bench.lock"`（内置 `>3%` 实用噪声带、`2ns` 底噪及多负载 `geomean <= 0.90` 孤立微输入识别）；
    - 若 `< 128B` 小输入（或 `micro_regressions`）退化 `> 3%`（非单调用全包式短内核时），当场补长度 `cutoff` 复测消除并传 `--cutoff-applied`。
-   - 包内各目标分别执行 `state_manager.py entry ...`，共用该 `--gate-receipt`（脚本按 `asm_results` 自动提取各自校验字段）登记完成。
+   - 包内各目标分别执行 `state_manager.py entry ... --abba-receipt screen=<path> --abba-receipt final=<path>`，共用该 `--gate-receipt`（脚本按 `asm_results` 自动提取各自校验字段，按 ABBA 回执登记轮次与耗时）登记完成。
