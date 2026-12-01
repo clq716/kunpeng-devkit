@@ -31,9 +31,9 @@
 source /path-to-HPCKit/HPCKit/latest/modulefiles/kml/gcc/env/setvars.sh
 ```
 
-### KML 安装（BoostKit RPM 渠道）
+### KML 安装
 
-HPCKit 之外，KML 可经 BoostKit RPM 由迁移流程自动安装（优先 OBS 源站 zip 包，退化 oepkgs 社区源 RPM）：
+HPCKit 之外，KML 可由迁移流程自动安装：
 
 ```bash
 "${AI_MIGRATION_DIR}/ai-migration" source-migration install-kml --work-dir "$WORK_DIR"
@@ -47,9 +47,16 @@ export CFLAGS+=" -I$KML_INCLUDE"
 export LDFLAGS+=" -L$KML_LIB"
 ```
 
-失败时按退出码定位：1 参数/环境校验失败（`WORK_DIR` 未设置或缺 `wget`/`unzip`/`find`/RPM 安装工具）、2 下载失败或文件不完整、3 解压失败、4 未找到 RPM 包、5 RPM 安装失败、6 安装后验证失败（缺 `kblas.h`/`libkblas.so` 等）、7 kml_path.txt 写入失败。
+失败时按退出码定位：1 环境校验失败、2 下载失败、3 zip 解压失败、4 解压后未找到 kml 内容、5 tar.gz 解压失败、6 安装后验证失败（缺 `kblas.h`/`libkblas.so` 等）、7 kml_path.txt 写入失败。
 
-> oepkgs 兜底链路装入系统目录（`/usr/include`、`/usr/lib64`），此时 `KML_ROOT` 退化为 `/usr`，以 `kml_path.txt` 实际输出为准。
+自动安装失败时人工安装：从华为云镜像获取最新 KML tar 包（26.1.RC1）：
+
+```bash
+wget https://mirrors.huaweicloud.com/kunpeng/archive/HPC/KML/KML_26.1.RC1.zip
+unzip KML_26.1.RC1.zip
+tar -zxvf kml-26.1.RC1.aarch64.tar.gz
+cp -r kml /usr/local    # KML_ROOT=/usr/local/kml
+```
 
 ## 失败处置
 

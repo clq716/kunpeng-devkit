@@ -7,7 +7,7 @@
 | 方向 | 项 | 说明 |
 |------|----|------|
 | 输入 | DevKit 报告 | 链接组合缺失（链接选项无 quickfix）、`-lmkl_rt`/`-lmkl_*`/`-lfftw*` 残留 |
-| 输入 | KML 安装渠道 | BoostKit RPM（install-kml 产出 kml_path.txt）或 HPCKit modulefile（setvars.sh 所属环境模块），决定 include/lib 路径布局（B.2） |
+| 输入 | KML 安装渠道 | install-kml 自动安装（产出 kml_path.txt）或 HPCKit modulefile（setvars.sh 所属环境模块），决定 include/lib 路径布局（B.2） |
 | 输出 | 构建系统文件修改 | 按 B.1 总表选链接组合，经 B.3–B.5 模板落地；x86 配置段保留原 MKL 链接 |
 | 验证 | 双架构编译通过 | x86 配置段保留原 MKL 链接编译通过（确认改动未破坏原有构建），aarch64 配置段用 B.1 的 KML 链接组合编译通过（确认新平台链接正确） |
 
@@ -26,6 +26,7 @@ MKL 侧通常统一 `-lmkl_rt`（运行时调度），KML 侧须按实际使用�
 | FFT | `-lmkl_rt` | `-lkfft`（单精度 `-lkfftf`） |
 | ISS 迭代求解器 | `-lmkl_rt` | `-lksolver -lklapack_full -lkservice -lkblas -lstdc++` |
 | SCADSS 直接法（PARDISO 场景） | `-lmkl_rt` | `-lkscasolver -lklapack_full -lkservice -lkblas -lstdc++`（**需 mpicc**） |
+| SCALAPACK（集群 MPI 场景） | BLACS/ScaLAPACK 专属链接组 | `-lkscalapack -lklapack -lkservice -lkblas`（需 mpicc） |
 
 > 注意：`-lkml_blas`/`-lkml_lapack` 不是有效链接名（`libkml_blas.so` 不存在），链接名以 `-lkblas`/`-lklapack_full` 为准。服务库头文件与库文件命名不对称：头文件为 `kml_service.h`（官方部分文档误写为 `kservice.h`，以目标机 `$KML_INCLUDE` 实际为准），但链接名仍是 `-lkservice`（`libkml_service.so` 不存在），不得从头文件名推断链接名。
 
@@ -48,7 +49,7 @@ gcc main.c -o main -I /usr/local/kml/include -L /usr/local/kml/lib -lkml_rt
 
 KML 库文件按发行渠道分两种目录布局，`-L` 须指向具体变体子目录（以安装产物 `find` 结果为准，install-kml 输出的 `KML_LIB` 已含正确子目录）：
 
-BoostKit RPM 布局（默认 `/usr/local/kml`，按线程模型分目录）：
+BoostKit 布局（默认 `/usr/local/kml`，按线程模型分目录）：
 
 ```text
 /usr/local/kml/lib/
@@ -113,7 +114,7 @@ build:linux_aarch64 --linkopt=-lkservice
 ```cmake
 if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
     # 变量来源优先级：install-kml 产出的 kml_path.txt（导出 KML_ROOT，BoostKit 主链路）
-    # → HPCKit setvars.sh（KMLROOT）→ BoostKit RPM 默认安装路径兜底
+    # → HPCKit setvars.sh（KMLROOT）→ BoostKit 默认安装路径兜底
     set(KML_ROOT "$ENV{KML_ROOT}")
     if(NOT KML_ROOT)
         set(KML_ROOT "$ENV{KMLROOT}")
@@ -122,7 +123,7 @@ if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
         set(KML_ROOT /usr/local/kml)
     endif()
     include_directories(${KML_ROOT}/include)
-    # BoostKit RPM 布局为 lib/kblas/{omp,multi,...}；HPCKit 布局才是 lib/neon|sve512|sme/kblas/multi（见 B.2）
+    # BoostKit 布局为 lib/kblas/{omp,multi,...}；HPCKit 布局才是 lib/neon|sve512|sme/kblas/multi（见 B.2）
     link_directories(${KML_ROOT}/lib/kblas/omp)
     target_link_libraries(${TARGET_NAME} kblas klapack_full kservice)
 else()

@@ -85,7 +85,7 @@ options:
 
 命令参数的边界约定：`install-ksl`/`install-kml` 不接受位置参数；`scan` 必须传入报告目录；`read-summary` 必须传入字段名，使用 `has` 时还必须传入类别名。`-w` 是 `scan`/`read-summary` 的 CLI 别名；`install-ksl`/`install-kml` 使用 `--work-dir`。后续步骤不得绕过 `ai-migration` 去定位工具包内部脚本或用 `python3` 调用其内部实现。
 
-退出码：`scan` 为 `0` 成功、`1` 环境校验、`2` 无 CSV 或仅有 HTML 报告、`3` 表头不兼容、`4` JSON 输出失败；`read-summary` 为 `0` 条件满足、`1` 参数/文件错误、`2` 字段无效、`11` 无 Rule、`12` 未找到类别、`13` 降级解析格式错误；`install-ksl` 为 `0` 成功、`1` 环境校验、`2` 下载失败/不完整、`3` 解压失败、`4` 未找到 RPM、`5` RPM 安装失败、`6` 安装验证失败、`7` 路径持久化失败；`install-kml` 为 `0` 成功、`1` 环境校验、`2` 下载失败/不完整、`3` 解压失败、`4` 未找到 RPM、`5` RPM 安装失败、`6` 安装验证失败、`7` 路径持久化失败。
+退出码：`scan` 为 `0` 成功、`1` 环境校验、`2` 无 CSV 或仅有 HTML 报告、`3` 表头不兼容、`4` JSON 输出失败；`read-summary` 为 `0` 条件满足、`1` 参数/文件错误、`2` 字段无效、`11` 无 Rule、`12` 未找到类别、`13` 降级解析格式错误；`install-ksl` 为 `0` 成功、`1` 环境校验、`2` 下载失败/不完整、`3` 解压失败、`4` 未找到 RPM、`5` RPM 安装失败、`6` 安装验证失败、`7` 路径持久化失败；`install-kml` 为 `0` 成功、`1` 环境校验、`2` 下载失败、`3` zip 解压失败、`4` 解压后未找到 kml 内容、`5` tar.gz 解压失败、`6` 安装验证失败、`7` 路径持久化写入失败。
 
 ### 4.1.2 确认扫描参数
 
@@ -473,7 +473,7 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 >
 > `MKL_STRATEGY=openblas` 时按包管理器安装 OpenBLAS（见 [references/mkl-migration.md](./references/mkl-migration.md)），跳过本节；`disable` 时跳过 4.2.5 全节。
 
-通过 AI Migration Tool 的 KML 安装命令完成下载（优先 OBS 源站 zip 包，退化 oepkgs 社区源 RPM）、解压、安装 RPM 及验证，命令封装了重试、完整性校验、RPM 工具自动选择（dnf > yum > rpm）和路径持久化逻辑：
+通过 AI Migration Tool 的 KML 安装命令完成下载、解压、安装及验证，命令封装了重试、完整性校验和路径持久化逻辑：
 
 ```bash
 "${AI_MIGRATION_DIR}/ai-migration" source-migration install-kml --work-dir "$WORK_DIR"
@@ -494,7 +494,7 @@ export KML_ROOT KML_INCLUDE KML_LIB
 echo "KML_ROOT=$KML_ROOT KML_INCLUDE=$KML_INCLUDE KML_LIB=$KML_LIB"
 ```
 
-> **默认安装路径**：BoostKit KML RPM 通常安装至 `/usr/local/kml/`（库在按线程模型分的子目录，`KML_LIB` 已指向正确变体子目录）；oepkgs 兜底链路装入系统目录，此时 `KML_ROOT` 退化为 `/usr`，以 `kml_path.txt` 实际输出为准。
+> **默认安装路径**：BoostKit KML 通常安装至 `/usr/local/kml/`（库在按线程模型分的子目录，`KML_LIB` 已指向正确变体子目录），以 `kml_path.txt` 实际输出为准。
 
 ### 4.2.6 处理类型大小/字节序依赖（`type size` 类型）
 
@@ -571,19 +571,16 @@ grep -rn "_mm256_\|_mm512_\|_mm_\|__m128\|__m256\|__m512" \
 
 ### 4.3.3 残留 MKL 专有符号检查
 
-`mkl_malloc` 等专有扩展的分配/释放调用分属不同报告条目，容易只替换一端（漏替换会报 `undefined reference to mkl_malloc|mkl_free` 链接错误）。迁移完成后按 [references/mkl-migration.md](./references/mkl-migration.md) 专有扩展接口表逐符号 grep 复检：
+`mkl_malloc` 等专有扩展的分配/释放调用分属不同报告条目，容易只替换一端（漏替换会报 `undefined reference to mkl_malloc|mkl_free` 链接错误）。迁移完成后按 MKL 域路由的专有扩展速查表（入口见 [references/mkl-migration.md](./references/mkl-migration.md)）逐符号 grep 复检：
 
 ```bash
 # 检查 MKL 专有扩展符号是否仍有未替换/未宏隔离的残留
 grep -rnE "mkl_malloc|mkl_calloc|mkl_realloc|mkl_free|mkl_set_num_threads|mkl_get_version_string|mkl_free_buffers|mkl_mem_stat" \
   $PROJECT_ROOT --include="*.cc" --include="*.cpp" --include="*.c" --include="*.h" \
   | grep -v "__x86_64__\|_M_X64\|aarch64\|#if\|#else"
-# 若有输出，说明存在未替换且未隔离的专有扩展调用：按 mkl-migration.md 专有扩展表补齐替换
+# 若有输出，说明存在未替换且未隔离的专有扩展调用：按其路由的专有扩展速查表补齐替换
 # （分配端与释放端必须成对处理）；MKL_STRATEGY=disable 场景下确认残留已全部处于宏隔离内即可
-# 反向核验替换引入的符号（按 KML 接口使用门槛，入口见 mkl-migration.md）：
-# ① 头文件与 C 标准库均无原型 → 真幻觉，回退按专有扩展表重做
-# ② 头文件有原型但官方指南未收录（如 kml_service.h 的 KmlAllocate/KmlCalloc/KmlFree）→ 放行，
-#    但须确认依赖库可链接（-lkservice）且双架构编译通过，并已标注"未文档化接口，KML 升级时复核"
+# 反向核验替换引入的符号（放行/回退判定与验证要素，按其入口路由的 KML 接口使用门槛执行）：
 grep -rnE "KmlAllocate|KmlCalloc|KmlFree" $PROJECT_ROOT --include="*.cc" --include="*.cpp" --include="*.c" --include="*.h"
 # 有输出时逐个核对：$KML_INCLUDE 下原型存在、配对关系一致（KmlAllocate/KmlCalloc 配 KmlFree，不得与 free/aligned_alloc 交叉）
 ```

@@ -86,7 +86,7 @@ MKL 侧通常统一 `-lmkl_rt`，KML 无统一运行时，**按实际使用的�
 
 ### 3.3 `-L` 目录与运行期规则（易错点）
 
-- **BoostKit RPM 布局**（默认 `/usr/local/kml`，按线程模型分目录）：`lib/kblas/{locking,nolocking,omp,pthread}`（OpenMP 并行选 omp、串行选 nolocking）、`lib/kvml/{multi,single}`、`lib/kspblas/{multi,single}`
+- **BoostKit 布局**（默认 `/usr/local/kml`，按线程模型分目录）：`lib/kblas/{locking,nolocking,omp,pthread}`（OpenMP 并行选 omp、串行选 nolocking）、`lib/kvml/{multi,single}`、`lib/kspblas/{multi,single}`
 - **HPCKit 布局**（`$KMLROOT`，按微架构分目录）：`lib/{neon,sve512,sme}`
 - 运行期需 `export LD_LIBRARY_PATH=<变体子目录>:$LD_LIBRARY_PATH`，否则运行时找不到 `.so`
 - install-kml 输出的 `KML_LIB` 已含正确子目录：`source "$WORK_DIR/reports/kml_path.txt"` 后直接 `-I$KML_INCLUDE -L$KML_LIB`；Make 侧用 `$(patsubst -lmkl%,,$(LDFLAGS))` 清除旧 MKL 链接
