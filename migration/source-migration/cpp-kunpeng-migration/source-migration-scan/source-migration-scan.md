@@ -471,7 +471,7 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 > 1. DevKit 扫描报告中存在 `INVALID_CATEGORY` 类型的 **Rule** 级别条目（MKL 函数）
 > 2. **`MKL_STRATEGY=kml`**（用户在阶段 2 选择鲲鹏 KML 方案）
 >
-> `MKL_STRATEGY=openblas` 时按包管理器安装 OpenBLAS（见 [references/mkl-migration.md](./references/mkl-migration.md)），跳过本节；`disable` 时跳过 4.2.5 全节。
+> `MKL_STRATEGY=openblas` 时按包管理器安装 OpenBLAS（dnf/apt/源码编译），并校验头文件存在后跳过本节（头文件路径见 [references/mkl-migration.md](./references/mkl-migration.md)「失败处置」）；`disable` 时跳过 4.2.5 全节。
 
 通过 AI Migration Tool 的 KML 安装命令完成下载、解压、安装及验证，命令封装了重试、完整性校验和路径持久化逻辑：
 
@@ -495,6 +495,18 @@ echo "KML_ROOT=$KML_ROOT KML_INCLUDE=$KML_INCLUDE KML_LIB=$KML_LIB"
 ```
 
 > **默认安装路径**：BoostKit KML 通常安装至 `/usr/local/kml/`（库在按线程模型分的子目录，`KML_LIB` 已指向正确变体子目录），以 `kml_path.txt` 实际输出为准。
+
+**环境与人工兜底**：
+
+- HPCKit 渠道已安装 KML 时可跳过自动安装，直接加载环境（以 gcc 工具链为例）：`source /path-to-HPCKit/HPCKit/latest/modulefiles/kml/gcc/env/setvars.sh`，并确认三键路径可用
+- 自动安装失败时的人工兜底（华为云镜像 KML 26.1.RC1，安装后三键路径与自动安装一致，`KML_ROOT=/usr/local/kml`）：
+
+```bash
+wget https://mirrors.huaweicloud.com/kunpeng/archive/HPC/KML/KML_26.1.RC1.zip
+unzip KML_26.1.RC1.zip
+tar -zxvf kml-26.1.RC1.aarch64.tar.gz
+cp -r kml /usr/local
+```
 
 ### 4.2.6 处理类型大小/字节序依赖（`type size` 类型）
 
