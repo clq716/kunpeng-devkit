@@ -60,6 +60,8 @@ verify_and_save() {
 
 fail_exit() {
   rm -f "$PATH_FILE"
+  # OSC 8 终端超链接：支持的终端可点击跳转，不支持的终端降级显示纯文本 URL
+  printf '手动下载页面: \033]8;;%s\033\\%s\033]8;;\033\\n' "$PORTAL_URL" "$PORTAL_URL" >&2
   printf '{"execution_status":"failed","error_code":%d,"error":"%s","portal":"%s"}\n' \
     "$1" "$2" "$PORTAL_URL"
   exit "$1"

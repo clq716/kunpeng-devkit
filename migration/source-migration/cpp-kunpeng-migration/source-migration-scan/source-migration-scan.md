@@ -35,7 +35,7 @@ bash "$SKILL_DIR/source-migration-scan/scripts/ai_migration_tool.sh" --work-dir 
 source "$WORK_DIR/reports/ai_migration_path.txt"
 ```
 
-默认直链下载、解压或校验失败时（脚本返回非 0 并输出失败原因），向用户说明原因并提问：
+默认直链下载、解压或校验失败时（脚本返回非 0 并输出失败原因），向用户说明原因并提问（说明中提及门户 URL 时一律使用可点击的 Markdown 链接格式）：
 
 ```
 question: "默认 AI Migration Tool 直链下载失败，如何继续阶段 4 扫描？（若本地已有工具包目录或压缩包，请选 Other/其他，在自定义输入中给出路径）"
@@ -47,7 +47,7 @@ options:
 按用户选择处理：
 
 - **provide\_path**：用户给出包含 `ai-migration` 的目录或 `.tar.gz` 压缩包，传 `--tool-dir <目录>` 或 `--archive <路径>` 重新执行脚本
-- **download**：用户确认重试时重新执行脚本；手动下载时从 DevKit 门户 `https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew` 获取 `Linux-Kunpeng` 工具包，传 `--archive <路径>`
+- **download**：用户确认重试时重新执行脚本；手动下载时从 DevKit 门户获取 `Linux-Kunpeng` 工具包（向用户输出时必须用可点击的 Markdown 链接格式 `[DevKit 下载门户](https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew)`，不要输出裸文本 URL），传 `--archive <路径>`
 - **abort**：终止阶段 4，不进入 4.2
 
 前两种路径脚本均保存到 `/opt/kunpeng-migration/tools` 并完成校验与路径写入；校验失败回到本提问，就绪后进入 4.1.2。
@@ -85,7 +85,7 @@ options:
 
 命令参数的边界约定：`install-ksl`/`install-kml` 不接受位置参数；`scan` 必须传入报告目录；`read-summary` 必须传入字段名，使用 `has` 时还必须传入类别名。`-w` 是 `scan`/`read-summary` 的 CLI 别名；`install-ksl`/`install-kml` 使用 `--work-dir`。后续步骤不得绕过 `ai-migration` 去定位工具包内部脚本或用 `python3` 调用其内部实现。
 
-退出码：`scan` 为 `0` 成功、`1` 环境校验、`2` 无 CSV 或仅有 HTML 报告、`3` 表头不兼容、`4` JSON 输出失败；`read-summary` 为 `0` 条件满足、`1` 参数/文件错误、`2` 字段无效、`11` 无 Rule、`12` 未找到类别、`13` 降级解析格式错误；`install-ksl` 为 `0` 成功、`1` 环境校验、`2` 下载失败/不完整、`3` 解压失败、`4` 未找到 RPM、`5` RPM 安装失败、`6` 安装验证失败、`7` 路径持久化失败；`install-kml` 为 `0` 成功、`1` 环境校验、`2` 下载失败、`3` zip 解压失败、`4` 解压后未找到 kml 内容、`5` tar.gz 解压失败、`6` 安装验证失败、`7` 路径持久化写入失败。
+退出码：`scan` 为 `0` 成功、`1` 环境校验、`2` 无 CSV 或仅有 HTML 报告、`3` 表头不兼容、`4` JSON 输出失败；`read-summary` 为 `0` 条件满足、`1` 参数/文件错误、`2` 字段无效、`11` 无 Rule、`12` 未找到类别、`13` 降级解析格式错误；`install-ksl` 为 `0` 成功、`1` 环境校验、`2` 下载失败/不完整、`3` 解压失败、`4` 未找到 RPM、`5` RPM 安装失败、`6` 安装验证失败、`7` 路径持久化失败；`install-kml` 为 `0` 成功、`1` 环境校验、`2` 下载失败/不完整、`3` 解压失败、`4` 未找到安装包、`5` 安装失败、`6` 安装验证失败、`7` 路径持久化失败。
 
 ### 4.1.2 确认扫描参数
 
@@ -471,7 +471,7 @@ echo | gcc -march=armv8.5-a -E -dM - 2>/dev/null | grep -q "__ARM_ARCH" \
 > 1. DevKit 扫描报告中存在 `INVALID_CATEGORY` 类型的 **Rule** 级别条目（MKL 函数）
 > 2. **`MKL_STRATEGY=kml`**（用户在阶段 2 选择鲲鹏 KML 方案）
 >
-> `MKL_STRATEGY=openblas` 时按包管理器安装 OpenBLAS（见 [references/mkl-migration.md](./references/mkl-migration.md)），跳过本节；`disable` 时跳过 4.2.5 全节。
+> `MKL_STRATEGY=openblas` 时按包管理器安装 OpenBLAS（dnf/apt/源码编译），并校验头文件存在后跳过本节（头文件路径见 [references/mkl-migration.md](./references/mkl-migration.md)「失败处置」）；`disable` 时跳过 4.2.5 全节。
 
 通过 AI Migration Tool 的 KML 安装命令完成下载、解压、安装及验证，命令封装了重试、完整性校验和路径持久化逻辑：
 
@@ -495,6 +495,18 @@ echo "KML_ROOT=$KML_ROOT KML_INCLUDE=$KML_INCLUDE KML_LIB=$KML_LIB"
 ```
 
 > **默认安装路径**：BoostKit KML 通常安装至 `/usr/local/kml/`（库在按线程模型分的子目录，`KML_LIB` 已指向正确变体子目录），以 `kml_path.txt` 实际输出为准。
+
+**环境与人工兜底**：
+
+- HPCKit 渠道已安装 KML 时可跳过自动安装，直接加载环境（以 gcc 工具链为例）：`source /path-to-HPCKit/HPCKit/latest/modulefiles/kml/gcc/env/setvars.sh`，并确认三键路径可用
+- 自动安装失败时的人工兜底（华为云镜像 KML 26.1.RC1，安装后三键路径与自动安装一致，`KML_ROOT=/usr/local/kml`）：
+
+```bash
+wget https://mirrors.huaweicloud.com/kunpeng/archive/HPC/KML/KML_26.1.RC1.zip
+unzip KML_26.1.RC1.zip
+tar -zxvf kml-26.1.RC1.aarch64.tar.gz
+cp -r kml /usr/local
+```
 
 ### 4.2.6 处理类型大小/字节序依赖（`type size` 类型）
 

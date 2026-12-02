@@ -106,5 +106,5 @@ MKL 侧通常统一 `-lmkl_rt`，KML 无统一运行时，**按实际使用的�
 |------|---------|
 | [x86-header-migration.md](./x86-header-migration.md) | R1 完整对照表与模板 |
 | [build-system-flags.md](./build-system-flags.md) | R3/R4/R5 完整模板与 `-march` 检测命令 |
-| [mkl-migration.md](./mkl-migration.md) | MKL→KML/OpenBLAS 主链路映射与专有扩展接口表（`mkl_malloc`/`mkl_free`/`mkl_set_num_threads` 等）；R2 头文件案例、R6 链接案例经其路由的 KML 知识库；install-kml 命令契约见其「KML 安装与环境准备」节 |
+| [mkl-migration.md](./mkl-migration.md) | R2/R6：MKL→KML/OpenBLAS 主链路映射、专有扩展接口表（`mkl_malloc`/`mkl_free`/`mkl_set_num_threads` 等）与头文件/链接案例（经其路由的 KML 知识库） |
 | [intrinsics-migration.md](./intrinsics-migration.md) | R1 后续 `_mm*` 函数级替换（avx2ki/NEON/手动） |
