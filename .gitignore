@@ -19,3 +19,5 @@ migration/application-migration/cpp-kunpeng-migration/sourcecode-build-verify-wo
 /.vscode
 /AGENTS.md
 migration/source-migration-test
+/answers.json
+/evolution_contract.yaml
