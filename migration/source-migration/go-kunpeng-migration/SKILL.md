@@ -98,6 +98,15 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" confirm \
 4. 完整验证与登记：同包全部 `.s` 胜出后跑 1 次 `pkg --stage full`（传 `--diff-manifest` 或 `--diff-mode fixed-size|float-ulp`，复用已有回执传 `--reuse-receipt`）+ 加锁 `final` ABBA（默认至多 32 个负载，必要时补 `cutoff`）。
    共用同一 gate 回执执行 `state_manager.py entry --gate-receipt ... --abba-receipt screen=<path> --abba-receipt final=<path>`。
 
+### 产物落点（自动评测依赖，路径与文件名不得改动）
+
+评测器按固定位置读取以下产物，任何一项缺失或改名都会被判为迁移失败或丢失性能数据：
+
+1. `pkg` 门禁回执必须使用脚本默认输出 `build/verify/pkg_<包名>_gate.json`（即不给 `go_verify_gate.py pkg` 传 `--out`，也不要把回执复制到其他文件名）。
+2. `reports/repo_gate_receipt.json` 与 `reports/migration_state.json` 必须存在且 `passed` 为 true。
+3. ABBA 结果写入 `build/verify/abba/<mode>/results.json`（`screen` 与 `final` 各一份，`variants.arm64.geomean_ratio` 为数字）。
+4. 与官方 arm64 的对比结论写入 `reports/eval_report.json`（`performance.vs_official.<benchmark>.geomean_mine_over_official`，几何平均）。
+
 ### 阶段 5：全仓回归与交付（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md) 与 [migration-summary/SKILL.md](migration-summary/SKILL.md)）
 
 1. 执行 `migration_workspace.py wt-clean`，清理临时诊断测试（`*_probe_test.go`、`*_debug_*_test.go`），再运行 `go_verify_gate.py repo`：
