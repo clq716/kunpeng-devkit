@@ -101,7 +101,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --work-dir "$WORK_DIR" --id env_host_arch --choice switch_host \
      --question "<原问题>" --note "<降级或补充说明>"
    ```
-3. 工具安装、机器级登记与刷新预检（阶段 1 报 `Go`/`go_cpg`/`gcc`/`asm2arm` 等必需工具缺失且获授权时）：按 [tool-registry.md](environment-prepare/references/tool-registry.md) 安装到 `/opt/kunpeng-migration/` 并登记（定制 LLVM19 与 `asm2arm_tool` 执行 `asm2arm_build.py setup --prefix /opt/kunpeng-migration`；JDK、Ghidra 与天秤见 [ghidra-tiancheng-install.md](environment-prepare/references/ghidra-tiancheng-install.md)），完成后重跑预检刷新 `preflight.json` 与 `PROJECT_GO`：
+3. 工具安装、机器级登记与刷新预检（阶段 1 报 `Go`/`go_cpg`/`gcc`/`asm2arm` 等必需工具缺失且获授权时）：按 [tool-registry.md](environment-prepare/references/tool-registry.md) 安装到 `/opt/kunpeng-migration/` 并登记（定制 LLVM19 与 `asm2arm_tool` 执行 `asm2arm_build.py setup --prefix /opt/kunpeng-migration`，来源见 [internal-tools-install.md](environment-prepare/references/internal-tools-install.md)；JDK 与 Ghidra 见 [ghidra-jdk-install.md](environment-prepare/references/ghidra-jdk-install.md)），完成后重跑预检刷新 `preflight.json` 与 `PROJECT_GO`：
    ```bash
    python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
      --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
@@ -213,7 +213,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | 弱网或离线环境准备 Go 工具链、模块缓存或 DevKit | [offline-dependencies.md](environment-prepare/references/offline-dependencies.md) |
 | 新机器准备工具、预检报工具缺失，或要确认工具的安装位置 | [tool-registry.md](environment-prepare/references/tool-registry.md) |
 | 下载安装任何工具前确认版本、真实资产名、架构与校验和 | [download-verification.md](environment-prepare/references/download-verification.md) |
-| 预检报 `env_ghidra` / `env_tiancheng`，或要安装登记 JDK、Ghidra、天秤 | [ghidra-tiancheng-install.md](environment-prepare/references/ghidra-tiancheng-install.md) |
+| 预检报 `env_ghidra`，或要安装登记 JDK 与 Ghidra（含 aarch64 仿真） | [ghidra-jdk-install.md](environment-prepare/references/ghidra-jdk-install.md) |
+| 预检报 `env_tiancheng` / `env_asm2arm_toolchain`，或要安装天秤与定制 LLVM19 | [internal-tools-install.md](environment-prepare/references/internal-tools-install.md) |
 | 用 `asm2arm_build.py --mode SL` 产出并把 `*_arm64.s`、`*_subr_arm64.go` 接入 Go 包 | [sl-go-binding.md](source-migration-scan/references/plan9/sl-go-binding.md) |
 | 项目含独立 `.c`/`.cpp` 源码（非 Go 内嵌 CGO）需委托适配 | [cpp-delegation.md](source-migration-scan/references/cpp-delegation.md) |
 | `preflight.json` 含 `generators.avo` 非空、`sonic_native == true` 或路径为 `generator` | [avo-generation.md](source-migration-scan/references/avo-generation.md)、[native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) |

@@ -6,7 +6,22 @@
 
 ## 下载步骤
 
-### 1. 钉死版本与文件名后从华为云镜像站下载
+### 1. 两种官方包，按需要选
+
+| 方式 | 资产 | 说明 |
+| :--- | :--- | :--- |
+| 官方完整包（推荐） | `DevKit-All-<版本>-Linux-Kunpeng.tar.gz` | 外层包含内层 `*.tar.gz`、`.cms` 签名、`.crl`、`<包名>.txt`（内含 `SHA256-Digest`）与 `install.sh`；已核实 25.3.0 的内层摘要为 `c245aaf68550cfa6a136d4757ffcc3d3cd6df7c23eb2aa747d116429d712c0ce`，外层 1347924539 字节，`install.sh` 要求约 2 GB 空间与 aarch64 |
+| 单工具包 | `DevKit-CLI-<版本>-Linux-Kunpeng.tar.gz` | 只要 DevKit CLI 扫描时用；镜像未发布校验和，需自行 `sha256sum` 留档 |
+
+```bash
+# 完整包：校验摘要后用官方脚本安装
+tar -xzf DevKit-All-25.3.0-Linux-Kunpeng.tar.gz && cd DevKit-All-25.3.0-Linux-Kunpeng
+grep SHA256-Digest DevKit-All-25.3.0-Linux-Kunpeng.tar.gz.txt   # 与内层包实际摘要比对
+sha256sum DevKit-All-25.3.0-Linux-Kunpeng.tar.gz
+./install.sh
+```
+
+### 2. 钉死版本与文件名后从华为云镜像站下载
 
 镜像目录 `https://mirrors.huaweicloud.com/kunpeng/archive/DevKit/Packages/Kunpeng_DevKit/` 下同时有 `Linux-Kunpeng`（aarch64）与 `Linux-x86-64` 两种包，已核实的文件名如下（换版本时先列目录确认，不要写「最新版」）：
 
@@ -32,7 +47,7 @@ echo "DEVKIT=$DEVKIT"
 
 镜像目录可用 `curl -s ${DEVKIT_MIRROR}/` 列出，官方文档见 https://www.hikunpeng.com/developer/devkit 。
 
-### 2. 验证安装
+### 3. 验证安装
 
 ```bash
 # 架构必须与主机一致（aarch64 主机用 Linux-Kunpeng 包）
@@ -42,7 +57,7 @@ uname -m && file "$DEVKIT"
 "$DEVKIT" --version
 ```
 
-### 3. 在 x86 环境与安装排错
+### 4. 在 x86 环境与安装排错
 
 镜像同时提供 `Linux-x86-64` 包，x86 主机应下载对应包，不要拿 aarch64 包硬跑；无可用环境时跳过并改为手工静态排查（存在漏检风险），并把这一选择登记为 `env_devkit=skip_devkit`。
 

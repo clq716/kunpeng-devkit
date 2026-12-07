@@ -29,7 +29,7 @@
 | 工具 | 依次查找 |
 | :--- | :--- |
 | Go | `PATH` → `go` → `go_cpg` → `go_extra` → `/usr/local`、`/opt`、`/opt/kunpeng-migration` 下的 `go*` → 已找到 Go 的同级 `go*` |
-| 构建 `plan9-cfg` / `go2c` 的 Go | `--build-go`/`--go` → 登记表 `go_cpg`、`go`、`go_extra` → `preflight.json` 的 `go_cpg` 与 `go_installations` → `PATH`；按 `go.mod` 最低版本过滤 |
+| 构建 `plan9-cfg` / `go2c` 的 Go | `--build-go`/`--go` → 登记表 `go_cpg`、`go`、`go_extra` → `preflight.json` 的 `go_cpg` 与 `go_installations` → `PATH`；按 `go.mod` 下限过滤 |
 | 定制 LLVM19、`asm2arm_tool`、`link.ld` | 命令行参数 → `build/asm2arm_toolchain.json` → 登记表 → 环境变量 → `$WORK_DIR/build` → `/opt/kunpeng-migration` 固定路径 → `PATH`（clang 须过 `--go-frame` 探测） |
 | JDK | 登记表 → `JAVA_HOME` → `/opt/kunpeng-migration/jdk*`、`/opt/jdk*`、`/usr/lib/jvm/*` → `PATH`；逐个探测，取满足该 Ghidra 版本下限的最高版本 |
 | Ghidra | 登记表 → `GHIDRA_INSTALL_DIR` → `/opt/kunpeng-migration`、`/opt` 下的 `ghidra*/support/analyzeHeadless` 与 `ghidra*/*/support/analyzeHeadless` → `PATH`；还要确认原生反编译器能在本机执行（`decompiler.status` 为 `native` 或 `emulated`） |
@@ -51,7 +51,7 @@ $R register --key go_cpg --path /opt/kunpeng-migration/go1.23.12; $R go-add --pa
 # 2) 定制 LLVM19 与 asm2arm_tool：构建一次并自动登记，见 native-loader-migration.md 第 2 节
 python3 -B "$S/asm2arm_build.py" setup --prefix /opt/kunpeng-migration --work-dir "$WORK_DIR" \
   --asm2arm-repo <URL> --custom-llvm-url <URL>
-# 3) 其余工具：装好后登记（JDK、Ghidra、天秤见 ghidra-tiancheng-install.md）
+# 3) 其余工具：装好后登记（JDK 与 Ghidra 见 ghidra-jdk-install.md，天秤见 internal-tools-install.md）
 $R register --key devkit --path /opt/kunpeng-migration/devkit/devkit
 $R register --key java --path /opt/kunpeng-migration/jdk-21
 $R register --key ghidra_headless --path /opt/kunpeng-migration/ghidra-11.4
@@ -63,7 +63,7 @@ $R list
 
 - 写 `/opt/kunpeng-migration` 需要相应权限。普通用户请管理员执行一次，或装到家目录后登记绝对路径。
 - 不要全局 `export GOROOT`：它会让所有版本的 `go` 共用一个根目录，登记多个版本就失去意义。用某个版本时把它的 `bin` 放进 `PATH`。
-- 正例：`asm2arm_build.py check-env` 返回 `ready: true` 后直接生成内核，不再 `setup`。
+- 正例：`check-env` 返回 `ready: true` 后直接生成内核，不再 `setup`。
 - 反例：每个任务在 `$WORK_DIR/build` 下重新解压 Go 或重建定制 LLVM19。
 - 反例：手工往登记表里写 `devkits`（拼错的键），预检照样报缺失。
 

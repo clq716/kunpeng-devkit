@@ -15,7 +15,7 @@ curl -s https://api.github.com/repos/<owner>/<repo>/releases/tags/<tag> \
 
 - Ghidra 11.4 的资产是 `ghidra_11.4_PUBLIC_20250620.zip`，没有 `..._linux_x86_64.zip` 这种按平台拆分的文件。
 - Bazel 只有部分版本提供 `bazel-<ver>-linux-arm64`（4.0.0、6.0.0 有，0.24.1 没有）。
-- 内部包（如 `tiancheng-x.x.x-Linux-Kunpeng.tar.gz`）以实际拿到的文件名为准，写清版本号，不写「最新版」。
+- 内部包（如天秤、定制 LLVM19 与 `asm2arm_tool`）没有公开下载地址，以实际拿到的文件名为准，写清版本号并留 `sha256sum`，流程见 [internal-tools-install.md](internal-tools-install.md)。
 
 ## 2. 架构
 

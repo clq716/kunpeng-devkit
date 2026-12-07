@@ -15,7 +15,7 @@ Go 官方提供 `linux-arm64` 原生包。`plan9-cfg` 提取器要求 `>= 1.23`�
 
 - `go1.23.12`（提取器与多数项目通用）：`https://mirrors.aliyun.com/golang/go1.23.12.linux-arm64.tar.gz`
 - `go1.21.5`（`go2c` 下限）：`https://mirrors.aliyun.com/golang/go1.21.5.linux-arm64.tar.gz`
-- x86 主机交叉编译时另取 `linux-amd64` 包
+- x86 主机另取 `linux-amd64` 包
 
 ```bash
 GO_VERSION="1.23.12"
@@ -29,8 +29,8 @@ file "/opt/kunpeng-migration/go${GO_VERSION}/bin/go"     # 期望 ARM aarch64
 ```
 
 多版本共存与交叉编译：
-- 系统 Go >= 1.21 时可用 `GOTOOLCHAIN=go<版本>` 自动切换；`< 1.21` 或离线环境解压到 `/opt/kunpeng-migration/go<版本>` 并用 `tool_registry.py` 登记，切换时仅更新 `PATH`，不设置全局 `GOROOT`（详见 [tool-registry.md](tool-registry.md) 与 [offline-dependencies.md](offline-dependencies.md)）。
-- Go 原生支持交叉编译（`GOARCH=amd64 go build`）；含 CGO 且在 x86 主机交叉编译 arm64 时才需 `aarch64-linux-gnu-gcc`（鲲鹏原生编译用系统 `gcc`）。
+- 系统 Go >= 1.21 可用 `GOTOOLCHAIN=go<版本>` 自动切换；`< 1.21` 或离线环境解压到 `/opt/kunpeng-migration/go<版本>` 并登记，切换时只改 `PATH`，不设全局 `GOROOT`（见 [tool-registry.md](tool-registry.md) 与 [offline-dependencies.md](offline-dependencies.md)）。
+- 交叉编译用 `GOARCH=amd64 go build`；含 CGO 且在 x86 主机交叉编译 arm64 时才需 `aarch64-linux-gnu-gcc`。
 
 ```bash
 # CGO 交叉编译器：gcc-aarch64-linux-gnu 与 gcc-c++-aarch64-linux-gnu（Debian/Ubuntu 为 g++-aarch64-linux-gnu）
@@ -58,7 +58,7 @@ git clone --depth=1 --branch <已确认的 tag> https://github.com/blade-build/b
 sudo pip3 install /tmp/blade-build && python3 -m blade --version
 ```
 
-`benchstat` 用 `GOPROXY=https://goproxy.cn,https://goproxy.io go install golang.org/x/perf/cmd/benchstat@<commit>`：`golang/perf` 没有 tag，`@latest` 不可复现，必须钉 commit 并记录在案。
+`benchstat` 必须钉 commit（`golang/perf` 无 tag，`@latest` 不可复现）：`git ls-remote https://github.com/golang/perf HEAD` 取 commit，例如 `4febdb082b2ce2a0f9f6f496698aa5a2273279b8`，再 `go install golang.org/x/perf/cmd/benchstat@<commit>`，并把 commit 写进交付报告。Blade 用 `git ls-remote --tags` 取 tag（已核实有 `v3.1.0`、`v3.0.1`、`v2.1.0`）。
 
 ## 定制 LLVM19 (`--go-frame`)、`asm2arm_tool` 与 SVE VL 检查
 
@@ -70,9 +70,9 @@ sudo pip3 install /tmp/blade-build && python3 -m blade --version
 
 已有安装用 `tool_registry.py register` 登记 `custom_llvm_clang`、`asm2arm_tool` 与 `asm2arm_link_ld`，键的含义见 [tool-registry.md](tool-registry.md)。`asm2arm_build.py setup` 按分支 `--depth=1` 克隆，源码会随分支移动；构建后它把实际 commit 写进登记表 `custom_llvm_commit` 与 `asm2arm_commit`，复现或排查问题以这两个 commit 为准。
 
-## JDK、Ghidra 与天秤
+## JDK、Ghidra、天秤与定制 LLVM19
 
-存在可迁移 `.s` 且反编译链路或 `tiancheng` 未就绪时，阶段 1 生成 `env_ghidra` / `env_tiancheng` 待确认项，阶段 3 询问安装登记、提供路径还是确认跳过。版本、资产、SHA-256 与 ARM64 限制见 [ghidra-tiancheng-install.md](ghidra-tiancheng-install.md)。用户确认跳过后，阶段 4 基于 `*_briefs.md` 手写 C，不得假装有反编译结果。
+存在可迁移 `.s` 且反编译链路或 `tiancheng` 未就绪时，阶段 1 生成 `env_ghidra` / `env_tiancheng`，阶段 3 询问安装登记、提供路径还是确认跳过。JDK 与 Ghidra 的版本、资产、SHA-256 与 ARM64 限制见 [ghidra-jdk-install.md](ghidra-jdk-install.md)；天秤与定制 LLVM19 无公开下载地址，见 [internal-tools-install.md](internal-tools-install.md)。确认跳过后阶段 4 基于 `*_briefs.md` 手写 C。
 
 ## 链接选取规则
 

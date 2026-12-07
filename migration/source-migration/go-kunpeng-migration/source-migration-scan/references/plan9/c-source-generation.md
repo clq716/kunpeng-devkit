@@ -55,7 +55,7 @@ python3 -B "$SKILL_DIR/scripts/amd64_ghidra_decompile.py" \
 
 必须显式传 `--symbol`：只传 `--briefs` 时脚本只挑 `c_seed_route == ghidra-decompile` 的条目，从 `go2c` 转过来的目标会返回 `no_target_symbols`（退出码 0）；读 `available_symbols` 挑出符号后带 `--symbol` 重跑。
 
-脚本先查环境再编译 amd64 ELF：缺工具时直接返回 `tool_missing`（退出码 2），不留无用编译产物；所有返回都带 `env_ready`。JDK 下限取自包内 `application.properties`，原生反编译器还须能在本机执行（`decompiler.status`）：公开包没有 `linux_arm_64` 反编译器，aarch64 上需 `qemu-x86_64` + `binfmt_misc`（`emulated`），或在 x86_64 主机跑完把伪 C 拷回；都不行就手写 C。三段链路与超时定位见 [ghidra-decompile-pipeline.md](ghidra-decompile-pipeline.md)，版本与校验和见 [ghidra-tiancheng-install.md](../../../environment-prepare/references/ghidra-tiancheng-install.md)。
+脚本先查环境再编译 amd64 ELF：缺工具时直接返回 `tool_missing`（退出码 2），不留无用编译产物；所有返回都带 `env_ready`。JDK 下限取自包内 `application.properties`，原生反编译器还须能在本机执行（`decompiler.status`）：公开包没有 `linux_arm_64` 反编译器，aarch64 上需 `qemu-x86_64` + `binfmt_misc`（`emulated`），或在 x86_64 主机跑完把伪 C 拷回；都不行就手写 C。三段链路与超时定位见 [ghidra-decompile-pipeline.md](ghidra-decompile-pipeline.md)，版本与校验和见 [ghidra-jdk-install.md](../../../environment-prepare/references/ghidra-jdk-install.md)。
 
 脚本交叉编译 Linux/amd64 ELF、注入 ABI0 栈槽与结构体偏移，把带 `MODEL_REPAIR_CHECKLIST` 的原始伪 C 写到 `$WORK_DIR/build/csrc/<slug>_ghidra_raw.c`。改造为可执行 ARM64 C 前必须完成四项修复：
 1. 消除 `unaff_*`、`in_*`、`extraout_*` 与 `BADSPACEBASE`，对照 `ABI0 Slots` 注释绑定真实参数和返回值。
