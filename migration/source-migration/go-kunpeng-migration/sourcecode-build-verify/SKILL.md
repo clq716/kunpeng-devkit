@@ -11,9 +11,9 @@ metadata:
 
 所有构建均在 `PROJECT_ROOT="$WORK_DIR/source"` 内执行，工作缓存隔离于 `GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"`。
 
-## 1. 全仓库双架构回归检查（阶段 5 仅执行 1 次）
+## 1. 全仓库双架构回归检查（阶段 6 仅执行 1 次）
 
-阶段 4 单内核验证先用 `go_verify_gate.py pkg --stage fast` 验正确性并跑 `screen` ABBA 快筛，仅对胜出保留内核执行 `pkg --stage full`。全仓库多包回归统一放到 阶段 5 执行 1 次，分层执行避免负向标签与无 `-short` 的 `-race` 组合过多导致耗时剧增：
+阶段 5 单内核验证先用 `go_verify_gate.py pkg --stage fast` 验正确性并跑 `screen` ABBA 快筛，仅对胜出保留内核执行 `pkg --stage full`。全仓库多包回归统一放到 阶段 6 执行 1 次，分层执行避免负向标签与无 `-short` 的 `-race` 组合过多导致耗时剧增：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \

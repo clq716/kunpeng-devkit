@@ -19,7 +19,7 @@
 
 ## 2. 软件准备
 
-阶段 1 只读探测当前环境与 `/opt/kunpeng-migration/manifest.json`，不会擅自安装系统软件。缺失必需工具时，流程会在阶段 2 汇总提问并请求授权后再处理。
+阶段 1 只读探测当前环境与 `/opt/kunpeng-migration/manifest.json`，不会擅自安装系统软件。缺失必需工具时，流程会在阶段 3 汇总提问并请求授权后再处理。
 
 必装软件：
 
@@ -35,7 +35,7 @@
 | :--- | :--- | :--- |
 | Clang/LLVM（推荐 LLVM-19）与 `objdump` / `readelf` | 项目含 Plan 9 `.s` 汇编优化 | 供 `c2plan9.py` 转译 freestanding C 为 `WORD $0x...` Plan 9 汇编并做指令核验 |
 | GCC / `aarch64-linux-gnu-gcc` | CGO 项目原生编译或 x86 交叉编译 | 鲲鹏原生编译使用系统 `gcc` 即可 |
-| DevKit CLI（aarch64 版） | 阶段 3 按 `devkit_required == true` 扫描 CGO、内联汇编或 C/C++ | 纯 Go 或纯 Plan 9 汇编项目无需安装，阶段 3 自动跳过 |
+| DevKit CLI（aarch64 版） | 阶段 4 按 `devkit_required == true` 扫描 CGO、内联汇编或 C/C++ | 纯 Go 或纯 Plan 9 汇编项目无需安装，阶段 4 自动跳过 |
 | `benchstat` | 需要汇编优化性能验收对比 | `go install golang.org/x/perf/cmd/benchstat@latest` |
 | `make` / `bazel` / `blade` / `ripgrep` / `perf` / 鲲鹏 KSL | 按项目构建系统或调优需要选用 | Bazel 需配好 arm64 平台；Go 目标建议 Blade 3.0+ |
 | `cpp-kunpeng-migration` Skill | 项目含独立 C/C++ 源码 | 需与本 Skill 安装在同一级目录下 |
@@ -53,22 +53,23 @@
 
 用户主要在两个时机介入：
 1. 启动时任务复用：若固定任务根目录下已存在同 `source_root` 的未完成任务，助手会先询问继续原任务还是新建任务。
-2. 阶段 2 条件确认：阶段 1 为单脚本只读预检，不会提问。只有当 `preflight.json` 出现待确认项（生成器路线选择、CGO 策略、非 arm64 主机、多模块歧义或缺失工具）时，才在阶段 2 一次性阻塞提问。无待确认项时自动确认并直接进入阶段 3。
+2. 阶段 3 条件确认：阶段 1、2 只做只读探测与静态分析，不会提问。只有当待确认项清单或 `preflight.json` 出现阻断项（生成器路线选择、CGO 策略、非 arm64 主机、多模块歧义或缺失工具）时，才在阶段 3 一次性阻塞提问，并逐项确认依赖切换。无待确认项时自动确认并直接进入阶段 4。
 
-## 4. 5 阶段流程与三条轨道
+## 4. 6 阶段流程与三条路径
 
 | 阶段 | 执行内容 | 主要产出 |
 | :--- | :--- | :--- |
-| 阶段 1 脚本预检 | 运行只读预检脚本采集 CPU ISA、Go/Clang/DevKit 工具链、构建系统、build tags 与汇编清单 | `preflight.json` |
-| 阶段 2 条件确认 | 检查确认阻断项；有待确认项时一次问清并锁定轨道，否则自动确认 | `migration_state.json` |
-| 阶段 3 基线与排序 | 按条件运行 DevKit 扫描，修复 CGO、构建配置、`accel-tag` 与负向标签互斥使 arm64 基线过编；算子轨道运行采样排序 | `profile_coverage.json` |
-| 阶段 4 并行迁改验证 | 按包认领并派发 worktree；命中 `templates/` 或 `standard-kernels/` 优先复用，否则经 `c2plan9.py` 生成并按先 `fast + screen` 后 `full + final` 验收 | `*_arm64.s`、单包与 ABBA 回执 |
-| 阶段 5 全仓回归交付 | 清理临时探针与 worktree，执行双架构编译/vet、全仓非竞态回归、`short -race` 与负向标签回归，校验后生成双报告与全量补丁 | 两份报告与 `migration.patch` |
+| 阶段 1 环境检测与准备 | 运行只读预检脚本采集 CPU ISA、Go/Clang/DevKit 工具链、构建系统与磁盘 | `preflight.json`、`environment_check_report.md`、`stage_1_pending_items.md` |
+| 阶段 2 依赖分析与静态评估 | 复用预检结果产出逐模块静态结论、汇编与标签清单、待确认项与待切换清单 | `dependency_analysis_<项目名>.md`、`stage_2_pending_items.md`、`stage_2_switch_list.md` |
+| 阶段 3 汇总确认与依赖切换 | 合并两份待确认项一次问清，逐项确认后登记免检清单并在副本内切换依赖、校验与回滚，最后锁定路径 | `migration_state.json`、`user_decisions.md`、`kunpeng_confirmed.md` |
+| 阶段 4 基线与排序 | 按条件运行 DevKit 扫描，修复 CGO、构建配置、`accel-tag` 与负向标签互斥使 arm64 基线过编；算子路径运行采样排序 | `profile_coverage.json` |
+| 阶段 5 并行迁改验证 | 按包认领并派发 worktree；命中 `templates/` 或 `standard-kernels/` 优先复用，否则经 `c2plan9.py` 生成并按先 `fast + screen` 后 `full + final` 验收 | `*_arm64.s`、单包与 ABBA 回执 |
+| 阶段 6 全仓回归交付 | 清理临时探针与 worktree，执行双架构编译/vet、全仓非竞态回归、`short -race` 与负向标签回归，校验后生成双报告与全量补丁 | 两份报告与 `migration.patch` |
 
-三条执行轨道在阶段 2 锁定后严禁擅自切换：
-- `perf-kernel`：含可迁移 `amd64` `.s` 汇编（或含生成器但用户选择用内置 `c2plan9` 改造），阶段 4 为所有可迁移 `.s` 产出并验证 `*_arm64.s`，不回退纯 Go。
+三条执行路径在阶段 3 锁定后严禁擅自切换：
+- `perf-kernel`：含可迁移 `amd64` `.s` 汇编（或含生成器但用户选择用内置 `c2plan9` 改造），阶段 5 为所有可迁移 `.s` 产出并验证 `*_arm64.s`，不回退纯 Go。
 - `generator`：含 `avo` 或 Native Loader 生成器且用户选择走原生成器路线，生成器产物由对应工具重新生成，同仓其余手写 `.s` 仍走 `c2plan9` 流程。
-- `lightweight`：纯 Go 项目或仅含静态 CPU 能力探测 `hw-probe`（无任何可迁移计算 `.s`），阶段 3 修完构建标签后直接进入阶段 5。
+- `lightweight`：纯 Go 项目或仅含静态 CPU 能力探测 `hw-probe`（无任何可迁移计算 `.s`），阶段 4 修完构建标签后直接进入阶段 6。
 
 ## 5. 工作目录、产物与续跑
 

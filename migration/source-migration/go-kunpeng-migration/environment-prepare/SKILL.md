@@ -7,18 +7,21 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# 阶段 1：环境检测
+# 阶段 1：环境检测与准备
 
 本阶段通过单一只读脚本完成环境探测，严禁在用户确认前自动执行工具安装或 `sudo` 覆盖系统工具。
 
 ## 执行命令
 
 ```bash
+python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 1 --event start
 python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
   --project-root "$PROJECT_ROOT" \
   --work-dir "$WORK_DIR" \
   --output "$WORK_DIR/reports/preflight.json" \
+  --stage-reports 1 \
   --summary
+python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 1 --event end
 ```
 
 脚本优先读取 `/opt/kunpeng-migration/manifest.json`，并采集：
@@ -26,8 +29,18 @@ python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
 - 已安装的全部 Go 版本、Clang（优先 LLVM-19）、`objdump`/`readelf`、DevKit CLI、`benchstat`、`qemu-x86_64`；
 - 工作分区剩余磁盘空间（建议 ≥ 源码体积 × 5 且 ≥ 1 GB）及项目主构建系统（`go_mod`/`bazel`/`make`/`blade`）。
 
-## 缺失或版本不一致处置
+## 产物
 
-若存在缺失必需工具（如 `go` 版本低于 `go.mod` 要求、存在可迁移 `.s` 但缺少 `clang`、含 CGO/C/C++ 缺少 `devkit`/`gcc`、Blade `< 3.0` 或磁盘不足）：
-- 全部汇总到 阶段 2 一次性向用户提问确认。
-- 获得用户授权后再参考 [build-tools-reference.md](references/build-tools-reference.md) 或 [offline-dependencies.md](../references/offline-dependencies.md) 执行按需安装。
+| 文件 | 内容 |
+| :--- | :--- |
+| `reports/preflight.json` | 机器可读全量结果，阶段 2 与 `state_manager.py confirm` 直接复用 |
+| `reports/environment_check_report.md` | 五张表：环境基础信息、Go 工具链、编译依赖状态、指令集能力、构建系统判定 |
+| `reports/stage_1_pending_items.md` | 环境类待确认项（`env_` 前缀 YAML 块），无项时写「无待确认项」 |
+
+## 执行边界
+
+- 只读：不试编译、不运行探针、不安装工具、不修改 `PROJECT_ROOT` 与 `SOURCE_ROOT`。
+- 不向用户提问：全部冲突项写入 `stage_1_pending_items.md`，由主控在 阶段 3 统一提问。
+- 缺失或版本不一致（Go 低于 `go.mod` 要求、存在可迁移 `.s` 但缺 `clang`、含 CGO/C/C++ 缺 `devkit`/`gcc`、磁盘不足）：
+  汇总进 `stage_1_pending_items.md`；获得用户授权后再参考 [build-tools-reference.md](references/build-tools-reference.md) 或 [offline-dependencies.md](../references/offline-dependencies.md) 执行按需安装。
+- 脚本已自动生成主机架构、Go 工具链与版本、Clang、DevKit、磁盘五类待确认项；模型可按同一 YAML 格式追加条目。

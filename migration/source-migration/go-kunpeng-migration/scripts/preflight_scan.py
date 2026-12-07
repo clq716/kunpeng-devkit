@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Fast deterministic preflight scanner for Go -> Kunpeng (arm64) migration.
 
-Replaces manual Stage 1 + Stage 2 LLM shell loops with a single ~3-second
-read-only scan producing structured JSON (preflight.json) covering:
+Single ~3-second read-only scan producing structured JSON (preflight.json) that
+feeds 阶段 1 (环境检测与准备) and 阶段 2 (依赖分析与静态兼容性评估) reports:
   - Target host CPU/HWCAP/SVE-VL, toolchains (Go/Clang/objdump/DevKit/benchstat/qemu), disk
   - Project build system, go.mod constraints, CGO, vendor binaries
   - Generator detection (avo / Sonic Native) without compiling or running probes
-  - Plan 9 .s lightweight metadata + rough ISA tags + arm64/pure-Go coverage
+  - Plan 9 .s lightweight metadata + rough ISA tags + arm64 coverage
   - Build tags & negative fallback tags (!arm64, !amd64, noasmtest/purego)
-  - Recommended migration track: lightweight | generator | perf-kernel
+  - Recommended migration path: lightweight | generator | perf-kernel
+
+`--stage-reports` renders the 阶段 1/2 markdown artifacts (environment report,
+pending items, switch list, dependency report) from the same scan result.
 
 Strictly read-only on PROJECT_ROOT; Python 3.9+ compatible, stdlib only.
 """
@@ -16,6 +19,7 @@ Strictly read-only on PROJECT_ROOT; Python 3.9+ compatible, stdlib only.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -779,6 +783,506 @@ def render_summary(doc: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _md_table(headers: List[str], rows: List[List[str]]) -> List[str]:
+    out = ["| " + " | ".join(headers) + " |", "| " + " | ".join("---" for _ in headers) + " |"]
+    for row in rows:
+        out.append("| " + " | ".join(str(c) for c in row) + " |")
+    return out
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_").lower() or "item"
+
+
+def _required_go_version(proj: Dict[str, Any]) -> str:
+    gomod = proj.get("build_system", {}).get("go_mod", {}) or {}
+    return str(gomod.get("toolchain") or gomod.get("go_version") or "")
+
+
+def _installed_go_versions(host: Dict[str, Any]) -> List[str]:
+    return [str(g.get("version", "")) for g in (host.get("tools", {}).get("go_installations") or [])]
+
+
+def _go_satisfies(required: str, installed: str) -> bool:
+    req = _parse_go_semver(required)
+    got = _parse_go_semver(installed)
+    if not req or not got:
+        return True
+    return got >= req
+
+
+def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    host = doc.get("host", {})
+    proj = doc.get("project", {})
+    blockers = proj.get("routing", {}).get("confirmation_blockers", []) or []
+    tools = host.get("tools", {}) or {}
+    items: List[Dict[str, Any]] = []
+
+    if "non_arm64_host" in blockers:
+        items.append({
+            "id": "env_host_arch",
+            "category": "环境检测",
+            "question": f"当前主机架构为 {host.get('arch')}，不是鲲鹏 aarch64，无法做 ARM64 实测与 DevKit 扫描。如何处理？",
+            "options": [
+                {"id": "switch_host", "label": "切换到鲲鹏主机执行（推荐）"},
+                {"id": "static_only", "label": "仅做静态适配与交叉编译，不做运行验证"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "实测性能与门禁回归必须在 aarch64 目标机完成",
+        })
+
+    if "missing_go" in blockers or not (tools.get("go_installations") or []):
+        items.append({
+            "id": "env_go_toolchain",
+            "category": "环境检测",
+            "question": "目标机未检测到任何 Go 工具链，项目无法编译。如何处理？",
+            "options": [
+                {"id": "install_required", "label": "安装项目要求的 Go 版本（推荐）"},
+                {"id": "provide_path", "label": "我提供已安装 Go 的绝对路径"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "预检未在 PATH、/usr/local、/opt 或 /opt/kunpeng-migration 下发现 go 可执行文件",
+        })
+    else:
+        required = _required_go_version(proj)
+        installed = _installed_go_versions(host)
+        if required and not any(_go_satisfies(required, v) for v in installed):
+            items.append({
+                "id": "env_go_version",
+                "category": "环境检测",
+                "question": f"项目要求 Go {required}，已安装版本均低于该要求（{', '.join(installed) or '无'}）。如何处理？",
+                "options": [
+                    {"id": "install_required", "label": f"安装 Go {required}（推荐）"},
+                    {"id": "use_installed", "label": "使用已安装版本继续，风险由后续编译暴露"},
+                    {"id": "abort", "label": "中止"},
+                ],
+                "context": "go.mod 的 go/toolchain 指令决定最低版本，低于要求会在编译阶段失败",
+            })
+
+    if "missing_clang" in blockers:
+        items.append({
+            "id": "env_clang",
+            "category": "环境检测",
+            "question": "项目含可迁移 Plan 9 汇编，但未检测到 Clang/LLVM，无法执行 c2plan9 转译。如何处理？",
+            "options": [
+                {"id": "install_llvm", "label": "安装 LLVM 19（推荐）"},
+                {"id": "provide_path", "label": "我提供已安装 clang 的绝对路径"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "超过 60 行或含循环/SIMD 的内核必须经 freestanding C + c2plan9.py 生成 Plan 9 汇编",
+        })
+
+    if proj.get("routing", {}).get("devkit_required") and not tools.get("devkit"):
+        items.append({
+            "id": "env_devkit",
+            "category": "环境检测",
+            "question": "项目含 CGO 或独立 C/C++ 源码，需要 DevKit CLI 扫描，但未检测到该工具。如何处理？",
+            "options": [
+                {"id": "install_devkit", "label": "安装 DevKit CLI（推荐）"},
+                {"id": "skip_devkit", "label": "跳过 DevKit 扫描，仅按预检结果适配"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "DevKit 报告用于定位 CGO intrinsics 与内联汇编的架构相关问题",
+        })
+
+    need_gb = max(1.0, float(proj.get("source_size_mb", 0.0)) / 1024.0 * 5.0)
+    free_gb = float(host.get("disk_free_gb", 0.0))
+    if free_gb < need_gb:
+        items.append({
+            "id": "env_disk_space",
+            "category": "环境检测",
+            "question": f"项目源码 {proj.get('source_size_mb')} MB，估算需要 {need_gb:.1f} GB，工作分区可用 {free_gb} GB。如何处理？",
+            "options": [
+                {"id": "relocate", "label": "改用空间充足的分区作为工作目录（推荐）"},
+                {"id": "continue", "label": "继续执行，空间不足时再中止"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "副本、模块缓存、CGO 依赖与扫描产物合计约为源码体积的 5 倍",
+        })
+
+    return items
+
+
+def _vendor_x86_items(proj: Dict[str, Any]) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    for vb in proj.get("vendor_binaries", []) or []:
+        info = str(vb.get("file_info", ""))
+        if "x86-64" not in info and "x86_64" not in info:
+            continue
+        path = str(vb.get("path", ""))
+        items.append({
+            "id": f"dep_vendor_binary_{_slug(path)}",
+            "category": "依赖分析",
+            "question": f"预编译二进制 {path} 为 x86 架构，在鲲鹏上无法链接。如何处理？",
+            "options": [
+                {"id": "replace_arm64", "label": "替换为 arm64 版本（推荐）"},
+                {"id": "build_from_source", "label": "从源码编译 arm64 版本"},
+                {"id": "remove", "label": "移除该预编译产物并改用源码依赖"},
+            ],
+            "context": f"file 识别结果：{info}",
+        })
+    return items
+
+
+def _missing_replace_items(project_root: Path, proj: Dict[str, Any]) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    for line in proj.get("build_system", {}).get("go_mod", {}).get("replaces", []) or []:
+        rhs = line.split("=>")[-1].strip() if "=>" in line else ""
+        if not rhs or not (rhs.startswith(".") or rhs.startswith("/") or rhs.startswith("..")):
+            continue
+        target = rhs.split()[0]
+        cand = Path(target) if Path(target).is_absolute() else (project_root / target)
+        if cand.exists():
+            continue
+        left = line.split("=>")[0].strip()
+        items.append({
+            "id": f"dep_replace_missing_{_slug(left)}",
+            "category": "依赖分析",
+            "question": f"go.mod 将 {left} 替换到本地路径 {target}，该路径不存在。如何处理？",
+            "options": [
+                {"id": "provide_path", "label": "我提供该依赖在本地的实际路径（推荐）"},
+                {"id": "drop_replace", "label": "移除该 replace，改用上游模块"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "本地 replace 指向缺失路径时编译必然失败，需先确认依赖来源",
+        })
+    return items
+
+
+def build_stage2_pending(doc: Dict[str, Any], project_root: Path) -> List[Dict[str, Any]]:
+    proj = doc.get("project", {})
+    blockers = proj.get("routing", {}).get("confirmation_blockers", []) or []
+    items: List[Dict[str, Any]] = []
+
+    if "generator_route_choice" in blockers:
+        items.append({
+            "id": "dep_generator_route",
+            "category": "依赖分析",
+            "question": "项目含 avo 或 Sonic Native 生成器，且存在可迁移 amd64 汇编。生成器产物走哪条路线？",
+            "options": [
+                {"id": "avo", "label": "用 avo 重新生成 arm64 产物"},
+                {"id": "sonic-native", "label": "用 Sonic Native 工具链生成"},
+                {"id": "skill-builtin", "label": "生成器产物也走 c2plan9 转译（推荐，性能上限最高）"},
+            ],
+            "context": "路线决定生成器产物是否进入 c2plan9 流程；选定后阶段 4/5 不得私自切轨",
+        })
+
+    if "cgo_strategy_needed" in blockers:
+        items.append({
+            "id": "dep_cgo_strategy",
+            "category": "依赖分析",
+            "question": "项目含 CGO 或独立 C/C++ 源码，其中存在 x86 专属 intrinsics 或内联汇编。ARM 侧如何替代？",
+            "options": [
+                {"id": "neon", "label": "改写为 NEON intrinsics（推荐）"},
+                {"id": "ksl", "label": "改用鲲鹏加速库 KSL"},
+                {"id": "delegate", "label": "委托 cpp-kunpeng-migration 处理独立 C/C++"},
+                {"id": "disable", "label": "关闭该 CGO SIMD 优化"},
+                {"id": "keep", "label": "保持现状，仅修构建配置"},
+            ],
+            "context": "CGO 侧决策与 Plan 9 汇编路线相互独立",
+        })
+
+    if "multi_module_ambiguous" in blockers:
+        items.append({
+            "id": "dep_multi_module",
+            "category": "依赖分析",
+            "question": "仓库根目录无 go.mod/go.work，但存在多个业务子模块。本次迁移范围是哪个？",
+            "options": [
+                {"id": "all_modules", "label": "全部子模块（推荐）"},
+                {"id": "single_module", "label": "仅指定子模块（请在回复中给出路径）"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "范围决定工作副本、门禁与补丁覆盖面",
+        })
+
+    items.extend(_vendor_x86_items(proj))
+    items.extend(_missing_replace_items(project_root, proj))
+
+    if proj.get("cgo", {}).get("standalone_cpp_files"):
+        files = proj["cgo"]["standalone_cpp_files"]
+        items.append({
+            "id": "dep_standalone_cpp",
+            "category": "依赖分析",
+            "question": f"项目含 {len(files)} 个独立 C/C++ 源文件，需要委托 cpp-kunpeng-migration 适配。是否委托？",
+            "options": [
+                {"id": "delegate", "label": "委托 cpp-kunpeng-migration（推荐）"},
+                {"id": "skip", "label": "本次不迁移这些文件"},
+            ],
+            "context": "独立 C/C++ 不得由 Go 主流程自行改造",
+        })
+
+    return items
+
+
+def render_pending_items(items: List[Dict[str, Any]], stage_label: str) -> str:
+    if not items:
+        return f"# {stage_label} 待确认项\n\n无待确认项\n"
+    lines = [f"# {stage_label} 待确认项", "", "每条待确认项一个 YAML 块，由主控在 阶段 3 统一提问。", ""]
+    for item in items:
+        lines.append("```yaml")
+        lines.append(f"- id: {item['id']}")
+        lines.append(f"  category: {item['category']}")
+        lines.append(f"  question: \"{item['question']}\"")
+        lines.append("  options:")
+        for opt in item["options"]:
+            lines.append(f"    - id: {opt['id']}")
+            lines.append(f"      label: \"{opt['label']}\"")
+        lines.append(f"  context: \"{item.get('context', '')}\"")
+        lines.append("```")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def parse_confirmed_list(path: Path) -> List[Dict[str, str]]:
+    """Parse `## <dep>` blocks of kunpeng_confirmed.md into ARM adaptation records."""
+    if not path.is_file():
+        return []
+    entries: List[Dict[str, str]] = []
+    name = ""
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if line.startswith("## "):
+            name = line[3:].strip()
+            continue
+        if not name or name.startswith("已确认依赖记录"):
+            continue
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 4 or cells[0] in ("ARM 适配分支/commit", "--------", "---"):
+            continue
+        if set(cells[0]) <= {"-"}:
+            continue
+        entries.append({
+            "dep": name,
+            "arm_ref": cells[0],
+            "arm_url": cells[1],
+            "source_project": cells[2],
+            "note": cells[3],
+        })
+    return entries
+
+
+def render_switch_list(doc: Dict[str, Any], project_root: Path, confirmed: List[Dict[str, str]]) -> str:
+    proj = doc.get("project", {})
+    blob_parts: List[str] = []
+    gomod = project_root / "go.mod"
+    if gomod.is_file():
+        blob_parts.append(gomod.read_text(encoding="utf-8", errors="ignore"))
+    blob_parts.extend(str(v.get("path", "")) for v in proj.get("vendor_binaries", []) or [])
+    for rel in (proj.get("cgo", {}).get("files") or [])[:50]:
+        f = project_root / rel
+        if f.is_file():
+            blob_parts.append(f.read_text(encoding="utf-8", errors="ignore"))
+    blob = "\n".join(blob_parts)
+
+    rows: List[List[str]] = []
+    for entry in confirmed:
+        if entry["dep"] not in blob:
+            continue
+        current = "-"
+        m = re.search(rf"(?m)^\s*{re.escape(entry['dep'])}\s+(\S+)", blob)
+        if m:
+            current = m.group(1)
+        kind = "replace" if entry["arm_ref"] not in ("", "-", "—") else "path"
+        rows.append([entry["dep"], entry["arm_ref"], entry["arm_url"], current, kind, entry["source_project"]])
+
+    lines = [
+        "# 阶段 2 待切换依赖清单",
+        "",
+        "命中免检清单的依赖不生成待确认项，由 阶段 3 逐项向用户确认后切换。",
+        "",
+    ]
+    if rows:
+        lines += _md_table(["依赖", "ARM 适配分支/commit", "ARM URL/路径", "当前引用", "切换方式", "来源项目"], rows)
+    else:
+        lines.append("无命中免检清单的依赖")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_env_report(doc: Dict[str, Any]) -> str:
+    host = doc.get("host", {})
+    proj = doc.get("project", {})
+    tools = host.get("tools", {}) or {}
+    caps = host.get("capabilities", {}) or {}
+    build = proj.get("build_system", {}) or {}
+
+    lines = ["# 阶段 1 环境检测报告", "", f"- 生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", ""]
+    lines += ["## 表一 环境基础信息", ""]
+    lines += _md_table(
+        ["项", "值"],
+        [
+            ["架构", host.get("arch", "")],
+            ["CPU 型号", host.get("cpu_model", "")],
+            ["CPU 核数", host.get("cpu_count", "")],
+            ["操作系统", host.get("os", "")],
+            ["内核", host.get("kernel", "")],
+            ["工作分区可用空间 (GB)", host.get("disk_free_gb", "")],
+            ["源码体积 (MB)", proj.get("source_size_mb", "")],
+        ],
+    )
+    lines += ["", "## 表二 Go 工具链", ""]
+    go_rows = [[g.get("path", ""), g.get("version", "")] for g in (tools.get("go_installations") or [])]
+    lines += _md_table(["Go 路径", "版本"], go_rows or [["-", "未检测到 Go"]])
+    lines += [
+        "",
+        f"- 项目要求版本：{_required_go_version(proj) or '未声明'}",
+        f"- 兼容旧版 Go（Go 1.16 校验用）：{tools.get('compat_go') or '未检测到'}",
+        "",
+        "## 表三 编译依赖状态",
+        "",
+    ]
+    lines += _md_table(
+        ["工具", "状态"],
+        [
+            ["Clang/LLVM", (tools.get("clang") or {}).get("path") or "缺失"],
+            ["objdump", tools.get("objdump") or "缺失"],
+            ["readelf", tools.get("readelf") or "缺失"],
+            ["DevKit CLI", tools.get("devkit") or "缺失"],
+            ["benchstat", tools.get("benchstat") or "缺失"],
+            ["qemu-x86_64", tools.get("qemu_x86_64") or "缺失"],
+            ["Python", tools.get("python", "")],
+        ],
+    )
+    lines += ["", "## 表四 目标机指令集能力", ""]
+    lines += _md_table(
+        ["能力", "可用"],
+        [[k, "是" if v else "否"] for k, v in caps.items() if k != "sve_vl_bytes"]
+        + [["sve_default_vector_length", caps.get("sve_vl_bytes") or "未知"]],
+    )
+    lines += ["", "## 表五 构建系统判定", ""]
+    lines += _md_table(
+        ["项", "值"],
+        [
+            ["主构建系统", build.get("primary", "")],
+            ["封装层", ", ".join(build.get("wrappers", []) or []) or "-"],
+            ["go.mod 模块", (build.get("go_mod") or {}).get("module", "")],
+            ["require 数量", (build.get("go_mod") or {}).get("require_count", 0)],
+            ["replace 数量", len((build.get("go_mod") or {}).get("replaces", []) or [])],
+            ["vendor 目录", "有" if build.get("has_vendor") else "无"],
+        ],
+    )
+    lines += ["", "环境就绪结论与待确认项见 `stage_1_pending_items.md`。", ""]
+    return "\n".join(lines)
+
+
+def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optional[Dict[str, Any]]) -> str:
+    proj = doc.get("project", {})
+    name = project_root.name
+    lines = [f"# 阶段 2 依赖分析报告：{name}", "", "本报告仅基于静态证据，未执行任何编译、链接、代码生成或运行探针。", ""]
+
+    lines += ["## 一、go.mod 依赖", ""]
+    mod_rows: List[List[str]] = []
+    for mod in (analysis or {}).get("modules", []) or []:
+        mod_rows.append([
+            mod.get("name", ""),
+            mod.get("version", "-"),
+            mod.get("verdict", "未知待验证"),
+            mod.get("evidence", ""),
+            mod.get("priority", "-"),
+        ])
+    if not mod_rows:
+        gomod = project_root / "go.mod"
+        if gomod.is_file():
+            txt = gomod.read_text(encoding="utf-8", errors="ignore")
+            for m in re.finditer(r"(?m)^\s*([a-zA-Z0-9._\-/]+\.[a-zA-Z0-9._\-/]+)\s+(v\S+)", txt):
+                mod_rows.append([m.group(1), m.group(2), "未知待验证", "仅读取 go.mod 声明", "-"])
+    lines += _md_table(["模块", "版本", "静态结论", "证据", "优先级"], mod_rows or [["-", "-", "无外部模块依赖", "-", "-"]])
+    for note in (analysis or {}).get("notes", []) or []:
+        lines.append(f"- {note}")
+
+    lines += ["", "## 二、CGO 依赖与 x86 专属代码", ""]
+    cgo = proj.get("cgo", {}) or {}
+    lines += _md_table(
+        ["项", "数量", "明细"],
+        [
+            ["CGO 文件", len(cgo.get("files") or []), ", ".join((cgo.get("files") or [])[:8]) or "-"],
+            ["GNU 汇编 (.S)", len(cgo.get("gnu_asm_files") or []), ", ".join((cgo.get("gnu_asm_files") or [])[:8]) or "-"],
+            ["独立 C/C++", len(cgo.get("standalone_cpp_files") or []), ", ".join((cgo.get("standalone_cpp_files") or [])[:8]) or "-"],
+        ],
+    )
+
+    lines += ["", "## 三、Plan 9 汇编清单", ""]
+    asm_rows = []
+    for f in proj.get("plan9_asm", {}).get("files", []) or []:
+        if f.get("arch") != "amd64":
+            continue
+        asm_rows.append([
+            f.get("path", ""),
+            f.get("lines", 0),
+            ", ".join(f.get("isa_tags") or []),
+            "有" if f.get("has_sibling_arm64") else "缺",
+            f.get("kernel_kind", ""),
+            f.get("generated_by") or "-",
+        ])
+    lines += _md_table(["文件", "行数", "ISA", "arm64 对应物", "内核类型", "生成来源"], asm_rows or [["-", 0, "-", "-", "无 amd64 Plan 9 汇编", "-"]])
+
+    lines += ["", "## 四、vendor 预编译二进制", ""]
+    vb_rows = [[v.get("path", ""), v.get("file_info", "")] for v in proj.get("vendor_binaries", []) or []]
+    lines += _md_table(["路径", "file 识别"], vb_rows or [["-", "无预编译二进制"]])
+
+    lines += ["", "## 五、构建标签", ""]
+    bt = proj.get("build_tags", {}) or {}
+    lines += _md_table(
+        ["类别", "数量", "示例"],
+        [
+            ["负向回退标签", len(bt.get("negative_fallback_files") or []), ", ".join(x.get("path", "") for x in (bt.get("negative_fallback_files") or [])[:5]) or "-"],
+            ["!arm64 排除文件", len(bt.get("not_arm64_files") or []), ", ".join(x.get("path", "") for x in (bt.get("not_arm64_files") or [])[:5]) or "-"],
+            ["裸 !amd64 兜底", len(bt.get("bare_not_amd64_files") or []), ", ".join(x.get("path", "") for x in (bt.get("bare_not_amd64_files") or [])[:5]) or "-"],
+            ["缺 arm64 的加速开关", len(bt.get("missing_arm64_accel_files") or []), ", ".join(x.get("path", "") for x in (bt.get("missing_arm64_accel_files") or [])[:5]) or "-"],
+        ],
+    )
+
+    lines += ["", "## 六、汇编生成器", ""]
+    gens = proj.get("generators", {}) or {}
+    gen_rows = [
+        [g.get("path", ""), "有" if g.get("has_arm64_capability") else "无", g.get("note", "")]
+        for g in (gens.get("avo") or [])
+    ]
+    if gens.get("sonic_native"):
+        gen_rows.append(["Sonic Native", "未知", "仅识别存在性，转换归属 asm2arm_tool"])
+    lines += _md_table(["生成器", "arm64 生成能力", "备注"], gen_rows or [["-", "-", "未检测到生成器"]])
+
+    lines += ["", "## 七、待用户手动确认清单", "", "见 `stage_2_pending_items.md`；命中免检清单的依赖见 `stage_2_switch_list.md`。", ""]
+    return "\n".join(lines)
+
+
+def write_stage_reports(
+    doc: Dict[str, Any],
+    project_root: Path,
+    work_dir: Path,
+    stage: str,
+    confirmed_path: Optional[Path],
+    analysis_path: Optional[Path],
+) -> List[str]:
+    reports = work_dir / "reports"
+    reports.mkdir(parents=True, exist_ok=True)
+    analysis: Optional[Dict[str, Any]] = None
+    if analysis_path and analysis_path.is_file():
+        try:
+            analysis = json.loads(analysis_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            analysis = None
+    confirmed = parse_confirmed_list(confirmed_path) if confirmed_path else []
+
+    artifacts: Dict[Path, str] = {}
+    if stage in ("1", "all"):
+        artifacts[reports / "environment_check_report.md"] = render_env_report(doc)
+        artifacts[reports / "stage_1_pending_items.md"] = render_pending_items(build_stage1_pending(doc), "阶段 1")
+    if stage in ("2", "all"):
+        artifacts[reports / "stage_2_pending_items.md"] = render_pending_items(
+            build_stage2_pending(doc, project_root), "阶段 2"
+        )
+        artifacts[reports / "stage_2_switch_list.md"] = render_switch_list(doc, project_root, confirmed)
+        artifacts[reports / f"dependency_analysis_{project_root.name}.md"] = render_dep_report(doc, project_root, analysis)
+
+    written: List[str] = []
+    for path, text in artifacts.items():
+        path.write_text(text, encoding="utf-8")
+        written.append(str(path))
+    return written
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--project-root", required=True, type=Path)
@@ -786,6 +1290,10 @@ def main() -> int:
     ap.add_argument("--manifest", type=Path, default=MANIFEST_DEFAULT)
     ap.add_argument("--output", type=Path, help="Write JSON report to this path")
     ap.add_argument("--summary", action="store_true", help="Print human-readable summary to stderr")
+    ap.add_argument("--from-json", type=Path, help="Reuse an existing preflight.json instead of rescanning")
+    ap.add_argument("--stage-reports", choices=["1", "2", "all"], help="Render 阶段 1 / 阶段 2 markdown artifacts into <work-dir>/reports")
+    ap.add_argument("--confirmed", type=Path, help="kunpeng_confirmed.md used to build stage_2_switch_list.md")
+    ap.add_argument("--dep-analysis", type=Path, help="Optional JSON with per-module static verdicts for the 阶段 2 report")
     args = ap.parse_args()
 
     project_root = args.project_root.resolve()
@@ -793,22 +1301,39 @@ def main() -> int:
         sys.stderr.write(f"preflight_scan: project root not found: {project_root}\n")
         return 2
 
-    host = probe_host(args.manifest, args.work_dir)
-    doc = {
-        "schema_version": 2,
-        "host": host,
-        "project": scan_project(project_root, host=host),
-    }
+    if args.from_json:
+        try:
+            doc = json.loads(args.from_json.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"preflight_scan: cannot read --from-json {args.from_json}: {exc}\n")
+            return 2
+    else:
+        host = probe_host(args.manifest, args.work_dir)
+        doc = {
+            "schema_version": 2,
+            "host": host,
+            "project": scan_project(project_root, host=host),
+        }
 
     text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(text, encoding="utf-8")
-    else:
+    elif not args.from_json:
         sys.stdout.write(text)
 
     if args.summary:
         sys.stderr.write(render_summary(doc) + "\n")
+
+    if args.stage_reports:
+        if not args.work_dir:
+            sys.stderr.write("preflight_scan: --stage-reports requires --work-dir\n")
+            return 2
+        written = write_stage_reports(
+            doc, project_root, args.work_dir, args.stage_reports, args.confirmed, args.dep_analysis
+        )
+        for path in written:
+            sys.stderr.write(f"preflight_scan: wrote {path}\n")
     return 0
 
 

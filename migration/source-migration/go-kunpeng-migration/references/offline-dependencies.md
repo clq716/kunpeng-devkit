@@ -2,7 +2,7 @@
 
 > 目标环境通常为离线或受限网络（`proxy.golang.org` / `sum.golang.org` 不可达）。所需的网络下载须在有网环境提前完成，迁移机上只做本地读取。阶段 1 环境检测和 阶段 2 依赖分析报告是预下载的输入。
 
-## 1. 提取器构建（CPG，阶段 4）
+## 1. 提取器构建（CPG，阶段 5）
 
 `scripts/plan9-cfg/` 已内置 `vendor/`（gasm-sdk v0.38.0，约 1.5MB），模块不再需要代理。唯一外部依赖是 `Go >= 1.23` 工具链（`prepare.py` 校验最低版本 `go1.23.0`），主机已有更高版本 Go 时可直接复用；完全离线且主机 Go 过旧时通过预下载 tarball 提供。
 
@@ -37,9 +37,9 @@ find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 期望 0
 |---|---|---|---|
 | `Go >= 1.23` 工具链 tarball（主机 Go 过旧时） | 提取器构建 | `https://mirrors.aliyun.com/golang/go1.23.12.linux-<arch>.tar.gz`（备选 golang.google.cn/dl） | `--build-go <解压路径>/bin/go` |
 | 项目指定 Go 版本 tarball | 项目编译/测试（阶段 1 检测） | `https://mirrors.aliyun.com/golang/go<版本>.linux-arm64.tar.gz` | 解压至 `$WORK_DIR/build/`，`GOROOT`/`PATH` 注入 |
-| DevKit CLI tarball（aarch64） | 阶段 3 DevKit 扫描 | 见 [devkit-download.md](../source-migration-scan/references/devkit-download.md)；本地已有包优先，华为云镜像 `kunpeng/archive/DevKit/Packages/` 兜底 | 解压取 `devkit`，`$WORK_DIR/devkit/` |
+| DevKit CLI tarball（aarch64） | 阶段 4 DevKit 扫描 | 见 [devkit-download.md](../source-migration-scan/references/devkit-download.md)；本地已有包优先，华为云镜像 `kunpeng/archive/DevKit/Packages/` 兜底 | 解压取 `devkit`，`$WORK_DIR/devkit/` |
 | benchstat（amd64+arm64 静态二进制） | 端到端基准对比 | `GOPROXY=https://goproxy.cn,https://goproxy.io go install golang.org/x/perf/cmd/benchstat@latest` 后拷出二进制 | 放 `PATH` 或 `$WORK_DIR/build/bin/` |
-| 项目 Go 模块依赖 | 阶段 5 编译验证 | `GOPROXY=https://goproxy.cn,https://goproxy.io go mod download all`（在项目副本执行，覆盖 linux/amd64 与 linux/arm64） | 打包 `$GOMODCACHE` 到 `downloads/gomodcache/`；迁移机 `GOPROXY=off` 使用 |
+| 项目 Go 模块依赖 | 阶段 6 编译验证 | `GOPROXY=https://goproxy.cn,https://goproxy.io go mod download all`（在项目副本执行，覆盖 linux/amd64 与 linux/arm64） | 打包 `$GOMODCACHE` 到 `downloads/gomodcache/`；迁移机 `GOPROXY=off` 使用 |
 | CGO 的 ARM 依赖库 | CGO 项目（阶段 2 列出） | 阶段 2 依赖分析报告的待确认项 | `downloads/` |
 
 命令示例（有网机器，`<proj>` 为项目副本）：

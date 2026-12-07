@@ -6,7 +6,7 @@
 - 任何阶段都不得反汇编或分析生成的 Native 机器码与汇编逻辑，也不得手改机器码或栈元数据（`EntryOff`、`TextSize`、`MaxStack`、`Pcsp`）。
 - Native 生成与重新生成必须且只能通过 `asm2arm_tool` 完成，按入口保留原 JIT 或静态链接（SL）模式，不得互换。
 
-## 1. 阶段 1 & 2：来源识别与登记
+## 1. 阶段 2 & 3：来源识别与登记
 
 仅依据路径、生成配置和绑定声明判断来源，不打开机器码字节数组或生成物，也不运行构建探针：
 
@@ -18,14 +18,14 @@
 
 ```bash
 rg --files --hidden -g '!.git' -g 'go.mod' -g 'go.work' -g 'Makefile' -g '*.mk' -g '*.sh' -g '*.tmpl' "$PROJECT_ROOT"
-if ((${#STAGE2_NATIVE_CONFIG_FILES[@]})); then
-    rg -n 'sonic/loader|WrapGoC|loader\.Load|loader\.CFunc|asm2arm|asm2asm|go:generate|go:linkname|--mode|--goproto' -- "${STAGE2_NATIVE_CONFIG_FILES[@]}"
+if ((${#NATIVE_CONFIG_FILES[@]})); then
+    rg -n 'sonic/loader|WrapGoC|loader\.Load|loader\.CFunc|asm2arm|asm2asm|go:generate|go:linkname|--mode|--goproto' -- "${NATIVE_CONFIG_FILES[@]}"
 fi
 ```
 
-记录存在性、模式（`JIT / SL / 混合 / 未知`）及已有 LLVM/Clang 版本，配置不足记为 `未知` 并交阶段 2 确认。本阶段不测试 Loader，也不下载或构建工具链。
+记录存在性、模式（`JIT / SL / 混合 / 未知`）及已有 LLVM/Clang 版本，配置不足记为 `未知` 并交阶段 3 确认。本阶段不测试 Loader，也不下载或构建工具链。
 
-## 2. 阶段 3 & 4：获取工具与独立构建
+## 2. 阶段 4 & 5：获取工具与独立构建
 
 以下构建只在 `$WORK_DIR` 内进行，`SOURCE_ROOT` 保持只读。若环境未预装定制工具链或未设置仓库地址，先向用户询问工具仓库与支持 `--go-frame` 的定制 LLVM19 仓库地址，普通发行版 LLVM19 不能替代定制工具链：
 
@@ -84,7 +84,7 @@ mkdir -p "$NATIVE_OUTPUT" && "$TOOL_BUILD/asm2arm_tool" "${NATIVE_MODE_ARGS[@]}"
 
 检查清单：每个变体和模式使用独立空目录并核对产物非空且可解析；补齐 `arm64` 与既有 OS/`!noasm`/`!appengine` 等构建标签交集；运行时默认走 NEON，仅确认 CPU 特性满足时切换 SVE。
 
-## 4. 阶段 5：验证与失败处置
+## 4. 阶段 6：验证与失败处置
 
 执行双架构构建与鲲鹏目标机黑盒测试；缺少目标机时如实标记待验证，工具失败未解决时不得宣称完成。
 

@@ -650,7 +650,7 @@ def omissions(results, path):
         doc.get("schema_version") == 1
         and isinstance(doc.get("matches"), list)
         and isinstance(doc.get("gaps"), list),
-        f"Invalid phase 4 match inventory: {path}",
+        f"Invalid phase 5 match inventory: {path}",
     )
     cpg = doc.get("cpg_sha256")
     check(
@@ -994,14 +994,14 @@ def operator_report(results, evidence, state_doc=None):
     lines = [
         "# Plan 9 算子优化报告",
         "",
-        f"阶段 5 验证记录 `{evidence}`",
+        f"阶段 6 验证记录 `{evidence}`",
         "",
         "## 已接入的算子候选",
         "",
     ]
     if applied:
         lines += [
-            line(("真实入口", "候选", "规则 / ISA / 范围", "发码 / 路线", "功能", "几何均值", "阶段 5 选型 / 依据", "候选清单 / 日志")),
+            line(("真实入口", "候选", "规则 / ISA / 范围", "发码 / 路线", "功能", "几何均值", "阶段 6 选型 / 依据", "候选清单 / 日志")),
             "|" + "---|" * 8,
             *applied,
         ]

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Single-source-of-truth migration state manager, release gate, and renderer (v7.1).
+"""Single-source-of-truth migration state manager, release gate, and renderer (v8.6).
 
-Consolidates phase tracking, user decisions, mandatory per-target completion
-ledger (`required_targets` & `accel_tag_targets`), priority scheduling, release
-blocking gates, fix logs, and baseline-accurate summary report rendering in
+Consolidates 6-stage phase tracking, user decisions, mandatory per-target completion
+ledger (`required_targets` & `accel_tag_targets`), dependency switch ledger
+(`switch_items`), priority scheduling, release blocking gates, fix logs, and
+baseline-accurate summary report rendering in
 `$WORK_DIR/reports/migration_state.json`.
 
 Python 3.9+ compatible, stdlib only.
@@ -16,6 +17,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Tuple
@@ -31,15 +33,47 @@ def state_path(work_dir: Path) -> Path:
     return work_dir / "reports" / "migration_state.json"
 
 
-def _ensure_v3(doc: Dict[str, Any]) -> Dict[str, Any]:
-    doc.setdefault("schema_version", 3)
+PHASE_SCHEME = 6
+PHASE_IDS = tuple(str(i) for i in range(1, PHASE_SCHEME + 1))
+# Legacy 5-stage state files: 1 preflight, 2 confirm, 3 baseline, 4 parallel, 5 repo gate.
+LEGACY_PHASE_MAP = {"1": "1", "2": "3", "3": "4", "4": "5", "5": "6"}
+
+
+def _migrate_legacy_phases(doc: Dict[str, Any]) -> None:
+    """Shift legacy 5-stage phase keys onto the 6-stage scheme (idempotent)."""
+    if doc.get("phase_scheme") == PHASE_SCHEME:
+        return
+    phases = doc.get("phases") or {}
+    if phases and set(phases) <= set(LEGACY_PHASE_MAP):
+        shifted: Dict[str, Any] = {LEGACY_PHASE_MAP[k]: v for k, v in phases.items()}
+        legacy1 = phases.get("1") or {}
+        legacy2 = phases.get("2") or {}
+        if "2" not in shifted:
+            synth: Dict[str, Any] = {}
+            start = legacy1.get("end") or legacy1.get("start")
+            end = legacy2.get("start") or legacy1.get("end")
+            if start:
+                synth["start"] = start
+            if end:
+                synth["end"] = end
+            if synth:
+                shifted["2"] = synth
+        doc["phases"] = shifted
+    doc["phase_scheme"] = PHASE_SCHEME
+    doc["schema_version"] = 4
+
+
+def _ensure_v4(doc: Dict[str, Any]) -> Dict[str, Any]:
+    doc.setdefault("schema_version", 4)
     doc.setdefault("phases", {})
     doc.setdefault("decisions", {})
     doc.setdefault("entries", [])
     doc.setdefault("required_targets", [])
     doc.setdefault("accel_tag_targets", [])
+    doc.setdefault("switch_items", [])
     doc.setdefault("fixes", [])
     doc.setdefault("build", {})
+    _migrate_legacy_phases(doc)
     return doc
 
 
@@ -47,7 +81,12 @@ def load_state(work_dir: Path) -> Dict[str, Any]:
     p = state_path(work_dir)
     if not p.is_file():
         raise FileNotFoundError(f"State file not initialized: {p}")
-    return _ensure_v3(json.loads(p.read_text(encoding="utf-8")))
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    legacy_scheme = raw.get("phase_scheme") != PHASE_SCHEME
+    doc = _ensure_v4(raw)
+    if legacy_scheme:
+        save_state(work_dir, doc)
+    return doc
 
 
 def save_state(work_dir: Path, doc: Dict[str, Any]) -> None:
@@ -121,7 +160,8 @@ def _match_target_idx(targets: List[Dict[str, Any]], query: str, pkg_hint: str =
 
 def cmd_init(args: argparse.Namespace) -> int:
     doc: Dict[str, Any] = {
-        "schema_version": 3,
+        "schema_version": 4,
+        "phase_scheme": PHASE_SCHEME,
         "source_root": str(args.source_root),
         "task_id": str(args.task_id or Path(args.work_dir).name),
         "work_dir": str(args.work_dir),
@@ -131,6 +171,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "decisions": {},
         "required_targets": [],
         "accel_tag_targets": [],
+        "switch_items": [],
         "entries": [],
         "fixes": [],
         "build": {},
@@ -142,7 +183,10 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 def cmd_phase(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
-    ph = doc["phases"].setdefault(str(args.phase), {})
+    ph_id = str(args.phase)
+    if ph_id not in PHASE_IDS:
+        raise ValueError(f"Unknown phase id {ph_id!r}; expected one of {', '.join(PHASE_IDS)}")
+    ph = doc["phases"].setdefault(ph_id, {})
     ph[args.event] = now_iso()
     save_state(args.work_dir, doc)
     return 0
@@ -172,6 +216,7 @@ def cmd_decision(args: argparse.Namespace) -> int:
     doc["decisions"][args.id] = {
         "choice": args.choice,
         "note": args.note or "",
+        "question": getattr(args, "question", "") or "",
         "recorded_at": now_iso(),
     }
     save_state(args.work_dir, doc)
@@ -204,7 +249,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         gen_choice = dec_map.get("generator_route", "")
         if gen_choice not in VALID_GENERATOR_ROUTES:
             raise ValueError(
-                "Confirmation required: project contains avo/Sonic generator(s); ask user in 阶段 2 "
+                "Confirmation required: project contains avo/Sonic generator(s); ask user in 阶段 3 "
                 "and pass --decision generator_route=avo|skill-builtin|sonic-native"
             )
         if gen_choice == "skill-builtin":
@@ -228,7 +273,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
 
     if "cgo_strategy_needed" in blockers and not dec_map.get("cgo_strategy"):
         raise ValueError(
-            "Confirmation required: project contains CGO or standalone C/C++; ask user in 阶段 2 "
+            "Confirmation required: project contains CGO or standalone C/C++; ask user in 阶段 3 "
             "and pass --decision cgo_strategy=neon|ksl|disable|delegate|keep"
         )
 
@@ -262,7 +307,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         doc["track_reason"] = str(routing.get("reason") or "")
 
     for k, v in dec_map.items():
-        doc["decisions"][k] = {"choice": v, "note": "阶段 2 confirm", "recorded_at": now_iso()}
+        doc["decisions"][k] = {"choice": v, "note": "阶段 3 confirm", "recorded_at": now_iso()}
     doc["decisions"].setdefault(
         "arm64_asm_policy",
         {
@@ -276,7 +321,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         "confirm_proceed",
         {
             "choice": confirm_choice,
-            "note": "阶段 2 confirm",
+            "note": "阶段 3 confirm",
             "recorded_at": now_iso(),
         },
     )
@@ -373,13 +418,18 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         })
     doc["accel_tag_targets"] = accels
     now = now_iso()
-    ph1 = doc["phases"].get("1")
-    if ph1 is not None and not ph1.get("end"):
-        ph1["end"] = now
-    ph1_end = (ph1 or {}).get("end")
-    doc["phases"].setdefault("2", {}).setdefault("start", ph1_end or now)
-    doc["phases"]["2"]["end"] = now
-    doc["phases"].setdefault("3", {}).setdefault("start", now)
+    phases = doc["phases"]
+    prev = doc.get("created_at") or now
+    for idx, ph_id in enumerate(("1", "2", "3")):
+        ph = phases.setdefault(ph_id, {})
+        if not ph.get("start"):
+            ph["start"] = prev
+        if not ph.get("end"):
+            nxt = phases.get(("2", "3", "4")[idx]) or {}
+            ph["end"] = _clamp_phase_ts(nxt.get("start"), ph.get("start"), now) or now
+        prev = ph.get("end") or now
+    phases["3"]["end"] = now
+    phases.setdefault("4", {}).setdefault("start", now)
 
     save_state(args.work_dir, doc)
     print(json.dumps({
@@ -435,9 +485,11 @@ def cmd_prioritize(args: argparse.Namespace) -> int:
 
     targets.sort(key=_target_sort_key)
     now = now_iso()
-    doc["phases"].setdefault("3", {}).setdefault("start", doc["phases"].get("2", {}).get("end") or now)
-    doc["phases"]["3"]["end"] = now
-    doc["phases"].setdefault("4", {}).setdefault("start", now)
+    phases = doc["phases"]
+    ph4 = phases.setdefault("4", {})
+    ph4.setdefault("start", (phases.get("3") or {}).get("end") or now)
+    ph4["end"] = now
+    phases.setdefault("5", {}).setdefault("start", now)
     save_state(args.work_dir, doc)
     print(json.dumps(
         [
@@ -501,7 +553,7 @@ def cmd_next_batch(args: argparse.Namespace) -> int:
         })
 
     if batch:
-        doc["phases"].setdefault("4", {}).setdefault("start", now_iso())
+        doc["phases"].setdefault("5", {}).setdefault("start", now_iso())
         save_state(args.work_dir, doc)
 
     remaining_pending = sum(1 for t in targets if t.get("status") == "pending")
@@ -630,7 +682,7 @@ def cmd_entry(args: argparse.Namespace) -> int:
     if skill_builtin:
         if _is_avo_route(args.route):
             raise ValueError(
-                "Forbidden: 阶段 2 locked perf-kernel (skill-builtin); cannot switch to avo/generator route "
+                "Forbidden: 阶段 3 locked perf-kernel (skill-builtin); cannot switch to avo/generator route "
                 "without explicit user confirmation"
             )
         if args.exempt_reason and "avo" in args.exempt_reason.lower():
@@ -916,13 +968,190 @@ def _check_unguarded_cgo_x86(proj: Path) -> List[str]:
     return hits
 
 
+_PENDING_ID_RE = re.compile(r"^-\s*id:\s*([A-Za-z0-9_.:-]+)")
+
+
+def _parse_pending_item_ids(path: Path) -> List[str]:
+    """Extract `- id: <id>` entries from a 阶段 1/2 pending-items markdown file."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    ids: List[str] = []
+    for line in text.splitlines():
+        m = _PENDING_ID_RE.match(line)
+        if m:
+            ids.append(m.group(1))
+    return ids
+
+
+def _switch_backup_dir(work_dir: Path, dep: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", dep) or "dep"
+    return work_dir / "reports" / "switch_backup" / safe
+
+
+def _append_switch_failure(work_dir: Path, entry: Dict[str, Any], reason: str) -> None:
+    p = work_dir / "reports" / "switch_failures.txt"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(f"{now_iso()}\t{entry.get('dep', '')}\t{entry.get('kind', '')}\t{reason}\n")
+
+
+def _find_switch_item(items: List[Dict[str, Any]], dep: str) -> Dict[str, Any]:
+    for item in items:
+        if item.get("dep") == dep:
+            return item
+    raise ValueError(f"Dependency switch item not found: {dep} (run switch --action plan first)")
+
+
+def _rollback_switch_item(work_dir: Path, proj: Path, entry: Dict[str, Any]) -> List[str]:
+    backup = Path(entry.get("backup_dir") or _switch_backup_dir(work_dir, str(entry.get("dep", ""))))
+    restored: List[str] = []
+    for rel in entry.get("backed_up") or []:
+        src = backup / rel
+        if not src.is_file():
+            continue
+        dst = proj / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        restored.append(rel)
+    entry["rolled_back_at"] = now_iso()
+    return restored
+
+
+def _verify_switch_item(proj: Path, entry: Dict[str, Any]) -> List[str]:
+    problems: List[str] = []
+    kind = str(entry.get("kind") or "replace")
+    target = str(entry.get("target") or "")
+    if kind == "skip":
+        return problems
+    for rel in entry.get("files") or []:
+        f = proj / rel
+        if not f.is_file():
+            problems.append(f"recorded file missing after switch: {rel}")
+            continue
+        if f.suffix in (".so", ".a"):
+            try:
+                out = subprocess.run(["file", str(f)], capture_output=True, text=True, timeout=30).stdout
+            except (OSError, subprocess.SubprocessError):
+                out = ""
+            if out and "aarch64" not in out:
+                problems.append(f"binary is not aarch64: {rel} ({out.strip()})")
+    if kind in ("replace", "path") and target:
+        cand = Path(target)
+        resolved = cand if cand.is_absolute() else (proj / cand)
+        if not resolved.exists():
+            problems.append(f"switch target does not exist: {target}")
+    if kind == "replace" and target:
+        gomod = proj / "go.mod"
+        if gomod.is_file() and target not in gomod.read_text(encoding="utf-8", errors="ignore"):
+            problems.append(f"go.mod does not reference switched target: {target}")
+    if not entry.get("files") and not target:
+        problems.append("switch item records neither --files nor --target; nothing to verify")
+    return problems
+
+
+def cmd_switch(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    items: List[Dict[str, Any]] = doc.setdefault("switch_items", [])
+    proj = args.project_root or (args.work_dir / "source")
+    action = args.action
+
+    if action == "plan":
+        if not args.dep:
+            raise ValueError("switch --action plan requires --dep")
+        entry = next((i for i in items if i.get("dep") == args.dep), None)
+        if entry is None:
+            entry = {"dep": args.dep}
+            items.append(entry)
+        entry["kind"] = args.kind or "replace"
+        entry["target"] = args.target or ""
+        entry["files"] = list(args.files or [])
+        entry["status"] = "planned"
+        entry["planned_at"] = now_iso()
+        backup = _switch_backup_dir(args.work_dir, args.dep)
+        backed: List[str] = []
+        for rel in entry["files"]:
+            src = proj / rel
+            if not src.is_file():
+                continue
+            dst = backup / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            backed.append(rel)
+        entry["backup_dir"] = str(backup)
+        entry["backed_up"] = backed
+        save_state(args.work_dir, doc)
+        print(json.dumps({
+            "dep": entry["dep"],
+            "kind": entry["kind"],
+            "status": entry["status"],
+            "backed_up": backed,
+            "backup_dir": entry["backup_dir"],
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    if action == "record":
+        if not args.dep or not args.result:
+            raise ValueError("switch --action record requires --dep and --result applied|failed")
+        entry = _find_switch_item(items, args.dep)
+        entry["recorded_at"] = now_iso()
+        entry["note"] = args.note or entry.get("note", "")
+        if args.result == "applied":
+            entry["status"] = "applied"
+        else:
+            entry["status"] = "failed"
+            _append_switch_failure(args.work_dir, entry, args.note or "switch reported failed")
+            if args.rollback:
+                entry["rolled_back"] = _rollback_switch_item(args.work_dir, proj, entry)
+                entry["status"] = "rolled-back"
+        save_state(args.work_dir, doc)
+        print(json.dumps({"dep": entry["dep"], "status": entry["status"]}, ensure_ascii=False, indent=2))
+        return 0
+
+    if action == "verify":
+        targets = [i for i in items if (not args.dep or i.get("dep") == args.dep)]
+        if not targets:
+            raise ValueError("switch --action verify found no matching items (run --action plan first)")
+        problems: List[str] = []
+        for entry in targets:
+            item_problems = _verify_switch_item(proj, entry)
+            if item_problems:
+                entry["status"] = "failed"
+                entry["verify_problems"] = item_problems
+                problems.extend(f"{entry.get('dep')}: {p}" for p in item_problems)
+                _append_switch_failure(args.work_dir, entry, "; ".join(item_problems))
+            else:
+                entry["status"] = "verified"
+                entry["verified_at"] = now_iso()
+                entry.pop("verify_problems", None)
+        save_state(args.work_dir, doc)
+        print(json.dumps({
+            "verified": [e["dep"] for e in targets if e.get("status") == "verified"],
+            "problems": problems,
+        }, ensure_ascii=False, indent=2))
+        return 0 if not problems else 2
+
+    if action == "rollback":
+        if not args.dep:
+            raise ValueError("switch --action rollback requires --dep")
+        entry = _find_switch_item(items, args.dep)
+        restored = _rollback_switch_item(args.work_dir, proj, entry)
+        entry["status"] = "rolled-back"
+        save_state(args.work_dir, doc)
+        print(json.dumps({"dep": entry["dep"], "restored": restored, "status": entry["status"]}, ensure_ascii=False, indent=2))
+        return 0
+
+    raise ValueError(f"Unsupported switch action: {action}")
+
+
 def evaluate_gate(
     doc: Dict[str, Any],
     work_dir: Path,
     project_root: Optional[Path] = None,
     source_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Enforce 阶段 5 release readiness gate (prevents partial hand-offs)."""
+    """Enforce 阶段 6 release readiness gate (prevents partial hand-offs)."""
     failures: List[str] = []
     warnings: List[str] = []
     targets: List[Dict[str, Any]] = doc.get("required_targets", [])
@@ -934,7 +1163,27 @@ def evaluate_gate(
     if actionable and doc.get("track") == "lightweight":
         failures.append("Forbidden track 'lightweight' while actionable amd64 Plan 9 asm targets exist")
     if targets and not doc.get("decisions"):
-        failures.append("No 阶段 2 user decisions recorded in migration_state.json")
+        failures.append("No 阶段 3 user decisions recorded in migration_state.json")
+
+    # 阶段 3 前置产物：待确认项必须逐条有决策记录，依赖切换项必须全部 verified
+    decisions = doc.get("decisions") or {}
+    for pend_name in ("stage_1_pending_items.md", "stage_2_pending_items.md"):
+        pend_file = work_dir / "reports" / pend_name
+        if not pend_file.is_file():
+            continue
+        for item_id in _parse_pending_item_ids(pend_file):
+            if item_id not in decisions:
+                failures.append(
+                    f"Unresolved 阶段 3 pending item {item_id} from {pend_name} "
+                    f"(run state_manager.py decision --id {item_id} --choice <option>)"
+                )
+
+    for item in doc.get("switch_items") or []:
+        if item.get("status") != "verified":
+            failures.append(
+                f"Dependency switch item {item.get('dep')} not verified "
+                f"(status={item.get('status')!r}; run state_manager.py switch --action verify --dep {item.get('dep')})"
+            )
 
     pending = [t["id"] for t in targets if t.get("status") == "pending"]
     if pending:
@@ -972,11 +1221,11 @@ def evaluate_gate(
         try:
             rdoc = json.loads(repo_receipt.read_text(encoding="utf-8"))
             if not rdoc.get("passed"):
-                failures.append(f"Full-repo 阶段 5 gate receipt failed: {repo_receipt}")
+                failures.append(f"Full-repo 阶段 6 gate receipt failed: {repo_receipt}")
         except (OSError, ValueError):
             failures.append(f"Corrupt repo_gate_receipt.json: {repo_receipt}")
     elif has_migrated:
-        failures.append("Missing required 阶段 5 full-repo gate receipt: reports/repo_gate_receipt.json (run go_verify_gate.py repo)")
+        failures.append("Missing required 阶段 6 full-repo gate receipt: reports/repo_gate_receipt.json (run go_verify_gate.py repo)")
 
     skill_builtin = _is_skill_builtin_locked(doc)
     gen_choice = str(((doc.get("decisions") or {}).get("generator_route") or {}).get("choice", "")).strip()
@@ -1179,9 +1428,46 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
         for idx, fx in enumerate(doc["fixes"], 1):
             lines.append(f"{idx}. [{fx['time']}] **{fx['summary']}**：根因：{fx['root_cause']}；处理：{fx['action']}")
 
+    switch_items = doc.get("switch_items") or []
+    if switch_items:
+        lines += [
+            "",
+            "## 七、依赖切换（阶段 3）",
+            "",
+            "| 依赖 | 切换方式 | 目标 | 状态 | 备注 |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for item in switch_items:
+            lines.append(
+                f"| `{item.get('dep', '')}` | {item.get('kind', '-')} | {item.get('target') or '-'} | "
+                f"{item.get('status', '-')} | {item.get('note', '')} |"
+            )
+
     summary_path = reports / "migration_summary_report.md"
     summary_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return summary_path
+
+
+def _write_user_decisions_markdown(doc: Dict[str, Any], work_dir: Path) -> Optional[Path]:
+    decisions = doc.get("decisions") or {}
+    if not decisions:
+        return None
+    reports = work_dir / "reports"
+    reports.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# 用户决策记录（阶段 3）",
+        "",
+        "| 决策 ID | 选择 | 问题 | 备注 | 记录时间 |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for key, val in decisions.items():
+        lines.append(
+            f"| `{key}` | **{val.get('choice', '')}** | {val.get('question', '')} | "
+            f"{val.get('note', '')} | {val.get('recorded_at', '')} |"
+        )
+    out = reports / "user_decisions.md"
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out
 
 
 def _resolve_repo_receipt_start(work_dir: Optional[Path]) -> Optional[str]:
@@ -1235,28 +1521,26 @@ def _close_open_phases(doc: Dict[str, Any], work_dir: Optional[Path] = None) -> 
     now = now_iso()
     phases = doc["phases"]
     repo_start = _clamp_phase_ts(_resolve_repo_receipt_start(work_dir), None, now)
-    existing_ph5_start = (phases.get("5") or {}).get("start")
-    ph5_start = _clamp_phase_ts(existing_ph5_start or repo_start, None, now) or now
+    ph6 = phases.setdefault("6", {})
+    ph6_start = _clamp_phase_ts(ph6.get("start") or repo_start, None, now) or now
 
-    ordered = ("1", "2", "3", "4")
-    for idx, ph_id in enumerate(ordered):
-        ph = phases.get(ph_id)
-        if not ph or not ph.get("start") or ph.get("end"):
+    prev = doc.get("created_at") or now
+    for ph_id in PHASE_IDS[:-1]:
+        ph = phases.setdefault(ph_id, {})
+        if not ph.get("start"):
+            ph["start"] = prev
+        prev = ph.get("end") or ph.get("start") or now
+
+    for idx, ph_id in enumerate(PHASE_IDS[:-1]):
+        ph = phases[ph_id]
+        if ph.get("end"):
             continue
-        next_boundary = ph5_start
-        for later_id in ordered[idx + 1:]:
-            later_start = (phases.get(later_id) or {}).get("start")
-            if later_start:
-                next_boundary = later_start
-                break
-        ph["end"] = _clamp_phase_ts(next_boundary, ph.get("start"), now) or now
+        nxt = phases.get(PHASE_IDS[idx + 1]) or {}
+        boundary = nxt.get("start") or ph6_start
+        ph["end"] = _clamp_phase_ts(boundary, ph.get("start"), now) or now
 
-    ph5 = phases.setdefault("5", {})
-    ph5.setdefault("start", ph5_start)
-    ph5["end"] = now
-
-
-_close_phase4_and_5 = _close_open_phases
+    ph6["start"] = ph6_start
+    ph6["end"] = now
 
 
 def _auto_render_operator_report(work_dir: Path, doc: Optional[Dict[str, Any]] = None) -> Optional[Path]:
@@ -1282,6 +1566,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         save_state(args.work_dir, doc)
         proj = args.project_root or (args.work_dir / "source")
         _write_summary_markdown(doc, args.work_dir, proj)
+        _write_user_decisions_markdown(doc, args.work_dir)
         op_rep = _auto_render_operator_report(args.work_dir, doc)
         if op_rep is not None:
             res["operator_report"] = str(op_rep)
@@ -1304,6 +1589,7 @@ def cmd_render(args: argparse.Namespace) -> int:
         _auto_render_operator_report(args.work_dir, doc)
 
     summary_path = _write_summary_markdown(doc, args.work_dir, proj)
+    _write_user_decisions_markdown(doc, args.work_dir)
     print(str(summary_path))
     return 0
 
@@ -1319,7 +1605,7 @@ def main() -> int:
 
     p_ph = sub.add_parser("phase")
     p_ph.add_argument("--work-dir", required=True, type=Path)
-    p_ph.add_argument("--phase", required=True)
+    p_ph.add_argument("--phase", required=True, choices=list(PHASE_IDS), help="Stage id 1-6 (1 环境检测, 2 依赖分析, 3 确认与切换, 4 基线与排序, 5 并行验证, 6 回归交付)")
     p_ph.add_argument("--event", required=True, choices=["start", "end", "abort"])
 
     p_tr = sub.add_parser("set-track")
@@ -1329,9 +1615,22 @@ def main() -> int:
 
     p_dec = sub.add_parser("decision")
     p_dec.add_argument("--work-dir", required=True, type=Path)
-    p_dec.add_argument("--id", required=True)
+    p_dec.add_argument("--id", required=True, help="Pending item id (env_* from 阶段 1, dep_* from 阶段 2) or decision key")
     p_dec.add_argument("--choice", required=True)
+    p_dec.add_argument("--question", help="Original question text, rendered into reports/user_decisions.md")
     p_dec.add_argument("--note")
+
+    p_sw = sub.add_parser("switch")
+    p_sw.add_argument("--work-dir", required=True, type=Path)
+    p_sw.add_argument("--action", required=True, choices=["plan", "record", "verify", "rollback"])
+    p_sw.add_argument("--dep", help="Dependency name as recorded in stage_2_switch_list.md")
+    p_sw.add_argument("--project-root", type=Path)
+    p_sw.add_argument("--kind", choices=["replace", "branch", "url", "path", "remove", "skip"], help="Switch kind for --action plan")
+    p_sw.add_argument("--target", help="ARM branch/commit, URL or path the dependency is switched to")
+    p_sw.add_argument("--files", nargs="*", help="Project-relative files the switch touches (backed up before editing)")
+    p_sw.add_argument("--result", choices=["applied", "failed"], help="Outcome for --action record")
+    p_sw.add_argument("--note")
+    p_sw.add_argument("--rollback", action="store_true", help="Restore backups when --result failed")
 
     p_conf = sub.add_parser("confirm")
     p_conf.add_argument("--work-dir", required=True, type=Path)
@@ -1416,6 +1715,7 @@ def main() -> int:
         "phase": cmd_phase,
         "set-track": cmd_set_track,
         "decision": cmd_decision,
+        "switch": cmd_switch,
         "confirm": cmd_confirm,
         "prioritize": cmd_prioritize,
         "next-target": cmd_next_target,

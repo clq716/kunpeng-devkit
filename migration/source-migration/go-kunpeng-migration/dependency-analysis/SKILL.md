@@ -7,15 +7,57 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# 阶段 2 前置：依赖与源码核对
+# 阶段 2：依赖分析与静态兼容性评估
 
-直接读取 阶段 1 产出的 `$WORK_DIR/reports/preflight.json`，避免重复执行耗时的手工 Bash 遍历：
+直接复用 阶段 1 产出的 `$WORK_DIR/reports/preflight.json`，不重复扫描项目。
 
-1. 读取免检清单：初始化并读取 `$WORK_DIR/kunpeng_confirmed.md`（不存在时从 `dependency-analysis/assets/kunpeng_confirmed_template.md` 复制）。命中清单的依赖记为待切换项，交 阶段 2 逐项确认后再切换。
+## 执行命令
+
+```bash
+python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 2 --event start
+python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
+  --project-root "$PROJECT_ROOT" \
+  --work-dir "$WORK_DIR" \
+  --from-json "$WORK_DIR/reports/preflight.json" \
+  --stage-reports 2 \
+  --confirmed "$WORK_DIR/kunpeng_confirmed.md" \
+  --dep-analysis "$WORK_DIR/reports/stage_2_analysis.json"
+python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 2 --event end
+```
+
+## 产物
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `reports/dependency_analysis_<项目名>.md` | go.mod 依赖、CGO 与 x86 专属代码、Plan 9 汇编清单、vendor 二进制、构建标签、生成器七节 |
+| `reports/stage_2_pending_items.md` | 依赖类待确认项（`dep_` 前缀 YAML 块），无项时写「无待确认项」 |
+| `reports/stage_2_switch_list.md` | 命中免检清单的待切换依赖，不生成待确认项 |
+
+## 步骤
+
+1. 免检清单：不存在 `$WORK_DIR/kunpeng_confirmed.md` 时先从 `assets/kunpeng_confirmed_template.md` 复制。
+   命中清单的依赖只进待切换清单，切换动作在 阶段 3 经用户逐项确认后执行。
 2. 核对 `preflight.json` 关键风险项：
-   - `build_system.go_mod`：检查私有模块、本地 `replace` 路径与无根多模块冲突（`multi_module_ambiguous`）；
-   - `cgo` & `vendor_binaries`：识别需源码编译/替换的 x86 `.so`/`.a`、CGO x86 intrinsics 及独立 C/C++ 文件；
-   - `generators`：只要存在可迁移 `.s`，且含 `avo` 生成源（包括 fork 或 `arm64` 生成代码）或 Sonic Native，就交由 阶段 2 请用户选定 `generator_route`（严禁纯 Go 回退）；
-   - `plan9_asm`：汇总 `amd64` `.s` 文件数、总行数、粗 ISA 分布（SSE/AVX2/AVX512/CRC32/AES/LOCK）及缺失 `_arm64.s` 清单；
-   - `build_tags`：登记 `not_arm64_files`、`bare_not_amd64_files` 及 `negative_fallback_files`（如 `noasmtest`/`purego`），供 阶段 3 负向标签互斥修复使用。
-3. 汇总待确认项：将全部 `confirmation_blockers` 与依赖决策交主控在 阶段 2 一次性提问确认。
+   - `build_system.go_mod`：私有模块、本地 `replace` 路径与无根多模块冲突（`multi_module_ambiguous`）；
+   - `cgo` 与 `vendor_binaries`：需源码编译或替换的 x86 `.so`/`.a`、CGO x86 intrinsics 及独立 C/C++ 文件；
+   - `generators`：存在可迁移 `.s` 且含 `avo` 生成源或 Sonic Native 时，交 阶段 3 请用户选定 `generator_route`（严禁纯 Go 回退）；
+   - `plan9_asm`：汇总 `amd64` `.s` 文件数、行数、ISA 分布与缺失 `_arm64.s` 清单；
+   - `build_tags`：登记 `not_arm64_files`、`bare_not_amd64_files` 与 `negative_fallback_files`，供 阶段 4 负向标签互斥修复使用。
+3. 逐模块静态结论：把每个外部模块的结论写入 `$WORK_DIR/reports/stage_2_analysis.json` 后重渲染报告。
+   ```json
+   {
+     "modules": [
+       {"name": "example.org/priv", "version": "v1.2.0", "verdict": "未知待验证",
+        "evidence": "私有仓库，无本地源码", "priority": "P1"}
+     ],
+     "notes": ["本地 replace 指向的路径缺失，见待确认项"]
+   }
+   ```
+   `verdict` 只写「静态未见架构障碍 / 存在候选实现 / 架构不匹配 / 未知待验证」并注明证据来源；未验证不得写成通过。
+4. 补充待确认项：脚本已覆盖生成器路线、CGO 策略、多模块范围、x86 预编译二进制、缺失 replace、独立 C/C++ 六类；模型可按同一 YAML 格式追加条目。
+
+## 执行边界
+
+- 只读：不编译、不链接、不生成代码、不运行探针、不下载依赖、不修改 `PROJECT_ROOT` 与 `SOURCE_ROOT`。
+- 不向用户提问：全部待确认项写入 `stage_2_pending_items.md`，由主控在 阶段 3 统一提问。
+- 证据不足即记「未知待验证」并写明缺失条件；存在待验证项不妨碍本阶段完成。

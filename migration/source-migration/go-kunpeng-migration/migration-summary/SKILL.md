@@ -7,7 +7,7 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# 阶段 5 收尾：交付校验、报告生成与补丁导出
+# 阶段 6 收尾：交付校验、报告生成与补丁导出
 
 严禁中途停工并生成 `CONTINUATION_NOTES.md`，最终交付严禁使用 `migration_workspace.py patch --allow-partial` 绕过检查。当全仓库双架构回归通过（产出 `$WORK_DIR/reports/repo_gate_receipt.json`）后，按以下步骤完成交付：
 
@@ -22,7 +22,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" gate \
 
 校验目标包括：`required_targets` 全部结案（无 `pending`/`in_progress`）、`accel_tag_targets` 全部完成、`repo_gate_receipt.json` 存在且通过（含 `migrated` 目标时缺失即阻断）。
 
-同时校验全部已迁移内核 `.abi0` 与 Go 1.16+ 双标签通过、无未修性能回归且原始源码未变。通过时按回执拆分阶段 4/5 计时，并生成或刷新两份报告。
+同时校验全部已迁移内核 `.abi0` 与 Go 1.16+ 双标签通过、无未修性能回归且原始源码未变。通过时按回执拆分阶段 5/6 计时，并生成或刷新两份报告。
 
 ## 2. 报告自动生成与按需重渲染
 
