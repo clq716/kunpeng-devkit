@@ -2,7 +2,7 @@
 name: source-migration-scan
 description: 当需要改造 Go 项目源码以兼容 Linux ARM64（修复构建配置、build tags 互斥、CGO 架构宏或接入 ARM64 汇编与向量优化）时使用本 Skill（即使只说解决 ARM64 编译报错或补齐汇编也应触发）。不适用于首次环境预检或最终补丁导出。
 license: MulanPSL-2.0
-compatibility: 需要 Go、Python 3.9+ 与 git；汇编转译需 Clang/LLVM，CGO 扫描需 DevKit CLI。
+compatibility: 需要 Go、Python 3.9+ 与 git；汇编生成需支持 `--go-frame` 的定制 LLVM19 与 `asm2arm_tool`，CGO 扫描需 DevKit CLI。
 metadata:
   author: Kunpeng DevKit
 ---
@@ -22,9 +22,9 @@ metadata:
 ## 2. 按阶段 3 锁定的路径处理生成器
 
 按阶段 3 写入 `migration_state.json` 的 `track` 和 `decisions.generator_route` 执行（该选择优先于目标仓库 `AGENTS.md` 的默认约定，严禁未经确认擅自切换路径）：
-* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md) 仅通过 `asm2arm_tool` 生成并接入 NEON / 按需 SVE 产物，不手改生成物。
-* `generator_route == avo`（且 `track == generator`）：按 [avo-generation.md](references/avo-generation.md) 对 `generated_by == avo` 目标重新生成 `*_arm64.s`；同仓非 `avo` 手写 `.s` 仍进第 4 节 `c2plan9` 流程。
-* `generator_route == skill-builtin`（或无生成器、`track == perf-kernel`）：所有可迁移 `.s` 直接走第 4 节 `c2plan9` 流程，保持原 `*_amd64.s` 不动，新增独立的 `*_arm64.s`，严禁擅自运行 `avo`。
+* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md) 通过 `asm2arm_build.py`（`--mode JIT` / `--mode SL`）生成并接入 NEON / 按需 SVE（必传 `--vl`）产物，不手改生成物。
+* `generator_route == avo`（且 `track == generator`）：按 [avo-generation.md](references/avo-generation.md) 对 `generated_by == avo` 目标重新生成 `*_arm64.s`；同仓非 `avo` 手写 `.s` 仍进第 4 节 `asm2arm_tool --mode SL` 流程。
+* `generator_route == skill-builtin`（或无生成器、`track == perf-kernel`）：所有可迁移 `.s` 直接走第 4 节获取 C + `asm2arm_build.py --mode SL` 流程，保持原 `*_amd64.s` 不动，新增独立的 `*_arm64.s`，严禁擅自运行 `avo`。
 
 ## 3. 构建配置与 Build Tags 互斥修复（使基线构建通过）
 

@@ -1,4 +1,4 @@
-/* Parameterized single-stream table-driven bitstream decode skeleton (c2plan9).
+/* Parameterized single-stream table-driven bitstream decode skeleton (asm2arm_tool).
  * Avoids inner-loop refill branches via outer batch bound (off >= 8) and packs
  * 4 or 8 decoded bytes into GPRs before store to eliminate STRB bottlenecks.
  *

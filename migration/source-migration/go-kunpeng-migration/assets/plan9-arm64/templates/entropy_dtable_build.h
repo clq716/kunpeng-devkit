@@ -1,4 +1,4 @@
-/* Entropy distribution/decode-table builder skeleton (c2plan9).
+/* Entropy distribution/decode-table builder skeleton (asm2arm_tool).
  * Separates NEON/SVE constant fill from scalar stride symbol distribution.
  * SPDX-License-Identifier: MulanPSL-2.0
  */

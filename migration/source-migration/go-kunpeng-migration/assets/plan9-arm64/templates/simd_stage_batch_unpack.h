@@ -1,4 +1,4 @@
-/* Two-stage batch unpack + SIMD transform skeleton (c2plan9).
+/* Two-stage batch unpack + SIMD transform skeleton (asm2arm_tool).
  * Stage 1 unpacks packed metadata/bitfields into bounded L1 stack staging buffer (64 items).
  * Stage 2 runs branchless NEON Kogge-Stone prefix-sum or byte-swap over the staged batch.
  * SPDX-License-Identifier: MulanPSL-2.0

@@ -8,7 +8,7 @@
 1. 批量查表与字段解包段（可向量化）：
    - 将一批（4/8/VL 个）输入字节或 32-bit token 拆解为码表索引与附加位；
    - 查码表获取 `(code, bitLen)` 并拼接附加位（`bounded-code-concat`）。
-   - 该段可生成 `scalar`、`neon`、`sve`（含 SVE gather `svld1_gather_u32index_u32`）三档候选，经 `c2plan9.py` 编译对比。
+   - 该段可生成 `scalar`、`neon`、`sve`（含 SVE gather `svld1_gather_u32index_u32`）三档候选，经 `asm2arm_build.py --mode SL` 编译对比（SVE 必传机器 `--vl`）。
 2. 有序位流提交段（标量最优）：
    - 将批次内的 `(code, bitLen)` 按输入严格顺序追加到 64-bit 位缓冲（`building-blocks/bitbuf_ops.h` 的 `kp_bitbuf_append_lsb64`），满 64 位即执行小端 8 字节写出；
    - 相邻两项总长 ≤ 56 bit 时可先两两预合并再进位缓冲，减少一半移位与分支。
@@ -19,8 +19,8 @@
    - 8 字节宽写要求输出缓冲剩余容量 ≥ `batchReserve`（至少保留 8B～48B 安全余量），否则在当前完整批次前提前退出，不消费未提交批次，返回 `(consumed, written, residualBits, residualBitLen)` 由 Go 侧精确收尾。
 2. 超长码字回退：
    - 若单符号或合并后码长超出快速路径假设（如 > 32 bit 或 > 56 bit），整批交回标量/Go 路径处理，严禁静默截断高位。
-3. VL 无关性：
-   - SVE 候选必须使用 VLA（`svwhilelt` / `svcntw`），禁止假设 `VL == 32`（256-bit）；如需局部暂存栈缓冲，须确认栈需求 ≤ 512B（满足 Go `NOSPLIT` 约束）或由 Go 侧传入私有 scratch slice。
+3. VL 处理：
+   - SVE 候选应编写 VLA 逻辑（`svwhilelt` / `svcntw`），编译阶段必须由 `asm2arm_build.py` 注入当前机器实测 `--vl`，禁止未探测就假定 `VL == 32`（256-bit）；局部暂存缓冲过深时通过 Go 侧传入私有 scratch slice。
 
 ## 3. 差分验证要求
 

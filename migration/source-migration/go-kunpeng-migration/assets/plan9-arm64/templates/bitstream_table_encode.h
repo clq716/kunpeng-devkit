@@ -1,4 +1,4 @@
-/* Batched variable-length bitstream token/symbol encoding skeleton (c2plan9).
+/* Batched variable-length bitstream token/symbol encoding skeleton (asm2arm_tool).
  * Groups 4 table lookups + kp_code_concat_batch4_u64 commits per outer loop step.
  * SPDX-License-Identifier: MulanPSL-2.0
  */

@@ -1,14 +1,15 @@
 # 无 SVE 助记符 Go 版本的 `WORD` 编码约定
 
-> 适用范围：Go 1.16～1.26 的 `cmd/asm` 不支持 SVE 助记符（1.27 需 `GOEXPERIMENT=simd` 且默认关闭），且缺少部分标量/系统指令助记符。使用 `c2plan9.py` 处理 SVE 或缺失助记符时按需读取。
+> 适用范围：Go 1.16～1.26 的 `cmd/asm` 不支持 SVE 助记符（1.27 需 `GOEXPERIMENT=simd` 且默认关闭），且缺少部分标量/系统指令助记符。使用 `asm2arm_build.py`（`asm2arm_tool`）处理 SVE 或缺失助记符时按需读取。
 
 ## 1. 缺失助记符与生成方式
 
-实测确认 Go 汇编器缺失以下两类助记符：
+实测确认 Go 汇编器缺失以下三类写法：
 - SVE 全部指令（`go1.16`～`go1.26` 均报 `unrecognized instruction`）。
 - 标量变长移位（`LSLV`/`LSRV`/`ASRV`/`RORV`）与系统指令（`IC IVAU`）。
+- 带标签操作数的 `ADR <标签>, Rn`（实测 `go1.16.15` 拒绝，`go1.22.12` 起接受），NEON 内核经它取常量池地址。`asm2arm_build.py` 会把它改写成等价的 `WORD`，并核对两种写法汇编出的目标文件逐字节一致（输出 `adr_equivalence: identical`）。
 
-所有 `> 60` 行、含循环或 SIMD 的内核统一通过 freestanding C + `scripts/c2plan9.py`（Clang 编译 + `objdump` 提取 + `go tool asm` 核验）生成 `WORD $0x... // <disasm>`，
+所有 `> 60` 行、含循环或 SIMD 的内核统一通过 freestanding C + `scripts/asm2arm_build.py`（定制 LLVM19 `--go-frame` + `asm2arm_tool --mode SL`，生成 SVE 必传主机 `--vl`）输出 `WORD $0x...`，
 禁止手算公式推导编码后直接嵌入；仅 `<= 60` 行无循环的手写短存根可直接使用 Go 原生标量或 NEON 助记符。
 
 ## 2. `WORD` 汇编体正确性边界
@@ -24,7 +25,7 @@
 |---|---|---|
 | `rdvl x0, #1` | `0x04bf5020` | 读取当前 SVE 向量字节长度到 `X0` |
 | `ic ivau, x0` | `0xd50b7520` | 按虚拟地址失效指令缓存（`X0` 参数） |
-| `lslv` / `lsrv` | 用 `c2plan9.py`（`clang` + `objdump`）生成 | 寄存器变长移位，禁止手算替换 |
+| `lslv` / `lsrv` | 用 `asm2arm_build.py`（`asm2arm_tool`）生成 | 寄存器变长移位，禁止手算替换 |
 
 ## 4. 运行期 SVE 能力探测（规避 `AT_HWCAP` 屏蔽）
 

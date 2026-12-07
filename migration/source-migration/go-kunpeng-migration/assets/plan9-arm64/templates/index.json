@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "description": "Parameterized C99/ACLE skeleton headers compiled via c2plan9.py (extensible across algorithm domains).",
+  "description": "Parameterized C99/ACLE skeleton headers compiled via asm2arm_build.py --mode SL (extensible across algorithm domains).",
   "templates": [
     {
       "id": "bitstream-1x-decode",

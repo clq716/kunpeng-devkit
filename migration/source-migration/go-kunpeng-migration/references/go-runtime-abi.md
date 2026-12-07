@@ -77,3 +77,10 @@ func main() { println(args(0, 1, ..., 19)) }
 - `CSEL` 条件码在前、目的在后：例如 `CSEL GT, R10, R12, R12` 表示 `if GT then R10 else R12 -> R12`。
 - 变长标量移位（`LSLV`/`LSRV`/`ASRV`/`RORV`）与 `IC IVAU` 无 Go 助记符：需用 `WORD` 编码（见 [go116-word-encoding.md](../source-migration-scan/references/plan9/go116-word-encoding.md)）。
 - `NOSPLIT`/`NOFRAME` 仅适用于无调用且无栈增长需求的函数：非叶子函数或含指针局部栈必须单独核对 SP 16 字节对齐与 GC 元数据。
+
+## 7. 汇编实现的函数固定按栈传参
+
+无函数体、由 `.s` 实现的 Go 函数在标准工具链下一律走 ABI0：参数与返回值都在调用方栈帧里（符号带 `.abi0` 后缀），`//go:registerparams` 不改变这一点（实测 Go 1.22.12、1.26.11、1.27.3）。第 2 节的 R0–R15 传参只适用于编译器生成的函数。
+
+- 跳板或包装必须按 `name+N(FP)` 读写参数与返回值，再自行搬进寄存器；直接读 R0 得到的是无关的值。
+- 每个参数在栈帧里按自身对齐占位，连续的窄整数会排在一起。`asm2arm_build.py --mode SL` 生成的跳板按 8 字节槽位取参，所以内核声明里窄整数要放宽到 `int64`，见 [sl-go-binding.md](sl-go-binding.md)。

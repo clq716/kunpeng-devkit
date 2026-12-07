@@ -7,7 +7,7 @@
 目的：确认 SVE 编译与编码生成路径可用。
 
 步骤：
-1. 列出候选工具链：上游 Go（1.27+ 需 `GOEXPERIMENT=simd`，默认未开启）、以及实测推荐的 `c2plan9.py`（`clang` + `objdump` 提取 `WORD` 编码，见 [go116-word-encoding.md](go116-word-encoding.md)）。
+1. 列出候选工具链：上游 Go（1.27+ 需 `GOEXPERIMENT=simd`，默认未开启）、以及统一使用的 `asm2arm_build.py`（定制 LLVM19 + `asm2arm_tool --features=+sve --vl=<bytes>`，见 [go116-word-encoding.md](go116-word-encoding.md)）。
 2. 在候选工具链上写最小 SVE 函数：
    - `whilelt` 谓词建立循环
    - `LD1W` 谓词加载与向量 `ADD`
@@ -16,7 +16,7 @@
 4. 记录可行路线、语法差异与运行期探测方式（`prctl(PR_SVE_GET_VL)`，见 [go116-word-encoding.md](go116-word-encoding.md) §4）。
 
 判定：
-- 任一路线可行 → 可生成 SVE 候选（本 Skill 统一经 `c2plan9.py` 生成 `WORD` 编码以兼容 Go 1.16+，上游 `GOEXPERIMENT=simd` 仅记录工具链能力状态）
+- 任一路线可行 → 可生成 SVE 候选（本 Skill 统一经 `asm2arm_build.py --mode SL` 并传入实测 `--vl=<bytes>` 生成 SVE `.s`，上游 `GOEXPERIMENT=simd` 仅记录工具链能力状态）
 - 全部不可行 → SVE 候选阻塞，改用 NEON 或标量 ARM64 `.s`
 
 ## P0-2 抢占安全

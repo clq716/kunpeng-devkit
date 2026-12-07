@@ -8,7 +8,7 @@ synthesis:
   - GC pointer-write safety alerts (gc_pointer_writes)
   - Feature fingerprints: ISA tags, magic constants (CRC/xxHash/SHA/Adler/S2),
     loop/branch/jump-table stats, memory access pattern, cross-block vector regs
-  - Advisory route hints (standard-kernel / playbook / short-scalar / open-c2plan9)
+  - Advisory route hints (standard-kernel / playbook / short-scalar / open-asm2arm)
 
 Python 3.9+ compatible, stdlib only.
 """
@@ -23,6 +23,12 @@ import sys
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+try:
+    from upstream_c_sniff import sniff_asm_upstream_c
+except ImportError:
+    sniff_asm_upstream_c = None
 
 STD_KERNEL_ALIAS = {
     "crc32": "crc32c",
@@ -383,7 +389,7 @@ def suggest_routes(
         if insn_count <= 45 and not any(t in ("SSE", "AVX2", "AVX512") for t in isa_tags):
             routes.append("short-scalar-plan9")
         else:
-            routes.append("open-c2plan9")
+            routes.append("open-asm2arm")
 
     # Recommended ISA tiers based on kernel traits
     is_serial_bitstream = any(p in r for r in routes for p in ("huffman", "multi-state-entropy"))
@@ -470,6 +476,50 @@ def annotate_variant_families(briefs: List[Dict[str, Any]]) -> None:
                 dup["skip_reason"] = ""
 
 
+def annotate_c_seed_routes(briefs: List[Dict[str, Any]]) -> None:
+    """Assign deterministic C-source acquisition route after variant family classification."""
+    for b in briefs:
+        fp = b.get("fingerprints") or {}
+        isa = set(fp.get("isa_tags") or [])
+        if b.get("variant_role") == "redundant-x86-tier":
+            b["c_seed_route"] = "skip-redundant-x86-tier"
+            b["c_seed_reason"] = b.get("skip_reason") or "Redundant x86 ISA tier; merged into primary ARM64 dispatch"
+        elif b.get("fast_path"):
+            b["c_seed_route"] = "standard-kernel"
+            b["c_seed_reason"] = f"Matched verified asset {b.get('matched_standard_kernel', '')}; compile via asm2arm_build.py --mode SL (--preflight/--vl for SVE)"
+        elif b.get("upstream_c_source"):
+            ucs = b["upstream_c_source"]
+            b["c_seed_route"] = "upstream-c"
+            b["c_seed_reason"] = f"Found upstream {ucs.get('kind', 'C')} source at {ucs.get('file', '')}"
+        elif (
+            fp.get("instruction_count", 0) <= 45
+            and fp.get("natural_loop_count", 0) == 0
+            and not (isa & {"SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO"})
+        ):
+            b["c_seed_route"] = "short-scalar-plan9"
+            b["c_seed_reason"] = "Short loop-free scalar kernel (<=45 insns); write concise ARM64 Plan 9 directly"
+        elif (
+            b.get("pure_go_fallback")
+            and b.get("variant_role") != "distinct-semantic-mode"
+            and not b.get("gc_pointer_writes")
+        ):
+            b["c_seed_route"] = "go2c"
+            b["c_seed_reason"] = (
+                "Pure-Go fallback detected; run `go2c.py classify/emit` for Tier 0 scalar C "
+                "(fallback to `ghidra-decompile` if disqualified)"
+            )
+        else:
+            reasons: List[str] = []
+            if not b.get("pure_go_fallback"):
+                reasons.append("no pure-Go fallback")
+            if b.get("variant_role") == "distinct-semantic-mode":
+                reasons.append("distinct semantic mode (safe/unsafe/slack) requires verifying amd64 bounds")
+            if b.get("gc_pointer_writes"):
+                reasons.append("direct GC pointer writes in asm")
+            b["c_seed_route"] = "ghidra-decompile"
+            b["c_seed_reason"] = "; ".join(reasons) or "Complex amd64 kernel; decompile via amd64_ghidra_decompile.py"
+
+
 def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str, Any]:
     std_index = load_standard_kernel_index()
     template_index = load_template_index()
@@ -480,6 +530,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
             host_by_fn[fid] = host
 
     briefs: List[Dict[str, Any]] = []
+    sniff_cache: Dict[str, Dict[str, Any]] = {}
     for fn in cpg.get("functions", []):
         if fn.get("goarch") != "amd64":
             continue
@@ -611,9 +662,46 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
                     }
                     for t, info in kmeta["tiers"].items()
                 }
-        c2p9_rec = bool(std_match) or len(insns) > 60 or any(
+        asm2arm_rec = bool(std_match) or len(insns) > 60 or any(
             t in ("SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO") for t in isa_tags
         )
+
+        upstream_c_source: Optional[Dict[str, Any]] = None
+        asm_rel = fn.get("file", "")
+        if project_root and asm_rel and sniff_asm_upstream_c is not None:
+            if asm_rel not in sniff_cache:
+                try:
+                    sniff_cache[asm_rel] = sniff_asm_upstream_c(project_root, asm_rel)
+                except (OSError, ValueError):
+                    sniff_cache[asm_rel] = {"found": False}
+            sniff = sniff_cache[asm_rel]
+            sym_matches = sniff.get("symbol_matches") or {}
+            sym_matches_clean = {k.lstrip("·"): v for k, v in sym_matches.items()}
+            raw_sym = fn.get("name", "")
+            matched = (
+                sym_matches.get(raw_sym)
+                or sym_matches_clean.get(raw_sym.lstrip("·"))
+                or sym_matches_clean.get(go_name.lstrip("·"))
+            )
+            if matched:
+                upstream_c_source = {
+                    **matched,
+                    "generator_tool": sniff.get("generator_tool", ""),
+                }
+            elif sniff.get("found"):
+                cands = sniff.get("candidates") or []
+                explicit_cands = [c for c in cands if c.get("explicit_ref")]
+                if len(explicit_cands) == 1:
+                    c0 = explicit_cands[0]
+                    upstream_c_source = {
+                        "file": c0.get("file", ""),
+                        "func": "",
+                        "line": 1,
+                        "kind": c0.get("kind", "portable-c"),
+                        "confidence": "low",
+                        "generator_tool": sniff.get("generator_tool", ""),
+                        "evidence": sniff.get("evidence") or [],
+                    }
 
         briefs.append({
             "function_id": fid,
@@ -628,6 +716,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
                 "gc_pointer_slots": host.get("gc_pointer_slots", []),
             },
             "pure_go_fallback": fallback,
+            "upstream_c_source": upstream_c_source,
             "gc_pointer_writes": gc_writes,
             "fingerprints": {
                 "isa_tags": sorted(isa_tags),
@@ -648,10 +737,11 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
             "matched_standard_kernel": std_match,
             "fast_path": fast_path,
             "standard_kernel_sources": std_sources,
-            "c2plan9_recommended": c2p9_rec,
+            "asm2arm_recommended": asm2arm_rec,
         })
 
     annotate_variant_families(briefs)
+    annotate_c_seed_routes(briefs)
     distinct_primary = []
     seen_fam = set()
     for b in briefs:
@@ -713,12 +803,22 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             srcs = ", ".join(f"{t}={info['src']}" for t, info in (b.get("standard_kernel_sources") or {}).items())
             lines.append(
                 f"- **FAST PATH (Standard Kernel)**: LOCKED tiers=`{', '.join(b['recommended_tiers'])}` "
-                f"({srcs}) — compile ONLY declared asset C file(s) via c2plan9.py; do NOT invent extra tiers!"
+                f"({srcs}) — compile ONLY declared asset C file(s) via `asm2arm_build.py --mode SL` (pass `--preflight`/`--vl` for SVE); do NOT invent extra tiers!"
             )
         lines.append(
             f"- **Advisory Route**: `{', '.join(b['suggested_routes'])}` | "
             f"**Candidate Tiers**: `{', '.join(b['recommended_tiers'])}` | "
-            f"**c2plan9 Recommended**: `{'yes' if b.get('c2plan9_recommended') else 'no'}`"
+            f"**asm2arm Recommended**: `{'yes' if b.get('asm2arm_recommended') else 'no'}`"
+        )
+        if b.get("upstream_c_source"):
+            ucs = b["upstream_c_source"]
+            loc = f"{ucs.get('file')}:{ucs.get('line')}" if ucs.get("line") else str(ucs.get("file"))
+            lines.append(
+                f"- **Upstream C Source**: `{loc}` (`{ucs.get('func') or '-'}` | "
+                f"kind=`{ucs.get('kind')}`, confidence=`{ucs.get('confidence')}`)"
+            )
+        lines.append(
+            f"- **C Seed Route**: `{b.get('c_seed_route', 'ghidra-decompile')}` | {b.get('c_seed_reason', '')}"
         )
         lines.append("")
     return "\n".join(lines)

@@ -2,7 +2,7 @@
 name: go-kunpeng-migration
 description: 当用户需要把 Go 项目从 x86 迁到鲲鹏或其他 Linux ARM64、修复 aarch64 编译与构建标签问题、或为 x86 汇编和 CGO 补齐并优化 ARM64 实现时使用本 Skill（只说迁到 ARM 或提升 ARM64 性能也触发）。不适用于纯 C/C++、Java、SQL、Docker 镜像迁移与非 Linux/arm64 平台。
 license: MulanPSL-2.0
-compatibility: 需要 Linux/arm64（鲲鹏）目标环境（或具备 Go 交叉编译能力）、Go、Python 3.9+ 与 git；涉及 Plan 9 汇编转译需 Clang/LLVM 与 objdump，涉及 CGO 需 GCC 与 DevKit CLI。
+compatibility: 需要 Linux/arm64（鲲鹏）目标环境（或具备 Go 交叉编译能力）、Go、Python 3.9+ 与 git；涉及 Plan 9 汇编生成需支持 `--go-frame` 的定制 LLVM19 与 `asm2arm_tool`（SVE 候选需明确目标机 VL），涉及 CGO 需 GCC 与 DevKit CLI；可选天秤源码优化工具 `tiancheng` 用于 C 种子向量化建议，缺失时自动跳过。
 metadata:
   author: Kunpeng DevKit
 ---
@@ -16,7 +16,7 @@ metadata:
 3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` `.s` 必须产出并验证 `*_arm64.s`，严禁降级 `lightweight`、`simd-only` 或 `pure-go-fallback` / `na`。
 4. 前置阶段只读：阶段 1、2 只做只读探测与静态分析，严禁试编译、运行探针、安装工具或改动工作副本；待确认项汇总到阶段 3 一次问清，确认后再切换依赖。
 5. 分层验证（先快筛再全量）：阶段 4 单包先跑 `pkg --stage fast` 与 `screen` ABBA，未胜出时读 `feedback` 在预算内调优；同包目标全部胜出后合跑 1 次 `pkg --stage full` 与 `final` ABBA。严禁对负向标签叠加 `-race`。
-6. Clang `c2plan9` 转译：`> 60` 行、含循环或 SIMD 的内核必须经 freestanding C + `scripts/c2plan9.py`（默认 `--opt-level auto`）生成 `WORD $0x...` Plan 9 `.s`；严禁手改 `NOSPLIT, $0-N` 零帧头。
+6. 统一 `asm2arm` 汇编生成：`> 60` 行、含循环或 SIMD 的内核必须经 freestanding C + `scripts/asm2arm_build.py`（调用支持 `--go-frame` 的定制 LLVM19 与 `asm2arm_tool --mode SL`）生成 `WORD $0x...` Plan 9 `.s`；编译 SVE 候选必须先探测或确认目标机 SVE 向量长度 (VL) 并传入 `--vl=<bytes>`，严禁手改机器码或栈元数据。
 7. 按包串行与交付检查：阶段 4 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 或新建 worktree；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。
 8. 按需加载、保持通用、不在 Skill 内嵌自测：参考文档按触发条件读取，禁止启动时批量预读。
 
@@ -61,6 +61,13 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 产物：`reports/preflight.json`、`reports/environment_check_report.md`、`reports/stage_1_pending_items.md`。
 预检输出环境 ISA、工具链（含同级 `compat_go`）、`build_tags`、静态分类与基准清单；本阶段严禁试编译、安装工具或修改系统工具。若返回 `no_go_sources` 阻断，按 [exception-handling.md](references/exception-handling.md) 中止确认。
+预检同时读取机器级登记表 `/opt/kunpeng-migration/manifest.json`，已登记的工具由所有任务复用；报缺失时在阶段 3 获得授权后安装一次并登记，做法见 [tool-registry.md](references/tool-registry.md)。
+
+`PROJECT_GO` 是工程主 Go，取预检发现的第一个 Go，后续各阶段的 `--go` 参数都用它：
+
+```bash
+PROJECT_GO="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["host"]["tools"]["go_installations"][0]["path"])' "$WORK_DIR/reports/preflight.json")"
+```
 
 ### 阶段 2：依赖分析与静态兼容性评估（详见 [dependency-analysis/SKILL.md](dependency-analysis/SKILL.md)）
 
@@ -115,8 +122,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 | 路径 | 适用项目与用户确认 | 后续阶段 |
 | :--- | :--- | :--- |
-| `perf-kernel` | 含手写 `.s`，或含生成器但用户选 `generator_route=skill-builtin` | 阶段 4（基线构建、热点排序与按包 `c2plan9` 产出 `*_arm64.s`，严禁改跑生成器）→ 阶段 5 → 阶段 6 |
-| `generator` | 含 `avo` / Sonic Native 且用户选 `generator_route=avo|sonic-native` | 阶段 4（生成器产物用生成器重新生成，同仓手写 `.s` 走 `c2plan9`）→ 阶段 5 → 阶段 6 |
+| `perf-kernel` | 含手写 `.s`，或含生成器但用户选 `generator_route=skill-builtin` | 阶段 4（基线构建、热点排序与按包经 `asm2arm_build.py --mode SL` 产出 `*_arm64.s`，严禁改跑 `avo`）→ 阶段 5 → 阶段 6 |
+| `generator` | 含 `avo` / Sonic Native 且用户选 `generator_route=avo|sonic-native` | 阶段 4（`avo` 或 `asm2arm_build.py` 生成器产物按原路线生成，同仓手写 `.s` 走 `asm2arm_build.py --mode SL`）→ 阶段 5 → 阶段 6 |
 | `lightweight` | 纯 Go 或仅含 `hw-probe`（无任何可迁移计算 `.s`） | 阶段 4 修构建标签并完成基线构建 → 阶段 5 → 阶段 6 |
 
 ### 阶段 4：源码适配与按包优化（详见 [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md) 与 [plan9-operator-workflow.md](references/plan9-operator-workflow.md)）
@@ -138,9 +145,10 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 3. 按包串行迁移与分层验证：全程由单 Agent 在工作副本内按包串行推进，严禁派发子 Agent 或新建 worktree。
    先运行 1 次 `plan9-cfg/prepare.py`，再循环 `state_manager.py next-batch --max-parallel 1` 认领 `package_batches[0]`（无基准包先跑 `render-bench`）：
    - 摘要与资产匹配：跑 `plan9-cfg/run.py` 与 `brief.py`，只读 `*_briefs.md`（不整份读大 `.s` 或 `cpg.json`），
-     按 `matched_templates` 选用 `$SKILL_DIR/assets/plan9-arm64/` 对应资产与 `playbooks/`；涉及宿主偏移先跑 `go_layout_probe.py inspect`。
-   - 候选生成：`fast_path=true` 仅编译声明档位，自定义内核用 `c2plan9.py --opt-level auto`（传 `-I` 指向 `building-blocks` 与 `templates`），禁止编译同指纹变体；
-     核对 `NARROW_CAST` 及热点告警，未消解原因写入 `entry --note`。
+     按 `matched_templates` 选用 `$SKILL_DIR/assets/plan9-arm64/` 对应资产与 `playbooks/`，并按 `C Seed Route` 获取初版 C 到 `$WORK_DIR/build/csrc/`（标准核/上游 C 复用、`go2c.py` 或 `amd64_ghidra_decompile.py` + 模型修复，见 [c-source-generation.md](references/c-source-generation.md)），
+     工具可用时再跑 `tiancheng_vectorize.py` 取向量化候选并基于候选继续优化（见 [tiancheng-vectorization.md](references/tiancheng-vectorization.md)）；涉及宿主偏移先跑 `go_layout_probe.py inspect`。
+   - 候选生成：`fast_path=true` 仅编译声明档位，自定义内核与标准核统一经 `asm2arm_build.py build --mode SL`（传 `--preflight "$WORK_DIR/reports/preflight.json"` 自动注入机器 `--vl`）编译出 `*_arm64.s`，禁止编译同指纹变体；
+     核对 `stack_usage` 与 `-Rpass` 向量化诊断告警，未消解原因写入 `entry --note`。
    - 快筛与调优：跑 `go_verify_gate.py pkg --stage fast` 后用 `plan9_verify_entries.py scaffold` 与 `run --mode screen` 快筛；
      落选时读 `feedback` 调优。拷贝、扫描、归约主体必须生成并实测 NEON（可行时含 SVE），仅实测劣于标量才交付标量档。
    - 全量验证与登记：同包 `.s` 全部胜出后清理临时测试，合跑 1 次 `pkg --stage full`（后续目标传 `--reuse-receipt`）与 `run --mode final`，
@@ -198,11 +206,15 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | 判断 CGO/依赖/工具链兼容或修改 `kunpeng_confirmed.md` | [environment-prepare/SKILL.md](environment-prepare/SKILL.md)、[dependency-analysis/SKILL.md](dependency-analysis/SKILL.md) |
 | 阶段 3 执行依赖切换、登记免检清单或回滚 | [kunpeng-confirmed-write.md](dependency-analysis/references/kunpeng-confirmed-write.md) |
 | 弱网或离线环境准备 Go 工具链、模块缓存或 DevKit | [offline-dependencies.md](references/offline-dependencies.md) |
+| 新机器准备工具、预检报工具缺失，或要确认工具的安装位置 | [tool-registry.md](references/tool-registry.md) |
+| 用 `asm2arm_build.py --mode SL` 产出并把 `*_arm64.s`、`*_subr_arm64.go` 接入 Go 包 | [sl-go-binding.md](references/sl-go-binding.md) |
 | 项目含独立 `.c`/`.cpp` 源码（非 Go 内嵌 CGO）需委托适配 | [cpp-delegation.md](source-migration-scan/references/cpp-delegation.md) |
 | `preflight.json` 含 `generators.avo` 非空、`sonic_native == true` 或路径为 `generator` | [avo-generation.md](source-migration-scan/references/avo-generation.md)、[native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) |
 | 多档位 Go 宿主的 `.s` 归组、HWCAP 探测与 ARM64 阶梯设计 | [isa-tier-dispatch.md](source-migration-scan/references/plan9/isa-tier-dispatch.md)、[go-runtime-abi.md](references/go-runtime-abi.md) |
 | 汇编包含 `SYSCALL`/`SVC` 或直接 Linux 系统调用封装 | [linux-syscall-abi.md](source-migration-scan/references/plan9/linux-syscall-abi.md) |
-| 编写 `c2plan9` 复杂状态机、处理 `CODE_BLOAT`/`REG_SPILL` 或调优 SVE | [arm64-performance-patterns.md](source-migration-scan/references/plan9/arm64-performance-patterns.md)、[sve-idioms.md](source-migration-scan/references/plan9/sve-idioms.md)、`playbooks/*.md` |
+| 编写复杂状态机、排查向量化诊断、栈深或调优 SVE | [arm64-performance-patterns.md](source-migration-scan/references/plan9/arm64-performance-patterns.md)、[sve-idioms.md](source-migration-scan/references/plan9/sve-idioms.md)、`playbooks/*.md` |
+| 获取非标准核初版 C（上游 C 嗅探、`go2c` 判定或 Ghidra 反编译） | [c-source-generation.md](references/c-source-generation.md) |
+| C 种子已落盘，需用天秤取得 NEON/SVE 向量化候选或基于候选继续优化 | [tiancheng-vectorization.md](references/tiancheng-vectorization.md) |
 | 查询特定 amd64→arm64 指令等价写法 | 直接运行 `scripts/isa_lookup.py` 查询 CSV（禁止手翻大表） |
 | 遇到编译、链接、`-race` 或 Go 1.16 `asm` 报错 | [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md) |
 

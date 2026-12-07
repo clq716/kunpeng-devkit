@@ -1,9 +1,8 @@
-/* Parameterized LZ rolling-hash block encoder skeleton (c2plan9).
+/* Parameterized LZ rolling-hash block encoder skeleton (asm2arm_tool).
  *
  * Enforces 32-bit+ table element width via _Static_assert to structurally prevent
  * uint16_t position truncation regressions on >64KB inputs, keeps fast literal copy
- * inline via NEON, and isolates slow literal/copy emitters cleanly so c2plan9 --batch
- * deduplicates shared static helpers across hash/offset variants.
+ * inline via NEON, and isolates slow literal/copy emitters cleanly across variants.
  *
  * SPDX-License-Identifier: MulanPSL-2.0
  */
@@ -44,7 +43,7 @@ static inline void kp_lz_copy_literals_fast(uint8_t *dst, const uint8_t *src, in
     kp_copy_nonoverlap_neon(dst, src, length);
 }
 
-/* Shared helper for varint / length encoding (deduplicated across --batch variants by c2plan9). */
+/* Shared helper for varint / length encoding. */
 static uint8_t * __attribute__((noinline)) kp_lz_emit_uvarint(uint8_t *dst, uint64_t v) {
     while (v >= 0x80u) {
         *dst++ = (uint8_t)(v | 0x80u);

@@ -19,5 +19,5 @@
 
 ## 2. 真向量化审计要求
 
-- 使用 `armv8-a+simd` 或 `+sve` 编译后，确认 `c2plan9.py` 输出无 `FAKE_SIMD_TIER` 与 `VECTORIZATION_MISSED` 告警。
+- 使用 `armv8-a+simd` 或 `+sve`（传实测 `--vl`）编译后，确认 `asm2arm_build.py` 输出无 `VECTORIZATION_MISSED` 告警。
 - SVE 档实测未必优于 NEON，必须在目标鲲鹏服务器上对比 `scalar / neon / sve` 三档实测吞吐后再定档。

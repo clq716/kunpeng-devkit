@@ -1,4 +1,4 @@
-/* Freestanding ARM64 bit-buffer micro-kernels for c2plan9 / Playbook synthesis.
+/* Freestanding ARM64 bit-buffer micro-kernels for asm2arm_tool / Playbook synthesis.
  * SPDX-License-Identifier: MulanPSL-2.0
  */
 #ifndef KUNPENG_BITBUF_OPS_H

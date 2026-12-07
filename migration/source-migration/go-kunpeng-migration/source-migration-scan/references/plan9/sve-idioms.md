@@ -1,10 +1,10 @@
-# SVE VLA 内核编写与优化要点（`c2plan9` 路径）
+# SVE 内核编写与优化要点（`asm2arm_tool` + `--vl` 路径）
 
-> 适用范围：通过 freestanding C（`<arm_sve.h>` ACLE）+ `scripts/c2plan9.py` 编写或调优 SVE 变长向量（VLA）候选时按需读取。
+> 适用范围：通过 freestanding C（`<arm_sve.h>` ACLE）+ `scripts/asm2arm_build.py --mode SL --tier sve`（必传真实 `--vl`）编写或调优 SVE 候选时按需读取。
 
-## 1. VLA 基本约束
+## 1. VLA 与机器 VL 约束
 
-- 使用 `svwhilelt_*` 建立谓词、用 `svcntb()` / `svcntw()` / `svcntd()` 获取步长，禁止硬编码 `VL` 或使用定宽向量假设。
+- 编译与传参时必须先由 `preflight_scan.py` 或 `prctl(PR_SVE_GET_VL)` 获取当前机器 SVE VL，并传入 `--vl=<bytes>`（`16`/`32`/`64`）；C 源码仍应使用 `svwhilelt_*` 建立谓词与 `svcntb()`/`svcntw()`/`svcntd()` 推进步长，避免在算法内部写死宽度。
 - 谓词加载使用 `z`（zeroing），谓词存储与标量条件写回保持语义对应，避免未活跃 lane 污染输出。
 - 循环体内严禁外部 `CALL`：Go 异步抢占只恢复通用寄存器和 V 寄存器低 128 位，不保存 Z 高位和 P 寄存器。
 - FMA 融合结构跟随源实现：若源侧为分立乘法与加法且契约要求逐比特一致，禁止擅自合并为单次舍入的 FMA。

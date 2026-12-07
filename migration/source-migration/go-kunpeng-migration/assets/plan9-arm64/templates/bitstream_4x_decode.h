@@ -1,4 +1,4 @@
-/* Parameterized 4-stream independent-register bitstream decode skeleton (c2plan9).
+/* Parameterized 4-stream independent-register bitstream decode skeleton (asm2arm_tool).
  * Keeps all 4 stream cursors/containers/consumed counters in independent local
  * variables mapped to ARM64 GPRs (27 GPRs available) and interleaves decode +
  * tail-unchecked refill across streams to hide L1/table load latency.

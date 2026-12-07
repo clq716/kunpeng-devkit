@@ -20,7 +20,12 @@
 | `preflight_scan.py` 报错或返回 `no_go_sources` | 立即中止并提示确认是否为 Go 仓库，不进入阶段 2。 | 核实路径或改用对应语言 Skill |
 | `go_verify_gate.py profile` 返回空基准或 0% 采样 | 严禁跳过汇编改造；按 `.s` 文件行数降序排队。 | 阶段 4 内用 `render-bench` 补标准微基准 |
 | `plan9-cfg/prepare.py` 在弱网/离线环境失败 | 禁止静默降级；转读 [offline-dependencies.md](offline-dependencies.md)。 | 指向主机已有 `Go >= 1.23` 或 tarball 并传 `--build-go` |
-| `c2plan9.py` 缺 Clang、报签名错位或外部 `BL` 调用 | 缺 Clang 在阶段 3 询问安装；签名错位对齐 Go/C 位宽；外部 `BL` 移回 Go 宿主层（同文件 `static` 慢路径助手默认支持，合并栈深须 `<= 512B`）。 | 对齐签名或消除外部调用后重跑 `c2plan9.py` |
+| `asm2arm_build.py` 缺定制 LLVM19 (`--go-frame`)、`asm2arm_tool` 或缺 SVE `--vl` | 普通发行版 LLVM 不可替代；缺失时先核对登记表（[tool-registry.md](tool-registry.md)），仍缺失则在阶段 3 问清仓库地址，获准后 `setup --prefix /opt/kunpeng-migration` 安装一次；SVE 缺失 `--vl` 时传入真实机器字节长或评估 NEON | 备齐并登记工具或修正 C 原型与标签后重跑 `asm2arm_build.py` |
+| `asm2arm_build.py build --mode SL` 报 `SIG_*`、`TRAMPOLINE_MISMATCH` 或 `ADR_REENCODE_MISMATCH` | 签名无法经跳板传参，或工具产物与内核声明不一致；不得手改产物绕过 | 按 [sl-go-binding.md](sl-go-binding.md) 第 6 节改签名、C 原型或路线后重跑 |
+| `asm2arm_build.py` 输出告警 `GOASM_COMPAT_REJECTED` 或 `ADR_LABEL_KEPT` | 该内核无法在兼容版 Go 上汇编；不得忽略告警直接进入阶段 5 | 换用不触发该指令的档位；确认工程不要求该 Go 版本后用 `entry --note` 记录再继续 |
+| `go2c.py` 判定 `fallback-to-asm` 或 `needs-wrapper` | 严禁强行转译不兼容的 Go 运行时代码或绕过生成器路线。 | `needs-wrapper` 先拆 Go 包装或转 `ghidra-decompile`；`fallback-to-asm` 按 `recommended_route` 执行 |
+| `amd64_ghidra_decompile.py` 缺 JDK/Ghidra 或反编译失败 | 返回 `tool_missing` 或空/局部伪 C 时不阻塞，禁止编造未观测逻辑。 | 改读 `*_briefs.md`、`asm_graph` 与 `building-blocks/*.h` 编写 C 后送 `asm2arm_build.py` |
+| `tiancheng_vectorize.py` 缺天秤、返回 `no_candidates` 或 `failed` | 可选工具，不阻断；`no_candidates` 读 `report_html` 的未覆盖原因，`failed` 重试 1 次 | 改由模型依据 `*_briefs.md` 与 `building-blocks/*.h` 手写 NEON/SVE 后送 `asm2arm_build.py` |
 | `plan9_verify_entries.py` 噪声大或 `<128B` 退化 `> 3%` | 切 `--rounds-adaptive` 加锁复测；非单调用短核补长度 `cutoff` 并传 `--cutoff-applied`。 | 不得退回纯 Go |
 | `state_manager.py gate` 报 `not selected by ABBA (unclear)` | 候选与纯 Go 基线未决，不是回退理由。 | 用 `plan9_verify_entries.py run --mode final --rounds 10` 加轮次重跑；仍未胜出则继续调优 |
 | `state_manager.py gate` 报 `lost ABBA decisively` | 候选实测慢于纯 Go 基线。 | 读 `plan9_verify_entries.py feedback` 继续调优，严禁回退纯 Go |

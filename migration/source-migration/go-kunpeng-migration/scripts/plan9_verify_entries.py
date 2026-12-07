@@ -123,12 +123,12 @@ def load_variant(root, entry, row, baseline=False):
         check(
             baseline
             or row.get("migration")
-            in ("compatibility", "atom-only", "unapplied", "c2plan9", "standard-kernel", "playbook", "synthesized", "avo"),
+            in ("compatibility", "atom-only", "unapplied", "asm2arm", "standard-kernel", "playbook", "synthesized", "avo"),
             "Specify an installed manifest or a valid migration route",
         )
-    # C1 / v7: recipe-route and c2plan9/standard-kernel/playbook/synthesized/avo candidates
+    # C1 / v7: recipe-route and asm2arm/standard-kernel/playbook/synthesized/avo candidates
     # opt into same-entry performance comparison cleanly without legacy operator manifests.
-    v7_perf_route = row.get("migration") in ("c2plan9", "standard-kernel", "playbook", "synthesized", "avo")
+    v7_perf_route = row.get("migration") in ("asm2arm", "standard-kernel", "playbook", "synthesized", "avo")
     variant["perf_opt_in"] = (row.get("perf") is True) or (v7_perf_route and row.get("perf") is not False)
     if variant["perf_opt_in"]:
         check(not baseline, "The baseline row does not declare perf")
@@ -939,7 +939,7 @@ MODE_DEFAULTS = {
     "screen": {"rounds": 3, "benchtime": "150ms", "budget": 60.0, "min_rounds": 3, "max_rounds": 20},
     "final": {"rounds": 6, "benchtime": "300ms", "budget": 180.0, "min_rounds": 5, "max_rounds": 100},
 }
-V7_CANDIDATE_MIGRATIONS = {"operator", "c2plan9", "standard-kernel", "playbook", "synthesized"}
+V7_CANDIDATE_MIGRATIONS = {"operator", "asm2arm", "standard-kernel", "playbook", "synthesized"}
 
 
 def _norm_pkg_dir(pkg: Any) -> str:
@@ -949,9 +949,8 @@ def _norm_pkg_dir(pkg: Any) -> str:
 def _match_status_section(results, state_doc):
     """算子库匹配情况 + 待验证汇总（数据来自 state_doc 与验证记录）。"""
     buckets = {
-        "标准内核 / c2plan9 转译": [],
+        "标准内核 / asm2arm_tool 生成": [],
         "avo 生成器产物": [],
-        "Sonic Native 生成": [],
         "手写 Plan 9": [],
         "豁免（hw-probe / na）": [],
     }
@@ -964,12 +963,10 @@ def _match_status_section(results, state_doc):
         blob = f"{t.get('route', '')} {t.get('generated_by', '')}".lower()
         if t.get("status") == "na" or t.get("kernel_kind") == "hw-probe":
             buckets["豁免（hw-probe / na）"].append(tid)
-        elif t.get("c2plan9_generated"):
-            buckets["标准内核 / c2plan9 转译"].append(tid)
+        elif t.get("asm2arm_generated") or "sonic" in blob or "asm2arm" in blob or "standard-kernel" in blob:
+            buckets["标准内核 / asm2arm_tool 生成"].append(tid)
         elif "avo" in blob:
             buckets["avo 生成器产物"].append(tid)
-        elif "sonic" in blob or "asm2arm" in blob:
-            buckets["Sonic Native 生成"].append(tid)
         else:
             buckets["手写 Plan 9"].append(tid)
 
@@ -1317,7 +1314,7 @@ def scaffold(tree, out, candidates, baseline_id=BASELINE_ID, go="go", tests=None
             for name in cand["files"]:
                 _install_file(tree / name, cand_tree / name)
             first_tree = first_tree or cand_tree
-            rows.append({"id": cand["id"], "tree": f"trees/{tree_name}", "migration": "c2plan9", "tier": cand["tier"]})
+            rows.append({"id": cand["id"], "tree": f"trees/{tree_name}", "migration": "asm2arm", "tier": cand["tier"]})
         if tests is not None or benchmarks is not None:
             entry_tests = list(tests or [])
             entry_benches = list(benchmarks or [])
@@ -1417,7 +1414,7 @@ TUNING_HINTS = (
     "热字段进局部标量",
     "64-bit tail64 续装",
     "ctz 移出循环",
-    "c2plan9.py --opt-level O2/Os",
+    "核对主机 SVE VL (--vl) 与热循环内联/栈帧",
     "单流 4/8B 打包写回",
 )
 

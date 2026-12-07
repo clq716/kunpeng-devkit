@@ -1,4 +1,4 @@
-/* Size-tiered hash-table selection and 64B NEON/SVE entry zeroing skeleton (c2plan9).
+/* Size-tiered hash-table selection and 64B NEON/SVE entry zeroing skeleton (asm2arm_tool).
  * Prevents small-block encoders from paying large-table clear latency on every block call.
  * SPDX-License-Identifier: MulanPSL-2.0
  */

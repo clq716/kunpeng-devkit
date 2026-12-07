@@ -16,11 +16,12 @@
 curl -LO https://mirrors.aliyun.com/golang/go1.23.12.linux-amd64.tar.gz
 curl -LO https://mirrors.aliyun.com/golang/go1.23.12.linux-arm64.tar.gz
 
-# 迁移机：解压后指向其 bin/go 构建提取器（完全离线）
-tar -C "$WORK_DIR/build" -xzf go1.23.12.linux-arm64.tar.gz
+# 迁移机：解压到机器级目录并登记（每台机器一次，之后所有任务复用），再指向其 bin/go 构建提取器
+tar -xzf go1.23.12.linux-arm64.tar.gz -C /tmp && mv /tmp/go /opt/kunpeng-migration/go1.23.12
+python3 -B "$SKILL_DIR/scripts/tool_registry.py" register --key go_cpg --path /opt/kunpeng-migration/go1.23.12
 python3 -B "$SKILL_DIR/scripts/plan9-cfg/prepare.py" \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
-  --build-go "$WORK_DIR/build/go/bin/go"
+  --build-go /opt/kunpeng-migration/go1.23.12/bin/go
 
 # 验证零网络：成功后 cache/modules 必须为空
 find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 期望 0
@@ -35,10 +36,10 @@ find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 期望 0
 
 | 依赖 | 用途 | 获取方式 | 迁移机消费方式 |
 |---|---|---|---|
-| `Go >= 1.23` 工具链 tarball（主机 Go 过旧时） | 提取器构建 | `https://mirrors.aliyun.com/golang/go1.23.12.linux-<arch>.tar.gz`（备选 golang.google.cn/dl） | `--build-go <解压路径>/bin/go` |
-| 项目指定 Go 版本 tarball | 项目编译/测试（阶段 1 检测） | `https://mirrors.aliyun.com/golang/go<版本>.linux-arm64.tar.gz` | 解压至 `$WORK_DIR/build/`，`GOROOT`/`PATH` 注入 |
-| DevKit CLI tarball（aarch64） | 阶段 4 DevKit 扫描 | 见 [devkit-download.md](../source-migration-scan/references/devkit-download.md)；本地已有包优先，华为云镜像 `kunpeng/archive/DevKit/Packages/` 兜底 | 解压取 `devkit`，`$WORK_DIR/devkit/` |
-| benchstat（amd64+arm64 静态二进制） | 端到端基准对比 | `GOPROXY=https://goproxy.cn,https://goproxy.io go install golang.org/x/perf/cmd/benchstat@latest` 后拷出二进制 | 放 `PATH` 或 `$WORK_DIR/build/bin/` |
+| `Go >= 1.23` 工具链 tarball（主机 Go 过旧时） | 提取器构建 | `https://mirrors.aliyun.com/golang/go1.23.12.linux-<arch>.tar.gz`（备选 golang.google.cn/dl） | 解压到 `/opt/kunpeng-migration/go<版本>/` 后 `tool_registry.py register --key go_cpg` |
+| 项目指定 Go 版本 tarball | 项目编译/测试（阶段 1 检测） | `https://mirrors.aliyun.com/golang/go<版本>.linux-arm64.tar.gz` | 解压到机器级目录后 `tool_registry.py go-add --path <目录>`，不要全局设置 `GOROOT` |
+| DevKit CLI tarball（aarch64） | 阶段 4 DevKit 扫描 | 见 [devkit-download.md](../source-migration-scan/references/devkit-download.md)；本地已有包优先，华为云镜像 `kunpeng/archive/DevKit/Packages/` 兜底 | 解压取 `devkit`，`tool_registry.py register --key devkit --path <devkit>` |
+| benchstat（amd64+arm64 静态二进制） | 端到端基准对比 | `GOPROXY=https://goproxy.cn,https://goproxy.io go install golang.org/x/perf/cmd/benchstat@latest` 后拷出二进制 | `tool_registry.py register --key benchstat --path <benchstat>`，或放进 `PATH` |
 | 项目 Go 模块依赖 | 阶段 4 起的编译与测试 | `GOPROXY=https://goproxy.cn,https://goproxy.io go mod download all`（在工作副本执行，覆盖 amd64/arm64） | 打包 `$GOMODCACHE` 到 `downloads/gomodcache/`；迁移机 `GOPROXY=off` 使用 |
 | CGO 的 ARM 依赖库 | CGO 项目（阶段 2 列出） | 阶段 2 依赖分析报告的待确认项 | `downloads/` |
 
@@ -57,9 +58,12 @@ tar -czf gomodcache.tar.gz -C "$(go env GOMODCACHE)/.." "$(basename "$(go env GO
 # 模块缓存（项目依赖离线化）
 GOMODCACHE="$WORK_DIR/downloads/gomodcache/pkg/mod" GOPROXY=off <go> build ./...
 
-# 工具链
-export GOROOT="$WORK_DIR/build/go" && export PATH="$GOROOT/bin:$PATH"
+# 工具链：把需要的那一版 Go 的 bin 放进 PATH。不要全局 export GOROOT，
+# 它会让机器上所有版本的 go 共用一个根目录
+PATH="/opt/kunpeng-migration/go<版本>/bin:$PATH" go version
 ```
+
+工具本体的安装位置与登记方式见 [tool-registry.md](tool-registry.md)。
 
 ## 4. 失败处理
 

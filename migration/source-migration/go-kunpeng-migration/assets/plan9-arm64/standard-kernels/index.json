@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "description": "Zero-host-coupling standard ARM64 kernels compiled via c2plan9.py (Clang -> Go 1.16+ Plan 9 .s). Pass -I <assets>/building-blocks when compiling.",
+  "description": "Zero-host-coupling standard ARM64 kernels compiled via asm2arm_build.py --mode SL (Custom LLVM19 + asm2arm_tool -> Go 1.16+ Plan 9 .s). Pass -I <assets>/building-blocks when compiling.",
   "kernels": [
     {
       "id": "u64-sum",

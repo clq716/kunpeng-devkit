@@ -16,9 +16,9 @@
 DEVKIT_MIRROR_DIR="https://mirrors.huaweicloud.com/kunpeng/archive/DevKit/Packages/"
 # 具体版本文件名以镜像目录列表或鲲鹏 DevKit 官方文档为准（DevKit-CLI-*-Linux-Kunpeng.tar.gz）
 
-# 下载到工作目录
-mkdir -p $WORK_DIR/devkit
-cd $WORK_DIR/devkit
+# 下载到机器级目录（每台机器安装一次，之后所有任务复用；已登记时先运行 tool_registry.py list 核对）
+DEVKIT_HOME=/opt/kunpeng-migration/devkit
+mkdir -p "$DEVKIT_HOME" && cd "$DEVKIT_HOME"
 
 # 下载 DevKit CLI 包（替换为实际最新版本链接）
 wget -q "<DevKit-CLI 下载链接>" -O DevKit-CLI-Linux-Kunpeng.tar.gz
@@ -26,8 +26,9 @@ wget -q "<DevKit-CLI 下载链接>" -O DevKit-CLI-Linux-Kunpeng.tar.gz
 # 解压
 tar -xzf DevKit-CLI-Linux-Kunpeng.tar.gz
 
-# 查找 devkit 可执行文件
-DEVKIT=$(find $WORK_DIR/devkit -name "devkit" -type f | head -1)
+# 查找 devkit 可执行文件并登记，之后的预检与各阶段直接复用
+DEVKIT=$(find "$DEVKIT_HOME" -name "devkit" -type f | head -1)
+python3 -B "$SKILL_DIR/scripts/tool_registry.py" register --key devkit --path "$DEVKIT"
 echo "DEVKIT=$DEVKIT"
 ```
 

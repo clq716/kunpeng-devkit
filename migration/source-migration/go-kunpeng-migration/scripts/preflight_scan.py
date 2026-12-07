@@ -42,6 +42,25 @@ except ImportError:
         "node_modules", ".venv", "venv", "__pycache__", ".cache",
     })
 
+try:
+    from upstream_c_sniff import sniff_asm_upstream_c
+except ImportError:
+    sniff_asm_upstream_c = None
+
+try:
+    from asm2arm_build import (
+        detect_host_vl as _asm2arm_detect_vl,
+        resolve_toolchain as _asm2arm_resolve_tc,
+    )
+except ImportError:
+    _asm2arm_detect_vl = None
+    _asm2arm_resolve_tc = None
+
+try:
+    from tiancheng_vectorize import detect_tiancheng as _tiancheng_detect
+except ImportError:
+    _tiancheng_detect = None
+
 MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
 
 ISA_PATTERNS = {
@@ -140,18 +159,31 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             if m:
                 cpu_model = m.group(1).strip()
 
-    sve_vl_bytes: Optional[int] = None
-    vl_file = Path("/proc/sys/abi/sve_default_vector_length")
-    if vl_file.is_file():
-        try:
-            sve_vl_bytes = int(vl_file.read_text(encoding="utf-8").strip())
-        except (OSError, ValueError):
-            sve_vl_bytes = None
+    if _asm2arm_detect_vl is not None:
+        vl_info = _asm2arm_detect_vl()
+        sve_vl_bytes: Optional[int] = vl_info.get("vl_bytes")
+        sve_vl_bits: Optional[int] = vl_info.get("vl_bits")
+        sve_vl_source: str = str(vl_info.get("vl_source") or "unknown")
+        if vl_info.get("sve_supported") and "sve" not in features:
+            features = sorted(set(features + ["sve"]))
+    else:
+        sve_vl_bytes = None
+        vl_file = Path("/proc/sys/abi/sve_default_vector_length")
+        sve_vl_source = "unknown"
+        if vl_file.is_file():
+            try:
+                sve_vl_bytes = int(vl_file.read_text(encoding="utf-8").strip())
+                sve_vl_source = "procfs"
+            except (OSError, ValueError):
+                sve_vl_bytes = None
+        sve_vl_bits = sve_vl_bytes * 8 if sve_vl_bytes else None
 
     def find_tool(manifest_keys: List[str], candidates: List[str]) -> Optional[str]:
         for k in manifest_keys:
             val = manifest.get(k)
-            if isinstance(val, str) and val and os.access(val, os.X_OK):
+            # A registry value may name an install root (JDK, Ghidra); those are expanded in
+            # `candidates`, so only a plain executable counts here.
+            if isinstance(val, str) and val and os.path.isfile(val) and os.access(val, os.X_OK):
                 return val
         for c in candidates:
             if "/" in c:
@@ -166,9 +198,23 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
     go_bins: List[Dict[str, str]] = []
     seen_go: set = set()
     go_candidates = [shutil.which("go")]
+
+    def _go_entry(val: Any) -> Optional[str]:
+        # A manifest value may name the `bin/go` executable or the Go root directory.
+        if not isinstance(val, str) or not val:
+            return None
+        vp = Path(os.path.expanduser(val))
+        return str(vp / "bin" / "go") if vp.is_dir() else val
+
     for k in ("go", "go_cpg"):
-        if manifest.get(k):
-            go_candidates.append(manifest[k])
+        entry = _go_entry(manifest.get(k))
+        if entry:
+            go_candidates.append(entry)
+    registered = manifest.get("go_extra")
+    for extra in (registered if isinstance(registered, list) else [registered]):
+        entry = _go_entry(extra)
+        if entry:
+            go_candidates.append(entry)
     for pattern_root in (Path("/usr/local"), Path("/opt"), Path("/opt/kunpeng-migration")):
         if pattern_root.is_dir():
             for child in sorted(pattern_root.glob("go*")):
@@ -207,7 +253,8 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             if sv and primary_ver and (sv[0], sv[1]) < (primary_ver[0], primary_ver[1]) and (sv[0], sv[1]) >= (1, 16):
                 parsed_bins.append((sv, gb_info["path"]))
         if parsed_bins:
-            parsed_bins.sort(key=lambda item: item[0])
+            # Closest version below the primary one: the one most likely to still satisfy go.mod.
+            parsed_bins.sort(key=lambda item: item[0], reverse=True)
             compat_go = parsed_bins[0][1]
 
     clang_path = find_tool(
@@ -232,6 +279,67 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
     )
     qemu_x86 = shutil.which("qemu-x86_64")
 
+    java_candidates: List[str] = []
+    for k in ("java", "jdk"):
+        val = manifest.get(k)
+        if isinstance(val, str) and val:
+            vp = Path(val)
+            java_candidates.append(str(vp / "bin" / "java") if vp.is_dir() else val)
+    if os.environ.get("JAVA_HOME"):
+        java_candidates.append(str(Path(os.environ["JAVA_HOME"]) / "bin" / "java"))
+    java_path = find_tool(["java", "jdk"], [*java_candidates, "java"])
+    java_info: Optional[Dict[str, Any]] = None
+    if java_path:
+        rc, out = run_cmd([java_path, "-version"])
+        ver_line = out.splitlines()[0] if (rc == 0 and out) else ""
+        major: Optional[int] = None
+        m_jver = re.search(r'"(\d+)(?:\.(\d+))?', ver_line) or re.search(r"\b(\d+)(?:\.(\d+))?", ver_line)
+        if m_jver:
+            first_num = int(m_jver.group(1))
+            if first_num == 1 and m_jver.group(2):
+                major = int(m_jver.group(2))
+            else:
+                major = first_num
+        java_info = {"path": java_path, "version": ver_line, "major": major}
+
+    ghidra_candidates: List[str] = []
+    for k in ("ghidra_headless", "ghidra"):
+        val = manifest.get(k)
+        if isinstance(val, str) and val:
+            vp = Path(val)
+            ghidra_candidates.append(str(vp / "support" / "analyzeHeadless") if vp.is_dir() else val)
+    if os.environ.get("GHIDRA_INSTALL_DIR"):
+        ghidra_candidates.append(str(Path(os.environ["GHIDRA_INSTALL_DIR"]) / "support" / "analyzeHeadless"))
+    for groot in (Path("/opt/kunpeng-migration"), Path("/opt")):
+        if groot.is_dir():
+            for child in sorted(groot.glob("ghidra*"), reverse=True):
+                ah = child / "support" / "analyzeHeadless"
+                if ah.is_file():
+                    ghidra_candidates.append(str(ah))
+    ghidra_headless = find_tool(["ghidra_headless", "ghidra"], [*ghidra_candidates, "analyzeHeadless"])
+
+    tiancheng_info: Optional[Dict[str, Any]] = None
+    if _tiancheng_detect is not None:
+        try:
+            tiancheng_info = _tiancheng_detect(manifest_path)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            tiancheng_info = None
+
+    asm2arm_tc = (
+        _asm2arm_resolve_tc(work_dir=work_dir, manifest_path=manifest_path)
+        if _asm2arm_resolve_tc is not None
+        else {
+            "ready": False,
+            "missing": ["asm2arm_build"],
+            "custom_clang": None,
+            "custom_clang_version": "",
+            "supports_go_frame": False,
+            "asm2arm_tool": None,
+            "link_ld": None,
+            "cmake": shutil.which("cmake"),
+        }
+    )
+
     disk_target = work_dir if (work_dir and work_dir.exists()) else Path.cwd()
     st = shutil.disk_usage(disk_target)
 
@@ -254,6 +362,8 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "sve": "sve" in features,
             "sve2": "sve2" in features,
             "sve_vl_bytes": sve_vl_bytes,
+            "sve_vl_bits": sve_vl_bits,
+            "sve_vl_source": sve_vl_source,
             "crc32": "crc32" in features,
             "aes": "aes" in features,
             "pmull": "pmull" in features,
@@ -270,11 +380,26 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "go_installations": go_bins,
             "compat_go": compat_go,
             "clang": {"path": clang_path, "version": clang_ver} if clang_path else None,
+            "custom_llvm_clang": asm2arm_tc.get("custom_clang") if asm2arm_tc.get("supports_go_frame") else None,
+            "custom_clang_version": asm2arm_tc.get("custom_clang_version", ""),
+            "supports_go_frame": bool(asm2arm_tc.get("supports_go_frame")),
+            "asm2arm_tool": asm2arm_tc.get("asm2arm_tool"),
+            "asm2arm_link_ld": asm2arm_tc.get("link_ld"),
+            "asm2arm_ready": bool(asm2arm_tc.get("ready")),
+            "asm2arm_missing": list(asm2arm_tc.get("missing") or []),
+            "cmake": asm2arm_tc.get("cmake"),
             "objdump": objdump_path,
             "readelf": readelf_path,
             "devkit": devkit_path,
             "benchstat": benchstat_path,
             "qemu_x86_64": qemu_x86,
+            "java": java_info,
+            "ghidra_headless": ghidra_headless,
+            "tiancheng": (
+                {"path": tiancheng_info["binary"], "version": tiancheng_info.get("version", "")}
+                if tiancheng_info and tiancheng_info.get("binary")
+                else None
+            ),
             "python": platform.python_version(),
         },
         "disk_free_gb": round(st.free / (1024 ** 3), 2),
@@ -358,6 +483,7 @@ def scan_asm_file(
     pkg_go_info: Optional[List[Tuple[str, List[str]]]] = None,
     pkg_benchmarks: Optional[List[str]] = None,
     pkg_has_avo: bool = False,
+    project_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     txt = path.read_text(encoding="utf-8", errors="ignore")
     lines = txt.splitlines()
@@ -419,6 +545,31 @@ def scan_asm_file(
     has_go_fallback = bool(go_fallback_files)
     kernel_kind = classify_asm_kernel(txt, len(lines), isa_tags) if arch_hint == "amd64" else "other"
 
+    upstream_c: Optional[Dict[str, Any]] = None
+    if arch_hint == "amd64" and project_root is not None and sniff_asm_upstream_c is not None:
+        try:
+            sniff_res = sniff_asm_upstream_c(project_root, rel, text_syms)
+            if sniff_res.get("found") or sniff_res.get("generator_tool"):
+                upstream_c = {
+                    "found": bool(sniff_res.get("found")),
+                    "generator_tool": sniff_res.get("generator_tool", ""),
+                    "candidates": [
+                        {
+                            "file": c.get("file"),
+                            "kind": c.get("kind"),
+                            "explicit_ref": c.get("explicit_ref"),
+                            "has_ignore_tag": c.get("has_ignore_tag"),
+                        }
+                        for c in (sniff_res.get("candidates") or [])
+                    ],
+                    "symbol_matches": sniff_res.get("symbol_matches") or {},
+                }
+                if generated_by in ("", "unknown") and sniff_res.get("generator_tool") in ("c2goasm", "asm2plan9s"):
+                    generated_by = sniff_res["generator_tool"]
+                    is_generated = True
+        except (OSError, ValueError):
+            upstream_c = None
+
     return {
         "path": rel,
         "arch": arch_hint,
@@ -436,6 +587,7 @@ def scan_asm_file(
         "negative_tags_in_pkg": neg_tags_pkg,
         "is_generated": is_generated,
         "generated_by": generated_by,
+        "upstream_c_sources": upstream_c,
     }
 
 
@@ -652,6 +804,7 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
                 go_info_by_dir.get(rel_dir, []),
                 benchmarks_by_dir.get(rel_dir, []),
                 pkg_has_avo=(rel_dir in avo_pkg_dirs),
+                project_root=project_root,
             )
         )
 
@@ -699,8 +852,14 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
         tools = host.get("tools", {})
         if not (tools.get("go_installations") or []):
             confirmation_blockers.append("missing_go")
-        if actionable_amd64_asms and not tools.get("clang"):
-            confirmation_blockers.append("missing_clang")
+        if (actionable_amd64_asms or sonic_native) and not tools.get("asm2arm_ready"):
+            confirmation_blockers.append("missing_asm2arm_toolchain")
+        caps = host.get("capabilities") or {}
+        if (
+            caps.get("sve")
+            or (host_arch and host_arch not in ("aarch64", "arm64") and simd_asms)
+        ) and not caps.get("sve_vl_bytes"):
+            confirmation_blockers.append("missing_sve_vl")
     if has_go_or_asm and not has_root_gomod and not has_root_gowork and len(business_gomods) >= 2:
         confirmation_blockers.append("multi_module_ambiguous")
     if has_c_code:
@@ -763,14 +922,17 @@ def render_summary(doc: Dict[str, Any]) -> str:
     proj = doc["project"]
     caps = host["capabilities"]
     route = proj["routing"]
+    vl_disp = f"{caps['sve_vl_bytes']}B/{caps.get('sve_vl_bits') or '?'}b({caps.get('sve_vl_source') or '?'})" if caps.get("sve_vl_bytes") else "未知"
     lines = [
         "=== Preflight Summary ===",
         f"Host      : {host['arch']} | {host['cpu_model']} ({host['cpu_count']} CPUs) | Disk free: {host['disk_free_gb']} GB",
-        f"ISA Caps  : ASIMD={caps['asimd']} SVE={caps['sve']}(VL={caps['sve_vl_bytes']}B) SVE2={caps['sve2']} "
+        f"ISA Caps  : ASIMD={caps['asimd']} SVE={caps['sve']}(VL={vl_disp}) SVE2={caps['sve2']} "
         f"CRC32={caps['crc32']} AES={caps['aes']} PMULL={caps['pmull']} LSE={caps['atomics_lse']} DotProd={caps['asimddp']}",
         f"Tools     : Go={len(host['tools']['go_installations'])} installed | "
-        f"Clang={(host['tools']['clang'] or {}).get('path') or 'MISSING'} | "
-        f"DevKit={host['tools']['devkit'] or 'none'} | benchstat={host['tools']['benchstat'] or 'none'}",
+        f"CustomClang(--go-frame)={host['tools'].get('custom_llvm_clang') or 'MISSING'} | "
+        f"asm2arm_tool={host['tools'].get('asm2arm_tool') or 'MISSING'} | "
+        f"DevKit={host['tools']['devkit'] or 'none'} | benchstat={host['tools']['benchstat'] or 'none'} | "
+        f"tiancheng={host['tools'].get('tiancheng', {}).get('path') if host['tools'].get('tiancheng') else 'none'}",
         f"Project   : {proj['build_system']['primary']} | {proj['source_size_mb']} MB | "
         f"CGO={proj['cgo']['enabled']} | avo={len(proj['generators']['avo'])} "
         f"(arm64_cap={sum(1 for g in proj['generators']['avo'] if g.get('has_arm64_capability'))}) | "
@@ -859,17 +1021,32 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "context": "go.mod 的 go/toolchain 指令决定最低版本，低于要求会在编译阶段失败",
             })
 
-    if "missing_clang" in blockers:
+    if "missing_asm2arm_toolchain" in blockers:
+        miss = ", ".join(tools.get("asm2arm_missing") or ["custom_llvm_clang", "asm2arm_tool", "link_ld"])
         items.append({
-            "id": "env_clang",
+            "id": "env_asm2arm_toolchain",
             "category": "环境检测",
-            "question": "项目含可迁移 Plan 9 汇编，但未检测到 Clang/LLVM，无法执行 c2plan9 转译。如何处理？",
+            "question": f"项目含可迁移 Plan 9 汇编或 Native 入口，但缺少定制 LLVM19 (--go-frame) + asm2arm_tool 工具链（缺失：{miss}）。如何处理？",
             "options": [
-                {"id": "install_llvm", "label": "安装 LLVM 19（推荐）"},
-                {"id": "provide_path", "label": "我提供已安装 clang 的绝对路径"},
+                {"id": "build_from_git", "label": "我提供 asm2arm_tool 与定制 LLVM19 仓库地址，自动编译安装到工作目录（推荐）"},
+                {"id": "provide_paths", "label": "我提供本机已安装的定制 clang、asm2arm_tool 与 link.ld 绝对路径"},
                 {"id": "abort", "label": "中止"},
             ],
-            "context": "超过 60 行或含循环/SIMD 的内核必须经 freestanding C + c2plan9.py 生成 Plan 9 汇编",
+            "context": "所有 C -> ARM64 Plan 9 汇编统一由支持 -mllvm=--go-frame 的定制 LLVM19 与 asm2arm_tool 生成，普通发行版 LLVM 不可替代",
+        })
+
+    if "missing_sve_vl" in blockers:
+        items.append({
+            "id": "env_sve_vl",
+            "category": "环境检测",
+            "question": "当前环境未读到机器 SVE 向量长度 (VL)，但存在可生成 SVE 候选的目标。目标鲲鹏机器的 SVE VL 是多少？",
+            "options": [
+                {"id": "vl_32", "label": "32 字节（256-bit，鲲鹏 920B / 常见 256-bit SVE）"},
+                {"id": "vl_16", "label": "16 字节（128-bit）"},
+                {"id": "vl_64", "label": "64 字节（512-bit）"},
+                {"id": "neon_only", "label": "目标机无 SVE 或仅评估 NEON/标量档"},
+            ],
+            "context": "asm2arm_tool 编译 SVE 候选必须明确传入 --vl=<bytes>，严禁猜测默认值",
         })
 
     if proj.get("routing", {}).get("devkit_required") and not tools.get("devkit"):
@@ -961,10 +1138,10 @@ def build_stage2_pending(doc: Dict[str, Any], project_root: Path) -> List[Dict[s
             "question": "项目含 avo 或 Sonic Native 生成器，且存在可迁移 amd64 汇编。生成器产物走哪条路线？",
             "options": [
                 {"id": "avo", "label": "用 avo 重新生成 arm64 产物"},
-                {"id": "sonic-native", "label": "用 Sonic Native 工具链生成"},
-                {"id": "skill-builtin", "label": "生成器产物也走 c2plan9 转译（推荐，性能上限最高）"},
+                {"id": "sonic-native", "label": "用 Sonic Native 原配置（JIT/SL）与 asm2arm_tool 生成"},
+                {"id": "skill-builtin", "label": "统一由 Skill 获取 C 后经 asm2arm_tool --mode SL 生成（推荐，含标量/NEON/SVE 优化）"},
             ],
-            "context": "路线决定生成器产物是否进入 c2plan9 流程；选定后阶段 4 不得私自切换路径",
+            "context": "路线决定生成器产物走原工具还是 Skill 算子优化流程；选定后阶段 4 不得私自切换路径",
         })
 
     if "cgo_strategy_needed" in blockers:
@@ -1135,20 +1312,45 @@ def render_env_report(doc: Dict[str, Any]) -> str:
     lines += _md_table(
         ["工具", "状态"],
         [
-            ["Clang/LLVM", (tools.get("clang") or {}).get("path") or "缺失"],
+            [
+                "定制 LLVM19 Clang (--go-frame)",
+                tools.get("custom_llvm_clang") or (
+                    f"缺失 (--go-frame 不支持：{tools['clang']['path']})"
+                    if isinstance(tools.get("clang"), dict) and tools["clang"].get("path")
+                    else "缺失"
+                ),
+            ],
+            ["asm2arm_tool", tools.get("asm2arm_tool") or "缺失"],
+            ["asm2arm link.ld", tools.get("asm2arm_link_ld") or "缺失"],
+            ["CMake (>=3.16)", tools.get("cmake") or "缺失"],
+            ["系统 Clang", (tools.get("clang") or {}).get("path") or "缺失"],
             ["objdump", tools.get("objdump") or "缺失"],
             ["readelf", tools.get("readelf") or "缺失"],
             ["DevKit CLI", tools.get("devkit") or "缺失"],
             ["benchstat", tools.get("benchstat") or "缺失"],
             ["qemu-x86_64", tools.get("qemu_x86_64") or "缺失"],
+            [
+                "JDK (Ghidra 反编译用)",
+                f"{tools['java']['path']} ({tools['java']['version']})"
+                if isinstance(tools.get("java"), dict) and tools["java"].get("path")
+                else "缺失（可选）",
+            ],
+            ["Ghidra analyzeHeadless", tools.get("ghidra_headless") or "缺失（可选）"],
+            [
+                "天秤源码优化工具 (tiancheng)",
+                f"{tools['tiancheng']['path']} ({tools['tiancheng'].get('version') or '版本未知'})"
+                if isinstance(tools.get("tiancheng"), dict)
+                else "缺失（可选，C 种子向量化建议）",
+            ],
             ["Python", tools.get("python", "")],
         ],
     )
     lines += ["", "## 表四 目标机指令集能力", ""]
+    vl_str = f"{caps.get('sve_vl_bytes')} 字节 ({caps.get('sve_vl_bits') or '?'} bits, 来源: {caps.get('sve_vl_source') or 'unknown'})" if caps.get("sve_vl_bytes") else "未知"
     lines += _md_table(
         ["能力", "可用"],
-        [[k, "是" if v else "否"] for k, v in caps.items() if k != "sve_vl_bytes"]
-        + [["sve_default_vector_length", caps.get("sve_vl_bytes") or "未知"]],
+        [[k, "是" if v else "否"] for k, v in caps.items() if k not in ("sve_vl_bytes", "sve_vl_bits", "sve_vl_source")]
+        + [["SVE 向量长度 (VL)", vl_str]],
     )
     lines += ["", "## 表五 构建系统判定", ""]
     lines += _md_table(
