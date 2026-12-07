@@ -38,13 +38,14 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" init --work-dir "$WORK_DIR" --s
 
 > `taskId` 规则：`<源码目录名>-<YYYYMMDD-HHMMSS>`；同一秒重名时追加 `-2`、`-3` 避免冲突，保证每次迁移目录独立。`taskId` 同时写入 `reports/migration_state.json`，中断恢复时以它定位 `WORK_DIR`。
 
-**任务复用（启动检查）**：执行 `init` 前先扫描 `$TASKS_ROOT/*/reports/migration_state.json`。若存在 `source_root` 相同且阶段 1–6 未结束（无 `end`）的任务，先询问用户继续原 `taskId`（沿用 `WORK_DIR` 并跳过 `init`）还是新建任务。
+**任务复用（启动检查）**：执行 `init` 前先扫描 `$TASKS_ROOT/*/reports/migration_state.json`。若存在 `source_root` 相同且阶段 1–7 未结束（无 `end`）的任务，先询问用户继续原 `taskId`（沿用 `WORK_DIR` 并跳过 `init`）还是新建任务。
 
-`migration_workspace.py init` 遇到已存在副本会拒绝并提示 Resume，严禁删除或重建旧副本。旧版 5 阶段状态文件在读取时自动迁移到 6 阶段编号（`phase_scheme: 6`），无需手工改写。
+`migration_workspace.py init` 遇到已存在副本会拒绝并提示 Resume，严禁删除或重建旧副本。
+旧版 5 阶段与 6 阶段状态文件在读取时自动迁移到 7 阶段编号（`phase_scheme: 7`），无需手工改写。
 
 > 异常处理与反问：若用户输入缺少源码路径、目标机非鲲鹏 ARM64 或脚本报错/返回空结果，先按 [exception-handling.md](references/exception-handling.md) 反问或降级，禁止盲目猜测。
 
-## 整体流程（6 阶段 + 三条路径）
+## 整体流程（7 阶段 + 三条路径）
 
 ### 阶段 1：环境检测与准备（无子 Agent）
 
@@ -109,13 +110,13 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      [--decision generator_route=avo|skill-builtin|sonic-native]
    python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 3 --event end
    ```
-   无待确认项且无 `confirmation_blockers` 时直接 `confirm` 自动锁定，不追加额外确认。阶段 3 经用户确认的路线优先于目标仓库 `AGENTS.md` 的默认约定，阶段 4/5 严禁未经确认私自切换轨道。
+   无待确认项且无 `confirmation_blockers` 时直接 `confirm` 自动锁定，不追加额外确认。阶段 3 经用户确认的路线优先于目标仓库 `AGENTS.md` 的默认约定，阶段 4/5/6 严禁未经确认私自切换轨道。
 
 | 路径 | 适用项目与用户确认 | 后续阶段 |
 | :--- | :--- | :--- |
-| `perf-kernel` | 含手写 `.s`，或含生成器但用户选 `generator_route=skill-builtin` | 阶段 4 → 阶段 5（全部经 `c2plan9` 产出 `*_arm64.s`，严禁改跑生成器）→ 阶段 6 |
+| `perf-kernel` | 含手写 `.s`，或含生成器但用户选 `generator_route=skill-builtin` | 阶段 4 → 阶段 5（全部经 `c2plan9` 产出 `*_arm64.s`，严禁改跑生成器）→ 阶段 6 → 阶段 7 |
 | `generator` | 含 `avo` / Sonic Native 且用户选 `generator_route=avo|sonic-native` | 生成器产物用生成器重新生成 → 同仓手写 `.s` 进 阶段 5 `c2plan9` |
-| `lightweight` | 纯 Go 或仅含 `hw-probe`（无任何可迁移计算 `.s`） | 跳过向量管线 → 阶段 4 修构建标签 → 阶段 6 |
+| `lightweight` | 纯 Go 或仅含 `hw-probe`（无任何可迁移计算 `.s`） | 跳过向量管线 → 阶段 4 修构建标签 → 阶段 6 → 阶段 7 |
 
 ### 阶段 4：基线构建与热点排序（详见 [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md)）
 
@@ -150,7 +151,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 3. ABBA 结果写入 `build/verify/abba/<mode>/results.json`（`screen` 与 `final` 各一份，`variants.arm64.geomean_ratio` 为数字）。
 4. 与官方 arm64 的对比结论写入 `reports/eval_report.json`（`performance.vs_official.<benchmark>.geomean_mine_over_official`，几何平均）。
 
-### 阶段 6：全仓回归与交付（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md) 与 [migration-summary/SKILL.md](migration-summary/SKILL.md)）
+### 阶段 6：全仓回归与验收（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md)）
 
 1. 执行 `migration_workspace.py wt-clean`，清理临时诊断测试（`*_probe_test.go`、`*_debug_*_test.go`），再运行 `go_verify_gate.py repo`：
    ```bash
@@ -158,8 +159,28 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
      --preflight "$WORK_DIR/reports/preflight.json" --go "$PROJECT_GO"
    ```
-2. 执行 `state_manager.py gate`（校验所有目标、CGO 残留、待确认项与依赖切换、基准与双报告），再执行 `migration_workspace.py patch`（严禁 `--allow-partial`）。
-   `gate` 通过后自动写出 `reports/migration_summary_report.md`、`reports/user_decisions.md` 与算子报告。
+2. 执行 `state_manager.py gate` 放行：校验所有目标、CGO 残留、待确认项与依赖切换、repo 回执、`.abi0` 与双标签、`SOURCE_ROOT` 未改。
+   通过时把验收结果写入 `migration_state.json` 的 `gate`，并把阶段 6 结束、阶段 7 开始写入 `phases`；`gate` 不生成交付报告。
+
+### 阶段 7：报告、补丁与交付（详见 [migration-summary/SKILL.md](migration-summary/SKILL.md)）
+
+1. 生成交付报告（可重复执行，幂等）：
+   ```bash
+   python3 -B "$SKILL_DIR/scripts/state_manager.py" render \
+     --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
+     [--followup "<必须执行项>"] [--attention "<建议关注项>"]
+   ```
+   产出 `reports/migration_summary_report.md`、`reports/user_decisions.md` 与 `reports/plan9_operator_optimization_report.md`。
+2. 导出补丁（严禁 `--allow-partial`）：
+   ```bash
+   python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
+   ```
+3. 闭合阶段 7 并刷新报告（缺报告或补丁时该命令报错）：
+   ```bash
+   python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 7 --event end
+   python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT"
+   ```
+4. 按 `migration-summary/SKILL.md` 的固定结构向用户输出交付回复（状态与耗时、产物路径、修改统计、必须执行、建议关注、本次迁移产出）。
 
 ## 按需参考加载表（禁止启动时预读，仅在触发条件成立时读取）
 

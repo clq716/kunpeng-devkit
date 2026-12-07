@@ -33,14 +33,26 @@ def state_path(work_dir: Path) -> Path:
     return work_dir / "reports" / "migration_state.json"
 
 
-PHASE_SCHEME = 6
+PHASE_SCHEME = 7
 PHASE_IDS = tuple(str(i) for i in range(1, PHASE_SCHEME + 1))
+REGRESSION_PHASE = "6"   # 全仓回归与验收（repo 门禁 + state_manager.py gate）
+DELIVERY_PHASE = "7"     # 报告、补丁与交付
 # Legacy 5-stage state files: 1 preflight, 2 confirm, 3 baseline, 4 parallel, 5 repo gate.
 LEGACY_PHASE_MAP = {"1": "1", "2": "3", "3": "4", "4": "5", "5": "6"}
 
 
+def _synth_delivery_phase(phases: Dict[str, Any]) -> None:
+    """Give 阶段 7 a start anchored on 阶段 6 end when the state file predates the split."""
+    if DELIVERY_PHASE in phases:
+        return
+    ph6 = phases.get(REGRESSION_PHASE) or {}
+    start = ph6.get("end") or ph6.get("start")
+    if start:
+        phases[DELIVERY_PHASE] = {"start": start}
+
+
 def _migrate_legacy_phases(doc: Dict[str, Any]) -> None:
-    """Shift legacy 5-stage phase keys onto the 6-stage scheme (idempotent)."""
+    """Move phase keys onto the current scheme (idempotent)."""
     if doc.get("phase_scheme") == PHASE_SCHEME:
         return
     phases = doc.get("phases") or {}
@@ -59,12 +71,14 @@ def _migrate_legacy_phases(doc: Dict[str, Any]) -> None:
             if synth:
                 shifted["2"] = synth
         doc["phases"] = shifted
+        phases = shifted
+    _synth_delivery_phase(phases)
     doc["phase_scheme"] = PHASE_SCHEME
-    doc["schema_version"] = 4
+    doc["schema_version"] = 5
 
 
-def _ensure_v4(doc: Dict[str, Any]) -> Dict[str, Any]:
-    doc.setdefault("schema_version", 4)
+def _ensure_v5(doc: Dict[str, Any]) -> Dict[str, Any]:
+    doc.setdefault("schema_version", 5)
     doc.setdefault("phases", {})
     doc.setdefault("decisions", {})
     doc.setdefault("entries", [])
@@ -73,6 +87,7 @@ def _ensure_v4(doc: Dict[str, Any]) -> Dict[str, Any]:
     doc.setdefault("switch_items", [])
     doc.setdefault("fixes", [])
     doc.setdefault("build", {})
+    doc.setdefault("delivery", {})
     _migrate_legacy_phases(doc)
     return doc
 
@@ -83,7 +98,7 @@ def load_state(work_dir: Path) -> Dict[str, Any]:
         raise FileNotFoundError(f"State file not initialized: {p}")
     raw = json.loads(p.read_text(encoding="utf-8"))
     legacy_scheme = raw.get("phase_scheme") != PHASE_SCHEME
-    doc = _ensure_v4(raw)
+    doc = _ensure_v5(raw)
     if legacy_scheme:
         save_state(work_dir, doc)
     return doc
@@ -160,7 +175,7 @@ def _match_target_idx(targets: List[Dict[str, Any]], query: str, pkg_hint: str =
 
 def cmd_init(args: argparse.Namespace) -> int:
     doc: Dict[str, Any] = {
-        "schema_version": 4,
+        "schema_version": 5,
         "phase_scheme": PHASE_SCHEME,
         "source_root": str(args.source_root),
         "task_id": str(args.task_id or Path(args.work_dir).name),
@@ -175,10 +190,24 @@ def cmd_init(args: argparse.Namespace) -> int:
         "entries": [],
         "fixes": [],
         "build": {},
+        "delivery": {},
     }
     save_state(args.work_dir, doc)
     print(str(state_path(args.work_dir)))
     return 0
+
+
+def _require_delivery_artifacts(work_dir: Path) -> None:
+    missing = [
+        name for name in ("migration_summary_report.md", "migration.patch")
+        if not (work_dir / "reports" / name).is_file()
+    ]
+    if missing:
+        raise ValueError(
+            "阶段 7 cannot be closed before delivery artifacts exist: "
+            + ", ".join(f"reports/{m}" for m in missing)
+            + " (run state_manager.py render, then migration_workspace.py patch)"
+        )
 
 
 def cmd_phase(args: argparse.Namespace) -> int:
@@ -186,6 +215,8 @@ def cmd_phase(args: argparse.Namespace) -> int:
     ph_id = str(args.phase)
     if ph_id not in PHASE_IDS:
         raise ValueError(f"Unknown phase id {ph_id!r}; expected one of {', '.join(PHASE_IDS)}")
+    if ph_id == DELIVERY_PHASE and args.event == "end":
+        _require_delivery_artifacts(args.work_dir)
     ph = doc["phases"].setdefault(ph_id, {})
     ph[args.event] = now_iso()
     save_state(args.work_dir, doc)
@@ -1353,46 +1384,323 @@ def evaluate_gate(
     return {"passed": len(failures) == 0, "failures": failures, "warnings": warnings, "counts": counts}
 
 
+def _load_json(path: Optional[Path]) -> Optional[Dict[str, Any]]:
+    if not path or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _repo_receipt_path(work_dir: Path) -> Optional[Path]:
+    for cand in (work_dir / "reports" / "repo_gate_receipt.json", work_dir / "build" / "verify" / "repo_gate_receipt.json"):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _collect_delivery_inputs(work_dir: Path) -> Dict[str, Any]:
+    """Read-only snapshot of everything the 阶段 7 report may cite (missing -> None/[])."""
+    reports = work_dir / "reports"
+    verify = work_dir / "build" / "verify"
+    repo_receipt = _load_json(_repo_receipt_path(work_dir))
+    pkg_receipts: List[Dict[str, Any]] = []
+    if verify.is_dir():
+        for p in sorted(verify.glob("pkg_*_gate.json")):
+            doc = _load_json(p)
+            if doc:
+                pkg_receipts.append(doc)
+    abba_results: List[Dict[str, Any]] = []
+    if verify.is_dir():
+        for p in sorted(verify.glob("abba/*/results.json")):
+            doc = _load_json(p)
+            if doc:
+                abba_results.append(doc)
+    binary_files: List[str] = []
+    bf = reports / "binary_files.txt"
+    if bf.is_file():
+        try:
+            binary_files = [ln.strip() for ln in bf.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+        except OSError:
+            binary_files = []
+    return {
+        "preflight": _load_json(reports / "preflight.json"),
+        "repo_receipt": repo_receipt,
+        "pkg_receipts": pkg_receipts,
+        "abba_results": abba_results,
+        "profile": _load_json(reports / "profile_coverage.json"),
+        "dep_analysis": _load_json(reports / "stage_2_analysis.json"),
+        "binary_files": binary_files,
+        "baseline": _load_json(reports / "source_baseline.json"),
+    }
+
+
+def _abba_pending_entries(abba_results: List[Dict[str, Any]]) -> List[str]:
+    pending, _ = _abba_scan(abba_results)
+    return pending
+
+
+def _abba_scan(abba_results: List[Dict[str, Any]]) -> Tuple[List[str], List[str]]:
+    """Return (待验证 entries, 功能失败 entries) from ABBA results."""
+    pending: List[str] = []
+    failed: List[str] = []
+    for res in abba_results:
+        mode = str(res.get("mode") or "?")
+        for entry in res.get("entries") or []:
+            name = f"{entry.get('package_dir', '')}/{entry.get('entry', '')}".strip("/")
+            for vname, variant in (entry.get("variants") or {}).items():
+                variant = variant or {}
+                if str(variant.get("functional", "")) == "failed":
+                    failed.append(f"{name}（{mode} / {vname}）")
+                    continue
+                if str(variant.get("performance", "")) == "待验证":
+                    pending.append(f"{name}（{mode} / {vname}）")
+            if str(entry.get("reason", "")).find("待验证") >= 0:
+                pending.append(f"{name}（{mode}）")
+        for inv in res.get("match_inventories") or []:
+            if str(inv.get("status", "")) == "待验证":
+                pending.append(f"{inv.get('entry', '')}（{mode} 匹配清单）")
+    return sorted(set(pending)), sorted(set(failed))
+
+
+def _changed_file_rows(doc: Dict[str, Any], changed: List[str]) -> List[List[str]]:
+    detail: Dict[str, Dict[str, str]] = {}
+
+    def put(path: str, desc: str, reason: str, source: str) -> None:
+        if not path:
+            return
+        cur = detail.setdefault(path, {"desc": "", "reason": "", "source": ""})
+        if not cur["desc"]:
+            cur["desc"] = desc
+        if not cur["reason"]:
+            cur["reason"] = reason
+        if source and source not in cur["source"]:
+            cur["source"] = (cur["source"] + " / " + source) if cur["source"] else source
+
+    for fx in doc.get("fixes") or []:
+        for path in fx.get("files") or []:
+            put(path, fx.get("action") or fx.get("summary", ""), fx.get("root_cause", ""), "修复记录")
+    for item in doc.get("switch_items") or []:
+        for path in item.get("files") or []:
+            put(
+                path,
+                f"依赖切换 {item.get('kind', '-')} → {item.get('target') or '-'}",
+                "命中免检清单的 ARM 适配依赖",
+                "依赖切换",
+            )
+    for accel in doc.get("accel_tag_targets") or []:
+        put(accel.get("path", ""), "构建标签补入 arm64", "纯 Go 加速开关缺 arm64", "加速标签")
+    for t in doc.get("required_targets") or []:
+        arm = t.get("arm64_file") or ""
+        put(
+            arm,
+            "新增 arm64 汇编实现",
+            f"amd64 Plan 9 汇编缺 arm64 对应物（{', '.join(t.get('isa_tags') or []) or 'SCALAR'}）",
+            "强制迁移目标",
+        )
+
+    rows: List[List[str]] = []
+    for entry in changed:
+        parts = entry.split(None, 1)
+        status = parts[0] if len(parts) == 2 else ""
+        path = parts[1] if len(parts) == 2 else entry
+        info = detail.get(path, {})
+        rows.append([
+            path,
+            status or "-",
+            info.get("desc") or "未记录",
+            info.get("reason") or "未记录",
+            info.get("source") or "基线差异",
+        ])
+    return rows
+
+
+def _classify_changed(path: str) -> str:
+    name = Path(path).name
+    if name.endswith(".go"):
+        return "源码文件"
+    if name.endswith(".s") or name.endswith(".S"):
+        return "Go 汇编文件"
+    if name in ("go.mod", "go.sum", "go.work", "Makefile", "makefile", "GNUmakefile", "BUILD", "BUILD.bazel", "WORKSPACE", "MODULE.bazel", ".bazelrc", "BLADE_ROOT") or name.endswith(".bzl"):
+        return "构建配置文件"
+    return "其他"
+
+
+def _native_touched(doc: Dict[str, Any]) -> bool:
+    for item in (doc.get("entries") or []) + (doc.get("required_targets") or []):
+        blob = f"{item.get('route', '')} {item.get('generated_by', '')}".lower()
+        if "sonic" in blob or "asm2arm" in blob:
+            return True
+    return False
+
+
+def _avo_targets(doc: Dict[str, Any]) -> List[str]:
+    out: List[str] = []
+    for t in doc.get("required_targets") or []:
+        blob = f"{t.get('route', '')} {t.get('generated_by', '')}".lower()
+        if "avo" in blob:
+            out.append(t.get("id", ""))
+    return [x for x in out if x]
+
+
 def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[Path]) -> Path:
     reports = work_dir / "reports"
     reports.mkdir(parents=True, exist_ok=True)
     changed = changed_files_from_baseline(work_dir, proj if (proj and proj.is_dir()) else None)
+    inputs = _collect_delivery_inputs(work_dir)
+    preflight = inputs["preflight"] or {}
+    host = preflight.get("host") or {}
+    project = preflight.get("project") or {}
+    repo_receipt = inputs["repo_receipt"] or {}
+    gate = doc.get("gate") or {}
+    delivery = doc.get("delivery") or {}
+    targets = doc.get("required_targets") or []
+    switch_items = doc.get("switch_items") or []
 
-    lines = [
+    host_arch = str(host.get("arch") or "")
+    build_sys = project.get("build_system") or {}
+    go_mod = build_sys.get("go_mod") or {}
+    phases = doc["phases"]
+    ph1_start = (phases.get("1") or {}).get("start", "")
+    ph7 = phases.get(DELIVERY_PHASE) or {}
+    unprofiled = [t.get("id", "") for t in targets if not t.get("covered") or t.get("profile_status") not in ("covered",)]
+    cutoff_targets = [t.get("id", "") for t in targets if t.get("cutoff_applied")]
+    abba_pending, abba_failed = _abba_scan(inputs["abba_results"])
+    unknown_mods = [
+        str(m.get("name", "")) for m in (inputs["dep_analysis"] or {}).get("modules", []) or []
+        if "待验证" in str(m.get("verdict", ""))
+    ]
+    baseline_ok = bool(inputs["baseline"]) and not [w for w in (gate.get("warnings") or []) if "baseline" in w or "checksum" in w]
+
+    lines: List[str] = [
         "# Kunpeng (ARM64) Go 迁移总结报告",
         "",
-        f"- 原始源码：`{doc['source_root']}`",
-        f"- 迁移轨道：`{doc.get('track') or '未记录'}`（{doc.get('track_reason', '')}）",
+        f"- 项目：`{doc['source_root']}`",
+        f"- 原始源码校验：{'与本轮起始基线一致' if baseline_ok else '未完成（见「必须执行」）'}",
+        f"- 构建系统：{build_sys.get('primary') or '未记录'}"
+        + (f"（封装层：{', '.join(build_sys.get('wrappers') or [])}）" if build_sys.get("wrappers") else ""),
+        f"- 迁移路径：`{doc.get('track') or '未记录'}`（{doc.get('track_reason', '')}）",
+        f"- 迁移日期：{ph1_start or '未记录'} ~ {ph7.get('end') or '进行中'}",
+        f"- 最终状态：{'阶段 6 验收通过' if gate.get('passed') else '未验收（gate 未通过或未执行）'}",
         f"- 生成时间：{now_iso()}",
         "",
-        "## 一、阶段耗时",
+        "## 一、重要提示与建议",
+        "",
+        "### 必须执行",
+        "",
+        "- [ ] x86 双架构兼容性验证：在 x86 环境对干净副本执行 `git apply reports/migration.patch` 后运行 `go build ./...` 与 `go test ./...`",
+    ]
+    for warn in gate.get("warnings") or []:
+        lines.append(f"- [ ] {warn}")
+    if host_arch and host_arch not in ("aarch64", "arm64"):
+        lines.append("- [ ] 在鲲鹏 aarch64 主机重跑 `go_verify_gate.py repo`，本轮未在目标机产生实测证据")
+    if not repo_receipt:
+        lines.append("- [ ] 补跑 `go_verify_gate.py repo` 生成 `reports/repo_gate_receipt.json`")
+    if repo_receipt and repo_receipt.get("compat_go") in (None, ""):
+        lines.append("- [ ] 指定 `--compat-go` 重跑一次 Go 1.16 兼容构建（本轮未执行）")
+    for item in delivery.get("followups") or []:
+        lines.append(f"- [ ] {item}")
+
+    lines += ["", "### 建议关注", ""]
+    attention: List[str] = []
+    if _native_touched(doc):
+        attention.append(
+            "Native迁移优化仅支持鲲鹏平台运行。此说明仅针对本次新增或更新的 arm64 Native 优化路径，原有 x86 分支保持原来的运行支持范围。"
+        )
+    avo_ids = _avo_targets(doc)
+    if avo_ids:
+        attention.append(
+            f"avo 生成的内核（{', '.join(avo_ids[:5])}）未进入算子优化流程，性能以 avo 产物为准，后续可回阶段 5 二轮优化"
+        )
+    if unprofiled:
+        attention.append(f"以下目标未被基准覆盖，性能排序依据不足：{', '.join(unprofiled[:8])}")
+    if cutoff_targets:
+        attention.append(f"以下目标已加长度 cutoff 消除小输入退化：{', '.join(cutoff_targets[:8])}")
+    if abba_pending or abba_failed:
+        attention.append(
+            f"ABBA 存在待验证 {len(abba_pending)} 项、功能失败 {len(abba_failed)} 项，详见「三、待验证与未实测项」"
+        )
+    if unknown_mods:
+        attention.append(f"以下依赖的 ARM 兼容性未知待验证，部署前建议完整功能测试：{', '.join(unknown_mods[:8])}")
+    for item in switch_items:
+        if item.get("verify_problems"):
+            attention.append(f"依赖 {item.get('dep')} 切换校验曾失败：{'; '.join(item.get('verify_problems') or [])}")
+        if item.get("status") == "rolled-back":
+            attention.append(f"依赖 {item.get('dep')} 的切换已回滚，需重新确认处置方式")
+    attention.extend(delivery.get("attention") or [])
+    lines += [f"- {a}" for a in attention] or ["- 无"]
+
+    repo_steps = repo_receipt.get("steps") or []
+    lines += [
+        "",
+        "### 本次迁移产出",
+        "",
+        f"- `kunpeng_confirmed.md` 新增登记：{', '.join(i.get('dep', '') for i in switch_items) or '无'}",
+        f"- 修复记录条数：{len(doc.get('fixes') or [])}（`state_manager.py fix` 登记口径）",
+        f"- 全仓回归步骤数：{len(repo_steps)}（`repo_gate_receipt.json` 实际执行口径）",
+        f"- 最终编译状态：{'通过' if repo_receipt.get('passed') else '未记录或未通过'}",
+        f"- 编译方式：{'ARM 原生编译' if host_arch in ('aarch64', 'arm64') else ('交叉编译（x86→arm64）' if host_arch else '未记录')}",
+        "",
+        "## 二、各阶段执行时长",
         "",
         "| 阶段 | 开始时间 | 结束时间 | 耗时 |",
         "| --- | --- | --- | --- |",
     ]
-    for ph_id in sorted(doc["phases"], key=lambda x: int(x) if x.isdigit() else 99):
-        p = doc["phases"][ph_id]
-        lines.append(
-            f"| 阶段 {ph_id} | {p.get('start', '-')} | {p.get('end', p.get('abort', '-'))} | "
-            f"{fmt_duration(p.get('start', ''), p.get('end', ''))} |"
-        )
+    total_seconds = 0
+    for ph_id in sorted(phases, key=lambda x: int(x) if x.isdigit() else 99):
+        p = phases[ph_id]
+        start_s = p.get("start", "")
+        end_s = p.get("end", "")
+        if ph_id == DELIVERY_PHASE and not end_s:
+            duration = "进行中"
+        else:
+            duration = fmt_duration(start_s, end_s)
+            try:
+                total_seconds += int(
+                    (datetime.strptime(end_s, "%Y-%m-%d %H:%M:%S") - datetime.strptime(start_s, "%Y-%m-%d %H:%M:%S")).total_seconds()
+                )
+            except ValueError:
+                pass
+        lines.append(f"| 阶段 {ph_id} | {start_s or '-'} | {end_s or p.get('abort', '-')} | {duration} |")
+    m, s = divmod(max(total_seconds, 0), 60)
+    caveat = "" if ph7.get("end") else "（不含进行中的阶段）"
+    lines.append(f"| **合计** | | | {m}分{s:02d}秒{caveat} |")
 
-    lines += ["", "## 二、关键决策", ""]
+    lines += ["", "## 三、待验证与未实测项", ""]
+    pending: List[str] = []
+    if host_arch and host_arch not in ("aarch64", "arm64"):
+        pending.append(f"运行主机为 {host_arch}，ARM64 实测与性能数据未在目标机产生")
+    if not repo_receipt:
+        pending.append("缺少 `reports/repo_gate_receipt.json`，全仓回归证据不完整")
+    if repo_receipt and repo_receipt.get("compat_go") in (None, ""):
+        pending.append("未执行 Go 1.16 兼容构建（`compat_go` 未检测到）")
+    for tid in unprofiled:
+        pending.append(f"目标 {tid} 未被基准覆盖（`profile_status` 非 covered）")
+    pending.extend(f"ABBA 待验证：{item}" for item in abba_pending)
+    pending.extend(f"ABBA 功能失败：{item}" for item in abba_failed)
+    pending.extend(f"依赖 {name} 的 ARM 兼容性未知待验证" for name in unknown_mods)
+    pending.append("x86 运行测试未执行，交付后需在 x86 机器补跑")
+    lines += [f"- {p}" for p in pending]
+
+    lines += ["", "## 四、关键决策与用户确认", ""]
     if doc["decisions"]:
         for k, v in doc["decisions"].items():
-            lines.append(f"- `{k}`: **{v['choice']}** {('— ' + v['note']) if v['note'] else ''}")
+            note = v.get("note", "")
+            lines.append(f"- `{k}`: **{v.get('choice', '')}** {('（' + note + '）') if note else ''}")
     else:
         lines.append("- 无额外待确认决策")
 
-    if doc.get("required_targets"):
+    if targets:
         lines += [
             "",
-            "## 三、强制迁移目标账本",
+            "## 五、强制迁移目标账本",
             "",
             "| 目标 ID | 行数 | CPU 占比 | 路线 | 选定 ISA | c2plan9 | ABI0 | 双标签 | 状态 | 说明 |",
             "| --- | ---: | ---: | --- | --- | :---: | :---: | :---: | --- | --- |",
         ]
-        for t in doc["required_targets"]:
+        for t in targets:
             lines.append(
                 f"| `{t['id']}` | {t.get('lines', 0)} | {t.get('cpu_pct', 0.0):.1f}% | "
                 f"{t.get('route') or '-'} | {t.get('selected_isa') or '-'} | "
@@ -1404,7 +1712,7 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
 
     lines += [
         "",
-        "## 四、Plan 9 入口迁移与优化选型明细",
+        "## 六、Plan 9 入口迁移与优化选型明细",
         "",
         "| 包 | 入口 | 迁移路线 | 选定 ISA | 状态 | 说明 |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -1416,32 +1724,133 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
     if not doc["entries"]:
         lines.append("| - | - | - | - | 无 Plan 9 汇编改造 | - |")
 
-    lines += ["", "## 五、修改文件清单（相对原始基线）", ""]
-    if changed:
-        for c in changed:
-            lines.append(f"- `{c}`")
+    lines += [
+        "",
+        "## 七、修改文件清单（相对原始基线）",
+        "",
+        "| 文件路径 | 改动 | 修改点描述 | 修改原因 | 来源 |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    rows = _changed_file_rows(doc, changed)
+    if rows:
+        for row in rows:
+            lines.append("| " + " | ".join(f"`{row[0]}`" if idx == 0 else row[idx] for idx in range(len(row))) + " |")
     else:
-        lines.append("- 无源码改动")
+        lines.append("| - | - | 无源码改动 | - | - |")
 
+    counts: Dict[str, int] = {}
+    for row in rows:
+        counts[_classify_changed(row[0])] = counts.get(_classify_changed(row[0]), 0) + 1
+    lines += [
+        "",
+        "### 修改统计",
+        "",
+        f"- 修改文件总数：{len(rows)}",
+        f"- 源码文件（.go）：{counts.get('源码文件', 0)}",
+        f"- Go 汇编文件（.s）：{counts.get('Go 汇编文件', 0)}",
+        f"- 构建配置文件：{counts.get('构建配置文件', 0)}",
+        f"- 其他：{counts.get('其他', 0)}",
+        "",
+        "### 未纳入 patch 的二进制改动",
+        "",
+    ]
+    if inputs["binary_files"]:
+        lines += ["| 文件路径 | 处理建议 |", "| --- | --- |"]
+        for path in inputs["binary_files"]:
+            lines.append(f"| `{path}` | 重新编译 / 从 Kunpeng 环境获取 / 随依赖包分发 |")
+    else:
+        lines.append("- 无二进制改动，或 `reports/binary_files.txt` 未生成")
+
+    lines += ["", "## 八、修复记录", ""]
     if doc["fixes"]:
-        lines += ["", "## 六、修复记录", ""]
         for idx, fx in enumerate(doc["fixes"], 1):
             lines.append(f"{idx}. [{fx['time']}] **{fx['summary']}**：根因：{fx['root_cause']}；处理：{fx['action']}")
+    else:
+        lines.append("- 无修复记录")
 
-    switch_items = doc.get("switch_items") or []
+    lines += [
+        "",
+        "## 九、依赖切换（阶段 3）",
+        "",
+        "| 依赖 | 切换方式 | 目标 | 状态 | 备注 |",
+        "| --- | --- | --- | --- | --- |",
+    ]
     if switch_items:
-        lines += [
-            "",
-            "## 七、依赖切换（阶段 3）",
-            "",
-            "| 依赖 | 切换方式 | 目标 | 状态 | 备注 |",
-            "| --- | --- | --- | --- | --- |",
-        ]
         for item in switch_items:
             lines.append(
                 f"| `{item.get('dep', '')}` | {item.get('kind', '-')} | {item.get('target') or '-'} | "
                 f"{item.get('status', '-')} | {item.get('note', '')} |"
             )
+    else:
+        lines.append("| - | - | - | - | 本轮无依赖切换 |")
+
+    plan9 = project.get("plan9_asm") or {}
+    cgo = project.get("cgo") or {}
+    routing = project.get("routing") or {}
+    lines += [
+        "",
+        "## 十、迁移过程摘要",
+        "",
+        "| 阶段 | 关键结果 | 数据来源 |",
+        "| --- | --- | --- |",
+        f"| 1 环境检测 | 主机 {host_arch or '未记录'}；构建系统 {build_sys.get('primary') or '未记录'}；"
+        f"Go 要求 {go_mod.get('toolchain') or go_mod.get('go_version') or '未声明'} | `preflight.json`、`environment_check_report.md` |",
+        f"| 2 依赖分析 | 外部模块 {go_mod.get('require_count', 0)} 个；CGO 文件 {len(cgo.get('files') or [])} 个；"
+        f"amd64 `.s` {plan9.get('amd64_files', 0)} 个（缺 arm64 {plan9.get('missing_arm64_count', 0)} 个） | "
+        "`dependency_analysis_<项目名>.md`、`stage_2_pending_items.md`、`stage_2_switch_list.md` |",
+        f"| 3 用户确认 | 决策 {len(doc.get('decisions') or {})} 条；切换依赖 {len(switch_items)} 个 | `user_decisions.md`、`switch_items` |",
+        f"| 4 基线与排序 | DevKit {'已运行' if routing.get('devkit_required') else '未触发'}；"
+        f"加速标签修复 {sum(1 for a in doc.get('accel_tag_targets') or [] if a.get('status') == 'done')} 个 | "
+        "`preflight.json`、`accel_tag_targets` |",
+        f"| 5 并行验证 | 已迁移目标 {sum(1 for t in targets if t.get('status') == 'migrated')} 个；"
+        f"ABBA 结果文件 {len(inputs['abba_results'])} 份 | `required_targets`、`build/verify/abba/*/results.json` |",
+        f"| 6 全仓回归与验收 | 回执 {'通过' if repo_receipt.get('passed') else '缺失或未通过'}；"
+        f"步骤 {len(repo_steps)} 个；OOM 恢复 {repo_receipt.get('oom_recovered', '未记录')} | "
+        "`repo_gate_receipt.json`、`migration_state.json` 的 `gate` |",
+        f"| 7 报告与交付 | 报告与补丁{'已生成' if (reports / 'migration.patch').is_file() else '待生成'} | 本报告、`migration.patch` |",
+    ]
+
+    lines += ["", "## 十一、编译与验证命令、编译产物", ""]
+    if repo_steps:
+        lines += ["| 步骤 | 命令 | 结果 |", "| --- | --- | --- |"]
+        for step in repo_steps:
+            cmd = str(step.get("cmd", "")).replace("|", "\\|")
+            lines.append(f"| {step.get('name', '-')} | `{cmd}` | {'通过' if step.get('passed') else '未通过'} |")
+    else:
+        lines.append("- 编译命令：未记录（`repo_gate_receipt.json` 缺失或无 steps）")
+    if inputs["pkg_receipts"]:
+        lines.append(f"- 单包门禁回执 {len(inputs['pkg_receipts'])} 份，命令明细见各 `build/verify/pkg_*_gate.json`")
+    lines += [
+        "- 编译产物路径：`go build ./...` 未指定 `-o`，产物仅落在 `$WORK_DIR/build/gocache`，未记录具名二进制",
+        f"- 交付产物：`reports/migration.patch`{'' if (reports / 'migration.patch').is_file() else '（未生成）'}、"
+        f"`reports/binary_files.txt`{'' if (reports / 'binary_files.txt').is_file() else '（未生成）'}",
+    ]
+    arm_files = [t.get("arm64_file") for t in targets if t.get("arm64_file")]
+    if arm_files:
+        lines.append(f"- 新增 arm64 汇编：{', '.join(f'`{p}`' for p in arm_files[:12])}")
+
+    lines += [
+        "",
+        "## 十二、相关文件路径",
+        "",
+        "| 文件 | 路径 |",
+        "| --- | --- |",
+    ]
+    for label, rel in (
+        ("环境检测报告", "reports/environment_check_report.md"),
+        ("阶段 1 待确认项", "reports/stage_1_pending_items.md"),
+        ("依赖分析报告", f"reports/dependency_analysis_{(proj.name if proj else '')}.md"),
+        ("阶段 2 待确认项", "reports/stage_2_pending_items.md"),
+        ("待切换清单", "reports/stage_2_switch_list.md"),
+        ("用户决策记录", "reports/user_decisions.md"),
+        ("全仓回归回执", "reports/repo_gate_receipt.json"),
+        ("算子优化报告", "reports/plan9_operator_optimization_report.md"),
+        ("迁移 patch", "reports/migration.patch"),
+        ("二进制改动清单", "reports/binary_files.txt"),
+        ("ARM 适配确认清单", "kunpeng_confirmed.md"),
+    ):
+        exists = (work_dir / rel).is_file()
+        lines.append(f"| {label} | `{rel}`{'' if exists else '（未生成）'} |")
 
     summary_path = reports / "migration_summary_report.md"
     summary_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1518,29 +1927,33 @@ def _clamp_phase_ts(candidate_s: Optional[str], low_s: Optional[str], high_s: st
 
 
 def _close_open_phases(doc: Dict[str, Any], work_dir: Optional[Path] = None) -> None:
+    """Fill missing 阶段 1-6 timestamps monotonically; 阶段 7 is closed explicitly."""
     now = now_iso()
     phases = doc["phases"]
     repo_start = _clamp_phase_ts(_resolve_repo_receipt_start(work_dir), None, now)
-    ph6 = phases.setdefault("6", {})
-    ph6_start = _clamp_phase_ts(ph6.get("start") or repo_start, None, now) or now
+    ph6 = phases.setdefault(REGRESSION_PHASE, {})
+    if not ph6.get("start"):
+        ph6["start"] = _clamp_phase_ts(repo_start, None, now) or now
 
+    ordered = PHASE_IDS[:-1]
     prev = doc.get("created_at") or now
-    for ph_id in PHASE_IDS[:-1]:
+    for ph_id in ordered:
         ph = phases.setdefault(ph_id, {})
         if not ph.get("start"):
             ph["start"] = prev
         prev = ph.get("end") or ph.get("start") or now
 
-    for idx, ph_id in enumerate(PHASE_IDS[:-1]):
+    for idx, ph_id in enumerate(ordered):
         ph = phases[ph_id]
         if ph.get("end"):
             continue
-        nxt = phases.get(PHASE_IDS[idx + 1]) or {}
-        boundary = nxt.get("start") or ph6_start
+        nxt = phases.get(ordered[idx + 1]) if idx + 1 < len(ordered) else phases.get(DELIVERY_PHASE)
+        boundary = (nxt or {}).get("start") or now
         ph["end"] = _clamp_phase_ts(boundary, ph.get("start"), now) or now
 
-    ph6["start"] = ph6_start
-    ph6["end"] = now
+    ph7 = phases.setdefault(DELIVERY_PHASE, {})
+    if not ph7.get("start"):
+        ph7["start"] = phases[REGRESSION_PHASE].get("end") or now
 
 
 def _auto_render_operator_report(work_dir: Path, doc: Optional[Dict[str, Any]] = None) -> Optional[Path]:
@@ -1559,22 +1972,25 @@ def _auto_render_operator_report(work_dir: Path, doc: Optional[Dict[str, Any]] =
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
+    """阶段 6 验收：只判定放行并推进阶段，不生成交付报告。"""
     doc = load_state(args.work_dir)
     res = evaluate_gate(doc, args.work_dir, args.project_root, args.source_root)
+    doc["gate"] = {
+        "passed": res["passed"],
+        "failures": res["failures"],
+        "warnings": res["warnings"],
+        "counts": res["counts"],
+        "checked_at": now_iso(),
+    }
     if res["passed"]:
         _close_open_phases(doc, args.work_dir)
-        save_state(args.work_dir, doc)
-        proj = args.project_root or (args.work_dir / "source")
-        _write_summary_markdown(doc, args.work_dir, proj)
-        _write_user_decisions_markdown(doc, args.work_dir)
-        op_rep = _auto_render_operator_report(args.work_dir, doc)
-        if op_rep is not None:
-            res["operator_report"] = str(op_rep)
+    save_state(args.work_dir, doc)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res["passed"] else 1
 
 
 def cmd_render(args: argparse.Namespace) -> int:
+    """阶段 7：生成交付报告（可重复执行，幂等）。"""
     doc = load_state(args.work_dir)
     proj = args.project_root or (args.work_dir / "source")
     if doc.get("required_targets") and not args.allow_partial:
@@ -1584,9 +2000,27 @@ def cmd_render(args: argparse.Namespace) -> int:
             for f in gate["failures"]:
                 sys.stderr.write(f"  - {f}\n")
             return 1
-        _close_open_phases(doc, args.work_dir)
-        save_state(args.work_dir, doc)
-        _auto_render_operator_report(args.work_dir, doc)
+        doc["gate"] = {
+            "passed": gate["passed"],
+            "failures": gate["failures"],
+            "warnings": gate["warnings"],
+            "counts": gate["counts"],
+            "checked_at": now_iso(),
+        }
+
+    delivery = doc.setdefault("delivery", {})
+    for kind, values in (("followups", args.followup), ("attention", args.attention)):
+        if not values:
+            continue
+        bucket = delivery.setdefault(kind, [])
+        for item in values:
+            if item not in bucket:
+                bucket.append(item)
+        delivery["updated_at"] = now_iso()
+
+    _close_open_phases(doc, args.work_dir)
+    save_state(args.work_dir, doc)
+    _auto_render_operator_report(args.work_dir, doc)
 
     summary_path = _write_summary_markdown(doc, args.work_dir, proj)
     _write_user_decisions_markdown(doc, args.work_dir)
@@ -1605,7 +2039,7 @@ def main() -> int:
 
     p_ph = sub.add_parser("phase")
     p_ph.add_argument("--work-dir", required=True, type=Path)
-    p_ph.add_argument("--phase", required=True, choices=list(PHASE_IDS), help="Stage id 1-6 (1 环境检测, 2 依赖分析, 3 确认与切换, 4 基线与排序, 5 并行验证, 6 回归交付)")
+    p_ph.add_argument("--phase", required=True, choices=list(PHASE_IDS), help="Stage id 1-7 (1 环境检测, 2 依赖分析, 3 确认与切换, 4 基线与排序, 5 并行验证, 6 全仓回归与验收, 7 报告与交付)")
     p_ph.add_argument("--event", required=True, choices=["start", "end", "abort"])
 
     p_tr = sub.add_parser("set-track")
@@ -1708,6 +2142,8 @@ def main() -> int:
     p_ren.add_argument("--work-dir", required=True, type=Path)
     p_ren.add_argument("--project-root", type=Path)
     p_ren.add_argument("--allow-partial", action="store_true")
+    p_ren.add_argument("--followup", action="append", default=[], help="追加「必须执行」项（可重复，幂等写入状态）")
+    p_ren.add_argument("--attention", action="append", default=[], help="追加「建议关注」项（可重复，幂等写入状态）")
 
     args = ap.parse_args()
     handlers = {

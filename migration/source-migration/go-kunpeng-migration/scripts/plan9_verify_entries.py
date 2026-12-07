@@ -909,6 +909,65 @@ def _norm_pkg_dir(pkg: Any) -> str:
     return str(pkg or "").strip().lstrip("./").rstrip("/") or "."
 
 
+def _match_status_section(results, state_doc):
+    """算子库匹配情况 + 待验证汇总（数据来自 state_doc 与验证记录）。"""
+    buckets = {
+        "标准内核 / c2plan9 转译": [],
+        "avo 生成器产物": [],
+        "Sonic Native 生成": [],
+        "手写 Plan 9": [],
+        "豁免（hw-probe / na）": [],
+    }
+    targets = []
+    if isinstance(state_doc, dict):
+        targets = [t for t in (state_doc.get("required_targets") or []) if isinstance(t, dict)]
+
+    for t in targets:
+        tid = str(t.get("id") or "")
+        blob = f"{t.get('route', '')} {t.get('generated_by', '')}".lower()
+        if t.get("status") == "na" or t.get("kernel_kind") == "hw-probe":
+            buckets["豁免（hw-probe / na）"].append(tid)
+        elif t.get("c2plan9_generated"):
+            buckets["标准内核 / c2plan9 转译"].append(tid)
+        elif "avo" in blob:
+            buckets["avo 生成器产物"].append(tid)
+        elif "sonic" in blob or "asm2arm" in blob:
+            buckets["Sonic Native 生成"].append(tid)
+        else:
+            buckets["手写 Plan 9"].append(tid)
+
+    pending = []
+    for entry in results.get("entries") or []:
+        name = f"{entry.get('package_dir', '')}/{entry.get('entry', '')}".strip("/")
+        for ident, row in (entry.get("variants") or {}).items():
+            row = row or {}
+            if str(row.get("functional", "")) == "failed":
+                continue
+            if str(row.get("performance", "")) == "待验证":
+                pending.append(f"{name} / {ident}")
+    for inv in results.get("match_inventories") or []:
+        if str(inv.get("status", "")) == "待验证":
+            pending.append(f"{inv.get('entry', '')}（匹配清单）")
+
+    lines = ["## 算子库匹配情况", ""]
+    if targets:
+        lines += ["| 档位 | 数量 | 目标 |", "| --- | ---: | --- |"]
+        for label, ids in buckets.items():
+            lines.append(f"| {label} | {len(ids)} | {', '.join(f'`{i}`' for i in ids[:8]) or '-'} |")
+        lines += [
+            "| 返工后通过 | 不适用 | 今天无回炉轮次记录，不做推断 |",
+            "| 撤回 | 不适用 | 今天无撤回记录，不做推断 |",
+        ]
+    else:
+        lines.append("未提供 `migration_state.json`，无法按目标归类；请通过 `state_manager.py render` 生成。")
+    lines += ["", "## 待验证汇总", ""]
+    if pending:
+        lines += [f"- {p}" for p in sorted(set(pending))]
+    else:
+        lines.append("- 无待验证条目")
+    return lines
+
+
 def operator_report(results, evidence, state_doc=None):
     members = fusion_members(results)
     migrated_pkgs = set()
@@ -994,14 +1053,14 @@ def operator_report(results, evidence, state_doc=None):
     lines = [
         "# Plan 9 算子优化报告",
         "",
-        f"阶段 6 验证记录 `{evidence}`",
+        f"阶段 5/6 验证记录 `{evidence}`",
         "",
         "## 已接入的算子候选",
         "",
     ]
     if applied:
         lines += [
-            line(("真实入口", "候选", "规则 / ISA / 范围", "发码 / 路线", "功能", "几何均值", "阶段 6 选型 / 依据", "候选清单 / 日志")),
+            line(("真实入口", "候选", "规则 / ISA / 范围", "发码 / 路线", "功能", "几何均值", "阶段 5/6 选型 / 依据", "候选清单 / 日志")),
             "|" + "---|" * 8,
             *applied,
         ]
@@ -1019,6 +1078,7 @@ def operator_report(results, evidence, state_doc=None):
         ]
     else:
         lines.append("验证记录中暂无同入口性能实测。")
+    lines += ["", *_match_status_section(results, state_doc)]
     return "\n".join(lines) + "\n"
 
 

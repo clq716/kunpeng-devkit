@@ -1,61 +1,114 @@
 ---
 name: migration-summary
-description: 当 Go 项目全仓双架构回归验证通过后，需要核对所有改造项完成度、生成迁移与性能报告并导出干净补丁交付时使用本 Skill（即使只说收尾出报告和 patch 也应触发）。不适用于迁移尚未完成的中途汇总。
+description: 当 Go 项目全仓双架构回归与验收已通过，需要生成迁移总结与算子报告、导出干净补丁并向用户交付时使用本 Skill（即使只说收尾出报告和 patch 也应触发）。不适用于迁移尚未完成的中途汇总。
 license: MulanPSL-2.0
 compatibility: 需要 Python 3.9+、git 及已完成回归验证的隔离工作目录。
 metadata:
   author: Kunpeng DevKit
 ---
 
-# 阶段 6 收尾：交付校验、报告生成与补丁导出
+# 阶段 7：报告、补丁与交付
 
-严禁中途停工并生成 `CONTINUATION_NOTES.md`，最终交付严禁使用 `migration_workspace.py patch --allow-partial` 绕过检查。当全仓库双架构回归通过（产出 `$WORK_DIR/reports/repo_gate_receipt.json`）后，按以下步骤完成交付：
+严禁中途停工并生成 `CONTINUATION_NOTES.md`，最终交付严禁使用 `migration_workspace.py patch --allow-partial` 绕过检查。
+前置条件：阶段 6 已执行 `state_manager.py gate` 并通过（验收结果写入 `migration_state.json` 的 `gate`）。
 
-## 1. 执行交付校验
-
-```bash
-python3 -B "$SKILL_DIR/scripts/state_manager.py" gate \
-  --work-dir "$WORK_DIR" \
-  --project-root "$PROJECT_ROOT" \
-  --source-root "$SOURCE_ROOT"
-```
-
-校验目标包括：`required_targets` 全部结案（无 `pending`/`in_progress`）、`accel_tag_targets` 全部完成、`repo_gate_receipt.json` 存在且通过（含 `migrated` 目标时缺失即阻断）。
-
-同时校验全部已迁移内核 `.abi0` 与 Go 1.16+ 双标签通过、无未修性能回归且原始源码未变。通过时按回执拆分阶段 5/6 计时，并生成或刷新两份报告。
-
-## 2. 报告自动生成与按需重渲染
-
-`state_manager.py gate` 通过后会自动扫描 `$WORK_DIR/build/verify` 渲染两份报告；如需手动重渲染或合并指定 ABBA 结果，可执行：
+## 1. 生成交付报告
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/state_manager.py" render \
-  --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT"
-python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" report \
-  --scan-dir "$WORK_DIR/build/verify" \
-  --operator-report "$WORK_DIR/reports/plan9_operator_optimization_report.md"
+  --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
+  [--followup "<必须执行项>"] [--attention "<建议关注项>"]
 ```
 
-两份报告输出路径固定为 `$WORK_DIR/reports/migration_summary_report.md` 与 `$WORK_DIR/reports/plan9_operator_optimization_report.md`。
+`render` 会重跑门禁校验（未通过直接拒绝），并写出三份文件：
 
-## 3. 校验原始源码只读并导出全量补丁
+| 文件 | 内容 |
+| :--- | :--- |
+| `reports/migration_summary_report.md` | 十二节总结报告（见第 4 节） |
+| `reports/user_decisions.md` | 阶段 3 逐条用户决策 |
+| `reports/plan9_operator_optimization_report.md` | 算子候选、同入口实测、算子库匹配情况、待验证汇总 |
 
-按 [migration-workspace.md](../references/migration-workspace.md) 校验 `SOURCE_ROOT` 与起始基线逐字节一致。
+`--followup` 与 `--attention` 可重复传入，幂等写入 `migration_state.json` 的 `delivery`，用于补充脚本无法推导的人工项。
 
-再省略 `--path` 导出全量变动补丁 `$WORK_DIR/reports/migration.patch`（自动排除 `.so`/`.a`/`.o` 等二进制文件；脚本内部联动 `gate` 校验）：
+## 2. 导出补丁
 
 ```bash
-python3 -B "$SKILL_DIR/scripts/migration_workspace.py" check \
-  --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
-python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch \
-  --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
+python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 ```
 
-## 4. 向用户输出最终摘要
+脚本先校验 `SOURCE_ROOT` 与起始基线逐字节一致，再导出 `$WORK_DIR/reports/migration.patch`（自动排除 `.so`/`.a`/`.o` 等二进制文件，二进制改动写入 `reports/binary_files.txt`），并联动门禁校验；门禁未通过时直接阻断。
 
-交付回复必须包含以下 5 项可核对字段：
-1. 迁移状态、实际运行轨道（`lightweight` / `generator` / `perf-kernel`）与总耗时（取自 `migration_summary_report.md`）。
-2. 三项交付物绝对路径：`migration_summary_report.md`、`plan9_operator_optimization_report.md`、`migration.patch`。
-3. 修改文件总数、新增 `*_arm64.s` 数量及实测性能变化（带单位的端到端 `benchstat` 对比数值）。
-4. 必须执行的后续验证命令（例如在 x86 机器对干净副本应用补丁并运行 `go test ./...`）。
-5. 条件说明：仅当实际改造并接入了 Sonic Native 时附上「Native迁移优化仅支持鲲鹏平台运行。」；未触及则省略。
+## 3. 闭合阶段 7 并刷新报告
+
+```bash
+python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 7 --event end
+python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT"
+```
+
+`phase --phase 7 --event end` 会校验 `migration_summary_report.md` 与 `migration.patch` 已存在，缺一即报错；闭合后再 `render` 一次，把阶段 7 实际耗时写进报告。
+
+## 4. 报告结构（脚本渲染，禁止手写）
+
+`migration_summary_report.md` 由 `state_manager.py render` 确定性生成，共十二节：
+
+1. 重要提示与建议：必须执行 / 建议关注 / 本次迁移产出。
+2. 各阶段执行时长：阶段 1–7 逐行加合计行；阶段 7 未闭合时显示「进行中」。
+3. 待验证与未实测项：非 arm64 主机、缺 repo 回执、缺 `compat_go`、未 profile 目标、ABBA 待验证、未知待验证依赖、x86 运行测试未执行。
+4. 关键决策与用户确认。
+5. 强制迁移目标账本：行数、CPU 占比、路线、选定 ISA、c2plan9、ABI0、双标签、状态。
+6. Plan 9 入口迁移与优化选型明细。
+7. 修改文件清单（路径 / 改动 / 修改点描述 / 修改原因 / 来源）、修改统计、未纳入 patch 的二进制改动。
+8. 修复记录。
+9. 依赖切换（阶段 3）。
+10. 迁移过程摘要：每阶段关键结果与数据来源。
+11. 编译与验证命令、编译产物：命令取回执 `steps[].cmd` 实际值；产物路径如实标注，无法确认写「未记录」，严禁拼装命令。
+12. 相关文件路径索引。
+
+## 5. 向用户输出最终回复（固定结构）
+
+交付回复必须按以下结构输出，完整明细留在报告文件里：
+
+```text
+================ 鲲鹏迁移完成 ================
+状态：<阶段 6 验收通过>   总耗时：<XX分XX秒>（7 个阶段）
+
+【各阶段时长】
+- 1 环境检测与准备 / 2 依赖分析 / 3 确认与切换 / 4 基线与排序 / 5 并行验证 / 6 全仓回归与验收 / 7 报告与交付
+
+【产物】
+- 总结报告：$WORK_DIR/reports/migration_summary_report.md
+- 算子优化报告：$WORK_DIR/reports/plan9_operator_optimization_report.md
+- 用户决策记录：$WORK_DIR/reports/user_decisions.md
+- 迁移 patch：$WORK_DIR/reports/migration.patch
+- 原始源码校验：<与本轮起始基线一致>
+- 编译命令：<取自 repo_gate_receipt.json 的实际命令>
+- 编译产物路径：<实际路径或「未记录」>
+
+【修改统计】
+- 修改文件 <N> 个：源码 <N> / Go 汇编 <N> / 构建配置 <N> / 其他 <N>
+- 新增 *_arm64.s <N> 个，修复记录 <N> 条
+
+【必须执行】
+- [ ] <逐条列出报告「必须执行」段>
+
+【建议关注】
+- <逐条列出报告「建议关注」段，无则省略本段>
+
+【本次迁移产出】
+- kunpeng_confirmed.md 新增登记：<依赖名>
+- 修复记录条数 / 全仓回归步骤数 / 最终编译状态 / 编译方式
+================================================
+```
+
+条件说明：仅当本次确有 Native 改造、重生成或集成时附上「Native迁移优化仅支持鲲鹏平台运行。此说明仅针对本次新增或更新的 arm64 Native 优化路径，原有 x86 分支保持原来的运行支持范围。」；仅识别依赖或准备工具不触发。
+
+## 6. 快速检查清单
+
+- [ ] 阶段 6 `state_manager.py gate` 已通过，`migration_state.json` 的 `gate.passed` 为 true
+- [ ] `render` 已生成三份报告，且报告含「必须执行」「建议关注」「待验证与未实测项」三段
+- [ ] 报告「各阶段执行时长」含阶段 1–7 与合计行，阶段 7 已闭合不再显示「进行中」
+- [ ] 编译命令取自回执实际值，产物路径无法确认时写「未记录」
+- [ ] `migration.patch` 已生成，`binary_files.txt` 已记录二进制改动
+- [ ] 原始源码与本轮起始基线核对一致，补丁在副本基线可应用
+- [ ] 算子优化报告含「算子库匹配情况」与「待验证汇总」章节
+- [ ] 已按第 5 节固定结构向用户输出最终回复

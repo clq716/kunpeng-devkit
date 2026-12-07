@@ -55,7 +55,7 @@
 1. 启动时任务复用：若固定任务根目录下已存在同 `source_root` 的未完成任务，助手会先询问继续原任务还是新建任务。
 2. 阶段 3 条件确认：阶段 1、2 只做只读探测与静态分析，不会提问。只有当待确认项清单或 `preflight.json` 出现阻断项（生成器路线选择、CGO 策略、非 arm64 主机、多模块歧义或缺失工具）时，才在阶段 3 一次性阻塞提问，并逐项确认依赖切换。无待确认项时自动确认并直接进入阶段 4。
 
-## 4. 6 阶段流程与三条路径
+## 4. 7 阶段流程与三条路径
 
 | 阶段 | 执行内容 | 主要产出 |
 | :--- | :--- | :--- |
@@ -64,12 +64,13 @@
 | 阶段 3 汇总确认与依赖切换 | 合并两份待确认项一次问清，逐项确认后登记免检清单并在副本内切换依赖、校验与回滚，最后锁定路径 | `migration_state.json`、`user_decisions.md`、`kunpeng_confirmed.md` |
 | 阶段 4 基线与排序 | 按条件运行 DevKit 扫描，修复 CGO、构建配置、`accel-tag` 与负向标签互斥使 arm64 基线过编；算子路径运行采样排序 | `profile_coverage.json` |
 | 阶段 5 并行迁改验证 | 按包认领并派发 worktree；命中 `templates/` 或 `standard-kernels/` 优先复用，否则经 `c2plan9.py` 生成并按先 `fast + screen` 后 `full + final` 验收 | `*_arm64.s`、单包与 ABBA 回执 |
-| 阶段 6 全仓回归交付 | 清理临时探针与 worktree，执行双架构编译/vet、全仓非竞态回归、`short -race` 与负向标签回归，校验后生成双报告与全量补丁 | 两份报告与 `migration.patch` |
+| 阶段 6 全仓回归与验收 | 清理临时探针与 worktree，执行双架构编译/vet、全仓非竞态回归、`short -race` 与负向标签回归，再跑 `state_manager.py gate` 放行 | `repo_gate_receipt.json`、`migration_state.json` 的 `gate` |
+| 阶段 7 报告、补丁与交付 | `state_manager.py render` 生成总结报告与算子报告，`migration_workspace.py patch` 导出补丁，闭合阶段 7 后按固定结构输出交付回复 | `migration_summary_report.md`、`plan9_operator_optimization_report.md`、`user_decisions.md`、`migration.patch` |
 
 三条执行路径在阶段 3 锁定后严禁擅自切换：
 - `perf-kernel`：含可迁移 `amd64` `.s` 汇编（或含生成器但用户选择用内置 `c2plan9` 改造），阶段 5 为所有可迁移 `.s` 产出并验证 `*_arm64.s`，不回退纯 Go。
 - `generator`：含 `avo` 或 Native Loader 生成器且用户选择走原生成器路线，生成器产物由对应工具重新生成，同仓其余手写 `.s` 仍走 `c2plan9` 流程。
-- `lightweight`：纯 Go 项目或仅含静态 CPU 能力探测 `hw-probe`（无任何可迁移计算 `.s`），阶段 4 修完构建标签后直接进入阶段 6。
+- `lightweight`：纯 Go 项目或仅含静态 CPU 能力探测 `hw-probe`（无任何可迁移计算 `.s`），阶段 4 修完构建标签后直接进入阶段 6，验收通过后进阶段 7。
 
 ## 5. 工作目录、产物与续跑
 

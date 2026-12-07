@@ -28,7 +28,7 @@
 3. 集成与登记：通过 `go_verify_gate.py pkg --stage full` 验证 `.abi0` 与双标签后，调用 `state_manager.py entry --route avo ... --gate-receipt ...` 登记。
 4. 生成失败切换：若该 `avo` 不支持 arm64 或生成失败，先执行 `state_manager.py` 的 `decision --id generator_route --choice skill-builtin` 和 `set-track --track perf-kernel`，再转入 阶段 5 的 `c2plan9` 流程，严禁回退纯 Go。
 
-## 4. 阶段 6：验证与总结
+## 4. 阶段 6 验证与阶段 7 总结
 
 - 对 `avo` 产物与同仓其他 `*_arm64.s` 一并做差分比对、双架构回归（`go_verify_gate.py repo`）和 ABBA 测速（`plan9_verify_entries.py` 支持 `migration: "avo"`）。
 - 最后用 `state_manager.py gate` 校核：选定 `avo` 时，只对 `generated_by == avo` 的目标免检 `c2plan9_generated`，同仓其余 `> 60` 行手写 `.s` 仍必须走 `c2plan9`。

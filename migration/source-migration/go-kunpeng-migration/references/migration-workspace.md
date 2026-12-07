@@ -1,6 +1,6 @@
 # 原始源码隔离与补丁交付
 
-全部 6 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在 `PROJECT_ROOT="$WORK_DIR/source"` 或工作目录内独立副本中执行。将该约束传给任何子 agent 和委托工具。
+全部 7 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在 `PROJECT_ROOT="$WORK_DIR/source"` 或工作目录内独立副本中执行。将该约束传给任何子 agent 和委托工具。
 
 ## 初始化与续跑
 
@@ -46,12 +46,12 @@ WORKER_TREE=$(python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-add \
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-merge \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR" --name "$WORKER_ID"
 
-# 3. 异常残留或 阶段 6 收尾前统一清理
+# 3. 异常残留或 阶段 6 回归前统一清理
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-clean \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 ```
 
-## 校验与导出
+## 校验与导出（阶段 7）
 
 最终交付可直接省略 `--path`，由脚本自动对比起始基线收集全部新增、修改与删除的文本文件（测试专用缓存、C 源码须放于工作目录 `$WORK_DIR/build/` 而非副本内）；也可显式传多个 `--path` 过滤特定文件：
 
