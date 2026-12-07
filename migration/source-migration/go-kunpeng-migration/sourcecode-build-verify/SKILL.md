@@ -2,7 +2,7 @@
 name: sourcecode-build-verify
 description: 当需要对 Go 项目执行 amd64 与 arm64 双架构编译、全仓回归测试、排查 ARM64 编译或运行报错，或对比汇编改动前后性能时使用本 Skill（即使只问为什么 arm64 单测报错或慢了也应触发）。不适用于首次环境预检或补丁打包交付。
 license: MulanPSL-2.0
-compatibility: 需要 Linux/arm64 环境、目标版本 Go 与 Python 3.9+；性能对比需 benchstat。
+compatibility: 需要 Linux/arm64 环境、目标版本 Go 与 Python 3.9+；可选 benchstat 用于人工辅助对比。
 metadata:
   author: Kunpeng DevKit
 ---
@@ -53,5 +53,5 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
 ## 3. 性能择优验收
 
 - 各包同进程 ABBA `final` 测速与汇总已由阶段 4 完成并合并至 `$WORK_DIR/build/verify/abba/final/results.json`（见 [plan9-operator-workflow.md](../source-migration-scan/references/plan9/plan9-operator-workflow.md) §4）。
-- 阶段 5 由 `state_manager.py gate` 统一核对端到端 `benchstat` 胜出依据、回执新鲜度与 `selected_isa` 一致性。
+- 阶段 5 由 `state_manager.py gate` 统一核对阶段 4 `final` ABBA 胜出依据、回执新鲜度与 `selected_isa` 一致性（如需人工复核原始日志可辅用 `benchstat`）。
 - 确认编译产物为 `ELF 64-bit LSB executable, ARM aarch64`（`file <binary>`），并提示用户在 x86 机器补跑 `amd64` 运行测试。

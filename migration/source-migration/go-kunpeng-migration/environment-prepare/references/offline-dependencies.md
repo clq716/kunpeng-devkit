@@ -6,10 +6,7 @@
 
 `scripts/plan9-cfg/` 已内置 `vendor/`（gasm-sdk v0.38.0，约 1.5MB），无需模块代理。唯一外部依赖是 `Go >= 1.23` 工具链（`prepare.py` 校验最低版本 `go1.23.0`）；主机已有可用版本时直接复用，否则通过预下载 tarball 提供。
 
-预下载统一使用国内镜像与代理：
-- Go tarball：首选 `https://mirrors.aliyun.com/golang/`，备选官方中国镜像 `https://golang.google.cn/dl/`。
-- Go 模块代理：`https://goproxy.cn` 优先，`https://goproxy.io` 备选。
-- GitHub releases 加速前缀：`https://ghfast.top/` 或 `https://gh-proxy.com/`（第三方代理有时效性，失效时更换）。
+国内环境常用中国镜像或国内代理（`mirrors.aliyun.com/golang/`、`goproxy.cn`、`ghfast.top` 等地址列表见 [build-tools-reference.md](build-tools-reference.md)），预下载示例：
 
 ```bash
 # 有网机器：预下载 Go >= 1.23 工具链（示例 go1.23.12，阿里云镜像实测可达）
@@ -27,10 +24,9 @@ python3 -B "$SKILL_DIR/scripts/plan9-cfg/prepare.py" \
 find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 期望 0
 ```
 
-下载与校验说明：
-- 有网机器默认 `--goproxy` 指向 `goproxy.cn`（`goproxy.io` 在大文件上偶发 TLS 超时）；`GOVCS=*:off` 会禁用 `direct` 回退。
-- 在线路径首次约下载 250MB 工具链模块（超时 900s），缓存随 `$WORK_DIR` 持久化；已有 tarball 时优先用 `--build-go`。
-- `GOSUMDB` 注意：工具链模块下载强制校验 checksum，`GOSUMDB=off` 会被 Go 拒绝；仅在使用 `--build-go` 的完全离线环境传 `--gosumdb=off`。
+- 弱网或离线环境使用 `GOPROXY=https://goproxy.cn,https://goproxy.io`（`goproxy.io` 大文件偶发 TLS 超时；设 `GOVCS=*:off` 可禁用 `direct` 回退）。
+- 在线路径首次构建约下载 250MB 模块（超时 900s），缓存随 `$WORK_DIR` 持久化；已有 tarball 时优先用 `--build-go`。
+- `GOSUMDB=off` 在线上环境会被 Go 拒绝；仅在使用 `--build-go` 的完全离线环境传 `--gosumdb=off`。
 
 ## 2. 预下载清单（有网机器按阶段 1/2 产出执行）
 

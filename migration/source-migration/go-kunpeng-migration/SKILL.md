@@ -13,7 +13,7 @@ metadata:
 
 1. 双架构兼容与补丁隔离：通过 `//go:build` + `// +build`（兼容 Go 1.16+）或构建配置隔离修改，不破坏 `amd64`；严禁混入无关 Go 语法糖重构（如 `min()`/`for range N`）。
 2. 原始源码只读，补丁交付：全程不得修改 `SOURCE_ROOT`，在 `WORK_DIR/source` 工作副本内修改验证，收尾导出 `$WORK_DIR/reports/migration.patch`（见 [migration-workspace.md](references/migration-workspace.md)）。
-3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` `.s` 必须产出并验证 `*_arm64.s`，严禁降级 `lightweight`、`simd-only` 或 `pure-go-fallback` / `na`。
+3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` `.s` 必须产出并验证 `*_arm64.s`，严禁降级为 `lightweight`，或将可迁移 `.s` 标为 `pure-go-fallback`、`pure-go-verified`、`na`。
 4. 前置阶段只读：阶段 1、2 只做只读探测与静态分析，严禁试编译、运行探针、安装工具或改动工作副本；待确认项汇总到阶段 3 一次问清，确认后再切换依赖。
 5. 分层验证（先快筛再全量）：阶段 4 单包先跑 `pkg --stage fast` 与 `screen` ABBA，未胜出时读 `feedback` 在预算内调优；同包目标全部胜出后合跑 1 次 `pkg --stage full` 与 `final` ABBA。严禁对负向标签叠加 `-race`。
 6. 统一 `asm2arm` 汇编生成：`> 60` 行、含循环或 SIMD 的内核必须经 freestanding C + `scripts/asm2arm_build.py`（调用支持 `--go-frame` 的定制 LLVM19 与 `asm2arm_tool --mode SL`）生成 `WORD $0x...` Plan 9 `.s`；编译 SVE 候选必须先探测或确认目标机 SVE 向量长度 (VL) 并传入 `--vl=<bytes>`，严禁手改机器码或栈元数据。
@@ -144,9 +144,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    ```
 3. 按包串行迁移与分层验证：全程由单 Agent 在工作副本内按包串行推进，严禁派发子 Agent 并行修改。
    先运行 1 次 `plan9-cfg/prepare.py`，再循环 `state_manager.py next-batch --max-parallel 1` 认领 `package_batches[0]`（无基准包先跑 `render-bench`）：
-   - 摘要与资产匹配：跑 `plan9-cfg/run.py` 与 `brief.py`，只读 `*_briefs.md`（不整份读大 `.s` 或 `cpg.json`），
-     按 `matched_templates` 选用 `$SKILL_DIR/assets/plan9-arm64/` 对应资产与 `playbooks/`，并按 `C Seed Route` 获取初版 C 到 `$WORK_DIR/build/csrc/`（标准核/上游 C 复用、`go2c.py` 或 `amd64_ghidra_decompile.py` + 模型修复，见 [c-source-generation.md](source-migration-scan/references/plan9/c-source-generation.md)；拷贝清零用 `mem_ops.h`），
-     工具可用时再跑 `tiancheng_vectorize.py --check-compile` 取向量化候选并基于候选继续优化（见 [tiancheng-vectorization.md](source-migration-scan/references/plan9/tiancheng-vectorization.md)）；涉及宿主偏移先跑 `go_layout_probe.py inspect`。
+   - 摘要与资产匹配：运行 `plan9-cfg/run.py` 与 `brief.py`，只读 `*_briefs.md`（不整份读取大 `.s` 或 `cpg.json`）。按 `matched_templates` 选用 `$SKILL_DIR/assets/plan9-arm64/` 资产与 `playbooks/`，并按 `C Seed Route` 获取初版 C 到 `$WORK_DIR/build/csrc/`（标准核/上游 C 复用、`go2c.py` 或 `amd64_ghidra_decompile.py` + 模型修复，见 [c-source-generation.md](source-migration-scan/references/plan9/c-source-generation.md)；拷贝清零用 `mem_ops.h`）。工具可用时再用 `tiancheng_vectorize.py --check-compile` 获取向量化候选并基于候选继续优化（见 [tiancheng-vectorization.md](source-migration-scan/references/plan9/tiancheng-vectorization.md)）；涉及宿主偏移先跑 `go_layout_probe.py inspect`。
    - C 级预检与候选生成：有标量参考 C 时先跑 `asm2arm_build.py c-selftest` 过 C-vs-C 差分与保护页检查，再经 `asm2arm_build.py build --mode SL`（传 `--preflight "$WORK_DIR/reports/preflight.json"` 自动注入 `--vl`，内置 C AST 与外调/栈深门禁）生成 `*_arm64.s`；`fast_path=true` 仅编译声明档位，禁止编译同指纹变体；核对 `stack_usage` 与 `-Rpass` 诊断告警。
    - 快筛与晋级验证：跑 `go_verify_gate.py pkg --stage fast` 后用 `plan9_verify_entries.py scaffold` 与 `run --mode screen --test-cache ...`（50ms/6 负载）快筛，落选读 `feedback` 调优；拷贝、扫描、归约主体必须生成并实测 NEON（可行时含 SVE），仅实测劣于标量才交付标量档。
    - 1v1 确认与登记：同包 `.s` 全部胜出后清理临时测试，合跑 1 次 `pkg --stage full`（后续目标传 `--reuse-receipt`）与 `run --mode final --from-screen ... --test-cache ...`，

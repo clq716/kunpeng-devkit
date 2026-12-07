@@ -17,5 +17,5 @@
 ## 3. 差分验证与基准验收
 
 - 独立 Oracle：与纯 Go 扫描逐偏移、逐返回掩码差分，覆盖长度 `0..131` 全部对齐偏移、`len == VL ± 1` 与 `>= 1MiB` 梯级，并强制运行 `PROT_NONE` 尾保护页测试。
-- 正例（Good）：使用 `kp_classify_nibble_tbl_neon` + `kp_movemask_neon`，循环内零 `HOT_LOOP_CROSS_DOMAIN` 或 `HOT_LOOP_SPILL`。
+- 正例（Good）：使用 `kp_classify_nibble_tbl_neon` + `kp_movemask_neon`，避免热循环内 NEON/GPR 跨域搬运与栈溢出（核对 `stack_usage` 与 `-Rpass` 诊断）。
 - 反例（Bad）：热循环里逐元素写 `u8x16` 回栈再标量遍历，或未作保护页检查直接对齐 16/64B 向前越界读。

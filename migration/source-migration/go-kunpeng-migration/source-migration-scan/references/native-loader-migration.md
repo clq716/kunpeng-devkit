@@ -21,11 +21,13 @@ if git -C "$PROJECT_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
             | sed "s#^#$PROJECT_ROOT/#"
     )
 else
-    mapfile -t NATIVE_CONFIG_FILES < <(rg --files --hidden -g '!.git' -g '!.dsh' \
-      -g 'go.mod' -g 'go.work' -g 'Makefile' -g '*.mk' -g '*.sh' -g '*.tmpl' "$PROJECT_ROOT")
+    mapfile -t NATIVE_CONFIG_FILES < <(
+        find "$PROJECT_ROOT" -mindepth 1 \( -type d -name '.*' -o -name 'node_modules' \) -prune -o \
+            -type f \( -name 'go.mod' -o -name 'go.work' -o -name 'Makefile' -o -name '*.mk' -o -name '*.sh' -o -name '*.tmpl' \) -print
+    )
 fi
 if ((${#NATIVE_CONFIG_FILES[@]})); then
-    rg -n 'sonic/loader|WrapGoC|loader\.Load|loader\.CFunc|asm2arm|asm2asm|go:generate|go:linkname|--mode|--goproto' -- "${NATIVE_CONFIG_FILES[@]}"
+    grep -En 'sonic/loader|WrapGoC|loader\.Load|loader\.CFunc|asm2arm|asm2asm|go:generate|go:linkname|--mode|--goproto' -- "${NATIVE_CONFIG_FILES[@]}"
 fi
 ```
 

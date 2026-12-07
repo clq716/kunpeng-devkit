@@ -67,7 +67,7 @@ func main() { println(args(0, 1, ..., 19)) }
 - 反汇编 `args` 确认参数传递策略（寄存器 vs 栈）。
 - `go tool objdump` 查看 `runtime.makeFuncStub` / `runtime.callReflect` 入口指令确认上下文寄存器。
 
-## 6. Go arm64 汇编器语法要点（<60 行手写汇编核对）
+## 6. Go arm64 汇编器语法要点（`<= 60` 行手写汇编核对）
 
 - 双操作数指令目的在后：`CMP`/`CLZ`/`RBIT`/`EOR`/`NEG` 中，例如 `CLZ R19, R14` 把 `R19` 的结果写入 `R14`（与 GAS 相反）。
 - `CMP Ra, Rb` 计算 `Rb - Ra`：条件分支读后减前，方向与 GAS 相反，编写前须用探针确认。

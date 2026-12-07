@@ -42,19 +42,11 @@ file $DEVKIT
 $DEVKIT --version
 ```
 
-### 3. 如果在 x86 环境上
+### 3. 在 x86 环境与安装排错
 
-> DevKit CLI 为鲲鹏原生二进制，仅在 aarch64 环境可运行。如果当前在 x86 环境：
-> - 方案一：SSH 到鲲鹏服务器执行 DevKit 扫描
-> - 方案二：使用 DevKit 的 x86 版本（如官方提供）
-> - 方案三：跳过 DevKit 扫描，手动分析源码（可能遗漏问题）
+DevKit CLI 为鲲鹏原生二进制，仅在 aarch64 环境直接运行；若当前处于 x86 主机，可 SSH 到鲲鹏服务器执行扫描、改用官方提供的 x86 版，或在无可用环境时跳过并改为手工静态排查（存在漏检风险）。
 
-如果 `--version` 验证失败：
-1. 检查下载文件是否完整（`ls -la DevKit-CLI-Linux-Kunpeng.tar.gz`）
-2. 检查解压是否成功（`ls -la`）
-3. 检查文件架构（`file $DEVKIT`，应输出 `ELF 64-bit LSB executable, ARM aarch64`）
-4. 检查执行权限（`chmod +x $DEVKIT`）
-5. 若仍失败，向用户报告失败原因并请求处理
+`--version` 失败时依次排查：下载包完整性（`ls -la DevKit-CLI-Linux-Kunpeng.tar.gz`）、解压目录结构、`file "$DEVKIT"` 是否为 `ELF 64-bit LSB executable, ARM aarch64`，以及是否赋予可执行权限（`chmod +x "$DEVKIT"`）；仍失败则向用户报告原因请求处理。
 
 ## DevKit Go 扫描参数说明
 
@@ -63,7 +55,7 @@ DevKit 源码迁移扫描支持 Go 语言，关键参数：
 | 参数 | 说明 | Go 项目取值 |
 |------|------|------------|
 | `-i/--input-path` | 待扫描源码路径 | `$PROJECT_ROOT` |
-| `-s/--source-type` | 源码类型 | `go`（纯 Go）；`go,c,c++,asm`（含 CGO） |
+| `-s/--source-type` | 源码类型 | `go,c,c++,asm`（含 CGO/C/C++；本流程纯 Go 项目默认跳过 DevKit，仅显式需要扫描纯 Go 时传 `go`） |
 | `-b/--build-cmd` | 构建命令 | 按阶段 1 主构建系统取值（go mod 项目传 `other`） |
 | `-r/--rule` | 扫描规则 | `all`（扫描所有问题类型） |
 | `-o/--output-path` | 报告输出路径 | `$DEVKIT_REPORT_DIR` |

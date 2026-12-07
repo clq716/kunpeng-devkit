@@ -15,13 +15,14 @@ Go 官方提供 `linux-arm64` 原生包。常用参考版本（按需替换为�
 ```bash
 GO_VERSION="<版本号>"
 wget "https://mirrors.aliyun.com/golang/go${GO_VERSION}.linux-arm64.tar.gz" -O /tmp/go-${GO_VERSION}-arm64.tgz
-sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf /tmp/go-${GO_VERSION}-arm64.tgz
-export GOROOT=/usr/local/go GOPATH=$HOME/go PATH=$GOROOT/bin:$GOPATH/bin:$PATH
-go version && go env GOOS GOARCH GOROOT GOPATH
+sudo mkdir -p /opt/kunpeng-migration
+sudo tar -C /tmp -xzf /tmp/go-${GO_VERSION}-arm64.tgz && sudo mv /tmp/go "/opt/kunpeng-migration/go${GO_VERSION}"
+# 登记到 /opt/kunpeng-migration/manifest.json（register --key go 或 go-add），不要全局 export GOROOT
+PATH="/opt/kunpeng-migration/go${GO_VERSION}/bin:$PATH" go version && go env GOOS GOARCH GOROOT GOPATH
 ```
 
 多版本共存与交叉编译：
-- 系统 Go >= 1.21 时优先用 `GOTOOLCHAIN=go<版本>` 自动切换；`< 1.21` 或离线环境解压多个 `/opt/go-<版本>` 并切 `GOROOT`/`PATH`（见 [offline-dependencies.md](offline-dependencies.md)）。
+- 系统 Go >= 1.21 时可用 `GOTOOLCHAIN=go<版本>` 自动切换；`< 1.21` 或离线环境解压到 `/opt/kunpeng-migration/go<版本>` 并用 `tool_registry.py` 登记，切换时仅更新 `PATH`，不设置全局 `GOROOT`（详见 [tool-registry.md](tool-registry.md) 与 [offline-dependencies.md](offline-dependencies.md)）。
 - Go 原生支持交叉编译（`GOARCH=amd64 go build`）；若含 CGO（`import "C"`）且在 x86 主机交叉编译 arm64，才需安装 `aarch64-linux-gnu-gcc`（鲲鹏原生编译用系统 `gcc`）。
 
 ```bash

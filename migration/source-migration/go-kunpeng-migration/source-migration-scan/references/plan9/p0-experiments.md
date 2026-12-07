@@ -38,7 +38,7 @@
 
 ## P0-3 硬件勘察
 
-目的：确认目标机的 SVE 真实能力与 perf 可用事件。
+阶段 1 `preflight_scan.py` 已自动探测 CPU 特性与 SVE VL，以下手工步骤用于更换目标机或人工交叉验证，目的：确认目标机的 SVE 真实能力与 perf 可用事件。
 
 步骤：
 1. `grep sve /proc/cpuinfo`：确认 SVE 标志存在；若无，仅使用 NEON / 标量 ARM64 `.s`。

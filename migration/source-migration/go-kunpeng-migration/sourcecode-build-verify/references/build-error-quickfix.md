@@ -10,7 +10,7 @@
 | `asm: bad assembly` | 汇编语法与 arm64 不兼容 | 替换为 arm64 指令或重写对应 `_arm64.s` |
 | `asm: instruction doesn't use operand` | 操作数数量或顺序有误 | 对照 ARM64 手册修正操作数 |
 | `unrecognized instruction "CNTB"` / 任意 SVE 助记符 | Go 1.16–1.26 默认无 SVE 助记符（1.27+ 需 GOEXPERIMENT=simd） | 改用 `asm2arm_build.py --mode SL --tier sve --vl <bytes>` 经 `asm2arm_tool` 生成，见 [go116-word-encoding.md](../../source-migration-scan/references/plan9/go116-word-encoding.md) |
-| `compile: version ... does not match go tool version ...` | `GOROOT` 与 `PATH` 版本错配 | 分两条命令设 `export GOROOT=<目标go>` 与 `export PATH=$GOROOT/bin:$PATH` |
+| `compile: version ... does not match go tool version ...` | `GOROOT` 与 `PATH` 版本错配 | 先执行 `unset GOROOT`（或命令前加 `env -u GOROOT`），再将目标版本 `go/bin` 放在 `PATH` 最前，避免多版本共用同一 `GOROOT` |
 | `build constraints exclude all Go files` | 缺 arm64 文件或标签互斥 | 补充 `*_arm64.go` 及 `//go:build arm64` + `// +build arm64`（含 `noasm`/`noasmtest` 时写互斥交集） |
 | `invalid index shift amount: 00200` | amd64 `MOVW`=16 位，arm64 `MOVW`=32 位 | 16 位访存改 `MOVH` 且索引比例 `<<1`；核对全部表项位宽 |
 | `illegal or missing addressing mode for symbol R18` | R18 为平台保留寄存器 | 改用 R19 等自由寄存器；同时避开 R28=g、R30=LR，见 [go-runtime-abi.md](../../source-migration-scan/references/plan9/go-runtime-abi.md) |

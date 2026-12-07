@@ -10,7 +10,7 @@
 |---|---|---|---|
 | `standard-kernel` | `fast_path == true` | 复用 `standard-kernels/` 预置 `.c` | 直接 `asm2arm_build.py --mode SL` |
 | `upstream-c` | `upstream_c_source` 命中同仓生成源 | 按第 3 节清洗或转写命中的 `.c` | `portable-c` 直译；`x86-intrinsic-c` 改 NEON/SVE |
-| `short-scalar-plan9` | `<= 45` 行且无循环/SIMD/CRC32/AES | 跳过 C 中间层 | 参照 `abi-examples/` 手写短 ARM64 `.s` |
+| `short-scalar-plan9` | `<= 45` 条指令（由 `brief.py` 判定）且无循环/SIMD/CRC32/AES | 跳过 C 中间层 | 参照 `abi-examples/` 手写短 ARM64 `.s` |
 | `go2c` | 有纯 Go 回退、非语义分叉且无 GC 写回 | 按第 2 节跑 `go2c.py classify/emit` | 产出 Tier 0 标量基线后再优化 NEON/SVE |
 | `ghidra-decompile` | 无纯 Go 回退、`safe/unsafe` 分叉或含 GC 写回 | 按第 4 节跑 `amd64_ghidra_decompile.py` | 模型修复缺口与位宽后再做 ARM64 优化 |
 

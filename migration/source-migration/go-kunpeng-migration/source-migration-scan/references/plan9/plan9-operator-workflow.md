@@ -4,7 +4,7 @@
 
 ## 0. 按包串行与预算
 
-- 强制 ARM64 改造：除静态 `hw-probe` 外，所有 `amd64` `.s` 必须交付 `*_arm64.s`，禁标 `pure-go-verified` / `na`。
+- 强制 ARM64 改造：除静态 `hw-probe` 外，所有 `amd64` `.s` 必须交付 `*_arm64.s`，严禁标为 `pure-go-fallback`、`pure-go-verified` 或 `na`。
 - 无基准补充：先跑 `go_verify_gate.py render-bench --preflight "$WORK_DIR/reports/preflight.json"` 生成 `16B..256KB`（含 VL 长度）微基准。
 - 按包串行：单 Agent 用 `next-batch --max-parallel 1` 串行推进（禁派子 Agent）。同包共享 1 次 `--stage full`（`--reuse-receipt`），完成后立即 `entry` 并提交检查点；禁生成 `CONTINUATION_NOTES.md`。
 - 预算：`fast_path=true` `10m`；`<=1000` 行首轮胜出（`geomean<=0.95`）定稿，限 `20m`；`>1000` 行最多 2 轮（限 `40m`）。

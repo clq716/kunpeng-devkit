@@ -33,9 +33,9 @@ metadata:
    - 对 `preflight.json` 检出的小端/非安全纯 Go 加速文件及其对照禁用文件，必须在头部构建标签补入 `arm64`（静态检查必核）并调用 `state_manager.py accel-tag --status done` 登记完成。
    - 严禁改写无关纯 Go 文件（如引入 `min()` / `for range N`）。
 3. 负向标签互斥（强制）：
-   - 依据 `preflight.json` 的 `build_tags` 清单，新增 `*_arm64.go` / `*_arm64.s` 时若包内存在 `noasmtest`/`purego`/`noasm` 兜底文件，
+   - 依据 `preflight.json` 的 `build_tags` 清单，新增 `*_arm64.go` / `*_arm64.s` 时若包内存在 `noasmtest`/`purego`/`noasm` 纯 Go 回退文件，
      实现文件必须写成双兼容头 `//go:build arm64 && !noasmtest` + `// +build arm64,!noasmtest`；
-   - 将旧式裸 `!amd64` 兜底升级为 `(!amd64 && !arm64) || noasmtest`；
+   - 将旧式裸 `!amd64` 回退升级为 `(!amd64 && !arm64) || noasmtest`；
    - 若项目曾用 `!arm64` 整体禁用 arm64，逐文件剥离纯 Go 文件中的 `!arm64`，保留范围外 OS 约束（如 `darwin/arm64`）。
 4. 快速互斥核查：
    ```bash
@@ -43,7 +43,7 @@ metadata:
    GOOS=linux GOARCH=arm64 go build -tags noasmtest ./...
    GOOS=linux GOARCH=amd64 go build ./...
    ```
-   - 正例（Good）：`//go:build arm64 && !noasmtest` 与 `// +build arm64,!noasmtest` 成对书写；旧 `!amd64` 兜底改为 `(!amd64 && !arm64) || noasmtest`。
+   - 正例（Good）：`//go:build arm64 && !noasmtest` 与 `// +build arm64,!noasmtest` 成对书写；旧 `!amd64` 回退改为 `(!amd64 && !arm64) || noasmtest`。
    - 反例（Bad）：只写单行 `//go:build arm64`（Go 1.16 忽略且与 `noasmtest` 冲突），或顺手把无关 Go 循环改写为 `for range N`。
 
 ## 4. Plan 9 汇编迁移与优化（按热度顺序推进）
