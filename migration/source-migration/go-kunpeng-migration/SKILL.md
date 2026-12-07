@@ -17,7 +17,7 @@ metadata:
 4. 前置阶段只读：阶段 1、2 只做只读探测与静态分析，严禁试编译、运行探针、安装工具或改动工作副本；待确认项汇总到阶段 3 一次问清，确认后再切换依赖。
 5. 分层验证（先快筛再全量）：阶段 4 单包先跑 `pkg --stage fast` 与 `screen` ABBA，未胜出时读 `feedback` 在预算内调优；同包目标全部胜出后合跑 1 次 `pkg --stage full` 与 `final` ABBA。严禁对负向标签叠加 `-race`。
 6. 统一 `asm2arm` 汇编生成：`> 60` 行、含循环或 SIMD 的内核必须经 freestanding C + `scripts/asm2arm_build.py`（调用支持 `--go-frame` 的定制 LLVM19 与 `asm2arm_tool --mode SL`）生成 `WORD $0x...` Plan 9 `.s`；编译 SVE 候选必须先探测或确认目标机 SVE 向量长度 (VL) 并传入 `--vl=<bytes>`，严禁手改机器码或栈元数据。
-7. 按包串行与交付检查：阶段 4 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 或新建 worktree；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。
+7. 按包串行与交付检查：阶段 4 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 并行修改；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。
 8. 按需加载、保持通用、不在 Skill 内嵌自测：参考文档按触发条件读取，禁止启动时批量预读。
 
 ## 工作目录约定
@@ -42,7 +42,6 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" init --work-dir "$WORK_DIR" --s
 **任务复用（启动检查）**：执行 `init` 前先扫描 `$TASKS_ROOT/*/reports/migration_state.json`。若存在 `source_root` 相同且阶段 1–6 未结束（无 `end`）的任务，先询问用户继续原 `taskId`（沿用 `WORK_DIR` 并跳过 `init`）还是新建任务。
 
 `migration_workspace.py init` 遇到已存在的工作副本会拒绝并提示 Resume，严禁删除或重建旧工作副本。
-旧版 5 阶段与 7 阶段状态文件在读取时自动迁移到 6 阶段编号（`phase_scheme: 6`），无需手工改写。
 
 > 异常处理与反问：若用户输入缺少源码路径、目标机非鲲鹏 ARM64 或脚本报错/返回空结果，先按 [exception-handling.md](references/exception-handling.md) 反问或降级，禁止盲目猜测。
 
@@ -134,7 +133,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 ```
 
 1. 基线构建：仅当 `routing.devkit_required == true` 时运行 DevKit；修复 CGO、构建配置、`missing_arm64_accel_files` 与负向标签互斥并让 ARM64 基线构建通过（`lightweight` 路径完成后直接跳至第 4 步闭合阶段 4）。
-2. 热点排序（`perf-kernel` 路径，仅排序不剪枝回退纯 Go）：
+2. 热点排序（`perf-kernel` 路径，仅排序不剪枝回退纯 Go；可迁移 `.s < 4` 或单包时自动按静态行数排序并跳过耗时 bench 采样）：
    ```bash
    python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" profile \
      --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
@@ -143,16 +142,14 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    python3 -B "$SKILL_DIR/scripts/state_manager.py" prioritize \
      --work-dir "$WORK_DIR" --profile-report "$WORK_DIR/reports/profile_coverage.json"
    ```
-3. 按包串行迁移与分层验证：全程由单 Agent 在工作副本内按包串行推进，严禁派发子 Agent 或新建 worktree。
+3. 按包串行迁移与分层验证：全程由单 Agent 在工作副本内按包串行推进，严禁派发子 Agent 并行修改。
    先运行 1 次 `plan9-cfg/prepare.py`，再循环 `state_manager.py next-batch --max-parallel 1` 认领 `package_batches[0]`（无基准包先跑 `render-bench`）：
    - 摘要与资产匹配：跑 `plan9-cfg/run.py` 与 `brief.py`，只读 `*_briefs.md`（不整份读大 `.s` 或 `cpg.json`），
-     按 `matched_templates` 选用 `$SKILL_DIR/assets/plan9-arm64/` 对应资产与 `playbooks/`，并按 `C Seed Route` 获取初版 C 到 `$WORK_DIR/build/csrc/`（标准核/上游 C 复用、`go2c.py` 或 `amd64_ghidra_decompile.py` + 模型修复，见 [c-source-generation.md](references/c-source-generation.md)），
-     工具可用时再跑 `tiancheng_vectorize.py` 取向量化候选并基于候选继续优化（见 [tiancheng-vectorization.md](references/tiancheng-vectorization.md)）；涉及宿主偏移先跑 `go_layout_probe.py inspect`。
-   - 候选生成：`fast_path=true` 仅编译声明档位，自定义内核与标准核统一经 `asm2arm_build.py build --mode SL`（传 `--preflight "$WORK_DIR/reports/preflight.json"` 自动注入机器 `--vl`）编译出 `*_arm64.s`，禁止编译同指纹变体；
-     核对 `stack_usage` 与 `-Rpass` 向量化诊断告警，未消解原因写入 `entry --note`。
-   - 快筛与调优：跑 `go_verify_gate.py pkg --stage fast` 后用 `plan9_verify_entries.py scaffold` 与 `run --mode screen` 快筛；
-     落选时读 `feedback` 调优。拷贝、扫描、归约主体必须生成并实测 NEON（可行时含 SVE），仅实测劣于标量才交付标量档。
-   - 全量验证与登记：同包 `.s` 全部胜出后清理临时测试，合跑 1 次 `pkg --stage full`（后续目标传 `--reuse-receipt`）与 `run --mode final`，
+     按 `matched_templates` 选用 `$SKILL_DIR/assets/plan9-arm64/` 对应资产与 `playbooks/`，并按 `C Seed Route` 获取初版 C 到 `$WORK_DIR/build/csrc/`（标准核/上游 C 复用、`go2c.py` 或 `amd64_ghidra_decompile.py` + 模型修复，见 [c-source-generation.md](references/c-source-generation.md)；拷贝清零用 `mem_ops.h`），
+     工具可用时再跑 `tiancheng_vectorize.py --check-compile` 取向量化候选并基于候选继续优化（见 [tiancheng-vectorization.md](references/tiancheng-vectorization.md)）；涉及宿主偏移先跑 `go_layout_probe.py inspect`。
+   - C 级预检与候选生成：有标量参考 C 时先跑 `asm2arm_build.py c-selftest` 过 C-vs-C 差分与保护页检查，再经 `asm2arm_build.py build --mode SL`（传 `--preflight "$WORK_DIR/reports/preflight.json"` 自动注入 `--vl`，内置 C AST 与外调/栈深门禁）生成 `*_arm64.s`；`fast_path=true` 仅编译声明档位，禁止编译同指纹变体；核对 `stack_usage` 与 `-Rpass` 诊断告警。
+   - 快筛与晋级验证：跑 `go_verify_gate.py pkg --stage fast` 后用 `plan9_verify_entries.py scaffold` 与 `run --mode screen --test-cache ...`（50ms/6 负载）快筛，落选读 `feedback` 调优；拷贝、扫描、归约主体必须生成并实测 NEON（可行时含 SVE），仅实测劣于标量才交付标量档。
+   - 1v1 确认与登记：同包 `.s` 全部胜出后清理临时测试，合跑 1 次 `pkg --stage full`（后续目标传 `--reuse-receipt`）与 `run --mode final --from-screen ... --test-cache ...`，
      按入口 `entry` 落盘并在 `$PROJECT_ROOT` 提交包级 git 检查点；全部包完成后 `merge` 汇总到 `build/verify/abba/<mode>/results.json`（单包也执行）。
 4. 阶段 4 的工作全部完成后闭合该阶段：
    ```bash
@@ -170,7 +167,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 ### 阶段 5：全仓回归与验收（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md)）
 
-1. 删除残留临时诊断测试（`*_probe_test.go`、`*_debug_*_test.go`、`*_tier_bench_test.go`）；若续跑旧任务时 `$WORK_DIR/wt/` 非空，先执行 `migration_workspace.py wt-clean` 清理残留 worktree，再运行 `go_verify_gate.py repo`：
+1. 删除残留临时诊断测试（`*_probe_test.go`、`*_debug_*_test.go`、`*_tier_bench_test.go`），再运行 `go_verify_gate.py repo`：
    ```bash
    python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
      --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \

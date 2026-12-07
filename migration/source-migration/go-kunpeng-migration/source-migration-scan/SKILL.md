@@ -53,7 +53,7 @@ metadata:
 - `perf-kernel` 路径：
   - 先执行 `go_verify_gate.py profile` 采集各包热度覆盖率（`profile_coverage.json`），再调用 `state_manager.py prioritize --profile-report ...` 仅作优先级排序（严禁剪枝回退纯 Go）。
   - 随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 由单 Agent 在工作副本内按包串行推进：
-    先跑 1 次 `plan9-cfg/prepare.py`，再循环 `next-batch --max-parallel 1` 认领包，并按 `briefs.md` 复用 `$SKILL_DIR/assets/plan9-arm64/` 资产（严禁派发子 Agent 或新建 worktree）。
+    先跑 1 次 `plan9-cfg/prepare.py`，再循环 `next-batch --max-parallel 1` 认领包，并按 `briefs.md` 复用 `$SKILL_DIR/assets/plan9-arm64/` 资产（严禁派发子 Agent 并行修改）。
   - 包内各 `.s` 先跑 `pkg --stage fast` 与 `screen` ABBA，全部胜出后合跑 1 次 `pkg --stage full`（可重复传 `--asm-file`）与 `final` ABBA，随即 `entry` 落盘。
 
 ## 5. 残留检查（阶段 5 由 `state_manager.py gate` 自动校验）

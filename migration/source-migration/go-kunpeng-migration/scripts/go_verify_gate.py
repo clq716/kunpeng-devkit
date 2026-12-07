@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Orthogonal tiered Go verification gate and guard-page test generator (v7.4).
+"""Orthogonal tiered Go verification gate and guard-page test generator (v8.7).
 
-Replaces ad-hoc multi-tag `-race` loops and unused v6 spec renderers with three
-deterministic commands:
-  - `pkg`: 阶段 4 minimal single-package orthogonal gate (non-race full pkg +
-    `-short -race` pkg + negative-tag `-short` without `-race` + `.abi0` nm).
+Replaces ad-hoc multi-tag `-race` loops and unused spec renderers with deterministic
+commands:
+  - `pkg`: 阶段 4 single-package gate (`arm64`/`amd64` build+vet, `-short` pkg,
+    negative-tag build+vet, and `.abi0` nm).
   - `repo`: 阶段 5 once-per-migration full-repo orthogonal regression with
     memory-tiered `-p` concurrency, OOM `-p 1` auto-recovery, and optional Go 1.16 compat build.
   - `render-guard`: Zero-friction `PROT_NONE` guard-page test generator.
@@ -625,10 +625,8 @@ def build_pkg_plan(
     pkg_spec: str,
     neg_tags: List[str],
     timeout_sec: int,
-    short_test: bool = False,
     stage: str = "full",
     test_run: Optional[str] = None,
-    exhaustive: bool = False,
 ) -> List[Dict[str, Any]]:
     plan: List[Dict[str, Any]] = [
         {"name": "arm64_build", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "build", pkg_spec], "timeout": timeout_sec},
@@ -647,47 +645,22 @@ def build_pkg_plan(
         plan.append({"name": "arm64_test_fast", "goos": "linux", "goarch": "arm64", "cmd": fast_cmd, "timeout": fast_to + 10})
         return plan
 
-    if not exhaustive:
-        # The stage-6 repo gate re-runs the full suite, `-short -race`, and
-        # negative-tag tests once over ./...; the package gate keeps only the
-        # -short suite and compile guards to avoid running them per package.
-        short_to = min(300, timeout_sec)
-        plan.append({
-            "name": "arm64_test_short",
-            "goos": "linux",
-            "goarch": "arm64",
-            "cmd": [go_bin, "test", "-short", "-count=1", "-timeout", f"{short_to}s", pkg_spec],
-            "timeout": short_to + 15,
-        })
-        neg_to = min(90, timeout_sec)
-        for tag in neg_tags:
-            plan.extend([
-                {"name": f"neg_{tag}_build", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "build", "-tags", tag, pkg_spec], "timeout": neg_to},
-                {"name": f"neg_{tag}_vet", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "vet", "-tags", tag, pkg_spec], "timeout": neg_to},
-            ])
-        return plan
-
-    test_cmd = [go_bin, "test"]
-    if short_test:
-        test_cmd.append("-short")
-    if test_run:
-        test_cmd.extend(["-run", test_run])
-    test_cmd.extend(["-count=1", "-timeout", f"{timeout_sec}s", pkg_spec])
-    plan.append({"name": "arm64_test", "goos": "linux", "goarch": "arm64", "cmd": test_cmd, "timeout": timeout_sec + 15})
+    # The stage-5 repo gate re-runs the full suite, `-short -race`, and
+    # negative-tag tests once over ./...; the package gate keeps only the
+    # -short suite and compile guards to avoid running them per package.
+    short_to = min(300, timeout_sec)
     plan.append({
-        "name": "arm64_test_short_race",
+        "name": "arm64_test_short",
         "goos": "linux",
         "goarch": "arm64",
-        "cmd": [go_bin, "test", "-short", "-race", "-count=1", "-timeout", f"{timeout_sec}s", pkg_spec],
-        "timeout": timeout_sec + 15,
+        "cmd": [go_bin, "test", "-short", "-count=1", "-timeout", f"{short_to}s", pkg_spec],
+        "timeout": short_to + 15,
     })
     neg_to = min(90, timeout_sec)
     for tag in neg_tags:
         plan.extend([
             {"name": f"neg_{tag}_build", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "build", "-tags", tag, pkg_spec], "timeout": neg_to},
             {"name": f"neg_{tag}_vet", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "vet", "-tags", tag, pkg_spec], "timeout": neg_to},
-            # Hard orthogonal rule: negative fallback tags MUST NOT run with -race.
-            {"name": f"neg_{tag}_test_short", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "test", "-short", "-count=1", "-timeout", f"{neg_to}s", "-tags", tag, pkg_spec], "timeout": neg_to + 15},
         ])
     return plan
 
@@ -862,16 +835,13 @@ def cmd_pkg(args: argparse.Namespace) -> int:
     stage = getattr(args, "stage", "full") or "full"
     test_run = getattr(args, "test_run", None)
     neg_tags = detect_negative_tags(args.preflight, args.neg_tag)
-    exhaustive = bool(getattr(args, "exhaustive", False))
     plan = build_pkg_plan(
         args.go,
         pkg_spec,
         neg_tags,
         args.timeout_sec,
-        short_test=args.short_test,
         stage=stage,
         test_run=test_run,
-        exhaustive=exhaustive,
     )
 
     out_path = args.out or (work_dir / "build" / "verify" / f"pkg_{slugify(pkg_spec)}_gate.json")
@@ -924,7 +894,6 @@ def cmd_pkg(args: argparse.Namespace) -> int:
                 "asm_results": {},
                 "source_digest": source["digest"],
                 "source_files": source["files"],
-                "exhaustive": exhaustive,
                 "diff_ladder": diff_step,
                 "receipt_path": str(out_path),
                 "steps": [diff_step],
@@ -1030,7 +999,6 @@ def cmd_pkg(args: argparse.Namespace) -> int:
         "asm2arm_generated": asm2arm_generated,
         "asm_results": asm_results,
         "neg_tags": neg_tags,
-        "exhaustive": exhaustive,
         "source_digest": source["digest"],
         "source_files": source["files"],
         "diff_ladder": diff_step,
@@ -1427,6 +1395,50 @@ def cmd_profile(args: argparse.Namespace) -> int:
 
     pkg_reports: Dict[str, Any] = {}
     target_reports: Dict[str, Any] = {}
+    total_actionable = sum(len(v) for v in by_pkg.values())
+    min_targets = max(1, int(getattr(args, "min_targets", 4)))
+    max_benches = max(0, int(getattr(args, "max_benches", 6)))
+    force_prof = bool(getattr(args, "force", False))
+    skip_small = (not force_prof) and (not args.dry_run) and (total_actionable < min_targets or len(by_pkg) <= 1)
+
+    if skip_small:
+        skip_reason = f"total_actionable={total_actionable} (< {min_targets}) or packages={len(by_pkg)} (<= 1); skipped bench sampling (pass --force to run)"
+        for pkg_spec, pkg_targets in sorted(by_pkg.items()):
+            all_benches = sorted({b for t in pkg_targets for b in (t.get("pkg_benchmarks") or [])})
+            sel, per_t = select_covering_benchmarks(pkg_targets, all_benches)
+            if max_benches > 0 and len(sel) > max_benches:
+                sel = sel[:max_benches]
+            pkg_reports[pkg_spec] = {
+                "status": "static-rank-skipped",
+                "benchmarks_total": len(all_benches),
+                "selected_benchmarks": sel,
+            }
+            for t in pkg_targets:
+                tid = str(t.get("path", ""))
+                cand_benches = list(per_t.get(tid, []))
+                if max_benches > 0 and len(cand_benches) > max_benches:
+                    cand_benches = cand_benches[:max_benches]
+                target_reports[tid] = {
+                    "target_id": tid,
+                    "pkg": pkg_spec,
+                    "has_benchmarks": bool(all_benches),
+                    "covered": False,
+                    "profile_status": "static-rank-skipped",
+                    "cpu_pct": 0.0,
+                    "candidate_benchmarks": cand_benches,
+                    "covering_benchmarks": cand_benches,
+                }
+        report = {
+            "schema_version": 1,
+            "dry_run": False,
+            "profile_skipped": True,
+            "skip_reason": skip_reason,
+            "packages": pkg_reports,
+            "targets": target_reports,
+        }
+        out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
 
     for pkg_spec, pkg_targets in sorted(by_pkg.items()):
         if args.dry_run:
@@ -1517,6 +1529,8 @@ def cmd_profile(args: argparse.Namespace) -> int:
             continue
 
         selected_benches, per_t = select_covering_benchmarks(pkg_targets, all_benches)
+        if max_benches > 0 and len(selected_benches) > max_benches:
+            selected_benches = selected_benches[:max_benches]
         bench_regex = "^(?:" + "|".join(re.escape(b) for b in selected_benches) + ")$"
         cov_file = prof_dir / f"{slugify(pkg_spec)}.cover"
         cpu_file = prof_dir / f"{slugify(pkg_spec)}.cpu.pprof"
@@ -1628,13 +1642,6 @@ def main() -> int:
     p_pkg.add_argument("--expect-symbol", action="append", default=[], help="Expected symbol in go tool nm (repeatable)")
     p_pkg.add_argument("--go", default="go")
     p_pkg.add_argument("--timeout-sec", type=int, default=180)
-    p_pkg.add_argument("--short-test", action="store_true", help="Also pass -short on non-race package tests")
-    p_pkg.add_argument(
-        "--exhaustive",
-        action="store_true",
-        help="Restore the old full plan (full non-short test + -short -race + negative-tag tests); "
-        "default full gate leaves those to the stage-5 repo gate",
-    )
     p_pkg.add_argument(
         "--diff-manifest",
         type=Path,
@@ -1675,7 +1682,10 @@ def main() -> int:
     p_prof.add_argument("--preflight", required=True, type=Path)
     p_prof.add_argument("--pkg", action="append", default=[], help="Optional relative package filter (repeatable)")
     p_prof.add_argument("--go", default="go")
-    p_prof.add_argument("--benchtime", default="200ms")
+    p_prof.add_argument("--benchtime", default="100ms")
+    p_prof.add_argument("--min-targets", type=int, default=4, help="Skip benchmark profiling below this actionable target count unless --force")
+    p_prof.add_argument("--max-benches", type=int, default=6, help="Max benchmarks executed per package during profile (0 disables cap)")
+    p_prof.add_argument("--force", action="store_true", help="Always execute benchmark profiling regardless of target/package count")
     p_prof.add_argument("--timeout-sec", type=int, default=120)
     p_prof.add_argument("--out", type=Path)
     p_prof.add_argument("--dry-run", action="store_true")

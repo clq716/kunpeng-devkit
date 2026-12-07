@@ -1,6 +1,6 @@
 # 静态链接产物的 Go 绑定规则
 
-> 适用场景：用 `asm2arm_build.py build --mode SL` 产出 `*_arm64.s` 与 `*_subr_arm64.go`，并把它们接入 Go 包时读取。不适用于 `--mode JIT` 产物，也不适用于手写的 60 行以内 ABI0 汇编（见 [go-runtime-abi.md](go-runtime-abi.md)）。
+> 适用场景：用 `asm2arm_build.py build --mode SL` 产出 `*_arm64.s` 与 `*_subr_arm64.go` 并接入 Go 包时读取；不适用于 `--mode JIT` 或手写 60 行内 ABI0 汇编（见 [go-runtime-abi.md](go-runtime-abi.md)）。
 
 ## 1. 产物由哪几部分组成
 
@@ -43,25 +43,23 @@ python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" build --work-dir "$WORK_DIR" \
 | :--- | :--- | :--- |
 | `trampoline_verified` | `.s` 里的跳板逐行含有内核声明要求的参数搬运与返回值写回 | 报 `TRAMPOLINE_MISMATCH`，退出码 1 |
 | `go_asm_verified` | `--go` 指定的工具链能汇编该 `.s` | 报错，退出码 1 |
-| `adr_equivalence` | 工具写出的 `ADR <标签>` 被改写成等价的 `WORD`（Go 1.16 的汇编器不接受带标签的 `ADR`）。`identical` 表示两种写法汇编出的目标文件逐字节相同，`unavailable` 表示该工具链无法汇编原写法，`not_needed` 表示没有可改写的行 | 不一致时报 `ADR_REENCODE_MISMATCH` |
-| `compat_go_asm_verified` | 用兼容版 Go 再汇编一次（`--compat-go`，缺省取 `preflight.json` 的 `host.tools.compat_go`） | 记告警 `GOASM_COMPAT_REJECTED`，不中断 |
-| `warnings[].code` | `ADR_LABEL_KEPT`：`ADR` 与标签之间夹着尺寸未知的指令，该行保持原样 | 兼容版 Go 很可能拒绝该内核 |
+| `adr_equivalence` | 工具写出的 `ADR <标签>` 会改写为等价 `WORD`（兼容 Go 1.16 汇编器）。`identical` 为字节一致，`unavailable` 为该工具链不支持原写法，`not_needed` 为无需改写 | 不一致报 `ADR_REENCODE_MISMATCH` |
+| `compat_go_asm_verified` | 用兼容版 Go 再汇编一次（`--compat-go`，默认取 `preflight.json` 的 `host.tools.compat_go`） | 记 `GOASM_COMPAT_REJECTED` 告警 |
+| `warnings[].code` | `ADR_LABEL_KEPT`：`ADR` 与标签间含不定长指令，保留原样 | 旧版 Go 汇编器可能拒绝 |
 
-`--no-go-wrapper` 只写内核声明，公开函数由调用方自己写。
+`--no-go-wrapper` 只写内核声明，公开函数由调用方编写。
 
 ## 4. 接入包时的约束
 
-- 两个文件必须一起放进目标包。伴生文件带 `arm64 && !noasmtest` 标签，包内其他架构的同名实现要带互补标签（如 `!arm64 || noasmtest`）。
-- 同一 C 入口的多个档位定义相同的 `__<c函数名>`、`_subr__` 和包装函数，不能同时放进一个包。ABBA 快筛时每档各建一棵构建树，只把选定的档位放进工程。
-- `go vet` 与 `gofmt` 对这两个文件都应通过；不通过说明产物被手改过，重新生成。
+- 两个文件须同入包；伴生文件带 `arm64 && !noasmtest`，同包其他架构带互补标签（如 `!arm64 || noasmtest`）。
+- 同一 C 入口各档位共享 `__<c函数名>`、`_subr__` 与包装名，严禁同包共存；ABBA 每档单独建树。
+- 生成后 `go vet` 与 `gofmt` 必须通过；不通过说明产物被手改过，需重生成。
 
 ## 5. 正例与反例
 
-- 正例：C 写 `int64_t kp_sum(const uint8_t *p, int64_t n)`，`--go-sig "func Sum(p []byte) int64"`，脚本生成 `func __kp_sum(p_ptr unsafe.Pointer, p_len int) (r0 int64)` 与 `func Sum(p []byte) int64`。
+- 正例：C `int64_t kp_sum(const uint8_t *p, int64_t n)` 配 `--go-sig "func Sum(p []byte) int64"`，导出 `func __kp_sum(p_ptr unsafe.Pointer, p_len int) (r0 int64)` 与 `Sum`。
 - 正例：`--go-sig "func Find(p []byte, c0, c1 byte) int64"`，C 形参用 `uint8_t c0, uint8_t c1`，跳板按 `int64` 传值，C 取低字节。
-- 反例：`--go-sig "func Get(p []byte) (n int, err error)"`，脚本报 `SIG_MULTI_RESULT`。
-- 反例：`--go-sig "func Dot(x float32, n int) float64"`，`float32` 不在末位，脚本报 `SIG_FLOAT32_POSITION`。
-- 反例：把 neon 与 sve 两档的 `X_subr_arm64.go` 同时放进一个包，编译报符号重复定义。
+- 反例：`--go-sig "func Get(p []byte) (n int, err error)"` 报 `SIG_MULTI_RESULT`；`func Dot(x float32, n int) float64` 报 `SIG_FLOAT32_POSITION`；neon 与 sve 的 `X_subr_arm64.go` 同包共存报重定义。
 
 ## 6. 报错与降级
 
@@ -70,5 +68,7 @@ python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" build --work-dir "$WORK_DIR" \
 | `SIG_SYNTAX`、`SIG_UNNAMED`、`SIG_NAME_COLLISION` | 改正签名写法、补名字，或消除展开后的重名 |
 | `SIG_UNSUPPORTED_TYPE`、`SIG_MULTI_RESULT`、`SIG_TOO_MANY_ARGS` | 在 Go 包装层拆分参数与返回值，或改走 `needs-wrapper`、手写汇编 |
 | `SIG_FLOAT32_POSITION`、`SIG_FLOAT32_RESULT` | 调整参数顺序，或把 C 原型改为 `double` |
-| `SIG_KERNEL_*` | 直接声明 `__<c函数名>` 时类型不符合要求，改用公开签名让脚本导出 |
-| `GOASM_COMPAT_REJECTED` | 该内核无法在兼容版 Go 上汇编。换用不触发该指令的档位；确认工程不要求该 Go 版本后才能交付，并用 `entry --note` 记录 |
+| `SIG_KERNEL_*` | 直接声明 `__<c函数名>` 时类型不符，改用公开签名导出 |
+| `C_SIG_*`（`ARITY`/`REGCLASS`/`RETURN`/`FLOAT_WIDTH`/`STRUCT_VALUE`） | C 入口原型与 Go 展开槽位个数、GPR/FPR 或返回值不一致；改齐 C 原型或用指针传参后重跑 |
+| `C_EXTERNAL_CALL`、`C_STACK_OVERFLOW` | Clang 输出了 `bl memcpy`/`memset` 外调或栈帧 `>700B`；改用 `mem_ops.h` 内联原语，或把 scratch 迁至调用方 |
+| `GOASM_COMPAT_REJECTED` | 兼容版 Go 无法汇编该内核；换不触发该指令的档位，或确认工程不要求该 Go 版本后 `entry --note` 记录 |

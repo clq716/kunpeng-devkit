@@ -56,82 +56,9 @@ REGRESSION_PHASE = "5"   # 全仓回归与验收（repo 门禁 + state_manager.p
 DELIVERY_PHASE = "6"     # 报告、补丁与交付
 
 
-def _merge_phase_span(first: Any, second: Any) -> Dict[str, Any]:
-    """Combine two phase spans (e.g. old 4+5) into one continuous span."""
-    starts = [str(p["start"]) for p in (first, second) if isinstance(p, dict) and p.get("start")]
-    ends = [str(p["end"]) for p in (first, second) if isinstance(p, dict) and p.get("end")]
-    aborts = [str(p["abort"]) for p in (first, second) if isinstance(p, dict) and p.get("abort")]
-    merged: Dict[str, Any] = {}
-    if starts:
-        merged["start"] = min(starts)
-    if ends:
-        merged["end"] = max(ends)
-    elif aborts:
-        merged["abort"] = max(aborts)
-    return merged
-
-
-def _synth_delivery_phase(phases: Dict[str, Any]) -> None:
-    """Give 阶段 6 a start anchored on 阶段 5 end when the state file predates the split."""
-    if DELIVERY_PHASE in phases:
-        return
-    ph5 = phases.get(REGRESSION_PHASE) or {}
-    start = ph5.get("end") or ph5.get("start")
-    if start:
-        phases[DELIVERY_PHASE] = {"start": start}
-
-
-def _migrate_legacy_phases(doc: Dict[str, Any]) -> None:
-    """Move phase keys from legacy 5-stage or 7-stage state files onto the 6-stage scheme."""
-    if doc.get("phase_scheme") == PHASE_SCHEME:
-        return
-    phases = doc.get("phases") or {}
-    if doc.get("phase_scheme") == 7 or "7" in phases or "6" in phases:
-        collapsed: Dict[str, Any] = {}
-        for k in ("1", "2", "3"):
-            if k in phases:
-                collapsed[k] = phases[k]
-        merged4 = _merge_phase_span(phases.get("4"), phases.get("5"))
-        if merged4:
-            collapsed["4"] = merged4
-        if "6" in phases:
-            collapsed["5"] = phases["6"]
-        if "7" in phases:
-            collapsed["6"] = phases["7"]
-        doc["phases"] = collapsed
-        phases = collapsed
-    elif phases and set(phases) <= {"1", "2", "3", "4", "5"}:
-        # Legacy 5-stage state files: 1 preflight, 2 confirm, 3 baseline, 4 parallel, 5 repo gate.
-        shifted: Dict[str, Any] = {}
-        if "1" in phases:
-            shifted["1"] = phases["1"]
-        legacy1 = phases.get("1") or {}
-        legacy2 = phases.get("2") or {}
-        synth: Dict[str, Any] = {}
-        start = legacy1.get("end") or legacy1.get("start")
-        end = legacy2.get("start") or legacy1.get("end")
-        if start:
-            synth["start"] = start
-        if end:
-            synth["end"] = end
-        if synth:
-            shifted["2"] = synth
-        if "2" in phases:
-            shifted["3"] = phases["2"]
-        merged4 = _merge_phase_span(phases.get("3"), phases.get("4"))
-        if merged4:
-            shifted["4"] = merged4
-        if "5" in phases:
-            shifted["5"] = phases["5"]
-        doc["phases"] = shifted
-        phases = shifted
-    _synth_delivery_phase(phases)
-    doc["phase_scheme"] = PHASE_SCHEME
-    doc["schema_version"] = 5
-
-
 def _ensure_v5(doc: Dict[str, Any]) -> Dict[str, Any]:
     doc.setdefault("schema_version", 5)
+    doc.setdefault("phase_scheme", PHASE_SCHEME)
     doc.setdefault("phases", {})
     doc.setdefault("decisions", {})
     doc.setdefault("entries", [])
@@ -141,7 +68,6 @@ def _ensure_v5(doc: Dict[str, Any]) -> Dict[str, Any]:
     doc.setdefault("fixes", [])
     doc.setdefault("build", {})
     doc.setdefault("delivery", {})
-    _migrate_legacy_phases(doc)
     return doc
 
 
@@ -150,11 +76,7 @@ def load_state(work_dir: Path) -> Dict[str, Any]:
     if not p.is_file():
         raise FileNotFoundError(f"State file not initialized: {p}")
     raw = json.loads(p.read_text(encoding="utf-8"))
-    legacy_scheme = raw.get("phase_scheme") != PHASE_SCHEME
-    doc = _ensure_v5(raw)
-    if legacy_scheme:
-        save_state(work_dir, doc)
-    return doc
+    return _ensure_v5(raw)
 
 
 def save_state(work_dir: Path, doc: Dict[str, Any]) -> None:
@@ -633,11 +555,6 @@ def cmd_prioritize(args: argparse.Namespace) -> int:
                 t["profile_status"] = pstatus
                 t["covering_benchmarks"] = benches
 
-    if args.profile_json:
-        pdata = json.loads(args.profile_json.read_text(encoding="utf-8"))
-        if isinstance(pdata, dict):
-            for k, v in pdata.items():
-                weights[str(k)] = float(v)
     for k, v in _parse_kv_list(args.target).items():
         weights[k] = float(v)
 
@@ -668,19 +585,6 @@ def cmd_prioritize(args: argparse.Namespace) -> int:
         ],
         ensure_ascii=False, indent=2,
     ))
-    return 0
-
-
-def cmd_next_target(args: argparse.Namespace) -> int:
-    doc = load_state(args.work_dir)
-    pending = [t for t in doc.get("required_targets", []) if t.get("status") == "pending"]
-    pending.sort(key=_target_sort_key)
-    pending_accel = [a for a in doc.get("accel_tag_targets", []) if a.get("status") == "pending"]
-    print(json.dumps({
-        "remaining": len(pending),
-        "next": pending[0] if pending else None,
-        "pending_accel_tags": pending_accel,
-    }, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -727,19 +631,6 @@ def cmd_next_batch(args: argparse.Namespace) -> int:
         "in_progress_count": in_progress_count,
         "pending_accel_tags": pending_accel,
     }, ensure_ascii=False, indent=2))
-    return 0
-
-
-def cmd_release_target(args: argparse.Namespace) -> int:
-    doc = load_state(args.work_dir)
-    targets = doc.get("required_targets", [])
-    idx = _match_target_idx(targets, args.target_id)
-    if idx is None:
-        raise ValueError(f"Target not found: {args.target_id}")
-    if targets[idx].get("status") == "in_progress":
-        targets[idx]["status"] = "pending"
-        save_state(args.work_dir, doc)
-    print(targets[idx]["id"])
     return 0
 
 
@@ -1139,8 +1030,8 @@ def fmt_duration(start_s: str, end_s: str) -> str:
 def changed_files_from_baseline(work_dir: Path, project_root: Optional[Path]) -> List[str]:
     """List files changed in WORK_DIR/source relative to source_baseline.json head.
 
-    Works even after local git commits inside WORK_DIR/source (fixes v7 bug where
-    `git status` appeared clean after commits).
+    Works even after local git commits inside WORK_DIR/source (where `git status`
+    would otherwise report a clean working tree).
     """
     if not project_root or not project_root.is_dir():
         return []
@@ -1515,7 +1406,7 @@ def evaluate_gate(
 
     in_prog = [t["id"] for t in targets if t.get("status") == "in_progress"]
     if in_prog:
-        failures.append(f"Unmerged in_progress parallel targets ({len(in_prog)}): {', '.join(in_prog)}")
+        failures.append(f"Unfinished in_progress targets ({len(in_prog)}): {', '.join(in_prog)}")
 
     pending_accels = [a["path"] for a in accels if a.get("status") == "pending"]
     if pending_accels:
@@ -1536,10 +1427,6 @@ def evaluate_gate(
                     )
 
     repo_receipt = work_dir / "reports" / "repo_gate_receipt.json"
-    if not repo_receipt.is_file():
-        alt_receipt = work_dir / "build" / "verify" / "repo_gate_receipt.json"
-        if alt_receipt.is_file():
-            repo_receipt = alt_receipt
     has_migrated = any(t.get("status") == "migrated" for t in targets)
     if repo_receipt.is_file():
         try:
@@ -1695,10 +1582,8 @@ def _load_json(path: Optional[Path]) -> Optional[Dict[str, Any]]:
 
 
 def _repo_receipt_path(work_dir: Path) -> Optional[Path]:
-    for cand in (work_dir / "reports" / "repo_gate_receipt.json", work_dir / "build" / "verify" / "repo_gate_receipt.json"):
-        if cand.is_file():
-            return cand
-    return None
+    cand = work_dir / "reports" / "repo_gate_receipt.json"
+    return cand if cand.is_file() else None
 
 
 def _collect_delivery_inputs(work_dir: Path) -> Dict[str, Any]:
@@ -1737,11 +1622,6 @@ def _collect_delivery_inputs(work_dir: Path) -> Dict[str, Any]:
     }
 
 
-def _abba_pending_entries(abba_results: List[Dict[str, Any]]) -> List[str]:
-    pending, _ = _abba_scan(abba_results)
-    return pending
-
-
 def _abba_scan(abba_results: List[Dict[str, Any]]) -> Tuple[List[str], List[str]]:
     """Return (待验证 entries, 功能失败 entries) from ABBA results."""
     pending: List[str] = []
@@ -1759,9 +1639,6 @@ def _abba_scan(abba_results: List[Dict[str, Any]]) -> Tuple[List[str], List[str]
                     pending.append(f"{name}（{mode} / {vname}）")
             if str(entry.get("reason", "")).find("待验证") >= 0:
                 pending.append(f"{name}（{mode}）")
-        for inv in res.get("match_inventories") or []:
-            if str(inv.get("status", "")) == "待验证":
-                pending.append(f"{inv.get('entry', '')}（{mode} 匹配清单）")
     return sorted(set(pending)), sorted(set(failed))
 
 
@@ -2437,19 +2314,11 @@ def main() -> int:
     p_prio = sub.add_parser("prioritize")
     p_prio.add_argument("--work-dir", required=True, type=Path)
     p_prio.add_argument("--target", action="append", default=[], help="TARGET_OR_PKG=CPU_PCT (repeatable)")
-    p_prio.add_argument("--profile-json", type=Path, help="Optional JSON mapping target_or_pkg -> cpu_pct (sorting only)")
     p_prio.add_argument("--profile-report", type=Path, help="Coverage-guarded JSON from go_verify_gate.py profile (sorting only)")
-
-    p_next = sub.add_parser("next-target")
-    p_next.add_argument("--work-dir", required=True, type=Path)
 
     p_batch = sub.add_parser("next-batch")
     p_batch.add_argument("--work-dir", required=True, type=Path)
-    p_batch.add_argument("--max-parallel", type=int, default=3, help="Max disjoint Go packages to claim concurrently (default: 3)")
-
-    p_rel = sub.add_parser("release-target")
-    p_rel.add_argument("--work-dir", required=True, type=Path)
-    p_rel.add_argument("--target-id", required=True)
+    p_batch.add_argument("--max-parallel", type=int, default=1, help="Max Go packages to claim per batch (default: 1, serial single-agent)")
 
     p_acc = sub.add_parser("accel-tag")
     p_acc.add_argument("--work-dir", required=True, type=Path)
@@ -2514,9 +2383,7 @@ def main() -> int:
         "switch": cmd_switch,
         "confirm": cmd_confirm,
         "prioritize": cmd_prioritize,
-        "next-target": cmd_next_target,
         "next-batch": cmd_next_batch,
-        "release-target": cmd_release_target,
         "accel-tag": cmd_accel_tag,
         "entry": cmd_entry,
         "fix": cmd_fix,

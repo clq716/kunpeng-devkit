@@ -9,7 +9,7 @@
 | 子目录 | 内容 |
 | :--- | :--- |
 | `go<版本>/` | 各版本 Go，一个版本一个目录 |
-| `llvm-19/`、`asm2arm_tool/` | 定制 LLVM19 与 `asm2arm_tool`，由 `asm2arm_build.py setup --prefix` 安装 |
+| `custom-llvm-install/`、`asm2arm_tool/` | 定制 LLVM19 与 `asm2arm_tool`，由 `asm2arm_build.py setup --prefix` 安装 |
 | `bin/` | 需要包装脚本启动的工具，放进 `PATH` |
 | `devkit/`、`ghidra*/`、`jdk*/`、`tiancheng*/` | 其余可选工具 |
 | `manifest.json` | 登记表，每次改动前自动留 `manifest.json.bak-<时间戳>` |
@@ -26,11 +26,10 @@
 | `custom_llvm_clang`、`asm2arm_tool`、`asm2arm_link_ld` | 可执行文件、可执行文件、`link.ld` | 把 C 与汇编转成 ARM64 Plan 9 的工具链 |
 | `asm2arm_repo`、`custom_llvm_url`、`custom_llvm_branch` | 仓库地址、仓库地址、分支 | `setup` 省略来源参数时的默认值 |
 | `devkit`、`benchstat` | 可执行文件 | DevKit 扫描、基准对比 |
-| `encoder`（旧键 `llvm19`、`clang`） | 可执行文件 | 反汇编用的 LLVM 工具 |
 | `objdump`、`readelf` | 可执行文件 | 二进制检查 |
-| `java`（旧键 `jdk`） | JDK 目录或 `java` | Ghidra 反编译 |
-| `ghidra_headless`（旧键 `ghidra`） | Ghidra 目录或 `analyzeHeadless` | Ghidra 反编译 |
-| `tiancheng`（旧键 `tiancheng_tool`、`tiancheng_bin`） | 可执行文件 | 天秤向量化建议 |
+| `java` | JDK 目录或 `java` | Ghidra 反编译 |
+| `ghidra_headless` | Ghidra 目录或 `analyzeHeadless` | Ghidra 反编译 |
+| `tiancheng` | 可执行文件 | 天秤向量化建议 |
 
 ## 3. 查找顺序
 

@@ -336,7 +336,7 @@ def resolve_toolchain(
         clang_cands.append(str(ep / "bin" / "clang") if ep.is_dir() else explicit_clang)
     if tc_cache.get("custom_clang"):
         clang_cands.append(str(tc_cache["custom_clang"]))
-    for k in ("custom_llvm_clang", "custom_llvm", "sonic_llvm19", "llvm19", "clang", "clang_path"):
+    for k in ("custom_llvm_clang",):
         val = manifest.get(k)
         if isinstance(val, str) and val:
             vp = Path(val)
@@ -348,7 +348,6 @@ def resolve_toolchain(
     for p in (
         "/opt/kunpeng-migration/custom-llvm-install/bin/clang",
         "/opt/kunpeng-migration/custom-llvm/bin/clang",
-        "/opt/kunpeng-migration/llvm-19/bin/clang",
     ):
         clang_cands.append(p)
     clang_cands.append("clang")
@@ -385,7 +384,7 @@ def resolve_toolchain(
         tool_cands.append(explicit_tool)
     if tc_cache.get("asm2arm_tool"):
         tool_cands.append(str(tc_cache["asm2arm_tool"]))
-    for k in ("asm2arm_tool", "asm2arm"):
+    for k in ("asm2arm_tool",):
         val = manifest.get(k)
         if isinstance(val, str) and val:
             vp = Path(val)
@@ -407,7 +406,7 @@ def resolve_toolchain(
         link_cands.append(explicit_link_ld)
     if tc_cache.get("link_ld"):
         link_cands.append(str(tc_cache["link_ld"]))
-    for k in ("asm2arm_link_ld", "link_ld"):
+    for k in ("asm2arm_link_ld",):
         val = manifest.get(k)
         if isinstance(val, str) and val:
             link_cands.append(val)
@@ -673,7 +672,46 @@ def cmd_setup(args: argparse.Namespace) -> int:
     return 0
 
 
-def _detect_single_c_func(c_path: Path, clang_path: str, extra_cflags: List[str]) -> Optional[str]:
+def _extract_c_return_type(fn_qual_type: str) -> str:
+    s = (fn_qual_type or "").strip()
+    end = s.rfind(")")
+    if end < 0:
+        return ""
+    depth = 0
+    for idx in range(end, -1, -1):
+        ch = s[idx]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                return s[:idx].strip()
+    return ""
+
+
+def _classify_c_type(qual_type: str, desugared: str = "") -> Dict[str, Any]:
+    """Classify a C parameter/return type by Go ABI0 trampoline slot & register class."""
+    raw = (desugared or qual_type or "").strip()
+    low = " ".join(re.sub(r"\b(?:const|volatile|restrict|__restrict__|__restrict|_Atomic)\b", "", raw).split())
+    if "*" in low or "[" in low:
+        return {"kind": "ptr", "float": False}
+    if low == "void":
+        return {"kind": "void", "float": False}
+    if re.search(r"\b(?:struct|union|__SV\w*|sv[a-z0-9_]+|float\d+x\d+_t|u?int\d+x\d+_t)\b", low):
+        return {"kind": "struct", "float": False}
+    if "double" in low and "long double" not in low:
+        return {"kind": "float64", "float": True}
+    if "float" in low:
+        return {"kind": "float32", "float": True}
+    return {"kind": "int", "float": False}
+
+
+def _inspect_c_entry_ast(
+    c_path: Path,
+    clang_path: str,
+    extra_cflags: List[str],
+    c_func: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     cmd = [
         clang_path, "--target=aarch64-linux-gnu", "-ffreestanding", "-fsyntax-only",
         "-Xclang", "-ast-dump=json", *extra_cflags, str(c_path),
@@ -684,7 +722,7 @@ def _detect_single_c_func(c_path: Path, clang_path: str, extra_cflags: List[str]
             ast = json.loads(proc.stdout)
             target_res = c_path.resolve()
             cur_file: Optional[str] = None
-            non_static: List[str] = []
+            defs: List[Dict[str, Any]] = []
             for node in ast.get("inner", []):
                 loc = node.get("loc") or {}
                 if "file" in loc:
@@ -701,13 +739,131 @@ def _detect_single_c_func(c_path: Path, clang_path: str, extra_cflags: List[str]
                             continue
                     except OSError:
                         continue
-                if node.get("storageClass") != "static" and node.get("name"):
-                    non_static.append(str(node["name"]))
-            if len(non_static) == 1:
-                return non_static[0]
+                if node.get("storageClass") == "static" or not node.get("name"):
+                    continue
+                tinfo = node.get("type") or {}
+                ret_q = _extract_c_return_type(str(tinfo.get("qualType") or ""))
+                ret_d = _extract_c_return_type(str(tinfo.get("desugaredQualType") or ""))
+                params = []
+                for ch in (node.get("inner") or []):
+                    if ch.get("kind") == "ParmVarDecl":
+                        pt = ch.get("type") or {}
+                        params.append({
+                            "name": str(ch.get("name") or ""),
+                            "type": str(pt.get("qualType") or ""),
+                            "desugared": str(pt.get("desugaredQualType") or ""),
+                        })
+                defs.append({
+                    "name": str(node["name"]),
+                    "return_type": ret_q,
+                    "return_desugared": ret_d,
+                    "params": params,
+                })
+            if c_func:
+                for d in defs:
+                    if d["name"] == c_func:
+                        return d
+                return None
+            if len(defs) == 1:
+                return defs[0]
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return None
+
+
+def _validate_c_entry_ast(c_ast: Optional[Dict[str, Any]], kernel: Dict[str, Any]) -> None:
+    """Validate C entry signature against the Go ABI0 kernel declaration before compiling."""
+    if not c_ast:
+        return
+    c_params = c_ast.get("params") or []
+    k_params = kernel.get("params") or []
+    if len(c_params) != len(k_params):
+        raise Asm2ArmError(
+            f"C_SIG_ARITY_MISMATCH: C function {c_ast['name']}() takes {len(c_params)} parameter(s), "
+            f"but derived Go kernel `{kernel['sig']}` expects {len(k_params)} slot(s)"
+        )
+    for idx, (cp, kp) in enumerate(zip(c_params, k_params), start=1):
+        ck = _classify_c_type(cp.get("type", ""), cp.get("desugared", ""))
+        if ck["kind"] == "struct":
+            raise Asm2ArmError(
+                f"C_SIG_STRUCT_VALUE: C parameter #{idx} ({cp.get('type')}) passes struct/vector by value; "
+                "pass a pointer or scalars instead"
+            )
+        if ck["float"] != bool(kp.get("float")):
+            c_cls = "FP/SIMD (d0..d7)" if ck["float"] else "GPR (x0..x7)"
+            g_cls = "FP" if kp.get("float") else "GPR"
+            raise Asm2ArmError(
+                f"C_SIG_REGCLASS_MISMATCH: C parameter #{idx} ({cp.get('type')}) uses {c_cls}, "
+                f"but Go slot `{kp['name']} {kp['type']}` expects {g_cls}"
+            )
+        if kp.get("float") and kp.get("type") == "float64" and ck["kind"] == "float32":
+            raise Asm2ArmError(
+                f"C_SIG_FLOAT_WIDTH: C parameter #{idx} is `float` (32-bit), "
+                f"but Go slot `{kp['name']}` is `float64`"
+            )
+        if kp.get("float") and kp.get("type") == "float32" and ck["kind"] == "float64":
+            raise Asm2ArmError(
+                f"C_SIG_FLOAT_WIDTH: C parameter #{idx} is `double` (64-bit), "
+                f"but Go slot `{kp['name']}` is `float32`"
+            )
+    rk = _classify_c_type(c_ast.get("return_type", ""), c_ast.get("return_desugared", ""))
+    k_res = kernel.get("result")
+    if rk["kind"] == "struct":
+        raise Asm2ArmError(
+            f"C_SIG_STRUCT_VALUE: C return type `{c_ast.get('return_type')}` returns struct/vector by value"
+        )
+    if k_res is None and rk["kind"] != "void":
+        raise Asm2ArmError(
+            f"C_SIG_RETURN_MISMATCH: C function {c_ast['name']}() returns `{c_ast.get('return_type')}`, "
+            "but Go signature has no return value"
+        )
+    if k_res is not None and rk["kind"] == "void":
+        raise Asm2ArmError(
+            f"C_SIG_RETURN_MISMATCH: C function {c_ast['name']}() returns `void`, "
+            f"but Go signature expects `{k_res['type']}`"
+        )
+    if k_res is not None and rk["float"] != bool(k_res.get("float")):
+        raise Asm2ArmError(
+            f"C_SIG_RETURN_MISMATCH: C return type `{c_ast.get('return_type')}` register class "
+            f"mismatches Go result `{k_res['type']}`"
+        )
+
+
+def _validate_clang_asm(
+    asm_path: Path,
+    stack_usage: List[Dict[str, Any]],
+    allow_large_stack: bool = False,
+) -> None:
+    """Catch external libc/runtime calls and oversized frames before invoking asm2arm_tool."""
+    txt = asm_path.read_text(encoding="utf-8", errors="ignore")
+    defined: set = set()
+    for line in txt.splitlines():
+        m_lbl = re.match(r"^\s*([A-Za-z_.$][A-Za-z0-9_.$]*):", line)
+        if m_lbl:
+            defined.add(m_lbl.group(1))
+    ext_calls: set = set()
+    for line in txt.splitlines():
+        stripped = line.split("//", 1)[0].strip()
+        if not stripped:
+            continue
+        m_call = re.match(r"^(?:bl|b)\s+([A-Za-z_.$][A-Za-z0-9_.$]*)(?:\s|$)", stripped)
+        if not m_call:
+            continue
+        sym = m_call.group(1)
+        if sym.startswith(".L") or sym in defined:
+            continue
+        ext_calls.add(sym)
+    if ext_calls:
+        raise Asm2ArmError(
+            f"C_EXTERNAL_CALL: Custom Clang emitted undefined external call(s) {sorted(ext_calls)}; "
+            "replace memcpy/memset/builtin loops with kp_memcpy_inline / kp_memset_inline from building-blocks/mem_ops.h"
+        )
+    max_stack = max((int(row.get("stack_bytes", 0)) for row in stack_usage), default=0)
+    if max_stack > 700 and not allow_large_stack:
+        raise Asm2ArmError(
+            f"C_STACK_OVERFLOW: stack frame {max_stack}B exceeds safe Go NOSPLIT budget (700B); "
+            "reduce local arrays/spills or hoist scratch storage to caller (or pass --allow-large-stack)"
+        )
 
 
 def _parse_clang_vec_remarks(diag_text: str) -> List[Dict[str, Any]]:
@@ -1416,11 +1572,16 @@ def _build_single(
 
     with tempfile.TemporaryDirectory(prefix="asm2arm-work-") as td_str:
         td = Path(td_str)
+        kernel: Optional[Dict[str, Any]] = None
         if args.input:
             in_c = args.input.resolve()
             if not in_c.is_file():
                 raise Asm2ArmError(f"Input C file not found: {in_c}")
-            entry_stem = args.c_func or _detect_single_c_func(in_c, clang_path, extra_cflags) or in_c.stem
+            c_ast = _inspect_c_entry_ast(in_c, clang_path, extra_cflags, c_func=args.c_func)
+            entry_stem = args.c_func or (c_ast["name"] if c_ast else None) or in_c.stem
+            if mode == "SL":
+                kernel = _derive_kernel(_load_public_sig(args, entry_stem), entry_stem)
+                _validate_c_entry_ast(c_ast, kernel)
             asm_file = td / f"{entry_stem}.s"
 
             clang_cmd = [clang_path, *BASE_CLANG_FLAGS, f"-march={march}"]
@@ -1455,6 +1616,7 @@ def _build_single(
             vec_remarks = _parse_clang_vec_remarks(c_proc.stdout or "")
             su_path = td / f"{entry_stem}.su"
             stack_usage = _parse_stack_usage(su_path)
+            _validate_clang_asm(asm_file, stack_usage, allow_large_stack=bool(getattr(args, "allow_large_stack", False)))
         else:
             in_s = args.asm_input.resolve()
             if not in_s.is_file():
@@ -1465,6 +1627,9 @@ def _build_single(
             clang_cmd = []
             vec_remarks = []
             stack_usage = []
+            if mode == "SL":
+                kernel = _derive_kernel(_load_public_sig(args, entry_stem), entry_stem)
+                _validate_clang_asm(asm_file, stack_usage, allow_large_stack=bool(getattr(args, "allow_large_stack", False)))
 
         if tier in ("neon", "sve"):
             missed = [r for r in vec_remarks if r.get("status") == "missed"]
@@ -1483,10 +1648,10 @@ def _build_single(
             stage_out.mkdir(parents=True, exist_ok=True)
 
         tool_cmd = [tool_path, "--mode", mode]
-        kernel: Optional[Dict[str, Any]] = None
         if mode == "SL":
             # The tool builds the trampoline from the bodyless `__<c_func>` declaration.
-            kernel = _derive_kernel(_load_public_sig(args, entry_stem), entry_stem)
+            if kernel is None:
+                kernel = _derive_kernel(_load_public_sig(args, entry_stem), entry_stem)
             goproto_path = td / "goproto.go"
             _write_goproto(kernel, args.package, goproto_path)
             tool_cmd.extend(["--goproto", str(goproto_path)])
@@ -1718,6 +1883,387 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
+_SELFTEST_ELEM_TYPES: Dict[str, Tuple[str, int, bool]] = {
+    "byte": ("uint8_t", 1, False),
+    "uint8": ("uint8_t", 1, False),
+    "int8": ("int8_t", 1, False),
+    "uint16": ("uint16_t", 2, False),
+    "int16": ("int16_t", 2, False),
+    "uint32": ("uint32_t", 4, False),
+    "int32": ("int32_t", 4, False),
+    "rune": ("int32_t", 4, False),
+    "uint64": ("uint64_t", 8, False),
+    "int64": ("int64_t", 8, False),
+    "int": ("int64_t", 8, False),
+    "uint": ("uint64_t", 8, False),
+    "uintptr": ("uintptr_t", 8, False),
+    "float32": ("float", 4, True),
+    "float64": ("double", 8, True),
+}
+_SELFTEST_DEFAULT_LENGTHS = (0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 257, 4095, 4096)
+
+
+def _generate_c_selftest_source(
+    sig: Dict[str, Any],
+    c_entry_name: str,
+    lengths: List[int],
+) -> Tuple[Optional[str], str]:
+    """Build a self-contained guard-paged C differential harness for supported Go signatures."""
+    c_params: List[Tuple[str, str]] = []
+    bindings: List[Dict[str, Any]] = []
+    for idx, (pname, ptype) in enumerate(sig["params"]):
+        if ptype.startswith("[]"):
+            et = ptype[2:]
+            if et not in _SELFTEST_ELEM_TYPES:
+                return None, f"unsupported slice element type {ptype!r}"
+            ct, esz, is_flt = _SELFTEST_ELEM_TYPES[et]
+            ptr_name, len_name = f"a_{idx}_ptr", f"a_{idx}_len"
+            c_params.extend([(f"{ct} *", ptr_name), ("int64_t", len_name)])
+            bindings.append({"kind": "slice", "pname": pname, "ctype": ct, "elem_size": esz, "float": is_flt, "writable": True, "ptr": ptr_name, "len": len_name})
+        elif ptype == "string":
+            ptr_name, len_name = f"a_{idx}_ptr", f"a_{idx}_len"
+            c_params.extend([("const uint8_t *", ptr_name), ("int64_t", len_name)])
+            bindings.append({"kind": "slice", "pname": pname, "ctype": "uint8_t", "elem_size": 1, "float": False, "writable": False, "ptr": ptr_name, "len": len_name})
+        elif ptype.startswith("*") and ptype[1:] in _SELFTEST_ELEM_TYPES:
+            ct, esz, is_flt = _SELFTEST_ELEM_TYPES[ptype[1:]]
+            ptr_name = f"a_{idx}_ptr"
+            c_params.append((f"{ct} *", ptr_name))
+            bindings.append({"kind": "ptr_elem", "pname": pname, "ctype": ct, "elem_size": esz, "float": is_flt, "ptr": ptr_name})
+        elif ptype in _SIG_SCALARS:
+            _, is_flt = _SIG_SCALARS[ptype]
+            if ptype == "float64":
+                ct = "double"
+            elif ptype == "float32":
+                ct = "float"
+            elif ptype in ("uint", "uint64", "uintptr"):
+                ct = "uint64_t"
+            else:
+                ct = "int64_t"
+            sname = f"a_{idx}_val"
+            c_params.append((ct, sname))
+            bindings.append({"kind": "scalar", "pname": pname, "gotype": ptype, "ctype": ct, "float": is_flt, "var": sname})
+        else:
+            return None, f"unsupported parameter type {ptype!r} ({pname})"
+
+    has_slice_or_ptr = any(b["kind"] in ("slice", "ptr_elem") for b in bindings)
+    if not has_slice_or_ptr and not sig["results"]:
+        return None, "signature has neither buffer parameters nor return value"
+
+    ret_kind = "void"
+    ret_ctype = "void"
+    if sig["results"]:
+        _, rtype = sig["results"][0]
+        if rtype == "bool":
+            ret_kind, ret_ctype = "bool", "uint8_t"
+        elif rtype == "float64":
+            ret_kind, ret_ctype = "float64", "double"
+        elif rtype in ("uint64", "uint", "uintptr"):
+            ret_kind, ret_ctype = "u64", "uint64_t"
+        elif rtype in _SIG_SCALARS and rtype != "float32":
+            ret_kind, ret_ctype = "i64", "int64_t"
+        else:
+            return None, f"unsupported return type {rtype!r}"
+
+    fn_proto = ", ".join(f"{ct} {vn}" for ct, vn in c_params) or "void"
+    lens_init = ", ".join(str(x) for x in lengths)
+
+    lines = [
+        "#define _GNU_SOURCE",
+        "#include <dlfcn.h>",
+        "#include <math.h>",
+        "#include <stdint.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <string.h>",
+        "#include <sys/mman.h>",
+        "#include <unistd.h>",
+        "",
+        f"typedef {ret_ctype} (*kp_fn_t)({fn_proto});",
+        "",
+        "static uint64_t xorshift64(uint64_t *s) {",
+        "    uint64_t x = *s;",
+        "    x ^= x << 13; x ^= x >> 7; x ^= x << 17;",
+        "    *s = x ? x : 0x9e3779b97f4a7c15ULL;",
+        "    return *s;",
+        "}",
+        "",
+        "static int alloc_guarded(size_t n_bytes, size_t page_sz, void **map_base, size_t *map_len, uint8_t **tail_ptr) {",
+        "    if (n_bytes == 0) { *map_base = NULL; *map_len = 0; *tail_ptr = NULL; return 0; }",
+        "    size_t data_pages = (n_bytes + page_sz - 1) / page_sz;",
+        "    size_t total = (data_pages + 1) * page_sz;",
+        "    void *m = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);",
+        "    if (m == MAP_FAILED) return -1;",
+        "    if (mprotect((uint8_t *)m + data_pages * page_sz, page_sz, PROT_NONE) != 0) { munmap(m, total); return -1; }",
+        "    *map_base = m; *map_len = total; *tail_ptr = (uint8_t *)m + data_pages * page_sz - n_bytes;",
+        "    return 0;",
+        "}",
+        "",
+        "static void fill_pattern(uint8_t *buf, size_t n_bytes, int pat, int is_float32, int is_float64, uint64_t seed) {",
+        "    if (!buf || n_bytes == 0) return;",
+        "    if (is_float32) {",
+        "        size_t cnt = n_bytes / 4; float *p = (float *)buf; uint64_t rng = seed ? seed : 1;",
+        "        for (size_t i = 0; i < cnt; i++) p[i] = pat == 0 ? 0.0f : (pat == 1 ? 1.5f : (float)((int32_t)(xorshift64(&rng) & 0xff) - 128) * 0.25f);",
+        "        return;",
+        "    }",
+        "    if (is_float64) {",
+        "        size_t cnt = n_bytes / 8; double *p = (double *)buf; uint64_t rng = seed ? seed : 1;",
+        "        for (size_t i = 0; i < cnt; i++) p[i] = pat == 0 ? 0.0 : (pat == 1 ? 1.5 : (double)((int32_t)(xorshift64(&rng) & 0xff) - 128) * 0.25);",
+        "        return;",
+        "    }",
+        "    if (pat == 0) { memset(buf, 0, n_bytes); return; }",
+        "    if (pat == 1) { memset(buf, 0xff, n_bytes); return; }",
+        "    uint64_t rng = seed ? seed : 1;",
+        "    for (size_t i = 0; i < n_bytes; i++) buf[i] = (uint8_t)(xorshift64(&rng) & 0xff);",
+        "}",
+        "",
+        "int main(int argc, char **argv) {",
+        "    if (argc < 3) return 2;",
+        "    void *h_ref = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);",
+        "    void *h_cand = dlopen(argv[2], RTLD_NOW | RTLD_LOCAL);",
+        "    if (!h_ref || !h_cand) { fprintf(stderr, \"SELFTEST_DLOPEN: %s\\n\", dlerror()); return 2; }",
+        f"    kp_fn_t fn_ref = (kp_fn_t)dlsym(h_ref, \"{c_entry_name}\");",
+        f"    kp_fn_t fn_cand = (kp_fn_t)dlsym(h_cand, \"{c_entry_name}\");",
+        "    if (!fn_ref || !fn_cand) { fprintf(stderr, \"SELFTEST_DLSYM: missing entry\\n\"); return 2; }",
+        f"    const int64_t lens[] = {{ {lens_init} }};",
+        "    size_t n_lens = sizeof(lens) / sizeof(lens[0]);",
+        "    size_t page_sz = (size_t)sysconf(_SC_PAGESIZE);",
+        "    long cases_run = 0;",
+        "    for (size_t li = 0; li < n_lens; li++) {",
+        "        int64_t cur_len = lens[li];",
+        "        for (int pat = 0; pat < 3; pat++) {",
+        "            uint64_t seed_base = (uint64_t)(li + 1) * 1315423911ULL + (uint64_t)(pat + 1) * 2654435761ULL;",
+    ]
+
+    ref_call_args: List[str] = []
+    cand_call_args: List[str] = []
+    cleanup_stmts: List[str] = []
+    compare_stmts: List[str] = []
+
+    for idx, b in enumerate(bindings):
+        if b["kind"] == "slice":
+            lines.extend([
+                f"            size_t b_{idx}_bytes = (size_t)cur_len * (size_t){b['elem_size']};",
+                f"            void *mr_{idx} = NULL, *mc_{idx} = NULL; size_t lr_{idx} = 0, lc_{idx} = 0;",
+                f"            uint8_t *pr_{idx} = NULL, *pc_{idx} = NULL;",
+                f"            if (alloc_guarded(b_{idx}_bytes, page_sz, &mr_{idx}, &lr_{idx}, &pr_{idx}) != 0) return 2;",
+                f"            if (alloc_guarded(b_{idx}_bytes, page_sz, &mc_{idx}, &lc_{idx}, &pc_{idx}) != 0) return 2;",
+                f"            fill_pattern(pr_{idx}, b_{idx}_bytes, pat, {1 if b['ctype']=='float' else 0}, {1 if b['ctype']=='double' else 0}, seed_base + {idx * 17 + 1});",
+                f"            if (b_{idx}_bytes > 0) memcpy(pc_{idx}, pr_{idx}, b_{idx}_bytes);",
+            ])
+            ref_call_args.extend([f"({b['ctype']} *)pr_{idx}", "cur_len"])
+            cand_call_args.extend([f"({b['ctype']} *)pc_{idx}", "cur_len"])
+            if b["writable"]:
+                compare_stmts.append(
+                    f"            if (b_{idx}_bytes > 0 && memcmp(pr_{idx}, pc_{idx}, b_{idx}_bytes) != 0) {{"
+                    f" fprintf(stderr, \"{{\\\"status\\\":\\\"failed\\\",\\\"reason\\\":\\\"buffer_mismatch\\\",\\\"param\\\":\\\"{b['pname']}\\\",\\\"length\\\":%lld,\\\"pattern\\\":%d}}\\n\", (long long)cur_len, pat); return 1; }}"
+                )
+            cleanup_stmts.append(f"            if (mr_{idx}) munmap(mr_{idx}, lr_{idx}); if (mc_{idx}) munmap(mc_{idx}, lc_{idx});")
+        elif b["kind"] == "ptr_elem":
+            lines.extend([
+                f"            void *mr_{idx} = NULL, *mc_{idx} = NULL; size_t lr_{idx} = 0, lc_{idx} = 0;",
+                f"            uint8_t *pr_{idx} = NULL, *pc_{idx} = NULL;",
+                f"            if (alloc_guarded({b['elem_size']}, page_sz, &mr_{idx}, &lr_{idx}, &pr_{idx}) != 0) return 2;",
+                f"            if (alloc_guarded({b['elem_size']}, page_sz, &mc_{idx}, &lc_{idx}, &pc_{idx}) != 0) return 2;",
+                f"            fill_pattern(pr_{idx}, {b['elem_size']}, pat, {1 if b['ctype']=='float' else 0}, {1 if b['ctype']=='double' else 0}, seed_base + {idx * 17 + 3});",
+                f"            memcpy(pc_{idx}, pr_{idx}, {b['elem_size']});",
+            ])
+            ref_call_args.append(f"({b['ctype']} *)pr_{idx}")
+            cand_call_args.append(f"({b['ctype']} *)pc_{idx}")
+            compare_stmts.append(
+                f"            if (memcmp(pr_{idx}, pc_{idx}, {b['elem_size']}) != 0) {{"
+                f" fprintf(stderr, \"{{\\\"status\\\":\\\"failed\\\",\\\"reason\\\":\\\"ptr_mismatch\\\",\\\"param\\\":\\\"{b['pname']}\\\",\\\"length\\\":%lld,\\\"pattern\\\":%d}}\\n\", (long long)cur_len, pat); return 1; }}"
+            )
+            cleanup_stmts.append(f"            if (mr_{idx}) munmap(mr_{idx}, lr_{idx}); if (mc_{idx}) munmap(mc_{idx}, lc_{idx});")
+        else:
+            gt = b["gotype"]
+            if gt == "bool":
+                lines.append(f"            int64_t s_{idx} = (pat & 1) ? 1 : 0;")
+            elif gt in ("float32", "float64"):
+                lines.append(f"            {b['ctype']} s_{idx} = ({b['ctype']})(pat == 0 ? 0.0 : (pat == 1 ? 1.5 : (double)(cur_len & 0xff) * 0.125));")
+            elif gt in ("uint8", "byte"):
+                lines.append(f"            {b['ctype']} s_{idx} = ({b['ctype']})(pat == 0 ? 0 : (pat == 1 ? 0xff : (uint8_t)(cur_len ^ seed_base)));")
+            else:
+                lines.append(f"            {b['ctype']} s_{idx} = ({b['ctype']})(pat == 0 ? 0 : (cur_len + pat));")
+            ref_call_args.append(f"s_{idx}")
+            cand_call_args.append(f"s_{idx}")
+
+    rc_args_ref = ", ".join(ref_call_args)
+    rc_args_cand = ", ".join(cand_call_args)
+    if ret_kind == "void":
+        lines.append(f"            fn_ref({rc_args_ref});")
+        lines.append(f"            fn_cand({rc_args_cand});")
+    else:
+        lines.append(f"            {ret_ctype} r_ref = fn_ref({rc_args_ref});")
+        lines.append(f"            {ret_ctype} r_cand = fn_cand({rc_args_cand});")
+        if ret_kind == "bool":
+            lines.append(
+                '            if ((r_ref != 0) != (r_cand != 0)) { fprintf(stderr, "{\\"status\\":\\"failed\\",\\"reason\\":\\"return_mismatch\\",\\"length\\":%lld,\\"pattern\\":%d,\\"ref\\":%d,\\"cand\\":%d}\\n", (long long)cur_len, pat, (int)(r_ref != 0), (int)(r_cand != 0)); return 1; }'
+            )
+        elif ret_kind == "float64":
+            lines.append(
+                '            if (!((isnan(r_ref) && isnan(r_cand)) || r_ref == r_cand || fabs(r_ref - r_cand) <= 1e-9 * fmax(1.0, fabs(r_ref)))) { fprintf(stderr, "{\\"status\\":\\"failed\\",\\"reason\\":\\"return_mismatch\\",\\"length\\":%lld,\\"pattern\\":%d,\\"ref\\":%g,\\"cand\\":%g}\\n", (long long)cur_len, pat, r_ref, r_cand); return 1; }'
+            )
+        elif ret_kind == "u64":
+            lines.append(
+                '            if (r_ref != r_cand) { fprintf(stderr, "{\\"status\\":\\"failed\\",\\"reason\\":\\"return_mismatch\\",\\"length\\":%lld,\\"pattern\\":%d,\\"ref\\":%llu,\\"cand\\":%llu}\\n", (long long)cur_len, pat, (unsigned long long)r_ref, (unsigned long long)r_cand); return 1; }'
+            )
+        else:
+            lines.append(
+                '            if (r_ref != r_cand) { fprintf(stderr, "{\\"status\\":\\"failed\\",\\"reason\\":\\"return_mismatch\\",\\"length\\":%lld,\\"pattern\\":%d,\\"ref\\":%lld,\\"cand\\":%lld}\\n", (long long)cur_len, pat, (long long)r_ref, (long long)r_cand); return 1; }'
+            )
+    lines.extend(compare_stmts)
+    lines.extend(cleanup_stmts)
+    lines.extend([
+        "            cases_run++;",
+        "        }",
+        "    }",
+        '    printf("{\\"cases_run\\":%ld}\\n", cases_run);',
+        "    return 0;",
+        "}",
+    ])
+    return "\n".join(lines) + "\n", ""
+
+
+def cmd_c_selftest(args: argparse.Namespace) -> int:
+    arch = platform.machine().lower()
+    if arch not in ("aarch64", "arm64"):
+        out = {
+            "status": "skipped_cross_host",
+            "arch": arch,
+            "reason": "c-selftest executes native aarch64 binaries and requires an arm64 host",
+        }
+        sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+        return 0
+
+    ref_c = args.ref.resolve()
+    cand_c = args.cand.resolve()
+    if not ref_c.is_file():
+        raise Asm2ArmError(f"Reference C file not found: {ref_c}")
+    if not cand_c.is_file():
+        raise Asm2ArmError(f"Candidate C file not found: {cand_c}")
+
+    work_dir = args.work_dir.resolve() if getattr(args, "work_dir", None) else None
+    vl_info = detect_host_vl(args.vl, args.preflight, work_dir=work_dir)
+    uses_sve = _tier_uses_sve(args.tier, args.march, args.features)
+    if uses_sve and not vl_info.get("vl_bytes"):
+        out = {"status": "vl_missing", "reason": "SVE selftest requires detectable VL or --vl", **vl_info}
+        sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+        return 2
+
+    tc = resolve_toolchain(work_dir=work_dir, explicit_clang=args.custom_clang)
+    cc_clang = tc.get("custom_clang") or shutil.which("clang")
+    cc = cc_clang or shutil.which("gcc")
+    if not cc:
+        out = {"status": "tool_missing", "missing": ["clang/gcc"]}
+        sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+        return 2
+
+    extra_cflags: List[str] = list(args.cflag or [])
+    for inc in args.include_dir or []:
+        extra_cflags.append(f"-I{inc.resolve()}")
+
+    sig = _parse_go_sig(args.go_sig)
+    ref_ast = _inspect_c_entry_ast(ref_c, cc_clang, extra_cflags, c_func=args.c_func) if cc_clang else None
+    entry_stem = args.c_func or (ref_ast["name"] if ref_ast else None) or sig["name"]
+    kernel = _derive_kernel(sig, entry_stem)
+    if cc_clang:
+        _validate_c_entry_ast(ref_ast, kernel)
+        cand_ast = _inspect_c_entry_ast(cand_c, cc_clang, extra_cflags, c_func=entry_stem)
+        _validate_c_entry_ast(cand_ast, kernel)
+
+    vl_b = int(vl_info.get("vl_bytes") or 0)
+    lengths = set(_SELFTEST_DEFAULT_LENGTHS)
+    if vl_b:
+        lengths.update({vl_b - 1, vl_b, vl_b + 1, 2 * vl_b - 1, 2 * vl_b, 2 * vl_b + 1, 3 * vl_b})
+    sorted_lens = sorted(x for x in lengths if x >= 0)
+
+    harness_src, unsup_reason = _generate_c_selftest_source(sig, entry_stem, sorted_lens)
+    if harness_src is None:
+        out = {"status": "unsupported_sig", "reason": unsup_reason}
+        sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+        return 0
+
+    march = args.march or ("armv8-a+sve" if uses_sve else ("armv8-a+simd" if args.tier == "neon" else "armv8-a"))
+    if uses_sve and "+sve" not in march.lower():
+        march = f"{march}+sve"
+
+    import time as _time
+    t0 = _time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="asm2arm-cselftest-") as td_str:
+        td = Path(td_str)
+        ref_so = td / "libref.so"
+        cand_so = td / "libcand.so"
+        main_c = td / "selftest_main.c"
+        bin_path = td / "selftest_bin"
+        main_c.write_text(harness_src, encoding="utf-8")
+
+        base_so_flags = ["-shared", "-fPIC", "-ffreestanding", "-fno-builtin", "-Wl,--no-undefined", *extra_cflags]
+        for label, src_p, out_so, opt_flags in (
+            ("ref", ref_c, ref_so, ["-O2", "-march=armv8-a"]),
+            ("cand", cand_c, cand_so, ["-O3", f"-march={march}"]),
+        ):
+            c_proc = subprocess.run(
+                [cc, *base_so_flags, *opt_flags, str(src_p), "-o", str(out_so)],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, check=False,
+            )
+            if c_proc.returncode != 0 or not out_so.is_file():
+                out = {
+                    "status": "compile_failed",
+                    "target": label,
+                    "error": (c_proc.stdout or "").strip()[-1500:],
+                }
+                sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+                return 1
+
+        link_proc = subprocess.run(
+            [cc, "-O2", str(main_c), "-ldl", "-lm", "-o", str(bin_path)],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, check=False,
+        )
+        if link_proc.returncode != 0 or not bin_path.is_file():
+            out = {"status": "harness_compile_failed", "error": (link_proc.stdout or "").strip()[-1500:]}
+            sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+            return 1
+
+        try:
+            run_proc = subprocess.run(
+                [str(bin_path), str(ref_so), str(cand_so)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            out = {"status": "failed", "reason": "timeout"}
+            sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+            return 1
+
+        elapsed_s = round(_time.monotonic() - t0, 3)
+        if run_proc.returncode != 0:
+            err_detail: Dict[str, Any] = {"status": "failed", "returncode": run_proc.returncode, "elapsed_s": elapsed_s}
+            if run_proc.returncode < 0:
+                err_detail["reason"] = f"signal {-run_proc.returncode} (guard-page over-read/write or crash)"
+            else:
+                try:
+                    err_detail.update(json.loads(run_proc.stderr.strip().splitlines()[-1]))
+                except (ValueError, IndexError):
+                    err_detail["reason"] = (run_proc.stderr or run_proc.stdout or "").strip()[-800:]
+            sys.stdout.write(json.dumps(err_detail, ensure_ascii=False, indent=2) + "\n")
+            return 1
+
+        try:
+            info = json.loads((run_proc.stdout or "{}").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            info = {}
+        out = {
+            "status": "passed",
+            "tier": args.tier,
+            "march": march,
+            "vl_bytes": vl_b or None,
+            "cases_run": info.get("cases_run", len(sorted_lens) * 3),
+            "elapsed_s": elapsed_s,
+            "cc": cc,
+        }
+        sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+        return 0
+
+
 def cmd_batch(args: argparse.Namespace) -> int:
     manifest_path = args.manifest.resolve()
     manifest = _load_json_dict(manifest_path)
@@ -1738,6 +2284,8 @@ def cmd_batch(args: argparse.Namespace) -> int:
         sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
         return 2
 
+    best_effort = bool(getattr(args, "best_effort", False))
+    drop_unvec = bool(getattr(args, "drop_unvectorized", False))
     results: List[Dict[str, Any]] = []
     for idx, v in enumerate(manifest["variants"]):
         tier = str(v.get("tier") or "neon")
@@ -1746,6 +2294,9 @@ def cmd_batch(args: argparse.Namespace) -> int:
             results.append({"tier": tier, "status": "skipped", "reason": "host_has_no_sve"})
             continue
         if uses_sve and not vl_info.get("vl_bytes"):
+            if best_effort:
+                results.append({"tier": tier, "status": "skipped", "reason": "vl_missing"})
+                continue
             out = {"status": "vl_missing", "variant_index": idx, "tier": tier, **vl_info}
             sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
             return 2
@@ -1779,14 +2330,36 @@ def cmd_batch(args: argparse.Namespace) -> int:
             compat_go=v.get("compat_go") or getattr(args, "compat_go", None),
             preflight=args.preflight,
             remarks=not bool(v.get("no_remarks")),
+            allow_large_stack=bool(v.get("allow_large_stack")),
         )
-        results.append(_build_single(v_args, tc, vl_info))
+        try:
+            res = _build_single(v_args, tc, vl_info)
+        except Asm2ArmError as exc:
+            if not best_effort:
+                raise
+            results.append({"tier": tier, "status": "failed", "error": str(exc)})
+            continue
 
+        if drop_unvec and tier in ("neon", "sve") and not v.get("keep_if_unvectorized"):
+            has_missed = any(w.get("code") == "VECTORIZATION_MISSED" for w in (res.get("warnings") or []))
+            if has_missed:
+                for p_str in (res.get("output_s"), res.get("output_go")):
+                    if p_str:
+                        try:
+                            Path(p_str).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                res["status"] = "filtered_unvectorized"
+                res["reason"] = "Vector tier missed loop vectorization; dropped to avoid duplicate scalar benchmark"
+        results.append(res)
+
+    passed_count = sum(1 for r in results if r.get("status") == "ok")
     out = {
         "status": "ok",
         "vl_bytes": vl_info.get("vl_bytes"),
         "vl_bits": vl_info.get("vl_bits"),
         "vl_source": vl_info.get("vl_source"),
+        "passed_count": passed_count,
         "variants": results,
     }
     sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
@@ -1865,6 +2438,19 @@ def main() -> int:
     p_bld.add_argument("--build-tags", default="arm64 && !noasmtest", help="Go build tag guard for SL outputs")
     p_bld.add_argument("--go", dest="go_bin", help="Verify generated SL .s with `go tool asm`")
     p_bld.add_argument("--no-remarks", dest="remarks", action="store_false", default=True, help="Disable -Rpass remarks")
+    p_bld.add_argument("--allow-large-stack", action="store_true", help="Allow stack usage > 700B without failing pre-tool gate")
+
+    p_st = sub.add_parser("c-selftest", help="Run fast C-vs-C differential + guard-page test before generating Plan 9")
+    _add_common_tool_flags(p_st)
+    p_st.add_argument("--ref", required=True, type=Path, help="Reference scalar C implementation")
+    p_st.add_argument("--cand", required=True, type=Path, help="Candidate optimized C implementation")
+    p_st.add_argument("--go-sig", required=True, help="Public Go signature to derive C test inputs/outputs")
+    p_st.add_argument("--c-func", help="Exported C entry function name (auto-detected if omitted)")
+    p_st.add_argument("--tier", choices=["scalar", "neon", "sve"], default="neon", help="Target ISA tier for candidate")
+    p_st.add_argument("--march", help="Override -march for candidate")
+    p_st.add_argument("--features", help="Extra target features (used to detect SVE requirement)")
+    p_st.add_argument("-I", "--include-dir", action="append", type=Path, help="C header include dir (repeatable)")
+    p_st.add_argument("--cflag", action="append", help="Extra C compiler flag (repeatable)")
 
     p_bat = sub.add_parser("batch", help="Build multiple scalar/neon/sve variants from a manifest JSON")
     _add_common_tool_flags(p_bat)
@@ -1873,6 +2459,8 @@ def main() -> int:
     p_bat.add_argument("--build-tags", default="arm64 && !noasmtest", help="Default SL build tags")
     p_bat.add_argument("--go", dest="go_bin", help="Verify generated SL .s with `go tool asm`")
     p_bat.add_argument("--skip-unavailable-sve", action="store_true", help="Skip SVE variants if host lacks SVE")
+    p_bat.add_argument("--best-effort", action="store_true", help="Continue building other variants when one fails static gates")
+    p_bat.add_argument("--drop-unvectorized", action="store_true", help="Remove neon/sve outputs when Clang reports VECTORIZATION_MISSED")
 
     args = ap.parse_args()
     try:
@@ -1882,6 +2470,8 @@ def main() -> int:
             return cmd_setup(args)
         if args.cmd == "build":
             return cmd_build(args)
+        if args.cmd == "c-selftest":
+            return cmd_c_selftest(args)
         if args.cmd == "batch":
             return cmd_batch(args)
         raise Asm2ArmError(f"Unknown command: {args.cmd}")

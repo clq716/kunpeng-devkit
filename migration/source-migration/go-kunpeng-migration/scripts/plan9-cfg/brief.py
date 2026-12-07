@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate compact, high-signal Function Briefs from plan9-cfg CPG output (v7).
+"""Generate compact, high-signal Function Briefs from plan9-cfg CPG output (v8.7).
 
 Replaces rigid CPG subgraph-isomorphism matching with a lightweight deterministic
 analyzer that summarizes each amd64 Plan 9 assembly function for LLM routing and

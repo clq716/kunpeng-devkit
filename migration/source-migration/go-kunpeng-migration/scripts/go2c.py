@@ -302,13 +302,26 @@ def cmd_emit(args: argparse.Namespace) -> int:
         out_c=out_c,
     )
     emitted["emitted"] = True
+    go_sig = emitted.get("go_signature") or target_sig or ""
+    c_func = emitted.get("c_function") or ""
+    emitted["go_sig"] = go_sig
+    emitted["c_func"] = c_func
+    if c_func and go_sig:
+        pkg_name = emitted.get("package") or "pkg"
+        emitted["asm2arm_cmd_template"] = (
+            'python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" build '
+            '--work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json" '
+            f'--mode SL --tier <scalar|neon|sve> --input {out_c} '
+            f'--c-func {c_func} --go-sig "{go_sig}" --package {pkg_name} '
+            f'--out-s "$PROJECT_ROOT/$PKG_REL/{c_func}_arm64.s" '
+            f'--out-go "$PROJECT_ROOT/$PKG_REL/{c_func}_subr_arm64.go" --go "$PROJECT_GO"'
+        )
     if layout_path:
         emitted["layout_json"] = str(layout_path)
 
     if args.verify_asm2arm:
         asm_s = work_dir / "build" / "csrc" / f"{_slug(args.pkg)}_{_slug(args.func)}_go2c_verify_arm64.s"
         asm_go = work_dir / "build" / "csrc" / f"{_slug(args.pkg)}_{_slug(args.func)}_go2c_verify_arm64.go"
-        go_sig = emitted.get("go_signature") or target_sig
 
         env_cmd = [sys.executable, "-B", str(SCRIPT_DIR / "asm2arm_build.py"), "check-env", "--work-dir", str(work_dir)]
         if args.custom_clang:

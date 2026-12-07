@@ -73,7 +73,7 @@ def detect_ghidra_env(
     if explicit_java:
         p = Path(explicit_java)
         java_cands.append(str(p / "bin" / "java") if p.is_dir() else explicit_java)
-    for k in ("java", "jdk"):
+    for k in ("java",):
         v = manifest.get(k)
         if isinstance(v, str) and v:
             vp = Path(v)
@@ -108,7 +108,7 @@ def detect_ghidra_env(
     if explicit_ghidra:
         p = Path(explicit_ghidra)
         gh_cands.append(str(p / "support" / "analyzeHeadless") if p.is_dir() else explicit_ghidra)
-    for k in ("ghidra_headless", "ghidra"):
+    for k in ("ghidra_headless",):
         v = manifest.get(k)
         if isinstance(v, str) and v:
             vp = Path(v)

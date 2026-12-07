@@ -45,9 +45,13 @@ SUFFIX = "_tiancheng"
 PROBE_TIMEOUT = 30
 
 try:
-    from asm2arm_build import detect_host_vl as _asm2arm_detect_vl
+    from asm2arm_build import (
+        detect_host_vl as _asm2arm_detect_vl,
+        resolve_toolchain as _asm2arm_resolve_tc,
+    )
 except ImportError:
     _asm2arm_detect_vl = None
+    _asm2arm_resolve_tc = None
 
 
 class TianchengError(RuntimeError):
@@ -95,7 +99,7 @@ def detect_tiancheng(manifest_path: Path, explicit: Optional[str] = None) -> Dic
         cands.append((_as_binary(explicit), "explicit"))
     if os.environ.get("TIANCHENG_BIN"):
         cands.append((_as_binary(os.environ["TIANCHENG_BIN"]), "env:TIANCHENG_BIN"))
-    for key in ("tiancheng", "tiancheng_tool", "tiancheng_bin"):
+    for key in ("tiancheng",):
         val = manifest.get(key)
         if isinstance(val, str) and val:
             cands.append((_as_binary(val), f"manifest:{key}"))
@@ -525,6 +529,41 @@ def _run_tool(
     return cmd, proc.returncode, (proc.stdout or "").strip()[-1500:]
 
 
+def _run_compile_check(
+    out_c: Path,
+    tier: str,
+    includes: Sequence[str],
+    work_dir: Path,
+    explicit_clang: Optional[str] = None,
+) -> Dict[str, Any]:
+    clang_bin = explicit_clang
+    if not clang_bin and _asm2arm_resolve_tc is not None:
+        tc = _asm2arm_resolve_tc(work_dir=work_dir)
+        clang_bin = tc.get("custom_clang")
+    if not clang_bin:
+        clang_bin = shutil.which("clang")
+    if not clang_bin:
+        return {"passed": False, "skipped": True, "reason": "clang not found"}
+    march = "armv8-a+sve" if tier == "sve" else "armv8-a+simd"
+    cmd = [
+        clang_bin, "--target=aarch64-linux-gnu", f"-march={march}",
+        "-ffreestanding", "-fsyntax-only", "-Werror=implicit-function-declaration",
+    ]
+    for inc in includes:
+        cmd.append(f"-I{inc}")
+    cmd.append(str(out_c))
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"passed": False, "clang": clang_bin, "error": str(exc)}
+    return {
+        "passed": proc.returncode == 0,
+        "clang": clang_bin,
+        "march": march,
+        "error": "" if proc.returncode == 0 else (proc.stdout or "").strip()[-1200:],
+    }
+
+
 def cmd_check_env(args: argparse.Namespace) -> int:
     tool = detect_tiancheng(args.manifest, args.tiancheng)
     vl, vl_source = _resolve_vl(args.vl, args.preflight, work_dir=args.work_dir)
@@ -624,9 +663,21 @@ def cmd_run(args: argparse.Namespace) -> int:
                     residue = _cpp_residue(out_text)
                     if residue:
                         warns.append(f"CPP_SYNTAX_REMAINING: {' '.join(residue)}")
+                    tier_status = "ok"
+                    compile_res: Optional[Dict[str, Any]] = None
+                    if getattr(args, "check_compile", False):
+                        compile_res = _run_compile_check(
+                            out_c, tier, args.include, work_dir,
+                            explicit_clang=getattr(args, "clang", None),
+                        )
+                        if not compile_res.get("skipped") and not compile_res.get("passed"):
+                            tier_status = "compile_failed"
+                            warns.append("TIANCHENG_COMPILE_FAILED")
                     info.update({
-                        "status": "ok", "output_c": str(out_c), "candidates": records, "warnings": warns,
+                        "status": tier_status, "output_c": str(out_c), "candidates": records, "warnings": warns,
                     })
+                    if compile_res is not None:
+                        info["compile_check"] = compile_res
             else:
                 info["status"] = "no_candidates"
         elif rc == 0:
@@ -636,8 +687,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     statuses = [info["status"] for info in result["tiers"].values()]
     if all(status == "no_candidates" for status in statuses):
         result["status"] = "no_candidates"
-    elif all(status == "failed" for status in statuses):
-        result["status"] = "failed"
+    elif all(status in ("failed", "compile_failed") for status in statuses):
+        result["status"] = statuses[0] if len(set(statuses)) == 1 else "failed"
     result["pass_dir"] = str(pass_dir)
     result["result_json"] = str(pass_dir / "result.json")
     _write_json(result, pass_dir / "result.json")
@@ -678,6 +729,8 @@ def main() -> int:
     p_run.add_argument("--out-dir", type=Path, help="Analysis root (default: $WORK_DIR/build/tiancheng/<stem>)")
     p_run.add_argument("--out-json", type=Path, help="Also write the normalized result JSON here")
     p_run.add_argument("--out-c", type=Path, help="Explicit output C path for a single tier")
+    p_run.add_argument("--check-compile", action="store_true", help="Syntax-check generated C with Clang and mark compile_failed on errors")
+    p_run.add_argument("--clang", help="Optional clang executable path for --check-compile")
     p_run.add_argument("--timeout", type=int, default=600, help="Per-tier tiancheng timeout in seconds")
 
     args = ap.parse_args()

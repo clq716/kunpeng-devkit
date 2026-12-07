@@ -75,46 +75,6 @@ def digest_inputs(selected):
     return checksums
 
 
-def ordinary_routes(work, path):
-    # Old stage manifests may contain amendments referenced by SHA-256.
-    chain, seen = [], set()
-    expected = None
-    while True:
-        reject_symlinks(path)
-        if not path.is_relative_to(work) or ".." in path.parts or path in seen:
-            raise ValueError(f"invalid or cyclic route manifest: {path}")
-        seen.add(path)
-        content = path.read_bytes()
-        if expected is not None and sha256(content).hexdigest() != expected:
-            raise ValueError(f"route manifest digest mismatch: {path}")
-        data = json.loads(content)
-        if data.get("schema_version") != 1 or not isinstance(data.get("files"), list):
-            raise ValueError(f"invalid route manifest: {path}")
-        chain.append(data["files"])
-        parent = data.get("previous")
-        if parent is None:
-            break
-        previous = Path(parent["path"])
-        if previous.is_absolute():
-            raise ValueError("expected a work-directory relative route manifest")
-        path, expected = work / previous, parent["sha256"]
-    routes = {}
-    for files in reversed(chain):
-        unique = set()
-        for item in files:
-            name, route = item["path"], item["route"]
-            relative = Path(name)
-            if (relative.is_absolute() or ".." in relative.parts or ".git" in relative.parts
-                    or relative.as_posix() != name or name in unique or not item["evidence"].strip()
-                    or route not in {"plan9", "native", "cgo-gas", "go", "support", "unknown"}):
-                raise ValueError(f"duplicate or invalid route: {name}")
-            if routes.get(name) == "native" and route != "native":
-                raise ValueError(f"confirmed Native route cannot be reassigned: {name}")
-            unique.add(name)
-            routes[name] = route
-    return routes
-
-
 def validate_result(graph, selected, checksums):
     status = graph.get("status")
     if status not in {"complete", "partial"}:
@@ -239,16 +199,6 @@ def run(args):
     if not selected:
         return {"status": "not_applicable", "reason": "no_files_selected", "selected_files": 0}
 
-    if args.routes is not None:
-        path = work / args.routes
-        reject_symlinks(path)
-        if ".." in path.parts or not path.is_relative_to(work):
-            raise ValueError("source route manifest must stay within the work directory")
-        routes = ordinary_routes(work, path)
-        for _, name in selected:
-            if not Path(name).is_absolute() and routes.get(name) != "plan9":
-                raise ValueError(f"selected input is outside the ordinary Plan 9 source route: {name}")
-
     if ".." in args.extractor.parts:
         raise ValueError(f"parent traversal in extractor path: {args.extractor}")
     extractor = args.extractor.absolute()
@@ -314,7 +264,6 @@ def main():
     parser.add_argument("--extractor", type=Path, required=True, help="prepared standalone extractor executable")
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
-    parser.add_argument("--routes", type=Path, help="source route manifest for project files")
     parser.add_argument("--module")
     parser.add_argument("--revision")
     parser.add_argument("--amd64", type=Path, action="append", default=[])

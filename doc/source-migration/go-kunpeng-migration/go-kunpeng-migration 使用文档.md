@@ -64,7 +64,7 @@
 | 阶段 2 依赖分析与静态兼容性评估 | 复用预检结果产出逐模块静态结论、汇编与标签清单、待确认项与待切换清单 | `dependency_analysis_<项目名>.md`、`stage_2_pending_items.md`、`stage_2_switch_list.md` |
 | 阶段 3 汇总待确认项与条件确认 | 合并两份待确认项一次问清，逐项确认后登记免检清单并在副本内切换依赖、校验与回滚，最后锁定路径 | `migration_state.json`、`user_decisions.md`、`kunpeng_confirmed.md` |
 | 阶段 4 源码适配与按包优化 | 按条件运行 DevKit 扫描，修复 CGO、构建配置、`accel-tag` 与负向标签互斥使 arm64 基线编译通过；`perf-kernel` 路径排序后由单 Agent 按包串行跑 CPG、`asm2arm_build.py`（SVE 必传实测 VL）与 `fast` / `full` ABBA 验收 | `profile_coverage.json`、`*_arm64.s`、单包与 ABBA 回执 |
-| 阶段 5 全仓回归与验收 | 清理临时探针（及旧任务残留 worktree），执行双架构编译/vet、全仓非竞态回归、`short -race` 与负向标签回归，再跑 `state_manager.py gate` 放行 | `repo_gate_receipt.json`、`migration_state.json` 的 `gate` |
+| 阶段 5 全仓回归与验收 | 清理临时探针，执行双架构编译/vet、全仓非竞态回归、`short -race` 与负向标签回归，再跑 `state_manager.py gate` 放行 | `repo_gate_receipt.json`、`migration_state.json` 的 `gate` |
 | 阶段 6 报告、补丁与交付 | `state_manager.py render` 生成总结报告与算子报告，`migration_workspace.py patch` 导出补丁，闭合阶段 6 后按固定结构输出交付回复 | `migration_summary_report.md`、`plan9_operator_optimization_report.md`、`user_decisions.md`、`migration.patch` |
 
 三条执行路径在阶段 3 锁定后严禁擅自切换：

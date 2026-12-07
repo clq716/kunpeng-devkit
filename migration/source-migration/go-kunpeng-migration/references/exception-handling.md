@@ -26,12 +26,11 @@
 | `go2c.py` 判定 `fallback-to-asm` 或 `needs-wrapper` | 严禁强行转译不兼容的 Go 运行时代码或绕过生成器路线。 | `needs-wrapper` 先拆 Go 包装或转 `ghidra-decompile`；`fallback-to-asm` 按 `recommended_route` 执行 |
 | `amd64_ghidra_decompile.py` 缺 JDK/Ghidra 或反编译失败 | 返回 `tool_missing` 或空/局部伪 C 时不阻塞，禁止编造未观测逻辑。 | 改读 `*_briefs.md`、`asm_graph` 与 `building-blocks/*.h` 编写 C 后送 `asm2arm_build.py` |
 | `tiancheng_vectorize.py` 缺天秤、返回 `no_candidates` 或 `failed` | 可选工具，不阻断；`no_candidates` 读 `report_html` 的未覆盖原因，`failed` 重试 1 次 | 改由模型依据 `*_briefs.md` 与 `building-blocks/*.h` 手写 NEON/SVE 后送 `asm2arm_build.py` |
-| `plan9_verify_entries.py` 噪声大或 `<128B` 退化 `> 3%` | 切 `--rounds-adaptive` 加锁复测；非单调用短核补长度 `cutoff` 并传 `--cutoff-applied`。 | 不得退回纯 Go |
+| `plan9_verify_entries.py` 噪声大或 `<128B` 退化 `> 3%` | 切 `--rounds-adaptive` 复测；非单调用短核补长度 `cutoff` 并传 `--cutoff-applied`。 | 不得退回纯 Go |
 | `state_manager.py gate` 报 `not selected by ABBA (unclear)` | 候选与纯 Go 基线未决，不是回退理由。 | 用 `plan9_verify_entries.py run --mode final --rounds 10` 加轮次重跑；仍未胜出则继续调优 |
 | `state_manager.py gate` 报 `lost ABBA decisively` | 候选实测慢于纯 Go 基线。 | 读 `plan9_verify_entries.py feedback` 继续调优，严禁回退纯 Go |
 | `state_manager.py gate` 报 `package sources changed since pkg gate receipt` | `pkg` 回执之后又改了包源码。 | 重跑 `go_verify_gate.py pkg --stage full` 与 final ABBA，再重新 `entry` 登记 |
 | `state_manager.py gate` 报 `ABBA evidence has no tier` | 手写验证清单没有 `tier`。 | 用 `plan9_verify_entries.py scaffold` 重建 `entries.json` 并重跑 ABBA |
 | 残留 `zz_go_layout_probe_test.go` | 探针进程被强杀或用了 `--keep-probe`。 | `go_layout_probe.py cleanup --project-root "$PROJECT_ROOT"` |
-| 续跑旧任务执行 `migration_workspace.py wt-merge` 冲突 | 保持现场中止合并，定位冲突文件手动解决。 | 解决后重跑 `pkg --stage fast/full` |
 | 含独立 C/C++ 但未安装 `cpp-kunpeng-migration` | 将该项记为阻塞项并停止 C/C++ 适配，见 [cpp-delegation.md](../source-migration-scan/references/cpp-delegation.md)。 | 安装同级 Skill 后从阶段 4 继续 |
 | 同一错误连续 3 次修复无进展或总尝试超 20 次 | 停止自动重试，汇总报错日志与已试措施请求用户介入。 | 不得跳过失败直接导出补丁 |

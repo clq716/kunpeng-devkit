@@ -17,7 +17,7 @@ S="$SKILL_DIR/scripts"
 python3 -B "$S/tiancheng_vectorize.py" check-env --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json"
 python3 -B "$S/tiancheng_vectorize.py" run --work-dir "$WORK_DIR" \
   --input "$WORK_DIR/build/csrc/${SLUG}_go2c_scalar.c" --c-func "$C_FUNC" --tiers neon,sve \
-  --preflight "$WORK_DIR/reports/preflight.json" --project-root "$PROJECT_ROOT" \
+  --preflight "$WORK_DIR/reports/preflight.json" --project-root "$PROJECT_ROOT" --check-compile \
   -I "$SKILL_DIR/assets/plan9-arm64/building-blocks" -I "$SKILL_DIR/assets/plan9-arm64/templates"
 ```
 
@@ -61,5 +61,5 @@ python3 -B "$S/tiancheng_vectorize.py" run --work-dir "$WORK_DIR" \
 | :--- | :--- | :--- |
 | `tool_missing`（退出码 2） | 未检测到可运行的 `tiancheng` | 不阻断，按原路线手写 C；可在 `/opt/kunpeng-migration/manifest.json` 登记 `tiancheng` 路径或设 `TIANCHENG_BIN` |
 | `no_candidates` | 天秤未给出可应用的建议 | 读 `report_html` 的未覆盖原因，或直接手写 |
-| `failed`（退出码 1） | 天秤非零退出或缺结果 JSON | 读 `error` 尾部日志，重试 1 次后改手写，不得编造建议 |
+| `failed` / `compile_failed` | 天秤非零退出、缺结果 JSON 或未过 `--check-compile` | 读 `error` / `compile_check.error` 修复后重试 1 次，否则改手写，不得编造 |
 | `SVE_SKIPPED_NO_VL` | 未读到机器 VL，已跳过 `sve` 档 | 只取 `neon` 档结果；VL 明确后重跑 `sve` |

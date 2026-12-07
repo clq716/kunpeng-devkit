@@ -158,8 +158,8 @@ def _check_manifest_missing_keys(manifest: Dict[str, Any]) -> List[str]:
     """Return registry keys whose configured paths do not exist on disk."""
     path_keys = (
         "go", "go_cpg", "go_extra", "custom_llvm_clang", "asm2arm_tool", "asm2arm_link_ld",
-        "devkit", "benchstat", "encoder", "llvm19", "clang", "objdump", "readelf",
-        "java", "jdk", "ghidra_headless", "ghidra", "tiancheng", "tiancheng_tool", "tiancheng_bin",
+        "devkit", "benchstat", "objdump", "readelf",
+        "java", "ghidra_headless", "tiancheng",
     )
     missing: List[str] = []
     for k in path_keys:
@@ -339,10 +339,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
     go_cpg_info: Optional[Dict[str, str]] = select_go_cpg(go_bins, _go_entry(manifest.get("go_cpg")))
     manifest_missing_keys = _check_manifest_missing_keys(manifest)
 
-    clang_path = find_tool(
-        ["llvm19", "clang", "encoder"],
-        ["/opt/kunpeng-migration/llvm-19/bin/clang", "clang"],
-    )
+    clang_path = find_tool([], ["clang"])
     clang_ver = ""
     if clang_path:
         rc, out = run_cmd([clang_path, "--version"])
@@ -351,7 +348,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
 
     objdump_path = find_tool(
         ["objdump"],
-        ["/opt/kunpeng-migration/llvm-19/bin/llvm-objdump", "llvm-objdump", "objdump"],
+        ["/opt/kunpeng-migration/custom-llvm-install/bin/llvm-objdump", "llvm-objdump", "objdump"],
     )
     readelf_path = find_tool(["readelf"], ["readelf", "llvm-readelf"])
     devkit_path = find_tool(["devkit"], ["devkit"])
@@ -362,14 +359,13 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
     qemu_x86 = shutil.which("qemu-x86_64")
 
     java_candidates: List[str] = []
-    for k in ("java", "jdk"):
-        val = manifest.get(k)
-        if isinstance(val, str) and val:
-            vp = Path(val)
-            java_candidates.append(str(vp / "bin" / "java") if vp.is_dir() else val)
+    val = manifest.get("java")
+    if isinstance(val, str) and val:
+        vp = Path(val)
+        java_candidates.append(str(vp / "bin" / "java") if vp.is_dir() else val)
     if os.environ.get("JAVA_HOME"):
         java_candidates.append(str(Path(os.environ["JAVA_HOME"]) / "bin" / "java"))
-    java_path = find_tool(["java", "jdk"], [*java_candidates, "java"])
+    java_path = find_tool(["java"], [*java_candidates, "java"])
     java_info: Optional[Dict[str, Any]] = None
     if java_path:
         rc, out = run_cmd([java_path, "-version"])
@@ -390,11 +386,10 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
         }
 
     ghidra_candidates: List[str] = []
-    for k in ("ghidra_headless", "ghidra"):
-        val = manifest.get(k)
-        if isinstance(val, str) and val:
-            vp = Path(val)
-            ghidra_candidates.append(str(vp / "support" / "analyzeHeadless") if vp.is_dir() else val)
+    val = manifest.get("ghidra_headless")
+    if isinstance(val, str) and val:
+        vp = Path(val)
+        ghidra_candidates.append(str(vp / "support" / "analyzeHeadless") if vp.is_dir() else val)
     if os.environ.get("GHIDRA_INSTALL_DIR"):
         ghidra_candidates.append(str(Path(os.environ["GHIDRA_INSTALL_DIR"]) / "support" / "analyzeHeadless"))
     for groot in (Path("/opt/kunpeng-migration"), Path("/opt")):
@@ -403,7 +398,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
                 ah = child / "support" / "analyzeHeadless"
                 if ah.is_file():
                     ghidra_candidates.append(str(ah))
-    ghidra_headless = find_tool(["ghidra_headless", "ghidra"], [*ghidra_candidates, "analyzeHeadless"])
+    ghidra_headless = find_tool(["ghidra_headless"], [*ghidra_candidates, "analyzeHeadless"])
     ghidra_ready = bool(ghidra_headless and java_info and java_info.get("supports_ghidra"))
 
     git_path = shutil.which("git")
@@ -586,11 +581,6 @@ def _has_ignore_tag_file(path: Path) -> bool:
         if (s.startswith("//go:build") or s.startswith("// +build")) and "ignore" in s:
             return True
     return False
-
-
-def walk_project(project_root: Path) -> List[Path]:
-    files, _ = walk_project_with_scope(project_root)
-    return files
 
 
 def detect_build_system(

@@ -41,18 +41,11 @@ KEYS: Dict[str, Tuple[str, str]] = {
     "custom_llvm_commit": ("text", "commit the custom LLVM19 was built at; provenance only"),
     "devkit": ("exe", "DevKit CLI binary"),
     "benchstat": ("exe", "benchstat binary"),
-    "encoder": ("exe", "LLVM toolchain binary used for disassembly"),
-    "llvm19": ("exe", "older alias of encoder"),
-    "clang": ("exe", "older alias of encoder"),
     "objdump": ("exe", "objdump binary"),
     "readelf": ("exe", "readelf binary"),
     "java": ("java", "JDK root or java binary (Ghidra decompilation)"),
-    "jdk": ("java", "older alias of java"),
     "ghidra_headless": ("ghidra", "Ghidra root or analyzeHeadless binary"),
-    "ghidra": ("ghidra", "older alias of ghidra_headless"),
     "tiancheng": ("exe", "tiancheng binary"),
-    "tiancheng_tool": ("exe", "older alias of tiancheng"),
-    "tiancheng_bin": ("exe", "older alias of tiancheng"),
 }
 
 
