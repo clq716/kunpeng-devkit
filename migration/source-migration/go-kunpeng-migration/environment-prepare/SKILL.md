@@ -26,7 +26,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 脚本优先读取 `/opt/kunpeng-migration/manifest.json`，并采集：
 - 目标机架构、CPU 型号、`/proc/cpuinfo` `Features`（`asimd`/`sve`/`sve2`/`crc32`/`aes`/`pmull`/`atomics`/`asimddp`/`i8mm`）与目标机 SVE 向量长度 `sve_vl_bytes` / `sve_vl_bits`（优先实时 `prctl(PR_SVE_GET_VL)`，回退 `/proc/sys/abi/sve_default_vector_length`）；
-- 已安装的全部 Go 版本（含满足 `plan9-cfg` 的 `Go >= 1.23`）、支持 `--go-frame` 的定制 LLVM19 Clang、`asm2arm_tool` 与 `link.ld`、`git`、CMake、`g++`/`clang++`、`make`/`ninja`、GCC/交叉编译器、系统 Clang、`objdump`/`readelf`、DevKit CLI、`benchstat`、`qemu-x86_64`，以及可选 OpenJDK（需 `>= 17`）、Ghidra `analyzeHeadless` 与天秤 `tiancheng`；
+- 已安装的全部 Go 版本（含满足 `plan9-cfg` 的 `Go >= 1.23`）、支持 `--go-frame` 的定制 LLVM19 Clang、`asm2arm_tool` 与 `link.ld`、`git`、`file`、CMake、`g++`/`clang++`、`make`/`ninja`、GCC/交叉编译器、系统 Clang、`objdump`/`readelf`、DevKit CLI、`benchstat`、`qemu-x86_64`、`bazel`/`blade`，以及 OpenJDK（需 `>= 17`）、Ghidra `analyzeHeadless`、天秤 `tiancheng` 与同级 `cpp-kunpeng-migration` Skill；
 - 工作分区剩余磁盘空间（建议 ≥ 源码体积 × 5 且 ≥ 1 GB）及项目主构建系统（`go_mod`/`bazel`/`make`/`blade`）。
 
 ## 产物
@@ -41,6 +41,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 - 只读：不试编译、不运行探针、不安装工具、不修改 `PROJECT_ROOT` 与 `SOURCE_ROOT`。
 - 不向用户提问：全部冲突项写入 `stage_1_pending_items.md`，在阶段 3 统一提问。
-- 缺失或版本不一致（Go 低于 `go.mod` 要求、存在可迁移 `.s` 缺 `Go >= 1.23` 提取器工具链、缺定制 LLVM19 `--go-frame` / `asm2arm_tool` / `link.ld`、未采集到机器 `SVE VL`、含 CGO/独立 C 缺 `gcc` 或 `devkit`、磁盘不足）：
-  由脚本汇总进 `stage_1_pending_items.md`；阶段 3 获得授权后参考 [tool-registry.md](references/tool-registry.md)、[build-tools-reference.md](references/build-tools-reference.md)、[devkit-download.md](references/devkit-download.md)、[native-loader-migration.md](../source-migration-scan/references/native-loader-migration.md) 或 [offline-dependencies.md](references/offline-dependencies.md) 完成安装登记，再重跑预检。
-- 脚本已自动覆盖主机架构、Go 工具链（含 `go_cpg >= 1.23`）、`asm2arm_tool` 工具链、机器 `SVE VL`、GCC、DevKit、磁盘七类待确认项，并在报告提示 `manifest.json` 失效路径与 `/opt/kunpeng-migration` 写权限。
+- 缺失或版本不一致（Go 低于 `go.mod` 要求、存在可迁移 `.s` 缺 `Go >= 1.23` 提取器工具链、缺定制 LLVM19 `--go-frame` / `asm2arm_tool` / `link.ld`、未采集到机器 `SVE VL`、缺目标架构 C 编译器、缺 `git` 或 `file`、主构建系统工具缺失、含 CGO/独立 C 缺 `devkit`、存在可迁移 `.s` 缺 JDK 17+ 与 Ghidra 或天秤、含独立 C/C++ 缺同级 `cpp-kunpeng-migration` Skill、磁盘不足）：
+  由脚本汇总进 `stage_1_pending_items.md`；阶段 3 获得授权后参考 [tool-registry.md](references/tool-registry.md)、[build-tools-reference.md](references/build-tools-reference.md)、[ghidra-tiancheng-install.md](references/ghidra-tiancheng-install.md)、[devkit-download.md](references/devkit-download.md)、[native-loader-migration.md](../source-migration-scan/references/native-loader-migration.md) 或 [offline-dependencies.md](references/offline-dependencies.md) 完成安装登记，再重跑预检。
+- 重跑预检只刷新 `preflight.json` 与阶段 1 产物：`preflight_scan.py --project-root … --work-dir … --output "$WORK_DIR/reports/preflight.json" --stage-reports 1 --summary`。严禁用 `--stage-reports all`，它会覆盖阶段 2 的切换清单、依赖报告与模型追加的待确认项。
+- 脚本已自动覆盖主机架构、Go 工具链（含 `go_cpg >= 1.23` 与 `go.mod` 版本）、`asm2arm_tool` 工具链、机器 `SVE VL`、C 编译器、DevKit、构建系统工具、`git`/`file`、JDK + Ghidra、天秤、同级 C/C++ Skill、磁盘共十三类待确认项，并在报告提示 `manifest.json` 失效路径与 `/opt/kunpeng-migration` 写权限。

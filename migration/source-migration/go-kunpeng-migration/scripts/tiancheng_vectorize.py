@@ -107,6 +107,14 @@ def detect_tiancheng(manifest_path: Path, explicit: Optional[str] = None) -> Dic
         if root.is_dir():
             for child in sorted(root.glob("tiancheng*"), reverse=True):
                 cands.append((str(child / "tiancheng"), "path-scan"))
+                # 发行包常解压成 tiancheng-x.y.z/tiancheng-x.y.z/tiancheng，多扫一层。
+                try:
+                    nested = sorted(child.glob("*"), reverse=True)
+                except OSError:
+                    nested = []
+                for sub in nested:
+                    if sub.is_dir():
+                        cands.append((str(sub / "tiancheng"), "path-scan"))
     on_path = shutil.which("tiancheng")
     if on_path:
         cands.append((on_path, "PATH"))

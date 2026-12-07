@@ -24,9 +24,19 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 sys.dont_write_bytecode = True
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+try:
+    import tool_registry as _tool_registry
+except ImportError:
+    _tool_registry = None
 
 PR_SVE_GET_VL = 51
 PR_SVE_VL_LEN_MASK = 0xFFFF
@@ -272,6 +282,25 @@ def _pick_exe(candidates: List[str]) -> Optional[str]:
     return None
 
 
+def _cmake_version(cmake_bin: str) -> Optional[Tuple[int, int]]:
+    """`(major, minor)` from `cmake --version`, or None when it cannot be parsed."""
+    try:
+        proc = subprocess.run(
+            [cmake_bin, "--version"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"cmake version (\d+)\.(\d+)", proc.stdout or "")
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)))
+
+
 def _pick_file(candidates: List[str]) -> Optional[str]:
     for cand in candidates:
         if not cand:
@@ -483,6 +512,31 @@ def _run_checked(cmd: List[str], cwd: Optional[Path] = None, timeout: int = 3600
     return out or ""
 
 
+def _atomic_write_manifest(manifest_path: Path, manifest: Dict[str, Any]) -> None:
+    """Backup the current registry, then replace it atomically.
+
+    `/opt/kunpeng-migration/manifest.json` is shared by every task on the machine, so a crash in
+    the middle of a plain `write_text` would leave every task with a truncated registry.
+    """
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    if manifest_path.is_file():
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        backup = manifest_path.with_name(f"{manifest_path.name}.bak-{stamp}")
+        nth = 2
+        while backup.exists():
+            backup = manifest_path.with_name(f"{manifest_path.name}.bak-{stamp}-{nth}")
+            nth += 1
+        shutil.copy2(manifest_path, backup)
+    tmp = manifest_path.with_name(f"{manifest_path.name}.tmp-{os.getpid()}")
+    tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, manifest_path)
+
+
+_REGISTRY_WRITE_ERRORS: Tuple[type, ...] = (OSError, ValueError)
+if _tool_registry is not None:
+    _REGISTRY_WRITE_ERRORS = (OSError, ValueError, _tool_registry.RegistryError)
+
+
 def _register_toolchain(manifest_path: Path, cache_doc: Dict[str, Any]) -> Dict[str, Any]:
     """Merge the toolchain into the machine-level manifest; every other key is kept as is."""
     manifest = _load_json_dict(manifest_path)
@@ -495,10 +549,13 @@ def _register_toolchain(manifest_path: Path, cache_doc: Dict[str, Any]) -> Dict[
         "custom_llvm_url": cache_doc["custom_llvm_url"],
         "custom_llvm_branch": cache_doc["custom_llvm_branch"],
     })
+    manifest.setdefault("schema_version", 1)
     try:
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    except OSError as exc:
+        if _tool_registry is not None:
+            _tool_registry.save_manifest(manifest_path, manifest)
+        else:
+            _atomic_write_manifest(manifest_path, manifest)
+    except _REGISTRY_WRITE_ERRORS as exc:
         return {"registered": False, "manifest": str(manifest_path), "reason": str(exc)}
     return {
         "registered": True,
@@ -568,6 +625,19 @@ def cmd_setup(args: argparse.Namespace) -> int:
             raise Asm2ArmError("`git` is required for setup")
         if not cmake_bin:
             raise Asm2ArmError("`cmake` (>=3.16) is required to build Custom LLVM19 and asm2arm_tool")
+        # 源码构建在 clone 之后才会暴露缺 C++ 编译器或构建器的问题，这里先查清并一次报全。
+        missing_build_deps: List[str] = []
+        cmake_ver = _cmake_version(cmake_bin)
+        if cmake_ver is not None and cmake_ver < (3, 16):
+            missing_build_deps.append(f"cmake >= 3.16 (found {'.'.join(str(n) for n in cmake_ver)})")
+        if not _pick_exe(["g++", "clang++"]):
+            missing_build_deps.append("g++ or clang++")
+        if not (_pick_exe(["make"]) or _pick_exe(["ninja"])):
+            missing_build_deps.append("make or ninja")
+        if missing_build_deps:
+            raise Asm2ArmError(
+                "setup cannot build Custom LLVM19 / asm2arm_tool; missing: " + ", ".join(missing_build_deps)
+            )
         downloads.mkdir(parents=True, exist_ok=True)
         builds.mkdir(parents=True, exist_ok=True)
 

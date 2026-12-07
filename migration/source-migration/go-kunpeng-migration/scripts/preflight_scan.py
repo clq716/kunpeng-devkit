@@ -64,6 +64,17 @@ try:
 except ImportError:
     _tiancheng_detect = None
 
+try:
+    from host_tool_discovery import (
+        discover_devkit as _discover_devkit,
+        discover_ghidra as _discover_ghidra,
+        discover_java as _discover_java,
+    )
+except ImportError:
+    _discover_devkit = None
+    _discover_ghidra = None
+    _discover_java = None
+
 MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
 
 ISA_PATTERNS = {
@@ -91,6 +102,15 @@ def _parse_go_semver(ver: str) -> Optional[Tuple[int, int, int]]:
 def _parse_go_ver_pair(ver: str) -> Optional[Tuple[int, int]]:
     sv = _parse_go_semver(ver)
     return (sv[0], sv[1]) if sv else None
+
+
+def _parse_java_major(ver_line: str) -> Optional[int]:
+    """Major version of a `java -version` first line, handling the `1.8` form."""
+    m = re.search(r'"(\d+)(?:\.(\d+))?', ver_line or "") or re.search(r"\b(\d+)(?:\.(\d+))?", ver_line or "")
+    if not m:
+        return None
+    first = int(m.group(1))
+    return int(m.group(2)) if (first == 1 and m.group(2)) else first
 
 
 def select_compat_go(go_bins: List[Dict[str, str]], go_mod_version: str = "") -> Optional[str]:
@@ -351,55 +371,45 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
         ["/opt/kunpeng-migration/custom-llvm-install/bin/llvm-objdump", "llvm-objdump", "objdump"],
     )
     readelf_path = find_tool(["readelf"], ["readelf", "llvm-readelf"])
-    devkit_path = find_tool(["devkit"], ["devkit"])
+    devkit_path = (
+        _discover_devkit(manifest)
+        if _discover_devkit is not None
+        else find_tool(["devkit"], ["devkit"])
+    )
     benchstat_path = find_tool(
         ["benchstat"],
         ["/opt/kunpeng-migration/benchstat/benchstat", "benchstat"],
     )
     qemu_x86 = shutil.which("qemu-x86_64")
+    file_path = shutil.which("file")
+    bazel_path = shutil.which("bazel")
+    blade_path = shutil.which("blade")
 
-    java_candidates: List[str] = []
-    val = manifest.get("java")
-    if isinstance(val, str) and val:
-        vp = Path(val)
-        java_candidates.append(str(vp / "bin" / "java") if vp.is_dir() else val)
-    if os.environ.get("JAVA_HOME"):
-        java_candidates.append(str(Path(os.environ["JAVA_HOME"]) / "bin" / "java"))
-    java_path = find_tool(["java"], [*java_candidates, "java"])
     java_info: Optional[Dict[str, Any]] = None
-    if java_path:
-        rc, out = run_cmd([java_path, "-version"])
-        ver_line = out.splitlines()[0] if (rc == 0 and out) else ""
-        major: Optional[int] = None
-        m_jver = re.search(r'"(\d+)(?:\.(\d+))?', ver_line) or re.search(r"\b(\d+)(?:\.(\d+))?", ver_line)
-        if m_jver:
-            first_num = int(m_jver.group(1))
-            if first_num == 1 and m_jver.group(2):
-                major = int(m_jver.group(2))
-            else:
-                major = first_num
-        java_info = {
-            "path": java_path,
-            "version": ver_line,
-            "major": major,
-            "supports_ghidra": bool(major is not None and major >= 17),
-        }
+    if _discover_java is not None:
+        java_info = _discover_java(manifest)
+    else:
+        java_path = find_tool(["java"], ["java"])
+        if java_path:
+            rc, out = run_cmd([java_path, "-version"])
+            ver_line = out.splitlines()[0] if (rc == 0 and out) else ""
+            major = _parse_java_major(ver_line)
+            java_info = {
+                "path": java_path,
+                "version": ver_line,
+                "major": major,
+                "supports_ghidra": bool(major is not None and major >= 17),
+            }
 
-    ghidra_candidates: List[str] = []
-    val = manifest.get("ghidra_headless")
-    if isinstance(val, str) and val:
-        vp = Path(val)
-        ghidra_candidates.append(str(vp / "support" / "analyzeHeadless") if vp.is_dir() else val)
-    if os.environ.get("GHIDRA_INSTALL_DIR"):
-        ghidra_candidates.append(str(Path(os.environ["GHIDRA_INSTALL_DIR"]) / "support" / "analyzeHeadless"))
-    for groot in (Path("/opt/kunpeng-migration"), Path("/opt")):
-        if groot.is_dir():
-            for child in sorted(groot.glob("ghidra*"), reverse=True):
-                ah = child / "support" / "analyzeHeadless"
-                if ah.is_file():
-                    ghidra_candidates.append(str(ah))
-    ghidra_headless = find_tool(["ghidra_headless"], [*ghidra_candidates, "analyzeHeadless"])
+    ghidra_headless = (
+        _discover_ghidra(manifest)
+        if _discover_ghidra is not None
+        else find_tool(["ghidra_headless"], ["analyzeHeadless"])
+    )
     ghidra_ready = bool(ghidra_headless and java_info and java_info.get("supports_ghidra"))
+
+    cpp_skill = Path(__file__).resolve().parent.parent.parent / "cpp-kunpeng-migration" / "SKILL.md"
+    cpp_skill_path = str(cpp_skill) if cpp_skill.is_file() else None
 
     git_path = shutil.which("git")
     gcc_path = shutil.which("gcc")
@@ -492,6 +502,10 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "make": make_path,
             "ninja": ninja_path,
             "aarch64_gcc": aarch64_gcc_path,
+            "file": file_path,
+            "bazel": bazel_path,
+            "blade": blade_path,
+            "cpp_migration_skill": cpp_skill_path,
             "registry_writable": registry_writable,
             "objdump": objdump_path,
             "readelf": readelf_path,
@@ -1065,8 +1079,13 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
         if host_arch and host_arch not in ("aarch64", "arm64"):
             confirmation_blockers.append("non_arm64_host")
         tools = host.get("tools", {})
-        if not (tools.get("go_installations") or []):
+        go_bins = tools.get("go_installations") or []
+        if not go_bins:
             confirmation_blockers.append("missing_go")
+        else:
+            required_go = _required_go_version_from(build_sys)
+            if required_go and not any(_go_satisfies(required_go, str(g.get("version", ""))) for g in go_bins):
+                confirmation_blockers.append("missing_go_version")
         if actionable_amd64_asms and not tools.get("go_cpg"):
             confirmation_blockers.append("missing_go_cpg")
         if (actionable_amd64_asms or sonic_native) and not tools.get("asm2arm_ready"):
@@ -1077,10 +1096,28 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
             or (host_arch and host_arch not in ("aarch64", "arm64") and (simd_asms or sonic_native))
         ) and not caps.get("sve_vl_bytes"):
             confirmation_blockers.append("missing_sve_vl")
-        if has_c_code:
+        # 阶段 5 无条件跑 `go test -short -race`，阶段 4 `asm2arm_build.py c-selftest` 也要 C 编译器，
+        # 因此纯 Go + Plan 9 项目同样需要目标架构可用的 C 编译器。
+        if has_go_or_asm:
             is_arm_host = (not host_arch) or (host_arch in ("aarch64", "arm64"))
             if (is_arm_host and not tools.get("gcc")) or ((not is_arm_host) and not tools.get("aarch64_gcc")):
                 confirmation_blockers.append("missing_c_compiler")
+        if has_c_code and not tools.get("devkit"):
+            confirmation_blockers.append("missing_devkit")
+        primary_build = str(build_sys.get("primary") or "")
+        if primary_build in ("bazel", "blade", "make") and not tools.get(primary_build):
+            confirmation_blockers.append("missing_build_tool")
+        if not tools.get("git"):
+            confirmation_blockers.append("missing_git")
+        if not tools.get("file"):
+            confirmation_blockers.append("missing_file")
+        if actionable_amd64_asms:
+            if not tools.get("ghidra_ready"):
+                confirmation_blockers.append("missing_ghidra")
+            if not tools.get("tiancheng"):
+                confirmation_blockers.append("missing_tiancheng")
+    if standalone_cpp_files and not ((host or {}).get("tools") or {}).get("cpp_migration_skill"):
+        confirmation_blockers.append("missing_cpp_skill")
     if has_go_or_asm and not has_root_gomod and not has_root_gowork and len(business_gomods) >= 2:
         confirmation_blockers.append("multi_module_ambiguous")
     if has_c_code:
@@ -1180,9 +1217,23 @@ def _slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_").lower() or "item"
 
 
+def _required_go_version_from(build_sys: Dict[str, Any]) -> str:
+    """Lowest Go the project accepts: root `go.mod` first, otherwise the highest module requirement."""
+    gomod = build_sys.get("go_mod") or {}
+    req = str(gomod.get("toolchain") or gomod.get("go_version") or "")
+    if req:
+        return req
+    best_pair: Optional[Tuple[int, int]] = None
+    for md in build_sys.get("go_mods") or []:
+        gv = str(md.get("go_version") or "")
+        pair = _parse_go_ver_pair(gv)
+        if pair and (best_pair is None or pair > best_pair):
+            best_pair, req = pair, gv
+    return req
+
+
 def _required_go_version(proj: Dict[str, Any]) -> str:
-    gomod = proj.get("build_system", {}).get("go_mod", {}) or {}
-    return str(gomod.get("toolchain") or gomod.get("go_version") or "")
+    return _required_go_version_from(proj.get("build_system", {}) or {})
 
 
 def _installed_go_versions(host: Dict[str, Any]) -> List[str]:
@@ -1232,7 +1283,9 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
     else:
         required = _required_go_version(proj)
         installed = _installed_go_versions(host)
-        if required and not any(_go_satisfies(required, v) for v in installed):
+        if "missing_go_version" in blockers or (
+            required and not any(_go_satisfies(required, v) for v in installed)
+        ):
             items.append({
                 "id": "env_go_version",
                 "category": "环境检测",
@@ -1242,7 +1295,7 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
                     {"id": "use_installed", "label": "使用已安装版本继续，风险由后续编译暴露"},
                     {"id": "abort", "label": "中止"},
                 ],
-                "context": "go.mod 的 go/toolchain 指令决定最低版本，低于要求会在编译阶段失败",
+                "context": "go.mod 的 go/toolchain 指令决定最低版本，低于要求会在编译阶段失败；安装后需重跑预检刷新 PROJECT_GO",
             })
 
     if "missing_go_cpg" in blockers:
@@ -1312,16 +1365,16 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
         items.append({
             "id": "env_c_compiler",
             "category": "环境检测",
-            "question": f"项目含 CGO 或独立 C/C++，但未检测到所需 C 编译器（{need_cc}）。如何处理？",
+            "question": f"未检测到所需 C 编译器（{need_cc}）。如何处理？",
             "options": [
                 {"id": "install_gcc", "label": f"安装 {need_cc} 工具链（推荐）"},
                 {"id": "provide_path", "label": "我提供编译器绝对路径或指定 CC"},
                 {"id": "abort", "label": "中止"},
             ],
-            "context": "启用 CGO 或编译独立 C/C++ 需要目标架构可用的 C 编译器",
+            "context": "阶段 5 无条件执行 go test -short -race（Linux 上 -race 依赖 CGO 与 C 编译器），阶段 4 asm2arm_build.py c-selftest 也要编译 C，纯 Go 项目同样需要",
         })
 
-    if proj.get("routing", {}).get("devkit_required") and not tools.get("devkit"):
+    if "missing_devkit" in blockers or (proj.get("routing", {}).get("devkit_required") and not tools.get("devkit")):
         items.append({
             "id": "env_devkit",
             "category": "环境检测",
@@ -1331,7 +1384,93 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
                 {"id": "skip_devkit", "label": "跳过 DevKit 扫描，仅按预检结果适配"},
                 {"id": "abort", "label": "中止"},
             ],
-            "context": "DevKit 报告用于定位 CGO intrinsics 与内联汇编的架构相关问题",
+            "context": "DevKit 报告用于定位 CGO intrinsics 与内联汇编的架构相关问题；预检已扫 /opt/kunpeng-migration/devkit 与 PATH",
+        })
+
+    if "missing_build_tool" in blockers:
+        primary = str((proj.get("build_system") or {}).get("primary") or "")
+        items.append({
+            "id": "env_build_tool",
+            "category": "环境检测",
+            "question": f"项目主构建系统为 {primary}，但未检测到 {primary} 可执行文件。如何处理？",
+            "options": [
+                {"id": "install_build_tool", "label": f"安装 {primary} 并重跑预检（推荐）"},
+                {"id": "provide_path", "label": f"我提供已安装 {primary} 的绝对路径"},
+                {"id": "skip_build_tool", "label": f"确认不用 {primary}，仅按 go build 验证"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "构建系统工具缺失时阶段 4 基线构建与阶段 5 回归无法按项目原方式执行",
+        })
+
+    if "missing_git" in blockers:
+        items.append({
+            "id": "env_git",
+            "category": "环境检测",
+            "question": "未检测到 git，工作副本初始化与包级检查点都依赖它。如何处理？",
+            "options": [
+                {"id": "install_git", "label": "安装 git（推荐）"},
+                {"id": "provide_path", "label": "我提供 git 的绝对路径"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "migration_workspace.py init 用 git 建立工作副本，阶段 4 按包提交检查点；缺失时无法继续",
+        })
+
+    if "missing_file" in blockers:
+        items.append({
+            "id": "env_file",
+            "category": "环境检测",
+            "question": "未检测到 file 命令，vendor 预编译产物的架构识别会静默失效。如何处理？",
+            "options": [
+                {"id": "install_file", "label": "安装 file（推荐）"},
+                {"id": "skip_file", "label": "确认跳过，vendor 架构识别降级为人工核对"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "阶段 2 用 file 判定 vendor 二进制架构，阶段 3 切换依赖时校验产物架构；缺失时相关检查不报错但结果不可信",
+        })
+
+    if "missing_ghidra" in blockers:
+        java_disp = ""
+        if isinstance(tools.get("java"), dict) and tools["java"].get("path"):
+            java_disp = f"（当前 java：{tools['java']['path']} {tools['java'].get('version') or '版本未知'}）"
+        items.append({
+            "id": "env_ghidra",
+            "category": "环境检测",
+            "question": f"项目含可迁移 amd64 汇编，但 JDK 17+ 与 Ghidra analyzeHeadless 未同时就绪{java_disp}。如何处理？",
+            "options": [
+                {"id": "install_ghidra", "label": "安装并登记 OpenJDK 17/21 与 Ghidra（推荐）"},
+                {"id": "provide_path", "label": "我提供已安装 JDK 与 Ghidra 的绝对路径"},
+                {"id": "skip_ghidra", "label": "确认跳过，阶段 4 直接基于 briefs 手写 C"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "go2c 拒收或无纯 Go 回退的函数需要 Ghidra 反编译取初版 C；安装步骤见 ghidra-tiancheng-install.md，安装后重跑预检",
+        })
+
+    if "missing_tiancheng" in blockers:
+        items.append({
+            "id": "env_tiancheng",
+            "category": "环境检测",
+            "question": "项目含可迁移 amd64 汇编，但未检测到天秤 tiancheng，C 种子向量化建议将不可用。如何处理？",
+            "options": [
+                {"id": "install_tiancheng", "label": "安装并登记 tiancheng（推荐）"},
+                {"id": "provide_path", "label": "我提供已安装 tiancheng 的绝对路径"},
+                {"id": "skip_tiancheng", "label": "确认跳过，阶段 4 手写 NEON/SVE 向量化"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "tiancheng 只提供向量化候选，缺失不影响交付；安装步骤见 ghidra-tiancheng-install.md",
+        })
+
+    if "missing_cpp_skill" in blockers:
+        cpp_count = len((proj.get("cgo") or {}).get("standalone_cpp_files") or [])
+        items.append({
+            "id": "env_cpp_skill",
+            "category": "环境检测",
+            "question": f"项目含 {cpp_count} 个独立 C/C++ 文件，但同级目录未安装 cpp-kunpeng-migration Skill。如何处理？",
+            "options": [
+                {"id": "install_cpp_skill", "label": "安装 cpp-kunpeng-migration 到同级目录（推荐）"},
+                {"id": "skip_cpp_skill", "label": "不委托，由本 Skill 自行适配这些文件"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "委托适配要求 $SKILL_DIR/../cpp-kunpeng-migration/SKILL.md 存在；未安装时不得由 Agent 自行替代执行 C/C++ 扫描",
         })
 
     if free_gb < need_gb:
@@ -1494,6 +1633,35 @@ def render_pending_items(items: List[Dict[str, Any]], stage_label: str) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _extract_pending_blocks(text: str) -> List[Tuple[str, str]]:
+    """Return `(id, fenced yaml block)` for every pending item block in a rendered file."""
+    blocks: List[Tuple[str, str]] = []
+    for m in re.finditer(r"```yaml\n(.*?)```", text, re.S):
+        mid = re.search(r"(?m)^-\s*id:\s*(\S+)", m.group(1))
+        if mid:
+            blocks.append((mid.group(1).strip(), m.group(0)))
+    return blocks
+
+
+def preserve_appended_pending(path: Path, text: str) -> str:
+    """Keep YAML blocks already in `path` that this render no longer produces.
+
+    阶段 3 允许模型向两份 pending 文件追加同格式 YAML 块；重跑预检时若直接覆盖，
+    `state_manager.py gate` 就不再要求这些追加项的决策，记录会静默丢失。
+    """
+    if not path.is_file():
+        return text
+    try:
+        old = path.read_text(encoding="utf-8")
+    except OSError:
+        return text
+    new_ids = {bid for bid, _ in _extract_pending_blocks(text)}
+    kept = [block for bid, block in _extract_pending_blocks(old) if bid not in new_ids]
+    if not kept:
+        return text
+    return text.rstrip("\n") + "\n\n" + "\n\n".join(kept) + "\n"
+
+
 def parse_confirmed_list(path: Path) -> List[Dict[str, str]]:
     """Parse `## <dep>` blocks of kunpeng_confirmed.md into ARM adaptation records."""
     if not path.is_file():
@@ -1611,7 +1779,7 @@ def render_env_report(doc: Dict[str, Any]) -> str:
         if not tools["java"].get("supports_ghidra"):
             java_disp += "（版本 < 17，Ghidra 11.x 需 JDK 17/21）"
     else:
-        java_disp = "缺失（可选）"
+        java_disp = "缺失（有可迁移 .s 时阶段 3 询问）"
     make_ninja = ", ".join(p for p in (tools.get("make"), tools.get("ninja")) if p) or "缺失"
     lines += _md_table(
         ["工具", "状态"],
@@ -1635,17 +1803,21 @@ def render_env_report(doc: Dict[str, Any]) -> str:
             ["GCC (CGO 编译用)", tools.get("gcc") or ("交叉编译器: " + tools["aarch64_gcc"] if tools.get("aarch64_gcc") else "缺失")],
             ["objdump", tools.get("objdump") or "缺失"],
             ["readelf", tools.get("readelf") or "缺失"],
+            ["file", tools.get("file") or "缺失（vendor 架构识别会失效）"],
+            ["bazel", tools.get("bazel") or "缺失"],
+            ["blade", tools.get("blade") or "缺失"],
             ["DevKit CLI", tools.get("devkit") or "缺失"],
             ["benchstat", tools.get("benchstat") or "缺失"],
             ["qemu-x86_64", tools.get("qemu_x86_64") or "缺失"],
             ["JDK (Ghidra 反编译用)", java_disp],
-            ["Ghidra analyzeHeadless", tools.get("ghidra_headless") or "缺失（可选）"],
+            ["Ghidra analyzeHeadless", tools.get("ghidra_headless") or "缺失（有可迁移 .s 时阶段 3 询问）"],
             [
                 "天秤源码优化工具 (tiancheng)",
                 f"{tools['tiancheng']['path']} ({tools['tiancheng'].get('version') or '版本未知'})"
                 if isinstance(tools.get("tiancheng"), dict)
-                else "缺失（可选，C 种子向量化建议）",
+                else "缺失（有可迁移 .s 时阶段 3 询问）",
             ],
+            ["同级 cpp-kunpeng-migration Skill", tools.get("cpp_migration_skill") or "缺失"],
             ["Python", tools.get("python", "")],
         ],
     )
@@ -1749,7 +1921,11 @@ def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optiona
     )
     if need_ghidra_or_manual:
         ghidra_ready = bool((doc.get("host", {}).get("tools") or {}).get("ghidra_ready"))
-        fallback_note = "JDK 17+ 与 Ghidra 就绪，将走方案 B 反编译" if ghidra_ready else "未就绪 JDK 17+ / Ghidra，将基于 briefs 与构件库手写 C"
+        fallback_note = (
+            "JDK 17+ 与 Ghidra 就绪，可走方案 B 反编译"
+            if ghidra_ready
+            else "未就绪 JDK 17+ / Ghidra，阶段 3 的 env_ghidra 决策决定安装登记还是确认跳过"
+        )
         lines.append(f"- 其中 {need_ghidra_or_manual} 个可迁移 `.s` 既无纯 Go 回退也无上游 C 线索（{fallback_note}）。")
 
     lines += ["", "## 四、vendor 预编译二进制", ""]
@@ -1812,7 +1988,13 @@ def write_stage_reports(
         artifacts[reports / f"dependency_analysis_{project_root.name}.md"] = render_dep_report(doc, project_root, analysis)
 
     written: List[str] = []
+    pending_paths = {
+        reports / "stage_1_pending_items.md",
+        reports / "stage_2_pending_items.md",
+    }
     for path, text in artifacts.items():
+        if path in pending_paths:
+            text = preserve_appended_pending(path, text)
         path.write_text(text, encoding="utf-8")
         written.append(str(path))
     return written
@@ -1864,6 +2046,17 @@ def main() -> int:
         if not args.work_dir:
             sys.stderr.write("preflight_scan: --stage-reports requires --work-dir\n")
             return 2
+        if args.stage_reports in ("2", "all") and not (args.confirmed and args.dep_analysis):
+            reports_dir = args.work_dir / "reports"
+            existing = [
+                name for name in ("stage_2_switch_list.md", f"dependency_analysis_{project_root.name}.md")
+                if (reports_dir / name).is_file()
+            ]
+            if existing:
+                sys.stderr.write(
+                    "preflight_scan: WARNING: 阶段 2 产物已存在，本次缺少 --confirmed/--dep-analysis，"
+                    f"将覆盖 {', '.join(existing)}；阶段 3 刷新预检请改用 --stage-reports 1\n"
+                )
         written = write_stage_reports(
             doc, project_root, args.work_dir, args.stage_reports, args.confirmed, args.dep_analysis
         )

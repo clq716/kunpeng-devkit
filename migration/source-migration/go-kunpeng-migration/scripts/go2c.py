@@ -20,13 +20,21 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.dont_write_bytecode = True
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 GO2C_SRC_DIR = SCRIPT_DIR / "go2c"
 GO2C_SRC_FILES = ("go.mod", "main.go", "classify.go", "emit.go")
+# scripts/go2c/go.mod requires go 1.21; an older PATH `go` cannot build the helper.
+MIN_GO_VERSION = "go1.21.0"
+
+try:
+    from go_toolchain import GoToolchainError, resolve_go
+except ImportError:
+    GoToolchainError = None
+    resolve_go = None
 
 
 class Go2CError(RuntimeError):
@@ -68,6 +76,26 @@ def _build_env(build_dir: Path, tmp_dir: Path) -> Dict[str, str]:
     return env
 
 
+def _resolve_go_exe(build_go: str, work_dir: Path) -> Tuple[str, str]:
+    """Explicit `--go`/`--build-go` first, then registry / preflight.json, then PATH.
+
+    阶段 3 登记的 `go_cpg` 应当被阶段 4 用上；只取 PATH 上的 `go` 时，旧版本会让 go2c 自身构建失败。
+    """
+    explicit = build_go if build_go and build_go != "go" else None
+    if resolve_go is not None:
+        try:
+            resolved = resolve_go(
+                explicit=explicit,
+                min_version=MIN_GO_VERSION,
+                work_dir=work_dir,
+            )
+        except GoToolchainError as exc:
+            raise Go2CError(str(exc)) from exc
+        return resolved["path"], resolved["source"]
+    go_exe = shutil.which(build_go) or build_go
+    return go_exe, "PATH"
+
+
 def ensure_prepared(work_dir: Path, build_go: str = "go", force: bool = False) -> Dict[str, Any]:
     work = work_dir.resolve()
     build_dir = work / "build" / "go2c"
@@ -81,7 +109,7 @@ def ensure_prepared(work_dir: Path, build_go: str = "go", force: bool = False) -
         if binary.stat().st_mtime >= src_mtime:
             return {"status": "available", "binary": str(binary), "cached": True}
 
-    go_exe = shutil.which(build_go) or build_go
+    go_exe, go_source = _resolve_go_exe(build_go, work)
     if not os.access(go_exe, os.X_OK):
         raise Go2CError(f"Go executable not found or not executable: {build_go}")
 
@@ -104,7 +132,13 @@ def ensure_prepared(work_dir: Path, build_go: str = "go", force: bool = False) -
             raise Go2CError(f"go build go2c failed (exit {proc.returncode}): {detail}")
         os.replace(staged, binary)
 
-    return {"status": "available", "binary": str(binary), "cached": False}
+    return {
+        "status": "available",
+        "binary": str(binary),
+        "cached": False,
+        "go_launcher": go_exe,
+        "go_source": go_source,
+    }
 
 
 def _extract_hints_from_briefs(briefs_path: Path, func_name: str, pkg_rel: str) -> Optional[Dict[str, Any]]:

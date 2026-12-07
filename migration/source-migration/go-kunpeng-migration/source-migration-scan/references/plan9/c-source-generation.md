@@ -48,9 +48,14 @@ python3 -B "$SKILL_DIR/scripts/go2c.py" emit \
 ```bash
 python3 -B "$SKILL_DIR/scripts/amd64_ghidra_decompile.py" \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --pkg "$PKG_REL" \
+  --symbol "$SYMBOL" \
   --briefs "$WORK_DIR/reports/${TARGET_SLUG}_briefs.json" \
   [--layout-json "$WORK_DIR/build/csrc/${TARGET_SLUG}_layout.json"]
 ```
+
+必须显式传 `--symbol`：只传 `--briefs` 时脚本只挑 `c_seed_route == ghidra-decompile` 的条目，从 `go2c` 转过来的目标是 `go2c` 标签，会返回 `status: "not_applicable"`、`reason: "no_target_symbols"`（退出码 0）。此时读返回里的 `available_symbols`，挑出要反编译的符号后带 `--symbol` 重跑，不要改用 `--briefs` 硬试。
+
+脚本先查 JDK + Ghidra 就绪再编译 amd64 ELF：缺工具时直接返回 `status: "tool_missing"`（退出码 2），不会留下无用的编译产物。所有返回都带 `env_ready`；JDK 与 Ghidra 的安装登记见 [ghidra-tiancheng-install.md](../../../environment-prepare/references/ghidra-tiancheng-install.md)。
 
 脚本交叉编译 Linux/amd64 ELF、注入 ABI0 栈槽与结构体偏移，并把带 `MODEL_REPAIR_CHECKLIST` 的原始伪 C 写到 `$WORK_DIR/build/csrc/<slug>_ghidra_raw.c`。模型在改造为可执行 ARM64 C 前必须完成四项修复：
 1. 消除 `unaff_*`、`in_*`、`extraout_*` 与 `BADSPACEBASE` 伪变量，对照 `ABI0 Slots` 注释绑定真实参数和返回值。
@@ -58,7 +63,7 @@ python3 -B "$SKILL_DIR/scripts/amd64_ghidra_decompile.py" \
 3. 把 `_mm*`/`pshuf`/`pmovmskb`/`pclmul` 等反编译伪调用替换为 `building-blocks/*.h` 对应的 NEON/SVE 逻辑；生成 SVE 候选前确保传入目标机真实 `--vl`。
 4. 若函数含 `GC SAFETY ALERT`，将指针写回迁回 Go 宿主，清除外部函数调用并确保所有访存严格落在 `PROT_NONE` 保护页边界内。
 
-异常降级：若本机缺少 JDK 或 Ghidra Headless（脚本返回 `status: "tool_missing"` 且退出码 `2`），立即切换为基于 `*_briefs.md`、`asm_graph` 与 `building-blocks/*.h` 手工编写 C 后送 `asm2arm_build.py --mode SL`，严禁编造或阻塞流程。
+异常降级：若本机缺少 JDK 或 Ghidra Headless（脚本返回 `status: "tool_missing"` 且退出码 `2`），立即切换为基于 `*_briefs.md`、`asm_graph` 与 `building-blocks/*.h` 手工编写 C 后送 `asm2arm_build.py --mode SL`，严禁编造或阻塞流程。阶段 3 已确认跳过 `env_ghidra` 时直接走这条手写路线。
 
 ## 5. 可选：天秤向量化建议
 

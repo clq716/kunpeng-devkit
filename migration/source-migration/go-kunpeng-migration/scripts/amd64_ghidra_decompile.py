@@ -27,8 +27,16 @@ from typing import Any, Dict, List, Optional, Tuple
 sys.dont_write_bytecode = True
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
 MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
 PROBE_TEST_FILE = "zz_ghidra_link_probe_test.go"
+
+try:
+    from host_tool_discovery import discover_ghidra_env as _discover_ghidra_env
+except ImportError:
+    _discover_ghidra_env = None
 
 
 class GhidraDecompileError(RuntimeError):
@@ -54,6 +62,13 @@ def detect_ghidra_env(
     explicit_java: Optional[str] = None,
     explicit_ghidra: Optional[str] = None,
 ) -> Dict[str, Any]:
+    """JDK + Ghidra readiness, using the shared lookup order from `host_tool_discovery.py`.
+
+    阶段 1 探测与阶段 4 反编译必须用同一套查找顺序，否则阶段 3 装好并登记的工具在这里找不到。
+    """
+    if _discover_ghidra_env is not None:
+        return _discover_ghidra_env(manifest_path, explicit_java, explicit_ghidra)
+
     manifest = _load_manifest(manifest_path)
 
     def _pick_exe(cands: List[str]) -> Optional[str]:
@@ -73,11 +88,10 @@ def detect_ghidra_env(
     if explicit_java:
         p = Path(explicit_java)
         java_cands.append(str(p / "bin" / "java") if p.is_dir() else explicit_java)
-    for k in ("java",):
-        v = manifest.get(k)
-        if isinstance(v, str) and v:
-            vp = Path(v)
-            java_cands.append(str(vp / "bin" / "java") if vp.is_dir() else v)
+    v = manifest.get("java")
+    if isinstance(v, str) and v:
+        vp = Path(v)
+        java_cands.append(str(vp / "bin" / "java") if vp.is_dir() else v)
     if os.environ.get("JAVA_HOME"):
         java_cands.append(str(Path(os.environ["JAVA_HOME"]) / "bin" / "java"))
     java_cands.append("java")
@@ -108,19 +122,12 @@ def detect_ghidra_env(
     if explicit_ghidra:
         p = Path(explicit_ghidra)
         gh_cands.append(str(p / "support" / "analyzeHeadless") if p.is_dir() else explicit_ghidra)
-    for k in ("ghidra_headless",):
-        v = manifest.get(k)
-        if isinstance(v, str) and v:
-            vp = Path(v)
-            gh_cands.append(str(vp / "support" / "analyzeHeadless") if vp.is_dir() else v)
+    v = manifest.get("ghidra_headless")
+    if isinstance(v, str) and v:
+        vp = Path(v)
+        gh_cands.append(str(vp / "support" / "analyzeHeadless") if vp.is_dir() else v)
     if os.environ.get("GHIDRA_INSTALL_DIR"):
         gh_cands.append(str(Path(os.environ["GHIDRA_INSTALL_DIR"]) / "support" / "analyzeHeadless"))
-    for root in (Path("/opt/kunpeng-migration"), Path("/opt")):
-        if root.is_dir():
-            for child in sorted(root.glob("ghidra*"), reverse=True):
-                ah = child / "support" / "analyzeHeadless"
-                if ah.is_file():
-                    gh_cands.append(str(ah))
     gh_cands.append("analyzeHeadless")
     ghidra_path = _pick_exe(gh_cands)
 
@@ -599,6 +606,22 @@ def _collect_targets_from_args(args: argparse.Namespace) -> List[Dict[str, Any]]
     return targets
 
 
+def _briefs_symbol_hints(args: argparse.Namespace) -> List[str]:
+    """`symbol (c_seed_route)` pairs from `--briefs`, so an empty target list can say what to pass."""
+    if not args.briefs or not args.briefs.is_file():
+        return []
+    try:
+        bdoc = json.loads(args.briefs.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    hints: List[str] = []
+    for b in bdoc.get("briefs") or []:
+        sym = str(b.get("symbol", "")).strip()
+        if sym:
+            hints.append(f"{sym} ({b.get('c_seed_route') or 'unknown'})")
+    return hints[:50]
+
+
 def _render_raw_c(
     targets: List[Dict[str, Any]],
     decomp_doc: Dict[str, Any],
@@ -679,7 +702,11 @@ def main() -> int:
     try:
         env_info = detect_ghidra_env(args.manifest, args.java, args.ghidra_headless)
         if args.check_env:
-            out = {"status": "ok" if env_info["ready"] else "tool_missing", **env_info}
+            out = {
+                "status": "ok" if env_info["ready"] else "tool_missing",
+                "env_ready": env_info["ready"],
+                **env_info,
+            }
             sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
             return 0
 
@@ -696,9 +723,35 @@ def main() -> int:
 
         targets = _collect_targets_from_args(args)
         if not targets:
-            out = {"status": "not_applicable", "reason": "no_target_symbols", "pkg": args.pkg}
+            out = {
+                "status": "not_applicable",
+                "reason": "no_target_symbols",
+                "pkg": args.pkg,
+                "env_ready": env_info["ready"],
+                "available_symbols": _briefs_symbol_hints(args),
+                "hint": (
+                    "只传 --briefs 时只挑 c_seed_route == ghidra-decompile 的条目；"
+                    "从 go2c 转 Ghidra 时必须显式传 --symbol <SYM>"
+                ),
+            }
             sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
             return 0
+
+        # 缺 JDK/Ghidra 时先返回，不做 amd64 交叉编译：编译产物在缺工具的情况下没有用途。
+        if not env_info["ready"] and not args.prepare_spec_only:
+            out = {
+                "status": "tool_missing",
+                "missing": env_info["missing"],
+                "env_ready": False,
+                "install_hint": env_info["install_hint"],
+                "fallback_action": "read *_briefs.md + asm snippets and rewrite using building-blocks",
+            }
+            sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+            sys.stderr.write(
+                f"amd64_ghidra_decompile: missing {env_info['missing']}; "
+                "use *_briefs.md + building-blocks fallback\n"
+            )
+            return 2
 
         sym_names = [t["symbol"] for t in targets]
         if args.elf:
@@ -746,6 +799,7 @@ def main() -> int:
                 "status": "spec_ready",
                 "elf_path": str(elf_path),
                 "spec_path": str(spec_path),
+                "env_ready": env_info["ready"],
                 "env": env_info,
                 "functions": [
                     {
@@ -759,22 +813,6 @@ def main() -> int:
             }
             sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
             return 0
-
-        if not env_info["ready"]:
-            out = {
-                "status": "tool_missing",
-                "missing": env_info["missing"],
-                "spec_path": str(spec_path),
-                "elf_path": str(elf_path),
-                "install_hint": env_info["install_hint"],
-                "fallback_action": "read *_briefs.md + asm snippets and rewrite using building-blocks",
-            }
-            sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
-            sys.stderr.write(
-                f"amd64_ghidra_decompile: missing {env_info['missing']}; "
-                "use *_briefs.md + building-blocks fallback\n"
-            )
-            return 2
 
         ghidra_out_json = out_dir / "ghidra_raw_out.json"
         if ghidra_out_json.exists():
@@ -833,6 +871,7 @@ def main() -> int:
 
         report = {
             "status": "ok",
+            "env_ready": env_info["ready"],
             "package": args.pkg,
             "elf_path": str(elf_path),
             "spec_path": str(spec_path),

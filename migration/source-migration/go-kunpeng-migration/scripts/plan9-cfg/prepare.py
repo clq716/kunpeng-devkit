@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -113,6 +114,40 @@ def version_key(version_string):
     return tuple(int(part) for part in digits[:3]) if len(digits) >= 3 else (0, 0, 0)
 
 
+def resolve_launcher(build_go, work_dir, sanitized_path):
+    """Pick the Go launcher: `--build-go`, then registry / preflight.json, then the sanitized PATH.
+
+    阶段 3 installs Go >= 1.23 under /opt/kunpeng-migration and registers it as `go_cpg`. Taking
+    only the PATH `go` made 阶段 4 fail on hosts whose PATH Go is older than the pinned toolchain.
+    Returns `(launcher_path, source)`.
+    """
+    scripts_dir = Path(__file__).resolve().parent.parent
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    try:
+        from go_toolchain import GoToolchainError, resolve_go
+    except ImportError:
+        resolve_go = None
+        GoToolchainError = None
+
+    if resolve_go is not None:
+        try:
+            resolved = resolve_go(
+                explicit=build_go,
+                min_version=MIN_GO_VERSION,
+                work_dir=work_dir,
+                path=sanitized_path,
+            )
+        except GoToolchainError as exc:
+            raise PreparationError(str(exc)) from exc
+        return Path(resolved["path"]).resolve(strict=True), resolved["source"]
+
+    launcher = shutil.which(build_go or "go", path=sanitized_path)
+    if launcher is None:
+        raise PreparationError("Go launcher unavailable; provide --build-go")
+    return Path(launcher).resolve(strict=True), "PATH"
+
+
 def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="", force=False):
     if not project_root.is_absolute() or not work_dir.is_absolute():
         raise PreparationError("--project-root and --work-dir must be absolute paths")
@@ -144,10 +179,7 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="", force=F
     with tempfile.TemporaryDirectory(prefix="prepare-", dir=build_dir) as temporary_path:
         temporary = Path(temporary_path)
         environment = build_environment(project, build_dir, temporary, goproxy, gosumdb)
-        launcher = shutil.which(build_go or "go", path=environment["PATH"])
-        if launcher is None:
-            raise PreparationError("Go launcher unavailable; provide --build-go")
-        launcher = Path(launcher).resolve(strict=True)
+        launcher, launcher_source = resolve_launcher(build_go, work, environment["PATH"])
         if project == launcher or project in launcher.parents:
             raise PreparationError("The Go launcher must be outside the migration project")
 
@@ -199,6 +231,7 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="", force=F
 
     return {
         "status": "available", "binary": str(destination), "go_version": go_info["GOVERSION"],
+        "go_launcher": str(launcher), "go_source": launcher_source,
         "host": f"{go_info['GOHOSTOS']}/{go_info['GOHOSTARCH']}",
     }
 

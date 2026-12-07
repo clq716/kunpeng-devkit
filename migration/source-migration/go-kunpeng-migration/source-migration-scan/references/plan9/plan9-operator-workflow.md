@@ -27,6 +27,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
 ```
 
 - 先核对 `preflight.json` 中的 `sve_vl_bytes` 与 `asm2arm_tool` 状态；只读 `*_briefs.md`（不整份读大 `.s` 或 `cpg.json`）。
+- `prepare.py` 未传 `--build-go` 时按「登记表 `go_cpg`/`go`/`go_extra` → `preflight.json` → `PATH`」选 Go，并要求 `>= 1.23`；`PATH` 上的 Go 版本不够时不必改 `PATH`，登记或显式传 `--build-go` 即可。返回 JSON 的 `go_source` 说明实际用了哪一份。
 - 保留 `safe`/`unsafe` 独立边界；非标准核按 [c-source-generation.md](c-source-generation.md) 产出初版 C 到 `$WORK_DIR/build/csrc/`。
 - C 种子落盘后可用 `tiancheng_vectorize.py` 取向量化候选并基于候选继续优化，见 [tiancheng-vectorization.md](tiancheng-vectorization.md)。
 - 涉及宿主偏移先跑 `go_layout_probe.py inspect`，含 `GC SAFETY ALERT` 时回迁 Go 层；禁止裸写大块循环拷贝触发 `BL memcpy`，一律 `#include "mem_ops.h"`（`kp_memcpy_inline`/`kp_memset_inline`）。

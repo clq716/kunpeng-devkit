@@ -36,10 +36,14 @@
 | 工具 | 依次查找 |
 | :--- | :--- |
 | Go | `PATH` → `go` → `go_cpg` → `go_extra` → `/usr/local`、`/opt`、`/opt/kunpeng-migration` 下的 `go*` → 已找到 Go 的同级 `go*` |
+| 构建 `plan9-cfg` / `go2c` 的 Go | `--build-go`/`--go` → 登记表 `go_cpg`、`go`、`go_extra` → `preflight.json` 的 `host.tools.go_cpg` 与 `go_installations` → `PATH`；按 `go.mod` 最低版本过滤 |
 | 定制 LLVM19、`asm2arm_tool`、`link.ld` | 命令行参数 → 任务缓存 `build/asm2arm_toolchain.json` → 登记表 → 环境变量 → `$WORK_DIR/build` → `/opt/kunpeng-migration` 固定路径 → `PATH`（clang 须通过 `--go-frame` 探测） |
-| JDK、Ghidra | 登记表 → `JAVA_HOME`、`GHIDRA_INSTALL_DIR` → `/opt/kunpeng-migration`、`/opt` 下的同名目录 → `PATH` |
-| 天秤 | 命令行参数 → `TIANCHENG_BIN` → 登记表 → `/opt/kunpeng-migration`、`/opt` → `PATH` |
-| DevKit、benchstat、objdump、readelf | 登记表 → 固定路径 → `PATH` |
+| JDK | 登记表 → `JAVA_HOME` → `/opt/kunpeng-migration/jdk*`、`/opt/jdk*`、`/usr/lib/jvm/*` → `PATH`；逐个探测版本，取满足 `>= 17` 的最高版本 |
+| Ghidra | 登记表 → `GHIDRA_INSTALL_DIR` → `/opt/kunpeng-migration`、`/opt` 下的 `ghidra*/support/analyzeHeadless` 与 `ghidra*/*/support/analyzeHeadless` → `PATH` |
+| 天秤 | 命令行参数 → `TIANCHENG_BIN` → 登记表 → `/opt/kunpeng-migration`、`/opt` 下的 `tiancheng*/tiancheng` 与 `tiancheng*/*/tiancheng` → `PATH` |
+| DevKit | 登记表 → `/opt/kunpeng-migration/devkit/devkit`、`/opt/kunpeng-migration/bin/devkit` → `PATH` |
+| benchstat、objdump | 登记表 → 固定路径（`/opt/kunpeng-migration/benchstat/benchstat`、`/opt/kunpeng-migration/custom-llvm-install/bin/llvm-objdump`）→ `PATH` |
+| readelf | 登记表 → `PATH`（`llvm-readelf` 备选） |
 
 `preflight.json` 的 `host.tools.go_installations[0].path` 是工程主 Go（`PROJECT_GO`），`compat_go` 是低于主版本的最接近版本；兼容版构建在全部已发现的 Go 里选满足 `go.mod` 的最旧版本。
 
@@ -54,7 +58,7 @@ $R register --key go_cpg --path /opt/kunpeng-migration/go1.23.12; $R go-add --pa
 # 2) 定制 LLVM19 与 asm2arm_tool：源码构建一次并自动登记，见 native-loader-migration.md 第 2 节
 python3 -B "$S/asm2arm_build.py" setup --prefix /opt/kunpeng-migration --work-dir "$WORK_DIR" \
   --asm2arm-repo <URL> --custom-llvm-url <URL>
-# 3) 可选工具：装好后登记
+# 3) 可选工具：装好后登记（JDK、Ghidra、天秤的下载与验证见 ghidra-tiancheng-install.md）
 $R register --key devkit --path /opt/kunpeng-migration/devkit/devkit
 $R register --key java --path /opt/kunpeng-migration/jdk-21
 $R register --key ghidra_headless --path /opt/kunpeng-migration/ghidra-11.4

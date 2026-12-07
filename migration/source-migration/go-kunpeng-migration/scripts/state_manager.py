@@ -118,6 +118,113 @@ def _parse_sve_vl_choice(choice: str) -> Tuple[Optional[int], bool]:
     return None, False
 
 
+def _go_semver(text: str) -> Optional[Tuple[int, int, int]]:
+    m = re.search(r"(?:go)?(\d+)\.(\d+)(?:\.(\d+))?", text or "")
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+
+def _required_go_version(proj: Dict[str, Any]) -> str:
+    """Lowest Go the project accepts: root `go.mod` first, otherwise the highest module requirement."""
+    build_sys = proj.get("build_system") or {}
+    gomod = build_sys.get("go_mod") or {}
+    req = str(gomod.get("toolchain") or gomod.get("go_version") or "")
+    if req:
+        return req
+    best: Optional[Tuple[int, int]] = None
+    for md in build_sys.get("go_mods") or []:
+        gv = str(md.get("go_version") or "")
+        sv = _go_semver(gv)
+        pair = (sv[0], sv[1]) if sv else None
+        if pair and (best is None or pair > best):
+            best, req = pair, gv
+    return req
+
+
+# blocker -> 阶段 3 决策 id
+BLOCKER_DECISIONS = {
+    "non_arm64_host": "env_host_arch",
+    "missing_go": "env_go_toolchain",
+    "missing_go_version": "env_go_version",
+    "missing_go_cpg": "env_go_cpg",
+    "missing_asm2arm_toolchain": "env_asm2arm_toolchain",
+    "missing_sve_vl": "env_sve_vl",
+    "missing_c_compiler": "env_c_compiler",
+    "missing_devkit": "env_devkit",
+    "missing_build_tool": "env_build_tool",
+    "missing_git": "env_git",
+    "missing_file": "env_file",
+    "missing_ghidra": "env_ghidra",
+    "missing_tiancheng": "env_tiancheng",
+    "missing_cpp_skill": "env_cpp_skill",
+    "multi_module_ambiguous": "dep_multi_module",
+}
+
+# 有决策即可放行的 blocker：结果由决策本身决定（写回 preflight.json 或改变执行方式）
+DECISION_ONLY_BLOCKERS = frozenset({"non_arm64_host", "missing_sve_vl", "multi_module_ambiguous"})
+
+# 显式接受缺口的选项；其余选项都要求工具在重跑预检后确实就绪
+SKIP_CHOICES = {
+    "non_arm64_host": frozenset({"static_only"}),
+    "missing_sve_vl": frozenset({"neon_only"}),
+    "missing_go_version": frozenset({"use_installed"}),
+    "missing_devkit": frozenset({"skip_devkit"}),
+    "missing_build_tool": frozenset({"skip_build_tool"}),
+    "missing_file": frozenset({"skip_file"}),
+    "missing_ghidra": frozenset({"skip_ghidra"}),
+    "missing_tiancheng": frozenset({"skip_tiancheng"}),
+    "missing_cpp_skill": frozenset({"skip_cpp_skill"}),
+}
+
+ABORT_CHOICES = frozenset({"abort"})
+
+
+def _tool_ready(blocker: str, preflight: Dict[str, Any]) -> bool:
+    """Whether `preflight.json` shows the tool behind `blocker` as usable right now."""
+    host = preflight.get("host") or {}
+    tools = host.get("tools") or {}
+    proj = preflight.get("project") or {}
+    host_arch = str(host.get("arch") or "").strip()
+    is_arm_host = (not host_arch) or host_arch in ("aarch64", "arm64")
+
+    if blocker == "missing_go":
+        return bool(tools.get("go_installations"))
+    if blocker == "missing_go_version":
+        req = _required_go_version(proj)
+        if not req:
+            return True
+        need = _go_semver(req)
+        if not need:
+            return True
+        return any(
+            (got := _go_semver(str(g.get("version", "")))) is not None and got >= need
+            for g in (tools.get("go_installations") or [])
+        )
+    if blocker == "missing_go_cpg":
+        return bool(tools.get("go_cpg"))
+    if blocker == "missing_asm2arm_toolchain":
+        return bool(tools.get("asm2arm_ready"))
+    if blocker == "missing_c_compiler":
+        return bool(tools.get("gcc")) if is_arm_host else bool(tools.get("aarch64_gcc"))
+    if blocker == "missing_devkit":
+        return bool(tools.get("devkit"))
+    if blocker == "missing_build_tool":
+        primary = str((proj.get("build_system") or {}).get("primary") or "")
+        return bool(tools.get(primary))
+    if blocker == "missing_git":
+        return bool(tools.get("git"))
+    if blocker == "missing_file":
+        return bool(tools.get("file"))
+    if blocker == "missing_ghidra":
+        return bool(tools.get("ghidra_ready"))
+    if blocker == "missing_tiancheng":
+        return bool(tools.get("tiancheng"))
+    if blocker == "missing_cpp_skill":
+        return bool(tools.get("cpp_migration_skill"))
+    return True
+
+
 def _is_avo_route(route: str) -> bool:
     r = (route or "").strip().lower()
     return r == "avo" or "avo" in r
@@ -330,21 +437,28 @@ def cmd_confirm(args: argparse.Namespace) -> int:
             "--track lightweight / Go-source fallback is prohibited (use perf-kernel or generator)"
         )
 
-    blocker_to_dec = {
-        "non_arm64_host": "env_host_arch",
-        "missing_go": "env_go_toolchain",
-        "missing_go_cpg": "env_go_cpg",
-        "missing_asm2arm_toolchain": "env_asm2arm_toolchain",
-        "missing_sve_vl": "env_sve_vl",
-        "missing_c_compiler": "env_c_compiler",
-        "multi_module_ambiguous": "dep_multi_module",
-    }
-    unconfirmed_blockers = [
-        b for b, dec_id in blocker_to_dec.items()
-        if b in blockers and not combined.get(dec_id)
-    ]
-    if unconfirmed_blockers:
-        sys.stderr.write(f"state_manager: WARNING: unconfirmed host/module blockers present: {unconfirmed_blockers}\n")
+    gate_failures: List[str] = []
+    for blocker, dec_id in BLOCKER_DECISIONS.items():
+        if blocker not in blockers:
+            continue
+        choice = str(combined.get(dec_id) or "").strip()
+        if not choice:
+            gate_failures.append(
+                f"{blocker}: 未登记决策，运行 `state_manager.py decision --id {dec_id} --choice <option>`"
+            )
+            continue
+        if choice in ABORT_CHOICES:
+            gate_failures.append(f"{blocker}: 决策 {dec_id}={choice}，不得进入阶段 4")
+            continue
+        if blocker in DECISION_ONLY_BLOCKERS or choice in SKIP_CHOICES.get(blocker, frozenset()):
+            continue
+        if not _tool_ready(blocker, preflight):
+            gate_failures.append(
+                f"{blocker}: 已登记 {dec_id}={choice}，但 preflight.json 显示工具仍未就绪；"
+                "安装并登记后重跑预检（--stage-reports 1），或改登记显式跳过选项"
+            )
+    if gate_failures:
+        raise ValueError("Confirmation blocked: " + " | ".join(gate_failures))
 
     doc["track"] = track
     if args.reason:
@@ -382,7 +496,8 @@ def cmd_confirm(args: argparse.Namespace) -> int:
             "recorded_at": now_iso(),
         },
     )
-    confirm_choice = "yes" if combined else ("auto" if not routing.get("requires_user_confirmation") and not blockers else "env-unconfirmed")
+    # 到达这里说明所有 blocker 都已登记决策且必需工具已就绪（或已显式跳过）
+    confirm_choice = "yes" if combined else "auto"
     doc["decisions"].setdefault(
         "confirm_proceed",
         {

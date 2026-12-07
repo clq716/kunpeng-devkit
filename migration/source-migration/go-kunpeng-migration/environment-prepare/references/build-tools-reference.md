@@ -56,22 +56,13 @@ chmod +x /tmp/bazel && sudo mv /tmp/bazel /usr/local/bin/bazel
 
 已有安装用 `tool_registry.py register` 登记 `custom_llvm_clang`、`asm2arm_tool` 与 `asm2arm_link_ld`，键的含义见 [tool-registry.md](tool-registry.md)。
 
-## JDK 与 Ghidra Headless（可选，加速复杂 amd64 汇编反编译）
+## JDK 与 Ghidra Headless（复杂 amd64 汇编反编译）
 
-| 工具 | 要求与说明 | 配置与检查 |
-|---|---|---|
-| OpenJDK（17 / 21） | 支持 `linux/arm64` 与 `x86_64`；Ghidra 11.x 推荐 JDK 17 或 21 | `java -version` |
-| Ghidra (`analyzeHeadless`) | 解压官方发行包（Java 实现支持跨架构运行在鲲鹏 ARM64，仅首次分析需本地临时工程目录） | `GHIDRA_INSTALL_DIR/support/analyzeHeadless` |
+存在可迁移 `.s` 且 JDK 17+ 与 Ghidra 未同时就绪时，阶段 1 生成 `env_ghidra` 待确认项，阶段 3 询问安装登记、提供路径还是确认跳过。下载、解压、登记与查找顺序见 [ghidra-tiancheng-install.md](ghidra-tiancheng-install.md)。用户确认跳过后，阶段 4 基于 `*_briefs.md` 手写 C，不得假装有反编译结果。
 
-用 `tool_registry.py register --key java` 与 `--key ghidra_headless` 登记 JDK 与 Ghidra 目录，`preflight_scan.py` 与 `amd64_ghidra_decompile.py` 自动发现。未安装时流程自动降级为基于 `*_briefs.md` 的分析，不阻断迁移。
+## 天秤源码优化工具（C 种子向量化建议）
 
-## 天秤源码优化工具（可选，C 种子向量化建议）
-
-| 工具 | 要求与说明 | 配置与检查 |
-|---|---|---|
-| `tiancheng` | 独立压缩包 `tiancheng-x.x.x-Linux-Kunpeng.tar.gz`，解压后在工具目录运行；自带 Clang，与定制 LLVM19 相互独立 | `tiancheng_vectorize.py check-env --work-dir "$WORK_DIR"` |
-
-在 `/opt/kunpeng-migration/manifest.json` 中登记 `"tiancheng"`（可执行文件或安装目录）或设置环境变量 `TIANCHENG_BIN` 供 `preflight_scan.py` 与 `tiancheng_vectorize.py` 自动发现。未安装时阶段 4 自动跳过，改由模型手写向量化 C，不阻断迁移。
+存在可迁移 `.s` 且未检出 `tiancheng` 时，阶段 1 生成 `env_tiancheng` 待确认项，安装与登记见 [ghidra-tiancheng-install.md](ghidra-tiancheng-install.md)。用户确认跳过后，阶段 4 手写 NEON/SVE 向量化。
 
 ## 链接选取规则
 
