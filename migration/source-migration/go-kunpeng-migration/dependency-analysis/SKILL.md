@@ -29,7 +29,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 | 文件 | 内容 |
 | :--- | :--- |
-| `reports/dependency_analysis_<项目名>.md` | go.mod 依赖、CGO 与 x86 专属代码、Plan 9 汇编清单、vendor 预编译二进制、构建标签、汇编生成器、待用户手动确认清单七节 |
+| `reports/dependency_analysis_<项目名>.md` | go.mod 依赖、CGO 与 x86 专属代码、Plan 9 汇编清单、vendor 预编译二进制、构建标签、汇编生成器、测试用例与 testdata、待用户手动确认清单八节 |
 | `reports/stage_2_pending_items.md` | 依赖类待确认项（`dep_` 前缀 YAML 块），无项时写「无待确认项」 |
 | `reports/stage_2_switch_list.md` | 命中免检清单的待切换依赖，不生成待确认项 |
 
@@ -43,6 +43,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    - `generators`：存在 Sonic Native 或（含可迁移 `.s` 且含 `avo` 生成源）时，交阶段 3 请用户选定 `generator_route`（严禁纯 Go 回退）；
    - `plan9_asm`：汇总 `amd64` `.s` 文件数、行数、ISA 分布、纯 Go 回退/上游 C 线索与缺失 `_arm64.s` 清单；
    - `build_tags`：登记 `not_arm64_files`、`bare_not_amd64_files` 与 `negative_fallback_files`，供阶段 4 负向标签互斥修复使用。
+   - `tests`：`*_test.go` 用例数、引用的 testdata 路径、缺失项、用户指定目录与联网测试文件；缺失项进待确认项 `dep_testdata_missing`，联网用例进 `dep_test_network`。
 3. 逐模块静态结论：把每个外部模块的结论写入 `$WORK_DIR/reports/stage_2_analysis.json` 后重渲染报告。
    ```json
    {
@@ -54,7 +55,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    }
    ```
    `verdict` 只写「静态未见架构障碍 / 存在候选实现 / 架构不匹配 / 未知待验证」并注明证据来源；未验证不得写成通过。
-4. 补充待确认项：脚本已覆盖生成器路线、CGO 策略、多模块范围、x86 预编译二进制、缺失 replace、独立 C/C++ 六类；模型可按同一 YAML 格式追加条目。
+4. 补充待确认项：脚本已覆盖生成器路线、CGO 策略、多模块范围、x86 预编译二进制、缺失 replace、独立 C/C++、缺失 testdata、联网测试八类；模型可按同一 YAML 格式追加条目，id 不得与脚本生成项重名（重跑预检时脚本生成项会按当前结论消失，追加项会保留）。
+5. testdata 位置由用户指定时，用 `--testdata-dir <目录>`（可重复）重跑本阶段命令：只重算 `project.tests` 并写回 `preflight.json`，已解析的路径记在 `resolved_from_provided`，仍未解析的继续留在 `dep_testdata_missing`。
 
 ## 执行边界
 

@@ -821,7 +821,11 @@ def is_missing_arm64_accel_file(rel: str, txt: str, tags: List[str]) -> bool:
     return False
 
 
-def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def scan_project(
+    project_root: Path,
+    host: Optional[Dict[str, Any]] = None,
+    testdata_dirs: Optional[List[Path]] = None,
+) -> Dict[str, Any]:
     all_files, file_scope = walk_project_with_scope(project_root)
     total_bytes = sum(p.stat().st_size for p in all_files if p.is_file() and not p.is_symlink())
 
@@ -1165,6 +1169,7 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
             "total_amd64_lines": total_amd64_lines,
             "files": asm_files,
         },
+        "tests": scan_tests(project_root, testdata_dirs),
         "build_tags": {
             "detected_negative_tags": neg_order,
             "negative_fallback_files": negative_tag_files,
@@ -1575,6 +1580,127 @@ def _missing_replace_items(project_root: Path, proj: Dict[str, Any]) -> List[Dic
     return items
 
 
+def _testdata_refs(txt: str) -> List[str]:
+    """testdata paths a test file refers to, without picking up log messages or URLs.
+
+    Covers plain literals (`"testdata/x"`), `//go:embed testdata/x`, and the split form
+    `filepath.Join("testdata", "bench", name)`; the last segment of a split form may be a
+    variable, so the reference stops at the last literal.
+    """
+    refs: List[str] = []
+    for lit in re.findall(r'"([^"\n]*testdata[^"\n]*)"', txt):
+        refs.append(lit)
+    for lit in re.findall(r"(?m)^//go:embed\s+(\S*testdata\S*)", txt):
+        refs.append(lit)
+    for call in re.findall(r"\b(?:filepath|path)\.Join\(([^)\n]*)\)", txt):
+        parts = re.findall(r'"([^"\n]*)"', call)
+        if parts and any("testdata" in part for part in parts):
+            refs.append("/".join(parts))
+    out: List[str] = []
+    for ref in refs:
+        ref = ref.strip()
+        if not ref or "://" in ref or re.search(r"\s", ref):
+            continue
+        if not re.search(r"(?:^|/)testdata(?:/|$)", ref):
+            continue
+        out.append(ref.lstrip("./"))
+    return out
+
+
+def scan_tests(project_root: Path, testdata_dirs: Optional[List[Path]] = None) -> Dict[str, Any]:
+    """Inventory `*_test.go` cases and check that the testdata they reference is present.
+
+    工作副本只复制受版本控制文件，被忽略或需运行时下载的 testdata 不会进 `$WORK_DIR/source`：
+    引用它的用例会 SKIP（门禁仍算通过），尝试下载的用例在离线环境会阻塞到 `go test -timeout`，
+    表现为所有变体在同一用例超时。`testdata_dirs` 是用户指定的额外查找位置。
+    """
+    provided = [Path(d).expanduser() for d in (testdata_dirs or [])]
+    provided_str = [str(d) for d in provided]
+    all_files, _scope = walk_project_with_scope(project_root)
+
+    test_files: List[str] = []
+    test_funcs = 0
+    bench_funcs = 0
+    pkg_dirs: set = set()
+    referenced: List[Dict[str, str]] = []
+    network_tests: List[str] = []
+    seen_refs: set = set()
+
+    for p in all_files:
+        if p.is_symlink() or not p.is_file() or not p.name.endswith("_test.go"):
+            continue
+        rel = p.relative_to(project_root).as_posix()
+        if rel.startswith("vendor/") or "/vendor/" in f"/{rel}":
+            continue
+        try:
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        test_files.append(rel)
+        pkg_dirs.add(p.parent.relative_to(project_root).as_posix())
+        test_funcs += len(re.findall(r"(?m)^func\s+Test\w*\s*\(", txt))
+        bench_funcs += len(re.findall(r"(?m)^func\s+Benchmark\w*\s*\(", txt))
+        if re.search(r'"net/http"|\bhttp\.(?:Get|Post|Head|NewRequest)\s*\(|\bnet\.Dial\b', txt):
+            network_tests.append(rel)
+
+        for ref in _testdata_refs(txt):
+            if ref in seen_refs:
+                continue
+            seen_refs.add(ref)
+            if ref.rstrip("/").endswith("testdata"):
+                kind = "dir"
+            elif "%" in ref or "*" in ref:
+                kind = "prefix"
+            else:
+                kind = "path"
+            referenced.append({"path": ref, "test_file": rel, "kind": kind})
+
+    def _static_prefix(ref: str) -> str:
+        """Drop the variable part of a `testdata/bench/%s` or `testdata/*` reference."""
+        for sep in ("%", "*"):
+            if sep in ref:
+                ref = ref.split(sep, 1)[0]
+        return ref.rstrip("/")
+
+    def _resolve(ref: str, test_file: str, kind: str) -> Optional[str]:
+        """Return where the reference resolves, or None when it is missing everywhere."""
+        probe = _static_prefix(ref) if kind == "prefix" else ref
+        if not probe:
+            return None
+        pkg_dir = (project_root / test_file).parent
+        for base in (pkg_dir, project_root):
+            cand = base / probe
+            if cand.exists():
+                return str(cand)
+        tail = probe.split("testdata/", 1)[-1] if "testdata/" in probe else probe
+        for d in provided:
+            for cand in (d / probe, d / tail, d / Path(probe).name):
+                if cand.exists():
+                    return str(cand)
+        return None
+
+    missing: List[Dict[str, str]] = []
+    resolved_from_provided: List[Dict[str, str]] = []
+    for item in referenced:
+        hit = _resolve(item["path"], item["test_file"], item.get("kind", "path"))
+        if hit is None:
+            missing.append(item)
+        elif provided and not hit.startswith(str(project_root)):
+            resolved_from_provided.append({"path": item["path"], "found": hit})
+
+    return {
+        "test_files": len(test_files),
+        "test_funcs": test_funcs,
+        "benchmark_funcs": bench_funcs,
+        "packages": sorted(pkg_dirs),
+        "referenced_testdata": referenced,
+        "missing_testdata": missing,
+        "provided_dirs": provided_str,
+        "resolved_from_provided": resolved_from_provided,
+        "network_tests": sorted(network_tests),
+    }
+
+
 def build_stage2_pending(doc: Dict[str, Any], project_root: Path) -> List[Dict[str, Any]]:
     proj = doc.get("project", {})
     blockers = proj.get("routing", {}).get("confirmation_blockers", []) or []
@@ -1637,6 +1763,43 @@ def build_stage2_pending(doc: Dict[str, Any], project_root: Path) -> List[Dict[s
             "context": "独立 C/C++ 不得由 Go 主流程自行改造",
         })
 
+    tests = proj.get("tests") or {}
+    missing_td = tests.get("missing_testdata") or []
+    if missing_td:
+        sample = ", ".join(sorted({m.get("path", "") for m in missing_td})[:8])
+        more = "" if len(missing_td) <= 8 else f" 等 {len(missing_td)} 项"
+        items.append({
+            "id": "dep_testdata_missing",
+            "category": "依赖分析",
+            "question": f"测试引用了 {len(missing_td)} 个不存在的 testdata 路径（{sample}{more}）。如何处理？",
+            "options": [
+                {"id": "provide_path", "label": "我提供 testdata 所在目录（用 --testdata-dir 重跑阶段 2）"},
+                {"id": "download_official", "label": "按上游说明预置官方测试数据到工作副本"},
+                {"id": "skip_testdata", "label": "确认跳过，接受相关用例 SKIP（覆盖率下降需在交付说明写明）"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": (
+                "工作副本只复制受版本控制文件，被忽略或需运行时下载的 testdata 不会进来：引用它的用例会 SKIP，"
+                "门禁仍算通过；尝试下载的用例在离线环境会阻塞到 go test -timeout，表现为所有变体在同一用例超时。"
+                "补齐的数据只能落在工作副本，导出补丁时需排除或说明"
+            ),
+        })
+
+    net_tests = tests.get("network_tests") or []
+    if net_tests:
+        items.append({
+            "id": "dep_test_network",
+            "category": "依赖分析",
+            "question": f"{len(net_tests)} 个测试文件会访问网络（如 {net_tests[0]}）。离线环境如何处理？",
+            "options": [
+                {"id": "preprovision", "label": "预置所需数据或改用 --short 跳过（推荐）"},
+                {"id": "allow_network", "label": "允许测试联网，接受离线环境下的超时风险"},
+                {"id": "skip_network_tests", "label": "确认跳过这些用例"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "联网用例在离线或弱网环境会阻塞到 go test -timeout，导致同一用例在所有变体上超时，与内核实现无关",
+        })
+
     return items
 
 
@@ -1669,11 +1832,30 @@ def _extract_pending_blocks(text: str) -> List[Tuple[str, str]]:
     return blocks
 
 
+# 脚本自己会生成的待确认项 id；模型追加项不得与这些 id 重名。
+GENERATED_PENDING_IDS = frozenset({
+    "env_host_arch", "env_go_toolchain", "env_go_version", "env_go_cpg",
+    "env_asm2arm_toolchain", "env_sve_vl", "env_c_compiler", "env_devkit",
+    "env_build_tool", "env_git", "env_file", "env_ghidra", "env_tiancheng",
+    "env_cpp_skill", "env_disk_space",
+    "dep_generator_route", "dep_cgo_strategy", "dep_multi_module",
+    "dep_standalone_cpp", "dep_testdata_missing", "dep_test_network",
+})
+GENERATED_PENDING_PREFIXES = ("dep_vendor_binary_", "dep_replace_missing_")
+
+
+def _is_generated_pending_id(item_id: str) -> bool:
+    return item_id in GENERATED_PENDING_IDS or item_id.startswith(GENERATED_PENDING_PREFIXES)
+
+
 def preserve_appended_pending(path: Path, text: str) -> str:
-    """Keep YAML blocks already in `path` that this render no longer produces.
+    """Keep model-appended YAML blocks already in `path` that this render no longer produces.
 
     阶段 3 允许模型向两份 pending 文件追加同格式 YAML 块；重跑预检时若直接覆盖，
     `state_manager.py gate` 就不再要求这些追加项的决策，记录会静默丢失。
+
+    脚本生成的项不保留：工具装好、testdata 补齐后对应项必须消失，否则阶段 5 仍会
+    要求一个已经没有意义的决策。模型追加项的 id 不得与脚本生成项重名。
     """
     if not path.is_file():
         return text
@@ -1682,7 +1864,10 @@ def preserve_appended_pending(path: Path, text: str) -> str:
     except OSError:
         return text
     new_ids = {bid for bid, _ in _extract_pending_blocks(text)}
-    kept = [block for bid, block in _extract_pending_blocks(old) if bid not in new_ids]
+    kept = [
+        block for bid, block in _extract_pending_blocks(old)
+        if bid not in new_ids and not _is_generated_pending_id(bid)
+    ]
     if not kept:
         return text
     return text.rstrip("\n") + "\n\n" + "\n\n".join(kept) + "\n"
@@ -2002,7 +2187,39 @@ def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optiona
         gen_rows.append(["Sonic Native", "未知", "仅识别存在性，转换归属 asm2arm_tool"])
     lines += _md_table(["生成器", "arm64 生成能力", "备注"], gen_rows or [["-", "-", "未检测到生成器"]])
 
-    lines += ["", "## 七、待用户手动确认清单", "", "见 `stage_2_pending_items.md`；命中免检清单的依赖见 `stage_2_switch_list.md`。", ""]
+    tests = proj.get("tests") or {}
+    lines += ["", "## 七、测试用例与 testdata", ""]
+    lines += _md_table(
+        ["项", "值"],
+        [
+            ["测试文件 (*_test.go)", tests.get("test_files", 0)],
+            ["Test 函数", tests.get("test_funcs", 0)],
+            ["Benchmark 函数", tests.get("benchmark_funcs", 0)],
+            ["引用 testdata 的路径", len(tests.get("referenced_testdata") or [])],
+            ["缺失的 testdata 路径", len(tests.get("missing_testdata") or [])],
+            ["用户指定的 testdata 目录", ", ".join(tests.get("provided_dirs") or []) or "-"],
+            ["会访问网络的测试文件", len(tests.get("network_tests") or [])],
+        ],
+    )
+    missing_td = tests.get("missing_testdata") or []
+    if missing_td:
+        lines += ["", "缺失的 testdata（引用它的用例会 SKIP，或在离线环境阻塞到超时）：", ""]
+        for m in missing_td[:20]:
+            lines.append(f"- `{m.get('path')}`（{m.get('test_file')}）")
+        if len(missing_td) > 20:
+            lines.append(f"- 其余 {len(missing_td) - 20} 项见 `preflight.json` 的 `project.tests.missing_testdata`")
+    resolved = tests.get("resolved_from_provided") or []
+    if resolved:
+        lines += ["", "已从用户指定目录解析：", ""]
+        for r in resolved[:20]:
+            lines.append(f"- `{r.get('path')}` → `{r.get('found')}`")
+    net_tests = tests.get("network_tests") or []
+    if net_tests:
+        lines += ["", "会访问网络的测试文件（离线环境可能阻塞到 `go test -timeout`）：", ""]
+        for rel in net_tests[:20]:
+            lines.append(f"- `{rel}`")
+
+    lines += ["", "## 八、待用户手动确认清单", "", "见 `stage_2_pending_items.md`；命中免检清单的依赖见 `stage_2_switch_list.md`。", ""]
     return "\n".join(lines)
 
 
@@ -2059,6 +2276,13 @@ def main() -> int:
     ap.add_argument("--stage-reports", choices=["1", "2", "all"], help="Render 阶段 1 / 阶段 2 markdown artifacts into <work-dir>/reports")
     ap.add_argument("--confirmed", type=Path, help="kunpeng_confirmed.md used to build stage_2_switch_list.md")
     ap.add_argument("--dep-analysis", type=Path, help="Optional JSON with per-module static verdicts for the 阶段 2 report")
+    ap.add_argument(
+        "--testdata-dir",
+        type=Path,
+        action="append",
+        default=[],
+        help="Extra directory to search for testdata referenced by tests (repeatable)",
+    )
     args = ap.parse_args()
 
     project_root = args.project_root.resolve()
@@ -2077,13 +2301,21 @@ def main() -> int:
         doc = {
             "schema_version": 2,
             "host": host,
-            "project": scan_project(project_root, host=host),
+            "project": scan_project(project_root, host=host, testdata_dirs=args.testdata_dir),
         }
+
+    if args.from_json and args.testdata_dir:
+        # 阶段 2 用 --from-json 复用阶段 1 结果；用户补了 testdata 位置时只重算测试用例这一段。
+        doc.setdefault("project", {})["tests"] = scan_tests(project_root, args.testdata_dir)
 
     text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(text, encoding="utf-8")
+    elif args.from_json and args.testdata_dir:
+        # 重算后的测试用例结论要落盘，否则下一轮读到的还是旧结论。
+        args.from_json.write_text(text, encoding="utf-8")
+        sys.stderr.write(f"preflight_scan: updated tests section in {args.from_json}\n")
     elif not args.from_json:
         sys.stdout.write(text)
 
