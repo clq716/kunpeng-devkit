@@ -1,11 +1,12 @@
 # 多档位项目迁移参考（amd64 分层 → arm64 档位重建，按需读取）
 
-> 适用场景：宿主包按 `GOAMD64`/`ArchLevel`、`avx2/bmi2/avx512` 多变体分发或需要硬件特性探针重构时查阅。同族变体去重已由 `scripts/plan9-cfg/brief.py` 自动完成；指令等价写法用 `scripts/isa_lookup.py` 查询，P0 验证见 [p0-experiments.md](p0-experiments.md)。
+> 适用场景：宿主包按 `GOAMD64`/`ArchLevel`、`avx2/bmi2/avx512` 多变体分发或重构硬件特性探针时查阅。
+> 同族变体去重由 `scripts/plan9-cfg/brief.py` 自动完成；指令等价写法用 `scripts/isa_lookup.py` 查询，P0 验证见 [p0-experiments.md](p0-experiments.md)。
 
 ## 1. AArch64 ISA 事实与安全降档链
 - ARMv8-A 强制包含 NEON（ASIMD），SVE 是叠加在 NEON 之上的可选扩展，不存在“有 SVE 无 NEON”的硬件；分派链 `纯 Go (L0) → NEON (L1) → SVE VLA (L2)` 单调安全。
 - `CRC32` / `AES` / `PMULL` / `LSE` 属于正交特性，必须独立探测 `HWCAP` 并单独守卫，不可挂在 SVE/NEON 档位整数下。
-- SVE 探测回退：部分容器或沙箱可能屏蔽 `AT_HWCAP`，导致 Go `cpu.ARM64.HasSVE` 误报 `false`；真实支持 SVE 的环境可辅以 `/proc/cpuinfo` `Features` 行或 `prctl(PR_SVE_GET_VL)` 交叉校验。
+- SVE 探测回退：部分容器或沙箱会屏蔽 `AT_HWCAP` 导致 `cpu.ARM64.HasSVE` 误报 `false`，回退探测实现见 [go116-word-encoding.md](go116-word-encoding.md) §4。
 
 ## 2. 源侧多档位识别与去重（不逐档通读）
 - CPG 自动归组（`brief.py`）：剥离 `_amd64`/`_bmi2`/`_avx2`/`_avx512`/`_archv*` 聚成 `variant_family`，选清晰度最高变体为 `primary`，将纯 x86 指令集后缀标为 `redundant-x86-tier`。

@@ -7,13 +7,13 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# 编译验证与循环排错指南
+# 阶段 6：全仓回归与排错指南
 
 所有构建均在 `PROJECT_ROOT="$WORK_DIR/source"` 内执行，工作缓存隔离于 `GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"`。
 
 ## 1. 全仓库双架构回归检查（阶段 6 仅执行 1 次）
 
-阶段 5 单内核验证先用 `go_verify_gate.py pkg --stage fast` 验正确性并跑 `screen` ABBA 快筛，仅对胜出保留内核执行 `pkg --stage full`。全仓库多包回归统一放到 阶段 6 执行 1 次，分层执行避免负向标签与无 `-short` 的 `-race` 组合过多导致耗时剧增：
+阶段 5 单内核验证先用 `go_verify_gate.py pkg --stage fast` 验正确性并跑 `screen` ABBA 快筛，仅对胜出保留内核执行 `pkg --stage full`。全仓库多包回归统一放到阶段 6 执行 1 次，分层执行避免负向标签与无 `-short` 的 `-race` 组合过多导致耗时剧增：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
@@ -23,7 +23,8 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
   --go "$PROJECT_GO"
 ```
 
-脚本按 `MemAvailable` 分层设定 `-p` 并发度防 OOM（全量非 `-short` 为 `MemAvailable // 6`，`-short`/`-race` 为 `MemAvailable // 3`）；遇无 `--- FAIL:` 的 `signal: killed` OOM 包会自动以 `-p 1` 重试恢复（不重试真实单测失败），顺序执行：
+脚本按 `MemAvailable` 分层设定 `-p` 并发度防 OOM（全量非 `-short` 为 `MemAvailable(GB) // 6`，`-short`/`-race` 为 `MemAvailable(GB) // 3`，上限 4 且不超过 CPU 核数）；
+遇无 `--- FAIL:` 的 `signal: killed` OOM 包会自动以 `-p 1` 重试恢复（不重试真实单测失败），顺序执行：
 1. `arm64` + `amd64` 全仓 `go build ./...` & `go vet ./...`；
 2. `arm64` 默认配置全量非 `-race` 功能回归 `go test -count=1 -p <p> ./...`；
 3. `arm64` 默认配置全仓并发竞争测试 `go test -short -race -count=1 -p <p> ./...`；

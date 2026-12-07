@@ -1,6 +1,6 @@
 # 项目特有案例库
 
-> 本文件是项目特有案例的详细修复方法。通过 [project-specific-index.md](project-specific-index.md) 路由定位案例 ID 后，按 ID 查看完整修复方法。
+> 索引入口：[project-specific-index.md](project-specific-index.md)（按索引行号分段读取）。
 
 ## PROJECT-01：私有 Go 模块仓库无权限访问
 
@@ -21,7 +21,7 @@ go: github.com/myorg/private-lib@v1.2.3: could not read Username: terminal promp
 
 ### 修复方法
 
-> **硬性约束**：遇到代码仓无权限访问时，**严禁在服务器其他目录查找相关代码仓**，**必须**向用户提问，由用户提供已下载好的代码仓本地路径。
+> 硬性约束：遇到代码仓无权限访问时，严禁在服务器其他目录查找相关代码仓，必须向用户提问，由用户提供已下载好的代码仓本地路径。
 
 1. 向用户提问获取已下载的代码仓本地路径
 2. 使用 go.mod 的 replace 指令指向本地路径：
@@ -106,7 +106,7 @@ CI/CD 流水线仅配置了 x86 构建节点，缺少 arm64 构建节点或交�
 
 1. 在 CI/CD 配置中添加 arm64 构建步骤：
 
-**GitLab CI 示例**：
+GitLab CI 示例：
 ```yaml
 build-arm64:
   stage: build

@@ -18,7 +18,7 @@
 4. 记录可行路线、语法差异与运行期探测方式（`prctl(PR_SVE_GET_VL)`，见 [go116-word-encoding.md](go116-word-encoding.md) §4）。
 
 判定：
-- 任一路线可行 → 可生成 SVE 候选（原生助记符优先，缺失时走 `c2plan9.py` 生成 `WORD` 编码）
+- 任一路线可行 → 可生成 SVE 候选（本 Skill 统一经 `c2plan9.py` 生成 `WORD` 编码以兼容 Go 1.16+，上游 `GOEXPERIMENT=simd` 仅记录工具链能力状态）
 - 全部不可行 → SVE 候选阻塞，改用 NEON 或标量 ARM64 `.s`
 
 ## P0-2 抢占安全
@@ -44,12 +44,10 @@
 
 步骤：
 1. `grep sve /proc/cpuinfo`：确认 SVE 标志存在；若无，仅使用 NEON / 标量 ARM64 `.s`。
-1a. auxv 可信性检查：对比 `getauxval AT_HWCAP` 的 SVE/ASIMD 位与 `/proc/cpuinfo`。
-   - 沙箱可能屏蔽 auxv 导致 `cpu.ARM64.HasSVE` 误报 `false`。
-   - 此时改用 `prctl(PR_SVE_GET_VL)` 或 `/proc/cpuinfo` `Features` 解析（见 [go116-word-encoding.md](go116-word-encoding.md) §4）。
+1a. auxv 可信性检查：对比 `getauxval AT_HWCAP` 的 SVE/ASIMD 位与 `/proc/cpuinfo`；沙箱屏蔽 auxv 导致 `cpu.ARM64.HasSVE` 误报 `false` 时的回退探测实现见 [go116-word-encoding.md](go116-word-encoding.md) §4。
 2. 交叉验证实际 VL：
    - C 探测程序（`#include <arm_sve.h>` 打印 `svcntb()`，`clang -march=armv8-a+sve` 编译）；硬件不支持 SVE 时会触发 `SIGILL`。
-   - 读取 `/proc/sys/abi/sve_default_vector_length` 记录实际 VL（128/256/512）；VL=128 时 SVE 相对充分展开的 NEON 通常无吞吐优势。
+   - 读取 `/proc/sys/abi/sve_default_vector_length` 记录实际 VL 字节数（16/32/64 字节，分别对应 128/256/512 位；16 字节即 128 位时 SVE 相对充分展开的 NEON 通常无吞吐优势）。
 3. 运行 `perf list | grep -i sve` 并试跑常用事件，记录可用 PMU 事件；用 `lscpu` 确认 NUMA 节点与 CPU 分布。
 4. 验证 `plan9_verify_entries.py` 在目标机上可正常完成最小函数的 ABBA 测速（见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) §4）。
 

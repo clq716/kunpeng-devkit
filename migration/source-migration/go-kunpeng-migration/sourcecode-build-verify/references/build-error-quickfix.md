@@ -17,7 +17,7 @@
 | `illegal combination ... ADD offset+32(FP), R8, R8` | FP 伪寄存器不能直接参与 ALU | 先装载再运算：`MOVD offset+32(FP), R15; ADD R15, R8, R8` |
 | `relocation target xxx not defined` | 同包汇编符号漏写中点 `·` | 在定义和引用处补 `·`（U+00B7）前缀 |
 | `label "xxx" multiply defined` | 同 TEXT 内标签重复 | 按 TEXT 重建指令并唯一化标签，生成后校验 TEXT 与标签计数 |
-| `unrecognized instruction "LSLV"/"LSRV"` | Go arm64 无变长标量移位助记符 | 用 `WORD`：`lslv=0x9ac02000\|Rm<<16\|Rn<<5\|Rd`、`lsrv=0x9ac02400\|...`，见 [go116-word-encoding.md](../../source-migration-scan/references/plan9/go116-word-encoding.md) |
+| `unrecognized instruction "LSLV"/"LSRV"` | Go arm64 无变长标量移位助记符 | 通过 freestanding C + `scripts/c2plan9.py` 生成经 `objdump` 核验的 `WORD` 编码，禁止手算拼装，见 [go116-word-encoding.md](../../source-migration-scan/references/plan9/go116-word-encoding.md) |
 | `unrecognized instruction "VEQ"/"PREFETCH"` | 助记符拼写错（应为 `VCMEQ`/`PRFM`） | 核对 `$GOROOT/src/cmd/asm/internal/asm/testdata/arm64.s`，勿凭记忆手写 |
 
 ## 运行期错误（Go 汇编候选）

@@ -1,6 +1,6 @@
 # 构建工具下载与环境参考
 
-环境安装时优先使用内部定制包（若已提供），否则使用官方或国内镜像链接，并显式设置国内代理。国内网络直连 `go.dev`、`proxy.golang.org` 或裸连 `github.com` 很慢，禁止使用：
+环境安装时优先使用内部定制包（若已提供），否则使用官方或国内镜像链接，并显式设置国内代理。国内网络直连 `go.dev`、`proxy.golang.org` 或裸连 `github.com` 通常不可达或极慢，迁移中禁止直连，统一改用国内镜像与代理：
 - Go tarball：首选 `https://mirrors.aliyun.com/golang/`，备选 `https://golang.google.cn/dl/`。
 - GitHub Releases：在官方链接前加 `https://ghfast.top/` 或 `https://gh-proxy.com/`（失效时切换）。
 - `go mod download` / `go install`：显式指定 `GOPROXY=https://goproxy.cn,https://goproxy.io`。
@@ -21,7 +21,7 @@ go version && go env GOOS GOARCH GOROOT GOPATH
 ```
 
 多版本共存与交叉编译：
-- 系统 Go >= 1.21 时优先用 `GOTOOLCHAIN=go<版本>` 自动切换；仅在 `< 1.21` 或离线环境时解压多个 `/opt/go-<版本>` 并通过 `GOROOT`/`PATH` 切换（完全离线见 [offline-dependencies.md](../../references/offline-dependencies.md)）。
+- 系统 Go >= 1.21 时优先用 `GOTOOLCHAIN=go<版本>` 自动切换；`< 1.21` 或离线环境解压多个 `/opt/go-<版本>` 并切 `GOROOT`/`PATH`（见 [offline-dependencies.md](../../references/offline-dependencies.md)）。
 - Go 原生支持交叉编译（`GOARCH=amd64 go build`）；若含 CGO（`import "C"`）且在 x86 主机交叉编译 arm64，才需安装 `aarch64-linux-gnu-gcc`（鲲鹏原生编译用系统 `gcc`）。
 
 ```bash

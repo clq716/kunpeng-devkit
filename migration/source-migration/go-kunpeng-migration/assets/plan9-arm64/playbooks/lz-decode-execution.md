@@ -28,7 +28,7 @@
 4. 多流与双轨执行：选用 `templates/lz_seq_exec_dual.h` 分别生成超额写档（`KP_SEQ_OVERRUN_SLACK=1`）与精确边界档（`KP_SEQ_OVERRUN_SLACK=0`），
    严禁将两种语义合并，也不得禁用宿主两遍预取；4X 多流参考 `templates/bitstream_4x_decode.h` 保持独立寄存器局部变量并逐流调用 `kp_bitbuf_refill_tail64_unchecked`。
 5. 档位纪律：拷贝主体属于拷贝/扫描类，必须生成 `scalar` + `neon` 候选并逐档实测
-   （见 `plan9-operator-workflow.md` Step 3）；只有 NEON 档实测劣于标量档才允许交付标量档，
+   （见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) 第 3 节）；只有 NEON 档实测劣于标量档才允许交付标量档，
    并通过 `state_manager.py entry --note` 登记实测依据。参考实现（官方 arm64 / 上游）
    为手写标量时，NEON 块拷贝档有明确提速空间，必须实测后择优交付。
 

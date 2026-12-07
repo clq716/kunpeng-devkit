@@ -17,7 +17,7 @@ metadata:
   - `false`（纯 Go + Plan 9 汇编）：直接跳过 DevKit 扫描（DevKit 对 Plan 9 汇编零覆盖），由 Go 工具链 + `plan9-cfg/brief.py` 接管。
   - `true`（含 CGO / `.S` / 独立 C/C++）：运行 DevKit 扫描（`-s go,c,c++,asm`），按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编。
     - 具体报错可查 [generic-kunpeng-migration-index.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-index.md)。
-    - 缺失 DevKit 且获 阶段 3 授权后，参见 [devkit-download.md](references/devkit-download.md)。
+    - 缺失 DevKit 且获阶段 3 授权后，参见 [devkit-download.md](references/devkit-download.md)。
 
 ## 2. 按阶段 3 锁定的路径处理生成器
 
@@ -33,7 +33,8 @@ metadata:
    - 对 `preflight.json` 检出的小端/非安全纯 Go 加速文件及其对照禁用文件，必须在头部构建标签补入 `arm64`（静态检查必核）并调用 `state_manager.py accel-tag --status done` 登记完成。
    - 严禁改写无关纯 Go 文件（如引入 `min()` / `for range N`）。
 3. 负向标签互斥（强制）：
-   - 依据 `preflight.json` 的 `build_tags` 清单，新增 `*_arm64.go` / `*_arm64.s` 时若包内存在 `noasmtest`/`purego`/`noasm` 兜底文件，实现文件必须写成双兼容头 `//go:build arm64 && !noasmtest` + `// +build arm64,!noasmtest`；
+   - 依据 `preflight.json` 的 `build_tags` 清单，新增 `*_arm64.go` / `*_arm64.s` 时若包内存在 `noasmtest`/`purego`/`noasm` 兜底文件，
+     实现文件必须写成双兼容头 `//go:build arm64 && !noasmtest` + `// +build arm64,!noasmtest`；
    - 将旧式裸 `!amd64` 兜底升级为 `(!amd64 && !arm64) || noasmtest`；
    - 若项目曾用 `!arm64` 整体禁用 arm64，逐文件剥离纯 Go 文件中的 `!arm64`，保留范围外 OS 约束（如 `darwin/arm64`）。
 4. 快速互斥核查：
@@ -56,4 +57,5 @@ metadata:
 
 ## 5. 残留检查（阶段 6 由 `state_manager.py gate` 自动校验）
 
-涉及 CGO 时确认无未用 `#if defined(__x86_64__)` 隔离的 `_mm*`/`__m128`/`__m256`/`__m512` 与 `__asm__` 残留；所有非 CGO Go 包目录下不得遗留 `.c` 源码文件（C 源码统一存放于 `$WORK_DIR/build/csrc/`）。两项均已由 `state_manager.py gate` 自动拦截。
+涉及 CGO 时确认无未用 `#if defined(__x86_64__)` 隔离的 `_mm*`/`__m128`/`__m256`/`__m512` 与 `__asm__` 残留；
+所有非 CGO Go 包目录下不得遗留 `.c` 源码文件（C 源码统一存放于 `$WORK_DIR/build/csrc/`）。两项均已由 `state_manager.py gate` 自动拦截。

@@ -1,8 +1,8 @@
 # DevKit CLI 下载与安装
 
-> 仅当 `preflight.json` 中 `devkit_required == true` 且在 阶段 3 获得用户授权后，再按以下步骤下载安装鲲鹏 DevKit CLI。
+> 仅当 `preflight.json` 中 `devkit_required == true` 且在阶段 3 获得用户授权后，再按以下步骤下载安装鲲鹏 DevKit CLI。
 >
-> **本地优先**：目标环境为离线/弱网时，先使用用户提供的已有安装包或按 [离线依赖预检清单](../../references/offline-dependencies.md) 预下载的 tarball，镜像下载仅作兜底；不得在迁移执行中途临机下载。
+> 本地优先：目标环境为离线或弱网时，先使用用户提供的安装包或按 [离线依赖预检清单](../../references/offline-dependencies.md) 预下载的 tarball，镜像下载仅作兜底；不得在迁移中途临时下载。
 
 ## 下载步骤
 
@@ -43,10 +43,10 @@ $DEVKIT --version
 
 ### 3. 如果在 x86 环境上
 
-> **注意**：DevKit CLI 为鲲鹏原生二进制，**仅在 aarch64 环境上可运行**。如果当前在 x86 环境上：
+> DevKit CLI 为鲲鹏原生二进制，仅在 aarch64 环境可运行。如果当前在 x86 环境：
 > - 方案一：SSH 到鲲鹏服务器执行 DevKit 扫描
 > - 方案二：使用 DevKit 的 x86 版本（如官方提供）
-> - 方案三：跳过 DevKit 扫描，手动分析源码（不推荐，可能遗漏问题）
+> - 方案三：跳过 DevKit 扫描，手动分析源码（可能遗漏问题）
 
 如果 `--version` 验证失败：
 1. 检查下载文件是否完整（`ls -la DevKit-CLI-Linux-Kunpeng.tar.gz`）
@@ -63,8 +63,8 @@ DevKit 源码迁移扫描支持 Go 语言，关键参数：
 |------|------|------------|
 | `-i/--input-path` | 待扫描源码路径 | `$PROJECT_ROOT` |
 | `-s/--source-type` | 源码类型 | `go`（纯 Go）；`go,c,c++,asm`（含 CGO） |
-| `-b/--build-cmd` | 构建命令 | 按 阶段 1 主构建系统取值（go mod 项目传 `other`） |
+| `-b/--build-cmd` | 构建命令 | 按阶段 1 主构建系统取值（go mod 项目传 `other`） |
 | `-r/--rule` | 扫描规则 | `all`（扫描所有问题类型） |
 | `-o/--output-path` | 报告输出路径 | `$DEVKIT_REPORT_DIR` |
 
-> **多类型扫描**：如果项目同时包含 Go 代码和 CGO 的 C 代码，使用 `-s go,c,c++,asm` 可同时扫描所有源码类型。
+> 多类型扫描：项目同时包含 Go 代码和 CGO 的 C 代码时，使用 `-s go,c,c++,asm` 可同时扫描所有源码类型。

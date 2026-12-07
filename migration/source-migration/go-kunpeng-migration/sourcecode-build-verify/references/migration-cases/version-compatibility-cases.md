@@ -1,6 +1,6 @@
 # 版本兼容性案例库
 
-> 本文件是版本兼容性案例的详细修复方法。通过 [version-compatibility-index.md](version-compatibility-index.md) 路由定位案例 ID 后，按 ID 查看完整修复方法。
+> 索引入口：[version-compatibility-index.md](version-compatibility-index.md)（按索引行号分段读取）。
 
 ## VERSION-01：Go 版本过低不支持 arm64 特性
 
@@ -21,7 +21,7 @@ src/main.go:15:2: undefined: max
 
 ### 修复方法
 
-**方案一：升级 Go 版本（推荐）**
+方案一：升级 Go 版本（推荐）
 
 ```bash
 # 下载对应版本的 Go（arm64；go.dev 直连国内不可达，用阿里云镜像）
@@ -37,7 +37,7 @@ go version
 # 期望输出：go version go1.21.5 linux/arm64
 ```
 
-**方案二：降级项目 Go 版本要求**
+方案二：降级项目 Go 版本要求
 
 如果无法升级 Go，修改 go.mod 中的 go 指令（需确保代码不使用新版本特性）：
 
@@ -46,7 +46,7 @@ go version
 go 1.19  // 从 1.21 降级
 ```
 
-> **注意**：降级后需检查代码是否使用了高版本特性（如泛型、min/max 内置函数等），如有则需改写。
+> 注意：降级后需检查代码是否使用了高版本特性（如泛型、min/max 内置函数等），如有则需改写。
 
 ### 验证方式
 

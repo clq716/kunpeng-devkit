@@ -9,7 +9,7 @@ metadata:
 
 # 阶段 2：依赖分析与静态兼容性评估
 
-直接复用 阶段 1 产出的 `$WORK_DIR/reports/preflight.json`，不重复扫描项目。
+直接复用阶段 1 产出的 `$WORK_DIR/reports/preflight.json`，不重复扫描项目。
 
 ## 执行命令
 
@@ -36,13 +36,13 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 ## 步骤
 
 1. 免检清单：不存在 `$WORK_DIR/kunpeng_confirmed.md` 时先从 `assets/kunpeng_confirmed_template.md` 复制。
-   命中清单的依赖只进待切换清单，切换动作在 阶段 3 经用户逐项确认后执行。
+   命中清单的依赖只进待切换清单，切换动作在阶段 3 经用户逐项确认后执行。
 2. 核对 `preflight.json` 关键风险项：
    - `build_system.go_mod`：私有模块、本地 `replace` 路径与无根多模块冲突（`multi_module_ambiguous`）；
    - `cgo` 与 `vendor_binaries`：需源码编译或替换的 x86 `.so`/`.a`、CGO x86 intrinsics 及独立 C/C++ 文件；
-   - `generators`：存在可迁移 `.s` 且含 `avo` 生成源或 Sonic Native 时，交 阶段 3 请用户选定 `generator_route`（严禁纯 Go 回退）；
+   - `generators`：存在可迁移 `.s` 且含 `avo` 生成源或 Sonic Native 时，交阶段 3 请用户选定 `generator_route`（严禁纯 Go 回退）；
    - `plan9_asm`：汇总 `amd64` `.s` 文件数、行数、ISA 分布与缺失 `_arm64.s` 清单；
-   - `build_tags`：登记 `not_arm64_files`、`bare_not_amd64_files` 与 `negative_fallback_files`，供 阶段 4 负向标签互斥修复使用。
+   - `build_tags`：登记 `not_arm64_files`、`bare_not_amd64_files` 与 `negative_fallback_files`，供阶段 4 负向标签互斥修复使用。
 3. 逐模块静态结论：把每个外部模块的结论写入 `$WORK_DIR/reports/stage_2_analysis.json` 后重渲染报告。
    ```json
    {
@@ -59,5 +59,5 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 ## 执行边界
 
 - 只读：不编译、不链接、不生成代码、不运行探针、不下载依赖、不修改 `PROJECT_ROOT` 与 `SOURCE_ROOT`。
-- 不向用户提问：全部待确认项写入 `stage_2_pending_items.md`，由主控在 阶段 3 统一提问。
+- 不向用户提问：全部待确认项写入 `stage_2_pending_items.md`，由主控在阶段 3 统一提问。
 - 证据不足即记「未知待验证」并写明缺失条件；存在待验证项不妨碍本阶段完成。

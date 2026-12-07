@@ -1,6 +1,6 @@
-# 密码、纠删码与网络校验多路流水指南（`crypto-hash-pipeline`）
+# Playbook: 密码、纠删码与网络校验多路流水（`crypto-hash-pipeline`）
 
-适用场景：CRC32C/IEEE 校验、AES-GCM（GHASH）、GF(2^8) 纠删码、4 路 ARX 块加密（ChaCha20）及 RFC 1071 校验和。
+> 适用形态：CRC32C/IEEE 校验、AES-GCM（GHASH）、GF(2^8) 纠删码、4 路 ARX 块加密（ChaCha20）及 RFC 1071 校验和。
 
 ## 1. 宿主解耦与常量时间约定
 

@@ -1,6 +1,6 @@
 # 通用 ARM 适配案例库
 
-> 本文件是通用 ARM 适配案例的详细修复方法。通过 [generic-kunpeng-migration-index.md](generic-kunpeng-migration-index.md) 路由定位案例 ID 后，按 ID 查看完整修复方法。
+> 索引入口：[generic-kunpeng-migration-index.md](generic-kunpeng-migration-index.md)（按索引行号分段读取）。
 
 ## GENERIC-01：Go 汇编文件缺少 arm64 版本
 
@@ -100,7 +100,7 @@ import "C"
 CGO_ENABLED=1 go build ./...
 ```
 
-交叉编译命令模板（含 CC/CXX 完整参数）见 [environment-prepare/references/build-tools-reference.md](../../../environment-prepare/references/build-tools-reference.md) 的"CGO 交叉编译"节。
+交叉编译命令模板（含 CC/CXX 完整参数）见 [environment-prepare/references/build-tools-reference.md](../../../environment-prepare/references/build-tools-reference.md) 的「Go 工具链（arm64）」交叉编译说明。
 
 ## GENERIC-03：CGO 代码中使用 x86 内联汇编
 
@@ -206,7 +206,7 @@ cgo: C compiler "aarch64-linux-gnu-gcc" not found
 
 ### 修复方法
 
-**方案一：安装 C 交叉编译器**
+方案一：安装 C 交叉编译器
 
 ```bash
 # CentOS/RHEL
@@ -228,7 +228,7 @@ CGO_ENABLED=1 GOOS=linux GOARCH=arm64 \
   go build -o bin/app ./cmd/app
 ```
 
-**方案二：改在 ARM 服务器上原生编译**
+方案二：改在 ARM 服务器上原生编译
 
 如果无法安装交叉编译器，直接在鲲鹏服务器上编译：
 
@@ -319,7 +319,7 @@ panic: runtime error: invalid memory address or nil pointer dereference
 
 ### 根因
 
-使用 `unsafe.Pointer` 进行指针转换时，假设了特定的内存布局或指针大小。虽然 amd64 和 arm64 指针均为 64 位，但内存对齐和结构体布局可能不同。
+用 `unsafe.Pointer` 做指针转换时，假设了特定的内存布局或指针大小。虽然 amd64 和 arm64 指针均为 64 位，但内存对齐和结构体布局可能不同。
 
 ### 修复方法
 
@@ -374,10 +374,10 @@ Go 模块依赖中包含仅适用于 amd64 的汇编文件，缺少 arm64 版本
 
 ### 修复方法
 
-1. **检查依赖是否有 arm64 支持**：查看依赖最新版本是否已添加 arm64 支持
-2. **升级依赖版本**：如果上游已修复，升级到支持 arm64 的版本
-3. **fork 并补全 arm64 实现**：fork 依赖仓库，添加 arm64 汇编文件，用 `replace` 指向 fork 版本
-4. **禁用该功能**：如果是可选功能，通过编译标签或配置禁用
+1. 检查依赖是否有 arm64 支持：查看依赖最新版本是否已添加 arm64 支持
+2. 升级依赖版本：如果上游已修复，升级到支持 arm64 的版本
+3. fork 并补全 arm64 实现：fork 依赖仓库，添加 arm64 汇编文件，用 `replace` 指向 fork 版本
+4. 禁用该功能：如果是可选功能，通过编译标签或配置禁用
 
 ```bash
 # 检查依赖是否有 arm64 文件

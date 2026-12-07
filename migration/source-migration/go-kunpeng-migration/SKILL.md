@@ -98,7 +98,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --action plan --dep <依赖名> --kind replace|branch|url|path|remove|skip --target <ARM 分支/路径> --files <受影响文件>
    # 逐项向用户确认后，在 PROJECT_ROOT 副本内执行切换命令
    python3 -B "$SKILL_DIR/scripts/state_manager.py" switch --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
-     --action record --dep <依赖名> --result applied|failed --rollback --note "<结果说明>"
+     --action record --dep <依赖名> --result applied|failed [--rollback] --note "<结果说明>"
    python3 -B "$SKILL_DIR/scripts/state_manager.py" switch --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
      --action verify --dep <依赖名>
    ```
@@ -115,7 +115,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | 路径 | 适用项目与用户确认 | 后续阶段 |
 | :--- | :--- | :--- |
 | `perf-kernel` | 含手写 `.s`，或含生成器但用户选 `generator_route=skill-builtin` | 阶段 4 → 阶段 5（全部经 `c2plan9` 产出 `*_arm64.s`，严禁改跑生成器）→ 阶段 6 → 阶段 7 |
-| `generator` | 含 `avo` / Sonic Native 且用户选 `generator_route=avo|sonic-native` | 生成器产物用生成器重新生成 → 同仓手写 `.s` 进 阶段 5 `c2plan9` |
+| `generator` | 含 `avo` / Sonic Native 且用户选 `generator_route=avo|sonic-native` | 生成器产物用生成器重新生成 → 同仓手写 `.s` 进阶段 5 `c2plan9` |
 | `lightweight` | 纯 Go 或仅含 `hw-probe`（无任何可迁移计算 `.s`） | 阶段 4 修构建标签 → 跳过阶段 5 → 阶段 6 → 阶段 7 |
 
 ### 阶段 4：基线构建与热点排序（详见 [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md)）

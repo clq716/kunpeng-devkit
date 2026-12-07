@@ -8,7 +8,8 @@
 - SVE 全部指令（`go1.16`～`go1.26` 均报 `unrecognized instruction`）。
 - 标量变长移位（`LSLV`/`LSRV`/`ASRV`/`RORV`）与系统指令（`IC IVAU`）。
 
-所有上述指令统一通过 freestanding C + `scripts/c2plan9.py`（Clang 编译 + `objdump` 提取 + `go tool asm` 核验）生成 `WORD $0x... // <disasm>`，禁止手算公式推导编码后直接嵌入。其余标量与 NEON 指令继续使用 Go 原生助记符。
+所有 `> 60` 行、含循环或 SIMD 的内核统一通过 freestanding C + `scripts/c2plan9.py`（Clang 编译 + `objdump` 提取 + `go tool asm` 核验）生成 `WORD $0x... // <disasm>`，
+禁止手算公式推导编码后直接嵌入；仅 `<= 60` 行无循环的手写短存根可直接使用 Go 原生标量或 NEON 助记符。
 
 ## 2. `WORD` 汇编体正确性边界
 

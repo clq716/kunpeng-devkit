@@ -1,10 +1,10 @@
 # 原始源码隔离与补丁交付
 
-全部 7 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在 `PROJECT_ROOT="$WORK_DIR/source"` 或工作目录内独立副本中执行。将该约束传给任何子 agent 和委托工具。
+全部 7 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在 `PROJECT_ROOT="$WORK_DIR/source"` 或工作目录内独立副本中执行。将该约束传给任何子 Agent 和委托工具。
 
 ## 初始化与续跑
 
-在 阶段 1 前以绝对路径运行一次：
+在阶段 1 前以绝对路径运行一次：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" init \
@@ -35,7 +35,7 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,devkit}
 
 ## 并行 Worker 工作树（阶段 5 按包并行）
 
-当多个独立 Go 包在 阶段 5 并发推进时，基于 `PROJECT_ROOT="$WORK_DIR/source"` 的独立 Git 仓库按包分配轻量 worktree（共享对象库与 `GOCACHE`）：
+当多个独立 Go 包在阶段 5 并发推进时，基于 `PROJECT_ROOT="$WORK_DIR/source"` 的独立 Git 仓库按包分配轻量 worktree（共享对象库与 `GOCACHE`）：
 
 ```bash
 # 1. 创建独占 worktree（$WORK_DIR/wt/<worker_id>）
@@ -46,7 +46,7 @@ WORKER_TREE=$(python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-add \
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-merge \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR" --name "$WORKER_ID"
 
-# 3. 异常残留或 阶段 6 回归前统一清理
+# 3. 异常残留或阶段 6 回归前统一清理
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-clean \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 ```

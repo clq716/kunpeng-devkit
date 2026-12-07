@@ -24,11 +24,11 @@ if ((${#NATIVE_CONFIG_FILES[@]})); then
 fi
 ```
 
-记录存在性、模式（`JIT / SL / 混合 / 未知`）、已有 LLVM/Clang 版本及工具仓库地址；模式或地址缺失时登记为待确认项，交阶段 3 确认。本阶段不测试 Loader，也不下载或构建工具链。
+记录存在性、模式（`JIT / SL / 混合 / 未知`）、LLVM/Clang 版本及工具仓库地址；模式或地址缺失时记为待确认项交阶段 3 确认。阶段 2 不测试 Loader，也不下载或构建工具链。
 
 ## 2. 阶段 4 & 5：获取工具与独立构建
 
-以下构建只在 `$WORK_DIR` 内进行，`SOURCE_ROOT` 保持只读。仓库地址取阶段 3 的确认结果；执行到此处仍缺 `asm2arm_tool` 或定制 LLVM19 的仓库地址时停下补问，不得自行猜测。普通发行版 LLVM19 不能替代定制工具链：
+以下构建仅在 `$WORK_DIR` 内进行（`SOURCE_ROOT` 只读），仓库地址取阶段 3 确认结果；仍缺 `asm2arm_tool` 或定制 LLVM19 地址时停下补问，严禁猜测。普通发行版 LLVM19 不可替代定制工具链：
 
 ```bash
 ASM2ARM_REPO_URL="${ASM2ARM_REPO_URL:?阶段 3 未确认 asm2arm_tool 仓库地址，先补问再继续}"
@@ -52,13 +52,13 @@ cmake -S "$ASM2ARM_TOOL_DIR/src" -B "$TOOL_BUILD" -DCMAKE_BUILD_TYPE=Release -DL
 cmake --build "$TOOL_BUILD" --parallel "${BUILD_JOBS:-2}" && "$TOOL_BUILD/asm2arm_tool" --help
 ```
 
-逐条检查退出码，任一步失败立即中止；已有干净目录可直接复用。不要运行上游完整测试套件替代目标项目检查。
+逐条核对退出码，失败即中止；已有干净目录可复用。勿跑上游完整测试替代目标项目检查。
 
 ## 3. 编译 ARM64 汇编与接入
 
-路线与命名规则：NEON 必须交付，CPU 支持 SVE 时须使用配套 SVE 源码与参数另行生成 SVE 路线。严禁仅改参数把 NEON 源码冒充 SVE，也不得增设纯 Go 或标量回退。
+NEON 必须交付；CPU 支持 SVE 时须用配套 SVE 源码与参数另行生成 SVE 路线，严禁仅改参数把 NEON 源码冒充 SVE，不得增设纯 Go 或标量回退。
 
-准备 `.s` 输入时保留 `-O3` 与 Go ABI 保留寄存器（禁止降到 `-O0`/`-O1`），输入 `.s` 的文件 stem 必须与 C 导出入口符号名一致：
+准备 `.s` 输入时保留 `-O3` 与 Go ABI 保留寄存器（禁降 `-O0`/`-O1`），`.s` 文件 stem 须与 C 导出入口符号一致：
 
 ```bash
 "$LLVM_INSTALL/bin/clang" --target=aarch64-linux-gnu -g0 -fverbose-asm -fstack-usage \
@@ -83,14 +83,13 @@ mkdir -p "$NATIVE_OUTPUT" && "$TOOL_BUILD/asm2arm_tool" "${NATIVE_MODE_ARGS[@]}"
   --link-ld "$ASM2ARM_TOOL_DIR/scripts/link.ld" --package "$NATIVE_PACKAGE" "${NATIVE_FEATURE_ARGS[@]}"
 ```
 
-检查清单：每个变体和模式使用独立空目录并核对产物非空且可解析；补齐 `arm64` 与既有 OS/`!noasm`/`!appengine` 等构建标签交集；运行时默认走 NEON，仅确认 CPU 特性满足时切换 SVE。
+检查清单：每变体用独立空目录并核对产物非空可解析；补齐 `arm64` 与既有 OS/`!noasm`/`!appengine` 构建标签交集；默认走 NEON，仅 CPU 特性满足时切 SVE。
 
-登记：每个接入的 Native 入口用 `state_manager.py entry --route asm2arm ...` 记录；`generator_route=sonic-native` 时 `gate` 按该路线值免检 `c2plan9_generated`（`.abi0` 与双标签仍须登记），报告也据此识别 Native 产物。
+登记：接入的 Native 入口用 `state_manager.py entry --route asm2arm ...` 记录；`generator_route=sonic-native` 时 `gate` 免检 `c2plan9_generated`（仍须登记 `.abi0` 与双标签），报告据此识别 Native 产物。
 
 ## 4. 阶段 6 验证与阶段 7 交付处置
 
-执行双架构构建与鲲鹏目标机黑盒测试；缺少目标机时如实标记待验证，工具失败未解决时不得宣称完成。
+执行双架构构建与鲲鹏目标机黑盒测试；无目标机时如实标为待验证，工具失败未解不得宣称完成。独立 C/C++ 编译错回 [cpp-delegation.md](cpp-delegation.md)；Loader/ABI 错只查配置、模板、声明与 Loader 版本后重跑 `asm2arm_tool`。
 
-独立 C/C++ 编译错回到 [cpp-delegation.md](cpp-delegation.md)；Loader/ABI 错仅检查配置、模板、声明与 Loader 版本，修正输入后重跑 `asm2arm_tool`。
-
-实际接入了 Native 产物时，最终摘要必须含「Native迁移优化仅支持鲲鹏平台运行。」；按第 3 节登记后，`state_manager.py render` 会自动写入。
+实际接入 Native 产物时，最终摘要必须附上（按第 3 节登记后由 `state_manager.py render` 自动写入）：
+「Native迁移优化仅支持鲲鹏平台运行。此说明仅针对本次新增或更新的 arm64 Native 优化路径，原有 x86 分支保持原来的运行支持范围。」

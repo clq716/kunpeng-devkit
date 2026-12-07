@@ -35,7 +35,7 @@
 | REGTMP | R15 | R27 | 汇编器内部使用，不得触碰 |
 | g（Goroutine） | R14 | R28 | 不得触碰 |
 | FP（帧指针） | RBP | R29 | 仅在有帧的函数中合法 |
-| LR（链接寄存器） | —（栈上） | R30 | arm64 特有；叶子函数可不保存 |
+| LR（链接寄存器） | 无（栈上） | R30 | arm64 特有；叶子函数可不保存 |
 | 平台保留 | — | R18 | Linux 上未使用，但仍视为保留 |
 | SP | RSP | RSP / R31 | 各自 ABI 独立管理 |
 | 零寄存器 | — | ZR / R31 | `MOVD ZR, Rn` 清零 |
@@ -47,13 +47,13 @@
 | amd64 | 数据与指令缓存自动一致；写入后可直接执行（无需显式刷新） |
 | arm64 | 不自动一致；修改代码后必须执行 `DC CVAC → DSB → IC IVAU → DSB → ISB` 序列刷新，否则会执行旧指令 |
 
-刷新例程见优化库 region 模板 `flush-icache`；接入时机为写入后、恢复 RX 权限前。
+刷新例程见 `assets/plan9-arm64/building-blocks/flush-icache.s.tmpl`；接入时机为写入后、恢复 RX 权限前。
 
 ## 4. go:linkname 与内部结构布局
 
 `go:linkname` 拉取 runtime 内部符号（如 `reflect.resolveTextOff`）时：
 
-- 符号存在性与布局按 Go 大版本变化；**编译期校验在 Go 1.23+ 收紧**。
+- 符号存在性与布局按 Go 大版本变化；编译期校验在 Go 1.23+ 收紧。
 - 依赖内部结构布局（如自建 `rtype`）时须与目标 Go 版本源码逐字段核对。
 - 处置预案：阶段 2 登记 + 阶段 6 运行时验证，失败再评估替代路径。
 
