@@ -18,10 +18,25 @@ import sys
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+try:
+    from migration_workspace import EXCLUDED_DIRS, list_git_tracked_relpaths
+except ImportError:
+    EXCLUDED_DIRS = frozenset({
+        ".git", ".svn", ".hg", ".idea", ".vscode", ".vs", ".zcode", ".opencode",
+        ".claude", ".cursor", ".codex", ".continue", ".trae", ".gemini", ".dsh",
+        "node_modules", ".venv", "venv", "__pycache__", ".cache",
+    })
+
+    def list_git_tracked_relpaths(root: Path) -> Optional[List[str]]:
+        return None
 
 C_SUFFIXES = (".c", ".cc", ".cpp", ".cxx")
 COMMON_GEN_SUBDIRS = ("_c", "c", "csrc", "src", "asm", "gen", "_gen", "_src")
-SKIP_DIRS = frozenset({".git", ".svn", ".hg", "vendor", "testdata", "node_modules"})
+SKIP_DIRS = frozenset({".git", ".svn", ".hg", "vendor", "testdata", "node_modules"}) | EXCLUDED_DIRS
 
 _C_COMMENT_OR_STR_RE = re.compile(
     r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/'
@@ -60,12 +75,35 @@ def _normalize_sym(name: str) -> str:
     return s.lower()
 
 
-def _dir_has_cgo(directory: Path) -> bool:
+def _is_rel_skipped(rel: str) -> bool:
+    return any(part in SKIP_DIRS for part in Path(rel).parts)
+
+
+def _is_dir_skipped(directory: Path, root_res: Path) -> bool:
+    try:
+        rel_parts = directory.resolve().relative_to(root_res).parts
+    except ValueError:
+        return True
+    return any(part in SKIP_DIRS for part in rel_parts)
+
+
+def _dir_has_cgo(
+    directory: Path,
+    root_res: Optional[Path] = None,
+    tracked_set: Optional[Set[str]] = None,
+) -> bool:
     if not directory.is_dir():
         return False
     for gp in sorted(directory.glob("*.go")):
         if gp.name.endswith("_test.go"):
             continue
+        if tracked_set is not None and root_res is not None:
+            try:
+                rel = gp.resolve().relative_to(root_res).as_posix()
+            except ValueError:
+                continue
+            if rel not in tracked_set:
+                continue
         txt = gp.read_text(encoding="utf-8", errors="ignore")
         if 'import "C"' in txt or "#cgo " in txt:
             return True
@@ -124,8 +162,10 @@ def _scan_origin_clues(
     project_root: Path,
     asm_path: Path,
     asm_text: str,
+    tracked_set: Optional[Set[str]] = None,
 ) -> Tuple[str, List[str], List[Dict[str, Any]]]:
     """Scan .s header comments and sibling build/generate files for C generator clues."""
+    root_res = project_root.resolve()
     tool = ""
     evidence: List[str] = []
     explicit_refs: List[Dict[str, Any]] = []
@@ -138,8 +178,12 @@ def _scan_origin_clues(
         for cand_base in (base_dir, asm_path.parent, project_root):
             resolved = (cand_base / raw).resolve()
             try:
-                rel = resolved.relative_to(project_root.resolve()).as_posix()
+                rel = resolved.relative_to(root_res).as_posix()
             except ValueError:
+                continue
+            if _is_rel_skipped(rel):
+                continue
+            if tracked_set is not None and rel not in tracked_set:
                 continue
             if resolved.is_file() and resolved.suffix.lower() in C_SUFFIXES and rel not in seen_refs:
                 seen_refs.add(rel)
@@ -170,10 +214,18 @@ def _scan_origin_clues(
         scan_dirs.append(asm_path.parent.parent)
 
     for sdir in scan_dirs:
-        if any(part in SKIP_DIRS for part in sdir.parts):
+        if _is_dir_skipped(sdir, root_res):
             continue
         for entry in sorted(sdir.iterdir()):
             if not entry.is_file() or entry.is_symlink():
+                continue
+            try:
+                rel_src = entry.resolve().relative_to(root_res).as_posix()
+            except ValueError:
+                continue
+            if _is_rel_skipped(rel_src):
+                continue
+            if tracked_set is not None and rel_src not in tracked_set:
                 continue
             ename = entry.name
             is_build = ename in ("Makefile", "makefile", "GNUmakefile") or entry.suffix in (".mk", ".sh")
@@ -195,7 +247,6 @@ def _scan_origin_clues(
                     continue
                 if clue_tool in ("c2goasm", "asm2plan9s") or tool == "":
                     tool = clue_tool
-                rel_src = entry.relative_to(project_root).as_posix()
                 evidence.append(f"{rel_src}:{idx}: {line.strip()}")
                 for r in refs:
                     _record_ref(r, sdir, f"{rel_src}:{idx}", clue_tool)
@@ -207,6 +258,7 @@ def _collect_candidate_files(
     project_root: Path,
     asm_path: Path,
     explicit_refs: List[Dict[str, Any]],
+    tracked_set: Optional[Set[str]] = None,
 ) -> Dict[str, Dict[str, Any]]:
     candidates: Dict[str, Dict[str, Any]] = {}
     root_res = project_root.resolve()
@@ -233,10 +285,10 @@ def _collect_candidate_files(
 
     cgo_cache: Dict[Path, bool] = {}
     for sdir in search_dirs:
-        if any(part in SKIP_DIRS for part in sdir.parts):
+        if _is_dir_skipped(sdir, root_res):
             continue
         if sdir not in cgo_cache:
-            cgo_cache[sdir] = _dir_has_cgo(sdir)
+            cgo_cache[sdir] = _dir_has_cgo(sdir, root_res=root_res, tracked_set=tracked_set)
         has_cgo = cgo_cache[sdir]
         for cp in sorted(sdir.iterdir()):
             if not cp.is_file() or cp.is_symlink() or cp.suffix.lower() not in C_SUFFIXES:
@@ -244,6 +296,8 @@ def _collect_candidate_files(
             try:
                 rel = cp.resolve().relative_to(root_res).as_posix()
             except ValueError:
+                continue
+            if _is_rel_skipped(rel) or (tracked_set is not None and rel not in tracked_set):
                 continue
             if rel in candidates:
                 continue
@@ -277,8 +331,10 @@ def sniff_asm_upstream_c(
     if text_symbols is None:
         text_symbols = _TEXT_SYM_RE.findall(asm_text)
 
-    tool, evidence, explicit_refs = _scan_origin_clues(root, asm_path, asm_text)
-    raw_cands = _collect_candidate_files(root, asm_path, explicit_refs)
+    tracked = list_git_tracked_relpaths(root)
+    tracked_set: Optional[Set[str]] = set(tracked) if tracked is not None else None
+    tool, evidence, explicit_refs = _scan_origin_clues(root, asm_path, asm_text, tracked_set=tracked_set)
+    raw_cands = _collect_candidate_files(root, asm_path, explicit_refs, tracked_set=tracked_set)
 
     parsed_cands: List[Dict[str, Any]] = []
     fn_lookup: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
@@ -355,6 +411,7 @@ def sniff_asm_upstream_c(
 
     return {
         "found": found,
+        "file_scope": "git-tracked" if tracked_set is not None else "directory-walk",
         "asm_file": asm_path.relative_to(root).as_posix() if asm_path.is_relative_to(root) else str(asm_path),
         "generator_tool": tool,
         "evidence": evidence,

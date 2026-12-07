@@ -34,13 +34,16 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 try:
-    from migration_workspace import EXCLUDED_DIRS
+    from migration_workspace import EXCLUDED_DIRS, list_git_tracked_relpaths
 except ImportError:
     EXCLUDED_DIRS = frozenset({
         ".git", ".svn", ".hg", ".idea", ".vscode", ".vs", ".zcode", ".opencode",
-        ".claude", ".cursor", ".codex", ".continue", ".trae", ".gemini",
+        ".claude", ".cursor", ".codex", ".continue", ".trae", ".gemini", ".dsh",
         "node_modules", ".venv", "venv", "__pycache__", ".cache",
     })
+
+    def list_git_tracked_relpaths(root: Path) -> Optional[List[str]]:
+        return None
 
 try:
     from upstream_c_sniff import sniff_asm_upstream_c
@@ -406,26 +409,52 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
     }
 
 
-def walk_project(project_root: Path) -> List[Path]:
+def walk_project_with_scope(project_root: Path) -> Tuple[List[Path], str]:
+    tracked = list_git_tracked_relpaths(project_root)
+    if tracked is not None:
+        return [project_root / rel for rel in tracked], "git-tracked"
     files: List[Path] = []
     for root, dirs, filenames in os.walk(project_root, followlinks=False):
         dirs[:] = sorted(d for d in dirs if d not in EXCLUDED_DIRS)
         root_path = Path(root)
         for fn in sorted(filenames):
             files.append(root_path / fn)
+    return files, "directory-walk"
+
+
+def walk_project(project_root: Path) -> List[Path]:
+    files, _ = walk_project_with_scope(project_root)
     return files
 
 
-def detect_build_system(project_root: Path, all_files: List[Path]) -> Dict[str, Any]:
-    top_names = {p.name for p in project_root.iterdir() if p.name not in EXCLUDED_DIRS}
-    has_gomod = (project_root / "go.mod").is_file()
+def detect_build_system(
+    project_root: Path,
+    all_files: List[Path],
+    file_scope: str = "directory-walk",
+) -> Dict[str, Any]:
+    if file_scope == "git-tracked":
+        rel_set = {p.relative_to(project_root).as_posix() for p in all_files}
+
+        def has_file(name: str) -> bool:
+            return name in rel_set and (project_root / name).is_file()
+
+        has_vendor = any(rel == "vendor" or rel.startswith("vendor/") for rel in rel_set)
+    else:
+        top_names = {p.name for p in project_root.iterdir() if p.name not in EXCLUDED_DIRS}
+
+        def has_file(name: str) -> bool:
+            return name in top_names and (project_root / name).is_file()
+
+        has_vendor = (project_root / "vendor").is_dir()
+
+    has_gomod = has_file("go.mod")
     has_bazel = (
-        ".bazelversion" in top_names
-        or (project_root / "WORKSPACE").is_file()
-        or (project_root / "MODULE.bazel").is_file()
+        has_file(".bazelversion")
+        or has_file("WORKSPACE")
+        or has_file("MODULE.bazel")
     )
-    has_make = any((project_root / n).is_file() for n in ("Makefile", "makefile", "GNUmakefile"))
-    has_blade = (project_root / "BLADE_ROOT").is_file()
+    has_make = any(has_file(n) for n in ("Makefile", "makefile", "GNUmakefile"))
+    has_blade = has_file("BLADE_ROOT")
 
     primary = "go_mod"
     if has_bazel:
@@ -461,7 +490,7 @@ def detect_build_system(project_root: Path, all_files: List[Path]) -> Dict[str, 
         "primary": primary,
         "wrappers": wrappers,
         "go_mod": go_mod_info,
-        "has_vendor": (project_root / "vendor").is_dir(),
+        "has_vendor": has_vendor,
     }
 
 
@@ -620,10 +649,10 @@ def is_missing_arm64_accel_file(rel: str, txt: str, tags: List[str]) -> bool:
 
 
 def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    all_files = walk_project(project_root)
+    all_files, file_scope = walk_project_with_scope(project_root)
     total_bytes = sum(p.stat().st_size for p in all_files if p.is_file() and not p.is_symlink())
 
-    build_sys = detect_build_system(project_root, all_files)
+    build_sys = detect_build_system(project_root, all_files, file_scope=file_scope)
 
     by_dir: Dict[str, List[str]] = {}
     go_info_by_dir: Dict[str, List[Tuple[str, List[str]]]] = {}
@@ -873,6 +902,7 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
 
     return {
         "project_root": str(project_root),
+        "file_scope": file_scope,
         "source_size_mb": round(total_bytes / (1024 * 1024), 2),
         "file_count": len(all_files),
         "go_file_count": go_file_count,

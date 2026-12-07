@@ -36,7 +36,7 @@ sys.dont_write_bytecode = True
 try:
     from migration_workspace import EXCLUDED_DIRS
 except ImportError:  # standalone use without the workspace helper on sys.path
-    EXCLUDED_DIRS = frozenset({".git", "__pycache__", "node_modules", ".venv", "venv"})
+    EXCLUDED_DIRS = frozenset({".git", ".dsh", "__pycache__", "node_modules", ".venv", "venv"})
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 GUARD_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "guard_page_test.go.tmpl"

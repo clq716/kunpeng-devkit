@@ -21,7 +21,7 @@ from plan9_linked import verify_linked
 try:
     from migration_workspace import EXCLUDED_DIRS
 except ImportError:  # standalone use without the workspace helper on sys.path
-    EXCLUDED_DIRS = frozenset({".git", "__pycache__", "node_modules", ".venv", "venv"})
+    EXCLUDED_DIRS = frozenset({".git", ".dsh", "__pycache__", "node_modules", ".venv", "venv"})
 
 NAME = re.compile(r"[A-Za-z0-9_.-]+")
 TEST = re.compile(r"Test[A-Z0-9_]\w*(?:/[\w.-]+)*")

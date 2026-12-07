@@ -24,6 +24,23 @@ from typing import Any, Dict, List, Optional, Tuple
 
 sys.dont_write_bytecode = True
 
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+try:
+    from migration_workspace import EXCLUDED_DIRS
+except ImportError:
+    EXCLUDED_DIRS = frozenset({
+        ".git", ".svn", ".hg", ".idea", ".vscode", ".vs", ".zcode", ".opencode",
+        ".claude", ".cursor", ".codex", ".continue", ".trae", ".gemini", ".dsh",
+        "node_modules", ".venv", "venv", "__pycache__", ".cache",
+    })
+
+
+def _in_excluded_dir(rel: str) -> bool:
+    return any(part in EXCLUDED_DIRS for part in Path(rel).parts)
+
 
 def now_iso() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1153,7 +1170,7 @@ def _check_unguarded_cgo_x86(proj: Path) -> List[str]:
     go_cgo_files: List[Tuple[Path, str]] = []
     for gp in sorted(proj.rglob("*.go")):
         rel = gp.relative_to(proj).as_posix()
-        if rel.startswith(".git/") or gp.name.endswith("_test.go"):
+        if _in_excluded_dir(rel) or gp.name.endswith("_test.go"):
             continue
         txt = gp.read_text(encoding="utf-8", errors="ignore")
         if 'import "C"' not in txt:
@@ -1185,7 +1202,7 @@ def _check_unguarded_cgo_x86(proj: Path) -> List[str]:
     for ext in ("*.c", "*.h"):
         for cp in sorted(proj.rglob(ext)):
             rel = cp.relative_to(proj).as_posix()
-            if rel.startswith(".git/") or "_amd64." in cp.name:
+            if _in_excluded_dir(rel) or "_amd64." in cp.name:
                 continue
             if not cgo_dirs_non_amd64_only.get(cp.parent, False):
                 continue
@@ -1524,7 +1541,10 @@ def evaluate_gate(
             failures.append(f"Forbidden partial continuation artifact present: {note_path}")
 
     if proj.is_dir():
-        cont = list(proj.rglob("CONTINUATION_NOTES.md"))
+        cont = [
+            p for p in proj.rglob("CONTINUATION_NOTES.md")
+            if not _in_excluded_dir(p.relative_to(proj).as_posix())
+        ]
         if cont:
             failures.append(f"Forbidden CONTINUATION_NOTES.md in project copy: {cont[0]}")
 
@@ -1538,7 +1558,7 @@ def evaluate_gate(
                 baseline_entries = {}
         for cp in proj.rglob("*.c"):
             rel = cp.relative_to(proj).as_posix()
-            if rel.startswith(".git/") or rel in baseline_entries:
+            if _in_excluded_dir(rel) or rel in baseline_entries:
                 continue
             pkg_has_cgo = any(
                 'import "C"' in gp.read_text(encoding="utf-8", errors="ignore")
@@ -1550,7 +1570,7 @@ def evaluate_gate(
         stray_debug_re = re.compile(r"(?:_probe_test|_debug_.*_test|_tier_bench_test)\.go$")
         for gp in proj.rglob("*_test.go"):
             rel = gp.relative_to(proj).as_posix()
-            if rel.startswith(".git/") or rel in baseline_entries:
+            if _in_excluded_dir(rel) or rel in baseline_entries:
                 continue
             if stray_debug_re.search(gp.name):
                 failures.append(f"Stray debug/probe test file must be removed before patch export: {rel}")
@@ -1566,7 +1586,7 @@ def evaluate_gate(
             bdata = json.loads(baseline_file.read_text(encoding="utf-8"))
             src = source_root or Path(bdata.get("source") or doc.get("source_root", ""))
             if src.is_dir():
-                require_unchanged(src, bdata["entries"])
+                require_unchanged(src, bdata["entries"], snapshot_mode=bdata.get("snapshot_mode"))
             else:
                 warnings.append(f"Source root not mounted for checksum check: {src}")
         except ValueError as exc:

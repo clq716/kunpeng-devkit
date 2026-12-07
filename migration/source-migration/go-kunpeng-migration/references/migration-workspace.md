@@ -13,13 +13,15 @@ export PROJECT_ROOT="$WORK_DIR/source"
 mkdir -p "$WORK_DIR"/{downloads,build,logs,devkit}
 ```
 
-初始副本包含原始工作区的文件、未提交改动、未跟踪文件和忽略文件。
+初始副本由源码范围决定：
+- 对于 Git 托管项目，只纳入受 Git 版本控制的文件（含工作区对已跟踪文件的未提交修改及已初始化子模块），自动忽略未跟踪目录/文件和被 `.gitignore` 忽略的文件。
+- 对于非 Git 目录，按目录遍历纳入工作区文件并排除非项目源码目录。
 
 ### 非项目源码目录排除规则
-版本库元数据、AI 助手工作目录、IDE 状态与依赖缓存目录不复制进副本、不参与源码基线摘要、不被任何阶段的源码读取或扫描（`find` 一律 prune、`grep` 加 `--exclude-dir`、`du` 加 `--exclude`）。
+版本库元数据、AI 助手工作目录（含 `.dsh` 等智能体目录）、IDE 状态与依赖缓存目录即使误入 Git 索引也不复制进副本、不参与源码基线摘要、不被任何阶段的源码读取或扫描（Git 项目优先用 `git ls-files` 限定受控文件，非 Git 目录用 `find` prune、`grep --exclude-dir`、`du --exclude`）。
 
 排除清单（由 `scripts/migration_workspace.py` 的 `EXCLUDED_DIRS` 强制执行）：
-- 版本库与工具目录：`.git .svn .hg .idea .vscode .vs .zcode .opencode .claude .cursor .codex .continue .codeium .tabnine .windsurf .trae .cline .copilot .roo .augment .agent .gemini .agents .aider`
+- 版本库与工具目录：`.git .svn .hg .idea .vscode .vs .zcode .opencode .claude .cursor .codex .continue .codeium .tabnine .windsurf .trae .cline .copilot .roo .augment .agent .gemini .agents .aider .dsh`
 - 依赖与缓存目录：`node_modules .venv venv __pycache__ .cache .gradle .tox .pytest_cache .mypy_cache .devcontainer`
 - `vendor`、`testdata`、`.gitmodules`、`.github` 属项目内容，不在排除之列；新增排除项时同步修改脚本常量与本清单。
 
@@ -57,7 +59,7 @@ python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch \
 
 脚本先校验原始源码的路径、权限和内容摘要，并联动 `state_manager.py` 的门禁校验（迁移目标须全部完成，最终交付严禁使用 `--allow-partial`），再从工作副本起始快照生成 `$WORK_DIR/reports/migration.patch` 并检验可干净应用。二进制变动写入 `binary_files.txt`，子仓库改动单独归档。
 
-最终输出前再次核对原始源码，包括未跟踪文件和忽略文件：
+最终输出前再次按基线模式核对原始源码（Git 项目仅核对受版本控制的文件，非 Git 目录按目录遍历范围核对）：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" check \

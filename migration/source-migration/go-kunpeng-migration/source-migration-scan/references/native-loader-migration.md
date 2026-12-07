@@ -13,8 +13,17 @@
 2. 已有 Native 配置扫描（阶段 2 只读）：
 
 ```bash
-mapfile -t NATIVE_CONFIG_FILES < <(rg --files --hidden -g '!.git' \
-  -g 'go.mod' -g 'go.work' -g 'Makefile' -g '*.mk' -g '*.sh' -g '*.tmpl' "$PROJECT_ROOT")
+if git -C "$PROJECT_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    mapfile -t NATIVE_CONFIG_FILES < <(
+        git -C "$PROJECT_ROOT" ls-files \
+            | grep -E '(^|/)(go\.mod|go\.work|Makefile)$|\.(mk|sh|tmpl)$' \
+            | grep -Ev '(^|/)\.(git|dsh|zcode|opencode|claude|cursor|codex|trae|gemini|agents)/' \
+            | sed "s#^#$PROJECT_ROOT/#"
+    )
+else
+    mapfile -t NATIVE_CONFIG_FILES < <(rg --files --hidden -g '!.git' -g '!.dsh' \
+      -g 'go.mod' -g 'go.work' -g 'Makefile' -g '*.mk' -g '*.sh' -g '*.tmpl' "$PROJECT_ROOT")
+fi
 if ((${#NATIVE_CONFIG_FILES[@]})); then
     rg -n 'sonic/loader|WrapGoC|loader\.Load|loader\.CFunc|asm2arm|asm2asm|go:generate|go:linkname|--mode|--goproto' -- "${NATIVE_CONFIG_FILES[@]}"
 fi

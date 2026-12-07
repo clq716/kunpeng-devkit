@@ -26,6 +26,17 @@ from typing import Any, Dict, List, Optional
 
 sys.dont_write_bytecode = True
 
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+try:
+    from migration_workspace import EXCLUDED_DIRS
+except ImportError:
+    EXCLUDED_DIRS = frozenset({".git", ".dsh", "__pycache__", "node_modules", ".venv", "venv"})
+
+_CLEANUP_SKIP_DIRS = EXCLUDED_DIRS | {"vendor"}
+
 PROBE_FUNC = "TestGoLayoutProbeZZ"
 PROBE_FILE = "zz_go_layout_probe_test.go"
 
@@ -184,7 +195,7 @@ def cleanup_probes(project_root: Path, pkgs: Optional[List[str]] = None) -> List
         if not root.is_dir():
             raise ValueError(f"Package directory not found: {root}")
         for path in sorted(root.rglob(PROBE_FILE)):
-            if any(part in {".git", "vendor", "node_modules"} for part in path.relative_to(project_root).parts):
+            if any(part in _CLEANUP_SKIP_DIRS for part in path.relative_to(project_root).parts):
                 continue
             path.unlink()
             removed.append(path.relative_to(project_root).as_posix())
