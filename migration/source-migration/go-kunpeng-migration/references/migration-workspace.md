@@ -1,6 +1,6 @@
 # 原始源码隔离与补丁交付
 
-全部 7 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在 `PROJECT_ROOT="$WORK_DIR/source"` 或工作目录内独立副本中执行。将该约束传给任何委托工具（如独立 C/C++ 委托）。
+全部 6 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在 `PROJECT_ROOT="$WORK_DIR/source"` 或工作目录内独立副本中执行。将该约束传给任何委托工具（如独立 C/C++ 委托）。
 
 ## 初始化与续跑
 
@@ -35,9 +35,9 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,devkit}
 
 ## 包级检查点与保留的 worktree 命令
 
-阶段 5 默认由单 Agent 直接在 `PROJECT_ROOT="$WORK_DIR/source"` 内按包串行推进，每完成一包在副本内做一次本地 git commit 作为回退检查点，不再派发子 Agent 或创建 worktree 并行修改。
+阶段 4 默认由单 Agent 直接在 `PROJECT_ROOT="$WORK_DIR/source"` 内按包串行推进，每完成一包在副本内做一次本地 git commit 作为回退检查点，不再派发子 Agent 或创建 worktree 并行修改。
 
-`migration_workspace.py` 保留 `wt-add`、`wt-merge` 与 `wt-clean` 子命令以兼容旧任务续跑。若续跑旧任务时 `$WORK_DIR/wt/` 仍有残留 worktree，阶段 6 回归前先清理（`$WORK_DIR/wt/` 非空时 `patch` 会拒绝导出）：
+`migration_workspace.py` 保留 `wt-add`、`wt-merge` 与 `wt-clean` 子命令以兼容旧任务续跑。若续跑旧任务时 `$WORK_DIR/wt/` 仍有残留 worktree，阶段 5 回归前先清理（`$WORK_DIR/wt/` 非空时 `patch` 会拒绝导出）：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-clean \
@@ -46,7 +46,7 @@ python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-clean \
 
 ABBA 候选树由 `plan9_verify_entries.py scaffold` 建在 `$WORK_DIR/build/verify/abba/<pkg_slug>/trees/`，只读，且不得放进 `$WORK_DIR/wt/`（该目录非空时 `patch` 拒绝导出）。
 
-## 校验与导出（阶段 7）
+## 校验与导出（阶段 6）
 
 最终交付可直接省略 `--path`，由脚本自动对比起始基线收集全部新增、修改与删除的文本文件（测试专用缓存、C 源码须放于工作目录 `$WORK_DIR/build/`，不得放进副本）；也可显式传多个 `--path` 过滤特定文件：
 

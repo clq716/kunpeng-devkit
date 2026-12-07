@@ -3,9 +3,9 @@
 
 Replaces ad-hoc multi-tag `-race` loops and unused v6 spec renderers with three
 deterministic commands:
-  - `pkg`: 阶段 5 minimal single-package orthogonal gate (non-race full pkg +
+  - `pkg`: 阶段 4 minimal single-package orthogonal gate (non-race full pkg +
     `-short -race` pkg + negative-tag `-short` without `-race` + `.abi0` nm).
-  - `repo`: 阶段 6 once-per-migration full-repo orthogonal regression with
+  - `repo`: 阶段 5 once-per-migration full-repo orthogonal regression with
     memory-tiered `-p` concurrency, OOM `-p 1` auto-recovery, and optional Go 1.16 compat build.
   - `render-guard`: Zero-friction `PROT_NONE` guard-page test generator.
   - `render-bench`: multi-size micro-benchmark generator.
@@ -98,8 +98,8 @@ def slugify(text: str) -> str:
 def package_source_digest(project_root: Path, pkg_spec: str) -> Dict[str, Any]:
     """Digest of a package's production sources (tests excluded) for receipt freshness checks.
 
-    Test files are skipped on purpose: probe and benchmark tests are added during 阶段 5 and
-    removed before 阶段 6, which must not invalidate an otherwise current receipt.
+    Test files are skipped on purpose: probe and benchmark tests are added during 阶段 4 and
+    removed before 阶段 5, which must not invalidate an otherwise current receipt.
     """
     root = Path(project_root).resolve()
     rel = normalize_pkg_spec(pkg_spec).lstrip("./") or "."
@@ -138,7 +138,7 @@ def compute_safe_parallel(max_cap: int = 4, gb_per_worker: int = 4) -> int:
 
 
 def compute_repo_parallelism(override: Optional[int] = None) -> Tuple[int, int]:
-    """Return (full_parallel, short_parallel) for 阶段 6 full-repo `go test` steps."""
+    """Return (full_parallel, short_parallel) for 阶段 5 full-repo `go test` steps."""
     if override is not None and override > 0:
         val = int(override)
         return val, val
@@ -1595,7 +1595,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_pkg = sub.add_parser("pkg", help="阶段 5 single-package orthogonal verification gate")
+    p_pkg = sub.add_parser("pkg", help="阶段 4 single-package orthogonal verification gate")
     p_pkg.add_argument("--project-root", required=True, type=Path)
     p_pkg.add_argument("--work-dir", required=True, type=Path)
     p_pkg.add_argument("--pkg", required=True, help="Relative single Go package path (no ./...)")
@@ -1618,7 +1618,7 @@ def main() -> int:
         "--exhaustive",
         action="store_true",
         help="Restore the old full plan (full non-short test + -short -race + negative-tag tests); "
-        "default full gate leaves those to the stage-6 repo gate",
+        "default full gate leaves those to the stage-5 repo gate",
     )
     p_pkg.add_argument(
         "--diff-manifest",
@@ -1640,7 +1640,7 @@ def main() -> int:
     p_pkg.add_argument("--out", type=Path, help="Receipt JSON output path")
     p_pkg.add_argument("--dry-run", action="store_true", help="Emit planned commands without running go")
 
-    p_repo = sub.add_parser("repo", help="阶段 6 full-repo once-per-migration orthogonal regression gate")
+    p_repo = sub.add_parser("repo", help="阶段 5 full-repo once-per-migration orthogonal regression gate")
     p_repo.add_argument("--project-root", required=True, type=Path)
     p_repo.add_argument("--work-dir", required=True, type=Path)
     p_repo.add_argument("--preflight", type=Path)

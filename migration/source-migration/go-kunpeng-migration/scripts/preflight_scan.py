@@ -964,7 +964,7 @@ def build_stage2_pending(doc: Dict[str, Any], project_root: Path) -> List[Dict[s
                 {"id": "sonic-native", "label": "用 Sonic Native 工具链生成"},
                 {"id": "skill-builtin", "label": "生成器产物也走 c2plan9 转译（推荐，性能上限最高）"},
             ],
-            "context": "路线决定生成器产物是否进入 c2plan9 流程；选定后阶段 4/5 不得私自切轨",
+            "context": "路线决定生成器产物是否进入 c2plan9 流程；选定后阶段 4 不得私自切换路径",
         })
 
     if "cgo_strategy_needed" in blockers:

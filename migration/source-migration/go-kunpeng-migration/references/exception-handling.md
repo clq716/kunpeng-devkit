@@ -18,7 +18,7 @@
 | 触发条件 | 确定性动作 | 恢复或出口 |
 |---|---|---|
 | `preflight_scan.py` 报错或返回 `no_go_sources` | 立即中止并提示确认是否为 Go 仓库，不进入阶段 2。 | 核实路径或改用对应语言 Skill |
-| `go_verify_gate.py profile` 返回空基准或 0% 采样 | 严禁跳过汇编改造；按 `.s` 文件行数降序排队。 | 阶段 5 内用 `render-bench` 补标准微基准 |
+| `go_verify_gate.py profile` 返回空基准或 0% 采样 | 严禁跳过汇编改造；按 `.s` 文件行数降序排队。 | 阶段 4 内用 `render-bench` 补标准微基准 |
 | `plan9-cfg/prepare.py` 在弱网/离线环境失败 | 禁止静默降级；转读 [offline-dependencies.md](offline-dependencies.md)。 | 指向主机已有 `Go >= 1.23` 或 tarball 并传 `--build-go` |
 | `c2plan9.py` 缺 Clang、报签名错位或外部 `BL` 调用 | 缺 Clang 时在阶段 3 询问安装授权；签名错位按提示对齐 Go/C 位宽；外部 `BL` 须移回 Go 宿主层（同文件 `static` 慢路径辅助函数已默认自动支持，合并栈深须 `<= 512B`）。 | 对齐签名或消除外部调用后重跑 `c2plan9.py` |
 | `plan9_verify_entries.py` 噪声大或 `<128B` 退化 `> 3%` | 切 `--rounds-adaptive` 加锁复测；非单调用短核补长度 `cutoff` 并传 `--cutoff-applied`。 | 不得退回纯 Go |

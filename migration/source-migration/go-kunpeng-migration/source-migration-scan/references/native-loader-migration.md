@@ -26,7 +26,7 @@ fi
 
 记录存在性、模式（`JIT / SL / 混合 / 未知`）、LLVM/Clang 版本及工具仓库地址；模式或地址缺失时记为待确认项交阶段 3 确认。阶段 2 不测试 Loader，也不下载或构建工具链。
 
-## 2. 阶段 4 & 5：获取工具与独立构建
+## 2. 阶段 4：获取工具与独立构建
 
 以下构建仅在 `$WORK_DIR` 内进行（`SOURCE_ROOT` 只读），仓库地址取阶段 3 确认结果；仍缺 `asm2arm_tool` 或定制 LLVM19 地址时停下补问，严禁猜测。普通发行版 LLVM19 不可替代定制工具链：
 
@@ -87,7 +87,7 @@ mkdir -p "$NATIVE_OUTPUT" && "$TOOL_BUILD/asm2arm_tool" "${NATIVE_MODE_ARGS[@]}"
 
 登记：接入的 Native 入口用 `state_manager.py entry --route asm2arm ...` 记录；`generator_route=sonic-native` 时 `gate` 免检 `c2plan9_generated`（仍须登记 `.abi0` 与双标签），报告据此识别 Native 产物。
 
-## 4. 阶段 6 验证与阶段 7 交付处置
+## 4. 阶段 5 验证与阶段 6 交付处置
 
 执行双架构构建与鲲鹏目标机黑盒测试；无目标机时如实标为待验证，工具失败未解不得宣称完成。独立 C/C++ 编译错回 [cpp-delegation.md](cpp-delegation.md)；Loader/ABI 错只查配置、模板、声明与 Loader 版本后重跑 `asm2arm_tool`。
 

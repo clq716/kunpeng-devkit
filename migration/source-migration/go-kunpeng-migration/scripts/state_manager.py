@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Single-source-of-truth migration state manager, release gate, and renderer (v8.7).
 
-Consolidates 7-stage phase tracking, user decisions, mandatory per-target completion
+Consolidates 6-stage phase tracking, user decisions, mandatory per-target completion
 ledger (`required_targets` & `accel_tag_targets`), dependency switch ledger
 (`switch_items`), priority scheduling, release blocking gates, fix logs, and
 baseline-accurate summary report rendering in
@@ -33,43 +33,79 @@ def state_path(work_dir: Path) -> Path:
     return work_dir / "reports" / "migration_state.json"
 
 
-PHASE_SCHEME = 7
+PHASE_SCHEME = 6
 PHASE_IDS = tuple(str(i) for i in range(1, PHASE_SCHEME + 1))
-REGRESSION_PHASE = "6"   # 全仓回归与验收（repo 门禁 + state_manager.py gate）
-DELIVERY_PHASE = "7"     # 报告、补丁与交付
-# Legacy 5-stage state files: 1 preflight, 2 confirm, 3 baseline, 4 parallel, 5 repo gate.
-LEGACY_PHASE_MAP = {"1": "1", "2": "3", "3": "4", "4": "5", "5": "6"}
+REGRESSION_PHASE = "5"   # 全仓回归与验收（repo 门禁 + state_manager.py gate）
+DELIVERY_PHASE = "6"     # 报告、补丁与交付
+
+
+def _merge_phase_span(first: Any, second: Any) -> Dict[str, Any]:
+    """Combine two phase spans (e.g. old 4+5) into one continuous span."""
+    starts = [str(p["start"]) for p in (first, second) if isinstance(p, dict) and p.get("start")]
+    ends = [str(p["end"]) for p in (first, second) if isinstance(p, dict) and p.get("end")]
+    aborts = [str(p["abort"]) for p in (first, second) if isinstance(p, dict) and p.get("abort")]
+    merged: Dict[str, Any] = {}
+    if starts:
+        merged["start"] = min(starts)
+    if ends:
+        merged["end"] = max(ends)
+    elif aborts:
+        merged["abort"] = max(aborts)
+    return merged
 
 
 def _synth_delivery_phase(phases: Dict[str, Any]) -> None:
-    """Give 阶段 7 a start anchored on 阶段 6 end when the state file predates the split."""
+    """Give 阶段 6 a start anchored on 阶段 5 end when the state file predates the split."""
     if DELIVERY_PHASE in phases:
         return
-    ph6 = phases.get(REGRESSION_PHASE) or {}
-    start = ph6.get("end") or ph6.get("start")
+    ph5 = phases.get(REGRESSION_PHASE) or {}
+    start = ph5.get("end") or ph5.get("start")
     if start:
         phases[DELIVERY_PHASE] = {"start": start}
 
 
 def _migrate_legacy_phases(doc: Dict[str, Any]) -> None:
-    """Move phase keys onto the current scheme (idempotent)."""
+    """Move phase keys from legacy 5-stage or 7-stage state files onto the 6-stage scheme."""
     if doc.get("phase_scheme") == PHASE_SCHEME:
         return
     phases = doc.get("phases") or {}
-    if phases and set(phases) <= set(LEGACY_PHASE_MAP):
-        shifted: Dict[str, Any] = {LEGACY_PHASE_MAP[k]: v for k, v in phases.items()}
+    if doc.get("phase_scheme") == 7 or "7" in phases or "6" in phases:
+        collapsed: Dict[str, Any] = {}
+        for k in ("1", "2", "3"):
+            if k in phases:
+                collapsed[k] = phases[k]
+        merged4 = _merge_phase_span(phases.get("4"), phases.get("5"))
+        if merged4:
+            collapsed["4"] = merged4
+        if "6" in phases:
+            collapsed["5"] = phases["6"]
+        if "7" in phases:
+            collapsed["6"] = phases["7"]
+        doc["phases"] = collapsed
+        phases = collapsed
+    elif phases and set(phases) <= {"1", "2", "3", "4", "5"}:
+        # Legacy 5-stage state files: 1 preflight, 2 confirm, 3 baseline, 4 parallel, 5 repo gate.
+        shifted: Dict[str, Any] = {}
+        if "1" in phases:
+            shifted["1"] = phases["1"]
         legacy1 = phases.get("1") or {}
         legacy2 = phases.get("2") or {}
-        if "2" not in shifted:
-            synth: Dict[str, Any] = {}
-            start = legacy1.get("end") or legacy1.get("start")
-            end = legacy2.get("start") or legacy1.get("end")
-            if start:
-                synth["start"] = start
-            if end:
-                synth["end"] = end
-            if synth:
-                shifted["2"] = synth
+        synth: Dict[str, Any] = {}
+        start = legacy1.get("end") or legacy1.get("start")
+        end = legacy2.get("start") or legacy1.get("end")
+        if start:
+            synth["start"] = start
+        if end:
+            synth["end"] = end
+        if synth:
+            shifted["2"] = synth
+        if "2" in phases:
+            shifted["3"] = phases["2"]
+        merged4 = _merge_phase_span(phases.get("3"), phases.get("4"))
+        if merged4:
+            shifted["4"] = merged4
+        if "5" in phases:
+            shifted["5"] = phases["5"]
         doc["phases"] = shifted
         phases = shifted
     _synth_delivery_phase(phases)
@@ -204,7 +240,7 @@ def _require_delivery_artifacts(work_dir: Path) -> None:
     ]
     if missing:
         raise ValueError(
-            "阶段 7 cannot be closed before delivery artifacts exist: "
+            "阶段 6 cannot be closed before delivery artifacts exist: "
             + ", ".join(f"reports/{m}" for m in missing)
             + " (run state_manager.py render, then migration_workspace.py patch)"
         )
@@ -519,8 +555,6 @@ def cmd_prioritize(args: argparse.Namespace) -> int:
     phases = doc["phases"]
     ph4 = phases.setdefault("4", {})
     ph4.setdefault("start", (phases.get("3") or {}).get("end") or now)
-    ph4["end"] = now
-    phases.setdefault("5", {}).setdefault("start", now)
     save_state(args.work_dir, doc)
     print(json.dumps(
         [
@@ -584,7 +618,7 @@ def cmd_next_batch(args: argparse.Namespace) -> int:
         })
 
     if batch:
-        doc["phases"].setdefault("5", {}).setdefault("start", now_iso())
+        doc["phases"].setdefault("4", {}).setdefault("start", now_iso())
         save_state(args.work_dir, doc)
 
     remaining_pending = sum(1 for t in targets if t.get("status") == "pending")
@@ -1344,7 +1378,7 @@ def evaluate_gate(
     project_root: Optional[Path] = None,
     source_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Enforce 阶段 6 release readiness gate (prevents partial hand-offs)."""
+    """Enforce 阶段 5 release readiness gate (prevents partial hand-offs)."""
     failures: List[str] = []
     warnings: List[str] = []
     targets: List[Dict[str, Any]] = doc.get("required_targets", [])
@@ -1414,11 +1448,11 @@ def evaluate_gate(
         try:
             rdoc = json.loads(repo_receipt.read_text(encoding="utf-8"))
             if not rdoc.get("passed"):
-                failures.append(f"Full-repo 阶段 6 gate receipt failed: {repo_receipt}")
+                failures.append(f"Full-repo 阶段 5 gate receipt failed: {repo_receipt}")
         except (OSError, ValueError):
             failures.append(f"Corrupt repo_gate_receipt.json: {repo_receipt}")
     elif has_migrated:
-        failures.append("Missing required 阶段 6 full-repo gate receipt: reports/repo_gate_receipt.json (run go_verify_gate.py repo)")
+        failures.append("Missing required 阶段 5 full-repo gate receipt: reports/repo_gate_receipt.json (run go_verify_gate.py repo)")
 
     skill_builtin = _is_skill_builtin_locked(doc)
     gen_choice = str(((doc.get("decisions") or {}).get("generator_route") or {}).get("choice", "")).strip()
@@ -1568,7 +1602,7 @@ def _repo_receipt_path(work_dir: Path) -> Optional[Path]:
 
 
 def _collect_delivery_inputs(work_dir: Path) -> Dict[str, Any]:
-    """Read-only snapshot of everything the 阶段 7 report may cite (missing -> None/[])."""
+    """Read-only snapshot of everything the 阶段 6 report may cite (missing -> None/[])."""
     reports = work_dir / "reports"
     verify = work_dir / "build" / "verify"
     repo_receipt = _load_json(_repo_receipt_path(work_dir))
@@ -1744,7 +1778,7 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
     go_mod = build_sys.get("go_mod") or {}
     phases = doc["phases"]
     ph1_start = (phases.get("1") or {}).get("start", "")
-    ph7 = phases.get(DELIVERY_PHASE) or {}
+    ph6 = phases.get(DELIVERY_PHASE) or {}
     unprofiled = [t.get("id", "") for t in targets if not t.get("covered") or t.get("profile_status") not in ("covered",)]
     cutoff_targets = [t.get("id", "") for t in targets if t.get("cutoff_applied")]
     abba_pending, abba_failed = _abba_scan(inputs["abba_results"])
@@ -1762,8 +1796,8 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
         f"- 构建系统：{build_sys.get('primary') or '未记录'}"
         + (f"（封装层：{', '.join(build_sys.get('wrappers') or [])}）" if build_sys.get("wrappers") else ""),
         f"- 迁移路径：`{doc.get('track') or '未记录'}`（{doc.get('track_reason', '')}）",
-        f"- 迁移日期：{ph1_start or '未记录'} ~ {ph7.get('end') or '进行中'}",
-        f"- 最终状态：{'阶段 6 验收通过' if gate.get('passed') else '未验收（gate 未通过或未执行）'}",
+        f"- 迁移日期：{ph1_start or '未记录'} ~ {ph6.get('end') or '进行中'}",
+        f"- 最终状态：{'阶段 5 验收通过' if gate.get('passed') else '未验收（gate 未通过或未执行）'}",
         f"- 生成时间：{now_iso()}",
         "",
         "## 一、重要提示与建议",
@@ -1792,7 +1826,7 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
     avo_ids = _avo_targets(doc)
     if avo_ids:
         attention.append(
-            f"avo 生成的内核（{', '.join(avo_ids[:5])}）未进入算子优化流程，性能以 avo 产物为准，后续可回阶段 5 二轮优化"
+            f"avo 生成的内核（{', '.join(avo_ids[:5])}）未进入算子优化流程，性能以 avo 产物为准，后续可回阶段 4 二轮优化"
         )
     if unprofiled:
         attention.append(f"以下目标未被基准覆盖，性能排序依据不足：{', '.join(unprofiled[:8])}")
@@ -1984,6 +2018,17 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
     plan9 = project.get("plan9_asm") or {}
     cgo = project.get("cgo") or {}
     routing = project.get("routing") or {}
+    accel_done = sum(1 for a in doc.get("accel_tag_targets") or [] if a.get("status") == "done")
+    migrated_cnt = sum(1 for t in targets if t.get("status") == "migrated")
+    phase4_row = (
+        f"| 4 源码适配 | DevKit {'已运行' if routing.get('devkit_required') else '未触发'}；"
+        f"加速标签修复 {accel_done} 个；纯 Go 路径无可迁移 `.s` | `preflight.json`、`accel_tag_targets` |"
+        if doc.get("track") == "lightweight" and not targets
+        else
+        f"| 4 源码适配与优化 | DevKit {'已运行' if routing.get('devkit_required') else '未触发'}；"
+        f"加速标签修复 {accel_done} 个；已迁移目标 {migrated_cnt} 个；ABBA 结果文件 {len(inputs['abba_results'])} 份 | "
+        "`required_targets`、`build/verify/abba/*/results.json` |"
+    )
     lines += [
         "",
         "## 十、迁移过程摘要",
@@ -1996,20 +2041,11 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
         f"amd64 `.s` {plan9.get('amd64_files', 0)} 个（缺 arm64 {plan9.get('missing_arm64_count', 0)} 个） | "
         "`dependency_analysis_<项目名>.md`、`stage_2_pending_items.md`、`stage_2_switch_list.md` |",
         f"| 3 用户确认 | 决策 {len(doc.get('decisions') or {})} 条；切换依赖 {len(switch_items)} 个 | `user_decisions.md`、`switch_items` |",
-        "| 4 基线与排序 | DevKit {'已运行' if routing.get('devkit_required') else '未触发'}；"
-        f"加速标签修复 {sum(1 for a in doc.get('accel_tag_targets') or [] if a.get('status') == 'done')} 个 | "
-        "`preflight.json`、`accel_tag_targets` |",
-        (
-            "| 5 并行验证 | 跳过（`lightweight` 路径无可迁移 `.s`） | `migration_state.json` 的 `phases.5.skipped` |"
-            if (phases.get("5") or {}).get("skipped")
-            else
-            f"| 5 并行验证 | 已迁移目标 {sum(1 for t in targets if t.get('status') == 'migrated')} 个；"
-            f"ABBA 结果文件 {len(inputs['abba_results'])} 份 | `required_targets`、`build/verify/abba/*/results.json` |"
-        ),
-        f"| 6 全仓回归与验收 | 回执 {'通过' if repo_receipt.get('passed') else '缺失或未通过'}；"
+        phase4_row,
+        f"| 5 全仓回归与验收 | 回执 {'通过' if repo_receipt.get('passed') else '缺失或未通过'}；"
         f"步骤 {len(repo_steps)} 个；OOM 恢复 {repo_receipt.get('oom_recovered', '未记录')} | "
         "`repo_gate_receipt.json`、`migration_state.json` 的 `gate` |",
-        f"| 7 报告与交付 | 报告与补丁{'已生成' if (reports / 'migration.patch').is_file() else '待生成'} | 本报告、`migration.patch` |",
+        f"| 6 报告与交付 | 报告与补丁{'已生成' if (reports / 'migration.patch').is_file() else '待生成'} | 本报告、`migration.patch` |",
     ]
 
     lines += ["", "## 十一、编译与验证命令、编译产物", ""]
@@ -2131,8 +2167,7 @@ def _clamp_phase_ts(candidate_s: Optional[str], low_s: Optional[str], high_s: st
 def _close_open_phases(doc: Dict[str, Any], work_dir: Optional[Path] = None) -> None:
     """Fill missing 阶段 timestamps monotonically.
 
-    阶段 6 的结束与阶段 7 的开始只在 gate 通过后写入；lightweight 路径整段跳过阶段 5，
-    不伪造起止时间，报告里记为「跳过」。已存在的起止时间不覆盖。
+    阶段 5 的结束与阶段 6 的开始只在 gate 通过后写入；已存在的起止时间不覆盖。
     """
     now = now_iso()
     phases = doc["phases"]
@@ -2140,19 +2175,13 @@ def _close_open_phases(doc: Dict[str, Any], work_dir: Optional[Path] = None) -> 
     repo_start = _clamp_phase_ts(_resolve_repo_receipt_start(work_dir), None, now)
 
     ordered = PHASE_IDS[:-1]
-    ph6 = phases.setdefault(REGRESSION_PHASE, {})
-    if not ph6.get("start"):
-        ph6["start"] = _clamp_phase_ts(repo_start, None, now) or now
+    ph5 = phases.setdefault(REGRESSION_PHASE, {})
+    if not ph5.get("start"):
+        ph5["start"] = _clamp_phase_ts(repo_start, None, now) or now
     if gate_passed:
-        ph7 = phases.setdefault(DELIVERY_PHASE, {})
-        if not ph7.get("start"):
-            ph7["start"] = ph6.get("end") or now
-
-    ph5 = phases.setdefault("5", {})
-    if doc.get("track") == "lightweight" and not ph5.get("start") and not ph5.get("end"):
-        ph5["skipped"] = True
-    elif ph5.get("skipped") and (ph5.get("start") or ph5.get("end")):
-        ph5.pop("skipped", None)
+        ph6 = phases.setdefault(DELIVERY_PHASE, {})
+        if not ph6.get("start"):
+            ph6["start"] = ph5.get("end") or now
 
     def next_start(idx: int) -> Optional[str]:
         for later in ordered[idx + 1:] + (DELIVERY_PHASE,):
@@ -2198,7 +2227,7 @@ def _auto_render_operator_report(work_dir: Path, doc: Optional[Dict[str, Any]] =
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
-    """阶段 6 验收：只判定放行并推进阶段，不生成交付报告。"""
+    """阶段 5 验收：只判定放行并推进阶段，不生成交付报告。"""
     doc = load_state(args.work_dir)
     res = evaluate_gate(doc, args.work_dir, args.project_root, args.source_root)
     doc["gate"] = {
@@ -2216,7 +2245,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
 
 
 def cmd_render(args: argparse.Namespace) -> int:
-    """阶段 7：生成交付报告（可重复执行，幂等）。"""
+    """阶段 6：生成交付报告（可重复执行，幂等）。"""
     doc = load_state(args.work_dir)
     proj = args.project_root or (args.work_dir / "source")
     if doc.get("required_targets") and not args.allow_partial:
@@ -2265,7 +2294,7 @@ def main() -> int:
 
     p_ph = sub.add_parser("phase")
     p_ph.add_argument("--work-dir", required=True, type=Path)
-    p_ph.add_argument("--phase", required=True, choices=list(PHASE_IDS), help="Stage id 1-7 (1 环境检测, 2 依赖分析, 3 确认与切换, 4 基线与排序, 5 并行验证, 6 全仓回归与验收, 7 报告与交付)")
+    p_ph.add_argument("--phase", required=True, choices=list(PHASE_IDS), help="Stage id 1-6 (1 环境检测, 2 依赖分析, 3 确认与切换, 4 源码适配与优化, 5 全仓回归与验收, 6 报告与交付)")
     p_ph.add_argument("--event", required=True, choices=["start", "end", "abort"])
 
     p_tr = sub.add_parser("set-track")

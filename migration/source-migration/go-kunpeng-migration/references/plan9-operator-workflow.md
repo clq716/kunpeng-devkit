@@ -19,7 +19,7 @@
 
 ```bash
 S="$SKILL_DIR/scripts"
-python3 -B "$S/plan9-cfg/prepare.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"  # 进入阶段 5 执行 1 次
+python3 -B "$S/plan9-cfg/prepare.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"  # 进入阶段 4 按包迁移时执行 1 次
 python3 -B "$S/plan9-cfg/run.py" --extractor "$WORK_DIR/build/plan9-cfg/plan9-cfg" \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --amd64 "$ASM_FILE" --project-go "$PROJECT_GO" --tag "$TARGET_SLUG"
 python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
@@ -96,5 +96,5 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
    - 全部包完成后合并到评测固定路径（单包也执行；每包结果文件单独传一个 `--input`，不可对单次 `--input` 展开通配符；`final` 同理）：
      `plan9_verify_entries.py merge --input .../screen/<pkg1>/results.json --input .../screen/<pkg2>/results.json --output .../screen/results.json`。
    - 逐包完成后逐入口执行 `state_manager.py entry --gate-receipt ... --abba-receipt screen=... --abba-receipt final=... --selected-isa <入选 tier>` 落盘，再做包级 git commit。
-   - 阶段 6 门禁核对：入选候选非纯 Go 基线；选型理由为 `strict_win` 或 `geomean_win_with_micro_outlier`；微输入退化已用 `cutoff` 或 `--exempt-reason`；`selected_isa` 与入选 tier 一致；SIMD 核交标量档须有实测依据；`pkg` 后源码未变。
+   - 阶段 5 门禁核对：入选候选非纯 Go 基线；选型理由为 `strict_win` 或 `geomean_win_with_micro_outlier`；微输入退化已用 `cutoff` 或 `--exempt-reason`；`selected_isa` 与入选 tier 一致；SIMD 核交标量档须有实测依据；`pkg` 后源码未变。
    - 提交全仓门禁前清除 `*_probe_test.go`、`*_debug_*_test.go`、`*_tier_bench_test.go`（残留探针用 `go_layout_probe.py cleanup --project-root "$PROJECT_ROOT"` 清理）。
