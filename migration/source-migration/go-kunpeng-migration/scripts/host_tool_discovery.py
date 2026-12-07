@@ -13,10 +13,13 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
+import struct
 import subprocess
-from typing import Any, Dict, List, Optional
+import sys
+from typing import Any, Dict, List, Optional, Tuple
 
 MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
 
@@ -29,12 +32,19 @@ DEVKIT_FIXED_PATHS = (
     "/opt/kunpeng-migration/bin/devkit",
 )
 
-GHIDRA_MIN_JAVA_MAJOR = 17
+# Used only when `Ghidra/application.properties` cannot be read; 11.4 requires 21, 12.2 requires 25.
+DEFAULT_GHIDRA_MIN_JAVA_MAJOR = 21
 _MAX_JAVA_PROBES = 16
 
+# ELF e_machine values of the decompiler binaries Ghidra ships.
+_ELF_MACHINES = {0x3E: "x86_64", 0xB7: "aarch64", 0x28: "arm", 0x03: "x86"}
+
 INSTALL_HINT = (
-    "Install OpenJDK 17+ or 21+ and Ghidra, then register `java` and `ghidra_headless` in "
-    "/opt/kunpeng-migration/manifest.json (or set JAVA_HOME / GHIDRA_INSTALL_DIR). "
+    "Install the JDK version this Ghidra release requires (read `application.java.min` from "
+    "`<ghidra>/Ghidra/application.properties`) plus Ghidra, then register `java` and "
+    "`ghidra_headless` in /opt/kunpeng-migration/manifest.json (or set JAVA_HOME / "
+    "GHIDRA_INSTALL_DIR). Public Ghidra releases ship no linux_arm_64 decompiler, so on aarch64 "
+    "the decompiler needs x86_64 emulation (qemu-x86_64 + binfmt_misc). "
     "See environment-prepare/references/ghidra-tiancheng-install.md."
 )
 
@@ -123,13 +133,13 @@ def probe_java(path: str) -> Optional[Dict[str, Any]]:
 def discover_java(
     manifest: Optional[Dict[str, Any]] = None,
     explicit: Optional[str] = None,
-    min_major: int = GHIDRA_MIN_JAVA_MAJOR,
+    min_major: int = DEFAULT_GHIDRA_MIN_JAVA_MAJOR,
 ) -> Optional[Dict[str, Any]]:
     """Probe every JDK candidate and keep the best one.
 
-    A host often carries an old `java` first on PATH while a JDK 17/21 sits under
-    `/opt/kunpeng-migration` or `/usr/lib/jvm`, so stopping at the first hit reports
-    `java_version_lt_17` on a machine that does have a usable JDK.
+    A host often carries an old `java` first on PATH while a newer JDK sits under
+    `/opt/kunpeng-migration` or `/usr/lib/jvm`, so stopping at the first hit reports an
+    unusable JDK on a machine that does have one.
     """
     manifest = manifest if manifest is not None else {}
     seen: set = set()
@@ -211,29 +221,183 @@ def discover_devkit(manifest: Optional[Dict[str, Any]] = None) -> Optional[str]:
     return _pick_exe(cands)
 
 
+def ghidra_root(headless: str) -> Optional[Path]:
+    """Ghidra home from an `analyzeHeadless` path (`<root>/support/analyzeHeadless`)."""
+    p = Path(headless)
+    for parent in p.parents:
+        if (parent / "Ghidra" / "application.properties").is_file():
+            return parent
+    return None
+
+
+def ghidra_release_info(headless: Optional[str]) -> Dict[str, Any]:
+    """`application.version` and `application.java.min` from the installed Ghidra release.
+
+    The minimum JDK moves between releases (11.4 needs 21, 12.2 needs 25), so it is read from
+    the package instead of being hardcoded.
+    """
+    info: Dict[str, Any] = {
+        "root": None,
+        "version": "",
+        "java_min_major": DEFAULT_GHIDRA_MIN_JAVA_MAJOR,
+        "java_min_source": "default",
+    }
+    if not headless:
+        return info
+    root = ghidra_root(headless)
+    if root is None:
+        return info
+    info["root"] = str(root)
+    props = root / "Ghidra" / "application.properties"
+    try:
+        text = props.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return info
+    m_ver = re.search(r"(?m)^application\.version=(.+)$", text)
+    if m_ver:
+        info["version"] = m_ver.group(1).strip()
+    m_java = re.search(r"(?m)^application\.java\.min=(\d+)", text)
+    if m_java:
+        info["java_min_major"] = int(m_java.group(1))
+        info["java_min_source"] = "application.properties"
+    return info
+
+
+def _binary_arch(path: Path) -> Optional[str]:
+    """`x86_64` / `aarch64` from an ELF header, `macho` / `pe` for the other formats."""
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(20)
+    except OSError:
+        return None
+    if head[:4] == b"\x7fELF" and len(head) >= 20:
+        (machine,) = struct.unpack("<H", head[18:20])
+        return _ELF_MACHINES.get(machine, f"elf_machine_0x{machine:x}")
+    if head[:4] in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf"):
+        return "macho"
+    if head[:2] == b"MZ":
+        return "pe"
+    return None
+
+
+def _normalize_host_arch(machine: str) -> str:
+    m = (machine or "").lower()
+    if m in ("amd64", "x86_64", "x64"):
+        return "x86_64"
+    if m in ("arm64", "aarch64"):
+        return "aarch64"
+    return m
+
+
+def _host_os_family() -> str:
+    if sys.platform.startswith("linux"):
+        return "linux"
+    if sys.platform == "darwin":
+        return "mac"
+    if sys.platform.startswith("win"):
+        return "win"
+    return sys.platform
+
+
+def _platform_family(dir_name: str) -> str:
+    """`linux_x86_64` -> `linux`, `mac_arm_64` -> `mac`, `win_x86_64` -> `win`."""
+    return (dir_name or "").split("_", 1)[0].lower()
+
+
+def decompiler_status(headless: Optional[str]) -> Dict[str, Any]:
+    """Whether Ghidra's native `decompile` process can run on this host.
+
+    `analyzeHeadless` is Java and runs anywhere, but decompilation itself is done by the native
+    binary under `Ghidra/Features/Decompiler/os/<platform>/`. Public releases ship no
+    `linux_arm_64` build, so on aarch64 the only options are x86_64 emulation
+    (qemu-x86_64 plus binfmt_misc) or no Ghidra decompilation at all. A macOS arm64 binary is
+    not a substitute on Linux, so both the OS family and the CPU arch have to match.
+    """
+    host_arch = _normalize_host_arch(platform.machine())
+    host_os = _host_os_family()
+    out: Dict[str, Any] = {
+        "status": "unknown",
+        "host_arch": host_arch,
+        "host_os": host_os,
+        "available": [],
+        "native_path": None,
+        "qemu_x86_64": shutil.which("qemu-x86_64"),
+    }
+    if not headless:
+        out["status"] = "missing"
+        return out
+    root = ghidra_root(headless)
+    if root is None:
+        out["status"] = "unknown"
+        return out
+    os_dir = root / "Ghidra" / "Features" / "Decompiler" / "os"
+    found: List[Dict[str, str]] = []
+    if os_dir.is_dir():
+        for child in sorted(os_dir.iterdir()):
+            for name in ("decompile", "decompile.exe"):
+                cand = child / name
+                if cand.is_file():
+                    arch = _binary_arch(cand)
+                    found.append({
+                        "platform": child.name,
+                        "os": _platform_family(child.name),
+                        "path": str(cand),
+                        "arch": arch or "unknown",
+                    })
+    out["available"] = found
+    if not found:
+        out["status"] = "missing"
+        return out
+    native = [f for f in found if f["arch"] == host_arch and f["os"] == host_os]
+    if native:
+        out["status"] = "native"
+        out["native_path"] = native[0]["path"]
+        return out
+    out["status"] = "foreign"
+    if host_os == "linux" and host_arch == "aarch64" and any(
+        f["arch"] == "x86_64" and f["os"] == "linux" for f in found
+    ):
+        out["emulation"] = (
+            "qemu-x86_64 present; register binfmt_misc so the x86_64 decompile binary runs "
+            "transparently, otherwise decompilation fails at runtime"
+            if out["qemu_x86_64"]
+            else "no qemu-x86_64 on this host; the x86_64 decompile binary cannot execute"
+        )
+    return out
+
+
 def discover_ghidra_env(
     manifest_path: Path = MANIFEST_DEFAULT,
     explicit_java: Optional[str] = None,
     explicit_ghidra: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Readiness of the JDK + Ghidra pair, in the shape `amd64_ghidra_decompile.py` prints."""
+    """Readiness of JDK + Ghidra + the native decompiler, as `amd64_ghidra_decompile.py` prints it."""
     manifest = load_manifest(manifest_path)
-    java_info = discover_java(manifest, explicit_java)
     ghidra_path = discover_ghidra(manifest, explicit_ghidra)
+    release = ghidra_release_info(ghidra_path)
+    java_info = discover_java(manifest, explicit_java, min_major=int(release["java_min_major"]))
+    decomp = decompiler_status(ghidra_path)
 
     missing: List[str] = []
     if not java_info:
         missing.append("java")
     elif not java_info.get("supports_ghidra"):
-        missing.append("java_version_lt_17")
+        missing.append(f"java_version_lt_{release['java_min_major']}")
     if not ghidra_path:
         missing.append("ghidra_headless")
+    elif decomp["status"] != "native":
+        missing.append(f"decompiler_{decomp['status']}")
 
     return {
         "ready": not missing,
         "missing": missing,
         "java": java_info,
+        "java_min_major": release["java_min_major"],
+        "java_min_source": release["java_min_source"],
         "ghidra_headless": ghidra_path,
+        "ghidra_root": release["root"],
+        "ghidra_version": release["version"],
+        "decompiler": decomp,
         "install_hint": INSTALL_HINT,
     }
 

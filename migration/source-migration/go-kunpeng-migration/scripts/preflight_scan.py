@@ -67,13 +67,11 @@ except ImportError:
 try:
     from host_tool_discovery import (
         discover_devkit as _discover_devkit,
-        discover_ghidra as _discover_ghidra,
-        discover_java as _discover_java,
+        discover_ghidra_env as _discover_ghidra_env,
     )
 except ImportError:
     _discover_devkit = None
-    _discover_ghidra = None
-    _discover_java = None
+    _discover_ghidra_env = None
 
 MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
 
@@ -385,10 +383,20 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
     bazel_path = shutil.which("bazel")
     blade_path = shutil.which("blade")
 
+    ghidra_env: Dict[str, Any] = {}
     java_info: Optional[Dict[str, Any]] = None
-    if _discover_java is not None:
-        java_info = _discover_java(manifest)
+    ghidra_headless: Optional[str] = None
+    ghidra_ready = False
+    if _discover_ghidra_env is not None:
+        try:
+            ghidra_env = _discover_ghidra_env(manifest_path)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            ghidra_env = {}
+        java_info = ghidra_env.get("java")
+        ghidra_headless = ghidra_env.get("ghidra_headless")
+        ghidra_ready = bool(ghidra_env.get("ready"))
     else:
+        # 共用模块缺失时只报存在性，不把「有 analyzeHeadless」当成可用。
         java_path = find_tool(["java"], ["java"])
         if java_path:
             rc, out = run_cmd([java_path, "-version"])
@@ -398,15 +406,10 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
                 "path": java_path,
                 "version": ver_line,
                 "major": major,
-                "supports_ghidra": bool(major is not None and major >= 17),
+                "supports_ghidra": bool(major is not None and major >= 21),
             }
-
-    ghidra_headless = (
-        _discover_ghidra(manifest)
-        if _discover_ghidra is not None
-        else find_tool(["ghidra_headless"], ["analyzeHeadless"])
-    )
-    ghidra_ready = bool(ghidra_headless and java_info and java_info.get("supports_ghidra"))
+        ghidra_headless = find_tool(["ghidra_headless"], ["analyzeHeadless"])
+        ghidra_ready = False
 
     cpp_skill = Path(__file__).resolve().parent.parent.parent / "cpp-kunpeng-migration" / "SKILL.md"
     cpp_skill_path = str(cpp_skill) if cpp_skill.is_file() else None
@@ -513,7 +516,11 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "benchstat": benchstat_path,
             "qemu_x86_64": qemu_x86,
             "java": java_info,
+            "java_min_major": ghidra_env.get("java_min_major"),
             "ghidra_headless": ghidra_headless,
+            "ghidra_root": ghidra_env.get("ghidra_root"),
+            "ghidra_version": ghidra_env.get("ghidra_version", ""),
+            "ghidra_decompiler": ghidra_env.get("decompiler") or {"status": "unknown"},
             "ghidra_ready": ghidra_ready,
             "tiancheng": (
                 {"path": tiancheng_info["binary"], "version": tiancheng_info.get("version", "")}
@@ -1432,17 +1439,34 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
         java_disp = ""
         if isinstance(tools.get("java"), dict) and tools["java"].get("path"):
             java_disp = f"（当前 java：{tools['java']['path']} {tools['java'].get('version') or '版本未知'}）"
+        decomp = tools.get("ghidra_decompiler") or {}
+        reason_parts: List[str] = []
+        if not tools.get("ghidra_headless"):
+            reason_parts.append("未找到 analyzeHeadless")
+        else:
+            if not (isinstance(tools.get("java"), dict) and tools["java"].get("supports_ghidra")):
+                reason_parts.append(
+                    f"JDK 低于该版本 Ghidra 要求的 {tools.get('java_min_major') or 21}"
+                )
+            status = str(decomp.get("status") or "unknown")
+            if status != "native":
+                plats = ", ".join(f"{f.get('platform')}({f.get('arch')})" for f in decomp.get("available") or []) or "无"
+                reason_parts.append(
+                    f"原生反编译器不可执行（已安装：{plats}；主机 {decomp.get('host_os')}/{decomp.get('host_arch')}）"
+                )
+                if decomp.get("emulation"):
+                    reason_parts.append(str(decomp["emulation"]))
         items.append({
             "id": "env_ghidra",
             "category": "环境检测",
-            "question": f"项目含可迁移 amd64 汇编，但 JDK 17+ 与 Ghidra analyzeHeadless 未同时就绪{java_disp}。如何处理？",
+            "question": f"项目含可迁移 amd64 汇编，但 Ghidra 反编译链路未就绪：{'；'.join(reason_parts) or '未知原因'}{java_disp}。如何处理？",
             "options": [
-                {"id": "install_ghidra", "label": "安装并登记 OpenJDK 17/21 与 Ghidra（推荐）"},
+                {"id": "install_ghidra", "label": "安装并登记该版本要求的 JDK 与 Ghidra（推荐）"},
                 {"id": "provide_path", "label": "我提供已安装 JDK 与 Ghidra 的绝对路径"},
                 {"id": "skip_ghidra", "label": "确认跳过，阶段 4 直接基于 briefs 手写 C"},
                 {"id": "abort", "label": "中止"},
             ],
-            "context": "go2c 拒收或无纯 Go 回退的函数需要 Ghidra 反编译取初版 C；安装步骤见 ghidra-tiancheng-install.md，安装后重跑预检",
+            "context": "go2c 拒收或无纯 Go 回退的函数需要 Ghidra 反编译取初版 C；公开发行包不含 linux_arm_64 反编译器，aarch64 上需 qemu-x86_64 + binfmt_misc 才能跑 x86_64 反编译器。版本、资产与校验和见 ghidra-tiancheng-install.md，安装后重跑预检",
         })
 
     if "missing_tiancheng" in blockers:
@@ -1774,12 +1798,26 @@ def render_env_report(doc: Dict[str, Any]) -> str:
         "## 表三 编译依赖状态",
         "",
     ]
+    java_min = tools.get("java_min_major") or 21
     if isinstance(tools.get("java"), dict) and tools["java"].get("path"):
         java_disp = f"{tools['java']['path']} ({tools['java']['version']})"
         if not tools["java"].get("supports_ghidra"):
-            java_disp += "（版本 < 17，Ghidra 11.x 需 JDK 17/21）"
+            java_disp += f"（版本 < {java_min}，当前 Ghidra 要求 JDK {java_min}）"
     else:
-        java_disp = "缺失（有可迁移 .s 时阶段 3 询问）"
+        java_disp = f"缺失（当前 Ghidra 要求 JDK {java_min}）"
+    decomp = tools.get("ghidra_decompiler") or {}
+    decomp_status = str(decomp.get("status") or "unknown")
+    if decomp_status == "native":
+        decomp_disp = f"可用（{decomp.get('native_path')}）"
+    elif decomp_status == "foreign":
+        plats = ", ".join(f"{f.get('platform')}({f.get('arch')})" for f in decomp.get("available") or []) or "无"
+        decomp_disp = f"不可执行（已安装 {plats}；主机 {decomp.get('host_os')}/{decomp.get('host_arch')}）"
+        if decomp.get("emulation"):
+            decomp_disp += f"；{decomp['emulation']}"
+    elif decomp_status == "missing":
+        decomp_disp = "未安装原生反编译器"
+    else:
+        decomp_disp = "未知"
     make_ninja = ", ".join(p for p in (tools.get("make"), tools.get("ninja")) if p) or "缺失"
     lines += _md_table(
         ["工具", "状态"],
@@ -1810,7 +1848,10 @@ def render_env_report(doc: Dict[str, Any]) -> str:
             ["benchstat", tools.get("benchstat") or "缺失"],
             ["qemu-x86_64", tools.get("qemu_x86_64") or "缺失"],
             ["JDK (Ghidra 反编译用)", java_disp],
+            ["Ghidra 版本", tools.get("ghidra_version") or "未安装"],
             ["Ghidra analyzeHeadless", tools.get("ghidra_headless") or "缺失（有可迁移 .s 时阶段 3 询问）"],
+            ["Ghidra 原生反编译器", decomp_disp],
+            ["qemu-x86_64（x86_64 反编译器仿真用）", tools.get("qemu_x86_64") or "缺失"],
             [
                 "天秤源码优化工具 (tiancheng)",
                 f"{tools['tiancheng']['path']} ({tools['tiancheng'].get('version') or '版本未知'})"

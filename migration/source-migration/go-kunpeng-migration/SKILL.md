@@ -210,6 +210,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | 阶段 3 执行依赖切换、登记免检清单或回滚 | [kunpeng-confirmed-write.md](dependency-analysis/references/kunpeng-confirmed-write.md) |
 | 弱网或离线环境准备 Go 工具链、模块缓存或 DevKit | [offline-dependencies.md](environment-prepare/references/offline-dependencies.md) |
 | 新机器准备工具、预检报工具缺失，或要确认工具的安装位置 | [tool-registry.md](environment-prepare/references/tool-registry.md) |
+| 下载安装任何工具前确认版本、真实资产名、架构与校验和 | [download-verification.md](environment-prepare/references/download-verification.md) |
 | 预检报 `env_ghidra` / `env_tiancheng`，或要安装登记 JDK、Ghidra、天秤 | [ghidra-tiancheng-install.md](environment-prepare/references/ghidra-tiancheng-install.md) |
 | 用 `asm2arm_build.py --mode SL` 产出并把 `*_arm64.s`、`*_subr_arm64.go` 接入 Go 包 | [sl-go-binding.md](source-migration-scan/references/plan9/sl-go-binding.md) |
 | 项目含独立 `.c`/`.cpp` 源码（非 Go 内嵌 CGO）需委托适配 | [cpp-delegation.md](source-migration-scan/references/cpp-delegation.md) |

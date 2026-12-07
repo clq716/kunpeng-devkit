@@ -2,51 +2,51 @@
 
 > 仅当 `preflight.json` 中 `devkit_required == true` 且在阶段 3 获得用户授权后，再按以下步骤下载安装鲲鹏 DevKit CLI。
 >
-> 本地优先：目标环境为离线或弱网时，先使用用户提供的安装包或按 [离线依赖预检清单](offline-dependencies.md) 预下载的 tarball，镜像下载仅作兜底；不得在迁移中途临时下载。
+> 本地优先：目标环境为离线或弱网时，先使用用户提供的安装包或按 [离线依赖预检清单](offline-dependencies.md) 预下载的 tarball，镜像下载仅作兜底；不得在迁移中途临时下载。版本、架构与校验的通用要求见 [download-verification.md](download-verification.md)。
 
 ## 下载步骤
 
-### 1. 从华为云镜像站获取最新 DevKit CLI 包
+### 1. 钉死版本与文件名后从华为云镜像站下载
+
+镜像目录 `https://mirrors.huaweicloud.com/kunpeng/archive/DevKit/Packages/Kunpeng_DevKit/` 下同时有 `Linux-Kunpeng`（aarch64）与 `Linux-x86-64` 两种包，已核实的文件名如下（换版本时先列目录确认，不要写「最新版」）：
+
+| 版本 | aarch64 包 | x86-64 包 |
+| :--- | :--- | :--- |
+| 25.3.0 | `DevKit-CLI-25.3.0-Linux-Kunpeng.tar.gz` | `DevKit-CLI-25.3.0-Linux-x86-64.tar.gz` |
+| 25.1.0 | `DevKit-CLI-25.1.0-Linux-Kunpeng.tar.gz` | `DevKit-CLI-25.1.0-Linux-x86-64.tar.gz` |
+| 26.2.RC1 | `DevKit-CLI-26.2.RC1-Linux-Kunpeng.tar.gz` | `DevKit-CLI-26.2.RC1-Linux-x86-64.tar.gz` |
 
 ```bash
-# DevKit CLI 下载页面
-# 官方文档：https://www.hikunpeng.com/developer/devkit
-
-# 华为云镜像目录（2026-11 实测可达；历史路径 kunpeng/archive/kunpengdevkit/ 已下线）
-DEVKIT_MIRROR_DIR="https://mirrors.huaweicloud.com/kunpeng/archive/DevKit/Packages/"
-# 具体版本文件名以镜像目录列表或鲲鹏 DevKit 官方文档为准（DevKit-CLI-*-Linux-Kunpeng.tar.gz）
-
-# 下载到机器级目录（每台机器安装一次，之后所有任务复用；已登记时先运行 tool_registry.py list 核对）
+DEVKIT_MIRROR="https://mirrors.huaweicloud.com/kunpeng/archive/DevKit/Packages/Kunpeng_DevKit"
+DEVKIT_PKG="DevKit-CLI-25.3.0-Linux-Kunpeng.tar.gz"      # 按主机架构选 Kunpeng 或 x86-64
 DEVKIT_HOME=/opt/kunpeng-migration/devkit
-mkdir -p "$DEVKIT_HOME" && cd "$DEVKIT_HOME"
+sudo mkdir -p "$DEVKIT_HOME" && cd "$DEVKIT_HOME"
+sudo wget -q "${DEVKIT_MIRROR}/${DEVKIT_PKG}" -O "$DEVKIT_PKG"
+sudo tar -xzf "$DEVKIT_PKG"
 
-# 下载 DevKit CLI 包（替换为实际最新版本链接）
-wget -q "<DevKit-CLI 下载链接>" -O DevKit-CLI-Linux-Kunpeng.tar.gz
-
-# 解压
-tar -xzf DevKit-CLI-Linux-Kunpeng.tar.gz
-
-# 查找 devkit 可执行文件并登记，之后的预检与各阶段直接复用
+# 找到 devkit 可执行文件并登记，之后的预检与各阶段直接复用
 DEVKIT=$(find "$DEVKIT_HOME" -name "devkit" -type f | head -1)
 python3 -B "$SKILL_DIR/scripts/tool_registry.py" register --key devkit --path "$DEVKIT"
 echo "DEVKIT=$DEVKIT"
 ```
 
+镜像目录可用 `curl -s ${DEVKIT_MIRROR}/` 列出，官方文档见 https://www.hikunpeng.com/developer/devkit 。
+
 ### 2. 验证安装
 
 ```bash
-# 确认架构为 aarch64（DevKit CLI 需在鲲鹏环境运行）
-file $DEVKIT
+# 架构必须与主机一致（aarch64 主机用 Linux-Kunpeng 包）
+uname -m && file "$DEVKIT"
 
-# 验证版本
-$DEVKIT --version
+# 版本与可用性
+"$DEVKIT" --version
 ```
 
 ### 3. 在 x86 环境与安装排错
 
-DevKit CLI 为鲲鹏原生二进制，仅在 aarch64 环境直接运行；若当前处于 x86 主机，可 SSH 到鲲鹏服务器执行扫描、改用官方提供的 x86 版，或在无可用环境时跳过并改为手工静态排查（存在漏检风险）。
+镜像同时提供 `Linux-x86-64` 包，x86 主机应下载对应包，不要拿 aarch64 包硬跑；无可用环境时跳过并改为手工静态排查（存在漏检风险），并把这一选择登记为 `env_devkit=skip_devkit`。
 
-`--version` 失败时依次排查：下载包完整性（`ls -la DevKit-CLI-Linux-Kunpeng.tar.gz`）、解压目录结构、`file "$DEVKIT"` 是否为 `ELF 64-bit LSB executable, ARM aarch64`，以及是否赋予可执行权限（`chmod +x "$DEVKIT"`）；仍失败则向用户报告原因请求处理。
+`--version` 失败时依次排查：下载包完整性（`ls -la "$DEVKIT_PKG"`）、解压目录结构、`file "$DEVKIT"` 是否为 `ELF 64-bit LSB executable, ARM aarch64`（或 x86-64）、是否赋予可执行权限（`chmod +x "$DEVKIT"`）；仍失败则向用户报告原因请求处理。
 
 ## DevKit Go 扫描参数说明
 

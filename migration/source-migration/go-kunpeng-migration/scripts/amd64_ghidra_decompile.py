@@ -47,108 +47,21 @@ def _slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_").lower() or "kernel"
 
 
-def _load_manifest(path: Path) -> Dict[str, Any]:
-    if path.is_file():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            return {}
-    return {}
-
-
 def detect_ghidra_env(
     manifest_path: Path,
     explicit_java: Optional[str] = None,
     explicit_ghidra: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """JDK + Ghidra readiness, using the shared lookup order from `host_tool_discovery.py`.
+    """JDK + Ghidra + native decompiler readiness, from `host_tool_discovery.py`.
 
-    阶段 1 探测与阶段 4 反编译必须用同一套查找顺序，否则阶段 3 装好并登记的工具在这里找不到。
+    阶段 1 探测与阶段 4 反编译共用同一套判定：JDK 下限取自 Ghidra 自己的
+    `application.properties`，原生反编译器还要能在本机架构上执行。
     """
-    if _discover_ghidra_env is not None:
-        return _discover_ghidra_env(manifest_path, explicit_java, explicit_ghidra)
-
-    manifest = _load_manifest(manifest_path)
-
-    def _pick_exe(cands: List[str]) -> Optional[str]:
-        for c in cands:
-            if not c:
-                continue
-            if "/" in c:
-                if os.access(c, os.X_OK):
-                    return c
-            else:
-                found = shutil.which(c)
-                if found:
-                    return found
-        return None
-
-    java_cands: List[str] = []
-    if explicit_java:
-        p = Path(explicit_java)
-        java_cands.append(str(p / "bin" / "java") if p.is_dir() else explicit_java)
-    v = manifest.get("java")
-    if isinstance(v, str) and v:
-        vp = Path(v)
-        java_cands.append(str(vp / "bin" / "java") if vp.is_dir() else v)
-    if os.environ.get("JAVA_HOME"):
-        java_cands.append(str(Path(os.environ["JAVA_HOME"]) / "bin" / "java"))
-    java_cands.append("java")
-
-    java_path = _pick_exe(java_cands)
-    java_info: Optional[Dict[str, Any]] = None
-    if java_path:
-        try:
-            proc = subprocess.run(
-                [java_path, "-version"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            ver_line = (proc.stdout or "").splitlines()[0].strip() if proc.stdout else ""
-            major: Optional[int] = None
-            m = re.search(r'"(\d+)(?:\.(\d+))?', ver_line) or re.search(r"\b(\d+)(?:\.(\d+))?", ver_line)
-            if m:
-                n1 = int(m.group(1))
-                major = int(m.group(2)) if (n1 == 1 and m.group(2)) else n1
-            java_info = {"path": java_path, "version": ver_line, "major": major}
-        except (OSError, subprocess.SubprocessError):
-            java_info = None
-
-    gh_cands: List[str] = []
-    if explicit_ghidra:
-        p = Path(explicit_ghidra)
-        gh_cands.append(str(p / "support" / "analyzeHeadless") if p.is_dir() else explicit_ghidra)
-    v = manifest.get("ghidra_headless")
-    if isinstance(v, str) and v:
-        vp = Path(v)
-        gh_cands.append(str(vp / "support" / "analyzeHeadless") if vp.is_dir() else v)
-    if os.environ.get("GHIDRA_INSTALL_DIR"):
-        gh_cands.append(str(Path(os.environ["GHIDRA_INSTALL_DIR"]) / "support" / "analyzeHeadless"))
-    gh_cands.append("analyzeHeadless")
-    ghidra_path = _pick_exe(gh_cands)
-
-    missing: List[str] = []
-    if not java_info:
-        missing.append("java")
-    elif java_info.get("major") is not None and int(java_info["major"]) < 17:
-        missing.append("java_version_lt_17")
-    if not ghidra_path:
-        missing.append("ghidra_headless")
-
-    return {
-        "ready": len(missing) == 0,
-        "missing": missing,
-        "java": java_info,
-        "ghidra_headless": ghidra_path,
-        "install_hint": (
-            "Install OpenJDK 17+ or 21+ and Ghidra (set JAVA_HOME / GHIDRA_INSTALL_DIR "
-            "or register `java` and `ghidra_headless` in /opt/kunpeng-migration/manifest.json)."
-        ),
-    }
+    if _discover_ghidra_env is None:
+        raise GhidraDecompileError(
+            "host_tool_discovery.py is missing next to this script; reinstall the skill scripts"
+        )
+    return _discover_ghidra_env(manifest_path, explicit_java, explicit_ghidra)
 
 
 def _go_env() -> Dict[str, str]:
@@ -743,6 +656,9 @@ def main() -> int:
                 "status": "tool_missing",
                 "missing": env_info["missing"],
                 "env_ready": False,
+                "ghidra_version": env_info.get("ghidra_version", ""),
+                "java_min_major": env_info.get("java_min_major"),
+                "decompiler": env_info.get("decompiler"),
                 "install_hint": env_info["install_hint"],
                 "fallback_action": "read *_briefs.md + asm snippets and rewrite using building-blocks",
             }

@@ -282,6 +282,24 @@ def _pick_exe(candidates: List[str]) -> Optional[str]:
     return None
 
 
+def _git_head(repo: Path) -> str:
+    """`HEAD` commit of a cloned source tree, or "" when it is absent or unreadable."""
+    if not repo.is_dir():
+        return ""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
 def _cmake_version(cmake_bin: str) -> Optional[Tuple[int, int]]:
     """`(major, minor)` from `cmake --version`, or None when it cannot be parsed."""
     try:
@@ -549,6 +567,9 @@ def _register_toolchain(manifest_path: Path, cache_doc: Dict[str, Any]) -> Dict[
         "custom_llvm_url": cache_doc["custom_llvm_url"],
         "custom_llvm_branch": cache_doc["custom_llvm_branch"],
     })
+    for commit_key in ("custom_llvm_commit", "asm2arm_commit"):
+        if cache_doc.get(commit_key):
+            manifest[commit_key] = cache_doc[commit_key]
     manifest.setdefault("schema_version", 1)
     try:
         if _tool_registry is not None:
@@ -706,6 +727,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
         "asm2arm_repo": repo_url,
         "custom_llvm_url": llvm_url,
         "custom_llvm_branch": llvm_branch,
+        # 分支会移动，同一分支两次构建可能编出不同的 clang；把实际 commit 记下来才能复现。
+        "custom_llvm_commit": _git_head(llvm_src),
+        "asm2arm_commit": _git_head(repo_dir),
     }
     cache_text = json.dumps(cache_doc, ensure_ascii=False, indent=2) + "\n"
     cache_path = builds / "asm2arm_toolchain.json"
