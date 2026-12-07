@@ -32,7 +32,7 @@
 | 构建 `plan9-cfg` / `go2c` 的 Go | `--build-go`/`--go` → 登记表 `go_cpg`、`go`、`go_extra` → `preflight.json` 的 `go_cpg` 与 `go_installations` → `PATH`；按 `go.mod` 最低版本过滤 |
 | 定制 LLVM19、`asm2arm_tool`、`link.ld` | 命令行参数 → `build/asm2arm_toolchain.json` → 登记表 → 环境变量 → `$WORK_DIR/build` → `/opt/kunpeng-migration` 固定路径 → `PATH`（clang 须过 `--go-frame` 探测） |
 | JDK | 登记表 → `JAVA_HOME` → `/opt/kunpeng-migration/jdk*`、`/opt/jdk*`、`/usr/lib/jvm/*` → `PATH`；逐个探测，取满足该 Ghidra 版本下限的最高版本 |
-| Ghidra | 登记表 → `GHIDRA_INSTALL_DIR` → `/opt/kunpeng-migration`、`/opt` 下的 `ghidra*/support/analyzeHeadless` 与 `ghidra*/*/support/analyzeHeadless` → `PATH`；还要确认包内原生反编译器能在本机执行（`decompiler.status`） |
+| Ghidra | 登记表 → `GHIDRA_INSTALL_DIR` → `/opt/kunpeng-migration`、`/opt` 下的 `ghidra*/support/analyzeHeadless` 与 `ghidra*/*/support/analyzeHeadless` → `PATH`；还要确认原生反编译器能在本机执行（`decompiler.status` 为 `native` 或 `emulated`） |
 | 天秤 | 命令行参数 → `TIANCHENG_BIN` → 登记表 → `/opt/kunpeng-migration`、`/opt` 下的 `tiancheng*/tiancheng` 与 `tiancheng*/*/tiancheng` → `PATH` |
 | DevKit | 登记表 → `/opt/kunpeng-migration/devkit/devkit`、`/opt/kunpeng-migration/bin/devkit` → `PATH` |
 | benchstat、objdump | 登记表 → `/opt/kunpeng-migration/benchstat/benchstat`、`custom-llvm-install/bin/llvm-objdump` → `PATH` |

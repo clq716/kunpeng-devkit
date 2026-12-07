@@ -1449,13 +1449,15 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
                     f"JDK 低于该版本 Ghidra 要求的 {tools.get('java_min_major') or 21}"
                 )
             status = str(decomp.get("status") or "unknown")
-            if status != "native":
+            if status not in ("native", "emulated"):
                 plats = ", ".join(f"{f.get('platform')}({f.get('arch')})" for f in decomp.get("available") or []) or "无"
                 reason_parts.append(
                     f"原生反编译器不可执行（已安装：{plats}；主机 {decomp.get('host_os')}/{decomp.get('host_arch')}）"
                 )
                 if decomp.get("emulation"):
                     reason_parts.append(str(decomp["emulation"]))
+                if decomp.get("emulation_path"):
+                    reason_parts.append("也可在 x86_64 主机上执行反编译后把伪 C 拷回工作目录")
         items.append({
             "id": "env_ghidra",
             "category": "环境检测",
@@ -1809,6 +1811,10 @@ def render_env_report(doc: Dict[str, Any]) -> str:
     decomp_status = str(decomp.get("status") or "unknown")
     if decomp_status == "native":
         decomp_disp = f"可用（{decomp.get('native_path')}）"
+    elif decomp_status == "emulated":
+        decomp_disp = f"可用（x86_64 仿真：{decomp.get('emulation_path')}）"
+        if decomp.get("emulation"):
+            decomp_disp += f"；{decomp['emulation']}"
     elif decomp_status == "foreign":
         plats = ", ".join(f"{f.get('platform')}({f.get('arch')})" for f in decomp.get("available") or []) or "无"
         decomp_disp = f"不可执行（已安装 {plats}；主机 {decomp.get('host_os')}/{decomp.get('host_arch')}）"
@@ -1852,6 +1858,7 @@ def render_env_report(doc: Dict[str, Any]) -> str:
             ["Ghidra analyzeHeadless", tools.get("ghidra_headless") or "缺失（有可迁移 .s 时阶段 3 询问）"],
             ["Ghidra 原生反编译器", decomp_disp],
             ["qemu-x86_64（x86_64 反编译器仿真用）", tools.get("qemu_x86_64") or "缺失"],
+            ["binfmt_misc qemu-x86_64", "已注册" if (decomp.get("binfmt_x86_64")) else "未注册"],
             [
                 "天秤源码优化工具 (tiancheng)",
                 f"{tools['tiancheng']['path']} ({tools['tiancheng'].get('version') or '版本未知'})"

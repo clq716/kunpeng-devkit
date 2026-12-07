@@ -304,6 +304,21 @@ def _platform_family(dir_name: str) -> str:
     return (dir_name or "").split("_", 1)[0].lower()
 
 
+def _binfmt_x86_64_registered() -> bool:
+    """Whether binfmt_misc can run x86_64 ELF binaries transparently on this host."""
+    base = Path("/proc/sys/fs/binfmt_misc")
+    if not base.is_dir():
+        return False
+    for name in ("qemu-x86_64", "qemu-x86_64-static"):
+        entry = base / name
+        try:
+            if entry.is_file() and "enabled" in entry.read_text(encoding="utf-8", errors="ignore"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def decompiler_status(headless: Optional[str]) -> Dict[str, Any]:
     """Whether Ghidra's native `decompile` process can run on this host.
 
@@ -322,6 +337,7 @@ def decompiler_status(headless: Optional[str]) -> Dict[str, Any]:
         "available": [],
         "native_path": None,
         "qemu_x86_64": shutil.which("qemu-x86_64"),
+        "binfmt_x86_64": _binfmt_x86_64_registered(),
     }
     if not headless:
         out["status"] = "missing"
@@ -354,15 +370,25 @@ def decompiler_status(headless: Optional[str]) -> Dict[str, Any]:
         out["native_path"] = native[0]["path"]
         return out
     out["status"] = "foreign"
-    if host_os == "linux" and host_arch == "aarch64" and any(
-        f["arch"] == "x86_64" and f["os"] == "linux" for f in found
-    ):
-        out["emulation"] = (
-            "qemu-x86_64 present; register binfmt_misc so the x86_64 decompile binary runs "
-            "transparently, otherwise decompilation fails at runtime"
-            if out["qemu_x86_64"]
-            else "no qemu-x86_64 on this host; the x86_64 decompile binary cannot execute"
-        )
+    x86_linux = [f for f in found if f["arch"] == "x86_64" and f["os"] == "linux"]
+    if host_os == "linux" and host_arch == "aarch64" and x86_linux:
+        out["emulation_path"] = x86_linux[0]["path"]
+        if out["qemu_x86_64"] and out["binfmt_x86_64"]:
+            out["status"] = "emulated"
+            out["emulation"] = (
+                "qemu-x86_64 + binfmt_misc registered; the x86_64 decompile binary runs "
+                "transparently, expect slower decompilation"
+            )
+        elif out["qemu_x86_64"]:
+            out["emulation"] = (
+                "qemu-x86_64 present but binfmt_misc has no qemu-x86_64 entry; register it or "
+                "run the decompile step on an x86_64 host before relying on Ghidra"
+            )
+        else:
+            out["emulation"] = (
+                "no qemu-x86_64 on this host; the x86_64 decompile binary cannot execute, "
+                "run the decompile step on an x86_64 host or skip Ghidra"
+            )
     return out
 
 
@@ -385,7 +411,7 @@ def discover_ghidra_env(
         missing.append(f"java_version_lt_{release['java_min_major']}")
     if not ghidra_path:
         missing.append("ghidra_headless")
-    elif decomp["status"] != "native":
+    elif decomp["status"] not in ("native", "emulated"):
         missing.append(f"decompiler_{decomp['status']}")
 
     return {

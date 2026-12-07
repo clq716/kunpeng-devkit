@@ -63,7 +63,7 @@ python3 -B "$SKILL_DIR/scripts/host_tool_discovery.py" --manifest /opt/kunpeng-m
 | :--- | :--- |
 | `java` / `java_version_lt_<N>` | 装该 Ghidra 版本要求的 JDK（`<N>` 取自包内 `Ghidra/application.properties` 的 `application.java.min`）并登记 |
 | `ghidra_headless` | 解压发行包并登记 `ghidra_headless` |
-| `decompiler_foreign` | 包内反编译器与主机架构不匹配：装 `qemu-x86_64` + `binfmt_misc`，或确认跳过 |
+| `decompiler_foreign` | 包内反编译器与主机架构不匹配：装 `qemu-x86_64` 并注册 `binfmt_misc`（就绪后 `decompiler.status` 变 `emulated`），或在 x86_64 主机执行反编译后回传，或确认跳过 |
 | `decompiler_missing` | 包内没有反编译器，换官方发行包 |
 
 登记后必须重跑阶段 1 预检（`--stage-reports 1`）刷新 `preflight.json`，否则 `state_manager.py confirm` 仍会因未就绪而阻断。

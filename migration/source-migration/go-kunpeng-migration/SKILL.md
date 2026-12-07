@@ -219,6 +219,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | 汇编包含 `SYSCALL`/`SVC` 或直接 Linux 系统调用封装 | [linux-syscall-abi.md](source-migration-scan/references/plan9/linux-syscall-abi.md) |
 | 编写复杂状态机、排查向量化诊断、栈深或调优 SVE | [arm64-performance-patterns.md](source-migration-scan/references/plan9/arm64-performance-patterns.md)、[sve-idioms.md](source-migration-scan/references/plan9/sve-idioms.md)、`playbooks/*.md` |
 | 获取非标准核初版 C（上游 C 嗅探、`go2c` 判定或 Ghidra 反编译） | [c-source-generation.md](source-migration-scan/references/plan9/c-source-generation.md) |
+| 走 Ghidra 路线，需要定位 ELF 链接、伪 C 生成、修复或超时失败 | [ghidra-decompile-pipeline.md](source-migration-scan/references/plan9/ghidra-decompile-pipeline.md) |
 | C 种子已落盘，需用天秤取得 NEON/SVE 向量化候选或基于候选继续优化 | [tiancheng-vectorization.md](source-migration-scan/references/plan9/tiancheng-vectorization.md) |
 | 查询特定 amd64→arm64 指令等价写法 | 直接运行 `scripts/isa_lookup.py` 查询 CSV（禁止手翻大表） |
 | 遇到编译、链接、`-race` 或 Go 1.16 `asm` 报错 | [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md) |
