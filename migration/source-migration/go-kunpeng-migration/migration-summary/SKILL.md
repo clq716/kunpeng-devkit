@@ -77,7 +77,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" -
 - 2 依赖分析与静态兼容性评估：<XX分XX秒>
 - 3 汇总待确认项与条件确认：<XX分XX秒>
 - 4 基线构建与热点排序：<XX分XX秒>
-- 5 并行 Worktree 与快筛验证：<XX分XX秒>
+- 5 按包迁移与分层验证：<XX分XX秒>
 - 6 全仓回归与验收：<XX分XX秒>
 - 7 报告、补丁与交付：<XX分XX秒>
 

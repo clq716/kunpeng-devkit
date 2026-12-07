@@ -52,8 +52,9 @@ metadata:
 - `lightweight` 路径：仅当项目为纯 Go 或仅含静态 `hw-probe`（无任何可迁移 `amd64` `.s`）时适用；完成构建标签并闭合阶段 4 后直接进入阶段 6 回归。
 - `perf-kernel` 路径：
   - 先执行 `go_verify_gate.py profile` 采集各包热度覆盖率（`profile_coverage.json`），再调用 `state_manager.py prioritize --profile-report ...` 仅作优先级排序（严禁剪枝回退纯 Go）。
-  - 随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 通过 `next-batch`（`package_batches` 按包整组认领）+ `wt-add/wt-merge` 并行推进。
-  - 包内各 `.s` 先跑 `pkg --stage fast` + `screen` ABBA，全部胜出后合并跑 1 次 `pkg --stage full`（可重复传 `--asm-file`）+ 加锁 `final` ABBA。
+  - 随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进：
+    先跑 1 次 `plan9-cfg/prepare.py`，再循环 `next-batch --max-parallel 1` 逐包认领并按 `briefs.md` 复用 `$SKILL_DIR/assets/plan9-arm64/` 资产（严禁派发子 Agent 或新建 worktree）。
+  - 包内各 `.s` 先跑 `pkg --stage fast` + `screen` ABBA，全部胜出后合并跑 1 次 `pkg --stage full`（可重复传 `--asm-file`）+ `final` ABBA，并立刻 `entry` 落盘。
 
 ## 5. 残留检查（阶段 6 由 `state_manager.py gate` 自动校验）
 

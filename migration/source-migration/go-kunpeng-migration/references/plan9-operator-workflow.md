@@ -2,11 +2,11 @@
 
 `avo` 与 Sonic Native 路线见 [avo-generation.md](../source-migration-scan/references/avo-generation.md) 与 [native-loader-migration.md](../source-migration-scan/references/native-loader-migration.md)。
 
-## 0. 包级并行与三级预算
+## 0. 单 Agent 按包串行与三级预算
 
 - 强制 ARM64 汇编改造：除静态 `hw-probe` 外，所有 `amd64` `.s` 必须交付 `*_arm64.s`，严禁标为 `pure-go-verified` / `na`。
-- 无基准补充：先在独立 worktree 运行 `go_verify_gate.py render-bench --preflight "$WORK_DIR/reports/preflight.json"` 生成 `16B..256KB`（含 VL 派生长度）微基准。
-- 按包并行：待迁目标 `>= 2` 时，主控通过 `next-batch --max-parallel 4` + `wt-add` 认领包组，同包共享 1 次完整门禁（`--reuse-receipt`），测速加锁 `bench.lock`，严禁生成 `CONTINUATION_NOTES.md`。
+- 无基准补充：先在 `$PROJECT_ROOT` 运行 `go_verify_gate.py render-bench --preflight "$WORK_DIR/reports/preflight.json"` 生成 `16B..256KB`（含 VL 派生长度）微基准。
+- 按包串行：单 Agent 在 `$PROJECT_ROOT` 内用 `next-batch --max-parallel 1` 逐包串行推进（禁子 Agent/worktree）；同包共享 1 次完整门禁（`--reuse-receipt`），每包完成即 `entry` 落盘并提交本地检查点，严禁生成 `CONTINUATION_NOTES.md`。
 - 三级预算：`fast_path=true` 限时 `10m`；`≤ 1000` 行首轮 screen 胜出（`geomean ≤ 0.95`）即定稿，限时 `20m`；`> 1000` 行最多 `2` 轮（限时 `40m`），首轮胜出即停。
 
 ## 1. 资产目录（按需选用）
@@ -19,7 +19,7 @@
 
 ```bash
 S="$SKILL_DIR/scripts"
-python3 -B "$S/plan9-cfg/prepare.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"
+python3 -B "$S/plan9-cfg/prepare.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"  # 进入阶段 5 执行 1 次
 python3 -B "$S/plan9-cfg/run.py" --extractor "$WORK_DIR/build/plan9-cfg/plan9-cfg" \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --amd64 "$ASM_FILE" --project-go "$PROJECT_GO" --tag "$TARGET_SLUG"
 python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
@@ -27,8 +27,9 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
   --output-md "$WORK_DIR/reports/${TARGET_SLUG}_briefs.md"
 ```
 
-* 核对 `Distinct Primary Families` 与 `simd_profile`：按 `matched_templates` 与 `refactor_strategy` 套用 SIMD 骨架，并保留 `safe`/`unsafe` 独立边界（仅合并 `_bmi2` 等分身）。
-* 多目标并行必须传 `run.py --tag <slug>`；涉及宿主偏移先跑 `go_layout_probe.py inspect`，含 `GC SAFETY ALERT` 时回迁 Go 层。
+* 先读 `*_briefs.md`（不整份读大 `.s` 或 `cpg.json`），核对 `Distinct Primary Families`、`simd_profile`、`matched_templates` 与 `refactor_strategy`；
+  直接读取 `$SKILL_DIR/assets/plan9-arm64/` 对应 `templates/`、`building-blocks/`、`standard-kernels/` 与 `playbooks/`，保留 `safe`/`unsafe` 独立边界（仅合并 `_bmi2` 等分身）。
+* 多目标须传 `run.py --tag <slug>` 区分产物目录；涉及宿主偏移先跑 `go_layout_probe.py inspect`，含 `GC SAFETY ALERT` 时回迁 Go 层。
 
 ## 3. Step 2 & 3：Clang `c2plan9.py` 生成与健康检查
 
@@ -40,6 +41,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
 | `≤ 60` 行无循环短存根 | 精简手写 Plan 9 或 `c2plan9` | 除 `hw-probe` 外均须交付并验证 `*_arm64.s` |
 
 - 编译与自动降级：`c2plan9.py` 默认 `--opt-level auto`、`--mtune auto`（`-mtune=tsv110`）与 `--align-loops 64`（`PCALIGN $64`）；遇 `CODE_BLOAT`/`REG_SPILL`/`HOT_LOOP_SPILL` 自动对比 `-O2`/`-Os`。
+  引用内置头文件时传 `-I "$SKILL_DIR/assets/plan9-arm64/building-blocks" -I "$SKILL_DIR/assets/plan9-arm64/templates"`。
 - 关键告警处理：
   - `NARROW_CAST`：对照 amd64 源宽度（`MOVL` 对应 `uint32_t`），严禁截断游标。
   - `HOT_LOOP_CALL` / `HOT_LOOP_SPILL`：优先内联热点助手或缩减热状态变量，未消除需记入 `entry --note`。
@@ -56,45 +58,43 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
      python3 -B "$S/go_verify_gate.py" render-diff --family <cases.json 里的 family> --package "$PKG_NAME" \
        --test-name "Test${SYMBOL}Diff" --preflight "$WORK_DIR/reports/preflight.json" \
        --reference <参考适配器> --actual <候选适配器> --storage-mode states|calls \
-       --out "$WORKER_TREE/$PKG_REL/${SYMBOL}_diff_test.go"
+       --out "$PROJECT_ROOT/$PKG_REL/${SYMBOL}_diff_test.go"
      ```
-     适配器签名 `func(length int, scenario string, seed int64) (run func() T, storage []interface{})`；
-     无可写状态时省略 `--reference`/`--actual`/`--storage-mode`，改传 `--calls '<Go 代码块>'`。
+     适配器签名 `func(length int, scenario string, seed int64) (run func() T, storage []interface{})`；无可写状态时省略 `--reference`/`--actual`/`--storage-mode`，改传 `--calls '<Go 代码块>'`。
      生成后按提示用 `KP_DIFF_MANIFEST` 跑一次，并把清单传给 `pkg --stage full`。
    - 运行差分对比、`go_verify_gate.py render-guard --preflight ...` 与（仅 SVE）并发压测；输入必须来自纯 Go 基线或冻结语料。
      `render-guard` 与 `render-bench` 传 `--preflight` 后会按主机 `sve_vl_bytes` 追加 `VL±1`、`2VL±1`、`3VL` 与页边界长度。
-   - 执行单包快筛：`go_verify_gate.py pkg --stage fast --project-root "$WORKER_TREE" --work-dir "$WORK_DIR" --pkg "$PKG_REL"`，
+   - 执行单包快筛：`go_verify_gate.py pkg --stage fast --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --pkg "$PKG_REL"`，
      附带 `--asm-file "$ASM_ARM64_REL" --go "$PROJECT_GO" --out "$FAST_JSON"`。
    - `FAST_JSON` 是快筛回执路径，须避开默认回执 `build/verify/pkg_<包名>_gate.json`；默认回执只留给 `--stage full`，不传 `--out`。
 2. ABBA 脚手架与快筛：
-   - 生成候选树与验证清单（树只读，放在 `$WORK_DIR/build/verify/abba/$WORKER_ID/`，不得放进 `$WORK_DIR/wt/`）：
+   - 生成候选树与验证清单（只读候选树放 `$WORK_DIR/build/verify/abba/$PKG_SLUG/`，不得放进 `$PROJECT_ROOT` 或 `$WORK_DIR/wt/`）：
      ```bash
-     python3 -B "$S/plan9_verify_entries.py" scaffold --tree "$WORKER_TREE" --output "$WORK_DIR/build/verify/abba/$WORKER_ID" \
+     python3 -B "$S/plan9_verify_entries.py" scaffold --tree "$PROJECT_ROOT" --output "$WORK_DIR/build/verify/abba/$PKG_SLUG" \
        --candidate "$PKG_REL:$SYMBOL:arm64-scalar:scalar:$ASM_SCALAR" \
        --candidate "$PKG_REL:$SYMBOL:arm64-neon:neon:$ASM_NEON"
      ```
      `tier` 取 `scalar|neon|sve`；测试与 benchmark 自动发现，可用 `--tests` / `--benchmarks` 覆盖。
    - 快筛（`--output` 必须是新目录）：
      ```bash
-     python3 -B "$S/plan9_verify_entries.py" run --spec "$WORK_DIR/build/verify/abba/$WORKER_ID/entries.json" \
+     python3 -B "$S/plan9_verify_entries.py" run --spec "$WORK_DIR/build/verify/abba/$PKG_SLUG/entries.json" \
        --mode screen --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock" \
-       --output "$WORK_DIR/build/verify/abba/screen/$WORKER_ID"
+       --output "$WORK_DIR/build/verify/abba/screen/$PKG_SLUG"
      ```
-   - 落选时先读 `plan9_verify_entries.py feedback --spec .../screen/$WORKER_ID/results.json`，按比值与 `perf_stat` 在预算内调优：
+   - 落选时先读 `plan9_verify_entries.py feedback --spec .../screen/$PKG_SLUG/results.json`，按比值与 `perf_stat` 在预算内调优：
      热字段进局部标量、64-bit `tail64` 续装、`ctz` 移出循环、`--opt-level O2/Os`、单流 4/8B 打包写回。
-   - 最多再改 2 轮，每轮在 worktree 提交，保留最优正确版本。
+   - 最多再改 2 轮，每轮在 `$PROJECT_ROOT` 做一次本地 git commit 检查点，保留最优正确版本。
 3. 完整验证与登记：
    - 同包全部 `.s` 胜出后统一跑 1 次 `go_verify_gate.py pkg --stage full`（带 `--diff-manifest` 或 `--diff-mode fixed-size|float-ulp`）；同包后续 `.s` 传 `--reuse-receipt`（包源码摘要变化时自动重跑）。
    - 加锁 final（默认上限 `32` 负载，可选 `--perf-stat`）：
      ```bash
-     python3 -B "$S/plan9_verify_entries.py" run --spec "$WORK_DIR/build/verify/abba/$WORKER_ID/entries.json" \
+     python3 -B "$S/plan9_verify_entries.py" run --spec "$WORK_DIR/build/verify/abba/$PKG_SLUG/entries.json" \
        --mode final --rounds-adaptive --gomaxprocs 1 --lock-file "$WORK_DIR/build/bench.lock" \
-       --output "$WORK_DIR/build/verify/abba/final/$WORKER_ID"
+       --output "$WORK_DIR/build/verify/abba/final/$PKG_SLUG"
      ```
    - `< 128B` 退化 `> 3%` 时补 `cutoff` 并传 `--cutoff-applied`。
-   - 主控在所有 worker 完成后合并（每个结果文件单独传一个 `--input`，不可对单次 `--input` 展开通配符；`final` 同理）：
-     `plan9_verify_entries.py merge --input .../screen/<w1>/results.json --input .../screen/<w2>/results.json --output .../screen/results.json`。
-   - 再逐入口执行 `state_manager.py entry --gate-receipt ... --abba-receipt screen=... --abba-receipt final=... --selected-isa <入选 tier>`。
-   - 阶段 6 门禁核对：入选候选不是纯 Go 基线；选型理由为 `strict_win` 或 `geomean_win_with_micro_outlier`；
-     微输入退化已用 `cutoff` 或 `--exempt-reason` 处置；`selected_isa` 与入选 tier 一致；SIMD 内核交标量档须有实测胜出证据；`pkg` 回执后源码未变。
+   - 全部包完成后合并到评测固定路径（单包也执行；每包结果文件单独传一个 `--input`，不可对单次 `--input` 展开通配符；`final` 同理）：
+     `plan9_verify_entries.py merge --input .../screen/<pkg1>/results.json --input .../screen/<pkg2>/results.json --output .../screen/results.json`。
+   - 逐包完成后逐入口执行 `state_manager.py entry --gate-receipt ... --abba-receipt screen=... --abba-receipt final=... --selected-isa <入选 tier>` 落盘，再做包级 git commit。
+   - 阶段 6 门禁核对：入选候选非纯 Go 基线；选型理由为 `strict_win` 或 `geomean_win_with_micro_outlier`；微输入退化已用 `cutoff` 或 `--exempt-reason`；`selected_isa` 与入选 tier 一致；SIMD 核交标量档须有实测依据；`pkg` 后源码未变。
    - 提交全仓门禁前清除 `*_probe_test.go`、`*_debug_*_test.go`、`*_tier_bench_test.go`（残留探针用 `go_layout_probe.py cleanup --project-root "$PROJECT_ROOT"` 清理）。

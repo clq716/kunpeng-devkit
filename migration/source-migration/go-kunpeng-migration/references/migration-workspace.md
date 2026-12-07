@@ -1,6 +1,6 @@
 # 原始源码隔离与补丁交付
 
-全部 7 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在 `PROJECT_ROOT="$WORK_DIR/source"` 或工作目录内独立副本中执行。将该约束传给任何子 Agent 和委托工具。
+全部 7 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在 `PROJECT_ROOT="$WORK_DIR/source"` 或工作目录内独立副本中执行。将该约束传给任何委托工具（如独立 C/C++ 委托）。
 
 ## 初始化与续跑
 
@@ -33,25 +33,18 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,devkit}
 - 需要写入的依赖、子仓库和工具输出一律放到 `WORK_DIR`，从副本解析并重新绑定路径；临时重定位仅用于验证，交付配置保持可移植。
 - 运行 Go 命令时指定工作目录内的 `GOCACHE`、`GOMODCACHE` 和项目所需的 `GOWORK`。执行前无法确认写入范围的命令先修正路径。
 
-## 并行 Worker 工作树（阶段 5 按包并行）
+## 包级检查点与保留的 worktree 命令
 
-当多个独立 Go 包在阶段 5 并发推进时，基于 `PROJECT_ROOT="$WORK_DIR/source"` 的独立 Git 仓库按包分配轻量 worktree（共享对象库与 `GOCACHE`）：
+阶段 5 默认由单 Agent 直接在 `PROJECT_ROOT="$WORK_DIR/source"` 内按包串行推进，每完成一包在副本内做一次本地 git commit 作为回退检查点，不再派发子 Agent 或创建 worktree 并行修改。
+
+`migration_workspace.py` 保留 `wt-add`、`wt-merge` 与 `wt-clean` 子命令以兼容旧任务续跑。若续跑旧任务时 `$WORK_DIR/wt/` 仍有残留 worktree，阶段 6 回归前先清理（`$WORK_DIR/wt/` 非空时 `patch` 会拒绝导出）：
 
 ```bash
-# 1. 创建独占 worktree（$WORK_DIR/wt/<worker_id>）
-WORKER_TREE=$(python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-add \
-  --source "$SOURCE_ROOT" --work-dir "$WORK_DIR" --name "$WORKER_ID")
-
-# 2. Worker 验证完成后干净合入并删除 worktree（冲突时立即报错保留现场）
-python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-merge \
-  --source "$SOURCE_ROOT" --work-dir "$WORK_DIR" --name "$WORKER_ID"
-
-# 3. 异常残留或阶段 6 回归前统一清理
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-clean \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 ```
 
-ABBA 候选树由 `plan9_verify_entries.py scaffold` 建在 `$WORK_DIR/build/verify/abba/<worker_id>/trees/`，只读，且不得放进 `$WORK_DIR/wt/`（该目录非空时 `patch` 拒绝导出）。
+ABBA 候选树由 `plan9_verify_entries.py scaffold` 建在 `$WORK_DIR/build/verify/abba/<pkg_slug>/trees/`，只读，且不得放进 `$WORK_DIR/wt/`（该目录非空时 `patch` 拒绝导出）。
 
 ## 校验与导出（阶段 7）
 

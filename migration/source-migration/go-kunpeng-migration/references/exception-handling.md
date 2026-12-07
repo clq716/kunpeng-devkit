@@ -27,6 +27,6 @@
 | `state_manager.py gate` 报 `package sources changed since pkg gate receipt` | `pkg` 回执之后又改了包源码。 | 重跑 `go_verify_gate.py pkg --stage full` 与 final ABBA，再重新 `entry` 登记 |
 | `state_manager.py gate` 报 `ABBA evidence has no tier` | 手写验证清单没有 `tier`。 | 用 `plan9_verify_entries.py scaffold` 重建 `entries.json` 并重跑 ABBA |
 | 残留 `zz_go_layout_probe_test.go` | 探针进程被强杀或用了 `--keep-probe`。 | `go_layout_probe.py cleanup --project-root "$PROJECT_ROOT"` |
-| `migration_workspace.py wt-merge` 冲突 | 保持现场中止合并，定位冲突文件手动解决。 | 解决后重跑 `pkg --stage fast/full` |
+| 续跑旧任务执行 `migration_workspace.py wt-merge` 冲突 | 保持现场中止合并，定位冲突文件手动解决。 | 解决后重跑 `pkg --stage fast/full` |
 | 含独立 C/C++ 但未安装 `cpp-kunpeng-migration` | 将该项记为阻塞项并停止 C/C++ 适配，见 [cpp-delegation.md](../source-migration-scan/references/cpp-delegation.md)。 | 安装同级 Skill 后从阶段 4 继续 |
 | 同一错误连续 3 次修复无进展或总尝试超 20 次 | 停止自动重试，汇总报错日志与已试措施请求用户介入。 | 不得跳过失败直接导出补丁 |
