@@ -23,5 +23,5 @@
 | `c2plan9.py` 缺 Clang、报签名错位或外部 `BL` 调用 | 缺 Clang 时在 阶段 3 询问安装授权；签名错位按提示对齐 Go/C 位宽；外部 `BL` 须移回 Go 宿主层（同文件 `static` 慢路径辅助函数已默认自动支持，合并栈深须 `<= 512B`）。 | 对齐签名或消除外部调用后重跑 `c2plan9.py` |
 | `plan9_verify_entries.py` 噪声大或 `<128B` 退化 `> 3%` | 切 `--rounds-adaptive` 加锁复测；非单调用短核补长度 `cutoff` 并传 `--cutoff-applied`。 | 不得退回纯 Go |
 | `migration_workspace.py wt-merge` 冲突 | 保持现场中止合并，定位冲突文件手动解决。 | 解决后重跑 `pkg --stage fast/full` |
-| 含独立 C/C++ 但未安装 `cpp-kunpeng-migration` | 将该项记为阻塞项并停止 C/C++ 适配，见 [cpp-delegation.md](../source-migration-scan/references/cpp-delegation.md)。 | 安装同级 Skill 后重跑 阶段 5 |
+| 含独立 C/C++ 但未安装 `cpp-kunpeng-migration` | 将该项记为阻塞项并停止 C/C++ 适配，见 [cpp-delegation.md](../source-migration-scan/references/cpp-delegation.md)。 | 安装同级 Skill 后从阶段 4 继续 |
 | 同一错误连续 3 次修复无进展或总尝试超 20 次 | 停止自动重试，汇总报错日志与已试措施请求用户介入。 | 不得跳过失败直接导出补丁 |

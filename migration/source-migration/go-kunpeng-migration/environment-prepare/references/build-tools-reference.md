@@ -1,6 +1,6 @@
 # 构建工具下载与环境参考
 
-环境安装时优先使用内部定制包（若已提供），否则使用官方或国内镜像链接，并显式设置国内代理（禁止直连 `go.dev`、`proxy.golang.org` 或直接裸连 `github.com` 下载慢）：
+环境安装时优先使用内部定制包（若已提供），否则使用官方或国内镜像链接，并显式设置国内代理。国内网络直连 `go.dev`、`proxy.golang.org` 或裸连 `github.com` 很慢，禁止使用：
 - Go tarball：首选 `https://mirrors.aliyun.com/golang/`，备选 `https://golang.google.cn/dl/`。
 - GitHub Releases：在官方链接前加 `https://ghfast.top/` 或 `https://gh-proxy.com/`（失效时切换）。
 - `go mod download` / `go install`：显式指定 `GOPROXY=https://goproxy.cn,https://goproxy.io`。

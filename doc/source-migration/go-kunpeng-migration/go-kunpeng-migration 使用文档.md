@@ -1,4 +1,4 @@
-# `go-kunpeng-migration` 使用文档（v8.1）
+# `go-kunpeng-migration` 使用文档（v8.7）
 
 把仓库下的 `migration/source-migration/go-kunpeng-migration` 整个目录复制到用户级或项目级 skills 目录即可使用（目录内已包含 `environment-prepare`、`dependency-analysis`、`source-migration-scan`、`sourcecode-build-verify`、`migration-summary` 5 个子 Skill）。
 
@@ -62,7 +62,7 @@
 | 阶段 1 环境检测与准备 | 运行只读预检脚本采集 CPU ISA、Go/Clang/DevKit 工具链、构建系统与磁盘 | `preflight.json`、`environment_check_report.md`、`stage_1_pending_items.md` |
 | 阶段 2 依赖分析与静态评估 | 复用预检结果产出逐模块静态结论、汇编与标签清单、待确认项与待切换清单 | `dependency_analysis_<项目名>.md`、`stage_2_pending_items.md`、`stage_2_switch_list.md` |
 | 阶段 3 汇总确认与依赖切换 | 合并两份待确认项一次问清，逐项确认后登记免检清单并在副本内切换依赖、校验与回滚，最后锁定路径 | `migration_state.json`、`user_decisions.md`、`kunpeng_confirmed.md` |
-| 阶段 4 基线与排序 | 按条件运行 DevKit 扫描，修复 CGO、构建配置、`accel-tag` 与负向标签互斥使 arm64 基线过编；算子路径运行采样排序 | `profile_coverage.json` |
+| 阶段 4 基线与排序 | 按条件运行 DevKit 扫描，修复 CGO、构建配置、`accel-tag` 与负向标签互斥使 arm64 基线编译通过；算子路径运行采样排序 | `profile_coverage.json` |
 | 阶段 5 并行迁改验证 | 按包认领并派发 worktree；命中 `templates/` 或 `standard-kernels/` 优先复用，否则经 `c2plan9.py` 生成并按先 `fast + screen` 后 `full + final` 验收 | `*_arm64.s`、单包与 ABBA 回执 |
 | 阶段 6 全仓回归与验收 | 清理临时探针与 worktree，执行双架构编译/vet、全仓非竞态回归、`short -race` 与负向标签回归，再跑 `state_manager.py gate` 放行 | `repo_gate_receipt.json`、`migration_state.json` 的 `gate` |
 | 阶段 7 报告、补丁与交付 | `state_manager.py render` 生成总结报告与算子报告，`migration_workspace.py patch` 导出补丁，闭合阶段 7 后按固定结构输出交付回复 | `migration_summary_report.md`、`plan9_operator_optimization_report.md`、`user_decisions.md`、`migration.patch` |
@@ -70,14 +70,15 @@
 三条执行路径在阶段 3 锁定后严禁擅自切换：
 - `perf-kernel`：含可迁移 `amd64` `.s` 汇编（或含生成器但用户选择用内置 `c2plan9` 改造），阶段 5 为所有可迁移 `.s` 产出并验证 `*_arm64.s`，不回退纯 Go。
 - `generator`：含 `avo` 或 Native Loader 生成器且用户选择走原生成器路线，生成器产物由对应工具重新生成，同仓其余手写 `.s` 仍走 `c2plan9` 流程。
-- `lightweight`：纯 Go 项目或仅含静态 CPU 能力探测 `hw-probe`（无任何可迁移计算 `.s`），阶段 4 修完构建标签后直接进入阶段 6，验收通过后进阶段 7。
+- `lightweight`：纯 Go 项目或仅含静态 CPU 能力探测 `hw-probe`（无任何可迁移计算 `.s`），阶段 4 修完构建标签后跳过阶段 5 直接进入阶段 6，验收通过后进阶段 7。
 
 ## 5. 工作目录、产物与续跑
 
 统一工作目录位于：`/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks/<源码目录名>-<YYYYMMDD-HHMMSS>`（同秒重名追加 `-2`、`-3`）。原始 `SOURCE_ROOT` 全程只读，所有修改均在 `$WORK_DIR/source` 副本及其 worktree 中完成。
 
 正常结束时的核心交付物位于 `$WORK_DIR/reports/`：
-- `migration_summary_report.md`：兼容修改清单、双架构编译/测试结果及交付核对状态。
+- `migration_summary_report.md`：重要提示与建议、各阶段执行时长、待验证与未实测项、修改文件清单、依赖切换与迁移过程摘要。
+- `user_decisions.md`：阶段 3 的逐条用户决策（问题、选择与备注）。
 - `plan9_operator_optimization_report.md`：各目标包、`*_arm64.s` 产出情况及 `benchstat` 性能对比。
 - `migration.patch`：基于初始基线的全量文本补丁，交付前会逐字节复核 `SOURCE_ROOT` 未被改动。
 

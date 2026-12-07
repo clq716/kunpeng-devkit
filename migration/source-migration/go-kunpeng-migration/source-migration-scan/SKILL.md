@@ -19,9 +19,9 @@ metadata:
     - 具体报错可查 [generic-kunpeng-migration-index.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-index.md)。
     - 缺失 DevKit 且获 阶段 3 授权后，参见 [devkit-download.md](references/devkit-download.md)。
 
-## 2. 按 阶段 3 锁定路线处理生成器
+## 2. 按阶段 3 锁定的路径处理生成器
 
-按 阶段 3 写入 `migration_state.json` 的 `track` 和 `decisions.generator_route` 执行（该选择优先于目标仓库 `AGENTS.md` 的默认约定，严禁未经确认擅自切轨）：
+按阶段 3 写入 `migration_state.json` 的 `track` 和 `decisions.generator_route` 执行（该选择优先于目标仓库 `AGENTS.md` 的默认约定，严禁未经确认擅自切换路径）：
 * `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md) 仅通过 `asm2arm_tool` 生成并接入 NEON / 按需 SVE 产物，不手改生成物。
 * `generator_route == avo`（且 `track == generator`）：按 [avo-generation.md](references/avo-generation.md) 对 `generated_by == avo` 目标重新生成 `*_arm64.s`；同仓非 `avo` 手写 `.s` 仍进第 4 节 `c2plan9` 流程。
 * `generator_route == skill-builtin`（或无生成器、`track == perf-kernel`）：所有可迁移 `.s` 直接走第 4 节 `c2plan9` 流程，保持原 `*_amd64.s` 不动，新增独立的 `*_arm64.s`，严禁擅自运行 `avo`。
@@ -48,12 +48,12 @@ metadata:
 ## 4. Plan 9 汇编迁移与优化（按热度顺序推进）
 
 基线构建通过后：
-- `lightweight` 轨：仅当项目为纯 Go 或仅含静态 `hw-probe`（无任何可迁移 `amd64` `.s`）时适用；完成构建标签后直接进入 阶段 6 回归。
-- `perf-kernel` 轨：
+- `lightweight` 路径：仅当项目为纯 Go 或仅含静态 `hw-probe`（无任何可迁移 `amd64` `.s`）时适用；完成构建标签并闭合阶段 4 后直接进入阶段 6 回归。
+- `perf-kernel` 路径：
   - 先执行 `go_verify_gate.py profile` 采集各包热度覆盖率（`profile_coverage.json`），再调用 `state_manager.py prioritize --profile-report ...` 仅作优先级排序（严禁剪枝回退纯 Go）。
   - 随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 通过 `next-batch`（`package_batches` 按包整组认领）+ `wt-add/wt-merge` 并行推进。
   - 包内各 `.s` 先跑 `pkg --stage fast` + `screen` ABBA，全部胜出后合并跑 1 次 `pkg --stage full`（可重复传 `--asm-file`）+ 加锁 `final` ABBA。
 
-## 5. 残留检查（由 `state_manager.py gate` 自动校验）
+## 5. 残留检查（阶段 6 由 `state_manager.py gate` 自动校验）
 
 涉及 CGO 时确认无未用 `#if defined(__x86_64__)` 隔离的 `_mm*`/`__m128`/`__m256`/`__m512` 与 `__asm__` 残留；所有非 CGO Go 包目录下不得遗留 `.c` 源码文件（C 源码统一存放于 `$WORK_DIR/build/csrc/`）。两项均已由 `state_manager.py gate` 自动拦截。

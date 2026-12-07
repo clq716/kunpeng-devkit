@@ -17,21 +17,22 @@
 | Native 静态链接 | 生成配置、工具生成的 `.s` 与 Go 静态声明 | 用 `asm2arm_tool --mode SL` 生成并保留静态绑定 |
 
 ```bash
-rg --files --hidden -g '!.git' -g 'go.mod' -g 'go.work' -g 'Makefile' -g '*.mk' -g '*.sh' -g '*.tmpl' "$PROJECT_ROOT"
+mapfile -t NATIVE_CONFIG_FILES < <(rg --files --hidden -g '!.git' \
+  -g 'go.mod' -g 'go.work' -g 'Makefile' -g '*.mk' -g '*.sh' -g '*.tmpl' "$PROJECT_ROOT")
 if ((${#NATIVE_CONFIG_FILES[@]})); then
     rg -n 'sonic/loader|WrapGoC|loader\.Load|loader\.CFunc|asm2arm|asm2asm|go:generate|go:linkname|--mode|--goproto' -- "${NATIVE_CONFIG_FILES[@]}"
 fi
 ```
 
-记录存在性、模式（`JIT / SL / 混合 / 未知`）及已有 LLVM/Clang 版本，配置不足记为 `未知` 并交阶段 3 确认。本阶段不测试 Loader，也不下载或构建工具链。
+记录存在性、模式（`JIT / SL / 混合 / 未知`）、已有 LLVM/Clang 版本及工具仓库地址；模式或地址缺失时登记为待确认项，交阶段 3 确认。本阶段不测试 Loader，也不下载或构建工具链。
 
 ## 2. 阶段 4 & 5：获取工具与独立构建
 
-以下构建只在 `$WORK_DIR` 内进行，`SOURCE_ROOT` 保持只读。若环境未预装定制工具链或未设置仓库地址，先向用户询问工具仓库与支持 `--go-frame` 的定制 LLVM19 仓库地址，普通发行版 LLVM19 不能替代定制工具链：
+以下构建只在 `$WORK_DIR` 内进行，`SOURCE_ROOT` 保持只读。仓库地址取阶段 3 的确认结果；执行到此处仍缺 `asm2arm_tool` 或定制 LLVM19 的仓库地址时停下补问，不得自行猜测。普通发行版 LLVM19 不能替代定制工具链：
 
 ```bash
-ASM2ARM_REPO_URL="${ASM2ARM_REPO_URL:?请先向用户确认 asm2arm_tool 仓库地址}"
-CUSTOM_LLVM_URL="${CUSTOM_LLVM_URL:?请先向用户确认定制 LLVM19 仓库地址}"
+ASM2ARM_REPO_URL="${ASM2ARM_REPO_URL:?阶段 3 未确认 asm2arm_tool 仓库地址，先补问再继续}"
+CUSTOM_LLVM_URL="${CUSTOM_LLVM_URL:?阶段 3 未确认定制 LLVM19 仓库地址，先补问再继续}"
 CUSTOM_LLVM_BRANCH="${CUSTOM_LLVM_BRANCH:-hw_dev}"
 ASM2ARM_REPO_DIR="$WORK_DIR/downloads/asm2arm-repo"
 ASM2ARM_TOOL_DIR="$ASM2ARM_REPO_DIR/tools/asm2arm_tool"
@@ -84,8 +85,12 @@ mkdir -p "$NATIVE_OUTPUT" && "$TOOL_BUILD/asm2arm_tool" "${NATIVE_MODE_ARGS[@]}"
 
 检查清单：每个变体和模式使用独立空目录并核对产物非空且可解析；补齐 `arm64` 与既有 OS/`!noasm`/`!appengine` 等构建标签交集；运行时默认走 NEON，仅确认 CPU 特性满足时切换 SVE。
 
+登记：每个接入的 Native 入口用 `state_manager.py entry --route asm2arm ...` 记录；`generator_route=sonic-native` 时 `gate` 按该路线值免检 `c2plan9_generated`（`.abi0` 与双标签仍须登记），报告也据此识别 Native 产物。
+
 ## 4. 阶段 6 验证与阶段 7 交付处置
 
 执行双架构构建与鲲鹏目标机黑盒测试；缺少目标机时如实标记待验证，工具失败未解决时不得宣称完成。
 
-独立 C/C++ 编译错回到 [cpp-delegation.md](cpp-delegation.md)；Loader/ABI 错仅检查配置、模板、声明与 Loader 版本，修正输入后重跑 `asm2arm_tool`。若实际接入了 Native 产物，在最终摘要补充：`Native迁移优化仅支持鲲鹏平台运行。`
+独立 C/C++ 编译错回到 [cpp-delegation.md](cpp-delegation.md)；Loader/ABI 错仅检查配置、模板、声明与 Loader 版本，修正输入后重跑 `asm2arm_tool`。
+
+实际接入了 Native 产物时，最终摘要必须含「Native迁移优化仅支持鲲鹏平台运行。」；按第 3 节登记后，`state_manager.py render` 会自动写入。

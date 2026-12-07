@@ -3,10 +3,10 @@
 > 适用范围：`preflight.json` 含 `generators.avo` 非空，或 阶段 3 选定 `generator_route == avo` 时按需读取。
 > Sonic Native 见 [native-loader-migration.md](native-loader-migration.md)；Skill 内置算子路线见 [plan9-operator-workflow.md](../../references/plan9-operator-workflow.md)。
 
-## 1. 来源分类与轨道边界
+## 1. 来源分类与路径边界
 
 - 选定 `generator_route=avo`（`track=generator`）时，标有 `generated_by == avo` 的文件用 `avo` 重新生成，不手工修改生成结果；同仓其余手写 `.s` 仍走 `c2plan9` 流程。
-- 选定 `generator_route=skill-builtin`（`track=perf-kernel`）时，所有可迁移 `.s` 都走 Skill 内置的 `plan9-cfg` 和 `c2plan9` 流程，新增独立的 `*_arm64.s`，保持原 `*_amd64.s` 不动；严禁改跑 `avo`，也不要因为目标仓库自带 `AGENTS.md` 的提示私自切轨。
+- 选定 `generator_route=skill-builtin`（`track=perf-kernel`）时，所有可迁移 `.s` 都走 Skill 内置的 `plan9-cfg` 和 `c2plan9` 流程，新增独立的 `*_arm64.s`，保持原 `*_amd64.s` 不动；严禁改跑 `avo`，也不要因为目标仓库自带 `AGENTS.md` 的提示私自切换路径。
 
 ## 2. 阶段 2 & 3：静态识别与强制确认
 
@@ -26,9 +26,9 @@
 1. arm64 生成能力核实：核查生成器依赖模块（如 `go.mod` 中的 `avo` fork 或 arm64 lowering 参数）及可构建标志，写入验证日志。
 2. 再生成：以 `avo` 源文件为输入运行生成器，产出独立 `*_arm64.s` 与对应 Go 声明，头部补全 Go 1.16+ 双构建标签（`//go:build arm64 && !noasm` + `// +build arm64,!noasm`）并保持原 `amd64` 文件不变。
 3. 集成与登记：通过 `go_verify_gate.py pkg --stage full` 验证 `.abi0` 与双标签后，调用 `state_manager.py entry --route avo ... --gate-receipt ...` 登记。
-4. 生成失败切换：若该 `avo` 不支持 arm64 或生成失败，先执行 `state_manager.py` 的 `decision --id generator_route --choice skill-builtin` 和 `set-track --track perf-kernel`，再转入 阶段 5 的 `c2plan9` 流程，严禁回退纯 Go。
+4. 生成失败切换：若该 `avo` 不支持 arm64 或生成失败，先向用户说明原因并确认改用 Skill 内置能力，再执行 `decision --id generator_route --choice skill-builtin` 与 `set-track --track perf-kernel`，然后转入阶段 5 的 `c2plan9` 流程，严禁回退纯 Go。
 
-## 4. 阶段 6 验证与阶段 7 总结
+## 4. 阶段 5/6：验证与验收
 
-- 对 `avo` 产物与同仓其他 `*_arm64.s` 一并做差分比对、双架构回归（`go_verify_gate.py repo`）和 ABBA 测速（`plan9_verify_entries.py` 支持 `migration: "avo"`）。
-- 最后用 `state_manager.py gate` 校核：选定 `avo` 时，只对 `generated_by == avo` 的目标免检 `c2plan9_generated`，同仓其余 `> 60` 行手写 `.s` 仍必须走 `c2plan9`。
+- 阶段 5：对 `avo` 产物与同仓其他 `*_arm64.s` 一并做差分比对和 ABBA 测速（`plan9_verify_entries.py` 支持 `migration: "avo"`）。
+- 阶段 6：双架构回归（`go_verify_gate.py repo`）通过后用 `state_manager.py gate` 校核：选定 `avo` 时，只对 `generated_by == avo` 的目标免检 `c2plan9_generated`，同仓其余 `> 60` 行手写 `.s` 仍必须走 `c2plan9`。

@@ -20,7 +20,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" render \
   [--followup "<必须执行项>"] [--attention "<建议关注项>"]
 ```
 
-`render` 会重跑门禁校验（未通过直接拒绝），并写出三份文件：
+`render` 在存在迁移目标（`required_targets` 非空）时会重跑门禁校验，未通过直接拒绝；随后写出三份文件：
 
 | 文件 | 内容 |
 | :--- | :--- |
@@ -52,8 +52,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" -
 `migration_summary_report.md` 由 `state_manager.py render` 确定性生成，共十二节：
 
 1. 重要提示与建议：必须执行 / 建议关注 / 本次迁移产出。
-2. 各阶段执行时长：阶段 1–7 逐行加合计行；阶段 7 未闭合时显示「进行中」。
-3. 待验证与未实测项：非 arm64 主机、缺 repo 回执、缺 `compat_go`、未 profile 目标、ABBA 待验证、未知待验证依赖、x86 运行测试未执行。
+2. 各阶段执行时长：阶段 1–7 逐行加合计行；未闭合的阶段显示「进行中」，`lightweight` 路径跳过的阶段 5 显示「跳过」。
+3. 待验证与未实测项：非 arm64 主机、缺 repo 回执、缺 `compat_go`、未 profile 目标、ABBA 待验证与功能失败、未知待验证依赖、x86 运行测试未执行。
 4. 关键决策与用户确认。
 5. 强制迁移目标账本：行数、CPU 占比、路线、选定 ISA、c2plan9、ABI0、双标签、状态。
 6. Plan 9 入口迁移与优化选型明细。
@@ -72,8 +72,14 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" -
 ================ 鲲鹏迁移完成 ================
 状态：<阶段 6 验收通过>   总耗时：<XX分XX秒>（7 个阶段）
 
-【各阶段时长】
-- 1 环境检测与准备 / 2 依赖分析 / 3 确认与切换 / 4 基线与排序 / 5 并行验证 / 6 全仓回归与验收 / 7 报告与交付
+【各阶段时长】（耗时取报告「二、各阶段执行时长」，`lightweight` 路径的阶段 5 写「跳过」）
+- 1 环境检测与准备：<XX分XX秒>
+- 2 依赖分析与静态兼容性评估：<XX分XX秒>
+- 3 汇总待确认项与条件确认：<XX分XX秒>
+- 4 基线构建与热点排序：<XX分XX秒>
+- 5 并行 Worktree 与快筛验证：<XX分XX秒>
+- 6 全仓回归与验收：<XX分XX秒>
+- 7 报告、补丁与交付：<XX分XX秒>
 
 【产物】
 - 总结报告：$WORK_DIR/reports/migration_summary_report.md

@@ -6,7 +6,7 @@
 
 本委托依赖同级目录安装的 `cpp-kunpeng-migration` skill（`$SKILL_ROOT/../cpp-kunpeng-migration/SKILL.md`）。
 
-若该 skill 未安装，不得由 agent 自行替代执行 C/C++ 扫描适配；阶段 5 必须将此项记为阻塞并等待安装后重启。
+若该 skill 未安装，不得由 agent 自行替代执行 C/C++ 扫描适配；阶段 4 必须将此项记为阻塞并向用户说明，安装后从阶段 4 继续。
 
 ## 2. 传入子任务的上下文（使用绝对路径）
 

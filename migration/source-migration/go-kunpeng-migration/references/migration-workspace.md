@@ -53,14 +53,14 @@ python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-clean \
 
 ## 校验与导出（阶段 7）
 
-最终交付可直接省略 `--path`，由脚本自动对比起始基线收集全部新增、修改与删除的文本文件（测试专用缓存、C 源码须放于工作目录 `$WORK_DIR/build/` 而非副本内）；也可显式传多个 `--path` 过滤特定文件：
+最终交付可直接省略 `--path`，由脚本自动对比起始基线收集全部新增、修改与删除的文本文件（测试专用缓存、C 源码须放于工作目录 `$WORK_DIR/build/`，不得放进副本）；也可显式传多个 `--path` 过滤特定文件：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 ```
 
-脚本先校验原始源码的路径、权限和内容摘要，并联动 `state_manager.py gate` 检查无未结案目标（最终交付严禁使用 `--allow-partial`），再从临时副本起始快照生成 `$WORK_DIR/reports/migration.patch` 并检验可干净应用。二进制变动写入 `binary_files.txt`，子仓库改动单独归档。
+脚本先校验原始源码的路径、权限和内容摘要，并联动 `state_manager.py` 的门禁校验（迁移目标须全部完成，最终交付严禁使用 `--allow-partial`），再从临时副本起始快照生成 `$WORK_DIR/reports/migration.patch` 并检验可干净应用。二进制变动写入 `binary_files.txt`，子仓库改动单独归档。
 
 最终输出前再次核对原始源码，包括未跟踪文件和忽略文件：
 

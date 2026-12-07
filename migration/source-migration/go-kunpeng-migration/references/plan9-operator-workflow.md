@@ -54,6 +54,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
    - 运行差分对比 + `go_verify_gate.py render-guard` +（仅 SVE）并发压测；输入必须来自纯 Go 基线或冻结语料。
    - 默认差分清单须覆盖 `16B..256KB` 且至少含 1 个 `>= 1MiB` 用例（固定尺寸原语如哈希摘要可传 `--diff-mode fixed-size`）。
    - 执行单包快检：`go_verify_gate.py pkg --stage fast --project-root "$WORKER_TREE" --work-dir "$WORK_DIR" --pkg "$PKG_REL" --asm-file "$ASM_ARM64_REL" --go "$PROJECT_GO" --out "$FAST_JSON"`。
+   - `FAST_JSON` 是快筛回执路径，须避开默认回执 `build/verify/pkg_<包名>_gate.json`；默认回执只留给 `--stage full`，不传 `--out`。
 2. ABBA 快速筛选：
    - 运行 `plan9_verify_entries.py run --mode screen --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock"`（默认按尺寸与变体分层抽取 `--max-workloads 16`，需要全量传 `--max-workloads 0`）。
    - 若增益 `< 10%` 或未胜出，在预算内优先用 5 步调整：热字段进局部标量、64-bit `tail64` 续装、`ctz` 移出循环、`--opt-level O2/Os`、单流 4/8B 打包写回。

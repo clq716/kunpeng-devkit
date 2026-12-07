@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Single-source-of-truth migration state manager, release gate, and renderer (v8.6).
+"""Single-source-of-truth migration state manager, release gate, and renderer (v8.7).
 
-Consolidates 6-stage phase tracking, user decisions, mandatory per-target completion
+Consolidates 7-stage phase tracking, user decisions, mandatory per-target completion
 ledger (`required_targets` & `accel_tag_targets`), dependency switch ledger
 (`switch_items`), priority scheduling, release blocking gates, fix logs, and
 baseline-accurate summary report rendering in
@@ -1100,6 +1100,7 @@ def cmd_switch(args: argparse.Namespace) -> int:
         entry["files"] = list(args.files or [])
         entry["status"] = "planned"
         entry["planned_at"] = now_iso()
+        entry["note"] = args.note or entry.get("note", "")
         backup = _switch_backup_dir(args.work_dir, args.dep)
         backed: List[str] = []
         for rel in entry["files"]:
@@ -1649,12 +1650,18 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
         "| --- | --- | --- | --- |",
     ]
     total_seconds = 0
+    open_phases = False
     for ph_id in sorted(phases, key=lambda x: int(x) if x.isdigit() else 99):
         p = phases[ph_id]
         start_s = p.get("start", "")
         end_s = p.get("end", "")
-        if ph_id == DELIVERY_PHASE and not end_s:
-            duration = "进行中"
+        if p.get("skipped"):
+            duration = "跳过"
+        elif not start_s:
+            duration = "-"
+        elif not end_s:
+            duration = "已中止" if p.get("abort") else "进行中"
+            open_phases = True
         else:
             duration = fmt_duration(start_s, end_s)
             try:
@@ -1665,7 +1672,7 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
                 pass
         lines.append(f"| 阶段 {ph_id} | {start_s or '-'} | {end_s or p.get('abort', '-')} | {duration} |")
     m, s = divmod(max(total_seconds, 0), 60)
-    caveat = "" if ph7.get("end") else "（不含进行中的阶段）"
+    caveat = "（不含未闭合的阶段）" if open_phases else ""
     lines.append(f"| **合计** | | | {m}分{s:02d}秒{caveat} |")
 
     lines += ["", "## 三、待验证与未实测项", ""]
@@ -1799,11 +1806,16 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
         f"amd64 `.s` {plan9.get('amd64_files', 0)} 个（缺 arm64 {plan9.get('missing_arm64_count', 0)} 个） | "
         "`dependency_analysis_<项目名>.md`、`stage_2_pending_items.md`、`stage_2_switch_list.md` |",
         f"| 3 用户确认 | 决策 {len(doc.get('decisions') or {})} 条；切换依赖 {len(switch_items)} 个 | `user_decisions.md`、`switch_items` |",
-        f"| 4 基线与排序 | DevKit {'已运行' if routing.get('devkit_required') else '未触发'}；"
+        "| 4 基线与排序 | DevKit {'已运行' if routing.get('devkit_required') else '未触发'}；"
         f"加速标签修复 {sum(1 for a in doc.get('accel_tag_targets') or [] if a.get('status') == 'done')} 个 | "
         "`preflight.json`、`accel_tag_targets` |",
-        f"| 5 并行验证 | 已迁移目标 {sum(1 for t in targets if t.get('status') == 'migrated')} 个；"
-        f"ABBA 结果文件 {len(inputs['abba_results'])} 份 | `required_targets`、`build/verify/abba/*/results.json` |",
+        (
+            "| 5 并行验证 | 跳过（`lightweight` 路径无可迁移 `.s`） | `migration_state.json` 的 `phases.5.skipped` |"
+            if (phases.get("5") or {}).get("skipped")
+            else
+            f"| 5 并行验证 | 已迁移目标 {sum(1 for t in targets if t.get('status') == 'migrated')} 个；"
+            f"ABBA 结果文件 {len(inputs['abba_results'])} 份 | `required_targets`、`build/verify/abba/*/results.json` |"
+        ),
         f"| 6 全仓回归与验收 | 回执 {'通过' if repo_receipt.get('passed') else '缺失或未通过'}；"
         f"步骤 {len(repo_steps)} 个；OOM 恢复 {repo_receipt.get('oom_recovered', '未记录')} | "
         "`repo_gate_receipt.json`、`migration_state.json` 的 `gate` |",
@@ -1927,33 +1939,57 @@ def _clamp_phase_ts(candidate_s: Optional[str], low_s: Optional[str], high_s: st
 
 
 def _close_open_phases(doc: Dict[str, Any], work_dir: Optional[Path] = None) -> None:
-    """Fill missing 阶段 1-6 timestamps monotonically; 阶段 7 is closed explicitly."""
+    """Fill missing 阶段 timestamps monotonically.
+
+    阶段 6 的结束与阶段 7 的开始只在 gate 通过后写入；lightweight 路径整段跳过阶段 5，
+    不伪造起止时间，报告里记为「跳过」。已存在的起止时间不覆盖。
+    """
     now = now_iso()
     phases = doc["phases"]
+    gate_passed = bool((doc.get("gate") or {}).get("passed"))
     repo_start = _clamp_phase_ts(_resolve_repo_receipt_start(work_dir), None, now)
+
+    ordered = PHASE_IDS[:-1]
     ph6 = phases.setdefault(REGRESSION_PHASE, {})
     if not ph6.get("start"):
         ph6["start"] = _clamp_phase_ts(repo_start, None, now) or now
+    if gate_passed:
+        ph7 = phases.setdefault(DELIVERY_PHASE, {})
+        if not ph7.get("start"):
+            ph7["start"] = ph6.get("end") or now
 
-    ordered = PHASE_IDS[:-1]
+    ph5 = phases.setdefault("5", {})
+    if doc.get("track") == "lightweight" and not ph5.get("start") and not ph5.get("end"):
+        ph5["skipped"] = True
+    elif ph5.get("skipped") and (ph5.get("start") or ph5.get("end")):
+        ph5.pop("skipped", None)
+
+    def next_start(idx: int) -> Optional[str]:
+        for later in ordered[idx + 1:] + (DELIVERY_PHASE,):
+            lp = phases.get(later) or {}
+            if lp.get("skipped"):
+                continue
+            if lp.get("start"):
+                return str(lp["start"])
+        return None
+
     prev = doc.get("created_at") or now
     for ph_id in ordered:
         ph = phases.setdefault(ph_id, {})
+        if ph.get("skipped"):
+            continue
         if not ph.get("start"):
             ph["start"] = prev
         prev = ph.get("end") or ph.get("start") or now
 
     for idx, ph_id in enumerate(ordered):
         ph = phases[ph_id]
-        if ph.get("end"):
+        if ph.get("skipped") or ph.get("end"):
             continue
-        nxt = phases.get(ordered[idx + 1]) if idx + 1 < len(ordered) else phases.get(DELIVERY_PHASE)
-        boundary = (nxt or {}).get("start") or now
+        if ph_id == REGRESSION_PHASE and not gate_passed:
+            continue
+        boundary = next_start(idx) or now
         ph["end"] = _clamp_phase_ts(boundary, ph.get("start"), now) or now
-
-    ph7 = phases.setdefault(DELIVERY_PHASE, {})
-    if not ph7.get("start"):
-        ph7["start"] = phases[REGRESSION_PHASE].get("end") or now
 
 
 def _auto_render_operator_report(work_dir: Path, doc: Optional[Dict[str, Any]] = None) -> Optional[Path]:

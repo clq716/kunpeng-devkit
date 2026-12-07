@@ -7,14 +7,14 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v8.6）
+# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v8.7）
 
 ## 基本原则
 
 1. 双架构兼容与补丁隔离：通过 `//go:build` + `// +build`（兼容 Go 1.16+）或构建配置隔离修改，不破坏 `amd64`；严禁混入无关 Go 语法糖重构（如 `min()`/`for range N`）。
 2. 原始源码只读，补丁交付：全程不得修改 `SOURCE_ROOT`，在 `WORK_DIR/source` 副本内修改验证，收尾导出 `$WORK_DIR/reports/migration.patch`（见 [migration-workspace.md](references/migration-workspace.md)）。
 3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` Plan 9 `.s` 必须产出并验证 `*_arm64.s`，严禁降级 `lightweight`、`simd-only` 或 `pure-go-fallback` / `na`。
-4. 前置三阶段只读：阶段 1、2 只做只读探测与静态分析，严禁试编译、运行探针、安装工具或改动 `PROJECT_ROOT`；需用户决策的项全部汇总到阶段 3 一次问清。
+4. 前置阶段只读：阶段 1、2 只做只读探测与静态分析，严禁试编译、运行探针、安装工具或改动 `PROJECT_ROOT`；需用户决策的项全部汇总到阶段 3 一次问清，阶段 3 只在逐项确认后于副本内切换依赖。
 5. 分层验证（先快筛再全量）：阶段 5 单包按目标先跑 `pkg --stage fast` + `screen` ABBA，未胜出则在预算内切零帧标量或单调用 ARM64 `.s` 调优；同包目标全部胜出后合并跑 1 次 `pkg --stage full` + `final` ABBA。严禁对负向标签叠加 `-race`。
 6. Clang `c2plan9` 转译：`> 60` 行、含循环或 SIMD 的内核必须经 freestanding C + `scripts/c2plan9.py`（默认 `--opt-level auto`）生成 `WORD $0x...` Plan 9 `.s`；严禁手改 `NOSPLIT, $0-N` 零帧头。
 7. 包级并行与交付检查：阶段 5 由 `next-batch` + `wt-add/wt-merge` 按包并行派发子 Agent；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。
@@ -102,7 +102,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    python3 -B "$SKILL_DIR/scripts/state_manager.py" switch --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
      --action verify --dep <依赖名>
    ```
-   `--action plan` 先备份受影响文件；`--action verify` 校验目标存在、`go.mod` 引用、预编译产物架构，失败写 `reports/switch_failures.txt` 并可用 `--action rollback` 恢复。未取得用户逐项确认不得执行任何切换命令。
+   `--action plan` 先备份受影响文件；`--action verify` 校验受影响文件、目标路径、`go.mod` 引用与预编译产物架构（按 `--kind` 区分，细则见上述文档），失败写 `reports/switch_failures.txt` 并可用 `--action rollback` 恢复。未取得用户逐项确认不得执行任何切换命令。
 4. 锁定路径并结束阶段 3：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" confirm \
@@ -110,13 +110,13 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      [--decision generator_route=avo|skill-builtin|sonic-native]
    python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 3 --event end
    ```
-   无待确认项且无 `confirmation_blockers` 时直接 `confirm` 自动锁定，不追加额外确认。阶段 3 经用户确认的路线优先于目标仓库 `AGENTS.md` 的默认约定，阶段 4/5/6 严禁未经确认私自切换轨道。
+   无待确认项且无 `confirmation_blockers` 时直接 `confirm` 自动锁定，不追加额外确认。阶段 3 经用户确认的路线优先于目标仓库 `AGENTS.md` 的默认约定，阶段 4/5/6 严禁未经确认私自切换路径。
 
 | 路径 | 适用项目与用户确认 | 后续阶段 |
 | :--- | :--- | :--- |
 | `perf-kernel` | 含手写 `.s`，或含生成器但用户选 `generator_route=skill-builtin` | 阶段 4 → 阶段 5（全部经 `c2plan9` 产出 `*_arm64.s`，严禁改跑生成器）→ 阶段 6 → 阶段 7 |
 | `generator` | 含 `avo` / Sonic Native 且用户选 `generator_route=avo|sonic-native` | 生成器产物用生成器重新生成 → 同仓手写 `.s` 进 阶段 5 `c2plan9` |
-| `lightweight` | 纯 Go 或仅含 `hw-probe`（无任何可迁移计算 `.s`） | 跳过向量管线 → 阶段 4 修构建标签 → 阶段 6 → 阶段 7 |
+| `lightweight` | 纯 Go 或仅含 `hw-probe`（无任何可迁移计算 `.s`） | 阶段 4 修构建标签 → 跳过阶段 5 → 阶段 6 → 阶段 7 |
 
 ### 阶段 4：基线构建与热点排序（详见 [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md)）
 
@@ -129,6 +129,10 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --out "$WORK_DIR/reports/profile_coverage.json"
    python3 -B "$SKILL_DIR/scripts/state_manager.py" prioritize \
      --work-dir "$WORK_DIR" --profile-report "$WORK_DIR/reports/profile_coverage.json"
+   ```
+3. 阶段 4 的工作全部完成后闭合该阶段：执行过 `prioritize` 时脚本已写入结束时间；未执行 `prioritize` 的路径（如 `lightweight`）必须显式闭合，否则阶段 4 的耗时会被算到阶段 6 开始为止：
+   ```bash
+   python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 4 --event end
    ```
 
 ### 阶段 5：并行 Worktree 与快筛验证（细则见 [plan9-operator-workflow.md](references/plan9-operator-workflow.md)）
@@ -146,14 +150,14 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 评测器按固定位置读取以下产物，任何一项缺失或改名都会被判为迁移失败或丢失性能数据：
 
-1. `pkg` 门禁回执必须使用脚本默认输出 `build/verify/pkg_<包名>_gate.json`（即不给 `go_verify_gate.py pkg` 传 `--out`，也不要把回执复制到其他文件名）。
-2. `reports/repo_gate_receipt.json` 与 `reports/migration_state.json` 必须存在且 `passed` 为 true。
+1. 完整门禁回执必须使用脚本默认输出 `build/verify/pkg_<包名>_gate.json`：`go_verify_gate.py pkg --stage full` 不传 `--out`，也不要把回执复制到其他文件名；`--stage fast` 快筛回执须用 `--out` 写到其他路径，避免覆盖默认输出。
+2. `reports/repo_gate_receipt.json` 与 `reports/migration_state.json` 必须存在，前者的 `passed` 与后者的 `gate.passed` 为 true。
 3. ABBA 结果写入 `build/verify/abba/<mode>/results.json`（`screen` 与 `final` 各一份，`variants.arm64.geomean_ratio` 为数字）。
 4. 与官方 arm64 的对比结论写入 `reports/eval_report.json`（`performance.vs_official.<benchmark>.geomean_mine_over_official`，几何平均）。
 
 ### 阶段 6：全仓回归与验收（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md)）
 
-1. 执行 `migration_workspace.py wt-clean`，清理临时诊断测试（`*_probe_test.go`、`*_debug_*_test.go`），再运行 `go_verify_gate.py repo`：
+1. 执行 `migration_workspace.py wt-clean` 清理残留 worktree 与 `mig/*` 分支，删除临时诊断测试（`*_probe_test.go`、`*_debug_*_test.go`、`*_tier_bench_test.go`），再运行 `go_verify_gate.py repo`：
    ```bash
    python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
      --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \

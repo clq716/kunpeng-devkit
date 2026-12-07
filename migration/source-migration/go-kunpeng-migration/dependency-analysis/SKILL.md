@@ -29,7 +29,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 | 文件 | 内容 |
 | :--- | :--- |
-| `reports/dependency_analysis_<项目名>.md` | go.mod 依赖、CGO 与 x86 专属代码、Plan 9 汇编清单、vendor 二进制、构建标签、生成器七节 |
+| `reports/dependency_analysis_<项目名>.md` | go.mod 依赖、CGO 与 x86 专属代码、Plan 9 汇编清单、vendor 预编译二进制、构建标签、汇编生成器、待用户手动确认清单七节 |
 | `reports/stage_2_pending_items.md` | 依赖类待确认项（`dep_` 前缀 YAML 块），无项时写「无待确认项」 |
 | `reports/stage_2_switch_list.md` | 命中免检清单的待切换依赖，不生成待确认项 |
 
