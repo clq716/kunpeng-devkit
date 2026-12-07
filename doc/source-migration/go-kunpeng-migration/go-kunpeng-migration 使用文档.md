@@ -13,7 +13,7 @@
 | 网络 | 能访问国内镜像（`goproxy.cn`、`mirrors.aliyun.com/golang/`、华为云 DevKit 镜像），或提前备好离线包 |
 | 磁盘 | 预留项目代码体积 5 倍以上空间，最低 1 GB |
 | 权限 | 普通用户即可运行；仅将工具安装到系统目录时需要 `sudo` |
-| x86 机器 | 可选，用于在交付后拉取干净副本打上补丁跑 x86 回归 |
+| x86 机器 | 可选，用于在交付后拉取独立副本打上补丁跑 x86 回归 |
 
 确认目标机是否支持 SVE：`grep -oE '\bsve2?\b' /proc/cpuinfo | sort -u`，有输出即支持。
 
@@ -27,7 +27,7 @@
 | :--- | :--- | :--- |
 | Go（项目要求版本，且含 Go 1.23+ 用于内置 CPG） | 编译项目并构建分析提取器 | `go version` |
 | Python 3.9+ | 运行 Skill 内置编排与门禁脚本（仅用标准库） | `python3 --version` |
-| git | 初始化隔离工作副本基线、包级检查点及导出补丁 | `git --version` |
+| git | 初始化工作副本基线、包级检查点及导出补丁 | `git --version` |
 
 按需软件：
 
@@ -62,7 +62,7 @@
 | 阶段 1 环境检测与准备 | 运行只读预检脚本采集 CPU ISA、Go/Clang/DevKit 工具链、构建系统与磁盘 | `preflight.json`、`environment_check_report.md`、`stage_1_pending_items.md` |
 | 阶段 2 依赖分析与静态兼容性评估 | 复用预检结果产出逐模块静态结论、汇编与标签清单、待确认项与待切换清单 | `dependency_analysis_<项目名>.md`、`stage_2_pending_items.md`、`stage_2_switch_list.md` |
 | 阶段 3 汇总待确认项与条件确认 | 合并两份待确认项一次问清，逐项确认后登记免检清单并在副本内切换依赖、校验与回滚，最后锁定路径 | `migration_state.json`、`user_decisions.md`、`kunpeng_confirmed.md` |
-| 阶段 4 源码适配与按包优化 | 按条件运行 DevKit 扫描，修复 CGO、构建配置、`accel-tag` 与负向标签互斥使 arm64 基线编译通过；`perf-kernel` 路径采样排序后由单 Agent 按包串行跑 CPG、模板/`c2plan9.py` 与 `fast + screen` / `full + final` 验收 | `profile_coverage.json`、`*_arm64.s`、单包与 ABBA 回执 |
+| 阶段 4 源码适配与按包优化 | 按条件运行 DevKit 扫描，修复 CGO、构建配置、`accel-tag` 与负向标签互斥使 arm64 基线编译通过；`perf-kernel` 路径排序后由单 Agent 按包串行跑 CPG、`c2plan9.py` 与 `fast` / `full` ABBA 验收 | `profile_coverage.json`、`*_arm64.s`、单包与 ABBA 回执 |
 | 阶段 5 全仓回归与验收 | 清理临时探针（及旧任务残留 worktree），执行双架构编译/vet、全仓非竞态回归、`short -race` 与负向标签回归，再跑 `state_manager.py gate` 放行 | `repo_gate_receipt.json`、`migration_state.json` 的 `gate` |
 | 阶段 6 报告、补丁与交付 | `state_manager.py render` 生成总结报告与算子报告，`migration_workspace.py patch` 导出补丁，闭合阶段 6 后按固定结构输出交付回复 | `migration_summary_report.md`、`plan9_operator_optimization_report.md`、`user_decisions.md`、`migration.patch` |
 
@@ -73,7 +73,7 @@
 
 ## 5. 工作目录、产物与续跑
 
-统一工作目录位于：`/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks/<源码目录名>-<YYYYMMDD-HHMMSS>`（同秒重名追加 `-2`、`-3`）。原始 `SOURCE_ROOT` 全程只读，所有修改均在 `$WORK_DIR/source` 副本中完成。
+统一工作目录位于：`/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks/<源码目录名>-<YYYYMMDD-HHMMSS>`（同秒重名追加 `-2`、`-3`）。原始 `SOURCE_ROOT` 全程只读，所有修改均在工作副本 `$WORK_DIR/source` 中完成。
 
 正常结束时的核心交付物位于 `$WORK_DIR/reports/`：
 - `migration_summary_report.md`：重要提示与建议、各阶段执行时长、待验证与未实测项、修改文件清单、依赖切换与迁移过程摘要。
@@ -86,7 +86,7 @@
 ## 6. 异常情况与处理约定
 
 - 缺少源码路径或工作目录无写权限：立即反问用户补齐路径或确认可写目录，不盲目搜索服务器磁盘。
-- 私有 Go 模块鉴权失败：严禁扫描服务器其他目录，直接向用户询问已下载的本地仓路径并在副本 `go.mod` 添加 `replace`。
+- 私有 Go 模块鉴权失败：严禁扫描服务器其他目录，直接向用户询问已下载的本地仓路径并在工作副本 `go.mod` 添加 `replace`。
 - 目标机非鲲鹏 ARM64：先由用户确认是否继续做交叉编译，实机回归与性能项按实标记待验证，交叉编译通过不能替代真机测试。
 - 编译排错不收敛：同一错误摘要连续修复 3 次仍未变化或累计尝试超过 20 次时停止自动修改，向用户报告现有日志与瓶颈并请求指导。
 - 无基准包或性能不达标：缺基准时先用 `go_verify_gate.py render-bench` 生成微基准再做 ABBA 筛选；拷贝/扫描/归约类内核须实测 NEON（可行时含 SVE）后再决定是否采纳标量档，严禁放弃汇编回退纯 Go。

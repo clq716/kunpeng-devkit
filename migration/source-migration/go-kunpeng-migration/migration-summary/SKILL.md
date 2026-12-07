@@ -55,7 +55,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" -
 2. 各阶段执行时长：阶段 1–6 逐行加合计行；未闭合的阶段显示「进行中」。
 3. 待验证与未实测项：非 arm64 主机、缺 repo 回执、缺 `compat_go`、未 profile 目标、ABBA 待验证与功能失败、未知待验证依赖、x86 运行测试未执行。
 4. 关键决策与用户确认。
-5. 强制迁移目标账本：行数、CPU 占比、路线、选定 ISA、c2plan9、ABI0、双标签、状态。
+5. 强制迁移目标清单：行数、CPU 占比、路线、选定 ISA、c2plan9、ABI0、双标签、状态。
 6. Plan 9 入口迁移与优化选型明细。
 7. 修改文件清单（路径 / 改动 / 修改点描述 / 修改原因 / 来源）、修改统计、未纳入 patch 的二进制改动。
 8. 修复记录。

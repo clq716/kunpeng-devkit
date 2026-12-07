@@ -7,13 +7,13 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# 阶段 5：全仓回归与排错指南
+# 阶段 5：全仓回归与验收
 
-所有构建均在 `PROJECT_ROOT="$WORK_DIR/source"` 内执行，工作缓存隔离于 `GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"`。
+所有构建均在工作副本 `PROJECT_ROOT="$WORK_DIR/source"` 内执行，工作缓存隔离于 `GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"`。
 
-## 1. 全仓库双架构回归检查（阶段 5 仅执行 1 次）
+## 1. 全仓双架构回归与门禁放行（阶段 5 仅执行 1 次）
 
-阶段 4 单内核验证先用 `go_verify_gate.py pkg --stage fast` 验正确性并跑 `screen` ABBA 快筛，仅对胜出保留内核执行 `pkg --stage full`。全仓库多包回归统一放到阶段 5 执行 1 次，分层执行避免负向标签与无 `-short` 的 `-race` 组合过多导致耗时剧增：
+阶段 4 已在包级完成单核快筛与胜出包的完整验证；全仓多包回归统一放在阶段 5 执行 1 次，避免负向标签与全量 `-race` 组合过多导致耗时剧增：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
@@ -30,10 +30,11 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
 3. `arm64` 默认配置全仓并发竞争测试 `go test -short -race -count=1 -p <p> ./...`；
 4. 自动检出的负向回退标签（如 `noasm`/`noasmtest`/`nounsafe`/`purego`）`go build/vet` + `go test -short ./...`（严禁叠加 `-race`）；
 5. 用满足 `go.mod` 最低版本的旧版 `compat_go`（来自 `preflight.json`，也可用 `--compat-go` 指定或 `--no-compat-go` 关闭）执行 `env -u GOROOT` 兼容构建，并写出 `$WORK_DIR/reports/repo_gate_receipt.json`。
+6. 回归全部通过后执行 `state_manager.py gate` 放行；该命令把验收结论写入 `migration_state.json` 的 `gate`，并开启阶段 6。
 
 ## 2. 编译/测试失败排错（两级查询 + 收敛保护）
 
-1. 权限类错误：命中 SSH/HTTPS 鉴权失败（`Permission denied` / `403` / `Repository not found`）时，严禁搜索服务器其他目录，立即向用户询问本地仓库路径并在副本 `go.mod` 添加 `replace`。
+1. 权限类错误：命中 SSH/HTTPS 鉴权失败（`Permission denied` / `403` / `Repository not found`）时，严禁搜索服务器其他目录，立即向用户询问本地仓库路径并在工作副本 `go.mod` 添加 `replace`。
 2. 第 1 级（速查表）：查 [build-error-quickfix.md](references/build-error-quickfix.md) 按关键字修复。
 3. 第 2 级（案例库）：未命中时按报错类别查索引定位案例 ID 与行号范围，再按行号范围分段读取案例正文（不整份加载），并将修复记录写入 `state_manager.py fix`：
    - 通用适配：[generic-kunpeng-migration-index.md](references/migration-cases/generic-kunpeng-migration-index.md)
@@ -51,11 +52,6 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
 
 ## 3. 性能择优验收
 
-- 对 Plan 9 性能候选，在目标鲲鹏服务器执行同进程 ABBA 对比（`entries.json` 由 `plan9_verify_entries.py scaffold` 生成，各包完成后经 `merge` 汇总到 `abba/final/results.json`）：
-  ```bash
-  python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" run \
-    --spec "$WORK_DIR/build/verify/abba/$PKG_SLUG/entries.json" --mode final \
-    --rounds-adaptive --gomaxprocs 1 --lock-file "$WORK_DIR/build/bench.lock" \
-    --output "$WORK_DIR/build/verify/abba/final/$PKG_SLUG"
-  ```
-- 以端到端 `benchstat` 为准（见 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) §4），确认产物为 `ELF 64-bit LSB executable, ARM aarch64`（`file <binary>`），并提示用户在 x86 机器补跑 `amd64` 运行测试。
+- 各包同进程 ABBA `final` 测速与汇总已由阶段 4 完成并合并至 `$WORK_DIR/build/verify/abba/final/results.json`（见 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) §4）。
+- 阶段 5 由 `state_manager.py gate` 统一核对端到端 `benchstat` 胜出依据、回执新鲜度与 `selected_isa` 一致性。
+- 确认编译产物为 `ELF 64-bit LSB executable, ARM aarch64`（`file <binary>`），并提示用户在 x86 机器补跑 `amd64` 运行测试。

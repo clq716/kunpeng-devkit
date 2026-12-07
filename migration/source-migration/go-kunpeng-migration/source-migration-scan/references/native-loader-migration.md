@@ -6,7 +6,7 @@
 - 任何阶段都不得反汇编或分析生成的 Native 机器码与汇编逻辑，也不得手改机器码或栈元数据（`EntryOff`、`TextSize`、`MaxStack`、`Pcsp`）。
 - Native 生成与重新生成必须且只能通过 `asm2arm_tool` 完成，按入口保留原 JIT 或静态链接（SL）模式，不得互换。
 
-## 1. 阶段 2 & 3：来源识别与登记
+## 1. 阶段 2 与阶段 3：来源识别与登记
 
 仅依据路径、生成配置和绑定声明判断来源，不打开机器码字节数组或生成物，也不运行构建探针：
 
@@ -83,13 +83,14 @@ mkdir -p "$NATIVE_OUTPUT" && "$TOOL_BUILD/asm2arm_tool" "${NATIVE_MODE_ARGS[@]}"
   --link-ld "$ASM2ARM_TOOL_DIR/scripts/link.ld" --package "$NATIVE_PACKAGE" "${NATIVE_FEATURE_ARGS[@]}"
 ```
 
-检查清单：每变体用独立空目录并核对产物非空可解析；补齐 `arm64` 与既有 OS/`!noasm`/`!appengine` 构建标签交集；默认走 NEON，仅 CPU 特性满足时切 SVE。
+- 检查清单：每个变体使用独立空目录并核对产物非空可解析；补齐 `arm64` 与既有 OS、`!noasm`、`!appengine` 构建标签交集；默认走 NEON，仅 CPU 特性满足时切换 SVE。
 
 登记：接入的 Native 入口用 `state_manager.py entry --route asm2arm ...` 记录；`generator_route=sonic-native` 时 `gate` 免检 `c2plan9_generated`（仍须登记 `.abi0` 与双标签），报告据此识别 Native 产物。
 
 ## 4. 阶段 5 验证与阶段 6 交付处置
 
-执行双架构构建与鲲鹏目标机黑盒测试；无目标机时如实标为待验证，工具失败未解不得宣称完成。独立 C/C++ 编译错回 [cpp-delegation.md](cpp-delegation.md)；Loader/ABI 错只查配置、模板、声明与 Loader 版本后重跑 `asm2arm_tool`。
+执行双架构构建与鲲鹏目标机黑盒测试；无目标机时如实标为待验证，工具失败未解不得宣称完成。
+独立 C/C++ 编译错回 [cpp-delegation.md](cpp-delegation.md) 处理；Loader 或 ABI 错只核对配置、模板、声明与 Loader 版本，再重跑 `asm2arm_tool`。
 
 实际接入 Native 产物时，最终摘要必须附上（按第 3 节登记后由 `state_manager.py render` 自动写入）：
 「Native迁移优化仅支持鲲鹏平台运行。此说明仅针对本次新增或更新的 arm64 Native 优化路径，原有 x86 分支保持原来的运行支持范围。」

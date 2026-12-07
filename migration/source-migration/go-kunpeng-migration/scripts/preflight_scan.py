@@ -1017,7 +1017,7 @@ def build_stage2_pending(doc: Dict[str, Any], project_root: Path) -> List[Dict[s
 def render_pending_items(items: List[Dict[str, Any]], stage_label: str) -> str:
     if not items:
         return f"# {stage_label} 待确认项\n\n无待确认项\n"
-    lines = [f"# {stage_label} 待确认项", "", "每条待确认项一个 YAML 块，由主控在 阶段 3 统一提问。", ""]
+    lines = [f"# {stage_label} 待确认项", "", "每条待确认项一个 YAML 块，在阶段 3 统一提问。", ""]
     for item in items:
         lines.append("```yaml")
         lines.append(f"- id: {item['id']}")
@@ -1089,7 +1089,7 @@ def render_switch_list(doc: Dict[str, Any], project_root: Path, confirmed: List[
     lines = [
         "# 阶段 2 待切换依赖清单",
         "",
-        "命中免检清单的依赖不生成待确认项，由 阶段 3 逐项向用户确认后切换。",
+        "命中免检清单的依赖不生成待确认项，在阶段 3 逐项向用户确认后切换。",
         "",
     ]
     if rows:

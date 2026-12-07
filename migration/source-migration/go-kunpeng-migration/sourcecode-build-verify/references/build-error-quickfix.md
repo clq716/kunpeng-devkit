@@ -46,7 +46,7 @@
 | 错误信息 | 根因 | 修复 |
 |---|---|---|
 | `go: missing go.sum entry` | `go.sum` 缺 arm64 依赖校验和 | 运行 `go mod tidy` |
-| `go: cannot find module` / `Host key verification failed` | 私有仓无权限 | 向用户询问本地仓库路径并在副本 `go.mod` 加 `replace`（Bazel 用 `local_repository`） |
+| `go: cannot find module` / `Host key verification failed` | 私有仓无权限 | 向用户询问本地仓库路径并在工作副本 `go.mod` 加 `replace`（Bazel 用 `local_repository`） |
 | `go: inconsistent importing` / 路径不匹配 | 依赖版本冲突或 `module` 名不一致 | 统一 `go.mod` 中 `require`/`replace` 版本 |
 | `no such target ... linux_arm64` / `--config=linux_arm64` | `rules_go` 过旧或 `.bazelrc` 缺 arm64 段 | 升级 `rules_go` 并补充 `build:linux_arm64` |
 | `cannot use T1 as T2` / `invalid memory address` / `unreachable` | 假定 `int` 宽度或 `unsafe` 内存布局 | 改用明确位宽类型并消除跨平台布局假设 |

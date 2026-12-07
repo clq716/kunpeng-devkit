@@ -5,11 +5,11 @@
 
 ## 1. 来源分类与路径边界
 
-- 选定 `generator_route=avo`（`track=generator`）时，标有 `generated_by == avo` 的文件用 `avo` 重新生成，不手工修改生成结果；同仓其余手写 `.s` 仍走 `c2plan9` 流程。
-- 选定 `generator_route=skill-builtin`（`track=perf-kernel`）时，所有可迁移 `.s` 都走内置的 `plan9-cfg` 和 `c2plan9` 流程，
-  新增独立的 `*_arm64.s` 并保持原 `*_amd64.s` 不动；严禁改跑 `avo`，也不要因为目标仓库自带 `AGENTS.md` 的提示私自切换路径。
+- 选定 `generator_route=avo`（`track=generator`）时，标有 `generated_by == avo` 的文件用 `avo` 重新生成，不手改产物；同仓其余手写 `.s` 仍走 `c2plan9` 流程。
+- 选定 `generator_route=skill-builtin`（`track=perf-kernel`）时，所有可迁移 `.s` 都走内置的 `plan9-cfg` 与 `c2plan9` 流程，
+  新增独立的 `*_arm64.s` 并保持原 `*_amd64.s` 不动；严禁改跑 `avo`，也不得因目标仓库 `AGENTS.md` 的提示私自切换路径。
 
-## 2. 阶段 2 & 3：静态识别与强制确认
+## 2. 阶段 2 与阶段 3：静态识别与强制确认
 
 `preflight_scan.py` 按 Go import 扫描项目里的 `avo` 生成器（含自定义 fork 的 `replace` 与 `arm64` 生成代码），把对应 `.s` 标为 `generated_by: "avo"`。
 存在可迁移 `.s` 且含 `avo` 生成源时，`preflight.json` 的 `confirmation_blockers` 会记入 `generator_route_choice`，并在 `stage_2_pending_items.md` 生成 `dep_generator_route`。
@@ -31,7 +31,7 @@
 4. 生成失败切换：若该 `avo` 不支持 arm64 或生成失败，先向用户说明并确认改用 Skill 内置能力，再执行
    `decision --id generator_route --choice skill-builtin` 与 `set-track --track perf-kernel`，随后转入阶段 4 的 `c2plan9` 流程，严禁回退纯 Go。
 
-## 4. 阶段 4/5：验证与验收
+## 4. 阶段 4 验证与阶段 5 验收
 
-- 阶段 4：对 `avo` 产物与同仓其他 `*_arm64.s` 一并做差分比对和 ABBA 测速（`plan9_verify_entries.py` 支持 `migration: "avo"`）。
-- 阶段 5：双架构回归（`go_verify_gate.py repo`）通过后用 `state_manager.py gate` 校核：选定 `avo` 时，只对 `generated_by == avo` 的目标免检 `c2plan9_generated`，同仓其余 `> 60` 行手写 `.s` 仍必须走 `c2plan9`。
+- 阶段 4：对 `avo` 产物与同仓其余 `*_arm64.s` 一并做差分比对和 ABBA 测速（`plan9_verify_entries.py` 支持 `migration: "avo"`）。
+- 阶段 5：双架构回归（`go_verify_gate.py repo`）通过后用 `state_manager.py gate` 校核：选定 `avo` 时，仅对 `generated_by == avo` 的目标免检 `c2plan9_generated`，同仓其余 `> 60` 行手写 `.s` 仍必须走 `c2plan9`。

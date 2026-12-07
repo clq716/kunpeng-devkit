@@ -2,7 +2,7 @@
 name: dependency-analysis
 description: 当需要在改动代码前静态盘点 Go 项目的模块依赖、CGO 风险、vendor 预编译二进制、汇编生成器与构建标签约束时使用本 Skill（即使只问项目里哪些包不支持 ARM64 也应触发）。不适用于实际编译构建、修改 go.mod 或编写汇编实现。
 license: MulanPSL-2.0
-compatibility: 需要 Python 3.9+ 与可读的本地 Go 源码副本。
+compatibility: 需要 Python 3.9+ 与可读的本地 Go 工作副本。
 metadata:
   author: Kunpeng DevKit
 ---
@@ -59,5 +59,5 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 ## 执行边界
 
 - 只读：不编译、不链接、不生成代码、不运行探针、不下载依赖、不修改 `PROJECT_ROOT` 与 `SOURCE_ROOT`。
-- 不向用户提问：全部待确认项写入 `stage_2_pending_items.md`，由主控在阶段 3 统一提问。
+- 不向用户提问：全部待确认项写入 `stage_2_pending_items.md`，在阶段 3 统一提问。
 - 证据不足即记「未知待验证」并写明缺失条件；存在待验证项不妨碍本阶段完成。

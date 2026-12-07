@@ -1,6 +1,6 @@
 # 原始源码隔离与补丁交付
 
-全部 6 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在 `PROJECT_ROOT="$WORK_DIR/source"` 或工作目录内独立副本中执行。将该约束传给任何委托工具（如独立 C/C++ 委托）。
+全部 6 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在工作副本 `PROJECT_ROOT="$WORK_DIR/source"` 内执行。将该约束传给任何委托工具（如独立 C/C++ 委托）。
 
 ## 初始化与续跑
 
@@ -26,7 +26,7 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,devkit}
 ### Git 基线与续跑
 副本使用独立 Git 仓库，其初始提交作为本轮差异基线；原始仓库的分支和暂存状态保持原样。
 
-续跑时沿用同一副本和 `$WORK_DIR/reports/source_baseline.json`，并先执行下文 `check`。中断重跑按主控 `SKILL.md` 检查任务复用，以 `task_id` / `source_root` 在 `$TASKS_ROOT` 下定位原目录；另起迁移时新建 `taskId` 目录。
+续跑时沿用同一工作副本和 `$WORK_DIR/reports/source_baseline.json`，并先执行下文 `check`。中断重跑按根 `SKILL.md` 检查任务复用，以 `task_id` / `source_root` 在 `$TASKS_ROOT` 下定位原目录；另起迁移时新建 `taskId` 目录。
 
 ### 可写目标与路径重绑定
 - 执行扫描、生成、切换或构建前，检查符号链接目标、`go.work`、本地 `replace`、构建脚本绝对路径、输出目录、挂载和缓存。
@@ -44,7 +44,7 @@ python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-clean \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 ```
 
-ABBA 候选树由 `plan9_verify_entries.py scaffold` 建在 `$WORK_DIR/build/verify/abba/<pkg_slug>/trees/`，只读，且不得放进 `$WORK_DIR/wt/`（该目录非空时 `patch` 拒绝导出）。
+ABBA 候选树由 `plan9_verify_entries.py scaffold` 建在 `$WORK_DIR/build/verify/abba/<pkg_slug>/trees/`，保持只读，禁止放进 `$WORK_DIR/wt/`。
 
 ## 校验与导出（阶段 6）
 
@@ -55,7 +55,7 @@ python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 ```
 
-脚本先校验原始源码的路径、权限和内容摘要，并联动 `state_manager.py` 的门禁校验（迁移目标须全部完成，最终交付严禁使用 `--allow-partial`），再从临时副本起始快照生成 `$WORK_DIR/reports/migration.patch` 并检验可干净应用。二进制变动写入 `binary_files.txt`，子仓库改动单独归档。
+脚本先校验原始源码的路径、权限和内容摘要，并联动 `state_manager.py` 的门禁校验（迁移目标须全部完成，最终交付严禁使用 `--allow-partial`），再从工作副本起始快照生成 `$WORK_DIR/reports/migration.patch` 并检验可干净应用。二进制变动写入 `binary_files.txt`，子仓库改动单独归档。
 
 最终输出前再次核对原始源码，包括未跟踪文件和忽略文件：
 

@@ -7,17 +7,17 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Go 项目 Kunpeng（ARM64）迁移与优化主控 Skill（v8.7）
+# Go 项目鲲鹏（ARM64）迁移与优化 Skill（v8.7）
 
 ## 基本原则
 
 1. 双架构兼容与补丁隔离：通过 `//go:build` + `// +build`（兼容 Go 1.16+）或构建配置隔离修改，不破坏 `amd64`；严禁混入无关 Go 语法糖重构（如 `min()`/`for range N`）。
-2. 原始源码只读，补丁交付：全程不得修改 `SOURCE_ROOT`，在 `WORK_DIR/source` 副本内修改验证，收尾导出 `$WORK_DIR/reports/migration.patch`（见 [migration-workspace.md](references/migration-workspace.md)）。
-3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` Plan 9 `.s` 必须产出并验证 `*_arm64.s`，严禁降级 `lightweight`、`simd-only` 或 `pure-go-fallback` / `na`。
-4. 前置阶段只读：阶段 1、2 只做只读探测与静态分析，严禁试编译、运行探针、安装工具或改动 `PROJECT_ROOT`；需用户决策的项全部汇总到阶段 3 一次问清，阶段 3 只在逐项确认后于副本内切换依赖。
-5. 分层验证（先快筛再全量）：阶段 4 单包按目标先跑 `pkg --stage fast` + `screen` ABBA，未胜出则在预算内切零帧标量或单调用 ARM64 `.s` 调优；同包目标全部胜出后合并跑 1 次 `pkg --stage full` + `final` ABBA。严禁对负向标签叠加 `-race`。
+2. 原始源码只读，补丁交付：全程不得修改 `SOURCE_ROOT`，在 `WORK_DIR/source` 工作副本内修改验证，收尾导出 `$WORK_DIR/reports/migration.patch`（见 [migration-workspace.md](references/migration-workspace.md)）。
+3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` `.s` 必须产出并验证 `*_arm64.s`，严禁降级 `lightweight`、`simd-only` 或 `pure-go-fallback` / `na`。
+4. 前置阶段只读：阶段 1、2 只做只读探测与静态分析，严禁试编译、运行探针、安装工具或改动工作副本；待确认项汇总到阶段 3 一次问清，确认后再切换依赖。
+5. 分层验证（先快筛再全量）：阶段 4 单包先跑 `pkg --stage fast` 与 `screen` ABBA，未胜出时读 `feedback` 在预算内调优；同包目标全部胜出后合跑 1 次 `pkg --stage full` 与 `final` ABBA。严禁对负向标签叠加 `-race`。
 6. Clang `c2plan9` 转译：`> 60` 行、含循环或 SIMD 的内核必须经 freestanding C + `scripts/c2plan9.py`（默认 `--opt-level auto`）生成 `WORD $0x...` Plan 9 `.s`；严禁手改 `NOSPLIT, $0-N` 零帧头。
-7. 按包串行与交付检查：阶段 4 由主控单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 或新建 worktree 并行迁改；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。
+7. 按包串行与交付检查：阶段 4 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 或新建 worktree；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。
 8. 按需加载、保持通用、不在 Skill 内嵌自测：参考文档按触发条件读取，禁止启动时批量预读。
 
 ## 工作目录约定
@@ -41,14 +41,14 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" init --work-dir "$WORK_DIR" --s
 
 **任务复用（启动检查）**：执行 `init` 前先扫描 `$TASKS_ROOT/*/reports/migration_state.json`。若存在 `source_root` 相同且阶段 1–6 未结束（无 `end`）的任务，先询问用户继续原 `taskId`（沿用 `WORK_DIR` 并跳过 `init`）还是新建任务。
 
-`migration_workspace.py init` 遇到已存在副本会拒绝并提示 Resume，严禁删除或重建旧副本。
+`migration_workspace.py init` 遇到已存在的工作副本会拒绝并提示 Resume，严禁删除或重建旧工作副本。
 旧版 5 阶段与 7 阶段状态文件在读取时自动迁移到 6 阶段编号（`phase_scheme: 6`），无需手工改写。
 
 > 异常处理与反问：若用户输入缺少源码路径、目标机非鲲鹏 ARM64 或脚本报错/返回空结果，先按 [exception-handling.md](references/exception-handling.md) 反问或降级，禁止盲目猜测。
 
 ## 整体流程（6 阶段 + 三条路径）
 
-### 阶段 1：环境检测与准备
+### 阶段 1：环境检测与准备（详见 [environment-prepare/SKILL.md](environment-prepare/SKILL.md)）
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 1 --event start
@@ -97,7 +97,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" switch --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
      --action plan --dep <依赖名> --kind replace|branch|url|path|remove|skip --target <ARM 分支/路径> --files <受影响文件>
-   # 逐项向用户确认后，在 PROJECT_ROOT 副本内执行切换命令
+   # 逐项向用户确认后，在工作副本内执行切换命令
    python3 -B "$SKILL_DIR/scripts/state_manager.py" switch --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
      --action record --dep <依赖名> --result applied|failed [--rollback] --note "<结果说明>"
    python3 -B "$SKILL_DIR/scripts/state_manager.py" switch --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
@@ -111,7 +111,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      [--decision generator_route=avo|skill-builtin|sonic-native]
    python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 3 --event end
    ```
-   无待确认项且无 `confirmation_blockers` 时直接 `confirm` 自动锁定，不追加额外确认。阶段 3 经用户确认的路线优先于目标仓库 `AGENTS.md` 的默认约定，阶段 4/5 严禁未经确认私自切换路径。
+   无待确认项且无 `confirmation_blockers` 时直接 `confirm` 自动锁定，不追加额外确认。阶段 3 经用户确认的路线优先于目标仓库 `AGENTS.md` 的默认约定，阶段 4 及后续阶段严禁未经确认私自切换路径。
 
 | 路径 | 适用项目与用户确认 | 后续阶段 |
 | :--- | :--- | :--- |
@@ -120,6 +120,10 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | `lightweight` | 纯 Go 或仅含 `hw-probe`（无任何可迁移计算 `.s`） | 阶段 4 修构建标签并完成基线构建 → 阶段 5 → 阶段 6 |
 
 ### 阶段 4：源码适配与按包优化（详见 [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md) 与 [plan9-operator-workflow.md](references/plan9-operator-workflow.md)）
+
+```bash
+python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 4 --event start
+```
 
 1. 基线构建：仅当 `routing.devkit_required == true` 时运行 DevKit；修复 CGO、构建配置、`missing_arm64_accel_files` 与负向标签互斥并让 ARM64 基线构建通过（`lightweight` 路径完成后直接跳至第 4 步闭合阶段 4）。
 2. 热点排序（`perf-kernel` 路径，仅排序不剪枝回退纯 Go）：
@@ -131,22 +135,16 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    python3 -B "$SKILL_DIR/scripts/state_manager.py" prioritize \
      --work-dir "$WORK_DIR" --profile-report "$WORK_DIR/reports/profile_coverage.json"
    ```
-3. 按包串行迁移与分层验证：全程由主控单 Agent 在 `$PROJECT_ROOT` 内按包串行执行（严禁派发子 Agent 或新建 worktree）。
-   先运行 1 次 `plan9-cfg/prepare.py`，再循环 `state_manager.py next-batch --max-parallel 1` 逐包认领 `package_batches[0]`（无基准包先运行 `render-bench`）：
-   - CPG 与模板路由：对本包 `.s` 跑 `plan9-cfg/run.py --tag "$TARGET_SLUG"` + `brief.py`，只读 `*_briefs.md`（不整份读大 `.s` 或 `cpg.json`），
-     按 `matched_templates` 直接读取 `$SKILL_DIR/assets/plan9-arm64/` 下对应 `templates/`、`building-blocks/`、`standard-kernels/` 与 `playbooks/`；
-     涉及宿主偏移先跑 `go_layout_probe.py inspect`。
-   - 候选生成：`fast_path=true` 仅编译声明档位；自定义内核用 `c2plan9.py --opt-level auto`（默认启用 `-mtune=tsv110` 与 `PCALIGN $64`），禁止编译同指纹变体。
-     引用内置头文件时传 `-I "$SKILL_DIR/assets/plan9-arm64/building-blocks" -I "$SKILL_DIR/assets/plan9-arm64/templates"`。
-     生成后核对 `NARROW_CAST`（对照 amd64 源宽度）与 `HOT_LOOP_CALL` / `HOT_LOOP_SPILL` / `FAKE_SIMD_TIER` / `VECTORIZATION_MISSED`，未消解原因须记入 `entry --note`。
-   - 快筛与调优：单包 `.s` 在 `$PROJECT_ROOT` 跑 `go_verify_gate.py pkg --stage fast`；
-     再用 `plan9_verify_entries.py scaffold --tree "$PROJECT_ROOT"` 生成候选树与 `entries.json` 到 `build/verify/abba/$PKG_SLUG`。
-     然后 `run --spec <entries.json> --mode screen --output .../abba/screen/$PKG_SLUG`（默认抽取 16 个代表负载）。落选时读 `plan9_verify_entries.py feedback` 按比值调整。
-     拷贝/扫描/归约主体必须生成并实测 NEON（可行时含 SVE）候选，仅实测劣于标量才交付标量档。
-   - 完整验证与登记：同包全部 `.s` 胜出后清理本包临时诊断测试，跑 1 次共享 `pkg --stage full`（传 `--diff-manifest` 或 `--diff-mode fixed-size|float-ulp`，同包后续 `.s` 传 `--reuse-receipt`）
-     + `run --mode final --gomaxprocs 1 --output .../abba/final/$PKG_SLUG`（默认至多 32 个负载，必要时补 `cutoff`）。
-     随即逐入口执行 `state_manager.py entry --gate-receipt ... --abba-receipt screen=<path> --abba-receipt final=<path> --selected-isa <入选 tier>` 落盘，
-     并在 `$PROJECT_ROOT` 做一次包级 git commit 作为检查点，再认领下一包；全部包完成后执行 `plan9_verify_entries.py merge` 汇总到 `build/verify/abba/<mode>/results.json`（单包也执行）。
+3. 按包串行迁移与分层验证：全程由单 Agent 在工作副本内按包串行推进，严禁派发子 Agent 或新建 worktree。
+   先运行 1 次 `plan9-cfg/prepare.py`，再循环 `state_manager.py next-batch --max-parallel 1` 认领 `package_batches[0]`（无基准包先跑 `render-bench`）：
+   - 摘要与资产匹配：跑 `plan9-cfg/run.py` 与 `brief.py`，只读 `*_briefs.md`（不整份读大 `.s` 或 `cpg.json`），
+     按 `matched_templates` 选用 `$SKILL_DIR/assets/plan9-arm64/` 对应资产与 `playbooks/`；涉及宿主偏移先跑 `go_layout_probe.py inspect`。
+   - 候选生成：`fast_path=true` 仅编译声明档位，自定义内核用 `c2plan9.py --opt-level auto`（传 `-I` 指向 `building-blocks` 与 `templates`），禁止编译同指纹变体；
+     核对 `NARROW_CAST` 及热点告警，未消解原因写入 `entry --note`。
+   - 快筛与调优：跑 `go_verify_gate.py pkg --stage fast` 后用 `plan9_verify_entries.py scaffold` 与 `run --mode screen` 快筛；
+     落选时读 `feedback` 调优。拷贝、扫描、归约主体必须生成并实测 NEON（可行时含 SVE），仅实测劣于标量才交付标量档。
+   - 全量验证与登记：同包 `.s` 全部胜出后清理临时测试，合跑 1 次 `pkg --stage full`（后续目标传 `--reuse-receipt`）与 `run --mode final`，
+     按入口 `entry` 落盘并在 `$PROJECT_ROOT` 提交包级 git 检查点；全部包完成后 `merge` 汇总到 `build/verify/abba/<mode>/results.json`（单包也执行）。
 4. 阶段 4 的工作全部完成后闭合该阶段：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 4 --event end

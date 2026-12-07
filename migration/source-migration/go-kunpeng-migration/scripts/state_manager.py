@@ -1926,7 +1926,7 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
     if targets:
         lines += [
             "",
-            "## 五、强制迁移目标账本",
+            "## 五、强制迁移目标清单",
             "",
             "| 目标 ID | 行数 | CPU 占比 | 路线 | 选定 ISA | c2plan9 | ABI0 | 双标签 | 状态 | ABBA | 说明 |",
             "| --- | ---: | ---: | --- | --- | :---: | :---: | :---: | --- | --- | --- |",
@@ -2021,11 +2021,11 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
     accel_done = sum(1 for a in doc.get("accel_tag_targets") or [] if a.get("status") == "done")
     migrated_cnt = sum(1 for t in targets if t.get("status") == "migrated")
     phase4_row = (
-        f"| 4 源码适配 | DevKit {'已运行' if routing.get('devkit_required') else '未触发'}；"
+        f"| 4 源码适配与按包优化 | DevKit {'已运行' if routing.get('devkit_required') else '未触发'}；"
         f"加速标签修复 {accel_done} 个；纯 Go 路径无可迁移 `.s` | `preflight.json`、`accel_tag_targets` |"
         if doc.get("track") == "lightweight" and not targets
         else
-        f"| 4 源码适配与优化 | DevKit {'已运行' if routing.get('devkit_required') else '未触发'}；"
+        f"| 4 源码适配与按包优化 | DevKit {'已运行' if routing.get('devkit_required') else '未触发'}；"
         f"加速标签修复 {accel_done} 个；已迁移目标 {migrated_cnt} 个；ABBA 结果文件 {len(inputs['abba_results'])} 份 | "
         "`required_targets`、`build/verify/abba/*/results.json` |"
     )
@@ -2035,17 +2035,17 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
         "",
         "| 阶段 | 关键结果 | 数据来源 |",
         "| --- | --- | --- |",
-        f"| 1 环境检测 | 主机 {host_arch or '未记录'}；构建系统 {build_sys.get('primary') or '未记录'}；"
+        f"| 1 环境检测与准备 | 主机 {host_arch or '未记录'}；构建系统 {build_sys.get('primary') or '未记录'}；"
         f"Go 要求 {go_mod.get('toolchain') or go_mod.get('go_version') or '未声明'} | `preflight.json`、`environment_check_report.md` |",
-        f"| 2 依赖分析 | 外部模块 {go_mod.get('require_count', 0)} 个；CGO 文件 {len(cgo.get('files') or [])} 个；"
+        f"| 2 依赖分析与静态兼容性评估 | 外部模块 {go_mod.get('require_count', 0)} 个；CGO 文件 {len(cgo.get('files') or [])} 个；"
         f"amd64 `.s` {plan9.get('amd64_files', 0)} 个（缺 arm64 {plan9.get('missing_arm64_count', 0)} 个） | "
         "`dependency_analysis_<项目名>.md`、`stage_2_pending_items.md`、`stage_2_switch_list.md` |",
-        f"| 3 用户确认 | 决策 {len(doc.get('decisions') or {})} 条；切换依赖 {len(switch_items)} 个 | `user_decisions.md`、`switch_items` |",
+        f"| 3 汇总待确认项与条件确认 | 决策 {len(doc.get('decisions') or {})} 条；切换依赖 {len(switch_items)} 个 | `user_decisions.md`、`switch_items` |",
         phase4_row,
         f"| 5 全仓回归与验收 | 回执 {'通过' if repo_receipt.get('passed') else '缺失或未通过'}；"
         f"步骤 {len(repo_steps)} 个；OOM 恢复 {repo_receipt.get('oom_recovered', '未记录')} | "
         "`repo_gate_receipt.json`、`migration_state.json` 的 `gate` |",
-        f"| 6 报告与交付 | 报告与补丁{'已生成' if (reports / 'migration.patch').is_file() else '待生成'} | 本报告、`migration.patch` |",
+        f"| 6 报告、补丁与交付 | 报告与补丁{'已生成' if (reports / 'migration.patch').is_file() else '待生成'} | 本报告、`migration.patch` |",
     ]
 
     lines += ["", "## 十一、编译与验证命令、编译产物", ""]
@@ -2085,7 +2085,7 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
         ("算子优化报告", "reports/plan9_operator_optimization_report.md"),
         ("迁移 patch", "reports/migration.patch"),
         ("二进制改动清单", "reports/binary_files.txt"),
-        ("ARM 适配确认清单", "kunpeng_confirmed.md"),
+        ("依赖 ARM 适配免检清单", "kunpeng_confirmed.md"),
     ):
         exists = (work_dir / rel).is_file()
         lines.append(f"| {label} | `{rel}`{'' if exists else '（未生成）'} |")
@@ -2294,7 +2294,7 @@ def main() -> int:
 
     p_ph = sub.add_parser("phase")
     p_ph.add_argument("--work-dir", required=True, type=Path)
-    p_ph.add_argument("--phase", required=True, choices=list(PHASE_IDS), help="Stage id 1-6 (1 环境检测, 2 依赖分析, 3 确认与切换, 4 源码适配与优化, 5 全仓回归与验收, 6 报告与交付)")
+    p_ph.add_argument("--phase", required=True, choices=list(PHASE_IDS), help="Stage id 1-6 (1 环境检测与准备, 2 依赖分析与静态兼容性评估, 3 汇总待确认项与条件确认, 4 源码适配与按包优化, 5 全仓回归与验收, 6 报告、补丁与交付)")
     p_ph.add_argument("--event", required=True, choices=["start", "end", "abort"])
 
     p_tr = sub.add_parser("set-track")

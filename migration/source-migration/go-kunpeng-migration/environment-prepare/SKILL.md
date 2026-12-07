@@ -40,7 +40,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 ## 执行边界
 
 - 只读：不试编译、不运行探针、不安装工具、不修改 `PROJECT_ROOT` 与 `SOURCE_ROOT`。
-- 不向用户提问：全部冲突项写入 `stage_1_pending_items.md`，由主控在阶段 3 统一提问。
+- 不向用户提问：全部冲突项写入 `stage_1_pending_items.md`，在阶段 3 统一提问。
 - 缺失或版本不一致（Go 低于 `go.mod` 要求、存在可迁移 `.s` 但缺 `clang`、含 CGO/C/C++ 缺 `devkit`、磁盘不足）：
   由脚本汇总进 `stage_1_pending_items.md`；获得用户授权后再参考 [build-tools-reference.md](references/build-tools-reference.md) 或 [offline-dependencies.md](../references/offline-dependencies.md) 执行按需安装。
 - 脚本已自动生成主机架构、Go 工具链与版本、Clang、DevKit、磁盘五类待确认项；脚本未探测的工具（如 CGO 所需的 `gcc`）由模型按同一 YAML 格式追加条目。

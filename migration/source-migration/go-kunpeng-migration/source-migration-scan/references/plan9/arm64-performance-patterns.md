@@ -19,14 +19,18 @@
 - 结构保留与热慢分离：
   - 保留源算法的状态分派（如 `twoPass` 快/慢路径切换）与有效预取，严禁为减少分支删除已证实提速的策略分支；`safe` 与 `unsafe` 等互异边界模式各自导出独立入口，不得强行合并。
   - 仅对极少命中的冷异常路径保留 `static __attribute__((noinline))`（`c2plan9.py` 默认降级为私有局部 `CALL`，合并栈深 `<= 512B`）；严禁把热循环内高频调用的匹配/拷贝助手标为 `noinline`，须消除 `HOT_LOOP_CALL` 与 `HOT_LOOP_SPILL`。
-  - 默认开启 `-mtune=tsv110` 与 64B 循环对齐（`PCALIGN $64`）；超额写匹配拷贝（`kp_match_copy_wild16`）在 `offset >= 64` 时用 64B NEON 循环，精确边界走 `kp_match_copy_exact`；短匹配直走 16B 重叠写或短拷贝快路径，不加 8B 标量先导头。
+  - 默认开启 `-mtune=tsv110` 与 64B 循环对齐（`PCALIGN $64`）。
+  - 超额写匹配拷贝（`kp_match_copy_wild16`）在 `offset >= 64` 时用 64B NEON 循环，精确边界走 `kp_match_copy_exact`。
+  - 短匹配直走 16B 重叠写或短拷贝快路径，不加 8B 标量先导头。
 - 非对称 SIMD 重构与真向量化审计：
   - `PSHUFB` 查表优先使用 ARM64 `vqtbl2q/vqtbl4q` 32B/64B 大表（或 `kp_match_expand_small_neon` 展开短周期）；`PMOVMSKB` 改为 `kp_nibble_mask_neon` 或 SVE 谓词。
   - SVE `svld1_gather` 对可变位长表编码实测慢于标量 4 符号批拼接，且 SVE 读取 16B 小表须加 `svwhilelt_b8(0, 16)` 谓词防保护页越界。
-  - 量化 `u8/i8` 点积按 `<= 16KB` 分块折入 64 位并独立探测 `ASIMDDP`；GHASH 用 `vrbitq_u8` 对齐 NIST 位序，浮点归约走 `float-ulp` 差分。
+  - 量化 `u8/i8` 点积按 `<= 16KB` 分块折入 64 位，并独立探测 `ASIMDDP`。
+  - GHASH 用 `vrbitq_u8` 对齐 NIST 位序；浮点归约走 `float-ulp` 差分。
 - 循环携带依赖与位流打包：
-  - 扫描循环内切忌让 `ctz`/`rbit+clz` 进循环携带更新链，循环内固定步长累加，仅在退出路径计算一次 `ctz`。
-  - 串行解码使用 `bitbuf_ops.h` 的 `kp_bitbuf_refill_tail64` 与 `kp_bitbuf_pack4_u8`/`kp_bitbuf_pack8_u8` 打包写回；多流维持各流独立寄存器并展开 refill；CRC32C 硬件校验优先采用 3 路交织折半掩盖延迟。
+  - 扫描循环内切忌让 `ctz`/`rbit+clz` 进入循环携带更新链，保持固定步长累加，仅在退出路径计算一次 `ctz`。
+  - 串行解码用 `bitbuf_ops.h` 的 `kp_bitbuf_refill_tail64` 与 `kp_bitbuf_pack4_u8`/`kp_bitbuf_pack8_u8` 打包写回。
+  - 多流解码维持各流独立寄存器并展开 refill；CRC32C 硬件校验优先采用 3 路交织折半掩盖延迟。
 - 正例（Good）：主循环前将热字段加载到 C 局部变量并在退出时写回；保持 `HOT_LOOP_CALL = 0` 且 64B 对齐，仅冷路径保留 `noinline`；`safe`/`unsafe` 与 `twoPass` 各自独立导出。
 - 反例（Bad）：把热循环内每轮调用的助手标为 `noinline`，每轮通过结构体指针读写热字段，为降体积删掉 `twoPass` 快路径或将 `safe`/`unsafe` 强行合并。
 

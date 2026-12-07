@@ -1,8 +1,6 @@
 # P0 验证实验手册
 
-三个实验是 SVE 路线的验证步骤，用于更换目标机或工具链时复测：
-
-复跑时只需替换目标机，按下列步骤执行，结果记入验证日志（微架构或 VL 不同时历史数据不可复用）。
+下列三项实验用于验证 SVE 路线；仅在更换目标机或工具链后按步骤复测并记录到验证日志（微架构或 VL 变化时历史数据不可复用）：
 
 ## P0-1 工具链 SVE 汇编能力
 
@@ -44,12 +42,12 @@
 
 步骤：
 1. `grep sve /proc/cpuinfo`：确认 SVE 标志存在；若无，仅使用 NEON / 标量 ARM64 `.s`。
-1a. auxv 可信性检查：对比 `getauxval AT_HWCAP` 的 SVE/ASIMD 位与 `/proc/cpuinfo`；沙箱屏蔽 auxv 导致 `cpu.ARM64.HasSVE` 误报 `false` 时的回退探测实现见 [go116-word-encoding.md](go116-word-encoding.md) §4。
-2. 交叉验证实际 VL：
+2. 检查 auxv 可信性：对比 `getauxval AT_HWCAP` 的 SVE/ASIMD 位与 `/proc/cpuinfo`；沙箱屏蔽 auxv 导致误报时参考 [go116-word-encoding.md](go116-word-encoding.md) §4。
+3. 交叉验证实际 VL：
    - C 探测程序（`#include <arm_sve.h>` 打印 `svcntb()`，`clang -march=armv8-a+sve` 编译）；硬件不支持 SVE 时会触发 `SIGILL`。
-   - 读取 `/proc/sys/abi/sve_default_vector_length` 记录实际 VL 字节数（16/32/64 字节，分别对应 128/256/512 位；16 字节即 128 位时 SVE 相对充分展开的 NEON 通常无吞吐优势）。
-3. 运行 `perf list | grep -i sve` 并试跑常用事件，记录可用 PMU 事件；用 `lscpu` 确认 NUMA 节点与 CPU 分布。
-4. 验证 `plan9_verify_entries.py` 在目标机上可正常完成最小函数的 ABBA 测速（见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) §4）。
+   - 读取 `/proc/sys/abi/sve_default_vector_length` 记录实际 VL 字节数（16/32/64 字节对应 128/256/512 位；16 字节下 SVE 相对充分展开的 NEON 通常无吞吐优势）。
+4. 运行 `perf list | grep -i sve` 并试跑常用事件，记录可用 PMU 事件；用 `lscpu` 确认 NUMA 节点与 CPU 分布。
+5. 验证 `plan9_verify_entries.py` 在目标机上可完成最小函数的 ABBA 测速（见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) §4）。
 
 判定：
 - `sve` 标志存在 + VL 有收益 + PMU 可用 → 进入 SVE 候选评估
