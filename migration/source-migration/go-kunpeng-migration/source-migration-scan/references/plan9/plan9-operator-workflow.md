@@ -1,6 +1,6 @@
 # Plan 9 汇编迁移与向量优化工作流
 
-`avo` 见 [avo-generation.md](../source-migration-scan/references/avo-generation.md)；定制 LLVM19 + `asm2arm_tool` 与 VL 探测见 [native-loader-migration.md](../source-migration-scan/references/native-loader-migration.md)。
+`avo` 见 [avo-generation.md](../avo-generation.md)；定制 LLVM19 + `asm2arm_tool` 与 VL 探测见 [native-loader-migration.md](../native-loader-migration.md)。
 
 ## 0. 按包串行与预算
 
@@ -11,7 +11,7 @@
 
 ## 1. 资产目录（`$SKILL_DIR/assets/plan9-arm64/`）
 
-索引见 [operator-libraries.md](../source-migration-scan/references/plan9/operator-libraries.md)：`templates/`、`standard-kernels/`、`abi-examples/`、`building-blocks/`、`playbooks/` 与 `contracts/contracts.json`。
+索引见 [operator-libraries.md](operator-libraries.md)：`templates/`、`standard-kernels/`、`abi-examples/`、`building-blocks/`、`playbooks/` 与 `contracts/contracts.json`。
 
 ## 2. 提取 CPG、机器 VL 与偏移
 

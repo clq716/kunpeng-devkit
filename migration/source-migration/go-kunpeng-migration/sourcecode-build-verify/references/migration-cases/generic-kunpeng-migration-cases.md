@@ -21,7 +21,7 @@ Go 汇编文件（`*.s`）是平台特定的。文件名含 `_amd64.s` 的汇编
 
 ### 修复方法
 
-按 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) 与 [build-error-quickfix.md](../build-error-quickfix.md) 生成并验证对应的 `*_arm64.s` 文件，严禁回退为纯 Go 实现。
+按 [plan9-operator-workflow.md](../../../source-migration-scan/references/plan9/plan9-operator-workflow.md) 与 [build-error-quickfix.md](../build-error-quickfix.md) 生成并验证对应的 `*_arm64.s` 文件，严禁回退为纯 Go 实现。
 
 确保 `*_arm64.s` 与对应 Go 声明保留 `//go:build arm64` 与 `// +build arm64` 约束（存在 `noasmtest`/`purego` 兜底文件时写成互斥标签），同时保留原 `*_amd64.s` 不动。
 

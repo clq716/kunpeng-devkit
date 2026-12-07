@@ -47,7 +47,7 @@
    - C 探测程序（`#include <arm_sve.h>` 打印 `svcntb()`，`clang -march=armv8-a+sve` 编译）；硬件不支持 SVE 时会触发 `SIGILL`。
    - 读取 `/proc/sys/abi/sve_default_vector_length` 记录实际 VL 字节数（16/32/64 字节对应 128/256/512 位；16 字节下 SVE 相对充分展开的 NEON 通常无吞吐优势）。
 4. 运行 `perf list | grep -i sve` 并试跑常用事件，记录可用 PMU 事件；用 `lscpu` 确认 NUMA 节点与 CPU 分布。
-5. 验证 `plan9_verify_entries.py` 在目标机上可完成最小函数的 ABBA 测速（见 [plan9-operator-workflow.md](../../../references/plan9-operator-workflow.md) §4）。
+5. 验证 `plan9_verify_entries.py` 在目标机上可完成最小函数的 ABBA 测速（见 [plan9-operator-workflow.md](plan9-operator-workflow.md) §4）。
 
 判定：
 - `sve` 标志存在 + VL 有收益 + PMU 可用 → 进入 SVE 候选评估

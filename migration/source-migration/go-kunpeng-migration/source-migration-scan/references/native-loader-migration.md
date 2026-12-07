@@ -43,7 +43,7 @@ python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" setup --prefix /opt/kunpeng-mig
   --custom-llvm-branch "${CUSTOM_LLVM_BRANCH:-hw_dev}" --jobs "${BUILD_JOBS:-2}"
 ```
 
-三个来源地址可省略，省略时取登记表的 `asm2arm_repo`、`custom_llvm_url`、`custom_llvm_branch`。登记表各键的含义与查找顺序见 [tool-registry.md](../../references/tool-registry.md)。
+三个来源地址可省略，省略时取登记表的 `asm2arm_repo`、`custom_llvm_url`、`custom_llvm_branch`。登记表各键的含义与查找顺序见 [tool-registry.md](../../environment-prepare/references/tool-registry.md)。
 
 ## 3. 编译与调用 `asm2arm_tool`（共用 SL 与 JIT）
 
@@ -54,7 +54,7 @@ python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" setup --prefix /opt/kunpeng-mig
 
 | 场景 | `--mode` 参数 | 输出产物 | 接入要点 |
 |---|---|---|---|
-| Plan 9 C / 静态链接 | `--mode SL --go-sig ...` 或 `--goproto <file>` | `*_arm64.s`、`*_subr_arm64.go`（含内核声明与公开包装函数） | 自动补齐 Go 1.16+ 双构建标签；`--go` 调 `go tool asm` 核验；签名规则与核对字段见 [sl-go-binding.md](../../references/sl-go-binding.md) |
+| Plan 9 C / 静态链接 | `--mode SL --go-sig ...` 或 `--goproto <file>` | `*_arm64.s`、`*_subr_arm64.go`（含内核声明与公开包装函数） | 自动补齐 Go 1.16+ 双构建标签；`--go` 调 `go tool asm` 核验；签名规则与核对字段见 [sl-go-binding.md](plan9/sl-go-binding.md) |
 | Native JIT | `--mode JIT --tmpl <模板>` | `input.go`、`input_subr.go`、`input_text_arm64.go` | 模板须含独占一行 `package {{PACKAGE}}` |
 
 ```bash
@@ -72,7 +72,7 @@ python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" build \
 
 ## 4. 验证与交付说明
 
-SVE 必须执行与目标机 VL 匹配的差分、保护页及 ABBA 实测；独立 C/C++ 编译错回 [cpp-delegation.md](cpp-delegation.md)，JIT 模板错核对 `--tmpl` 与 Loader 版本，静态链接的签名类报错（`SIG_*`、`TRAMPOLINE_MISMATCH`、`GOASM_COMPAT_REJECTED`）按 [sl-go-binding.md](../../references/sl-go-binding.md) 处理，处理后重跑 `asm2arm_build.py`。
+SVE 必须执行与目标机 VL 匹配的差分、保护页及 ABBA 实测；独立 C/C++ 编译错回 [cpp-delegation.md](cpp-delegation.md)，JIT 模板错核对 `--tmpl` 与 Loader 版本，静态链接的签名类报错（`SIG_*`、`TRAMPOLINE_MISMATCH`、`GOASM_COMPAT_REJECTED`）按 [sl-go-binding.md](plan9/sl-go-binding.md) 处理，处理后重跑 `asm2arm_build.py`。
 
 实际接入 Native / `asm2arm_tool` 产物时，最终摘要须保留 `state_manager.py render` 写入的说明：
 「Native迁移优化仅支持鲲鹏平台运行。此说明仅针对本次新增或更新的 arm64 Native 优化路径，原有 x86 分支保持原来的运行支持范围。」

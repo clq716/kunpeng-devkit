@@ -2,7 +2,7 @@
 
 Offline mode: the bundled ``vendor/`` tree supplies gasm-sdk (no module proxy
 needed) and ``--build-go`` can point at a pre-downloaded Go >= 1.23 toolchain
-(see references/offline-dependencies.md), making the build fully offline.
+(see environment-prepare/references/offline-dependencies.md), making the build fully offline.
 """
 
 import argparse

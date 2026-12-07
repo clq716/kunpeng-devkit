@@ -52,6 +52,6 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
 
 ## 3. 性能择优验收
 
-- 各包同进程 ABBA `final` 测速与汇总已由阶段 4 完成并合并至 `$WORK_DIR/build/verify/abba/final/results.json`（见 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) §4）。
+- 各包同进程 ABBA `final` 测速与汇总已由阶段 4 完成并合并至 `$WORK_DIR/build/verify/abba/final/results.json`（见 [plan9-operator-workflow.md](../source-migration-scan/references/plan9/plan9-operator-workflow.md) §4）。
 - 阶段 5 由 `state_manager.py gate` 统一核对端到端 `benchstat` 胜出依据、回执新鲜度与 `selected_isa` 一致性。
 - 确认编译产物为 `ELF 64-bit LSB executable, ARM aarch64`（`file <binary>`），并提示用户在 x86 机器补跑 `amd64` 运行测试。

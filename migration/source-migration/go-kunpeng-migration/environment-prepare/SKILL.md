@@ -42,5 +42,5 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 - 只读：不试编译、不运行探针、不安装工具、不修改 `PROJECT_ROOT` 与 `SOURCE_ROOT`。
 - 不向用户提问：全部冲突项写入 `stage_1_pending_items.md`，在阶段 3 统一提问。
 - 缺失或版本不一致（Go 低于 `go.mod` 要求、存在可迁移 `.s` 缺 `Go >= 1.23` 提取器工具链、缺定制 LLVM19 `--go-frame` / `asm2arm_tool` / `link.ld`、未采集到机器 `SVE VL`、含 CGO/独立 C 缺 `gcc` 或 `devkit`、磁盘不足）：
-  由脚本汇总进 `stage_1_pending_items.md`；阶段 3 获得授权后参考 [tool-registry.md](../references/tool-registry.md)、[build-tools-reference.md](references/build-tools-reference.md)、[native-loader-migration.md](../source-migration-scan/references/native-loader-migration.md) 或 [offline-dependencies.md](../references/offline-dependencies.md) 完成安装登记，再重跑预检。
+  由脚本汇总进 `stage_1_pending_items.md`；阶段 3 获得授权后参考 [tool-registry.md](references/tool-registry.md)、[build-tools-reference.md](references/build-tools-reference.md)、[devkit-download.md](references/devkit-download.md)、[native-loader-migration.md](../source-migration-scan/references/native-loader-migration.md) 或 [offline-dependencies.md](references/offline-dependencies.md) 完成安装登记，再重跑预检。
 - 脚本已自动覆盖主机架构、Go 工具链（含 `go_cpg >= 1.23`）、`asm2arm_tool` 工具链、机器 `SVE VL`、GCC、DevKit、磁盘七类待确认项，并在报告提示 `manifest.json` 失效路径与 `/opt/kunpeng-migration` 写权限。

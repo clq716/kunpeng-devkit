@@ -17,7 +17,7 @@ metadata:
   - `false`（纯 Go + Plan 9 汇编）：直接跳过 DevKit 扫描（DevKit 对 Plan 9 汇编零覆盖），由 Go 工具链 + `plan9-cfg/brief.py` 接管。
   - `true`（含 CGO / `.S` / 独立 C/C++）：运行 DevKit 扫描（`-s go,c,c++,asm`），按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编。
     - 具体报错可查 [generic-kunpeng-migration-index.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-index.md)。
-    - 缺失 DevKit 且获阶段 3 授权后，参见 [devkit-download.md](references/devkit-download.md)。
+    - 缺失 DevKit 且获阶段 3 授权后，参见 [devkit-download.md](../environment-prepare/references/devkit-download.md)。
 
 ## 2. 按阶段 3 锁定的路径处理生成器
 
@@ -52,7 +52,7 @@ metadata:
 - `lightweight` 路径：仅当项目为纯 Go 或仅含静态 `hw-probe`（无任何可迁移 `amd64` `.s`）时适用；完成构建标签并闭合阶段 4 后直接进入阶段 5 回归。
 - `perf-kernel` 路径：
   - 先执行 `go_verify_gate.py profile` 采集各包热度覆盖率（`profile_coverage.json`），再调用 `state_manager.py prioritize --profile-report ...` 仅作优先级排序（严禁剪枝回退纯 Go）。
-  - 随后按 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) 由单 Agent 在工作副本内按包串行推进：
+  - 随后按 [plan9-operator-workflow.md](references/plan9/plan9-operator-workflow.md) 由单 Agent 在工作副本内按包串行推进：
     先跑 1 次 `plan9-cfg/prepare.py`，再循环 `next-batch --max-parallel 1` 认领包，并按 `briefs.md` 复用 `$SKILL_DIR/assets/plan9-arm64/` 资产（严禁派发子 Agent 并行修改）。
   - 包内各 `.s` 先跑 `pkg --stage fast` 与 `screen` ABBA，全部胜出后合跑 1 次 `pkg --stage full`（可重复传 `--asm-file`）与 `final` ABBA，随即 `entry` 落盘。
 

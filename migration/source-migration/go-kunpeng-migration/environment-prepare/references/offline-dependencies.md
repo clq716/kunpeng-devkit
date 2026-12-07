@@ -39,7 +39,7 @@ find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 期望 0
 | `Go >= 1.23` 工具链 tarball（主机 Go 过旧时） | 提取器构建 | `https://mirrors.aliyun.com/golang/go1.23.12.linux-<arch>.tar.gz`（备选 golang.google.cn/dl） | 解压到 `/opt/kunpeng-migration/go<版本>/` 后 `tool_registry.py register --key go_cpg` |
 | 项目指定 Go 版本 tarball | 项目编译/测试（阶段 1 检测） | `https://mirrors.aliyun.com/golang/go<版本>.linux-arm64.tar.gz` | 解压到机器级目录后 `tool_registry.py go-add --path <目录>`，不要全局设置 `GOROOT` |
 | 定制 LLVM19 与 `asm2arm_tool` | 阶段 4 Plan 9 / Native 编译生成 | 预构建目录或从内部源码仓带 `git`/`cmake`/`g++` 离线打包后用 `asm2arm_build.py setup` 编译 | 装入 `/opt/kunpeng-migration/` 并登记 `custom_llvm_clang`、`asm2arm_tool`、`asm2arm_link_ld` |
-| DevKit CLI tarball（aarch64） | 阶段 4 DevKit 扫描 | 见 [devkit-download.md](../source-migration-scan/references/devkit-download.md)；本地已有包优先，华为云镜像 `kunpeng/archive/DevKit/Packages/` 兜底 | 解压取 `devkit`，`tool_registry.py register --key devkit --path <devkit>` |
+| DevKit CLI tarball（aarch64） | 阶段 4 DevKit 扫描 | 见 [devkit-download.md](devkit-download.md)；本地已有包优先，华为云镜像 `kunpeng/archive/DevKit/Packages/` 兜底 | 解压取 `devkit`，`tool_registry.py register --key devkit --path <devkit>` |
 | OpenJDK 17/21 与 Ghidra（可选） | 无回退 `.s` 方案 B 反编译 | 预先下载解压 `jdk-21` 与 `ghidra-11.x`（无外网也可离线跑） | `tool_registry.py register --key java` 与 `--key ghidra_headless` |
 | 天秤 `tiancheng`（可选） | C 种子向量化建议 | 内部压缩包 `tiancheng-*-Linux-Kunpeng.tar.gz` 解压到机器级目录 | `tool_registry.py register --key tiancheng --path <tiancheng>` |
 | benchstat（amd64+arm64 静态二进制） | 端到端基准对比 | `GOPROXY=https://goproxy.cn,https://goproxy.io go install golang.org/x/perf/cmd/benchstat@latest` 后拷出二进制 | `tool_registry.py register --key benchstat --path <benchstat>`，或放进 `PATH` |
@@ -70,4 +70,4 @@ PATH="/opt/kunpeng-migration/go<版本>/bin:$PATH" go version
 
 ## 4. 失败处理
 
-提取器 `prepare` 失败的处理要求见 [exception-handling.md](exception-handling.md) 第 2 节：禁止静默降级，改为指向主机已有的 `Go >= 1.23` 或预下载 tarball 并传 `--build-go` 重试。
+提取器 `prepare` 失败的处理要求见 [exception-handling.md](../../references/exception-handling.md) 第 2 节：禁止静默降级，改为指向主机已有的 `Go >= 1.23` 或预下载 tarball 并传 `--build-go` 重试。

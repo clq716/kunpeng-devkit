@@ -21,7 +21,7 @@ go version && go env GOOS GOARCH GOROOT GOPATH
 ```
 
 多版本共存与交叉编译：
-- 系统 Go >= 1.21 时优先用 `GOTOOLCHAIN=go<版本>` 自动切换；`< 1.21` 或离线环境解压多个 `/opt/go-<版本>` 并切 `GOROOT`/`PATH`（见 [offline-dependencies.md](../../references/offline-dependencies.md)）。
+- 系统 Go >= 1.21 时优先用 `GOTOOLCHAIN=go<版本>` 自动切换；`< 1.21` 或离线环境解压多个 `/opt/go-<版本>` 并切 `GOROOT`/`PATH`（见 [offline-dependencies.md](offline-dependencies.md)）。
 - Go 原生支持交叉编译（`GOARCH=amd64 go build`）；若含 CGO（`import "C"`）且在 x86 主机交叉编译 arm64，才需安装 `aarch64-linux-gnu-gcc`（鲲鹏原生编译用系统 `gcc`）。
 
 ```bash
@@ -53,7 +53,7 @@ chmod +x /tmp/bazel && sudo mv /tmp/bazel /usr/local/bin/bazel
 | `asm2arm_tool` + `link.ld` | 与 `CMake >= 3.16` 配合，由 `asm2arm_build.py setup --prefix /opt/kunpeng-migration` 每台机器构建一次并自动登记 | `asm2arm_build.py check-env --work-dir "$WORK_DIR"` |
 | 机器 SVE VL (`--vl`) | 优先读 `prctl(PR_SVE_GET_VL)`，回退 `/proc/sys/abi/sve_default_vector_length` | 编译 SVE 候选必传 `--vl=<bytes>`（16/32/64），禁止写死 |
 
-已有安装用 `tool_registry.py register` 登记 `custom_llvm_clang`、`asm2arm_tool` 与 `asm2arm_link_ld`，键的含义见 [tool-registry.md](../../references/tool-registry.md)。
+已有安装用 `tool_registry.py register` 登记 `custom_llvm_clang`、`asm2arm_tool` 与 `asm2arm_link_ld`，键的含义见 [tool-registry.md](tool-registry.md)。
 
 ## JDK 与 Ghidra Headless（可选，加速复杂 amd64 汇编反编译）
 
@@ -76,4 +76,4 @@ chmod +x /tmp/bazel && sudo mv /tmp/bazel /usr/local/bin/bazel
 
 1. 若当前环境或用户提供了内部定制版工具链，优先使用内部定制版。
 2. 未提供内部定制版时，按上表使用官方或国内镜像链接。
-3. 下载失败或无网络时停止自动重试，记录原因并按 [offline-dependencies.md](../../references/offline-dependencies.md) 引导离线安装。
+3. 下载失败或无网络时停止自动重试，记录原因并按 [offline-dependencies.md](offline-dependencies.md) 引导离线安装。

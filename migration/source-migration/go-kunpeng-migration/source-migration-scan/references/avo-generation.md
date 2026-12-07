@@ -1,7 +1,7 @@
 # avo 生成链迁移参考（avo 来源的 Plan 9 内核）
 
 > 适用范围：`preflight.json` 含 `generators.avo` 非空，或阶段 3 选定 `generator_route == avo` 时按需读取。
-> Sonic Native 见 [native-loader-migration.md](native-loader-migration.md)；Skill 内置算子路线见 [plan9-operator-workflow.md](../../references/plan9-operator-workflow.md)。
+> Sonic Native 见 [native-loader-migration.md](native-loader-migration.md)；Skill 内置算子路线见 [plan9-operator-workflow.md](plan9/plan9-operator-workflow.md)。
 
 ## 1. 来源分类与路径边界
 
