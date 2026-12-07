@@ -5,7 +5,7 @@
 ## 0. 包级并行与三级预算
 
 - 强制 ARM64 汇编改造：除静态 `hw-probe` 外，所有 `amd64` `.s` 必须交付 `*_arm64.s`，严禁标为 `pure-go-verified` / `na`。
-- 无基准补充：先在独立 worktree 运行 `go_verify_gate.py render-bench` 生成 `16B..256KB` 微基准。
+- 无基准补充：先在独立 worktree 运行 `go_verify_gate.py render-bench --preflight "$WORK_DIR/reports/preflight.json"` 生成 `16B..256KB`（含 VL 派生长度）微基准。
 - 按包并行：待迁目标 `>= 2` 时，主控通过 `next-batch --max-parallel 4` + `wt-add` 认领包组，同包共享 1 次完整门禁（`--reuse-receipt`），测速加锁 `bench.lock`，严禁生成 `CONTINUATION_NOTES.md`。
 - 三级预算：`fast_path=true` 限时 `10m`；`≤ 1000` 行首轮 screen 胜出（`geomean ≤ 0.95`）即定稿，限时 `20m`；`> 1000` 行最多 `2` 轮（限时 `40m`），首轮胜出即停。
 
@@ -51,15 +51,43 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
 ## 4. Step 4：先快筛再全量验证
 
 1. 正确性快速检查：
-   - 运行差分对比 + `go_verify_gate.py render-guard` +（仅 SVE）并发压测；输入必须来自纯 Go 基线或冻结语料。
-   - 默认差分清单须覆盖 `16B..256KB` 且至少含 1 个 `>= 1MiB` 用例（固定尺寸原语如哈希摘要可传 `--diff-mode fixed-size`）。
+   - 差分用例由 `go_verify_gate.py render-diff` 按 `cases.json` 的 suite 生成行表与长度阶梯，适配器由你写：
+     ```bash
+     python3 -B "$S/go_verify_gate.py" render-diff --family <cases.json 里的 family> --package "$PKG_NAME" \
+       --test-name "Test${SYMBOL}Diff" --preflight "$WORK_DIR/reports/preflight.json" \
+       --reference <参考适配器> --actual <候选适配器> --storage-mode states|calls \
+       --out "$WORKER_TREE/$PKG_REL/${SYMBOL}_diff_test.go"
+     ```
+     适配器签名 `func(length int, scenario string, seed int64) (run func() T, storage []interface{})`；无可写状态时改传 `--calls`。生成后按提示用 `KP_DIFF_MANIFEST` 跑一次并把清单交给 `pkg --stage full`。
+   - 运行差分对比 + `go_verify_gate.py render-guard --preflight ...` +（仅 SVE）并发压测；输入必须来自纯 Go 基线或冻结语料。`render-guard` 与 `render-bench` 传 `--preflight` 后按主机 `sve_vl_bytes` 追加 `VL±1`、`2VL±1`、`3VL` 与页边界长度。
    - 执行单包快检：`go_verify_gate.py pkg --stage fast --project-root "$WORKER_TREE" --work-dir "$WORK_DIR" --pkg "$PKG_REL" --asm-file "$ASM_ARM64_REL" --go "$PROJECT_GO" --out "$FAST_JSON"`。
    - `FAST_JSON` 是快筛回执路径，须避开默认回执 `build/verify/pkg_<包名>_gate.json`；默认回执只留给 `--stage full`，不传 `--out`。
-2. ABBA 快速筛选：
-   - 运行 `plan9_verify_entries.py run --mode screen --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock"`（默认按尺寸与变体分层抽取 `--max-workloads 16`，需要全量传 `--max-workloads 0`）。
-   - 若增益 `< 10%` 或未胜出，在预算内优先用 5 步调整：热字段进局部标量、64-bit `tail64` 续装、`ctz` 移出循环、`--opt-level O2/Os`、单流 4/8B 打包写回。
-   - 完整验证与登记：同包全部 `.s` 胜出后统一跑 1 次 `go_verify_gate.py pkg --stage full`（带 `--diff-manifest` 或 `--diff-mode fixed-size|float-ulp`）。
-   - 同包后续 `.s` 传入 `--reuse-receipt`（脚本校验同包归属与文件修改时间，过期或未覆盖时自动重跑）。
-   - 跑 `plan9_verify_entries.py run --mode final --rounds-adaptive --gomaxprocs 1 --lock-file "$WORK_DIR/build/bench.lock"`（默认上限 `32` 负载，可选 `--perf-stat`）。
+2. ABBA 脚手架与快筛：
+   - 生成候选树与验证清单（树只读，放在 `$WORK_DIR/build/verify/abba/$WORKER_ID/`，不得放进 `$WORK_DIR/wt/`）：
+     ```bash
+     python3 -B "$S/plan9_verify_entries.py" scaffold --tree "$WORKER_TREE" --out "$WORK_DIR/build/verify/abba/$WORKER_ID" \
+       --candidate "$PKG_REL:$SYMBOL:arm64-scalar:scalar:$ASM_SCALAR" \
+       --candidate "$PKG_REL:$SYMBOL:arm64-neon:neon:$ASM_NEON"
+     ```
+     `tier` 取 `scalar|neon|sve`；测试与 benchmark 自动发现，可用 `--tests` / `--benchmarks` 覆盖。
+   - 快筛（`--output` 必须是新目录）：
+     ```bash
+     python3 -B "$S/plan9_verify_entries.py" run --spec "$WORK_DIR/build/verify/abba/$WORKER_ID/entries.json" \
+       --mode screen --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock" \
+       --output "$WORK_DIR/build/verify/abba/screen/$WORKER_ID"
+     ```
+   - 落选时先读 `plan9_verify_entries.py feedback --spec .../screen/$WORKER_ID/results.json`，按其中的比值与 `perf_stat` 在预算内调整：热字段进局部标量、64-bit `tail64` 续装、`ctz` 移出循环、`--opt-level O2/Os`、单流 4/8B 打包写回。
+   - 最多再改 2 轮，每轮在 worktree 提交，保留最优正确版本。
+3. 完整验证与登记：
+   - 同包全部 `.s` 胜出后统一跑 1 次 `go_verify_gate.py pkg --stage full`（带 `--diff-manifest` 或 `--diff-mode fixed-size|float-ulp`）；同包后续 `.s` 传 `--reuse-receipt`（包源码摘要变化时自动重跑）。
+   - 加锁 final（默认上限 `32` 负载，可选 `--perf-stat`）：
+     ```bash
+     python3 -B "$S/plan9_verify_entries.py" run --spec "$WORK_DIR/build/verify/abba/$WORKER_ID/entries.json" \
+       --mode final --rounds-adaptive --gomaxprocs 1 --lock-file "$WORK_DIR/build/bench.lock" \
+       --output "$WORK_DIR/build/verify/abba/final/$WORKER_ID"
+     ```
    - `< 128B` 退化 `> 3%` 时补 `cutoff` 并传 `--cutoff-applied`。
-   - 分别执行 `state_manager.py entry` 登记；提交全仓门禁前清除 `*_probe_test.go`、`*_debug_*_test.go`、`*_tier_bench_test.go`。
+   - 主控在所有 worker 完成后合并：`plan9_verify_entries.py merge --input .../screen/*/results.json --output .../screen/results.json`（`final` 同理）。
+   - 再逐入口执行 `state_manager.py entry --gate-receipt ... --abba-receipt screen=... --abba-receipt final=... --selected-isa <入选 tier>`。
+   - 阶段 6 门禁核对：入选候选不是纯 Go 基线；选型理由为 `strict_win` 或 `geomean_win_with_micro_outlier`；微输入退化已用 `cutoff` 或 `--exempt-reason` 处置；`selected_isa` 与入选 tier 一致；SIMD 内核交付标量档时有标量胜出的实测证据；`pkg` 回执之后包源码未变。
+   - 提交全仓门禁前清除 `*_probe_test.go`、`*_debug_*_test.go`、`*_tier_bench_test.go`（残留探针用 `go_layout_probe.py cleanup --project-root "$PROJECT_ROOT"` 清理）。

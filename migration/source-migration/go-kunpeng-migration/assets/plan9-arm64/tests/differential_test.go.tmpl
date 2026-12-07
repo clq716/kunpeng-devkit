@@ -21,7 +21,9 @@ func {{TEST_NAME}}(t *testing.T) {
 	passedCount, failedCount := 0, 0
 	for _, tt := range cases {
 		tt := tt
-		sizeSet[tt.length] = true
+		if tt.length > 0 {
+			sizeSet[tt.length] = true
+		}
 		t.Run(tt.name, func(t *testing.T) {
 {{CALLS}}
 			if !reflect.DeepEqual(got, want) {

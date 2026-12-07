@@ -8,7 +8,7 @@ hardcoded struct offset tables and version-drift bugs.
 
 Modes:
   inspect  Probe any Go struct type(s) in a package -> JSON / C header / Plan 9 #define
-  verify   (Backwards-compatible) Verify a recipe's host_contract.structs & symbols
+  cleanup  Remove leftover probe files left by a hard kill or by --keep-probe
 
 Python 3.9+ compatible, stdlib only.
 """
@@ -176,6 +176,21 @@ def format_defines(doc: Dict[str, Any], style: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def cleanup_probes(project_root: Path, pkgs: Optional[List[str]] = None) -> List[str]:
+    """Delete leftover probe files left by a hard kill or by --keep-probe."""
+    roots = [project_root / p for p in pkgs] if pkgs else [project_root]
+    removed: List[str] = []
+    for root in roots:
+        if not root.is_dir():
+            raise ValueError(f"Package directory not found: {root}")
+        for path in sorted(root.rglob(PROBE_FILE)):
+            if any(part in {".git", "vendor", "node_modules"} for part in path.relative_to(project_root).parts):
+                continue
+            path.unlink()
+            removed.append(path.relative_to(project_root).as_posix())
+    return removed
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -190,8 +205,16 @@ def main() -> int:
     ins.add_argument("--out", type=Path)
     ins.add_argument("--keep-probe", action="store_true")
 
+    cl = sub.add_parser("cleanup", help="Remove leftover layout probe test files")
+    cl.add_argument("--project-root", required=True, type=Path)
+    cl.add_argument("--pkg", action="append", default=[], help="Relative package path (repeatable); default: whole tree")
+
     args = ap.parse_args()
     try:
+        if args.cmd == "cleanup":
+            removed = cleanup_probes(args.project_root.resolve(), args.pkg or None)
+            print(json.dumps({"removed": removed}, ensure_ascii=False, indent=2))
+            return 0
         type_names = [t.strip() for t in args.types.split(",") if t.strip()]
         doc = probe_types(
             project_root=args.project_root.resolve(),

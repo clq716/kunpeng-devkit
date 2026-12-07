@@ -646,6 +646,55 @@ def _merge_note(old_note: str, new_note: str, replace: bool) -> str:
     return new_note
 
 
+ACCEPTED_SELECTION_REASONS = ("strict_win", "geomean_win_with_micro_outlier")
+VECTOR_ISA_TAGS = ("SSE", "AVX2", "AVX512")
+DEFAULT_ABBA_NOISE_BAND = 0.03
+
+
+def _abba_noise_band() -> float:
+    """Noise band used by plan9_verify_entries.compare(); kept in one place when importable."""
+    try:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from plan9_verify_entries import NOISE_BAND  # type: ignore
+
+        return float(NOISE_BAND)
+    except (ImportError, ValueError, TypeError):
+        return DEFAULT_ABBA_NOISE_BAND
+
+
+def _norm_pkg(pkg: Any) -> str:
+    return str(pkg or "").strip().lstrip("./").rstrip("/") or "."
+
+
+def _abba_entry_summary(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Condense one results.json entry into the evidence the gate and report need."""
+    variants = entry.get("variants") or {}
+    selected = entry.get("selected")
+    row = variants.get(selected) if isinstance(variants.get(selected), dict) else {}
+    vector_vs = entry.get("vector_vs_winner") or {}
+    return {
+        "entry": str(entry.get("entry") or ""),
+        "package_dir": _norm_pkg(entry.get("package_dir")),
+        "baseline": entry.get("baseline"),
+        "selected": selected,
+        "selected_tier": entry.get("selected_tier") or row.get("tier"),
+        "selection_reason": entry.get("selection_reason") or row.get("selection_reason"),
+        "geomean_ratio": row.get("geomean_ratio"),
+        "micro_regressions": list(row.get("micro_regressions") or entry.get("micro_regressions") or []),
+        "workloads": len(row.get("measurements") or {}),
+        "perf_compared": any(
+            isinstance(v, dict) and bool(v.get("measurements")) for v in variants.values()
+        ),
+        "functional": row.get("functional"),
+        "adaptive_stop": (entry.get("adaptive_stopped") or {}).get("reason"),
+        "scalar_beats_vector": any(
+            bool(v.get("scalar_dominates")) for v in vector_vs.values() if isinstance(v, dict)
+        ),
+    }
+
+
 def _read_abba_receipts(values: Optional[List[str]]) -> Dict[str, Dict[str, Any]]:
     """Parse repeatable --abba-receipt '<mode>=<results.json>' args into per-mode summaries."""
     out: Dict[str, Dict[str, Any]] = {}
@@ -659,14 +708,18 @@ def _read_abba_receipts(values: Optional[List[str]]) -> Dict[str, Dict[str, Any]
             raise ValueError(f"--abba-receipt {path!r} has no entries")
         rounds_total = 0
         elapsed_total = 0.0
+        summaries: List[Dict[str, Any]] = []
         for e in entries:
             rounds_total += int(e.get("rounds_run") or 0)
             elapsed_total += float(e.get("elapsed_s") or 0.0)
+            summaries.append(_abba_entry_summary(e))
         out[mode.strip()] = {
             "receipt": path.strip(),
             "rounds": rounds_total,
             "elapsed_s": round(elapsed_total, 1),
             "mode": doc.get("mode") or mode.strip(),
+            "spec_sha256": doc.get("spec_sha256"),
+            "entries": summaries,
         }
     return out
 
@@ -679,6 +732,16 @@ def cmd_entry(args: argparse.Namespace) -> int:
     abba = _read_abba_receipts(getattr(args, "abba_receipt", None))
     if abba:
         metrics = {**(metrics or {}), "abba": abba}
+    abba_for_target: Dict[str, Dict[str, Any]] = {}
+    want_pkg = _norm_pkg(args.pkg)
+    for mode, summary in abba.items():
+        matched = [e for e in summary["entries"] if e["entry"] == args.symbol and e["package_dir"] == want_pkg]
+        if not matched:
+            available = ", ".join(f"{e['package_dir']}/{e['entry']}" for e in summary["entries"])
+            raise ValueError(
+                f"--abba-receipt {mode}={summary['receipt']} has no entry {want_pkg}/{args.symbol} (has: {available})"
+            )
+        abba_for_target[mode] = {k: v for k, v in summary.items() if k != "entries"} | matched[0]
 
     entries: List[Dict[str, Any]] = doc["entries"]
     for i, e in enumerate(entries):
@@ -802,6 +865,8 @@ def cmd_entry(args: argparse.Namespace) -> int:
             t["c2plan9_generated"] = bool(t.get("c2plan9_generated") or src_rec.get("c2plan9_generated"))
             if receipt.get("total_elapsed_s") is not None:
                 t["pkg_gate_elapsed_s"] = receipt["total_elapsed_s"]
+            t["pkg_receipt"] = str(args.gate_receipt)
+            t["pkg_source_digest"] = receipt.get("source_digest")
         if args.c2plan9_generated or "c2plan9" in args.route or "standard-kernel" in args.route:
             t["c2plan9_generated"] = True
         if args.dual_tags_ok:
@@ -814,9 +879,105 @@ def cmd_entry(args: argparse.Namespace) -> int:
         regressed = metrics.get("regressed")
         has_regression = bool(regressed) and regressed != 0
         t["regressed_unfixed"] = bool(has_regression and not t.get("cutoff_applied") and not t.get("exempt_reason"))
+        if abba_for_target:
+            t.setdefault("abba", {}).update(abba_for_target)
 
     save_state(args.work_dir, doc)
     return 0
+
+
+def _check_target_abba(t: Dict[str, Any], failures: List[str], warnings: List[str]) -> None:
+    """Enforce that a migrated target carries accepted ABBA evidence (rules R1-R6)."""
+    tid = t.get("id", "<unknown>")
+    evidence = (t.get("abba") or {}).get("final")
+    no_bench = t.get("has_benchmarks") is False
+    if not evidence:
+        if no_bench:
+            warnings.append(f"Target {tid} has no benchmarks; ABBA performance evidence was not produced")
+        else:
+            failures.append(
+                f"Target {tid} has no final ABBA evidence "
+                "(run plan9_verify_entries.py run --mode final, then state_manager.py entry --abba-receipt final=<results.json>)"
+            )
+        return
+    if not evidence.get("perf_compared"):
+        if no_bench:
+            warnings.append(f"Target {tid} final ABBA evidence is functional-only (no benchmarks)")
+        else:
+            failures.append(
+                f"Target {tid} final ABBA evidence has no performance comparison; "
+                "rerun with benchmarks or record --exempt-reason"
+            )
+        return
+    baseline, selected = evidence.get("baseline"), evidence.get("selected")
+    if not selected or selected == baseline:
+        if evidence.get("adaptive_stop") == "decisive_regression":
+            failures.append(
+                f"Target {tid} lost ABBA decisively to the pure Go baseline; keep tuning the candidate (Go fallback is forbidden)"
+            )
+        else:
+            failures.append(
+                f"Target {tid} was not selected by ABBA (unclear); rerun "
+                "plan9_verify_entries.py run --mode final with more --rounds"
+            )
+        return
+    reason = evidence.get("selection_reason")
+    if reason not in ACCEPTED_SELECTION_REASONS:
+        failures.append(f"Target {tid} ABBA selection reason {reason!r} is not an accepted win")
+    if evidence.get("micro_regressions") and not (t.get("cutoff_applied") or t.get("exempt_reason")):
+        failures.append(
+            f"Target {tid} has micro-input regressions {evidence['micro_regressions']} "
+            "without --cutoff-applied or --exempt-reason"
+        )
+    tier = evidence.get("selected_tier")
+    declared = str(t.get("selected_isa") or "")
+    if not tier:
+        failures.append(
+            f"Target {tid} ABBA evidence has no tier; rebuild the spec with plan9_verify_entries.py scaffold"
+        )
+    elif declared and declared != tier:
+        failures.append(f"Target {tid} selected_isa={declared!r} does not match the ABBA winner tier {tier!r}")
+    elif (
+        tier == "scalar"
+        and any(tag in VECTOR_ISA_TAGS for tag in (t.get("isa_tags") or []))
+        and not (evidence.get("scalar_beats_vector") or t.get("exempt_reason"))
+    ):
+        failures.append(
+            f"Target {tid} delivered the scalar tier for a SIMD-capable kernel without measured evidence "
+            "that scalar beat the neon/sve candidates (or --exempt-reason)"
+        )
+    ratio = evidence.get("geomean_ratio")
+    if isinstance(ratio, (int, float)):
+        if ratio > 1.0 + _abba_noise_band():
+            failures.append(f"Target {tid} ABBA geomean {ratio} is slower than the pure Go baseline beyond the noise band")
+        elif ratio > 1.0:
+            warnings.append(f"Target {tid} ABBA geomean {ratio} is within the noise band; inconclusive")
+
+
+def _check_target_freshness(t: Dict[str, Any], proj: Path, failures: List[str], warnings: List[str]) -> None:
+    """Fail when package sources changed after the pkg gate receipt was produced."""
+    tid = t.get("id", "<unknown>")
+    recorded = t.get("pkg_source_digest")
+    if not t.get("pkg_receipt"):
+        return
+    if not recorded:
+        warnings.append(f"Target {tid} pkg gate receipt has no source digest; freshness was not checked")
+        return
+    try:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from go_verify_gate import package_source_digest  # type: ignore
+
+        current = package_source_digest(proj, str(t.get("package") or "."))["digest"]
+    except (ImportError, ValueError, OSError) as exc:
+        warnings.append(f"Target {tid} source digest could not be recomputed: {exc}")
+        return
+    if current != recorded:
+        failures.append(
+            f"Target {tid} package sources changed since pkg gate receipt {t.get('pkg_receipt')}; "
+            "rerun go_verify_gate.py pkg --stage full and the final ABBA"
+        )
 
 
 def cmd_fix(args: argparse.Namespace) -> int:
@@ -1286,6 +1447,10 @@ def evaluate_gate(
                 failures.append(f"Target {tid} missing --abi0-verified confirmation (`go tool nm` symbol check)")
             if not t.get("dual_tags_ok"):
                 failures.append(f"Target {tid} missing Go 1.16+ dual build tags (`//go:build` + `// +build`)")
+            if t.get("kernel_kind") != "hw-probe" and doc.get("track") in ("perf-kernel", "generator"):
+                _check_target_abba(t, failures, warnings)
+                if proj.is_dir():
+                    _check_target_freshness(t, proj, failures, warnings)
 
             route_str = str(t.get("route") or "")
             exempt_str = str(t.get("exempt_reason") or "")
@@ -1546,6 +1711,20 @@ def _avo_targets(doc: Dict[str, Any]) -> List[str]:
     return [x for x in out if x]
 
 
+def _abba_cell(t: Dict[str, Any]) -> str:
+    """One-line ABBA evidence for the target ledger table."""
+    evidence = (t.get("abba") or {}).get("final")
+    if not evidence:
+        return "未实测"
+    if not evidence.get("perf_compared"):
+        return "仅功能"
+    if not evidence.get("selected") or evidence.get("selected") == evidence.get("baseline"):
+        return "落选"
+    reason = str(evidence.get("selection_reason") or "-")
+    ratio = evidence.get("geomean_ratio")
+    return f"{reason} {ratio}" if isinstance(ratio, (int, float)) else reason
+
+
 def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[Path]) -> Path:
     reports = work_dir / "reports"
     reports.mkdir(parents=True, exist_ok=True)
@@ -1685,6 +1864,17 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
         pending.append("未执行 Go 1.16 兼容构建（`compat_go` 未检测到）")
     for tid in unprofiled:
         pending.append(f"目标 {tid} 未被基准覆盖（`profile_status` 非 covered）")
+    for t in targets:
+        if t.get("status") != "migrated" or t.get("kernel_kind") == "hw-probe":
+            continue
+        evidence = (t.get("abba") or {}).get("final")
+        tid = t.get("id", "")
+        if not evidence or not evidence.get("perf_compared"):
+            pending.append(f"目标 {tid} 缺少 final ABBA 性能证据")
+        elif not evidence.get("selected") or evidence.get("selected") == evidence.get("baseline"):
+            pending.append(f"目标 {tid} 的 ABBA 入选的是纯 Go 基线（候选落选）")
+        elif isinstance(evidence.get("geomean_ratio"), (int, float)) and evidence["geomean_ratio"] > 1.0:
+            pending.append(f"目标 {tid} 的 ABBA 几何均值 {evidence['geomean_ratio']} 落在噪声带内，未决")
     pending.extend(f"ABBA 待验证：{item}" for item in abba_pending)
     pending.extend(f"ABBA 功能失败：{item}" for item in abba_failed)
     pending.extend(f"依赖 {name} 的 ARM 兼容性未知待验证" for name in unknown_mods)
@@ -1704,8 +1894,8 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
             "",
             "## 五、强制迁移目标账本",
             "",
-            "| 目标 ID | 行数 | CPU 占比 | 路线 | 选定 ISA | c2plan9 | ABI0 | 双标签 | 状态 | 说明 |",
-            "| --- | ---: | ---: | --- | --- | :---: | :---: | :---: | --- | --- |",
+            "| 目标 ID | 行数 | CPU 占比 | 路线 | 选定 ISA | c2plan9 | ABI0 | 双标签 | 状态 | ABBA | 说明 |",
+            "| --- | ---: | ---: | --- | --- | :---: | :---: | :---: | --- | --- | --- |",
         ]
         for t in targets:
             lines.append(
@@ -1714,7 +1904,7 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
                 f"{'Y' if t.get('c2plan9_generated') else '-'} | "
                 f"{'Y' if t.get('abi0_verified') else '-'} | "
                 f"{'Y' if t.get('dual_tags_ok') else '-'} | "
-                f"{t.get('status')} | {t.get('exempt_reason') or t.get('note') or ''} |"
+                f"{t.get('status')} | {_abba_cell(t)} | {t.get('exempt_reason') or t.get('note') or ''} |"
             )
 
     lines += [

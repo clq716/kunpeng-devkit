@@ -51,6 +51,8 @@ python3 -B "$SKILL_DIR/scripts/migration_workspace.py" wt-clean \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 ```
 
+ABBA 候选树由 `plan9_verify_entries.py scaffold` 建在 `$WORK_DIR/build/verify/abba/<worker_id>/trees/`，只读，且不得放进 `$WORK_DIR/wt/`（该目录非空时 `patch` 拒绝导出）。
+
 ## 校验与导出（阶段 7）
 
 最终交付可直接省略 `--path`，由脚本自动对比起始基线收集全部新增、修改与删除的文本文件（测试专用缓存、C 源码须放于工作目录 `$WORK_DIR/build/`，不得放进副本）；也可显式传多个 `--path` 过滤特定文件：

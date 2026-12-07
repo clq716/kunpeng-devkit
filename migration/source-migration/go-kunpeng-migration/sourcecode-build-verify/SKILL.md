@@ -50,5 +50,11 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
 
 ## 3. 性能择优验收
 
-- 对 Plan 9 性能候选，通过 `scripts/plan9_verify_entries.py run --mode final --rounds-adaptive --lock-file "$WORK_DIR/build/bench.lock"` 在目标鲲鹏服务器执行同进程 ABBA 对比。
+- 对 Plan 9 性能候选，在目标鲲鹏服务器执行同进程 ABBA 对比（`entries.json` 由 `plan9_verify_entries.py scaffold` 生成，主控随后 `merge` 到 `abba/final/results.json`）：
+  ```bash
+  python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" run \
+    --spec "$WORK_DIR/build/verify/abba/$WORKER_ID/entries.json" --mode final \
+    --rounds-adaptive --gomaxprocs 1 --lock-file "$WORK_DIR/build/bench.lock" \
+    --output "$WORK_DIR/build/verify/abba/final/$WORKER_ID"
+  ```
 - 以端到端 `benchstat` 为准（见 [plan9-operator-workflow.md](../references/plan9-operator-workflow.md) §4），确认产物为 `ELF 64-bit LSB executable, ARM aarch64`（`file <binary>`），并提示用户在 x86 机器补跑 `amd64` 运行测试。

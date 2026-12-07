@@ -13,9 +13,15 @@ import re
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 from plan9_linked import verify_linked
+
+try:
+    from migration_workspace import EXCLUDED_DIRS
+except ImportError:  # standalone use without the workspace helper on sys.path
+    EXCLUDED_DIRS = frozenset({".git", "__pycache__", "node_modules", ".venv", "venv"})
 
 NAME = re.compile(r"[A-Za-z0-9_.-]+")
 TEST = re.compile(r"Test[A-Z0-9_]\w*(?:/[\w.-]+)*")
@@ -23,6 +29,10 @@ BENCH = re.compile(r"Benchmark[A-Z0-9_]\w*(?:/[\w.=-]+)*")
 RESULT = re.compile(r"^(Benchmark\S+?)(?:-\d+)?\s+\d+\s+([\d.eE+-]+)\s+ns/op(?:\s|$)")
 NOISE_BAND = 0.03
 ABS_NOISE_FLOOR_NS = 2.0
+TIERS = ("scalar", "neon", "sve")
+SPEC_NAME = "entries.json"
+BASELINE_ID = "go-base"
+CANDIDATE_SUFFIXES = (".s", ".S", ".go")
 
 
 def read(path):
@@ -64,11 +74,16 @@ def load_variant(root, entry, row, baseline=False):
         tests=row.get("dispatch_tests", []),
         components=[],
         migration="baseline" if baseline else row.get("migration"),
+        tier=None if baseline else row.get("tier"),
     )
     variant["dispatch_flags"] = (
         ["-tags=" + ",".join(dict.fromkeys(options + trace_tags))] if options or trace_tags else []
     )
     check(NAME.fullmatch(variant["id"]), "Invalid candidate ID")
+    check(
+        variant["tier"] in (None, *TIERS),
+        f"Invalid tier for candidate {variant['id']}: {variant['tier']!r} (use {'|'.join(TIERS)})",
+    )
     if not baseline and row.get("manifest"):
         path = (root / row["manifest"]).resolve(strict=True)
         manifest = read(path)
@@ -426,6 +441,21 @@ def dominates(results):
     return evaluate_candidate(results)[0]
 
 
+def vector_evidence(data, winner, candidates):
+    """Head-to-head results of a scalar winner against every measured neon/sve candidate."""
+    evidence = {}
+    for variant in candidates:
+        if variant["id"] == winner or variant.get("tier") not in ("neon", "sve"):
+            continue
+        diffs = compare(data[variant["id"]], data[winner])  # right side is the scalar winner
+        evidence[variant["id"]] = {
+            "tier": variant["tier"],
+            "geomean_scalar_over_vector": round(_geomean([d["paired_median_ratio"] for d in diffs.values()]), 4),
+            "scalar_dominates": dominates(diffs),
+        }
+    return evidence
+
+
 def _geomean(values):
     if not values:
         return 1.0
@@ -499,6 +529,7 @@ def verify(
                 "cpg_sha256",
                 "object_sha256",
                 "features",
+                "tier",
             )
             if k in v
         }
@@ -600,6 +631,12 @@ def verify(
         tested[base["id"]]["performance"] = "已采用" if winner == base["id"] else "已测未采用"
         tested[winner]["performance"] = "已采用"
         outcome["selected"] = winner
+        outcome["selected_tier"] = tested[winner].get("tier")
+        if winner != base["id"] and tested[winner].get("tier") == "scalar":
+            # Scalar tier won: keep head-to-head evidence against every measured vector tier.
+            evidence = vector_evidence(data, winner, active[1:])
+            if evidence:
+                outcome["vector_vs_winner"] = evidence
         if perf_stat:
             ps = {}
             for pv in dict.fromkeys((base["id"], winner)):
@@ -1162,12 +1199,286 @@ def _merge_results(spec_paths, matches, scan_dir=None):
     return with_matches(merged, matches), used_specs
 
 
+def _slug(text):
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(text)).strip("_") or "x"
+
+
+def _link_or_copy(src, dst):
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def _copy_tree(src, dst):
+    """Hardlink copy of a worker tree; falls back to a full copy when linking fails."""
+    ignore = shutil.ignore_patterns(*sorted(EXCLUDED_DIRS))
+    try:
+        shutil.copytree(src, dst, symlinks=True, copy_function=_link_or_copy, ignore=ignore)
+    except OSError:
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst, symlinks=True, ignore=ignore)
+
+
+def _install_file(src, dst):
+    """Install a candidate file without touching any hardlinked source inode."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.is_symlink() or dst.exists():
+        dst.unlink()
+    shutil.copy2(src, dst)
+
+
+def _parse_candidate(raw):
+    parts = str(raw).split(":")
+    check(
+        len(parts) == 5,
+        f"--candidate expects <pkg>:<symbol>:<id>:<tier>:<file>[,<file>...], got {raw!r}",
+    )
+    pkg, symbol, ident, tier, files = parts
+    check(NAME.fullmatch(ident), f"Invalid candidate ID: {ident!r}")
+    check(tier in TIERS, f"Invalid tier {tier!r} for candidate {ident}; use {'|'.join(TIERS)}")
+    names = [f.strip() for f in files.split(",") if f.strip()]
+    check(names, f"Candidate {ident} lists no files")
+    for name in names:
+        check(name.endswith(CANDIDATE_SUFFIXES), f"Candidate file must end with {'/'.join(CANDIDATE_SUFFIXES)}: {name}")
+    return {"package_dir": _norm_pkg_dir(pkg), "entry": symbol.strip(), "id": ident, "tier": tier, "files": names}
+
+
+def _list_names(go, package_dir):
+    proc = subprocess.run(
+        [go, "test", "-list", ".*", "."],
+        cwd=package_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        tail = (proc.stdout + proc.stderr)[-1200:]
+        raise ValueError("go test -list failed in the candidate tree; fix the compile error first:\n" + tail)
+    tests, benches = [], []
+    for line in (proc.stdout or "").splitlines():
+        name = line.strip()
+        if TEST.fullmatch(name):
+            tests.append(name)
+        elif BENCH.fullmatch(name):
+            benches.append(name)
+    return sorted(dict.fromkeys(tests)), sorted(dict.fromkeys(benches))
+
+
+def _select_benchmarks(found, first_file, symbol):
+    if len(found) <= 4:
+        return list(found)
+    try:
+        from go_verify_gate import select_covering_benchmarks
+    except ImportError:
+        return found[:2]
+    selected, per_target = select_covering_benchmarks([{"path": first_file, "text_symbols": [symbol]}], found)
+    return list(per_target.get(first_file) or selected[:2] or found[:2])
+
+
+def scaffold(tree, out, candidates, baseline_id=BASELINE_ID, go="go", tests=None, benchmarks=None, perf=True):
+    """Build candidate trees and an entries.json verification spec from a worker tree."""
+    tree = Path(tree).resolve(strict=True)
+    out = Path(out).resolve()
+    check(not out.exists() or not any(out.iterdir()), f"Output directory already exists and is not empty: {out}")
+    parsed = [_parse_candidate(raw) for raw in candidates]
+    check(parsed, "scaffold needs at least one --candidate")
+    groups = defaultdict(list)
+    for cand in parsed:
+        groups[(cand["package_dir"], cand["entry"])].append(cand)
+    for key, group in groups.items():
+        check(len({c["id"] for c in group}) == len(group), f"Repeated candidate id for {key[0]}/{key[1]}")
+        check(inside(tree, key[0]).is_dir(), f"Package directory not found in the worker tree: {key[0]}")
+    for cand in parsed:
+        for name in cand["files"]:
+            check(inside(tree, name).is_file(), f"Candidate file not found in the worker tree: {name}")
+
+    out.mkdir(parents=True, exist_ok=True)
+    trees_root = out / "trees"
+    trees_root.mkdir()
+    base_name = _slug(baseline_id)
+    base_tree = trees_root / base_name
+    _copy_tree(tree, base_tree)
+    for cand in parsed:
+        for name in cand["files"]:
+            target = inside(base_tree, name)
+            if target.is_symlink() or target.exists():
+                target.unlink()
+
+    entries = []
+    for (package_dir, entry), group in sorted(groups.items()):
+        rows = []
+        first_tree = None
+        for cand in group:
+            tree_name = f"{_slug(package_dir)}___{_slug(entry)}__{cand['id']}"
+            cand_tree = trees_root / tree_name
+            _copy_tree(base_tree, cand_tree)
+            for name in cand["files"]:
+                _install_file(tree / name, cand_tree / name)
+            first_tree = first_tree or cand_tree
+            rows.append({"id": cand["id"], "tree": f"trees/{tree_name}", "migration": "c2plan9", "tier": cand["tier"]})
+        if tests is not None or benchmarks is not None:
+            entry_tests = list(tests or [])
+            entry_benches = list(benchmarks or [])
+        else:
+            entry_tests, found_benches = _list_names(go, inside(first_tree, package_dir))
+            entry_benches = _select_benchmarks(found_benches, group[0]["files"][0], entry)
+        check(entry_tests, f"No Go tests found for {package_dir}/{entry}; pass --tests with the real test names")
+        if len(entry_tests) > 20:
+            sys.stderr.write(
+                f"plan9_verify_entries: WARNING: {len(entry_tests)} tests selected for {package_dir}/{entry}; "
+                "pass --tests to narrow the functional surface\n"
+            )
+        compare_perf = bool(perf and entry_benches)
+        check(
+            perf is False or entry_benches,
+            f"No Go benchmarks found for {package_dir}/{entry}; run go_verify_gate.py render-bench first, "
+            "or pass --benchmarks, or pass --no-perf for functional-only verification",
+        )
+        for row in rows:
+            row["perf"] = compare_perf
+        entries.append(
+            {
+                "package_dir": package_dir,
+                "entry": entry,
+                "tests": entry_tests,
+                "benchmarks": entry_benches if compare_perf else [],
+                "baseline": {"id": baseline_id, "tree": f"trees/{base_name}"},
+                "candidates": rows,
+            }
+        )
+
+    doc = {"schema_version": 1, "entries": entries}
+    spec = out / SPEC_NAME
+    spec.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    prepare(out, doc)  # fail here rather than at run time when the spec is unusable
+    return {
+        "spec": str(spec),
+        "baseline_tree": str(base_tree),
+        "perf": bool(perf),
+        "entries": [
+            {
+                "package_dir": e["package_dir"],
+                "entry": e["entry"],
+                "tests": e["tests"],
+                "benchmarks": e["benchmarks"],
+                "candidates": [{"id": r["id"], "tier": r["tier"], "tree": str(out / r["tree"])} for r in e["candidates"]],
+            }
+            for e in entries
+        ],
+    }
+
+
+def merge_results(inputs, output):
+    """Merge per-worker results.json files into the single file the evaluator reads."""
+    docs = []
+    for raw in inputs:
+        path = Path(raw)
+        doc = read(path)
+        check(
+            doc.get("schema_version") == 1 and isinstance(doc.get("entries"), list),
+            f"Not a results.json document: {path}",
+        )
+        docs.append((path, doc))
+    check(docs, "merge needs at least one --input")
+    modes = {str(doc.get("mode") or "") for _, doc in docs}
+    check(len(modes) == 1, f"Cannot merge results from different modes: {sorted(modes)}")
+    best = {}
+    for path, doc in docs:
+        mtime = path.stat().st_mtime
+        for entry in doc.get("entries") or []:
+            if not isinstance(entry, dict) or not entry.get("entry"):
+                continue
+            key = (str(entry.get("package_dir") or ""), str(entry["entry"]))
+            if key not in best or mtime >= best[key][0]:
+                best[key] = (mtime, entry)
+    inventories = {}
+    for _, doc in docs:
+        for item in doc.get("match_inventories") or []:
+            inventories[str(item.get("cpg_sha256") or len(inventories))] = item
+    first = docs[0][1]
+    merged = {
+        "schema_version": 1,
+        "mode": first.get("mode"),
+        "rounds": first.get("rounds"),
+        "benchtime": first.get("benchtime"),
+        "merged_from": [str(path) for path, _ in docs],
+        "entries": [best[key][1] for key in sorted(best)],
+        "match_inventories": list(inventories.values()),
+    }
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return merged
+
+
+TUNING_HINTS = (
+    "热字段进局部标量",
+    "64-bit tail64 续装",
+    "ctz 移出循环",
+    "c2plan9.py --opt-level O2/Os",
+    "单流 4/8B 打包写回",
+)
+
+
+def feedback_text(doc, entry_filter=None):
+    """Render a right-but-slow paragraph per rejected candidate from a results.json."""
+    lines = []
+    for entry in doc.get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        name = f"{entry.get('package_dir', '')}/{entry.get('entry', '')}".strip("/")
+        if entry_filter and entry_filter not in (name, entry.get("entry")):
+            continue
+        base, selected = entry.get("baseline"), entry.get("selected")
+        losers = []
+        for ident, row in (entry.get("variants") or {}).items():
+            if ident == base or ident == selected or not isinstance(row, dict):
+                continue
+            if not row.get("measurements"):
+                continue
+            losers.append((ident, row))
+        if not losers:
+            continue
+        lines.append(f"## {name}")
+        if selected == base:
+            lines.append("全部候选落选，纯 Go 基线被保留。强制 ARM64 汇编改造下必须继续调优，不得回退纯 Go。")
+        for ident, row in losers:
+            measurements = row["measurements"]
+            faster = sum(1 for m in measurements.values() if m.get("effect") == "faster")
+            slower = sum(1 for m in measurements.values() if _is_material_regression(m))
+            lines.append(f"### 候选 {ident}（{row.get('selection_reason') or 'rejected'}，geomean {row.get('geomean_ratio')}）")
+            lines.append(f"- 负载 {len(measurements)} 个：更快 {faster}，更慢 {slower}，未决 {len(measurements) - faster - slower}")
+            worst = sorted(
+                measurements.items(),
+                key=lambda kv: float(kv[1].get("paired_median_ratio") or 0),
+                reverse=True,
+            )[:3]
+            for workload, m in worst:
+                lines.append(
+                    f"- 最慢 {workload}: 比值 {m.get('paired_median_ratio')}"
+                    f"（候选 {m.get('median_candidate_ns')} ns 对基线 {m.get('median_baseline_ns')} ns，p={m.get('p')}）"
+                )
+            if row.get("micro_regressions"):
+                lines.append("- 微输入退化: " + ", ".join(str(x) for x in row["micro_regressions"]))
+            counters = (entry.get("perf_stat") or {}).get(ident) or {}
+            shown = [f"{k}={counters[k]}" for k in ("ipc", "branch-misses", "L1-icache-load-misses") if k in counters]
+            if shown:
+                lines.append("- perf stat: " + ", ".join(shown))
+        lines.append("- 可尝试: " + "；".join(TUNING_HINTS))
+        lines.append("")
+    if not lines:
+        return "No rejected candidates in the given results.\n"
+    return "\n".join(lines)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=["plan", "run", "report"])
+    p.add_argument("action", choices=["plan", "run", "report", "scaffold", "merge", "feedback"])
     p.add_argument("--spec", action="append", default=[], type=Path, help="Verification spec/results JSON (repeatable for report)")
     p.add_argument("--scan-dir", type=Path, help="Auto-discover and deduplicate results.json under verify dir (for report)")
-    p.add_argument("--output", type=Path, help="New result directory for run")
+    p.add_argument("--output", type=Path, help="run: new result directory; scaffold: scaffold directory; merge: merged results.json")
     p.add_argument("--operator-report", type=Path, help="Write a standalone operator report in Markdown")
     p.add_argument("--go", default="go")
     p.add_argument("--mode", choices=["screen", "final"], default="final",
@@ -1194,8 +1505,46 @@ def main():
         default=[],
         help="Optional legacy/external match inventory JSON; repeat for additional graphs",
     )
+    p.add_argument("--tree", type=Path, help="Worker tree to copy candidate trees from (scaffold)")
+    p.add_argument(
+        "--candidate",
+        action="append",
+        default=[],
+        metavar="PKG:SYMBOL:ID:TIER:FILES",
+        help="scaffold: <pkg>:<symbol>:<id>:<tier>:<file>[,<file>...], tier is scalar|neon|sve (repeatable)",
+    )
+    p.add_argument("--baseline-id", default=BASELINE_ID, help="scaffold: baseline row id (default go-base)")
+    p.add_argument("--tests", nargs="*", default=None, help="scaffold: named Go tests to use instead of discovery")
+    p.add_argument("--benchmarks", nargs="*", default=None, help="scaffold: named Go benchmarks to use instead of discovery")
+    p.add_argument("--no-perf", action="store_true", help="scaffold: functional-only verification (candidates get perf=false)")
+    p.add_argument("--input", action="append", default=[], type=Path, help="merge: results.json to merge (repeatable)")
+    p.add_argument("--entry", help="feedback: only this entry (package_dir/entry or entry name)")
     a = p.parse_args()
     try:
+        if a.action == "scaffold":
+            check(a.tree and a.candidate and a.output, "scaffold requires --tree, --output and at least one --candidate")
+            check(not a.spec and not a.scan_dir, "scaffold does not take --spec or --scan-dir")
+            summary = scaffold(
+                a.tree,
+                a.output,
+                a.candidate,
+                baseline_id=a.baseline_id,
+                go=a.go,
+                tests=a.tests,
+                benchmarks=a.benchmarks,
+                perf=not a.no_perf,
+            )
+            print(json.dumps(summary, ensure_ascii=False, indent=2, default=str))
+            return 0
+        if a.action == "merge":
+            check(a.input and a.output, "merge requires --input (repeatable) and --output <results.json>")
+            merge_results(a.input, a.output)
+            print(str(a.output))
+            return 0
+        if a.action == "feedback":
+            check(len(a.spec) == 1 and not a.scan_dir, "feedback requires exactly one --spec <results.json>")
+            sys.stdout.write(feedback_text(read(a.spec[0]), a.entry))
+            return 0
         if a.action == "report":
             check(bool(a.spec or a.scan_dir), "report requires --spec and/or --scan-dir")
             results, used_specs = _merge_results(a.spec, a.matches, scan_dir=a.scan_dir)

@@ -166,6 +166,9 @@
 				}
 			}
 			isolatedState := checkIsolation()
+			if !isolatedState {
+				t.Fatal("no writable state registered")
+			}
 			checkStorage("before call")
 			want := oracle()
 			checkIsolation()

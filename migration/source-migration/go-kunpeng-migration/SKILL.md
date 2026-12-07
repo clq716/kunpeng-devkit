@@ -141,10 +141,12 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 1. CPG 与模板路由：`plan9-cfg/prepare.py` + `run.py --tag` + `brief.py`，命中模板时优先套用 `assets/plan9-arm64/templates/` 参数化骨架，涉及宿主偏移先跑 `go_layout_probe.py inspect`。
 2. 候选生成：`fast_path=true` 仅编译声明档位；自定义内核用 `c2plan9.py --opt-level auto`（默认启用 `-mtune=tsv110` 与 `PCALIGN $64`），禁止编译同指纹变体。
    生成后核对 `NARROW_CAST`（对照 amd64 源宽度）与 `HOT_LOOP_CALL` / `HOT_LOOP_SPILL` / `FAKE_SIMD_TIER` / `VECTORIZATION_MISSED`，未消解原因须记入 `entry --note`。
-3. 快筛与调优：单包 `.s` 跑 `go_verify_gate.py pkg --stage fast` + `plan9_verify_entries.py run --mode screen`（默认抽取 16 个代表负载）。
+3. 快筛与调优：单包 `.s` 跑 `go_verify_gate.py pkg --stage fast`；再用 `plan9_verify_entries.py scaffold` 生成候选树与 `entries.json`。
+   然后 `run --spec <entries.json> --mode screen --output .../abba/screen/<worker_id>`（默认抽取 16 个代表负载）。落选时读 `plan9_verify_entries.py feedback` 按比值调整。
    拷贝/扫描/归约主体必须生成并实测 NEON（可行时含 SVE）候选，仅实测劣于标量才交付标量档。
-4. 完整验证与登记：同包全部 `.s` 胜出后跑 1 次 `pkg --stage full`（传 `--diff-manifest` 或 `--diff-mode fixed-size|float-ulp`，复用已有回执传 `--reuse-receipt`）+ 加锁 `final` ABBA（默认至多 32 个负载，必要时补 `cutoff`）。
-   共用同一 gate 回执执行 `state_manager.py entry --gate-receipt ... --abba-receipt screen=<path> --abba-receipt final=<path>`。
+4. 完整验证与登记：同包全部 `.s` 胜出后跑 1 次 `pkg --stage full`（传 `--diff-manifest` 或 `--diff-mode fixed-size|float-ulp`，复用已有回执传 `--reuse-receipt`）+ `run --mode final`（加锁，默认至多 32 个负载，必要时补 `cutoff`）。
+   主控用 `plan9_verify_entries.py merge` 把各 worker 的结果并到 `build/verify/abba/<mode>/results.json`。
+   再逐入口执行 `state_manager.py entry --gate-receipt ... --abba-receipt screen=<path> --abba-receipt final=<path> --selected-isa <入选 tier>`；阶段 6 门禁按该证据核对入选、档位与回执新鲜度。
 
 ### 产物落点（自动评测依赖，路径与文件名不得改动）
 
@@ -152,8 +154,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 1. 完整门禁回执必须使用脚本默认输出 `build/verify/pkg_<包名>_gate.json`：`go_verify_gate.py pkg --stage full` 不传 `--out`，也不要把回执复制到其他文件名；`--stage fast` 快筛回执须用 `--out` 写到其他路径，避免覆盖默认输出。
 2. `reports/repo_gate_receipt.json` 与 `reports/migration_state.json` 必须存在，前者的 `passed` 与后者的 `gate.passed` 为 true。
-3. ABBA 结果写入 `build/verify/abba/<mode>/results.json`（`screen` 与 `final` 各一份，`variants.arm64.geomean_ratio` 为数字）。
-4. 与官方 arm64 的对比结论写入 `reports/eval_report.json`（`performance.vs_official.<benchmark>.geomean_mine_over_official`，几何平均）。
+3. ABBA 结果由各 worker 写到 `build/verify/abba/<mode>/<worker_id>/results.json`，主控 `merge` 到 `build/verify/abba/<mode>/results.json`（`screen` 与 `final` 各一份，`variants.arm64.geomean_ratio` 为数字）。
+4. 与官方 arm64 的对比结论写入 `reports/eval_report.json`（`performance.vs_official.<benchmark>.geomean_mine_over_official`，几何平均）：official 数字必须来自对官方 arm64 实现的实测，取不到就不写该文件并在交付回复说明，严禁编造。
 
 ### 阶段 6：全仓回归与验收（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md)）
 

@@ -8,6 +8,8 @@ deterministic commands:
   - `repo`: 阶段 6 once-per-migration full-repo orthogonal regression with
     memory-tiered `-p` concurrency, OOM `-p 1` auto-recovery, and optional Go 1.16 compat build.
   - `render-guard`: Zero-friction `PROT_NONE` guard-page test generator.
+  - `render-bench`: multi-size micro-benchmark generator.
+  - `render-diff`: cases.json-driven integer differential test rows with size-ladder self-check.
 
 Python 3.9+ compatible, stdlib only.
 """
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -30,13 +33,28 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 sys.dont_write_bytecode = True
 
+try:
+    from migration_workspace import EXCLUDED_DIRS
+except ImportError:  # standalone use without the workspace helper on sys.path
+    EXCLUDED_DIRS = frozenset({".git", "__pycache__", "node_modules", ".venv", "venv"})
+
 SKILL_DIR = Path(__file__).resolve().parent.parent
 GUARD_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "guard_page_test.go.tmpl"
 BENCH_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "benchmark_test.go.tmpl"
 FLOAT_DIFF_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "differential_float_test.go.tmpl"
+DIFF_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "differential_test.go.tmpl"
+WRITABLE_STATES_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "writable_states.go.tmpl"
+WRITABLE_CALLS_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "writable_calls.go.tmpl"
+CASES_JSON = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "cases.json"
+GUARD_DEFAULT_LENGTHS = (0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 257, 4095, 4096)
+PAGE_BOUNDARY_LENGTHS = (4095, 4096, 4097)
+DEFAULT_DIFF_SIZES = (16, 64, 1024, 65536, 262144, 1048576)
 RECOGNIZED_NEG_TAGS = ("noasmtest", "noasm", "purego", "nounsafe")
 VALID_TAG_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 PLACEHOLDER_RE = re.compile(r"{{\s*([A-Z0-9_]+)\s*}}")
+DIGEST_SUFFIXES = (".go", ".s", ".S", ".h", ".c", ".cc", ".cpp", ".cxx")
+DIGEST_NAMES = ("go.mod", "go.sum")
+DIGEST_SKIP_DIRS = frozenset({"testdata", "vendor"})
 TOKEN_STOPWORDS = frozenset({
     "amd64", "arm64", "asm", "avx", "avx2", "avx512", "sse", "sse2", "sse4",
     "bmi", "bmi2", "scalar", "neon", "sve", "generic", "other", "purego",
@@ -75,6 +93,35 @@ def normalize_pkg_spec(pkg: str) -> str:
 def slugify(text: str) -> str:
     s = re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_")
     return s or "root"
+
+
+def package_source_digest(project_root: Path, pkg_spec: str) -> Dict[str, Any]:
+    """Digest of a package's production sources (tests excluded) for receipt freshness checks.
+
+    Test files are skipped on purpose: probe and benchmark tests are added during 阶段 5 and
+    removed before 阶段 6, which must not invalidate an otherwise current receipt.
+    """
+    root = Path(project_root).resolve()
+    rel = normalize_pkg_spec(pkg_spec).lstrip("./") or "."
+    pkg_dir = root if rel == "." else (root / rel).resolve()
+    if not pkg_dir.is_dir():
+        raise ValueError(f"Package directory not found for source digest: {pkg_spec}")
+    rows: List[Tuple[str, str]] = []
+    for dirpath, dirnames, filenames in os.walk(pkg_dir):
+        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS and d not in DIGEST_SKIP_DIRS)
+        for name in sorted(filenames):
+            if name.endswith("_test.go"):
+                continue
+            if not (name.endswith(DIGEST_SUFFIXES) or name in DIGEST_NAMES):
+                continue
+            path = Path(dirpath) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            rows.append((path.relative_to(root).as_posix(), hashlib.sha256(path.read_bytes()).hexdigest()))
+    digest = hashlib.sha256()
+    for rel_path, file_hash in sorted(rows):
+        digest.update(rel_path.encode("utf-8") + b"\0" + file_hash.encode("ascii") + b"\n")
+    return {"digest": digest.hexdigest(), "files": len(rows)}
 
 
 def compute_safe_parallel(max_cap: int = 4, gb_per_worker: int = 4) -> int:
@@ -706,6 +753,26 @@ def _asm_rel_key(p: Path, project_root: Path) -> str:
         return ap.as_posix()
 
 
+def vl_lengths(vl: Optional[int]) -> List[int]:
+    """Lengths around the host SVE vector length so VL-specific paths are exercised."""
+    if not vl or vl <= 0:
+        return []
+    return sorted({n for n in (vl - 1, vl, vl + 1, 2 * vl - 1, 2 * vl, 2 * vl + 1, 3 * vl) if n >= 0})
+
+
+def resolve_vl(vl: Optional[int], preflight: Optional[Path]) -> Optional[int]:
+    """Explicit --vl wins; otherwise read host.capabilities.sve_vl_bytes from preflight.json."""
+    if vl:
+        return int(vl)
+    if preflight:
+        doc = json.loads(Path(preflight).read_text(encoding="utf-8"))
+        host = doc.get("host") or {}
+        caps = host.get("capabilities") or host.get("isa_caps") or {}
+        value = caps.get("sve_vl_bytes")
+        return int(value) if value else None
+    return None
+
+
 def validate_diff_manifest(path: Optional[Path], diff_mode: str = "stream") -> Dict[str, Any]:
     """Validate the differential size-ladder manifest for one target.
 
@@ -730,63 +797,47 @@ def validate_diff_manifest(path: Optional[Path], diff_mode: str = "stream") -> D
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return {"name": "diff_ladder", "mode": diff_mode, "passed": False, "elapsed_s": 0.0, "detail": f"unreadable diff manifest: {exc}"}
+    ok, detail = check_diff_manifest_doc(doc, diff_mode)
+    return {"name": "diff_ladder", "mode": diff_mode, "passed": ok, "elapsed_s": 0.0, "detail": detail}
+
+
+def check_diff_manifest_doc(doc: Dict[str, Any], diff_mode: str = "stream") -> Tuple[bool, str]:
+    """Apply the per-mode ladder rules to an already loaded diff manifest."""
     sizes = doc.get("sizes") or []
     cases_passed = int(doc.get("cases_passed") or 0)
-    if diff_mode == "fixed-size":
-        ok = (
-            bool(doc.get("passed"))
-            and int(doc.get("cases_failed") or 0) == 0
-            and cases_passed >= 8
-            and isinstance(sizes, list)
-            and bool(sizes)
-            and all(isinstance(s, int) and s > 0 for s in sizes)
-        )
-        detail = f"fixed-size mode cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, sizes: {sorted(sizes)[:12]}"
-        if not ok:
-            detail += " | fixed-size mode requires passed=true, cases_failed=0, and cases_passed>=8"
-        return {"name": "diff_ladder", "mode": diff_mode, "passed": ok, "elapsed_s": 0.0, "detail": detail}
-
-    if diff_mode == "float-ulp":
-        ulp_tol = doc.get("ulp_tolerance")
-        max_ulp = doc.get("max_observed_ulp")
-        has_ulp = isinstance(ulp_tol, int) and ulp_tol >= 0 and isinstance(max_ulp, int) and max_ulp >= 0
-        ok = (
-            bool(doc.get("passed"))
-            and int(doc.get("cases_failed") or 0) == 0
-            and has_ulp
-            and max_ulp <= ulp_tol
-            and isinstance(sizes, list)
-            and len(sizes) >= 5
-            and all(isinstance(s, int) and s > 0 for s in sizes)
-            and min(sizes) <= 64
-            and any(65536 <= s < 1048576 for s in sizes)
-            and max(sizes) >= 1048576
-        )
-        detail = (
-            f"float-ulp cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, "
-            f"ulp={max_ulp}/{ulp_tol}, sizes: {sorted(sizes)[:12] if isinstance(sizes, list) else []}"
-        )
-        if not ok:
-            detail += " | float-ulp requires passed=true, max_observed_ulp<=ulp_tolerance, and full size ladder"
-        return {"name": "diff_ladder", "mode": diff_mode, "passed": ok, "elapsed_s": 0.0, "detail": detail}
-
-    ok = (
-        bool(doc.get("passed"))
-        and int(doc.get("cases_failed") or 0) == 0
-        and isinstance(sizes, list)
+    has_sizes = isinstance(sizes, list) and bool(sizes) and all(isinstance(s, int) and s > 0 for s in sizes)
+    ladder = (
+        has_sizes
         and len(sizes) >= 5
-        and all(isinstance(s, int) and s > 0 for s in sizes)
         and min(sizes) <= 64
         and any(65536 <= s < 1048576 for s in sizes)
         and max(sizes) >= 1048576
     )
-    detail = (
-        f"cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, "
-        f"sizes: {sorted(sizes)[:12]}"
-    ) if isinstance(sizes, list) else "manifest has no integer sizes list"
+    base_ok = bool(doc.get("passed")) and int(doc.get("cases_failed") or 0) == 0
+    shown = sorted(sizes)[:12] if isinstance(sizes, list) else []
+    if diff_mode == "fixed-size":
+        ok = base_ok and cases_passed >= 8 and has_sizes
+        detail = f"fixed-size mode cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, sizes: {shown}"
+        if not ok:
+            detail += " | fixed-size mode requires passed=true, cases_failed=0, and cases_passed>=8"
+        return ok, detail
+    if diff_mode == "float-ulp":
+        ulp_tol = doc.get("ulp_tolerance")
+        max_ulp = doc.get("max_observed_ulp")
+        has_ulp = isinstance(ulp_tol, int) and ulp_tol >= 0 and isinstance(max_ulp, int) and max_ulp >= 0
+        ok = base_ok and has_ulp and max_ulp <= ulp_tol and ladder
+        detail = (
+            f"float-ulp cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, "
+            f"ulp={max_ulp}/{ulp_tol}, sizes: {shown}"
+        )
+        if not ok:
+            detail += " | float-ulp requires passed=true, max_observed_ulp<=ulp_tolerance, and full size ladder"
+        return ok, detail
+    ok = base_ok and ladder
+    detail = f"cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, sizes: {shown}"
     if not ok:
         detail += " | stream ladder must cover >=5 sizes with min<=64B, mid [64KB,1MiB), max>=1MiB, and passed=true"
-    return {"name": "diff_ladder", "mode": diff_mode, "passed": ok, "elapsed_s": 0.0, "detail": detail}
+    return ok, detail
 
 
 def cmd_pkg(args: argparse.Namespace) -> int:
@@ -810,6 +861,11 @@ def cmd_pkg(args: argparse.Namespace) -> int:
 
     out_path = args.out or (work_dir / "build" / "verify" / f"pkg_{slugify(pkg_spec)}_gate.json")
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        source = package_source_digest(project_root, pkg_spec)
+    except ValueError:
+        # Missing package directory: the build steps below report the real failure.
+        source = {"digest": None, "files": 0}
 
     if args.dry_run:
         receipt = {
@@ -825,6 +881,8 @@ def cmd_pkg(args: argparse.Namespace) -> int:
             "c2plan9_generated": False,
             "asm_files": [p.as_posix() for p in (args.asm_file or [])],
             "asm_results": {},
+            "source_digest": source["digest"],
+            "source_files": source["files"],
             "planned_steps": plan,
         }
         out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -849,6 +907,8 @@ def cmd_pkg(args: argparse.Namespace) -> int:
                 "c2plan9_generated": False,
                 "asm_files": [p.as_posix() for p in (args.asm_file or [])],
                 "asm_results": {},
+                "source_digest": source["digest"],
+                "source_files": source["files"],
                 "exhaustive": exhaustive,
                 "diff_ladder": diff_step,
                 "receipt_path": str(out_path),
@@ -881,13 +941,16 @@ def cmd_pkg(args: argparse.Namespace) -> int:
                     if ap.is_file() and ap.stat().st_mtime > reuse_mtime:
                         stale_asm = True
                         break
-            if same_pkg and current_keys and current_keys <= old_keys and not stale_asm:
+            digest_changed = old.get("source_digest") not in (None, source["digest"])
+            if same_pkg and current_keys and current_keys <= old_keys and not stale_asm and not digest_changed:
                 receipt = dict(old)
                 receipt.update({
                     "receipt_path": str(out_path),
                     "reused": True,
                     "reused_from": str(reuse_p),
                     "total_elapsed_s": 0.0,
+                    "source_digest": source["digest"],
+                    "source_files": source["files"],
                 })
                 if diff_step is not None:
                     receipt["diff_ladder"] = diff_step
@@ -897,7 +960,9 @@ def cmd_pkg(args: argparse.Namespace) -> int:
                 return 0
             reason = (
                 "pkg mismatch" if not same_pkg else (
-                    "asm file newer than receipt" if stale_asm else "missing --asm-file coverage"
+                    "package sources changed since the receipt" if digest_changed else (
+                        "asm file newer than receipt" if stale_asm else "missing --asm-file coverage"
+                    )
                 )
             )
             sys.stderr.write(
@@ -951,6 +1016,8 @@ def cmd_pkg(args: argparse.Namespace) -> int:
         "asm_results": asm_results,
         "neg_tags": neg_tags,
         "exhaustive": exhaustive,
+        "source_digest": source["digest"],
+        "source_files": source["files"],
         "diff_ladder": diff_step,
         "receipt_path": str(out_path),
         "steps": steps,
@@ -1051,7 +1118,7 @@ def cmd_repo(args: argparse.Namespace) -> int:
     return 0 if all_ok else 1
 
 
-def render_guard_source(package: str, test_name: str, call_guarded: str) -> str:
+def render_guard_source(package: str, test_name: str, call_guarded: str, lengths: Optional[Sequence[int]] = None) -> str:
     if not GUARD_TEMPLATE.is_file():
         raise FileNotFoundError(f"Guard template not found: {GUARD_TEMPLATE}")
     raw = GUARD_TEMPLATE.read_text(encoding="utf-8")
@@ -1059,6 +1126,7 @@ def render_guard_source(package: str, test_name: str, call_guarded: str) -> str:
         "PACKAGE": package.strip(),
         "TEST_NAME": test_name.strip(),
         "CALL_GUARDED": call_guarded.strip(),
+        "LENGTHS": "{" + ", ".join(str(n) for n in (GUARD_DEFAULT_LENGTHS if lengths is None else lengths)) + "}",
     }
     rendered = PLACEHOLDER_RE.sub(lambda m: values[m.group(1)], raw)
     leftover = PLACEHOLDER_RE.findall(rendered)
@@ -1068,7 +1136,12 @@ def render_guard_source(package: str, test_name: str, call_guarded: str) -> str:
 
 
 def cmd_render_guard(args: argparse.Namespace) -> int:
-    rendered = render_guard_source(args.package, args.test_name, args.call)
+    vl = resolve_vl(args.vl, args.preflight)
+    lengths = list(GUARD_DEFAULT_LENGTHS)
+    if vl:
+        lengths = sorted(set(lengths) | set(vl_lengths(vl)) | set(PAGE_BOUNDARY_LENGTHS))
+    sys.stderr.write(f"go_verify_gate: guard lengths ({len(lengths)}): {lengths}\n")
+    rendered = render_guard_source(args.package, args.test_name, args.call, lengths)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(rendered, encoding="utf-8")
@@ -1103,6 +1176,10 @@ def cmd_render_bench(args: argparse.Namespace) -> int:
     sizes = [int(x.strip()) for x in args.sizes.split(",") if x.strip()]
     if not sizes:
         raise ValueError("At least one benchmark size is required")
+    vl = resolve_vl(args.vl, args.preflight)
+    if vl:
+        sizes = list(dict.fromkeys(sizes + vl_lengths(vl)))
+    sys.stderr.write(f"go_verify_gate: benchmark sizes ({len(sizes)}): {sizes}\n")
     rendered = render_bench_source(args.package, args.bench_name, args.prepare, sizes)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -1143,6 +1220,12 @@ def render_float_diff_source(
     return rendered
 
 
+def _trailing_newline(text: Optional[str]) -> str:
+    """{{PASS_MARKER}} and {{STORAGE_IMPORTS}} sit at column 0 before literal text."""
+    value = text or ""
+    return value if (not value or value.endswith("\n")) else value + "\n"
+
+
 def cmd_render_float_diff(args: argparse.Namespace) -> int:
     rendered = render_float_diff_source(
         package=args.package,
@@ -1150,6 +1233,146 @@ def cmd_render_float_diff(args: argparse.Namespace) -> int:
         cases_code=args.cases,
         calls_code=args.calls,
         ulp_tolerance=args.ulp_tolerance,
+        storage_imports=_trailing_newline(args.storage_imports),
+        pass_marker=_trailing_newline(args.pass_marker),
+    )
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(rendered, encoding="utf-8")
+        print(str(args.out))
+    else:
+        sys.stdout.write(rendered)
+    return 0
+
+
+def diff_case_rows(
+    suite: Dict[str, Any],
+    sizes: Sequence[int],
+    vl: Optional[int] = None,
+    seeds: int = 1,
+) -> List[Tuple[str, str, int, int]]:
+    """Expand a cases.json suite into concrete (name, scenario, length, seed) rows.
+
+    `lengths` categories become numbers: empty -> 0, single -> one element,
+    nonempty / at-least-two -> the size ladder plus VL-derived and page-boundary lengths.
+    """
+    element_bytes = max(1, int((suite.get("selectors") or {}).get("element_bits") or 8) // 8)
+    ladder = sorted({int(s) for s in sizes} | set(vl_lengths(vl)) | set(PAGE_BOUNDARY_LENGTHS))
+    rows: List[Tuple[str, str, int, int]] = []
+    seed = 0
+    for case in suite.get("cases") or []:
+        category = str(case.get("lengths") or "")
+        if category == "empty":
+            lengths = [0]
+        elif category == "single":
+            lengths = [element_bytes]
+        elif category == "at-least-two":
+            lengths = [n for n in ladder if n >= 2]
+        elif category == "nonempty":
+            lengths = [n for n in ladder if n >= 1]
+        else:
+            raise ValueError(f"Unknown lengths category {category!r} in case {case.get('id')!r}")
+        for length in lengths:
+            for _ in range(max(1, int(seeds))):
+                seed += 1
+                rows.append((str(case.get("id")), str(case.get("scenario")), length, seed))
+    if not rows:
+        raise ValueError(f"Suite {suite.get('family')!r} produced no rows")
+    return rows
+
+
+def writable_fragment(mode: str, reference: str, actual: str, nan_class: bool = False) -> str:
+    """Fill a writable_states / writable_calls fragment for the {{CALLS}} slot."""
+    path = WRITABLE_STATES_TEMPLATE if mode == "states" else WRITABLE_CALLS_TEMPLATE
+    if not path.is_file():
+        raise FileNotFoundError(f"Writable fragment not found: {path}")
+    values = {
+        "REFERENCE": reference.strip(),
+        "ACTUAL": actual.strip(),
+        "NAN_CLASS": "true" if nan_class else "false",
+    }
+    rendered = PLACEHOLDER_RE.sub(lambda m: values[m.group(1)], path.read_text(encoding="utf-8"))
+    leftover = PLACEHOLDER_RE.findall(rendered)
+    if leftover:
+        raise ValueError(f"Unresolved template placeholders: {leftover}")
+    return rendered.rstrip("\n") + "\n"
+
+
+def render_diff_source(
+    package: str,
+    test_name: str,
+    rows: Sequence[Tuple[str, str, int, int]],
+    calls_code: str,
+    storage_imports: str = "",
+    pass_marker: str = "",
+    seeds: int = 1,
+) -> str:
+    if not DIFF_TEMPLATE.is_file():
+        raise FileNotFoundError(f"Differential template not found: {DIFF_TEMPLATE}")
+    raw = DIFF_TEMPLATE.read_text(encoding="utf-8")
+    case_lines = []
+    for case_id, scenario, length, seed in rows:
+        name = f"{case_id}-{length}B" if seeds <= 1 else f"{case_id}-{length}B-s{seed}"
+        case_lines.append(f'\t\t{{name: "{name}", scenario: "{scenario}", length: {length}, seed: {seed}}},')
+    values = {
+        "PACKAGE": package.strip(),
+        "STORAGE_IMPORTS": storage_imports,
+        "TEST_NAME": test_name.strip(),
+        "CASES": "\n".join(case_lines),
+        "CALLS": calls_code,
+        "PASS_MARKER": pass_marker,
+    }
+    rendered = PLACEHOLDER_RE.sub(lambda m: values[m.group(1)], raw)
+    leftover = PLACEHOLDER_RE.findall(rendered)
+    if leftover:
+        raise ValueError(f"Unresolved template placeholders: {leftover}")
+    return rendered
+
+
+def cmd_render_diff(args: argparse.Namespace) -> int:
+    cases_doc = json.loads(Path(args.cases).read_text(encoding="utf-8"))
+    suites = {str(s.get("family")): s for s in cases_doc.get("suites") or []}
+    if args.family not in suites:
+        raise ValueError(f"Unknown family {args.family!r}; cases.json has: {', '.join(sorted(suites))}")
+    sizes = [int(x.strip()) for x in args.sizes.split(",") if x.strip()]
+    if not sizes:
+        raise ValueError("At least one differential size is required")
+    vl = resolve_vl(args.vl, args.preflight)
+    rows = diff_case_rows(suites[args.family], sizes, vl, args.seeds)
+    recorded = sorted({length for _, _, length, _ in rows if length > 0})
+    ok, detail = check_diff_manifest_doc(
+        {"passed": True, "cases_failed": 0, "cases_passed": len(rows), "sizes": recorded},
+        args.diff_mode,
+    )
+    if not ok:
+        raise ValueError(
+            f"Generated cases would not satisfy --diff-mode {args.diff_mode}: {detail}; "
+            "adjust --sizes / --seeds or pick the other mode"
+        )
+    if args.reference or args.actual:
+        if not (args.reference and args.actual and args.storage_mode):
+            raise ValueError("--reference and --actual need --storage-mode states|calls")
+        calls_code = writable_fragment(args.storage_mode, args.reference, args.actual, args.nan_class)
+        storage_imports = '\t"math"\n' if args.storage_imports is None else _trailing_newline(args.storage_imports)
+    elif args.calls:
+        calls_code = args.calls
+        storage_imports = _trailing_newline(args.storage_imports) if args.storage_imports else ""
+    else:
+        raise ValueError("Pass --reference and --actual with --storage-mode, or pass --calls")
+    rendered = render_diff_source(
+        args.package,
+        args.test_name,
+        rows,
+        calls_code,
+        storage_imports,
+        _trailing_newline(args.pass_marker),
+        args.seeds,
+    )
+    manifest = f"$WORK_DIR/build/verify/{args.test_name}_diff_manifest.json"
+    sys.stderr.write(f"go_verify_gate: diff rows {len(rows)}, sizes {recorded}\n")
+    sys.stderr.write(
+        f"go_verify_gate: run KP_DIFF_MANIFEST={manifest} go test -run '^{args.test_name}$' -count=1, then pass "
+        f"--diff-manifest {manifest} --diff-mode {args.diff_mode} to pkg --stage full\n"
     )
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -1446,6 +1669,8 @@ def main() -> int:
     p_guard.add_argument("--package", required=True)
     p_guard.add_argument("--test-name", required=True)
     p_guard.add_argument("--call", required=True, help="Go expression(s) using `guarded` slice, e.g. `_ = SumU64(guarded)`")
+    p_guard.add_argument("--vl", type=int, help="Host SVE vector length in bytes; adds VL-derived and page-boundary lengths")
+    p_guard.add_argument("--preflight", type=Path, help="preflight.json to read host.capabilities.sve_vl_bytes from")
     p_guard.add_argument("--out", type=Path)
 
     p_bench = sub.add_parser("render-bench", help="Render standard multi-size micro-benchmark Go test from asset template")
@@ -1453,6 +1678,8 @@ def main() -> int:
     p_bench.add_argument("--bench-name", default="BenchmarkKernelSizes")
     p_bench.add_argument("--prepare", required=True, help="Go helper expression accepting (length int, seed int64) returning (run, reset)")
     p_bench.add_argument("--sizes", default="16,64,256,1024,16384,262144")
+    p_bench.add_argument("--vl", type=int, help="Host SVE vector length in bytes; appends VL-derived sizes")
+    p_bench.add_argument("--preflight", type=Path, help="preflight.json to read host.capabilities.sve_vl_bytes from")
     p_bench.add_argument("--out", type=Path)
 
     p_fdiff = sub.add_parser("render-float-diff", help="Render ULP-tolerant floating-point differential Go test")
@@ -1461,7 +1688,28 @@ def main() -> int:
     p_fdiff.add_argument("--ulp-tolerance", type=int, default=8)
     p_fdiff.add_argument("--cases", default='\t\t{name: "default", scenario: "values", length: 64, seed: 1},')
     p_fdiff.add_argument("--calls", default="\t\t\tcaseULP, ok = kpWithinULP32(0, 0, ulpTol)")
+    p_fdiff.add_argument("--storage-imports", help='Extra import lines before the fixed block, e.g. \'\\t"reflect"\\n\'')
+    p_fdiff.add_argument("--pass-marker", help="Go statements appended after a passing case (must end with a newline)")
     p_fdiff.add_argument("--out", type=Path)
+
+    p_diff = sub.add_parser("render-diff", help="Render integer differential Go test rows from a cases.json suite")
+    p_diff.add_argument("--family", required=True, help="Suite family in cases.json, e.g. byte-xor")
+    p_diff.add_argument("--cases", default=str(CASES_JSON), help="cases.json path (default: bundled asset)")
+    p_diff.add_argument("--package", required=True)
+    p_diff.add_argument("--test-name", required=True)
+    p_diff.add_argument("--sizes", default=",".join(str(n) for n in DEFAULT_DIFF_SIZES))
+    p_diff.add_argument("--vl", type=int, help="Host SVE vector length in bytes; adds VL-derived lengths")
+    p_diff.add_argument("--preflight", type=Path, help="preflight.json to read host.capabilities.sve_vl_bytes from")
+    p_diff.add_argument("--seeds", type=int, default=1, help="Rows per (case, length); raise it to reach >=8 rows in fixed-size mode")
+    p_diff.add_argument("--reference", help="Adapter expression for the reference implementation")
+    p_diff.add_argument("--actual", help="Adapter expression for the candidate implementation")
+    p_diff.add_argument("--storage-mode", choices=["states", "calls"], help="Writable fragment: states (slices/maps/pointers) or calls (slices)")
+    p_diff.add_argument("--nan-class", action="store_true", help="Treat NaN == NaN as equal for float64 state fields")
+    p_diff.add_argument("--calls", help="Raw {{CALLS}} block when no writable fragment applies")
+    p_diff.add_argument("--storage-imports", help='Import lines before the fixed block (default: math for writable fragments)')
+    p_diff.add_argument("--pass-marker", help="Go statements appended after a passing case")
+    p_diff.add_argument("--diff-mode", choices=["stream", "fixed-size"], default="stream", help="Ladder the rows must satisfy")
+    p_diff.add_argument("--out", type=Path)
 
     args = ap.parse_args()
     try:
@@ -1472,6 +1720,7 @@ def main() -> int:
             "render-guard": cmd_render_guard,
             "render-bench": cmd_render_bench,
             "render-float-diff": cmd_render_float_diff,
+            "render-diff": cmd_render_diff,
         }
         return int(handlers[args.cmd](args) or 0)
     except (ValueError, OSError, KeyError) as exc:

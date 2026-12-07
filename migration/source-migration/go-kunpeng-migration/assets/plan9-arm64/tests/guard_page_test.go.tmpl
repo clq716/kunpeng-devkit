@@ -37,7 +37,7 @@ func {{TEST_NAME}}(t *testing.T) {
 		return view, func() { _ = syscall.Munmap(mem) }
 	}
 
-	lengths := []int{0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 257, 4095, 4096}
+	lengths := []int{{LENGTHS}}
 	for _, n := range lengths {
 		raw := make([]byte, n)
 		for i := range raw {
