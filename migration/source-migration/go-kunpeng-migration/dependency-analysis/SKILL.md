@@ -38,10 +38,10 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 1. 免检清单：不存在 `$WORK_DIR/kunpeng_confirmed.md` 时先从 `assets/kunpeng_confirmed_template.md` 复制。
    命中清单的依赖只进待切换清单，切换动作在阶段 3 经用户逐项确认后执行。
 2. 核对 `preflight.json` 关键风险项：
-   - `build_system.go_mod`：私有模块、本地 `replace` 路径与无根多模块冲突（`multi_module_ambiguous`）；
-   - `cgo` 与 `vendor_binaries`：需源码编译或替换的 x86 `.so`/`.a`、CGO x86 intrinsics 及独立 C/C++ 文件；
-   - `generators`：存在可迁移 `.s` 且含 `avo` 生成源或 Sonic Native 时，交阶段 3 请用户选定 `generator_route`（严禁纯 Go 回退）；
-   - `plan9_asm`：汇总 `amd64` `.s` 文件数、行数、ISA 分布与缺失 `_arm64.s` 清单；
+   - `build_system.go_mod` 与 `go_mods`：汇总各模块声明、私有模块、本地 `replace` 路径与无根多模块冲突（`multi_module_ambiguous`）；
+   - `cgo` 与 `vendor_binaries`：需源码编译或替换的 x86 `.so`/`.a`、CGO x86 intrinsics 及独立 C/C++ 文件（已排除 Plan 9 上游 C 生成源 `upstream_c` 与 Sonic Native C 源码）；
+   - `generators`：存在 Sonic Native 或（含可迁移 `.s` 且含 `avo` 生成源）时，交阶段 3 请用户选定 `generator_route`（严禁纯 Go 回退）；
+   - `plan9_asm`：汇总 `amd64` `.s` 文件数、行数、ISA 分布、纯 Go 回退/上游 C 线索与缺失 `_arm64.s` 清单；
    - `build_tags`：登记 `not_arm64_files`、`bare_not_amd64_files` 与 `negative_fallback_files`，供阶段 4 负向标签互斥修复使用。
 3. 逐模块静态结论：把每个外部模块的结论写入 `$WORK_DIR/reports/stage_2_analysis.json` 后重渲染报告。
    ```json

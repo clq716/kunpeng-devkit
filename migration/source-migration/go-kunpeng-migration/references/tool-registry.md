@@ -48,10 +48,10 @@
 
 ```bash
 S="$SKILL_DIR/scripts"; R="python3 -B $S/tool_registry.py"
-# 1) Go：解压到机器级目录后登记（以 1.22.12 与 1.16.15 为例）
-tar -xzf go1.22.12.linux-arm64.tar.gz -C /tmp && mv /tmp/go /opt/kunpeng-migration/go1.22.12
+# 1) Go：解压到机器级目录后登记（以 1.23.12 与 1.16.15 为例）
+tar -xzf go1.23.12.linux-arm64.tar.gz -C /tmp && mv /tmp/go /opt/kunpeng-migration/go1.23.12
 tar -xzf go1.16.15.linux-arm64.tar.gz -C /tmp && mv /tmp/go /opt/kunpeng-migration/go1.16.15
-$R register --key go_cpg --path /opt/kunpeng-migration/go1.22.12; $R go-add --path /opt/kunpeng-migration/go1.16.15
+$R register --key go_cpg --path /opt/kunpeng-migration/go1.23.12; $R go-add --path /opt/kunpeng-migration/go1.16.15
 # 2) 定制 LLVM19 与 asm2arm_tool：源码构建一次并自动登记，见 native-loader-migration.md 第 2 节
 python3 -B "$S/asm2arm_build.py" setup --prefix /opt/kunpeng-migration --work-dir "$WORK_DIR" \
   --asm2arm-repo <URL> --custom-llvm-url <URL>

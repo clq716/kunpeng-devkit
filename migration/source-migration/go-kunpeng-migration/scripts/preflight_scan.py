@@ -28,7 +28,7 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -82,10 +82,98 @@ NEGATIVE_TAGS = ("noasmtest", "noasm", "purego", "appengine")
 
 
 def _parse_go_semver(ver: str) -> Optional[Tuple[int, int, int]]:
-    m = re.search(r"\bgo(\d+)\.(\d+)(?:\.(\d+))?", ver or "")
+    m = re.search(r"(?:go)?(\d+)\.(\d+)(?:\.(\d+))?", ver or "")
     if not m:
         return None
     return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+
+def _parse_go_ver_pair(ver: str) -> Optional[Tuple[int, int]]:
+    sv = _parse_go_semver(ver)
+    return (sv[0], sv[1]) if sv else None
+
+
+def select_compat_go(go_bins: List[Dict[str, str]], go_mod_version: str = "") -> Optional[str]:
+    """Select oldest Go installation >= 1.16, < primary Go, and >= go.mod version."""
+    if len(go_bins) < 2:
+        return None
+    primary_pair = _parse_go_ver_pair(str(go_bins[0].get("version") or ""))
+    primary_real = str(Path(go_bins[0]["path"]).resolve()) if go_bins[0].get("path") else ""
+    go_mod_pair = _parse_go_ver_pair(go_mod_version)
+    cands: List[Tuple[Tuple[int, int, int], str]] = []
+    for gb_info in go_bins[1:]:
+        p = str(gb_info.get("path") or "")
+        if not p:
+            continue
+        if primary_real and str(Path(p).resolve()) == primary_real:
+            continue
+        sv = _parse_go_semver(str(gb_info.get("version") or ""))
+        if not sv:
+            continue
+        pair = (sv[0], sv[1])
+        if pair < (1, 16):
+            continue
+        if primary_pair and pair >= primary_pair:
+            continue
+        if go_mod_pair and pair < go_mod_pair:
+            continue
+        cands.append((sv, p))
+    if not cands:
+        return None
+    cands.sort(key=lambda item: item[0])
+    return cands[0][1]
+
+
+def select_go_cpg(
+    go_bins: List[Dict[str, str]],
+    manifest_go_cpg: Optional[str] = None,
+) -> Optional[Dict[str, str]]:
+    """Select a Go >= 1.23 toolchain suitable for building plan9-cfg."""
+    manifest_real: Optional[str] = None
+    if manifest_go_cpg:
+        try:
+            manifest_real = str(Path(manifest_go_cpg).resolve())
+        except OSError:
+            manifest_real = None
+
+    eligible: List[Tuple[Tuple[int, int, int], int, Dict[str, str]]] = []
+    for idx, gb_info in enumerate(go_bins):
+        sv = _parse_go_semver(str(gb_info.get("version") or ""))
+        if not sv or sv < (1, 23, 0):
+            continue
+        if manifest_real and gb_info.get("path"):
+            try:
+                if str(Path(gb_info["path"]).resolve()) == manifest_real:
+                    return gb_info
+            except OSError:
+                pass
+        eligible.append((sv, -idx, gb_info))
+    if not eligible:
+        return None
+    eligible.sort(reverse=True)
+    return eligible[0][2]
+
+
+def _check_manifest_missing_keys(manifest: Dict[str, Any]) -> List[str]:
+    """Return registry keys whose configured paths do not exist on disk."""
+    path_keys = (
+        "go", "go_cpg", "go_extra", "custom_llvm_clang", "asm2arm_tool", "asm2arm_link_ld",
+        "devkit", "benchstat", "encoder", "llvm19", "clang", "objdump", "readelf",
+        "java", "jdk", "ghidra_headless", "ghidra", "tiancheng", "tiancheng_tool", "tiancheng_bin",
+    )
+    missing: List[str] = []
+    for k in path_keys:
+        if k not in manifest:
+            continue
+        val = manifest.get(k)
+        vals = val if isinstance(val, list) else [val]
+        for item in vals:
+            if isinstance(item, str) and item.strip():
+                if not Path(os.path.expanduser(item.strip())).exists():
+                    if k not in missing:
+                        missing.append(k)
+                    break
+    return missing
 
 
 def classify_asm_kernel(txt: str, line_count: int, isa_tags: List[str]) -> str:
@@ -247,18 +335,9 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
         if rc == 0:
             go_bins.append({"path": g, "version": out.splitlines()[0]})
 
-    compat_go: Optional[str] = None
-    if len(go_bins) >= 2:
-        parsed_bins = []
-        primary_ver = _parse_go_semver(go_bins[0]["version"])
-        for gb_info in go_bins[1:]:
-            sv = _parse_go_semver(gb_info["version"])
-            if sv and primary_ver and (sv[0], sv[1]) < (primary_ver[0], primary_ver[1]) and (sv[0], sv[1]) >= (1, 16):
-                parsed_bins.append((sv, gb_info["path"]))
-        if parsed_bins:
-            # Closest version below the primary one: the one most likely to still satisfy go.mod.
-            parsed_bins.sort(key=lambda item: item[0], reverse=True)
-            compat_go = parsed_bins[0][1]
+    compat_go: Optional[str] = select_compat_go(go_bins)
+    go_cpg_info: Optional[Dict[str, str]] = select_go_cpg(go_bins, _go_entry(manifest.get("go_cpg")))
+    manifest_missing_keys = _check_manifest_missing_keys(manifest)
 
     clang_path = find_tool(
         ["llvm19", "clang", "encoder"],
@@ -303,7 +382,12 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
                 major = int(m_jver.group(2))
             else:
                 major = first_num
-        java_info = {"path": java_path, "version": ver_line, "major": major}
+        java_info = {
+            "path": java_path,
+            "version": ver_line,
+            "major": major,
+            "supports_ghidra": bool(major is not None and major >= 17),
+        }
 
     ghidra_candidates: List[str] = []
     for k in ("ghidra_headless", "ghidra"):
@@ -320,6 +404,19 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
                 if ah.is_file():
                     ghidra_candidates.append(str(ah))
     ghidra_headless = find_tool(["ghidra_headless", "ghidra"], [*ghidra_candidates, "analyzeHeadless"])
+    ghidra_ready = bool(ghidra_headless and java_info and java_info.get("supports_ghidra"))
+
+    git_path = shutil.which("git")
+    gcc_path = shutil.which("gcc")
+    cxx_path = shutil.which("g++") or shutil.which("clang++")
+    make_path = shutil.which("make")
+    ninja_path = shutil.which("ninja")
+    aarch64_gcc_path = shutil.which("aarch64-linux-gnu-gcc")
+
+    reg_check_dir = manifest_path.parent
+    while not reg_check_dir.exists() and reg_check_dir != reg_check_dir.parent:
+        reg_check_dir = reg_check_dir.parent
+    registry_writable = os.access(reg_check_dir, os.W_OK)
 
     tiancheng_info: Optional[Dict[str, Any]] = None
     if _tiancheng_detect is not None:
@@ -379,8 +476,11 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "bf16": "bf16" in features,
         },
         "manifest_loaded": bool(manifest),
+        "manifest_missing_keys": manifest_missing_keys,
         "tools": {
             "go_installations": go_bins,
+            "go_cpg": go_cpg_info["path"] if go_cpg_info else None,
+            "go_cpg_version": go_cpg_info["version"] if go_cpg_info else "",
             "compat_go": compat_go,
             "clang": {"path": clang_path, "version": clang_ver} if clang_path else None,
             "custom_llvm_clang": asm2arm_tc.get("custom_clang") if asm2arm_tc.get("supports_go_frame") else None,
@@ -391,6 +491,13 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "asm2arm_ready": bool(asm2arm_tc.get("ready")),
             "asm2arm_missing": list(asm2arm_tc.get("missing") or []),
             "cmake": asm2arm_tc.get("cmake"),
+            "git": git_path,
+            "gcc": gcc_path,
+            "cxx": cxx_path,
+            "make": make_path,
+            "ninja": ninja_path,
+            "aarch64_gcc": aarch64_gcc_path,
+            "registry_writable": registry_writable,
             "objdump": objdump_path,
             "readelf": readelf_path,
             "devkit": devkit_path,
@@ -398,6 +505,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "qemu_x86_64": qemu_x86,
             "java": java_info,
             "ghidra_headless": ghidra_headless,
+            "ghidra_ready": ghidra_ready,
             "tiancheng": (
                 {"path": tiancheng_info["binary"], "version": tiancheng_info.get("version", "")}
                 if tiancheng_info and tiancheng_info.get("binary")
@@ -420,6 +528,64 @@ def walk_project_with_scope(project_root: Path) -> Tuple[List[Path], str]:
         for fn in sorted(filenames):
             files.append(root_path / fn)
     return files, "directory-walk"
+
+
+def _parse_gomod_text(txt: str) -> Dict[str, Any]:
+    m_mod = re.search(r"(?m)^module\s+(\S+)", txt)
+    m_go = re.search(r"(?m)^go\s+(\S+)", txt)
+    m_tc = re.search(r"(?m)^toolchain\s+(\S+)", txt)
+    replaces: List[str] = []
+    requires: List[List[str]] = []
+    block: Optional[str] = None
+    for raw_line in txt.splitlines():
+        line = raw_line.split("//", 1)[0].strip()
+        if not line:
+            continue
+        if block is not None:
+            if line == ")":
+                block = None
+                continue
+            if block == "require":
+                m_req = re.match(r"^([a-zA-Z0-9._\-/]+\.[a-zA-Z0-9._\-/]+)\s+(v\S+)", line)
+                if m_req:
+                    requires.append([m_req.group(1), m_req.group(2)])
+            elif block == "replace" and "=>" in line:
+                replaces.append(line)
+            continue
+        if re.match(r"^require\s*\($", line):
+            block = "require"
+            continue
+        if re.match(r"^replace\s*\($", line):
+            block = "replace"
+            continue
+        m_sreq = re.match(r"^require\s+([a-zA-Z0-9._\-/]+\.[a-zA-Z0-9._\-/]+)\s+(v\S+)$", line)
+        if m_sreq:
+            requires.append([m_sreq.group(1), m_sreq.group(2)])
+            continue
+        if line.startswith("replace "):
+            rhs_part = line[len("replace "):].strip()
+            if "=>" in rhs_part:
+                replaces.append(rhs_part)
+    return {
+        "module": m_mod.group(1) if m_mod else "",
+        "go_version": m_go.group(1) if m_go else "",
+        "toolchain": m_tc.group(1) if m_tc else "",
+        "require_count": len(requires),
+        "replaces": replaces[:20],
+        "requires": requires,
+    }
+
+
+def _has_ignore_tag_file(path: Path) -> bool:
+    try:
+        head = path.read_text(encoding="utf-8", errors="ignore").splitlines()[:25]
+    except OSError:
+        return False
+    for line in head:
+        s = line.strip()
+        if (s.startswith("//go:build") or s.startswith("// +build")) and "ignore" in s:
+            return True
+    return False
 
 
 def walk_project(project_root: Path) -> List[Path]:
@@ -473,17 +639,13 @@ def detect_build_system(
     go_mod_info: Dict[str, Any] = {}
     if has_gomod:
         txt = (project_root / "go.mod").read_text(encoding="utf-8", errors="ignore")
-        m_mod = re.search(r"(?m)^module\s+(\S+)", txt)
-        m_go = re.search(r"(?m)^go\s+(\S+)", txt)
-        m_tc = re.search(r"(?m)^toolchain\s+(\S+)", txt)
-        replaces = re.findall(r"(?m)^replace\s+(.+)$", txt)
-        requires = re.findall(r"(?m)^\s*([a-zA-Z0-9._\-/]+\.[a-zA-Z0-9._\-/]+)\s+(v\S+)", txt)
+        parsed_root = _parse_gomod_text(txt)
         go_mod_info = {
-            "module": m_mod.group(1) if m_mod else "",
-            "go_version": m_go.group(1) if m_go else "",
-            "toolchain": m_tc.group(1) if m_tc else "",
-            "require_count": len(requires),
-            "replaces": replaces[:20],
+            "module": parsed_root["module"],
+            "go_version": parsed_root["go_version"],
+            "toolchain": parsed_root["toolchain"],
+            "require_count": parsed_root["require_count"],
+            "replaces": parsed_root["replaces"],
         }
 
     return {
@@ -673,6 +835,7 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
     avo_pkg_dirs: set = set()
     avo_mod_info_by_dir: Dict[str, Dict[str, Any]] = {}
     all_gomods: List[str] = []
+    all_gomod_details: List[Dict[str, Any]] = []
     sonic_native = False
     vendor_bins: List[Dict[str, str]] = []
     negative_tag_files: List[Dict[str, Any]] = []
@@ -714,6 +877,8 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
         if p.name == "go.mod":
             all_gomods.append(rel)
             mod_txt = p.read_text(encoding="utf-8", errors="ignore")
+            parsed_mod = _parse_gomod_text(mod_txt)
+            all_gomod_details.append({"path": rel, **parsed_mod})
             avo_mods = sorted(set(re.findall(r"([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*/avo)\b", mod_txt)))
             has_replace = bool(re.search(r"(?m)(?:^replace\s+|^\s+)[^\n]*/avo\b[^\n]*=>", mod_txt))
             if avo_mods or has_replace:
@@ -722,7 +887,7 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
 
         # Native loader heuristic (metadata/path/binding APIs only, never reads generated logic)
         if not sonic_native and (suf in (".go", ".c", ".mk", ".sh") or p.name in ("Makefile", "makefile")):
-            if "native_amd64" in rel or "/native/" in rel or "/loader/" in rel:
+            if "native_amd64" in rel or "/native/" in f"/{rel}" or "/loader/" in f"/{rel}":
                 if suf == ".go" and not p.name.endswith("_test.go"):
                     head_txt = p.read_text(encoding="utf-8", errors="ignore")[:4096]
                     if re.search(r"\b(?:WrapGoC|loader\.Load|loader\.CFunc)\b|asm2arm|asm2asm", head_txt):
@@ -818,11 +983,19 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
         if is_missing_arm64_accel_file(rel, txt, tags):
             missing_arm64_accel_files.append({"path": rel, "tags": tags})
 
-    cgo_dirs = {Path(c["path"]).parent.as_posix() for c in cgo_files}
-    standalone_cpp_files = [
-        rel for rel, rel_dir in raw_c_cpp_files
-        if rel_dir not in cgo_dirs
-    ]
+    build_sys["go_mods"] = all_gomod_details
+    if host is not None:
+        tools_ref = host.get("tools") or {}
+        go_mod_ver_req = str((build_sys.get("go_mod") or {}).get("go_version") or "")
+        if not go_mod_ver_req and all_gomod_details:
+            best_pair: Optional[Tuple[int, int]] = None
+            for md in all_gomod_details:
+                gv = str(md.get("go_version") or "")
+                vp = _parse_go_ver_pair(gv)
+                if vp and (best_pair is None or vp > best_pair):
+                    best_pair = vp
+                    go_mod_ver_req = gv
+        tools_ref["compat_go"] = select_compat_go(tools_ref.get("go_installations") or [], go_mod_ver_req)
 
     for p, rel, rel_dir in pending_asms:
         asm_files.append(
@@ -836,6 +1009,28 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
                 project_root=project_root,
             )
         )
+
+    cgo_dirs = {Path(c["path"]).parent.as_posix() for c in cgo_files}
+    upstream_c_files: Set[str] = set()
+    for a in asm_files:
+        uc = a.get("upstream_c_sources") or a.get("upstream_c") or {}
+        for cand in (uc.get("candidates") or []):
+            if cand.get("file"):
+                upstream_c_files.add(str(cand["file"]))
+    for rel, _ in raw_c_cpp_files:
+        if _has_ignore_tag_file(project_root / rel):
+            upstream_c_files.add(rel)
+
+    sonic_native_c_files: Set[str] = set()
+    if sonic_native:
+        for rel, rel_dir in raw_c_cpp_files:
+            if rel_dir not in cgo_dirs and ("/native/" in f"/{rel}" or "/loader/" in f"/{rel}"):
+                sonic_native_c_files.add(rel)
+
+    standalone_cpp_files = [
+        rel for rel, rel_dir in raw_c_cpp_files
+        if rel_dir not in cgo_dirs and rel not in upstream_c_files and rel not in sonic_native_c_files
+    ]
 
     amd64_asms = [a for a in asm_files if a["arch"] == "amd64"]
     missing_arm64_asms = [a for a in amd64_asms if not a["has_sibling_arm64"]]
@@ -867,8 +1062,9 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
             f"({len(amd64_asms)} total amd64 asm file(s), {total_amd64_lines} lines)"
         )
 
-    has_root_gomod = (project_root / "go.mod").is_file()
-    has_root_gowork = (project_root / "go.work").is_file()
+    tracked_rels = {p.relative_to(project_root).as_posix() for p in all_files} if file_scope == "git-tracked" else None
+    has_root_gomod = ("go.mod" in tracked_rels) if tracked_rels is not None else (project_root / "go.mod").is_file()
+    has_root_gowork = ("go.work" in tracked_rels) if tracked_rels is not None else (project_root / "go.work").is_file()
     business_gomods = [m for m in all_gomods if Path(m).parent.as_posix() not in avo_gen_dirs]
 
     confirmation_blockers: List[str] = []
@@ -881,19 +1077,25 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
         tools = host.get("tools", {})
         if not (tools.get("go_installations") or []):
             confirmation_blockers.append("missing_go")
+        if actionable_amd64_asms and not tools.get("go_cpg"):
+            confirmation_blockers.append("missing_go_cpg")
         if (actionable_amd64_asms or sonic_native) and not tools.get("asm2arm_ready"):
             confirmation_blockers.append("missing_asm2arm_toolchain")
         caps = host.get("capabilities") or {}
         if (
             caps.get("sve")
-            or (host_arch and host_arch not in ("aarch64", "arm64") and simd_asms)
+            or (host_arch and host_arch not in ("aarch64", "arm64") and (simd_asms or sonic_native))
         ) and not caps.get("sve_vl_bytes"):
             confirmation_blockers.append("missing_sve_vl")
+        if has_c_code:
+            is_arm_host = (not host_arch) or (host_arch in ("aarch64", "arm64"))
+            if (is_arm_host and not tools.get("gcc")) or ((not is_arm_host) and not tools.get("aarch64_gcc")):
+                confirmation_blockers.append("missing_c_compiler")
     if has_go_or_asm and not has_root_gomod and not has_root_gowork and len(business_gomods) >= 2:
         confirmation_blockers.append("multi_module_ambiguous")
     if has_c_code:
         confirmation_blockers.append("cgo_strategy_needed")
-    if actionable_amd64_asms and (sonic_native or bool(avo_generators)):
+    if sonic_native or (actionable_amd64_asms and bool(avo_generators)):
         confirmation_blockers.append("generator_route_choice")
 
     arm64_asm_policy = "mandatory-no-go-fallback" if actionable_amd64_asms else "none"
@@ -912,6 +1114,8 @@ def scan_project(project_root: Path, host: Optional[Dict[str, Any]] = None) -> D
             "files": cgo_files,
             "gnu_asm_files": gnu_asm_files,
             "standalone_cpp_files": standalone_cpp_files,
+            "upstream_c_files": sorted(upstream_c_files),
+            "sonic_native_c_files": sorted(sonic_native_c_files),
         },
         "generators": {
             "avo": avo_generators,
@@ -1051,18 +1255,51 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "context": "go.mod 的 go/toolchain 指令决定最低版本，低于要求会在编译阶段失败",
             })
 
+    if "missing_go_cpg" in blockers:
+        installed = _installed_go_versions(host)
+        items.append({
+            "id": "env_go_cpg",
+            "category": "环境检测",
+            "question": f"plan9-cfg 提取器要求 Go >= 1.23，当前未检测到满足版本的 Go（已发现：{', '.join(installed) or '无'}）。如何处理？",
+            "options": [
+                {"id": "install_go_cpg", "label": "安装 Go >= 1.23 到 /opt/kunpeng-migration/ 并登记 go_cpg（推荐）"},
+                {"id": "provide_path", "label": "我提供本机已安装 Go >= 1.23 的绝对路径"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "存在可迁移 amd64 汇编，阶段 4 运行 plan9-cfg/prepare.py 构建 CPG 提取器需要 Go >= 1.23",
+        })
+
+    need_gb = max(1.0, float(proj.get("source_size_mb", 0.0)) / 1024.0 * 5.0)
+    free_gb = float(host.get("disk_free_gb", 0.0))
+
     if "missing_asm2arm_toolchain" in blockers:
         miss = ", ".join(tools.get("asm2arm_missing") or ["custom_llvm_clang", "asm2arm_tool", "link_ld"])
+        setup_miss: List[str] = []
+        if not tools.get("git"):
+            setup_miss.append("git")
+        if not tools.get("cmake"):
+            setup_miss.append("cmake(>=3.16)")
+        if not tools.get("cxx"):
+            setup_miss.append("g++/clang++")
+        if not (tools.get("make") or tools.get("ninja")):
+            setup_miss.append("make/ninja")
+        ctx_parts = ["所有 C -> ARM64 Plan 9 汇编统一由支持 -mllvm=--go-frame 的定制 LLVM19 与 asm2arm_tool 生成，普通发行版 LLVM 不可替代"]
+        if setup_miss:
+            ctx_parts.append(f"源码构建还缺少依赖：{', '.join(setup_miss)}")
+        if tools.get("registry_writable") is False:
+            ctx_parts.append("/opt/kunpeng-migration 当前不可写，安装与登记需提权或改用可写前缀/登记表")
+        if free_gb < 20.0:
+            ctx_parts.append(f"源码编译定制 LLVM19 临时构建目录约需 20 GB 空间（当前可用 {free_gb} GB）")
         items.append({
             "id": "env_asm2arm_toolchain",
             "category": "环境检测",
             "question": f"项目含可迁移 Plan 9 汇编或 Native 入口，但缺少定制 LLVM19 (--go-frame) + asm2arm_tool 工具链（缺失：{miss}）。如何处理？",
             "options": [
-                {"id": "build_from_git", "label": "我提供 asm2arm_tool 与定制 LLVM19 仓库地址，自动编译安装到工作目录（推荐）"},
+                {"id": "build_from_git", "label": "我提供 asm2arm_tool 与定制 LLVM19 仓库地址，编译安装到机器级目录（/opt/kunpeng-migration）并登记（推荐）"},
                 {"id": "provide_paths", "label": "我提供本机已安装的定制 clang、asm2arm_tool 与 link.ld 绝对路径"},
                 {"id": "abort", "label": "中止"},
             ],
-            "context": "所有 C -> ARM64 Plan 9 汇编统一由支持 -mllvm=--go-frame 的定制 LLVM19 与 asm2arm_tool 生成，普通发行版 LLVM 不可替代",
+            "context": "；".join(ctx_parts),
         })
 
     if "missing_sve_vl" in blockers:
@@ -1079,6 +1316,21 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
             "context": "asm2arm_tool 编译 SVE 候选必须明确传入 --vl=<bytes>，严禁猜测默认值",
         })
 
+    if "missing_c_compiler" in blockers:
+        host_arch = str(host.get("arch") or "").strip()
+        need_cc = "gcc" if (not host_arch or host_arch in ("aarch64", "arm64")) else "aarch64-linux-gnu-gcc"
+        items.append({
+            "id": "env_c_compiler",
+            "category": "环境检测",
+            "question": f"项目含 CGO 或独立 C/C++，但未检测到所需 C 编译器（{need_cc}）。如何处理？",
+            "options": [
+                {"id": "install_gcc", "label": f"安装 {need_cc} 工具链（推荐）"},
+                {"id": "provide_path", "label": "我提供编译器绝对路径或指定 CC"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "启用 CGO 或编译独立 C/C++ 需要目标架构可用的 C 编译器",
+        })
+
     if proj.get("routing", {}).get("devkit_required") and not tools.get("devkit"):
         items.append({
             "id": "env_devkit",
@@ -1092,8 +1344,6 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
             "context": "DevKit 报告用于定位 CGO intrinsics 与内联汇编的架构相关问题",
         })
 
-    need_gb = max(1.0, float(proj.get("source_size_mb", 0.0)) / 1024.0 * 5.0)
-    free_gb = float(host.get("disk_free_gb", 0.0))
     if free_gb < need_gb:
         items.append({
             "id": "env_disk_space",
@@ -1133,26 +1383,40 @@ def _vendor_x86_items(proj: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def _missing_replace_items(project_root: Path, proj: Dict[str, Any]) -> List[Dict[str, Any]]:
     items: List[Dict[str, Any]] = []
-    for line in proj.get("build_system", {}).get("go_mod", {}).get("replaces", []) or []:
-        rhs = line.split("=>")[-1].strip() if "=>" in line else ""
-        if not rhs or not (rhs.startswith(".") or rhs.startswith("/") or rhs.startswith("..")):
-            continue
-        target = rhs.split()[0]
-        cand = Path(target) if Path(target).is_absolute() else (project_root / target)
-        if cand.exists():
-            continue
-        left = line.split("=>")[0].strip()
-        items.append({
-            "id": f"dep_replace_missing_{_slug(left)}",
-            "category": "依赖分析",
-            "question": f"go.mod 将 {left} 替换到本地路径 {target}，该路径不存在。如何处理？",
-            "options": [
-                {"id": "provide_path", "label": "我提供该依赖在本地的实际路径（推荐）"},
-                {"id": "drop_replace", "label": "移除该 replace，改用上游模块"},
-                {"id": "abort", "label": "中止"},
-            ],
-            "context": "本地 replace 指向缺失路径时编译必然失败，需先确认依赖来源",
-        })
+    seen_ids: Set[str] = set()
+    go_mods = proj.get("build_system", {}).get("go_mods") or []
+    mod_entries = (
+        [(str(m.get("path") or "go.mod"), list(m.get("replaces") or [])) for m in go_mods]
+        if go_mods
+        else [("go.mod", list(proj.get("build_system", {}).get("go_mod", {}).get("replaces") or []))]
+    )
+    for mod_rel, replaces in mod_entries:
+        mod_dir = (project_root / mod_rel).parent
+        for line in replaces:
+            rhs = line.split("=>")[-1].strip() if "=>" in line else ""
+            if not rhs or not (rhs.startswith(".") or rhs.startswith("/") or rhs.startswith("..")):
+                continue
+            target = rhs.split()[0]
+            cand = Path(target) if Path(target).is_absolute() else (mod_dir / target)
+            if cand.exists():
+                continue
+            left = line.split("=>")[0].strip()
+            item_id = f"dep_replace_missing_{_slug(mod_rel + '_' + left if mod_rel != 'go.mod' else left)}"
+            if item_id in seen_ids:
+                continue
+            seen_ids.add(item_id)
+            where = f"{mod_rel} " if mod_rel != "go.mod" else ""
+            items.append({
+                "id": item_id,
+                "category": "依赖分析",
+                "question": f"{where}将 {left} 替换到本地路径 {target}，该路径不存在。如何处理？",
+                "options": [
+                    {"id": "provide_path", "label": "我提供该依赖在本地的实际路径（推荐）"},
+                    {"id": "drop_replace", "label": "移除该 replace，改用上游模块"},
+                    {"id": "abort", "label": "中止"},
+                ],
+                "context": "本地 replace 指向缺失路径时编译必然失败，需先确认依赖来源",
+            })
     return items
 
 
@@ -1272,11 +1536,18 @@ def parse_confirmed_list(path: Path) -> List[Dict[str, str]]:
 def render_switch_list(doc: Dict[str, Any], project_root: Path, confirmed: List[Dict[str, str]]) -> str:
     proj = doc.get("project", {})
     blob_parts: List[str] = []
-    gomod = project_root / "go.mod"
-    if gomod.is_file():
-        blob_parts.append(gomod.read_text(encoding="utf-8", errors="ignore"))
+    go_mods = proj.get("build_system", {}).get("go_mods") or []
+    gomod_paths = [project_root / str(m.get("path")) for m in go_mods if m.get("path")]
+    if not gomod_paths:
+        gomod_paths = [project_root / "go.mod"]
+    for gomod in gomod_paths:
+        if gomod.is_file():
+            blob_parts.append(gomod.read_text(encoding="utf-8", errors="ignore"))
     blob_parts.extend(str(v.get("path", "")) for v in proj.get("vendor_binaries", []) or [])
-    for rel in (proj.get("cgo", {}).get("files") or [])[:50]:
+    for item in (proj.get("cgo", {}).get("files") or [])[:50]:
+        rel = item.get("path", "") if isinstance(item, dict) else str(item)
+        if not rel:
+            continue
         f = project_root / rel
         if f.is_file():
             blob_parts.append(f.read_text(encoding="utf-8", errors="ignore"))
@@ -1316,29 +1587,42 @@ def render_env_report(doc: Dict[str, Any]) -> str:
 
     lines = ["# 阶段 1 环境检测报告", "", f"- 生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", ""]
     lines += ["## 表一 环境基础信息", ""]
-    lines += _md_table(
-        ["项", "值"],
-        [
-            ["架构", host.get("arch", "")],
-            ["CPU 型号", host.get("cpu_model", "")],
-            ["CPU 核数", host.get("cpu_count", "")],
-            ["操作系统", host.get("os", "")],
-            ["内核", host.get("kernel", "")],
-            ["工作分区可用空间 (GB)", host.get("disk_free_gb", "")],
-            ["源码体积 (MB)", proj.get("source_size_mb", "")],
-        ],
-    )
+    scope = str(proj.get("file_scope") or "")
+    scope_label = "Git 受控文件 (git-tracked)" if scope == "git-tracked" else ("目录遍历 (directory-walk)" if scope else "-")
+    env_rows = [
+        ["架构", host.get("arch", "")],
+        ["CPU 型号", host.get("cpu_model", "")],
+        ["CPU 核数", host.get("cpu_count", "")],
+        ["操作系统", host.get("os", "")],
+        ["内核", host.get("kernel", "")],
+        ["工作分区可用空间 (GB)", host.get("disk_free_gb", "")],
+        ["源码体积 (MB)", proj.get("source_size_mb", "")],
+        ["源码扫描范围", scope_label],
+    ]
+    missing_reg = host.get("manifest_missing_keys") or []
+    if missing_reg:
+        env_rows.append(["登记表失效键", ", ".join(missing_reg)])
+    lines += _md_table(["项", "值"], env_rows)
     lines += ["", "## 表二 Go 工具链", ""]
     go_rows = [[g.get("path", ""), g.get("version", "")] for g in (tools.get("go_installations") or [])]
     lines += _md_table(["Go 路径", "版本"], go_rows or [["-", "未检测到 Go"]])
+    go_cpg_disp = f"{tools.get('go_cpg')} ({tools.get('go_cpg_version')})" if tools.get("go_cpg") else "缺失（存在可迁移 .s 时需安装并登记 go_cpg）"
     lines += [
         "",
         f"- 项目要求版本：{_required_go_version(proj) or '未声明'}",
-        f"- 兼容旧版 Go（Go 1.16 校验用）：{tools.get('compat_go') or '未检测到'}",
+        f"- CPG 提取器 Go (>= 1.23)：{go_cpg_disp}",
+        f"- 兼容旧版 Go（满足 go.mod 的最旧版本）：{tools.get('compat_go') or '未检测到（将跳过旧版兼容构建校验）'}",
         "",
         "## 表三 编译依赖状态",
         "",
     ]
+    if isinstance(tools.get("java"), dict) and tools["java"].get("path"):
+        java_disp = f"{tools['java']['path']} ({tools['java']['version']})"
+        if not tools["java"].get("supports_ghidra"):
+            java_disp += "（版本 < 17，Ghidra 11.x 需 JDK 17/21）"
+    else:
+        java_disp = "缺失（可选）"
+    make_ninja = ", ".join(p for p in (tools.get("make"), tools.get("ninja")) if p) or "缺失"
     lines += _md_table(
         ["工具", "状态"],
         [
@@ -1352,19 +1636,19 @@ def render_env_report(doc: Dict[str, Any]) -> str:
             ],
             ["asm2arm_tool", tools.get("asm2arm_tool") or "缺失"],
             ["asm2arm link.ld", tools.get("asm2arm_link_ld") or "缺失"],
+            ["git", tools.get("git") or "缺失"],
             ["CMake (>=3.16)", tools.get("cmake") or "缺失"],
+            ["C++ 编译器 (g++/clang++)", tools.get("cxx") or "缺失"],
+            ["Make / Ninja", make_ninja],
+            ["/opt/kunpeng-migration 写权限", "可写" if tools.get("registry_writable") else "只读（安装/登记需提权或换目录）"],
             ["系统 Clang", (tools.get("clang") or {}).get("path") or "缺失"],
+            ["GCC (CGO 编译用)", tools.get("gcc") or ("交叉编译器: " + tools["aarch64_gcc"] if tools.get("aarch64_gcc") else "缺失")],
             ["objdump", tools.get("objdump") or "缺失"],
             ["readelf", tools.get("readelf") or "缺失"],
             ["DevKit CLI", tools.get("devkit") or "缺失"],
             ["benchstat", tools.get("benchstat") or "缺失"],
             ["qemu-x86_64", tools.get("qemu_x86_64") or "缺失"],
-            [
-                "JDK (Ghidra 反编译用)",
-                f"{tools['java']['path']} ({tools['java']['version']})"
-                if isinstance(tools.get("java"), dict) and tools["java"].get("path")
-                else "缺失（可选）",
-            ],
+            ["JDK (Ghidra 反编译用)", java_disp],
             ["Ghidra analyzeHeadless", tools.get("ghidra_headless") or "缺失（可选）"],
             [
                 "天秤源码优化工具 (tiancheng)",
@@ -1414,40 +1698,69 @@ def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optiona
             mod.get("priority", "-"),
         ])
     if not mod_rows:
-        gomod = project_root / "go.mod"
-        if gomod.is_file():
-            txt = gomod.read_text(encoding="utf-8", errors="ignore")
-            for m in re.finditer(r"(?m)^\s*([a-zA-Z0-9._\-/]+\.[a-zA-Z0-9._\-/]+)\s+(v\S+)", txt):
-                mod_rows.append([m.group(1), m.group(2), "未知待验证", "仅读取 go.mod 声明", "-"])
+        go_mods = proj.get("build_system", {}).get("go_mods") or []
+        if go_mods:
+            for mod in go_mods:
+                mpath = str(mod.get("path") or "go.mod")
+                ev = f"仅读取 {mpath} 声明" if mpath != "go.mod" else "仅读取 go.mod 声明"
+                for req_name, req_ver in (mod.get("requires") or []):
+                    mod_rows.append([req_name, req_ver, "未知待验证", ev, "-"])
+        else:
+            gomod = project_root / "go.mod"
+            if gomod.is_file():
+                txt = gomod.read_text(encoding="utf-8", errors="ignore")
+                for m in re.finditer(r"(?m)^\s*([a-zA-Z0-9._\-/]+\.[a-zA-Z0-9._\-/]+)\s+(v\S+)", txt):
+                    mod_rows.append([m.group(1), m.group(2), "未知待验证", "仅读取 go.mod 声明", "-"])
     lines += _md_table(["模块", "版本", "静态结论", "证据", "优先级"], mod_rows or [["-", "-", "无外部模块依赖", "-", "-"]])
     for note in (analysis or {}).get("notes", []) or []:
         lines.append(f"- {note}")
 
     lines += ["", "## 二、CGO 依赖与 x86 专属代码", ""]
     cgo = proj.get("cgo", {}) or {}
+    cgo_paths = [c.get("path", "") if isinstance(c, dict) else str(c) for c in (cgo.get("files") or [])[:8]]
     lines += _md_table(
         ["项", "数量", "明细"],
         [
-            ["CGO 文件", len(cgo.get("files") or []), ", ".join((cgo.get("files") or [])[:8]) or "-"],
+            ["CGO 文件", len(cgo.get("files") or []), ", ".join(p for p in cgo_paths if p) or "-"],
             ["GNU 汇编 (.S)", len(cgo.get("gnu_asm_files") or []), ", ".join((cgo.get("gnu_asm_files") or [])[:8]) or "-"],
             ["独立 C/C++", len(cgo.get("standalone_cpp_files") or []), ", ".join((cgo.get("standalone_cpp_files") or [])[:8]) or "-"],
         ],
     )
+    if cgo.get("upstream_c_files") or cgo.get("sonic_native_c_files"):
+        lines.append(
+            f"- 已排除 Plan 9 上游 C 生成源（{len(cgo.get('upstream_c_files') or [])}）与 "
+            f"Sonic Native C（{len(cgo.get('sonic_native_c_files') or [])}），两者不计入独立 C/C++ 委托。"
+        )
 
     lines += ["", "## 三、Plan 9 汇编清单", ""]
     asm_rows = []
+    need_ghidra_or_manual = 0
     for f in proj.get("plan9_asm", {}).get("files", []) or []:
         if f.get("arch") != "amd64":
             continue
+        uc = f.get("upstream_c_sources") or f.get("upstream_c") or {}
+        uc_files = [str(c.get("file")) for c in (uc.get("candidates") or []) if c.get("file")]
+        uc_cell = ", ".join(uc_files[:2]) if uc_files else "-"
+        if not f.get("has_sibling_arm64") and f.get("kernel_kind") != "hw-probe" and not f.get("has_go_fallback") and not uc_files:
+            need_ghidra_or_manual += 1
         asm_rows.append([
             f.get("path", ""),
             f.get("lines", 0),
             ", ".join(f.get("isa_tags") or []),
             "有" if f.get("has_sibling_arm64") else "缺",
+            "有" if f.get("has_go_fallback") else "无",
+            uc_cell,
             f.get("kernel_kind", ""),
             f.get("generated_by") or "-",
         ])
-    lines += _md_table(["文件", "行数", "ISA", "arm64 对应物", "内核类型", "生成来源"], asm_rows or [["-", 0, "-", "-", "无 amd64 Plan 9 汇编", "-"]])
+    lines += _md_table(
+        ["文件", "行数", "ISA", "arm64 对应物", "纯 Go 回退", "上游 C 线索", "内核类型", "生成来源"],
+        asm_rows or [["-", 0, "-", "-", "-", "-", "无 amd64 Plan 9 汇编", "-"]],
+    )
+    if need_ghidra_or_manual:
+        ghidra_ready = bool((doc.get("host", {}).get("tools") or {}).get("ghidra_ready"))
+        fallback_note = "JDK 17+ 与 Ghidra 就绪，将走方案 B 反编译" if ghidra_ready else "未就绪 JDK 17+ / Ghidra，将基于 briefs 与构件库手写 C"
+        lines.append(f"- 其中 {need_ghidra_or_manual} 个可迁移 `.s` 既无纯 Go 回退也无上游 C 线索（{fallback_note}）。")
 
     lines += ["", "## 四、vendor 预编译二进制", ""]
     vb_rows = [[v.get("path", ""), v.get("file_info", "")] for v in proj.get("vendor_binaries", []) or []]

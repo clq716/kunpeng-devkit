@@ -61,7 +61,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 产物：`reports/preflight.json`、`reports/environment_check_report.md`、`reports/stage_1_pending_items.md`。
 预检输出环境 ISA、工具链（含同级 `compat_go`）、`build_tags`、静态分类与基准清单；本阶段严禁试编译、安装工具或修改系统工具。若返回 `no_go_sources` 阻断，按 [exception-handling.md](references/exception-handling.md) 中止确认。
-预检同时读取机器级登记表 `/opt/kunpeng-migration/manifest.json`，已登记的工具由所有任务复用；报缺失时在阶段 3 获得授权后安装一次并登记，做法见 [tool-registry.md](references/tool-registry.md)。
+预检同时读取机器级登记表 `/opt/kunpeng-migration/manifest.json`，已登记的工具由所有任务复用；报缺失时在阶段 3 获得授权后安装一次并登记（做法见 [tool-registry.md](references/tool-registry.md)），随后重跑预检刷新 `preflight.json` 与 `PROJECT_GO`。
 
 `PROJECT_GO` 是工程主 Go，取预检发现的第一个 Go，后续各阶段的 `--go` 参数都用它：
 
@@ -100,7 +100,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --work-dir "$WORK_DIR" --id env_host_arch --choice switch_host \
      --question "<原问题>" --note "<降级或补充说明>"
    ```
-3. 依赖切换（存在 `stage_2_switch_list.md` 命中项时）：先读 [kunpeng-confirmed-write.md](dependency-analysis/references/kunpeng-confirmed-write.md)，再逐项执行：
+3. 工具安装、机器级登记与刷新预检（阶段 1 报 `Go`/`go_cpg`/`gcc`/`asm2arm` 等必需工具缺失且获授权时）：按 [tool-registry.md](references/tool-registry.md) 安装到 `/opt/kunpeng-migration/` 并登记（定制 LLVM19 与 `asm2arm_tool` 执行 `asm2arm_build.py setup --prefix /opt/kunpeng-migration`），完成后重跑 `preflight_scan.py --stage-reports all` 更新 `preflight.json` 与 `PROJECT_GO`。
+4. 依赖切换（存在 `stage_2_switch_list.md` 命中项时）：先读 [kunpeng-confirmed-write.md](dependency-analysis/references/kunpeng-confirmed-write.md)，再逐项执行：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" switch --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
      --action plan --dep <依赖名> --kind replace|branch|url|path|remove|skip --target <ARM 分支/路径> --files <受影响文件>
@@ -111,14 +112,14 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --action verify --dep <依赖名>
    ```
    `--action plan` 先备份受影响文件；`--action verify` 校验受影响文件、目标路径、`go.mod` 引用与预编译产物架构（按 `--kind` 区分，细则见上述文档），失败写 `reports/switch_failures.txt` 并可用 `--action rollback` 恢复。未取得用户逐项确认不得执行任何切换命令。
-4. 锁定路径并结束阶段 3：
+5. 锁定路径并结束阶段 3：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" confirm \
      --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json" \
      [--decision generator_route=avo|skill-builtin|sonic-native]
    python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 3 --event end
    ```
-   无待确认项且无 `confirmation_blockers` 时直接 `confirm` 自动锁定，不追加额外确认。阶段 3 经用户确认的路线优先于目标仓库 `AGENTS.md` 的默认约定，阶段 4 及后续阶段严禁未经确认私自切换路径。
+   `confirm` 会将已登记的 `env_sve_vl` 决策同步写入 `preflight.json`，并同时兼容 `dep_generator_route`/`generator_route` 与 `dep_cgo_strategy`/`cgo_strategy`；无待确认项且无 `confirmation_blockers` 时直接 `confirm` 自动锁定。阶段 3 经用户确认的路线优先于目标仓库 `AGENTS.md` 的默认约定，阶段 4 及后续阶段严禁未经确认私自切换路径。
 
 | 路径 | 适用项目与用户确认 | 后续阶段 |
 | :--- | :--- | :--- |

@@ -174,6 +174,26 @@ def _parse_kv_list(items: Optional[List[str]]) -> Dict[str, str]:
 
 
 VALID_GENERATOR_ROUTES = ("avo", "skill-builtin", "sonic-native")
+DECISION_ALIASES = {
+    "dep_generator_route": "generator_route",
+    "generator_route": "dep_generator_route",
+    "dep_cgo_strategy": "cgo_strategy",
+    "cgo_strategy": "dep_cgo_strategy",
+}
+
+
+def _parse_sve_vl_choice(choice: str) -> Tuple[Optional[int], bool]:
+    s = (choice or "").strip().lower()
+    if not s:
+        return None, False
+    if s == "neon_only":
+        return None, True
+    m = re.fullmatch(r"(?:vl_)?(\d+)(?:b)?", s)
+    if m:
+        val = int(m.group(1))
+        if 16 <= val <= 256 and (val % 16) == 0:
+            return val, False
+    return None, False
 
 
 def _is_avo_route(route: str) -> bool:
@@ -182,7 +202,8 @@ def _is_avo_route(route: str) -> bool:
 
 
 def _is_skill_builtin_locked(doc: Dict[str, Any]) -> bool:
-    gr = str(((doc.get("decisions") or {}).get("generator_route") or {}).get("choice", "")).strip()
+    decs = doc.get("decisions") or {}
+    gr = str((decs.get("generator_route") or decs.get("dep_generator_route") or {}).get("choice", "")).strip()
     return doc.get("track") == "perf-kernel" or gr == "skill-builtin"
 
 
@@ -297,12 +318,16 @@ def cmd_set_track(args: argparse.Namespace) -> int:
 
 def cmd_decision(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
-    doc["decisions"][args.id] = {
+    entry = {
         "choice": args.choice,
         "note": args.note or "",
         "question": getattr(args, "question", "") or "",
         "recorded_at": now_iso(),
     }
+    doc["decisions"][args.id] = entry
+    alias = DECISION_ALIASES.get(args.id)
+    if alias:
+        doc["decisions"][alias] = dict(entry)
     save_state(args.work_dir, doc)
     return 0
 
@@ -326,11 +351,27 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     ]
     actionable_files = [f for f in asm_files if str(f.get("kernel_kind") or "compute-kernel") != "hw-probe"]
     dec_map = _parse_kv_list(args.decision)
+    existing_decisions: Dict[str, str] = {}
+    for dk, dv in (doc.get("decisions") or {}).items():
+        if dk in ("arm64_asm_policy", "confirm_proceed") or not isinstance(dv, dict):
+            continue
+        ch = str(dv.get("choice", "")).strip()
+        if ch:
+            existing_decisions[dk] = ch
+            alias = DECISION_ALIASES.get(dk)
+            if alias and alias not in existing_decisions:
+                existing_decisions[alias] = ch
+    combined = dict(existing_decisions)
+    for dk, dv in dec_map.items():
+        combined[dk] = dv
+        alias = DECISION_ALIASES.get(dk)
+        if alias:
+            combined[alias] = dv
 
     req_track = getattr(args, "track", "auto") or "auto"
-    needs_gen_choice = ("generator_route_choice" in blockers) or (bool(actionable_files) and (has_avo or has_sonic))
+    needs_gen_choice = ("generator_route_choice" in blockers) or has_sonic or (bool(actionable_files) and has_avo)
     if needs_gen_choice:
-        gen_choice = dec_map.get("generator_route", "")
+        gen_choice = combined.get("generator_route") or combined.get("dep_generator_route") or ""
         if gen_choice not in VALID_GENERATOR_ROUTES:
             raise ValueError(
                 "Confirmation required: project contains avo/Sonic generator(s); ask user in 阶段 3 "
@@ -355,7 +396,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     else:
         track = req_track
 
-    if "cgo_strategy_needed" in blockers and not dec_map.get("cgo_strategy"):
+    if "cgo_strategy_needed" in blockers and not (combined.get("cgo_strategy") or combined.get("dep_cgo_strategy")):
         raise ValueError(
             "Confirmation required: project contains CGO or standalone C/C++; ask user in 阶段 3 "
             "and pass --decision cgo_strategy=neon|ksl|disable|delegate|keep"
@@ -367,9 +408,21 @@ def cmd_confirm(args: argparse.Namespace) -> int:
             "--track lightweight / Go-source fallback is prohibited (use perf-kernel or generator)"
         )
 
-    env_blockers = [b for b in blockers if b in ("non_arm64_host", "missing_go", "missing_clang", "multi_module_ambiguous")]
-    if env_blockers and not dec_map:
-        sys.stderr.write(f"state_manager: WARNING: unconfirmed host/module blockers present: {env_blockers}\n")
+    blocker_to_dec = {
+        "non_arm64_host": "env_host_arch",
+        "missing_go": "env_go_toolchain",
+        "missing_go_cpg": "env_go_cpg",
+        "missing_asm2arm_toolchain": "env_asm2arm_toolchain",
+        "missing_sve_vl": "env_sve_vl",
+        "missing_c_compiler": "env_c_compiler",
+        "multi_module_ambiguous": "dep_multi_module",
+    }
+    unconfirmed_blockers = [
+        b for b, dec_id in blocker_to_dec.items()
+        if b in blockers and not combined.get(dec_id)
+    ]
+    if unconfirmed_blockers:
+        sys.stderr.write(f"state_manager: WARNING: unconfirmed host/module blockers present: {unconfirmed_blockers}\n")
 
     doc["track"] = track
     if args.reason:
@@ -391,7 +444,14 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         doc["track_reason"] = str(routing.get("reason") or "")
 
     for k, v in dec_map.items():
-        doc["decisions"][k] = {"choice": v, "note": "阶段 3 confirm", "recorded_at": now_iso()}
+        rec = {"choice": v, "note": "阶段 3 confirm", "recorded_at": now_iso()}
+        doc["decisions"][k] = rec
+        alias = DECISION_ALIASES.get(k)
+        if alias:
+            doc["decisions"][alias] = dict(rec)
+    for k, alias in DECISION_ALIASES.items():
+        if k in doc["decisions"] and alias not in doc["decisions"]:
+            doc["decisions"][alias] = dict(doc["decisions"][k])
     doc["decisions"].setdefault(
         "arm64_asm_policy",
         {
@@ -400,7 +460,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
             "recorded_at": now_iso(),
         },
     )
-    confirm_choice = "yes" if dec_map else ("auto" if not routing.get("requires_user_confirmation") and not blockers else "env-unconfirmed")
+    confirm_choice = "yes" if combined else ("auto" if not routing.get("requires_user_confirmation") and not blockers else "env-unconfirmed")
     doc["decisions"].setdefault(
         "confirm_proceed",
         {
@@ -409,6 +469,25 @@ def cmd_confirm(args: argparse.Namespace) -> int:
             "recorded_at": now_iso(),
         },
     )
+
+    sve_choice = combined.get("env_sve_vl") or ""
+    if sve_choice:
+        vl_bytes, neon_only = _parse_sve_vl_choice(sve_choice)
+        caps = preflight.setdefault("host", {}).setdefault("capabilities", {})
+        if neon_only:
+            caps["sve"] = False
+            caps["sve_vl_bytes"] = None
+            caps["sve_vl_bits"] = None
+            caps["sve_vl_source"] = "user_decision(neon_only)"
+        elif vl_bytes:
+            caps["sve"] = True
+            caps["sve_vl_bytes"] = vl_bytes
+            caps["sve_vl_bits"] = vl_bytes * 8
+            caps["sve_vl_source"] = "user_decision"
+        if neon_only or vl_bytes:
+            pf_tmp = args.preflight.with_name(f".{args.preflight.name}.tmp")
+            pf_tmp.write_text(json.dumps(preflight, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            pf_tmp.replace(args.preflight)
 
     na_map = _parse_kv_list(args.na)
     existing_by_id = {t.get("id"): t for t in doc.get("required_targets", []) if t.get("id")}
@@ -1416,7 +1495,8 @@ def evaluate_gate(
         if not pend_file.is_file():
             continue
         for item_id in _parse_pending_item_ids(pend_file):
-            if item_id not in decisions:
+            alias_id = DECISION_ALIASES.get(item_id)
+            if item_id not in decisions and (not alias_id or alias_id not in decisions):
                 failures.append(
                     f"Unresolved 阶段 3 pending item {item_id} from {pend_name} "
                     f"(run state_manager.py decision --id {item_id} --choice <option>)"
@@ -1472,7 +1552,7 @@ def evaluate_gate(
         failures.append("Missing required 阶段 5 full-repo gate receipt: reports/repo_gate_receipt.json (run go_verify_gate.py repo)")
 
     skill_builtin = _is_skill_builtin_locked(doc)
-    gen_choice = str(((doc.get("decisions") or {}).get("generator_route") or {}).get("choice", "")).strip()
+    gen_choice = str((decisions.get("generator_route") or decisions.get("dep_generator_route") or {}).get("choice", "")).strip()
 
     for t in targets:
         tid = t.get("id", "<unknown>")

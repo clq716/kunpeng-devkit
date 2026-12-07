@@ -127,6 +127,8 @@ def detect_ghidra_env(
     missing: List[str] = []
     if not java_info:
         missing.append("java")
+    elif java_info.get("major") is not None and int(java_info["major"]) < 17:
+        missing.append("java_version_lt_17")
     if not ghidra_path:
         missing.append("ghidra_headless")
 

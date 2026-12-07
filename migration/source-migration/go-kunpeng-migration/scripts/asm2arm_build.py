@@ -138,11 +138,45 @@ def _cpuinfo_has_sve() -> bool:
     return False
 
 
+def _parse_state_vl_choice(choice: str) -> Tuple[Optional[int], bool]:
+    s = (choice or "").strip().lower()
+    if not s:
+        return None, False
+    if s == "neon_only":
+        return None, True
+    m = re.fullmatch(r"(?:vl_)?(\d+)(?:b)?", s)
+    if m:
+        val = int(m.group(1))
+        if 16 <= val <= 256 and (val % 16) == 0:
+            return val, False
+    return None, False
+
+
+def _load_state_vl_decision(work_dir: Optional[Path], preflight_path: Optional[Path]) -> Optional[str]:
+    wd = work_dir
+    if wd is None and preflight_path is not None:
+        try:
+            pf_parent = preflight_path.resolve().parent
+        except OSError:
+            pf_parent = preflight_path.parent
+        if pf_parent.name == "reports":
+            wd = pf_parent.parent
+    if wd is None:
+        return None
+    st = _load_json_dict(wd / "reports" / "migration_state.json")
+    decs = st.get("decisions") or {}
+    ev = decs.get("env_sve_vl") or {}
+    if isinstance(ev, dict) and ev.get("choice"):
+        return str(ev["choice"]).strip()
+    return None
+
+
 def detect_host_vl(
     explicit_vl: Optional[int] = None,
     preflight_path: Optional[Path] = None,
+    work_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Resolve host SVE VL in bytes with priority: --vl > preflight.json > prctl > procfs."""
+    """Resolve host SVE VL in bytes: --vl > preflight.json > migration_state > prctl > procfs."""
     pf_doc = _load_json_dict(preflight_path)
     pf_host = pf_doc.get("host") or {}
     pf_caps = pf_host.get("capabilities") or pf_host.get("isa_caps") or {}
@@ -161,16 +195,43 @@ def detect_host_vl(
             "sve_supported": True,
         }
 
+    pf_src = str(pf_caps.get("sve_vl_source") or "")
+    if pf_src == "user_decision(neon_only)":
+        return {
+            "vl_bytes": None,
+            "vl_bits": None,
+            "vl_source": pf_src,
+            "sve_supported": False,
+        }
+
     pf_vl = pf_caps.get("sve_vl_bytes")
     if pf_vl is not None:
         vl = _validate_vl_bytes(pf_vl, "preflight")
-        pf_src = str(pf_caps.get("sve_vl_source") or "preflight")
+        pf_src = pf_src or "preflight"
         return {
             "vl_bytes": vl,
             "vl_bits": vl * 8,
             "vl_source": f"preflight({pf_src})" if pf_src != "preflight" else "preflight",
             "sve_supported": True,
         }
+
+    st_choice = _load_state_vl_decision(work_dir, preflight_path)
+    if st_choice:
+        st_vl, neon_only = _parse_state_vl_choice(st_choice)
+        if neon_only:
+            return {
+                "vl_bytes": None,
+                "vl_bits": None,
+                "vl_source": "state_decision(neon_only)",
+                "sve_supported": False,
+            }
+        if st_vl is not None:
+            return {
+                "vl_bytes": st_vl,
+                "vl_bits": st_vl * 8,
+                "vl_source": "state_decision",
+                "sve_supported": True,
+            }
 
     if live_vl is not None:
         return {
@@ -1594,9 +1655,10 @@ def _build_single(
 
 
 def cmd_check_env(args: argparse.Namespace) -> int:
-    vl_info = detect_host_vl(args.vl, args.preflight)
+    work_dir = args.work_dir.resolve() if getattr(args, "work_dir", None) else None
+    vl_info = detect_host_vl(args.vl, args.preflight, work_dir=work_dir)
     tc = resolve_toolchain(
-        work_dir=args.work_dir.resolve() if args.work_dir else None,
+        work_dir=work_dir,
         explicit_clang=args.custom_clang,
         explicit_tool=args.asm2arm_tool,
         explicit_link_ld=args.link_ld,
@@ -1619,7 +1681,8 @@ def cmd_build(args: argparse.Namespace) -> int:
     if args.mode.upper() == "JIT" and not args.output_dir:
         raise Asm2ArmError("`--mode JIT` requires `--output-dir`")
 
-    vl_info = detect_host_vl(args.vl, args.preflight)
+    work_dir = args.work_dir.resolve() if getattr(args, "work_dir", None) else None
+    vl_info = detect_host_vl(args.vl, args.preflight, work_dir=work_dir)
     uses_sve = _tier_uses_sve(args.tier, args.march, args.features)
     if uses_sve and not vl_info.get("vl_bytes"):
         out = {
@@ -1662,9 +1725,10 @@ def cmd_batch(args: argparse.Namespace) -> int:
         raise Asm2ArmError(f"Batch manifest missing `variants` list: {manifest_path}")
 
     base_dir = manifest_path.parent
-    vl_info = detect_host_vl(args.vl or manifest.get("vl"), args.preflight)
+    work_dir = args.work_dir.resolve() if getattr(args, "work_dir", None) else None
+    vl_info = detect_host_vl(args.vl or manifest.get("vl"), args.preflight, work_dir=work_dir)
     tc = resolve_toolchain(
-        work_dir=args.work_dir.resolve() if args.work_dir else None,
+        work_dir=work_dir,
         explicit_clang=args.custom_clang,
         explicit_tool=args.asm2arm_tool,
         explicit_link_ld=args.link_ld,

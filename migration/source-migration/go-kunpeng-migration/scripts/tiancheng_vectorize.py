@@ -32,6 +32,9 @@ import tempfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 sys.dont_write_bytecode = True
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
 
 MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
 RESULT_GLOB = "Vectorization_Optimization_Result_*.json"
@@ -111,22 +114,43 @@ def detect_tiancheng(manifest_path: Path, explicit: Optional[str] = None) -> Dic
     return {"binary": None, "version": "", "source": ""}
 
 
-def _resolve_vl(explicit: Optional[int], preflight: Optional[Path]) -> Tuple[Optional[int], str]:
+def _resolve_vl(
+    explicit: Optional[int],
+    preflight: Optional[Path],
+    work_dir: Optional[Path] = None,
+) -> Tuple[Optional[int], str]:
     if explicit:
         return explicit, "arg"
+    if _asm2arm_detect_vl is not None:
+        info = _asm2arm_detect_vl(None, preflight, work_dir=work_dir)
+        vl_val = info.get("vl_bytes")
+        return (int(vl_val) if vl_val is not None else None), str(info.get("vl_source") or "unknown")
     if preflight and preflight.is_file():
         try:
             host = (json.loads(preflight.read_text(encoding="utf-8")) or {}).get("host") or {}
             for section in ("capabilities", "isa_caps"):
-                val = (host.get(section) or {}).get("sve_vl_bytes")
+                sec = host.get(section) or {}
+                if str(sec.get("sve_vl_source") or "") == "user_decision(neon_only)":
+                    return None, "user_decision(neon_only)"
+                val = sec.get("sve_vl_bytes")
                 if val:
                     return int(val), "preflight"
         except (OSError, ValueError, TypeError):
             pass
-    if _asm2arm_detect_vl is not None:
-        info = _asm2arm_detect_vl()
-        if info.get("vl_bytes"):
-            return int(info["vl_bytes"]), str(info.get("vl_source") or "host")
+    wd = work_dir or (preflight.resolve().parent.parent if preflight and preflight.resolve().parent.name == "reports" else None)
+    if wd is not None:
+        st_path = wd / "reports" / "migration_state.json"
+        if st_path.is_file():
+            try:
+                decs = (json.loads(st_path.read_text(encoding="utf-8")) or {}).get("decisions") or {}
+                ev = str((decs.get("env_sve_vl") or {}).get("choice") or "").strip().lower()
+                if ev == "neon_only":
+                    return None, "state_decision(neon_only)"
+                m = re.fullmatch(r"(?:vl_)?(\d+)(?:b)?", ev)
+                if m:
+                    return int(m.group(1)), "state_decision"
+            except (OSError, ValueError, TypeError):
+                pass
     return None, "unknown"
 
 
@@ -503,7 +527,7 @@ def _run_tool(
 
 def cmd_check_env(args: argparse.Namespace) -> int:
     tool = detect_tiancheng(args.manifest, args.tiancheng)
-    vl, vl_source = _resolve_vl(args.vl, args.preflight)
+    vl, vl_source = _resolve_vl(args.vl, args.preflight, work_dir=args.work_dir)
     ready = bool(tool["binary"])
     _emit({
         "status": "ok" if ready else "tool_missing",
@@ -541,7 +565,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         _emit(result)
         return 2
 
-    vl, vl_source = _resolve_vl(args.vl, args.preflight)
+    vl, vl_source = _resolve_vl(args.vl, args.preflight, work_dir=work_dir)
     result["vl_bytes"], result["vl_source"] = vl, vl_source
     if "sve" in tiers and not vl:
         result["warnings"].append("SVE_SKIPPED_NO_VL")
