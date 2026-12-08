@@ -213,8 +213,8 @@ Skill 启动后会自动按六阶段流程执行。**关键交互点在阶段 3*
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │  阶段 4：源码迁移扫描与适配（严格串行）                           │
-│  4.1 DevKit 扫描生成报告 → 4.2 根据报告完成源码/构建修改          │
-│  扫描未结束不得开始修改，所有修改须有架构宏保护                   │
+│  4.1 DevKit 扫描 → 4.1.5 Affinity Analyze 专项分析 → 4.2 源码修改 │
+│  前两步未结束不得开始修改，所有修改须有架构宏保护               │
 └──────────────────────────┬──────────────────────────────────────┘
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
@@ -302,6 +302,18 @@ cpp-kunpeng-migration/
 │   │   ├── intrinsics-migration.md                   # intrinsics 指令迁移
 │   │   ├── mkl-migration.md                          # MKL 库迁移
 │   │   └── x86-header-migration.md                   # x86 专属头文件迁移
+├── affinity-analyze/                                 # 阶段 4.1.5：内存及数据对齐专项分析（阶段 4 内部步骤，由主 agent 直接执行）
+│   ├── affinity-analyze.md                           # 入口：执行步骤、输入输出、失败处理
+│   ├── references/
+│   │   ├── r1-pagesize.md                            # PORT-PAGESIZE-001 页大小硬编码
+│   │   ├── r2-cacheline.md                           # PORT-CACHELINE-004 CacheLine 大小硬编码
+│   │   └── r3-packed-atomic.md                       # PORT-PACKED-005 packed 结构体与原子操作混用
+│   ├── scripts/
+│   │   ├── collect_candidates.sh                     # 候选收集（只找候选，不下结论）
+│   │   └── affinity_report.py                        # 报告校验、状态回写、摘要
+│   └── assets/
+│       ├── affinity-report-schema.json               # 报告字段定义
+│       └── affinity-report-template.md               # 人读报告模板
 ├── sourcecode-build-verify/                          # 阶段 5 子 Skill：编译验证与循环修复
 │   ├── sourcecode-build-verify.md
 │   └── references/

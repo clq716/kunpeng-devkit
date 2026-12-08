@@ -47,6 +47,7 @@
 | 2 依赖分析 | <依赖总数、命中免检清单数、待确认数> |
 | 3 用户确认 | <确认项数、切换依赖数> |
 | 4 源码迁移扫描 | <扫描问题数、已修复数、按类型分布> |
+| 4 专项分析（Affinity Analyze） | <执行状态；页大小 / CacheLine / packed 原子操作各自的确认、疑似、排除数；实际已修改数、修改失败数、待用户确认数；CacheLine 位置条数。未执行时写"未执行"> |
 | 5 编译验证 | <编译尝试次数、修复错误数、最终结果> |
 
 ---
@@ -59,6 +60,7 @@
 | 依赖分析报告 | $WORK_DIR/reports/dependency_analysis_<项目名>.md |
 | 修复历史 | $WORK_DIR/reports/fix_history.txt |
 | DevKit 扫描报告 | $WORK_DIR/reports/devkit-<时间戳>/ |
+| Affinity Analyze 报告 | $WORK_DIR/reports/affinity-analyze/affinity_report.md（机读版为同目录的 affinity_report.json） |
 | 用户决策记录 | $WORK_DIR/reports/user_decisions.txt |
 | 迁移状态文件 | $WORK_DIR/migration-state.json |
 | 编译日志 | $WORK_DIR/logs/build_<N>.log |

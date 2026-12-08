@@ -50,6 +50,7 @@ migration-state.json 中：`timeline[]` 按阶段原编号 1-6 记录全部阶�
 2. **fix_history.txt**：读取阶段 5 每次修复的文件路径、修改范围、根因描述
 3. **DevKit 扫描报告**：读取 `$WORK_DIR/reports/devkit-*/` 中的扫描结果，获取阶段 4 源码修改记录
 4. **dependency-analysis 报告**：读取阶段 2 报告中的依赖切换记录（WORKSPACE、BUILD 等构建配置文件修改）
+5. **Affinity Analyze 报告**：执行 `python3 "$SKILL_DIR/affinity-analyze/scripts/affinity_report.py" summary "$WORK_DIR/reports/affinity-analyze/affinity_report.json"`，读取阶段 4.1.5 专项分析的执行状态和各条目的实际修改结果。只有输出中标为 `APPLIED` 的条目才计入修改文件清单，其修改点描述和修改原因取报告中该条目的 `suggested_action`、`modification_note` 和 `reason`；不得把"确认问题数"或"可自动修改数"当作已修改数。命令返回 `3`（报告不存在）时，专项分析记为"未执行"
 
 输出到报告的"修改文件清单"表格：
 
@@ -120,6 +121,7 @@ patch 文件保存到：`$WORK_DIR/output/migration.patch`
 | 阶段 2 依赖报告 | 需手动确认的依赖、无法自动探测 ARM 兼容性的私有库 |
 | 阶段 3 用户决策 | 用户选择"跳过"的依赖及降级方案、用户确认切换的分支 |
 | 阶段 4 DevKit 报告 | 仍有潜在风险但未修改的扫描项、需人工验证的适配点 |
+| 阶段 4 Affinity Analyze 报告 | 执行状态（完成 / 部分完成 / 失败 / 未执行）及未完成的专项；待用户确认的结构性修改（`PENDING_USER_CONFIRMATION`）；修改失败或跳过的条目；疑似待确认条目；CacheLine 位置清单及平台差异提示（见 `affinity_report.md`）；尚未在目标机验证的条目 |
 | 阶段 5 编译日志 | x86 双架构兼容性验证提示、编译尝试次数 |
 | `$WORK_DIR/reports/agent_free_replacements.txt` | agent 主动发现/推理替换的符号清单（原符号 → 替换 → 证据级别：头文件原型或语义推理），供用户复核替换正确性 |
 | `$WORK_DIR/reports/no_replacement.txt` | 无对应实现而宏隔离保留/降级/禁用的功能点清单（位置、类型、处置方式），供用户事后审计降级功能 |
@@ -155,6 +157,7 @@ patch 文件保存到：`$WORK_DIR/output/migration.patch`
 | 2 依赖分析 | 依赖总数、命中免检清单数、待确认数 | `$WORK_DIR/reports/dependency_analysis_<项目名>.md` + `stage_2_pending_items.md` + `stage_2_switch_list.md` |
 | 3 用户确认 | 确认项数、切换依赖数 | `$WORK_DIR/reports/user_decisions.txt` + `stage_2_switch_list.md` |
 | 4 源码迁移扫描 | 扫描问题数、已修复数、按类型分布 | `$WORK_DIR/reports/devkit_summary.json`（`categories` 字段）+ `source_changes.txt` |
+| 4 专项分析（Affinity Analyze） | 执行状态；三类问题各自的确认 / 疑似 / 排除数；实际已修改数、修改失败数、待用户确认数；CacheLine 位置条数 | `affinity_report.py summary` 的输出（数据源为 `$WORK_DIR/reports/affinity-analyze/affinity_report.json`） |
 | 5 编译验证 | 编译尝试次数、修复错误数、最终结果 | `$WORK_DIR/reports/fix_history.txt`（尝试次数=条目数）+ `build_summary.txt`（最终结果） |
 
 > 若某来源文件缺失，可同时基于本次迁移上下文（各阶段已读报告与对话记录）补充，但不得编造数据；上下文也无法确认时再标注"未执行"。
