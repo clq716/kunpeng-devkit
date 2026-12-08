@@ -45,6 +45,8 @@ FORBIDDEN_CODE_PATTERNS = [
     ("forbidden_host_path", re.compile(r"(?:/home/[a-zA-Z0-9._-]+/|/Users/[a-zA-Z0-9._-]+/|C:\\\\Users\\\\)")),
     ("forbidden_struct_offset", re.compile(r"\boffsetof\s*\(|struct_offset\s*=")),
     ("forbidden_libc_call", re.compile(r"\b(?:printf|fprintf|malloc|calloc|realloc|free|exit|abort)\s*\(")),
+    ("forbidden_git_trailer", re.compile(r"(?:Signed-off-by|Co-authored-by|Reviewed-by|Change-Id)\s*:", re.IGNORECASE)),
+    ("forbidden_pr_or_commit_ref", re.compile(r"\b(?:PR\s*#\d+|pull/\d+|commit\s+[0-9a-f]{12,40})\b", re.IGNORECASE)),
 ]
 
 BANNED_DOC_PHRASES = (

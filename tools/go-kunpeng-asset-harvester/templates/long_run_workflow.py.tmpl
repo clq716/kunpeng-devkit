@@ -65,10 +65,11 @@ def build_worker_prompt(item: dict, bundle_path: str) -> str:
 1. 读取规范文档：
    - `{HARVESTER}/references/asset-abstraction-rules.md`
    - `{HARVESTER}/references/match-rules-authoring.md`
-2. 读取本簇裁剪数据包：`{bundle_path}`（已包含母本 `amd64`/`arm64` 汇编片段、纯 Go fallback、10% 差异分流建议及已有邻近算子清单）。
-3. 依据 `intra_cluster_diff.variant_triage` 与四层归属规则：
+2. 读取本簇裁剪数据包：`{bundle_path}`（已包含母本 `amd64`/`arm64` 汇编片段、纯 Go fallback、10% 差异分流建议、定向 `git_insights`/`git_signal_summary` 提交演进摘要及已有邻近算子清单）。
+3. 依据 `intra_cluster_diff.variant_triage`、`git_insights` 与四层归属规则：
    - 若适合沉淀，把脱敏后的通用资产写入 `{WORK_DIR}/staging/<asset_id>/payload/` 与 `manifest.json`（含 `asset_id`, `asset_kind`, `domain`, `variant_triage`, `source_projects`）。
-   - 严禁出现开源仓名、组织名、私有结构体偏移或 libc 头文件；header 内高级特性指令须加 `#ifdef __ARM_FEATURE_*` 保护。
+   - 将 `git_insights` 中的 `bugfix_or_hazard` 修复经验提炼为通用的 `anti_patterns`、`solves_hazards` 和 `test_contract.edge_cases`；把 `perf_evolution` 提炼进档位设计或 `playbooks/`；若 `git_signal_summary.has_revert_warning` 为 true，避免重走社区已证伪回退的向量化方案。
+   - 严禁出现开源仓名、组织名、私有结构体偏移、libc 头文件，以及原仓 `commit` 哈希、`PR #N` 或作者签名；header 内高级特性指令须加 `#ifdef __ARM_FEATURE_*` 保护。
    - 若该簇高度绑定业务私有状态或缺乏可靠参考实现，直接返回 `status: "skipped"` 并在 `reason` 说明原因。
 4. 保持只读，绝对不要修改任何被扫描的开源项目源码或直接写入 `{TARGET_SKILL}`。
 """

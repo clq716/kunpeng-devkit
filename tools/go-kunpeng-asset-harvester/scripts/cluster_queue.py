@@ -20,9 +20,10 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -444,6 +445,251 @@ def _trim_lines(text: str, max_lines: int) -> str:
     return "\n".join(lines[:max_lines]) + "\n// ...(truncated)..."
 
 
+GIT_SIGNAL_RULES: List[Tuple[str, int, re.Pattern[str]]] = [
+    (
+        "revert_or_negative",
+        40,
+        re.compile(
+            r"\b(?:revert|rollback|regress(?:ion)?|slower|disable\s+(?:simd|neon|sve|asm)|fallback\s+to\s+scalar)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "bugfix_or_hazard",
+        30,
+        re.compile(
+            r"\b(?:fix(?:ed|es)?|bug|crash|segfault|sigsegv|fault|oob|out[- ]of[- ]bounds|overrun|over[- ]?read|"
+            r"unalign(?:ed)?|align(?:ment)?|overflow|underflow|truncat(?:e|ion)|corrupt|abi0?|nosplit|clobber|guard[- ]?page)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "perf_evolution",
+        25,
+        re.compile(
+            r"\b(?:perf|optimiz(?:e|ation)|speed(?:up)?|faster|unroll|bench(?:stat|mark)?|throughput|"
+            r"neon|asimd|sve2?|dotprod|pmull|crc32|eor3|sha3|vectoriz|simd|pipelin|prefetch|register)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "initial_port",
+        15,
+        re.compile(
+            r"(?:add|port|implement|initial).*(?:arm64|aarch64|neon|sve)|(?:arm64|aarch64).*(?:asm|assembly|impl)",
+            re.IGNORECASE,
+        ),
+    ),
+]
+
+GIT_TRAILER_RE = re.compile(
+    r"^\s*(?:Signed-off-by|Co-authored-by|Reviewed-by|Acked-by|Change-Id)\s*:.*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+ANGLE_EMAIL_RE = re.compile(r"<[^>\s]*@[^>\s]*>")
+PLAIN_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def _scrub_git_text(text: str) -> str:
+    cleaned = GIT_TRAILER_RE.sub("", text or "")
+    cleaned = ANGLE_EMAIL_RE.sub("", cleaned)
+    cleaned = PLAIN_EMAIL_RE.sub("", cleaned)
+    cleaned = URL_RE.sub("", cleaned)
+    cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def _extract_git_insights(
+    repo_dir: Path,
+    arm64_rel_files: List[str],
+    amd64_rel_files: List[str],
+    max_commits_scan: int = 15,
+    max_keep: int = 6,
+    max_total_chars: int = 4000,
+) -> Dict[str, Any]:
+    if not (repo_dir / ".git").exists():
+        return {
+            "available": False,
+            "reason": "no_git_history",
+            "signals_detected": [],
+            "has_revert_warning": False,
+            "highlights": [],
+        }
+
+    target_files: List[str] = []
+    arm64_set = {f for f in arm64_rel_files if f}
+    for rel in [*arm64_rel_files, *amd64_rel_files]:
+        if rel and rel not in target_files:
+            target_files.append(rel)
+        if len(target_files) >= 3:
+            break
+
+    if not target_files:
+        return {
+            "available": False,
+            "reason": "no_target_asm_files",
+            "signals_detected": [],
+            "has_revert_warning": False,
+            "highlights": [],
+        }
+
+    commits_by_sha: Dict[str, Dict[str, Any]] = {}
+    for rel_file in target_files:
+        cmd = [
+            "git",
+            "-C",
+            str(repo_dir),
+            "log",
+            "-n",
+            str(max(1, max_commits_scan)),
+            "--no-merges",
+            "--follow",
+            "--date=short",
+            "--format=%H%x1f%ad%x1f%s%x1f%b%x1e",
+            "--",
+            rel_file,
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+        except Exception:
+            continue
+        if proc.returncode != 0 or not proc.stdout:
+            continue
+
+        for rec in proc.stdout.split("\x1e"):
+            rec = rec.strip("\r\n ")
+            if not rec:
+                continue
+            parts = rec.split("\x1f")
+            if len(parts) < 3:
+                continue
+            sha = parts[0].strip()
+            cdate = parts[1].strip()
+            subj = _scrub_git_text(parts[2])
+            body = _scrub_git_text(parts[3]) if len(parts) > 3 else ""
+            if not sha:
+                continue
+            existing = commits_by_sha.get(sha)
+            if existing is None:
+                commits_by_sha[sha] = {
+                    "sha": sha,
+                    "date": cdate,
+                    "subject": subj,
+                    "body": body,
+                    "files": [rel_file],
+                    "touches_arm64": rel_file in arm64_set,
+                }
+            else:
+                if rel_file not in existing["files"]:
+                    existing["files"].append(rel_file)
+                if rel_file in arm64_set:
+                    existing["touches_arm64"] = True
+
+    if not commits_by_sha:
+        return {
+            "available": False,
+            "reason": "no_git_commits",
+            "signals_detected": [],
+            "has_revert_warning": False,
+            "highlights": [],
+        }
+
+    scored_signal: List[Dict[str, Any]] = []
+    unmatched: List[Dict[str, Any]] = []
+    for c in commits_by_sha.values():
+        blob = f"{c['subject']}\n{c['body']}"
+        cats: List[str] = []
+        score = 10 if c["touches_arm64"] else 0
+        for cname, weight, pat in GIT_SIGNAL_RULES:
+            if pat.search(blob):
+                cats.append(cname)
+                score += weight
+        c["categories"] = cats
+        c["score"] = score
+        if cats:
+            scored_signal.append(c)
+        else:
+            unmatched.append(c)
+
+    if scored_signal:
+        scored_signal.sort(key=lambda x: (x["score"], x["date"]), reverse=True)
+        selected = scored_signal[:max_keep]
+    else:
+        unmatched.sort(key=lambda x: x["date"], reverse=True)
+        selected = [unmatched[0]] + ([unmatched[-1]] if len(unmatched) > 1 else [])
+
+    diff_budget = 2
+    highlights: List[Dict[str, Any]] = []
+    all_cats = set()
+    for c in selected:
+        all_cats.update(c["categories"])
+        body_excerpt = c["body"]
+        if len(body_excerpt) > 300:
+            body_excerpt = body_excerpt[:297] + "..."
+        item: Dict[str, Any] = {
+            "date": c["date"],
+            "categories": c["categories"],
+            "files": c["files"],
+            "subject": c["subject"],
+            "body_excerpt": body_excerpt,
+        }
+        if diff_budget > 0 and (set(c["categories"]) & {"bugfix_or_hazard", "revert_or_negative"}):
+            primary_file = c["files"][0]
+            try:
+                sproc = subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(repo_dir),
+                        "show",
+                        "--no-color",
+                        "--format=",
+                        "--unified=2",
+                        c["sha"],
+                        "--",
+                        primary_file,
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+                if sproc.returncode == 0 and sproc.stdout.strip():
+                    scrubbed_diff = _scrub_git_text("\n".join(sproc.stdout.splitlines()[:25]))
+                    if len(scrubbed_diff) > 800:
+                        scrubbed_diff = scrubbed_diff[:797] + "..."
+                    item["diff_excerpt"] = scrubbed_diff
+                    diff_budget -= 1
+            except Exception:
+                pass
+        highlights.append(item)
+
+    while len(highlights) > 1 and len(json.dumps(highlights, ensure_ascii=False)) > max_total_chars:
+        highlights.pop()
+    if highlights and len(json.dumps(highlights, ensure_ascii=False)) > max_total_chars:
+        highlights[0].pop("diff_excerpt", None)
+        highlights[0]["body_excerpt"] = highlights[0]["body_excerpt"][:200]
+
+    return {
+        "available": True,
+        "files_scanned": target_files,
+        "commits_scanned": len(commits_by_sha),
+        "signals_detected": sorted(all_cats),
+        "has_revert_warning": "revert_or_negative" in all_cats,
+        "highlights": highlights,
+    }
+
+
 def export_bundles(
     work_dir: Path,
     target_skill: Optional[Path] = None,
@@ -451,6 +697,8 @@ def export_bundles(
     all_in_progress: bool = False,
     max_asm_lines: int = 120,
     max_go_lines: int = 120,
+    include_git_insights: bool = True,
+    max_git_commits: int = 15,
 ) -> Dict[str, Any]:
     work_dir = work_dir.resolve()
     idx_file = corpus_index_path(work_dir)
@@ -537,6 +785,21 @@ def export_bundles(
                 if got and got.get("source"):
                     fallback_src = _trim_lines(got["source"], max_go_lines)
 
+            arm64_rel = [af.get("file", "") for af in arm_files if af.get("file")]
+            amd64_rel = [af.get("file", "") for af in amd_files if af.get("file")]
+            if include_git_insights and rpath and rpath.is_dir():
+                git_ins = _extract_git_insights(
+                    rpath, arm64_rel, amd64_rel, max_commits_scan=max_git_commits
+                )
+            else:
+                git_ins = {
+                    "available": False,
+                    "reason": "disabled" if not include_git_insights else "missing_repo_dir",
+                    "signals_detected": [],
+                    "has_revert_warning": False,
+                    "highlights": [],
+                }
+
             enriched_exemplars.append(
                 {
                     "repo_slug": slug,
@@ -550,6 +813,7 @@ def export_bundles(
                     "arm64_snippets": arm_snips,
                     "pure_go_fallback": {**(fb or {}), "source": fallback_src} if fb else None,
                     "idiom_pairs": ex.get("idiom_pairs") or [],
+                    "git_insights": git_ins,
                 }
             )
 
@@ -560,6 +824,26 @@ def export_bundles(
             for op in op_catalog
             if op["id"] == matched_op or any(w in op["id"] for w in rep_words)
         ][:20]
+
+        all_sig_set = set()
+        hazard_count = 0
+        perf_count = 0
+        for ex_item in enriched_exemplars:
+            gi = ex_item["git_insights"]
+            all_sig_set.update(gi.get("signals_detected") or [])
+            for hl in gi.get("highlights") or []:
+                cats = hl.get("categories") or []
+                if "bugfix_or_hazard" in cats:
+                    hazard_count += 1
+                if "perf_evolution" in cats:
+                    perf_count += 1
+        git_summary = {
+            "available": any(ex_item["git_insights"].get("available") for ex_item in enriched_exemplars),
+            "signals_detected": sorted(all_sig_set),
+            "has_revert_warning": any(ex_item["git_insights"].get("has_revert_warning") for ex_item in enriched_exemplars),
+            "hazard_count": hazard_count,
+            "perf_evolution_count": perf_count,
+        }
 
         bundle_doc = {
             "schema_version": 1,
@@ -574,6 +858,7 @@ def export_bundles(
             "amd64_idioms": c.get("amd64_idioms") or [],
             "arm64_idioms": c.get("arm64_idioms") or [],
             "intra_cluster_diff": c.get("intra_cluster_diff") or {},
+            "git_signal_summary": git_summary,
             "exemplars": enriched_exemplars,
             "existing_primitives": prim_index,
             "neighbor_operators": neighbors,
@@ -704,6 +989,8 @@ def main() -> int:
     p_ex.add_argument("--all-in-progress", action="store_true")
     p_ex.add_argument("--max-asm-lines", type=int, default=120)
     p_ex.add_argument("--max-go-lines", type=int, default=120)
+    p_ex.add_argument("--no-git-insights", action="store_true", help="Skip targeted git commit log extraction")
+    p_ex.add_argument("--max-git-commits", type=int, default=15, help="Max commits to inspect per target asm file")
 
     p_pr = sub.add_parser("progress", help="Render rolling reports/PROGRESS.md dashboard")
     p_pr.add_argument("--work-dir", type=Path, required=True)
@@ -771,6 +1058,8 @@ def main() -> int:
                 all_in_progress=bool(args.all_in_progress),
                 max_asm_lines=args.max_asm_lines,
                 max_go_lines=args.max_go_lines,
+                include_git_insights=not args.no_git_insights,
+                max_git_commits=args.max_git_commits,
             )
             print(json.dumps(res, indent=2, ensure_ascii=False))
             return 0

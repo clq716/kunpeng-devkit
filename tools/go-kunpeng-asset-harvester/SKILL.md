@@ -40,7 +40,7 @@ compatibility: 需要 Python 3.9+、标准 Clang（支持 aarch64 交叉编译�
 
 ### 3. 高价值簇裁剪包导出与子 Agent 合成
 
-1. 调用 `cluster_queue.py claim` 认领排名前 K 的高价值未处理簇，再调用 `cluster_queue.py export-bundle --all-in-progress` 生成轻量的 `bundles/<cluster-id>.json`（推荐长程任务配合 `templates/long_run_workflow.py.tmpl` 用短生命周期子 Agent 并发合成，防止主上下文膨胀）。
+1. 调用 `cluster_queue.py claim` 认领排名前 K 的高价值未处理簇，再调用 `cluster_queue.py export-bundle --all-in-progress` 生成轻量的 `bundles/<cluster-id>.json`（同时针对母本目标 `.s` 文件定向抽取历史 bugfix、性能演进与回退预警等 `git_insights` 摘要，无 `.git` 历史时自动降级跳过；长程任务配合 `templates/long_run_workflow.py.tmpl` 用短生命周期子 Agent 并发合成，防止主上下文膨胀）。
 2. 参考 `templates/` 脚手架将脱敏候选载荷写入 `<WORK_DIR>/staging/<asset-id>/payload/`，并在 `manifest.json` 填写来源项目、聚类指纹与差异分流类型：
 
 - 单个指令映射增量写入 `payload/atoms/isa-mapping.csv`。
