@@ -4,9 +4,9 @@
   "aliases": [],
   "title": "bytes-index-byte",
   "domain": "codec-parse",
-  "family": "contract-only",
-  "optimization_status": "backlog",
-  "optimization_ref": null,
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bytes-index-byte",
   "playbook_ref": null,
   "semantic_contract": {
     "operation": "find-byte",
@@ -15,17 +15,29 @@
     "bounds": "bounded",
     "effects": "read-only"
   },
-  "go_sig": null,
+  "go_sig": "func IndexByte(p []byte, needle byte) int64",
   "match_rules": {
     "name_tokens": [
-      "bytesindexbyte"
+      "indexbyte",
+      "findbyte",
+      "byteindex",
+      "memchr"
     ],
-    "priority": 40
+    "exclude_name_tokens": [
+      "any",
+      "count",
+      "last"
+    ],
+    "priority": 105
   },
   "test_contract": {
     "differential_oracle": "pure-go-or-reference",
     "edge_cases": [
       "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
       "unaligned-1B",
       "guard-page-4KB"
     ],

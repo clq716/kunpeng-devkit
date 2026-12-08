@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "hex-encode",
+  "operator_id": "hex-encode",
+  "go_sig": "func HexEncode(dst, src []byte) int",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": []
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

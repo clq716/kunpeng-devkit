@@ -25,6 +25,32 @@ static inline uint32_t kp_hash4_crc32c(uint32_t v, uint32_t mask) {
     return __crc32cw(0u, v) & mask;
 }
 
+static inline uint32_t kp_crc32_ieee_update_hw(uint32_t crc, const uint8_t *p, int64_t n) {
+    crc = ~crc;
+    int64_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        __builtin_memcpy(&w, p + i, 8);
+        crc = __crc32d(crc, w);
+    }
+    if (i + 4 <= n) {
+        uint32_t w;
+        __builtin_memcpy(&w, p + i, 4);
+        crc = __crc32w(crc, w);
+        i += 4;
+    }
+    if (i + 2 <= n) {
+        uint16_t w;
+        __builtin_memcpy(&w, p + i, 2);
+        crc = __crc32h(crc, w);
+        i += 2;
+    }
+    if (i < n) {
+        crc = __crc32b(crc, p[i]);
+    }
+    return ~crc;
+}
+
 static inline uint32_t kp_crc32c_update_hw(uint32_t crc, const uint8_t *p, int64_t n) {
     crc = ~crc;
     int64_t i = 0;

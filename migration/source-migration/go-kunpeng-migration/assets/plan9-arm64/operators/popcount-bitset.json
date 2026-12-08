@@ -27,7 +27,13 @@
       "popcount",
       "bitcount"
     ],
-    "priority": 100
+    "priority": 100,
+    "exclude_name_tokens": [
+      "andpopcount",
+      "popcountand",
+      "intersectpopcount",
+      "andpopcnt"
+    ]
   },
   "test_contract": {
     "differential_oracle": "pure-go-or-reference",

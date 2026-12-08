@@ -4,9 +4,9 @@
   "aliases": [],
   "title": "Byte-wise bitwise OR",
   "domain": "codec-parse",
-  "family": "contract-only",
-  "optimization_status": "backlog",
-  "optimization_ref": null,
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bytes-or",
   "playbook_ref": null,
   "semantic_contract": {
     "operation": "bitwise-or",
@@ -17,17 +17,37 @@
     "effects": "read-only",
     "dependency": "independent-elements"
   },
-  "go_sig": null,
+  "go_sig": "func OrBytes(dst, a, b []byte)",
   "match_rules": {
     "name_tokens": [
-      "bytesor"
+      "orbytes",
+      "bytesor",
+      "orwords",
+      "orslice",
+      "bitsetor",
+      "orbuffer"
     ],
-    "priority": 40
+    "exclude_name_tokens": [
+      "xor",
+      "popcount",
+      "popcnt",
+      "xxhash",
+      "crc32",
+      "sha256",
+      "aes",
+      "gcm",
+      "ghash"
+    ],
+    "priority": 100
   },
   "test_contract": {
     "differential_oracle": "pure-go-or-reference",
     "edge_cases": [
       "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
       "unaligned-1B",
       "guard-page-4KB"
     ],

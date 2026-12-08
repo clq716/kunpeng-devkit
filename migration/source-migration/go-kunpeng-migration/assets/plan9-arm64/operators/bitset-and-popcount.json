@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "bitset-and-popcount",
+  "aliases": [
+    "bytes-and-popcount"
+  ],
+  "title": "Fused bitwise AND and population count of two bounded byte slices",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bitset-and-popcount",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "and-popcount",
+    "element_bits": 8,
+    "element_type": "unsigned",
+    "result": "uint64-bit-count",
+    "effects": "read-only"
+  },
+  "go_sig": "func BitsetAndPopcount(a, b []byte) uint64",
+  "match_rules": {
+    "name_tokens": [
+      "andpopcount",
+      "popcountand",
+      "bitsetandpopcount",
+      "intersectpopcount",
+      "andpopcnt"
+    ],
+    "require_all_tokens": [
+      [
+        "and",
+        "popcount"
+      ],
+      [
+        "and",
+        "popcnt"
+      ]
+    ],
+    "priority": 115
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

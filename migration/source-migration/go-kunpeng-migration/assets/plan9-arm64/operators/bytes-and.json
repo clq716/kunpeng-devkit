@@ -4,9 +4,9 @@
   "aliases": [],
   "title": "Byte-wise bitwise AND",
   "domain": "codec-parse",
-  "family": "contract-only",
-  "optimization_status": "backlog",
-  "optimization_ref": null,
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bytes-and",
   "playbook_ref": null,
   "semantic_contract": {
     "operation": "bitwise-and",
@@ -17,17 +17,38 @@
     "effects": "read-only",
     "dependency": "independent-elements"
   },
-  "go_sig": null,
+  "go_sig": "func AndBytes(dst, a, b []byte)",
   "match_rules": {
     "name_tokens": [
-      "bytesand"
+      "andbytes",
+      "bytesand",
+      "andwords",
+      "andslice",
+      "bitsetand",
+      "andbuffer"
     ],
-    "priority": 40
+    "exclude_name_tokens": [
+      "popcount",
+      "popcnt",
+      "andpopcount",
+      "popcountand",
+      "xxhash",
+      "crc32",
+      "sha256",
+      "aes",
+      "gcm",
+      "ghash"
+    ],
+    "priority": 100
   },
   "test_contract": {
     "differential_oracle": "pure-go-or-reference",
     "edge_cases": [
       "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
       "unaligned-1B",
       "guard-page-4KB"
     ],

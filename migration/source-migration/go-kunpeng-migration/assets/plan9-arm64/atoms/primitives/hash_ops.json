@@ -33,6 +33,12 @@
       "guard_page_safe": true
     },
     {
+      "name": "kp_crc32_ieee_update_hw",
+      "signature": "uint32_t kp_crc32_ieee_update_hw(uint32_t crc, const uint8_t *p, int64_t n)",
+      "tier": "hw_crc32",
+      "guard_page_safe": true
+    },
+    {
       "name": "kp_crc32c_update_hw",
       "signature": "uint32_t kp_crc32c_update_hw(uint32_t crc, const uint8_t *p, int64_t n)",
       "tier": "hw_crc32",

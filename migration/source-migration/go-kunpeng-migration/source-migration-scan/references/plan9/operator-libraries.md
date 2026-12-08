@@ -9,8 +9,8 @@
 | 原子库 `atoms` | `atoms/isa-mapping.csv` | 393 条 amd64 → ARM64 Plan 9 指令映射 | 运行 `scripts/isa_lookup.py <OP>` 按需查询 |
 | 原子库 `atoms` | `atoms/primitives/` | 8 组 freestanding C99/ACLE 原语头 + `.json` 清单 | `c2plan9.py` 自动 `-I` 挂载，供内核/骨架 `#include` |
 | 原子库 `atoms` | `atoms/abi-patterns/` | 6 套 `structure-*` ABI0 模板 + `flush-icache/` | 编写 `<= 45` 行短叶或缓存同步例程时参照 |
-| 算子库 `operators` | `operators/<id>.json` | 66 份独立 JSON（19 `kernel` + 17 `skeleton` + 30 `backlog`） | `brief.py` 与 `asset_registry.py match` 自动匹配 |
-| 优化库 `optimizations` | `optimizations/kernels/` | 19 套零宿主独立 C 内核（含标量/NEON/SVE/hw 档位） | `fast_path=true` 命中时直接送 `c2plan9.py` |
+| 算子库 `operators` | `operators/<id>.json` | 74 份独立 JSON（38 `kernel` + 17 `skeleton` + 19 `backlog`） | `brief.py` 与 `asset_registry.py match` 自动匹配 |
+| 优化库 `optimizations` | `optimizations/kernels/` | 38 套零宿主独立 C 内核（含标量/NEON/SVE/hw 档位） | `fast_path=true` 命中时直接送 `c2plan9.py` |
 | 优化库 `optimizations` | `optimizations/skeletons/` | 17 套带参数骨架（`skeleton.h` + `meta.json`） | `matched_skeletons` 命中复杂状态机时复用 |
 | 优化库 `optimizations` | `optimizations/playbooks/` | 9 篇领域调优手册与 `index.json` 规则 | 需要复杂算法重构思路时选读对应 1 篇 |
 | 优化待办台账 | `optimizations/BACKLOG.md` | 四分桶缺口记录与待回填算子清单 | 沉淀新算子或补齐历史缺失实现时认领 |

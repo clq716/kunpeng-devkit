@@ -22,8 +22,7 @@
       "dotu8",
       "u8dot",
       "dotbytes",
-      "udot",
-      "sdot"
+      "udot"
     ],
     "priority": 100
   },

@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "byte-last-any2",
+  "aliases": [
+    "bytes-last-index-any2"
+  ],
+  "title": "Index of last byte matching either target c0 or c1, else -1",
+  "domain": "codec-parse",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/byte-last-any2",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "last-any-two",
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "bounded",
+    "result": "last-match-index-or-minus-one",
+    "effects": "read-only"
+  },
+  "go_sig": "func LastAny2(p []byte, c0, c1 byte) int64",
+  "match_rules": {
+    "name_tokens": [
+      "lastany",
+      "lastindexany"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/simd_scan_ops.h"
+  ]
+}

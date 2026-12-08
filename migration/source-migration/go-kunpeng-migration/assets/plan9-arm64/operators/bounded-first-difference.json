@@ -2,7 +2,8 @@
   "schema_version": 1,
   "id": "bounded-first-difference",
   "aliases": [
-    "bytes-common-prefix"
+    "bytes-common-prefix",
+    "lz77-matchlen-scan"
   ],
   "title": "length of the common prefix of two byte streams",
   "domain": "compression",

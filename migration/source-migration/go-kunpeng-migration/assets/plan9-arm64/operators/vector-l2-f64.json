@@ -25,7 +25,11 @@
       "euclideansq",
       "l2f64"
     ],
-    "priority": 100
+    "priority": 100,
+    "exclude_name_tokens": [
+      "f32",
+      "float32"
+    ]
   },
   "test_contract": {
     "differential_oracle": "pure-go-or-reference",

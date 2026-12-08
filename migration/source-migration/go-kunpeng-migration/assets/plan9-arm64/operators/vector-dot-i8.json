@@ -4,9 +4,9 @@
   "aliases": [],
   "title": "vector-dot-i8",
   "domain": "numeric-vector",
-  "family": "contract-only",
-  "optimization_status": "backlog",
-  "optimization_ref": null,
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-dot-i8",
   "playbook_ref": null,
   "semantic_contract": {
     "operation": "dot",
@@ -17,17 +17,25 @@
     "initial": 0,
     "effects": "read-only"
   },
-  "go_sig": null,
+  "go_sig": "func DotI8(a, b []int8) int64",
   "match_rules": {
     "name_tokens": [
-      "vectordoti8"
+      "doti8",
+      "i8dot",
+      "dotint8",
+      "dotsigned8",
+      "sdot"
     ],
-    "priority": 40
+    "priority": 105
   },
   "test_contract": {
     "differential_oracle": "pure-go-or-reference",
     "edge_cases": [
       "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
       "unaligned-1B",
       "guard-page-4KB"
     ],

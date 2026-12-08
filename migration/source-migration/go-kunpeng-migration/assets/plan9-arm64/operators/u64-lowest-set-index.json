@@ -6,9 +6,9 @@
   ],
   "title": "Index of lowest set bit (trailing zeros count)",
   "domain": "numeric-vector",
-  "family": "contract-only",
-  "optimization_status": "backlog",
-  "optimization_ref": null,
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/u64-lowest-set-index",
   "playbook_ref": null,
   "semantic_contract": {
     "operation": "lowest-set-bit-index",
@@ -19,21 +19,27 @@
     "effects": "read-only",
     "dependency": "independent-elements"
   },
-  "go_sig": null,
+  "go_sig": "func LowestSetIndex64(value uint64) int64",
   "match_rules": {
     "name_tokens": [
-      "u64lowestsetindex"
+      "lowestsetindex",
+      "lowestsetbit",
+      "trailingzero64",
+      "tzcnt64",
+      "bsf64",
+      "ctz64"
     ],
-    "priority": 40
+    "priority": 100
   },
   "test_contract": {
     "differential_oracle": "pure-go-or-reference",
     "edge_cases": [
-      "len=0",
-      "unaligned-1B",
-      "guard-page-4KB"
+      "val=0",
+      "val=1",
+      "single-bit-63",
+      "all-ones"
     ],
-    "guard_page_sensitive": true,
+    "guard_page_sensitive": false,
     "float_ulp_tolerance": null
   },
   "uses_atoms": []

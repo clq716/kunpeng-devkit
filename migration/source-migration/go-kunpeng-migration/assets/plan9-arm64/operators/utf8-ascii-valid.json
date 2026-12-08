@@ -22,7 +22,8 @@
     ],
     "exclude_name_tokens": [
       "asciilower",
-      "tolower"
+      "tolower",
+      "printable"
     ],
     "priority": 100
   },

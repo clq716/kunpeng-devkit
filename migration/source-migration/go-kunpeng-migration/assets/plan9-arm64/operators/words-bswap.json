@@ -23,7 +23,13 @@
       "reversebytes",
       "endian"
     ],
-    "priority": 100
+    "priority": 100,
+    "exclude_name_tokens": [
+      "bswap64",
+      "reverse64",
+      "swap64",
+      "reversebytes64"
+    ]
   },
   "test_contract": {
     "differential_oracle": "pure-go-or-reference",

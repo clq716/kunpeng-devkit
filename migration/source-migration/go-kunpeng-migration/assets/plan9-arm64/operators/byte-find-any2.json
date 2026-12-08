@@ -25,7 +25,10 @@
       "findany",
       "indexany"
     ],
-    "priority": 100
+    "priority": 100,
+    "exclude_name_tokens": [
+      "last"
+    ]
   },
   "test_contract": {
     "differential_oracle": "pure-go-or-reference",
