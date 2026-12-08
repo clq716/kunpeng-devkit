@@ -1,0 +1,412 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "affinity-report-schema.json",
+  "title": "Affinity Analyze Report",
+  "description": "鲲鹏亲和分析报告唯一结构契约（Schema 1.2）。本契约与 scripts/affinity_report.py 共同构成双层校验体系：字段完备性、枚举值域与局部状态机不变量（V1~V10、C1、F1）由本 Schema 强制约束；跨对象汇总计数、交叉引用完备性及符号链接路径边界则由校验脚本负责判定。二者对规范样本与一般违规样本必须产出完全等价的判定结论。",
+  "$comment": "依据 JSON Schema Draft 2020-12 规范，本文件中的 $comment 与 description 仅承担元信息注释与业务语义说明职责，不改变实例校验结果。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "generated_at", "project_root", "execution_status", "error",
+    "rules_executed", "rules_failed", "l3_128b_requested", "scan_coverage",
+    "summary", "findings", "cacheline_locations"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.2",
+      "description": "报告契约版本号，当前固定为 1.2。"
+    },
+    "generated_at": {
+      "type": "string",
+      "minLength": 1,
+      "description": "报告生成的 ISO 8601 时间戳（须含时区偏移，由校验脚本复核时间格式合法性）。"
+    },
+    "project_root": {
+      "type": "string",
+      "minLength": 1,
+      "description": "被分析源码副本（PROJECT_ROOT）的规范化绝对路径，用作相对路径逃逸校验的基准根目录。"
+    },
+    "execution_status": {
+      "enum": ["completed", "partial", "failed"],
+      "description": "专项分析总体执行状态：completed 表示三项均完成且覆盖完整；partial 表示部分专项成功或覆盖受限；failed 表示整体未产出有效结论。"
+    },
+    "error": {
+      "type": "string",
+      "description": "总体异常或覆盖受限说明；当 execution_status 为 partial 或 failed 时必须填写非空原因。"
+    },
+    "rules_executed": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/rule" },
+      "description": "已成功完成判定的专项规则编号列表，与 rules_failed 构成互不相交的完备划分。"
+    },
+    "rules_failed": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/rule" },
+      "description": "因权限缺漏或异常未能完成判定的专项规则编号列表，失败专项不得产出任何 findings。"
+    },
+    "l3_128b_requested": {
+      "type": "boolean",
+      "description": "显式需求标记：仅当用户在迁移请求中明确要求针对 L3 128B 缓存行进行调优评估时为 true，严禁由源码或机型自行推断。"
+    },
+    "scan_coverage": {
+      "type": "object",
+      "description": "来自 collect_candidates.sh 的确定性源码覆盖度审计指标，须原样抄录、禁止改写。",
+      "additionalProperties": false,
+      "required": [
+        "files_found", "files_read", "files_failed", "unreadable_files", "grep_errors",
+        "coverage_complete", "excluded_dirs", "r1_p1", "r1_p2", "r1_p3_skipped",
+        "r2", "r3_packed", "r3_atomic"
+      ],
+      "properties": {
+        "files_found": { "type": "integer", "minimum": 0, "description": "发现的目标 C/C++ 源码文件总数。" },
+        "files_read": { "type": "integer", "minimum": 0, "description": "经权限与 I/O 核验后实际参与检索的可读文件数。" },
+        "files_failed": { "type": "integer", "minimum": 0, "description": "未能读取的文件总数，须与 unreadable_files 条目数相等。" },
+        "unreadable_files": {
+          "type": "array",
+          "description": "不可读文件清单，用于定位覆盖盲区与判定结果受限范围。",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "reason"],
+            "properties": {
+              "file": { "$ref": "#/$defs/relpath", "description": "相对于 PROJECT_ROOT 的不可读文件路径。" },
+              "reason": { "type": "string", "minLength": 1, "description": "不可读原因（权限不足、I/O 错误或非法文件名字符）。" }
+            }
+          }
+        },
+        "grep_errors": { "type": "integer", "minimum": 0, "description": "find/grep 执行过程中产生并记录于 scan_errors.log 的错误行数。" },
+        "coverage_complete": { "type": "boolean", "description": "覆盖完整标志：仅当 files_failed 为 0 且 grep_errors 为 0 时为 true。" },
+        "excluded_dirs": { "type": "array", "items": { "type": "string" }, "description": "扫描阶段实际跳过的默认及用户指定目录清单。" },
+        "r1_p1": { "type": "integer", "minimum": 0, "description": "R1 一级候选数（同文件存在内存映射/保护调用）。" },
+        "r1_p2": { "type": "integer", "minimum": 0, "description": "R1 二级候选数（含页语义或常量定义）。" },
+        "r1_p3_skipped": { "type": "integer", "minimum": 0, "description": "R1 被批量跳过的裸数字候选数。" },
+        "r2": { "type": "integer", "minimum": 0, "description": "R2 CacheLine 候选命中行数。" },
+        "r3_packed": { "type": "integer", "minimum": 0, "description": "R3 packed 布局声明候选行数。" },
+        "r3_atomic": { "type": "integer", "minimum": 0, "description": "R3 原子操作与同步原语候选行数。" }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "description": "由 findings 列表派生计算得到的全局摘要计数器（校验脚本将复核其与明细的一致性）。",
+      "additionalProperties": false,
+      "required": ["confirmed", "suspect", "excluded", "auto_modifiable", "pending_user_confirmation"],
+      "properties": {
+        "confirmed": { "type": "integer", "minimum": 0, "description": "已确认问题总数。" },
+        "suspect": { "type": "integer", "minimum": 0, "description": "疑似待确认条目总数。" },
+        "excluded": { "type": "integer", "minimum": 0, "description": "已排除条目总数。" },
+        "auto_modifiable": { "type": "integer", "minimum": 0, "description": "满足自动修改准入条件的条目总数。" },
+        "pending_user_confirmation": { "type": "integer", "minimum": 0, "description": "处于等待用户批准状态的方案 B 条目数。" }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" },
+      "description": "各专项分析判定明细列表，按 file 字典序、line 升序及 symbol 字典序排列。"
+    },
+    "cacheline_locations": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/location" },
+      "description": "R2 确认条目关联的全部 CacheLine 硬编码使用位置清单（默认只列清单、不修改源码）。"
+    }
+  },
+  "allOf": [
+    {
+      "$comment": "顶层状态约束 T1：execution_status 为 completed 时，三个专项须全部执行且无失败专项",
+      "if": { "properties": { "execution_status": { "const": "completed" } } },
+      "then": { "properties": { "rules_failed": { "maxItems": 0 }, "rules_executed": { "minItems": 3 } } }
+    },
+    {
+      "$comment": "顶层状态约束 T2：execution_status 为 partial 时，至少存在一个成功专项与一个失败专项，且须给出原因",
+      "if": { "properties": { "execution_status": { "const": "partial" } } },
+      "then": { "properties": { "rules_failed": { "minItems": 1 }, "rules_executed": { "minItems": 1 }, "error": { "minLength": 1 } } }
+    },
+    {
+      "$comment": "顶层状态约束 T3：execution_status 为 failed 时，已执行列表、判定明细与位置清单必须为空，且须说明错误原因",
+      "if": { "properties": { "execution_status": { "const": "failed" } } },
+      "then": { "properties": { "rules_executed": { "maxItems": 0 }, "findings": { "maxItems": 0 }, "cacheline_locations": { "maxItems": 0 }, "error": { "minLength": 1 } } }
+    },
+    {
+      "$comment": "C1：扫描覆盖不完整时，执行状态不得为 completed，防止在文件缺漏下掩盖潜在风险",
+      "if": { "properties": { "scan_coverage": { "properties": { "coverage_complete": { "const": false } } } } },
+      "then": { "properties": { "execution_status": { "enum": ["partial", "failed"] } } }
+    },
+    {
+      "$comment": "C2：files_read + files_failed = files_found（跨字段算术守恒关系由 affinity_report.py 负责校验）",
+      "properties": { "scan_coverage": { "type": "object" } }
+    },
+    {
+      "$comment": "R2 扩展评估约束：当 l3_128b_requested 为 true 时，每条位置清单必须填写三项 L3/128B 评估字段",
+      "if": { "properties": { "l3_128b_requested": { "const": true } } },
+      "then": {
+        "properties": {
+          "cacheline_locations": {
+            "items": {
+              "properties": {
+                "evaluate_reason": { "minLength": 1 },
+                "impact_scope": { "minLength": 1 },
+                "suggested_direction": { "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "rule": {
+      "enum": ["PORT-PAGESIZE-001", "PORT-CACHELINE-004", "PORT-PACKED-005"],
+      "description": "受控的三大亲和分析专项规则唯一编号。"
+    },
+    "relpath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?![A-Za-z][A-Za-z0-9+.\\-]*://)(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))",
+      "description": "词法级安全相对路径：严禁以斜杠/盘符/URL 协议开头，且禁止含父目录跳转分量 ..。"
+    },
+    "check4": {
+      "enum": ["not_applicable", "not_run", "passed", "failed"],
+      "description": "四态验证结论枚举，分别用于复扫验证与目标机运行验证。"
+    },
+    "impact": {
+      "type": "object",
+      "description": "沿本条结论进入阶段 4.2.7/4.2.8 时所需关注或修改的源码受影响坐标。",
+      "additionalProperties": false,
+      "required": ["file", "line"],
+      "properties": {
+        "file": { "$ref": "#/$defs/relpath" },
+        "line": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "description": "单条专项判定结论及其全生命周期（分析、审批、修改、复扫、目标机实测）状态载体。",
+      "additionalProperties": false,
+      "required": [
+        "finding_id", "rule_id", "verdict", "file", "line", "symbol", "evidence", "reason",
+        "missing_evidence", "suggested_action", "impact_locations", "fix_plan",
+        "auto_modifiable", "needs_user_confirmation", "confirmation_status", "change_authorization",
+        "requires_platform_check", "platform_evidence", "modification_status", "modified_files",
+        "modification_note", "rescan_status", "target_run_status"
+      ],
+      "properties": {
+        "finding_id": { "type": "string", "pattern": "^AA-R[123]-[0-9]{3,}$", "description": "确定性条目编号，格式为 AA-R<1|2|3>-<三位以上流水号>。" },
+        "rule_id": { "$ref": "#/$defs/rule" },
+        "verdict": { "enum": ["confirmed", "suspect", "excluded"], "description": "语义判定结论：确认问题、疑似待确认或已排除。" },
+        "file": { "$ref": "#/$defs/relpath", "description": "问题锚点所在的源码相对路径。" },
+        "line": { "type": "integer", "minimum": 1, "description": "问题锚点所在行号（从 1 开始计数）。" },
+        "symbol": { "type": "string", "minLength": 1, "description": "涉及的常量名、函数名、结构体与成员名或查询接口名。" },
+        "evidence": { "type": "string", "minLength": 1, "description": "来自源码上下文、偏移量实测/推算或调用链追踪的客观证据链。" },
+        "reason": { "type": "string", "minLength": 1, "description": "支撑当前 verdict 的判定推理说明。" },
+        "missing_evidence": { "type": "string", "description": "当 verdict 为 suspect 时必须填明的证据链缺失环节。" },
+        "suggested_action": { "type": "string", "description": "面向适配阶段的修复建议、拆分方案或风险提示（confirmed 必填）。" },
+        "impact_locations": { "type": "array", "items": { "$ref": "#/$defs/impact" }, "description": "关联定义点、使用点与封装实现位置（confirmed 至少包含 1 项）。" },
+        "fix_plan": { "enum": ["none", "r1_runtime_pagesize", "r3_plan_a", "r3_plan_b"], "description": "适配方案类型：不改、R1 运行时页大小替换、R3 方案 A 取消 packed、R3 方案 B 线格式分离。" },
+        "auto_modifiable": { "type": "boolean", "description": "是否满足自动修改准入条件（R2 与方案 B 恒为 false）。" },
+        "needs_user_confirmation": { "type": "boolean", "description": "是否属于需用户显式批准的结构性修改（仅方案 B 为 true）。" },
+        "confirmation_status": { "enum": ["not_required", "pending", "approved", "rejected"], "description": "用户确认状态机。" },
+        "change_authorization": { "enum": ["none", "auto", "user_approved"], "description": "源码修改授权来源，与 confirmation_status 严格绑定。" },
+        "requires_platform_check": { "type": "boolean", "description": "是否需要目标机实测确认实际运行后果（所有 confirmed 条目为 true）。" },
+        "platform_evidence": { "type": "string", "description": "目标机硬件特征、编译指令及实际运行结果取证记录。" },
+        "modification_status": { "enum": ["not_applicable", "not_started", "deferred", "applied", "failed", "skipped"], "description": "4.2.8 阶段源码修改执行状态。" },
+        "modified_files": { "type": "array", "items": { "$ref": "#/$defs/relpath" }, "description": "实际发生修改的文件列表（仅 modification_status 为 applied 时非空）。" },
+        "modification_note": { "type": "string", "description": "修改说明、复扫核实依据或失败/跳过原因。" },
+        "rescan_status": { "$ref": "#/$defs/check4", "description": "阶段 4.2.8 三步复扫验证结论。" },
+        "target_run_status": { "$ref": "#/$defs/check4", "description": "阶段 5 或后续目标机实际运行验证结论。" }
+      },
+      "allOf": [
+        {
+          "$comment": "规则前缀绑定（R1）：R1 条目仅允许 AA-R1- 前缀及 none / r1_runtime_pagesize 方案",
+          "if": { "properties": { "rule_id": { "const": "PORT-PAGESIZE-001" } } },
+          "then": { "properties": { "finding_id": { "pattern": "^AA-R1-" }, "fix_plan": { "enum": ["none", "r1_runtime_pagesize"] } } }
+        },
+        {
+          "$comment": "V1：R2 默认不修改源码，固定为不可自动修改、无需确认且修改状态不适用",
+          "if": { "properties": { "rule_id": { "const": "PORT-CACHELINE-004" } } },
+          "then": {
+            "properties": {
+              "finding_id": { "pattern": "^AA-R2-" },
+              "auto_modifiable": { "const": false },
+              "fix_plan": { "const": "none" },
+              "modification_status": { "const": "not_applicable" },
+              "needs_user_confirmation": { "const": false },
+              "confirmation_status": { "const": "not_required" },
+              "change_authorization": { "const": "none" }
+            }
+          }
+        },
+        {
+          "$comment": "规则前缀绑定（R3）：R3 条目仅允许 AA-R3- 前缀及 none / r3_plan_a / r3_plan_b 方案",
+          "if": { "properties": { "rule_id": { "const": "PORT-PACKED-005" } } },
+          "then": { "properties": { "finding_id": { "pattern": "^AA-R3-" }, "fix_plan": { "enum": ["none", "r3_plan_a", "r3_plan_b"] } } }
+        },
+        {
+          "$comment": "V2：非 confirmed（suspect/excluded）不得修改，且不需目标机确认",
+          "if": { "properties": { "verdict": { "enum": ["suspect", "excluded"] } } },
+          "then": {
+            "properties": {
+              "auto_modifiable": { "const": false },
+              "fix_plan": { "const": "none" },
+              "modification_status": { "const": "not_applicable" },
+              "needs_user_confirmation": { "const": false },
+              "confirmation_status": { "const": "not_required" },
+              "change_authorization": { "const": "none" },
+              "requires_platform_check": { "const": false }
+            }
+          }
+        },
+        {
+          "$comment": "V3：confirmed 必须标记需目标机确认，并列出至少 1 处影响位置",
+          "if": { "properties": { "verdict": { "const": "confirmed" } } },
+          "then": {
+            "properties": {
+              "requires_platform_check": { "const": true },
+              "impact_locations": { "minItems": 1 }
+            }
+          }
+        },
+        {
+          "$comment": "V3b：suspect 必须说明证据链缺失环节",
+          "if": { "properties": { "verdict": { "const": "suspect" } } },
+          "then": { "properties": { "missing_evidence": { "minLength": 1, "pattern": "\\S" } } }
+        },
+        {
+          "$comment": "V3c：confirmed 必须给出非空的处理或修复建议",
+          "if": { "properties": { "verdict": { "const": "confirmed" } } },
+          "then": { "properties": { "suggested_action": { "minLength": 1, "pattern": "\\S" } } }
+        },
+        {
+          "$comment": "V4：需要用户确认时不得自动修改；确认状态与授权必须保持一致",
+          "if": { "properties": { "needs_user_confirmation": { "const": true } } },
+          "then": {
+            "properties": {
+              "auto_modifiable": { "const": false },
+              "confirmation_status": { "enum": ["pending", "approved", "rejected"] },
+              "change_authorization": { "enum": ["none", "user_approved"] }
+            }
+          },
+          "else": {
+            "properties": {
+              "confirmation_status": { "const": "not_required" },
+              "change_authorization": { "enum": ["none", "auto"] }
+            }
+          }
+        },
+        {
+          "$comment": "V6：方案 B 涉及结构拆分与对外布局兼容，永不自动修改，必须由用户确认",
+          "if": { "properties": { "fix_plan": { "const": "r3_plan_b" } } },
+          "then": { "properties": { "auto_modifiable": { "const": false }, "needs_user_confirmation": { "const": true } } }
+        },
+        {
+          "$comment": "V5：自动修改准入边界——仅限已确认的 R1 运行时页大小替换或 R3 方案 A",
+          "if": { "properties": { "auto_modifiable": { "const": true } } },
+          "then": {
+            "properties": {
+              "verdict": { "const": "confirmed" },
+              "fix_plan": { "enum": ["r1_runtime_pagesize", "r3_plan_a"] },
+              "needs_user_confirmation": { "const": false },
+              "change_authorization": { "const": "auto" }
+            }
+          }
+        },
+        {
+          "$comment": "V4b：已批准即对应 user_approved 授权，未批准时不得声称具备用户授权",
+          "if": { "properties": { "confirmation_status": { "const": "approved" } } },
+          "then": { "properties": { "change_authorization": { "const": "user_approved" } } },
+          "else": { "properties": { "change_authorization": { "enum": ["none", "auto"] } } }
+        },
+        {
+          "$comment": "V7：进入实质性修改状态流转，前提必须是 confirmed 且存在明确修复方案",
+          "if": { "properties": { "modification_status": { "enum": ["not_started", "deferred", "applied", "failed", "skipped"] } } },
+          "then": { "properties": { "verdict": { "const": "confirmed" }, "fix_plan": { "enum": ["r1_runtime_pagesize", "r3_plan_a", "r3_plan_b"] } } }
+        },
+        {
+          "$comment": "V7b：修复方案有无与 modification_status 的双向绑定",
+          "if": { "properties": { "fix_plan": { "enum": ["r1_runtime_pagesize", "r3_plan_a", "r3_plan_b"] } } },
+          "then": { "properties": { "modification_status": { "enum": ["not_started", "deferred", "applied", "failed", "skipped"] } } },
+          "else": { "properties": { "modification_status": { "const": "not_applicable" } } }
+        },
+        {
+          "$comment": "V8：applied 必须具备合法授权且列出实际改动的 modified_files；未应用改动时文件列表须为空",
+          "if": { "properties": { "modification_status": { "const": "applied" } } },
+          "then": {
+            "properties": { "modified_files": { "minItems": 1 } },
+            "anyOf": [
+              { "properties": { "change_authorization": { "const": "auto" }, "auto_modifiable": { "const": true } } },
+              { "properties": { "change_authorization": { "const": "user_approved" }, "confirmation_status": { "const": "approved" } } }
+            ]
+          },
+          "else": { "properties": { "modified_files": { "maxItems": 0 } } }
+        },
+        {
+          "$comment": "V9：状态组合一致性约束（pending↔deferred、rejected→skipped、失败/跳过必写备注、not_started 必具授权或批准）",
+          "allOf": [
+            {
+              "if": { "properties": { "modification_status": { "const": "deferred" } } },
+              "then": { "properties": { "confirmation_status": { "const": "pending" } } }
+            },
+            {
+              "if": { "properties": { "confirmation_status": { "const": "pending" } } },
+              "then": { "properties": { "modification_status": { "const": "deferred" } } }
+            },
+            {
+              "if": { "properties": { "confirmation_status": { "const": "rejected" } } },
+              "then": { "properties": { "modification_status": { "const": "skipped" } } }
+            },
+            {
+              "if": { "properties": { "modification_status": { "enum": ["failed", "skipped"] } } },
+              "then": { "properties": { "modification_note": { "minLength": 1, "pattern": "\\S" } } }
+            },
+            {
+              "if": { "properties": { "modification_status": { "const": "not_started" } } },
+              "then": {
+                "anyOf": [
+                  { "properties": { "auto_modifiable": { "const": true } } },
+                  { "properties": { "confirmation_status": { "const": "approved" } } }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "$comment": "V10：复扫验证结果仅允许出现在已完成修改（applied）的条目上",
+          "if": { "properties": { "rescan_status": { "enum": ["passed", "failed"] } } },
+          "then": { "properties": { "modification_status": { "const": "applied" } } }
+        },
+        {
+          "$comment": "V10b：记录目标机运行结论（passed/failed）时必须附带非空 platform_evidence 实证材料",
+          "if": { "properties": { "target_run_status": { "enum": ["passed", "failed"] } } },
+          "then": { "properties": { "platform_evidence": { "minLength": 1, "pattern": "\\S" } } }
+        },
+        {
+          "$comment": "F1：目标机运行结论只能出现在 verdict=confirmed 的条目上",
+          "if": { "properties": { "target_run_status": { "enum": ["passed", "failed"] } } },
+          "then": { "properties": { "verdict": { "const": "confirmed" } } }
+        }
+      ]
+    },
+    "location": {
+      "type": "object",
+      "description": "R2（PORT-CACHELINE-004）CacheLine 硬编码使用位置明细项，用于向用户提示跨机型缓存行差异。",
+      "additionalProperties": false,
+      "required": [
+        "finding_id", "file", "line", "symbol", "current_usage", "usage_form",
+        "related_refs", "evaluate_reason", "impact_scope", "suggested_direction"
+      ],
+      "properties": {
+        "finding_id": { "type": "string", "pattern": "^AA-R2-[0-9]{3,}$", "description": "所属 R2 confirmed 条目的唯一编号。" },
+        "file": { "$ref": "#/$defs/relpath", "description": "直接引用缓存行常量的源码相对路径。" },
+        "line": { "type": "integer", "minimum": 1, "description": "引用位置行号。" },
+        "symbol": { "type": "string", "minLength": 1, "description": "受影响的结构体、成员、变量或函数名称。" },
+        "current_usage": { "enum": ["alignas", "padding", "stride", "allocation", "other"], "description": "当前用途分类。" },
+        "usage_form": { "enum": ["compile_time", "runtime"], "description": "作用时期分类：编译期静态布局或运行期动态计算。" },
+        "related_refs": { "type": "array", "items": { "type": "string" }, "description": "间接受该对齐布局影响的关联位置引用列表。" },
+        "evaluate_reason": { "type": "string", "description": "L3/128B 调优需求下需评估的原因说明。" },
+        "impact_scope": { "type": "string", "description": "调整缓存行参数将波及的数据布局、内存占用与二进制接口范围。" },
+        "suggested_direction": { "type": "string", "description": "面向目标机实测的性能评估与验证方向建议。" }
+      }
+    }
+  }
+}
