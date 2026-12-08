@@ -63,7 +63,7 @@ sudo pip3 install /tmp/blade-build && python3 -m blade --version
 
 | 工具 / 检查项 | 要求与说明 | 配置与检查 |
 |---|---|---|
-| 系统 Clang + objdump | 常规 Plan 9 迁移由 `c2plan9.py` 调用系统标准 Clang（`--target=aarch64-linux-gnu`）编译，无需定制 LLVM19 | `clang --version && objdump --version` |
+| 系统 Clang + objdump | 常规 Plan 9 迁移由 `c2plan9.py` 调用系统标准 Clang（`--target=aarch64-linux-gnu`）与 `objdump` 编译转换 | `clang --version && objdump --version` |
 | `asm2arm_tool`（Sonic Native 可选） | 仅项目使用 Sonic Native 专有配置时安装，见 [native-loader-migration.md](../../source-migration-scan/references/native-loader-migration.md) | `asm2arm_build.py check-env --work-dir "$WORK_DIR"` |
 
 已有安装可用 `tool_registry.py register` 登记 `clang`、`objdump`（或 Sonic Native 相关键），键的含义见 [tool-registry.md](tool-registry.md)。

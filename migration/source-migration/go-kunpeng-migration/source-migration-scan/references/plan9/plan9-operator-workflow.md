@@ -33,7 +33,7 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
 | 内核类型 | `-march` 与 `--tier` 选型 | 说明 |
 | :--- | :--- | :--- |
 | 标准核 / 骨架 / 向量循环 | 首选算子 `default_tier`（如 `armv8-a+simd` / `armv8-a+crc+crypto` / `armv8-a+simd+dotprod`） | 无需多档枚举试错 |
-| SVE VLA 内核 | `-march armv8-a+sve` | C 代码写 `svwhilelt` VLA 循环，无需定制 LLVM `--vl` |
+| SVE VLA 内核 | `-march armv8-a+sve` | C 代码编写 `svwhilelt` VLA 循环，编译器按谓词推进向量长度 |
 | 串行位流状态机 | `armv8-a`（标量）或 `armv8-a+simd` | 禁用 SVE，热字段驻留局部标量与 64-bit 位缓冲 |
 
 ```bash

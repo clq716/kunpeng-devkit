@@ -17,7 +17,7 @@
    - 把紧密耦合循环拆为 Stage 1（栈上 16/64 项固定缓冲批量解包）+ Stage 2（`codec_ops.h` 的 `kp_prefix_sum_u32_neon` / `kp_bswap32_neon`）。
    - Kogge-Stone 前缀和必须通过 `vdupq_laneq_u32` 把进位留在 NEON 寄存器，禁止在热循环用 `UMOV` 取回 GPR。
 
-## 2. 向量化检查要求
+## 2. 向量化检查与档位选择
 
-- 使用 `armv8-a+simd` 或 `+sve`（传实测 `--vl`）编译后，检查编译后的汇编输出与 `c2plan9.py` 诊断信息无标量退化告警。
-- SVE 档实测未必优于 NEON，必须在目标鲲鹏服务器上对比 `scalar / neon / sve` 三档实测吞吐后再定档。
+- 使用 `-march armv8-a+simd` 或 `armv8-a+sve`（VLA 逻辑，无需传 `--vl`）编译后，检查生成的汇编与 `c2plan9.py` 诊断信息无非预期标量退化。
+- 阶段 4 优先按算子先验或 NEON 默认档位直出；SVE 档未必优于 NEON，若阶段 5 ABBA 实测未占优，再在目标鲲鹏服务器上补充对比 `scalar / neon / sve` 实测吞吐。

@@ -1,7 +1,7 @@
 # Go 内部 ABI 寄存器契约（amd64 ↔ arm64）
 
 > 迁移涉及 Go 运行时内部调用约定（闭包、trampoline、函数打桩、`go:linkname` 拉取内部符号）时，先核对本表确认两侧寄存器语义对齐，再生成目标代码。
-> 基线：`go1.26.10`（快照 `4e8c85f5319d999bfd7617fdc191631e5634e3c5`），来源 `src/runtime/abi-internal.md` 及 `asm_arm64.s` / `asm_amd64.s`；Go 大版本升级时须重核（内部 ABI 不受兼容性承诺保护）。
+> 基线来源：Go runtime `src/runtime/abi-internal.md` 及 `asm_arm64.s` / `asm_amd64.s`；Go 大版本升级时须重核（内部 ABI 不受兼容性承诺保护）。
 
 ## 1. 闭包上下文寄存器（常见错因）
 
@@ -20,7 +20,7 @@
   `MOVZ/MOVK → R26` + `LDR R17, [R26]` + `BR (R17)`，不能用任意非参数寄存器。
 - 若用 R17 等非 R26 寄存器装载 funcval，进入 `makeFuncStub` 时 R26 指向无效地址，
   经 `reflect.MakeFunc` 构造的函数桩在运行时会读到无效 `rtype` 而触发 SIGSEGV。
-- 映射规则：C06（间接调用）、C92（受限间接跳转）、S162（MOVZ/MOVK 立即数装载）。
+- 指令映射规则见 `atoms/isa-mapping.csv`：C06（间接调用）、C92（受限间接跳转）、S162（MOVZ/MOVK 立即数装载）。
 
 ## 2. 寄存器角色总表
 
@@ -67,7 +67,7 @@ func main() { println(args(0, 1, ..., 19)) }
 - 反汇编 `args` 确认参数传递策略（寄存器 vs 栈）。
 - `go tool objdump` 查看 `runtime.makeFuncStub` / `runtime.callReflect` 入口指令确认上下文寄存器。
 
-## 6. Go arm64 汇编器语法要点（`<= 60` 行手写汇编核对）
+## 6. Go arm64 汇编器语法要点（`<= 45` 行手写短叶核对）
 
 - 双操作数指令目的在后：`CMP`/`CLZ`/`RBIT`/`EOR`/`NEG` 中，例如 `CLZ R19, R14` 把 `R19` 的结果写入 `R14`（与 GAS 相反）。
 - `CMP Ra, Rb` 计算 `Rb - Ra`：条件分支读后减前，方向与 GAS 相反，编写前须用探针确认。
@@ -80,7 +80,7 @@ func main() { println(args(0, 1, ..., 19)) }
 
 ## 7. 汇编实现的函数固定按栈传参
 
-无函数体、由 `.s` 实现的 Go 函数在标准工具链下一律走 ABI0：参数与返回值都在调用方栈帧里（符号带 `.abi0` 后缀），`//go:registerparams` 不改变这一点（实测 Go 1.22.12、1.26.11、1.27.3）。第 2 节的 R0–R15 传参只适用于编译器生成的函数。
+无函数体、由 `.s` 实现的 Go 函数在标准工具链下一律走 ABI0：参数与返回值都在调用方栈帧里（符号带 `.abi0` 后缀），`//go:registerparams` 不改变这一点。第 2 节的 R0–R15 传参只适用于编译器生成的函数。
 
 - 跳板或包装必须按 `name+N(FP)` 读写参数与返回值，再自行搬进寄存器；直接读 R0 得到的是无关的值。
 - 每个参数在栈帧里按自身对齐占位，连续的窄整数会排在一起。`c2plan9.py` 生成的 ABI0 跳板按 `--go-sig` 解析实际槽位，而 `*_arm64.go` 与手写 `.s` 必须严格对齐参数宽与帧声明，参见 [plan9-operator-workflow.md](plan9-operator-workflow.md)。

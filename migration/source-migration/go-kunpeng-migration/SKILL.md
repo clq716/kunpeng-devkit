@@ -7,7 +7,7 @@ metadata:
   author: Kunpeng DevKit
 ---
 
-# Go 项目鲲鹏（ARM64）迁移与优化 Skill（v9.0）
+# Go 项目鲲鹏（ARM64）迁移与优化 Skill
 
 ## 基本原则
 

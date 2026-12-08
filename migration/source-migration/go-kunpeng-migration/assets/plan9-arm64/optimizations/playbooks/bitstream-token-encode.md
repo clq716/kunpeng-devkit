@@ -8,7 +8,7 @@
 1. 批量查表与字段解包段（可向量化）：
    - 将一批（4/8/VL 个）输入字节或 32-bit token 拆解为码表索引与附加位；
    - 查码表获取 `(code, bitLen)` 并拼接附加位（`bounded-code-concat`）。
-   - 该段可生成 `scalar`、`neon`、`sve`（含 SVE gather `svld1_gather_u32index_u32`）三档候选，经 `c2plan9.py` 编译对比。
+   - 该段优先按算子先验直出 `neon`/`scalar` 等单档位并经 `c2plan9.py` 编译；仅当阶段 5 ABBA 实测发现退化时，再补编 `sve`（含 SVE gather `svld1_gather_u32index_u32`）同场对比。
 2. 有序位流提交段（标量最优）：
    - 将批次内的 `(code, bitLen)` 按输入严格顺序追加到 64-bit 位缓冲（`atoms/primitives/bitbuf_ops.h` 的 `kp_bitbuf_append_lsb64`），满 64 位即执行小端 8 字节写出；
    - 相邻两项总长 ≤ 56 bit 时可先两两预合并再进位缓冲，减少一半移位与分支。

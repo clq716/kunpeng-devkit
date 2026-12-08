@@ -13,9 +13,9 @@
 3. 位图与汉明距离优化：
    - 集合基数优先采用 `kp_bitset_and_popcount_neon`（单遍 `AND + CNT`），避免先写临时交集再扫描；31 轮分块用 `vaddlvq_u8` 汇总。
 4. 浮点 ULP 差分验证：
-   - FMA 与多路重结合允许微小舍入差异，使用 `go_verify_gate.py render-float-diff` 生成浮点差分测试并用 `go_verify_gate.py pkg --stage full --diff-mode float-ulp` 校验，设置明确 `ulp_tolerance`，同时保留 `NaN`/`Inf`/`±0.0` 测试用例。
+   - FMA 与多路重结合允许微小舍入差异；需显式核对浮点容差时，可用 `go_verify_gate.py render-float-diff` 生成浮点差分测试并传 `--stage full --diff-mode float-ulp` 校验，设置明确 `ulp_tolerance`，同时保留 `NaN`/`Inf`/`±0.0` 测试用例。
 
-## 2. 负优化反例与验收门禁
+## 2. 常见正反例
 
-- 正例（Good）：4 路独立 FMA、`<= 16KB` 分块防溢出，并实测 `scalar / neon / dotprod / sve` 后选优定档。
+- 正例（Good）：4 路独立 FMA、`<= 16KB` 分块防溢出；阶段 4 先按算子先验直出 `dotprod`/`neon` 默认档，仅在阶段 5 ABBA 退化时补测其他档位。
 - 反例（Bad）：单累加器串行 `vfma`、两轮 `vmull` 暂存 16 位导致溢出，或在未测 `ASIMDDP` 时直接发射 `UDOT/SDOT`。

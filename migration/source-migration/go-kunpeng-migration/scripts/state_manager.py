@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single-source-of-truth migration state manager, release gate, and renderer (v8.7).
+"""Single-source-of-truth migration state manager, release gate, and renderer.
 
 Consolidates 6-stage phase tracking, user decisions, mandatory per-target completion
 ledger (`required_targets` & `accel_tag_targets`), dependency switch ledger

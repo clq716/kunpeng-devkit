@@ -43,7 +43,7 @@
     },
     {
       "name": "kp_match_copy_exact",
-      "signature": "(NEVER force `always_inline`) * inside multi-state decoder loops to avoid >4KB I-cache bloat & >128B stack spill. */ static inline void kp_match_copy_exact(uint8_t *dst, int64_t offset, int64_t length)",
+      "signature": "void kp_match_copy_exact(uint8_t *dst, int64_t offset, int64_t length)",
       "tier": "generic",
       "guard_page_safe": true
     },

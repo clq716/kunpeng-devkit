@@ -29,8 +29,8 @@
           "encodeblock"
         ],
         "magic_constants": {
-          "0x1E35A7BD": "Snappy/S2-hash4",
-          "0xCF1BBCDCB7A56463": "S2-hash6",
+          "0x1E35A7BD": "LZ77-hash4-32bit",
+          "0xCF1BBCDCB7A56463": "LZ77-hash6-64bit",
           "0xB2D06057": "LZ77-hash4-prime"
         },
         "magic_constant_substrings": [

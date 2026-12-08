@@ -1,7 +1,7 @@
-# 多档位项目迁移参考（amd64 分层 → arm64 档位重建，按需读取）
+# 多档位项目迁移参考（amd64 分层 → arm64 档位重建）
 
 > 适用场景：宿主包按 `GOAMD64`/`ArchLevel`、`avx2/bmi2/avx512` 多变体分发或重构硬件特性探针时查阅。
-> 同族变体去重由 `scripts/plan9-cfg/brief.py` 自动完成；指令等价写法用 `scripts/isa_lookup.py` 查询，P0 验证见 [p0-experiments.md](p0-experiments.md)。
+> 同族变体去重由 `scripts/plan9-cfg/brief.py` 自动完成，指令等价写法可用 `scripts/isa_lookup.py` 查询。
 
 ## 1. AArch64 ISA 事实与安全降档链
 - ARMv8-A 强制包含 NEON（ASIMD），SVE 是叠加在 NEON 之上的可选扩展，不存在“有 SVE 无 NEON”的硬件；分派链 `纯 Go (L0) → NEON (L1) → SVE VLA (L2)` 单调安全。

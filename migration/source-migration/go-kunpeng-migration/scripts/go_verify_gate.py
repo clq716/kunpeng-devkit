@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Orthogonal tiered Go verification gate and guard-page test generator (v8.7).
+"""Orthogonal tiered Go verification gate and guard-page test generator.
 
 Replaces ad-hoc multi-tag `-race` loops and unused spec renderers with deterministic
 commands:

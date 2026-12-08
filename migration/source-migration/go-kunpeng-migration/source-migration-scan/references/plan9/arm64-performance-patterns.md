@@ -1,45 +1,29 @@
-# arm64 / 鲲鹏性能实现规则（按需读取）
+# ARM64 / 鲲鹏性能实现规则
 
-> 适用场景：编写自定义 C Intrinsics（`asm2arm_build.py`）或调优循环栈帧 / 低增益热点内核时按需查阅。
+> 适用场景：编写自定义 C Intrinsics（`c2plan9.py`）或调优循环栈帧、低增益热点内核。
 
 ### 规则 1：编译期分派 + 直接调用，禁止热路径函数变量钩子
-- 使用 `//go:build` + 运行时只读 `ArchLevel`/特征布尔值直接调用目标符号；严禁在 `init()` 给包级函数变量赋值（Go 1.16~1.26 下热路径间接跳转会引入明显的小输入回归）。
+- 使用 `//go:build` + 运行时只读 `ArchLevel`/特征布尔值直接调用目标符号；严禁在 `init()` 给包级函数变量赋值（热路径间接跳转会引入小输入回归）。
 
 ### 规则 2：汇编只处理稳态主循环，Go 处理边界与指针写回
-1. Go 宿主检查输入/输出安全余量、阈值并执行 `sync.Pool` / slice 指针写回（严禁在 `.s` 内写 Go 指针字段）；
-2. 汇编只处理稳态主循环，遇到尾部/畸形/溢出返回整数 `errno` 由 Go 收尾或映射错误。
+1. Go 宿主检查输入/输出安全余量、阈值并执行 `sync.Pool` / slice 指针写回（严禁在 `.s` 内写 Go 指针字段）。
+2. 汇编只处理稳态主循环，遇到尾部、畸形或溢出返回整数 `errno` 由 Go 收尾或映射错误。
 
-### 规则 3：控制 L1 I-Cache 体积、寄存器提升与禁止手改栈帧（实测数据）
-- 单符号代码预算 `<= 1000 WORD`（`4 KB`）、`NOSPLIT` 栈帧 `<= 128B`：单核状态机过度展开（`always_inline` + `-O3`）会导致指令 cache 抖动和栈上频密 spill/reload，性能可能比手工精简汇编慢 `25%+`。
-- ARM64 27-GPR 寄存器提升（远多于 amd64 的 15 个）：
-  - 严禁把 x86 因寄存器不足而在循环内反复读写结构体字段（如表基址、重复偏移、余量计数）的内存布局照搬进 C。
-  - 主循环前必须将热标量与小数组按值加载到局部变量常驻寄存器，禁止在每轮调用 `in-memory` 指针写回辅助函数，仅在退出或错误路径一次性写回。
-- 单流（1X）寄存器打包写回：单流高频逐字节写出的解码循环中，先在 64-bit 寄存器内打包 4/8 字节再执行 32/64-bit 合并写入，避免逐符号 `STRB` 成为瓶颈。
-- 严禁手改 `asm2arm_tool` 生成的栈帧头与元数据：调整寄存器、栈帧或内联粒度时始终修改 C 源码并用 `asm2arm_build.py` 重新生成，禁止手动修改 `TEXT` 帧头、`Pcsp` 或指令编码。
-- 结构保留与热慢分离：
-  - 保留源算法的状态分派（如 `twoPass` 快/慢路径切换）与有效预取，严禁为减少分支删除已证实提速的策略分支；`safe` 与 `unsafe` 等互异边界模式各自导出独立入口，不得强行合并。
-  - 仅对极少命中的冷异常路径保留 `static __attribute__((noinline))`；严禁把热循环内高频调用的匹配/拷贝助手标为 `noinline`。
-  - 默认用 `-O3` 与定制 LLVM19 `--go-frame`；若 `.su` 显示内层循环栈帧过高，先检查热字段寄存器提升。
-  - 超额写匹配拷贝（`kp_match_copy_wild16`）在 `offset >= 64` 时用 64B NEON 循环，精确边界走 `kp_match_copy_exact`。
-  - 短匹配直走 16B 重叠写或短拷贝快路径，不加 8B 标量先导头。
-- 跨架构 SIMD 重写与向量化检查：
-  - `PSHUFB` 查表优先使用 ARM64 `vqtbl2q/vqtbl4q` 32B/64B 大表（或 `kp_match_expand_small_neon` 展开短周期）；`PMOVMSKB` 改为 `kp_movemask_neon` 或 SVE 谓词。
-  - SVE `svld1_gather` 对可变位长表编码实测慢于标量 4 符号批拼接，且 SVE 读取 16B 小表须加 `svwhilelt_b8(0, 16)` 谓词防保护页越界。
-  - 量化 `u8/i8` 点积按 `<= 16KB` 分块折入 64 位，并独立探测 `ASIMDDP`。
-  - GHASH 用 `vrbitq_u8` 对齐 NIST 位序；浮点归约走 `float-ulp` 差分。
-- 循环携带依赖与位流打包：
-  - 扫描循环内切忌让 `ctz`/`rbit+clz` 进入循环携带更新链，保持固定步长累加，仅在退出路径计算一次 `ctz`。
-  - 串行解码用 `bitbuf_ops.h` 的 `kp_bitbuf_refill_tail64` 与 `kp_bitbuf_pack4_u8`/`kp_bitbuf_pack8_u8` 打包写回。
-  - 多流解码维持各流独立寄存器并展开 refill；CRC32C 硬件校验优先采用 3 路交织折半掩盖延迟。
-- 正例（Good）：主循环前将热字段加载到 C 局部变量并在退出时写回；保证热循环内无外部函数调用（不触发 `C_EXTERNAL_CALL`）且按 64B 对齐，仅冷路径保留 `noinline`；`safe`/`unsafe` 与 `twoPass` 各自独立导出。
-- 反例（Bad）：把热循环内每轮调用的助手标为 `noinline`，每轮通过结构体指针读写热字段，为降体积删掉 `twoPass` 快路径或将 `safe`/`unsafe` 强行合并。
+### 规则 3：控制代码体积、寄存器常驻与结构分离
+- **代码体积与寄存器提升**：单符号代码预算 `<= 1000 WORD`（`4 KB`）、`NOSPLIT` 栈帧 `<= 128B`；避免过度展开导致指令 cache 抖动和栈上频密 spill/reload。利用 ARM64 27 个可用 GPR，主循环前将热表基址、重复偏移和余量加载到局部变量，仅在退出或错误路径写回，严禁把 x86 在循环内反复读写结构体字段的布局照搬进 C。
+- **栈帧与编译**：默认经 `c2plan9.py` 以 `-O3` 编译（需要控栈帧或体量时传 `--opt-level auto`）；严禁手改 `c2plan9.py` 生成的 `TEXT` 栈帧头、`Pcsp` 或指令编码。
+- **结构保留与热慢分离**：保留源算法状态分派（如 `twoPass` 快/慢路径）与有效预取，不合并 `safe`/`unsafe` 独立入口；仅在极少命中的冷异常路径使用 `static __attribute__((noinline))`，热循环拷贝与匹配助手保持 `static inline`。
+- **匹配与位流写法**：单流逐字节解码先在 64 位寄存器内打包 4/8 字节再合并写入（避免逐字节 `STRB`）。超额写拷贝用 `kp_match_copy_wild16`（`offset >= 64` 走 64B NEON），精确边界走 `kp_match_copy_exact`；短匹配直走 16B 重叠写或短拷贝，不加 8B 标量先导头。串行解码用 `bitbuf_ops.h` 的 `kp_bitbuf_refill_tail64` 与 `kp_bitbuf_pack4_u8`/`kp_bitbuf_pack8_u8`，多流维持各流独立寄存器并展开 refill。
+- **跨架构 SIMD 要点**：`PSHUFB` 查表改用 `vqtbl2q`/`vqtbl4q` 或 `kp_match_expand_small_neon`；`PMOVMSKB` 改为 `kp_movemask_neon` 或 SVE 谓词。SVE 读取 16B 小表须用 `svwhilelt_b8(0, 16)` 谓词防越界。量化 `u8/i8` 点积按 `<= 16KB` 分块并独立探测 `ASIMDDP`；扫描循环内避免 `ctz`/`rbit+clz` 进入循环携带依赖链；CRC32C 优先 3 路交织，GHASH 用 `vrbitq_u8` 对齐位序，浮点归约按 `float-ulp` 差分。
+- 正例（Good）：主循环前将热字段加载到 C 局部变量并在退出时写回；保证热循环内无外部函数调用（零 `C_EXTERNAL_CALL`）且按 64B 对齐，仅冷路径保留 `noinline`；`safe`/`unsafe` 与 `twoPass` 各自独立导出。
+- 反例（Bad）：把热循环内高频助手标为 `noinline`，每轮通过结构体指针读写热字段，为降体积删掉 `twoPass` 快路径或将 `safe`/`unsafe` 强行合并。
 
 ### 规则 4：独立特性按真需求选择指令集与入口粒度
-- 滚动哈希/块匹配：若协议允许且源侧使用硬件指令，单独检测 `HWCAP` `CRC32`（不可挂在通用 SIMD 档下）；若约定要求逐字节一致则保留乘法哈希。
-- 公共前缀扫描按指令集起步（`match_ops.h`）：`kp_match_len_neon` 从偏移 0 起步 16B NEON 循环（避免 8B 头跨缓存行致 `>= 32B` 退化），`< 16B` 短尾回落 `kp_match_len_scalar`；仅 `kp_match_len_sve` 内置 8B GPR 快头。
+- 滚动哈希/块匹配：协议允许且源侧使用硬件指令时，单独检测 `HWCAP` `CRC32`（不挂在通用 SIMD 档下）；要求逐字节一致时保留乘法哈希。
+- 公共前缀扫描（`match_ops.h`）：`kp_match_len_neon` 从偏移 0 起步 16B NEON 循环（避免 8B 头跨缓存行致 `>= 32B` 退化），`< 16B` 短尾回落标量；仅 `kp_match_len_sve` 内置 8B GPR 快头。
 - 短尾叶子原语优先单调用：如校验和/短哈希同时存在块循环和短尾，优先导出完整单调用入口（如 `xxhash64-sum64`），免去小输入 Go 胶水开销。
 - SVE `whilelt/whilelo + ptest` 标志语义：`Z=1` 表示全不活跃（退出用 `BEQ`），`N=1` 表示首 lane 活跃（误写 `BMI` 在 `n=0` 死循环），边界单测必测 `n=0`。
-- 以实测为准：若宽 SIMD/SVE 在目标鲲鹏服务器上无收益，切换为紧凑零帧标量或单调用叶子 `asm2arm_build.py` ARM64 汇编实现（27-GPR）继续调优，严禁放弃汇编退回纯 Go。
+- 以实测为准：若宽 SIMD/SVE 在目标机 ABBA 实测无收益，改用 `c2plan9.py` 紧凑标量 `.s`（充分利用 27-GPR）调优，严禁放弃汇编退回纯 Go。
 
 ### 规则 5：固定种子差分与保护页要求
-- 差分测试必须使用确定性种子与切片真实 `len`（禁 `[:cap]` 越界假阴性）；所有自研汇编必须通过 `PROT_NONE` 尾保护页越界读/写验证（`go_verify_gate.py render-guard`）。
+- 差分测试使用确定性种子与切片真实 `len`（禁 `[:cap]` 越界假阴性）；所有自研汇编必须通过 `PROT_NONE` 尾保护页越界读/写验证（`go_verify_gate.py render-guard`）。

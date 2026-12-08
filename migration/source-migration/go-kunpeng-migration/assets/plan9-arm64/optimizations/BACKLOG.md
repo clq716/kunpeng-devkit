@@ -1,6 +1,6 @@
 # 算子沉淀待办台账
 
-本台账记录已收录语义契约但尚未沉淀完整独立 kernel 的算子，供后续迁移或批量沉淀 Skill 认领回填。
+> 收录已定义语义契约但尚未独立成核的算子，供迁移或算子沉淀流程认领补齐。
 
 ## 四分桶失败归类
 
@@ -35,7 +35,6 @@
 | `u64-indexed-scatter-reg` | `codec-parse` | register-resident scatter into a private output window | — |
 | `u64-shift-left-zero` | `numeric-vector` | Shift unsigned 64-bit values left with zero fill | — |
 
-## 通用独立 Kernel 补齐进展
+## 待验证独立 Kernel 候选
 
-- 第二步已将通用基础比较、向量归约、位集统计、硬件 IEEE CRC32、前缀和与十六进制编码共 19 套独立 kernel 沉淀至 `optimizations/kernels/`，`lz77-matchlen-scan` 作为别名并入 `bounded-first-difference`。
-- 剩余高复杂度编码/校验候选（`base64-encode-block`、`base64-decode-block`、`utf8-validate`）当前由 `simd-lut-codec` 与 `simd-mask-scan-loop` 骨架承接，待后续在 ARM64 真机上完成多变体差分基准后单独沉淀独立 kernel。
+- 高复杂度编码与校验候选（`base64-encode-block`、`base64-decode-block`、`utf8-validate`）当前由 `simd-lut-codec` 与 `simd-mask-scan-loop` 骨架承接，待在 ARM64 主机完成多变体差分基准后再单独沉淀独立 kernel。

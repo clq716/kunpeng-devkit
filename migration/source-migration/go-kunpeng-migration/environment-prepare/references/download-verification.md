@@ -13,7 +13,7 @@ curl -s https://api.github.com/repos/<owner>/<repo>/releases/tags/<tag> \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); print([a["name"] for a in d["assets"]]); print(d["body"])'
 ```
 
-- 仅依赖系统 Clang 时直接通过发行版包管理器安装（如 `apt install clang`），普通 Plan 9 迁移不再安装外部反编译器。
+- 常规 Plan 9 迁移直接通过发行版包管理器安装系统 Clang（如 `apt install clang`）即可。
 - Bazel 只有部分版本提供 `bazel-<ver>-linux-arm64`（4.0.0、6.0.0 有，0.24.1 没有）。
 - 若项目包含 Sonic Native 专有工具链，版本号与校验和按实际内部源码包核对，见 [native-loader-migration.md](../../source-migration-scan/references/native-loader-migration.md)。
 

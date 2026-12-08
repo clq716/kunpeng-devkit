@@ -1,4 +1,4 @@
-# Linux Syscall ABI 对照（amd64 → arm64，按需读取）
+# Linux Syscall ABI 对照（amd64 → arm64）
 
 > 仅当汇编文件包含 `SYSCALL`、`SVC` 或直接系统调用封装时读取。不适用于 Darwin/macOS。
 

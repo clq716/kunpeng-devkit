@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate compact, high-signal Function Briefs from plan9-cfg CPG output (v9.0).
+"""Generate compact, high-signal Function Briefs from plan9-cfg CPG output.
 
 Summarizes each amd64 Plan 9 assembly function for LLM routing and synthesis using
 the data-driven 3-library registry (`asset_registry.py`):
