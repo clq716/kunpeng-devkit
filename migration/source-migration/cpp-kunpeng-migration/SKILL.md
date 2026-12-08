@@ -14,7 +14,7 @@ metadata:
 - **最小侵入**：优先修改构建配置而非源码；源码修改必须有架构宏保护
 - **源码副本隔离**：先把用户指定的源码目录完整拷贝到固定工作目录，所有迁移操作只在副本上进行，原始源码目录不做任何修改
 - **子 agent 边界**：阶段 1、2 以子 agent 模式执行，子 agent **不直接向用户提问**，所有需用户决策的项以结构化"待确认项"写入中间文件，由主 agent 在阶段 3 统一提问
-- **一次性信息收集**：所有需要用户提供的信息**在阶段 3 一次性问清楚**，不在后续流程中反复打断用户
+- **一次性信息收集**：迁移前已知的待确认项在阶段 3 汇总。亲和分析中新发现、尚需单独批准或补充契约的条目按阶段 4 的约定处理
 - **子仓库优先**：存在私有仓库依赖时，优先推动子仓库完成 Kunpeng 适配后再编译主仓库
 - **阶段状态恢复**：每个阶段开始时，必须重新读取 `$WORK_DIR/migration-state.json`，并根据当前 phase 的 `skill_md` 重新读取对应执行文档（阶段 3 指向本 SKILL.md，按阶段 3 章节执行）。若当前阶段规划与 migration-state.json 记录的状态不一致，一律以 migration-state.json 中的状态为准
 
@@ -234,15 +234,15 @@ options:
 
 > **必须立即读取 [source-migration-scan/source-migration-scan.md](source-migration-scan/source-migration-scan.md) 获取完整执行步骤。**
 
-**本阶段目标**：先运行 DevKit 扫描发现源码 x86 专属问题，**扫描结束后**再根据报告结果完成构建系统配置适配与源码修改。
+**本阶段目标**：完成 DevKit 扫描和亲和分析，再按报告及专项结论完成构建配置和源码适配。
 
 > **硬性约束（严格串行，不可并行）**：
 >
 > 阶段 4 内部分为**三个不可并行的子步骤，按编号顺序执行**：
 >
-> 1. **4.1 DevKit 扫描**（门控步骤）：必须先完成 DevKit 扫描并生成报告，**在此期间不得进行任何源码或构建配置修改**
-> 2. **4.1.5 Affinity Analyze 专项分析**：在 4.1 结束后、4.2 开始前执行，入口为 `affinity-analyze/affinity-analyze.md`；只分析页大小硬编码、CacheLine 大小硬编码、packed 结构体与原子操作混用三类问题，**不修改任何源码或构建配置**。该步骤失败不中止阶段 4，但不得基于失败的结果做任何修改
-> 3. **4.2 构建配置 + 源码适配**：**必须等待 4.1 扫描和 4.1.5 专项分析结束后**，根据扫描报告的指导再开始修改。扫描报告会明确指出哪些文件存在 x86 专属问题及修改建议，直接指导 4.2 的修改范围和优先级
+> 1. **4.1 DevKit 扫描与汇总（门控步骤）**。必须先完成 DevKit 扫描并生成报告和摘要。扫描与汇总期间不得修改源码或构建配置。
+> 2. **4.1.6 亲和专项分析（只读）**。DevKit 报告生成后、4.2 开始前，调用 [亲和分析子 Skill](affinity-analysis/SKILL.md)，预判 ARM 构建路径、复核 x86 分支误报，并分析页大小硬编码、CacheLine 大小硬编码和 packed 结构体原子访问问题。此步骤不得修改源码或构建配置。若某项分析失败，记录原因并跳过该项后续改动，阶段 4 继续执行。
+> 3. **4.2 构建配置与源码适配**。等待 DevKit 扫描和 4.1.6 分析结束后，先根据 DevKit 报告和有效的亲和分析结论完成常规适配，再在 4.2.8 执行亲和专项改造，复查并补齐 ARM 占位实现，处理符合条件的内存与数据对齐、errno 与返回值、无锁队列内存序和指针生命周期问题。
 >
 > **不可并行的原因**：DevKit 扫描结果对后续修改有**直接指导作用**——它会定位需要修改的源文件、指出问题类型（内联汇编 / intrinsics / 头文件 / 类型大小等）、给出修改建议。如果先修改再扫描，可能遗漏问题或做重复/冲突修改。因此**必须先等扫描结束、拿到报告，再开始源码和构建适配**。
 >
@@ -269,7 +269,7 @@ options:
 - **阻塞性问题**：遇到代码仓权限、依赖库版本严重不符、编译环境严重不符等阻塞性问题时，停止自动修复并**必须向用户提问**，请用户选择处理方案（详见 sourcecode-build-verify.md 2.1 节）
 - **报告目录不存在**：回到阶段 4 重新执行 DevKit 扫描，不得跳过
 
-**阶段 5 编译成功后**，把 phase 5 置为 `completed`、写入 `timeline[]` 阶段 5 的 `end_time`，进入阶段 6。
+**阶段 5 编译成功并记录专项验证结果后**，把 phase 5 置为 `completed`、写入 `timeline[]` 阶段 5 的 `end_time`，进入阶段 6。亲和分析中的候选、验证缺项和失败继续带入总结。
 
 ---
 
@@ -300,6 +300,7 @@ options:
 | `environment-prepare` | [environment-prepare.md](environment-prepare/environment-prepare.md) | 阶段 1 子 Skill：环境检测与编译环境准备（含输入/输出契约、待确认项格式） |
 | `dependency-analysis` | [dependency-analysis.md](dependency-analysis/dependency-analysis.md) | 阶段 2 子 Skill：依赖分析与 Kunpeng 兼容性探测（含输入/输出契约、待确认项/待切换清单格式） |
 | `source-migration-scan` | [source-migration-scan.md](source-migration-scan/source-migration-scan.md) | 阶段 4 子 Skill：源码迁移扫描与适配（含输入/输出契约、AI Migration Tool 获取与扫描流程） |
+| `affinity-analysis` | [SKILL.md](affinity-analysis/SKILL.md) | 由主 agent 在阶段 4 的 4.1.6、4.2.8 调用，阶段 5 验证并收敛，阶段 6 汇总 |
 | `sourcecode-build-verify` | [sourcecode-build-verify.md](sourcecode-build-verify/sourcecode-build-verify.md) | 阶段 5 子 Skill：编译验证与循环修复（含 build-error-quickfix 速查表、migration-cases 案例库） |
 | `migration-summary` | [migration-summary.md](migration-summary/migration-summary.md) | 阶段 6 子 Skill：迁移总结报告生成与 patch 导出（含各阶段时长统计、修改文件清单、重要提示、patch 生成排除二进制） |
 

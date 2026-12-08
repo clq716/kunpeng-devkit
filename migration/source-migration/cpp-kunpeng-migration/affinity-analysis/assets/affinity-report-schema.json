@@ -1,0 +1,350 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "affinity-report-schema.json",
+  "title": "Affinity Analyze Report",
+  "description": "唯一字段契约（1.2）。业务约束与 scripts/affinity_report.py 的 V1~V12 逐条对应；路径逃逸、汇总计数、交叉引用等无法用 Schema 表达的部分只在脚本中校验。两者对同一输入必须给出相同结论。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "generated_at", "project_root", "execution_status", "error",
+    "rules_executed", "rules_failed", "l3_128b_requested", "scan_coverage",
+    "summary", "findings", "cacheline_locations"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.2" },
+    "generated_at": { "type": "string", "minLength": 1 },
+    "project_root": { "type": "string", "minLength": 1 },
+    "execution_status": { "enum": ["completed", "partial", "failed"] },
+    "error": { "type": "string" },
+    "rules_executed": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/rule" } },
+    "rules_failed": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/rule" } },
+    "l3_128b_requested": { "type": "boolean" },
+    "scan_coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "files_found", "files_read", "files_failed", "unreadable_files", "grep_errors",
+        "coverage_complete", "excluded_dirs", "r1_p1", "r1_p2", "r1_p3_skipped",
+        "r2", "r3_packed", "r3_atomic"
+      ],
+      "properties": {
+        "files_found": { "type": "integer", "minimum": 0 },
+        "files_read": { "type": "integer", "minimum": 0 },
+        "files_failed": { "type": "integer", "minimum": 0 },
+        "unreadable_files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "reason"],
+            "properties": {
+              "file": { "$ref": "#/$defs/relpath" },
+              "reason": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "grep_errors": { "type": "integer", "minimum": 0 },
+        "coverage_complete": { "type": "boolean" },
+        "excluded_dirs": { "type": "array", "items": { "type": "string" } },
+        "r1_p1": { "type": "integer", "minimum": 0 },
+        "r1_p2": { "type": "integer", "minimum": 0 },
+        "r1_p3_skipped": { "type": "integer", "minimum": 0 },
+        "r2": { "type": "integer", "minimum": 0 },
+        "r3_packed": { "type": "integer", "minimum": 0 },
+        "r3_atomic": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["confirmed", "suspect", "excluded", "auto_modifiable", "pending_user_confirmation"],
+      "properties": {
+        "confirmed": { "type": "integer", "minimum": 0 },
+        "suspect": { "type": "integer", "minimum": 0 },
+        "excluded": { "type": "integer", "minimum": 0 },
+        "auto_modifiable": { "type": "integer", "minimum": 0 },
+        "pending_user_confirmation": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "cacheline_locations": { "type": "array", "items": { "$ref": "#/$defs/location" } }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "execution_status": { "const": "completed" } } },
+      "then": { "properties": { "rules_failed": { "maxItems": 0 }, "rules_executed": { "minItems": 3 } } }
+    },
+    {
+      "if": { "properties": { "execution_status": { "const": "partial" } } },
+      "then": { "properties": { "rules_failed": { "minItems": 1 }, "rules_executed": { "minItems": 1 }, "error": { "minLength": 1 } } }
+    },
+    {
+      "if": { "properties": { "execution_status": { "const": "failed" } } },
+      "then": { "properties": { "rules_executed": { "maxItems": 0 }, "findings": { "maxItems": 0 }, "cacheline_locations": { "maxItems": 0 }, "error": { "minLength": 1 } } }
+    },
+    {
+      "$comment": "C1：扫描覆盖不完整时，执行状态不得为 completed",
+      "if": { "properties": { "scan_coverage": { "properties": { "coverage_complete": { "const": false } } } } },
+      "then": { "properties": { "execution_status": { "enum": ["partial", "failed"] } } }
+    },
+    {
+      "$comment": "C2：files_read + files_failed = files_found",
+      "properties": { "scan_coverage": { "type": "object" } }
+    },
+    {
+      "if": { "properties": { "l3_128b_requested": { "const": true } } },
+      "then": {
+        "properties": {
+          "cacheline_locations": {
+            "items": {
+              "properties": {
+                "evaluate_reason": { "minLength": 1 },
+                "impact_scope": { "minLength": 1 },
+                "suggested_direction": { "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "rule": { "enum": ["PORT-PAGESIZE-001", "PORT-CACHELINE-004", "PORT-PACKED-005"] },
+    "relpath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?![A-Za-z][A-Za-z0-9+.\\-]*://)(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))"
+    },
+    "check4": { "enum": ["not_applicable", "not_run", "passed", "failed"] },
+    "impact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "line"],
+      "properties": {
+        "file": { "$ref": "#/$defs/relpath" },
+        "line": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "finding_id", "rule_id", "verdict", "file", "line", "symbol", "evidence", "reason",
+        "missing_evidence", "suggested_action", "impact_locations", "fix_plan",
+        "auto_modifiable", "needs_user_confirmation", "confirmation_status", "change_authorization",
+        "requires_platform_check", "platform_evidence", "modification_status", "modified_files",
+        "modification_note", "rescan_status", "target_run_status"
+      ],
+      "properties": {
+        "finding_id": { "type": "string", "pattern": "^AA-R[123]-[0-9]{3,}$" },
+        "rule_id": { "$ref": "#/$defs/rule" },
+        "verdict": { "enum": ["confirmed", "suspect", "excluded"] },
+        "file": { "$ref": "#/$defs/relpath" },
+        "line": { "type": "integer", "minimum": 1 },
+        "symbol": { "type": "string", "minLength": 1 },
+        "evidence": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 },
+        "missing_evidence": { "type": "string" },
+        "suggested_action": { "type": "string" },
+        "impact_locations": { "type": "array", "items": { "$ref": "#/$defs/impact" } },
+        "fix_plan": { "enum": ["none", "r1_runtime_pagesize", "r3_plan_a", "r3_plan_b"] },
+        "auto_modifiable": { "type": "boolean" },
+        "needs_user_confirmation": { "type": "boolean" },
+        "confirmation_status": { "enum": ["not_required", "pending", "approved", "rejected"] },
+        "change_authorization": { "enum": ["none", "auto", "user_approved"] },
+        "requires_platform_check": { "type": "boolean" },
+        "platform_evidence": { "type": "string" },
+        "modification_status": { "enum": ["not_applicable", "not_started", "deferred", "applied", "failed", "skipped"] },
+        "modified_files": { "type": "array", "items": { "$ref": "#/$defs/relpath" } },
+        "modification_note": { "type": "string" },
+        "rescan_status": { "$ref": "#/$defs/check4" },
+        "target_run_status": { "$ref": "#/$defs/check4" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "rule_id": { "const": "PORT-PAGESIZE-001" } } },
+          "then": { "properties": { "finding_id": { "pattern": "^AA-R1-" }, "fix_plan": { "enum": ["none", "r1_runtime_pagesize"] } } }
+        },
+        {
+          "$comment": "V1：R2 默认不修改",
+          "if": { "properties": { "rule_id": { "const": "PORT-CACHELINE-004" } } },
+          "then": {
+            "properties": {
+              "finding_id": { "pattern": "^AA-R2-" },
+              "auto_modifiable": { "const": false },
+              "fix_plan": { "const": "none" },
+              "modification_status": { "const": "not_applicable" },
+              "needs_user_confirmation": { "const": false },
+              "confirmation_status": { "const": "not_required" },
+              "change_authorization": { "const": "none" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "rule_id": { "const": "PORT-PACKED-005" } } },
+          "then": { "properties": { "finding_id": { "pattern": "^AA-R3-" }, "fix_plan": { "enum": ["none", "r3_plan_a", "r3_plan_b"] } } }
+        },
+        {
+          "$comment": "V2：非 confirmed 不得修改，且不需目标机确认",
+          "if": { "properties": { "verdict": { "enum": ["suspect", "excluded"] } } },
+          "then": {
+            "properties": {
+              "auto_modifiable": { "const": false },
+              "fix_plan": { "const": "none" },
+              "modification_status": { "const": "not_applicable" },
+              "needs_user_confirmation": { "const": false },
+              "confirmation_status": { "const": "not_required" },
+              "change_authorization": { "const": "none" },
+              "requires_platform_check": { "const": false }
+            }
+          }
+        },
+        {
+          "$comment": "V3：confirmed 必须标记需目标机确认，并列出至少 1 处影响位置",
+          "if": { "properties": { "verdict": { "const": "confirmed" } } },
+          "then": {
+            "properties": {
+              "requires_platform_check": { "const": true },
+              "impact_locations": { "minItems": 1 }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "verdict": { "const": "suspect" } } },
+          "then": { "properties": { "missing_evidence": { "minLength": 1, "pattern": "\\S" } } }
+        },
+        {
+          "if": { "properties": { "verdict": { "const": "confirmed" } } },
+          "then": { "properties": { "suggested_action": { "minLength": 1, "pattern": "\\S" } } }
+        },
+        {
+          "$comment": "V4：需要用户确认时不得自动修改；确认状态与授权一致",
+          "if": { "properties": { "needs_user_confirmation": { "const": true } } },
+          "then": {
+            "properties": {
+              "auto_modifiable": { "const": false },
+              "confirmation_status": { "enum": ["pending", "approved", "rejected"] },
+              "change_authorization": { "enum": ["none", "user_approved"] }
+            }
+          },
+          "else": {
+            "properties": {
+              "confirmation_status": { "const": "not_required" },
+              "change_authorization": { "enum": ["none", "auto"] }
+            }
+          }
+        },
+        {
+          "$comment": "V6：方案 B 永不自动修改，必须由用户确认",
+          "if": { "properties": { "fix_plan": { "const": "r3_plan_b" } } },
+          "then": { "properties": { "auto_modifiable": { "const": false }, "needs_user_confirmation": { "const": true } } }
+        },
+        {
+          "$comment": "V5：自动修改准入",
+          "if": { "properties": { "auto_modifiable": { "const": true } } },
+          "then": {
+            "properties": {
+              "verdict": { "const": "confirmed" },
+              "fix_plan": { "enum": ["r1_runtime_pagesize", "r3_plan_a"] },
+              "needs_user_confirmation": { "const": false },
+              "change_authorization": { "const": "auto" }
+            }
+          }
+        },
+        {
+          "$comment": "V4b：已批准即用户授权，未批准时不得声称用户授权",
+          "if": { "properties": { "confirmation_status": { "const": "approved" } } },
+          "then": { "properties": { "change_authorization": { "const": "user_approved" } } },
+          "else": { "properties": { "change_authorization": { "enum": ["none", "auto"] } } }
+        },
+        {
+          "$comment": "V7：进入修改流程要求 confirmed 且有修改方案",
+          "if": { "properties": { "modification_status": { "enum": ["not_started", "deferred", "applied", "failed", "skipped"] } } },
+          "then": { "properties": { "verdict": { "const": "confirmed" }, "fix_plan": { "enum": ["r1_runtime_pagesize", "r3_plan_a", "r3_plan_b"] } } }
+        },
+        {
+          "if": { "properties": { "fix_plan": { "enum": ["r1_runtime_pagesize", "r3_plan_a", "r3_plan_b"] } } },
+          "then": { "properties": { "modification_status": { "enum": ["not_started", "deferred", "applied", "failed", "skipped"] } } },
+          "else": { "properties": { "modification_status": { "const": "not_applicable" } } }
+        },
+        {
+          "$comment": "V8：applied 必须有授权（自动准入或用户批准）",
+          "if": { "properties": { "modification_status": { "const": "applied" } } },
+          "then": {
+            "properties": { "modified_files": { "minItems": 1 } },
+            "anyOf": [
+              { "properties": { "change_authorization": { "const": "auto" }, "auto_modifiable": { "const": true } } },
+              { "properties": { "change_authorization": { "const": "user_approved" }, "confirmation_status": { "const": "approved" } } }
+            ]
+          },
+          "else": { "properties": { "modified_files": { "maxItems": 0 } } }
+        },
+        {
+          "$comment": "V9：状态组合一致性",
+          "allOf": [
+            {
+              "if": { "properties": { "modification_status": { "const": "deferred" } } },
+              "then": { "properties": { "confirmation_status": { "const": "pending" } } }
+            },
+            {
+              "if": { "properties": { "confirmation_status": { "const": "pending" } } },
+              "then": { "properties": { "modification_status": { "const": "deferred" } } }
+            },
+            {
+              "if": { "properties": { "confirmation_status": { "const": "rejected" } } },
+              "then": { "properties": { "modification_status": { "const": "skipped" } } }
+            },
+            {
+              "if": { "properties": { "modification_status": { "enum": ["failed", "skipped"] } } },
+              "then": { "properties": { "modification_note": { "minLength": 1, "pattern": "\\S" } } }
+            },
+            {
+              "if": { "properties": { "modification_status": { "const": "not_started" } } },
+              "then": {
+                "anyOf": [
+                  { "properties": { "auto_modifiable": { "const": true } } },
+                  { "properties": { "confirmation_status": { "const": "approved" } } }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "$comment": "V10：验证状态的前提",
+          "if": { "properties": { "rescan_status": { "enum": ["passed", "failed"] } } },
+          "then": { "properties": { "modification_status": { "const": "applied" } } }
+        },
+        {
+          "if": { "properties": { "target_run_status": { "enum": ["passed", "failed"] } } },
+          "then": { "properties": { "platform_evidence": { "minLength": 1, "pattern": "\\S" } } }
+        },
+        {
+          "$comment": "F1：目标机运行结论只能出现在 confirmed 条目",
+          "if": { "properties": { "target_run_status": { "enum": ["passed", "failed"] } } },
+          "then": { "properties": { "verdict": { "const": "confirmed" } } }
+        }
+      ]
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "finding_id", "file", "line", "symbol", "current_usage", "usage_form",
+        "related_refs", "evaluate_reason", "impact_scope", "suggested_direction"
+      ],
+      "properties": {
+        "finding_id": { "type": "string", "pattern": "^AA-R2-[0-9]{3,}$" },
+        "file": { "$ref": "#/$defs/relpath" },
+        "line": { "type": "integer", "minimum": 1 },
+        "symbol": { "type": "string", "minLength": 1 },
+        "current_usage": { "enum": ["alignas", "padding", "stride", "allocation", "other"] },
+        "usage_form": { "enum": ["compile_time", "runtime"] },
+        "related_refs": { "type": "array", "items": { "type": "string" } },
+        "evaluate_reason": { "type": "string" },
+        "impact_scope": { "type": "string" },
+        "suggested_direction": { "type": "string" }
+      }
+    }
+  }
+}

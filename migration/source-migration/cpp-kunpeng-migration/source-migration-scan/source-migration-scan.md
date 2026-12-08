@@ -170,7 +170,7 @@ SCAN_RC=${PIPESTATUS[0]}
 
 | DevKit 问题修改级别 | 修改策略 |
 | --- | --- |
-| 规则项（Rule） | **必须**采用 DevKit 扫描报告中的建议进行修改，不可跳过 |
+| 规则项（Rule） | 必须逐条处理。按 4.1.6 有证据关闭的 x86 分支误报保留处置记录，其余仍按 DevKit 建议修改 |
 | 建议项（Suggestion） | 逐条评估 DevKit 建议：可安全替换的直接替换；无法确定影响的将处置决定（替换/不替换及理由）记录到 `$WORK_DIR/reports/user_decisions.txt`，禁止静默跳过 |
 
 **报告中常见问题类型（PortingCategory）及对应修改级别：**
@@ -189,7 +189,7 @@ SCAN_RC=${PIPESTATUS[0]}
 
 ### 4.1.5 获取替换建议（处理报告条目前的必经步骤）
 
-> **执行要求**：处理报告条目前，按以下步骤确定每个条目的替换内容；Suggestion 已含明确替换接口名的条目直接采用并进入 4.2 对应小节，**禁止跳过条目**。
+> **执行要求**：完成 4.1.6 后，对仍需适配的报告条目按以下步骤确定替换内容。Suggestion 已含明确替换接口名时进入 4.2 对应小节。
 
 **步骤 1 — 检查 Suggestion**：读取 `devkit_summary.json` / `summary.txt` 中条目的 Suggestion 字段；含明确替换接口名时采用，不含则进入步骤 2。
 
@@ -222,13 +222,30 @@ ls "$DEVKIT_REPORT_DIR"/*_en.json
 - **无对应清单留痕**：将「位置（文件+行号）、问题类型（函数/头文件/编译选项/汇编）、处置方式（宏隔离保留 x86 路径/降级实现/禁用分支）」汇总记录到 `$WORK_DIR/reports/no_replacement.txt`，供用户事后审计哪些功能被降级或禁用。
 - **核心功能须用户确认**：确认无对应的功能点属于核心功能（非可选的性能优化路径）时，**必须向用户提问**确认处置方式（保留 x86 路径仅在 x86 可用 / 降级实现 / 禁用该功能），不得由 agent 自行选择禁用。
 
+### 4.1.6 亲和分析（修改前，只读）
+
+DevKit 扫描和汇总完成后，由主 agent 读取 [affinity-analysis/SKILL.md](../affinity-analysis/SKILL.md)，使用本任务的 `PROJECT_ROOT` 源码副本与 `WORK_DIR`。主流程的 `SKILL_DIR` 仍指向主 Skill，子模块文档中的 `SKILL_DIR` 在本次调用中对应 `AFFINITY_DIR="$SKILL_DIR/affinity-analysis"`。本节及 4.2.8 即子模块的流水线接入点，复用已有 DevKit 报告，不重复执行独立轨道的环境准备、源码复制或 DevKit 扫描。
+
+1. **跨架构预判**：运行以下命令，按子模块 §5.1～5.2、§6.1 复核 `kind=dualarch` 的候选。只对有证据的目标文件或具体 x86 分支关闭对应误报，按文件/分支位置留痕于预判工作集的 `decision` 与 `identified_issues`。文件含 ARM 分支不构成整文件排除依据，构建路径不明时保留 DevKit 条目；原始扫描报告保留。占位项留到 4.2.8。
+
+   ```bash
+   AFFINITY_DIR="$SKILL_DIR/affinity-analysis"
+   python3 "$AFFINITY_DIR/scripts/scan_dualarch.py" \
+     --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
+     --out "$WORK_DIR/reports/dualarch-pre-workset.json"
+   ```
+
+2. **内存及数据对齐**：执行 [对齐专项分析](../affinity-analysis/references/affinity-analyze.md) 的只读流程。该文档所称的「阶段 4.1.5」在本主流程对应本节。将用户的排除目录传给候选收集命令，生成并校验 `$WORK_DIR/reports/affinity-analyze/affinity_report.json` 和对应 Markdown 报告。CacheLine 按现有规则仅列位置和风险。
+
+DevKit 即使零命中也执行本节与 4.2.8。某专项缺失或失败时，记录原因并跳过受影响的专项改动，保留常规迁移及其他可执行专项；缺失报告不能记作零命中。三个 Python 扫描器未提供用户排除目录参数，语义判定和改动仍须遵守用户范围，保留原始候选及排除处置记录。
+
 ## 4.2 源码/构建适配修改
 
 扫描完成后，按以下顺序进行源码与构建配置适配。所有修改须遵循**双架构兼容**原则：修改后 x86 和 kunpeng 均能正常编译，不删除任何原有的 x86 实现。
 
 > **最小修改原则（强制，迁移前后文件内容不得缺失）**：
 >
-> 1. **只改报告条目指向的位置**：仅修改扫描报告条目指向的代码行及为其编译所需的构建配置，不重排、不重构、不"顺手"清理无关代码，不整文件重写。
+> 1. **只改报告条目指向的位置**：仅修改 DevKit 报告或 4.2.8 专项结论指向的代码及其必要依赖，不重排、不重构、不"顺手"清理无关代码，不整文件重写。
 > 2. **禁止以删除代替迁移**：x86 专属内容（intrinsics、内联汇编、专有头文件、MKL 调用）一律用架构宏隔离保留原实现；无 aarch64 对应实现的功能，用 `#if defined(__x86_64__)` 保留原路径 + `#else` 分支给出降级实现或 `/* TODO: aarch64 无对应，暂走 x86 禁用 */`，**不得直接删除函数、调用点、代码块或整个文件**。
 > 3. **结果复核**：迁移后单文件行数不应大幅缩减（仅允许减少被替换的行）；完成后按 4.3.4 用 `git diff --numstat` 复核，出现"删除行远多于新增行"的文件必须回查是否误删内容。
 
@@ -237,7 +254,8 @@ ls "$DEVKIT_REPORT_DIR"/*_en.json
 > 2. 4.1.5（获取替换建议）— 处理报告条目前执行：Suggestion 无明确替换接口名的条目，按步骤依次加载 `*_en.json` 报告、patch 兜底、规则库映射，形成替换内容后再修改
 > 3. 4.2.0（安装 avx2ki KSL 库）— **仅当报告中存在 `INTRINSICS_LIBRARY`（avx2ki_option）或 `INTRINSICS` 类型的 Rule 级别问题，且用户在阶段 2 选择鲲鹏方案 KSL/avx2ki 时执行**；若用户选择开源 NEON 方案则跳过 KSL 安装，改走 4.2.0-alt
 > 4. 4.2.1（aarch64 全局编译选项）— 编译前必做基础配置
-> 5. 4.2.2 ~ 4.2.7 按 DevKit 扫描报告逐条处理源码问题（Rule 级别优先）
+> 5. 4.2.2 ~ 4.2.7 按 DevKit 扫描报告和 4.1.6 的处置结论处理源码问题（Rule 级别优先）
+> 6. 4.2.8 在常规适配应用到副本后执行专项改造
 
 > **规则检索总入口**：全部"头文件替换 + 编译选项替换"规则按「DevKit 扫描分类 × 用户决策（`AVX_STRATEGY`/`MKL_STRATEGY`）× 修改级别（Rule/Suggestion）」交叉索引，必须读取 [references/header-compiler-option-rules.md](./references/header-compiler-option-rules.md)；命中规则类别后打开对应锚点文档获取完整模板。
 
@@ -534,6 +552,8 @@ uint32_t host_val    = ntohl(network_val); // 网络序 → 主机序
 
 ### 4.2.7 处理内存对齐假设（`memory align` 类型）
 
+先对照 4.1.6 的确认条目、`impact_locations` 和 `cacheline_locations`。重叠的页大小和 packed 原子问题统一交 4.2.8，CacheLine 只记录位置；未与专项重叠的常规对齐条目按本节处理。
+
 **问题定位**：报告标记了使用对齐相关 API 或假设特定对齐的代码。
 
 **ARM 对齐规则**：ARM 架构对未对齐内存访问更为敏感（某些指令要求严格对齐），而 x86 通常容忍未对齐访问。
@@ -558,9 +578,24 @@ void* buf = aligned_alloc(16, size);  // C11 标准，x86 和 ARM 均支持
 
 ***
 
+### 4.2.8 执行亲和专项改造
+
+对于已完成常规适配的源码副本，设置 `AFFINITY_DIR="$SKILL_DIR/affinity-analysis"`，复用 [子模块入口](../affinity-analysis/SKILL.md) 的判定、分级和报告约定。按以下顺序执行：
+
+1. **跨架构与占位实现**：重新运行 `python3 "$AFFINITY_DIR/scripts/scan_dualarch.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"`，使用默认 `reports/dualarch-workset.json`。在当前源码上复核前置误报结论，按 §5.3、§6.2 处理常规适配后剩余或新出现的 ARM 占位；保留没有可靠参考实现的待确认项。
+2. **内存及数据对齐**：在当前源码上重新核对 4.1.6 的有效报告与改动位置。按 [对齐分析 §6](../affinity-analysis/references/affinity-analyze.md#6-交给后续步骤的内容) 处理符合准入的页大小和 packed 原子条目，使用 `affinity_report.py set` 回写结果。packed 方案 B 只有逐项获得用户明确批准并经 `approve` 回写后才应用。未批准的条目保持待确认。
+3. **系统调用、内存序与指针生命周期**：在前述改动后执行以下命令，按子模块 S7、M2～M4 和 §6 逐项判定 errno/返回值候选及并发内存 A/B/C 分级，只应用规则允许的修改。
+
+   ```bash
+   python3 "$AFFINITY_DIR/scripts/scan_errno.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"
+   python3 "$AFFINITY_DIR/scripts/scan_memaffinity.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"
+   ```
+
+同一位置由主 agent 串行处理并复核，已有等价修改直接记录。专项发现的 `confirm`、`needs-context`、候选和未获批准项留给报告，不影响其他可处理项；会阻塞原有迁移目标的项仍按主流程处置。按子模块 §7 回写三个工作集与 `identified_issues`，本次实际修改留痕供阶段 5 验证。恢复任务时先读取已有记录和当前 diff，避免覆盖已处理的工作集或重复应用修改。
+
 ## 4.3 修改完整性验证
 
-全部报告条目处理完毕后，执行以下检查，确认没有遗漏：
+全部报告条目处理完毕后执行以下检查。将残留命中与 4.1.6、4.2.8 的分支证据核对，保留已确认不参与 ARM 构建的原生 x86 路径。
 
 ### 4.3.1 残留 x86 专属头文件检查
 
@@ -654,6 +689,7 @@ grep -rEn "\bmkl_[a-zA-Z_0-9]+\b|\bMKL_(INT|UINT64|LONG|Complex8|Complex16)\b|#i
 
 - [ ] **4.2.6** 所有 `type size` 类型问题已改用明确宽度类型（`int32_t`、`int64_t` 等）
 - [ ] **4.2.7** 所有 `memory align` 类型问题已排查并处理（使用 `aligned_alloc` 或带 `u` 后缀的加载指令）
+- [ ] **4.1.6 / 4.2.8** 已执行亲和分析与专项改造，记录实际修改、候选及未完成原因，供阶段 5 验证
 - [ ] 残留检查通过（`grep` 无遗漏的未保护 x86 头文件和 intrinsics 调用；无未替换且未隔离的 MKL 专有扩展符号残留，见 4.3.3）
 - [ ] 修改清单已记录到 `$WORK_DIR/reports/source_changes.txt`
 - [ ] 最小修改原则复核通过：`git diff --numstat` 无"删除行 > 新增行"告警文件（或已逐一回查确认仅删除了被替换行）；x86 代码路径与无 aarch64 对应的功能点均以宏隔离保留，未被删除

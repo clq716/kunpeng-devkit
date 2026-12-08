@@ -162,6 +162,10 @@ patch 文件保存到：`$WORK_DIR/output/migration.patch`
 
 > 若某来源文件缺失，可同时基于本次迁移上下文（各阶段已读报告与对话记录）补充，但不得编造数据；上下文也无法确认时再标注"未执行"。
 
+在「迁移过程摘要」中补充亲和结果。读取 4.1.6 的误报处置、`reports/*_fix_list.txt` 和阶段 5 的 `reports/affinity-verification.md`。收敛成功后可引用 `devkit_summary.json` 中的亲和计数（位于 `categories` 或 `enhancement_counters`），与 DevKit 原始扫描统计分开。跨阶段的同一改动只计一次，已修改与已验证分别记录。
+
+对齐专项使用 `python3 "$SKILL_DIR/affinity-analysis/scripts/affinity_report.py" summary "$WORK_DIR/reports/affinity-analyze/affinity_report.json"` 读取摘要。链接 Markdown 报告里的 CacheLine 位置、候选与待确认项，未执行、部分完成或校验失败按实际状态说明。在「建议关注」中列出尚未闭环的专项，包括待补验证的架构。
+
 ---
 
 ## 7. 生成总结报告
