@@ -1,0 +1,53 @@
+/* Host scalar differential & PROT_NONE guard-page verification harness template. */
+#define _GNU_SOURCE
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+/* Include scalar kernel source under test */
+#include "${SCALAR_SRC}"
+
+typedef struct {
+    void *base;
+    size_t total_len;
+    uint8_t *rw_page;
+    size_t page_size;
+} guarded_buf_t;
+
+static guarded_buf_t alloc_guarded(size_t min_bytes) {
+    long ps = sysconf(_SC_PAGESIZE);
+    size_t page = (ps > 0) ? (size_t)ps : 4096u;
+    size_t rw_pages = (min_bytes + page - 1u) / page;
+    if (rw_pages == 0u) rw_pages = 1u;
+    size_t total = (rw_pages + 2u) * page;
+    void *mem = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(mem != MAP_FAILED);
+    assert(mprotect(mem, page, PROT_NONE) == 0);
+    assert(mprotect((uint8_t *)mem + (rw_pages + 1u) * page, page, PROT_NONE) == 0);
+    guarded_buf_t g;
+    g.base = mem;
+    g.total_len = total;
+    g.rw_page = (uint8_t *)mem + page;
+    g.page_size = rw_pages * page;
+    return g;
+}
+
+static void free_guarded(guarded_buf_t g) {
+    munmap(g.base, g.total_len);
+}
+
+/* Tail-aligned pointer: ends exactly at the PROT_NONE upper guard page boundary. */
+static uint8_t *tail_ptr(guarded_buf_t g, size_t n) {
+    return g.rw_page + (g.page_size - n);
+}
+
+/* Head-aligned pointer: begins right after the PROT_NONE lower guard page boundary. */
+static uint8_t *head_ptr(guarded_buf_t g) {
+    return g.rw_page;
+}
+
+${TEST_BODY}

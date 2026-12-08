@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""Five-gate quality verifier for candidate staging asset bundles.
+
+Gates:
+  1. Shadow Registry `asset_registry.py validate --strict` + sanitize_audit.py
+  2. Full-tier compilation via c2plan9.py + `go tool asm`
+  3. Host scalar PROT_NONE guard-page safety check
+  4. Shadow Registry full routing collision regression (0 hijacks on existing ops)
+  5. Optional/required remote Kunpeng 920B (SVE) real-hardware differential,
+     PROT_NONE, and ABBA (including new-vs-old challenge for perf_tier_upgrade)
+
+Python 3.9+ stdlib only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+from typing import Any, Dict, List, Optional, Tuple
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import oracle_extractor  # noqa: E402
+import remote_arm64_verify  # noqa: E402
+import sanitize_audit  # noqa: E402
+import target_bridge  # noqa: E402
+
+NEGATIVE_ROUTING_PROBES = [
+    {"go_name": "OrderItems"},
+    {"go_name": "Standardize"},
+    {"go_name": "HexDecode"},
+    {"go_name": "ProcessRequest"},
+    {"go_name": "FormatTimestamp"},
+]
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def merge_isa_mapping_csv(base_csv: Path, delta_csv: Path) -> Tuple[int, int]:
+    """Merge delta rows into base isa-mapping.csv deduplicating by row tuple."""
+    existing_rows: List[List[str]] = []
+    header: List[str] = []
+    seen = set()
+
+    if base_csv.is_file():
+        with base_csv.open("r", encoding="utf-8", newline="") as f:
+            rows = list(csv.reader(f))
+        if rows:
+            header = rows[0]
+            for r in rows[1:]:
+                if any(cell.strip() for cell in r):
+                    key = tuple(c.strip() for c in r[:2])
+                    if key not in seen:
+                        seen.add(key)
+                        existing_rows.append(r)
+
+    added = 0
+    with delta_csv.open("r", encoding="utf-8", newline="") as f:
+        drows = list(csv.reader(f))
+    if not drows:
+        return 0, len(existing_rows)
+
+    start_idx = 0
+    if header and [c.strip().lower() for c in drows[0][:2]] == [c.strip().lower() for c in header[:2]]:
+        start_idx = 1
+    elif not header:
+        header = drows[0]
+        start_idx = 1
+
+    for r in drows[start_idx:]:
+        if not any(cell.strip() for cell in r):
+            continue
+        key = tuple(c.strip() for c in r[:2])
+        if key not in seen:
+            seen.add(key)
+            existing_rows.append(r)
+            added += 1
+
+    base_csv.parent.mkdir(parents=True, exist_ok=True)
+    with base_csv.open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        if header:
+            w.writerow(header)
+        w.writerows(existing_rows)
+    return added, len(existing_rows)
+
+
+def merge_playbooks_index(base_idx: Path, delta_idx: Path) -> int:
+    base_doc = json.loads(base_idx.read_text(encoding="utf-8")) if base_idx.is_file() else {"playbooks": []}
+    delta_doc = json.loads(delta_idx.read_text(encoding="utf-8"))
+    by_id = {p["id"]: p for p in base_doc.get("playbooks", []) if isinstance(p, dict) and p.get("id")}
+    added = 0
+    for pb in delta_doc.get("playbooks", []):
+        if isinstance(pb, dict) and pb.get("id"):
+            if pb["id"] not in by_id:
+                added += 1
+            by_id[pb["id"]] = pb
+    base_doc["playbooks"] = [by_id[k] for k in sorted(by_id.keys())]
+    base_idx.parent.mkdir(parents=True, exist_ok=True)
+    base_idx.write_text(json.dumps(base_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return added
+
+
+def overlay_payload_onto_assets(payload_dir: Path, dst_assets: Path) -> List[str]:
+    """Overlay payload files onto an assets/plan9-arm64 copy cleanly."""
+    touched: List[str] = []
+    for src in sorted(p for p in payload_dir.rglob("*") if p.is_file()):
+        rel = src.relative_to(payload_dir).as_posix()
+        dst = dst_assets / rel
+        if rel == "atoms/isa-mapping.csv":
+            merge_isa_mapping_csv(dst, src)
+        elif rel == "optimizations/playbooks/index.json":
+            merge_playbooks_index(dst, src)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        touched.append(rel)
+    return touched
+
+
+def _synthesize_probe_for_operator(op_doc: Dict[str, Any]) -> Dict[str, Any]:
+    rules = op_doc.get("match_rules") or {}
+    go_sig = op_doc.get("go_sig") or ""
+    go_name = ""
+    if go_sig:
+        try:
+            go_name = oracle_extractor.parse_go_sig(go_sig)["name"]
+        except Exception:
+            go_name = ""
+    if not go_name:
+        tokens = rules.get("name_tokens") or []
+        req_all = rules.get("require_all_tokens") or []
+        if tokens:
+            go_name = tokens[0]
+        elif req_all and isinstance(req_all[0], list):
+            go_name = "".join(req_all[0])
+        else:
+            go_name = op_doc["id"].replace("-", "")
+
+    probe: Dict[str, Any] = {"go_name": go_name, "symbol": go_name}
+    if rules.get("isa_tags_any"):
+        probe["isa_tags"] = [rules["isa_tags_any"][0]]
+    if rules.get("amd64_signals_any"):
+        probe["amd64_signals"] = [rules["amd64_signals_any"][0]]
+    if rules.get("opcodes_any"):
+        probe["opcodes"] = [rules["opcodes_any"][0]]
+    mc = rules.get("magic_constants") or {}
+    if isinstance(mc, dict) and mc:
+        val, meaning = next(iter(mc.items()))
+        probe["magic_constants"] = [{"value": val, "meaning": meaning}]
+    if op_doc.get("family") == "skeleton":
+        probe["natural_loop_count"] = 2
+        probe["instruction_count"] = 80
+    return probe
+
+
+def _run_routing_collision_gate(
+    asset_reg_mod: Any,
+    base_assets: Path,
+    shadow_assets: Path,
+    staging_dir: Path,
+) -> Dict[str, Any]:
+    base_reg = asset_reg_mod.load_registry(base_assets)
+    shadow_reg = asset_reg_mod.load_registry(shadow_assets)
+
+    payload_ops_dir = staging_dir / "payload" / "operators"
+    modified_op_ids = {p.stem for p in payload_ops_dir.glob("*.json")} if payload_ops_dir.is_dir() else set()
+
+    hijacks: List[Dict[str, Any]] = []
+    checked_existing = 0
+
+    for oid, odoc in sorted(base_reg["operators"].items()):
+        if odoc.get("optimization_status") != "implemented":
+            continue
+        if oid in modified_op_ids:
+            continue
+        probe = _synthesize_probe_for_operator(odoc)
+        before = asset_reg_mod.match_function(probe, base_reg)
+        if before.get("matched_operator") != oid:
+            # Skip operators whose synthetic probe doesn't deterministically match even in baseline
+            continue
+        checked_existing += 1
+        after = asset_reg_mod.match_function(probe, shadow_reg)
+        if after.get("matched_operator") != oid or after.get("migration_route") != before.get("migration_route"):
+            hijacks.append(
+                {
+                    "existing_operator": oid,
+                    "probe": probe,
+                    "before": before.get("matched_operator"),
+                    "after": after.get("matched_operator"),
+                    "before_route": before.get("migration_route"),
+                    "after_route": after.get("migration_route"),
+                }
+            )
+
+    neg_failures: List[Dict[str, Any]] = []
+    for np in NEGATIVE_ROUTING_PROBES:
+        res = asset_reg_mod.match_function(np, shadow_reg)
+        if res.get("fast_path") is True or res.get("matched_standard_kernel") is not None:
+            neg_failures.append({"probe": np, "matched": res.get("matched_operator")})
+
+    new_op_failures: List[Dict[str, Any]] = []
+    manifest_path = staging_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    custom_cases = manifest.get("routing_test_cases") or []
+
+    for oid in sorted(modified_op_ids):
+        odoc = shadow_reg["operators"].get(oid)
+        if not odoc or odoc.get("optimization_status") != "implemented":
+            continue
+        probes_for_op = [c for c in custom_cases if c.get("expected_operator") == oid]
+        if not probes_for_op:
+            probes_for_op = [{"probe": _synthesize_probe_for_operator(odoc), "expected_operator": oid}]
+        for case in probes_for_op:
+            pr = case.get("probe", case)
+            res = asset_reg_mod.match_function(pr, shadow_reg)
+            if res.get("matched_operator") != oid:
+                new_op_failures.append(
+                    {"expected": oid, "probe": pr, "got": res.get("matched_operator"), "route": res.get("migration_route")}
+                )
+
+    ok = not hijacks and not neg_failures and not new_op_failures
+    return {
+        "ok": ok,
+        "checked_existing_operators": checked_existing,
+        "hijacks": hijacks,
+        "negative_probe_failures": neg_failures,
+        "new_operator_failures": new_op_failures,
+    }
+
+
+def _evaluate_upgrade_abba(remote_res: Dict[str, Any], allow_tie: bool = False) -> Tuple[bool, List[str]]:
+    """Enforce new-vs-old ABBA win criteria for perf_tier_upgrade candidates."""
+    reasons: List[str] = []
+    any_speedup_checked = False
+    any_clear_win = False
+    for k in remote_res.get("kernels") or []:
+        for t in k.get("tiers") or []:
+            sp = t.get("speedup_vs_scalar") or {}
+            for key, ratio in sp.items():
+                if not key.startswith("vs_old_"):
+                    continue
+                any_speedup_checked = True
+                if ratio < 0.97:
+                    reasons.append(f"{k['kernel_id']}/{t['tier']} regressed vs old at {key}: {ratio}x (< 0.97)")
+                if ratio >= 1.03:
+                    any_clear_win = True
+    if any_speedup_checked and not any_clear_win and not allow_tie:
+        reasons.append("perf_tier_upgrade showed no >= 1.03x speedup over existing tier on 920B")
+    return len(reasons) == 0, reasons
+
+
+def run_all_gates(
+    staging_dir: Path,
+    target_skill: Path,
+    work_dir: Optional[Path] = None,
+    arm64_host: Optional[str] = None,
+    ssh_key: Optional[str] = None,
+    skip_remote: bool = False,
+    allow_tie: bool = False,
+) -> Dict[str, Any]:
+    staging_dir = staging_dir.resolve()
+    payload_dir = staging_dir / "payload"
+    manifest_file = staging_dir / "manifest.json"
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8")) if manifest_file.is_file() else {}
+    base_assets = target_bridge.target_assets_dir(target_skill)
+    asset_reg_mod = target_bridge.import_asset_registry(target_skill)
+
+    gates: Dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="kp_shadow_gate_") as td:
+        td_path = Path(td)
+        shadow_assets = td_path / "plan9-arm64"
+        shutil.copytree(base_assets, shadow_assets)
+        touched = overlay_payload_onto_assets(payload_dir, shadow_assets)
+
+        # Gate 1: Shadow Registry validate --strict + sanitize audit
+        val_res = target_bridge.run_asset_validate(target_skill, assets_dir=shadow_assets, strict=True)
+        san_res = sanitize_audit.audit_payload(staging_dir, work_dir=work_dir)
+        gates["gate1_schema_and_sanitize"] = {
+            "ok": bool(val_res.get("ok") and san_res.get("ok")),
+            "validate": val_res,
+            "sanitize": san_res,
+        }
+
+        # Gate 2: Compile all candidate kernel tiers via c2plan9 + go tool asm
+        compile_results: List[Dict[str, Any]] = []
+        compile_ok = True
+        kroot = payload_dir / "optimizations" / "kernels"
+        inc_dirs = [shadow_assets / "atoms" / "primitives"]
+        if kroot.is_dir():
+            out_asm_dir = td_path / "compiled_s"
+            out_asm_dir.mkdir(parents=True, exist_ok=True)
+            for kdir in sorted(p for p in kroot.iterdir() if p.is_dir()):
+                meta = json.loads((kdir / "meta.json").read_text(encoding="utf-8"))
+                for tname, tinfo in meta["tiers"].items():
+                    src = kdir / tinfo["src"]
+                    out_s = out_asm_dir / f"{meta['id']}_{tname}_arm64.s"
+                    cres = target_bridge.run_c2plan9(
+                        target_skill=target_skill,
+                        src_path=src,
+                        out_path=out_s,
+                        go_sig=meta["go_sig"],
+                        march=tinfo["march"],
+                        include_dirs=inc_dirs,
+                        no_vectorize=bool(tinfo.get("no_vectorize", False)),
+                    )
+                    ok_i = bool(cres.get("ok"))
+                    if not ok_i:
+                        compile_ok = False
+                    compile_results.append(
+                        {
+                            "kernel_id": meta["id"],
+                            "tier": tname,
+                            "ok": ok_i,
+                            "go_asm_verified": cres.get("go_asm_verified"),
+                            "error": cres.get("error") or cres.get("stderr"),
+                        }
+                    )
+        gates["gate2_compile_all_tiers"] = {
+            "ok": compile_ok,
+            "tier_count": len(compile_results),
+            "tiers": compile_results,
+        }
+
+        # Gate 3: Host scalar PROT_NONE guard-page check
+        guard_results: List[Dict[str, Any]] = []
+        guard_ok = True
+        if kroot.is_dir():
+            for kdir in sorted(p for p in kroot.iterdir() if p.is_dir()):
+                meta = json.loads((kdir / "meta.json").read_text(encoding="utf-8"))
+                scalar_tier = (meta.get("tiers") or {}).get("scalar")
+                if not scalar_tier:
+                    continue
+                gres = oracle_extractor.run_host_scalar_guard_check(
+                    scalar_c=kdir / scalar_tier["src"],
+                    go_sig=meta["go_sig"],
+                    include_dirs=inc_dirs,
+                )
+                if not gres.get("ok"):
+                    guard_ok = False
+                guard_results.append({"kernel_id": meta["id"], **gres})
+        gates["gate3_host_scalar_guard"] = {
+            "ok": guard_ok,
+            "checked_kernels": len(guard_results),
+            "results": guard_results,
+        }
+
+        # Gate 4: Shadow Registry routing collision regression
+        if val_res.get("ok"):
+            gates["gate4_routing_collision"] = _run_routing_collision_gate(
+                asset_reg_mod, base_assets, shadow_assets, staging_dir
+            )
+        else:
+            gates["gate4_routing_collision"] = {
+                "ok": False,
+                "skipped_reason": "Gate 1 schema validation failed",
+            }
+
+    # Gate 5: Remote Kunpeng 920B (SVE) real-hardware verification
+    host = (arm64_host or os.environ.get("KP_ARM64_HOST", "")).strip()
+    if skip_remote or not host:
+        gates["gate5_remote_920b"] = {
+            "ok": True,
+            "executed": False,
+            "arm64_runtime_verified": False,
+            "reason": "remote host not configured or --skip-remote set",
+        }
+    else:
+        rem = remote_arm64_verify.run_verify(
+            target_skill=target_skill,
+            staging_dir=staging_dir,
+            arm64_host=host,
+            ssh_key=ssh_key,
+        )
+        rem_ok = bool(rem.get("ok"))
+        upgrade_reasons: List[str] = []
+        if rem_ok and manifest.get("variant_triage") == "perf_tier_upgrade":
+            upg_ok, upgrade_reasons = _evaluate_upgrade_abba(rem, allow_tie=allow_tie)
+            if not upg_ok:
+                rem_ok = False
+        gates["gate5_remote_920b"] = {
+            "ok": rem_ok,
+            "executed": True,
+            "arm64_runtime_verified": bool(rem_ok and (rem.get("arm64_runtime_verified") or rem.get("skipped"))),
+            "upgrade_abba_errors": upgrade_reasons,
+            "details": rem,
+        }
+
+    local_gates_ok = all(
+        gates[k]["ok"]
+        for k in (
+            "gate1_schema_and_sanitize",
+            "gate2_compile_all_tiers",
+            "gate3_host_scalar_guard",
+            "gate4_routing_collision",
+        )
+    )
+    overall_ok = local_gates_ok and gates["gate5_remote_920b"]["ok"]
+    report = {
+        "schema_version": 1,
+        "verified_at": _utc_now(),
+        "staging_dir": str(staging_dir),
+        "asset_id": manifest.get("asset_id") or staging_dir.name,
+        "touched_payload_files": touched,
+        "local_gates_ok": local_gates_ok,
+        "arm64_runtime_verified": bool(gates["gate5_remote_920b"].get("arm64_runtime_verified")),
+        "ok": overall_ok,
+        "gates": gates,
+    }
+    (staging_dir / "verify_report.json").write_text(
+        json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run 5 quality gates on a staging asset bundle.")
+    parser.add_argument("--staging-dir", type=Path, required=True)
+    parser.add_argument("--target-skill", type=Path, help="Path to go-kunpeng-migration root")
+    parser.add_argument("--work-dir", type=Path, help="Harvester work dir (for dynamic repo blacklist)")
+    parser.add_argument("--arm64-host", help="Remote Kunpeng 920B SSH host (or KP_ARM64_HOST)")
+    parser.add_argument("--ssh-key", help="SSH private key path (or KP_ARM64_SSH_KEY)")
+    parser.add_argument("--skip-remote", action="store_true", help="Skip Gate 5 remote 920B execution")
+    parser.add_argument("--allow-tie", action="store_true", help="Allow perf_tier_upgrade with tie speedup")
+    args = parser.parse_args()
+
+    try:
+        target = target_bridge.resolve_target_skill(args.target_skill)
+        report = run_all_gates(
+            staging_dir=args.staging_dir,
+            target_skill=target,
+            work_dir=args.work_dir,
+            arm64_host=args.arm64_host,
+            ssh_key=args.ssh_key,
+            skip_remote=args.skip_remote,
+            allow_tie=args.allow_tie,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0 if report["ok"] else 1
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

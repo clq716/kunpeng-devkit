@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "<domain>-<operation>",
+  "operator_id": "<domain>-<operation>",
+  "go_sig": "func ExampleOp(src []byte) int64",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a",
+      "requires": [
+        "asimd"
+      ]
+    },
+    "sve": {
+      "src": "sve.c",
+      "march": "armv8-a+sve",
+      "requires": [
+        "sve"
+      ]
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "id": "<domain>_ops",
+  "header": "<domain>_ops.h",
+  "domain": "<domain>",
+  "replaces_x86": [],
+  "tiers": [
+    "scalar",
+    "neon"
+  ],
+  "guard_page_safe": true,
+  "functions": [
+    {
+      "name": "kp_example_op",
+      "signature": "uint64_t kp_example_op(const uint8_t *p, int64_t n)",
+      "tier": "generic",
+      "guard_page_safe": true
+    }
+  ]
+}

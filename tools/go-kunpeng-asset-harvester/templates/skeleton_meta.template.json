@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "id": "<skeleton-id>",
+  "operator_id": "<skeleton-id>",
+  "header": "skeleton.h",
+  "domain": "<compression|codec-parse|crypto-storage|byte-search|numeric-vector>",
+  "traits": [],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [],
+  "anti_patterns": [],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [],
+  "solves_hazards": [],
+  "compiler": "c2plan9"
+}
