@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "huffman-entry-decode",
+  "aliases": [],
+  "title": "short-table Huffman entry decode (peek, lookup, split)",
+  "domain": "compression",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "huffman-entry-decode",
+    "element_bits": 32,
+    "peek_bits": 12,
+    "table": "short-code-lookup",
+    "access": "read-only",
+    "effects": "no-memory-writes",
+    "result": "symbol-payload-count-longmarker",
+    "long_code": "marker-bit-host-resolved"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "huffmanentrydecode"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

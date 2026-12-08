@@ -1,4 +1,4 @@
-# `go-kunpeng-migration` 使用文档（v8.7）
+# `go-kunpeng-migration` 使用文档（v9.0）
 
 把仓库下的 `migration/source-migration/go-kunpeng-migration` 整个目录复制到用户级或项目级 skills 目录即可使用（目录内已包含 `environment-prepare`、`dependency-analysis`、`source-migration-scan`、`sourcecode-build-verify`、`migration-summary` 5 个子 Skill）。
 
@@ -33,14 +33,13 @@
 
 | 软件 | 何时需要 | 说明 |
 | :--- | :--- | :--- |
-| 定制 LLVM19（`--go-frame`）、`asm2arm_tool`、`link.ld` 与 CMake 3.16+ | 项目含 Plan 9 `.s` 汇编优化或 Native JIT/SL Loader 生成器 | 所有 C → ARM64 Plan 9 `.s` 与 Native 产物统一通过 `asm2arm_build.py` 调用；普通发行版 LLVM 不可替代。缺少时按确认地址执行 `asm2arm_build.py setup --prefix /opt/kunpeng-migration` 源码构建一次并自动登记，后续任务复用 |
+| Clang + objdump | 项目含 Plan 9 `.s` 汇编迁移 | 使用系统标准 `clang`（支持 `--target=aarch64-linux-gnu`）与 `objdump` / `llvm-objdump`，由 Skill 内置 `scripts/c2plan9.py` 编译并生成 Go 1.16+ Plan 9 `.s`，无需定制 LLVM |
+| 定制 LLVM19 与 `asm2arm_tool`（仅 Sonic Native） | 项目含 Sonic Native JIT/SL Loader 专有配置 | 常规 Go Plan 9 迁移不依赖任何定制编译器或外部反编译器；仅当项目采用 Sonic Native 原路径时按需安装 |
 | GCC / `aarch64-linux-gnu-gcc` | CGO 项目原生编译或 x86 交叉编译 | 鲲鹏原生编译使用系统 `gcc` 即可 |
 | DevKit CLI（aarch64 版） | 阶段 4 按 `devkit_required == true` 扫描 CGO、内联汇编或 C/C++ | 纯 Go 或纯 Plan 9 汇编项目无需安装，阶段 4 自动跳过 |
 | `benchstat` | 可选，人工复核原始基准日志对比（流程内置 ABBA 统计检验不依赖它） | `go install golang.org/x/perf/cmd/benchstat@latest` |
 | `make` / `bazel` / `blade` / `ripgrep` / `perf` / 鲲鹏 KSL | 按项目构建系统或调优需要选用 | Bazel 需配好 arm64 平台；Go 目标建议 Blade 3.0+ |
 | `cpp-kunpeng-migration` Skill | 项目含独立 C/C++ 源码 | 需与本 Skill 安装在同一级目录下 |
-| JDK 17+ 与 Ghidra Headless（可选） | 复杂 `amd64` `.s` 反编译加速 | 未安装时自动降级为基于 `*_briefs.md` 的手写 C 分析 |
-| 天秤源码优化工具 `tiancheng`（可选） | 阶段 4 需要为 C 种子取得 NEON/SVE 向量化建议 | 独立压缩包，与定制 LLVM19 相互独立；未安装时自动跳过，由 Skill 自行编写向量化 C |
 
 ## 3. 触发方式与交互时机
 
@@ -63,13 +62,13 @@
 | 阶段 1 环境检测与准备 | 运行只读预检脚本采集 CPU ISA、Go/Clang/DevKit 工具链、构建系统与磁盘 | `preflight.json`、`environment_check_report.md`、`stage_1_pending_items.md` |
 | 阶段 2 依赖分析与静态兼容性评估 | 复用预检结果产出逐模块静态结论、汇编与标签清单、待确认项与待切换清单 | `dependency_analysis_<项目名>.md`、`stage_2_pending_items.md`、`stage_2_switch_list.md` |
 | 阶段 3 汇总待确认项与条件确认 | 合并两份待确认项一次问清，逐项确认后登记免检清单并在副本内切换依赖、校验与回滚，最后锁定路径 | `migration_state.json`、`user_decisions.md`、`kunpeng_confirmed.md` |
-| 阶段 4 源码适配与按包优化 | 按条件运行 DevKit 扫描，修复 CGO、构建配置、`accel-tag` 与负向标签互斥使 arm64 基线编译通过；`perf-kernel` 路径排序后由单 Agent 按包串行跑 CPG、`asm2arm_build.py`（SVE 必传实测 VL）与单包快筛/完整门禁（`pkg --stage fast/full`）及 ABBA（`screen` / `final`）验收 | `profile_coverage.json`、`*_arm64.s`、单包与 ABBA 回执 |
-| 阶段 5 全仓回归与验收 | 清理临时探针，执行双架构编译/vet、全仓非竞态回归、`short -race` 与负向标签回归，再跑 `state_manager.py gate` 放行 | `repo_gate_receipt.json`、`migration_state.json` 的 `gate` |
+| 阶段 4 源码适配与按包优化 | 按条件运行 DevKit 扫描，修复 CGO、构建配置、`accel-tag` 与负向标签互斥使 arm64 基线编译通过；`perf-kernel` 路径静态排序后由单 Agent 按包串行跑 CPG、三库算子匹配与 `c2plan9.py`（自动挂载 `atoms/primitives/`，直出单档位 `*_arm64.s`），并运行 1 次 `pkg --stage quick` 完成快速校验 | `*_briefs.md`、`*_arm64.s`、`entry` 登记 |
+| 阶段 5 全仓回归与验收 | 清理临时探针，执行 1 次全仓 `repo`（双架构编译/vet、全仓非竞态、`short -race` 与负向标签回归）与 1 次轻量 `quick-verify` ABBA，再跑 `state_manager.py gate` 放行 | `repo_gate_receipt.json`、`build/verify/abba/final/results.json`、`migration_state.json` |
 | 阶段 6 报告、补丁与交付 | `state_manager.py render` 生成总结报告与算子报告，`migration_workspace.py patch` 导出补丁，闭合阶段 6 后按固定结构输出交付回复 | `migration_summary_report.md`、`plan9_operator_optimization_report.md`、`user_decisions.md`、`migration.patch` |
 
 三条执行路径在阶段 3 锁定后严禁擅自切换：
-- `perf-kernel`：含可迁移 `amd64` `.s` 汇编（或含生成器但用户选 `skill-builtin`），阶段 4 通过 `asm2arm_build.py --mode SL` 为所有可迁移 `.s` 产出并验证 `*_arm64.s`（生成 SVE 必传实测 `--vl`），不回退纯 Go。
-- `generator`：含 `avo` 或 Native Loader 生成器且用户选择走原生成器路线，生成器产物由 `avo` 或 `asm2arm_build.py` 生成，同仓其余手写 `.s` 统一走 `asm2arm_build.py --mode SL`。
+- `perf-kernel`：含可迁移 `amd64` `.s` 汇编（或含生成器但用户选 `skill-builtin`），阶段 4 通过三库资产与 `c2plan9.py` 为所有可迁移 `.s` 产出并验证 `*_arm64.s`，不回退纯 Go。
+- `generator`：含 `avo` 或 Sonic Native 生成器且用户选择走原生成器路线，生成器产物由 `avo` 或原路径生成，同仓其余手写 `.s` 统一走三库算子 + `c2plan9.py`。
 - `lightweight`：纯 Go 项目或仅含静态 CPU 能力探测 `hw-probe`（无任何可迁移计算 `.s`），阶段 4 修完构建标签并完成基线构建后直接进入阶段 5，验收通过后进阶段 6。
 
 ## 5. 工作目录、产物与续跑

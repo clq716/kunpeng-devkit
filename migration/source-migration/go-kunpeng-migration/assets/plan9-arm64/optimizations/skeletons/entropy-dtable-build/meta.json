@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "entropy-dtable-build",
+  "operator_id": "entropy-dtable-build",
+  "header": "skeleton.h",
+  "domain": "compression",
+  "traits": [
+    "dtable-build",
+    "simd-seed",
+    "unrolled-stride-scatter"
+  ],
+  "recommended_tiers": [
+    "scalar",
+    "neon"
+  ],
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/match_ops.h"
+  ],
+  "anti_patterns": [
+    "avoid-scalar-zero-before-stride-scatter"
+  ],
+  "min_effective_bytes": 256,
+  "verified_920b_tiers": [
+    "neon"
+  ],
+  "solves_hazards": [
+    "vector seed fill followed by 4x unrolled masked stride spread"
+  ],
+  "compiler": "c2plan9"
+}

@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "crypto-pmull-fold",
+  "aliases": [
+    "ghash-pmull-fold"
+  ],
+  "title": "NIST SP 800-38D GHASH multi-block PMULL reduction over GF(2^128)",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/crypto-pmull-fold",
+  "playbook_ref": "optimizations/playbooks/crypto-hash-pipeline.md",
+  "semantic_contract": {
+    "operation": "ghash-fold",
+    "element_bits": 128,
+    "access": "contiguous-blocks16",
+    "effects": "state-update",
+    "constant_time": true,
+    "result": "updated-ghash-tag"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "gcm",
+      "ghash",
+      "pmull",
+      "clmul"
+    ],
+    "amd64_signals_any": [
+      "carryless_mul"
+    ],
+    "priority": 80
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

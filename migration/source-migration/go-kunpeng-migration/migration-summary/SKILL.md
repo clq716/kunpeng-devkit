@@ -55,7 +55,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" -
 2. 各阶段执行时长：阶段 1–6 逐行加合计行；未闭合的阶段显示「进行中」。
 3. 待验证与未实测项：非 arm64 主机、缺 repo 回执、缺 `compat_go`、未 profile 目标、ABBA 待验证与功能失败、未知待验证依赖、x86 运行测试未执行。
 4. 关键决策与用户确认。
-5. 强制迁移目标清单：行数、CPU 占比、路线、选定 ISA、asm2arm、ABI0、双标签、状态。
+5. 强制迁移目标清单：行数、CPU 占比、路线、选定 ISA、编译/算子、ABI0、双标签、状态。
 6. Plan 9 入口迁移与优化选型明细。
 7. 修改文件清单（路径 / 改动 / 修改点描述 / 修改原因 / 来源）、修改统计、未纳入 patch 的二进制改动。
 8. 修复记录。
@@ -110,11 +110,11 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" -
 ## 6. 快速检查清单
 
 - [ ] 阶段 5 `state_manager.py gate` 已通过，`migration_state.json` 的 `gate.passed` 为 true
-- [ ] 每个已迁移目标都有 `abba.final` 证据：入选候选不是纯 Go 基线，`selected_isa` 与入选 tier 一致
+- [ ] 每个已迁移目标在 `build/verify/abba/final/results.json` 或 `entry` 回执中有通过且满足容差要求的实测记录，`selected_isa` 一致
 - [ ] `render` 已生成三份报告，且报告含「必须执行」「建议关注」「待验证与未实测项」三段
 - [ ] 报告「各阶段执行时长」含阶段 1–6 与合计行，阶段 6 已闭合不再显示「进行中」
 - [ ] 编译命令取自回执实际值，产物路径无法确认时写「未记录」
 - [ ] `migration.patch` 已生成，`binary_files.txt` 已记录二进制改动
 - [ ] 原始源码与本轮起始基线核对一致，补丁在副本基线可应用
-- [ ] 算子优化报告含「算子库匹配情况」与「待验证汇总」章节
+- [ ] 算子优化报告含「算子库匹配情况」「资产沉淀缺口（四分桶提示）」与「待验证汇总」章节
 - [ ] 已按第 5 节固定结构向用户输出最终回复

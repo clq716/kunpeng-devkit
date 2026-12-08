@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "u64-lowest-set-index",
+  "aliases": [
+    "bits-trailing-zero64"
+  ],
+  "title": "Index of lowest set bit (trailing zeros count)",
+  "domain": "numeric-vector",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "lowest-set-bit-index",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "bounded",
+    "result": "bit-index",
+    "effects": "read-only",
+    "dependency": "independent-elements"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "u64lowestsetindex"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

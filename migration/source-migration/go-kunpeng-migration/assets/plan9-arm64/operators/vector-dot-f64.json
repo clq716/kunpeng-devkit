@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "vector-dot-f64",
+  "aliases": [],
+  "title": "vector-dot-f64",
+  "domain": "numeric-vector",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "dot",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "result": "ordered-sum-of-separately-rounded-products",
+    "initial": "positive-zero",
+    "effects": "read-only"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "vectordotf64"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 4
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

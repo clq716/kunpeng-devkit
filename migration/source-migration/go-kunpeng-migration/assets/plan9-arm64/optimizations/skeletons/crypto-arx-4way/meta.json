@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "crypto-arx-4way",
+  "operator_id": "crypto-arx-4way",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "arx-4way-vertical",
+    "vrev32-rot16",
+    "register-4x4-transpose"
+  ],
+  "recommended_tiers": [
+    "neon"
+  ],
+  "default_tier_order": [
+    "neon"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "avoid-horizontal-intra-block-shuffles-inside-arx-rounds"
+  ],
+  "min_effective_bytes": 256,
+  "verified_920b_tiers": [
+    "neon"
+  ],
+  "solves_hazards": [
+    "4-block vertical NEON ChaCha20 achieves 1.14 GB/s (3.87x Go) with 4x4 vtrn exit transpose"
+  ],
+  "compiler": "c2plan9"
+}

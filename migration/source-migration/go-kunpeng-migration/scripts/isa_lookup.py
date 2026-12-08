@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Lightweight CLI to query the Go Plan 9 amd64->arm64 ISA semantic mapping corpus.
 
-Reads assets/plan9-arm64/go-plan9-amd64-arm64-mapping.csv directly (zero 3.4MB
+Reads assets/plan9-arm64/atoms/isa-mapping.csv directly (zero overhead)
 atoms.json overhead) so agents can look up exact Plan 9 mnemonics, sub-register
 pitfalls, flags/carry semantics, and NEON/SVE route notes on demand.
 
@@ -24,7 +24,8 @@ DEFAULT_CSV = (
     Path(__file__).resolve().parent.parent
     / "assets"
     / "plan9-arm64"
-    / "go-plan9-amd64-arm64-mapping.csv"
+    / "atoms"
+    / "isa-mapping.csv"
 )
 
 
@@ -36,6 +37,7 @@ def load_rows(csv_path: Path) -> List[Dict[str, str]]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--csv", type=Path, default=DEFAULT_CSV)
+    ap.add_argument("positional_op", nargs="?", help="Optional positional amd64 Plan 9 opcode/mnemonic")
     ap.add_argument("--op", help="Match amd64 Plan 9 opcode/mnemonic (case-insensitive substring or regex)")
     ap.add_argument("--query", "-q", help="Search across amd64, arm64, section, and conditions")
     ap.add_argument("--id", help="Exact corpus ID (e.g. S05, V45)")
@@ -50,7 +52,8 @@ def main() -> int:
 
     rows = load_rows(args.csv)
     matched: List[Dict[str, str]] = []
-    op_re = re.compile(args.op, re.I) if args.op else None
+    op_pattern = args.op or args.positional_op
+    op_re = re.compile(op_pattern, re.I) if op_pattern else None
     q_re = re.compile(args.query, re.I) if args.query else None
 
     for r in rows:

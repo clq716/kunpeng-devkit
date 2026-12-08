@@ -11,10 +11,9 @@
 
 ## Go 工具链（arm64）
 
-Go 官方提供 `linux-arm64` 原生包。`plan9-cfg` 提取器要求 `>= 1.23`，`go2c` 要求 `>= 1.21`，项目自身版本以 `go.mod` 为准：
+Go 官方提供 `linux-arm64` 原生包。`plan9-cfg` 提取器要求 `>= 1.23`，项目自身版本以 `go.mod` 为准：
 
 - `go1.23.12`（提取器与多数项目通用）：`https://mirrors.aliyun.com/golang/go1.23.12.linux-arm64.tar.gz`
-- `go1.21.5`（`go2c` 下限）：`https://mirrors.aliyun.com/golang/go1.21.5.linux-arm64.tar.gz`
 - x86 主机另取 `linux-amd64` 包
 
 ```bash
@@ -60,20 +59,15 @@ sudo pip3 install /tmp/blade-build && python3 -m blade --version
 
 `benchstat` 必须钉 commit（`golang/perf` 无 tag，`@latest` 不可复现）：`git ls-remote https://github.com/golang/perf HEAD` 取 commit，例如 `4febdb082b2ce2a0f9f6f496698aa5a2273279b8`，再 `go install golang.org/x/perf/cmd/benchstat@<commit>`，并把 commit 写进交付报告。Blade 用 `git ls-remote --tags` 取 tag（已核实有 `v3.1.0`、`v3.0.1`、`v2.1.0`）。
 
-## 定制 LLVM19 (`--go-frame`)、`asm2arm_tool` 与 SVE VL 检查
+## 系统 Clang 与 Sonic Native 可选工具链
 
 | 工具 / 检查项 | 要求与说明 | 配置与检查 |
 |---|---|---|
-| 定制 LLVM19 Clang | 须支持 `-mllvm=--go-frame`，普通发行版 LLVM 不可替代 | `clang --target=aarch64-linux-gnu -mllvm=--go-frame -S -x c - -o /dev/null` |
-| `asm2arm_tool` + `link.ld` | 与 `CMake >= 3.16` 配合，由 `asm2arm_build.py setup --prefix /opt/kunpeng-migration` 每台机器构建一次并自动登记 | `asm2arm_build.py check-env --work-dir "$WORK_DIR"` |
-| 机器 SVE VL (`--vl`) | 优先读 `prctl(PR_SVE_GET_VL)`，回退 `/proc/sys/abi/sve_default_vector_length` | 编译 SVE 候选必传 `--vl=<bytes>`（16/32/64），禁止写死 |
+| 系统 Clang + objdump | 常规 Plan 9 迁移由 `c2plan9.py` 调用系统标准 Clang（`--target=aarch64-linux-gnu`）编译，无需定制 LLVM19 | `clang --version && objdump --version` |
+| `asm2arm_tool`（Sonic Native 可选） | 仅项目使用 Sonic Native 专有配置时安装，见 [native-loader-migration.md](../../source-migration-scan/references/native-loader-migration.md) | `asm2arm_build.py check-env --work-dir "$WORK_DIR"` |
 
-已有安装用 `tool_registry.py register` 登记 `custom_llvm_clang`、`asm2arm_tool` 与 `asm2arm_link_ld`，键的含义见 [tool-registry.md](tool-registry.md)。`asm2arm_build.py setup` 按分支 `--depth=1` 克隆，源码会随分支移动；构建后它把实际 commit 写进登记表 `custom_llvm_commit` 与 `asm2arm_commit`，复现或排查问题以这两个 commit 为准。
-
-## JDK、Ghidra、天秤与定制 LLVM19
-
-存在可迁移 `.s` 且反编译链路或 `tiancheng` 未就绪时，阶段 1 生成 `env_ghidra` / `env_tiancheng`，阶段 3 询问安装登记、提供路径还是确认跳过。JDK 与 Ghidra 的版本、资产、SHA-256 与 ARM64 限制见 [ghidra-jdk-install.md](ghidra-jdk-install.md)；天秤与定制 LLVM19 无公开下载地址，见 [internal-tools-install.md](internal-tools-install.md)。确认跳过后阶段 4 基于 `*_briefs.md` 手写 C。
+已有安装可用 `tool_registry.py register` 登记 `clang`、`objdump`（或 Sonic Native 相关键），键的含义见 [tool-registry.md](tool-registry.md)。
 
 ## 链接选取规则
 
-内部定制版优先；否则用上表的官方或国内镜像。下载失败或无网络时停止自动重试，记录原因并按 [offline-dependencies.md](offline-dependencies.md) 引导离线安装。
+系统包管理器或官方国内镜像优先；下载失败或无网络时停止自动重试，记录原因并按 [offline-dependencies.md](offline-dependencies.md) 引导离线安装。

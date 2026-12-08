@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "u32-indexed-lookup",
+  "aliases": [],
+  "title": "vector-indexed lookup of unsigned 32-bit table entries (gather)",
+  "domain": "codec-parse",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "indexed-lookup",
+    "element_bits": 32,
+    "index_bits": 32,
+    "index_type": "unsigned",
+    "indices": "in-range",
+    "access": "indexed-reads-contiguous-writes",
+    "alias": "disjoint-scratch",
+    "effects": "ordinary-memory",
+    "result": "ordered-table-entries",
+    "dependency": "independent-entries"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "u32indexedlookup"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/bitbuf_ops.h"
+  ]
+}

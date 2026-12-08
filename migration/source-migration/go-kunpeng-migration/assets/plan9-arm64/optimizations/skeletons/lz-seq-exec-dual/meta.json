@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "lz-seq-exec-dual",
+  "operator_id": "lz-seq-exec-dual",
+  "header": "skeleton.h",
+  "domain": "compression",
+  "traits": [
+    "lz-sequence-execute",
+    "overrun-vs-exact",
+    "prefetch"
+  ],
+  "recommended_tiers": [
+    "scalar",
+    "neon"
+  ],
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/match_ops.h",
+    "atoms/primitives/bitbuf_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-merge-slack-overrun-and-bounds-exact-modes"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [
+    "neon"
+  ],
+  "solves_hazards": [
+    "separate overrun slack vs bounds-exact tiers",
+    "inline hot copies with cold small overlap"
+  ],
+  "compiler": "c2plan9"
+}

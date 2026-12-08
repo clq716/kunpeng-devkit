@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "id": "match_ops",
+  "header": "match_ops.h",
+  "domain": "compression",
+  "replaces_x86": [
+    "PCMPEQB",
+    "PMOVMSKB",
+    "TZCNT",
+    "REPMOVSB",
+    "REPSTOSB"
+  ],
+  "tiers": [
+    "neon",
+    "scalar",
+    "sve"
+  ],
+  "guard_page_safe": false,
+  "functions": [
+    {
+      "name": "kp_match_len_scalar",
+      "signature": "int64_t kp_match_len_scalar(const uint8_t *a, const uint8_t *b, int64_t n)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_match_len_neon",
+      "signature": "int64_t kp_match_len_neon(const uint8_t *a, const uint8_t *b, int64_t n)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_match_len_sve",
+      "signature": "int64_t kp_match_len_sve(const uint8_t *a, const uint8_t *b, int64_t n)",
+      "tier": "sve",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_copy16_fast",
+      "signature": "__attribute__((always_inline)) void kp_copy16_fast(uint8_t *dst, const uint8_t *src)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_match_copy_exact",
+      "signature": "(NEVER force `always_inline`) * inside multi-state decoder loops to avoid >4KB I-cache bloat & >128B stack spill. */ static inline void kp_match_copy_exact(uint8_t *dst, int64_t offset, int64_t length)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_match_expand_small_neon",
+      "signature": "void kp_match_expand_small_neon(uint8_t *dst, int64_t offset, int64_t length)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_copy_nonoverlap_neon",
+      "signature": "void kp_copy_nonoverlap_neon(uint8_t *dst, const uint8_t *src, int64_t length)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_copy_nonoverlap_sve",
+      "signature": "void kp_copy_nonoverlap_sve(uint8_t *dst, const uint8_t *src, int64_t length)",
+      "tier": "sve",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_copy_wild16",
+      "signature": "void kp_copy_wild16(uint8_t *dst, const uint8_t *src, int64_t length)",
+      "tier": "generic",
+      "guard_page_safe": false
+    },
+    {
+      "name": "kp_match_copy_wild16",
+      "signature": "void kp_match_copy_wild16(uint8_t *dst, int64_t offset, int64_t length)",
+      "tier": "generic",
+      "guard_page_safe": false
+    },
+    {
+      "name": "kp_zero_table_u32_scalar",
+      "signature": "void kp_zero_table_u32_scalar(uint32_t *tbl, int64_t count)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_zero_table_u32_neon",
+      "signature": "void kp_zero_table_u32_neon(uint32_t *tbl, int64_t count)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_zero_table_u32_sve",
+      "signature": "void kp_zero_table_u32_sve(uint32_t *tbl, int64_t count)",
+      "tier": "sve",
+      "guard_page_safe": true
+    }
+  ]
+}

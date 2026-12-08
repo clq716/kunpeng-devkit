@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "vector-dot-i8",
+  "aliases": [],
+  "title": "vector-dot-i8",
+  "domain": "numeric-vector",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "dot",
+    "element_bits": 8,
+    "element_type": "signed",
+    "bounds": "shorter-of-both",
+    "result": "sum-of-sign-extended-products-int64",
+    "initial": 0,
+    "effects": "read-only"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "vectordoti8"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

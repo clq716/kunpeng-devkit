@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "simd-fp-reduction",
+  "operator_id": "simd-fp-reduction",
+  "header": "skeleton.h",
+  "domain": "numeric-vector",
+  "traits": [
+    "fma-4way",
+    "l2-distance",
+    "cosine-single-pass",
+    "micro-gemv"
+  ],
+  "recommended_tiers": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ],
+  "anti_patterns": [
+    "avoid-single-accumulator-vfma-serial-latency-chain",
+    "avoid-single-acc-sve-on-920b-prefer-4way-neon-for-f32-f64-streaming"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [
+    "neon"
+  ],
+  "solves_hazards": [
+    "4-way NEON hits 56.9 GB/s DotF32 (4.93x Go) / 43.6 GB/s L2F64 / 36.3 GB/s CosineF32 (6.43x Go)"
+  ],
+  "compiler": "c2plan9"
+}

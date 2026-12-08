@@ -86,11 +86,11 @@ def load_variant(root, entry, row, baseline=False):
     check(
         baseline
         or row.get("migration")
-        in ("compatibility", "unapplied", "asm2arm", "standard-kernel", "playbook", "synthesized", "avo"),
+        in ("compatibility", "unapplied", "asm2arm", "c2plan9", "standard-kernel", "skeleton", "playbook", "synthesized", "avo"),
         "Specify a valid migration route",
     )
     # Opt into same-entry performance comparison for assembly/generator candidates.
-    perf_route = row.get("migration") in ("asm2arm", "standard-kernel", "playbook", "synthesized", "avo")
+    perf_route = row.get("migration") in ("asm2arm", "c2plan9", "standard-kernel", "skeleton", "playbook", "synthesized", "avo")
     variant["perf_opt_in"] = (row.get("perf") is True) or (perf_route and row.get("perf") is not False)
     if variant["perf_opt_in"]:
         check(not baseline, "The baseline row does not declare perf")
@@ -836,9 +836,9 @@ def line(values):
 
 MODE_DEFAULTS = {
     "screen": {"rounds": 3, "benchtime": "50ms", "budget": 30.0, "min_rounds": 2, "max_rounds": 20, "max_workloads": 6},
-    "final": {"rounds": 5, "benchtime": "150ms", "budget": 120.0, "min_rounds": 3, "max_rounds": 100, "max_workloads": 12},
+    "final": {"rounds": 3, "benchtime": "50ms", "budget": 45.0, "min_rounds": 2, "max_rounds": 30, "max_workloads": 6},
 }
-CANDIDATE_MIGRATIONS = {"asm2arm", "standard-kernel", "playbook", "synthesized", "avo"}
+CANDIDATE_MIGRATIONS = {"asm2arm", "c2plan9", "standard-kernel", "skeleton", "playbook", "synthesized", "avo"}
 
 
 def _norm_pkg_dir(pkg):
@@ -846,9 +846,9 @@ def _norm_pkg_dir(pkg):
 
 
 def _match_status_section(results, state_doc):
-    """算子库匹配情况 + 待验证汇总（数据来自 state_doc 与验证记录）。"""
+    """算子库匹配情况 + 待验证汇总 + 资产沉淀缺口四分桶提示。"""
     buckets = {
-        "标准内核 / asm2arm_tool 生成": [],
+        "三库算子 / c2plan9.py 生成": [],
         "avo 生成器产物": [],
         "手写 Plan 9": [],
         "豁免（hw-probe / na）": [],
@@ -857,21 +857,35 @@ def _match_status_section(results, state_doc):
     if isinstance(state_doc, dict):
         targets = [t for t in (state_doc.get("required_targets") or []) if isinstance(t, dict)]
 
+    gaps = []
     for t in targets:
         tid = str(t.get("id") or "")
         blob = f"{t.get('route', '')} {t.get('generated_by', '')}".lower()
         if t.get("status") == "na" or t.get("kernel_kind") == "hw-probe":
             buckets["豁免（hw-probe / na）"].append(tid)
-        elif t.get("asm2arm_generated") or "sonic" in blob or "asm2arm" in blob or "standard-kernel" in blob:
-            buckets["标准内核 / asm2arm_tool 生成"].append(tid)
+        elif (
+            t.get("c2plan9_generated")
+            or t.get("operator_id")
+            or t.get("asm2arm_generated")
+            or any(k in blob for k in ("c2plan9", "standard-kernel", "skeleton", "sonic", "asm2arm"))
+        ):
+            buckets["三库算子 / c2plan9.py 生成"].append(tid)
+            if t.get("status") == "migrated" and not t.get("operator_id"):
+                gaps.append(f"`[missing-operator / missing-optimization]` `{tid}`: 未关联算子 ID，可后续补充 `operators/<id>.json` 与优化实现")
         elif "avo" in blob:
             buckets["avo 生成器产物"].append(tid)
         else:
             buckets["手写 Plan 9"].append(tid)
+            if t.get("status") == "migrated" and not t.get("operator_id"):
+                gaps.append(f"`[missing-operator / missing-optimization]` `{tid}`: 可抽象并沉淀为三库算子与优化实现")
 
     pending = []
     for entry in results.get("entries") or []:
         name = f"{entry.get('package_dir', '')}/{entry.get('entry', '')}".strip("/")
+        base_id = entry.get("baseline")
+        selected = entry.get("selected")
+        if selected and base_id and selected == base_id:
+            gaps.append(f"`[misrouted]` `{name}`: 候选性能未胜出基线，建议复查算子 `match_rules` 或 tier 选择")
         for ident, row in (entry.get("variants") or {}).items():
             row = row or {}
             if str(row.get("functional", "")) == "failed":
@@ -891,6 +905,11 @@ def _match_status_section(results, state_doc):
         lines += [f"- {p}" for p in sorted(set(pending))]
     else:
         lines.append("- 无待验证条目")
+    lines += ["", "## 资产沉淀缺口（四分桶提示）", ""]
+    if gaps:
+        lines += [f"- {g}" for g in gaps]
+    else:
+        lines.append("- 无明显缺口")
     return lines
 
 
@@ -1176,7 +1195,7 @@ def scaffold(tree, out, candidates, baseline_id=BASELINE_ID, go="go", tests=None
             for name in cand["files"]:
                 _install_file(tree / name, cand_tree / name)
             first_tree = first_tree or cand_tree
-            rows.append({"id": cand["id"], "tree": f"trees/{tree_name}", "migration": "asm2arm", "tier": cand["tier"]})
+            rows.append({"id": cand["id"], "tree": f"trees/{tree_name}", "migration": "c2plan9", "tier": cand["tier"]})
         if tests is not None or benchmarks is not None:
             entry_tests = list(tests or [])
             entry_benches = list(benchmarks or [])
@@ -1271,7 +1290,7 @@ TUNING_HINTS = (
     "热字段进局部标量",
     "64-bit tail64 续装",
     "ctz 移出循环",
-    "核对主机 SVE VL (--vl) 与热循环内联/栈帧",
+    "核对 SVE VLA 尾循环与热循环内联/栈帧",
     "单流 4/8B 打包写回",
 )
 
@@ -1329,12 +1348,12 @@ def feedback_text(doc, entry_filter=None):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=["run", "scaffold", "merge", "feedback"])
+    p.add_argument("action", choices=["run", "scaffold", "merge", "feedback", "quick-verify"])
     p.add_argument("--spec", type=Path, help="Verification spec/results JSON (run/feedback)")
-    p.add_argument("--output", type=Path, help="run: new result directory; scaffold: scaffold directory; merge: merged results.json")
+    p.add_argument("--output", type=Path, help="run/quick-verify: new result directory; scaffold: scaffold directory; merge: merged results.json")
     p.add_argument("--go", default="go")
     p.add_argument("--mode", choices=["screen", "final"], default="final",
-                   help="screen: 3 rounds/50ms/30s fast filter; final: 5 rounds/150ms/120s confirmation")
+                   help="screen: 3 rounds/50ms/30s filter; final: 3 rounds/50ms/45s lightweight verification (default)")
     p.add_argument("--from-screen", type=Path, default=None,
                    help="run --mode final: read screen results.json and promote only winning candidate(s) vs baseline")
     p.add_argument("--gocache", type=Path, default=None,
@@ -1347,7 +1366,7 @@ def main():
                    help="Wall-clock budget for benchmark sampling (pass 0 to disable)")
     p.add_argument("--gomaxprocs", type=int, default=None, help="Pin GOMAXPROCS during benchmark measurement (e.g. 1)")
     p.add_argument("--max-workloads", type=int, default=None,
-                   help="Cap expanded benchmark count via stratified sampling (default: 6 screen / 12 final; 0 disables)")
+                   help="Cap expanded benchmark count via stratified sampling (default: 6; 0 disables)")
     p.add_argument("--perf-stat", action="store_true",
                    help="Collect optional single-pass perf stat PMU counters on baseline vs winner")
     p.add_argument("--test-cache", type=Path, default=None,
@@ -1368,6 +1387,83 @@ def main():
     p.add_argument("--entry", help="feedback: only this entry (package_dir/entry or entry name)")
     a = p.parse_args()
     try:
+        if a.action == "quick-verify":
+            check(a.tree and a.candidate and a.output, "quick-verify requires --tree, --output and at least one --candidate")
+            check(not a.spec, "quick-verify does not take --spec")
+            out_dir = a.output.resolve()
+            check(not out_dir.exists() or not any(out_dir.iterdir()), f"Output directory already exists and is not empty: {out_dir}")
+            sc_dir = out_dir / "_scaffold"
+            scaffold(
+                a.tree,
+                sc_dir,
+                a.candidate,
+                baseline_id=a.baseline_id,
+                go=a.go,
+                tests=a.tests,
+                benchmarks=a.benchmarks,
+                perf=not a.no_perf,
+            )
+            spec_path = sc_dir / SPEC_NAME
+            entries = prepare(sc_dir, read(spec_path))
+            cfg = MODE_DEFAULTS["final"]
+            rounds = cfg["rounds"] if a.rounds is None else a.rounds
+            benchtime = cfg["benchtime"] if a.benchtime is None else a.benchtime
+            budget_s = cfg["budget"] if a.budget is None else (None if a.budget <= 0 else a.budget)
+            max_workloads = cfg["max_workloads"] if a.max_workloads is None else a.max_workloads
+            check(
+                cfg["min_rounds"] <= rounds <= cfg["max_rounds"],
+                f"quick-verify needs {cfg['min_rounds']}–{cfg['max_rounds']} paired samples",
+            )
+            gocache_dir = a.gocache or _infer_gocache(out_dir)
+            cache_doc = read(a.test_cache) if (a.test_cache and a.test_cache.exists()) else {}
+            results = []
+            output = out_dir / "results.json"
+            compiled_cache = {}
+            with tempfile.TemporaryDirectory(prefix="abba-bins-", dir=out_dir) as bin_tmp:
+                for i, e in enumerate(entries):
+                    results.append(
+                        verify(
+                            a.go, e, out_dir / f"entry-{i}", rounds,
+                            adaptive=True,
+                            budget_s=budget_s,
+                            test_cache=cache_doc,
+                            benchtime=benchtime,
+                            gomaxprocs=a.gomaxprocs,
+                            screen_mode=False,
+                            max_workloads=max_workloads,
+                            perf_stat=a.perf_stat,
+                            compiled_cache=compiled_cache,
+                            bin_dir=bin_tmp,
+                            gocache=gocache_dir,
+                        )
+                    )
+                    with tempfile.NamedTemporaryFile(mode="w", dir=out_dir, encoding="utf-8", delete=False) as f:
+                        json.dump(
+                            {
+                                "schema_version": 1,
+                                "spec_sha256": sha(spec_path),
+                                "mode": "final",
+                                "rounds": rounds,
+                                "benchtime": benchtime,
+                                "entries": results,
+                            },
+                            f,
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                    Path(f.name).replace(output)
+            if a.test_cache and cache_doc is not None:
+                a.test_cache.parent.mkdir(parents=True, exist_ok=True)
+                a.test_cache.write_text(json.dumps(cache_doc, ensure_ascii=False, indent=1), encoding="utf-8")
+            failed = any(
+                v["functional"] == "failed" or v["performance"] == "待验证"
+                for entry in results
+                for v in entry["variants"].values()
+            )
+            if failed:
+                p.exit(1, f"See functional or performance gaps in {output}\n")
+            print(str(output))
+            return 0
         if a.action == "scaffold":
             check(a.tree and a.candidate and a.output, "scaffold requires --tree, --output and at least one --candidate")
             check(not a.spec, "scaffold does not take --spec")

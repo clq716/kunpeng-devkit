@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "bitstream-4x-decode",
+  "operator_id": "bitstream-4x-decode",
+  "header": "skeleton.h",
+  "domain": "compression",
+  "traits": [
+    "4x-bitstream",
+    "multi-stream",
+    "independent-gprs"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/bitbuf_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-pack-4x-bitbuf-states-in-array-or-simd"
+  ],
+  "min_effective_bytes": 256,
+  "verified_920b_tiers": [
+    "scalar"
+  ],
+  "solves_hazards": [
+    "4-stream register residency in 27 GPRs",
+    "interleaved per-stream refill"
+  ],
+  "compiler": "c2plan9"
+}

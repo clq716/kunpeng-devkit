@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "id": "entropy-dtable-build",
+  "aliases": [],
+  "title": "dtable-build, simd-seed, unrolled-stride-scatter",
+  "domain": "compression",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/entropy-dtable-build",
+  "playbook_ref": "optimizations/playbooks/huffman-bitstream-decode.md",
+  "semantic_contract": {
+    "operation": "entropy-dtable-build",
+    "traits": [
+      "dtable-build",
+      "simd-seed",
+      "unrolled-stride-scatter"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "dtable",
+      "buildtable",
+      "decodetable"
+    ],
+    "amd64_signals_any": [
+      "gather_scatter"
+    ],
+    "priority": 75
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/match_ops.h"
+  ]
+}

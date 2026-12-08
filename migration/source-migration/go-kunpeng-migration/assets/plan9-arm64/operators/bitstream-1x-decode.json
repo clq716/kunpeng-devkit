@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "bitstream-1x-decode",
+  "aliases": [],
+  "title": "1x-bitstream, table-decode, packed-writeback",
+  "domain": "compression",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/bitstream-1x-decode",
+  "playbook_ref": "optimizations/playbooks/huffman-bitstream-decode.md",
+  "semantic_contract": {
+    "operation": "bitstream-1x-decode",
+    "traits": [
+      "1x-bitstream",
+      "table-decode",
+      "packed-writeback"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "huff",
+      "inflate",
+      "decompress"
+    ],
+    "exclude_fn_tokens": [
+      "encode"
+    ],
+    "exclude_name_tokens": [
+      "4x"
+    ],
+    "priority": 80
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/bitbuf_ops.h"
+  ]
+}

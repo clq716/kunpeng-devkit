@@ -51,27 +51,21 @@ except ImportError:
     sniff_asm_upstream_c = None
 
 try:
-    from asm2arm_build import (
-        detect_host_vl as _asm2arm_detect_vl,
-        resolve_toolchain as _asm2arm_resolve_tc,
-    )
+    from asm2arm_build import detect_host_vl as _asm2arm_detect_vl, resolve_toolchain as _asm2arm_resolve_tc
 except ImportError:
     _asm2arm_detect_vl = None
     _asm2arm_resolve_tc = None
 
 try:
-    from tiancheng_vectorize import detect_tiancheng as _tiancheng_detect
-except ImportError:
-    _tiancheng_detect = None
-
-try:
     from host_tool_discovery import (
+        discover_clang as _discover_clang,
         discover_devkit as _discover_devkit,
-        discover_ghidra_env as _discover_ghidra_env,
+        discover_objdump as _discover_objdump,
     )
 except ImportError:
+    _discover_clang = None
     _discover_devkit = None
-    _discover_ghidra_env = None
+    _discover_objdump = None
 
 MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
 
@@ -100,15 +94,6 @@ def _parse_go_semver(ver: str) -> Optional[Tuple[int, int, int]]:
 def _parse_go_ver_pair(ver: str) -> Optional[Tuple[int, int]]:
     sv = _parse_go_semver(ver)
     return (sv[0], sv[1]) if sv else None
-
-
-def _parse_java_major(ver_line: str) -> Optional[int]:
-    """Major version of a `java -version` first line, handling the `1.8` form."""
-    m = re.search(r'"(\d+)(?:\.(\d+))?', ver_line or "") or re.search(r"\b(\d+)(?:\.(\d+))?", ver_line or "")
-    if not m:
-        return None
-    first = int(m.group(1))
-    return int(m.group(2)) if (first == 1 and m.group(2)) else first
 
 
 def select_compat_go(go_bins: List[Dict[str, str]], go_mod_version: str = "") -> Optional[str]:
@@ -175,9 +160,8 @@ def select_go_cpg(
 def _check_manifest_missing_keys(manifest: Dict[str, Any]) -> List[str]:
     """Return registry keys whose configured paths do not exist on disk."""
     path_keys = (
-        "go", "go_cpg", "go_extra", "custom_llvm_clang", "asm2arm_tool", "asm2arm_link_ld",
+        "go", "go_cpg", "go_extra", "clang", "custom_llvm_clang", "asm2arm_tool", "asm2arm_link_ld",
         "devkit", "benchstat", "objdump", "readelf",
-        "java", "ghidra_headless", "tiancheng",
     )
     missing: List[str] = []
     for k in path_keys:
@@ -290,8 +274,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
     def find_tool(manifest_keys: List[str], candidates: List[str]) -> Optional[str]:
         for k in manifest_keys:
             val = manifest.get(k)
-            # A registry value may name an install root (JDK, Ghidra); those are expanded in
-            # `candidates`, so only a plain executable counts here.
+            # Only accept plain executable paths here.
             if isinstance(val, str) and val and os.path.isfile(val) and os.access(val, os.X_OK):
                 return val
         for c in candidates:
@@ -357,16 +340,21 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
     go_cpg_info: Optional[Dict[str, str]] = select_go_cpg(go_bins, _go_entry(manifest.get("go_cpg")))
     manifest_missing_keys = _check_manifest_missing_keys(manifest)
 
-    clang_path = find_tool([], ["clang"])
+    clang_path = (
+        _discover_clang(manifest)
+        if _discover_clang is not None
+        else find_tool(["clang"], ["clang"])
+    )
     clang_ver = ""
     if clang_path:
         rc, out = run_cmd([clang_path, "--version"])
         if rc == 0 and out:
             clang_ver = out.splitlines()[0]
 
-    objdump_path = find_tool(
-        ["objdump"],
-        ["/opt/kunpeng-migration/custom-llvm-install/bin/llvm-objdump", "llvm-objdump", "objdump"],
+    objdump_path = (
+        _discover_objdump(manifest)
+        if _discover_objdump is not None
+        else find_tool(["objdump"], ["llvm-objdump", "objdump"])
     )
     readelf_path = find_tool(["readelf"], ["readelf", "llvm-readelf"])
     devkit_path = (
@@ -378,38 +366,9 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
         ["benchstat"],
         ["/opt/kunpeng-migration/benchstat/benchstat", "benchstat"],
     )
-    qemu_x86 = shutil.which("qemu-x86_64")
     file_path = shutil.which("file")
     bazel_path = shutil.which("bazel")
     blade_path = shutil.which("blade")
-
-    ghidra_env: Dict[str, Any] = {}
-    java_info: Optional[Dict[str, Any]] = None
-    ghidra_headless: Optional[str] = None
-    ghidra_ready = False
-    if _discover_ghidra_env is not None:
-        try:
-            ghidra_env = _discover_ghidra_env(manifest_path)
-        except (OSError, RuntimeError, subprocess.SubprocessError):
-            ghidra_env = {}
-        java_info = ghidra_env.get("java")
-        ghidra_headless = ghidra_env.get("ghidra_headless")
-        ghidra_ready = bool(ghidra_env.get("ready"))
-    else:
-        # 共用模块缺失时只报存在性，不把「有 analyzeHeadless」当成可用。
-        java_path = find_tool(["java"], ["java"])
-        if java_path:
-            rc, out = run_cmd([java_path, "-version"])
-            ver_line = out.splitlines()[0] if (rc == 0 and out) else ""
-            major = _parse_java_major(ver_line)
-            java_info = {
-                "path": java_path,
-                "version": ver_line,
-                "major": major,
-                "supports_ghidra": bool(major is not None and major >= 21),
-            }
-        ghidra_headless = find_tool(["ghidra_headless"], ["analyzeHeadless"])
-        ghidra_ready = False
 
     cpp_skill = Path(__file__).resolve().parent.parent.parent / "cpp-kunpeng-migration" / "SKILL.md"
     cpp_skill_path = str(cpp_skill) if cpp_skill.is_file() else None
@@ -425,13 +384,6 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
     while not reg_check_dir.exists() and reg_check_dir != reg_check_dir.parent:
         reg_check_dir = reg_check_dir.parent
     registry_writable = os.access(reg_check_dir, os.W_OK)
-
-    tiancheng_info: Optional[Dict[str, Any]] = None
-    if _tiancheng_detect is not None:
-        try:
-            tiancheng_info = _tiancheng_detect(manifest_path)
-        except (OSError, RuntimeError, subprocess.SubprocessError):
-            tiancheng_info = None
 
     asm2arm_tc = (
         _asm2arm_resolve_tc(work_dir=work_dir, manifest_path=manifest_path)
@@ -491,6 +443,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "go_cpg_version": go_cpg_info["version"] if go_cpg_info else "",
             "compat_go": compat_go,
             "clang": {"path": clang_path, "version": clang_ver} if clang_path else None,
+            "clang_ready": bool(clang_path),
             "custom_llvm_clang": asm2arm_tc.get("custom_clang") if asm2arm_tc.get("supports_go_frame") else None,
             "custom_clang_version": asm2arm_tc.get("custom_clang_version", ""),
             "supports_go_frame": bool(asm2arm_tc.get("supports_go_frame")),
@@ -514,19 +467,6 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "readelf": readelf_path,
             "devkit": devkit_path,
             "benchstat": benchstat_path,
-            "qemu_x86_64": qemu_x86,
-            "java": java_info,
-            "java_min_major": ghidra_env.get("java_min_major"),
-            "ghidra_headless": ghidra_headless,
-            "ghidra_root": ghidra_env.get("ghidra_root"),
-            "ghidra_version": ghidra_env.get("ghidra_version", ""),
-            "ghidra_decompiler": ghidra_env.get("decompiler") or {"status": "unknown"},
-            "ghidra_ready": ghidra_ready,
-            "tiancheng": (
-                {"path": tiancheng_info["binary"], "version": tiancheng_info.get("version", "")}
-                if tiancheng_info and tiancheng_info.get("binary")
-                else None
-            ),
             "python": platform.python_version(),
         },
         "disk_free_gb": round(st.free / (1024 ** 3), 2),
@@ -1099,16 +1039,17 @@ def scan_project(
                 confirmation_blockers.append("missing_go_version")
         if actionable_amd64_asms and not tools.get("go_cpg"):
             confirmation_blockers.append("missing_go_cpg")
-        if (actionable_amd64_asms or sonic_native) and not tools.get("asm2arm_ready"):
+        if actionable_amd64_asms and not tools.get("clang_ready"):
+            confirmation_blockers.append("missing_clang_toolchain")
+        if sonic_native and not tools.get("asm2arm_ready"):
             confirmation_blockers.append("missing_asm2arm_toolchain")
         caps = host.get("capabilities") or {}
-        if (
+        if sonic_native and (
             caps.get("sve")
-            or (host_arch and host_arch not in ("aarch64", "arm64") and (simd_asms or sonic_native))
+            or (host_arch and host_arch not in ("aarch64", "arm64"))
         ) and not caps.get("sve_vl_bytes"):
             confirmation_blockers.append("missing_sve_vl")
-        # 阶段 5 无条件跑 `go test -short -race`，阶段 4 `asm2arm_build.py c-selftest` 也要 C 编译器，
-        # 因此纯 Go + Plan 9 项目同样需要目标架构可用的 C 编译器。
+        # 阶段 5 跑 `go test` / `-race` 与 CGO 需要目标架构 C 编译器。
         if has_go_or_asm:
             is_arm_host = (not host_arch) or (host_arch in ("aarch64", "arm64"))
             if (is_arm_host and not tools.get("gcc")) or ((not is_arm_host) and not tools.get("aarch64_gcc")):
@@ -1122,11 +1063,6 @@ def scan_project(
             confirmation_blockers.append("missing_git")
         if not tools.get("file"):
             confirmation_blockers.append("missing_file")
-        if actionable_amd64_asms:
-            if not tools.get("ghidra_ready"):
-                confirmation_blockers.append("missing_ghidra")
-            if not tools.get("tiancheng"):
-                confirmation_blockers.append("missing_tiancheng")
     if standalone_cpp_files and not ((host or {}).get("tools") or {}).get("cpp_migration_skill"):
         confirmation_blockers.append("missing_cpp_skill")
     if has_go_or_asm and not has_root_gomod and not has_root_gowork and len(business_gomods) >= 2:
@@ -1202,10 +1138,9 @@ def render_summary(doc: Dict[str, Any]) -> str:
         f"ISA Caps  : ASIMD={caps['asimd']} SVE={caps['sve']}(VL={vl_disp}) SVE2={caps['sve2']} "
         f"CRC32={caps['crc32']} AES={caps['aes']} PMULL={caps['pmull']} LSE={caps['atomics_lse']} DotProd={caps['asimddp']}",
         f"Tools     : Go={len(host['tools']['go_installations'])} installed | "
-        f"CustomClang(--go-frame)={host['tools'].get('custom_llvm_clang') or 'MISSING'} | "
-        f"asm2arm_tool={host['tools'].get('asm2arm_tool') or 'MISSING'} | "
-        f"DevKit={host['tools']['devkit'] or 'none'} | benchstat={host['tools']['benchstat'] or 'none'} | "
-        f"tiancheng={host['tools'].get('tiancheng', {}).get('path') if host['tools'].get('tiancheng') else 'none'}",
+        f"Clang={(host['tools'].get('clang') or {}).get('path') or 'MISSING'} | "
+        f"objdump={host['tools'].get('objdump') or 'none'} | "
+        f"DevKit={host['tools']['devkit'] or 'none'} | benchstat={host['tools']['benchstat'] or 'none'}",
         f"Project   : {proj['build_system']['primary']} | {proj['source_size_mb']} MB | "
         f"CGO={proj['cgo']['enabled']} | avo={len(proj['generators']['avo'])} "
         f"(arm64_cap={sum(1 for g in proj['generators']['avo'] if g.get('has_arm64_capability'))}) | "
@@ -1327,6 +1262,19 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
     need_gb = max(1.0, float(proj.get("source_size_mb", 0.0)) / 1024.0 * 5.0)
     free_gb = float(host.get("disk_free_gb", 0.0))
 
+    if "missing_clang_toolchain" in blockers:
+        items.append({
+            "id": "env_clang_toolchain",
+            "category": "环境检测",
+            "question": "项目含可迁移 Plan 9 汇编，但未检测到 Clang 编译器（`c2plan9.py` 依赖标准 Clang 将 C 编译并转为 ARM64 Plan 9 汇编）。如何处理？",
+            "options": [
+                {"id": "install_clang", "label": "安装系统 Clang（如 `apt install clang`，推荐）"},
+                {"id": "provide_paths", "label": "我提供本机已安装 clang 的绝对路径"},
+                {"id": "abort", "label": "中止"},
+            ],
+            "context": "阶段 4 `c2plan9.py` 使用标准系统 Clang `--target=aarch64-linux-gnu` 编译标准算子/合成 C 代码并输出 ARM64 Plan 9 `.s`，不依赖定制 LLVM",
+        })
+
     if "missing_asm2arm_toolchain" in blockers:
         miss = ", ".join(tools.get("asm2arm_missing") or ["custom_llvm_clang", "asm2arm_tool", "link_ld"])
         setup_miss: List[str] = []
@@ -1338,7 +1286,7 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
             setup_miss.append("g++/clang++")
         if not (tools.get("make") or tools.get("ninja")):
             setup_miss.append("make/ninja")
-        ctx_parts = ["所有 C -> ARM64 Plan 9 汇编统一由支持 -mllvm=--go-frame 的定制 LLVM19 与 asm2arm_tool 生成，普通发行版 LLVM 不可替代"]
+        ctx_parts = ["项目含 Sonic Native 专有链，需支持 `--go-frame` 的定制 LLVM19 与 `asm2arm_tool`"]
         if setup_miss:
             ctx_parts.append(f"源码构建还缺少依赖：{', '.join(setup_miss)}")
         if tools.get("registry_writable") is False:
@@ -1348,10 +1296,11 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
         items.append({
             "id": "env_asm2arm_toolchain",
             "category": "环境检测",
-            "question": f"项目含可迁移 Plan 9 汇编或 Native 入口，但缺少定制 LLVM19 (--go-frame) + asm2arm_tool 工具链（缺失：{miss}）。如何处理？",
+            "question": f"项目含 Sonic Native 入口，缺少 Sonic Native 编译工具链（缺失：{miss}）。如何处理？",
             "options": [
-                {"id": "build_from_git", "label": "我提供 asm2arm_tool 与定制 LLVM19 仓库地址，编译安装到机器级目录（/opt/kunpeng-migration）并登记（推荐）"},
+                {"id": "build_from_git", "label": "我提供 asm2arm_tool 与定制 LLVM19 仓库地址，编译安装并登记（推荐）"},
                 {"id": "provide_paths", "label": "我提供本机已安装的定制 clang、asm2arm_tool 与 link.ld 绝对路径"},
+                {"id": "skip_sonic_native", "label": "改为使用 Skill 内置标准算子 + c2plan9.py 迁移"},
                 {"id": "abort", "label": "中止"},
             ],
             "context": "；".join(ctx_parts),
@@ -1361,14 +1310,14 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
         items.append({
             "id": "env_sve_vl",
             "category": "环境检测",
-            "question": "当前环境未读到机器 SVE 向量长度 (VL)，但存在可生成 SVE 候选的目标。目标鲲鹏机器的 SVE VL 是多少？",
+            "question": "当前环境未读到机器 SVE 向量长度 (VL)，但 Sonic Native SVE 路径需目标 VL。目标鲲鹏机器的 SVE VL 是多少？",
             "options": [
                 {"id": "vl_32", "label": "32 字节（256-bit，鲲鹏 920B / 常见 256-bit SVE）"},
                 {"id": "vl_16", "label": "16 字节（128-bit）"},
                 {"id": "vl_64", "label": "64 字节（512-bit）"},
                 {"id": "neon_only", "label": "目标机无 SVE 或仅评估 NEON/标量档"},
             ],
-            "context": "asm2arm_tool 编译 SVE 候选必须明确传入 --vl=<bytes>，严禁猜测默认值",
+            "context": "Sonic Native `asm2arm_tool` 编译 SVE 候选时需传入 `--vl=<bytes>`",
         })
 
     if "missing_c_compiler" in blockers:
@@ -1383,7 +1332,7 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
                 {"id": "provide_path", "label": "我提供编译器绝对路径或指定 CC"},
                 {"id": "abort", "label": "中止"},
             ],
-            "context": "阶段 5 无条件执行 go test -short -race（Linux 上 -race 依赖 CGO 与 C 编译器），阶段 4 asm2arm_build.py c-selftest 也要编译 C，纯 Go 项目同样需要",
+            "context": "阶段 5 执行 `go test` / `-race`（Linux 上 `-race` 依赖 CGO 与 C 编译器）需要目标架构 C 编译器",
         })
 
     if "missing_devkit" in blockers or (proj.get("routing", {}).get("devkit_required") and not tools.get("devkit")):
@@ -1438,56 +1387,6 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
                 {"id": "abort", "label": "中止"},
             ],
             "context": "阶段 2 用 file 判定 vendor 二进制架构，阶段 3 切换依赖时校验产物架构；缺失时相关检查不报错但结果不可信",
-        })
-
-    if "missing_ghidra" in blockers:
-        java_disp = ""
-        if isinstance(tools.get("java"), dict) and tools["java"].get("path"):
-            java_disp = f"（当前 java：{tools['java']['path']} {tools['java'].get('version') or '版本未知'}）"
-        decomp = tools.get("ghidra_decompiler") or {}
-        reason_parts: List[str] = []
-        if not tools.get("ghidra_headless"):
-            reason_parts.append("未找到 analyzeHeadless")
-        else:
-            if not (isinstance(tools.get("java"), dict) and tools["java"].get("supports_ghidra")):
-                reason_parts.append(
-                    f"JDK 低于该版本 Ghidra 要求的 {tools.get('java_min_major') or 21}"
-                )
-            status = str(decomp.get("status") or "unknown")
-            if status not in ("native", "emulated"):
-                plats = ", ".join(f"{f.get('platform')}({f.get('arch')})" for f in decomp.get("available") or []) or "无"
-                reason_parts.append(
-                    f"原生反编译器不可执行（已安装：{plats}；主机 {decomp.get('host_os')}/{decomp.get('host_arch')}）"
-                )
-                if decomp.get("emulation"):
-                    reason_parts.append(str(decomp["emulation"]))
-                if decomp.get("emulation_path"):
-                    reason_parts.append("也可在 x86_64 主机上执行反编译后把伪 C 拷回工作目录")
-        items.append({
-            "id": "env_ghidra",
-            "category": "环境检测",
-            "question": f"项目含可迁移 amd64 汇编，但 Ghidra 反编译链路未就绪：{'；'.join(reason_parts) or '未知原因'}{java_disp}。如何处理？",
-            "options": [
-                {"id": "install_ghidra", "label": "安装并登记该版本要求的 JDK 与 Ghidra（推荐）"},
-                {"id": "provide_path", "label": "我提供已安装 JDK 与 Ghidra 的绝对路径"},
-                {"id": "skip_ghidra", "label": "确认跳过，阶段 4 直接基于 briefs 手写 C"},
-                {"id": "abort", "label": "中止"},
-            ],
-            "context": "go2c 拒收或无纯 Go 回退的函数需要 Ghidra 反编译取初版 C；公开发行包不含 linux_arm_64 反编译器，aarch64 上需 qemu-x86_64 + binfmt_misc 才能跑 x86_64 反编译器。版本、资产与校验和见 ghidra-tiancheng-install.md，安装后重跑预检",
-        })
-
-    if "missing_tiancheng" in blockers:
-        items.append({
-            "id": "env_tiancheng",
-            "category": "环境检测",
-            "question": "项目含可迁移 amd64 汇编，但未检测到天秤 tiancheng，C 种子向量化建议将不可用。如何处理？",
-            "options": [
-                {"id": "install_tiancheng", "label": "安装并登记 tiancheng（推荐）"},
-                {"id": "provide_path", "label": "我提供已安装 tiancheng 的绝对路径"},
-                {"id": "skip_tiancheng", "label": "确认跳过，阶段 4 手写 NEON/SVE 向量化"},
-                {"id": "abort", "label": "中止"},
-            ],
-            "context": "tiancheng 只提供向量化候选，缺失不影响交付；安装步骤见 ghidra-tiancheng-install.md",
         })
 
     if "missing_cpp_skill" in blockers:
@@ -1713,8 +1612,8 @@ def build_stage2_pending(doc: Dict[str, Any], project_root: Path) -> List[Dict[s
             "question": "项目含 avo 或 Sonic Native 生成器，且存在可迁移 amd64 汇编。生成器产物走哪条路线？",
             "options": [
                 {"id": "avo", "label": "用 avo 重新生成 arm64 产物"},
-                {"id": "sonic-native", "label": "用 Sonic Native 原配置（JIT/SL）与 asm2arm_tool 生成"},
-                {"id": "skill-builtin", "label": "统一由 Skill 获取 C 后经 asm2arm_tool --mode SL 生成（推荐，含标量/NEON/SVE 优化）"},
+                {"id": "sonic-native", "label": "保留 Sonic Native 原配置（仅用于 Sonic Native 项目）"},
+                {"id": "skill-builtin", "label": "统一由 Skill 匹配算子并与 c2plan9.py 编译为 Plan 9 ARM64（推荐，含标量/NEON/SVE 优化）"},
             ],
             "context": "路线决定生成器产物走原工具还是 Skill 算子优化流程；选定后阶段 4 不得私自切换路径",
         })
@@ -1835,8 +1734,8 @@ def _extract_pending_blocks(text: str) -> List[Tuple[str, str]]:
 # 脚本自己会生成的待确认项 id；模型追加项不得与这些 id 重名。
 GENERATED_PENDING_IDS = frozenset({
     "env_host_arch", "env_go_toolchain", "env_go_version", "env_go_cpg",
-    "env_asm2arm_toolchain", "env_sve_vl", "env_c_compiler", "env_devkit",
-    "env_build_tool", "env_git", "env_file", "env_ghidra", "env_tiancheng",
+    "env_clang_toolchain", "env_asm2arm_toolchain", "env_sve_vl", "env_c_compiler", "env_devkit",
+    "env_build_tool", "env_git", "env_file",
     "env_cpp_skill", "env_disk_space",
     "dep_generator_route", "dep_cgo_strategy", "dep_multi_module",
     "dep_standalone_cpp", "dep_testdata_missing", "dep_test_network",
@@ -1985,71 +1884,30 @@ def render_env_report(doc: Dict[str, Any]) -> str:
         "## 表三 编译依赖状态",
         "",
     ]
-    java_min = tools.get("java_min_major") or 21
-    if isinstance(tools.get("java"), dict) and tools["java"].get("path"):
-        java_disp = f"{tools['java']['path']} ({tools['java']['version']})"
-        if not tools["java"].get("supports_ghidra"):
-            java_disp += f"（版本 < {java_min}，当前 Ghidra 要求 JDK {java_min}）"
-    else:
-        java_disp = f"缺失（当前 Ghidra 要求 JDK {java_min}）"
-    decomp = tools.get("ghidra_decompiler") or {}
-    decomp_status = str(decomp.get("status") or "unknown")
-    if decomp_status == "native":
-        decomp_disp = f"可用（{decomp.get('native_path')}）"
-    elif decomp_status == "emulated":
-        decomp_disp = f"可用（x86_64 仿真：{decomp.get('emulation_path')}）"
-        if decomp.get("emulation"):
-            decomp_disp += f"；{decomp['emulation']}"
-    elif decomp_status == "foreign":
-        plats = ", ".join(f"{f.get('platform')}({f.get('arch')})" for f in decomp.get("available") or []) or "无"
-        decomp_disp = f"不可执行（已安装 {plats}；主机 {decomp.get('host_os')}/{decomp.get('host_arch')}）"
-        if decomp.get("emulation"):
-            decomp_disp += f"；{decomp['emulation']}"
-    elif decomp_status == "missing":
-        decomp_disp = "未安装原生反编译器"
-    else:
-        decomp_disp = "未知"
     make_ninja = ", ".join(p for p in (tools.get("make"), tools.get("ninja")) if p) or "缺失"
     lines += _md_table(
         ["工具", "状态"],
         [
             [
-                "定制 LLVM19 Clang (--go-frame)",
-                tools.get("custom_llvm_clang") or (
-                    f"缺失 (--go-frame 不支持：{tools['clang']['path']})"
-                    if isinstance(tools.get("clang"), dict) and tools["clang"].get("path")
-                    else "缺失"
-                ),
+                "系统 Clang (c2plan9.py 用)",
+                f"{tools['clang']['path']} ({tools['clang'].get('version') or ''})"
+                if isinstance(tools.get("clang"), dict) and tools["clang"].get("path")
+                else "缺失",
             ],
-            ["asm2arm_tool", tools.get("asm2arm_tool") or "缺失"],
-            ["asm2arm link.ld", tools.get("asm2arm_link_ld") or "缺失"],
             ["git", tools.get("git") or "缺失"],
             ["CMake (>=3.16)", tools.get("cmake") or "缺失"],
             ["C++ 编译器 (g++/clang++)", tools.get("cxx") or "缺失"],
             ["Make / Ninja", make_ninja],
             ["/opt/kunpeng-migration 写权限", "可写" if tools.get("registry_writable") else "只读（安装/登记需提权或换目录）"],
-            ["系统 Clang", (tools.get("clang") or {}).get("path") or "缺失"],
             ["GCC (CGO 编译用)", tools.get("gcc") or ("交叉编译器: " + tools["aarch64_gcc"] if tools.get("aarch64_gcc") else "缺失")],
-            ["objdump", tools.get("objdump") or "缺失"],
+            ["objdump / llvm-objdump", tools.get("objdump") or "缺失"],
             ["readelf", tools.get("readelf") or "缺失"],
             ["file", tools.get("file") or "缺失（vendor 架构识别会失效）"],
             ["bazel", tools.get("bazel") or "缺失"],
             ["blade", tools.get("blade") or "缺失"],
             ["DevKit CLI", tools.get("devkit") or "缺失"],
             ["benchstat", tools.get("benchstat") or "缺失"],
-            ["qemu-x86_64", tools.get("qemu_x86_64") or "缺失"],
-            ["JDK (Ghidra 反编译用)", java_disp],
-            ["Ghidra 版本", tools.get("ghidra_version") or "未安装"],
-            ["Ghidra analyzeHeadless", tools.get("ghidra_headless") or "缺失（有可迁移 .s 时阶段 3 询问）"],
-            ["Ghidra 原生反编译器", decomp_disp],
-            ["qemu-x86_64（x86_64 反编译器仿真用）", tools.get("qemu_x86_64") or "缺失"],
-            ["binfmt_misc qemu-x86_64", "已注册" if (decomp.get("binfmt_x86_64")) else "未注册"],
-            [
-                "天秤源码优化工具 (tiancheng)",
-                f"{tools['tiancheng']['path']} ({tools['tiancheng'].get('version') or '版本未知'})"
-                if isinstance(tools.get("tiancheng"), dict)
-                else "缺失（有可迁移 .s 时阶段 3 询问）",
-            ],
+            ["Sonic Native 工具链 (asm2arm_tool，可选)", tools.get("asm2arm_tool") or "未配置（非 Sonic Native 项目不需要）"],
             ["同级 cpp-kunpeng-migration Skill", tools.get("cpp_migration_skill") or "缺失"],
             ["Python", tools.get("python", "")],
         ],
@@ -2129,7 +1987,7 @@ def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optiona
 
     lines += ["", "## 三、Plan 9 汇编清单", ""]
     asm_rows = []
-    need_ghidra_or_manual = 0
+    need_synth = 0
     for f in proj.get("plan9_asm", {}).get("files", []) or []:
         if f.get("arch") != "amd64":
             continue
@@ -2137,7 +1995,7 @@ def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optiona
         uc_files = [str(c.get("file")) for c in (uc.get("candidates") or []) if c.get("file")]
         uc_cell = ", ".join(uc_files[:2]) if uc_files else "-"
         if not f.get("has_sibling_arm64") and f.get("kernel_kind") != "hw-probe" and not f.get("has_go_fallback") and not uc_files:
-            need_ghidra_or_manual += 1
+            need_synth += 1
         asm_rows.append([
             f.get("path", ""),
             f.get("lines", 0),
@@ -2152,14 +2010,10 @@ def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optiona
         ["文件", "行数", "ISA", "arm64 对应物", "纯 Go 回退", "上游 C 线索", "内核类型", "生成来源"],
         asm_rows or [["-", 0, "-", "-", "-", "-", "无 amd64 Plan 9 汇编", "-"]],
     )
-    if need_ghidra_or_manual:
-        ghidra_ready = bool((doc.get("host", {}).get("tools") or {}).get("ghidra_ready"))
-        fallback_note = (
-            "JDK 17+ 与 Ghidra 就绪，可走方案 B 反编译"
-            if ghidra_ready
-            else "未就绪 JDK 17+ / Ghidra，阶段 3 的 env_ghidra 决策决定安装登记还是确认跳过"
+    if need_synth:
+        lines.append(
+            f"- 其中 {need_synth} 个可迁移 `.s` 既无纯 Go 回退也无上游 C 线索，阶段 4 将结合三库资产与 briefs 合成 C 并经 `c2plan9.py` 编译。"
         )
-        lines.append(f"- 其中 {need_ghidra_or_manual} 个可迁移 `.s` 既无纯 Go 回退也无上游 C 线索（{fallback_note}）。")
 
     lines += ["", "## 四、vendor 预编译二进制", ""]
     vb_rows = [[v.get("path", ""), v.get("file_info", "")] for v in proj.get("vendor_binaries", []) or []]
@@ -2184,7 +2038,7 @@ def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optiona
         for g in (gens.get("avo") or [])
     ]
     if gens.get("sonic_native"):
-        gen_rows.append(["Sonic Native", "未知", "仅识别存在性，转换归属 asm2arm_tool"])
+        gen_rows.append(["Sonic Native", "未知", "Sonic Native 专属链"])
     lines += _md_table(["生成器", "arm64 生成能力", "备注"], gen_rows or [["-", "-", "未检测到生成器"]])
 
     tests = proj.get("tests") or {}

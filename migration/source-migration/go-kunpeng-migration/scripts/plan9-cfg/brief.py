@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Generate compact, high-signal Function Briefs from plan9-cfg CPG output (v8.7).
+"""Generate compact, high-signal Function Briefs from plan9-cfg CPG output (v9.0).
 
-Replaces rigid CPG subgraph-isomorphism matching with a lightweight deterministic
-analyzer that summarizes each amd64 Plan 9 assembly function for LLM routing and
-synthesis:
+Summarizes each amd64 Plan 9 assembly function for LLM routing and synthesis using
+the data-driven 3-library registry (`asset_registry.py`):
   - Go host declaration, ABI0 FP slots, callers, and linked pure-Go fallback snippet
   - GC pointer-write safety alerts (gc_pointer_writes)
-  - Feature fingerprints: ISA tags, magic constants (CRC/xxHash/SHA/Adler/S2),
-    loop/branch/jump-table stats, memory access pattern, cross-block vector regs
-  - Advisory route hints (standard-kernel / playbook / short-scalar / open-asm2arm)
+  - Feature fingerprints: ISA tags, opcodes, magic constants, loop/branch stats
+  - Data-driven asset routes (operator kernels, skeletons, playbooks, atoms)
 
 Python 3.9+ compatible, stdlib only.
 """
@@ -30,49 +28,7 @@ try:
 except ImportError:
     sniff_asm_upstream_c = None
 
-STD_KERNEL_ALIAS = {
-    "crc32": "crc32c",
-    "utf8-ascii": "utf8-ascii-valid",
-}
-
-
-def load_standard_kernel_index() -> Dict[str, Dict[str, Any]]:
-    idx_path = Path(__file__).resolve().parents[2] / "assets" / "plan9-arm64" / "standard-kernels" / "index.json"
-    if not idx_path.is_file():
-        return {}
-    try:
-        doc = json.loads(idx_path.read_text(encoding="utf-8"))
-        return {k["id"]: k for k in doc.get("kernels", []) if isinstance(k, dict) and k.get("id")}
-    except (OSError, ValueError):
-        return {}
-
-
-def load_template_index() -> List[Dict[str, Any]]:
-    idx_path = Path(__file__).resolve().parents[2] / "assets" / "plan9-arm64" / "templates" / "index.json"
-    if not idx_path.is_file():
-        return []
-    try:
-        doc = json.loads(idx_path.read_text(encoding="utf-8"))
-        return [t for t in doc.get("templates", []) if isinstance(t, dict) and t.get("id")]
-    except (OSError, ValueError):
-        return []
-
-
-MAGIC_CONSTANTS = {
-    0xEDB88320: "CRC32-IEEE",
-    0x82F63B78: "CRC32C-Castagnoli",
-    0x9E3779B185EBCA87: "xxHash64-prime1",
-    0xC2B2AE3D27D4EB4F: "xxHash64-prime2",
-    0x165667B19E3779F9: "xxHash64-prime3",
-    0x6A09E667: "SHA256-H0",
-    0x428A2F98: "SHA256-K0",
-    0x67452301: "MD5/SHA1-H0",
-    0x1E35A7BD: "Snappy/S2-hash4",
-    0xCF1BBCDCB7A56463: "S2-hash6",
-    65521: "Adler32-MOD",
-    0x100000001B3: "FNV-64-prime",
-    0xB2D06057: "LZ77-hash4-prime",
-}
+from asset_registry import collect_magic_constants, load_registry, match_function
 
 ISA_OP_RULES: List[Tuple[str, re.Pattern]] = [
     ("AVX512", re.compile(r"^(?:VP.*|V.*)(?:Z)?$|K(?:AND|OR|XOR|MOV|NOT|SHIFTL|SHIFTR)")),
@@ -119,15 +75,11 @@ AMD64_IDIOM_RULES: List[Tuple[str, re.Pattern]] = [
 BULK_MOVE_RE = re.compile(r"^(?:VMOVDQ[UA](?:8|16|32|64)?|MOVO[UA]|MOVDQ[UA]|VMOVNT[A-Z]*)$")
 
 
-def analyze_simd_profile(
+def extract_amd64_signals(
     blocks: List[Dict[str, Any]],
     loop_block_ids: Set[str],
-    isa_tags: List[str],
-    routes: List[str],
-    has_indirect_jump: bool,
-    natural_loop_count: int,
-    template_index: List[Dict[str, Any]],
-) -> Dict[str, Any]:
+) -> Tuple[int, int, List[str]]:
+    """Extract vectorized instruction count and amd64 SIMD/algorithmic idiom signals."""
     total_insns = 0
     vec_insns = 0
     bulk_moves = 0
@@ -153,54 +105,37 @@ def analyze_simd_profile(
 
     if bulk_moves >= 2:
         idioms.add("bulk_zero_copy")
+    return total_insns, vec_insns, sorted(idioms)
 
-    idiom_list = sorted(idioms)
-    signal_set = set(idiom_list) | set(isa_tags)
-    route_set = set(routes)
 
+def determine_refactor_strategy(
+    total_insns: int,
+    idiom_list: List[str],
+    isa_tags: List[str],
+    routes: List[str],
+    has_indirect_jump: bool,
+    natural_loop_count: int,
+) -> str:
+    """Choose overall ARM64 refactoring strategy from signals and matched playbooks."""
+    idioms = set(idiom_list)
+    signal_set = idioms | set(isa_tags)
     is_serial = any(p in r for r in routes for p in ("huffman-bitstream-decode", "multi-state-entropy-sequence"))
     if is_serial and not (idioms & {"mask_extract", "bit_compress_pext", "vec_var_shift"}):
-        strategy = "serial-keep-scalar"
-    elif idioms & {"carryless_mul", "aes_sha_crypto"} or "CRC32" in signal_set or "AES_CRYPTO" in signal_set:
-        strategy = "multi-stream-interleave"
-    elif idioms & {
+        return "serial-keep-scalar"
+    if idioms & {"carryless_mul", "aes_sha_crypto"} or "CRC32" in signal_set or "AES_CRYPTO" in signal_set:
+        return "multi-stream-interleave"
+    if idioms & {
         "mask_extract", "byte_shuffle_lut", "bit_compress_pext",
         "byte_compare_scan", "wide_mul_acc", "endian_bswap", "gather_scatter",
         "vec_var_shift", "fp_vec_arith", "bitwise_vec_logic",
     }:
-        strategy = "direct-simd-port"
-    elif natural_loop_count >= 1 and ("bulk_zero_copy" in idioms or has_indirect_jump or total_insns >= 80):
-        strategy = "stage-decouple"
-    else:
-        strategy = "scalar-or-eval"
-
-    matched_templates: List[str] = []
-    matched_bbs: List[str] = []
-    pure_serial_decomp = is_serial and not (idioms & {"mask_extract", "bit_compress_pext", "vec_var_shift"})
-    has_explicit_lut_route = any(p in r for r in routes for p in ("codec-lut-bitpack", "simd-parser-scanner", "crypto-hash-pipeline", "gf256"))
-    for tpl in template_index:
-        tid = tpl["id"]
-        sig_reqs = set(tpl.get("amd64_signals") or [])
-        sig_hits = sig_reqs & signal_set
-        if pure_serial_decomp and tid in ("simd-lut-codec", "crypto-gf256-tbl") and sig_hits <= {"byte_shuffle_lut"} and not has_explicit_lut_route:
-            sig_hits = set()
-        if f"template:{tid}" in route_set or sig_hits:
-            matched_templates.append(tid)
-            for bb in tpl.get("building_blocks") or []:
-                if bb not in matched_bbs:
-                    matched_bbs.append(bb)
-
-    return {
-        "amd64_vec_insns": vec_insns,
-        "amd64_vec_ratio": round(vec_insns / max(1, total_insns), 3),
-        "amd64_idioms": idiom_list,
-        "refactor_strategy": strategy,
-        "matched_templates": matched_templates,
-        "matched_building_blocks": matched_bbs,
-    }
+        return "direct-simd-port"
+    if natural_loop_count >= 1 and ("bulk_zero_copy" in idioms or has_indirect_jump or total_insns >= 80):
+        return "stage-decouple"
+    return "scalar-or-eval"
 
 
-def extract_magic_constants(instructions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def extract_magic_constants(instructions: List[Dict[str, Any]], magic_table: Dict[int, str]) -> List[Dict[str, Any]]:
     found: Dict[int, str] = {}
     for ins in instructions:
         for operand in ins.get("operands", []):
@@ -208,10 +143,10 @@ def extract_magic_constants(instructions: List[Dict[str, Any]]) -> List[Dict[str
             if isinstance(val, int):
                 uval = val & 0xFFFFFFFFFFFFFFFF
                 u32 = val & 0xFFFFFFFF
-                if uval in MAGIC_CONSTANTS:
-                    found[uval] = MAGIC_CONSTANTS[uval]
-                elif u32 in MAGIC_CONSTANTS:
-                    found[u32] = MAGIC_CONSTANTS[u32]
+                if uval in magic_table:
+                    found[uval] = magic_table[uval]
+                elif u32 in magic_table:
+                    found[u32] = magic_table[u32]
         for a in ins.get("args", []):
             m = re.match(r"^\$(-?(?:0x[0-9a-fA-F]+|\d+))$", str(a).strip())
             if m:
@@ -219,10 +154,10 @@ def extract_magic_constants(instructions: List[Dict[str, Any]]) -> List[Dict[str
                     v = int(m.group(1), 0)
                     uval = v & 0xFFFFFFFFFFFFFFFF
                     u32 = v & 0xFFFFFFFF
-                    if uval in MAGIC_CONSTANTS:
-                        found[uval] = MAGIC_CONSTANTS[uval]
-                    elif u32 in MAGIC_CONSTANTS:
-                        found[u32] = MAGIC_CONSTANTS[u32]
+                    if uval in magic_table:
+                        found[uval] = magic_table[uval]
+                    elif u32 in magic_table:
+                        found[u32] = magic_table[u32]
                 except ValueError:
                     pass
     return [{"value": hex(k), "meaning": v} for k, v in sorted(found.items())]
@@ -282,130 +217,7 @@ def find_pure_go_fallback(
     return None
 
 
-def suggest_routes(
-    go_name: str,
-    pkg_name: str,
-    sig: str,
-    isa_tags: List[str],
-    magic: List[Dict[str, Any]],
-    loop_count: int,
-    insn_count: int,
-    has_indirect_jump: bool,
-    mem_pattern: str,
-    gc_writes: List[Dict[str, Any]],
-) -> Tuple[List[str], List[str]]:
-    routes: List[str] = []
-    tiers: List[str] = ["scalar"]
-    name_l = (pkg_name + "." + go_name).lower()
-    magic_names = {m["meaning"] for m in magic}
 
-    def _add_route(r: str) -> None:
-        if r not in routes:
-            routes.append(r)
-
-    has_simd = any(t in ("SSE", "AVX2", "AVX512") for t in isa_tags)
-    fn_l = go_name.lower()
-    is_lz77_name = any(k in name_l for k in ("lz77", "matchfind", "hashmatch", "encodeblock"))
-    is_crypto_or_crc = (
-        any(k in m for m in magic_names for k in ("CRC32", "SHA256", "MD5/SHA1"))
-        or ("CRC32" in isa_tags and not is_lz77_name)
-        or "AES_CRYPTO" in isa_tags
-        or any(k in name_l for k in ("crc32", "sha256", "sha1", "sha512", "aes", "gcm", "ghash", "galois", "reedsolomon", "gf2"))
-    )
-
-    if any("CRC32" in m for m in magic_names) or (("CRC32" in isa_tags or "crc32" in name_l) and not is_lz77_name):
-        _add_route("standard-kernel:crc32")
-    if any("xxHash" in m for m in magic_names) or "xxhash" in name_l:
-        if ("sum64" in fn_l or fn_l.endswith("sum")) and "block" not in fn_l:
-            _add_route("standard-kernel:xxhash64-sum64")
-        else:
-            _add_route("standard-kernel:xxhash64")
-    if any(k in name_l for k in ("asciilower", "tolower")):
-        _add_route("standard-kernel:bytes-ascii-lower")
-    elif "utf8" in name_l or "ascii" in name_l:
-        _add_route("standard-kernel:utf8-ascii")
-    if any(k in name_l for k in ("matchlen", "commonprefix", "firstdiff")):
-        _add_route("standard-kernel:bounded-first-difference")
-    if any(k in name_l for k in ("findany", "indexany")):
-        _add_route("standard-kernel:byte-find-any2")
-    if any(k in name_l for k in ("countbyte", "indexbyte", "bytecount")):
-        _add_route("standard-kernel:byte-search-count")
-    if any(k in name_l for k in ("compressfilter", "filterbytes", "compactbytes")):
-        _add_route("standard-kernel:bytes-compress-filter")
-    if any(k in name_l for k in ("bswap", "reversebytes", "endian")):
-        _add_route("standard-kernel:words-bswap")
-    if any(k in name_l for k in ("popcnt", "popcount", "bitcount")):
-        _add_route("standard-kernel:popcount-bitset")
-    if any(k in name_l for k in ("base64", "hex", "lut", "bitpack", "varint", "delta")):
-        _add_route("playbook:codec-lut-bitpack")
-    if not is_crypto_or_crc and "xxhash" not in name_l and (
-        any(k in name_l for k in ("xorbytes", "xorwords", "xorblock", "bytesxor"))
-        or ("xor" in name_l and (has_simd or loop_count > 0))
-    ):
-        _add_route("standard-kernel:bytes-xor")
-    if "xxhash" not in name_l and any(k in name_l for k in ("sumu64", "sum64", "addu64", "u64sum")):
-        _add_route("standard-kernel:u64-sum")
-    if any(k in name_l for k in ("dotf32", "dotproductf32", "f32dot")):
-        _add_route("standard-kernel:vector-dot-f32")
-    if any(k in name_l for k in ("l2sq", "distancesquared", "euclideansq", "l2f64")):
-        _add_route("standard-kernel:vector-l2-f64")
-    if any(k in name_l for k in ("dotu8", "u8dot", "dotbytes", "udot", "sdot")):
-        _add_route("standard-kernel:vector-dot-u8")
-    if any(k in name_l for k in ("hamming", "bitdiff")):
-        _add_route("standard-kernel:bytes-hamming")
-    if any(k in name_l for k in ("internetsum", "ipchecksum", "tcpchecksum", "rfc1071", "csum16")):
-        _add_route("standard-kernel:bytes-internet-sum")
-    if any(k in name_l for k in ("gf256", "galois", "reedsolomon", "mulxor", "erasure")):
-        _add_route("standard-kernel:gf256-mul-xor")
-    if not is_crypto_or_crc and "xxhash" not in name_l and any(
-        k in name_l for k in ("dotf32", "dotf64", "dotu8", "doti8", "l2sq", "distancesquared", "cosine", "gemv", "bitset", "roaring", "hamming", "vecadd")
-    ):
-        _add_route("playbook:numeric-vector-search")
-
-    if is_crypto_or_crc:
-        _add_route("playbook:crypto-hash-pipeline")
-    if any("hash4" in m.lower() or "lz77" in m.lower() for m in magic_names) or any(k in name_l for k in ("lz77", "matchfind", "hashmatch", "encodeblock")):
-        _add_route("playbook:lz77-hash-matcher")
-        _add_route("template:lz-hash-block-encode")
-    if (any(k in name_l for k in ("huff", "inflate", "decompress")) and "encode" not in fn_l) or "decode" in fn_l and "huff" in name_l:
-        _add_route("playbook:huffman-bitstream-decode")
-        if "4x" in name_l:
-            _add_route("template:bitstream-4x-decode")
-        elif "1x" in name_l:
-            _add_route("template:bitstream-1x-decode")
-    if any(k in name_l for k in ("decodeblock", "decodeseq", "lzdecode", "snappydecode", "matchcopy", "execseq", "decompress")) or ("lz" in name_l and "decode" in name_l):
-        _add_route("playbook:lz-decode-execution")
-    if any(k in name_l for k in ("token", "encodesym", "bitstream")):
-        _add_route("playbook:bitstream-token-encode")
-    if any(k in name_l for k in ("fse", "sequence", "ans", "entropy")):
-        _add_route("playbook:multi-state-entropy-sequence")
-        _add_route("template:lz-seq-exec-dual")
-    if any(k in name_l for k in ("base64", "hex", "utf8", "ascii", "escape", "quote", "delim", "whitespace", "scanbyte", "indexbyte", "countbyte", "json")) or (
-        has_simd and not any(p in r for r in routes for p in ("lz77", "huffman", "lz-decode", "multi-state-entropy", "crypto-hash-pipeline", "numeric-vector-search"))
-    ):
-        _add_route("playbook:simd-parser-scanner")
-
-    if not routes:
-        if insn_count <= 45 and not any(t in ("SSE", "AVX2", "AVX512") for t in isa_tags):
-            routes.append("short-scalar-plan9")
-        else:
-            routes.append("open-asm2arm")
-
-    # Recommended ISA tiers based on kernel traits
-    is_serial_bitstream = any(p in r for r in routes for p in ("huffman", "multi-state-entropy"))
-    if is_serial_bitstream:
-        tiers = ["scalar", "neon"]
-    elif "AES_CRYPTO" in isa_tags or "CRC32" in isa_tags:
-        tiers = ["scalar+hw-ext", "neon"]
-    elif has_simd or (loop_count > 0 and insn_count > 25 and not has_indirect_jump):
-        tiers = ["scalar", "neon", "sve"]
-    elif insn_count <= 45:
-        tiers = ["scalar"]
-
-    if gc_writes:
-        routes.insert(0, "WARN:move-gc-pointer-writes-to-go")
-
-    return routes, tiers
 
 
 TIER_SUFFIX_RE = re.compile(
@@ -476,53 +288,20 @@ def annotate_variant_families(briefs: List[Dict[str, Any]]) -> None:
                 dup["skip_reason"] = ""
 
 
-def annotate_c_seed_routes(briefs: List[Dict[str, Any]]) -> None:
-    """Assign deterministic C-source acquisition route after variant family classification."""
+def finalize_variant_routes(briefs: List[Dict[str, Any]]) -> None:
+    """Propagate skip-redundant-x86-tier status onto sibling functions after variant grouping."""
     for b in briefs:
-        fp = b.get("fingerprints") or {}
-        isa = set(fp.get("isa_tags") or [])
         if b.get("variant_role") == "redundant-x86-tier":
+            reason = b.get("skip_reason") or "Redundant x86 ISA tier; merged into primary ARM64 dispatch"
+            b["migration_route"] = "skip-redundant-x86-tier"
+            b["migration_reason"] = reason
             b["c_seed_route"] = "skip-redundant-x86-tier"
-            b["c_seed_reason"] = b.get("skip_reason") or "Redundant x86 ISA tier; merged into primary ARM64 dispatch"
-        elif b.get("fast_path"):
-            b["c_seed_route"] = "standard-kernel"
-            b["c_seed_reason"] = f"Matched verified asset {b.get('matched_standard_kernel', '')}; compile via asm2arm_build.py --mode SL (--preflight/--vl for SVE)"
-        elif b.get("upstream_c_source"):
-            ucs = b["upstream_c_source"]
-            b["c_seed_route"] = "upstream-c"
-            b["c_seed_reason"] = f"Found upstream {ucs.get('kind', 'C')} source at {ucs.get('file', '')}"
-        elif (
-            fp.get("instruction_count", 0) <= 45
-            and fp.get("natural_loop_count", 0) == 0
-            and not (isa & {"SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO"})
-        ):
-            b["c_seed_route"] = "short-scalar-plan9"
-            b["c_seed_reason"] = "Short loop-free scalar kernel (<=45 insns); write concise ARM64 Plan 9 directly"
-        elif (
-            b.get("pure_go_fallback")
-            and b.get("variant_role") != "distinct-semantic-mode"
-            and not b.get("gc_pointer_writes")
-        ):
-            b["c_seed_route"] = "go2c"
-            b["c_seed_reason"] = (
-                "Pure-Go fallback detected; run `go2c.py classify/emit` for Tier 0 scalar C "
-                "(fallback to `ghidra-decompile` if disqualified)"
-            )
-        else:
-            reasons: List[str] = []
-            if not b.get("pure_go_fallback"):
-                reasons.append("no pure-Go fallback")
-            if b.get("variant_role") == "distinct-semantic-mode":
-                reasons.append("distinct semantic mode (safe/unsafe/slack) requires verifying amd64 bounds")
-            if b.get("gc_pointer_writes"):
-                reasons.append("direct GC pointer writes in asm")
-            b["c_seed_route"] = "ghidra-decompile"
-            b["c_seed_reason"] = "; ".join(reasons) or "Complex amd64 kernel; decompile via amd64_ghidra_decompile.py"
+            b["c_seed_reason"] = reason
 
 
 def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str, Any]:
-    std_index = load_standard_kernel_index()
-    template_index = load_template_index()
+    registry = load_registry()
+    magic_table = collect_magic_constants(registry)
     # Map asm function_id -> Go host records
     host_by_fn: Dict[str, Dict[str, Any]] = {}
     for host in cpg.get("go_hosts", []):
@@ -540,6 +319,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
         insns = [ins for b in blocks for ins in b.get("instructions", [])]
 
         isa_tags: Set[str] = set()
+        opcodes: Set[str] = set()
         gc_writes: List[Dict[str, Any]] = []
         reads_mem = False
         writes_mem = False
@@ -556,6 +336,8 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
         for ins in insns:
             op = ins.get("op", "")
             args = ins.get("args", [])
+            if op:
+                opcodes.add(op.upper())
             isa_tags.update(classify_instruction_isa(op, args))
             if ins.get("gc_pointer_writes"):
                 gc_writes.append({
@@ -602,69 +384,14 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
             if e.get("kind") == "conditional"
         )
 
-        magic = extract_magic_constants(insns)
+        magic = extract_magic_constants(insns, magic_table)
         host = host_by_fn.get(fid, {})
         go_name = host.get("name") or fn.get("name", "").lstrip("·")
         sig = host.get("signature", "")
         fallback = find_pure_go_fallback(project_root, fn.get("file", ""), go_name)
 
-        routes, tiers = suggest_routes(
-            go_name=go_name,
-            pkg_name=host.get("package", ""),
-            sig=sig,
-            isa_tags=sorted(isa_tags),
-            magic=magic,
-            loop_count=len(loop_regions),
-            insn_count=len(insns),
-            has_indirect_jump=has_indirect_jump,
-            mem_pattern=mem_pattern,
-            gc_writes=gc_writes,
-        )
         loop_block_ids = {bid for lb in loop_block_sets for bid in lb}
-        simd_prof = analyze_simd_profile(
-            blocks=blocks,
-            loop_block_ids=loop_block_ids,
-            isa_tags=sorted(isa_tags),
-            routes=routes,
-            has_indirect_jump=has_indirect_jump,
-            natural_loop_count=len(loop_regions),
-            template_index=template_index,
-        )
-        for tid in simd_prof["matched_templates"]:
-            troute = f"template:{tid}"
-            if troute not in routes:
-                routes.append(troute)
-
-        std_match = next((r for r in routes if r.startswith("standard-kernel:")), "")
-        if simd_prof["refactor_strategy"] == "direct-simd-port" and not std_match:
-            if "scalar" not in tiers:
-                tiers = ["scalar", *tiers]
-            for needed in ("neon", "sve"):
-                if needed not in tiers and not any("huffman" in r or "multi-state-entropy" in r for r in routes):
-                    tiers.append(needed)
-        fast_path = False
-        std_sources: Dict[str, Dict[str, Any]] = {}
-        if std_match:
-            raw_id = std_match.split(":", 1)[1]
-            canon_id = STD_KERNEL_ALIAS.get(raw_id, raw_id)
-            if raw_id == "crc32" and "CRC32C-Castagnoli" not in {m["meaning"] for m in magic} and "crc32c" not in (host.get("package", "") + "." + go_name).lower():
-                canon_id = raw_id
-            kmeta = std_index.get(canon_id)
-            if kmeta and isinstance(kmeta.get("tiers"), dict) and kmeta["tiers"]:
-                tiers = list(kmeta["tiers"].keys())
-                fast_path = True
-                std_sources = {
-                    t: {
-                        "src": info.get("src", ""),
-                        "march": info.get("march", "armv8-a"),
-                        "no_vectorize": bool(info.get("no_vectorize", False)),
-                        "requires": list(info.get("requires") or []),
-                    }
-                    for t, info in kmeta["tiers"].items()
-                }
-        asm2arm_rec = bool(std_match) or len(insns) > 60 or any(
-            t in ("SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO") for t in isa_tags
-        )
+        total_insns, vec_insns, amd64_idioms = extract_amd64_signals(blocks, loop_block_ids)
 
         upstream_c_source: Optional[Dict[str, Any]] = None
         asm_rel = fn.get("file", "")
@@ -703,6 +430,53 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
                         "evidence": sniff.get("evidence") or [],
                     }
 
+        match_res = match_function(
+            {
+                "symbol": fn.get("name", ""),
+                "go_name": go_name,
+                "pkg_name": host.get("package", ""),
+                "go_sig": sig,
+                "isa_tags": sorted(isa_tags),
+                "amd64_signals": amd64_idioms,
+                "magic_constants": magic,
+                "opcodes": sorted(opcodes),
+                "natural_loop_count": len(loop_regions),
+                "instruction_count": len(insns),
+                "has_indirect_jump": has_indirect_jump,
+                "has_calls": has_calls,
+                "mem_pattern": mem_pattern,
+                "gc_pointer_writes": gc_writes,
+                "upstream_c_source": upstream_c_source,
+                "pure_go_fallback": fallback,
+            },
+            registry,
+        )
+        routes = match_res["suggested_routes"]
+        tiers = match_res["recommended_tiers"]
+        strategy = determine_refactor_strategy(
+            total_insns=total_insns,
+            idiom_list=amd64_idioms,
+            isa_tags=sorted(isa_tags),
+            routes=routes,
+            has_indirect_jump=has_indirect_jump,
+            natural_loop_count=len(loop_regions),
+        )
+        if strategy == "direct-simd-port" and not match_res["matched_standard_kernel"]:
+            if "scalar" not in tiers:
+                tiers = ["scalar", *tiers]
+            for needed in ("neon", "sve"):
+                if needed not in tiers and not any("huffman" in r or "multi-state-entropy" in r for r in routes):
+                    tiers.append(needed)
+
+        simd_prof = {
+            "amd64_vec_insns": vec_insns,
+            "amd64_vec_ratio": round(vec_insns / max(1, total_insns), 3),
+            "amd64_idioms": amd64_idioms,
+            "refactor_strategy": strategy,
+            "matched_templates": match_res["matched_skeletons"],
+            "matched_building_blocks": match_res["matched_atoms"],
+        }
+
         briefs.append({
             "function_id": fid,
             "symbol": fn.get("name", ""),
@@ -720,6 +494,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
             "gc_pointer_writes": gc_writes,
             "fingerprints": {
                 "isa_tags": sorted(isa_tags),
+                "opcodes": sorted(opcodes),
                 "has_lock_or_barrier": "ATOMIC_LOCK" in isa_tags,
                 "magic_constants": magic,
                 "memory_pattern": mem_pattern,
@@ -734,14 +509,22 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
             "suggested_routes": routes,
             "recommended_tiers": tiers,
             "simd_profile": simd_prof,
-            "matched_standard_kernel": std_match,
-            "fast_path": fast_path,
-            "standard_kernel_sources": std_sources,
-            "asm2arm_recommended": asm2arm_rec,
+            "matched_operator": match_res["matched_operator"],
+            "matched_standard_kernel": match_res["matched_standard_kernel"],
+            "matched_skeletons": match_res["matched_skeletons"],
+            "matched_playbooks": match_res["matched_playbooks"],
+            "matched_backlog": match_res["matched_backlog"],
+            "matched_atoms": match_res["matched_atoms"],
+            "fast_path": match_res["fast_path"],
+            "standard_kernel_sources": match_res["standard_kernel_sources"] or {},
+            "migration_route": match_res["migration_route"],
+            "migration_reason": match_res["migration_reason"],
+            "c_seed_route": match_res["c_seed_route"],
+            "c_seed_reason": match_res["c_seed_reason"],
         })
 
     annotate_variant_families(briefs)
-    annotate_c_seed_routes(briefs)
+    finalize_variant_routes(briefs)
     distinct_primary = []
     seen_fam = set()
     for b in briefs:
@@ -752,7 +535,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
                 distinct_primary.append(fam)
 
     return {
-        "schema_version": 3,
+        "schema_version": 4,
         "function_count": len(briefs),
         "distinct_primary_families": distinct_primary,
         "briefs": briefs,
@@ -802,14 +585,15 @@ def render_markdown(doc: Dict[str, Any]) -> str:
         if b.get("fast_path"):
             srcs = ", ".join(f"{t}={info['src']}" for t, info in (b.get("standard_kernel_sources") or {}).items())
             lines.append(
-                f"- **FAST PATH (Standard Kernel)**: LOCKED tiers=`{', '.join(b['recommended_tiers'])}` "
-                f"({srcs}) — compile ONLY declared asset C file(s) via `asm2arm_build.py --mode SL` (pass `--preflight`/`--vl` for SVE); do NOT invent extra tiers!"
+                f"- **FAST PATH (Operator Kernel)**: `{b.get('matched_standard_kernel', '')}` | tiers=`{', '.join(b['recommended_tiers'])}` "
+                f"({srcs}) — compile directly via `c2plan9.py` (use the matched tier first)"
             )
         lines.append(
-            f"- **Advisory Route**: `{', '.join(b['suggested_routes'])}` | "
-            f"**Candidate Tiers**: `{', '.join(b['recommended_tiers'])}` | "
-            f"**asm2arm Recommended**: `{'yes' if b.get('asm2arm_recommended') else 'no'}`"
+            f"- **Asset Routes**: `{', '.join(b['suggested_routes'])}` | "
+            f"**Candidate Tiers**: `{', '.join(b['recommended_tiers'])}`"
         )
+        if b.get("matched_atoms"):
+            lines.append(f"- **Atoms**: `{', '.join(b['matched_atoms'])}`")
         if b.get("upstream_c_source"):
             ucs = b["upstream_c_source"]
             loc = f"{ucs.get('file')}:{ucs.get('line')}" if ucs.get("line") else str(ucs.get("file"))
@@ -818,7 +602,7 @@ def render_markdown(doc: Dict[str, Any]) -> str:
                 f"kind=`{ucs.get('kind')}`, confidence=`{ucs.get('confidence')}`)"
             )
         lines.append(
-            f"- **C Seed Route**: `{b.get('c_seed_route', 'ghidra-decompile')}` | {b.get('c_seed_reason', '')}"
+            f"- **Migration Route**: `{b.get('migration_route', 'c2plan9-isa-synthesize')}` | {b.get('migration_reason', '')}"
         )
         lines.append("")
     return "\n".join(lines)

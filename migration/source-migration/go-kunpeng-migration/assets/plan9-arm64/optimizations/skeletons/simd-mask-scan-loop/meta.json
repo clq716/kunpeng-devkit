@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "simd-mask-scan-loop",
+  "operator_id": "simd-mask-scan-loop",
+  "header": "skeleton.h",
+  "domain": "codec-parse",
+  "traits": [
+    "pmovmskb-replacement",
+    "nibble-mask",
+    "sve-predicate-scan"
+  ],
+  "recommended_tiers": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/simd_scan_ops.h"
+  ],
+  "anti_patterns": [
+    "avoid-umov-per-byte-inside-hot-loop"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [
+    "neon",
+    "sve"
+  ],
+  "solves_hazards": [
+    "4-bit SHRN nibble mask replacing x86 PMOVMSKB"
+  ],
+  "compiler": "c2plan9"
+}

@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "simd-mask-scan-loop",
+  "aliases": [],
+  "title": "pmovmskb-replacement, nibble-mask, sve-predicate-scan",
+  "domain": "codec-parse",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/simd-mask-scan-loop",
+  "playbook_ref": "optimizations/playbooks/simd-parser-scanner.md",
+  "semantic_contract": {
+    "operation": "simd-mask-scan-loop",
+    "traits": [
+      "pmovmskb-replacement",
+      "nibble-mask",
+      "sve-predicate-scan"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "base64",
+      "hex",
+      "utf8",
+      "ascii",
+      "escape",
+      "quote",
+      "delim",
+      "whitespace",
+      "scanbyte",
+      "indexbyte",
+      "countbyte",
+      "json"
+    ],
+    "amd64_signals_any": [
+      "mask_extract",
+      "byte_compare_scan"
+    ],
+    "priority": 80
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/simd_scan_ops.h"
+  ]
+}

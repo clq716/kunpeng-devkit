@@ -1,6 +1,6 @@
-# 统一 `asm2arm_tool` 工具链与 Native JIT / SL 流程
+# Sonic Native JIT / SL 专有流程
 
-> 适用范围：通过 `scripts/asm2arm_build.py` 构建与运行定制 LLVM19 (`--go-frame`) + `asm2arm_tool`（覆盖全部 Plan 9 `.s` 静态链接生成 `--mode SL` 与既有 Native Loader `--mode JIT`/`SL`）。
+> 适用范围：仅当项目包含 Sonic Native JIT/SL Loader 且阶段 3 选定 `generator_route == sonic-native` 时使用；常规 Go Plan 9 汇编统一走 [plan9-operator-workflow.md](plan9/plan9-operator-workflow.md)（三库资产 + `c2plan9.py`）。
 
 强制约束：
 - 不得手改生成的机器码字节数组、`WORD` 编码或栈元数据（`EntryOff`、`TextSize`、`MaxStack`、`Pcsp`）。
@@ -56,7 +56,7 @@ python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" setup --prefix /opt/kunpeng-mig
 
 | 场景 | `--mode` 参数 | 输出产物 | 接入要点 |
 |---|---|---|---|
-| Plan 9 C / 静态链接 | `--mode SL --go-sig ...` 或 `--goproto <file>` | `*_arm64.s`、`*_subr_arm64.go`（含内核声明与公开包装函数） | 自动补齐 Go 1.16+ 双构建标签；`--go` 调 `go tool asm` 核验；签名规则与核对字段见 [sl-go-binding.md](plan9/sl-go-binding.md) |
+| Native SL | `--mode SL --go-sig ...` 或 `--goproto <file>` | `*_arm64.s`、`*_subr_arm64.go` | 自动补齐 Go 1.16+ 双构建标签；`--go` 调 `go tool asm` 核验；ABI 规则见 [go-runtime-abi.md](plan9/go-runtime-abi.md) 与 [go116-word-encoding.md](plan9/go116-word-encoding.md) |
 | Native JIT | `--mode JIT --tmpl <模板>` | `input.go`、`input_subr.go`、`input_text_arm64.go` | 模板须含独占一行 `package {{PACKAGE}}` |
 
 ```bash
@@ -64,7 +64,7 @@ python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" build \
   --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json" \
   --mode SL --tier sve --input "$WORK_DIR/build/csrc/kernel_sve.c" \
   --c-func kernel_sve --go-sig "func Kernel(p []byte) int" --package "$PKG_NAME" \
-  -I "$SKILL_DIR/assets/plan9-arm64/building-blocks" \
+  -I "$SKILL_DIR/assets/plan9-arm64/atoms/primitives" \
   --output-dir "$WORK_DIR/build/asm2arm/$PKG_SLUG/sve" \
   --out-s "$PROJECT_ROOT/$PKG_REL/kernel_sve_arm64.s" \
   --out-go "$PROJECT_ROOT/$PKG_REL/kernel_sve_subr_arm64.go" --go "$PROJECT_GO"
@@ -74,7 +74,7 @@ python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" build \
 
 ## 4. 验证与交付说明
 
-SVE 必须执行与目标机 VL 匹配的差分、保护页及 ABBA 实测；独立 C/C++ 编译错回 [cpp-delegation.md](cpp-delegation.md)，JIT 模板错核对 `--tmpl` 与 Loader 版本，静态链接的签名类报错（`SIG_*`、`TRAMPOLINE_MISMATCH`、`GOASM_COMPAT_REJECTED`）按 [sl-go-binding.md](plan9/sl-go-binding.md) 处理，处理后重跑 `asm2arm_build.py`。
+SVE 必须执行与目标机 VL 匹配的差分、保护页及 ABBA 实测；独立 C/C++ 编译错回 [cpp-delegation.md](cpp-delegation.md)，JIT 模板错核对 `--tmpl` 与 Loader 版本，Plan 9 编译与标签排查见 [build-error-quickfix.md](../../sourcecode-build-verify/references/build-error-quickfix.md)。
 
 实际接入 Native / `asm2arm_tool` 产物时，最终摘要须保留 `state_manager.py render` 写入的说明：
 「Native迁移优化仅支持鲲鹏平台运行。此说明仅针对本次新增或更新的 arm64 Native 优化路径，原有 x86 分支保持原来的运行支持范围。」

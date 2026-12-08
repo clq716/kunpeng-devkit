@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "byte-search-count",
+  "aliases": [
+    "byte-count-equal",
+    "bytes-count-byte"
+  ],
+  "title": "count of bytes equal to one target byte",
+  "domain": "codec-parse",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/byte-search-count",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "bounded",
+    "effects": "read-only",
+    "operation": "count-equal",
+    "predicate": "byte-equals-one-target",
+    "dependency": "associative-reduction",
+    "result": "count-all-matches"
+  },
+  "go_sig": "func CountByte(p []byte, needle byte) int64",
+  "match_rules": {
+    "name_tokens": [
+      "countbyte",
+      "indexbyte",
+      "bytecount"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/simd_scan_ops.h"
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "vector-add-f32",
+  "aliases": [],
+  "title": "vector-add-f32",
+  "domain": "numeric-vector",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "inplace-add",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "bounds": "shorter-of-both",
+    "alias": "exact-or-disjoint",
+    "result": "only-active-elements-written"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "vectoraddf32"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 4
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

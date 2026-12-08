@@ -32,21 +32,19 @@ KEYS: Dict[str, Tuple[str, str]] = {
     "go": ("go", "Go root or bin/go; candidate for the project Go"),
     "go_cpg": ("go", "Go root or bin/go used to build the CPG extractor (needs 1.23+)"),
     "go_extra": ("go_list", "further Go versions; the compat build picks from all discovered ones"),
-    "custom_llvm_clang": ("exe", "custom LLVM19 clang that accepts --go-frame"),
-    "asm2arm_tool": ("exe", "asm2arm_tool binary"),
-    "asm2arm_link_ld": ("file", "scripts/link.ld shipped with asm2arm_tool"),
-    "asm2arm_repo": ("text", "repository holding tools/asm2arm_tool"),
-    "custom_llvm_url": ("text", "repository of the custom LLVM19"),
-    "custom_llvm_branch": ("text", "branch of the custom LLVM19"),
-    "custom_llvm_commit": ("text", "commit the custom LLVM19 was built at; written by asm2arm_build.py setup"),
-    "asm2arm_commit": ("text", "commit of the asm2arm_tool repo that was built; written by asm2arm_build.py setup"),
+    "clang": ("exe", "system Clang compiler used by c2plan9.py (cross-compiles --target=aarch64-linux-gnu)"),
+    "custom_llvm_clang": ("exe", "custom LLVM19 clang (--go-frame, Sonic Native only)"),
+    "asm2arm_tool": ("exe", "asm2arm_tool binary (Sonic Native only)"),
+    "asm2arm_link_ld": ("file", "scripts/link.ld shipped with asm2arm_tool (Sonic Native only)"),
+    "asm2arm_repo": ("text", "repository holding tools/asm2arm_tool (Sonic Native only)"),
+    "custom_llvm_url": ("text", "repository of the custom LLVM19 (Sonic Native only)"),
+    "custom_llvm_branch": ("text", "branch of the custom LLVM19 (Sonic Native only)"),
+    "custom_llvm_commit": ("text", "commit of the custom LLVM19 (Sonic Native only)"),
+    "asm2arm_commit": ("text", "commit of the asm2arm_tool repo (Sonic Native only)"),
     "devkit": ("exe", "DevKit CLI binary"),
     "benchstat": ("exe", "benchstat binary"),
-    "objdump": ("exe", "objdump binary"),
+    "objdump": ("exe", "objdump or llvm-objdump binary"),
     "readelf": ("exe", "readelf binary"),
-    "java": ("java", "JDK root or java binary (Ghidra decompilation)"),
-    "ghidra_headless": ("ghidra", "Ghidra root or analyzeHeadless binary"),
-    "tiancheng": ("exe", "tiancheng binary"),
 }
 
 
@@ -107,18 +105,6 @@ def normalize(kind: str, raw: str) -> Any:
         if not p.is_file():
             raise RegistryError(f"{p} is not a file")
         return str(p)
-    if kind == "java":
-        if (p / "bin" / "java").is_file():
-            return str(p)
-        if p.is_file() and os.access(p, os.X_OK):
-            return str(p)
-        raise RegistryError(f"{p} is neither a JDK root (needs bin/java) nor a java executable")
-    if kind == "ghidra":
-        if (p / "support" / "analyzeHeadless").is_file():
-            return str(p)
-        if p.is_file() and os.access(p, os.X_OK):
-            return str(p)
-        raise RegistryError(f"{p} is neither a Ghidra root (needs support/analyzeHeadless) nor analyzeHeadless")
     raise RegistryError(f"internal error: unknown value kind {kind}")
 
 
@@ -134,9 +120,8 @@ def _entry_ok(kind: str, value: Any) -> Optional[bool]:
     if not isinstance(value, str) or not value:
         return False
     p = Path(value)
-    probe = {"go": p / "bin" / "go", "java": p / "bin" / "java", "ghidra": p / "support" / "analyzeHeadless"}
-    if kind in probe:
-        return probe[kind].is_file() or (p.is_file() and os.access(p, os.X_OK))
+    if kind == "go":
+        return (p / "bin" / "go").is_file() or (p.is_file() and os.access(p, os.X_OK))
     if kind == "exe":
         return p.is_file() and os.access(p, os.X_OK)
     if kind == "file":
@@ -269,7 +254,7 @@ def main() -> int:
         p = sub.add_parser(name, help=help_text)
         if name == "register":
             p.add_argument("--key", required=True, help=f"one of: {', '.join(KEYS)}")
-        p.add_argument("--path", required=True, help="absolute path of the tool, Go root, JDK root or Ghidra root")
+        p.add_argument("--path", required=True, help="absolute path of the tool or Go root")
     p_unset = sub.add_parser("unset", help="Remove KEY")
     p_unset.add_argument("--key", required=True)
     args = ap.parse_args()

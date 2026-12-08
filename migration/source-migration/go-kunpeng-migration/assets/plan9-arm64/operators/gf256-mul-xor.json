@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "gf256-mul-xor",
+  "aliases": [],
+  "title": "GF(2^8) constant-time multiply-accumulate into destination span via split-nibble 16B tables",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/gf256-mul-xor",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "gf256-mul-xor",
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "shorter-of-both",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "xor-accumulated-product"
+  },
+  "go_sig": "func GF256MulXor(dst, src []byte, tblLo, tblHi *[16]byte)",
+  "match_rules": {
+    "name_tokens": [
+      "gf256",
+      "galois",
+      "reedsolomon",
+      "mulxor",
+      "erasure"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

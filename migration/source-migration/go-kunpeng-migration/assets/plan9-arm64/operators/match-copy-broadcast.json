@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "match-copy-broadcast",
+  "aliases": [],
+  "title": "distance==1 RLE match copy (single-byte broadcast fill)",
+  "domain": "compression",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "broadcast-copy",
+    "element_bits": 8,
+    "distance": "1",
+    "access": "in-place-forward-fill",
+    "effects": "output-writes",
+    "dependency": "distance-dependent",
+    "result": "filled-run-bytes"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "matchcopybroadcast"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

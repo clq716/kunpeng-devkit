@@ -13,7 +13,7 @@ metadata:
 
 ## 1. 全仓双架构回归与门禁放行（阶段 5 仅执行 1 次）
 
-阶段 4 已在包级完成单核快筛与胜出包的完整验证；全仓多包回归统一放在阶段 5 执行 1 次，避免负向标签与全量 `-race` 组合过多导致耗时剧增：
+阶段 4 已按单档位完成直出与单包快速校验（`pkg --stage quick`）；全仓回归、轻量 ABBA 与整仓验收统一放在阶段 5 执行：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
@@ -30,7 +30,6 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
 3. `arm64` 默认配置全仓并发竞争测试 `go test -short -race -count=1 -p <p> ./...`；
 4. 自动检出的负向回退标签（如 `noasm`/`noasmtest`/`nounsafe`/`purego`）`go build/vet` + `go test -short ./...`（严禁叠加 `-race`）；
 5. 用满足 `go.mod` 最低版本的旧版 `compat_go`（来自 `preflight.json`，也可用 `--compat-go` 指定或 `--no-compat-go` 关闭）执行 `env -u GOROOT` 兼容构建，并写出 `$WORK_DIR/reports/repo_gate_receipt.json`。
-6. 回归全部通过后执行 `state_manager.py gate` 放行；该命令把验收结论写入 `migration_state.json` 的 `gate`，并开启阶段 6。
 
 ## 2. 编译/测试失败排错（两级查询 + 收敛保护）
 
@@ -50,8 +49,14 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
    ```
 4. 收敛保护：同一问题连续 3 次修复后错误摘要不变或总尝试超过 20 次时，停止自动重试并向用户报告现状请求指引。
 
-## 3. 性能择优验收
+## 3. 轻量 ABBA 性能验收与整仓放行
 
-- 各包同进程 ABBA `final` 测速与汇总已由阶段 4 完成并合并至 `$WORK_DIR/build/verify/abba/final/results.json`（见 [plan9-operator-workflow.md](../source-migration-scan/references/plan9/plan9-operator-workflow.md) §4）。
-- 阶段 5 由 `state_manager.py gate` 统一核对阶段 4 `final` ABBA 胜出依据、回执新鲜度与 `selected_isa` 一致性（如需人工复核原始日志可辅用 `benchstat`）。
-- 确认编译产物为 `ELF 64-bit LSB executable, ARM aarch64`（`file <binary>`），并提示用户在 x86 机器补跑 `amd64` 运行测试。
+1. 对含微基准的已改造入口统一跑 1 次轻量 ABBA（默认 `3 rounds / 50ms / budget 45s`，直接生成 `$WORK_DIR/build/verify/abba/final/results.json`；多批分目录后用 `merge` 合并，异常退化读 `feedback` 调优后至多重测 1 次）：
+   ```bash
+   python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" quick-verify \
+     --tree "$PROJECT_ROOT" --go "$PROJECT_GO" \
+     --candidate <pkg>:<Symbol>:<id>:<tier>:<arm64_file> \
+     --output "$WORK_DIR/build/verify/abba/final"
+   ```
+2. 执行 `state_manager.py gate` 放行：自动读取 `repo_gate_receipt.json`、`build/verify/abba/final/results.json`、各目标 `arm64_file` 的 `TEXT` 符号与双标签并写入 `migration_state.json` 的 `gate`（进入阶段 6）。
+3. 确认编译产物为 `ELF 64-bit LSB executable, ARM aarch64`（`file <binary>`），并提示用户在 x86 机器补跑 `amd64` 运行测试。

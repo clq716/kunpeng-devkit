@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "crypto-pmull-fold",
+  "operator_id": "crypto-pmull-fold",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "pmull-karatsuba",
+    "ghash-4x-fold",
+    "vrbitq-nist-order"
+  ],
+  "recommended_tiers": [
+    "scalar+hw-ext",
+    "neon"
+  ],
+  "default_tier_order": [
+    "scalar+hw-ext",
+    "neon"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-forget-nist-sp800-38d-vrbitq-byte-order"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [
+    "neon"
+  ],
+  "solves_hazards": [
+    "vrbitq_u8 bit-order alignment + 4-block PMULL folding hits 4.93 GB/s (3.43x 1-block)"
+  ],
+  "compiler": "c2plan9"
+}

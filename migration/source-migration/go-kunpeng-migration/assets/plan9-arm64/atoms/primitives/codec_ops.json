@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "id": "codec_ops",
+  "header": "codec_ops.h",
+  "domain": "codec-parse",
+  "replaces_x86": [
+    "PSHUFB",
+    "BSWAP",
+    "PEXT",
+    "PDEP",
+    "MOVBE"
+  ],
+  "tiers": [
+    "neon",
+    "scalar",
+    "sve"
+  ],
+  "guard_page_safe": true,
+  "functions": [
+    {
+      "name": "kp_tbl32_neon",
+      "signature": "uint8x16_t kp_tbl32_neon(uint8x16x2_t tbl, uint8x16_t idx)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_tbl64_neon",
+      "signature": "uint8x16_t kp_tbl64_neon(uint8x16x4_t tbl, uint8x16_t idx)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bswap32_scalar",
+      "signature": "void kp_bswap32_scalar(uint32_t *dst, const uint32_t *src, int64_t n)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bswap64_scalar",
+      "signature": "void kp_bswap64_scalar(uint64_t *dst, const uint64_t *src, int64_t n)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bswap32_neon",
+      "signature": "void kp_bswap32_neon(uint32_t *dst, const uint32_t *src, int64_t n)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bswap64_neon",
+      "signature": "void kp_bswap64_neon(uint64_t *dst, const uint64_t *src, int64_t n)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bswap32_sve",
+      "signature": "void kp_bswap32_sve(uint32_t *dst, const uint32_t *src, int64_t n)",
+      "tier": "sve",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bswap64_sve",
+      "signature": "void kp_bswap64_sve(uint64_t *dst, const uint64_t *src, int64_t n)",
+      "tier": "sve",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_prefix_sum_u32_scalar",
+      "signature": "void kp_prefix_sum_u32_scalar(uint32_t *dst, const uint32_t *src, int64_t n, uint32_t init)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_prefix_sum_u32_neon",
+      "signature": "void kp_prefix_sum_u32_neon(uint32_t *dst, const uint32_t *src, int64_t n, uint32_t init)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_packed_fields_extract_u32_scalar",
+      "signature": "void kp_packed_fields_extract_u32_scalar( uint32_t *dst, const uint64_t *src, int64_t n, uint32_t shift, uint32_t mask )",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_packed_fields_extract_u32_neon",
+      "signature": "void kp_packed_fields_extract_u32_neon( uint32_t *dst, const uint64_t *src, int64_t n, uint32_t shift, uint32_t mask )",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_bitunpack_nibble_u8_neon",
+      "signature": "uint8x16_t kp_bitunpack_nibble_u8_neon(const uint8_t *src8)",
+      "tier": "neon",
+      "guard_page_safe": true
+    }
+  ]
+}

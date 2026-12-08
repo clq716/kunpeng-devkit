@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "lz-hash-table-zero",
+  "aliases": [],
+  "title": "hash-table-zero, size-tiered-table, unrolled-simd-clear",
+  "domain": "compression",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/lz-hash-table-zero",
+  "playbook_ref": "optimizations/playbooks/lz77-hash-matcher.md",
+  "semantic_contract": {
+    "operation": "lz-hash-table-zero",
+    "traits": [
+      "hash-table-zero",
+      "size-tiered-table",
+      "unrolled-simd-clear"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "zerotable",
+      "cleartable",
+      "inithash",
+      "resethash"
+    ],
+    "amd64_signals_any": [
+      "bulk_zero_copy"
+    ],
+    "priority": 70
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/match_ops.h"
+  ]
+}

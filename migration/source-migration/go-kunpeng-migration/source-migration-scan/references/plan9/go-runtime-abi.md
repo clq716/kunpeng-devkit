@@ -44,7 +44,7 @@
 | amd64 | 数据与指令缓存自动一致；写入后可直接执行（无需显式刷新） |
 | arm64 | 不自动一致；修改代码后必须执行 `DC CVAC → DSB → IC IVAU → DSB → ISB` 序列刷新，否则会执行旧指令 |
 
-刷新例程见 `assets/plan9-arm64/building-blocks/flush-icache.s.tmpl`；接入时机为写入后、恢复 RX 权限前。
+刷新例程见 `assets/plan9-arm64/atoms/abi-patterns/flush-icache/flush-icache.s.tmpl`；接入时机为写入后、恢复 RX 权限前。
 
 ## 4. go:linkname 与内部结构布局
 
@@ -83,4 +83,4 @@ func main() { println(args(0, 1, ..., 19)) }
 无函数体、由 `.s` 实现的 Go 函数在标准工具链下一律走 ABI0：参数与返回值都在调用方栈帧里（符号带 `.abi0` 后缀），`//go:registerparams` 不改变这一点（实测 Go 1.22.12、1.26.11、1.27.3）。第 2 节的 R0–R15 传参只适用于编译器生成的函数。
 
 - 跳板或包装必须按 `name+N(FP)` 读写参数与返回值，再自行搬进寄存器；直接读 R0 得到的是无关的值。
-- 每个参数在栈帧里按自身对齐占位，连续的窄整数会排在一起。`asm2arm_build.py --mode SL` 生成的跳板按 8 字节槽位取参，所以内核声明里窄整数要放宽到 `int64`，见 [sl-go-binding.md](sl-go-binding.md)。
+- 每个参数在栈帧里按自身对齐占位，连续的窄整数会排在一起。`c2plan9.py` 生成的 ABI0 跳板按 `--go-sig` 解析实际槽位，而 `*_arm64.go` 与手写 `.s` 必须严格对齐参数宽与帧声明，参见 [plan9-operator-workflow.md](plan9-operator-workflow.md)。

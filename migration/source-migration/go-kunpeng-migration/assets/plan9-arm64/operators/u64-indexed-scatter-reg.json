@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "u64-indexed-scatter-reg",
+  "aliases": [],
+  "title": "register-resident scatter into a private output window",
+  "domain": "codec-parse",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "indexed-scatter",
+    "element_bits": 64,
+    "index_bits": 64,
+    "index_type": "unsigned",
+    "indices": "derived-in-register",
+    "access": "register-scatter-private-window",
+    "alias": "disjoint-active-windows",
+    "effects": "ordinary-memory",
+    "result": "unordered-scattered-values",
+    "dependency": "independent-lanes",
+    "overlap": "disjoint-active-addresses"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "u64indexedscatterreg"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "vector-l2-f64",
+  "aliases": [
+    "vector-distance-squared-f64"
+  ],
+  "title": "vector-distance-squared-f64",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-l2-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "squared-distance",
+    "element_bits": 64,
+    "result": "ordered-sum-of-separately-rounded-squared-differences",
+    "initial": "positive-zero",
+    "effects": "read-only"
+  },
+  "go_sig": "func L2SqF64(a, b []float64) float64",
+  "match_rules": {
+    "name_tokens": [
+      "l2sq",
+      "distancesquared",
+      "euclideansq",
+      "l2f64"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 4
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

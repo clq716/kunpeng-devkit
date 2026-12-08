@@ -950,7 +950,7 @@ def _validate_clang_asm(
     if ext_calls:
         raise Asm2ArmError(
             f"C_EXTERNAL_CALL: Custom Clang emitted undefined external call(s) {sorted(ext_calls)}; "
-            "replace memcpy/memset/builtin loops with kp_memcpy_inline / kp_memset_inline from building-blocks/mem_ops.h"
+            "replace memcpy/memset/builtin loops with kp_memcpy_inline / kp_memset_inline from atoms/primitives/mem_ops.h"
         )
     max_stack = max((int(row.get("stack_bytes", 0)) for row in stack_usage), default=0)
     if max_stack > 700 and not allow_large_stack:

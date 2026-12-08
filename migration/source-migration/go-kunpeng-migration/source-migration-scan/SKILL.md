@@ -2,7 +2,7 @@
 name: source-migration-scan
 description: 当需要改造 Go 项目源码以兼容 Linux ARM64（修复构建配置、build tags 互斥、CGO 架构宏或接入 ARM64 汇编与向量优化）时使用本 Skill（即使只说解决 ARM64 编译报错或补齐汇编也应触发）。不适用于首次环境预检或最终补丁导出。
 license: MulanPSL-2.0
-compatibility: 需要 Go、Python 3.9+ 与 git；汇编生成需支持 `--go-frame` 的定制 LLVM19 与 `asm2arm_tool`，CGO 扫描需 DevKit CLI。
+compatibility: 需要 Go、标准 Clang + objdump（供 `c2plan9.py` 编译转码 Plan 9 汇编）、Python 3.9+ 与 git；CGO 扫描需 DevKit CLI；Sonic Native 专用链另见对应参考。
 metadata:
   author: Kunpeng DevKit
 ---
@@ -22,9 +22,9 @@ metadata:
 ## 2. 按阶段 3 锁定的路径处理生成器
 
 按阶段 3 写入 `migration_state.json` 的 `track` 和 `decisions.generator_route` 执行（该选择优先于目标仓库 `AGENTS.md` 的默认约定，严禁未经确认擅自切换路径）：
-* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md) 通过 `asm2arm_build.py`（`--mode JIT` / `--mode SL`）生成并接入 NEON / 按需 SVE（必传 `--vl`）产物，不手改生成物。
-* `generator_route == avo`（且 `track == generator`）：按 [avo-generation.md](references/avo-generation.md) 对 `generated_by == avo` 目标重新生成 `*_arm64.s`；同仓非 `avo` 手写 `.s` 仍进第 4 节 `asm2arm_tool --mode SL` 流程。
-* `generator_route == skill-builtin`（或无生成器、`track == perf-kernel`）：所有可迁移 `.s` 直接走第 4 节获取 C + `asm2arm_build.py --mode SL` 流程，保持原 `*_amd64.s` 不动，新增独立的 `*_arm64.s`，严禁擅自运行 `avo`。
+* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md) 处理 Sonic Native 专有配置，同仓其余手写 `.s` 走第 4 节三库算子与 `c2plan9.py`。
+* `generator_route == avo`（且 `track == generator`）：按 [avo-generation.md](references/avo-generation.md) 对 `generated_by == avo` 目标重新生成 `*_arm64.s`；同仓非 `avo` 手写 `.s` 仍进第 4 节三库算子与 `c2plan9.py` 流程。
+* `generator_route == skill-builtin`（或无生成器、`track == perf-kernel`）：所有可迁移 `.s` 直接走第 4 节三库匹配与 `c2plan9.py` 流程，保持原 `*_amd64.s` 不动，新增独立的 `*_arm64.s`，严禁擅自运行 `avo`。
 
 ## 3. 构建配置与 Build Tags 互斥修复（使基线构建通过）
 
@@ -51,10 +51,10 @@ metadata:
 基线构建通过后：
 - `lightweight` 路径：仅当项目为纯 Go 或仅含静态 `hw-probe`（无任何可迁移 `amd64` `.s`）时适用；完成构建标签并闭合阶段 4 后直接进入阶段 5 回归。
 - `perf-kernel` 路径：
-  - 先执行 `go_verify_gate.py profile` 采集各包热度覆盖率（`profile_coverage.json`），再调用 `state_manager.py prioritize --profile-report ...` 仅作优先级排序（严禁剪枝回退纯 Go）。
+  - 执行 `state_manager.py prioritize --work-dir "$WORK_DIR"` 完成静态优先级排序（必要时再按需采 `profile` 排序，严禁剪枝回退纯 Go）。
   - 随后按 [plan9-operator-workflow.md](references/plan9/plan9-operator-workflow.md) 由单 Agent 在工作副本内按包串行推进：
-    先跑 1 次 `plan9-cfg/prepare.py`，再循环 `next-batch --max-parallel 1` 认领包，并按 `briefs.md` 复用 `$SKILL_DIR/assets/plan9-arm64/` 资产（严禁派发子 Agent 并行修改）。
-  - 包内各 `.s` 先跑 `pkg --stage fast` 与 `screen` ABBA，全部胜出后合跑 1 次 `pkg --stage full`（可重复传 `--asm-file`）与 `final` ABBA，随即 `entry` 落盘。
+    先跑 1 次 `plan9-cfg/prepare.py`，再循环 `next-batch --max-parallel 1` 认领包，运行 `plan9-cfg/run.py` 与 `brief.py` 并按 `*_briefs.md` 匹配 `$SKILL_DIR/assets/plan9-arm64/` 三库资产（`atoms/`、`operators/`、`optimizations/`），依据算子先验通过 `c2plan9.py` 直出单档位 `*_arm64.s`（严禁派发子 Agent 并行修改）。
+  - 包内各 `.s` 完成后跑 1 次 `go_verify_gate.py pkg --stage quick` 做编译与 `.abi0` 校验，随即 `entry` 落盘；全仓 `repo` 与轻量 `quick-verify` ABBA 在阶段 5 统一运行。
 
 ## 5. 残留检查（阶段 5 由 `state_manager.py gate` 自动校验）
 

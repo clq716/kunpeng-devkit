@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "bytes-and",
+  "aliases": [],
+  "title": "Byte-wise bitwise AND",
+  "domain": "codec-parse",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "bitwise-and",
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "bounded",
+    "result": "and-bytes",
+    "effects": "read-only",
+    "dependency": "independent-elements"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "bytesand"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

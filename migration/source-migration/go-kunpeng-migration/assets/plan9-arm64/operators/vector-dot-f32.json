@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "id": "vector-dot-f32",
+  "aliases": [],
+  "title": "vector-dot-f32",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-dot-f32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "dot",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "result": "ordered-sum-of-separately-rounded-products",
+    "initial": "positive-zero",
+    "effects": "read-only"
+  },
+  "go_sig": "func DotF32(a, b []float32) float32",
+  "match_rules": {
+    "name_tokens": [
+      "dotf32",
+      "dotproductf32",
+      "f32dot"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 4
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

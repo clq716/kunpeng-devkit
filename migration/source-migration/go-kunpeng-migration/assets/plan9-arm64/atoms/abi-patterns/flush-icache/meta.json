@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "flush-icache",
+  "pattern_kind": "icache-sync",
+  "when_to_use": "Self-modifying or JIT code issuing DC CVAU + DSB ISH + IC IVAU + ISB cache maintenance",
+  "files": [
+    "flush-icache.s.tmpl"
+  ]
+}
