@@ -53,7 +53,7 @@ def merge_isa_mapping_csv(base_csv: Path, delta_csv: Path) -> Tuple[int, int]:
     seen = set()
 
     if base_csv.is_file():
-        with base_csv.open("r", encoding="utf-8", newline="") as f:
+        with base_csv.open("r", encoding="utf-8-sig", newline="") as f:
             rows = list(csv.reader(f))
         if rows:
             header = rows[0]
@@ -65,7 +65,7 @@ def merge_isa_mapping_csv(base_csv: Path, delta_csv: Path) -> Tuple[int, int]:
                         existing_rows.append(r)
 
     added = 0
-    with delta_csv.open("r", encoding="utf-8", newline="") as f:
+    with delta_csv.open("r", encoding="utf-8-sig", newline="") as f:
         drows = list(csv.reader(f))
     if not drows:
         return 0, len(existing_rows)

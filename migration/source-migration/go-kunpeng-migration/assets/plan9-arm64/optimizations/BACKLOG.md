@@ -37,4 +37,4 @@
 
 ## 待验证独立 Kernel 候选
 
-- 高复杂度编码与校验候选（`base64-encode-block`、`base64-decode-block`、`utf8-validate`）当前由 `simd-lut-codec` 与 `simd-mask-scan-loop` 骨架承接，待在 ARM64 主机完成多变体差分基准后再单独沉淀独立 kernel。
+- 高复杂度编码候选（`base64-encode-block`、`base64-decode-block`）当前由 `simd-lut-codec` 骨架承接，待在 ARM64 主机完成多变体差分基准后再单独沉淀独立 kernel（`utf8-validate` 已在鲲鹏 920B 验证通过并转正为独立 kernel）。

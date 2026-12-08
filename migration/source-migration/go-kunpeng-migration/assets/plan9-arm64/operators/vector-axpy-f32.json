@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "vector-axpy-f32",
+  "aliases": [],
+  "title": "Binary32 fused multiply-add vector kernel (BLAS SAXPY)",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-axpy-f32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "axpy",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "bounds": "shorter-of-all",
+    "alias": "exact-or-disjoint",
+    "result": "only-active-elements-written"
+  },
+  "go_sig": "func AxpyF32(dst, x, y []float32, alpha float32)",
+  "match_rules": {
+    "name_tokens": [
+      "axpyf32",
+      "saxpy",
+      "axpyfloat32",
+      "f32axpy"
+    ],
+    "require_all_tokens": [
+      [
+        "axpy",
+        "f32"
+      ],
+      [
+        "axpy",
+        "float32"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "f64",
+      "float64",
+      "daxpy",
+      "c64",
+      "c128",
+      "complex"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 2
+  },
+  "uses_atoms": []
+}

@@ -2,16 +2,16 @@
   "schema_version": 1,
   "target_skill": "go-kunpeng-migration",
   "created_at": "2026-12-08T09:57:40Z",
-  "updated_at": "2026-12-08T09:57:40Z",
+  "updated_at": "2026-12-08T11:57:28Z",
   "last_920b_audit": {
-    "verified_at": "2026-12-08T09:57:26Z",
+    "verified_at": "2026-12-08T11:55:36Z",
     "arch": "arm64",
     "has_sve": true,
     "has_dotprod": true,
     "has_crc32": true,
     "has_pmull": true,
-    "kernel_count": 38,
-    "passed": 38,
+    "kernel_count": 56,
+    "passed": 56,
     "failed": 0
   },
   "projects": {
@@ -24,6 +24,334 @@
       "first_seen_at": "2026-12-08T09:57:40Z",
       "last_updated_at": "2026-12-08T09:57:40Z",
       "contributions": []
+    },
+    "gonum": {
+      "project_id": "gonum",
+      "display_name": "gonum",
+      "go_module": "gonum.org/v1/gonum",
+      "git_rev": "bda3a37c92f9",
+      "mode": "amd64-gap-mine",
+      "first_seen_at": "2026-12-08T11:29:04Z",
+      "last_updated_at": "2026-12-08T11:29:04Z",
+      "contributions": [
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-add-const-f64",
+          "asset_id": "vector-add-const-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision vector-plus-scalar addition with scalar, NEON, and SVE tiers."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-add-f64",
+          "asset_id": "vector-add-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision element-wise vector addition with scalar, NEON, and SVE tiers."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-axpy-f32",
+          "asset_id": "vector-axpy-f32",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Single-precision AXPY (dst[i] = alpha*x[i] + y[i]) with scalar, NEON FMA, and SVE FMA tiers."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-axpy-f64",
+          "asset_id": "vector-axpy-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision AXPY (dst[i] = alpha*x[i] + y[i]) with scalar, NEON FMA, and SVE FMA tiers."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-l1-dist-f64",
+          "asset_id": "vector-l1-dist-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision L1 distance sum(|a[i]-b[i]|) using NEON VABD and SVE SVABD."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-l1-norm-f64",
+          "asset_id": "vector-l1-norm-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision absolute value sum (L1 norm) with 4-way NEON and 2-way SVE tiers."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-linf-dist-f64",
+          "asset_id": "vector-linf-dist-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision L-infinity distance max(|a[i]-b[i]|) using NEON VABD+VMAX and SVE SVABD+SVMAX."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-scal-f64",
+          "asset_id": "vector-scal-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision vector scaling (dst[i] = alpha * src[i]) with scalar, NEON, and SVE tiers."
+        },
+        {
+          "batch_id": "batch1-numeric-blas",
+          "asset_key": "kernel:vector-sum-f64",
+          "asset_id": "vector-sum-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:29:04Z",
+          "summary": "Double-precision vector sum reduction with 4-way unrolled NEON and SVE accumulators."
+        }
+      ]
+    },
+    "weaviate": {
+      "project_id": "weaviate",
+      "display_name": "weaviate",
+      "go_module": "github.com/weaviate/weaviate",
+      "git_rev": "927ec35cc360",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-08T11:33:11Z",
+      "last_updated_at": "2026-12-08T11:51:04Z",
+      "contributions": [
+        {
+          "batch_id": "batch2a-quant-primitives",
+          "asset_key": "primitive:quant_ops",
+          "asset_id": "quant_ops",
+          "asset_kind": "primitive",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:33:11Z",
+          "summary": "Freestanding ARM64 NEON/DotProd/SVE primitives for uint8 L2, mixed FP32xU8 dot, and 4-bit nibble packed dot products."
+        },
+        {
+          "batch_id": "batch2b-quant-kernels",
+          "asset_key": "kernel:vector-dot-f32-u8",
+          "asset_id": "vector-dot-f32-u8",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:36:27Z",
+          "summary": "Asymmetric quantized dot product between float32 query and uint8 vector with scalar, NEON, and SVE tiers."
+        },
+        {
+          "batch_id": "batch2b-quant-kernels",
+          "asset_key": "kernel:vector-dot-u4-u4",
+          "asset_id": "vector-dot-u4-u4",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:36:27Z",
+          "summary": "Symmetric 4-bit nibble packed vector dot product with scalar, NEON UMULL/UADALP, and DotProd UDOT tiers."
+        },
+        {
+          "batch_id": "batch2b-quant-kernels",
+          "asset_key": "kernel:vector-dot-u8-u4",
+          "asset_id": "vector-dot-u8-u4",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:36:27Z",
+          "summary": "Asymmetric 8-bit query against split-plane 4-bit nibble packed vector with scalar, NEON UMULL/UADALP, and DotProd UDOT tiers."
+        },
+        {
+          "batch_id": "batch2b-quant-kernels",
+          "asset_key": "kernel:vector-l2-u8",
+          "asset_id": "vector-l2-u8",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:36:27Z",
+          "summary": "Unsigned byte vector squared L2 distance with scalar, NEON UMULL+UADALP, and ARMv8.2 DotProd UDOT tiers."
+        },
+        {
+          "batch_id": "batch4-utf8-text-isa-routing",
+          "asset_key": "isa-mapping:isa-mapping-batch4",
+          "asset_id": "isa-mapping-batch4",
+          "asset_kind": "isa-mapping",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:51:04Z",
+          "summary": "Add 3 verified ISA mappings (V154 VPMADDUBSW, V155 SHA256MSG1/2, C94 LOCK AND/OR to LDCLRAL/LDSETAL)."
+        }
+      ]
+    },
+    "magpie": {
+      "project_id": "magpie",
+      "display_name": "magpie",
+      "go_module": "github.com/yetone/magpie",
+      "git_rev": "7af2a18c975a",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-08T11:33:11Z",
+      "last_updated_at": "2026-12-08T11:33:11Z",
+      "contributions": [
+        {
+          "batch_id": "batch2a-quant-primitives",
+          "asset_key": "primitive:quant_ops",
+          "asset_id": "quant_ops",
+          "asset_kind": "primitive",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:33:11Z",
+          "summary": "Freestanding ARM64 NEON/DotProd/SVE primitives for uint8 L2, mixed FP32xU8 dot, and 4-bit nibble packed dot products."
+        }
+      ]
+    },
+    "ws": {
+      "project_id": "ws",
+      "display_name": "ws",
+      "go_module": "github.com/gobwas/ws",
+      "git_rev": "c74a7c3cebd1",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-08T11:45:19Z",
+      "last_updated_at": "2026-12-08T11:45:19Z",
+      "contributions": [
+        {
+          "batch_id": "batch3-crypto-mask",
+          "asset_key": "kernel:bytes-xor-key32",
+          "asset_id": "bytes-xor-key32",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:45:19Z",
+          "summary": "Repeating 4-byte key XOR byte-stream masking kernel with scalar, 64B-unrolled NEON, and SVE tiers."
+        }
+      ]
+    },
+    "go-ethereum": {
+      "project_id": "go-ethereum",
+      "display_name": "go-ethereum",
+      "go_module": "github.com/ethereum/go-ethereum",
+      "git_rev": "2e6235ff705d",
+      "mode": "amd64-gap-mine",
+      "first_seen_at": "2026-12-08T11:45:19Z",
+      "last_updated_at": "2026-12-08T11:45:19Z",
+      "contributions": [
+        {
+          "batch_id": "batch3-crypto-mask",
+          "asset_key": "kernel:keccak-f1600",
+          "asset_id": "keccak-f1600",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:45:19Z",
+          "summary": "Keccak-f[1600] 24-round register-resident ARM64 scalar permutation (308ns on 920B; 1-lane SHA3 vector avoided per 920B ABBA)."
+        }
+      ]
+    },
+    "cfssl": {
+      "project_id": "cfssl",
+      "display_name": "cfssl",
+      "go_module": "github.com/cloudflare/cfssl",
+      "git_rev": "e5d686ddb7af",
+      "mode": "amd64-gap-mine",
+      "first_seen_at": "2026-12-08T11:45:19Z",
+      "last_updated_at": "2026-12-08T11:51:04Z",
+      "contributions": [
+        {
+          "batch_id": "batch3-crypto-mask",
+          "asset_key": "kernel:sha256-block",
+          "asset_id": "sha256-block",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:45:19Z",
+          "summary": "FIPS 180-4 SHA-256 64-byte block compression with scalar and ARMv8-Crypto hardware (SHA256H/H2/SU0/SU1) tiers."
+        },
+        {
+          "batch_id": "batch4-utf8-text-isa-routing",
+          "asset_key": "isa-mapping:isa-mapping-batch4",
+          "asset_id": "isa-mapping-batch4",
+          "asset_kind": "isa-mapping",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:51:04Z",
+          "summary": "Add 3 verified ISA mappings (V154 VPMADDUBSW, V155 SHA256MSG1/2, C94 LOCK AND/OR to LDCLRAL/LDSETAL)."
+        }
+      ]
+    },
+    "gvisor": {
+      "project_id": "gvisor",
+      "display_name": "gvisor",
+      "go_module": "gvisor.dev/gvisor",
+      "git_rev": "89cacadae21e",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-08T11:51:04Z",
+      "last_updated_at": "2026-12-08T11:51:04Z",
+      "contributions": [
+        {
+          "batch_id": "batch4-utf8-text-isa-routing",
+          "asset_key": "operator:bitscan-routing-sync",
+          "asset_id": "bitscan-routing-sync",
+          "asset_kind": "operator",
+          "action": "added",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-08T11:51:04Z",
+          "summary": "Enrich match_rules for u64-highest-set-index (mostsignificantone64) and u64-lowest-set-index (trailingzeros64)."
+        },
+        {
+          "batch_id": "batch4-utf8-text-isa-routing",
+          "asset_key": "isa-mapping:isa-mapping-batch4",
+          "asset_id": "isa-mapping-batch4",
+          "asset_kind": "isa-mapping",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:51:04Z",
+          "summary": "Add 3 verified ISA mappings (V154 VPMADDUBSW, V155 SHA256MSG1/2, C94 LOCK AND/OR to LDCLRAL/LDSETAL)."
+        }
+      ]
+    },
+    "sonic": {
+      "project_id": "sonic",
+      "display_name": "sonic",
+      "go_module": "github.com/bytedance/sonic",
+      "git_rev": "4640e45556c4",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-08T11:51:04Z",
+      "last_updated_at": "2026-12-08T11:51:04Z",
+      "contributions": [
+        {
+          "batch_id": "batch4-utf8-text-isa-routing",
+          "asset_key": "kernel:bytes-skip-whitespace",
+          "asset_id": "bytes-skip-whitespace",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:51:04Z",
+          "summary": "ASCII whitespace prefix skipping kernel with scalar, NEON nibble-mask CTZ, and SVE BRKB+CNTP tiers."
+        },
+        {
+          "batch_id": "batch4-utf8-text-isa-routing",
+          "asset_key": "kernel:utf8-validate",
+          "asset_id": "utf8-validate",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-08T11:51:04Z",
+          "summary": "Full RFC 3629 UTF-8 validation kernel with scalar fast-ASCII and NEON vqtbl1q_u8 LUT SIMD tiers."
+        }
+      ]
     }
   },
   "assets": {
@@ -235,7 +563,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -246,9 +574,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1,
-              "16384": 0.993,
-              "64": 1.001
+              "1024": 0.999,
+              "16384": 0.972,
+              "64": 0.998
             }
           },
           {
@@ -258,9 +586,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 3.145,
-              "16384": 3.271,
-              "64": 1.34
+              "1024": 3.14,
+              "16384": 3.26,
+              "64": 1.322
             }
           },
           {
@@ -270,9 +598,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 3.114,
-              "16384": 3.314,
-              "64": 1.58
+              "1024": 3.119,
+              "16384": 3.281,
+              "64": 1.579
             }
           }
         ]
@@ -291,7 +619,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -302,9 +630,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1,
-              "16384": 1,
-              "64": 1.005
+              "1024": 0.999,
+              "16384": 0.996,
+              "64": 1.003
             }
           },
           {
@@ -315,8 +643,8 @@
             "error": "",
             "speedup_vs_scalar": {
               "1024": 1.372,
-              "16384": 1.439,
-              "64": 1.053
+              "16384": 1.436,
+              "64": 1.054
             }
           },
           {
@@ -326,9 +654,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.815,
-              "16384": 2.232,
-              "64": 1.251
+              "1024": 1.755,
+              "16384": 2.209,
+              "64": 1.237
             }
           }
         ]
@@ -347,7 +675,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -358,9 +686,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.002,
-              "16384": 1.001,
-              "64": 1.002
+              "1024": 1,
+              "16384": 0.997,
+              "64": 1.011
             }
           },
           {
@@ -370,9 +698,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 13.593,
-              "16384": 14.948,
-              "64": 5.939
+              "1024": 13.644,
+              "16384": 14.987,
+              "64": 5.933
             }
           },
           {
@@ -382,9 +710,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 14.963,
-              "16384": 17.155,
-              "64": 7.507
+              "1024": 14.905,
+              "16384": 16.989,
+              "64": 7.522
             }
           }
         ]
@@ -403,7 +731,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -414,9 +742,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.002,
-              "16384": 0.998,
-              "64": 1.008
+              "1024": 1.007,
+              "16384": 0.996,
+              "64": 0.995
             }
           },
           {
@@ -426,8 +754,8 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 17.957,
-              "16384": 20.81,
+              "1024": 17.45,
+              "16384": 20.163,
               "64": 7.078
             }
           },
@@ -438,9 +766,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 20.808,
-              "16384": 23.751,
-              "64": 9.923
+              "1024": 20.473,
+              "16384": 23.697,
+              "64": 9.817
             }
           }
         ]
@@ -459,7 +787,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -470,9 +798,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.002,
-              "16384": 0.999,
-              "64": 0.999
+              "1024": 0.987,
+              "16384": 0.998,
+              "64": 0.997
             }
           },
           {
@@ -482,9 +810,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 10.024,
-              "16384": 10.215,
-              "64": 4.073
+              "1024": 9.987,
+              "16384": 10.164,
+              "64": 4.078
             }
           },
           {
@@ -494,9 +822,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 15.729,
-              "16384": 19.302,
-              "64": 5.179
+              "1024": 15.668,
+              "16384": 18.587,
+              "64": 5.17
             }
           }
         ]
@@ -515,7 +843,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -526,8 +854,8 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 0.961,
-              "16384": 0.884,
+              "1024": 0.964,
+              "16384": 0.889,
               "64": 1.028
             }
           },
@@ -538,9 +866,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 13.85,
-              "16384": 15.911,
-              "64": 4.899
+              "1024": 13.94,
+              "16384": 15.954,
+              "64": 4.996
             }
           },
           {
@@ -550,9 +878,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 14.241,
-              "16384": 18.222,
-              "64": 4.993
+              "1024": 14.456,
+              "16384": 18.263,
+              "64": 5.033
             }
           }
         ]
@@ -571,7 +899,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -582,9 +910,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1,
-              "16384": 1,
-              "64": 1
+              "1024": 0.999,
+              "16384": 1.003,
+              "64": 0.995
             }
           },
           {
@@ -594,9 +922,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 16.164,
-              "16384": 18.853,
-              "64": 6.645
+              "1024": 16.18,
+              "16384": 18.985,
+              "64": 6.641
             }
           },
           {
@@ -606,9 +934,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 19.879,
-              "16384": 34.211,
-              "64": 7.405
+              "1024": 19.999,
+              "16384": 14.373,
+              "64": 7.426
             }
           }
         ]
@@ -627,7 +955,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -638,9 +966,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.009,
-              "16384": 1.115,
-              "64": 1.036
+              "1024": 0.84,
+              "16384": 1.121,
+              "64": 1.069
             }
           },
           {
@@ -650,9 +978,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 16.509,
-              "16384": 20.255,
-              "64": 5.635
+              "1024": 15.192,
+              "16384": 16.846,
+              "64": 5.155
             }
           },
           {
@@ -662,9 +990,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 16.063,
-              "16384": 17.864,
-              "64": 6.821
+              "1024": 15.44,
+              "16384": 17.756,
+              "64": 7.171
             }
           }
         ]
@@ -683,7 +1011,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -694,9 +1022,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.001,
-              "16384": 1.001,
-              "64": 1.006
+              "1024": 0.991,
+              "16384": 0.996,
+              "64": 0.998
             }
           },
           {
@@ -706,9 +1034,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.376,
-              "16384": 1.439,
-              "64": 1.083
+              "1024": 1.377,
+              "16384": 1.359,
+              "64": 1.086
             }
           },
           {
@@ -718,9 +1046,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.798,
-              "16384": 2.224,
-              "64": 1.261
+              "1024": 1.805,
+              "16384": 2.215,
+              "64": 1.266
             }
           }
         ]
@@ -739,7 +1067,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -750,9 +1078,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 0.998,
-              "16384": 1.014,
-              "64": 1.009
+              "1024": 1.012,
+              "16384": 1.001,
+              "64": 0.992
             }
           },
           {
@@ -762,9 +1090,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 7.624,
-              "16384": 8.209,
-              "64": 4.67
+              "1024": 7.7,
+              "16384": 8.12,
+              "64": 4.686
             }
           },
           {
@@ -774,9 +1102,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 3.469,
-              "16384": 3.534,
-              "64": 3.64
+              "1024": 3.445,
+              "16384": 3.541,
+              "64": 3.638
             }
           }
         ]
@@ -795,7 +1123,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -806,9 +1134,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 0.998,
-              "16384": 1.002,
-              "64": 1.003
+              "1024": 0.985,
+              "16384": 1,
+              "64": 0.957
             }
           },
           {
@@ -818,9 +1146,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 2.252,
-              "16384": 2.61,
-              "64": 1.422
+              "1024": 2.145,
+              "16384": 2.608,
+              "64": 1.425
             }
           },
           {
@@ -830,9 +1158,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 2.947,
-              "16384": 3.966,
-              "64": 1.687
+              "1024": 2.952,
+              "16384": 3.962,
+              "64": 1.681
             }
           }
         ]
@@ -851,7 +1179,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -862,9 +1190,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.002,
-              "16384": 1.027,
-              "64": 0.998
+              "1024": 0.999,
+              "16384": 1.042,
+              "64": 1.019
             }
           },
           {
@@ -875,8 +1203,8 @@
             "error": "",
             "speedup_vs_scalar": {
               "1024": 3.123,
-              "16384": 3.346,
-              "64": 1.339
+              "16384": 3.233,
+              "64": 1.335
             }
           },
           {
@@ -886,9 +1214,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 3.134,
-              "16384": 3.296,
-              "64": 1.583
+              "1024": 3.111,
+              "16384": 3.456,
+              "64": 1.581
             }
           }
         ]
@@ -907,7 +1235,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -918,9 +1246,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.016,
-              "16384": 1.001,
-              "64": 0.999
+              "1024": 1.009,
+              "16384": 1.015,
+              "64": 0.996
             }
           },
           {
@@ -930,9 +1258,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 10.073,
-              "16384": 10.488,
-              "64": 4.22
+              "1024": 9.836,
+              "16384": 10.485,
+              "64": 4.217
             }
           },
           {
@@ -942,9 +1270,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 16.702,
-              "16384": 18.978,
-              "64": 5.539
+              "1024": 16.926,
+              "16384": 18.492,
+              "64": 5.615
             }
           }
         ]
@@ -963,7 +1291,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -974,9 +1302,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.012,
+              "1024": 1.02,
               "16384": 0.997,
-              "64": 1.12
+              "64": 1.08
             }
           },
           {
@@ -986,9 +1314,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 4.369,
-              "16384": 7.701,
-              "64": 1.306
+              "1024": 4.568,
+              "16384": 7.693,
+              "64": 1.304
             }
           },
           {
@@ -998,8 +1326,8 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 2.585,
-              "16384": 2.732,
+              "1024": 2.599,
+              "16384": 2.845,
               "64": 1.336
             }
           }
@@ -1019,7 +1347,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1030,9 +1358,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 0.976,
-              "16384": 0.877,
-              "64": 1.029
+              "1024": 0.972,
+              "16384": 0.899,
+              "64": 1.026
             }
           },
           {
@@ -1042,9 +1370,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 13.501,
-              "16384": 16.138,
-              "64": 4.905
+              "1024": 13.736,
+              "16384": 16.387,
+              "64": 4.964
             }
           },
           {
@@ -1054,9 +1382,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 14.229,
-              "16384": 18.418,
-              "64": 4.956
+              "1024": 14.05,
+              "16384": 17.999,
+              "64": 5.033
             }
           }
         ]
@@ -1075,7 +1403,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1087,8 +1415,8 @@
             "error": "",
             "speedup_vs_scalar": {
               "1024": 1.013,
-              "16384": 0.99,
-              "64": 1.043
+              "16384": 0.999,
+              "64": 0.997
             }
           },
           {
@@ -1098,9 +1426,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 2.008,
-              "16384": 1.962,
-              "64": 1.522
+              "1024": 1.998,
+              "16384": 1.992,
+              "64": 1.531
             }
           },
           {
@@ -1110,9 +1438,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 2.028,
-              "16384": 2.588,
-              "64": 1.471
+              "1024": 2.037,
+              "16384": 2.635,
+              "64": 1.477
             }
           }
         ]
@@ -1131,7 +1459,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1142,9 +1470,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1,
-              "16384": 0.999,
-              "64": 1.003
+              "1024": 0.999,
+              "16384": 1.003,
+              "64": 1
             }
           },
           {
@@ -1154,9 +1482,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 61.209,
-              "16384": 54.242,
-              "64": 33.258
+              "1024": 61.189,
+              "16384": 54.626,
+              "64": 33.298
             }
           }
         ]
@@ -1175,7 +1503,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1187,8 +1515,8 @@
             "error": "",
             "speedup_vs_scalar": {
               "1024": 1.002,
-              "16384": 1.001,
-              "64": 0.998
+              "16384": 0.999,
+              "64": 1.001
             }
           },
           {
@@ -1198,9 +1526,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.004,
-              "16384": 2.62,
-              "64": 0.994
+              "1024": 1.016,
+              "16384": 2.608,
+              "64": 1.002
             }
           }
         ]
@@ -1219,7 +1547,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1230,9 +1558,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.029,
-              "16384": 1,
-              "64": 1.013
+              "1024": 0.994,
+              "16384": 0.998,
+              "64": 0.993
             }
           },
           {
@@ -1242,9 +1570,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 18,
-              "16384": 20.098,
-              "64": 8.553
+              "1024": 18.908,
+              "16384": 19.955,
+              "64": 8.579
             }
           },
           {
@@ -1254,9 +1582,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 15.302,
-              "16384": 17.639,
-              "64": 8.307
+              "1024": 14.035,
+              "16384": 16.871,
+              "64": 8.233
             }
           }
         ]
@@ -1275,7 +1603,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1286,9 +1614,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 0.993,
-              "16384": 1.002,
-              "64": 0.962
+              "1024": 1.001,
+              "16384": 1,
+              "64": 1.003
             }
           },
           {
@@ -1298,9 +1626,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 14.539,
-              "16384": 15.655,
-              "64": 6.885
+              "1024": 14.208,
+              "16384": 15.81,
+              "64": 6.923
             }
           }
         ]
@@ -1319,7 +1647,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1330,9 +1658,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.012,
-              "16384": 1.024,
-              "64": 1.128
+              "1024": 1.01,
+              "16384": 0.99,
+              "64": 1.065
             }
           },
           {
@@ -1342,9 +1670,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 3.489,
-              "16384": 4.333,
-              "64": 1.558
+              "1024": 3.49,
+              "16384": 4.336,
+              "64": 1.56
             }
           },
           {
@@ -1354,9 +1682,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 3.364,
-              "16384": 3.557,
-              "64": 1.719
+              "1024": 3.356,
+              "16384": 3.523,
+              "64": 1.72
             }
           }
         ]
@@ -1375,7 +1703,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1386,9 +1714,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1,
+              "1024": 1.014,
               "16384": 1.001,
-              "64": 1.029
+              "64": 1.032
             }
           },
           {
@@ -1398,9 +1726,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 0.919,
-              "16384": 0.875,
-              "64": 1.262
+              "1024": 0.918,
+              "16384": 0.873,
+              "64": 1.33
             }
           }
         ]
@@ -1419,7 +1747,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1430,9 +1758,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.003,
-              "16384": 1,
-              "64": 1.04
+              "1024": 1,
+              "16384": 1.001,
+              "64": 1.035
             }
           },
           {
@@ -1442,9 +1770,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 10.652,
-              "16384": 10.253,
-              "64": 5.419
+              "1024": 10.704,
+              "16384": 10.044,
+              "64": 5.024
             }
           },
           {
@@ -1454,9 +1782,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 12.817,
-              "16384": 12.947,
-              "64": 5.19
+              "1024": 13.213,
+              "16384": 13.182,
+              "64": 5.183
             }
           }
         ]
@@ -1475,7 +1803,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1486,7 +1814,7 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "63": 0.994
+              "63": 0.995
             }
           }
         ]
@@ -1505,7 +1833,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1516,7 +1844,7 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "63": 0.995
+              "63": 0.989
             }
           }
         ]
@@ -1535,7 +1863,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1547,8 +1875,8 @@
             "error": "",
             "speedup_vs_scalar": {
               "1024": 1.006,
-              "16384": 1,
-              "64": 1.115
+              "16384": 0.999,
+              "64": 1.056
             }
           },
           {
@@ -1558,9 +1886,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 2.089,
-              "16384": 2.177,
-              "64": 1.794
+              "1024": 2,
+              "16384": 1.91,
+              "64": 1.806
             }
           },
           {
@@ -1570,9 +1898,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 2.361,
-              "16384": 2.515,
-              "64": 1.761
+              "1024": 2.529,
+              "16384": 2.563,
+              "64": 1.785
             }
           }
         ]
@@ -1591,7 +1919,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1602,9 +1930,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.027,
-              "16384": 1.002,
-              "64": 1.047
+              "1024": 1.014,
+              "16384": 1.005,
+              "64": 1.045
             }
           },
           {
@@ -1614,9 +1942,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 2.445,
-              "16384": 1.975,
-              "64": 1.314
+              "1024": 2.417,
+              "16384": 1.979,
+              "64": 1.273
             }
           },
           {
@@ -1626,9 +1954,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 3.312,
-              "16384": 3.91,
-              "64": 1.52
+              "1024": 3.287,
+              "16384": 3.951,
+              "64": 1.501
             }
           }
         ]
@@ -1647,7 +1975,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1658,9 +1986,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 0.993,
-              "16384": 0.998,
-              "64": 1.018
+              "1024": 0.981,
+              "16384": 1.003,
+              "64": 1.074
             }
           },
           {
@@ -1670,9 +1998,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 3.776,
-              "16384": 3.672,
-              "64": 2.222
+              "1024": 3.779,
+              "16384": 3.656,
+              "64": 2.287
             }
           },
           {
@@ -1682,9 +2010,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 4.333,
-              "16384": 3.631,
-              "64": 2.536
+              "1024": 4.101,
+              "16384": 3.628,
+              "64": 2.55
             }
           }
         ]
@@ -1703,7 +2031,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1714,9 +2042,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 0.999,
-              "16384": 1.002,
-              "64": 1.002
+              "1024": 0.995,
+              "16384": 1,
+              "64": 1.005
             }
           },
           {
@@ -1726,9 +2054,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 10.56,
-              "16384": 9.678,
-              "64": 3.544
+              "1024": 10.53,
+              "16384": 9.621,
+              "64": 3.545
             }
           },
           {
@@ -1738,9 +2066,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 7.37,
-              "16384": 7.678,
-              "64": 3.408
+              "1024": 7.39,
+              "16384": 7.597,
+              "64": 3.388
             }
           }
         ]
@@ -1759,7 +2087,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1770,9 +2098,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.002,
-              "16384": 0.999,
-              "64": 1
+              "1024": 1.001,
+              "16384": 1.009,
+              "64": 0.965
             }
           },
           {
@@ -1782,9 +2110,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 5.649,
-              "16384": 4.893,
-              "64": 2.439
+              "1024": 5.776,
+              "16384": 4.954,
+              "64": 2.367
             }
           },
           {
@@ -1794,9 +2122,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 3.834,
-              "16384": 3.816,
-              "64": 2.186
+              "1024": 3.854,
+              "16384": 3.943,
+              "64": 2.19
             }
           }
         ]
@@ -1815,7 +2143,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1826,9 +2154,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 0.993,
+              "1024": 0.995,
               "16384": 1.002,
-              "64": 1.03
+              "64": 1.006
             }
           },
           {
@@ -1838,9 +2166,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 10.126,
-              "16384": 10.813,
-              "64": 3.858
+              "1024": 10.144,
+              "16384": 10.661,
+              "64": 3.818
             }
           },
           {
@@ -1850,9 +2178,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 18.806,
-              "16384": 25.966,
-              "64": 4.129
+              "1024": 19.354,
+              "16384": 26.033,
+              "64": 4.153
             }
           }
         ]
@@ -1871,7 +2199,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1882,9 +2210,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.005,
-              "16384": 1,
-              "64": 1.024
+              "1024": 1.002,
+              "16384": 0.993,
+              "64": 1.035
             }
           },
           {
@@ -1894,9 +2222,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 9.268,
-              "16384": 10.802,
-              "64": 4.14
+              "1024": 9.27,
+              "16384": 11.259,
+              "64": 3.825
             }
           },
           {
@@ -1906,9 +2234,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 19.458,
-              "16384": 24.722,
-              "64": 4.415
+              "1024": 19.298,
+              "16384": 25.995,
+              "64": 4.598
             }
           }
         ]
@@ -1927,7 +2255,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1938,9 +2266,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1,
+              "1024": 0.999,
               "16384": 1,
-              "64": 1.006
+              "64": 1.017
             }
           },
           {
@@ -1950,9 +2278,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 6.974,
-              "16384": 7.441,
-              "64": 3.472
+              "1024": 7.346,
+              "16384": 7.423,
+              "64": 3.496
             }
           },
           {
@@ -1962,9 +2290,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 6.843,
-              "16384": 6.298,
-              "64": 3.167
+              "1024": 6.862,
+              "16384": 6.742,
+              "64": 3.196
             }
           }
         ]
@@ -1983,7 +2311,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -1994,8 +2322,8 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.005,
-              "16384": 1.002,
+              "1024": 1.002,
+              "16384": 0.997,
               "64": 1.014
             }
           },
@@ -2006,9 +2334,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 3.645,
-              "16384": 3.723,
-              "64": 2.189
+              "1024": 3.822,
+              "16384": 3.632,
+              "64": 2.207
             }
           },
           {
@@ -2018,9 +2346,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 3.595,
-              "16384": 3.386,
-              "64": 2.031
+              "1024": 3.671,
+              "16384": 3.362,
+              "64": 2.063
             }
           }
         ]
@@ -2039,7 +2367,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -2050,9 +2378,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 0.999,
-              "16384": 0.997,
-              "64": 1.002
+              "1024": 0.996,
+              "16384": 0.995,
+              "64": 1
             }
           },
           {
@@ -2062,9 +2390,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 6.124,
-              "16384": 6.746,
-              "64": 3.279
+              "1024": 6.236,
+              "16384": 6.748,
+              "64": 3.285
             }
           },
           {
@@ -2074,9 +2402,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 5.105,
-              "16384": 5.646,
-              "64": 2.934
+              "1024": 5.579,
+              "16384": 6.087,
+              "64": 2.927
             }
           }
         ]
@@ -2095,7 +2423,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -2106,9 +2434,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.005,
-              "16384": 0.943,
-              "64": 0.997
+              "1024": 0.999,
+              "16384": 1,
+              "64": 0.998
             }
           },
           {
@@ -2118,9 +2446,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 3.266,
-              "16384": 3.339,
-              "64": 2.162
+              "1024": 3.252,
+              "16384": 3.334,
+              "64": 2.111
             }
           },
           {
@@ -2130,9 +2458,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 2.934,
-              "16384": 3.066,
-              "64": 1.827
+              "1024": 2.964,
+              "16384": 3.099,
+              "64": 1.829
             }
           }
         ]
@@ -2151,7 +2479,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -2162,9 +2490,9 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 1.003,
-              "16384": 1,
-              "64": 0.996
+              "1024": 1,
+              "16384": 1.001,
+              "64": 0.997
             }
           }
         ]
@@ -2183,7 +2511,7 @@
       "batches": [],
       "arm64_920b": {
         "verified": true,
-        "verified_at": "2026-12-08T09:57:26Z",
+        "verified_at": "2026-12-08T11:55:36Z",
         "arch": "arm64",
         "has_sve": true,
         "tiers": [
@@ -2194,8 +2522,8 @@
             "skipped": false,
             "error": "",
             "speedup_vs_scalar": {
-              "1024": 0.984,
-              "16384": 1.001,
+              "1024": 0.992,
+              "16384": 1.003,
               "64": 1.078
             }
           }
@@ -2539,7 +2867,1256 @@
       "variant_triage": "baseline",
       "batches": [],
       "arm64_920b": null
+    },
+    "kernel:vector-add-const-f64": {
+      "asset_key": "kernel:vector-add-const-f64",
+      "kind": "kernel",
+      "id": "vector-add-const-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.007,
+              "16384": 1.003,
+              "64": 1.057
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.877,
+              "16384": 1.883,
+              "64": 1.611
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.927,
+              "16384": 1.945,
+              "64": 1.614
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-add-f64": {
+      "asset_key": "kernel:vector-add-f64",
+      "kind": "kernel",
+      "id": "vector-add-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.984,
+              "16384": 1.009,
+              "64": 1.015
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.477,
+              "16384": 2.293,
+              "64": 1.956
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.183,
+              "16384": 2.064,
+              "64": 1.562
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-axpy-f32": {
+      "asset_key": "kernel:vector-axpy-f32",
+      "kind": "kernel",
+      "id": "vector-axpy-f32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.002,
+              "16384": 0.981,
+              "64": 1
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.672,
+              "16384": 3.533,
+              "64": 2.246
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 3.354,
+              "16384": 3.635,
+              "64": 2.272
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-axpy-f64": {
+      "asset_key": "kernel:vector-axpy-f64",
+      "kind": "kernel",
+      "id": "vector-axpy-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.005,
+              "16384": 1.002,
+              "64": 0.996
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.939,
+              "16384": 1.924,
+              "64": 1.526
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.111,
+              "16384": 1.969,
+              "64": 1.542
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-l1-dist-f64": {
+      "asset_key": "kernel:vector-l1-dist-f64",
+      "kind": "kernel",
+      "id": "vector-l1-dist-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.998,
+              "16384": 1.005,
+              "64": 0.999
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 4.952,
+              "16384": 4.57,
+              "64": 3.223
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 4.726,
+              "16384": 4.831,
+              "64": 3.199
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-l1-norm-f64": {
+      "asset_key": "kernel:vector-l1-norm-f64",
+      "kind": "kernel",
+      "id": "vector-l1-norm-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.001,
+              "16384": 0.989,
+              "64": 1.065
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 5.139,
+              "16384": 4.936,
+              "64": 3.208
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 5.42,
+              "16384": 5.484,
+              "64": 3.995
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-linf-dist-f64": {
+      "asset_key": "kernel:vector-linf-dist-f64",
+      "kind": "kernel",
+      "id": "vector-linf-dist-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 0.983,
+              "64": 1.007
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 17.962,
+              "16384": 16.632,
+              "64": 9.079
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 15.423,
+              "16384": 15.671,
+              "64": 8.407
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-scal-f64": {
+      "asset_key": "kernel:vector-scal-f64",
+      "kind": "kernel",
+      "id": "vector-scal-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.991,
+              "16384": 0.962,
+              "64": 1.056
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.923,
+              "16384": 1.885,
+              "64": 1.626
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.923,
+              "16384": 1.948,
+              "64": 1.512
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-sum-f64": {
+      "asset_key": "kernel:vector-sum-f64",
+      "kind": "kernel",
+      "id": "vector-sum-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gonum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch1-numeric-blas"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.004,
+              "16384": 1.003,
+              "64": 1.021
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 7.182,
+              "16384": 7.818,
+              "64": 2.906
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 7.191,
+              "16384": 7.731,
+              "64": 3.107
+            }
+          }
+        ]
+      }
+    },
+    "primitive:quant_ops": {
+      "asset_key": "primitive:quant_ops",
+      "kind": "primitive",
+      "id": "quant_ops",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "weaviate",
+        "magpie"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch2a-quant-primitives"
+      ],
+      "arm64_920b": null
+    },
+    "kernel:vector-dot-f32-u8": {
+      "asset_key": "kernel:vector-dot-f32-u8",
+      "kind": "kernel",
+      "id": "vector-dot-f32-u8",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "weaviate"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch2b-quant-kernels"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.003,
+              "16384": 1,
+              "64": 1.015
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 4.987,
+              "16384": 5.017,
+              "64": 2.983
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 7.197,
+              "16384": 7.107,
+              "64": 3.552
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-dot-u4-u4": {
+      "asset_key": "kernel:vector-dot-u4-u4",
+      "kind": "kernel",
+      "id": "vector-dot-u4-u4",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "weaviate"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch2b-quant-kernels"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1,
+              "16384": 0.998,
+              "64": 1
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 10.376,
+              "16384": 11.176,
+              "64": 5.903
+            }
+          },
+          {
+            "tier": "dotprod",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 19.199,
+              "16384": 21.729,
+              "64": 7.409
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-dot-u8-u4": {
+      "asset_key": "kernel:vector-dot-u8-u4",
+      "kind": "kernel",
+      "id": "vector-dot-u8-u4",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "weaviate"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch2b-quant-kernels"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.002,
+              "16384": 1.001,
+              "64": 0.998
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 14.026,
+              "16384": 17.731,
+              "64": 4.533
+            }
+          },
+          {
+            "tier": "dotprod",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 25.52,
+              "16384": 35.983,
+              "64": 4.879
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-l2-u8": {
+      "asset_key": "kernel:vector-l2-u8",
+      "kind": "kernel",
+      "id": "vector-l2-u8",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "weaviate"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch2b-quant-kernels"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 0.999,
+              "64": 0.987
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 9.887,
+              "16384": 11.147,
+              "64": 4.423
+            }
+          },
+          {
+            "tier": "dotprod",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 16.791,
+              "16384": 21.159,
+              "64": 4.702
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-xor-key32": {
+      "asset_key": "kernel:bytes-xor-key32",
+      "kind": "kernel",
+      "id": "bytes-xor-key32",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "ws"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch3-crypto-mask"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.027,
+              "16384": 0.998,
+              "64": 1.064
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.612,
+              "16384": 3.238,
+              "64": 1.496
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 2.224,
+              "16384": 2.732,
+              "64": 1.432
+            }
+          }
+        ]
+      }
+    },
+    "kernel:keccak-f1600": {
+      "asset_key": "kernel:keccak-f1600",
+      "kind": "kernel",
+      "id": "keccak-f1600",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "go-ethereum"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch3-crypto-mask"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "63": 0.999
+            }
+          }
+        ]
+      }
+    },
+    "kernel:sha256-block": {
+      "asset_key": "kernel:sha256-block",
+      "kind": "kernel",
+      "id": "sha256-block",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "cfssl"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch3-crypto-mask"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.003,
+              "16384": 1.001,
+              "64": 0.973
+            }
+          },
+          {
+            "tier": "hw_sha2",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 4.984,
+              "16384": 4.983,
+              "64": 4.824
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bytes-skip-whitespace": {
+      "asset_key": "kernel:bytes-skip-whitespace",
+      "kind": "kernel",
+      "id": "bytes-skip-whitespace",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "sonic"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch4-utf8-text-isa-routing"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.088,
+              "16384": 1.073,
+              "64": 1.08
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.096,
+              "16384": 1.095,
+              "64": 1.079
+            }
+          },
+          {
+            "tier": "sve",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.081,
+              "16384": 1.091,
+              "64": 1.101
+            }
+          }
+        ]
+      }
+    },
+    "kernel:utf8-validate": {
+      "asset_key": "kernel:utf8-validate",
+      "kind": "kernel",
+      "id": "utf8-validate",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "sonic"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch4-utf8-text-isa-routing"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-08T11:55:36Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.034,
+              "16384": 1.004,
+              "64": 0.999
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "skipped": false,
+            "error": "",
+            "speedup_vs_scalar": {
+              "1024": 1.798,
+              "16384": 2.22,
+              "64": 1.064
+            }
+          }
+        ]
+      }
+    },
+    "operator:bitscan-routing-sync": {
+      "asset_key": "operator:bitscan-routing-sync",
+      "kind": "operator",
+      "id": "bitscan-routing-sync",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gvisor"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "param_only",
+      "batches": [
+        "batch4-utf8-text-isa-routing"
+      ],
+      "arm64_920b": null
+    },
+    "isa-mapping:isa-mapping-batch4": {
+      "asset_key": "isa-mapping:isa-mapping-batch4",
+      "kind": "isa-mapping",
+      "id": "isa-mapping-batch4",
+      "domain": "atoms",
+      "origin_projects": [
+        "weaviate",
+        "cfssl",
+        "gvisor"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch4-utf8-text-isa-routing"
+      ],
+      "arm64_920b": null
     }
   },
-  "batches": []
+  "batches": [
+    {
+      "batch_id": "batch1-numeric-blas",
+      "promoted_at": "2026-12-08T11:29:04Z",
+      "item_count": 9,
+      "items": [
+        {
+          "asset_key": "kernel:vector-add-const-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-add-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-axpy-f32",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-axpy-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-l1-dist-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-l1-norm-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-linf-dist-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-scal-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-sum-f64",
+          "action": "added",
+          "projects": [
+            "gonum"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch2a-quant-primitives",
+      "promoted_at": "2026-12-08T11:33:11Z",
+      "item_count": 1,
+      "items": [
+        {
+          "asset_key": "primitive:quant_ops",
+          "action": "added",
+          "projects": [
+            "weaviate",
+            "magpie"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch2b-quant-kernels",
+      "promoted_at": "2026-12-08T11:36:27Z",
+      "item_count": 4,
+      "items": [
+        {
+          "asset_key": "kernel:vector-dot-f32-u8",
+          "action": "added",
+          "projects": [
+            "weaviate"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-dot-u4-u4",
+          "action": "added",
+          "projects": [
+            "weaviate"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-dot-u8-u4",
+          "action": "added",
+          "projects": [
+            "weaviate"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-l2-u8",
+          "action": "added",
+          "projects": [
+            "weaviate"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch3-crypto-mask",
+      "promoted_at": "2026-12-08T11:45:19Z",
+      "item_count": 3,
+      "items": [
+        {
+          "asset_key": "kernel:bytes-xor-key32",
+          "action": "added",
+          "projects": [
+            "ws"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:keccak-f1600",
+          "action": "added",
+          "projects": [
+            "go-ethereum"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:sha256-block",
+          "action": "added",
+          "projects": [
+            "cfssl"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch4-utf8-text-isa-routing",
+      "promoted_at": "2026-12-08T11:51:04Z",
+      "item_count": 4,
+      "items": [
+        {
+          "asset_key": "operator:bitscan-routing-sync",
+          "action": "added",
+          "projects": [
+            "gvisor"
+          ],
+          "variant_triage": "param_only"
+        },
+        {
+          "asset_key": "kernel:bytes-skip-whitespace",
+          "action": "added",
+          "projects": [
+            "sonic"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "isa-mapping:isa-mapping-batch4",
+          "action": "added",
+          "projects": [
+            "weaviate",
+            "cfssl",
+            "gvisor"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:utf8-validate",
+          "action": "added",
+          "projects": [
+            "sonic"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    }
+  ]
 }

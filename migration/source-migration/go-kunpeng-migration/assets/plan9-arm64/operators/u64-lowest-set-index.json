@@ -27,7 +27,9 @@
       "trailingzero64",
       "tzcnt64",
       "bsf64",
-      "ctz64"
+      "ctz64",
+      "trailingzeros64",
+      "trailingzeros"
     ],
     "priority": 100
   },

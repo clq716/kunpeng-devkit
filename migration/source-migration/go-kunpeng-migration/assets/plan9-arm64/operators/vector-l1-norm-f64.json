@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "vector-l1-norm-f64",
+  "aliases": [],
+  "title": "Binary64 L1 norm / absolute sum reduction (BLAS DASUM)",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-l1-norm-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "l1-norm",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "initial": "positive-zero",
+    "effects": "read-only"
+  },
+  "go_sig": "func L1NormF64(src []float64) float64",
+  "match_rules": {
+    "name_tokens": [
+      "l1normf64",
+      "l1norm",
+      "l1norminc",
+      "abssum",
+      "abssuminc",
+      "dasum"
+    ],
+    "require_all_tokens": [
+      [
+        "l1",
+        "norm"
+      ],
+      [
+        "abs",
+        "sum"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "dist",
+      "f32",
+      "float32",
+      "l2"
+    ],
+    "priority": 105
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 4
+  },
+  "uses_atoms": []
+}

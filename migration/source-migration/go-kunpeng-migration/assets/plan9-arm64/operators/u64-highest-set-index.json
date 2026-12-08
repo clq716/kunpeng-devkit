@@ -26,7 +26,9 @@
       "highestsetbit",
       "fls64",
       "bsr64",
-      "msbindex"
+      "msbindex",
+      "mostsignificantone",
+      "mostsignificantone64"
     ],
     "priority": 100
   },

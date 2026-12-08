@@ -214,9 +214,16 @@ def record_promotion(
             }
             doc["assets"][asset_key] = aentry
         else:
-            for pid in proj_ids:
-                if pid not in aentry["origin_projects"] and pid not in aentry["verified_by_projects"]:
-                    aentry["verified_by_projects"].append(pid)
+            if (
+                action == "added"
+                and aentry.get("origin_projects") == [BASELINE_PROJECT_ID]
+                and not aentry.get("batches")
+            ):
+                aentry["origin_projects"] = list(dict.fromkeys(proj_ids))
+            else:
+                for pid in proj_ids:
+                    if pid not in aentry["origin_projects"] and pid not in aentry["verified_by_projects"]:
+                        aentry["verified_by_projects"].append(pid)
             if batch_id not in aentry["batches"]:
                 aentry["batches"].append(batch_id)
             if triage:

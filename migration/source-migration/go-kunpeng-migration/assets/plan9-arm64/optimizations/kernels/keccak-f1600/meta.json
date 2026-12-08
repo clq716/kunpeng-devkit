@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "id": "keccak-f1600",
+  "operator_id": "keccak-f1600",
+  "go_sig": "func KeccakF1600(state *[25]uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [
+    "Do not replace single-state scalar Keccak-f[1600] with 1-lane ARMv8.2-SHA3 vector ops (EOR3/RAX1/XAR/BCAX) on Kunpeng 920B; 920B real-hardware ABBA measured 0.57x slowdown (541ns vs 308ns) because 4-wide scalar ALU + barrel shifter beats 1-lane crypto vector issue width. Reserve ARMv8.2-SHA3 for 2-way batched permutations."
+  ],
+  "compiler": "c2plan9"
+}

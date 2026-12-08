@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "sha256-block",
+  "aliases": [
+    "crypto-sha256-block"
+  ],
+  "title": "FIPS 180-4 SHA-256 64-byte block compression",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/sha256-block",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "sha256-block-compress",
+    "block_bytes": 64,
+    "state_words": 8,
+    "rounds": 64,
+    "effects": "in-place-state-update",
+    "constant_time": true
+  },
+  "go_sig": "func Sha256Block(state *[8]uint32, src []byte)",
+  "match_rules": {
+    "name_tokens": [
+      "sha256block",
+      "sha256compress",
+      "sha256blockgeneric",
+      "sha256blockasm",
+      "sha256blockavx2"
+    ],
+    "require_all_tokens": [
+      [
+        "sha256",
+        "block"
+      ]
+    ],
+    "magic_constant_substrings": [
+      "428a2f98",
+      "71374491"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=63",
+      "len=64",
+      "len=128",
+      "len=257",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}
