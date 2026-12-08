@@ -9,13 +9,14 @@ on both architectures in a single pass. Never writes inside target repos.
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 sys.dont_write_bytecode = True
@@ -128,6 +129,28 @@ def _scan_repo_files(repo_dir: Path) -> Dict[str, Any]:
     }
 
 
+def _select_asm_quota(
+    amd64_s: List[str],
+    arm64_s: List[str],
+    max_asm_files: int,
+) -> Tuple[List[str], List[str], int]:
+    """Cap total .s files passed to plan9-cfg while keeping balanced dual-arch coverage."""
+    total = len(amd64_s) + len(arm64_s)
+    if max_asm_files <= 0 or total <= max_asm_files:
+        return list(amd64_s), list(arm64_s), 0
+    half = max_asm_files // 2
+    if amd64_s and arm64_s:
+        n_amd = min(len(amd64_s), max(half, max_asm_files - len(arm64_s)))
+        n_arm = min(len(arm64_s), max_asm_files - n_amd)
+    elif amd64_s:
+        n_amd, n_arm = min(len(amd64_s), max_asm_files), 0
+    else:
+        n_amd, n_arm = 0, min(len(arm64_s), max_asm_files)
+    sel_amd = amd64_s[:n_amd]
+    sel_arm = arm64_s[:n_arm]
+    return sel_amd, sel_arm, total - (len(sel_amd) + len(sel_arm))
+
+
 def _run_plan9_cfg(
     target_skill: Path,
     extractor: Path,
@@ -138,6 +161,7 @@ def _run_plan9_cfg(
     module_name: str,
     git_rev: str,
     go_bin: Optional[str],
+    timeout_sec: int = 300,
 ) -> Dict[str, Any]:
     run_script = target_bridge.target_scripts_dir(target_skill) / "plan9-cfg" / "run.py"
     cmd = [
@@ -162,7 +186,12 @@ def _run_plan9_cfg(
     for rel in arm64_files:
         cmd.extend(["--arm64", rel])
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=300)
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, check=False, timeout=max(10, timeout_sec)
+        )
+    except subprocess.TimeoutExpired:
+        return {"status": "timeout", "stderr": f"plan9-cfg timed out after {timeout_sec}s"}
     if proc.returncode != 0:
         return {
             "status": "error",
@@ -182,76 +211,91 @@ def scan_one_repo(
     target_skill: Path,
     extractor: Optional[Path],
     go_bin: Optional[str],
+    per_repo_timeout: int = 300,
+    max_asm_files: int = 250,
 ) -> Tuple[str, str, Optional[str], Dict[str, Any]]:
     slug = repo_entry["slug"]
-    repo_dir = Path(repo_entry["path"]).resolve()
-    scan_dir = (work_dir / "scans" / slug).resolve()
-    scan_dir.mkdir(parents=True, exist_ok=True)
+    mode = "unknown"
+    try:
+        repo_dir = Path(repo_entry["path"]).resolve()
+        scan_dir = (work_dir / "scans" / slug).resolve()
+        scan_dir.mkdir(parents=True, exist_ok=True)
 
-    if not repo_dir.is_dir():
-        return slug, "failed", f"Repository directory missing: {repo_dir}", {}
+        if not repo_dir.is_dir():
+            return slug, "failed", f"Repository directory missing: {repo_dir}", {"mode": mode}
 
-    inv = _scan_repo_files(repo_dir)
-    mode = inv["mode"]
+        inv = _scan_repo_files(repo_dir)
+        mode = inv["mode"]
 
-    upstream_hints: Dict[str, Any] = {}
-    sniffer = target_bridge.import_upstream_c_sniff(target_skill)
-    if sniffer and hasattr(sniffer, "sniff_asm_upstream_c"):
-        for rel in (inv["amd64_s"] + inv["arm64_s"])[:40]:
-            try:
-                hint = sniffer.sniff_asm_upstream_c(repo_dir / rel, repo_dir)
-                if hint:
-                    upstream_hints[rel] = hint
-            except Exception:
-                continue
+        upstream_hints: Dict[str, Any] = {}
+        sniffer = target_bridge.import_upstream_c_sniff(target_skill)
+        if sniffer and hasattr(sniffer, "sniff_asm_upstream_c"):
+            for rel in (inv["amd64_s"] + inv["arm64_s"])[:40]:
+                try:
+                    hint = sniffer.sniff_asm_upstream_c(repo_dir / rel, repo_dir)
+                    if hint:
+                        upstream_hints[rel] = hint
+                except Exception:
+                    continue
 
-    cfg_result: Dict[str, Any] = {"status": "not_applicable"}
-    if mode != "no-asm":
-        if extractor is None:
-            return slug, "failed", "plan9-cfg extractor unavailable (check go toolchain)", {}
-        cfg_result = _run_plan9_cfg(
-            target_skill=target_skill,
-            extractor=extractor,
-            repo_dir=repo_dir,
-            scan_dir=scan_dir,
-            amd64_files=inv["amd64_s"],
-            arm64_files=inv["arm64_s"],
-            module_name=repo_entry.get("go_module", ""),
-            git_rev=repo_entry.get("git_rev", ""),
-            go_bin=go_bin,
+        sel_amd64, sel_arm64, truncated_cnt = _select_asm_quota(
+            inv["amd64_s"], inv["arm64_s"], max_asm_files=max_asm_files
         )
 
-    summary = {
-        "schema_version": 1,
-        "slug": slug,
-        "name": repo_entry.get("name", repo_dir.name),
-        "path": str(repo_dir),
-        "go_module": repo_entry.get("go_module", ""),
-        "git_rev": repo_entry.get("git_rev", ""),
-        "mode": mode,
-        "inventory": inv,
-        "upstream_c_hints": upstream_hints,
-        "plan9_cfg": cfg_result,
-    }
-    (scan_dir / "scan_summary.json").write_text(
-        json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+        cfg_result: Dict[str, Any] = {"status": "not_applicable"}
+        if mode != "no-asm":
+            if extractor is None:
+                return slug, "failed", "plan9-cfg extractor unavailable (check go toolchain)", {"mode": mode}
+            cfg_result = _run_plan9_cfg(
+                target_skill=target_skill,
+                extractor=extractor,
+                repo_dir=repo_dir,
+                scan_dir=scan_dir,
+                amd64_files=sel_amd64,
+                arm64_files=sel_arm64,
+                module_name=repo_entry.get("go_module", ""),
+                git_rev=repo_entry.get("git_rev", ""),
+                go_bin=go_bin,
+                timeout_sec=per_repo_timeout,
+            )
 
-    if mode == "no-asm":
-        return slug, "skipped", None, {"mode": mode, "asm_functions": 0}
-    if cfg_result.get("status") not in ("complete", "partial"):
-        return slug, "failed", cfg_result.get("stderr") or "plan9-cfg extraction failed", {"mode": mode}
-    return (
-        slug,
-        "scanned",
-        None,
-        {
+        summary = {
+            "schema_version": 1,
+            "slug": slug,
+            "name": repo_entry.get("name", repo_dir.name),
+            "path": str(repo_dir),
+            "go_module": repo_entry.get("go_module", ""),
+            "git_rev": repo_entry.get("git_rev", ""),
             "mode": mode,
-            "asm_functions": cfg_result.get("functions", 0),
-            "cpg_path": cfg_result.get("cpg"),
-            "cfg_path": cfg_result.get("json"),
-        },
-    )
+            "asm_files_truncated": truncated_cnt > 0,
+            "truncated_asm_files": truncated_cnt,
+            "inventory": inv,
+            "upstream_c_hints": upstream_hints,
+            "plan9_cfg": cfg_result,
+        }
+        (scan_dir / "scan_summary.json").write_text(
+            json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+
+        if mode == "no-asm":
+            return slug, "skipped", None, {"mode": mode, "asm_functions": 0}
+        if cfg_result.get("status") not in ("complete", "partial"):
+            return slug, "failed", cfg_result.get("stderr") or f"plan9-cfg status={cfg_result.get('status')}", {"mode": mode}
+        return (
+            slug,
+            "scanned",
+            None,
+            {
+                "mode": mode,
+                "asm_functions": cfg_result.get("functions", 0),
+                "asm_files_truncated": truncated_cnt > 0,
+                "truncated_asm_files": truncated_cnt,
+                "cpg_path": cfg_result.get("cpg"),
+                "cfg_path": cfg_result.get("json"),
+            },
+        )
+    except Exception as exc:
+        return slug, "failed", str(exc)[:600], {"mode": mode}
 
 
 def main() -> int:
@@ -261,6 +305,9 @@ def main() -> int:
     parser.add_argument("--slug", help="Optional: scan only a single repo slug from batch_manifest.json")
     parser.add_argument("--resume", action="store_true", help="Skip repos already scanned/merged/skipped")
     parser.add_argument("--workers", type=int, default=4, help="Concurrent repo scan workers")
+    parser.add_argument("--per-repo-timeout", type=int, default=300, help="Seconds allowed per repo plan9-cfg run")
+    parser.add_argument("--max-asm-files", type=int, default=250, help="Cap total .s files analyzed per repo")
+    parser.add_argument("--deadline-epoch", type=float, help="Optional Unix epoch stop deadline for new submissions")
     parser.add_argument("--go-bin", help="Explicit Go executable path")
     args = parser.parse_args()
 
@@ -292,13 +339,31 @@ def main() -> int:
                 raise RuntimeError(f"Failed to prepare plan9-cfg extractor: {prep_info}")
 
         results: List[Dict[str, Any]] = []
+        stopped_by_deadline = False
         with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-            futs = [
-                pool.submit(scan_one_repo, r, work_dir, target_skill, extractor, go_bin)
-                for r in targets
-            ]
-            for fut in futs:
-                slug, status, err, extra = fut.result()
+            fut_to_slug: Dict[Any, str] = {}
+            for r in targets:
+                if args.deadline_epoch is not None and time.time() >= args.deadline_epoch:
+                    stopped_by_deadline = True
+                    break
+                fut = pool.submit(
+                    scan_one_repo,
+                    r,
+                    work_dir,
+                    target_skill,
+                    extractor,
+                    go_bin,
+                    args.per_repo_timeout,
+                    args.max_asm_files,
+                )
+                fut_to_slug[fut] = r["slug"]
+
+            for fut in as_completed(fut_to_slug):
+                fallback_slug = fut_to_slug[fut]
+                try:
+                    slug, status, err, extra = fut.result()
+                except Exception as exc:
+                    slug, status, err, extra = fallback_slug, "failed", str(exc)[:600], {}
                 batch_queue.update_repo_status(
                     work_dir, slug, status, mode=extra.get("mode"), error=err, extra=extra
                 )
@@ -310,6 +375,7 @@ def main() -> int:
                 {
                     "ok": True,
                     "processed": len(results),
+                    "stopped_by_deadline": stopped_by_deadline,
                     "status_counts": batch_queue.status_counts(latest),
                     "results": results,
                 },

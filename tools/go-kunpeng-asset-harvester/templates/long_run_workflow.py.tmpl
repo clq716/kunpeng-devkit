@@ -1,0 +1,202 @@
+"""Dynamic run_workflow template for 200-repo / 12-hour unattended asset harvesting.
+
+Pass parameters via run_workflow `Args`:
+  work_dir: str (required)
+  repos_root: str (optional, or repo_list)
+  repo_list: str (optional)
+  target_skill: str (default: "migration/source-migration/go-kunpeng-migration")
+  max_hours: float (default: 12.0)
+  soft_margin_minutes: float (default: 20.0)
+  batch_size: int (default: 5)
+  workers: int (default: 8)
+  max_attempts: int (default: 2)
+  arm64_host: str (optional, e.g. from user / env; never hardcode in repo)
+  ssh_key: str (optional)
+  auto_promote: bool (default: True)
+  allow_unverified_arm64: bool (default: False)
+"""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+HARVESTER = Path("tools/go-kunpeng-asset-harvester").resolve()
+SCRIPTS = HARVESTER / "scripts"
+
+WORK_DIR = Path(args["work_dir"]).resolve()
+TARGET_SKILL = Path(args.get("target_skill", "migration/source-migration/go-kunpeng-migration")).resolve()
+MAX_HOURS = float(args.get("max_hours", 12.0))
+SOFT_MARGIN = float(args.get("soft_margin_minutes", 20.0))
+BATCH_SIZE = int(args.get("batch_size", 5))
+WORKERS = int(args.get("workers", 8))
+MAX_ATTEMPTS = int(args.get("max_attempts", 2))
+ARM64_HOST = str(args.get("arm64_host", "")).strip()
+SSH_KEY = str(args.get("ssh_key", "")).strip()
+AUTO_PROMOTE = bool(args.get("auto_promote", True))
+ALLOW_UNVERIFIED = bool(args.get("allow_unverified_arm64", False))
+
+
+def run_py(script: str, cli_args: list[str], allow_fail: bool = False) -> dict:
+    cmd = [sys.executable, "-B", str(SCRIPTS / script), *cli_args]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0 and not allow_fail:
+        raise RuntimeError(f"{script} failed ({proc.returncode}): {proc.stderr or proc.stdout}")
+    raw = proc.stdout.strip() or proc.stderr.strip()
+    return json.loads(raw) if raw else {"ok": proc.returncode == 0}
+
+
+DISTILL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "cluster_id": {"type": "string"},
+        "asset_id": {"type": "string"},
+        "status": {"type": "string", "enum": ["staged", "skipped", "failed"]},
+        "reason": {"type": "string"},
+    },
+    "required": ["cluster_id", "asset_id", "status", "reason"],
+}
+
+
+def build_worker_prompt(item: dict, bundle_path: str) -> str:
+    return f"""你是 go-kunpeng-asset-harvester 资产提炼子 Agent，只负责处理单个算法簇 `{item['cluster_id']}`。
+
+请严格按以下步骤执行并调用 `finish` 返回结果：
+1. 读取规范文档：
+   - `{HARVESTER}/references/asset-abstraction-rules.md`
+   - `{HARVESTER}/references/match-rules-authoring.md`
+2. 读取本簇裁剪数据包：`{bundle_path}`（已包含母本 `amd64`/`arm64` 汇编片段、纯 Go fallback、10% 差异分流建议及已有邻近算子清单）。
+3. 依据 `intra_cluster_diff.variant_triage` 与四层归属规则：
+   - 若适合沉淀，把脱敏后的通用资产写入 `{WORK_DIR}/staging/<asset_id>/payload/` 与 `manifest.json`（含 `asset_id`, `asset_kind`, `domain`, `variant_triage`, `source_projects`）。
+   - 严禁出现开源仓名、组织名、私有结构体偏移或 libc 头文件；header 内高级特性指令须加 `#ifdef __ARM_FEATURE_*` 保护。
+   - 若该簇高度绑定业务私有状态或缺乏可靠参考实现，直接返回 `status: "skipped"` 并在 `reason` 说明原因。
+4. 保持只读，绝对不要修改任何被扫描的开源项目源码或直接写入 `{TARGET_SKILL}`。
+"""
+
+
+phase("Phase 1: Queue Init, Scan, and Clustering")
+init_args = ["--work-dir", str(WORK_DIR)]
+if args.get("repos_root"):
+    init_args.extend(["--repos-root", str(args["repos_root"])])
+if args.get("repo_list"):
+    init_args.extend(["--repo-list", str(args["repo_list"])])
+if (WORK_DIR / "batch_manifest.json").is_file():
+    init_args.append("--append")
+
+run_py("batch_queue.py", ["init", *init_args])
+binfo = run_py(
+    "cluster_queue.py",
+    [
+        "budget-init",
+        "--work-dir", str(WORK_DIR),
+        "--max-hours", str(MAX_HOURS),
+        "--soft-margin-minutes", str(SOFT_MARGIN),
+        "--max-attempts", str(MAX_ATTEMPTS),
+        "--batch-size", str(BATCH_SIZE),
+        "--resume",
+    ],
+)
+log("Budget initialized:", binfo.get("soft_deadline_epoch"))
+
+run_py(
+    "repo_harvester_scan.py",
+    [
+        "--work-dir", str(WORK_DIR),
+        "--target-skill", str(TARGET_SKILL),
+        "--resume",
+        "--workers", str(WORKERS),
+        "--deadline-epoch", str(binfo["soft_deadline_epoch"]),
+    ],
+)
+run_py(
+    "arch_pair_diff.py",
+    ["--work-dir", str(WORK_DIR), "--target-skill", str(TARGET_SKILL), "--prune-cpg"],
+)
+run_py("cluster_queue.py", ["sync", "--work-dir", str(WORK_DIR)])
+run_py("cluster_queue.py", ["progress", "--work-dir", str(WORK_DIR), "--target-skill", str(TARGET_SKILL)])
+
+phase("Phase 2: Budget-Controlled Batch Distillation & Verification")
+batch_idx = 0
+stop_reason = "completed"
+
+while True:
+    chk = run_py("cluster_queue.py", ["budget-check", "--work-dir", str(WORK_DIR)])
+    if not chk.get("can_start_new_batch"):
+        stop_reason = "soft_deadline_reached"
+        log("Reached soft deadline; stopping new batches gracefully.")
+        break
+
+    claimed = run_py("cluster_queue.py", ["claim", "--work-dir", str(WORK_DIR), "--batch-size", str(BATCH_SIZE)])
+    items = claimed.get("claimed") or []
+    if not items:
+        stop_reason = claimed.get("stop_reason") or "no_pending_clusters"
+        log("No more claimable clusters:", stop_reason)
+        break
+
+    batch_idx += 1
+    log(f"Starting batch {batch_idx} with {len(items)} clusters")
+    exp = run_py(
+        "cluster_queue.py",
+        ["export-bundle", "--work-dir", str(WORK_DIR), "--target-skill", str(TARGET_SKILL), "--all-in-progress"],
+    )
+    bundle_by_cid = {b["cluster_id"]: b["bundle_path"] for b in exp["bundles"]}
+
+    worker_results = await parallel(
+        items,
+        lambda it: agent(
+            prompt=build_worker_prompt(it, bundle_by_cid[it["cluster_id"]]),
+            schema=DISTILL_SCHEMA,
+            role=f"Distill {it['cluster_id']}",
+        ),
+    )
+
+    gate_args = [
+        "--batch-work-dir", str(WORK_DIR),
+        "--target-skill", str(TARGET_SKILL),
+        "--workers", str(WORKERS),
+    ]
+    if ARM64_HOST:
+        gate_args.extend(["--arm64-host", ARM64_HOST])
+    if SSH_KEY:
+        gate_args.extend(["--ssh-key", SSH_KEY])
+    gate_res = run_py("asset_verify_gate.py", gate_args, allow_fail=True)
+
+    promoted_ids = set()
+    if AUTO_PROMOTE:
+        pr_args = [
+            "promote", "--work-dir", str(WORK_DIR),
+            "--target-skill", str(TARGET_SKILL), "--auto-promote",
+        ]
+        if ALLOW_UNVERIFIED or not ARM64_HOST:
+            pr_args.append("--allow-unverified-arm64")
+        pr_res = run_py("asset_promoter.py", pr_args, allow_fail=True)
+        promoted_ids = set(pr_res.get("promoted_assets") or [])
+    else:
+        run_py("asset_promoter.py", ["stage", "--work-dir", str(WORK_DIR), "--target-skill", str(TARGET_SKILL)])
+
+    gate_by_asset = {b["asset_id"]: b for b in (gate_res.get("bundles") or [])}
+    for wr in worker_results:
+        cid = wr["cluster_id"]
+        aid = wr["asset_id"]
+        if wr["status"] == "skipped":
+            run_py("cluster_queue.py", ["complete", "--work-dir", str(WORK_DIR), "--cluster-id", cid, "--status", "skipped", "--error", wr["reason"]])
+            continue
+        if wr["status"] == "failed":
+            run_py("cluster_queue.py", ["complete", "--work-dir", str(WORK_DIR), "--cluster-id", cid, "--status", "failed", "--error", wr["reason"]])
+            continue
+        g = gate_by_asset.get(aid)
+        if g and g.get("ok") and (not AUTO_PROMOTE or aid in promoted_ids):
+            st_val = "promoted" if aid in promoted_ids else "skipped"
+            run_py("cluster_queue.py", ["complete", "--work-dir", str(WORK_DIR), "--cluster-id", cid, "--status", st_val, "--asset-id", aid])
+        else:
+            run_py("cluster_queue.py", ["complete", "--work-dir", str(WORK_DIR), "--cluster-id", cid, "--status", "failed", "--asset-id", aid, "--error", "quality gate failed"])
+
+    run_py("arch_pair_diff.py", ["--work-dir", str(WORK_DIR), "--target-skill", str(TARGET_SKILL), "--refresh-coverage"])
+    run_py("cluster_queue.py", ["sync", "--work-dir", str(WORK_DIR)])
+    prog = run_py("cluster_queue.py", ["progress", "--work-dir", str(WORK_DIR), "--target-skill", str(TARGET_SKILL)])
+    log("Batch progress:", prog.get("completion_percent"), "coverage:", prog.get("coverage_percent"))
+
+phase("Phase 3: Final Summary")
+final_prog = run_py("cluster_queue.py", ["progress", "--work-dir", str(WORK_DIR), "--target-skill", str(TARGET_SKILL)])
+log("Finished with stop_reason:", stop_reason, "report:", final_prog.get("progress_file"))
+final_prog

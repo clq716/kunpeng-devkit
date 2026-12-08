@@ -21,16 +21,16 @@ python3 -B scripts/batch_queue.py init --work-dir <WORK_DIR> --repo-dir /path/to
 
 ### 阶段 A：纯脚本全量扫描与跨仓聚类（零模型消耗）
 
-1. 执行 `repo_harvester_scan.py --work-dir <WORK_DIR> --target-skill <TARGET> --workers 8`，并发扫描所有 `pending` 仓库并提取双架构 CFG/CPG。
-2. 执行 `arch_pair_diff.py --work-dir <WORK_DIR> --target-skill <TARGET>`，合并全部仓库的语义指纹，输出 `corpus/global_corpus_index.json` 与 `corpus/gap_leaderboard.json`。
-3. 检查高价值簇排序：优先处理“跨仓频次 >= 2 且同时具备 `amd64` + `arm64` + 纯 Go fallback”的簇，以及命中 `BACKLOG.md` 待办项的簇。
+1. 执行 `cluster_queue.py budget-init --work-dir <WORK_DIR> --max-hours 12 --resume` 初始化或延续时间预算。
+2. 执行 `repo_harvester_scan.py --work-dir <WORK_DIR> --target-skill <TARGET> --resume --workers 8`，流式扫描 `pending` 仓库并隔离超时仓。
+3. 执行 `arch_pair_diff.py --work-dir <WORK_DIR> --target-skill <TARGET> --prune-cpg`，生成 `corpus/global_corpus_index.json` 并按需回收大体积 `cpg.json`，随即执行 `cluster_queue.py sync` 持久化簇状态。
 
-### 阶段 B：按批次提炼、门禁校验与覆盖率刷新
+### 阶段 B：按批次认领、批量门禁与秒级覆盖率刷新
 
-1. 每批从 `global_corpus_index.json` 选取 5–10 个最高价值簇，每个簇仅读取排名前 1–2 个母本仓的 `cluster_bundle.json` 进行抽象合成。
-2. 对批次内所有 `staging/<asset-id>/` 运行 `asset_verify_gate.py`（建议传入远程 920B 参数完成五道完整门禁）。
-3. 使用 `asset_promoter.py promote --auto-promote`（或人工审阅后 `--apply`）合入通过门禁的资产，并自动更新 `doc/source-migration/go-kunpeng-migration/` 溯源报告。
-4. 重新运行 `arch_pair_diff.py --refresh-coverage`，刚合入的新算子会自动把剩余仓库中同构簇标为 `covered`，避免后续批次重复提炼。
+1. 每批调用 `cluster_queue.py claim` 认领 5 个高价值簇并运行 `export-bundle --all-in-progress`，生成轻量 `bundles/<cid>.json` 交由子 Agent 独立合成。
+2. 对本批全部 `staging/` 执行 `asset_verify_gate.py --batch-work-dir <WORK_DIR>`（通过 Gates 1–4 的 kernel 自动合包一次上传 920B）。
+3. 使用 `asset_promoter.py promote --auto-promote`（或人工审阅后 `--apply`）合入通过门禁的资产，并调用 `cluster_queue.py complete` 更新成功或失败熔断状态。
+4. 运行 `arch_pair_diff.py --refresh-coverage`（直接读取 `pair_diff.json` 缓存秒级重算）、`cluster_queue.py sync` 与 `progress` 刷新 `reports/PROGRESS.md`。
 
 ## 3. 断点续跑与容错隔离
 

@@ -15,6 +15,7 @@ Python 3.9+ stdlib only.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import datetime, timezone
 import json
@@ -335,14 +336,10 @@ def _compile_header_freestanding(
     }
 
 
-def run_all_gates(
+def _run_local_gates(
     staging_dir: Path,
     target_skill: Path,
     work_dir: Optional[Path] = None,
-    arm64_host: Optional[str] = None,
-    ssh_key: Optional[str] = None,
-    skip_remote: bool = False,
-    allow_tie: bool = False,
 ) -> Dict[str, Any]:
     staging_dir = staging_dir.resolve()
     payload_dir = staging_dir / "payload"
@@ -507,10 +504,62 @@ def run_all_gates(
                 "skipped_reason": "Gate 1 schema validation failed",
             }
 
-    # Gate 5: Remote Kunpeng 920B (SVE) real-hardware verification (kernels only)
+    local_gates_ok = all(
+        gates[k]["ok"]
+        for k in (
+            "gate1_schema_and_sanitize",
+            "gate2_compile_all_tiers",
+            "gate3_host_scalar_guard",
+            "gate4_routing_collision",
+        )
+    )
+    return {
+        "staging_dir": str(staging_dir),
+        "asset_id": manifest.get("asset_id") or staging_dir.name,
+        "variant_triage": manifest.get("variant_triage"),
+        "has_kernels": has_kernels,
+        "touched_payload_files": touched,
+        "local_gates_ok": local_gates_ok,
+        "gates": gates,
+    }
+
+
+def _finalize_and_write_report(local_res: Dict[str, Any], gate5: Dict[str, Any]) -> Dict[str, Any]:
+    gates = dict(local_res["gates"])
+    gates["gate5_remote_920b"] = gate5
+    overall_ok = bool(local_res["local_gates_ok"] and gate5.get("ok"))
+    report = {
+        "schema_version": 1,
+        "verified_at": _utc_now(),
+        "staging_dir": local_res["staging_dir"],
+        "asset_id": local_res["asset_id"],
+        "has_kernels": local_res["has_kernels"],
+        "touched_payload_files": local_res["touched_payload_files"],
+        "local_gates_ok": local_res["local_gates_ok"],
+        "arm64_runtime_verified": bool(gate5.get("arm64_runtime_verified")),
+        "ok": overall_ok,
+        "gates": gates,
+    }
+    (Path(local_res["staging_dir"]) / "verify_report.json").write_text(
+        json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return report
+
+
+def run_all_gates(
+    staging_dir: Path,
+    target_skill: Path,
+    work_dir: Optional[Path] = None,
+    arm64_host: Optional[str] = None,
+    ssh_key: Optional[str] = None,
+    skip_remote: bool = False,
+    allow_tie: bool = False,
+) -> Dict[str, Any]:
+    local_res = _run_local_gates(staging_dir, target_skill, work_dir=work_dir)
     host = (arm64_host or os.environ.get("KP_ARM64_HOST", "")).strip()
-    if not has_kernels:
-        gates["gate5_remote_920b"] = {
+
+    if not local_res["has_kernels"]:
+        gate5: Dict[str, Any] = {
             "ok": True,
             "executed": False,
             "not_applicable": True,
@@ -518,7 +567,7 @@ def run_all_gates(
             "reason": "bundle contains no standalone kernels (headers/contracts verified in Gates 1-4)",
         }
     elif skip_remote or not host:
-        gates["gate5_remote_920b"] = {
+        gate5 = {
             "ok": True,
             "executed": False,
             "not_applicable": False,
@@ -534,11 +583,11 @@ def run_all_gates(
         )
         rem_ok = bool(rem.get("ok"))
         upgrade_reasons: List[str] = []
-        if rem_ok and manifest.get("variant_triage") == "perf_tier_upgrade":
+        if rem_ok and local_res.get("variant_triage") == "perf_tier_upgrade":
             upg_ok, upgrade_reasons = _evaluate_upgrade_abba(rem, allow_tie=allow_tie)
             if not upg_ok:
                 rem_ok = False
-        gates["gate5_remote_920b"] = {
+        gate5 = {
             "ok": rem_ok,
             "executed": True,
             "not_applicable": False,
@@ -547,56 +596,184 @@ def run_all_gates(
             "details": rem,
         }
 
-    local_gates_ok = all(
-        gates[k]["ok"]
-        for k in (
-            "gate1_schema_and_sanitize",
-            "gate2_compile_all_tiers",
-            "gate3_host_scalar_guard",
-            "gate4_routing_collision",
+    return _finalize_and_write_report(local_res, gate5)
+
+
+def run_batch_gates(
+    work_dir: Path,
+    target_skill: Path,
+    staging_dirs: Optional[List[Path]] = None,
+    arm64_host: Optional[str] = None,
+    ssh_key: Optional[str] = None,
+    skip_remote: bool = False,
+    allow_tie: bool = False,
+    workers: int = 4,
+) -> Dict[str, Any]:
+    """Run local Gates 1-4 in parallel, then bundle eligible kernels into 1 remote 920B run."""
+    work_dir = work_dir.resolve()
+    if staging_dirs:
+        bundles = [p.resolve() for p in staging_dirs]
+    else:
+        st_root = work_dir / "staging"
+        bundles = (
+            [
+                p
+                for p in sorted(st_root.iterdir())
+                if p.is_dir() and p.name != "rejected" and not p.name.startswith("_") and (p / "payload").is_dir()
+            ]
+            if st_root.is_dir()
+            else []
         )
-    )
-    overall_ok = local_gates_ok and gates["gate5_remote_920b"]["ok"]
-    report = {
-        "schema_version": 1,
-        "verified_at": _utc_now(),
-        "staging_dir": str(staging_dir),
-        "asset_id": manifest.get("asset_id") or staging_dir.name,
-        "has_kernels": has_kernels,
-        "touched_payload_files": touched,
-        "local_gates_ok": local_gates_ok,
-        "arm64_runtime_verified": bool(gates["gate5_remote_920b"].get("arm64_runtime_verified")),
-        "ok": overall_ok,
-        "gates": gates,
+
+    if not bundles:
+        return {"ok": True, "work_dir": str(work_dir), "total": 0, "passed": 0, "failed": 0, "remote_batch_executed": False, "bundles": []}
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        local_results = list(pool.map(lambda b: _run_local_gates(b, target_skill, work_dir=work_dir), bundles))
+
+    host = (arm64_host or os.environ.get("KP_ARM64_HOST", "")).strip()
+    kernel_bundles = [r for r in local_results if r["local_gates_ok"] and r["has_kernels"]]
+
+    remote_batch: Optional[Dict[str, Any]] = None
+    remote_batch_executed = False
+    if kernel_bundles and not skip_remote and host:
+        remote_batch_executed = True
+        remote_batch = remote_arm64_verify.run_verify(
+            target_skill=target_skill,
+            staging_dirs=[Path(r["staging_dir"]) for r in kernel_bundles],
+            arm64_host=host,
+            ssh_key=ssh_key,
+            workers=max(4, workers),
+        )
+
+    final_reports: List[Dict[str, Any]] = []
+    for lr in local_results:
+        if not lr["local_gates_ok"]:
+            g5: Dict[str, Any] = {
+                "ok": False,
+                "executed": False,
+                "not_applicable": not lr["has_kernels"],
+                "arm64_runtime_verified": False,
+                "reason": "skipped_due_to_local_failure",
+            }
+        elif not lr["has_kernels"]:
+            g5 = {
+                "ok": True,
+                "executed": False,
+                "not_applicable": True,
+                "arm64_runtime_verified": False,
+                "reason": "bundle contains no standalone kernels (headers/contracts verified in Gates 1-4)",
+            }
+        elif skip_remote or not host:
+            g5 = {
+                "ok": True,
+                "executed": False,
+                "not_applicable": False,
+                "arm64_runtime_verified": False,
+                "reason": "remote host not configured or --skip-remote set",
+            }
+        else:
+            assert remote_batch is not None
+            matched_k = [
+                k for k in (remote_batch.get("kernels") or []) if k.get("staging_dir") == lr["staging_dir"]
+            ]
+            if matched_k:
+                all_k_ok = all(bool(k.get("ok")) for k in matched_k)
+                slice_details = {
+                    "ok": all_k_ok and bool(remote_batch.get("remote_arch_verified")),
+                    "arch": remote_batch.get("arch", "arm64"),
+                    "cpu_features": remote_batch.get("cpu_features") or [],
+                    "kernel_count": len(matched_k),
+                    "passed": sum(1 for k in matched_k if k.get("ok")),
+                    "failed": sum(1 for k in matched_k if not k.get("ok")),
+                    "kernels": matched_k,
+                    "verified_at": remote_batch.get("verified_at"),
+                    "remote_arch_verified": bool(remote_batch.get("remote_arch_verified")),
+                    "batched_remote_run": True,
+                }
+                rem_ok = bool(slice_details["ok"])
+                upgrade_reasons: List[str] = []
+                if rem_ok and lr.get("variant_triage") == "perf_tier_upgrade":
+                    upg_ok, upgrade_reasons = _evaluate_upgrade_abba(slice_details, allow_tie=allow_tie)
+                    if not upg_ok:
+                        rem_ok = False
+                g5 = {
+                    "ok": rem_ok,
+                    "executed": True,
+                    "not_applicable": False,
+                    "arm64_runtime_verified": rem_ok,
+                    "upgrade_abba_errors": upgrade_reasons,
+                    "details": slice_details,
+                }
+            else:
+                g5 = {
+                    "ok": False,
+                    "executed": True,
+                    "not_applicable": False,
+                    "arm64_runtime_verified": False,
+                    "details": remote_batch,
+                }
+        final_reports.append(_finalize_and_write_report(lr, g5))
+
+    passed_n = sum(1 for r in final_reports if r["ok"])
+    failed_n = len(final_reports) - passed_n
+    return {
+        "ok": failed_n == 0,
+        "work_dir": str(work_dir),
+        "total": len(final_reports),
+        "passed": passed_n,
+        "failed": failed_n,
+        "remote_batch_executed": remote_batch_executed,
+        "bundles": [
+            {
+                "asset_id": r["asset_id"],
+                "staging_dir": r["staging_dir"],
+                "ok": r["ok"],
+                "local_gates_ok": r["local_gates_ok"],
+                "has_kernels": r["has_kernels"],
+                "arm64_runtime_verified": r["arm64_runtime_verified"],
+            }
+            for r in final_reports
+        ],
     }
-    (staging_dir / "verify_report.json").write_text(
-        json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-    return report
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run 5 quality gates on a staging asset bundle.")
-    parser.add_argument("--staging-dir", type=Path, required=True)
+    parser = argparse.ArgumentParser(description="Run 5 quality gates on a staging asset bundle or whole batch.")
+    mode_grp = parser.add_mutually_exclusive_group(required=True)
+    mode_grp.add_argument("--staging-dir", type=Path, help="Single candidate staging bundle directory")
+    mode_grp.add_argument("--batch-work-dir", type=Path, help="Harvester work dir; verifies all staging/* bundles in batch")
     parser.add_argument("--target-skill", type=Path, help="Path to go-kunpeng-migration root")
     parser.add_argument("--work-dir", type=Path, help="Harvester work dir (for dynamic repo blacklist)")
     parser.add_argument("--arm64-host", help="Remote Kunpeng 920B SSH host (or KP_ARM64_HOST)")
     parser.add_argument("--ssh-key", help="SSH private key path (or KP_ARM64_SSH_KEY)")
     parser.add_argument("--skip-remote", action="store_true", help="Skip Gate 5 remote 920B execution")
     parser.add_argument("--allow-tie", action="store_true", help="Allow perf_tier_upgrade with tie speedup")
+    parser.add_argument("--workers", type=int, default=4, help="Concurrent local gate workers in batch mode")
     args = parser.parse_args()
 
     try:
         target = target_bridge.resolve_target_skill(args.target_skill)
-        report = run_all_gates(
-            staging_dir=args.staging_dir,
-            target_skill=target,
-            work_dir=args.work_dir,
-            arm64_host=args.arm64_host,
-            ssh_key=args.ssh_key,
-            skip_remote=args.skip_remote,
-            allow_tie=args.allow_tie,
-        )
+        if args.batch_work_dir:
+            report = run_batch_gates(
+                work_dir=args.batch_work_dir,
+                target_skill=target,
+                arm64_host=args.arm64_host,
+                ssh_key=args.ssh_key,
+                skip_remote=args.skip_remote,
+                allow_tie=args.allow_tie,
+                workers=args.workers,
+            )
+        else:
+            report = run_all_gates(
+                staging_dir=args.staging_dir,
+                target_skill=target,
+                work_dir=args.work_dir,
+                arm64_host=args.arm64_host,
+                ssh_key=args.ssh_key,
+                skip_remote=args.skip_remote,
+                allow_tie=args.allow_tie,
+            )
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0 if report["ok"] else 1
     except Exception as exc:

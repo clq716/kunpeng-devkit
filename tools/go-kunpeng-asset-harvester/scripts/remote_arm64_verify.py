@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
@@ -39,6 +40,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import oracle_extractor  # noqa: E402
 import target_bridge  # noqa: E402
+
+SSH_TRANSIENT_PATTERNS = (
+    "connection timed out",
+    "connection reset",
+    "broken pipe",
+    "network is unreachable",
+    "could not resolve",
+    "kex_exchange_identification",
+    "connection closed by remote host",
+)
 
 
 def _utc_now() -> str:
@@ -496,9 +507,39 @@ def _compile_kernel_set_to_arm64_test_bin(
     }
 
 
+def _is_transient_ssh_error(returncode: int, stderr: str) -> bool:
+    if returncode == 255:
+        return True
+    low = (stderr or "").lower()
+    return any(pat in low for pat in SSH_TRANSIENT_PATTERNS)
+
+
+def _run_ssh_cmd_with_retry(
+    cmd: List[str],
+    timeout: int,
+    retries: int = 3,
+    backoff: Tuple[int, ...] = (2, 5, 10),
+) -> subprocess.CompletedProcess[str]:
+    last_proc: Optional[subprocess.CompletedProcess[str]] = None
+    attempts = max(1, retries)
+    for idx in range(attempts):
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc = subprocess.CompletedProcess(cmd, 255, stdout="", stderr=f"SSH/SCP command timed out after {timeout}s")
+        last_proc = proc
+        if proc.returncode == 0 or not _is_transient_ssh_error(proc.returncode, proc.stderr):
+            return proc
+        if idx + 1 < attempts:
+            wait_s = backoff[idx] if idx < len(backoff) else backoff[-1]
+            time.sleep(wait_s)
+    assert last_proc is not None
+    return last_proc
+
+
 def _run_remote_binary(
     test_bin: Path,
-    kernel_ids: List[str],
+    kernel_specs: List[Dict[str, Any]],
     arm64_host: str,
     ssh_key: Optional[Path],
     timeout: int = 360,
@@ -519,13 +560,11 @@ def _run_remote_binary(
         ssh_opts.extend(["-i", str(ssh_key)])
 
     try:
-        mk = subprocess.run(
-            ["ssh", *ssh_opts, arm64_host, f"mkdir -p {remote_dir}"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
+        prep_cmd = (
+            f"find /tmp -maxdepth 1 -type d -name 'kp-verify-*' -mmin +360 -exec rm -rf {{}} + 2>/dev/null || true; "
+            f"mkdir -p {remote_dir}"
         )
+        mk = _run_ssh_cmd_with_retry(["ssh", *ssh_opts, arm64_host, prep_cmd], timeout=30)
         if mk.returncode != 0:
             return {
                 "ok": False,
@@ -533,13 +572,7 @@ def _run_remote_binary(
                 "stderr": mk.stderr.strip()[-600:],
             }
 
-        cp = subprocess.run(
-            ["scp", *ssh_opts, str(test_bin), f"{arm64_host}:{remote_bin}"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=120,
-        )
+        cp = _run_ssh_cmd_with_retry(["scp", *ssh_opts, str(test_bin), f"{arm64_host}:{remote_bin}"], timeout=120)
         if cp.returncode != 0:
             return {"ok": False, "stage": "scp_upload", "stderr": cp.stderr.strip()[-600:]}
 
@@ -548,20 +581,14 @@ def _run_remote_binary(
         loop_script = (
             f"chmod +x {remote_bin}; "
             f"{remote_bin} -test.v -test.run '^TestCPUProbe$'; "
-            f"for idx in {' '.join(str(i) for i in range(len(kernel_ids)))}; do "
+            f"for idx in {' '.join(str(i) for i in range(len(kernel_specs)))}; do "
             f"echo \"KP_ITEM_BEGIN $idx\"; "
             f"{remote_bin} -test.v -test.run \"^TestKernel_${{idx}}$\" 2>&1; "
             f"rc=$?; echo \"KP_ITEM_RC $idx $rc\"; "
             f"echo \"KP_ITEM_END $idx\"; "
             f"done"
         )
-        exe = subprocess.run(
-            ["ssh", *ssh_opts, arm64_host, loop_script],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=timeout,
-        )
+        exe = _run_ssh_cmd_with_retry(["ssh", *ssh_opts, arm64_host, loop_script], timeout=timeout)
         out = exe.stdout
         pm = re.search(r"KP_PROBE_JSON_BEGIN\s*(\{.*?\})\s*KP_PROBE_JSON_END", out, re.DOTALL)
         probe = json.loads(pm.group(1)) if pm else {"arch": "unknown", "cpu_features": []}
@@ -569,7 +596,8 @@ def _run_remote_binary(
         kernels_out: List[Dict[str, Any]] = []
         passed = 0
         failed = 0
-        for idx, kid in enumerate(kernel_ids):
+        for idx, spec in enumerate(kernel_specs):
+            kid = spec["meta"]["id"]
             seg_m = re.search(
                 rf"KP_ITEM_BEGIN {idx}\n(.*?)KP_ITEM_RC {idx} (\d+)\nKP_ITEM_END {idx}",
                 out,
@@ -577,15 +605,16 @@ def _run_remote_binary(
             )
             if not seg_m:
                 failed += 1
-                kernels_out.append(
-                    {
-                        "kernel_id": kid,
-                        "ok": False,
-                        "crash": True,
-                        "error": "No output captured for kernel test process",
-                        "tiers": [],
-                    }
-                )
+                entry = {
+                    "kernel_id": kid,
+                    "ok": False,
+                    "crash": True,
+                    "error": "No output captured for kernel test process",
+                    "tiers": [],
+                }
+                if spec.get("staging_dir"):
+                    entry["staging_dir"] = spec["staging_dir"]
+                kernels_out.append(entry)
                 continue
             seg_text = seg_m.group(1)
             rc = int(seg_m.group(2))
@@ -593,6 +622,8 @@ def _run_remote_binary(
             if km:
                 krep = json.loads(km.group(1))
                 krep["returncode"] = rc
+                if spec.get("staging_dir"):
+                    krep["staging_dir"] = spec["staging_dir"]
                 if krep.get("ok") and rc == 0:
                     passed += 1
                 else:
@@ -601,24 +632,24 @@ def _run_remote_binary(
                 kernels_out.append(krep)
             else:
                 failed += 1
-                # Keep top of crash trace (exact signal + crashing Plan 9 symbol)
                 head_lines = "\n".join(seg_text.splitlines()[:25])
-                kernels_out.append(
-                    {
-                        "kernel_id": kid,
-                        "ok": False,
-                        "crash": True,
-                        "returncode": rc,
-                        "error": head_lines[:1200],
-                        "tiers": [],
-                    }
-                )
+                entry = {
+                    "kernel_id": kid,
+                    "ok": False,
+                    "crash": True,
+                    "returncode": rc,
+                    "error": head_lines[:1200],
+                    "tiers": [],
+                }
+                if spec.get("staging_dir"):
+                    entry["staging_dir"] = spec["staging_dir"]
+                kernels_out.append(entry)
 
         return {
-            "ok": failed == 0 and passed == len(kernel_ids) and probe.get("arch") == "arm64",
+            "ok": failed == 0 and passed == len(kernel_specs) and probe.get("arch") == "arm64",
             "arch": probe.get("arch", "unknown"),
             "cpu_features": sorted(probe.get("cpu_features") or []),
-            "kernel_count": len(kernel_ids),
+            "kernel_count": len(kernel_specs),
             "passed": passed,
             "failed": failed,
             "kernels": kernels_out,
@@ -626,13 +657,16 @@ def _run_remote_binary(
             "remote_arch_verified": probe.get("arch") == "arm64",
         }
     finally:
-        subprocess.run(
-            ["ssh", *ssh_opts, arm64_host, f"rm -rf {remote_dir}"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=20,
-        )
+        try:
+            subprocess.run(
+                ["ssh", *ssh_opts, arm64_host, f"rm -rf {remote_dir}"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=20,
+            )
+        except Exception:
+            pass
 
 
 def collect_existing_kernels(target_skill: Path, only_kernels: Optional[List[str]] = None) -> List[Dict[str, Any]]:
@@ -650,24 +684,39 @@ def collect_existing_kernels(target_skill: Path, only_kernels: Optional[List[str
     return specs
 
 
-def collect_staging_kernels(staging_dir: Path, target_skill: Path) -> List[Dict[str, Any]]:
-    payload = staging_dir.resolve() / "payload"
-    kroot = payload / "optimizations" / "kernels"
+def collect_staging_kernels(staging_dirs: Path | List[Path], target_skill: Path) -> List[Dict[str, Any]]:
+    dirs_list = [staging_dirs] if isinstance(staging_dirs, Path) else list(staging_dirs)
     existing_root = target_bridge.target_assets_dir(target_skill) / "optimizations" / "kernels"
-    if not kroot.is_dir():
-        return []
     specs: List[Dict[str, Any]] = []
-    for kdir in sorted(p for p in kroot.iterdir() if p.is_dir()):
-        meta_path = kdir / "meta.json"
-        if not meta_path.is_file():
+    seen_dirs = set()
+    seen_kids: Dict[str, str] = {}
+
+    for raw_dir in dirs_list:
+        sdir = raw_dir.resolve()
+        if str(sdir) in seen_dirs:
             continue
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        spec: Dict[str, Any] = {"dir": kdir, "meta": meta}
-        old_dir = existing_root / meta["id"]
-        if (old_dir / "meta.json").is_file():
-            spec["old_dir"] = old_dir
-            spec["old_meta"] = json.loads((old_dir / "meta.json").read_text(encoding="utf-8"))
-        specs.append(spec)
+        seen_dirs.add(str(sdir))
+        payload = sdir / "payload"
+        kroot = payload / "optimizations" / "kernels"
+        if not kroot.is_dir():
+            continue
+        for kdir in sorted(p for p in kroot.iterdir() if p.is_dir()):
+            meta_path = kdir / "meta.json"
+            if not meta_path.is_file():
+                continue
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            kid = meta["id"]
+            if kid in seen_kids:
+                raise ValueError(
+                    f"Duplicate kernel_id '{kid}' in staging batch ({seen_kids[kid]} vs {sdir})"
+                )
+            seen_kids[kid] = str(sdir)
+            spec: Dict[str, Any] = {"dir": kdir, "meta": meta, "staging_dir": str(sdir)}
+            old_dir = existing_root / kid
+            if (old_dir / "meta.json").is_file():
+                spec["old_dir"] = old_dir
+                spec["old_meta"] = json.loads((old_dir / "meta.json").read_text(encoding="utf-8"))
+            specs.append(spec)
     return specs
 
 
@@ -675,6 +724,7 @@ def run_verify(
     target_skill: Path,
     verify_existing: bool = False,
     staging_dir: Optional[Path] = None,
+    staging_dirs: Optional[List[Path]] = None,
     only_kernels: Optional[List[str]] = None,
     arm64_host: Optional[str] = None,
     ssh_key: Optional[str] = None,
@@ -686,16 +736,27 @@ def run_verify(
     if not go_exe:
         return {"ok": False, "error": "Go toolchain not found on host"}
 
-    include_dirs = [target_bridge.target_assets_dir(target_skill) / "atoms" / "primitives"]
+    include_dirs: List[Path] = []
+    all_staging: List[Path] = []
+    if staging_dirs:
+        all_staging.extend(p.resolve() for p in staging_dirs)
     if staging_dir:
-        st_prim = staging_dir.resolve() / "payload" / "atoms" / "primitives"
-        if st_prim.is_dir():
-            include_dirs.insert(0, st_prim)
-        specs = collect_staging_kernels(staging_dir, target_skill)
+        resolved_s = staging_dir.resolve()
+        if resolved_s not in all_staging:
+            all_staging.append(resolved_s)
+
+    if all_staging:
+        for sdir in all_staging:
+            st_prim = sdir / "payload" / "atoms" / "primitives"
+            if st_prim.is_dir() and st_prim not in include_dirs:
+                include_dirs.append(st_prim)
+        include_dirs.append(target_bridge.target_assets_dir(target_skill) / "atoms" / "primitives")
+        specs = collect_staging_kernels(all_staging, target_skill)
     elif verify_existing:
+        include_dirs = [target_bridge.target_assets_dir(target_skill) / "atoms" / "primitives"]
         specs = collect_existing_kernels(target_skill, only_kernels=only_kernels)
     else:
-        return {"ok": False, "error": "Specify either --staging-dir or --verify-existing"}
+        return {"ok": False, "error": "Specify --staging-dir, --staging-batch-dir, or --verify-existing"}
 
     if not specs:
         return {
@@ -734,8 +795,7 @@ def run_verify(
                 "error": "No --arm64-host or KP_ARM64_HOST provided (use --local-build-only to skip remote execution)",
             }
         key_path = _resolve_ssh_key(ssh_key)
-        kernel_ids = [s["meta"]["id"] for s in specs]
-        remote_res = _run_remote_binary(Path(build_res["binary"]), kernel_ids, host, key_path)
+        remote_res = _run_remote_binary(Path(build_res["binary"]), specs, host, key_path)
         remote_res["compiled_tiers"] = build_res["compiled_tiers"]
         remote_res["arm64_runtime_verified"] = bool(remote_res.get("ok") and remote_res.get("remote_arch_verified"))
         return remote_res
@@ -746,7 +806,8 @@ def main() -> int:
         description="Cross-compile ARM64 Plan 9 kernels and verify on a remote Kunpeng 920B (SVE) host."
     )
     parser.add_argument("--target-skill", type=Path, help="Path to go-kunpeng-migration root")
-    parser.add_argument("--staging-dir", type=Path, help="Candidate staging bundle directory")
+    parser.add_argument("--staging-dir", type=Path, action="append", default=[], help="Candidate staging bundle directory (repeatable)")
+    parser.add_argument("--staging-batch-dir", type=Path, help="Directory whose subdirs are candidate staging bundles")
     parser.add_argument("--verify-existing", action="store_true", help="Verify all existing kernels in target skill")
     parser.add_argument("--kernel", action="append", default=[], help="Filter specific kernel ID (repeatable)")
     parser.add_argument("--arm64-host", help="Remote ARM64 SSH destination (e.g. user@host), or set KP_ARM64_HOST")
@@ -759,10 +820,18 @@ def main() -> int:
 
     try:
         target = target_bridge.resolve_target_skill(args.target_skill)
+        batch_dirs: List[Path] = list(args.staging_dir)
+        if args.staging_batch_dir:
+            sroot = args.staging_batch_dir.resolve()
+            if not sroot.is_dir():
+                raise FileNotFoundError(f"--staging-batch-dir does not exist: {sroot}")
+            for sub in sorted(sroot.iterdir()):
+                if sub.is_dir() and sub.name != "rejected" and not sub.name.startswith("_") and (sub / "payload").is_dir():
+                    batch_dirs.append(sub)
         res = run_verify(
             target_skill=target,
             verify_existing=args.verify_existing,
-            staging_dir=args.staging_dir,
+            staging_dirs=batch_dirs or None,
             only_kernels=args.kernel or None,
             arm64_host=args.arm64_host,
             ssh_key=args.ssh_key,

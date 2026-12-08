@@ -34,12 +34,14 @@ compatibility: 需要 Python 3.9+、标准 Clang（支持 aarch64 交叉编译�
 
 ### 2. 纯脚本全量扫描、双架构对拍与跨仓聚类
 
-1. 调用 `python3 -B scripts/repo_harvester_scan.py --work-dir <WORK_DIR> --target-skill <TARGET>`，扫描每个本地仓的 `*_amd64.s`、`*_arm64.s`、纯 Go 回退、测试文件与上游 C/`avo` 线索，并调用 `plan9-cfg` 提取双架构 CFG/CPG。
-2. 调用 `python3 -B scripts/arch_pair_diff.py --work-dir <WORK_DIR> --target-skill <TARGET>`，按分派图、归一化符号名和签名常量交集聚类 `FunctionFamily`，比对 `amd64` 与 `arm64` 结构/习语差异，调用 `asset_registry.py match` 标定覆盖现状与四分桶缺口，生成跨仓排序索引 `corpus/global_corpus_index.json` 与簇内 10% 差异标签。
+1. 若执行大批量或 12 小时级长程任务，先执行 `python3 -B scripts/cluster_queue.py budget-init --work-dir <WORK_DIR> --max-hours 12 --soft-margin-minutes 20 --resume`，记录时间预算与断点状态。
+2. 调用 `python3 -B scripts/repo_harvester_scan.py --work-dir <WORK_DIR> --target-skill <TARGET> --resume --workers 8`，并发扫描本地仓 `*_amd64.s`、`*_arm64.s`、纯 Go 回退、测试与上游 C/`avo` 线索，支持 `--per-repo-timeout`、`--max-asm-files` 与 `--deadline-epoch`。
+3. 调用 `python3 -B scripts/arch_pair_diff.py --work-dir <WORK_DIR> --target-skill <TARGET> [--prune-cpg]`，聚类 `FunctionFamily`、标定四分桶与簇内 10% 差异分流标签，生成 `corpus/global_corpus_index.json`；再执行 `cluster_queue.py sync` 同步持久化簇状态。
 
-### 3. 高价值簇抽象与资产合成
+### 3. 高价值簇裁剪包导出与子 Agent 合成
 
-读取 `corpus/global_corpus_index.json` 中排名前 K 的高价值簇，参考 `templates/` 脚手架，将脱敏后的候选载荷输出到 `<WORK_DIR>/staging/<asset-id>/payload/`，并在 `<WORK_DIR>/staging/<asset-id>/manifest.json` 填写来源项目、聚类指纹、四分桶类别与差异分流类型：
+1. 调用 `cluster_queue.py claim` 认领排名前 K 的高价值未处理簇，再调用 `cluster_queue.py export-bundle --all-in-progress` 生成轻量的 `bundles/<cluster-id>.json`（推荐长程任务配合 `templates/long_run_workflow.py.tmpl` 用短生命周期子 Agent 并发合成，防止主上下文膨胀）。
+2. 参考 `templates/` 脚手架将脱敏候选载荷写入 `<WORK_DIR>/staging/<asset-id>/payload/`，并在 `manifest.json` 填写来源项目、聚类指纹与差异分流类型：
 
 - 单个指令映射增量写入 `payload/atoms/isa-mapping.csv`。
 - 5–30 行无状态 C99/ACLE 操作写入 `payload/atoms/primitives/<domain>_ops.{h,json}`。
@@ -49,13 +51,12 @@ compatibility: 需要 Python 3.9+、标准 Clang（支持 aarch64 交叉编译�
 
 ### 4. 五道质量门禁与远程 920B 真机验收
 
-运行总控门禁：
+运行总控门禁（单包传 `--staging-dir`，整批合包验证传 `--batch-work-dir <WORK_DIR>`）：
 
 ```bash
 python3 -B scripts/asset_verify_gate.py \
-  --staging-dir <WORK_DIR>/staging/<asset-id> \
+  --batch-work-dir <WORK_DIR> \
   --target-skill <TARGET> \
-  --work-dir <WORK_DIR> \
   [--arm64-host <user@host> --ssh-key <key-path>]
 ```
 
@@ -78,7 +79,7 @@ python3 -B scripts/remote_arm64_verify.py \
 ### 5. 暂存审查、自动合入与溯源报告同步
 
 - 默认审查模式：`python3 -B scripts/asset_promoter.py stage --work-dir <WORK_DIR> --target-skill <TARGET>`，生成 `reports/REVIEW_SUMMARY.md` 与 `reports/harvest_metrics.json`，不改动目标三库。
-- 显式合入或自动合入：执行 `asset_promoter.py promote --apply` 或 `--auto-promote`；写入前自动在 `<WORK_DIR>/rollback/<batch-id>/` 保存备份，写入后自动去重合并 `isa-mapping.csv`、同步 `BACKLOG.md`、复跑 `asset_registry.py validate --strict`，并调用 `provenance_report.py` 更新 `doc/source-migration/go-kunpeng-migration/asset-provenance-ledger.json` 与 `资产沉淀报告.md`。
+- 显式合入或自动合入：执行 `asset_promoter.py promote --apply` 或 `--auto-promote`；写入前自动在 `<WORK_DIR>/rollback/<batch-id>/` 保存备份，写入后自动去重合并 `isa-mapping.csv`、同步 `BACKLOG.md`、复跑 `asset_registry.py validate --strict`，并调用 `provenance_report.py` 更新 `doc/source-migration/go-kunpeng-migration/asset-provenance-ledger.json` 与 `资产沉淀报告.md`。之后执行 `cluster_queue.py complete`、`arch_pair_diff.py --refresh-coverage`、`cluster_queue.py sync` 与 `progress` 刷新看板。
 - 异常回滚：执行 `asset_promoter.py rollback --work-dir <WORK_DIR> --batch-id <batch-id> --target-skill <TARGET>`，原子恢复目标三库与溯源报告。
 
 ## 异常降级规则
@@ -96,4 +97,5 @@ python3 -B scripts/remote_arm64_verify.py \
 | `references/asset-abstraction-rules.md` | 准备合成候选资产、处理 10% 同族差异四分流或排查脱敏违规时 |
 | `references/match-rules-authoring.md` | 编写 `operators/<id>.json` 的 `match_rules` 或修复路由抢占冲突时 |
 | `references/batch-harvesting-playbook.md` | 组织几十到几百个本地开源仓库的批量采集、断点续跑与覆盖率追踪时 |
+| `references/long-running-orchestration.md` | 执行 200 仓 / 12 小时无人值守任务，需要时间预算控制、熔断与子 Agent 编排时 |
 | `references/remote-920b-verification.md` | 配置远程鲲鹏 920B（SVE）交叉编译测试、存量算子验收或新旧 ABBA 裁决时 |
