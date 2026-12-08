@@ -131,7 +131,10 @@ def write_stage_summary(work_dir: Path, target_skill: Path) -> Dict[str, Any]:
     for b in bundles:
         vr = b["verify_report"] or {}
         local_ok = "通过" if vr.get("local_gates_ok") else ("未检" if not vr else "失败")
-        hw_ok = "通过" if vr.get("arm64_runtime_verified") else "未验"
+        if vr and vr.get("has_kernels") is False:
+            hw_ok = "不适用"
+        else:
+            hw_ok = "通过" if vr.get("arm64_runtime_verified") else "未验"
         projs = ", ".join(
             str(p.get("name") or p.get("project_id") or p) if isinstance(p, dict) else str(p)
             for p in b["source_projects"]
@@ -301,7 +304,8 @@ def promote_bundles(
                     shutil.rmtree(rej_dst)
                 shutil.move(str(b["dir"]), str(rej_dst))
             continue
-        if auto_promote and not vr.get("arm64_runtime_verified") and not allow_unverified_arm64:
+        needs_arm64_runtime = bool(vr.get("has_kernels", b["asset_kind"] == "kernel"))
+        if auto_promote and needs_arm64_runtime and not vr.get("arm64_runtime_verified") and not allow_unverified_arm64:
             deferred.append(
                 {
                     "asset_id": b["asset_id"],

@@ -24,7 +24,8 @@
 
 1. 命名规范：算子 ID 使用 `领域-算法-关键特征` 小写连字符格式（如 `bytes-search-pair`、`gf256-mul-xor`），禁止出现开源仓名、组织名或作者 ID。
 2. 头文件限制：kernel 与 primitive 仅允许 `<stdint.h>`、`<stddef.h>`、`<stdbool.h>`、`<arm_neon.h>`、`<arm_sve.h>`、`<arm_acle.h>` 及 `atoms/primitives/*.h`，禁止 `<stdio.h>`、`<stdlib.h>`、`<string.h>`。
-3. 溯源分离：项目名称、commit SHA 与采集批次仅写入 `staging/<id>/manifest.json` 和 `doc/source-migration/go-kunpeng-migration/` 溯源账本，绝不写入 `payload/`。
+3. 宏隔离要求：`skeleton.h` 与 `primitives/*.h` 内的 SVE、CRC、DotProd、Crypto 代码块必须加 `#ifdef __ARM_FEATURE_*` 保护，确保在纯 `armv8-a` 与完整 920B ISA 双档下均能 0 报错编译。
+4. 溯源分离：项目名称、commit SHA 与采集批次仅写入 `staging/<id>/manifest.json` 和 `doc/source-migration/go-kunpeng-migration/` 溯源账本，绝不写入 `payload/`。
 
 ## 4. 正反例对照
 

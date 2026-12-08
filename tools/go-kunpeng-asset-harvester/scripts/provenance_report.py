@@ -460,14 +460,53 @@ def render_markdown(target_skill: Path, doc: Dict[str, Any]) -> str:
             tier_desc = "; ".join(parts) or "—"
         lines.append(f"| `{kid}` | `{a.get('domain', '') or '—'}` | {origins} | {hw_state} | {tier_desc} |")
 
+    def _format_origins(akey: str) -> str:
+        a = doc["assets"].get(akey, {})
+        origins = ", ".join(f"`{x}`" for x in (a.get("origin_projects") or [BASELINE_PROJECT_ID]))
+        verified_by = a.get("verified_by_projects") or []
+        if verified_by:
+            origins += "（复用验证: " + ", ".join(f"`{x}`" for x in verified_by) + "）"
+        return origins
+
+    def _asset_domain(akey: str, fallback: str = "") -> str:
+        a = doc["assets"].get(akey, {})
+        return a.get("domain") or fallback or "—"
+
+    reg_raw = snap["raw_registry"]
     lines.extend(
         [
             "",
-            "## 5. 原语、骨架与范式清点",
+            f"## 5. 原语集与循环骨架溯源（原语 {len(snap['primitives'])} / 骨架 {len(snap['skeletons'])} / 范式 {len(snap['playbooks'])}）",
             "",
-            f"- 内联原语集（{len(snap['primitives'])}）：" + ", ".join(f"`{x}`" for x in snap["primitives"]),
-            f"- 循环骨架（{len(snap['skeletons'])}）：" + ", ".join(f"`{x}`" for x in snap["skeletons"]),
-            f"- 优化范式（{len(snap['playbooks'])}）：" + ", ".join(f"`{x}`" for x in snap["playbooks"]),
+            "| 类型 | ID | 领域 | 来源项目 |",
+            "| --- | --- | --- | --- |",
+        ]
+    )
+    for pid in snap["primitives"]:
+        pdoc = reg_raw["atoms"]["primitives"].get(pid, {})
+        akey = f"primitive:{pid}"
+        lines.append(
+            f"| `primitive` | `{pid}` | `{_asset_domain(akey, pdoc.get('domain', ''))}` | {_format_origins(akey)} |"
+        )
+    for sid in snap["skeletons"]:
+        odoc = reg_raw["operators"].get(sid, {})
+        akey = f"skeleton:{sid}"
+        lines.append(
+            f"| `skeleton` | `{sid}` | `{_asset_domain(akey, odoc.get('domain', ''))}` | {_format_origins(akey)} |"
+        )
+
+    pb_items: List[str] = []
+    for pbid in snap["playbooks"]:
+        a = doc["assets"].get(f"playbook:{pbid}", {})
+        origins = [x for x in (a.get("origin_projects") or []) if x != BASELINE_PROJECT_ID]
+        if origins:
+            pb_items.append(f"`{pbid}` (" + ", ".join(f"`{x}`" for x in origins) + ")")
+        else:
+            pb_items.append(f"`{pbid}`")
+    lines.extend(
+        [
+            "",
+            f"- 优化范式（{len(snap['playbooks'])}）：" + ", ".join(pb_items),
             "",
         ]
     )

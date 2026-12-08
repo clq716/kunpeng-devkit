@@ -61,10 +61,10 @@ python3 -B scripts/asset_verify_gate.py \
 
 门禁依次执行：
 1. Shadow Registry 叠加校验（`asset_registry.py validate --strict`）与动态仓名脱敏审计（`sanitize_audit.py`）。
-2. 全档位 `c2plan9.py` 编译 + `go tool asm` 校验。
+2. 全档位 `c2plan9.py` 编译 + `go tool asm` 校验；对 `optimizations/skeletons/` 与 `atoms/primitives/` 头文件同时执行 Clang aarch64 双档（`armv8-a` 与 `armv8-a+crc+crypto+dotprod+sve`）freestanding 编译及原语函数清单一致性校验。
 3. 宿主机 `scalar.c` 差分测试与 `PROT_NONE` 边界保护页校验（可配合 `oracle_extractor.py`）。
 4. Shadow Registry 全量路由矩阵防劫持回归（既有算子 0 抢占、新算子 100% 命中）。
-5. 配置 `--arm64-host` 时，由 `remote_arm64_verify.py` 在宿主机交叉编译静态 ARM64 测试包（`CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c`），上传至远程 920B 执行全档位差分、`PROT_NONE` 保护页与轻量 ABBA（升级候选额外跑新旧版本 ABBA 对拍）。
+5. 配置 `--arm64-host` 时，由 `remote_arm64_verify.py` 在宿主机交叉编译静态 ARM64 测试包（`CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c`），上传至远程 920B 执行全档位差分、`PROT_NONE` 保护页与轻量 ABBA（升级候选额外跑新旧版本 ABBA 对拍）；仅含头文件/骨架/范式而不含独立 kernel 的包在 Gate 5 标为不适用，通过前四道门禁后即可自动合入。
 
 对既有全部存量 kernel 做远程 920B 验收时运行：
 

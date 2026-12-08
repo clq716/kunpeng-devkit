@@ -20,7 +20,9 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
@@ -260,6 +262,79 @@ def _evaluate_upgrade_abba(remote_res: Dict[str, Any], allow_tie: bool = False) 
     return len(reasons) == 0, reasons
 
 
+HEADER_CHECK_MARCHES = (
+    ("baseline", "armv8-a"),
+    ("full_920b", "armv8-a+crc+crypto+dotprod+sve"),
+)
+
+
+def _compile_header_freestanding(
+    header_path: Path,
+    rel_label: str,
+    include_dirs: List[Path],
+    clang_bin: Optional[str],
+    work_tmp: Path,
+    manifest_json: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Compile a skeleton or primitive header under both armv8-a and full 920B ISA profiles."""
+    if not clang_bin:
+        return {"header": rel_label, "ok": False, "profiles": [], "errors": ["clang not found on host"]}
+    errors: List[str] = []
+    profiles: List[Dict[str, Any]] = []
+
+    if manifest_json and manifest_json.is_file():
+        try:
+            mdoc = json.loads(manifest_json.read_text(encoding="utf-8"))
+            hdr_text = header_path.read_text(encoding="utf-8", errors="ignore")
+            for fn in mdoc.get("functions") or []:
+                fname = fn.get("name") if isinstance(fn, dict) else None
+                if fname and not re.search(rf"\b{re.escape(fname)}\b", hdr_text):
+                    errors.append(
+                        f"manifest {manifest_json.name} declares function '{fname}' not found in {header_path.name}"
+                    )
+        except Exception as exc:
+            errors.append(f"failed to check primitive manifest {manifest_json.name}: {exc}")
+
+    safe_tag = re.sub(r"[^A-Za-z0-9_]+", "_", rel_label)
+    for prof_name, march in HEADER_CHECK_MARCHES:
+        probe_c = work_tmp / f"hdr_{safe_tag}_{prof_name}.c"
+        probe_o = work_tmp / f"hdr_{safe_tag}_{prof_name}.o"
+        probe_c.write_text(
+            f'#include "{header_path.resolve()}"\nint kp_hdr_probe(void) {{ return 0; }}\n',
+            encoding="utf-8",
+        )
+        cmd = [
+            clang_bin,
+            "--target=aarch64-linux-gnu",
+            f"-march={march}",
+            "-O2",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-femit-all-decls",
+            "-Wall",
+            "-Wextra",
+            "-Werror=implicit-function-declaration",
+            "-Wno-unused-function",
+            "-Wno-unused-parameter",
+        ]
+        for inc in include_dirs:
+            if inc.is_dir():
+                cmd.append(f"-I{inc.resolve()}")
+        cmd.extend(["-c", str(probe_c), "-o", str(probe_o)])
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60)
+        ok_p = proc.returncode == 0
+        if not ok_p:
+            errors.append(f"[{prof_name} -march={march}] {proc.stderr.strip()[-600:]}")
+        profiles.append({"profile": prof_name, "march": march, "ok": ok_p})
+
+    return {
+        "header": rel_label,
+        "ok": len(errors) == 0,
+        "profiles": profiles,
+        "errors": errors,
+    }
+
+
 def run_all_gates(
     staging_dir: Path,
     target_skill: Path,
@@ -292,16 +367,26 @@ def run_all_gates(
             "sanitize": san_res,
         }
 
-        # Gate 2: Compile all candidate kernel tiers via c2plan9 + go tool asm
+        # Gate 2: Compile all candidate kernel tiers (c2plan9 + go tool asm) AND
+        # all candidate skeleton / primitive headers (dual-profile Clang aarch64 freestanding)
         compile_results: List[Dict[str, Any]] = []
+        header_results: List[Dict[str, Any]] = []
         compile_ok = True
         kroot = payload_dir / "optimizations" / "kernels"
+        sroot = payload_dir / "optimizations" / "skeletons"
+        proot = payload_dir / "atoms" / "primitives"
         inc_dirs = [shadow_assets / "atoms" / "primitives"]
+        clang_bin = target_bridge.find_clang_binary()
+        has_kernels = False
         if kroot.is_dir():
             out_asm_dir = td_path / "compiled_s"
             out_asm_dir.mkdir(parents=True, exist_ok=True)
             for kdir in sorted(p for p in kroot.iterdir() if p.is_dir()):
-                meta = json.loads((kdir / "meta.json").read_text(encoding="utf-8"))
+                meta_path = kdir / "meta.json"
+                if not meta_path.is_file():
+                    continue
+                has_kernels = True
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
                 for tname, tinfo in meta["tiers"].items():
                     src = kdir / tinfo["src"]
                     out_s = out_asm_dir / f"{meta['id']}_{tname}_arm64.s"
@@ -326,10 +411,66 @@ def run_all_gates(
                             "error": cres.get("error") or cres.get("stderr"),
                         }
                     )
+
+        hdr_tmp = td_path / "header_checks"
+        hdr_tmp.mkdir(parents=True, exist_ok=True)
+        if proot.is_dir():
+            for hfile in sorted(proot.glob("*.h")):
+                rel_h = hfile.relative_to(payload_dir).as_posix()
+                shadow_h = shadow_assets / rel_h
+                shadow_json = shadow_h.with_suffix(".json")
+                hres = _compile_header_freestanding(
+                    header_path=shadow_h,
+                    rel_label=rel_h,
+                    include_dirs=inc_dirs,
+                    clang_bin=clang_bin,
+                    work_tmp=hdr_tmp,
+                    manifest_json=shadow_json if shadow_json.is_file() else None,
+                )
+                if not hres["ok"]:
+                    compile_ok = False
+                header_results.append(hres)
+        if sroot.is_dir():
+            for sdir in sorted(p for p in sroot.iterdir() if p.is_dir()):
+                meta_path = sdir / "meta.json"
+                hdr_name = "skeleton.h"
+                if meta_path.is_file():
+                    try:
+                        smeta = json.loads(meta_path.read_text(encoding="utf-8"))
+                        hdr_name = smeta.get("header") or "skeleton.h"
+                    except Exception:
+                        pass
+                hdr_file = sdir / hdr_name
+                if not hdr_file.is_file():
+                    compile_ok = False
+                    header_results.append(
+                        {
+                            "header": f"optimizations/skeletons/{sdir.name}/{hdr_name}",
+                            "ok": False,
+                            "profiles": [],
+                            "errors": [f"Missing skeleton header file: {hdr_name}"],
+                        }
+                    )
+                    continue
+                rel_h = hdr_file.relative_to(payload_dir).as_posix()
+                shadow_h = shadow_assets / rel_h
+                hres = _compile_header_freestanding(
+                    header_path=shadow_h,
+                    rel_label=rel_h,
+                    include_dirs=inc_dirs + [shadow_h.parent],
+                    clang_bin=clang_bin,
+                    work_tmp=hdr_tmp,
+                )
+                if not hres["ok"]:
+                    compile_ok = False
+                header_results.append(hres)
+
         gates["gate2_compile_all_tiers"] = {
             "ok": compile_ok,
             "tier_count": len(compile_results),
             "tiers": compile_results,
+            "header_count": len(header_results),
+            "headers": header_results,
         }
 
         # Gate 3: Host scalar PROT_NONE guard-page check
@@ -366,12 +507,21 @@ def run_all_gates(
                 "skipped_reason": "Gate 1 schema validation failed",
             }
 
-    # Gate 5: Remote Kunpeng 920B (SVE) real-hardware verification
+    # Gate 5: Remote Kunpeng 920B (SVE) real-hardware verification (kernels only)
     host = (arm64_host or os.environ.get("KP_ARM64_HOST", "")).strip()
-    if skip_remote or not host:
+    if not has_kernels:
         gates["gate5_remote_920b"] = {
             "ok": True,
             "executed": False,
+            "not_applicable": True,
+            "arm64_runtime_verified": False,
+            "reason": "bundle contains no standalone kernels (headers/contracts verified in Gates 1-4)",
+        }
+    elif skip_remote or not host:
+        gates["gate5_remote_920b"] = {
+            "ok": True,
+            "executed": False,
+            "not_applicable": False,
             "arm64_runtime_verified": False,
             "reason": "remote host not configured or --skip-remote set",
         }
@@ -391,6 +541,7 @@ def run_all_gates(
         gates["gate5_remote_920b"] = {
             "ok": rem_ok,
             "executed": True,
+            "not_applicable": False,
             "arm64_runtime_verified": bool(rem_ok and (rem.get("arm64_runtime_verified") or rem.get("skipped"))),
             "upgrade_abba_errors": upgrade_reasons,
             "details": rem,
@@ -411,6 +562,7 @@ def run_all_gates(
         "verified_at": _utc_now(),
         "staging_dir": str(staging_dir),
         "asset_id": manifest.get("asset_id") or staging_dir.name,
+        "has_kernels": has_kernels,
         "touched_payload_files": touched,
         "local_gates_ok": local_gates_ok,
         "arm64_runtime_verified": bool(gates["gate5_remote_920b"].get("arm64_runtime_verified")),
