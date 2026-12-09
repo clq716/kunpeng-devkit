@@ -68,7 +68,10 @@ python3 -B "$S/c2plan9.py" \
    python3 -B "$S/state_manager.py" entry \
      --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
      --pkg "$PKG_REL" --symbol "$SYMBOL" --route c2plan9 \
-     --c2plan9-generated --operator-id "<matched_operator_or_empty>" \
+     --c2plan9-generated --operator-id "<matched_operator 或 none>" \
      --selected-isa "<tier>" --status done \
-     --asm-file "$PKG_REL/${SYMBOL}_arm64.s" --abi0-verified --dual-tags-ok
+     --asm-file "$PKG_REL/${SYMBOL}_arm64.s" --abi0-verified --dual-tags-ok \
+     --fix-note "<fixes 为空时说明为何无需修复>"
    ```
+   登记必须带生成器溯源（`--c2plan9-generated` / `--asm2arm-generated`，或由 `--asm-file` 头部识别）、`--operator-id`（briefs 未匹配任何算子时填 `none`）、`--abi0-verified`、`--dual-tags-ok`；`fixes` 为空时还要 `--fix-note`。缺项时 `entry` 直接报错，阶段 5 门禁会复核同一组字段。
+   工具能力边界：`c2plan9.py` 的 Go 包装层最多直接返回 2 个 GPR 标量（或 2 个 FPR 标量），slice 返回要改成双字段 C struct 或 out-pointer；`go_layout_probe.py inspect --types` 只接受能用 `T{}` 实例化的类型（结构体），命名标量类型（如 `type token uint32`）会生成非法代码，必须从 `--types` 去掉。

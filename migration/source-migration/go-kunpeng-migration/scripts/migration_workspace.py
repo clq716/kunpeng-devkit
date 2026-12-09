@@ -2,6 +2,7 @@
 """Stage migration edits in a private source copy and export the selected patch."""
 
 import argparse
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -282,7 +283,65 @@ def collect_changed_paths(project, baseline_head):
     return sorted(out)
 
 
-def export_patch(project, reports, baseline_head, paths):
+def export_csrc(csrc_dir, reports):
+    """Copy the freestanding C that produced the *_arm64.s files next to the patch.
+
+    c2plan9 kernels are compiled from $WORK_DIR/build/csrc, which is outside the
+    source copy and therefore absent from migration.patch. Without these sources
+    the delivered patch cannot regenerate the arm64 assembly, so they travel as
+    reports/csrc/ plus reports/csrc_manifest.json (hashes and the batch manifests
+    with their regeneration commands).
+    """
+    dest = reports / "csrc"
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    files = []
+    for src in sorted(csrc_dir.rglob("*")):
+        if not src.is_file():
+            continue
+        rel = src.relative_to(csrc_dir).as_posix()
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, target)
+        files.append({
+            "path": rel,
+            "bytes": src.stat().st_size,
+            "sha256": hashlib.sha256(src.read_bytes()).hexdigest(),
+        })
+    manifests = []
+    for mf in sorted(csrc_dir.glob("*_batch.json")):
+        try:
+            doc = json.loads(mf.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        manifests.append({
+            "manifest": mf.name,
+            "output_s": doc.get("output_s"),
+            "regenerate": (
+                f"python3 -B \"$SKILL_DIR/scripts/c2plan9.py\" --batch {mf.name} "
+                "--go \"$PROJECT_GO\" --clang /usr/bin/clang"
+            ),
+        })
+    (reports / "csrc_manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "source_dir": str(csrc_dir),
+                "files": files,
+                "batch_manifests": manifests,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return len(files)
+
+
+def export_patch(project, reports, baseline_head, paths, csrc_dir=None):
     if not paths:
         paths = collect_changed_paths(project, baseline_head)
     selected = []
@@ -326,6 +385,9 @@ def export_patch(project, reports, baseline_head, paths):
         binary_list.write_text("".join(f"{x}\n" for x in binaries), encoding="utf-8")
         binary_list.replace(reports / binary_list.name)
         patch.replace(reports / patch.name)
+
+    if csrc_dir is not None and csrc_dir.is_dir():
+        export_csrc(csrc_dir, reports)
 
 
 def main():
@@ -389,7 +451,7 @@ def main():
                         raise ValueError("Release gate blocked patch export:\n- " + "\n- ".join(gate["failures"]))
                 if set_partial_bypass(state_doc, "patch", False):
                     save_state(work, state_doc)
-            export_patch(project, reports, data["head"], args.path)
+            export_patch(project, reports, data["head"], args.path, csrc_dir=work / "build" / "csrc")
         print("Original source matches the migration baseline.")
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"{exc}\n")

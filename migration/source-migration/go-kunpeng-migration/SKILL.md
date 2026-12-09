@@ -174,7 +174,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    - 单档位直出与编译：依据算子先验选定单一最优档位（如 `hw_crc32_3way`/`dotprod`/`neon`/`sve` 或标量），通过 `c2plan9.py`（自动挂载 `-I $SKILL_DIR/assets/plan9-arm64/atoms/primitives` 并调用标准 Clang）直接编译为 `*_arm64.s` 与 Go 包装层；`<= 45` 行无循环短叶可直接参照 `atoms/abi-patterns/` 写出紧凑 ARM64 Plan 9 `.s`。
    - 单包快速校验与登记：对本包运行 1 次 `go_verify_gate.py pkg --stage quick --asm-file ... --expect-symbol ...`，校验 `arm64`/`amd64` 编译、`-short` 单测、双构建标签与 `.abi0` 符号。
      语义与质量差分用 `go_dual_build_diff.py`：候选构建与 `-tags noasmtest` 基线构建的退出码都必须为 0，质量指标不得超出 `--max-regression-pct`，只有仍要求逐字节一致的入口才加 `--require-identical`；细则见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md) 第 3 节。
-     随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <id> --abi0-verified --dual-tags-ok --status done ...` 登记，并在 `$PROJECT_ROOT` 提交包级 git 检查点。
+     随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <id 或 none> --abi0-verified --dual-tags-ok --fix-note <无修复记录时必填> --status done ...` 登记（缺溯源字段时 `entry` 直接报错），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
 4. 阶段 4 的工作全部完成后闭合该阶段：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 4 --event end
@@ -184,7 +184,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 1. `reports/repo_gate_receipt.json` 与 `reports/migration_state.json` 必须存在，前者的 `passed` 与后者的 `gate.passed` 为 true。
 2. ABBA 性能实测汇总到 `build/verify/abba/final/results.json`（含各迁移入口候选 `entries[].variants.<id>.geomean_ratio`）。
-3. 与官方 arm64 的对比结论写入 `reports/eval_report.json`（`performance.vs_official.<benchmark>.geomean_mine_over_official`，几何平均）：official 数字必须来自对官方 arm64 实现的实测，取不到就不写该文件并在交付回复说明，严禁编造。该文件由人工实测填写，没有脚本生成，gate 也不校验它。
+3. 与官方 arm64 的对比结论写入 `reports/eval_report.json`（`performance.vs_official.<benchmark>.geomean_mine_over_official`，几何平均）：official 数字必须来自对官方 arm64 实现的实测，取不到就不写该文件并在交付回复说明，严禁编造。该文件由人工实测填写、没有脚本生成，但存在时 gate 会校验：`method.protocol` 必须写明 `-benchtime` 与 `-count`、`method.official_tree` 必须给出官方实现路径、主值必须包含对照行（`geomean_mine_over_official_fastgo_rows_only` 只能作为补充列，且主值负载数不得少于它）；缺失该文件只给警告。
 
 ### 阶段 5：全仓回归、轻量 ABBA 与验收（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md)）
 
@@ -202,12 +202,12 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --output "$WORK_DIR/build/verify/abba/final"
    ```
    多包/多批可分目录产出后用 `plan9_verify_entries.py merge` 汇总到 `$WORK_DIR/build/verify/abba/final/results.json`。
-3. 执行 `state_manager.py gate` 放行：校验所有目标、CGO 残留、待确认项与依赖切换、repo 回执、`build/verify/abba/final/results.json`、`.abi0` 与双标签、`SOURCE_ROOT` 未改。
+3. 执行 `state_manager.py gate` 放行：校验所有目标（含生成器溯源、`operator_id`、修复记录或 `--fix-note`）、CGO 残留、待确认项与依赖切换、repo 回执、`build/verify/abba/final/results.json`、`.abi0` 与双标签、`reports/csrc_manifest.json`（存在 c2plan9 入口时）、`reports/eval_report.json`（存在时）、`SOURCE_ROOT` 未改。gate 放行后复评必须显式传 `--rerun`，复评记录写入 `gate.reruns`。
    通过时把验收结果写入 `migration_state.json` 的 `gate`，并把阶段 5 结束、阶段 6 开始写入 `phases`；`gate` 不生成交付报告。
 
 ### 阶段 6：报告、补丁与交付（详见 [migration-summary/SKILL.md](migration-summary/SKILL.md)）
 
-1. 生成交付报告（可重复执行，幂等）：
+1. 生成交付报告（可重复执行，幂等；必须在阶段 6 闭合前执行，闭合后补渲染需显式传 `--allow-late-render` 并记入 `delivery.late_render`）：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" render \
      --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \

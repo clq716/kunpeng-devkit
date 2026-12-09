@@ -1076,12 +1076,28 @@ def cmd_entry(args: argparse.Namespace) -> int:
             t["abi0_verified"] = True
         if args.cutoff_applied:
             t["cutoff_applied"] = True
+        if getattr(args, "fix_note", None):
+            t["fix_note"] = str(args.fix_note).strip()
 
         regressed = metrics.get("regressed")
         has_regression = bool(regressed) and regressed != 0
         t["regressed_unfixed"] = bool(has_regression and not t.get("cutoff_applied") and not t.get("exempt_reason"))
         if abba_for_target:
             t.setdefault("abba", {}).update(abba_for_target)
+
+        rec = next((e for e in doc["entries"] if e["package"] == args.pkg and e["symbol"] == args.symbol), None)
+        if rec is not None:
+            for key in (
+                "operator_id", "c2plan9_generated", "asm2arm_generated",
+                "abi0_verified", "dual_tags_ok", "arm64_file", "fix_note",
+            ):
+                if key in t:
+                    rec[key] = t[key]
+        if args.status == "done":
+            prov_failures: List[str] = []
+            _check_target_provenance(t, doc, prov_failures, [])
+            if prov_failures:
+                raise ValueError("entry 登记缺少溯源信息：\n- " + "\n- ".join(prov_failures))
 
     save_state(args.work_dir, doc)
     return 0
@@ -1175,6 +1191,116 @@ def _check_target_freshness(t: Dict[str, Any], proj: Path, failures: List[str], 
             f"Target {tid} package sources changed since pkg gate receipt {t.get('pkg_receipt')}; "
             "rerun go_verify_gate.py pkg --stage full and the final ABBA"
         )
+
+
+C2PLAN9_ROUTE_KEYS = ("c2plan9", "standard-kernel", "skeleton", "playbook", "synthesized")
+ASM2ARM_ROUTE_KEYS = ("asm2arm", "sonic")
+
+
+def _check_target_provenance(
+    t: Dict[str, Any], doc: Dict[str, Any], failures: List[str], warnings: List[str]
+) -> None:
+    """A migrated target must carry generator provenance, an operator id and a fix statement."""
+    tid = t.get("id", "<unknown>")
+    if t.get("status") != "migrated" or t.get("kernel_kind") == "hw-probe":
+        return
+    route = str(t.get("route") or "").lower()
+    if any(k in route for k in C2PLAN9_ROUTE_KEYS):
+        if not t.get("c2plan9_generated"):
+            failures.append(
+                f"Target {tid} route {route!r} lacks c2plan9 provenance "
+                "(--c2plan9-generated, or an arm64 file whose header names c2plan9.py)"
+            )
+    elif any(k in route for k in ASM2ARM_ROUTE_KEYS):
+        if not t.get("asm2arm_generated"):
+            failures.append(
+                f"Target {tid} route {route!r} lacks asm2arm provenance "
+                "(--asm2arm-generated, or an arm64 file whose header names asm2arm_tool)"
+            )
+    elif _is_avo_route(route) and not t.get("avo_generated"):
+        failures.append(f"Target {tid} route {route!r} lacks avo provenance (--asm-file with an avo header)")
+    if not str(t.get("operator_id") or "").strip():
+        failures.append(
+            f"Target {tid} has no operator_id; pass --operator-id <matched operator>, "
+            "or `none` when the briefs matched no operator"
+        )
+    if not (doc.get("fixes") or []) and not str(t.get("fix_note") or "").strip():
+        failures.append(
+            f"Target {tid} has neither a fix record nor a fix_note; record fixes with "
+            "state_manager.py fix, or pass --fix-note \"<why no fix was needed>\""
+        )
+
+
+def _check_eval_report(work_dir: Path, failures: List[str], warnings: List[str]) -> None:
+    """Validate reports/eval_report.json when present; the file itself stays optional."""
+    path = work_dir / "reports" / "eval_report.json"
+    if not path.is_file():
+        warnings.append(
+            "reports/eval_report.json 缺失：未与官方 arm64 实测对比时须在交付说明写明，不得编造数字"
+        )
+        return
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        failures.append(f"reports/eval_report.json 无法解析：{exc}")
+        return
+    method = doc.get("method") or {}
+    protocol = str(method.get("protocol") or "")
+    if "-benchtime=" not in protocol or "-count=" not in protocol:
+        failures.append("eval_report.json 的 method.protocol 必须写明 -benchtime 与 -count")
+    if not str(method.get("official_tree") or "").strip():
+        failures.append("eval_report.json 缺少 method.official_tree（官方实现路径）")
+    vs = ((doc.get("performance") or {}).get("vs_official")) or {}
+    if not isinstance(vs, dict) or not vs:
+        failures.append("eval_report.json 的 performance.vs_official 为空")
+        return
+    for bench, row in vs.items():
+        if not isinstance(row, dict):
+            failures.append(f"eval_report.json 的 {bench} 不是对象")
+            continue
+        main = row.get("geomean_mine_over_official")
+        rows_only = row.get("geomean_mine_over_official_fastgo_rows_only")
+        if not isinstance(main, (int, float)):
+            failures.append(f"eval_report.json 的 {bench} 缺少 geomean_mine_over_official")
+            continue
+        if rows_only is None:
+            continue
+        if not isinstance(rows_only, (int, float)):
+            failures.append(f"eval_report.json 的 {bench} 的 fastgo 专属行几何平均不是数字")
+            continue
+        main_wl = row.get("workloads")
+        only_wl = row.get("fastgo_rows_workloads")
+        if not isinstance(only_wl, int):
+            failures.append(
+                f"eval_report.json 的 {bench} 给了 fastgo 专属行几何平均，却没有 fastgo_rows_workloads；"
+                "两列的负载数必须都能核对"
+            )
+            continue
+        if isinstance(main_wl, int) and main_wl < only_wl:
+            failures.append(
+                f"eval_report.json 的 {bench} 主值只统计了 {main_wl} 个负载，少于 fastgo 专属行的 {only_wl} 个；"
+                "主值必须包含对照行，fastgo 专属行只能作为补充列"
+            )
+
+
+def _check_csrc_manifest(work_dir: Path, targets: List[Dict[str, Any]], failures: List[str], warnings: List[str]) -> None:
+    """c2plan9 kernels are compiled from work-dir C; that C must travel with the delivery."""
+    if not any(t.get("c2plan9_generated") for t in targets):
+        return
+    manifest = work_dir / "reports" / "csrc_manifest.json"
+    if not manifest.is_file():
+        failures.append(
+            "存在 c2plan9 生成的入口，但 reports/csrc_manifest.json 缺失："
+            "运行 migration_workspace.py patch 导出 build/csrc，否则交付补丁无法复现 *_arm64.s"
+        )
+        return
+    try:
+        doc = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        failures.append(f"reports/csrc_manifest.json 无法解析：{exc}")
+        return
+    if not doc.get("files"):
+        failures.append("reports/csrc_manifest.json 没有登记任何 C 源文件")
 
 
 def cmd_fix(args: argparse.Namespace) -> int:
@@ -1682,6 +1808,7 @@ def evaluate_gate(
                 failures.append(f"Target {tid} missing ABI0 verification (--abi0-verified or valid TEXT symbol + passed repo gate)")
             if not has_dual:
                 failures.append(f"Target {tid} missing Go 1.16+ dual build tags (`//go:build` + `// +build`)")
+            _check_target_provenance(t, doc, failures, warnings)
             if t.get("kernel_kind") != "hw-probe" and doc.get("track") in ("perf-kernel", "generator"):
                 t_eval = t
                 if not ((t.get("abba") or {}).get("final")):
@@ -1768,6 +1895,9 @@ def evaluate_gate(
         "migrated": sum(1 for t in targets if t.get("status") == "migrated"),
         "na": sum(1 for t in targets if t.get("status") == "na"),
     }
+    _check_eval_report(work_dir, failures, warnings)
+    _check_csrc_manifest(work_dir, targets, failures, warnings)
+
     return {"passed": len(failures) == 0, "failures": failures, "warnings": warnings, "counts": counts}
 
 
@@ -2273,6 +2403,26 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
         exists = (work_dir / rel).is_file()
         lines.append(f"| {label} | `{rel}`{'' if exists else '（未生成）'} |")
 
+    eval_doc = _load_json(reports / "eval_report.json")
+    lines += ["", "## 附、与官方 arm64 实测对比", ""]
+    if eval_doc:
+        method = eval_doc.get("method") or {}
+        lines.append(f"- 官方实现：`{method.get('official_tree') or '未记录'}`")
+        lines.append(f"- 协议：{method.get('protocol') or '未记录'}")
+        lines.append("- 指标：`geomean_mine_over_official`，小于 1 表示迁移版更快；主值含对照行，fastgo 专属行单列。")
+        lines += ["", "| 基准 | 主值（含对照行） | fastgo 专属行 | 负载数 |", "| --- | ---: | ---: | ---: |"]
+        for bench, row in ((eval_doc.get("performance") or {}).get("vs_official") or {}).items():
+            if not isinstance(row, dict):
+                continue
+            main = row.get("geomean_mine_over_official")
+            only = row.get("geomean_mine_over_official_fastgo_rows_only")
+            lines.append(
+                f"| `{bench}` | {main if main is not None else '未记录'} | "
+                f"{only if only is not None else '-'} | {row.get('workloads', '-')} |"
+            )
+    else:
+        lines.append("- 未提供 `reports/eval_report.json`；未与官方 arm64 实测对比时须在交付说明写明，不得编造数字。")
+
     summary_path = reports / "migration_summary_report.md"
     summary_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return summary_path
@@ -2412,13 +2562,22 @@ def _auto_render_operator_report(work_dir: Path, doc: Optional[Dict[str, Any]] =
 def cmd_gate(args: argparse.Namespace) -> int:
     """阶段 5 验收：只判定放行并推进阶段，不生成交付报告。"""
     doc = load_state(args.work_dir)
+    prev = doc.get("gate") or {}
+    if prev.get("passed") and not getattr(args, "rerun", False):
+        raise ValueError(
+            f"gate 已于 {prev.get('checked_at')} 放行；复评必须显式传 --rerun（会记入 gate.reruns）"
+        )
     res = evaluate_gate(doc, args.work_dir, args.project_root, args.source_root)
+    reruns = list(prev.get("reruns") or [])
+    if prev.get("passed"):
+        reruns.append({"at": now_iso(), "passed": res["passed"]})
     doc["gate"] = {
         "passed": res["passed"],
         "failures": res["failures"],
         "warnings": res["warnings"],
         "counts": res["counts"],
         "checked_at": now_iso(),
+        "reruns": reruns,
     }
     if res["passed"]:
         _close_open_phases(doc, args.work_dir)
@@ -2431,6 +2590,10 @@ def cmd_render(args: argparse.Namespace) -> int:
     """阶段 6：生成交付报告（可重复执行，幂等）。"""
     doc = load_state(args.work_dir)
     proj = args.project_root or (args.work_dir / "source")
+    if (doc.get("phases", {}).get(DELIVERY_PHASE) or {}).get("end") and not getattr(args, "allow_late_render", False):
+        raise ValueError(
+            f"阶段 {DELIVERY_PHASE} 已闭合；报告必须在闭合前生成。确需补渲染时传 --allow-late-render（会记入 delivery.late_render）"
+        )
     if args.allow_partial:
         require_partial_bypass_opt_in("render")
         set_partial_bypass(doc, "render", True)
@@ -2452,6 +2615,8 @@ def cmd_render(args: argparse.Namespace) -> int:
         set_partial_bypass(doc, "render", False)
 
     delivery = doc.setdefault("delivery", {})
+    if getattr(args, "allow_late_render", False):
+        delivery["late_render"] = now_iso()
     for kind, values in (("followups", args.followup), ("attention", args.attention)):
         if not values:
             continue
@@ -2559,6 +2724,7 @@ def main() -> int:
     p_ent.add_argument("--asm2arm-generated", action="store_true")
     p_ent.add_argument("--operator-id", help="Matched 3-library operator ID (e.g. crc32c, simd-mask-scan-loop)")
     p_ent.add_argument("--dual-tags-ok", action="store_true")
+    p_ent.add_argument("--fix-note", help="Why no fix record was needed for this entry (required when fixes is empty)")
     p_ent.add_argument("--gate-receipt", type=Path, help="Receipt JSON from go_verify_gate.py pkg")
     p_ent.add_argument("--replace-note", action="store_true", help="Overwrite existing note instead of merging")
     p_ent.add_argument("--exempt-reason")
@@ -2574,6 +2740,7 @@ def main() -> int:
     p_gate.add_argument("--work-dir", required=True, type=Path)
     p_gate.add_argument("--project-root", type=Path)
     p_gate.add_argument("--source-root", type=Path)
+    p_gate.add_argument("--rerun", action="store_true", help="Re-evaluate a gate that already passed; recorded under gate.reruns")
 
     p_ren = sub.add_parser("render")
     p_ren.add_argument("--work-dir", required=True, type=Path)
@@ -2587,6 +2754,7 @@ def main() -> int:
         ),
     )
     p_ren.add_argument("--followup", action="append", default=[], help="追加「必须执行」项（可重复，幂等写入状态）")
+    p_ren.add_argument("--allow-late-render", action="store_true", help="Render after 阶段 6 was already closed; recorded under delivery.late_render")
     p_ren.add_argument("--attention", action="append", default=[], help="追加「建议关注」项（可重复，幂等写入状态）")
 
     args = ap.parse_args()
