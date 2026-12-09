@@ -16,7 +16,7 @@ metadata:
 |---|---|---|---|
 | 架构适配 | PORT-DUALARCH-003 | 双架构文件 x86 分支误报治理（drop / misreport / rewrite / confirm） | §5.1~5.2、§6.1 |
 | 架构适配 | PORT-STUB-006 | ARM 分支过编译占位实现补齐（B1/B2/B3/B4） | §5.3、§6.2 |
-| 架构适配 | PORT-ERRNO-008 | errno/返回值单一假设兼容（E1/E2/E3 + 等价组） | §5.4、§6.3 |
+| 架构适配 | PORT-ERRNO-008 | errno/返回值单一假设兼容（单一 errno 判断点 + 等价组） | §5.4、§6.3 |
 | 并发内存 | PORT-MEMORDER-002 | 无锁队列发布/观察同步缺失 | §5.5、§6.4 |
 | 并发内存 | SAFE-DOUBLEFREE-002 / SAFE-UAF-003 / SAFE-DANGLING-001 | 双重释放 / 释放后使用 / 持久句柄残留 | §5.6、§6.5 |
 | 性能对齐 | PORT-PAGESIZE-001 | 页大小硬编码（4096/0x1000/4095 掩码用于 mmap 等） | [references/affinity-analyze.md](references/affinity-analyze.md)、[references/r1-pagesize.md](references/r1-pagesize.md) |
@@ -33,7 +33,7 @@ metadata:
 
 ## 2. 核心原则
 
-- **脚本采集候选，AI 核对语义**。扫描器维护工作集并给出结构证据和初始建议。主 agent 核对实际构建、调用和业务契约后回写最终判定，再执行允许的改动。
+- **脚本管证据与结构，AI 管语义决策**：架构适配轨道（PORT-DUALARCH-003 / PORT-STUB-006 / PORT-ERRNO-008）的脚本只采集结构事实、按结构特征预分类，**不输出 decision / severity / message / 建议文案**（`preclassify.py` 自检，出现即报错）；判定、级别、客户文案全部由 AI 写入 `decisions.json`，`check_done.py` 只做机械核对，不做语义判定。预分类的作用是让 AI 读工作单（约事实文件 2% 的体量）而不是整份事实文件。
 - **AI 写入边界（DSL）**：AI 可回写 `items[].decision`，并在并发内存工作集写入 `items[].review`（见 §7.3）；可追加 `origin: "ai-semantic"` 的 `items[]`，用于脚本未覆盖但语义分析确认的问题（须含 rule/file/line/tier/decision/note，且不得与 scanner 项重复）；可写 `identified_issues`；可修改源码副本。其余 scanner 字段保留。上下文不足时只允许对已定位的上下文限行 `fallback_read`（±2 行），禁止整树扫描。
 - **证据强度**：`drop`/`misreport`/`no-change` 这类"不产出修改"的结论必须有证据链支撑（§5.2）；仅主观判断不得关闭，回退保守。
 - **A/B/C 分级**（并发内存组）：A 档自动修并验证；B 档只出候选方案 + 假设 + 影响 + 验证计划；C 档输出 needs_context、禁止猜测。详见 [references/memory-affinity.md](references/memory-affinity.md) §1。
@@ -51,16 +51,25 @@ metadata:
 ### 3.1 架构适配轨道（S1~S9）
 
 ```text
-S1 环境准备：独立运行初始化 $WORK_DIR/{source,reports} 并拷贝源码副本
-S2 构建路径识别（scan_dualarch.py 内完成）→ excluded_files.txt
-S3 常规扫描与适配（前置）：ai-migration porting src-mig -r csv，Rule 项修复
-S4 场景 A/B 检测：python3 scripts/scan_dualarch.py --project-root $PROJECT_ROOT --work-dir $WORK_DIR
-S5 场景 A 改写：decision=rewrite 项生成 #if aarch64 对等实现
-S6 场景 B 补齐：占位项按 §6.2 补齐（须在常规 patch 应用后）
-S7 errno 处理：python3 scripts/scan_errno.py --project-root $PROJECT_ROOT --work-dir $WORK_DIR，按 §6.3 复核判断点和业务语义
-S8 修改记录与验证：fix_history.txt + 编译 / 复扫
-S9 finalize：python3 scripts/finalize.py --work-dir $WORK_DIR
+S1 环境准备：建 $WORK_DIR/{source,facts,reports}，拷贝源码副本（只改副本）
+S2 事实采集（只读，跑在原始工程 $PROJECT_ROOT 上，不产出任何结论）：
+   python3 scripts/build_refs.py   --project-root $PROJECT_ROOT --out $WORK_DIR/facts/build-refs.json
+   python3 scripts/collect_arch.py  --project-root $PROJECT_ROOT --out $WORK_DIR/facts/arch-facts.json
+   python3 scripts/collect_errno.py --project-root $PROJECT_ROOT --out $WORK_DIR/facts/errno-facts.json
+S3 常规扫描与适配（前置）：ai-migration porting src-mig -r csv，Rule 项修复；DevKit 不可用时跳过并留痕
+S4 预分类（脚本只打结构提示，不出决策）：
+   python3 scripts/preclassify.py --arch-facts ... --errno-facts ... --build-refs ...
+       --out-hints $WORK_DIR/facts/hints.json --out-worklist $WORK_DIR/facts/worklist.md
+S5 AI 判定：按 worklist.md 的“规则 × 提示”分组逐条判定，写 $WORK_DIR/decisions.json；
+   需要看源码时按 文件:行号 限行读取，不整树扫描；mention_only 列表扫一眼，确有单一假设的补 ai-semantic 项
+S6 双架构分支与占位实现处理（PORT-DUALARCH-003 / PORT-STUB-006）：rewrite 改副本（x86 实现保留）；suggest / confirm 只报不改；confirm 用交互式提问
+S7 errno 单一假设处理（PORT-ERRNO-008）：auto-fix 仅限同一判断点合并等价组伙伴；等价组之外或会改业务语义的 confirm / suggest
+S8 修改后编译与行为验证（对照迁移前行为，x86 侧原有功能不能消失）
+S9 核对：python3 scripts/check_done.py --project-root $WORK_DIR/source --decisions $WORK_DIR/decisions.json
+       --out-dir $WORK_DIR/reports/arch-adaptation [--devkit-summary $WORK_DIR/reports/devkit_summary.json]
 ```
+
+S4→S9 是一个闭环：`check_done.py` 会针对**修改后的副本**重新采集事实，修复后新出现的候选没有 decision、声称已修复但源码里不成立、confirm 未经用户确认，都会被拦截（exit 1）。未收敛就回到 S5 补判定 / S6 修改，直到 exit 0。旧版 `scan_dualarch.py` / `scan_errno.py`（脚本直接给 `suggested_decision` 与修复模板）已删除，不要再找这两个脚本。
 
 ### 3.2 并发内存轨道（M1~M6）
 
@@ -76,7 +85,7 @@ M5 verify：内存序按 §8.1 真实并发校验；生命周期按 §8.2 ASan�
 M6 记录与收敛：fix_history.txt + finalize.py 统一校验（auto-fix 仅限 A 档）
 ```
 
-**用户确认环节**。独立运行时，需要用户确定改造方案或补充契约的条目，按 S5～S7、M3 或 R3 方案 B 逐项确认并记录到 `$WORK_DIR/reports/user_decisions.txt`。由主流程调用时，按 4.2.8 将候选和待确认项留给报告。R3 方案 B 以 `affinity_report.py approve/reject` 记录的决定为准，未批准时保留待确认。
+**用户确认环节**。独立运行时，需要用户确定改造方案或补充契约的条目，按 S5～S7、M3 或 R3 方案 B 逐项确认并记录到 `$WORK_DIR/reports/user_decisions.txt`。其中 PORT-DUALARCH-003 / PORT-STUB-006 需要改写但没有参考实现、PORT-ERRNO-008 等价组之外的 errno 该不该合并这三类 confirm 项，必须用交互式提问工具（阻塞、结构化选项）逐项留痕，并在 `decisions.json` 对应条目写 `resolved: true`。由主流程调用时，按 4.2.8 将候选和待确认项留给报告。R3 方案 B 以 `affinity_report.py approve/reject` 记录的决定为准，未批准时保留待确认。
 
 ### 3.3 性能对齐轨道（P1~P5）
 
@@ -106,14 +115,17 @@ P5 摘要与回写：affinity_report.py summary 输出一行 JSON 摘要；
 
 | 脚本 | 命令 | 输出 | 退出码 |
 |---|---|---|---|
-| scan_dualarch.py | `python3 scripts/scan_dualarch.py --project-root <DIR> --work-dir <DIR> [--out <FILE>]` | `reports/dualarch-workset.json`、`reports/excluded_files.txt` | 0 成功；1 参数错误 |
-| scan_errno.py | `python3 scripts/scan_errno.py --project-root <DIR> --work-dir <DIR> [--out <FILE>]` | `reports/errno-workset.json` | 0 成功；1 参数错误 |
+| build_refs.py | `python3 scripts/build_refs.py --project-root <DIR> [--out <FILE>]` | `facts/build-refs.json`：哪条构建规则、在哪一行、什么条件下引用了哪些源文件（不给“是否纳入 ARM 构建”的结论） | 0 成功；1 参数错误 |
+| collect_arch.py | `python3 scripts/collect_arch.py --project-root <DIR> [--out <FILE>]` | `facts/arch-facts.json`：PORT-DUALARCH-003 / PORT-STUB-006 候选（kind = file / stub / branch）的条件原文、代码行数、函数体形态、占位标记、兄弟分支、构建引用 | 0 成功；1 参数错误 |
+| collect_errno.py | `python3 scripts/collect_errno.py --project-root <DIR> [--out <FILE>]` | `facts/errno-facts.json`：PORT-ERRNO-008 候选函数的判断式原文、E* 符号、数值比较、switch 与 default；另有 `mention_only` | 0 成功；1 参数错误 |
+| preclassify.py | `python3 scripts/preclassify.py --arch-facts A.json --errno-facts E.json [--build-refs B.json] --out-hints H.json --out-worklist W.md [--compare decisions.json]` | `facts/hints.json`、`facts/worklist.md`（结构提示，不含决策）；`--compare` 打印 hint × decision 对照表 | 0 成功；输出含决策字段即报错 |
+| check_done.py | `python3 scripts/check_done.py --project-root <副本> --decisions decisions.json --out-dir <DIR> [--devkit-summary <FILE>]` | `<out-dir>/fix_list.md`、`summary.json`；可选回写 `devkit_summary.json` 的 categories | 0 收敛；1 未收敛（缺判定 / 取值违规 / 声称的修复在源码里不成立 / confirm 未确认） |
 | scan_memaffinity.py | `python3 scripts/scan_memaffinity.py --project-root <DIR> --work-dir <DIR> [--out <FILE>]` | `reports/memory-workset.json` | 0 成功；1 参数错误 |
-| finalize.py | `python3 scripts/finalize.py --work-dir <DIR>` | `reports/{dualarch,errno,memory}_fix_list.txt`、更新 `devkit_summary.json` 与 status | 0 收敛通过；1 未判定或校验失败 |
+| finalize.py | `python3 scripts/finalize.py --work-dir <DIR>` | `reports/memory_fix_list.txt`、更新 `devkit_summary.json` 与 status（同目录存在旧版 dualarch / errno workset 时一并校验） | 0 收敛通过；1 未判定或校验失败 |
 | scripts/collect_candidates.sh | `bash scripts/collect_candidates.sh <PROJECT_ROOT> <workdir>` | stdout 一行 JSON 候选统计（不产出文件） | 0 成功；2 用法错误 |
 | scripts/affinity_report.py | `python3 scripts/affinity_report.py check\|md\|summary\|set\|approve\|reject <report.json> [...]` | 报告校验、Markdown 渲染与核对、摘要、状态回写 | 0 正常；1 违规、不一致或拒绝；2 不可读；3 不存在 |
 
-脚本均输出一行 JSON 摘要到 stdout；工作集默认落盘 `$WORK_DIR/reports/`（`--out` 可覆盖）。性能对齐组脚本的具体用法与约束见 [references/affinity-analyze.md](references/affinity-analyze.md)。
+三个采集脚本与 `preclassify.py` 各输出一行 JSON 统计到 stdout（`--out` 省略时事实 JSON 直接写 stdout）；`check_done.py` 输出 `converged` 与 counters。并发内存工作集默认落盘 `$WORK_DIR/reports/`（`--out` 可覆盖）。性能对齐组脚本的具体用法与约束见 [references/affinity-analyze.md](references/affinity-analyze.md)。
 
 ## 5. 检测规则（架构适配与并发内存组）
 
@@ -139,17 +151,17 @@ P5 摘要与回写：affinity_report.py summary 输出一行 JSON 摘要；
 | 1 | Bazel `BUILD`/`BUILD.bazel`/`*.bzl`/`.bazelrc` | `select()` 的 ARM key 文件 → in_arm；同 select 其余 key → not_in_arm；`glob()`/`srcs` 无条件引用 → in_arm；`excludes` → not_in_arm |
 | 2 | CMake / Make / Blade | CMake `CMAKE_SYSTEM_PROCESSOR` 守卫、Make `ifeq ($(shell uname -m),aarch64)`；无守卫引用 → in_arm；x86 守卫内 → not_in_arm；Blade `if_else(cond, arm_list, other_list)` 按 ARCH 分支，其余 `srcs` 无条件 in_arm |
 | 3 | 条件编译宏组合 | dual-arch / arm-only 且无排除证据 → in_arm |
-| 4 | 排除规则 | `.gitignore` / `.bazelignore` / 构建 `exclude` → not_in_arm（进 excluded_files.txt） |
+| 4 | 排除规则 | `.gitignore` / `.bazelignore` / 构建 `exclude` → not_in_arm（AI 据此判 `drop`） |
 
 显式排除/分支证据 > 构建引用 > 宏组合推断。解析为启发式，`build_evidence` 记录来源；AI 复核只允许限行 fallback_read。`drop`/`misreport` 必须有已解析证据链，否则回退 `confirm`。
 
 `BUILD` 同时用于 Bazel 与 Blade：文件含 `if_else`/`env.get` 或祖先目录存在 `BLADE_ROOT` 时按 Blade 解析，否则按 Bazel 解析。Blade 分支证据记为 `blade:if_else@<BUILD>`，Bazel 记为 `bazel:select@<BUILD>`，不得把 Blade 工程误标为 Bazel。
 
-已知边界：源码级判定以文件内预处理器架构宏为主，顶层 x86 intrinsics 头包含为兜底。若实现文件既不写架构宏、也不直接包含 x86 intrinsics 头（例如仅包含一个内部包装头，由该包装头间接引入），则不会被单独命中；vendored 第三方、测试/基准/示例代码按既有规则降级为 skip/跳过，不计入迁移阻塞。遇到 0 命中的 x86 专用工程应结合构建错误与 `excluded_files.txt` 复核，不能仅凭 0 命中判定无需迁移。
+已知边界：源码级判定以文件内预处理器架构宏为主，顶层 x86 intrinsics 头包含为兜底。若实现文件既不写架构宏、也不直接包含 x86 intrinsics 头（例如仅包含一个内部包装头，由该包装头间接引入），则不会被单独命中；vendored 第三方、测试/基准/示例代码由 AI 判 `skip` 并写明依据，不计入迁移阻塞。遇到 0 命中的 x86 专用工程应结合构建错误与 `build_refs.json` 的 `unreferenced_files` 复核，不能仅凭 0 命中判定无需迁移。
 
 ### 5.3 场景 B 不可用代码形态（PORT-STUB-006）
 
-函数体捕获用括号深度计数（跳过 `#` 指令行），不用嵌套正则。满足任一形态 + 任一触发标记（邻近 400 字符内：`aarch64`/`arm64`/`__aarch64__`/`__arm__`/`ARM`）：
+函数体捕获用括号深度计数（跳过 `#` 指令行），不用嵌套正则。`collect_arch.py` 对每个函数记录函数体形态、return 语句、语句数、附近占位标记（`TODO/FIXME/XXX/HACK/stub/placeholder/unimplemented/not implemented`）、所在条件分支与同名符号在别处的形态。进候选的条件（任一）：函数体为常量 return / 空且带占位标记（**不要求标记带架构词**）；函数位于 ARM / `#else` 条件分支内并带标记；函数内有常量 return / 空的条件分支。ARM 分支体为空另出 `branch` 候选。
 
 | # | 形态 | 判定 |
 |---|---|---|
@@ -158,13 +170,13 @@ P5 摘要与回写：affinity_report.py summary 输出一行 JSON 摘要；
 | B3 | 注释占位 | 邻近 400 字符含 `TODO/FIXME/XXX/not implemented/N/A/stub`，且函数体为 B1/B2 平凡体 |
 | B4 | 空 ARM 分支 | `#if/#elif __aarch64__` 分支体内无任何非预处理语句（仅空行或 `#include/#define` 视为非空）；带 `TODO/FIXME/...` 占位注释记 `placeholder`，带其他说明性注释视为有意空分支不上报 |
 
-B4 是分支级判定（`func: null`、`line` 为 `#elif` 行号），与函数级 B1–B3 独立。同文件已有可执行 stub 项时，文件级 `misreport` 项自动去重，避免同文件双报。
+形态是事实描述，不是判定：B1/B2/B3 记在函数级 `stub` 候选上，B4 是分支级 `branch` 候选（`line` 为 `#elif` / `#else` 行号），两者独立上报、不去重，由 AI 决定哪些需要处理。
 
-判定收紧：`not_in_arm_build` → `severity: info`、`decision: skip`；`unknown` → `confirm`。
+口径：无架构标记的 TODO/FIXME 占位、未标 ARM 的 `#else` 占位同样先报出并给修改建议（`suggest`），不做实际修改。x86 侧不能只剩常量 return / 空——项目由 x86 迁移而来，x86 侧不可能没有功能；`rewrite` 之后 x86 侧仍是占位会被 `check_done.py` 拦截。纯编译开关 / 有意空分支由 AI 判 `skip` 并写明依据，脚本不替 AI 关闭候选。
 
 ### 5.4 errno 候选点与等价组（PORT-ERRNO-008）
 
-统计前剥离注释与字符串。E1 为单 errno 的 if 判断，E2 为 switch 单 case，E3 为返回值与 errno 联合判断。`single-errno` 和 `multi-errno` 只记录函数内出现的错误码数量。每个候选判断点都需单独核对分支语义。
+统计前剥离注释与字符串。候选门槛：函数内有 if / else if / while / switch 的判断式提到 errno 别名或 `assets/errno_names.json` 里的标准 errno 符号（含 `前缀_标准名` 形式的项目别名，如 `MP_EINVAL`）。只出现过 E 开头符号或 errno 的函数列入 `mention_only`，不要求逐条判定，但不会隐藏。判断点只认一种 errno 就是强候选——需要扩宽识别范围，不能因为“函数里已经有多个分支”就放过。
 
 | 组名 | 错误码 | 典型系统调用 |
 |---|---|---|
@@ -173,7 +185,7 @@ B4 是分支级判定（`func: null`、`line` 为 `#elif` 行号），与函数�
 | path | `ENOENT` ↔ `ENOTDIR` | `open`, `stat`, `access` |
 | space | `ENOSPC` ↔ `EDQUOT` | `write`, `mkdir`, `ftruncate` |
 
-与 `scan_errno.py` 的 `ERRNO_EQUIV_GROUPS` 同步维护。`finalize.py` 的覆盖校验以**候选所在函数体**为范围（括号深度定位，容纳 `#if/#endif` 与多行 `switch/default`；无函数包裹时退回 ±5 行窗口），只在剥离注释/字符串后的代码区按词边界匹配 errno；E2 自动修复还要求出现 `default` 兜底。注释里提到等价 errno 不能作为“已修复”证据（`//` 与 `/* */` 均剥离）。
+等价组与同值组是数据，维护在 `assets/errno_groups.json`（改表即可调整口径；`preclassify.py` / `check_done.py` / `finalize.py` 共用同一份）。`again` 组在 glibc/Linux 上两值相同，缺伙伴只告警不拦截。`check_done.py` 的核对范围是**候选所在函数体**（括号深度定位，容纳 `#if/#endif` 与跨多行的 `switch/default`），只在剥离注释/字符串后的代码区按词边界匹配 errno，并下沉到语句级：同函数内每个带 `==`/`!=` 的判断点（if / else if / 三元 / 返回值判断）都要合并，只修一处会漏掉伙伴 errno。注释里提到等价 errno 不能作为“已修复”证据。
 
 ### 5.5 内存序（PORT-MEMORDER-002）
 
@@ -197,31 +209,35 @@ B4 是分支级判定（`func: null`、`line` 为 `#elif` 行号），与函数�
 
 ### 6.1 场景 A 决策矩阵
 
-| 情形 | 构建配置 | decision | 输出 |
+| 情形 | decision | severity | 输出 |
 |---|---|---|---|
-| 未纳入 ARM 构建 | 已解析 | `drop` | 整条不报，进 excluded_files.txt |
-| 纳入 ARM 构建，且有证据表明命中的 x86 分支未编入，ARM 分支已有有效实现 | 已解析 | `misreport` | 将对应 x86 分支标为 `info` |
-| 纯 x86-only 且参与 ARM 构建，可确认对等实现 | 已解析 | `rewrite` | 为 ARM 新增对等实现，保留原 x86 实现 |
-| 参与 ARM 构建但缺少对等实现或调用契约 | 已解析 | `confirm` | 记录建议及缺失证据 |
-| 无法解析构建配置 | 未解析 | `confirm` | 保守，不主动改写 x86 分支 |
+| 纳入 ARM 构建且已有 ARM 实现，x86 分支在 ARM 构建下本就不编译 | `misreport` | ≤ info | x86 分支标 `info`，不产出修改建议；文案参考「x86-only 历史代码，请确认构建未纳入」 |
+| 纯 x86-only 代码且被 ARM 构建编入，能生成对等实现 | `rewrite` | ≥ high | 副本里新增 `#if __aarch64__` 实现，x86 实现原样保留；`verify.arm_branch_with_code=true` |
+| 同上，但没有参考实现 / 无法确定对等语义 | `suggest`（或 `confirm`） | ≥ high | 只报出并给修改建议，不改源码；`confirm` 须经用户确认后 `resolved: true` |
+| 构建证据表明未纳入 ARM 构建（x86 专用目录、`select()` 另一侧、`exclude`） | `drop` | ≤ info | 整条不报，依据写进 note |
+| 构建配置无法解析 | `confirm` | ≥ high | 保守，不主动改写 x86 分支 |
+
+`drop` / `misreport` 必须有已解析证据链（`build_refs.py` 的引用记录 + 分支原文），否则回退 `confirm`。PORT-DUALARCH-003 的“最多标 `info`”针对的是误报治理（文件已有非空 ARM 实现，x86 分支不计入待迁移量）；真会被 ARM 构建编入的 x86-only 代码不是误报，按 `data/rule_policy.json` 标 `high`。
 
 ### 6.2 场景 B 补齐流程
 
 1. 提取调用方契约（返回语义、错误语义、应有功能）；
 2. 找参考实现：同文件 `#else`/`#elif __x86_64__` > 同模块同名符号 / 同 API 族；
-3. 生成 ARM64 对等实现并保留契约；无参考则给方案标 `high` 交用户；
-4. 纯编译开关/空操作桩保留占位降 `info`（`skip`）。
+3. 生成 ARM64 对等实现并保留契约；无参考则 `suggest` / `confirm` 标 `high` 交用户；
+4. 纯编译开关 / 有意空操作保留占位判 `skip`，依据写 note。
+
+无架构标记的 TODO、未标 ARM 的 `#else` 占位：先报（`suggest`，`high`）并给修改建议，不做实际修改。补齐时不得把 x86 侧改成常量 return / 空来“对齐”。
 
 ### 6.3 errno 修复策略
 
 | 情形 | 处理 |
 |---|---|
-| 同一判断点、同一等价组，且接口和调用方证据支持同一种业务处理 | `auto-fix`，只在该判断点合并适用错误码 |
-| 单一 errno switch（E2） | 确认处理语义一致后合并 case，并核对 `default` 兜底 |
-| 返回值与 errno 联合判断（E3） | 保留原失败条件和返回值语义，仅修改适用的 errno 判断 |
-| 多判断点或多 errno（multi-errno） | 逐个核对受影响判断点。已有区别处理的保留原分支 |
-| 语义不明、超出等价组或会改变行为 | `confirm`，记录建议和待确认项 |
-| 仅检查通用失败返回值、与单一 errno 假设无关 | `skip`，写明依据 |
+| 判断点只认一种 errno，且该 errno 属于等价组 | `auto-fix`：在**同一判断点**合并组内伙伴，如 `if (errno == EACCES \|\| errno == EPERM) return PERM_DENIED;`；`verify.symbols_present` 列出全部成员 |
+| switch 只有一个 case | 同组 case 分组；加了 `default` 兜底才声明 `verify.default_present=true` |
+| errno 不在等价组，或合并会改变业务语义 | `confirm` / `suggest`：只报不改，交用户确认 |
+| 返回值判断与 errno 无关（如 `rc == -1` 的通用失败） | `skip`，note 写明为什么不是单一假设 |
+
+`auto-fix` 只允许“同一判断点、同一等价组”的合并；其它一切扩宽都走 `confirm` / `suggest`。同函数内其余判断点（if / else if / 三元 / 返回值判断）也要一起合并；确实需要区别处理的，写 `verify.group_exceptions`（`{成员或组名: 原因}`），否则 `check_done.py` 按语句级核对拦截。
 
 ### 6.4 内存序修复策略
 
@@ -253,38 +269,55 @@ B4 是分支级判定（`func: null`、`line` 为 `#elif` 行号），与函数�
 
 完整情形表、禁止替代方案（不得用 memcpy/普通赋值替代原子操作）与失败处理见 [references/affinity-analyze.md](references/affinity-analyze.md) 与 [references/](references/affinity-analyze.md) 下 r1~r3 细则。本组修改留痕走 `affinity_report.py set` 回写报告，不写 fix_history.txt。
 
-## 7. 工作集 Schema 与 DSL 约定
+## 7. 数据约定：事实文件、decisions.json 与并发内存工作集
+
+### 7.1 事实文件（脚本产出，AI 只读）
+
+| 文件 | 产出者 | 内容 |
+|---|---|---|
+| `facts/build-refs.json` | build_refs.py | 每条构建引用：源文件、构建脚本、行号、机制（`bazel:select` / `bazel:glob` / `blade:if_else` / `cmake:*` / `make:*` / `ignore`）、条件原文、由条件提取的架构提示；`referenced_files` / `unreferenced_files` |
+| `facts/arch-facts.json` | collect_arch.py | `candidates[]`，`kind` 为 `file`（含 x86 分支 / x86 intrinsic 头 / ARM 帧另一侧的文件）、`stub`（函数级占位）、`branch`（空 ARM 分支）；每条带 `id`、条件原文、`code_lines`、`body_shape`、`markers`、`siblings`、`build_refs`、`placeholder_branches` |
+| `facts/errno-facts.json` | collect_errno.py | `candidates[]`：`sites[]`（判断式原文、`errnos`、`errno_in_cond`、`num_cmps`、是否含 `&&`/`\|\|`）、`switches[]`（case 标签、`has_default`）、`errnos_in_function`、函数源码片段；`mention_only[]` |
+| `facts/hints.json`、`facts/worklist.md` | preclassify.py | 按“规则 × 提示”分组的候选清单，每组附一句“AI 需确认”的问题和逐条事实摘要 |
+
+候选 id 用“路径 + 函数名 / 条件原文”定位，修复后行号变化不影响匹配：
+
+| 规则 | id 形式 | 示例 |
+|---|---|---|
+| PORT-DUALARCH-003 | `file:<相对路径>` | `file:src/coctx/coctx.cpp` |
+| PORT-STUB-006 | `stub:<相对路径>:<函数名>`（函数级）/ `branch:<相对路径>:f<帧号>b<序号>`（分支级） | `stub:src/rdtsc.cpp:read_tsc` |
+| PORT-ERRNO-008 | `errno:<相对路径>:<函数名>` | `errno:src/disk.cpp:stat_size` |
+
+### 7.2 decisions.json（AI 写入）
+
+顶层 `{"items": [...]}`，当前源码的每个候选都必须有一条，缺一条即不收敛。
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `id` | 是 | 候选 id |
+| `rule` | 是 | `PORT-DUALARCH-003` / `PORT-STUB-006` / `PORT-ERRNO-008`，须与候选 kind 对应 |
+| `decision` | 是 | PORT-DUALARCH-003：`rewrite` / `confirm` / `misreport` / `drop` / `skip` / `suggest`；PORT-STUB-006：`rewrite` / `confirm` / `skip` / `suggest`；PORT-ERRNO-008：`auto-fix` / `confirm` / `skip` / `suggest` |
+| `severity` | 是 | `high` / `medium` / `low` / `info`；下限与上限见 `assets/rule_policy.json`（PORT-DUALARCH-003 的 `rewrite`/`confirm`/`suggest` ≥ high，`misreport`/`drop` ≤ info；PORT-STUB-006 的 `rewrite`/`confirm`/`suggest` ≥ high；PORT-ERRNO-008 未规定） |
+| `message` | 非 `skip` 必填 | 客户文案：第 N 行 + 事实 + 后果 + 建议 |
+| `note` | 是 | 判定依据（事实链），不写主观结论 |
+| `resolved` | `confirm` 必填 | 用户已确认则为 `true`，否则不收敛 |
+| `verify` | 改了源码必填 | 声明“改成了什么”，供 `check_done.py` 回查源码（见下表） |
+| `origin` / `file` / `func_key` / `line` | ai-semantic 项必填 | 脚本未覆盖、AI 语义确认的问题；`origin: "ai-semantic"` |
+
+`verify` 字段：
+
+| 规则 / decision | 字段 | `check_done.py` 的核对 |
+|---|---|---|
+| PORT-DUALARCH-003 `rewrite` | `arm_branch_with_code: true` | 当前文件有带实现的 ARM 分支（或 x86 帧的 `#else` 侧有实现）；x86 侧仍是占位 → 不收敛 |
+| PORT-STUB-006 `rewrite`（函数） | 不需要 | 按函数名回查：函数体不再是常量 return / 空，且函数内没有占位分支 |
+| PORT-STUB-006 `rewrite`（分支） | `branch_kind`、`cond`（候选结构已变时用） | 该条件分支不再为空 |
+| PORT-ERRNO-008 `auto-fix` / `confirm` | `symbols_present: [..]`、可选 `default_present`、可选 `group_exceptions: {成员或组名: 原因}` | 声明的符号都在当前函数代码里（剥注释/字符串）；声明有 `default` 就真有；等价组伙伴缺失须有例外说明；语句级没有只含一个成员的判断点 |
+
+### 7.3 memory-workset.json（并发内存轨道）
 
 **状态流转**：`pending-ai` ──（AI 回写 decision 与 identified_issues）──▶ `ai-done` ──（finalize 校验通过）──▶ `finalized`。零命中工作集由脚本直接置 `ai-done`，finalize 也接受 `pending-ai` 空集，避免“无项可判”被误判失败。
 
 **AI 可写范围**按 §2 执行，`review` 仅用于并发内存工作集。同一 `(rule, file, line)` 不得同时出现 scanner 与 ai-semantic 项。
-
-### 7.1 dualarch-workset.json
-
-顶层：`workset` / `rule_ids` / `source_root` / `generated_by` / `build_evidence[{source, decided}]` / `items[]` / `identified_issues[]` / `status`。
-
-| items[] 字段 | 说明 |
-|---|---|
-| `kind` | `dualarch` / `stub` |
-| `file` / `func` / `line` | 位置 |
-| `hits[]` | `{line, code, arch}` 行级 x86 命中（dualarch） |
-| `forms` / `trigger` | B 形态 / 触发标记（stub） |
-| `category` / `build_path` | 分类 / in_arm_build、not_in_arm_build、unknown |
-| `evidence` / `reference` | 证据来源 / 参考实现候选 |
-| `suggested_decision` / `decision` / `severity` / `note` | 脚本建议 / AI 结论 / 级别 / 依据 |
-
-decision 枚举：`drop` / `misreport` / `rewrite` / `confirm` / `skip`。
-
-### 7.2 errno-workset.json
-
-| 字段 | 说明 |
-|---|---|
-| `path` / `source_fragment` / `context_before` / `context_after` | 位置与 ±2 行上下文 |
-| `candidate_sites[]` | `{line, kind: E1/E2/E3, errno, func_errnos[], context, group, has_default}` |
-| `suggested_decision` / `decision` | `auto-fix` / `confirm` / `skip` |
-| `patch_tpl` / `severity` / `notes[]` | 修复模板 / 级别 / 提示 |
-
-### 7.3 memory-workset.json
 
 | 字段 | 说明 |
 |---|---|
@@ -318,6 +351,7 @@ decision 枚举：`auto-fix`（仅 A 档）/ `candidate`（B 档）/ `needs-cont
 | `affinity-validation/batch-validation.md` | 20 个开源项目批量验证清单（并发内存组）、执行规则与汇总模板 |
 | `affinity-validation/oss-samples.md` | 已筛选并下载到工作区根目录 `oss-validation/originals/` 的项目清单与选用理由 |
 | `affinity-validation/affinity-analyze-batch-validation.md` | 性能对齐组的批量验证清单（8 个开源对象 + 3 个误报控制样本）、执行规则与汇总模板 |
+| `affinity-validation/arch-adaptation/` | 架构适配轨道自检（`tests/`、`validation/`）：`tests/negative_tests.py` 构造 30 种“假通过”，期望被 `check_done.py` 拦截，最后一行 `MISMATCH: none`；`tests/probe_run.py` 让 8 个最小边界用例各走“迁移前核对 → 修复 → 迁移后核对 → 编译”。执行：`AA_SCRIPTS=<SKILL_DIR>/scripts AA_VALIDATION_DIR=<本目录>/validation python3 tests/negative_tests.py`（探针同理）。改动架构适配轨道脚本后必须全部重跑 |
 
 ### 8.1 内存序验证
 
@@ -335,10 +369,13 @@ ASan 覆盖目标路径与正常清理；分配失败注入仅限契约可控的
 
 | 产物 | 路径 | 内容 |
 |---|---|---|
-| dualarch-workset.json / errno-workset.json / memory-workset.json | `$WORK_DIR/reports/` | 三类工作集 |
-| excluded_files.txt | `$WORK_DIR/reports/` | 排除对象清单（含证据） |
-| dualarch_fix_list.txt / errno_fix_list.txt / memory_fix_list.txt | `$WORK_DIR/reports/` | finalize 结论清单（含校验） |
-| devkit_summary.json | `$WORK_DIR/reports/` | categories：DUALARCH_MISREPORT / STUB_COMPLETED / ERRNO_AUTO_FIXED / MEMORDER_FIXED / SAFETY_FIXED |
+| build-refs.json / arch-facts.json / errno-facts.json | `$WORK_DIR/facts/` | 结构事实（脚本产出，只读） |
+| hints.json / worklist.md | `$WORK_DIR/facts/` | 结构提示与判定工作单（不含决策） |
+| decisions.json | `$WORK_DIR/` | AI 判定（架构适配三项规则每个候选一条，字段见 §7.2） |
+| fix_list.md / summary.json | `$WORK_DIR/reports/arch-adaptation/` | `check_done.py` 结论清单（含源码核对结果与告警）与收敛状态 |
+| memory-workset.json（旧版 `dualarch-workset.json` / `errno-workset.json` 已不再生成，仅 `finalize.py` 遇到时兼容校验） | `$WORK_DIR/reports/` | 并发内存工作集 |
+| memory_fix_list.txt（旧版 `dualarch_fix_list.txt` / `errno_fix_list.txt` 仅在存在旧工作集时生成） | `$WORK_DIR/reports/` | finalize 结论清单（含校验） |
+| devkit_summary.json | `$WORK_DIR/reports/` | categories：DUALARCH_MISREPORT / DUALARCH_DROPPED / DUALARCH_REWRITTEN / STUB_COMPLETED / ERRNO_AUTO_FIXED / CONFIRM_RESOLVED / *_SUGGESTED / SKIPPED / AI_SEMANTIC_FINDINGS / MEMORDER_FIXED / SAFETY_FIXED |
 | affinity_report.json / affinity_report.md | `$AA_DIR/` | 性能对齐组报告（Schema 1.3 + check 双重校验；含目标机缓存行实测 target_cache、cacheline_locations 与方案 B 状态机；Markdown 由 `md` 从 JSON 渲染） |
 | user_decisions.txt / fix_history.txt | `$WORK_DIR/reports/` | 决策与修复留痕（性能对齐组经 affinity_report.py set/approve/reject 回写） |
 
@@ -349,7 +386,10 @@ affinity-analysis/
 ├── SKILL.md                       # 能力、流程、决策矩阵、schema
 ├── assets/
 │   ├── affinity-report-schema.json # 性能对齐组报告 Schema 1.3（兼容历史 1.2）
-│   └── affinity-report-template.md # 性能对齐组人读报告模板
+│   ├── affinity-report-template.md # 性能对齐组人读报告模板
+│   ├── rule_policy.json          # 架构适配三项规则的 decision / severity 取值范围（数据，不是代码）
+│   ├── errno_groups.json         # errno 等价组与同值组（数据，不是代码）
+│   └── errno_names.json          # 标准 errno 符号表（数据，不是代码）
 ├── references/
 │   ├── affinity-analyze.md        # 性能对齐组执行流程、命令、状态机、失败处理
 │   ├── r1-pagesize.md             # 页大小细则
@@ -358,8 +398,11 @@ affinity-analysis/
 │   └── memory-affinity.md         # 内存序/生命周期规则、A/B/C 分级、修复模板、不误改清单
 ├── scripts/
 │   ├── common.py                  # 注释剥离、函数体捕获、文件遍历
-│   ├── scan_dualarch.py           # 架构适配检测 → dualarch-workset.json
-│   ├── scan_errno.py              # errno 检测 → errno-workset.json
+│   ├── build_refs.py              # 构建引用事实 → build-refs.json
+│   ├── collect_arch.py            # 双架构 / 占位实现结构事实 → arch-facts.json
+│   ├── collect_errno.py           # errno 判断结构事实 → errno-facts.json
+│   ├── preclassify.py             # 结构提示 + 判定工作单（不出决策）
+│   ├── check_done.py              # decisions.json 机械核对 → fix_list.md / summary.json
 │   ├── scan_memaffinity.py        # 并发内存检测 → memory-workset.json
 │   ├── finalize.py                # 收敛校验 + 计数回写
 │   ├── collect_candidates.sh      # 性能对齐候选收集（只读，输出统计）

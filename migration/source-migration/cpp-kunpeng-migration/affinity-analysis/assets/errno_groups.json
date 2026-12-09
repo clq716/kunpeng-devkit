@@ -1,0 +1,12 @@
+{
+  "_doc": "errno 等价组（数据，不是代码）。改表即可调整口径。",
+  "groups": {
+    "perm": ["EACCES", "EPERM"],
+    "path": ["ENOENT", "ENOTDIR"],
+    "space": ["ENOSPC", "EDQUOT"],
+    "again": ["EAGAIN", "EWOULDBLOCK"]
+  },
+  "same_value_groups": {
+    "again": "glibc/Linux 上 EAGAIN 与 EWOULDBLOCK 同值，合并无实际意义；缺伙伴时只告警不拦截"
+  }
+}

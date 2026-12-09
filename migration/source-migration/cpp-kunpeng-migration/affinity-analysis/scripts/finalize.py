@@ -15,7 +15,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common  # noqa: E402
-from scan_errno import ERRNO_EQUIV_GROUPS  # noqa: E402
+
+_DATA_DIR = Path(__file__).resolve().parent.parent / "assets"
+# 等价组与 check_done.py 共用同一份数据文件（scan_errno.py 已由 collect_errno.py + AI 判定取代）
+ERRNO_EQUIV_GROUPS = {
+    k: tuple(v) for k, v in json.loads(
+        (_DATA_DIR / "errno_groups.json").read_text(encoding="utf-8"))["groups"].items()}
+
 
 CHECK_WINDOW = 5  # 候选行 ±5 行内校验修复结果
 

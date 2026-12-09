@@ -1,0 +1,46 @@
+{
+  "_doc": "规则口径（数据，不是代码）。severity_min/max 约束 AI 写入 decisions.json 的取值。decision=suggest 表示报出并给出修改建议、不改源码。",
+  "PORT-DUALARCH-003": {
+    "_note": "最多标 info；已确认未纳入 ARM 构建则整条不报",
+    "decisions": [
+      "rewrite",
+      "confirm",
+      "misreport",
+      "drop",
+      "skip",
+      "suggest"
+    ],
+    "severity_min": {
+      "rewrite": "high",
+      "confirm": "high",
+      "suggest": "high"
+    },
+    "severity_max": {
+      "misreport": "info",
+      "drop": "info"
+    }
+  },
+  "PORT-STUB-006": {
+    "_note": "建议文案 severity 设为 high；无架构标记的 TODO、未标 ARM 的 #else 占位同样先报出并给建议",
+    "decisions": [
+      "rewrite",
+      "confirm",
+      "skip",
+      "suggest"
+    ],
+    "severity_min": {
+      "rewrite": "high",
+      "confirm": "high",
+      "suggest": "high"
+    }
+  },
+  "PORT-ERRNO-008": {
+    "_note": "未规定 severity",
+    "decisions": [
+      "auto-fix",
+      "confirm",
+      "skip",
+      "suggest"
+    ]
+  }
+}
