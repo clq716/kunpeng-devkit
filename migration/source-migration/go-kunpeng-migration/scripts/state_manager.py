@@ -605,6 +605,9 @@ def cmd_confirm(args: argparse.Namespace) -> int:
                     matched_na_reason = reason
                     break
 
+        non_amd64_impl = [str(x) for x in (f.get("non_amd64_go_impl") or [])]
+        evidence_suffix = f"; non-amd64 Go implementation: {', '.join(non_amd64_impl)}" if non_amd64_impl else ""
+
         if matched_na_reason is not None:
             if kernel_kind != "hw-probe":
                 raise ValueError(
@@ -612,13 +615,13 @@ def cmd_confirm(args: argparse.Namespace) -> int:
                     "(only hw-probe is exempt; Go fallback is prohibited)"
                 )
             status = "na"
-            exempt_reason = matched_na_reason
+            exempt_reason = matched_na_reason + evidence_suffix
 
         if status == "pending" and kernel_kind == "hw-probe" and has_fallback:
             status = "na"
             route = "na"
             selected_isa = "na"
-            exempt_reason = "x86-only hardware probe (CPUID/XGETBV); ARM64 uses build tags / HWCAP"
+            exempt_reason = "x86-only hardware probe (CPUID/XGETBV); ARM64 uses build tags / HWCAP" + evidence_suffix
 
         targets.append({
             "id": rel,
@@ -628,6 +631,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
             "lines": int(f.get("lines", 0)),
             "isa_tags": isa_tags,
             "kernel_kind": kernel_kind,
+            "non_amd64_go_impl": non_amd64_impl,
             "has_go_fallback": has_fallback,
             "has_benchmarks": has_benchmarks,
             "go_fallback_files": fb_files,

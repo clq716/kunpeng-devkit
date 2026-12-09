@@ -83,6 +83,8 @@ ISA_PATTERNS = {
 }
 
 HW_PROBE_RE = re.compile(r"\b(?:CPUID|XGETBV|RDTSC|RDTSCP)\b")
+# hw-probe 的体量上限：只用于排除「大内核里顺带出现一次 CPUID」，不是语义判据。
+HW_PROBE_MAX_LINES = 400
 FALLBACK_SUFFIXES = ("_generic.go", "_other.go", "_purego.go", "_noasm.go", "_go.go", "_ref.go")
 NEGATIVE_TAGS = ("noasmtest", "noasm", "purego", "appengine")
 
@@ -201,11 +203,47 @@ def classify_asm_kernel(txt: str, line_count: int, isa_tags: List[str]) -> str:
     has_vec_or_hw = any(
         t in ("SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO", "BMI") for t in isa_tags
     )
-    if HW_PROBE_RE.search(txt) and line_count <= 80 and not has_vec_or_hw and not has_backward_branch:
+    # 语义条件为主（探测指令、无向量/硬件指令、无循环回跳），体量上限只用来排除
+    # 「大内核里顺带出现一次 CPUID」的情况，因此放宽到 HW_PROBE_MAX_LINES。
+    if (
+        HW_PROBE_RE.search(txt)
+        and not has_vec_or_hw
+        and not has_backward_branch
+        and line_count <= HW_PROBE_MAX_LINES
+    ):
         return "hw-probe"
     if line_count <= 60 and isa_tags == ["SCALAR"] and not has_backward_branch:
         return "runtime-stub"
     return "compute-kernel"
+
+
+def _symbol_leaf(sym: str) -> str:
+    """`·pkg·func` / `pkg.func` / `·func` -> `func`."""
+    return re.split(r"[·.]", str(sym))[-1].strip()
+
+
+def non_amd64_go_impl(
+    project_root: Path,
+    rel: str,
+    pkg_go_info: Optional[List[Tuple[str, List[str]]]],
+    text_syms: List[str],
+) -> List[str]:
+    """同包内带 `!amd64` 标签且声明了同名函数的 Go 文件，作为 hw-probe 目标 `na` 的证据。"""
+    names = {_symbol_leaf(s) for s in text_syms if _symbol_leaf(s)}
+    if not names or not pkg_go_info:
+        return []
+    pkg_dir = (project_root / rel).parent
+    found: List[str] = []
+    for go_name, go_tags in pkg_go_info:
+        if "!amd64" not in " ".join(go_tags):
+            continue
+        try:
+            txt = (pkg_dir / go_name).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if any(re.search(rf"(?m)^func\s+{re.escape(name)}\s*\(", txt) for name in names):
+            found.append(go_name)
+    return sorted(set(found))
 
 
 def run_cmd(argv: List[str], timeout: int = 10) -> Tuple[int, str]:
@@ -697,6 +735,9 @@ def scan_asm_file(
 
     has_go_fallback = bool(go_fallback_files)
     kernel_kind = classify_asm_kernel(txt, len(lines), isa_tags) if arch_hint == "amd64" else "other"
+    non_amd64_impl: List[str] = []
+    if kernel_kind == "hw-probe" and project_root is not None:
+        non_amd64_impl = non_amd64_go_impl(project_root, rel, pkg_go_info, text_syms)
 
     upstream_c: Optional[Dict[str, Any]] = None
     if arch_hint == "amd64" and project_root is not None and sniff_asm_upstream_c is not None:
@@ -737,6 +778,7 @@ def scan_asm_file(
         "go_fallback_files": sorted(go_fallback_files),
         "pkg_benchmarks": sorted(set(pkg_benchmarks or [])),
         "kernel_kind": kernel_kind,
+        "non_amd64_go_impl": non_amd64_impl,
         "negative_tags_in_pkg": neg_tags_pkg,
         "is_generated": is_generated,
         "generated_by": generated_by,
