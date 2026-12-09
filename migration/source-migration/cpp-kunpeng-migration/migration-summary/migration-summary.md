@@ -50,7 +50,7 @@ migration-state.json 中：`timeline[]` 按阶段原编号 1-6 记录全部阶�
 2. **fix_history.txt**：读取阶段 5 每次修复的文件路径、修改范围、根因描述
 3. **DevKit 扫描报告**：读取 `$WORK_DIR/reports/devkit-*/` 中的扫描结果，获取阶段 4 源码修改记录
 4. **dependency-analysis 报告**：读取阶段 2 报告中的依赖切换记录（WORKSPACE、BUILD 等构建配置文件修改）
-5. **Affinity Analyze 报告**：执行 `python3 "$SKILL_DIR/affinity-analyze/scripts/affinity_report.py" summary "$WORK_DIR/reports/affinity-analyze/affinity_report.json"`，读取阶段 4.1.5 专项分析的执行状态和各条目的实际修改结果。只有输出中标为 `APPLIED` 的条目才计入修改文件清单，其修改点描述和修改原因取报告中该条目的 `suggested_action`、`modification_note` 和 `reason`；不得把"确认问题数"或"可自动修改数"当作已修改数。命令返回 `3`（报告不存在）时，专项分析记为"未执行"
+5. **Affinity Analyze 报告**：执行 `python3 "$SKILL_DIR/affinity-analysis/scripts/affinity_report.py" summary "$WORK_DIR/reports/affinity-analyze/affinity_report.json"`，读取阶段 4.1.6 专项分析的执行状态和各条目的实际修改结果。只有输出中标为 `APPLIED` 的条目才计入修改文件清单，其修改点描述和修改原因取报告中该条目的 `suggested_action`、`modification_note` 和 `reason`；不得把"确认问题数"或"可自动修改数"当作已修改数。命令返回 `3`（报告不存在）时，专项分析记为"未执行"
 
 输出到报告的"修改文件清单"表格：
 
@@ -121,7 +121,7 @@ patch 文件保存到：`$WORK_DIR/output/migration.patch`
 | 阶段 2 依赖报告 | 需手动确认的依赖、无法自动探测 ARM 兼容性的私有库 |
 | 阶段 3 用户决策 | 用户选择"跳过"的依赖及降级方案、用户确认切换的分支 |
 | 阶段 4 DevKit 报告 | 仍有潜在风险但未修改的扫描项、需人工验证的适配点 |
-| 阶段 4 Affinity Analyze 报告 | 执行状态（完成 / 部分完成 / 失败 / 未执行）及未完成的专项；待用户确认的结构性修改（`PENDING_USER_CONFIRMATION`）；修改失败或跳过的条目；疑似待确认条目；CacheLine 位置清单及平台差异提示（见 `affinity_report.md`）；尚未在目标机验证的条目 |
+| 阶段 4 Affinity Analyze 报告 | 执行状态（完成 / 部分完成 / 失败 / 未执行）及未完成的专项；待用户确认的结构性修改（`PENDING_USER_CONFIRMATION`）；修改失败或跳过的条目；疑似待确认条目；CacheLine 清单入口和提示（按 `cacheline_state` 处理，见第 6 节）；尚未在目标机验证的条目 |
 | 阶段 5 编译日志 | x86 双架构兼容性验证提示、编译尝试次数 |
 | `$WORK_DIR/reports/agent_free_replacements.txt` | agent 主动发现/推理替换的符号清单（原符号 → 替换 → 证据级别：头文件原型或语义推理），供用户复核替换正确性 |
 | `$WORK_DIR/reports/no_replacement.txt` | 无对应实现而宏隔离保留/降级/禁用的功能点清单（位置、类型、处置方式），供用户事后审计降级功能 |
@@ -135,6 +135,7 @@ patch 文件保存到：`$WORK_DIR/output/migration.patch`
 ### 建议关注
 - 建议在 x86 环境执行编译，验证迁移修改是否破坏原有 x86 兼容性
 - <依赖名> 的 ARM 兼容性未完全验证，建议在生产环境部署前进行完整功能测试
+- CacheLine 位置清单（共 <N> 处，见 affinity_report.md 第四节）：<cacheline_hint>
 - <文件名> 中的 <函数名> 使用标量退化替代 SIMD，性能可能下降，建议后续优化为 NEON 实现
 - <N> 处替换来自 agent 主动发现（头文件原型）或语义推理（明细见 agent_free_replacements.txt），建议人工复核替换正确性
 - <M> 处功能因 KML/鲲鹏无对应实现而宏隔离保留或降级（明细见 no_replacement.txt），建议人工确认降级功能是否影响业务
@@ -157,14 +158,29 @@ patch 文件保存到：`$WORK_DIR/output/migration.patch`
 | 2 依赖分析 | 依赖总数、命中免检清单数、待确认数 | `$WORK_DIR/reports/dependency_analysis_<项目名>.md` + `stage_2_pending_items.md` + `stage_2_switch_list.md` |
 | 3 用户确认 | 确认项数、切换依赖数 | `$WORK_DIR/reports/user_decisions.txt` + `stage_2_switch_list.md` |
 | 4 源码迁移扫描 | 扫描问题数、已修复数、按类型分布 | `$WORK_DIR/reports/devkit_summary.json`（`categories` 字段）+ `source_changes.txt` |
-| 4 专项分析（Affinity Analyze） | 执行状态；三类问题各自的确认 / 疑似 / 排除数；实际已修改数、修改失败数、待用户确认数；CacheLine 位置条数 | `affinity_report.py summary` 的输出（数据源为 `$WORK_DIR/reports/affinity-analyze/affinity_report.json`） |
+| 4 专项分析（Affinity Analyze） | 执行状态；三类问题各自的确认 / 疑似 / 排除数；实际已修改数、修改失败数、待用户确认数；CacheLine 清单条数（`cacheline_listed`）及目标机缓存行状态（`cacheline_state`） | `affinity_report.py summary` 的输出（数据源为 `$WORK_DIR/reports/affinity-analyze/affinity_report.json`） |
 | 5 编译验证 | 编译尝试次数、修复错误数、最终结果 | `$WORK_DIR/reports/fix_history.txt`（尝试次数=条目数）+ `build_summary.txt`（最终结果） |
 
 > 若某来源文件缺失，可同时基于本次迁移上下文（各阶段已读报告与对话记录）补充，但不得编造数据；上下文也无法确认时再标注"未执行"。
 
 在「迁移过程摘要」中补充亲和结果。读取 4.1.6 的误报处置、`reports/*_fix_list.txt` 和阶段 5 的 `reports/affinity-verification.md`。收敛成功后可引用 `devkit_summary.json` 中的亲和计数（位于 `categories` 或 `enhancement_counters`），与 DevKit 原始扫描统计分开。跨阶段的同一改动只计一次，已修改与已验证分别记录。
 
-对齐专项使用 `python3 "$SKILL_DIR/affinity-analysis/scripts/affinity_report.py" summary "$WORK_DIR/reports/affinity-analyze/affinity_report.json"` 读取摘要。链接 Markdown 报告里的 CacheLine 位置、候选与待确认项，未执行、部分完成或校验失败按实际状态说明。在「建议关注」中列出尚未闭环的专项，包括待补验证的架构。
+对齐专项使用 `python3 "$SKILL_DIR/affinity-analysis/scripts/affinity_report.py" summary "$WORK_DIR/reports/affinity-analyze/affinity_report.json"` 读取摘要。未执行、部分完成或校验失败按实际状态说明。在「建议关注」中列出尚未闭环的专项，包括待补验证的架构。
+
+`report_md` 给出人读报告 `$WORK_DIR/reports/affinity-analyze/affinity_report.md` 的路径。输出 `none` 表示 Markdown 尚未生成，`report_md_consistent=no` 表示它与 JSON 不一致；两种情况都先执行 `python3 "$SKILL_DIR/affinity-analysis/scripts/affinity_report.py" md "$WORK_DIR/reports/affinity-analyze/affinity_report.json"`，再链接报告。
+
+CacheLine 位置清单的入口按 `cacheline_state` 处理：提示语原样取 `cacheline_hint`，位置明细以 Markdown 报告第四节为准，不另行改写，也不逐项生成调优评估。
+
+| `cacheline_state` | 「迁移过程摘要」 | 「建议关注」 |
+| --- | --- | --- |
+| `difference`，且 `cacheline_listed>0` | 写清单条数 | 放清单入口和提示：`CacheLine 位置清单（共 N 处，见 affinity_report.md 第四节）：<cacheline_hint>` |
+| `difference`，且 `cacheline_listed=0` | 写"未发现固定 64B 用途" | 不列 |
+| `no_difference` | 写"目标机三级缓存行均为 64B，无差异" | 不放清单入口 |
+| `incomplete`，且 `cacheline_hint` 非空 | 写"目标机缓存行信息不完整" | 只写 `<cacheline_hint>`，不展开位置 |
+| `incomplete`，且 `cacheline_hint` 为空、`cacheline_fixed64>0` | 写"目标机缓存行无 128B 层级" | 不列 |
+| `incomplete`，且 `cacheline_hint` 为空、`cacheline_fixed64=0` | 写"未发现固定 64B 用途" | 不列 |
+
+`cacheline_fixed64` 对未逐条记录字节数的 1.2 历史报告输出 `unknown`：此时 `cacheline_hint` 非空，按"`incomplete`，且 `cacheline_hint` 非空"一行处理，实际展示条数为 0。
 
 ---
 
@@ -236,5 +252,6 @@ $WORK_DIR/output/migration_summary_report.md
 - [ ] patch 文件已生成（排除二进制文件），保存到 `$WORK_DIR/output/migration.patch`
 - [ ] 二进制文件改动清单已记录到 `$WORK_DIR/reports/binary_changes.txt`
 - [ ] 编译产物路径与编译命令/脚本已收集（编译产物按构建系统取成功那次；编译命令/脚本优先从上下文取，上下文无则从编译日志取）
+- [ ] CacheLine 清单入口和提示与 `affinity_report.md` 第四节一致（按 `cacheline_state` 处理，`report_md_consistent=yes`）
 - [ ] 总结报告已生成并保存到 `$WORK_DIR/output/migration_summary_report.md`
 - [ ] 已按「输出要求」（第8节）向用户输出最终回复：状态 / 各阶段时长 / 产物 / 修改统计 / 建议关注 / 本次迁移产出

@@ -18,9 +18,9 @@
 
 | 规则编号 | 问题 | 细则 | 本步骤之后的处理 |
 | --- | --- | --- | --- |
-| `PORT-PAGESIZE-001` | 页大小硬编码 | [references/r1-pagesize.md](references/r1-pagesize.md) | 满足修改准入的条目由 4.2.8 修改 |
-| `PORT-CACHELINE-004` | CacheLine 大小硬编码 | [references/r2-cacheline.md](references/r2-cacheline.md) | 不修改源码，只输出位置清单和风险提示 |
-| `PORT-PACKED-005` | packed 结构体与原子操作混用 | [references/r3-packed-atomic.md](references/r3-packed-atomic.md) | 方案 A 满足准入时由 4.2.8 修改；方案 B 只输出建议，等用户批准 |
+| `PORT-PAGESIZE-001` | 页大小硬编码 | [r1-pagesize.md](r1-pagesize.md) | 满足修改准入的条目由 4.2.8 修改 |
+| `PORT-CACHELINE-004` | CacheLine 大小硬编码 | [r2-cacheline.md](r2-cacheline.md) | 不修改源码；目标机实测有 128B 时展示固定 64B 位置清单和提示 |
+| `PORT-PACKED-005` | packed 结构体与原子操作混用 | [r3-packed-atomic.md](r3-packed-atomic.md) | 方案 A 满足准入时由 4.2.8 修改；方案 B 只输出建议，等用户批准 |
 
 三个专项各用各的规则判定，互不套用。
 
@@ -33,6 +33,26 @@
 用户单独要求执行本文档（不在迁移流程内）时，第 1、2 条不适用；调用方在请求中明确指定了报告或输出目录时，以调用方的指定为准，本文档中的 `$AA_DIR` 相应替换为该目录。
 
 ## 3. 执行步骤
+
+### 3.0 采集目标机缓存行参数
+
+在运行本流程的目标机上执行 [r2-cacheline.md](r2-cacheline.md) 第 3 节的查询命令：
+
+```bash
+for d in /sys/devices/system/cpu/cpu0/cache/index*; do
+  echo "L$(cat "$d/level") $(cat "$d/type") line=$(cat "$d/coherency_line_size")"
+done
+```
+
+- 命令读取各级缓存的 `level`、`type`、`coherency_line_size`。每层取 Data 或 Unified 一类（Instruction 不计），按 L1、L2、L3 记录实际字节数；同一层有多个 index 时取一个，读不到的层级保留为未知。
+- 3.3 把读数填入报告的 `target_cache` 字段：`status` 按三级读全（`collected`）、只读到部分层级（`partial`）、一层都没读到（`unavailable`）填写；`missing_levels` 列未取得的层级；`raw` 原样粘贴命令输出；`collected_at` 写执行命令的时间（带时区的 ISO 8601）；`source` 写 `sysfs`。
+- 命令执行失败或没有读到任何层级时不中止本步骤：报告的 `target_cache` 按下面的内容填写，CacheLine 清单按"信息不完整"展示。
+
+  ```json
+  {"status": "unavailable", "source": "none", "collected_at": "<带时区的 ISO 8601 时间>", "levels": [], "missing_levels": [1, 2, 3], "raw": ""}
+  ```
+
+- 本步骤只读系统信息，不修改 `PROJECT_ROOT`。
 
 ### 3.1 收集候选
 
@@ -83,12 +103,12 @@ bash "$SKILL_DIR/scripts/collect_candidates.sh" \
 
 ### 3.3 生成报告
 
-写出两个文件：
+先写出机读报告，人读报告在 3.4 由脚本从 JSON 渲染：
 
 | 文件 | 说明 |
 | --- | --- |
-| `$AA_DIR/affinity_report.json` | 机读报告。字段以 [assets/affinity-report-schema.json](../assets/affinity-report-schema.json) 为唯一依据，所有字段必填，不得增删 |
-| `$AA_DIR/affinity_report.md` | 人读报告，按 [assets/affinity-report-template.md](../assets/affinity-report-template.md) 填写，内容必须与 JSON 一致 |
+| `$AA_DIR/affinity_report.json` | 机读报告。`schema_version` 写 `1.3`，字段以 [assets/affinity-report-schema.json](../assets/affinity-report-schema.json) 为唯一依据，所有字段必填，不得增删 |
+| `$AA_DIR/affinity_report.md` | 人读报告。结构对应 [assets/affinity-report-template.md](../assets/affinity-report-template.md)，用 `affinity_report.py md` 从 JSON 渲染，不手工填写 |
 
 填写规则：
 
@@ -97,7 +117,8 @@ bash "$SKILL_DIR/scripts/collect_candidates.sh" \
 - `impact_locations`：这条结果在实际源码中需要改变的位置，每项 `{file, line}`，`confirmed` 至少 1 项。它用来回答"跟着这条结论，4.2.7 和 4.2.8 要动哪些行"，不是证据罗列：定义点、使用点、被调用的封装实现都算。
 - `scan_coverage`：把 `candidates/scan_coverage.json` 中 `scan_coverage` 的全部字段原样抄进报告（`files_found`、`files_read`、`files_failed`、`unreadable_files`、`grep_errors`、`coverage_complete`、`excluded_dirs` 及各专项计数），不得改写；脚本顶层的 `execution_status` 不抄。
 - `generated_at`：带时区的 ISO 8601 时间，如 `2026-11-15T10:00:00+08:00`。`project_root`：`PROJECT_ROOT` 的绝对路径。
-- `l3_128b_requested`：用户在迁移请求中明确提出要针对 L3/128B 做性能优化时为 `true`，否则为 `false`。不得根据机型或源码内容自行推断。
+- `target_cache`：按 3.0 的实测读数逐项填写，各键的含义见 3.0。
+- `cacheline_locations` 每项的 `assumed_size`：源码在该位置写死并当作缓存行使用的字节数。位置清单的展示规则见 [r2-cacheline.md](r2-cacheline.md) 第 8 节；用户在迁移请求中明确提出 L3 调优时，同样只输出位置清单，不逐项生成评估意见。
 - `summary`：由 `findings` 统计得出，不手填。
 - 各状态字段的初始值按下表填写：
 
@@ -117,26 +138,32 @@ bash "$SKILL_DIR/scripts/collect_candidates.sh" \
 
 方案 B 在上表里停在 `pending` + `deferred`：本步骤不发起用户确认，也不等待。批准与拒绝由人在会话中完成，命令见第 6 节。
 
-### 3.4 校验报告
+### 3.4 校验报告并生成人读报告
+
+按顺序执行三条命令：先单独校验 JSON，再生成 Markdown，最后核对两份报告。
 
 ```bash
-python3 "$SKILL_DIR/scripts/affinity_report.py" check "$AA_DIR/affinity_report.json"
+python3 "$SKILL_DIR/scripts/affinity_report.py" check "$AA_DIR/affinity_report.json" --no-md-check
+python3 "$SKILL_DIR/scripts/affinity_report.py" md "$AA_DIR/affinity_report.json"
+python3 "$SKILL_DIR/scripts/affinity_report.py" md "$AA_DIR/affinity_report.json" --check
 ```
 
-Schema 与脚本重叠的约束两者都强制；汇总计数、交叉引用、路径真实位置这类 Schema 无法表达的约束只由脚本强制，因此报告必须通过 `check`，不能只通过 Schema 校验。
+Schema 与脚本重叠的约束两者都强制；汇总计数、交叉引用、路径真实位置、人读报告与 JSON 是否一致这类 Schema 无法表达的约束只由脚本强制，因此报告必须通过 `check`，不能只通过 Schema 校验。
 
-- 退出码 `0`：报告合规，进入 3.5。
-- 退出码 `1`：按输出的违规项修正报告后重新校验，最多重试 2 次；仍不通过时按第 5 节"整体失败"处理。
-- 退出码 `2`：文件不可读或不是合法 JSON，按"整体失败"处理。
+- 第一条只校验 JSON。退出码 `0` 报告合规，执行第二条；`1` 按输出的违规项修正报告后重新校验，最多重试 2 次；`2` 文件不可读或不是合法 JSON。仍不通过时按第 5 节"整体失败"处理。
+- 第二条从通过校验的 JSON 渲染 `affinity_report.md`，同目录已有旧文件时覆盖。
+- 第三条只读核对 Markdown 与 JSON。退出码 `0` 一致，进入 3.5；`1` 不一致时重新执行第二条后再核对。
 
-校验内容包括字段完整性和以下约束：R2 不得标记为可修改；`suspect`、`excluded` 不得标记为可修改；`confirmed` 必须有至少 1 处影响位置并标记需目标机确认；方案 B 必须等待用户确认且不得自动修改；`pending`/`applied`/`approved` 等状态的组合必须自洽；已修改条目必须有修改授权和 `modified_files`；汇总数与明细一致；每条 R2 `confirmed` 至少对应一条 CacheLine 位置；覆盖计数自洽（`files_read + files_failed = files_found`、`coverage_complete` 与失败数一致）；全部路径都位于 `PROJECT_ROOT` 内且不含 `..`。
+同目录存在 `affinity_report.md` 时，不带 `--no-md-check` 的 `check` 会同时核对两份报告；只有 JSON 的历史报告仍可单独校验。
+
+校验内容包括字段完整性和以下约束：R2 不得标记为可修改；`suspect`、`excluded` 不得标记为可修改；`confirmed` 必须有至少 1 处影响位置并标记需目标机确认；方案 B 必须等待用户确认且不得自动修改；`pending`/`applied`/`approved` 等状态的组合必须自洽；已修改条目必须有修改授权和 `modified_files`；汇总数与明细一致；每条 R2 `confirmed` 至少对应一条 CacheLine 位置；目标机缓存行实测记录的字段和取值合法，状态与已读层级、缺层集合一致；覆盖计数自洽（`files_read + files_failed = files_found`、`coverage_complete` 与失败数一致）；全部路径都位于 `PROJECT_ROOT` 内且不含 `..`。
 
 ### 3.5 输出摘要
 
 向 stdout 输出一行 JSON：
 
 ```json
-{"execution_status":"<completed|partial|failed>","rules_failed":[],"confirmed":0,"suspect":0,"excluded":0,"auto_modifiable":0,"pending_user_confirmation":0,"cacheline_locations":0,"report_json":"<绝对路径>","report_md":"<绝对路径>"}
+{"execution_status":"<completed|partial|failed>","rules_failed":[],"confirmed":0,"suspect":0,"excluded":0,"auto_modifiable":0,"pending_user_confirmation":0,"cacheline_locations":0,"cacheline_state":"<difference|no_difference|incomplete>","report_json":"<绝对路径>","report_md":"<绝对路径>"}
 ```
 
 `failed` 时改为 `{"execution_status":"failed","error":"<原因>"}`。
@@ -168,7 +195,7 @@ Schema 与脚本重叠的约束两者都强制；汇总计数、交叉引用、�
 | --- | --- |
 | `source-migration-scan.md` 4.2.7 | 报告中 `confirmed` 条目及其 `impact_locations`，以及 R2 的 `cacheline_locations` 清单。这四类位置由专项结论决定如何处理，4.2.7 不再独立修改；按 4.2.7 的四情形表执行 |
 | `source-migration-scan.md` 4.2.8 | `auto_modifiable=true` 且 `modification_status=not_started` 的条目（方案 A 与 R1），以及 `fix_plan=r3_plan_b`、`confirmation_status=approved`、`modification_status=not_started` 的条目（用户已批准、尚未执行的方案 B）。修改后用 `affinity_report.py set` 回写实际结果 |
-| 阶段 6 | `python3 "$SKILL_DIR/scripts/affinity_report.py" summary "$AA_DIR/affinity_report.json"` 的输出，以及 `affinity_report.md` 中的 CacheLine 位置清单和待用户确认条目 |
+| 阶段 6 | `python3 "$SKILL_DIR/scripts/affinity_report.py" summary "$AA_DIR/affinity_report.json"` 的输出：`cacheline_state`、`cacheline_listed`、`cacheline_hint` 决定 CacheLine 清单入口怎样展示，`report_md`、`report_md_consistent` 指向人读报告；位置明细在 `affinity_report.md` 第四节 |
 
 `summary` 的退出码：`0` 正常输出摘要；`1` 报告存在违规（输出 `execution_status=invalid` 和违规条数）；`2` 报告不可读；`3` 报告不存在（输出 `execution_status=not_executed`）。只有 `0` 时摘要可以作为专项结果引用；`1`/`2`/`3` 都必须原样转述，不得解释为零问题。
 
@@ -195,6 +222,8 @@ python3 "$SKILL_DIR/scripts/affinity_report.py" reject  "$AA_DIR/affinity_report
 
 命令在写入前重新校验整份报告，违反约束的更新会被拒绝并返回退出码 `1`（例如把 R2 条目、未获批准的方案 B 标记为已修改，把 `pending` 直接改成 `applied`，或重复批准）。被拒绝时不得改用其他方式改写报告。
 
+写入成功后，同目录已有 `affinity_report.md` 时，`set`、`approve`、`reject` 会自动重新渲染该文件，加 `--no-md-sync` 可关闭。Markdown 缺失时随时执行 `affinity_report.py md "$AA_DIR/affinity_report.json"` 生成，再用 `md --check` 或 `check` 校验一致性。
+
 ## 7. 禁止事项
 
 - 不修改 `PROJECT_ROOT` 中的任何文件，不修改 DevKit 扫描报告。
@@ -202,13 +231,3 @@ python3 "$SKILL_DIR/scripts/affinity_report.py" reject  "$AA_DIR/affinity_report
 - 不把 R2 条目标记为可修改，不输出把 64 改成 128 的补丁或建议。
 - 不把 `memcpy`、普通赋值当作原子操作的替代方案写进建议。
 - 不把没有在目标机上实际执行的结果写成"已验证"或"通过"。
-
-## 8. 模块自检
-
-修改本模块的脚本、Schema、细则或夹具后，在任意装有 `gcc`、`g++`、`python3` 的 Linux 上运行：
-
-```bash
-bash "$SKILL_DIR/scripts/verify_fixtures.sh"
-```
-
-它校验夹具能否编译、候选分级是否符合 `$SKILL_DIR/assets/test-fixtures/expected.json`、报告校验脚本和 Schema 是否接受合规样例并拒绝违规样例。语义判定的验收方法是：把 `$SKILL_DIR/assets/test-fixtures/` 下的 `r1`、`r2`、`r3` 各当作一个项目执行本文档，再把实际结论与 `expected.json` 的 `verdicts` 逐条比对。两者不一致时修正细则或判定过程，不得修改期望值来迁就结果。

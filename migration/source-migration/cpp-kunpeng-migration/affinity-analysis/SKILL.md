@@ -20,7 +20,7 @@ metadata:
 | 并发内存 | PORT-MEMORDER-002 | 无锁队列发布/观察同步缺失 | §5.5、§6.4 |
 | 并发内存 | SAFE-DOUBLEFREE-002 / SAFE-UAF-003 / SAFE-DANGLING-001 | 双重释放 / 释放后使用 / 持久句柄残留 | §5.6、§6.5 |
 | 性能对齐 | PORT-PAGESIZE-001 | 页大小硬编码（4096/0x1000/4095 掩码用于 mmap 等） | [references/affinity-analyze.md](references/affinity-analyze.md)、[references/r1-pagesize.md](references/r1-pagesize.md) |
-| 性能对齐 | PORT-CACHELINE-004 | CacheLine 大小硬编码（64/128 用于 alignas、填充、步长；只出位置清单） | [references/r2-cacheline.md](references/r2-cacheline.md) |
+| 性能对齐 | PORT-CACHELINE-004 | CacheLine 大小硬编码（固定值用于 alignas、填充、步长；目标机任一级实测为 128B 且源码有固定 64B 命中时展示位置清单和提示） | [references/r2-cacheline.md](references/r2-cacheline.md) |
 | 性能对齐 | PORT-PACKED-005 | packed 结构体与原子操作混用（方案 A 自动改 / 方案 B 待用户批准） | [references/r3-packed-atomic.md](references/r3-packed-atomic.md) |
 
 性能对齐组的执行流程见 [对齐专项分析](references/affinity-analyze.md)，具体判据见上表，报告格式见 [Schema](assets/affinity-report-schema.json) 和 [模板](assets/affinity-report-template.md)。
@@ -84,15 +84,19 @@ M6 记录与收敛：fix_history.txt + finalize.py 统一校验（auto-fix 仅�
 
 ```text
 P1 前置：确定 PROJECT_ROOT / WORK_DIR（AA_DIR），$SKILL_DIR 即本 Skill 根目录（scripts/、assets/、references/ 与另两组共用同级）
-P2 候选收集：bash $SKILL_DIR/scripts/collect_candidates.sh
+P2 目标机缓存行与候选收集：
+   在目标机执行 references/r2-cacheline.md 第 3 节的查询命令（读 L1/L2/L3 实测缓存行，
+   读不到的层级保留为未知，按 affinity-analyze.md 3.0 填入报告 target_cache）
+   bash $SKILL_DIR/scripts/collect_candidates.sh
    → 输出各专项的候选位置统计（R1/R2/R3），文件读取受限、只输出统计不产出文件
 P3 逐专项判定：按 r1-pagesize / r2-cacheline / r3-packed-atomic 细则
-   → R1 按情形表定 auto_modifiable；R2 只标 confirmed（必须带 cacheline_locations）；
+   → R1 按情形表定 auto_modifiable；R2 只标 confirmed（必须带 cacheline_locations，逐条记录 assumed_size）；
      R3 判定方案 A（自动可改）/方案 B（需用户批准）
-P4 生成报告：按 assets/affinity-report-schema.json 写 AA_DIR/affinity_report.json + affinity_report.md
-   → python3 scripts/affinity_report.py check（Schema 与脚本双重校验）
+P4 生成报告：按 assets/affinity-report-schema.json（1.3）写 AA_DIR/affinity_report.json
+   → python3 scripts/affinity_report.py check --no-md-check → md → md --check
+     （先校验 JSON，再渲染 affinity_report.md，最后核对两份报告）
 P5 摘要与回写：affinity_report.py summary 输出一行 JSON 摘要；
-   修改动作（R1 与方案 A、已批准的方案 B）执行后用 affinity_report.py set 回写，
+   修改动作（R1 与方案 A、已批准的方案 B）执行后用 affinity_report.py set 回写（同目录已有 Markdown 时自动刷新），
    方案 B 经 approve/reject 由用户表态
 ```
 
@@ -107,8 +111,7 @@ P5 摘要与回写：affinity_report.py summary 输出一行 JSON 摘要；
 | scan_memaffinity.py | `python3 scripts/scan_memaffinity.py --project-root <DIR> --work-dir <DIR> [--out <FILE>]` | `reports/memory-workset.json` | 0 成功；1 参数错误 |
 | finalize.py | `python3 scripts/finalize.py --work-dir <DIR>` | `reports/{dualarch,errno,memory}_fix_list.txt`、更新 `devkit_summary.json` 与 status | 0 收敛通过；1 未判定或校验失败 |
 | scripts/collect_candidates.sh | `bash scripts/collect_candidates.sh <PROJECT_ROOT> <workdir>` | stdout 一行 JSON 候选统计（不产出文件） | 0 成功；2 用法错误 |
-| scripts/affinity_report.py | `python3 scripts/affinity_report.py check\|summary\|set\|approve\|reject <report.json> [...]` | 报告校验/摘要/状态回写 | 0 正常；1 违规或拒绝；2 不可读；3 不存在 |
-| scripts/verify_fixtures.sh | `bash scripts/verify_fixtures.sh` | 模块自检（夹具编译 + 判定比对 + Schema 正反例） | 0 全部通过；1 存在失败 |
+| scripts/affinity_report.py | `python3 scripts/affinity_report.py check\|md\|summary\|set\|approve\|reject <report.json> [...]` | 报告校验、Markdown 渲染与核对、摘要、状态回写 | 0 正常；1 违规、不一致或拒绝；2 不可读；3 不存在 |
 
 脚本均输出一行 JSON 摘要到 stdout；工作集默认落盘 `$WORK_DIR/reports/`（`--out` 可覆盖）。性能对齐组脚本的具体用法与约束见 [references/affinity-analyze.md](references/affinity-analyze.md)。
 
@@ -245,7 +248,7 @@ B4 是分支级判定（`func: null`、`line` 为 `#elif` 行号），与函数�
 | 专项 | 判定 | 修改边界 |
 |---|---|---|
 | R1 页大小 | 按用途逐条判 confirmed/suspect/excluded；按 r1 细则情形表定 `auto_modifiable` | 替换为 `sysconf(_SC_PAGESIZE)`/`getpagesize()`；掩码/对齐运算改用 `(v + mask) & ~mask` 通用式；含义非页大小时 excluded |
-| R2 CacheLine | 只标 confirmed（必须带 ≥1 处 `cacheline_locations`），**不得标记可修改** | 不出补丁、不给 64→128 的建议；位置清单交目标机验证后由用户处理 |
+| R2 CacheLine | 只标 confirmed（必须带 ≥1 处 `cacheline_locations`），**不得标记可修改** | 不出补丁、不给 64→128 的建议、不逐项生成调优评估；目标机任一级实测为 128B 且源码有固定 64B 命中时展示位置清单和一句提示，是否调整由用户结合实际负载处理 |
 | R3 packed+原子 | 方案 A（去 packed 恢复自然对齐）或方案 B（分离 packed 线格式和对齐的运行时结构） | 方案 A 满足准入后可修改并编译复扫。方案 B 经 `approve` 后才能修改并标记 applied |
 
 完整情形表、禁止替代方案（不得用 memcpy/普通赋值替代原子操作）与失败处理见 [references/affinity-analyze.md](references/affinity-analyze.md) 与 [references/](references/affinity-analyze.md) 下 r1~r3 细则。本组修改留痕走 `affinity_report.py set` 回写报告，不写 fix_history.txt。
@@ -302,7 +305,7 @@ decision 枚举：`auto-fix`（仅 A 档）/ `candidate`（B 档）/ `needs-cont
 
 ### 7.5 affinity_report.json（性能对齐组）
 
-报告结构以 [assets/affinity-report-schema.json](assets/affinity-report-schema.json)（版本 1.2）为准，由 `affinity_report.py check` 与 Schema 双重校验。要点：`finding_id` 前缀 AA-R1/R2/R3；R2 与 `suspect`/`excluded` 不得标记可修改；`confirmed` 必须带 ≥1 处 `impact_locations` 且 `needs_target_machine_confirmation=true`；方案 B 状态机 `pending → approved(user_approved) → applied`，未经 `approve` 不得 applied；已修改条目必须有修改授权与 `modified_files`；汇总计数与明细、`files_read + files_failed = files_found` 覆盖计数自洽；路径均在 PROJECT_ROOT 内且不含 `..`。状态回写一律经 `affinity_report.py set/approve/reject`，写入前重校验整份报告。
+报告结构以 [assets/affinity-report-schema.json](assets/affinity-report-schema.json)（当前版本 1.3；1.2 为历史报告，继续可读、可校验）为准，由 `affinity_report.py check` 与 Schema 双重校验。要点：`finding_id` 前缀 AA-R1/R2/R3；R2 与 `suspect`/`excluded` 不得标记可修改；`confirmed` 必须带 ≥1 处 `impact_locations` 且 `needs_target_machine_confirmation=true`；方案 B 状态机 `pending → approved(user_approved) → applied`，未经 `approve` 不得 applied；已修改条目必须有修改授权与 `modified_files`；汇总计数与明细、`files_read + files_failed = files_found` 覆盖计数自洽；路径均在 PROJECT_ROOT 内且不含 `..`。状态回写一律经 `affinity_report.py set/approve/reject`，写入前重校验整份报告。
 
 ## 8. 验证（工作区 affinity-validation/，不在本 Skill 目录内）
 
@@ -336,7 +339,7 @@ ASan 覆盖目标路径与正常清理；分配失败注入仅限契约可控的
 | excluded_files.txt | `$WORK_DIR/reports/` | 排除对象清单（含证据） |
 | dualarch_fix_list.txt / errno_fix_list.txt / memory_fix_list.txt | `$WORK_DIR/reports/` | finalize 结论清单（含校验） |
 | devkit_summary.json | `$WORK_DIR/reports/` | categories：DUALARCH_MISREPORT / STUB_COMPLETED / ERRNO_AUTO_FIXED / MEMORDER_FIXED / SAFETY_FIXED |
-| affinity_report.json / affinity_report.md | `$AA_DIR/` | 性能对齐组报告（Schema 1.2 + check 双重校验；含 cacheline_locations 与方案 B 状态机） |
+| affinity_report.json / affinity_report.md | `$AA_DIR/` | 性能对齐组报告（Schema 1.3 + check 双重校验；含目标机缓存行实测 target_cache、cacheline_locations 与方案 B 状态机；Markdown 由 `md` 从 JSON 渲染） |
 | user_decisions.txt / fix_history.txt | `$WORK_DIR/reports/` | 决策与修复留痕（性能对齐组经 affinity_report.py set/approve/reject 回写） |
 
 ## 10. 目录结构
@@ -345,8 +348,8 @@ ASan 覆盖目标路径与正常清理；分配失败注入仅限契约可控的
 affinity-analysis/
 ├── SKILL.md                       # 能力、流程、决策矩阵、schema
 ├── assets/
-│   ├── affinity-report-schema.json # 性能对齐组报告 Schema 1.2
-│   └── affinity-report-template.md # 性能对齐组人读报告模板（test-fixtures 未随交付提供）
+│   ├── affinity-report-schema.json # 性能对齐组报告 Schema 1.3（兼容历史 1.2）
+│   └── affinity-report-template.md # 性能对齐组人读报告模板
 ├── references/
 │   ├── affinity-analyze.md        # 性能对齐组执行流程、命令、状态机、失败处理
 │   ├── r1-pagesize.md             # 页大小细则
@@ -360,8 +363,7 @@ affinity-analysis/
 │   ├── scan_memaffinity.py        # 并发内存检测 → memory-workset.json
 │   ├── finalize.py                # 收敛校验 + 计数回写
 │   ├── collect_candidates.sh      # 性能对齐候选收集（只读，输出统计）
-│   ├── affinity_report.py         # 性能对齐报告校验/摘要/回写（check|summary|set|approve|reject）
-│   └── verify_fixtures.sh         # 性能对齐模块自检（需 test-fixtures）
+│   └── affinity_report.py         # 性能对齐报告校验/Markdown 渲染/摘要/回写（check|md|summary|set|approve|reject）
 ```
 
 外部验证资产（demo-project、evaluator、批量清单）位于工作区根目录 `affinity-validation/`，详见 §8。

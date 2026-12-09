@@ -2,16 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "affinity-report-schema.json",
   "title": "Affinity Analyze Report",
-  "description": "唯一字段契约（1.2）。业务约束与 scripts/affinity_report.py 的 V1~V12 逐条对应；路径逃逸、汇总计数、交叉引用等无法用 Schema 表达的部分只在脚本中校验。两者对同一输入必须给出相同结论。",
+  "description": "唯一字段契约（1.2 / 1.3）。1.2 为历史报告，1.3 为当前版本。业务约束与 scripts/affinity_report.py 的 V1~V12 逐条对应；路径逃逸、汇总计数、交叉引用等无法用 Schema 表达的部分只在脚本中校验。两者对同一输入必须给出相同结论。",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schema_version", "generated_at", "project_root", "execution_status", "error",
-    "rules_executed", "rules_failed", "l3_128b_requested", "scan_coverage",
+    "rules_executed", "rules_failed", "scan_coverage",
     "summary", "findings", "cacheline_locations"
   ],
   "properties": {
-    "schema_version": { "const": "1.2" },
+    "schema_version": { "enum": ["1.2", "1.3"] },
     "generated_at": { "type": "string", "minLength": 1 },
     "project_root": { "type": "string", "minLength": 1 },
     "execution_status": { "enum": ["completed", "partial", "failed"] },
@@ -19,6 +19,7 @@
     "rules_executed": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/rule" } },
     "rules_failed": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/rule" } },
     "l3_128b_requested": { "type": "boolean" },
+    "target_cache": { "$ref": "#/$defs/target_cache" },
     "scan_coverage": {
       "type": "object",
       "additionalProperties": false,
@@ -101,6 +102,42 @@
                 "evaluate_reason": { "minLength": 1 },
                 "impact_scope": { "minLength": 1 },
                 "suggested_direction": { "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "$comment": "V0：1.2 为历史报告，带旧调优开关和逐项评估字段，不带目标机实测和 assumed_size",
+      "if": { "properties": { "schema_version": { "const": "1.2" } } },
+      "then": {
+        "required": ["l3_128b_requested"],
+        "properties": {
+          "target_cache": false,
+          "cacheline_locations": {
+            "items": {
+              "required": ["evaluate_reason", "impact_scope", "suggested_direction"],
+              "properties": { "assumed_size": false }
+            }
+          }
+        }
+      }
+    },
+    {
+      "$comment": "V0：1.3 为当前版本，带目标机缓存行实测和 assumed_size，不再有旧调优开关和逐项评估字段",
+      "if": { "properties": { "schema_version": { "const": "1.3" } } },
+      "then": {
+        "required": ["target_cache"],
+        "properties": {
+          "l3_128b_requested": false,
+          "cacheline_locations": {
+            "items": {
+              "required": ["assumed_size"],
+              "properties": {
+                "evaluate_reason": false,
+                "impact_scope": false,
+                "suggested_direction": false
               }
             }
           }
@@ -331,7 +368,7 @@
       "additionalProperties": false,
       "required": [
         "finding_id", "file", "line", "symbol", "current_usage", "usage_form",
-        "related_refs", "evaluate_reason", "impact_scope", "suggested_direction"
+        "related_refs"
       ],
       "properties": {
         "finding_id": { "type": "string", "pattern": "^AA-R2-[0-9]{3,}$" },
@@ -341,10 +378,68 @@
         "current_usage": { "enum": ["alignas", "padding", "stride", "allocation", "other"] },
         "usage_form": { "enum": ["compile_time", "runtime"] },
         "related_refs": { "type": "array", "items": { "type": "string" } },
+        "assumed_size": { "type": "integer", "minimum": 1 },
         "evaluate_reason": { "type": "string" },
         "impact_scope": { "type": "string" },
         "suggested_direction": { "type": "string" }
       }
+    },
+    "cache_level": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["level", "type", "line_size"],
+      "properties": {
+        "level": { "type": "integer", "enum": [1, 2, 3] },
+        "type": { "enum": ["Data", "Unified"] },
+        "line_size": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "target_cache": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "source", "collected_at", "levels", "missing_levels", "raw"],
+      "properties": {
+        "status": { "enum": ["collected", "partial", "unavailable"] },
+        "source": { "enum": ["sysfs", "none"] },
+        "collected_at": { "type": "string", "minLength": 1 },
+        "levels": { "type": "array", "items": { "$ref": "#/$defs/cache_level" } },
+        "missing_levels": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "integer", "enum": [1, 2, 3] }
+        },
+        "raw": { "type": "string" }
+      },
+      "allOf": [
+        {
+          "$comment": "T2：状态与已读层级一致；缺层集合是否等于三级减去已读层级由脚本校验",
+          "if": { "properties": { "status": { "const": "unavailable" } } },
+          "then": {
+            "properties": {
+              "levels": { "maxItems": 0 },
+              "missing_levels": { "minItems": 3 }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "status": { "const": "partial" } } },
+          "then": {
+            "properties": {
+              "levels": { "minItems": 1, "maxItems": 2 },
+              "missing_levels": { "minItems": 1, "maxItems": 2 }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "status": { "const": "collected" } } },
+          "then": {
+            "properties": {
+              "levels": { "minItems": 3 },
+              "missing_levels": { "maxItems": 0 }
+            }
+          }
+        }
+      ]
     }
   }
 }

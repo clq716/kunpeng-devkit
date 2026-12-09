@@ -124,7 +124,7 @@ _Static_assert(offsetof(struct Header, seq) % _Alignof(uint32_t) == 0, "seq alig
 3. 用显式的解码函数把线格式字节转换到运行时结构，用显式的编码函数转换回去。原子字段先用原子读取取值，再编码写回。
 4. 写明运行时结构在什么时刻对其他线程可见；解码只能在可见之前进行。如果多个线程或进程仍然直接并发修改同一份线格式内存，拆分解决不了问题，需要另外设计同步方式。
 
-完整示例见 `$SKILL_DIR/assets/test-fixtures/r3/r3_tc05_fix_b_wire_runtime.c`，它可以编译并运行自检。
+完整示例见夹具目录中的 `r3/r3_tc05_fix_b_wire_runtime.c`（`test-fixtures` 为仓外回归资产，不随本模块交付），它可以编译并运行自检。
 
 方案 B 改变数据的访问方式，属于结构性修改，**不自动执行**：
 
@@ -157,7 +157,7 @@ _Static_assert(offsetof(struct Header, seq) % _Alignof(uint32_t) == 0, "seq alig
 
 ## 10. 目标机验证
 
-`$SKILL_DIR/assets/test-fixtures/target-demos/r3_tc06_packed_cas_demo.c` 按原始规则的正例重建（不是原始 ARM Demo 的源码）。用例已经把初始化与结果读取全部改成逐字节写入和 `memcmp`，CAS 前后只打印地址、不读成员值，所以一旦被 `SIGBUS` 终止，原因只能是 CAS 本身，不会混入初始化或结果打印的越界访问。
+夹具目录中的 `target-demos/r3_tc06_packed_cas_demo.c`（`test-fixtures` 为仓外回归资产，不随本模块交付）按原始规则的正例重建（不是原始 ARM Demo 的源码）。用例已经把初始化与结果读取全部改成逐字节写入和 `memcmp`，CAS 前后只打印地址、不读成员值，所以一旦被 `SIGBUS` 终止，原因只能是 CAS 本身，不会混入初始化或结果打印的越界访问。
 
 ```bash
 gcc -O0 r3_tc06_packed_cas_demo.c -o r3_demo

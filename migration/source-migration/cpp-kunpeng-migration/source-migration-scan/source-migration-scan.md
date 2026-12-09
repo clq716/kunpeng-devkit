@@ -235,7 +235,7 @@ DevKit 扫描和汇总完成后，由主 agent 读取 [affinity-analysis/SKILL.m
      --out "$WORK_DIR/reports/dualarch-pre-workset.json"
    ```
 
-2. **内存及数据对齐**：执行 [对齐专项分析](../affinity-analysis/references/affinity-analyze.md) 的只读流程。该文档所称的「阶段 4.1.5」在本主流程对应本节。将用户的排除目录传给候选收集命令，生成并校验 `$WORK_DIR/reports/affinity-analyze/affinity_report.json` 和对应 Markdown 报告。CacheLine 按现有规则仅列位置和风险。
+2. **内存及数据对齐**：执行 [对齐专项分析](../affinity-analysis/references/affinity-analyze.md) 的只读流程。该文档所称的「阶段 4.1.5」在本主流程对应本节。先采集目标机缓存行参数，再将用户的排除目录传给候选收集命令，按"单独校验 JSON → 生成 Markdown → 核对二者"的顺序产出 `$WORK_DIR/reports/affinity-analyze/affinity_report.json` 和对应 Markdown 报告。CacheLine 不修改源码：源码有按固定 64B 当作缓存行使用的位置、且目标机任一级实测为 128B 时，列出位置并附一句提示；三级查全且均为 64B 时不展示清单；其余情形不展示清单，层级不全时只写"暂不能判断是否存在差异"，不展开位置表。
 
 DevKit 即使零命中也执行本节与 4.2.8。某专项缺失或失败时，记录原因并跳过受影响的专项改动，保留常规迁移及其他可执行专项；缺失报告不能记作零命中。三个 Python 扫描器未提供用户排除目录参数，语义判定和改动仍须遵守用户范围，保留原始候选及排除处置记录。
 
@@ -583,7 +583,7 @@ void* buf = aligned_alloc(16, size);  // C11 标准，x86 和 ARM 均支持
 对于已完成常规适配的源码副本，设置 `AFFINITY_DIR="$SKILL_DIR/affinity-analysis"`，复用 [子模块入口](../affinity-analysis/SKILL.md) 的判定、分级和报告约定。按以下顺序执行：
 
 1. **跨架构与占位实现**：重新运行 `python3 "$AFFINITY_DIR/scripts/scan_dualarch.py" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR"`，使用默认 `reports/dualarch-workset.json`。在当前源码上复核前置误报结论，按 §5.3、§6.2 处理常规适配后剩余或新出现的 ARM 占位；保留没有可靠参考实现的待确认项。
-2. **内存及数据对齐**：在当前源码上重新核对 4.1.6 的有效报告与改动位置。按 [对齐分析 §6](../affinity-analysis/references/affinity-analyze.md#6-交给后续步骤的内容) 处理符合准入的页大小和 packed 原子条目，使用 `affinity_report.py set` 回写结果。packed 方案 B 只有逐项获得用户明确批准并经 `approve` 回写后才应用。未批准的条目保持待确认。
+2. **内存及数据对齐**：在当前源码上重新核对 4.1.6 的有效报告与改动位置。按 [对齐分析 §6](../affinity-analysis/references/affinity-analyze.md#6-交给后续步骤的内容) 处理符合准入的页大小和 packed 原子条目，使用 `affinity_report.py set` 回写结果（同目录已有 Markdown 报告时自动刷新）。packed 方案 B 只有逐项获得用户明确批准并经 `approve` 回写后才应用。未批准的条目保持待确认。
 3. **系统调用、内存序与指针生命周期**：在前述改动后执行以下命令，按子模块 S7、M2～M4 和 §6 逐项判定 errno/返回值候选及并发内存 A/B/C 分级，只应用规则允许的修改。
 
    ```bash
