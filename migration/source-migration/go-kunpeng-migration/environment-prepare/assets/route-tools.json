@@ -41,7 +41,8 @@
       "manual": ["cpp_skill"],
       "blockers": ["missing_cpp_skill"],
       "decision": "env_cpp_skill",
-      "decision_blocker": "missing_cpp_skill"
+      "decision_blocker": "missing_cpp_skill",
+      "decision_blockers": ["missing_cpp_skill", "native_c_delegation"]
     },
     "generator-avo": {
       "label": "avo 生成器路线",
@@ -55,9 +56,9 @@
     "generator-sonic-native": {
       "label": "Sonic Native 生成器路线",
       "status": "candidate",
-      "tools": [],
+      "tools": ["ai_migration"],
       "manual": ["sve_vl"],
-      "blockers": ["missing_asm2arm_toolchain", "missing_sve_vl"],
+      "blockers": ["missing_asm2arm_toolchain", "missing_sve_vl", "missing_ai_migration"],
       "decision": "generator_route",
       "decision_blocker": "generator_route_choice"
     },

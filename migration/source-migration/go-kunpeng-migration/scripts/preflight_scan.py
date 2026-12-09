@@ -772,6 +772,28 @@ def is_missing_arm64_accel_file(rel: str, txt: str, tags: List[str]) -> bool:
     return False
 
 
+def in_sonic_native_scope(rel: str) -> bool:
+    """路径或文件名表明属于 Sonic Native JIT/SL 生成链，仅凭路径判定，不读内容。"""
+    return "native_amd64" in rel or "/native/" in f"/{rel}" or "/loader/" in f"/{rel}"
+
+
+_X86_C_HEADER_RE = re.compile(
+    r"#\s*include\s*[<\"](?:immintrin|xmmintrin|emmintrin|smmintrin|tmmintrin|avxintrin|avx2intrin|wmmintrin|x86/)",
+    re.IGNORECASE,
+)
+_X86_C_INTRINSIC_RE = re.compile(r"\b(?:_mm(?:256|512)?_\w+|__m(?:128|256|512)\b)")
+_X86_C_ASM_RE = re.compile(r"\b(?:__asm__|__asm|asm\s+volatile)\b")
+
+
+def c_needs_arch_adaptation(text: str) -> bool:
+    """C/C++ 源码是否含 x86 专属构造（intrinsics 头、intrinsics 类型或内联汇编），需要源码级适配。"""
+    return bool(
+        _X86_C_HEADER_RE.search(text)
+        or _X86_C_INTRINSIC_RE.search(text)
+        or _X86_C_ASM_RE.search(text)
+    )
+
+
 def scan_project(
     project_root: Path,
     host: Optional[Dict[str, Any]] = None,
@@ -853,7 +875,7 @@ def scan_project(
 
         # Native loader heuristic (metadata/path/binding APIs only, never reads generated logic)
         if not sonic_native and (suf in (".go", ".c", ".mk", ".sh") or p.name in ("Makefile", "makefile")):
-            if "native_amd64" in rel or "/native/" in f"/{rel}" or "/loader/" in f"/{rel}":
+            if in_sonic_native_scope(rel):
                 if suf == ".go" and not p.name.endswith("_test.go"):
                     head_txt = p.read_text(encoding="utf-8", errors="ignore")[:4096]
                     if re.search(r"\b(?:WrapGoC|loader\.Load|loader\.CFunc)\b|asm2arm|asm2asm", head_txt):
@@ -963,7 +985,12 @@ def scan_project(
                     go_mod_ver_req = gv
         tools_ref["compat_go"] = select_compat_go(tools_ref.get("go_installations") or [], go_mod_ver_req)
 
+    sonic_native_asm_files: List[Dict[str, Any]] = []
     for p, rel, rel_dir in pending_asms:
+        if sonic_native and in_sonic_native_scope(rel):
+            # Sonic Native 作用域只登记路径与大小：不读内容，也不进通用 Plan 9 汇编流程
+            sonic_native_asm_files.append({"path": rel, "bytes": p.stat().st_size})
+            continue
         asm_files.append(
             scan_asm_file(
                 p,
@@ -993,6 +1020,16 @@ def scan_project(
             if rel_dir not in cgo_dirs and ("/native/" in f"/{rel}" or "/loader/" in f"/{rel}"):
                 sonic_native_c_files.add(rel)
 
+    # 含 x86 专属构造的 Sonic Native C 源需要源码级适配，阶段 3 决定是否委托 cpp-kunpeng-migration
+    sonic_native_c_adapt_files: List[str] = []
+    for rel in sorted(sonic_native_c_files):
+        try:
+            c_txt = (project_root / rel).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if c_needs_arch_adaptation(c_txt):
+            sonic_native_c_adapt_files.append(rel)
+
     standalone_cpp_files = [
         rel for rel, rel_dir in raw_c_cpp_files
         if rel_dir not in cgo_dirs and rel not in upstream_c_files and rel not in sonic_native_c_files
@@ -1009,6 +1046,8 @@ def scan_project(
     actionable_lines = sum(a["lines"] for a in actionable_amd64_asms)
     has_go_or_asm = (go_file_count > 0 or len(asm_files) > 0)
     has_c_code = bool(cgo_files) or bool(gnu_asm_files) or (bool(standalone_cpp_files) and has_go_or_asm)
+    # Sonic Native 生成链里的 C 源同样是 C 代码：需要 AI Migration Tool 扫描，但不产生 CGO 策略决策
+    ai_migration_required = has_c_code or bool(sonic_native_c_files)
     has_avo_arm64 = any(g.get("has_arm64_capability") for g in avo_generators)
 
     # Track classification: ANY actionable amd64 Plan 9 asm mandates ARM64 asm migration (no Go fallback)
@@ -1065,7 +1104,7 @@ def scan_project(
             is_arm_host = (not host_arch) or (host_arch in ("aarch64", "arm64"))
             if (is_arm_host and not tools.get("gcc")) or ((not is_arm_host) and not tools.get("aarch64_gcc")):
                 confirmation_blockers.append("missing_c_compiler")
-        if has_c_code and not tools.get("ai_migration"):
+        if ai_migration_required and not tools.get("ai_migration"):
             confirmation_blockers.append("missing_ai_migration")
         primary_build = str(build_sys.get("primary") or "")
         if primary_build in ("bazel", "blade", "make") and not tools.get(primary_build):
@@ -1074,8 +1113,10 @@ def scan_project(
             confirmation_blockers.append("missing_git")
         if not tools.get("file"):
             confirmation_blockers.append("missing_file")
-    if standalone_cpp_files and not ((host or {}).get("tools") or {}).get("cpp_migration_skill"):
+    if (standalone_cpp_files or sonic_native_c_adapt_files) and not ((host or {}).get("tools") or {}).get("cpp_migration_skill"):
         confirmation_blockers.append("missing_cpp_skill")
+    if sonic_native_c_adapt_files:
+        confirmation_blockers.append("native_c_delegation")
     if has_go_or_asm and not has_root_gomod and not has_root_gowork and len(business_gomods) >= 2:
         confirmation_blockers.append("multi_module_ambiguous")
     if has_c_code:
@@ -1092,6 +1133,7 @@ def scan_project(
         simd_count=len(simd_asms),
         cgo_files=cgo_files,
         standalone_cpp_files=standalone_cpp_files,
+        sonic_native_c_adapt_files=sonic_native_c_adapt_files,
         avo_generators=avo_generators,
         sonic_native=sonic_native,
         blockers=confirmation_blockers,
@@ -1113,6 +1155,7 @@ def scan_project(
             "standalone_cpp_files": standalone_cpp_files,
             "upstream_c_files": sorted(upstream_c_files),
             "sonic_native_c_files": sorted(sonic_native_c_files),
+            "sonic_native_c_adapt_files": sonic_native_c_adapt_files,
         },
         "generators": {
             "avo": avo_generators,
@@ -1127,6 +1170,7 @@ def scan_project(
             "simd_file_count": len(simd_asms),
             "total_amd64_lines": total_amd64_lines,
             "files": asm_files,
+            "sonic_native_asm_files": sorted(sonic_native_asm_files, key=lambda x: x["path"]),
         },
         "tests": scan_tests(project_root, testdata_dirs),
         "build_tags": {
@@ -1140,7 +1184,7 @@ def scan_project(
             "recommended_track": recommended_track,
             "reason": track_reason,
             "involved_routes": involved_routes,
-            "ai_migration_required": has_c_code,
+            "ai_migration_required": ai_migration_required,
             "has_actionable_amd64_asm": bool(actionable_amd64_asms),
             "actionable_amd64_asm_count": len(actionable_amd64_asms),
             "arm64_asm_policy": arm64_asm_policy,
@@ -1255,6 +1299,7 @@ def build_involved_routes(
     simd_count: int,
     cgo_files: List[Dict[str, Any]],
     standalone_cpp_files: List[str],
+    sonic_native_c_adapt_files: Optional[List[str]] = None,
     avo_generators: List[Dict[str, Any]],
     sonic_native: bool,
     blockers: List[str],
@@ -1280,8 +1325,13 @@ def build_involved_routes(
         evidence["cgo-embedded"] = (
             f"{len(cgo_files)} 个 CGO 文件（x86 intrinsics {x86_intrinsics} 个，内联汇编 {inline_asm} 个）"
         )
-    if standalone_cpp_files:
-        evidence["cpp-delegation"] = f"{len(standalone_cpp_files)} 个独立 C/C++ 文件"
+    if standalone_cpp_files or sonic_native_c_adapt_files:
+        cpp_parts: List[str] = []
+        if standalone_cpp_files:
+            cpp_parts.append(f"{len(standalone_cpp_files)} 个独立 C/C++ 文件")
+        if sonic_native_c_adapt_files:
+            cpp_parts.append(f"{len(sonic_native_c_adapt_files)} 个需源码级适配的 Sonic Native C 源")
+        evidence["cpp-delegation"] = "、".join(cpp_parts)
     if avo_generators:
         evidence["generator-avo"] = f"{len(avo_generators)} 个 avo 生成器（具备 arm64 能力 {avo_arm64} 个）"
     if sonic_native:
@@ -1293,6 +1343,9 @@ def build_involved_routes(
     for rid in involved:
         spec = routes_spec.get(rid) or {}
         decision_blocker = str(spec.get("decision_blocker") or "")
+        decision_blockers = [str(b) for b in (spec.get("decision_blockers") or [])]
+        if decision_blocker and decision_blocker not in decision_blockers:
+            decision_blockers.append(decision_blocker)
         out.append({
             "id": rid,
             "label": str(spec.get("label") or rid),
@@ -1302,7 +1355,7 @@ def build_involved_routes(
             "manual": list(spec.get("manual") or []),
             "blockers": [b for b in (spec.get("blockers") or []) if b in blockers],
             "decision": str(spec.get("decision") or ""),
-            "decision_pending": bool(decision_blocker and decision_blocker in blockers),
+            "decision_pending": any(b in blockers for b in decision_blockers),
         })
     return out
 
@@ -1505,13 +1558,13 @@ def build_stage1_pending(doc: Dict[str, Any], install_report: Optional[Dict[str,
         items.append({
             "id": "env_ai_migration",
             "category": "环境检测",
-            "question": "项目含 CGO 或独立 C/C++ 源码，需要 AI Migration Tool 扫描，但未检测到 ai-migration。如何处理？",
+            "question": "项目含 CGO、独立 C/C++ 或 Sonic Native 生成链 C 源码，需要 AI Migration Tool 扫描，但未检测到 ai-migration。如何处理？",
             "options": [
                 {"id": "install_ai_migration", "label": "安装 AI Migration Tool（推荐）"},
                 {"id": "skip_ai_migration", "label": "跳过扫描，仅按预检结果适配"},
                 {"id": "abort", "label": "中止"},
             ],
-            "context": "扫描报告用于定位 CGO intrinsics 与内联汇编的架构相关问题；预检已扫登记表、/opt/kunpeng-migration/tools 与 PATH",
+            "context": "扫描报告用于定位 CGO intrinsics、内联汇编与生成链 C 源码的架构相关问题；预检已扫登记表、/opt/kunpeng-migration/tools 与 PATH",
         })
 
     if "missing_build_tool" in blockers:
@@ -1557,10 +1610,14 @@ def build_stage1_pending(doc: Dict[str, Any], install_report: Optional[Dict[str,
 
     if "missing_cpp_skill" in blockers:
         cpp_count = len((proj.get("cgo") or {}).get("standalone_cpp_files") or [])
+        adapt_count = len((proj.get("cgo") or {}).get("sonic_native_c_adapt_files") or [])
+        scope = f"{cpp_count} 个独立 C/C++ 文件"
+        if adapt_count:
+            scope += f"与 {adapt_count} 个需源码级适配的 Sonic Native C 源"
         items.append({
             "id": "env_cpp_skill",
             "category": "环境检测",
-            "question": f"项目含 {cpp_count} 个独立 C/C++ 文件，但同级目录未安装 cpp-kunpeng-migration Skill。如何处理？",
+            "question": f"项目含 {scope}，但同级目录未安装 cpp-kunpeng-migration Skill。如何处理？",
             "options": [
                 {"id": "install_cpp_skill", "label": "安装 cpp-kunpeng-migration 到同级目录（推荐）"},
                 {"id": "skip_cpp_skill", "label": "不委托，由本 Skill 自行适配这些文件"},
@@ -1828,6 +1885,26 @@ def build_stage2_pending(doc: Dict[str, Any], project_root: Path) -> List[Dict[s
             "context": "独立 C/C++ 不得由 Go 主流程自行改造",
         })
 
+    adapt_files = (proj.get("cgo") or {}).get("sonic_native_c_adapt_files") or []
+    if "native_c_delegation" in blockers and adapt_files:
+        items.append({
+            "id": "dep_native_c_delegation",
+            "category": "依赖分析",
+            "question": (
+                f"Sonic Native 生成链有 {len(adapt_files)} 个 C 源含 x86 专属 intrinsics、头或内联汇编，"
+                "需要先做源码级适配。是否委托 cpp-kunpeng-migration？"
+            ),
+            "options": [
+                {"id": "delegate", "label": "委托 cpp-kunpeng-migration 适配后再喂 asm2arm（推荐）"},
+                {"id": "inline", "label": "不委托，由本 Skill 在工作副本内适配"},
+                {"id": "skip", "label": "本次不迁移这些 kernel"},
+            ],
+            "context": (
+                "适配产物必须落回项目并满足 asm2arm 输入契约（freestanding 编译旗标、入口签名、栈深、"
+                "SVE 档位需配套 SVE 源码），细则见 cpp-delegation.md"
+            ),
+        })
+
     tests = proj.get("tests") or {}
     missing_td = tests.get("missing_testdata") or []
     if missing_td:
@@ -1904,7 +1981,7 @@ GENERATED_PENDING_IDS = frozenset({
     "env_build_tool", "env_git", "env_file",
     "env_cpp_skill", "env_disk_space",
     "dep_generator_route", "dep_cgo_strategy", "dep_multi_module",
-    "dep_standalone_cpp", "dep_testdata_missing", "dep_test_network",
+    "dep_standalone_cpp", "dep_native_c_delegation", "dep_testdata_missing", "dep_test_network",
 })
 GENERATED_PENDING_PREFIXES = ("dep_vendor_binary_", "dep_replace_missing_")
 
@@ -2204,10 +2281,14 @@ def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optiona
         ],
     )
     if cgo.get("upstream_c_files") or cgo.get("sonic_native_c_files"):
-        lines.append(
+        adapt_n = len(cgo.get("sonic_native_c_adapt_files") or [])
+        note = (
             f"- 已排除 Plan 9 上游 C 生成源（{len(cgo.get('upstream_c_files') or [])}）与 "
             f"Sonic Native C（{len(cgo.get('sonic_native_c_files') or [])}），两者不计入独立 C/C++ 委托。"
         )
+        if adapt_n:
+            note += f"其中 {adapt_n} 个 Sonic Native C 源含 x86 专属构造，需先做源码级适配，见待确认项 `dep_native_c_delegation`。"
+        lines.append(note)
 
     lines += ["", "## 三、Plan 9 汇编清单", ""]
     asm_rows = []
@@ -2237,6 +2318,12 @@ def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optiona
     if need_synth:
         lines.append(
             f"- 其中 {need_synth} 个可迁移 `.s` 既无纯 Go 回退也无上游 C 线索，阶段 4 将结合三库资产与 briefs 合成 C 并经 `c2plan9.py` 编译。"
+        )
+    sn_asm = proj.get("plan9_asm", {}).get("sonic_native_asm_files") or []
+    if sn_asm:
+        lines.append(
+            f"- 另有 {len(sn_asm)} 个 Sonic Native 作用域汇编只登记路径与大小（未读取内容），"
+            "由阶段 4 `asm2arm_tool` 路线处理，不进三库算子与 `c2plan9.py` 流程。"
         )
 
     lines += ["", "## 四、vendor 预编译二进制", ""]
