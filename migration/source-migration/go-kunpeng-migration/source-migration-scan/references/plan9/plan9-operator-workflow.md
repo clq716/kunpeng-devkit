@@ -4,9 +4,7 @@
 
 ## 0. 基本约束
 
-- 强制 ARM64 汇编：除静态 `hw-probe` 外，所有 `amd64` `.s` 必须交付 `*_arm64.s`，严禁标为 `pure-go-fallback`、`pure-go-verified` 或 `na`。
-- 按包串行推进：单 Agent 用 `state_manager.py next-batch --max-parallel 1` 串行认领包（禁派子 Agent）；禁生成 `CONTINUATION_NOTES.md`。
-- 单档位直出 + 快速验证：依据算子库先验选定最优单档位直接编译，每包仅跑 1 次 `go_verify_gate.py pkg --stage quick`，阶段 5 统一跑 `repo` 与 1 次 `quick-verify` ABBA。
+强制 ARM64 汇编、按包串行、单档位直出与验证次数这三条硬约束见主 `SKILL.md` 基本原则 3、5、7，本页不重复。
 
 ## 1. 提取 CPG 与三库资产匹配
 

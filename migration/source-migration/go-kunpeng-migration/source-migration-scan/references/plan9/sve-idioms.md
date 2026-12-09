@@ -1,6 +1,7 @@
 # SVE 内核编写与优化要点（VLA + `c2plan9.py`）
 
 > 适用范围：通过 freestanding C（`<arm_sve.h>` ACLE）+ `scripts/c2plan9.py --march armv8-a+sve` 编写或调优 SVE 候选时按需读取。
+> 阶段 4 按算子先验直出单一档位；本篇的多候选同场对比只在阶段 5 ABBA 出现退化后进行。
 
 ## 1. VLA 与向量宽度约束
 

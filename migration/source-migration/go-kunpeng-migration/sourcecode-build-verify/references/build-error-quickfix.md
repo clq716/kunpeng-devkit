@@ -1,6 +1,6 @@
 # 编译错误快速修复速查表
 
-> 从 `$WORK_DIR/logs/build_<N>.log` 提取关键字匹配下表（第 1 级）；未命中则查 [migration-cases/](migration-cases/generic-kunpeng-migration-index.md)（第 2 级）。
+> 从 `$WORK_DIR/logs/build_<N>.log` 提取关键字匹配下表（第 1 级）；未命中则按类别查第 2 级案例索引：[通用适配](migration-cases/generic-kunpeng-migration-index.md)、[版本兼容](migration-cases/version-compatibility-index.md)、[项目构建与环境](migration-cases/project-specific-index.md)。
 
 ## Go 汇编错误
 

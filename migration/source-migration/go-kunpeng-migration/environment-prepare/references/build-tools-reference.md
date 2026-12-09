@@ -61,7 +61,9 @@ git clone --depth=1 --branch <已确认的 tag> https://github.com/blade-build/b
 sudo pip3 install /tmp/blade-build && python3 -m blade --version
 ```
 
-`benchstat` 必须钉 commit（`golang/perf` 无 tag，`@latest` 不可复现）：`git ls-remote https://github.com/golang/perf HEAD` 取 commit，例如 `4febdb082b2ce2a0f9f6f496698aa5a2273279b8`，再 `go install golang.org/x/perf/cmd/benchstat@<commit>`，并把 commit 写进交付报告。Blade 用 `git ls-remote --tags` 取 tag（已核实有 `v3.1.0`、`v3.0.1`、`v2.1.0`）。
+`benchstat` 必须钉 commit（`golang/perf` 无 tag，`@latest` 不可复现）：`git ls-remote https://github.com/golang/perf HEAD` 取 commit，例如 `4febdb082b2ce2a0f9f6f496698aa5a2273279b8`，再 `go install golang.org/x/perf/cmd/benchstat@<commit>`，并把 commit 写进交付报告。
+
+Blade 用 `git ls-remote --tags` 取 tag（已核实有 `v3.1.0`、`v3.0.1`、`v2.1.0`）。
 
 ## 系统 Clang 与 Sonic Native 可选工具链
 

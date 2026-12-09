@@ -1,39 +1,25 @@
 # 通用 ARM 适配案例库
 
 > 索引入口：[generic-kunpeng-migration-index.md](generic-kunpeng-migration-index.md)（按索引行号分段读取）。
+> 统一验证方式：修完按 [sourcecode-build-verify/SKILL.md](../../SKILL.md) 第 1 节跑 1 次 `go_verify_gate.py pkg --stage quick`，并记一条 `state_manager.py fix`；新增 `*_arm64.s` 时再按 [plan9-operator-workflow.md](../../../source-migration-scan/references/plan9/plan9-operator-workflow.md) 第 3 节用 `state_manager.py entry` 登记。各案例不再重复这段。
 
 ## GENERIC-01：Go 汇编文件缺少 arm64 版本
 
 ### 错误现象
 
 ```
-# 包路径
 src/math/byteswap_amd64.s:6: asm: unknown instruction MOVD
-```
-或
-```
-build constraints exclude all Go files in <目录>
 ```
 
 ### 根因
 
-Go 汇编文件（`*.s`）是平台特定的。文件名含 `_amd64.s` 的汇编文件使用了 x86 专属指令，Go 编译器在 arm64 上无法识别这些指令。缺少对应的 `_arm64.s` 文件时，构建约束排除所有 Go 文件。
+Go 汇编文件是平台特定的。文件名含 `_amd64.s` 的汇编文件用了 x86 专属指令，arm64 上无法识别；缺少对应的 `*_arm64.s` 时该包在 arm64 上没有可用汇编实现。
 
 ### 修复方法
 
-按 [plan9-operator-workflow.md](../../../source-migration-scan/references/plan9/plan9-operator-workflow.md) 与 [build-error-quickfix.md](../build-error-quickfix.md) 生成并验证对应的 `*_arm64.s` 文件，严禁回退为纯 Go 实现。
+按 [plan9-operator-workflow.md](../../../source-migration-scan/references/plan9/plan9-operator-workflow.md) 生成并验证对应的 `*_arm64.s`，严禁回退为纯 Go 实现。
 
-确保 `*_arm64.s` 与对应 Go 声明保留 `//go:build arm64` 与 `// +build arm64` 约束（存在 `noasmtest`/`purego` 兜底文件时写成互斥标签），同时保留原 `*_amd64.s` 不动。
-
-### 验证方式
-
-```bash
-# 交叉编译验证
-GOOS=linux GOARCH=arm64 go build ./...
-
-# 原生编译验证（在 ARM 上）
-go build ./...
-```
+`x86` 汇编文件要经 `plan9-cfg` 提取 CPG 后按三库资产匹配，用 `c2plan9.py` 编译 freestanding C 产出 `*_arm64.s`；只有 `<= 45` 行无循环短叶可参照 `atoms/abi-patterns/` 手写。新增文件与对应 Go 声明都要带 `//go:build arm64` 与 `// +build arm64`（包内有 `noasmtest`/`purego` 兜底文件时写成互斥标签），原 `*_amd64.s` 保持不动。
 
 ## GENERIC-02：CGO 代码中使用 x86 AVX intrinsics
 
@@ -42,22 +28,18 @@ go build ./...
 ```
 src/cgo/simd.go:15:10: could not determine kind of name for C._mm256_loadu_ps
 ```
-或
-```
-error: 'immintrin.h' file not found
-```
 
 ### 根因
 
-CGO 代码（Go 文件中 `import "C"` 的 C 部分）使用了 x86 AVX/SSE intrinsics（`_mm256_*`、`_mm_*` 函数），这些函数在 ARM 平台上不可用。
+CGO 的 C 部分用了 x86 AVX/SSE intrinsics（`_mm256_*`、`_mm_*`），这些函数在 ARM 上不存在。
 
 ### 修复方法
 
-用 C 预处理器架构宏隔离，arm64 侧使用 NEON 替代：
+用架构宏隔离，arm64 侧改用 NEON。示例写在 cgo preamble 里：
 
 ```go
-// src/cgo/simd.go
-package cgo
+// src/simd/simd.go
+package simd
 
 /*
 #include <stdint.h>
@@ -93,14 +75,7 @@ void simd_add(float* a, float* b, float* c, int n) {
 import "C"
 ```
 
-### 验证方式
-
-```bash
-# ARM 原生编译
-CGO_ENABLED=1 go build ./...
-```
-
-交叉编译命令模板（含 CC/CXX 完整参数）见 [environment-prepare/references/build-tools-reference.md](../../../environment-prepare/references/build-tools-reference.md) 的「Go 工具链（arm64）」交叉编译说明。
+独立 C/C++ 源码的适配委托 `cpp-kunpeng-migration`，按 [cpp-delegation.md](../../../source-migration-scan/references/cpp-delegation.md) 执行。交叉编译参数见 [build-tools-reference.md](../../../environment-prepare/references/build-tools-reference.md) 的「Go 工具链（arm64）」。
 
 ## GENERIC-03：CGO 代码中使用 x86 内联汇编
 
@@ -108,45 +83,41 @@ CGO_ENABLED=1 go build ./...
 
 ```
 error: unknown register name 'cpuid' in asm
-```
-或
-```
 error: invalid output constraint '=a' in asm
 ```
 
 ### 根因
 
-CGO 代码中使用 `__asm__` 或 `asm volatile` 引用了 x86 专属汇编指令（如 `cpuid`、`rdtsc`、`mfence`）。
+CGO 代码用 `__asm__` 或 `asm volatile` 引用了 x86 专属汇编指令（`cpuid`、`rdtsc`、`mfence`）。
 
 ### 修复方法
 
-用架构宏隔离，arm64 侧使用 ARM 等价指令或 GCC 内置函数：
+用架构宏隔离，arm64 侧改用 ARM 等价指令或 C 标准库：
 
 ```c
 #if defined(__x86_64__)
-// x86 内联汇编
-static inline uint64_t rdtsc() {
+static inline uint64_t rdtsc(void) {
     uint64_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     return (hi << 32) | lo;
 }
 #elif defined(__aarch64__)
-// ARM 等价：读取虚拟计数器
-static inline uint64_t rdtsc() {
+static inline uint64_t rdtsc(void) {
     uint64_t val;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(val));
     return val;
 }
 #else
-// 跨平台替代
 #include <time.h>
-static inline uint64_t rdtsc() {
+static inline uint64_t rdtsc(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 #endif
 ```
+
+落点只有两处：cgo preamble，或 `$WORK_DIR/build/csrc/`。Go 包目录下遗留 `.c` 文件会被 `state_manager.py gate` 拦截。
 
 ## GENERIC-04：build tags 缺少 arm64 分支
 
@@ -158,15 +129,12 @@ build constraints exclude all Go files in src/arch/
 
 ### 根因
 
-目录下仅有 `//go:build amd64` 的文件，缺少 `//go:build arm64` 的对应文件，导致在 arm64 平台上编译时该目录无可用 Go 文件。
+目录下只有 `//go:build amd64` 的文件，缺少 arm64 对应文件，arm64 上该目录没有可用 Go 文件。
 
 ### 修复方法
 
-1. 检查文件内容是否真的架构相关：
-   - 如果是平台无关代码，移除 build tags 或改为 `//go:build !386`
-   - 如果是平台相关代码，创建 arm64 版本
-
-2. 创建 arm64 版本文件：
+1. 先看文件名是否已经带架构后缀。`cache_amd64.go` 这类文件即使删掉文件头的 build tags 也仍然只对 amd64 生效，改标签解决不了问题，必须新增 `cache_arm64.go`。
+2. 新增文件与原文件语义保持一致，头部写 `//go:build arm64` 与 `// +build arm64`：
 
 ```go
 // 原有：src/arch/cache_amd64.go
@@ -175,9 +143,7 @@ build constraints exclude all Go files in src/arch/
 
 package arch
 
-func CacheLineSize() int {
-    return 64
-}
+func CacheLineSize() int { return 64 }
 ```
 
 ```go
@@ -187,10 +153,11 @@ func CacheLineSize() int {
 
 package arch
 
-func CacheLineSize() int {
-    return 128 // 鲲鹏处理器 cache line
-}
+func CacheLineSize() int { return 64 } // 取值必须与 amd64 实现一致
 ```
+
+3. 包内存在 `noasmtest`/`purego`/`noasm` 兜底文件时，实现文件写成双兼容头 `//go:build arm64 && !noasmtest` + `// +build arm64,!noasmtest`；旧的裸 `!amd64` 回退升级为 `(!amd64 && !arm64) || noasmtest`。
+4. 只对平台无关代码才考虑放宽标签，且必须确认文件名不含架构后缀。
 
 ## GENERIC-05：CGO 交叉编译缺少 C 交叉编译器
 
@@ -202,40 +169,13 @@ cgo: C compiler "aarch64-linux-gnu-gcc" not found
 
 ### 根因
 
-在 x86 环境上使用 `GOOS=linux GOARCH=arm64 go build` 编译含 CGO 的项目，需要 C 交叉编译器 `aarch64-linux-gnu-gcc`，但环境中未安装。
+在 x86 主机上用 `GOOS=linux GOARCH=arm64 go build` 编译含 CGO 的项目，需要 C 交叉编译器，环境中未安装。
 
 ### 修复方法
 
-方案一：安装 C 交叉编译器
+不在排错阶段直接装系统包。阶段 1 的 `tool_installer.py` 会按 `missing_c_compiler` 自动安装（arm 主机装 `gcc`，x86 交叉装 `gcc-aarch64-linux-gnu`）；装不上时该项写进 `stage_1_pending_items.md`，在阶段 3 决策后手动补装并重跑预检。
 
-```bash
-# CentOS/RHEL
-yum install gcc-aarch64-linux-gnu
-
-# Ubuntu/Debian
-apt-get install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
-
-# 验证
-aarch64-linux-gnu-gcc --version
-```
-
-然后使用正确的环境变量编译：
-
-```bash
-CGO_ENABLED=1 GOOS=linux GOARCH=arm64 \
-  CC=aarch64-linux-gnu-gcc \
-  CXX=aarch64-linux-gnu-g++ \
-  go build -o bin/app ./cmd/app
-```
-
-方案二：改在 ARM 服务器上原生编译
-
-如果无法安装交叉编译器，直接在鲲鹏服务器上编译：
-
-```bash
-# 在鲲鹏服务器上
-CGO_ENABLED=1 go build -o bin/app ./cmd/app
-```
+装好后按 [build-tools-reference.md](../../../environment-prepare/references/build-tools-reference.md) 的「Go 工具链（arm64）」交叉编译说明设置 `CC` 与 `CXX`。装不了交叉编译器时改在鲲鹏主机上原生编译：`CGO_ENABLED=1 go build -o bin/app ./cmd/app`。
 
 ## GENERIC-06：Go 汇编指令在 arm64 上语法不兼容
 
@@ -248,27 +188,21 @@ src/foo_arm64.s:10: asm: instruction doesn't use operand 0
 
 ### 根因
 
-arm64 汇编文件中使用了错误的指令助记符或操作数格式。Go 汇编在 arm64 和 amd64 上的指令集不同。
+`arm64` 汇编文件用了错误的助记符或操作数格式。Go 汇编在 arm64 与 amd64 上是两套指令集。
 
 ### 修复方法
 
-1. 参考 Go 汇编手册（`go/doc/asm.html`）确认 arm64 支持的指令
-2. 常见 arm64 汇编指令修正：
+1. 指令等价写法用 `scripts/isa_lookup.py` 查 `atoms/isa-mapping.csv`，不要手翻大表。
+2. 助记符拼写核对 `$GOROOT/src/cmd/asm/internal/asm/testdata/arm64.s`，不要凭记忆手写。
+3. 常见修正：
 
 | 错误写法 | 正确写法（arm64） | 说明 |
 |---------|-----------------|------|
 | `MOVDQ2Q` | `MOVD` | arm64 无此指令 |
-| `PEXTRD` | `MOVW` | 提取操作用 MOV |
+| `PEXTRD` | `MOVW` | 取 32 位到通用寄存器；arm64 的 `MOVW` 是 32 位，amd64 的 `MOVW` 是 16 位 |
 | `POR` | `ORR` | 按位或 |
 
-3. 确保 arm64 汇编文件头部有 `#include "textflag.h"`（如需要）
-
-### 验证方式
-
-```bash
-# 单独编译汇编文件验证
-GOOS=linux GOARCH=arm64 go vet ./src/foo/
-```
+4. 改完重新经 `c2plan9.py` 生成，不要手改已生成的 `WORD` 与栈帧头。
 
 ## GENERIC-07：vendor 预编译 .so 为 x86 架构
 
@@ -276,37 +210,20 @@ GOOS=linux GOARCH=arm64 go vet ./src/foo/
 
 ```
 error adding symbols: File in wrong format
-```
-或
-```
 cannot find -lxxx
 ```
 
 ### 根因
 
-vendor 目录中的预编译 C 库（`.so`/`.a`）为 x86_64 架构，ARM 链接器无法处理。
+vendor 目录里的预编译 C 库（`.so`/`.a`）是 x86_64 架构，ARM 链接器无法处理。
 
 ### 修复方法
 
-1. 确认二进制架构：
-```bash
-file vendor/lib/libxxx.so
-# 若输出 "x86-64" 则不兼容
-```
+1. 确认架构：`file vendor/lib/libxxx.so`，输出含 `x86-64` 即不兼容。
+2. 换成 ARM 版本：从依赖官方取 ARM 预编译包，或从源码编译；两者都拿不到时向用户提问要 ARM 版本路径。
+3. 按 [kunpeng-confirmed-write.md](../../../dependency-analysis/references/kunpeng-confirmed-write.md) 的 `state_manager.py switch` 流程切换依赖，不要直接改 `go.mod` 或 `CGO_LDFLAGS`。
 
-2. 替换为 ARM 版本：
-   - 从依赖官方获取 ARM 预编译包
-   - 从源码编译 ARM 版本并替换
-   - 向用户提问获取 ARM 版本路径
-
-3. 修改 CGO LDFLAGS 指向 ARM 版本库路径（如有需要）
-
-### 验证方式
-
-```bash
-file vendor/lib/libxxx.so
-# 期望输出：ELF 64-bit LSB shared object, ARM aarch64
-```
+架构核对是本库的通用判据：`file` 期望输出 `ELF 64-bit LSB shared object, ARM aarch64`（可执行文件为 `ELF 64-bit LSB executable, ARM aarch64`）。其余案例的架构核对都以此为准。
 
 ## GENERIC-08：unsafe.Pointer 操作在 arm64 上行为不一致
 
@@ -315,24 +232,31 @@ file vendor/lib/libxxx.so
 ```
 panic: runtime error: invalid memory address or nil pointer dereference
 ```
-或运行时出现数据损坏
+
+或运行时出现数据损坏。
 
 ### 根因
 
-用 `unsafe.Pointer` 做指针转换时，假设了特定的内存布局或指针大小。虽然 amd64 和 arm64 指针均为 64 位，但内存对齐和结构体布局可能不同。
+用 `unsafe.Pointer` 做转换时假设了特定的内存布局。amd64 与 arm64 指针都是 64 位，但结构体对齐与字段偏移可能不同。
 
 ### 修复方法
 
-1. 避免假设结构体字段偏移量，使用 `unsafe.Offsetof` 获取
-2. 避免直接操作指针为特定类型，使用 `reflect` 包
-3. 确保内存对齐使用 `unsafe.Alignof` 检查
+1. 字段偏移用 `unsafe.Offsetof` 取，不要写死常量；涉及宿主结构体时先跑 `go_layout_probe.py inspect` 拿真实偏移。
+2. 对齐用 `unsafe.Alignof` 核对。
+3. 按字段名访问用 `reflect` 时放在初始化或冷路径，热路径禁止函数变量间接调用（见 [arm64-performance-patterns.md](../../../source-migration-scan/references/plan9/arm64-performance-patterns.md) 规则 1）。
 
 ```go
-// 问题：假设字段偏移
-ptr := unsafe.Pointer(uintptr(basePtr) + 8) // 假设第二个字段在 8 字节偏移
+type header struct {
+    magic uint32
+    len   uint32
+}
 
-// 修复：使用 unsafe.Offsetof
-ptr := unsafe.Pointer(uintptr(basePtr) + unsafe.Offsetof(struct.field))
+// 问题：假设第二个字段在 8 字节偏移
+h := (*header)(basePtr)
+ptr := unsafe.Pointer(uintptr(basePtr) + 8)
+
+// 修复：用真实偏移
+ptr := unsafe.Pointer(uintptr(basePtr) + unsafe.Offsetof(h.len))
 ```
 
 ## GENERIC-09：CGO 头文件引用 x86 专属头文件
@@ -345,19 +269,11 @@ fatal error: immintrin.h: No such file or directory
 
 ### 根因
 
-CGO 代码引用了 x86 专属头文件（`<immintrin.h>`、`<emmintrin.h>`、`<xmmintrin.h>`、`<cpuid.h>`），这些头文件在 ARM 平台上不存在。
+CGO 引用了 x86 专属头文件，ARM 上不存在。常见的有 `<immintrin.h>`、`<emmintrin.h>`、`<xmmintrin.h>`、`<cpuid.h>`。
 
 ### 修复方法
 
-用 `#if defined(__x86_64__)` 包裹 x86 头文件引用，arm64 侧引用 ARM 对应头文件：
-
-```c
-#if defined(__x86_64__)
-#include <immintrin.h>
-#elif defined(__aarch64__)
-#include <arm_neon.h>
-#endif
-```
+隔离写法与 GENERIC-02 相同：`#if defined(__x86_64__)` 包住 x86 头文件，`#elif defined(__aarch64__)` 引用 `<arm_neon.h>`。按 GENERIC-02 的示例改即可。
 
 ## GENERIC-10：Go 模块依赖含 x86 汇编需提供 arm64 实现
 
@@ -370,23 +286,16 @@ github.com/xxx/yyy
 
 ### 根因
 
-Go 模块依赖中包含仅适用于 amd64 的汇编文件，缺少 arm64 版本，导致在 arm64 平台上编译时该模块无可用文件。
+依赖模块只有 amd64 汇编实现，缺少 arm64 版本，arm64 上该模块没有可用文件。
 
 ### 修复方法
 
-1. 检查依赖是否有 arm64 支持：查看依赖最新版本是否已添加 arm64 支持
-2. 升级依赖版本：如果上游已修复，升级到支持 arm64 的版本
-3. fork 并补全 arm64 实现：fork 依赖仓库，添加 arm64 汇编文件，用 `replace` 指向 fork 版本
-4. 禁用该功能：如果是可选功能，通过编译标签或配置禁用
+1. 查依赖是否已有 arm64 文件：
 
 ```bash
-# 检查依赖是否有 arm64 文件
-find $(go env GOMODCACHE)/github.com/xxx/yyy* -name "*_arm64*" | head -5
-
-# 升级依赖
-go get github.com/xxx/yyy@latest
-
-# 使用 replace 指向 fork 版本
-# go.mod:
-# replace github.com/xxx/yyy => github.com/myfork/yyy v1.0.0-arm64
+find "$(go env GOMODCACHE)"/github.com/xxx/yyy* -name "*_arm64*" | head -5
 ```
+
+2. 上游已支持 arm64 时升级到已修复的版本，版本号钉死，不用 `@latest`（见 [download-verification.md](../../../environment-prepare/references/download-verification.md)）。
+3. 上游未修复时 fork 并补齐 arm64 实现，再按 [kunpeng-confirmed-write.md](../../../dependency-analysis/references/kunpeng-confirmed-write.md) 的 `state_manager.py switch` 流程切换：`--action plan` 备份受影响文件，逐项向用户确认后执行切换，再 `record` 与 `verify`。不要直接改 `go.mod`。
+4. 不存在「用编译标签或配置禁用该功能」这一选项：可迁移的 `amd64` `.s` 必须产出并验证 `*_arm64.s`，禁用或回退纯 Go 都会被 `state_manager.py gate` 拦截。

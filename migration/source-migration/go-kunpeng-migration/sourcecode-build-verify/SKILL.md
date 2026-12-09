@@ -33,7 +33,7 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
 
 ## 2. 编译/测试失败排错（两级查询 + 收敛保护）
 
-1. 权限类错误：命中 SSH/HTTPS 鉴权失败（`Permission denied` / `403` / `Repository not found`）时，严禁搜索服务器其他目录，立即向用户询问本地仓库路径并在工作副本 `go.mod` 添加 `replace`。
+1. 权限类错误：命中 SSH/HTTPS 鉴权失败（`Permission denied` / `403` / `Repository not found`）时，严禁搜索服务器其他目录，立即向用户询问本地仓库路径，再按 [kunpeng-confirmed-write.md](../dependency-analysis/references/kunpeng-confirmed-write.md) 的 `state_manager.py switch` 流程切换，不要直接改 `go.mod`。
 2. 第 1 级（速查表）：查 [build-error-quickfix.md](references/build-error-quickfix.md) 按关键字修复。
 3. 第 2 级（案例库）：未命中时按报错类别查索引定位案例 ID 与行号范围，再按行号范围分段读取案例正文（不整份加载），并将修复记录写入 `state_manager.py fix`：
    - 通用适配：[generic-kunpeng-migration-index.md](references/migration-cases/generic-kunpeng-migration-index.md)
@@ -47,7 +47,7 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
      --action "<修复措施，如修正 TEXT 帧声明为 $0-36>" \
      --files "<修改文件路径>"
    ```
-4. 收敛保护：同一问题连续 3 次修复后错误摘要不变或总尝试超过 20 次时，停止自动重试并向用户报告现状请求指引。
+4. 收敛保护：以 `migration_state.json` 的 `fixes` 记录为准。同一 `summary` 累计 3 条（错误摘要未变），或 `fixes` 总条数超过 20 时，停止自动重试并向用户报告现状请求指引。
 
 ## 3. 轻量 ABBA 性能验收与整仓放行
 

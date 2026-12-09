@@ -2,11 +2,11 @@
 
 > 目标环境通常为离线或受限网络。国内直连 `go.dev`、`proxy.golang.org`、`sum.golang.org` 与裸连 `github.com` 常不可达，所需下载须在有网环境提前完成，迁移机只做本地读取。阶段 1 环境检测与阶段 2 依赖分析报告是预下载输入。
 
-## 0. 阶段 1 离线自动安装
+## 1. 阶段 1 离线自动安装
 
 `tool_installer.py --offline --offline-dir <目录>` 不联网，只用目录里按真实资产名放好的预下载包（Go tarball、`DevKit-AI-Migration-Tool-*.tar.gz`、`bazel-<版本>-linux-<架构>`），装完同样校验、登记并写报告。资产名与版本以 [tool-sources.json](../assets/tool-sources.json) 为准，缺哪个资产对应项就失败并进待确认项。系统包离线时不自动安装，改用发行版离线源或手动装。
 
-## 1. 提取器构建（CPG，阶段 4）
+## 2. 提取器构建（CPG，阶段 4）
 
 `scripts/plan9-cfg/` 已内置 `vendor/`（gasm-sdk v0.38.0，约 1.5MB），无需模块代理。唯一外部依赖是 `Go >= 1.23` 工具链（`prepare.py` 校验最低版本 `go1.23.0`）；主机已有可用版本时直接复用，否则通过预下载 tarball 提供。
 
@@ -32,7 +32,7 @@ find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 期望 0
 - 在线路径首次构建约下载 250MB 模块（超时 900s），缓存随 `$WORK_DIR` 持久化；已有 tarball 时优先用 `--build-go`。
 - `GOSUMDB=off` 在线上环境会被 Go 拒绝；仅在使用 `--build-go` 的完全离线环境传 `--gosumdb=off`。
 
-## 2. 预下载清单（有网机器按阶段 1/2 产出执行）
+## 3. 预下载清单（有网机器按阶段 1/2 产出执行）
 
 | 依赖 | 用途 | 获取方式 | 迁移机消费方式 |
 |---|---|---|---|
@@ -56,7 +56,7 @@ cd <proj> && GOPROXY=https://goproxy.cn,https://goproxy.io go mod download all
 tar -czf gomodcache.tar.gz -C "$(go env GOMODCACHE)/.." "$(basename "$(go env GOMODCACHE)")"
 ```
 
-## 3. 迁移机侧注入约定
+## 4. 迁移机侧注入约定
 
 ```bash
 # 模块缓存（项目依赖离线化）
@@ -69,6 +69,6 @@ PATH="/opt/kunpeng-migration/tools/go<版本>/bin:$PATH" go version
 
 工具本体的安装位置与登记方式见 [tool-registry.md](tool-registry.md)。
 
-## 4. 失败处理
+## 5. 失败处理
 
 提取器 `prepare` 失败的处理要求见 [exception-handling.md](../../references/exception-handling.md) 第 2 节：禁止静默降级，改为指向主机已有的 `Go >= 1.23` 或预下载 tarball 并传 `--build-go` 重试。

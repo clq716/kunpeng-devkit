@@ -10,11 +10,39 @@
 2. 汇编只处理稳态主循环，遇到尾部、畸形或溢出返回整数 `errno` 由 Go 收尾或映射错误。
 
 ### 规则 3：控制代码体积、寄存器常驻与结构分离
-- **代码体积与寄存器提升**：单符号代码预算 `<= 1000 WORD`（`4 KB`）、`NOSPLIT` 栈帧 `<= 128B`；避免过度展开导致指令 cache 抖动和栈上频密 spill/reload。利用 ARM64 27 个可用 GPR，主循环前将热表基址、重复偏移和余量加载到局部变量，仅在退出或错误路径写回，严禁把 x86 在循环内反复读写结构体字段的布局照搬进 C。
-- **栈帧与编译**：默认经 `c2plan9.py` 以 `-O3` 编译（需要控栈帧或体量时传 `--opt-level auto`）；严禁手改 `c2plan9.py` 生成的 `TEXT` 栈帧头、`Pcsp` 或指令编码。
-- **结构保留与热慢分离**：保留源算法状态分派（如 `twoPass` 快/慢路径）与有效预取，不合并 `safe`/`unsafe` 独立入口；仅在极少命中的冷异常路径使用 `static __attribute__((noinline))`，热循环拷贝与匹配助手保持 `static inline`。
-- **匹配与位流写法**：单流逐字节解码先在 64 位寄存器内打包 4/8 字节再合并写入（避免逐字节 `STRB`）。超额写拷贝用 `kp_match_copy_wild16`（`offset >= 64` 走 64B NEON），精确边界走 `kp_match_copy_exact`；短匹配直走 16B 重叠写或短拷贝，不加 8B 标量先导头。串行解码用 `bitbuf_ops.h` 的 `kp_bitbuf_refill_tail64` 与 `kp_bitbuf_pack4_u8`/`kp_bitbuf_pack8_u8`，多流维持各流独立寄存器并展开 refill。
-- **跨架构 SIMD 要点**：`PSHUFB` 查表改用 `vqtbl2q`/`vqtbl4q` 或 `kp_match_expand_small_neon`；`PMOVMSKB` 改为 `kp_movemask_neon` 或 SVE 谓词。SVE 读取 16B 小表须用 `svwhilelt_b8(0, 16)` 谓词防越界。量化 `u8/i8` 点积按 `<= 16KB` 分块并独立探测 `ASIMDDP`；扫描循环内避免 `ctz`/`rbit+clz` 进入循环携带依赖链；CRC32C 优先 3 路交织，GHASH 用 `vrbitq_u8` 对齐位序，浮点归约按 `float-ulp` 差分。
+
+#### 代码体积与寄存器提升
+
+单符号代码预算 `<= 1000 WORD`（`4 KB`）、`NOSPLIT` 栈帧 `<= 128B`。过度展开会引起指令 cache 抖动和栈上频密 spill/reload。
+
+主循环前把热表基址、重复偏移和余量加载到 C 局部变量，只在退出或错误路径写回。ARM64 有 27 个可用 GPR，足够常驻这些字段；严禁把 x86 在循环内反复读写结构体字段的布局照搬进 C。
+
+#### 栈帧与编译
+
+默认经 `c2plan9.py` 以 `-O3` 编译，需要控栈帧或体量时传 `--opt-level auto`。严禁手改 `c2plan9.py` 生成的 `TEXT` 栈帧头、`Pcsp` 或指令编码。
+
+#### 结构保留与热慢分离
+
+保留源算法的状态分派（如 `twoPass` 快/慢路径）与有效预取，不合并 `safe`/`unsafe` 独立入口。
+
+仅在极少命中的冷异常路径用 `static __attribute__((noinline))`，热循环的拷贝与匹配助手保持 `static inline`。
+
+#### 匹配与位流写法
+
+- 单流逐字节解码先在 64 位寄存器内打包 4/8 字节再合并写入，避免逐字节 `STRB`。
+- 超额写拷贝用 `kp_match_copy_wild16`（`offset >= 64` 走 64B NEON），精确边界走 `kp_match_copy_exact`；短匹配直走 16B 重叠写或短拷贝，不加 8B 标量先导头。
+- 串行解码用 `bitbuf_ops.h` 的 `kp_bitbuf_refill_tail64` 与 `kp_bitbuf_pack4_u8`/`kp_bitbuf_pack8_u8`；多流维持各流独立寄存器并展开 refill。
+
+#### 跨架构 SIMD 要点
+
+- `PSHUFB` 查表改用 `vqtbl2q`/`vqtbl4q` 或 `kp_match_expand_small_neon`；`PMOVMSKB` 改为 `kp_movemask_neon` 或 SVE 谓词。
+- SVE 读取 16B 小表须用 `svwhilelt_b8(0, 16)` 谓词防越界。
+- 量化 `u8`/`i8` 点积按 `<= 16KB` 分块并独立探测 `ASIMDDP`。
+- 扫描循环内避免 `ctz`/`rbit+clz` 进入循环携带依赖链。
+- CRC32C 优先 3 路交织，GHASH 用 `vrbitq_u8` 对齐位序，浮点归约按 `float-ulp` 差分。
+
+#### 正反例
+
 - 正例（Good）：主循环前将热字段加载到 C 局部变量并在退出时写回；保证热循环内无外部函数调用（零 `C_EXTERNAL_CALL`）且按 64B 对齐，仅冷路径保留 `noinline`；`safe`/`unsafe` 与 `twoPass` 各自独立导出。
 - 反例（Bad）：把热循环内高频助手标为 `noinline`，每轮通过结构体指针读写热字段，为降体积删掉 `twoPass` 快路径或将 `safe`/`unsafe` 强行合并。
 

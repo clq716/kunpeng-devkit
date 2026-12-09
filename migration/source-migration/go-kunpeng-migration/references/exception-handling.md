@@ -24,10 +24,11 @@
 | `c2plan9.py` 编译 C 报未定义外调（`memcpy`/`memset` 等）或汇编校验失败 | 检查头文件是否包含 `atoms/primitives/mem_ops.h`、`go_layout_probe.py` 结构体偏移、以及 `--go-sig` 是否精确匹配 Go 声明，禁止手改输出 `WORD` 掩盖问题。 | 修正 C 代码用 `kp_memcpy_inline` 等内联原语与签名后重编 |
 | 无现成算子匹配或 `briefs` 无上游 C / 纯 Go 回退 | 不阻塞，严禁编造逻辑；结合 `*_briefs.md`、`atoms/isa-mapping.csv` 与 `atoms/primitives/*.h` 编写 freestanding C 再送 `c2plan9.py`。 | 验证通过后可把新算子模式补录到 `operators/` 供后续复用 |
 | Sonic Native `asm2arm_build.py` 缺 clang（`--go-frame`）或 SVE `--vl` | 仅 Sonic Native 专有链依赖该工具链；阶段 1 不自动安装它。阶段 3 确认后执行 `asm2arm_build.py setup`，由 asm2arm_tool 仓库里的 `build_tool.sh`（`scripts/` 子目录）安装依赖与 LLVM，不得自行构建 LLVM；仍缺则查登记表或改选 `skill-builtin` 路线。 | 补齐工具链或切换 `skill-builtin` 后重跑预检 |
-| `plan9_verify_entries.py` 噪声大或 `<128B` 退化 `> 3%` | 用 `--rounds-adaptive` 重测 1 次；非单调用短核补长度 `cutoff` 并传 `--cutoff-applied`。 | 不得退回纯 Go |
+| `plan9_verify_entries.py` 噪声大 | 用 `run` 加 `--rounds-adaptive` 重测 1 次；`quick-verify` 内部固定自适应，不需要该开关。 | 不得退回纯 Go |
+| 目标在 `<128B` 输入上退化 `> 3%` | 非单调用短核加长度阈值分派，并登记 `state_manager.py entry --cutoff-applied`；确实无法消除时登记 `--exempt-reason "<理由>"`，gate 要求二者至少有一项。 | 不得退回纯 Go |
 | `state_manager.py gate` 报 `ABBA did not beat baseline` 或 `lost ABBA decisively` | 候选慢于基线超出噪声带宽；读 `plan9_verify_entries.py feedback` 调优后重测。 | 优化并重测，严禁回退纯 Go |
 | `state_manager.py gate` 报 `missing ABI0 verification` 或缺 `final` ABBA | 检查 `arm64_file` 的 `TEXT` 符号、`//go:build` + `// +build` 标签、`reports/repo_gate_receipt.json` 与 `build/verify/abba/final/results.json`。 | 补跑 `quick-verify` 与 `repo` 后重跑 `gate` |
 | `state_manager.py gate` 报 `ABBA evidence has no tier` | 手写验证清单缺少 `tier`。 | 用 `plan9_verify_entries.py scaffold` / `quick-verify` 生成并重跑 |
 | 残留 `zz_go_layout_probe_test.go` | 探针进程被强杀或用了 `--keep-probe`。 | `go_layout_probe.py cleanup --project-root "$PROJECT_ROOT"` |
 | 含独立 C/C++ 但未安装 `cpp-kunpeng-migration` | 阶段 1 不自动安装同级 Skill；将该项记为阻塞项并停止 C/C++ 适配，见 [cpp-delegation.md](../source-migration-scan/references/cpp-delegation.md)。 | 安装同级 Skill 后从阶段 4 继续 |
-| 同一错误连续 3 次修复无进展或总尝试超 20 次 | 停止自动重试，汇总报错日志与已试措施请求用户介入。 | 不得跳过失败直接导出补丁 |
+| `migration_state.json` 的 `fixes` 里同一 `summary` 累计 3 条，或 `fixes` 总条数超过 20 | 停止自动重试，汇总报错日志与已试措施请求用户介入。 | 不得跳过失败直接导出补丁 |

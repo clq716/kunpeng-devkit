@@ -34,7 +34,12 @@ python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" check-env --work-dir "$WORK_DIR
 python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" setup --work-dir "$WORK_DIR"
 ```
 
-`setup` 依次：稀疏克隆 `https://gitcode.com/clq716/sonic.git`（`main` 分支，`tools/asm2arm_tool`）到 `/opt/kunpeng-migration/tools/asm2arm_tool/`；执行 `build_tool.sh`（`tools/asm2arm_tool/scripts/` 下）安装 asm2arm_tool 的依赖与 LLVM；定位它产出的 `asm2arm_tool`，跑 `--help` 校验；记录工具目录里支持 `--go-frame` 的 clang 并登记。
+`setup` 依次执行：
+
+1. 稀疏克隆 `https://gitcode.com/clq716/sonic.git`（`main` 分支，`tools/asm2arm_tool`）到 `/opt/kunpeng-migration/tools/asm2arm_tool/`。
+2. 执行 `build_tool.sh`（`tools/asm2arm_tool/scripts/` 下）安装 asm2arm_tool 的依赖与 LLVM。
+3. 定位它产出的 `asm2arm_tool`，跑 `--help` 校验。
+4. 记录工具目录里支持 `--go-frame` 的 clang 并登记。
 
 **硬约束**：只执行该 `build_tool.sh` 并信任它的结果，严禁读取或解析它；本驱动不自行构建 LLVM、不用 cmake 构建 asm2arm_tool、也不拼装等价安装命令。脚本失败或没产出可执行文件时按 [exception-handling.md](../../references/exception-handling.md) 处理。
 

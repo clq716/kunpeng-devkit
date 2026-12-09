@@ -1,6 +1,7 @@
 # AI Migration Tool 下载与安装
 
-> 阶段 1 的 `tool_installer.py` 在 `preflight.json` 的 `ai_migration_required == true` 且未探测到 `ai-migration` 时，按 [tool-sources.json](../assets/tool-sources.json) 自动下载、安装到 `/opt/kunpeng-migration/tools/ai-migration/` 并登记 `ai_migration`。本页是自动安装失败、离线预下载或手动补装时的操作步骤；扫描命令见 [source-migration-scan/SKILL.md](../../source-migration-scan/SKILL.md)。
+> 阶段 1 的 `tool_installer.py` 在 `preflight.json` 的 `ai_migration_required == true` 且未探测到 `ai-migration` 时，按 [tool-sources.json](../assets/tool-sources.json) 自动下载、安装到 `/opt/kunpeng-migration/tools/ai-migration/` 并登记 `ai_migration`。
+> 本页是自动安装失败、离线预下载或手动补装时的操作步骤；扫描命令见 [source-migration-scan/SKILL.md](../../source-migration-scan/SKILL.md)。
 
 ## 1. 资产与来源
 
