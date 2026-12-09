@@ -4,97 +4,67 @@
   "playbooks": [
     {
       "schema_version": 1,
-      "id": "lz77-hash-matcher",
-      "file": "lz77-hash-matcher.md",
+      "id": "bigint-add-carry",
+      "file": "bigint-add-carry.md",
       "traits": [
-        "rolling-hash",
-        "hash-table-probe",
-        "match-extension",
-        "token-or-block-emit"
+        "bigint-limb-wide-add",
+        "serial-carry-chain",
+        "fixed-width-specialization",
+        "double-width-limb-buffers"
       ],
       "recommended_tiers": [
-        "scalar+crc32",
-        "neon",
-        "sve"
+        "scalar"
       ],
       "uses_atoms": [
-        "atoms/primitives/hash_ops.h",
-        "atoms/primitives/match_ops.h"
+        "atoms/primitives/crypto_storage_ops.h"
       ],
       "match_rules": {
         "name_tokens": [
-          "lz77",
-          "matchfind",
-          "hashmatch",
-          "encodeblock"
-        ],
-        "magic_constants": {
-          "0x1E35A7BD": "LZ77-hash4-32bit",
-          "0xCF1BBCDCB7A56463": "LZ77-hash6-64bit",
-          "0xB2D06057": "LZ77-hash4-prime"
-        },
-        "magic_constant_substrings": [
-          "hash4",
-          "hash6",
-          "lz77"
+          "addvv",
+          "addcarry",
+          "carryadd",
+          "wideadd",
+          "adlp"
         ],
         "skeleton_ids": [
-          "lz-hash-block-encode",
-          "lz-hash-table-zero"
+          "bigint-add-fixedwidth"
         ],
         "default_tiers": [
-          "scalar",
-          "neon",
-          "sve"
+          "scalar"
         ]
       }
     },
     {
       "schema_version": 1,
-      "id": "huffman-bitstream-decode",
-      "file": "huffman-bitstream-decode.md",
+      "id": "bigint-addmul-carry",
+      "file": "bigint-addmul-carry.md",
       "traits": [
-        "serial-bitstream",
-        "huffman-lookup-table",
-        "bitbuf-refill",
-        "optional-match-copy"
+        "bigint-limb-addmul",
+        "serial-carry-chain",
+        "wide-multiply",
+        "montgomery-inner-loop"
       ],
       "recommended_tiers": [
-        "scalar",
-        "neon"
+        "scalar"
       ],
       "uses_atoms": [
-        "atoms/primitives/bitbuf_ops.h",
-        "atoms/primitives/match_ops.h"
+        "atoms/primitives/crypto_storage_ops.h"
       ],
       "match_rules": {
         "name_tokens": [
-          "huff",
-          "inflate",
-          "decompress"
-        ],
-        "exclude_fn_tokens": [
-          "encode"
-        ],
-        "also_if_all_in_name": [
-          [
-            "huff",
-            "decode"
-          ]
+          "addmulvvw",
+          "addmulvv",
+          "addmulcarry",
+          "mulvvw",
+          "montgomery"
         ],
         "skeleton_ids": [
-          "bitstream-1x-decode",
-          "bitstream-4x-decode",
-          "entropy-dtable-build"
+          "bigint-addmul-vvw"
         ],
         "default_tiers": [
-          "scalar",
-          "neon"
+          "scalar"
         ]
-      },
-      "anti_patterns": [
-        "do-not-vectorize-serial-bitstream-with-sve"
-      ]
+      }
     },
     {
       "schema_version": 1,
@@ -131,91 +101,14 @@
     },
     {
       "schema_version": 1,
-      "id": "multi-state-entropy-sequence",
-      "file": "multi-state-entropy-sequence.md",
+      "id": "codec-lut-bitpack",
+      "file": "codec-lut-bitpack.md",
       "traits": [
-        "multi-state-entropy",
-        "reverse-extra-bits",
-        "repeat-offset-cache",
-        "sequence-execute"
-      ],
-      "recommended_tiers": [
-        "scalar",
-        "neon"
-      ],
-      "uses_atoms": [
-        "atoms/primitives/bitbuf_ops.h",
-        "atoms/primitives/match_ops.h"
-      ],
-      "match_rules": {
-        "name_tokens": [
-          "fse",
-          "sequence",
-          "ans",
-          "entropy"
-        ],
-        "skeleton_ids": [
-          "lz-seq-exec-dual"
-        ],
-        "default_tiers": [
-          "scalar",
-          "neon"
-        ]
-      }
-    },
-    {
-      "schema_version": 1,
-      "id": "lz-decode-execution",
-      "file": "lz-decode-execution.md",
-      "traits": [
-        "control-word-dispatch",
-        "literal-copy",
-        "match-copy",
-        "distance-tiers",
-        "exact-tail"
-      ],
-      "recommended_tiers": [
-        "scalar",
-        "neon"
-      ],
-      "uses_atoms": [
-        "atoms/primitives/match_ops.h"
-      ],
-      "match_rules": {
-        "name_tokens": [
-          "decodeblock",
-          "decodeseq",
-          "lzdecode",
-          "snappydecode",
-          "matchcopy",
-          "execseq",
-          "decompress"
-        ],
-        "also_if_all_in_name": [
-          [
-            "lz",
-            "decode"
-          ]
-        ],
-        "skeleton_ids": [
-          "lz-seq-exec-dual"
-        ],
-        "default_tiers": [
-          "scalar",
-          "neon"
-        ]
-      }
-    },
-    {
-      "schema_version": 1,
-      "id": "simd-parser-scanner",
-      "file": "simd-parser-scanner.md",
-      "traits": [
-        "byte-scan",
-        "nibble-classify",
-        "movemask",
-        "popcount",
-        "utf8-parse"
+        "vqtbl-64b-lut",
+        "nibble-mask",
+        "compress-filter",
+        "kogge-stone-prefix",
+        "bswap"
       ],
       "recommended_tiers": [
         "scalar",
@@ -223,33 +116,21 @@
         "sve"
       ],
       "uses_atoms": [
+        "atoms/primitives/codec_ops.h",
         "atoms/primitives/simd_scan_ops.h"
       ],
       "match_rules": {
         "name_tokens": [
           "base64",
           "hex",
-          "utf8",
-          "ascii",
-          "escape",
-          "quote",
-          "delim",
-          "whitespace",
-          "scanbyte",
-          "indexbyte",
-          "countbyte",
-          "json"
-        ],
-        "fallback_when_simd_unless_domains": [
-          "lz77-hash-matcher",
-          "huffman-bitstream-decode",
-          "lz-decode-execution",
-          "multi-state-entropy-sequence",
-          "crypto-hash-pipeline",
-          "numeric-vector-search"
+          "lut",
+          "bitpack",
+          "varint",
+          "delta"
         ],
         "skeleton_ids": [
-          "simd-mask-scan-loop"
+          "simd-lut-codec",
+          "simd-stage-batch-unpack"
         ],
         "default_tiers": [
           "scalar",
@@ -331,41 +212,629 @@
     },
     {
       "schema_version": 1,
-      "id": "codec-lut-bitpack",
-      "file": "codec-lut-bitpack.md",
+      "id": "fpfield-cmov-fixed",
+      "file": "fpfield-cmov-fixed.md",
       "traits": [
-        "vqtbl-64b-lut",
-        "nibble-mask",
-        "compress-filter",
-        "kogge-stone-prefix",
-        "bswap"
+        "prime-field-arithmetic",
+        "constant-time-conditional-select",
+        "nonzero-choice-normalization",
+        "branch-free-masked-select",
+        "fixed-width-specialization"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "cmovp503",
+          "cmovp751",
+          "cmovp434",
+          "fpcmov",
+          "fieldcmov",
+          "cmovfixed"
+        ],
+        "skeleton_ids": [
+          "fpfield-cmov-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-cswap",
+      "file": "fpfield-cswap.md",
+      "traits": [
+        "prime-field-conditional-swap",
+        "xor-mask-swap",
+        "constant-time",
+        "fixed-width-specialization"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "cswap",
+          "condswap",
+          "conditionalswap",
+          "constantswap",
+          "ctswap",
+          "swapcond"
+        ],
+        "skeleton_ids": [
+          "fpfield-cswap-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-modadd-2p",
+      "file": "fpfield-modadd-2p.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "semi-reduced-mod-add",
+        "serial-carry-chain",
+        "constant-time-masked-correction",
+        "montgomery-outer-loop"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "addp503",
+          "addp751",
+          "addp434",
+          "fpmodadd",
+          "modadd2p",
+          "montgomery"
+        ],
+        "skeleton_ids": [
+          "fpfield-modadd-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-mul-wide",
+      "file": "fpfield-mul-wide.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "schoolbook-wide-product",
+        "serial-carry-chain",
+        "umulh-high-half-chain",
+        "karatsuba-masked-half-sum",
+        "montgomery-multiply-layer"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "mulp503",
+          "mulp751",
+          "mulp434",
+          "mulp511",
+          "mulp610",
+          "fpmulwide",
+          "mulwide",
+          "widemul",
+          "montgomery"
+        ],
+        "skeleton_ids": [
+          "fpfield-mul-wide-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-reduce-2p",
+      "file": "fpfield-reduce-2p.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "semi-reduced-final-reduction",
+        "serial-carry-chain",
+        "constant-time-masked-correction",
+        "montgomery-outer-loop"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "modp503",
+          "modp751",
+          "modp434",
+          "modp511",
+          "modp610",
+          "fpmodreduce"
+        ],
+        "skeleton_ids": [
+          "fpfield-reduce-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "huffman-bitstream-decode",
+      "file": "huffman-bitstream-decode.md",
+      "traits": [
+        "serial-bitstream",
+        "huffman-lookup-table",
+        "bitbuf-refill",
+        "optional-match-copy"
       ],
       "recommended_tiers": [
         "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/bitbuf_ops.h",
+        "atoms/primitives/match_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "huff",
+          "inflate",
+          "decompress"
+        ],
+        "exclude_fn_tokens": [
+          "encode"
+        ],
+        "also_if_all_in_name": [
+          [
+            "huff",
+            "decode"
+          ]
+        ],
+        "skeleton_ids": [
+          "bitstream-1x-decode",
+          "bitstream-4x-decode",
+          "entropy-dtable-build"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      },
+      "anti_patterns": [
+        "do-not-vectorize-serial-bitstream-with-sve"
+      ]
+    },
+    {
+      "schema_version": 1,
+      "id": "lz-decode-execution",
+      "file": "lz-decode-execution.md",
+      "traits": [
+        "control-word-dispatch",
+        "literal-copy",
+        "match-copy",
+        "distance-tiers",
+        "exact-tail"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/match_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "decodeblock",
+          "decodeseq",
+          "lzdecode",
+          "snappydecode",
+          "matchcopy",
+          "execseq",
+          "decompress"
+        ],
+        "also_if_all_in_name": [
+          [
+            "lz",
+            "decode"
+          ]
+        ],
+        "skeleton_ids": [
+          "lz-seq-exec-dual"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "lz77-hash-matcher",
+      "file": "lz77-hash-matcher.md",
+      "traits": [
+        "rolling-hash",
+        "hash-table-probe",
+        "match-extension",
+        "token-or-block-emit"
+      ],
+      "recommended_tiers": [
+        "scalar+crc32",
         "neon",
         "sve"
       ],
       "uses_atoms": [
-        "atoms/primitives/codec_ops.h",
-        "atoms/primitives/simd_scan_ops.h"
+        "atoms/primitives/hash_ops.h",
+        "atoms/primitives/match_ops.h"
       ],
       "match_rules": {
         "name_tokens": [
-          "base64",
-          "hex",
-          "lut",
-          "bitpack",
-          "varint",
-          "delta"
+          "lz77",
+          "matchfind",
+          "hashmatch",
+          "encodeblock"
+        ],
+        "magic_constants": {
+          "0x1E35A7BD": "LZ77-hash4-32bit",
+          "0xCF1BBCDCB7A56463": "LZ77-hash6-64bit",
+          "0xB2D06057": "LZ77-hash4-prime"
+        },
+        "magic_constant_substrings": [
+          "hash4",
+          "hash6",
+          "lz77"
         ],
         "skeleton_ids": [
-          "simd-lut-codec",
-          "simd-stage-batch-unpack"
+          "lz-hash-block-encode",
+          "lz-hash-table-zero"
         ],
         "default_tiers": [
           "scalar",
           "neon",
           "sve"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "mem-and-atomic",
+      "file": "mem-and-atomic.md",
+      "traits": [
+        "atomic-rmw",
+        "lse-dispatch",
+        "llsc-retry",
+        "acquire-release",
+        "fetch-and",
+        "mask-complement"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/mem_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "anduint64",
+          "anduint32",
+          "anduintptr",
+          "fetchandu64",
+          "fetchandu32",
+          "atomicand",
+          "atomicfetchand",
+          "andandu64",
+          "andandu32",
+          "bitandu64",
+          "bitandu32"
+        ],
+        "require_all_tokens": [
+          [
+            "fetchand",
+            "u64"
+          ],
+          [
+            "fetchand",
+            "u32"
+          ],
+          [
+            "atomicand",
+            "u64"
+          ],
+          [
+            "atomicand",
+            "u32"
+          ],
+          [
+            "atomicfetchand",
+            "u64"
+          ],
+          [
+            "atomicfetchand",
+            "u32"
+          ],
+          [
+            "andand",
+            "u64"
+          ],
+          [
+            "andand",
+            "u32"
+          ],
+          [
+            "bitand",
+            "u64"
+          ],
+          [
+            "bitand",
+            "u32"
+          ]
+        ],
+        "exclude_name_tokens": [
+          "compareandswap",
+          "cmpswap",
+          "cmpxchg",
+          "cas",
+          "swap",
+          "exchange",
+          "add",
+          "sub",
+          "or",
+          "xor",
+          "not",
+          "rand",
+          "random",
+          "android",
+          "band",
+          "operand",
+          "thousand",
+          "pointer",
+          "object",
+          "interface"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "mem-cas-atomic",
+      "file": "mem-cas-atomic.md",
+      "traits": [
+        "atomic-rmw",
+        "lse-dispatch",
+        "llsc-retry",
+        "acquire-release",
+        "return-previous-value"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/mem_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "compareandswapuint64",
+          "compareandswapuint32",
+          "compareandswapuintptr",
+          "compareandswapint64",
+          "compareandswapint32",
+          "casu64",
+          "casu32",
+          "casuintptr",
+          "cas64",
+          "cas32"
+        ],
+        "require_all_tokens": [
+          [
+            "cas",
+            "u64"
+          ],
+          [
+            "cas",
+            "u32"
+          ],
+          [
+            "compareandswap",
+            "u64"
+          ],
+          [
+            "compareandswap",
+            "u32"
+          ]
+        ],
+        "exclude_name_tokens": [
+          "cast",
+          "case",
+          "pointer",
+          "object",
+          "interface"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "mem-or-atomic",
+      "file": "mem-or-atomic.md",
+      "traits": [
+        "atomic-rmw",
+        "lse-dispatch",
+        "llsc-retry",
+        "acquire-release",
+        "fetch-or",
+        "raw-operand-lse"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/mem_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "oruint64",
+          "oruint32",
+          "oruintptr",
+          "fetchoru64",
+          "fetchoru32",
+          "atomicor",
+          "atomicfetchor",
+          "bitoru64",
+          "bitoru32",
+          "compoundoru64",
+          "compoundoru32"
+        ],
+        "require_all_tokens": [
+          [
+            "fetchor",
+            "u64"
+          ],
+          [
+            "fetchor",
+            "u32"
+          ],
+          [
+            "atomicor",
+            "u64"
+          ],
+          [
+            "atomicor",
+            "u32"
+          ],
+          [
+            "atomicfetchor",
+            "u64"
+          ],
+          [
+            "atomicfetchor",
+            "u32"
+          ],
+          [
+            "compoundor",
+            "u64"
+          ],
+          [
+            "compoundor",
+            "u32"
+          ],
+          [
+            "bitor",
+            "u64"
+          ],
+          [
+            "bitor",
+            "u32"
+          ]
+        ],
+        "exclude_name_tokens": [
+          "compareandswap",
+          "cmpswap",
+          "cmpxchg",
+          "cas",
+          "swap",
+          "exchange",
+          "add",
+          "sub",
+          "and",
+          "xor",
+          "not",
+          "nor",
+          "fetchand",
+          "atomicand",
+          "fetchxor",
+          "atomicxor",
+          "rand",
+          "random",
+          "grand",
+          "thousand",
+          "band",
+          "operand",
+          "android",
+          "prior",
+          "senior",
+          "junior",
+          "minor",
+          "superior",
+          "interior",
+          "exterior",
+          "visitor",
+          "warrior",
+          "monitor",
+          "iterator",
+          "operator",
+          "vendor",
+          "pointer",
+          "object",
+          "interface"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "multi-state-entropy-sequence",
+      "file": "multi-state-entropy-sequence.md",
+      "traits": [
+        "multi-state-entropy",
+        "reverse-extra-bits",
+        "repeat-offset-cache",
+        "sequence-execute"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/bitbuf_ops.h",
+        "atoms/primitives/match_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "fse",
+          "sequence",
+          "ans",
+          "entropy"
+        ],
+        "skeleton_ids": [
+          "lz-seq-exec-dual"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon"
         ]
       }
     },
@@ -434,6 +903,58 @@
           "scalar",
           "neon",
           "dotprod",
+          "sve"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "simd-parser-scanner",
+      "file": "simd-parser-scanner.md",
+      "traits": [
+        "byte-scan",
+        "nibble-classify",
+        "movemask",
+        "popcount",
+        "utf8-parse"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon",
+        "sve"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/simd_scan_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "base64",
+          "hex",
+          "utf8",
+          "ascii",
+          "escape",
+          "quote",
+          "delim",
+          "whitespace",
+          "scanbyte",
+          "indexbyte",
+          "countbyte",
+          "json"
+        ],
+        "fallback_when_simd_unless_domains": [
+          "lz77-hash-matcher",
+          "huffman-bitstream-decode",
+          "lz-decode-execution",
+          "multi-state-entropy-sequence",
+          "crypto-hash-pipeline",
+          "numeric-vector-search"
+        ],
+        "skeleton_ids": [
+          "simd-mask-scan-loop"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon",
           "sve"
         ]
       }

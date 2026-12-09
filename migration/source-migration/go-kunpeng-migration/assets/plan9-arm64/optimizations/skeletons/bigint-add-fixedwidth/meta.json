@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "bigint-add-fixedwidth",
+  "operator_id": "bigint-add-fixedwidth",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "bigint-limb-wide-add",
+    "serial-carry-chain",
+    "fixed-width-specialization",
+    "double-width-limb-buffers",
+    "constant-time"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-serial-carry-chain",
+    "do-not-copy-paste-per-width-loop-bodies",
+    "do-not-bind-arithmetic-kernels-to-protocol-exception-handling",
+    "do-not-allocate-in-field-arithmetic-hot-path"
+  ],
+  "min_effective_bytes": 32,
+  "verified_920b_tiers": [],
+  "solves_hazards": [
+    "chain starts with a carry-free add so no limb ever consumes an undefined carry flag",
+    "interleaved store pairs do not write the flags register, so the carry chain stays intact while store latency is hidden",
+    "macro-generated fixed-width wrappers keep per-width loop bodies from drifting apart on fixes",
+    "branch-free carry chain keeps field arithmetic constant-time without data-dependent branches",
+    "caller-owned limb storage keeps allocation out of the hot field path",
+    "protocol-exception values are blinded one layer above the arithmetic with a constant-time select, never inside carry-chain kernels"
+  ],
+  "compiler": "c2plan9"
+}

@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-cswap",
+  "operator_id": "fpfield-cswap",
+  "go_sig": "func FpfieldCswap(x, y []uint64, choice uint8)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": false
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-branch-on-secret-choice-use-xor-mask-or-select",
+    "do-not-write-the-swap-difference-to-only-one-of-the-two-arrays",
+    "do-not-assume-choice-is-strictly-0-or-1-normalize-any-nonzero-selector",
+    "do-not-insert-flag-writing-instructions-between-compare-and-select-groups",
+    "do-not-vectorize-by-default-fixed-width-hotspot-is-tiny-upgrade-via-abba-only",
+    "isogeny-protocol-broken-2022-reuse-conditional-swap-layer-only"
+  ],
+  "compiler": "c2plan9"
+}

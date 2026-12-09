@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "bigint-addmul-carry",
+  "operator_id": "bigint-addmul-carry",
+  "go_sig": "func BigintAddmulCarry(z, x []uint64, y uint64) uint64",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-serial-carry-chain",
+    "do-not-split-carry-absorb-into-second-pass",
+    "do-not-add-hardware-feature-tiers-for-this-operator"
+  ],
+  "compiler": "c2plan9"
+}

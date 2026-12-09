@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-cmov-fixed",
+  "operator_id": "fpfield-cmov-fixed",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "prime-field-arithmetic",
+    "constant-time-conditional-select",
+    "nonzero-choice-normalization",
+    "branch-free-masked-select",
+    "fixed-width-specialization"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-branch-on-secret-dependent-choice",
+    "do-not-negate-raw-choice-as-mask-without-nonzero-normalization",
+    "do-not-leave-exceptional-zero-values-unblinded-at-selection-points",
+    "do-not-redefine-macros-already-exported-by-sibling-skeletons",
+    "isogeny-protocol-broken-2022-reuse-selection-primitive-layer-only"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [],
+  "solves_hazards": [
+    "branch-free xor-and masked select keeps secret-dependent field-element selection off branch predictors and free of data-dependent memory access",
+    "selector normalization through a nonzero mask makes every nonzero choice fully select; raw negation masks only handle literal 0/1 and smear partial bits into the target for larger values",
+    "constant-time conditional overwrite at selection points blinds exceptional all-zero group elements so they cannot propagate through later arithmetic",
+    "caller-owned limb buffers keep the selection hot path allocation-free",
+    "operands are plain caller arrays instead of global symbols referenced from hand-written multiply sequences",
+    "one canonical pure-Go build tag keeps the assembly path and the portable fallback from drifting apart"
+  ],
+  "compiler": "c2plan9"
+}

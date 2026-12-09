@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-mul-wide",
+  "operator_id": "fpfield-mul-wide",
+  "go_sig": "func FpfieldMulWide(z, x, y []uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-wide-multiply-carry-chain-no-lane-wide-umulh",
+    "do-not-drop-mul-umulh-high-half-pairing",
+    "do-not-branch-on-secret-data-schoolbook-is-constant-time",
+    "do-not-reference-global-symbols-from-leaf-multiply-routines",
+    "do-not-replicate-adx-dual-carry-chains-on-arm64",
+    "do-not-heap-allocate-in-field-hot-path-caller-owns-buffers",
+    "single-canonical-build-tag-gates-assembly-path",
+    "isogeny-protocol-broken-2022-reuse-field-arithmetic-layer-only"
+  ],
+  "compiler": "c2plan9"
+}

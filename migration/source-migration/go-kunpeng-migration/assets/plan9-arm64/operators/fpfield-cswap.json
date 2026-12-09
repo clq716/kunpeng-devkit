@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-cswap",
+  "aliases": [],
+  "title": "Constant-time conditional swap of two n-limb prime-field arrays via the XOR-mask trick: a normalized selector exchanges both arrays limb-wise, 0 leaves both unchanged",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/fpfield-cswap",
+  "playbook_ref": "optimizations/playbooks/fpfield-cswap.md",
+  "semantic_contract": {
+    "operation": "fpfield-cswap",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "shorter-of-both",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes-both",
+    "constant_time": true,
+    "result": "in-place-conditional-swap"
+  },
+  "go_sig": "func FpfieldCswap(x, y []uint64, choice uint8)",
+  "match_rules": {
+    "name_tokens": [
+      "conditionalswap",
+      "condswap",
+      "constantswap",
+      "cswap",
+      "ctswap",
+      "selswap",
+      "swapcond",
+      "timeswap"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [
+      "cswapp?[0-9]{3,4}"
+    ],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "addp",
+      "adlp",
+      "bswap",
+      "byteswap",
+      "cmov",
+      "cmpswap",
+      "compareandswap",
+      "cswap434",
+      "cswap503",
+      "cswap511",
+      "cswap610",
+      "cswap751",
+      "cswapp434",
+      "cswapp503",
+      "cswapp511",
+      "cswapp610",
+      "cswapp751",
+      "fpmodadd",
+      "modadd",
+      "movadd",
+      "mulp",
+      "rdcp",
+      "subp"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n=0",
+      "n=1",
+      "choice=0-identity",
+      "choice=1-full-swap",
+      "choice=2-nonstandard-selector-normalizes-to-swap",
+      "choice=255-all-ones-selector",
+      "x-equals-y-bitwise-swap-is-identity",
+      "x-y-disjoint-min-length-governs",
+      "double-swap-restores-original",
+      "both-arrays-written-no-partial-swap",
+      "constant-time-no-branches-on-choice",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

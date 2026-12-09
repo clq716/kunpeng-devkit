@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-reduce-fixed",
+  "aliases": [],
+  "title": "Fixed-width wrapper skeleton over the semi-reduced prime-field final reduction: one compile-time binding per limb count and caller-owned modulus constant, fully unrolled into one straight-line conditional-subtract chain",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/fpfield-reduce-fixed",
+  "playbook_ref": "optimizations/playbooks/fpfield-reduce-2p.md",
+  "semantic_contract": {
+    "operation": "fpfield-reduce-fixed-width",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "caller-fixed-capacity",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "fixed-width-conditional-subtract-reduction"
+  },
+  "go_sig": "func FpfieldReduceFixed(x, p []uint64, nlimbs int)",
+  "match_rules": {
+    "name_tokens": [
+      "modp503",
+      "modp751",
+      "modp434",
+      "modp511",
+      "modp610"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [
+      "modp[0-9]{3,4}"
+    ],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "addp",
+      "adlp",
+      "adlsub",
+      "subp",
+      "mulp",
+      "sqrp",
+      "rdcp",
+      "cmovp",
+      "cswapp",
+      "sulp",
+      "vadd",
+      "hadd"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "width=8-limbs",
+      "width=12-limbs",
+      "custom-macro-width",
+      "identity-path-x-below-p-unchanged",
+      "subtract-path-x-in-p-to-2p-minus-1",
+      "x-eq-p-reduces-to-zero",
+      "x-eq-2p-minus-1-reduces-to-p-minus-1",
+      "x-modified-in-place-mandatory",
+      "input-beyond-2p-out-of-contract"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

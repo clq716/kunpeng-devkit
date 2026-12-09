@@ -27,6 +27,18 @@
       "guard_page_safe": true
     },
     {
+      "name": "kp_rotl32_scalar",
+      "signature": "uint32_t kp_rotl32_scalar(uint32_t v, uint32_t r)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_rotr32_scalar",
+      "signature": "uint32_t kp_rotr32_scalar(uint32_t v, uint32_t r)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
       "name": "kp_hash4_crc32c",
       "signature": "uint32_t kp_hash4_crc32c(uint32_t v, uint32_t mask)",
       "tier": "generic",

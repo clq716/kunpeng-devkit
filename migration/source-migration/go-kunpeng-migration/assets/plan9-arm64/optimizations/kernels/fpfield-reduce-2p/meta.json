@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-reduce-2p",
+  "operator_id": "fpfield-reduce-2p",
+  "go_sig": "func FpfieldReduce2p(x, p []uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-serial-borrow-chain",
+    "do-not-branch-on-secret-borrow-use-masked-add-back",
+    "do-not-assume-fully-reduced-inputs-2p-semi-reduced-contract-only",
+    "do-not-reuse-final-reduction-for-montgomery-wide-reduction",
+    "do-not-fold-sparse-modulus-limb-patterns-into-generic-loop",
+    "do-not-heap-allocate-in-field-hot-path-caller-owns-buffers",
+    "isogeny-protocol-broken-2022-reuse-field-arithmetic-layer-only"
+  ],
+  "compiler": "c2plan9"
+}

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "target_skill": "go-kunpeng-migration",
   "created_at": "2026-12-08T09:57:40Z",
-  "updated_at": "2026-12-08T12:06:03Z",
+  "updated_at": "2026-12-09T07:34:13Z",
   "last_920b_audit": {
     "verified_at": "2026-12-08T11:55:36Z",
     "arch": "arm64",
@@ -295,10 +295,10 @@
       "project_id": "gvisor",
       "display_name": "gvisor",
       "go_module": "gvisor.dev/gvisor",
-      "git_rev": "89cacadae21e",
+      "git_rev": "694e97254a3b",
       "mode": "dual-arch-diff",
       "first_seen_at": "2026-12-08T11:51:04Z",
-      "last_updated_at": "2026-12-08T11:51:04Z",
+      "last_updated_at": "2026-12-09T07:34:13Z",
       "contributions": [
         {
           "batch_id": "batch4-utf8-text-isa-routing",
@@ -319,6 +319,36 @@
           "variant_triage": "single_source",
           "recorded_at": "2026-12-08T11:51:04Z",
           "summary": "Add 3 verified ISA mappings (V154 VPMADDUBSW, V155 SHA256MSG1/2, C94 LOCK AND/OR to LDCLRAL/LDSETAL)."
+        },
+        {
+          "batch_id": "batch-20261209-063805-7d4e75",
+          "asset_key": "kernel:mem-cas-atomic",
+          "asset_id": "mem-cas-atomic",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T06:38:05Z",
+          "summary": ""
+        },
+        {
+          "batch_id": "batch-20261209-070934-7fc42d",
+          "asset_key": "kernel:mem-and-atomic",
+          "asset_id": "mem-and-atomic",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T07:09:34Z",
+          "summary": ""
+        },
+        {
+          "batch_id": "batch-20261209-073413-46bf19",
+          "asset_key": "kernel:mem-or-atomic",
+          "asset_id": "mem-or-atomic",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T07:34:13Z",
+          "summary": ""
         }
       ]
     },
@@ -350,6 +380,192 @@
           "variant_triage": "single_source",
           "recorded_at": "2026-12-08T11:51:04Z",
           "summary": "Full RFC 3629 UTF-8 validation kernel with scalar fast-ASCII and NEON vqtbl1q_u8 LUT SIMD tiers."
+        }
+      ]
+    },
+    "kyber": {
+      "project_id": "kyber",
+      "display_name": "kyber",
+      "go_module": "go.dedis.ch/kyber/v4",
+      "git_rev": "3194be036a90",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T06:38:05Z",
+      "last_updated_at": "2026-12-09T06:38:05Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-063805-7d4e75",
+          "asset_key": "kernel+skeleton:bigint-addmul-carry",
+          "asset_id": "bigint-addmul-carry",
+          "asset_kind": "kernel+skeleton",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T06:38:05Z",
+          "summary": "Cluster addMulVVW1024 family: big-integer in-place multiply-accumulate with serial 64-bit carry chain (amd64 MULQ/ADDQ/ADCQ plus ADX dual-chain variant; arm64 generic addMulVVWx loop). Inner hot loop identical across cluster members; cluster members differ only in fixed limb-count wrappers and caller-owned limb storage structs, so shared hot ops merged into crypto_storage_ops primitives, generic variable-length loop staged as kernel bigint-addmul-carry, fixed-width wrapper pattern staged as skeleton bigint-addmul-vvw. No SIMD tier: carry chain is serial and arm64 lacks lane-wide UMULH."
+        }
+      ]
+    },
+    "ehoney": {
+      "project_id": "ehoney",
+      "display_name": "ehoney",
+      "go_module": "decept-defense",
+      "git_rev": "3712e644d326",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T06:38:05Z",
+      "last_updated_at": "2026-12-09T06:38:05Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-063805-7d4e75",
+          "asset_key": "skeleton:md5-block-compress",
+          "asset_id": "md5-block-compress",
+          "asset_kind": "skeleton",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T06:38:05Z",
+          "summary": "RFC 1321 MD5 64-byte block compression re-homed as a state-parameterized skeleton (uint32_t[4] by pointer plus byte slice), replacing per-repo vendored md5block assembly that reaches into a caller-private digest struct. Adds scalar 32-bit rotates to the existing hash_ops primitives and records the amd64-to-arm64 scalar idioms observed in the cluster."
+        }
+      ]
+    },
+    "bitalostored": {
+      "project_id": "bitalostored",
+      "display_name": "bitalostored",
+      "go_module": "github.com/zuoyebang/bitalostored",
+      "git_rev": "6150692f5a79",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T06:38:05Z",
+      "last_updated_at": "2026-12-09T06:38:05Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-063805-7d4e75",
+          "asset_key": "skeleton:md5-block-compress",
+          "asset_id": "md5-block-compress",
+          "asset_kind": "skeleton",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T06:38:05Z",
+          "summary": "RFC 1321 MD5 64-byte block compression re-homed as a state-parameterized skeleton (uint32_t[4] by pointer plus byte slice), replacing per-repo vendored md5block assembly that reaches into a caller-private digest struct. Adds scalar 32-bit rotates to the existing hash_ops primitives and records the amd64-to-arm64 scalar idioms observed in the cluster."
+        }
+      ]
+    },
+    "Clash-Legacy": {
+      "project_id": "Clash-Legacy",
+      "display_name": "Clash-Legacy",
+      "go_module": "github.com/TokenPLS/Hako",
+      "git_rev": "",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T06:38:05Z",
+      "last_updated_at": "2026-12-09T06:38:05Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-063805-7d4e75",
+          "asset_key": "kernel:mem-cas-atomic",
+          "asset_id": "mem-cas-atomic",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T06:38:05Z",
+          "summary": ""
+        }
+      ]
+    },
+    "circl": {
+      "project_id": "circl",
+      "display_name": "circl",
+      "go_module": "github.com/cloudflare/circl",
+      "git_rev": "31be93db4772",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T07:09:34Z",
+      "last_updated_at": "2026-12-09T07:34:13Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-070934-7fc42d",
+          "asset_key": "kernel+skeleton:bigint-add-carry",
+          "asset_id": "bigint-add-carry",
+          "asset_kind": "kernel+skeleton",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T07:09:34Z",
+          "summary": "Cluster adlP503/adlP751 family: wide addition over fixed limb counts with a serial 64-bit carry chain into caller-owned double-width limb buffers (amd64 ADDQ/ADCQ straight-line chains; arm64 ADDS/ADCS chains with LDP/STP pairs interleaved into the chain and a trailing carry-discarding ADC; pure-Go fallback is a bits.Add64 loop). Distilled as a generic parameterized wide-add carry chain: shared primitive kp_bigint_add_carry_u64 merged into crypto_storage_ops, variable-length loop staged as kernel bigint-add-carry, fixed-limb-count macro wrappers staged as skeleton bigint-add-fixedwidth. No SIMD tier: each limb sum depends on the previous carry-out, so there is no lane-wise carry propagation on arm64. All protocol-specific structure is intentionally excluded; protocol lessons recorded in anti_patterns and playbook."
+        },
+        {
+          "batch_id": "batch-20261209-070934-7fc42d",
+          "asset_key": "kernel+skeleton:fpfield-add-2p",
+          "asset_id": "fpfield-add-2p",
+          "asset_kind": "kernel+skeleton",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T07:09:34Z",
+          "summary": "Cluster addP503/addP751 family: constant-time modular addition over semi-reduced prime-field elements (0 <= x,y < 2p) using the add / subtract-2p / masked-add-back pattern over a serial 64-bit carry chain (amd64 ADDQ/ADCQ/SBBQ with SBBQ-derived mask; arm64 ADDS/ADCS/ADC with SBC-derived mask, LDP/STP pairing; CSEL-based constant-time cmov added upstream to blind exceptional all-zero inputs). Cluster members differ only in limb count and caller-owned field-element struct layout, so shared hot ops staged as crypto_storage_ops primitives (kp_fp_* chain/mask/cmov), the variable-length loop staged as kernel fpfield-modadd-2p, and the fixed-width macro binding staged as skeleton fpfield-modadd-fixed. The source isogeny-based KEM was cryptanalysed in 2022; asset restricted to the generic prime-field arithmetic layer. No SIMD tier: the carry chain is serial. Sibling cluster adlP503 (FpX2 double-width add) merges into the same asset id as a separate kernel with mutually exclusive match_rules (see merge_hints)."
+        },
+        {
+          "batch_id": "batch-20261209-073413-46bf19",
+          "asset_key": "skeleton:fpfield-cmov-fixed",
+          "asset_id": "fpfield-cmov-fixed",
+          "asset_kind": "skeleton",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T07:34:13Z",
+          "summary": "Cluster cmovP503/cmovP751 family: constant-time conditional overwrite of fixed-width prime-field elements, x = choice ? y : x, over a caller-owned n-limb little-endian array. amd64 builds a full mask by zero-extending the byte selector and negating, then mixes it limb-wise with XOR/AND/XOR; arm64 compares the selector against zero and selects paired limbs with CSEL over LDP/STP; the pure-Go fallback uses mask := 0 - uint64(choice). Cluster members differ only in limb count and caller-owned struct layout. The crypto_storage_ops primitive kp_fp_cmov_u64 (contributed by the fpfield-add-2p family) already covers the semantics and goes further: it normalizes the selector through kp_fp_nonzero_mask_u64 so any nonzero choice fully selects, which fixes the amd64 NEGQ route that only handles literal 0/1 and smears partial masks into the target for larger values. The cluster therefore stages as a pure skeleton asset over existing primitives with zero new atom entries: macro-parameterized fixed-width wrapper skeleton fpfield-cmov-fixed plus its operator registration. No SIMD tier: at 8 to 12 limbs a scalar masked select is already a handful of straight-line instructions."
+        },
+        {
+          "batch_id": "batch-20261209-073413-46bf19",
+          "asset_key": "kernel+skeleton:fpfield-cswap",
+          "asset_id": "fpfield-cswap",
+          "asset_kind": "kernel+skeleton",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T07:34:13Z",
+          "summary": "Cluster cswapP503/cswapP751 family: constant-time conditional swap of two fixed-width prime-field elements selected by a choice byte (amd64 MOVBLZX+NEGQ mask then straight-line per-limb XOR/AND/XOR mask blocks; arm64 CMP $0 plus EQ/NE CSEL select pairs over LDP/STP loads/stores; pure-Go fallback is mask64 = 0 - uint64(choice) with the same XOR trick). Cluster members differ only in limb count (8 vs 12) and caller struct layout, so the shared hot op is staged as the crypto_storage_ops primitive kp_fp_cswap_mask_u64 (choice normalized via the existing kp_fp_nonzero_mask_u64, contract consistent with kp_fp_cmov_u64), the variable-length loop staged as kernel fpfield-cswap, and fixed-limb-count macro wrappers staged as skeleton fpfield-cswap-fixed (w8, w12). Default tier stays scalar: swap limbs are lane-independent so vectorization is legal, but the 8-12 limb hotspot is tiny and any vector tier must win a 920B ABBA run first. All protocol-specific swap scheduling is intentionally excluded; the broken-protocol lesson is recorded in anti_patterns, edge_cases, and the playbook. Match rules are mutually exclusive with the cmov, addp/adlp, and modadd families (cswap stems claimed here; reciprocal excludes required from the pending cmov cluster, see merge_hints)."
+        },
+        {
+          "batch_id": "batch-20261209-073413-46bf19",
+          "asset_key": "kernel+skeleton:fpfield-mul-wide",
+          "asset_id": "fpfield-mul-wide",
+          "asset_kind": "kernel+skeleton",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T07:34:13Z",
+          "summary": "Cluster mulP503 family: pure multiplication wide product over a prime field, z[0..2n) = x[0..n) * y[0..n) into a double-width FpX2 buffer (schoolbook 4x4 -> 8-limb shape at the fixed widths, Karatsuba half-sum restructuring on top in the source assembly). amd64 dispatches at entry between ADX/MULX dual carry chains and a generic Karatsuba comba; arm64 unrolls a Karatsuba macro over MUL/UMULH with masked half-sum carry capture. Cluster members differ only in Go signature struct layouts of the same inner idioms, so the shared hot op is staged as crypto_storage_ops primitive kp_fp_mul_wide_u64 (reusing kp_u64_mul_wide), the variable-length loop as kernel fpfield-mul-wide, and the fixed-width macro binding as skeleton fpfield-mul-wide-fixed. Deliberately distinct from sibling operator bigint-addmul-carry: this asset is the pure wide product, not an in-place multiply-accumulate; match_rules exclude addmul/addcarry stems both ways. No SIMD tier: NEON/SVE lack lane-wide UMULH. The isogeny-based protocol this family served was cryptanalysed in 2022; the asset covers only the generic field-arithmetic multiply layer."
+        },
+        {
+          "batch_id": "batch-20261209-073413-46bf19",
+          "asset_key": "kernel+skeleton:fpfield-reduce-2p",
+          "asset_id": "fpfield-reduce-2p",
+          "asset_kind": "kernel+skeleton",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T07:34:13Z",
+          "summary": "Cluster modP503/modP751 family: constant-time final reduction of a semi-reduced prime-field element, in place from [0, 2p) into [0, p), using the subtract-modulus / borrow-to-all-ones-mask / masked add-back pattern over a serial 64-bit limb chain (amd64 SUBQ/SBBQ with SBBQ $0-derived mask; arm64 SUBS/SBCS/SBC with SBC ZR,ZR-derived mask, LDP/STP pairing; both sides reuse registers for word-equal sparse-modulus limbs and skip zero limbs via 16B-aligned LDP constant pairs). Cluster members differ only in limb count and caller-owned field-element struct layout, and the pure-Go fallback confirms a single-width in-place signature (no 2n->n wide variant in this cluster; the wide Montgomery reduction rdcP* is a distinct function excluded by match_rules), so the shared hot chain is staged as crypto_storage_ops primitive kp_fp_reduce_chain_u64 composed from existing kp_fp_* ops, the variable-length loop as kernel fpfield-reduce-2p, and the fixed-width macro binding as skeleton fpfield-reduce-fixed. The source isogeny-based KEM was cryptanalysed in 2022; asset restricted to the generic prime-field arithmetic layer. No SIMD tier: the borrow chain is serial."
+        }
+      ]
+    },
+    "yaklang": {
+      "project_id": "yaklang",
+      "display_name": "yaklang",
+      "go_module": "github.com/yaklang/yaklang",
+      "git_rev": "8bf2ad00455e",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T07:09:34Z",
+      "last_updated_at": "2026-12-09T07:34:13Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-070934-7fc42d",
+          "asset_key": "kernel:mem-and-atomic",
+          "asset_id": "mem-and-atomic",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T07:09:34Z",
+          "summary": ""
+        },
+        {
+          "batch_id": "batch-20261209-073413-46bf19",
+          "asset_key": "kernel:mem-or-atomic",
+          "asset_id": "mem-or-atomic",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T07:34:13Z",
+          "summary": ""
         }
       ]
     }
@@ -3909,6 +4125,657 @@
         "batch4-utf8-text-isa-routing"
       ],
       "arm64_920b": null
+    },
+    "kernel:bigint-addmul-carry": {
+      "asset_key": "kernel:bigint-addmul-carry",
+      "kind": "kernel",
+      "id": "bigint-addmul-carry",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:mem-cas-atomic": {
+      "asset_key": "kernel:mem-cas-atomic",
+      "kind": "kernel",
+      "id": "mem-cas-atomic",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "gvisor",
+        "Clash-Legacy"
+      ],
+      "variant_triage": "param_only",
+      "batches": [
+        "batch-20261209-063805-7d4e75"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T06:35:43Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "63": 5.22
+            },
+            "speedup_vs_scalar": {
+              "63": 0.999
+            }
+          }
+        ]
+      }
+    },
+    "skeleton:bigint-addmul-vvw": {
+      "asset_key": "skeleton:bigint-addmul-vvw",
+      "kind": "skeleton",
+      "id": "bigint-addmul-vvw",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:md5-block-compress": {
+      "asset_key": "skeleton:md5-block-compress",
+      "kind": "skeleton",
+      "id": "md5-block-compress",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "ehoney",
+        "bitalostored"
+      ],
+      "variant_triage": "outer_codec_or_struct",
+      "batches": [
+        "batch-20261209-063805-7d4e75"
+      ],
+      "arm64_920b": null
+    },
+    "playbook:bigint-addmul-carry": {
+      "asset_key": "playbook:bigint-addmul-carry",
+      "kind": "playbook",
+      "id": "bigint-addmul-carry",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:mem-cas-atomic": {
+      "asset_key": "playbook:mem-cas-atomic",
+      "kind": "playbook",
+      "id": "mem-cas-atomic",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel+skeleton:bigint-addmul-carry": {
+      "asset_key": "kernel+skeleton:bigint-addmul-carry",
+      "kind": "kernel+skeleton",
+      "id": "bigint-addmul-carry",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "kyber"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "outer_codec_or_struct",
+      "batches": [
+        "batch-20261209-063805-7d4e75"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T06:35:43Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 941.19,
+              "16384": 14924.21,
+              "64": 64.91
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.007,
+              "16384": 1.001,
+              "64": 1.025
+            }
+          }
+        ]
+      }
+    },
+    "kernel:bigint-add-carry": {
+      "asset_key": "kernel:bigint-add-carry",
+      "kind": "kernel",
+      "id": "bigint-add-carry",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:fpfield-modadd-2p": {
+      "asset_key": "kernel:fpfield-modadd-2p",
+      "kind": "kernel",
+      "id": "fpfield-modadd-2p",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:mem-and-atomic": {
+      "asset_key": "kernel:mem-and-atomic",
+      "kind": "kernel",
+      "id": "mem-and-atomic",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "gvisor",
+        "yaklang"
+      ],
+      "variant_triage": "param_only",
+      "batches": [
+        "batch-20261209-070934-7fc42d"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T07:08:34Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "63": 11.54
+            },
+            "speedup_vs_scalar": {
+              "63": 0.996
+            }
+          }
+        ]
+      }
+    },
+    "skeleton:bigint-add-fixedwidth": {
+      "asset_key": "skeleton:bigint-add-fixedwidth",
+      "kind": "skeleton",
+      "id": "bigint-add-fixedwidth",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:fpfield-modadd-fixed": {
+      "asset_key": "skeleton:fpfield-modadd-fixed",
+      "kind": "skeleton",
+      "id": "fpfield-modadd-fixed",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:bigint-add-carry": {
+      "asset_key": "playbook:bigint-add-carry",
+      "kind": "playbook",
+      "id": "bigint-add-carry",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fpfield-modadd-2p": {
+      "asset_key": "playbook:fpfield-modadd-2p",
+      "kind": "playbook",
+      "id": "fpfield-modadd-2p",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:mem-and-atomic": {
+      "asset_key": "playbook:mem-and-atomic",
+      "kind": "playbook",
+      "id": "mem-and-atomic",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel+skeleton:bigint-add-carry": {
+      "asset_key": "kernel+skeleton:bigint-add-carry",
+      "kind": "kernel+skeleton",
+      "id": "bigint-add-carry",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "circl"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "outer_codec_or_struct",
+      "batches": [
+        "batch-20261209-070934-7fc42d"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T07:08:34Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 1076.06,
+              "16384": 17234.73,
+              "64": 72.25
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.004,
+              "16384": 0.993,
+              "64": 1.004
+            }
+          }
+        ]
+      }
+    },
+    "kernel+skeleton:fpfield-add-2p": {
+      "asset_key": "kernel+skeleton:fpfield-add-2p",
+      "kind": "kernel+skeleton",
+      "id": "fpfield-add-2p",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "circl"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "outer_codec_or_struct",
+      "batches": [
+        "batch-20261209-070934-7fc42d"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T07:09:26Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 3276.86,
+              "16384": 52668.44,
+              "64": 193.27
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.001,
+              "16384": 1.004,
+              "64": 1.01
+            }
+          }
+        ]
+      }
+    },
+    "kernel:fpfield-cswap": {
+      "asset_key": "kernel:fpfield-cswap",
+      "kind": "kernel",
+      "id": "fpfield-cswap",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:fpfield-mul-wide": {
+      "asset_key": "kernel:fpfield-mul-wide",
+      "kind": "kernel",
+      "id": "fpfield-mul-wide",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:fpfield-reduce-2p": {
+      "asset_key": "kernel:fpfield-reduce-2p",
+      "kind": "kernel",
+      "id": "fpfield-reduce-2p",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:mem-or-atomic": {
+      "asset_key": "kernel:mem-or-atomic",
+      "kind": "kernel",
+      "id": "mem-or-atomic",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "gvisor",
+        "yaklang"
+      ],
+      "variant_triage": "param_only",
+      "batches": [
+        "batch-20261209-073413-46bf19"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T07:32:22Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "63": 11.5
+            },
+            "speedup_vs_scalar": {
+              "63": 0.997
+            }
+          }
+        ]
+      }
+    },
+    "skeleton:fpfield-cmov-fixed": {
+      "asset_key": "skeleton:fpfield-cmov-fixed",
+      "kind": "skeleton",
+      "id": "fpfield-cmov-fixed",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "circl"
+      ],
+      "variant_triage": "outer_codec_or_struct",
+      "batches": [
+        "batch-20261209-073413-46bf19"
+      ],
+      "arm64_920b": null
+    },
+    "skeleton:fpfield-cswap-fixed": {
+      "asset_key": "skeleton:fpfield-cswap-fixed",
+      "kind": "skeleton",
+      "id": "fpfield-cswap-fixed",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:fpfield-mul-wide-fixed": {
+      "asset_key": "skeleton:fpfield-mul-wide-fixed",
+      "kind": "skeleton",
+      "id": "fpfield-mul-wide-fixed",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:fpfield-reduce-fixed": {
+      "asset_key": "skeleton:fpfield-reduce-fixed",
+      "kind": "skeleton",
+      "id": "fpfield-reduce-fixed",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fpfield-cmov-fixed": {
+      "asset_key": "playbook:fpfield-cmov-fixed",
+      "kind": "playbook",
+      "id": "fpfield-cmov-fixed",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fpfield-cswap": {
+      "asset_key": "playbook:fpfield-cswap",
+      "kind": "playbook",
+      "id": "fpfield-cswap",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fpfield-mul-wide": {
+      "asset_key": "playbook:fpfield-mul-wide",
+      "kind": "playbook",
+      "id": "fpfield-mul-wide",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fpfield-reduce-2p": {
+      "asset_key": "playbook:fpfield-reduce-2p",
+      "kind": "playbook",
+      "id": "fpfield-reduce-2p",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:mem-or-atomic": {
+      "asset_key": "playbook:mem-or-atomic",
+      "kind": "playbook",
+      "id": "mem-or-atomic",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel+skeleton:fpfield-cswap": {
+      "asset_key": "kernel+skeleton:fpfield-cswap",
+      "kind": "kernel+skeleton",
+      "id": "fpfield-cswap",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "circl"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "outer_codec_or_struct",
+      "batches": [
+        "batch-20261209-073413-46bf19"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T07:33:53Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 257.13,
+              "16384": 4233.94,
+              "64": 20.66
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.998,
+              "16384": 1,
+              "64": 0.999
+            }
+          }
+        ]
+      }
+    },
+    "kernel+skeleton:fpfield-mul-wide": {
+      "asset_key": "kernel+skeleton:fpfield-mul-wide",
+      "kind": "kernel+skeleton",
+      "id": "fpfield-mul-wide",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "circl"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "outer_codec_or_struct",
+      "batches": [
+        "batch-20261209-073413-46bf19"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T07:32:22Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 215156.59,
+              "16384": 57253295.47,
+              "64": 884.87
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 1.004,
+              "64": 0.998
+            }
+          }
+        ]
+      }
+    },
+    "kernel+skeleton:fpfield-reduce-2p": {
+      "asset_key": "kernel+skeleton:fpfield-reduce-2p",
+      "kind": "kernel+skeleton",
+      "id": "fpfield-reduce-2p",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "circl"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "outer_codec_or_struct",
+      "batches": [
+        "batch-20261209-073413-46bf19"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T07:34:08Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 2599.57,
+              "16384": 41671.34,
+              "64": 155.24
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.997,
+              "16384": 1.003,
+              "64": 1
+            }
+          }
+        ]
+      }
     }
   },
   "batches": [
@@ -4115,6 +4982,119 @@
             "sonic"
           ],
           "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-063805-7d4e75",
+      "promoted_at": "2026-12-09T06:38:05Z",
+      "item_count": 3,
+      "items": [
+        {
+          "asset_key": "kernel+skeleton:bigint-addmul-carry",
+          "action": "upgraded",
+          "projects": [
+            "kyber"
+          ],
+          "variant_triage": "outer_codec_or_struct"
+        },
+        {
+          "asset_key": "skeleton:md5-block-compress",
+          "action": "upgraded",
+          "projects": [
+            "ehoney",
+            "bitalostored"
+          ],
+          "variant_triage": "outer_codec_or_struct"
+        },
+        {
+          "asset_key": "kernel:mem-cas-atomic",
+          "action": "upgraded",
+          "projects": [
+            "gvisor",
+            "Clash-Legacy"
+          ],
+          "variant_triage": "param_only"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-070934-7fc42d",
+      "promoted_at": "2026-12-09T07:09:34Z",
+      "item_count": 3,
+      "items": [
+        {
+          "asset_key": "kernel+skeleton:bigint-add-carry",
+          "action": "upgraded",
+          "projects": [
+            "circl"
+          ],
+          "variant_triage": "outer_codec_or_struct"
+        },
+        {
+          "asset_key": "kernel+skeleton:fpfield-add-2p",
+          "action": "upgraded",
+          "projects": [
+            "circl"
+          ],
+          "variant_triage": "outer_codec_or_struct"
+        },
+        {
+          "asset_key": "kernel:mem-and-atomic",
+          "action": "upgraded",
+          "projects": [
+            "gvisor",
+            "yaklang"
+          ],
+          "variant_triage": "param_only"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-073413-46bf19",
+      "promoted_at": "2026-12-09T07:34:13Z",
+      "item_count": 5,
+      "items": [
+        {
+          "asset_key": "skeleton:fpfield-cmov-fixed",
+          "action": "upgraded",
+          "projects": [
+            "circl"
+          ],
+          "variant_triage": "outer_codec_or_struct"
+        },
+        {
+          "asset_key": "kernel+skeleton:fpfield-cswap",
+          "action": "upgraded",
+          "projects": [
+            "circl"
+          ],
+          "variant_triage": "outer_codec_or_struct"
+        },
+        {
+          "asset_key": "kernel+skeleton:fpfield-mul-wide",
+          "action": "upgraded",
+          "projects": [
+            "circl"
+          ],
+          "variant_triage": "outer_codec_or_struct"
+        },
+        {
+          "asset_key": "kernel+skeleton:fpfield-reduce-2p",
+          "action": "upgraded",
+          "projects": [
+            "circl"
+          ],
+          "variant_triage": "outer_codec_or_struct"
+        },
+        {
+          "asset_key": "kernel:mem-or-atomic",
+          "action": "upgraded",
+          "projects": [
+            "gvisor",
+            "yaklang"
+          ],
+          "variant_triage": "param_only"
         }
       ]
     }

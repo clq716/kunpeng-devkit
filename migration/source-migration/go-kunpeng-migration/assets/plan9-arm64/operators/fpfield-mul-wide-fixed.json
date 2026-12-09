@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-mul-wide-fixed",
+  "aliases": [],
+  "title": "Fixed-width wrapper skeleton over the n-limb schoolbook wide product: one compile-time limb-count binding per prime, zeroed double-width caller buffer, fully unrolled into straight-line MUL/UMULH carry chains",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/fpfield-mul-wide-fixed",
+  "playbook_ref": "optimizations/playbooks/fpfield-mul-wide.md",
+  "semantic_contract": {
+    "operation": "fpfield-mul-wide-fixed-width",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "caller-fixed-capacity",
+    "alias": "disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "fixed-width-wide-product-2n-limbs"
+  },
+  "go_sig": "func FpfieldMulWideFixed(z, x, y []uint64, nlimbs int)",
+  "match_rules": {
+    "name_tokens": [
+      "mulp503",
+      "mulp751",
+      "mulp434",
+      "mulp511",
+      "mulp610"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [
+      "mulp[0-9]{3,4}"
+    ],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "addmul",
+      "addmulvvw",
+      "addmulvv",
+      "addmulcarry",
+      "submul",
+      "muladd",
+      "addp",
+      "adlp",
+      "adlsub",
+      "subp",
+      "sqrp",
+      "rdcp",
+      "modp",
+      "cmovp",
+      "cswapp",
+      "vadd",
+      "hadd"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "width=8-limbs",
+      "width=12-limbs",
+      "custom-macro-width",
+      "all-ones-x-eq-y-max-product-carry-saturation",
+      "low-limbs-all-ones-cross-column-carry-ripple",
+      "y=0-product-is-zero",
+      "z-partial-overlap-with-inputs-out-of-contract",
+      "z-disjoint-from-x-and-y-required"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

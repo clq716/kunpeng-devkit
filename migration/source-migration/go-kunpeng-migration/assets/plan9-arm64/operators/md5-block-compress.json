@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "id": "md5-block-compress",
+  "aliases": [
+    "md5block",
+    "md5-compress"
+  ],
+  "title": "State-parameterized MD5 RFC 1321 64-byte block compression function",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/md5-block-compress",
+  "playbook_ref": "optimizations/playbooks/md5-block-compress.md",
+  "semantic_contract": {
+    "operation": "md5-block-compress",
+    "element_bits": 32,
+    "rounds": 64,
+    "blocks_per_call": null,
+    "effects": "output-writes",
+    "constant_time": true
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "md5"
+    ],
+    "require_all_tokens": [
+      [
+        "md5",
+        "block"
+      ],
+      [
+        "md5block"
+      ],
+      [
+        "md5",
+        "compress"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "sha256",
+      "sha1",
+      "sha3",
+      "sm3",
+      "blake",
+      "keccak"
+    ],
+    "priority": 80
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=63",
+      "len=64",
+      "len=65",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "multi-block-stream"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/hash_ops.h"
+  ]
+}
