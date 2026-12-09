@@ -11,11 +11,11 @@ metadata:
 
 所有修改均在工作副本 `PROJECT_ROOT="$WORK_DIR/source"` 中执行，`SOURCE_ROOT` 全程只读，且必须保持 `amd64` / `arm64` 双架构兼容。
 
-## 1. 条件执行 AI Migration Tool 扫描（仅 CGO / C / C++ 触发）
+## 1. 条件执行 AI Migration Tool 扫描（含 CGO / C / C++ 与 Sonic Native 生成链 C 源）
 
 * 读取 `$WORK_DIR/reports/preflight.json` 的 `project.routing.ai_migration_required`：
   - `false`（纯 Go + Plan 9 汇编）：直接跳过扫描（扫描器对 Plan 9 汇编零覆盖），由 Go 工具链 + `plan9-cfg/brief.py` 接管。
-  - `true`（含 CGO / `.S` / 独立 C/C++）：按本节定位工具、扫描、读摘要，再按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编。
+  - `true`（含 CGO / `.S` / 独立 C/C++ / Sonic Native 生成链 C 源）：按本节定位工具、扫描、读摘要，再按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编。生成链 C 源的 Rule 项作为委托 `cpp-kunpeng-migration` 适配与 `asm2arm` 输入准备的规则级证据，扫描范围覆盖 `native/`、`loader/` 等目录。
     - 具体报错可查 [generic-kunpeng-migration-index.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-index.md)。
     - 阶段 1 的 `tool_installer.py` 已按 `ai_migration_required` 自动安装；仍缺失时看 `reports/tool_install_report.json` 的失败原因，手动补装参见 [ai-migration-download.md](../environment-prepare/references/ai-migration-download.md)。
 
@@ -70,7 +70,7 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 ## 2. 按阶段 3 锁定的路径处理生成器
 
 按阶段 3 写入 `migration_state.json` 的 `track` 和 `decisions.generator_route` 执行（该选择优先于目标仓库 `AGENTS.md` 的默认约定，严禁未经确认擅自切换路径）：
-* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md) 处理 Sonic Native 专有配置，同仓其余手写 `.s` 走第 4 节三库算子与 `c2plan9.py`。
+* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md) 处理 Sonic Native 专有配置。Sonic Native 作用域内的 amd64 `.s` 与机器码不进第 4 节，产物一律由 C 源码经 `asm2arm_tool` 生成；仅与 Sonic Native 无关的手写 `.s` 走第 4 节三库算子与 `c2plan9.py`。JIT 与 SL 的选择以该文档第 1.1 节的可行性核对结论为准。
 * `generator_route == avo`（且 `track == generator`）：按 [avo-generation.md](references/avo-generation.md) 对 `generated_by == avo` 目标重新生成 `*_arm64.s`；同仓非 `avo` 手写 `.s` 仍进第 4 节三库算子与 `c2plan9.py` 流程。
 * `generator_route == skill-builtin`（或无生成器、`track == perf-kernel`）：所有可迁移 `.s` 直接走第 4 节三库匹配与 `c2plan9.py` 流程，保持原 `*_amd64.s` 不动，新增独立的 `*_arm64.s`，严禁擅自运行 `avo`。
 

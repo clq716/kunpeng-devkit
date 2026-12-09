@@ -39,9 +39,10 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    命中清单的依赖只进待切换清单，切换动作在阶段 3 经用户逐项确认后执行。
 2. 核对 `preflight.json` 关键风险项：
    - `build_system.go_mod` 与 `go_mods`：汇总各模块声明、私有模块、本地 `replace` 路径与无根多模块冲突（`multi_module_ambiguous`）；
-   - `cgo` 与 `vendor_binaries`：需源码编译或替换的 x86 `.so`/`.a`、CGO x86 intrinsics 及独立 C/C++ 文件（已排除 Plan 9 上游 C 生成源 `upstream_c` 与 Sonic Native C 源码）；
+   - `cgo` 与 `vendor_binaries`：需源码编译或替换的 x86 `.so`/`.a`、CGO x86 intrinsics 及独立 C/C++ 文件（已排除 Plan 9 上游 C 生成源 `upstream_c` 与 Sonic Native C 源码；其中含 x86 专属 intrinsics、头或内联汇编的记入 `sonic_native_c_adapt_files` 并生成 `dep_native_c_delegation`）；
    - `generators`：存在 Sonic Native 或（含可迁移 `.s` 且含 `avo` 生成源）时，交阶段 3 请用户选定 `generator_route`（严禁纯 Go 回退）；
-   - `plan9_asm`：汇总 `amd64` `.s` 文件数、行数、ISA 分布、纯 Go 回退/上游 C 线索与缺失 `_arm64.s` 清单；
+   - loader 类依赖：以生成器工具链同源仓库（`https://gitcode.com/clq716/sonic.git` 的 `loader/`）为准，核对项目锁定版本、该仓库提供的版本（含预发布版本）与可用 `replace` 目标的架构覆盖；本机模块缓存只作线索；存在目标架构实现时不得据上游已发布版本判定不可行，结论与证据进阶段 3 待确认项；
+   - `plan9_asm`：汇总 `amd64` `.s` 文件数、行数、ISA 分布、纯 Go 回退/上游 C 线索与缺失 `_arm64.s` 清单；`sonic_native_asm_files` 只登记路径与大小，不读内容、不进通用汇编清单；
    - `build_tags`：登记 `not_arm64_files`、`bare_not_amd64_files` 与 `negative_fallback_files`，供阶段 4 负向标签互斥修复使用。
    - `tests`：`*_test.go` 用例数、引用的 testdata 路径、缺失项、用户指定目录与联网测试文件；缺失项进待确认项 `dep_testdata_missing`，联网用例进 `dep_test_network`。
 3. 逐模块静态结论：把每个外部模块的结论写入 `$WORK_DIR/reports/stage_2_analysis.json` 后重渲染报告。
@@ -55,6 +56,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    }
    ```
    `verdict` 只写「静态未见架构障碍 / 存在候选实现 / 架构不匹配 / 未知待验证」并注明证据来源；未验证不得写成通过。
+   `verdict` 为「架构不匹配」的依赖必须继续查更新版本：列出模块代理可见的版本，逐版核对目标架构专属文件、构建标签与非目标架构回退分支，把候选版本、证据与影响面写入 `stage_2_pending_items.md`；本阶段只记录候选，严禁改 `go.mod`、下载依赖或试编译。
 4. 补充待确认项：脚本已覆盖生成器路线、CGO 策略、多模块范围、x86 预编译二进制、缺失 replace、独立 C/C++、缺失 testdata、联网测试八类；模型可按同一 YAML 格式追加条目，id 不得与脚本生成项重名（重跑预检时脚本生成项会按当前结论消失，追加项会保留）。
 5. testdata 位置由用户指定时，用 `--testdata-dir <目录>`（可重复）重跑本阶段命令：只重算 `project.tests` 并写回 `preflight.json`，已解析的路径记在 `resolved_from_provided`，仍未解析的继续留在 `dep_testdata_missing`。
 

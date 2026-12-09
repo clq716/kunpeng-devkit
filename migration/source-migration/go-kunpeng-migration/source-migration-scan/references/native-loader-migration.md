@@ -5,7 +5,11 @@
 强制约束：
 - 不得手改生成的机器码字节数组、`WORD` 编码或栈元数据（`EntryOff`、`TextSize`、`MaxStack`、`Pcsp`）。
 - Native JIT 与静态链接（SL）按入口保留原模式，不得互换；发行版 LLVM 不可替代定制 LLVM19（须通过 `-mllvm=--go-frame` 探测）。
+- 选定 JIT 或 SL 前必须完成第 1.1 节的 JIT 可行性核对；不得仅凭上游已发布的 loader 版本缺目标架构实现就判定 JIT 不可用。
 - 生成任何 SVE 目标前必须探测并确认目标机 SVE 向量长度 (VL，字节)，且显式传入 `--vl=<bytes>`，严禁默认写死 `32` 或留空。
+- Sonic Native 作用域（`/native/`、`/loader/` 目录与 `native_amd64` 产物，即预检 `cgo.sonic_native_c_files` 与 `plan9_asm.sonic_native_asm_files`）的实现与生成物排除出 CPG、brief、三库算子与优先级排序流程；严禁读取、移植其 amd64 汇编或机器码。
+- `build --input` 的 C 源码优先取项目自带 native C 源码；缺失时按项目纯 Go 实现语义与 `atoms/primitives/` 合成，严禁参考 amd64 汇编、机器码或反汇编。
+- native C 含 x86 专属 intrinsics、头或内联汇编时（预检 `cgo.sonic_native_c_adapt_files`），按阶段 3 决策 `dep_native_c_delegation` 先委托 `cpp-kunpeng-migration` 做源码级适配，适配产物必须落回项目；不得由本 Skill 自行改写 native C。
 
 ## 1. 阶段 1–3：VL 探测、工具链识别与确认
 
@@ -25,6 +29,14 @@ grep -En 'sonic/loader|WrapGoC|loader\.Load|loader\.CFunc|asm2arm|asm2asm|go:gen
 
 阶段 1 不自动安装该工具链。LLVM 由 `build_tool.sh` 安装；阶段 3 只需确认执行 `setup` 与目标机 SVE VL 字节数。
 
+## 1.1 模式选择前的 JIT 可行性核对（阶段 3 必做）
+
+- loader 与 `asm2arm_tool` 同源，位于 `https://gitcode.com/clq716/sonic.git`（`main` 分支）的 `loader/` 目录；核对目标架构支持以该仓库为准，本机模块缓存只作线索，不得把缓存里有无某个版本当成结论。
+- 按版本处理 loader：锁定版本已支持目标架构则保持；不支持但该仓库 `loader/` 提供支持目标架构的版本（含预发布版本）时，能从代理获取就改 `require`，否则用 `replace` 指向仓库内 `loader/` 的本地克隆；没有任何版本支持时才按例外登记改走 SL。结论与证据写入阶段 3 待确认项。
+- JIT 需要 `--tmpl` 模板与 `loader.WrapGoC` 形态的导出层，项目通常只带源架构模板；缺模板说明接入层待补，不得据此判定 loader 不支持目标架构。
+- 依赖中已生成的 native 文本包是架构专属的：loader 支持目标架构只解决能否编译，不提供文本，须逐包确认目标架构覆盖。
+- 模式以核对结论为准并记录依据；确需把 JIT 入口改成 SL 时按例外登记并经用户确认，不得静默互换。
+
 ## 2. 准备工具链（阶段 3 确认后每台机器一次）
 
 `check-env` 返回 `ready: true` 时直接进入第 3 节；否则执行 `setup`，装到统一工具目录并登记，后续任务复用（不需要任何仓库地址参数）：
@@ -36,7 +48,7 @@ python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" setup --work-dir "$WORK_DIR"
 
 `setup` 依次执行：
 
-1. 稀疏克隆 `https://gitcode.com/clq716/sonic.git`（`main` 分支，`tools/asm2arm_tool`）到 `/opt/kunpeng-migration/tools/asm2arm_tool/`。
+1. 稀疏克隆 `https://gitcode.com/clq716/sonic.git`（`main` 分支，`tools/asm2arm_tool`）到 `/opt/kunpeng-migration/tools/asm2arm_tool/`。同一仓库的 `loader/` 提供带目标架构支持的 loader 版本，JIT 路线按第 1.1 节引用。
 2. 执行 `build_tool.sh`（`tools/asm2arm_tool/scripts/` 下）安装 asm2arm_tool 的依赖与 LLVM。
 3. 定位它产出的 `asm2arm_tool`，跑 `--help` 校验。
 4. 记录工具目录里支持 `--go-frame` 的 clang 并登记。
@@ -72,7 +84,10 @@ python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" build \
 
 ## 4. 验证与交付说明
 
-SVE 必须执行与目标机 VL 匹配的差分、保护页及 ABBA 实测；独立 C/C++ 编译错回 [cpp-delegation.md](cpp-delegation.md)，JIT 模板错核对 `--tmpl` 与 Loader 版本，Plan 9 标签排查见 [build-error-quickfix.md](../../sourcecode-build-verify/references/build-error-quickfix.md)。
+SVE 必须执行与目标机 VL 匹配的差分、保护页及 ABBA 实测；需源码级适配的 native C 按 [cpp-delegation.md](cpp-delegation.md) 委托 `cpp-kunpeng-migration` 适配后再喂 `asm2arm`，`asm2arm` 自身的编译错回该文档排查；JIT 模板错核对 `--tmpl` 与 Loader 版本，Plan 9 标签排查见 [build-error-quickfix.md](../../sourcecode-build-verify/references/build-error-quickfix.md)。
+
+- 静态链接产物必须做零偏移分支与未解析标签的静态检查：内部调用在 SL 文本中可能编码为零偏移自跳转，`adrp` 写成标签形式需后处理重编码且可能保留。编译通过与 `.abi0` 校验不能证明调用目标正确，必须跑覆盖内部调用路径的差分与实测。
+- 严禁手改生成物修复上述问题，必须在 `asm2arm_tool` 或 `asm2arm_build.py` 侧修复，否则重新生成会退回坏产物。
 
 实际接入 Native / `asm2arm_tool` 产物时，最终摘要须保留 `state_manager.py render` 写入的说明：
 「Native迁移优化仅支持鲲鹏平台运行。此说明仅针对本次新增或更新的 arm64 Native 优化路径，原有 x86 分支保持原来的运行支持范围。」
