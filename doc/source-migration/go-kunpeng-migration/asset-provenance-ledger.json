@@ -2,7 +2,7 @@
   "schema_version": 1,
   "target_skill": "go-kunpeng-migration",
   "created_at": "2026-12-08T09:57:40Z",
-  "updated_at": "2026-12-09T08:57:39Z",
+  "updated_at": "2026-12-09T09:48:15Z",
   "last_920b_audit": {
     "verified_at": "2026-12-08T11:55:36Z",
     "arch": "arm64",
@@ -298,7 +298,7 @@
       "git_rev": "694e97254a3b",
       "mode": "dual-arch-diff",
       "first_seen_at": "2026-12-08T11:51:04Z",
-      "last_updated_at": "2026-12-09T07:34:13Z",
+      "last_updated_at": "2026-12-09T09:48:15Z",
       "contributions": [
         {
           "batch_id": "batch4-utf8-text-isa-routing",
@@ -349,6 +349,16 @@
           "variant_triage": "param_only",
           "recorded_at": "2026-12-09T07:34:13Z",
           "summary": ""
+        },
+        {
+          "batch_id": "batch-20261209-094815-6cd75f",
+          "asset_key": "atom:mem-fence-read-acquire",
+          "asset_id": "mem-fence-read-acquire",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T09:48:15Z",
+          "summary": "Family func MemoryFenceReads() is a zero-arg, zero-result acquire-read fence; all three scanned projects carry the identical implementation (two are vendored copies, differences limited to vendor paths, so variant_triage param_only merges into one asset). amd64 side is an empty NOSPLIT|NOFRAME function whose RET-only body relies on x86 TSO giving plain loads acquire ordering, with the assembly call boundary acting as the compiler fence; arm64 side is one instruction, DMB $0x9 (ISHLD, inner-shareable load-load barrier). Distilled as a single isa-mapping delta row (prefix N, row N01) instead of a kernel: the four-layer standard requires runnable differential verification for kernels, and a fence has no outputs to differentially verify, so the memory-ordering semantics live in the row conditions and manifest anti_patterns. Existing row C26 only covers explicit x86 MFENCE/LFENCE/SFENCE as not directly convertible; no existing row covers this inverse idiom (implicit TSO acquire on amd64 versus explicit DMB ISHLD on arm64 at publication-read points). was_revert_warning honored: two automated upstream rollbacks touched the amd64 fence file, so the asset pins the stable form (amd64 empty, arm64 DMB ISHLD only) and forbids adding hardware fences to the amd64 side or weakening the arm64 side."
         }
       ]
     },
@@ -575,7 +585,7 @@
       "git_rev": "8bf2ad00455e",
       "mode": "dual-arch-diff",
       "first_seen_at": "2026-12-09T07:09:34Z",
-      "last_updated_at": "2026-12-09T07:34:13Z",
+      "last_updated_at": "2026-12-09T09:48:15Z",
       "contributions": [
         {
           "batch_id": "batch-20261209-070934-7fc42d",
@@ -596,6 +606,16 @@
           "variant_triage": "param_only",
           "recorded_at": "2026-12-09T07:34:13Z",
           "summary": ""
+        },
+        {
+          "batch_id": "batch-20261209-094815-6cd75f",
+          "asset_key": "atom:mem-fence-read-acquire",
+          "asset_id": "mem-fence-read-acquire",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T09:48:15Z",
+          "summary": "Family func MemoryFenceReads() is a zero-arg, zero-result acquire-read fence; all three scanned projects carry the identical implementation (two are vendored copies, differences limited to vendor paths, so variant_triage param_only merges into one asset). amd64 side is an empty NOSPLIT|NOFRAME function whose RET-only body relies on x86 TSO giving plain loads acquire ordering, with the assembly call boundary acting as the compiler fence; arm64 side is one instruction, DMB $0x9 (ISHLD, inner-shareable load-load barrier). Distilled as a single isa-mapping delta row (prefix N, row N01) instead of a kernel: the four-layer standard requires runnable differential verification for kernels, and a fence has no outputs to differentially verify, so the memory-ordering semantics live in the row conditions and manifest anti_patterns. Existing row C26 only covers explicit x86 MFENCE/LFENCE/SFENCE as not directly convertible; no existing row covers this inverse idiom (implicit TSO acquire on amd64 versus explicit DMB ISHLD on arm64 at publication-read points). was_revert_warning honored: two automated upstream rollbacks touched the amd64 fence file, so the asset pins the stable form (amd64 empty, arm64 DMB ISHLD only) and forbids adding hardware fences to the amd64 side or weakening the arm64 side."
         }
       ]
     },
@@ -710,6 +730,27 @@
           "variant_triage": "param_only",
           "recorded_at": "2026-12-09T08:57:39Z",
           "summary": "Cluster emitLiteral family: emit one line-format literal block into dst, writing the 2-bit block tag 00 with the 6-bit length field storing len-1 (one embedded byte for len<=60), escaping to tags 60..63 (0xF0/0xF4/0xF8/0xFC) followed by 1..4 little-endian field bytes for longer literals, then copying the literal body verbatim and returning header+len. The two exemplars are the same parameterized skeleton with different supported ranges: the snappy variant bounds literals by its block size and covers 1..3-byte headers, the compress/s2 variant covers the full 1..5-byte header range including a wide 32-bit store for the 4-byte field; per param_only triage both merge into one kernel pinned to the 1..5-byte superset, and the overlapping range produces byte-identical output in both. The amd64 path runs the threshold chain in 32-bit registers (LEAL -1 then CMPL $60/$256/$65536/$0x1000000), writes the embedded tag via SHLB $2, stores multi-byte fields as single wide LE stores, and splits the body copy into size-graded short moves plus overlapping 16-byte MOVOU head/tail blocks for long literals; the arm64 ports mirror this with CMPW+BLO, LSLW $2, unaligned FMOVQ head/tail overlap, and two documented porting hazards fixed in history: scaled-register addressing (Rb)(Ri*1) fails to assemble (dropped to (Rb)(Ri) or ADD-synthesized address with displacement) and scratch registers clobbered across the body-copy call (lengths and cursors recomputed after the call). Git history carries a revert warning: an avo auto-lowered whole-block arm64 assembly encoder landed marked NOT SHIPPABLE and was pulled back to reference-only, so the asset deliberately stages a C kernel instead of rewalking that route. Behavior divergence on empty literals is pinned: the Go reference computes uint(len-1) which underflows to a 5-byte header, one assembly variant writes a 1-byte 0x00 tag, the other returns 0; the kernel pins lit_len<=0 to return 0 with no writes. Staged as compression kernel lz-emit-literal (scalar no_vectorize tier + neon default tier with head/tail-overlap body copy, both freestanding C99 compiling clean under armv8-a and full 920B ISA), three shared little-endian byte-stream store primitives kp_put_le16_scalar/kp_put_le24_scalar/kp_put_le32_scalar appended to codec_ops (target library had no varint/length-field byte-stream stores), and one isa-mapping row D01 covering disp(base)(index*1) two-register addressing expansion. Routing is stem-only at priority 110 (emitliteral/emitlit/literaltag/littag/literalitem/literalheader) with excludes for the emitcopy/copytag sibling family."
+        }
+      ]
+    },
+    "clash-legacy": {
+      "project_id": "clash-legacy",
+      "display_name": "Clash-Legacy",
+      "go_module": "github.com/TokenPLS/Hako",
+      "git_rev": "da4952d3cac6",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T09:48:15Z",
+      "last_updated_at": "2026-12-09T09:48:15Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-094815-6cd75f",
+          "asset_key": "atom:mem-fence-read-acquire",
+          "asset_id": "mem-fence-read-acquire",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T09:48:15Z",
+          "summary": "Family func MemoryFenceReads() is a zero-arg, zero-result acquire-read fence; all three scanned projects carry the identical implementation (two are vendored copies, differences limited to vendor paths, so variant_triage param_only merges into one asset). amd64 side is an empty NOSPLIT|NOFRAME function whose RET-only body relies on x86 TSO giving plain loads acquire ordering, with the assembly call boundary acting as the compiler fence; arm64 side is one instruction, DMB $0x9 (ISHLD, inner-shareable load-load barrier). Distilled as a single isa-mapping delta row (prefix N, row N01) instead of a kernel: the four-layer standard requires runnable differential verification for kernels, and a fence has no outputs to differentially verify, so the memory-ordering semantics live in the row conditions and manifest anti_patterns. Existing row C26 only covers explicit x86 MFENCE/LFENCE/SFENCE as not directly convertible; no existing row covers this inverse idiom (implicit TSO acquire on amd64 versus explicit DMB ISHLD on arm64 at publication-read points). was_revert_warning honored: two automated upstream rollbacks touched the amd64 fence file, so the asset pins the stable form (amd64 empty, arm64 DMB ISHLD only) and forbids adding hardware fences to the amd64 side or weakening the arm64 side."
         }
       ]
     }
@@ -5477,6 +5518,23 @@
       "variant_triage": "baseline",
       "batches": [],
       "arm64_920b": null
+    },
+    "atom:mem-fence-read-acquire": {
+      "asset_key": "atom:mem-fence-read-acquire",
+      "kind": "atom",
+      "id": "mem-fence-read-acquire",
+      "domain": "sync",
+      "origin_projects": [
+        "gvisor",
+        "clash-legacy",
+        "yaklang"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "param_only",
+      "batches": [
+        "batch-20261209-094815-6cd75f"
+      ],
+      "arm64_920b": null
     }
   },
   "batches": [
@@ -5881,6 +5939,23 @@
           "projects": [
             "compress",
             "snappy"
+          ],
+          "variant_triage": "param_only"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-094815-6cd75f",
+      "promoted_at": "2026-12-09T09:48:15Z",
+      "item_count": 1,
+      "items": [
+        {
+          "asset_key": "atom:mem-fence-read-acquire",
+          "action": "added",
+          "projects": [
+            "gvisor",
+            "clash-legacy",
+            "yaklang"
           ],
           "variant_triage": "param_only"
         }
