@@ -12,16 +12,17 @@
 | 12 小时软硬预算 | `cluster_queue.py budget-init` / `budget-check` | 默认上限 12h，提前 20 分钟触达软截止线停止拉起新批次，仅收尾在途资产并刷新看板 |
 | 裁剪数据包导出 | `cluster_queue.py export-bundle` | 为每个被认领的簇裁剪出 15–30 KB 的 `bundles/<cid>.json`，只含母本汇编片段、纯 Go 回退与邻近算子清单 |
 | 批量 920B 合包门禁 | `asset_verify_gate.py --batch-work-dir` | 并发执行本地 Gates 1–4 后，把过关的所有 kernel 合并为一个静态 ARM64 包一次上传 920B（含 SSH 退避重试），再回写各包报告 |
+| 单簇异常隔离与波次控制 | `templates/long_run_workflow.py.tmpl` | `run_one_worker` 用 `try/except` 隔离单簇异常避免取消同批并发；孤立半成品目录移入 `_abandoned`；`max_batches` 支持按波次分段执行 |
 
 ## 2. 标准执行流程（配合 `run_workflow` 与 `/goal`）
 
-1. 长任务启动时可让用户使用 `/goal` 开启过夜/长程模式，外层协调者按 [templates/long_run_workflow.py.tmpl](../templates/long_run_workflow.py.tmpl) 加载 `run_workflow` 脚本（也可按阶段分步执行 CLI）。
+1. 长任务启动时可让用户使用 `/goal` 开启过夜/长程模式，外层协调者按 [templates/long_run_workflow.py.tmpl](../templates/long_run_workflow.py.tmpl) 加载 `run_workflow` 脚本（可设置 `max_batches` 如 5–8 批作为一个波次，波次间执行校验与提交后再续跑）。
 2. 初始化阶段执行 `batch_queue.py init`、`cluster_queue.py budget-init --max-hours 12 --resume`、`repo_harvester_scan.py --resume --deadline-epoch <soft_deadline>` 与 `arch_pair_diff.py --prune-cpg`。
-3. 提炼循环每轮只认领 5 个高价值簇并导出 `bundles/`，并行拉起独立子 Agent 合成各自 `staging/<asset-id>/`；子 Agent 完成后上下文立即释放。
-4. 主控调用 `asset_verify_gate.py --batch-work-dir` 统一验收并由 `asset_promoter.py promote --auto-promote` 写入三库、更新 `doc/source-migration/go-kunpeng-migration/资产沉淀报告.md`。
+3. 提炼循环每轮只认领 5 个高价值簇并导出 `bundles/`，并行拉起独立子 Agent 合成各自 `staging/<asset-id>/`；单簇子 Agent 异常只记录为 `failed` 并触发熔断，不取消同批其他簇；子 Agent 完成后上下文立即释放。
+4. 若本批存在已产出待验包，主控调用 `asset_verify_gate.py --batch-work-dir` 统一验收并由 `asset_promoter.py promote --auto-promote` 写入三库、更新 `doc/source-migration/go-kunpeng-migration/资产沉淀报告.md`。
 5. 每轮结束运行 `arch_pair_diff.py --refresh-coverage`、`cluster_queue.py sync` 与 `cluster_queue.py progress`，实时更新 `reports/PROGRESS.md`。
 
 ## 3. 中断恢复与兜底
 
-- 进程被重启后：使用原 `--work-dir` 传入 `budget-init --resume` 与 `repo_harvester_scan.py --resume`，并运行 `cluster_queue.py sync` 自动回收卡在 `in_progress` 超过 45 分钟的簇后继续推进。
+- 进程被重启或波次完成后：使用原 `--work-dir` 传入 `budget-init --resume` 与 `repo_harvester_scan.py --resume`（配合 `max_batches` 可在 `/goal` 循环中连续推进多个波次），并运行 `cluster_queue.py sync` 自动回收卡在 `in_progress` 超过 45 分钟的簇。
 - 触达软截止线后：停止继续 `claim`，完成当前批次门禁合入与远端 `/tmp/kp-verify-*` 清理，最后运行 `cluster_queue.py progress` 输出 `reports/PROGRESS.md`。

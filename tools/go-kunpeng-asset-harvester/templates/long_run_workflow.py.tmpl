@@ -10,6 +10,7 @@ Pass parameters via run_workflow `Args`:
   batch_size: int (default: 5)
   workers: int (default: 8)
   max_attempts: int (default: 2)
+  max_batches: int (default: 0; >0 stops cleanly after N batches for wave execution)
   arm64_host: str (optional, e.g. from user / env; never hardcode in repo)
   ssh_key: str (optional)
   auto_promote: bool (default: True)
@@ -18,6 +19,7 @@ Pass parameters via run_workflow `Args`:
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -31,6 +33,7 @@ SOFT_MARGIN = float(args.get("soft_margin_minutes", 20.0))
 BATCH_SIZE = int(args.get("batch_size", 5))
 WORKERS = int(args.get("workers", 8))
 MAX_ATTEMPTS = int(args.get("max_attempts", 2))
+MAX_BATCHES = int(args.get("max_batches", 0))
 ARM64_HOST = str(args.get("arm64_host", "")).strip()
 SSH_KEY = str(args.get("ssh_key", "")).strip()
 AUTO_PROMOTE = bool(args.get("auto_promote", True))
@@ -43,7 +46,14 @@ def run_py(script: str, cli_args: list[str], allow_fail: bool = False) -> dict:
     if proc.returncode != 0 and not allow_fail:
         raise RuntimeError(f"{script} failed ({proc.returncode}): {proc.stderr or proc.stdout}")
     raw = proc.stdout.strip() or proc.stderr.strip()
-    return json.loads(raw) if raw else {"ok": proc.returncode == 0}
+    if not raw:
+        return {"ok": proc.returncode == 0, "returncode": proc.returncode}
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        if allow_fail:
+            return {"ok": False, "returncode": proc.returncode, "raw_output": raw[-1000:]}
+        raise RuntimeError(f"{script} emitted non-JSON output ({proc.returncode}): {raw[-500:]}")
 
 
 DISTILL_SCHEMA = {
@@ -73,6 +83,44 @@ def build_worker_prompt(item: dict, bundle_path: str) -> str:
    - 若该簇高度绑定业务私有状态或缺乏可靠参考实现，直接返回 `status: "skipped"` 并在 `reason` 说明原因。
 4. 保持只读，绝对不要修改任何被扫描的开源项目源码或直接写入 `{TARGET_SKILL}`。
 """
+
+
+async def run_one_worker(it: dict, bundle_path: str) -> dict:
+    cid = str(it["cluster_id"])
+    if not bundle_path:
+        return {"cluster_id": cid, "asset_id": "", "status": "failed", "reason": "missing_bundle_path"}
+    try:
+        res = await agent(
+            prompt=build_worker_prompt(it, bundle_path),
+            schema=DISTILL_SCHEMA,
+            role=f"Distill {cid}",
+        )
+    except Exception as exc:
+        log(f"Worker failed for {cid}: {type(exc).__name__}: {exc}"[:300])
+        return {
+            "cluster_id": cid,
+            "asset_id": "",
+            "status": "failed",
+            "reason": f"worker_exception: {type(exc).__name__}: {exc}"[:500],
+        }
+    if not isinstance(res, dict):
+        return {
+            "cluster_id": cid,
+            "asset_id": "",
+            "status": "failed",
+            "reason": f"worker returned non-dict result: {type(res).__name__}",
+        }
+    status = str(res.get("status") or "").strip()
+    asset_id = str(res.get("asset_id") or "").strip()
+    reason = str(res.get("reason") or "").strip() or "no reason provided"
+    if status not in ("staged", "skipped", "failed"):
+        return {
+            "cluster_id": cid,
+            "asset_id": asset_id,
+            "status": "failed",
+            "reason": f"invalid worker status: {status or 'empty'} ({reason})"[:500],
+        }
+    return {"cluster_id": cid, "asset_id": asset_id, "status": status, "reason": reason[:500]}
 
 
 phase("Phase 1: Queue Init, Scan, and Clustering")
@@ -118,6 +166,7 @@ run_py("cluster_queue.py", ["progress", "--work-dir", str(WORK_DIR), "--target-s
 
 phase("Phase 2: Budget-Controlled Batch Distillation & Verification")
 batch_idx = 0
+worker_exceptions = 0
 stop_reason = "completed"
 
 while True:
@@ -125,6 +174,11 @@ while True:
     if not chk.get("can_start_new_batch"):
         stop_reason = "soft_deadline_reached"
         log("Reached soft deadline; stopping new batches gracefully.")
+        break
+
+    if MAX_BATCHES > 0 and batch_idx >= MAX_BATCHES:
+        stop_reason = "max_batches_reached"
+        log(f"Reached max_batches ({MAX_BATCHES}); stopping wave cleanly.")
         break
 
     claimed = run_py("cluster_queue.py", ["claim", "--work-dir", str(WORK_DIR), "--batch-size", str(BATCH_SIZE)])
@@ -140,42 +194,69 @@ while True:
         "cluster_queue.py",
         ["export-bundle", "--work-dir", str(WORK_DIR), "--target-skill", str(TARGET_SKILL), "--all-in-progress"],
     )
-    bundle_by_cid = {b["cluster_id"]: b["bundle_path"] for b in exp["bundles"]}
+    bundle_by_cid = {b["cluster_id"]: b["bundle_path"] for b in (exp.get("bundles") or [])}
 
     worker_results = await parallel(
         items,
-        lambda it: agent(
-            prompt=build_worker_prompt(it, bundle_by_cid[it["cluster_id"]]),
-            schema=DISTILL_SCHEMA,
-            role=f"Distill {it['cluster_id']}",
-        ),
+        lambda it: run_one_worker(it, bundle_by_cid.get(it["cluster_id"], "")),
+    )
+    worker_exceptions += sum(
+        1 for wr in worker_results if str(wr.get("reason", "")).startswith("worker_exception:")
     )
 
-    gate_args = [
-        "--batch-work-dir", str(WORK_DIR),
-        "--target-skill", str(TARGET_SKILL),
-        "--workers", str(WORKERS),
-    ]
-    if ARM64_HOST:
-        gate_args.extend(["--arm64-host", ARM64_HOST])
-    if SSH_KEY:
-        gate_args.extend(["--ssh-key", SSH_KEY])
-    gate_res = run_py("asset_verify_gate.py", gate_args, allow_fail=True)
+    for wr in worker_results:
+        aid = wr["asset_id"]
+        if (
+            wr["status"] in ("failed", "skipped")
+            and aid
+            and "/" not in aid
+            and "\\" not in aid
+            and aid not in (".", "..")
+        ):
+            abandoned_src = WORK_DIR / "staging" / aid
+            if abandoned_src.is_dir():
+                abandoned_dst = WORK_DIR / "staging" / "_abandoned" / f"{aid}-b{batch_idx}"
+                abandoned_dst.parent.mkdir(parents=True, exist_ok=True)
+                if abandoned_dst.exists():
+                    shutil.rmtree(abandoned_dst)
+                shutil.move(str(abandoned_src), str(abandoned_dst))
 
+    st_root = WORK_DIR / "staging"
+    has_pending_staging = st_root.is_dir() and any(
+        p.is_dir() and p.name != "rejected" and not p.name.startswith("_") and (p / "payload").is_dir()
+        for p in st_root.iterdir()
+    )
+    has_staged = any(wr["status"] == "staged" and wr["asset_id"] for wr in worker_results) or has_pending_staging
+
+    gate_res = {"ok": True, "bundles": []}
     promoted_ids = set()
-    if AUTO_PROMOTE:
-        pr_args = [
-            "promote", "--work-dir", str(WORK_DIR),
-            "--target-skill", str(TARGET_SKILL), "--auto-promote",
+    pr_batch_id = ""
+    if has_staged:
+        gate_args = [
+            "--batch-work-dir", str(WORK_DIR),
+            "--target-skill", str(TARGET_SKILL),
+            "--workers", str(WORKERS),
         ]
-        if ALLOW_UNVERIFIED or not ARM64_HOST:
-            pr_args.append("--allow-unverified-arm64")
-        pr_res = run_py("asset_promoter.py", pr_args, allow_fail=True)
-        promoted_ids = set(pr_res.get("promoted_assets") or [])
-    else:
-        run_py("asset_promoter.py", ["stage", "--work-dir", str(WORK_DIR), "--target-skill", str(TARGET_SKILL)])
+        if ARM64_HOST:
+            gate_args.extend(["--arm64-host", ARM64_HOST])
+        if SSH_KEY:
+            gate_args.extend(["--ssh-key", SSH_KEY])
+        gate_res = run_py("asset_verify_gate.py", gate_args, allow_fail=True)
 
-    gate_by_asset = {b["asset_id"]: b for b in (gate_res.get("bundles") or [])}
+        if AUTO_PROMOTE:
+            pr_args = [
+                "promote", "--work-dir", str(WORK_DIR),
+                "--target-skill", str(TARGET_SKILL), "--auto-promote",
+            ]
+            if ALLOW_UNVERIFIED or not ARM64_HOST:
+                pr_args.append("--allow-unverified-arm64")
+            pr_res = run_py("asset_promoter.py", pr_args, allow_fail=True)
+            promoted_ids = set(pr_res.get("promoted_assets") or [])
+            pr_batch_id = str(pr_res.get("batch_id") or "")
+        else:
+            run_py("asset_promoter.py", ["stage", "--work-dir", str(WORK_DIR), "--target-skill", str(TARGET_SKILL)])
+
+    gate_by_asset = {b["asset_id"]: b for b in (gate_res.get("bundles") or []) if b.get("asset_id")}
     for wr in worker_results:
         cid = wr["cluster_id"]
         aid = wr["asset_id"]
@@ -185,12 +266,28 @@ while True:
         if wr["status"] == "failed":
             run_py("cluster_queue.py", ["complete", "--work-dir", str(WORK_DIR), "--cluster-id", cid, "--status", "failed", "--error", wr["reason"]])
             continue
+        if not aid:
+            run_py("cluster_queue.py", ["complete", "--work-dir", str(WORK_DIR), "--cluster-id", cid, "--status", "failed", "--error", "worker returned empty asset_id"])
+            continue
         g = gate_by_asset.get(aid)
         if g and g.get("ok") and (not AUTO_PROMOTE or aid in promoted_ids):
-            st_val = "promoted" if aid in promoted_ids else "skipped"
-            run_py("cluster_queue.py", ["complete", "--work-dir", str(WORK_DIR), "--cluster-id", cid, "--status", st_val, "--asset-id", aid])
+            if AUTO_PROMOTE:
+                comp_args = ["complete", "--work-dir", str(WORK_DIR), "--cluster-id", cid, "--status", "promoted", "--asset-id", aid]
+                if pr_batch_id:
+                    comp_args.extend(["--batch-id", pr_batch_id])
+                run_py("cluster_queue.py", comp_args)
+            else:
+                run_py("cluster_queue.py", ["complete", "--work-dir", str(WORK_DIR), "--cluster-id", cid, "--status", "skipped", "--asset-id", aid, "--error", "staged_for_manual_review"])
         else:
-            run_py("cluster_queue.py", ["complete", "--work-dir", str(WORK_DIR), "--cluster-id", cid, "--status", "failed", "--asset-id", aid, "--error", "quality gate failed"])
+            if not g:
+                err_msg = "missing_from_gate_report"
+            elif not g.get("local_gates_ok"):
+                err_msg = "local_gates_failed"
+            elif g.get("has_kernels") and not g.get("arm64_runtime_verified") and not (ALLOW_UNVERIFIED or not ARM64_HOST):
+                err_msg = "arm64_runtime_not_verified"
+            else:
+                err_msg = "quality_gate_or_promote_failed"
+            run_py("cluster_queue.py", ["complete", "--work-dir", str(WORK_DIR), "--cluster-id", cid, "--status", "failed", "--asset-id", aid, "--error", err_msg])
 
     run_py("arch_pair_diff.py", ["--work-dir", str(WORK_DIR), "--target-skill", str(TARGET_SKILL), "--refresh-coverage"])
     run_py("cluster_queue.py", ["sync", "--work-dir", str(WORK_DIR)])
@@ -199,5 +296,11 @@ while True:
 
 phase("Phase 3: Final Summary")
 final_prog = run_py("cluster_queue.py", ["progress", "--work-dir", str(WORK_DIR), "--target-skill", str(TARGET_SKILL)])
-log("Finished with stop_reason:", stop_reason, "report:", final_prog.get("progress_file"))
-final_prog
+log("Finished with stop_reason:", stop_reason, "batches:", batch_idx, "worker_exceptions:", worker_exceptions, "report:", final_prog.get("progress_file"))
+summary = {
+    "stop_reason": stop_reason,
+    "batches_executed": batch_idx,
+    "worker_exceptions": worker_exceptions,
+    "progress": final_prog,
+}
+summary
