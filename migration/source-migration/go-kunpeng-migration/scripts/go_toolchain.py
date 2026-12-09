@@ -135,6 +135,13 @@ def resolve_go(
         preflight_path = Path(work_dir) / "reports" / "preflight.json"
     preflight = _load_json(preflight_path) if preflight_path else {}
 
+    # 显式给出的路径必须可用：静默换成登记表或 PATH 里的另一个 Go 会让提取器用上意料之外的工具链。
+    if explicit and "/" in explicit and not (os.path.isfile(explicit) and os.access(explicit, os.X_OK)):
+        raise GoToolchainError(
+            f"--build-go 指向的 Go 不可执行: {explicit}。"
+            "显式路径不做回退；请修正路径，或不传 --build-go 让脚本按登记表与 preflight.json 查找。"
+        )
+
     seen: set = set()
     rejected: List[str] = []
     for raw, source in _candidates(explicit, manifest, preflight, path):

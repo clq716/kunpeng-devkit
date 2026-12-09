@@ -18,7 +18,7 @@ metadata:
 5. 单层快速验证：阶段 4 按算子库推荐直出单档位 `*_arm64.s`，每包完成修改后仅运行 1 次 `pkg --stage quick`（编译与 `.abi0` 符号校验）；阶段 5 运行 1 次全仓 `repo` 与轻量 `quick-verify` ABBA 验收。严禁对负向标签叠加 `-race`。
 6. 三库资产驱动与标准 Clang 编译：阶段 4 用 `scripts/asset_registry.py` 匹配 `assets/plan9-arm64/`（`atoms/`、`operators/`、`optimizations/`），由标准 Clang 配合 `scripts/c2plan9.py` 把 freestanding C 编译为 Go 1.16+ Plan 9 `WORD $0x...`。
    `c2plan9.py` 自动挂载 `atoms/primitives/`；SVE 直接用 `-march armv8-a+sve` 的 VLA 写法。仅 Sonic Native 专有链使用 `asm2arm_tool`。严禁手改机器码或栈元数据。
-7. 按包串行与交付检查：阶段 4 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 并行修改；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。
+7. 按包串行与交付检查：阶段 4 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 并行修改；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。`--allow-partial` 只在设置 `KUNPENG_MIGRATION_ALLOW_PARTIAL=1` 时生效，用过之后阶段 6 闭合会被拒绝。
 8. 按需加载、保持通用、不在 Skill 内嵌自测：参考文档按触发条件读取，禁止启动时批量预读。
 
 ## 工作目录约定

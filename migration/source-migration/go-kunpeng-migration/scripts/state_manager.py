@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -44,6 +45,40 @@ def _in_excluded_dir(rel: str) -> bool:
 
 def now_iso() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+PARTIAL_BYPASS_ENV = "KUNPENG_MIGRATION_ALLOW_PARTIAL"
+
+
+def partial_bypass_allowed() -> bool:
+    """`--allow-partial` 只在显式设置环境变量时生效，避免顺手绕过门禁。"""
+    return os.environ.get(PARTIAL_BYPASS_ENV, "").strip() == "1"
+
+
+def require_partial_bypass_opt_in(action: str) -> None:
+    if not partial_bypass_allowed():
+        raise ValueError(
+            "--allow-partial 会绕过阶段 5 验收门禁，最终交付严禁使用。"
+            f"仅调试草稿可显式设置 {PARTIAL_BYPASS_ENV}=1 后使用（本次动作：{action}）。"
+        )
+
+
+def set_partial_bypass(doc: Dict[str, Any], action: str, used: bool) -> bool:
+    """按动作记录是否用过 `--allow-partial`；返回状态是否变化。
+
+    `render` 与 `patch` 分别记账：只有两者都在门禁下重新产出，阶段 6 才能闭合。
+    """
+    before = dict(doc.get("partial_bypass") or {})
+    bucket = dict(before)
+    if used:
+        bucket[action] = now_iso()
+    else:
+        bucket.pop(action, None)
+    if bucket:
+        doc["partial_bypass"] = bucket
+    else:
+        doc.pop("partial_bypass", None)
+    return bucket != before
 
 
 def state_path(work_dir: Path) -> Path:
@@ -327,6 +362,13 @@ def cmd_phase(args: argparse.Namespace) -> int:
         raise ValueError(f"Unknown phase id {ph_id!r}; expected one of {', '.join(PHASE_IDS)}")
     if ph_id == DELIVERY_PHASE and args.event == "end":
         _require_delivery_artifacts(args.work_dir)
+        bypass = doc.get("partial_bypass") or {}
+        if bypass:
+            used = ", ".join(f"{action}@{at}" for action, at in sorted(bypass.items()))
+            raise ValueError(
+                f"最终交付被拒绝：本次迁移用过 --allow-partial 绕过门禁（{used}）。"
+                "请在门禁通过后重新执行 render 与 patch（不带 --allow-partial），再闭合阶段 6。"
+            )
     ph = doc["phases"].setdefault(ph_id, {})
     ph[args.event] = now_iso()
     save_state(args.work_dir, doc)
@@ -2364,20 +2406,25 @@ def cmd_render(args: argparse.Namespace) -> int:
     """阶段 6：生成交付报告（可重复执行，幂等）。"""
     doc = load_state(args.work_dir)
     proj = args.project_root or (args.work_dir / "source")
-    if doc.get("required_targets") and not args.allow_partial:
-        gate = evaluate_gate(doc, args.work_dir, proj if proj.is_dir() else None)
-        if not gate["passed"]:
-            sys.stderr.write("ERROR: Release gate failed; complete all required_targets and pass `state_manager.py gate` before rendering final summary:\n")
-            for f in gate["failures"]:
-                sys.stderr.write(f"  - {f}\n")
-            return 1
-        doc["gate"] = {
-            "passed": gate["passed"],
-            "failures": gate["failures"],
-            "warnings": gate["warnings"],
-            "counts": gate["counts"],
-            "checked_at": now_iso(),
-        }
+    if args.allow_partial:
+        require_partial_bypass_opt_in("render")
+        set_partial_bypass(doc, "render", True)
+    else:
+        if doc.get("required_targets"):
+            gate = evaluate_gate(doc, args.work_dir, proj if proj.is_dir() else None)
+            if not gate["passed"]:
+                sys.stderr.write("ERROR: Release gate failed; complete all required_targets and pass `state_manager.py gate` before rendering final summary:\n")
+                for f in gate["failures"]:
+                    sys.stderr.write(f"  - {f}\n")
+                return 1
+            doc["gate"] = {
+                "passed": gate["passed"],
+                "failures": gate["failures"],
+                "warnings": gate["warnings"],
+                "counts": gate["counts"],
+                "checked_at": now_iso(),
+            }
+        set_partial_bypass(doc, "render", False)
 
     delivery = doc.setdefault("delivery", {})
     for kind, values in (("followups", args.followup), ("attention", args.attention)):
@@ -2506,7 +2553,14 @@ def main() -> int:
     p_ren = sub.add_parser("render")
     p_ren.add_argument("--work-dir", required=True, type=Path)
     p_ren.add_argument("--project-root", type=Path)
-    p_ren.add_argument("--allow-partial", action="store_true")
+    p_ren.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help=(
+            "绕过门禁渲染草稿报告；需设置 KUNPENG_MIGRATION_ALLOW_PARTIAL=1，"
+            "且用过之后阶段 6 闭合会被拒绝"
+        ),
+    )
     p_ren.add_argument("--followup", action="append", default=[], help="追加「必须执行」项（可重复，幂等写入状态）")
     p_ren.add_argument("--attention", action="append", default=[], help="追加「建议关注」项（可重复，幂等写入状态）")
 

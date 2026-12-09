@@ -50,6 +50,8 @@ python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch \
 
 脚本先校验原始源码的路径、权限和内容摘要，并联动 `state_manager.py` 的门禁校验（迁移目标须全部完成，最终交付严禁使用 `--allow-partial`），再从工作副本起始快照生成 `$WORK_DIR/reports/migration.patch` 并检验可干净应用。二进制变动写入 `binary_files.txt`，子仓库改动单独归档。
 
+`--allow-partial` 需显式设置 `KUNPENG_MIGRATION_ALLOW_PARTIAL=1` 才生效，并在 `migration_state.json` 记 `partial_bypass`；带该记录时 `state_manager.py phase --phase 6 --event end` 会拒绝闭合。重新执行不带该参数的 `render` 与 `patch` 且门禁通过后，记录自动清除。
+
 最终输出前再次按基线模式核对原始源码（Git 项目仅核对受版本控制的文件，非 Git 目录按目录遍历范围核对）：
 
 ```bash

@@ -334,7 +334,14 @@ def main():
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--path", action="append", default=[], help="Optional filter: migration file relative to source copy (defaults to all changes vs baseline)")
-    parser.add_argument("--allow-partial", action="store_true", help="Allow patch export even if state_manager gate has pending targets")
+    parser.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help=(
+            "绕过门禁导出草稿补丁；需设置 KUNPENG_MIGRATION_ALLOW_PARTIAL=1，"
+            "且用过之后阶段 6 闭合会被拒绝"
+        ),
+    )
     args = parser.parse_args()
     try:
         source, work = args.source.resolve(strict=True), args.work_dir.resolve()
@@ -357,17 +364,31 @@ def main():
         if args.action == "patch":
             if not (project / ".git").is_dir() or (project / ".git").is_symlink():
                 raise ValueError("Expected the private migration repository")
-            if args.allow_partial:
-                sys.stderr.write("WARNING: --allow-partial bypasses 阶段 5 验收门禁; never use for final delivery.\n")
             state_file = reports / "migration_state.json"
-            if state_file.is_file() and not args.allow_partial:
+            if args.allow_partial:
                 sys.path.insert(0, str(Path(__file__).resolve().parent))
-                from state_manager import evaluate_gate, load_state
+                from state_manager import (
+                    load_state,
+                    require_partial_bypass_opt_in,
+                    save_state,
+                    set_partial_bypass,
+                )
+                require_partial_bypass_opt_in("patch")
+                if state_file.is_file():
+                    state_doc = load_state(work)
+                    if set_partial_bypass(state_doc, "patch", True):
+                        save_state(work, state_doc)
+                sys.stderr.write("WARNING: --allow-partial bypasses 阶段 5 验收门禁; 阶段 6 闭合会被拒绝。\n")
+            elif state_file.is_file():
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                from state_manager import evaluate_gate, load_state, save_state, set_partial_bypass
                 state_doc = load_state(work)
                 if state_doc.get("required_targets"):
                     gate = evaluate_gate(state_doc, work, project, source)
                     if not gate["passed"]:
                         raise ValueError("Release gate blocked patch export:\n- " + "\n- ".join(gate["failures"]))
+                if set_partial_bypass(state_doc, "patch", False):
+                    save_state(work, state_doc)
             export_patch(project, reports, data["head"], args.path)
         print("Original source matches the migration baseline.")
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
