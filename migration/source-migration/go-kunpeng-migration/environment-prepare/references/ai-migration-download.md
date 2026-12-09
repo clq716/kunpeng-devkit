@@ -12,7 +12,7 @@
 | 架构 | 只核实了 `Linux-Kunpeng`（aarch64） |
 | 校验 | 镜像未发布校验和，下载后自行 `sha256sum` 留档 |
 
-同一份 `download_url` 记录在 [migration-tools.json](../../source-migration-scan/assets/migration-tools.json)，阶段 1 自动安装与阶段 4 定位下载必须用同一资产。
+`tool-sources.json` 是唯一的下载源清单；阶段 4 不再自行下载，直接用阶段 1 登记的 `ai_migration` 路径。
 
 ## 2. 手动安装与登记
 
@@ -36,19 +36,9 @@ uname -m && file "$AI_BIN"              # 期望 ELF 64-bit LSB executable, ARM 
 
 `porting src-mig --help` 失败时依次排查：包完整性（`ls -la`）、解压目录结构、`file` 架构、可执行权限。仍失败按 [exception-handling.md](../../references/exception-handling.md) 处理，不得改用其他扫描器。登记后重跑 `preflight_scan.py … --stage-reports 1 --summary` 刷新 `preflight.json`。
 
-## 4. 阶段 4 的定位顺序
+## 4. 阶段 4 的使用边界
 
-`source-migration-scan/scripts/ai_migration_tool.sh --work-dir "$WORK_DIR"` 依次查找：
-
-1. `--tool-dir <目录>` 或 `--archive <压缩包>`：用户提供的包，保存到 `/opt/kunpeng-migration/tools` 并校验。
-2. 机器级登记表 `/opt/kunpeng-migration/manifest.json` 的 `ai_migration`（阶段 1 自动安装后登记的路径）。
-3. `/opt/kunpeng-migration/tools`（多版本取最高，查找深度 3 层）。
-4. `$WORK_DIR`。
-5. [migration-tools.json](../../source-migration-scan/assets/migration-tools.json) 的 `download_url` 直链下载到 `$WORK_DIR/downloads` 并解压。
-
-校验方式同样是 `ai-migration porting src-mig --help`，通过后写 `$WORK_DIR/reports/ai_migration_path.txt`（`AI_MIGRATION_DIR`、`AI_MIGRATION_BIN`）。退出码：`0` 就绪、`2` 参数错误、`3` 本地未找到（`--no-download`）、`4` 下载失败、`5` 写入或解压失败、`6` 校验失败。
-
-失败时向用户提问（提供路径 / 重试或手动下载 / 中止），门户链接用可点击 Markdown：[DevKit 下载门户](https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew)。`--no-download` 只查本地，不联网。
+阶段 4 只取阶段 1 登记的 `ai_migration` 路径并校验 `porting src-mig --help`，扫描命令见 [source-migration-scan/SKILL.md](../../source-migration-scan/SKILL.md) 第 1 节；本 Skill 不再自带定位/下载脚本。独立 C/C++ 的扫描与适配由 `cpp-kunpeng-migration` 负责。
 
 ## 5. x86 主机
 

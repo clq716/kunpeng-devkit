@@ -19,21 +19,18 @@ metadata:
     - 具体报错可查 [generic-kunpeng-migration-index.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-index.md)。
     - 阶段 1 的 `tool_installer.py` 已按 `ai_migration_required` 自动安装；仍缺失时看 `reports/tool_install_report.json` 的失败原因，手动补装参见 [ai-migration-download.md](../environment-prepare/references/ai-migration-download.md)。
 
-### 1.1 定位并校验工具包
+### 1.1 取工具路径并校验
+
+工具由阶段 1 的 `tool_installer.py` 下载安装并登记，本阶段不下载、不定位：
 
 ```bash
-bash "$SKILL_DIR/source-migration-scan/scripts/ai_migration_tool.sh" --work-dir "$WORK_DIR"
-source "$WORK_DIR/reports/ai_migration_path.txt"
+AI_MIGRATION_BIN="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["host"]["tools"]["ai_migration"] or "")' "$WORK_DIR/reports/preflight.json")"
+[ -n "$AI_MIGRATION_BIN" ] || python3 -B "$SKILL_DIR/scripts/tool_registry.py" list --json   # 查登记表 ai_migration
+"$AI_MIGRATION_BIN" porting src-mig --help >"$WORK_DIR/logs/ai-migration-help.log" 2>&1
+export AI_MIGRATION_BIN
 ```
 
-脚本依次查找机器级登记表 `ai_migration`（阶段 1 自动安装后登记）→ `/opt/kunpeng-migration/tools`（多版本取最高）→ `$WORK_DIR` → [migration-tools.json](assets/migration-tools.json) 的 `download_url` 直链下载，校验 `ai-migration porting src-mig --help` 可用后写 `reports/ai_migration_path.txt`，并向 stdout 输出一行 JSON 摘要：
-
-```json
-{"execution_status":"ready","source":"<registry|opt_tools|work_dir|download|user|archive>","ai_migration_dir":"<目录>","binary":"<ai-migration>","path_file":"<路径>"}
-{"execution_status":"failed","error_code":"<退出码>","error":"<原因>","portal":"<DevKit 下载门户 URL>"}
-```
-
-退出码：`0` 就绪、`2` 参数错误、`3` 本地未找到（`--no-download`）、`4` 下载失败、`5` 写入或解压失败、`6` 校验失败。失败时向用户说明原因并提问（提供工具包目录或压缩包 / 重试或手动下载 / 中止），门户链接必须用可点击 Markdown：[DevKit 下载门户](https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew)。用户给出路径时传 `--tool-dir <目录>` 或 `--archive <压缩包>` 重跑，脚本会保存到 `/opt/kunpeng-migration/tools` 并重新校验。
+`porting src-mig --help` 通过才算可用。取不到路径或校验失败时：先看 `reports/tool_install_report.json` 的失败原因，按 [ai-migration-download.md](../environment-prepare/references/ai-migration-download.md) 手动补装并 `tool_registry.py register --key ai_migration --path <ai-migration>`，再重跑预检；仍不可用则向用户提问（提供已安装路径 / 手动下载 / 中止），门户链接用可点击 Markdown：[DevKit 下载门户](https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew)。
 
 ### 1.2 扫描与报告汇总
 
@@ -54,6 +51,8 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 | `-r` | 扫描规则 | `all` |
 | `-o` | 报告输出路径 | `$SCAN_REPORT_DIR` |
 
+扫描范围：Go 侧只按报告适配**内嵌 CGO 与 GNU `.S`** 的 Rule 项；独立 C/C++ 的扫描与适配委托 `cpp-kunpeng-migration`，按 [cpp-delegation.md](references/cpp-delegation.md) 执行，报告里与独立 C/C++ 相关的条目不在 Go 侧改动。
+
 `source-migration scan` 产出 `$SCAN_REPORT_DIR/summary.txt` 与 `$WORK_DIR/reports/devkit_summary.json`；`read-summary` 支持 `rule_categories`、`categories`、`rule_detail_sample`、`all`、`has_rule`、`has <CATEGORY>`。后续步骤统一用 `read-summary` 读摘要，**不得**直接 `cat` 报告 CSV 或内联 `jq`/`awk`。
 
 退出码：`scan` 为 `0` 成功、`1` 环境校验、`2` 无 CSV 或仅有 HTML、`3` 表头不兼容、`4` JSON 输出失败；`read-summary` 为 `0` 条件满足、`1` 参数或文件错误、`2` 字段无效、`11` 无 Rule、`12` 未找到类别、`13` 降级解析格式错误。
@@ -61,7 +60,7 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 硬约束：
 
 - 不得绕过 `ai-migration` 去定位工具包内部脚本，也不得用 `python3` 调用其内部实现。
-- `porting src-mig` 起不来（命令找不到、二进制报错、段错误、缺动态库、不支持该子命令）时，回到 1.1 重新校验工具包架构与 `--help`，**不要**另找扫描可执行文件；仍失败再向用户提问。
+- `porting src-mig` 起不来（命令找不到、二进制报错、段错误、缺动态库、不支持该子命令）时，回到 1.1 重新校验工具架构与 `--help`，**不要**另找扫描可执行文件；仍失败再向用户提问。
 - Automake 项目在扫描前必须先跑 `./configure` 生成 `Makefile`，否则扫描不全，此时 `-b` 传 `make`。
 
 ## 2. 按阶段 3 锁定的路径处理生成器

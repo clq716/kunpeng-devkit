@@ -1,8 +1,0 @@
-{
-  "migration_tools": [
-    {
-      "name": "devKit-ai-migration-tool",
-      "download_url": "https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit/Kunpeng%20DevKit%2026.2.RC1/DevKit-AI-Migration-Tool-26.2.RC1-Linux-Kunpeng.tar.gz"
-    }
-  ]
-}

@@ -10,7 +10,7 @@
     "internal 链接由内部定制包提供，留空时按 link_priority 回退；下载前必须先钉死 versions 中的版本与真实资产名。",
     "sha256 留空表示该资产未发布或未核对校验和，tool_installer.py 会在报告里记 checksum=unverified，不得当作已校验。",
     "arch 取值由 tool_installer.py 按主机架构映射：aarch64 -> arm64 / Kunpeng，x86_64 -> amd64 / x86-64。",
-    "ai_migration 的 download_url 必须与 source-migration-scan/assets/migration-tools.json 保持一致，阶段 1 自动安装与阶段 4 定位下载用同一份资产；目前只核实了 Linux-Kunpeng（aarch64）资产。"
+    "ai_migration 由阶段 1 的 tool_installer.py 下载安装并登记，阶段 4 只使用登记路径；目前只核实了 Linux-Kunpeng（aarch64）资产。"
   ],
   "tools": {
     "go": {
