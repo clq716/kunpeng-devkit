@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "u32-indexed-lookup-reg",
+  "aliases": [],
+  "title": "register-resident indexed lookup (byte-zero-extended index vector + gather)",
+  "domain": "codec-parse",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "indexed-lookup",
+    "element_bits": 32,
+    "index_bits": 32,
+    "index_type": "unsigned",
+    "indices": "zero-extended-in-register",
+    "access": "register-gather",
+    "alias": "disjoint-scratch",
+    "effects": "ordinary-memory",
+    "result": "ordered-lane-values",
+    "dependency": "independent-entries"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "u32indexedlookupreg"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

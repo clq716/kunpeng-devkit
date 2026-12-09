@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "vector-dot-u8-u4",
+  "aliases": [],
+  "title": "Unsigned 8-bit x packed 4-bit nibble dot product",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-dot-u8-u4",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "quantized-dot-u8-u4",
+    "element_bits": 4,
+    "element_type": "u8-x-packed-u4",
+    "initial": 0,
+    "effects": "read-only"
+  },
+  "go_sig": "func DotU8U4(q, packed []byte) uint64",
+  "match_rules": {
+    "name_tokens": [
+      "dotu8u4",
+      "dotbytenibble",
+      "dotbytenibbleudot",
+      "dotbytenibbleuadalp",
+      "dotbytenibblevnni",
+      "u8u4dot"
+    ],
+    "require_all_tokens": [
+      [
+        "dot",
+        "byte",
+        "nibble"
+      ],
+      [
+        "dot",
+        "u8",
+        "u4"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "nibblenibble",
+      "u4u4",
+      "f32",
+      "float"
+    ],
+    "priority": 115
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/quant_ops.h"
+  ]
+}

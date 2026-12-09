@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "bytes-index-byte",
+  "operator_id": "bytes-index-byte",
+  "go_sig": "func IndexByte(p []byte, needle byte) int64",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": []
+    },
+    "sve": {
+      "src": "sve.c",
+      "march": "armv8-a+sve",
+      "requires": [
+        "sve"
+      ]
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/simd_scan_ops.h"
+  ],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

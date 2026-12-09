@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "vector-dot-u4-u4",
+  "aliases": [],
+  "title": "Packed 4-bit x 4-bit nibble dot product",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-dot-u4-u4",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "quantized-dot-u4-u4",
+    "element_bits": 4,
+    "element_type": "packed-u4-x-packed-u4",
+    "initial": 0,
+    "effects": "read-only"
+  },
+  "go_sig": "func DotU4U4(a, b []byte) uint64",
+  "match_rules": {
+    "name_tokens": [
+      "dotu4u4",
+      "dotnibblenibble",
+      "dotnibblenibbleudot",
+      "dotnibblenibbleuadalp",
+      "dotnibblenibblevnni",
+      "u4u4dot"
+    ],
+    "require_all_tokens": [
+      [
+        "dot",
+        "nibble",
+        "nibble"
+      ],
+      [
+        "dot",
+        "u4",
+        "u4"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "bytenibble",
+      "u8u4",
+      "f32",
+      "float"
+    ],
+    "priority": 115
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/quant_ops.h"
+  ]
+}

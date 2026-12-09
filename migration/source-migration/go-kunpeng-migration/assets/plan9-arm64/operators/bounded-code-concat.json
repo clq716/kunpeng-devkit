@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "bounded-code-concat",
+  "aliases": [],
+  "title": "Concatenate an ordered pair of right-aligned codes per lane",
+  "domain": "codec-parse",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "concatenate-code-pair",
+    "element_bits": 32,
+    "bit_order": "first-code-low",
+    "result": "combined-code-and-length",
+    "bound": "sum-at-most-lane-width",
+    "effects": "read-only",
+    "dependency": "independent-elements"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "boundedcodeconcat"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/bitbuf_ops.h"
+  ]
+}

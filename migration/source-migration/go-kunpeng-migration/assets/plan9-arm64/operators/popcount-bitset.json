@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "popcount-bitset",
+  "aliases": [
+    "popcount-bytes",
+    "bytes-popcount"
+  ],
+  "title": "Population count of all set bits across a bounded byte slice",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/popcount-bitset",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "popcount",
+    "element_bits": 8,
+    "element_type": "unsigned",
+    "access": "contiguous",
+    "bounds": "bounded",
+    "effects": "read-only",
+    "result": "uint64-bit-count"
+  },
+  "go_sig": "func PopcountBytes(p []byte) uint64",
+  "match_rules": {
+    "name_tokens": [
+      "popcnt",
+      "popcount",
+      "bitcount"
+    ],
+    "priority": 100,
+    "exclude_name_tokens": [
+      "andpopcount",
+      "popcountand",
+      "intersectpopcount",
+      "andpopcnt"
+    ]
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/simd_scan_ops.h"
+  ]
+}

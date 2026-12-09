@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "byte-find-any2",
+  "aliases": [
+    "bytes-index-any2"
+  ],
+  "title": "index of first byte matching either target c0 or c1, else -1",
+  "domain": "codec-parse",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/byte-find-any2",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "find-any-two",
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "bounded",
+    "effects": "read-only",
+    "dependency": "early-exit",
+    "result": "first-match-index-or-minus-one"
+  },
+  "go_sig": "func FindAny2(p []byte, c0, c1 byte) int64",
+  "match_rules": {
+    "name_tokens": [
+      "findany",
+      "indexany"
+    ],
+    "priority": 100,
+    "exclude_name_tokens": [
+      "last"
+    ]
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/simd_scan_ops.h"
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "simd-fp-reduction",
+  "aliases": [],
+  "title": "fma-4way, l2-distance, cosine-single-pass, micro-gemv",
+  "domain": "numeric-vector",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/simd-fp-reduction",
+  "playbook_ref": "optimizations/playbooks/numeric-vector-search.md",
+  "semantic_contract": {
+    "operation": "simd-fp-reduction",
+    "traits": [
+      "fma-4way",
+      "l2-distance",
+      "cosine-single-pass",
+      "micro-gemv"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "dotf32",
+      "dotf64",
+      "l2sq",
+      "distancesquared",
+      "cosine",
+      "gemv",
+      "vecadd"
+    ],
+    "amd64_signals_any": [
+      "wide_mul_acc",
+      "fp_vec_arith"
+    ],
+    "priority": 75
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 4
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

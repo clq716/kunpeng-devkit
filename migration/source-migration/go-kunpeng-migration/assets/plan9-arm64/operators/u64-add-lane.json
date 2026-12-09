@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "u64-add-lane",
+  "aliases": [],
+  "title": "register-resident lane-wise 64-bit accumulation (element-wise add, not horizontal reduction)",
+  "domain": "numeric-vector",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "lane-wise-add",
+    "element_bits": 64,
+    "access": "register-resident",
+    "alias": "none-required",
+    "effects": "none",
+    "result": "lane-wise-sums",
+    "dependency": "independent-lanes"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "u64addlane"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

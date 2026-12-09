@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "xxhash64",
+  "aliases": [
+    "xxhash64-blocks"
+  ],
+  "title": "xxhash64",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/xxhash64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "xxhash64-blocks"
+  },
+  "go_sig": "func WriteBlocksXXH64(v *[4]uint64, p []byte) int",
+  "match_rules": {
+    "magic_constants": {
+      "0x9E3779B185EBCA87": "xxHash64-prime1",
+      "0xC2B2AE3D27D4EB4F": "xxHash64-prime2",
+      "0x165667B19E3779F9": "xxHash64-prime3"
+    },
+    "magic_constant_substrings": [
+      "xxHash"
+    ],
+    "name_tokens": [
+      "xxhash"
+    ],
+    "exclude_fn_tokens": [
+      "sum64"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

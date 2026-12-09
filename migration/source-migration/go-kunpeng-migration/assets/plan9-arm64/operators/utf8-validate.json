@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "id": "utf8-validate",
+  "aliases": [
+    "bytes-utf8-valid"
+  ],
+  "title": "RFC 3629 multi-byte UTF-8 sequence validation",
+  "domain": "codec-parse",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/utf8-validate",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "utf8-validate",
+    "standard": "RFC-3629",
+    "rejects": [
+      "overlong",
+      "surrogates",
+      "above-10ffff",
+      "truncated",
+      "stray-continuation"
+    ],
+    "effects": "read-only"
+  },
+  "go_sig": "func ValidateUTF8(src []byte) bool",
+  "match_rules": {
+    "name_tokens": [
+      "validateutf8",
+      "utf8validate",
+      "utf8valid",
+      "validutf8",
+      "checkutf8",
+      "validateutf8fast"
+    ],
+    "require_all_tokens": [
+      [
+        "utf8",
+        "valid"
+      ],
+      [
+        "utf8",
+        "validate"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "ascii",
+      "isascii",
+      "asciilower",
+      "printable"
+    ],
+    "priority": 115
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "overlong-2B-3B-4B",
+      "surrogate-U+D800",
+      "above-U+10FFFF",
+      "cross-16B-multibyte"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

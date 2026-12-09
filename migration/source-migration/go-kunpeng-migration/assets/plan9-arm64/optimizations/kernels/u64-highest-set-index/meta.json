@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "u64-highest-set-index",
+  "operator_id": "u64-highest-set-index",
+  "go_sig": "func HighestSetIndex64(value uint64) int64",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

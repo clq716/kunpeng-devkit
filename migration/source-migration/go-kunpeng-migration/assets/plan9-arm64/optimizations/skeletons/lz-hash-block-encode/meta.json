@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "lz-hash-block-encode",
+  "operator_id": "lz-hash-block-encode",
+  "header": "skeleton.h",
+  "domain": "compression",
+  "traits": [
+    "lz-hash-encode",
+    "rolling-hash",
+    "u32-table-width"
+  ],
+  "recommended_tiers": [
+    "scalar",
+    "neon"
+  ],
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/match_ops.h",
+    "atoms/primitives/hash_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-narrow-u32-pos-table-to-u16"
+  ],
+  "min_effective_bytes": 256,
+  "verified_920b_tiers": [
+    "neon"
+  ],
+  "solves_hazards": [
+    "32-bit position table width static assert",
+    "inline literal copies and cold emitter dedup"
+  ],
+  "compiler": "c2plan9"
+}

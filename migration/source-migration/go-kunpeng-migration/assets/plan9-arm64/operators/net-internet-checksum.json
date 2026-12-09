@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "net-internet-checksum",
+  "aliases": [],
+  "title": "rfc1071-16bit-fold, vpadalq-u16, odd-byte-safe",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/net-internet-checksum",
+  "playbook_ref": "optimizations/playbooks/crypto-hash-pipeline.md",
+  "semantic_contract": {
+    "operation": "net-internet-checksum",
+    "traits": [
+      "rfc1071-16bit-fold",
+      "vpadalq-u16",
+      "odd-byte-safe"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "internetsum",
+      "ipchecksum",
+      "tcpchecksum",
+      "rfc1071",
+      "csum16"
+    ],
+    "amd64_signals_any": [
+      "bulk_zero_copy",
+      "endian_bswap"
+    ],
+    "priority": 75
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

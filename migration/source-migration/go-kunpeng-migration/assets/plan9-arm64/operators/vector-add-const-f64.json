@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "vector-add-const-f64",
+  "aliases": [],
+  "title": "Add scalar constant to binary64 vector",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-add-const-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "vector-add-scalar",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "bounds": "shorter-of-both",
+    "alias": "exact-or-disjoint",
+    "result": "only-active-elements-written"
+  },
+  "go_sig": "func AddConstF64(dst, src []float64, alpha float64)",
+  "match_rules": {
+    "name_tokens": [
+      "addconstf64",
+      "addconstfloat64",
+      "f64addconst",
+      "addscalarf64"
+    ],
+    "require_all_tokens": [
+      [
+        "addconst",
+        "f64"
+      ],
+      [
+        "add",
+        "const",
+        "f64"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "f32",
+      "float32"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 1
+  },
+  "uses_atoms": []
+}

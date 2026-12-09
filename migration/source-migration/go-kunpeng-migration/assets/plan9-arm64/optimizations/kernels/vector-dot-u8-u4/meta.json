@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "vector-dot-u8-u4",
+  "operator_id": "vector-dot-u8-u4",
+  "go_sig": "func DotU8U4(q, packed []byte) uint64",
+  "default_tier": "dotprod",
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "dotprod"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": []
+    },
+    "dotprod": {
+      "src": "dotprod.c",
+      "march": "armv8-a+simd+dotprod",
+      "requires": [
+        "asimddp"
+      ]
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/quant_ops.h"
+  ],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

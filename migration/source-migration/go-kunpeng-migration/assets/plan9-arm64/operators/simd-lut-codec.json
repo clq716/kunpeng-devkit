@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "simd-lut-codec",
+  "aliases": [],
+  "title": "vqtbl-64b-lut, deferred-validation, pshufb-replacement",
+  "domain": "codec-parse",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/simd-lut-codec",
+  "playbook_ref": "optimizations/playbooks/codec-lut-bitpack.md",
+  "semantic_contract": {
+    "operation": "simd-lut-codec",
+    "traits": [
+      "vqtbl-64b-lut",
+      "deferred-validation",
+      "pshufb-replacement"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "base64",
+      "hex",
+      "lut",
+      "shuffle"
+    ],
+    "amd64_signals_any": [
+      "byte_shuffle_lut"
+    ],
+    "priority": 75
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/codec_ops.h",
+    "atoms/primitives/simd_scan_ops.h"
+  ]
+}

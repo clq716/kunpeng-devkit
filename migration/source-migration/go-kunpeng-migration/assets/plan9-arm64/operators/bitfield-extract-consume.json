@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "bitfield-extract-consume",
+  "aliases": [],
+  "title": "extract an n-bit field from the bit buffer and consume it",
+  "domain": "compression",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "bitfield-extract-consume",
+    "element_bits": 64,
+    "bit_order": "lsb-first",
+    "access": "contiguous",
+    "effects": "read-only",
+    "result": "field-and-advanced-cursor"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "bitfieldextractconsume"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/bitbuf_ops.h"
+  ]
+}

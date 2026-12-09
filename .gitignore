@@ -5,9 +5,22 @@ catpaw/
 .trae/
 .agents/
 CLAUDE.md
+/**/__pycache__/
+*.pyc
 
 # macOS
 .DS_Store
 
 调研/
 migration/application-migration/cpp-kunpeng-migration/sourcecode-build-verify-workspace/
+/.idea/
+/.zcode/
+/source-migration-doc/
+/.vscode
+/AGENTS.md
+migration/source-migration-test
+tools-test
+/answers.json
+/evolution_contract.yaml
+/.digivice
+/.digivice-tmp

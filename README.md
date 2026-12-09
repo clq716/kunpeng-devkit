@@ -15,7 +15,7 @@ Kunpeng Platform Development Kit as the default installation software of devstat
 
 #### 使用说明
 
-1.  xxxx
+1. **Go 源码迁移（鲲鹏 ARM64）**：Agent Skill，将 Go 项目从 x86 (amd64) 迁移到鲲鹏 ARM64。支持手写 Plan 9 汇编、CGO、独立 C/C++ 和 Sonic Native 的源码迁移与算子优化。详见 [go-kunpeng-migration 使用文档.md](doc/source-migration/go-kunpeng-migration/go-kunpeng-migration%20使用文档.md)。
 2.  xxxx
 3.  xxxx
 

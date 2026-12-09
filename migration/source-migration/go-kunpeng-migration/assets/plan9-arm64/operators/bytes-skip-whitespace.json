@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "bytes-skip-whitespace",
+  "aliases": [
+    "ascii-skip-space",
+    "lspace"
+  ],
+  "title": "Skip leading ASCII whitespace bytes (SP, HT, LF, CR)",
+  "domain": "codec-parse",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bytes-skip-whitespace",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "skip-leading-whitespace",
+    "whitespace_bytes": [
+      "0x20",
+      "0x09",
+      "0x0A",
+      "0x0D"
+    ],
+    "result": "index-of-first-non-whitespace-or-len",
+    "effects": "read-only"
+  },
+  "go_sig": "func SkipWhitespace(src []byte) int64",
+  "match_rules": {
+    "name_tokens": [
+      "skipwhitespace",
+      "lspace",
+      "skipspace",
+      "skipspaces",
+      "trimleftspace"
+    ],
+    "require_all_tokens": [
+      [
+        "skip",
+        "space"
+      ],
+      [
+        "skip",
+        "whitespace"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "array",
+      "object",
+      "number",
+      "string"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

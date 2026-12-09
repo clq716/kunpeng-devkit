@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "id": "quant_ops",
+  "header": "quant_ops.h",
+  "domain": "numeric-vector",
+  "replaces_x86": [
+    "VPDPBUSD",
+    "VPMADDUBSW",
+    "VPMADDWD",
+    "VPSUBB",
+    "VPMOVZXBD",
+    "VFMADD231PS"
+  ],
+  "tiers": [
+    "dotprod",
+    "neon",
+    "scalar",
+    "sve"
+  ],
+  "guard_page_safe": true,
+  "functions": [
+    {
+      "name": "kp_l2_sq_u8_scalar",
+      "signature": "uint64_t kp_l2_sq_u8_scalar(const uint8_t *a, const uint8_t *b, int64_t n)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_l2_sq_u8_neon",
+      "signature": "uint64_t kp_l2_sq_u8_neon(const uint8_t *a, const uint8_t *b, int64_t n)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_l2_sq_u8_dotprod",
+      "signature": "uint64_t kp_l2_sq_u8_dotprod(const uint8_t *a, const uint8_t *b, int64_t n)",
+      "tier": "dotprod",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_dot_f32_u8_scalar",
+      "signature": "float kp_dot_f32_u8_scalar(const float *a, const uint8_t *b, int64_t n)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_dot_f32_u8_neon",
+      "signature": "float kp_dot_f32_u8_neon(const float *a, const uint8_t *b, int64_t n)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_dot_f32_u8_sve",
+      "signature": "float kp_dot_f32_u8_sve(const float *a, const uint8_t *b, int64_t n)",
+      "tier": "sve",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_dot_u8_u4_scalar",
+      "signature": "uint64_t kp_dot_u8_u4_scalar(const uint8_t *q_lo, const uint8_t *q_hi, const uint8_t *packed, int64_t half)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_dot_u8_u4_neon",
+      "signature": "uint64_t kp_dot_u8_u4_neon(const uint8_t *q_lo, const uint8_t *q_hi, const uint8_t *packed, int64_t half)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_dot_u8_u4_dotprod",
+      "signature": "uint64_t kp_dot_u8_u4_dotprod(const uint8_t *q_lo, const uint8_t *q_hi, const uint8_t *packed, int64_t half)",
+      "tier": "dotprod",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_dot_u4_u4_scalar",
+      "signature": "uint64_t kp_dot_u4_u4_scalar(const uint8_t *a, const uint8_t *b, int64_t n)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_dot_u4_u4_neon",
+      "signature": "uint64_t kp_dot_u4_u4_neon(const uint8_t *a, const uint8_t *b, int64_t n)",
+      "tier": "neon",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_dot_u4_u4_dotprod",
+      "signature": "uint64_t kp_dot_u4_u4_dotprod(const uint8_t *a, const uint8_t *b, int64_t n)",
+      "tier": "dotprod",
+      "guard_page_safe": true
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "utf8-validate",
+  "operator_id": "utf8-validate",
+  "go_sig": "func ValidateUTF8(src []byte) bool",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": []
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

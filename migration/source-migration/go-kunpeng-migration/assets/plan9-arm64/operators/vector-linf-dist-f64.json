@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "id": "vector-linf-dist-f64",
+  "aliases": [],
+  "title": "Binary64 L-infinity Chebyshev distance",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-linf-dist-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "linf-distance",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "initial": "positive-zero",
+    "effects": "read-only"
+  },
+  "go_sig": "func LInfDistF64(a, b []float64) float64",
+  "match_rules": {
+    "name_tokens": [
+      "linfdistf64",
+      "linfdist",
+      "linfdistance",
+      "linfnorm",
+      "chebyshevdist"
+    ],
+    "require_all_tokens": [
+      [
+        "linf",
+        "dist"
+      ],
+      [
+        "linf",
+        "norm"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "f32",
+      "float32",
+      "l1",
+      "l2"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 1
+  },
+  "uses_atoms": []
+}

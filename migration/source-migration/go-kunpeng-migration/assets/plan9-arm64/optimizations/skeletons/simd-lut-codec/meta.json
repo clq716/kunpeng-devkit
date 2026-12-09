@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "simd-lut-codec",
+  "operator_id": "simd-lut-codec",
+  "header": "skeleton.h",
+  "domain": "codec-parse",
+  "traits": [
+    "vqtbl-64b-lut",
+    "deferred-validation",
+    "pshufb-replacement"
+  ],
+  "recommended_tiers": [
+    "scalar",
+    "neon"
+  ],
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/codec_ops.h",
+    "atoms/primitives/simd_scan_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-branch-validate-every-16b-vector"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [
+    "neon"
+  ],
+  "solves_hazards": [
+    "vqtbl4q 64B LUT lookup + loop-deferred error bit check"
+  ],
+  "compiler": "c2plan9"
+}

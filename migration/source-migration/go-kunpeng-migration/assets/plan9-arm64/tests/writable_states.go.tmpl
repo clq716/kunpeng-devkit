@@ -1,0 +1,178 @@
+			// Construct both legal starting states before either implementation can write.
+			oracle, oracleStorage := {{REFERENCE}}(tt.length, tt.scenario, tt.seed)
+			candidate, candidateStorage := {{ACTUAL}}(tt.length, tt.scenario, tt.seed)
+			if oracle == nil || candidate == nil {
+				t.Fatal("missing runnable differential adapter")
+			}
+			if len(oracleStorage) != len(candidateStorage) {
+				t.Fatal("list corresponding writable states in the same order")
+			}
+			// A map owns an identity; pointers and slice capacities own address ranges.
+			// Follow references inside registered states so a shallow copy cannot hide shared writes.
+			type span struct{ start, end uintptr }
+			type visit struct {
+				typ reflect.Type
+				span
+			}
+			var containsRefs func(reflect.Type) bool
+			containsRefs = func(typ reflect.Type) bool {
+				switch typ.Kind() {
+				case reflect.Map, reflect.Ptr, reflect.Slice, reflect.Interface, reflect.Chan, reflect.UnsafePointer, reflect.Func:
+					return true
+				case reflect.Array:
+					return containsRefs(typ.Elem())
+				case reflect.Struct:
+					for i := 0; i < typ.NumField(); i++ {
+						if containsRefs(typ.Field(i).Type) {
+							return true
+						}
+					}
+				}
+				return false
+			}
+			spans := func(storage []interface{}) []span {
+				t.Helper()
+				if len(storage) == 0 {
+					t.Fatal("list the writable state of the entry")
+				}
+				var result []span
+				seen := make(map[visit]bool)
+				var walk func(reflect.Value)
+				walk = func(v reflect.Value) {
+					switch v.Kind() {
+					case reflect.Ptr, reflect.Map, reflect.Slice:
+						if v.IsNil() {
+							return
+						}
+						var size uintptr
+						switch v.Kind() {
+						case reflect.Ptr:
+							size = v.Type().Elem().Size()
+						case reflect.Map:
+							size = 1
+						case reflect.Slice:
+							size = uintptr(v.Cap()) * v.Type().Elem().Size()
+						}
+						if size == 0 {
+							return
+						}
+						base := v.Pointer()
+						s := span{base, base + size}
+						key := visit{v.Type(), s}
+						if seen[key] {
+							return
+						}
+						seen[key] = true
+						result = append(result, s)
+						switch v.Kind() {
+						case reflect.Ptr:
+							walk(v.Elem())
+						case reflect.Map:
+							if containsRefs(v.Type().Key()) || containsRefs(v.Type().Elem()) {
+								it := v.MapRange()
+								for it.Next() {
+									walk(it.Key())
+									walk(it.Value())
+								}
+							}
+						case reflect.Slice:
+							if containsRefs(v.Type().Elem()) {
+								full := v.Slice(0, v.Cap())
+								for i := 0; i < full.Len(); i++ {
+									walk(full.Index(i))
+								}
+							}
+						}
+					case reflect.Interface:
+						if !v.IsNil() {
+							walk(v.Elem())
+						}
+					case reflect.Struct:
+						for i := 0; i < v.NumField(); i++ {
+							walk(v.Field(i))
+						}
+					case reflect.Array:
+						if containsRefs(v.Type().Elem()) {
+							for i := 0; i < v.Len(); i++ {
+								walk(v.Index(i))
+							}
+						}
+					case reflect.Chan, reflect.UnsafePointer, reflect.Func:
+						if !v.IsNil() {
+							t.Fatal("register directly observable writable state for opaque references")
+						}
+					}
+				}
+				for _, state := range storage {
+					v := reflect.ValueOf(state)
+					switch v.Kind() {
+					case reflect.Slice, reflect.Map, reflect.Ptr:
+						walk(v)
+					default:
+						t.Fatalf("expected writable slice, map or pointer, got %T", state)
+					}
+				}
+				sort.Slice(result, func(i, j int) bool { return result[i].start < result[j].start })
+				return result
+			}
+			checkIsolation := func() bool {
+				t.Helper()
+				a, b := spans(candidateStorage), spans(oracleStorage)
+				for i, j := 0, 0; i < len(a) && j < len(b); {
+					switch {
+					case a[i].end <= b[j].start:
+						i++
+					case b[j].end <= a[i].start:
+						j++
+					default:
+						t.Fatal("candidate and reference share writable backing storage")
+					}
+				}
+				return len(a) > 0 && len(b) > 0
+			}
+			checkStorage := func(phase string) {
+				t.Helper()
+				for i, buf := range oracleStorage {
+					refView, actualView := reflect.ValueOf(buf), reflect.ValueOf(candidateStorage[i])
+					if refView.Type() != actualView.Type() {
+						t.Fatalf("%s: writable state %d: type differs", phase, i)
+					}
+					if refView.Kind() != reflect.Slice {
+						if !reflect.DeepEqual(buf, candidateStorage[i]) {
+							t.Fatalf("%s: writable %s %d: contents differ", phase, refView.Kind(), i)
+						}
+						continue
+					}
+					if refView.IsNil() != actualView.IsNil() || refView.Len() != actualView.Len() || refView.Cap() != actualView.Cap() {
+						t.Fatalf("%s: writable slice %d: type, nilness, length or capacity differs", phase, i)
+					}
+					for j := 0; j < refView.Len(); j++ {
+						a, b := actualView.Index(j), refView.Index(j)
+						var equal bool
+						switch a.Kind() {
+						case reflect.Float64:
+							x, y := a.Float(), b.Float()
+							equal = math.Float64bits(x) == math.Float64bits(y) ||
+								({{NAN_CLASS}} && math.IsNaN(x) && math.IsNaN(y))
+						case reflect.Float32:
+							equal = math.Float32bits(float32(a.Float())) == math.Float32bits(float32(b.Float()))
+						default:
+							equal = reflect.DeepEqual(a.Interface(), b.Interface())
+						}
+						if !equal {
+							t.Fatalf("%s: writable slice %d: visible element %d differs", phase, i, j)
+						}
+					}
+				}
+			}
+			isolatedState := checkIsolation()
+			if !isolatedState {
+				t.Fatal("no writable state registered")
+			}
+			checkStorage("before call")
+			want := oracle()
+			checkIsolation()
+			got := candidate()
+			checkIsolation()
+			checkStorage("after call")
+

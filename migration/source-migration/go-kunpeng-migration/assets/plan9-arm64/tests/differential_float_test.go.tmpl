@@ -1,0 +1,146 @@
+package {{PACKAGE}}
+
+import (
+{{STORAGE_IMPORTS}}	"encoding/json"
+	"math"
+	"os"
+	"sort"
+	"testing"
+)
+
+func kpULPDiff32(a, b float32) uint64 {
+	if math.IsNaN(float64(a)) && math.IsNaN(float64(b)) {
+		return 0
+	}
+	if math.IsNaN(float64(a)) || math.IsNaN(float64(b)) {
+		return ^uint64(0)
+	}
+	if a == b {
+		return 0
+	}
+	if math.IsInf(float64(a), 0) || math.IsInf(float64(b), 0) {
+		return ^uint64(0)
+	}
+	ba := math.Float32bits(a)
+	bb := math.Float32bits(b)
+	var oa, ob int64
+	if (ba & 0x80000000) != 0 {
+		oa = -int64(ba & 0x7fffffff)
+	} else {
+		oa = int64(ba)
+	}
+	if (bb & 0x80000000) != 0 {
+		ob = -int64(bb & 0x7fffffff)
+	} else {
+		ob = int64(bb)
+	}
+	if oa >= ob {
+		return uint64(oa - ob)
+	}
+	return uint64(ob - oa)
+}
+
+func kpULPDiff64(a, b float64) uint64 {
+	if math.IsNaN(a) && math.IsNaN(b) {
+		return 0
+	}
+	if math.IsNaN(a) || math.IsNaN(b) {
+		return ^uint64(0)
+	}
+	if a == b {
+		return 0
+	}
+	if math.IsInf(a, 0) || math.IsInf(b, 0) {
+		return ^uint64(0)
+	}
+	ba := math.Float64bits(a)
+	bb := math.Float64bits(b)
+	const signBit = uint64(1) << 63
+	var oa, ob uint64
+	if (ba & signBit) != 0 {
+		oa = ^ba + 1
+	} else {
+		oa = ba | signBit
+	}
+	if (bb & signBit) != 0 {
+		ob = ^bb + 1
+	} else {
+		ob = bb | signBit
+	}
+	if oa >= ob {
+		return oa - ob
+	}
+	return ob - oa
+}
+
+func kpWithinULP32(got, want float32, tol uint64) (uint64, bool) {
+	d := kpULPDiff32(got, want)
+	return d, d <= tol
+}
+
+func kpWithinULP64(got, want float64, tol uint64) (uint64, bool) {
+	d := kpULPDiff64(got, want)
+	return d, d <= tol
+}
+
+func {{TEST_NAME}}(t *testing.T) {
+	_ = kpWithinULP32
+	_ = kpWithinULP64
+	const ulpTol uint64 = {{ULP_TOLERANCE}}
+	cases := []struct {
+		name     string
+		scenario string
+		length   int
+		seed     int64
+	}{
+{{CASES}}
+	}
+	sizeSet := map[int]bool{}
+	passedCount, failedCount := 0, 0
+	var maxObsULP uint64
+	for _, tt := range cases {
+		tt := tt
+		if tt.length > 0 {
+			sizeSet[tt.length] = true
+		}
+		t.Run(tt.name, func(t *testing.T) {
+			var caseULP uint64
+			var ok bool
+{{CALLS}}
+			if caseULP > maxObsULP {
+				maxObsULP = caseULP
+			}
+			if !ok {
+				failedCount++
+				t.Errorf("scenario=%s length=%d seed=%d: ULP diff %d exceeds tolerance %d", tt.scenario, tt.length, tt.seed, caseULP, ulpTol)
+				return
+			}
+			passedCount++
+{{PASS_MARKER}}		})
+	}
+	if path := os.Getenv("KP_DIFF_MANIFEST"); path != "" {
+		sizes := make([]int, 0, len(sizeSet))
+		for s := range sizeSet {
+			sizes = append(sizes, s)
+		}
+		sort.Ints(sizes)
+		manifest := map[string]interface{}{
+			"schema_version":   1,
+			"family":           "{{TEST_NAME}}",
+			"sizes":            sizes,
+			"size_count":       len(sizes),
+			"cases_passed":     passedCount,
+			"cases_failed":     failedCount,
+			"passed":           failedCount == 0 && maxObsULP <= ulpTol,
+			"ulp_tolerance":    ulpTol,
+			"max_observed_ulp": maxObsULP,
+		}
+		if len(sizes) > 0 {
+			manifest["min_size"] = sizes[0]
+			manifest["max_size"] = sizes[len(sizes)-1]
+		}
+		if data, err := json.Marshal(manifest); err == nil {
+			_ = os.WriteFile(path, data, 0o644)
+		}
+	}
+}

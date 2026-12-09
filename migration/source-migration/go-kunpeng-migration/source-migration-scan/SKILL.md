@@ -1,0 +1,110 @@
+---
+name: source-migration-scan
+description: 当需要改造 Go 项目源码以兼容 Linux ARM64（修复构建配置、build tags 互斥、CGO 架构宏或接入 ARM64 汇编与向量优化）时使用本 Skill（即使只说解决 ARM64 编译报错或补齐汇编也应触发）。不适用于首次环境预检或最终补丁导出。
+license: MulanPSL-2.0
+compatibility: 需要 Go、标准 Clang + objdump（供 `c2plan9.py` 编译转码 Plan 9 汇编）、Python 3.9+ 与 git；CGO 扫描需 Kunpeng AI Migration Tool（`ai-migration`）；Sonic Native 专用链另见对应参考。
+metadata:
+  author: Kunpeng DevKit
+---
+
+# 阶段 4：源码适配与按包优化
+
+所有修改均在工作副本 `PROJECT_ROOT="$WORK_DIR/source"` 中执行，`SOURCE_ROOT` 全程只读，且必须保持 `amd64` / `arm64` 双架构兼容。
+
+## 1. 条件执行 AI Migration Tool 扫描（仅 CGO / C / C++ 触发）
+
+* 读取 `$WORK_DIR/reports/preflight.json` 的 `project.routing.ai_migration_required`：
+  - `false`（纯 Go + Plan 9 汇编）：直接跳过扫描（扫描器对 Plan 9 汇编零覆盖），由 Go 工具链 + `plan9-cfg/brief.py` 接管。
+  - `true`（含 CGO / `.S` / 独立 C/C++）：按本节定位工具、扫描、读摘要，再按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编。
+    - 具体报错可查 [generic-kunpeng-migration-index.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-index.md)。
+    - 阶段 1 的 `tool_installer.py` 已按 `ai_migration_required` 自动安装；仍缺失时看 `reports/tool_install_report.json` 的失败原因，手动补装参见 [ai-migration-download.md](../environment-prepare/references/ai-migration-download.md)。
+
+### 1.1 取工具路径并校验
+
+工具由阶段 1 的 `tool_installer.py` 下载安装并登记，本阶段不下载、不定位：
+
+```bash
+AI_MIGRATION_BIN="$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["host"]["tools"]["ai_migration"] or "")' "$WORK_DIR/reports/preflight.json")"
+[ -n "$AI_MIGRATION_BIN" ] || python3 -B "$SKILL_DIR/scripts/tool_registry.py" list --json   # 查登记表 ai_migration
+"$AI_MIGRATION_BIN" porting src-mig --help >"$WORK_DIR/logs/ai-migration-help.log" 2>&1
+export AI_MIGRATION_BIN
+```
+
+`porting src-mig --help` 通过才算可用。
+
+取不到路径或校验失败时，先看 `reports/tool_install_report.json` 的失败原因，按 [ai-migration-download.md](../environment-prepare/references/ai-migration-download.md) 手动补装并 `tool_registry.py register --key ai_migration --path <ai-migration>`，再重跑预检。
+
+仍不可用则向用户提问（提供已安装路径 / 手动下载 / 中止），门户链接用可点击 Markdown：[DevKit 下载门户](https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew)。
+
+### 1.2 扫描与报告汇总
+
+```bash
+SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
+"${AI_MIGRATION_BIN}" porting src-mig \
+  -i "$PROJECT_ROOT" -s go,c,c++,asm -b <按阶段 1 主构建系统取值，go mod 传 other> -r all -o "$SCAN_REPORT_DIR"
+"${AI_MIGRATION_BIN}" source-migration scan "$SCAN_REPORT_DIR" --work-dir "$WORK_DIR"
+"${AI_MIGRATION_BIN}" source-migration read-summary <field> --work-dir "$WORK_DIR"
+```
+
+| 参数 | 说明 | Go 项目取值 |
+| :--- | :--- | :--- |
+| `-i` | 待扫描源码路径 | `$PROJECT_ROOT` |
+| `-s` | 源码类型，多值逗号分隔（默认 `c, c++, asm`） | `go,c,c++,asm`；含 Fortran 源文件时显式加 `fortran` |
+| `-f` | Fortran 编译器 | 默认 `flang2.5.0.1` |
+| `-b` | 构建命令 | 按阶段 1 主构建系统取值 |
+| `-r` | 扫描规则 | `all` |
+| `-o` | 报告输出路径 | `$SCAN_REPORT_DIR` |
+
+扫描范围：Go 侧只按报告适配**内嵌 CGO 与 GNU `.S`** 的 Rule 项；独立 C/C++ 的扫描与适配委托 `cpp-kunpeng-migration`，按 [cpp-delegation.md](references/cpp-delegation.md) 执行，报告里与独立 C/C++ 相关的条目不在 Go 侧改动。
+
+`source-migration scan` 产出 `$SCAN_REPORT_DIR/summary.txt` 与 `$WORK_DIR/reports/devkit_summary.json`；`read-summary` 支持 `rule_categories`、`categories`、`rule_detail_sample`、`all`、`has_rule`、`has <CATEGORY>`。后续步骤统一用 `read-summary` 读摘要，**不得**直接 `cat` 报告 CSV 或内联 `jq`/`awk`。
+
+退出码：`scan` 为 `0` 成功、`1` 环境校验、`2` 无 CSV 或仅有 HTML、`3` 表头不兼容、`4` JSON 输出失败；`read-summary` 为 `0` 条件满足、`1` 参数或文件错误、`2` 字段无效、`11` 无 Rule、`12` 未找到类别、`13` 降级解析格式错误。
+
+硬约束：
+
+- 不得绕过 `ai-migration` 去定位工具包内部脚本，也不得用 `python3` 调用其内部实现。
+- `porting src-mig` 起不来（命令找不到、二进制报错、段错误、缺动态库、不支持该子命令）时，回到 1.1 重新校验工具架构与 `--help`，**不要**另找扫描可执行文件；仍失败再向用户提问。
+- Automake 项目在扫描前必须先跑 `./configure` 生成 `Makefile`，否则扫描不全，此时 `-b` 传 `make`。
+
+## 2. 按阶段 3 锁定的路径处理生成器
+
+按阶段 3 写入 `migration_state.json` 的 `track` 和 `decisions.generator_route` 执行（该选择优先于目标仓库 `AGENTS.md` 的默认约定，严禁未经确认擅自切换路径）：
+* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md) 处理 Sonic Native 专有配置，同仓其余手写 `.s` 走第 4 节三库算子与 `c2plan9.py`。
+* `generator_route == avo`（且 `track == generator`）：按 [avo-generation.md](references/avo-generation.md) 对 `generated_by == avo` 目标重新生成 `*_arm64.s`；同仓非 `avo` 手写 `.s` 仍进第 4 节三库算子与 `c2plan9.py` 流程。
+* `generator_route == skill-builtin`（或无生成器、`track == perf-kernel`）：所有可迁移 `.s` 直接走第 4 节三库匹配与 `c2plan9.py` 流程，保持原 `*_amd64.s` 不动，新增独立的 `*_arm64.s`，严禁擅自运行 `avo`。
+
+## 3. 构建配置与 Build Tags 互斥修复（使基线构建通过）
+
+1. 构建配置：按需补齐 `Makefile` / `.bazelrc`（`--platforms=@io_bazel_rules_go//go/toolchain:linux_arm64`）或 Blade（确保支持 arm64，建议 `>= 3.0`）。
+2. 修复纯 Go 加速标签（`missing_arm64_accel_files`）：
+   - 对 `preflight.json` 检出的小端/非安全纯 Go 加速文件及其对照禁用文件，必须在头部构建标签补入 `arm64`（静态检查必核）并调用 `state_manager.py accel-tag --status done` 登记完成。
+   - 严禁改写无关纯 Go 文件（如引入 `min()` / `for range N`）。
+3. 负向标签互斥（强制）：
+   - 依据 `preflight.json` 的 `build_tags` 清单，新增 `*_arm64.go` / `*_arm64.s` 时若包内存在 `noasmtest`/`purego`/`noasm` 纯 Go 回退文件，
+     实现文件必须写成双兼容头 `//go:build arm64 && !noasmtest` + `// +build arm64,!noasmtest`；
+   - 将旧式裸 `!amd64` 回退升级为 `(!amd64 && !arm64) || noasmtest`；
+   - 若项目曾用 `!arm64` 整体禁用 arm64，逐文件剥离纯 Go 文件中的 `!arm64`，保留范围外 OS 约束（如 `darwin/arm64`）。
+4. 快速互斥核查：
+   ```bash
+   GOOS=linux GOARCH=arm64 go build ./...
+   GOOS=linux GOARCH=arm64 go build -tags noasmtest ./...
+   GOOS=linux GOARCH=amd64 go build ./...
+   ```
+   - 正例（Good）：`//go:build arm64 && !noasmtest` 与 `// +build arm64,!noasmtest` 成对书写；旧 `!amd64` 回退改为 `(!amd64 && !arm64) || noasmtest`。
+   - 反例（Bad）：只写单行 `//go:build arm64`（Go 1.16 忽略且与 `noasmtest` 冲突），或顺手把无关 Go 循环改写为 `for range N`。
+
+## 4. Plan 9 汇编迁移与优化（按热度顺序推进）
+
+基线构建通过后：
+- `lightweight` 路径：仅当项目为纯 Go 或仅含静态 `hw-probe`（无任何可迁移 `amd64` `.s`）时适用；完成构建标签并闭合阶段 4 后直接进入阶段 5 回归。
+- `perf-kernel` 路径：
+  - 执行 `state_manager.py prioritize --work-dir "$WORK_DIR"` 完成静态优先级排序（必要时再按需采 `profile` 排序，严禁剪枝回退纯 Go）。
+  - 随后按 [plan9-operator-workflow.md](references/plan9/plan9-operator-workflow.md) 由单 Agent 在工作副本内按包串行推进：
+    先跑 1 次 `plan9-cfg/prepare.py`，再循环 `next-batch --max-parallel 1` 认领包，运行 `plan9-cfg/run.py` 与 `brief.py` 并按 `*_briefs.md` 匹配 `$SKILL_DIR/assets/plan9-arm64/` 三库资产（`atoms/`、`operators/`、`optimizations/`），依据算子先验通过 `c2plan9.py` 直出单档位 `*_arm64.s`（串行约束见主 SKILL.md 基本原则 7）。
+  - 包内各 `.s` 完成后跑 1 次 `go_verify_gate.py pkg --stage quick` 做编译与 `.abi0` 校验，随即 `entry` 落盘；全仓 `repo` 与轻量 `quick-verify` ABBA 在阶段 5 统一运行。
+
+## 5. 残留检查（阶段 5 由 `state_manager.py gate` 自动校验）
+
+涉及 CGO 时确认无未用 `#if defined(__x86_64__)` 隔离的 `_mm*`/`__m128`/`__m256`/`__m512` 与 `__asm__` 残留；
+所有非 CGO Go 包目录下不得遗留 `.c` 源码文件（C 源码统一存放于 `$WORK_DIR/build/csrc/`）。两项均已由 `state_manager.py gate` 自动拦截。

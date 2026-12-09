@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "bitstream-table-encode",
+  "operator_id": "bitstream-table-encode",
+  "header": "skeleton.h",
+  "domain": "compression",
+  "traits": [
+    "table-code-encode",
+    "batch4-concat",
+    "branchless-commit"
+  ],
+  "recommended_tiers": [
+    "scalar",
+    "neon"
+  ],
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/bitbuf_ops.h"
+  ],
+  "anti_patterns": [
+    "avoid-scalar-byte-flush-inside-inner-loop",
+    "avoid-sve-gather-for-variable-bitlen-table-encode"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [
+    "scalar"
+  ],
+  "solves_hazards": [
+    "grouped 4-symbol code concatenation into 64-bit accumulator (2.3x vs Go on 920B; SVE gather 34% slower)"
+  ],
+  "compiler": "c2plan9"
+}

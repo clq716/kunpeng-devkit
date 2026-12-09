@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "hash_ops",
+  "header": "hash_ops.h",
+  "domain": "hashing",
+  "replaces_x86": [
+    "CRC32",
+    "IMULQ",
+    "IMULL"
+  ],
+  "tiers": [
+    "scalar",
+    "hw_crc32"
+  ],
+  "guard_page_safe": true,
+  "functions": [
+    {
+      "name": "kp_hash4_mul",
+      "signature": "uint32_t kp_hash4_mul(uint32_t v, uint32_t prime, uint32_t shift)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_hash6_mul",
+      "signature": "uint32_t kp_hash6_mul(uint64_t v, uint64_t prime, uint32_t shift)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_hash4_crc32c",
+      "signature": "uint32_t kp_hash4_crc32c(uint32_t v, uint32_t mask)",
+      "tier": "generic",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_crc32_ieee_update_hw",
+      "signature": "uint32_t kp_crc32_ieee_update_hw(uint32_t crc, const uint8_t *p, int64_t n)",
+      "tier": "hw_crc32",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_crc32c_update_hw",
+      "signature": "uint32_t kp_crc32c_update_hw(uint32_t crc, const uint8_t *p, int64_t n)",
+      "tier": "hw_crc32",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_crc32c_3way_hw",
+      "signature": "uint32_t kp_crc32c_3way_hw(uint32_t crc, const uint8_t *p, int64_t n)",
+      "tier": "hw_crc32",
+      "guard_page_safe": true
+    }
+  ]
+}

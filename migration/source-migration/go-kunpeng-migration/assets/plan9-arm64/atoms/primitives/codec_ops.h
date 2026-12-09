@@ -1,0 +1,177 @@
+/* Freestanding ARM64 codec, large-LUT transform, byte-swap, prefix-sum & bitunpack blocks.
+ * Zero over-read past slice length (PROT_NONE guard-page safe).
+ * SPDX-License-Identifier: MulanPSL-2.0
+ */
+#ifndef KUNPENG_CODEC_OPS_H
+#define KUNPENG_CODEC_OPS_H
+
+#include <stdint.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+#if defined(__ARM_FEATURE_SVE)
+#include <arm_sve.h>
+#endif
+
+#if defined(__ARM_NEON)
+/* Multi-register NEON table lookup helpers (32B / 64B LUTs surpass x86 16B PSHUFB). */
+static inline uint8x16_t kp_tbl32_neon(uint8x16x2_t tbl, uint8x16_t idx) {
+    return vqtbl2q_u8(tbl, idx);
+}
+
+static inline uint8x16_t kp_tbl64_neon(uint8x16x4_t tbl, uint8x16_t idx) {
+    return vqtbl4q_u8(tbl, idx);
+}
+#endif
+
+/* ---- 32-bit and 64-bit byte-order reversal (endian conversion) ---- */
+static inline void kp_bswap32_scalar(uint32_t *dst, const uint32_t *src, int64_t n) {
+    for (int64_t i = 0; i < n; i++) {
+        dst[i] = __builtin_bswap32(src[i]);
+    }
+}
+
+static inline void kp_bswap64_scalar(uint64_t *dst, const uint64_t *src, int64_t n) {
+    for (int64_t i = 0; i < n; i++) {
+        dst[i] = __builtin_bswap64(src[i]);
+    }
+}
+
+#if defined(__ARM_NEON)
+static inline void kp_bswap32_neon(uint32_t *dst, const uint32_t *src, int64_t n) {
+    int64_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        uint8x16_t r0 = vrev32q_u8(vreinterpretq_u8_u32(vld1q_u32(src + i)));
+        uint8x16_t r1 = vrev32q_u8(vreinterpretq_u8_u32(vld1q_u32(src + i + 4)));
+        uint8x16_t r2 = vrev32q_u8(vreinterpretq_u8_u32(vld1q_u32(src + i + 8)));
+        uint8x16_t r3 = vrev32q_u8(vreinterpretq_u8_u32(vld1q_u32(src + i + 12)));
+        vst1q_u32(dst + i, vreinterpretq_u32_u8(r0));
+        vst1q_u32(dst + i + 4, vreinterpretq_u32_u8(r1));
+        vst1q_u32(dst + i + 8, vreinterpretq_u32_u8(r2));
+        vst1q_u32(dst + i + 12, vreinterpretq_u32_u8(r3));
+    }
+    for (; i + 4 <= n; i += 4) {
+        uint8x16_t r = vrev32q_u8(vreinterpretq_u8_u32(vld1q_u32(src + i)));
+        vst1q_u32(dst + i, vreinterpretq_u32_u8(r));
+    }
+    for (; i < n; i++) {
+        dst[i] = __builtin_bswap32(src[i]);
+    }
+}
+
+static inline void kp_bswap64_neon(uint64_t *dst, const uint64_t *src, int64_t n) {
+    int64_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint8x16_t r0 = vrev64q_u8(vreinterpretq_u8_u64(vld1q_u64(src + i)));
+        uint8x16_t r1 = vrev64q_u8(vreinterpretq_u8_u64(vld1q_u64(src + i + 2)));
+        uint8x16_t r2 = vrev64q_u8(vreinterpretq_u8_u64(vld1q_u64(src + i + 4)));
+        uint8x16_t r3 = vrev64q_u8(vreinterpretq_u8_u64(vld1q_u64(src + i + 6)));
+        vst1q_u64(dst + i, vreinterpretq_u64_u8(r0));
+        vst1q_u64(dst + i + 2, vreinterpretq_u64_u8(r1));
+        vst1q_u64(dst + i + 4, vreinterpretq_u64_u8(r2));
+        vst1q_u64(dst + i + 6, vreinterpretq_u64_u8(r3));
+    }
+    for (; i + 2 <= n; i += 2) {
+        uint8x16_t r = vrev64q_u8(vreinterpretq_u8_u64(vld1q_u64(src + i)));
+        vst1q_u64(dst + i, vreinterpretq_u64_u8(r));
+    }
+    for (; i < n; i++) {
+        dst[i] = __builtin_bswap64(src[i]);
+    }
+}
+#endif
+
+#if defined(__ARM_FEATURE_SVE)
+static inline void kp_bswap32_sve(uint32_t *dst, const uint32_t *src, int64_t n) {
+    if (n <= 0) return;
+    uint64_t i = 0, un = (uint64_t)n;
+    svbool_t pg = svwhilelt_b32(i, un);
+    while (svptest_any(svptrue_b32(), pg)) {
+        svst1_u32(pg, dst + i, svrevb_u32_x(pg, svld1_u32(pg, src + i)));
+        i += svcntw();
+        pg = svwhilelt_b32(i, un);
+    }
+}
+
+static inline void kp_bswap64_sve(uint64_t *dst, const uint64_t *src, int64_t n) {
+    if (n <= 0) return;
+    uint64_t i = 0, un = (uint64_t)n;
+    svbool_t pg = svwhilelt_b64(i, un);
+    while (svptest_any(svptrue_b64(), pg)) {
+        svst1_u64(pg, dst + i, svrevb_u64_x(pg, svld1_u64(pg, src + i)));
+        i += svcntd();
+        pg = svwhilelt_b64(i, un);
+    }
+}
+#endif
+
+/* ---- NEON Kogge-Stone prefix sum (delta decode without GPR-NEON cross-domain moves) ---- */
+static inline void kp_prefix_sum_u32_scalar(uint32_t *dst, const uint32_t *src, int64_t n, uint32_t init) {
+    uint32_t acc = init;
+    for (int64_t i = 0; i < n; i++) {
+        acc += src[i];
+        dst[i] = acc;
+    }
+}
+
+#if defined(__ARM_NEON)
+static inline void kp_prefix_sum_u32_neon(uint32_t *dst, const uint32_t *src, int64_t n, uint32_t init) {
+    int64_t i = 0;
+    uint32x4_t vzero = vdupq_n_u32(0);
+    uint32x4_t vcarry = vdupq_n_u32(init);
+    for (; i + 4 <= n; i += 4) {
+        uint32x4_t x = vld1q_u32(src + i);
+        x = vaddq_u32(x, vextq_u32(vzero, x, 3));
+        x = vaddq_u32(x, vextq_u32(vzero, x, 2));
+        x = vaddq_u32(x, vcarry);
+        vst1q_u32(dst + i, x);
+        vcarry = vdupq_laneq_u32(x, 3);
+    }
+    uint32_t acc = vgetq_lane_u32(vcarry, 0);
+    for (; i < n; i++) {
+        acc += src[i];
+        dst[i] = acc;
+    }
+}
+#endif
+
+/* ---- Packed 64-bit bitfield extraction (bitwidth <= 32, shift + mask across u64 slots) ---- */
+static inline void kp_packed_fields_extract_u32_scalar(
+    uint32_t *dst, const uint64_t *src, int64_t n, uint32_t shift, uint32_t mask
+) {
+    for (int64_t i = 0; i < n; i++) {
+        dst[i] = (uint32_t)(src[i] >> (shift & 63u)) & mask;
+    }
+}
+
+#if defined(__ARM_NEON)
+static inline void kp_packed_fields_extract_u32_neon(
+    uint32_t *dst, const uint64_t *src, int64_t n, uint32_t shift, uint32_t mask
+) {
+    int64_t i = 0;
+    int32x2_t vsh = vdup_n_s32(-(int32_t)(shift & 63u));
+    uint32x2_t vmsk = vdup_n_u32(mask);
+    for (; i + 2 <= n; i += 2) {
+        uint64x2_t v = vld1q_u64(src + i);
+        uint64x2_t s = vshlq_u64(v, vmovl_s32(vsh));
+        uint32x2_t u = vand_u32(vmovn_u64(s), vmsk);
+        vst1_u32(dst + i, u);
+    }
+    for (; i < n; i++) {
+        dst[i] = (uint32_t)(src[i] >> (shift & 63u)) & mask;
+    }
+}
+#endif
+
+/* Unpack 16 packed 4-bit nibbles from 8 source bytes into 16 byte elements (bitunpack/Varint/Hex). */
+#if defined(__ARM_NEON)
+static inline uint8x16_t kp_bitunpack_nibble_u8_neon(const uint8_t *src8) {
+    uint8x8_t v = vld1_u8(src8);
+    uint8x8_t lo = vand_u8(v, vdup_n_u8(0x0fu));
+    uint8x8_t hi = vshr_n_u8(v, 4);
+    uint8x8x2_t zipped = vzip_u8(lo, hi);
+    return vcombine_u8(zipped.val[0], zipped.val[1]);
+}
+#endif
+
+#endif /* KUNPENG_CODEC_OPS_H */

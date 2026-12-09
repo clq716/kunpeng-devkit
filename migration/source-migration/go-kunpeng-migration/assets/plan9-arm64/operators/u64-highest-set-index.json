@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "u64-highest-set-index",
+  "aliases": [
+    "bits-highest-set-index64"
+  ],
+  "title": "Index of highest set bit (leading zeros complement)",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/u64-highest-set-index",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "highest-set-bit-index",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "bounded",
+    "result": "bit-index",
+    "effects": "read-only",
+    "dependency": "independent-elements"
+  },
+  "go_sig": "func HighestSetIndex64(value uint64) int64",
+  "match_rules": {
+    "name_tokens": [
+      "highestsetindex",
+      "highestsetbit",
+      "fls64",
+      "bsr64",
+      "msbindex",
+      "mostsignificantone",
+      "mostsignificantone64"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "val=0",
+      "val=1",
+      "single-bit-63",
+      "all-ones"
+    ],
+    "guard_page_sensitive": false,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

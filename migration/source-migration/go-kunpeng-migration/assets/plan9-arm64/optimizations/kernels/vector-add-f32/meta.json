@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "vector-add-f32",
+  "operator_id": "vector-add-f32",
+  "go_sig": "func AddF32(dst, a, b []float32)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": []
+    },
+    "sve": {
+      "src": "sve.c",
+      "march": "armv8-a+sve",
+      "requires": [
+        "sve"
+      ]
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ],
+  "anti_patterns": [],
+  "compiler": "c2plan9"
+}

@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "vector-dot-u8",
+  "aliases": [],
+  "title": "vector-dot-u8",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-dot-u8",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "dot",
+    "element_bits": 8,
+    "element_type": "unsigned",
+    "result": "sum-of-zero-extended-products-mod-2^64",
+    "initial": 0,
+    "effects": "read-only"
+  },
+  "go_sig": "func DotU8(a, b []byte) uint64",
+  "match_rules": {
+    "name_tokens": [
+      "dotu8",
+      "u8dot",
+      "dotbytes",
+      "udot"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

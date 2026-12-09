@@ -1,0 +1,65 @@
+---
+name: dependency-analysis
+description: 当需要在改动代码前静态盘点 Go 项目的模块依赖、CGO 风险、vendor 预编译二进制、汇编生成器与构建标签约束时使用本 Skill（即使只问项目里哪些包不支持 ARM64 也应触发）。不适用于实际编译构建、修改 go.mod 或编写汇编实现。
+license: MulanPSL-2.0
+compatibility: 需要 Python 3.9+ 与可读的本地 Go 工作副本。
+metadata:
+  author: Kunpeng DevKit
+---
+
+# 阶段 2：依赖分析与静态兼容性评估
+
+直接复用阶段 1 产出的 `$WORK_DIR/reports/preflight.json`，不重复扫描项目。
+
+## 执行命令
+
+```bash
+python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 2 --event start
+python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
+  --project-root "$PROJECT_ROOT" \
+  --work-dir "$WORK_DIR" \
+  --from-json "$WORK_DIR/reports/preflight.json" \
+  --stage-reports 2 \
+  --confirmed "$WORK_DIR/kunpeng_confirmed.md" \
+  --dep-analysis "$WORK_DIR/reports/stage_2_analysis.json"
+python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 2 --event end
+```
+
+## 产物
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `reports/dependency_analysis_<项目名>.md` | go.mod 依赖、CGO 与 x86 专属代码、Plan 9 汇编清单、vendor 预编译二进制、构建标签、汇编生成器、测试用例与 testdata、待用户手动确认清单八节 |
+| `reports/stage_2_pending_items.md` | 依赖类待确认项（`dep_` 前缀 YAML 块），无项时写「无待确认项」 |
+| `reports/stage_2_switch_list.md` | 命中免检清单的待切换依赖，不生成待确认项 |
+
+## 步骤
+
+1. 免检清单：不存在 `$WORK_DIR/kunpeng_confirmed.md` 时先从 `assets/kunpeng_confirmed_template.md` 复制。
+   命中清单的依赖只进待切换清单，切换动作在阶段 3 经用户逐项确认后执行。
+2. 核对 `preflight.json` 关键风险项：
+   - `build_system.go_mod` 与 `go_mods`：汇总各模块声明、私有模块、本地 `replace` 路径与无根多模块冲突（`multi_module_ambiguous`）；
+   - `cgo` 与 `vendor_binaries`：需源码编译或替换的 x86 `.so`/`.a`、CGO x86 intrinsics 及独立 C/C++ 文件（已排除 Plan 9 上游 C 生成源 `upstream_c` 与 Sonic Native C 源码）；
+   - `generators`：存在 Sonic Native 或（含可迁移 `.s` 且含 `avo` 生成源）时，交阶段 3 请用户选定 `generator_route`（严禁纯 Go 回退）；
+   - `plan9_asm`：汇总 `amd64` `.s` 文件数、行数、ISA 分布、纯 Go 回退/上游 C 线索与缺失 `_arm64.s` 清单；
+   - `build_tags`：登记 `not_arm64_files`、`bare_not_amd64_files` 与 `negative_fallback_files`，供阶段 4 负向标签互斥修复使用。
+   - `tests`：`*_test.go` 用例数、引用的 testdata 路径、缺失项、用户指定目录与联网测试文件；缺失项进待确认项 `dep_testdata_missing`，联网用例进 `dep_test_network`。
+3. 逐模块静态结论：把每个外部模块的结论写入 `$WORK_DIR/reports/stage_2_analysis.json` 后重渲染报告。
+   ```json
+   {
+     "modules": [
+       {"name": "example.org/priv", "version": "v1.2.0", "verdict": "未知待验证",
+        "evidence": "私有仓库，无本地源码", "priority": "P1"}
+     ],
+     "notes": ["本地 replace 指向的路径缺失，见待确认项"]
+   }
+   ```
+   `verdict` 只写「静态未见架构障碍 / 存在候选实现 / 架构不匹配 / 未知待验证」并注明证据来源；未验证不得写成通过。
+4. 补充待确认项：脚本已覆盖生成器路线、CGO 策略、多模块范围、x86 预编译二进制、缺失 replace、独立 C/C++、缺失 testdata、联网测试八类；模型可按同一 YAML 格式追加条目，id 不得与脚本生成项重名（重跑预检时脚本生成项会按当前结论消失，追加项会保留）。
+5. testdata 位置由用户指定时，用 `--testdata-dir <目录>`（可重复）重跑本阶段命令：只重算 `project.tests` 并写回 `preflight.json`，已解析的路径记在 `resolved_from_provided`，仍未解析的继续留在 `dep_testdata_missing`。
+
+## 执行边界
+
+- 只读：不编译、不链接、不生成代码、不运行探针、不下载依赖、不安装工具、不修改 `PROJECT_ROOT` 与 `SOURCE_ROOT`。工具补齐属于阶段 1，依赖切换属于阶段 3。
+- 不向用户提问：全部待确认项写入 `stage_2_pending_items.md`，在阶段 3 统一提问。
+- 证据不足即记「未知待验证」并写明缺失条件；存在待验证项不妨碍本阶段完成。

@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "vector-add-f64",
+  "aliases": [],
+  "title": "Element-wise binary64 vector addition",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-add-f64",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "elementwise-add",
+    "element_bits": 64,
+    "element_type": "binary64",
+    "bounds": "shorter-of-all",
+    "alias": "exact-or-disjoint",
+    "result": "only-active-elements-written"
+  },
+  "go_sig": "func AddF64(dst, a, b []float64)",
+  "match_rules": {
+    "name_tokens": [
+      "addf64",
+      "vaddf64",
+      "vecaddf64",
+      "vectoraddf64",
+      "addfloat64",
+      "f64add"
+    ],
+    "require_all_tokens": [
+      [
+        "add",
+        "f64"
+      ],
+      [
+        "add",
+        "float64"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "const",
+      "f32",
+      "float32",
+      "u64",
+      "uint64",
+      "u32",
+      "axpy"
+    ],
+    "priority": 105
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 1
+  },
+  "uses_atoms": []
+}

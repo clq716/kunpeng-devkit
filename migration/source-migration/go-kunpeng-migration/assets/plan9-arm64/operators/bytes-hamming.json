@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "bytes-hamming",
+  "aliases": [],
+  "title": "bytes-hamming",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bytes-hamming",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "count-differing-bits",
+    "element_bits": 8,
+    "bounds": "shorter-of-both",
+    "result": "sum-mod-2^64",
+    "effects": "read-only"
+  },
+  "go_sig": "func HammingBytes(a, b []byte) uint64",
+  "match_rules": {
+    "name_tokens": [
+      "hamming",
+      "bitdiff"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

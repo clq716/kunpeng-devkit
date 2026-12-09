@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "vector-l2-f32",
+  "aliases": [
+    "vector-distance-squared-f32"
+  ],
+  "title": "vector-distance-squared-f32",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-l2-f32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "squared-distance",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "result": "sum-of-squared-differences",
+    "initial": "positive-zero",
+    "effects": "read-only"
+  },
+  "go_sig": "func L2SqF32(a, b []float32) float32",
+  "match_rules": {
+    "name_tokens": [
+      "l2sqf32",
+      "l2f32",
+      "distancesquaredf32",
+      "squaredl2f32",
+      "euclideansqf32"
+    ],
+    "require_all_tokens": [
+      [
+        "l2",
+        "f32"
+      ],
+      [
+        "l2",
+        "float32"
+      ],
+      [
+        "distancesquared",
+        "f32"
+      ],
+      [
+        "distancesquared",
+        "float32"
+      ]
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 4
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

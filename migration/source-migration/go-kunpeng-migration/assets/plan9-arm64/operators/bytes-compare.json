@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "bytes-compare",
+  "aliases": [],
+  "title": "bytes-compare",
+  "domain": "codec-parse",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bytes-compare",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "lexicographic-compare",
+    "element_type": "uint8",
+    "result": "minus-one-zero-one",
+    "bounds": "shorter-of-both",
+    "effects": "read-only"
+  },
+  "go_sig": "func CompareBytes(a, b []byte) int",
+  "match_rules": {
+    "name_tokens": [
+      "bytescompare",
+      "comparebytes",
+      "memcmp",
+      "memcompare",
+      "slicecompare"
+    ],
+    "exclude_name_tokens": [
+      "equal"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/match_ops.h"
+  ]
+}
