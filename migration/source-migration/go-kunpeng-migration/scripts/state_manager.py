@@ -193,10 +193,11 @@ BLOCKER_DECISIONS = {
     "missing_file": "env_file",
     "missing_cpp_skill": "env_cpp_skill",
     "multi_module_ambiguous": "dep_multi_module",
+    "native_c_delegation": "dep_native_c_delegation",
 }
 
 # 有决策即可放行的 blocker：结果由决策本身决定（写回 preflight.json 或改变执行方式）
-DECISION_ONLY_BLOCKERS = frozenset({"non_arm64_host", "missing_sve_vl", "multi_module_ambiguous"})
+DECISION_ONLY_BLOCKERS = frozenset({"non_arm64_host", "missing_sve_vl", "multi_module_ambiguous", "native_c_delegation"})
 
 # 显式接受缺口的选项；其余选项都要求工具在重跑预检后确实就绪
 SKIP_CHOICES = {
@@ -1427,6 +1428,23 @@ def _verify_switch_item(proj: Path, entry: Dict[str, Any]) -> List[str]:
         gomod = proj / "go.mod"
         if gomod.is_file() and target not in gomod.read_text(encoding="utf-8", errors="ignore"):
             problems.append(f"go.mod does not reference switched target: {target}")
+    if kind == "version" and target:
+        dep = str(entry.get("dep") or "")
+        gomod = proj / "go.mod"
+        gosum = proj / "go.sum"
+        if not gomod.is_file():
+            problems.append("go.mod missing; cannot verify version switch")
+        else:
+            gomod_txt = gomod.read_text(encoding="utf-8", errors="ignore")
+            req_re = re.compile(rf"(?m)^\s*(?:require\s+)?{re.escape(dep)}\s+{re.escape(target)}(?:\s|$)")
+            if not req_re.search(gomod_txt):
+                problems.append(f"go.mod does not require {dep} {target}")
+        if not gosum.is_file():
+            problems.append("go.sum missing; cannot verify version switch")
+        else:
+            gosum_txt = gosum.read_text(encoding="utf-8", errors="ignore")
+            if f"{dep} {target} " not in gosum_txt and f"{dep} {target}/go.mod" not in gosum_txt:
+                problems.append(f"go.sum has no entry for {dep} {target}")
     if not entry.get("files") and not target:
         problems.append("switch item records neither --files nor --target; nothing to verify")
     return problems
@@ -2477,8 +2495,8 @@ def main() -> int:
     p_sw.add_argument("--action", required=True, choices=["plan", "record", "verify", "rollback"])
     p_sw.add_argument("--dep", help="Dependency name as recorded in stage_2_switch_list.md")
     p_sw.add_argument("--project-root", type=Path)
-    p_sw.add_argument("--kind", choices=["replace", "branch", "url", "path", "remove", "skip"], help="Switch kind for --action plan")
-    p_sw.add_argument("--target", help="ARM branch/commit, URL or path the dependency is switched to")
+    p_sw.add_argument("--kind", choices=["replace", "branch", "url", "path", "version", "remove", "skip"], help="Switch kind for --action plan")
+    p_sw.add_argument("--target", help="ARM branch/commit, URL, path or version (with --kind version) the dependency is switched to")
     p_sw.add_argument("--files", nargs="*", help="Project-relative files the switch touches (backed up before editing)")
     p_sw.add_argument("--result", choices=["applied", "failed"], help="Outcome for --action record")
     p_sw.add_argument("--note")

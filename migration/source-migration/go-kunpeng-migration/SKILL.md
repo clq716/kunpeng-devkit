@@ -13,7 +13,7 @@ metadata:
 
 1. 双架构兼容与补丁隔离：通过 `//go:build` + `// +build`（兼容 Go 1.16+）或构建配置隔离修改，不破坏 `amd64`；严禁混入无关 Go 语法糖重构（如 `min()`/`for range N`）。
 2. 原始源码只读，补丁交付：全程不得修改 `SOURCE_ROOT`，在 `WORK_DIR/source` 工作副本内修改验证，收尾导出 `$WORK_DIR/reports/migration.patch`（见 [migration-workspace.md](references/migration-workspace.md)）。
-3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` `.s` 必须产出并验证 `*_arm64.s`，严禁降级为 `lightweight`，或将可迁移 `.s` 标为 `pure-go-fallback`、`pure-go-verified`、`na`。
+3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` `.s` 必须产出并验证 `*_arm64.s`，严禁降级为 `lightweight`，或将可迁移 `.s` 标为 `pure-go-fallback`、`pure-go-verified`、`na`。Sonic Native 作用域文件不在此列，其 arm64 产物按 [native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) 由 `asm2arm_tool` 从 C 源码生成。
 4. 阶段 1 自动补齐工具、阶段 2 只读：阶段 1 探测后由 `tool_installer.py` 自动安装缺失或版本不符的工具并登记到机器级登记表；阶段 2 只做静态分析，严禁试编译、运行探针、下载依赖或改动工作副本；需用户决策的项汇总到阶段 3 一次问清，确认后再切换依赖。
 5. 单层快速验证：阶段 4 按算子库推荐直出单档位 `*_arm64.s`，每包完成修改后仅运行 1 次 `pkg --stage quick`（编译与 `.abi0` 符号校验）；阶段 5 运行 1 次全仓 `repo` 与轻量 `quick-verify` ABBA 验收。严禁对负向标签叠加 `-race`。
 6. 三库资产驱动与标准 Clang 编译：阶段 4 用 `scripts/asset_registry.py` 匹配 `assets/plan9-arm64/`（`atoms/`、`operators/`、`optimizations/`），由标准 Clang 配合 `scripts/c2plan9.py` 把 freestanding C 编译为 Go 1.16+ Plan 9 `WORD $0x...`。
@@ -126,7 +126,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 4. 依赖切换（存在 `stage_2_switch_list.md` 命中项时）：先读 [kunpeng-confirmed-write.md](dependency-analysis/references/kunpeng-confirmed-write.md)，再逐项执行：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" switch --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
-     --action plan --dep <依赖名> --kind replace|branch|url|path|remove|skip --target <ARM 分支/路径> --files <受影响文件>
+     --action plan --dep <依赖名> --kind replace|branch|url|path|version|remove|skip --target <ARM 分支/路径/版本> --files <受影响文件>
    # 逐项向用户确认后，在工作副本内执行切换命令
    python3 -B "$SKILL_DIR/scripts/state_manager.py" switch --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
      --action record --dep <依赖名> --result applied|failed [--rollback] --note "<结果说明>"
@@ -134,6 +134,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --action verify --dep <依赖名>
    ```
    `--action plan` 先备份受影响文件；`--action verify` 校验受影响文件、目标路径、`go.mod` 引用与预编译产物架构（按 `--kind` 区分，细则见上述文档），失败写 `reports/switch_failures.txt` 并可用 `--action rollback` 恢复。未取得用户逐项确认不得执行任何切换命令。
+   版本升级（阶段 2 记录了目标架构候选版本的依赖）：`--kind version --target <版本> --files go.mod go.sum`，在工作副本内改 `require` 并执行 `go mod tidy`，再 `--action record` 与 `--action verify`；`--action verify` 校验 `go.mod` 的 `require` 与 `go.sum` 条目是否都指向该版本。
+   默认逐项向用户确认后执行。仅当新版本与锁定版本同主版本、且只在目标架构路径新增实现（源架构路径的构建标签与导出符号未变）时可自动升级，并在阶段 4 基线构建中验证、在交付说明中告知；基线构建失败或任一条件不满足时用 `--action rollback` 回滚并回到确认流程。
 5. 锁定路径并结束阶段 3：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" confirm \
@@ -168,7 +170,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    先运行 1 次 `plan9-cfg/prepare.py`（自动使用登记表 `go_cpg` 或 `preflight.json` 中满足 `>= 1.23` 的 Go），再循环 `state_manager.py next-batch --max-parallel 1` 认领 `package_batches[0]`（若包内缺少微基准，按需跑 `go_verify_gate.py render-bench` 补充）：
    - 摘要与三库资产匹配：运行 `plan9-cfg/run.py` 与 `brief.py`，只读 `*_briefs.md`（不整份读取大 `.s` 或 `cpg.json`）。
      按 `matched_operator`、`matched_skeletons`、`matched_playbooks`、`matched_atoms` 选 `$SKILL_DIR/assets/plan9-arm64/` 中现成 kernel 或骨架；涉及宿主结构偏移先跑 `go_layout_probe.py inspect`。
-     无现成内核匹配时结合 `atoms/isa-mapping.csv`、`atoms/primitives/`、项目纯 Go 实现（作语义参考）与反汇编结构合成 freestanding C。
+     无现成内核匹配时结合 `atoms/isa-mapping.csv`、`atoms/primitives/`、项目纯 Go 实现（作语义参考）与反汇编结构合成 freestanding C；反汇编参考仅用于非 Sonic Native 文件，Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
    - 单档位直出与编译：依据算子先验选定单一最优档位（如 `hw_crc32_3way`/`dotprod`/`neon`/`sve` 或标量），通过 `c2plan9.py`（自动挂载 `-I $SKILL_DIR/assets/plan9-arm64/atoms/primitives` 并调用标准 Clang）直接编译为 `*_arm64.s` 与 Go 包装层；`<= 45` 行无循环短叶可直接参照 `atoms/abi-patterns/` 写出紧凑 ARM64 Plan 9 `.s`。
    - 单包快速校验与登记：对本包运行 1 次 `go_verify_gate.py pkg --stage quick --asm-file ... --expect-symbol ...`，校验 `arm64`/`amd64` 编译、`-short` 单测、双构建标签与 `.abi0` 符号。
      随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <id> --abi0-verified --dual-tags-ok --status done ...` 登记，并在 `$PROJECT_ROOT` 提交包级 git 检查点。
