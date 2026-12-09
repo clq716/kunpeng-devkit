@@ -29,3 +29,14 @@
 4. 回传相对委托快照的源码补丁（严禁直接用仓库 HEAD diff 充当补丁）、修改文件清单和未解决项；排除构建产物与二进制。
 5. Go 主流程核对路径白名单与基线后检查补丁可应用性并合入 `PROJECT_ROOT`，通过 `state_manager.py entry` 备注记录子任务目录与补丁来源。
 6. 阶段 5 出现独立 C/C++ 构建或运行错误时，按以上记录重新委托修复。
+
+## 4. Native 生成链 C 源的输入契约
+
+预检把含 x86 专属 intrinsics、头或内联汇编的 Sonic Native C 源记入 `cgo.sonic_native_c_adapt_files`，并生成阶段 3 待确认项 `dep_native_c_delegation`。委托这类源码时，子任务产物必须满足下列契约，合入项目后由 `asm2arm_build.py build` 校验：
+
+- 入口函数签名与 `--go-sig` / `--goproto` 声明一致，参数与返回值只用 C 标量与指针；`asm2arm_build.py` 用 `_inspect_c_entry_ast` 与 `_validate_c_entry_ast` 校验。
+- 按 freestanding 编译：`-nostdlib -fno-builtin -fno-jump-tables -fno-exceptions -fno-stack-protector -mno-red-zone -ffixed-x28 -ffixed-x9`，不得依赖 libc 符号或运行时初始化。
+- 栈深由 `_validate_clang_asm` 限制，超限需显式 `--allow-large-stack` 并说明理由。
+- 目标架构替代只用 NEON intrinsics 或等价标量实现；SVE 档位另需配套 SVE 源码（`arm_sve.h` 的 VLA 写法），不得用 `disable` 或标量降级顶替。
+- 适配产物必须落回项目源码树；只存在于工作目录的补丁不进交付补丁，重新生成会退回未适配状态。
+- 子任务不得改动 Go 侧 dispatch、已生成的产物与 `asm2arm` 工具链；`--mode` 与档位由 Go 主流程决定。
