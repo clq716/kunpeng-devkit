@@ -141,6 +141,34 @@
     },
     {
       "schema_version": 1,
+      "id": "copy-tag-emit",
+      "file": "copy-tag-emit.md",
+      "traits": [
+        "line-format-token-emit",
+        "copy-tag-length-tier-chunking",
+        "byte-granular-branchy-emitter",
+        "little-endian-fixed-width-fields"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/codec_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "emitcopy",
+          "emitcopytag",
+          "copytag",
+          "copytagemit"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "crypto-hash-pipeline",
       "file": "crypto-hash-pipeline.md",
       "traits": [
@@ -212,6 +240,37 @@
     },
     {
       "schema_version": 1,
+      "id": "fp2-mul-u",
+      "file": "fp2-mul-u.md",
+      "traits": [
+        "quadratic-extension-field",
+        "twist-generator-multiply",
+        "coordinate-pass-through-copy",
+        "carry-aware-modular-double",
+        "zero-minuend-modular-negate",
+        "constant-time-masked-correction"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "mulu1",
+          "gfp2mulu1",
+          "fp2mulu1",
+          "mulbyu",
+          "twistmulu"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "fpfield-cmov-fixed",
       "file": "fpfield-cmov-fixed.md",
       "traits": [
@@ -238,6 +297,73 @@
         ],
         "skeleton_ids": [
           "fpfield-cmov-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-copy-fixed",
+      "file": "fpfield-copy-fixed.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "fixed-width-limb-copy",
+        "constant-time-no-branches",
+        "fixed-width-specialization",
+        "straight-line-vector-copy"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "gfpcopy",
+          "gfp2copy",
+          "gfp4copy",
+          "gfp6copy",
+          "gfp12copy",
+          "copygfp",
+          "fpcopy",
+          "fieldcopy"
+        ],
+        "skeleton_ids": [
+          "fpfield-copy-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-copy-n",
+      "file": "fpfield-copy-n.md",
+      "traits": [
+        "prime-field-element-copy",
+        "constant-time-full-width",
+        "representation-agnostic",
+        "multi-register-load-store-pair",
+        "capability-dispatch-fall-through-hazard"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "gfpcopy",
+          "fpcopy",
+          "fieldcopy",
+          "limbcopy",
+          "copylimbs"
+        ],
+        "skeleton_ids": [
+          "fpfield-copy-fixed"
         ],
         "default_tiers": [
           "scalar"
@@ -313,6 +439,74 @@
     },
     {
       "schema_version": 1,
+      "id": "fpfield-modsub-2p",
+      "file": "fpfield-modsub-2p.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "semi-reduced-mod-sub",
+        "serial-borrow-chain",
+        "constant-time-masked-correction",
+        "montgomery-outer-loop"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "subp503",
+          "subp751",
+          "subp434",
+          "fpmodsub",
+          "modsub2p"
+        ],
+        "skeleton_ids": [
+          "fpfield-modsub-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-mont-reduce",
+      "file": "fpfield-mont-reduce.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "montgomery-wide-reduction",
+        "serial-carry-chain",
+        "constant-time-no-branches",
+        "column-wise-comba"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "rdcp503",
+          "rdcp751",
+          "rdcp434",
+          "rdcp511",
+          "rdcp610",
+          "montreduce",
+          "redc"
+        ],
+        "skeleton_ids": [
+          "fpfield-mont-reduce-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "fpfield-mul-wide",
       "file": "fpfield-mul-wide.md",
       "traits": [
@@ -377,6 +571,40 @@
         ],
         "skeleton_ids": [
           "fpfield-reduce-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-widesub-p",
+      "file": "fpfield-widesub-p.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "wide-double-width-subtraction",
+        "serial-borrow-chain",
+        "constant-time-masked-correction",
+        "montgomery-outer-loop"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "sulp503",
+          "sulp751",
+          "sulp434",
+          "fpwidesub",
+          "widesub",
+          "montgomery"
+        ],
+        "skeleton_ids": [
+          "fpfield-widesub-fixed"
         ],
         "default_tiers": [
           "scalar"
@@ -467,6 +695,38 @@
         "skeleton_ids": [
           "lz-seq-exec-dual"
         ],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "lz-emit-literal",
+      "file": "lz-emit-literal.md",
+      "traits": [
+        "lz-line-format",
+        "literal-block-emit",
+        "length-threshold-chain",
+        "head-tail-overlap-copy",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/codec_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "emitliteral",
+          "emitlit",
+          "literaltag",
+          "littag"
+        ],
+        "skeleton_ids": [],
         "default_tiers": [
           "scalar",
           "neon"
@@ -956,6 +1216,38 @@
           "scalar",
           "neon",
           "sve"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "vector-sadd-i16",
+      "file": "vector-sadd-i16.md",
+      "traits": [
+        "saturating-vector-arithmetic",
+        "elementwise-in-place",
+        "int16-lane-wise-simd",
+        "guard-page-safe",
+        "audio-dsp-mixing"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/numeric_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "sadd",
+          "satadd",
+          "saturatingadd",
+          "addsat"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
         ]
       }
     }

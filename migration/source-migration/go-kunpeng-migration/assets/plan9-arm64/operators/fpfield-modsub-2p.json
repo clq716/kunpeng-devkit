@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-modsub-2p",
+  "aliases": [],
+  "title": "Constant-time modular subtraction over semi-reduced prime-field elements: z congruent to x - y (mod p), result semi-reduced in [0, 2p), via subtract, expand the final borrow into an all-ones mask, then masked add-back of the doubled modulus over an n-limb serial borrow chain",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/fpfield-modsub-2p",
+  "playbook_ref": "optimizations/playbooks/fpfield-modsub-2p.md",
+  "semantic_contract": {
+    "operation": "fpfield-modsub-2p",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "caller-fixed-capacity",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "in-place-modular-difference-semi-reduced"
+  },
+  "go_sig": "func FpfieldModsub2p(z, x, y, p2 []uint64)",
+  "match_rules": {
+    "name_tokens": [
+      "fpmodsub",
+      "modsub2p",
+      "fpsub2p",
+      "fpsubmod",
+      "fieldmodsub",
+      "modsub",
+      "fpsub",
+      "subfp",
+      "fieldsub"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "subp503",
+      "subp751",
+      "subp434",
+      "subp511",
+      "subp610",
+      "subp",
+      "adlp",
+      "adlsub",
+      "addp",
+      "mulp",
+      "sqrp",
+      "rdcp",
+      "sulp",
+      "cmovp",
+      "cswapp",
+      "cmov",
+      "cswap",
+      "vadd",
+      "hadd",
+      "subset"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n=0",
+      "no-correction-path-x-at-or-above-y",
+      "correction-path-x-below-y-borrow-taken",
+      "x-eq-y-difference-reduces-to-zero",
+      "x-eq-zero-full-borrow-adds-2p",
+      "y-eq-2p-minus-1-full-borrow-ripple",
+      "modulus-slack-4p-fits-limb-width",
+      "z-aliases-x-in-place",
+      "z-aliases-y-in-place",
+      "p2-readonly-no-mutation",
+      "input-not-semi-reduced-out-of-contract",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

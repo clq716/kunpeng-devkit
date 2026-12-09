@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-mont-reduce",
+  "aliases": [],
+  "title": "Parameterized Montgomery wide reduction (REDC) over 64-bit limbs: z[0..n) = x[0..2n) * R^-1 mod p with R = 2^(64*n), column-wise comba over a three-word carry with the wide input consumed read-only, semi-reduced output 0 <= z < 2p for a downstream final reduction",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/fpfield-mont-reduce",
+  "playbook_ref": "optimizations/playbooks/fpfield-mont-reduce.md",
+  "semantic_contract": {
+    "operation": "fpfield-mont-reduce",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "caller-fixed-capacity",
+    "alias": "disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "montgomery-wide-reduction-2n-to-n-semi-reduced"
+  },
+  "go_sig": "func FpfieldMontReduce(z, x, p []uint64, p0inv uint64)",
+  "match_rules": {
+    "name_tokens": [
+      "montreduce",
+      "montreducer",
+      "montgomeryreduce",
+      "fpmontreduce",
+      "fieldmontreduce",
+      "redc",
+      "rdc"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "rdcp503",
+      "rdcp751",
+      "rdcp434",
+      "rdcp511",
+      "rdcp610",
+      "redcp503",
+      "redcp751",
+      "redcp434",
+      "redcp511",
+      "redcp610",
+      "modp",
+      "mulp",
+      "addp",
+      "adlp",
+      "adlsub",
+      "subp",
+      "sulp",
+      "sqrp",
+      "cmovp",
+      "cswapp",
+      "addmul",
+      "submul",
+      "vadd",
+      "hadd",
+      "board",
+      "record"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n=0-writes-nothing",
+      "n=1-single-limb-reduction",
+      "x-zero-reduces-to-zero",
+      "x-lt-p-reduces-through-full-column-set",
+      "x-eq-p-r-minus-1-input-domain-top",
+      "p0inv-contract-low-word-of-p0-times-p0inv-is-all-ones",
+      "output-in-0-2p-semi-reduced-not-canonical",
+      "chain-with-final-reduction-yields-canonical-0-p",
+      "mul-wide-then-reduce-yields-product-times-r-inverse-congruent-mod-p",
+      "odd-modulus-required-even-p-out-of-contract",
+      "sparse-modulus-zero-or-equal-low-limbs-supported",
+      "z-disjoint-from-x-and-p-mandatory",
+      "x-readonly-no-mutation",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

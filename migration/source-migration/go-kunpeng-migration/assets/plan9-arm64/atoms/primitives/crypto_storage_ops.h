@@ -461,8 +461,7 @@ static inline void kp_fp_cmov_u64(uint64_t *z, const uint64_t *x, int64_t n, uin
     }
 }
 
-#endif /* KUNPENG_CRYPTO_STORAGE_OPS_H */
-
+ /* KUNPENG_CRYPTO_STORAGE_OPS_H */
 /* Constant-time conditional swap of two n-limb arrays via the XOR-mask trick:
  * t = (x[i] ^ y[i]) & mask; x[i] ^= t; y[i] ^= t. choice is normalized first
  * (any nonzero value selects the swap, 0 leaves both arrays unchanged), so the
@@ -477,7 +476,6 @@ static inline void kp_fp_cswap_mask_u64(uint64_t *x, uint64_t *y, int64_t n, uin
         y[i] ^= t;
     }
 }
-
 static inline void kp_fp_mul_wide_u64(uint64_t *z, const uint64_t *x, const uint64_t *y, int64_t n) {
     for (int64_t i = 0; i < n; i++) {
         uint64_t carry = 0;
@@ -495,10 +493,134 @@ static inline void kp_fp_mul_wide_u64(uint64_t *z, const uint64_t *x, const uint
         z[i + n] = carry;
     }
 }
-
 static inline void kp_fp_reduce_chain_u64(uint64_t *z, const uint64_t *p, int64_t n) {
     uint64_t borrow = kp_fp_sub_chain_u64(z, z, p, n); /* z -= p; borrow = (z < p) */
     uint64_t mask = kp_fp_borrow_mask_u64(borrow);
     (void)kp_fp_add_masked_chain_u64(z, p, mask, n);   /* add p back only when borrowed */
 }
 
+/* z = x - y with semi-reduced modular correction: primary subtract, expand
+ * the final borrow into an all-ones mask, then add the doubled modulus 2p
+ * back under that mask. Branch-free; result satisfies z == (x-y) mod 2p,
+ * hence z congruent to x-y (mod p) with 0 <= z < 2*p under the contract
+ * above. */
+static inline void kp_fp_modsub_2p_u64(uint64_t *z, const uint64_t *x, const uint64_t *y, const uint64_t *p2, int64_t n) {
+    uint64_t borrow = kp_fp_sub_chain_u64(z, x, y, n); /* z = x - y; borrow = (x < y) */
+    uint64_t mask = kp_fp_borrow_mask_u64(borrow);
+    (void)kp_fp_add_masked_chain_u64(z, p2, mask, n);  /* add 2p back only when borrowed */
+}
+
+
+static inline void kp_fp_widesub_p_u64(uint64_t *z, const uint64_t *x, const uint64_t *y, const uint64_t *p, int64_t n) {
+    uint64_t borrow = kp_fp_sub_chain_u64(z, x, y, 2 * n);
+    uint64_t mask = kp_fp_borrow_mask_u64(borrow);
+    (void)kp_fp_add_masked_chain_u64(z + n, p, mask, n); /* add p * 2^(64n) only when borrowed */
+}
+
+
+static inline void kp_fp_mont_reduce_u64(uint64_t *z, const uint64_t *x, const uint64_t *p, int64_t n, uint64_t p0inv) {
+    uint64_t v = 0, u = 0, t = 0;
+    for (int64_t k = 0; k < 2 * n; k++) {
+        /* Fold row products m_i * p[k-i] of rows i < k with p index >= 1:
+         * each 128-bit product contributes lo to this column and hi one
+         * column up through u, so both halves ride the same carry chain. */
+        int64_t i0 = k >= n ? k - n + 1 : 0;
+        int64_t i1 = (k < n ? k : n) - 1;
+        for (int64_t i = i0; i <= i1; i++) {
+            uint64_t m = z[i] * p0inv; /* row multiplier, low word only */
+            uint64_t lo, hi;
+            kp_u64_mul_wide(m, p[k - i], &lo, &hi);
+            uint64_t s = v + lo;
+            uint64_t c1 = s < v;
+            v = s;
+            uint64_t s2 = u + hi;
+            uint64_t c2 = s2 < u;
+            uint64_t s3 = s2 + c1;
+            uint64_t c3 = s3 < s2;
+            u = s3;
+            t += c2 + c3;
+        }
+        /* Fold one limb of the wide input (columns 0..2n-1 read x[0..2n)). */
+        uint64_t xk = x[k];
+        uint64_t sx = v + xk;
+        uint64_t cx1 = sx < v;
+        v = sx;
+        uint64_t su = u + cx1;
+        uint64_t cx2 = su < u;
+        u = su;
+        t += cx2;
+        /* Emit one limb: columns 0..n-1 double as row-multiplier seeds,
+         * columns n..2n-1 carry the reduced result. */
+        if (k < n) {
+            z[k] = v;
+        } else {
+            z[k - n] = v;
+        }
+        v = u;
+        u = t;
+        t = 0;
+        if (k < n) {
+            /* Row k: m = z[k] * p0inv makes the discarded limb k congruent to
+             * zero mod 2^64; its carry and the product high half both belong
+             * to column k+1 (v after the shift), their carries to column
+             * k+2 (u). */
+            uint64_t m = z[k] * p0inv;
+            uint64_t lo0, hi0;
+            kp_u64_mul_wide(m, p[0], &lo0, &hi0);
+            uint64_t dropped = z[k] + lo0;        /* congruent to 0 mod 2^64 */
+            uint64_t c0 = dropped < z[k];         /* (z[k] + lo0) >> 64 */
+            uint64_t sv = v + c0;
+            uint64_t cv = sv < v;
+            v = sv;
+            uint64_t s2 = v + hi0;
+            uint64_t c2 = s2 < v;
+            v = s2;
+            uint64_t s3 = u + cv;
+            uint64_t c3 = s3 < u;
+            uint64_t s4 = s3 + c2;
+            uint64_t c4 = s4 < s3;
+            u = s4;
+            t += c3 + c4;
+        }
+    }
+}
+
+static inline void kp_fp_copy_limb_u64(uint64_t *dst, const uint64_t *src, int64_t n) {
+    for (int64_t i = 0; i < n; i++) {
+        dst[i] = src[i];
+    }
+}
+
+
+/* z = 2*x mod p: self-add with carry capture, subtract p once (the carry
+ * rides into the borrow chain), then masked add-back of p only when the
+ * doubled value stayed below p (carry == 0 and borrow == 1). */
+static inline void kp_fp_moddouble_u64(uint64_t *z, const uint64_t *x, const uint64_t *p, int64_t n) {
+    uint64_t carry = kp_fp_add_chain_u64(z, x, x, n);
+    uint64_t borrow = kp_fp_sub_chain_u64(z, z, p, n);
+    uint64_t mask = kp_fp_borrow_mask_u64(borrow & (carry ^ 1u));
+    (void)kp_fp_add_masked_chain_u64(z, p, mask, n);
+}
+
+
+/* z = -x mod p computed as a subtraction from an implicit zero minuend
+ * (never as p - x, which maps x == 0 to p): limb-wise 0 - x with a borrow
+ * chain, then masked add-back of p only when x was nonzero, so x == 0
+ * stays 0 and 0 < x < p maps to p - x. */
+static inline void kp_fp_neg_mod_u64(uint64_t *z, const uint64_t *x, const uint64_t *p, int64_t n) {
+    uint64_t borrow = 0;
+    for (int64_t i = 0; i < n; i++) {
+        uint64_t xi = x[i];
+        uint64_t t = (uint64_t)0 - borrow; /* 0 or all-ones */
+        uint64_t b1 = t != 0;              /* borrow-in steals from limb */
+        uint64_t s = t - xi;
+        uint64_t b2 = t < xi;
+        z[i] = s;
+        borrow = b1 | b2; /* b1=1 implies t is all-ones, so b2=0 */
+    }
+    uint64_t mask = kp_fp_borrow_mask_u64(borrow);
+    (void)kp_fp_add_masked_chain_u64(z, p, mask, n);
+}
+
+
+#endif

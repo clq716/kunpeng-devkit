@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "id": "copy-tag-emit",
+  "operator_id": "copy-tag-emit",
+  "go_sig": "func EmitCopyTag(dst []byte, offset, length int) int",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/codec_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-byte-granular-tag-emission",
+    "do-not-reorder-length-tier-branches-for-branch-prediction",
+    "do-not-replace-tag-arithmetic-with-lookup-tables",
+    "do-not-mechanically-lower-amd64-emitter-asm-to-arm64"
+  ],
+  "compiler": "c2plan9"
+}

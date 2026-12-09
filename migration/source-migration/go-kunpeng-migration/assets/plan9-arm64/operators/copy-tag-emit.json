@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "id": "copy-tag-emit",
+  "aliases": [],
+  "title": "Copy-tag token emitter for byte-aligned line formats: writes tag bytes plus 2/3/5-byte little-endian offset fields, chunking long back-references into maximum-length tokens and returning the number of bytes written",
+  "domain": "compression",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/copy-tag-emit",
+  "playbook_ref": "optimizations/playbooks/copy-tag-emit.md",
+  "semantic_contract": {
+    "operation": "copy-tag-emit",
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "caller-guaranteed-capacity",
+    "alias": "output-only",
+    "effects": "output-writes",
+    "constant_time": false,
+    "result": "bytes-written"
+  },
+  "go_sig": "func EmitCopyTag(dst []byte, offset, length int) int",
+  "match_rules": {
+    "name_tokens": [
+      "emitcopy",
+      "emitcopytag",
+      "copytag",
+      "copytagemit"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [],
+    "magic_constants": {
+      "0xfe": "copy2-chunk64-tag",
+      "0xee": "copy2-chunk60-tag"
+    },
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "emitliteral",
+      "literal",
+      "encodeblock",
+      "matchfind",
+      "hashmatch",
+      "lz77",
+      "zerotable",
+      "inithash",
+      "resethash",
+      "cleartable",
+      "matchcopy",
+      "exacttailcopy",
+      "tokencursor",
+      "matchlen",
+      "bitstream",
+      "huff",
+      "inflate",
+      "decompress",
+      "fse",
+      "huffman",
+      "dtable",
+      "distaddr",
+      "hashindex"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "length-4-offset-1-minimum-copy1",
+      "length-11-offset-2047-copy1-upper-bound",
+      "length-12-boundary-forces-copy2",
+      "offset-2048-boundary-forces-copy2",
+      "length-64-single-copy2-token",
+      "length-65-67-splits-60-plus-copy1",
+      "length-67-vs-68-chunk-threshold",
+      "length-65535-full-chunk-run",
+      "offset-65535-copy2-domain-top",
+      "offset-65536-forces-extended-type3-form",
+      "offset-32-bit-limit-length-65-extended-tail-below-4",
+      "invalid-length-below-4-returns-0",
+      "invalid-offset-0-returns-0",
+      "unaligned-dst-base",
+      "guard-page-capacity-boundary"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/codec_ops.h"
+  ]
+}

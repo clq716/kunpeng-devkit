@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-widesub-p",
+  "operator_id": "fpfield-widesub-p",
+  "go_sig": "func FpfieldWidesubP(z, x, y, p []uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-serial-borrow-chain",
+    "do-not-branch-on-secret-borrow-use-masked-prime-add-back",
+    "do-not-treat-wide-difference-as-fully-reduced-consume-via-wide-reduction",
+    "do-not-exploit-sparse-modulus-word-equality-in-generic-loop",
+    "do-not-heap-allocate-in-field-hot-path-caller-owns-buffers",
+    "do-not-reference-global-prime-symbols-from-leaf-hot-functions",
+    "isogeny-protocol-broken-2022-reuse-field-arithmetic-layer-only"
+  ],
+  "compiler": "c2plan9"
+}

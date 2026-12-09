@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-widesub-fixed",
+  "operator_id": "fpfield-widesub-fixed",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "prime-field-arithmetic",
+    "wide-double-width-subtraction",
+    "serial-borrow-chain",
+    "fixed-width-specialization",
+    "constant-time-masked-correction"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-serial-borrow-chain",
+    "do-not-copy-paste-per-width-chain-bodies",
+    "do-not-bake-prime-constants-into-generic-skeleton",
+    "isogeny-protocol-broken-2022-reuse-field-arithmetic-layer-only"
+  ],
+  "min_effective_bytes": 32,
+  "verified_920b_tiers": [],
+  "solves_hazards": [
+    "borrow-derived all-ones mask keeps the prime add-back branch-free and constant-time",
+    "prime passed as a caller-owned n-limb constant array replaces global symbol relocations inside leaf hot functions",
+    "single canonical build tag gates the assembly path so it cannot drift from the pure-Go fallback",
+    "caller-owned limb buffers keep field hot paths allocation-free"
+  ],
+  "compiler": "c2plan9"
+}

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "target_skill": "go-kunpeng-migration",
   "created_at": "2026-12-08T09:57:40Z",
-  "updated_at": "2026-12-09T07:34:13Z",
+  "updated_at": "2026-12-09T08:57:39Z",
   "last_920b_audit": {
     "verified_at": "2026-12-08T11:55:36Z",
     "arch": "arm64",
@@ -474,7 +474,7 @@
       "git_rev": "31be93db4772",
       "mode": "dual-arch-diff",
       "first_seen_at": "2026-12-09T07:09:34Z",
-      "last_updated_at": "2026-12-09T07:34:13Z",
+      "last_updated_at": "2026-12-09T08:03:09Z",
       "contributions": [
         {
           "batch_id": "batch-20261209-070934-7fc42d",
@@ -535,6 +535,36 @@
           "variant_triage": "outer_codec_or_struct",
           "recorded_at": "2026-12-09T07:34:13Z",
           "summary": "Cluster modP503/modP751 family: constant-time final reduction of a semi-reduced prime-field element, in place from [0, 2p) into [0, p), using the subtract-modulus / borrow-to-all-ones-mask / masked add-back pattern over a serial 64-bit limb chain (amd64 SUBQ/SBBQ with SBBQ $0-derived mask; arm64 SUBS/SBCS/SBC with SBC ZR,ZR-derived mask, LDP/STP pairing; both sides reuse registers for word-equal sparse-modulus limbs and skip zero limbs via 16B-aligned LDP constant pairs). Cluster members differ only in limb count and caller-owned field-element struct layout, and the pure-Go fallback confirms a single-width in-place signature (no 2n->n wide variant in this cluster; the wide Montgomery reduction rdcP* is a distinct function excluded by match_rules), so the shared hot chain is staged as crypto_storage_ops primitive kp_fp_reduce_chain_u64 composed from existing kp_fp_* ops, the variable-length loop as kernel fpfield-reduce-2p, and the fixed-width macro binding as skeleton fpfield-reduce-fixed. The source isogeny-based KEM was cryptanalysed in 2022; asset restricted to the generic prime-field arithmetic layer. No SIMD tier: the borrow chain is serial."
+        },
+        {
+          "batch_id": "batch-20261209-080309-2fd002",
+          "asset_key": "kernel+skeleton:fpfield-mont-reduce",
+          "asset_id": "fpfield-mont-reduce",
+          "asset_kind": "kernel+skeleton",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T08:03:09Z",
+          "summary": "Cluster rdcP503/rdcP751 family: parameterized Montgomery wide reduction (REDC) over a prime field, z[0..n) = x[0..2n) * R^-1 mod p with R = 2^(64*n), 2n-limb wide input consumed into an n-limb semi-reduced [0, 2p) output. amd64 dispatches at entry between BMI2/ADX MULX dual carry chains and a generic MULQ DX:AX row formulation; arm64 runs a column-wise comba over MUL/UMULH with a three-word carry (v,u,t) and streams the wide input read-only; the pure-Go fallback confirms the same 2n->n single-width signature built on a (limb count, modulus, reduction constant) parameterization. Cluster members differ only in limb count and caller-owned field-element struct layouts (outer_codec_or_struct), so the shared hot chain is staged as crypto_storage_ops primitive kp_fp_mont_reduce_u64 (column comba, row multiplier recomputed per product from z[i]*p0inv, no scratch, x strictly read-only), the variable-length loop as kernel fpfield-mont-reduce, and the fixed-width macro binding as skeleton fpfield-mont-reduce-fixed. This is the reserved stable kernel id pre-registered by fpfield-mul-wide's merge_hints sibling_operator_contract, and the third stage of the mul-wide -> mont-reduce -> reduce-2p pipeline: the semi-reduced [0,2p) output composes with the promoted fpfield-reduce-2p final reduction instead of duplicating its conditional-subtract logic. The source family's sparse (p+1) leading-zero-limb product window and p[0] in {1,-1} shortcuts are modulus-specialized tier tricks kept out of the generic loop. Git history contributes two generalized lessons: leaf reduction routines must not reference global constant symbols (upstream compiler miscompilation with MULX), and one canonical build tag must gate the assembly path. No SIMD tier: NEON/SVE lack lane-wide UMULH and the column carry is serial. The source isogeny-based KEM was cryptanalysed in 2022; asset restricted to the generic prime-field arithmetic layer."
+        },
+        {
+          "batch_id": "batch-20261209-080309-2fd002",
+          "asset_key": "kernel+skeleton:fpfield-sub-2p",
+          "asset_id": "fpfield-sub-2p",
+          "asset_kind": "kernel+skeleton",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T08:03:09Z",
+          "summary": "Cluster subP503/subP751 family: constant-time modular subtraction over semi-reduced prime-field elements (0 <= x,y < 2p) using the subtract / expand-borrow-to-mask / masked-add-back-of-2p pattern over a serial 64-bit borrow chain (amd64 SUBQ/SBBQ chain with SBBQ $0-derived mask; arm64 SUBS/SBCS/SBC chain with SBC ZR,ZR-derived mask, LDP/STP pairing). Cluster members differ only in limb count and caller-owned field-element struct layout (variant_triage outer_codec_or_struct), so the shared hot op was staged as one crypto_storage_ops primitive (kp_fp_modsub_2p_u64, composed from the already-present kp_fp_sub_chain_u64 / kp_fp_borrow_mask_u64 / kp_fp_add_masked_chain_u64 after a collision-free naming grep), the variable-length loop as kernel fpfield-modsub-2p, and the fixed-width macro binding as skeleton fpfield-modsub-fixed. The source isogeny-based KEM was cryptanalysed in 2022; the asset is restricted to the generic prime-field arithmetic layer. No SIMD tier: the borrow chain is serial. All touched ISA idioms are already covered by existing isa-mapping rows (S33, R01-R04), so atoms/isa-mapping.csv ships header-only with zero new rows. Upstream git history carries three generalized hazards recorded in meta.json solves_hazards/anti_patterns and the playbook: constant-time masked selection points (exceptional all-zero inputs leaked through registers), no global modulus symbol references from hand-written chains, and one canonical build tag for the assembly path."
+        },
+        {
+          "batch_id": "batch-20261209-080309-2fd002",
+          "asset_key": "kernel+skeleton:fpfield-widesub-p",
+          "asset_id": "fpfield-widesub-p",
+          "asset_kind": "kernel+skeleton",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T08:03:09Z",
+          "summary": "Cluster sulP503/sulP751 family: wide-domain (2n-limb FpX2) subtraction z = x - y with a branch-free conditional prime-shift add-back on final borrow (adds p * 2^(64*n) into the upper half, limbs [n, 2n)), so the stored result is congruent to x - y modulo p and safe for the downstream wide Montgomery reduction; the final carry of the correction add is discarded per upstream wrap semantics. amd64: SUBQ/SBBQ chain over 16 limbs, SBBQ $0 materializes the borrow into an all-ones mask, AND-masked prime, ADDQ/ADCQ into the upper half; arm64: SUBS/SBCS chain, SBC ZR,ZR mask, AND, ADDS/ADCS/ADC with LDP/STP pairing; pure-Go fallback: bits.Sub64 chain, mask = 0 - borrow, masked add of P[i] into limbs [FpWords, 2*FpWords). Cluster members differ only in limb count and caller-owned struct layout, so the shared hot chain reuses the existing crypto_storage_ops primitives plus one new kp_fp_widesub_p_u64, the variable-length loop is staged as kernel fpfield-widesub-p, and the fixed-width macro binding as skeleton fpfield-widesub-fixed. The source isogeny-based KEM was cryptanalysed in 2022; the asset is restricted to the generic wide big-integer arithmetic layer. No SIMD tier: the borrow chain is serial. Sibling clusters subp503 (n-limb semi-reduced modular subtraction) and rdcp503 (wide Montgomery reduction) must stay separate operators with mutually exclusive match_rules (see merge_hints)."
         }
       ]
     },
@@ -566,6 +596,120 @@
           "variant_triage": "param_only",
           "recorded_at": "2026-12-09T07:34:13Z",
           "summary": ""
+        }
+      ]
+    },
+    "gmsm": {
+      "project_id": "gmsm",
+      "display_name": "gmsm",
+      "go_module": "github.com/emmansun/gmsm",
+      "git_rev": "89d7ddf79264",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T08:33:19Z",
+      "last_updated_at": "2026-12-09T08:33:19Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-083319-d37a8b",
+          "asset_key": "kernel:fp2-mul-u",
+          "asset_id": "fp2-mul-u",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T08:33:19Z",
+          "summary": "Cluster gfp2mulu1 family: constant-time multiply of a GF(p^2) element by the quadratic extension generator u with u^2 = -2, i.e. c = a * u over GF(p)[u]/(u^2 + 2) for elements stored as two consecutive n-limb little-endian coordinates. Confirmed from all three sources: the pure-Go fallback computes c.x = a.y (pass-through copy) and c.y = -2 * a.x mod p (gfpDouble then gfpNeg); the amd64 asm doubles ax into a temp register set, zeroes the minuend bank and reuses gfpSubInternal as a branchless subtract-from-zero (borrow expands into a conditional modulus add via CMOVQEQ) while the y coordinate passes through vector registers; the arm64 asm mirrors it (gfpMulBy2Inline doubles the y bank into the x bank, zeroes y, gfpSubInternal selects x = y - x with CSEL, and copies ay via one VLD1/VST1 pair). Both arches load the modulus once and produce a canonical 0 <= cy < p; the doubling is carry-aware and needs no top-limb slack, so the asset is parameterized as (c_ptr, a_ptr, p_ptr, n) with no protocol or struct binding. Staged as kernel fp2-mul-u plus two new reusable primitives kp_fp_moddouble_u64 (modular self-double, carry participates in the conditional subtract) and kp_fp_neg_mod_u64 (modular negate via implicit zero minuend), composing the existing fpfield chains. Deliberately distinct from the parallel gfpcopy/gfp2copy clusters: those are pure coordinate copies and must never claim mulu1/mulbyu stems; this operator excludes all copy stems in both directions. The binary a*b*u variant (gfp2MulU) stays unrouted: it is a full two-operand product times u and needs a wide multiply, so its name must not be claimed by this unary asset. Upstream git history in this file carries 4 bugfix commits (arm64 store-slot typos in the complete add/double formulas, 2023-07) and 1 register-move reduction pass; both hazards are distilled into the kernel anti_patterns and the playbook."
+        },
+        {
+          "batch_id": "batch-20261209-083319-d37a8b",
+          "asset_key": "kernel+skeleton:fpfield-copy-n",
+          "asset_id": "fpfield-copy-n",
+          "asset_kind": "kernel+skeleton",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T08:33:19Z",
+          "summary": "Cluster gfpCopy family: constant-time full-width copy of a fixed-width GF(p) field element in Montgomery representation (4-limb little-endian uint64 in the exemplar). amd64 dispatches on a CPU capability flag between two MOVOU pairs (32-byte SSE copy) and a single VMOVDQU YMM copy with VZEROUPPER before RET; arm64 uses one VLD1/VST1 multi-register pair ([V0.B16, V1.B16]); the pure-Go fallback is four limb assignments, confirming the n-limb element-copy contract. The source signature binds a private field-element struct, so per the outer_codec_or_struct rule the shared hot op is parameterized as (ptr, len): staged as crypto_storage_ops primitive kp_fp_copy_limb_u64, the variable-length loop as kernel fpfield-copy-n, and the fixed-width macro binding as skeleton fpfield-copy-fixed. Distinct from mem_ops kp_memcpy_inline: limb-count semantics, a constant-time straight-line shape with no self-copy or empty early-out, and the same n-limb calling contract as the promoted cmov/cswap siblings (select/swap/copy triad). Git history contributes one generalized hazard lesson: the SSE fallback tier once lacked an explicit RET before the AVX2 label, so on machines without AVX2 execution fell through into the YMM path and crashed; multi-tier capability dispatch must terminate every non-final tier and every tier must copy all n limbs. The copy is bit-exact and representation-agnostic, so it composes with the promoted fpfield add/sub/mul/reduce/cmov/cswap operators without representation obligations."
+        }
+      ]
+    },
+    "gosip": {
+      "project_id": "gosip",
+      "display_name": "gosip",
+      "go_module": "github.com/jart/gosip",
+      "git_rev": "72ef85dff0e0",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T08:33:19Z",
+      "last_updated_at": "2026-12-09T08:33:19Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-083319-d37a8b",
+          "asset_key": "kernel:vector-sadd-i16",
+          "asset_id": "vector-sadd-i16",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T08:33:19Z",
+          "summary": "Cluster sadd family: in-place element-wise saturating addition of signed 16-bit lanes, dst[i] = sat_s16(dst[i] + src[i]) over n = min(len(dst), len(src)) elements, amenable to audio/telephony DSP sample mixing and any int16 limiter. The amd64 path runs SSE PADDSW over 8-lane blocks (16B unaligned MOVOU load/store) with a scalar tail that sign-extends to 32-bit sums and clamps via CMPL+CMOVLGE/CMOVLLT against 32767/-32768; the arm64 port runs base NEON SQADD over .H8 lanes, landed as WORD $0x4E600C21 because the plan9 arm64 named table lacks saturating vector-add mnemonics, with a scalar tail using CMP+CSEL GT/LT for the same two-step clamp; the pure-Go fallback confirms the (dst, src []int16) in-place contract with n = min and n = 0 writing nothing. Semantics are pure generic numeric math with no protocol or struct binding, so the whole family stages as numeric-vector kernel vector-sadd-i16 (scalar no_vectorize tier + neon default tier built on vqaddq_s16, both freestanding C99 compiling clean under armv8-a and full 920B ISA) plus two numeric_ops primitives kp_vsadd_i16_scalar/kp_vsadd_i16_neon appended after the last existing function. No sve tier: unpredicated SQADD vector form requires SVE2 which the SVE1-class target lacks, and a predicated svadd+svmin/svmax emulation adds per-lane cost without ABBA evidence. ISA contributions are csv rows T01 (PADDSW to SQADD .H8, a 16-bit one-to-one refinement of generic parent row V16) and T02 (CMOV clamp pair to CSEL clamp pair with plan9 operand-order caveats). Routing is stem-only (no magic constants): sadd/satadd/addsat/saturatingadd family at priority 110, with excludes for plural-suffix business names (itemsadd, rowsadd, namesadd, saddle) and for semantically exclusive sibling stems reserved for future operators (uadd/uqadd/usatadd unsigned saturating add, subsat/satsub/ssub saturating subtract, vaddf32/vaddf64 float add, addconst/axpy, modadd/addcarry/addmul). Git history contributes two generalized lessons: a sibling scalar transform in the same family was converted back to compiler-generated Go and measured faster, so short-loop tier selection must be settled by on-target ABBA measurement rather than instruction counts; and the arm64 port's raw WORD encoding shows named-table gaps must be verified by decoding (channel count .H8, signedness) rather than copying hex blindly."
+        }
+      ]
+    },
+    "snappy": {
+      "project_id": "snappy",
+      "display_name": "snappy",
+      "go_module": "github.com/golang/snappy",
+      "git_rev": "9ae09f520e93",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T08:57:39Z",
+      "last_updated_at": "2026-12-09T08:57:39Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-085738-0c06bf",
+          "asset_key": "kernel:copy-tag-emit",
+          "asset_id": "copy-tag-emit",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T08:57:39Z",
+          "summary": "Line-format copy-tag emission family (func emitCopy(dst []byte, offset, length int) int, shared signature in both encoder lineages): writes tag bytes plus 2/3/5-byte little-endian offset fields, chunking a long back-reference into maximum-length tokens (64-chunk above 68, 60-chunk for 65..67) and returning total bytes written. Distilled as one parameterized kernel copy-tag-emit: the canonical vanilla chunking policy is the differential oracle, while the sibling lineage's repeat-token tail optimization and its no-repeat 60-chunk policy are documented as same-family byte-different profiles in the playbook, not merged into the contract. Shared primitive kp_put_le16_scalar/kp_put_le32_scalar merged into codec_ops (no varint primitive exists or is needed: line-format block tokens use minimal fixed-width LE fields). has_revert_warning honored: branch-prediction reordering, tag-arithmetic lookup tables, and mechanical amd64-to-arm64 asm lowering all failed upstream and are recorded as anti_patterns plus playbook lessons; dst-capacity underestimation (literal header plus trailing copy token) caused two out-of-bounds fixes and is a mandatory edge case."
+        },
+        {
+          "batch_id": "batch-20261209-085738-0c06bf",
+          "asset_key": "kernel:lz-emit-literal",
+          "asset_id": "lz-emit-literal",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T08:57:39Z",
+          "summary": "Cluster emitLiteral family: emit one line-format literal block into dst, writing the 2-bit block tag 00 with the 6-bit length field storing len-1 (one embedded byte for len<=60), escaping to tags 60..63 (0xF0/0xF4/0xF8/0xFC) followed by 1..4 little-endian field bytes for longer literals, then copying the literal body verbatim and returning header+len. The two exemplars are the same parameterized skeleton with different supported ranges: the snappy variant bounds literals by its block size and covers 1..3-byte headers, the compress/s2 variant covers the full 1..5-byte header range including a wide 32-bit store for the 4-byte field; per param_only triage both merge into one kernel pinned to the 1..5-byte superset, and the overlapping range produces byte-identical output in both. The amd64 path runs the threshold chain in 32-bit registers (LEAL -1 then CMPL $60/$256/$65536/$0x1000000), writes the embedded tag via SHLB $2, stores multi-byte fields as single wide LE stores, and splits the body copy into size-graded short moves plus overlapping 16-byte MOVOU head/tail blocks for long literals; the arm64 ports mirror this with CMPW+BLO, LSLW $2, unaligned FMOVQ head/tail overlap, and two documented porting hazards fixed in history: scaled-register addressing (Rb)(Ri*1) fails to assemble (dropped to (Rb)(Ri) or ADD-synthesized address with displacement) and scratch registers clobbered across the body-copy call (lengths and cursors recomputed after the call). Git history carries a revert warning: an avo auto-lowered whole-block arm64 assembly encoder landed marked NOT SHIPPABLE and was pulled back to reference-only, so the asset deliberately stages a C kernel instead of rewalking that route. Behavior divergence on empty literals is pinned: the Go reference computes uint(len-1) which underflows to a 5-byte header, one assembly variant writes a 1-byte 0x00 tag, the other returns 0; the kernel pins lit_len<=0 to return 0 with no writes. Staged as compression kernel lz-emit-literal (scalar no_vectorize tier + neon default tier with head/tail-overlap body copy, both freestanding C99 compiling clean under armv8-a and full 920B ISA), three shared little-endian byte-stream store primitives kp_put_le16_scalar/kp_put_le24_scalar/kp_put_le32_scalar appended to codec_ops (target library had no varint/length-field byte-stream stores), and one isa-mapping row D01 covering disp(base)(index*1) two-register addressing expansion. Routing is stem-only at priority 110 (emitliteral/emitlit/literaltag/littag/literalitem/literalheader) with excludes for the emitcopy/copytag sibling family."
+        }
+      ]
+    },
+    "compress": {
+      "project_id": "compress",
+      "display_name": "compress",
+      "go_module": "github.com/klauspost/compress",
+      "git_rev": "47aca017e714",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T08:57:39Z",
+      "last_updated_at": "2026-12-09T08:57:39Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-085738-0c06bf",
+          "asset_key": "kernel:copy-tag-emit",
+          "asset_id": "copy-tag-emit",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T08:57:39Z",
+          "summary": "Line-format copy-tag emission family (func emitCopy(dst []byte, offset, length int) int, shared signature in both encoder lineages): writes tag bytes plus 2/3/5-byte little-endian offset fields, chunking a long back-reference into maximum-length tokens (64-chunk above 68, 60-chunk for 65..67) and returning total bytes written. Distilled as one parameterized kernel copy-tag-emit: the canonical vanilla chunking policy is the differential oracle, while the sibling lineage's repeat-token tail optimization and its no-repeat 60-chunk policy are documented as same-family byte-different profiles in the playbook, not merged into the contract. Shared primitive kp_put_le16_scalar/kp_put_le32_scalar merged into codec_ops (no varint primitive exists or is needed: line-format block tokens use minimal fixed-width LE fields). has_revert_warning honored: branch-prediction reordering, tag-arithmetic lookup tables, and mechanical amd64-to-arm64 asm lowering all failed upstream and are recorded as anti_patterns plus playbook lessons; dst-capacity underestimation (literal header plus trailing copy token) caused two out-of-bounds fixes and is a mandatory edge case."
+        },
+        {
+          "batch_id": "batch-20261209-085738-0c06bf",
+          "asset_key": "kernel:lz-emit-literal",
+          "asset_id": "lz-emit-literal",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T08:57:39Z",
+          "summary": "Cluster emitLiteral family: emit one line-format literal block into dst, writing the 2-bit block tag 00 with the 6-bit length field storing len-1 (one embedded byte for len<=60), escaping to tags 60..63 (0xF0/0xF4/0xF8/0xFC) followed by 1..4 little-endian field bytes for longer literals, then copying the literal body verbatim and returning header+len. The two exemplars are the same parameterized skeleton with different supported ranges: the snappy variant bounds literals by its block size and covers 1..3-byte headers, the compress/s2 variant covers the full 1..5-byte header range including a wide 32-bit store for the 4-byte field; per param_only triage both merge into one kernel pinned to the 1..5-byte superset, and the overlapping range produces byte-identical output in both. The amd64 path runs the threshold chain in 32-bit registers (LEAL -1 then CMPL $60/$256/$65536/$0x1000000), writes the embedded tag via SHLB $2, stores multi-byte fields as single wide LE stores, and splits the body copy into size-graded short moves plus overlapping 16-byte MOVOU head/tail blocks for long literals; the arm64 ports mirror this with CMPW+BLO, LSLW $2, unaligned FMOVQ head/tail overlap, and two documented porting hazards fixed in history: scaled-register addressing (Rb)(Ri*1) fails to assemble (dropped to (Rb)(Ri) or ADD-synthesized address with displacement) and scratch registers clobbered across the body-copy call (lengths and cursors recomputed after the call). Git history carries a revert warning: an avo auto-lowered whole-block arm64 assembly encoder landed marked NOT SHIPPABLE and was pulled back to reference-only, so the asset deliberately stages a C kernel instead of rewalking that route. Behavior divergence on empty literals is pinned: the Go reference computes uint(len-1) which underflows to a 5-byte header, one assembly variant writes a 1-byte 0x00 tag, the other returns 0; the kernel pins lit_len<=0 to return 0 with no writes. Staged as compression kernel lz-emit-literal (scalar no_vectorize tier + neon default tier with head/tail-overlap body copy, both freestanding C99 compiling clean under armv8-a and full 920B ISA), three shared little-endian byte-stream store primitives kp_put_le16_scalar/kp_put_le24_scalar/kp_put_le32_scalar appended to codec_ops (target library had no varint/length-field byte-stream stores), and one isa-mapping row D01 covering disp(base)(index*1) two-register addressing expansion. Routing is stem-only at priority 110 (emitliteral/emitlit/literaltag/littag/literalitem/literalheader) with excludes for the emitcopy/copytag sibling family."
         }
       ]
     }
@@ -4776,6 +4920,563 @@
           }
         ]
       }
+    },
+    "kernel:fpfield-modsub-2p": {
+      "asset_key": "kernel:fpfield-modsub-2p",
+      "kind": "kernel",
+      "id": "fpfield-modsub-2p",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:fpfield-mont-reduce": {
+      "asset_key": "kernel:fpfield-mont-reduce",
+      "kind": "kernel",
+      "id": "fpfield-mont-reduce",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:fpfield-widesub-p": {
+      "asset_key": "kernel:fpfield-widesub-p",
+      "kind": "kernel",
+      "id": "fpfield-widesub-p",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:fpfield-modsub-fixed": {
+      "asset_key": "skeleton:fpfield-modsub-fixed",
+      "kind": "skeleton",
+      "id": "fpfield-modsub-fixed",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:fpfield-mont-reduce-fixed": {
+      "asset_key": "skeleton:fpfield-mont-reduce-fixed",
+      "kind": "skeleton",
+      "id": "fpfield-mont-reduce-fixed",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "skeleton:fpfield-widesub-fixed": {
+      "asset_key": "skeleton:fpfield-widesub-fixed",
+      "kind": "skeleton",
+      "id": "fpfield-widesub-fixed",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fpfield-modsub-2p": {
+      "asset_key": "playbook:fpfield-modsub-2p",
+      "kind": "playbook",
+      "id": "fpfield-modsub-2p",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fpfield-mont-reduce": {
+      "asset_key": "playbook:fpfield-mont-reduce",
+      "kind": "playbook",
+      "id": "fpfield-mont-reduce",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fpfield-widesub-p": {
+      "asset_key": "playbook:fpfield-widesub-p",
+      "kind": "playbook",
+      "id": "fpfield-widesub-p",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel+skeleton:fpfield-mont-reduce": {
+      "asset_key": "kernel+skeleton:fpfield-mont-reduce",
+      "kind": "kernel+skeleton",
+      "id": "fpfield-mont-reduce",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "circl"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "outer_codec_or_struct",
+      "batches": [
+        "batch-20261209-080309-2fd002"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T08:02:57Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 226162.32,
+              "16384": 56162717.34,
+              "64": 1106.1
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.007,
+              "16384": 1.032,
+              "64": 1.002
+            }
+          }
+        ]
+      }
+    },
+    "kernel+skeleton:fpfield-sub-2p": {
+      "asset_key": "kernel+skeleton:fpfield-sub-2p",
+      "kind": "kernel+skeleton",
+      "id": "fpfield-sub-2p",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "circl"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "outer_codec_or_struct",
+      "batches": [
+        "batch-20261209-080309-2fd002"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T08:02:57Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 1969.28,
+              "16384": 31354.35,
+              "64": 117.37
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 1,
+              "64": 0.997
+            }
+          }
+        ]
+      }
+    },
+    "kernel+skeleton:fpfield-widesub-p": {
+      "asset_key": "kernel+skeleton:fpfield-widesub-p",
+      "kind": "kernel+skeleton",
+      "id": "fpfield-widesub-p",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "circl"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "outer_codec_or_struct",
+      "batches": [
+        "batch-20261209-080309-2fd002"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T08:02:57Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 1695.43,
+              "16384": 27095.86,
+              "64": 105.61
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.997,
+              "16384": 1.001,
+              "64": 1.003
+            }
+          }
+        ]
+      }
+    },
+    "kernel:fp2-mul-u": {
+      "asset_key": "kernel:fp2-mul-u",
+      "kind": "kernel",
+      "id": "fp2-mul-u",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "gmsm"
+      ],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-083319-d37a8b"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T08:31:11Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 3048.71,
+              "16384": 50631.38,
+              "64": 177.64
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.001,
+              "16384": 0.999,
+              "64": 1.005
+            }
+          }
+        ]
+      }
+    },
+    "kernel:fpfield-copy-n": {
+      "asset_key": "kernel:fpfield-copy-n",
+      "kind": "kernel",
+      "id": "fpfield-copy-n",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel:vector-sadd-i16": {
+      "asset_key": "kernel:vector-sadd-i16",
+      "kind": "kernel",
+      "id": "vector-sadd-i16",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "gosip"
+      ],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-083319-d37a8b"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T08:31:11Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 912.8,
+              "16384": 14310.18,
+              "64": 62.5
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 1.001,
+              "64": 0.998
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 52.83,
+              "16384": 744.16,
+              "64": 8.51
+            },
+            "speedup_vs_scalar": {
+              "1024": 17.338,
+              "16384": 19.231,
+              "64": 7.346
+            }
+          }
+        ]
+      }
+    },
+    "skeleton:fpfield-copy-fixed": {
+      "asset_key": "skeleton:fpfield-copy-fixed",
+      "kind": "skeleton",
+      "id": "fpfield-copy-fixed",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fp2-mul-u": {
+      "asset_key": "playbook:fp2-mul-u",
+      "kind": "playbook",
+      "id": "fp2-mul-u",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fpfield-copy-fixed": {
+      "asset_key": "playbook:fpfield-copy-fixed",
+      "kind": "playbook",
+      "id": "fpfield-copy-fixed",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fpfield-copy-n": {
+      "asset_key": "playbook:fpfield-copy-n",
+      "kind": "playbook",
+      "id": "fpfield-copy-n",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:vector-sadd-i16": {
+      "asset_key": "playbook:vector-sadd-i16",
+      "kind": "playbook",
+      "id": "vector-sadd-i16",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "kernel+skeleton:fpfield-copy-n": {
+      "asset_key": "kernel+skeleton:fpfield-copy-n",
+      "kind": "kernel+skeleton",
+      "id": "fpfield-copy-n",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "gmsm"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "outer_codec_or_struct",
+      "batches": [
+        "batch-20261209-083319-d37a8b"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T08:33:10Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 124.69,
+              "16384": 2044.26,
+              "64": 14.5
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.997,
+              "16384": 1.001,
+              "64": 0.996
+            }
+          }
+        ]
+      }
+    },
+    "kernel:copy-tag-emit": {
+      "asset_key": "kernel:copy-tag-emit",
+      "kind": "kernel",
+      "id": "copy-tag-emit",
+      "domain": "compression",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "snappy",
+        "compress"
+      ],
+      "variant_triage": "param_only",
+      "batches": [
+        "batch-20261209-085738-0c06bf"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T08:57:27Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 413.4,
+              "16384": 6475.08,
+              "64": 29.82
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.004,
+              "16384": 0.998,
+              "64": 1.005
+            }
+          }
+        ]
+      }
+    },
+    "kernel:lz-emit-literal": {
+      "asset_key": "kernel:lz-emit-literal",
+      "kind": "kernel",
+      "id": "lz-emit-literal",
+      "domain": "compression",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "compress",
+        "snappy"
+      ],
+      "variant_triage": "param_only",
+      "batches": [
+        "batch-20261209-085738-0c06bf"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T08:57:27Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 217.46,
+              "16384": 3336.98,
+              "64": 22.23
+            },
+            "speedup_vs_scalar": {
+              "1024": 1,
+              "16384": 0.999,
+              "64": 1.003
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 32.03,
+              "16384": 435.64,
+              "64": 7.17
+            },
+            "speedup_vs_scalar": {
+              "1024": 6.78,
+              "16384": 7.648,
+              "64": 3.115
+            }
+          }
+        ]
+      }
+    },
+    "playbook:copy-tag-emit": {
+      "asset_key": "playbook:copy-tag-emit",
+      "kind": "playbook",
+      "id": "copy-tag-emit",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:lz-emit-literal": {
+      "asset_key": "playbook:lz-emit-literal",
+      "kind": "playbook",
+      "id": "lz-emit-literal",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
     }
   },
   "batches": [
@@ -5093,6 +5794,93 @@
           "projects": [
             "gvisor",
             "yaklang"
+          ],
+          "variant_triage": "param_only"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-080309-2fd002",
+      "promoted_at": "2026-12-09T08:03:09Z",
+      "item_count": 3,
+      "items": [
+        {
+          "asset_key": "kernel+skeleton:fpfield-mont-reduce",
+          "action": "upgraded",
+          "projects": [
+            "circl"
+          ],
+          "variant_triage": "outer_codec_or_struct"
+        },
+        {
+          "asset_key": "kernel+skeleton:fpfield-sub-2p",
+          "action": "upgraded",
+          "projects": [
+            "circl"
+          ],
+          "variant_triage": "outer_codec_or_struct"
+        },
+        {
+          "asset_key": "kernel+skeleton:fpfield-widesub-p",
+          "action": "upgraded",
+          "projects": [
+            "circl"
+          ],
+          "variant_triage": "outer_codec_or_struct"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-083319-d37a8b",
+      "promoted_at": "2026-12-09T08:33:19Z",
+      "item_count": 3,
+      "items": [
+        {
+          "asset_key": "kernel:fp2-mul-u",
+          "action": "upgraded",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel+skeleton:fpfield-copy-n",
+          "action": "upgraded",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "outer_codec_or_struct"
+        },
+        {
+          "asset_key": "kernel:vector-sadd-i16",
+          "action": "upgraded",
+          "projects": [
+            "gosip"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-085738-0c06bf",
+      "promoted_at": "2026-12-09T08:57:39Z",
+      "item_count": 2,
+      "items": [
+        {
+          "asset_key": "kernel:copy-tag-emit",
+          "action": "upgraded",
+          "projects": [
+            "snappy",
+            "compress"
+          ],
+          "variant_triage": "param_only"
+        },
+        {
+          "asset_key": "kernel:lz-emit-literal",
+          "action": "upgraded",
+          "projects": [
+            "compress",
+            "snappy"
           ],
           "variant_triage": "param_only"
         }

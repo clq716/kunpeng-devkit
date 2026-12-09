@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-mont-reduce-fixed",
+  "operator_id": "fpfield-mont-reduce-fixed",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "prime-field-arithmetic",
+    "montgomery-wide-reduction",
+    "serial-carry-chain",
+    "fixed-width-specialization",
+    "umulh-high-half-chain",
+    "constant-time-no-branches"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-serial-carry-chain",
+    "do-not-copy-paste-per-width-reduction-bodies",
+    "do-not-bake-modulus-constants-into-generic-skeleton",
+    "do-not-fold-sparse-modulus-limb-patterns-into-generic-loop",
+    "do-not-reference-global-symbols-in-leaf-reduction-routines",
+    "do-not-treat-output-as-canonical-semi-reduced-2p-contract-only",
+    "isogeny-protocol-broken-2022-reuse-field-arithmetic-layer-only"
+  ],
+  "min_effective_bytes": 32,
+  "verified_920b_tiers": [],
+  "solves_hazards": [
+    "column-wise comba over a three-word carry (v, u, t) keeps the wide input read-only, so the 2n-limb product buffer of the multiply stage is never mutated mid-reduction",
+    "row multiplier m = limb * p0inv is derived per product with a plain low-word multiply (MUL, high half dropped), never selected or branched on secret data",
+    "each 128-bit product enters the carry chain as lo at the current column and hi one column up through u, so no half of a MUL/UMULH pair is silently dropped",
+    "the discarded limb is dropped via its carry (z[k] + lo0) >> 64 instead of an explicit data-dependent subtract-and-test",
+    "modulus and reduction constant stay caller-owned read-only arrays/values instead of global symbol references from hand-written reduction sequences that upstream compilers have miscompiled, and one canonical build tag gates the assembly path",
+    "caller-owned n-limb output buffer keeps the field hot path allocation-free",
+    "semi-reduced [0, 2p) output composes with the separate final-reduction operator instead of an inline conditional subtract that would duplicate the borrow-mask logic"
+  ],
+  "compiler": "c2plan9"
+}

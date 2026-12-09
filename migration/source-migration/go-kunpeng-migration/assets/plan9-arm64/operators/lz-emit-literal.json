@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "lz-emit-literal",
+  "aliases": [],
+  "title": "Line-format literal block emitter: write the 2-bit-tag/6-bit-length header (len-1 embedded for len<=60, otherwise a 60..63 escape tag followed by 1..4 little-endian bytes) then copy the literal body, returning header + len",
+  "domain": "compression",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/lz-emit-literal",
+  "playbook_ref": "optimizations/playbooks/lz-emit-literal.md",
+  "semantic_contract": {
+    "operation": "literal-block-emit",
+    "element_bits": 8,
+    "access": "contiguous",
+    "bounds": "dst-must-pre-reserve-header-plus-len",
+    "alias": "disjoint",
+    "effects": "output-writes",
+    "result": "total-bytes-written"
+  },
+  "go_sig": "func EmitLiteral(dst, lit []byte) int",
+  "match_rules": {
+    "name_tokens": [
+      "emitliteral",
+      "emitlit",
+      "literaltag",
+      "littag",
+      "literalitem",
+      "literalheader"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "emitcopy",
+      "copytag",
+      "copyitem",
+      "emitcopyrepeat",
+      "copyrepeat"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "lit-len-0-returns-0-writes-nothing",
+      "lit-len-1-minimum-nonempty-tag-0x00",
+      "lit-len-60-max-one-byte-header",
+      "lit-len-61-min-two-byte-header-0xf0",
+      "lit-len-256-max-two-byte-header",
+      "lit-len-257-min-three-byte-header-0xf4",
+      "lit-len-65536-max-three-byte-header",
+      "lit-len-65537-min-four-byte-header-0xf8",
+      "lit-len-16777216-max-four-byte-header",
+      "lit-len-16777217-min-five-byte-header-0xfc",
+      "return-equals-header-plus-lit-len",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/codec_ops.h"
+  ]
+}

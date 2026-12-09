@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "id": "fp2-mul-u",
+  "aliases": [],
+  "title": "Constant-time multiply of a GF(p^2) element by the quadratic extension generator u (u^2 = k = -2, the twist-generator constant of the GF(p)[u]/(u^2+2) family): for a = (ax, ay) stored as two n-limb little-endian coordinates, c = a * u gives c.x = ay (untouched coordinate pass-through) and c.y = (-2 * ax) mod p computed as modular self-double of ax (carry-aware, canonical 0 <= t < p) followed by modular negation of t (subtract from implicit zero with masked modulus add-back)",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/fp2-mul-u",
+  "playbook_ref": "optimizations/playbooks/fp2-mul-u.md",
+  "semantic_contract": {
+    "operation": "fp2-mul-u",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "min-c-and-a-halved-floored-to-p-len",
+    "alias": "disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "fp2-element-times-u-u-squared-minus-2"
+  },
+  "go_sig": "func Fp2MulU(c, a, p []uint64)",
+  "match_rules": {
+    "name_tokens": [
+      "mulu1",
+      "gfp2mulu1",
+      "fp2mulu1",
+      "mulbyu",
+      "mulbyu1",
+      "fpmulu1",
+      "twistmulu"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [
+      "gfp2mul[a-z]*u1",
+      "fp2mul[a-z]*u1",
+      "mulbyu1"
+    ],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "copy",
+      "gfp2copy",
+      "gfpcopy",
+      "fp2copy",
+      "clone",
+      "mulp",
+      "addmul",
+      "submul",
+      "muladd",
+      "mulwide",
+      "fpmulwide",
+      "widemul",
+      "mont",
+      "modadd",
+      "modsub",
+      "fpreduce",
+      "reducep",
+      "widesub",
+      "cmov",
+      "cswap",
+      "square",
+      "addp",
+      "subp",
+      "sqrp",
+      "rdcp",
+      "modp",
+      "adlp",
+      "sulp",
+      "memcpy",
+      "memset",
+      "memzero",
+      "memcmp"
+    ],
+    "priority": 118
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n=0-writes-nothing",
+      "n=1-single-limb-coordinate",
+      "width-4-limbs-256-bit-prime-no-top-slack",
+      "ax-zero-cy-zero-cx-passes-ay-through",
+      "ay-zero-cx-zero",
+      "ax-eq-p-minus-1-cy-eq-2-wraps-modulus",
+      "double-carry-top-limb-2ax-overflows-width",
+      "double-no-reduce-path-2ax-below-p",
+      "double-reduce-path-2ax-at-or-above-p",
+      "negate-zero-stays-zero-never-p",
+      "negate-borrow-masked-add-back",
+      "montgomery-encoded-inputs-op-is-encoding-agnostic",
+      "p-readonly-no-mutation",
+      "c-aliases-a-out-of-contract",
+      "odd-limb-count-floors-to-half",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}
