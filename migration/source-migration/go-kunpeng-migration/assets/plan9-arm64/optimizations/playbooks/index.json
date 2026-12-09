@@ -240,6 +240,103 @@
     },
     {
       "schema_version": 1,
+      "id": "curve-add-complete",
+      "file": "curve-add-complete.md",
+      "traits": [
+        "elliptic-curve-point-addition",
+        "complete-formula-uniform-special-cases",
+        "projective-coordinates",
+        "montgomery-domain-field-arithmetic",
+        "carry-aware-canonical-add",
+        "constant-time-masked-correction"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "curvepointaddcomplete",
+          "curvepointadd",
+          "pointaddcomplete",
+          "addcomplete",
+          "completeadd"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "ec-point-double-complete",
+      "file": "ec-point-double-complete.md",
+      "traits": [
+        "short-weierstrass-j-invariant-0",
+        "exception-free-complete-point-formula",
+        "projective-coordinate-triplet",
+        "parameterized-montgomery-field-multiply",
+        "carry-aware-modular-add-sub-double",
+        "curve-constant-3b-as-parameter",
+        "constant-time-masked-correction",
+        "caller-owned-scratch-no-heap"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "doublecomplete",
+          "curvedouble",
+          "pointdouble",
+          "pointdbl",
+          "curvedbl",
+          "dblcomplete",
+          "ecpdouble",
+          "ecpdbl"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fp2-mul",
+      "file": "fp2-mul.md",
+      "traits": [
+        "quadratic-extension-field",
+        "tower-general-binary-multiply",
+        "karatsuba-cross-term",
+        "montgomery-domain-preserving",
+        "semi-reduced-to-canonical-correction",
+        "constant-time-masked-correction"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "gfp2mul",
+          "fp2mul",
+          "quadmul",
+          "gf2mul"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "fp2-mul-u",
       "file": "fp2-mul-u.md",
       "traits": [
@@ -263,6 +360,99 @@
           "fp2mulu1",
           "mulbyu",
           "twistmulu"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fp2-mulab-u",
+      "file": "fp2-mulab-u.md",
+      "traits": [
+        "quadratic-extension-field",
+        "two-operand-product-times-generator",
+        "karatsuba-three-product-form",
+        "montgomery-domain-consistent",
+        "semi-reduced-intermediate-discipline",
+        "constant-time-masked-correction"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "gfp2mulu",
+          "fp2mulu",
+          "mulabu",
+          "gfpmulu"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fp2-square",
+      "file": "fp2-square.md",
+      "traits": [
+        "quadratic-extension-field",
+        "tower-unary-square",
+        "complex-squaring-two-multiplies",
+        "montgomery-domain-preserving",
+        "semi-reduced-to-canonical-correction",
+        "constant-time-masked-correction"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "gfp2sqr",
+          "gfp2square",
+          "fp2sqr",
+          "fp2square",
+          "sqr2",
+          "square2"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fp2-square-u",
+      "file": "fp2-square-u.md",
+      "traits": [
+        "quadratic-extension-field",
+        "unary-square-times-generator",
+        "complex-squaring-two-product-form",
+        "montgomery-domain-consistent",
+        "semi-reduced-intermediate-discipline",
+        "constant-time-masked-correction"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "gfp2squareu",
+          "fp2squareu",
+          "gfpsquareu",
+          "squareu",
+          "sqru"
         ],
         "default_tiers": [
           "scalar"

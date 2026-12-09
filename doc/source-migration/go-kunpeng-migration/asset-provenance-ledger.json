@@ -2,7 +2,7 @@
   "schema_version": 1,
   "target_skill": "go-kunpeng-migration",
   "created_at": "2026-12-08T09:57:40Z",
-  "updated_at": "2026-12-09T09:48:15Z",
+  "updated_at": "2026-12-09T10:36:42Z",
   "last_920b_audit": {
     "verified_at": "2026-12-08T11:55:36Z",
     "arch": "arm64",
@@ -626,7 +626,7 @@
       "git_rev": "89d7ddf79264",
       "mode": "dual-arch-diff",
       "first_seen_at": "2026-12-09T08:33:19Z",
-      "last_updated_at": "2026-12-09T08:33:19Z",
+      "last_updated_at": "2026-12-09T10:36:42Z",
       "contributions": [
         {
           "batch_id": "batch-20261209-083319-d37a8b",
@@ -647,6 +647,66 @@
           "variant_triage": "outer_codec_or_struct",
           "recorded_at": "2026-12-09T08:33:19Z",
           "summary": "Cluster gfpCopy family: constant-time full-width copy of a fixed-width GF(p) field element in Montgomery representation (4-limb little-endian uint64 in the exemplar). amd64 dispatches on a CPU capability flag between two MOVOU pairs (32-byte SSE copy) and a single VMOVDQU YMM copy with VZEROUPPER before RET; arm64 uses one VLD1/VST1 multi-register pair ([V0.B16, V1.B16]); the pure-Go fallback is four limb assignments, confirming the n-limb element-copy contract. The source signature binds a private field-element struct, so per the outer_codec_or_struct rule the shared hot op is parameterized as (ptr, len): staged as crypto_storage_ops primitive kp_fp_copy_limb_u64, the variable-length loop as kernel fpfield-copy-n, and the fixed-width macro binding as skeleton fpfield-copy-fixed. Distinct from mem_ops kp_memcpy_inline: limb-count semantics, a constant-time straight-line shape with no self-copy or empty early-out, and the same n-limb calling contract as the promoted cmov/cswap siblings (select/swap/copy triad). Git history contributes one generalized hazard lesson: the SSE fallback tier once lacked an explicit RET before the AVX2 label, so on machines without AVX2 execution fell through into the YMM path and crashed; multi-tier capability dispatch must terminate every non-final tier and every tier must copy all n limbs. The copy is bit-exact and representation-agnostic, so it composes with the promoted fpfield add/sub/mul/reduce/cmov/cswap operators without representation obligations."
+        },
+        {
+          "batch_id": "batch-20261209-101609-9a6a87",
+          "asset_key": "kernel:curve-add-complete",
+          "asset_id": "curve-add-complete",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T10:16:10Z",
+          "summary": "Cluster curvepointaddcomplete family: the complete projective point addition c = a + b on short Weierstrass curves with j-invariant 0 (curve coefficient a = 0), Algorithm 7 of 'Complete addition formulas for prime order elliptic curves' (eprint 2015/1060). Confirmed from all three sources: the pure-Go fallback runs t0..t4 plus x3/y3/z3 temporaries over gfpMul/gfpAdd/gfpSub/gfpTriple with the curve coefficient entering as the precomputed triple 3*curve_b, covering a == b, a == -b and points at infinity in one branch-free path (z3 == 0 marks infinity); the amd64 asm dispatches on a runtime feature symbol into SSE or AVX2 register banks that load both inputs into named stack slots, then runs the same formula via a shared inline macro; the arm64 asm runs the identical formula with gfpMulInternal calls interleaved with gfpAddInline/gfpSubInline chains and computes 3*X1X2 via a double-then-add and the 3b multiples via a four-double-then-subtract folding of the sparse 3b constant. The asset is abstracted as a generic parameterized kernel: the curve identity (p, b3 = 3*curve_b in the caller's Montgomery encoding, p0inv) enters only as parameters, coordinates are n-limb little-endian triples, so no curve constants, protocol or struct layout reach the payload. All field arithmetic composes the existing crypto_storage_ops primitives (wide multiply, REDC, conditional reduce, carry-aware chains); the canonical carry-aware add folds the self-add carry into the borrow test so no top-limb slack (4p <= 2^64n) is required anywhere, unlike the semi-reduced modadd primitive. Staged as kernel curve-add-complete with zero new primitives (crypto_storage_ops.h/json are the current library version unchanged; the canonical add/sub helpers are kernel-local statics composed from existing kp_fp_* primitives). Route rules use the curvepoint generic stem and are bidirectionally exclusive with the parallel point-doubling cluster (add excludes every double stem, the double sibling must exclude every add stem), and exclude the fpfield-*/bigint* coordinate-operator stems plus width-suffix spellings (pNNN, pNNNN and named-curve spellings) so fixed-width field operators and future per-curve operators are never hijacked. Upstream git history in this cluster carries 4 bugfix commits (arm64 store-slot typos in the complete add and double formulas plus a grammatical cleanup, 2023-07) and 1 register-move reduction pass; the hazards are distilled into the kernel anti_patterns and the playbook, together with a transcription hazard found during differential validation: computing the triple by doubling in place and self-adding the same buffer yields 4x, the double must land in a separate temporary before the add."
+        },
+        {
+          "batch_id": "batch-20261209-101609-9a6a87",
+          "asset_key": "kernel:ec-point-double-complete",
+          "asset_id": "ec-point-double-complete",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T10:16:10Z",
+          "summary": "Cluster curvepointdoublecomplete family: exception-free (complete) projective point doubling on short Weierstrass curves with j-invariant 0, curvePointDoubleComplete(c, a *curvePoint), where a point holds three consecutive n-limb little-endian coordinates. Confirmed from all three sources: the pure-Go fallback is the parameterized complete doubling formula of eprint 2015/1060 Algorithm 9 (t0 = Y^2; Z3 = 8*t0 via three modular doublings; t1 = YZ; t2 = Z^2; t2 = 3b*Z^2 with threeCurveB; X3 = t2*Z3; Y3 = t0 + t2; Z3 = t1*Z3; t2 = 3*t2; t0 = t0 - t2; Y3 = t0*Y3 + X3; X3 = 2*t0*XY), and both the amd64 and arm64 assembly realize the identical sequence with carry-aware inline field primitives (gfpMulBy2Inline/gfpMulBy2Inline2, gfpAddInline, gfpSubInline: self-add or add chain with an independently captured carry, a copy subtract-modulus chain folding that carry into the final borrow, and a CMOV/CSEL flag select between the raw value and the value minus p) plus the shared gfpSqr/gfpMul/gfpSubInternal helpers. The formula is total and branch-free (a = (X:Y:0) yields the projective point at infinity), which is what makes constant-time windowed scalar multiplication safe. Abstracted as a generic parameterized kernel with zero protocol binding: coordinates, the curve constant 3b (never b, never a hardcoded curve) and the modulus enter as n-limb slices in one shared encoding, the field multiply is parameterized Montgomery multiplication (mul_wide + mont_reduce + one masked conditional subtract, semi-reduced intermediate canonicalized), and every add/sub/double folds carry or borrow into masked corrections so any odd modulus p < 2^(64*n) works with no top-limb slack requirement. Staged as kernel ec-point-double-complete reusing eight existing crypto_storage_ops primitives (kp_fp_mul_wide_u64, kp_fp_mont_reduce_u64, kp_fp_reduce_chain_u64, kp_fp_moddouble_u64, kp_fp_add_chain_u64, kp_fp_sub_chain_u64, kp_fp_borrow_mask_u64, kp_fp_add_masked_chain_u64) and contributing zero new primitives, so the staged crypto_storage_ops.{h,json} are verbatim library copies and the merge must keep the library files untouched. All 4 upstream hazard commits (2023-07 arm64 fixes: missing store-back after the gfpSubInternal call boundary, store-to-wrong-slot typo y2in-vs-y3t, missing final Y3 output store after the early wrong store claimed the slot, plus formatting-only churn in the same file) are distilled into the kernel anti_patterns, the playbook hazards and the routing test contract; the sibling point-add cluster shares the same store-slot hazard class and must inherit them."
+        },
+        {
+          "batch_id": "batch-20261209-101609-9a6a87",
+          "asset_key": "kernel:fp2-mul",
+          "asset_id": "fp2-mul",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T10:16:10Z",
+          "summary": "Cluster gfp2mul family: general two-operand multiplication of GF(p^2) elements over the tower GF(p)[u]/(u^2 + 2) with u^2 = -2, for elements stored as two consecutive n-limb little-endian coordinates. Confirmed from all three sources: the pure-Go fallback computes v0 = a1*b1, v1 = a0*b0, cross = (a0+a1)*(b0+b1) - v0 - v1, and the u^1 term as cross while the u^0 term is v0 - v1 - v1 (Karatsuba with three field multiplies and the extension-constant correction); the amd64 asm drives the same shape through gfpMulInternal/gfpAddInline/gfpSubInternal with XMM-loaded coordinate banks spilled to named frame slots (axin/ayin/bxin/byin) to survive the internal calls, and the arm64 asm mirrors it with pointer-parameterized bank macros, three CALL gfpMulInternal sites, gfpAddInline cross sums, and a gfpMulBy2Inline doubling folded into the final subtraction. The coordinate-level semantics abstract to c0 = a0*b0 - 2*a1*b1 (mod p), c1 = a0*b1 + a1*b0 (mod p) with each coordinate product a Montgomery multiplication; the asset is staged as kernel fp2-mul (Karatsuba, three mulmods, canonical Montgomery representatives in and out) composing the existing crypto_storage_ops primitives kp_fp_mul_wide_u64, kp_fp_mont_reduce_u64, kp_fp_reduce_chain_u64, kp_fp_modadd_2p_u64, kp_fp_modsub_2p_u64, kp_fp_moddouble_u64, kp_fp_add_chain_u64, kp_fp_copy_limb_u64, with zero new primitives and zero protocol binding (p, p0inv, scratch are parameters). The semi-reduced family contract applies: 4*p <= 2^(64*n) with p odd, so primes whose top bits touch the limb boundary must be zero-padded one limb up. Deliberately distinct from the sibling fp2-mul-u operator (unary multiply-by-generator-u with coordinate pass-through): that asset owns the mulu/mulu1/mulbyu/twistmulu stems and its routing cases marked gfp2Mul as unrouted-by-it; this cluster claims exactly those plain gfp2mul/fp2mul/quadmul general-multiply stems while excluding every mulu/mulbyu spelling, the copy family, and the wide/fixed-width multiply stems, so the two operators are mutually exclusive in both directions. The parallel mul-by-u variant cluster (gfp2mulu, without the u1 suffix) is equally excluded here via the mulu token and must not claim fp2-mul. Upstream git history carries 4 arm64 bugfix commits (store-slot typos in complete add/double formulas, 2023-07) and 1 register-move reduction pass; both hazards are distilled into the kernel anti_patterns and the playbook."
+        },
+        {
+          "batch_id": "batch-20261209-101609-9a6a87",
+          "asset_key": "kernel:fp2-mulab-u",
+          "asset_id": "fp2-mulab-u",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T10:16:10Z",
+          "summary": "Cluster gfp2mulu family: constant-time full two-operand GF(p^2) product scaled by the quadratic extension generator u with u^2 = -2, i.e. c = a * b * u over GF(p)[u]/(u^2 + 2) for elements stored as two consecutive n-limb little-endian coordinates (x = u^1 part, y = u^0 part). Confirmed against all three sources: the upstream doc comment states MulU: a * b * u with c1 = a0*b0 - 2*a1*b1 and c0 = -2*(a0*b1 + a1*b0); the pure-Go fallback realizes it as three gfpMul calls in Karatsuba shape (v0 = ay*by, v1 = ax*bx, cross = (ax+ay)*(bx+by) minus v0 minus v1), then c.y = -double(cross) via gfpDouble + gfpNeg and c.x = v0 - v1 - v1; the amd64 and arm64 assembly drive the same three gfpMulInternal calls, keep the coordinates in separate register banks (amd64 MOVOU vector halves, arm64 x/y banks), and use the subtract-from-zero idiom for the final negate. This is a distinct semantic from the already-registered fp2-mul-u operator, which covers the unary a * u form (gfp2MulU1: c.x = ay pass-through, c.y = -2*ax); both the operand count and the arithmetic differ, so per the four-way triage this cluster is staged as an independent sibling kernel, not a perf_tier_upgrade, and the fp2-mul-u manifest already reserves this: 'The binary a*b*u variant (gfp2MulU) stays unrouted ... its name must not be claimed by this unary asset'. Staged as kernel fp2-mulab-u composing only existing primitives (kp_fp_mul_wide_u64 + kp_fp_mont_reduce_u64 + kp_fp_reduce_chain_u64 for each base-field product, kp_fp_modadd_2p_u64/kp_fp_modsub_2p_u64 for Karatsuba combination, kp_fp_moddouble_u64 + kp_fp_neg_mod_u64 for the u-scaled coordinate, and a plain kp_fp_add_chain_u64 to materialize the literal 2*p correction constant); atoms/primitives copies carry zero additions this cluster. Requires an odd modulus with top-limb slack 4*p <= 2^(64n), p0inv = -p[0]^-1 mod 2^64, and a caller-owned 9n-limb scratch; Montgomery-domain consistent (aR, bR in gives (a*b*u)*R out) matching how the source project keeps every field element Montgomery-encoded. The isa-mapping contribution is empty (header-only): the underlying wide-product comba chains, REDC row multipliers and masked corrections are already mapped (P01-P06, Q01-Q03, T03-T04, S61-S70). Upstream git history in this cluster carries 4 arm64 bugfix commits (store-slot and complete-formula fixes, 2023-07) and 1 register-move reduction pass; both signals are distilled into the kernel anti_patterns and the playbook."
+        },
+        {
+          "batch_id": "batch-20261209-103642-ac4e4d",
+          "asset_key": "kernel:fp2-square",
+          "asset_id": "fp2-square",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T10:36:42Z",
+          "summary": "Cluster gfp2square family: unary squaring of one GF(p^2) element over the tower GF(p)[u]/(u^2 + 2) with u^2 = -2 (the source type documents value xu + y and beta = -2), for an element stored as two consecutive n-limb little-endian coordinates. Confirmed from all three sources: the pure-Go fallback computes t_sum = a0 + a1, t_diff = a0 - 2*a1, t3 = t_sum*t_diff, t0 = a0*a1, c0 = t3 + t0, c1 = 2*t0, which algebraically collapses to c0 = a0^2 - 2*a1^2 (mod p) and c1 = 2*a0*a1 (mod p) (complex squaring with two field multiplies instead of the three of a general GF(p^2) multiply); the amd64 asm drives the same shape through gfpAddInline/gfpMulBy2Inline/gfpSubInline internals with two CALL gfpMulInternal sites and XMM coordinate banks relayed through named frame slots (axin/ayin/cyout/cxout) plus a result-pointer auto slot zeroed before RET, and the arm64 asm mirrors it with pointer-parameterized bank macros, two CALL gfpMulInternal sites, and the register-move reduction keeping the live t0 product in the y-bank instead of the commented-out tmp1 frame spill. The coordinate-level semantics abstract to a generic parameterized GF(p^2) squaring kernel composing the existing crypto_storage_ops primitives kp_fp_mul_wide_u64, kp_fp_mont_reduce_u64, kp_fp_reduce_chain_u64, kp_fp_modadd_2p_u64, kp_fp_modsub_2p_u64, kp_fp_moddouble_u64, kp_fp_add_chain_u64, kp_fp_copy_limb_u64, with zero new primitives and zero protocol binding (p, p0inv, scratch are parameters). The semi-reduced family contract applies: 4*p <= 2^(64*n) with p odd, so primes whose top bits touch the limb boundary must be zero-padded one limb up; all large temporaries ride a caller-owned scratch slice so the ported Plan 9 body fits the 512-byte NOSPLIT frame budget with frame $0. Deliberately distinct from the sibling fp2-mul operator (general two-operand multiply, three multiplies, Karatsuba cross term): squaring reuses the a0+a1 and a0-2*a1 sums so one multiply is saved, an independent asset. match_rules are mutually exclusive in both directions: this cluster claims exactly the square/sqr word stems (gfp2sqr, gfp2square, fp2sqr, fp2square, sqr2, square2) while excluding every mul spelling via the bare mul token, the squareu/sqru stems, the copy stems and the fpfield single-coordinate squaring stems (sqrp, gfpsqr); fp2-mul already excludes square/sqrp/gfp2sqr, fp2-mul-u excludes square, fp2-mulab-u excludes square/sqru/squareu and its manifest declared gfp2Square/gfp2SquareU unrouted-by-it pending this operator, and the fpfield copy operators already list gfp2square in their excludes, so no existing operator loses a symbol. A bare square token is deliberately not claimed (it would hijack the vector-l2 distancesquared family at higher priority) and gfpSqr-style single-coordinate squaring is reserved for a future fpfield-sqr operator; the squared-times-u variant (gfp2SquareU) is a distinct future operator and stays excluded here. Upstream git history carries 4 arm64 bugfix commits (store-slot typos in complete add/double formulas, 2023-07) and 1 register-move reduction pass; both hazards are distilled into the kernel anti_patterns, the two isa-mapping rows J01/J02 and the playbook."
+        },
+        {
+          "batch_id": "batch-20261209-103642-ac4e4d",
+          "asset_key": "kernel:fp2-square-u",
+          "asset_id": "fp2-square-u",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T10:36:42Z",
+          "summary": "Cluster gfp2squareu family: constant-time unary GF(p^2) square scaled by the quadratic extension generator u with u^2 = -2, i.e. c = a^2 * u over GF(p)[u]/(u^2 + 2) for an element a = (ax, ay) stored as two consecutive n-limb little-endian coordinates (x = u^1 part, y = u^0 part), giving c.x = ay^2 - 2*ax^2 mod p and c.y = -4*ax*ay mod p. Confirmed against all three sources: the upstream doc comment states SquareU: (xu+y)^2*u = (y^2 - 2*x^2)u - 4xy; the pure-Go fallback realizes it as gfpAdd(x, ax, ay), gfpDouble(t, ax), gfpSub(t, ay, t), gfpMul(x, x, t), gfpMul(t, ax, ay), gfpAdd(x, x, t), gfpDouble(t, t), gfpDouble(t, t), gfpNeg(t, t); the amd64 assembly drives the same shape with XMM-loaded coordinate banks spilled to named frame slots, two gfpMulInternal sites, a gfpMulBy2Inline2 + gfpMulBy2Inline double-double tail and a subtract-from-zero negate, and the arm64 assembly mirrors it with pointer-parameterized bank macros and an immediate-zero minuend for the negate. This is a distinct semantic from the plain square (the parallel sibling that computes a^2 with the same two products but the opposite coordinate assignment: 2*ax*ay in x and ay^2 - 2*ax^2 in y), and from the registered fp2-mul-u (unary a * u, coordinate pass-through, no base-field product) and fp2-mulab-u (binary a * b * u, three base-field products); per the four-way triage this cluster is staged as an independent sibling kernel, not a perf_tier_upgrade, and the fp2-mulab-u manifest already reserved this routing handoff by listing gfp2SquareU as unrouted with the note that a square-times-u variant is a distinct future operator. Staged as kernel fp2-square-u composing only existing primitives (per base-field product kp_fp_mul_wide_u64 + kp_fp_mont_reduce_u64 + kp_fp_reduce_chain_u64, kp_fp_modadd_2p_u64/kp_fp_modsub_2p_u64 for the semi-reduced Karatsuba-style operands, kp_fp_add_chain_u64 for the literal 2*p correction constant, and kp_fp_moddouble_u64 + kp_fp_neg_mod_u64 for the -4 cross term); atoms/primitives copies carry zero additions this cluster. Requires an odd modulus with top-limb slack 4*p <= 2^(64n), p0inv = -p[0]^-1 mod 2^64, and a caller-owned 8n-limb scratch; Montgomery-domain consistent (aR in gives (a^2*u)*R out) matching how the source project keeps every field element Montgomery-encoded. The isa-mapping contribution is empty (header-only): every idiom in this assembly is already mapped, the zero-minuend negate chain (T03), the carry-aware modular double (T04) and its m-fold repetition (U02), the adjacent global-constant pair load (T05) and the XMM spill strategy (T06). Upstream git history in this cluster carries 4 arm64 bugfix commits (store-slot and complete-formula fixes, 2023-07) and 1 register-move reduction pass; both signals are distilled into the kernel anti_patterns and the playbook."
         }
       ]
     },
@@ -751,6 +811,27 @@
           "variant_triage": "param_only",
           "recorded_at": "2026-12-09T09:48:15Z",
           "summary": "Family func MemoryFenceReads() is a zero-arg, zero-result acquire-read fence; all three scanned projects carry the identical implementation (two are vendored copies, differences limited to vendor paths, so variant_triage param_only merges into one asset). amd64 side is an empty NOSPLIT|NOFRAME function whose RET-only body relies on x86 TSO giving plain loads acquire ordering, with the assembly call boundary acting as the compiler fence; arm64 side is one instruction, DMB $0x9 (ISHLD, inner-shareable load-load barrier). Distilled as a single isa-mapping delta row (prefix N, row N01) instead of a kernel: the four-layer standard requires runnable differential verification for kernels, and a fence has no outputs to differentially verify, so the memory-ordering semantics live in the row conditions and manifest anti_patterns. Existing row C26 only covers explicit x86 MFENCE/LFENCE/SFENCE as not directly convertible; no existing row covers this inverse idiom (implicit TSO acquire on amd64 versus explicit DMB ISHLD on arm64 at publication-read points). was_revert_warning honored: two automated upstream rollbacks touched the amd64 fence file, so the asset pins the stable form (amd64 empty, arm64 DMB ISHLD only) and forbids adding hardware fences to the amd64 side or weakening the arm64 side."
+        }
+      ]
+    },
+    "go-fuse": {
+      "project_id": "go-fuse",
+      "display_name": "go-fuse",
+      "go_module": "github.com/hanwen/go-fuse/v3",
+      "git_rev": "26d941ecd30e",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T10:16:10Z",
+      "last_updated_at": "2026-12-09T10:16:10Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-101609-9a6a87",
+          "asset_key": "atom:mem-fence-full",
+          "asset_id": "mem-fence-full",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T10:16:10Z",
+          "summary": "Family func Full() is a zero-arg, zero-result full memory barrier for ordinary shared memory (upstream added the package for virtio queue ordering, commit 5927042a, 2024-10-27). The bundle go_sig suggesting a closure factory (Full() func LoadUint16(ptr *uint16) uint16) is a clustering artifact: the package declares Full() and LoadUint16(ptr *uint16) uint16 as separate package-level functions, and the asm is a bare NOSPLIT stub with no closure context, no funcval allocation and no runtime ABI binding, so the runtime-ABI skip branch does not apply. amd64 side is a single MFENCE closing the one ordering gap x86 TSO leaves (store-load); arm64 side is a single DMB $0xb, which is ISH (inner-shareable full barrier); the upstream comment mislabels $0xb as ISHLD. Distilled as one isa-mapping delta row (new unclaimed letter prefix O, row O01, parent_id C26) instead of a kernel: a fence has no outputs to differentially verify, and the four-layer standard requires runnable differential verification for kernels, so the ordering semantics live in the row conditions and manifest anti_patterns, mirroring the sibling atom asset mem-fence-read-acquire (row N01, inverse load-side acquire idiom: amd64 empty RET stub versus arm64 DMB ISHLD). Existing row C26 (MFENCE/LFENCE/SFENCE, category U) is left untouched and stays the gate for device memory, persistence, outer-shareable and speculative-execution contracts; row O01 confirms only the restricted case of MFENCE over ordinary cacheable inner-shareable memory. No operator and no match_rules are staged: atoms do not register routing, which also avoids the bare-word stem Full mis-routing hazard (FulfillOrder, fullBuffer, fullName)."
         }
       ]
     }
@@ -5535,6 +5616,333 @@
         "batch-20261209-094815-6cd75f"
       ],
       "arm64_920b": null
+    },
+    "kernel:curve-add-complete": {
+      "asset_key": "kernel:curve-add-complete",
+      "kind": "kernel",
+      "id": "curve-add-complete",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "gmsm"
+      ],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-101609-9a6a87"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T10:15:59Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 237179.72,
+              "16384": 55891492.29,
+              "64": 1454.52
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.997,
+              "16384": 1.002,
+              "64": 0.955
+            }
+          }
+        ]
+      }
+    },
+    "kernel:ec-point-double-complete": {
+      "asset_key": "kernel:ec-point-double-complete",
+      "kind": "kernel",
+      "id": "ec-point-double-complete",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "gmsm"
+      ],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-101609-9a6a87"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T10:13:11Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 698459.93,
+              "16384": 169587604.63,
+              "64": 3399.02
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 1.004,
+              "64": 1.007
+            }
+          }
+        ]
+      }
+    },
+    "kernel:fp2-mul": {
+      "asset_key": "kernel:fp2-mul",
+      "kind": "kernel",
+      "id": "fp2-mul",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "gmsm"
+      ],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-101609-9a6a87"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T10:13:11Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 235385.3,
+              "16384": 56969527.98,
+              "64": 1285.6
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.001,
+              "16384": 1,
+              "64": 0.997
+            }
+          }
+        ]
+      }
+    },
+    "kernel:fp2-mulab-u": {
+      "asset_key": "kernel:fp2-mulab-u",
+      "kind": "kernel",
+      "id": "fp2-mulab-u",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "gmsm"
+      ],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-101609-9a6a87"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T10:13:11Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 70807.4,
+              "16384": 17134755.45,
+              "64": 572.84
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.005,
+              "16384": 1,
+              "64": 1
+            }
+          }
+        ]
+      }
+    },
+    "playbook:curve-add-complete": {
+      "asset_key": "playbook:curve-add-complete",
+      "kind": "playbook",
+      "id": "curve-add-complete",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:ec-point-double-complete": {
+      "asset_key": "playbook:ec-point-double-complete",
+      "kind": "playbook",
+      "id": "ec-point-double-complete",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fp2-mul": {
+      "asset_key": "playbook:fp2-mul",
+      "kind": "playbook",
+      "id": "fp2-mul",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fp2-mulab-u": {
+      "asset_key": "playbook:fp2-mulab-u",
+      "kind": "playbook",
+      "id": "fp2-mulab-u",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "atom:mem-fence-full": {
+      "asset_key": "atom:mem-fence-full",
+      "kind": "atom",
+      "id": "mem-fence-full",
+      "domain": "sync",
+      "origin_projects": [
+        "go-fuse"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-101609-9a6a87"
+      ],
+      "arm64_920b": null
+    },
+    "kernel:fp2-square": {
+      "asset_key": "kernel:fp2-square",
+      "kind": "kernel",
+      "id": "fp2-square",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "gmsm"
+      ],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-103642-ac4e4d"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T10:34:23Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 159231.2,
+              "16384": 38752270.42,
+              "64": 885.32
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.002,
+              "16384": 1.001,
+              "64": 1.003
+            }
+          }
+        ]
+      }
+    },
+    "kernel:fp2-square-u": {
+      "asset_key": "kernel:fp2-square-u",
+      "kind": "kernel",
+      "id": "fp2-square-u",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "gmsm"
+      ],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-103642-ac4e4d"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T10:36:33Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 60849.01,
+              "16384": 14458621.13,
+              "64": 507.15
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.001,
+              "16384": 1,
+              "64": 0.988
+            }
+          }
+        ]
+      }
+    },
+    "playbook:fp2-square": {
+      "asset_key": "playbook:fp2-square",
+      "kind": "playbook",
+      "id": "fp2-square",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:fp2-square-u": {
+      "asset_key": "playbook:fp2-square-u",
+      "kind": "playbook",
+      "id": "fp2-square-u",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
     }
   },
   "batches": [
@@ -5958,6 +6366,76 @@
             "yaklang"
           ],
           "variant_triage": "param_only"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-101609-9a6a87",
+      "promoted_at": "2026-12-09T10:16:10Z",
+      "item_count": 5,
+      "items": [
+        {
+          "asset_key": "kernel:curve-add-complete",
+          "action": "upgraded",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:ec-point-double-complete",
+          "action": "upgraded",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:fp2-mul",
+          "action": "upgraded",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:fp2-mulab-u",
+          "action": "upgraded",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "atom:mem-fence-full",
+          "action": "added",
+          "projects": [
+            "go-fuse"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-103642-ac4e4d",
+      "promoted_at": "2026-12-09T10:36:42Z",
+      "item_count": 2,
+      "items": [
+        {
+          "asset_key": "kernel:fp2-square",
+          "action": "upgraded",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:fp2-square-u",
+          "action": "upgraded",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "single_source"
         }
       ]
     }
