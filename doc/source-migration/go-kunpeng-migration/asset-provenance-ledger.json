@@ -2,7 +2,7 @@
   "schema_version": 1,
   "target_skill": "go-kunpeng-migration",
   "created_at": "2026-12-08T09:57:40Z",
-  "updated_at": "2026-12-09T14:19:45Z",
+  "updated_at": "2026-12-09T16:56:12Z",
   "last_920b_audit": {
     "verified_at": "2026-12-08T11:55:36Z",
     "arch": "arm64",
@@ -1309,6 +1309,131 @@
           "variant_triage": "single_source",
           "recorded_at": "2026-12-09T14:19:45Z",
           "summary": "Re-flow of the KoalaBear (p = 2^31 - 2^24 + 1 = 0x7f000001) Poseidon2 width-16 permutation from the source project's arm64 NEON entry point permutation16x16x512 (sponge compression kernel, 6 full + 21 partial rounds) into a portable two-tier C kernel. Semantics pinned from the complete arm64 assembly and the pure-Go reference in the same package: external MDS applied to the raw state before the first round key; each full round adds its 16 round keys, applies the degree-3 s-box (square then multiply, two modular multiplications, not the x^7 three-multiplication variant) to all 16 lanes and repeats the external MDS; each partial round adds round key 0 to lane 0 only, s-boxes lane 0 only, then applies the internal diagonal matrix M_I = J + diag16; the external matrix equals circ(2*M4, M4, M4, M4) with the M4 circulant 2 3 1 1 / 1 2 3 1 / 1 1 2 3 / 3 1 1 2, which is the same linear map as the source's in-place per-block M4 plus transformed column sums. The raw-word segments of the assembly were disassembled instruction by instruction: the six-instruction s-box block is UMULL/UMULL2 (64-bit widening), UZP1/UZP2 low-high split, MUL by p-2 (which is -p^-1 mod 2^32), UMULL by p, 64-bit add, UZP2 high word, one conditional subtract, i.e. a REDC Montgomery fold over R = 2^32 words; the halving blocks are AND-1, shift-31, arithmetic-shift-31 sign spread, AND-p, UHADD; the shift-long-24/8 blocks are Montgomery multiplies by the 2^-8 and 2^-24 diagonal constants; all diagonal entries reproduce the reference diag16 exactly. Because the source runs on Montgomery-form words and a portable re-flow should not carry that ABI, the staged kernel takes and returns canonical residues with a 64-bit widening multiply plus remainder for products and the parity-corrected halving (x + p*(x&1))/2 for the 1/2^k diagonal entries; callers holding Montgomery words convert once with x * 2^-32 mod p. The NEON tier maps the VADD/VSUB/VUMIN mod-p add triple and the vmull widening for the vector s-box, keeping the per-element matrix dots and the diagonal matrix scalar under the single-state contract. Staged with a caller-supplied 16x16 external matrix parameter (the kernel stays generic) plus a default-matrix helper verified element-for-element against the dense ExternalMatrix of the source package, a flat 16-slots-per-round key layout where partial rounds consume slot 0 only, and both scalar and neon tiers required to be bit-identical."
+        }
+      ]
+    },
+    "goom": {
+      "project_id": "goom",
+      "display_name": "goom",
+      "go_module": "github.com/tencent/goom",
+      "git_rev": "50070f4ad3ab",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T16:48:17Z",
+      "last_updated_at": "2026-12-09T16:48:17Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-164817-ccd663",
+          "asset_key": "playbook:code-patch-icache-sync",
+          "asset_id": "code-patch-icache-sync",
+          "asset_kind": "playbook",
+          "action": "upgraded",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T16:48:17Z",
+          "summary": ""
+        }
+      ]
+    },
+    "perfspect": {
+      "project_id": "perfspect",
+      "display_name": "PerfSpect",
+      "go_module": "perfspect",
+      "git_rev": "f8c1be2d64d1",
+      "mode": "amd64-gap-mine",
+      "first_seen_at": "2026-12-09T16:48:17Z",
+      "last_updated_at": "2026-12-09T16:48:17Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-164817-ccd663",
+          "asset_key": "atom:time-counter-serial-end",
+          "asset_id": "time-counter-serial-end",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T16:48:17Z",
+          "summary": ""
+        },
+        {
+          "batch_id": "batch-20261209-164817-ccd663",
+          "asset_key": "atom:time-counter-serial-start",
+          "asset_id": "time-counter-serial-start",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T16:48:17Z",
+          "summary": ""
+        }
+      ]
+    },
+    "svr-info": {
+      "project_id": "svr-info",
+      "display_name": "svr-info",
+      "go_module": "github.com/intel/svr-info",
+      "git_rev": "a6b93d534001",
+      "mode": "amd64-gap-mine",
+      "first_seen_at": "2026-12-09T16:48:17Z",
+      "last_updated_at": "2026-12-09T16:48:17Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-164817-ccd663",
+          "asset_key": "atom:time-counter-serial-end",
+          "asset_id": "time-counter-serial-end",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T16:48:17Z",
+          "summary": ""
+        },
+        {
+          "batch_id": "batch-20261209-164817-ccd663",
+          "asset_key": "atom:time-counter-serial-start",
+          "asset_id": "time-counter-serial-start",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T16:48:17Z",
+          "summary": ""
+        }
+      ]
+    },
+    "go-sev-guest": {
+      "project_id": "go-sev-guest",
+      "display_name": "go-sev-guest",
+      "go_module": "github.com/google/go-sev-guest",
+      "git_rev": "ce233cc3a9b0",
+      "mode": "amd64-gap-mine",
+      "first_seen_at": "2026-12-09T16:56:12Z",
+      "last_updated_at": "2026-12-09T16:56:12Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-165612-56d06d",
+          "asset_key": "playbook:cpu-feature-probe-arm64",
+          "asset_id": "cpu-feature-probe-arm64",
+          "asset_kind": "playbook",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T16:56:12Z",
+          "summary": ""
+        }
+      ]
+    },
+    "font-go": {
+      "project_id": "font-go",
+      "display_name": "font-go",
+      "go_module": "github.com/google/font-go",
+      "git_rev": "3ece47074697",
+      "mode": "amd64-gap-mine",
+      "first_seen_at": "2026-12-09T16:56:12Z",
+      "last_updated_at": "2026-12-09T16:56:12Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-165612-56d06d",
+          "asset_key": "kernel:raster-coverage-accum",
+          "asset_id": "raster-coverage-accum",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T16:56:12Z",
+          "summary": ""
         }
       ]
     }
@@ -7705,6 +7830,122 @@
       "variant_triage": "baseline",
       "batches": [],
       "arm64_920b": null
+    },
+    "playbook:code-patch-icache-sync": {
+      "asset_key": "playbook:code-patch-icache-sync",
+      "kind": "playbook",
+      "id": "code-patch-icache-sync",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "goom"
+      ],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-164817-ccd663"
+      ],
+      "arm64_920b": null
+    },
+    "atom:time-counter-serial-end": {
+      "asset_key": "atom:time-counter-serial-end",
+      "kind": "atom",
+      "id": "time-counter-serial-end",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "perfspect",
+        "svr-info"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-164817-ccd663"
+      ],
+      "arm64_920b": null
+    },
+    "atom:time-counter-serial-start": {
+      "asset_key": "atom:time-counter-serial-start",
+      "kind": "atom",
+      "id": "time-counter-serial-start",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "perfspect",
+        "svr-info"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-164817-ccd663"
+      ],
+      "arm64_920b": null
+    },
+    "kernel:raster-coverage-accum": {
+      "asset_key": "kernel:raster-coverage-accum",
+      "kind": "kernel",
+      "id": "raster-coverage-accum",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "font-go"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-165612-56d06d"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T16:56:05Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 5.27,
+              "16384": 5.39,
+              "64": 5.28
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.065,
+              "16384": 1.033,
+              "64": 1.059
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 5.22,
+              "16384": 5.26,
+              "64": 5.21
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.068,
+              "16384": 1.065,
+              "64": 1.069
+            }
+          }
+        ]
+      }
+    },
+    "playbook:cpu-feature-probe-arm64": {
+      "asset_key": "playbook:cpu-feature-probe-arm64",
+      "kind": "playbook",
+      "id": "cpu-feature-probe-arm64",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "go-sev-guest"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-165612-56d06d"
+      ],
+      "arm64_920b": null
     }
   },
   "batches": [
@@ -8449,6 +8690,62 @@
           "action": "added",
           "projects": [
             "gnark-crypto"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-164817-ccd663",
+      "promoted_at": "2026-12-09T16:48:17Z",
+      "item_count": 3,
+      "items": [
+        {
+          "asset_key": "playbook:code-patch-icache-sync",
+          "action": "upgraded",
+          "projects": [
+            "goom"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "atom:time-counter-serial-end",
+          "action": "added",
+          "projects": [
+            "perfspect",
+            "svr-info"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "atom:time-counter-serial-start",
+          "action": "added",
+          "projects": [
+            "perfspect",
+            "svr-info"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-165612-56d06d",
+      "promoted_at": "2026-12-09T16:56:12Z",
+      "item_count": 2,
+      "items": [
+        {
+          "asset_key": "playbook:cpu-feature-probe-arm64",
+          "action": "added",
+          "projects": [
+            "go-sev-guest"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:raster-coverage-accum",
+          "action": "added",
+          "projects": [
+            "font-go"
           ],
           "variant_triage": "single_source"
         }

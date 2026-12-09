@@ -135,6 +135,44 @@
     },
     {
       "schema_version": 1,
+      "id": "code-patch-icache-sync",
+      "file": "code-patch-icache-sync.md",
+      "traits": [
+        "self-modifying-code",
+        "instruction-cache-maintenance",
+        "icache-ivau-sync",
+        "dsb-isb-barrier-sequence",
+        "cross-arch-hazard",
+        "runtime-code-patching"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "clearicache",
+          "icacheflush",
+          "flushicache",
+          "icacheclean",
+          "icachesync",
+          "syncicache",
+          "codesyncicache"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      },
+      "anti_patterns": [
+        "do-not-replace-icache-with-dmb",
+        "do-not-isb-only",
+        "do-not-assume-cross-core-coherence",
+        "do-not-skip-final-isb"
+      ]
+    },
+    {
+      "schema_version": 1,
       "id": "codec-lut-bitpack",
       "file": "codec-lut-bitpack.md",
       "traits": [
@@ -196,6 +234,45 @@
           "copytag",
           "copytagemit"
         ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "cpu-feature-probe-arm64",
+      "file": "cpu-feature-probe-arm64.md",
+      "traits": [
+        "leaf-probe",
+        "hwcap-feature-detection",
+        "semantic-feature-mapping",
+        "cpu-vendor-identification",
+        "os-enablement-folded",
+        "pure-go-fallback-dispatch",
+        "cross-arch-gap"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "archlevel",
+          "cpuarchlevel",
+          "cpulevel",
+          "xgetbv",
+          "havesse",
+          "haveavx",
+          "featuredetect",
+          "cpuinfo"
+        ],
+        "exclude_name_tokens": [
+          "cacheline",
+          "pagesize"
+        ],
+        "priority": 60,
+        "skeleton_ids": [],
         "default_tiers": [
           "scalar"
         ]
