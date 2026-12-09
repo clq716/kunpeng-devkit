@@ -20,6 +20,19 @@ static inline uint32_t kp_hash6_mul(uint64_t v, uint64_t prime, uint32_t shift) 
     return (uint32_t)(((v << 16) * prime) >> shift);
 }
 
+/* 32-bit rotates: the shared ARX micro-op of MD5/SHA-family and ChaCha-style
+ * rounds. r is taken modulo 32; r == 0 returns v unchanged (no UB shift).
+ * On ARM64 constant r folds to a single ROR with inverted immediate. */
+static inline uint32_t kp_rotl32_scalar(uint32_t v, uint32_t r) {
+    r &= 31u;
+    return (v << r) | (v >> ((32u - r) & 31u));
+}
+
+static inline uint32_t kp_rotr32_scalar(uint32_t v, uint32_t r) {
+    r &= 31u;
+    return (v >> r) | (v << ((32u - r) & 31u));
+}
+
 #if defined(__ARM_FEATURE_CRC32)
 static inline uint32_t kp_hash4_crc32c(uint32_t v, uint32_t mask) {
     return __crc32cw(0u, v) & mask;

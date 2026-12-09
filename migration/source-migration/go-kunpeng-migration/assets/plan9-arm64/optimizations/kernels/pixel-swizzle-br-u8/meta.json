@@ -1,0 +1,36 @@
+{
+ "schema_version": 1,
+ "id": "pixel-swizzle-br-u8",
+ "operator_id": "pixel-swizzle-br-u8",
+ "go_sig": "func bgra4(p []byte)",
+ "default_tier": "scalar",
+ "default_tier_order": [
+  "scalar",
+  "neon"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": []
+  },
+  "neon": {
+   "src": "neon.c",
+   "march": "armv8-a+simd",
+   "requires": []
+  }
+ },
+ "entry_scalar": "kp_swizzle_br_u8_scalar",
+ "entry_neon": "kp_swizzle_br_u8_neon",
+ "scalar_variant": "byte-pair exchange per 4-byte pixel, len%4 no-op guard",
+ "neon_variant": "16-byte vqtbl1q table shuffle per iteration, scalar tail 4..12 bytes",
+ "notes": [
+  "in-place B/R swap for 4-byte pixels, symmetric and involutive",
+  "length not a multiple of 4 is a no-op, faithful to the source sanity check",
+  "bytes 1 and 3 untouched in both tiers",
+  "VREV32.8 would fully reverse each 4-byte group and is explicitly not usable"
+ ],
+ "uses_atoms": [],
+ "anti_patterns": [],
+ "compiler": "c2plan9"
+}

@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-mont-reduce-fixed",
+  "aliases": [],
+  "title": "Fixed-width wrapper skeleton over the Montgomery wide reduction (REDC): one compile-time binding per limb count with caller-owned modulus and reduction constants, fully unrolled into straight-line MUL/UMULH plus ADDS/ADCS/ADC column chains",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/fpfield-mont-reduce-fixed",
+  "playbook_ref": "optimizations/playbooks/fpfield-mont-reduce.md",
+  "semantic_contract": {
+    "operation": "fpfield-mont-reduce-fixed-width",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "caller-fixed-capacity",
+    "alias": "disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "fixed-width-montgomery-wide-reduction-semi-reduced"
+  },
+  "go_sig": "func FpfieldMontReduceFixed(z, x, p []uint64, p0inv uint64, nlimbs int)",
+  "match_rules": {
+    "name_tokens": [
+      "rdcp503",
+      "rdcp751",
+      "rdcp434",
+      "rdcp511",
+      "rdcp610",
+      "redcp503",
+      "redcp751",
+      "redcp434",
+      "redcp511",
+      "redcp610"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [
+      "rdcp[0-9]{3,4}",
+      "redcp[0-9]{3,4}"
+    ],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "modp",
+      "mulp",
+      "addp",
+      "adlp",
+      "adlsub",
+      "subp",
+      "sulp",
+      "sqrp",
+      "cmovp",
+      "cswapp",
+      "addmul",
+      "submul",
+      "vadd",
+      "hadd"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "width=8-limbs",
+      "width=12-limbs",
+      "custom-macro-width",
+      "x-zero-reduces-to-zero",
+      "x-eq-p-r-minus-1-input-domain-top",
+      "mul-wide-then-reduce-yields-product-times-r-inverse-congruent-mod-p",
+      "output-in-0-2p-semi-reduced-not-canonical",
+      "sparse-modulus-zero-or-equal-low-limbs-supported",
+      "z-disjoint-from-x-and-p-mandatory"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "id": "pixel-ycc2rgba-u8",
+  "aliases": [],
+  "title": "YCbCr fixed-point to RGBA 8-bit conversion, 8-bit planes to interleaved 8-bit output: per pixel R = y*65537 + 91881*(cr-128), G = y*65537 - 22554*(cb-128) - 46802*(cr-128), B = y*65537 + 116130*(cb-128) in int32 arithmetic, rounded by (v + 0x8000) >> 16 arithmetic shift, saturated to 0..255, alpha forced to 255, one 4-byte RGBA group per pixel",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/pixel-ycc2rgba-u8",
+  "playbook_ref": "optimizations/playbooks/pixel-ycc2rgba-u8.md",
+  "semantic_contract": {
+    "operation": "ycbcr-fixedpoint-to-rgba-u8-convert",
+    "element_bits": 8,
+    "element_type": "uint8",
+    "access": "contiguous",
+    "bounds": "per-pixel-count-n-eight-pixels-per-simd-group",
+    "alias": "disjoint",
+    "effects": "output-writes",
+    "result": "only-first-4n-dst-bytes-written-alpha-lane-constant-255"
+  },
+  "go_sig": "func toRGBANEON(row *byte, y, cb, cr *byte, n8 int)",
+  "match_rules": {
+    "name_tokens": [
+      "torgbaneon",
+      "ycctorgba",
+      "ycc2rgba",
+      "ycbcrtorgba",
+      "toyhcb",
+      "yccrgba"
+    ],
+    "require_all_tokens": [
+      [
+        "ycc",
+        "rgba"
+      ],
+      [
+        "ycbcr",
+        "rgba"
+      ]
+    ],
+    "regex_any": [],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "grayf64",
+      "rgbaf64",
+      "vfilter",
+      "hfilter"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n=0-writes-nothing",
+      "n=1-single-pixel-four-channels",
+      "n=7-neon-tail-scalar-path",
+      "n=8-exact-single-simd-group-32-bytes",
+      "y=255-cb=0-cr=255-r-channel-saturation-edge",
+      "y=0-cb=255-cr=255-g-channel-clamps-at-zero",
+      "y=0-cb=128-cr=128-neutral-chroma",
+      "alpha-always-255",
+      "unaligned-1B-planes",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

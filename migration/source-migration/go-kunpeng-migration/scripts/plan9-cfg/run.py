@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Extract assembly control flow and a typed code property graph from selected Plan 9 sources."""
+"""驱动 `plan9-cfg` 提取器从选定 Plan 9 汇编生成控制流图（CFG）与代码属性图（CPG）。
+
+对输入文件做防软链与前后 SHA-256 一致性校验，并使用目录文件描述符与 `flock`
+原子发布 `cfg.json`、`cfg.md` 与 `cpg.json`。
+"""
 
 import argparse
 from contextlib import ExitStack
@@ -16,9 +20,9 @@ from uuid import uuid4
 
 sys.dont_write_bytecode = True
 
-from render import items, render, unresolved
+from render import items, render, unresolved  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from cpg import build_cpg
+from cpg import build_cpg  # noqa: E402
 
 
 CFG_DIRECTORY = "asm_graph"
@@ -28,12 +32,14 @@ OPEN_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 def reject_symlinks(path):
+    """检查目标路径及其全部祖先分量，命中符号链接立即抛 ValueError 阻断。"""
     for component in (*reversed(path.parents), path):
         if component.is_symlink():
             raise ValueError(f"symlink in path: {component}")
 
 
 def absolute_directory(path, option, must_exist):
+    """校验目录参数为无 `..` 与符号链接的绝对路径，必要时确认其已存在且为目录。"""
     if not path.is_absolute() or ".." in path.parts:
         raise ValueError(f"{option} requires a normalized absolute path")
     reject_symlinks(path)
@@ -43,6 +49,7 @@ def absolute_directory(path, option, must_exist):
 
 
 def selected_files(project, args):
+    """校验并收集 `--amd64`/`--arm64` 显式选中的 `.s` 输入文件，返回 `{(架构, 展示名): 路径}`。"""
     selected = {}
     for arch in ARCHITECTURES:
         for supplied in getattr(args, arch):
@@ -52,14 +59,14 @@ def selected_files(project, args):
             reject_symlinks(path)
             if path.suffix != ".s" or not path.is_file():
                 raise ValueError(f"selected {arch} input is not a regular .s file: {path}")
-            # Project files stay relative in the graph. External inputs are only
-            # possible as explicitly provided absolute dependency paths.
+            # 项目内文件保持相对名；仅显式传入的绝对外部依赖路径保留绝对名。
             name = str(path.relative_to(project)) if path.is_relative_to(project) else str(path)
             selected[(arch, name)] = path
     return selected
 
 
 def digest_inputs(selected):
+    """以 `O_NOFOLLOW` 方式打开全部选中普通文件并计算 SHA-256 摘要，防止提取期间内容漂移。"""
     checksums = {}
     for (_, name), path in sorted(selected.items()):
         if name in checksums:
@@ -76,6 +83,7 @@ def digest_inputs(selected):
 
 
 def validate_result(graph, selected, checksums):
+    """核对 Go 提取器输出与选中文件集合、哈希摘要、诊断项及完整度状态的一致性。"""
     status = graph.get("status")
     if status not in {"complete", "partial"}:
         raise ValueError("extractor output is missing a valid complete/partial status")
@@ -110,6 +118,7 @@ def validate_result(graph, selected, checksums):
 
 
 def check_destinations(directories):
+    """检查拟发布产物目标位置，拒绝覆盖符号链接或非普通文件。"""
     for name, directory in ARTIFACTS.items():
         directory_fd = directories[directory]
         try:
@@ -121,14 +130,17 @@ def check_destinations(directories):
 
 
 def _validate_tag(tag):
+    """校验可选 `--tag` 子目录名，禁止特殊字符与 `.`/`..` 目录穿越。"""
     if tag is None:
         return None
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", str(tag)):
+    text = str(tag)
+    if text in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", text):
         raise ValueError(f"--tag contains invalid characters: {tag!r}")
-    return str(tag)
+    return text
 
 
 def publish(work, data, tag=None):
+    """在目录锁保护下通过 `O_EXCL|O_NOFOLLOW` 临时文件原子发布 cfg.json / cfg.md / cpg.json。"""
     reject_symlinks(work)
     work.mkdir(parents=True, exist_ok=True)
     with ExitStack() as resources:
@@ -153,7 +165,7 @@ def publish(work, data, tag=None):
             else:
                 directories[directory] = directory_fd
 
-        # Use the CFG directory lock for the whole graph artifact set.
+        # 统一以 CFG 目录锁串联整套图产物的原子落盘。
         fcntl.flock(directories[CFG_DIRECTORY], fcntl.LOCK_EX)
         check_destinations(directories)
         staged = {}
@@ -179,6 +191,7 @@ def publish(work, data, tag=None):
 
 
 def run(args):
+    """执行一次完整的 CFG 提取、校验、Mermaid 渲染、CPG 构建与原子发布，返回摘要字典。"""
     project = absolute_directory(args.project_root, "--project-root", must_exist=True)
     work = absolute_directory(args.work_dir, "--work-dir", must_exist=False)
     tag = _validate_tag(getattr(args, "tag", None))
@@ -212,7 +225,7 @@ def run(args):
         command.extend(("-go-version", args.go_version))
     else:
         goversion = subprocess.run([args.project_go, "env", "GOVERSION"], cwd=project,
-                                   check=True, capture_output=True, text=True).stdout.strip()
+                                   check=True, capture_output=True, text=True, timeout=60).stdout.strip()
         command.extend(("-go-version", goversion))
     if args.cgo:
         command.append("-cgo")
@@ -223,7 +236,7 @@ def run(args):
     for arch, name in sorted(selected):
         command.extend(("-" + arch, name))
 
-    process = subprocess.run(command, capture_output=True, check=False)
+    process = subprocess.run(command, capture_output=True, check=False, timeout=600)
     if process.returncode:
         detail = process.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(f"extractor exited with {process.returncode}" + (f": {detail}" if detail else ""))
@@ -234,7 +247,7 @@ def run(args):
     cfg_bytes = json.dumps(cfg, ensure_ascii=False, indent=2).encode("utf-8")
     cpg = build_cpg(graph)
     cpg["source_root"] = str(project)
-    host_paths = {("go", name):project / name for name in cpg["go_source_sha256"]}
+    host_paths = {("go", name): project / name for name in cpg["go_source_sha256"]}
     if digest_inputs(host_paths) != cpg["go_source_sha256"]:
         raise ValueError("a Go host source changed during extraction")
     if digest_inputs(selected) != checksums:
@@ -260,6 +273,7 @@ def run(args):
 
 
 def main():
+    """命令行入口：解析提取器与汇编输入参数并打印结构化 JSON 结果。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--extractor", type=Path, required=True, help="prepared standalone extractor executable")
     parser.add_argument("--project-root", type=Path, required=True)
@@ -277,7 +291,8 @@ def main():
     args = parser.parse_args()
     try:
         print(json.dumps(run(args), ensure_ascii=False))
-    except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+    except (AttributeError, KeyError, OSError, TypeError, ValueError,
+            subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 
 

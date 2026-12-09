@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-widesub-p",
+  "aliases": [],
+  "title": "Wide-domain double-width prime-field subtraction: z = x - y over 2n-limb little-endian 64-bit arrays with a branch-free conditional add of the n-limb prime into the upper half on final borrow (adds p * 2^(64*n), residue-preserving modulo p), over serial borrow and carry chains",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/fpfield-widesub-p",
+  "playbook_ref": "optimizations/playbooks/fpfield-widesub-p.md",
+  "semantic_contract": {
+    "operation": "fpfield-widesub-p",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "caller-fixed-capacity",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "wide-difference-prime-shift-corrected"
+  },
+  "go_sig": "func FpfieldWidesubP(z, x, y, p []uint64)",
+  "match_rules": {
+    "name_tokens": [
+      "fpwidesub",
+      "widesub",
+      "fpsubwide",
+      "widefpsub",
+      "fpxsub"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "sulp503",
+      "sulp751",
+      "sulp434",
+      "sulp511",
+      "sulp610",
+      "sul503",
+      "sul751",
+      "sul434",
+      "sul511",
+      "sul610",
+      "subp",
+      "adlsub",
+      "fpsubmod",
+      "modsub",
+      "wideadd",
+      "fpwideadd",
+      "wideadd2p",
+      "mulp",
+      "sqrp",
+      "rdcp",
+      "cmovp",
+      "cswapp",
+      "modp",
+      "vsub",
+      "hsub"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n=0-empty-arrays-no-op",
+      "minimum-wide-width-n=1",
+      "no-borrow-path-x-gte-y-upper-half-unchanged",
+      "borrow-path-x-lt-y-adds-prime-into-upper-half",
+      "max-borrow-x-zero-y-all-ones-full-borrow-ripple",
+      "correction-carry-ripple-within-upper-half-final-carry-discarded",
+      "borrow-path-prime-add-overflows-upper-half-carry-out-discarded",
+      "prime-readonly-no-mutation",
+      "z-aliases-x-in-place",
+      "z-aliases-y-in-place",
+      "wide-operands-unreduced-any-value-in-contract",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

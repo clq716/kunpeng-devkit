@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "vector-add-int",
+  "operator_id": "vector-add-int",
+  "go_sig": "func VaddInt(dst, a, b []byte, elemBits int)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": []
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [
+    "do-not-use-for-saturating-add-vector-sadd-i16-owns-that-contract",
+    "do-not-use-for-modular-barrett-montgomery-or-carry-propagating-add-fpfield-and-bigint-siblings-own-them",
+    "do-not-pass-byte-subslices-that-break-element-alignment-offset-must-stay-multiple-of-elem-bytes",
+    "do-not-write-past-min-of-the-three-lengths-only-active-lanes-are-updated",
+    "do-not-add-a-sve-tier-without-920b-abba-evidence-compiler-vectorized-scalar-loops-are-a-real-abba-contender"
+  ],
+  "compiler": "c2plan9"
+}

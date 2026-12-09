@@ -94,6 +94,24 @@
       "signature": "uint8x16_t kp_bitunpack_nibble_u8_neon(const uint8_t *src8)",
       "tier": "neon",
       "guard_page_safe": true
+    },
+    {
+      "name": "kp_put_le16_scalar",
+      "signature": "void kp_put_le16_scalar(uint8_t *p, uint16_t v)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_put_le24_scalar",
+      "signature": "void kp_put_le24_scalar(uint8_t *p, uint32_t v)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_put_le32_scalar",
+      "signature": "void kp_put_le32_scalar(uint8_t *p, uint32_t v)",
+      "tier": "scalar",
+      "guard_page_safe": true
     }
   ]
 }

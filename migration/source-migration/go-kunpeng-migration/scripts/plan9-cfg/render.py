@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check an assembly CFG JSON and present its functions as readable Mermaid diagrams."""
+"""校验汇编控制流图 JSON 并将各函数渲染为可读的 Mermaid 分图 Markdown 文档。"""
 
 import argparse
 from collections import Counter, defaultdict
@@ -14,6 +14,7 @@ DEFAULT_BLOCKS_PER_DIAGRAM = 24
 
 
 def items(record, key):
+    """安全取出记录中的列表字段；缺失或 None 返回空列表，非列表类型抛 ValueError。"""
     value = record.get(key)
     if value is None:
         return []
@@ -23,18 +24,22 @@ def items(record, key):
 
 
 def display(value, fallback="未记录"):
+    """将空值转为默认中文占位文本，其余值转为字符串。"""
     return fallback if value is None or value == "" else str(value)
 
 
 def html(value):
+    """转义 HTML 特殊字符、表格竖线与换行，供 Markdown 表格与标题安全嵌入。"""
     return escape(display(value), quote=True).replace("|", "&#124;").replace("\n", " ")
 
 
 def code(value):
+    """将值经 HTML 转义后包裹在行内 `<code>` 标签中。"""
     return f"<code>{html(value)}</code>"
 
 
 def mermaid(value):
+    """在 HTML 转义基础上进一步转义方括号、反引号与回车，确保 Mermaid 节点语法合法。"""
     return (
         html(value).replace("[", "&#91;").replace("]", "&#93;")
         .replace(chr(96), "&#96;").replace("\r", " ")
@@ -42,6 +47,7 @@ def mermaid(value):
 
 
 def path_line(path, first, last=None):
+    """格式化 `文件路径:起止行号` 位置字符串。"""
     path = display(path)
     if not first:
         return path
@@ -49,10 +55,12 @@ def path_line(path, first, last=None):
 
 
 def block_order(block):
+    """返回基本块按源码起止行号与块 ID 的确定性排序键。"""
     return (block.get("start_line") or 0, block.get("end_line") or 0, block["id"])
 
 
 def edge_order(edge):
+    """返回控制流边按行号、边类型、助记符与目标的确定性排序键。"""
     return (
         edge.get("line") or 0, EDGE_KINDS.index(edge["kind"]),
         edge.get("opcode") or "", edge.get("target") or "", edge.get("to") or "",
@@ -60,6 +68,7 @@ def edge_order(edge):
 
 
 def collect(function):
+    """校验函数内基本块与边的完整性（唯一 ID、有效入口与起止目标），返回有序结构。"""
     blocks = sorted(items(function, "blocks"), key=block_order)
     by_id = {}
     for block in blocks:
@@ -93,6 +102,7 @@ def collect(function):
 
 
 def edge_opcode(edge, source, siblings):
+    """推断控制流边对应的分支/跳转助记符，缺省时从同行 taken 边或源块末尾指令补齐。"""
     if edge.get("opcode"):
         return edge["opcode"]
     for sibling in siblings:
@@ -107,6 +117,7 @@ def edge_opcode(edge, source, siblings):
 
 
 def edge_label(edge, source, siblings):
+    """按边类型生成中文可读的 Mermaid 边标注文本。"""
     kind = edge["kind"]
     op = edge_opcode(edge, source, siblings)
     target = edge.get("target")
@@ -126,20 +137,24 @@ def edge_label(edge, source, siblings):
 
 
 def unresolved(edge):
+    """判断控制流边是否属于未解析转移（类型为 unresolved 或带 unresolved_reason）。"""
     return edge["kind"] == "unresolved" or bool(edge.get("unresolved_reason"))
 
 
 def short_lines(block):
+    """将基本块起止行号压缩为 `L起–止` 或 `L行` 短标签。"""
     first = block.get("start_line")
     last = block.get("end_line")
     return f"L{first}–{last}" if first and last and first != last else f"L{first}" if first else "行号未记录"
 
 
 def diagram(lines, function, visible, all_blocks, outbound, ids):
+    """将当前分片内可见的基本块及跨分片/外部/未解析边界边渲染为一段 Mermaid 流程图。"""
     visible_ids = {block["id"] for block in visible}
     lines.extend(("", FENCE + "mermaid", "flowchart TD"))
 
     def emit(statement):
+        """以统一缩进追加一条 Mermaid 语句。"""
         lines.append("  " + statement)
 
     for block in visible:
@@ -213,6 +228,7 @@ def diagram(lines, function, visible, all_blocks, outbound, ids):
 
 
 def edge_totals(counts, unresolved_count):
+    """格式化各类型控制流边与未解析转移的中文统计汇总句。"""
     return (
         f"条件成立 {counts['taken']}，条件不成立 {counts['fallthrough']}，"
         f"跳转 {counts['jump']}，顺序边 {counts['next']}，"
@@ -221,6 +237,7 @@ def edge_totals(counts, unresolved_count):
 
 
 def function_order(function):
+    """返回函数按文件名、行号、名称与 ID 的确定性排序键。"""
     return (
         function.get("file") or "", function.get("line") or 0,
         function.get("name") or "", function["id"],
@@ -228,6 +245,7 @@ def function_order(function):
 
 
 def render_function(lines, function, block_limit, heading_level):
+    """渲染单个汇编函数的概览、按块数切分的 Mermaid 控制流图及未解析转移明细表。"""
     name = function.get("name") or function["id"]
     filename = function.get("file")
     try:
@@ -278,6 +296,7 @@ def render_function(lines, function, block_limit, heading_level):
 
 
 def render(data, block_limit=DEFAULT_BLOCKS_PER_DIAGRAM):
+    """校验整份 CFG 数据并渲染包含元信息、文件哈希、提取诊断与各架构函数图的完整 Markdown。"""
     functions = sorted(items(data, "functions"), key=function_order)
     archs = [arch.strip() for arch in (data.get("goarch") or "").split(",") if arch.strip()]
     groups = defaultdict(list)
@@ -347,6 +366,7 @@ def render(data, block_limit=DEFAULT_BLOCKS_PER_DIAGRAM):
 
 
 def main():
+    """命令行入口：读取 CFG JSON 并写出分图后的 Markdown 文件。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="assembly CFG JSON")
     parser.add_argument("output", type=Path, help="destination Markdown file")
@@ -364,4 +384,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

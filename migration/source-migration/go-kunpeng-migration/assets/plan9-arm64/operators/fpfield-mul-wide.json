@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-mul-wide",
+  "aliases": [],
+  "title": "Parameterized n-limb schoolbook wide product over 64-bit limbs: z[0..2n) = x[0..n) * y[0..n) into a caller-owned double-width buffer, row-wise multiply-accumulate with a serial carry chain (pure multiplication wide product, no modular reduction)",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/fpfield-mul-wide",
+  "playbook_ref": "optimizations/playbooks/fpfield-mul-wide.md",
+  "semantic_contract": {
+    "operation": "fpfield-mul-wide",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "shorter-of-inputs-and-half-z",
+    "alias": "disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "wide-product-2n-limbs"
+  },
+  "go_sig": "func FpfieldMulWide(z, x, y []uint64)",
+  "match_rules": {
+    "name_tokens": [
+      "fpmulwide",
+      "mulwide",
+      "widemul",
+      "fieldmulwide",
+      "bigmulwide"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "mulp503",
+      "mulp751",
+      "mulp434",
+      "mulp511",
+      "mulp610",
+      "addmul",
+      "submul",
+      "muladd",
+      "addp",
+      "adlp",
+      "subp",
+      "sqrp",
+      "rdcp",
+      "modp",
+      "cmovp",
+      "cswapp",
+      "vadd",
+      "hadd"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n=0-writes-nothing",
+      "n=1-single-limb-product",
+      "y=0-product-is-zero",
+      "x=1-identity-through-columns",
+      "all-ones-x-eq-y-max-product-carry-saturation",
+      "low-limbs-all-ones-cross-column-carry-ripple",
+      "odd-limb-count-n-3",
+      "z-not-prezeroed-kernel-zeroes-2n-first",
+      "z-partial-overlap-with-inputs-out-of-contract",
+      "zlen-odd-floors-to-half",
+      "width-8-limbs",
+      "width-12-limbs",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

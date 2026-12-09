@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-reduce-fixed",
+  "operator_id": "fpfield-reduce-fixed",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "prime-field-arithmetic",
+    "semi-reduced-final-reduction",
+    "serial-carry-chain",
+    "fixed-width-specialization",
+    "constant-time-masked-correction"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-serial-borrow-chain",
+    "do-not-copy-paste-per-width-chain-bodies",
+    "do-not-bake-modulus-constants-into-generic-skeleton",
+    "do-not-fold-sparse-modulus-limb-patterns-into-generic-loop",
+    "isogeny-protocol-broken-2022-reuse-field-arithmetic-layer-only"
+  ],
+  "min_effective_bytes": 32,
+  "verified_920b_tiers": [],
+  "solves_hazards": [
+    "borrow-derived all-ones mask keeps the conditional add-back branch-free and constant-time",
+    "chain-first limb subtract starts from a defined no-borrow state so undefined carry-in cannot randomize the result",
+    "constant-time masked restore replaces secret-dependent branching that leaked on exceptional inputs",
+    "modulus passed as a caller-owned n-limb constant array instead of global symbol references from hand-written multiply sequences (upstream compiler-bug workaround)",
+    "caller-owned limb buffers keep the field hot path allocation-free",
+    "single canonical build tag gates the assembly path so it cannot drift from the pure-Go fallback"
+  ],
+  "compiler": "c2plan9"
+}

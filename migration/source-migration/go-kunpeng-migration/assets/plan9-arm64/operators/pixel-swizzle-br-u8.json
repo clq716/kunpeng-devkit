@@ -1,0 +1,68 @@
+{
+ "schema_version": 1,
+ "id": "pixel-swizzle-br-u8",
+ "aliases": [],
+ "title": "In-place exchange of bytes 0 and 2 in every 4-byte pixel, converting BGRA byte order to RGBA and back; scalar tier exchanges one byte pair per pixel with the len%4 no-op guard of the source asm, NEON tier processes 16 bytes per iteration with a per-pixel index table shuffle and a scalar tail; bytes 1 and 3 are never read-modified",
+ "domain": "numeric-vector",
+ "family": "kernel",
+ "optimization_status": "implemented",
+ "optimization_ref": "optimizations/kernels/pixel-swizzle-br-u8",
+ "playbook_ref": "optimizations/playbooks/pixel-swizzle-br-u8.md",
+ "semantic_contract": {
+  "operation": "channel-swap-in-place",
+  "element_bits": 8,
+  "element_type": "uint8",
+  "access": "contiguous",
+  "bounds": "len-multiple-of-4-else-noop",
+  "alias": "in-place-only",
+  "effects": "output-writes",
+  "constant_time": false,
+  "result": "byte-0-and-byte-2-exchanged-per-4-byte-group"
+ },
+ "go_sig": "func bgra4(p []byte)",
+ "match_rules": {
+  "name_tokens": [
+   "bgra4",
+   "rgba4",
+   "bgra2rgba",
+   "rgba2bgra",
+   "bgraswap",
+   "rgbabgra",
+   "swizzlebgra",
+   "swizzlergba",
+   "channelswapbr",
+   "pixelswizzle"
+  ],
+  "require_all_tokens": [],
+  "regex_any": [],
+  "magic_constants": {},
+  "magic_constant_substrings": [],
+  "exclude_name_tokens": [
+   "grayf64",
+   "rgbaf64",
+   "ycc",
+   "ycbcr",
+   "vfilter",
+   "hfilter",
+   "transpose4x4"
+  ],
+  "priority": 110
+ },
+ "test_contract": {
+  "differential_oracle": "scalar-vs-neon-host-differential",
+  "edge_cases": [
+   "n-0-noop",
+   "n-4-single-pixel",
+   "n-16-exactly-one-vector",
+   "n-20-vector-plus-4-byte-tail",
+   "n-12-tail-only",
+   "n-6-non-multiple-of-4-noop",
+   "bytes-1-and-3-preserved",
+   "involution-two-passes-identity",
+   "guard-page-4KB"
+  ],
+  "guard_page_sensitive": true,
+  "float_ulp_tolerance": null
+ },
+ "uses_atoms": []
+}

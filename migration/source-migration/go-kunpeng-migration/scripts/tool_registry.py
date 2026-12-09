@@ -1,33 +1,35 @@
 #!/usr/bin/env python3
+"""维护机器级工具登记表 `/opt/kunpeng-migration/manifest.json`。
+
+本机所有迁移任务共享同一份登记表，避免在每个 WORK_DIR 中重复下载和构建工具：
+  tool_registry.py list                          列出已登记键及其路径状态
+  tool_registry.py register --key KEY --path P   校验并写入 KEY（go_extra 去重追加）
+  tool_registry.py unset --key KEY               删除指定键
+  tool_registry.py go-add --path P               `register --key go_extra` 的简写
+
+路径均规范为绝对路径并按白名单校验；首次改写前自动备份为 `manifest.json.bak-<时间戳>`。
+退出码：0 成功，1 参数或内容错误，2 登记表路径不可写。
 """
-Register machine-level tools in /opt/kunpeng-migration/manifest.json.
 
-Every migration task on the machine reads this table, so a tool is installed once and
-reused instead of being rebuilt inside each WORK_DIR.
-
-  tool_registry.py list                          show registered keys and whether their paths exist
-  tool_registry.py register --key KEY --path P   set KEY to P (go_extra: append when absent)
-  tool_registry.py unset --key KEY               remove KEY
-  tool_registry.py go-add --path P               shorthand for `register --key go_extra`
-
-Values are stored as absolute paths. A key outside the table in KEYS is rejected: a
-misspelled key is never read by any script, so it would look registered and do nothing.
-Before the first change the previous table is copied to manifest.json.bak-<timestamp>.
-Exit codes: 0 success, 1 error (message on stderr), 2 manifest not writable.
-"""
 from __future__ import annotations
 
 import argparse
 import json
 import os
+from pathlib import Path
 import sys
 import time
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from script_common import atomic_write_json  # noqa: E402
 
 MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
 
-# key -> (value kind, what the scripts use it for)
+# 键名 -> (值类型, 脚本用途说明)
 KEYS: Dict[str, Tuple[str, str]] = {
     "go": ("go", "Go root or bin/go; candidate for the project Go"),
     "go_cpg": ("go", "Go root or bin/go used to build the CPG extractor (needs 1.23+)"),
@@ -47,14 +49,15 @@ KEYS: Dict[str, Tuple[str, str]] = {
 
 
 class RegistryError(Exception):
-    """A user-correctable problem; the message says what to change."""
+    """用户可修复的登记表参数或文件错误。"""
 
 
 class NotWritable(RegistryError):
-    """The table lives where this user may not change it."""
+    """当前用户对目标登记表或其父目录没有写权限。"""
 
 
 def load_manifest(path: Path) -> Dict[str, Any]:
+    """严格读取登记表 JSON；文件不存在返回空字典，内容损坏或非对象时抛 RegistryError。"""
     if not path.exists():
         return {}
     try:
@@ -69,6 +72,7 @@ def load_manifest(path: Path) -> Dict[str, Any]:
 
 
 def _abs(raw: str) -> Path:
+    """展开用户目录并要求路径为绝对路径，返回规范化后的 Path。"""
     p = Path(os.path.expanduser(raw))
     if not p.is_absolute():
         raise RegistryError(f"{raw}: use an absolute path")
@@ -76,7 +80,7 @@ def _abs(raw: str) -> Path:
 
 
 def _go_root(p: Path) -> str:
-    """Accept a Go root or its bin/go and store the root; readers accept both forms."""
+    """将 Go 根目录或其 `bin/go` 路径统一规范为 Go 根目录字符串。"""
     if (p / "bin" / "go").is_file():
         return str(p)
     if p.is_file() and p.name == "go" and p.parent.name == "bin":
@@ -84,8 +88,17 @@ def _go_root(p: Path) -> str:
     raise RegistryError(f"{p} is neither a Go root (needs bin/go) nor a bin/go executable")
 
 
+def _go_entry_ok(value: Any) -> bool:
+    """判断单个 Go 根目录或可执行文件记录是否仍指向有效且可执行的 Go 工具链。"""
+    if not isinstance(value, str) or not value:
+        return False
+    p = Path(value)
+    bin_go = p / "bin" / "go"
+    return (bin_go.is_file() and os.access(bin_go, os.X_OK)) or (p.is_file() and os.access(p, os.X_OK))
+
+
 def normalize(kind: str, raw: str) -> Any:
-    """Validate one value for `kind` and return the stored form."""
+    """按值类型校验输入并转换为落盘格式（文本去首尾空白，路径解析并核验存在性）。"""
     if kind == "text":
         if not raw.strip():
             raise RegistryError("the value must not be empty")
@@ -107,19 +120,17 @@ def normalize(kind: str, raw: str) -> Any:
 
 
 def _entry_ok(kind: str, value: Any) -> Optional[bool]:
-    """Whether a stored value still points at something usable; None for non-path kinds."""
+    """检查已落盘的键值是否依然可用；未知类型返回 None。"""
     if kind == "text":
         return bool(value) if isinstance(value, str) else False
     if kind == "go_list":
         items = value if isinstance(value, list) else [value]
-        return bool(items) and all(
-            isinstance(v, str) and ((Path(v) / "bin" / "go").is_file() or Path(v).is_file()) for v in items
-        )
+        return bool(items) and all(_go_entry_ok(v) for v in items)
+    if kind == "go":
+        return _go_entry_ok(value)
     if not isinstance(value, str) or not value:
         return False
     p = Path(value)
-    if kind == "go":
-        return (p / "bin" / "go").is_file() or (p.is_file() and os.access(p, os.X_OK))
     if kind == "exe":
         return p.is_file() and os.access(p, os.X_OK)
     if kind == "file":
@@ -128,7 +139,7 @@ def _entry_ok(kind: str, value: Any) -> Optional[bool]:
 
 
 def save_manifest(path: Path, doc: Dict[str, Any]) -> Optional[str]:
-    """Write atomically after keeping a timestamped copy of the previous table."""
+    """备份既有登记表并原子写入新内容，返回备份文件路径（首次创建时为 None）。"""
     parent = path.parent
     try:
         parent.mkdir(parents=True, exist_ok=True)
@@ -143,24 +154,22 @@ def save_manifest(path: Path, doc: Dict[str, Any]) -> Optional[str]:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         backup = f"{path}.bak-{stamp}"
         nth = 1
-        while Path(backup).exists():  # two changes within one second must not overwrite the copy
+        while Path(backup).exists():  # 同秒内连续更新时追加序号，防止覆盖前一份备份
             nth += 1
             backup = f"{path}.bak-{stamp}-{nth}"
         try:
             Path(backup).write_bytes(path.read_bytes())
         except OSError as exc:
             raise RegistryError(f"cannot back up {path}: {exc}")
-    tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
     try:
-        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        atomic_write_json(path, doc, tmp_name=f"{path.name}.tmp-{os.getpid()}")
     except OSError as exc:
-        tmp.unlink(missing_ok=True)
         raise RegistryError(f"cannot write {path}: {exc}")
     return backup
 
 
 def cmd_list(args: argparse.Namespace) -> int:
+    """执行 list 子命令：输出所有白名单键的可用状态及未识别键提示。"""
     path = args.manifest
     doc = load_manifest(path)
     known = [k for k in KEYS if k in doc]
@@ -188,7 +197,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def _go_root_or_keep(item: Any) -> Any:
-    """Normalize an existing go_extra entry; entries a reader would skip are left untouched."""
+    """尽可能把既有 `go_extra` 条目规整为 Go 根目录；不可解析的旧条目原样保留。"""
     if not isinstance(item, str) or not Path(item).exists():
         return item
     try:
@@ -198,7 +207,7 @@ def _go_root_or_keep(item: Any) -> Any:
 
 
 def _apply_register(doc: Dict[str, Any], key: str, value: Any) -> bool:
-    """Merge one normalized value; returns True when the table changed."""
+    """将已规范化的键值合入登记表对象，返回内容是否发生变更。"""
     if KEYS[key][0] != "go_list":
         changed = doc.get(key) != value
         doc[key] = value
@@ -213,6 +222,7 @@ def _apply_register(doc: Dict[str, Any], key: str, value: Any) -> bool:
 
 
 def cmd_register(args: argparse.Namespace) -> int:
+    """执行 register / go-add 子命令：校验并写入工具路径，输出 JSON 状态。"""
     key = "go_extra" if args.command == "go-add" else args.key
     if key not in KEYS:
         raise RegistryError(f"unknown key {key!r}; known keys: {', '.join(KEYS)}")
@@ -231,6 +241,7 @@ def cmd_register(args: argparse.Namespace) -> int:
 
 
 def cmd_unset(args: argparse.Namespace) -> int:
+    """执行 unset 子命令：删除指定键并写回登记表。"""
     path = args.manifest
     doc = load_manifest(path)
     if args.key not in doc:
@@ -243,6 +254,7 @@ def cmd_unset(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
+    """解析命令行参数并分发到登记表读写子命令。"""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--manifest", type=Path, default=MANIFEST_DEFAULT, help=f"registry file (default: {MANIFEST_DEFAULT})")
     sub = ap.add_subparsers(dest="command", required=True)

@@ -89,7 +89,10 @@ type edge struct {
 
 type pathFlags []string
 
+// String 将重复传入的路径参数拼接为逗号分隔字符串，满足 flag.Value 接口。
 func (p *pathFlags) String() string { return strings.Join(*p, ", ") }
+
+// Set 追加一个非空汇编源文件路径到参数列表。
 func (p *pathFlags) Set(path string) error {
 	if path == "" {
 		return fmt.Errorf("empty source path")
@@ -98,13 +101,13 @@ func (p *pathFlags) Set(path string) error {
 	return nil
 }
 
+// addDiagnostic 记录提取过程中的静态缺口诊断，并将整体结果状态降级为 partial。
 func (out *result) addDiagnostic(file string, line int, kind, message string) {
 	out.Diagnostics = append(out.Diagnostics, diagnostic{file, line, kind, message})
 	out.Status = "partial"
 }
 
-// control uses opcode families rather than a leading B (e.g. arm64 BIC),
-// and keeps calls separate from branches and terminal instructions.
+// control 按架构和助记符家族识别控制流转移类型，避免仅凭首字母误判（如 arm64 BIC）。
 func control(goarch, op string) string {
 	switch op {
 	case "CALL":
@@ -179,6 +182,7 @@ type destination struct {
 	line  int
 }
 
+// resolveTarget 解析跳转或调用指令的目标操作数，区分局部标签、外部符号、PC 相对与间接跳转。
 func resolveTarget(e *edge, node *ast.Instr, targets map[string]destination, registers *arch.Table) {
 	if len(node.Operands) == 0 {
 		e.UnresolvedReason = "missing-target"
@@ -205,8 +209,7 @@ func resolveTarget(e *edge, node *ast.Instr, targets map[string]destination, reg
 	case a.Base != "" || a.Index != "" || registers.IsRegister(operand.Raw):
 		e.TargetKind, e.UnresolvedReason = "indirect", "indirect-target"
 	case a.Sym != nil && a.Sym.Pseudo == "SB":
-		// This is a known symbolic boundary, though its destination is not
-		// a basic block of the current function.
+		// 已知外部符号边界，不指向当前函数内基本块。
 		e.TargetKind = "symbol"
 	case a.Sym != nil && a.Sym.Pseudo == "" && a.Sym.Pkg == "" &&
 		!a.Sym.HasOff && !a.Sym.Static && a.Sym.ABI == "":
@@ -221,39 +224,8 @@ func resolveTarget(e *edge, node *ast.Instr, targets map[string]destination, reg
 	}
 }
 
-func buildCFG(file, goarch string, text *ast.Text) (function, error) {
-	f := function{File: file, Arch: goarch, Line: text.Pos().Line, Blocks: []block{}, Edges: []edge{}}
-	if text.Name == nil || text.Name.Name == "" {
-		return f, fmt.Errorf("TEXT has no symbol")
-	}
-	f.ID = goarch + ":" + file + ":" + text.Name.Raw
-	f.Name = text.Name.Name
-	f.Symbol = symbolFacts(text.Name)
-	f.Flags = text.Flags
-	if text.Frame != nil {
-		f.Frame = text.Frame.Raw
-	}
-
-	var ins []*ast.Instr
-	labels := map[int][]label{}
-	for _, stmt := range text.Body {
-		switch s := stmt.(type) {
-		case *ast.Label:
-			labels[len(ins)] = append(labels[len(ins)], label{s.Name.Text, s.Pos().Line})
-		case *ast.Instr:
-			switch strings.ToUpper(s.Mnemonic.Text) {
-			case "FUNCDATA", "PCDATA", "PCALIGN", "PCALIGNMAX":
-				continue
-			}
-			ins = append(ins, s)
-		default:
-			return f, fmt.Errorf("line %d: unexpected statement %T", stmt.Pos().Line, stmt)
-		}
-	}
-	if len(ins) == 0 {
-		return f, fmt.Errorf("%s has no executable instructions", f.Name)
-	}
-
+// partitionBlocks 根据标签与控制流指令边界切分函数基本块，并返回各块切片、边界下标与标签目标表。
+func partitionBlocks(f *function, goarch string, ins []*ast.Instr, labels map[int][]label) ([]int, map[string]destination, error) {
 	starts := []int{0}
 	for i := 1; i < len(ins); i++ {
 		if len(labels[i]) != 0 || control(goarch, strings.ToUpper(ins[i-1].Mnemonic.Text)) != "" {
@@ -271,7 +243,7 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 		}
 		for _, lab := range labels[start] {
 			if _, exists := targets[lab.name]; exists {
-				return f, fmt.Errorf("line %d: duplicate label %s in %s", lab.line, lab.name, f.Name)
+				return nil, nil, fmt.Errorf("line %d: duplicate label %s in %s", lab.line, lab.name, f.Name)
 			}
 			b.Labels = append(b.Labels, lab.name)
 			targets[lab.name] = destination{b.ID, lab.line}
@@ -299,10 +271,13 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 		f.Blocks = append(f.Blocks, b)
 	}
 	if trailing := labels[len(ins)]; len(trailing) > 0 {
-		return f, fmt.Errorf("line %d: label %s has no following instruction", trailing[0].line, trailing[0].name)
+		return nil, nil, fmt.Errorf("line %d: label %s has no following instruction", trailing[0].line, trailing[0].name)
 	}
-	f.Entry = f.Blocks[0].ID
+	return starts, targets, nil
+}
 
+// buildBlockEdges 根据每个基本块末尾指令的控制流语义构造跳转、条件、顺序与返回边。
+func buildBlockEdges(f *function, goarch string, ins []*ast.Instr, starts []int, targets map[string]destination) {
 	registers := arch.ForArch(arch.Arch(goarch))
 	for i, b := range f.Blocks {
 		node := ins[starts[i+1]-1]
@@ -345,6 +320,47 @@ func buildCFG(file, goarch string, text *ast.Text) (function, error) {
 			follow("next")
 		}
 	}
+}
+
+// buildCFG 将单个 Plan 9 TEXT 函数 AST 节点转换为基本块控制流图结构。
+func buildCFG(file, goarch string, text *ast.Text) (function, error) {
+	f := function{File: file, Arch: goarch, Line: text.Pos().Line, Blocks: []block{}, Edges: []edge{}}
+	if text.Name == nil || text.Name.Name == "" {
+		return f, fmt.Errorf("TEXT has no symbol")
+	}
+	f.ID = goarch + ":" + file + ":" + text.Name.Raw
+	f.Name = text.Name.Name
+	f.Symbol = symbolFacts(text.Name)
+	f.Flags = text.Flags
+	if text.Frame != nil {
+		f.Frame = text.Frame.Raw
+	}
+
+	var ins []*ast.Instr
+	labels := map[int][]label{}
+	for _, stmt := range text.Body {
+		switch s := stmt.(type) {
+		case *ast.Label:
+			labels[len(ins)] = append(labels[len(ins)], label{s.Name.Text, s.Pos().Line})
+		case *ast.Instr:
+			switch strings.ToUpper(s.Mnemonic.Text) {
+			case "FUNCDATA", "PCDATA", "PCALIGN", "PCALIGNMAX":
+				continue
+			}
+			ins = append(ins, s)
+		default:
+			return f, fmt.Errorf("line %d: unexpected statement %T", stmt.Pos().Line, stmt)
+		}
+	}
+	if len(ins) == 0 {
+		return f, fmt.Errorf("%s has no executable instructions", f.Name)
+	}
+	starts, targets, err := partitionBlocks(&f, goarch, ins, labels)
+	if err != nil {
+		return f, err
+	}
+	f.Entry = f.Blocks[0].ID
+	buildBlockEdges(&f, goarch, ins, starts, targets)
 	return f, nil
 }
 
@@ -354,6 +370,7 @@ type replacement struct {
 	text  string
 }
 
+// normalizedCondition 将简单 `#if 0/1` 或 `#if [!]defined(NAME)` 规整为 `#ifdef`/`#ifndef` 形式。
 func normalizedCondition(args []token.Token, absentName string) (string, bool) {
 	if len(args) == 1 {
 		switch args[0].Text {
@@ -374,11 +391,7 @@ func normalizedCondition(args []token.Token, absentName string) (string, bool) {
 	return "", false
 }
 
-// The SDK resolves includes from the host filesystem as it preprocesses.
-// Scan its own logical token lines before enabling expansion. A # token is
-// allowed only as an original directive at the start of a logical line,
-// never in a macro body or argument. The sole allowed header is the SDK's
-// built-in textflag.h, which the pinned version handles without filesystem I/O.
+// safePreprocessor 启用预处理展开前按白名单校验所有 `#` 指令，仅放行内置 `textflag.h` 与简单条件宏。
 func safePreprocessor(src string, file string, out *result) (string, bool) {
 	tokens := lexer.Tokenize(src)
 	identifiers := map[string]bool{}
@@ -463,6 +476,7 @@ func safePreprocessor(src string, file string, out *result) (string, bool) {
 	return rewritten.String(), true
 }
 
+// extract 对单个汇编文件内容做白名单预处理、AST 解析并逐函数构建 CFG。
 func (out *result) extract(file, goarch string, data []byte) {
 	source, ok := safePreprocessor(string(data), file, out)
 	if !ok {
@@ -484,9 +498,7 @@ func (out *result) extract(file, goarch string, data []byte) {
 		out.addDiagnostic(file, line, "parse-error", err.Error())
 		badLines = append(badLines, line)
 	}
-	// In an ordinary file with only the built-in header, a malformed
-	// instruction in one TEXT cannot change how another TEXT is parsed.
-	// Failed macros or conditional directives can change all later tokens.
+	// 无宏定义且仅含内置头文件时，单个 TEXT 内指令报错不影响其他 TEXT 独立提取。
 	if len(errors) != 0 {
 		if slices.Contains(badLines, 0) || tree == nil {
 			return
@@ -542,6 +554,7 @@ func (out *result) extract(file, goarch string, data []byte) {
 	}
 }
 
+// displayPath 优先返回相对于项目根目录的 POSIX 路径，位于根外时返回规范化原路径。
 func displayPath(root, path string) string {
 	if root != "" {
 		if rel, err := filepath.Rel(root, path); err == nil && filepath.IsLocal(rel) {
@@ -551,6 +564,7 @@ func displayPath(root, path string) string {
 	return filepath.ToSlash(path)
 }
 
+// selectedPath 校验输入 `.s` 文件路径不越出 `-root` 且不穿越符号链接，返回规范化绝对路径。
 func selectedPath(root, path string) (string, error) {
 	if root != "" && !filepath.IsAbs(path) {
 		if !filepath.IsLocal(path) {
@@ -575,6 +589,7 @@ func selectedPath(root, path string) (string, error) {
 	return absolute, nil
 }
 
+// readSelected 核对目标为普通文件且打开前后 inode 一致后再读入字节内容，防范 TOCTOU 替换。
 func readSelected(path string) ([]byte, error) {
 	expected, err := os.Lstat(path)
 	if err != nil {
@@ -598,6 +613,7 @@ func readSelected(path string) ([]byte, error) {
 	return io.ReadAll(f)
 }
 
+// process 遍历指定架构的选中 `.s` 文件，完成去重、哈希一致性核验与 CFG 提取。
 func (out *result) process(root, goarch string, paths []string, files map[string]bool) {
 	seen := map[string]bool{}
 	for _, input := range paths {
@@ -634,6 +650,7 @@ func (out *result) process(root, goarch string, paths []string, files map[string
 	}
 }
 
+// run 解析命令行参数、提取选定架构汇编 CFG 与 Go 宿主信息并向 stdout 输出格式化 JSON。
 func run() error {
 	var amd64, arm64 pathFlags
 	flag.Var(&amd64, "amd64", "selected Linux/amd64 Go Plan 9 .s file (repeatable)")
@@ -694,6 +711,7 @@ func run() error {
 	return encoder.Encode(out)
 }
 
+// main 为提取器程序入口，出错时写 stderr 并以退出码 1 结束。
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

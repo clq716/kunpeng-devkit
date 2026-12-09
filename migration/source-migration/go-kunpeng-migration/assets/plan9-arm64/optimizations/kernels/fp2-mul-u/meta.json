@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "fp2-mul-u",
+  "operator_id": "fp2-mul-u",
+  "go_sig": "func Fp2MulU(c, a, p []uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-negate-via-p-minus-x-zero-input-yields-p-not-zero",
+    "do-not-drop-self-add-carry-in-doubling-conditional-subtract",
+    "do-not-add-modulus-back-when-double-carry-was-set",
+    "do-not-branch-on-secret-borrow-use-masked-correction",
+    "do-not-overwrite-source-coordinate-before-it-is-final-read-c-and-a-disjoint",
+    "do-not-pass-untouched-coordinate-through-arithmetic-copy-limbwise-only",
+    "do-not-reference-global-modulus-symbols-pass-p-as-parameter",
+    "store-slot-macro-typos-corrupt-one-coordinate-silently",
+    "register-bank-mismatch-in-subtract-from-zero-idiom-track-result-bank",
+    "single-canonical-build-tag-gates-assembly-path"
+  ],
+  "compiler": "c2plan9"
+}

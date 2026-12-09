@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Sniff upstream C/C++ generator sources for amd64 Plan 9 assembly files.
+"""嗅探 amd64 Plan 9 汇编文件的上游 C/C++ 生成源码线索。
 
-Detects origins such as c2goasm, asm2plan9s, clang/gcc -S build rules, and
-`//go:build ignore` C source files inside the same or sibling generator dirs,
-classifying candidates as portable-c, x86-intrinsic-c, or inline-asm-c.
-
-Python 3.9+ compatible, stdlib only, read-only on target projects.
+扫描汇编头注释、同级/父级构建规则与 `//go:build ignore` C 源码，识别 c2goasm、
+asm2plan9s、clang/gcc -S 等来源，并将候选 C 文件归类为 portable-c、x86-intrinsic-c
+或 inline-asm-c，供后续按符号直接适配到 `c2plan9.py`。只读，纯标准库，Python 3.9+。
 """
 
 from __future__ import annotations
@@ -15,24 +13,15 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-try:
-    from migration_workspace import EXCLUDED_DIRS, list_git_tracked_relpaths
-except ImportError:
-    EXCLUDED_DIRS = frozenset({
-        ".git", ".svn", ".hg", ".idea", ".vscode", ".vs", ".zcode", ".opencode",
-        ".claude", ".cursor", ".codex", ".continue", ".trae", ".gemini", ".dsh",
-        "node_modules", ".venv", "venv", "__pycache__", ".cache",
-    })
-
-    def list_git_tracked_relpaths(root: Path) -> Optional[List[str]]:
-        return None
+from migration_workspace import EXCLUDED_DIRS, list_git_tracked_relpaths  # noqa: E402
+from script_common import extract_build_tags  # noqa: E402
 
 C_SUFFIXES = (".c", ".cc", ".cpp", ".cxx")
 COMMON_GEN_SUBDIRS = ("_c", "c", "csrc", "src", "asm", "gen", "_gen", "_src")
@@ -57,10 +46,13 @@ _C_FUNC_DEF_RE = re.compile(
     r"[A-Za-z_][A-Za-z0-9_*\s]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^;{}]*)\)\s*\{"
 )
 _C_KEYWORDS = frozenset({"if", "for", "while", "switch", "return", "sizeof", "typeof", "else", "_Static_assert"})
+_GEN_TOOLS = ("c2goasm", "asm2plan9s", "clang", "gcc")
 
 
 def _strip_c_comments_keep_lines(text: str) -> str:
+    """剔除 C 源码中的单行与块注释但保留原换行数，保证行号统计准确且不误伤字符串字面量。"""
     def _repl(match: re.Match) -> str:
+        """将命中的注释替换成等量换行符，字符串原样保留。"""
         tok = match.group(0)
         if tok.startswith(("//", "/*")):
             return "\n" * tok.count("\n")
@@ -70,16 +62,19 @@ def _strip_c_comments_keep_lines(text: str) -> str:
 
 
 def _normalize_sym(name: str) -> str:
+    """去除汇编符号前缀与 x86 架构/ISA 后缀并转小写，用于跨语言模糊匹配。"""
     s = name.lstrip("·").split("(", 1)[0].strip()
     s = _ARCH_SUFFIX_RE.sub("", s) or s
     return s.lower()
 
 
 def _is_rel_skipped(rel: str) -> bool:
+    """判断相对路径是否位于需跳过的目录（vendor/testdata/排除目录等）下。"""
     return any(part in SKIP_DIRS for part in Path(rel).parts)
 
 
 def _is_dir_skipped(directory: Path, root_res: Path) -> bool:
+    """判断目标目录是否在项目根外或命中跳过目录集合。"""
     try:
         rel_parts = directory.resolve().relative_to(root_res).parts
     except ValueError:
@@ -92,6 +87,7 @@ def _dir_has_cgo(
     root_res: Optional[Path] = None,
     tracked_set: Optional[Set[str]] = None,
 ) -> bool:
+    """检查目录内非测试 Go 文件是否包含 CGO 引用，避免将活跃 CGO C 文件误判为 Plan 9 生成源。"""
     if not directory.is_dir():
         return False
     for gp in sorted(directory.glob("*.go")):
@@ -111,16 +107,12 @@ def _dir_has_cgo(
 
 
 def _has_ignore_build_tag(text: str) -> bool:
-    for line in text.splitlines()[:25]:
-        s = line.strip()
-        if s.startswith("//go:build") and "ignore" in s:
-            return True
-        if s.startswith("// +build") and "ignore" in s:
-            return True
-    return False
+    """判断源码头部构建约束是否包含 `ignore` 标记（绕过长许可头限制）。"""
+    return any("ignore" in tag for tag in extract_build_tags(text))
 
 
 def _classify_c_source(text: str) -> Tuple[str, bool, bool]:
+    """将候选 C 源码分类为 inline-asm-c / x86-intrinsic-c / portable-c。"""
     stripped = _strip_c_comments_keep_lines(text)
     has_inline = bool(_INLINE_ASM_RE.search(stripped))
     has_x86 = bool(_X86_INTRINSIC_HDR_RE.search(stripped) or _X86_INTRINSIC_TOK_RE.search(stripped))
@@ -132,6 +124,7 @@ def _classify_c_source(text: str) -> Tuple[str, bool, bool]:
 
 
 def _extract_c_functions(text: str) -> List[Dict[str, Any]]:
+    """提取 C 源码顶层函数定义（函数名、行号、static 标志与精简签名）。"""
     stripped = _strip_c_comments_keep_lines(text)
     funcs: List[Dict[str, Any]] = []
     seen: Set[Tuple[str, int]] = set()
@@ -140,7 +133,7 @@ def _extract_c_functions(text: str) -> List[Dict[str, Any]]:
         fname = m.group(2)
         if fname in _C_KEYWORDS:
             continue
-        # Ensure we are at top level (brace depth 0 before match)
+        # 仅采集花括号深度为 0 的顶层定义，避免误匹配函数体内的控制结构。
         pre = stripped[: m.start()]
         if pre.count("{") != pre.count("}"):
             continue
@@ -158,20 +151,99 @@ def _extract_c_functions(text: str) -> List[Dict[str, Any]]:
     return funcs
 
 
+def _find_gen_tool(line_lower: str) -> str:
+    """以词边界匹配生成工具名，避免将普通标识符子串误判为编译器名称。"""
+    for tname in _GEN_TOOLS:
+        if re.search(rf"\b{re.escape(tname)}\b", line_lower):
+            return tname
+    return ""
+
+
+def _scan_asm_header_clues(
+    asm_path: Path,
+    asm_text: str,
+    record_ref: Callable[[str, Path, str, str], None],
+    evidence: List[str],
+) -> str:
+    """扫描 `.s` 文件前 40 行注释中的生成器工具线索与显式 C 文件引用。"""
+    tool = ""
+    for idx, line in enumerate(asm_text.splitlines()[:40], start=1):
+        low = line.lower()
+        found_tool = _find_gen_tool(low)
+        if found_tool and not tool:
+            tool = found_tool
+        has_origin_kw = bool(found_tool) or any(k in low for k in ("generated from", "compiled from", "source:"))
+        refs = _C_REF_RE.findall(line)
+        if has_origin_kw or refs:
+            if has_origin_kw:
+                evidence.append(f"{asm_path.name}:{idx}: {line.strip()}")
+            for r in refs:
+                record_ref(r, asm_path.parent, f"{asm_path.name}:{idx}", found_tool)
+    return tool
+
+
+def _scan_build_file_clues(
+    project_root: Path,
+    root_res: Path,
+    asm_path: Path,
+    tracked_set: Optional[Set[str]],
+    tool: str,
+    record_ref: Callable[[str, Path, str, str], None],
+    evidence: List[str],
+) -> str:
+    """扫描同级与父级目录中的 Makefile、脚本与 `//go:generate` 指令以发现生成规则。"""
+    scan_dirs = [asm_path.parent]
+    if asm_path.parent != project_root and asm_path.parent.parent.is_dir():
+        scan_dirs.append(asm_path.parent.parent)
+
+    for sdir in scan_dirs:
+        if _is_dir_skipped(sdir, root_res):
+            continue
+        for entry in sorted(sdir.iterdir()):
+            if not entry.is_file() or entry.is_symlink():
+                continue
+            try:
+                rel_src = entry.resolve().relative_to(root_res).as_posix()
+            except ValueError:
+                continue
+            if _is_rel_skipped(rel_src) or (tracked_set is not None and rel_src not in tracked_set):
+                continue
+            ename = entry.name
+            is_build = ename in ("Makefile", "makefile", "GNUmakefile") or entry.suffix in (".mk", ".sh")
+            is_go = entry.suffix == ".go" and not ename.endswith("_test.go")
+            if not (is_build or is_go):
+                continue
+            txt = entry.read_text(encoding="utf-8", errors="ignore")
+            for idx, line in enumerate(txt.splitlines(), start=1):
+                if is_go and not line.lstrip().startswith("//go:generate"):
+                    continue
+                low = line.lower()
+                clue_tool = _find_gen_tool(low)
+                refs = _C_REF_RE.findall(line)
+                if not clue_tool or not (refs or "c2goasm" in low or "asm2plan9s" in low):
+                    continue
+                if clue_tool in ("c2goasm", "asm2plan9s") or tool == "":
+                    tool = clue_tool
+                evidence.append(f"{rel_src}:{idx}: {line.strip()}")
+                for r in refs:
+                    record_ref(r, sdir, f"{rel_src}:{idx}", clue_tool)
+    return tool
+
+
 def _scan_origin_clues(
     project_root: Path,
     asm_path: Path,
     asm_text: str,
     tracked_set: Optional[Set[str]] = None,
 ) -> Tuple[str, List[str], List[Dict[str, Any]]]:
-    """Scan .s header comments and sibling build/generate files for C generator clues."""
+    """综合 `.s` 头注释与周边构建脚本，返回 `(生成器工具, 证据行, 显式 C 引用列表)`。"""
     root_res = project_root.resolve()
-    tool = ""
     evidence: List[str] = []
     explicit_refs: List[Dict[str, Any]] = []
     seen_refs: Set[str] = set()
 
     def _record_ref(ref_str: str, base_dir: Path, src_label: str, clue_tool: str) -> None:
+        """解析候选 C 文件相对引用，在项目根范围内去重登记。"""
         raw = ref_str.strip()
         if not raw or raw.startswith("/"):
             return
@@ -190,67 +262,8 @@ def _scan_origin_clues(
                 explicit_refs.append({"rel": rel, "path": resolved, "via": src_label, "tool": clue_tool})
                 break
 
-    header_lines = asm_text.splitlines()[:40]
-    for idx, line in enumerate(header_lines, start=1):
-        low = line.lower()
-        found_tool = ""
-        for tname in ("c2goasm", "asm2plan9s", "clang", "gcc"):
-            if tname in low:
-                found_tool = tname
-                break
-        if found_tool and not tool:
-            tool = found_tool
-        has_origin_kw = any(k in low for k in ("c2goasm", "asm2plan9s", "generated from", "compiled from", "source:", "clang", "gcc"))
-        refs = _C_REF_RE.findall(line)
-        if has_origin_kw or refs:
-            if has_origin_kw:
-                evidence.append(f"{asm_path.name}:{idx}: {line.strip()}")
-            for r in refs:
-                _record_ref(r, asm_path.parent, f"{asm_path.name}:{idx}", found_tool)
-
-    # Check Makefiles, shell scripts, and //go:generate lines in asm dir & parent dir
-    scan_dirs = [asm_path.parent]
-    if asm_path.parent != project_root and asm_path.parent.parent.is_dir():
-        scan_dirs.append(asm_path.parent.parent)
-
-    for sdir in scan_dirs:
-        if _is_dir_skipped(sdir, root_res):
-            continue
-        for entry in sorted(sdir.iterdir()):
-            if not entry.is_file() or entry.is_symlink():
-                continue
-            try:
-                rel_src = entry.resolve().relative_to(root_res).as_posix()
-            except ValueError:
-                continue
-            if _is_rel_skipped(rel_src):
-                continue
-            if tracked_set is not None and rel_src not in tracked_set:
-                continue
-            ename = entry.name
-            is_build = ename in ("Makefile", "makefile", "GNUmakefile") or entry.suffix in (".mk", ".sh")
-            is_go = entry.suffix == ".go" and not ename.endswith("_test.go")
-            if not (is_build or is_go):
-                continue
-            txt = entry.read_text(encoding="utf-8", errors="ignore")
-            for idx, line in enumerate(txt.splitlines(), start=1):
-                if is_go and not line.lstrip().startswith("//go:generate"):
-                    continue
-                low = line.lower()
-                clue_tool = ""
-                for tname in ("c2goasm", "asm2plan9s", "clang", "gcc"):
-                    if re.search(rf"\b{tname}\b", low):
-                        clue_tool = tname
-                        break
-                refs = _C_REF_RE.findall(line)
-                if not clue_tool or not (refs or "c2goasm" in low or "asm2plan9s" in low):
-                    continue
-                if clue_tool in ("c2goasm", "asm2plan9s") or tool == "":
-                    tool = clue_tool
-                evidence.append(f"{rel_src}:{idx}: {line.strip()}")
-                for r in refs:
-                    _record_ref(r, sdir, f"{rel_src}:{idx}", clue_tool)
-
+    tool = _scan_asm_header_clues(asm_path, asm_text, _record_ref, evidence)
+    tool = _scan_build_file_clues(project_root, root_res, asm_path, tracked_set, tool, _record_ref, evidence)
     return tool, evidence, explicit_refs
 
 
@@ -260,6 +273,7 @@ def _collect_candidate_files(
     explicit_refs: List[Dict[str, Any]],
     tracked_set: Optional[Set[str]] = None,
 ) -> Dict[str, Dict[str, Any]]:
+    """合并显式引用与常见生成器子目录中的候选 C/C++ 文件，并过滤 CGO 包内的活跃 C 文件。"""
     candidates: Dict[str, Dict[str, Any]] = {}
     root_res = project_root.resolve()
 
@@ -297,13 +311,11 @@ def _collect_candidate_files(
                 rel = cp.resolve().relative_to(root_res).as_posix()
             except ValueError:
                 continue
-            if _is_rel_skipped(rel) or (tracked_set is not None and rel not in tracked_set):
-                continue
-            if rel in candidates:
+            if _is_rel_skipped(rel) or (tracked_set is not None and rel not in tracked_set) or rel in candidates:
                 continue
             txt = cp.read_text(encoding="utf-8", errors="ignore")
             is_ignored = _has_ignore_build_tag(txt)
-            # In CGO packages, only treat //go:build ignore files (not active CGO C files) as Plan 9 origins
+            # 在 CGO 包内，只有带 //go:build ignore 的 C 文件才可能是 Plan 9 汇编的离线生成源。
             if has_cgo and not is_ignored:
                 continue
             candidates[rel] = {
@@ -315,27 +327,10 @@ def _collect_candidate_files(
     return candidates
 
 
-def sniff_asm_upstream_c(
-    project_root: Path,
-    asm_rel: str,
-    text_symbols: Optional[List[str]] = None,
-) -> Dict[str, Any]:
-    """Sniff upstream C/C++ generator files for a Plan 9 amd64 .s file."""
-    root = project_root.resolve()
-    asm_path = Path(asm_rel) if Path(asm_rel).is_absolute() else (root / asm_rel)
-    asm_path = asm_path.resolve()
-    if not asm_path.is_file():
-        raise FileNotFoundError(f"Assembly file not found: {asm_path}")
-
-    asm_text = asm_path.read_text(encoding="utf-8", errors="ignore")
-    if text_symbols is None:
-        text_symbols = _TEXT_SYM_RE.findall(asm_text)
-
-    tracked = list_git_tracked_relpaths(root)
-    tracked_set: Optional[Set[str]] = set(tracked) if tracked is not None else None
-    tool, evidence, explicit_refs = _scan_origin_clues(root, asm_path, asm_text, tracked_set=tracked_set)
-    raw_cands = _collect_candidate_files(root, asm_path, explicit_refs, tracked_set=tracked_set)
-
+def _parse_c_candidates(
+    raw_cands: Dict[str, Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[Tuple[Dict[str, Any], Dict[str, Any]]]]:
+    """解析全部候选 C 文件的类型与函数列表，返回 `(候选记录列表, (候选, 函数) 查找表)`。"""
     parsed_cands: List[Dict[str, Any]] = []
     fn_lookup: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
     for rel in sorted(raw_cands):
@@ -343,13 +338,12 @@ def sniff_asm_upstream_c(
         txt = info["path"].read_text(encoding="utf-8", errors="ignore")
         kind, has_x86, has_inline = _classify_c_source(txt)
         funcs = _extract_c_functions(txt)
-        is_ignored = _has_ignore_build_tag(txt)
         cand_rec = {
             "file": rel,
             "kind": kind,
             "has_x86_intrinsics": has_x86,
             "has_inline_asm": has_inline,
-            "has_ignore_tag": is_ignored,
+            "has_ignore_tag": _has_ignore_build_tag(txt),
             "explicit_ref": info["explicit_ref"],
             "via": info["via"],
             "functions": funcs,
@@ -357,7 +351,15 @@ def sniff_asm_upstream_c(
         parsed_cands.append(cand_rec)
         for fn in funcs:
             fn_lookup.append((cand_rec, fn))
+    return parsed_cands, fn_lookup
 
+
+def _match_symbols_to_c(
+    text_symbols: List[str],
+    fn_lookup: List[Tuple[Dict[str, Any], Dict[str, Any]]],
+    evidence: List[str],
+) -> Dict[str, Dict[str, Any]]:
+    """按精确/归一化/紧凑名打分为每个汇编 TEXT 符号选出置信度最高的候选 C 函数。"""
     symbol_matches: Dict[str, Dict[str, Any]] = {}
     for sym in text_symbols:
         clean_sym = sym.lstrip("·")
@@ -400,8 +402,31 @@ def sniff_asm_upstream_c(
                 best = (score, cand_match)
         if best is not None:
             symbol_matches[sym] = best[1]
+    return symbol_matches
 
-    # Only keep candidates that are explicitly referenced, matched a symbol, or carry ignore/generator markers
+
+def sniff_asm_upstream_c(
+    project_root: Path,
+    asm_rel: str,
+    text_symbols: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """为指定 amd64 Plan 9 `.s` 文件嗅探上游 C/C++ 生成源码并按符号返回匹配置信度。"""
+    root = project_root.resolve()
+    asm_path = (Path(asm_rel) if Path(asm_rel).is_absolute() else (root / asm_rel)).resolve()
+    if not asm_path.is_file():
+        raise FileNotFoundError(f"Assembly file not found: {asm_path}")
+
+    asm_text = asm_path.read_text(encoding="utf-8", errors="ignore")
+    if text_symbols is None:
+        text_symbols = _TEXT_SYM_RE.findall(asm_text)
+
+    tracked = list_git_tracked_relpaths(root)
+    tracked_set: Optional[Set[str]] = set(tracked) if tracked is not None else None
+    tool, evidence, explicit_refs = _scan_origin_clues(root, asm_path, asm_text, tracked_set=tracked_set)
+    raw_cands = _collect_candidate_files(root, asm_path, explicit_refs, tracked_set=tracked_set)
+    parsed_cands, fn_lookup = _parse_c_candidates(raw_cands)
+    symbol_matches = _match_symbols_to_c(text_symbols, fn_lookup, evidence)
+
     matched_files = {m["file"] for m in symbol_matches.values()}
     filtered_cands = [
         c for c in parsed_cands
@@ -421,11 +446,11 @@ def sniff_asm_upstream_c(
 
 
 def main() -> int:
+    """命令行入口：解析项目与目标 `.s` 路径并输出 JSON 嗅探结果。"""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--project-root", required=True, type=Path, help="Project root directory")
     ap.add_argument("--asm", required=True, help="Target amd64 .s path (relative to project-root or absolute)")
     ap.add_argument("--symbol", action="append", default=[], help="Optional TEXT symbol filter (repeatable)")
-    ap.add_argument("--json", action="store_true", help="Emit JSON output (default)")
     args = ap.parse_args()
 
     try:

@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-modadd-fixed",
+  "aliases": [],
+  "title": "Fixed-width wrapper skeleton over the semi-reduced prime-field modular add: one compile-time binding per limb count and caller-owned doubled-modulus constant, fully unrolled into one straight-line carry chain",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/fpfield-modadd-fixed",
+  "playbook_ref": "optimizations/playbooks/fpfield-modadd-2p.md",
+  "semantic_contract": {
+    "operation": "fpfield-modadd-fixed-width",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "caller-fixed-capacity",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "fixed-width-modular-sum-semi-reduced"
+  },
+  "go_sig": "func FpfieldModaddFixed(z, x, y, p2 []uint64, nlimbs int)",
+  "match_rules": {
+    "name_tokens": [
+      "addp503",
+      "addp751",
+      "addp434",
+      "addp511",
+      "addp610"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [
+      "addp[0-9]{3,4}"
+    ],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "adlp",
+      "adlsub",
+      "subp",
+      "mulp",
+      "sqrp",
+      "rdcp",
+      "vadd",
+      "hadd"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "width=8-limbs",
+      "width=12-limbs",
+      "custom-macro-width",
+      "no-correction-path-x-plus-y-below-2p",
+      "correction-path-x-plus-y-at-or-above-2p",
+      "exact-2p-sum-reduces-to-zero",
+      "max-inputs-x-eq-y-eq-2p-minus-1-full-carry-ripple",
+      "z-aliases-x-in-place",
+      "input-not-semi-reduced-out-of-contract"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

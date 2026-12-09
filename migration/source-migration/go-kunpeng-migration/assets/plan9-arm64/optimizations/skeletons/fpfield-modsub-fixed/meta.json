@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-modsub-fixed",
+  "operator_id": "fpfield-modsub-fixed",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "prime-field-arithmetic",
+    "semi-reduced-mod-sub",
+    "serial-borrow-chain",
+    "fixed-width-specialization",
+    "constant-time-masked-correction"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-serial-borrow-chain",
+    "do-not-copy-paste-per-width-chain-bodies",
+    "do-not-bake-modulus-constants-into-generic-skeleton",
+    "isogeny-protocol-broken-2022-reuse-field-arithmetic-layer-only"
+  ],
+  "min_effective_bytes": 32,
+  "verified_920b_tiers": [],
+  "solves_hazards": [
+    "borrow-derived all-ones mask keeps the doubled-modulus add-back branch-free and constant-time",
+    "caller-owned limb buffers keep field hot paths allocation-free",
+    "modulus passed as an n-limb constant array instead of global symbol references from hand-written subtract sequences",
+    "single canonical build tag gates the assembly path so it cannot drift from the pure-Go fallback"
+  ],
+  "compiler": "c2plan9"
+}

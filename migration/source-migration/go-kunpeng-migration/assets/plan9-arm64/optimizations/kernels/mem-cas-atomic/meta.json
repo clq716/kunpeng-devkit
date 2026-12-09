@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "mem-cas-atomic",
+  "operator_id": "mem-cas-atomic",
+  "go_sig": "func CompareAndSwapU64(cell *[1]uint64, old, new uint64) uint64",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/mem_ops.h"
+  ],
+  "anti_patterns": [
+    "no SIMD/SVE tier for single-word atomic RMW: compare-and-swap needs acquire-release ordering on one address and vector lanes have no atomic pair",
+    "never replace the exclusive pair with a plain load-compare-store fast path; that reintroduces the lost-update race the atomic closes",
+    "no memory access may be inserted between the exclusive load and the exclusive store; abandon the sequence with clrex on the failure exit",
+    "do not hoist the exclusive load out of the retry loop; each retry must re-read the cell",
+    "assume natural alignment is mandatory: x86 tolerates unaligned LOCK CMPXCHG, ARM64 exclusive accesses fault",
+    "in hand-written Plan 9 stubs, NOSPLIT|NOFRAME with a zero frame is only valid when no callee-save register (BP) is used; a BP-clobbering stub must declare a nonzero frame or go vet rejects it",
+    "CAS alone does not guard ABA reuse; callers needing ABA safety add a version tag or epoch, not a second CAS"
+  ],
+  "width_parameterization": {
+    "widths": [
+      32,
+      64
+    ],
+    "shared_macro": "KP_CAS_DEFINE_WIDTH",
+    "u32_promotion": "promote kp_cas_u32_impl via a non-static wrapper and meta go_sig func CompareAndSwapU32(cell *[1]uint32, old, new uint32) uint32; keep one non-static entry per compiled contract"
+  },
+  "compiler": "c2plan9"
+}

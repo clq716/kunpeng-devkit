@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "bigint-add-carry",
+  "aliases": [],
+  "title": "Wide addition over 64-bit limbs with a serial carry chain, z = x + y + carry, returning the carry out of the top limb (variable-length wide-add family)",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bigint-add-carry",
+  "playbook_ref": "optimizations/playbooks/bigint-add-carry.md",
+  "semantic_contract": {
+    "operation": "bigint-add-carry",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "shorter-of-all-three",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "wide-sum-plus-carry"
+  },
+  "go_sig": "func BigintAddCarry(z, x, y []uint64, carry uint64) uint64",
+  "match_rules": {
+    "name_tokens": [
+      "addvv",
+      "addcarry",
+      "carryadd",
+      "wideadd"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "addmul",
+      "mulvv",
+      "subvv",
+      "subcarry",
+      "montgomery",
+      "adlp",
+      "addp"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n=0",
+      "n=1",
+      "carry-in=1",
+      "carry-ripple-full-length-all-ones",
+      "max-plus-max-single-limb-overflow",
+      "all-zero-inputs",
+      "top-carry-discarded-mod-2^64n",
+      "z-aliases-x-in-place",
+      "z-aliases-y-in-place",
+      "x-y-commutativity",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

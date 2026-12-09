@@ -1,0 +1,25 @@
+{
+ "schema_version": 1,
+ "id": "sm3-block-compress",
+ "operator_id": "sm3-block-compress",
+ "go_sig": "func blockSM3NI(h []uint32, p []byte, t []uint32) uint64",
+ "default_tier": "scalar",
+ "default_tier_order": [
+  "scalar"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": []
+  }
+ },
+ "uses_atoms": [],
+ "anti_patterns": [],
+ "compiler": "c2plan9",
+ "notes": [
+  "scalar-only tier: the source arm64 asm blockSM3NI uses the ARMv8 SM3 crypto-extension instructions (SM3SS1, SM3TT1A/SM3TT1B, SM3TT2A/SM3TT2B, SM3PARTW1/SM3PARTW2), which need the +sm3 architecture feature; gate2 baseline profiles (-march=armv8-a and -march=armv8-a+crc+crypto+dotprod+sve) exclude +sm3, so no compilable NI tier is shipped.",
+  "the SM3-extension quad-lane path is documented in the playbook (optimizations/playbooks/sm3-block-compress.md) and in atoms/isa-mapping.csv rows M15-M21 for run-time hwcap-gated use.",
+  "the source asm uses NI but the algorithm contract is the standard SM3 (GB/T 32905-2016): the scalar tier must reproduce blockGeneric bit-for-bit, including the optional pre-rotated per-round T table (source passes &_K[0] as t)."
+ ]
+}

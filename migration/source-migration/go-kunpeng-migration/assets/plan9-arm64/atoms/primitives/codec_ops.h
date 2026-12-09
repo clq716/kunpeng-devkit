@@ -174,4 +174,24 @@ static inline uint8x16_t kp_bitunpack_nibble_u8_neon(const uint8_t *src8) {
 }
 #endif
 
+
+/* ---- Little-endian byte-stream stores (LZ block headers: length & offset fields) ---- */
+static inline void kp_put_le16_scalar(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static inline void kp_put_le24_scalar(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+}
+
+static inline void kp_put_le32_scalar(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
 #endif /* KUNPENG_CODEC_OPS_H */

@@ -1,0 +1,35 @@
+{
+ "schema_version": 1,
+ "id": "vector-ramp-i32",
+ "operator_id": "vector-ramp-i32",
+ "go_sig": "func broadcastRangeInt32(dst []int32, base int32)",
+ "default_tier": "scalar",
+ "default_tier_order": [
+  "scalar",
+  "neon"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": []
+  },
+  "neon": {
+   "src": "neon.c",
+   "march": "armv8-a+simd",
+   "requires": []
+  }
+ },
+ "entry_scalar": "kp_ramp_i32_scalar",
+ "entry_neon": "kp_ramp_i32_neon",
+ "scalar_variant": "per-index uint32 internal add reproducing 32-bit wrap",
+ "neon_variant": "8 int32 per iteration: index table {0..7} + base broadcast, step 8 carried",
+ "notes": [
+  "wraparound on overflow is part of the contract (Go semantics)",
+  "neon carried vector steps by 8, faithful to the source asm Y0 + [8..] pattern",
+  "tail 1..7 elements scalar; n=0 writes nothing"
+ ],
+ "uses_atoms": [],
+ "anti_patterns": [],
+ "compiler": "c2plan9"
+}

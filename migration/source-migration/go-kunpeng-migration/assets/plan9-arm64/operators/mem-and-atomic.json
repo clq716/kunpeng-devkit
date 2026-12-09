@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "id": "mem-and-atomic",
+  "aliases": [
+    "atomic-and",
+    "word-and",
+    "fetch-and"
+  ],
+  "title": "mem-and-atomic",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/mem-and-atomic",
+  "playbook_ref": "optimizations/playbooks/mem-and-atomic.md",
+  "semantic_contract": {
+    "operation": "atomic-fetch-and (mask-clear RMW)",
+    "widths": [32, 64],
+    "return": "previous-value",
+    "effect": "mem-and-mask-clears-masked-bits-preserves-others",
+    "ordering": "acquire-release",
+    "alignment": "natural-word-alignment-mandatory"
+  },
+  "go_sig": "func AndUint64(addr *uint64, val uint64)",
+  "match_rules": {
+    "name_tokens": [
+      "anduint64",
+      "anduint32",
+      "anduintptr",
+      "fetchandu64",
+      "fetchandu32",
+      "fetchandint64",
+      "fetchandint32",
+      "fetchanduintptr",
+      "atomicand",
+      "atomicfetchand",
+      "andandu64",
+      "andandu32",
+      "bitandu64",
+      "bitandu32"
+    ],
+    "require_all_tokens": [
+      ["fetchand", "u64"],
+      ["fetchand", "u32"],
+      ["fetchand", "i64"],
+      ["fetchand", "i32"],
+      ["fetchand", "uintptr"],
+      ["atomicand", "u64"],
+      ["atomicand", "u32"],
+      ["atomicand", "i64"],
+      ["atomicand", "i32"],
+      ["atomicand", "uintptr"],
+      ["atomicfetchand", "u64"],
+      ["atomicfetchand", "u32"],
+      ["andand", "u64"],
+      ["andand", "u32"],
+      ["bitand", "u64"],
+      ["bitand", "u32"]
+    ],
+    "exclude_name_tokens": [
+      "compareandswap",
+      "cmpswap",
+      "cmpxchg",
+      "cas",
+      "swap",
+      "exchange",
+      "add",
+      "sub",
+      "or",
+      "xor",
+      "not",
+      "rand",
+      "random",
+      "android",
+      "band",
+      "operand",
+      "thousand",
+      "pointer",
+      "object",
+      "interface"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "and-clears-only-masked-bits-others-preserved",
+      "returns-previous-value-fetch-and-semantics",
+      "mask-zero-clears-whole-word",
+      "mask-all-ones-is-read-only-no-op",
+      "boundary-values-0-and-all-ones",
+      "aligned-4B-u32-and-8B-u64",
+      "unaligned-addr-faults-on-arm64",
+      "spurious-store-failure-retry-reloads",
+      "abandoned-exit-clears-exclusive-monitor",
+      "ordering-both-paths-acquire-release",
+      "lse-path-mvn-complement-correctness",
+      "repeated-and-same-mask-idempotent"
+    ],
+    "guard_page_sensitive": false,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/mem_ops.h"
+  ]
+}

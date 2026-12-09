@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-mont-reduce",
+  "operator_id": "fpfield-mont-reduce",
+  "go_sig": "func FpfieldMontReduce(z, x, p []uint64, p0inv uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-serial-carry-chain",
+    "do-not-fold-sparse-modulus-limb-patterns-into-generic-loop",
+    "do-not-branch-on-secret-values-keep-reduction-branch-free",
+    "do-not-treat-output-as-canonical-semi-reduced-2p-contract-only",
+    "do-not-reuse-final-reduction-for-montgomery-wide-reduction",
+    "do-not-reference-global-symbols-in-leaf-reduction-routines",
+    "single-canonical-build-tag-for-pure-go-fallback",
+    "do-not-heap-allocate-in-field-hot-path-caller-owns-buffers",
+    "isogeny-protocol-broken-2022-reuse-field-arithmetic-layer-only"
+  ],
+  "compiler": "c2plan9"
+}

@@ -1,0 +1,42 @@
+{
+ "schema_version": 1,
+ "asset_id": "pixel-ycc2rgba-u8",
+ "type": "kernel",
+ "id": "pixel-ycc2rgba-u8",
+ "operator_id": "pixel-ycc2rgba-u8",
+ "entry_scalar": "kp_ycc2rgba_u8_scalar",
+ "entry_neon": "kp_ycc2rgba_u8_neon",
+ "go_signature": "func toRGBANEON(row []byte, y []byte, cb []byte, cr []byte)",
+ "go_sig": "func toRGBANEON(row []byte, y []byte, cb []byte, cr []byte)",
+ "default_tier": "neon",
+ "default_tier_order": [
+  "scalar",
+  "neon"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": [],
+   "no_vectorize": true
+  },
+  "neon": {
+   "src": "neon.c",
+   "march": "armv8-a+simd",
+   "requires": []
+  }
+ },
+ "uses_atoms": [],
+ "notes": [
+  "fixed-point 16-bit ycbcr to rgba",
+  "rounding = +0x8000 arithmetic shift right 16 equals SQSHRUN#16 for this input range",
+  "explicit clamp equals SQSHRUN+UQXTN saturation here",
+  "accumulator bound < 2^25 for the fixed constant set (max |acc| = 31460445, the B channel maximum; G channel minimum -8808212), so int32 lanes never overflow and the NEON port is bit-identical to scalar",
+  "alpha lane is constant 255; dst consumes 32 bytes per 8-pixel group"
+ ],
+ "anti_patterns": [
+  "do-not-subtract-the-128-chroma-bias-on-unsigned-lanes-unsigned-wraparound-corrupts-negative-chroma",
+  "do-not-use-the-unsigned-rounding-shift-uqshrun-on-a-possibly-negative-accumulator-the-g-channel-goes-negative-and-uqshrun-collapses-it-to-zero",
+  "do-not-reorder-r-g-b-register-lanes-at-the-vst4-store-register-list-order-is-the-per-pixel-byte-order"
+ ]
+}

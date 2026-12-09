@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "id": "poly1305-mac-update",
+  "aliases": [
+    "crypto-poly1305-mac-update"
+  ],
+  "title": "Streaming block update of a 130-bit polynomial message authentication code over the prime 2^130 - 5: h = ((h + m + 2^128) * r) mod 2^130 - 5 per full 16-byte block plus one zero-padded 0x01-terminated final partial block, state passed as a 5-limb uint64 pointer (accumulator h in limbs 0..2, pre-clamped key r in limbs 3..4)",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/poly1305-mac-update",
+  "playbook_ref": "optimizations/playbooks/poly1305-mac-update.md",
+  "semantic_contract": {
+    "operation": "poly1305-mac-update",
+    "prime": "2^130-5",
+    "state_limbs": 5,
+    "block_bytes": 16,
+    "access": "contiguous",
+    "alias": "msg-disjoint-from-state",
+    "effects": "in-place-state-update",
+    "constant_time": true,
+    "result": "partially-reduced-accumulator-h-lt-6x2^128"
+  },
+  "go_sig": "func Poly1305Update(state *[5]uint64, msg []byte)",
+  "match_rules": {
+    "name_tokens": [
+      "poly1305update",
+      "poly1305.update",
+      "poly1305updategeneric",
+      "poly1305.updategeneric",
+      "poly1305updatevx",
+      "poly1305.updatevx",
+      "poly1305macupdate",
+      "poly1305blockupdate",
+      "updategeneric"
+    ],
+    "require_all_tokens": [
+      [
+        "poly1305",
+        "update"
+      ]
+    ],
+    "regex_any": [],
+    "magic_constants": {},
+    "magic_constant_substrings": [
+      "0ffffffc"
+    ],
+    "exclude_name_tokens": [
+      "sum",
+      "verify",
+      "finalize",
+      "final",
+      "initialize",
+      "init",
+      "clone",
+      "ghash",
+      "chacha",
+      "polyval",
+      "siphash",
+      "vmac",
+      "umash"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0-state-unchanged",
+      "len=1-to-15-final-tail-0x01-terminator-at-bit-8xlen",
+      "len=16-exactly-one-full-block",
+      "len=17-full-block-plus-1-byte-tail",
+      "len=31-32-boundary",
+      "multi-block-streaming-split-full-blocks-call-then-tail-call",
+      "h2-at-entry-0-to-5-partially-reduced-contract",
+      "r-unclamped-is-out-of-contract-clamp-belongs-to-initialize",
+      "state-r-limbs-readonly-no-mutation",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/bitbuf_ops.h",
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

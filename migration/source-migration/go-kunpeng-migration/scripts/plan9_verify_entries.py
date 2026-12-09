@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
-"""Run functional checks on migrated entries and compare only installed operator variants."""
+"""Plan 9 算子候选入口的功能验证、同入口 ABBA 性能评测与报告生成器。
+
+支持五个子命令：
+- `scaffold`：从工作树克隆纯 Go 基线与各候选树，生成 `entries.json`；
+- `run`：按 `screen` 或 `final` 档位执行功能检查与成对轮转基准，产出 `results.json`；
+- `quick-verify`：单步串联 `scaffold` 与 `final` 自适应评测；
+- `merge`：合并多个并行 worker 的 `results.json`；
+- `feedback`：为落选候选生成定向调优诊断摘要。
+
+纯标准库，Python 3.9+。
+"""
 
 import argparse
 from collections import defaultdict
 import hashlib
 import json
 import math
-from pathlib import Path
 import os
+from pathlib import Path
 import re
 import shutil
 import statistics
@@ -17,11 +27,12 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
 
-try:
-    from migration_workspace import EXCLUDED_DIRS
-except ImportError:  # standalone use without the workspace helper on sys.path
-    EXCLUDED_DIRS = frozenset({".git", ".dsh", "__pycache__", "node_modules", ".venv", "venv"})
+from migration_workspace import EXCLUDED_DIRS  # noqa: E402
+from script_common import atomic_write_json, hash_file_sha256, run_process_group  # noqa: E402
 
 NAME = re.compile(r"[A-Za-z0-9_.-]+")
 TEST = re.compile(r"Test[A-Z0-9_]\w*(?:/[\w.-]+)*")
@@ -33,13 +44,27 @@ TIERS = ("scalar", "neon", "sve")
 SPEC_NAME = "entries.json"
 BASELINE_ID = "go-base"
 CANDIDATE_SUFFIXES = (".s", ".S", ".go")
+MODE_DEFAULTS = {
+    "screen": {"rounds": 3, "benchtime": "50ms", "budget": 30.0, "min_rounds": 2, "max_rounds": 20, "max_workloads": 6},
+    "final": {"rounds": 3, "benchtime": "50ms", "budget": 45.0, "min_rounds": 2, "max_rounds": 30, "max_workloads": 6},
+}
+CANDIDATE_MIGRATIONS = {"asm2arm", "c2plan9", "standard-kernel", "skeleton", "playbook", "synthesized", "avo"}
+TUNING_HINTS = (
+    "热字段进局部标量",
+    "64-bit tail64 续装",
+    "ctz 移出循环",
+    "核对 SVE VLA 尾循环与热循环内联/栈帧",
+    "单流 4/8B 打包写回",
+)
 
 
 def read(path):
+    """读取 UTF-8 JSON 文件并解析为 Python 对象。"""
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 def inside(root, name):
+    """将相对路径解析到 `root` 之内，若发生路径穿越则抛 ValueError。"""
     target = (root / name).resolve()
     if not target.is_relative_to(root.resolve()):
         raise ValueError(f"{name} escapes {root}")
@@ -47,19 +72,26 @@ def inside(root, name):
 
 
 def check(condition, message):
+    """校验前置不变量，条件不满足时抛出携带诊断信息的 ValueError。"""
     if not condition:
         raise ValueError(message)
 
 
 def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """计算文件的 SHA-256 十六进制摘要，复用公共分块哈希。"""
+    return hash_file_sha256(path)
 
 
 def load_variant(root, entry, row, baseline=False):
+    """解析并校验单个基线或候选变体配置（源码目录、构建标签、档位与路线）。"""
     tree = (root / row["tree"]).resolve(strict=True)
     package = inside(tree, entry["package_dir"])
     options = row.get("tags", [])
-    check(all(re.fullmatch(r"[A-Za-z0-9_.]+", s) for s in options), "Invalid Go build tag")
+    check(
+        isinstance(options, list)
+        and all(isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_.]+", s) for s in options),
+        "Invalid Go build tag",
+    )
     trace_tags = row.get("dispatch_tags", [])
     check(
         isinstance(trace_tags, list)
@@ -89,8 +121,8 @@ def load_variant(root, entry, row, baseline=False):
         in ("compatibility", "unapplied", "asm2arm", "c2plan9", "standard-kernel", "skeleton", "playbook", "synthesized", "avo"),
         "Specify a valid migration route",
     )
-    # Opt into same-entry performance comparison for assembly/generator candidates.
-    perf_route = row.get("migration") in ("asm2arm", "c2plan9", "standard-kernel", "skeleton", "playbook", "synthesized", "avo")
+    # 汇编/生成器路线默认启用同入口性能对比，除非显式声明 perf=false。
+    perf_route = row.get("migration") in CANDIDATE_MIGRATIONS
     variant["perf_opt_in"] = (row.get("perf") is True) or (perf_route and row.get("perf") is not False)
     if variant["perf_opt_in"]:
         check(not baseline, "The baseline row does not declare perf")
@@ -98,6 +130,7 @@ def load_variant(root, entry, row, baseline=False):
 
 
 def prepare(root, spec):
+    """校验 `entries.json` 规格并返回规整后的可执行入口任务列表。"""
     check(spec.get("schema_version") == 1, "Unsupported verification schema")
     entries = []
     seen = set()
@@ -140,6 +173,7 @@ def prepare(root, spec):
 
 
 def _build_env(extra_env=None, gocache=None):
+    """按需构造带共享 GOCACHE 与附加变量的环境变量字典；无覆写时返回 None 以沿用当前环境。"""
     if not extra_env and not gocache:
         return None
     env = dict(os.environ)
@@ -152,6 +186,7 @@ def _build_env(extra_env=None, gocache=None):
 
 
 def _infer_gocache(output_path):
+    """从输出路径向上探测工作区的 `build/gocache` 目录以便跨候选复用编译缓存。"""
     if not output_path:
         return None
     resolved = Path(output_path).resolve()
@@ -163,6 +198,7 @@ def _infer_gocache(output_path):
 
 
 def _pkg_source_digest(package_dir):
+    """计算包目录源码与最近祖先 `go.mod` 的 SHA-256 摘要，用作功能测试缓存键。"""
     h = hashlib.sha256()
     pkg_dir = Path(package_dir)
     for fn in sorted(os.listdir(pkg_dir)):
@@ -174,7 +210,7 @@ def _pkg_source_digest(package_dir):
             h.update(b"\0")
             h.update(p.read_bytes())
             h.update(b"\0")
-    # Include ancestor go.mod if present above the package inside the same worker tree
+    # 纳入同工作树中最近祖先 go.mod，避免依赖版本变化后误复用旧缓存。
     for parent in pkg_dir.parents:
         gm = parent / "go.mod"
         if gm.is_file():
@@ -185,6 +221,7 @@ def _pkg_source_digest(package_dir):
 
 
 def compile_test_binary(go, variant, flags, out_bin, log_path, extra_env=None, gocache=None, compiled_cache=None):
+    """编译单个变体的 `go test -c` 测试二进制并按 `(包目录, flags)` 缓存复用。"""
     key = (str(Path(variant["package"]).resolve()), tuple(flags))
     if compiled_cache is not None and key in compiled_cache:
         cached = compiled_cache[key]
@@ -203,12 +240,123 @@ def compile_test_binary(go, variant, flags, out_bin, log_path, extra_env=None, g
     return str(out_bin)
 
 
-def _run_test_bin(bin_path, package_dir, args, log_path, extra_env=None):
+def _run_test_bin(bin_path, package_dir, args, log_path, extra_env=None, timeout=None):
+    """以独立进程组运行已编译测试二进制并落盘日志；超时强杀整组并抛 ValueError。"""
     env = _build_env(extra_env=extra_env)
-    result = subprocess.run([str(bin_path), *args], cwd=package_dir, env=env, capture_output=True, text=True)
-    log_path.write_text(result.stdout + result.stderr, encoding="utf-8")
-    check(result.returncode == 0, f"compiled test failed; see {log_path}")
-    return result.stdout
+    rc, stdout, stderr, timed_out = run_process_group(
+        [str(bin_path), *args],
+        cwd=package_dir,
+        env=env,
+        timeout=timeout,
+        merge_stderr=False,
+    )
+    if timed_out:
+        log_path.write_text(f"{bin_path} {' '.join(args)} timed out after {timeout}s\n", encoding="utf-8")
+        check(False, f"test binary timed out after {timeout}s; see {log_path}")
+    log_path.write_text(stdout + stderr, encoding="utf-8")
+    check(rc == 0, f"compiled test failed; see {log_path}")
+    return stdout
+
+
+def _run_single_functional_test(variant, flags, bin_path, tname, idx, directory, records, test_cache, pkg_digest, extra_env):
+    """逐条执行单个功能测试（支持子测试路径），校验 `--- PASS` 并在通过后写入缓存。"""
+    pattern = "/".join("^" + re.escape(s) + "$" for s in tname.split("/"))
+    log = directory / f"{variant['id']}-test-{idx}.log"
+    item = {
+        "test": tname,
+        "dispatch": tname in variant["tests"] and flags == variant["dispatch_flags"],
+        "flags": flags,
+        "log": str(log),
+        "status": "failed",
+    }
+    records.append(item)
+    output = _run_test_bin(
+        bin_path, variant["package"], ["-test.v", "-test.count=1", "-test.run", pattern],
+        log, extra_env=extra_env, timeout=600,
+    )
+    check(
+        bool(re.search(rf"(?m)^\s*---\s+PASS:\s+{re.escape(tname)}\s+\(", output)),
+        f"Required test did not run to completion: {tname}; see {log}",
+    )
+    item["status"] = "passed"
+    if test_cache is not None:
+        ck = f"{variant['id']}|{pkg_digest}|{','.join(flags)}|{tname}"
+        test_cache[ck] = {"variant": variant["id"], "status": "passed", "test": tname}
+
+
+def _run_flag_functional_group(
+    go, variant, ftuple, flag_names, directory, records, test_idx,
+    test_cache, pkg_digest, compiled_cache, bin_dir, extra_env, gocache,
+):
+    """执行同一组构建标志下的功能测试：命中缓存则跳过，未命中时优先合批执行顶层测试。"""
+    flags = list(ftuple)
+    uncached = []
+    for name in flag_names:
+        ck = f"{variant['id']}|{pkg_digest}|{','.join(flags)}|{name}"
+        if test_cache is not None and isinstance(test_cache.get(ck), dict) and test_cache[ck].get("status") == "passed":
+            records.append({
+                "test": name,
+                "dispatch": name in variant["tests"] and flags == variant["dispatch_flags"],
+                "flags": flags,
+                "log": "cached",
+                "status": "passed",
+                "cached": True,
+            })
+        else:
+            uncached.append(name)
+    if not uncached:
+        return test_idx
+
+    compile_log = directory / f"{variant['id']}-compile-{test_idx}.log"
+    bin_base = Path(bin_dir) if bin_dir else directory
+    bin_path = compile_test_binary(
+        go, variant, flags,
+        bin_base / f"{_slug(variant['id'])}_{abs(hash(ftuple)) & 0xffffffff}.test",
+        compile_log,
+        extra_env=extra_env, gocache=gocache, compiled_cache=compiled_cache,
+    )
+    top_level = [n for n in uncached if "/" not in n]
+    subtests = [n for n in uncached if "/" in n]
+
+    if top_level:
+        batch_pattern = "^(" + "|".join(re.escape(n) for n in top_level) + ")$"
+        batch_ran = False
+        if len(batch_pattern) <= 8000:
+            log = directory / f"{variant['id']}-test-batch-{test_idx}.log"
+            test_idx += 1
+            try:
+                output = _run_test_bin(
+                    bin_path, variant["package"], ["-test.v", "-test.count=1", "-test.run", batch_pattern],
+                    log, extra_env=extra_env, timeout=600,
+                )
+                if all(re.search(rf"(?m)^\s*---\s+PASS:\s+{re.escape(n)}\s+\(", output) for n in top_level):
+                    batch_ran = True
+                    for tname in top_level:
+                        records.append({
+                            "test": tname,
+                            "dispatch": tname in variant["tests"] and flags == variant["dispatch_flags"],
+                            "flags": flags,
+                            "log": str(log),
+                            "status": "passed",
+                        })
+                        if test_cache is not None:
+                            ck = f"{variant['id']}|{pkg_digest}|{','.join(flags)}|{tname}"
+                            test_cache[ck] = {"variant": variant["id"], "status": "passed", "test": tname}
+            except ValueError:
+                pass
+        if not batch_ran:
+            for tname in top_level:
+                _run_single_functional_test(
+                    variant, flags, bin_path, tname, test_idx, directory, records, test_cache, pkg_digest, extra_env
+                )
+                test_idx += 1
+
+    for tname in subtests:
+        _run_single_functional_test(
+            variant, flags, bin_path, tname, test_idx, directory, records, test_cache, pkg_digest, extra_env
+        )
+        test_idx += 1
+    return test_idx
 
 
 def functional(
@@ -217,13 +365,13 @@ def functional(
     names,
     directory,
     records,
-    entry_name="",
     test_cache=None,
     compiled_cache=None,
     bin_dir=None,
     extra_env=None,
     gocache=None,
 ):
+    """按构建标志分组执行单个变体的全部功能测试与分发测试，记录结果并更新缓存。"""
     tasks = [(n, variant["flags"]) for n in dict.fromkeys(names)]
     for n in dict.fromkeys(variant["tests"]):
         task = (n, variant["dispatch_flags"])
@@ -237,99 +385,14 @@ def functional(
 
     test_idx = 0
     for ftuple, flag_names in by_flags.items():
-        flags = list(ftuple)
-        uncached = []
-        for name in flag_names:
-            ck = f"{pkg_digest}|{','.join(flags)}|{name}"
-            if test_cache is not None and isinstance(test_cache.get(ck), dict) and test_cache[ck].get("status") == "passed":
-                records.append({
-                    "test": name,
-                    "dispatch": name in variant["tests"] and flags == variant["dispatch_flags"],
-                    "flags": flags,
-                    "log": "cached",
-                    "status": "passed",
-                    "cached": True,
-                })
-            else:
-                uncached.append(name)
-
-        if not uncached:
-            continue
-
-        compile_log = directory / f"{variant['id']}-compile-{test_idx}.log"
-        bin_base = Path(bin_dir) if bin_dir else directory
-        bin_path = compile_test_binary(
-            go, variant, flags,
-            bin_base / f"{_slug(variant['id'])}_{abs(hash(ftuple)) & 0xffffffff}.test",
-            compile_log,
-            extra_env=extra_env, gocache=gocache, compiled_cache=compiled_cache,
+        test_idx = _run_flag_functional_group(
+            go, variant, ftuple, flag_names, directory, records, test_idx,
+            test_cache, pkg_digest, compiled_cache, bin_dir, extra_env, gocache,
         )
-
-        # Top-level tests (no '/') can execute in a single compiled-binary batch when regex fits.
-        top_level = [n for n in uncached if "/" not in n]
-        subtests = [n for n in uncached if "/" in n]
-
-        def _record_and_run_single(tname, idx):
-            pattern = "/".join("^" + re.escape(s) + "$" for s in tname.split("/"))
-            log = directory / f"{variant['id']}-test-{idx}.log"
-            item = {
-                "test": tname,
-                "dispatch": tname in variant["tests"] and flags == variant["dispatch_flags"],
-                "flags": flags,
-                "log": str(log),
-                "status": "failed",
-            }
-            records.append(item)
-            output = _run_test_bin(bin_path, variant["package"], ["-test.v", "-test.count=1", "-test.run", pattern], log, extra_env=extra_env)
-            check(
-                bool(re.search(rf"(?m)^\s*---\s+PASS:\s+{re.escape(tname)}\s+\(", output)),
-                f"Required test did not run to completion: {tname}; see {log}",
-            )
-            item["status"] = "passed"
-            if test_cache is not None:
-                ck = f"{pkg_digest}|{','.join(flags)}|{tname}"
-                test_cache[ck] = {"variant": variant["id"], "status": "passed", "test": tname}
-
-        if top_level:
-            batch_pattern = "^(" + "|".join(re.escape(n) for n in top_level) + ")$"
-            batch_ran = False
-            if len(batch_pattern) <= 8000:
-                log = directory / f"{variant['id']}-test-batch-{test_idx}.log"
-                test_idx += 1
-                try:
-                    output = _run_test_bin(
-                        bin_path, variant["package"],
-                        ["-test.v", "-test.count=1", "-test.run", batch_pattern],
-                        log, extra_env=extra_env,
-                    )
-                    if all(re.search(rf"(?m)^\s*---\s+PASS:\s+{re.escape(n)}\s+\(", output) for n in top_level):
-                        batch_ran = True
-                        for tname in top_level:
-                            records.append({
-                                "test": tname,
-                                "dispatch": tname in variant["tests"] and flags == variant["dispatch_flags"],
-                                "flags": flags,
-                                "log": str(log),
-                                "status": "passed",
-                            })
-                            if test_cache is not None:
-                                ck = f"{pkg_digest}|{','.join(flags)}|{tname}"
-                                test_cache[ck] = {"variant": variant["id"], "status": "passed", "test": tname}
-                except ValueError:
-                    pass
-            if not batch_ran:
-                for tname in top_level:
-                    _record_and_run_single(tname, test_idx)
-                    test_idx += 1
-
-        for tname in subtests:
-            _record_and_run_single(tname, test_idx)
-            test_idx += 1
 
 
 def benchmark_groups(names):
-    # Go matches each slash-delimited component separately. Combine siblings
-    # only, so two unrelated paths never turn into a cross-product of workloads.
+    """按斜杠路径的父级分组生成 `-test.bench` 正则，仅合并同级兄弟避免产生负载笛卡尔积。"""
     selected = set(names)
     groups = defaultdict(list)
     for name in names:
@@ -344,6 +407,7 @@ def benchmark_groups(names):
 
 
 def measure(variant, names, path, logs=None, benchtime=None, extra_env=None, test_bin=None):
+    """使用预编译测试二进制测量指定基准集合，返回 `{负载名: ns/op}` 字典。"""
     check(bool(test_bin), "measure requires a compiled test binary")
     values = {}
     groups = list(benchmark_groups(names))
@@ -356,16 +420,15 @@ def measure(variant, names, path, logs=None, benchtime=None, extra_env=None, tes
             args.extend(["-test.benchtime", str(benchtime)])
         output = _run_test_bin(test_bin, variant["package"], args, log, extra_env=extra_env)
         observed = set()
-        for line in output.splitlines():
-            hit = RESULT.match(line.strip())
+        for line_txt in output.splitlines():
+            hit = RESULT.match(line_txt.strip())
             if hit:
-                # GOMAXPROCS=1 omits the CPU suffix. Preserve an explicitly
-                # selected workload that itself ends in a dash and digits.
-                raw_name = line.split()[0]
+                # GOMAXPROCS=1 会省略末尾 CPU 核数后缀；若原名本身以 `-数字` 结尾则保留原名。
+                raw_name = line_txt.split()[0]
                 name = raw_name if raw_name in names else hit[1]
                 chosen = [n for n in expected if name == n or name.startswith(n + "/")]
                 check(len(chosen) == 1, f"Unexpected benchmark workload {name} in {log}")
-                check(name not in values and float(hit[2]) > 0, f"Ambiguous/zero benchmark metric: {line}")
+                check(name not in values and float(hit[2]) > 0, f"Ambiguous/zero benchmark metric: {line_txt}")
                 observed.update(chosen)
                 values[name] = float(hit[2])
         check(observed == set(expected), f"Missing named benchmarks in {log}")
@@ -377,21 +440,19 @@ def measure(variant, names, path, logs=None, benchtime=None, extra_env=None, tes
 
 
 def _stratified_sample_list(matched_names, max_workloads):
-    """Deterministically sample expanded benchmark names by prefix family (first/mid/tail per family)."""
+    """按基准前缀族做确定性分层抽样，优先锚定每族首尾档位再均匀填满配额。"""
     ordered = list(dict.fromkeys(matched_names))
     if max_workloads <= 0 or len(ordered) <= max_workloads:
         return ordered
     families = defaultdict(list)
     for name in ordered:
-        fam = name.split("/", 1)[0]
-        families[fam].append(name)
+        families[name.split("/", 1)[0]].append(name)
     fam_keys = list(families.keys())
     if len(fam_keys) >= max_workloads:
         step = len(fam_keys) / float(max_workloads)
         return [families[fam_keys[int(i * step)]][0] for i in range(max_workloads)]
     chosen = []
     chosen_set = set()
-    # Pass 1: anchor each family's smallest & largest
     for fam in fam_keys:
         items = families[fam]
         for idx in (0, len(items) - 1):
@@ -399,7 +460,6 @@ def _stratified_sample_list(matched_names, max_workloads):
             if nm not in chosen_set and len(chosen) < max_workloads:
                 chosen.append(nm)
                 chosen_set.add(nm)
-    # Pass 2: evenly fill remaining quota proportionally
     remaining = max_workloads - len(chosen)
     if remaining > 0:
         pool = [n for n in ordered if n not in chosen_set]
@@ -416,6 +476,7 @@ def _stratified_sample_list(matched_names, max_workloads):
 
 
 def _resolve_sampled_benchmarks(go, variant, names, max_workloads, extra_env=None, test_bin=None, gocache=None):
+    """列出实际展开的子基准名，超过 `max_workloads` 时执行分层抽样并返回抽样元信息。"""
     if not names or not max_workloads or max_workloads <= 0:
         return list(names), None
     expanded = []
@@ -426,10 +487,7 @@ def _resolve_sampled_benchmarks(go, variant, names, max_workloads, extra_env=Non
             if test_bin
             else [go, "test", *variant["flags"], "-run", "^$", "-list", pattern, "."]
         )
-        res = subprocess.run(
-            cmd,
-            cwd=variant["package"], env=env, capture_output=True, text=True, check=False,
-        )
+        res = subprocess.run(cmd, cwd=variant["package"], env=env, capture_output=True, text=True, check=False)
         if res.returncode != 0:
             return list(names), None
         for ln in (res.stdout or "").splitlines():
@@ -443,6 +501,7 @@ def _resolve_sampled_benchmarks(go, variant, names, max_workloads, extra_env=Non
 
 
 def _collect_perf_stat(go, variant, names, benchtime, extra_env=None, test_bin=None, gocache=None):
+    """可选采集一次 `perf stat` 硬件计数（cycles、instructions、IPC、分支与指令缓存未命中）。"""
     perf_bin = shutil.which("perf")
     if not perf_bin or not names:
         return None
@@ -455,10 +514,7 @@ def _collect_perf_stat(go, variant, names, benchtime, extra_env=None, test_bin=N
         if test_bin
         else [go, "test", *variant["flags"], "-run", "^$", "-bench", pattern, "-benchtime", bt, "-count=1", "."]
     )
-    cmd = [
-        perf_bin, "stat", "-x,", "-e", "cycles,instructions,L1-icache-load-misses,branch-misses",
-        *tail_cmd,
-    ]
+    cmd = [perf_bin, "stat", "-x,", "-e", "cycles,instructions,L1-icache-load-misses,branch-misses", *tail_cmd]
     try:
         proc = subprocess.run(cmd, cwd=variant["package"], env=env, capture_output=True, text=True, timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired):
@@ -475,17 +531,15 @@ def _collect_perf_stat(go, variant, names, benchtime, extra_env=None, test_bin=N
                 pass
     if not metrics:
         return None
-    if metrics.get("cycles"):
-        if "instructions" in metrics:
-            metrics["ipc"] = round(metrics["instructions"] / metrics["cycles"], 3)
+    if metrics.get("cycles") and "instructions" in metrics:
+        metrics["ipc"] = round(metrics["instructions"] / metrics["cycles"], 3)
     return metrics
 
 
 def _student_t_two_sided_p(t_abs, df):
+    """用辛普森数值积分计算 Student-t 分布的双侧 p 值，免依赖 scipy。"""
     t_abs = abs(float(t_abs))
-    if df <= 0 or math.isnan(t_abs):
-        return 1.0
-    if t_abs == 0.0:
+    if df <= 0 or math.isnan(t_abs) or t_abs == 0.0:
         return 1.0
     if math.isinf(t_abs) or t_abs >= 100.0:
         return 0.0
@@ -496,6 +550,7 @@ def _student_t_two_sided_p(t_abs, df):
     log_c = math.lgamma(0.5 * (df + 1.0)) - math.lgamma(0.5 * df) - 0.5 * math.log(df * math.pi)
 
     def pdf(x):
+        """计算自由度为 df 的 t 分布概率密度函数值。"""
         return math.exp(log_c - 0.5 * (df + 1.0) * math.log1p((x * x) / df))
 
     n = 120
@@ -506,7 +561,7 @@ def _student_t_two_sided_p(t_abs, df):
 
 
 def compare(left, right, screen_mode=False):
-    """Paired sign + log-ratio Student-t test with 3% / 2ns practical noise floor."""
+    """对成对基线与候选基准轮次执行符号检验 + 对数比值 Student-t 检验，叠加 3% / 2ns 噪声下限。"""
     keys = set(left[0])
     check(all(set(row) == keys for row in left + right), "Benchmark workloads changed during comparison")
     results = {}
@@ -529,8 +584,7 @@ def compare(left, right, screen_mode=False):
             elif sd <= 1e-12:
                 p_t = 0.0
             else:
-                t_stat = abs(mu) / (sd / math.sqrt(len(logs)))
-                p_t = _student_t_two_sided_p(t_stat, len(logs) - 1)
+                p_t = _student_t_two_sided_p(abs(mu) / (sd / math.sqrt(len(logs))), len(logs) - 1)
         else:
             p_t = 1.0
 
@@ -579,6 +633,7 @@ def compare(left, right, screen_mode=False):
 
 
 def _is_material_regression(entry):
+    """判断单条负载测量是否构成超过噪声带（>3% 且 >2ns）的实质退化。"""
     if entry.get("effect") != "slower":
         return False
     med_base = float(entry.get("median_baseline_ns", 0.0) or 0.0)
@@ -591,7 +646,7 @@ def _is_material_regression(entry):
 
 
 def evaluate_candidate(results):
-    """Select candidate on strict win or decisive geomean win with isolated micro-input outliers."""
+    """按严格占优或决定性几何均值胜出（允许孤立微输入离群）裁定候选是否通过。"""
     if not results:
         return False, "no_measurements", 1.0, []
     ratios = [float(x["paired_median_ratio"]) for x in results.values()]
@@ -610,16 +665,17 @@ def evaluate_candidate(results):
 
 
 def dominates(results):
+    """返回候选测量结果是否在 `evaluate_candidate` 规则下胜出对照方。"""
     return evaluate_candidate(results)[0]
 
 
 def vector_evidence(data, winner, candidates):
-    """Head-to-head results of a scalar winner against every measured neon/sve candidate."""
+    """当标量候选胜出时，补齐其对所有已测 NEON/SVE 向量的两两实测对照证据。"""
     evidence = {}
     for variant in candidates:
         if variant["id"] == winner or variant.get("tier") not in ("neon", "sve"):
             continue
-        diffs = compare(data[variant["id"]], data[winner])  # right side is the scalar winner
+        diffs = compare(data[variant["id"]], data[winner])
         evidence[variant["id"]] = {
             "tier": variant["tier"],
             "geomean_scalar_over_vector": round(_geomean([d["paired_median_ratio"] for d in diffs.values()]), 4),
@@ -629,13 +685,14 @@ def vector_evidence(data, winner, candidates):
 
 
 def _geomean(values):
+    """计算正实数列表的几何均值；空列表返回 1.0。"""
     if not values:
         return 1.0
     return math.exp(sum(math.log(max(v, 1e-9)) for v in values) / len(values))
 
 
 def _evaluate_adaptive_stop(data, base_id, candidate_ids, big_win=False):
-    """Check whether all candidates are settled by geomean win or regression."""
+    """判断全部候选是否已出现决定性胜出或决定性退化，以便提前结束后续采样轮次。"""
     win_cands = []
     reg_cands = []
     for cid in candidate_ids:
@@ -658,6 +715,89 @@ def _evaluate_adaptive_stop(data, base_id, candidate_ids, big_win=False):
     return None
 
 
+def _measure_rounds(
+    active, base_id, selected_benchmarks, directory, tested, test_bins,
+    rounds, adaptive, budget_s, benchtime, extra_env, screen_mode, outcome,
+):
+    """按轮转顺序执行成对基准采样，支持自适应早停与挂钟预算折半降级。"""
+    data = defaultdict(list)
+    started = time.monotonic()
+    i = 0
+    while i < rounds:
+        order = active[i % len(active):] + active[:i % len(active)]
+        for v in order:
+            data[v["id"]].append(
+                measure(
+                    v,
+                    selected_benchmarks,
+                    directory / f"{v['id']}-bench-{i}.txt",
+                    tested[v["id"]]["benchmark_logs"],
+                    benchtime=benchtime,
+                    extra_env=extra_env,
+                    test_bin=test_bins.get(v["id"]),
+                )
+            )
+        i += 1
+        stop_from = 2 if screen_mode else 3
+        if adaptive and i >= stop_from:
+            reason = _evaluate_adaptive_stop(data, base_id, [c["id"] for c in active[1:]], big_win=screen_mode)
+            if reason:
+                outcome["adaptive_stopped"] = {"after_rounds": i, "reason": reason}
+                break
+        # 挂钟时间预算：先折半剩余轮次，超限时立即停采而非越界阻塞。
+        if budget_s is not None and budget_s > 0:
+            elapsed = time.monotonic() - started
+            if elapsed > budget_s * 0.7 and i < rounds:
+                rounds = max(i + 1, (i + rounds) // 2)
+                outcome.setdefault("budget_degraded", []).append(f"halved_to_{rounds}")
+            if elapsed > budget_s:
+                outcome["budget_exhausted"] = {"after_rounds": i, "elapsed_s": round(elapsed, 1)}
+                break
+    outcome["rounds_run"] = i
+    outcome["elapsed_s"] = round(time.monotonic() - started, 1)
+    return data
+
+
+def _select_winner(active, base_id, data, tested, screen_mode, outcome):
+    """对比所有通过功能测试的候选与基线，按几何均值与两两占优规则选出最终胜者。"""
+    contenders = []
+    cand_evals = {}
+    for v in active[1:]:
+        ident = v["id"]
+        differences = compare(data[base_id], data[ident], screen_mode=screen_mode)
+        accepted, sel_reason, gm, micro_regs = evaluate_candidate(differences)
+        cand_evals[ident] = (gm, sel_reason, micro_regs)
+        tested[ident].update(
+            performance="已测未采用",
+            geomean_ratio=round(gm, 4),
+            selection_reason=sel_reason,
+            measurements=differences,
+        )
+        if micro_regs:
+            tested[ident]["micro_regressions"] = micro_regs
+        if accepted:
+            contenders.append(ident)
+    winner = base_id
+    if contenders:
+        contenders.sort(key=lambda cid: cand_evals[cid][0])
+        winner = contenders[0]
+        for ident in contenders[1:]:
+            if dominates(compare(data[winner], data[ident], screen_mode=screen_mode)):
+                winner = ident
+        outcome["selection_reason"] = cand_evals[winner][1]
+        if cand_evals[winner][2]:
+            outcome["micro_regressions"] = cand_evals[winner][2]
+    tested[base_id]["performance"] = "已采用" if winner == base_id else "已测未采用"
+    tested[winner]["performance"] = "已采用"
+    outcome["selected"] = winner
+    outcome["selected_tier"] = tested[winner].get("tier")
+    if winner != base_id and tested[winner].get("tier") == "scalar":
+        evidence = vector_evidence(data, winner, active[1:])
+        if evidence:
+            outcome["vector_vs_winner"] = evidence
+    return winner
+
+
 def verify(
     go,
     entry,
@@ -675,6 +815,7 @@ def verify(
     bin_dir=None,
     gocache=None,
 ):
+    """对单个入口执行全变体功能测试、预编译基准二进制、成对 ABBA 采样与胜出选型。"""
     directory.mkdir()
     base, candidates = entry["baseline"], entry["candidates"]
     tested = {}
@@ -688,26 +829,21 @@ def verify(
     }
     if entry.get("promoted_from_screen"):
         outcome["promoted_from_screen"] = list(entry["promoted_from_screen"])
-    variants = ([base] if base else []) + candidates
-    for v in variants:
-        row = {
-            k: v[k]
-            for k in ("migration", "features", "tier")
-            if k in v
-        }
+
+    for v in ([base] if base else []) + candidates:
+        row = {k: v[k] for k in ("migration", "features", "tier") if k in v}
         tested[v["id"]] = row
         row.update(tests=[], benchmark_logs=[])
         row["performance"] = "待验证" if v is base or v["id"] in entry["performance"] else "无需性能测试"
         try:
             functional(
                 go, v, entry["tests"], directory, row["tests"],
-                entry_name=entry["entry"], test_cache=test_cache,
-                compiled_cache=compiled_cache, bin_dir=bin_dir,
-                gocache=gocache,
+                test_cache=test_cache, compiled_cache=compiled_cache, bin_dir=bin_dir, gocache=gocache,
             )
             row["functional"] = "passed"
         except (ValueError, OSError) as exc:
             row.update(functional="failed", reason=str(exc))
+
     if not base or tested[base["id"]]["functional"] != "passed":
         return outcome
     active = [base] + [
@@ -715,7 +851,7 @@ def verify(
     ]
     if len(active) == 1:
         return outcome
-    data = defaultdict(list)
+
     extra_env = {"GOMAXPROCS": str(gomaxprocs)} if gomaxprocs else None
     bin_base = Path(bin_dir) if bin_dir else directory
     test_bins = {}
@@ -734,79 +870,11 @@ def verify(
     if sample_meta is not None:
         outcome["sampled_workloads"] = sample_meta
     try:
-        started = time.monotonic()
-        i = 0
-        while i < rounds:
-            order = active[i % len(active) :] + active[: i % len(active)]
-            for v in order:
-                data[v["id"]].append(
-                    measure(
-                        v,
-                        selected_benchmarks,
-                        directory / f"{v['id']}-bench-{i}.txt",
-                        tested[v["id"]]["benchmark_logs"],
-                        benchtime=benchtime,
-                        extra_env=extra_env,
-                        test_bin=test_bins.get(v["id"]),
-                    )
-                )
-            i += 1
-            stop_from = 2 if screen_mode else 3
-            if adaptive and i >= stop_from:
-                reason = _evaluate_adaptive_stop(
-                    data, base["id"], [c["id"] for c in active[1:]], big_win=screen_mode
-                )
-                if reason:
-                    outcome["adaptive_stopped"] = {"after_rounds": i, "reason": reason}
-                    break
-            # Wall-clock budget: degrade gracefully (halve remaining rounds ->
-            # stop entirely) rather than running past the declared budget.
-            if budget_s is not None and budget_s > 0:
-                elapsed = time.monotonic() - started
-                if elapsed > budget_s * 0.7 and i < rounds:
-                    rounds = max(i + 1, (i + rounds) // 2)
-                    outcome.setdefault("budget_degraded", []).append(f"halved_to_{rounds}")
-                if elapsed > budget_s:
-                    outcome["budget_exhausted"] = {"after_rounds": i, "elapsed_s": round(elapsed, 1)}
-                    break
-        outcome["rounds_run"] = i
-        outcome["elapsed_s"] = round(time.monotonic() - started, 1)
-        contenders = []
-        cand_evals = {}
-        for v in active[1:]:
-            ident = v["id"]
-            differences = compare(data[base["id"]], data[ident], screen_mode=screen_mode)
-            accepted, sel_reason, gm, micro_regs = evaluate_candidate(differences)
-            cand_evals[ident] = (gm, sel_reason, micro_regs)
-            tested[ident].update(
-                performance="已测未采用",
-                geomean_ratio=round(gm, 4),
-                selection_reason=sel_reason,
-                measurements=differences,
-            )
-            if micro_regs:
-                tested[ident]["micro_regressions"] = micro_regs
-            if accepted:
-                contenders.append(ident)
-        winner = base["id"]
-        if contenders:
-            contenders.sort(key=lambda cid: cand_evals[cid][0])
-            winner = contenders[0]
-            for ident in contenders[1:]:
-                if dominates(compare(data[winner], data[ident], screen_mode=screen_mode)):
-                    winner = ident
-            outcome["selection_reason"] = cand_evals[winner][1]
-            if cand_evals[winner][2]:
-                outcome["micro_regressions"] = cand_evals[winner][2]
-        tested[base["id"]]["performance"] = "已采用" if winner == base["id"] else "已测未采用"
-        tested[winner]["performance"] = "已采用"
-        outcome["selected"] = winner
-        outcome["selected_tier"] = tested[winner].get("tier")
-        if winner != base["id"] and tested[winner].get("tier") == "scalar":
-            # Scalar tier won: keep head-to-head evidence against every measured vector tier.
-            evidence = vector_evidence(data, winner, active[1:])
-            if evidence:
-                outcome["vector_vs_winner"] = evidence
+        data = _measure_rounds(
+            active, base["id"], selected_benchmarks, directory, tested, test_bins,
+            rounds, adaptive, budget_s, benchtime, extra_env, screen_mode, outcome,
+        )
+        winner = _select_winner(active, base["id"], data, tested, screen_mode, outcome)
         if perf_stat:
             ps = {}
             for pv in dict.fromkeys((base["id"], winner)):
@@ -820,7 +888,6 @@ def verify(
                         ps[pv] = st
             if ps:
                 outcome["perf_stat"] = ps
-        # Note: functional() already persisted passed test keys into test_cache.
     except (ValueError, OSError) as exc:
         outcome["reason"] = str(exc)
         for v in active:
@@ -829,24 +896,17 @@ def verify(
 
 
 def line(values):
-    return (
-        "| " + " | ".join(str(v or "—").replace("|", "&#124;").replace("\n", " ") for v in values) + " |"
-    )
-
-
-MODE_DEFAULTS = {
-    "screen": {"rounds": 3, "benchtime": "50ms", "budget": 30.0, "min_rounds": 2, "max_rounds": 20, "max_workloads": 6},
-    "final": {"rounds": 3, "benchtime": "50ms", "budget": 45.0, "min_rounds": 2, "max_rounds": 30, "max_workloads": 6},
-}
-CANDIDATE_MIGRATIONS = {"asm2arm", "c2plan9", "standard-kernel", "skeleton", "playbook", "synthesized", "avo"}
+    """把单元格序列拼装为转义竖线与换行的 Markdown 表格行。"""
+    return "| " + " | ".join(str(v or "—").replace("|", "&#124;").replace("\n", " ") for v in values) + " |"
 
 
 def _norm_pkg_dir(pkg):
+    """规范化相对包目录路径，空路径或 `./` 统一为 `.`。"""
     return str(pkg or "").strip().lstrip("./").rstrip("/") or "."
 
 
 def _match_status_section(results, state_doc):
-    """算子库匹配情况 + 待验证汇总 + 资产沉淀缺口四分桶提示。"""
+    """汇总算子库匹配分布、待验证条目以及资产沉淀缺口提示。"""
     buckets = {
         "三库算子 / c2plan9.py 生成": [],
         "avo 生成器产物": [],
@@ -901,19 +961,14 @@ def _match_status_section(results, state_doc):
     else:
         lines.append("未提供 `migration_state.json`，无法按目标归类；请通过 `state_manager.py render` 生成。")
     lines += ["", "## 待验证汇总", ""]
-    if pending:
-        lines += [f"- {p}" for p in sorted(set(pending))]
-    else:
-        lines.append("- 无待验证条目")
+    lines += [f"- {p}" for p in sorted(set(pending))] if pending else ["- 无待验证条目"]
     lines += ["", "## 资产沉淀缺口（四分桶提示）", ""]
-    if gaps:
-        lines += [f"- {g}" for g in gaps]
-    else:
-        lines.append("- 无明显缺口")
+    lines += [f"- {g}" for g in gaps] if gaps else ["- 无明显缺口"]
     return lines
 
 
-def operator_report(results, evidence, state_doc=None):
+def _format_operator_rows(results, state_doc):
+    """提取已接入算子候选与同入口实测两张 Markdown 表的行数据。"""
     migrated_pkgs = set()
     migrated_isas_by_pkg = {}
     if isinstance(state_doc, dict):
@@ -924,23 +979,20 @@ def operator_report(results, evidence, state_doc=None):
                 isa = str(t.get("selected_isa") or "").strip().lower()
                 if isa:
                     migrated_isas_by_pkg.setdefault(pnorm, set()).add(isa)
+
     applied, samples = [], []
     effects = {"faster": "显著加快", "slower": "显著变慢", "unclear": "差异不明确"}
     for entry in results["entries"]:
         name = entry["package_dir"] + "/" + entry["entry"]
         pkg_norm = _norm_pkg_dir(entry.get("package_dir"))
         non_base_ids = [k for k in entry["variants"] if k != entry.get("baseline")]
-        entry_has_accepted = bool(
-            entry.get("selected") and entry.get("selected") != entry.get("baseline")
-        ) or any(
-            (entry["variants"][k] or {}).get("performance") == "已采用"
-            for k in non_base_ids
+        entry_has_accepted = bool(entry.get("selected") and entry.get("selected") != entry.get("baseline")) or any(
+            (entry["variants"][k] or {}).get("performance") == "已采用" for k in non_base_ids
         )
         for ident, row in entry["variants"].items():
             if ident == entry.get("baseline"):
                 continue
-            is_cand = row.get("migration") in CANDIDATE_MIGRATIONS or bool(row.get("measurements"))
-            if not is_cand:
+            if not (row.get("migration") in CANDIDATE_MIGRATIONS or bool(row.get("measurements"))):
                 continue
             feats = ",".join(row.get("features") or [])
             rule_desc = " / ".join(filter(None, (row.get("migration"), ident, feats)))
@@ -962,39 +1014,26 @@ def operator_report(results, evidence, state_doc=None):
                 feats_l = {str(f).lower() for f in (row.get("features") or [])}
                 if len(non_base_ids) == 1 or any(isa in ident_l or isa in feats_l for isa in pkg_isas):
                     perf_label = "已接入（强制汇编约束）"
-            status = " · ".join(
-                filter(None, (perf_label, sel_reason, row.get("reason") or entry.get("reason")))
-            )
-            encoding = row.get("migration")
-            applied.append(
-                line((name, ident, rule_desc, encoding, row.get("functional"), geomean_str, status,
-                      entry.get("logs")))
-            )
+            status = " · ".join(filter(None, (perf_label, sel_reason, row.get("reason") or entry.get("reason"))))
+            applied.append(line((name, ident, rule_desc, row.get("migration"), row.get("functional"), geomean_str, status, entry.get("logs"))))
             for workload, data in meas.items():
                 base, candidate = data["median_baseline_ns"], data["median_candidate_ns"]
                 improvement = ((base - candidate) / base * 100) if base > 0 else 0.0
                 speedup = f"{base / candidate:.3g}×" if candidate > 0 else "—"
                 samples.append(
                     line((
-                        name,
-                        ident,
-                        workload,
-                        entry.get("baseline"),
-                        f"{base:g} → {candidate:g}",
-                        f"{improvement:+.2f}%",
-                        speedup,
+                        name, ident, workload, entry.get("baseline"),
+                        f"{base:g} → {candidate:g}", f"{improvement:+.2f}%", speedup,
                         effects.get(data["effect"], data["effect"]),
                     ))
                 )
+    return applied, samples
 
-    lines = [
-        "# Plan 9 算子优化报告",
-        "",
-        f"阶段 4 验证记录 `{evidence}`",
-        "",
-        "## 已接入的算子候选",
-        "",
-    ]
+
+def operator_report(results, evidence, state_doc=None):
+    """生成 Plan 9 算子优化与同入口实测 Markdown 报告全文。"""
+    applied, samples = _format_operator_rows(results, state_doc)
+    lines = ["# Plan 9 算子优化报告", "", f"阶段 4 验证记录 `{evidence}`", "", "## 已接入的算子候选", ""]
     if applied:
         lines += [
             line(("真实入口", "候选", "规则 / ISA / 范围", "发码 / 路线", "功能", "几何均值", "阶段 4 选型 / 依据", "候选清单 / 日志")),
@@ -1020,12 +1059,11 @@ def operator_report(results, evidence, state_doc=None):
 
 
 def _score_discovered_entry(entry, spec_path):
+    """为扫描到的入口结果打分，按通过实测 > final 档 > 候选胜出 > 负载数 > 修改时间择优。"""
     base_id = entry.get("baseline")
     variants = entry.get("variants") or {}
     cands = [v for k, v in variants.items() if k != base_id]
-    has_passed_meas = int(
-        any(v.get("functional") == "passed" and bool(v.get("measurements")) for v in cands)
-    )
+    has_passed_meas = int(any(v.get("functional") == "passed" and bool(v.get("measurements")) for v in cands))
     dir_l = spec_path.parent.name.lower()
     is_final = int("final" in dir_l and "screen" not in dir_l)
     is_cand_selected = int(bool(entry.get("selected") and entry.get("selected") != base_id))
@@ -1038,7 +1076,7 @@ def _score_discovered_entry(entry, spec_path):
 
 
 def discover_result_entries(scan_dir):
-    """Discover `results.json` under scan_dir and keep the highest-quality record per (pkg, entry)."""
+    """递归扫描目录下所有 `results.json`，按 `(package_dir, entry)` 保留最高质量记录。"""
     root = Path(scan_dir)
     if not root.is_dir():
         return [], []
@@ -1065,6 +1103,7 @@ def discover_result_entries(scan_dir):
 
 
 def render_operator_report_from_dir(scan_dir, out_path, state_doc=None):
+    """汇总扫描目录内的最优实测记录并输出算子优化报告；无记录时返回 None。"""
     entries, spec_paths = discover_result_entries(scan_dir)
     if not entries:
         return None
@@ -1078,10 +1117,12 @@ def render_operator_report_from_dir(scan_dir, out_path, state_doc=None):
 
 
 def _slug(text):
+    """保留字母数字及 `_.-` 生成目录安全名，用于基线与候选克隆树命名。"""
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(text)).strip("_") or "x"
 
 
 def _link_or_copy(src, dst):
+    """优先硬链接文件以加速克隆树构建，跨设备或权限受限时退回 `shutil.copy2`。"""
     try:
         os.link(src, dst)
     except OSError:
@@ -1089,7 +1130,7 @@ def _link_or_copy(src, dst):
 
 
 def _copy_tree(src, dst):
-    """Hardlink copy of a worker tree; falls back to a full copy when linking fails."""
+    """使用硬链接克隆工作树（跳过排除目录），失败时清理残留并退回完整拷贝。"""
     ignore = shutil.ignore_patterns(*sorted(EXCLUDED_DIRS))
     try:
         shutil.copytree(src, dst, symlinks=True, copy_function=_link_or_copy, ignore=ignore)
@@ -1100,7 +1141,7 @@ def _copy_tree(src, dst):
 
 
 def _install_file(src, dst):
-    """Install a candidate file without touching any hardlinked source inode."""
+    """先解绑目标路径再复制候选文件，防止就地覆盖污染硬链接指向的原工作树节点。"""
     dst.parent.mkdir(parents=True, exist_ok=True)
     if dst.is_symlink() or dst.exists():
         dst.unlink()
@@ -1108,11 +1149,9 @@ def _install_file(src, dst):
 
 
 def _parse_candidate(raw):
+    """解析 `--candidate <pkg>:<symbol>:<id>:<tier>:<file>[,...]` 规格并校验字段合法性。"""
     parts = str(raw).split(":")
-    check(
-        len(parts) == 5,
-        f"--candidate expects <pkg>:<symbol>:<id>:<tier>:<file>[,<file>...], got {raw!r}",
-    )
+    check(len(parts) == 5, f"--candidate expects <pkg>:<symbol>:<id>:<tier>:<file>[,<file>...], got {raw!r}")
     pkg, symbol, ident, tier, files = parts
     check(NAME.fullmatch(ident), f"Invalid candidate ID: {ident!r}")
     check(tier in TIERS, f"Invalid tier {tier!r} for candidate {ident}; use {'|'.join(TIERS)}")
@@ -1124,19 +1163,14 @@ def _parse_candidate(raw):
 
 
 def _list_names(go, package_dir):
-    proc = subprocess.run(
-        [go, "test", "-list", ".*", "."],
-        cwd=package_dir,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    """运行 `go test -list .* .` 自动发现包内所有具名测试与基准函数。"""
+    proc = subprocess.run([go, "test", "-list", ".*", "."], cwd=package_dir, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         tail = (proc.stdout + proc.stderr)[-1200:]
         raise ValueError("go test -list failed in the candidate tree; fix the compile error first:\n" + tail)
     tests, benches = [], []
-    for line in (proc.stdout or "").splitlines():
-        name = line.strip()
+    for raw_line in (proc.stdout or "").splitlines():
+        name = raw_line.strip()
         if TEST.fullmatch(name):
             tests.append(name)
         elif BENCH.fullmatch(name):
@@ -1145,21 +1179,43 @@ def _list_names(go, package_dir):
 
 
 def _select_benchmarks(found, first_file, symbol):
+    """包内基准超过 4 个时调用覆盖匹配器选出与目标符号最相关的紧凑子集。"""
     if len(found) <= 4:
         return list(found)
-    try:
-        from go_verify_gate import select_covering_benchmarks
-    except ImportError:
-        return found[:2]
+    from go_verify_gate import select_covering_benchmarks
+
     selected, per_target = select_covering_benchmarks([{"path": first_file, "text_symbols": [symbol]}], found)
     return list(per_target.get(first_file) or selected[:2] or found[:2])
 
 
-def scaffold(tree, out, candidates, baseline_id=BASELINE_ID, go="go", tests=None, benchmarks=None, perf=True):
-    """Build candidate trees and an entries.json verification spec from a worker tree."""
-    tree = Path(tree).resolve(strict=True)
-    out = Path(out).resolve()
+def _parse_entry_override(raw, kind):
+    """解析 `--entry-tests` / `--entry-benchmarks` 的 `PKG:SYMBOL=NAME[,NAME...]` 覆写项。"""
+    check("=" in raw and ":" in raw.split("=", 1)[0], f"--entry-{kind} expects PKG:SYMBOL=NAME[,NAME...], got {raw!r}")
+    key, _, names = raw.partition("=")
+    pkg, symbol = key.split(":", 1)
+    items = [n.strip() for n in names.split(",") if n.strip()]
+    check(items, f"--entry-{kind} {raw!r} lists no names")
+    pattern = TEST if kind == "tests" else BENCH
+    for name in items:
+        check(pattern.fullmatch(name), f"--entry-{kind} {raw!r}: invalid name {name!r}")
+    return (_norm_pkg_dir(pkg), symbol.strip()), items
+
+
+def _parse_tag_list(raw):
+    """按逗号或空白切分 Go 构建标签串并校验每个标签字符合法。"""
+    tags = [t.strip() for t in re.split(r"[,\s]+", str(raw or "")) if t.strip()]
+    for tag in tags:
+        check(re.fullmatch(r"[A-Za-z0-9_.]+", tag), f"Invalid Go build tag: {tag!r}")
+    return tags
+
+
+def _validate_scaffold_inputs(tree, out, candidates, entry_tests, entry_benchmarks, baseline_tags):
+    """校验脚手架输入目录、候选文件存在性与逐入口覆写映射，返回规整后的分组与映射。"""
     check(not out.exists() or not any(out.iterdir()), f"Output directory already exists and is not empty: {out}")
+    check(
+        not out.is_relative_to(tree),
+        f"Output directory must live outside the worker tree (copying {tree} into {out} would recurse)",
+    )
     parsed = [_parse_candidate(raw) for raw in candidates]
     check(parsed, "scaffold needs at least one --candidate")
     groups = defaultdict(list)
@@ -1171,66 +1227,113 @@ def scaffold(tree, out, candidates, baseline_id=BASELINE_ID, go="go", tests=None
     for cand in parsed:
         for name in cand["files"]:
             check(inside(tree, name).is_file(), f"Candidate file not found in the worker tree: {name}")
+    tests_map = dict(_parse_entry_override(raw, "tests") for raw in (entry_tests or []))
+    benches_map = dict(_parse_entry_override(raw, "benchmarks") for raw in (entry_benchmarks or []))
+    known = ", ".join(f"{p}/{s}" for p, s in sorted(groups))
+    for label, mapping in (("--entry-tests", tests_map), ("--entry-benchmarks", benches_map)):
+        for key in mapping:
+            check(key in groups, f"{label} names unknown entry {key[0]}/{key[1]} (known: {known})")
+    baseline_tag_list = _parse_tag_list(baseline_tags) if baseline_tags else []
+    return parsed, groups, tests_map, benches_map, baseline_tag_list
 
+
+def _build_scaffold_entry(
+    tree, trees_root, base_tree, base_name, baseline_id, baseline_tag_list,
+    package_dir, entry, group, go, tests, benchmarks, tests_map, benches_map, perf,
+):
+    """为单个 `(package_dir, entry)` 克隆候选树、确定测试与基准集合并组装规格条目。"""
+    rows = []
+    first_tree = None
+    for cand in group:
+        tree_name = f"{_slug(package_dir)}___{_slug(entry)}__{cand['id']}"
+        cand_tree = trees_root / tree_name
+        _copy_tree(base_tree, cand_tree)
+        for name in cand["files"]:
+            _install_file(tree / name, cand_tree / name)
+        first_tree = first_tree or cand_tree
+        rows.append({"id": cand["id"], "tree": f"trees/{tree_name}", "migration": "c2plan9", "tier": cand["tier"]})
+
+    override_tests = tests_map.get((package_dir, entry))
+    override_benches = benches_map.get((package_dir, entry))
+    discovered = None
+    if override_tests is None and tests is None or override_benches is None and benchmarks is None:
+        found_tests, found_benches = _list_names(go, inside(first_tree, package_dir))
+        discovered = (found_tests, _select_benchmarks(found_benches, group[0]["files"][0], entry))
+
+    chosen_tests = list(override_tests) if override_tests is not None else (list(tests) if tests is not None else list(discovered[0]))
+    chosen_benches = list(override_benches) if override_benches is not None else (list(benchmarks) if benchmarks is not None else list(discovered[1]))
+
+    check(chosen_tests, f"No Go tests found for {package_dir}/{entry}; pass --tests with the real test names")
+    if len(chosen_tests) > 20:
+        sys.stderr.write(
+            f"plan9_verify_entries: WARNING: {len(chosen_tests)} tests selected for {package_dir}/{entry}; "
+            "pass --tests to narrow the functional surface\n"
+        )
+    compare_perf = bool(perf and chosen_benches)
+    check(
+        perf is False or chosen_benches,
+        f"No Go benchmarks found for {package_dir}/{entry}; run go_verify_gate.py render-bench first, "
+        "or pass --benchmarks, or pass --no-perf for functional-only verification",
+    )
+    for row in rows:
+        row["perf"] = compare_perf
+    baseline_row = {"id": baseline_id, "tree": f"trees/{base_name}"}
+    if baseline_tag_list:
+        baseline_row["tags"] = baseline_tag_list
+    return {
+        "package_dir": package_dir,
+        "entry": entry,
+        "tests": chosen_tests,
+        "benchmarks": chosen_benches if compare_perf else [],
+        "baseline": baseline_row,
+        "candidates": rows,
+    }
+
+
+def scaffold(
+    tree,
+    out,
+    candidates,
+    baseline_id=BASELINE_ID,
+    go="go",
+    tests=None,
+    benchmarks=None,
+    perf=True,
+    entry_tests=None,
+    entry_benchmarks=None,
+    baseline_tags=None,
+):
+    """从工作树构建纯 Go 基线树与各候选隔离树，并写出经过校验的 `entries.json` 规格。"""
+    tree = Path(tree).resolve(strict=True)
+    out = Path(out).resolve()
+    parsed, groups, tests_map, benches_map, baseline_tag_list = _validate_scaffold_inputs(
+        tree, out, candidates, entry_tests, entry_benchmarks, baseline_tags
+    )
     out.mkdir(parents=True, exist_ok=True)
     trees_root = out / "trees"
     trees_root.mkdir()
     base_name = _slug(baseline_id)
     base_tree = trees_root / base_name
     _copy_tree(tree, base_tree)
-    for cand in parsed:
-        for name in cand["files"]:
-            target = inside(base_tree, name)
-            if target.is_symlink() or target.exists():
-                target.unlink()
-
-    entries = []
-    for (package_dir, entry), group in sorted(groups.items()):
-        rows = []
-        first_tree = None
-        for cand in group:
-            tree_name = f"{_slug(package_dir)}___{_slug(entry)}__{cand['id']}"
-            cand_tree = trees_root / tree_name
-            _copy_tree(base_tree, cand_tree)
+    if not baseline_tag_list:
+        # 未指定 --baseline-tags 时从基线树移除候选文件以编译纯 Go 回退；指定标签时保留文件避免破坏双架构互斥。
+        for cand in parsed:
             for name in cand["files"]:
-                _install_file(tree / name, cand_tree / name)
-            first_tree = first_tree or cand_tree
-            rows.append({"id": cand["id"], "tree": f"trees/{tree_name}", "migration": "c2plan9", "tier": cand["tier"]})
-        if tests is not None or benchmarks is not None:
-            entry_tests = list(tests or [])
-            entry_benches = list(benchmarks or [])
-        else:
-            entry_tests, found_benches = _list_names(go, inside(first_tree, package_dir))
-            entry_benches = _select_benchmarks(found_benches, group[0]["files"][0], entry)
-        check(entry_tests, f"No Go tests found for {package_dir}/{entry}; pass --tests with the real test names")
-        if len(entry_tests) > 20:
-            sys.stderr.write(
-                f"plan9_verify_entries: WARNING: {len(entry_tests)} tests selected for {package_dir}/{entry}; "
-                "pass --tests to narrow the functional surface\n"
-            )
-        compare_perf = bool(perf and entry_benches)
-        check(
-            perf is False or entry_benches,
-            f"No Go benchmarks found for {package_dir}/{entry}; run go_verify_gate.py render-bench first, "
-            "or pass --benchmarks, or pass --no-perf for functional-only verification",
-        )
-        for row in rows:
-            row["perf"] = compare_perf
-        entries.append(
-            {
-                "package_dir": package_dir,
-                "entry": entry,
-                "tests": entry_tests,
-                "benchmarks": entry_benches if compare_perf else [],
-                "baseline": {"id": baseline_id, "tree": f"trees/{base_name}"},
-                "candidates": rows,
-            }
-        )
+                target = inside(base_tree, name)
+                if target.is_symlink() or target.exists():
+                    target.unlink()
 
+    entries = [
+        _build_scaffold_entry(
+            tree, trees_root, base_tree, base_name, baseline_id, baseline_tag_list,
+            package_dir, entry, group, go, tests, benchmarks, tests_map, benches_map, perf,
+        )
+        for (package_dir, entry), group in sorted(groups.items())
+    ]
     doc = {"schema_version": 1, "entries": entries}
     spec = out / SPEC_NAME
     spec.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    prepare(out, doc)  # fail here rather than at run time when the spec is unusable
+    prepare(out, doc)
     return {
         "spec": str(spec),
         "baseline_tree": str(base_tree),
@@ -1249,19 +1352,21 @@ def scaffold(tree, out, candidates, baseline_id=BASELINE_ID, go="go", tests=None
 
 
 def merge_results(inputs, output):
-    """Merge per-worker results.json files into the single file the evaluator reads."""
+    """合并多个同模式同轮次的 `results.json`，同一入口按修改时间保留最新记录。"""
     docs = []
     for raw in inputs:
         path = Path(raw)
         doc = read(path)
-        check(
-            doc.get("schema_version") == 1 and isinstance(doc.get("entries"), list),
-            f"Not a results.json document: {path}",
-        )
+        check(doc.get("schema_version") == 1 and isinstance(doc.get("entries"), list), f"Not a results.json document: {path}")
         docs.append((path, doc))
     check(docs, "merge needs at least one --input")
     modes = {str(doc.get("mode") or "") for _, doc in docs}
     check(len(modes) == 1, f"Cannot merge results from different modes: {sorted(modes)}")
+    rounds_set = {doc.get("rounds") for _, doc in docs}
+    benchtime_set = {doc.get("benchtime") for _, doc in docs}
+    check(len(rounds_set) == 1, f"Cannot merge results measured with different rounds: {sorted(map(str, rounds_set))}")
+    check(len(benchtime_set) == 1, f"Cannot merge results measured with different benchtime: {sorted(map(str, benchtime_set))}")
+    spec_shas = sorted({str(doc.get("spec_sha256") or "") for _, doc in docs if doc.get("spec_sha256")})
     best = {}
     for path, doc in docs:
         mtime = path.stat().st_mtime
@@ -1277,26 +1382,22 @@ def merge_results(inputs, output):
         "mode": first.get("mode"),
         "rounds": first.get("rounds"),
         "benchtime": first.get("benchtime"),
+        "merged": True,
         "merged_from": [str(path) for path, _ in docs],
         "entries": [best[key][1] for key in sorted(best)],
     }
+    if len(spec_shas) == 1:
+        merged["spec_sha256"] = spec_shas[0]
+    elif spec_shas:
+        merged["spec_sha256_list"] = spec_shas
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return merged
 
 
-TUNING_HINTS = (
-    "热字段进局部标量",
-    "64-bit tail64 续装",
-    "ctz 移出循环",
-    "核对 SVE VLA 尾循环与热循环内联/栈帧",
-    "单流 4/8B 打包写回",
-)
-
-
 def feedback_text(doc, entry_filter=None):
-    """Render a right-but-slow paragraph per rejected candidate from a results.json."""
+    """根据 `results.json` 为功能正确但未胜出的落选候选生成定向调优反馈文本。"""
     lines = []
     for entry in doc.get("entries") or []:
         if not isinstance(entry, dict):
@@ -1305,13 +1406,11 @@ def feedback_text(doc, entry_filter=None):
         if entry_filter and entry_filter not in (name, entry.get("entry")):
             continue
         base, selected = entry.get("baseline"), entry.get("selected")
-        losers = []
-        for ident, row in (entry.get("variants") or {}).items():
-            if ident == base or ident == selected or not isinstance(row, dict):
-                continue
-            if not row.get("measurements"):
-                continue
-            losers.append((ident, row))
+        losers = [
+            (ident, row)
+            for ident, row in (entry.get("variants") or {}).items()
+            if ident != base and ident != selected and isinstance(row, dict) and row.get("measurements")
+        ]
         if not losers:
             continue
         lines.append(f"## {name}")
@@ -1323,11 +1422,7 @@ def feedback_text(doc, entry_filter=None):
             slower = sum(1 for m in measurements.values() if _is_material_regression(m))
             lines.append(f"### 候选 {ident}（{row.get('selection_reason') or 'rejected'}，geomean {row.get('geomean_ratio')}）")
             lines.append(f"- 负载 {len(measurements)} 个：更快 {faster}，更慢 {slower}，未决 {len(measurements) - faster - slower}")
-            worst = sorted(
-                measurements.items(),
-                key=lambda kv: float(kv[1].get("paired_median_ratio") or 0),
-                reverse=True,
-            )[:3]
+            worst = sorted(measurements.items(), key=lambda kv: float(kv[1].get("paired_median_ratio") or 0), reverse=True)[:3]
             for workload, m in worst:
                 lines.append(
                     f"- 最慢 {workload}: 比值 {m.get('paired_median_ratio')}"
@@ -1341,50 +1436,147 @@ def feedback_text(doc, entry_filter=None):
                 lines.append("- perf stat: " + ", ".join(shown))
         lines.append("- 可尝试: " + "；".join(TUNING_HINTS))
         lines.append("")
-    if not lines:
-        return "No rejected candidates in the given results.\n"
-    return "\n".join(lines)
+    return "\n".join(lines) if lines else "No rejected candidates in the given results.\n"
 
 
-def main():
+def _apply_from_screen(entries, screen_path):
+    """依据 screen 阶段结果精简候选：仅晋级胜出候选；若标量胜出则附带最快向量候选以保留对照证据。"""
+    screen_doc = read(screen_path)
+    screen_by_key = {
+        (_norm_pkg_dir(se.get("package_dir")), str(se.get("entry") or "")): se
+        for se in (screen_doc.get("entries") or [])
+        if isinstance(se, dict)
+    }
+    for e in entries:
+        se = screen_by_key.get((_norm_pkg_dir(e.get("package_dir")), str(e.get("entry") or "")))
+        if not se:
+            continue
+        winner_id = se.get("selected")
+        base_id = se.get("baseline") or e["baseline"]["id"]
+        if not winner_id or winner_id == base_id:
+            continue
+        cand_map = {c["id"]: c for c in e["candidates"]}
+        if winner_id not in cand_map:
+            continue
+        keep_ids = [winner_id]
+        if cand_map[winner_id].get("tier") == "scalar":
+            vec_rows = []
+            for vid, vrow in (se.get("variants") or {}).items():
+                if vid == winner_id or vid not in cand_map or not isinstance(vrow, dict):
+                    continue
+                if vrow.get("tier") in ("neon", "sve") and vrow.get("measurements"):
+                    gm_val = vrow.get("geomean_ratio")
+                    vec_rows.append((float(gm_val) if gm_val is not None else 999.0, vid))
+            if vec_rows:
+                vec_rows.sort()
+                keep_ids.append(vec_rows[0][1])
+        e["candidates"] = [cand_map[cid] for cid in keep_ids]
+        e["performance"] = [cid for cid in keep_ids if cid in e["performance"]]
+        e["promoted_from_screen"] = keep_ids
+
+
+def _run_verify_batch(
+    args, parser, entries, spec_path, out_dir, mode, adaptive,
+    *, from_screen=None, create_out_dir=False, print_output=False,
+):
+    """共享的 `run` / `quick-verify` 批量评测主循环：校验轮次、逐入口验证并原子刷新 `results.json`。"""
+    cfg = MODE_DEFAULTS[mode]
+    rounds = cfg["rounds"] if args.rounds is None else args.rounds
+    benchtime = cfg["benchtime"] if args.benchtime is None else args.benchtime
+    budget_s = cfg["budget"] if args.budget is None else (None if args.budget <= 0 else args.budget)
+    max_workloads = cfg["max_workloads"] if args.max_workloads is None else args.max_workloads
+    if create_out_dir:
+        check(
+            out_dir and cfg["min_rounds"] <= rounds <= cfg["max_rounds"],
+            f"run ({mode}) needs --output and {cfg['min_rounds']}–{cfg['max_rounds']} paired samples",
+        )
+        if from_screen:
+            _apply_from_screen(entries, from_screen)
+        out_dir.mkdir(parents=True, exist_ok=False)
+    else:
+        check(
+            cfg["min_rounds"] <= rounds <= cfg["max_rounds"],
+            f"quick-verify needs {cfg['min_rounds']}–{cfg['max_rounds']} paired samples",
+        )
+    gocache_dir = args.gocache or _infer_gocache(out_dir)
+    cache_doc = read(args.test_cache) if (args.test_cache and args.test_cache.exists()) else {}
+    results = []
+    output = out_dir / "results.json"
+    compiled_cache = {}
+    spec_hash = sha(spec_path)
+    with tempfile.TemporaryDirectory(prefix="abba-bins-", dir=out_dir) as bin_tmp:
+        for i, e in enumerate(entries):
+            results.append(
+                verify(
+                    args.go, e, out_dir / f"entry-{i}", rounds,
+                    adaptive=adaptive, budget_s=budget_s, test_cache=cache_doc,
+                    benchtime=benchtime, gomaxprocs=args.gomaxprocs,
+                    screen_mode=(mode == "screen"), max_workloads=max_workloads,
+                    perf_stat=args.perf_stat, compiled_cache=compiled_cache,
+                    bin_dir=bin_tmp, gocache=gocache_dir,
+                )
+            )
+            atomic_write_json(
+                output,
+                {
+                    "schema_version": 1,
+                    "spec_sha256": spec_hash,
+                    "mode": mode,
+                    "rounds": rounds,
+                    "benchtime": benchtime,
+                    "entries": results,
+                },
+            )
+    if args.test_cache and cache_doc is not None:
+        args.test_cache.parent.mkdir(parents=True, exist_ok=True)
+        args.test_cache.write_text(json.dumps(cache_doc, ensure_ascii=False, indent=1), encoding="utf-8")
+    failed = any(
+        v["functional"] == "failed" or v["performance"] == "待验证"
+        for entry in results
+        for v in entry["variants"].values()
+    )
+    if failed:
+        parser.exit(1, f"See functional or performance gaps in {output}\n")
+    if print_output:
+        print(str(output))
+    return 0
+
+
+def _build_parser():
+    """构建算子入口验证脚本的命令行参数解析器。"""
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["run", "scaffold", "merge", "feedback", "quick-verify"])
     p.add_argument("--spec", type=Path, help="Verification spec/results JSON (run/feedback)")
     p.add_argument("--output", type=Path, help="run/quick-verify: new result directory; scaffold: scaffold directory; merge: merged results.json")
     p.add_argument("--go", default="go")
-    p.add_argument("--mode", choices=["screen", "final"], default="final",
-                   help="screen: 3 rounds/50ms/30s filter; final: 3 rounds/50ms/45s lightweight verification (default)")
-    p.add_argument("--from-screen", type=Path, default=None,
-                   help="run --mode final: read screen results.json and promote only winning candidate(s) vs baseline")
-    p.add_argument("--gocache", type=Path, default=None,
-                   help="Shared GOCACHE directory reused across all candidate trees")
+    p.add_argument("--mode", choices=["screen", "final"], default="final", help="screen: 3 rounds/50ms/30s filter; final: 3 rounds/50ms/45s lightweight verification (default)")
+    p.add_argument("--from-screen", type=Path, default=None, help="run --mode final: read screen results.json and promote only winning candidate(s) vs baseline")
+    p.add_argument("--gocache", type=Path, default=None, help="Shared GOCACHE directory reused across all candidate trees")
     p.add_argument("--rounds", type=int, default=None)
     p.add_argument("--benchtime", default=None, help="Override go test -benchtime (e.g. 150ms, 300ms)")
-    p.add_argument("--rounds-adaptive", action="store_true",
-                   help="Stop benchmarks early on decisive geomean win or decisive regression after probe rounds")
-    p.add_argument("--budget", type=float, default=None, metavar="SECONDS",
-                   help="Wall-clock budget for benchmark sampling (pass 0 to disable)")
+    p.add_argument("--rounds-adaptive", action="store_true", help="Stop benchmarks early on decisive geomean win or decisive regression after probe rounds")
+    p.add_argument("--budget", type=float, default=None, metavar="SECONDS", help="Wall-clock budget for benchmark sampling (pass 0 to disable)")
     p.add_argument("--gomaxprocs", type=int, default=None, help="Pin GOMAXPROCS during benchmark measurement (e.g. 1)")
-    p.add_argument("--max-workloads", type=int, default=None,
-                   help="Cap expanded benchmark count via stratified sampling (default: 6; 0 disables)")
-    p.add_argument("--perf-stat", action="store_true",
-                   help="Collect optional single-pass perf stat PMU counters on baseline vs winner")
-    p.add_argument("--test-cache", type=Path, default=None,
-                   help="Read/write functional test conclusions per entry; passed tests are recorded for reuse")
+    p.add_argument("--max-workloads", type=int, default=None, help="Cap expanded benchmark count via stratified sampling (default: 6; 0 disables)")
+    p.add_argument("--perf-stat", action="store_true", help="Collect optional single-pass perf stat PMU counters on baseline vs winner")
+    p.add_argument("--test-cache", type=Path, default=None, help="Read/write functional test conclusions per entry; passed tests are recorded for reuse")
     p.add_argument("--tree", type=Path, help="Worker tree to copy candidate trees from (scaffold)")
-    p.add_argument(
-        "--candidate",
-        action="append",
-        default=[],
-        metavar="PKG:SYMBOL:ID:TIER:FILES",
-        help="scaffold: <pkg>:<symbol>:<id>:<tier>:<file>[,<file>...], tier is scalar|neon|sve (repeatable)",
-    )
+    p.add_argument("--candidate", action="append", default=[], metavar="PKG:SYMBOL:ID:TIER:FILES", help="scaffold: <pkg>:<symbol>:<id>:<tier>:<file>[,<file>...], tier is scalar|neon|sve (repeatable)")
     p.add_argument("--baseline-id", default=BASELINE_ID, help="scaffold: baseline row id (default go-base)")
     p.add_argument("--tests", nargs="*", default=None, help="scaffold: named Go tests to use instead of discovery")
     p.add_argument("--benchmarks", nargs="*", default=None, help="scaffold: named Go benchmarks to use instead of discovery")
+    p.add_argument("--entry-tests", action="append", default=[], metavar="PKG:SYMBOL=NAMES", help="scaffold/quick-verify: per-entry Go tests (comma separated), overrides --tests for that entry (repeatable)")
+    p.add_argument("--entry-benchmarks", action="append", default=[], metavar="PKG:SYMBOL=NAMES", help="scaffold/quick-verify: per-entry Go benchmarks (comma separated), overrides --benchmarks for that entry (repeatable)")
+    p.add_argument("--baseline-tags", default="", help="scaffold/quick-verify: build tags for the baseline row (e.g. noasmtest); keeps the candidate files in the baseline tree instead of stripping them")
     p.add_argument("--no-perf", action="store_true", help="scaffold: functional-only verification (candidates get perf=false)")
     p.add_argument("--input", action="append", default=[], type=Path, help="merge: results.json to merge (repeatable)")
     p.add_argument("--entry", help="feedback: only this entry (package_dir/entry or entry name)")
+    return p
+
+
+def main():
+    """命令行入口：分发到 `quick-verify` / `scaffold` / `merge` / `feedback` / `run` 子命令。"""
+    p = _build_parser()
     a = p.parse_args()
     try:
         if a.action == "quick-verify":
@@ -1394,88 +1586,20 @@ def main():
             check(not out_dir.exists() or not any(out_dir.iterdir()), f"Output directory already exists and is not empty: {out_dir}")
             sc_dir = out_dir / "_scaffold"
             scaffold(
-                a.tree,
-                sc_dir,
-                a.candidate,
-                baseline_id=a.baseline_id,
-                go=a.go,
-                tests=a.tests,
-                benchmarks=a.benchmarks,
-                perf=not a.no_perf,
+                a.tree, sc_dir, a.candidate, baseline_id=a.baseline_id, go=a.go,
+                tests=a.tests, benchmarks=a.benchmarks, perf=not a.no_perf,
+                entry_tests=a.entry_tests, entry_benchmarks=a.entry_benchmarks, baseline_tags=a.baseline_tags,
             )
             spec_path = sc_dir / SPEC_NAME
             entries = prepare(sc_dir, read(spec_path))
-            cfg = MODE_DEFAULTS["final"]
-            rounds = cfg["rounds"] if a.rounds is None else a.rounds
-            benchtime = cfg["benchtime"] if a.benchtime is None else a.benchtime
-            budget_s = cfg["budget"] if a.budget is None else (None if a.budget <= 0 else a.budget)
-            max_workloads = cfg["max_workloads"] if a.max_workloads is None else a.max_workloads
-            check(
-                cfg["min_rounds"] <= rounds <= cfg["max_rounds"],
-                f"quick-verify needs {cfg['min_rounds']}–{cfg['max_rounds']} paired samples",
-            )
-            gocache_dir = a.gocache or _infer_gocache(out_dir)
-            cache_doc = read(a.test_cache) if (a.test_cache and a.test_cache.exists()) else {}
-            results = []
-            output = out_dir / "results.json"
-            compiled_cache = {}
-            with tempfile.TemporaryDirectory(prefix="abba-bins-", dir=out_dir) as bin_tmp:
-                for i, e in enumerate(entries):
-                    results.append(
-                        verify(
-                            a.go, e, out_dir / f"entry-{i}", rounds,
-                            adaptive=True,
-                            budget_s=budget_s,
-                            test_cache=cache_doc,
-                            benchtime=benchtime,
-                            gomaxprocs=a.gomaxprocs,
-                            screen_mode=False,
-                            max_workloads=max_workloads,
-                            perf_stat=a.perf_stat,
-                            compiled_cache=compiled_cache,
-                            bin_dir=bin_tmp,
-                            gocache=gocache_dir,
-                        )
-                    )
-                    with tempfile.NamedTemporaryFile(mode="w", dir=out_dir, encoding="utf-8", delete=False) as f:
-                        json.dump(
-                            {
-                                "schema_version": 1,
-                                "spec_sha256": sha(spec_path),
-                                "mode": "final",
-                                "rounds": rounds,
-                                "benchtime": benchtime,
-                                "entries": results,
-                            },
-                            f,
-                            ensure_ascii=False,
-                            indent=2,
-                        )
-                    Path(f.name).replace(output)
-            if a.test_cache and cache_doc is not None:
-                a.test_cache.parent.mkdir(parents=True, exist_ok=True)
-                a.test_cache.write_text(json.dumps(cache_doc, ensure_ascii=False, indent=1), encoding="utf-8")
-            failed = any(
-                v["functional"] == "failed" or v["performance"] == "待验证"
-                for entry in results
-                for v in entry["variants"].values()
-            )
-            if failed:
-                p.exit(1, f"See functional or performance gaps in {output}\n")
-            print(str(output))
-            return 0
+            return _run_verify_batch(a, p, entries, spec_path, out_dir, "final", adaptive=True, print_output=True)
         if a.action == "scaffold":
             check(a.tree and a.candidate and a.output, "scaffold requires --tree, --output and at least one --candidate")
             check(not a.spec, "scaffold does not take --spec")
             summary = scaffold(
-                a.tree,
-                a.output,
-                a.candidate,
-                baseline_id=a.baseline_id,
-                go=a.go,
-                tests=a.tests,
-                benchmarks=a.benchmarks,
-                perf=not a.no_perf,
+                a.tree, a.output, a.candidate, baseline_id=a.baseline_id, go=a.go,
+                tests=a.tests, benchmarks=a.benchmarks, perf=not a.no_perf,
+                entry_tests=a.entry_tests, entry_benchmarks=a.entry_benchmarks, baseline_tags=a.baseline_tags,
             )
             print(json.dumps(summary, ensure_ascii=False, indent=2, default=str))
             return 0
@@ -1491,103 +1615,13 @@ def main():
         check(a.spec is not None, "--spec is required for run")
         spec_path = a.spec
         entries = prepare(spec_path.resolve().parent, read(spec_path))
-        cfg = MODE_DEFAULTS[a.mode]
-        rounds = cfg["rounds"] if a.rounds is None else a.rounds
-        benchtime = cfg["benchtime"] if a.benchtime is None else a.benchtime
-        budget_s = cfg["budget"] if a.budget is None else (None if a.budget <= 0 else a.budget)
-        default_cap = cfg["max_workloads"]
-        max_workloads = default_cap if a.max_workloads is None else a.max_workloads
-        check(
-            a.output and cfg["min_rounds"] <= rounds <= cfg["max_rounds"],
-            f"run ({a.mode}) needs --output and {cfg['min_rounds']}–{cfg['max_rounds']} paired samples",
+        return _run_verify_batch(
+            a, p, entries, spec_path, a.output, a.mode, adaptive=a.rounds_adaptive,
+            from_screen=a.from_screen, create_out_dir=True, print_output=False,
         )
-        if a.from_screen:
-            screen_doc = read(a.from_screen)
-            screen_by_key = {
-                (_norm_pkg_dir(se.get("package_dir")), str(se.get("entry") or "")): se
-                for se in (screen_doc.get("entries") or [])
-                if isinstance(se, dict)
-            }
-            for e in entries:
-                se = screen_by_key.get((_norm_pkg_dir(e.get("package_dir")), str(e.get("entry") or "")))
-                if not se:
-                    continue
-                winner_id = se.get("selected")
-                base_id = se.get("baseline") or e["baseline"]["id"]
-                if not winner_id or winner_id == base_id:
-                    continue
-                cand_map = {c["id"]: c for c in e["candidates"]}
-                if winner_id not in cand_map:
-                    continue
-                keep_ids = [winner_id]
-                win_cand = cand_map[winner_id]
-                # Preserve the fastest vector candidate when a scalar candidate won so
-                # state_manager's vector_vs_winner gate still receives measured evidence.
-                if win_cand.get("tier") == "scalar":
-                    vec_rows = []
-                    for vid, vrow in (se.get("variants") or {}).items():
-                        if vid == winner_id or vid not in cand_map or not isinstance(vrow, dict):
-                            continue
-                        if vrow.get("tier") in ("neon", "sve") and vrow.get("measurements"):
-                            gm_val = vrow.get("geomean_ratio")
-                            vec_rows.append((float(gm_val) if gm_val is not None else 999.0, vid))
-                    if vec_rows:
-                        vec_rows.sort()
-                        keep_ids.append(vec_rows[0][1])
-                e["candidates"] = [cand_map[cid] for cid in keep_ids]
-                e["performance"] = [cid for cid in keep_ids if cid in e["performance"]]
-                e["promoted_from_screen"] = keep_ids
-
-        a.output.mkdir(parents=True, exist_ok=False)
-        gocache_dir = a.gocache or _infer_gocache(a.output)
-        cache_doc = {}
-        if a.test_cache and a.test_cache.exists():
-            cache_doc = read(a.test_cache)
-        results = []
-        output = a.output / "results.json"
-        compiled_cache = {}
-        with tempfile.TemporaryDirectory(prefix="abba-bins-", dir=a.output) as bin_tmp:
-            for i, e in enumerate(entries):
-                results.append(
-                    verify(
-                        a.go, e, a.output / f"entry-{i}", rounds,
-                        adaptive=a.rounds_adaptive,
-                        budget_s=budget_s,
-                        test_cache=cache_doc,
-                        benchtime=benchtime,
-                        gomaxprocs=a.gomaxprocs,
-                        screen_mode=(a.mode == "screen"),
-                        max_workloads=max_workloads,
-                        perf_stat=a.perf_stat,
-                        compiled_cache=compiled_cache,
-                        bin_dir=bin_tmp,
-                        gocache=gocache_dir,
-                    )
-                )
-                with tempfile.NamedTemporaryFile(mode="w", dir=a.output, encoding="utf-8", delete=False) as f:
-                    document = {
-                        "schema_version": 1,
-                        "spec_sha256": sha(spec_path),
-                        "mode": a.mode,
-                        "rounds": rounds,
-                        "benchtime": benchtime,
-                        "entries": results,
-                    }
-                    json.dump(document, f, ensure_ascii=False, indent=2)
-                Path(f.name).replace(output)
-        if a.test_cache and cache_doc is not None:
-            a.test_cache.parent.mkdir(parents=True, exist_ok=True)
-            a.test_cache.write_text(json.dumps(cache_doc, ensure_ascii=False, indent=1), encoding="utf-8")
-        failed = any(
-            v["functional"] == "failed" or v["performance"] == "待验证"
-            for entry in results
-            for v in entry["variants"].values()
-        )
-        if failed:
-            p.exit(1, f"See functional or performance gaps in {output}\n")
     except (ValueError, OSError, TypeError, KeyError) as exc:
         p.exit(2, str(exc) + "\n")
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -12,13 +12,13 @@ metadata:
 ## 基本原则
 
 1. 双架构兼容与补丁隔离：通过 `//go:build` + `// +build`（兼容 Go 1.16+）或构建配置隔离修改，不破坏 `amd64`；严禁混入无关 Go 语法糖重构（如 `min()`/`for range N`）。
-2. 原始源码只读，补丁交付：全程不得修改 `SOURCE_ROOT`，在 `WORK_DIR/source` 工作副本内修改验证，收尾导出 `$WORK_DIR/reports/migration.patch`（见 [migration-workspace.md](references/migration-workspace.md)）。
+2. 原始源码只读，补丁交付：全程不得修改 `SOURCE_ROOT`，在 `WORK_DIR/source/<源码目录名>` 工作副本内修改验证，收尾导出 `$WORK_DIR/reports/migration.patch`（见 [migration-workspace.md](references/migration-workspace.md)）。
 3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` `.s` 必须产出并验证 `*_arm64.s`，严禁降级为 `lightweight`，或将可迁移 `.s` 标为 `pure-go-fallback`、`pure-go-verified`、`na`。Sonic Native 作用域文件不在此列，其 arm64 产物按 [native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) 由 `asm2arm_tool` 从 C 源码生成。
 4. 阶段 1 自动补齐工具、阶段 2 只读：阶段 1 探测后由 `tool_installer.py` 自动安装缺失或版本不符的工具并登记到机器级登记表；阶段 2 只做静态分析，严禁试编译、运行探针、下载依赖或改动工作副本；需用户决策的项汇总到阶段 3 一次问清，确认后再切换依赖。
 5. 单层快速验证：阶段 4 按算子库推荐直出单档位 `*_arm64.s`，每包完成修改后仅运行 1 次 `pkg --stage quick`（编译与 `.abi0` 符号校验）；阶段 5 运行 1 次全仓 `repo` 与轻量 `quick-verify` ABBA 验收。严禁对负向标签叠加 `-race`。
 6. 三库资产驱动与标准 Clang 编译：阶段 4 用 `scripts/asset_registry.py` 匹配 `assets/plan9-arm64/`（`atoms/`、`operators/`、`optimizations/`），由标准 Clang 配合 `scripts/c2plan9.py` 把 freestanding C 编译为 Go 1.16+ Plan 9 `WORD $0x...`。
    `c2plan9.py` 自动挂载 `atoms/primitives/`；SVE 直接用 `-march armv8-a+sve` 的 VLA 写法。仅 Sonic Native 专有链使用 `asm2arm_tool`。严禁手改机器码或栈元数据。
-7. 按包串行与交付检查：阶段 4 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 并行修改；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。
+7. 按包串行与交付检查：阶段 4 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 并行修改；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。`--allow-partial` 只在设置 `KUNPENG_MIGRATION_ALLOW_PARTIAL=1` 时生效，用过之后阶段 6 闭合会被拒绝。
 8. 按需加载、保持通用、不在 Skill 内嵌自测：参考文档按触发条件读取，禁止启动时批量预读。
 
 ## 工作目录约定
@@ -33,7 +33,7 @@ SOURCE_ROOT=<原始项目绝对路径>
 TASKS_ROOT=/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks
 TASK_ID="$(basename $SOURCE_ROOT)-$(date +%Y%m%d-%H%M%S)"   # 同名目录已存在时追加 -2、-3
 WORK_DIR="$TASKS_ROOT/$TASK_ID"
-PROJECT_ROOT="$WORK_DIR/source"
+PROJECT_ROOT="$WORK_DIR/source/$(basename "$SOURCE_ROOT")"   # 副本保留源码目录名，PROJECT_ROOT 即真实项目名
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" init --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 python3 -B "$SKILL_DIR/scripts/state_manager.py" init --work-dir "$WORK_DIR" --source-root "$SOURCE_ROOT" --task-id "$TASK_ID"
 mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}   # init 只建 reports，其余目录需手工创建
@@ -173,7 +173,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      无现成内核匹配时结合 `atoms/isa-mapping.csv`、`atoms/primitives/`、项目纯 Go 实现（作语义参考）与反汇编结构合成 freestanding C；反汇编参考仅用于非 Sonic Native 文件，Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
    - 单档位直出与编译：依据算子先验选定单一最优档位（如 `hw_crc32_3way`/`dotprod`/`neon`/`sve` 或标量），通过 `c2plan9.py`（自动挂载 `-I $SKILL_DIR/assets/plan9-arm64/atoms/primitives` 并调用标准 Clang）直接编译为 `*_arm64.s` 与 Go 包装层；`<= 45` 行无循环短叶可直接参照 `atoms/abi-patterns/` 写出紧凑 ARM64 Plan 9 `.s`。
    - 单包快速校验与登记：对本包运行 1 次 `go_verify_gate.py pkg --stage quick --asm-file ... --expect-symbol ...`，校验 `arm64`/`amd64` 编译、`-short` 单测、双构建标签与 `.abi0` 符号。
-     随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <id> --abi0-verified --dual-tags-ok --status done ...` 登记，并在 `$PROJECT_ROOT` 提交包级 git 检查点。
+     语义与质量差分用 `go_dual_build_diff.py`：候选构建与 `-tags noasmtest` 基线构建的退出码都必须为 0，质量指标不得超出 `--max-regression-pct`，只有仍要求逐字节一致的入口才加 `--require-identical`；细则见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md) 第 3 节。
+     随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <id 或 none> --abi0-verified --dual-tags-ok --fix-note <无修复记录时必填> --status done ...` 登记（缺溯源字段时 `entry` 直接报错），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
 4. 阶段 4 的工作全部完成后闭合该阶段：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 4 --event end
@@ -183,7 +184,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 1. `reports/repo_gate_receipt.json` 与 `reports/migration_state.json` 必须存在，前者的 `passed` 与后者的 `gate.passed` 为 true。
 2. ABBA 性能实测汇总到 `build/verify/abba/final/results.json`（含各迁移入口候选 `entries[].variants.<id>.geomean_ratio`）。
-3. 与官方 arm64 的对比结论写入 `reports/eval_report.json`（`performance.vs_official.<benchmark>.geomean_mine_over_official`，几何平均）：official 数字必须来自对官方 arm64 实现的实测，取不到就不写该文件并在交付回复说明，严禁编造。该文件由人工实测填写，没有脚本生成，gate 也不校验它。
+3. 与官方 arm64 的对比结论写入 `reports/eval_report.json`（`performance.vs_official.<benchmark>.geomean_mine_over_official`，几何平均）：official 数字必须来自对官方 arm64 实现的实测，取不到就不写该文件并在交付回复说明，严禁编造。该文件由人工实测填写、没有脚本生成，但存在时 gate 会校验：`method.protocol` 必须写明 `-benchtime` 与 `-count`、`method.official_tree` 必须给出官方实现路径、主值必须包含对照行（`geomean_mine_over_official_fastgo_rows_only` 只能作为补充列，且主值负载数不得少于它）；缺失该文件只给警告。
 
 ### 阶段 5：全仓回归、轻量 ABBA 与验收（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md)）
 
@@ -201,12 +202,12 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --output "$WORK_DIR/build/verify/abba/final"
    ```
    多包/多批可分目录产出后用 `plan9_verify_entries.py merge` 汇总到 `$WORK_DIR/build/verify/abba/final/results.json`。
-3. 执行 `state_manager.py gate` 放行：校验所有目标、CGO 残留、待确认项与依赖切换、repo 回执、`build/verify/abba/final/results.json`、`.abi0` 与双标签、`SOURCE_ROOT` 未改。
+3. 执行 `state_manager.py gate` 放行：校验所有目标（含生成器溯源、`operator_id`、修复记录或 `--fix-note`）、CGO 残留、待确认项与依赖切换、repo 回执、`build/verify/abba/final/results.json`、`.abi0` 与双标签、c2plan9 入口的 C 源（`build/csrc` 有 C 源或 `reports/csrc_manifest.json` 非空）、`reports/eval_report.json`（存在时）、`SOURCE_ROOT` 未改。gate 放行后复评必须显式传 `--rerun`，复评记录写入 `gate.reruns`。
    通过时把验收结果写入 `migration_state.json` 的 `gate`，并把阶段 5 结束、阶段 6 开始写入 `phases`；`gate` 不生成交付报告。
 
 ### 阶段 6：报告、补丁与交付（详见 [migration-summary/SKILL.md](migration-summary/SKILL.md)）
 
-1. 生成交付报告（可重复执行，幂等）：
+1. 生成交付报告（可重复执行，幂等；必须在阶段 6 闭合前执行，闭合后补渲染需显式传 `--allow-late-render` 并记入 `delivery.late_render`）：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" render \
      --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT" \
@@ -240,7 +241,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | `preflight.json` 含 `generators.avo` 非空、`sonic_native == true` 或路径为 `generator` | [avo-generation.md](source-migration-scan/references/avo-generation.md)、[native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) |
 | 多档位 Go 宿主的 `.s` 归组、HWCAP 探测与 ARM64 阶梯设计 | [isa-tier-dispatch.md](source-migration-scan/references/plan9/isa-tier-dispatch.md)、[go-runtime-abi.md](source-migration-scan/references/plan9/go-runtime-abi.md) |
 | 汇编包含 `SYSCALL`/`SVC` 或直接 Linux 系统调用封装 | [linux-syscall-abi.md](source-migration-scan/references/plan9/linux-syscall-abi.md) |
-| 编写复杂状态机、排查向量化诊断、栈深或调优 SVE | [arm64-performance-patterns.md](source-migration-scan/references/plan9/arm64-performance-patterns.md)、[sve-idioms.md](source-migration-scan/references/plan9/sve-idioms.md)、`assets/plan9-arm64/optimizations/playbooks/*.md` |
+| 编写复杂状态机、排查向量化诊断、栈深，或编写、排查、调优 SVE 内核 | [arm64-performance-patterns.md](source-migration-scan/references/plan9/arm64-performance-patterns.md)、[sve-idioms.md](source-migration-scan/references/plan9/sve-idioms.md)、`assets/plan9-arm64/optimizations/playbooks/*.md` |
 | 理解 Go 1.16+ Plan 9 `WORD` 编码规则与 `c2plan9.py` 细节 | [go116-word-encoding.md](source-migration-scan/references/plan9/go116-word-encoding.md) |
 | 查询特定 amd64→arm64 指令等价写法 | 直接运行 `scripts/isa_lookup.py` 查询 `atoms/isa-mapping.csv`（禁止手翻大表） |
 | 遇到编译、链接、`-race` 或 Go 1.16 `asm` 报错 | [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md) |

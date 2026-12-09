@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""Generate compact, high-signal Function Briefs from plan9-cfg CPG output.
+"""从 plan9-cfg 的 CPG 输出生成紧凑高信号的函数摘要（Function Briefs）。
 
-Summarizes each amd64 Plan 9 assembly function for LLM routing and synthesis using
-the data-driven 3-library registry (`asset_registry.py`):
-  - Go host declaration, ABI0 FP slots, callers, and linked pure-Go fallback snippet
-  - GC pointer-write safety alerts (gc_pointer_writes)
-  - Feature fingerprints: ISA tags, opcodes, magic constants, loop/branch stats
-  - Data-driven asset routes (operator kernels, skeletons, playbooks, atoms)
-
-Python 3.9+ compatible, stdlib only.
+为每个 amd64 Plan 9 汇编函数汇总宿主声明、纯 Go 回退实现、GC 指针写告警、
+指令/循环/魔数指纹，并调用三库注册表 `asset_registry.py` 给出迁移路线与候选档位。
+纯标准库，Python 3.9+。
 """
 
 from __future__ import annotations
@@ -28,10 +23,9 @@ try:
 except ImportError:
     sniff_asm_upstream_c = None
 
-from asset_registry import collect_magic_constants, load_registry, match_function
+from asset_registry import collect_magic_constants, load_registry, match_function  # noqa: E402
 
 ISA_OP_RULES: List[Tuple[str, re.Pattern]] = [
-    ("AVX512", re.compile(r"^(?:VP.*|V.*)(?:Z)?$|K(?:AND|OR|XOR|MOV|NOT|SHIFTL|SHIFTR)")),
     ("CRC32", re.compile(r"^CRC32[BWLQ]$")),
     ("AES_CRYPTO", re.compile(r"^(?:AES(?:ENC|DEC|IMC|KEYGEN).*|PCLMULQDQ|VPCLMULQDQ|SHA1.*|SHA256.*)$")),
     ("BMI", re.compile(r"^(?:TZCNT|LZCNT|POPCNT|SHRX|SHLX|SARX|BZHI|PEXT|PDEP|RORX|MULX|ADCX|ADOX)[LQ]?$")),
@@ -39,23 +33,6 @@ ISA_OP_RULES: List[Tuple[str, re.Pattern]] = [
     ("AVX2", re.compile(r"^V[A-Z0-9]+$")),
     ("SSE", re.compile(r"^(?:MOVO[UA]|MOVDQ[UA]|MOV[UA]P[SD]|PXOR|PANDN?|POR|PSHUF[BDW]|PMOVMSKB|PCMPEQ[BWDQ]|PCMPGT[BWDQ]|PADD[BWDQ]|PSUB[BWDQ]|PMUL.*|PMADD.*|PMAX.*|PMIN.*|PSRL.*|PSLL.*|PSRA.*|PUNPCK.*|PACK.*|ADD[SP][SD]|SUB[SP][SD]|MUL[SP][SD]|DIV[SP][SD]|SQRT[SP][SD]|HADD[SP][SD]|DP[PS][SD]|MAX[SP][SD]|MIN[SP][SD])$")),
 ]
-
-
-def classify_instruction_isa(op: str, args: List[str]) -> Set[str]:
-    tags: Set[str] = set()
-    op_u = op.upper()
-    arg_blob = " ".join(args)
-    if re.search(r"\bZ\d+\b|\bK[0-7]\b", arg_blob):
-        tags.add("AVX512")
-    elif re.search(r"\bY\d+\b", arg_blob):
-        tags.add("AVX2")
-    for tag, pat in ISA_OP_RULES:
-        if tag == "AVX512":
-            continue
-        if pat.match(op_u):
-            tags.add(tag)
-    return tags
-
 
 AMD64_IDIOM_RULES: List[Tuple[str, re.Pattern]] = [
     ("mask_extract", re.compile(r"^(?:V?PMOVMSKB|KMOV[BWDQ]?)$")),
@@ -73,13 +50,30 @@ AMD64_IDIOM_RULES: List[Tuple[str, re.Pattern]] = [
 ]
 
 BULK_MOVE_RE = re.compile(r"^(?:VMOVDQ[UA](?:8|16|32|64)?|MOVO[UA]|MOVDQ[UA]|VMOVNT[A-Z]*)$")
+TIER_SUFFIX_RE = re.compile(r"(?:_?(?:avx512\w*|avx2|avx|bmi2|bmi|sse\d*|amd64|archv\d+|v\d+))+$", re.I)
+SEMANTIC_MODE_SUFFIX_RE = re.compile(r"(?:_?(?:safe|unsafe|exact|overrun|slack|lte56|56bits|56))$", re.I)
+
+
+def classify_instruction_isa(op: str, args: List[str]) -> Set[str]:
+    """根据指令助记符与寄存器操作数识别单条汇编指令涉及的 x86 ISA 标签集合。"""
+    tags: Set[str] = set()
+    op_u = op.upper()
+    arg_blob = " ".join(args)
+    if re.search(r"\bZ\d+\b|\bK[0-7]\b", arg_blob):
+        tags.add("AVX512")
+    elif re.search(r"\bY\d+\b", arg_blob):
+        tags.add("AVX2")
+    for tag, pat in ISA_OP_RULES:
+        if pat.match(op_u):
+            tags.add(tag)
+    return tags
 
 
 def extract_amd64_signals(
     blocks: List[Dict[str, Any]],
     loop_block_ids: Set[str],
 ) -> Tuple[int, int, List[str]]:
-    """Extract vectorized instruction count and amd64 SIMD/algorithmic idiom signals."""
+    """统计总指令数、向量指令数，并提取 amd64 SIMD 与算法惯用法信号列表。"""
     total_insns = 0
     vec_insns = 0
     bulk_moves = 0
@@ -116,7 +110,7 @@ def determine_refactor_strategy(
     has_indirect_jump: bool,
     natural_loop_count: int,
 ) -> str:
-    """Choose overall ARM64 refactoring strategy from signals and matched playbooks."""
+    """结合指令信号与已命中调优手册决定 ARM64 整体重构策略。"""
     idioms = set(idiom_list)
     signal_set = idioms | set(isa_tags)
     is_serial = any(p in r for r in routes for p in ("huffman-bitstream-decode", "multi-state-entropy-sequence"))
@@ -135,31 +129,30 @@ def determine_refactor_strategy(
     return "scalar-or-eval"
 
 
+def _record_magic_value(val: int, magic_table: Dict[int, str], found: Dict[int, str]) -> None:
+    """按 64 位和低 32 位无符号值在魔数表中检索并登记命中项。"""
+    uval = val & 0xFFFFFFFFFFFFFFFF
+    u32 = val & 0xFFFFFFFF
+    if uval in magic_table:
+        found[uval] = magic_table[uval]
+    elif u32 in magic_table:
+        found[u32] = magic_table[u32]
+
+
 def extract_magic_constants(instructions: List[Dict[str, Any]], magic_table: Dict[int, str]) -> List[Dict[str, Any]]:
+    """从指令操作数与立即数字面量中匹配资产库已知算法魔数（如 CRC/SHA/xxHash 常量）。"""
     found: Dict[int, str] = {}
     for ins in instructions:
         for operand in ins.get("operands", []):
             val = operand.get("value")
-            if isinstance(val, int):
-                uval = val & 0xFFFFFFFFFFFFFFFF
-                u32 = val & 0xFFFFFFFF
-                if uval in magic_table:
-                    found[uval] = magic_table[uval]
-                elif u32 in magic_table:
-                    found[u32] = magic_table[u32]
+            if isinstance(val, int) and not isinstance(val, bool):
+                _record_magic_value(val, magic_table, found)
         for a in ins.get("args", []):
-            m = re.match(r"^\$(-?(?:0x[0-9a-fA-F]+|\d+))$", str(a).strip())
+            m = re.match(r"^\$(-?(?:0x[0-9a-fA-F]+|0[0-7]*|[1-9]\d*))$", str(a).strip())
             if m:
-                try:
-                    v = int(m.group(1), 0)
-                    uval = v & 0xFFFFFFFFFFFFFFFF
-                    u32 = v & 0xFFFFFFFF
-                    if uval in magic_table:
-                        found[uval] = magic_table[uval]
-                    elif u32 in magic_table:
-                        found[u32] = magic_table[u32]
-                except ValueError:
-                    pass
+                # Go 汇编里前导 0 表示八进制，Python int(..., 0) 会拒绝，需显式按 8 进制解析。
+                v = int(m.group(1), 8) if re.fullmatch(r"-?0[0-7]+", m.group(1)) else int(m.group(1), 0)
+                _record_magic_value(v, magic_table, found)
     return [{"value": hex(k), "meaning": v} for k, v in sorted(found.items())]
 
 
@@ -168,13 +161,13 @@ def find_pure_go_fallback(
     asm_file: str,
     go_name: str,
 ) -> Optional[Dict[str, Any]]:
+    """在同包非测试 Go 文件中定位同名或 Go/Generic/PureGo 后缀的纯 Go 参考实现片段。"""
     if not project_root or not go_name:
         return None
     pkg_dir = (project_root / asm_file).parent
     if not pkg_dir.is_dir():
         return None
 
-    # Candidate names: exact same func in non-amd64 file, or <name>Go / <name>Generic / <name>PureGo
     base = re.sub(r"(?:Asm|AVX2?|SSE\d*|ArchV\d+|Amd64)$", "", go_name, flags=re.I)
     cand_names = [go_name]
     if base and base != go_name:
@@ -185,11 +178,7 @@ def find_pure_go_fallback(
         if c and c not in seen_cands:
             seen_cands.append(c)
 
-    # Search sibling .go files (skip *_test.go and *_amd64.go declarations without body)
-    go_files = sorted(
-        p for p in pkg_dir.glob("*.go")
-        if not p.name.endswith("_test.go")
-    )
+    go_files = sorted(p for p in pkg_dir.glob("*.go") if not p.name.endswith("_test.go"))
     for cname in seen_cands:
         fn_re = re.compile(rf"(?m)^func\s+(?:\([^)]*\)\s*)?{re.escape(cname)}\s*\([^)]*\)[^{{]*\{{")
         for gf in go_files:
@@ -199,7 +188,6 @@ def find_pure_go_fallback(
                 continue
             start_line = txt[: m.start()].count("\n") + 1
             lines = txt.splitlines()
-            # Grab balanced brace block up to 60 lines
             depth = 0
             end_line = start_line
             for idx in range(start_line - 1, min(len(lines), start_line + 80)):
@@ -217,21 +205,8 @@ def find_pure_go_fallback(
     return None
 
 
-
-
-
-TIER_SUFFIX_RE = re.compile(
-    r"(?:_?(?:avx512\w*|avx2|avx|bmi2|bmi|sse\d*|amd64|archv\d+|v\d+))+$",
-    re.I,
-)
-SEMANTIC_MODE_SUFFIX_RE = re.compile(
-    r"(?:_?(?:safe|unsafe|exact|overrun|slack|lte56|56bits|56))$",
-    re.I,
-)
-
-
 def annotate_variant_families(briefs: List[Dict[str, Any]]) -> None:
-    """Group multi-tier x86 sibling variants while protecting distinct safe/unsafe semantic modes."""
+    """将同文件内多档位 x86 变体归组并标注主变体/冗余变体，同时保护独立安全边界语义变体。"""
     groups: Dict[str, List[Dict[str, Any]]] = {}
     for b in briefs:
         raw_sym = b.get("symbol", "").lstrip("·")
@@ -241,11 +216,13 @@ def annotate_variant_families(briefs: List[Dict[str, Any]]) -> None:
         groups.setdefault(key, []).append(b)
 
     def _semantic_tag(sym_name: str) -> str:
+        """提取符号名中的安全边界/位宽语义后缀（如 safe/unsafe/exact/overrun）。"""
         base = TIER_SUFFIX_RE.sub("", sym_name.lstrip("·"))
         m = SEMANTIC_MODE_SUFFIX_RE.search(base)
         return m.group(0).lstrip("_").lower() if m else ""
 
     def tier_rank(item: Dict[str, Any]) -> Tuple[int, int, int, int, str]:
+        """计算同族变体排序键：优先选择无语义特化且基础档位的符号作为 primary。"""
         sym = item.get("symbol", "").lower()
         tags = set(item.get("fingerprints", {}).get("isa_tags", []))
         is_sem = 1 if _semantic_tag(sym) else 0
@@ -289,7 +266,7 @@ def annotate_variant_families(briefs: List[Dict[str, Any]]) -> None:
 
 
 def finalize_variant_routes(briefs: List[Dict[str, Any]]) -> None:
-    """Propagate skip-redundant-x86-tier status onto sibling functions after variant grouping."""
+    """将归组后判定的 `redundant-x86-tier` 变体路线覆写为跳过，避免重复实现。"""
     for b in briefs:
         if b.get("variant_role") == "redundant-x86-tier":
             reason = b.get("skip_reason") or "Redundant x86 ISA tier; merged into primary ARM64 dispatch"
@@ -299,229 +276,266 @@ def finalize_variant_routes(briefs: List[Dict[str, Any]]) -> None:
             b["c_seed_reason"] = reason
 
 
+def _fingerprint_function(fn: Dict[str, Any], magic_table: Dict[int, str]) -> Dict[str, Any]:
+    """提取单个 amd64 汇编函数的 ISA、访存模式、循环控制、GC 指针写、魔数与 SIMD 惯用法特征。"""
+    blocks = [b for b in fn.get("blocks", []) if b.get("reachable", True)]
+    insns = [ins for b in blocks for ins in b.get("instructions", [])]
+
+    isa_tags: Set[str] = set()
+    opcodes: Set[str] = set()
+    gc_writes: List[Dict[str, Any]] = []
+    reads_mem = writes_mem = indexed_mem = has_calls = False
+    cross_block_vecs: Set[str] = set()
+
+    for ins in insns:
+        op = ins.get("op", "")
+        args = ins.get("args", [])
+        if op:
+            opcodes.add(op.upper())
+        isa_tags.update(classify_instruction_isa(op, args))
+        if ins.get("gc_pointer_writes"):
+            gc_writes.append({"line": ins.get("line"), "op": op, "fields": ins["gc_pointer_writes"]})
+        for mem in ins.get("memory", []):
+            acc = mem.get("access", "")
+            if "read" in acc:
+                reads_mem = True
+            if "write" in acc:
+                writes_mem = True
+            addr = mem.get("address") or {}
+            if addr.get("index") or addr.get("scale", 1) > 1:
+                indexed_mem = True
+        if ins.get("flow", "") == "call":
+            has_calls = True
+
+    if not isa_tags:
+        isa_tags.add("SCALAR")
+
+    if gc_writes:
+        mem_pattern = "pointer-writeback"
+    elif reads_mem and writes_mem:
+        mem_pattern = "read-write-indexed" if indexed_mem else "read-write"
+    elif reads_mem:
+        mem_pattern = "read-only-indexed" if indexed_mem else "read-only"
+    elif writes_mem:
+        mem_pattern = "write-only"
+    else:
+        mem_pattern = "register-only"
+
+    regions = fn.get("regions", [])
+    loop_regions = [r for r in regions if r.get("kind") == "loop"]
+    edges = fn.get("edges", [])
+    has_indirect_jump = any(e.get("target_kind") == "indirect" for e in edges)
+    for r in regions:
+        if r.get("kind") == "block":
+            for v in r.get("live_in", []):
+                if re.match(r"^[XYZ]\d+", str(v)):
+                    cross_block_vecs.add(str(v))
+    # 非回边块上的条件/直落出口意味着循环存在提前退出。
+    has_early_exit = any(
+        not path.get("at_latch") and path.get("kind") in {"taken", "fallthrough"}
+        for r in loop_regions
+        for path in (r.get("loop_domain") or {}).get("exit_paths", [])
+    )
+    loop_block_ids = {bid for r in loop_regions for bid in r.get("blocks", [])}
+    total_insns, vec_insns, amd64_idioms = extract_amd64_signals(blocks, loop_block_ids)
+
+    return {
+        "blocks": blocks,
+        "insns": insns,
+        "isa_tags": sorted(isa_tags),
+        "opcodes": sorted(opcodes),
+        "gc_writes": gc_writes,
+        "mem_pattern": mem_pattern,
+        "loop_count": len(loop_regions),
+        "has_indirect_jump": has_indirect_jump,
+        "has_calls": has_calls,
+        "cross_block_vecs": sorted(cross_block_vecs),
+        "has_early_exit": has_early_exit,
+        "magic": extract_magic_constants(insns, magic_table),
+        "total_insns": total_insns,
+        "vec_insns": vec_insns,
+        "amd64_idioms": amd64_idioms,
+    }
+
+
+def _resolve_upstream_c(
+    project_root: Optional[Path],
+    fn: Dict[str, Any],
+    go_name: str,
+    sniff_cache: Dict[str, Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """带按文件缓存地嗅探汇编函数对应的上游 C 生成源，返回精确符号匹配或唯一显式引用。"""
+    asm_rel = fn.get("file", "")
+    if not (project_root and asm_rel and sniff_asm_upstream_c is not None):
+        return None
+    if asm_rel not in sniff_cache:
+        try:
+            sniff_cache[asm_rel] = sniff_asm_upstream_c(project_root, asm_rel)
+        except (OSError, ValueError):
+            sniff_cache[asm_rel] = {"found": False}
+    sniff = sniff_cache[asm_rel]
+    sym_matches = sniff.get("symbol_matches") or {}
+    sym_matches_clean = {k.lstrip("·"): v for k, v in sym_matches.items()}
+    raw_sym = fn.get("name", "")
+    matched = (
+        sym_matches.get(raw_sym)
+        or sym_matches_clean.get(raw_sym.lstrip("·"))
+        or sym_matches_clean.get(go_name.lstrip("·"))
+    )
+    if matched:
+        return {**matched, "generator_tool": sniff.get("generator_tool", "")}
+    if sniff.get("found"):
+        explicit_cands = [c for c in (sniff.get("candidates") or []) if c.get("explicit_ref")]
+        if len(explicit_cands) == 1:
+            c0 = explicit_cands[0]
+            return {
+                "file": c0.get("file", ""),
+                "func": "",
+                "line": 1,
+                "kind": c0.get("kind", "portable-c"),
+                "confidence": "low",
+                "generator_tool": sniff.get("generator_tool", ""),
+                "evidence": sniff.get("evidence") or [],
+            }
+    return None
+
+
+def _match_and_strategize(
+    fn: Dict[str, Any],
+    host: Dict[str, Any],
+    fp: Dict[str, Any],
+    go_name: str,
+    fallback: Optional[Dict[str, Any]],
+    upstream_c_source: Optional[Dict[str, Any]],
+    registry: Dict[str, Any],
+) -> Tuple[Dict[str, Any], List[str], str]:
+    """执行三库资产匹配并推导推荐重构策略与目标档位列表。"""
+    match_res = match_function(
+        {
+            "symbol": fn.get("name", ""),
+            "go_name": go_name,
+            "pkg_name": host.get("package", ""),
+            "go_sig": host.get("signature", ""),
+            "isa_tags": fp["isa_tags"],
+            "amd64_signals": fp["amd64_idioms"],
+            "magic_constants": fp["magic"],
+            "opcodes": fp["opcodes"],
+            "natural_loop_count": fp["loop_count"],
+            "instruction_count": len(fp["insns"]),
+            "has_indirect_jump": fp["has_indirect_jump"],
+            "has_calls": fp["has_calls"],
+            "mem_pattern": fp["mem_pattern"],
+            "gc_pointer_writes": fp["gc_writes"],
+            "upstream_c_source": upstream_c_source,
+            "pure_go_fallback": fallback,
+        },
+        registry,
+    )
+    routes = match_res["suggested_routes"]
+    tiers = match_res["recommended_tiers"]
+    strategy = determine_refactor_strategy(
+        total_insns=fp["total_insns"],
+        idiom_list=fp["amd64_idioms"],
+        isa_tags=fp["isa_tags"],
+        routes=routes,
+        has_indirect_jump=fp["has_indirect_jump"],
+        natural_loop_count=fp["loop_count"],
+    )
+    if strategy == "direct-simd-port" and not match_res["matched_standard_kernel"]:
+        if "scalar" not in tiers:
+            tiers = ["scalar", *tiers]
+        for needed in ("neon", "sve"):
+            if needed not in tiers and not any("huffman" in r or "multi-state-entropy" in r for r in routes):
+                tiers.append(needed)
+    return match_res, tiers, strategy
+
+
+def _build_single_brief(
+    fn: Dict[str, Any],
+    host: Dict[str, Any],
+    magic_table: Dict[int, str],
+    registry: Dict[str, Any],
+    project_root: Optional[Path],
+    sniff_cache: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    """为单个 amd64 汇编函数汇总指纹、三库资产匹配结论与推荐重构策略，构造完整摘要记录。"""
+    fp = _fingerprint_function(fn, magic_table)
+    go_name = host.get("name") or fn.get("name", "").lstrip("·")
+    sig = host.get("signature", "")
+    fallback = find_pure_go_fallback(project_root, fn.get("file", ""), go_name)
+    upstream_c_source = _resolve_upstream_c(project_root, fn, go_name, sniff_cache)
+    match_res, tiers, strategy = _match_and_strategize(fn, host, fp, go_name, fallback, upstream_c_source, registry)
+    routes = match_res["suggested_routes"]
+
+    return {
+        "function_id": fn["id"],
+        "symbol": fn.get("name", ""),
+        "file": fn.get("file", ""),
+        "line": fn.get("line", 0),
+        "go_host": {
+            "name": go_name,
+            "package": host.get("package", ""),
+            "file": host.get("file", ""),
+            "signature": sig,
+            "gc_pointer_slots": host.get("gc_pointer_slots", []),
+        },
+        "pure_go_fallback": fallback,
+        "upstream_c_source": upstream_c_source,
+        "gc_pointer_writes": fp["gc_writes"],
+        "fingerprints": {
+            "isa_tags": fp["isa_tags"],
+            "opcodes": fp["opcodes"],
+            "has_lock_or_barrier": "ATOMIC_LOCK" in fp["isa_tags"],
+            "magic_constants": fp["magic"],
+            "memory_pattern": fp["mem_pattern"],
+            "block_count": len(fp["blocks"]),
+            "instruction_count": len(fp["insns"]),
+            "natural_loop_count": fp["loop_count"],
+            "has_early_exit": fp["has_early_exit"],
+            "has_indirect_jump": fp["has_indirect_jump"],
+            "has_calls": fp["has_calls"],
+            "cross_block_vec_regs": fp["cross_block_vecs"],
+        },
+        "suggested_routes": routes,
+        "recommended_tiers": tiers,
+        "simd_profile": {
+            "amd64_vec_insns": fp["vec_insns"],
+            "amd64_vec_ratio": round(fp["vec_insns"] / max(1, fp["total_insns"]), 3),
+            "amd64_idioms": fp["amd64_idioms"],
+            "refactor_strategy": strategy,
+            "matched_templates": match_res["matched_skeletons"],
+            "matched_building_blocks": match_res["matched_atoms"],
+        },
+        "matched_operator": match_res["matched_operator"],
+        "matched_standard_kernel": match_res["matched_standard_kernel"],
+        "matched_skeletons": match_res["matched_skeletons"],
+        "matched_playbooks": match_res["matched_playbooks"],
+        "matched_backlog": match_res["matched_backlog"],
+        "matched_atoms": match_res["matched_atoms"],
+        "fast_path": match_res["fast_path"],
+        "standard_kernel_sources": match_res["standard_kernel_sources"] or {},
+        "migration_route": match_res["migration_route"],
+        "migration_reason": match_res["migration_reason"],
+        "c_seed_route": match_res["c_seed_route"],
+        "c_seed_reason": match_res["c_seed_reason"],
+    }
+
+
 def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str, Any]:
+    """遍历 CPG 中所有 amd64 函数生成摘要，完成同族变体归组与主族列表统计。"""
     registry = load_registry()
     magic_table = collect_magic_constants(registry)
-    # Map asm function_id -> Go host records
     host_by_fn: Dict[str, Dict[str, Any]] = {}
     for host in cpg.get("go_hosts", []):
         for fid in host.get("assembly", []):
             host_by_fn[fid] = host
 
-    briefs: List[Dict[str, Any]] = []
     sniff_cache: Dict[str, Dict[str, Any]] = {}
-    for fn in cpg.get("functions", []):
-        if fn.get("goarch") != "amd64":
-            continue
-
-        fid = fn["id"]
-        blocks = [b for b in fn.get("blocks", []) if b.get("reachable", True)]
-        insns = [ins for b in blocks for ins in b.get("instructions", [])]
-
-        isa_tags: Set[str] = set()
-        opcodes: Set[str] = set()
-        gc_writes: List[Dict[str, Any]] = []
-        reads_mem = False
-        writes_mem = False
-        indexed_mem = False
-        has_calls = False
-        has_indirect_jump = False
-        cross_block_vecs: Set[str] = set()
-
-        for b in blocks:
-            for r in b.get("live_in", []):
-                if re.match(r"^[XYZ]\d+", str(r)):
-                    cross_block_vecs.add(str(r))
-
-        for ins in insns:
-            op = ins.get("op", "")
-            args = ins.get("args", [])
-            if op:
-                opcodes.add(op.upper())
-            isa_tags.update(classify_instruction_isa(op, args))
-            if ins.get("gc_pointer_writes"):
-                gc_writes.append({
-                    "line": ins.get("line"),
-                    "op": op,
-                    "fields": ins["gc_pointer_writes"],
-                })
-            for mem in ins.get("memory", []):
-                acc = mem.get("access", "")
-                if "read" in acc:
-                    reads_mem = True
-                if "write" in acc:
-                    writes_mem = True
-                if mem.get("index") or mem.get("scale", 1) > 1:
-                    indexed_mem = True
-            flow = ins.get("flow", "")
-            if flow == "call":
-                has_calls = True
-            if flow == "indirect" or (op.upper() == "JMP" and any("(" in str(a) for a in args)):
-                has_indirect_jump = True
-
-        if not isa_tags:
-            isa_tags.add("SCALAR")
-
-        if gc_writes:
-            mem_pattern = "pointer-writeback"
-        elif reads_mem and writes_mem:
-            mem_pattern = "read-write-indexed" if indexed_mem else "read-write"
-        elif reads_mem:
-            mem_pattern = "read-only-indexed" if indexed_mem else "read-only"
-        elif writes_mem:
-            mem_pattern = "write-only"
-        else:
-            mem_pattern = "register-only"
-
-        regions = fn.get("regions", [])
-        loop_regions = [r for r in regions if r.get("kind") == "loop"]
-        edges = fn.get("edges", [])
-        loop_block_sets = [set(r.get("blocks", [])) for r in loop_regions]
-        has_early_exit = any(
-            e.get("from") in lb and e.get("to") not in lb
-            for lb in loop_block_sets
-            for e in edges
-            if e.get("kind") == "conditional"
-        )
-
-        magic = extract_magic_constants(insns, magic_table)
-        host = host_by_fn.get(fid, {})
-        go_name = host.get("name") or fn.get("name", "").lstrip("·")
-        sig = host.get("signature", "")
-        fallback = find_pure_go_fallback(project_root, fn.get("file", ""), go_name)
-
-        loop_block_ids = {bid for lb in loop_block_sets for bid in lb}
-        total_insns, vec_insns, amd64_idioms = extract_amd64_signals(blocks, loop_block_ids)
-
-        upstream_c_source: Optional[Dict[str, Any]] = None
-        asm_rel = fn.get("file", "")
-        if project_root and asm_rel and sniff_asm_upstream_c is not None:
-            if asm_rel not in sniff_cache:
-                try:
-                    sniff_cache[asm_rel] = sniff_asm_upstream_c(project_root, asm_rel)
-                except (OSError, ValueError):
-                    sniff_cache[asm_rel] = {"found": False}
-            sniff = sniff_cache[asm_rel]
-            sym_matches = sniff.get("symbol_matches") or {}
-            sym_matches_clean = {k.lstrip("·"): v for k, v in sym_matches.items()}
-            raw_sym = fn.get("name", "")
-            matched = (
-                sym_matches.get(raw_sym)
-                or sym_matches_clean.get(raw_sym.lstrip("·"))
-                or sym_matches_clean.get(go_name.lstrip("·"))
-            )
-            if matched:
-                upstream_c_source = {
-                    **matched,
-                    "generator_tool": sniff.get("generator_tool", ""),
-                }
-            elif sniff.get("found"):
-                cands = sniff.get("candidates") or []
-                explicit_cands = [c for c in cands if c.get("explicit_ref")]
-                if len(explicit_cands) == 1:
-                    c0 = explicit_cands[0]
-                    upstream_c_source = {
-                        "file": c0.get("file", ""),
-                        "func": "",
-                        "line": 1,
-                        "kind": c0.get("kind", "portable-c"),
-                        "confidence": "low",
-                        "generator_tool": sniff.get("generator_tool", ""),
-                        "evidence": sniff.get("evidence") or [],
-                    }
-
-        match_res = match_function(
-            {
-                "symbol": fn.get("name", ""),
-                "go_name": go_name,
-                "pkg_name": host.get("package", ""),
-                "go_sig": sig,
-                "isa_tags": sorted(isa_tags),
-                "amd64_signals": amd64_idioms,
-                "magic_constants": magic,
-                "opcodes": sorted(opcodes),
-                "natural_loop_count": len(loop_regions),
-                "instruction_count": len(insns),
-                "has_indirect_jump": has_indirect_jump,
-                "has_calls": has_calls,
-                "mem_pattern": mem_pattern,
-                "gc_pointer_writes": gc_writes,
-                "upstream_c_source": upstream_c_source,
-                "pure_go_fallback": fallback,
-            },
-            registry,
-        )
-        routes = match_res["suggested_routes"]
-        tiers = match_res["recommended_tiers"]
-        strategy = determine_refactor_strategy(
-            total_insns=total_insns,
-            idiom_list=amd64_idioms,
-            isa_tags=sorted(isa_tags),
-            routes=routes,
-            has_indirect_jump=has_indirect_jump,
-            natural_loop_count=len(loop_regions),
-        )
-        if strategy == "direct-simd-port" and not match_res["matched_standard_kernel"]:
-            if "scalar" not in tiers:
-                tiers = ["scalar", *tiers]
-            for needed in ("neon", "sve"):
-                if needed not in tiers and not any("huffman" in r or "multi-state-entropy" in r for r in routes):
-                    tiers.append(needed)
-
-        simd_prof = {
-            "amd64_vec_insns": vec_insns,
-            "amd64_vec_ratio": round(vec_insns / max(1, total_insns), 3),
-            "amd64_idioms": amd64_idioms,
-            "refactor_strategy": strategy,
-            "matched_templates": match_res["matched_skeletons"],
-            "matched_building_blocks": match_res["matched_atoms"],
-        }
-
-        briefs.append({
-            "function_id": fid,
-            "symbol": fn.get("name", ""),
-            "file": fn.get("file", ""),
-            "line": fn.get("line", 0),
-            "go_host": {
-                "name": go_name,
-                "package": host.get("package", ""),
-                "file": host.get("file", ""),
-                "signature": sig,
-                "gc_pointer_slots": host.get("gc_pointer_slots", []),
-            },
-            "pure_go_fallback": fallback,
-            "upstream_c_source": upstream_c_source,
-            "gc_pointer_writes": gc_writes,
-            "fingerprints": {
-                "isa_tags": sorted(isa_tags),
-                "opcodes": sorted(opcodes),
-                "has_lock_or_barrier": "ATOMIC_LOCK" in isa_tags,
-                "magic_constants": magic,
-                "memory_pattern": mem_pattern,
-                "block_count": len(blocks),
-                "instruction_count": len(insns),
-                "natural_loop_count": len(loop_regions),
-                "has_early_exit": has_early_exit,
-                "has_indirect_jump": has_indirect_jump,
-                "has_calls": has_calls,
-                "cross_block_vec_regs": sorted(cross_block_vecs),
-            },
-            "suggested_routes": routes,
-            "recommended_tiers": tiers,
-            "simd_profile": simd_prof,
-            "matched_operator": match_res["matched_operator"],
-            "matched_standard_kernel": match_res["matched_standard_kernel"],
-            "matched_skeletons": match_res["matched_skeletons"],
-            "matched_playbooks": match_res["matched_playbooks"],
-            "matched_backlog": match_res["matched_backlog"],
-            "matched_atoms": match_res["matched_atoms"],
-            "fast_path": match_res["fast_path"],
-            "standard_kernel_sources": match_res["standard_kernel_sources"] or {},
-            "migration_route": match_res["migration_route"],
-            "migration_reason": match_res["migration_reason"],
-            "c_seed_route": match_res["c_seed_route"],
-            "c_seed_reason": match_res["c_seed_reason"],
-        })
+    briefs = [
+        _build_single_brief(fn, host_by_fn.get(fn["id"], {}), magic_table, registry, project_root, sniff_cache)
+        for fn in cpg.get("functions", [])
+        if fn.get("goarch") == "amd64"
+    ]
 
     annotate_variant_families(briefs)
     finalize_variant_routes(briefs)
@@ -530,8 +544,9 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
     for b in briefs:
         if b.get("variant_role") != "redundant-x86-tier":
             fam = b.get("variant_family") or b.get("symbol", "").lstrip("·")
-            if fam and fam not in seen_fam:
-                seen_fam.add(fam)
+            key = (b.get("file", ""), fam)
+            if fam and key not in seen_fam:
+                seen_fam.add(key)
                 distinct_primary.append(fam)
 
     return {
@@ -543,6 +558,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
 
 
 def render_markdown(doc: Dict[str, Any]) -> str:
+    """将函数摘要 JSON 渲染为供模型按需读取的精简 Markdown 文档。"""
     fams = doc.get("distinct_primary_families") or []
     lines = [
         f"# Plan 9 Function Briefs ({doc['function_count']} amd64 function(s))",
@@ -609,6 +625,7 @@ def render_markdown(doc: Dict[str, Any]) -> str:
 
 
 def main() -> int:
+    """命令行入口：读取 cpg.json 并写出函数摘要 JSON 或 Markdown 文件。"""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cpg", required=True, type=Path, help="Path to plan9-cfg cpg.json")
     ap.add_argument("--project-root", type=Path, help="Project root (used to locate pure-Go fallback snippets)")

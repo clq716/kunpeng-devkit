@@ -17,7 +17,7 @@
     },
     "hw_sha2": {
       "src": "hw_sha2.c",
-      "march": "armv8-a+sha2",
+      "march": "armv8-a+crypto",
       "requires": [
         "sha2"
       ]

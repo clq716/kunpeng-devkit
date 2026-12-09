@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "fp2-mul",
+  "operator_id": "fp2-mul",
+  "go_sig": "func Fp2Mul(c, a, b, p []uint64, p0inv uint64, scratch []uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-skip-final-canonical-subtract-mont-reduce-output-is-semi-reduced-below-2p",
+    "do-not-call-modadd-2p-or-modsub-2p-without-a-materialized-doubled-modulus-buffer",
+    "do-not-zero-pad-violate-4p-leq-2-64n-slack-precondition-add-carry-must-stay-zero",
+    "do-not-overwrite-sa-or-sb-before-the-cross-term-wide-product-has-consumed-them",
+    "do-not-reduce-inputs-below-p-twice-semi-reduced-inputs-break-the-2p-correction",
+    "do-not-drop-the-zero-fill-of-the-wide-scratch-before-each-kp-fp-mul-wide-u64-call",
+    "do-not-branch-on-secret-data-all-corrections-are-borrow-masked",
+    "do-not-reference-global-modulus-symbols-pass-p-p0inv-and-scratch-as-parameters",
+    "do-not-heap-allocate-in-the-field-hot-path-caller-owns-c-and-scratch-buffers",
+    "c-a-b-and-scratch-must-be-disjoint-in-place-corrupts-an-input-coordinate",
+    "store-slot-macro-typos-corrupt-one-coordinate-silently",
+    "register-bank-mismatch-in-subtract-from-zero-idiom-track-result-bank",
+    "single-canonical-build-tag-gates-assembly-path"
+  ],
+  "compiler": "c2plan9"
+}

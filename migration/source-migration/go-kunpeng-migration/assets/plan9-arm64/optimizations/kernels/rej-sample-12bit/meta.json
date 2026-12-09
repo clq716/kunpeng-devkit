@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "rej-sample-12bit",
+  "operator_id": "rej-sample-12bit",
+  "go_sig": "func RejSample12Bit(out []uint16, start int, buf []byte, q uint16) int",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [
+    "do-not-embed-private-coefficient-struct-layouts-in-the-kernel-parameterize-output-as-ptr-len-plus-write-position",
+    "do-not-skip-the-output-full-recheck-between-the-two-candidates-of-one-group-mid-group-overflow",
+    "do-not-enter-the-24-byte-straight-line-block-without-prechecking-capacity-for-all-16-candidates-start-le-outlen-minus-16",
+    "do-not-read-input-past-3-times-floor-buflen-div-3-bytes-tail-bytes-carry-no-candidate",
+    "do-not-derive-the-second-candidate-from-the-first-window-d2-uses-the-middle-byte-as-low-byte-of-its-own-window",
+    "do-not-decode-candidates-after-stores-into-the-same-group-both-candidates-are-decoded-before-any-store",
+    "do-not-mark-this-kernel-constant-time-accepted-count-and-store-pattern-depend-on-stream-contents-feed-only-public-pseudorandom-expansion-output",
+    "do-not-use-feat-rdm-instructions-such-as-sqrdmlah-in-sibling-kernels-without-runtime-dispatch-they-trap-sigill-on-armv8-0-cores-cortex-a53-a57-a72-a73",
+    "do-not-hand-encode-neon-opcodes-as-literal-word-constants-one-vaddv-opcode-typo-needed-a-fix-and-a-full-rollback",
+    "do-not-re-walk-the-rolled-back-neon-rewrite-of-the-encode-path-the-rollback-was-final-after-two-fix-attempts",
+    "do-not-change-coefficients-per-iteration-without-rescaling-the-loop-trip-count-32-versus-16-iterations-was-a-shipping-bug",
+    "do-not-clobber-live-neon-registers-with-vdup-in-sibling-kernels-a-v24-to-v26-reallocation-was-required-to-fix-a-conflict"
+  ],
+  "compiler": "c2plan9"
+}

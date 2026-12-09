@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-copy-n",
+  "operator_id": "fpfield-copy-n",
+  "go_sig": "func FpfieldCopyN(dst, src []uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": false
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-early-return-on-dst-equals-src-or-empty-keep-the-full-constant-time-copy",
+    "do-not-copy-partial-widths-every-capability-tier-must-copy-all-n-limbs",
+    "do-not-omit-explicit-return-before-the-next-capability-tier-label-fallback-must-not-fall-through",
+    "do-not-generate-placeholder-upper-state-cleanup-on-arm64-vzeroupper-has-no-counterpart",
+    "do-not-hand-write-a-neon-tier-without-920b-abba-evidence-a-plain-limb-loop-already-lowers-to-ldp-stp-pairs",
+    "do-not-use-for-variable-length-buffer-copy-that-is-the-memcpy-primitive-domain",
+    "do-not-interpret-or-transform-limb-values-the-copy-is-representation-agnostic"
+  ],
+  "compiler": "c2plan9"
+}

@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "bigint-add-fixedwidth",
+  "aliases": [],
+  "title": "Fixed-limb-count wrapper skeleton over the shared wide-add carry chain: one compile-time binding per limb count, top carry discarded when adding into double-width limb buffers (adl<width> field-element family)",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/bigint-add-fixedwidth",
+  "playbook_ref": "optimizations/playbooks/bigint-add-carry.md",
+  "semantic_contract": {
+    "operation": "bigint-add-fixedwidth",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "caller-fixed-capacity",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "fixed-width-wide-sum-carry-discarded"
+  },
+  "go_sig": "func BigintAddWideFixedWidth(z, x, y []uint64, nwords int)",
+  "match_rules": {
+    "name_tokens": [
+      "adlp503",
+      "adlp751",
+      "adlp434",
+      "adlp610"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [
+      "adlp[0-9]{3,4}"
+    ],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "addmul",
+      "mulvv",
+      "addp",
+      "addp503",
+      "addp751"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "width=16-words",
+      "width=24-words",
+      "custom-macro-width",
+      "top-carry-discarded",
+      "carry-ripple-all-ones",
+      "z-aliases-x-in-place",
+      "constant-time-no-branches"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

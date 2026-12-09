@@ -4,97 +4,101 @@
   "playbooks": [
     {
       "schema_version": 1,
-      "id": "lz77-hash-matcher",
-      "file": "lz77-hash-matcher.md",
+      "id": "barrett-reduce-i16",
+      "file": "barrett-reduce-i16.md",
       "traits": [
-        "rolling-hash",
-        "hash-table-probe",
-        "match-extension",
-        "token-or-block-emit"
-      ],
-      "recommended_tiers": [
-        "scalar+crc32",
-        "neon",
-        "sve"
-      ],
-      "uses_atoms": [
-        "atoms/primitives/hash_ops.h",
-        "atoms/primitives/match_ops.h"
-      ],
-      "match_rules": {
-        "name_tokens": [
-          "lz77",
-          "matchfind",
-          "hashmatch",
-          "encodeblock"
-        ],
-        "magic_constants": {
-          "0x1E35A7BD": "LZ77-hash4-32bit",
-          "0xCF1BBCDCB7A56463": "LZ77-hash6-64bit",
-          "0xB2D06057": "LZ77-hash4-prime"
-        },
-        "magic_constant_substrings": [
-          "hash4",
-          "hash6",
-          "lz77"
-        ],
-        "skeleton_ids": [
-          "lz-hash-block-encode",
-          "lz-hash-table-zero"
-        ],
-        "default_tiers": [
-          "scalar",
-          "neon",
-          "sve"
-        ]
-      }
-    },
-    {
-      "schema_version": 1,
-      "id": "huffman-bitstream-decode",
-      "file": "huffman-bitstream-decode.md",
-      "traits": [
-        "serial-bitstream",
-        "huffman-lookup-table",
-        "bitbuf-refill",
-        "optional-match-copy"
+        "barrett-modular-reduction",
+        "parameterized-constants",
+        "int16-lane-wise-simd",
+        "constant-time",
+        "in-place",
+        "guard-page-safe",
+        "lattice-pke"
       ],
       "recommended_tiers": [
         "scalar",
         "neon"
       ],
       "uses_atoms": [
-        "atoms/primitives/bitbuf_ops.h",
-        "atoms/primitives/match_ops.h"
+        "atoms/primitives/crypto_storage_ops.h"
       ],
       "match_rules": {
         "name_tokens": [
-          "huff",
-          "inflate",
-          "decompress"
+          "barrettreduce",
+          "barrettreduction",
+          "reducebarrett",
+          "barrettmod"
         ],
-        "exclude_fn_tokens": [
-          "encode"
-        ],
-        "also_if_all_in_name": [
-          [
-            "huff",
-            "decode"
-          ]
-        ],
-        "skeleton_ids": [
-          "bitstream-1x-decode",
-          "bitstream-4x-decode",
-          "entropy-dtable-build"
-        ],
+        "skeleton_ids": [],
         "default_tiers": [
           "scalar",
           "neon"
         ]
-      },
-      "anti_patterns": [
-        "do-not-vectorize-serial-bitstream-with-sve"
-      ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "bigint-add-carry",
+      "file": "bigint-add-carry.md",
+      "traits": [
+        "bigint-limb-wide-add",
+        "serial-carry-chain",
+        "fixed-width-specialization",
+        "double-width-limb-buffers"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "addvv",
+          "addcarry",
+          "carryadd",
+          "wideadd",
+          "adlp"
+        ],
+        "skeleton_ids": [
+          "bigint-add-fixedwidth"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "bigint-addmul-carry",
+      "file": "bigint-addmul-carry.md",
+      "traits": [
+        "bigint-limb-addmul",
+        "serial-carry-chain",
+        "wide-multiply",
+        "montgomery-inner-loop"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "addmulvvw",
+          "addmulvv",
+          "addmulcarry",
+          "mulvvw",
+          "montgomery"
+        ],
+        "skeleton_ids": [
+          "bigint-addmul-vvw"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
     },
     {
       "schema_version": 1,
@@ -131,91 +135,52 @@
     },
     {
       "schema_version": 1,
-      "id": "multi-state-entropy-sequence",
-      "file": "multi-state-entropy-sequence.md",
+      "id": "code-patch-icache-sync",
+      "file": "code-patch-icache-sync.md",
       "traits": [
-        "multi-state-entropy",
-        "reverse-extra-bits",
-        "repeat-offset-cache",
-        "sequence-execute"
+        "self-modifying-code",
+        "instruction-cache-maintenance",
+        "icache-ivau-sync",
+        "dsb-isb-barrier-sequence",
+        "cross-arch-hazard",
+        "runtime-code-patching"
       ],
       "recommended_tiers": [
-        "scalar",
-        "neon"
+        "scalar"
       ],
-      "uses_atoms": [
-        "atoms/primitives/bitbuf_ops.h",
-        "atoms/primitives/match_ops.h"
-      ],
+      "uses_atoms": [],
       "match_rules": {
         "name_tokens": [
-          "fse",
-          "sequence",
-          "ans",
-          "entropy"
+          "clearicache",
+          "icacheflush",
+          "flushicache",
+          "icacheclean",
+          "icachesync",
+          "syncicache",
+          "codesyncicache"
         ],
-        "skeleton_ids": [
-          "lz-seq-exec-dual"
-        ],
+        "skeleton_ids": [],
         "default_tiers": [
-          "scalar",
-          "neon"
+          "scalar"
         ]
-      }
+      },
+      "anti_patterns": [
+        "do-not-replace-icache-with-dmb",
+        "do-not-isb-only",
+        "do-not-assume-cross-core-coherence",
+        "do-not-skip-final-isb"
+      ]
     },
     {
       "schema_version": 1,
-      "id": "lz-decode-execution",
-      "file": "lz-decode-execution.md",
+      "id": "codec-lut-bitpack",
+      "file": "codec-lut-bitpack.md",
       "traits": [
-        "control-word-dispatch",
-        "literal-copy",
-        "match-copy",
-        "distance-tiers",
-        "exact-tail"
-      ],
-      "recommended_tiers": [
-        "scalar",
-        "neon"
-      ],
-      "uses_atoms": [
-        "atoms/primitives/match_ops.h"
-      ],
-      "match_rules": {
-        "name_tokens": [
-          "decodeblock",
-          "decodeseq",
-          "lzdecode",
-          "snappydecode",
-          "matchcopy",
-          "execseq",
-          "decompress"
-        ],
-        "also_if_all_in_name": [
-          [
-            "lz",
-            "decode"
-          ]
-        ],
-        "skeleton_ids": [
-          "lz-seq-exec-dual"
-        ],
-        "default_tiers": [
-          "scalar",
-          "neon"
-        ]
-      }
-    },
-    {
-      "schema_version": 1,
-      "id": "simd-parser-scanner",
-      "file": "simd-parser-scanner.md",
-      "traits": [
-        "byte-scan",
-        "nibble-classify",
-        "movemask",
-        "popcount",
-        "utf8-parse"
+        "vqtbl-64b-lut",
+        "nibble-mask",
+        "compress-filter",
+        "kogge-stone-prefix",
+        "bswap"
       ],
       "recommended_tiers": [
         "scalar",
@@ -223,38 +188,93 @@
         "sve"
       ],
       "uses_atoms": [
+        "atoms/primitives/codec_ops.h",
         "atoms/primitives/simd_scan_ops.h"
       ],
       "match_rules": {
         "name_tokens": [
           "base64",
           "hex",
-          "utf8",
-          "ascii",
-          "escape",
-          "quote",
-          "delim",
-          "whitespace",
-          "scanbyte",
-          "indexbyte",
-          "countbyte",
-          "json"
-        ],
-        "fallback_when_simd_unless_domains": [
-          "lz77-hash-matcher",
-          "huffman-bitstream-decode",
-          "lz-decode-execution",
-          "multi-state-entropy-sequence",
-          "crypto-hash-pipeline",
-          "numeric-vector-search"
+          "lut",
+          "bitpack",
+          "varint",
+          "delta"
         ],
         "skeleton_ids": [
-          "simd-mask-scan-loop"
+          "simd-lut-codec",
+          "simd-stage-batch-unpack"
         ],
         "default_tiers": [
           "scalar",
           "neon",
           "sve"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "copy-tag-emit",
+      "file": "copy-tag-emit.md",
+      "traits": [
+        "line-format-token-emit",
+        "copy-tag-length-tier-chunking",
+        "byte-granular-branchy-emitter",
+        "little-endian-fixed-width-fields"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/codec_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "emitcopy",
+          "emitcopytag",
+          "copytag",
+          "copytagemit"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "cpu-feature-probe-arm64",
+      "file": "cpu-feature-probe-arm64.md",
+      "traits": [
+        "leaf-probe",
+        "hwcap-feature-detection",
+        "semantic-feature-mapping",
+        "cpu-vendor-identification",
+        "os-enablement-folded",
+        "pure-go-fallback-dispatch",
+        "cross-arch-gap"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "archlevel",
+          "cpuarchlevel",
+          "cpulevel",
+          "xgetbv",
+          "havesse",
+          "haveavx",
+          "featuredetect",
+          "cpuinfo"
+        ],
+        "exclude_name_tokens": [
+          "cacheline",
+          "pagesize"
+        ],
+        "priority": 60,
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
         ]
       }
     },
@@ -331,41 +351,1191 @@
     },
     {
       "schema_version": 1,
-      "id": "codec-lut-bitpack",
-      "file": "codec-lut-bitpack.md",
+      "id": "curve-add-complete",
+      "file": "curve-add-complete.md",
       "traits": [
-        "vqtbl-64b-lut",
-        "nibble-mask",
-        "compress-filter",
-        "kogge-stone-prefix",
-        "bswap"
+        "elliptic-curve-point-addition",
+        "complete-formula-uniform-special-cases",
+        "projective-coordinates",
+        "montgomery-domain-field-arithmetic",
+        "carry-aware-canonical-add",
+        "constant-time-masked-correction"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "curvepointaddcomplete",
+          "curvepointadd",
+          "pointaddcomplete",
+          "addcomplete",
+          "completeadd"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "ec-point-double-complete",
+      "file": "ec-point-double-complete.md",
+      "traits": [
+        "short-weierstrass-j-invariant-0",
+        "exception-free-complete-point-formula",
+        "projective-coordinate-triplet",
+        "parameterized-montgomery-field-multiply",
+        "carry-aware-modular-add-sub-double",
+        "curve-constant-3b-as-parameter",
+        "constant-time-masked-correction",
+        "caller-owned-scratch-no-heap"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "doublecomplete",
+          "curvedouble",
+          "pointdouble",
+          "pointdbl",
+          "curvedbl",
+          "dblcomplete",
+          "ecpdouble",
+          "ecpdbl"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fp2-mul",
+      "file": "fp2-mul.md",
+      "traits": [
+        "quadratic-extension-field",
+        "tower-general-binary-multiply",
+        "karatsuba-cross-term",
+        "montgomery-domain-preserving",
+        "semi-reduced-to-canonical-correction",
+        "constant-time-masked-correction"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "gfp2mul",
+          "fp2mul",
+          "quadmul",
+          "gf2mul"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fp2-mul-u",
+      "file": "fp2-mul-u.md",
+      "traits": [
+        "quadratic-extension-field",
+        "twist-generator-multiply",
+        "coordinate-pass-through-copy",
+        "carry-aware-modular-double",
+        "zero-minuend-modular-negate",
+        "constant-time-masked-correction"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "mulu1",
+          "gfp2mulu1",
+          "fp2mulu1",
+          "mulbyu",
+          "twistmulu"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fp2-mulab-u",
+      "file": "fp2-mulab-u.md",
+      "traits": [
+        "quadratic-extension-field",
+        "two-operand-product-times-generator",
+        "karatsuba-three-product-form",
+        "montgomery-domain-consistent",
+        "semi-reduced-intermediate-discipline",
+        "constant-time-masked-correction"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "gfp2mulu",
+          "fp2mulu",
+          "mulabu",
+          "gfpmulu"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fp2-square",
+      "file": "fp2-square.md",
+      "traits": [
+        "quadratic-extension-field",
+        "tower-unary-square",
+        "complex-squaring-two-multiplies",
+        "montgomery-domain-preserving",
+        "semi-reduced-to-canonical-correction",
+        "constant-time-masked-correction"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "gfp2sqr",
+          "gfp2square",
+          "fp2sqr",
+          "fp2square",
+          "sqr2",
+          "square2"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fp2-square-u",
+      "file": "fp2-square-u.md",
+      "traits": [
+        "quadratic-extension-field",
+        "unary-square-times-generator",
+        "complex-squaring-two-product-form",
+        "montgomery-domain-consistent",
+        "semi-reduced-intermediate-discipline",
+        "constant-time-masked-correction"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "gfp2squareu",
+          "fp2squareu",
+          "gfpsquareu",
+          "squareu",
+          "sqru"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-cmov-fixed",
+      "file": "fpfield-cmov-fixed.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "constant-time-conditional-select",
+        "nonzero-choice-normalization",
+        "branch-free-masked-select",
+        "fixed-width-specialization"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "cmovp503",
+          "cmovp751",
+          "cmovp434",
+          "fpcmov",
+          "fieldcmov",
+          "cmovfixed"
+        ],
+        "skeleton_ids": [
+          "fpfield-cmov-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-copy-fixed",
+      "file": "fpfield-copy-fixed.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "fixed-width-limb-copy",
+        "constant-time-no-branches",
+        "fixed-width-specialization",
+        "straight-line-vector-copy"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "gfpcopy",
+          "gfp2copy",
+          "gfp4copy",
+          "gfp6copy",
+          "gfp12copy",
+          "copygfp",
+          "fpcopy",
+          "fieldcopy"
+        ],
+        "skeleton_ids": [
+          "fpfield-copy-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-copy-n",
+      "file": "fpfield-copy-n.md",
+      "traits": [
+        "prime-field-element-copy",
+        "constant-time-full-width",
+        "representation-agnostic",
+        "multi-register-load-store-pair",
+        "capability-dispatch-fall-through-hazard"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "gfpcopy",
+          "fpcopy",
+          "fieldcopy",
+          "limbcopy",
+          "copylimbs"
+        ],
+        "skeleton_ids": [
+          "fpfield-copy-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-cswap",
+      "file": "fpfield-cswap.md",
+      "traits": [
+        "prime-field-conditional-swap",
+        "xor-mask-swap",
+        "constant-time",
+        "fixed-width-specialization"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "cswap",
+          "condswap",
+          "conditionalswap",
+          "constantswap",
+          "ctswap",
+          "swapcond"
+        ],
+        "skeleton_ids": [
+          "fpfield-cswap-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-modadd-2p",
+      "file": "fpfield-modadd-2p.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "semi-reduced-mod-add",
+        "serial-carry-chain",
+        "constant-time-masked-correction",
+        "montgomery-outer-loop"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "addp503",
+          "addp751",
+          "addp434",
+          "fpmodadd",
+          "modadd2p",
+          "montgomery"
+        ],
+        "skeleton_ids": [
+          "fpfield-modadd-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-modsub-2p",
+      "file": "fpfield-modsub-2p.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "semi-reduced-mod-sub",
+        "serial-borrow-chain",
+        "constant-time-masked-correction",
+        "montgomery-outer-loop"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "subp503",
+          "subp751",
+          "subp434",
+          "fpmodsub",
+          "modsub2p"
+        ],
+        "skeleton_ids": [
+          "fpfield-modsub-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-mont-reduce",
+      "file": "fpfield-mont-reduce.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "montgomery-wide-reduction",
+        "serial-carry-chain",
+        "constant-time-no-branches",
+        "column-wise-comba"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "rdcp503",
+          "rdcp751",
+          "rdcp434",
+          "rdcp511",
+          "rdcp610",
+          "montreduce",
+          "redc"
+        ],
+        "skeleton_ids": [
+          "fpfield-mont-reduce-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-mul-wide",
+      "file": "fpfield-mul-wide.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "schoolbook-wide-product",
+        "serial-carry-chain",
+        "umulh-high-half-chain",
+        "karatsuba-masked-half-sum",
+        "montgomery-multiply-layer"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "mulp503",
+          "mulp751",
+          "mulp434",
+          "mulp511",
+          "mulp610",
+          "fpmulwide",
+          "mulwide",
+          "widemul",
+          "montgomery"
+        ],
+        "skeleton_ids": [
+          "fpfield-mul-wide-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-reduce-2p",
+      "file": "fpfield-reduce-2p.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "semi-reduced-final-reduction",
+        "serial-carry-chain",
+        "constant-time-masked-correction",
+        "montgomery-outer-loop"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "modp503",
+          "modp751",
+          "modp434",
+          "modp511",
+          "modp610",
+          "fpmodreduce"
+        ],
+        "skeleton_ids": [
+          "fpfield-reduce-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "fpfield-widesub-p",
+      "file": "fpfield-widesub-p.md",
+      "traits": [
+        "prime-field-arithmetic",
+        "wide-double-width-subtraction",
+        "serial-borrow-chain",
+        "constant-time-masked-correction",
+        "montgomery-outer-loop"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "sulp503",
+          "sulp751",
+          "sulp434",
+          "fpwidesub",
+          "widesub",
+          "montgomery"
+        ],
+        "skeleton_ids": [
+          "fpfield-widesub-fixed"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "huffman-bitstream-decode",
+      "file": "huffman-bitstream-decode.md",
+      "traits": [
+        "serial-bitstream",
+        "huffman-lookup-table",
+        "bitbuf-refill",
+        "optional-match-copy"
       ],
       "recommended_tiers": [
         "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/bitbuf_ops.h",
+        "atoms/primitives/match_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "huff",
+          "inflate",
+          "decompress"
+        ],
+        "exclude_fn_tokens": [
+          "encode"
+        ],
+        "also_if_all_in_name": [
+          [
+            "huff",
+            "decode"
+          ]
+        ],
+        "skeleton_ids": [
+          "bitstream-1x-decode",
+          "bitstream-4x-decode",
+          "entropy-dtable-build"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      },
+      "anti_patterns": [
+        "do-not-vectorize-serial-bitstream-with-sve"
+      ]
+    },
+    {
+      "schema_version": 1,
+      "id": "lz-decode-execution",
+      "file": "lz-decode-execution.md",
+      "traits": [
+        "control-word-dispatch",
+        "literal-copy",
+        "match-copy",
+        "distance-tiers",
+        "exact-tail"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/match_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "decodeblock",
+          "decodeseq",
+          "lzdecode",
+          "snappydecode",
+          "matchcopy",
+          "execseq",
+          "decompress"
+        ],
+        "also_if_all_in_name": [
+          [
+            "lz",
+            "decode"
+          ]
+        ],
+        "skeleton_ids": [
+          "lz-seq-exec-dual"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "lz-emit-literal",
+      "file": "lz-emit-literal.md",
+      "traits": [
+        "lz-line-format",
+        "literal-block-emit",
+        "length-threshold-chain",
+        "head-tail-overlap-copy",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/codec_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "emitliteral",
+          "emitlit",
+          "literaltag",
+          "littag"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "lz77-hash-matcher",
+      "file": "lz77-hash-matcher.md",
+      "traits": [
+        "rolling-hash",
+        "hash-table-probe",
+        "match-extension",
+        "token-or-block-emit"
+      ],
+      "recommended_tiers": [
+        "scalar+crc32",
         "neon",
         "sve"
       ],
       "uses_atoms": [
-        "atoms/primitives/codec_ops.h",
-        "atoms/primitives/simd_scan_ops.h"
+        "atoms/primitives/hash_ops.h",
+        "atoms/primitives/match_ops.h"
       ],
       "match_rules": {
         "name_tokens": [
-          "base64",
-          "hex",
-          "lut",
-          "bitpack",
-          "varint",
-          "delta"
+          "lz77",
+          "matchfind",
+          "hashmatch",
+          "encodeblock"
+        ],
+        "magic_constants": {
+          "0x1E35A7BD": "LZ77-hash4-32bit",
+          "0xCF1BBCDCB7A56463": "LZ77-hash6-64bit",
+          "0xB2D06057": "LZ77-hash4-prime"
+        },
+        "magic_constant_substrings": [
+          "hash4",
+          "hash6",
+          "lz77"
         ],
         "skeleton_ids": [
-          "simd-lut-codec",
-          "simd-stage-batch-unpack"
+          "lz-hash-block-encode",
+          "lz-hash-table-zero"
         ],
         "default_tiers": [
           "scalar",
           "neon",
           "sve"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "lzblock-decode",
+      "file": "lzblock-decode.md",
+      "traits": [
+        "LZ-block-format",
+        "tag-dispatch-decode",
+        "literal-length-escapes",
+        "back-reference-copy",
+        "overlap-bytewise-forward-copy",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "s2decode",
+          "LZdecode",
+          "decodeblock",
+          "decodeLZ",
+          "LZdecodeblock",
+          "decodeother"
+        ],
+        "exclude_name_tokens": [
+          "fse",
+          "huff",
+          "lz4",
+          "flate",
+          "gzip",
+          "zstd"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "mem-and-atomic",
+      "file": "mem-and-atomic.md",
+      "traits": [
+        "atomic-rmw",
+        "lse-dispatch",
+        "llsc-retry",
+        "acquire-release",
+        "fetch-and",
+        "mask-complement"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/mem_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "anduint64",
+          "anduint32",
+          "anduintptr",
+          "fetchandu64",
+          "fetchandu32",
+          "atomicand",
+          "atomicfetchand",
+          "andandu64",
+          "andandu32",
+          "bitandu64",
+          "bitandu32"
+        ],
+        "require_all_tokens": [
+          [
+            "fetchand",
+            "u64"
+          ],
+          [
+            "fetchand",
+            "u32"
+          ],
+          [
+            "atomicand",
+            "u64"
+          ],
+          [
+            "atomicand",
+            "u32"
+          ],
+          [
+            "atomicfetchand",
+            "u64"
+          ],
+          [
+            "atomicfetchand",
+            "u32"
+          ],
+          [
+            "andand",
+            "u64"
+          ],
+          [
+            "andand",
+            "u32"
+          ],
+          [
+            "bitand",
+            "u64"
+          ],
+          [
+            "bitand",
+            "u32"
+          ]
+        ],
+        "exclude_name_tokens": [
+          "compareandswap",
+          "cmpswap",
+          "cmpxchg",
+          "cas",
+          "swap",
+          "exchange",
+          "add",
+          "sub",
+          "or",
+          "xor",
+          "not",
+          "rand",
+          "random",
+          "android",
+          "band",
+          "operand",
+          "thousand",
+          "pointer",
+          "object",
+          "interface"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "mem-cas-atomic",
+      "file": "mem-cas-atomic.md",
+      "traits": [
+        "atomic-rmw",
+        "lse-dispatch",
+        "llsc-retry",
+        "acquire-release",
+        "return-previous-value"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/mem_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "compareandswapuint64",
+          "compareandswapuint32",
+          "compareandswapuintptr",
+          "compareandswapint64",
+          "compareandswapint32",
+          "casu64",
+          "casu32",
+          "casuintptr",
+          "cas64",
+          "cas32"
+        ],
+        "require_all_tokens": [
+          [
+            "cas",
+            "u64"
+          ],
+          [
+            "cas",
+            "u32"
+          ],
+          [
+            "compareandswap",
+            "u64"
+          ],
+          [
+            "compareandswap",
+            "u32"
+          ]
+        ],
+        "exclude_name_tokens": [
+          "cast",
+          "case",
+          "pointer",
+          "object",
+          "interface"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "mem-or-atomic",
+      "file": "mem-or-atomic.md",
+      "traits": [
+        "atomic-rmw",
+        "lse-dispatch",
+        "llsc-retry",
+        "acquire-release",
+        "fetch-or",
+        "raw-operand-lse"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/mem_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "oruint64",
+          "oruint32",
+          "oruintptr",
+          "fetchoru64",
+          "fetchoru32",
+          "atomicor",
+          "atomicfetchor",
+          "bitoru64",
+          "bitoru32",
+          "compoundoru64",
+          "compoundoru32"
+        ],
+        "require_all_tokens": [
+          [
+            "fetchor",
+            "u64"
+          ],
+          [
+            "fetchor",
+            "u32"
+          ],
+          [
+            "atomicor",
+            "u64"
+          ],
+          [
+            "atomicor",
+            "u32"
+          ],
+          [
+            "atomicfetchor",
+            "u64"
+          ],
+          [
+            "atomicfetchor",
+            "u32"
+          ],
+          [
+            "compoundor",
+            "u64"
+          ],
+          [
+            "compoundor",
+            "u32"
+          ],
+          [
+            "bitor",
+            "u64"
+          ],
+          [
+            "bitor",
+            "u32"
+          ]
+        ],
+        "exclude_name_tokens": [
+          "compareandswap",
+          "cmpswap",
+          "cmpxchg",
+          "cas",
+          "swap",
+          "exchange",
+          "add",
+          "sub",
+          "and",
+          "xor",
+          "not",
+          "nor",
+          "fetchand",
+          "atomicand",
+          "fetchxor",
+          "atomicxor",
+          "rand",
+          "random",
+          "grand",
+          "thousand",
+          "band",
+          "operand",
+          "android",
+          "prior",
+          "senior",
+          "junior",
+          "minor",
+          "superior",
+          "interior",
+          "exterior",
+          "visitor",
+          "warrior",
+          "monitor",
+          "iterator",
+          "operator",
+          "vendor",
+          "pointer",
+          "object",
+          "interface"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "mldsa-ntt-base",
+      "file": "mldsa-ntt-base.md",
+      "traits": [
+        "mldsa-ntt-fips204",
+        "modq23-montgomery-domain",
+        "cooley-tukey-gentleman-sande",
+        "eight-stage-butterfly",
+        "precomputed-montgomery-zeta-vectors",
+        "in-place-transform-constant-time",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "internalnttbase",
+          "internalinversenttbase",
+          "nttbase",
+          "nttbutflybase",
+          "ringelementbase"
+        ],
+        "exclude_name_tokens": [
+          "mulacc",
+          "mulbase",
+          "matrowvec",
+          "barrett",
+          "mlkem"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "mldsa-ntt-mulacc",
+      "file": "mldsa-ntt-mulacc.md",
+      "traits": [
+        "mldsa-ntt-pointwise-multiply",
+        "montgomery-domain-r2-32",
+        "lane-independent-pointwise",
+        "matrix-row-vector-dotproduct",
+        "constant-time",
+        "scalar-only",
+        "guard-page-safe",
+        "lattice-pqc-signature"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "nttmulaccbase",
+          "nttmulbase",
+          "nttmatrowvecmulbase",
+          "mldsannttmul"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "mlkem-ntt-mulacc",
+      "file": "mlkem-ntt-mulacc.md",
+      "traits": [
+        "mlkem-ntt-pointwise-multiply",
+        "montgomery-domain-r2-16",
+        "degree-2-gamma-pairing",
+        "keygen-domain-conversion",
+        "constant-time",
+        "scalar-only",
+        "guard-page-safe",
+        "lattice-pke"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "internalnttmulaccbase",
+          "internalnttmulbase",
+          "internalnttmulacckeygenbase",
+          "mlkemnttmul"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "multi-state-entropy-sequence",
+      "file": "multi-state-entropy-sequence.md",
+      "traits": [
+        "multi-state-entropy",
+        "reverse-extra-bits",
+        "repeat-offset-cache",
+        "sequence-execute"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/bitbuf_ops.h",
+        "atoms/primitives/match_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "fse",
+          "sequence",
+          "ans",
+          "entropy"
+        ],
+        "skeleton_ids": [
+          "lz-seq-exec-dual"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon"
         ]
       }
     },
@@ -435,6 +1605,556 @@
           "neon",
           "dotprod",
           "sve"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "pixel-gray-f64",
+      "file": "pixel-gray-f64.md",
+      "traits": [
+        "u8-to-f64-widening",
+        "pixel-format-expansion",
+        "broadcast-store",
+        "int16-fullrange-scale-257",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "convertgray",
+          "grayf64",
+          "graytof64",
+          "grayexpand"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "pixel-hfilter8-taps",
+      "file": "pixel-hfilter8-taps.md",
+      "traits": [
+        "fixed-point-resample",
+        "widening-multiply-accumulate",
+        "pairwise-add-reduction",
+        "rounding-saturating-shift",
+        "indexed-gather-rows",
+        "int16-lane-wise-simd",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "horizontalneon",
+          "horizontal4taps",
+          "hfilter",
+          "horizontaltaps",
+          "horizontalresample",
+          "hresample",
+          "hfilter8"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "pixel-rgba-f64",
+      "file": "pixel-rgba-f64.md",
+      "traits": [
+        "u8x4-to-f64x4-widening",
+        "pixel-format-expansion",
+        "byte-order-preserving",
+        "int16-fullrange-scale-257",
+        "f32-intermediate-convert",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "convertrgba",
+          "convertnrgba",
+          "rgbaf64",
+          "rgbatof64"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "pixel-swizzle-br-u8",
+      "file": "pixel-swizzle-br-u8.md",
+      "traits": [
+        "channel-swap",
+        "in-place",
+        "byte-shuffle",
+        "vector-table-lookup",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "bgra4",
+          "bgraswap",
+          "swizzlebgra",
+          "bgra2rgba"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "pixel-vfilter-taps",
+      "file": "pixel-vfilter-taps.md",
+      "traits": [
+        "vertical-resample-taps",
+        "int16-weight-broadcast",
+        "widening-multiply-accumulate",
+        "rounding-saturating-shift",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "verticalneon",
+          "vfilter",
+          "verticaltaps",
+          "vresample",
+          "verticalfilter"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "pixel-ycc2rgba-u8",
+      "file": "pixel-ycc2rgba-u8.md",
+      "traits": [
+        "ycbcr-fixedpoint-convert",
+        "pixel-format-expansion",
+        "saturation-narrow-chain",
+        "interleaved-rgba-store",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "torgbaneon",
+          "ycctorgba",
+          "ycc2rgba",
+          "ycbcrtorgba",
+          "toyhcb",
+          "yccrgba"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "poly1305-mac-update",
+      "file": "poly1305-mac-update.md",
+      "traits": [
+        "polynomial-mac-over-2^130-5",
+        "streaming-state-update",
+        "crandall-partial-reduction",
+        "clamped-key-invariant",
+        "constant-time-masked-carries",
+        "caller-owned-buffering-discipline"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/bitbuf_ops.h",
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "poly1305update",
+          "poly1305.update",
+          "poly1305updategeneric",
+          "poly1305.updategeneric",
+          "poly1305macupdate"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "poseidon2-kb16-permute",
+      "file": "poseidon2-kb16-permute.md",
+      "traits": [
+        "poseidon2-permutation",
+        "koalabear-prime-2^31-2^24+1",
+        "width-16-state",
+        "sbox-degree-3",
+        "m4-circulant-external-mds",
+        "diagonal-internal-mds-halving",
+        "no-division-mod-arithmetic",
+        "vumin-conditional-subtract"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "poseidon2",
+          "permutation16x16x512",
+          "poseidonpermute",
+          "kb16permute"
+        ],
+        "default_tiers": [
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "rej-sample-12bit",
+      "file": "rej-sample-12bit.md",
+      "traits": [
+        "rejection-uniform-sampling",
+        "packed-12bit-field-extraction",
+        "dual-stop-condition-loop",
+        "u16-coefficient-output-ptr-len-parameterized",
+        "24-byte-straight-line-block",
+        "public-input-only-not-constant-time"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "rejuniform",
+          "rejectuniform",
+          "rejsample",
+          "rejectionsample"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "simd-parser-scanner",
+      "file": "simd-parser-scanner.md",
+      "traits": [
+        "byte-scan",
+        "nibble-classify",
+        "movemask",
+        "popcount",
+        "utf8-parse"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon",
+        "sve"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/simd_scan_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "base64",
+          "hex",
+          "utf8",
+          "ascii",
+          "escape",
+          "quote",
+          "delim",
+          "whitespace",
+          "scanbyte",
+          "indexbyte",
+          "countbyte",
+          "json"
+        ],
+        "fallback_when_simd_unless_domains": [
+          "lz77-hash-matcher",
+          "huffman-bitstream-decode",
+          "lz-decode-execution",
+          "multi-state-entropy-sequence",
+          "crypto-hash-pipeline",
+          "numeric-vector-search"
+        ],
+        "skeleton_ids": [
+          "simd-mask-scan-loop"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon",
+          "sve"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "siphash-block-hash",
+      "file": "siphash-block-hash.md",
+      "traits": [
+        "keyed-prf-hash",
+        "siphash-arx-rounds",
+        "serial-dependent-chain",
+        "constant-time",
+        "scalar-only",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "siphash",
+          "siphash128",
+          "siphash64",
+          "siphashblocks",
+          "sipround",
+          "siphashhash"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "sm3-block-compress",
+      "file": "sm3-block-compress.md",
+      "traits": [
+        "sm3-block-compression",
+        "big-endian-words",
+        "message-expansion-p1",
+        "two-phase-tj-constants",
+        "constant-time",
+        "scalar-only",
+        "guard-page-safe",
+        "sm3-crypto-extension-documented"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "blocksm3ni",
+          "sm3block",
+          "sm3compress",
+          "blocksm3",
+          "sm3transform",
+          "sm3update"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "sm4-ctr-blocks",
+      "file": "sm4-ctr-blocks.md",
+      "traits": [
+        "sm4-ctr-mode",
+        "counter-block-encryption",
+        "128-bit-big-endian-counter",
+        "table-lookup-sbox",
+        "constant-time",
+        "scalar-only",
+        "guard-page-safe",
+        "domestic-cipher-suite"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "ctrblocks1",
+          "ctrblocks2",
+          "ctrblocks",
+          "sm4ctr"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "vector-add-int",
+      "file": "vector-add-int.md",
+      "traits": [
+        "elementwise-wraparound-add",
+        "parameterized-element-width",
+        "int16-lane-wise-simd",
+        "uint32-lane-wise-simd",
+        "guard-page-safe",
+        "lattice-pke-poly"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "addi16",
+          "i16add",
+          "addu32",
+          "u32add",
+          "polyadd",
+          "addpoly"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "vector-ramp-i32",
+      "file": "vector-ramp-i32.md",
+      "traits": [
+        "ramp-fill",
+        "int32-lane-wise-simd",
+        "wraparound-contract",
+        "in-place",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "broadcastrangeint32",
+          "rampint32",
+          "iotaint32"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "vector-sadd-i16",
+      "file": "vector-sadd-i16.md",
+      "traits": [
+        "saturating-vector-arithmetic",
+        "elementwise-in-place",
+        "int16-lane-wise-simd",
+        "guard-page-safe",
+        "audio-dsp-mixing"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/numeric_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "sadd",
+          "satadd",
+          "saturatingadd",
+          "addsat"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "wyhash-array-hash",
+      "file": "wyhash-array-hash.md",
+      "traits": [
+        "element-wise-keyed-hash",
+        "wyhash-mum-rounds",
+        "strided-access",
+        "constant-time",
+        "scalar-only",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "multihashuint32array",
+          "multihashuint64array",
+          "multihashuint128array",
+          "wyhash"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
         ]
       }
     }

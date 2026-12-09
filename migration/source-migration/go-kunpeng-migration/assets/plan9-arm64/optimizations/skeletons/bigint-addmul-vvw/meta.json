@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "bigint-addmul-vvw",
+  "operator_id": "bigint-addmul-vvw",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "bigint-limb-addmul",
+    "serial-carry-chain",
+    "fixed-width-specialization",
+    "constant-time"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-serial-carry-chain",
+    "do-not-split-carry-absorb-into-second-pass",
+    "do-not-copy-paste-per-width-loop-bodies"
+  ],
+  "min_effective_bytes": 32,
+  "verified_920b_tiers": [],
+  "solves_hazards": [
+    "fold both add carries into the product high half in the same iteration",
+    "macro-generated fixed-width wrappers keep per-width loop bodies from drifting",
+    "single serial carry chain stays constant-time without data-dependent branches"
+  ],
+  "compiler": "c2plan9"
+}

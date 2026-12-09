@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "raster-coverage-accum",
+  "operator_id": "raster-coverage-accum",
+  "go_sig": "func RasterCoverageAccum(dst []uint8, src []int32, w int)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": []
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [
+    "do-not-gate-hot-path-on-optional-isa-probe-keep-vector-tier-on-baseline-neon",
+    "do-not-update-shift-without-255-clamp-both-derive-from-same-fixed-point-precision",
+    "do-not-replace-i32-wrap-sum-with-saturating-add-or-floating-accumulation-wrap-precedes-abs"
+  ],
+  "compiler": "c2plan9"
+}

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "poly1305-mac-update",
+  "operator_id": "poly1305-mac-update",
+  "go_sig": "func Poly1305Update(state *[5]uint64, msg []byte)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/bitbuf_ops.h",
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-hardcode-the-key-clamp-in-the-kernel-r-arrives-pre-clamped-from-initialize",
+    "do-not-feed-a-partial-tail-into-any-but-the-final-call-the-0x01-terminator-is-final-only",
+    "do-not-buffer-incomplete-chunks-inside-the-kernel-intermediate-buffering-belongs-to-the-caller",
+    "do-not-alias-msg-with-state",
+    "do-not-vectorize-the-serial-carry-chains-and-column-sums",
+    "do-not-branch-on-secret-values-all-carries-are-comparison-masks",
+    "do-not-reference-caller-struct-names-or-offsets-state-is-a-5-limb-contract-pointer",
+    "do-not-claim-sum-finalize-verify-initialize-or-new-symbols-this-asset-is-block-update-only",
+    "do-not-skip-the-t4-column-it-is-zero-only-under-the-clamped-key-contract",
+    "neon-5x32-limb-multiplier-is-a-future-tier-requires-920b-abba-before-adding",
+    "single-canonical-build-tag-gates-assembly-path"
+  ],
+  "compiler": "c2plan9"
+}

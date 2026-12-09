@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "fp2-mulab-u",
+  "operator_id": "fp2-mulab-u",
+  "go_sig": "func Fp2MulAbU(c, a, b, p, w []uint64, p0inv uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-claim-u1-mulbyu-stems-unary-multiply-belongs-to-fp2-mul-u",
+    "do-not-derive-2p-scratch-via-modular-double-plain-add-chain-only",
+    "do-not-feed-semi-reduced-intermediates-straight-into-negate",
+    "do-not-skip-final-canonical-reduction-before-modular-double",
+    "do-not-fold-u-scaling-into-a-post-multiply-of-one-coordinate-only",
+    "do-not-alias-c-with-a-b-p-or-scratch-w",
+    "do-not-hardcode-a-fixed-limb-prime-keep-n-and-p0inv-parameterized",
+    "do-not-vectorize-serial-carry-chain",
+    "do-not-branch-on-secret-values-keep-corrections-masked",
+    "do-not-heap-allocate-in-field-hot-path-caller-owns-buffers",
+    "do-not-reference-global-modulus-symbols-pass-p-as-parameter",
+    "store-slot-macro-typos-corrupt-one-coordinate-silently",
+    "register-bank-mismatch-in-subtract-from-zero-idiom-track-result-bank",
+    "single-canonical-build-tag-gates-assembly-path"
+  ],
+  "compiler": "c2plan9"
+}

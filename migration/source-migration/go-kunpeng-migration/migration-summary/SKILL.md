@@ -9,7 +9,7 @@ metadata:
 
 # 阶段 6：报告、补丁与交付
 
-交付硬约束（不生成 `CONTINUATION_NOTES.md`、不使用 `--allow-partial`）见主 `SKILL.md` 基本原则 7。
+交付硬约束（不生成 `CONTINUATION_NOTES.md`、不使用 `--allow-partial`）见主 `SKILL.md` 基本原则 7。`migration_state.json` 带 `partial_bypass` 记录时，`phase --phase 6 --event end` 会拒绝闭合。
 前置条件：阶段 5 已执行 `state_manager.py gate` 并通过（验收结果写入 `migration_state.json` 的 `gate`）。
 
 ## 1. 生成交付报告

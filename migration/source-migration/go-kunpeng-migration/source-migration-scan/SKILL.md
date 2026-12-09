@@ -9,7 +9,7 @@ metadata:
 
 # 阶段 4：源码适配与按包优化
 
-所有修改均在工作副本 `PROJECT_ROOT="$WORK_DIR/source"` 中执行，`SOURCE_ROOT` 全程只读，且必须保持 `amd64` / `arm64` 双架构兼容。
+所有修改均在工作副本 `PROJECT_ROOT="$WORK_DIR/source/<源码目录名>"` 中执行，`SOURCE_ROOT` 全程只读，且必须保持 `amd64` / `arm64` 双架构兼容。
 
 ## 1. 条件执行 AI Migration Tool 扫描（含 CGO / C / C++ 与 Sonic Native 生成链 C 源）
 
@@ -70,7 +70,7 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 ## 2. 按阶段 3 锁定的路径处理生成器
 
 按阶段 3 写入 `migration_state.json` 的 `track` 和 `decisions.generator_route` 执行（该选择优先于目标仓库 `AGENTS.md` 的默认约定，严禁未经确认擅自切换路径）：
-* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md) 处理 Sonic Native 专有配置。Sonic Native 作用域内的 amd64 `.s` 与机器码不进第 4 节，产物一律由 C 源码经 `asm2arm_tool` 生成；仅与 Sonic Native 无关的手写 `.s` 走第 4 节三库算子与 `c2plan9.py`。JIT 与 SL 的选择以该文档第 1.1 节的可行性核对结论为准。
+* `generator_route == sonic-native`：按 [native-loader-migration.md](references/native-loader-migration.md)（入口与强制约束；阶段 1–3 与工具链准备见 [native-loader-prepare.md](references/native-loader-prepare.md)，编译调用与验证交付见 [native-loader-build.md](references/native-loader-build.md)）处理 Sonic Native 专有配置。Sonic Native 作用域内的 amd64 `.s` 与机器码不进第 4 节，产物一律由 C 源码经 `asm2arm_tool` 生成；仅与 Sonic Native 无关的手写 `.s` 走第 4 节三库算子与 `c2plan9.py`。JIT 与 SL 的选择以 [native-loader-prepare.md](references/native-loader-prepare.md) 第 1.1 节的可行性核对结论为准。
 * `generator_route == avo`（且 `track == generator`）：按 [avo-generation.md](references/avo-generation.md) 对 `generated_by == avo` 目标重新生成 `*_arm64.s`；同仓非 `avo` 手写 `.s` 仍进第 4 节三库算子与 `c2plan9.py` 流程。
 * `generator_route == skill-builtin`（或无生成器、`track == perf-kernel`）：所有可迁移 `.s` 直接走第 4 节三库匹配与 `c2plan9.py` 流程，保持原 `*_amd64.s` 不动，新增独立的 `*_arm64.s`，严禁擅自运行 `avo`。
 

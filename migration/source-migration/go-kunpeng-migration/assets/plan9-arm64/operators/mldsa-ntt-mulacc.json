@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "id": "mldsa-ntt-mulacc",
+  "aliases": [],
+  "title": "ML-DSA (FIPS 204) NTT-domain pointwise Montgomery multiply: lane-independent out[i] = MontMul(lhs[i], rhs[i]) over 256 coefficients with R=2^32 and qNegInv=4236238847; the accumulate form folds each product into out with one conditional subtract, and the matrix-row times vector entry computes, per coefficient position, the len-term dot product of vec[j][i] and matRow[j][i] with each partial sum reduced once, assigning the result into dst (full overwrite, not accumulation)",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/mldsa-ntt-mulacc",
+  "playbook_ref": "optimizations/playbooks/mldsa-ntt-mulacc.md",
+  "semantic_contract": {
+    "operation": "ntt-pointwise-montgomery-multiply",
+    "element_bits": 32,
+    "access": "contiguous",
+    "bounds": "n-256-coefficients-pointwise-or-len-whole-elements-dotproduct",
+    "alias": "out-dst-disjoint-from-lhs-rhs-vec-matrow",
+    "effects": "output-writes-accumulate-or-replace",
+    "constant_time": true,
+    "result": "replace-or-accumulate-per-lane-dotproduct-assigned-fully-reduced"
+  },
+  "go_sig": "func nttMulBaseNEON(lhs, rhs, out *nttElement) (and nttMulAccBaseNEON(lhs, rhs, out *nttElement), nttMatRowVecMulBaseNEON(dst, vec, matRow *nttElement, len int))",
+  "match_rules": {
+    "name_tokens": [
+      "nttmulaccbase",
+      "nttmulbase",
+      "nttmatrowvecmulbase",
+      "mldsannttmul",
+      "mldsamulacc"
+    ],
+    "require_all_tokens": [
+      ["ntt", "nttmulaccbase"],
+      ["ntt", "nttmulbase"],
+      ["ntt", "nttmatrowvecmulbase"],
+      ["ntt", "nttmulacc"],
+      ["ntt", "nttmulbase"],
+      ["ntt", "nttmatrowvecmul"],
+      ["ntt", "nttmul"],
+      ["ntt", "mldsannttmul"],
+      ["ntt", "mldsamulacc"]
+    ],
+    "regex_any": [],
+    "magic_constants": {
+      "8380417": "mldsa-q"
+    },
+    "magic_constant_substrings": [
+      "mldsa-q"
+    ],
+    "fn_name_tokens_or_suffix": {
+      "tokens": [],
+      "suffixes": []
+    },
+    "exclude_name_tokens": [
+      "mlkem",
+      "internalntt",
+      "barrett",
+      "rej"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n-256-canonical-full-array-diff-vs-montgomery-reference",
+      "n-1-single-lane-minimum",
+      "mulacc-zero-acc-equals-mul-out-of-place",
+      "mulacc-existing-acc-accumulates-not-replaces",
+      "matrowvec-len-1-2-4-5-7-8-dotproduct-diff",
+      "matrowvec-dst-fully-overwritten-not-accumulated",
+      "inputs-at-q-minus-1-and-zero-boundary-lanes",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

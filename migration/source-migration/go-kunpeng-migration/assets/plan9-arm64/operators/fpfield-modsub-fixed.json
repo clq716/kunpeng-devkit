@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-modsub-fixed",
+  "aliases": [],
+  "title": "Fixed-width wrapper skeleton over the semi-reduced prime-field modular subtraction: one compile-time binding per limb count and caller-owned doubled-modulus constant, fully unrolled into one straight-line borrow chain with masked add-back",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/fpfield-modsub-fixed",
+  "playbook_ref": "optimizations/playbooks/fpfield-modsub-2p.md",
+  "semantic_contract": {
+    "operation": "fpfield-modsub-fixed-width",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "caller-fixed-capacity",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "fixed-width-modular-difference-semi-reduced"
+  },
+  "go_sig": "func FpfieldModsubFixed(z, x, y, p2 []uint64, nlimbs int)",
+  "match_rules": {
+    "name_tokens": [
+      "subp503",
+      "subp751",
+      "subp434",
+      "subp511",
+      "subp610"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [
+      "subp[0-9]{3,4}"
+    ],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "adlp",
+      "adlsub",
+      "addp",
+      "mulp",
+      "sqrp",
+      "rdcp",
+      "sulp",
+      "cmovp",
+      "cswapp",
+      "vadd",
+      "hadd"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "width=8-limbs",
+      "width=12-limbs",
+      "custom-macro-width",
+      "no-correction-path-x-at-or-above-y",
+      "correction-path-x-below-y-borrow-taken",
+      "x-eq-y-difference-reduces-to-zero",
+      "x-eq-zero-full-borrow-adds-2p",
+      "max-inputs-y-eq-2p-minus-1-full-borrow-ripple",
+      "z-aliases-x-in-place",
+      "input-not-semi-reduced-out-of-contract"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

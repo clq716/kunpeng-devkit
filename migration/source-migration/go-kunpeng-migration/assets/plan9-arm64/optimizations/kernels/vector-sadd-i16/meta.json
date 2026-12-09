@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "vector-sadd-i16",
+  "operator_id": "vector-sadd-i16",
+  "go_sig": "func VSaddI16(dst, src []int16)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": []
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [
+    "do-not-replace-vqadd-with-plain-add-then-clamp-in-the-vector-tier",
+    "do-not-add-an-sve-tier-without-920b-abba-evidence-unpredicated-sqadd-needs-sve2",
+    "do-not-claim-unsigned-saturating-add-stems-uqadd-uadd-are-out-of-contract",
+    "do-not-route-plural-suffix-business-names-itemsadd-rowsadd-to-this-operator",
+    "do-not-write-past-min-len-only-active-elements-are-updated",
+    "do-not-heap-allocate-in-the-hot-loop-caller-owns-buffers"
+  ],
+  "compiler": "c2plan9"
+}

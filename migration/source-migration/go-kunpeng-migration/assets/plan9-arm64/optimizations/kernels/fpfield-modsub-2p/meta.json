@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-modsub-2p",
+  "operator_id": "fpfield-modsub-2p",
+  "go_sig": "func FpfieldModsub2p(z, x, y, p2 []uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-serial-borrow-chain",
+    "do-not-branch-on-secret-borrow-use-masked-add-back",
+    "do-not-assume-fully-reduced-inputs-semi-reduced-2p-contract-only",
+    "do-not-exploit-sparse-modulus-word-equality-in-generic-loop",
+    "do-not-heap-allocate-in-field-hot-path-caller-owns-buffers",
+    "do-not-reference-global-modulus-symbols-from-hand-written-chains",
+    "isogeny-protocol-broken-2022-reuse-field-arithmetic-layer-only"
+  ],
+  "compiler": "c2plan9"
+}

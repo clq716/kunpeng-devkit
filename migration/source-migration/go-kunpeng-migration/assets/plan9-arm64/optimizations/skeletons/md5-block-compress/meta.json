@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "md5-block-compress",
+  "operator_id": "md5-block-compress",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "md5-rfc1321-block-compress",
+    "state-passed-by-pointer",
+    "serial-arx-dependency-chain",
+    "rorw-inverse-rotate",
+    "tail-blocks-owned-by-caller"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/hash_ops.h"
+  ],
+  "anti_patterns": [
+    "never-embed-caller-digest-struct-offsets-in-block-code-state-is-uint32-4-by-pointer",
+    "never-copy-x86-rol-immediate-to-arm64-ror-rotate-amount-must-be-32-minus-n",
+    "never-feed-partial-tail-blocks-to-block-compress-padding-belongs-to-message-schedule-layer",
+    "never-rewrite-message-word-index-prefetch-in-final-round-step-as-an-algorithm-change-it-is-scheduling-only"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [],
+  "solves_hazards": [
+    "one-parameterized-compression-oracle-replaces-divergent-vendored-md5block-assembly-variants",
+    "captured-x86-rol-to-arm64-ror-amount-inversion-prevents-silent-digest-corruption-on-port",
+    "block-count-mask-contract-makes-tail-byte-handling-explicit-at-the-caller-boundary"
+  ],
+  "test_contract": {
+    "differential_oracle": "rfc1321-vectors-or-pure-go-md5-reference",
+    "edge_cases": [
+      "len=0-state-unchanged",
+      "len=1-no-block-consumed",
+      "len=63-no-block-consumed",
+      "len=64-exactly-one-block",
+      "len=65-tail-ignored",
+      "len=128-two-blocks",
+      "len=4096-multi-block-delta-of-64",
+      "unaligned-1B-buffer-offset",
+      "guard-page-4KB-only-consumed-bytes-read",
+      "final-round-message-index-and-prefetch-equivalence"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "compiler": "c2plan9"
+}

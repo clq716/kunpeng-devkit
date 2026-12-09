@@ -6,7 +6,13 @@
   "replaces_x86": [
     "REPMOVSB",
     "REPSTOSB",
-    "REPCMPSB"
+    "REPCMPSB",
+    "LOCK CMPXCHGL",
+    "LOCK CMPXCHGQ",
+    "LOCK ANDL",
+    "LOCK ANDQ",
+    "LOCK ORL",
+    "LOCK ORQ"
   ],
   "tiers": [
     "scalar"
@@ -36,6 +42,60 @@
       "signature": "int64_t kp_memcmp_inline(const void *a, const void *b, int64_t n)",
       "tier": "generic",
       "guard_page_safe": true
+    },
+    {
+      "name": "kp_cas_u32",
+      "signature": "uint32_t kp_cas_u32(uint32_t *addr, uint32_t oldval, uint32_t newval)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-on-both-paths",
+      "alignment": "4-byte natural"
+    },
+    {
+      "name": "kp_cas_u64",
+      "signature": "uint64_t kp_cas_u64(uint64_t *addr, uint64_t oldval, uint64_t newval)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-on-both-paths",
+      "alignment": "8-byte natural"
+    },
+    {
+      "name": "kp_and_u32",
+      "signature": "uint32_t kp_and_u32(uint32_t *addr, uint32_t mask)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-pre-write",
+      "alignment": "4-byte natural"
+    },
+    {
+      "name": "kp_and_u64",
+      "signature": "uint64_t kp_and_u64(uint64_t *addr, uint64_t mask)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-pre-write",
+      "alignment": "8-byte natural"
+    },
+    {
+      "name": "kp_or_u32",
+      "signature": "uint32_t kp_or_u32(uint32_t *addr, uint32_t val)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-pre-write",
+      "alignment": "4-byte natural"
+    },
+    {
+      "name": "kp_or_u64",
+      "signature": "uint64_t kp_or_u64(uint64_t *addr, uint64_t val)",
+      "tier": "scalar",
+      "guard_page_safe": true,
+      "atomic": true,
+      "returns": "previous-value-pre-write",
+      "alignment": "8-byte natural"
     }
   ]
 }

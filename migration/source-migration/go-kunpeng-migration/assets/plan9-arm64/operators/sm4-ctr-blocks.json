@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "id": "sm4-ctr-blocks",
+  "aliases": [],
+  "title": "SM4 CTR-mode block encryption: 1/2-block entries where the 128-bit big-endian counter (ivhi high limb, ivlo low limb) is SM4-encrypted into a keystream block and XORed into src; counter block bytes are BE64(ivhi) || BE64(ivlo), the two-block form increments the counter by one between blocks with uint64 wraparound on ivlo and carry into ivhi",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/sm4-ctr-blocks",
+  "playbook_ref": "optimizations/playbooks/sm4-ctr-blocks.md",
+  "semantic_contract": {
+    "operation": "ctr-mode-block-encryption",
+    "element_bits": 128,
+    "element_type": "counter-keystream-blocks",
+    "access": "contiguous",
+    "bounds": "exact-16-or-32-bytes",
+    "alias": "src-read-before-dst-write-per-block",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "dst-i-equals-src-i-xor-sm4-ecb-of-counter-plus-i"
+  },
+  "go_sig": "func ctrBlocks1Asm(xk *uint32, dst, src *[16]byte, ivlo, ivhi uint64) (and ctrBlocks2Asm with dst, src *[32]byte)",
+  "match_rules": {
+    "name_tokens": [
+      "ctrblocks1",
+      "ctrblocks2",
+      "ctrblocks",
+      "sm4ctr",
+      "ctrblocksasm",
+      "sm4ctrblocks"
+    ],
+    "require_all_tokens": [
+      ["ctrblocks"],
+      ["sm4", "ctr"]
+    ],
+    "regex_any": [],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "fn_name_tokens_or_suffix": {
+      "tokens": ["ctrblock", "sm4"],
+      "suffixes": []
+    },
+    "exclude_name_tokens": [
+      "cbc",
+      "cfb",
+      "ofb",
+      "gcm",
+      "xts",
+      "ecb"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "gbt-32907-kat-key-and-plaintext-0123456789abcdeffedcba9876543210-cipher-681edf34d206965e86b3e94f536e4246",
+      "kat-via-ctr-counter-block-equals-plaintext-zero-src-equals-ecb-cipher",
+      "blocks2-second-block-equals-separate-blocks1-at-counter-plus-one",
+      "counter-wraparound-ivlo-0xffffffffffffffff-carry-into-ivhi",
+      "counter-layout-ivhi-be64-of-first-8-iv-bytes-ivlo-be64-of-last-8",
+      "round-keys-natural-order-encryption-rk0-first-final-words-reversed",
+      "inexact-src-dst-overlap-safe-load-before-store",
+      "null-xk-precondition-documented-not-guarded",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}
