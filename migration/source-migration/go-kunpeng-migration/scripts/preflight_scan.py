@@ -1449,25 +1449,20 @@ def build_stage1_pending(doc: Dict[str, Any], install_report: Optional[Dict[str,
         setup_miss: List[str] = []
         if not tools.get("git"):
             setup_miss.append("git")
-        if not tools.get("cmake"):
-            setup_miss.append("cmake(>=3.16)")
-        if not tools.get("cxx"):
-            setup_miss.append("g++/clang++")
-        if not (tools.get("make") or tools.get("ninja")):
-            setup_miss.append("make/ninja")
-        ctx_parts = ["项目含 Sonic Native 专有链，需支持 `--go-frame` 的定制 LLVM19 与 `asm2arm_tool`"]
+        ctx_parts = [
+            "项目含 Sonic Native 专有链，需要 asm2arm_tool 与支持 `--go-frame` 的 clang；"
+            "两者都由 asm2arm_tool/scripts/build_tool.sh 安装，本 Skill 不自行构建 LLVM"
+        ]
         if setup_miss:
-            ctx_parts.append(f"源码构建还缺少依赖：{', '.join(setup_miss)}")
+            ctx_parts.append(f"setup 还缺少依赖：{', '.join(setup_miss)}")
         if tools.get("registry_writable") is False:
-            ctx_parts.append("/opt/kunpeng-migration 当前不可写，安装与登记需提权或改用可写前缀/登记表")
-        if free_gb < 20.0:
-            ctx_parts.append(f"源码编译定制 LLVM19 临时构建目录约需 20 GB 空间（当前可用 {free_gb} GB）")
+            ctx_parts.append("/opt/kunpeng-migration 当前不可写，安装与登记需提权或改用可写 --tools-root")
         items.append({
             "id": "env_asm2arm_toolchain",
             "category": "环境检测",
             "question": f"项目含 Sonic Native 入口，缺少 Sonic Native 编译工具链（缺失：{miss}）。如何处理？",
             "options": [
-                {"id": "build_from_git", "label": "我提供 asm2arm_tool 与定制 LLVM19 仓库地址，编译安装并登记（推荐）"},
+                {"id": "run_setup", "label": "执行 asm2arm_build.py setup：克隆 asm2arm_tool 并跑 build_tool.sh 装依赖与 LLVM（推荐）"},
                 {"id": "provide_paths", "label": "我提供本机已安装的定制 clang、asm2arm_tool 与 link.ld 绝对路径"},
                 {"id": "skip_sonic_native", "label": "改为使用 Skill 内置标准算子 + c2plan9.py 迁移"},
                 {"id": "abort", "label": "中止"},

@@ -305,25 +305,6 @@ def _git_head(repo: Path) -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
-def _cmake_version(cmake_bin: str) -> Optional[Tuple[int, int]]:
-    """`(major, minor)` from `cmake --version`, or None when it cannot be parsed."""
-    try:
-        proc = subprocess.run(
-            [cmake_bin, "--version"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=20,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    m = re.search(r"cmake version (\d+)\.(\d+)", proc.stdout or "")
-    if not m:
-        return None
-    return (int(m.group(1)), int(m.group(2)))
-
-
 def _pick_file(candidates: List[str]) -> Optional[str]:
     for cand in candidates:
         if not cand:
@@ -370,6 +351,21 @@ def probe_custom_clang(clang_path: Optional[str]) -> Tuple[bool, str, str]:
         return False, ver, str(exc)
 
 
+def _clang_candidates_under(root: Path, maxdepth: int = 6) -> List[str]:
+    """`bin/clang` paths under `root`; scripts/build_tool.sh 决定 LLVM 落在哪里，这里只负责找。"""
+    out: List[str] = []
+    if not root.is_dir():
+        return out
+    for current, dirs, files in os.walk(root):
+        cur = Path(current)
+        if len(cur.relative_to(root).parts) >= maxdepth:
+            dirs[:] = []
+            continue
+        if cur.name == "bin" and "clang" in files:
+            out.append(str(cur / "clang"))
+    return out
+
+
 def resolve_toolchain(
     work_dir: Optional[Path] = None,
     manifest_path: Path = MANIFEST_DEFAULT,
@@ -403,6 +399,7 @@ def resolve_toolchain(
         "/opt/kunpeng-migration/custom-llvm/bin/clang",
     ):
         clang_cands.append(p)
+    clang_cands.extend(_clang_candidates_under(TOOLS_ROOT_DEFAULT))
     clang_cands.append("clang")
 
     # Prefer a clang binary that actually supports `--go-frame` if multiple candidates exist.
@@ -505,10 +502,10 @@ def resolve_toolchain(
         "cmake": cmake_bin,
         "toolchain_cache": str(tc_cache_path) if (tc_cache_path and tc_cache_path.is_file()) else None,
         "setup_hint": (
-            "Run `asm2arm_build.py setup --work-dir <WORK_DIR>` once per machine (asm2arm_tool is cloned from "
-            f"{ASM2ARM_REPO_DEFAULT} into /opt/kunpeng-migration/tools/asm2arm_tool and its dependencies are "
-            "installed by scripts/build_tool.sh; add --custom-llvm-url for Custom LLVM19), or register "
-            "`custom_llvm_clang`, `asm2arm_tool`, and `asm2arm_link_ld` in /opt/kunpeng-migration/manifest.json."
+            "Run `asm2arm_build.py setup --work-dir <WORK_DIR>` once per machine: it clones "
+            f"{ASM2ARM_REPO_DEFAULT} into /opt/kunpeng-migration/tools/asm2arm_tool and runs "
+            "scripts/build_tool.sh, which installs asm2arm_tool's dependencies and LLVM. "
+            "This driver never builds LLVM itself."
         ),
     }
 
@@ -569,8 +566,7 @@ def _register_toolchain(manifest_path: Path, cache_doc: Dict[str, Any]) -> Dict[
     manifest = _load_json_dict(manifest_path)
     before = json.dumps(manifest, sort_keys=True, ensure_ascii=False)
     for key in (
-        "custom_llvm_clang", "asm2arm_tool", "asm2arm_link_ld", "asm2arm_repo", "asm2arm_branch",
-        "custom_llvm_url", "custom_llvm_branch", "custom_llvm_commit", "asm2arm_commit",
+        "custom_llvm_clang", "asm2arm_tool", "asm2arm_link_ld", "asm2arm_repo", "asm2arm_branch", "asm2arm_commit",
     ):
         value = cache_doc.get(key)
         if value:
@@ -603,7 +599,7 @@ def _remove_tree(path: Path, work_dir: Path) -> bool:
 
 
 def _find_tool_binary(root: Path, name: str = "asm2arm_tool", maxdepth: int = 6) -> Optional[Path]:
-    """First executable named `name` under `root`; the clone layout decides where it lands."""
+    """First executable named `name` under `root`; build_tool.sh 决定它落在哪里。"""
     if not root.is_dir():
         return None
     for path in sorted(root.rglob(name)):
@@ -621,18 +617,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
     tools_root = (args.tools_root or args.prefix or TOOLS_ROOT_DEFAULT).resolve()
     repo_url = args.asm2arm_repo or str(manifest.get("asm2arm_repo") or "") or ASM2ARM_REPO_DEFAULT
     repo_branch = args.asm2arm_branch or str(manifest.get("asm2arm_branch") or "") or ASM2ARM_BRANCH_DEFAULT
-    llvm_url = args.custom_llvm_url or str(manifest.get("custom_llvm_url") or "")
-    llvm_branch = args.custom_llvm_branch or str(manifest.get("custom_llvm_branch") or "") or "hw_dev"
 
-    downloads = work_dir / "downloads"
     builds = work_dir / "build"
     tool_dir = tools_root / "asm2arm_tool"
     tool_src = tool_dir / ASM2ARM_TOOL_SUBPATH
-    llvm_src = downloads / "custom-llvm"
-    llvm_build = builds / "custom-llvm"
-    tool_build = builds / "asm2arm_tool"
-    llvm_install = tools_root / "custom-llvm-install"
-    clang_bin = llvm_install / "bin" / "clang"
     source_link_ld = tool_src / "scripts" / "link.ld"
     build_script = tool_src / BUILD_TOOL_SCRIPT
 
@@ -655,7 +643,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if not source_link_ld.is_file():
         raise Asm2ArmError(f"Expected scripts/link.ld under {tool_src}")
 
-    # 2) 装依赖：只执行 build_tool.sh。严禁读取或解析该脚本的内容来推断安装步骤。
+    # 2) 装依赖与 LLVM：只执行 build_tool.sh。严禁读取或解析该脚本的内容，
+    #    也不得由本驱动自行构建 LLVM 或拼装等价安装命令。
     script_ran = False
     if not args.skip_build_tool_script:
         if not build_script.is_file():
@@ -665,84 +654,39 @@ def cmd_setup(args: argparse.Namespace) -> int:
         _run_checked(["bash", str(build_script)], cwd=tool_src, timeout=args.script_timeout)
         script_ran = True
 
-    # 3) Custom LLVM19（可选）：给了仓库地址且本机还没有支持 --go-frame 的 clang 时才构建。
-    need_llvm = bool(llvm_url) and (args.force or not probe_custom_clang(str(clang_bin))[0])
-    if need_llvm:
-        cmake_bin = _pick_exe(["cmake"])
-        if not cmake_bin:
-            raise Asm2ArmError("`cmake` (>=3.16) is required to build Custom LLVM19")
-        if args.force and llvm_src.exists():
-            shutil.rmtree(llvm_src)
-        if not llvm_src.exists():
-            downloads.mkdir(parents=True, exist_ok=True)
-            _run_checked([git_bin, "clone", "--depth=1", "--branch", llvm_branch, llvm_url, str(llvm_src)])
-        if args.force and llvm_build.exists():
-            shutil.rmtree(llvm_build)
-        builds.mkdir(parents=True, exist_ok=True)
-        _run_checked([
-            cmake_bin, "-S", str(llvm_src / "llvm"), "-B", str(llvm_build),
-            "-DCMAKE_BUILD_TYPE=Release",
-            f"-DCMAKE_INSTALL_PREFIX={llvm_install}",
-            "-DLLVM_ENABLE_PROJECTS=clang;lld",
-            "-DLLVM_ABI_BREAKING_CHECKS=FORCE_OFF",
-        ])
-        _run_checked([cmake_bin, "--build", str(llvm_build), "--parallel", str(args.jobs)])
-        _run_checked([cmake_bin, "--install", str(llvm_build)])
-
-    # 4) 定位 asm2arm_tool：优先用源码树里 build_tool.sh 产出的可执行文件，
-    #    找不到再按原路径用 cmake 基于 Custom LLVM19 构建。
+    # 3) 定位 asm2arm_tool；找不到就报错，不自行构建。
     tool_bin = _find_tool_binary(tool_src)
-    built_with_cmake = False
     if tool_bin is None:
-        cmake_bin = _pick_exe(["cmake"])
-        if not cmake_bin:
-            raise Asm2ArmError("asm2arm_tool 二进制不在源码树中，且缺少 `cmake` (>=3.16) 无法构建")
-        missing_build_deps: List[str] = []
-        cmake_ver = _cmake_version(cmake_bin)
-        if cmake_ver is not None and cmake_ver < (3, 16):
-            missing_build_deps.append(f"cmake >= 3.16 (found {'.'.join(str(n) for n in cmake_ver)})")
-        if not _pick_exe(["g++", "clang++"]):
-            missing_build_deps.append("g++ or clang++")
-        if not (_pick_exe(["make"]) or _pick_exe(["ninja"])):
-            missing_build_deps.append("make or ninja")
-        if not probe_custom_clang(str(clang_bin))[0]:
-            missing_build_deps.append("Custom LLVM19 with --go-frame (pass --custom-llvm-url)")
-        if missing_build_deps:
-            raise Asm2ArmError(
-                "asm2arm_tool 二进制不在源码树中，cmake 构建还缺少: " + ", ".join(missing_build_deps)
-            )
-        if args.force and tool_build.exists():
-            shutil.rmtree(tool_build)
-        _run_checked([
-            cmake_bin, "-S", str(tool_src / "src"), "-B", str(tool_build),
-            "-DCMAKE_BUILD_TYPE=Release",
-            f"-DLLVM_DIR={llvm_install / 'lib' / 'cmake' / 'llvm'}",
-        ])
-        _run_checked([cmake_bin, "--build", str(tool_build), "--parallel", str(args.jobs)])
-        tool_bin = tool_dir / "asm2arm_tool"
-        shutil.copy2(tool_build / "asm2arm_tool", tool_bin)
-        os.chmod(tool_bin, 0o755)
-        built_with_cmake = True
+        raise Asm2ArmError(
+            f"scripts/build_tool.sh 之后仍未在 {tool_src} 下找到可执行的 asm2arm_tool；"
+            "本驱动不自行构建该工具，请检查脚本输出后重试（--force 可重新克隆）"
+        )
 
-    # 5) 校验：跑真实命令，不只看文件存在。
+    # 4) 校验：跑真实命令，不只看文件存在。
     _run_checked([str(tool_bin), "--help"], timeout=30)
 
-    ok_gf, clang_ver, det = probe_custom_clang(str(clang_bin))
+    # 5) 记录 build_tool.sh 装出来的 --go-frame clang（只发现，不安装）。
+    custom_clang: Optional[str] = None
+    clang_ver = ""
+    for cand in [*_clang_candidates_under(tools_root), "clang"]:
+        exe = cand if os.path.isabs(cand) else shutil.which(cand)
+        if not exe:
+            continue
+        ok, ver, _ = probe_custom_clang(exe)
+        if ok:
+            custom_clang, clang_ver = exe, ver
+            break
+
     cache_doc = {
-        "custom_clang": str(clang_bin.resolve()) if ok_gf else None,
-        "custom_clang_version": clang_ver if ok_gf else "",
+        "custom_clang": custom_clang,
+        "custom_clang_version": clang_ver,
         "asm2arm_tool": str(tool_bin.resolve()),
         "link_ld": str(source_link_ld.resolve()),
         "asm2arm_repo": repo_url,
         "asm2arm_branch": repo_branch,
-        "custom_llvm_url": llvm_url,
-        "custom_llvm_branch": llvm_branch if llvm_url else "",
-        # 分支会移动，同一分支两次构建可能编出不同的 clang；把实际 commit 记下来才能复现。
-        "custom_llvm_commit": _git_head(llvm_src) if llvm_src.is_dir() else "",
         "asm2arm_commit": _git_head(tool_dir),
         "build_tool_script": str(build_script),
         "build_tool_script_ran": script_ran,
-        "built_with_cmake": built_with_cmake,
     }
     cache_text = json.dumps(cache_doc, ensure_ascii=False, indent=2) + "\n"
     cache_path = builds / "asm2arm_toolchain.json"
@@ -763,16 +707,6 @@ def cmd_setup(args: argparse.Namespace) -> int:
         result["prefix_cache_error"] = str(exc)
     if not args.no_register:
         result["registration"] = _register_toolchain(args.manifest, cache_doc)
-    if not args.keep_build:
-        cleaned = [str(tree) for tree in (llvm_build, llvm_src, tool_build) if _remove_tree(tree, work_dir)]
-        if downloads.is_dir() and not downloads.is_symlink() and not any(downloads.iterdir()):
-            try:
-                downloads.rmdir()
-                cleaned.append(str(downloads))
-            except OSError:
-                pass
-        if cleaned:
-            result["cleaned"] = cleaned
     sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     return 0
 
@@ -2495,7 +2429,7 @@ def main() -> int:
 
     p_setup = sub.add_parser(
         "setup",
-        help="Install asm2arm_tool into the unified tools root (clone + scripts/build_tool.sh) and optionally build Custom LLVM19",
+        help="Install asm2arm_tool into the unified tools root: sparse clone + scripts/build_tool.sh (LLVM 由该脚本安装)",
     )
     p_setup.add_argument("--work-dir", required=True, type=Path)
     p_setup.add_argument(
@@ -2518,9 +2452,6 @@ def main() -> int:
         help="Skip running scripts/build_tool.sh (its dependencies are already installed)",
     )
     p_setup.add_argument("--script-timeout", type=int, default=3600, help="Timeout in seconds for scripts/build_tool.sh (default: 3600)")
-    p_setup.add_argument("--custom-llvm-url", help="Git URL of Custom LLVM19 with --go-frame (default: manifest custom_llvm_url)")
-    p_setup.add_argument("--custom-llvm-branch", help="Branch for Custom LLVM19 (default: manifest custom_llvm_branch, else hw_dev)")
-    p_setup.add_argument("--jobs", type=int, default=2, help="Parallel cmake build jobs (default: 2)")
     p_setup.add_argument("--force", action="store_true", help="Rebuild even if outputs already exist")
     p_setup.add_argument("--manifest", type=Path, default=MANIFEST_DEFAULT, help="Registry read for source URLs and updated with the result")
     p_setup.add_argument("--no-register", action="store_true", help="Do not write the toolchain into --manifest")

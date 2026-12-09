@@ -18,8 +18,8 @@
 | `go_cpg` | 同上 | 构建 CPG 提取器，需 1.23 及以上 |
 | `go_extra` | 上述形式的列表 | 其他版本，兼容版构建从中选择 |
 | `clang` | 可执行文件或安装根目录 | 系统 Clang，供 `c2plan9.py` 交叉编译并转化 ARM64 Plan 9 `.s` |
-| `custom_llvm_clang`、`asm2arm_tool`、`asm2arm_link_ld` | 可执行文件、可执行文件、`link.ld` | 仅 Sonic Native 专有链使用 |
-| `asm2arm_repo`、`asm2arm_branch`、`custom_llvm_url`、`custom_llvm_branch`、`custom_llvm_commit`、`asm2arm_commit` | 仓库、分支与 commit | 仅 Sonic Native 专有链记录构建来源 |
+| `custom_llvm_clang`、`asm2arm_tool`、`asm2arm_link_ld` | 可执行文件、可执行文件、`link.ld` | 仅 Sonic Native 专有链使用；`custom_llvm_clang` 记录 `build_tool.sh` 装出的 `--go-frame` clang |
+| `asm2arm_repo`、`asm2arm_branch`、`asm2arm_commit` | 仓库、分支与 commit | 仅 Sonic Native 专有链记录来源；`custom_llvm_url` / `custom_llvm_branch` / `custom_llvm_commit` 是旧键，`setup` 不再读写 |
 | `ai_migration`、`benchstat` | 可执行文件 | AI Migration Tool 源码迁移扫描、基准对比 |
 | `objdump`、`readelf` | 可执行文件 | ELF 检查（`c2plan9.py` 优先用内置 reader 或 `objdump`） |
 

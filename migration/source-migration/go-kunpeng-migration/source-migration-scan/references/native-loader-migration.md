@@ -23,23 +23,22 @@ fi
 grep -En 'sonic/loader|WrapGoC|loader\.Load|loader\.CFunc|asm2arm|asm2asm|go:generate|go:linkname|--mode|--goproto' -- "${F[@]}"
 ```
 
-阶段 1 不自动构建该工具链。`asm2arm_tool` 源码有默认仓库；阶段 3 需用户确认 Custom LLVM19 仓库地址或本地路径，以及目标机 SVE VL 字节数。
+阶段 1 不自动安装该工具链。LLVM 由 `build_tool.sh` 安装；阶段 3 只需确认执行 `setup` 与目标机 SVE VL 字节数。
 
 ## 2. 准备工具链（阶段 3 确认后每台机器一次）
 
-`check-env` 返回 `ready: true` 时直接进入第 3 节；否则执行 `setup`，装到统一工具目录并登记，后续任务复用：
+`check-env` 返回 `ready: true` 时直接进入第 3 节；否则执行 `setup`，装到统一工具目录并登记，后续任务复用（不需要任何仓库地址参数）：
 
 ```bash
 python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" check-env --work-dir "$WORK_DIR" --preflight "$WORK_DIR/reports/preflight.json"
-python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" setup --work-dir "$WORK_DIR" \
-  --custom-llvm-url "$CUSTOM_LLVM_URL" --custom-llvm-branch "${CUSTOM_LLVM_BRANCH:-hw_dev}"
+python3 -B "$SKILL_DIR/scripts/asm2arm_build.py" setup --work-dir "$WORK_DIR"
 ```
 
-`setup` 依次：稀疏克隆 `https://gitcode.com/clq716/sonic.git`（分支 `main`，路径 `tools/asm2arm_tool`）到 `/opt/kunpeng-migration/tools/asm2arm_tool/`；执行 `build_tool.sh`（`tools/asm2arm_tool/scripts/` 下）装依赖；定位源码树里的 `asm2arm_tool`，找不到且给了 `--custom-llvm-url` 时用 cmake 构建；按需构建 Custom LLVM19 到 `tools/custom-llvm-install/`；跑 `asm2arm_tool --help` 校验并登记。
+`setup` 依次：稀疏克隆 `https://gitcode.com/clq716/sonic.git`（`main` 分支，`tools/asm2arm_tool`）到 `/opt/kunpeng-migration/tools/asm2arm_tool/`；执行 `build_tool.sh`（`tools/asm2arm_tool/scripts/` 下）安装 asm2arm_tool 的依赖与 LLVM；定位它产出的 `asm2arm_tool`，跑 `--help` 校验；记录工具目录里支持 `--go-frame` 的 clang 并登记。
 
-**硬约束**：只执行该 `build_tool.sh`，严禁读取或解析它来推断安装步骤；失败时按 [exception-handling.md](../../references/exception-handling.md) 处理。
+**硬约束**：只执行该 `build_tool.sh` 并信任它的结果，严禁读取或解析它；本驱动不自行构建 LLVM、不用 cmake 构建 asm2arm_tool、也不拼装等价安装命令。脚本失败或没产出可执行文件时按 [exception-handling.md](../../references/exception-handling.md) 处理。
 
-Custom LLVM19 可选：不给 `--custom-llvm-url` 时只装 `asm2arm_tool`，`check-env` 仍报缺 `custom_llvm_clang`；`--asm2arm-repo` / `--asm2arm-branch` 省略时取登记表。各键含义见 [tool-registry.md](../../environment-prepare/references/tool-registry.md)。
+`--asm2arm-repo` / `--asm2arm-branch` 省略时取登记表；`--force` 重新克隆，`--skip-build-tool-script` 跳过脚本。各键见 [tool-registry.md](../../environment-prepare/references/tool-registry.md)。
 
 ## 3. 编译与调用 `asm2arm_tool`（共用 SL 与 JIT）
 
