@@ -173,6 +173,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      无现成内核匹配时结合 `atoms/isa-mapping.csv`、`atoms/primitives/`、项目纯 Go 实现（作语义参考）与反汇编结构合成 freestanding C；反汇编参考仅用于非 Sonic Native 文件，Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
    - 单档位直出与编译：依据算子先验选定单一最优档位（如 `hw_crc32_3way`/`dotprod`/`neon`/`sve` 或标量），通过 `c2plan9.py`（自动挂载 `-I $SKILL_DIR/assets/plan9-arm64/atoms/primitives` 并调用标准 Clang）直接编译为 `*_arm64.s` 与 Go 包装层；`<= 45` 行无循环短叶可直接参照 `atoms/abi-patterns/` 写出紧凑 ARM64 Plan 9 `.s`。
    - 单包快速校验与登记：对本包运行 1 次 `go_verify_gate.py pkg --stage quick --asm-file ... --expect-symbol ...`，校验 `arm64`/`amd64` 编译、`-short` 单测、双构建标签与 `.abi0` 符号。
+     语义与质量差分用 `go_dual_build_diff.py`：候选构建与 `-tags noasmtest` 基线构建的退出码都必须为 0，质量指标不得超出 `--max-regression-pct`，只有仍要求逐字节一致的入口才加 `--require-identical`；细则见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md) 第 3 节。
      随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <id> --abi0-verified --dual-tags-ok --status done ...` 登记，并在 `$PROJECT_ROOT` 提交包级 git 检查点。
 4. 阶段 4 的工作全部完成后闭合该阶段：
    ```bash

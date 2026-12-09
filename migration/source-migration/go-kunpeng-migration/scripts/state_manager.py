@@ -904,9 +904,12 @@ def _read_abba_receipts(values: Optional[List[str]]) -> Dict[str, Dict[str, Any]
         out[mode.strip()] = {
             "receipt": path.strip(),
             "rounds": rounds_total,
+            "rounds_total": rounds_total,
+            "rounds_per_entry": doc.get("rounds"),
             "elapsed_s": round(elapsed_total, 1),
             "mode": doc.get("mode") or mode.strip(),
             "spec_sha256": doc.get("spec_sha256"),
+            "merged": bool(doc.get("merged")),
             "entries": summaries,
         }
     return out

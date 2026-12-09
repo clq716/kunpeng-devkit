@@ -51,12 +51,13 @@ python3 -B "$SKILL_DIR/scripts/go_verify_gate.py" repo \
 
 ## 3. 轻量 ABBA 性能验收与整仓放行
 
-1. 对含微基准的已改造入口统一跑 1 次轻量 ABBA（默认 `3 rounds / 50ms / budget 45s`，直接生成 `$WORK_DIR/build/verify/abba/final/results.json`；多批分目录后用 `merge` 合并，异常退化读 `feedback` 调优后至多重测 1 次）：
+1. 对含微基准的已改造入口统一跑 1 次轻量 ABBA（默认 `3 rounds / 50ms / budget 45s`，直接生成 `$WORK_DIR/build/verify/abba/final/results.json`；异常退化读 `feedback` 调优后至多重测 1 次）：
    ```bash
    python3 -B "$SKILL_DIR/scripts/plan9_verify_entries.py" quick-verify \
      --tree "$PROJECT_ROOT" --go "$PROJECT_GO" \
      --candidate <pkg>:<Symbol>:<id>:<tier>:<arm64_file> \
      --output "$WORK_DIR/build/verify/abba/final"
    ```
+   多个入口的测试或基准面不同时，用 `--entry-tests <pkg>:<Symbol>=T1,T2` 与 `--entry-benchmarks <pkg>:<Symbol>=B1,B2` 按入口覆盖，一次跑完，不必分批再 `merge`；剥离候选文件会破坏双架构标签互斥时，用 `--baseline-tags noasmtest` 让基线行带标签并保留候选文件。仍需 `merge` 时，各输入的 `mode`、`rounds`、`benchtime` 必须一致，否则合并会被拒绝；合并结果带 `merged: true`，`spec_sha256` 仅在唯一时保留。状态里 `rounds_per_entry` 是每条目轮数，`rounds_total` 是各条目之和。
 2. 执行 `state_manager.py gate` 放行：自动读取 `repo_gate_receipt.json`、`build/verify/abba/final/results.json`、各目标 `arm64_file` 的 `TEXT` 符号与双标签并写入 `migration_state.json` 的 `gate`（进入阶段 6）。
 3. 确认编译产物为 `ELF 64-bit LSB executable, ARM aarch64`（`file <binary>`），并提示用户在 x86 机器补跑 `amd64` 运行测试。

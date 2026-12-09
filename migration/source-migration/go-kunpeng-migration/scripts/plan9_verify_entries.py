@@ -1155,11 +1155,47 @@ def _select_benchmarks(found, first_file, symbol):
     return list(per_target.get(first_file) or selected[:2] or found[:2])
 
 
-def scaffold(tree, out, candidates, baseline_id=BASELINE_ID, go="go", tests=None, benchmarks=None, perf=True):
+def _parse_entry_override(raw, kind):
+    """Parse `PKG:SYMBOL=NAME[,NAME...]` for --entry-tests / --entry-benchmarks."""
+    check("=" in raw and ":" in raw.split("=", 1)[0], f"--entry-{kind} expects PKG:SYMBOL=NAME[,NAME...], got {raw!r}")
+    key, _, names = raw.partition("=")
+    pkg, symbol = key.split(":", 1)
+    items = [n.strip() for n in names.split(",") if n.strip()]
+    check(items, f"--entry-{kind} {raw!r} lists no names")
+    pattern = TEST if kind == "tests" else BENCH
+    for name in items:
+        check(pattern.fullmatch(name), f"--entry-{kind} {raw!r}: invalid name {name!r}")
+    return (_norm_pkg_dir(pkg), symbol.strip()), items
+
+
+def _parse_tag_list(raw):
+    tags = [t.strip() for t in re.split(r"[,\s]+", str(raw or "")) if t.strip()]
+    for tag in tags:
+        check(re.fullmatch(r"[A-Za-z0-9_.]+", tag), f"Invalid Go build tag: {tag!r}")
+    return tags
+
+
+def scaffold(
+    tree,
+    out,
+    candidates,
+    baseline_id=BASELINE_ID,
+    go="go",
+    tests=None,
+    benchmarks=None,
+    perf=True,
+    entry_tests=None,
+    entry_benchmarks=None,
+    baseline_tags=None,
+):
     """Build candidate trees and an entries.json verification spec from a worker tree."""
     tree = Path(tree).resolve(strict=True)
     out = Path(out).resolve()
     check(not out.exists() or not any(out.iterdir()), f"Output directory already exists and is not empty: {out}")
+    check(
+        not out.is_relative_to(tree),
+        f"Output directory must live outside the worker tree (copying {tree} into {out} would recurse)",
+    )
     parsed = [_parse_candidate(raw) for raw in candidates]
     check(parsed, "scaffold needs at least one --candidate")
     groups = defaultdict(list)
@@ -1171,6 +1207,13 @@ def scaffold(tree, out, candidates, baseline_id=BASELINE_ID, go="go", tests=None
     for cand in parsed:
         for name in cand["files"]:
             check(inside(tree, name).is_file(), f"Candidate file not found in the worker tree: {name}")
+    tests_map = dict(_parse_entry_override(raw, "tests") for raw in (entry_tests or []))
+    benches_map = dict(_parse_entry_override(raw, "benchmarks") for raw in (entry_benchmarks or []))
+    known = ", ".join(f"{p}/{s}" for p, s in sorted(groups))
+    for label, mapping in (("--entry-tests", tests_map), ("--entry-benchmarks", benches_map)):
+        for key in mapping:
+            check(key in groups, f"{label} names unknown entry {key[0]}/{key[1]} (known: {known})")
+    baseline_tag_list = _parse_tag_list(baseline_tags) if baseline_tags else []
 
     out.mkdir(parents=True, exist_ok=True)
     trees_root = out / "trees"
@@ -1178,11 +1221,15 @@ def scaffold(tree, out, candidates, baseline_id=BASELINE_ID, go="go", tests=None
     base_name = _slug(baseline_id)
     base_tree = trees_root / base_name
     _copy_tree(tree, base_tree)
-    for cand in parsed:
-        for name in cand["files"]:
-            target = inside(base_tree, name)
-            if target.is_symlink() or target.exists():
-                target.unlink()
+    if not baseline_tag_list:
+        # Default baseline strips the candidate files so the pure-Go fallback compiles.
+        # With --baseline-tags the files stay and the tags select the fallback, which is
+        # required when stripping them would break the dual-arch build-tag mutex.
+        for cand in parsed:
+            for name in cand["files"]:
+                target = inside(base_tree, name)
+                if target.is_symlink() or target.exists():
+                    target.unlink()
 
     entries = []
     for (package_dir, entry), group in sorted(groups.items()):
@@ -1196,12 +1243,24 @@ def scaffold(tree, out, candidates, baseline_id=BASELINE_ID, go="go", tests=None
                 _install_file(tree / name, cand_tree / name)
             first_tree = first_tree or cand_tree
             rows.append({"id": cand["id"], "tree": f"trees/{tree_name}", "migration": "c2plan9", "tier": cand["tier"]})
-        if tests is not None or benchmarks is not None:
-            entry_tests = list(tests or [])
-            entry_benches = list(benchmarks or [])
+        override_tests = tests_map.get((package_dir, entry))
+        override_benches = benches_map.get((package_dir, entry))
+        discovered = None
+        if override_tests is None and tests is None or override_benches is None and benchmarks is None:
+            found_tests, found_benches = _list_names(go, inside(first_tree, package_dir))
+            discovered = (found_tests, _select_benchmarks(found_benches, group[0]["files"][0], entry))
+        if override_tests is not None:
+            entry_tests = list(override_tests)
+        elif tests is not None:
+            entry_tests = list(tests)
         else:
-            entry_tests, found_benches = _list_names(go, inside(first_tree, package_dir))
-            entry_benches = _select_benchmarks(found_benches, group[0]["files"][0], entry)
+            entry_tests = list(discovered[0])
+        if override_benches is not None:
+            entry_benches = list(override_benches)
+        elif benchmarks is not None:
+            entry_benches = list(benchmarks)
+        else:
+            entry_benches = list(discovered[1])
         check(entry_tests, f"No Go tests found for {package_dir}/{entry}; pass --tests with the real test names")
         if len(entry_tests) > 20:
             sys.stderr.write(
@@ -1216,13 +1275,16 @@ def scaffold(tree, out, candidates, baseline_id=BASELINE_ID, go="go", tests=None
         )
         for row in rows:
             row["perf"] = compare_perf
+        baseline_row = {"id": baseline_id, "tree": f"trees/{base_name}"}
+        if baseline_tag_list:
+            baseline_row["tags"] = baseline_tag_list
         entries.append(
             {
                 "package_dir": package_dir,
                 "entry": entry,
                 "tests": entry_tests,
                 "benchmarks": entry_benches if compare_perf else [],
-                "baseline": {"id": baseline_id, "tree": f"trees/{base_name}"},
+                "baseline": baseline_row,
                 "candidates": rows,
             }
         )
@@ -1262,6 +1324,11 @@ def merge_results(inputs, output):
     check(docs, "merge needs at least one --input")
     modes = {str(doc.get("mode") or "") for _, doc in docs}
     check(len(modes) == 1, f"Cannot merge results from different modes: {sorted(modes)}")
+    rounds_set = {doc.get("rounds") for _, doc in docs}
+    benchtime_set = {doc.get("benchtime") for _, doc in docs}
+    check(len(rounds_set) == 1, f"Cannot merge results measured with different rounds: {sorted(map(str, rounds_set))}")
+    check(len(benchtime_set) == 1, f"Cannot merge results measured with different benchtime: {sorted(map(str, benchtime_set))}")
+    spec_shas = sorted({str(doc.get("spec_sha256") or "") for _, doc in docs if doc.get("spec_sha256")})
     best = {}
     for path, doc in docs:
         mtime = path.stat().st_mtime
@@ -1277,9 +1344,14 @@ def merge_results(inputs, output):
         "mode": first.get("mode"),
         "rounds": first.get("rounds"),
         "benchtime": first.get("benchtime"),
+        "merged": True,
         "merged_from": [str(path) for path, _ in docs],
         "entries": [best[key][1] for key in sorted(best)],
     }
+    if len(spec_shas) == 1:
+        merged["spec_sha256"] = spec_shas[0]
+    elif spec_shas:
+        merged["spec_sha256_list"] = spec_shas
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -1382,6 +1454,12 @@ def main():
     p.add_argument("--baseline-id", default=BASELINE_ID, help="scaffold: baseline row id (default go-base)")
     p.add_argument("--tests", nargs="*", default=None, help="scaffold: named Go tests to use instead of discovery")
     p.add_argument("--benchmarks", nargs="*", default=None, help="scaffold: named Go benchmarks to use instead of discovery")
+    p.add_argument("--entry-tests", action="append", default=[], metavar="PKG:SYMBOL=NAMES",
+                   help="scaffold/quick-verify: per-entry Go tests (comma separated), overrides --tests for that entry (repeatable)")
+    p.add_argument("--entry-benchmarks", action="append", default=[], metavar="PKG:SYMBOL=NAMES",
+                   help="scaffold/quick-verify: per-entry Go benchmarks (comma separated), overrides --benchmarks for that entry (repeatable)")
+    p.add_argument("--baseline-tags", default="",
+                   help="scaffold/quick-verify: build tags for the baseline row (e.g. noasmtest); keeps the candidate files in the baseline tree instead of stripping them")
     p.add_argument("--no-perf", action="store_true", help="scaffold: functional-only verification (candidates get perf=false)")
     p.add_argument("--input", action="append", default=[], type=Path, help="merge: results.json to merge (repeatable)")
     p.add_argument("--entry", help="feedback: only this entry (package_dir/entry or entry name)")
@@ -1402,6 +1480,9 @@ def main():
                 tests=a.tests,
                 benchmarks=a.benchmarks,
                 perf=not a.no_perf,
+                entry_tests=a.entry_tests,
+                entry_benchmarks=a.entry_benchmarks,
+                baseline_tags=a.baseline_tags,
             )
             spec_path = sc_dir / SPEC_NAME
             entries = prepare(sc_dir, read(spec_path))
@@ -1476,6 +1557,9 @@ def main():
                 tests=a.tests,
                 benchmarks=a.benchmarks,
                 perf=not a.no_perf,
+                entry_tests=a.entry_tests,
+                entry_benchmarks=a.entry_benchmarks,
+                baseline_tags=a.baseline_tags,
             )
             print(json.dumps(summary, ensure_ascii=False, indent=2, default=str))
             return 0
