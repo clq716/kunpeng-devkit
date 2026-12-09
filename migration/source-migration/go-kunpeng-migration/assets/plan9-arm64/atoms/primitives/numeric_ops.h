@@ -696,4 +696,29 @@ static inline uint64_t kp_bitset_and_popcount_sve(const uint8_t *a, const uint8_
 }
 #endif
 
+/* ---- In-place saturating int16 element-wise addition (sat_s16(a + b)) ---- */
+static inline void kp_vsadd_i16_scalar(int16_t *dst, const int16_t *src, int64_t n) {
+    for (int64_t i = 0; i < n; i++) {
+        int32_t s = (int32_t)dst[i] + (int32_t)src[i];
+        dst[i] = (int16_t)(s > 32767 ? 32767 : (s < -32768 ? -32768 : s));
+    }
+}
+
+#if defined(__ARM_NEON)
+static inline void kp_vsadd_i16_neon(int16_t *dst, const int16_t *src, int64_t n) {
+    int64_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        vst1q_s16(dst + i,     vqaddq_s16(vld1q_s16(dst + i),     vld1q_s16(src + i)));
+        vst1q_s16(dst + i + 8, vqaddq_s16(vld1q_s16(dst + i + 8), vld1q_s16(src + i + 8)));
+    }
+    for (; i + 8 <= n; i += 8) {
+        vst1q_s16(dst + i, vqaddq_s16(vld1q_s16(dst + i), vld1q_s16(src + i)));
+    }
+    for (; i < n; i++) {
+        int32_t s = (int32_t)dst[i] + (int32_t)src[i];
+        dst[i] = (int16_t)(s > 32767 ? 32767 : (s < -32768 ? -32768 : s));
+    }
+}
+#endif
+
 #endif /* KUNPENG_NUMERIC_OPS_H */

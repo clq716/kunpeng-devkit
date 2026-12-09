@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "barrett-reduce-i16",
+  "operator_id": "barrett-reduce-i16",
+  "go_sig": "func BarrettReduceI16(p []int16, q, m, k int32)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": []
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [
+    "do-not-replace-arithmetic-sshr-with-logical-ushr-negative-lanes-lose-the-floor-quotient",
+    "do-not-add-rounding-compensation-the-source-asm-is-truncating-high-multiply-form",
+    "do-not-hardcode-3329-or-20159-q-m-k-are-parameters-canonical-triple-is-3329-20159-10",
+    "do-not-apply-to-values-outside-the-contract-range-results-only-guaranteed-in-0-q-when-floor-v-m-slash-2-power-16-plus-k-equals-floor-v-slash-q",
+    "do-not-confuse-with-montgomery-reduction-fpfield-mont-reduce-owns-montreduce-and-redc-stems",
+    "do-not-call-with-q-nonpositive-m-outside-int16-or-k-outside-0-15-the-kernel-leaves-p-untouched"
+  ],
+  "compiler": "c2plan9"
+}

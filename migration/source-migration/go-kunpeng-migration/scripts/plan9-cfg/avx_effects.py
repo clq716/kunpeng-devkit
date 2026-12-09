@@ -1,4 +1,4 @@
-"""Typed effects for the AVX/EVEX lane operations used by encoding loops."""
+"""面向编码/向量循环的 AVX 与 EVEX 通道级（lane）数据流副作用建模。"""
 
 import re
 
@@ -8,32 +8,38 @@ BITWISE = {"AND": "and", "ANDN": "and-not", "OR": "or", "XOR": "xor", "ADD": "ad
 
 
 def register(arg):
+    """提取操作数的寄存器名，非寄存器操作数返回空串。"""
     return arg.get("register", "")
 
 
 def vector(arg):
+    """返回向量寄存器位宽（128/256/512）；非向量操作数返回 0。"""
     reg = register(arg)
     return WIDTH.get(reg[:1], 0) if arg.get("register_class") == "vector" else 0
 
 
 def mask(arg, *, writemask=False):
+    """判断操作数是否为 AVX-512 掩码寄存器（`writemask=True` 排除不可做写掩码的 K0）。"""
     return re.fullmatch(r"K[1-7]" if writemask else r"K[0-7]", register(arg)) is not None
 
 
 def immediate(arg):
+    """提取立即数操作数的整数值，非立即数返回 None。"""
     return arg.get("value") if arg.get("kind") == "immediate" else None
 
 
 def ordinary_memory(arg):
+    """判断操作数是否为不含向量变址寄存器（非 gather/scatter）的普通内存寻址。"""
     return arg.get("kind") == "memory" and not re.fullmatch(r"[XYZ]\d+", arg.get("index", ""))
 
 
 def lane_effect(operation, lane_bits, lanes, inputs, output, **extra):
+    """构造统一的通道语义描述字典，供属性图与摘要分析消费。"""
     return dict(operation=operation, lane_bits=lane_bits, lanes=lanes, inputs=inputs, output=output, **extra)
 
 
 def indexed(op, args):
-    """Apply only to the exact Go operand order and same-width dword/qword forms."""
+    """建模 32/64 位同宽 VPGATHER/VPSCATTER 指令的读写角色、掩码清除与异常行为。"""
     if len(args) != 3 or op not in {"VPGATHERDD", "VPGATHERQQ", "VPSCATTERDD", "VPSCATTERQQ"}:
         return
     gather = op.startswith("VPGATHER")
@@ -90,6 +96,7 @@ def indexed(op, args):
 
 
 def condition_mask(op, args):
+    """建模 AVX-512 `K*` 掩码寄存器的传送、测试、位运算与移位语义。"""
     if not op.startswith("K") or op[-1:] not in SUFFIX:
         return
     width = SUFFIX[op[-1]]
@@ -122,7 +129,7 @@ def condition_mask(op, args):
 
 
 def vector_operation(op, args):
-    """Resolve data and optional writemask operands before assigning lane semantics."""
+    """剥离可选 EVEX 写掩码与 `.Z` 零掩码修饰符，结合描述符生成操作数角色与内存元数据。"""
     base, _, modifier = op.partition(".")
     if modifier not in ("", "Z") or not args:
         return
@@ -136,8 +143,7 @@ def vector_operation(op, args):
     width = vector(dest) or next((v for a in inputs if (v := vector(a))), 0)
     if not width:
         return
-    # A descriptor supplies lane shape and meaning. Register/flag effects are
-    # derived below; unsupported encodings keep the CPG's conservative gap.
+    # 未建模编码返回 None，由上层保留保守数据流缺口。
     detail = vector_descriptor(base, inputs, sources, dest, width)
     if detail is None:
         return
@@ -171,6 +177,7 @@ def vector_operation(op, args):
 
 
 def vector_descriptor(op, inputs, source_indices, dest, width):
+    """识别传送、扩展、广播、按位算术、移位、比较与三元逻辑指令的通道布局，其余委托重排建模。"""
     size = vector(dest)
     widths = [vector(a) for a in inputs]
     src = inputs[0] if inputs else {}
@@ -246,7 +253,7 @@ def vector_descriptor(op, inputs, source_indices, dest, width):
 
 
 def lane_routing(op, inputs, sources, dest, width):
-    """Data sources are specified by original Go operand ordinals."""
+    """建模 VPERMQ / VSHUFI64X2 / VEXTRACT* / VPBLEND* / VPSHUFB 的跨通道重排映射。"""
     size = vector(dest)
     src = inputs[0] if inputs else {}
     imm = immediate(src)
@@ -326,6 +333,7 @@ def lane_routing(op, inputs, sources, dest, width):
 
 
 def avx_effect(op, args):
+    """AVX/EVEX 指令语义建模总入口：依次匹配 VPTEST、索引访存、掩码运算与通用向量指令。"""
     if op == "VPTEST" and len(args) == 2:
         width = vector(args[1])
         if width in (128, 256) and (vector(args[0]) == width or ordinary_memory(args[0])):

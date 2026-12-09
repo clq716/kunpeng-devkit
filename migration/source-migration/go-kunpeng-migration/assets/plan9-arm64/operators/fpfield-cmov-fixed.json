@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-cmov-fixed",
+  "aliases": [],
+  "title": "Fixed-width constant-time conditional overwrite of prime-field elements: z = choice ? x : z over n 64-bit limbs, selector normalized to an all-ones/all-zeros mask so any nonzero choice fully selects",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/fpfield-cmov-fixed",
+  "playbook_ref": "optimizations/playbooks/fpfield-cmov-fixed.md",
+  "semantic_contract": {
+    "operation": "fpfield-cmov-fixed-width",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "caller-fixed-capacity",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "fixed-width-conditional-overwrite"
+  },
+  "go_sig": "func FpfieldCmovFixed(z, x []uint64, choice uint8)",
+  "match_rules": {
+    "name_tokens": [
+      "cmovp503",
+      "cmovp751",
+      "cmovp434",
+      "cmovp511",
+      "cmovp610",
+      "fpcmov",
+      "fieldcmov",
+      "cmovfixed"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [
+      "cmovp[0-9]{3,4}"
+    ],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "cswap",
+      "cswapp",
+      "swap",
+      "adlp",
+      "adlsub",
+      "addp",
+      "modadd",
+      "subp",
+      "mulp",
+      "sqrp",
+      "rdcp"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "width=8-limbs",
+      "width=12-limbs",
+      "custom-macro-width",
+      "nlimbs=0-no-op",
+      "choice-zero-z-unchanged",
+      "choice-one-full-overwrite",
+      "choice-arbitrary-nonzero-normalized-to-full-mask",
+      "z-aliases-x-in-place-no-op",
+      "all-ones-and-all-zeros-limb-patterns",
+      "max-limb-values-full-xor-mask",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

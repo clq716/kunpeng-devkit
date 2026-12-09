@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "ec-point-double-complete",
+  "operator_id": "ec-point-double-complete",
+  "go_sig": "func CurvePointDoubleComplete(c, a, threeB, p, scratch []uint64, p0inv uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "missing-store-back-after-internal-call-boundary-result-stays-only-in-register-bank",
+    "store-to-wrong-slot-typo-compiles-clean-corrupts-one-output-coordinate",
+    "do-not-write-an-output-slot-early-then-clobber-the-working-bank-before-the-final-store",
+    "review-store-slots-against-the-coordinate-contract-not-diff-whitespace",
+    "do-not-branch-on-secret-values-corrections-are-mask-or-flag-select-only",
+    "do-not-assume-top-limb-slack-carry-folds-into-the-conditional-subtract",
+    "do-not-hardcode-the-curve-constant-b-pass-3b-as-a-parameter",
+    "do-not-apply-this-formula-to-nonzero-j-invariant-curves-it-assumes-a-eq-0",
+    "do-not-overwrite-a-source-coordinate-before-its-last-read-c-and-a-disjoint",
+    "do-not-treat-mont-reduce-output-as-canonical-semi-reduced-2p-contract-only",
+    "do-not-skip-the-final-reduce-chain-after-montgomery-wide-reduction",
+    "in-place-field-mul-safe-only-because-the-product-is-fully-buffered-before-any-write",
+    "no-heap-allocation-in-the-hot-path-caller-owns-the-5n-limb-scratch",
+    "single-canonical-build-tag-gates-the-assembly-path"
+  ],
+  "compiler": "c2plan9"
+}

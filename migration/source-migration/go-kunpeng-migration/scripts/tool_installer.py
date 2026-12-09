@@ -24,24 +24,30 @@ Exit codes: 0 全部就绪或无事可做，1 存在安装失败项，2 参数�
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import json
 import os
 from pathlib import Path
 import platform
-import re
 import shutil
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
 
+from script_common import (  # noqa: E402
+    atomic_write_json,
+    load_route_tools,
+    now_iso,
+    parse_go_semver,
+    required_go_version,
+)
 import tool_registry as _registry  # noqa: E402  复用键白名单、校验与原子写盘
 
 SOURCES_DEFAULT = Path(__file__).resolve().parent.parent / "environment-prepare" / "assets" / "tool-sources.json"
-ROUTE_TOOLS_DEFAULT = Path(__file__).resolve().parent.parent / "environment-prepare" / "assets" / "route-tools.json"
 MANIFEST_DEFAULT = _registry.MANIFEST_DEFAULT
 REPORT_NAME = "tool_install_report.json"
 
@@ -82,6 +88,7 @@ class InstallError(Exception):
 
 
 def _run(cmd: List[str], timeout: int = 120, env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
+    """执行单条安装或校验子命令，返回 `(退出码, 合并输出)`，捕获超时与 OSError。"""
     try:
         proc = subprocess.run(
             cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -93,13 +100,12 @@ def _run(cmd: List[str], timeout: int = 120, env: Optional[Dict[str, str]] = Non
 
 
 def _semver(text: str) -> Optional[Tuple[int, int, int]]:
-    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text or "")
-    if not m:
-        return None
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+    """从版本号文本提取三段整数版本，复用公共解析逻辑。"""
+    return parse_go_semver(text)
 
 
 def _arch_key(host_arch: str) -> str:
+    """将宿主机架构名归一化为 tool-sources.json 使用的键（aarch64 / x86_64）。"""
     arch = (host_arch or platform.machine()).lower()
     if arch in ("aarch64", "arm64"):
         return "aarch64"
@@ -109,7 +115,10 @@ def _arch_key(host_arch: str) -> str:
 
 
 class Installer:
+    """按 tool-sources.json 规格执行单工具下载、校验、安装、验证与机器级登记。"""
+
     def __init__(self, args: argparse.Namespace, sources: Dict[str, Any], preflight: Dict[str, Any]) -> None:
+        """初始化安装器上下文（宿主机架构、工具目录、下载目录与 sudo 策略）。"""
         self.args = args
         self.sources = sources
         self.preflight = preflight
@@ -124,9 +133,11 @@ class Installer:
     # ---------- 通用动作 ----------
 
     def _privileged(self, cmd: List[str], needs_root: bool) -> List[str]:
+        """需要提权且允许使用非交互 sudo 时为命令添加 `sudo -n` 前缀。"""
         return (["sudo", "-n"] + cmd) if (needs_root and self.use_sudo) else cmd
 
     def _ensure_dir(self, path: Path, needs_root: bool = False) -> None:
+        """确保目标安装目录存在；父目录无写权限时按策略使用 `sudo -n mkdir -p` 或报错。"""
         if path.is_dir():
             return
         parent = path
@@ -142,6 +153,7 @@ class Installer:
             raise InstallError(f"无法创建 {path}：{out[-300:]}")
 
     def _download(self, url: str, dest: Path) -> None:
+        """优先用 curl（其次 wget）带重试和超时下载资产到目标路径。"""
         dest.parent.mkdir(parents=True, exist_ok=True)
         if shutil.which("curl"):
             cmd = ["curl", "-fL", "--retry", str(self.args.retries), "--connect-timeout", "30", url, "-o", str(dest)]
@@ -154,6 +166,7 @@ class Installer:
             raise InstallError(f"下载失败 {url}：{out[-300:]}")
 
     def _checksum(self, archive: Path, spec: Dict[str, Any], asset: str, url_kind: str, fmt: Dict[str, str]) -> str:
+        """核对下载文件的 SHA-256 校验和；清单固定值优先，其次下载伴随 `.sha256` 文件。"""
         pinned = (spec.get("sha256") or {}).get(asset)
         if pinned:
             expected, origin = pinned, "tool-sources.json"
@@ -166,7 +179,10 @@ class Installer:
                 self._download(template.format(**fmt), sidecar)
             except InstallError:
                 return "unverified"
-            expected, origin = sidecar.read_text(encoding="utf-8", errors="ignore").split()[0], str(sidecar)
+            tokens = sidecar.read_text(encoding="utf-8", errors="ignore").split()
+            if not tokens:
+                raise InstallError(f"{asset} 校验和文件为空（{sidecar}）")
+            expected, origin = tokens[0], str(sidecar)
         rc, out = _run(["sha256sum", str(archive)])
         if rc != 0:
             return "unverified"
@@ -176,6 +192,7 @@ class Installer:
         return "ok"
 
     def _arch_check(self, exe: Path) -> str:
+        """使用 `file` 检查安装后的 ELF 可执行文件是否与宿主机架构一致。"""
         if not shutil.which("file"):
             return "skipped"
         rc, out = _run(["file", "-b", str(exe)])
@@ -190,12 +207,14 @@ class Installer:
         raise InstallError(f"{exe} 架构与主机不符：{out[:160]}（期望 {want}）")
 
     def _verify(self, exe: Path, args: List[str]) -> str:
+        """运行工具真实版本/探针命令验证可用性，返回首行输出。"""
         rc, out = _run([str(exe), *args], timeout=120)
         if rc != 0:
             raise InstallError(f"{exe} 验证失败（{' '.join(args)}）：{out[-300:]}")
         return out.splitlines()[0].strip() if out else ""
 
     def _register(self, key: Optional[str], path: Path) -> Dict[str, Any]:
+        """将安装完成的工具路径写入机器级登记表 `manifest.json`，失败仅记原因不中断。"""
         if not key:
             return {"registered": False, "reason": "该工具无登记表键"}
         if key not in _registry.KEYS:
@@ -212,6 +231,7 @@ class Installer:
             return {"registered": False, "reason": f"登记 {key} 失败：{exc}"}
 
     def _locate(self, spec: Dict[str, Any], target: Path) -> Path:
+        """按 `verify.rel` 或 `verify.search` 在安装目录中定位目标可执行文件。"""
         verify = spec.get("verify") or {}
         if verify.get("rel"):
             return target / str(verify["rel"])
@@ -226,6 +246,7 @@ class Installer:
     # ---------- 各类安装动作 ----------
 
     def _pick_url(self, spec: Dict[str, Any], fmt: Dict[str, str]) -> Tuple[str, str]:
+        """按 `link_priority`（默认 internal > mirror > official）选择并渲染下载链接。"""
         urls = spec.get("urls") or {}
         for kind in self.sources.get("link_priority", ["internal", "mirror", "official"]):
             template = urls.get(kind)
@@ -234,6 +255,7 @@ class Installer:
         raise InstallError("tool-sources.json 未提供可用下载链接")
 
     def _pick_version(self, spec: Dict[str, Any], tool: str) -> str:
+        """根据版本声明文件与最低 Go 约束从 tool-sources.json 中选定要安装的版本号。"""
         versions = [str(v) for v in (spec.get("versions") or [])]
         if not versions:
             raise InstallError("tool-sources.json 未提供可用版本")
@@ -260,23 +282,15 @@ class Installer:
         return versions[0]
 
     def _required_go(self) -> str:
-        build = self.project.get("build_system", {}) or {}
-        gomod = build.get("go_mod") or {}
-        req = str(gomod.get("toolchain") or gomod.get("go_version") or "")
-        if req:
-            return req
-        best: Optional[Tuple[int, int]] = None
-        for md in build.get("go_mods") or []:
-            gv = str(md.get("go_version") or "")
-            m = re.search(r"(\d+)\.(\d+)", gv)
-            if m and (best is None or (int(m.group(1)), int(m.group(2))) > best):
-                best, req = (int(m.group(1)), int(m.group(2))), gv
-        return req
+        """从 preflight 的项目构建系统信息中推导要求的最低 Go 版本。"""
+        return required_go_version(self.project)
 
     def _asset(self, url: str) -> str:
+        """从下载 URL 末尾提取资产文件名并还原空格转义。"""
         return url.rsplit("/", 1)[-1].replace("%20", " ")
 
     def _install_tarball(self, tool: str, spec: Dict[str, Any], version: str) -> Dict[str, Any]:
+        """安装压缩包类工具：检查复用 → 下载/取离线包 → 校验和 → 解压 → 架构与运行验证 → 登记。"""
         arch = (spec.get("arch_map") or {}).get(self.arch)
         if not arch:
             raise InstallError(f"tool-sources.json 未提供 {self.arch} 架构的资产映射")
@@ -323,6 +337,7 @@ class Installer:
         return result
 
     def _install_binary(self, tool: str, spec: Dict[str, Any], version: str) -> Dict[str, Any]:
+        """安装单文件二进制类工具并按配置创建可选软链接与登记项。"""
         arch = (spec.get("arch_map") or {}).get(self.arch)
         if not arch:
             raise InstallError(f"tool-sources.json 未提供 {self.arch} 架构的资产映射")
@@ -363,12 +378,14 @@ class Installer:
         return result
 
     def _package_manager(self) -> str:
+        """检测宿主机可用的系统包管理器（dnf / yum / apt-get）。"""
         for name in ("dnf", "yum", "apt-get"):
             if shutil.which(name):
                 return name
         raise InstallError("未检测到 dnf / yum / apt-get，无法自动安装系统包")
 
     def _install_package(self, tool: str, spec: Dict[str, Any]) -> Dict[str, Any]:
+        """通过系统包管理器安装基础工具，验证命令存在后登记到 manifest。"""
         manager = self._package_manager()
         packages = spec.get("packages") or (spec.get("packages_by_arch") or {}).get(self.arch)
         if not packages:
@@ -395,9 +412,11 @@ class Installer:
         return result
 
     def _install_pip_git(self, tool: str, spec: Dict[str, Any], version: str) -> Dict[str, Any]:
+        """从指定 Git 分支克隆源码并用 pip3 安装工具（如 blade）。"""
         verify_cmd = (spec.get("verify") or {}).get("command")
-        if verify_cmd and _run(verify_cmd)[0] == 0:
-            return {"status": "already_ready", "method": "pip_git", "version": _run(verify_cmd)[1].splitlines()[0]}
+        ready_rc, ready_out = _run(verify_cmd) if verify_cmd else (1, "")
+        if ready_rc == 0:
+            return {"status": "already_ready", "method": "pip_git", "version": ready_out.splitlines()[0]}
         if self.args.offline:
             raise InstallError("离线模式不执行源码安装；请预置可用的 blade 包")
         kind, url = self._pick_url(spec, {"version": version, "arch": self.arch, "arch_label": self.arch})
@@ -406,14 +425,16 @@ class Installer:
             rc, out = _run(["git", "clone", "--depth=1", "--branch", version, url, str(clone)], timeout=self.args.timeout)
             if rc != 0:
                 raise InstallError(f"克隆 {url} 失败：{out[-300:]}")
-            rc, out = _run(self._privileged(["pip3", "install", str(clone)], True), timeout=self.args.timeout)
+        rc, out = _run(self._privileged(["pip3", "install", str(clone)], True), timeout=self.args.timeout)
         if rc != 0:
             raise InstallError(f"pip3 install {clone} 失败：{out[-300:]}")
-        if not verify_cmd or _run(verify_cmd)[0] != 0:
+        done_rc, done_out = _run(verify_cmd) if verify_cmd else (1, "")
+        if done_rc != 0:
             raise InstallError("安装后验证命令未通过")
-        return {"status": "installed", "method": f"pip_git({kind})", "url": url, "version": _run(verify_cmd)[1].splitlines()[0]}
+        return {"status": "installed", "method": f"pip_git({kind})", "url": url, "version": done_out.splitlines()[0]}
 
     def _install_go_tool(self, tool: str, spec: Dict[str, Any], version: str) -> Dict[str, Any]:
+        """通过 `go install` 安装 Go 生态工具（如 benchstat）并写入工具目录。"""
         target = self.tools_root / str(spec.get("install_dir") or tool)
         exe = target / tool
         if exe.is_file() and os.access(exe, os.X_OK):
@@ -437,6 +458,7 @@ class Installer:
         }
 
     def execute(self, tool: str, spec: Dict[str, Any]) -> Dict[str, Any]:
+        """按工具的 kind 分发安装动作；任何异常均转为 failed 记录写入报告，不抛 traceback。"""
         kind = str(spec.get("kind") or "")
         version = ""
         try:
@@ -456,23 +478,12 @@ class Installer:
                 raise InstallError(f"未知的安装类型 {kind}")
             out.setdefault("version_pinned", version)
             return out
-        except InstallError as exc:
-            return {"status": "failed", "reason": str(exc), "version_pinned": version}
-
-
-def load_route_tools(path: Optional[Path] = None) -> Dict[str, Any]:
-    """Read the route -> tools matrix; a missing or broken file falls back to blocker planning."""
-    target = path or ROUTE_TOOLS_DEFAULT
-    if not target.is_file():
-        return {}
-    try:
-        doc = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return doc if isinstance(doc, dict) else {}
+        except Exception as exc:  # 任何单步失败都要落进报告，不能让整轮安装带 traceback 中止
+            return {"status": "failed", "reason": f"{type(exc).__name__}: {exc}", "version_pinned": version}
 
 
 def _resolve_tool(tool_id: str, matrix: Dict[str, Any], primary: str) -> Optional[str]:
+    """解析路线矩阵中的工具别名（如 `go_cpg -> go`、`build_tool -> @primary`）。"""
     target = str((matrix.get("tool_aliases") or {}).get(tool_id, tool_id))
     if target == "@primary":
         return BUILD_TOOL_IDS.get(primary)
@@ -482,6 +493,7 @@ def _resolve_tool(tool_id: str, matrix: Dict[str, Any], primary: str) -> Optiona
 def _plan_from_routes(
     preflight: Dict[str, Any], sources: Dict[str, Any], args: argparse.Namespace, matrix: Dict[str, Any]
 ) -> Tuple[List[Dict[str, Any]], List[str], Dict[str, Any]]:
+    """按路线矩阵裁剪安装计划，仅安装基线与当前涉及路线实际缺失的工具。"""
     project = preflight.get("project", {}) or {}
     routing = project.get("routing", {}) or {}
     blockers = [str(b) for b in (routing.get("confirmation_blockers") or [])]
@@ -494,6 +506,7 @@ def _plan_from_routes(
     covered: Set[str] = set()
 
     def _add(tool_id: str, reason: str) -> None:
+        """将别名解析后的真实工具 id 及其引入来源登记到待规划集合。"""
         resolved = _resolve_tool(tool_id, matrix, primary)
         if resolved:
             wanted.setdefault(resolved, []).append(reason)
@@ -537,6 +550,7 @@ def _plan_from_routes(
 def plan_actions(
     preflight: Dict[str, Any], sources: Dict[str, Any], args: argparse.Namespace, matrix: Dict[str, Any]
 ) -> Tuple[List[Dict[str, Any]], List[str], Dict[str, Any]]:
+    """生成工具安装动作列表；优先按路线矩阵规划，缺少路线信息时退回按 blocker 规划。"""
     if (matrix.get("routes") or {}) and (
         args.routes or ((preflight.get("project", {}) or {}).get("routing", {}) or {}).get("involved_routes")
     ):
@@ -575,13 +589,12 @@ def plan_actions(
 
 
 def write_report(path: Path, doc: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
-    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    """将安装报告以原子方式落盘到指定路径。"""
+    atomic_write_json(path, doc, tmp_name=f"{path.name}.tmp-{os.getpid()}")
 
 
-def main() -> int:
+def _parse_args() -> argparse.Namespace:
+    """解析并规范化工具自动安装器的命令行参数。"""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--work-dir", required=True, type=Path, help="迁移任务工作目录")
     ap.add_argument("--preflight", type=Path, help="preflight.json 路径（默认 <work-dir>/reports/preflight.json）")
@@ -599,7 +612,6 @@ def main() -> int:
     ap.add_argument("--retries", type=int, default=2, help="单个下载的重试次数（默认 2）")
     ap.add_argument("--timeout", type=int, default=900, help="单步命令超时秒数（默认 900）")
     args = ap.parse_args()
-
     args.work_dir = args.work_dir.resolve()
     args.preflight = args.preflight or (args.work_dir / "reports" / "preflight.json")
     args.offline_dir = args.offline_dir or (args.work_dir / "downloads")
@@ -607,7 +619,12 @@ def main() -> int:
         args.only = {t.strip() for t in args.only.split(",") if t.strip()}
     if args.routes:
         args.routes = [t.strip() for t in args.routes.split(",") if t.strip()]
+    return args
 
+
+def main() -> int:
+    """命令行入口：规划并执行阶段 1 缺失工具安装，写出报告并输出汇总 JSON。"""
+    args = _parse_args()
     try:
         sources = json.loads(args.sources.read_text(encoding="utf-8"))
         preflight = json.loads(args.preflight.read_text(encoding="utf-8"))
@@ -622,7 +639,7 @@ def main() -> int:
     results: List[Dict[str, Any]] = []
     for action in actions:
         entry = dict(action)
-        if entry.get("status") in ("skipped",):
+        if entry.get("status") == "skipped":
             results.append(entry)
             continue
         if args.dry_run:
@@ -640,7 +657,7 @@ def main() -> int:
             summary[status] += 1
     report = {
         "schema_version": 1,
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "generated_at": now_iso(),
         "work_dir": str(args.work_dir),
         "preflight": str(args.preflight),
         "tools_root": str(args.tools_root),

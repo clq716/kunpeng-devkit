@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-widesub-fixed",
+  "aliases": [],
+  "title": "Fixed-width wrapper skeleton over the wide-domain double-width prime-field subtraction: one compile-time binding per limb count and caller-owned prime constant, fully unrolled into one straight-line borrow chain plus a masked prime add-back into the upper half",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/fpfield-widesub-fixed",
+  "playbook_ref": "optimizations/playbooks/fpfield-widesub-p.md",
+  "semantic_contract": {
+    "operation": "fpfield-widesub-fixed-width",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "caller-fixed-capacity",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "fixed-width-wide-difference-prime-shift-corrected"
+  },
+  "go_sig": "func FpfieldWidesubFixed(z, x, y, p []uint64, nlimbs int)",
+  "match_rules": {
+    "name_tokens": [
+      "sulp503",
+      "sulp751",
+      "sulp434",
+      "sulp511",
+      "sulp610",
+      "sul503",
+      "sul751",
+      "sul434",
+      "sul511",
+      "sul610"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [
+      "sulp?[0-9]{3,4}"
+    ],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "subp",
+      "adlsub",
+      "addp",
+      "adlp",
+      "wideadd",
+      "fpwideadd",
+      "wideadd2p",
+      "mulp",
+      "sqrp",
+      "rdcp",
+      "cmovp",
+      "cswapp",
+      "modp",
+      "fpsubmod",
+      "modsub",
+      "vsub",
+      "hsub"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "width=8-limbs",
+      "width=12-limbs",
+      "custom-macro-width",
+      "no-borrow-path-x-gte-y-upper-half-unchanged",
+      "borrow-path-x-lt-y-adds-prime-into-upper-half",
+      "max-borrow-x-zero-y-all-ones-full-borrow-ripple",
+      "correction-carry-ripple-final-carry-discarded",
+      "prime-readonly-no-mutation",
+      "z-aliases-x-in-place",
+      "wide-operands-unreduced-any-value-in-contract"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

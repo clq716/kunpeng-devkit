@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "id": "barrett-reduce-i16",
+  "aliases": [],
+  "title": "In-place int16 Barrett reduction with parameterized constants, faithful to the truncating high-multiply asm idiom: t = floor(v * m / 2^(16+k)) via arithmetic shift, p[i] = v - t*q; canonical lattice-PKE triple (q=3329, m=20159=0x4EBF, k=10) maps every v >= 0 to [0, q) and a negative multiple of q to q; Montgomery reduction and 2q conditional subtraction are separate operators",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/barrett-reduce-i16",
+  "playbook_ref": "optimizations/playbooks/barrett-reduce-i16.md",
+  "semantic_contract": {
+    "operation": "barrett-reduce-in-place",
+    "element_bits": 16,
+    "element_type": "int16",
+    "access": "contiguous",
+    "bounds": "exact-length",
+    "alias": "in-place-only",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "v-ge-0-in-0-q-negative-multiple-of-q-maps-to-q-source-asm-floor-idiom-invalid-params-leave-p-untouched"
+  },
+  "go_sig": "func BarrettReduceI16(p []int16, q, m, k int32)",
+  "match_rules": {
+    "name_tokens": [
+      "barrettreduce",
+      "barrettreduction",
+      "reducebarrett",
+      "barrettmod",
+      "barrettrdc",
+      "modbarrett",
+      "barrettstep"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [],
+    "magic_constants": {
+      "20159": "lattice-pke-i16-barrett-multiplier",
+      "0x4ebf": "lattice-pke-i16-barrett-multiplier"
+    },
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "montreduce",
+      "montgomery",
+      "redc",
+      "rdc",
+      "rej",
+      "reju",
+      "modadd",
+      "modsub",
+      "cmov",
+      "cswap"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n=0-writes-nothing",
+      "canonical-triple-3329-20159-10",
+      "v-0-stays-0",
+      "v-q-maps-to-0",
+      "v-minus1-maps-to-q-minus1",
+      "negative-multiple-of-q-maps-to-q-per-source-asm-floor-idiom",
+      "v-int16min-maps-to-522-for-canonical-triple",
+      "v-int16max-maps-to-2806-for-canonical-triple",
+      "negative-inputs-floor-quotient",
+      "nonnegative-v-always-in-0-q",
+      "invalid-q-nonpositive-leaves-p-untouched",
+      "invalid-k-above-15-leaves-p-untouched",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-mul-wide-fixed",
+  "operator_id": "fpfield-mul-wide-fixed",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "prime-field-arithmetic",
+    "schoolbook-wide-product",
+    "serial-carry-chain",
+    "fixed-width-specialization",
+    "umulh-high-half-chain",
+    "constant-time-no-branches"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-wide-multiply-carry-chain-no-lane-wide-umulh",
+    "do-not-copy-paste-per-width-product-bodies",
+    "do-not-bake-prime-constants-into-generic-skeleton",
+    "do-not-reference-global-symbols-from-leaf-multiply-routines",
+    "isogeny-protocol-broken-2022-reuse-field-arithmetic-layer-only"
+  ],
+  "min_effective_bytes": 32,
+  "verified_920b_tiers": [],
+  "solves_hazards": [
+    "kernel entry zeroes the full 2n-limb output buffer, so the raw primitive's pre-zeroed precondition cannot be missed at the migration boundary",
+    "MUL+UMULH high-half pairing rule: both halves consume the same source registers before either is overwritten, so the high half is never silently dropped",
+    "Karatsuba half-sum carry/borrow is captured as a full-word mask (SBBQ $0 / ADC ZR / SUB from ZR) and AND-masked, never selected by a branch",
+    "x86 ADX dual independent carry chains (ADCX/ADOX) fold back into one serial ADDS/ADCS chain on arm64 instead of being replicated",
+    "leaf multiply routines keep operands in arguments and stack slots with no global-symbol feature dispatch that upstream compilers have miscompiled, and one canonical build tag gates the assembly path against drift from the pure-Go fallback",
+    "caller-owned double-width buffers keep the field hot path allocation-free"
+  ],
+  "compiler": "c2plan9"
+}

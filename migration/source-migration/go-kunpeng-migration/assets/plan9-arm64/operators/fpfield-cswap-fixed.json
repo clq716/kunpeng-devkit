@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-cswap-fixed",
+  "aliases": [],
+  "title": "Fixed-limb-count macro wrapper skeleton over the shared conditional swap: one compile-time binding per field width, both field elements swapped in place (cswapP<width> field-element family)",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/fpfield-cswap-fixed",
+  "playbook_ref": "optimizations/playbooks/fpfield-cswap.md",
+  "semantic_contract": {
+    "operation": "fpfield-cswap-fixed",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "caller-fixed-capacity",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes-both",
+    "constant_time": true,
+    "result": "in-place-conditional-swap-fixed-width"
+  },
+  "go_sig": "func FpfieldCswapFixedWidth(x, y []uint64, choice uint8, nwords int)",
+  "match_rules": {
+    "name_tokens": [
+      "cswapp503",
+      "cswapp751",
+      "cswapp434",
+      "cswapp511",
+      "cswapp610",
+      "cswap503",
+      "cswap751",
+      "cswap434"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [
+      "cswapp?[0-9]{3,4}"
+    ],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "cmov",
+      "cmovp503",
+      "cmovp751",
+      "addp503",
+      "addp751",
+      "addp434",
+      "adlp503",
+      "adlp751",
+      "modadd",
+      "fpmodadd",
+      "movadd",
+      "cmpswap"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "width=8-words",
+      "width=12-words",
+      "custom-macro-width",
+      "choice=0-identity",
+      "choice=nonzero-normalized-swap",
+      "x-equals-y-bitwise-swap-is-identity",
+      "double-swap-restores-original",
+      "constant-time-no-branches"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

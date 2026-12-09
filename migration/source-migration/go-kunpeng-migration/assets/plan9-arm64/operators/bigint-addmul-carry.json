@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "bigint-addmul-carry",
+  "aliases": [],
+  "title": "Big-integer in-place multiply-accumulate z[i] += x[i]*y over 64-bit limbs with a serial carry chain, returning the final carry (addMulVVW family)",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bigint-addmul-carry",
+  "playbook_ref": "optimizations/playbooks/bigint-addmul-carry.md",
+  "semantic_contract": {
+    "operation": "bigint-addmul-carry",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "shorter-of-both",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "in-place-accumulate-plus-carry"
+  },
+  "go_sig": "func BigintAddmulCarry(z, x []uint64, y uint64) uint64",
+  "match_rules": {
+    "name_tokens": [
+      "addmulvvw",
+      "addmulvv",
+      "addmulcarry",
+      "bigintaddmul"
+    ],
+    "require_all_tokens": [],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "muladd",
+      "submul",
+      "addmulvvw256",
+      "addmulvvw512",
+      "addmulvvw1024",
+      "addmulvvw1536",
+      "addmulvvw2048",
+      "addmulvvw3072",
+      "addmulvvw4096",
+      "addmulvvw8192"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n=0",
+      "n=1",
+      "y=0",
+      "carry-ripple-full-length",
+      "max-times-max-high-half",
+      "z-aliases-x-in-place",
+      "x-shorter-than-z",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

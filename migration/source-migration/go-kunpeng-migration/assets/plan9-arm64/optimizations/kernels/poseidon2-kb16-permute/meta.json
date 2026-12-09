@@ -1,0 +1,42 @@
+{
+ "schema_version": 1,
+ "id": "poseidon2-kb16-permute",
+ "operator_id": "poseidon2-kb16-permute",
+ "go_sig": "func permutation16x16x512(state []uint32, roundKeys []uint32, result []uint32)",
+ "default_tier": "neon",
+ "default_tier_order": [
+  "scalar",
+  "neon"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": [],
+   "no_vectorize": true
+  },
+  "neon": {
+   "src": "neon.c",
+   "march": "armv8-a+simd",
+   "requires": []
+  }
+ },
+ "notes": [
+  "Entry points: kp_poseidon2_kb16_permute_scalar and kp_poseidon2_kb16_permute_neon, both (state[16], ext_matrix[256], round_keys[(n_full+n_partial)*16], n_full, n_partial, out[16]) over canonical KoalaBear residues (p = 0x7f000001 = 2^31 - 2^24 + 1), plus kp_poseidon2_kb16_default_ext_matrix. Round ordering from the source: external MDS is applied to the raw state FIRST, before any round key; every full round is add-16-round-keys then s-box on all 16 lanes then external MDS; every partial round is add-round-key[0] to lane 0 ONLY, then s-box on lane 0 ONLY, then internal MDS; the reference parameterization is n_full = 6 (3 leading + 3 trailing) and n_partial = 21, so 27 round-key blocks total. The s-box exponent is 3, not 7: the source package declares s-box degree d = 3 and applies square-then-multiply (two modular multiplications per s-box evaluation). Round key layout is one 16-slot block per round: full rounds consume all 16 slots, partial rounds consume slot 0 and ignore slots 1..15 (the vector source reads the per-round key slices through slice headers at a 24-byte stride). Lane order: state lane i is state[i]; the external matrix is row-major ext_matrix[i*16+j] and equals circ(2*M4, M4, M4, M4) with M4 = 2 3 1 1 / 1 2 3 1 / 1 1 2 3 / 3 1 1 2, which is the same linear map as the source's in-place step (per-block M4 then add the per-column sums of the transformed blocks); the internal matrix is out[i] = sum_j state[j] + diag16[i]*state[i] with diag16 = [-2, 1, 2, 1/2, 3, 4, -1/2, -3, -4, 1/2^8, 1/8, 1/2^24, -1/2^8, -1/8, -1/16, -1/2^24], its 1/2^k entries being k successive parity-corrected halvings (x + p*(x&1))/2, the identity the vector source expresses as AND-1, shift-31, arithmetic-shift-31 sign spread, AND-p, halving-add. Representation note: the vector source operates on Montgomery-form uint32 words (R = 2^32; its bare-word mod-mul is a REDC fold, multiplying the low word by p-2 = -p^-1 mod 2^32, folding the 64-bit product, and taking the high word; its shift-long #24/#8 blocks are Montgomery multiplies by the 2^-8/2^-24 diagonal constants); this kernel takes and returns canonical residues instead, so callers must convert Montgomery words out of that form (x * 2^-32 mod p) before the call. The single-state signature limits the NEON tier to per-lane uniform work (round key add, full-round s-box via vmull widening plus scalar remainder); the external matrix dots, the internal diagonal application and the partial-round lane-0 update stay scalar, and 4-way batched throughput like the vector source would need a future interleaved-batch tier.",
+  "gate contract fixes n_full=6, n_partial=21 and the standard circ(2*M4,M4,M4,M4) external matrix; canonical-residue contract documented"
+ ],
+ "uses_atoms": [],
+ "anti_patterns": [
+  "do-not-use-plain-uint32-wraparound-add-for-the-round-key-add-it-must-be-mod-p",
+  "do-not-apply-the-s-box-to-all-lanes-in-partial-rounds-only-lane-0-is-sboxed",
+  "do-not-apply-round-keys-before-the-initial-external-mds-the-matrix-multiplication-precedes-the-first-round",
+  "do-not-use-x^7-three-multiplications-the-source-sbox-degree-is-3-two-multiplications",
+  "do-not-consume-round-keys-1-15-of-a-partial-round-block-the-source-reads-only-key-0",
+  "do-not-feed-montgomery-form-words-this-contract-is-canonical-residues-convert-first",
+  "do-not-hardcode-the-default-external-matrix-into-the-kernel-body-callers-may-pass-their-own-16x16-matrix",
+  "do-not-call-with-odd-n_full-the-source-parameterization-requires-an-even-full-round-count",
+  "do-not-replace-the-parity-corrected-halving-with-a-divide-halving-is-exact-only-with-the-plus-p-correction",
+  "do-not-build-the-external-matrix-as-m4-blocks-plus-raw-column-sums-of-the-input-the-sums-run-over-the-transformed-blocks-which-collapses-to-circ-2m4-m4-m4-m4"
+ ],
+ "compiler": "c2plan9"
+}

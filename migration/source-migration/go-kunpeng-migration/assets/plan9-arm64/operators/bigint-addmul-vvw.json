@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "bigint-addmul-vvw",
+  "aliases": [],
+  "title": "Fixed-width wrapper skeleton over the shared big-integer multiply-accumulate carry chain: one compile-time binding per limb count (addMulVVW<width> family)",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/bigint-addmul-vvw",
+  "playbook_ref": "optimizations/playbooks/bigint-addmul-carry.md",
+  "semantic_contract": {
+    "operation": "bigint-addmul-vvw-fixed-width",
+    "element_bits": 64,
+    "access": "contiguous",
+    "bounds": "caller-fixed-capacity",
+    "alias": "exact-or-disjoint",
+    "effects": "output-writes",
+    "constant_time": true,
+    "result": "fixed-width-accumulate-plus-carry"
+  },
+  "go_sig": "func BigintAddmulVvwFixedWidth(z, x []uint64, y uint64, nwords int) uint64",
+  "match_rules": {
+    "name_tokens": [
+      "addmulvvw1024",
+      "addmulvvw1536",
+      "addmulvvw2048",
+      "addmulvvw4096"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [
+      "addmulvvw[0-9]{3,5}"
+    ],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "muladd",
+      "submul"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "width=16-words",
+      "width=24-words",
+      "width=32-words",
+      "custom-macro-width",
+      "carry-out-nonzero",
+      "y=0",
+      "z-aliases-x-in-place"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

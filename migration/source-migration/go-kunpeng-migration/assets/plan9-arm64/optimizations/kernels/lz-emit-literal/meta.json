@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "lz-emit-literal",
+  "operator_id": "lz-emit-literal",
+  "go_sig": "func EmitLiteral(dst, lit []byte) int",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": []
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/codec_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-reintroduce-the-auto-lowered-whole-block-arm64-asm-as-a-drop-in-it-was-marked-not-shippable-and-pulled-back",
+    "do-not-forget-the-1-5-byte-literal-header-when-bounding-dst-reserve-at-least-5-bytes-before-emitting",
+    "do-not-compute-len-minus-1-in-unsigned-width-before-the-zero-length-check-it-underflows-and-yields-a-5-byte-header",
+    "do-not-copy-amd64-scaled-index-addressing-disp-base-index-star-1-to-arm64-it-fails-to-assemble-synthesize-with-add-first",
+    "do-not-let-the-body-copy-call-clobber-lit-len-or-dst-cursor-in-plan9-asm-they-must-be-callee-saved-or-recomputed-after-the-call",
+    "do-not-add-an-sve-tier-without-920b-abba-evidence-a-straight-copy-body-shows-no-predicted-form-win"
+  ],
+  "compiler": "c2plan9"
+}

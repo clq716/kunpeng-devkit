@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "id": "bigint-add-carry",
+  "operator_id": "bigint-add-carry",
+  "go_sig": "func BigintAddCarry(z, x, y []uint64, carry uint64) uint64",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-vectorize-serial-carry-chain",
+    "do-not-insert-flag-writing-instructions-inside-carry-chain",
+    "do-not-start-carry-chain-with-carry-propagating-form",
+    "do-not-reference-globals-from-hot-asm"
+  ],
+  "compiler": "c2plan9"
+}

@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-cswap-fixed",
+  "operator_id": "fpfield-cswap-fixed",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "prime-field-conditional-swap",
+    "xor-mask-swap",
+    "constant-time",
+    "fixed-width-specialization",
+    "caller-owned-limb-storage"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-branch-on-secret-choice",
+    "do-not-copy-paste-per-width-loop-bodies",
+    "do-not-swap-only-one-of-the-two-arrays",
+    "do-not-bind-swap-execution-policy-to-protocol-ladder-logic",
+    "do-not-allocate-in-field-arithmetic-hot-path"
+  ],
+  "min_effective_bytes": 32,
+  "verified_920b_tiers": [],
+  "solves_hazards": [
+    "choice selector is normalized before masking so any nonzero byte swaps and 0 keeps both arrays, matching the cmov sibling contract",
+    "no data-dependent branch on secret data anywhere in the swap path",
+    "the masked difference is XORed back into both arrays so a swap never corrupts either side",
+    "macro-generated fixed-width wrappers keep per-width bodies from drifting apart on fixes",
+    "select-based assembly variants keep flag-writing instructions out of the compare-to-select window",
+    "caller-owned limb storage keeps allocation out of the hot field path",
+    "protocol-level swap scheduling stays one layer above the arithmetic skeleton"
+  ],
+  "compiler": "c2plan9"
+}

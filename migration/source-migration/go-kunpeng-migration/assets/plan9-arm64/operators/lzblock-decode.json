@@ -1,0 +1,82 @@
+{
+ "schema_version": 1,
+ "id": "lzblock-decode",
+ "aliases": [],
+ "title": "LZ/s2 block-format decode loop: tag dispatch, literal escapes, back-reference copy with byte-wise overlap",
+ "domain": "codec-parse",
+ "family": "kernel",
+ "optimization_status": "implemented",
+ "optimization_ref": "optimizations/kernels/lzblock-decode",
+ "playbook_ref": "optimizations/playbooks/lzblock-decode.md",
+ "semantic_contract": {
+  "operation": "lzblock-decode",
+  "element_bits": 8,
+  "access": "contiguous",
+  "alias": "dst-src-non-overlap",
+  "effects": "output-writes",
+  "constant_time": false,
+  "result": "bytes-written-or-negative-on-corrupt",
+  "format": "2-bit tag dispatch per byte: tag 00 literal with 60..63 length escapes; tag 01 copy1 (2 bytes, length 4 + (tag>>2 & 7), 11-bit packed offset); tag 10 copy2 (3 bytes, length 1 + (tag>>2), LE16 offset); tag 11 copy4 (5 bytes, length 1 + (tag>>2), LE32 offset); offset < length copies forward byte-wise",
+  "scope_note": "the s2 repeat extension (copy1 offset == 0 reusing the previous offset) is outside this contract and is rejected as corrupt, matching the LZ block subset"
+ },
+ "go_sig": "func s2Decode(dst, src []byte) int",
+ "match_rules": {
+  "name_tokens": [
+   "s2decode",
+   "lzdecode",
+   "decodeblock",
+   "decodelz",
+   "lzdecodeblock",
+   "decodeother"
+  ],
+  "require_magic_or_name_tokens": [
+   "s2decode",
+   "LZdecode",
+   "decodeblock",
+   "decodeLZ",
+   "LZdecodeblock",
+   "decodeother"
+  ],
+  "fn_name_tokens_or_suffix": {
+   "tokens": [
+    "decode",
+    "lz",
+    "s2"
+   ],
+   "suffixes": [
+    "decode",
+    "lz",
+    "s2"
+   ]
+  },
+  "exclude_name_tokens": [
+   "fse",
+   "huff",
+   "lz4",
+   "flate",
+   "gzip",
+   "zstd"
+  ],
+  "priority": 110
+ },
+ "test_contract": {
+  "differential_oracle": "pure-go-or-reference",
+  "edge_cases": [
+   "len=0",
+   "literal-60-61-62-63-escapes",
+   "literal-length-past-src",
+   "copy1-offset-11bit-packed",
+   "copy2-copy4-length-past-src",
+   "offset-zero-rejected",
+   "offset-past-d",
+   "copy-past-dst-capacity",
+   "overlap-offset-less-than-length",
+   "overlap-offset-1-rle",
+   "unaligned-1B",
+   "guard-page-4KB"
+  ],
+  "guard_page_sensitive": true,
+  "float_ulp_tolerance": null
+ },
+ "uses_atoms": []
+}

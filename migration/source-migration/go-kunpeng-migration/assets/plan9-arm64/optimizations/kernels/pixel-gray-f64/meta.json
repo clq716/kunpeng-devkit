@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "pixel-gray-f64",
+  "operator_id": "pixel-gray-f64",
+  "go_sig": "func PixelGrayF64(dst []float64, src []byte)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": []
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [
+    "do-not-scale-by-256-or-255-the-expand-factor-must-be-257-to-reach-the-full-16-bit-range",
+    "do-not-write-more-than-4n-doubles-only-first-4n-elements-are-updated",
+    "do-not-add-a-sve-tier-without-920b-abba-evidence-the-output-is-store-bound",
+    "do-not-hardcode-stdlib-pixel-struct-layouts-only-ptr-and-len-enter-the-kernel",
+    "do-not-heap-allocate-in-the-hot-loop-caller-owns-buffers"
+  ],
+  "compiler": "c2plan9"
+}

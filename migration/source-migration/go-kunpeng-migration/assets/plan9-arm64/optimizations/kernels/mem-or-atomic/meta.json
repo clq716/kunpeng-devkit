@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "mem-or-atomic",
+  "operator_id": "mem-or-atomic",
+  "go_sig": "func OrU32(cell *[1]uint32, val uint32) uint32",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/mem_ops.h"
+  ],
+  "anti_patterns": [
+    "no SIMD/SVE tier for single-word atomic RMW: fetch-or needs acquire-release ordering on one address and vector lanes have no atomic pair",
+    "never apply the AND-family MVN complement (or ORN) to the OR lowering; the LSE atomic-set instruction takes the raw operand, and mem | ~val corrupts every unmasked bit",
+    "never replace the exclusive pair with a plain load-OR-store fast path; that reintroduces the lost-update race the atomic closes",
+    "no memory access may be inserted between the exclusive load and the exclusive store; abandon the sequence with clrex on the failure exit",
+    "do not hoist the exclusive load out of the retry loop; each retry must re-read the cell",
+    "assume natural alignment is mandatory: x86 tolerates unaligned LOCK OR, ARM64 exclusive accesses fault",
+    "do not model these atomics as unordered: the LOCK prefix and the LDAXR/STLXR pair carry acquire-release semantics; upstream once documented them as no-ordering and had to redocument",
+    "in hand-written Plan 9 stubs, NOSPLIT|NOFRAME with a zero frame is only valid when no callee-save register (BP) is used; a BP-clobbering stub must declare a nonzero frame or go vet rejects it, and a blanket NOSPLIT annotation change on these stubs was fully rolled back upstream",
+    "do not use this operator to clear bits; OR only sets the masked bits, clearing belongs to the AND operator",
+    "do not hand-roll fused composite atomics (increment-unless-zero, decrement-unless-one style) on top of these word atomics; an upstream cleanup removed two such fused helpers because the doubled contract surface outweighed the isolated benchmark win"
+  ],
+  "width_parameterization": {
+    "widths": [
+      32,
+      64
+    ],
+    "shared_macro": "KP_OR_DEFINE_WIDTH",
+    "u64_promotion": "the u64 sibling cluster merges into this asset: promote kp_or_u64_impl via a non-static wrapper and meta go_sig func OrU64(cell *[1]uint64, val uint64) uint64; keep one non-static entry per compiled contract"
+  },
+  "compiler": "c2plan9"
+}

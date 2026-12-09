@@ -62,7 +62,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" switch \
 `--action verify` 逐项核对并把结果写回 `switch_items`：
 
 - 记录过的受影响文件仍然存在；
-- `--kind replace|path` 的目标路径存在；`go.mod` 确实引用了该目标（仅 `--kind replace`）；
+- `--kind path` 的目标路径存在；`--kind replace` 只在目标是本地路径形态（以 `.` 或 `/` 开头）时查盘，远端 `module@version` 目标不查盘；`go.mod` 确实引用了该目标（仅 `--kind replace`）；
 - 受影响的 `.so` / `.a` 经 `file` 识别为 `aarch64`；
 - `--kind skip` 直接记为已验证；`--kind branch|url|remove` 只核对受影响文件，切换是否生效以阶段 4 的基线构建为准。
 

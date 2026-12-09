@@ -1,4 +1,4 @@
-"""Identify assembly stores to pointer words of typed Go state arguments."""
+"""识别 Plan 9 汇编中对 Go 结构体指针槽位的直接写操作，防止绕过 Go GC 写屏障。"""
 
 from collections import defaultdict
 
@@ -10,14 +10,17 @@ ADDRESS = {"amd64": "LEAQ"}
 
 
 def offset(address):
+    """提取内存操作数（或其符号字段）上的字节偏移量，缺失时返回 0。"""
     return address.get("offset", address.get("symbol", {}).get("offset", 0))
 
 
 def simple_address(address):
+    """判断操作数是否为不含变址寄存器和移位的简单基址加偏移寻址。"""
     return address.get("kind") == "memory" and not (address.get("index") or address.get("shift"))
 
 
 def parameter_slots(host):
+    """按 `(参数名, FP 偏移)` 分组索引 Go 宿主函数的 GC 指针槽位元数据。"""
     slots = defaultdict(list)
     for slot in host.get("gc_pointer_slots", []):
         slots[slot["param"], slot["param_fp_offset"]].append(slot)
@@ -25,6 +28,7 @@ def parameter_slots(host):
 
 
 def argument_load(ins, register, move, slots):
+    """判断指令是否从栈帧 `FP` 加载已知指针参数到目标寄存器，命中返回槽位键。"""
     if ins["op"] != move or len(ins["operands"]) != 2:
         return
     source, destination = ins["operands"]
@@ -36,6 +40,7 @@ def argument_load(ins, register, move, slots):
 
 
 def origins(ins, register, arch, code, flow, slots, seeds, seen):
+    """沿到达定义边反向追溯基址寄存器的参数来源与累计位移，逐条产出 `(槽位键, 位移, 确定性)`。"""
     site = ins["id"], register
     if site in seen:
         return
@@ -45,8 +50,7 @@ def origins(ins, register, arch, code, flow, slots, seeds, seen):
         if not parent:
             continue
         if parent["gaps"]:
-            # Unknown effects conservatively kill reaching definitions in the CPG.
-            # A previously loaded state register can still denote that argument.
+            # 未建模指令会保守截断到达定义，此时用已加载过的参数寄存器种子兜底标为 possible。
             for key in seeds.get(register, ()):
                 yield key, 0, "possible"
             continue
@@ -75,7 +79,7 @@ def origins(ins, register, arch, code, flow, slots, seeds, seen):
 
 
 def annotate_gc_pointer_writes(graph, flow=None):
-    """Attach exact typed fields and conservative provenance to risky writes."""
+    """扫描所有可达汇编内存写指令，将命中 Go 结构体指针槽位的风险写标注到指令节点。"""
     hosts = defaultdict(list)
     for host in graph.get("go_hosts", []):
         if slots := parameter_slots(host):

@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "id": "poseidon2-kb16-permute",
+  "aliases": [
+    "crypto-poseidon2-kb16-permute"
+  ],
+  "title": "Poseidon2 permutation over the 31-bit KoalaBear prime 2^31 - 2^24 + 1 at state width 16: external MDS then n_full/2 full rounds (add 16 round keys, x^3 s-box on all lanes, external MDS), n_partial partial rounds (add one round key to lane 0, x^3 s-box on lane 0, internal diagonal MDS), then n_full/2 full rounds",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/poseidon2-kb16-permute",
+  "playbook_ref": "optimizations/playbooks/poseidon2-kb16-permute.md",
+  "semantic_contract": {
+    "operation": "poseidon2-kb16-permute",
+    "prime": "2^31-2^24+1",
+    "state_width": 16,
+    "sbox_degree": 3,
+    "full_rounds_parameter": "n_full",
+    "partial_rounds_parameter": "n_partial",
+    "n_full_must_be_even": true,
+    "access": "contiguous",
+    "alias": "ext-matrix-and-round-keys-disjoint-from-state",
+    "effects": "clobbers-state-writes-out",
+    "constant_time": true,
+    "result": "canonical-residues-in-0-p"
+  },
+  "go_sig": "func permutation16x16x512(matrix, roundKeys, result)",
+  "match_rules": {
+    "name_tokens": [
+      "poseidon2",
+      "permutation16x16x512",
+      "poseidonpermute",
+      "kb16permute"
+    ],
+    "require_all_tokens": [
+      [
+        "poseidon"
+      ]
+    ],
+    "require_name_tokens": [
+      "poseidon"
+    ],
+    "regex_any": [],
+    "magic_constants": {
+      "2130706433": "koalabear-prime-2^31-2^24+1",
+      "0x7f000001": "koalabear-prime-2^31-2^24+1"
+    },
+    "magic_constant_substrings": [
+      "7f000001"
+    ],
+    "exclude_name_tokens": [
+      "poseidon1",
+      "rescue",
+      "mimc"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "zero-state-permutation",
+      "max-state-all-p-minus-1",
+      "scalar-equals-neon-bit-identical",
+      "permute-called-twice-same-input-same-output",
+      "default-ext-matrix-equals-dense-source-matrix",
+      "internal-matrix-equals-j-plus-diag16",
+      "partial-round-key-0-only-lane-0-only",
+      "n-full-odd-is-undefined-contract-violation",
+      "ext-matrix-caller-supplied-generic-matrix-mult",
+      "round-keys-flat-16-per-round-partial-rounds-ignore-slots-1-15",
+      "state-clobbered-in-place-out-is-a-copy"
+    ],
+    "guard_page_sensitive": false,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

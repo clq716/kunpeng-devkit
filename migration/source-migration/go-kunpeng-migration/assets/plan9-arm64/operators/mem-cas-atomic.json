@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "id": "mem-cas-atomic",
+  "aliases": [
+    "atomic-cas",
+    "word-cas"
+  ],
+  "title": "mem-cas-atomic",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/mem-cas-atomic",
+  "playbook_ref": "optimizations/playbooks/mem-cas-atomic.md",
+  "semantic_contract": {
+    "operation": "atomic-compare-and-swap",
+    "widths": [32, 64],
+    "return": "previous-value-on-success-and-failure",
+    "write_condition": "only-when-loaded-value-equals-old",
+    "ordering": "acquire-release-on-both-paths",
+    "alignment": "natural-word-alignment-mandatory"
+  },
+  "go_sig": "func CompareAndSwapUint64(addr *uint64, old, new uint64) uint64",
+  "match_rules": {
+    "name_tokens": [
+      "compareandswapuint64",
+      "compareandswapuint32",
+      "compareandswapuintptr",
+      "compareandswapint64",
+      "compareandswapint32",
+      "atomiccompareexchangeu64",
+      "atomiccompareexchangeu32",
+      "casu64",
+      "casu32",
+      "casuintptr",
+      "casi64",
+      "casi32",
+      "cas64",
+      "cas32",
+      "cmpswapu64",
+      "cmpswapu32"
+    ],
+    "require_all_tokens": [
+      ["cas", "u64"],
+      ["cas", "u32"],
+      ["cas", "i64"],
+      ["cas", "i32"],
+      ["compareandswap", "u64"],
+      ["compareandswap", "u32"]
+    ],
+    "exclude_name_tokens": [
+      "cast",
+      "case",
+      "pointer",
+      "object",
+      "interface"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "cas-success-writes-new",
+      "cas-failure-returns-old-without-write",
+      "old-equals-new-rewrites-same-value",
+      "boundary-values-0-and-all-ones",
+      "aligned-4B-u32-and-8B-u64",
+      "unaligned-addr-faults-on-arm64",
+      "failure-exit-clears-exclusive-monitor",
+      "spurious-store-failure-retry-reloads",
+      "ordering-both-paths-acquire-release",
+      "aba-window-not-guarded-by-cas"
+    ],
+    "guard_page_sensitive": false,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/mem_ops.h"
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "curve-add-complete",
+  "operator_id": "curve-add-complete",
+  "go_sig": "func CurvePointAddComplete(c, a, b, b3, p, scratch []uint64, p0inv uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-compute-3x-as-moddouble-in-place-then-self-add-double-must-land-in-a-separate-temp-first",
+    "do-not-write-x3-y3-z3-output-slots-interleaved-check-every-store-against-the-coordinate-contract",
+    "do-not-swap-final-x3-operand-order-result-is-t3-times-t1-minus-t4-times-y3",
+    "do-not-hardcode-the-curve-coefficient-3b-enters-as-the-b3-parameter-never-as-a-global-symbol",
+    "do-not-branch-on-point-equality-infinity-or-negation-the-complete-formula-is-one-uniform-path",
+    "do-not-add-modulus-without-carry-check-fold-the-self-add-carry-into-the-borrow-test",
+    "do-not-mix-montgomery-domains-all-coordinates-and-b3-share-one-encoding-with-matching-p-and-p0inv",
+    "do-not-let-n-exceed-the-stack-temporary-bound-oversized-n-must-write-nothing-not-truncate",
+    "store-slot-macro-typos-corrupt-one-output-coordinate-silently",
+    "single-canonical-build-tag-gates-assembly-path"
+  ],
+  "compiler": "c2plan9"
+}

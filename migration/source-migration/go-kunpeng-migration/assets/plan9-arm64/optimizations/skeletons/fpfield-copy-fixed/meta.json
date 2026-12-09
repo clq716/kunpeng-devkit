@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "fpfield-copy-fixed",
+  "operator_id": "fpfield-copy-fixed",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "prime-field-element-copy",
+    "fixed-width-specialization",
+    "constant-time-full-width",
+    "representation-agnostic",
+    "caller-owned-limb-storage"
+  ],
+  "recommended_tiers": [
+    "scalar"
+  ],
+  "default_tier_order": [
+    "scalar"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-early-return-on-dst-equals-src-or-empty",
+    "do-not-copy-paste-per-width-loop-bodies",
+    "do-not-omit-explicit-return-before-the-next-capability-tier-label",
+    "do-not-interpret-limb-values-copy-is-representation-agnostic",
+    "do-not-allocate-in-field-arithmetic-hot-path"
+  ],
+  "min_effective_bytes": 32,
+  "verified_920b_tiers": [],
+  "solves_hazards": [
+    "a missing explicit return in a capability-dispatched multi-tier copy made the plain fallback tier fall through into the vector tier label and crash on machines without the extension; macro-generated single-path wrappers remove the dispatch and the fall-through class entirely",
+    "every tier copies all n limbs, so partial-width copies cannot leak element length or corrupt the destination tail",
+    "no self-copy or empty early-out keeps the copy constant-time for any element value",
+    "bit-exact limb copy stays correct for any numeric representation, so Montgomery and canonical forms share one binding",
+    "caller-owned limb storage keeps field hot paths allocation-free"
+  ],
+  "compiler": "c2plan9"
+}

@@ -1,0 +1,47 @@
+{
+ "schema_version": 1,
+ "id": "lzblock-decode",
+ "operator_id": "lzblock-decode",
+ "asset_id": "lzblock-decode",
+ "type": "kernel",
+ "go_signature": "func s2Decode(dst, src []byte) int",
+ "entry_scalar": "kp_lzblock_decode_block_scalar",
+ "entry_neon": "kp_lzblock_decode_block_neon",
+ "scalar_variant": "portable c2plan9",
+ "neon_variant": "16B block copies for literal/non-overlap paths",
+ "default_tier": "neon",
+ "default_tier_order": [
+  "scalar",
+  "neon"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": [],
+   "no_vectorize": true
+  },
+  "neon": {
+   "src": "neon.c",
+   "march": "armv8-a+simd",
+   "requires": []
+  }
+ },
+ "uses_atoms": [],
+ "notes": [
+  "overlap forward-copy stays byte-wise",
+  "bounds-checked, malformed input returns -1",
+  "s2 repeat extension (copy1 offset == 0) is rejected as corrupt, LZ block subset only",
+  "on the first structural violation the decoder stops and dst may hold partial output; callers discard dst on a negative return",
+  "asset renamed from the source-library name to a generic LZ-block identifier for de-identification"
+ ],
+ "anti_patterns": [
+  "do-not-vectorize-the-overlapping-copy: vst1q of a stale register pair replicates pre-copy contents and reads/writes past the bounded region when offset < length",
+  "do-not-copy-the-upstream-16-byte-overrun-trick: the asm fast path always stores 16 bytes past length trusting later fixup, the C kernel must stay guard-page safe",
+  "do-not-read-copy-lengths-from-the-wrong-field: copy1 length is 4 + (tag>>2 & 7) while copy2/copy4 length is 1 + (tag>>2); swapping them silently corrupts every back-reference",
+  "do-not-treat-copy1-offset-as-16-bit: the offset packs the tag high 3 bits as bits 8..10 with src[1] as bits 0..7; masking the tag away drops the offset high bits",
+  "do-not-add-an-sve-tier-without-920b-abba-evidence: a serial token stream has no lane-parallel form"
+ ],
+ "compiler": "c2plan9",
+ "go_sig": "func s2Decode(dst, src []byte) int"
+}

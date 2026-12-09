@@ -1,30 +1,23 @@
 #!/usr/bin/env python3
-"""Orthogonal tiered Go verification gate and guard-page test generator.
+"""Go 鲲鹏迁移分层验证门禁与测试脚手架生成器。
 
-Replaces ad-hoc multi-tag `-race` loops and unused spec renderers with deterministic
-commands:
-  - `pkg`: 阶段 4 single-package gate (`arm64`/`amd64` build+vet, `-short` pkg,
-    negative-tag build+vet, and `.abi0` nm).
-  - `repo`: 阶段 5 once-per-migration full-repo orthogonal regression with
-    memory-tiered `-p` concurrency, OOM `-p 1` auto-recovery, and optional Go 1.16 compat build.
-  - `render-guard`: Zero-friction `PROT_NONE` guard-page test generator.
-  - `render-bench`: multi-size micro-benchmark generator.
-  - `render-diff`: cases.json-driven integer differential test rows with size-ladder self-check.
+提供确定性的包级与全仓正交验证命令，以及按需测试模板渲染能力：
+- `pkg`：阶段 4 单包快验/全验（双架构 build+vet、`-short` 单测、负向标签构建、`.abi0` 符号核验）；
+- `repo`：阶段 5 全仓单次正交回归（按内存分级 `-p`、OOM 自动 `-p 1` 重试、可选旧版 `compat_go` 兼容构建）；
+- `profile`：阶段 4 覆盖式基准采样与 pprof 热点映射；
+- `render-guard` / `render-bench` / `render-diff` / `render-float-diff`：生成保护页越界、分档基准与差分测试。
 
-Python 3.9+ compatible, stdlib only.
+纯标准库，Python 3.9+。
 """
 
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -32,11 +25,21 @@ import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 sys.dont_write_bytecode = True
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
 
-try:
-    from migration_workspace import EXCLUDED_DIRS
-except ImportError:  # standalone use without the workspace helper on sys.path
-    EXCLUDED_DIRS = frozenset({".git", ".dsh", "__pycache__", "node_modules", ".venv", "venv"})
+from go_toolchain import select_compat_go  # noqa: E402
+from migration_workspace import EXCLUDED_DIRS  # noqa: E402
+from script_common import (  # noqa: E402
+    KILL_GRACE_SEC,
+    hash_file_sha256,
+    inspect_asm_header,
+    load_json_dict,
+    now_iso,
+    run_process_group,
+    slugify,
+)
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 GUARD_TEMPLATE = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "guard_page_test.go.tmpl"
@@ -79,6 +82,7 @@ TOKEN_SYNONYMS = {
 
 
 def normalize_pkg_spec(pkg: str) -> str:
+    """规整单包路径为 `.` 或 `./sub/pkg` 形式，禁止传入 `./...` 通配符。"""
     raw = (pkg or "").strip()
     if "..." in raw:
         raise ValueError(
@@ -90,16 +94,10 @@ def normalize_pkg_spec(pkg: str) -> str:
     return cleaned if cleaned.startswith("./") else f"./{cleaned}"
 
 
-def slugify(text: str) -> str:
-    s = re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_")
-    return s or "root"
-
-
 def package_source_digest(project_root: Path, pkg_spec: str) -> Dict[str, Any]:
-    """Digest of a package's production sources (tests excluded) for receipt freshness checks.
+    """计算目标包生产源码（排除 `_test.go`、testdata、vendor 与排除目录）的确定性摘要，用于回执新鲜度校验。
 
-    Test files are skipped on purpose: probe and benchmark tests are added during 阶段 4 and
-    removed before 阶段 5, which must not invalidate an otherwise current receipt.
+    有意跳过测试文件：阶段 4 临时增删探针或基准测试不应使未改动生产代码的包回执失效。
     """
     root = Path(project_root).resolve()
     rel = normalize_pkg_spec(pkg_spec).lstrip("./") or "."
@@ -117,7 +115,7 @@ def package_source_digest(project_root: Path, pkg_spec: str) -> Dict[str, Any]:
             path = Path(dirpath) / name
             if path.is_symlink() or not path.is_file():
                 continue
-            rows.append((path.relative_to(root).as_posix(), hashlib.sha256(path.read_bytes()).hexdigest()))
+            rows.append((path.relative_to(root).as_posix(), hash_file_sha256(path)))
     digest = hashlib.sha256()
     for rel_path, file_hash in sorted(rows):
         digest.update(rel_path.encode("utf-8") + b"\0" + file_hash.encode("ascii") + b"\n")
@@ -125,7 +123,7 @@ def package_source_digest(project_root: Path, pkg_spec: str) -> Dict[str, Any]:
 
 
 def compute_safe_parallel(max_cap: int = 4, gb_per_worker: int = 4) -> int:
-    """Compute OOM-safe go test -p concurrency from CPU count and available memory."""
+    """结合 CPU 核数与 `/proc/meminfo` 可用内存计算防 OOM 的 `go test -p` 并发上限。"""
     cpus = os.cpu_count() or 1
     mem_gb = 8
     meminfo = Path("/proc/meminfo")
@@ -138,7 +136,7 @@ def compute_safe_parallel(max_cap: int = 4, gb_per_worker: int = 4) -> int:
 
 
 def compute_repo_parallelism(override: Optional[int] = None) -> Tuple[int, int]:
-    """Return (full_parallel, short_parallel) for 阶段 5 full-repo `go test` steps."""
+    """返回阶段 5 全仓测试的 `(全量并发度, short/race 并发度)`；传正整数 override 时两者统一。"""
     if override is not None and override > 0:
         val = int(override)
         return val, val
@@ -149,7 +147,7 @@ def compute_repo_parallelism(override: Optional[int] = None) -> Tuple[int, int]:
 
 
 def detect_oom_killed_packages(output: str) -> List[str]:
-    """Identify Go packages terminated purely by OS OOM killer (`signal: killed`)."""
+    """识别仅因 OS OOM（`signal: killed` 且无测试失败或编译失败）中断的 Go 包列表。"""
     text = output or ""
     low = text.lower()
     if "signal: killed" not in low:
@@ -167,68 +165,59 @@ def detect_oom_killed_packages(output: str) -> List[str]:
 
 
 def _build_oom_retry_cmd(cmd: List[str], killed_pkgs: List[str]) -> Optional[List[str]]:
-    """Convert a `-p > 1 ./...` test command into a sequential `-p 1` retry over OOM packages."""
-    if not killed_pkgs or "test" not in cmd or not cmd or cmd[-1] != "./...":
+    """将并发度 `-p > 1` 的 `./...` 测试命令改写为仅针对 OOM 包的 `-p 1` 串行重试命令。"""
+    if not killed_pkgs or not cmd or cmd[-1] != "./..." or "test" not in cmd:
         return None
-    if "-p" not in cmd:
-        return None
-    p_idx = cmd.index("-p")
-    if p_idx + 1 >= len(cmd):
-        return None
-    try:
-        if int(cmd[p_idx + 1]) <= 1:
-            return None
-    except ValueError:
+    test_idx = cmd.index("test")
+    # 仅在 `go test` 子命令之后的独立选项位查找 `-p N` 或 `-p=N`，避免误改其他标志的值。
+    i = test_idx + 1
+    p_flag_idx: Optional[int] = None
+    p_inline = False
+    p_val: Optional[int] = None
+    while i < len(cmd) - 1:
+        tok = cmd[i]
+        if tok == "-p" and i + 1 < len(cmd) - 1:
+            try:
+                p_val = int(cmd[i + 1])
+            except ValueError:
+                return None
+            p_flag_idx = i
+            break
+        if tok.startswith("-p="):
+            try:
+                p_val = int(tok.split("=", 1)[1])
+            except ValueError:
+                return None
+            p_flag_idx = i
+            p_inline = True
+            break
+        # 跳过带独立参数值的常见 go test 标志，避免把其值误当成 -p 标志。
+        if tok in ("-timeout", "-tags", "-run", "-bench", "-benchtime", "-ldflags", "-gcflags", "-o"):
+            i += 2
+            continue
+        i += 1
+    if p_flag_idx is None or p_val is None or p_val <= 1:
         return None
     retry = list(cmd)
-    retry[p_idx + 1] = "1"
+    if p_inline:
+        retry[p_flag_idx] = "-p=1"
+    else:
+        retry[p_flag_idx + 1] = "1"
     return retry[:-1] + list(killed_pkgs)
 
 
-def _parse_go_ver_pair(ver_str: str) -> Optional[Tuple[int, int]]:
-    m = re.search(r"(\d+)\.(\d+)", ver_str or "")
-    if not m:
-        return None
-    return (int(m.group(1)), int(m.group(2)))
-
-
 def resolve_auto_compat_go(preflight_path: Optional[Path]) -> Optional[str]:
-    """Oldest registered Go that is >= 1.16, below the primary Go and not older than go.mod."""
-    if not preflight_path or not preflight_path.is_file():
-        return None
-    try:
-        doc = json.loads(preflight_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    """从 preflight.json 选出最旧的可执行兼容 Go（>=1.16、<主 Go、>=go.mod 要求）。"""
+    doc = load_json_dict(preflight_path)
+    if not doc:
         return None
     installs = [i for i in (doc.get("host", {}).get("tools", {}).get("go_installations") or []) if isinstance(i, dict)]
-    if not installs:
-        return None
-    primary_path = str(installs[0].get("path") or "")
-    primary = _parse_go_ver_pair(str(installs[0].get("version") or ""))
-    go_mod_ver = _parse_go_ver_pair(
-        doc.get("project", {}).get("build_system", {}).get("go_mod", {}).get("go_version", "")
-    )
-    cands: List[Tuple[Tuple[int, int], str]] = []
-    seen: set = set()
-    for item in installs[1:]:
-        path = str(item.get("path") or "")
-        ver = _parse_go_ver_pair(str(item.get("version") or ""))
-        if not path or not ver or not os.access(path, os.X_OK):
-            continue
-        real = os.path.realpath(path)
-        if real in seen or (primary_path and real == os.path.realpath(primary_path)):
-            continue
-        seen.add(real)
-        if ver < (1, 16) or (primary and ver >= primary) or (go_mod_ver and ver < go_mod_ver):
-            continue
-        cands.append((ver, path))
-    if not cands:
-        return None
-    cands.sort()
-    return cands[0][1]
+    go_mod_ver = str(doc.get("project", {}).get("build_system", {}).get("go_mod", {}).get("go_version") or "")
+    return select_compat_go(installs, go_mod_ver, check_executable=True)
 
 
 def extract_semantic_tokens(name: str) -> List[str]:
+    """按驼峰与分隔符拆解标识符并剔除停用词与纯数字，提取用于匹配基准的语义词元。"""
     spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name or "")
     raw_parts = re.split(r"[^A-Za-z0-9]+", spaced.lower())
     out: List[str] = []
@@ -243,6 +232,7 @@ def extract_semantic_tokens(name: str) -> List[str]:
 
 
 def _expand_tokens(tokens: List[str]) -> set:
+    """基于同义词表与词干前缀/后缀扩展语义词元集合，提高目标符号与基准函数的召回率。"""
     expanded = set(tokens)
     for t in tokens:
         if t in TOKEN_SYNONYMS:
@@ -259,7 +249,7 @@ def select_covering_benchmarks(
     all_benchmarks: List[str],
     max_per_pkg: int = 8,
 ) -> Tuple[List[str], Dict[str, List[str]]]:
-    """Choose a compact, functional-surface-covering benchmark subset for all targets in one pkg."""
+    """为同一包内的全部汇编目标挑选紧凑且覆盖各功能面的基准子集，返回 `(总选集, 按目标映射)`。"""
     if not all_benchmarks:
         return [], {str(t.get("path", "")): [] for t in targets_in_pkg}
 
@@ -269,6 +259,7 @@ def select_covering_benchmarks(
     per_target: Dict[str, List[str]] = {}
 
     def add_bench(bname: str) -> bool:
+        """在不超过单包上限的前提下把基准名加入总选集。"""
         if bname in selected_set or len(selected) >= max_per_pkg:
             return False
         selected_set.add(bname)
@@ -289,7 +280,6 @@ def select_covering_benchmarks(
             )
             score = overlap * 3 + substr_hits
             if score > 0:
-                # Prefer top-level succinct benchmark names slightly when tied
                 scored.append((score, -len(b), b))
         scored.sort(reverse=True)
         chosen: List[str] = []
@@ -308,6 +298,7 @@ def select_covering_benchmarks(
 
 
 def parse_coverprofile(cov_text: str) -> Dict[str, Tuple[int, int]]:
+    """解析 `go test -coverprofile` 输出，按源文件汇总 `(命中语句数, 总语句数)`。"""
     stats: Dict[str, List[int]] = {}
     for raw in (cov_text or "").splitlines():
         line = raw.strip()
@@ -330,30 +321,27 @@ def parse_coverprofile(cov_text: str) -> Dict[str, Tuple[int, int]]:
 
 
 def parse_pprof_top(pprof_text: str) -> List[Dict[str, Any]]:
+    """解析 `go tool pprof -top` 文本表，提取热点函数的 flat%/cum% 占比。"""
     rows: List[Dict[str, Any]] = []
-    pat = re.compile(
-        r"^\s*\S+\s+([0-9.]+)%\s+[0-9.]+%\s+\S+\s+([0-9.]+)%\s+(\S+)"
-    )
+    pat = re.compile(r"^\s*\S+\s+([0-9.]+)%\s+[0-9.]+%\s+\S+\s+([0-9.]+)%\s+(\S+)")
     for raw in (pprof_text or "").splitlines():
         m = pat.match(raw)
         if not m:
             continue
         try:
-            rows.append({
-                "flat_pct": float(m.group(1)),
-                "cum_pct": float(m.group(2)),
-                "func": m.group(3),
-            })
+            rows.append({"flat_pct": float(m.group(1)), "cum_pct": float(m.group(2)), "func": m.group(3)})
         except ValueError:
             continue
     return rows
 
 
 def detect_negative_tags(preflight_path: Optional[Path], extra_tags: Optional[List[str]] = None) -> List[str]:
+    """汇总 preflight.json 识别的纯 Go 负向回退标签（排除 appengine）与命令行附加标签。"""
     ordered: List[str] = []
     seen = set()
 
     def add_tag(tag: str) -> None:
+        """校验标签字符合法性后去重追加。"""
         t = tag.strip()
         if not t or t in seen:
             return
@@ -384,6 +372,7 @@ def detect_negative_tags(preflight_path: Optional[Path], extra_tags: Optional[Li
 
 
 def build_go_env(work_dir: Path, goos: str, goarch: str, strip_goroot: bool = False) -> Dict[str, str]:
+    """构造带隔离 GOCACHE/GOMODCACHE 与目标 GOOS/GOARCH 的 Go 命令环境变量字典。"""
     env = dict(os.environ)
     if strip_goroot:
         env.pop("GOROOT", None)
@@ -399,41 +388,18 @@ def build_go_env(work_dir: Path, goos: str, goarch: str, strip_goroot: bool = Fa
     return env
 
 
-def run_step(
+def _step_result(
     name: str,
     cmd: List[str],
-    cwd: Path,
     env: Dict[str, str],
-    timeout_sec: int,
+    rc: int,
+    elapsed: float,
+    out: str,
+    timed_out: bool,
+    tail_chars: int = 1500,
 ) -> Dict[str, Any]:
-    started = time.monotonic()
-    timed_out = False
-    with subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    ) as proc:
-        try:
-            out, _ = proc.communicate(timeout=timeout_sec)
-            rc = proc.returncode
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            out, _ = proc.communicate()
-            rc = -9
-    elapsed = round(time.monotonic() - started, 3)
-    full_out = out or ""
-    step: Dict[str, Any] = {
+    """构造单步构建或测试的标准化回执字典。"""
+    return {
         "name": name,
         "cmd": cmd,
         "goos": env.get("GOOS", ""),
@@ -442,8 +408,25 @@ def run_step(
         "elapsed_s": elapsed,
         "passed": (rc == 0) and not timed_out,
         "timed_out": timed_out,
-        "output_tail": full_out.strip()[-1500:],
+        "output_tail": (out or "").strip()[-tail_chars:],
     }
+
+
+def run_step(
+    name: str,
+    cmd: List[str],
+    cwd: Path,
+    env: Dict[str, str],
+    timeout_sec: int,
+    tail_chars: int = 1500,
+) -> Dict[str, Any]:
+    """以独立进程组执行单条 Go 门禁命令，超时强杀整组并自动标记被 OOM 杀死的包。"""
+    started = time.monotonic()
+    rc, full_out, _, timed_out = run_process_group(
+        cmd, cwd=cwd, env=env, timeout=timeout_sec, merge_stderr=True, kill_grace=KILL_GRACE_SEC
+    )
+    elapsed = round(time.monotonic() - started, 3)
+    step = _step_result(name, cmd, env, rc, elapsed, full_out, timed_out, tail_chars)
     if not step["passed"] and not timed_out:
         oom_pkgs = detect_oom_killed_packages(full_out)
         if oom_pkgs:
@@ -452,19 +435,88 @@ def run_step(
 
 
 def _inspect_asm_headers(asm_path: Path) -> Tuple[bool, bool, bool, List[str]]:
-    txt = asm_path.read_text(encoding="utf-8", errors="ignore")
-    head = "\n".join(txt.splitlines()[:25])
-    head_l = head.lower()
-    c2plan9_gen = ("code generated by c2plan9" in head_l) or ("c2plan9.py" in head_l)
-    asm2arm_gen = ("code generated by asm2arm" in head_l) or ("asm2arm_tool" in head_l)
-    has_go_build = bool(re.search(r"(?m)^//go:build\s+", head))
-    has_legacy = bool(re.search(r"(?m)^//\s*\+build\s+", head))
-    syms: List[str] = []
-    for raw in re.findall(r"(?m)^\s*TEXT\s+([^\s(]+)", txt):
-        clean = raw.split("·")[-1].strip()
-        if clean and clean not in syms:
-            syms.append(clean)
-    return (has_go_build and has_legacy), c2plan9_gen, asm2arm_gen, syms
+    """读取汇编文件头注释与导出 TEXT 符号（无行数截断上限），返回 `(双标签, c2plan9, asm2arm, 符号列表)`。"""
+    info = inspect_asm_header(asm_path.read_text(encoding="utf-8", errors="ignore"))
+    return (
+        bool(info["dual_tags_ok"]),
+        bool(info["c2plan9_generated"]),
+        bool(info["asm2arm_generated"]),
+        list(info["text_symbols"]),
+    )
+
+
+def _nm_failure(
+    step: Dict[str, Any],
+    dual_tags_ok: bool = False,
+    c2plan9_generated: bool = False,
+    asm2arm_generated: bool = False,
+) -> Dict[str, Any]:
+    """构造 `verify_asm_and_nm` 失败早退时的统一返回字典。"""
+    return {
+        "step": step,
+        "abi0_verified": False,
+        "dual_tags_ok": dual_tags_ok,
+        "c2plan9_generated": c2plan9_generated,
+        "asm2arm_generated": asm2arm_generated,
+        "asm_results": {},
+    }
+
+
+def _locate_nm_target(
+    go_bin: str,
+    project_root: Path,
+    pkg_spec: str,
+    env: Dict[str, str],
+    timeout_sec: int,
+    out_bin: Path,
+) -> Tuple[Optional[Path], Optional[Dict[str, Any]]]:
+    """编译包测试二进制（无测试时退回 `go list -export` 归档）作为 `go tool nm` 检查目标。"""
+    compile_step = run_step(
+        "nm_compile_testbin",
+        [go_bin, "test", "-c", "-o", str(out_bin), pkg_spec],
+        project_root,
+        env,
+        timeout_sec,
+    )
+    if not compile_step["passed"]:
+        return None, compile_step
+    if out_bin.is_file():
+        return out_bin, None
+    list_step = run_step(
+        "nm_list_export",
+        [go_bin, "list", "-export", "-f", "{{.Export}}", pkg_spec],
+        project_root,
+        env,
+        timeout_sec,
+    )
+    exp = list_step["output_tail"].strip().splitlines()[-1] if list_step["output_tail"].strip() else ""
+    if exp and Path(exp).is_file():
+        return Path(exp), None
+    return None, None
+
+
+def _run_go_nm(
+    go_bin: str,
+    target_obj: Path,
+    project_root: Path,
+    env: Dict[str, str],
+) -> Tuple[str, Dict[str, Any]]:
+    """单次调用 `go tool nm` 获取完整符号表 stdout 并构造对应步骤回执。"""
+    nm_cmd = [go_bin, "tool", "nm", str(target_obj)]
+    nm_started = time.monotonic()
+    nm_timed_out = False
+    try:
+        nm_proc = subprocess.run(
+            nm_cmd, cwd=str(project_root), env=env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=60, check=False,
+        )
+        full_nm, nm_rc = nm_proc.stdout or "", nm_proc.returncode
+        nm_out = full_nm + (nm_proc.stderr or "")
+    except subprocess.TimeoutExpired:
+        full_nm, nm_out, nm_rc, nm_timed_out = "", "", -9, True
+    # 仅调用一次 nm：完整 stdout 用于符号检索，步骤回执保留合并尾部日志。
+    nm_step = _step_result("nm_abi0", nm_cmd, env, nm_rc, round(time.monotonic() - nm_started, 3), nm_out, nm_timed_out)
+    return full_nm, nm_step
 
 
 def verify_asm_and_nm(
@@ -476,6 +528,7 @@ def verify_asm_and_nm(
     expect_symbols: List[str],
     timeout_sec: int,
 ) -> Dict[str, Any]:
+    """核验生成 `*_arm64.s` 的双构建标签、生成器溯源标记，并通过单次 `go tool nm` 验证 `.abi0` 导出符号。"""
     if asm_file is None:
         asm_list: List[Path] = []
     elif isinstance(asm_file, (str, Path)):
@@ -487,29 +540,12 @@ def verify_asm_and_nm(
     for raw_p in asm_list:
         ap = raw_p if raw_p.is_absolute() else (project_root / raw_p)
         if not ap.is_file():
-            return {
-                "step": {
-                    "name": "nm_abi0",
-                    "cmd": [go_bin, "tool", "nm"],
-                    "rc": 1,
-                    "elapsed_s": 0.0,
-                    "passed": False,
-                    "timed_out": False,
-                    "output_tail": f"Missing asm file: {ap}",
-                },
-                "abi0_verified": False,
-                "dual_tags_ok": False,
-                "c2plan9_generated": False,
-                "asm2arm_generated": False,
-                "asm_results": {},
-            }
-        if not raw_p.is_absolute():
-            rel_key = raw_p.as_posix().lstrip("./")
-        else:
-            try:
-                rel_key = ap.resolve().relative_to(project_root.resolve()).as_posix()
-            except ValueError:
-                rel_key = ap.as_posix()
+            return _nm_failure({
+                "name": "nm_abi0", "cmd": [go_bin, "tool", "nm"], "rc": 1,
+                "elapsed_s": 0.0, "passed": False, "timed_out": False,
+                "output_tail": f"Missing asm file: {ap}",
+            })
+        rel_key = _asm_rel_key(raw_p, project_root)
         d_ok, c2p_ok, a2a_ok, parsed_syms = _inspect_asm_headers(ap)
         asm_meta.append((rel_key, d_ok, c2p_ok, a2a_ok, parsed_syms))
 
@@ -524,77 +560,22 @@ def verify_asm_and_nm(
     env = build_go_env(work_dir, "linux", "arm64")
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="nm-gate-", dir=work_dir / "build" if (work_dir / "build").is_dir() else None) as td:
-        out_bin = Path(td) / "pkg.test"
-        compile_step = run_step(
-            "nm_compile_testbin",
-            [go_bin, "test", "-c", "-o", str(out_bin), pkg_spec],
-            project_root,
-            env,
-            timeout_sec,
-        )
-        if not compile_step["passed"]:
-            return {
-                "step": compile_step,
-                "abi0_verified": False,
-                "dual_tags_ok": dual_tags_ok,
-                "c2plan9_generated": c2plan9_generated,
-                "asm2arm_generated": asm2arm_generated,
-                "asm_results": {},
-            }
-
-        target_obj: Optional[Path] = out_bin if out_bin.is_file() else None
+        target_obj, err_step = _locate_nm_target(go_bin, project_root, pkg_spec, env, timeout_sec, Path(td) / "pkg.test")
+        if err_step is not None:
+            return _nm_failure(err_step, dual_tags_ok, c2plan9_generated, asm2arm_generated)
         if target_obj is None:
-            list_step = run_step(
-                "nm_list_export",
-                [go_bin, "list", "-export", "-f", "{{.Export}}", pkg_spec],
-                project_root,
-                env,
-                timeout_sec,
-            )
-            exp = list_step["output_tail"].strip().splitlines()[-1] if list_step["output_tail"].strip() else ""
-            if exp and Path(exp).is_file():
-                target_obj = Path(exp)
+            return _nm_failure({
+                "name": "nm_abi0", "cmd": [go_bin, "tool", "nm"], "rc": 1,
+                "elapsed_s": round(time.monotonic() - started, 3), "passed": False, "timed_out": False,
+                "output_tail": "Neither test binary nor package export archive was produced for nm inspection",
+            }, dual_tags_ok, c2plan9_generated, asm2arm_generated)
 
-        if target_obj is None:
-            return {
-                "step": {
-                    "name": "nm_abi0",
-                    "cmd": [go_bin, "tool", "nm"],
-                    "rc": 1,
-                    "elapsed_s": round(time.monotonic() - started, 3),
-                    "passed": False,
-                    "timed_out": False,
-                    "output_tail": "Neither test binary nor package export archive was produced for nm inspection",
-                },
-                "abi0_verified": False,
-                "dual_tags_ok": dual_tags_ok,
-                "c2plan9_generated": c2plan9_generated,
-                "asm2arm_generated": asm2arm_generated,
-                "asm_results": {},
-            }
-
-        nm_step = run_step("nm_abi0", [go_bin, "tool", "nm", str(target_obj)], project_root, env, 60)
+        full_nm, nm_step = _run_go_nm(go_bin, target_obj, project_root, env)
         if not nm_step["passed"]:
-            return {
-                "step": nm_step,
-                "abi0_verified": False,
-                "dual_tags_ok": dual_tags_ok,
-                "c2plan9_generated": c2plan9_generated,
-                "asm2arm_generated": asm2arm_generated,
-                "asm_results": {},
-            }
-
-        # Read full nm stdout separately so large binaries aren't truncated at 1500 chars
-        full_nm = subprocess.run(
-            [go_bin, "tool", "nm", str(target_obj)],
-            cwd=str(project_root),
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout
+            return _nm_failure(nm_step, dual_tags_ok, c2plan9_generated, asm2arm_generated)
 
         def _sym_present(sym: str) -> bool:
+            """检查符号（含可选 `.abi0` 后缀）是否在 nm 文本段输出中存在。"""
             return bool(re.search(rf"(?m)\s[Tt]\s+(?:[^\s]*[./·])?{re.escape(sym)}(?:\.abi0)?$", full_nm))
 
         asm_results: Dict[str, Dict[str, Any]] = {}
@@ -602,7 +583,7 @@ def verify_asm_and_nm(
             f_check = list(dict.fromkeys(expect_symbols)) if (len(asm_meta) == 1 and expect_symbols) else list(psyms)
             f_missing = [sym for sym in f_check if not _sym_present(sym)]
             asm_results[key] = {
-                "abi0_verified": not f_missing,
+                "abi0_verified": bool(f_check) and not f_missing,
                 "dual_tags_ok": d_ok,
                 "c2plan9_generated": c2p_ok,
                 "asm2arm_generated": a2a_ok,
@@ -611,11 +592,14 @@ def verify_asm_and_nm(
             }
 
         missing = [sym for sym in symbols if not _sym_present(sym)]
-        passed = (not missing) and all(v["abi0_verified"] for v in asm_results.values())
+        # 无任何 TEXT 符号的汇编文件不可视为通过 abi0 核验。
+        passed = bool(symbols) and not missing and all(v["abi0_verified"] for v in asm_results.values())
         nm_step["passed"] = passed
-        if missing:
+        if not passed:
             nm_step["rc"] = 1
-            nm_step["output_tail"] = f"Missing symbols in go tool nm: {missing}"
+            nm_step["output_tail"] = (
+                f"Missing symbols in go tool nm: {missing}" if missing else "no TEXT symbols to verify"
+            )
         return {
             "step": nm_step,
             "abi0_verified": passed,
@@ -636,14 +620,10 @@ def build_pkg_plan(
     stage: str = "quick",
     test_run: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
+    """按 quick / fast / full 档位生成单包验证的命令执行计划。"""
     if stage == "quick":
         short_to = min(60, timeout_sec)
-        q_cmd = [go_bin, "test"]
-        if test_run:
-            q_cmd.extend(["-run", test_run])
-        else:
-            q_cmd.append("-short")
-        q_cmd.extend(["-count=1", "-timeout", f"{short_to}s", pkg_spec])
+        q_cmd = [go_bin, "test", *(["-run", test_run] if test_run else ["-short"]), "-count=1", "-timeout", f"{short_to}s", pkg_spec]
         return [
             {"name": "arm64_build", "goos": "linux", "goarch": "arm64", "cmd": [go_bin, "build", pkg_spec], "timeout": timeout_sec},
             {"name": "amd64_build", "goos": "linux", "goarch": "amd64", "cmd": [go_bin, "build", pkg_spec], "timeout": timeout_sec},
@@ -658,23 +638,14 @@ def build_pkg_plan(
     ]
     if stage == "fast":
         fast_to = min(60, timeout_sec)
-        fast_cmd = [go_bin, "test"]
-        if test_run:
-            fast_cmd.extend(["-run", test_run])
-        else:
-            fast_cmd.append("-short")
-        fast_cmd.extend(["-count=1", "-timeout", f"{fast_to}s", pkg_spec])
+        fast_cmd = [go_bin, "test", *(["-run", test_run] if test_run else ["-short"]), "-count=1", "-timeout", f"{fast_to}s", pkg_spec]
         plan.append({"name": "arm64_test_fast", "goos": "linux", "goarch": "arm64", "cmd": fast_cmd, "timeout": fast_to + 10})
         return plan
 
-    # The stage-5 repo gate re-runs the full suite, `-short -race`, and
-    # negative-tag tests once over ./...; the package gate keeps only the
-    # -short suite and compile guards to avoid running them per package.
+    # 全量单测与 -race 留给阶段 5 repo 门禁一次性跑完，单包 full 仅保留 -short 与负向标签构建检查。
     short_to = min(300, timeout_sec)
     plan.append({
-        "name": "arm64_test_short",
-        "goos": "linux",
-        "goarch": "arm64",
+        "name": "arm64_test_short", "goos": "linux", "goarch": "arm64",
         "cmd": [go_bin, "test", "-short", "-count=1", "-timeout", f"{short_to}s", pkg_spec],
         "timeout": short_to + 15,
     })
@@ -696,6 +667,7 @@ def build_repo_plan(
     full_parallel: Optional[int] = None,
     all_neg_tests: bool = False,
 ) -> List[Dict[str, Any]]:
+    """生成阶段 5 全仓一次性正交回归计划（双架构 build/vet、全量与 race 单测、负向标签与旧版兼容构建）。"""
     fp = full_parallel if (full_parallel and full_parallel > 0) else parallel
     race_to = timeout_sec
     neg_to = min(600 if parallel == 1 else 300, timeout_sec)
@@ -705,16 +677,12 @@ def build_repo_plan(
         {"name": "amd64_build_all", "goos": "linux", "goarch": "amd64", "cmd": [go_bin, "build", "./..."], "timeout": 180},
         {"name": "amd64_vet_all", "goos": "linux", "goarch": "amd64", "cmd": [go_bin, "vet", "./..."], "timeout": 180},
         {
-            "name": "arm64_test_full_norace",
-            "goos": "linux",
-            "goarch": "arm64",
+            "name": "arm64_test_full_norace", "goos": "linux", "goarch": "arm64",
             "cmd": [go_bin, "test", "-count=1", "-p", str(fp), "-timeout", f"{timeout_sec}s", "./..."],
             "timeout": timeout_sec + 30,
         },
         {
-            "name": "arm64_test_short_race",
-            "goos": "linux",
-            "goarch": "arm64",
+            "name": "arm64_test_short_race", "goos": "linux", "goarch": "arm64",
             "cmd": [go_bin, "test", "-short", "-race", "-count=1", "-p", str(parallel), "-timeout", f"{race_to}s", "./..."],
             "timeout": race_to + 30,
         },
@@ -726,26 +694,20 @@ def build_repo_plan(
         ])
         if idx == 0 or all_neg_tests:
             plan.append({
-                "name": f"neg_{tag}_test_short_all",
-                "goos": "linux",
-                "goarch": "arm64",
+                "name": f"neg_{tag}_test_short_all", "goos": "linux", "goarch": "arm64",
                 "cmd": [go_bin, "test", "-short", "-count=1", "-p", str(parallel), "-timeout", f"{neg_to}s", "-tags", tag, "./..."],
                 "timeout": neg_to + 30,
             })
     if compat_go:
         plan.append({
-            "name": "compat_go_build_all",
-            "goos": "linux",
-            "goarch": "arm64",
-            "strip_goroot": True,
-            "cmd": [compat_go, "build", "./..."],
-            "timeout": 180,
+            "name": "compat_go_build_all", "goos": "linux", "goarch": "arm64",
+            "strip_goroot": True, "cmd": [compat_go, "build", "./..."], "timeout": 180,
         })
     return plan
 
 
 def _asm_rel_key(p: Path, project_root: Path) -> str:
-    """Normalize an asm file path to the same key verify_asm_and_nm uses."""
+    """将汇编路径规范化为与 `verify_asm_and_nm` 回执一致的项目相对 POSIX 键名。"""
     ap = p if p.is_absolute() else project_root / p
     if not p.is_absolute():
         return p.as_posix().lstrip("./")
@@ -756,14 +718,14 @@ def _asm_rel_key(p: Path, project_root: Path) -> str:
 
 
 def vl_lengths(vl: Optional[int]) -> List[int]:
-    """Lengths around the host SVE vector length so VL-specific paths are exercised."""
+    """根据宿主机 SVE 向量字节长度生成边界测试长度集合（VL±1、2VL±1、3VL）。"""
     if not vl or vl <= 0:
         return []
     return sorted({n for n in (vl - 1, vl, vl + 1, 2 * vl - 1, 2 * vl, 2 * vl + 1, 3 * vl) if n >= 0})
 
 
 def resolve_vl(vl: Optional[int], preflight: Optional[Path]) -> Optional[int]:
-    """Explicit --vl wins; otherwise check preflight.json, then live prctl/procfs VL."""
+    """按 `--vl > preflight.json > procfs` 顺序解析目标机 SVE 向量长度（字节）。"""
     if vl:
         return int(vl)
     if preflight:
@@ -784,26 +746,8 @@ def resolve_vl(vl: Optional[int], preflight: Optional[Path]) -> Optional[int]:
     return None
 
 
-def validate_diff_manifest(path: Optional[Path], diff_mode: str = "stream") -> Dict[str, Any]:
-    """Validate the differential size-ladder manifest for one target.
-
-    The differential test template writes this manifest (sizes actually run +
-    pass/fail) when KP_DIFF_MANIFEST is set. In `stream` mode (default), the
-    ladder must span <=64B, a mid-range tier [64KB, 1MiB), and >=1MiB so size-
-    dependent bugs (such as truncated hash-table positions) are caught. In
-    `fixed-size` mode (for non-streaming fixed-block stubs), requires >=8
-    passing cases without imposing the >=1MiB tier.
-    """
-    if path is None:
-        return {
-            "name": "diff_ladder",
-            "mode": diff_mode,
-            "passed": False,
-            "elapsed_s": 0.0,
-            "detail": "--diff-manifest is required at --stage full: render the differential test with "
-                      "KP_DIFF_MANIFEST=<path> (assets/plan9-arm64/tests/differential_test.go.tmpl) covering "
-                      "16B..256KB plus one >=1MiB case, run it, and pass the manifest path",
-        }
+def validate_diff_manifest(path: Path, diff_mode: str = "stream") -> Dict[str, Any]:
+    """读取并校验由差分测试写出的尺寸阶梯清单（支持 stream / fixed-size / float-ulp）。"""
     try:
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -813,7 +757,7 @@ def validate_diff_manifest(path: Optional[Path], diff_mode: str = "stream") -> D
 
 
 def check_diff_manifest_doc(doc: Dict[str, Any], diff_mode: str = "stream") -> Tuple[bool, str]:
-    """Apply the per-mode ladder rules to an already loaded diff manifest."""
+    """按指定差分模式对已加载的清单对象执行阶梯与 ULP 门禁规则校验。"""
     sizes = doc.get("sizes") or []
     cases_passed = int(doc.get("cases_passed") or 0)
     has_sizes = isinstance(sizes, list) and bool(sizes) and all(isinstance(s, int) and s > 0 for s in sizes)
@@ -837,10 +781,7 @@ def check_diff_manifest_doc(doc: Dict[str, Any], diff_mode: str = "stream") -> T
         max_ulp = doc.get("max_observed_ulp")
         has_ulp = isinstance(ulp_tol, int) and ulp_tol >= 0 and isinstance(max_ulp, int) and max_ulp >= 0
         ok = base_ok and has_ulp and max_ulp <= ulp_tol and ladder
-        detail = (
-            f"float-ulp cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, "
-            f"ulp={max_ulp}/{ulp_tol}, sizes: {shown}"
-        )
+        detail = f"float-ulp cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, ulp={max_ulp}/{ulp_tol}, sizes: {shown}"
         if not ok:
             detail += " | float-ulp requires passed=true, max_observed_ulp<=ulp_tolerance, and full size ladder"
         return ok, detail
@@ -851,50 +792,107 @@ def check_diff_manifest_doc(doc: Dict[str, Any], diff_mode: str = "stream") -> T
     return ok, detail
 
 
+def _try_reuse_receipt(
+    reuse_from: Path,
+    args: argparse.Namespace,
+    project_root: Path,
+    pkg_spec: str,
+    stage: str,
+    neg_tags: List[str],
+    source: Dict[str, Any],
+    diff_step: Optional[Dict[str, Any]],
+    out_path: Path,
+) -> Optional[Dict[str, Any]]:
+    """检查同包历史回执的阶段、源码摘要、标签、文件新鲜度与符号覆盖；全匹配则返回复用回执。"""
+    reuse_p = Path(reuse_from)
+    old: Optional[Dict[str, Any]] = None
+    reuse_mtime: Optional[float] = None
+    try:
+        loaded = json.loads(reuse_p.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            old = loaded
+            reuse_mtime = reuse_p.stat().st_mtime
+    except (OSError, ValueError) as exc:
+        sys.stderr.write(f"go_verify_gate: cannot read --reuse-receipt ({exc}); running the plan\n")
+        return None
+    if old and old.get("dry_run"):
+        sys.stderr.write("go_verify_gate: dry_run receipt cannot be reused; running the plan\n")
+        return None
+    if not (old and old.get("passed") and old.get("stage") == stage):
+        return None
+
+    current_keys = {_asm_rel_key(p, project_root) for p in (args.asm_file or [])}
+    old_keys = {str(k).lstrip("./") for k in (old.get("asm_results") or {})}
+    stale_asm = any(
+        (p if p.is_absolute() else (project_root / p)).is_file()
+        and reuse_mtime is not None
+        and (p if p.is_absolute() else (project_root / p)).stat().st_mtime > reuse_mtime
+        for p in (args.asm_file or [])
+    )
+    old_symbols = {
+        s for v in (old.get("asm_results") or {}).values() if isinstance(v, dict)
+        for s in (v.get("checked_symbols") or [])
+    }
+    unchecked = sorted(set(args.expect_symbol or []) - old_symbols)
+    reason = ""
+    if old.get("pkg") != pkg_spec:
+        reason = "pkg mismatch"
+    elif old.get("source_digest") != source["digest"]:
+        reason = "package sources changed since the receipt"
+    elif stale_asm:
+        reason = "asm file newer than receipt"
+    elif old.get("neg_tags") != neg_tags:
+        reason = "negative tags differ from the receipt"
+    elif unchecked:
+        reason = f"symbols not checked by the receipt: {unchecked}"
+    elif not (current_keys and current_keys <= old_keys):
+        reason = "missing --asm-file coverage"
+    if reason:
+        sys.stderr.write(f"go_verify_gate: reuse receipt skipped ({reason}); running the plan\n")
+        return None
+
+    receipt = dict(old)
+    receipt.update({
+        "receipt_path": str(out_path),
+        "reused": True,
+        "reused_from": str(reuse_p),
+        "total_elapsed_s": 0.0,
+        "source_digest": source["digest"],
+        "source_files": source["files"],
+    })
+    if diff_step is not None:
+        receipt["diff_ladder"] = diff_step
+        # 去重旧回执中已有的 diff_ladder 步骤，避免多次复用时叠加重复条目。
+        kept_steps = [s for s in (old.get("steps") or []) if not (isinstance(s, dict) and s.get("name") == "diff_ladder")]
+        receipt["steps"] = kept_steps + [diff_step]
+    return receipt
+
+
 def cmd_pkg(args: argparse.Namespace) -> int:
+    """执行 `pkg` 子命令：运行阶段 4 单包构建、单测、可选差分阶梯与 nm 符号核验并签发回执。"""
     project_root = args.project_root.resolve()
     work_dir = args.work_dir.resolve()
     pkg_spec = normalize_pkg_spec(args.pkg)
     stage = getattr(args, "stage", "quick") or "quick"
     test_run = getattr(args, "test_run", None)
     neg_tags = detect_negative_tags(args.preflight, args.neg_tag)
-    plan = build_pkg_plan(
-        args.go,
-        pkg_spec,
-        neg_tags,
-        args.timeout_sec,
-        stage=stage,
-        test_run=test_run,
-    )
+    plan = build_pkg_plan(args.go, pkg_spec, neg_tags, args.timeout_sec, stage=stage, test_run=test_run)
 
     out_path = args.out or (work_dir / "build" / "verify" / f"pkg_{slugify(pkg_spec)}_gate.json")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         source = package_source_digest(project_root, pkg_spec)
     except ValueError:
-        # Missing package directory: the build steps below report the real failure.
         source = {"digest": None, "files": 0}
 
     if args.dry_run:
         receipt = {
-            "schema_version": 1,
-            "mode": "pkg",
-            "stage": stage,
-            "dry_run": True,
-            "pkg": pkg_spec,
-            "neg_tags": neg_tags,
-            "passed": True,
-            "abi0_verified": False,
-            "dual_tags_ok": False,
-            "c2plan9_generated": False,
-            "asm2arm_generated": False,
-            "asm_files": [p.as_posix() for p in (args.asm_file or [])],
-            "asm_results": {},
-            "source_digest": source["digest"],
-            "source_files": source["files"],
-            "planned_steps": plan,
+            "schema_version": 1, "mode": "pkg", "stage": stage, "dry_run": True,
+            "pkg": pkg_spec, "neg_tags": neg_tags, "passed": False,
+            "abi0_verified": False, "dual_tags_ok": False, "c2plan9_generated": False, "asm2arm_generated": False,
+            "asm_files": [p.as_posix() for p in (args.asm_file or [])], "asm_results": {},
+            "source_digest": source["digest"], "source_files": source["files"], "planned_steps": plan,
         }
-        out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(receipt, ensure_ascii=False, indent=2))
         return 0
 
@@ -905,23 +903,12 @@ def cmd_pkg(args: argparse.Namespace) -> int:
         diff_step = validate_diff_manifest(args.diff_manifest, diff_mode=diff_mode)
         if not diff_step["passed"]:
             receipt = {
-                "schema_version": 1,
-                "mode": "pkg",
-                "stage": stage,
-                "pkg": pkg_spec,
-                "passed": False,
-                "total_elapsed_s": 0.0,
-                "abi0_verified": False,
-                "dual_tags_ok": False,
-                "c2plan9_generated": False,
-                "asm2arm_generated": False,
-                "asm_files": [p.as_posix() for p in (args.asm_file or [])],
-                "asm_results": {},
-                "source_digest": source["digest"],
-                "source_files": source["files"],
-                "diff_ladder": diff_step,
-                "receipt_path": str(out_path),
-                "steps": [diff_step],
+                "schema_version": 1, "mode": "pkg", "stage": stage, "pkg": pkg_spec,
+                "passed": False, "total_elapsed_s": 0.0,
+                "abi0_verified": False, "dual_tags_ok": False, "c2plan9_generated": False, "asm2arm_generated": False,
+                "asm_files": [p.as_posix() for p in (args.asm_file or [])], "asm_results": {},
+                "source_digest": source["digest"], "source_files": source["files"],
+                "diff_ladder": diff_step, "receipt_path": str(out_path), "steps": [diff_step],
             }
             out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             print(json.dumps(receipt, ensure_ascii=False, indent=2))
@@ -929,58 +916,13 @@ def cmd_pkg(args: argparse.Namespace) -> int:
 
     reuse_from = getattr(args, "reuse_receipt", None)
     if reuse_from:
-        reuse_p = Path(reuse_from)
-        old: Optional[Dict[str, Any]] = None
-        reuse_mtime: Optional[float] = None
-        try:
-            loaded = json.loads(reuse_p.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                old = loaded
-                reuse_mtime = reuse_p.stat().st_mtime
-        except (OSError, ValueError) as exc:
-            sys.stderr.write(f"go_verify_gate: cannot read --reuse-receipt ({exc}); running the plan\n")
-        if old and old.get("passed") and old.get("stage") == stage:
-            same_pkg = (old.get("pkg") == pkg_spec)
-            current_keys = {_asm_rel_key(p, project_root) for p in (args.asm_file or [])}
-            old_keys = {str(k).lstrip("./") for k in (old.get("asm_results") or {})}
-            stale_asm = False
-            if reuse_mtime is not None:
-                for p in (args.asm_file or []):
-                    ap = p if p.is_absolute() else (project_root / p)
-                    if ap.is_file() and ap.stat().st_mtime > reuse_mtime:
-                        stale_asm = True
-                        break
-            digest_changed = old.get("source_digest") not in (None, source["digest"])
-            if same_pkg and current_keys and current_keys <= old_keys and not stale_asm and not digest_changed:
-                receipt = dict(old)
-                receipt.update({
-                    "receipt_path": str(out_path),
-                    "reused": True,
-                    "reused_from": str(reuse_p),
-                    "total_elapsed_s": 0.0,
-                    "source_digest": source["digest"],
-                    "source_files": source["files"],
-                })
-                if diff_step is not None:
-                    receipt["diff_ladder"] = diff_step
-                    receipt["steps"] = list(old.get("steps", [])) + [diff_step]
-                out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                print(json.dumps(receipt, ensure_ascii=False, indent=2))
-                return 0
-            reason = (
-                "pkg mismatch" if not same_pkg else (
-                    "package sources changed since the receipt" if digest_changed else (
-                        "asm file newer than receipt" if stale_asm else "missing --asm-file coverage"
-                    )
-                )
-            )
-            sys.stderr.write(
-                f"go_verify_gate: reuse receipt skipped ({reason}); running the plan\n"
-            )
+        reused = _try_reuse_receipt(reuse_from, args, project_root, pkg_spec, stage, neg_tags, source, diff_step, out_path)
+        if reused is not None:
+            out_path.write_text(json.dumps(reused, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            print(json.dumps(reused, ensure_ascii=False, indent=2))
+            return 0
 
-    steps: List[Dict[str, Any]] = []
-    if diff_step is not None:
-        steps.append(diff_step)
+    steps: List[Dict[str, Any]] = [diff_step] if diff_step is not None else []
     all_ok = True
     for item in plan:
         env = build_go_env(work_dir, item["goos"], item["goarch"])
@@ -990,20 +932,11 @@ def cmd_pkg(args: argparse.Namespace) -> int:
             all_ok = False
             break
 
-    abi0_verified = False
-    dual_tags_ok = False
-    c2plan9_generated = False
-    asm2arm_generated = False
+    abi0_verified = dual_tags_ok = c2plan9_generated = asm2arm_generated = False
     asm_results: Dict[str, Any] = {}
     if all_ok and (args.asm_file or args.expect_symbol):
         nm_info = verify_asm_and_nm(
-            args.go,
-            project_root,
-            work_dir,
-            pkg_spec,
-            args.asm_file,
-            args.expect_symbol or [],
-            args.timeout_sec,
+            args.go, project_root, work_dir, pkg_spec, args.asm_file, args.expect_symbol or [], args.timeout_sec
         )
         steps.append(nm_info["step"])
         abi0_verified = bool(nm_info["abi0_verified"])
@@ -1015,23 +948,13 @@ def cmd_pkg(args: argparse.Namespace) -> int:
             all_ok = False
 
     receipt = {
-        "schema_version": 1,
-        "mode": "pkg",
-        "stage": stage,
-        "pkg": pkg_spec,
-        "passed": all_ok,
+        "schema_version": 1, "mode": "pkg", "stage": stage, "pkg": pkg_spec, "passed": all_ok,
         "total_elapsed_s": round(time.monotonic() - started, 3),
-        "abi0_verified": abi0_verified,
-        "dual_tags_ok": dual_tags_ok,
-        "c2plan9_generated": c2plan9_generated,
-        "asm2arm_generated": asm2arm_generated,
-        "asm_results": asm_results,
-        "neg_tags": neg_tags,
-        "source_digest": source["digest"],
-        "source_files": source["files"],
-        "diff_ladder": diff_step,
-        "receipt_path": str(out_path),
-        "steps": steps,
+        "abi0_verified": abi0_verified, "dual_tags_ok": dual_tags_ok,
+        "c2plan9_generated": c2plan9_generated, "asm2arm_generated": asm2arm_generated,
+        "asm_results": asm_results, "neg_tags": neg_tags,
+        "source_digest": source["digest"], "source_files": source["files"],
+        "diff_ladder": diff_step, "receipt_path": str(out_path), "steps": steps,
     }
     out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
@@ -1039,6 +962,7 @@ def cmd_pkg(args: argparse.Namespace) -> int:
 
 
 def cmd_repo(args: argparse.Namespace) -> int:
+    """执行 `repo` 子命令：运行阶段 5 全仓回归、OOM `-p 1` 自动重试并写出 `repo_gate_receipt.json`。"""
     project_root = args.project_root.resolve()
     work_dir = args.work_dir.resolve()
     neg_tags = detect_negative_tags(args.preflight, args.neg_tag)
@@ -1050,47 +974,29 @@ def cmd_repo(args: argparse.Namespace) -> int:
     else:
         compat_go = resolve_auto_compat_go(args.preflight)
     plan = build_repo_plan(
-        args.go,
-        neg_tags,
-        short_parallel,
-        args.timeout_sec,
-        compat_go=compat_go,
-        full_parallel=full_parallel,
+        args.go, neg_tags, short_parallel, args.timeout_sec,
+        compat_go=compat_go, full_parallel=full_parallel,
         all_neg_tests=bool(getattr(args, "all_neg_tests", False)),
     )
 
     out_path = args.out or (work_dir / "reports" / "repo_gate_receipt.json")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-
     if args.dry_run:
         receipt = {
-            "schema_version": 1,
-            "mode": "repo",
-            "dry_run": True,
-            "parallel": short_parallel,
-            "full_parallel": full_parallel,
-            "short_parallel": short_parallel,
-            "compat_go": compat_go,
-            "neg_tags": neg_tags,
-            "passed": True,
-            "planned_steps": plan,
+            "schema_version": 1, "mode": "repo", "dry_run": True,
+            "parallel": short_parallel, "full_parallel": full_parallel, "short_parallel": short_parallel,
+            "compat_go": compat_go, "neg_tags": neg_tags, "passed": False, "planned_steps": plan,
         }
-        out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(receipt, ensure_ascii=False, indent=2))
         return 0
 
-    started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    started_at = now_iso()
     started = time.monotonic()
     steps: List[Dict[str, Any]] = []
     all_ok = True
     oom_recovered = False
     for item in plan:
-        env = build_go_env(
-            work_dir,
-            item["goos"],
-            item["goarch"],
-            strip_goroot=bool(item.get("strip_goroot")),
-        )
+        env = build_go_env(work_dir, item["goos"], item["goarch"], strip_goroot=bool(item.get("strip_goroot")))
         res = run_step(item["name"], item["cmd"], project_root, env, item["timeout"])
         steps.append(res)
         if not res["passed"]:
@@ -1107,38 +1013,23 @@ def cmd_repo(args: argparse.Namespace) -> int:
             all_ok = False
             break
 
-    finished_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     receipt = {
-        "schema_version": 1,
-        "mode": "repo",
-        "started_at": started_at,
-        "finished_at": finished_at,
-        "parallel": short_parallel,
-        "full_parallel": full_parallel,
-        "short_parallel": short_parallel,
-        "compat_go": compat_go,
-        "oom_recovered": oom_recovered,
-        "neg_tags": neg_tags,
-        "passed": all_ok,
-        "total_elapsed_s": round(time.monotonic() - started, 3),
-        "receipt_path": str(out_path),
-        "steps": steps,
+        "schema_version": 1, "mode": "repo", "started_at": started_at, "finished_at": now_iso(),
+        "parallel": short_parallel, "full_parallel": full_parallel, "short_parallel": short_parallel,
+        "compat_go": compat_go, "oom_recovered": oom_recovered, "neg_tags": neg_tags,
+        "passed": all_ok, "total_elapsed_s": round(time.monotonic() - started, 3),
+        "receipt_path": str(out_path), "steps": steps,
     }
     out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
     return 0 if all_ok else 1
 
 
-def render_guard_source(package: str, test_name: str, call_guarded: str, lengths: Optional[Sequence[int]] = None) -> str:
-    if not GUARD_TEMPLATE.is_file():
-        raise FileNotFoundError(f"Guard template not found: {GUARD_TEMPLATE}")
-    raw = GUARD_TEMPLATE.read_text(encoding="utf-8")
-    values = {
-        "PACKAGE": package.strip(),
-        "TEST_NAME": test_name.strip(),
-        "CALL_GUARDED": call_guarded.strip(),
-        "LENGTHS": "{" + ", ".join(str(n) for n in (GUARD_DEFAULT_LENGTHS if lengths is None else lengths)) + "}",
-    }
+def _render_template(template_path: Path, values: Dict[str, str], label: str) -> str:
+    """读取 Go 测试模板文件并替换全部 `{{KEY}}` 占位符，存在遗留占位符时抛 ValueError。"""
+    if not template_path.is_file():
+        raise FileNotFoundError(f"{label} not found: {template_path}")
+    raw = template_path.read_text(encoding="utf-8")
     rendered = PLACEHOLDER_RE.sub(lambda m: values[m.group(1)], raw)
     leftover = PLACEHOLDER_RE.findall(rendered)
     if leftover:
@@ -1146,44 +1037,61 @@ def render_guard_source(package: str, test_name: str, call_guarded: str, lengths
     return rendered
 
 
-def cmd_render_guard(args: argparse.Namespace) -> int:
-    vl = resolve_vl(args.vl, args.preflight)
-    lengths = list(GUARD_DEFAULT_LENGTHS)
-    if vl:
-        lengths = sorted(set(lengths) | set(vl_lengths(vl)) | set(PAGE_BOUNDARY_LENGTHS))
-    sys.stderr.write(f"go_verify_gate: guard lengths ({len(lengths)}): {lengths}\n")
-    rendered = render_guard_source(args.package, args.test_name, args.call, lengths)
-    if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(rendered, encoding="utf-8")
-        print(str(args.out))
+def _emit_rendered(rendered: str, out_path: Optional[Path]) -> int:
+    """将渲染完成的测试源码写入 `--out`（并打印路径）或直接输出到 stdout。"""
+    if out_path:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+        print(str(out_path))
     else:
         sys.stdout.write(rendered)
     return 0
 
 
+def render_guard_source(package: str, test_name: str, call_guarded: str, lengths: Optional[Sequence[int]] = None) -> str:
+    """渲染带 `PROT_NONE` 尾部保护页的 Go 越界测试源码。"""
+    return _render_template(
+        GUARD_TEMPLATE,
+        {
+            "PACKAGE": package.strip(),
+            "TEST_NAME": test_name.strip(),
+            "CALL_GUARDED": call_guarded.strip(),
+            "LENGTHS": "{" + ", ".join(str(n) for n in (GUARD_DEFAULT_LENGTHS if lengths is None else lengths)) + "}",
+        },
+        "Guard template",
+    )
+
+
+def cmd_render_guard(args: argparse.Namespace) -> int:
+    """执行 `render-guard` 子命令，按宿主机 SVE VL 补齐边界长度后输出保护页测试源码。"""
+    vl = resolve_vl(args.vl, args.preflight)
+    lengths = list(GUARD_DEFAULT_LENGTHS)
+    if vl:
+        lengths = sorted(set(lengths) | set(vl_lengths(vl)) | set(PAGE_BOUNDARY_LENGTHS))
+    sys.stderr.write(f"go_verify_gate: guard lengths ({len(lengths)}): {lengths}\n")
+    return _emit_rendered(render_guard_source(args.package, args.test_name, args.call, lengths), args.out)
+
+
 def render_bench_source(package: str, bench_name: str, prepare_expr: str, sizes: List[int]) -> str:
-    if not BENCH_TEMPLATE.is_file():
-        raise FileNotFoundError(f"Benchmark template not found: {BENCH_TEMPLATE}")
-    raw = BENCH_TEMPLATE.read_text(encoding="utf-8")
-    workload_lines: List[str] = []
-    for idx, sz in enumerate(sizes, 1):
-        label = f"{sz // 1024}KB" if sz >= 1024 and sz % 1024 == 0 else f"{sz}B"
-        workload_lines.append(f'\t\t{{name: "{label}", length: {sz}, seed: {idx}}},')
-    values = {
-        "PACKAGE": package.strip(),
-        "BENCH_NAME": bench_name.strip(),
-        "PREPARE": prepare_expr.strip(),
-        "WORKLOADS": "\n".join(workload_lines),
-    }
-    rendered = PLACEHOLDER_RE.sub(lambda m: values[m.group(1)], raw)
-    leftover = PLACEHOLDER_RE.findall(rendered)
-    if leftover:
-        raise ValueError(f"Unresolved template placeholders: {leftover}")
-    return rendered
+    """渲染多输入档位微基准 Go 测试源码。"""
+    workload_lines = [
+        f'\t\t{{name: "{f"{sz // 1024}KB" if sz >= 1024 and sz % 1024 == 0 else f"{sz}B"}", length: {sz}, seed: {idx}}},'
+        for idx, sz in enumerate(sizes, 1)
+    ]
+    return _render_template(
+        BENCH_TEMPLATE,
+        {
+            "PACKAGE": package.strip(),
+            "BENCH_NAME": bench_name.strip(),
+            "PREPARE": prepare_expr.strip(),
+            "WORKLOADS": "\n".join(workload_lines),
+        },
+        "Benchmark template",
+    )
 
 
 def cmd_render_bench(args: argparse.Namespace) -> int:
+    """执行 `render-bench` 子命令，合并 VL 长度档位后输出微基准测试源码。"""
     sizes = [int(x.strip()) for x in args.sizes.split(",") if x.strip()]
     if not sizes:
         raise ValueError("At least one benchmark size is required")
@@ -1191,14 +1099,7 @@ def cmd_render_bench(args: argparse.Namespace) -> int:
     if vl:
         sizes = list(dict.fromkeys(sizes + vl_lengths(vl)))
     sys.stderr.write(f"go_verify_gate: benchmark sizes ({len(sizes)}): {sizes}\n")
-    rendered = render_bench_source(args.package, args.bench_name, args.prepare, sizes)
-    if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(rendered, encoding="utf-8")
-        print(str(args.out))
-    else:
-        sys.stdout.write(rendered)
-    return 0
+    return _emit_rendered(render_bench_source(args.package, args.bench_name, args.prepare, sizes), args.out)
 
 
 def render_float_diff_source(
@@ -1210,34 +1111,32 @@ def render_float_diff_source(
     storage_imports: str = "",
     pass_marker: str = "",
 ) -> str:
-    if not FLOAT_DIFF_TEMPLATE.is_file():
-        raise FileNotFoundError(f"Float differential template not found: {FLOAT_DIFF_TEMPLATE}")
+    """渲染带 ULP 容差检查的浮点差分 Go 测试源码。"""
     if ulp_tolerance < 0:
         raise ValueError("ulp_tolerance must be non-negative")
-    raw = FLOAT_DIFF_TEMPLATE.read_text(encoding="utf-8")
-    values = {
-        "PACKAGE": package.strip(),
-        "STORAGE_IMPORTS": storage_imports,
-        "TEST_NAME": test_name.strip(),
-        "ULP_TOLERANCE": str(int(ulp_tolerance)),
-        "CASES": cases_code,
-        "CALLS": calls_code,
-        "PASS_MARKER": pass_marker,
-    }
-    rendered = PLACEHOLDER_RE.sub(lambda m: values[m.group(1)], raw)
-    leftover = PLACEHOLDER_RE.findall(rendered)
-    if leftover:
-        raise ValueError(f"Unresolved template placeholders: {leftover}")
-    return rendered
+    return _render_template(
+        FLOAT_DIFF_TEMPLATE,
+        {
+            "PACKAGE": package.strip(),
+            "STORAGE_IMPORTS": storage_imports,
+            "TEST_NAME": test_name.strip(),
+            "ULP_TOLERANCE": str(int(ulp_tolerance)),
+            "CASES": cases_code,
+            "CALLS": calls_code,
+            "PASS_MARKER": pass_marker,
+        },
+        "Float differential template",
+    )
 
 
 def _trailing_newline(text: Optional[str]) -> str:
-    """{{PASS_MARKER}} and {{STORAGE_IMPORTS}} sit at column 0 before literal text."""
+    """确保嵌入第 0 列的代码片段非空时以换行符结尾，防止粘连模板后续行。"""
     value = text or ""
     return value if (not value or value.endswith("\n")) else value + "\n"
 
 
 def cmd_render_float_diff(args: argparse.Namespace) -> int:
+    """执行 `render-float-diff` 子命令并输出浮点差分测试源码。"""
     rendered = render_float_diff_source(
         package=args.package,
         test_name=args.test_name,
@@ -1247,13 +1146,7 @@ def cmd_render_float_diff(args: argparse.Namespace) -> int:
         storage_imports=_trailing_newline(args.storage_imports),
         pass_marker=_trailing_newline(args.pass_marker),
     )
-    if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(rendered, encoding="utf-8")
-        print(str(args.out))
-    else:
-        sys.stdout.write(rendered)
-    return 0
+    return _emit_rendered(rendered, args.out)
 
 
 def diff_case_rows(
@@ -1262,11 +1155,7 @@ def diff_case_rows(
     vl: Optional[int] = None,
     seeds: int = 1,
 ) -> List[Tuple[str, str, int, int]]:
-    """Expand a cases.json suite into concrete (name, scenario, length, seed) rows.
-
-    `lengths` categories become numbers: empty -> 0, single -> one element,
-    nonempty / at-least-two -> the size ladder plus VL-derived and page-boundary lengths.
-    """
+    """将 cases.json 中的测试套件展开为具体的 `(用例ID, 场景, 字节长度, 随机种子)` 行列表。"""
     element_bytes = max(1, int((suite.get("selectors") or {}).get("element_bits") or 8) // 8)
     ladder = sorted({int(s) for s in sizes} | set(vl_lengths(vl)) | set(PAGE_BOUNDARY_LENGTHS))
     rows: List[Tuple[str, str, int, int]] = []
@@ -1293,19 +1182,13 @@ def diff_case_rows(
 
 
 def writable_fragment(mode: str, reference: str, actual: str, nan_class: bool = False) -> str:
-    """Fill a writable_states / writable_calls fragment for the {{CALLS}} slot."""
+    """渲染 `writable_states` 或 `writable_calls` 片段以填充差分模板的 `{{CALLS}}` 槽位。"""
     path = WRITABLE_STATES_TEMPLATE if mode == "states" else WRITABLE_CALLS_TEMPLATE
-    if not path.is_file():
-        raise FileNotFoundError(f"Writable fragment not found: {path}")
-    values = {
-        "REFERENCE": reference.strip(),
-        "ACTUAL": actual.strip(),
-        "NAN_CLASS": "true" if nan_class else "false",
-    }
-    rendered = PLACEHOLDER_RE.sub(lambda m: values[m.group(1)], path.read_text(encoding="utf-8"))
-    leftover = PLACEHOLDER_RE.findall(rendered)
-    if leftover:
-        raise ValueError(f"Unresolved template placeholders: {leftover}")
+    rendered = _render_template(
+        path,
+        {"REFERENCE": reference.strip(), "ACTUAL": actual.strip(), "NAN_CLASS": "true" if nan_class else "false"},
+        "Writable fragment",
+    )
     return rendered.rstrip("\n") + "\n"
 
 
@@ -1318,29 +1201,27 @@ def render_diff_source(
     pass_marker: str = "",
     seeds: int = 1,
 ) -> str:
-    if not DIFF_TEMPLATE.is_file():
-        raise FileNotFoundError(f"Differential template not found: {DIFF_TEMPLATE}")
-    raw = DIFF_TEMPLATE.read_text(encoding="utf-8")
-    case_lines = []
-    for case_id, scenario, length, seed in rows:
-        name = f"{case_id}-{length}B" if seeds <= 1 else f"{case_id}-{length}B-s{seed}"
-        case_lines.append(f'\t\t{{name: "{name}", scenario: "{scenario}", length: {length}, seed: {seed}}},')
-    values = {
-        "PACKAGE": package.strip(),
-        "STORAGE_IMPORTS": storage_imports,
-        "TEST_NAME": test_name.strip(),
-        "CASES": "\n".join(case_lines),
-        "CALLS": calls_code,
-        "PASS_MARKER": pass_marker,
-    }
-    rendered = PLACEHOLDER_RE.sub(lambda m: values[m.group(1)], raw)
-    leftover = PLACEHOLDER_RE.findall(rendered)
-    if leftover:
-        raise ValueError(f"Unresolved template placeholders: {leftover}")
-    return rendered
+    """根据展开后的差分行列表渲染整数/字节流差分 Go 测试源码。"""
+    case_lines = [
+        f'\t\t{{name: "{f"{case_id}-{length}B" if seeds <= 1 else f"{case_id}-{length}B-s{seed}"}", scenario: "{scenario}", length: {length}, seed: {seed}}},'
+        for case_id, scenario, length, seed in rows
+    ]
+    return _render_template(
+        DIFF_TEMPLATE,
+        {
+            "PACKAGE": package.strip(),
+            "STORAGE_IMPORTS": storage_imports,
+            "TEST_NAME": test_name.strip(),
+            "CASES": "\n".join(case_lines),
+            "CALLS": calls_code,
+            "PASS_MARKER": pass_marker,
+        },
+        "Differential template",
+    )
 
 
 def cmd_render_diff(args: argparse.Namespace) -> int:
+    """执行 `render-diff` 子命令：自检阶梯覆盖满足 `--diff-mode` 后输出差分测试源码。"""
     cases_doc = json.loads(Path(args.cases).read_text(encoding="utf-8"))
     suites = {str(s.get("family")): s for s in cases_doc.get("suites") or []}
     if args.family not in suites:
@@ -1371,13 +1252,7 @@ def cmd_render_diff(args: argparse.Namespace) -> int:
     else:
         raise ValueError("Pass --reference and --actual with --storage-mode, or pass --calls")
     rendered = render_diff_source(
-        args.package,
-        args.test_name,
-        rows,
-        calls_code,
-        storage_imports,
-        _trailing_newline(args.pass_marker),
-        args.seeds,
+        args.package, args.test_name, rows, calls_code, storage_imports, _trailing_newline(args.pass_marker), args.seeds
     )
     manifest = f"$WORK_DIR/build/verify/{args.test_name}_diff_manifest.json"
     sys.stderr.write(f"go_verify_gate: diff rows {len(rows)}, sizes {recorded}\n")
@@ -1385,16 +1260,126 @@ def cmd_render_diff(args: argparse.Namespace) -> int:
         f"go_verify_gate: run KP_DIFF_MANIFEST={manifest} go test -run '^{args.test_name}$' -count=1, then pass "
         f"--diff-manifest {manifest} --diff-mode {args.diff_mode} to pkg --stage full\n"
     )
-    if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(rendered, encoding="utf-8")
-        print(str(args.out))
-    else:
-        sys.stdout.write(rendered)
-    return 0
+    return _emit_rendered(rendered, args.out)
+
+
+def _empty_target_report(
+    tid: str,
+    pkg_spec: str,
+    status: str,
+    *,
+    has_benchmarks: bool = False,
+    candidate_benchmarks: Optional[List[str]] = None,
+    covering_benchmarks: Optional[List[str]] = None,
+    include_coverage_lists: bool = True,
+) -> Dict[str, Any]:
+    """构造未采样或采样跳过/失败时的目标默认 profile 报告记录。"""
+    rec: Dict[str, Any] = {
+        "target_id": tid,
+        "pkg": pkg_spec,
+        "has_benchmarks": has_benchmarks,
+        "covered": False,
+        "profile_status": status,
+        "cpu_pct": 0.0,
+    }
+    if candidate_benchmarks is not None:
+        rec["candidate_benchmarks"] = list(candidate_benchmarks)
+    rec["covering_benchmarks"] = list(covering_benchmarks or [])
+    if include_coverage_lists:
+        rec["covered_fallback_files"] = []
+        rec["matched_pprof_funcs"] = []
+    return rec
+
+
+def _score_profile_targets(
+    pkg_spec: str,
+    pkg_targets: List[Dict[str, Any]],
+    selected_benches: List[str],
+    per_t: Dict[str, List[str]],
+    prof_passed: bool,
+    cov_stats: Dict[str, Tuple[int, int]],
+    pprof_rows: List[Dict[str, Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """结合覆盖率与 pprof 热点为单个包内的各汇编目标计算覆盖状态与 CPU 占比。"""
+    pkg_norm = pkg_spec.lstrip("./")
+    results: Dict[str, Dict[str, Any]] = {}
+    for t in pkg_targets:
+        tid = str(t.get("path", ""))
+        fb_files = list(t.get("go_fallback_files") or [])
+        base_stem = re.sub(r"_(?:amd64|asm)$", "", Path(tid).stem)
+
+        covered_fbs: List[str] = []
+        for cov_path, (hit_stmts, _) in cov_stats.items():
+            if hit_stmts <= 0:
+                continue
+            bname = Path(cov_path).name
+            if bname in fb_files or (base_stem and base_stem in bname and not bname.endswith("_test.go")):
+                covered_fbs.append(bname)
+
+        raw_sources = [base_stem] + [str(s).lstrip("·") for s in (t.get("text_symbols") or [])]
+        t_toks = _expand_tokens([tok for s in raw_sources for tok in extract_semantic_tokens(s)])
+        matched_funcs: List[Dict[str, Any]] = []
+        for row in pprof_rows:
+            fn_full = row["func"]
+            if pkg_norm and pkg_norm != "." and pkg_norm not in fn_full:
+                continue
+            fn_short = fn_full.rsplit("/", 1)[-1]
+            if t_toks & _expand_tokens(extract_semantic_tokens(fn_short)):
+                matched_funcs.append(row)
+
+        cpu_pct = round(min(100.0, max((r["cum_pct"] for r in matched_funcs), default=0.0)), 2)
+        is_covered = bool(prof_passed and (covered_fbs or matched_funcs))
+        results[tid] = {
+            "target_id": tid,
+            "pkg": pkg_spec,
+            "has_benchmarks": True,
+            "covered": is_covered,
+            "profile_status": "covered" if is_covered else "unprofiled-zero-coverage",
+            "cpu_pct": cpu_pct,
+            "covering_benchmarks": selected_benches if is_covered else per_t.get(tid, []),
+            "covered_fallback_files": sorted(set(covered_fbs)),
+            "matched_pprof_funcs": matched_funcs[:10],
+        }
+    return results
+
+
+def _build_static_skip_profile(
+    by_pkg: Dict[str, List[Dict[str, Any]]],
+    total_actionable: int,
+    min_targets: int,
+    max_benches: int,
+) -> Dict[str, Any]:
+    """当项目目标数较少或仅涉及单包时跳过真实采样，仅返回静态基准匹配清单。"""
+    pkg_reports: Dict[str, Any] = {}
+    target_reports: Dict[str, Any] = {}
+    for pkg_spec, pkg_targets in sorted(by_pkg.items()):
+        all_benches = sorted({b for t in pkg_targets for b in (t.get("pkg_benchmarks") or [])})
+        sel, per_t = select_covering_benchmarks(pkg_targets, all_benches)
+        if max_benches > 0 and len(sel) > max_benches:
+            sel = sel[:max_benches]
+        pkg_reports[pkg_spec] = {"status": "static-rank-skipped", "benchmarks_total": len(all_benches), "selected_benchmarks": sel}
+        for t in pkg_targets:
+            tid = str(t.get("path", ""))
+            cand_benches = list(per_t.get(tid, []))
+            if max_benches > 0 and len(cand_benches) > max_benches:
+                cand_benches = cand_benches[:max_benches]
+            target_reports[tid] = _empty_target_report(
+                tid, pkg_spec, "static-rank-skipped",
+                has_benchmarks=bool(all_benches), candidate_benchmarks=cand_benches,
+                covering_benchmarks=cand_benches, include_coverage_lists=False,
+            )
+    return {
+        "schema_version": 1,
+        "dry_run": False,
+        "profile_skipped": True,
+        "skip_reason": f"total_actionable={total_actionable} (< {min_targets}) or packages={len(by_pkg)} (<= 1); skipped bench sampling (pass --force to run)",
+        "packages": pkg_reports,
+        "targets": target_reports,
+    }
 
 
 def cmd_profile(args: argparse.Namespace) -> int:
+    """执行 `profile` 子命令：按包筛选基准并采集 coverprofile 与 cpuprofile 热点。"""
     project_root = args.project_root.resolve()
     work_dir = args.work_dir.resolve()
     preflight = json.loads(args.preflight.read_text(encoding="utf-8"))
@@ -1403,157 +1388,58 @@ def cmd_profile(args: argparse.Namespace) -> int:
 
     by_pkg: Dict[str, List[Dict[str, Any]]] = {}
     for f in asm_files:
-        if f.get("arch") != "amd64" or f.get("has_sibling_arm64"):
-            continue
-        if f.get("kernel_kind") == "hw-probe":
+        if f.get("arch") != "amd64" or f.get("has_sibling_arm64") or f.get("kernel_kind") == "hw-probe":
             continue
         rel = str(f.get("path", ""))
-        pkg_rel = Path(rel).parent.as_posix() if "/" in rel else "."
-        pkg_spec = normalize_pkg_spec(pkg_rel)
+        pkg_spec = normalize_pkg_spec(Path(rel).parent.as_posix() if "/" in rel else ".")
         if pkg_filter and pkg_spec not in pkg_filter:
             continue
         by_pkg.setdefault(pkg_spec, []).append(f)
 
     out_path = args.out or (work_dir / "reports" / "profile_coverage.json")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-
     prof_dir = work_dir / "build" / "profile"
     prof_dir.mkdir(parents=True, exist_ok=True)
     env = build_go_env(work_dir, "linux", "arm64")
 
-    pkg_reports: Dict[str, Any] = {}
-    target_reports: Dict[str, Any] = {}
     total_actionable = sum(len(v) for v in by_pkg.values())
     min_targets = max(1, int(getattr(args, "min_targets", 4)))
     max_benches = max(0, int(getattr(args, "max_benches", 6)))
-    force_prof = bool(getattr(args, "force", False))
-    skip_small = (not force_prof) and (not args.dry_run) and (total_actionable < min_targets or len(by_pkg) <= 1)
-
-    if skip_small:
-        skip_reason = f"total_actionable={total_actionable} (< {min_targets}) or packages={len(by_pkg)} (<= 1); skipped bench sampling (pass --force to run)"
-        for pkg_spec, pkg_targets in sorted(by_pkg.items()):
-            all_benches = sorted({b for t in pkg_targets for b in (t.get("pkg_benchmarks") or [])})
-            sel, per_t = select_covering_benchmarks(pkg_targets, all_benches)
-            if max_benches > 0 and len(sel) > max_benches:
-                sel = sel[:max_benches]
-            pkg_reports[pkg_spec] = {
-                "status": "static-rank-skipped",
-                "benchmarks_total": len(all_benches),
-                "selected_benchmarks": sel,
-            }
-            for t in pkg_targets:
-                tid = str(t.get("path", ""))
-                cand_benches = list(per_t.get(tid, []))
-                if max_benches > 0 and len(cand_benches) > max_benches:
-                    cand_benches = cand_benches[:max_benches]
-                target_reports[tid] = {
-                    "target_id": tid,
-                    "pkg": pkg_spec,
-                    "has_benchmarks": bool(all_benches),
-                    "covered": False,
-                    "profile_status": "static-rank-skipped",
-                    "cpu_pct": 0.0,
-                    "candidate_benchmarks": cand_benches,
-                    "covering_benchmarks": cand_benches,
-                }
-        report = {
-            "schema_version": 1,
-            "dry_run": False,
-            "profile_skipped": True,
-            "skip_reason": skip_reason,
-            "packages": pkg_reports,
-            "targets": target_reports,
-        }
+    if (not getattr(args, "force", False)) and (not args.dry_run) and (total_actionable < min_targets or len(by_pkg) <= 1):
+        report = _build_static_skip_profile(by_pkg, total_actionable, min_targets, max_benches)
         out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
 
+    pkg_reports: Dict[str, Any] = {}
+    target_reports: Dict[str, Any] = {}
     for pkg_spec, pkg_targets in sorted(by_pkg.items()):
         if args.dry_run:
             all_benches = sorted({b for t in pkg_targets for b in (t.get("pkg_benchmarks") or [])})
             sel, per_t = select_covering_benchmarks(pkg_targets, all_benches)
-            pkg_reports[pkg_spec] = {
-                "dry_run": True,
-                "benchmarks_total": len(all_benches),
-                "selected_benchmarks": sel,
-            }
+            pkg_reports[pkg_spec] = {"dry_run": True, "benchmarks_total": len(all_benches), "selected_benchmarks": sel}
             for t in pkg_targets:
                 tid = str(t.get("path", ""))
-                target_reports[tid] = {
-                    "target_id": tid,
-                    "pkg": pkg_spec,
-                    "has_benchmarks": bool(all_benches),
-                    "covered": False,
-                    "profile_status": "dry-run" if all_benches else "unprofiled-no-benchmarks",
-                    "cpu_pct": 0.0,
-                    "candidate_benchmarks": per_t.get(tid, []),
-                    "covering_benchmarks": [],
-                }
+                target_reports[tid] = _empty_target_report(
+                    tid, pkg_spec, "dry-run" if all_benches else "unprofiled-no-benchmarks",
+                    has_benchmarks=bool(all_benches), candidate_benchmarks=per_t.get(tid, []),
+                    include_coverage_lists=False,
+                )
             continue
 
         list_step = run_step(
-            f"list_bench_{slugify(pkg_spec)}",
-            [args.go, "test", "-list", "^Benchmark", pkg_spec],
-            project_root,
-            env,
-            min(60, args.timeout_sec),
+            f"list_bench_{slugify(pkg_spec)}", [args.go, "test", "-list", "^Benchmark", pkg_spec],
+            project_root, env, min(60, args.timeout_sec), tail_chars=10**9,
         )
-        all_benches = [
-            ln.strip() for ln in list_step.get("output_tail", "").splitlines()
-            if ln.strip().startswith("Benchmark")
-        ]
-        if not list_step["passed"]:
-            pkg_reports[pkg_spec] = {
-                "benchmarks_total": 0,
-                "selected_benchmarks": [],
-                "status": "error-list-failed",
-                "error_tail": list_step.get("output_tail", ""),
-            }
+        all_benches = [ln.strip() for ln in list_step.get("output_tail", "").splitlines() if ln.strip().startswith("Benchmark")]
+        if not list_step["passed"] or not all_benches:
+            status = "error-list-failed" if not list_step["passed"] else "unprofiled-no-benchmarks"
+            pkg_reports[pkg_spec] = {"benchmarks_total": 0, "selected_benchmarks": [], "status": status}
+            if not list_step["passed"]:
+                pkg_reports[pkg_spec]["error_tail"] = list_step.get("output_tail", "")
             for t in pkg_targets:
                 tid = str(t.get("path", ""))
-                target_reports[tid] = {
-                    "target_id": tid,
-                    "pkg": pkg_spec,
-                    "has_benchmarks": False,
-                    "covered": False,
-                    "profile_status": "error-list-failed",
-                    "cpu_pct": 0.0,
-                    "covering_benchmarks": [],
-                    "covered_fallback_files": [],
-                    "matched_pprof_funcs": [],
-                }
-            continue
-
-        # Re-read without 1500-char tail limit if benchmark list is large
-        if len(list_step.get("output_tail", "")) >= 1400:
-            full_list = subprocess.run(
-                [args.go, "test", "-list", "^Benchmark", pkg_spec],
-                cwd=str(project_root), env=env, capture_output=True, text=True, check=False,
-            )
-            all_benches = [
-                ln.strip() for ln in (full_list.stdout or "").splitlines()
-                if ln.strip().startswith("Benchmark")
-            ]
-
-        if not all_benches:
-            pkg_reports[pkg_spec] = {
-                "benchmarks_total": 0,
-                "selected_benchmarks": [],
-                "status": "unprofiled-no-benchmarks",
-            }
-            for t in pkg_targets:
-                tid = str(t.get("path", ""))
-                target_reports[tid] = {
-                    "target_id": tid,
-                    "pkg": pkg_spec,
-                    "has_benchmarks": False,
-                    "covered": False,
-                    "profile_status": "unprofiled-no-benchmarks",
-                    "cpu_pct": 0.0,
-                    "covering_benchmarks": [],
-                    "covered_fallback_files": [],
-                    "matched_pprof_funcs": [],
-                }
+                target_reports[tid] = _empty_target_report(tid, pkg_spec, status)
             continue
 
         selected_benches, per_t = select_covering_benchmarks(pkg_targets, all_benches)
@@ -1564,159 +1450,36 @@ def cmd_profile(args: argparse.Namespace) -> int:
         cpu_file = prof_dir / f"{slugify(pkg_spec)}.cpu.pprof"
         prof_step = run_step(
             f"profile_{slugify(pkg_spec)}",
-            [
-                args.go, "test", "-run", "^$", "-bench", bench_regex,
-                "-benchtime", args.benchtime, "-count=1",
-                "-coverprofile", str(cov_file), "-cpuprofile", str(cpu_file),
-                pkg_spec,
-            ],
-            project_root,
-            env,
-            args.timeout_sec,
+            [args.go, "test", "-run", "^$", "-bench", bench_regex, "-benchtime", args.benchtime, "-count=1",
+             "-coverprofile", str(cov_file), "-cpuprofile", str(cpu_file), pkg_spec],
+            project_root, env, args.timeout_sec,
         )
-
         cov_stats = parse_coverprofile(cov_file.read_text(encoding="utf-8", errors="ignore")) if cov_file.is_file() else {}
         pprof_rows: List[Dict[str, Any]] = []
         if cpu_file.is_file():
-            pp = subprocess.run(
-                [args.go, "tool", "pprof", "-top", "-nodecount=120", str(cpu_file)],
-                cwd=str(project_root), env=env, capture_output=True, text=True, check=False,
-            )
-            if pp.returncode == 0:
-                pprof_rows = parse_pprof_top(pp.stdout)
-
+            try:
+                pp = subprocess.run(
+                    [args.go, "tool", "pprof", "-top", "-nodecount=120", str(cpu_file)],
+                    cwd=str(project_root), env=env, capture_output=True, text=True, check=False, timeout=60,
+                )
+                if pp.returncode == 0:
+                    pprof_rows = parse_pprof_top(pp.stdout)
+            except subprocess.TimeoutExpired:
+                pass
         pkg_reports[pkg_spec] = {
-            "benchmarks_total": len(all_benches),
-            "selected_benchmarks": selected_benches,
-            "bench_passed": prof_step["passed"],
-            "elapsed_s": prof_step["elapsed_s"],
-            "pprof_samples": len(pprof_rows),
+            "benchmarks_total": len(all_benches), "selected_benchmarks": selected_benches,
+            "bench_passed": prof_step["passed"], "elapsed_s": prof_step["elapsed_s"], "pprof_samples": len(pprof_rows),
         }
+        target_reports.update(_score_profile_targets(pkg_spec, pkg_targets, selected_benches, per_t, prof_step["passed"], cov_stats, pprof_rows))
 
-        pkg_norm = pkg_spec.lstrip("./")
-        for t in pkg_targets:
-            tid = str(t.get("path", ""))
-            fb_files = list(t.get("go_fallback_files") or [])
-            stem = Path(tid).stem
-            base_stem = re.sub(r"_(?:amd64|asm)$", "", stem)
-
-            covered_fbs: List[str] = []
-            for cov_path, (hit_stmts, _) in cov_stats.items():
-                if hit_stmts <= 0:
-                    continue
-                bname = Path(cov_path).name
-                if bname in fb_files or (base_stem and base_stem in bname and not bname.endswith("_test.go")):
-                    covered_fbs.append(bname)
-
-            raw_sources = [base_stem] + [str(s).lstrip("·") for s in (t.get("text_symbols") or [])]
-            t_toks = _expand_tokens([tok for s in raw_sources for tok in extract_semantic_tokens(s)])
-            matched_funcs: List[Dict[str, Any]] = []
-            for row in pprof_rows:
-                fn_full = row["func"]
-                if pkg_norm and pkg_norm != "." and pkg_norm not in fn_full:
-                    continue
-                fn_short = fn_full.rsplit("/", 1)[-1]
-                fn_toks = _expand_tokens(extract_semantic_tokens(fn_short))
-                if t_toks & fn_toks:
-                    matched_funcs.append(row)
-
-            cpu_pct = round(
-                min(100.0, max((r["cum_pct"] for r in matched_funcs), default=0.0)),
-                2,
-            )
-            is_covered = bool(prof_step["passed"] and (covered_fbs or matched_funcs))
-            target_reports[tid] = {
-                "target_id": tid,
-                "pkg": pkg_spec,
-                "has_benchmarks": True,
-                "covered": is_covered,
-                "profile_status": "covered" if is_covered else "unprofiled-zero-coverage",
-                "cpu_pct": cpu_pct,
-                "covering_benchmarks": selected_benches if is_covered else per_t.get(tid, []),
-                "covered_fallback_files": sorted(set(covered_fbs)),
-                "matched_pprof_funcs": matched_funcs[:10],
-            }
-
-    report = {
-        "schema_version": 1,
-        "dry_run": bool(args.dry_run),
-        "packages": pkg_reports,
-        "targets": target_reports,
-    }
+    report = {"schema_version": 1, "dry_run": bool(args.dry_run), "packages": pkg_reports, "targets": target_reports}
     out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    sub = ap.add_subparsers(dest="cmd", required=True)
-
-    p_pkg = sub.add_parser("pkg", help="阶段 4 single-package orthogonal verification gate")
-    p_pkg.add_argument("--project-root", required=True, type=Path)
-    p_pkg.add_argument("--work-dir", required=True, type=Path)
-    p_pkg.add_argument("--pkg", required=True, help="Relative single Go package path (no ./...)")
-    p_pkg.add_argument("--stage", choices=["quick", "fast", "full"], default="quick", help="quick: build/nm/-short sanity (default); fast: build/vet/nm/-short; full: full orthogonal gate")
-    p_pkg.add_argument("--test-run", help="Optional -run regex for Go test step")
-    p_pkg.add_argument("--preflight", type=Path, help="Optional preflight.json to auto-detect negative tags")
-    p_pkg.add_argument("--neg-tag", action="append", default=[], help="Additional negative fallback tag (repeatable)")
-    p_pkg.add_argument(
-        "--asm-file",
-        action="append",
-        default=[],
-        type=Path,
-        help="Generated *_arm64.s to inspect dual build tags & nm symbols (repeatable)",
-    )
-    p_pkg.add_argument("--expect-symbol", action="append", default=[], help="Expected symbol in go tool nm (repeatable)")
-    p_pkg.add_argument("--go", default="go")
-    p_pkg.add_argument("--timeout-sec", type=int, default=180)
-    p_pkg.add_argument(
-        "--diff-manifest",
-        type=Path,
-        help="Optional differential size-ladder manifest (written via KP_DIFF_MANIFEST)",
-    )
-    p_pkg.add_argument(
-        "--diff-mode",
-        choices=["stream", "fixed-size", "float-ulp"],
-        default="stream",
-        help="stream requires <=64B, [64KB,1MiB), >=1MiB; fixed-size allows non-streaming kernels with >=8 passed cases; float-ulp verifies ULP tolerance",
-    )
-    p_pkg.add_argument(
-        "--reuse-receipt",
-        type=Path,
-        help="Reuse a passed same-package gate receipt when it matches pkg, freshness, and covers all --asm-file entries",
-    )
-    p_pkg.add_argument("--out", type=Path, help="Receipt JSON output path")
-    p_pkg.add_argument("--dry-run", action="store_true", help="Emit planned commands without running go")
-
-    p_repo = sub.add_parser("repo", help="阶段 5 full-repo once-per-migration orthogonal regression gate")
-    p_repo.add_argument("--project-root", required=True, type=Path)
-    p_repo.add_argument("--work-dir", required=True, type=Path)
-    p_repo.add_argument("--preflight", type=Path)
-    p_repo.add_argument("--neg-tag", action="append", default=[])
-    p_repo.add_argument("--all-neg-tests", action="store_true", help="Run full-repo -short tests on all neg tags instead of primary tag + build/vet on all")
-    p_repo.add_argument("--go", default="go")
-    p_repo.add_argument("--compat-go", type=Path, help="Optional older Go binary (auto-detected from preflight if omitted)")
-    p_repo.add_argument("--no-compat-go", action="store_true", help="Disable auto-detected compat_go step")
-    p_repo.add_argument("--parallel", type=int, help="Override memory-safe go test -p concurrency")
-    p_repo.add_argument("--timeout-sec", type=int, default=900)
-    p_repo.add_argument("--out", type=Path, help="Receipt JSON output path")
-    p_repo.add_argument("--dry-run", action="store_true")
-
-    p_prof = sub.add_parser("profile", help="阶段 4 functional-surface-covering benchmark profiler with coverage guard")
-    p_prof.add_argument("--project-root", required=True, type=Path)
-    p_prof.add_argument("--work-dir", required=True, type=Path)
-    p_prof.add_argument("--preflight", required=True, type=Path)
-    p_prof.add_argument("--pkg", action="append", default=[], help="Optional relative package filter (repeatable)")
-    p_prof.add_argument("--go", default="go")
-    p_prof.add_argument("--benchtime", default="100ms")
-    p_prof.add_argument("--min-targets", type=int, default=4, help="Skip benchmark profiling below this actionable target count unless --force")
-    p_prof.add_argument("--max-benches", type=int, default=6, help="Max benchmarks executed per package during profile (0 disables cap)")
-    p_prof.add_argument("--force", action="store_true", help="Always execute benchmark profiling regardless of target/package count")
-    p_prof.add_argument("--timeout-sec", type=int, default=120)
-    p_prof.add_argument("--out", type=Path)
-    p_prof.add_argument("--dry-run", action="store_true")
-
+def _add_render_subparsers(sub: Any) -> None:
+    """注册 `render-guard` / `render-bench` / `render-float-diff` / `render-diff` 四个模板渲染子命令。"""
     p_guard = sub.add_parser("render-guard", help="Render PROT_NONE trailing guard-page Go test from asset template")
     p_guard.add_argument("--package", required=True)
     p_guard.add_argument("--test-name", required=True)
@@ -1763,7 +1526,65 @@ def main() -> int:
     p_diff.add_argument("--diff-mode", choices=["stream", "fixed-size"], default="stream", help="Ladder the rows must satisfy")
     p_diff.add_argument("--out", type=Path)
 
-    args = ap.parse_args()
+
+def _build_parser() -> argparse.ArgumentParser:
+    """构建验证门禁工具的命令行参数解析器。"""
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_pkg = sub.add_parser("pkg", help="阶段 4 single-package orthogonal verification gate")
+    p_pkg.add_argument("--project-root", required=True, type=Path)
+    p_pkg.add_argument("--work-dir", required=True, type=Path)
+    p_pkg.add_argument("--pkg", required=True, help="Relative single Go package path (no ./...)")
+    p_pkg.add_argument("--stage", choices=["quick", "fast", "full"], default="quick", help="quick: build/nm/-short sanity (default); fast: build/vet/nm/-short; full: full orthogonal gate")
+    p_pkg.add_argument("--test-run", help="Optional -run regex for Go test step")
+    p_pkg.add_argument("--preflight", type=Path, help="Optional preflight.json to auto-detect negative tags")
+    p_pkg.add_argument("--neg-tag", action="append", default=[], help="Additional negative fallback tag (repeatable)")
+    p_pkg.add_argument("--asm-file", action="append", default=[], type=Path, help="Generated *_arm64.s to inspect dual build tags & nm symbols (repeatable)")
+    p_pkg.add_argument("--expect-symbol", action="append", default=[], help="Expected symbol in go tool nm (repeatable)")
+    p_pkg.add_argument("--go", default="go")
+    p_pkg.add_argument("--timeout-sec", type=int, default=180)
+    p_pkg.add_argument("--diff-manifest", type=Path, help="Optional differential size-ladder manifest (written via KP_DIFF_MANIFEST)")
+    p_pkg.add_argument("--diff-mode", choices=["stream", "fixed-size", "float-ulp"], default="stream", help="stream requires <=64B, [64KB,1MiB), >=1MiB; fixed-size allows non-streaming kernels with >=8 passed cases; float-ulp verifies ULP tolerance")
+    p_pkg.add_argument("--reuse-receipt", type=Path, help="Reuse a passed same-package gate receipt when it matches pkg, freshness, and covers all --asm-file entries")
+    p_pkg.add_argument("--out", type=Path, help="Receipt JSON output path")
+    p_pkg.add_argument("--dry-run", action="store_true", help="Emit planned commands without running go")
+
+    p_repo = sub.add_parser("repo", help="阶段 5 full-repo once-per-migration orthogonal regression gate")
+    p_repo.add_argument("--project-root", required=True, type=Path)
+    p_repo.add_argument("--work-dir", required=True, type=Path)
+    p_repo.add_argument("--preflight", type=Path)
+    p_repo.add_argument("--neg-tag", action="append", default=[])
+    p_repo.add_argument("--all-neg-tests", action="store_true", help="Run full-repo -short tests on all neg tags instead of primary tag + build/vet on all")
+    p_repo.add_argument("--go", default="go")
+    p_repo.add_argument("--compat-go", type=Path, help="Optional older Go binary (auto-detected from preflight if omitted)")
+    p_repo.add_argument("--no-compat-go", action="store_true", help="Disable auto-detected compat_go step")
+    p_repo.add_argument("--parallel", type=int, help="Override memory-safe go test -p concurrency")
+    p_repo.add_argument("--timeout-sec", type=int, default=900)
+    p_repo.add_argument("--out", type=Path, help="Receipt JSON output path")
+    p_repo.add_argument("--dry-run", action="store_true")
+
+    p_prof = sub.add_parser("profile", help="阶段 4 functional-surface-covering benchmark profiler with coverage guard")
+    p_prof.add_argument("--project-root", required=True, type=Path)
+    p_prof.add_argument("--work-dir", required=True, type=Path)
+    p_prof.add_argument("--preflight", required=True, type=Path)
+    p_prof.add_argument("--pkg", action="append", default=[], help="Optional relative package filter (repeatable)")
+    p_prof.add_argument("--go", default="go")
+    p_prof.add_argument("--benchtime", default="100ms")
+    p_prof.add_argument("--min-targets", type=int, default=4, help="Skip benchmark profiling below this actionable target count unless --force")
+    p_prof.add_argument("--max-benches", type=int, default=6, help="Max benchmarks executed per package during profile (0 disables cap)")
+    p_prof.add_argument("--force", action="store_true", help="Always execute benchmark profiling regardless of target/package count")
+    p_prof.add_argument("--timeout-sec", type=int, default=120)
+    p_prof.add_argument("--out", type=Path)
+    p_prof.add_argument("--dry-run", action="store_true")
+
+    _add_render_subparsers(sub)
+    return ap
+
+
+def main() -> int:
+    """命令行入口：分发到对应验证或渲染子命令，出错时写 stderr 并返回退出码 2。"""
+    args = _build_parser().parse_args()
     try:
         handlers = {
             "pkg": cmd_pkg,

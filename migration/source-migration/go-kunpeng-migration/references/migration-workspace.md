@@ -1,6 +1,6 @@
 # 原始源码隔离与补丁交付
 
-全部 6 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在工作副本 `PROJECT_ROOT="$WORK_DIR/source"` 内执行。将该约束传给任何委托工具（如独立 C/C++ 委托）。
+全部 6 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在工作副本 `PROJECT_ROOT="$WORK_DIR/source/$(basename "$SOURCE_ROOT")"` 内执行（副本保留源码目录名，`PROJECT_ROOT` 的目录名即真实项目名）。将该约束传给任何委托工具（如独立 C/C++ 委托）。
 
 ## 初始化与续跑
 
@@ -9,7 +9,7 @@
 ```bash
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" init \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
-export PROJECT_ROOT="$WORK_DIR/source"
+export PROJECT_ROOT="$WORK_DIR/source/$(basename "$SOURCE_ROOT")"
 mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}
 ```
 
@@ -37,7 +37,7 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}
 
 ## 包级检查点
 
-阶段 4 由单 Agent 直接在 `PROJECT_ROOT="$WORK_DIR/source"` 内按包串行推进，每完成一包在副本内做一次本地 git commit 作为回退检查点。ABBA 候选树由 `plan9_verify_entries.py scaffold` 建在 `$WORK_DIR/build/verify/abba/<pkg_slug>/trees/` 并保持只读。
+阶段 4 由单 Agent 直接在 `PROJECT_ROOT="$WORK_DIR/source/<源码目录名>"` 内按包串行推进，每完成一包在副本内做一次本地 git commit 作为回退检查点。ABBA 候选树由 `plan9_verify_entries.py scaffold` 建在 `$WORK_DIR/build/verify/abba/<pkg_slug>/trees/` 并保持只读。
 
 ## 校验与导出（阶段 6）
 
@@ -49,6 +49,8 @@ python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch \
 ```
 
 脚本先校验原始源码的路径、权限和内容摘要，并联动 `state_manager.py` 的门禁校验（迁移目标须全部完成，最终交付严禁使用 `--allow-partial`），再从工作副本起始快照生成 `$WORK_DIR/reports/migration.patch` 并检验可干净应用。二进制变动写入 `binary_files.txt`，子仓库改动单独归档。
+
+`build/csrc` 存在且含文件时，`patch` 同时把 freestanding C 源导出到 `reports/csrc/` 并写 `reports/csrc_manifest.json`（文件哈希、batch 清单与再生命令）。c2plan9 内核的 C 不在工作副本里，没有这份清单就无法从交付补丁复现 `*_arm64.s`；存在 c2plan9 入口时，阶段 5 门禁要求 `build/csrc` 有 C 源或清单非空，阶段 6 闭合前必须有非空清单。
 
 `--allow-partial` 需显式设置 `KUNPENG_MIGRATION_ALLOW_PARTIAL=1` 才生效，并在 `migration_state.json` 记 `partial_bypass`；带该记录时 `state_manager.py phase --phase 6 --event end` 会拒绝闭合。重新执行不带该参数的 `render` 与 `patch` 且门禁通过后，记录自动清除。
 

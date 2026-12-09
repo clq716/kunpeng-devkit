@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "id": "xxhash32-sum32",
+  "aliases": [
+    "xxhash32-sum"
+  ],
+  "title": "xxhash32-sum32",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/xxhash32-sum32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "xxhash32-sum32",
+    "seed": 0,
+    "streaming": false,
+    "note": "one-call zero-seed XXH32 over a byte slice; 32-bit prime family (0x9E3779B1/0x85EBCA77/0xC2B2AE3D/0x27D4EB2F/0x165667B1), 16-byte stripes, rol 1/7/12/18 merge, avalanche shifts 15/13/16; distinct algorithm from the 64-bit sibling operator and never shares its primes"
+  },
+  "go_sig": "func Sum32XXH32(p []byte) uint32",
+  "match_rules": {
+    "require_magic_or_name_tokens": [
+      "checksumzero",
+      "xxh32",
+      "xxhash32",
+      "xxhsum32"
+    ],
+    "magic_constants": {
+      "0x9E3779B1": "xxHash32-prime1",
+      "0x85EBCA77": "xxHash32-prime2",
+      "0xC2B2AE3D": "xxHash32-prime3",
+      "0x27D4EB2F": "xxHash32-prime4",
+      "0x165667B1": "xxHash32-prime5"
+    },
+    "magic_constant_substrings": [
+      "2654435761",
+      "2246822519",
+      "9E3779B1"
+    ],
+    "fn_name_tokens_or_suffix": {
+      "tokens": [
+        "checksumzero",
+        "sum32",
+        "xxh32",
+        "xxhash32"
+      ],
+      "suffixes": [
+        "sum"
+      ]
+    },
+    "exclude_fn_tokens": [
+      "sum64",
+      "block",
+      "writeblocks",
+      "xxhash64"
+    ],
+    "exclude_name_tokens": [
+      "xxhash64",
+      "sum64"
+    ],
+    "priority": 125,
+    "name_tokens": [
+      "checksumzero",
+      "xxh32",
+      "xxhash32",
+      "xxhsum32"
+    ]
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=3",
+      "len=4",
+      "len=15",
+      "len=16",
+      "len=17",
+      "len=31",
+      "len=63",
+      "unaligned-1B",
+      "known-answer-empty-0x02CC5D05",
+      "known-answer-abc-0x32D153FF",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

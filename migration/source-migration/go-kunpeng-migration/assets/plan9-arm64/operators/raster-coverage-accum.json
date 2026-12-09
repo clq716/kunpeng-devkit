@@ -1,0 +1,62 @@
+{
+ "schema_version": 1,
+ "id": "raster-coverage-accum",
+ "aliases": [
+  "span-accum",
+  "coverage-accum"
+ ],
+ "title": "Fold signed span coverage deltas into a saturated 8-bit coverage buffer",
+ "domain": "numeric-vector",
+ "family": "kernel",
+ "optimization_status": "implemented",
+ "optimization_ref": "optimizations/kernels/raster-coverage-accum",
+ "playbook_ref": null,
+ "semantic_contract": {
+  "operation": "coverage-accum-wrap-scale: for each element j in [0,w), running 32-bit two's-complement wrap sum c += src[j], then dst[j] = uint8(min(uint32(abs(c)) >> 12, 255)); the shift is logical and equals 2*phi-8 for phi fractional fixed-point bits (default phi=10)",
+  "element_bits": 8,
+  "bounds": "noop-unless-dlen-and-slen-ge-w",
+  "effects": "writes-dst-first-w-bytes"
+ },
+ "go_sig": "func RasterCoverageAccum(dst []uint8, src []int32, w int)",
+ "match_rules": {
+  "name_tokens": [
+   "accumulatesimd",
+   "accumulatecoverage",
+   "coverageaccum",
+   "spanaccum",
+   "rasteraccum",
+   "accumulateraster"
+  ],
+  "exclude_name_tokens": [
+   "havesse",
+   "haveavx",
+   "haveavx2",
+   "prefixsum",
+   "deltadecode",
+   "cumulativesumu32",
+   "cpuarchlevel"
+  ],
+  "priority": 105
+ },
+ "test_contract": {
+  "differential_oracle": "pure-go-or-reference",
+  "edge_cases": [
+   "len=0",
+   "len=1",
+   "w=0",
+   "w=1",
+   "w=15",
+   "w=16",
+   "w=17-tail-1",
+   "i32-wraparound-then-abs",
+   "negative-running-sum-abs-scale",
+   "clamp-255-min",
+   "dst-shorter-than-src-noop",
+   "unaligned-1B",
+   "guard-page-4KB"
+  ],
+  "guard_page_sensitive": true,
+  "float_ulp_tolerance": null
+ },
+ "uses_atoms": []
+}

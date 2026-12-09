@@ -1,0 +1,41 @@
+{
+ "schema_version": 1,
+ "asset_id": "pixel-vfilter-taps",
+ "type": "kernel",
+ "id": "pixel-vfilter-taps",
+ "operator_id": "pixel-vfilter-taps",
+ "entry_scalar": "kp_vfilter_taps_scalar",
+ "entry_neon": "kp_vfilter_taps_neon",
+ "go_signature": "func verticalNEON(mid []int16, src []byte, stride int, w []int16, taps int, n16 int)",
+ "go_sig": "func verticalNEON(mid []int16, src []byte, stride int, w []int16, taps int, n16 int)",
+ "default_tier": "neon",
+ "default_tier_order": [
+  "scalar",
+  "neon"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": [],
+   "no_vectorize": true
+  },
+  "neon": {
+   "src": "neon.c",
+   "march": "armv8-a+simd",
+   "requires": []
+  }
+ },
+ "uses_atoms": [],
+ "notes": [
+  "vertical multi-tap resample filter, u8 rows to int16 intermediate, 16 pixels per iteration",
+  "rounding = +0x200 arithmetic shift right 10 equals SQRSHRN#10 for the documented operand bound",
+  "explicit int16 clamp equals SQRSHRN saturation; with taps <= 64 and |w| <= ~1024 the shift-bound saturate is the only clamp needed (max |acc| = 64*1024*255 = 16711680 < 2^24 stays inside int32)",
+  "both tiers return n (the number of 16-pixel column blocks, the n16 contract of the source)"
+ ],
+ "anti_patterns": [
+  "do-not-reload-the-broadcast-weight-per-column: one weight broadcast per tap covers all 16 lanes of the block, per-column reloads multiply weight traffic by 16",
+  "do-not-use-the-unsigned-rounding-shift-uqshrun-on-the-accumulator: weights may be negative so the accumulator can go negative and the unsigned form collapses it to zero",
+  "do-not-narrow-without-rounding: plain SQSHRN drops the +0x200 bias and shifts the whole output half a step low versus the reference SQRSHRN"
+ ]
+}

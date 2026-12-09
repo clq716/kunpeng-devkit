@@ -1,0 +1,33 @@
+{
+ "schema_version": 1,
+ "id": "mlkem-ntt-mulacc",
+ "operator_id": "mlkem-ntt-mulacc",
+ "go_sig": "func internalNTTMulAccBaseNEON(acc []int32, lhs []int32, rhs []int32)",
+ "default_tier": "scalar",
+ "default_tier_order": [
+  "scalar"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": []
+  }
+ },
+ "uses_atoms": [],
+ "anti_patterns": [
+  "do-not-mix-mlkem-q-3329-constants-into-mldsa-code-or-the-reverse: the two schemes use different Montgomery radii (2^16 vs 2^32) and different qNegInv (3327 vs 4236238847); a wrong constant is a silent domain error that still lands in [0, wrong-q) and passes shape checks",
+  "do-not-skip-the-keygen-domain-conversion: the keygen accumulator holds standard-domain NTT values, so each delta must pass through MontMul(delta, rr=1353) before accumulating; the plain mulacc keeps everything in the Montgomery domain and must not add the rr factor",
+  "do-not-fold-the-gamma-pairing-into-a-plain-pointwise-multiply: ML-KEM NTT elements are degree-2 paired, out[2i] needs MontMul(MontMul(a1,b1), gammasMontgomery[i]) and out[2i+1] is the cross term a0*b1+a1*b0; treating the buffer as 256 independent lanes corrupts every even coefficient",
+  "do-not-skip-the-per-sum-reduction: each pairwise sum and each acc update must be reduced into [0, q) exactly once; skipping the reduction overflows the 16-bit Montgomery range in downstream layers"
+ ],
+ "notes": [
+  "scalar-only tier; entries kp_mlkem_ntt_mulacc_base_scalar, kp_mlkem_ntt_mul_base_scalar and kp_mlkem_ntt_mulacckg_base_scalar, all int32_t buffers with values in [0, q)",
+  "canonical n = 256 coefficients per nttElement (128 degree-2 pairs); kernels stay generic over the n parameter and require n even",
+  "NEON quad-lane pointwise with precomputed Montgomery zetas documented in the playbook: the source asm walks 8x int16 lanes per iteration against an interleaved [Mont(1), gamma_mont] constant table and re-interleaves even/odd sums with VADDP plus VZIP1",
+  "keygen variant difference pinned from the source asm: identical delta pipeline, then one extra MontMul(delta, rr=1353=R^2 mod q) per lane converts the delta from the Montgomery domain to the standard domain because the keygen accumulator starts from the standard-domain error polynomial",
+  "precondition: acc/out entries reduced in [0, q) before the call; null pointers or odd n are caller errors, negative n is a no-op",
+  "gate contract uses the mulacc entry; mul and keygen variants are static helpers in the same translation unit (keygen converts each delta to the standard domain via MontMul(delta, rr=1353) before accumulating)"
+ ],
+ "compiler": "c2plan9"
+}

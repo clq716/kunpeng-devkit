@@ -252,6 +252,18 @@
       "signature": "uint64_t kp_bitset_and_popcount_sve(const uint8_t *a, const uint8_t *b, int64_t n)",
       "tier": "sve",
       "guard_page_safe": true
+    },
+    {
+      "name": "kp_vsadd_i16_scalar",
+      "signature": "void kp_vsadd_i16_scalar(int16_t *dst, const int16_t *src, int64_t n)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_vsadd_i16_neon",
+      "signature": "void kp_vsadd_i16_neon(int16_t *dst, const int16_t *src, int64_t n)",
+      "tier": "neon",
+      "guard_page_safe": true
     }
   ]
 }

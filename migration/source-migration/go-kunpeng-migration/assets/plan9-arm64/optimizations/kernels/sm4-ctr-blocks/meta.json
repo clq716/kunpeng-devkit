@@ -1,0 +1,33 @@
+{
+ "schema_version": 1,
+ "id": "sm4-ctr-blocks",
+ "operator_id": "sm4-ctr-blocks",
+ "go_sig": "func ctrBlocks1Asm(xk []uint32, dst []byte, src []byte, ivlo uint64, ivhi uint64) int64",
+ "default_tier": "scalar",
+ "default_tier_order": [
+  "scalar"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": []
+  }
+ },
+ "uses_atoms": [],
+ "anti_patterns": [
+  "do-not-increment-the-counter-with-little-endian-limb-semantics: ivlo/ivhi are the low/high limbs of a 128-bit big-endian counter, block bytes are BE64(ivhi) || BE64(ivlo); writing ivlo first as LE bytes corrupts the counter block",
+  "do-not-encrypt-both-blocks2-halves-with-the-same-counter-block: the second half must use the incremented counter",
+  "do-not-apply-round-keys-in-reverse-order-for-this-entry: xk holds the 32 encryption round keys and rk[0] feeds round 0; reversal belongs to the decryption direction",
+  "do-not-add-an-sve-tier-without-920b-abba-evidence: the NEON reference relies on 128-bit table lookups and the SM4 crypto extension, neither of which maps to a wider SVE form without new measurements"
+ ],
+ "notes": [
+  "scalar-only tier; entries kp_sm4_ctr_blocks1_scalar (returns 16) and kp_sm4_ctr_blocks2_scalar (returns 32)",
+  "counter layout pinned from the source asm: ivhi is the high limb (BE64 of IV bytes 0..7), ivlo is the low limb (BE64 of IV bytes 8..15); the counter block byte string is BE64(ivhi) followed by BE64(ivlo); the asm builds it with two VMOV general-to-vector lane stores plus VREV64 lane reversal before the SM4 rounds",
+  "increment between blocks2 halves: ivlo += 1 with Go uint64 wraparound, carry into ivhi (the asm uses ADDS/ADC on the two limbs)",
+  "the source arm64 NEON form uses a VTBL nibble-table S-box (two affine half-tables around an AESE step) with 4/8-block transpose pipelining; the sm4ni form uses SM4E extension instructions; both are reference implementations documented in the playbook, not a compilable requirement of this tier",
+  "precondition: xk points to 32 encryption round keys in natural order; null xk or short src/dst are caller errors and are not guarded",
+  "scalar.c exposes the canonical blocks1 entry; the 2-block continuation is a static helper in the same translation unit with identical round/counter semantics"
+ ],
+ "compiler": "c2plan9"
+}

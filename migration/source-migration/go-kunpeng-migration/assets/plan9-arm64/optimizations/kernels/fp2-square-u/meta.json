@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "fp2-square-u",
+  "operator_id": "fp2-square-u",
+  "go_sig": "func Fp2SquareU(c, a, p, w []uint64, p0inv uint64)",
+  "default_tier": "scalar",
+  "default_tier_order": [
+    "scalar"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    }
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-claim-plain-square-stems-unary-square-belongs-to-the-parallel-fp2-square-asset",
+    "do-not-fold-the-u-scaling-into-a-post-multiply-of-one-coordinate-only-the-coordinate-assignment-changes",
+    "do-not-swap-coordinate-destinations-square-assigns-2xy-to-x-squareu-assigns-y2-2x2-to-x-and-minus-4xy-to-y",
+    "do-not-derive-2p-scratch-via-modular-double-plain-add-chain-only",
+    "do-not-feed-semi-reduced-intermediates-straight-into-negate",
+    "do-not-skip-final-canonical-reduction-before-modular-double",
+    "do-not-alias-c-with-a-p-or-scratch-w",
+    "do-not-hardcode-a-fixed-limb-prime-keep-n-and-p0inv-parameterized",
+    "do-not-vectorize-serial-carry-chain",
+    "do-not-branch-on-secret-values-keep-corrections-masked",
+    "do-not-heap-allocate-in-field-hot-path-caller-owns-buffers",
+    "do-not-reference-global-modulus-symbols-pass-p-as-parameter",
+    "store-slot-macro-typos-corrupt-one-coordinate-silently",
+    "register-bank-mismatch-in-subtract-from-zero-idiom-track-result-bank",
+    "single-canonical-build-tag-gates-assembly-path"
+  ],
+  "compiler": "c2plan9"
+}

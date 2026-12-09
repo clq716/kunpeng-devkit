@@ -1,6 +1,6 @@
 # SVE 内核编写与优化要点（VLA + `c2plan9.py`）
 
-> 适用范围：通过 freestanding C（`<arm_sve.h>` ACLE）+ `scripts/c2plan9.py --march armv8-a+sve` 编写或调优 SVE 候选时按需读取。
+> 适用范围：通过 freestanding C（`<arm_sve.h>` ACLE）编写、排查或调优 SVE 源码时按需读取：`scripts/c2plan9.py --march armv8-a+sve` 的常规候选，以及 Sonic Native 专有链的配套 SVE 源码。
 > 阶段 4 按算子先验直出单一档位；本篇的多候选同场对比只在阶段 5 ABBA 出现退化后进行。
 
 ## 1. VLA 与向量宽度约束
@@ -28,6 +28,24 @@
   1. `brka`（break-after）包含首个匹配 lane，位置为 `cntp - 1`；`brkb`（break-before）不含首匹配，位置为 `cntp`，两者相差 1。
   2. 空窗口保护：窗口内无匹配时 `brka` 输出全窗口 `true`，必须先用 `cntp` 对原始匹配谓词判空再求 `brka`。
   3. 反向搜索用 `rev` 反转整个 `VL` 内的元素顺序时，窗口判空仍用原窗口谓词，后续 `brka` 与 `cntp` 必须使用 `ptrue` 作为 governing 谓词，不能直接沿用窗口谓词。
+- 谓词转位掩码（`movemask` 类写法的 SVE 等价）：
+  1. 权重选择用 `svsel` 取 0/1、`svmul` 乘权重，禁止用按位 AND：`b ∈ {0,1}` 与 `w = 2^k` 相与时只有 `k=0` 的权重能存活（`b` 只有 bit 0；8 字节加权和得 `0x01`，期望 `0x0d`）。谓词寄存器之间的 `svand_b_z` / `svorr_b_z` / `svnot_b_z` 不受此限。
+  2. 分组窗口从 0 锚定：`svwhilelt_*_u64(op1, op2)` 激活 lane `[0, op2-op1)`，`op1` 只减少激活数量，不偏移窗口；`svwhilelt_b8(j, j + 8)` 恒为 lane `[0, 8)`，取不到 `[j, j+8)`。
+  3. 指针已按 `off` 前进时，用 `svwhilelt_b8(0, step)` 配合结果左移 `off` 位；`svwhilelt_b8(off, off + step)` 语义等价，但容易被误读成窗口 `[off, off+step)`，不要这样写。
+
+  ```c
+  svbool_t all = svptrue_b8();
+  svuint8_t b = svsel_u8(p, svdup_u8(1), svdup_u8(0));        /* 每个 lane 都有定义 */
+  svuint8_t w = svreinterpret_u8_u64(svdup_u64(0x8040201008040201ULL));
+  uint64_t m = 0;
+  for (uint64_t j = 0; j < 32; j += 8) {
+      svbool_t gj = svand_b_z(all, svwhilelt_b8(0, j + 8), svnot_b_z(all, svwhilelt_b8(0, j)));
+      m |= (uint64_t)svaddv_u8(gj, svmul_u8_x(all, b, w)) << j;
+  }
+  ```
+
+- 结果归因：SVE 结果与预期不符时，先写标量参考算出期望值，再怀疑工具链或硬件。例如 `a={1,0,1,1}`、`b[i]=1<<(i%8)` 做按位 AND 的正确结果是 `1 0 0 0 0 0 0 0`（`1 & 4 = 0`），把乘法的结果 `1 0 4 8` 当成 AND 的期望，就会把自己的语义错误诊成编译器误编译或硬件解码问题。
+- 误编译判据：语义错误在 `-O0`、`-O1`、`-O2`、`-O3` 四档的输出逐字相同；优化器误编译通常不会四档全同。
 
 ## 4. 参考资料
 
