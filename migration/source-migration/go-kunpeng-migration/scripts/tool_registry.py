@@ -37,6 +37,7 @@ KEYS: Dict[str, Tuple[str, str]] = {
     "asm2arm_tool": ("exe", "asm2arm_tool binary (Sonic Native only)"),
     "asm2arm_link_ld": ("file", "scripts/link.ld shipped with asm2arm_tool (Sonic Native only)"),
     "asm2arm_repo": ("text", "repository holding tools/asm2arm_tool (Sonic Native only)"),
+    "asm2arm_branch": ("text", "branch of the asm2arm repository (Sonic Native only)"),
     "custom_llvm_url": ("text", "repository of the custom LLVM19 (Sonic Native only)"),
     "custom_llvm_branch": ("text", "branch of the custom LLVM19 (Sonic Native only)"),
     "custom_llvm_commit": ("text", "commit of the custom LLVM19 (Sonic Native only)"),

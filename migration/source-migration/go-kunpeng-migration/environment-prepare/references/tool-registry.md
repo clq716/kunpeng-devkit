@@ -4,7 +4,7 @@
 
 ## 1. 一台机器一份登记表
 
-登记表固定为 `/opt/kunpeng-migration/manifest.json`，每次改动前自动留 `manifest.json.bak-<时间戳>`。工具本体统一放在 `/opt/kunpeng-migration/tools/` 下：`tools/go<版本>/`、`tools/ai-migration/`、`tools/benchstat/`、`tools/bazel-<版本>/`；若项目仅涉及 Sonic Native 才需 `custom-llvm-install/` 与 `asm2arm_tool/`。已有安装可以留在原处，登记绝对路径即可。
+登记表固定为 `/opt/kunpeng-migration/manifest.json`，每次改动前自动留 `manifest.json.bak-<时间戳>`。工具本体统一放在 `/opt/kunpeng-migration/tools/` 下：`tools/go<版本>/`、`tools/ai-migration/`、`tools/benchstat/`、`tools/bazel-<版本>/`；仅 Sonic Native 项目另需 `tools/asm2arm_tool/`（默认从 `https://gitcode.com/clq716/sonic.git` 稀疏克隆 `tools/asm2arm_tool`）与可选的 `tools/custom-llvm-install/`。已有安装可以留在原处，登记绝对路径即可。
 
 阶段 1 由 `scripts/tool_installer.py` 按 `preflight.json` 的缺失项自动安装并调用 `scripts/tool_registry.py` 登记，一台机器一次、后续任务直接复用。自动安装覆盖不到或失败的项，按本页手动补装后登记。
 
@@ -19,7 +19,7 @@
 | `go_extra` | 上述形式的列表 | 其他版本，兼容版构建从中选择 |
 | `clang` | 可执行文件或安装根目录 | 系统 Clang，供 `c2plan9.py` 交叉编译并转化 ARM64 Plan 9 `.s` |
 | `custom_llvm_clang`、`asm2arm_tool`、`asm2arm_link_ld` | 可执行文件、可执行文件、`link.ld` | 仅 Sonic Native 专有链使用 |
-| `asm2arm_repo`、`custom_llvm_url`、`custom_llvm_branch`、`custom_llvm_commit`、`asm2arm_commit` | 仓库与 commit | 仅 Sonic Native 专有链记录构建来源 |
+| `asm2arm_repo`、`asm2arm_branch`、`custom_llvm_url`、`custom_llvm_branch`、`custom_llvm_commit`、`asm2arm_commit` | 仓库、分支与 commit | 仅 Sonic Native 专有链记录构建来源 |
 | `ai_migration`、`benchstat` | 可执行文件 | AI Migration Tool 源码迁移扫描、基准对比 |
 | `objdump`、`readelf` | 可执行文件 | ELF 检查（`c2plan9.py` 优先用内置 reader 或 `objdump`） |
 
@@ -31,7 +31,7 @@
 | 构建 `plan9-cfg` 的 Go | `--build-go`/`--go` → 登记表 `go_cpg`、`go`、`go_extra` → `preflight.json` 的 `go_cpg` 与 `go_installations` → `PATH` |
 | 系统 `clang` | 登记表 `clang` → `PATH` → `/usr/bin/clang` → `/opt/kunpeng-migration/tools/clang/bin/clang` → `/opt/kunpeng-migration/llvm-19/bin/clang` |
 | `objdump`、`benchstat` | 登记表 → `PATH`（含 `llvm-objdump` / `/opt/kunpeng-migration/tools/benchstat/benchstat`） |
-| 定制 LLVM19、`asm2arm_tool`、`link.ld`（仅 Sonic Native） | 命令行参数 → `build/asm2arm_toolchain.json` → 登记表 → `/opt/kunpeng-migration` → `PATH` |
+| 定制 LLVM19、`asm2arm_tool`、`link.ld`（仅 Sonic Native） | 命令行参数 → `build/asm2arm_toolchain.json` → 登记表 → `/opt/kunpeng-migration/tools` → `/opt/kunpeng-migration` → `PATH` |
 | AI Migration Tool | 登记表 → `/opt/kunpeng-migration/tools/ai-migration/ai-migration`、`/opt/kunpeng-migration/tools/DevKit-AI-Migration-Tool-Linux-Kunpeng/ai-migration` → `PATH` |
 | readelf | 登记表 → `PATH`（`llvm-readelf` 备选） |
 

@@ -3,7 +3,7 @@
   "notes": [
     "路线到工具的单一事实源：阶段 1 的判定（blocker 与待确认项）、tool_installer.py 的安装计划与环境报告的呈现都读这份清单。",
     "tools 里是 tool-sources.json 的工具 id；go_cpg 映射到 go 工具链，build_tool 按项目主构建系统解析为 bazel/blade/make。",
-    "manual 是不自动安装、需要用户提供信息或由阶段 3 决策的项（同级 cpp Skill、Sonic Native 仓库地址、目标机 SVE VL）。",
+    "manual 是不自动安装、需要用户提供信息或由阶段 3 决策的项（同级 cpp Skill、Custom LLVM19 仓库地址、目标机 SVE VL）。asm2arm_tool 源码有默认仓库 https://gitcode.com/clq716/sonic.git，由 asm2arm_build.py setup 克隆到统一工具目录并执行 scripts/build_tool.sh 装依赖。",
     "baseline 永不裁剪；Plan 9 工具的判定条件是「存在可迁移 amd64 .s」，不随 track 变化，generator 路线下同仓手写 .s 仍需 clang 与 go_cpg。"
   ],
   "baseline": {
@@ -56,7 +56,7 @@
       "label": "Sonic Native 生成器路线",
       "status": "candidate",
       "tools": [],
-      "manual": ["asm2arm_toolchain", "sve_vl"],
+      "manual": ["custom_llvm_repo", "sve_vl"],
       "blockers": ["missing_asm2arm_toolchain", "missing_sve_vl"],
       "decision": "generator_route",
       "decision_blocker": "generator_route_choice"
