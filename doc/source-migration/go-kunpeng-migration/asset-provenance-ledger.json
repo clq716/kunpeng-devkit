@@ -2,7 +2,7 @@
   "schema_version": 1,
   "target_skill": "go-kunpeng-migration",
   "created_at": "2026-12-08T09:57:40Z",
-  "updated_at": "2026-12-09T12:18:39Z",
+  "updated_at": "2026-12-09T12:54:11Z",
   "last_920b_audit": {
     "verified_at": "2026-12-08T11:55:36Z",
     "arch": "arm64",
@@ -997,6 +997,90 @@
           "variant_triage": "single_source",
           "recorded_at": "2026-12-09T12:18:39Z",
           "summary": "Cluster convertrgba family: RGBA 8-bit pixel block to float64 quad conversion with byte order preserved, dst[4i+j] = float64(uint32(src[4i+j]) * 257) for j = 0..3, n = min(len(src), len(dst))/4 pixels. Channel order is copied as-is, so RGBA, BGRA and non-premultiplied NRGBA byte streams share the identical byte computation and only the caller's channel interpretation differs (the same source file ships convertNRGBA as a twin of convertRGBA). The kernel is pure generic numeric math with no image-library struct binding: only dst pointer+len and src pointer+len enter. The amd64 mother pairs VPMOVZXBD (4 bytes to 4 dwords in one instruction) with VPMULLD by the broadcast 257 constant and VCVTDQ2PD direct dword-pair-to-f64-pair conversion in a 2-pixel unrolled loop; the arm64 mother compensates two ISA deltas with named-form workarounds: multi-level VUXTL/VUXTL2 widening replaces the single PMOVZXBD, the (b<<8)+b multiply-free expansion replaces vector MUL (no plan9 named form and no 257 immediate), and u32-to-f64 conversion goes through a lossless f32 intermediate (UCVTF .4S then FCVTL/FCVTL2) because base NEON lacks a direct vector u32/i32-to-f64 convert; both vector converts also lack plan9 named forms and need WORD encodings in hand asm, recorded in csv row L01. Semantics staged as numeric-vector kernel pixel-rgba-f64: scalar no_vectorize tier as differential oracle, neon default tier processing 4 pixels (16 bytes) per iteration through the same widening chain in intrinsics form. No sve tier: store-bound sequential stream with no predication evidence; adding one requires dual-target clean compile plus 920B ABBA. Routing is stem-only at priority 110 (convertrgba/convertnrgba/rgbaf64/rgbatof64/rgbaexpand plus convertbgra family) with excludes for the gray-broadcast sibling (gray), color transforms (ycbcr/cmyk/palette), 16-bit variants (rgba64/nrgba64) and the outer resampling framework (scale/resize/premultiply); the gray sibling staging carries mirrored excludes so the pair is bidirectionally mutually exclusive. Git history carries one perf-evolution commit introducing the AVX2/NEON imagecodec kernels; no revert warnings."
+        }
+      ]
+    },
+    "klauspost-cpuidlib": {
+      "project_id": "klauspost-cpuidlib",
+      "display_name": "klauspost-cpuidlib",
+      "go_module": "github.com/klauspost/cpuid/v2",
+      "git_rev": "6cac0f2",
+      "mode": "arm64-only",
+      "first_seen_at": "2026-12-09T12:29:41Z",
+      "last_updated_at": "2026-12-09T12:29:41Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-122940-223c10",
+          "asset_key": "atom:sve-vl-read",
+          "asset_id": "sve-vl-read",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T12:29:41Z",
+          "summary": "Family func getVectorLength() (vl, pl uint64) carries the SVE vector/predicate length read idiom: byte-identical raw WORD encodings in both scanned projects (only the legacy frame-flag spelling 7 versus NOSPLIT differs, hence variant_triage param_only merged into one asset). The block decodes to mov x2, #0 / addvl x2, x2, #1 / lsl x2, x2, #3 yielding SVE vector length in bits, plus the addpl #1 twin yielding predicate register length in bits (PL = VL/8); semantics cross-checked against the ARM instruction reference (ADDVL scales by vector bytes, ADDPL by predicate bytes) and consistent with upstream's own 'lengths in bits' contract. Encodings reproduced byte-for-byte by clang -target=aarch64 -march=armv8-a+sve, and Go 1.26.10's cmd/internal/obj/arm64 still has no ADDVL/ADDPL/RDVL mnemonics, so raw WORD emission is load-bearing knowledge. Distilled as a single isa-mapping delta row (prefix I, row I01, the only unclaimed single-letter prefix) instead of a kernel: it is a fixed 3-instruction x2 sequence returning scalars, not a data-loop kernel, so the four-layer standard maps it to the instruction-mapping layer. Dual-end comparison is meaningful: amd64 SIMD width is a compile-time property baked into instruction shapes (no runtime query exists; CPUID probes features, not widths), while arm64 920B SVE width is runtime state that gates kernel dispatch and loop strides. The idiom is freestanding: no Go runtime state, no TLS, no private struct offsets, and upstream uses it exactly as a dispatch guard (SVE path enabled only when vl == 256). Not bound to a runtime detection framework at the asm level, so the runtime-binding skip rule does not apply. No existing master row covers vector-length query (no ADDVL/ADDPL/RDVL mention anywhere in the 470-row master table)."
+        }
+      ]
+    },
+    "highwayhash": {
+      "project_id": "highwayhash",
+      "display_name": "highwayhash",
+      "go_module": "github.com/minio/highwayhash",
+      "git_rev": "070ab1a",
+      "mode": "arm64-only",
+      "first_seen_at": "2026-12-09T12:29:41Z",
+      "last_updated_at": "2026-12-09T12:29:41Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-122940-223c10",
+          "asset_key": "atom:sve-vl-read",
+          "asset_id": "sve-vl-read",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T12:29:41Z",
+          "summary": "Family func getVectorLength() (vl, pl uint64) carries the SVE vector/predicate length read idiom: byte-identical raw WORD encodings in both scanned projects (only the legacy frame-flag spelling 7 versus NOSPLIT differs, hence variant_triage param_only merged into one asset). The block decodes to mov x2, #0 / addvl x2, x2, #1 / lsl x2, x2, #3 yielding SVE vector length in bits, plus the addpl #1 twin yielding predicate register length in bits (PL = VL/8); semantics cross-checked against the ARM instruction reference (ADDVL scales by vector bytes, ADDPL by predicate bytes) and consistent with upstream's own 'lengths in bits' contract. Encodings reproduced byte-for-byte by clang -target=aarch64 -march=armv8-a+sve, and Go 1.26.10's cmd/internal/obj/arm64 still has no ADDVL/ADDPL/RDVL mnemonics, so raw WORD emission is load-bearing knowledge. Distilled as a single isa-mapping delta row (prefix I, row I01, the only unclaimed single-letter prefix) instead of a kernel: it is a fixed 3-instruction x2 sequence returning scalars, not a data-loop kernel, so the four-layer standard maps it to the instruction-mapping layer. Dual-end comparison is meaningful: amd64 SIMD width is a compile-time property baked into instruction shapes (no runtime query exists; CPUID probes features, not widths), while arm64 920B SVE width is runtime state that gates kernel dispatch and loop strides. The idiom is freestanding: no Go runtime state, no TLS, no private struct offsets, and upstream uses it exactly as a dispatch guard (SVE path enabled only when vl == 256). Not bound to a runtime detection framework at the asm level, so the runtime-binding skip rule does not apply. No existing master row covers vector-length query (no ADDVL/ADDPL/RDVL mention anywhere in the 470-row master table)."
+        }
+      ]
+    },
+    "vitess": {
+      "project_id": "vitess",
+      "display_name": "vitess",
+      "go_module": "vitess.io/vitess",
+      "git_rev": "",
+      "mode": "dual-arch-exemplar",
+      "first_seen_at": "2026-12-09T12:54:11Z",
+      "last_updated_at": "2026-12-09T12:54:11Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-125411-b31eda",
+          "asset_key": "atom:mem-cas128",
+          "asset_id": "mem-cas128",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T12:54:11Z",
+          "summary": "Family func compareAndSwapUint128_(addr *unsafe.Pointer, oldp unsafe.Pointer, oldu uint64, newp unsafe.Pointer, newu uint64) (swapped bool) is a genuine dual-arch 128-bit compare-and-swap idiom, the exact evidence the master table demands before unlocking rows C39/C90. amd64: load expected pair into RDX:RAX and replacement pair into RCX:RBX, LOCK CMPXCHG16B (R8), SETEQ the boolean. arm64: stage old pair (R0,R1), new pair (R2,R3), save the expected pair into (R6,R7), single CASPALD (R0, R1), (R2, R3), (R5), then re-derive success by CMP R0, R6 / CCMP EQ, R1, R7 against the saved pair and CSET EQ, because the instruction writes the previous memory pair back into the compare registers on both success and failure (the same return-old convention rows C95/C96 standardize for single words). Not bound to any runtime ABI: the package is a plain leaf package over *unsafe.Pointer with NOSPLIT leaf frames, no TLS, no runtime internal state, so the runtime-binding skip rule does not apply. The staged single-word CAS asset explicitly scoped 128-bit double-word CAS out of its contract, and the existing operator only declares widths [32,64], so no existing asset covers this. The exemplar's own history validates the ordering column: the arm64 side originally used the relaxed paired encoding and was later moved to acquire-release CASPALD to match the x86 LOCK baseline, exactly the ordering mismatch row C90 warns about for Go's relaxed CASPD encoding. Distilled as an isa-mapping delta row (row C101, parent C39, level E) instead of a kernel or primitive: it is a fixed 1-4 instruction equivalence plus a two-instruction flag re-derivation, not a data-loop kernel; and a mem_ops primitive is deliberately not staged because a baseline armv8-a fallback would need LDP/LDAXP+STLXP, whose paired atomicity the architecture does not guarantee (rows C39/C90 keep that route at U until a blessed mechanism exists), which would fail the dual-profile freestanding compile contract for primitives."
+        }
+      ]
+    },
+    "lz4-pierrec": {
+      "project_id": "lz4-pierrec",
+      "display_name": "lz4-pierrec",
+      "go_module": "github.com/pierrec/lz4/v4",
+      "git_rev": "",
+      "mode": "dual-arch-exemplar",
+      "first_seen_at": "2026-12-09T12:54:11Z",
+      "last_updated_at": "2026-12-09T12:54:11Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-125411-b31eda",
+          "asset_key": "operator:xxhash32-sum32",
+          "asset_id": "xxhash32-sum32",
+          "asset_kind": "operator",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T12:54:11Z",
+          "summary": "Family func ChecksumZero(input []byte) uint32 is a complete hand-written dual-arch one-call seed-0 XXH32: amd64 walks 16-byte stripes with a ROUND macro and IMUL3L/ROLL tails, arm64 uses post-index MOVWU.P loads with MADDW fused rounds, RORW rotates and shares one register between h and v1 (v1 is dead when h is computed); both sides pin the 68-byte stripe loop on a 64-byte boundary with PCALIGN $64 after upstream measured 4-5% of frame decode lost to a 3-cache-line-straddling placement (and a 1.7x slowdown on the amd64 side after an unrelated function shifted the pure-Go loop). This is a real computation asset, not a stub and not a memory-zeroing checksum: the target library only carries the 64-bit sibling operators (xxhash64, xxhash64-sum64 keyed on 64-bit primes 0x9E3779B185EBCA87-family and 32-byte stripes), while XXH32 is a distinct algorithm with its own 32-bit prime family, 16-byte stripes, rol 1/7/12/18 merge and avalanche shifts 15/13/16, so neither existing operator covers it and no match_rule token collides (their xxhash excludes already keep xxhash-named probes away from the sum/xor family; the 32-bit primes 0x9E3779B1 et al. are absent from all 64-bit keyed operators; net-internet-checksum uses compound tokens internetsum/ipchecksum/rfc1071 at priority 75, far below this rule set). Upstream motivates reuse: the frame layer checksums every content byte with this function, costing ~22% of frame decompression on arm64 before the assembly landed. Staged as an independent kernel operator (not an atom, not a skeleton): one freestanding C99 scalar.c mirroring the verified arm64 schedule under the four-layer standard (basic integer + slice signature, no GC pointers, differential oracle against the published XXH32 reference vectors). Streaming update(v, buf, input) stays out of scope; the one-call form is the shape the 64-bit siblings already standardize on."
         }
       ]
     }
@@ -6507,6 +6591,87 @@
       "variant_triage": "baseline",
       "batches": [],
       "arm64_920b": null
+    },
+    "atom:sve-vl-read": {
+      "asset_key": "atom:sve-vl-read",
+      "kind": "atom",
+      "id": "sve-vl-read",
+      "domain": "abi",
+      "origin_projects": [
+        "klauspost-cpuidlib",
+        "highwayhash"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "param_only",
+      "batches": [
+        "batch-20261209-122940-223c10"
+      ],
+      "arm64_920b": null
+    },
+    "kernel:xxhash32-sum32": {
+      "asset_key": "kernel:xxhash32-sum32",
+      "kind": "kernel",
+      "id": "xxhash32-sum32",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "atom:mem-cas128": {
+      "asset_key": "atom:mem-cas128",
+      "kind": "atom",
+      "id": "mem-cas128",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "vitess"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-125411-b31eda"
+      ],
+      "arm64_920b": null
+    },
+    "operator:xxhash32-sum32": {
+      "asset_key": "operator:xxhash32-sum32",
+      "kind": "operator",
+      "id": "xxhash32-sum32",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "lz4-pierrec"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-125411-b31eda"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T12:53:57Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 258.08,
+              "16384": 4879.26,
+              "64": 14.91
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.008,
+              "16384": 1.004,
+              "64": 1.036
+            }
+          }
+        ]
+      }
     }
   },
   "batches": [
@@ -7088,6 +7253,45 @@
             "circl"
           ],
           "variant_triage": "param_only"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-122940-223c10",
+      "promoted_at": "2026-12-09T12:29:41Z",
+      "item_count": 1,
+      "items": [
+        {
+          "asset_key": "atom:sve-vl-read",
+          "action": "added",
+          "projects": [
+            "klauspost-cpuidlib",
+            "highwayhash"
+          ],
+          "variant_triage": "param_only"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-125411-b31eda",
+      "promoted_at": "2026-12-09T12:54:11Z",
+      "item_count": 2,
+      "items": [
+        {
+          "asset_key": "atom:mem-cas128",
+          "action": "added",
+          "projects": [
+            "vitess"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "operator:xxhash32-sum32",
+          "action": "added",
+          "projects": [
+            "lz4-pierrec"
+          ],
+          "variant_triage": "single_source"
         }
       ]
     }
