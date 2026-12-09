@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "mldsa-ntt-base",
+  "aliases": [],
+  "title": "ML-DSA (FIPS 204) forward and inverse number-theoretic transform over a degree-256 polynomial modulo q = 8380417: eight Cooley-Tukey stages consume Montgomery-form zetas zetas_mont[k] = zeta_k * 2^32 mod q (k = 1..255, increasing) with butterfly t = mulMont(zeta, f[i+len]), f[i+len] = f[i] - t reduced, f[i] = f[i] + t reduced; eight Gentleman-Sande stages walk the negated table qminus_mont[k] = q - zetas_mont[k] (k = 255 down to 1) with even' = even + odd reduced, odd' = mulSubMont(zeta, even, odd), and a final Montgomery multiply of every coefficient by 41978 = (256^-1 mod q) * (2^32)^2 mod q keeps the output in the Montgomery domain; every product reduces through the FIPS 204 Algorithm 49 idiom t = lo32(a*b) * 4236238847 (which is -q^-1 mod 2^32), result = (a*b + t*q) >> 32 with one conditional subtract of q",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/mldsa-ntt-base",
+  "playbook_ref": "optimizations/playbooks/mldsa-ntt-base.md",
+  "semantic_contract": {
+    "operation": "mldsa-ntt-base",
+    "element_bits": 32,
+    "access": "contiguous",
+    "alias": "in-place",
+    "effects": "in-place-transform",
+    "constant_time": true,
+    "result": "forward-in-montgomery-domain-inverse-scaled-by-invdegree-montgomery"
+  },
+  "go_sig": "func internalNTT(f *ringElement); func internalInverseNTT(f *nttElement)",
+  "match_rules": {
+    "name_tokens": [
+      "internalnttbase",
+      "internalinversenttbase",
+      "nttbase",
+      "nttbutflybase",
+      "ringelementbase"
+    ],
+    "require_name_tokens": [
+      "ntt"
+    ],
+    "exclude_name_tokens": [
+      "mulacc",
+      "mulbase",
+      "matrowvec",
+      "barrett",
+      "mlkem"
+    ],
+    "magic_constants": {
+      "8380417": "mldsa-modq23-ntt",
+      "4236238847": "mldsa-qneginv-montgomery",
+      "41978": "mldsa-invdegree-montgomery",
+      "1753": "mldsa-ntt-root-of-unity"
+    },
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "reference-differential-256",
+      "roundtrip-fwd-inv",
+      "constants-q-8380417",
+      "montgomery-domain-scaling-documented",
+      "n-0-noop",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

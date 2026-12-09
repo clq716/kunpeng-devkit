@@ -2,7 +2,7 @@
   "schema_version": 1,
   "target_skill": "go-kunpeng-migration",
   "created_at": "2026-12-08T09:57:40Z",
-  "updated_at": "2026-12-09T12:54:11Z",
+  "updated_at": "2026-12-09T14:08:49Z",
   "last_920b_audit": {
     "verified_at": "2026-12-08T11:55:36Z",
     "arch": "arm64",
@@ -656,7 +656,7 @@
       "git_rev": "89d7ddf79264",
       "mode": "dual-arch-diff",
       "first_seen_at": "2026-12-09T08:33:19Z",
-      "last_updated_at": "2026-12-09T11:04:39Z",
+      "last_updated_at": "2026-12-09T14:08:49Z",
       "contributions": [
         {
           "batch_id": "batch-20261209-083319-d37a8b",
@@ -747,6 +747,36 @@
           "variant_triage": "single_source",
           "recorded_at": "2026-12-09T11:04:39Z",
           "summary": "Cluster rejuniform family: rejection-uniform sampling of field coefficients in [0, q) from a uniform byte stream, the standard lattice-expansion inner loop. Confirmed from all three sources in the exemplar: the pure-Go fallback walks the byte stream in 3-byte groups, decodes two little-endian 12-bit candidates per group (d1 = LE16@i masked to 12 bits, d2 = LE16@(i+1) shifted right 4, the two candidates sharing the middle byte), accepts each candidate only when it is strictly below the modulus q (canonical instance 3329 on a 12-bit stream), appends accepted candidates in order into a coefficient array starting at index j and returns the accepted count, re-checking the output capacity between the two candidates of one group; the amd64 asm mirrors this with an entry pre-check of both stop dimensions (output full, exact 24-byte input length fast path with block capacity eligibility j <= 240), a checked loop with CMPQ candidate, $3329 / JAE reject, MOVW scaled stores at 0(DI)(SI*2) and INCQ, and a straight-line 8-group block decoding 16 candidates through MOVL 4-byte windows split with ANDQ $0xFFF and SHRQ $12; the arm64 asm mirrors it with BGE/BHS branch forms, a UBFX ladder over 64-bit windows, an EXTR splice for the field crossing the 64-bit boundary, non-zero-lsb UBFX continuation reads on the next window, and a STORE_REJ_COEFF macro for the conditional 16-bit store. The output side is abstracted per the outer_codec_or_struct rule: the source writes into a private ring-coefficient struct element, so the kernel takes (out []uint16, outlen, start) and returns the accepted count, never embedding the private layout. The threshold q enters as a uint16 parameter, so the kernel is a generic byte-stream rejection sampler parameterized in the modulus while keeping the 12-bit field layout of the mother (other field widths such as 4-bit eta-range samplers or binomial samplers are different extraction kernels, not parameter tweaks). Zero new primitives: the kernel needs only <stdint.h>. Upstream git history carries hazard_count=4 and has_revert_warning=true, all distilled into kernel anti_patterns and isa-mapping rows G01/G02: (1) an FEAT_RDM instruction (SQRDMLAH) in a sibling kernel trapped SIGILL on ARMv8.0 cores (Cortex-A53/A57/A72/A73 class single-board and cloud parts) until runtime dispatch was added, so any vector sibling must gate extensions at runtime; (2) a hand-encoded literal-WORD NEON opcode typo (wrong VADDV encoding) consumed one fix commit and then a full rollback, and the rolled-back rewrite of the encode path was never re-landed, so the rollback route must not be re-walked; (3) doubling candidates-per-iteration in a decode kernel left the loop trip count at 32 where 16 was required, a shipping bug fixed by rescaling the iteration count together with the shape change; (4) a VDUP into a live NEON register required reallocation to V26 to fix a register conflict. match_rules are mutually exclusive in both directions: this cluster claims exactly the rej-uniform word stems (rejuniform, rejectuniform, rejsample, rejectionsample and the arch-suffixed spellings) with the modulus 3329 / 0xd01 declared as a routing magic constant, and excludes the eta-range sampler stems (rejeta), binomial sampler stems (cbd), packing siblings (byteencode, bytedecode, encodeu, decodeu) and the compress/decompress transform family; a full-corpus index scan shows no other cluster and no existing operator carries any rej stem, and no existing operator declares 3329, so no existing operator loses a symbol."
+        },
+        {
+          "batch_id": "batch-20261209-140848-ac9364",
+          "asset_key": "kernel:mldsa-ntt-base",
+          "asset_id": "mldsa-ntt-base",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "arm64-only-reflow",
+          "recorded_at": "2026-12-09T14:08:49Z",
+          "summary": "Cluster internalnttbase family: the full forward and inverse number-theoretic transform for ML-DSA (FIPS 204) polynomials, degree 256, modulus q = 8380417. Confirmed from the source: the pure-Go reference runs eight Cooley-Tukey stages (len 128 down to 1) consuming zetas_mont[k] = zeta_k * 2^32 mod q with k = 1..255 increasing, butterfly t = mulMont(zeta, f[i+len]), f[i+len] = fieldSub(f[i], t), f[i] = fieldAdd(f[i], t); the inverse runs eight Gentleman-Sande stages walking qminus_mont[k] = q - zetas_mont[k] with k = 255 down to 1, even' = fieldAdd(even, odd), odd' = fieldMulSub(zeta, even, odd), then multiplies every coefficient by 41978 = ((256^-1 mod q) * (2^32 * 2^32 mod q)) mod q so the output stays in the Montgomery domain and inverse(forward(f)) == f * R mod q with R = 4193792. All products reduce through the FIPS 204 Algorithm 49 idiom t = lo32(a*b) * 4236238847 (-q^-1 mod 2^32), result = (a*b + t*q) >> 32 plus one conditional subtract of q, which is exact because operands below q keep intermediates below 2q. The staged arm64 asm is the internalNTTBaseNEON / internalInverseNTTBaseNEON pair, the non-FEAT_RDM twins of the SQRDMLAH kernels: each vector butterfly replaces the fused rounding multiply-accumulate with SQRDMULH plus an explicit VADD and a sign-mask VAND/VADD q correction, four coefficients per lane quad, stage len 2 packed two groups per vector via VZIP1/VZIP2 on .D2 halves and stage len 1 packed four groups via VUZP1/VUZP2 on .S4 lanes, with pre-reordered zeta blocks (reversed for the len-1 inverse stage, lane-duplicated for the len-2 stages) so one VLD1.P fetches a whole zeta vector, and the inverse closing on a 32-iteration 41978 scale loop. The kernel re-expresses the same semantics as portable scalar C over the two caller-supplied tables (zetas_mont and its negation) with the ring degree as a parameter, n = 0 and n = 1 as no-ops. match_rules are mutually exclusive in both directions: this cluster claims exactly the transform stems (internalnttbase, internalinversenttbase, nttbase, nttbutflybase, ringelementbase) gated by a required ntt token and declares the routing magic constants 8380417 / 4236238847 / 41978 / 1753, while excluding the pointwise siblings nttMulAcc (mulacc), nttMulBase (mulbase), nttMatRowVecMul (matrowvec), Barrett helpers and mlkem-namespace symbols; a registry scan shows no existing operator id or token stem collides with the claimed stems."
+        },
+        {
+          "batch_id": "batch-20261209-140848-ac9364",
+          "asset_key": "kernel:sm3-block-compress",
+          "asset_id": "sm3-block-compress",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "arm64-only-reflow",
+          "recorded_at": "2026-12-09T14:08:49Z",
+          "summary": "Cluster blocksm3ni: SM3 (GB/T 32905-2016) message block compression from gmsm internal/sm3. The pure-Go reference blockGeneric loads 16 big-endian words per 64-byte block, expands W[16..67] with W[j] = P1(W[j-16]^W[j-9]^rotl(W[j-3],15)) ^ rotl(W[j-13],7) ^ W[j-6] (P1 = x^rotl(x,15)^rotl(x,23)), and runs 64 rounds split by Tj: j<16 uses 0x79cc4519 with XOR booleans FF/GG, j>=16 uses 0x7a879d8a with majority FF and choose GG; per-round constants are pre-rotated K[j]=rotl(Tj,j mod 32); SS1 = rotl(rotl(A,12)+E+Tj,7), SS2 = SS1^rotl(A,12), TT1 = FFj+d+SS2+W'[j] with W'[j]=W[j]^W[j+4], TT2 = GGj+h+SS1+W[j], then D=C, C=rotl(B,9), B=A, A=TT1, H=G, G=rotl(F,19), F=E, E=P0(TT2) with P0 = x^rotl(x,9)^rotl(x,17); after each block h[i] ^= round state. The arm64 asm blockSM3NI(h, p, t *uint32) receives &_K[0] as the per-round t constants table and uses the ARMv8 SM3 crypto-extension (SM3SS1, SM3TT1A/SM3TT1B, SM3TT2A/SM3TT2B, SM3PARTW1/SM3PARTW2) on a 4-lane quad-block layout. That extension needs the +sm3 architecture feature, which the gate2 baseline profiles (-march=armv8-a and -march=armv8-a+crc+crypto+dotprod+sve) do not include, so this is an arm64-only reflow: the staged kernel is scalar-only and reproduces blockGeneric exactly (including the optional pre-rotated T table and the big-endian word loads), while the SM3-extension instruction path is documented in the playbook and in isa-mapping.csv rows M15-M21."
+        },
+        {
+          "batch_id": "batch-20261209-140848-ac9364",
+          "asset_key": "kernel:sm4-ctr-blocks",
+          "asset_id": "sm4-ctr-blocks",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "arm64-only-reflow",
+          "recorded_at": "2026-12-09T14:08:49Z",
+          "summary": "Cluster ctrblocks family: SM4 CTR-mode whole-block encryption entries. Each call takes 32 expanded encryption round keys, a 128-bit counter carried as two uint64 limbs (ivhi = high limb = BE64 of IV bytes 0..7, ivlo = low limb = BE64 of IV bytes 8..15), builds the counter block bytes as BE64(ivhi) || BE64(ivlo), encrypts it with the 32-round SM4 round function (bytewise S-box then L(B) = B ^ rotl(B,2) ^ rotl(B,10) ^ rotl(B,18) ^ rotl(B,24), round keys in natural order, final state words emitted in reverse order), and XORs the keystream into src to produce dst; returns 16 or 32 bytes processed. The two-block form increments the counter once between halves with Go uint64 wraparound on ivlo and carry into ivhi (ADDS/ADC on the limbs in the asm), and each block reads src fully before writing dst so inexact overlap stays safe. The exemplar has no amd64 asm for these entries, so the arm64 NEON/SM4E implementation is the only asm source: this is an arm64-only reflow, re-expressed as a scalar C kernel. The NEON TBL S-box path (nibble affine tables around AESE, byte-permute rotations, 4/8-block transpose pipelining) and the SM4E extension form are documented in the playbook as reference implementations, not compilable requirements."
         }
       ]
     },
@@ -1081,6 +1111,163 @@
           "variant_triage": "single_source",
           "recorded_at": "2026-12-09T12:54:11Z",
           "summary": "Family func ChecksumZero(input []byte) uint32 is a complete hand-written dual-arch one-call seed-0 XXH32: amd64 walks 16-byte stripes with a ROUND macro and IMUL3L/ROLL tails, arm64 uses post-index MOVWU.P loads with MADDW fused rounds, RORW rotates and shares one register between h and v1 (v1 is dead when h is computed); both sides pin the 68-byte stripe loop on a 64-byte boundary with PCALIGN $64 after upstream measured 4-5% of frame decode lost to a 3-cache-line-straddling placement (and a 1.7x slowdown on the amd64 side after an unrelated function shifted the pure-Go loop). This is a real computation asset, not a stub and not a memory-zeroing checksum: the target library only carries the 64-bit sibling operators (xxhash64, xxhash64-sum64 keyed on 64-bit primes 0x9E3779B185EBCA87-family and 32-byte stripes), while XXH32 is a distinct algorithm with its own 32-bit prime family, 16-byte stripes, rol 1/7/12/18 merge and avalanche shifts 15/13/16, so neither existing operator covers it and no match_rule token collides (their xxhash excludes already keep xxhash-named probes away from the sum/xor family; the 32-bit primes 0x9E3779B1 et al. are absent from all 64-bit keyed operators; net-internet-checksum uses compound tokens internetsum/ipchecksum/rfc1071 at priority 75, far below this rule set). Upstream motivates reuse: the frame layer checksums every content byte with this function, costing ~22% of frame decompression on arm64 before the assembly landed. Staged as an independent kernel operator (not an atom, not a skeleton): one freestanding C99 scalar.c mirroring the verified arm64 schedule under the four-layer standard (basic integer + slice signature, no GC pointers, differential oracle against the published XXH32 reference vectors). Streaming update(v, buf, input) stays out of scope; the one-call form is the shape the 64-bit siblings already standardize on."
+        }
+      ]
+    },
+    "klauspost-compress": {
+      "project_id": "klauspost-compress",
+      "display_name": "compress",
+      "go_module": "github.com/klauspost/compress",
+      "git_rev": "",
+      "mode": "re-flow",
+      "first_seen_at": "2026-12-09T14:08:49Z",
+      "last_updated_at": "2026-12-09T14:08:49Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-140848-ac9364",
+          "asset_key": "kernel:lzblock-decode",
+          "asset_id": "lzblock-decode",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T14:08:49Z",
+          "summary": ""
+        }
+      ]
+    },
+    "echod-vec": {
+      "project_id": "echod-vec",
+      "display_name": "echod vec",
+      "go_module": "github.com/HuskerMinion/techo5",
+      "git_rev": "",
+      "mode": "re-flow",
+      "first_seen_at": "2026-12-09T14:08:49Z",
+      "last_updated_at": "2026-12-09T14:08:49Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-140848-ac9364",
+          "asset_key": "kernel:pixel-hfilter8-taps",
+          "asset_id": "pixel-hfilter8-taps",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T14:08:49Z",
+          "summary": "8-tap fixed-point horizontal resampler kernel: per output index k, a gathered row of 8 signed int16 intermediate samples at start[k] is widened by a signed 16-bit weight vector into per-lane int32 products, reduced with a pairwise-add tree, rounded by adding 0x8000 before an arithmetic right shift of 16, and clamped to unsigned 8-bit 0..255. The arm64 source implements the widening multiply-add as SMULL plus SMLAL2 raw encodings, the reduction as VADDP chains, the rounding saturating shift plus narrowing as raw SQRSHRUN/UQXTN encodings, and the weight stream as two 64-byte post-index multi-register loads; weights are advanced 8 entries per output (8 outputs per iteration in the 8-wide loop, 2 interleaved-channel outputs per iteration in the 4-channel loop). Staged as a numeric-vector kernel with scalar and neon C tiers (freestanding C11, stdint.h and arm_neon.h only); the neon tier replicates the reduction tree with vpaddq_s32 and the rounding saturating shift with +0x8000 arithmetic shift plus explicit 0..255 clamp, documented as bit-identical to the SQRSHRUN+UQXTN chain within the normalized-weight int32 contract."
+        }
+      ]
+    },
+    "gotk4-cairo-swizzle": {
+      "project_id": "gotk4-cairo-swizzle",
+      "display_name": "cairo swizzle",
+      "go_module": "github.com/diamondburned/gotk4",
+      "git_rev": "b8f7a0a3c2d1",
+      "mode": "amd64-only-gap",
+      "first_seen_at": "2026-12-09T14:08:49Z",
+      "last_updated_at": "2026-12-09T14:08:49Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-140848-ac9364",
+          "asset_key": "kernel:pixel-swizzle-br-u8",
+          "asset_id": "pixel-swizzle-br-u8",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "amd64-only-gap",
+          "recorded_at": "2026-12-09T14:08:49Z",
+          "summary": "Cluster bgra4 family: in-place swap of bytes 0 and 2 within every 4-byte pixel, converting BGRA byte order to RGBA and back with one symmetric pass. The amd64 reference checks len%4==0 as a no-op guard, then walks the buffer 4 bytes at a time exchanging p[0] and p[2] through two byte registers, leaving bytes 1 and 3 (G and A) untouched. Both exemplar sources carry only the amd64 implementation, so this is an amd64-only gap: the arm64 side is filled by a new kernel with a scalar tier (LDRB/STRB exchange) and a NEON tier (16-byte table shuffle via vqtbl1q with index table 2,1,0,3 repeated per pixel, plus a scalar tail for the final 4..12 bytes). The no-op guard, in-place semantics, and channel positions are preserved exactly."
+        }
+      ]
+    },
+    "techo5-picscale": {
+      "project_id": "techo5-picscale",
+      "display_name": "picscale",
+      "go_module": "github.com/HuskerMinion/techo5",
+      "git_rev": "",
+      "mode": "re-flow",
+      "first_seen_at": "2026-12-09T14:08:49Z",
+      "last_updated_at": "2026-12-09T14:08:49Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-140848-ac9364",
+          "asset_key": "kernel:pixel-vfilter-taps",
+          "asset_id": "pixel-vfilter-taps",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T14:08:49Z",
+          "summary": "Family verticalNEON(mid *int16, src *byte, stride int, w *int16, taps int, n16 int) is the vertical multi-tap resample filter of the source resampler: per 16-pixel column block the arm64 path zeroes four int32 accumulators, then per tap performs one 16-byte row load, UXTL/UXTL2 unsigned widening to two int16 halves, one VLD1R broadcast of the int16 weight into all 8 half lanes, and four WORD-encoded SMLAL/SMLAL2 widening multiply-accumulates covering columns 0..15; WORD-encoded SQRSHRN/SQRSHRN2 #10 then round-shifts and saturates each accumulator into int16 lanes and a paired VST1 writes 32 bytes. Staged as an independent kernel operator, not a sibling variant: the existing pixel family covers chroma conversion and u8-to-f64 expansion while this operator is a parameterized multi-tap FIR over strided rows producing an int16 intermediate, a computation class absent from the registry (no vertical/filter/vfilter stem is claimed by any operator; the only 'vertical' occurrence is prose in the ChaCha20 4-way title, whose token set chacha/salsa/blake/arx cannot collide). Routing reserves the family boundary: the horizontal sibling stems horizontal/hfilter are excluded here (the source file documents horizontal4taps and horizontal siblings as future operators), torgba/ycc exclude the chroma conversion sibling staged in the same batch, and that sibling excludes vfilter/hfilter in return. Scalar reference computes the same per-column int32 accumulation with (acc + 0x200) >> 10 arithmetic rounding and an explicit int16 clamp, proven equal to SQRSHRN saturation inside the documented operand bound (taps <= 64, |w| <= ~1024 gives |acc| <= 2^24, int32 never overflows). Both tiers return n."
+        },
+        {
+          "batch_id": "batch-20261209-140848-ac9364",
+          "asset_key": "kernel:pixel-ycc2rgba-u8",
+          "asset_id": "pixel-ycc2rgba-u8",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T14:08:49Z",
+          "summary": "Family toRGBANEON(row *byte, y, cb, cr *byte, n8 int) is the YCbCr to RGBA fixed-point converter of the source resampler: per 8-pixel group the arm64 path widens the three 8-bit planes with UXTL, subtracts the 128 chroma bias in signed 16-bit lanes, re-widens with WORD-encoded sxtl/sxtl2, accumulates R/G/B with the constant register 65537/91881/-22554/-46802 plus 116130 (WORD-encoded MLA by lane element), rounds with WORD-encoded SQSHRUN #16, narrows with WORD-encoded UQXTN, and VST4-stores R,G,B,A interleaved with a constant 255 alpha lane, 32 bytes per iteration. Staged as an independent kernel operator, not a sibling variant: the existing pixel family (pixel-gray-f64, pixel-rgba-f64) covers u8-to-f64 broadcast/copy expansion and both already exclude the ycbcr stem, while this operator converts chroma planes through fixed-point coefficients with a saturation-narrow chain, a different computation class sharing only the pixel domain. Routing divides cleanly: both neighbors exclude ycbcr, this rule set claims ycc/rgba compound tokens and excludes grayf64/rgbaf64 (never claiming the neighbors' convertgray/rgbaf64 stems) plus vfilter/hfilter against the vertical filter family staged in the same batch. Scalar reference implements the same fixed-point formulas per pixel with (acc + 0x8000) >> 16 arithmetic rounding and an explicit 0..255 clamp, proven bit-equal to SQSHRUN+UQXTN for this constant set (accumulator bound < 2^25, int32 never overflows)."
+        }
+      ]
+    },
+    "gocoin-siphash": {
+      "project_id": "gocoin-siphash",
+      "display_name": "gocoin siphash",
+      "go_module": "github.com/piotrnar/gocoin",
+      "git_rev": "",
+      "mode": "amd64-only-gap",
+      "first_seen_at": "2026-12-09T14:08:49Z",
+      "last_updated_at": "2026-12-09T14:08:49Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-140848-ac9364",
+          "asset_key": "kernel:siphash-block-hash",
+          "asset_id": "siphash-block-hash",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "amd64-only-gap",
+          "recorded_at": "2026-12-09T14:08:49Z",
+          "summary": "Cluster siphash blocks family: SipHash-2-4 keyed PRF over little-endian 8-byte message words, one-shot Hash (64-bit) and Hash128 (two 64-bit halves) plus the digest blocks/finalize/once steps. State init is k0^0x736f6d6570736575, k1^0x646f72616e646f6d, k0^0x6c7967656e657261, k1^0x7465646279746573; each word compresses with v3^=m, two rounds, v0^=m, one round being v0+=v1, v1=rotl(v1,13)^v0, v0=rotl(v0,32), v2+=v3, v3=rotl(v3,16)^v2, v0+=v3, v3=rotl(v3,21)^v0, v2+=v1, v1=rotl(v1,17)^v2, v2=rotl(v2,32). The final partial word is the remaining little-endian bytes with the total message length byte in the top byte (uint64(len)<<56, so len mod 256 after the shift truncation), compressed with the same two-round pass. 64-bit finalization: v2^=0xff, four rounds, return v0^v1^v2^v3. 128-bit variant: v1^=0xee at init, after compression v2^=0xee and four rounds give the first half v0^v1^v2^v3, then v1^=0xdd and four more rounds give the second half; outputs are little-endian r0 then r1. The only exemplar implementations are amd64 assembly (blocks_amd64.s, hash_amd64.s, hash128_amd64.s as compiler-extracted forms) and pure Go fallbacks; there is no arm64 implementation, so this is an amd64-only gap: the staged scalar-only kernel reproduces the one-shot semantics exactly, folding blocks/once/finalize into the two entries and additionally exposing the blocks() compression step for streaming callers that hold the 4-word state."
+        }
+      ]
+    },
+    "parquet-go": {
+      "project_id": "parquet-go",
+      "display_name": "parquet-go",
+      "go_module": "github.com/parquet-go/parquet-go",
+      "git_rev": "a1c3e5f7b9d2",
+      "mode": "amd64-only-gap",
+      "first_seen_at": "2026-12-09T14:08:49Z",
+      "last_updated_at": "2026-12-09T14:08:49Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-140848-ac9364",
+          "asset_key": "kernel:vector-ramp-i32",
+          "asset_id": "vector-ramp-i32",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "amd64-only-gap",
+          "recorded_at": "2026-12-09T14:08:49Z",
+          "summary": "Cluster broadcastrangeint32 family: integer ramp fill, writing dst[i] = base + i for every element, with natural int32 wraparound on overflow (Go semantics; the x86 source computes with 32-bit adds, so base+1339622107 wraps negative exactly as Go). The amd64 reference is AVX2-only: one 8-lane [0..7] constant vector, a broadcast of base, then per 8-lane block a VPADDD of [8..] stepping, with a scalar tail of base+SI per index; the pure-Go fallback is a trivial per-index loop. There is no arm64 implementation in either exemplar source, so this is an amd64-only gap: the new kernel fills it with a scalar tier (uint32 internal arithmetic to reproduce the wrap exactly) and a NEON tier (index table {0..7} in one q register, base broadcast, one vaddq per 8 int32 = 32 bytes, scalar tail)."
+        }
+      ]
+    },
+    "parquet-go-hashprobe": {
+      "project_id": "parquet-go-hashprobe",
+      "display_name": "hashprobe wyhash",
+      "go_module": "github.com/parquet-go/parquet-go",
+      "git_rev": "c5d9e1a3f7b4",
+      "mode": "amd64-only-gap",
+      "first_seen_at": "2026-12-09T14:08:49Z",
+      "last_updated_at": "2026-12-09T14:08:49Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-140848-ac9364",
+          "asset_key": "kernel:wyhash-array-hash",
+          "asset_id": "wyhash-array-hash",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "amd64-only-gap",
+          "recorded_at": "2026-12-09T14:08:49Z",
+          "summary": "Cluster multihash family: element-wise keyed wyhash mixing over strided arrays, one 64-bit hash per element written into the hashes slice. The pure-Go reference is Hash32/64/128: two mum rounds, mix(a,b) = lo^hi of the 128-bit product, inner mix(value^m2, value^seed^m1) with wyhash secrets m1=0xa0761d6478bd642f and m2=0xe7037ed1a0b428db, outer mult = m5^4 for 32-bit elements (m5=0x1d8e4e27c47d124f), m5^8 for 64-bit, m5^16 for 128-bit; the 128-bit element feeds lo into the inner-left side and hi into the inner-right side. The amd64 asm hoists seed^m1 once, walks the values array by its byte stride, and for the 128-bit variant reads both halves of each 16-byte element. Neither exemplar source has an arm64 implementation, so this is an amd64-only gap: the new scalar-only kernel reproduces the semantics exactly, including the stride walk and the seed hoist."
         }
       ]
     }
@@ -6672,6 +6859,646 @@
           }
         ]
       }
+    },
+    "kernel:lzblock-decode": {
+      "asset_key": "kernel:lzblock-decode",
+      "kind": "kernel",
+      "id": "lzblock-decode",
+      "domain": "codec-parse",
+      "origin_projects": [
+        "klauspost-compress"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-140848-ac9364"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:08:42Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 6.04,
+              "16384": 6.06,
+              "64": 6.08
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.001,
+              "16384": 0.997,
+              "64": 1.004
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 7.18,
+              "16384": 7.21,
+              "64": 7.17
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.841,
+              "16384": 0.839,
+              "64": 0.843
+            }
+          }
+        ]
+      }
+    },
+    "kernel:mldsa-ntt-base": {
+      "asset_key": "kernel:mldsa-ntt-base",
+      "kind": "kernel",
+      "id": "mldsa-ntt-base",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "gmsm"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "arm64-only-reflow",
+      "batches": [
+        "batch-20261209-140848-ac9364"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:08:42Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 10288.95,
+              "16384": 223296.64,
+              "64": 377.91
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.969,
+              "16384": 0.975,
+              "64": 1.017
+            }
+          }
+        ]
+      }
+    },
+    "kernel:pixel-hfilter8-taps": {
+      "asset_key": "kernel:pixel-hfilter8-taps",
+      "kind": "kernel",
+      "id": "pixel-hfilter8-taps",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "echod-vec"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-140848-ac9364"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:08:42Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 101.66,
+              "16384": 1474.2,
+              "64": 16.05
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.005,
+              "16384": 0.996,
+              "64": 0.94
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 103.04,
+              "16384": 1468.03,
+              "64": 17.19
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.983,
+              "16384": 1,
+              "64": 0.877
+            }
+          }
+        ]
+      }
+    },
+    "kernel:pixel-swizzle-br-u8": {
+      "asset_key": "kernel:pixel-swizzle-br-u8",
+      "kind": "kernel",
+      "id": "pixel-swizzle-br-u8",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "gotk4-cairo-swizzle"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "amd64-only-gap",
+      "batches": [
+        "batch-20261209-140848-ac9364"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:08:42Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 111.41,
+              "16384": 2045.13,
+              "64": 13.54
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.002,
+              "16384": 0.993,
+              "64": 0.998
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 33.57,
+              "16384": 448.53,
+              "64": 5.68
+            },
+            "speedup_vs_scalar": {
+              "1024": 3.309,
+              "16384": 4.71,
+              "64": 2.392
+            }
+          }
+        ]
+      }
+    },
+    "kernel:pixel-vfilter-taps": {
+      "asset_key": "kernel:pixel-vfilter-taps",
+      "kind": "kernel",
+      "id": "pixel-vfilter-taps",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "techo5-picscale"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-140848-ac9364"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:08:42Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 8.15,
+              "16384": 8.16,
+              "64": 8.41
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.02,
+              "16384": 1.019,
+              "64": 0.987
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 8.32,
+              "16384": 8.28,
+              "64": 8.33
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.998,
+              "16384": 1.005,
+              "64": 1.001
+            }
+          }
+        ]
+      }
+    },
+    "kernel:pixel-ycc2rgba-u8": {
+      "asset_key": "kernel:pixel-ycc2rgba-u8",
+      "kind": "kernel",
+      "id": "pixel-ycc2rgba-u8",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "techo5-picscale"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-140848-ac9364"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:08:42Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 612.66,
+              "16384": 9617.26,
+              "64": 44.97
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 0.997,
+              "64": 1
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 238.94,
+              "16384": 3669.52,
+              "64": 20.92
+            },
+            "speedup_vs_scalar": {
+              "1024": 2.574,
+              "16384": 2.619,
+              "64": 2.171
+            }
+          }
+        ]
+      }
+    },
+    "kernel:siphash-block-hash": {
+      "asset_key": "kernel:siphash-block-hash",
+      "kind": "kernel",
+      "id": "siphash-block-hash",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "gocoin-siphash"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "amd64-only-gap",
+      "batches": [
+        "batch-20261209-140848-ac9364"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:08:42Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 596.02,
+              "16384": 9405.08,
+              "64": 47.22
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.006,
+              "16384": 0.998,
+              "64": 1.01
+            }
+          }
+        ]
+      }
+    },
+    "kernel:sm3-block-compress": {
+      "asset_key": "kernel:sm3-block-compress",
+      "kind": "kernel",
+      "id": "sm3-block-compress",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "gmsm"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "arm64-only-reflow",
+      "batches": [
+        "batch-20261209-140848-ac9364"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:08:42Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 4717.11,
+              "16384": 75139.71,
+              "64": 306.43
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 0.999,
+              "64": 0.999
+            }
+          }
+        ]
+      }
+    },
+    "kernel:sm4-ctr-blocks": {
+      "asset_key": "kernel:sm4-ctr-blocks",
+      "kind": "kernel",
+      "id": "sm4-ctr-blocks",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "gmsm"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "arm64-only-reflow",
+      "batches": [
+        "batch-20261209-140848-ac9364"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:08:42Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 288.19,
+              "16384": 288.62,
+              "64": 288.37
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.997,
+              "16384": 0.995,
+              "64": 0.997
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-ramp-i32": {
+      "asset_key": "kernel:vector-ramp-i32",
+      "kind": "kernel",
+      "id": "vector-ramp-i32",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "parquet-go"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "amd64-only-gap",
+      "batches": [
+        "batch-20261209-140848-ac9364"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:08:42Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 122.36,
+              "16384": 2058.11,
+              "64": 8.43
+            },
+            "speedup_vs_scalar": {
+              "1024": 1,
+              "16384": 1.002,
+              "64": 0.999
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 61.76,
+              "16384": 927.8,
+              "64": 7.92
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.98,
+              "16384": 2.22,
+              "64": 1.064
+            }
+          }
+        ]
+      }
+    },
+    "kernel:wyhash-array-hash": {
+      "asset_key": "kernel:wyhash-array-hash",
+      "kind": "kernel",
+      "id": "wyhash-array-hash",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "parquet-go-hashprobe"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "amd64-only-gap",
+      "batches": [
+        "batch-20261209-140848-ac9364"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:08:42Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 5.72,
+              "16384": 5.67,
+              "64": 5.69
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.99,
+              "16384": 0.993,
+              "64": 0.996
+            }
+          }
+        ]
+      }
+    },
+    "playbook:lzblock-decode": {
+      "asset_key": "playbook:lzblock-decode",
+      "kind": "playbook",
+      "id": "lzblock-decode",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:mldsa-ntt-base": {
+      "asset_key": "playbook:mldsa-ntt-base",
+      "kind": "playbook",
+      "id": "mldsa-ntt-base",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:pixel-hfilter8-taps": {
+      "asset_key": "playbook:pixel-hfilter8-taps",
+      "kind": "playbook",
+      "id": "pixel-hfilter8-taps",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:pixel-swizzle-br-u8": {
+      "asset_key": "playbook:pixel-swizzle-br-u8",
+      "kind": "playbook",
+      "id": "pixel-swizzle-br-u8",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:pixel-vfilter-taps": {
+      "asset_key": "playbook:pixel-vfilter-taps",
+      "kind": "playbook",
+      "id": "pixel-vfilter-taps",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:pixel-ycc2rgba-u8": {
+      "asset_key": "playbook:pixel-ycc2rgba-u8",
+      "kind": "playbook",
+      "id": "pixel-ycc2rgba-u8",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:siphash-block-hash": {
+      "asset_key": "playbook:siphash-block-hash",
+      "kind": "playbook",
+      "id": "siphash-block-hash",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:sm3-block-compress": {
+      "asset_key": "playbook:sm3-block-compress",
+      "kind": "playbook",
+      "id": "sm3-block-compress",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:sm4-ctr-blocks": {
+      "asset_key": "playbook:sm4-ctr-blocks",
+      "kind": "playbook",
+      "id": "sm4-ctr-blocks",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:vector-ramp-i32": {
+      "asset_key": "playbook:vector-ramp-i32",
+      "kind": "playbook",
+      "id": "vector-ramp-i32",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:wyhash-array-hash": {
+      "asset_key": "playbook:wyhash-array-hash",
+      "kind": "playbook",
+      "id": "wyhash-array-hash",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
     }
   },
   "batches": [
@@ -7292,6 +8119,101 @@
             "lz4-pierrec"
           ],
           "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-140848-ac9364",
+      "promoted_at": "2026-12-09T14:08:49Z",
+      "item_count": 11,
+      "items": [
+        {
+          "asset_key": "kernel:lzblock-decode",
+          "action": "added",
+          "projects": [
+            "klauspost-compress"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:mldsa-ntt-base",
+          "action": "added",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "arm64-only-reflow"
+        },
+        {
+          "asset_key": "kernel:pixel-hfilter8-taps",
+          "action": "added",
+          "projects": [
+            "echod-vec"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:pixel-swizzle-br-u8",
+          "action": "added",
+          "projects": [
+            "gotk4-cairo-swizzle"
+          ],
+          "variant_triage": "amd64-only-gap"
+        },
+        {
+          "asset_key": "kernel:pixel-vfilter-taps",
+          "action": "added",
+          "projects": [
+            "techo5-picscale"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:pixel-ycc2rgba-u8",
+          "action": "added",
+          "projects": [
+            "techo5-picscale"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:siphash-block-hash",
+          "action": "added",
+          "projects": [
+            "gocoin-siphash"
+          ],
+          "variant_triage": "amd64-only-gap"
+        },
+        {
+          "asset_key": "kernel:sm3-block-compress",
+          "action": "added",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "arm64-only-reflow"
+        },
+        {
+          "asset_key": "kernel:sm4-ctr-blocks",
+          "action": "added",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "arm64-only-reflow"
+        },
+        {
+          "asset_key": "kernel:vector-ramp-i32",
+          "action": "added",
+          "projects": [
+            "parquet-go"
+          ],
+          "variant_triage": "amd64-only-gap"
+        },
+        {
+          "asset_key": "kernel:wyhash-array-hash",
+          "action": "added",
+          "projects": [
+            "parquet-go-hashprobe"
+          ],
+          "variant_triage": "amd64-only-gap"
         }
       ]
     }

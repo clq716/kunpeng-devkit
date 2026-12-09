@@ -1,0 +1,44 @@
+{
+ "schema_version": 1,
+ "asset_id": "pixel-hfilter8-taps",
+ "id": "pixel-hfilter8-taps",
+ "operator_id": "pixel-hfilter8-taps",
+ "type": "kernel",
+ "entry_scalar": "kp_pixel_hfilter8_scalar",
+ "entry_neon": "kp_pixel_hfilter8_neon",
+ "go_signature": "func horizontalNEON(out []byte, mid []int16, start []int32, w []int16, n8 int)",
+ "go_sig": "func horizontalNEON(out []byte, mid []int16, start []int32, w []int16, n8 int)",
+ "default_tier": "neon",
+ "default_tier_order": [
+  "scalar",
+  "neon"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": [],
+   "no_vectorize": true
+  },
+  "neon": {
+   "src": "neon.c",
+   "march": "armv8-a+simd",
+   "requires": [
+    "asimd"
+   ]
+  }
+ },
+ "uses_atoms": [],
+ "notes": [
+  "8-tap fixed-point horizontal filter",
+  "sqrshrun#16 rounding replicated via +0x8000 arithmetic shift",
+  "explicit 0..255 clamp equals SQRSHRUN+UQXTN saturation for this input range"
+ ],
+ "anti_patterns": [
+  "do-not-replace-the-rounding-shift-with-non-rounding-vqshrun-positive-sums-lose-the-rounding-carry",
+  "do-not-shift-signed-sums-as-unsigned-values-negative-sums-saturate-high-instead-of-clamping-to-zero",
+  "do-not-mismatch-smlal2-target-registers-with-the-smull-result-of-the-same-output-lane",
+  "do-not-claim-vertical-or-grayscale-or-rgba-conversion-stems-those-are-distinct-operators"
+ ],
+ "compiler": "c2plan9"
+}

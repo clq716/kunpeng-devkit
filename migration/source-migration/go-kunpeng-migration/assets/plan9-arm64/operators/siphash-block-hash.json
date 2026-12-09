@@ -1,0 +1,68 @@
+{
+ "schema_version": 1,
+ "id": "siphash-block-hash",
+ "aliases": [],
+ "title": "SipHash-2-4 keyed PRF: 16-byte key, one-shot Hash (64-bit) and Hash128 (two 64-bit halves) over little-endian 8-byte message words; final partial word carries the length byte in the top byte (len<<56); per word v3^=m, 2 rounds, v0^=m; 64-bit finalization v2^=0xff then 4 rounds, return v0^v1^v2^v3; 128-bit variant v1^=0xee at init, v2^=0xee then 4 rounds gives first half, v1^=0xdd then 4 rounds gives second half; state init k0^0x736f6d6570736575, k1^0x646f72616e646f6d, k0^0x6c7967656e657261, k1^0x7465646279746573; digest blocks/once/finalize folded into the one-shot entries; scalar-only kernel",
+ "domain": "crypto-storage",
+ "family": "kernel",
+ "optimization_status": "implemented",
+ "optimization_ref": "optimizations/kernels/siphash-block-hash",
+ "playbook_ref": "optimizations/playbooks/siphash-block-hash.md",
+ "semantic_contract": {
+  "operation": "keyed-prf-hash",
+  "state_words": 4,
+  "block_bytes": 8,
+  "word_endianness": "little-endian",
+  "access": "contiguous-read-only",
+  "bounds": "n-any",
+  "alias": "no-alias-out-k-p",
+  "effects": "output-writes",
+  "constant_time": true,
+  "result": "hash-equals-siphash-2-4-of-n-bytes-under-16-byte-key-64-bit-or-128-bit-output"
+ },
+ "go_sig": "func Hash(k0, k1 uint64, b []byte) uint64; func Hash128(k0, k1 uint64, b []byte) (uint64, uint64)",
+ "match_rules": {
+  "name_tokens": [
+   "siphash",
+   "siphash128",
+   "siphash64",
+   "siphashblocks",
+   "sipround",
+   "siphashhash"
+  ],
+  "require_name_tokens": [
+   "siphash"
+  ],
+  "require_all_tokens": [],
+  "regex_any": [],
+  "magic_constants": {
+   "0x736f6d6570736575": "siphash-v0-init",
+   "0x7465646279746573": "siphash-v3-init"
+  },
+  "magic_constant_substrings": [],
+  "exclude_name_tokens": [
+   "wyhash",
+   "md5",
+   "sha",
+   "poly1305",
+   "blake"
+  ],
+  "priority": 110
+ },
+ "test_contract": {
+  "differential_oracle": "pure-go-or-reference",
+  "edge_cases": [
+   "official-KAT-len-0-and-1",
+   "KAT-15-lengths",
+   "n-0",
+   "n-8-exact-word",
+   "n-15-partial-final-word",
+   "128-bit-two-outputs",
+   "deterministic-same-key-same-input",
+   "guard-page-4KB"
+  ],
+  "guard_page_sensitive": true,
+  "float_ulp_tolerance": null
+ },
+ "uses_atoms": []
+}

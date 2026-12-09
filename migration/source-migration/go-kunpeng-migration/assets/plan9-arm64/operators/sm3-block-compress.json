@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "sm3-block-compress",
+  "aliases": [],
+  "title": "SM3 (GB/T 32905-2016) message block compression: 64-byte big-endian blocks into an 8-word chaining state; message expansion W[0..67] with P1 (rotl 15/23) and W'[j]=W[j]^W[j+4]; 64 rounds split by Tj (j<16 uses 0x79cc4519, j>=16 uses 0x7a879d8a, per-round constants pre-rotated K[j]=rotl(Tj,j)); FFj XOR/majority and GGj XOR/choose booleans; SS1=rotl(rotl(A,12)+E+Tj,7); E update applies P0 (rotl 9/17); final state h[i]^=round state; optional per-round T table pointer (NULL = standard K table); scalar-only kernel, big-endian block words",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/sm3-block-compress",
+  "playbook_ref": "optimizations/playbooks/sm3-block-compress.md",
+  "semantic_contract": {
+    "operation": "hash-block-compression",
+    "state_words": 8,
+    "block_bytes": 64,
+    "word_endianness": "big-endian",
+    "access": "contiguous-read-only",
+    "bounds": "n-whole-blocks-only",
+    "alias": "no-alias-h-and-p",
+    "effects": "state-writes",
+    "constant_time": true,
+    "result": "h-equals-sm3-chaining-values-after-compressing-floor-n-over-64-blocks-return-bytes-processed"
+  },
+  "go_sig": "func blockSM3NI(h []uint32, p []byte, t *uint32) (pure-Go: func block(dig *digest, p []byte), one call compresses floor(len(p)/64) blocks into dig.h)",
+  "match_rules": {
+    "name_tokens": [
+      "blocksm3ni",
+      "sm3block",
+      "sm3compress",
+      "blocksm3",
+      "sm3transform",
+      "sm3update"
+    ],
+    "require_name_tokens": ["sm3"],
+    "require_all_tokens": [],
+    "regex_any": [],
+    "magic_constants": {
+      "0x79cc4519": "sm3-tj-lower",
+      "0x7a879d8a": "sm3-tj-upper"
+    },
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "md5",
+      "sha1",
+      "sha256",
+      "sha512",
+      "sm4",
+      "xxh",
+      "poly1305"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "kat-abc-padded-single-block-66c7f0f4",
+      "kat-abcd-x16-two-blocks-debe9ff9",
+      "single-block-from-standard-iv-7380166f",
+      "multi-block-chaining-equals-block-by-block",
+      "n-zero-state-untouched-return-zero",
+      "n-not-multiple-of-64-processes-whole-blocks-only-returns-bytes-processed",
+      "t-null-selects-standard-pre-rotated-k-table",
+      "t-explicit-standard-table-matches-kat",
+      "t-non-standard-table-differs-from-standard-and-matches-reference",
+      "big-endian-word-load-not-little-endian",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

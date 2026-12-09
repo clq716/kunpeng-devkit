@@ -1,0 +1,75 @@
+{
+ "schema_version": 1,
+ "id": "wyhash-array-hash",
+ "aliases": [],
+ "title": "Element-wise keyed wyhash over strided arrays: per element two mum rounds where mix(a,b) is lo^hi of the 64x64-to-128 product, inner mix(value^m2, value^seed^m1) with secrets m1=0xa0761d6478bd642f / m2=0xe7037ed1a0b428db, outer mult m5^width-bytes (m5=0x1d8e4e27c47d124f, widths 4/8/16); 128-bit elements feed lo on the inner-left and hi on the inner-right; scalar-only kernel walking the byte stride and hoisting seed^m1",
+ "domain": "crypto-storage",
+ "family": "kernel",
+ "optimization_status": "implemented",
+ "optimization_ref": "optimizations/kernels/wyhash-array-hash",
+ "playbook_ref": "optimizations/playbooks/wyhash-array-hash.md",
+ "semantic_contract": {
+  "operation": "element-wise-keyed-hash",
+  "element_bits": 128,
+  "element_type": "uint64-hash-per-element",
+  "access": "strided-contiguous",
+  "bounds": "exact-length",
+  "alias": "no-alias-hash-and-values",
+  "effects": "output-writes",
+  "constant_time": true,
+  "result": "hashes-i-equals-keyed-wyhash-of-element-i"
+ },
+ "go_sig": "func MultiHashUint32Array(hashes []uintptr, values sparse.Uint32Array, seed uintptr) (also Uint64/Uint128 variants)",
+ "match_rules": {
+  "name_tokens": [
+   "multihashuint32array",
+   "multihashuint64array",
+   "multihashuint128array",
+   "multihashuint32",
+   "multihashuint64",
+   "multihashuint128",
+   "wyhash",
+   "hash32array",
+   "hash64array",
+   "hash128array",
+   "wyhasharray"
+  ],
+  "require_all_tokens": [],
+  "regex_any": [],
+  "magic_constants": {
+   "0xa0761d6478bd642f": "wyhash-secret-m1",
+   "0xe7037ed1a0b428db": "wyhash-secret-m2",
+   "0x1d8e4e27c47d124f": "wyhash-secret-m5"
+  },
+  "magic_constant_substrings": [],
+  "exclude_name_tokens": [
+   "xxh32",
+   "xxh64",
+   "aeshash",
+   "crc32",
+   "crc64",
+   "fnv",
+   "md5",
+   "sha256"
+  ],
+  "priority": 110
+ },
+ "test_contract": {
+  "differential_oracle": "pure-go-or-reference",
+  "edge_cases": [
+   "n-0-writes-nothing",
+   "n-1-single-element",
+   "u32-and-u64-differ-by-outer-mult-m5-4-vs-m5-8-for-same-value",
+   "stride-4-8-16-contiguous",
+   "stride-larger-than-width-non-contiguous",
+   "seed-zero",
+   "seed-max",
+   "deterministic-same-input-same-seed",
+   "known-answer-hash32-1-seed-0-checks-against-go-mix-formula",
+   "guard-page-4KB"
+  ],
+  "guard_page_sensitive": true,
+  "float_ulp_tolerance": null
+ },
+ "uses_atoms": []
+}

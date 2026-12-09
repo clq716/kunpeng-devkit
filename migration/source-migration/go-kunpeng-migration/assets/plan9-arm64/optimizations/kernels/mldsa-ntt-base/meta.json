@@ -1,0 +1,32 @@
+{
+ "schema_version": 1,
+ "id": "mldsa-ntt-base",
+ "operator_id": "mldsa-ntt-base",
+ "go_sig": "func internalNTT(f []int32, zetas []int32)",
+ "default_tier": "scalar",
+ "default_tier_order": [
+  "scalar"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": [],
+   "no_vectorize": true
+  }
+ },
+ "uses_atoms": [],
+ "notes": [
+  "scalar tier only: the source vector form is a NEON quad-lane butterfly kernel (four coefficients per vector butterfly) fed by precomputed Montgomery zeta vectors, documented in the playbook; a vector tier requires no new constants, only the lane packing described there",
+  "the source NEON form exists in two variants: an SQRDMLAH fast path gated on FEAT_RDM (ARMv8.1) and a Base twin that expands each SQRDMLAH into SQRDMLAH-free SQRDMULH plus an explicit VADD so baseline ARMv8.0 cores do not trap; any future vector tier must keep the Base expansion as the dispatch fallback",
+  "reduction idiom documented: FIPS 204 Algorithm 49 Montgomery reduction, t = lo32(a*b) * 4236238847, result = (a*b + t*q) >> 32 with one conditional subtract of q; the NEON form computes the same value from rounding high halves plus precomputed lo32(zeta * qNegInv) vectors",
+  "gate contract uses the forward entry; the inverse base stage (qminus walk plus 41978 Montgomery scale) is a static helper in the same translation unit with verified roundtrip f -> fwd -> inv == f*R mod q"
+ ],
+ "anti_patterns": [
+  "do-not-reuse-mlkem-q-3329-zeta-tables-or-barrett-constants-with-q-8380417-wrong-domain-values-look-plausible-and-corrupt-everything-downstream",
+  "do-not-consume-zeta-index-0-it-is-unused-and-the-transform-spans-indices-1-through-255-forward-increasing-inverse-decreasing",
+  "do-not-skip-the-final-41978-montgomery-multiply-after-the-inverse-stages-or-the-output-lands-in-a-scaled-domain-and-the-roundtrip-check-fails",
+  "do-not-fold-a-generic-barrett-reduction-into-the-butterfly-the-source-contract-guarantees-canonical-0-q-range-via-one-conditional-subtract-and-intermediates-below-2q"
+ ],
+ "compiler": "c2plan9"
+}

@@ -1006,6 +1006,47 @@
     },
     {
       "schema_version": 1,
+      "id": "lzblock-decode",
+      "file": "lzblock-decode.md",
+      "traits": [
+        "LZ-block-format",
+        "tag-dispatch-decode",
+        "literal-length-escapes",
+        "back-reference-copy",
+        "overlap-bytewise-forward-copy",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "s2decode",
+          "LZdecode",
+          "decodeblock",
+          "decodeLZ",
+          "LZdecodeblock",
+          "decodeother"
+        ],
+        "exclude_name_tokens": [
+          "fse",
+          "huff",
+          "lz4",
+          "flate",
+          "gzip",
+          "zstd"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "mem-and-atomic",
       "file": "mem-and-atomic.md",
       "traits": [
@@ -1290,6 +1331,43 @@
     },
     {
       "schema_version": 1,
+      "id": "mldsa-ntt-base",
+      "file": "mldsa-ntt-base.md",
+      "traits": [
+        "mldsa-ntt-fips204",
+        "modq23-montgomery-domain",
+        "cooley-tukey-gentleman-sande",
+        "eight-stage-butterfly",
+        "precomputed-montgomery-zeta-vectors",
+        "in-place-transform-constant-time",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "internalnttbase",
+          "internalinversenttbase",
+          "nttbase",
+          "nttbutflybase",
+          "ringelementbase"
+        ],
+        "exclude_name_tokens": [
+          "mulacc",
+          "mulbase",
+          "matrowvec",
+          "barrett",
+          "mlkem"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "multi-state-entropy-sequence",
       "file": "multi-state-entropy-sequence.md",
       "traits": [
@@ -1423,6 +1501,41 @@
     },
     {
       "schema_version": 1,
+      "id": "pixel-hfilter8-taps",
+      "file": "pixel-hfilter8-taps.md",
+      "traits": [
+        "fixed-point-resample",
+        "widening-multiply-accumulate",
+        "pairwise-add-reduction",
+        "rounding-saturating-shift",
+        "indexed-gather-rows",
+        "int16-lane-wise-simd",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "horizontalneon",
+          "horizontal4taps",
+          "hfilter",
+          "horizontaltaps",
+          "horizontalresample",
+          "hresample",
+          "hfilter8"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "pixel-rgba-f64",
       "file": "pixel-rgba-f64.md",
       "traits": [
@@ -1444,6 +1557,99 @@
           "convertnrgba",
           "rgbaf64",
           "rgbatof64"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "pixel-swizzle-br-u8",
+      "file": "pixel-swizzle-br-u8.md",
+      "traits": [
+        "channel-swap",
+        "in-place",
+        "byte-shuffle",
+        "vector-table-lookup",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "bgra4",
+          "bgraswap",
+          "swizzlebgra",
+          "bgra2rgba"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "pixel-vfilter-taps",
+      "file": "pixel-vfilter-taps.md",
+      "traits": [
+        "vertical-resample-taps",
+        "int16-weight-broadcast",
+        "widening-multiply-accumulate",
+        "rounding-saturating-shift",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "verticalneon",
+          "vfilter",
+          "verticaltaps",
+          "vresample",
+          "verticalfilter"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "pixel-ycc2rgba-u8",
+      "file": "pixel-ycc2rgba-u8.md",
+      "traits": [
+        "ycbcr-fixedpoint-convert",
+        "pixel-format-expansion",
+        "saturation-narrow-chain",
+        "interleaved-rgba-store",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "torgbaneon",
+          "ycctorgba",
+          "ycc2rgba",
+          "ycbcrtorgba",
+          "toyhcb",
+          "yccrgba"
         ],
         "skeleton_ids": [],
         "default_tiers": [
@@ -1566,6 +1772,101 @@
     },
     {
       "schema_version": 1,
+      "id": "siphash-block-hash",
+      "file": "siphash-block-hash.md",
+      "traits": [
+        "keyed-prf-hash",
+        "siphash-arx-rounds",
+        "serial-dependent-chain",
+        "constant-time",
+        "scalar-only",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "siphash",
+          "siphash128",
+          "siphash64",
+          "siphashblocks",
+          "sipround",
+          "siphashhash"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "sm3-block-compress",
+      "file": "sm3-block-compress.md",
+      "traits": [
+        "sm3-block-compression",
+        "big-endian-words",
+        "message-expansion-p1",
+        "two-phase-tj-constants",
+        "constant-time",
+        "scalar-only",
+        "guard-page-safe",
+        "sm3-crypto-extension-documented"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "blocksm3ni",
+          "sm3block",
+          "sm3compress",
+          "blocksm3",
+          "sm3transform",
+          "sm3update"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "sm4-ctr-blocks",
+      "file": "sm4-ctr-blocks.md",
+      "traits": [
+        "sm4-ctr-mode",
+        "counter-block-encryption",
+        "128-bit-big-endian-counter",
+        "table-lookup-sbox",
+        "constant-time",
+        "scalar-only",
+        "guard-page-safe",
+        "domestic-cipher-suite"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "ctrblocks1",
+          "ctrblocks2",
+          "ctrblocks",
+          "sm4ctr"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "vector-add-int",
       "file": "vector-add-int.md",
       "traits": [
@@ -1589,6 +1890,35 @@
           "u32add",
           "polyadd",
           "addpoly"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "vector-ramp-i32",
+      "file": "vector-ramp-i32.md",
+      "traits": [
+        "ramp-fill",
+        "int32-lane-wise-simd",
+        "wraparound-contract",
+        "in-place",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "broadcastrangeint32",
+          "rampint32",
+          "iotaint32"
         ],
         "skeleton_ids": [],
         "default_tiers": [
@@ -1626,6 +1956,35 @@
         "default_tiers": [
           "scalar",
           "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "wyhash-array-hash",
+      "file": "wyhash-array-hash.md",
+      "traits": [
+        "element-wise-keyed-hash",
+        "wyhash-mum-rounds",
+        "strided-access",
+        "constant-time",
+        "scalar-only",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "multihashuint32array",
+          "multihashuint64array",
+          "multihashuint128array",
+          "wyhash"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
         ]
       }
     }

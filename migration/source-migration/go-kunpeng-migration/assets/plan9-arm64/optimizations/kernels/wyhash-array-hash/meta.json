@@ -1,0 +1,27 @@
+{
+ "schema_version": 1,
+ "id": "wyhash-array-hash",
+ "operator_id": "wyhash-array-hash",
+ "go_sig": "func MultiHashUint32Array(hashes []uint64, values []byte, stride int, seed uint64)",
+ "default_tier": "scalar",
+ "default_tier_order": [
+  "scalar"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": []
+  }
+ },
+ "scalar_variant": "two mum rounds per element, 32-bit-limb wide product, stride walk, seed^m1 hoist",
+ "notes": [
+  "scalar-only: NEON has no 64x64->128 high-multiply instruction, vector lanes cannot produce mum rounds on baseline armv8-a",
+  "32/64/128-bit element variants share the same mix core with outer mult m5^4, m5^8, m5^16",
+  "128-bit element: lo half drives the inner-left side, hi half the inner-right side, faithful to the pure-Go reference",
+  "stride walk reproduces the sparse-array layout (element i at values + i*stride)"
+ ],
+ "uses_atoms": [],
+ "anti_patterns": [],
+ "compiler": "c2plan9"
+}

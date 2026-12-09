@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "id": "pixel-vfilter-taps",
+  "aliases": [],
+  "title": "Vertical multi-tap resample filter, unsigned 8-bit rows to signed 16-bit intermediate: per 16-pixel column block acc[k] = sum over t of w[t] * src[t*stride + k] with u8 widened to int32, output sat_i16((acc + 0x200) >> 10) via signed rounding saturating shift right 10, 16 int16 (32 bytes) written per block, stride selects the row offset per tap",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/pixel-vfilter-taps",
+  "playbook_ref": "optimizations/playbooks/pixel-vfilter-taps.md",
+  "semantic_contract": {
+    "operation": "vertical-taps-filter-u8-to-i16",
+    "element_bits": 16,
+    "element_type": "int16",
+    "access": "strided-rows-contiguous-columns",
+    "bounds": "n-blocks-of-16-pixels-32-bytes-per-store",
+    "alias": "disjoint",
+    "effects": "output-writes",
+    "result": "only-first-16n-mid-elements-written-returns-n"
+  },
+  "go_sig": "func verticalNEON(mid *int16, src *byte, stride int, w *int16, taps int, n16 int)",
+  "match_rules": {
+    "name_tokens": [
+      "verticalneon",
+      "vfilter",
+      "verticaltaps",
+      "vresample",
+      "verticalfilter"
+    ],
+    "require_all_tokens": [
+      [
+        "vertical",
+        "taps"
+      ],
+      [
+        "vertical",
+        "filter"
+      ]
+    ],
+    "regex_any": [],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "horizontal",
+      "hfilter",
+      "torgba",
+      "ycc"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n=0-writes-nothing-returns-0",
+      "n=1-single-16-pixel-block-32-bytes",
+      "taps=1-single-weight-copy-through-shift",
+      "taps=64-max-bound-acc-under-2-power-24",
+      "w-negative-accumulator-negative-clamp-at-minus-32768",
+      "w-max-1024-all-255-samples-saturation-edge",
+      "stride-16-packed-rows",
+      "stride-unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "pixel-hfilter8-taps",
+  "aliases": [],
+  "title": "8-tap fixed-point horizontal resampler: out[k] = clamp_u8(round_right_shift_16(sum_t w[k*8+t] * mid[start[k]+t])), int16 samples and int16 weights widened to per-lane int32 sums, rounding shift by 16 with explicit 0..255 clamp, one output byte per start index, gathered rows of 8 contiguous int16 mid samples",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/pixel-hfilter8-taps",
+  "playbook_ref": "optimizations/playbooks/pixel-hfilter8-taps.md",
+  "semantic_contract": {
+    "operation": "8tap-fixed-point-horizontal-resample",
+    "element_bits": 16,
+    "element_type": "int16",
+    "access": "indexed-gather",
+    "bounds": "caller-indexed-start-table",
+    "alias": "disjoint",
+    "effects": "output-writes",
+    "result": "only-n-output-bytes-written"
+  },
+  "go_sig": "func horizontalNEON(out *byte, mid *int16, start *int32, w *int16, n8 int)",
+  "match_rules": {
+    "name_tokens": [
+      "horizontalneon",
+      "horizontal4taps",
+      "hfilter",
+      "horizontaltaps",
+      "horizontalresample",
+      "hresample",
+      "hfilter8"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "require_magic_or_name_tokens": [
+      "horizontal"
+    ],
+    "fn_name_tokens_or_suffix": {
+      "tokens": [
+        "horizontal",
+        "taps",
+        "resample"
+      ],
+      "suffixes": []
+    },
+    "exclude_name_tokens": [
+      "vertical",
+      "grayf64",
+      "rgbaf64"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n=0-writes-nothing",
+      "n=1-single-output",
+      "n-not-multiple-of-8-scalar-tail",
+      "start-nonmonotonic-gather-order",
+      "sum-negative-rounds-up-clamps-to-zero",
+      "sum-just-below-65536-rounds-to-1",
+      "sum-clamps-at-255",
+      "mid-unaligned-2B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

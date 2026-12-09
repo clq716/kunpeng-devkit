@@ -1,0 +1,24 @@
+{
+ "schema_version": 1,
+ "id": "siphash-block-hash",
+ "operator_id": "siphash-block-hash",
+ "go_sig": "func Hash(k0 uint64, k1 uint64, b []byte) uint64",
+ "default_tier": "scalar",
+ "default_tier_order": [
+  "scalar"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": []
+  }
+ },
+ "uses_atoms": [],
+ "anti_patterns": [],
+ "compiler": "c2plan9",
+ "notes": [
+  "Scalar-only tier by design: a SipHash compression round is a serial ARX chain over the same 4-word state (v0+=v1, rotl 13, xor, rotl 32; v2+=v3, rotl 16, xor; v0+=v3, rotl 21, xor; v2+=v1, rotl 17, xor, rotl 32), so the single-message one-shot API has no instruction-level parallelism to widen; vector or multi-buffer forms would need 4-8 independent message streams driven through an init/update/final streaming API, out of scope for this operator's Hash/Hash128 signature. The digest-level blocks()/once()/finalize() steps are folded into the one-shot entries: blocks() is the compression loop, once() is blocks() on the 8-byte buffer, finalize() is the buffer pass plus v2 ^= 0xff and 4 rounds; kp_siphash_blocks_scalar exposes blocks() alone for streaming callers that hold the 4-word state and fold the length tag and finalization themselves (128-bit callers add v1 ^= 0xee at init, v2 ^= 0xee before the first 4 final rounds, v1 ^= 0xdd before the second 4).",
+  "gate contract uses the 64-bit Hash entry; the 128-bit variant and digest blocks step are static helpers in the same translation unit"
+ ]
+}

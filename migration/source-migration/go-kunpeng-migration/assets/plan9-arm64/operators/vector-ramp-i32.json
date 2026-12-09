@@ -1,0 +1,64 @@
+{
+ "schema_version": 1,
+ "id": "vector-ramp-i32",
+ "aliases": [],
+ "title": "Integer ramp fill dst[i] = base + i over int32 lanes with Go wraparound on overflow; scalar tier loops one index at a time with uint32 internal arithmetic, NEON tier writes 8 int32 (32 bytes) per iteration from an index table plus a base broadcast and steps the carried vector by 8; scalar tail covers the final 1..7 elements",
+ "domain": "numeric-vector",
+ "family": "kernel",
+ "optimization_status": "implemented",
+ "optimization_ref": "optimizations/kernels/vector-ramp-i32",
+ "playbook_ref": "optimizations/playbooks/vector-ramp-i32.md",
+ "semantic_contract": {
+  "operation": "ramp-fill",
+  "element_bits": 32,
+  "element_type": "int32",
+  "access": "contiguous",
+  "bounds": "exact-length",
+  "alias": "no-alias-dst-only",
+  "effects": "output-writes",
+  "constant_time": false,
+  "result": "dst-i-equals-base-plus-i-with-32bit-wraparound"
+ },
+ "go_sig": "func broadcastRangeInt32(dst []int32, base int32)",
+ "match_rules": {
+  "name_tokens": [
+   "broadcastrangeint32",
+   "rampint32",
+   "iotaint32",
+   "rangefilli32",
+   "sequenceint32",
+   "sequint32",
+   "rampfill",
+   "vectorramp"
+  ],
+  "require_all_tokens": [],
+  "regex_any": [],
+  "magic_constants": {},
+  "magic_constant_substrings": [],
+  "exclude_name_tokens": [
+   "broadcastbyte",
+   "memset",
+   "memfill",
+   "rangeint64",
+   "rampf32",
+   "rampf64"
+  ],
+  "priority": 110
+ },
+ "test_contract": {
+  "differential_oracle": "scalar-vs-neon-host-differential",
+  "edge_cases": [
+   "n-0-writes-nothing",
+   "n-7-tail-only",
+   "n-8-exactly-one-vector",
+   "n-13-vector-plus-tail",
+   "base-0-canonical-identity",
+   "base-negative",
+   "wraparound-base-max-maps-consistent-with-32bit-add",
+   "guard-page-4KB"
+  ],
+  "guard_page_sensitive": true,
+  "float_ulp_tolerance": null
+ },
+ "uses_atoms": []
+}
