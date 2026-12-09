@@ -152,7 +152,7 @@ BLOCKER_DECISIONS = {
     "missing_asm2arm_toolchain": "env_asm2arm_toolchain",
     "missing_sve_vl": "env_sve_vl",
     "missing_c_compiler": "env_c_compiler",
-    "missing_devkit": "env_devkit",
+    "missing_ai_migration": "env_ai_migration",
     "missing_build_tool": "env_build_tool",
     "missing_git": "env_git",
     "missing_file": "env_file",
@@ -169,7 +169,7 @@ SKIP_CHOICES = {
     "missing_asm2arm_toolchain": frozenset({"skip_sonic_native"}),
     "missing_sve_vl": frozenset({"neon_only"}),
     "missing_go_version": frozenset({"use_installed"}),
-    "missing_devkit": frozenset({"skip_devkit"}),
+    "missing_ai_migration": frozenset({"skip_ai_migration"}),
     "missing_build_tool": frozenset({"skip_build_tool"}),
     "missing_file": frozenset({"skip_file"}),
     "missing_cpp_skill": frozenset({"skip_cpp_skill"}),
@@ -207,8 +207,8 @@ def _tool_ready(blocker: str, preflight: Dict[str, Any]) -> bool:
         return bool(tools.get("asm2arm_ready"))
     if blocker == "missing_c_compiler":
         return bool(tools.get("gcc")) if is_arm_host else bool(tools.get("aarch64_gcc"))
-    if blocker == "missing_devkit":
-        return bool(tools.get("devkit"))
+    if blocker == "missing_ai_migration":
+        return bool(tools.get("ai_migration"))
     if blocker == "missing_build_tool":
         primary = str((proj.get("build_system") or {}).get("primary") or "")
         return bool(tools.get(primary))
@@ -2137,11 +2137,11 @@ def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[
     accel_done = sum(1 for a in doc.get("accel_tag_targets") or [] if a.get("status") == "done")
     migrated_cnt = sum(1 for t in targets if t.get("status") == "migrated")
     phase4_row = (
-        f"| 4 源码适配与按包优化 | DevKit {'已运行' if routing.get('devkit_required') else '未触发'}；"
+        f"| 4 源码适配与按包优化 | AI Migration Tool {'已运行' if routing.get('ai_migration_required') else '未触发'}；"
         f"加速标签修复 {accel_done} 个；纯 Go 路径无可迁移 `.s` | `preflight.json`、`accel_tag_targets` |"
         if doc.get("track") == "lightweight" and not targets
         else
-        f"| 4 源码适配与按包优化 | DevKit {'已运行' if routing.get('devkit_required') else '未触发'}；"
+        f"| 4 源码适配与按包优化 | AI Migration Tool {'已运行' if routing.get('ai_migration_required') else '未触发'}；"
         f"加速标签修复 {accel_done} 个；已迁移目标 {migrated_cnt} 个；ABBA 结果文件 {len(inputs['abba_results'])} 份 | "
         "`required_targets`、`build/verify/abba/*/results.json` |"
     )

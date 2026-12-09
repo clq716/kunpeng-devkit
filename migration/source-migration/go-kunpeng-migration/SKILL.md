@@ -2,7 +2,7 @@
 name: go-kunpeng-migration
 description: 当用户需要把 Go 项目从 x86 迁到鲲鹏或其他 Linux ARM64、修复 aarch64 编译与构建标签问题、或为 x86 汇编和 CGO 补齐并优化 ARM64 实现时使用本 Skill（只说迁到 ARM 或提升 ARM64 性能也触发）。不适用于纯 C/C++、Java、SQL、Docker 镜像迁移与非 Linux/arm64 平台。
 license: MulanPSL-2.0
-compatibility: 需要 Linux/arm64（鲲鹏）目标环境（或具备 Go 交叉编译能力）、Go、标准 Clang + objdump（供 `c2plan9.py` 编译转化 Plan 9 汇编）、Python 3.9+ 与 git；涉及 CGO 需 GCC 与 DevKit CLI；仅当项目使用 Sonic Native 专有链时才需定制 LLVM19 与 `asm2arm_tool`。
+compatibility: 需要 Linux/arm64（鲲鹏）目标环境（或具备 Go 交叉编译能力）、Go、标准 Clang + objdump（供 `c2plan9.py` 编译转化 Plan 9 汇编）、Python 3.9+ 与 git；涉及 CGO 需 GCC 与 AI Migration Tool（`ai-migration`）；仅当项目使用 Sonic Native 专有链时才需定制 LLVM19 与 `asm2arm_tool`。
 metadata:
   author: Kunpeng DevKit
 ---
@@ -65,7 +65,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 产物：`reports/preflight.json`、`reports/tool_install_report.json`、`reports/environment_check_report.md`、`reports/stage_1_pending_items.md`。
 预检输出环境 ISA、工具链（含同级 `compat_go`）、`build_tags`、静态分类与基准清单；本阶段严禁试编译、运行项目探针或改动工作副本。若返回 `no_go_sources` 阻断，按 [exception-handling.md](references/exception-handling.md) 中止确认。
-`tool_installer.py` 按预检结论自动补齐缺失或版本不符的工具：Go 工具链、系统 Clang 与 `objdump`、C 编译器、DevKit CLI、`git`、`file` 与构建系统工具，统一装到 `/opt/kunpeng-migration/tools/<工具>/` 并登记到 `/opt/kunpeng-migration/manifest.json`，一台机器一次、所有任务复用。装不上的项（Sonic Native 定制工具链、SVE VL、主机架构、磁盘、同级 C/C++ Skill、构建系统歧义）写入 `stage_1_pending_items.md`，阶段 3 统一提问；自动安装范围、开关与手动兜底见 [environment-prepare/SKILL.md](environment-prepare/SKILL.md)。
+`tool_installer.py` 按预检结论自动补齐缺失或版本不符的工具：Go 工具链、系统 Clang 与 `objdump`、C 编译器、AI Migration Tool、`git`、`file` 与构建系统工具，统一装到 `/opt/kunpeng-migration/tools/<工具>/` 并登记到 `/opt/kunpeng-migration/manifest.json`，一台机器一次、所有任务复用。装不上的项（Sonic Native 定制工具链、SVE VL、主机架构、磁盘、同级 C/C++ Skill、构建系统歧义）写入 `stage_1_pending_items.md`，阶段 3 统一提问；自动安装范围、开关与手动兜底见 [environment-prepare/SKILL.md](environment-prepare/SKILL.md)。
 
 `PROJECT_GO` 是工程主 Go，取预检发现的第一个 Go，后续各阶段的 `--go` 参数都用它：
 
@@ -146,7 +146,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 4 --event start
 ```
 
-1. 基线构建：仅当 `routing.devkit_required == true` 时运行 DevKit；修复 CGO、构建配置、`missing_arm64_accel_files` 与负向标签互斥并让 ARM64 基线构建通过（`lightweight` 路径完成后直接跳至第 4 步闭合阶段 4）。
+1. 基线构建：仅当 `routing.ai_migration_required == true` 时运行 AI Migration Tool 扫描；修复 CGO、构建配置、`missing_arm64_accel_files` 与负向标签互斥并让 ARM64 基线构建通过（`lightweight` 路径完成后直接跳至第 4 步闭合阶段 4）。
 2. 静态优先级排序（`perf-kernel` 路径，默认免跑耗时基准采样，直接按 SIMD 标签与行数排序）：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" prioritize --work-dir "$WORK_DIR"
@@ -213,8 +213,9 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | 缺源码路径、非鲲鹏主机、或脚本报错/返回空结果 | [exception-handling.md](references/exception-handling.md) |
 | 判断 CGO/依赖/工具链兼容或修改 `kunpeng_confirmed.md` | [environment-prepare/SKILL.md](environment-prepare/SKILL.md)、[dependency-analysis/SKILL.md](dependency-analysis/SKILL.md) |
 | 阶段 3 执行依赖切换、登记免检清单或回滚 | [kunpeng-confirmed-write.md](dependency-analysis/references/kunpeng-confirmed-write.md) |
-| 弱网或离线环境准备 Go 工具链、模块缓存或 DevKit | [offline-dependencies.md](environment-prepare/references/offline-dependencies.md)、[build-tools-reference.md](environment-prepare/references/build-tools-reference.md) |
+| 弱网或离线环境准备 Go 工具链、模块缓存或 AI Migration Tool | [offline-dependencies.md](environment-prepare/references/offline-dependencies.md)、[build-tools-reference.md](environment-prepare/references/build-tools-reference.md) |
 | 阶段 1 自动安装失败、`tool_install_report.json` 有失败项，或要确认工具的安装位置 | [tool-registry.md](environment-prepare/references/tool-registry.md) |
+| 阶段 4 定位、下载或手动补装 AI Migration Tool | [source-migration-scan/SKILL.md](source-migration-scan/SKILL.md) 第 1 节、[ai-migration-download.md](environment-prepare/references/ai-migration-download.md) |
 | 手动下载安装工具前确认版本、真实资产名、架构与校验和，或要增改下载源 | [download-verification.md](environment-prepare/references/download-verification.md)、[tool-sources.json](environment-prepare/assets/tool-sources.json) |
 | 了解三库资产结构（`atoms/`、`operators/`、`optimizations/`）与匹配方式 | [operator-libraries.md](source-migration-scan/references/plan9/operator-libraries.md) |
 | 项目含独立 `.c`/`.cpp` 源码（非 Go 内嵌 CGO）需委托适配 | [cpp-delegation.md](source-migration-scan/references/cpp-delegation.md) |

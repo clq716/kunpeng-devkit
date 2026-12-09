@@ -4,7 +4,7 @@
 
 ## 1. 一台机器一份登记表
 
-登记表固定为 `/opt/kunpeng-migration/manifest.json`，每次改动前自动留 `manifest.json.bak-<时间戳>`。工具本体统一放在 `/opt/kunpeng-migration/tools/` 下：`tools/go<版本>/`、`tools/devkit/`、`tools/benchstat/`、`tools/bazel-<版本>/`；若项目仅涉及 Sonic Native 才需 `custom-llvm-install/` 与 `asm2arm_tool/`。已有安装可以留在原处，登记绝对路径即可。
+登记表固定为 `/opt/kunpeng-migration/manifest.json`，每次改动前自动留 `manifest.json.bak-<时间戳>`。工具本体统一放在 `/opt/kunpeng-migration/tools/` 下：`tools/go<版本>/`、`tools/ai-migration/`、`tools/benchstat/`、`tools/bazel-<版本>/`；若项目仅涉及 Sonic Native 才需 `custom-llvm-install/` 与 `asm2arm_tool/`。已有安装可以留在原处，登记绝对路径即可。
 
 阶段 1 由 `scripts/tool_installer.py` 按 `preflight.json` 的缺失项自动安装并调用 `scripts/tool_registry.py` 登记，一台机器一次、后续任务直接复用。自动安装覆盖不到或失败的项，按本页手动补装后登记。
 
@@ -20,7 +20,7 @@
 | `clang` | 可执行文件或安装根目录 | 系统 Clang，供 `c2plan9.py` 交叉编译并转化 ARM64 Plan 9 `.s` |
 | `custom_llvm_clang`、`asm2arm_tool`、`asm2arm_link_ld` | 可执行文件、可执行文件、`link.ld` | 仅 Sonic Native 专有链使用 |
 | `asm2arm_repo`、`custom_llvm_url`、`custom_llvm_branch`、`custom_llvm_commit`、`asm2arm_commit` | 仓库与 commit | 仅 Sonic Native 专有链记录构建来源 |
-| `devkit`、`benchstat` | 可执行文件 | DevKit 扫描、基准对比 |
+| `ai_migration`、`benchstat` | 可执行文件 | AI Migration Tool 源码迁移扫描、基准对比 |
 | `objdump`、`readelf` | 可执行文件 | ELF 检查（`c2plan9.py` 优先用内置 reader 或 `objdump`） |
 
 ## 3. 查找顺序
@@ -32,7 +32,7 @@
 | 系统 `clang` | 登记表 `clang` → `PATH` → `/usr/bin/clang` → `/opt/kunpeng-migration/tools/clang/bin/clang` → `/opt/kunpeng-migration/llvm-19/bin/clang` |
 | `objdump`、`benchstat` | 登记表 → `PATH`（含 `llvm-objdump` / `/opt/kunpeng-migration/tools/benchstat/benchstat`） |
 | 定制 LLVM19、`asm2arm_tool`、`link.ld`（仅 Sonic Native） | 命令行参数 → `build/asm2arm_toolchain.json` → 登记表 → `/opt/kunpeng-migration` → `PATH` |
-| DevKit | 登记表 → `/opt/kunpeng-migration/tools/devkit/devkit`、`/opt/kunpeng-migration/devkit/devkit`、`/opt/kunpeng-migration/bin/devkit` → `PATH` |
+| AI Migration Tool | 登记表 → `/opt/kunpeng-migration/tools/ai-migration/ai-migration`、`/opt/kunpeng-migration/tools/DevKit-AI-Migration-Tool-Linux-Kunpeng/ai-migration` → `PATH` |
 | readelf | 登记表 → `PATH`（`llvm-readelf` 备选） |
 
 `preflight.json` 的 `host.tools.go_installations[0].path` 是工程主 Go（`PROJECT_GO`），`compat_go` 是低于主版本的最接近版本；兼容版构建选满足 `go.mod` 的最旧版本。
@@ -48,7 +48,7 @@ tar -xzf go1.16.15.linux-arm64.tar.gz -C /tmp && sudo mv /tmp/go /opt/kunpeng-mi
 $R register --key go_cpg --path /opt/kunpeng-migration/tools/go1.23.12; $R go-add --path /opt/kunpeng-migration/tools/go1.16.15
 # 2) 标准 Clang 与其余工具（仅 Sonic Native 项目另见 native-loader-migration.md）
 $R register --key clang --path /usr/bin/clang
-$R register --key devkit --path /opt/kunpeng-migration/tools/devkit/devkit
+$R register --key ai_migration --path /opt/kunpeng-migration/tools/ai-migration/ai-migration
 $R list
 ```
 
@@ -60,7 +60,7 @@ $R list
 - 不要全局 `export GOROOT`：它会让所有版本的 `go` 共用一个根目录，登记多个版本就失去意义。用某个版本时把它的 `bin` 放进 `PATH`。
 - 正例：`c2plan9.py` 直接调用已登记或系统 `clang`，无需重建任何编译器。
 - 反例：每个任务在 `$WORK_DIR/build` 下重新解压 Go 或编译非必要的定制编译器。
-- 反例：手工往登记表里写 `devkits`（拼错的键），预检照样报缺失。
+- 反例：手工往登记表里写 `ai-migration`（键名是 `ai_migration`），预检照样报缺失。
 
 ## 6. 异常
 

@@ -4,7 +4,7 @@
 
 ## 0. 阶段 1 离线自动安装
 
-`tool_installer.py --offline --offline-dir <目录>` 不联网，只用目录里按真实资产名放好的预下载包（Go tarball、`DevKit-CLI-*.tar.gz`、`bazel-<版本>-linux-<架构>`），装完同样校验、登记并写报告。资产名与版本以 [tool-sources.json](../assets/tool-sources.json) 为准，缺哪个资产对应项就失败并进待确认项。系统包离线时不自动安装，改用发行版离线源或手动装。
+`tool_installer.py --offline --offline-dir <目录>` 不联网，只用目录里按真实资产名放好的预下载包（Go tarball、`DevKit-AI-Migration-Tool-*.tar.gz`、`bazel-<版本>-linux-<架构>`），装完同样校验、登记并写报告。资产名与版本以 [tool-sources.json](../assets/tool-sources.json) 为准，缺哪个资产对应项就失败并进待确认项。系统包离线时不自动安装，改用发行版离线源或手动装。
 
 ## 1. 提取器构建（CPG，阶段 4）
 
@@ -39,7 +39,7 @@ find "$WORK_DIR/build/plan9-cfg/cache/modules" -mindepth 1 | wc -l   # 期望 0
 | `Go >= 1.23` 工具链 tarball（主机 Go 过旧时） | 提取器构建 | `https://mirrors.aliyun.com/golang/go1.23.12.linux-<arch>.tar.gz`（备选 golang.google.cn/dl） | 解压到 `/opt/kunpeng-migration/tools/go<版本>/` 后 `tool_registry.py register --key go_cpg` |
 | 项目指定 Go 版本 tarball | 项目编译/测试（阶段 1 检测） | `https://mirrors.aliyun.com/golang/go<版本>.linux-arm64.tar.gz` | 解压到 `/opt/kunpeng-migration/tools/go<版本>/` 后 `tool_registry.py go-add --path <目录>`，不要全局设置 `GOROOT` |
 | `clang` + `objdump` | 阶段 4 `c2plan9.py` 编译转码 | 使用系统发行版标准包（如 `clang`、`llvm`、`binutils` 离线安装包） | `tool_registry.py register --key clang --path <clang>` |
-| DevKit CLI tarball | 阶段 4 DevKit 扫描 | 按主机架构取 `DevKit-CLI-<版本>-Linux-Kunpeng.tar.gz` 或 `-Linux-x86-64.tar.gz`，文件名与镜像目录见 [devkit-download.md](devkit-download.md) | 解压取 `devkit`，`tool_registry.py register --key devkit --path <devkit>` |
+| AI Migration Tool tarball | 阶段 4 扫描 | 取 `DevKit-AI-Migration-Tool-26.2.RC1-Linux-Kunpeng.tar.gz`，见 [ai-migration-download.md](ai-migration-download.md) | 解压取 `ai-migration` 后 `register --key ai_migration` |
 | Sonic Native（仅特例） | Sonic Native 项目 | 仅当选定 `sonic-native` 路线时按 [native-loader-migration.md](../../source-migration-scan/references/native-loader-migration.md) 离线打包编译 | 登记 `custom_llvm_clang`、`asm2arm_tool`、`asm2arm_link_ld` |
 | benchstat | 端到端基准对比 | `GOPROXY=https://goproxy.cn,https://goproxy.io go install golang.org/x/perf/cmd/benchstat@<commit>`（无 tag，钉 commit）后拷出二进制 | `tool_registry.py register --key benchstat --path <benchstat>`，或放进 `PATH` |
 | 项目 Go 模块依赖 | 阶段 4 起的编译与测试 | `GOPROXY=https://goproxy.cn,https://goproxy.io go mod download all`（在工作副本执行，覆盖 amd64/arm64） | 打包 `$GOMODCACHE` 到 `downloads/gomodcache/`；迁移机 `GOPROXY=off` 使用 |

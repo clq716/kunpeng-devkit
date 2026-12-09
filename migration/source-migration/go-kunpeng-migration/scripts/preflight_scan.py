@@ -3,7 +3,7 @@
 
 Single ~3-second read-only scan producing structured JSON (preflight.json) that
 feeds 阶段 1 (环境检测与准备) and 阶段 2 (依赖分析与静态兼容性评估) reports:
-  - Target host CPU/HWCAP/SVE-VL, toolchains (Go/Clang/objdump/DevKit/benchstat/qemu), disk
+  - Target host CPU/HWCAP/SVE-VL, toolchains (Go/Clang/objdump/AI Migration Tool/benchstat/qemu), disk
   - Project build system, go.mod constraints, CGO, vendor binaries
   - Generator detection (avo / Sonic Native) without compiling or running probes
   - Plan 9 .s lightweight metadata + rough ISA tags + arm64 coverage
@@ -59,12 +59,12 @@ except ImportError:
 try:
     from host_tool_discovery import (
         discover_clang as _discover_clang,
-        discover_devkit as _discover_devkit,
+        discover_ai_migration as _discover_ai_migration,
         discover_objdump as _discover_objdump,
     )
 except ImportError:
     _discover_clang = None
-    _discover_devkit = None
+    _discover_ai_migration = None
     _discover_objdump = None
 
 MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
@@ -163,7 +163,7 @@ def _check_manifest_missing_keys(manifest: Dict[str, Any]) -> List[str]:
     """Return registry keys whose configured paths do not exist on disk."""
     path_keys = (
         "go", "go_cpg", "go_extra", "clang", "custom_llvm_clang", "asm2arm_tool", "asm2arm_link_ld",
-        "devkit", "benchstat", "objdump", "readelf",
+        "ai_migration", "benchstat", "objdump", "readelf",
     )
     missing: List[str] = []
     for k in path_keys:
@@ -359,10 +359,10 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
         else find_tool(["objdump"], ["llvm-objdump", "objdump"])
     )
     readelf_path = find_tool(["readelf"], ["readelf", "llvm-readelf"])
-    devkit_path = (
-        _discover_devkit(manifest)
-        if _discover_devkit is not None
-        else find_tool(["devkit"], ["devkit"])
+    ai_migration_path = (
+        _discover_ai_migration(manifest)
+        if _discover_ai_migration is not None
+        else find_tool(["ai_migration"], ["ai-migration"])
     )
     benchstat_path = find_tool(
         ["benchstat"],
@@ -475,7 +475,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "tools_root_writable": tools_root_writable,
             "objdump": objdump_path,
             "readelf": readelf_path,
-            "devkit": devkit_path,
+            "ai_migration": ai_migration_path,
             "benchstat": benchstat_path,
             "python": platform.python_version(),
         },
@@ -1064,8 +1064,8 @@ def scan_project(
             is_arm_host = (not host_arch) or (host_arch in ("aarch64", "arm64"))
             if (is_arm_host and not tools.get("gcc")) or ((not is_arm_host) and not tools.get("aarch64_gcc")):
                 confirmation_blockers.append("missing_c_compiler")
-        if has_c_code and not tools.get("devkit"):
-            confirmation_blockers.append("missing_devkit")
+        if has_c_code and not tools.get("ai_migration"):
+            confirmation_blockers.append("missing_ai_migration")
         primary_build = str(build_sys.get("primary") or "")
         if primary_build in ("bazel", "blade", "make") and not tools.get(primary_build):
             confirmation_blockers.append("missing_build_tool")
@@ -1126,7 +1126,7 @@ def scan_project(
         "routing": {
             "recommended_track": recommended_track,
             "reason": track_reason,
-            "devkit_required": has_c_code,
+            "ai_migration_required": has_c_code,
             "has_actionable_amd64_asm": bool(actionable_amd64_asms),
             "actionable_amd64_asm_count": len(actionable_amd64_asms),
             "arm64_asm_policy": arm64_asm_policy,
@@ -1150,14 +1150,14 @@ def render_summary(doc: Dict[str, Any]) -> str:
         f"Tools     : Go={len(host['tools']['go_installations'])} installed | "
         f"Clang={(host['tools'].get('clang') or {}).get('path') or 'MISSING'} | "
         f"objdump={host['tools'].get('objdump') or 'none'} | "
-        f"DevKit={host['tools']['devkit'] or 'none'} | benchstat={host['tools']['benchstat'] or 'none'}",
+        f"AI-Migration={host['tools']['ai_migration'] or 'none'} | benchstat={host['tools']['benchstat'] or 'none'}",
         f"Project   : {proj['build_system']['primary']} | {proj['source_size_mb']} MB | "
         f"CGO={proj['cgo']['enabled']} | avo={len(proj['generators']['avo'])} "
         f"(arm64_cap={sum(1 for g in proj['generators']['avo'] if g.get('has_arm64_capability'))}) | "
         f"amd64 .s={proj['plan9_asm']['amd64_files']} (missing arm64={proj['plan9_asm']['missing_arm64_count']}, "
         f"actionable={proj['plan9_asm']['actionable_amd64_count']}, SIMD={proj['plan9_asm']['simd_file_count']}, "
         f"lines={proj['plan9_asm']['total_amd64_lines']})",
-        f"Track     : {route['recommended_track']} (devkit_required={route['devkit_required']}) | {route['reason']}",
+        f"Track     : {route['recommended_track']} (ai_migration_required={route['ai_migration_required']}) | {route['reason']}",
         f"Policy    : {route['arm64_asm_policy']} | requires_user_confirmation={route['requires_user_confirmation']} | blockers={route['confirmation_blockers']}",
     ]
     return "\n".join(lines)
@@ -1213,7 +1213,7 @@ PENDING_BLOCKERS = {
     "env_asm2arm_toolchain": "missing_asm2arm_toolchain",
     "env_sve_vl": "missing_sve_vl",
     "env_c_compiler": "missing_c_compiler",
-    "env_devkit": "missing_devkit",
+    "env_ai_migration": "missing_ai_migration",
     "env_build_tool": "missing_build_tool",
     "env_git": "missing_git",
     "env_file": "missing_file",
@@ -1289,7 +1289,7 @@ def build_stage1_pending(doc: Dict[str, Any], install_report: Optional[Dict[str,
         items.append({
             "id": "env_host_arch",
             "category": "环境检测",
-            "question": f"当前主机架构为 {host.get('arch')}，不是鲲鹏 aarch64，无法做 ARM64 实测与 DevKit 扫描。如何处理？",
+            "question": f"当前主机架构为 {host.get('arch')}，不是鲲鹏 aarch64，无法做 ARM64 实测与 AI Migration Tool 扫描。如何处理？",
             "options": [
                 {"id": "switch_host", "label": "切换到鲲鹏主机执行（推荐）"},
                 {"id": "static_only", "label": "仅做静态适配与交叉编译，不做运行验证"},
@@ -1418,17 +1418,19 @@ def build_stage1_pending(doc: Dict[str, Any], install_report: Optional[Dict[str,
             "context": "阶段 5 执行 `go test` / `-race`（Linux 上 `-race` 依赖 CGO 与 C 编译器）需要目标架构 C 编译器",
         })
 
-    if "missing_devkit" in blockers or (proj.get("routing", {}).get("devkit_required") and not tools.get("devkit")):
+    if "missing_ai_migration" in blockers or (
+        proj.get("routing", {}).get("ai_migration_required") and not tools.get("ai_migration")
+    ):
         items.append({
-            "id": "env_devkit",
+            "id": "env_ai_migration",
             "category": "环境检测",
-            "question": "项目含 CGO 或独立 C/C++ 源码，需要 DevKit CLI 扫描，但未检测到该工具。如何处理？",
+            "question": "项目含 CGO 或独立 C/C++ 源码，需要 AI Migration Tool 扫描，但未检测到 ai-migration。如何处理？",
             "options": [
-                {"id": "install_devkit", "label": "安装 DevKit CLI（推荐）"},
-                {"id": "skip_devkit", "label": "跳过 DevKit 扫描，仅按预检结果适配"},
+                {"id": "install_ai_migration", "label": "安装 AI Migration Tool（推荐）"},
+                {"id": "skip_ai_migration", "label": "跳过扫描，仅按预检结果适配"},
                 {"id": "abort", "label": "中止"},
             ],
-            "context": "DevKit 报告用于定位 CGO intrinsics 与内联汇编的架构相关问题；预检已扫 /opt/kunpeng-migration/devkit 与 PATH",
+            "context": "扫描报告用于定位 CGO intrinsics 与内联汇编的架构相关问题；预检已扫登记表、/opt/kunpeng-migration/tools 与 PATH",
         })
 
     if "missing_build_tool" in blockers:
@@ -1817,7 +1819,7 @@ def _extract_pending_blocks(text: str) -> List[Tuple[str, str]]:
 # 脚本自己会生成的待确认项 id；模型追加项不得与这些 id 重名。
 GENERATED_PENDING_IDS = frozenset({
     "env_host_arch", "env_go_toolchain", "env_go_version", "env_go_cpg",
-    "env_clang_toolchain", "env_asm2arm_toolchain", "env_sve_vl", "env_c_compiler", "env_devkit",
+    "env_clang_toolchain", "env_asm2arm_toolchain", "env_sve_vl", "env_c_compiler", "env_ai_migration",
     "env_build_tool", "env_git", "env_file",
     "env_cpp_skill", "env_disk_space",
     "dep_generator_route", "dep_cgo_strategy", "dep_multi_module",
@@ -1988,7 +1990,7 @@ def render_env_report(doc: Dict[str, Any], install_report: Optional[Dict[str, An
             ["file", tools.get("file") or "缺失（vendor 架构识别会失效）"],
             ["bazel", tools.get("bazel") or "缺失"],
             ["blade", tools.get("blade") or "缺失"],
-            ["DevKit CLI", tools.get("devkit") or "缺失"],
+            ["AI Migration Tool (ai-migration)", tools.get("ai_migration") or "缺失"],
             ["benchstat", tools.get("benchstat") or "缺失"],
             ["Sonic Native 工具链 (asm2arm_tool，可选)", tools.get("asm2arm_tool") or "未配置（非 Sonic Native 项目不需要）"],
             ["同级 cpp-kunpeng-migration Skill", tools.get("cpp_migration_skill") or "缺失"],

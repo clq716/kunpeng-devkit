@@ -9,7 +9,7 @@ $WORK_DIR/reports/tool_install_report.json，由 preflight_scan.py 转成阶段 
   tool_installer.py --work-dir WORK_DIR                       修复 preflight.json 里的全部可自动项
   tool_installer.py --work-dir WORK_DIR --dry-run             只输出计划，不下载不安装
   tool_installer.py --work-dir WORK_DIR --offline             不联网，只用 --offline-dir 里的预下载资产
-  tool_installer.py --work-dir WORK_DIR --only go,devkit      只处理指定工具
+  tool_installer.py --work-dir WORK_DIR --only go,ai_migration  只处理指定工具
   tool_installer.py --work-dir WORK_DIR --with-optional       额外安装可选工具（如 benchstat）
 
 下载源、版本与真实资产名来自 environment-prepare/assets/tool-sources.json，按 internal > mirror >
@@ -47,7 +47,7 @@ BLOCKER_TOOLS: Dict[str, List[str]] = {
     "missing_go_cpg": ["go"],
     "missing_clang_toolchain": ["clang", "objdump"],
     "missing_c_compiler": ["c_compiler"],
-    "missing_devkit": ["devkit"],
+    "missing_ai_migration": ["ai_migration"],
     "missing_git": ["git"],
     "missing_file": ["file"],
 }
@@ -272,7 +272,7 @@ class Installer:
             try:
                 exe = self._locate(spec, target)
                 result.update(status="already_ready", path=str(exe), version=self._verify(exe, list(spec["verify"]["args"])))
-                result["registry"] = self._register(spec.get("registry_key"), exe if not spec.get("verify", {}).get("search") else target)
+                result["registry"] = self._register(spec.get("registry_key"), exe)
                 return result
             except InstallError:
                 pass
@@ -301,7 +301,7 @@ class Installer:
         exe = self._locate(spec, target)
         result["arch_check"] = self._arch_check(exe)
         result.update(status="installed", path=str(exe), version=self._verify(exe, list(spec["verify"]["args"])))
-        result["registry"] = self._register(spec.get("registry_key"), target if spec.get("verify", {}).get("search") else exe)
+        result["registry"] = self._register(spec.get("registry_key"), exe)
         return result
 
     def _install_binary(self, tool: str, spec: Dict[str, Any], version: str) -> Dict[str, Any]:

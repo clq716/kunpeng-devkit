@@ -2,7 +2,7 @@
 """Shared lookup for the host tools used by preflight and Plan 9 compilation.
 
 Both `preflight_scan.py` and `c2plan9.py` share the same lookup conventions for
-Clang, objdump, and DevKit CLI.
+Clang, objdump, and the AI Migration Tool (ai-migration).
 
 Read-only, stdlib only, Python 3.9+.
 """
@@ -21,10 +21,9 @@ MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
 
 # 阶段 1 的 tool_installer.py 把工具装到 /opt/kunpeng-migration/tools/<工具>/，
 # 登记表未命中时按这些固定路径兜底。
-DEVKIT_FIXED_PATHS = (
-    "/opt/kunpeng-migration/tools/devkit/devkit",
-    "/opt/kunpeng-migration/devkit/devkit",
-    "/opt/kunpeng-migration/bin/devkit",
+AI_MIGRATION_FIXED_PATHS = (
+    "/opt/kunpeng-migration/tools/ai-migration/ai-migration",
+    "/opt/kunpeng-migration/tools/DevKit-AI-Migration-Tool-Linux-Kunpeng/ai-migration",
 )
 CLANG_FIXED_PATHS = (
     "/usr/bin/clang",
@@ -63,15 +62,15 @@ def _pick_exe(candidates: List[str]) -> Optional[str]:
     return None
 
 
-def discover_devkit(manifest: Optional[Dict[str, Any]] = None) -> Optional[str]:
+def discover_ai_migration(manifest: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """Registry > machine-level fixed paths > PATH."""
     manifest = manifest if manifest is not None else {}
-    val = manifest.get("devkit")
+    val = manifest.get("ai_migration")
     cands: List[str] = []
     if isinstance(val, str) and val:
-        cands.append(str(Path(val) / "devkit") if Path(val).is_dir() else val)
-    cands.extend(DEVKIT_FIXED_PATHS)
-    cands.append("devkit")
+        cands.append(str(Path(val) / "ai-migration") if Path(val).is_dir() else val)
+    cands.extend(AI_MIGRATION_FIXED_PATHS)
+    cands.append("ai-migration")
     return _pick_exe(cands)
 
 
@@ -99,7 +98,7 @@ def discover_objdump(manifest: Optional[Dict[str, Any]] = None) -> Optional[str]
 
 
 def _main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Report Clang / objdump / DevKit discovery results as JSON")
+    ap = argparse.ArgumentParser(description="Report Clang / objdump / AI Migration Tool discovery results as JSON")
     ap.add_argument("--manifest", type=Path, default=MANIFEST_DEFAULT)
     args = ap.parse_args(argv)
 
@@ -107,7 +106,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
     out = {
         "clang": discover_clang(manifest),
         "objdump": discover_objdump(manifest),
-        "devkit": discover_devkit(manifest),
+        "ai_migration": discover_ai_migration(manifest),
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0

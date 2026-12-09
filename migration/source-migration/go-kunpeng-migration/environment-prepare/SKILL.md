@@ -1,6 +1,6 @@
 ---
 name: environment-prepare
-description: 当需要在迁移 Go 项目前检查目标机的 CPU 架构、指令集特性、Go/Clang/DevKit 工具链及磁盘空间，并自动补齐缺失或版本不符的构建工具时使用本 Skill（即使只问当前机器能否编译或跑通 ARM64 Go 项目也应触发）。不适用于改动项目源码与构建配置、切换项目依赖，或执行阶段 2 的依赖分析。
+description: 当需要在迁移 Go 项目前检查目标机的 CPU 架构、指令集特性、Go/Clang/AI Migration Tool 工具链及磁盘空间，并自动补齐缺失或版本不符的构建工具时使用本 Skill（即使只问当前机器能否编译或跑通 ARM64 Go 项目也应触发）。不适用于改动项目源码与构建配置、切换项目依赖，或执行阶段 2 的依赖分析。
 license: MulanPSL-2.0
 compatibility: 需要 Linux 环境与 Python 3.9+，在目标 ARM64 主机上运行以采集真实 CPU 特性与工具链信息；自动安装需要网络或预下载资产，写 /opt/kunpeng-migration 与系统目录需要相应权限。
 metadata:
@@ -29,7 +29,7 @@ python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
 python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 1 --event end
 ```
 
-探测采集：目标机架构、CPU 型号、`/proc/cpuinfo` `Features`（`asimd`/`sve`/`sve2`/`crc32`/`aes`/`pmull`/`atomics`/`asimddp`/`i8mm`）与 SVE 向量长度 `sve_vl_bytes` / `sve_vl_bits`（优先实时 `prctl(PR_SVE_GET_VL)`，回退 `/proc/sys/abi/sve_default_vector_length`）；已安装的全部 Go 版本（含满足 `plan9-cfg` 的 `Go >= 1.23`）、系统 Clang 与 `objdump`/`llvm-objdump`、`git`、`file`、CMake、`g++`/`clang++`、`make`/`ninja`、GCC/交叉编译器、`readelf`、DevKit CLI、`benchstat`、`bazel`/`blade`、`asm2arm_tool`（Sonic Native 可选）与同级 `cpp-kunpeng-migration` Skill；工作分区剩余磁盘空间（建议 ≥ 源码体积 × 5 且 ≥ 1 GB）及项目主构建系统。
+探测采集：目标机架构、CPU 型号、`/proc/cpuinfo` `Features`（`asimd`/`sve`/`sve2`/`crc32`/`aes`/`pmull`/`atomics`/`asimddp`/`i8mm`）与 SVE 向量长度 `sve_vl_bytes` / `sve_vl_bits`（优先实时 `prctl(PR_SVE_GET_VL)`，回退 `/proc/sys/abi/sve_default_vector_length`）；已安装的全部 Go 版本（含满足 `plan9-cfg` 的 `Go >= 1.23`）、系统 Clang 与 `objdump`/`llvm-objdump`、`git`、`file`、CMake、`g++`/`clang++`、`make`/`ninja`、GCC/交叉编译器、`readelf`、AI Migration Tool（`ai-migration`）、`benchstat`、`bazel`/`blade`、`asm2arm_tool`（Sonic Native 可选）与同级 `cpp-kunpeng-migration` Skill；工作分区剩余磁盘空间（建议 ≥ 源码体积 × 5 且 ≥ 1 GB）及项目主构建系统。
 
 ## 自动修复范围
 
@@ -40,14 +40,14 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | `missing_go` / `missing_go_version` / `missing_go_cpg` | 下载满足 `go.mod` 与 `>= 1.23` 的 Go tarball | `/opt/kunpeng-migration/tools/go<版本>/`，登记 `go_cpg` |
 | `missing_clang_toolchain` | 包管理器安装 `clang` 与 `binutils` | 系统路径，登记 `clang` / `objdump` |
 | `missing_c_compiler` | arm 主机装 `gcc`，x86 交叉装 `gcc-aarch64-linux-gnu` | 系统路径 |
-| `missing_devkit`（仅 `devkit_required == true`） | 下载 `DevKit-CLI-<版本>-Linux-<架构>.tar.gz` | `/opt/kunpeng-migration/tools/devkit/`，登记 `devkit` |
+| `missing_ai_migration`（仅 `ai_migration_required == true`） | 下载 `DevKit-AI-Migration-Tool-<版本>-Linux-Kunpeng.tar.gz` | `/opt/kunpeng-migration/tools/ai-migration/`，登记 `ai_migration` |
 | `missing_git` / `missing_file` | 包管理器安装 | 系统路径 |
 | `missing_build_tool` | bazel 下载二进制并建 `/usr/local/bin/bazel` 链接；blade 源码 `pip3 install`；make 走包管理器 | `/opt/kunpeng-migration/tools/<工具>/` |
 | `benchstat`（加 `--with-optional`） | `go install golang.org/x/perf/cmd/benchstat@<钉死 commit>` | `/opt/kunpeng-migration/tools/benchstat/`，登记 `benchstat` |
 
 不自动处理、保持待确认项：`missing_asm2arm_toolchain`（需仓库地址）、`missing_sve_vl`、`non_arm64_host`、`missing_cpp_skill`、`multi_module_ambiguous`、磁盘不足、`cgo_strategy_needed`、`generator_route_choice`。
 
-常用开关：`--dry-run` 只出计划；`--offline --offline-dir <目录>` 只用预下载资产；`--only go,devkit` 限定工具；`--no-sudo` 禁用提权（系统包与 `/usr/local` 链接改由用户手动完成）。脚本非交互，退出码 `0` 全部就绪、`1` 存在失败项、`2` 输入不可用。
+常用开关：`--dry-run` 只出计划；`--offline --offline-dir <目录>` 只用预下载资产；`--only go,ai_migration` 限定工具；`--no-sudo` 禁用提权（系统包与 `/usr/local` 链接改由用户手动完成）。脚本非交互，退出码 `0` 全部就绪、`1` 存在失败项、`2` 输入不可用。
 
 ## 产物
 
@@ -66,4 +66,4 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 - 安装失败不无限重试：单个下载按 `--retries` 重试，失败原因写进 `tool_install_report.json`，对应待确认项的选项收敛为重试、提供路径或中止。
 - 磁盘不足只写待确认项，严禁删除项目或系统文件腾空间。
 - 复检只刷新阶段 1 产物：重跑 `preflight_scan.py … --stage-reports 1 --summary`。严禁用 `--stage-reports all`，它会覆盖阶段 2 的切换清单、依赖报告与模型追加的待确认项。
-- 自动安装仍装不上的项，按 [tool-registry.md](references/tool-registry.md)、[download-verification.md](references/download-verification.md)、[build-tools-reference.md](references/build-tools-reference.md)、[devkit-download.md](references/devkit-download.md) 手动处理；弱网或离线环境先读 [offline-dependencies.md](references/offline-dependencies.md)；Sonic Native 专有链见 [native-loader-migration.md](../source-migration-scan/references/native-loader-migration.md)。
+- 自动安装仍装不上的项，按 [tool-registry.md](references/tool-registry.md)、[download-verification.md](references/download-verification.md)、[build-tools-reference.md](references/build-tools-reference.md)、[ai-migration-download.md](references/ai-migration-download.md) 手动处理；弱网或离线环境先读 [offline-dependencies.md](references/offline-dependencies.md)；Sonic Native 专有链见 [native-loader-migration.md](../source-migration-scan/references/native-loader-migration.md)。

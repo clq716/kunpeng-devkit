@@ -1,11 +1,16 @@
 {
   "schema_version": 1,
   "tools_root_default": "/opt/kunpeng-migration/tools",
-  "link_priority": ["internal", "mirror", "official"],
+  "link_priority": [
+    "internal",
+    "mirror",
+    "official"
+  ],
   "notes": [
     "internal 链接由内部定制包提供，留空时按 link_priority 回退；下载前必须先钉死 versions 中的版本与真实资产名。",
     "sha256 留空表示该资产未发布或未核对校验和，tool_installer.py 会在报告里记 checksum=unverified，不得当作已校验。",
-    "arch 取值由 tool_installer.py 按主机架构映射：aarch64 -> arm64 / Kunpeng，x86_64 -> amd64 / x86-64。"
+    "arch 取值由 tool_installer.py 按主机架构映射：aarch64 -> arm64 / Kunpeng，x86_64 -> amd64 / x86-64。",
+    "ai_migration 的 download_url 必须与 source-migration-scan/assets/migration-tools.json 保持一致，阶段 1 自动安装与阶段 4 定位下载用同一份资产；目前只核实了 Linux-Kunpeng（aarch64）资产。"
   ],
   "tools": {
     "go": {
@@ -13,131 +18,287 @@
       "install_dir": "go{version}",
       "strip_components": 1,
       "min_version": "1.23.0",
-      "versions": ["1.23.12"],
+      "versions": [
+        "1.23.12"
+      ],
       "urls": {
         "internal": "",
         "mirror": "https://mirrors.aliyun.com/golang/go{version}.linux-{arch}.tar.gz",
         "official": "https://golang.google.cn/dl/go{version}.linux-{arch}.tar.gz"
       },
-      "arch_map": {"aarch64": "arm64", "x86_64": "amd64"},
+      "arch_map": {
+        "aarch64": "arm64",
+        "x86_64": "amd64"
+      },
       "sha256": {},
-      "verify": {"rel": "bin/go", "args": ["version"]},
+      "verify": {
+        "rel": "bin/go",
+        "args": [
+          "version"
+        ]
+      },
       "registry_key": "go_cpg"
     },
-    "devkit": {
+    "ai_migration": {
       "kind": "tarball",
-      "install_dir": "devkit",
+      "install_dir": "ai-migration",
       "strip_components": 0,
-      "versions": ["25.3.0"],
+      "versions": [
+        "26.2.RC1"
+      ],
       "urls": {
         "internal": "",
-        "mirror": "https://mirrors.huaweicloud.com/kunpeng/archive/DevKit/Packages/Kunpeng_DevKit/DevKit-CLI-{version}-Linux-{arch_label}.tar.gz",
-        "official": "https://mirrors.huaweicloud.com/kunpeng/archive/DevKit/Packages/Kunpeng_DevKit/DevKit-CLI-{version}-Linux-{arch_label}.tar.gz"
+        "mirror": "https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit/Kunpeng%20DevKit%20{version}/DevKit-AI-Migration-Tool-{version}-Linux-{arch_label}.tar.gz",
+        "official": "https://kunpeng-repo.obs.cn-north-4.myhuaweicloud.com/Kunpeng%20DevKit/Kunpeng%20DevKit%20{version}/DevKit-AI-Migration-Tool-{version}-Linux-{arch_label}.tar.gz"
       },
-      "arch_map": {"aarch64": "Kunpeng", "x86_64": "x86-64"},
+      "arch_map": {
+        "aarch64": "Kunpeng"
+      },
       "sha256": {},
-      "verify": {"search": "devkit", "args": ["--version"], "maxdepth": 4},
-      "registry_key": "devkit"
+      "verify": {
+        "search": "ai-migration",
+        "args": [
+          "porting",
+          "src-mig",
+          "--help"
+        ],
+        "maxdepth": 4
+      },
+      "registry_key": "ai_migration"
     },
     "bazel": {
       "kind": "binary",
       "install_dir": "bazel-{version}",
       "version_file": ".bazelversion",
-      "versions": ["4.0.0", "6.0.0"],
+      "versions": [
+        "4.0.0",
+        "6.0.0"
+      ],
       "urls": {
         "internal": "",
         "mirror": "https://ghfast.top/https://github.com/bazelbuild/bazel/releases/download/{version}/bazel-{version}-linux-{arch}",
         "official": "https://github.com/bazelbuild/bazel/releases/download/{version}/bazel-{version}-linux-{arch}"
       },
-      "arch_map": {"aarch64": "arm64", "x86_64": "x86_64"},
+      "arch_map": {
+        "aarch64": "arm64",
+        "x86_64": "x86_64"
+      },
       "checksum_url": {
         "mirror": "https://ghfast.top/https://github.com/bazelbuild/bazel/releases/download/{version}/bazel-{version}-linux-{arch}.sha256",
         "official": "https://github.com/bazelbuild/bazel/releases/download/{version}/bazel-{version}-linux-{arch}.sha256"
       },
       "sha256": {},
-      "verify": {"rel": "bazel", "args": ["--version"]},
-      "symlink": {"path": "/usr/local/bin/bazel", "requires_sudo": true}
+      "verify": {
+        "rel": "bazel",
+        "args": [
+          "--version"
+        ]
+      },
+      "symlink": {
+        "path": "/usr/local/bin/bazel",
+        "requires_sudo": true
+      }
     },
     "blade": {
       "kind": "pip_git",
       "install_dir": "blade",
-      "versions": ["v3.1.0"],
+      "versions": [
+        "v3.1.0"
+      ],
       "urls": {
         "internal": "",
         "mirror": "https://ghfast.top/https://github.com/blade-build/blade-build.git",
         "official": "https://github.com/blade-build/blade-build.git"
       },
-      "verify": {"command": ["python3", "-m", "blade", "--version"]}
+      "verify": {
+        "command": [
+          "python3",
+          "-m",
+          "blade",
+          "--version"
+        ]
+      }
     },
     "benchstat": {
       "kind": "go_install",
       "optional": true,
       "install_dir": "benchstat",
       "module": "golang.org/x/perf/cmd/benchstat",
-      "versions": ["4febdb082b2ce2a0f9f6f496698aa5a2273279b8"],
+      "versions": [
+        "4febdb082b2ce2a0f9f6f496698aa5a2273279b8"
+      ],
       "goproxy": "https://goproxy.cn,https://goproxy.io",
-      "verify": {"rel": "benchstat", "args": ["-h"]},
+      "verify": {
+        "rel": "benchstat",
+        "args": [
+          "-h"
+        ]
+      },
       "registry_key": "benchstat"
     },
     "clang": {
       "kind": "package",
       "packages": {
-        "dnf": ["clang", "binutils"],
-        "yum": ["clang", "binutils"],
-        "apt-get": ["clang", "binutils"]
+        "dnf": [
+          "clang",
+          "binutils"
+        ],
+        "yum": [
+          "clang",
+          "binutils"
+        ],
+        "apt-get": [
+          "clang",
+          "binutils"
+        ]
       },
-      "verify": {"command": ["clang", "--version"]},
+      "verify": {
+        "command": [
+          "clang",
+          "--version"
+        ]
+      },
       "registry_key": "clang"
     },
     "objdump": {
       "kind": "package",
       "packages": {
-        "dnf": ["binutils"],
-        "yum": ["binutils"],
-        "apt-get": ["binutils"]
+        "dnf": [
+          "binutils"
+        ],
+        "yum": [
+          "binutils"
+        ],
+        "apt-get": [
+          "binutils"
+        ]
       },
-      "verify": {"command": ["objdump", "--version"]},
+      "verify": {
+        "command": [
+          "objdump",
+          "--version"
+        ]
+      },
       "registry_key": "objdump"
     },
     "readelf": {
       "kind": "package",
       "packages": {
-        "dnf": ["binutils"],
-        "yum": ["binutils"],
-        "apt-get": ["binutils"]
+        "dnf": [
+          "binutils"
+        ],
+        "yum": [
+          "binutils"
+        ],
+        "apt-get": [
+          "binutils"
+        ]
       },
-      "verify": {"command": ["readelf", "--version"]},
+      "verify": {
+        "command": [
+          "readelf",
+          "--version"
+        ]
+      },
       "registry_key": "readelf"
     },
     "c_compiler": {
       "kind": "package",
       "packages_by_arch": {
-        "aarch64": {"dnf": ["gcc"], "yum": ["gcc"], "apt-get": ["gcc"]},
+        "aarch64": {
+          "dnf": [
+            "gcc"
+          ],
+          "yum": [
+            "gcc"
+          ],
+          "apt-get": [
+            "gcc"
+          ]
+        },
         "x86_64": {
-          "dnf": ["gcc-aarch64-linux-gnu"],
-          "yum": ["gcc-aarch64-linux-gnu"],
-          "apt-get": ["gcc-aarch64-linux-gnu", "g++-aarch64-linux-gnu"]
+          "dnf": [
+            "gcc-aarch64-linux-gnu"
+          ],
+          "yum": [
+            "gcc-aarch64-linux-gnu"
+          ],
+          "apt-get": [
+            "gcc-aarch64-linux-gnu",
+            "g++-aarch64-linux-gnu"
+          ]
         }
       },
       "verify_by_arch": {
-        "aarch64": ["gcc", "--version"],
-        "x86_64": ["aarch64-linux-gnu-gcc", "--version"]
+        "aarch64": [
+          "gcc",
+          "--version"
+        ],
+        "x86_64": [
+          "aarch64-linux-gnu-gcc",
+          "--version"
+        ]
       }
     },
     "git": {
       "kind": "package",
-      "packages": {"dnf": ["git"], "yum": ["git"], "apt-get": ["git"]},
-      "verify": {"command": ["git", "--version"]}
+      "packages": {
+        "dnf": [
+          "git"
+        ],
+        "yum": [
+          "git"
+        ],
+        "apt-get": [
+          "git"
+        ]
+      },
+      "verify": {
+        "command": [
+          "git",
+          "--version"
+        ]
+      }
     },
     "file": {
       "kind": "package",
-      "packages": {"dnf": ["file"], "yum": ["file"], "apt-get": ["file"]},
-      "verify": {"command": ["file", "--version"]}
+      "packages": {
+        "dnf": [
+          "file"
+        ],
+        "yum": [
+          "file"
+        ],
+        "apt-get": [
+          "file"
+        ]
+      },
+      "verify": {
+        "command": [
+          "file",
+          "--version"
+        ]
+      }
     },
     "make": {
       "kind": "package",
-      "packages": {"dnf": ["make"], "yum": ["make"], "apt-get": ["make"]},
-      "verify": {"command": ["make", "--version"]}
+      "packages": {
+        "dnf": [
+          "make"
+        ],
+        "yum": [
+          "make"
+        ],
+        "apt-get": [
+          "make"
+        ]
+      },
+      "verify": {
+        "command": [
+          "make",
+          "--version"
+        ]
+      }
     }
   }
 }

@@ -2,7 +2,7 @@
 name: source-migration-scan
 description: 当需要改造 Go 项目源码以兼容 Linux ARM64（修复构建配置、build tags 互斥、CGO 架构宏或接入 ARM64 汇编与向量优化）时使用本 Skill（即使只说解决 ARM64 编译报错或补齐汇编也应触发）。不适用于首次环境预检或最终补丁导出。
 license: MulanPSL-2.0
-compatibility: 需要 Go、标准 Clang + objdump（供 `c2plan9.py` 编译转码 Plan 9 汇编）、Python 3.9+ 与 git；CGO 扫描需 DevKit CLI；Sonic Native 专用链另见对应参考。
+compatibility: 需要 Go、标准 Clang + objdump（供 `c2plan9.py` 编译转码 Plan 9 汇编）、Python 3.9+ 与 git；CGO 扫描需 Kunpeng AI Migration Tool（`ai-migration`）；Sonic Native 专用链另见对应参考。
 metadata:
   author: Kunpeng DevKit
 ---
@@ -11,13 +11,58 @@ metadata:
 
 所有修改均在工作副本 `PROJECT_ROOT="$WORK_DIR/source"` 中执行，`SOURCE_ROOT` 全程只读，且必须保持 `amd64` / `arm64` 双架构兼容。
 
-## 1. 条件执行 DevKit 扫描（仅 CGO / C / C++ 触发）
+## 1. 条件执行 AI Migration Tool 扫描（仅 CGO / C / C++ 触发）
 
-* 读取 `$WORK_DIR/reports/preflight.json` 的 `project.routing.devkit_required`：
-  - `false`（纯 Go + Plan 9 汇编）：直接跳过 DevKit 扫描（DevKit 对 Plan 9 汇编零覆盖），由 Go 工具链 + `plan9-cfg/brief.py` 接管。
-  - `true`（含 CGO / `.S` / 独立 C/C++）：运行 DevKit 扫描（`-s go,c,c++,asm`），按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编。
+* 读取 `$WORK_DIR/reports/preflight.json` 的 `project.routing.ai_migration_required`：
+  - `false`（纯 Go + Plan 9 汇编）：直接跳过扫描（扫描器对 Plan 9 汇编零覆盖），由 Go 工具链 + `plan9-cfg/brief.py` 接管。
+  - `true`（含 CGO / `.S` / 独立 C/C++）：按本节定位工具、扫描、读摘要，再按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编。
     - 具体报错可查 [generic-kunpeng-migration-index.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-index.md)。
-    - 阶段 1 的 `tool_installer.py` 已按 `devkit_required` 自动安装 DevKit CLI；仍缺失时看 `reports/tool_install_report.json` 的失败原因，手动补装参见 [devkit-download.md](../environment-prepare/references/devkit-download.md)。
+    - 阶段 1 的 `tool_installer.py` 已按 `ai_migration_required` 自动安装；仍缺失时看 `reports/tool_install_report.json` 的失败原因，手动补装参见 [ai-migration-download.md](../environment-prepare/references/ai-migration-download.md)。
+
+### 1.1 定位并校验工具包
+
+```bash
+bash "$SKILL_DIR/source-migration-scan/scripts/ai_migration_tool.sh" --work-dir "$WORK_DIR"
+source "$WORK_DIR/reports/ai_migration_path.txt"
+```
+
+脚本依次查找机器级登记表 `ai_migration`（阶段 1 自动安装后登记）→ `/opt/kunpeng-migration/tools`（多版本取最高）→ `$WORK_DIR` → [migration-tools.json](assets/migration-tools.json) 的 `download_url` 直链下载，校验 `ai-migration porting src-mig --help` 可用后写 `reports/ai_migration_path.txt`，并向 stdout 输出一行 JSON 摘要：
+
+```json
+{"execution_status":"ready","source":"<registry|opt_tools|work_dir|download|user|archive>","ai_migration_dir":"<目录>","binary":"<ai-migration>","path_file":"<路径>"}
+{"execution_status":"failed","error_code":"<退出码>","error":"<原因>","portal":"<DevKit 下载门户 URL>"}
+```
+
+退出码：`0` 就绪、`2` 参数错误、`3` 本地未找到（`--no-download`）、`4` 下载失败、`5` 写入或解压失败、`6` 校验失败。失败时向用户说明原因并提问（提供工具包目录或压缩包 / 重试或手动下载 / 中止），门户链接必须用可点击 Markdown：[DevKit 下载门户](https://kunpeng-community.rnd.huawei.com/zh/developer/devkit/downloadNew)。用户给出路径时传 `--tool-dir <目录>` 或 `--archive <压缩包>` 重跑，脚本会保存到 `/opt/kunpeng-migration/tools` 并重新校验。
+
+### 1.2 扫描与报告汇总
+
+```bash
+SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
+"${AI_MIGRATION_BIN}" porting src-mig \
+  -i "$PROJECT_ROOT" -s go,c,c++,asm -b <按阶段 1 主构建系统取值，go mod 传 other> -r all -o "$SCAN_REPORT_DIR"
+"${AI_MIGRATION_BIN}" source-migration scan "$SCAN_REPORT_DIR" --work-dir "$WORK_DIR"
+"${AI_MIGRATION_BIN}" source-migration read-summary <field> --work-dir "$WORK_DIR"
+```
+
+| 参数 | 说明 | Go 项目取值 |
+| :--- | :--- | :--- |
+| `-i` | 待扫描源码路径 | `$PROJECT_ROOT` |
+| `-s` | 源码类型，多值逗号分隔（默认 `c, c++, asm`） | `go,c,c++,asm`；含 Fortran 源文件时显式加 `fortran` |
+| `-f` | Fortran 编译器 | 默认 `flang2.5.0.1` |
+| `-b` | 构建命令 | 按阶段 1 主构建系统取值 |
+| `-r` | 扫描规则 | `all` |
+| `-o` | 报告输出路径 | `$SCAN_REPORT_DIR` |
+
+`source-migration scan` 产出 `$SCAN_REPORT_DIR/summary.txt` 与 `$WORK_DIR/reports/devkit_summary.json`；`read-summary` 支持 `rule_categories`、`categories`、`rule_detail_sample`、`all`、`has_rule`、`has <CATEGORY>`。后续步骤统一用 `read-summary` 读摘要，**不得**直接 `cat` 报告 CSV 或内联 `jq`/`awk`。
+
+退出码：`scan` 为 `0` 成功、`1` 环境校验、`2` 无 CSV 或仅有 HTML、`3` 表头不兼容、`4` JSON 输出失败；`read-summary` 为 `0` 条件满足、`1` 参数或文件错误、`2` 字段无效、`11` 无 Rule、`12` 未找到类别、`13` 降级解析格式错误。
+
+硬约束：
+
+- 不得绕过 `ai-migration` 去定位工具包内部脚本，也不得用 `python3` 调用其内部实现。
+- `porting src-mig` 起不来（命令找不到、二进制报错、段错误、缺动态库、不支持该子命令）时，回到 1.1 重新校验工具包架构与 `--help`，**不要**另找扫描可执行文件；仍失败再向用户提问。
+- Automake 项目在扫描前必须先跑 `./configure` 生成 `Makefile`，否则扫描不全，此时 `-b` 传 `make`。
 
 ## 2. 按阶段 3 锁定的路径处理生成器
 

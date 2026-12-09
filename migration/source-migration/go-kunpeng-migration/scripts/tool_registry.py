@@ -41,7 +41,7 @@ KEYS: Dict[str, Tuple[str, str]] = {
     "custom_llvm_branch": ("text", "branch of the custom LLVM19 (Sonic Native only)"),
     "custom_llvm_commit": ("text", "commit of the custom LLVM19 (Sonic Native only)"),
     "asm2arm_commit": ("text", "commit of the asm2arm_tool repo (Sonic Native only)"),
-    "devkit": ("exe", "DevKit CLI binary"),
+    "ai_migration": ("exe", "Kunpeng AI Migration Tool ai-migration binary (porting src-mig scan)"),
     "benchstat": ("exe", "benchstat binary"),
     "objdump": ("exe", "objdump or llvm-objdump binary"),
     "readelf": ("exe", "readelf binary"),

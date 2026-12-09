@@ -10,7 +10,7 @@
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" init \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 export PROJECT_ROOT="$WORK_DIR/source"
-mkdir -p "$WORK_DIR"/{downloads,build,logs,devkit}
+mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}
 ```
 
 初始副本由源码范围决定：
