@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "bitstream-table-encode",
+  "aliases": [
+    "table-code-encode"
+  ],
+  "title": "table-driven variable-length code emission into an lsb-first bitstream",
+  "domain": "compression",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/bitstream-table-encode",
+  "playbook_ref": "optimizations/playbooks/bitstream-token-encode.md",
+  "semantic_contract": {
+    "operation": "table-code-encode",
+    "element_bits": 8,
+    "writer": "lsb-first",
+    "flush": "strictly-over-64",
+    "effects": "output-writes",
+    "result": "consumed-written-residual"
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "token",
+      "encodesym",
+      "bitstream",
+      "tablecode"
+    ],
+    "amd64_signals_any": [
+      "gather_scatter",
+      "bit_compress_pext",
+      "vec_var_shift"
+    ],
+    "priority": 75
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/bitbuf_ops.h"
+  ]
+}

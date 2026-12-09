@@ -1,8 +1,14 @@
 {
   "schema_version": 1,
   "id": "exact-tail-copy",
+  "aliases": [],
   "title": "exact-tail forward copy (fixed-step floor loop closed by one overlapping final step)",
-  "contract": {
+  "domain": "compression",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
     "operation": "exact-tail-copy",
     "element_bits": 8,
     "step": "32",
@@ -11,57 +17,24 @@
     "dependency": "length-only",
     "result": "copied-bytes-cursors-at-end"
   },
-  "recognition": {
-    "patterns": [
-      {
-        "id": "exact-tail-copy-chain",
-        "kind": "recall",
-        "scope": "chunk",
-        "comment": "Copy of a run whose length is only known at run time without any read past the source end or write past the destination end: whole fixed-size steps, then one step that overlaps the tail by exactly the remainder; both cursors land on the first byte after the range. The host guarantees len >= step. Forward copy: exact for distinct buffers and for a destination below the source; a destination inside the source needs a backward copy (memmove semantics).",
-        "variables": {
-          "src": {
-            "domain": "gpr64"
-          },
-          "dst": {
-            "domain": "gpr64"
-          },
-          "len": {
-            "domain": "gpr64"
-          }
-        },
-        "constraints": [
-          "distinct(src, dst, len)"
-        ],
-        "derives": {},
-        "shape": {
-          "kind": "chain",
-          "nodes": [
-            {
-              "node": "load",
-              "op": "VLD1"
-            },
-            {
-              "node": "store",
-              "op": "VST1",
-              "memory": {
-                "access": "write"
-              }
-            }
-          ],
-          "edges": [
-            [
-              "load",
-              "store"
-            ]
-          ]
-        },
-        "predicates": [
-          "closed_region",
-          "no_unresolved_gaps",
-          "no_gc_pointer_writes"
-        ],
-        "facts": {}
-      }
-    ]
-  }
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "exacttailcopy"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/match_ops.h"
+  ]
 }

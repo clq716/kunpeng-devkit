@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "lz-hash-table-zero",
+  "operator_id": "lz-hash-table-zero",
+  "header": "skeleton.h",
+  "domain": "compression",
+  "traits": [
+    "hash-table-zero",
+    "size-tiered-table",
+    "unrolled-simd-clear"
+  ],
+  "recommended_tiers": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/match_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-zero-large-hash-table-for-small-inputs"
+  ],
+  "min_effective_bytes": 256,
+  "verified_920b_tiers": [
+    "neon",
+    "sve"
+  ],
+  "solves_hazards": [
+    "eliminate oversized table zero overhead on <=4KB blocks"
+  ],
+  "compiler": "c2plan9"
+}

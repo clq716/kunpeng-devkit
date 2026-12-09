@@ -1,8 +1,14 @@
 {
   "schema_version": 1,
   "id": "bitfield-extract-consume",
+  "aliases": [],
   "title": "extract an n-bit field from the bit buffer and consume it",
-  "contract": {
+  "domain": "compression",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
     "operation": "bitfield-extract-consume",
     "element_bits": 64,
     "bit_order": "lsb-first",
@@ -10,72 +16,24 @@
     "effects": "read-only",
     "result": "field-and-advanced-cursor"
   },
-  "recognition": {
-    "patterns": [
-      {
-        "id": "bitfield-extract-consume-chain",
-        "kind": "recall",
-        "scope": "loop",
-        "comment": "amd64 BMI2 extraction: copy the bit buffer, BZHI the low n bits (peek), SHRX to consume, SUB the bit counter. The arm64 template builds the mask explicitly (1<<n - 1) since there is no BZHI.",
-        "variables": {
-          "bitbuf": {
-            "domain": "gpr64"
-          },
-          "nbits": {
-            "domain": "gpr64"
-          }
-        },
-        "constraints": [],
-        "derives": {},
-        "shape": {
-          "kind": "chain",
-          "nodes": [
-            {
-              "node": "copy",
-              "op": "MOVQ",
-              "args": {
-                "0": "bitbuf",
-                "1": "scratch"
-              }
-            },
-            {
-              "node": "peek",
-              "op": "BZHIQ",
-              "args": {
-                "0": "nbits",
-                "2": "scratch"
-              },
-              "writes": [
-                "scratch"
-              ]
-            },
-            {
-              "node": "consume",
-              "op": "SHRXQ",
-              "args": {
-                "0": "nbits",
-                "1": "bitbuf"
-              },
-              "writes": [
-                "bitbuf"
-              ]
-            }
-          ],
-          "edges": [
-            [
-              "copy",
-              "peek"
-            ]
-          ]
-        },
-        "predicates": [
-          "closed_region",
-          "no_unresolved_gaps",
-          "no_forbidden_effects",
-          "no_gc_pointer_writes"
-        ],
-        "facts": {}
-      }
-    ]
-  }
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "bitfieldextractconsume"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/bitbuf_ops.h"
+  ]
 }

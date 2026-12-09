@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "vector-add-f32",
+  "aliases": [],
+  "title": "vector-add-f32",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-add-f32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "inplace-add",
+    "element_bits": 32,
+    "element_type": "binary32",
+    "bounds": "shorter-of-both",
+    "alias": "exact-or-disjoint",
+    "result": "only-active-elements-written"
+  },
+  "go_sig": "func AddF32(dst, a, b []float32)",
+  "match_rules": {
+    "name_tokens": [
+      "addf32",
+      "vaddf32",
+      "vecaddf32",
+      "vectoraddf32",
+      "addfloat32"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 1
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

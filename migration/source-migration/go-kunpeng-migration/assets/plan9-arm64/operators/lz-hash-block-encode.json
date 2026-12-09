@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "lz-hash-block-encode",
+  "aliases": [],
+  "title": "lz-hash-encode, rolling-hash, u32-table-width",
+  "domain": "compression",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/lz-hash-block-encode",
+  "playbook_ref": "optimizations/playbooks/lz77-hash-matcher.md",
+  "semantic_contract": {
+    "operation": "lz-hash-block-encode",
+    "traits": [
+      "lz-hash-encode",
+      "rolling-hash",
+      "u32-table-width"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "lz77",
+      "matchfind",
+      "hashmatch",
+      "encodeblock"
+    ],
+    "magic_constant_substrings": [
+      "hash4",
+      "hash6",
+      "lz77"
+    ],
+    "amd64_signals_any": [
+      "bulk_zero_copy"
+    ],
+    "priority": 85
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/match_ops.h",
+    "atoms/primitives/hash_ops.h"
+  ]
+}

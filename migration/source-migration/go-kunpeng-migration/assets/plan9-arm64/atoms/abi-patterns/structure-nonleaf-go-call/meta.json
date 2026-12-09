@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "structure-nonleaf-go-call",
+  "pattern_kind": "abi-structure",
+  "when_to_use": "Non-leaf Plan 9 assembly invoking another Go or Plan 9 symbol",
+  "files": [
+    "kernel.go.tmpl",
+    "kernel.s.tmpl"
+  ]
+}

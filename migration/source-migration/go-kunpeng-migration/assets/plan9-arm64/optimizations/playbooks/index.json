@@ -1,0 +1,442 @@
+{
+  "schema_version": 1,
+  "description": "Project-agnostic ARM64 optimization playbooks keyed by CPG domain, traits, and magic constants.",
+  "playbooks": [
+    {
+      "schema_version": 1,
+      "id": "lz77-hash-matcher",
+      "file": "lz77-hash-matcher.md",
+      "traits": [
+        "rolling-hash",
+        "hash-table-probe",
+        "match-extension",
+        "token-or-block-emit"
+      ],
+      "recommended_tiers": [
+        "scalar+crc32",
+        "neon",
+        "sve"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/hash_ops.h",
+        "atoms/primitives/match_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "lz77",
+          "matchfind",
+          "hashmatch",
+          "encodeblock"
+        ],
+        "magic_constants": {
+          "0x1E35A7BD": "LZ77-hash4-32bit",
+          "0xCF1BBCDCB7A56463": "LZ77-hash6-64bit",
+          "0xB2D06057": "LZ77-hash4-prime"
+        },
+        "magic_constant_substrings": [
+          "hash4",
+          "hash6",
+          "lz77"
+        ],
+        "skeleton_ids": [
+          "lz-hash-block-encode",
+          "lz-hash-table-zero"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon",
+          "sve"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "huffman-bitstream-decode",
+      "file": "huffman-bitstream-decode.md",
+      "traits": [
+        "serial-bitstream",
+        "huffman-lookup-table",
+        "bitbuf-refill",
+        "optional-match-copy"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/bitbuf_ops.h",
+        "atoms/primitives/match_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "huff",
+          "inflate",
+          "decompress"
+        ],
+        "exclude_fn_tokens": [
+          "encode"
+        ],
+        "also_if_all_in_name": [
+          [
+            "huff",
+            "decode"
+          ]
+        ],
+        "skeleton_ids": [
+          "bitstream-1x-decode",
+          "bitstream-4x-decode",
+          "entropy-dtable-build"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      },
+      "anti_patterns": [
+        "do-not-vectorize-serial-bitstream-with-sve"
+      ]
+    },
+    {
+      "schema_version": 1,
+      "id": "bitstream-token-encode",
+      "file": "bitstream-token-encode.md",
+      "traits": [
+        "table-code-lookup",
+        "bitfield-pack",
+        "ordered-bitstream-commit"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon",
+        "sve"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/bitbuf_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "token",
+          "encodesym",
+          "bitstream"
+        ],
+        "skeleton_ids": [
+          "bitstream-table-encode"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon",
+          "sve"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "multi-state-entropy-sequence",
+      "file": "multi-state-entropy-sequence.md",
+      "traits": [
+        "multi-state-entropy",
+        "reverse-extra-bits",
+        "repeat-offset-cache",
+        "sequence-execute"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/bitbuf_ops.h",
+        "atoms/primitives/match_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "fse",
+          "sequence",
+          "ans",
+          "entropy"
+        ],
+        "skeleton_ids": [
+          "lz-seq-exec-dual"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "lz-decode-execution",
+      "file": "lz-decode-execution.md",
+      "traits": [
+        "control-word-dispatch",
+        "literal-copy",
+        "match-copy",
+        "distance-tiers",
+        "exact-tail"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/match_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "decodeblock",
+          "decodeseq",
+          "lzdecode",
+          "snappydecode",
+          "matchcopy",
+          "execseq",
+          "decompress"
+        ],
+        "also_if_all_in_name": [
+          [
+            "lz",
+            "decode"
+          ]
+        ],
+        "skeleton_ids": [
+          "lz-seq-exec-dual"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "simd-parser-scanner",
+      "file": "simd-parser-scanner.md",
+      "traits": [
+        "byte-scan",
+        "nibble-classify",
+        "movemask",
+        "popcount",
+        "utf8-parse"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon",
+        "sve"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/simd_scan_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "base64",
+          "hex",
+          "utf8",
+          "ascii",
+          "escape",
+          "quote",
+          "delim",
+          "whitespace",
+          "scanbyte",
+          "indexbyte",
+          "countbyte",
+          "json"
+        ],
+        "fallback_when_simd_unless_domains": [
+          "lz77-hash-matcher",
+          "huffman-bitstream-decode",
+          "lz-decode-execution",
+          "multi-state-entropy-sequence",
+          "crypto-hash-pipeline",
+          "numeric-vector-search"
+        ],
+        "skeleton_ids": [
+          "simd-mask-scan-loop"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon",
+          "sve"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "crypto-hash-pipeline",
+      "file": "crypto-hash-pipeline.md",
+      "traits": [
+        "crc32-3way",
+        "pmull-fold",
+        "aes-interleave",
+        "sha2-round",
+        "gf256",
+        "arx-4way",
+        "rfc1071"
+      ],
+      "recommended_tiers": [
+        "scalar+hw-ext",
+        "neon",
+        "sve"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/hash_ops.h",
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "crc32",
+          "sha256",
+          "sha1",
+          "sha512",
+          "aes",
+          "gcm",
+          "ghash",
+          "galois",
+          "reedsolomon",
+          "gf2"
+        ],
+        "isa_tags_any": [
+          "AES_CRYPTO",
+          "CRC32"
+        ],
+        "exclude_name_if_only_crc32_tag": [
+          "lz77",
+          "matchfind",
+          "hashmatch",
+          "encodeblock"
+        ],
+        "magic_constants": {
+          "0xEDB88320": "CRC32-IEEE",
+          "0x6A09E667": "SHA256-H0",
+          "0x428A2F98": "SHA256-K0",
+          "0x67452301": "MD5/SHA1-H0",
+          "65521": "Adler32-MOD",
+          "0x100000001B3": "FNV-64-prime"
+        },
+        "magic_constant_substrings": [
+          "CRC32",
+          "SHA256",
+          "MD5/SHA1"
+        ],
+        "skeleton_ids": [
+          "crypto-gf256-tbl",
+          "crypto-pmull-fold",
+          "crypto-arx-4way",
+          "net-internet-checksum"
+        ],
+        "default_tiers": [
+          "scalar+hw-ext",
+          "neon",
+          "sve"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "codec-lut-bitpack",
+      "file": "codec-lut-bitpack.md",
+      "traits": [
+        "vqtbl-64b-lut",
+        "nibble-mask",
+        "compress-filter",
+        "kogge-stone-prefix",
+        "bswap"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon",
+        "sve"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/codec_ops.h",
+        "atoms/primitives/simd_scan_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "base64",
+          "hex",
+          "lut",
+          "bitpack",
+          "varint",
+          "delta"
+        ],
+        "skeleton_ids": [
+          "simd-lut-codec",
+          "simd-stage-batch-unpack"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon",
+          "sve"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "numeric-vector-search",
+      "file": "numeric-vector-search.md",
+      "traits": [
+        "fma-4way",
+        "l2-cosine",
+        "udot-sdot",
+        "bitset-popcount",
+        "float-ulp"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon",
+        "dotprod",
+        "sve"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/numeric_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "dotf32",
+          "dotf64",
+          "dotu8",
+          "doti8",
+          "l2sq",
+          "distancesquared",
+          "cosine",
+          "gemv",
+          "bitset",
+          "roaring",
+          "hamming",
+          "vecadd"
+        ],
+        "exclude_name_tokens": [
+          "xxhash",
+          "crc32",
+          "sha256",
+          "sha1",
+          "sha512",
+          "aes",
+          "gcm",
+          "ghash",
+          "galois",
+          "reedsolomon",
+          "gf2"
+        ],
+        "exclude_magic_substrings": [
+          "CRC32",
+          "SHA256",
+          "MD5/SHA1"
+        ],
+        "exclude_isa_tags": [
+          "AES_CRYPTO"
+        ],
+        "skeleton_ids": [
+          "simd-fp-reduction",
+          "simd-int-dotprod",
+          "simd-bitset-ops"
+        ],
+        "default_tiers": [
+          "scalar",
+          "neon",
+          "dotprod",
+          "sve"
+        ]
+      }
+    }
+  ]
+}

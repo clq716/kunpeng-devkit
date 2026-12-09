@@ -1,0 +1,60 @@
+package {{PACKAGE}}
+
+import (
+{{STORAGE_IMPORTS}}	"encoding/json"
+	"os"
+	"reflect"
+	"sort"
+	"testing"
+)
+
+func {{TEST_NAME}}(t *testing.T) {
+	cases := []struct {
+		name     string
+		scenario string
+		length   int
+		seed     int64
+	}{
+{{CASES}}
+	}
+	sizeSet := map[int]bool{}
+	passedCount, failedCount := 0, 0
+	for _, tt := range cases {
+		tt := tt
+		if tt.length > 0 {
+			sizeSet[tt.length] = true
+		}
+		t.Run(tt.name, func(t *testing.T) {
+{{CALLS}}
+			if !reflect.DeepEqual(got, want) {
+				failedCount++
+				t.Errorf("scenario=%s length=%d seed=%d: got %#v; want %#v", tt.scenario, tt.length, tt.seed, got, want)
+				return
+			}
+			passedCount++
+{{PASS_MARKER}}		})
+	}
+	if path := os.Getenv("KP_DIFF_MANIFEST"); path != "" {
+		sizes := make([]int, 0, len(sizeSet))
+		for s := range sizeSet {
+			sizes = append(sizes, s)
+		}
+		sort.Ints(sizes)
+		manifest := map[string]interface{}{
+			"schema_version": 1,
+			"family":         "{{TEST_NAME}}",
+			"sizes":          sizes,
+			"size_count":     len(sizes),
+			"cases_passed":   passedCount,
+			"cases_failed":   failedCount,
+			"passed":         failedCount == 0,
+		}
+		if len(sizes) > 0 {
+			manifest["min_size"] = sizes[0]
+			manifest["max_size"] = sizes[len(sizes)-1]
+		}
+		if data, err := json.Marshal(manifest); err == nil {
+			_ = os.WriteFile(path, data, 0o644)
+		}
+	}
+}

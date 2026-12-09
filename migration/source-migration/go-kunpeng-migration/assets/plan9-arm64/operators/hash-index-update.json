@@ -1,16 +1,14 @@
 {
   "schema_version": 1,
   "id": "hash-index-update",
+  "aliases": [],
   "title": "rolling hash table index update loop",
-  "op_classes": {
-    "hash-update-load": [
-      "MOVL"
-    ],
-    "hash-update-add": [
-      "ADDQ"
-    ]
-  },
-  "contract": {
+  "domain": "compression",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
     "operation": "hash-table-index",
     "element_bits": 32,
     "access": "contiguous",
@@ -20,235 +18,22 @@
     "result": "store-position-per-hash",
     "rehash_equivalence": "hash-is-filter-only"
   },
-  "recognition": {
-    "patterns": [
-      {
-        "id": "crc32-update-unrolled-loop",
-        "kind": "proof",
-        "scope": "loop",
-        "comment": "Hash table back-fill loop, phased pipelined unroll: the body emits all key loads first, then the zero/CRC32/mask phase per position, then the bucket store + position advance phase (exactly the fastgo lz77 update_4_hash layout; the hash register alternates between units, so unit nodes carry no register-name bindings and the per-position reaching-def edges carry the dataflow). The polynomial may differ between the source (CRC32L IEEE) and the arm64 target (CRC32CW Castagnoli) - legal because the hash only selects a bucket and the table is self-consistent within one build; that contract is the rehash_equivalence obligation.",
-        "variables": {
-          "positions": {
-            "domain": "int",
-            "range": [
-              1,
-              16
-            ]
-          },
-          "stride": {
-            "domain": "imm",
-            "range": [
-              1,
-              8
-            ]
-          },
-          "mask": {
-            "domain": "imm",
-            "range": [
-              1,
-              65535
-            ]
-          },
-          "data": {
-            "domain": "gpr64"
-          },
-          "pos": {
-            "domain": "gpr64"
-          },
-          "table": {
-            "domain": "gpr64"
-          },
-          "limit": {
-            "domain": "gpr64"
-          }
-        },
-        "constraints": [
-          "distinct(data, pos, table, limit)",
-          "pos != limit"
-        ],
-        "derives": {
-          "stride": "stride",
-          "mask": "mask",
-          "positions": "positions"
-        },
-        "shape": {
-          "kind": "loop-tail",
-          "single_block": true,
-          "body_repeat": {
-            "positions": "positions",
-            "range_p": [
-              1,
-              16
-            ],
-            "phases": [
-              [
-                {
-                  "node": "load",
-                  "op": "MOVL",
-                  "memory": {
-                    "access": "read",
-                    "width_bits": 32,
-                    "base": "data",
-                    "index": "pos",
-                    "scale": 1,
-                    "disp": "i*stride"
-                  }
-                }
-              ],
-              [
-                {
-                  "node": "zero",
-                  "op": "XORQ"
-                },
-                {
-                  "node": "crc",
-                  "op": "CRC32L"
-                },
-                {
-                  "node": "and",
-                  "op": "ANDL",
-                  "imm": {
-                    "bind": "mask"
-                  }
-                }
-              ],
-              [
-                {
-                  "node": "store",
-                  "op": "MOVW",
-                  "memory": {
-                    "access": "write",
-                    "width_bits": 16,
-                    "base": "table",
-                    "scale": 2
-                  },
-                  "args": {
-                    "0": "pos"
-                  }
-                },
-                {
-                  "node": "step",
-                  "op": "ADDQ",
-                  "imm": {
-                    "bind": "stride"
-                  },
-                  "args": {
-                    "1": "pos"
-                  },
-                  "writes": [
-                    "pos"
-                  ]
-                }
-              ]
-            ]
-          },
-          "tail": [
-            {
-              "node": "cond",
-              "op": "CMPQ",
-              "args": {
-                "0": "pos",
-                "1": "limit"
-              }
-            },
-            {
-              "node": "branch",
-              "op": "JL|JLE|JG|JGE|JB|JBE|JA|JAE|JC|JCS|JNAE|JLO|JNA|JLS|JNBE|JNLE|JNB"
-            }
-          ]
-        },
-        "edges": [
-          [
-            "load",
-            "crc"
-          ],
-          [
-            "zero",
-            "crc"
-          ],
-          [
-            "crc",
-            "and"
-          ],
-          [
-            "and",
-            "store"
-          ]
-        ],
-        "predicates": [
-          "closed_region",
-          "no_unresolved_gaps",
-          "isolated_control_regs:data,pos,table,limit",
-          "no_gc_pointer_writes"
-        ],
-        "facts": {
-          "data": {
-            "node": "load",
-            "field": "base"
-          },
-          "table": {
-            "node": "store",
-            "field": "base"
-          },
-          "pos": {
-            "node": "step",
-            "arg": -1
-          },
-          "limit": {
-            "node": "cond",
-            "arg": 1
-          }
-        },
-        "requirements": [
-          "filter-only-hash",
-          "table-self-consistent",
-          "iteration-count-and-start",
-          "contiguous-readable-span",
-          "resume-live-state"
-        ]
-      },
-      {
-        "id": "mul-hash-index-chain",
-        "kind": "recall",
-        "scope": "loop",
-        "comment": "Classic multiply-shift scalar hash feeding a masked index: multiply the key by an odd constant, extract the high bits and mask to the bucket width. Recall tier: the proposal is algorithm-level replacement (the arm64 side would substitute CRC32C), so the rehash_equivalence obligation is mandatory and the host must prove the hash is only a candidate filter with a full compare behind it.",
-        "variables": {},
-        "constraints": [],
-        "derives": {},
-        "shape": {
-          "kind": "chain",
-          "nodes": [
-            {
-              "node": "mul",
-              "op": "IMUL[QL]"
-            },
-            {
-              "node": "shift",
-              "op": "SHR[QL]"
-            },
-            {
-              "node": "and",
-              "op": "AND[LQ]?"
-            }
-          ],
-          "edges": [
-            [
-              "mul",
-              "shift"
-            ],
-            [
-              "shift",
-              "and"
-            ]
-          ]
-        },
-        "predicates": [
-          "closed_region",
-          "no_unresolved_gaps",
-          "no_gc_pointer_writes"
-        ],
-        "facts": {}
-      }
-    ]
-  }
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "hashindexupdate"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
 }

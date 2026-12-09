@@ -1,8 +1,8 @@
 """Build the pinned CFG analyzer independently of the migration project.
 
 Offline mode: the bundled ``vendor/`` tree supplies gasm-sdk (no module proxy
-needed) and ``--build-go`` can point at a pre-downloaded go1.27.3 toolchain
-(see references/offline-dependencies.md), making the build fully offline.
+needed) and ``--build-go`` can point at a pre-downloaded Go >= 1.23 toolchain
+(see environment-prepare/references/offline-dependencies.md), making the build fully offline.
 """
 
 import argparse
@@ -13,14 +13,15 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
 
-GO_VERSION = "go1.27.3"
-# Generous enough for the first-time toolchain module download (~250MB via a
-# mirror proxy); the cache persists in $WORK_DIR/build/plan9-cfg/cache/modules,
-# so subsequent runs on the same WORK_DIR skip the download.
+MIN_GO_VERSION = "go1.23.0"
+GO_VERSION = "go1.23"
+# Generous enough for first-time fallback builds; with bundled vendor/ and a host
+# Go >= 1.22, prepare completes fully offline in a few seconds.
 BUILD_TIMEOUT = 900
 MODULE_FILES = ("go.mod", "go.sum", "main.go", "syntax.go", "hosts.go")
 
@@ -68,7 +69,7 @@ def build_environment(project, build_dir, temporary, goproxy="off", gosumdb="off
         GOFLAGS="",
         GOWORK="off",
         GOTMPDIR=str(sandbox_tmp),
-        GOTOOLCHAIN=GO_VERSION,
+        GOTOOLCHAIN="local",
         GOPATH=str(gopath),
         GOMODCACHE=str(module_cache),
         GOCACHE=str(build_cache),
@@ -113,7 +114,41 @@ def version_key(version_string):
     return tuple(int(part) for part in digits[:3]) if len(digits) >= 3 else (0, 0, 0)
 
 
-def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb=""):
+def resolve_launcher(build_go, work_dir, sanitized_path):
+    """Pick the Go launcher: `--build-go`, then registry / preflight.json, then the sanitized PATH.
+
+    阶段 1 installs Go >= 1.23 under /opt/kunpeng-migration/tools and registers it as `go_cpg`. Taking
+    only the PATH `go` made 阶段 4 fail on hosts whose PATH Go is older than the pinned toolchain.
+    Returns `(launcher_path, source)`.
+    """
+    scripts_dir = Path(__file__).resolve().parent.parent
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    try:
+        from go_toolchain import GoToolchainError, resolve_go
+    except ImportError:
+        resolve_go = None
+        GoToolchainError = None
+
+    if resolve_go is not None:
+        try:
+            resolved = resolve_go(
+                explicit=build_go,
+                min_version=MIN_GO_VERSION,
+                work_dir=work_dir,
+                path=sanitized_path,
+            )
+        except GoToolchainError as exc:
+            raise PreparationError(str(exc)) from exc
+        return Path(resolved["path"]).resolve(strict=True), resolved["source"]
+
+    launcher = shutil.which(build_go or "go", path=sanitized_path)
+    if launcher is None:
+        raise PreparationError("Go launcher unavailable; provide --build-go")
+    return Path(launcher).resolve(strict=True), "PATH"
+
+
+def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="", force=False):
     if not project_root.is_absolute() or not work_dir.is_absolute():
         raise PreparationError("--project-root and --work-dir must be absolute paths")
     if work_dir.is_symlink():
@@ -132,14 +167,19 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb=""):
         raise PreparationError(f"Expected a regular CFG helper output: {destination}")
 
     source = Path(__file__).resolve().parent
+    if not force and destination.is_file() and os.access(destination, os.X_OK):
+        src_mtime = max((source / f).stat().st_mtime for f in MODULE_FILES if (source / f).exists())
+        if destination.stat().st_mtime >= src_mtime:
+            return {
+                "status": "available",
+                "binary": str(destination),
+                "cached": True,
+            }
     deadline = time.monotonic() + BUILD_TIMEOUT
     with tempfile.TemporaryDirectory(prefix="prepare-", dir=build_dir) as temporary_path:
         temporary = Path(temporary_path)
         environment = build_environment(project, build_dir, temporary, goproxy, gosumdb)
-        launcher = shutil.which(build_go or "go", path=environment["PATH"])
-        if launcher is None:
-            raise PreparationError("Go launcher unavailable; provide --build-go")
-        launcher = Path(launcher).resolve(strict=True)
+        launcher, launcher_source = resolve_launcher(build_go, work, environment["PATH"])
         if project == launcher or project in launcher.parents:
             raise PreparationError("The Go launcher must be outside the migration project")
 
@@ -148,41 +188,28 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb=""):
         # ("verifying module: checksum database disabled") and under GOPROXY=off.
         launcher_environment = dict(environment)
         launcher_environment["GOTOOLCHAIN"] = "local"
-        launcher_version = version_key(run_go(
+        launcher_version_str = run_go(
             launcher, ["version"], temporary, launcher_environment, deadline,
-        ).strip())
-        if launcher_version < version_key(GO_VERSION):
-            if gosumdb == "off":
-                raise PreparationError(
-                    f"Go launcher {launcher} is {GO_VERSION}-incompatible and --gosumdb=off blocks the "
-                    "toolchain download (Go requires checksum verification for toolchains). "
-                    "Either drop --gosumdb=off (checksum database is served through GOPROXY mirrors), "
-                    "or pre-download the go1.27.3 toolchain tarball and pass --build-go "
-                    "(see references/offline-dependencies.md)"
-                )
-            if goproxy == "off":
-                raise PreparationError(
-                    f"Go launcher {launcher} is older than {GO_VERSION} and --goproxy=off blocks the "
-                    "toolchain download. Either pass an authorized --goproxy, "
-                    "or pre-download the go1.27.3 toolchain tarball and pass --build-go "
-                    "(see references/offline-dependencies.md)"
-                )
+        ).strip()
+        launcher_version = version_key(launcher_version_str)
+        if launcher_version < version_key(MIN_GO_VERSION):
+            raise PreparationError(
+                f"Go launcher {launcher} ({launcher_version_str}) is older than {MIN_GO_VERSION}; "
+                "pass --build-go pointing at any installed Go >= 1.23 binary"
+            )
 
         for name in MODULE_FILES:
             shutil.copyfile(source / name, temporary / name)
-        # Bundled vendor tree (gasm-sdk) removes the module-proxy dependency;
-        # go build -mod=vendor reads it directly without touching GOMODCACHE.
         vendored = False
         if (source / "vendor").is_dir():
             shutil.copytree(source / "vendor", temporary / "vendor")
             vendored = True
-        # Both Go commands see only the copied helper module and the same host environment.
         go_info = json.loads(run_go(
             launcher, ["env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOHOSTOS", "GOHOSTARCH"],
             temporary, environment, deadline,
         ))
-        if go_info["GOVERSION"] != GO_VERSION:
-            raise PreparationError(f"Expected {GO_VERSION}, found {go_info['GOVERSION']}")
+        if version_key(go_info["GOVERSION"]) < version_key(MIN_GO_VERSION):
+            raise PreparationError(f"Expected Go >= {MIN_GO_VERSION}, found {go_info['GOVERSION']}")
         if (go_info["GOOS"], go_info["GOARCH"]) != (go_info["GOHOSTOS"], go_info["GOHOSTARCH"]):
             raise PreparationError("CFG helper must be built for the Go host platform")
 
@@ -203,7 +230,8 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb=""):
         os.replace(fresh_binary, destination)
 
     return {
-        "status": "available", "binary": str(destination), "go_version": GO_VERSION,
+        "status": "available", "binary": str(destination), "go_version": go_info["GOVERSION"],
+        "go_launcher": str(launcher), "go_source": launcher_source,
         "host": f"{go_info['GOHOSTOS']}/{go_info['GOHOSTARCH']}",
     }
 
@@ -212,12 +240,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
-    parser.add_argument("--build-go", help="Go launcher path (default: go on PATH); pass the bin/go of a pre-downloaded go1.27.3 toolchain tarball for offline builds")
-    parser.add_argument("--goproxy", default="https://goproxy.cn,https://goproxy.io", help="Helper-module GOPROXY (default: CN-reachable mirrors, goproxy.cn first — the io mirror has shown TLS timeouts on large files; pass off for strict offline with --build-go)")
-    parser.add_argument("--gosumdb", default="", help="Helper-module GOSUMDB (default: checksum database enabled, served through GOPROXY — required for toolchain downloads; pass off only with --build-go on a fully offline host)")
+    parser.add_argument("--build-go", help="Go launcher path (default: go on PATH); pass the bin/go of a pre-downloaded Go >= 1.23 toolchain tarball for offline builds")
+    parser.add_argument("--goproxy", default="https://goproxy.cn,https://goproxy.io", help="Helper-module GOPROXY (default: CN-reachable mirrors, goproxy.cn first; the io mirror has shown TLS timeouts on large files; pass off for strict offline with --build-go)")
+    parser.add_argument("--gosumdb", default="", help="Helper-module GOSUMDB (default: checksum database enabled, served through GOPROXY; required for toolchain downloads; pass off only with --build-go on a fully offline host)")
+    parser.add_argument("--force", action="store_true", help="Rebuild plan9-cfg even if a cached up-to-date binary exists")
     args = parser.parse_args()
     try:
-        result = prepare(args.project_root, args.work_dir, args.build_go, args.goproxy, args.gosumdb)
+        result = prepare(args.project_root, args.work_dir, args.build_go, args.goproxy, args.gosumdb, force=args.force)
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         print(json.dumps({"status": "unavailable", "binary": None, "message": str(error)}))
         return 1

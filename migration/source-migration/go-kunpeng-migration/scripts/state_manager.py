@@ -1,0 +1,2537 @@
+#!/usr/bin/env python3
+"""Single-source-of-truth migration state manager, release gate, and renderer.
+
+Consolidates 6-stage phase tracking, user decisions, mandatory per-target completion
+ledger (`required_targets` & `accel_tag_targets`), dependency switch ledger
+(`switch_items`), priority scheduling, release blocking gates, fix logs, and
+baseline-accurate summary report rendering in
+`$WORK_DIR/reports/migration_state.json`.
+
+Python 3.9+ compatible, stdlib only.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from typing import Any, Dict, List, Optional, Tuple
+
+sys.dont_write_bytecode = True
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+try:
+    from migration_workspace import EXCLUDED_DIRS
+except ImportError:
+    EXCLUDED_DIRS = frozenset({
+        ".git", ".svn", ".hg", ".idea", ".vscode", ".vs", ".zcode", ".opencode",
+        ".claude", ".cursor", ".codex", ".continue", ".trae", ".gemini", ".dsh",
+        "node_modules", ".venv", "venv", "__pycache__", ".cache",
+    })
+
+
+def _in_excluded_dir(rel: str) -> bool:
+    return any(part in EXCLUDED_DIRS for part in Path(rel).parts)
+
+
+def now_iso() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def state_path(work_dir: Path) -> Path:
+    return work_dir / "reports" / "migration_state.json"
+
+
+PHASE_SCHEME = 6
+PHASE_IDS = tuple(str(i) for i in range(1, PHASE_SCHEME + 1))
+REGRESSION_PHASE = "5"   # 全仓回归与验收（repo 门禁 + state_manager.py gate）
+DELIVERY_PHASE = "6"     # 报告、补丁与交付
+
+
+def _ensure_v5(doc: Dict[str, Any]) -> Dict[str, Any]:
+    doc.setdefault("schema_version", 5)
+    doc.setdefault("phase_scheme", PHASE_SCHEME)
+    doc.setdefault("phases", {})
+    doc.setdefault("decisions", {})
+    doc.setdefault("entries", [])
+    doc.setdefault("required_targets", [])
+    doc.setdefault("accel_tag_targets", [])
+    doc.setdefault("switch_items", [])
+    doc.setdefault("fixes", [])
+    doc.setdefault("build", {})
+    doc.setdefault("delivery", {})
+    return doc
+
+
+def load_state(work_dir: Path) -> Dict[str, Any]:
+    p = state_path(work_dir)
+    if not p.is_file():
+        raise FileNotFoundError(f"State file not initialized: {p}")
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    return _ensure_v5(raw)
+
+
+def save_state(work_dir: Path, doc: Dict[str, Any]) -> None:
+    p = state_path(work_dir)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _parse_kv_list(items: Optional[List[str]]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for item in items or []:
+        if "=" not in item:
+            raise ValueError(f"Expected KEY=VALUE format, got: {item!r}")
+        k, v = item.split("=", 1)
+        out[k.strip()] = v.strip()
+    return out
+
+
+VALID_GENERATOR_ROUTES = ("avo", "skill-builtin", "sonic-native")
+DECISION_ALIASES = {
+    "dep_generator_route": "generator_route",
+    "generator_route": "dep_generator_route",
+    "dep_cgo_strategy": "cgo_strategy",
+    "cgo_strategy": "dep_cgo_strategy",
+}
+
+
+def _parse_sve_vl_choice(choice: str) -> Tuple[Optional[int], bool]:
+    s = (choice or "").strip().lower()
+    if not s:
+        return None, False
+    if s == "neon_only":
+        return None, True
+    m = re.fullmatch(r"(?:vl_)?(\d+)(?:b)?", s)
+    if m:
+        val = int(m.group(1))
+        if 16 <= val <= 256 and (val % 16) == 0:
+            return val, False
+    return None, False
+
+
+def _go_semver(text: str) -> Optional[Tuple[int, int, int]]:
+    m = re.search(r"(?:go)?(\d+)\.(\d+)(?:\.(\d+))?", text or "")
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+
+def _required_go_version(proj: Dict[str, Any]) -> str:
+    """Lowest Go the project accepts: root `go.mod` first, otherwise the highest module requirement."""
+    build_sys = proj.get("build_system") or {}
+    gomod = build_sys.get("go_mod") or {}
+    req = str(gomod.get("toolchain") or gomod.get("go_version") or "")
+    if req:
+        return req
+    best: Optional[Tuple[int, int]] = None
+    for md in build_sys.get("go_mods") or []:
+        gv = str(md.get("go_version") or "")
+        sv = _go_semver(gv)
+        pair = (sv[0], sv[1]) if sv else None
+        if pair and (best is None or pair > best):
+            best, req = pair, gv
+    return req
+
+
+# blocker -> 阶段 3 决策 id
+BLOCKER_DECISIONS = {
+    "non_arm64_host": "env_host_arch",
+    "missing_go": "env_go_toolchain",
+    "missing_go_version": "env_go_version",
+    "missing_go_cpg": "env_go_cpg",
+    "missing_clang_toolchain": "env_clang_toolchain",
+    "missing_asm2arm_toolchain": "env_asm2arm_toolchain",
+    "missing_sve_vl": "env_sve_vl",
+    "missing_c_compiler": "env_c_compiler",
+    "missing_ai_migration": "env_ai_migration",
+    "missing_build_tool": "env_build_tool",
+    "missing_git": "env_git",
+    "missing_file": "env_file",
+    "missing_cpp_skill": "env_cpp_skill",
+    "multi_module_ambiguous": "dep_multi_module",
+}
+
+# 有决策即可放行的 blocker：结果由决策本身决定（写回 preflight.json 或改变执行方式）
+DECISION_ONLY_BLOCKERS = frozenset({"non_arm64_host", "missing_sve_vl", "multi_module_ambiguous"})
+
+# 显式接受缺口的选项；其余选项都要求工具在重跑预检后确实就绪
+SKIP_CHOICES = {
+    "non_arm64_host": frozenset({"static_only"}),
+    "missing_asm2arm_toolchain": frozenset({"skip_sonic_native"}),
+    "missing_sve_vl": frozenset({"neon_only"}),
+    "missing_go_version": frozenset({"use_installed"}),
+    "missing_ai_migration": frozenset({"skip_ai_migration"}),
+    "missing_build_tool": frozenset({"skip_build_tool"}),
+    "missing_file": frozenset({"skip_file"}),
+    "missing_cpp_skill": frozenset({"skip_cpp_skill"}),
+}
+
+ABORT_CHOICES = frozenset({"abort"})
+
+
+def _tool_ready(blocker: str, preflight: Dict[str, Any]) -> bool:
+    """Whether `preflight.json` shows the tool behind `blocker` as usable right now."""
+    host = preflight.get("host") or {}
+    tools = host.get("tools") or {}
+    proj = preflight.get("project") or {}
+    host_arch = str(host.get("arch") or "").strip()
+    is_arm_host = (not host_arch) or host_arch in ("aarch64", "arm64")
+
+    if blocker == "missing_go":
+        return bool(tools.get("go_installations"))
+    if blocker == "missing_go_version":
+        req = _required_go_version(proj)
+        if not req:
+            return True
+        need = _go_semver(req)
+        if not need:
+            return True
+        return any(
+            (got := _go_semver(str(g.get("version", "")))) is not None and got >= need
+            for g in (tools.get("go_installations") or [])
+        )
+    if blocker == "missing_go_cpg":
+        return bool(tools.get("go_cpg"))
+    if blocker == "missing_clang_toolchain":
+        return bool(tools.get("clang_ready") or (isinstance(tools.get("clang"), dict) and tools["clang"].get("path")))
+    if blocker == "missing_asm2arm_toolchain":
+        return bool(tools.get("asm2arm_ready"))
+    if blocker == "missing_c_compiler":
+        return bool(tools.get("gcc")) if is_arm_host else bool(tools.get("aarch64_gcc"))
+    if blocker == "missing_ai_migration":
+        return bool(tools.get("ai_migration"))
+    if blocker == "missing_build_tool":
+        primary = str((proj.get("build_system") or {}).get("primary") or "")
+        return bool(tools.get(primary))
+    if blocker == "missing_git":
+        return bool(tools.get("git"))
+    if blocker == "missing_file":
+        return bool(tools.get("file"))
+    if blocker == "missing_cpp_skill":
+        return bool(tools.get("cpp_migration_skill"))
+    return True
+
+
+def _is_avo_route(route: str) -> bool:
+    r = (route or "").strip().lower()
+    return r == "avo" or "avo" in r
+
+
+def _is_skill_builtin_locked(doc: Dict[str, Any]) -> bool:
+    decs = doc.get("decisions") or {}
+    gr = str((decs.get("generator_route") or decs.get("dep_generator_route") or {}).get("choice", "")).strip()
+    return doc.get("track") == "perf-kernel" or gr == "skill-builtin"
+
+
+def _inspect_asm_artifact(asm_path: Path) -> Dict[str, bool]:
+    if not asm_path.is_file():
+        return {
+            "exists": False,
+            "c2plan9_generated": False,
+            "asm2arm_generated": False,
+            "avo_generated": False,
+            "dual_tags_ok": False,
+            "has_text_symbol": False,
+        }
+    txt = asm_path.read_text(encoding="utf-8", errors="ignore")
+    head = "\n".join(txt.splitlines()[:25])
+    head_l = head.lower()
+    c2plan9_gen = ("code generated by c2plan9" in head_l) or ("c2plan9.py" in head_l)
+    asm2arm_gen = ("code generated by asm2arm" in head_l) or ("asm2arm_tool" in head_l)
+    avo_gen = ("code generated by command: go run" in head_l or "generated by avo" in head_l) and not asm2arm_gen and not c2plan9_gen
+    has_go_build = bool(re.search(r"(?m)^//go:build\s+", head))
+    has_legacy_build = bool(re.search(r"(?m)^//\s*\+build\s+", head))
+    has_text_symbol = bool(re.search(r"(?m)^\s*TEXT\s+", txt))
+    return {
+        "exists": True,
+        "c2plan9_generated": c2plan9_gen,
+        "asm2arm_generated": asm2arm_gen,
+        "avo_generated": avo_gen,
+        "dual_tags_ok": has_go_build and has_legacy_build,
+        "has_text_symbol": has_text_symbol,
+    }
+
+
+def _match_target_idx(targets: List[Dict[str, Any]], query: str, pkg_hint: str = "", sym_hint: str = "") -> Optional[int]:
+    if query:
+        q = query.strip()
+        for idx, t in enumerate(targets):
+            if t.get("id") == q or t.get("asm_file") == q:
+                return idx
+        for idx, t in enumerate(targets):
+            if q in str(t.get("id", "")) or q in str(t.get("asm_file", "")):
+                return idx
+    if pkg_hint:
+        pkg_matches = [idx for idx, t in enumerate(targets) if t.get("package") == pkg_hint]
+        if len(pkg_matches) == 1:
+            return pkg_matches[0]
+        if sym_hint:
+            syms = {s.strip().lstrip("·") for s in sym_hint.split(",") if s.strip()}
+            for idx in pkg_matches:
+                t_syms = {str(s).lstrip("·") for s in targets[idx].get("symbols", [])}
+                if syms & t_syms:
+                    return idx
+    return None
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    doc: Dict[str, Any] = {
+        "schema_version": 5,
+        "phase_scheme": PHASE_SCHEME,
+        "source_root": str(args.source_root),
+        "task_id": str(args.task_id or Path(args.work_dir).name),
+        "work_dir": str(args.work_dir),
+        "created_at": now_iso(),
+        "track": None,
+        "phases": {"1": {"start": now_iso()}},
+        "decisions": {},
+        "required_targets": [],
+        "accel_tag_targets": [],
+        "switch_items": [],
+        "entries": [],
+        "fixes": [],
+        "build": {},
+        "delivery": {},
+    }
+    save_state(args.work_dir, doc)
+    print(str(state_path(args.work_dir)))
+    return 0
+
+
+def _require_delivery_artifacts(work_dir: Path) -> None:
+    missing = [
+        name for name in ("migration_summary_report.md", "migration.patch")
+        if not (work_dir / "reports" / name).is_file()
+    ]
+    if missing:
+        raise ValueError(
+            "阶段 6 cannot be closed before delivery artifacts exist: "
+            + ", ".join(f"reports/{m}" for m in missing)
+            + " (run state_manager.py render, then migration_workspace.py patch)"
+        )
+
+
+def cmd_phase(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    ph_id = str(args.phase)
+    if ph_id not in PHASE_IDS:
+        raise ValueError(f"Unknown phase id {ph_id!r}; expected one of {', '.join(PHASE_IDS)}")
+    if ph_id == DELIVERY_PHASE and args.event == "end":
+        _require_delivery_artifacts(args.work_dir)
+    ph = doc["phases"].setdefault(ph_id, {})
+    ph[args.event] = now_iso()
+    save_state(args.work_dir, doc)
+    return 0
+
+
+def cmd_set_track(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    has_actionable = any(t.get("kernel_kind") != "hw-probe" for t in doc.get("required_targets", []))
+    if has_actionable and args.track == "lightweight":
+        raise ValueError("Forbidden: actionable amd64 Plan 9 asm targets exist; cannot switch track to lightweight")
+    if args.track == "generator":
+        gr = str(((doc.get("decisions") or {}).get("generator_route") or {}).get("choice", "")).strip()
+        if gr not in ("avo", "sonic-native"):
+            raise ValueError(
+                "Forbidden: cannot switch to generator track without user-confirmed "
+                "`generator_route=avo|sonic-native` decision"
+            )
+    doc["track"] = args.track
+    if args.reason:
+        doc["track_reason"] = args.reason
+    save_state(args.work_dir, doc)
+    return 0
+
+
+def cmd_decision(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    entry = {
+        "choice": args.choice,
+        "note": args.note or "",
+        "question": getattr(args, "question", "") or "",
+        "recorded_at": now_iso(),
+    }
+    doc["decisions"][args.id] = entry
+    alias = DECISION_ALIASES.get(args.id)
+    if alias:
+        doc["decisions"][alias] = dict(entry)
+    save_state(args.work_dir, doc)
+    return 0
+
+
+def cmd_confirm(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    preflight = json.loads(args.preflight.read_text(encoding="utf-8"))
+    proj = preflight.get("project", {})
+    routing = preflight.get("routing") or proj.get("routing") or {}
+    blockers = list(routing.get("confirmation_blockers") or [])
+    gens = proj.get("generators") or {}
+    has_avo = bool(gens.get("avo"))
+    has_sonic = bool(gens.get("sonic_native"))
+
+    if "no_go_sources" in blockers:
+        raise ValueError("Forbidden: preflight reported no_go_sources; abort Go migration")
+
+    asm_files = [
+        f for f in proj.get("plan9_asm", {}).get("files", [])
+        if f.get("arch") == "amd64" and not f.get("has_sibling_arm64") and f.get("path")
+    ]
+    actionable_files = [f for f in asm_files if str(f.get("kernel_kind") or "compute-kernel") != "hw-probe"]
+    dec_map = _parse_kv_list(args.decision)
+    existing_decisions: Dict[str, str] = {}
+    for dk, dv in (doc.get("decisions") or {}).items():
+        if dk in ("arm64_asm_policy", "confirm_proceed") or not isinstance(dv, dict):
+            continue
+        ch = str(dv.get("choice", "")).strip()
+        if ch:
+            existing_decisions[dk] = ch
+            alias = DECISION_ALIASES.get(dk)
+            if alias and alias not in existing_decisions:
+                existing_decisions[alias] = ch
+    combined = dict(existing_decisions)
+    for dk, dv in dec_map.items():
+        combined[dk] = dv
+        alias = DECISION_ALIASES.get(dk)
+        if alias:
+            combined[alias] = dv
+
+    req_track = getattr(args, "track", "auto") or "auto"
+    needs_gen_choice = ("generator_route_choice" in blockers) or has_sonic or (bool(actionable_files) and has_avo)
+    if needs_gen_choice:
+        gen_choice = combined.get("generator_route") or combined.get("dep_generator_route") or ""
+        if gen_choice not in VALID_GENERATOR_ROUTES:
+            raise ValueError(
+                "Confirmation required: project contains avo/Sonic generator(s); ask user in 阶段 3 "
+                "and pass --decision generator_route=avo|skill-builtin|sonic-native"
+            )
+        if gen_choice == "skill-builtin":
+            if req_track == "generator":
+                raise ValueError(
+                    "Conflict: --decision generator_route=skill-builtin conflicts with --track generator "
+                    "(use --track auto or --track perf-kernel)"
+                )
+            track = "perf-kernel"
+        else:
+            if req_track == "perf-kernel":
+                raise ValueError(
+                    f"Conflict: --decision generator_route={gen_choice} conflicts with --track perf-kernel "
+                    "(use --track auto or --track generator)"
+                )
+            track = "generator"
+    elif req_track == "auto":
+        track = str(routing.get("recommended_track") or ("perf-kernel" if actionable_files else "lightweight"))
+    else:
+        track = req_track
+
+    if "cgo_strategy_needed" in blockers and not (combined.get("cgo_strategy") or combined.get("dep_cgo_strategy")):
+        raise ValueError(
+            "Confirmation required: project contains CGO or standalone C/C++; ask user in 阶段 3 "
+            "and pass --decision cgo_strategy=neon|ksl|disable|delegate|keep"
+        )
+
+    if actionable_files and track == "lightweight":
+        raise ValueError(
+            "Forbidden: project contains actionable amd64 Plan 9 asm file(s); "
+            "--track lightweight / Go-source fallback is prohibited (use perf-kernel or generator)"
+        )
+
+    gate_failures: List[str] = []
+    for blocker, dec_id in BLOCKER_DECISIONS.items():
+        if blocker not in blockers:
+            continue
+        choice = str(combined.get(dec_id) or "").strip()
+        if not choice:
+            gate_failures.append(
+                f"{blocker}: 未登记决策，运行 `state_manager.py decision --id {dec_id} --choice <option>`"
+            )
+            continue
+        if choice in ABORT_CHOICES:
+            gate_failures.append(f"{blocker}: 决策 {dec_id}={choice}，不得进入阶段 4")
+            continue
+        if blocker in DECISION_ONLY_BLOCKERS or choice in SKIP_CHOICES.get(blocker, frozenset()):
+            continue
+        if not _tool_ready(blocker, preflight):
+            gate_failures.append(
+                f"{blocker}: 已登记 {dec_id}={choice}，但 preflight.json 显示工具仍未就绪；"
+                "先跑 tool_installer.py 补装并登记后重跑预检（--stage-reports 1），或改登记显式跳过选项"
+            )
+    if gate_failures:
+        raise ValueError("Confirmation blocked: " + " | ".join(gate_failures))
+
+    doc["track"] = track
+    if args.reason:
+        doc["track_reason"] = args.reason
+    elif needs_gen_choice:
+        rec_track = str(routing.get("recommended_track") or "")
+        base_reason = str(routing.get("reason") or "")
+        if rec_track and track != rec_track:
+            doc["track_reason"] = (
+                f"User confirmed generator_route={gen_choice} -> track={track} "
+                f"(overriding preflight recommendation {rec_track})"
+            )
+        else:
+            doc["track_reason"] = (
+                f"User confirmed generator_route={gen_choice} -> track={track}"
+                + (f" ({base_reason})" if base_reason else "")
+            )
+    else:
+        doc["track_reason"] = str(routing.get("reason") or "")
+
+    for k, v in dec_map.items():
+        rec = {"choice": v, "note": "阶段 3 confirm", "recorded_at": now_iso()}
+        doc["decisions"][k] = rec
+        alias = DECISION_ALIASES.get(k)
+        if alias:
+            doc["decisions"][alias] = dict(rec)
+    for k, alias in DECISION_ALIASES.items():
+        if k in doc["decisions"] and alias not in doc["decisions"]:
+            doc["decisions"][alias] = dict(doc["decisions"][k])
+    doc["decisions"].setdefault(
+        "arm64_asm_policy",
+        {
+            "choice": "mandatory-no-go-fallback" if actionable_files else "none",
+            "note": "auto-locked from preflight",
+            "recorded_at": now_iso(),
+        },
+    )
+    # 到达这里说明所有 blocker 都已登记决策且必需工具已就绪（或已显式跳过）
+    confirm_choice = "yes" if combined else "auto"
+    doc["decisions"].setdefault(
+        "confirm_proceed",
+        {
+            "choice": confirm_choice,
+            "note": "阶段 3 confirm",
+            "recorded_at": now_iso(),
+        },
+    )
+
+    sve_choice = combined.get("env_sve_vl") or ""
+    if sve_choice:
+        vl_bytes, neon_only = _parse_sve_vl_choice(sve_choice)
+        caps = preflight.setdefault("host", {}).setdefault("capabilities", {})
+        if neon_only:
+            caps["sve"] = False
+            caps["sve_vl_bytes"] = None
+            caps["sve_vl_bits"] = None
+            caps["sve_vl_source"] = "user_decision(neon_only)"
+        elif vl_bytes:
+            caps["sve"] = True
+            caps["sve_vl_bytes"] = vl_bytes
+            caps["sve_vl_bits"] = vl_bytes * 8
+            caps["sve_vl_source"] = "user_decision"
+        if neon_only or vl_bytes:
+            pf_tmp = args.preflight.with_name(f".{args.preflight.name}.tmp")
+            pf_tmp.write_text(json.dumps(preflight, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            pf_tmp.replace(args.preflight)
+
+    na_map = _parse_kv_list(args.na)
+    existing_by_id = {t.get("id"): t for t in doc.get("required_targets", []) if t.get("id")}
+    targets: List[Dict[str, Any]] = []
+
+    for f in asm_files:
+        rel = str(f.get("path", ""))
+        pkg = Path(rel).parent.as_posix() if "/" in rel else "."
+        isa_tags = list(f.get("isa_tags") or ["SCALAR"])
+        prev = existing_by_id.get(rel, {})
+
+        kernel_kind = str(f.get("kernel_kind") or prev.get("kernel_kind") or "compute-kernel")
+        has_fallback = bool(f.get("has_go_fallback", prev.get("has_go_fallback", False)))
+        has_benchmarks = bool(f.get("pkg_benchmarks") or prev.get("has_benchmarks", False))
+        fb_files = list(f.get("go_fallback_files") or prev.get("go_fallback_files") or [])
+
+        status = prev.get("status") or "pending"
+        route = prev.get("route", "")
+        selected_isa = prev.get("selected_isa", "")
+        exempt_reason = prev.get("exempt_reason") or ""
+
+        matched_na_reason: Optional[str] = None
+        if rel in na_map:
+            matched_na_reason = na_map[rel]
+        else:
+            for pat, reason in na_map.items():
+                if pat in rel:
+                    matched_na_reason = reason
+                    break
+
+        if matched_na_reason is not None:
+            if kernel_kind != "hw-probe":
+                raise ValueError(
+                    f"Forbidden: cannot exempt actionable amd64 Plan 9 target {rel} via --na "
+                    "(only hw-probe is exempt; Go fallback is prohibited)"
+                )
+            status = "na"
+            exempt_reason = matched_na_reason
+
+        if status == "pending" and kernel_kind == "hw-probe" and has_fallback:
+            status = "na"
+            route = "na"
+            selected_isa = "na"
+            exempt_reason = "x86-only hardware probe (CPUID/XGETBV); ARM64 uses build tags / HWCAP"
+
+        targets.append({
+            "id": rel,
+            "package": pkg,
+            "asm_file": rel,
+            "symbols": list(f.get("text_symbols") or []),
+            "lines": int(f.get("lines", 0)),
+            "isa_tags": isa_tags,
+            "kernel_kind": kernel_kind,
+            "has_go_fallback": has_fallback,
+            "has_benchmarks": has_benchmarks,
+            "go_fallback_files": fb_files,
+            "covered": bool(prev.get("covered", False)),
+            "profile_status": prev.get("profile_status", "pending"),
+            "covering_benchmarks": list(prev.get("covering_benchmarks") or []),
+            "cpu_pct": float(prev.get("cpu_pct", 0.0)),
+            "status": status,
+            "route": route,
+            "selected_isa": selected_isa,
+            "arm64_file": prev.get("arm64_file", ""),
+            "generated_by": str(f.get("generated_by") or prev.get("generated_by") or ""),
+            "avo_generated": bool(prev.get("avo_generated", False)),
+            "c2plan9_generated": bool(prev.get("c2plan9_generated", False)),
+            "asm2arm_generated": bool(prev.get("asm2arm_generated", False)),
+            "operator_id": str(prev.get("operator_id") or ""),
+            "abi0_verified": bool(prev.get("abi0_verified", False)),
+            "dual_tags_ok": bool(prev.get("dual_tags_ok", False)),
+            "regressed_unfixed": bool(prev.get("regressed_unfixed", False)),
+            "cutoff_applied": bool(prev.get("cutoff_applied", False)),
+            "exempt_reason": exempt_reason,
+            "note": prev.get("note", ""),
+        })
+
+    doc["required_targets"] = targets
+
+    # Populate missing_arm64_accel_files checklist (e.g. internal/le/unsafe_enabled.go)
+    prev_accel = {a.get("path"): a for a in doc.get("accel_tag_targets", []) if a.get("path")}
+    accels: List[Dict[str, Any]] = []
+    for item in proj.get("build_tags", {}).get("missing_arm64_accel_files", []):
+        p = item.get("path", "")
+        if not p:
+            continue
+        pa = prev_accel.get(p, {})
+        accels.append({
+            "path": p,
+            "tags": list(item.get("tags") or []),
+            "status": pa.get("status", "pending"),
+            "note": pa.get("note", ""),
+        })
+    doc["accel_tag_targets"] = accels
+    now = now_iso()
+    phases = doc["phases"]
+    prev = doc.get("created_at") or now
+    for idx, ph_id in enumerate(("1", "2", "3")):
+        ph = phases.setdefault(ph_id, {})
+        if not ph.get("start"):
+            ph["start"] = prev
+        if not ph.get("end"):
+            nxt = phases.get(("2", "3", "4")[idx]) or {}
+            ph["end"] = _clamp_phase_ts(nxt.get("start"), ph.get("start"), now) or now
+        prev = ph.get("end") or now
+    phases["3"]["end"] = now
+    phases.setdefault("4", {}).setdefault("start", now)
+
+    save_state(args.work_dir, doc)
+    print(json.dumps({
+        "track": doc["track"],
+        "arm64_asm_policy": doc["decisions"]["arm64_asm_policy"]["choice"],
+        "required_targets": len(targets),
+        "pending_targets": sum(1 for t in targets if t["status"] == "pending"),
+        "accel_tag_targets": len(accels),
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _target_sort_key(t: Dict[str, Any]) -> Tuple[float, int, int, str]:
+    has_simd = 1 if any(x in ("SSE", "AVX2", "AVX512", "CRC32", "AES_CRYPTO") for x in (t.get("isa_tags") or [])) else 0
+    return (-float(t.get("cpu_pct", 0.0)), -has_simd, -int(t.get("lines", 0)), str(t.get("id", "")))
+
+
+def cmd_prioritize(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    targets: List[Dict[str, Any]] = doc["required_targets"]
+    weights: Dict[str, float] = {}
+
+    if args.profile_report and args.profile_report.is_file():
+        rep = json.loads(args.profile_report.read_text(encoding="utf-8"))
+        rep_targets = rep.get("targets") if isinstance(rep, dict) else {}
+        if isinstance(rep_targets, dict):
+            for tid, info in rep_targets.items():
+                idx = _match_target_idx(targets, str(tid))
+                if idx is None or not isinstance(info, dict):
+                    continue
+                t = targets[idx]
+                t["cpu_pct"] = float(info.get("cpu_pct", 0.0))
+                t["has_benchmarks"] = bool(info.get("has_benchmarks", False))
+                covered = bool(info.get("covered", False))
+                pstatus = str(info.get("profile_status") or ("covered" if covered else "unprofiled"))
+                benches = [str(b) for b in (info.get("covering_benchmarks") or []) if b]
+                t["covered"] = covered
+                t["profile_status"] = pstatus
+                t["covering_benchmarks"] = benches
+
+    for k, v in _parse_kv_list(args.target).items():
+        weights[k] = float(v)
+
+    for key, pct in weights.items():
+        idx = _match_target_idx(targets, key)
+        if idx is not None:
+            targets[idx]["cpu_pct"] = pct
+
+    targets.sort(key=_target_sort_key)
+    now = now_iso()
+    phases = doc["phases"]
+    ph4 = phases.setdefault("4", {})
+    ph4.setdefault("start", (phases.get("3") or {}).get("end") or now)
+    save_state(args.work_dir, doc)
+    print(json.dumps(
+        [
+            {
+                "id": t["id"],
+                "cpu_pct": t["cpu_pct"],
+                "lines": t["lines"],
+                "status": t["status"],
+                "covered": bool(t.get("covered", False)),
+                "profile_status": t.get("profile_status", "pending"),
+                "has_go_fallback": bool(t.get("has_go_fallback", False)),
+                "exempt_reason": t.get("exempt_reason", ""),
+            }
+            for t in targets
+        ],
+        ensure_ascii=False, indent=2,
+    ))
+    return 0
+
+
+def cmd_next_batch(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    targets = doc.get("required_targets", [])
+    active_pkgs = {t.get("package") for t in targets if t.get("status") == "in_progress"}
+    pending = [t for t in targets if t.get("status") == "pending"]
+    pending.sort(key=_target_sort_key)
+
+    pkg_groups: Dict[str, List[Dict[str, Any]]] = {}
+    for t in pending:
+        pkg = t.get("package") or "."
+        if pkg in active_pkgs:
+            continue
+        pkg_groups.setdefault(pkg, []).append(t)
+
+    batch: List[Dict[str, Any]] = []
+    package_batches: List[Dict[str, Any]] = []
+    limit = max(1, int(args.max_parallel))
+    for pkg, group in list(pkg_groups.items())[:limit]:
+        for t in group:
+            t["status"] = "in_progress"
+            batch.append(t)
+        active_pkgs.add(pkg)
+        package_batches.append({
+            "package": pkg,
+            "target_ids": [t["id"] for t in group],
+            "target_count": len(group),
+            "targets": group,
+        })
+
+    if batch:
+        doc["phases"].setdefault("4", {}).setdefault("start", now_iso())
+        save_state(args.work_dir, doc)
+
+    remaining_pending = sum(1 for t in targets if t.get("status") == "pending")
+    in_progress_count = sum(1 for t in targets if t.get("status") == "in_progress")
+    pending_accel = [a for a in doc.get("accel_tag_targets", []) if a.get("status") == "pending"]
+    print(json.dumps({
+        "batch": batch,
+        "package_batches": package_batches,
+        "remaining_pending": remaining_pending,
+        "in_progress_count": in_progress_count,
+        "pending_accel_tags": pending_accel,
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_accel_tag(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    matched = False
+    for a in doc.get("accel_tag_targets", []):
+        if a.get("path") == args.path or args.path in str(a.get("path", "")):
+            a["status"] = args.status
+            if args.note:
+                a["note"] = args.note
+            matched = True
+    if not matched:
+        doc["accel_tag_targets"].append({
+            "path": args.path,
+            "tags": [],
+            "status": args.status,
+            "note": args.note or "",
+        })
+    save_state(args.work_dir, doc)
+    return 0
+
+
+def _merge_note(old_note: str, new_note: str, replace: bool) -> str:
+    if replace:
+        return new_note
+    if not new_note:
+        return old_note
+    if not old_note or new_note == old_note:
+        return new_note
+    # Protect detailed existing notes from being wiped by short status updates
+    if len(new_note) < len(old_note):
+        return f"{old_note} | {new_note}"
+    return new_note
+
+
+ACCEPTED_SELECTION_REASONS = ("strict_win", "geomean_win_with_micro_outlier")
+VECTOR_ISA_TAGS = ("SSE", "AVX2", "AVX512")
+DEFAULT_ABBA_NOISE_BAND = 0.03
+
+
+def _abba_noise_band() -> float:
+    """Noise band used by plan9_verify_entries.compare(); kept in one place when importable."""
+    try:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from plan9_verify_entries import NOISE_BAND  # type: ignore
+
+        return float(NOISE_BAND)
+    except (ImportError, ValueError, TypeError):
+        return DEFAULT_ABBA_NOISE_BAND
+
+
+def _norm_pkg(pkg: Any) -> str:
+    return str(pkg or "").strip().lstrip("./").rstrip("/") or "."
+
+
+def _abba_entry_summary(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Condense one results.json entry into the evidence the gate and report need."""
+    variants = entry.get("variants") or {}
+    selected = entry.get("selected")
+    row = variants.get(selected) if isinstance(variants.get(selected), dict) else {}
+    vector_vs = entry.get("vector_vs_winner") or {}
+    return {
+        "entry": str(entry.get("entry") or ""),
+        "package_dir": _norm_pkg(entry.get("package_dir")),
+        "baseline": entry.get("baseline"),
+        "selected": selected,
+        "selected_tier": entry.get("selected_tier") or row.get("tier"),
+        "selection_reason": entry.get("selection_reason") or row.get("selection_reason"),
+        "geomean_ratio": row.get("geomean_ratio"),
+        "micro_regressions": list(row.get("micro_regressions") or entry.get("micro_regressions") or []),
+        "workloads": len(row.get("measurements") or {}),
+        "perf_compared": any(
+            isinstance(v, dict) and bool(v.get("measurements")) for v in variants.values()
+        ),
+        "functional": row.get("functional"),
+        "adaptive_stop": (entry.get("adaptive_stopped") or {}).get("reason"),
+        "scalar_beats_vector": any(
+            bool(v.get("scalar_dominates")) for v in vector_vs.values() if isinstance(v, dict)
+        ),
+    }
+
+
+def _read_abba_receipts(values: Optional[List[str]]) -> Dict[str, Dict[str, Any]]:
+    """Parse repeatable --abba-receipt '<mode>=<results.json>' args into per-mode summaries."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for raw in values or []:
+        mode, _, path = str(raw).partition("=")
+        if not path:
+            raise ValueError(f"--abba-receipt expects '<mode>=<results.json>', got {raw!r}")
+        doc = json.loads(Path(path.strip()).read_text(encoding="utf-8"))
+        entries = doc.get("entries") or []
+        if not entries:
+            raise ValueError(f"--abba-receipt {path!r} has no entries")
+        rounds_total = 0
+        elapsed_total = 0.0
+        summaries: List[Dict[str, Any]] = []
+        for e in entries:
+            rounds_total += int(e.get("rounds_run") or 0)
+            elapsed_total += float(e.get("elapsed_s") or 0.0)
+            summaries.append(_abba_entry_summary(e))
+        out[mode.strip()] = {
+            "receipt": path.strip(),
+            "rounds": rounds_total,
+            "elapsed_s": round(elapsed_total, 1),
+            "mode": doc.get("mode") or mode.strip(),
+            "spec_sha256": doc.get("spec_sha256"),
+            "entries": summaries,
+        }
+    return out
+
+
+def cmd_entry(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    metrics = json.loads(args.metrics_json) if args.metrics_json else {}
+    new_note = args.note or ""
+    replace_note = bool(getattr(args, "replace_note", False))
+    abba = _read_abba_receipts(getattr(args, "abba_receipt", None))
+    if abba:
+        metrics = {**(metrics or {}), "abba": abba}
+    abba_for_target: Dict[str, Dict[str, Any]] = {}
+    want_pkg = _norm_pkg(args.pkg)
+    for mode, summary in abba.items():
+        matched = [e for e in summary["entries"] if e["entry"] == args.symbol and e["package_dir"] == want_pkg]
+        if not matched:
+            available = ", ".join(f"{e['package_dir']}/{e['entry']}" for e in summary["entries"])
+            raise ValueError(
+                f"--abba-receipt {mode}={summary['receipt']} has no entry {want_pkg}/{args.symbol} (has: {available})"
+            )
+        abba_for_target[mode] = {k: v for k, v in summary.items() if k != "entries"} | matched[0]
+
+    entries: List[Dict[str, Any]] = doc["entries"]
+    for i, e in enumerate(entries):
+        if e["package"] == args.pkg and e["symbol"] == args.symbol:
+            merged_metrics = {**(e.get("metrics") or {}), **metrics} if metrics else (e.get("metrics") or {})
+            final_note = _merge_note(str(e.get("note") or ""), new_note, replace_note)
+            entries[i] = {
+                "package": args.pkg,
+                "symbol": args.symbol,
+                "route": args.route,
+                "selected_isa": args.selected_isa or e.get("selected_isa") or ("na" if args.status == "na" else ""),
+                "status": args.status,
+                "note": final_note,
+                "metrics": merged_metrics,
+                "updated_at": now_iso(),
+            }
+            break
+    else:
+        entries.append({
+            "package": args.pkg,
+            "symbol": args.symbol,
+            "route": args.route,
+            "selected_isa": args.selected_isa or ("na" if args.status == "na" else ""),
+            "status": args.status,
+            "note": new_note,
+            "metrics": metrics,
+            "updated_at": now_iso(),
+        })
+
+    # Sync mandatory target ledger when applicable
+    skill_builtin = _is_skill_builtin_locked(doc)
+    if skill_builtin:
+        if _is_avo_route(args.route):
+            raise ValueError(
+                "Forbidden: 阶段 3 locked perf-kernel (skill-builtin); cannot switch to avo route "
+                "without explicit user confirmation"
+            )
+        if args.exempt_reason and "avo" in args.exempt_reason.lower():
+            raise ValueError(
+                "Forbidden: cannot bypass c2plan9.py / 3-library workflow with avo exempt_reason while locked to perf-kernel (skill-builtin)"
+            )
+
+    targets: List[Dict[str, Any]] = doc.get("required_targets", [])
+    idx = _match_target_idx(targets, args.target_id or "", pkg_hint=args.pkg, sym_hint=args.symbol)
+    if idx is not None:
+        t = targets[idx]
+        t_status = args.target_status
+        if t.get("kernel_kind") != "hw-probe":
+            if (
+                args.status == "na"
+                or t_status in ("na", "pure-go-verified")
+                or "pure-go" in (args.route or "").lower()
+                or (args.selected_isa or "").lower() == "pure-go"
+            ):
+                raise ValueError(
+                    f"Forbidden: actionable amd64 Plan 9 target {t['id']} cannot use Go fallback or na status; "
+                    "implement and verify *_arm64.s"
+                )
+        if not t_status:
+            if args.status == "na":
+                t_status = "na"
+            elif args.status == "done":
+                t_status = "migrated"
+        if t_status:
+            t["status"] = t_status
+        t["route"] = args.route
+        if args.selected_isa:
+            t["selected_isa"] = args.selected_isa
+        if args.exempt_reason:
+            t["exempt_reason"] = args.exempt_reason
+        if new_note or replace_note:
+            t["note"] = _merge_note(str(t.get("note") or ""), new_note, replace_note)
+
+        if args.asm_file:
+            t["arm64_file"] = args.asm_file
+            asm_p = Path(args.asm_file)
+            if not asm_p.is_absolute() and args.project_root:
+                asm_p = args.project_root / asm_p
+            if asm_p.is_file():
+                insp = _inspect_asm_artifact(asm_p)
+                if skill_builtin and insp.get("avo_generated"):
+                    raise ValueError(
+                        f"Forbidden: {args.asm_file} has avo generator header while locked to perf-kernel (skill-builtin); "
+                        "generate *_arm64.s via c2plan9.py and 3-library assets"
+                    )
+                t["avo_generated"] = bool(t.get("avo_generated", False) or insp.get("avo_generated"))
+                t["c2plan9_generated"] = bool(t.get("c2plan9_generated", False) or insp.get("c2plan9_generated"))
+                t["asm2arm_generated"] = t.get("asm2arm_generated", False) or insp["asm2arm_generated"]
+                t["dual_tags_ok"] = t.get("dual_tags_ok", False) or insp["dual_tags_ok"]
+        if _is_avo_route(args.route) and t.get("generated_by") == "avo":
+            t["avo_generated"] = True
+        if args.gate_receipt and args.gate_receipt.is_file():
+            receipt = json.loads(args.gate_receipt.read_text(encoding="utf-8"))
+            if not receipt.get("passed"):
+                raise ValueError(f"pkg gate receipt reported failure: {args.gate_receipt}")
+            src_rec = receipt
+            asm_results = receipt.get("asm_results")
+            if isinstance(asm_results, dict) and asm_results:
+                cand_raw = str(args.asm_file or t.get("arm64_file") or "").strip()
+                norm_map = {
+                    Path(str(k)).as_posix().lstrip("./"): v
+                    for k, v in asm_results.items()
+                    if isinstance(v, dict)
+                }
+                if cand_raw:
+                    cand_keys = [cand_raw, Path(cand_raw).as_posix().lstrip("./")]
+                    if args.project_root and Path(cand_raw).is_absolute():
+                        try:
+                            cand_keys.append(Path(cand_raw).resolve().relative_to(args.project_root.resolve()).as_posix())
+                        except ValueError:
+                            pass
+                    matched_rec = next((norm_map[ck] for ck in cand_keys if ck in norm_map), None)
+                    if matched_rec is None:
+                        bname = Path(cand_raw).name
+                        bname_matches = [v for k, v in norm_map.items() if Path(k).name == bname]
+                        if len(bname_matches) == 1:
+                            matched_rec = bname_matches[0]
+                    if matched_rec is not None:
+                        src_rec = matched_rec
+            t["abi0_verified"] = bool(t.get("abi0_verified") or src_rec.get("abi0_verified"))
+            t["dual_tags_ok"] = bool(t.get("dual_tags_ok") or src_rec.get("dual_tags_ok"))
+            t["c2plan9_generated"] = bool(t.get("c2plan9_generated") or src_rec.get("c2plan9_generated"))
+            t["asm2arm_generated"] = bool(t.get("asm2arm_generated") or src_rec.get("asm2arm_generated"))
+            if receipt.get("total_elapsed_s") is not None:
+                t["pkg_gate_elapsed_s"] = receipt["total_elapsed_s"]
+            t["pkg_receipt"] = str(args.gate_receipt)
+            t["pkg_source_digest"] = receipt.get("source_digest")
+        if getattr(args, "c2plan9_generated", False) or any(k in args.route.lower() for k in ("c2plan9", "standard-kernel", "skeleton")):
+            t["c2plan9_generated"] = True
+        if getattr(args, "operator_id", None):
+            t["operator_id"] = str(args.operator_id).strip()
+        if args.asm2arm_generated or any(k in args.route.lower() for k in ("asm2arm", "sonic")):
+            t["asm2arm_generated"] = True
+        if args.dual_tags_ok:
+            t["dual_tags_ok"] = True
+        if args.abi0_verified:
+            t["abi0_verified"] = True
+        if args.cutoff_applied:
+            t["cutoff_applied"] = True
+
+        regressed = metrics.get("regressed")
+        has_regression = bool(regressed) and regressed != 0
+        t["regressed_unfixed"] = bool(has_regression and not t.get("cutoff_applied") and not t.get("exempt_reason"))
+        if abba_for_target:
+            t.setdefault("abba", {}).update(abba_for_target)
+
+    save_state(args.work_dir, doc)
+    return 0
+
+
+def _check_target_abba(t: Dict[str, Any], failures: List[str], warnings: List[str]) -> None:
+    """Enforce that a migrated target carries accepted ABBA evidence (rules R1-R6)."""
+    tid = t.get("id", "<unknown>")
+    evidence = (t.get("abba") or {}).get("final")
+    no_bench = t.get("has_benchmarks") is False
+    if not evidence:
+        if no_bench:
+            warnings.append(f"Target {tid} has no benchmarks; ABBA performance evidence was not produced")
+        else:
+            failures.append(
+                f"Target {tid} has no final ABBA evidence "
+                "(run plan9_verify_entries.py run --mode final, then state_manager.py entry --abba-receipt final=<results.json>)"
+            )
+        return
+    if not evidence.get("perf_compared"):
+        if no_bench:
+            warnings.append(f"Target {tid} final ABBA evidence is functional-only (no benchmarks)")
+        else:
+            failures.append(
+                f"Target {tid} final ABBA evidence has no performance comparison; "
+                "rerun with benchmarks or record --exempt-reason"
+            )
+        return
+    baseline, selected = evidence.get("baseline"), evidence.get("selected")
+    ratio = evidence.get("geomean_ratio")
+    if not selected or selected == baseline:
+        if evidence.get("adaptive_stop") == "decisive_regression":
+            failures.append(
+                f"Target {tid} lost ABBA decisively to the pure Go baseline; keep tuning the candidate (Go fallback is forbidden)"
+            )
+            return
+        if isinstance(ratio, (int, float)) and ratio <= 1.0 + _abba_noise_band():
+            warnings.append(
+                f"Target {tid} ABBA stayed within noise band vs baseline ({ratio}) — accepted under Plan C single-tier policy"
+            )
+            return
+        failures.append(
+            f"Target {tid} ABBA did not beat baseline or failed tolerance (ratio={ratio}); "
+            "tune candidate or pass --rounds"
+        )
+        return
+    reason = evidence.get("selection_reason")
+    if reason not in ACCEPTED_SELECTION_REASONS:
+        failures.append(f"Target {tid} ABBA selection reason {reason!r} is not an accepted win")
+    if evidence.get("micro_regressions") and not (t.get("cutoff_applied") or t.get("exempt_reason")):
+        failures.append(
+            f"Target {tid} has micro-input regressions {evidence['micro_regressions']} "
+            "without --cutoff-applied or --exempt-reason"
+        )
+    tier = evidence.get("selected_tier")
+    declared = str(t.get("selected_isa") or "")
+    if not tier:
+        failures.append(
+            f"Target {tid} ABBA evidence has no tier; rebuild the spec with plan9_verify_entries.py scaffold"
+        )
+    elif declared and declared != tier:
+        failures.append(f"Target {tid} selected_isa={declared!r} does not match the ABBA winner tier {tier!r}")
+    if isinstance(ratio, (int, float)):
+        if ratio > 1.0 + _abba_noise_band():
+            failures.append(f"Target {tid} ABBA geomean {ratio} is slower than the pure Go baseline beyond the noise band")
+        elif ratio > 1.0:
+            warnings.append(f"Target {tid} ABBA geomean {ratio} is within the noise band; inconclusive")
+
+
+def _check_target_freshness(t: Dict[str, Any], proj: Path, failures: List[str], warnings: List[str]) -> None:
+    """Fail when package sources changed after the pkg gate receipt was produced."""
+    tid = t.get("id", "<unknown>")
+    recorded = t.get("pkg_source_digest")
+    if not t.get("pkg_receipt"):
+        return
+    if not recorded:
+        warnings.append(f"Target {tid} pkg gate receipt has no source digest; freshness was not checked")
+        return
+    try:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from go_verify_gate import package_source_digest  # type: ignore
+
+        current = package_source_digest(proj, str(t.get("package") or "."))["digest"]
+    except (ImportError, ValueError, OSError) as exc:
+        warnings.append(f"Target {tid} source digest could not be recomputed: {exc}")
+        return
+    if current != recorded:
+        failures.append(
+            f"Target {tid} package sources changed since pkg gate receipt {t.get('pkg_receipt')}; "
+            "rerun go_verify_gate.py pkg --stage full and the final ABBA"
+        )
+
+
+def cmd_fix(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    doc["fixes"].append({
+        "time": now_iso(),
+        "summary": args.summary,
+        "root_cause": args.root_cause or "",
+        "action": args.action or "",
+        "files": args.files or [],
+    })
+    save_state(args.work_dir, doc)
+    return 0
+
+
+def fmt_duration(start_s: str, end_s: str) -> str:
+    if not start_s or not end_s:
+        return "未完成"
+    try:
+        dt = int((datetime.strptime(end_s, "%Y-%m-%d %H:%M:%S") - datetime.strptime(start_s, "%Y-%m-%d %H:%M:%S")).total_seconds())
+        if dt < 0:
+            dt = 0
+        m, s = divmod(dt, 60)
+        return f"{m}分{s:02d}秒"
+    except ValueError:
+        return "-"
+
+
+def changed_files_from_baseline(work_dir: Path, project_root: Optional[Path]) -> List[str]:
+    """List files changed in WORK_DIR/source relative to source_baseline.json head.
+
+    Works even after local git commits inside WORK_DIR/source (where `git status`
+    would otherwise report a clean working tree).
+    """
+    if not project_root or not project_root.is_dir():
+        return []
+    baseline_file = work_dir / "reports" / "source_baseline.json"
+    if baseline_file.is_file():
+        try:
+            head = json.loads(baseline_file.read_text(encoding="utf-8")).get("head")
+        except (OSError, ValueError):
+            head = None
+        if head:
+            try:
+                diff_out = subprocess.check_output(
+                    ["git", "-C", str(project_root), "diff", "--name-status", "--no-renames", head],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                untracked_out = subprocess.check_output(
+                    ["git", "-C", str(project_root), "ls-files", "--others", "--exclude-standard"],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                seen: Dict[str, str] = {}
+                for row in diff_out.splitlines():
+                    if not row.strip():
+                        continue
+                    parts = row.split("\t", 1)
+                    if len(parts) == 2:
+                        seen[parts[1].strip()] = f"{parts[0].strip()} {parts[1].strip()}"
+                for u in untracked_out.splitlines():
+                    u = u.strip()
+                    if u and u not in seen:
+                        seen[u] = f"A {u}"
+                return [seen[k] for k in sorted(seen)]
+            except (OSError, subprocess.SubprocessError):
+                pass
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(project_root), "status", "--short", "--untracked-files=all"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        return [line.strip() for line in out.splitlines() if line.strip()]
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+_CGO_X86_INTRINSIC_RE = re.compile(
+    r"#\s*include\s*[<\"](?:x86intrin|immintrin|emmintrin|xmmintrin|pmmintrin|"
+    r"tmmintrin|smmintrin|nmmintrin|avxintrin|avx2intrin|cpuid)\.h[>\"]|"
+    r"\b(?:_mm_pause|_mm(?:128|256|512)?_[A-Za-z0-9_]+|__m(?:128|256|512)[id]?|__asm__|asm\s+volatile)\b"
+)
+_X86_GUARD_RE = re.compile(r"\b(?:__x86_64__|__amd64__|__i386__|_M_X64)\b")
+
+
+def _is_amd64_only_go_file(path: Path, txt: str) -> bool:
+    if "_amd64." in path.name:
+        return True
+    for ln in txt.splitlines()[:25]:
+        s = ln.strip()
+        if s.startswith("package "):
+            break
+        if (s.startswith("//go:build ") or s.startswith("// +build ")) and "amd64" in s and "!amd64" not in s and "arm64" not in s:
+            return True
+    return False
+
+
+def _scan_c_lines_for_unguarded_x86(lines: List[Tuple[int, str]], rel: str) -> List[str]:
+    hits: List[str] = []
+    guard_stack: List[bool] = []
+    for ln_no, raw in lines:
+        s = raw.strip()
+        if s.startswith("#"):
+            if re.match(r"#\s*(?:if|ifdef|ifndef)\b", s):
+                is_x86 = bool(_X86_GUARD_RE.search(s)) and "!" not in s.split("__")[0]
+                guard_stack.append(is_x86)
+                continue
+            if re.match(r"#\s*elif\b", s):
+                if guard_stack:
+                    guard_stack[-1] = bool(_X86_GUARD_RE.search(s))
+                continue
+            if re.match(r"#\s*else\b", s):
+                if guard_stack:
+                    guard_stack[-1] = False
+                continue
+            if re.match(r"#\s*endif\b", s):
+                if guard_stack:
+                    guard_stack.pop()
+                continue
+        if any(guard_stack):
+            continue
+        if s.startswith("//"):
+            continue
+        if _CGO_X86_INTRINSIC_RE.search(s):
+            hits.append(
+                f"Unguarded x86 CGO intrinsic/header in {rel}:{ln_no} "
+                "(wrap with #if defined(__x86_64__) or provide ARM64 branch)"
+            )
+    return hits
+
+
+def _check_unguarded_cgo_x86(proj: Path) -> List[str]:
+    if not proj.is_dir():
+        return []
+    hits: List[str] = []
+    cgo_dirs_non_amd64_only: Dict[Path, bool] = {}
+    go_cgo_files: List[Tuple[Path, str]] = []
+    for gp in sorted(proj.rglob("*.go")):
+        rel = gp.relative_to(proj).as_posix()
+        if _in_excluded_dir(rel) or gp.name.endswith("_test.go"):
+            continue
+        txt = gp.read_text(encoding="utf-8", errors="ignore")
+        if 'import "C"' not in txt:
+            continue
+        amd64_only = _is_amd64_only_go_file(gp, txt)
+        if not amd64_only:
+            cgo_dirs_non_amd64_only[gp.parent] = True
+            go_cgo_files.append((gp, txt))
+        else:
+            cgo_dirs_non_amd64_only.setdefault(gp.parent, False)
+
+    for gp, txt in go_cgo_files:
+        rel = gp.relative_to(proj).as_posix()
+        c_lines: List[Tuple[int, str]] = []
+        in_block = False
+        for i, ln in enumerate(txt.splitlines(), 1):
+            if ln.strip() == 'import "C"':
+                break
+            if "/*" in ln:
+                in_block = True
+            if in_block:
+                c_lines.append((i, ln))
+            elif ln.strip().startswith("//") and not ln.strip().startswith(("//go:build", "// +build")):
+                c_lines.append((i, ln.strip()[2:]))
+            if "*/" in ln:
+                in_block = False
+        hits.extend(_scan_c_lines_for_unguarded_x86(c_lines, rel))
+
+    for ext in ("*.c", "*.h"):
+        for cp in sorted(proj.rglob(ext)):
+            rel = cp.relative_to(proj).as_posix()
+            if _in_excluded_dir(rel) or "_amd64." in cp.name:
+                continue
+            if not cgo_dirs_non_amd64_only.get(cp.parent, False):
+                continue
+            txt = cp.read_text(encoding="utf-8", errors="ignore")
+            hits.extend(_scan_c_lines_for_unguarded_x86(list(enumerate(txt.splitlines(), 1)), rel))
+    return hits
+
+
+_PENDING_ID_RE = re.compile(r"^-\s*id:\s*([A-Za-z0-9_.:-]+)")
+
+
+def _parse_pending_item_ids(path: Path) -> List[str]:
+    """Extract `- id: <id>` entries from a 阶段 1/2 pending-items markdown file."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    ids: List[str] = []
+    for line in text.splitlines():
+        m = _PENDING_ID_RE.match(line)
+        if m:
+            ids.append(m.group(1))
+    return ids
+
+
+def _switch_backup_dir(work_dir: Path, dep: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", dep) or "dep"
+    return work_dir / "reports" / "switch_backup" / safe
+
+
+def _append_switch_failure(work_dir: Path, entry: Dict[str, Any], reason: str) -> None:
+    p = work_dir / "reports" / "switch_failures.txt"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(f"{now_iso()}\t{entry.get('dep', '')}\t{entry.get('kind', '')}\t{reason}\n")
+
+
+def _find_switch_item(items: List[Dict[str, Any]], dep: str) -> Dict[str, Any]:
+    for item in items:
+        if item.get("dep") == dep:
+            return item
+    raise ValueError(f"Dependency switch item not found: {dep} (run switch --action plan first)")
+
+
+def _rollback_switch_item(work_dir: Path, proj: Path, entry: Dict[str, Any]) -> List[str]:
+    backup = Path(entry.get("backup_dir") or _switch_backup_dir(work_dir, str(entry.get("dep", ""))))
+    restored: List[str] = []
+    for rel in entry.get("backed_up") or []:
+        src = backup / rel
+        if not src.is_file():
+            continue
+        dst = proj / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        restored.append(rel)
+    entry["rolled_back_at"] = now_iso()
+    return restored
+
+
+def _verify_switch_item(proj: Path, entry: Dict[str, Any]) -> List[str]:
+    problems: List[str] = []
+    kind = str(entry.get("kind") or "replace")
+    target = str(entry.get("target") or "")
+    if kind == "skip":
+        return problems
+    for rel in entry.get("files") or []:
+        f = proj / rel
+        if not f.is_file():
+            problems.append(f"recorded file missing after switch: {rel}")
+            continue
+        if f.suffix in (".so", ".a"):
+            try:
+                out = subprocess.run(["file", str(f)], capture_output=True, text=True, timeout=30).stdout
+            except (OSError, subprocess.SubprocessError):
+                out = ""
+            if out and "aarch64" not in out:
+                problems.append(f"binary is not aarch64: {rel} ({out.strip()})")
+    if kind in ("replace", "path") and target:
+        cand = Path(target)
+        resolved = cand if cand.is_absolute() else (proj / cand)
+        if not resolved.exists():
+            problems.append(f"switch target does not exist: {target}")
+    if kind == "replace" and target:
+        gomod = proj / "go.mod"
+        if gomod.is_file() and target not in gomod.read_text(encoding="utf-8", errors="ignore"):
+            problems.append(f"go.mod does not reference switched target: {target}")
+    if not entry.get("files") and not target:
+        problems.append("switch item records neither --files nor --target; nothing to verify")
+    return problems
+
+
+def cmd_switch(args: argparse.Namespace) -> int:
+    doc = load_state(args.work_dir)
+    items: List[Dict[str, Any]] = doc.setdefault("switch_items", [])
+    proj = args.project_root or (args.work_dir / "source")
+    action = args.action
+
+    if action == "plan":
+        if not args.dep:
+            raise ValueError("switch --action plan requires --dep")
+        entry = next((i for i in items if i.get("dep") == args.dep), None)
+        if entry is None:
+            entry = {"dep": args.dep}
+            items.append(entry)
+        entry["kind"] = args.kind or "replace"
+        entry["target"] = args.target or ""
+        entry["files"] = list(args.files or [])
+        entry["status"] = "planned"
+        entry["planned_at"] = now_iso()
+        entry["note"] = args.note or entry.get("note", "")
+        backup = _switch_backup_dir(args.work_dir, args.dep)
+        backed: List[str] = []
+        for rel in entry["files"]:
+            src = proj / rel
+            if not src.is_file():
+                continue
+            dst = backup / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            backed.append(rel)
+        entry["backup_dir"] = str(backup)
+        entry["backed_up"] = backed
+        save_state(args.work_dir, doc)
+        print(json.dumps({
+            "dep": entry["dep"],
+            "kind": entry["kind"],
+            "status": entry["status"],
+            "backed_up": backed,
+            "backup_dir": entry["backup_dir"],
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    if action == "record":
+        if not args.dep or not args.result:
+            raise ValueError("switch --action record requires --dep and --result applied|failed")
+        entry = _find_switch_item(items, args.dep)
+        entry["recorded_at"] = now_iso()
+        entry["note"] = args.note or entry.get("note", "")
+        if args.result == "applied":
+            entry["status"] = "applied"
+        else:
+            entry["status"] = "failed"
+            _append_switch_failure(args.work_dir, entry, args.note or "switch reported failed")
+            if args.rollback:
+                entry["rolled_back"] = _rollback_switch_item(args.work_dir, proj, entry)
+                entry["status"] = "rolled-back"
+        save_state(args.work_dir, doc)
+        print(json.dumps({"dep": entry["dep"], "status": entry["status"]}, ensure_ascii=False, indent=2))
+        return 0
+
+    if action == "verify":
+        targets = [i for i in items if (not args.dep or i.get("dep") == args.dep)]
+        if not targets:
+            raise ValueError("switch --action verify found no matching items (run --action plan first)")
+        problems: List[str] = []
+        for entry in targets:
+            item_problems = _verify_switch_item(proj, entry)
+            if item_problems:
+                entry["status"] = "failed"
+                entry["verify_problems"] = item_problems
+                problems.extend(f"{entry.get('dep')}: {p}" for p in item_problems)
+                _append_switch_failure(args.work_dir, entry, "; ".join(item_problems))
+            else:
+                entry["status"] = "verified"
+                entry["verified_at"] = now_iso()
+                entry.pop("verify_problems", None)
+        save_state(args.work_dir, doc)
+        print(json.dumps({
+            "verified": [e["dep"] for e in targets if e.get("status") == "verified"],
+            "problems": problems,
+        }, ensure_ascii=False, indent=2))
+        return 0 if not problems else 2
+
+    if action == "rollback":
+        if not args.dep:
+            raise ValueError("switch --action rollback requires --dep")
+        entry = _find_switch_item(items, args.dep)
+        restored = _rollback_switch_item(args.work_dir, proj, entry)
+        entry["status"] = "rolled-back"
+        save_state(args.work_dir, doc)
+        print(json.dumps({"dep": entry["dep"], "restored": restored, "status": entry["status"]}, ensure_ascii=False, indent=2))
+        return 0
+
+    raise ValueError(f"Unsupported switch action: {action}")
+
+
+def evaluate_gate(
+    doc: Dict[str, Any],
+    work_dir: Path,
+    project_root: Optional[Path] = None,
+    source_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Enforce 阶段 5 release readiness gate (prevents partial hand-offs)."""
+    failures: List[str] = []
+    warnings: List[str] = []
+    targets: List[Dict[str, Any]] = doc.get("required_targets", [])
+    accels: List[Dict[str, Any]] = doc.get("accel_tag_targets", [])
+
+    if not doc.get("track"):
+        failures.append("Track not selected in migration_state.json (run state_manager.py confirm)")
+    actionable = [t for t in targets if t.get("kernel_kind") != "hw-probe"]
+    if actionable and doc.get("track") == "lightweight":
+        failures.append("Forbidden track 'lightweight' while actionable amd64 Plan 9 asm targets exist")
+    if targets and not doc.get("decisions"):
+        failures.append("No 阶段 3 user decisions recorded in migration_state.json")
+
+    # 阶段 3 前置产物：待确认项必须逐条有决策记录，依赖切换项必须全部 verified
+    decisions = doc.get("decisions") or {}
+    for pend_name in ("stage_1_pending_items.md", "stage_2_pending_items.md"):
+        pend_file = work_dir / "reports" / pend_name
+        if not pend_file.is_file():
+            continue
+        for item_id in _parse_pending_item_ids(pend_file):
+            alias_id = DECISION_ALIASES.get(item_id)
+            if item_id not in decisions and (not alias_id or alias_id not in decisions):
+                failures.append(
+                    f"Unresolved 阶段 3 pending item {item_id} from {pend_name} "
+                    f"(run state_manager.py decision --id {item_id} --choice <option>)"
+                )
+
+    for item in doc.get("switch_items") or []:
+        if item.get("status") != "verified":
+            failures.append(
+                f"Dependency switch item {item.get('dep')} not verified "
+                f"(status={item.get('status')!r}; run state_manager.py switch --action verify --dep {item.get('dep')})"
+            )
+
+    pending = [t["id"] for t in targets if t.get("status") == "pending"]
+    if pending:
+        failures.append(f"Incomplete required_targets still pending ({len(pending)}): {', '.join(pending)}")
+
+    in_prog = [t["id"] for t in targets if t.get("status") == "in_progress"]
+    if in_prog:
+        failures.append(f"Unfinished in_progress targets ({len(in_prog)}): {', '.join(in_prog)}")
+
+    pending_accels = [a["path"] for a in accels if a.get("status") == "pending"]
+    if pending_accels:
+        failures.append(f"Unresolved missing_arm64_accel_files ({len(pending_accels)}): {', '.join(pending_accels)}")
+
+    proj = project_root or (work_dir / "source")
+    if proj.is_dir():
+        for a in accels:
+            if a.get("status") != "done" or not a.get("path"):
+                continue
+            af = proj / a["path"]
+            if af.is_file():
+                head_lines = af.read_text(encoding="utf-8", errors="ignore").splitlines()[:30]
+                tag_lines = [ln for ln in head_lines if ln.lstrip().startswith(("//go:build", "// +build"))]
+                if tag_lines and not any("arm64" in ln for ln in tag_lines):
+                    failures.append(
+                        f"accel_tag_target {a['path']} marked done but still lacks 'arm64' in build tags"
+                    )
+
+    repo_receipt = work_dir / "reports" / "repo_gate_receipt.json"
+    repo_passed = False
+    has_migrated = any(t.get("status") == "migrated" for t in targets)
+    if repo_receipt.is_file():
+        try:
+            rdoc = json.loads(repo_receipt.read_text(encoding="utf-8"))
+            if rdoc.get("passed"):
+                repo_passed = True
+            else:
+                failures.append(f"Full-repo 阶段 5 gate receipt failed: {repo_receipt}")
+        except (OSError, ValueError):
+            failures.append(f"Corrupt repo_gate_receipt.json: {repo_receipt}")
+    elif has_migrated:
+        failures.append("Missing required 阶段 5 full-repo gate receipt: reports/repo_gate_receipt.json (run go_verify_gate.py repo)")
+
+    # Auto-index build/verify/abba/final/results.json so gate verifies ABBA even when --abba-receipt wasn't repeated on entry
+    final_abba_path = work_dir / "build" / "verify" / "abba" / "final" / "results.json"
+    final_abba_doc = _load_json(final_abba_path)
+    abba_by_pkg_entry: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    abba_by_pkg: Dict[str, List[Dict[str, Any]]] = {}
+    if final_abba_doc:
+        mode_str = str(final_abba_doc.get("mode") or "final")
+        for e in final_abba_doc.get("entries") or []:
+            if not isinstance(e, dict) or not e.get("entry"):
+                continue
+            item = {
+                "receipt": str(final_abba_path),
+                "mode": mode_str,
+                "rounds": int(e.get("rounds_run") or final_abba_doc.get("rounds") or 0),
+                "elapsed_s": float(e.get("elapsed_s") or 0.0),
+            } | _abba_entry_summary(e)
+            pdir = item["package_dir"]
+            abba_by_pkg_entry[(pdir, item["entry"])] = item
+            abba_by_pkg.setdefault(pdir, []).append(item)
+
+    skill_builtin = _is_skill_builtin_locked(doc)
+
+    for t in targets:
+        tid = t.get("id", "<unknown>")
+        if t.get("regressed_unfixed"):
+            failures.append(f"Target {tid} has unresolved micro-input performance regression (apply cutoff dispatch or exempt_reason)")
+        if t.get("kernel_kind") != "hw-probe" and t.get("status") != "migrated":
+            failures.append(
+                f"Actionable amd64 Plan 9 target {tid} must be migrated to arm64 asm "
+                f"(got status={t.get('status')!r}; pure-Go fallback / na is forbidden)"
+            )
+        if t.get("status") == "migrated":
+            insp: Optional[Dict[str, bool]] = None
+            if t.get("arm64_file") and proj.is_dir():
+                ap = Path(t["arm64_file"])
+                if not ap.is_absolute():
+                    ap = proj / ap
+                if not ap.is_file():
+                    failures.append(f"Target {tid} declared arm64_file does not exist: {t['arm64_file']}")
+                else:
+                    insp = _inspect_asm_artifact(ap)
+
+            has_abi0 = bool(t.get("abi0_verified") or (insp and insp.get("has_text_symbol") and repo_passed))
+            has_dual = bool(t.get("dual_tags_ok") or (insp and insp.get("dual_tags_ok")))
+            if not has_abi0:
+                failures.append(f"Target {tid} missing ABI0 verification (--abi0-verified or valid TEXT symbol + passed repo gate)")
+            if not has_dual:
+                failures.append(f"Target {tid} missing Go 1.16+ dual build tags (`//go:build` + `// +build`)")
+            if t.get("kernel_kind") != "hw-probe" and doc.get("track") in ("perf-kernel", "generator"):
+                t_eval = t
+                if not ((t.get("abba") or {}).get("final")):
+                    pkg_norm = _norm_pkg(t.get("package"))
+                    sym_cands = [str(s) for s in (t.get("symbols") or []) if s] + [str(tid)]
+                    matched_auto = next((abba_by_pkg_entry[(pkg_norm, sc)] for sc in sym_cands if (pkg_norm, sc) in abba_by_pkg_entry), None)
+                    if matched_auto is None and len(abba_by_pkg.get(pkg_norm, [])) == 1:
+                        matched_auto = abba_by_pkg[pkg_norm][0]
+                    if matched_auto is not None:
+                        t_eval = {**t, "abba": {**(t.get("abba") or {}), "final": matched_auto}}
+                _check_target_abba(t_eval, failures, warnings)
+
+            route_str = str(t.get("route") or "")
+            exempt_str = str(t.get("exempt_reason") or "")
+            if skill_builtin:
+                if _is_avo_route(route_str) or t.get("avo_generated") or (insp and insp.get("avo_generated")) or ("avo" in exempt_str.lower()):
+                    failures.append(
+                        f"Target {tid} used avo route while locked to perf-kernel (skill-builtin)"
+                    )
+
+    # Check forbidden halfway artifacts and stray .c files in project
+    for note_path in (work_dir / "reports" / "CONTINUATION_NOTES.md", work_dir / "CONTINUATION_NOTES.md"):
+        if note_path.is_file():
+            failures.append(f"Forbidden partial continuation artifact present: {note_path}")
+
+    if proj.is_dir():
+        cont = [
+            p for p in proj.rglob("CONTINUATION_NOTES.md")
+            if not _in_excluded_dir(p.relative_to(proj).as_posix())
+        ]
+        if cont:
+            failures.append(f"Forbidden CONTINUATION_NOTES.md in project copy: {cont[0]}")
+
+        # Detect newly introduced non-CGO .c files inside Go packages
+        baseline_entries: Dict[str, Any] = {}
+        bf = work_dir / "reports" / "source_baseline.json"
+        if bf.is_file():
+            try:
+                baseline_entries = json.loads(bf.read_text(encoding="utf-8")).get("entries", {})
+            except (OSError, ValueError):
+                baseline_entries = {}
+        for cp in proj.rglob("*.c"):
+            rel = cp.relative_to(proj).as_posix()
+            if _in_excluded_dir(rel) or rel in baseline_entries:
+                continue
+            pkg_has_cgo = any(
+                'import "C"' in gp.read_text(encoding="utf-8", errors="ignore")
+                for gp in cp.parent.glob("*.go")
+            )
+            if not pkg_has_cgo:
+                failures.append(f"Stray non-CGO .c file inside Go package dir (move to $WORK_DIR/build/csrc/): {rel}")
+
+        stray_debug_re = re.compile(r"(?:_probe_test|_debug_.*_test|_tier_bench_test)\.go$")
+        for gp in proj.rglob("*_test.go"):
+            rel = gp.relative_to(proj).as_posix()
+            if _in_excluded_dir(rel) or rel in baseline_entries:
+                continue
+            if stray_debug_re.search(gp.name):
+                failures.append(f"Stray debug/probe test file must be removed before patch export: {rel}")
+
+        failures.extend(_check_unguarded_cgo_x86(proj))
+
+    # Verify original SOURCE_ROOT is byte-for-byte untouched
+    baseline_file = work_dir / "reports" / "source_baseline.json"
+    if baseline_file.is_file():
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from migration_workspace import require_unchanged
+            bdata = json.loads(baseline_file.read_text(encoding="utf-8"))
+            src = source_root or Path(bdata.get("source") or doc.get("source_root", ""))
+            if src.is_dir():
+                require_unchanged(src, bdata["entries"], snapshot_mode=bdata.get("snapshot_mode"))
+            else:
+                warnings.append(f"Source root not mounted for checksum check: {src}")
+        except ValueError as exc:
+            failures.append(str(exc))
+        except (OSError, ImportError) as exc:
+            warnings.append(f"Could not verify baseline checksum: {exc}")
+
+    counts = {
+        "total": len(targets),
+        "pending": len(pending),
+        "in_progress": len(in_prog),
+        "migrated": sum(1 for t in targets if t.get("status") == "migrated"),
+        "na": sum(1 for t in targets if t.get("status") == "na"),
+    }
+    return {"passed": len(failures) == 0, "failures": failures, "warnings": warnings, "counts": counts}
+
+
+def _load_json(path: Optional[Path]) -> Optional[Dict[str, Any]]:
+    if not path or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _repo_receipt_path(work_dir: Path) -> Optional[Path]:
+    cand = work_dir / "reports" / "repo_gate_receipt.json"
+    return cand if cand.is_file() else None
+
+
+def _collect_delivery_inputs(work_dir: Path) -> Dict[str, Any]:
+    """Read-only snapshot of everything the 阶段 6 report may cite (missing -> None/[])."""
+    reports = work_dir / "reports"
+    verify = work_dir / "build" / "verify"
+    repo_receipt = _load_json(_repo_receipt_path(work_dir))
+    pkg_receipts: List[Dict[str, Any]] = []
+    if verify.is_dir():
+        for p in sorted(verify.glob("pkg_*_gate.json")):
+            doc = _load_json(p)
+            if doc:
+                pkg_receipts.append(doc)
+    abba_results: List[Dict[str, Any]] = []
+    if verify.is_dir():
+        for p in sorted(verify.glob("abba/*/results.json")):
+            doc = _load_json(p)
+            if doc:
+                abba_results.append(doc)
+    binary_files: List[str] = []
+    bf = reports / "binary_files.txt"
+    if bf.is_file():
+        try:
+            binary_files = [ln.strip() for ln in bf.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+        except OSError:
+            binary_files = []
+    return {
+        "preflight": _load_json(reports / "preflight.json"),
+        "repo_receipt": repo_receipt,
+        "pkg_receipts": pkg_receipts,
+        "abba_results": abba_results,
+        "profile": _load_json(reports / "profile_coverage.json"),
+        "dep_analysis": _load_json(reports / "stage_2_analysis.json"),
+        "binary_files": binary_files,
+        "baseline": _load_json(reports / "source_baseline.json"),
+    }
+
+
+def _abba_scan(abba_results: List[Dict[str, Any]]) -> Tuple[List[str], List[str]]:
+    """Return (待验证 entries, 功能失败 entries) from ABBA results."""
+    pending: List[str] = []
+    failed: List[str] = []
+    for res in abba_results:
+        mode = str(res.get("mode") or "?")
+        for entry in res.get("entries") or []:
+            name = f"{entry.get('package_dir', '')}/{entry.get('entry', '')}".strip("/")
+            for vname, variant in (entry.get("variants") or {}).items():
+                variant = variant or {}
+                if str(variant.get("functional", "")) == "failed":
+                    failed.append(f"{name}（{mode} / {vname}）")
+                    continue
+                if str(variant.get("performance", "")) == "待验证":
+                    pending.append(f"{name}（{mode} / {vname}）")
+            if str(entry.get("reason", "")).find("待验证") >= 0:
+                pending.append(f"{name}（{mode}）")
+    return sorted(set(pending)), sorted(set(failed))
+
+
+def _changed_file_rows(doc: Dict[str, Any], changed: List[str]) -> List[List[str]]:
+    detail: Dict[str, Dict[str, str]] = {}
+
+    def put(path: str, desc: str, reason: str, source: str) -> None:
+        if not path:
+            return
+        cur = detail.setdefault(path, {"desc": "", "reason": "", "source": ""})
+        if not cur["desc"]:
+            cur["desc"] = desc
+        if not cur["reason"]:
+            cur["reason"] = reason
+        if source and source not in cur["source"]:
+            cur["source"] = (cur["source"] + " / " + source) if cur["source"] else source
+
+    for fx in doc.get("fixes") or []:
+        for path in fx.get("files") or []:
+            put(path, fx.get("action") or fx.get("summary", ""), fx.get("root_cause", ""), "修复记录")
+    for item in doc.get("switch_items") or []:
+        for path in item.get("files") or []:
+            put(
+                path,
+                f"依赖切换 {item.get('kind', '-')} → {item.get('target') or '-'}",
+                "命中免检清单的 ARM 适配依赖",
+                "依赖切换",
+            )
+    for accel in doc.get("accel_tag_targets") or []:
+        put(accel.get("path", ""), "构建标签补入 arm64", "纯 Go 加速开关缺 arm64", "加速标签")
+    for t in doc.get("required_targets") or []:
+        arm = t.get("arm64_file") or ""
+        put(
+            arm,
+            "新增 arm64 汇编实现",
+            f"amd64 Plan 9 汇编缺 arm64 对应物（{', '.join(t.get('isa_tags') or []) or 'SCALAR'}）",
+            "强制迁移目标",
+        )
+
+    rows: List[List[str]] = []
+    for entry in changed:
+        parts = entry.split(None, 1)
+        status = parts[0] if len(parts) == 2 else ""
+        path = parts[1] if len(parts) == 2 else entry
+        info = detail.get(path, {})
+        rows.append([
+            path,
+            status or "-",
+            info.get("desc") or "未记录",
+            info.get("reason") or "未记录",
+            info.get("source") or "基线差异",
+        ])
+    return rows
+
+
+def _classify_changed(path: str) -> str:
+    name = Path(path).name
+    if name.endswith(".go"):
+        return "源码文件"
+    if name.endswith(".s") or name.endswith(".S"):
+        return "Go 汇编文件"
+    if name in ("go.mod", "go.sum", "go.work", "Makefile", "makefile", "GNUmakefile", "BUILD", "BUILD.bazel", "WORKSPACE", "MODULE.bazel", ".bazelrc", "BLADE_ROOT") or name.endswith(".bzl"):
+        return "构建配置文件"
+    return "其他"
+
+
+def _native_touched(doc: Dict[str, Any]) -> bool:
+    for item in (doc.get("entries") or []) + (doc.get("required_targets") or []):
+        blob = f"{item.get('route', '')} {item.get('generated_by', '')}".lower()
+        if "sonic" in blob or "asm2arm" in blob:
+            return True
+    return False
+
+
+def _avo_targets(doc: Dict[str, Any]) -> List[str]:
+    out: List[str] = []
+    for t in doc.get("required_targets") or []:
+        blob = f"{t.get('route', '')} {t.get('generated_by', '')}".lower()
+        if "avo" in blob:
+            out.append(t.get("id", ""))
+    return [x for x in out if x]
+
+
+def _abba_cell(t: Dict[str, Any]) -> str:
+    """One-line ABBA evidence for the target ledger table."""
+    evidence = (t.get("abba") or {}).get("final")
+    if not evidence:
+        return "未实测"
+    if not evidence.get("perf_compared"):
+        return "仅功能"
+    if not evidence.get("selected") or evidence.get("selected") == evidence.get("baseline"):
+        return "落选"
+    reason = str(evidence.get("selection_reason") or "-")
+    ratio = evidence.get("geomean_ratio")
+    return f"{reason} {ratio}" if isinstance(ratio, (int, float)) else reason
+
+
+def _write_summary_markdown(doc: Dict[str, Any], work_dir: Path, proj: Optional[Path]) -> Path:
+    reports = work_dir / "reports"
+    reports.mkdir(parents=True, exist_ok=True)
+    changed = changed_files_from_baseline(work_dir, proj if (proj and proj.is_dir()) else None)
+    inputs = _collect_delivery_inputs(work_dir)
+    preflight = inputs["preflight"] or {}
+    host = preflight.get("host") or {}
+    project = preflight.get("project") or {}
+    repo_receipt = inputs["repo_receipt"] or {}
+    gate = doc.get("gate") or {}
+    delivery = doc.get("delivery") or {}
+    targets = doc.get("required_targets") or []
+    switch_items = doc.get("switch_items") or []
+
+    host_arch = str(host.get("arch") or "")
+    build_sys = project.get("build_system") or {}
+    go_mod = build_sys.get("go_mod") or {}
+    phases = doc["phases"]
+    ph1_start = (phases.get("1") or {}).get("start", "")
+    ph6 = phases.get(DELIVERY_PHASE) or {}
+    unprofiled = [t.get("id", "") for t in targets if not t.get("covered") or t.get("profile_status") not in ("covered",)]
+    cutoff_targets = [t.get("id", "") for t in targets if t.get("cutoff_applied")]
+    abba_pending, abba_failed = _abba_scan(inputs["abba_results"])
+    unknown_mods = [
+        str(m.get("name", "")) for m in (inputs["dep_analysis"] or {}).get("modules", []) or []
+        if "待验证" in str(m.get("verdict", ""))
+    ]
+    baseline_ok = bool(inputs["baseline"]) and not [w for w in (gate.get("warnings") or []) if "baseline" in w or "checksum" in w]
+
+    caps = host.get("capabilities") or {}
+    vl_b = caps.get("sve_vl_bytes")
+    vl_desc = f"{vl_b}B ({int(vl_b) * 8}-bit, {caps.get('sve_vl_source') or 'unknown'})" if vl_b else ("不支持 SVE" if not caps.get("sve") else "未知")
+
+    lines: List[str] = [
+        "# Kunpeng (ARM64) Go 迁移总结报告",
+        "",
+        f"- 项目：`{doc['source_root']}`",
+        f"- 目标机 SVE 向量长度 (VL)：{vl_desc}",
+        f"- 原始源码校验：{'与本轮起始基线一致' if baseline_ok else '未完成（见「必须执行」）'}",
+        f"- 构建系统：{build_sys.get('primary') or '未记录'}"
+        + (f"（封装层：{', '.join(build_sys.get('wrappers') or [])}）" if build_sys.get("wrappers") else ""),
+        f"- 迁移路径：`{doc.get('track') or '未记录'}`（{doc.get('track_reason', '')}）",
+        f"- 迁移日期：{ph1_start or '未记录'} ~ {ph6.get('end') or '进行中'}",
+        f"- 最终状态：{'阶段 5 验收通过' if gate.get('passed') else '未验收（gate 未通过或未执行）'}",
+        f"- 生成时间：{now_iso()}",
+        "",
+        "## 一、重要提示与建议",
+        "",
+        "### 必须执行",
+        "",
+        "- [ ] x86 双架构兼容性验证：在 x86 环境对干净副本执行 `git apply reports/migration.patch` 后运行 `go build ./...` 与 `go test ./...`",
+    ]
+    for warn in gate.get("warnings") or []:
+        lines.append(f"- [ ] {warn}")
+    if host_arch and host_arch not in ("aarch64", "arm64"):
+        lines.append("- [ ] 在鲲鹏 aarch64 主机重跑 `go_verify_gate.py repo`，本轮未在目标机产生实测证据")
+    if not repo_receipt:
+        lines.append("- [ ] 补跑 `go_verify_gate.py repo` 生成 `reports/repo_gate_receipt.json`")
+    if repo_receipt and repo_receipt.get("compat_go") in (None, ""):
+        lines.append("- [ ] 指定 `--compat-go` 重跑一次 Go 1.16 兼容构建（本轮未执行）")
+    for item in delivery.get("followups") or []:
+        lines.append(f"- [ ] {item}")
+
+    lines += ["", "### 建议关注", ""]
+    attention: List[str] = []
+    if _native_touched(doc):
+        attention.append(
+            "Native迁移优化仅支持鲲鹏平台运行。此说明仅针对本次新增或更新的 arm64 Native 优化路径，原有 x86 分支保持原来的运行支持范围。"
+        )
+    avo_ids = _avo_targets(doc)
+    if avo_ids:
+        attention.append(
+            f"avo 生成的内核（{', '.join(avo_ids[:5])}）未进入算子优化流程，性能以 avo 产物为准，后续可回阶段 4 二轮优化"
+        )
+    if unprofiled:
+        attention.append(f"以下目标未被基准覆盖，性能排序依据不足：{', '.join(unprofiled[:8])}")
+    if cutoff_targets:
+        attention.append(f"以下目标已加长度 cutoff 消除小输入退化：{', '.join(cutoff_targets[:8])}")
+    if abba_pending or abba_failed:
+        attention.append(
+            f"ABBA 存在待验证 {len(abba_pending)} 项、功能失败 {len(abba_failed)} 项，详见「三、待验证与未实测项」"
+        )
+    if unknown_mods:
+        attention.append(f"以下依赖的 ARM 兼容性未知待验证，部署前建议完整功能测试：{', '.join(unknown_mods[:8])}")
+    for item in switch_items:
+        if item.get("verify_problems"):
+            attention.append(f"依赖 {item.get('dep')} 切换校验曾失败：{'; '.join(item.get('verify_problems') or [])}")
+        if item.get("status") == "rolled-back":
+            attention.append(f"依赖 {item.get('dep')} 的切换已回滚，需重新确认处置方式")
+    attention.extend(delivery.get("attention") or [])
+    lines += [f"- {a}" for a in attention] or ["- 无"]
+
+    repo_steps = repo_receipt.get("steps") or []
+    lines += [
+        "",
+        "### 本次迁移产出",
+        "",
+        f"- `kunpeng_confirmed.md` 新增登记：{', '.join(i.get('dep', '') for i in switch_items) or '无'}",
+        f"- 修复记录条数：{len(doc.get('fixes') or [])}（`state_manager.py fix` 登记口径）",
+        f"- 全仓回归步骤数：{len(repo_steps)}（`repo_gate_receipt.json` 实际执行口径）",
+        f"- 最终编译状态：{'通过' if repo_receipt.get('passed') else '未记录或未通过'}",
+        f"- 编译方式：{'ARM 原生编译' if host_arch in ('aarch64', 'arm64') else ('交叉编译（x86→arm64）' if host_arch else '未记录')}",
+        "",
+        "## 二、各阶段执行时长",
+        "",
+        "| 阶段 | 开始时间 | 结束时间 | 耗时 |",
+        "| --- | --- | --- | --- |",
+    ]
+    total_seconds = 0
+    open_phases = False
+    for ph_id in sorted(phases, key=lambda x: int(x) if x.isdigit() else 99):
+        p = phases[ph_id]
+        start_s = p.get("start", "")
+        end_s = p.get("end", "")
+        if p.get("skipped"):
+            duration = "跳过"
+        elif not start_s:
+            duration = "-"
+        elif not end_s:
+            duration = "已中止" if p.get("abort") else "进行中"
+            open_phases = True
+        else:
+            duration = fmt_duration(start_s, end_s)
+            try:
+                total_seconds += int(
+                    (datetime.strptime(end_s, "%Y-%m-%d %H:%M:%S") - datetime.strptime(start_s, "%Y-%m-%d %H:%M:%S")).total_seconds()
+                )
+            except ValueError:
+                pass
+        lines.append(f"| 阶段 {ph_id} | {start_s or '-'} | {end_s or p.get('abort', '-')} | {duration} |")
+    m, s = divmod(max(total_seconds, 0), 60)
+    caveat = "（不含未闭合的阶段）" if open_phases else ""
+    lines.append(f"| **合计** | | | {m}分{s:02d}秒{caveat} |")
+
+    lines += ["", "## 三、待验证与未实测项", ""]
+    pending: List[str] = []
+    if host_arch and host_arch not in ("aarch64", "arm64"):
+        pending.append(f"运行主机为 {host_arch}，ARM64 实测与性能数据未在目标机产生")
+    if not repo_receipt:
+        pending.append("缺少 `reports/repo_gate_receipt.json`，全仓回归证据不完整")
+    if repo_receipt and repo_receipt.get("compat_go") in (None, ""):
+        pending.append("未执行 Go 1.16 兼容构建（`compat_go` 未检测到）")
+    for tid in unprofiled:
+        pending.append(f"目标 {tid} 未被基准覆盖（`profile_status` 非 covered）")
+    for t in targets:
+        if t.get("status") != "migrated" or t.get("kernel_kind") == "hw-probe":
+            continue
+        evidence = (t.get("abba") or {}).get("final")
+        tid = t.get("id", "")
+        if not evidence or not evidence.get("perf_compared"):
+            pending.append(f"目标 {tid} 缺少 final ABBA 性能证据")
+        elif not evidence.get("selected") or evidence.get("selected") == evidence.get("baseline"):
+            pending.append(f"目标 {tid} 的 ABBA 入选的是纯 Go 基线（候选落选）")
+        elif isinstance(evidence.get("geomean_ratio"), (int, float)) and evidence["geomean_ratio"] > 1.0:
+            pending.append(f"目标 {tid} 的 ABBA 几何均值 {evidence['geomean_ratio']} 落在噪声带内，未决")
+    pending.extend(f"ABBA 待验证：{item}" for item in abba_pending)
+    pending.extend(f"ABBA 功能失败：{item}" for item in abba_failed)
+    pending.extend(f"依赖 {name} 的 ARM 兼容性未知待验证" for name in unknown_mods)
+    pending.append("x86 运行测试未执行，交付后需在 x86 机器补跑")
+    lines += [f"- {p}" for p in pending]
+
+    lines += ["", "## 四、关键决策与用户确认", ""]
+    if doc["decisions"]:
+        for k, v in doc["decisions"].items():
+            note = v.get("note", "")
+            lines.append(f"- `{k}`: **{v.get('choice', '')}** {('（' + note + '）') if note else ''}")
+    else:
+        lines.append("- 无额外待确认决策")
+
+    if targets:
+        lines += [
+            "",
+            "## 五、强制迁移目标清单",
+            "",
+            "| 目标 ID | 行数 | CPU 占比 | 路线 | 选定 ISA | 编译/算子 | ABI0 | 双标签 | 状态 | ABBA | 说明 |",
+            "| --- | ---: | ---: | --- | --- | :---: | :---: | :---: | --- | --- | --- |",
+        ]
+        for t in targets:
+            gen_cell = t.get("operator_id") or ("c2plan9" if t.get("c2plan9_generated") else ("asm2arm" if t.get("asm2arm_generated") else "-"))
+            lines.append(
+                f"| `{t['id']}` | {t.get('lines', 0)} | {t.get('cpu_pct', 0.0):.1f}% | "
+                f"{t.get('route') or '-'} | {t.get('selected_isa') or '-'} | "
+                f"{gen_cell} | "
+                f"{'Y' if t.get('abi0_verified') else '-'} | "
+                f"{'Y' if t.get('dual_tags_ok') else '-'} | "
+                f"{t.get('status')} | {_abba_cell(t)} | {t.get('exempt_reason') or t.get('note') or ''} |"
+            )
+
+    lines += [
+        "",
+        "## 六、Plan 9 入口迁移与优化选型明细",
+        "",
+        "| 包 | 入口 | 迁移路线 | 选定 ISA | 状态 | 说明 |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for e in doc["entries"]:
+        lines.append(
+            f"| `{e['package']}` | `{e['symbol']}` | {e['route']} | {e['selected_isa']} | {e['status']} | {e['note']} |"
+        )
+    if not doc["entries"]:
+        lines.append("| - | - | - | - | 无 Plan 9 汇编改造 | - |")
+
+    lines += [
+        "",
+        "## 七、修改文件清单（相对原始基线）",
+        "",
+        "| 文件路径 | 改动 | 修改点描述 | 修改原因 | 来源 |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    rows = _changed_file_rows(doc, changed)
+    if rows:
+        for row in rows:
+            lines.append("| " + " | ".join(f"`{row[0]}`" if idx == 0 else row[idx] for idx in range(len(row))) + " |")
+    else:
+        lines.append("| - | - | 无源码改动 | - | - |")
+
+    counts: Dict[str, int] = {}
+    for row in rows:
+        counts[_classify_changed(row[0])] = counts.get(_classify_changed(row[0]), 0) + 1
+    lines += [
+        "",
+        "### 修改统计",
+        "",
+        f"- 修改文件总数：{len(rows)}",
+        f"- 源码文件（.go）：{counts.get('源码文件', 0)}",
+        f"- Go 汇编文件（.s）：{counts.get('Go 汇编文件', 0)}",
+        f"- 构建配置文件：{counts.get('构建配置文件', 0)}",
+        f"- 其他：{counts.get('其他', 0)}",
+        "",
+        "### 未纳入 patch 的二进制改动",
+        "",
+    ]
+    if inputs["binary_files"]:
+        lines += ["| 文件路径 | 处理建议 |", "| --- | --- |"]
+        for path in inputs["binary_files"]:
+            lines.append(f"| `{path}` | 重新编译 / 从 Kunpeng 环境获取 / 随依赖包分发 |")
+    else:
+        lines.append("- 无二进制改动，或 `reports/binary_files.txt` 未生成")
+
+    lines += ["", "## 八、修复记录", ""]
+    if doc["fixes"]:
+        for idx, fx in enumerate(doc["fixes"], 1):
+            lines.append(f"{idx}. [{fx['time']}] **{fx['summary']}**：根因：{fx['root_cause']}；处理：{fx['action']}")
+    else:
+        lines.append("- 无修复记录")
+
+    lines += [
+        "",
+        "## 九、依赖切换（阶段 3）",
+        "",
+        "| 依赖 | 切换方式 | 目标 | 状态 | 备注 |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    if switch_items:
+        for item in switch_items:
+            lines.append(
+                f"| `{item.get('dep', '')}` | {item.get('kind', '-')} | {item.get('target') or '-'} | "
+                f"{item.get('status', '-')} | {item.get('note', '')} |"
+            )
+    else:
+        lines.append("| - | - | - | - | 本轮无依赖切换 |")
+
+    plan9 = project.get("plan9_asm") or {}
+    cgo = project.get("cgo") or {}
+    routing = project.get("routing") or {}
+    accel_done = sum(1 for a in doc.get("accel_tag_targets") or [] if a.get("status") == "done")
+    migrated_cnt = sum(1 for t in targets if t.get("status") == "migrated")
+    phase4_row = (
+        f"| 4 源码适配与按包优化 | AI Migration Tool {'已运行' if routing.get('ai_migration_required') else '未触发'}；"
+        f"加速标签修复 {accel_done} 个；纯 Go 路径无可迁移 `.s` | `preflight.json`、`accel_tag_targets` |"
+        if doc.get("track") == "lightweight" and not targets
+        else
+        f"| 4 源码适配与按包优化 | AI Migration Tool {'已运行' if routing.get('ai_migration_required') else '未触发'}；"
+        f"加速标签修复 {accel_done} 个；已迁移目标 {migrated_cnt} 个；ABBA 结果文件 {len(inputs['abba_results'])} 份 | "
+        "`required_targets`、`build/verify/abba/*/results.json` |"
+    )
+    lines += [
+        "",
+        "## 十、迁移过程摘要",
+        "",
+        "| 阶段 | 关键结果 | 数据来源 |",
+        "| --- | --- | --- |",
+        f"| 1 环境检测与准备 | 主机 {host_arch or '未记录'}；构建系统 {build_sys.get('primary') or '未记录'}；"
+        f"Go 要求 {go_mod.get('toolchain') or go_mod.get('go_version') or '未声明'} | `preflight.json`、`environment_check_report.md` |",
+        f"| 2 依赖分析与静态兼容性评估 | 外部模块 {go_mod.get('require_count', 0)} 个；CGO 文件 {len(cgo.get('files') or [])} 个；"
+        f"amd64 `.s` {plan9.get('amd64_files', 0)} 个（缺 arm64 {plan9.get('missing_arm64_count', 0)} 个） | "
+        "`dependency_analysis_<项目名>.md`、`stage_2_pending_items.md`、`stage_2_switch_list.md` |",
+        f"| 3 汇总待确认项与条件确认 | 决策 {len(doc.get('decisions') or {})} 条；切换依赖 {len(switch_items)} 个 | `user_decisions.md`、`switch_items` |",
+        phase4_row,
+        f"| 5 全仓回归与验收 | 回执 {'通过' if repo_receipt.get('passed') else '缺失或未通过'}；"
+        f"步骤 {len(repo_steps)} 个；OOM 恢复 {repo_receipt.get('oom_recovered', '未记录')} | "
+        "`repo_gate_receipt.json`、`migration_state.json` 的 `gate` |",
+        f"| 6 报告、补丁与交付 | 报告与补丁{'已生成' if (reports / 'migration.patch').is_file() else '待生成'} | 本报告、`migration.patch` |",
+    ]
+
+    lines += ["", "## 十一、编译与验证命令、编译产物", ""]
+    if repo_steps:
+        lines += ["| 步骤 | 命令 | 结果 |", "| --- | --- | --- |"]
+        for step in repo_steps:
+            cmd = str(step.get("cmd", "")).replace("|", "\\|")
+            lines.append(f"| {step.get('name', '-')} | `{cmd}` | {'通过' if step.get('passed') else '未通过'} |")
+    else:
+        lines.append("- 编译命令：未记录（`repo_gate_receipt.json` 缺失或无 steps）")
+    if inputs["pkg_receipts"]:
+        lines.append(f"- 单包门禁回执 {len(inputs['pkg_receipts'])} 份，命令明细见各 `build/verify/pkg_*_gate.json`")
+    lines += [
+        "- 编译产物路径：`go build ./...` 未指定 `-o`，产物仅落在 `$WORK_DIR/build/gocache`，未记录具名二进制",
+        f"- 交付产物：`reports/migration.patch`{'' if (reports / 'migration.patch').is_file() else '（未生成）'}、"
+        f"`reports/binary_files.txt`{'' if (reports / 'binary_files.txt').is_file() else '（未生成）'}",
+    ]
+    arm_files = [t.get("arm64_file") for t in targets if t.get("arm64_file")]
+    if arm_files:
+        lines.append(f"- 新增 arm64 汇编：{', '.join(f'`{p}`' for p in arm_files[:12])}")
+
+    lines += [
+        "",
+        "## 十二、相关文件路径",
+        "",
+        "| 文件 | 路径 |",
+        "| --- | --- |",
+    ]
+    for label, rel in (
+        ("环境检测报告", "reports/environment_check_report.md"),
+        ("阶段 1 待确认项", "reports/stage_1_pending_items.md"),
+        ("依赖分析报告", f"reports/dependency_analysis_{(proj.name if proj else '')}.md"),
+        ("阶段 2 待确认项", "reports/stage_2_pending_items.md"),
+        ("待切换清单", "reports/stage_2_switch_list.md"),
+        ("用户决策记录", "reports/user_decisions.md"),
+        ("全仓回归回执", "reports/repo_gate_receipt.json"),
+        ("算子优化报告", "reports/plan9_operator_optimization_report.md"),
+        ("迁移 patch", "reports/migration.patch"),
+        ("二进制改动清单", "reports/binary_files.txt"),
+        ("依赖 ARM 适配免检清单", "kunpeng_confirmed.md"),
+    ):
+        exists = (work_dir / rel).is_file()
+        lines.append(f"| {label} | `{rel}`{'' if exists else '（未生成）'} |")
+
+    summary_path = reports / "migration_summary_report.md"
+    summary_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return summary_path
+
+
+def _write_user_decisions_markdown(doc: Dict[str, Any], work_dir: Path) -> Optional[Path]:
+    decisions = doc.get("decisions") or {}
+    if not decisions:
+        return None
+    reports = work_dir / "reports"
+    reports.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# 用户决策记录（阶段 3）",
+        "",
+        "| 决策 ID | 选择 | 问题 | 备注 | 记录时间 |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for key, val in decisions.items():
+        lines.append(
+            f"| `{key}` | **{val.get('choice', '')}** | {val.get('question', '')} | "
+            f"{val.get('note', '')} | {val.get('recorded_at', '')} |"
+        )
+    out = reports / "user_decisions.md"
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out
+
+
+def _resolve_repo_receipt_start(work_dir: Optional[Path]) -> Optional[str]:
+    if not work_dir:
+        return None
+    for candidate in (
+        work_dir / "reports" / "repo_gate_receipt.json",
+        work_dir / "build" / "verify" / "repo_gate_receipt.json",
+    ):
+        if not candidate.is_file():
+            continue
+        try:
+            rdoc = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        started_at = str(rdoc.get("started_at") or "").strip()
+        if started_at:
+            try:
+                datetime.strptime(started_at, "%Y-%m-%d %H:%M:%S")
+                return started_at
+            except ValueError:
+                pass
+        elapsed = rdoc.get("total_elapsed_s")
+        if isinstance(elapsed, (int, float)) and elapsed > 0:
+            try:
+                ts = max(0.0, candidate.stat().st_mtime - float(elapsed))
+                return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+            except (OSError, ValueError, OverflowError):
+                pass
+    return None
+
+
+def _clamp_phase_ts(candidate_s: Optional[str], low_s: Optional[str], high_s: str) -> Optional[str]:
+    if not candidate_s:
+        return None
+    try:
+        cand_dt = datetime.strptime(candidate_s, "%Y-%m-%d %H:%M:%S")
+        high_dt = datetime.strptime(high_s, "%Y-%m-%d %H:%M:%S")
+        if cand_dt > high_dt:
+            cand_dt = high_dt
+        if low_s:
+            low_dt = datetime.strptime(low_s, "%Y-%m-%d %H:%M:%S")
+            if cand_dt < low_dt:
+                cand_dt = low_dt
+        return cand_dt.strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def _close_open_phases(doc: Dict[str, Any], work_dir: Optional[Path] = None) -> None:
+    """Fill missing 阶段 timestamps monotonically.
+
+    阶段 5 的结束与阶段 6 的开始只在 gate 通过后写入；已存在的起止时间不覆盖。
+    """
+    now = now_iso()
+    phases = doc["phases"]
+    gate_passed = bool((doc.get("gate") or {}).get("passed"))
+    repo_start = _clamp_phase_ts(_resolve_repo_receipt_start(work_dir), None, now)
+
+    ordered = PHASE_IDS[:-1]
+    ph5 = phases.setdefault(REGRESSION_PHASE, {})
+    if not ph5.get("start"):
+        ph5["start"] = _clamp_phase_ts(repo_start, None, now) or now
+    if gate_passed:
+        ph6 = phases.setdefault(DELIVERY_PHASE, {})
+        if not ph6.get("start"):
+            ph6["start"] = ph5.get("end") or now
+
+    def next_start(idx: int) -> Optional[str]:
+        for later in ordered[idx + 1:] + (DELIVERY_PHASE,):
+            lp = phases.get(later) or {}
+            if lp.get("skipped"):
+                continue
+            if lp.get("start"):
+                return str(lp["start"])
+        return None
+
+    prev = doc.get("created_at") or now
+    for ph_id in ordered:
+        ph = phases.setdefault(ph_id, {})
+        if ph.get("skipped"):
+            continue
+        if not ph.get("start"):
+            ph["start"] = prev
+        prev = ph.get("end") or ph.get("start") or now
+
+    for idx, ph_id in enumerate(ordered):
+        ph = phases[ph_id]
+        if ph.get("skipped") or ph.get("end"):
+            continue
+        if ph_id == REGRESSION_PHASE and not gate_passed:
+            continue
+        boundary = next_start(idx) or now
+        ph["end"] = _clamp_phase_ts(boundary, ph.get("start"), now) or now
+
+
+def _auto_render_operator_report(work_dir: Path, doc: Optional[Dict[str, Any]] = None) -> Optional[Path]:
+    verify_dir = work_dir / "build" / "verify"
+    if not verify_dir.is_dir():
+        return None
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        import plan9_verify_entries
+        out_path = work_dir / "reports" / "plan9_operator_optimization_report.md"
+        return plan9_verify_entries.render_operator_report_from_dir(verify_dir, out_path, state_doc=doc)
+    except (ImportError, OSError, ValueError):
+        return None
+
+
+def cmd_gate(args: argparse.Namespace) -> int:
+    """阶段 5 验收：只判定放行并推进阶段，不生成交付报告。"""
+    doc = load_state(args.work_dir)
+    res = evaluate_gate(doc, args.work_dir, args.project_root, args.source_root)
+    doc["gate"] = {
+        "passed": res["passed"],
+        "failures": res["failures"],
+        "warnings": res["warnings"],
+        "counts": res["counts"],
+        "checked_at": now_iso(),
+    }
+    if res["passed"]:
+        _close_open_phases(doc, args.work_dir)
+    save_state(args.work_dir, doc)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res["passed"] else 1
+
+
+def cmd_render(args: argparse.Namespace) -> int:
+    """阶段 6：生成交付报告（可重复执行，幂等）。"""
+    doc = load_state(args.work_dir)
+    proj = args.project_root or (args.work_dir / "source")
+    if doc.get("required_targets") and not args.allow_partial:
+        gate = evaluate_gate(doc, args.work_dir, proj if proj.is_dir() else None)
+        if not gate["passed"]:
+            sys.stderr.write("ERROR: Release gate failed; complete all required_targets and pass `state_manager.py gate` before rendering final summary:\n")
+            for f in gate["failures"]:
+                sys.stderr.write(f"  - {f}\n")
+            return 1
+        doc["gate"] = {
+            "passed": gate["passed"],
+            "failures": gate["failures"],
+            "warnings": gate["warnings"],
+            "counts": gate["counts"],
+            "checked_at": now_iso(),
+        }
+
+    delivery = doc.setdefault("delivery", {})
+    for kind, values in (("followups", args.followup), ("attention", args.attention)):
+        if not values:
+            continue
+        bucket = delivery.setdefault(kind, [])
+        for item in values:
+            if item not in bucket:
+                bucket.append(item)
+        delivery["updated_at"] = now_iso()
+
+    _close_open_phases(doc, args.work_dir)
+    save_state(args.work_dir, doc)
+    _auto_render_operator_report(args.work_dir, doc)
+
+    summary_path = _write_summary_markdown(doc, args.work_dir, proj)
+    _write_user_decisions_markdown(doc, args.work_dir)
+    print(str(summary_path))
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_init = sub.add_parser("init")
+    p_init.add_argument("--work-dir", required=True, type=Path)
+    p_init.add_argument("--source-root", required=True, type=Path)
+    p_init.add_argument("--task-id", default=None, help="Task directory name under $TASKS_ROOT (defaults to basename of work dir)")
+
+    p_ph = sub.add_parser("phase")
+    p_ph.add_argument("--work-dir", required=True, type=Path)
+    p_ph.add_argument("--phase", required=True, choices=list(PHASE_IDS), help="Stage id 1-6 (1 环境检测与准备, 2 依赖分析与静态兼容性评估, 3 汇总待确认项与条件确认, 4 源码适配与按包优化, 5 全仓回归与验收, 6 报告、补丁与交付)")
+    p_ph.add_argument("--event", required=True, choices=["start", "end", "abort"])
+
+    p_tr = sub.add_parser("set-track")
+    p_tr.add_argument("--work-dir", required=True, type=Path)
+    p_tr.add_argument("--track", required=True, choices=["lightweight", "generator", "perf-kernel"])
+    p_tr.add_argument("--reason")
+
+    p_dec = sub.add_parser("decision")
+    p_dec.add_argument("--work-dir", required=True, type=Path)
+    p_dec.add_argument("--id", required=True, help="Pending item id (env_* from 阶段 1, dep_* from 阶段 2) or decision key")
+    p_dec.add_argument("--choice", required=True)
+    p_dec.add_argument("--question", help="Original question text, rendered into reports/user_decisions.md")
+    p_dec.add_argument("--note")
+
+    p_sw = sub.add_parser("switch")
+    p_sw.add_argument("--work-dir", required=True, type=Path)
+    p_sw.add_argument("--action", required=True, choices=["plan", "record", "verify", "rollback"])
+    p_sw.add_argument("--dep", help="Dependency name as recorded in stage_2_switch_list.md")
+    p_sw.add_argument("--project-root", type=Path)
+    p_sw.add_argument("--kind", choices=["replace", "branch", "url", "path", "remove", "skip"], help="Switch kind for --action plan")
+    p_sw.add_argument("--target", help="ARM branch/commit, URL or path the dependency is switched to")
+    p_sw.add_argument("--files", nargs="*", help="Project-relative files the switch touches (backed up before editing)")
+    p_sw.add_argument("--result", choices=["applied", "failed"], help="Outcome for --action record")
+    p_sw.add_argument("--note")
+    p_sw.add_argument("--rollback", action="store_true", help="Restore backups when --result failed")
+
+    p_conf = sub.add_parser("confirm")
+    p_conf.add_argument("--work-dir", required=True, type=Path)
+    p_conf.add_argument("--preflight", required=True, type=Path)
+    p_conf.add_argument("--track", default="auto", choices=["auto", "lightweight", "generator", "perf-kernel"])
+    p_conf.add_argument("--reason")
+    p_conf.add_argument("--decision", action="append", default=[], help="KEY=VALUE user decision (repeatable)")
+    p_conf.add_argument("--na", action="append", default=[], help="PATH_OR_SUBSTR=REASON (hw-probe only; repeatable)")
+
+    p_prio = sub.add_parser("prioritize")
+    p_prio.add_argument("--work-dir", required=True, type=Path)
+    p_prio.add_argument("--target", action="append", default=[], help="TARGET_OR_PKG=CPU_PCT (repeatable)")
+    p_prio.add_argument("--profile-report", type=Path, help="Coverage-guarded JSON from go_verify_gate.py profile (sorting only)")
+
+    p_batch = sub.add_parser("next-batch")
+    p_batch.add_argument("--work-dir", required=True, type=Path)
+    p_batch.add_argument("--max-parallel", type=int, default=1, help="Max Go packages to claim per batch (default: 1, serial single-agent)")
+
+    p_acc = sub.add_parser("accel-tag")
+    p_acc.add_argument("--work-dir", required=True, type=Path)
+    p_acc.add_argument("--path", required=True)
+    p_acc.add_argument("--status", required=True, choices=["done", "skipped"])
+    p_acc.add_argument("--note")
+
+    p_ent = sub.add_parser("entry")
+    p_ent.add_argument("--work-dir", required=True, type=Path)
+    p_ent.add_argument("--pkg", required=True)
+    p_ent.add_argument("--symbol", required=True)
+    p_ent.add_argument("--route", required=True)
+    p_ent.add_argument("--selected-isa")
+    p_ent.add_argument("--status", required=True)
+    p_ent.add_argument("--note")
+    p_ent.add_argument("--metrics-json")
+    p_ent.add_argument(
+        "--abba-receipt",
+        action="append",
+        default=[],
+        metavar="MODE=RESULTS_JSON",
+        help="plan9_verify_entries results.json per ABBA mode (e.g. final=<path>); "
+        "records rounds and elapsed seconds into the entry metrics",
+    )
+    p_ent.add_argument("--target-id", help="Matching entry ID in required_targets")
+    p_ent.add_argument("--target-status", choices=["pending", "migrated", "na"])
+    p_ent.add_argument("--asm-file", help="Generated *_arm64.s path to inspect c2plan9/build-tag headers")
+    p_ent.add_argument("--project-root", type=Path)
+    p_ent.add_argument("--abi0-verified", action="store_true")
+    p_ent.add_argument("--cutoff-applied", action="store_true")
+    p_ent.add_argument("--c2plan9-generated", action="store_true")
+    p_ent.add_argument("--asm2arm-generated", action="store_true")
+    p_ent.add_argument("--operator-id", help="Matched 3-library operator ID (e.g. crc32c, simd-mask-scan-loop)")
+    p_ent.add_argument("--dual-tags-ok", action="store_true")
+    p_ent.add_argument("--gate-receipt", type=Path, help="Receipt JSON from go_verify_gate.py pkg")
+    p_ent.add_argument("--replace-note", action="store_true", help="Overwrite existing note instead of merging")
+    p_ent.add_argument("--exempt-reason")
+
+    p_fix = sub.add_parser("fix")
+    p_fix.add_argument("--work-dir", required=True, type=Path)
+    p_fix.add_argument("--summary", required=True)
+    p_fix.add_argument("--root-cause")
+    p_fix.add_argument("--action")
+    p_fix.add_argument("--files", nargs="*")
+
+    p_gate = sub.add_parser("gate")
+    p_gate.add_argument("--work-dir", required=True, type=Path)
+    p_gate.add_argument("--project-root", type=Path)
+    p_gate.add_argument("--source-root", type=Path)
+
+    p_ren = sub.add_parser("render")
+    p_ren.add_argument("--work-dir", required=True, type=Path)
+    p_ren.add_argument("--project-root", type=Path)
+    p_ren.add_argument("--allow-partial", action="store_true")
+    p_ren.add_argument("--followup", action="append", default=[], help="追加「必须执行」项（可重复，幂等写入状态）")
+    p_ren.add_argument("--attention", action="append", default=[], help="追加「建议关注」项（可重复，幂等写入状态）")
+
+    args = ap.parse_args()
+    handlers = {
+        "init": cmd_init,
+        "phase": cmd_phase,
+        "set-track": cmd_set_track,
+        "decision": cmd_decision,
+        "switch": cmd_switch,
+        "confirm": cmd_confirm,
+        "prioritize": cmd_prioritize,
+        "next-batch": cmd_next_batch,
+        "accel-tag": cmd_accel_tag,
+        "entry": cmd_entry,
+        "fix": cmd_fix,
+        "gate": cmd_gate,
+        "render": cmd_render,
+    }
+    try:
+        return int(handlers[args.cmd](args) or 0)
+    except (ValueError, FileNotFoundError, KeyError) as exc:
+        sys.stderr.write(f"state_manager: ERROR: {exc}\n")
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

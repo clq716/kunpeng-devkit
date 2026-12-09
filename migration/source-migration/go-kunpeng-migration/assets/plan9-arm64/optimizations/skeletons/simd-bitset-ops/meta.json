@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "simd-bitset-ops",
+  "operator_id": "simd-bitset-ops",
+  "header": "skeleton.h",
+  "domain": "numeric-vector",
+  "traits": [
+    "bitset-and-or",
+    "fused-and-popcount",
+    "hamming-vcnt"
+  ],
+  "recommended_tiers": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-run-separate-and-pass-before-popcount"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [
+    "neon"
+  ],
+  "solves_hazards": [
+    "4x NEON vcnt reaches 33.9 GB/s (11.8x Go) and avoids SVE horizontal addv overhead"
+  ],
+  "compiler": "c2plan9"
+}

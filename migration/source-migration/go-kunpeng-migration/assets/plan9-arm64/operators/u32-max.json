@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "u32-max",
+  "aliases": [
+    "words-max-u32"
+  ],
+  "title": "Maximum unsigned 32-bit integer across a bounded slice",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/u32-max",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "max-reduction",
+    "element_bits": 32,
+    "element_type": "unsigned",
+    "initial": 0,
+    "effects": "read-only"
+  },
+  "go_sig": "func MaxU32(a []uint32) uint32",
+  "match_rules": {
+    "name_tokens": [
+      "maxu32",
+      "u32max",
+      "maxuint32",
+      "wordsmaxu32"
+    ],
+    "priority": 100
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "id": "keccak-f1600",
+  "aliases": [
+    "sha3-keccak-f1600"
+  ],
+  "title": "Keccak-f[1600] 24-round cryptographic permutation",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/keccak-f1600",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "keccak-f1600-permute",
+    "state_bits": 1600,
+    "rounds": 24,
+    "effects": "in-place-state-update",
+    "constant_time": true
+  },
+  "go_sig": "func KeccakF1600(state *[25]uint64)",
+  "match_rules": {
+    "name_tokens": [
+      "keccakf1600",
+      "keccakf",
+      "keccak1600",
+      "sha3permute"
+    ],
+    "magic_constant_substrings": [
+      "800000008000808b",
+      "8000000000008089"
+    ],
+    "priority": 120
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "zero-state",
+      "single-bit-state",
+      "full-entropy-state"
+    ],
+    "guard_page_sensitive": false,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

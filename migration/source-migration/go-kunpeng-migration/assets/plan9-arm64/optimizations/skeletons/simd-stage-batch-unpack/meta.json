@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "simd-stage-batch-unpack",
+  "operator_id": "simd-stage-batch-unpack",
+  "header": "skeleton.h",
+  "domain": "codec-parse",
+  "traits": [
+    "two-stage-batch",
+    "kogge-stone-prefix",
+    "bitunpack"
+  ],
+  "recommended_tiers": [
+    "scalar",
+    "neon"
+  ],
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/codec_ops.h"
+  ],
+  "anti_patterns": [
+    "avoid-gpr-neon-cross-domain-carry",
+    "avoid-1x4lane-kogge-stone-prefix-above-4kb-prefer-scalar-or-bswap-only"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [
+    "scalar",
+    "neon"
+  ],
+  "solves_hazards": [
+    "L1 stack staging decouples unpack from NEON transform; <=256B prefix or bswap/bitunpack wins"
+  ],
+  "compiler": "c2plan9"
+}

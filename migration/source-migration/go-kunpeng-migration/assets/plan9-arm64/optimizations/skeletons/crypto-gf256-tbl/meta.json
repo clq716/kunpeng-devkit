@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "crypto-gf256-tbl",
+  "operator_id": "crypto-gf256-tbl",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "gf256-dual-tbl16",
+    "constant-time",
+    "predicated-16b-tbl-load"
+  ],
+  "recommended_tiers": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "never-unpredicated-svld1-on-16b-gf256-table"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [
+    "neon"
+  ],
+  "solves_hazards": [
+    "4x NEON vqtbl1q_u8 reaches 21.4 GB/s (24.4x Go); SVE requires svwhilelt_b8(0, 16) for guard safety"
+  ],
+  "compiler": "c2plan9"
+}

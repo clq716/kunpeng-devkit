@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "structure-abi0-register-core",
+  "pattern_kind": "abi-structure",
+  "when_to_use": "Zero-local ABI0 shim jumping to register-based scalar/NEON core",
+  "files": [
+    "kernel.go.tmpl",
+    "kernel.s.tmpl",
+    "kernel_test.go.tmpl"
+  ]
+}

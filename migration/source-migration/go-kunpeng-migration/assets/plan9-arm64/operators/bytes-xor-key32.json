@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "bytes-xor-key32",
+  "aliases": [
+    "bytes-mask-key32"
+  ],
+  "title": "Repeating 32-bit key byte stream XOR masking",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/bytes-xor-key32",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "xor-repeating-u32-mask",
+    "element_bits": 8,
+    "key_bits": 32,
+    "byte_order": "little-endian",
+    "bounds": "shorter-of-both",
+    "alias": "exact-or-disjoint"
+  },
+  "go_sig": "func MaskBytes32(dst, src []byte, mask uint32)",
+  "match_rules": {
+    "name_tokens": [
+      "cipherblocks",
+      "maskbytes32",
+      "xormask32",
+      "maskxor32",
+      "websocketmask",
+      "xorkey32"
+    ],
+    "require_all_tokens": [
+      [
+        "mask",
+        "bytes"
+      ],
+      [
+        "xor",
+        "mask"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "xorbytes",
+      "bytesxor",
+      "aes",
+      "gcm",
+      "chacha"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

@@ -1,54 +1,29 @@
-# 项目特有案例库
+# 项目构建与环境案例库
 
-> 本文件是项目特有案例的详细修复方法。通过 [project-specific-index.md](project-specific-index.md) 路由定位案例 ID 后，按 ID 查看完整修复方法。
-
----
+> 索引入口：[project-specific-index.md](project-specific-index.md)（按索引行号分段读取）。文件名里的 `project-specific` 是历史命名，内容是通用的构建系统与运行环境问题，不含任何具体项目的私有信息。
+> 统一验证方式：修完按 [sourcecode-build-verify/SKILL.md](../../SKILL.md) 第 1 节跑 1 次 `go_verify_gate.py pkg --stage quick`，并记一条 `state_manager.py fix`。各案例不再重复这段。
 
 ## PROJECT-01：私有 Go 模块仓库无权限访问
 
 ### 错误现象
 
 ```
-go: downloading github.com/myorg/private-lib v1.2.3
-go: github.com/myorg/private-lib@v1.2.3: Permission denied (publickey).
-```
-或
-```
-go: github.com/myorg/private-lib@v1.2.3: could not read Username: terminal prompts disabled
+go: downloading example.com/priv v1.2.3
+go: example.com/priv@v1.2.3: Permission denied (publickey).
+go: example.com/priv@v1.2.3: could not read Username: terminal prompts disabled
 ```
 
 ### 根因
 
-项目依赖私有 Go 模块仓库，ARM 环境上未配置 SSH 密钥或 HTTPS 凭据，无法拉取私有模块。
+项目依赖私有 Go 模块仓库，ARM 环境上没有配置 SSH 密钥或 HTTPS 凭据。
 
 ### 修复方法
 
-> **硬性约束**：遇到代码仓无权限访问时，**严禁在服务器其他目录查找相关代码仓**，**必须**向用户提问，由用户提供已下载好的代码仓本地路径。
+硬约束：遇到代码仓无权限访问时，严禁在服务器其他目录查找相关代码仓，必须向用户提问，由用户提供已下载好的代码仓本地路径。
 
-1. 向用户提问获取已下载的代码仓本地路径
-2. 使用 go.mod 的 replace 指令指向本地路径：
+拿到本地路径后按 [kunpeng-confirmed-write.md](../../../dependency-analysis/references/kunpeng-confirmed-write.md) 的 `state_manager.py switch` 流程切换，`--kind path` 指向该路径：先 `--action plan` 备份受影响文件，逐项向用户确认后执行，再 `record` 与 `verify`。不要直接改 `go.mod`。
 
-```
-// go.mod
-replace github.com/myorg/private-lib => /data/projects/private-lib
-```
-
-3. 或配置 GOPRIVATE 环境变量（如果有权限配置）：
-
-```bash
-go env -w GOPRIVATE=github.com/myorg/*
-# 配置 SSH 或 HTTPS 凭据后
-go mod download
-```
-
-### 验证方式
-
-```bash
-go mod verify
-go build ./...
-```
-
----
+不通过 `go env -w GOPRIVATE` 加直连拉取：阶段 2 只读、不下载依赖，且国内网络直连私有仓与公共代理都不可达。
 
 ## PROJECT-02：Blade 构建系统 Go 目标在 arm64 上编译失败
 
@@ -60,20 +35,14 @@ blade: error: go_binary target 'app' build failed
 
 ### 根因
 
-Blade 构建系统的版本过旧不支持 arm64，或 BUILD 文件中的 Go 目标配置缺少 arm64 支持。
+Blade 版本过旧不支持 arm64，或 BUILD 文件里的 Go 目标配置缺 arm64 支持。
 
 ### 修复方法
 
-1. 确认 Blade 版本 >= 3.0：
-```bash
-blade --version
-```
+1. 确认 Blade 版本：2.0 起支持 arm64，Go 目标建议 3.0+。版本过旧时按 [build-tools-reference.md](../../../environment-prepare/references/build-tools-reference.md) 的 Blade 段源码安装。
+2. 检查 BUILD 文件的 Go 目标配置：
 
-2. 如果版本过旧，升级 Blade（参考 build-tools-reference.md）
-
-3. 检查 BUILD 文件中的 Go 目标配置：
 ```python
-# BUILD 文件
 go_binary(
     name = 'app',
     srcs = ['main.go'],
@@ -81,115 +50,16 @@ go_binary(
         '//pkg:lib',
     ],
 )
-# Blade 3.0+ 自动支持 arm64，通常无需额外配置
 ```
 
-4. 确保 Go 工具链在 ARM 上可用：
-```bash
-go version  # 确认 arm64 Go
-```
+3. 确认 ARM 上 Go 工具链可用：`go version`。
 
 ### 验证方式
 
 ```bash
-blade build //app:app
-file app  # 确认产物架构为 aarch64
+blade build app
+file app   # 期望 ELF 64-bit LSB executable, ARM aarch64
 ```
-
----
-
-## PROJECT-03：CI/CD 流水线缺少 arm64 构建节点
-
-### 错误现象
-
-项目在 CI/CD 流水线中无法构建 arm64 产物。
-
-### 根因
-
-CI/CD 流水线仅配置了 x86 构建节点，缺少 arm64 构建节点或交叉编译配置。
-
-### 修复方法
-
-1. 在 CI/CD 配置中添加 arm64 构建步骤：
-
-**GitLab CI 示例**：
-```yaml
-build-arm64:
-  stage: build
-  image: golang:1.21
-  variables:
-    GOOS: linux
-    GOARCH: arm64
-    CGO_ENABLED: "0"
-  script:
-    - go build -o bin/app-arm64 ./cmd/app
-  artifacts:
-    paths:
-      - bin/app-arm64
-```
-
-2. 或使用交叉编译（无需 arm64 节点）：
-```yaml
-build-cross:
-  stage: build
-  image: golang:1.21
-  script:
-    - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/app-arm64 ./cmd/app
-```
-
-3. 如果使用 CGO，需要安装交叉编译器：
-```yaml
-build-cross-cgo:
-  stage: build
-  image: golang:1.21
-  before_script:
-    - apt-get update && apt-get install -y gcc-aarch64-linux-gnu
-  script:
-    - CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build -o bin/app-arm64 ./cmd/app
-```
-
----
-
-## PROJECT-04：Docker 构建缺少 arm64 基础镜像
-
-### 错误现象
-
-```
-no matching manifest for linux/amd64 in the manifest list entries
-```
-
-### 根因
-
-Docker 构建时使用了仅支持 amd64 的基础镜像，缺少 arm64 支持。
-
-### 修复方法
-
-1. 使用多架构基础镜像：
-```dockerfile
-# 旧：仅 amd64
-# FROM golang:1.21 as builder
-
-# 新：多架构支持
-FROM --platform=$BUILDPLATFORM golang:1.21 as builder
-ARG TARGETPLATFORM
-ARG BUILDPLATFORM
-RUN echo "Building on $BUILDPLATFORM for $TARGETPLATFORM"
-
-COPY . /src
-WORKDIR /src
-RUN CGO_ENABLED=0 go build -o /app ./cmd/app
-
-FROM --platform=$TARGETPLATFORM alpine:latest
-COPY --from=builder /app /app
-ENTRYPOINT ["/app"]
-```
-
-2. 使用 `docker buildx` 构建多架构镜像：
-```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t myapp:latest .
-```
-
----
 
 ## PROJECT-05：Go 程序运行时找不到 ARM 版动态库
 
@@ -201,47 +71,20 @@ docker buildx build --platform linux/amd64,linux/arm64 -t myapp:latest .
 
 ### 根因
 
-CGO 程序在 ARM 上运行时，链接的 C 动态库未安装或不在动态库搜索路径中。
+CGO 程序在 ARM 上运行时，链接的 C 动态库未安装，或不在动态库搜索路径里。
 
 ### 修复方法
 
-1. 确认动态库已安装且为 arm64 架构：
-```bash
-find / -name "libxxx.so*" 2>/dev/null
-file /usr/lib/libxxx.so
-```
-
-2. 如果未安装，安装 ARM 版本：
-```bash
-yum install libxxx  # CentOS
-apt-get install libxxx  # Ubuntu
-```
-
-3. 如果库在非标准路径，配置动态库搜索路径：
-```bash
-# 临时
-export LD_LIBRARY_PATH=/usr/local/lib:$LD_LIBRARY_PATH
-
-# 永久
-echo "/usr/local/lib" | sudo tee /etc/ld.so.conf.d/local.conf
-sudo ldconfig
-```
-
-4. 或在编译时使用静态链接：
-```bash
-# 静态链接 CGO
-CGO_ENABLED=1 go build -ldflags '-extldflags "-static"' -o app ./cmd/app
-```
+1. 确认库已安装且是 arm64：`find / -name "libxxx.so*" 2>/dev/null` 后按 GENERIC-07 的架构判据 `file` 核对。
+2. 库未安装时按阶段 3 的决策补装，系统级安装（包管理器、`/etc/ld.so.conf.d` + `ldconfig`）写进交付报告的「必须执行」项由用户执行，不在任务内 `sudo` 改系统目录。
+3. 库在非标准路径时优先用链接期 rpath 固定：`go build -ldflags '-extldflags "-Wl,-rpath,<库目录>"'`。`LD_LIBRARY_PATH` 只用于临时排查。
+4. 静态链接是可选项，但会改变部署形态，需向用户确认后再用：`CGO_ENABLED=1 go build -ldflags '-extldflags "-static"' -o app ./cmd/app`。
 
 ### 验证方式
 
 ```bash
-# 确认动态库依赖
-ldd app
-# 所有库应显示路径且架构为 aarch64
+ldd app   # 所有库都应解析出路径且架构为 aarch64
 ```
-
----
 
 ## PROJECT-06：Makefile 中硬编码了 x86 编译目标
 
@@ -251,18 +94,13 @@ Makefile 执行时始终编译 amd64 产物，无法生成 arm64。
 
 ### 根因
 
-Makefile 中硬编码了 `GOARCH=amd64` 或使用了固定 amd64 的编译命令。
+Makefile 里硬编码了 `GOARCH=amd64`，或用了固定 amd64 的编译命令。
 
 ### 修复方法
 
-1. 修改 Makefile 支持多架构：
+1. 改成按主机架构推导，并保留显式的 arm64 目标：
 
 ```makefile
-# 旧：硬编码 amd64
-# build:
-#     CGO_ENABLED=1 GOARCH=amd64 go build -o bin/app ./cmd/app
-
-# 新：支持多架构
 ARCH ?= $(shell uname -m)
 GOARCH := $(shell echo $(ARCH) | sed 's/x86_64/amd64/' | sed 's/aarch64/arm64/')
 
@@ -271,22 +109,13 @@ build:
 
 build-arm64:
 	CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -o bin/app-arm64 ./cmd/app
-
-build-amd64:
-	CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -o bin/app-amd64 ./cmd/app
 ```
 
-2. 确保交叉编译时设置正确的 C 编译器：
-
-```makefile
-build-arm64-cgo:
-	CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc go build -o bin/app-arm64 ./cmd/app
-```
+2. 交叉编译时的 `CC` 与 `CXX` 按 [build-tools-reference.md](../../../environment-prepare/references/build-tools-reference.md) 的「Go 工具链（arm64）」设置，不要在 Makefile 里另写一套。
 
 ### 验证方式
 
 ```bash
 make build-arm64
-file bin/app-arm64
-# 期望：ELF 64-bit LSB executable, ARM aarch64
+file bin/app-arm64   # 期望 ELF 64-bit LSB executable, ARM aarch64
 ```

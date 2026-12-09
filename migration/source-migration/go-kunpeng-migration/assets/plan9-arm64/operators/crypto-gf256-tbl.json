@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "crypto-gf256-tbl",
+  "aliases": [],
+  "title": "gf256-dual-tbl16, constant-time, predicated-16b-tbl-load",
+  "domain": "crypto-storage",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/crypto-gf256-tbl",
+  "playbook_ref": "optimizations/playbooks/crypto-hash-pipeline.md",
+  "semantic_contract": {
+    "operation": "crypto-gf256-tbl",
+    "traits": [
+      "gf256-dual-tbl16",
+      "constant-time",
+      "predicated-16b-tbl-load"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "gf256",
+      "galois",
+      "reedsolomon",
+      "erasure"
+    ],
+    "amd64_signals_any": [
+      "byte_shuffle_lut"
+    ],
+    "priority": 75
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ]
+}

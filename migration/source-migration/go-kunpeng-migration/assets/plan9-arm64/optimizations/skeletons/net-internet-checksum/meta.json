@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "net-internet-checksum",
+  "operator_id": "net-internet-checksum",
+  "header": "skeleton.h",
+  "domain": "crypto-storage",
+  "traits": [
+    "rfc1071-16bit-fold",
+    "vpadalq-u16",
+    "odd-byte-safe"
+  ],
+  "recommended_tiers": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "sve"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/crypto_storage_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-branch-inside-hot-16b-checksum-loop"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [
+    "neon"
+  ],
+  "solves_hazards": [
+    "4-way NEON vpadalq_u16 reaches 89.8 GB/s (7.79x scalar) with exact odd-byte handling"
+  ],
+  "compiler": "c2plan9"
+}

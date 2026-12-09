@@ -1,8 +1,14 @@
 {
   "schema_version": 1,
   "id": "bitbuf-refill64",
+  "aliases": [],
   "title": "64-bit bit buffer refill from the input stream",
-  "contract": {
+  "domain": "compression",
+  "family": "contract-only",
+  "optimization_status": "backlog",
+  "optimization_ref": null,
+  "playbook_ref": null,
+  "semantic_contract": {
     "operation": "bitstream-refill",
     "element_bits": 64,
     "bit_order": "lsb-first",
@@ -10,138 +16,24 @@
     "effects": "read-only",
     "result": "refilled-buffer-and-cursor"
   },
-  "recognition": {
-    "patterns": [
-      {
-        "id": "bitbuf-refill64-chain",
-        "kind": "recall",
-        "scope": "loop",
-        "comment": "Fast refill chain: shift the next input qword into the bit buffer at the current bit count, then fold the consumed byte count back into both the input pointer and the bit counter. The amd64 idiom uses SHLX for the align shift; the arm64 template uses LSL with the same register roles.",
-        "variables": {
-          "bitcnt": {
-            "domain": "gpr64"
-          },
-          "bitbuf": {
-            "domain": "gpr64"
-          },
-          "inptr": {
-            "domain": "gpr64"
-          },
-          "tmp": {
-            "domain": "gpr64"
-          }
-        },
-        "constraints": [],
-        "derives": {},
-        "shape": {
-          "kind": "chain",
-          "nodes": [
-            {
-              "node": "align",
-              "op": "SHLXQ",
-              "args": {
-                "0": "bitcnt",
-                "2": "tmp"
-              }
-            },
-            {
-              "node": "merge",
-              "op": "ORQ",
-              "args": {
-                "0": "tmp",
-                "1": "bitbuf"
-              },
-              "writes": [
-                "bitbuf"
-              ]
-            },
-            {
-              "node": "full",
-              "op": "MOVQ",
-              "imm": {
-                "value": 64
-              },
-              "args": {
-                "1": "tmp"
-              }
-            },
-            {
-              "node": "subcnt",
-              "op": "SUBQ",
-              "args": {
-                "0": "bitcnt",
-                "1": "tmp"
-              },
-              "writes": [
-                "tmp"
-              ]
-            },
-            {
-              "node": "bytes",
-              "op": "SHRQ",
-              "imm": {
-                "value": 3
-              },
-              "args": {
-                "1": "tmp"
-              },
-              "writes": [
-                "tmp"
-              ]
-            },
-            {
-              "node": "adin",
-              "op": "ADDQ",
-              "args": {
-                "0": "tmp",
-                "1": "inptr"
-              },
-              "writes": [
-                "inptr"
-              ]
-            },
-            {
-              "node": "b2bits",
-              "op": "LEAQ",
-              "args": {
-                "1": "bitcnt"
-              },
-              "writes": [
-                "bitcnt"
-              ]
-            }
-          ],
-          "edges": [
-            [
-              "align",
-              "merge"
-            ],
-            [
-              "full",
-              "subcnt"
-            ],
-            [
-              "subcnt",
-              "bytes"
-            ],
-            [
-              "bytes",
-              "adin"
-            ],
-            [
-              "bytes",
-              "b2bits"
-            ]
-          ]
-        },
-        "predicates": [
-          "closed_region",
-          "no_unresolved_gaps",
-          "no_forbidden_effects",
-          "no_gc_pointer_writes"
-        ],
-        "facts": {}
-      }
-    ]
-  }
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "bitbufrefill64"
+    ],
+    "priority": 40
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/bitbuf_ops.h"
+  ]
 }

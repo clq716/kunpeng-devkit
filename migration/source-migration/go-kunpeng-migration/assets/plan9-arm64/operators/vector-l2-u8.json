@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "vector-l2-u8",
+  "aliases": [],
+  "title": "Unsigned 8-bit squared L2 Euclidean distance",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/vector-l2-u8",
+  "playbook_ref": null,
+  "semantic_contract": {
+    "operation": "squared-distance",
+    "element_bits": 8,
+    "element_type": "unsigned",
+    "result": "sum-of-squared-differences-u64",
+    "initial": 0,
+    "effects": "read-only"
+  },
+  "go_sig": "func L2SqU8(a, b []byte) uint64",
+  "match_rules": {
+    "name_tokens": [
+      "l2squ8",
+      "l2u8",
+      "l2byte",
+      "l2bytes",
+      "l2neonbyte",
+      "l2byteudot",
+      "l2byteavxvnni",
+      "l2bytevnni"
+    ],
+    "require_all_tokens": [
+      [
+        "l2",
+        "u8"
+      ],
+      [
+        "l2",
+        "byte"
+      ]
+    ],
+    "exclude_name_tokens": [
+      "f32",
+      "f64",
+      "float32",
+      "float64",
+      "float"
+    ],
+    "priority": 115
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "len=1",
+      "len=15",
+      "len=16",
+      "len=63",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/quant_ops.h"
+  ]
+}

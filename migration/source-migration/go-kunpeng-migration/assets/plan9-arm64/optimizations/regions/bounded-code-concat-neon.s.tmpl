@@ -1,9 +1,0 @@
-// Original implementation for Kunpeng DevKit.
-// SPDX-License-Identifier: MulanPSL-2.0
-// DIALECT GAP: per-lane register-amount shift (ushl) has no plan9
-// spelling — plan9 VSHL takes immediates only. Realizing this region
-// needs WORD-encoded rows or a restructure; backlogged. The scalar
-// sibling covers the contract meanwhile.
-VUSHL {{first_len}}.S4, {{second}}.S4, {{combined}}.S4
-VORR {{first}}.B16, {{combined}}.B16, {{combined}}.B16
-VADD {{first_len}}.S4, {{second_len}}.S4, {{total}}.S4

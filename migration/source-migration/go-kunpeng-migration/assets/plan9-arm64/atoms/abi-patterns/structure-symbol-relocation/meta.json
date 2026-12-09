@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "structure-symbol-relocation",
+  "pattern_kind": "abi-structure",
+  "when_to_use": "Cross-package or package-global DATA/GLOBL symbol relocation in Plan 9 asm",
+  "files": [
+    "kernel.go.tmpl",
+    "kernel.s.tmpl"
+  ]
+}

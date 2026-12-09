@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "simd-int-dotprod",
+  "operator_id": "simd-int-dotprod",
+  "header": "skeleton.h",
+  "domain": "numeric-vector",
+  "traits": [
+    "quantized-u8-i8-dot",
+    "asimddp-vdotq",
+    "chunked-u32-overflow-guard"
+  ],
+  "recommended_tiers": [
+    "scalar",
+    "neon",
+    "dotprod"
+  ],
+  "default_tier_order": [
+    "scalar",
+    "neon",
+    "dotprod"
+  ],
+  "uses_atoms": [
+    "atoms/primitives/numeric_ops.h"
+  ],
+  "anti_patterns": [
+    "do-not-accumulate-two-vmull-products-in-16bit"
+  ],
+  "min_effective_bytes": 64,
+  "verified_920b_tiers": [
+    "neon",
+    "dotprod"
+  ],
+  "solves_hazards": [
+    "asimddp vdotq reaches 56.5 GB/s (32.3x scalar DotU8, 20.1x Go DotI8); <=16KB chunk prevents overflow"
+  ],
+  "compiler": "c2plan9"
+}
