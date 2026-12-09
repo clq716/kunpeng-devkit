@@ -2,7 +2,7 @@
   "schema_version": 1,
   "target_skill": "go-kunpeng-migration",
   "created_at": "2026-12-08T09:57:40Z",
-  "updated_at": "2026-12-09T11:04:39Z",
+  "updated_at": "2026-12-09T12:18:39Z",
   "last_920b_audit": {
     "verified_at": "2026-12-08T11:55:36Z",
     "arch": "arm64",
@@ -298,7 +298,7 @@
       "git_rev": "694e97254a3b",
       "mode": "dual-arch-diff",
       "first_seen_at": "2026-12-08T11:51:04Z",
-      "last_updated_at": "2026-12-09T09:48:15Z",
+      "last_updated_at": "2026-12-09T11:44:53Z",
       "contributions": [
         {
           "batch_id": "batch4-utf8-text-isa-routing",
@@ -359,6 +359,16 @@
           "variant_triage": "param_only",
           "recorded_at": "2026-12-09T09:48:15Z",
           "summary": "Family func MemoryFenceReads() is a zero-arg, zero-result acquire-read fence; all three scanned projects carry the identical implementation (two are vendored copies, differences limited to vendor paths, so variant_triage param_only merges into one asset). amd64 side is an empty NOSPLIT|NOFRAME function whose RET-only body relies on x86 TSO giving plain loads acquire ordering, with the assembly call boundary acting as the compiler fence; arm64 side is one instruction, DMB $0x9 (ISHLD, inner-shareable load-load barrier). Distilled as a single isa-mapping delta row (prefix N, row N01) instead of a kernel: the four-layer standard requires runnable differential verification for kernels, and a fence has no outputs to differentially verify, so the memory-ordering semantics live in the row conditions and manifest anti_patterns. Existing row C26 only covers explicit x86 MFENCE/LFENCE/SFENCE as not directly convertible; no existing row covers this inverse idiom (implicit TSO acquire on amd64 versus explicit DMB ISHLD on arm64 at publication-read points). was_revert_warning honored: two automated upstream rollbacks touched the amd64 fence file, so the asset pins the stable form (amd64 empty, arm64 DMB ISHLD only) and forbids adding hardware fences to the amd64 side or weakening the arm64 side."
+        },
+        {
+          "batch_id": "batch-20261209-114453-befc06",
+          "asset_key": "atom:time-counter-read-hw",
+          "asset_id": "time-counter-read-hw",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T11:44:53Z",
+          "summary": "Family func rdtsc() uint64 is a freestanding NOSPLIT leaf that reads a monotonic hardware counter into a uint64; both clustered implementations carry no runtime or OS ABI binding (no runtime wrapper, no clock_gettime call, no GC pointers), so the runtime-ABI skip branch does not apply. amd64 side is the fixed 3-instruction sequence RDTSC; SHLQ $32, DX; ORQ DX, AX assembling EDX:EAX into a 64-bit invariant-TSC count. arm64 side (gvisor test/cmd/test_app/vdso_clock_arm64.s) is the canonical platform-register read idiom: ISB $15 then MRS CNTVCT_EL0, R0, 2 instructions. Distilled as one isa-mapping delta row (new unclaimed letter prefix H, row H01, parent_id C29) instead of a kernel: a counter read has no output to differentially verify beyond the returned value, and the four-layer standard places single instructions or 2-3 fixed equivalent sequences in atoms/isa-mapping.csv. Existing row C29 (RDTSC / RDTSCP, category U) explicitly withholds a general rule until the time-interface contract (frequency, units, serialization) is defined; row H01 confirms exactly that restricted contract: user-space monotonic counter read for interval measurement, tick unit defined by the target side (CNTFRQ_EL0 for CNTVCT), no cross-ISA numeric equivalence, no epoch wall-clock claim. The second cluster member (3z9wopt, hwfreq_amd64.s) is amd64-only and corroborates the same x86 idiom for hardware frequency measurement; it contributes no arm64 side and no constants. git highlights on the gvisor files carry has_revert_warning: two 2020-05 automated rollback entries touch these files, but the surviving head form is the canonical ISB+MRS pattern, so the idiom itself stands; the rollbacks are recorded as caution, not as an anti-pattern of the sequence. No operator and no match_rules are staged: atoms do not register routing."
         }
       ]
     },
@@ -484,7 +494,7 @@
       "git_rev": "31be93db4772",
       "mode": "dual-arch-diff",
       "first_seen_at": "2026-12-09T07:09:34Z",
-      "last_updated_at": "2026-12-09T08:03:09Z",
+      "last_updated_at": "2026-12-09T12:18:39Z",
       "contributions": [
         {
           "batch_id": "batch-20261209-070934-7fc42d",
@@ -575,6 +585,26 @@
           "variant_triage": "outer_codec_or_struct",
           "recorded_at": "2026-12-09T08:03:09Z",
           "summary": "Cluster sulP503/sulP751 family: wide-domain (2n-limb FpX2) subtraction z = x - y with a branch-free conditional prime-shift add-back on final borrow (adds p * 2^(64*n) into the upper half, limbs [n, 2n)), so the stored result is congruent to x - y modulo p and safe for the downstream wide Montgomery reduction; the final carry of the correction add is discarded per upstream wrap semantics. amd64: SUBQ/SBBQ chain over 16 limbs, SBBQ $0 materializes the borrow into an all-ones mask, AND-masked prime, ADDQ/ADCQ into the upper half; arm64: SUBS/SBCS chain, SBC ZR,ZR mask, AND, ADDS/ADCS/ADC with LDP/STP pairing; pure-Go fallback: bits.Sub64 chain, mask = 0 - borrow, masked add of P[i] into limbs [FpWords, 2*FpWords). Cluster members differ only in limb count and caller-owned struct layout, so the shared hot chain reuses the existing crypto_storage_ops primitives plus one new kp_fp_widesub_p_u64, the variable-length loop is staged as kernel fpfield-widesub-p, and the fixed-width macro binding as skeleton fpfield-widesub-fixed. The source isogeny-based KEM was cryptanalysed in 2022; the asset is restricted to the generic wide big-integer arithmetic layer. No SIMD tier: the borrow chain is serial. Sibling clusters subp503 (n-limb semi-reduced modular subtraction) and rdcp503 (wide Montgomery reduction) must stay separate operators with mutually exclusive match_rules (see merge_hints)."
+        },
+        {
+          "batch_id": "batch-20261209-121839-f8b83d",
+          "asset_key": "kernel:barrett-reduce-i16",
+          "asset_id": "barrett-reduce-i16",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T12:18:39Z",
+          "summary": "Cluster barrettreduce family: in-place int16 Barrett reduction of polynomial coefficients after a domain multiply, p[i] = v - t*q with t = floor(v*m / 2^(16+k)) obtained from the truncating high-multiply idiom (amd64 VPMULHW yields the high half of v*m, implicitly >>16, then VPSRAW $10 completes the shift, so k compensates: total shift 16+k = 26 for the canonical triple q=3329, m=20159=0x4EBF, k=10). Both exemplars carry byte-identical avo-generated AVX2 code; the second is a vendored copy adding no independent evidence, so circl is the single mother. Barrett reduction is algorithmically distinct from the already-staged Montgomery reduction (kp_fp_mont_reduce_u64, different arithmetic and different stems), making this a genuine crypto-storage increment. The cluster is amd64-only; the arm64 side is derived: SMULL saves the full 32-bit signed product, SSHR #16+k keeps the floor quotient (arithmetic shift is load-bearing: a logical VUSHR would overstate negative lanes' quotients by one and break the [0, q) result contract), SQXTN narrows the tiny quotient, and integer MLS completes v - t*q per lane. The parameterization is deliberately curve-free: (q, m, k) enter as int32 parameters with documented preconditions (0 < q <= 32767, m in int16 range because the vector path broadcasts m into 16-bit lanes, k in [0,15]; invalid parameters leave p untouched as a fail-safe), so any i16 Barrett usage is covered without binding to a specific modulus; the no-rounding floor idiom is preserved bit-for-bit, which maps every v >= 0 to [0, q) and a negative multiple of q to q itself, exactly as the mother asm does (rounding compensation is forbidden in the contract). Semantics staged as crypto-storage kernel barrett-reduce-i16: scalar no_vectorize tier reproducing the floor semantics as differential oracle, neon default tier processing 8 lanes per iteration with vmull_s16/vmull_high_s16 + vshlq_s32 with a negative lane count (the shift amount is a runtime parameter, and SSHL with negative count performs the identical per-lane arithmetic right shift as constant SSHR) + vqmovn_s32 + vmlsq_s16 (all baseline NEON, constant-time, no data-dependent branches beyond the entry parameter guard). Two barrett_reduce_i16 static-inline primitives with identical semantics are appended to atoms/primitives/crypto_storage_ops.h and its catalog for reuse by future fp2/fp kernels and Go-side skeletons, mirroring the fpfield primitive-plus-kernel pattern. No sve tier: predicated SMULL/shift show no evidence of gain on 256-element polys; adding one requires dual-target clean compile plus 920B ABBA. ISA contribution is csv row Z01 (VPMULHW+VPSRAW+VPMULLW+VPSUBW four-step to SMULL+SSHR+SQXTN+MLS, parent row V17) recording the floor-shift requirement and the plan9 named-table gaps (only scalar SMULL Xd, Xn, Xm is named; vector SMULL, SSHR, SQXTN and integer MLS need WORD encodings verified at gate, matching the sadd T01 precedent). Routing uses the barrettreduce/barrettmod/barrettrdc stem family at priority 120 plus the multiplier magic constants 20159/0x4ebf; the modulus constant 3329/0xd01 is deliberately NOT declared because promoted operator rej-sample-12bit already claims it as its rejection-threshold magic and a dual claim would create routing overlap. Excludes delimit montreduce/montgomery/redc/rdc (Montgomery sibling), modadd/modsub/cmov/cswap (field-op siblings) and rej/reju (sampler sibling); none of those operators' tokens touch the barrett stems, so no promoted operator requires edits."
+        },
+        {
+          "batch_id": "batch-20261209-121839-f8b83d",
+          "asset_key": "kernel:vector-add-int",
+          "asset_id": "vector-add-int",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T12:18:39Z",
+          "summary": "Cluster add family: plain element-wise integer wraparound add over fixed-length lattice-PKE polynomial buffers, dst[i] = a[i] + b[i] per lane with two's-complement wraparound, n = min of the three lengths. Two exemplars from circl differ only in element width: Kyber pke/kyber/internal/common addAVX2 over [256]int16 (VPADDW) and sign/internal/dilithium addAVX2 over [256]uint32 (VPADDD); the second repo instance in the cluster is a verbatim vendor copy, adding no independent evidence. Bitwise wraparound add is signedness-agnostic at a fixed width, so per the 10% param_only triage the two widths merge into one parameterized kernel instead of two near-duplicate operators: vector-add-int takes byte-backed buffers plus elemBits (16 or 32) and computes n = min(dlen, alen, blen)/elemBytes; Go typed slices keep the element alignment contract. The cluster is amd64-only, so the arm64 side is a direct port: VPADDW/VPADDD map to baseline NEON VADD .H8/.S4 (existing generic rows V10/V11 cover the mapping, scalar tail falls under existing row S25, so this cluster contributes zero new isa rows). Semantics staged as numeric-vector kernel vector-add-int: scalar no_vectorize tier (unsigned-arithmetic wraparound to avoid signed-overflow UB) as differential oracle, neon default tier with two-register unrolled VADD bodies and scalar tails per width. No sve tier: a whilelt predicated loop has no evidence of gain over VADD for pure wraparound add, and the source family's git history carries a distilled lesson that a sibling scalar transform was reverted to compiler-generated code and measured faster, so compiler-vectorized scalar loops are a real ABBA contender for this trivially vectorizable operation; tier selection must be settled by on-target ABBA. Routing is stem-only at priority 110 with compound double-word stems only (addi16/i16add/addint16/int16add/vaddi16/addu32/u32add/adduint32/uint32add/vaddu32/polyadd/addpoly) because the bare add stem would hijack business names; excludes delimit every semantic sibling that shares the add substring: saturating add (vector-sadd-i16), modular add (fpfield-modadd family), carry-propagating add (bigint-add-carry), multiply-accumulate (bigint-addmul family), float adds (vector-add-f32/f64), add-constant (vector-add-const-f64), u64 lane add and u64-sum, plus substring-hazard words (interval, print, saddle, ladder, vecadd)."
         }
       ]
     },
@@ -894,6 +924,79 @@
           "variant_triage": "outer_codec_or_struct",
           "recorded_at": "2026-12-09T11:04:39Z",
           "summary": "Cluster update-a9e8b59f family: streaming block update of a 130-bit polynomial message authentication code over the prime 2^130 - 5, amd64-only in both exemplars (arm64_snippets empty, primary bucket missing-operator). Both exemplars carry byte-identical amd64 update kernels and byte-identical pure-Go fallbacks: the vendored copy inside one exemplar is a pristine import of the same upstream package version as the other, so per the four-way triage this is one shared hot kernel, not a param_only split and not a perf_tier_upgrade. The amd64 kernel keeps a 3-limb accumulator h and a 2-limb clamped key r inside the caller state struct and only touches the first 40 bytes of that struct: h at offsets 0/8/16, r at offsets 24/32; the trailing pad/s limbs and the caller's byte buffer are outer-codec state the kernel never reads. The triage label outer_codec_or_struct therefore reduces to a state-pointer convention: the kernel contract is a caller-owned 5-limb uint64 block [h0,h1,h2,r0,r1] with the clamp applied at initialization by the caller, so no project struct name, field name or offsetof enters the payload and the go_sig is restated from func update(state *macState, msg []byte) to func Poly1305Update(state *[5]uint64, msg []byte). Semantics preserved from the assembly and the generic Go source: each full 16-byte block adds m + 2^128 then multiplies by r with a partial Crandall reduction 2^130 = 5 (mod 2^130 - 5); a trailing partial block is zero-padded with a single 0x01 terminator at position len%16 and is final-only (the caller buffers intermediate incomplete chunks, the usual Write/Sum split); the exit state stays partially reduced below 6*2^128 so repeated calls stream safely and every h*r product high half stays below 2^64 under the r < 2^61 clamp. Staged as scalar kernel poly1305-mac-update composing only existing primitives (kp_load_le64 for little-endian block loads, kp_u64_mul_wide for the portable 64x64 to 128-bit schoolbook products); atoms/primitives copies are byte-for-byte duplicates of the current target-library version and merge as no-ops, and the isa-mapping delta is header-only because every idiom in the assembly (MULQ/IMULQ limb multiplies, ADCQ carry chains, the SHLQ/SHRQ 4x-shift-plus-shift-back Crandall add-back) is already covered by existing S/T-series rows. A NEON 5x32-limb multiplier tier is deliberately not staged: no arm64 exemplar exists in this cluster and hand-porting a vector Poly1305 without real-machine differential and ABBA data would violate the tier-upgrade discipline, so it is recorded in the kernel anti_patterns as future work. Own verification before staging: the kernel compiled clean under -Wall -Wextra for host x86_64 and for aarch64 armv8-a and armv8-a+crc+crypto+dotprod+sve freestanding profiles, and 92 differential cases (lengths 0,1,2,3,7,15,16,17,31,32,33,48,63,64,65,129,257,300,600 with all tail shapes, plus streaming splits at the last block boundary) matched an independent reference congruent modulo 2^130 - 5 with the exit bound h < 6*2^128 respected."
+        }
+      ]
+    },
+    "3z9wopt": {
+      "project_id": "3z9wopt",
+      "display_name": "3z9wopt",
+      "go_module": "github.com/3z9w/3z9wopt",
+      "git_rev": "cbe85de0f06c",
+      "mode": "amd64-only-reference",
+      "first_seen_at": "2026-12-09T11:44:53Z",
+      "last_updated_at": "2026-12-09T11:44:53Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-114453-befc06",
+          "asset_key": "atom:time-counter-read-hw",
+          "asset_id": "time-counter-read-hw",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T11:44:53Z",
+          "summary": "Family func rdtsc() uint64 is a freestanding NOSPLIT leaf that reads a monotonic hardware counter into a uint64; both clustered implementations carry no runtime or OS ABI binding (no runtime wrapper, no clock_gettime call, no GC pointers), so the runtime-ABI skip branch does not apply. amd64 side is the fixed 3-instruction sequence RDTSC; SHLQ $32, DX; ORQ DX, AX assembling EDX:EAX into a 64-bit invariant-TSC count. arm64 side (gvisor test/cmd/test_app/vdso_clock_arm64.s) is the canonical platform-register read idiom: ISB $15 then MRS CNTVCT_EL0, R0, 2 instructions. Distilled as one isa-mapping delta row (new unclaimed letter prefix H, row H01, parent_id C29) instead of a kernel: a counter read has no output to differentially verify beyond the returned value, and the four-layer standard places single instructions or 2-3 fixed equivalent sequences in atoms/isa-mapping.csv. Existing row C29 (RDTSC / RDTSCP, category U) explicitly withholds a general rule until the time-interface contract (frequency, units, serialization) is defined; row H01 confirms exactly that restricted contract: user-space monotonic counter read for interval measurement, tick unit defined by the target side (CNTFRQ_EL0 for CNTVCT), no cross-ISA numeric equivalence, no epoch wall-clock claim. The second cluster member (3z9wopt, hwfreq_amd64.s) is amd64-only and corroborates the same x86 idiom for hardware frequency measurement; it contributes no arm64 side and no constants. git highlights on the gvisor files carry has_revert_warning: two 2020-05 automated rollback entries touch these files, but the surviving head form is the canonical ISB+MRS pattern, so the idiom itself stands; the rollbacks are recorded as caution, not as an anti-pattern of the sequence. No operator and no match_rules are staged: atoms do not register routing."
+        }
+      ]
+    },
+    "sunnynet": {
+      "project_id": "sunnynet",
+      "display_name": "SunnyNet",
+      "go_module": "github.com/qtgolang/SunnyNet",
+      "git_rev": "c17568ae9e0d",
+      "mode": "vendor-copy",
+      "first_seen_at": "2026-12-09T12:18:39Z",
+      "last_updated_at": "2026-12-09T12:18:39Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-121839-f8b83d",
+          "asset_key": "kernel:barrett-reduce-i16",
+          "asset_id": "barrett-reduce-i16",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "param_only",
+          "recorded_at": "2026-12-09T12:18:39Z",
+          "summary": "Cluster barrettreduce family: in-place int16 Barrett reduction of polynomial coefficients after a domain multiply, p[i] = v - t*q with t = floor(v*m / 2^(16+k)) obtained from the truncating high-multiply idiom (amd64 VPMULHW yields the high half of v*m, implicitly >>16, then VPSRAW $10 completes the shift, so k compensates: total shift 16+k = 26 for the canonical triple q=3329, m=20159=0x4EBF, k=10). Both exemplars carry byte-identical avo-generated AVX2 code; the second is a vendored copy adding no independent evidence, so circl is the single mother. Barrett reduction is algorithmically distinct from the already-staged Montgomery reduction (kp_fp_mont_reduce_u64, different arithmetic and different stems), making this a genuine crypto-storage increment. The cluster is amd64-only; the arm64 side is derived: SMULL saves the full 32-bit signed product, SSHR #16+k keeps the floor quotient (arithmetic shift is load-bearing: a logical VUSHR would overstate negative lanes' quotients by one and break the [0, q) result contract), SQXTN narrows the tiny quotient, and integer MLS completes v - t*q per lane. The parameterization is deliberately curve-free: (q, m, k) enter as int32 parameters with documented preconditions (0 < q <= 32767, m in int16 range because the vector path broadcasts m into 16-bit lanes, k in [0,15]; invalid parameters leave p untouched as a fail-safe), so any i16 Barrett usage is covered without binding to a specific modulus; the no-rounding floor idiom is preserved bit-for-bit, which maps every v >= 0 to [0, q) and a negative multiple of q to q itself, exactly as the mother asm does (rounding compensation is forbidden in the contract). Semantics staged as crypto-storage kernel barrett-reduce-i16: scalar no_vectorize tier reproducing the floor semantics as differential oracle, neon default tier processing 8 lanes per iteration with vmull_s16/vmull_high_s16 + vshlq_s32 with a negative lane count (the shift amount is a runtime parameter, and SSHL with negative count performs the identical per-lane arithmetic right shift as constant SSHR) + vqmovn_s32 + vmlsq_s16 (all baseline NEON, constant-time, no data-dependent branches beyond the entry parameter guard). Two barrett_reduce_i16 static-inline primitives with identical semantics are appended to atoms/primitives/crypto_storage_ops.h and its catalog for reuse by future fp2/fp kernels and Go-side skeletons, mirroring the fpfield primitive-plus-kernel pattern. No sve tier: predicated SMULL/shift show no evidence of gain on 256-element polys; adding one requires dual-target clean compile plus 920B ABBA. ISA contribution is csv row Z01 (VPMULHW+VPSRAW+VPMULLW+VPSUBW four-step to SMULL+SSHR+SQXTN+MLS, parent row V17) recording the floor-shift requirement and the plan9 named-table gaps (only scalar SMULL Xd, Xn, Xm is named; vector SMULL, SSHR, SQXTN and integer MLS need WORD encodings verified at gate, matching the sadd T01 precedent). Routing uses the barrettreduce/barrettmod/barrettrdc stem family at priority 120 plus the multiplier magic constants 20159/0x4ebf; the modulus constant 3329/0xd01 is deliberately NOT declared because promoted operator rej-sample-12bit already claims it as its rejection-threshold magic and a dual claim would create routing overlap. Excludes delimit montreduce/montgomery/redc/rdc (Montgomery sibling), modadd/modsub/cmov/cswap (field-op siblings) and rej/reju (sampler sibling); none of those operators' tokens touch the barrett stems, so no promoted operator requires edits."
+        }
+      ]
+    },
+    "aistudio2api": {
+      "project_id": "aistudio2api",
+      "display_name": "AIStudio2API",
+      "go_module": "github.com/Mag1cFall/AIStudio2API",
+      "git_rev": "2fd7e37c20bd",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T12:18:39Z",
+      "last_updated_at": "2026-12-09T12:18:39Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-121839-f8b83d",
+          "asset_key": "kernel:pixel-gray-f64",
+          "asset_id": "pixel-gray-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T12:18:39Z",
+          "summary": "Cluster convertgray family: grayscale 8-bit pixel to RGBA float64 quad expansion, dst[4i+j] = float64(uint32(src[i]) * 257) with all four channels receiving the same value, n = min(len(src), len(dst)/4). The 257 (0x101) factor is the standard 8-bit-to-16-bit full-range expansion (byte 0-255 maps onto 0-65275) applied before an exact f64 conversion; the float quads then feed a generic float row-resampling pipeline, so the kernel is pure generic numeric math with no image-library struct binding (signature is only dst pointer+len and src pointer+len). The amd64 mother runs a per-byte loop MOVBLZX + IMULL $0x101 + VCVTSI2SDL + VBROADCASTSD + VMOVUPD storing 32 bytes per pixel; the arm64 mother mirrors it with MOVBU.P + MULW 257 (constant materialized first, no immediate-multiply form) + SCVTFWD + VDUP + VORR + two VST1.P stores, one byte per iteration (memory-bound shape). Semantics staged as numeric-vector kernel pixel-gray-f64: scalar no_vectorize tier reproducing the per-byte f64 quad write as the differential oracle, neon default tier processing 8 bytes per iteration via the multiply-free expansion (b<<8)+b built from vmovl_u8 + vshll_n_u8(8) + vaddq_u16 (all baseline NEON, no feature macros; chosen because integer vector VMUL has no plan9 named form), then u16-to-u32-to-f32-to-f64 widening exact below 2^24 and vdupq_laneq_f64 broadcast stores. No sve tier: the stream is store-bound (32B out per 1B in) with no predication evidence; adding one requires dual-target clean compile plus 920B ABBA. ISA contribution is csv row L02 (byte x257 full-range expansion: scalar MULW with materialized constant plus vector VUXTL/VUSHLL/VADD multiply-free expansion, parent row V17). Routing is stem-only (no magic constants: 257/0x101 is low-entropy and would hijack base-257 polynomial rolling hashes): convertgray/grayf64/graytof64/grayexpand/graytorgba family at priority 110, with excludes for the sibling channel-copy converter stems (rgba/bgra/nrgba), the color-transform sibling (ycbcr), and different-extraction variants (gray16/grayalpha/cmyk/palette) plus the outer resampling framework (scale/resize). Git history carries one perf-evolution commit introducing the AVX2/NEON imagecodec kernels; no revert warnings."
+        },
+        {
+          "batch_id": "batch-20261209-121839-f8b83d",
+          "asset_key": "kernel:pixel-rgba-f64",
+          "asset_id": "pixel-rgba-f64",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T12:18:39Z",
+          "summary": "Cluster convertrgba family: RGBA 8-bit pixel block to float64 quad conversion with byte order preserved, dst[4i+j] = float64(uint32(src[4i+j]) * 257) for j = 0..3, n = min(len(src), len(dst))/4 pixels. Channel order is copied as-is, so RGBA, BGRA and non-premultiplied NRGBA byte streams share the identical byte computation and only the caller's channel interpretation differs (the same source file ships convertNRGBA as a twin of convertRGBA). The kernel is pure generic numeric math with no image-library struct binding: only dst pointer+len and src pointer+len enter. The amd64 mother pairs VPMOVZXBD (4 bytes to 4 dwords in one instruction) with VPMULLD by the broadcast 257 constant and VCVTDQ2PD direct dword-pair-to-f64-pair conversion in a 2-pixel unrolled loop; the arm64 mother compensates two ISA deltas with named-form workarounds: multi-level VUXTL/VUXTL2 widening replaces the single PMOVZXBD, the (b<<8)+b multiply-free expansion replaces vector MUL (no plan9 named form and no 257 immediate), and u32-to-f64 conversion goes through a lossless f32 intermediate (UCVTF .4S then FCVTL/FCVTL2) because base NEON lacks a direct vector u32/i32-to-f64 convert; both vector converts also lack plan9 named forms and need WORD encodings in hand asm, recorded in csv row L01. Semantics staged as numeric-vector kernel pixel-rgba-f64: scalar no_vectorize tier as differential oracle, neon default tier processing 4 pixels (16 bytes) per iteration through the same widening chain in intrinsics form. No sve tier: store-bound sequential stream with no predication evidence; adding one requires dual-target clean compile plus 920B ABBA. Routing is stem-only at priority 110 (convertrgba/convertnrgba/rgbaf64/rgbatof64/rgbaexpand plus convertbgra family) with excludes for the gray-broadcast sibling (gray), color transforms (ycbcr/cmyk/palette), 16-bit variants (rgba64/nrgba64) and the outer resampling framework (scale/resize/premultiply); the gray sibling staging carries mirrored excludes so the pair is bidirectionally mutually exclusive. Git history carries one perf-evolution commit introducing the AVX2/NEON imagecodec kernels; no revert warnings."
         }
       ]
     }
@@ -6125,6 +6228,285 @@
         "batch-20261209-110439-f5d2a0"
       ],
       "arm64_920b": null
+    },
+    "atom:time-counter-read-hw": {
+      "asset_key": "atom:time-counter-read-hw",
+      "kind": "atom",
+      "id": "time-counter-read-hw",
+      "domain": "timing",
+      "origin_projects": [
+        "gvisor",
+        "3z9wopt"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-114453-befc06"
+      ],
+      "arm64_920b": null
+    },
+    "kernel:barrett-reduce-i16": {
+      "asset_key": "kernel:barrett-reduce-i16",
+      "kind": "kernel",
+      "id": "barrett-reduce-i16",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "circl",
+        "sunnynet"
+      ],
+      "variant_triage": "param_only",
+      "batches": [
+        "batch-20261209-121839-f8b83d"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T12:15:16Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 5.04,
+              "16384": 5.03,
+              "64": 5.03
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.043,
+              "16384": 1.038,
+              "64": 1.033
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 5.01,
+              "16384": 5.05,
+              "64": 5.02
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.038,
+              "16384": 1.034,
+              "64": 1.044
+            }
+          }
+        ]
+      }
+    },
+    "kernel:pixel-gray-f64": {
+      "asset_key": "kernel:pixel-gray-f64",
+      "kind": "kernel",
+      "id": "pixel-gray-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "aistudio2api"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-121839-f8b83d"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T12:18:23Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 150.99,
+              "16384": 2232.56,
+              "64": 16.72
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.997,
+              "16384": 1.005,
+              "64": 1
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 152.05,
+              "16384": 2325.87,
+              "64": 19.78
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.991,
+              "16384": 0.972,
+              "64": 0.844
+            }
+          }
+        ]
+      }
+    },
+    "kernel:pixel-rgba-f64": {
+      "asset_key": "kernel:pixel-rgba-f64",
+      "kind": "kernel",
+      "id": "pixel-rgba-f64",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "aistudio2api"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-121839-f8b83d"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T12:15:16Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 361.68,
+              "16384": 5692.88,
+              "64": 28.56
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.001,
+              "16384": 1,
+              "64": 1.004
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 254.02,
+              "16384": 4018.27,
+              "64": 19.55
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.423,
+              "16384": 1.429,
+              "64": 1.46
+            }
+          }
+        ]
+      }
+    },
+    "kernel:vector-add-int": {
+      "asset_key": "kernel:vector-add-int",
+      "kind": "kernel",
+      "id": "vector-add-int",
+      "domain": "numeric-vector",
+      "origin_projects": [
+        "circl"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "param_only",
+      "batches": [
+        "batch-20261209-121839-f8b83d"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T12:15:16Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 6.39,
+              "16384": 6.43,
+              "64": 6.39
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.002,
+              "16384": 0.991,
+              "64": 1
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 6.38,
+              "16384": 6.38,
+              "64": 6.4
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.001,
+              "16384": 1,
+              "64": 0.993
+            }
+          }
+        ]
+      }
+    },
+    "playbook:barrett-reduce-i16": {
+      "asset_key": "playbook:barrett-reduce-i16",
+      "kind": "playbook",
+      "id": "barrett-reduce-i16",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:pixel-gray-f64": {
+      "asset_key": "playbook:pixel-gray-f64",
+      "kind": "playbook",
+      "id": "pixel-gray-f64",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:pixel-rgba-f64": {
+      "asset_key": "playbook:pixel-rgba-f64",
+      "kind": "playbook",
+      "id": "pixel-rgba-f64",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:vector-add-int": {
+      "asset_key": "playbook:vector-add-int",
+      "kind": "playbook",
+      "id": "vector-add-int",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
     }
   },
   "batches": [
@@ -6650,6 +7032,62 @@
             "gmsm"
           ],
           "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-114453-befc06",
+      "promoted_at": "2026-12-09T11:44:53Z",
+      "item_count": 1,
+      "items": [
+        {
+          "asset_key": "atom:time-counter-read-hw",
+          "action": "added",
+          "projects": [
+            "gvisor",
+            "3z9wopt"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-121839-f8b83d",
+      "promoted_at": "2026-12-09T12:18:39Z",
+      "item_count": 4,
+      "items": [
+        {
+          "asset_key": "kernel:barrett-reduce-i16",
+          "action": "upgraded",
+          "projects": [
+            "circl",
+            "sunnynet"
+          ],
+          "variant_triage": "param_only"
+        },
+        {
+          "asset_key": "kernel:pixel-gray-f64",
+          "action": "added",
+          "projects": [
+            "aistudio2api"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:pixel-rgba-f64",
+          "action": "added",
+          "projects": [
+            "aistudio2api"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:vector-add-int",
+          "action": "added",
+          "projects": [
+            "circl"
+          ],
+          "variant_triage": "param_only"
         }
       ]
     }

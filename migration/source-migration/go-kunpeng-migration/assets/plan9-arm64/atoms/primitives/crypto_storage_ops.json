@@ -227,6 +227,18 @@
       "signature": "void kp_fp_neg_mod_u64(uint64_t *z, const uint64_t *x, const uint64_t *p, int64_t n)",
       "tier": "scalar",
       "guard_page_safe": true
+    },
+    {
+      "name": "kp_barrett_reduce_i16_scalar",
+      "signature": "void kp_barrett_reduce_i16_scalar(int16_t *p, int64_t plen, int32_t q, int32_t m, int32_t k)",
+      "tier": "scalar",
+      "guard_page_safe": true
+    },
+    {
+      "name": "kp_barrett_reduce_i16_neon",
+      "signature": "void kp_barrett_reduce_i16_neon(int16_t *p, int64_t plen, int32_t q, int32_t m, int32_t k)",
+      "tier": "neon",
+      "guard_page_safe": true
     }
   ]
 }

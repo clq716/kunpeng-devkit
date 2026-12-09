@@ -623,4 +623,54 @@ static inline void kp_fp_neg_mod_u64(uint64_t *z, const uint64_t *x, const uint6
 }
 
 
+
+/* ---- In-place int16 Barrett reduction, constants parameterized (q, m, k),
+ * faithful to the source asm truncating high-multiply idiom (no rounding
+ * compensation): t = floor(v * m / 2^(16+k)) via signed high-multiply and
+ * arithmetic shift, p[i] = v - t*q; v >= 0 lands in [0, q) whenever the
+ * (q, m, k) triple satisfies floor(v*m / 2^(16+k)) = floor(v/q) on the
+ * caller's value range (canonical lattice triple q=3329, m=20159, k=10);
+ * a negative multiple of q maps to q, mirroring the mother asm. Invalid
+ * parameters leave p untouched. ---- */
+static inline void kp_barrett_reduce_i16_scalar(int16_t *p, int64_t plen, int32_t q, int32_t m, int32_t k) {
+    if (q <= 0 || q > 32767 || m < -32768 || m > 32767 || k < 0 || k > 15) {
+        return;
+    }
+    const int32_t shift = 16 + k;
+    for (int64_t i = 0; i < plen; i++) {
+        int32_t v = p[i];
+        int32_t t = (v * m) >> shift;
+        p[i] = (int16_t)(v - t * q);
+    }
+}
+
+#if defined(__ARM_NEON)
+static inline void kp_barrett_reduce_i16_neon(int16_t *p, int64_t plen, int32_t q, int32_t m, int32_t k) {
+    if (q <= 0 || q > 32767 || m < -32768 || m > 32767 || k < 0 || k > 15) {
+        return;
+    }
+    const int32_t shift = 16 + k;
+    /* k is a runtime parameter: SSHL with a negative lane count performs the
+     * same per-lane arithmetic right shift as SSHR with a constant immediate. */
+    const int32x4_t negshift = vdupq_n_s32(-shift);
+    const int16x8_t qv = vdupq_n_s16((int16_t)q);
+    const int16x8_t mv = vdupq_n_s16((int16_t)m);
+    int64_t i = 0;
+    for (; i + 8 <= plen; i += 8) {
+        int16x8_t v = vld1q_s16(p + i);
+        int32x4_t lo = vmull_s16(vget_low_s16(v), vget_low_s16(mv));
+        int32x4_t hi = vmull_high_s16(v, mv);
+        lo = vshlq_s32(lo, negshift);
+        hi = vshlq_s32(hi, negshift);
+        int16x8_t t = vcombine_s16(vqmovn_s32(lo), vqmovn_s32(hi));
+        vst1q_s16(p + i, vmlsq_s16(v, t, qv));
+    }
+    for (; i < plen; i++) {
+        int32_t v = p[i];
+        int32_t t = (v * m) >> shift;
+        p[i] = (int16_t)(v - t * q);
+    }
+}
+#endif
+
 #endif

@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "pixel-gray-f64",
+  "aliases": [],
+  "title": "Grayscale 8-bit pixel to RGBA float64 quad expansion: v = f64(src[i] * 257), dst[4i..4i+3] = v, n = min(len(src), len(dst)/4), the 0x101 factor maps 8-bit channels onto the full [0, 65535] RGBA64 range before the exact f64 conversion",
+  "domain": "numeric-vector",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/pixel-gray-f64",
+  "playbook_ref": "optimizations/playbooks/pixel-gray-f64.md",
+  "semantic_contract": {
+    "operation": "u8-to-f64-pixel-expand-broadcast",
+    "element_bits": 64,
+    "element_type": "float64",
+    "access": "contiguous",
+    "bounds": "shorter-of-src-and-dst-quarters",
+    "alias": "disjoint",
+    "effects": "output-writes",
+    "result": "only-first-4n-dst-elements-written"
+  },
+  "go_sig": "func PixelGrayF64(dst []float64, src []byte)",
+  "match_rules": {
+    "name_tokens": [
+      "convertgray",
+      "grayf64",
+      "graytof64",
+      "grayexpand",
+      "graytorgba",
+      "grayrgba",
+      "grayconvert",
+      "gray8f64"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [],
+    "magic_constants": {},
+    "magic_constant_substrings": [],
+    "exclude_name_tokens": [
+      "bgra",
+      "cmyk",
+      "gray16",
+      "grayalpha",
+      "nrgba",
+      "palette",
+      "resize",
+      "ycbcr"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n=0-writes-nothing",
+      "n=1-single-pixel-four-identical-doubles",
+      "byte-0-maps-to-zero",
+      "byte-255-maps-to-65275",
+      "dlen-not-multiple-of-4-truncates-to-min",
+      "slen-shorter-than-dlen-quarters",
+      "dlen-shorter-than-4-slen",
+      "unaligned-1B-src",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": 0
+  },
+  "uses_atoms": []
+}

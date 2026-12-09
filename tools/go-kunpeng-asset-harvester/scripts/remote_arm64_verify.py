@@ -196,7 +196,7 @@ def _gen_kernel_verify_go_func(
             elif ptype == "int8":
                 setup.append(f"{vname} := int8(({seed_expr}*17 + {idx}) % 120)")
                 args.append(vname)
-            elif ptype in ("uint16", "uint32", "uint64", "int", "int64"):
+            elif ptype in ("uint16", "uint32", "int32", "uint64", "int", "int64"):
                 if not has_slice:
                     setup.append(f"{vname} := {ptype}(0); if {n_expr} > 0 {{ {vname} = {ptype}(uint64(1) << (uint({n_expr}) % 63)) | {ptype}({seed_expr}) }}")
                 else:

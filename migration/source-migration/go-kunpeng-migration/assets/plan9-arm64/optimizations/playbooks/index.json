@@ -4,6 +4,40 @@
   "playbooks": [
     {
       "schema_version": 1,
+      "id": "barrett-reduce-i16",
+      "file": "barrett-reduce-i16.md",
+      "traits": [
+        "barrett-modular-reduction",
+        "parameterized-constants",
+        "int16-lane-wise-simd",
+        "constant-time",
+        "in-place",
+        "guard-page-safe",
+        "lattice-pke"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "barrettreduce",
+          "barrettreduction",
+          "reducebarrett",
+          "barrettmod"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "bigint-add-carry",
       "file": "bigint-add-carry.md",
       "traits": [
@@ -1359,6 +1393,67 @@
     },
     {
       "schema_version": 1,
+      "id": "pixel-gray-f64",
+      "file": "pixel-gray-f64.md",
+      "traits": [
+        "u8-to-f64-widening",
+        "pixel-format-expansion",
+        "broadcast-store",
+        "int16-fullrange-scale-257",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "convertgray",
+          "grayf64",
+          "graytof64",
+          "grayexpand"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "pixel-rgba-f64",
+      "file": "pixel-rgba-f64.md",
+      "traits": [
+        "u8x4-to-f64x4-widening",
+        "pixel-format-expansion",
+        "byte-order-preserving",
+        "int16-fullrange-scale-257",
+        "f32-intermediate-convert",
+        "guard-page-safe"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "convertrgba",
+          "convertnrgba",
+          "rgbaf64",
+          "rgbatof64"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "poly1305-mac-update",
       "file": "poly1305-mac-update.md",
       "traits": [
@@ -1466,6 +1561,39 @@
           "scalar",
           "neon",
           "sve"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "vector-add-int",
+      "file": "vector-add-int.md",
+      "traits": [
+        "elementwise-wraparound-add",
+        "parameterized-element-width",
+        "int16-lane-wise-simd",
+        "uint32-lane-wise-simd",
+        "guard-page-safe",
+        "lattice-pke-poly"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "addi16",
+          "i16add",
+          "addu32",
+          "u32add",
+          "polyadd",
+          "addpoly"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar",
+          "neon"
         ]
       }
     },

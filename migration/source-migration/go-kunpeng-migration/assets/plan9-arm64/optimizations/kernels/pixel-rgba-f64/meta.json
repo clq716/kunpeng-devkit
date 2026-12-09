@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "pixel-rgba-f64",
+  "operator_id": "pixel-rgba-f64",
+  "go_sig": "func PixelRGBAF64(dst []float64, src []byte)",
+  "default_tier": "neon",
+  "default_tier_order": [
+    "scalar",
+    "neon"
+  ],
+  "tiers": {
+    "scalar": {
+      "src": "scalar.c",
+      "march": "armv8-a",
+      "requires": [],
+      "no_vectorize": true
+    },
+    "neon": {
+      "src": "neon.c",
+      "march": "armv8-a+simd",
+      "requires": []
+    }
+  },
+  "uses_atoms": [],
+  "anti_patterns": [
+    "do-not-permute-channels-the-copy-is-byte-order-preserving-rgba-bgra-nrgba-share-the-kernel",
+    "do-not-scale-by-256-or-255-the-expand-factor-must-be-257",
+    "do-not-convert-via-f32-for-values-above-2-power-24-the-u32-f32-f64-chain-is-only-exact-below-2-power-24-byte-expand-is-always-below-65536",
+    "do-not-write-more-than-16n-doubles-per-4-pixel-blocks",
+    "do-not-hardcode-stdlib-pixel-struct-layouts-only-ptr-and-len-enter-the-kernel"
+  ],
+  "compiler": "c2plan9"
+}
