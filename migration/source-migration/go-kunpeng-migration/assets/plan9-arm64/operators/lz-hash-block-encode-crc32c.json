@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "lz-hash-block-encode-crc32c",
+  "aliases": [
+    "lz77-crc32c-hash"
+  ],
+  "title": "lz-hash-encode with CRC32C position hash",
+  "domain": "compression",
+  "family": "skeleton",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/skeletons/lz-hash-block-encode-crc32c",
+  "playbook_ref": "optimizations/playbooks/lz77-hash-matcher.md",
+  "semantic_contract": {
+    "operation": "lz-hash-block-encode",
+    "traits": [
+      "lz-hash-encode",
+      "rolling-hash",
+      "crc32c-hash",
+      "u32-table-width"
+    ]
+  },
+  "go_sig": null,
+  "match_rules": {
+    "name_tokens": [
+      "lz77",
+      "matchfind",
+      "hashmatch",
+      "encodeblock"
+    ],
+    "isa_tags_any": [
+      "CRC32"
+    ],
+    "exclude_name_tokens": [
+      "ieee"
+    ],
+    "priority": 90
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "len=0",
+      "unaligned-1B",
+      "guard-page-4KB",
+      "slack-vs-exact",
+      "hash-collision-run"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": [
+    "atoms/primitives/match_ops.h",
+    "atoms/primitives/hash_ops.h"
+  ]
+}
