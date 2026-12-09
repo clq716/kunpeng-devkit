@@ -1359,6 +1359,66 @@
     },
     {
       "schema_version": 1,
+      "id": "poly1305-mac-update",
+      "file": "poly1305-mac-update.md",
+      "traits": [
+        "polynomial-mac-over-2^130-5",
+        "streaming-state-update",
+        "crandall-partial-reduction",
+        "clamped-key-invariant",
+        "constant-time-masked-carries",
+        "caller-owned-buffering-discipline"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [
+        "atoms/primitives/bitbuf_ops.h",
+        "atoms/primitives/crypto_storage_ops.h"
+      ],
+      "match_rules": {
+        "name_tokens": [
+          "poly1305update",
+          "poly1305.update",
+          "poly1305updategeneric",
+          "poly1305.updategeneric",
+          "poly1305macupdate"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "rej-sample-12bit",
+      "file": "rej-sample-12bit.md",
+      "traits": [
+        "rejection-uniform-sampling",
+        "packed-12bit-field-extraction",
+        "dual-stop-condition-loop",
+        "u16-coefficient-output-ptr-len-parameterized",
+        "24-byte-straight-line-block",
+        "public-input-only-not-constant-time"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "rejuniform",
+          "rejectuniform",
+          "rejsample",
+          "rejectionsample"
+        ],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "simd-parser-scanner",
       "file": "simd-parser-scanner.md",
       "traits": [

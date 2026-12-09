@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "id": "rej-sample-12bit",
+  "aliases": [],
+  "title": "Rejection-uniform sampling of polynomial coefficients in [0, q) from a uniform byte stream: packed little-endian 12-bit fields are read 3 bytes at a time (low candidate = LE16@0 masked to 12 bits, high candidate = LE16@1 shifted right 4), each candidate is rejected when it is not below the unsigned threshold q (canonical instance q = 3329 on a 12-bit stream), accepted candidates are appended as uint16 into a caller-owned array at a caller-supplied write position, and the accepted count is returned; two stop conditions (input groups exhausted, output full) are checked around every store and a 24-byte straight-line block decodes all 16 candidates once capacity for the whole block is pre-checked",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/rej-sample-12bit",
+  "playbook_ref": "optimizations/playbooks/rej-sample-12bit.md",
+  "semantic_contract": {
+    "operation": "rej-sample-12bit",
+    "element_bits": 16,
+    "access": "contiguous",
+    "bounds": "reads-3-times-floor-buflen-div-3-writes-at-most-outlen-minus-start",
+    "alias": "disjoint",
+    "effects": "output-writes",
+    "constant_time": false,
+    "result": "accepted-count-appended-preserved-order-no-holes"
+  },
+  "go_sig": "func RejSample12Bit(out []uint16, start int, buf []byte, q uint16) int",
+  "match_rules": {
+    "name_tokens": [
+      "rejuniform",
+      "rejectuniform",
+      "rejuniformamd64",
+      "rejuniformarm64",
+      "rejuniformgeneric",
+      "rejsample",
+      "rejectionsample",
+      "rej_uniform"
+    ],
+    "require_all_tokens": [],
+    "regex_any": [],
+    "magic_constants": {
+      "3329": "modq12-rejection-threshold",
+      "0xd01": "modq12-rejection-threshold"
+    },
+    "magic_constant_substrings": [
+      "modq12-rejection"
+    ],
+    "exclude_name_tokens": [
+      "rejeta",
+      "cbd",
+      "ntt",
+      "byteencode",
+      "bytedecode",
+      "encodeu",
+      "decodeu",
+      "compress",
+      "decompress"
+    ],
+    "priority": 118
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "buflen-0-returns-0-writes-nothing",
+      "start-equals-outlen-returns-0",
+      "start-greater-than-outlen-or-negative-clamped-to-0",
+      "buflen-not-multiple-of-3-tail-bytes-dropped-no-read-past-3-floor-buflen-div-3",
+      "all-candidates-at-or-above-q-returns-0-writes-nothing",
+      "all-bytes-zero-accepts-every-candidate-up-to-capacity",
+      "candidate-equals-q-minus-1-accepted-candidate-equals-q-rejected",
+      "q-0-accepts-nothing",
+      "q-greater-4095-accepts-every-12-bit-field",
+      "output-fills-after-first-candidate-of-group-second-candidate-skipped",
+      "output-fills-before-input-exhausted-input-not-fully-consumed",
+      "buflen-24-with-room-for-16-fast-path-selected",
+      "buflen-24-start-at-outlen-minus-16-block-boundary-exact",
+      "buflen-24-start-above-outlen-minus-16-falls-back-to-checked-loop-identical-result",
+      "out-aliases-buf-out-of-contract",
+      "unaligned-1B",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

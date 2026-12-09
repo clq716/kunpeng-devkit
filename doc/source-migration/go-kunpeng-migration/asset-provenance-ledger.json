@@ -2,7 +2,7 @@
   "schema_version": 1,
   "target_skill": "go-kunpeng-migration",
   "created_at": "2026-12-08T09:57:40Z",
-  "updated_at": "2026-12-09T10:36:42Z",
+  "updated_at": "2026-12-09T11:04:39Z",
   "last_920b_audit": {
     "verified_at": "2026-12-08T11:55:36Z",
     "arch": "arm64",
@@ -626,7 +626,7 @@
       "git_rev": "89d7ddf79264",
       "mode": "dual-arch-diff",
       "first_seen_at": "2026-12-09T08:33:19Z",
-      "last_updated_at": "2026-12-09T10:36:42Z",
+      "last_updated_at": "2026-12-09T11:04:39Z",
       "contributions": [
         {
           "batch_id": "batch-20261209-083319-d37a8b",
@@ -707,6 +707,16 @@
           "variant_triage": "single_source",
           "recorded_at": "2026-12-09T10:36:42Z",
           "summary": "Cluster gfp2squareu family: constant-time unary GF(p^2) square scaled by the quadratic extension generator u with u^2 = -2, i.e. c = a^2 * u over GF(p)[u]/(u^2 + 2) for an element a = (ax, ay) stored as two consecutive n-limb little-endian coordinates (x = u^1 part, y = u^0 part), giving c.x = ay^2 - 2*ax^2 mod p and c.y = -4*ax*ay mod p. Confirmed against all three sources: the upstream doc comment states SquareU: (xu+y)^2*u = (y^2 - 2*x^2)u - 4xy; the pure-Go fallback realizes it as gfpAdd(x, ax, ay), gfpDouble(t, ax), gfpSub(t, ay, t), gfpMul(x, x, t), gfpMul(t, ax, ay), gfpAdd(x, x, t), gfpDouble(t, t), gfpDouble(t, t), gfpNeg(t, t); the amd64 assembly drives the same shape with XMM-loaded coordinate banks spilled to named frame slots, two gfpMulInternal sites, a gfpMulBy2Inline2 + gfpMulBy2Inline double-double tail and a subtract-from-zero negate, and the arm64 assembly mirrors it with pointer-parameterized bank macros and an immediate-zero minuend for the negate. This is a distinct semantic from the plain square (the parallel sibling that computes a^2 with the same two products but the opposite coordinate assignment: 2*ax*ay in x and ay^2 - 2*ax^2 in y), and from the registered fp2-mul-u (unary a * u, coordinate pass-through, no base-field product) and fp2-mulab-u (binary a * b * u, three base-field products); per the four-way triage this cluster is staged as an independent sibling kernel, not a perf_tier_upgrade, and the fp2-mulab-u manifest already reserved this routing handoff by listing gfp2SquareU as unrouted with the note that a square-times-u variant is a distinct future operator. Staged as kernel fp2-square-u composing only existing primitives (per base-field product kp_fp_mul_wide_u64 + kp_fp_mont_reduce_u64 + kp_fp_reduce_chain_u64, kp_fp_modadd_2p_u64/kp_fp_modsub_2p_u64 for the semi-reduced Karatsuba-style operands, kp_fp_add_chain_u64 for the literal 2*p correction constant, and kp_fp_moddouble_u64 + kp_fp_neg_mod_u64 for the -4 cross term); atoms/primitives copies carry zero additions this cluster. Requires an odd modulus with top-limb slack 4*p <= 2^(64n), p0inv = -p[0]^-1 mod 2^64, and a caller-owned 8n-limb scratch; Montgomery-domain consistent (aR in gives (a^2*u)*R out) matching how the source project keeps every field element Montgomery-encoded. The isa-mapping contribution is empty (header-only): every idiom in this assembly is already mapped, the zero-minuend negate chain (T03), the carry-aware modular double (T04) and its m-fold repetition (U02), the adjacent global-constant pair load (T05) and the XMM spill strategy (T06). Upstream git history in this cluster carries 4 arm64 bugfix commits (store-slot and complete-formula fixes, 2023-07) and 1 register-move reduction pass; both signals are distilled into the kernel anti_patterns and the playbook."
+        },
+        {
+          "batch_id": "batch-20261209-110439-f5d2a0",
+          "asset_key": "kernel:rej-sample-12bit",
+          "asset_id": "rej-sample-12bit",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T11:04:39Z",
+          "summary": "Cluster rejuniform family: rejection-uniform sampling of field coefficients in [0, q) from a uniform byte stream, the standard lattice-expansion inner loop. Confirmed from all three sources in the exemplar: the pure-Go fallback walks the byte stream in 3-byte groups, decodes two little-endian 12-bit candidates per group (d1 = LE16@i masked to 12 bits, d2 = LE16@(i+1) shifted right 4, the two candidates sharing the middle byte), accepts each candidate only when it is strictly below the modulus q (canonical instance 3329 on a 12-bit stream), appends accepted candidates in order into a coefficient array starting at index j and returns the accepted count, re-checking the output capacity between the two candidates of one group; the amd64 asm mirrors this with an entry pre-check of both stop dimensions (output full, exact 24-byte input length fast path with block capacity eligibility j <= 240), a checked loop with CMPQ candidate, $3329 / JAE reject, MOVW scaled stores at 0(DI)(SI*2) and INCQ, and a straight-line 8-group block decoding 16 candidates through MOVL 4-byte windows split with ANDQ $0xFFF and SHRQ $12; the arm64 asm mirrors it with BGE/BHS branch forms, a UBFX ladder over 64-bit windows, an EXTR splice for the field crossing the 64-bit boundary, non-zero-lsb UBFX continuation reads on the next window, and a STORE_REJ_COEFF macro for the conditional 16-bit store. The output side is abstracted per the outer_codec_or_struct rule: the source writes into a private ring-coefficient struct element, so the kernel takes (out []uint16, outlen, start) and returns the accepted count, never embedding the private layout. The threshold q enters as a uint16 parameter, so the kernel is a generic byte-stream rejection sampler parameterized in the modulus while keeping the 12-bit field layout of the mother (other field widths such as 4-bit eta-range samplers or binomial samplers are different extraction kernels, not parameter tweaks). Zero new primitives: the kernel needs only <stdint.h>. Upstream git history carries hazard_count=4 and has_revert_warning=true, all distilled into kernel anti_patterns and isa-mapping rows G01/G02: (1) an FEAT_RDM instruction (SQRDMLAH) in a sibling kernel trapped SIGILL on ARMv8.0 cores (Cortex-A53/A57/A72/A73 class single-board and cloud parts) until runtime dispatch was added, so any vector sibling must gate extensions at runtime; (2) a hand-encoded literal-WORD NEON opcode typo (wrong VADDV encoding) consumed one fix commit and then a full rollback, and the rolled-back rewrite of the encode path was never re-landed, so the rollback route must not be re-walked; (3) doubling candidates-per-iteration in a decode kernel left the loop trip count at 32 where 16 was required, a shipping bug fixed by rescaling the iteration count together with the shape change; (4) a VDUP into a live NEON register required reallocation to V26 to fix a register conflict. match_rules are mutually exclusive in both directions: this cluster claims exactly the rej-uniform word stems (rejuniform, rejectuniform, rejsample, rejectionsample and the arch-suffixed spellings) with the modulus 3329 / 0xd01 declared as a routing magic constant, and excludes the eta-range sampler stems (rejeta), binomial sampler stems (cbd), packing siblings (byteencode, bytedecode, encodeu, decodeu) and the compress/decompress transform family; a full-corpus index scan shows no other cluster and no existing operator carries any rej stem, and no existing operator declares 3329, so no existing operator loses a symbol."
         }
       ]
     },
@@ -821,7 +831,7 @@
       "git_rev": "26d941ecd30e",
       "mode": "dual-arch-diff",
       "first_seen_at": "2026-12-09T10:16:10Z",
-      "last_updated_at": "2026-12-09T10:16:10Z",
+      "last_updated_at": "2026-12-09T11:04:39Z",
       "contributions": [
         {
           "batch_id": "batch-20261209-101609-9a6a87",
@@ -832,6 +842,58 @@
           "variant_triage": "single_source",
           "recorded_at": "2026-12-09T10:16:10Z",
           "summary": "Family func Full() is a zero-arg, zero-result full memory barrier for ordinary shared memory (upstream added the package for virtio queue ordering, commit 5927042a, 2024-10-27). The bundle go_sig suggesting a closure factory (Full() func LoadUint16(ptr *uint16) uint16) is a clustering artifact: the package declares Full() and LoadUint16(ptr *uint16) uint16 as separate package-level functions, and the asm is a bare NOSPLIT stub with no closure context, no funcval allocation and no runtime ABI binding, so the runtime-ABI skip branch does not apply. amd64 side is a single MFENCE closing the one ordering gap x86 TSO leaves (store-load); arm64 side is a single DMB $0xb, which is ISH (inner-shareable full barrier); the upstream comment mislabels $0xb as ISHLD. Distilled as one isa-mapping delta row (new unclaimed letter prefix O, row O01, parent_id C26) instead of a kernel: a fence has no outputs to differentially verify, and the four-layer standard requires runnable differential verification for kernels, so the ordering semantics live in the row conditions and manifest anti_patterns, mirroring the sibling atom asset mem-fence-read-acquire (row N01, inverse load-side acquire idiom: amd64 empty RET stub versus arm64 DMB ISHLD). Existing row C26 (MFENCE/LFENCE/SFENCE, category U) is left untouched and stays the gate for device memory, persistence, outer-shareable and speculative-execution contracts; row O01 confirms only the restricted case of MFENCE over ordinary cacheable inner-shareable memory. No operator and no match_rules are staged: atoms do not register routing, which also avoids the bare-word stem Full mis-routing hazard (FulfillOrder, fullBuffer, fullName)."
+        },
+        {
+          "batch_id": "batch-20261209-110439-f5d2a0",
+          "asset_key": "atom:mem-fence-store",
+          "asset_id": "mem-fence-store",
+          "asset_kind": "atom",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T11:04:39Z",
+          "summary": "Family func Write() is a zero-arg, zero-result store-store (release-side) memory fence; the bundle go_sig \"func Write() func Read()\" is a clustering artifact: the package declares Write() and Read() as separate package-level functions, and the asm is a bare NOSPLIT stub with no closure context and no runtime ABI binding (same artifact already noted by sibling asset mem-fence-full). Upstream added the internal/barrier package for virtio queue ordering (2024-10-27, no revert warnings, no perf-evolution signals). amd64 side is an empty NOSPLIT RET-only body relying on x86 TSO: plain stores are never reordered with other stores, and the assembly call boundary acts as the compiler fence; arm64 side is one instruction, DMB $0xa (ISHST, inner-shareable store-store barrier), with the upstream comment correctly labeled this time. Distilled as a single isa-mapping delta row (unclaimed letter prefix A, row A01, parent_id C26) instead of a kernel: a fence has no outputs to differentially verify and the four-layer standard requires runnable differential verification for kernels, so the ordering semantics live in the row conditions and manifest anti_patterns, completing the fence triad alongside mem-fence-read-acquire (N01, load-load acquire via amd64 empty stub versus DMB ISHLD) and mem-fence-full (O01, MFENCE versus DMB ISH). No existing row covers this idiom: N01 explicitly excludes the store side, O01 explicitly states the amd64 empty-stub form does not apply to the full barrier, and C26 keeps MFENCE/LFENCE/SFENCE as category U with DMB $0xa only a research candidate. No operator and no match_rules are staged: atoms do not register routing, which also avoids the bare-word stem Write mis-routing hazard (WriteHeader, writeBuffer). The generic fallback uses a sequentially consistent sync/atomic read-modify-write as the semantic reference implementation."
+        }
+      ]
+    },
+    "psiphon-tunnel-core": {
+      "project_id": "psiphon-tunnel-core",
+      "display_name": "psiphon-tunnel-core",
+      "go_module": "github.com/Psiphon-Labs/psiphon-tunnel-core",
+      "git_rev": "bdec6f5b0311",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T11:04:39Z",
+      "last_updated_at": "2026-12-09T11:04:39Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-110439-f5d2a0",
+          "asset_key": "kernel:poly1305-mac-update",
+          "asset_id": "poly1305-mac-update",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T11:04:39Z",
+          "summary": "Cluster update-a9e8b59f family: streaming block update of a 130-bit polynomial message authentication code over the prime 2^130 - 5, amd64-only in both exemplars (arm64_snippets empty, primary bucket missing-operator). Both exemplars carry byte-identical amd64 update kernels and byte-identical pure-Go fallbacks: the vendored copy inside one exemplar is a pristine import of the same upstream package version as the other, so per the four-way triage this is one shared hot kernel, not a param_only split and not a perf_tier_upgrade. The amd64 kernel keeps a 3-limb accumulator h and a 2-limb clamped key r inside the caller state struct and only touches the first 40 bytes of that struct: h at offsets 0/8/16, r at offsets 24/32; the trailing pad/s limbs and the caller's byte buffer are outer-codec state the kernel never reads. The triage label outer_codec_or_struct therefore reduces to a state-pointer convention: the kernel contract is a caller-owned 5-limb uint64 block [h0,h1,h2,r0,r1] with the clamp applied at initialization by the caller, so no project struct name, field name or offsetof enters the payload and the go_sig is restated from func update(state *macState, msg []byte) to func Poly1305Update(state *[5]uint64, msg []byte). Semantics preserved from the assembly and the generic Go source: each full 16-byte block adds m + 2^128 then multiplies by r with a partial Crandall reduction 2^130 = 5 (mod 2^130 - 5); a trailing partial block is zero-padded with a single 0x01 terminator at position len%16 and is final-only (the caller buffers intermediate incomplete chunks, the usual Write/Sum split); the exit state stays partially reduced below 6*2^128 so repeated calls stream safely and every h*r product high half stays below 2^64 under the r < 2^61 clamp. Staged as scalar kernel poly1305-mac-update composing only existing primitives (kp_load_le64 for little-endian block loads, kp_u64_mul_wide for the portable 64x64 to 128-bit schoolbook products); atoms/primitives copies are byte-for-byte duplicates of the current target-library version and merge as no-ops, and the isa-mapping delta is header-only because every idiom in the assembly (MULQ/IMULQ limb multiplies, ADCQ carry chains, the SHLQ/SHRQ 4x-shift-plus-shift-back Crandall add-back) is already covered by existing S/T-series rows. A NEON 5x32-limb multiplier tier is deliberately not staged: no arm64 exemplar exists in this cluster and hand-porting a vector Poly1305 without real-machine differential and ABBA data would violate the tier-upgrade discipline, so it is recorded in the kernel anti_patterns as future work. Own verification before staging: the kernel compiled clean under -Wall -Wextra for host x86_64 and for aarch64 armv8-a and armv8-a+crc+crypto+dotprod+sve freestanding profiles, and 92 differential cases (lengths 0,1,2,3,7,15,16,17,31,32,33,48,63,64,65,129,257,300,600 with all tail shapes, plus streaming splits at the last block boundary) matched an independent reference congruent modulo 2^130 - 5 with the exit bound h < 6*2^128 respected."
+        }
+      ]
+    },
+    "channelterm": {
+      "project_id": "channelterm",
+      "display_name": "ChannelTerm",
+      "go_module": "github.com/akira-init1/ChannelTerm",
+      "git_rev": "e1de51173eeb",
+      "mode": "dual-arch-diff",
+      "first_seen_at": "2026-12-09T11:04:39Z",
+      "last_updated_at": "2026-12-09T11:04:39Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-110439-f5d2a0",
+          "asset_key": "kernel:poly1305-mac-update",
+          "asset_id": "poly1305-mac-update",
+          "asset_kind": "kernel",
+          "action": "upgraded",
+          "variant_triage": "outer_codec_or_struct",
+          "recorded_at": "2026-12-09T11:04:39Z",
+          "summary": "Cluster update-a9e8b59f family: streaming block update of a 130-bit polynomial message authentication code over the prime 2^130 - 5, amd64-only in both exemplars (arm64_snippets empty, primary bucket missing-operator). Both exemplars carry byte-identical amd64 update kernels and byte-identical pure-Go fallbacks: the vendored copy inside one exemplar is a pristine import of the same upstream package version as the other, so per the four-way triage this is one shared hot kernel, not a param_only split and not a perf_tier_upgrade. The amd64 kernel keeps a 3-limb accumulator h and a 2-limb clamped key r inside the caller state struct and only touches the first 40 bytes of that struct: h at offsets 0/8/16, r at offsets 24/32; the trailing pad/s limbs and the caller's byte buffer are outer-codec state the kernel never reads. The triage label outer_codec_or_struct therefore reduces to a state-pointer convention: the kernel contract is a caller-owned 5-limb uint64 block [h0,h1,h2,r0,r1] with the clamp applied at initialization by the caller, so no project struct name, field name or offsetof enters the payload and the go_sig is restated from func update(state *macState, msg []byte) to func Poly1305Update(state *[5]uint64, msg []byte). Semantics preserved from the assembly and the generic Go source: each full 16-byte block adds m + 2^128 then multiplies by r with a partial Crandall reduction 2^130 = 5 (mod 2^130 - 5); a trailing partial block is zero-padded with a single 0x01 terminator at position len%16 and is final-only (the caller buffers intermediate incomplete chunks, the usual Write/Sum split); the exit state stays partially reduced below 6*2^128 so repeated calls stream safely and every h*r product high half stays below 2^64 under the r < 2^61 clamp. Staged as scalar kernel poly1305-mac-update composing only existing primitives (kp_load_le64 for little-endian block loads, kp_u64_mul_wide for the portable 64x64 to 128-bit schoolbook products); atoms/primitives copies are byte-for-byte duplicates of the current target-library version and merge as no-ops, and the isa-mapping delta is header-only because every idiom in the assembly (MULQ/IMULQ limb multiplies, ADCQ carry chains, the SHLQ/SHRQ 4x-shift-plus-shift-back Crandall add-back) is already covered by existing S/T-series rows. A NEON 5x32-limb multiplier tier is deliberately not staged: no arm64 exemplar exists in this cluster and hand-porting a vector Poly1305 without real-machine differential and ABBA data would violate the tier-upgrade discipline, so it is recorded in the kernel anti_patterns as future work. Own verification before staging: the kernel compiled clean under -Wall -Wextra for host x86_64 and for aarch64 armv8-a and armv8-a+crc+crypto+dotprod+sve freestanding profiles, and 92 differential cases (lengths 0,1,2,3,7,15,16,17,31,32,33,48,63,64,65,129,257,300,600 with all tail shapes, plus streaming splits at the last block boundary) matched an independent reference congruent modulo 2^130 - 5 with the exit bound h < 6*2^128 respected."
         }
       ]
     }
@@ -5943,6 +6005,126 @@
       "variant_triage": "baseline",
       "batches": [],
       "arm64_920b": null
+    },
+    "kernel:poly1305-mac-update": {
+      "asset_key": "kernel:poly1305-mac-update",
+      "kind": "kernel",
+      "id": "poly1305-mac-update",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "psiphon-tunnel-core",
+        "channelterm"
+      ],
+      "variant_triage": "outer_codec_or_struct",
+      "batches": [
+        "batch-20261209-110439-f5d2a0"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T11:04:24Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 401.75,
+              "16384": 6380.7,
+              "64": 28.31
+            },
+            "speedup_vs_scalar": {
+              "1024": 1,
+              "16384": 1.002,
+              "64": 0.999
+            }
+          }
+        ]
+      }
+    },
+    "kernel:rej-sample-12bit": {
+      "asset_key": "kernel:rej-sample-12bit",
+      "kind": "kernel",
+      "id": "rej-sample-12bit",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [
+        "gmsm"
+      ],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-110439-f5d2a0"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T11:04:24Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 6.04,
+              "16384": 6,
+              "64": 6.03
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.995,
+              "16384": 1.007,
+              "64": 1.001
+            }
+          }
+        ]
+      }
+    },
+    "playbook:poly1305-mac-update": {
+      "asset_key": "playbook:poly1305-mac-update",
+      "kind": "playbook",
+      "id": "poly1305-mac-update",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:rej-sample-12bit": {
+      "asset_key": "playbook:rej-sample-12bit",
+      "kind": "playbook",
+      "id": "rej-sample-12bit",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "atom:mem-fence-store": {
+      "asset_key": "atom:mem-fence-store",
+      "kind": "atom",
+      "id": "mem-fence-store",
+      "domain": "sync",
+      "origin_projects": [
+        "go-fuse"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-110439-f5d2a0"
+      ],
+      "arm64_920b": null
     }
   },
   "batches": [
@@ -6431,6 +6613,38 @@
         },
         {
           "asset_key": "kernel:fp2-square-u",
+          "action": "upgraded",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "single_source"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-110439-f5d2a0",
+      "promoted_at": "2026-12-09T11:04:39Z",
+      "item_count": 3,
+      "items": [
+        {
+          "asset_key": "atom:mem-fence-store",
+          "action": "added",
+          "projects": [
+            "go-fuse"
+          ],
+          "variant_triage": "single_source"
+        },
+        {
+          "asset_key": "kernel:poly1305-mac-update",
+          "action": "upgraded",
+          "projects": [
+            "psiphon-tunnel-core",
+            "channelterm"
+          ],
+          "variant_triage": "outer_codec_or_struct"
+        },
+        {
+          "asset_key": "kernel:rej-sample-12bit",
           "action": "upgraded",
           "projects": [
             "gmsm"

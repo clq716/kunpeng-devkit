@@ -200,7 +200,8 @@ def _gen_kernel_verify_go_func(
                 if not has_slice:
                     setup.append(f"{vname} := {ptype}(0); if {n_expr} > 0 {{ {vname} = {ptype}(uint64(1) << (uint({n_expr}) % 63)) | {ptype}({seed_expr}) }}")
                 else:
-                    setup.append(f"{vname} := {ptype}(0x12345678 ^ uint64({seed_expr}))")
+                    setup.append(f"{vname}_raw := uint64(0x12345678) ^ uint64({seed_expr})")
+                    setup.append(f"{vname} := {ptype}({vname}_raw)")
                 args.append(vname)
             elif ptype in ("float32", "float64"):
                 setup.append(f"{vname} := {ptype}(1.5)")
