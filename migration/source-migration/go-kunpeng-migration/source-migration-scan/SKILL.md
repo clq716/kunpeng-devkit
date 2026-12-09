@@ -17,7 +17,7 @@ metadata:
   - `false`（纯 Go + Plan 9 汇编）：直接跳过 DevKit 扫描（DevKit 对 Plan 9 汇编零覆盖），由 Go 工具链 + `plan9-cfg/brief.py` 接管。
   - `true`（含 CGO / `.S` / 独立 C/C++）：运行 DevKit 扫描（`-s go,c,c++,asm`），按报告的 Rule 项逐条适配 CGO intrinsics（`neon` / `ksl` / `disable`）与内联汇编。
     - 具体报错可查 [generic-kunpeng-migration-index.md](../sourcecode-build-verify/references/migration-cases/generic-kunpeng-migration-index.md)。
-    - 缺失 DevKit 且获阶段 3 授权后，参见 [devkit-download.md](../environment-prepare/references/devkit-download.md)。
+    - 阶段 1 的 `tool_installer.py` 已按 `devkit_required` 自动安装 DevKit CLI；仍缺失时看 `reports/tool_install_report.json` 的失败原因，手动补装参见 [devkit-download.md](../environment-prepare/references/devkit-download.md)。
 
 ## 2. 按阶段 3 锁定的路径处理生成器
 

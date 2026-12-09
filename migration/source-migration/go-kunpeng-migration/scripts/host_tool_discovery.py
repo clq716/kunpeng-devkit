@@ -19,17 +19,22 @@ from typing import Any, Dict, List, Optional
 
 MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
 
+# 阶段 1 的 tool_installer.py 把工具装到 /opt/kunpeng-migration/tools/<工具>/，
+# 登记表未命中时按这些固定路径兜底。
 DEVKIT_FIXED_PATHS = (
+    "/opt/kunpeng-migration/tools/devkit/devkit",
     "/opt/kunpeng-migration/devkit/devkit",
     "/opt/kunpeng-migration/bin/devkit",
 )
 CLANG_FIXED_PATHS = (
     "/usr/bin/clang",
+    "/opt/kunpeng-migration/tools/clang/bin/clang",
     "/opt/kunpeng-migration/llvm-19/bin/clang",
 )
 OBJDUMP_FIXED_PATHS = (
     "llvm-objdump",
     "objdump",
+    "/opt/kunpeng-migration/tools/objdump/objdump",
     "/opt/kunpeng-migration/llvm-19/bin/llvm-objdump",
 )
 

@@ -1,6 +1,8 @@
 # 构建工具下载与环境参考
 
-安装工具时优先使用已提供的内部定制包。国内网络直连 `go.dev`、`proxy.golang.org` 或裸连 `github.com` 常不可达，禁止直连，统一改用官方中国镜像或国内代理：
+阶段 1 由 `scripts/tool_installer.py` 按 [tool-sources.json](../assets/tool-sources.json) 自动下载、安装并登记；本页用于自动安装失败或手动补装。
+
+链接选取顺序：内部定制版 > 国内镜像 > 官方。安装工具时优先使用已提供的内部定制包。国内网络直连 `go.dev`、`proxy.golang.org` 或裸连 `github.com` 常不可达，禁止直连，统一改用官方中国镜像或国内代理：
 - Go tarball：首选 `https://mirrors.aliyun.com/golang/`，备选 `https://golang.google.cn/dl/`。
 - GitHub Releases：在官方链接前加 `https://ghfast.top/` 或 `https://gh-proxy.com/`（失效时切换）。
 - `go mod download` / `go install`：显式指定 `GOPROXY=https://goproxy.cn,https://goproxy.io`。
@@ -19,16 +21,16 @@ Go 官方提供 `linux-arm64` 原生包。`plan9-cfg` 提取器要求 `>= 1.23`�
 ```bash
 GO_VERSION="1.23.12"
 wget "https://mirrors.aliyun.com/golang/go${GO_VERSION}.linux-arm64.tar.gz" -O /tmp/go-${GO_VERSION}-arm64.tgz
-sudo mkdir -p /opt/kunpeng-migration
-sudo tar -C /tmp -xzf /tmp/go-${GO_VERSION}-arm64.tgz && sudo mv /tmp/go "/opt/kunpeng-migration/go${GO_VERSION}"
+sudo mkdir -p /opt/kunpeng-migration/tools
+sudo tar -C /tmp -xzf /tmp/go-${GO_VERSION}-arm64.tgz && sudo mv /tmp/go "/opt/kunpeng-migration/tools/go${GO_VERSION}"
 # 登记到 manifest.json（register --key go 或 go-add），不要全局 export GOROOT
-PATH="/opt/kunpeng-migration/go${GO_VERSION}/bin:$PATH" go version
-PATH="/opt/kunpeng-migration/go${GO_VERSION}/bin:$PATH" go env GOOS GOARCH
-file "/opt/kunpeng-migration/go${GO_VERSION}/bin/go"     # 期望 ARM aarch64
+PATH="/opt/kunpeng-migration/tools/go${GO_VERSION}/bin:$PATH" go version
+PATH="/opt/kunpeng-migration/tools/go${GO_VERSION}/bin:$PATH" go env GOOS GOARCH
+file "/opt/kunpeng-migration/tools/go${GO_VERSION}/bin/go"     # 期望 ARM aarch64
 ```
 
 多版本共存与交叉编译：
-- 系统 Go >= 1.21 可用 `GOTOOLCHAIN=go<版本>` 自动切换；`< 1.21` 或离线环境解压到 `/opt/kunpeng-migration/go<版本>` 并登记，切换时只改 `PATH`，不设全局 `GOROOT`（见 [tool-registry.md](tool-registry.md) 与 [offline-dependencies.md](offline-dependencies.md)）。
+- 系统 Go >= 1.21 可用 `GOTOOLCHAIN=go<版本>` 自动切换；`< 1.21` 或离线环境解压到 `/opt/kunpeng-migration/tools/go<版本>` 并登记，切换时只改 `PATH`，不设全局 `GOROOT`（见 [tool-registry.md](tool-registry.md) 与 [offline-dependencies.md](offline-dependencies.md)）。
 - 交叉编译用 `GOARCH=amd64 go build`；含 CGO 且在 x86 主机交叉编译 arm64 时才需 `aarch64-linux-gnu-gcc`。
 
 ```bash
@@ -45,12 +47,14 @@ CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux
 | Make | CentOS/RHEL `yum install make`；Ubuntu/Debian `apt-get install make` | `make --version` |
 
 ```bash
-# Bazel：钉死版本，校验和随资产一起发布
+# Bazel：钉死版本，校验和随资产一起发布；装到 tools 下再建 /usr/local/bin 链接
 BAZEL_VERSION="6.0.0"
+sudo mkdir -p "/opt/kunpeng-migration/tools/bazel-${BAZEL_VERSION}"
 wget "https://ghfast.top/https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-arm64" -O /tmp/bazel
 wget "https://ghfast.top/https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-arm64.sha256" -O /tmp/bazel.sha256
 (cd /tmp && sha256sum -c bazel.sha256)
-file /tmp/bazel && chmod +x /tmp/bazel && sudo mv /tmp/bazel /usr/local/bin/bazel && bazel --version
+file /tmp/bazel && chmod +x /tmp/bazel && sudo mv /tmp/bazel "/opt/kunpeng-migration/tools/bazel-${BAZEL_VERSION}/bazel"
+sudo ln -sf "/opt/kunpeng-migration/tools/bazel-${BAZEL_VERSION}/bazel" /usr/local/bin/bazel && bazel --version
 
 # Blade：源码安装（release 无资产），装完确认能在本机 import
 git clone --depth=1 --branch <已确认的 tag> https://github.com/blade-build/blade-build.git /tmp/blade-build
@@ -70,4 +74,9 @@ sudo pip3 install /tmp/blade-build && python3 -m blade --version
 
 ## 链接选取规则
 
-系统包管理器或官方国内镜像优先；下载失败或无网络时停止自动重试，记录原因并按 [offline-dependencies.md](offline-dependencies.md) 引导离线安装。
+1. 内部定制版链接已填写时优先使用。
+2. 内部定制版为空时用国内镜像，镜像不可用再用官方链接。
+3. 系统包管理器可直接安装的（Clang、binutils、make、git、file、GCC）优先走包管理器。
+4. 链接不可访问时停止自动重试，记录原因写入 `tool_install_report.json` 与阶段 1 待确认项，并按 [offline-dependencies.md](offline-dependencies.md) 引导离线安装。
+
+`tool_installer.py` 按同一顺序选取链接，来源清单与版本资产在 [tool-sources.json](../assets/tool-sources.json)。

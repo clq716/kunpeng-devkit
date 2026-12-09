@@ -6,7 +6,7 @@
 
 本委托依赖同级目录安装的 `cpp-kunpeng-migration` Skill（`$SKILL_DIR/../cpp-kunpeng-migration/SKILL.md`）。
 
-阶段 1 预检会探测该 Skill 是否存在：项目含独立 C/C++ 文件且同级 Skill 缺失时，`preflight.json` 记入 `missing_cpp_skill` 并生成 `env_cpp_skill` 待确认项，阶段 3 询问安装、不委托还是中止。
+阶段 1 预检会探测该 Skill 是否存在：项目含独立 C/C++ 文件且同级 Skill 缺失时，`preflight.json` 记入 `missing_cpp_skill` 并生成 `env_cpp_skill` 待确认项。阶段 1 不自动安装同级 Skill，由阶段 3 询问安装、不委托还是中止。
 
 若该 Skill 未安装且用户未确认不委托，不得由 Agent 自行替代执行 C/C++ 扫描适配；阶段 4 必须将此项记为阻塞并向用户说明，安装后从阶段 4 继续。
 

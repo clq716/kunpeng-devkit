@@ -1,6 +1,6 @@
 # DevKit CLI 下载与安装
 
-> 仅当 `preflight.json` 中 `devkit_required == true` 且在阶段 3 获得用户授权后，再按以下步骤下载安装鲲鹏 DevKit CLI。
+> 阶段 1 的 `tool_installer.py` 在 `preflight.json` 的 `devkit_required == true` 且未探测到 DevKit CLI 时，按 [tool-sources.json](../assets/tool-sources.json) 自动下载、安装并登记。本页是自动安装失败、离线预下载或需要手动补装时的操作步骤。
 >
 > 本地优先：目标环境为离线或弱网时，先使用用户提供的安装包或按 [离线依赖预检清单](offline-dependencies.md) 预下载的 tarball，镜像下载仅作兜底；不得在迁移中途临时下载。版本、架构与校验的通用要求见 [download-verification.md](download-verification.md)。
 
@@ -34,7 +34,7 @@ sha256sum DevKit-All-25.3.0-Linux-Kunpeng.tar.gz
 ```bash
 DEVKIT_MIRROR="https://mirrors.huaweicloud.com/kunpeng/archive/DevKit/Packages/Kunpeng_DevKit"
 DEVKIT_PKG="DevKit-CLI-25.3.0-Linux-Kunpeng.tar.gz"      # 按主机架构选 Kunpeng 或 x86-64
-DEVKIT_HOME=/opt/kunpeng-migration/devkit
+DEVKIT_HOME=/opt/kunpeng-migration/tools/devkit
 sudo mkdir -p "$DEVKIT_HOME" && cd "$DEVKIT_HOME"
 sudo wget -q "${DEVKIT_MIRROR}/${DEVKIT_PKG}" -O "$DEVKIT_PKG"
 sudo tar -xzf "$DEVKIT_PKG"

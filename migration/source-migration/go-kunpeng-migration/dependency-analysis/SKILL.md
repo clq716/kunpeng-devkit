@@ -60,6 +60,6 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 ## 执行边界
 
-- 只读：不编译、不链接、不生成代码、不运行探针、不下载依赖、不修改 `PROJECT_ROOT` 与 `SOURCE_ROOT`。
+- 只读：不编译、不链接、不生成代码、不运行探针、不下载依赖、不安装工具、不修改 `PROJECT_ROOT` 与 `SOURCE_ROOT`。工具补齐属于阶段 1，依赖切换属于阶段 3。
 - 不向用户提问：全部待确认项写入 `stage_2_pending_items.md`，在阶段 3 统一提问。
 - 证据不足即记「未知待验证」并写明缺失条件；存在待验证项不妨碍本阶段完成。

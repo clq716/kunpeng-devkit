@@ -462,7 +462,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
         if not _tool_ready(blocker, preflight):
             gate_failures.append(
                 f"{blocker}: 已登记 {dec_id}={choice}，但 preflight.json 显示工具仍未就绪；"
-                "安装并登记后重跑预检（--stage-reports 1），或改登记显式跳过选项"
+                "先跑 tool_installer.py 补装并登记后重跑预检（--stage-reports 1），或改登记显式跳过选项"
             )
     if gate_failures:
         raise ValueError("Confirmation blocked: " + " | ".join(gate_failures))

@@ -68,6 +68,8 @@ except ImportError:
     _discover_objdump = None
 
 MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
+TOOLS_ROOT_DEFAULT = Path("/opt/kunpeng-migration/tools")
+INSTALL_REPORT_NAME = "tool_install_report.json"
 
 ISA_PATTERNS = {
     "AVX512": re.compile(r"\b(?:Z\d+|K[0-7]|VP[A-Z0-9]+Z|EVEX)\b"),
@@ -364,7 +366,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
     )
     benchstat_path = find_tool(
         ["benchstat"],
-        ["/opt/kunpeng-migration/benchstat/benchstat", "benchstat"],
+        [str(TOOLS_ROOT_DEFAULT / "benchstat" / "benchstat"), "/opt/kunpeng-migration/benchstat/benchstat", "benchstat"],
     )
     file_path = shutil.which("file")
     bazel_path = shutil.which("bazel")
@@ -384,6 +386,12 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
     while not reg_check_dir.exists() and reg_check_dir != reg_check_dir.parent:
         reg_check_dir = reg_check_dir.parent
     registry_writable = os.access(reg_check_dir, os.W_OK)
+
+    tools_root_dir = TOOLS_ROOT_DEFAULT
+    tools_check_dir = tools_root_dir
+    while not tools_check_dir.exists() and tools_check_dir != tools_check_dir.parent:
+        tools_check_dir = tools_check_dir.parent
+    tools_root_writable = os.access(tools_check_dir, os.W_OK)
 
     asm2arm_tc = (
         _asm2arm_resolve_tc(work_dir=work_dir, manifest_path=manifest_path)
@@ -437,6 +445,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
         },
         "manifest_loaded": bool(manifest),
         "manifest_missing_keys": manifest_missing_keys,
+        "tools_root": str(tools_root_dir),
         "tools": {
             "go_installations": go_bins,
             "go_cpg": go_cpg_info["path"] if go_cpg_info else None,
@@ -463,6 +472,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "blade": blade_path,
             "cpp_migration_skill": cpp_skill_path,
             "registry_writable": registry_writable,
+            "tools_root_writable": tools_root_writable,
             "objdump": objdump_path,
             "readelf": readelf_path,
             "devkit": devkit_path,
@@ -1195,7 +1205,80 @@ def _go_satisfies(required: str, installed: str) -> bool:
     return got >= req
 
 
-def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+PENDING_BLOCKERS = {
+    "env_go_toolchain": "missing_go",
+    "env_go_version": "missing_go_version",
+    "env_go_cpg": "missing_go_cpg",
+    "env_clang_toolchain": "missing_clang_toolchain",
+    "env_asm2arm_toolchain": "missing_asm2arm_toolchain",
+    "env_sve_vl": "missing_sve_vl",
+    "env_c_compiler": "missing_c_compiler",
+    "env_devkit": "missing_devkit",
+    "env_build_tool": "missing_build_tool",
+    "env_git": "missing_git",
+    "env_file": "missing_file",
+    "env_cpp_skill": "missing_cpp_skill",
+}
+
+
+def load_install_report(work_dir: Optional[Path]) -> Dict[str, Any]:
+    """Read the 阶段 1 auto-install report; a missing or broken file means no install ran."""
+    if not work_dir:
+        return {}
+    path = work_dir / "reports" / INSTALL_REPORT_NAME
+    if not path.is_file():
+        return {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _install_actions_by_blocker(report: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    out: Dict[str, Dict[str, Any]] = {}
+    for action in report.get("actions") or []:
+        if not isinstance(action, dict):
+            continue
+        for blocker in action.get("blockers") or []:
+            out.setdefault(str(blocker), action)
+    return out
+
+
+def _apply_install_report(items: List[Dict[str, Any]], report: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Fold the auto-install outcome into the pending items that survived the re-scan.
+
+    安装成功却仍被探测为缺失时，context 直接指出登记与 PATH 的排查方向；安装失败时把选项
+    收敛为重试、提供路径或中止，阶段 1 不向用户提问。
+    """
+    by_blocker = _install_actions_by_blocker(report)
+    if not by_blocker:
+        return items
+    for item in items:
+        action = by_blocker.get(PENDING_BLOCKERS.get(str(item.get("id")), ""))
+        if not action:
+            continue
+        tool = str(action.get("tool") or "该工具")
+        status = str(action.get("status") or "")
+        if status == "failed":
+            item["options"] = [
+                {"id": "retry_install", "label": f"排查后重试自动安装 {tool}"},
+                {"id": "provide_path", "label": f"我提供已安装 {tool} 的绝对路径"},
+                {"id": "abort", "label": "中止"},
+            ]
+            item["context"] = (
+                f"阶段 1 已自动尝试安装 {tool}（{action.get('method') or '方式未记录'}）但失败："
+                f"{action.get('reason') or '未记录原因'}。{item.get('context', '')}"
+            )
+        elif status in ("installed", "already_ready"):
+            item["context"] = (
+                f"阶段 1 已把 {tool} 安装到 {action.get('path') or action.get('target') or '未记录路径'}，"
+                f"但重跑预检仍未探测到；先核对登记表键、PATH 与架构。{item.get('context', '')}"
+            )
+    return items
+
+
+def build_stage1_pending(doc: Dict[str, Any], install_report: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     host = doc.get("host", {})
     proj = doc.get("project", {})
     blockers = proj.get("routing", {}).get("confirmation_blockers", []) or []
@@ -1416,7 +1499,7 @@ def build_stage1_pending(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
             "context": "副本、模块缓存、CGO 依赖与扫描产物合计约为源码体积的 5 倍",
         })
 
-    return items
+    return _apply_install_report(items, install_report or {})
 
 
 def _vendor_x86_items(proj: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1846,7 +1929,7 @@ def render_switch_list(doc: Dict[str, Any], project_root: Path, confirmed: List[
     return "\n".join(lines)
 
 
-def render_env_report(doc: Dict[str, Any]) -> str:
+def render_env_report(doc: Dict[str, Any], install_report: Optional[Dict[str, Any]] = None) -> str:
     host = doc.get("host", {})
     proj = doc.get("project", {})
     tools = host.get("tools", {}) or {}
@@ -1932,6 +2015,25 @@ def render_env_report(doc: Dict[str, Any]) -> str:
         ],
     )
     lines += ["", "环境就绪结论与待确认项见 `stage_1_pending_items.md`。", ""]
+    actions = (install_report or {}).get("actions") or []
+    if actions:
+        lines += ["## 表六 阶段 1 自动安装记录", ""]
+        rows = []
+        for action in actions:
+            if not isinstance(action, dict):
+                continue
+            reg = action.get("registry") or {}
+            rows.append([
+                str(action.get("tool") or ""),
+                str(action.get("status") or ""),
+                str(action.get("method") or "-"),
+                str(action.get("path") or action.get("target") or "-"),
+                str(action.get("version") or action.get("version_pinned") or "-"),
+                "已登记" if reg.get("registered") else str(reg.get("reason") or "-"),
+                str(action.get("reason") or "-"),
+            ])
+        lines += _md_table(["工具", "状态", "安装方式", "安装路径", "版本", "登记", "失败原因"], rows)
+        lines += [""]
     return "\n".join(lines)
 
 
@@ -2096,9 +2198,12 @@ def write_stage_reports(
     confirmed = parse_confirmed_list(confirmed_path) if confirmed_path else []
 
     artifacts: Dict[Path, str] = {}
+    install_report = load_install_report(work_dir)
     if stage in ("1", "all"):
-        artifacts[reports / "environment_check_report.md"] = render_env_report(doc)
-        artifacts[reports / "stage_1_pending_items.md"] = render_pending_items(build_stage1_pending(doc), "阶段 1")
+        artifacts[reports / "environment_check_report.md"] = render_env_report(doc, install_report)
+        artifacts[reports / "stage_1_pending_items.md"] = render_pending_items(
+            build_stage1_pending(doc, install_report), "阶段 1"
+        )
     if stage in ("2", "all"):
         artifacts[reports / "stage_2_pending_items.md"] = render_pending_items(
             build_stage2_pending(doc, project_root), "阶段 2"

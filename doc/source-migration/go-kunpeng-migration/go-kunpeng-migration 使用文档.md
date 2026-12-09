@@ -12,14 +12,14 @@
 | 工具链 | 资产验证覆盖 Go 1.16.15 到 1.27.4、GCC 10.3.1、Clang 12.0.1 至 21.1.8；内置 CPG 提取器需要 Go 1.23+ |
 | 网络 | 能访问国内镜像（`goproxy.cn`、`mirrors.aliyun.com/golang/`、华为云 DevKit 镜像），或提前备好离线包 |
 | 磁盘 | 预留项目代码体积 5 倍以上空间，最低 1 GB |
-| 权限 | 普通用户即可运行；仅将工具安装到系统目录时需要 `sudo` |
+| 权限 | 阶段 1 自动安装写 `/opt/kunpeng-migration/tools` 与系统包，需要 `sudo` 或可写目录；`--no-sudo` 可改为手动安装 |
 | x86 机器 | 可选，用于在交付后拉取独立副本打上补丁跑 x86 回归 |
 
 确认目标机是否支持 SVE：`grep -oE '\bsve2?\b' /proc/cpuinfo | sort -u`，有输出即支持。
 
 ## 2. 软件准备
 
-阶段 1 只读探测当前环境与 `/opt/kunpeng-migration/manifest.json`，不会擅自安装系统软件。缺失必需工具时，流程会在阶段 3 汇总提问并请求授权后再处理。工具每台机器安装一次并登记到该文件，之后的迁移任务直接复用，不再重复构建或解压（`python3 scripts/tool_registry.py list` 可查看已登记项与失效路径）。
+阶段 1 先只读探测当前环境与 `/opt/kunpeng-migration/manifest.json`，再由 `scripts/tool_installer.py` 自动补齐缺失或版本不符的工具（Go 工具链、系统 Clang 与 `objdump`、C 编译器、DevKit CLI、`git`、`file` 与构建系统工具），统一装到 `/opt/kunpeng-migration/tools/<工具>/` 并登记到该文件。工具每台机器安装一次，之后的迁移任务直接复用，不再重复构建或解压（`python3 scripts/tool_registry.py list` 可查看已登记项与失效路径）。自动装不上的项（Sonic Native 定制工具链、SVE VL、主机架构、磁盘、同级 C/C++ Skill 等）写入阶段 1 待确认项，在阶段 3 汇总提问后处理；安装结果与失败原因见 `reports/tool_install_report.json`。
 
 必装软件：
 
@@ -53,7 +53,7 @@
 
 用户主要在两个时机介入：
 1. 启动时任务复用：若固定任务根目录下已存在同 `source_root` 的未完成任务，助手会先询问继续原任务还是新建任务。
-2. 阶段 3 条件确认：阶段 1、2 只做只读探测与静态分析，不会提问。只有当待确认项清单或 `preflight.json` 出现阻断项（生成器路线选择、CGO 策略、非 arm64 主机、多模块歧义或缺失工具）时，才在阶段 3 一次性阻塞提问，并逐项确认依赖切换。无待确认项时自动确认并直接进入阶段 4。
+2. 阶段 3 条件确认：阶段 1 自动补齐工具、阶段 2 只做静态分析，都不会提问。只有当待确认项清单或 `preflight.json` 出现阻断项（生成器路线选择、CGO 策略、非 arm64 主机、多模块歧义，或阶段 1 自动安装失败的工具）时，才在阶段 3 一次性阻塞提问，并逐项确认依赖切换。无待确认项时自动确认并直接进入阶段 4。
 
 ## 4. 6 阶段流程与三条路径
 

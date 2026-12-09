@@ -117,7 +117,7 @@ def version_key(version_string):
 def resolve_launcher(build_go, work_dir, sanitized_path):
     """Pick the Go launcher: `--build-go`, then registry / preflight.json, then the sanitized PATH.
 
-    阶段 3 installs Go >= 1.23 under /opt/kunpeng-migration and registers it as `go_cpg`. Taking
+    阶段 1 installs Go >= 1.23 under /opt/kunpeng-migration/tools and registers it as `go_cpg`. Taking
     only the PATH `go` made 阶段 4 fail on hosts whose PATH Go is older than the pinned toolchain.
     Returns `(launcher_path, source)`.
     """

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Resolve the Go launcher used to build the helper modules (`plan9-cfg`).
 
-阶段 3 installs Go into `/opt/kunpeng-migration/` and registers it in `manifest.json`, but 阶段 4
+阶段 1 installs Go into `/opt/kunpeng-migration/tools/` and registers it in `manifest.json`, but 阶段 4
 used to take whatever `go` happened to be first on `PATH`. On a host whose `PATH` Go is older than
 the helper module's `go.mod` requirement, the build failed even though a suitable Go was
 registered. This module looks at the registry and `preflight.json` before falling back to `PATH`.

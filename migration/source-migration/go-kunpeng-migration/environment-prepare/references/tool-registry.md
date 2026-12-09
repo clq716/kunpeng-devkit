@@ -1,10 +1,12 @@
 # 工具依赖的机器级登记
 
-> 适用场景：新机器准备工具、预检报工具缺失，或要确认某个工具装在哪里时读取。已登记的工具由所有任务共用。任务内的源码缓存与模块代理见 [offline-dependencies.md](offline-dependencies.md)。
+> 适用场景：阶段 1 自动安装失败要手动补装、新机器准备工具、预检报工具缺失，或要确认某个工具装在哪里时读取。已登记的工具由所有任务共用。任务内的源码缓存与模块代理见 [offline-dependencies.md](offline-dependencies.md)。
 
 ## 1. 一台机器一份登记表
 
-登记表固定为 `/opt/kunpeng-migration/manifest.json`，每次改动前自动留 `manifest.json.bak-<时间戳>`。工具本体统一放在 `/opt/kunpeng-migration/` 下：各版本 Go 一个目录（`go<版本>/`），DevKit 放 `devkit/`；若项目仅涉及 Sonic Native 才需 `custom-llvm-install/` 与 `asm2arm_tool/`。已有安装可以留在原处，登记绝对路径即可。
+登记表固定为 `/opt/kunpeng-migration/manifest.json`，每次改动前自动留 `manifest.json.bak-<时间戳>`。工具本体统一放在 `/opt/kunpeng-migration/tools/` 下：`tools/go<版本>/`、`tools/devkit/`、`tools/benchstat/`、`tools/bazel-<版本>/`；若项目仅涉及 Sonic Native 才需 `custom-llvm-install/` 与 `asm2arm_tool/`。已有安装可以留在原处，登记绝对路径即可。
+
+阶段 1 由 `scripts/tool_installer.py` 按 `preflight.json` 的缺失项自动安装并调用 `scripts/tool_registry.py` 登记，一台机器一次、后续任务直接复用。自动安装覆盖不到或失败的项，按本页手动补装后登记。
 
 用 `scripts/tool_registry.py` 读写：`list` 查看（失效键标 `MISSING`），`register --key K --path P` 登记，`go-add --path P` 追加 Go 版本，`unset --key K` 移除。脚本拒绝表外键名、不存在的路径和非绝对路径。
 
@@ -25,33 +27,36 @@
 
 | 工具 | 依次查找 |
 | :--- | :--- |
-| Go | `PATH` → `go` → `go_cpg` → `go_extra` → `/usr/local`、`/opt`、`/opt/kunpeng-migration` 下的 `go*` → 已找到 Go 的同级 `go*` |
+| Go | `PATH` → `go` → `go_cpg` → `go_extra` → `/usr/local`、`/opt`、`/opt/kunpeng-migration`、`/opt/kunpeng-migration/tools` 下的 `go*` → 已找到 Go 的同级 `go*` |
 | 构建 `plan9-cfg` 的 Go | `--build-go`/`--go` → 登记表 `go_cpg`、`go`、`go_extra` → `preflight.json` 的 `go_cpg` 与 `go_installations` → `PATH` |
-| 系统 `clang` | 登记表 `clang` → `PATH` → `/usr/bin/clang` → `/opt/kunpeng-migration/llvm-19/bin/clang` |
-| `objdump`、`benchstat` | 登记表 → `PATH`（含 `llvm-objdump` / `/opt/kunpeng-migration/benchstat/benchstat`） |
+| 系统 `clang` | 登记表 `clang` → `PATH` → `/usr/bin/clang` → `/opt/kunpeng-migration/tools/clang/bin/clang` → `/opt/kunpeng-migration/llvm-19/bin/clang` |
+| `objdump`、`benchstat` | 登记表 → `PATH`（含 `llvm-objdump` / `/opt/kunpeng-migration/tools/benchstat/benchstat`） |
 | 定制 LLVM19、`asm2arm_tool`、`link.ld`（仅 Sonic Native） | 命令行参数 → `build/asm2arm_toolchain.json` → 登记表 → `/opt/kunpeng-migration` → `PATH` |
-| DevKit | 登记表 → `/opt/kunpeng-migration/devkit/devkit`、`/opt/kunpeng-migration/bin/devkit` → `PATH` |
+| DevKit | 登记表 → `/opt/kunpeng-migration/tools/devkit/devkit`、`/opt/kunpeng-migration/devkit/devkit`、`/opt/kunpeng-migration/bin/devkit` → `PATH` |
 | readelf | 登记表 → `PATH`（`llvm-readelf` 备选） |
 
 `preflight.json` 的 `host.tools.go_installations[0].path` 是工程主 Go（`PROJECT_GO`），`compat_go` 是低于主版本的最接近版本；兼容版构建选满足 `go.mod` 的最旧版本。
 
-## 4. 新机器的准备步骤
+## 4. 手动补装步骤（阶段 1 自动安装失败或覆盖不到时）
 
 ```bash
 S="$SKILL_DIR/scripts"; R="python3 -B $S/tool_registry.py"
 # 1) Go：解压后登记（以 1.23.12 与 1.16.15 为例）
-tar -xzf go1.23.12.linux-arm64.tar.gz -C /tmp && mv /tmp/go /opt/kunpeng-migration/go1.23.12
-tar -xzf go1.16.15.linux-arm64.tar.gz -C /tmp && mv /tmp/go /opt/kunpeng-migration/go1.16.15
-$R register --key go_cpg --path /opt/kunpeng-migration/go1.23.12; $R go-add --path /opt/kunpeng-migration/go1.16.15
+sudo mkdir -p /opt/kunpeng-migration/tools
+tar -xzf go1.23.12.linux-arm64.tar.gz -C /tmp && sudo mv /tmp/go /opt/kunpeng-migration/tools/go1.23.12
+tar -xzf go1.16.15.linux-arm64.tar.gz -C /tmp && sudo mv /tmp/go /opt/kunpeng-migration/tools/go1.16.15
+$R register --key go_cpg --path /opt/kunpeng-migration/tools/go1.23.12; $R go-add --path /opt/kunpeng-migration/tools/go1.16.15
 # 2) 标准 Clang 与其余工具（仅 Sonic Native 项目另见 native-loader-migration.md）
 $R register --key clang --path /usr/bin/clang
-$R register --key devkit --path /opt/kunpeng-migration/devkit/devkit
+$R register --key devkit --path /opt/kunpeng-migration/tools/devkit/devkit
 $R list
 ```
 
+补装后重跑 `preflight_scan.py … --stage-reports 1 --summary` 刷新 `preflight.json` 与 `PROJECT_GO`，再进入阶段 3。
+
 ## 5. 约定与正反例
 
-- 写 `/opt/kunpeng-migration` 需要相应权限。普通用户请管理员执行一次，或装到家目录后登记绝对路径。
+- 写 `/opt/kunpeng-migration` 需要相应权限。阶段 1 的 `tool_installer.py` 写不进去时直接失败并说明原因，不静默降级；普通用户请管理员执行一次，或用 `--no-sudo --tools-root <可写目录>` 后登记绝对路径。
 - 不要全局 `export GOROOT`：它会让所有版本的 `go` 共用一个根目录，登记多个版本就失去意义。用某个版本时把它的 `bin` 放进 `PATH`。
 - 正例：`c2plan9.py` 直接调用已登记或系统 `clang`，无需重建任何编译器。
 - 反例：每个任务在 `$WORK_DIR/build` 下重新解压 Go 或编译非必要的定制编译器。

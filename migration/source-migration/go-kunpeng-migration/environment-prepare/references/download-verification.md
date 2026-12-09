@@ -1,6 +1,6 @@
 # 下载项的版本、架构与校验
 
-> 适用场景：任何要下载安装的工具（Go、Clang、Bazel、Blade、DevKit CLI、benchstat 等）动手前先读本页。工具登记与查找顺序见 [tool-registry.md](tool-registry.md)。
+> 适用场景：阶段 1 的 `tool_installer.py` 按本页三项要求执行；手动补装工具、或增改 [tool-sources.json](../assets/tool-sources.json) 的版本与资产名前先读本页。工具登记与查找顺序见 [tool-registry.md](tool-registry.md)。
 
 凭版本号拼资产名、或写「最新版」，问题会在下载或运行阶段才暴露：资产名 404、架构不匹配装完不能跑。每一项下载都要先定死三件事。
 
@@ -36,7 +36,9 @@ echo "<sha256>  <包>" | sha256sum -c -    # 有官方校验和时必须校验�
 <工具> --version                          # 装完跑真实命令，不只看文件存在
 ```
 
-预检脚本只认「探测通过」的结果：阶段 1 的 `preflight.json` 会记录架构与版本判定，安装登记后必须重跑 `preflight_scan.py --stage-reports 1` 刷新，否则 `state_manager.py confirm` 仍按旧结论阻断。
+预检脚本只认「探测通过」的结果：阶段 1 的 `preflight.json` 会记录架构与版本判定。`tool_installer.py` 安装并登记后必须重跑 `preflight_scan.py --stage-reports 1` 刷新，否则 `state_manager.py confirm` 仍按旧结论阻断。
+
+安装脚本的固定顺序：按 `tool-sources.json` 钉死的版本与资产名下载 → 有校验和就核对（`sha256` 字段或随资产发布的 `.sha256`）→ `file` 核对架构 → 跑真实命令验证 → 登记 `manifest.json`。任一步失败即写进 `tool_install_report.json` 并转成阶段 1 待确认项，不静默跳过。
 
 ## 4. 正反例
 

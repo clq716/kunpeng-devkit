@@ -14,7 +14,7 @@ metadata:
 1. 双架构兼容与补丁隔离：通过 `//go:build` + `// +build`（兼容 Go 1.16+）或构建配置隔离修改，不破坏 `amd64`；严禁混入无关 Go 语法糖重构（如 `min()`/`for range N`）。
 2. 原始源码只读，补丁交付：全程不得修改 `SOURCE_ROOT`，在 `WORK_DIR/source` 工作副本内修改验证，收尾导出 `$WORK_DIR/reports/migration.patch`（见 [migration-workspace.md](references/migration-workspace.md)）。
 3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` `.s` 必须产出并验证 `*_arm64.s`，严禁降级为 `lightweight`，或将可迁移 `.s` 标为 `pure-go-fallback`、`pure-go-verified`、`na`。
-4. 前置阶段只读：阶段 1、2 只做只读探测与静态分析，严禁试编译、运行探针、安装工具或改动工作副本；待确认项汇总到阶段 3 一次问清，确认后再切换依赖。
+4. 阶段 1 自动补齐工具、阶段 2 只读：阶段 1 探测后由 `tool_installer.py` 自动安装缺失或版本不符的工具并登记到机器级登记表；阶段 2 只做静态分析，严禁试编译、运行探针、下载依赖或改动工作副本；需用户决策的项汇总到阶段 3 一次问清，确认后再切换依赖。
 5. 单层快速验证：阶段 4 按算子库推荐直出单档位 `*_arm64.s`，每包完成修改后仅运行 1 次 `pkg --stage quick`（编译与 `.abi0` 符号校验）；阶段 5 运行 1 次全仓 `repo` 与轻量 `quick-verify` ABBA 验收。严禁对负向标签叠加 `-race`。
 6. 三库资产驱动与标准 Clang 编译：阶段 4 使用 `scripts/asset_registry.py` 匹配 `assets/plan9-arm64/`（`atoms/`、`operators/`、`optimizations/`），由标准 Clang 配合 `scripts/c2plan9.py` 编译 freestanding C（自动挂载 `atoms/primitives/`）为 Go 1.16+ Plan 9 `WORD $0x...`（SVE 直接用 `-march armv8-a+sve` 的 VLA 写法）；仅 Sonic Native 专有链使用 `asm2arm_tool`。严禁手改机器码或栈元数据。
 7. 按包串行与交付检查：阶段 4 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 并行修改；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。
@@ -55,12 +55,17 @@ python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
   --output "$WORK_DIR/reports/preflight.json" \
   --stage-reports 1 --summary
+python3 -B "$SKILL_DIR/scripts/tool_installer.py" --work-dir "$WORK_DIR"
+python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
+  --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
+  --output "$WORK_DIR/reports/preflight.json" \
+  --stage-reports 1 --summary
 python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 1 --event end
 ```
 
-产物：`reports/preflight.json`、`reports/environment_check_report.md`、`reports/stage_1_pending_items.md`。
-预检输出环境 ISA、工具链（含同级 `compat_go`）、`build_tags`、静态分类与基准清单；本阶段严禁试编译、安装工具或修改系统工具。若返回 `no_go_sources` 阻断，按 [exception-handling.md](references/exception-handling.md) 中止确认。
-预检同时读取机器级登记表 `/opt/kunpeng-migration/manifest.json`，已登记的工具由所有任务复用；报缺失时在阶段 3 获得授权后安装一次并登记（做法见 [tool-registry.md](environment-prepare/references/tool-registry.md)），随后重跑预检刷新 `preflight.json` 与 `PROJECT_GO`。
+产物：`reports/preflight.json`、`reports/tool_install_report.json`、`reports/environment_check_report.md`、`reports/stage_1_pending_items.md`。
+预检输出环境 ISA、工具链（含同级 `compat_go`）、`build_tags`、静态分类与基准清单；本阶段严禁试编译、运行项目探针或改动工作副本。若返回 `no_go_sources` 阻断，按 [exception-handling.md](references/exception-handling.md) 中止确认。
+`tool_installer.py` 按预检结论自动补齐缺失或版本不符的工具：Go 工具链、系统 Clang 与 `objdump`、C 编译器、DevKit CLI、`git`、`file` 与构建系统工具，统一装到 `/opt/kunpeng-migration/tools/<工具>/` 并登记到 `/opt/kunpeng-migration/manifest.json`，一台机器一次、所有任务复用。装不上的项（Sonic Native 定制工具链、SVE VL、主机架构、磁盘、同级 C/C++ Skill、构建系统歧义）写入 `stage_1_pending_items.md`，阶段 3 统一提问；自动安装范围、开关与手动兜底见 [environment-prepare/SKILL.md](environment-prepare/SKILL.md)。
 
 `PROJECT_GO` 是工程主 Go，取预检发现的第一个 Go，后续各阶段的 `--go` 参数都用它：
 
@@ -101,7 +106,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --work-dir "$WORK_DIR" --id env_host_arch --choice switch_host \
      --question "<原问题>" --note "<降级或补充说明>"
    ```
-3. 工具安装、机器级登记与刷新预检（阶段 1 报 `Go`/`go_cpg`/`clang`/`gcc` 等必需工具缺失且获授权时）：按 [tool-registry.md](environment-prepare/references/tool-registry.md) 安装并登记（普通 `.s` 只需标准 Clang + `objdump`；仅 Sonic Native 专有链才按 [native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) 安装定制 LLVM19 与 `asm2arm_tool`），完成后重跑预检刷新 `preflight.json` 与 `PROJECT_GO`：
+3. 补齐阶段 1 装不上的工具并刷新预检（阶段 1 自动安装失败、或缺 Sonic Native 定制工具链等需要用户提供信息的项）：按 [tool-registry.md](environment-prepare/references/tool-registry.md) 手动安装并登记（普通 `.s` 只需标准 Clang + `objdump`；仅 Sonic Native 专有链才按 [native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) 安装定制 LLVM19 与 `asm2arm_tool`），完成后重跑预检刷新 `preflight.json` 与 `PROJECT_GO`：
    ```bash
    python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
      --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
@@ -127,7 +132,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      [--decision generator_route=avo|skill-builtin|sonic-native]
    python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 3 --event end
    ```
-   `confirm` 会将已登记的 `env_sve_vl` 决策同步写入 `preflight.json`，并同时兼容 `dep_generator_route`/`generator_route` 与 `dep_cgo_strategy`/`cgo_strategy`；无待确认项且无 `confirmation_blockers` 时直接 `confirm` 自动锁定。`confirmation_blockers` 里每一项都必须有决策，必需工具在 `preflight.json` 里仍未就绪且未登记显式跳过选项时 `confirm` 返回退出码 2 并列出缺失项，此时先安装登记并重跑预检（`--stage-reports 1`）。阶段 3 经用户确认的路线优先于目标仓库 `AGENTS.md` 的默认约定，阶段 4 及后续阶段严禁未经确认私自切换路径。
+   `confirm` 会将已登记的 `env_sve_vl` 决策同步写入 `preflight.json`，并同时兼容 `dep_generator_route`/`generator_route` 与 `dep_cgo_strategy`/`cgo_strategy`；无待确认项且无 `confirmation_blockers` 时直接 `confirm` 自动锁定。`confirmation_blockers` 里每一项都必须有决策，必需工具在 `preflight.json` 里仍未就绪且未登记显式跳过选项时 `confirm` 返回退出码 2 并列出缺失项，此时先补装登记并重跑预检（`--stage-reports 1`）。阶段 3 经用户确认的路线优先于目标仓库 `AGENTS.md` 的默认约定，阶段 4 及后续阶段严禁未经确认私自切换路径。
 
 | 路径 | 适用项目与用户确认 | 后续阶段 |
 | :--- | :--- | :--- |
@@ -208,9 +213,9 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | 缺源码路径、非鲲鹏主机、或脚本报错/返回空结果 | [exception-handling.md](references/exception-handling.md) |
 | 判断 CGO/依赖/工具链兼容或修改 `kunpeng_confirmed.md` | [environment-prepare/SKILL.md](environment-prepare/SKILL.md)、[dependency-analysis/SKILL.md](dependency-analysis/SKILL.md) |
 | 阶段 3 执行依赖切换、登记免检清单或回滚 | [kunpeng-confirmed-write.md](dependency-analysis/references/kunpeng-confirmed-write.md) |
-| 弱网或离线环境准备 Go 工具链、模块缓存或 DevKit | [offline-dependencies.md](environment-prepare/references/offline-dependencies.md) |
-| 新机器准备工具、预检报工具缺失，或要确认工具的安装位置 | [tool-registry.md](environment-prepare/references/tool-registry.md) |
-| 下载安装任何工具前确认版本、真实资产名、架构与校验和 | [download-verification.md](environment-prepare/references/download-verification.md) |
+| 弱网或离线环境准备 Go 工具链、模块缓存或 DevKit | [offline-dependencies.md](environment-prepare/references/offline-dependencies.md)、[build-tools-reference.md](environment-prepare/references/build-tools-reference.md) |
+| 阶段 1 自动安装失败、`tool_install_report.json` 有失败项，或要确认工具的安装位置 | [tool-registry.md](environment-prepare/references/tool-registry.md) |
+| 手动下载安装工具前确认版本、真实资产名、架构与校验和，或要增改下载源 | [download-verification.md](environment-prepare/references/download-verification.md)、[tool-sources.json](environment-prepare/assets/tool-sources.json) |
 | 了解三库资产结构（`atoms/`、`operators/`、`optimizations/`）与匹配方式 | [operator-libraries.md](source-migration-scan/references/plan9/operator-libraries.md) |
 | 项目含独立 `.c`/`.cpp` 源码（非 Go 内嵌 CGO）需委托适配 | [cpp-delegation.md](source-migration-scan/references/cpp-delegation.md) |
 | `preflight.json` 含 `generators.avo` 非空、`sonic_native == true` 或路径为 `generator` | [avo-generation.md](source-migration-scan/references/avo-generation.md)、[native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) |
