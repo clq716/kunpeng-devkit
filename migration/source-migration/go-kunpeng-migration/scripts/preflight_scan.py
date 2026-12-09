@@ -70,6 +70,7 @@ except ImportError:
 MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
 TOOLS_ROOT_DEFAULT = Path("/opt/kunpeng-migration/tools")
 INSTALL_REPORT_NAME = "tool_install_report.json"
+ROUTE_TOOLS_DEFAULT = Path(__file__).resolve().parent.parent / "environment-prepare" / "assets" / "route-tools.json"
 
 ISA_PATTERNS = {
     "AVX512": re.compile(r"\b(?:Z\d+|K[0-7]|VP[A-Z0-9]+Z|EVEX)\b"),
@@ -1084,6 +1085,18 @@ def scan_project(
 
     arm64_asm_policy = "mandatory-no-go-fallback" if actionable_amd64_asms else "none"
 
+    involved_routes = build_involved_routes(
+        load_route_tools(),
+        actionable_amd64_asms=actionable_amd64_asms,
+        actionable_lines=actionable_lines,
+        simd_count=len(simd_asms),
+        cgo_files=cgo_files,
+        standalone_cpp_files=standalone_cpp_files,
+        avo_generators=avo_generators,
+        sonic_native=sonic_native,
+        blockers=confirmation_blockers,
+    )
+
     neg_order = [nt for nt in ("noasmtest", "noasm", "purego", "nounsafe") if nt in detected_neg_tags]
 
     return {
@@ -1126,6 +1139,7 @@ def scan_project(
         "routing": {
             "recommended_track": recommended_track,
             "reason": track_reason,
+            "involved_routes": involved_routes,
             "ai_migration_required": has_c_code,
             "has_actionable_amd64_asm": bool(actionable_amd64_asms),
             "actionable_amd64_asm_count": len(actionable_amd64_asms),
@@ -1219,6 +1233,78 @@ PENDING_BLOCKERS = {
     "env_file": "missing_file",
     "env_cpp_skill": "missing_cpp_skill",
 }
+
+
+def load_route_tools(path: Optional[Path] = None) -> Dict[str, Any]:
+    """Read the route -> tools matrix; a missing or broken file means no route binding."""
+    target = path or ROUTE_TOOLS_DEFAULT
+    if not target.is_file():
+        return {}
+    try:
+        doc = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def build_involved_routes(
+    matrix: Dict[str, Any],
+    *,
+    actionable_amd64_asms: List[Dict[str, Any]],
+    actionable_lines: int,
+    simd_count: int,
+    cgo_files: List[Dict[str, Any]],
+    standalone_cpp_files: List[str],
+    avo_generators: List[Dict[str, Any]],
+    sonic_native: bool,
+    blockers: List[str],
+) -> List[Dict[str, Any]]:
+    """Which migration routes this project touches, with the evidence behind each one.
+
+    只做派生，不改变 blocker 判定：blocker 仍由各自的证据条件产生，这里把「涉及哪条路线、
+    该路线缺什么工具、还差哪个阶段 3 决策」显式列出来，供安装计划与报告消费。
+    """
+    routes_spec = (matrix or {}).get("routes") or {}
+    if not routes_spec:
+        return []
+    x86_intrinsics = sum(1 for c in cgo_files if c.get("has_x86_intrinsics"))
+    inline_asm = sum(1 for c in cgo_files if c.get("has_inline_asm"))
+    avo_arm64 = sum(1 for g in avo_generators if g.get("has_arm64_capability"))
+    evidence: Dict[str, str] = {}
+    if actionable_amd64_asms:
+        evidence["plan9-asm"] = (
+            f"{len(actionable_amd64_asms)} 个可迁移 amd64 .s（{actionable_lines} 行，"
+            f"SIMD/crypto/CRC {simd_count} 个）"
+        )
+    if cgo_files:
+        evidence["cgo-embedded"] = (
+            f"{len(cgo_files)} 个 CGO 文件（x86 intrinsics {x86_intrinsics} 个，内联汇编 {inline_asm} 个）"
+        )
+    if standalone_cpp_files:
+        evidence["cpp-delegation"] = f"{len(standalone_cpp_files)} 个独立 C/C++ 文件"
+    if avo_generators:
+        evidence["generator-avo"] = f"{len(avo_generators)} 个 avo 生成器（具备 arm64 能力 {avo_arm64} 个）"
+    if sonic_native:
+        evidence["generator-sonic-native"] = "检测到 Sonic Native JIT/SL 配置"
+
+    order = ("plan9-asm", "cgo-embedded", "cpp-delegation", "generator-avo", "generator-sonic-native")
+    involved = [rid for rid in order if rid in evidence] or ["lightweight-only"]
+    out: List[Dict[str, Any]] = []
+    for rid in involved:
+        spec = routes_spec.get(rid) or {}
+        decision_blocker = str(spec.get("decision_blocker") or "")
+        out.append({
+            "id": rid,
+            "label": str(spec.get("label") or rid),
+            "status": str(spec.get("status") or "candidate"),
+            "evidence": evidence.get(rid, "无 Plan 9 可迁移汇编、无 C/C++、无生成器"),
+            "tools": list(spec.get("tools") or []),
+            "manual": list(spec.get("manual") or []),
+            "blockers": [b for b in (spec.get("blockers") or []) if b in blockers],
+            "decision": str(spec.get("decision") or ""),
+            "decision_pending": bool(decision_blocker and decision_blocker in blockers),
+        })
+    return out
 
 
 def load_install_report(work_dir: Optional[Path]) -> Dict[str, Any]:
@@ -1970,30 +2056,48 @@ def render_env_report(doc: Dict[str, Any], install_report: Optional[Dict[str, An
         "",
     ]
     make_ninja = ", ".join(p for p in (tools.get("make"), tools.get("ninja")) if p) or "缺失"
+    routes = (proj.get("routing", {}) or {}).get("involved_routes") or []
+    matrix = load_route_tools()
+    relevant: Set[str] = set((matrix.get("baseline") or {}).get("tools") or [])
+    for route in routes:
+        relevant.update(route.get("tools") or [])
+        relevant.update(route.get("manual") or [])
+    primary_build = str(build.get("primary") or "")
+
+    def _need(key: str) -> str:
+        return "" if (not relevant or key in relevant) else "（本路线不需要）"
+
+    def _need_build(name: str) -> str:
+        return "" if (not primary_build or name == primary_build) else "（本路线不需要）"
+
+    def _state(value: str, key: str) -> str:
+        return f"{value}{_need(key)}"
+
+    clang_disp = (
+        f"{tools['clang']['path']} ({tools['clang'].get('version') or ''})"
+        if isinstance(tools.get("clang"), dict) and tools["clang"].get("path")
+        else "缺失"
+    )
+    gcc_disp = tools.get("gcc") or ("交叉编译器: " + tools["aarch64_gcc"] if tools.get("aarch64_gcc") else "缺失")
     lines += _md_table(
         ["工具", "状态"],
         [
-            [
-                "系统 Clang (c2plan9.py 用)",
-                f"{tools['clang']['path']} ({tools['clang'].get('version') or ''})"
-                if isinstance(tools.get("clang"), dict) and tools["clang"].get("path")
-                else "缺失",
-            ],
-            ["git", tools.get("git") or "缺失"],
+            ["系统 Clang (c2plan9.py 用)", _state(clang_disp, "clang")],
+            ["git", _state(tools.get("git") or "缺失", "git")],
             ["CMake (>=3.16)", tools.get("cmake") or "缺失"],
             ["C++ 编译器 (g++/clang++)", tools.get("cxx") or "缺失"],
             ["Make / Ninja", make_ninja],
             ["/opt/kunpeng-migration 写权限", "可写" if tools.get("registry_writable") else "只读（安装/登记需提权或换目录）"],
-            ["GCC (CGO 编译用)", tools.get("gcc") or ("交叉编译器: " + tools["aarch64_gcc"] if tools.get("aarch64_gcc") else "缺失")],
-            ["objdump / llvm-objdump", tools.get("objdump") or "缺失"],
+            ["GCC (CGO 编译用)", _state(gcc_disp, "c_compiler")],
+            ["objdump / llvm-objdump", _state(tools.get("objdump") or "缺失", "objdump")],
             ["readelf", tools.get("readelf") or "缺失"],
-            ["file", tools.get("file") or "缺失（vendor 架构识别会失效）"],
-            ["bazel", tools.get("bazel") or "缺失"],
-            ["blade", tools.get("blade") or "缺失"],
-            ["AI Migration Tool (ai-migration)", tools.get("ai_migration") or "缺失"],
-            ["benchstat", tools.get("benchstat") or "缺失"],
-            ["Sonic Native 工具链 (asm2arm_tool，可选)", tools.get("asm2arm_tool") or "未配置（非 Sonic Native 项目不需要）"],
-            ["同级 cpp-kunpeng-migration Skill", tools.get("cpp_migration_skill") or "缺失"],
+            ["file", _state(tools.get("file") or "缺失（vendor 架构识别会失效）", "file")],
+            ["bazel", f"{tools.get('bazel') or '缺失'}{_need_build('bazel')}"],
+            ["blade", f"{tools.get('blade') or '缺失'}{_need_build('blade')}"],
+            ["AI Migration Tool (ai-migration)", _state(tools.get("ai_migration") or "缺失", "ai_migration")],
+            ["benchstat", f"{tools.get('benchstat') or '缺失'}（可选，--with-optional）"],
+            ["Sonic Native 工具链 (asm2arm_tool)", _state(tools.get("asm2arm_tool") or "未配置", "asm2arm_toolchain")],
+            ["同级 cpp-kunpeng-migration Skill", _state(tools.get("cpp_migration_skill") or "缺失", "cpp_skill")],
             ["Python", tools.get("python", "")],
         ],
     )
@@ -2016,10 +2120,31 @@ def render_env_report(doc: Dict[str, Any], install_report: Optional[Dict[str, An
             ["vendor 目录", "有" if build.get("has_vendor") else "无"],
         ],
     )
+    if routes:
+        lines += ["", "## 表六 本次涉及的迁移路线", ""]
+        route_rows = []
+        for route in routes:
+            decision = str(route.get("decision") or "-")
+            if route.get("decision_pending"):
+                decision = f"{decision}（阶段 3 待确认）"
+            route_rows.append([
+                str(route.get("id") or ""),
+                str(route.get("label") or ""),
+                str(route.get("status") or ""),
+                str(route.get("evidence") or ""),
+                "、".join(route.get("tools") or []) or "-",
+                "、".join(route.get("manual") or []) or "-",
+                "、".join(route.get("blockers") or []) or "-",
+                decision,
+            ])
+        lines += _md_table(
+            ["路线", "说明", "状态", "依据", "自动安装工具", "需用户提供", "当前缺失", "待决策"],
+            route_rows,
+        )
     lines += ["", "环境就绪结论与待确认项见 `stage_1_pending_items.md`。", ""]
     actions = (install_report or {}).get("actions") or []
     if actions:
-        lines += ["## 表六 阶段 1 自动安装记录", ""]
+        lines += ["## 表七 阶段 1 自动安装记录", ""]
         rows = []
         for action in actions:
             if not isinstance(action, dict):

@@ -11,6 +11,8 @@ metadata:
 
 本阶段按「探测 → 自动修复安装 → 复检」执行：探测由只读的 `preflight_scan.py` 完成，安装由 `tool_installer.py` 完成。阶段 1 不向用户提问，装不上的项写入待确认项，由阶段 3 统一提问。
 
+检测是全量的（`host.tools` 记录所有工具的实况），**判定与安装按本次涉及的迁移路线裁剪**：预检把涉及路线写进 `preflight.json` 的 `project.routing.involved_routes`，`tool_installer.py` 只安装 baseline 工具与这些路线需要的工具。路线到工具的映射见 [route-tools.json](assets/route-tools.json)。
+
 ## 执行命令
 
 ```bash
@@ -45,6 +47,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | `missing_build_tool` | bazel 下载二进制并建 `/usr/local/bin/bazel` 链接；blade 源码 `pip3 install`；make 走包管理器 | `/opt/kunpeng-migration/tools/<工具>/` |
 | `benchstat`（加 `--with-optional`） | `go install golang.org/x/perf/cmd/benchstat@<钉死 commit>` | `/opt/kunpeng-migration/tools/benchstat/`，登记 `benchstat` |
 
+按路线裁剪的边界：baseline（Go、`git`、`file`、C 编译器、主构建系统工具）永不裁剪；Plan 9 工具（`go_cpg`、`clang`、`objdump`）的判定条件是「存在可迁移 amd64 `.s`」，不随 track 变化，因为 `generator` 路线下同仓手写 `.s` 仍走三库 + `c2plan9.py`。`--routes <路线 id>` 可只按指定路线规划。
+
 不自动处理、保持待确认项：`missing_asm2arm_toolchain`（需仓库地址）、`missing_sve_vl`、`non_arm64_host`、`missing_cpp_skill`、`multi_module_ambiguous`、磁盘不足、`cgo_strategy_needed`、`generator_route_choice`。
 
 常用开关：`--dry-run` 只出计划；`--offline --offline-dir <目录>` 只用预下载资产；`--only go,ai_migration` 限定工具；`--no-sudo` 禁用提权（系统包与 `/usr/local` 链接改由用户手动完成）。脚本非交互，退出码 `0` 全部就绪、`1` 存在失败项、`2` 输入不可用。
@@ -55,7 +59,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | :--- | :--- |
 | `reports/preflight.json` | 机器可读全量结果，阶段 2 与 `state_manager.py confirm` 直接复用 |
 | `reports/tool_install_report.json` | 每个工具的安装方式、路径、版本、登记结果与失败原因 |
-| `reports/environment_check_report.md` | 五张表加「阶段 1 自动安装记录」表 |
+| `reports/environment_check_report.md` | 五张表加「本次涉及的迁移路线」表与「阶段 1 自动安装记录」表；无关工具标注「本路线不需要」 |
 | `reports/stage_1_pending_items.md` | 自动装不上的环境类待确认项（`env_` 前缀 YAML 块），无项时写「无待确认项」 |
 
 ## 执行边界
@@ -65,5 +69,6 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 - 不向用户提问：全部冲突项写入 `stage_1_pending_items.md`，在阶段 3 统一提问。
 - 安装失败不无限重试：单个下载按 `--retries` 重试，失败原因写进 `tool_install_report.json`，对应待确认项的选项收敛为重试、提供路径或中止。
 - 磁盘不足只写待确认项，严禁删除项目或系统文件腾空间。
+- 阶段 3 的 `generator_route` / `cgo_strategy` 决策改变路线后，必须重跑 `tool_installer.py` 与预检，补齐新路线需要的工具。
 - 复检只刷新阶段 1 产物：重跑 `preflight_scan.py … --stage-reports 1 --summary`。严禁用 `--stage-reports all`，它会覆盖阶段 2 的切换清单、依赖报告与模型追加的待确认项。
 - 自动安装仍装不上的项，按 [tool-registry.md](references/tool-registry.md)、[download-verification.md](references/download-verification.md)、[build-tools-reference.md](references/build-tools-reference.md)、[ai-migration-download.md](references/ai-migration-download.md) 手动处理；弱网或离线环境先读 [offline-dependencies.md](references/offline-dependencies.md)；Sonic Native 专有链见 [native-loader-migration.md](../source-migration-scan/references/native-loader-migration.md)。

@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "notes": [
+    "路线到工具的单一事实源：阶段 1 的判定（blocker 与待确认项）、tool_installer.py 的安装计划与环境报告的呈现都读这份清单。",
+    "tools 里是 tool-sources.json 的工具 id；go_cpg 映射到 go 工具链，build_tool 按项目主构建系统解析为 bazel/blade/make。",
+    "manual 是不自动安装、需要用户提供信息或由阶段 3 决策的项（同级 cpp Skill、Sonic Native 仓库地址、目标机 SVE VL）。",
+    "baseline 永不裁剪；Plan 9 工具的判定条件是「存在可迁移 amd64 .s」，不随 track 变化，generator 路线下同仓手写 .s 仍需 clang 与 go_cpg。"
+  ],
+  "baseline": {
+    "label": "所有路线的基线工具",
+    "tools": ["go", "git", "file", "c_compiler", "build_tool"],
+    "blockers": ["missing_go", "missing_go_version", "missing_git", "missing_file", "missing_c_compiler", "missing_build_tool"]
+  },
+  "tool_aliases": {
+    "go_cpg": "go",
+    "build_tool": "@primary"
+  },
+  "routes": {
+    "plan9-asm": {
+      "label": "Plan 9 汇编改造（三库算子 + c2plan9.py）",
+      "status": "required",
+      "tools": ["go_cpg", "clang", "objdump"],
+      "manual": [],
+      "blockers": ["missing_go_cpg", "missing_clang_toolchain"],
+      "decision": "track",
+      "decision_blocker": ""
+    },
+    "cgo-embedded": {
+      "label": "Go 内嵌 C/C++（CGO）适配",
+      "status": "required",
+      "tools": ["ai_migration"],
+      "manual": [],
+      "blockers": ["missing_ai_migration"],
+      "decision": "cgo_strategy",
+      "decision_blocker": "cgo_strategy_needed"
+    },
+    "cpp-delegation": {
+      "label": "独立 C/C++ 委托 cpp-kunpeng-migration",
+      "status": "candidate",
+      "tools": [],
+      "manual": ["cpp_skill"],
+      "blockers": ["missing_cpp_skill"],
+      "decision": "env_cpp_skill",
+      "decision_blocker": "missing_cpp_skill"
+    },
+    "generator-avo": {
+      "label": "avo 生成器路线",
+      "status": "candidate",
+      "tools": [],
+      "manual": [],
+      "blockers": [],
+      "decision": "generator_route",
+      "decision_blocker": "generator_route_choice"
+    },
+    "generator-sonic-native": {
+      "label": "Sonic Native 生成器路线",
+      "status": "candidate",
+      "tools": [],
+      "manual": ["asm2arm_toolchain", "sve_vl"],
+      "blockers": ["missing_asm2arm_toolchain", "missing_sve_vl"],
+      "decision": "generator_route",
+      "decision_blocker": "generator_route_choice"
+    },
+    "lightweight-only": {
+      "label": "仅构建标签与基线构建（无 Plan 9 汇编、无 C/C++、无生成器）",
+      "status": "required",
+      "tools": [],
+      "manual": [],
+      "blockers": [],
+      "decision": "track",
+      "decision_blocker": ""
+    }
+  },
+  "optional": {
+    "benchstat": {
+      "label": "阶段 5 ABBA 基准对比",
+      "tool": "benchstat",
+      "flag": "--with-optional"
+    }
+  }
+}

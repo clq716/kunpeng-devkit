@@ -65,7 +65,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 
 产物：`reports/preflight.json`、`reports/tool_install_report.json`、`reports/environment_check_report.md`、`reports/stage_1_pending_items.md`。
 预检输出环境 ISA、工具链（含同级 `compat_go`）、`build_tags`、静态分类与基准清单；本阶段严禁试编译、运行项目探针或改动工作副本。若返回 `no_go_sources` 阻断，按 [exception-handling.md](references/exception-handling.md) 中止确认。
-`tool_installer.py` 按预检结论自动补齐缺失或版本不符的工具：Go 工具链、系统 Clang 与 `objdump`、C 编译器、AI Migration Tool、`git`、`file` 与构建系统工具，统一装到 `/opt/kunpeng-migration/tools/<工具>/` 并登记到 `/opt/kunpeng-migration/manifest.json`，一台机器一次、所有任务复用。装不上的项（Sonic Native 定制工具链、SVE VL、主机架构、磁盘、同级 C/C++ Skill、构建系统歧义）写入 `stage_1_pending_items.md`，阶段 3 统一提问；自动安装范围、开关与手动兜底见 [environment-prepare/SKILL.md](environment-prepare/SKILL.md)。
+`tool_installer.py` 按预检结论与 `project.routing.involved_routes` 自动补齐本次涉及路线缺失的工具：Go 工具链、系统 Clang 与 `objdump`、C 编译器、AI Migration Tool、`git`、`file` 与构建系统工具，统一装到 `/opt/kunpeng-migration/tools/<工具>/` 并登记到 `/opt/kunpeng-migration/manifest.json`，一台机器一次、所有任务复用。装不上的项（Sonic Native 定制工具链、SVE VL、主机架构、磁盘、同级 C/C++ Skill、构建系统歧义）写入 `stage_1_pending_items.md`，阶段 3 统一提问；自动安装范围、开关与手动兜底见 [environment-prepare/SKILL.md](environment-prepare/SKILL.md)。
 
 `PROJECT_GO` 是工程主 Go，取预检发现的第一个 Go，后续各阶段的 `--go` 参数都用它：
 
@@ -106,7 +106,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --work-dir "$WORK_DIR" --id env_host_arch --choice switch_host \
      --question "<原问题>" --note "<降级或补充说明>"
    ```
-3. 补齐阶段 1 装不上的工具并刷新预检（阶段 1 自动安装失败、或缺 Sonic Native 定制工具链等需要用户提供信息的项）：按 [tool-registry.md](environment-prepare/references/tool-registry.md) 手动安装并登记（普通 `.s` 只需标准 Clang + `objdump`；仅 Sonic Native 专有链才按 [native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) 安装定制 LLVM19 与 `asm2arm_tool`），完成后重跑预检刷新 `preflight.json` 与 `PROJECT_GO`：
+3. 补齐阶段 1 装不上的工具并刷新预检（阶段 1 自动安装失败、决策改变路线后新增的工具、或缺 Sonic Native 定制工具链等需要用户提供信息的项）：决策改变路线时先重跑 `tool_installer.py --work-dir "$WORK_DIR"`（可用 `--routes` 指定路线），再重跑预检。按 [tool-registry.md](environment-prepare/references/tool-registry.md) 手动安装并登记（普通 `.s` 只需标准 Clang + `objdump`；仅 Sonic Native 专有链才按 [native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) 安装定制 LLVM19 与 `asm2arm_tool`），完成后重跑预检刷新 `preflight.json` 与 `PROJECT_GO`：
    ```bash
    python3 -B "$SKILL_DIR/scripts/preflight_scan.py" \
      --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \

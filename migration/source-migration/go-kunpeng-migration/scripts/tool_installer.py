@@ -6,14 +6,18 @@
 登记 /opt/kunpeng-migration/manifest.json。装不上的项不静默降级，写进
 $WORK_DIR/reports/tool_install_report.json，由 preflight_scan.py 转成阶段 1 待确认项。
 
-  tool_installer.py --work-dir WORK_DIR                       修复 preflight.json 里的全部可自动项
+  tool_installer.py --work-dir WORK_DIR                       修复本次涉及路线缺失的全部可自动项
   tool_installer.py --work-dir WORK_DIR --dry-run             只输出计划，不下载不安装
   tool_installer.py --work-dir WORK_DIR --offline             不联网，只用 --offline-dir 里的预下载资产
   tool_installer.py --work-dir WORK_DIR --only go,ai_migration  只处理指定工具
+  tool_installer.py --work-dir WORK_DIR --routes plan9-asm    只按指定路线规划（默认读 involved_routes）
   tool_installer.py --work-dir WORK_DIR --with-optional       额外安装可选工具（如 benchstat）
 
-下载源、版本与真实资产名来自 environment-prepare/assets/tool-sources.json，按 internal > mirror >
-official 选取链接。Sonic Native 定制工具链需要仓库地址，不在本脚本范围内。
+安装计划按路线生成：baseline 工具 + preflight.json 的 routing.involved_routes 对应路线所需工具，
+路线到工具的映射在 environment-prepare/assets/route-tools.json；preflight.json 没有 involved_routes
+时退回按 confirmation_blockers 规划。下载源、版本与真实资产名来自 tool-sources.json，按
+internal > mirror > official 选取链接。Sonic Native 定制工具链与同级 cpp Skill 需要用户提供信息，
+不在本脚本范围内。
 Exit codes: 0 全部就绪或无事可做，1 存在安装失败项，2 参数或输入文件不可用。
 """
 
@@ -29,7 +33,7 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -37,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tool_registry as _registry  # noqa: E402  复用键白名单、校验与原子写盘
 
 SOURCES_DEFAULT = Path(__file__).resolve().parent.parent / "environment-prepare" / "assets" / "tool-sources.json"
+ROUTE_TOOLS_DEFAULT = Path(__file__).resolve().parent.parent / "environment-prepare" / "assets" / "route-tools.json"
 MANIFEST_DEFAULT = _registry.MANIFEST_DEFAULT
 REPORT_NAME = "tool_install_report.json"
 
@@ -52,6 +57,19 @@ BLOCKER_TOOLS: Dict[str, List[str]] = {
     "missing_file": ["file"],
 }
 BUILD_TOOL_IDS = {"bazel": "bazel", "blade": "blade", "make": "make"}
+# 工具 id -> 会因它缺失而触发的 blocker；路线模式下据此判断某个工具是否真的需要安装。
+TOOL_BLOCKERS: Dict[str, List[str]] = {
+    "go": ["missing_go", "missing_go_version", "missing_go_cpg"],
+    "clang": ["missing_clang_toolchain"],
+    "objdump": ["missing_clang_toolchain"],
+    "c_compiler": ["missing_c_compiler"],
+    "git": ["missing_git"],
+    "file": ["missing_file"],
+    "ai_migration": ["missing_ai_migration"],
+    "bazel": ["missing_build_tool"],
+    "blade": ["missing_build_tool"],
+    "make": ["missing_build_tool"],
+}
 # 需要用户提供信息或属于用户决策，阶段 1 不自动处理。
 MANUAL_BLOCKERS = (
     "missing_asm2arm_toolchain", "missing_sve_vl", "non_arm64_host", "missing_cpp_skill",
@@ -442,7 +460,88 @@ class Installer:
             return {"status": "failed", "reason": str(exc), "version_pinned": version}
 
 
-def plan_actions(preflight: Dict[str, Any], sources: Dict[str, Any], args: argparse.Namespace) -> Tuple[List[Dict[str, Any]], List[str]]:
+def load_route_tools(path: Optional[Path] = None) -> Dict[str, Any]:
+    """Read the route -> tools matrix; a missing or broken file falls back to blocker planning."""
+    target = path or ROUTE_TOOLS_DEFAULT
+    if not target.is_file():
+        return {}
+    try:
+        doc = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _resolve_tool(tool_id: str, matrix: Dict[str, Any], primary: str) -> Optional[str]:
+    target = str((matrix.get("tool_aliases") or {}).get(tool_id, tool_id))
+    if target == "@primary":
+        return BUILD_TOOL_IDS.get(primary)
+    return target
+
+
+def _plan_from_routes(
+    preflight: Dict[str, Any], sources: Dict[str, Any], args: argparse.Namespace, matrix: Dict[str, Any]
+) -> Tuple[List[Dict[str, Any]], List[str], Dict[str, Any]]:
+    project = preflight.get("project", {}) or {}
+    routing = project.get("routing", {}) or {}
+    blockers = [str(b) for b in (routing.get("confirmation_blockers") or [])]
+    primary = str((project.get("build_system") or {}).get("primary") or "")
+    tools_spec = sources.get("tools") or {}
+
+    route_ids = list(args.routes) if args.routes else [str(r.get("id")) for r in (routing.get("involved_routes") or [])]
+    routes_spec = matrix.get("routes") or {}
+    wanted: Dict[str, List[str]] = {}
+    covered: Set[str] = set()
+
+    def _add(tool_id: str, reason: str) -> None:
+        resolved = _resolve_tool(tool_id, matrix, primary)
+        if resolved:
+            wanted.setdefault(resolved, []).append(reason)
+
+    baseline = matrix.get("baseline") or {}
+    for tool_id in baseline.get("tools") or []:
+        _add(str(tool_id), "baseline")
+    covered.update(str(b) for b in (baseline.get("blockers") or []))
+    for route_id in route_ids:
+        spec = routes_spec.get(route_id) or {}
+        for tool_id in spec.get("tools") or []:
+            _add(str(tool_id), route_id)
+        covered.update(str(b) for b in (spec.get("blockers") or []))
+    if args.with_optional:
+        for name, spec in (matrix.get("optional") or {}).items():
+            _add(str(spec.get("tool") or name), "optional")
+
+    actions: List[Dict[str, Any]] = []
+    for tool, reasons in wanted.items():
+        active = [b for b in TOOL_BLOCKERS.get(tool, []) if b in blockers]
+        entry: Dict[str, Any] = {"tool": tool, "blockers": active, "routes": sorted(set(reasons))}
+        if tool not in tools_spec:
+            entry.update(status="skipped", reason="tool-sources.json 未定义该工具")
+        elif args.only and tool not in args.only:
+            entry.update(status="skipped", reason="不在 --only 范围内")
+        elif not active:
+            entry.update(status="skipped", reason="preflight 未报该工具缺失")
+        else:
+            entry["kind"] = tools_spec[tool].get("kind")
+        actions.append(entry)
+
+    manual = [b for b in blockers if b in MANUAL_BLOCKERS]
+    meta = {
+        "plan_source": "routes",
+        "routes": route_ids,
+        "uncovered_blockers": [b for b in blockers if b not in covered],
+    }
+    return actions, manual, meta
+
+
+def plan_actions(
+    preflight: Dict[str, Any], sources: Dict[str, Any], args: argparse.Namespace, matrix: Dict[str, Any]
+) -> Tuple[List[Dict[str, Any]], List[str], Dict[str, Any]]:
+    if (matrix.get("routes") or {}) and (
+        args.routes or ((preflight.get("project", {}) or {}).get("routing", {}) or {}).get("involved_routes")
+    ):
+        return _plan_from_routes(preflight, sources, args, matrix)
+
     project = preflight.get("project", {}) or {}
     routing = project.get("routing", {}) or {}
     blockers = [str(b) for b in (routing.get("confirmation_blockers") or [])]
@@ -472,7 +571,7 @@ def plan_actions(preflight: Dict[str, Any], sources: Dict[str, Any], args: argpa
         actions.append({"tool": tool, "blockers": reasons, "kind": spec.get("kind")})
 
     manual = [b for b in blockers if b in MANUAL_BLOCKERS]
-    return actions, manual
+    return actions, manual, {"plan_source": "blockers", "routes": [], "uncovered_blockers": []}
 
 
 def write_report(path: Path, doc: Dict[str, Any]) -> None:
@@ -491,6 +590,7 @@ def main() -> int:
     ap.add_argument("--manifest", type=Path, default=MANIFEST_DEFAULT, help=f"机器级登记表（默认 {MANIFEST_DEFAULT}）")
     ap.add_argument("--tools-root", type=Path, help="工具安装根目录（默认取 tool-sources.json 的 tools_root_default）")
     ap.add_argument("--only", help="只处理这些工具 id，逗号分隔")
+    ap.add_argument("--routes", help="只按这些路线规划，逗号分隔（默认读 preflight.json 的 routing.involved_routes）")
     ap.add_argument("--with-optional", action="store_true", help="同时安装标记 optional 的工具（如 benchstat）")
     ap.add_argument("--dry-run", action="store_true", help="只输出计划，不下载、不安装、不登记")
     ap.add_argument("--offline", action="store_true", help="不联网，只使用 --offline-dir 中的预下载资产")
@@ -505,6 +605,8 @@ def main() -> int:
     args.offline_dir = args.offline_dir or (args.work_dir / "downloads")
     if args.only:
         args.only = {t.strip() for t in args.only.split(",") if t.strip()}
+    if args.routes:
+        args.routes = [t.strip() for t in args.routes.split(",") if t.strip()]
 
     try:
         sources = json.loads(args.sources.read_text(encoding="utf-8"))
@@ -514,7 +616,8 @@ def main() -> int:
         return 2
     args.tools_root = args.tools_root or Path(str(sources.get("tools_root_default") or "/opt/kunpeng-migration/tools"))
 
-    actions, manual = plan_actions(preflight, sources, args)
+    matrix = load_route_tools()
+    actions, manual, meta = plan_actions(preflight, sources, args, matrix)
     installer = Installer(args, sources, preflight)
     results: List[Dict[str, Any]] = []
     for action in actions:
@@ -543,6 +646,9 @@ def main() -> int:
         "tools_root": str(args.tools_root),
         "manifest": str(args.manifest),
         "mode": "dry-run" if args.dry_run else ("offline" if args.offline else "online"),
+        "plan_source": meta["plan_source"],
+        "routes": meta["routes"],
+        "uncovered_blockers": meta["uncovered_blockers"],
         "summary": summary,
         "actions": results,
         "manual_blockers": manual,
