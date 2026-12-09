@@ -1368,6 +1368,68 @@
     },
     {
       "schema_version": 1,
+      "id": "mldsa-ntt-mulacc",
+      "file": "mldsa-ntt-mulacc.md",
+      "traits": [
+        "mldsa-ntt-pointwise-multiply",
+        "montgomery-domain-r2-32",
+        "lane-independent-pointwise",
+        "matrix-row-vector-dotproduct",
+        "constant-time",
+        "scalar-only",
+        "guard-page-safe",
+        "lattice-pqc-signature"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "nttmulaccbase",
+          "nttmulbase",
+          "nttmatrowvecmulbase",
+          "mldsannttmul"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "mlkem-ntt-mulacc",
+      "file": "mlkem-ntt-mulacc.md",
+      "traits": [
+        "mlkem-ntt-pointwise-multiply",
+        "montgomery-domain-r2-16",
+        "degree-2-gamma-pairing",
+        "keygen-domain-conversion",
+        "constant-time",
+        "scalar-only",
+        "guard-page-safe",
+        "lattice-pke"
+      ],
+      "recommended_tiers": [
+        "scalar"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "internalnttmulaccbase",
+          "internalnttmulbase",
+          "internalnttmulacckeygenbase",
+          "mlkemnttmul"
+        ],
+        "skeleton_ids": [],
+        "default_tiers": [
+          "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
       "id": "multi-state-entropy-sequence",
       "file": "multi-state-entropy-sequence.md",
       "traits": [
@@ -1687,6 +1749,37 @@
         ],
         "default_tiers": [
           "scalar"
+        ]
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "poseidon2-kb16-permute",
+      "file": "poseidon2-kb16-permute.md",
+      "traits": [
+        "poseidon2-permutation",
+        "koalabear-prime-2^31-2^24+1",
+        "width-16-state",
+        "sbox-degree-3",
+        "m4-circulant-external-mds",
+        "diagonal-internal-mds-halving",
+        "no-division-mod-arithmetic",
+        "vumin-conditional-subtract"
+      ],
+      "recommended_tiers": [
+        "scalar",
+        "neon"
+      ],
+      "uses_atoms": [],
+      "match_rules": {
+        "name_tokens": [
+          "poseidon2",
+          "permutation16x16x512",
+          "poseidonpermute",
+          "kb16permute"
+        ],
+        "default_tiers": [
+          "neon"
         ]
       }
     },

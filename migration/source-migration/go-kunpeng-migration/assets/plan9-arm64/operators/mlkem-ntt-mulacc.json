@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "id": "mlkem-ntt-mulacc",
+  "aliases": [],
+  "title": "ML-KEM (FIPS 203) NTT-domain pointwise Montgomery multiply over degree-2 pairs: for each coefficient pair (a0,a1)x(b0,b1) the even output is MontMul(a0,b0) + MontMul(MontMul(a1,b1), gammasMontgomery[pair]) and the odd output is MontMul(a0,b1) + MontMul(a1,b0), all reduced into [0, q); the accumulate form folds each pair delta into acc with one conditional subtract, and the keygen accumulate form first converts each delta from the Montgomery domain to the standard domain via MontMul(delta, rr=R^2 mod q) because the keygen accumulator holds standard-domain NTT values",
+  "domain": "crypto-storage",
+  "family": "kernel",
+  "optimization_status": "implemented",
+  "optimization_ref": "optimizations/kernels/mlkem-ntt-mulacc",
+  "playbook_ref": "optimizations/playbooks/mlkem-ntt-mulacc.md",
+  "semantic_contract": {
+    "operation": "ntt-pointwise-montgomery-multiply",
+    "element_bits": 32,
+    "access": "contiguous",
+    "bounds": "n-even-coefficients-canonical-256-degree-2-pairs",
+    "alias": "acc-out-disjoint-from-lhs-rhs",
+    "effects": "output-writes-accumulate-or-replace",
+    "constant_time": true,
+    "result": "delta-montgomery-rep-or-acc-plus-delta-fully-reduced"
+  },
+  "go_sig": "func internalNTTMulBaseNEON(out, lhs, rhs *nttElement) (and internalNTTMulAccBaseNEON(acc, lhs, rhs *nttElement), internalNTTMulAccKeyGenBaseNEON(acc, lhs, rhs *nttElement))",
+  "match_rules": {
+    "name_tokens": [
+      "internalnttmulaccbase",
+      "internalnttmulbase",
+      "internalnttmulacckeygenbase",
+      "mlkemnttmul",
+      "mlkemmulacc"
+    ],
+    "require_all_tokens": [
+      ["ntt", "internalnttmulacc"],
+      ["ntt", "internalnttmulbase"],
+      ["ntt", "internalnttmulacckeygenbase"],
+      ["ntt", "internalnttmul"],
+      ["ntt", "mlkemnttmul"],
+      ["ntt", "mlkemmulacc"]
+    ],
+    "regex_any": [],
+    "magic_constants": {
+      "3329": "mlkem-q"
+    },
+    "magic_constant_substrings": [
+      "mlkem-q"
+    ],
+    "fn_name_tokens_or_suffix": {
+      "tokens": [],
+      "suffixes": []
+    },
+    "exclude_name_tokens": [
+      "mldsa",
+      "barrett",
+      "rej",
+      "internalinversenttbase",
+      "internalnttbase"
+    ],
+    "priority": 110
+  },
+  "test_contract": {
+    "differential_oracle": "pure-go-or-reference",
+    "edge_cases": [
+      "n-256-canonical-full-array-diff-vs-montgomery-reference",
+      "n-2-single-pair-minimum",
+      "mulacc-zero-acc-equals-mul-out-of-place",
+      "mulacckg-zero-acc-equals-montmul-of-mul-delta-with-rr-1353",
+      "mulacc-existing-acc-accumulates-not-replaces",
+      "inputs-at-q-minus-1-and-zero-boundary-lanes",
+      "gamma-pairing-index-i-div-2-alignment",
+      "guard-page-4KB"
+    ],
+    "guard_page_sensitive": true,
+    "float_ulp_tolerance": null
+  },
+  "uses_atoms": []
+}

@@ -1,0 +1,33 @@
+{
+ "schema_version": 1,
+ "id": "mldsa-ntt-mulacc",
+ "operator_id": "mldsa-ntt-mulacc",
+ "go_sig": "func nttMulBaseNEON(lhs []int32, rhs []int32, out []int32)",
+ "default_tier": "scalar",
+ "default_tier_order": [
+  "scalar"
+ ],
+ "tiers": {
+  "scalar": {
+   "src": "scalar.c",
+   "march": "armv8-a",
+   "requires": []
+  }
+ },
+ "uses_atoms": [],
+ "anti_patterns": [
+  "do-not-mix-mldsa-q-8380417-constants-into-mlkem-code-or-the-reverse: the two schemes use different Montgomery radii (2^32 vs 2^16) and different qNegInv (4236238847 vs 3327); a wrong constant is a silent domain error that still lands in [0, wrong-q) and passes shape checks",
+  "do-not-add-a-gamma-pairing-to-this-multiply: ML-DSA NTT covers the full 256-dimension ring, so the pointwise multiply is lane-independent; importing the ML-KEM degree-2 pair structure corrupts every coefficient",
+  "do-not-accumulate-into-dst-in-the-matrowvec-entry: the reference assigns dst[i] = dot product result and fully overwrites dst; pre-seeding dst or folding it into the sum produces values shifted by the previous contents",
+  "do-not-skip-the-per-add-reduction: every partial dot-product sum and every accumulator update must be reduced into [0, q) exactly once; skipping it overflows the Montgomery range for downstream layers"
+ ],
+ "notes": [
+  "scalar-only tier; entries kp_mldsa_ntt_mul_base_scalar, kp_mldsa_ntt_mulacc_base_scalar and kp_mldsa_ntt_matrowvec_base_scalar, all int32_t buffers with values in [0, q)",
+  "canonical n = 256 coefficients per nttElement for the pointwise entries; the matrowvec entry takes the row length in whole elements (canonical parameter-set values 4, 5 and 7) with the 256-coefficient element stride fixed by the specification",
+  "NEON quad-lane pointwise with precomputed Montgomery zetas documented in the playbook: the source asm walks two VLD1.P 32-byte register pairs (8x int32 lanes) per iteration with the SQRDMULH-doubling Montgomery reduction, no constant table beyond broadcast q and qNegInv because this scheme needs no zeta table for pointwise work",
+  "Go/asm argument order difference pinned from the source asm: the pointwise entries take (lhs, rhs, out) with the destination or accumulator last, the C tier places the destination first and callers re-flowing the asm must swap the pointers",
+  "matrowvec reference loop structure: outer 32 chunks of 8 coefficients, inner len-term accumulate with a conditional subtract per partial sum, len==1 short-circuits the accumulate loop and stores the first product directly; dst is assigned once per coefficient",
+  "gate contract uses the pointwise mul entry; mulacc (accumulator-last) and matrowvec (dst overwrite, per-coefficient Montgomery sum over len) are static helpers in the same translation unit"
+ ],
+ "compiler": "c2plan9"
+}

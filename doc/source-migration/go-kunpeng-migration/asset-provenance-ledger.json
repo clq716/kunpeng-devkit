@@ -2,7 +2,7 @@
   "schema_version": 1,
   "target_skill": "go-kunpeng-migration",
   "created_at": "2026-12-08T09:57:40Z",
-  "updated_at": "2026-12-09T14:08:49Z",
+  "updated_at": "2026-12-09T14:19:45Z",
   "last_920b_audit": {
     "verified_at": "2026-12-08T11:55:36Z",
     "arch": "arm64",
@@ -656,7 +656,7 @@
       "git_rev": "89d7ddf79264",
       "mode": "dual-arch-diff",
       "first_seen_at": "2026-12-09T08:33:19Z",
-      "last_updated_at": "2026-12-09T14:08:49Z",
+      "last_updated_at": "2026-12-09T14:19:45Z",
       "contributions": [
         {
           "batch_id": "batch-20261209-083319-d37a8b",
@@ -777,6 +777,26 @@
           "variant_triage": "arm64-only-reflow",
           "recorded_at": "2026-12-09T14:08:49Z",
           "summary": "Cluster ctrblocks family: SM4 CTR-mode whole-block encryption entries. Each call takes 32 expanded encryption round keys, a 128-bit counter carried as two uint64 limbs (ivhi = high limb = BE64 of IV bytes 0..7, ivlo = low limb = BE64 of IV bytes 8..15), builds the counter block bytes as BE64(ivhi) || BE64(ivlo), encrypts it with the 32-round SM4 round function (bytewise S-box then L(B) = B ^ rotl(B,2) ^ rotl(B,10) ^ rotl(B,18) ^ rotl(B,24), round keys in natural order, final state words emitted in reverse order), and XORs the keystream into src to produce dst; returns 16 or 32 bytes processed. The two-block form increments the counter once between halves with Go uint64 wraparound on ivlo and carry into ivhi (ADDS/ADC on the limbs in the asm), and each block reads src fully before writing dst so inexact overlap stays safe. The exemplar has no amd64 asm for these entries, so the arm64 NEON/SM4E implementation is the only asm source: this is an arm64-only reflow, re-expressed as a scalar C kernel. The NEON TBL S-box path (nibble affine tables around AESE, byte-permute rotations, 4/8-block transpose pipelining) and the SM4E extension form are documented in the playbook as reference implementations, not compilable requirements."
+        },
+        {
+          "batch_id": "batch-20261209-141945-729ba7",
+          "asset_key": "kernel:mldsa-ntt-mulacc",
+          "asset_id": "mldsa-ntt-mulacc",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "arm64-only-reflow",
+          "recorded_at": "2026-12-09T14:19:45Z",
+          "summary": "Cluster ntt pointwise multiply family. Three entries over 256-coefficient NTT-domain polynomials: the pointwise multiply computes out[i] = MontMul(lhs[i], rhs[i]) lane by lane (the ML-DSA NTT covers the full 256-dimension ring, so unlike ML-KEM there is no gamma pairing and no zeta table for this kernel); the accumulate form computes out[i] = fieldAdd(out[i], MontMul(lhs[i], rhs[i])) with one conditional subtract per update; the matrix-row times vector entry computes, for each coefficient position, the len-term dot product of vec[j][i] and matRow[j][i] where vec and matRow are arrays of len whole 256-coefficient elements (1024-byte stride, canonical parameter-set len 4/5/7), each product a Montgomery multiply and each partial sum reduced once, and the result is ASSIGNED into dst (full overwrite, not accumulation), matching the pure-Go reference. Montgomery domain pinned from the pure-Go reference: q=8380417, R=2^32, qNegInv=4236238847. The Go/asm argument order places the destination or accumulator last (lhs, rhs, out); the scalar C tier keeps the destination first and documents the swap. The exemplar ships the arm64 NEON implementation as the only asm path for these entries, so this is an arm64-only reflow, re-expressed as a scalar C kernel. The NEON structure (SQRDMULH-doubling Montgomery reduction on S4 lanes, VLD1.P 32-byte paired loads, 1024-byte element stride walk, CMGT conditional subtract) is documented in the playbook as a reference implementation, not a compilable requirement."
+        },
+        {
+          "batch_id": "batch-20261209-141945-729ba7",
+          "asset_key": "kernel:mlkem-ntt-mulacc",
+          "asset_id": "mlkem-ntt-mulacc",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "arm64-only-reflow",
+          "recorded_at": "2026-12-09T14:19:45Z",
+          "summary": "Cluster internalNTT family, pointwise multiply entries. Each call takes two NTT-domain polynomials of 256 coefficients organized as 128 degree-2 pairs; the even coefficient of each pair output is MontMul(a0,b0) + MontMul(MontMul(a1,b1), gammasMontgomery[i]) and the odd coefficient is MontMul(a0,b1) + MontMul(a1,b0), every sum reduced into [0, q) with exactly one conditional subtract. Montgomery domain pinned from the pure-Go reference: q=3329, R=2^16, qNegInv=3327, gammasMontgomery[i] = gammas[i]*2^16 mod q. The mul entry writes out-of-place; the mulacc entry folds each pair delta into acc with one more conditional subtract and keeps acc in the Montgomery domain (encrypt/decrypt accumulators whose inverse NTT compensates the R^-1 factor); the keygen mulacc entry first converts each delta from the Montgomery domain to the standard domain via MontMul(delta, rr=1353=R^2 mod q) because the keygen accumulator starts from the standard-domain error polynomial and the result is byte-encoded as the public key directly. The exemplar ships the arm64 NEON implementation as the only asm path for these entries (amd64 uses AVX2 aggregate twins not covered by these clusters), so this is an arm64-only reflow, re-expressed as a scalar C kernel. The NEON structure (SQRDMULH doubling Montgomery reduction, VREV32 pair swap, VADDP same-source pairwise sum, VZIP1 re-interleave, CMGT conditional subtract) is documented in the playbook as a reference implementation, not a compilable requirement."
         }
       ]
     },
@@ -1268,6 +1288,27 @@
           "variant_triage": "amd64-only-gap",
           "recorded_at": "2026-12-09T14:08:49Z",
           "summary": "Cluster multihash family: element-wise keyed wyhash mixing over strided arrays, one 64-bit hash per element written into the hashes slice. The pure-Go reference is Hash32/64/128: two mum rounds, mix(a,b) = lo^hi of the 128-bit product, inner mix(value^m2, value^seed^m1) with wyhash secrets m1=0xa0761d6478bd642f and m2=0xe7037ed1a0b428db, outer mult = m5^4 for 32-bit elements (m5=0x1d8e4e27c47d124f), m5^8 for 64-bit, m5^16 for 128-bit; the 128-bit element feeds lo into the inner-left side and hi into the inner-right side. The amd64 asm hoists seed^m1 once, walks the values array by its byte stride, and for the 128-bit variant reads both halves of each 16-byte element. Neither exemplar source has an arm64 implementation, so this is an amd64-only gap: the new scalar-only kernel reproduces the semantics exactly, including the stride walk and the seed hoist."
+        }
+      ]
+    },
+    "gnark-crypto": {
+      "project_id": "gnark-crypto",
+      "display_name": "gnark-crypto",
+      "go_module": "github.com/consensys/gnark-crypto",
+      "git_rev": "ab8d0bc4707b",
+      "mode": "re-flow",
+      "first_seen_at": "2026-12-09T14:19:45Z",
+      "last_updated_at": "2026-12-09T14:19:45Z",
+      "contributions": [
+        {
+          "batch_id": "batch-20261209-141945-729ba7",
+          "asset_key": "kernel:poseidon2-kb16-permute",
+          "asset_id": "poseidon2-kb16-permute",
+          "asset_kind": "kernel",
+          "action": "added",
+          "variant_triage": "single_source",
+          "recorded_at": "2026-12-09T14:19:45Z",
+          "summary": "Re-flow of the KoalaBear (p = 2^31 - 2^24 + 1 = 0x7f000001) Poseidon2 width-16 permutation from the source project's arm64 NEON entry point permutation16x16x512 (sponge compression kernel, 6 full + 21 partial rounds) into a portable two-tier C kernel. Semantics pinned from the complete arm64 assembly and the pure-Go reference in the same package: external MDS applied to the raw state before the first round key; each full round adds its 16 round keys, applies the degree-3 s-box (square then multiply, two modular multiplications, not the x^7 three-multiplication variant) to all 16 lanes and repeats the external MDS; each partial round adds round key 0 to lane 0 only, s-boxes lane 0 only, then applies the internal diagonal matrix M_I = J + diag16; the external matrix equals circ(2*M4, M4, M4, M4) with the M4 circulant 2 3 1 1 / 1 2 3 1 / 1 1 2 3 / 3 1 1 2, which is the same linear map as the source's in-place per-block M4 plus transformed column sums. The raw-word segments of the assembly were disassembled instruction by instruction: the six-instruction s-box block is UMULL/UMULL2 (64-bit widening), UZP1/UZP2 low-high split, MUL by p-2 (which is -p^-1 mod 2^32), UMULL by p, 64-bit add, UZP2 high word, one conditional subtract, i.e. a REDC Montgomery fold over R = 2^32 words; the halving blocks are AND-1, shift-31, arithmetic-shift-31 sign spread, AND-p, UHADD; the shift-long-24/8 blocks are Montgomery multiplies by the 2^-8 and 2^-24 diagonal constants; all diagonal entries reproduce the reference diag16 exactly. Because the source runs on Montgomery-form words and a portable re-flow should not carry that ABI, the staged kernel takes and returns canonical residues with a 64-bit widening multiply plus remainder for products and the parity-corrected halving (x + p*(x&1))/2 for the 1/2^k diagonal entries; callers holding Montgomery words convert once with x * 2^-32 mod p. The NEON tier maps the VADD/VSUB/VUMIN mod-p add triple and the vmull widening for the vector s-box, keeping the per-element matrix dots and the diagonal matrix scalar under the single-state contract. Staged with a caller-supplied 16x16 external matrix parameter (the kernel stays generic) plus a default-matrix helper verified element-for-element against the dense ExternalMatrix of the source package, a flat 16-slots-per-round key layout where partial rounds consume slot 0 only, and both scalar and neon tiers required to be bit-identical."
         }
       ]
     }
@@ -7499,6 +7540,171 @@
       "variant_triage": "baseline",
       "batches": [],
       "arm64_920b": null
+    },
+    "kernel:mldsa-ntt-mulacc": {
+      "asset_key": "kernel:mldsa-ntt-mulacc",
+      "kind": "kernel",
+      "id": "mldsa-ntt-mulacc",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "gmsm"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "arm64-only-reflow",
+      "batches": [
+        "batch-20261209-141945-729ba7"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:19:38Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 1153.04,
+              "16384": 18108.44,
+              "64": 77.42
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.996,
+              "16384": 1.015,
+              "64": 1.006
+            }
+          }
+        ]
+      }
+    },
+    "kernel:mlkem-ntt-mulacc": {
+      "asset_key": "kernel:mlkem-ntt-mulacc",
+      "kind": "kernel",
+      "id": "mlkem-ntt-mulacc",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "gmsm"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "arm64-only-reflow",
+      "batches": [
+        "batch-20261209-141945-729ba7"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:19:38Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 1395.95,
+              "16384": 22265.96,
+              "64": 95.05
+            },
+            "speedup_vs_scalar": {
+              "1024": 0.999,
+              "16384": 1.002,
+              "64": 1.082
+            }
+          }
+        ]
+      }
+    },
+    "kernel:poseidon2-kb16-permute": {
+      "asset_key": "kernel:poseidon2-kb16-permute",
+      "kind": "kernel",
+      "id": "poseidon2-kb16-permute",
+      "domain": "crypto-storage",
+      "origin_projects": [
+        "gnark-crypto"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "single_source",
+      "batches": [
+        "batch-20261209-141945-729ba7"
+      ],
+      "arm64_920b": {
+        "verified": true,
+        "verified_at": "2026-12-09T14:19:38Z",
+        "arch": "arm64",
+        "has_sve": true,
+        "tiers": [
+          {
+            "tier": "scalar",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 5428.86,
+              "16384": 5430.14,
+              "64": 6.39
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.002,
+              "16384": 1.001,
+              "64": 1.21
+            }
+          },
+          {
+            "tier": "neon",
+            "diff_ok": true,
+            "guard_ok": true,
+            "ns_per_op": {
+              "1024": 5377.06,
+              "16384": 5376.63,
+              "64": 6.37
+            },
+            "speedup_vs_scalar": {
+              "1024": 1.009,
+              "16384": 1.009,
+              "64": 1.076
+            }
+          }
+        ]
+      }
+    },
+    "playbook:mldsa-ntt-mulacc": {
+      "asset_key": "playbook:mldsa-ntt-mulacc",
+      "kind": "playbook",
+      "id": "mldsa-ntt-mulacc",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:mlkem-ntt-mulacc": {
+      "asset_key": "playbook:mlkem-ntt-mulacc",
+      "kind": "playbook",
+      "id": "mlkem-ntt-mulacc",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
+    },
+    "playbook:poseidon2-kb16-permute": {
+      "asset_key": "playbook:poseidon2-kb16-permute",
+      "kind": "playbook",
+      "id": "poseidon2-kb16-permute",
+      "domain": "optimization-pattern",
+      "origin_projects": [
+        "baseline-pre-harvester"
+      ],
+      "verified_by_projects": [],
+      "variant_triage": "baseline",
+      "batches": [],
+      "arm64_920b": null
     }
   },
   "batches": [
@@ -8214,6 +8420,37 @@
             "parquet-go-hashprobe"
           ],
           "variant_triage": "amd64-only-gap"
+        }
+      ]
+    },
+    {
+      "batch_id": "batch-20261209-141945-729ba7",
+      "promoted_at": "2026-12-09T14:19:45Z",
+      "item_count": 3,
+      "items": [
+        {
+          "asset_key": "kernel:mldsa-ntt-mulacc",
+          "action": "added",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "arm64-only-reflow"
+        },
+        {
+          "asset_key": "kernel:mlkem-ntt-mulacc",
+          "action": "added",
+          "projects": [
+            "gmsm"
+          ],
+          "variant_triage": "arm64-only-reflow"
+        },
+        {
+          "asset_key": "kernel:poseidon2-kb16-permute",
+          "action": "added",
+          "projects": [
+            "gnark-crypto"
+          ],
+          "variant_triage": "single_source"
         }
       ]
     }
