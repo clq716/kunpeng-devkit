@@ -241,7 +241,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | `preflight.json` 含 `generators.avo` 非空、`sonic_native == true` 或路径为 `generator` | [avo-generation.md](source-migration-scan/references/avo-generation.md)、[native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) |
 | 多档位 Go 宿主的 `.s` 归组、HWCAP 探测与 ARM64 阶梯设计 | [isa-tier-dispatch.md](source-migration-scan/references/plan9/isa-tier-dispatch.md)、[go-runtime-abi.md](source-migration-scan/references/plan9/go-runtime-abi.md) |
 | 汇编包含 `SYSCALL`/`SVC` 或直接 Linux 系统调用封装 | [linux-syscall-abi.md](source-migration-scan/references/plan9/linux-syscall-abi.md) |
-| 编写复杂状态机、排查向量化诊断、栈深或调优 SVE | [arm64-performance-patterns.md](source-migration-scan/references/plan9/arm64-performance-patterns.md)、[sve-idioms.md](source-migration-scan/references/plan9/sve-idioms.md)、`assets/plan9-arm64/optimizations/playbooks/*.md` |
+| 编写复杂状态机、排查向量化诊断、栈深，或编写、排查、调优 SVE 内核 | [arm64-performance-patterns.md](source-migration-scan/references/plan9/arm64-performance-patterns.md)、[sve-idioms.md](source-migration-scan/references/plan9/sve-idioms.md)、`assets/plan9-arm64/optimizations/playbooks/*.md` |
 | 理解 Go 1.16+ Plan 9 `WORD` 编码规则与 `c2plan9.py` 细节 | [go116-word-encoding.md](source-migration-scan/references/plan9/go116-word-encoding.md) |
 | 查询特定 amd64→arm64 指令等价写法 | 直接运行 `scripts/isa_lookup.py` 查询 `atoms/isa-mapping.csv`（禁止手翻大表） |
 | 遇到编译、链接、`-race` 或 Go 1.16 `asm` 报错 | [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md) |

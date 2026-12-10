@@ -38,5 +38,6 @@
 - 按 freestanding 编译：`-nostdlib -fno-builtin -fno-jump-tables -fno-exceptions -fno-stack-protector -mno-red-zone -ffixed-x28 -ffixed-x9`，不得依赖 libc 符号或运行时初始化。
 - 栈深由 `_validate_clang_asm` 限制，超限需显式 `--allow-large-stack` 并说明理由。
 - 目标架构替代只用 NEON intrinsics 或等价标量实现；SVE 档位另需配套 SVE 源码（`arm_sve.h` 的 VLA 写法），不得用 `disable` 或标量降级顶替。
+- 手写 SVE 实现必须遵守 [sve-idioms.md](plan9/sve-idioms.md) 第 3 节的「谓词转位掩码」「结果归因」「误编译判据」三条，委托时把该文件的绝对路径随上下文传给子任务：谓词→位掩码的权重选择用 `svsel`+`svmul`（**禁止用按位 AND**，`b∈{0,1}` 与 `2^k` 相与只保留权重 1）、`svwhilelt_*_u64(op1,op2)` 激活 lane `[0, op2-op1)` 而非 `[op1,op2)`、结果不符时先用标量参考核对期望值再归因工具链。
 - 适配产物必须落回项目源码树；只存在于工作目录的补丁不进交付补丁，重新生成会退回未适配状态。
 - 子任务不得改动 Go 侧 dispatch、已生成的产物与 `asm2arm` 工具链；`--mode` 与档位由 Go 主流程决定。
