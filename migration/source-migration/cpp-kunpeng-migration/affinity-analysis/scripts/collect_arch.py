@@ -25,11 +25,14 @@ from build_refs import (collect_build_refs, _match_pair,  # noqa: E402
                         _arch_from_path)
 
 X86_SRC_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9])(?:__x86_64__?|__x86_64|__amd64__?|_m_x64|_m_amd64|"
-    r"__i[3-6]86__?|__i386|x86_64|amd64|i[3-6]86|_m_ix86)(?![A-Za-z0-9])")
+    r"(?<![A-Za-z0-9])(?:__x86_64__?|__x86_64|__amd64__?|"
+    r"_M_X64|_M_AMD64|"
+    r"__i[3-6]86__?|__i386|x86_64|amd64|i[3-6]86|_M_IX86)(?![A-Za-z0-9])")
 ARM_SRC_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9])(?:__aarch64__?|_m_arm64|aarch64|arm64|__arm__|"
-    r"__arm64__|__arm_arch\w*|__arm_neon(?:__)?|__arm_feature_\w+|_m_arm)(?![A-Za-z0-9])")
+    r"(?<![A-Za-z0-9])(?:__aarch64__?|_M_ARM64|aarch64|arm64|__arm__|"
+    r"__arm64__|__arm_arch\w*|__ARM_ARCH\w*|"
+    r"__arm_neon(?:__)?|__ARM_NEON(?:__)?|"
+    r"__arm_feature_\w+|__ARM_FEATURE_\w+|_M_ARM)(?![A-Za-z0-9])")
 ABI_TOKENS_RE = re.compile(
     r"(?i)__WORDSIZE|__SIZEOF_|SIZEOF_|__ILP32__|__LP64__|__BYTE_ORDER|"
     r"__ORDER_|__POINTER_WIDTH__")
@@ -202,7 +205,9 @@ def comment_only_text(original, stripped):
 def markers_in_lines(lines, first_line):
     out = []
     for i, ln in enumerate(lines):
-        for m in MARKER_RE.finditer(ln):
+        content = re.sub(r'^[\s/*#]+', '', ln).strip()
+        m = MARKER_RE.match(content)
+        if m:
             text = ln.strip()
             out.append({"line": first_line + i, "marker": m.group(0),
                         "text": text[:160],

@@ -91,6 +91,35 @@ def _split_args(s):
     return args
 
 
+def _split_cmake_args(s):
+    """CMake 参数按空格和逗号拆分（depth==0），尊重 (), [], {} 与引号。"""
+    args, start, depth, quote, i = [], 0, 0, None, 0
+    while i < len(s):
+        c = s[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth == 0 and (c == "," or c.isspace()):
+            arg = s[start:i].strip()
+            if arg:
+                args.append(arg)
+            start = i + 1
+        i += 1
+    arg = s[start:].strip()
+    if arg:
+        args.append(arg)
+    return args
+
+
 def _quoted_tokens(s):
     return re.findall(r"['\"]([^'\"]+)['\"]", s)
 
@@ -385,7 +414,7 @@ def _parse_cmake(cf, root, files_index, base_map, add, resolve):
     for name in ("set", "list", "file"):
         for start, op, cp in _iter_calls(text, name):
             sl, el = lm.line_of(start), lm.line_of(cp)
-            calls_by_line.setdefault(sl, []).append((name, _split_args(text[op + 1:cp])))
+            calls_by_line.setdefault(sl, []).append((name, _split_cmake_args(text[op + 1:cp])))
             for ln in range(sl, el + 1):
                 covered.add(ln)
 
