@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "tools": {
+    "gfortran": {
+      "method": "package",
+      "packages": {"dnf": "gcc-gfortran", "yum": "gcc-gfortran", "apt-get": "gfortran"},
+      "default_package": "gcc-gfortran"
+    },
+    "gcc": {
+      "method": "package",
+      "packages": {"dnf": "gcc", "yum": "gcc", "apt-get": "gcc"},
+      "default_package": "gcc"
+    },
+    "make": {
+      "method": "package",
+      "packages": {"dnf": "make", "yum": "make", "apt-get": "make"},
+      "default_package": "make"
+    },
+    "cmake": {
+      "method": "package",
+      "packages": {"dnf": "cmake", "yum": "cmake", "apt-get": "cmake"},
+      "default_package": "cmake"
+    },
+    "file": {
+      "method": "package",
+      "packages": {"dnf": "file", "yum": "file", "apt-get": "file"},
+      "default_package": "file"
+    },
+    "readelf": {
+      "method": "package",
+      "packages": {"dnf": "binutils", "yum": "binutils", "apt-get": "binutils"},
+      "default_package": "binutils"
+    },
+    "dos2unix": {
+      "method": "package",
+      "packages": {"dnf": "dos2unix", "yum": "dos2unix", "apt-get": "dos2unix"},
+      "default_package": "dos2unix"
+    },
+    "iconv": {
+      "method": "package",
+      "packages": {"dnf": "glibc-common", "yum": "glibc-common", "apt-get": "libc-bin"},
+      "default_package": "glibc-common"
+    },
+    "mpif90": {
+      "method": "package",
+      "packages": {"dnf": "openmpi-devel", "yum": "openmpi-devel", "apt-get": "libopenmpi-dev"},
+      "default_package": "openmpi-devel"
+    },
+    "mpirun": {
+      "method": "package",
+      "packages": {"dnf": "openmpi", "yum": "openmpi", "apt-get": "openmpi-bin"},
+      "default_package": "openmpi"
+    },
+    "bisheng_flang": {
+      "method": "manual",
+      "manual_note": "Install BiSheng Compiler and register flang via tool_registry.py register --key bisheng_flang --path <flang>"
+    },
+    "ai_migration": {
+      "method": "manual",
+      "manual_note": "Install Kunpeng AI Migration Tool into /opt/kunpeng-migration/tools/ai-migration and register via tool_registry.py"
+    }
+  }
+}

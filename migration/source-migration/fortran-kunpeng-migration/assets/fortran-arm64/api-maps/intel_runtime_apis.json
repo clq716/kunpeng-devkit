@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "ifport_ifwin_replacements": [
+    {"legacy": "SYSTEMQQ(cmd)", "standard": "EXECUTE_COMMAND_LINE(cmd, exitstat=rc)", "standard_level": "F2008"},
+    {"legacy": "RUNQQ(cmd, args)", "standard": "EXECUTE_COMMAND_LINE(trim(cmd)//' '//trim(args), exitstat=rc)", "standard_level": "F2008"},
+    {"legacy": "GETENVQQ(name, val)", "standard": "GET_ENVIRONMENT_VARIABLE(name, val, status=st)", "standard_level": "F2003"},
+    {"legacy": "IARGC()", "standard": "COMMAND_ARGUMENT_COUNT()", "standard_level": "F2003"},
+    {"legacy": "GETARG(i, val)", "standard": "GET_COMMAND_ARGUMENT(i, val)", "standard_level": "F2003"},
+    {"legacy": "SLEEPQQ(ms)", "standard": "POSIX usleep/nanosleep via BIND(C) or shim", "standard_level": "F2003_C"},
+    {"legacy": "ETIME(tarray) / DTIME(tarray)", "standard": "CPU_TIME(t) (avoid Bisheng RTL discrepancy)", "standard_level": "F95"},
+    {"legacy": "SECNDS(t0)", "standard": "SYSTEM_CLOCK(count, rate, count_max) or shim", "standard_level": "F95"},
+    {"legacy": "CHANGEDIRQQ(dir)", "standard": "POSIX chdir via BIND(C)", "standard_level": "F2003_C"},
+    {"legacy": "GETDRIVEDIRQQ(buf)", "standard": "POSIX getcwd via BIND(C)", "standard_level": "F2003_C"}
+  ],
+  "mkl_to_kml": {
+    "direct_link_replace": [
+      {"domain": "BLAS", "mkl_libs": ["mkl_gf_lp64", "mkl_intel_lp64", "mkl_core", "mkl_gnu_thread"], "kml_libs": ["-lkblas"], "notes": "libkblas.so has pthread/omp/locking/nolocking variants selected via LD_LIBRARY_PATH order."},
+      {"domain": "LAPACK", "mkl_libs": ["mkl_gf_lp64", "mkl_core"], "kml_libs": ["-lklapack_full", "-lkblas"], "notes": "libklapack.so is a subset; generate libklapack_full.so via official KML Netlib LAPACK 3.12.0 script if full routines are used."},
+      {"domain": "ScaLAPACK", "mkl_libs": ["mkl_scalapack_lp64", "mkl_blacs_intelmpi_lp64"], "kml_libs": ["-lkscalapack_full", "-lklapack_full", "-lkblas"], "notes": "Generate libkscalapack_full.so for full Netlib ScaLAPACK 2.2.0 coverage."},
+      {"domain": "VML", "mkl_libs": ["mkl_vml"], "kml_libs": ["-lkvml"], "notes": "Function names match except case differences."}
+    ],
+    "requires_source_migration": [
+      {"domain": "DFTI (MKL FFT)", "unsupported_apis": ["DftiCopyDescriptor", "DftiGetValue", "DftiErrorClass", "DftiErrorMessage"], "replacement": "Switch to FFTW3 Fortran interface or KML_FFT / portable backend."},
+      {"domain": "PARDISO", "unsupported_apis": ["PARDISO", "PARDISO_64"], "replacement": "Switch to KML_DSS (verify API differences) or MUMPS / SuperLU_DIST."},
+      {"domain": "SPBLAS", "unsupported_apis": ["mkl_sparse_*"], "replacement": "Switch to KML_SPBLAS or portable sparse kernels."},
+      {"domain": "VSL (Random/Stats)", "unsupported_apis": ["vslNewStream", "vdRngGaussian"], "replacement": "Switch to KML_VSL or standard/portable RNG."}
+    ]
+  },
+  "mpi_env_map": [
+    {"intel_mpi": "I_MPI_PIN", "openmpi_hmpi": "mpirun --bind-to core"},
+    {"intel_mpi": "I_MPI_DEBUG", "openmpi_hmpi": "OMPI_MCA_mpi_show_handle_leaks / --display-map"},
+    {"intel_mpi": "KMP_AFFINITY", "openmpi_hmpi": "OMP_PROC_BIND + OMP_PLACES"},
+    {"intel_mpi": "KMP_STACKSIZE", "openmpi_hmpi": "OMP_STACKSIZE"}
+  ]
+}

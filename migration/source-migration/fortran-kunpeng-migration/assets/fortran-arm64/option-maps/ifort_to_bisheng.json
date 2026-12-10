@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "source_compiler": "intel_ifort_ifx",
+  "target_compiler": "bisheng_flang",
+  "direct_map": {
+    "-fpe:0": "-fp-detect-exceptions",
+    "/fpe:0": "-fp-detect-exceptions",
+    "-traceback": "-g -fbacktrace",
+    "/traceback": "-g -fbacktrace",
+    "-qopenmp": "-fopenmp",
+    "/Qopenmp": "-fopenmp",
+    "-fpp": "-Mpreprocess",
+    "/fpp": "-Mpreprocess",
+    "-free": "-ffree-form",
+    "/free": "-ffree-form",
+    "-fixed": "-ffixed-form",
+    "/fixed": "-ffixed-form",
+    "-r8": "-fdefault-real-8",
+    "-i8": "-fdefault-integer-8",
+    "-extend-source": "-Mextend",
+    "-132": "-Mextend",
+    "-convert big_endian": "-convert big_endian",
+    "-convert little_endian": "-convert little_endian",
+    "-save": "-Msave",
+    "-fp-model precise": "-ffp-contract=off",
+    "-fp-model strict": "-ffp-contract=off",
+    "-O0": "-O0",
+    "-O1": "-O1",
+    "-O2": "-O2",
+    "-O3": "-O3",
+    "-g": "-g"
+  },
+  "bisheng_audit_flags": [
+    "-fconversion=warning",
+    "-fp-detect-exceptions",
+    "-fimplicit-none",
+    "-fIntel-compatibility",
+    "-fallow-argument-kind-mismatch"
+  ],
+  "notes": [
+    "Under -fdefault-real-8, Bisheng classic Flang does not promote double-precision specific intrinsics (e.g. dacos -> acos).",
+    "For 128-bit float or omp atomic on older libgcc (<10.3.0), pass --rtlib=compiler-rt."
+  ]
+}

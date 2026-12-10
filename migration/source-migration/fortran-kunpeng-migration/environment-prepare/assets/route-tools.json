@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "baseline": {
+    "label": "Fortran 迁移基础工具",
+    "tools": ["gfortran", "gcc", "make", "file", "readelf"]
+  },
+  "routes": {
+    "windows-source": {
+      "label": "Windows 来源编码与换行预处理",
+      "tools": ["dos2unix", "iconv"]
+    },
+    "c-interop": {
+      "label": "Fortran/C 混编构建",
+      "tools": ["gcc", "cmake"]
+    },
+    "mpi": {
+      "label": "MPI 并行工程",
+      "tools": ["mpif90", "mpirun"]
+    },
+    "math-kml": {
+      "label": "数学库替换（KML / OpenBLAS）",
+      "tools": ["cmake", "make"]
+    }
+  }
+}
