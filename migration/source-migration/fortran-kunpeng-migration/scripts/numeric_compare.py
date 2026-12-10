@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Fortran numeric outputs against reference baselines within rtol/atol tolerances."""
+"""Compare Fortran numeric outputs against reference baselines with line filtering and section slicing."""
 
 from __future__ import annotations
 
@@ -49,11 +49,44 @@ def _extract_line_numbers(line: str, mode: str) -> List[float]:
     return vals
 
 
+def _filter_lines(
+    lines: List[str],
+    ignore_rxs: List[re.Pattern[str]],
+    section_start: Optional[re.Pattern[str]],
+    section_end: Optional[re.Pattern[str]],
+) -> List[Tuple[int, str]]:
+    active = section_start is None
+    kept: List[Tuple[int, str]] = []
+    for idx, line in enumerate(lines, 1):
+        if not active:
+            if section_start and section_start.search(line):
+                active = True
+            else:
+                continue
+        elif section_end and section_end.search(line):
+            break
+        if any(rx.search(line) for rx in ignore_rxs):
+            continue
+        kept.append((idx, line))
+    return kept
+
+
 def compare_files(
-    ref_path: Path, actual_path: Path, rtol: float, atol: float, mode: str = "auto"
+    ref_path: Path,
+    actual_path: Path,
+    rtol: float,
+    atol: float,
+    mode: str = "auto",
+    ignore_patterns: Optional[List[str]] = None,
+    section_start: str = "",
+    section_end: str = "",
 ) -> Dict[str, Any]:
-    ref_lines = ref_path.read_text(encoding="utf-8", errors="ignore").splitlines()
-    act_lines = actual_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    ignore_rxs = [re.compile(p) for p in (ignore_patterns or [])]
+    s_start = re.compile(section_start) if section_start else None
+    s_end = re.compile(section_end) if section_end else None
+
+    ref_lines = _filter_lines(ref_path.read_text(encoding="utf-8", errors="ignore").splitlines(), ignore_rxs, s_start, s_end)
+    act_lines = _filter_lines(actual_path.read_text(encoding="utf-8", errors="ignore").splitlines(), ignore_rxs, s_start, s_end)
 
     max_abs = 0.0
     max_rel = 0.0
@@ -67,13 +100,14 @@ def compare_files(
             "actual_lines": len(act_lines),
         })
 
-    for idx, (rl, al) in enumerate(zip(ref_lines, act_lines), 1):
+    for (r_ln, rl), (a_ln, al) in zip(ref_lines, act_lines):
         r_nums = _extract_line_numbers(rl, mode)
         a_nums = _extract_line_numbers(al, mode)
         if len(r_nums) != len(a_nums):
             mismatches.append({
                 "type": "token_count_mismatch",
-                "line": idx,
+                "ref_line": r_ln,
+                "actual_line": a_ln,
                 "ref_count": len(r_nums),
                 "actual_count": len(a_nums),
             })
@@ -82,11 +116,11 @@ def compare_files(
             total_numbers += 1
             if math.isnan(rv) or math.isnan(av):
                 if not (math.isnan(rv) and math.isnan(av)):
-                    mismatches.append({"type": "nan_mismatch", "line": idx, "col": col, "ref": str(rv), "actual": str(av)})
+                    mismatches.append({"type": "nan_mismatch", "line": a_ln, "col": col, "ref": str(rv), "actual": str(av)})
                 continue
             if math.isinf(rv) or math.isinf(av):
                 if rv != av:
-                    mismatches.append({"type": "inf_mismatch", "line": idx, "col": col, "ref": str(rv), "actual": str(av)})
+                    mismatches.append({"type": "inf_mismatch", "line": a_ln, "col": col, "ref": str(rv), "actual": str(av)})
                 continue
             abs_err = abs(av - rv)
             rel_err = abs_err / max(abs(rv), 1e-300) if rv != 0.0 else abs_err
@@ -96,7 +130,7 @@ def compare_files(
             if abs_err > limit:
                 mismatches.append({
                     "type": "tolerance_exceeded",
-                    "line": idx,
+                    "line": a_ln,
                     "col": col,
                     "ref": rv,
                     "actual": av,
@@ -108,6 +142,7 @@ def compare_files(
     return {
         "reference": str(ref_path),
         "actual": str(actual_path),
+        "compared_lines": min(len(ref_lines), len(act_lines)),
         "total_numbers": total_numbers,
         "max_abs_err": max_abs,
         "max_rel_err": max_rel,
@@ -125,6 +160,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--rtol", type=float, default=1e-10, help="Relative tolerance (default 1e-10)")
     parser.add_argument("--atol", type=float, default=1e-12, help="Absolute tolerance (default 1e-12)")
     parser.add_argument("--mode", choices=("auto", "numeric_table", "csv"), default="auto")
+    parser.add_argument("--ignore-pattern", action="append", default=[], help="Regex for lines to skip (e.g. timestamps/wall clock)")
+    parser.add_argument("--section-start", default="", help="Optional regex marking start of numeric section")
+    parser.add_argument("--section-end", default="", help="Optional regex marking end of numeric section")
     args = parser.parse_args(argv)
 
     ref = args.reference.resolve()
@@ -132,7 +170,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     comparisons: List[Dict[str, Any]] = []
 
     if ref.is_file() and act.is_file():
-        comparisons.append(compare_files(ref, act, args.rtol, args.atol, args.mode))
+        comparisons.append(
+            compare_files(ref, act, args.rtol, args.atol, args.mode, args.ignore_pattern, args.section_start, args.section_end)
+        )
     elif ref.is_dir() and act.is_dir():
         ref_files = sorted(p for p in ref.rglob("*") if p.is_file())
         for rf in ref_files:
@@ -142,6 +182,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 comparisons.append({
                     "reference": str(rf),
                     "actual": str(af),
+                    "compared_lines": 0,
                     "mismatch_count": 1,
                     "mismatches_sample": [{"type": "missing_actual_file"}],
                     "total_numbers": 0,
@@ -150,7 +191,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "passed": False,
                 })
             else:
-                comparisons.append(compare_files(rf, af, args.rtol, args.atol, args.mode))
+                comparisons.append(
+                    compare_files(rf, af, args.rtol, args.atol, args.mode, args.ignore_pattern, args.section_start, args.section_end)
+                )
     else:
         print(json.dumps({"status": "error", "error": "reference and actual must both be files or both be directories"}, ensure_ascii=False), file=sys.stderr)
         return 2
@@ -161,6 +204,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "rtol": args.rtol,
         "atol": args.atol,
         "mode": args.mode,
+        "ignore_patterns": args.ignore_pattern,
         "file_pairs": len(comparisons),
         "max_abs_err": max((c["max_abs_err"] for c in comparisons), default=0.0),
         "max_rel_err": max((c["max_rel_err"] for c in comparisons), default=0.0),

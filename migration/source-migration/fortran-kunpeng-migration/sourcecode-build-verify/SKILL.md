@@ -29,10 +29,15 @@ python3 -B "$SKILL_DIR/scripts/build_receipt.py" test \
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" \
   --cmd "<测试命令>"
 
-# L3：对比输出与参考基线签发 numeric_receipt.json
+# L3：对比输出与参考基线签发 numeric_receipt.json（可用 --ignore-pattern 排除耗时与时间戳行）
 python3 -B "$SKILL_DIR/scripts/numeric_compare.py" \
   --reference "<参考输出路径>" --actual "<目标输出路径>" \
-  --work-dir "$WORK_DIR" --rtol 1e-10 --atol 1e-12
+  --work-dir "$WORK_DIR" --rtol 1e-10 --atol 1e-12 \
+  [--ignore-pattern "Elapsed|Time|Date"] [--section-start "<起始正则>"]
+
+# 数值偏差诊断：编译告警审计与零初始化灵敏度对拍
+python3 -B "$SKILL_DIR/scripts/build_receipt.py" diag --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --cmd "<含 -Wuninitialized -Warray-temporaries 的构建命令>"
+python3 -B "$SKILL_DIR/scripts/build_receipt.py" init-diff --work-dir "$WORK_DIR" --zero-output "<零初始化输出>" --snan-output "<SNaN 初始化输出>"
 ```
 
 ## 3. 报错速查、数值排查与门禁放行

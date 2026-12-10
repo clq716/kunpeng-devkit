@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.dont_write_bytecode = True
 
@@ -110,6 +110,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "phases": {"1": {"start": now_iso()}},
         "decisions": {},
         "switch_items": [],
+        "delegations": [],
         "findings": [],
         "waivers": [],
         "fixes": [],
@@ -350,6 +351,103 @@ def cmd_fix(args: argparse.Namespace) -> int:
     return 0
 
 
+def _format_duration(start_iso: Optional[str], end_iso: Optional[str]) -> Tuple[str, int]:
+    if not start_iso or not end_iso:
+        return "进行中" if start_iso else "—", 0
+    try:
+        dt = max(0, int((datetime.fromisoformat(end_iso) - datetime.fromisoformat(start_iso)).total_seconds()))
+    except ValueError:
+        return "—", 0
+    mins, secs = divmod(dt, 60)
+    hrs, mins = divmod(mins, 60)
+    if hrs:
+        return f"{hrs}小时{mins:02d}分{secs:02d}秒", dt
+    return f"{mins:02d}分{secs:02d}秒", dt
+
+
+def cmd_next_batch(args: argparse.Namespace) -> int:
+    work_dir = args.work_dir.resolve()
+    doc = load_state(work_dir)
+    graph_path = args.module_graph or (work_dir / "reports" / "module_graph.json")
+    graph = _load_json(graph_path)
+    if not graph:
+        raise ValueError(f"Missing module_graph.json: {graph_path} (run fortran_module_graph.py first)")
+
+    open_by_file: Dict[str, List[Dict[str, Any]]] = {}
+    for f in doc.get("findings") or []:
+        if f.get("status", "open") == "open":
+            open_by_file.setdefault(f.get("file", ""), []).append(f)
+
+    batches: List[Dict[str, Any]] = []
+    for layer in graph.get("layers") or []:
+        layer_hits = []
+        for fentry in layer.get("files") or []:
+            rel = fentry["file"]
+            hits = open_by_file.get(rel) or []
+            if hits or args.include_clean:
+                layer_hits.append({
+                    "file": rel,
+                    "defines": fentry.get("defines") or [],
+                    "internal_deps": fentry.get("internal_deps") or [],
+                    "open_count": len(hits),
+                    "blocking_count": sum(1 for h in hits if h.get("severity") in ("build_break", "silent_wrong")),
+                })
+        if layer_hits:
+            batches.append({
+                "layer": layer["layer"],
+                "cyclic": bool(layer.get("cyclic")),
+                "files": layer_hits[: args.max_files],
+                "total_layer_files": len(layer_hits),
+            })
+
+    selected = batches[: max(1, args.max_parallel)]
+    print(json.dumps({
+        "status": "ok",
+        "remaining_layers": len(batches),
+        "next_batches": selected,
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_delegation(args: argparse.Namespace) -> int:
+    work_dir = args.work_dir.resolve()
+    doc = load_state(work_dir)
+    items: List[Dict[str, Any]] = doc.setdefault("delegations", [])
+    if args.action == "plan":
+        entry = next((i for i in items if i.get("task_id") == args.task_id), None)
+        if entry is None:
+            entry = {"task_id": args.task_id}
+            items.append(entry)
+        entry.update({
+            "target_skill": args.target_skill,
+            "sub_work_dir": str(args.sub_work_dir or ""),
+            "whitelist": list(args.whitelist or []),
+            "source_os": args.source_os or "unknown",
+            "abi_contract": str(args.abi_contract or ""),
+            "status": "planned",
+            "planned_at": now_iso(),
+        })
+    else:
+        entry = next((i for i in items if i.get("task_id") == args.task_id), None)
+        if entry is None:
+            raise ValueError(f"Unknown delegation task_id {args.task_id!r}; run --action plan first")
+        if args.action == "record":
+            entry["patch_path"] = str(args.patch_path or "")
+            entry["status"] = "applied"
+            entry["note"] = args.note or ""
+            entry["recorded_at"] = now_iso()
+        elif args.action == "verify":
+            if entry.get("patch_path") and not Path(entry["patch_path"]).is_file():
+                entry["status"] = "failed"
+                save_state(work_dir, doc)
+                raise ValueError(f"Delegation patch file missing: {entry['patch_path']}")
+            entry["status"] = "verified"
+            entry["verified_at"] = now_iso()
+    save_state(work_dir, doc)
+    print(json.dumps({"status": "ok", "delegation": entry}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def evaluate_gate(
     doc: Dict[str, Any],
     work_dir: Path,
@@ -371,6 +469,10 @@ def evaluate_gate(
     for sw in doc.get("switch_items") or []:
         if sw.get("status") != "verified":
             failures.append(f"Dependency switch {sw.get('dep')} not verified (status={sw.get('status')!r})")
+
+    for dl in doc.get("delegations") or []:
+        if dl.get("status") != "verified":
+            failures.append(f"C/C++ delegation {dl.get('task_id')} not verified (status={dl.get('status')!r})")
 
     waiver_flags = {w.get("flag") for w in (doc.get("waivers") or []) if w.get("flag")}
     for f in doc.get("findings") or []:
@@ -501,30 +603,54 @@ def cmd_render(args: argparse.Namespace) -> int:
         "",
         "## 一、阶段执行时长",
         "",
-        "| 阶段 | 开始 | 结束 |",
-        "| :--- | :--- | :--- |",
+        "| 阶段 | 开始 | 结束 | 耗时 |",
+        "| :--- | :--- | :--- | :--- |",
     ]
+    total_sec = 0
     for pid in PHASE_IDS:
         pinfo = (doc.get("phases") or {}).get(pid) or {}
-        summary_lines.append(f"| {pid} {PHASE_NAMES[pid]} | {pinfo.get('start', '—')} | {pinfo.get('end', '进行中')} |")
+        dur_str, secs = _format_duration(pinfo.get("start"), pinfo.get("end"))
+        total_sec += secs
+        summary_lines.append(f"| {pid} {PHASE_NAMES[pid]} | {pinfo.get('start', '—')} | {pinfo.get('end', '进行中')} | {dur_str} |")
+    tm, ts = divmod(total_sec, 60)
+    summary_lines.append(f"| 合计 | — | — | {tm:02d}分{ts:02d}秒 |")
 
     summary_lines.extend([
         "",
-        "## 二、兼容放宽开关清单（Waivers）",
+        "## 二、兼容放宽开关清单（Waivers）与 C/C++ 委托",
         "",
     ])
     if waivers:
         for w in waivers:
-            summary_lines.append(f"- `{w['flag']}`: {w['reason']}")
+            summary_lines.append(f"- Waiver `{w['flag']}`: {w['reason']}")
     else:
-        summary_lines.append("- 无（未使用放宽兼容开关）")
+        summary_lines.append("- Waiver: 无（未使用放宽兼容开关）")
+    delegations = doc.get("delegations") or []
+    if delegations:
+        for d in delegations:
+            summary_lines.append(f"- C/C++ 委托 `{d.get('task_id')}` ({d.get('target_skill')}): status=`{d.get('status')}`, source_os=`{d.get('source_os')}`, files={len(d.get('whitelist') or [])}")
 
+    diag_rec = _load_json(reports_dir / "diag_receipt.json")
+    init_rec = _load_json(reports_dir / "init_sensitivity_receipt.json")
+    if diag_rec:
+        diag_summary = (
+            f"uninit={diag_rec.get('uninitialized_warnings', 0)}, "
+            f"array_temp={diag_rec.get('array_temporary_warnings', 0)}"
+        )
+    else:
+        diag_summary = "未执行"
+    if init_rec:
+        init_summary = "存在未初始化依赖" if init_rec.get("uninitialized_dependency_detected") else "无差异（通过）"
+    else:
+        init_summary = "未执行"
     summary_lines.extend([
         "",
-        "## 三、验证回执与编译命令",
+        "## 三、验证回执、诊断与编译命令",
         "",
         f"- 构建命令: `{build_rec.get('cmd', '未记录')}`",
         f"- 构建耗时: {build_rec.get('elapsed_s', '—')} s",
+        f"- 诊断构建告警: {diag_summary}",
+        f"- 零初始化灵敏度对拍: {init_summary}",
         f"- 告警/未实测项: {'; '.join(gate.get('warnings') or ['无'])}",
         "",
         "## 四、后续必须执行与建议关注",
@@ -619,6 +745,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_fx.add_argument("--action", required=True)
     p_fx.add_argument("--files", nargs="*", default=[])
 
+    p_nb = sub.add_parser("next-batch", help="Claim next bottom-up topological Fortran module batch")
+    p_nb.add_argument("--work-dir", type=Path, required=True)
+    p_nb.add_argument("--module-graph", type=Path, help="Override reports/module_graph.json")
+    p_nb.add_argument("--max-parallel", type=int, default=1)
+    p_nb.add_argument("--max-files", type=int, default=10)
+    p_nb.add_argument("--include-clean", action="store_true")
+
+    p_dl = sub.add_parser("delegation", help="Track cpp-kunpeng-migration delegated sub-tasks")
+    p_dl.add_argument("--work-dir", type=Path, required=True)
+    p_dl.add_argument("--action", required=True, choices=("plan", "record", "verify"))
+    p_dl.add_argument("--task-id", required=True)
+    p_dl.add_argument("--target-skill", default="cpp-kunpeng-migration")
+    p_dl.add_argument("--sub-work-dir", default="")
+    p_dl.add_argument("--whitelist", nargs="*", default=[])
+    p_dl.add_argument("--source-os", default="unknown")
+    p_dl.add_argument("--abi-contract", default="")
+    p_dl.add_argument("--patch-path", default="")
+    p_dl.add_argument("--note", default="")
+
     p_gt = sub.add_parser("gate", help="Evaluate Stage 5 tiered release gate")
     p_gt.add_argument("--work-dir", type=Path, required=True)
     p_gt.add_argument("--project-root", type=Path)
@@ -652,6 +797,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "finding": cmd_finding,
         "waiver": cmd_waiver,
         "fix": cmd_fix,
+        "next-batch": cmd_next_batch,
+        "delegation": cmd_delegation,
         "gate": cmd_gate,
         "render": cmd_render,
     }

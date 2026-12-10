@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "domain": "05_abi_interop",
+  "rules": [
+    {
+      "id": "FRT-ABI-001",
+      "category": "abi",
+      "severity": "silent_wrong",
+      "applies_to": "fortran",
+      "detector": "regex_code",
+      "pattern": "[!cC*]\\s*DEC\\$\\s*ATTRIBUTES\\s+(?:C|STDCALL|ALIAS|REFERENCE|VALUE|DLLEXPORT|DLLIMPORT|MIXED_STR_LEN_ARG|DECORATE)\\b",
+      "flags": "IGNORECASE",
+      "title": "Intel !DEC$ ATTRIBUTES calling convention or DLL export/import directive",
+      "message": "Windows ifort symbol casing, calling conventions, DLL attributes, and inline hidden string lengths break on Linux LP64 gfortran/Bisheng.",
+      "fix_guidance": "Migrate Fortran/C boundaries to Fortran 2003 BIND(C, name='...') with ISO_C_BINDING types and pass explicit string lengths; hand the ABI contract to cpp-kunpeng-migration for C/C++ files.",
+      "good_example": "subroutine c_bridge(buf, n) bind(C, name='c_bridge')\n  use, intrinsic :: iso_c_binding\n  character(kind=c_char), intent(in) :: buf(*)\n  integer(c_int), value :: n\nend subroutine",
+      "bad_example": "!DEC$ ATTRIBUTES DLLEXPORT, STDCALL, ALIAS:'_C_BRIDGE' :: c_bridge",
+      "waivable": false,
+      "requires_m0_verify": false
+    }
+  ]
+}

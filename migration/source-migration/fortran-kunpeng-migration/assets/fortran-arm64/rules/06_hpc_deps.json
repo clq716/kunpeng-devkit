@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "domain": "06_hpc_deps",
+  "rules": [
+    {
+      "id": "FRT-DEP-001",
+      "category": "math_lib",
+      "severity": "build_break",
+      "applies_to": "fortran_or_build",
+      "detector": "regex_code",
+      "inspect_strings": true,
+      "pattern": "(?:\\bUSE\\s+MKL_[A-Z0-9_]*\\b|\\bINCLUDE\\s+['\"]mkl_[^'\"]*['\"]|\\b(?:Dfti(?:Create|Set|Commit|Compute|Copy|Get|Free|Error)[A-Za-z0-9_]*|PARDISO(?:_64)?|VSLNEWSTREAM|mkl_sparse_[a-z0-9_]*)\\b)",
+      "flags": "IGNORECASE",
+      "title": "Intel oneMKL module, header, or MKL-exclusive API usage",
+      "message": "BLAS/LAPACK/ScaLAPACK map to Kunpeng KML, whereas MKL-exclusive SPBLAS/DFTI/PARDISO/VSL APIs require source adaptation or open backends.",
+      "fix_guidance": "Replace BLAS/LAPACK/ScaLAPACK with KML (build _full libs when complete Netlib coverage is needed); adapt DFTI/PARDISO/SPBLAS/VSL to FFTW3/KML-FFT/KML-DSS or portable alternatives.",
+      "good_example": "call dgemm('N', 'N', m, n, k, alpha, a, lda, b, ldb, beta, c, ldc) ! link -lkblas",
+      "bad_example": "status = DftiCopyDescriptor(desc_orig, desc_copy)",
+      "waivable": false,
+      "requires_m0_verify": false
+    },
+    {
+      "id": "FRT-DEP-002",
+      "category": "mpi_env",
+      "severity": "warn",
+      "applies_to": "fortran_or_build",
+      "detector": "regex_code",
+      "inspect_strings": true,
+      "pattern": "\\bINCLUDE\\s+['\"]mpif\\.h['\"]|\\b(?:I_MPI_[A-Z0-9_]+|KMP_AFFINITY|KMP_STACKSIZE)\\b",
+      "flags": "IGNORECASE",
+      "title": "Legacy mpif.h header or Intel MPI / KMP environment variable",
+      "message": "mpif.h frequently triggers GCC 10+ argument mismatch errors across buffer types; Intel I_MPI_*/KMP_* environment variables are ignored by OpenMPI/HMPI and libgomp.",
+      "fix_guidance": "Migrate mpif.h to use mpi_f08 where feasible (or verify argument interfaces); map I_MPI_*/KMP_* variables to OpenMPI/HMPI and OMP_* equivalents.",
+      "good_example": "use mpi_f08\nexport OMP_PROC_BIND=close OMP_STACKSIZE=256M",
+      "bad_example": "include 'mpif.h'\nexport I_MPI_PIN=1 KMP_STACKSIZE=256M",
+      "waivable": false,
+      "requires_m0_verify": false
+    }
+  ]
+}

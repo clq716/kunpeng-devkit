@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Format-aware Fortran dialect, Windows API, build-flag, and ABI scanner."""
+"""Format-aware and multi-line logical-statement Fortran migration scanner across 6 domains."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -22,12 +21,10 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from asset_registry import ASSETS_DEFAULT, load_all_rules  # noqa: E402
 from migration_workspace import EXCLUDED_DIRS  # noqa: E402
-from option_map import map_tokens  # noqa: E402
 
 FIXED_EXTS = {".f", ".for", ".ftn", ".f77"}
 FREE_EXTS = {".f90", ".f95", ".f03", ".f08", ".f18"}
 FORTRAN_EXTS = FIXED_EXTS | FREE_EXTS | {".fpp", ".inc"}
-C_EXTS = {".c", ".h", ".cpp", ".cc", ".cxx", ".hpp"}
 BUILD_NAMES = {"cmakelists.txt", "makefile", "gnumakefile", "meson.build", "fpm.toml", "configure.ac"}
 DIRECTIVE_RE = re.compile(r"^\s*[!cC*]\s*(?:DEC\$|DIR\$|\$OMP)", re.IGNORECASE)
 
@@ -57,7 +54,6 @@ def _strip_string_literals(line: str) -> str:
 
 
 def _split_inline_comment(line: str) -> Tuple[str, bool]:
-    """Return (code_without_inline_comment, had_comment) respecting string literals."""
     quote: Optional[str] = None
     i = 0
     while i < len(line):
@@ -77,28 +73,88 @@ def _split_inline_comment(line: str) -> Tuple[str, bool]:
     return line, False
 
 
-def _extract_code_line(raw_line: str, form: str) -> Tuple[str, bool, Optional[str]]:
-    """Return (active_code, is_directive, col72_overflow_tail)."""
+def _extract_physical_line(raw_line: str, form: str) -> Tuple[str, bool, Optional[str], bool]:
+    """Return (active_code, is_directive, col72_overflow, is_fixed_d_debug)."""
     if DIRECTIVE_RE.match(raw_line):
-        return raw_line, True, None
+        return raw_line, True, None, False
 
     if form == "fixed":
-        if not raw_line or raw_line[0] in ("c", "C", "*", "!"):
-            return "", False, None
+        if not raw_line:
+            return "", False, None, False
+        if raw_line[0] in ("d", "D"):
+            return "", False, None, True
+        if raw_line[0] in ("c", "C", "*", "!"):
+            return "", False, None, False
         prefix_72 = raw_line[:72]
         code_72, had_bang = _split_inline_comment(prefix_72)
         overflow = None
         if not had_bang and len(raw_line) > 72:
             tail = raw_line[72:]
             stripped_tail = tail.strip()
-            # Ignore pure inline comments starting after col 72 or classic 8-digit sequence numbers
             if stripped_tail and not stripped_tail.startswith("!") and not re.fullmatch(r"\d{1,8}", stripped_tail):
                 overflow = tail.rstrip()
-        return code_72, False, overflow
+        return code_72, False, overflow, False
 
-    # Free form
     code, _ = _split_inline_comment(raw_line)
-    return code, False, None
+    return code, False, None, False
+
+
+def _build_logical_statements(raw_lines: List[str], form: str) -> List[Tuple[int, str, bool]]:
+    """Join fixed-form col-6 and free-form '&' continuations into logical statements (start_line, text, is_directive)."""
+    stmts: List[Tuple[int, str, bool]] = []
+    cur_line = 0
+    cur_parts: List[str] = []
+    expecting_free_cont = False
+
+    def flush() -> None:
+        nonlocal cur_line, cur_parts, expecting_free_cont
+        if cur_parts:
+            stmts.append((cur_line, " ".join(cur_parts), False))
+        cur_line = 0
+        cur_parts = []
+        expecting_free_cont = False
+
+    for lineno, raw_line in enumerate(raw_lines, 1):
+        code, is_dir, _, _ = _extract_physical_line(raw_line, form)
+        if is_dir:
+            flush()
+            stmts.append((lineno, code, True))
+            continue
+        if not code.strip():
+            continue
+
+        if form == "fixed":
+            is_cont = len(code) >= 6 and code[:5].strip() == "" and code[5] not in (" ", "0", "\t")
+            if is_cont and cur_parts:
+                cur_parts.append(code[6:].strip())
+            else:
+                flush()
+                cur_line = lineno
+                cur_parts = [code.strip()]
+        else:
+            stripped = code.strip()
+            if expecting_free_cont and cur_parts:
+                if stripped.startswith("&"):
+                    stripped = stripped[1:].lstrip()
+                has_more = stripped.endswith("&")
+                if has_more:
+                    stripped = stripped[:-1].rstrip()
+                cur_parts.append(stripped)
+                expecting_free_cont = has_more
+                if not has_more:
+                    flush()
+            else:
+                flush()
+                has_more = stripped.endswith("&")
+                body = stripped[:-1].rstrip() if has_more else stripped
+                cur_line = lineno
+                cur_parts = [body]
+                expecting_free_cont = has_more
+                if not has_more:
+                    flush()
+
+    flush()
+    return stmts
 
 
 def _finding_id(rule_id: str, rel_path: str, normalized_line: str) -> str:
@@ -114,20 +170,50 @@ def _compile_rule_regex(rule: Dict[str, Any], key: str = "pattern") -> Optional[
     return re.compile(pat, flags)
 
 
-def _scan_fortran_file(
-    fpath: Path, rel: str, form: str, rules: List[Dict[str, Any]]
-) -> List[Dict[str, Any]]:
-    text = fpath.read_text(encoding="utf-8", errors="ignore")
+def _scan_fortran_file(fpath: Path, rel: str, form: str, rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    raw_lines = fpath.read_text(encoding="utf-8", errors="ignore").splitlines()
     findings: List[Dict[str, Any]] = []
-    regex_rules = [
+    is_lowercase_ext = fpath.suffix in {".f", ".for", ".ftn", ".f77", ".f90", ".f95", ".f03", ".f08", ".f18"}
+
+    col72_rule = next((r for r in rules if r.get("detector") == "fixed_col72_code"), None)
+    tab_rule = next((r for r in rules if r.get("detector") == "fixed_leading_tab"), None)
+    d_debug_rule = next((r for r in rules if r.get("detector") == "fixed_d_debug_line"), None)
+    raw_rules = [
         (r, _compile_rule_regex(r))
         for r in rules
-        if r.get("detector") in ("regex_code", "compiler_or_regex") and r.get("applies_to") in ("fortran", "fortran_or_build", "c_interop")
+        if r.get("detector") == "regex_raw"
+        and (r.get("applies_to") != "fortran_lowercase" or is_lowercase_ext)
     ]
-    col72_rule = next((r for r in rules if r.get("detector") == "fixed_col72_code"), None)
 
-    for lineno, raw_line in enumerate(text.splitlines(), 1):
-        code, is_dir, overflow = _extract_code_line(raw_line, form)
+    # Pass 1: physical line checks
+    for lineno, raw_line in enumerate(raw_lines, 1):
+        _, _, overflow, is_d_debug = _extract_physical_line(raw_line, form)
+        if tab_rule and form == "fixed" and raw_line and raw_line[0] not in ("c", "C", "*", "!", "d", "D") and "\t" in raw_line[:6]:
+            findings.append({
+                "id": _finding_id(tab_rule["id"], rel, raw_line),
+                "rule_id": tab_rule["id"],
+                "severity": tab_rule["severity"],
+                "category": tab_rule.get("category", "format"),
+                "file": rel,
+                "line": lineno,
+                "snippet": raw_line.strip()[:160],
+                "message": tab_rule["message"],
+                "fix_guidance": tab_rule["fix_guidance"],
+                "status": "open",
+            })
+        if d_debug_rule and is_d_debug:
+            findings.append({
+                "id": _finding_id(d_debug_rule["id"], rel, raw_line),
+                "rule_id": d_debug_rule["id"],
+                "severity": d_debug_rule["severity"],
+                "category": d_debug_rule.get("category", "dialect"),
+                "file": rel,
+                "line": lineno,
+                "snippet": raw_line.strip()[:160],
+                "message": d_debug_rule["message"],
+                "fix_guidance": d_debug_rule["fix_guidance"],
+                "status": "open",
+            })
         if col72_rule and overflow is not None:
             findings.append({
                 "id": _finding_id(col72_rule["id"], rel, raw_line),
@@ -141,26 +227,47 @@ def _scan_fortran_file(
                 "fix_guidance": col72_rule["fix_guidance"],
                 "status": "open",
             })
-
-        if not code.strip():
-            continue
-
-        code_no_str = _strip_string_literals(code)
-        for rule, rx in regex_rules:
-            if rx is None:
-                continue
-            if rule["id"] == "FRT-DIALECT-001" and not is_dir:
-                continue
-            haystack = code if rule.get("inspect_strings") else code_no_str
-            if rx.search(haystack):
+        for rule, rx in raw_rules:
+            if rx and rx.search(raw_line):
                 findings.append({
                     "id": _finding_id(rule["id"], rel, raw_line),
                     "rule_id": rule["id"],
                     "severity": rule["severity"],
-                    "category": rule.get("category", "dialect"),
+                    "category": rule.get("category", "preprocess"),
                     "file": rel,
                     "line": lineno,
                     "snippet": raw_line.strip()[:160],
+                    "message": rule["message"],
+                    "fix_guidance": rule["fix_guidance"],
+                    "status": "open",
+                })
+
+    # Pass 2: multi-line logical statements
+    regex_rules = [
+        (r, _compile_rule_regex(r))
+        for r in rules
+        if r.get("detector") in ("regex_code", "compiler_or_regex")
+        and r.get("applies_to") in ("fortran", "fortran_or_build", "c_interop")
+    ]
+    for start_line, stmt, is_dir in _build_logical_statements(raw_lines, form):
+        if not stmt.strip():
+            continue
+        stmt_no_str = _strip_string_literals(stmt)
+        for rule, rx in regex_rules:
+            if rx is None:
+                continue
+            if rule["id"] == "FRT-DIA-001" and not is_dir:
+                continue
+            haystack = stmt if rule.get("inspect_strings") else stmt_no_str
+            if rx.search(haystack):
+                findings.append({
+                    "id": _finding_id(rule["id"], rel, stmt),
+                    "rule_id": rule["id"],
+                    "severity": rule["severity"],
+                    "category": rule.get("category", "dialect"),
+                    "file": rel,
+                    "line": start_line,
+                    "snippet": stmt.strip()[:160],
                     "message": rule["message"],
                     "fix_guidance": rule["fix_guidance"],
                     "status": "open",
@@ -179,8 +286,8 @@ def _scan_build_file(
         if r.get("detector") in ("build_flag_regex", "regex_code")
         and r.get("applies_to") in ("build", "fortran_or_build")
     ]
-    waiver_rule = next((r for r in rules if r["id"] == "FRT-WAIVER-008"), None)
-    fp_rule = next((r for r in rules if r["id"] == "FRT-FLOAT-002"), None)
+    waiver_rule = next((r for r in rules if r.get("forbidden_unwaived_flags")), None)
+    fp_rule = next((r for r in rules if r.get("required_flag") == "-ffp-contract=off"), None)
 
     forbidden = set((waiver_rule or {}).get("forbidden_unwaived_flags") or [])
     saw_fflags = False
@@ -213,7 +320,7 @@ def _scan_build_file(
                         "id": _finding_id(waiver_rule["id"], rel, f"{lineno}:{tok}"),
                         "rule_id": waiver_rule["id"],
                         "severity": waiver_rule["severity"],
-                        "category": "audit",
+                        "category": "implicit_audit",
                         "file": rel,
                         "line": lineno,
                         "snippet": f"{tok} in {stripped[:120]}",
@@ -227,7 +334,7 @@ def _scan_build_file(
             "id": _finding_id(fp_rule["id"], rel, "missing_ffp_contract_off"),
             "rule_id": fp_rule["id"],
             "severity": fp_rule["severity"],
-            "category": "numeric",
+            "category": "implicit_float",
             "file": rel,
             "line": 1,
             "snippet": "Fortran flags defined without -ffp-contract=off",
@@ -236,6 +343,21 @@ def _scan_build_file(
             "status": "open",
         })
     return findings
+
+
+def _classify_compiler_diag(line: str) -> Optional[Tuple[str, str, str, str]]:
+    low = line.lower()
+    if "operands of comparison operator" in low and "logical" in low:
+        return ("FRT-DIA-002", "build_break", "dialect", "Replace LOGICAL == or /= with .EQV. or .NEQV.")
+    if "type mismatch" in low or "rank mismatch" in low or "too few elements" in low:
+        return ("FRT-DIA-005", "build_break", "interface", "Fix actual/dummy argument mismatch or add explicit interface.")
+    if "array temporary" in low:
+        return ("FRT-SEM-002", "warn", "implicit_copy", "Review non-contiguous array slice copy-in/copy-out semantics.")
+    if "used uninitialized" in low or "may be used uninitialized" in low:
+        return ("FRT-SEM-003", "warn", "implicit_init", "Initialize variable explicitly instead of relying on compiler zero-init.")
+    if "error:" in low:
+        return ("FRT-DIA-005", "build_break", "dialect", "Resolve compiler frontend syntax/semantic error.")
+    return None
 
 
 def _run_compiler_syntax_probe(project_root: Path, files: List[Path], compiler: str) -> List[Dict[str, Any]]:
@@ -247,7 +369,7 @@ def _run_compiler_syntax_probe(project_root: Path, files: List[Path], compiler: 
         rel = fpath.relative_to(project_root).as_posix()
         try:
             proc = subprocess.run(
-                [exe, "-fsyntax-only", "-Wall", "-Wargument-mismatch", str(fpath)],
+                [exe, "-fsyntax-only", "-Wall", "-Wextra", "-Wargument-mismatch", "-Wuninitialized", "-Warray-temporaries", str(fpath)],
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -255,24 +377,53 @@ def _run_compiler_syntax_probe(project_root: Path, files: List[Path], compiler: 
             )
         except (OSError, subprocess.SubprocessError):
             continue
-        if proc.returncode == 0:
-            continue
         for line in (proc.stderr or "").splitlines():
-            if "Error:" in line or "Type mismatch" in line or "Rank mismatch" in line:
-                findings.append({
-                    "id": _finding_id("FRT-IFACE-004", rel, line),
-                    "rule_id": "FRT-IFACE-004",
-                    "severity": "build_break",
-                    "category": "interface",
-                    "file": rel,
-                    "line": 1,
-                    "snippet": line.strip()[:160],
-                    "message": "Compiler syntax/interface error reported by -fsyntax-only.",
-                    "fix_guidance": "Fix the reported interface/type error before building.",
-                    "status": "open",
-                })
-                break
+            classified = _classify_compiler_diag(line)
+            if not classified:
+                continue
+            rid, sev, cat, guidance = classified
+            findings.append({
+                "id": _finding_id(rid, rel, line),
+                "rule_id": rid,
+                "severity": sev,
+                "category": cat,
+                "file": rel,
+                "line": 1,
+                "snippet": line.strip()[:160],
+                "message": "Diagnostic reported by target Fortran compiler frontend.",
+                "fix_guidance": guidance,
+                "status": "open",
+            })
     return findings
+
+
+def _ingest_devkit_summary(path: Path) -> List[Dict[str, Any]]:
+    if not path.is_file():
+        return []
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in doc.get("items") or doc.get("rules") or []:
+        if not isinstance(item, dict):
+            continue
+        rel = str(item.get("file") or item.get("path") or "devkit")
+        line = int(item.get("line") or 1)
+        desc = str(item.get("description") or item.get("message") or item.get("category") or "DevKit finding")
+        out.append({
+            "id": _finding_id("DEVKIT-SRC-MIG", rel, f"{line}:{desc}"),
+            "rule_id": "DEVKIT-SRC-MIG",
+            "severity": "warn",
+            "category": "devkit_official",
+            "file": rel,
+            "line": line,
+            "snippet": desc[:160],
+            "message": desc,
+            "fix_guidance": str(item.get("suggestion") or "Review DevKit official scan item and verify against M0 calibrated rules."),
+            "status": "open",
+        })
+    return out
 
 
 def _render_brief(findings: List[Dict[str, Any]]) -> str:
@@ -305,6 +456,7 @@ def scan_project(
     waivers: Optional[set[str]] = None,
     use_compiler: bool = False,
     compiler: str = "gfortran",
+    devkit_summary: Optional[Path] = None,
 ) -> Dict[str, Any]:
     rules = load_all_rules(assets_dir)
     waiver_set = waivers or set()
@@ -331,7 +483,9 @@ def scan_project(
     if use_compiler and fortran_paths:
         findings.extend(_run_compiler_syntax_probe(project_root, fortran_paths, compiler))
 
-    # Deduplicate identical finding IDs
+    if devkit_summary:
+        findings.extend(_ingest_devkit_summary(devkit_summary))
+
     dedup: Dict[str, Dict[str, Any]] = {}
     for f in findings:
         dedup.setdefault(f["id"], f)
@@ -372,8 +526,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--assets-dir", type=Path, default=ASSETS_DEFAULT)
     parser.add_argument("--no-strict-fp", action="store_true")
     parser.add_argument("--waiver", action="append", default=[], help="Registered compiler waiver flags")
-    parser.add_argument("--use-compiler", action="store_true", help="Also run gfortran -fsyntax-only if installed")
+    parser.add_argument("--use-compiler", action="store_true", help="Also run target compiler -fsyntax-only diagnostics")
     parser.add_argument("--compiler", default="gfortran")
+    parser.add_argument("--devkit-summary", type=Path, help="Optional DevKit devkit_summary.json to merge")
     raw_argv = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(_normalize_dash_values(list(raw_argv), ("--waiver",)))
 
@@ -384,6 +539,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         waivers=set(args.waiver),
         use_compiler=args.use_compiler,
         compiler=args.compiler,
+        devkit_summary=args.devkit_summary.resolve() if args.devkit_summary else None,
     )
     if args.work_dir:
         rdir = args.work_dir.resolve() / "reports"

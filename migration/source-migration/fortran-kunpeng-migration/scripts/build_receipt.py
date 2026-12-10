@@ -19,6 +19,7 @@ sys.dont_write_bytecode = True
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from migration_workspace import EXCLUDED_DIRS  # noqa: E402
+from numeric_compare import compare_files  # noqa: E402
 
 RELAXER_FLAGS = {
     "-fallow-argument-mismatch",
@@ -28,6 +29,8 @@ RELAXER_FLAGS = {
     "-Ofast",
     "-funsafe-math-optimizations",
     "-ffixed-line-length-none",
+    "-finit-local-zero",
+    "-fno-automatic",
 }
 ELF_MACHINE_NAMES = {
     62: "x86-64",
@@ -161,6 +164,61 @@ def run_step(
     return receipt
 
 
+def run_diag(cmd: str, project_root: Path, work_dir: Path, timeout: int) -> Dict[str, Any]:
+    t0 = time.time()
+    proc = subprocess.run(cmd, shell=True, cwd=str(project_root), capture_output=True, text=True, timeout=timeout)
+    elapsed = round(time.time() - t0, 3)
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    log_dir = work_dir / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / "diag_run.log"
+    log_file.write_text(combined, encoding="utf-8")
+
+    uninit_hits = [ln.strip() for ln in combined.splitlines() if "uninitialized" in ln.lower()]
+    temp_hits = [ln.strip() for ln in combined.splitlines() if "array temporary" in ln.lower()]
+    conv_hits = [ln.strip() for ln in combined.splitlines() if "wconversion" in ln.lower() or "possible change of value" in ln.lower()]
+
+    receipt = {
+        "schema_version": 1,
+        "kind": "diag",
+        "cmd": cmd,
+        "returncode": proc.returncode,
+        "elapsed_s": elapsed,
+        "log_file": str(log_file),
+        "uninitialized_warnings": len(uninit_hits),
+        "array_temporary_warnings": len(temp_hits),
+        "conversion_warnings": len(conv_hits),
+        "samples": {
+            "uninitialized": uninit_hits[:15],
+            "array_temporaries": temp_hits[:15],
+        },
+        "passed": proc.returncode == 0,
+    }
+    rdir = work_dir / "reports"
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "diag_receipt.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return receipt
+
+
+def run_init_diff(
+    zero_output: Path, snan_output: Path, work_dir: Path, rtol: float, atol: float, ignore_patterns: List[str]
+) -> Dict[str, Any]:
+    comp = compare_files(zero_output, snan_output, rtol=rtol, atol=atol, ignore_patterns=ignore_patterns)
+    receipt = {
+        "schema_version": 1,
+        "kind": "init_diff",
+        "zero_output": str(zero_output),
+        "snan_output": str(snan_output),
+        "uninitialized_dependency_detected": not comp["passed"],
+        "comparison": comp,
+        "passed": comp["passed"],
+    }
+    rdir = work_dir / "reports"
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "init_sensitivity_receipt.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return receipt
+
+
 def _normalize_dash_values(argv: List[str], value_flags: tuple[str, ...]) -> List[str]:
     out: List[str] = []
     i = 0
@@ -177,16 +235,43 @@ def _normalize_dash_values(argv: List[str], value_flags: tuple[str, ...]) -> Lis
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("build", "test"), help="Receipt kind to generate")
-    parser.add_argument("--project-root", type=Path, required=True)
+    parser.add_argument("kind", choices=("build", "test", "diag", "init-diff"), help="Receipt kind to generate")
+    parser.add_argument("--project-root", type=Path, help="Isolated project copy (required for build/test/diag)")
     parser.add_argument("--work-dir", type=Path, required=True)
-    parser.add_argument("--cmd", required=True, help="Shell command to run inside PROJECT_ROOT")
+    parser.add_argument("--cmd", default="", help="Shell command to run inside PROJECT_ROOT")
     parser.add_argument("--waiver", action="append", default=[], help="Registered compatibility waiver flags")
     parser.add_argument("--require-arm64", action="store_true", help="Fail build receipt if non-aarch64 ELF artifacts exist")
     parser.add_argument("--strict-fp", action="store_true", help="Flag fast-math flags unless waived")
+    parser.add_argument("--zero-output", type=Path, help="Output from -finit-local-zero run (for init-diff)")
+    parser.add_argument("--snan-output", type=Path, help="Output from -finit-real=snan run (for init-diff)")
+    parser.add_argument("--rtol", type=float, default=1e-10)
+    parser.add_argument("--atol", type=float, default=1e-12)
+    parser.add_argument("--ignore-pattern", action="append", default=[])
     parser.add_argument("--timeout", type=int, default=1800)
     raw_argv = sys.argv[1:] if argv is None else argv
-    args = parser.parse_args(_normalize_dash_values(list(raw_argv), ("--waiver", "--cmd")))
+    args = parser.parse_args(_normalize_dash_values(list(raw_argv), ("--waiver", "--cmd", "--ignore-pattern")))
+
+    if args.kind == "init-diff":
+        if not args.zero_output or not args.snan_output:
+            parser.error("init-diff requires --zero-output and --snan-output")
+        receipt = run_init_diff(
+            args.zero_output.resolve(),
+            args.snan_output.resolve(),
+            args.work_dir.resolve(),
+            rtol=args.rtol,
+            atol=args.atol,
+            ignore_patterns=args.ignore_pattern,
+        )
+        print(json.dumps(receipt, ensure_ascii=False, indent=2))
+        return 0 if receipt["passed"] else 1
+
+    if not args.project_root or not args.cmd:
+        parser.error(f"{args.kind} requires --project-root and --cmd")
+
+    if args.kind == "diag":
+        receipt = run_diag(args.cmd, args.project_root.resolve(), args.work_dir.resolve(), args.timeout)
+        print(json.dumps(receipt, ensure_ascii=False, indent=2))
+        return 0 if receipt["passed"] else 1
 
     receipt = run_step(
         kind=args.kind,

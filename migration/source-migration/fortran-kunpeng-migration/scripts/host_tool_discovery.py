@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 sys.dont_write_bytecode = True
 
 MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
+SKILL_ROOT = Path(__file__).resolve().parent.parent
 
 FIXED_CANDIDATES: Dict[str, List[str]] = {
     "gfortran": ["gfortran", "/usr/bin/gfortran", "/usr/local/bin/gfortran"],
@@ -108,6 +109,13 @@ def _detect_kml(manifest: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _detect_cpp_skill() -> Optional[str]:
+    cand = SKILL_ROOT.parent / "cpp-kunpeng-migration" / "SKILL.md"
+    if cand.is_file():
+        return str(cand.parent.resolve())
+    return None
+
+
 def discover_host(manifest_path: Path = MANIFEST_DEFAULT) -> Dict[str, Any]:
     manifest = load_manifest(manifest_path)
     tools: Dict[str, Any] = {}
@@ -121,12 +129,15 @@ def discover_host(manifest_path: Path = MANIFEST_DEFAULT) -> Dict[str, Any]:
         tools[key] = exe
         if key in ("gfortran", "bisheng_flang", "gcc", "clang", "cmake", "make", "mpif90"):
             versions[key] = _run_version(exe)
+    cpp_skill = _detect_cpp_skill()
+    tools["cpp_migration_skill"] = cpp_skill
     return {
         "os": _detect_os_release(),
         "is_arm64": platform.machine().lower() in ("aarch64", "arm64"),
         "tools": tools,
         "versions": versions,
         "kml": _detect_kml(manifest),
+        "cpp_migration_skill": cpp_skill,
         "manifest_path": str(manifest_path),
     }
 

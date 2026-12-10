@@ -24,7 +24,14 @@ TEXT_EXTS = {
 INCLUDE_RE = re.compile(r"""(?im)^\s*(?:#\s*include|include)\s+['"<]([^'">\r\n]+)['">]""")
 
 
+FIXED_EXTS = {".f", ".for", ".ftn", ".f77"}
+
+
 def _decode_bytes(raw: bytes) -> Optional[Tuple[str, str]]:
+    if raw.startswith(b"\xff\xfe"):
+        return raw[2:].decode("utf-16-le"), "utf-16-le"
+    if raw.startswith(b"\xfe\xff"):
+        return raw[2:].decode("utf-16-be"), "utf-16-be"
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw[3:].decode("utf-8"), "utf-8-bom"
     try:
@@ -36,6 +43,25 @@ def _decode_bytes(raw: bytes) -> Optional[Tuple[str, str]]:
             except UnicodeDecodeError:
                 continue
     return None
+
+
+def _expand_fixed_leading_tabs(text: str) -> Tuple[str, int]:
+    """Expand Intel-style leading TAB in fixed-form Fortran (col 1-6 -> col 7, or col 6 if continuation digit)."""
+    changed = 0
+    out_lines: List[str] = []
+    for line in text.split("\n"):
+        if "\t" in line[:6] and line and line[0] not in ("c", "C", "*", "!"):
+            idx = line.index("\t")
+            prefix = line[:idx]
+            rest = line[idx + 1:]
+            if rest and rest[0] in "123456789":
+                pad = max(5 - len(prefix), 0)
+            else:
+                pad = max(6 - len(prefix), 0)
+            line = prefix + (" " * pad) + rest
+            changed += 1
+        out_lines.append(line)
+    return "\n".join(out_lines), changed
 
 
 def _build_case_index(project_root: Path) -> Dict[str, str]:
@@ -51,6 +77,7 @@ def _build_case_index(project_root: Path) -> Dict[str, str]:
 def run_prep(project_root: Path, apply: bool) -> Dict[str, Any]:
     converted_eol: List[str] = []
     converted_encoding: List[Dict[str, str]] = []
+    expanded_tab_files: List[Dict[str, Any]] = []
     case_mismatches: List[Dict[str, str]] = []
     skipped_decode: List[str] = []
 
@@ -64,7 +91,7 @@ def run_prep(project_root: Path, apply: bool) -> Dict[str, Any]:
                 continue
             rel = fpath.relative_to(project_root).as_posix()
             raw = fpath.read_bytes()
-            if b"\x00" in raw:
+            if b"\x00" in raw and not raw.startswith((b"\xff\xfe", b"\xfe\xff")):
                 continue
             decoded = _decode_bytes(raw)
             if decoded is None:
@@ -74,12 +101,17 @@ def run_prep(project_root: Path, apply: bool) -> Dict[str, Any]:
             had_crlf = "\r\n" in text
             new_text = text.replace("\r\n", "\n").replace("\r", "\n")
 
+            tab_lines = 0
+            if fpath.suffix.lower() in FIXED_EXTS:
+                new_text, tab_lines = _expand_fixed_leading_tabs(new_text)
+                if tab_lines:
+                    expanded_tab_files.append({"file": rel, "lines": tab_lines})
+
             if src_enc != "utf-8":
                 converted_encoding.append({"file": rel, "from": src_enc, "to": "utf-8"})
             if had_crlf:
                 converted_eol.append(rel)
 
-            # Check case-insensitive INCLUDE matches that fail on Linux
             for m in INCLUDE_RE.finditer(new_text):
                 inc = m.group(1).replace("\\", "/")
                 if not inc or inc.startswith("/"):
@@ -93,7 +125,7 @@ def run_prep(project_root: Path, apply: bool) -> Dict[str, Any]:
                     if rel_target in case_idx:
                         case_mismatches.append({"file": rel, "include": m.group(1), "actual_rel": case_idx[rel_target]})
 
-            if apply and (src_enc != "utf-8" or had_crlf):
+            if apply and (src_enc != "utf-8" or had_crlf or tab_lines > 0):
                 fpath.write_text(new_text, encoding="utf-8", newline="\n")
 
     return {
@@ -103,6 +135,7 @@ def run_prep(project_root: Path, apply: bool) -> Dict[str, Any]:
         "converted_eol_files": converted_eol,
         "converted_encoding_count": len(converted_encoding),
         "converted_encoding_files": converted_encoding,
+        "expanded_fixed_tab_files": expanded_tab_files,
         "include_case_mismatches": case_mismatches,
         "skipped_decode": skipped_decode,
     }

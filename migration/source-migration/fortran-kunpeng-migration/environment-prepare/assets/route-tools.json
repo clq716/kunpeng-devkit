@@ -10,8 +10,14 @@
       "tools": ["dos2unix", "iconv"]
     },
     "c-interop": {
-      "label": "Fortran/C 混编构建",
+      "label": "Fortran/C 接口契约构建",
       "tools": ["gcc", "cmake"]
+    },
+    "cpp-delegation": {
+      "label": "独立 C/C++ 源码委托 cpp-kunpeng-migration",
+      "tools": [],
+      "manual": ["cpp_skill"],
+      "decision": "env_cpp_skill"
     },
     "mpi": {
       "label": "MPI 并行工程",

@@ -13,10 +13,10 @@ metadata:
 
 1. 原始源码只读，补丁交付：全程禁止修改 `SOURCE_ROOT`，全部改动只在 `WORK_DIR/source` 工作副本执行，收尾导出 `reports/migration.patch`（见 [migration-workspace.md](references/migration-workspace.md)）。
 2. 三份画像锁定与串行推进：阶段 3 锁定源平台、目标工具链与验证等级三份画像后，阶段 4 起不得私自切换；阶段 4 由单 Agent 按模块依赖顺序串行修改，禁止派发子 Agent 并发改写源码。
-3. 严禁掩盖静默错误：`!DEC$` 条件编译、固定格式 72 列越界、`REAL*10` 降精度、`READ` 窄格式截断与默认 FMA 收缩等静默隐患必须源码修复或经用户确认后登记 `waiver`，不得擅自用 `-std=legacy`、`-fallow-argument-mismatch` 或 `-ffast-math` 掩盖。
-4. 单编译器族原则：目标工程及其依赖的 MPI、HDF5、NetCDF、FFTW `.mod` 与目标文件必须全部由同一编译器族构建，禁止混用不同编译器产出的 `.mod`。
-5. 严格数值开关：要求 L3 数值等价时，构建参数必须包含 `-ffp-contract=off` 并禁止 `-ffast-math`。
-6. 分级诚实交付：验收按 L1 构建、L2 测试、L3 数值回归三级推进；缺少测试或参考输出时可在 L1/L2 导出补丁，但报告必须写明实际等级，严禁宣称“数值已验证”。
+3. 严禁掩盖静默错误与隐含语义契约：`!DEC$` 条件编译、固定格式 72 列越界、`RECL` 单位错位、数组拷贝与重分配差异、隐式零初始化、`REAL*10` 降精度与默认 FMA 收缩等静默隐患必须按域核对并源码修复，不得擅自用 `-std=legacy`、`-fallow-argument-mismatch`、`-finit-local-zero` 或 `-ffast-math` 掩盖。
+4. 独立 C/C++ 走同级委托：独立 `.c`/`.cpp`/`.h` 源码委托同级 `cpp-kunpeng-migration` 隔离适配（见 [cpp-delegation.md](source-migration-scan/references/cpp-delegation.md)），本 Skill 只负责 Fortran 源码及 Fortran/C ABI 接缝契约，严禁越权自行改写独立 C/C++ 文件。
+5. 单编译器族原则：目标工程及其依赖的 MPI、HDF5、NetCDF、FFTW `.mod` 与目标文件必须全部由同一编译器族构建，禁止混用不同编译器产出的 `.mod`。
+6. 严格数值开关与分级诚实交付：L3 数值验收必须包含 `-ffp-contract=off` 并禁止 `-ffast-math`；验收按 L1 构建、L2 测试、L3 数值回归三级推进，报告必须写明实际等级，缺参考基线时严禁宣称“数值已验证”。
 7. 按需读取与外部自测分离：参考文档仅在触发条件成立时加载，不在 Skill 目录内存放测试用例。
 
 ## 工作目录约定
@@ -90,8 +90,8 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 ```
 
 1. Windows 来源且已获确认时，先运行 `encoding_eol_prep.py --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --apply` 消除 GBK/BOM/CRLF 与大小写路径错配。
-2. 运行 `option_map.py` 映射构建选项，再运行 `fortran_scan.py` 生成 `reports/findings.json` 与 `reports/findings_brief.md`，并用 `state_manager.py finding sync` 同步账本。
-3. 单 Agent 按模块依赖拓扑串行修复 `build_break` 与 `silent_wrong` 发现项，每解决一项调用 `state_manager.py finding resolve` 并提交工作副本 git 检查点；任何放宽开关必须登记 `state_manager.py waiver add`。
+2. 运行 `option_map.py` 映射构建选项（支持 `--sln`/`--vfproj --config Release --emit-cmake`），再运行 `fortran_scan.py`（目标机有编译器时加 `--use-compiler`，有 DevKit 报告时加 `--devkit-summary`）与 `fortran_module_graph.py` 产出 `findings.json`、`findings_brief.md`、`module_graph.json` 与 `abi_contract.json`，随后 `state_manager.py finding sync` 同步账本。
+3. 单 Agent 循环运行 `state_manager.py next-batch --work-dir "$WORK_DIR" --max-parallel 1` 按自底向上 `.mod` 依赖层串行修复 `build_break` 与 `silent_wrong` 发现项，每层验证后提交工作副本 git 检查点；任何放宽开关必须登记 `state_manager.py waiver add`。
 4. 完成后重跑 `fortran_scan.py` 确认 `build_break` 与未豁免 `silent_wrong` 清零，再闭合阶段 4。
 
 ### 阶段 5：全仓构建、测试与数值回归验收（详见 [sourcecode-build-verify/SKILL.md](sourcecode-build-verify/SKILL.md)）
@@ -121,9 +121,10 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" -
 | 了解隔离副本排除目录、续跑与补丁校验细则 | [migration-workspace.md](references/migration-workspace.md) |
 | 阶段 1 自动装不上工具、需手动登记或配置毕昇编译器 | [tool-registry.md](environment-prepare/references/tool-registry.md)、[compiler-setup.md](environment-prepare/references/compiler-setup.md) |
 | 处理外部科学计算库单编译器族重编或维护免检清单 | [single-compiler-family.md](dependency-analysis/references/single-compiler-family.md)、[kunpeng-confirmed-write.md](dependency-analysis/references/kunpeng-confirmed-write.md) |
-| 改写 `!DEC$`、72 列截断、逻辑运算符或格式串宽度 | [dialect-and-format.md](source-migration-scan/references/dialect-and-format.md) |
-| 处理 Windows 工程、IFPORT/IFWIN、`FORM='BINARY'` 与路径 | [windows-to-linux.md](source-migration-scan/references/windows-to-linux.md) |
+| 改写 `!DEC$`、72 列截断、逻辑运算符、`STRUCTURE`/`RECORD` 或格式串宽度 | [dialect-and-format.md](source-migration-scan/references/dialect-and-format.md) |
+| 核对 `RECL` 单位、数组拷贝/`POINTER`/`realloc_lhs`、零初始化与 `.TRUE.` 位表示 | [implicit-semantics.md](source-migration-scan/references/implicit-semantics.md) |
+| 处理 Windows 工程、IFPORT/IFWIN、非标准 `OPEN` 说明符与路径 | [windows-to-linux.md](source-migration-scan/references/windows-to-linux.md) |
 | 替换 MKL BLAS/LAPACK/ScaLAPACK/DFTI/PARDISO 或 MPI | [mkl-to-kml.md](source-migration-scan/references/mkl-to-kml.md) |
-| 修复 Fortran/C 混编符号修饰、隐藏串长与 LP64 宽窄 | [fortran-c-abi.md](source-migration-scan/references/fortran-c-abi.md) |
+| 项目含独立 C/C++ 源码需委托同级 Skill，或修复 Fortran/C 混编 ABI | [cpp-delegation.md](source-migration-scan/references/cpp-delegation.md)、[fortran-c-abi.md](source-migration-scan/references/fortran-c-abi.md) |
 | 遇到阶段 5 编译链接报错、未初始化异常或数值偏差 | [build-error-quickfix.md](sourcecode-build-verify/references/build-error-quickfix.md)、[numeric-triage-protocol.md](references/numeric-triage-protocol.md) |
 | 需对已知形状数组做变量级浮点精度追踪 | [precision-analyzer.md](sourcecode-build-verify/references/precision-analyzer.md) |

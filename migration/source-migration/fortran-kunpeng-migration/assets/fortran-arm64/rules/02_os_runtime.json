@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "domain": "02_os_runtime",
+  "rules": [
+    {
+      "id": "FRT-OS-001",
+      "category": "os_runtime",
+      "severity": "build_break",
+      "applies_to": "fortran",
+      "detector": "regex_code",
+      "pattern": "\\bUSE\\s+(?:IFPORT|IFWIN|DFLIB|DFPORT|DFWIN|MSFLIB|KERNEL32|USER32)\\b|\\b(?:SYSTEMQQ|GETENVQQ|RUNQQ|SLEEPQQ|FULLPATHQQ|CHANGEDIRQQ|GETDRIVEDIRQQ|IARGC|GETARG|ETIME|DTIME|SECNDS|RAN|IRAND|GETLOG|HOSTNM|FDATE)\\s*\\(|\\bCALL\\s+(?:SYSTEM|EXIT|SLEEP|CHDIR|GETCWD|UNLINK|RENAME|ABORT)\\s*\\(",
+      "flags": "IGNORECASE",
+      "title": "Windows/Intel runtime module or non-standard OS procedure",
+      "message": "Platform-specific modules (IFPORT/IFWIN/DFLIB) and legacy runtime calls fail or behave inconsistently on Linux gfortran/Bisheng.",
+      "fix_guidance": "Replace with Fortran 2003/2008 standard intrinsics (EXECUTE_COMMAND_LINE, GET_ENVIRONMENT_VARIABLE, COMMAND_ARGUMENT_COUNT, GET_COMMAND_ARGUMENT, CPU_TIME, SYSTEM_CLOCK, RANDOM_NUMBER) or shims/kp_intel_compat.f90.",
+      "good_example": "n = command_argument_count()\ncall get_command_argument(1, arg)",
+      "bad_example": "use ifport\nn = iargc()\ncall getarg(1, arg)",
+      "waivable": false,
+      "requires_m0_verify": false
+    },
+    {
+      "id": "FRT-OS-002",
+      "category": "os_io",
+      "severity": "build_break",
+      "applies_to": "fortran",
+      "detector": "regex_code",
+      "inspect_strings": true,
+      "pattern": "\\bOPEN\\s*\\([^\\n]*(?:\\bFORM\\s*=\\s*['\"]BINARY['\"]|\\b(?:SHARE|CARRIAGECONTROL|BUFFERED|BLOCKSIZE|READONLY|SHARED|DISPOSE|DISP)\\s*=)",
+      "flags": "IGNORECASE",
+      "title": "Intel/Windows non-standard OPEN specifier",
+      "message": "Non-standard OPEN specifiers (FORM='BINARY', SHARE=, CARRIAGECONTROL=, BUFFERED=, DISP=) are rejected by standard Linux Fortran compilers.",
+      "fix_guidance": "Replace FORM='BINARY' with ACCESS='STREAM', FORM='UNFORMATTED'; map READONLY to ACTION='READ'; remove Windows-only locking/buffering specifiers.",
+      "good_example": "open(unit=10, file='out.bin', access='stream', form='unformatted', action='read')",
+      "bad_example": "open(unit=10, file='out.bin', form='binary', share='denynone')",
+      "waivable": false,
+      "requires_m0_verify": false
+    },
+    {
+      "id": "FRT-OS-003",
+      "category": "os_timing",
+      "severity": "warn",
+      "applies_to": "fortran",
+      "detector": "regex_code",
+      "pattern": "\\bCALL\\s+(?:CPU_TIME|DATE_AND_TIME|SYSTEM_CLOCK)\\s*\\(",
+      "flags": "IGNORECASE",
+      "title": "Cross-OS/multithread timer semantic difference audit",
+      "message": "CPU_TIME sums thread CPU time under OpenMP on Linux (unlike wall clock); SYSTEM_CLOCK COUNT_RATE differs across compilers and integer kinds.",
+      "fix_guidance": "Use SYSTEM_CLOCK with explicit int64 count/rate or omp_get_wtime() for elapsed wall-clock timing; keep all SYSTEM_CLOCK argument kinds identical.",
+      "good_example": "integer(int64) :: c, r\ncall system_clock(c, r)",
+      "bad_example": "call cpu_time(t_wall) ! used as OpenMP wall-clock timeout",
+      "waivable": false,
+      "requires_m0_verify": false
+    }
+  ]
+}

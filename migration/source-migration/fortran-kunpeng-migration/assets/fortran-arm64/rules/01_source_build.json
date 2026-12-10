@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "domain": "01_source_build",
+  "rules": [
+    {
+      "id": "FRT-SRC-001",
+      "category": "format",
+      "severity": "silent_wrong",
+      "applies_to": "fixed",
+      "detector": "fixed_col72_code",
+      "title": "Fixed-form source line exceeds column 72",
+      "message": "Statements extending past column 72 in fixed-form Fortran are silently truncated by default.",
+      "fix_guidance": "Wrap statements within columns 7-72 using column-6 continuation, or confirm intent before registering -ffixed-line-length-132/-ffixed-line-length-none.",
+      "good_example": "      TOTAL_VAL = FIRST_TERM + SECOND_TERM +\n     &            THIRD_TERM",
+      "bad_example": "      TOTAL_VAL = FIRST_TERM + SECOND_TERM + THIRD_TERM + FOURTH_EXTRA_TERM_TRUNCATED",
+      "waivable": true,
+      "requires_m0_verify": false
+    },
+    {
+      "id": "FRT-SRC-002",
+      "category": "format",
+      "severity": "build_break",
+      "applies_to": "fixed",
+      "detector": "fixed_leading_tab",
+      "title": "Leading TAB indentation in fixed-form Fortran",
+      "message": "Intel Fortran expands a leading TAB to column 7 (or column 6 for digits), whereas strict GNU/LLVM Fortran flags or misaligns column positions.",
+      "fix_guidance": "Expand leading TABs into explicit spaces via encoding_eol_prep.py before compilation.",
+      "good_example": "      INTEGER :: N",
+      "bad_example": "\tINTEGER :: N",
+      "waivable": false,
+      "requires_m0_verify": false
+    },
+    {
+      "id": "FRT-SRC-003",
+      "category": "os_path",
+      "severity": "runtime",
+      "applies_to": "fortran",
+      "detector": "regex_code",
+      "inspect_strings": true,
+      "pattern": "['\"][A-Za-z]:\\\\[^'\"]*['\"]|\\b(?:INCLUDE|FILE\\s*=)\\s*['\"][^'\"]*\\\\[^'\"]*['\"]|//\\s*['\"]\\\\['\"]|['\"]\\\\['\"]\\s*//",
+      "flags": "IGNORECASE",
+      "title": "Windows drive letter or backslash path separator",
+      "message": "Drive letters, relative backslash paths in INCLUDE/OPEN, or backslash string concatenation fail on Linux filesystems.",
+      "fix_guidance": "Normalize path separators to '/' and align path casing with on-disk filenames on Linux.",
+      "good_example": "include 'inc/params.inc'\nopen(10, file='data/input.dat')",
+      "bad_example": "include 'Inc\\Params.inc'\nopen(10, file='data\\input.dat')",
+      "waivable": false,
+      "requires_m0_verify": false
+    },
+    {
+      "id": "FRT-BLD-004",
+      "category": "build",
+      "severity": "build_break",
+      "applies_to": "build",
+      "detector": "build_flag_regex",
+      "pattern": "(?<![A-Za-z0-9_-])(?:-xHost|-x[A-Z0-9-]+|-ax[A-Z0-9,-]+|-mavx[0-9a-z-]*|-msse[0-9a-z.-]*|-march=(?:native|core[0-9a-z-]*|skylake[a-z0-9-]*|cascadelake|icelake[a-z0-9-]*|sapphirerapids|znver[0-9]+)|/Qx[A-Za-z0-9-]+|/arch:[A-Za-z0-9-]+)(?![A-Za-z0-9_-])",
+      "flags": "IGNORECASE",
+      "title": "x86-specific compiler architecture or ISA flag",
+      "message": "x86-only compiler flags fail on ARM64 gfortran or Bisheng flang.",
+      "fix_guidance": "Map build options with option_map.py and replace x86 ISA flags with -mcpu=native or -march=armv8-a.",
+      "good_example": "FFLAGS += -O2 -mcpu=native",
+      "bad_example": "FFLAGS += -O3 -xHost -mavx2",
+      "waivable": false,
+      "requires_m0_verify": false
+    },
+    {
+      "id": "FRT-SRC-005",
+      "category": "preprocess",
+      "severity": "build_break",
+      "applies_to": "fortran_lowercase",
+      "detector": "regex_raw",
+      "pattern": "^\\s*#\\s*(?:ifdef|ifndef|if|elif|else|endif|define|undef|include)\\b",
+      "flags": "",
+      "title": "CPP directive inside lowercase .f/.f90 file without automatic preprocessing",
+      "message": "Windows /fpp preprocesses lowercase .f/.f90 files, whereas Linux gfortran only auto-preprocesses uppercase .F/.F90 unless -cpp is explicitly enabled.",
+      "fix_guidance": "Add -cpp (-Mpreprocess for Bisheng) to build flags or rename the file to uppercase .F/.F90.",
+      "good_example": "FFLAGS += -cpp  # or rename solver.f90 -> solver.F90",
+      "bad_example": "! inside lowercase solver.f90 without -cpp\n#ifdef _OPENMP",
+      "waivable": false,
+      "requires_m0_verify": false
+    }
+  ]
+}

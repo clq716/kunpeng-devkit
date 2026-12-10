@@ -68,6 +68,8 @@ def _walk_project(project_root: Path) -> Dict[str, Any]:
         "netcdf_refs": 0,
         "lapack_blas_refs": 0,
         "real10_refs": 0,
+        "recl_direct_refs": 0,
+        "pointer_type_refs": 0,
     }
     enc_counts: Dict[str, int] = {}
     eol_counts: Dict[str, int] = {}
@@ -133,6 +135,10 @@ def _walk_project(project_root: Path) -> Dict[str, Any]:
                     signals["windows_modules"] += 1
                 if re.search(r"\b(real\s*\*\s*10|complex\s*\*\s*20)\b", low):
                     signals["real10_refs"] += 1
+                if re.search(r"\bopen\s*\([^\n]*(?:\brecl\s*=|\baccess\s*=\s*['\"]direct['\"])", low):
+                    signals["recl_direct_refs"] += 1
+                if re.search(r"\bpointer\b.*::", low):
+                    signals["pointer_type_refs"] += 1
             elif is_c:
                 c_files.append(rel)
 
@@ -176,6 +182,7 @@ def _walk_project(project_root: Path) -> Dict[str, Any]:
         routes.append("windows-source")
     if c_files:
         routes.append("c-interop")
+        routes.append("cpp-delegation")
     if signals["mpi_refs"] > 0:
         routes.append("mpi")
     if signals["mkl_refs"] > 0 or signals["lapack_blas_refs"] > 0:
@@ -236,6 +243,12 @@ def _build_pending_items(host: Dict[str, Any], proj: Dict[str, Any]) -> Tuple[Li
             "question": "本机未检测到 gfortran 或毕昇 flang。请确认编译器准备方式：",
             "options": ["install_gfortran(安装 gfortran)", "provide_bisheng(提供毕昇 flang 路径)", "abort(中止)"],
         })
+    if proj["c_files"] and not host.get("cpp_migration_skill"):
+        s1.append({
+            "id": "env_cpp_skill",
+            "question": "检测到独立 C/C++ 源码，但同级目录未安装 cpp-kunpeng-migration Skill。请确认处理方式：",
+            "options": ["install_cpp_skill(安装同级 C/C++ Skill 后委托)", "skip_delegation(暂不委托 C/C++ 适配)", "abort(中止)"],
+        })
 
     src_p = proj["profiles_inferred"]["source"]
     sigs = proj["signals"]
@@ -264,6 +277,18 @@ def _build_pending_items(host: Dict[str, Any], proj: Dict[str, Any]) -> Tuple[Li
             "id": "dep_real10_strategy",
             "question": "检测到 80-bit 扩展精度 REAL*10（ARM64 不支持）。请选择处理方案：",
             "options": ["upgrade_real16(升格 IEEE 128 位软浮点)", "downgrade_real8_with_signoff(确认容差后降为 REAL64)"],
+        })
+    if proj["c_files"]:
+        s2.append({
+            "id": "dep_cpp_delegation",
+            "question": f"检测到 {len(proj['c_files'])} 个独立 C/C++ 源码/头文件。是否委托同级 cpp-kunpeng-migration 隔离适配并由本流程对接 Fortran/C ABI？",
+            "options": ["delegate_cpp(委托 cpp-kunpeng-migration)", "skip_cpp(暂不处理 C/C++ 源码)"],
+        })
+    if sigs["recl_direct_refs"] > 0:
+        s2.append({
+            "id": "dep_recl_unit",
+            "question": f"检测到 {sigs['recl_direct_refs']} 处直接访问文件 RECL 定义（ifort 默认 4 字节字 vs gfortran 默认 1 字节）。请确认原工程 RECL 单位约定：",
+            "options": ["inquire_iolength(改写为 INQUIRE(IOLENGTH) 可移植实现)", "was_4byte_words(原为 4 字节字需换算)", "was_byterecl(原已按字节计数)"],
         })
     s2.append({
         "id": "verify_level",
@@ -335,6 +360,7 @@ def _render_dep_md(proj_name: str, proj: Dict[str, Any], dep_analysis: Optional[
         f"| MPI / OpenMP | {sigs['mpi_refs']} / {sigs['openmp_refs']} | 遵循单编译器族重编原则 |",
         f"| FFTW / HDF5 / NetCDF | {sigs['fftw_refs']} / {sigs['hdf5_refs']} / {sigs['netcdf_refs']} | `.mod` 必须由目标编译器重新生成 |",
         f"| `REAL*10` 扩展精度 | {sigs['real10_refs']} | 阶段 3 决定升 128 位或确认降精度 |",
+        f"| `RECL` 直接访问 / `POINTER` 数组语境 | {sigs['recl_direct_refs']} / {sigs['pointer_type_refs']} | 属隐含语义契约，需阶段 4/5 专项核对 |",
         "",
         "## 三、测试与参考基线盘点",
         "",
