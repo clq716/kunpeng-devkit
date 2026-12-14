@@ -66,6 +66,8 @@ def probe_types(
     pkg_dir = (project_root / pkg_rel).resolve()
     if not pkg_dir.is_dir():
         raise ValueError(f"Package directory not found: {pkg_dir}")
+    if not type_names:
+        raise ValueError("No Go type names given (--types)")
 
     pkg_name = detect_pkg_name(pkg_dir)
     type_lines = []
@@ -139,6 +141,9 @@ func {PROBE_FUNC}(t *testing.T) {{
 """
 
     probe_path = pkg_dir / PROBE_FILE
+    if probe_path.exists():
+        # 覆盖再删除会毁掉目标包里同名文件；残留探针由 cleanup 子命令负责删除。
+        raise ValueError(f"Probe file already exists: {probe_path}; run cleanup first")
     try:
         probe_path.write_text(go_src, encoding="utf-8")
         cmd = [go_bin, "test", "-run", f"^{PROBE_FUNC}$", "-count=1", "-v"]
@@ -149,14 +154,18 @@ func {PROBE_FUNC}(t *testing.T) {{
 
         env = dict(os.environ)
         env.pop("GOROOT", None)
-        proc = subprocess.run(
-            cmd,
-            cwd=project_root,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=project_root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=300,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"go test layout probe timed out after 300s: {exc}") from exc
         m = re.search(r"(?m)^LAYOUT_JSON:(.+)$", proc.stdout)
         if proc.returncode != 0 or not m:
             raise RuntimeError(f"go test layout probe failed (exit {proc.returncode}):\n{proc.stdout[-1500:]}")

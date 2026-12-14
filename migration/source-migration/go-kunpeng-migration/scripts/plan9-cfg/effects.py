@@ -99,6 +99,9 @@ def unit(name, arch):
 
 def memory_width(op, operands):
     # Width of the transfer, in bits, independent of a widening destination.
+    # SETcc only writes the low byte, so the destination keeps its old high bits.
+    if op.startswith("SET"):
+        return 8
     if op in {"INSERTPS", "VINSERTPS"}:
         return 32
     if m := re.fullmatch(r"CRC32([BWLQ])", op):

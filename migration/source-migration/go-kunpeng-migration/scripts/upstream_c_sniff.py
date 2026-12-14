@@ -57,6 +57,7 @@ _C_FUNC_DEF_RE = re.compile(
     r"[A-Za-z_][A-Za-z0-9_*\s]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^;{}]*)\)\s*\{"
 )
 _C_KEYWORDS = frozenset({"if", "for", "while", "switch", "return", "sizeof", "typeof", "else", "_Static_assert"})
+_GEN_TOOLS = ("c2goasm", "asm2plan9s", "clang", "gcc")
 
 
 def _strip_c_comments_keep_lines(text: str) -> str:
@@ -194,13 +195,13 @@ def _scan_origin_clues(
     for idx, line in enumerate(header_lines, start=1):
         low = line.lower()
         found_tool = ""
-        for tname in ("c2goasm", "asm2plan9s", "clang", "gcc"):
+        for tname in _GEN_TOOLS:
             if tname in low:
                 found_tool = tname
                 break
         if found_tool and not tool:
             tool = found_tool
-        has_origin_kw = any(k in low for k in ("c2goasm", "asm2plan9s", "generated from", "compiled from", "source:", "clang", "gcc"))
+        has_origin_kw = any(k in low for k in _GEN_TOOLS + ("generated from", "compiled from", "source:"))
         refs = _C_REF_RE.findall(line)
         if has_origin_kw or refs:
             if has_origin_kw:
@@ -238,7 +239,7 @@ def _scan_origin_clues(
                     continue
                 low = line.lower()
                 clue_tool = ""
-                for tname in ("c2goasm", "asm2plan9s", "clang", "gcc"):
+                for tname in _GEN_TOOLS:
                     if re.search(rf"\b{tname}\b", low):
                         clue_tool = tname
                         break
@@ -425,7 +426,6 @@ def main() -> int:
     ap.add_argument("--project-root", required=True, type=Path, help="Project root directory")
     ap.add_argument("--asm", required=True, help="Target amd64 .s path (relative to project-root or absolute)")
     ap.add_argument("--symbol", action="append", default=[], help="Optional TEXT symbol filter (repeatable)")
-    ap.add_argument("--json", action="store_true", help="Emit JSON output (default)")
     args = ap.parse_args()
 
     try:

@@ -31,7 +31,6 @@ except ImportError:
 from asset_registry import collect_magic_constants, load_registry, match_function
 
 ISA_OP_RULES: List[Tuple[str, re.Pattern]] = [
-    ("AVX512", re.compile(r"^(?:VP.*|V.*)(?:Z)?$|K(?:AND|OR|XOR|MOV|NOT|SHIFTL|SHIFTR)")),
     ("CRC32", re.compile(r"^CRC32[BWLQ]$")),
     ("AES_CRYPTO", re.compile(r"^(?:AES(?:ENC|DEC|IMC|KEYGEN).*|PCLMULQDQ|VPCLMULQDQ|SHA1.*|SHA256.*)$")),
     ("BMI", re.compile(r"^(?:TZCNT|LZCNT|POPCNT|SHRX|SHLX|SARX|BZHI|PEXT|PDEP|RORX|MULX|ADCX|ADOX)[LQ]?$")),
@@ -50,8 +49,6 @@ def classify_instruction_isa(op: str, args: List[str]) -> Set[str]:
     elif re.search(r"\bY\d+\b", arg_blob):
         tags.add("AVX2")
     for tag, pat in ISA_OP_RULES:
-        if tag == "AVX512":
-            continue
         if pat.match(op_u):
             tags.add(tag)
     return tags
@@ -148,18 +145,16 @@ def extract_magic_constants(instructions: List[Dict[str, Any]], magic_table: Dic
                 elif u32 in magic_table:
                     found[u32] = magic_table[u32]
         for a in ins.get("args", []):
-            m = re.match(r"^\$(-?(?:0x[0-9a-fA-F]+|\d+))$", str(a).strip())
+            m = re.match(r"^\$(-?(?:0x[0-9a-fA-F]+|0[0-7]*|[1-9]\d*))$", str(a).strip())
             if m:
-                try:
-                    v = int(m.group(1), 0)
-                    uval = v & 0xFFFFFFFFFFFFFFFF
-                    u32 = v & 0xFFFFFFFF
-                    if uval in magic_table:
-                        found[uval] = magic_table[uval]
-                    elif u32 in magic_table:
-                        found[u32] = magic_table[u32]
-                except ValueError:
-                    pass
+                # A leading zero is octal in Go assembly, which int(..., 0) rejects.
+                v = int(m.group(1), 8) if re.fullmatch(r"-?0[0-7]+", m.group(1)) else int(m.group(1), 0)
+                uval = v & 0xFFFFFFFFFFFFFFFF
+                u32 = v & 0xFFFFFFFF
+                if uval in magic_table:
+                    found[uval] = magic_table[uval]
+                elif u32 in magic_table:
+                    found[u32] = magic_table[u32]
     return [{"value": hex(k), "meaning": v} for k, v in sorted(found.items())]
 
 
@@ -325,13 +320,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
         writes_mem = False
         indexed_mem = False
         has_calls = False
-        has_indirect_jump = False
         cross_block_vecs: Set[str] = set()
-
-        for b in blocks:
-            for r in b.get("live_in", []):
-                if re.match(r"^[XYZ]\d+", str(r)):
-                    cross_block_vecs.add(str(r))
 
         for ins in insns:
             op = ins.get("op", "")
@@ -351,13 +340,12 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
                     reads_mem = True
                 if "write" in acc:
                     writes_mem = True
-                if mem.get("index") or mem.get("scale", 1) > 1:
+                addr = mem.get("address") or {}
+                if addr.get("index") or addr.get("scale", 1) > 1:
                     indexed_mem = True
             flow = ins.get("flow", "")
             if flow == "call":
                 has_calls = True
-            if flow == "indirect" or (op.upper() == "JMP" and any("(" in str(a) for a in args)):
-                has_indirect_jump = True
 
         if not isa_tags:
             isa_tags.add("SCALAR")
@@ -377,11 +365,17 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
         loop_regions = [r for r in regions if r.get("kind") == "loop"]
         edges = fn.get("edges", [])
         loop_block_sets = [set(r.get("blocks", [])) for r in loop_regions]
+        has_indirect_jump = any(e.get("target_kind") == "indirect" for e in edges)
+        for r in regions:
+            if r.get("kind") == "block":
+                for v in r.get("live_in", []):
+                    if re.match(r"^[XYZ]\d+", str(v)):
+                        cross_block_vecs.add(str(v))
+        # A taken/fallthrough exit from a block that is not a latch leaves the loop early.
         has_early_exit = any(
-            e.get("from") in lb and e.get("to") not in lb
-            for lb in loop_block_sets
-            for e in edges
-            if e.get("kind") == "conditional"
+            not path.get("at_latch") and path.get("kind") in {"taken", "fallthrough"}
+            for r in loop_regions
+            for path in (r.get("loop_domain") or {}).get("exit_paths", [])
         )
 
         magic = extract_magic_constants(insns, magic_table)
@@ -530,8 +524,9 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
     for b in briefs:
         if b.get("variant_role") != "redundant-x86-tier":
             fam = b.get("variant_family") or b.get("symbol", "").lstrip("·")
-            if fam and fam not in seen_fam:
-                seen_fam.add(fam)
+            key = (b.get("file", ""), fam)
+            if fam and key not in seen_fam:
+                seen_fam.add(key)
                 distinct_primary.append(fam)
 
     return {

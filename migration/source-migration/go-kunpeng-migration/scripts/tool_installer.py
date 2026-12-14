@@ -396,8 +396,9 @@ class Installer:
 
     def _install_pip_git(self, tool: str, spec: Dict[str, Any], version: str) -> Dict[str, Any]:
         verify_cmd = (spec.get("verify") or {}).get("command")
-        if verify_cmd and _run(verify_cmd)[0] == 0:
-            return {"status": "already_ready", "method": "pip_git", "version": _run(verify_cmd)[1].splitlines()[0]}
+        ready_rc, ready_out = _run(verify_cmd) if verify_cmd else (1, "")
+        if ready_rc == 0:
+            return {"status": "already_ready", "method": "pip_git", "version": ready_out.splitlines()[0]}
         if self.args.offline:
             raise InstallError("离线模式不执行源码安装；请预置可用的 blade 包")
         kind, url = self._pick_url(spec, {"version": version, "arch": self.arch, "arch_label": self.arch})
@@ -406,12 +407,13 @@ class Installer:
             rc, out = _run(["git", "clone", "--depth=1", "--branch", version, url, str(clone)], timeout=self.args.timeout)
             if rc != 0:
                 raise InstallError(f"克隆 {url} 失败：{out[-300:]}")
-            rc, out = _run(self._privileged(["pip3", "install", str(clone)], True), timeout=self.args.timeout)
+        rc, out = _run(self._privileged(["pip3", "install", str(clone)], True), timeout=self.args.timeout)
         if rc != 0:
             raise InstallError(f"pip3 install {clone} 失败：{out[-300:]}")
-        if not verify_cmd or _run(verify_cmd)[0] != 0:
+        done_rc, done_out = _run(verify_cmd) if verify_cmd else (1, "")
+        if done_rc != 0:
             raise InstallError("安装后验证命令未通过")
-        return {"status": "installed", "method": f"pip_git({kind})", "url": url, "version": _run(verify_cmd)[1].splitlines()[0]}
+        return {"status": "installed", "method": f"pip_git({kind})", "url": url, "version": done_out.splitlines()[0]}
 
     def _install_go_tool(self, tool: str, spec: Dict[str, Any], version: str) -> Dict[str, Any]:
         target = self.tools_root / str(spec.get("install_dir") or tool)
@@ -456,8 +458,8 @@ class Installer:
                 raise InstallError(f"未知的安装类型 {kind}")
             out.setdefault("version_pinned", version)
             return out
-        except InstallError as exc:
-            return {"status": "failed", "reason": str(exc), "version_pinned": version}
+        except Exception as exc:  # 任何单步失败都要落进报告，不能让整轮安装带 traceback 中止
+            return {"status": "failed", "reason": f"{type(exc).__name__}: {exc}", "version_pinned": version}
 
 
 def load_route_tools(path: Optional[Path] = None) -> Dict[str, Any]:

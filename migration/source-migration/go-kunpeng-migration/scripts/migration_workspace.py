@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import subprocess
@@ -283,6 +284,16 @@ def collect_changed_paths(project, baseline_head):
     return sorted(out)
 
 
+def _clang_path(reports):
+    """clang path recorded by reports/preflight.json, or plain `clang` when it is unavailable."""
+    try:
+        doc = json.loads((reports / "preflight.json").read_text(encoding="utf-8"))
+        tools = (doc.get("host") or {}).get("tools") or {}
+        return str((tools.get("clang") or {}).get("path") or "clang")
+    except (OSError, ValueError, AttributeError):
+        return "clang"
+
+
 def export_csrc(csrc_dir, reports):
     """Copy the freestanding C that produced the *_arm64.s files next to the patch.
 
@@ -307,9 +318,10 @@ def export_csrc(csrc_dir, reports):
         files.append({
             "path": rel,
             "bytes": src.stat().st_size,
-            "sha256": hashlib.sha256(src.read_bytes()).hexdigest(),
+            "sha256": _hash_file(src),
         })
     manifests = []
+    clang = _clang_path(reports)
     for mf in sorted(csrc_dir.glob("*_batch.json")):
         try:
             doc = json.loads(mf.read_text(encoding="utf-8"))
@@ -320,7 +332,7 @@ def export_csrc(csrc_dir, reports):
             "output_s": doc.get("output_s"),
             "regenerate": (
                 f"python3 -B \"$SKILL_DIR/scripts/c2plan9.py\" --batch {mf.name} "
-                "--go \"$PROJECT_GO\" --clang /usr/bin/clang"
+                f"--go \"$PROJECT_GO\" --clang {shlex.quote(clang)}"
             ),
         })
     (reports / "csrc_manifest.json").write_text(
@@ -386,7 +398,8 @@ def export_patch(project, reports, baseline_head, paths, csrc_dir=None):
         binary_list.replace(reports / binary_list.name)
         patch.replace(reports / patch.name)
 
-    if csrc_dir is not None and csrc_dir.is_dir():
+    # An empty build/csrc must never wipe an already exported manifest and its C sources.
+    if csrc_dir is not None and any(p.is_file() for p in csrc_dir.rglob("*")):
         export_csrc(csrc_dir, reports)
 
 
@@ -453,7 +466,7 @@ def main():
                     save_state(work, state_doc)
             export_patch(project, reports, data["head"], args.path, csrc_dir=work / "build" / "csrc")
         print("Original source matches the migration baseline.")
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"{exc}\n")
 
 

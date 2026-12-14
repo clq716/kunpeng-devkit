@@ -202,7 +202,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --output "$WORK_DIR/build/verify/abba/final"
    ```
    多包/多批可分目录产出后用 `plan9_verify_entries.py merge` 汇总到 `$WORK_DIR/build/verify/abba/final/results.json`。
-3. 执行 `state_manager.py gate` 放行：校验所有目标（含生成器溯源、`operator_id`、修复记录或 `--fix-note`）、CGO 残留、待确认项与依赖切换、repo 回执、`build/verify/abba/final/results.json`、`.abi0` 与双标签、`reports/csrc_manifest.json`（存在 c2plan9 入口时）、`reports/eval_report.json`（存在时）、`SOURCE_ROOT` 未改。gate 放行后复评必须显式传 `--rerun`，复评记录写入 `gate.reruns`。
+3. 执行 `state_manager.py gate` 放行：校验所有目标（含生成器溯源、`operator_id`、修复记录或 `--fix-note`）、CGO 残留、待确认项与依赖切换、repo 回执、`build/verify/abba/final/results.json`、`.abi0` 与双标签、c2plan9 入口的 C 源（`build/csrc` 有 C 源或 `reports/csrc_manifest.json` 非空）、`reports/eval_report.json`（存在时）、`SOURCE_ROOT` 未改。gate 放行后复评必须显式传 `--rerun`，复评记录写入 `gate.reruns`。
    通过时把验收结果写入 `migration_state.json` 的 `gate`，并把阶段 5 结束、阶段 6 开始写入 `phases`；`gate` 不生成交付报告。
 
 ### 阶段 6：报告、补丁与交付（详见 [migration-summary/SKILL.md](migration-summary/SKILL.md)）

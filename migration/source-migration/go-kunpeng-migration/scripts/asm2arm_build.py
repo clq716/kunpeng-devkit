@@ -13,6 +13,7 @@ Python 3.9+ compatible, stdlib only.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import json
 import os
@@ -56,6 +57,7 @@ BASE_CLANG_FLAGS = [
     "-Wa,--no-size-directive",
     "-fno-ident",
     "-fno-jump-tables",
+    "-ffixed-x27",
     "-ffixed-x28",
     "-ffixed-x9",
     "-mllvm=--go-frame",
@@ -83,10 +85,6 @@ def to_legacy_build_tags(build_tags: str) -> str:
     if "||" not in s and "(" not in s:
         return s.replace(" && ", ",")
     return s.replace(" && ", ",").replace(" || ", " ")
-
-
-def _slug(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9]+", "_", text).strip("_").lower() or "kernel"
 
 
 def _load_json_dict(path: Optional[Path]) -> Dict[str, Any]:
@@ -525,10 +523,8 @@ def _run_checked(cmd: List[str], cwd: Optional[Path] = None, timeout: int = 3600
         try:
             out, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
-            try:
+            with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
             proc.communicate()
             raise Asm2ArmError(f"Command timed out after {timeout}s: {' '.join(cmd)}") from exc
     if proc.returncode != 0:
@@ -565,10 +561,12 @@ def _register_toolchain(manifest_path: Path, cache_doc: Dict[str, Any]) -> Dict[
     """Merge the toolchain into the machine-level manifest; every other key is kept as is."""
     manifest = _load_json_dict(manifest_path)
     before = json.dumps(manifest, sort_keys=True, ensure_ascii=False)
+    # cmd_setup writes custom_clang / link_ld; the registry keys are custom_llvm_clang / asm2arm_link_ld.
+    cache_keys = {"custom_llvm_clang": "custom_clang", "asm2arm_link_ld": "link_ld"}
     for key in (
         "custom_llvm_clang", "asm2arm_tool", "asm2arm_link_ld", "asm2arm_repo", "asm2arm_branch", "asm2arm_commit",
     ):
-        value = cache_doc.get(key)
+        value = cache_doc.get(cache_keys.get(key, key))
         if value:
             manifest[key] = value
     manifest.setdefault("schema_version", 1)
@@ -584,18 +582,6 @@ def _register_toolchain(manifest_path: Path, cache_doc: Dict[str, Any]) -> Dict[
         "manifest": str(manifest_path),
         "changed": before != json.dumps(manifest, sort_keys=True, ensure_ascii=False),
     }
-
-
-def _remove_tree(path: Path, work_dir: Path) -> bool:
-    """Remove a build intermediate only when it is a real directory inside WORK_DIR."""
-    try:
-        if path.is_symlink() or not path.is_dir():
-            return False
-        path.resolve().relative_to(work_dir)
-        shutil.rmtree(path)
-        return True
-    except (OSError, ValueError):
-        return False
 
 
 def _find_tool_binary(root: Path, name: str = "asm2arm_tool", maxdepth: int = 6) -> Optional[Path]:
@@ -699,12 +685,6 @@ def cmd_setup(args: argparse.Namespace) -> int:
         "toolchain_cache": str(cache_path),
         **cache_doc,
     }
-    prefix_cache = tools_root / "asm2arm_toolchain.json"
-    try:
-        prefix_cache.write_text(cache_text, encoding="utf-8")
-        result["toolchain_cache"] = str(prefix_cache)
-    except OSError as exc:
-        result["prefix_cache_error"] = str(exc)
     if not args.no_register:
         result["registration"] = _register_toolchain(args.manifest, cache_doc)
     sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
@@ -810,10 +790,16 @@ def _inspect_c_entry_ast(
     return None
 
 
-def _validate_c_entry_ast(c_ast: Optional[Dict[str, Any]], kernel: Dict[str, Any]) -> None:
-    """Validate C entry signature against the Go ABI0 kernel declaration before compiling."""
+def _validate_c_entry_ast(c_ast: Optional[Dict[str, Any]], kernel: Dict[str, Any]) -> Optional[str]:
+    """Validate C entry signature against the Go ABI0 kernel declaration before compiling.
+
+    Returns why the gate could not run when there is no AST to check, and None when it passed.
+    """
     if not c_ast:
-        return
+        return (
+            "clang AST probe returned no entry (clang failed, --c-func not found, "
+            "or the file defines several functions); the C/Go ABI gate did not run"
+        )
     c_params = c_ast.get("params") or []
     k_params = kernel.get("params") or []
     if len(c_params) != len(k_params):
@@ -866,6 +852,7 @@ def _validate_c_entry_ast(c_ast: Optional[Dict[str, Any]], kernel: Dict[str, Any
             f"C_SIG_RETURN_MISMATCH: C return type `{c_ast.get('return_type')}` register class "
             f"mismatches Go result `{k_res['type']}`"
         )
+    return None
 
 
 def _validate_clang_asm(
@@ -1265,6 +1252,9 @@ def _load_public_sig(args: argparse.Namespace, entry_name: str) -> Dict[str, Any
     for name, stmt in decls:
         if name == want:
             return _parse_go_sig(stmt)
+    sys.stderr.write(
+        f"asm2arm_build: WARNING: {path} declares no {want}; using {decls[0][0]} as the public signature\n"
+    )
     return _parse_go_sig(decls[0][1])
 
 
@@ -1488,9 +1478,13 @@ def _assemble_with_go(asm_path: Path, go_bin: str) -> Tuple[bool, str, Optional[
         env.pop("GOROOT", None)
         env["GOOS"] = "linux"
         env["GOARCH"] = "arm64"
-        gr = subprocess.run(
-            [go_bin, "env", "GOROOT"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, check=False,
-        )
+        try:
+            gr = subprocess.run(
+                [go_bin, "env", "GOROOT"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                env=env, check=False, timeout=60,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return False, str(exc), None
         goroot = Path((gr.stdout or "").strip())
         include_dirs = [shim_dir]
         if (goroot / "src" / "runtime" / "go_asm.h").is_file():
@@ -1561,6 +1555,14 @@ def _compat_go_bin(args: argparse.Namespace) -> Optional[str]:
     return path if isinstance(path, str) and path else None
 
 
+def _require_persistent_output(args: argparse.Namespace, mode: str) -> None:
+    """Reject builds whose generated files would only live in the temporary work directory."""
+    if mode == "JIT" and not args.output_dir:
+        raise Asm2ArmError("`--mode JIT` requires `--output-dir`")
+    if mode == "SL" and not (args.output_dir or (args.out_s and args.out_go)):
+        raise Asm2ArmError("`--mode SL` requires `--output-dir`, or both `--out-s` and `--out-go`")
+
+
 def _build_single(
     args: argparse.Namespace,
     tc: Dict[str, Any],
@@ -1620,7 +1622,9 @@ def _build_single(
             entry_stem = args.c_func or (c_ast["name"] if c_ast else None) or in_c.stem
             if mode == "SL":
                 kernel = _derive_kernel(_load_public_sig(args, entry_stem), entry_stem)
-                _validate_c_entry_ast(c_ast, kernel)
+                skipped = _validate_c_entry_ast(c_ast, kernel)
+                if skipped:
+                    warnings.append({"code": "C_SIG_CHECK_SKIPPED", "detail": skipped})
             asm_file = td / f"{entry_stem}.s"
 
             clang_cmd = [clang_path, *BASE_CLANG_FLAGS, f"-march={march}"]
@@ -1880,10 +1884,7 @@ def cmd_check_env(args: argparse.Namespace) -> int:
 def cmd_build(args: argparse.Namespace) -> int:
     if not args.input and not args.asm_input:
         raise Asm2ArmError("One of `--input` (.c) or `--asm-input` (.s) is required")
-    if args.mode.upper() == "SL" and not args.output_dir and not args.out_s:
-        raise Asm2ArmError("`--mode SL` requires `--output-dir` or `--out-s`")
-    if args.mode.upper() == "JIT" and not args.output_dir:
-        raise Asm2ArmError("`--mode JIT` requires `--output-dir`")
+    _require_persistent_output(args, args.mode.upper())
 
     work_dir = args.work_dir.resolve() if getattr(args, "work_dir", None) else None
     vl_info = detect_host_vl(args.vl, args.preflight, work_dir=work_dir)
@@ -2205,10 +2206,14 @@ def cmd_c_selftest(args: argparse.Namespace) -> int:
     ref_ast = _inspect_c_entry_ast(ref_c, cc_clang, extra_cflags, c_func=args.c_func) if cc_clang else None
     entry_stem = args.c_func or (ref_ast["name"] if ref_ast else None) or sig["name"]
     kernel = _derive_kernel(sig, entry_stem)
+    warnings: List[Dict[str, Any]] = []
     if cc_clang:
-        _validate_c_entry_ast(ref_ast, kernel)
+        ref_skipped = _validate_c_entry_ast(ref_ast, kernel)
         cand_ast = _inspect_c_entry_ast(cand_c, cc_clang, extra_cflags, c_func=entry_stem)
-        _validate_c_entry_ast(cand_ast, kernel)
+        cand_skipped = _validate_c_entry_ast(cand_ast, kernel)
+        for skipped in (ref_skipped, cand_skipped):
+            if skipped:
+                warnings.append({"code": "C_SIG_CHECK_SKIPPED", "detail": skipped})
 
     vl_b = int(vl_info.get("vl_bytes") or 0)
     lengths = set(_SELFTEST_DEFAULT_LENGTHS)
@@ -2226,8 +2231,7 @@ def cmd_c_selftest(args: argparse.Namespace) -> int:
     if uses_sve and "+sve" not in march.lower():
         march = f"{march}+sve"
 
-    import time as _time
-    t0 = _time.monotonic()
+    t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="asm2arm-cselftest-") as td_str:
         td = Path(td_str)
         ref_so = td / "libref.so"
@@ -2273,9 +2277,12 @@ def cmd_c_selftest(args: argparse.Namespace) -> int:
             sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
             return 1
 
-        elapsed_s = round(_time.monotonic() - t0, 3)
+        elapsed_s = round(time.monotonic() - t0, 3)
         if run_proc.returncode != 0:
-            err_detail: Dict[str, Any] = {"status": "failed", "returncode": run_proc.returncode, "elapsed_s": elapsed_s}
+            err_detail: Dict[str, Any] = {
+                "status": "failed", "returncode": run_proc.returncode,
+                "elapsed_s": elapsed_s, "warnings": warnings,
+            }
             if run_proc.returncode < 0:
                 err_detail["reason"] = f"signal {-run_proc.returncode} (guard-page over-read/write or crash)"
             else:
@@ -2298,6 +2305,7 @@ def cmd_c_selftest(args: argparse.Namespace) -> int:
             "cases_run": info.get("cases_run", len(sorted_lens) * 3),
             "elapsed_s": elapsed_s,
             "cc": cc,
+            "warnings": warnings,
         }
         sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
         return 0
@@ -2372,6 +2380,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
             allow_large_stack=bool(v.get("allow_large_stack")),
         )
         try:
+            _require_persistent_output(v_args, str(v_args.mode).upper())
             res = _build_single(v_args, tc, vl_info)
         except Asm2ArmError as exc:
             if not best_effort:
@@ -2386,23 +2395,25 @@ def cmd_batch(args: argparse.Namespace) -> int:
                     if p_str:
                         try:
                             Path(p_str).unlink(missing_ok=True)
-                        except OSError:
-                            pass
+                        except OSError as exc:
+                            res.setdefault("unlink_errors", []).append(f"{p_str}: {exc}")
                 res["status"] = "filtered_unvectorized"
                 res["reason"] = "Vector tier missed loop vectorization; dropped to avoid duplicate scalar benchmark"
         results.append(res)
 
     passed_count = sum(1 for r in results if r.get("status") == "ok")
+    failed_count = sum(1 for r in results if r.get("status") == "failed")
     out = {
-        "status": "ok",
+        "status": "ok" if not failed_count else "partial",
         "vl_bytes": vl_info.get("vl_bytes"),
         "vl_bits": vl_info.get("vl_bits"),
         "vl_source": vl_info.get("vl_source"),
         "passed_count": passed_count,
+        "failed_count": failed_count,
         "variants": results,
     }
     sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
-    return 0
+    return 0 if not failed_count else 1
 
 
 def _add_common_tool_flags(p: argparse.ArgumentParser) -> None:
@@ -2455,7 +2466,6 @@ def main() -> int:
     p_setup.add_argument("--force", action="store_true", help="Rebuild even if outputs already exist")
     p_setup.add_argument("--manifest", type=Path, default=MANIFEST_DEFAULT, help="Registry read for source URLs and updated with the result")
     p_setup.add_argument("--no-register", action="store_true", help="Do not write the toolchain into --manifest")
-    p_setup.add_argument("--keep-build", action="store_true", help="Keep task-local sources and build trees after a --prefix install")
 
     p_bld = sub.add_parser("build", help="Compile C/.s and generate ARM64 Plan 9 (.s) or JIT code via asm2arm_tool")
     _add_common_tool_flags(p_bld)

@@ -23,7 +23,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -49,6 +48,8 @@ CASES_JSON = SKILL_DIR / "assets" / "plan9-arm64" / "tests" / "cases.json"
 GUARD_DEFAULT_LENGTHS = (0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 257, 4095, 4096)
 PAGE_BOUNDARY_LENGTHS = (4095, 4096, 4097)
 DEFAULT_DIFF_SIZES = (16, 64, 1024, 65536, 262144, 1048576)
+# ponytail: 逃出进程组的孙进程最多再等 KILL_GRACE_SEC，其输出被丢弃；需要完整输出时改为写临时文件再读回。
+KILL_GRACE_SEC = 5
 RECOGNIZED_NEG_TAGS = ("noasmtest", "noasm", "purego", "nounsafe")
 VALID_TAG_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 PLACEHOLDER_RE = re.compile(r"{{\s*([A-Z0-9_]+)\s*}}")
@@ -399,12 +400,36 @@ def build_go_env(work_dir: Path, goos: str, goarch: str, strip_goroot: bool = Fa
     return env
 
 
+def _step_result(
+    name: str,
+    cmd: List[str],
+    env: Dict[str, str],
+    rc: int,
+    elapsed: float,
+    out: str,
+    timed_out: bool,
+    tail_chars: int = 1500,
+) -> Dict[str, Any]:
+    return {
+        "name": name,
+        "cmd": cmd,
+        "goos": env.get("GOOS", ""),
+        "goarch": env.get("GOARCH", ""),
+        "rc": rc,
+        "elapsed_s": elapsed,
+        "passed": (rc == 0) and not timed_out,
+        "timed_out": timed_out,
+        "output_tail": (out or "").strip()[-tail_chars:],
+    }
+
+
 def run_step(
     name: str,
     cmd: List[str],
     cwd: Path,
     env: Dict[str, str],
     timeout_sec: int,
+    tail_chars: int = 1500,
 ) -> Dict[str, Any]:
     started = time.monotonic()
     timed_out = False
@@ -429,21 +454,15 @@ def run_step(
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            out, _ = proc.communicate()
+            try:
+                out, _ = proc.communicate(timeout=KILL_GRACE_SEC)
+            except subprocess.TimeoutExpired as exc:
+                # A grandchild outside the process group still holds the pipe.
+                out = exc.output or ""
             rc = -9
     elapsed = round(time.monotonic() - started, 3)
     full_out = out or ""
-    step: Dict[str, Any] = {
-        "name": name,
-        "cmd": cmd,
-        "goos": env.get("GOOS", ""),
-        "goarch": env.get("GOARCH", ""),
-        "rc": rc,
-        "elapsed_s": elapsed,
-        "passed": (rc == 0) and not timed_out,
-        "timed_out": timed_out,
-        "output_tail": full_out.strip()[-1500:],
-    }
+    step = _step_result(name, cmd, env, rc, elapsed, full_out, timed_out, tail_chars)
     if not step["passed"] and not timed_out:
         oom_pkgs = detect_oom_killed_packages(full_out)
         if oom_pkgs:
@@ -503,13 +522,7 @@ def verify_asm_and_nm(
                 "asm2arm_generated": False,
                 "asm_results": {},
             }
-        if not raw_p.is_absolute():
-            rel_key = raw_p.as_posix().lstrip("./")
-        else:
-            try:
-                rel_key = ap.resolve().relative_to(project_root.resolve()).as_posix()
-            except ValueError:
-                rel_key = ap.as_posix()
+        rel_key = _asm_rel_key(raw_p, project_root)
         d_ok, c2p_ok, a2a_ok, parsed_syms = _inspect_asm_headers(ap)
         asm_meta.append((rel_key, d_ok, c2p_ok, a2a_ok, parsed_syms))
 
@@ -573,7 +586,29 @@ def verify_asm_and_nm(
                 "asm_results": {},
             }
 
-        nm_step = run_step("nm_abi0", [go_bin, "tool", "nm", str(target_obj)], project_root, env, 60)
+        nm_cmd = [go_bin, "tool", "nm", str(target_obj)]
+        nm_started = time.monotonic()
+        nm_timed_out = False
+        try:
+            nm_proc = subprocess.run(
+                nm_cmd,
+                cwd=str(project_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+                check=False,
+            )
+            full_nm, nm_rc = nm_proc.stdout or "", nm_proc.returncode
+            nm_out = full_nm + (nm_proc.stderr or "")
+        except subprocess.TimeoutExpired:
+            full_nm, nm_out, nm_rc, nm_timed_out = "", "", -9, True
+        # One nm call only: stdout drives the symbol search, the step keeps the tail of both streams.
+        nm_step = _step_result(
+            "nm_abi0", nm_cmd, env, nm_rc, round(time.monotonic() - nm_started, 3), nm_out, nm_timed_out
+        )
         if not nm_step["passed"]:
             return {
                 "step": nm_step,
@@ -584,16 +619,6 @@ def verify_asm_and_nm(
                 "asm_results": {},
             }
 
-        # Read full nm stdout separately so large binaries aren't truncated at 1500 chars
-        full_nm = subprocess.run(
-            [go_bin, "tool", "nm", str(target_obj)],
-            cwd=str(project_root),
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout
-
         def _sym_present(sym: str) -> bool:
             return bool(re.search(rf"(?m)\s[Tt]\s+(?:[^\s]*[./·])?{re.escape(sym)}(?:\.abi0)?$", full_nm))
 
@@ -602,7 +627,7 @@ def verify_asm_and_nm(
             f_check = list(dict.fromkeys(expect_symbols)) if (len(asm_meta) == 1 and expect_symbols) else list(psyms)
             f_missing = [sym for sym in f_check if not _sym_present(sym)]
             asm_results[key] = {
-                "abi0_verified": not f_missing,
+                "abi0_verified": bool(f_check) and not f_missing,
                 "dual_tags_ok": d_ok,
                 "c2plan9_generated": c2p_ok,
                 "asm2arm_generated": a2a_ok,
@@ -611,11 +636,14 @@ def verify_asm_and_nm(
             }
 
         missing = [sym for sym in symbols if not _sym_present(sym)]
-        passed = (not missing) and all(v["abi0_verified"] for v in asm_results.values())
+        # An asm file without TEXT symbols verifies nothing: never report it as abi0-verified.
+        passed = bool(symbols) and not missing and all(v["abi0_verified"] for v in asm_results.values())
         nm_step["passed"] = passed
-        if missing:
+        if not passed:
             nm_step["rc"] = 1
-            nm_step["output_tail"] = f"Missing symbols in go tool nm: {missing}"
+            nm_step["output_tail"] = (
+                f"Missing symbols in go tool nm: {missing}" if missing else "no TEXT symbols to verify"
+            )
         return {
             "step": nm_step,
             "abi0_verified": passed,
@@ -784,7 +812,7 @@ def resolve_vl(vl: Optional[int], preflight: Optional[Path]) -> Optional[int]:
     return None
 
 
-def validate_diff_manifest(path: Optional[Path], diff_mode: str = "stream") -> Dict[str, Any]:
+def validate_diff_manifest(path: Path, diff_mode: str = "stream") -> Dict[str, Any]:
     """Validate the differential size-ladder manifest for one target.
 
     The differential test template writes this manifest (sizes actually run +
@@ -794,16 +822,6 @@ def validate_diff_manifest(path: Optional[Path], diff_mode: str = "stream") -> D
     `fixed-size` mode (for non-streaming fixed-block stubs), requires >=8
     passing cases without imposing the >=1MiB tier.
     """
-    if path is None:
-        return {
-            "name": "diff_ladder",
-            "mode": diff_mode,
-            "passed": False,
-            "elapsed_s": 0.0,
-            "detail": "--diff-manifest is required at --stage full: render the differential test with "
-                      "KP_DIFF_MANIFEST=<path> (assets/plan9-arm64/tests/differential_test.go.tmpl) covering "
-                      "16B..256KB plus one >=1MiB case, run it, and pass the manifest path",
-        }
     try:
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -883,7 +901,7 @@ def cmd_pkg(args: argparse.Namespace) -> int:
             "dry_run": True,
             "pkg": pkg_spec,
             "neg_tags": neg_tags,
-            "passed": True,
+            "passed": False,
             "abi0_verified": False,
             "dual_tags_ok": False,
             "c2plan9_generated": False,
@@ -894,7 +912,7 @@ def cmd_pkg(args: argparse.Namespace) -> int:
             "source_files": source["files"],
             "planned_steps": plan,
         }
-        out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        # A dry run proves nothing: never emit a passing receipt and never write one.
         print(json.dumps(receipt, ensure_ascii=False, indent=2))
         return 0
 
@@ -939,7 +957,9 @@ def cmd_pkg(args: argparse.Namespace) -> int:
                 reuse_mtime = reuse_p.stat().st_mtime
         except (OSError, ValueError) as exc:
             sys.stderr.write(f"go_verify_gate: cannot read --reuse-receipt ({exc}); running the plan\n")
-        if old and old.get("passed") and old.get("stage") == stage:
+        if old and old.get("dry_run"):
+            sys.stderr.write("go_verify_gate: dry_run receipt cannot be reused; running the plan\n")
+        elif old and old.get("passed") and old.get("stage") == stage:
             same_pkg = (old.get("pkg") == pkg_spec)
             current_keys = {_asm_rel_key(p, project_root) for p in (args.asm_file or [])}
             old_keys = {str(k).lstrip("./") for k in (old.get("asm_results") or {})}
@@ -950,8 +970,27 @@ def cmd_pkg(args: argparse.Namespace) -> int:
                     if ap.is_file() and ap.stat().st_mtime > reuse_mtime:
                         stale_asm = True
                         break
-            digest_changed = old.get("source_digest") not in (None, source["digest"])
-            if same_pkg and current_keys and current_keys <= old_keys and not stale_asm and not digest_changed:
+            digest_changed = old.get("source_digest") != source["digest"]
+            same_tags = old.get("neg_tags") == neg_tags
+            old_symbols = {
+                s for v in (old.get("asm_results") or {}).values() if isinstance(v, dict)
+                for s in (v.get("checked_symbols") or [])
+            }
+            unchecked = sorted(set(args.expect_symbol or []) - old_symbols)
+            reason = ""
+            if not same_pkg:
+                reason = "pkg mismatch"
+            elif digest_changed:
+                reason = "package sources changed since the receipt"
+            elif stale_asm:
+                reason = "asm file newer than receipt"
+            elif not same_tags:
+                reason = "negative tags differ from the receipt"
+            elif unchecked:
+                reason = f"symbols not checked by the receipt: {unchecked}"
+            elif not (current_keys and current_keys <= old_keys):
+                reason = "missing --asm-file coverage"
+            if not reason:
                 receipt = dict(old)
                 receipt.update({
                     "receipt_path": str(out_path),
@@ -967,13 +1006,6 @@ def cmd_pkg(args: argparse.Namespace) -> int:
                 out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 print(json.dumps(receipt, ensure_ascii=False, indent=2))
                 return 0
-            reason = (
-                "pkg mismatch" if not same_pkg else (
-                    "package sources changed since the receipt" if digest_changed else (
-                        "asm file newer than receipt" if stale_asm else "missing --asm-file coverage"
-                    )
-                )
-            )
             sys.stderr.write(
                 f"go_verify_gate: reuse receipt skipped ({reason}); running the plan\n"
             )
@@ -1072,10 +1104,10 @@ def cmd_repo(args: argparse.Namespace) -> int:
             "short_parallel": short_parallel,
             "compat_go": compat_go,
             "neg_tags": neg_tags,
-            "passed": True,
+            "passed": False,
             "planned_steps": plan,
         }
-        out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        # A dry run proves nothing: never emit a passing receipt and never write one.
         print(json.dumps(receipt, ensure_ascii=False, indent=2))
         return 0
 
@@ -1497,6 +1529,7 @@ def cmd_profile(args: argparse.Namespace) -> int:
             project_root,
             env,
             min(60, args.timeout_sec),
+            tail_chars=10**9,  # keep the whole benchmark list instead of re-running the command
         )
         all_benches = [
             ln.strip() for ln in list_step.get("output_tail", "").splitlines()
@@ -1523,17 +1556,6 @@ def cmd_profile(args: argparse.Namespace) -> int:
                     "matched_pprof_funcs": [],
                 }
             continue
-
-        # Re-read without 1500-char tail limit if benchmark list is large
-        if len(list_step.get("output_tail", "")) >= 1400:
-            full_list = subprocess.run(
-                [args.go, "test", "-list", "^Benchmark", pkg_spec],
-                cwd=str(project_root), env=env, capture_output=True, text=True, check=False,
-            )
-            all_benches = [
-                ln.strip() for ln in (full_list.stdout or "").splitlines()
-                if ln.strip().startswith("Benchmark")
-            ]
 
         if not all_benches:
             pkg_reports[pkg_spec] = {
@@ -1578,12 +1600,15 @@ def cmd_profile(args: argparse.Namespace) -> int:
         cov_stats = parse_coverprofile(cov_file.read_text(encoding="utf-8", errors="ignore")) if cov_file.is_file() else {}
         pprof_rows: List[Dict[str, Any]] = []
         if cpu_file.is_file():
-            pp = subprocess.run(
-                [args.go, "tool", "pprof", "-top", "-nodecount=120", str(cpu_file)],
-                cwd=str(project_root), env=env, capture_output=True, text=True, check=False,
-            )
-            if pp.returncode == 0:
-                pprof_rows = parse_pprof_top(pp.stdout)
+            try:
+                pp = subprocess.run(
+                    [args.go, "tool", "pprof", "-top", "-nodecount=120", str(cpu_file)],
+                    cwd=str(project_root), env=env, capture_output=True, text=True, check=False, timeout=60,
+                )
+                if pp.returncode == 0:
+                    pprof_rows = parse_pprof_top(pp.stdout)
+            except subprocess.TimeoutExpired:
+                pass
 
         pkg_reports[pkg_spec] = {
             "benchmarks_total": len(all_benches),

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Shared lookup for the host tools used by preflight and Plan 9 compilation.
+"""Shared lookup for the host tools probed by preflight_scan.py.
 
-Both `preflight_scan.py` and `c2plan9.py` share the same lookup conventions for
-Clang, objdump, and the AI Migration Tool (ai-migration).
+`preflight_scan.py` uses this module to locate Clang, objdump, and the AI
+Migration Tool (ai-migration).
 
 Read-only, stdlib only, Python 3.9+.
 """
@@ -17,13 +17,12 @@ import shutil
 import sys
 from typing import Any, Dict, List, Optional
 
-MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
+from tool_registry import MANIFEST_DEFAULT
 
 # 阶段 1 的 tool_installer.py 把工具装到 /opt/kunpeng-migration/tools/<工具>/，
 # 登记表未命中时按这些固定路径兜底。
 AI_MIGRATION_FIXED_PATHS = (
     "/opt/kunpeng-migration/tools/ai-migration/ai-migration",
-    "/opt/kunpeng-migration/tools/DevKit-AI-Migration-Tool-Linux-Kunpeng/ai-migration",
 )
 CLANG_FIXED_PATHS = (
     "/usr/bin/clang",

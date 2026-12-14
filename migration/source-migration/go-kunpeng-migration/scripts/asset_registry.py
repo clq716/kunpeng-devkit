@@ -104,19 +104,14 @@ def load_registry(assets_dir: Optional[Path] = None) -> Dict[str, Any]:
                 pb["_path"] = f"optimizations/playbooks/{pb.get('file', '')}"
                 playbooks[pb["id"]] = pb
 
-    # 3. Operators + aliases
+    # 3. Operators
     operators: Dict[str, Dict[str, Any]] = {}
-    op_aliases: Dict[str, str] = {}
     if ops_dir.is_dir():
         for jf in sorted(ops_dir.glob("*.json")):
             doc = _load_json(jf)
             if isinstance(doc, dict) and doc.get("id"):
                 doc["_path"] = str(jf.relative_to(base))
                 operators[doc["id"]] = doc
-                op_aliases[doc["id"]] = doc["id"]
-                for alias in doc.get("aliases") or []:
-                    if isinstance(alias, str) and alias:
-                        op_aliases.setdefault(alias, doc["id"])
 
     return {
         "base_dir": str(base),
@@ -127,7 +122,6 @@ def load_registry(assets_dir: Optional[Path] = None) -> Dict[str, Any]:
             "abi_patterns": abi_patterns,
         },
         "operators": operators,
-        "operator_aliases": op_aliases,
         "optimizations": {
             "kernels": kernels,
             "skeletons": skeletons,
@@ -135,13 +129,6 @@ def load_registry(assets_dir: Optional[Path] = None) -> Dict[str, Any]:
             "backlog_md": "optimizations/BACKLOG.md" if (opt_dir / "BACKLOG.md").is_file() else None,
         },
     }
-
-
-def resolve_operator_id(name: str, registry: Dict[str, Any]) -> Optional[str]:
-    """Resolve an operator ID or alias to its canonical operator ID."""
-    if not name:
-        return None
-    return (registry.get("operator_aliases") or {}).get(name)
 
 
 def collect_magic_constants(registry: Dict[str, Any]) -> Dict[int, str]:
@@ -404,6 +391,7 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
                 matched_atoms.append(a)
 
     # Build suggested routes
+    short_scalar = insn_count <= 45 and not has_simd and not has_indirect_jump and not has_calls
     routes: List[str] = []
     for _, oid, _, _ in kernel_hits:
         routes.append(f"standard-kernel:{oid}")
@@ -412,7 +400,7 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     for pid in pb_hits:
         routes.append(f"playbook:{pid}")
     if not routes:
-        if insn_count <= 45 and not has_simd and not has_indirect_jump and not has_calls:
+        if short_scalar:
             routes.append("short-scalar-plan9")
         else:
             routes.append("c2plan9-isa-synthesize")
@@ -424,16 +412,13 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     # Primary migration route / legacy c_seed_route alias
     ucs = fn_info.get("upstream_c_source") or {}
     fallback = fn_info.get("pure_go_fallback")
-    if fn_info.get("is_redundant_x86_tier"):
-        m_route = "skip-redundant-x86-tier"
-        m_reason = str(fn_info.get("skip_reason") or "Redundant x86 SIMD tier covered by primary sibling")
-    elif matched_kernel_id:
+    if matched_kernel_id:
         m_route = "standard-kernel"
         m_reason = f"Matched asset kernel {matched_kernel_id}; compile via c2plan9.py"
     elif ucs.get("file") and ucs.get("confidence") in ("high", "medium"):
         m_route = "upstream-c"
         m_reason = f"Found upstream C source `{ucs['file']}` ({ucs.get('kind', 'portable-c')}); adapt for c2plan9.py"
-    elif insn_count <= 45 and not has_simd and not has_indirect_jump and not has_calls:
+    elif short_scalar:
         m_route = "short-scalar-plan9"
         m_reason = f"Short scalar leaf ({insn_count} insns); direct Plan 9 ARM64 or c2plan9 scalar C"
     elif skeleton_hits:
@@ -553,6 +538,8 @@ def validate_registry(assets_dir: Optional[Path] = None, strict: bool = False) -
                     src = tinfo.get("src") if isinstance(tinfo, dict) else None
                     if not src or not (sub / src).is_file():
                         errors.append(f"Missing kernel C source `{src}` for tier `{tname}` in {sub.relative_to(base)}")
+                    if not (tinfo.get("march") if isinstance(tinfo, dict) else None):
+                        errors.append(f"Missing kernel march for tier `{tname}` in {sub.relative_to(base)}")
             else:
                 hdr = doc.get("header")
                 if not hdr or not (sub / hdr).is_file():

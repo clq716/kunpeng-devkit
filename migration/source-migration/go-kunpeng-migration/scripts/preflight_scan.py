@@ -86,7 +86,7 @@ HW_PROBE_RE = re.compile(r"\b(?:CPUID|XGETBV|RDTSC|RDTSCP)\b")
 # hw-probe 的体量上限：只用于排除「大内核里顺带出现一次 CPUID」，不是语义判据。
 HW_PROBE_MAX_LINES = 400
 FALLBACK_SUFFIXES = ("_generic.go", "_other.go", "_purego.go", "_noasm.go", "_go.go", "_ref.go")
-NEGATIVE_TAGS = ("noasmtest", "noasm", "purego", "appengine")
+NEGATIVE_TAGS = ("noasmtest", "noasm", "purego", "nounsafe", "appengine")
 
 
 def _parse_go_semver(ver: str) -> Optional[Tuple[int, int, int]]:
@@ -377,7 +377,6 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
         if rc == 0:
             go_bins.append({"path": g, "version": out.splitlines()[0]})
 
-    compat_go: Optional[str] = select_compat_go(go_bins)
     go_cpg_info: Optional[Dict[str, str]] = select_go_cpg(go_bins, _go_entry(manifest.get("go_cpg")))
     manifest_missing_keys = _check_manifest_missing_keys(manifest)
 
@@ -489,7 +488,7 @@ def probe_host(manifest_path: Path, work_dir: Optional[Path]) -> Dict[str, Any]:
             "go_installations": go_bins,
             "go_cpg": go_cpg_info["path"] if go_cpg_info else None,
             "go_cpg_version": go_cpg_info["version"] if go_cpg_info else "",
-            "compat_go": compat_go,
+            "compat_go": None,  # scan_project 按 go.mod 要求重算后写回
             "clang": {"path": clang_path, "version": clang_ver} if clang_path else None,
             "clang_ready": bool(clang_path),
             "custom_llvm_clang": asm2arm_tc.get("custom_clang") if asm2arm_tc.get("supports_go_frame") else None,
@@ -583,14 +582,10 @@ def _parse_gomod_text(txt: str) -> Dict[str, Any]:
 
 def _has_ignore_tag_file(path: Path) -> bool:
     try:
-        head = path.read_text(encoding="utf-8", errors="ignore").splitlines()[:25]
+        txt = path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return False
-    for line in head:
-        s = line.strip()
-        if (s.startswith("//go:build") or s.startswith("// +build")) and "ignore" in s:
-            return True
-    return False
+    return any("ignore" in tag for tag in extract_build_tags(txt))
 
 
 def detect_build_system(
@@ -657,13 +652,22 @@ def detect_build_system(
 
 
 def extract_build_tags(text: str) -> List[str]:
+    """`//go:build` / `// +build` 约束行；Go 要求它们出现在 package 子句与任何非注释非空行之前。"""
     tags: List[str] = []
-    for line in text.splitlines()[:25]:
-        s = line.strip()
+    in_block = False
+    for raw in text.splitlines():
+        s = raw.strip()
+        if in_block:
+            in_block = "*/" not in s
+            continue
+        if s.startswith("/*"):
+            in_block = "*/" not in s
+            continue
         if s.startswith("//go:build ") or s.startswith("// +build "):
             tags.append(s)
-        elif s.startswith("package "):
+        elif s and not s.startswith("//"):
             break
+    # ponytail: 只按行识别块注释起止，约束与 `/*` 或 `*/` 同行时不收集（升级：按 token 解析注释）。
     return tags
 
 
@@ -728,7 +732,7 @@ def scan_asm_file(
             if go_name not in seen_fb:
                 seen_fb.add(go_name)
                 go_fallback_files.append(go_name)
-        for nt in ("noasmtest", "noasm", "purego", "nounsafe"):
+        for nt in NEGATIVE_TAGS:
             if nt not in seen_neg and re.search(rf"\b{nt}\b", tblob):
                 seen_neg.add(nt)
                 neg_tags_pkg.append(nt)
@@ -799,7 +803,7 @@ def strip_go_comments(txt: str) -> str:
     )
 
 
-def is_missing_arm64_accel_file(rel: str, txt: str, tags: List[str]) -> bool:
+def is_missing_arm64_accel_file(rel: str, tags: List[str]) -> bool:
     """Detect non-test pure-Go fast-path files gating on positive amd64 + other archs while omitting arm64."""
     name = Path(rel).name
     if name.endswith(("_amd64.go", "_asm.go", "_test.go")) or not tags:
@@ -809,7 +813,8 @@ def is_missing_arm64_accel_file(rel: str, txt: str, tags: List[str]) -> bool:
         return False
     has_other_arch = any(arch in tag_str for arch in ("ppc64le", "riscv64", "s390x", "386", "wasm"))
     has_accel_neg = ("!nounsafe" in tag_str or "!purego" in tag_str or "nounsafe" in tag_str)
-    if re.search(r"(?<![!/])\bamd64\b", tag_str) and (has_other_arch or has_accel_neg):
+    # `linux/amd64` 是 os/arch 形式的正约束，只排除被否定的 `!amd64`。
+    if re.search(r"(?<![!])\bamd64\b", tag_str) and (has_other_arch or has_accel_neg):
         return True
     return False
 
@@ -920,6 +925,8 @@ def scan_project(
             if in_sonic_native_scope(rel):
                 if suf == ".go" and not p.name.endswith("_test.go"):
                     head_txt = p.read_text(encoding="utf-8", errors="ignore")[:4096]
+                    # ponytail: 内容门只认 3 个 loader API 名与前 4 KB，上游改名或调用点后移会静默掉路线；
+                    # 升级路径：改这一行正则或按整文件扫描（放宽到纯路径会误判普通 /loader/ 目录）。
                     if re.search(r"\b(?:WrapGoC|loader\.Load|loader\.CFunc)\b|asm2arm|asm2asm", head_txt):
                         sonic_native = True
                 elif p.name in ("Makefile", "makefile") or suf in (".mk", ".sh"):
@@ -954,7 +961,7 @@ def scan_project(
                 benchmarks_by_dir.setdefault(rel_dir, []).extend(benches)
 
         if not p.name.endswith("_test.go") and tags:
-            for nt in ("noasmtest", "noasm", "purego", "nounsafe"):
+            for nt in NEGATIVE_TAGS:
                 if re.search(rf"\b{nt}\b", tag_str):
                     detected_neg_tags.add(nt)
 
@@ -1010,7 +1017,7 @@ def scan_project(
             not_arm64_files.append({"path": rel, "tags": tags})
         if "!amd64" in tag_str and "!arm64" not in tag_str:
             not_amd64_fallback_files.append({"path": rel, "tags": tags})
-        if is_missing_arm64_accel_file(rel, txt, tags):
+        if is_missing_arm64_accel_file(rel, tags):
             missing_arm64_accel_files.append({"path": rel, "tags": tags})
 
     build_sys["go_mods"] = all_gomod_details
@@ -1059,7 +1066,7 @@ def scan_project(
     sonic_native_c_files: Set[str] = set()
     if sonic_native:
         for rel, rel_dir in raw_c_cpp_files:
-            if rel_dir not in cgo_dirs and ("/native/" in f"/{rel}" or "/loader/" in f"/{rel}"):
+            if rel_dir not in cgo_dirs and in_sonic_native_scope(rel):
                 sonic_native_c_files.add(rel)
 
     # 含 x86 专属构造的 Sonic Native C 源需要源码级适配，阶段 3 决定是否委托 cpp-kunpeng-migration
@@ -1181,7 +1188,7 @@ def scan_project(
         blockers=confirmation_blockers,
     )
 
-    neg_order = [nt for nt in ("noasmtest", "noasm", "purego", "nounsafe") if nt in detected_neg_tags]
+    neg_order = [nt for nt in NEGATIVE_TAGS if nt in detected_neg_tags]
 
     return {
         "project_root": str(project_root),
@@ -1287,10 +1294,6 @@ def _required_go_version_from(build_sys: Dict[str, Any]) -> str:
         if pair and (best_pair is None or pair > best_pair):
             best_pair, req = pair, gv
     return req
-
-
-def _required_go_version(proj: Dict[str, Any]) -> str:
-    return _required_go_version_from(proj.get("build_system", {}) or {})
 
 
 def _installed_go_versions(host: Dict[str, Any]) -> List[str]:
@@ -1492,7 +1495,7 @@ def build_stage1_pending(doc: Dict[str, Any], install_report: Optional[Dict[str,
             "context": "预检未在 PATH、/usr/local、/opt 或 /opt/kunpeng-migration 下发现 go 可执行文件",
         })
     else:
-        required = _required_go_version(proj)
+        required = _required_go_version_from(proj.get("build_system", {}) or {})
         installed = _installed_go_versions(host)
         if "missing_go_version" in blockers or (
             required and not any(_go_satisfies(required, v) for v in installed)
@@ -1995,12 +1998,12 @@ def render_pending_items(items: List[Dict[str, Any]], stage_label: str) -> str:
         lines.append("```yaml")
         lines.append(f"- id: {item['id']}")
         lines.append(f"  category: {item['category']}")
-        lines.append(f"  question: \"{item['question']}\"")
+        lines.append(f"  question: {json.dumps(item['question'], ensure_ascii=False)}")
         lines.append("  options:")
         for opt in item["options"]:
             lines.append(f"    - id: {opt['id']}")
-            lines.append(f"      label: \"{opt['label']}\"")
-        lines.append(f"  context: \"{item.get('context', '')}\"")
+            lines.append(f"      label: {json.dumps(opt['label'], ensure_ascii=False)}")
+        lines.append(f"  context: {json.dumps(item.get('context', ''), ensure_ascii=False)}")
         lines.append("```")
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
@@ -2162,7 +2165,7 @@ def render_env_report(doc: Dict[str, Any], install_report: Optional[Dict[str, An
     go_cpg_disp = f"{tools.get('go_cpg')} ({tools.get('go_cpg_version')})" if tools.get("go_cpg") else "缺失（存在可迁移 .s 时需安装并登记 go_cpg）"
     lines += [
         "",
-        f"- 项目要求版本：{_required_go_version(proj) or '未声明'}",
+        f"- 项目要求版本：{_required_go_version_from(proj.get('build_system', {}) or {}) or '未声明'}",
         f"- CPG 提取器 Go (>= 1.23)：{go_cpg_disp}",
         f"- 兼容旧版 Go（满足 go.mod 的最旧版本）：{tools.get('compat_go') or '未检测到（将跳过旧版兼容构建校验）'}",
         "",
@@ -2305,8 +2308,8 @@ def render_dep_report(doc: Dict[str, Any], project_root: Path, analysis: Optiona
             gomod = project_root / "go.mod"
             if gomod.is_file():
                 txt = gomod.read_text(encoding="utf-8", errors="ignore")
-                for m in re.finditer(r"(?m)^\s*([a-zA-Z0-9._\-/]+\.[a-zA-Z0-9._\-/]+)\s+(v\S+)", txt):
-                    mod_rows.append([m.group(1), m.group(2), "未知待验证", "仅读取 go.mod 声明", "-"])
+                for req_name, req_ver in _parse_gomod_text(txt)["requires"]:
+                    mod_rows.append([req_name, req_ver, "未知待验证", "仅读取 go.mod 声明", "-"])
     lines += _md_table(["模块", "版本", "静态结论", "证据", "优先级"], mod_rows or [["-", "-", "无外部模块依赖", "-", "-"]])
     for note in (analysis or {}).get("notes", []) or []:
         lines.append(f"- {note}")
@@ -2500,11 +2503,18 @@ def main() -> int:
         sys.stderr.write(f"preflight_scan: project root not found: {project_root}\n")
         return 2
 
+    if args.stage_reports and not args.work_dir:
+        sys.stderr.write("preflight_scan: --stage-reports requires --work-dir\n")
+        return 2
+
     if args.from_json:
         try:
             doc = json.loads(args.from_json.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             sys.stderr.write(f"preflight_scan: cannot read --from-json {args.from_json}: {exc}\n")
+            return 2
+        if not isinstance(doc, dict) or not isinstance(doc.get("host"), dict) or not isinstance(doc.get("project"), dict):
+            sys.stderr.write(f"preflight_scan: --from-json {args.from_json} 不是 preflight 文档（缺 host/project 对象）\n")
             return 2
     else:
         host = probe_host(args.manifest, args.work_dir)
@@ -2533,9 +2543,6 @@ def main() -> int:
         sys.stderr.write(render_summary(doc) + "\n")
 
     if args.stage_reports:
-        if not args.work_dir:
-            sys.stderr.write("preflight_scan: --stage-reports requires --work-dir\n")
-            return 2
         if args.stage_reports in ("2", "all") and not (args.confirmed and args.dep_analysis):
             reports_dir = args.work_dir / "reports"
             existing = [

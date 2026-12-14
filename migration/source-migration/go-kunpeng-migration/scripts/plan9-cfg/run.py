@@ -212,7 +212,7 @@ def run(args):
         command.extend(("-go-version", args.go_version))
     else:
         goversion = subprocess.run([args.project_go, "env", "GOVERSION"], cwd=project,
-                                   check=True, capture_output=True, text=True).stdout.strip()
+                                   check=True, capture_output=True, text=True, timeout=60).stdout.strip()
         command.extend(("-go-version", goversion))
     if args.cgo:
         command.append("-cgo")
@@ -223,7 +223,7 @@ def run(args):
     for arch, name in sorted(selected):
         command.extend(("-" + arch, name))
 
-    process = subprocess.run(command, capture_output=True, check=False)
+    process = subprocess.run(command, capture_output=True, check=False, timeout=600)
     if process.returncode:
         detail = process.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(f"extractor exited with {process.returncode}" + (f": {detail}" if detail else ""))
@@ -277,7 +277,8 @@ def main():
     args = parser.parse_args()
     try:
         print(json.dumps(run(args), ensure_ascii=False))
-    except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+    except (AttributeError, KeyError, OSError, TypeError, ValueError,
+            subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 
 

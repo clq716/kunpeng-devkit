@@ -19,7 +19,7 @@ import shutil
 import subprocess
 from typing import Any, Dict, List, Optional, Tuple
 
-MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
+from tool_registry import MANIFEST_DEFAULT
 
 _SEMVER_RE = re.compile(r"(?:go)?(\d+)\.(\d+)(?:\.(\d+))?")
 

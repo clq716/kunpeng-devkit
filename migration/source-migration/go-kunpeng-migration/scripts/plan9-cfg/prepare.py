@@ -148,7 +148,7 @@ def resolve_launcher(build_go, work_dir, sanitized_path):
     return Path(launcher).resolve(strict=True), "PATH"
 
 
-def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="", force=False):
+def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", force=False):
     if not project_root.is_absolute() or not work_dir.is_absolute():
         raise PreparationError("--project-root and --work-dir must be absolute paths")
     if work_dir.is_symlink():

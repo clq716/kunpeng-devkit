@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Lightweight CLI to query the Go Plan 9 amd64->arm64 ISA semantic mapping corpus.
 
-Reads assets/plan9-arm64/atoms/isa-mapping.csv directly (zero overhead)
-atoms.json overhead) so agents can look up exact Plan 9 mnemonics, sub-register
-pitfalls, flags/carry semantics, and NEON/SVE route notes on demand.
+Reads assets/plan9-arm64/atoms/isa-mapping.csv directly, so agents can look up exact
+Plan 9 mnemonics, sub-register pitfalls, flags/carry semantics, and NEON/SVE route
+notes on demand.
 
 Python 3.9+ compatible, stdlib only.
 """
@@ -53,8 +53,12 @@ def main() -> int:
     rows = load_rows(args.csv)
     matched: List[Dict[str, str]] = []
     op_pattern = args.op or args.positional_op
-    op_re = re.compile(op_pattern, re.I) if op_pattern else None
-    q_re = re.compile(args.query, re.I) if args.query else None
+    try:
+        op_re = re.compile(op_pattern, re.I) if op_pattern else None
+        q_re = re.compile(args.query, re.I) if args.query else None
+    except re.error as exc:
+        sys.stderr.write(f"isa_lookup: ERROR: invalid --op/--query regex: {exc}\n")
+        return 2
 
     for r in rows:
         if args.id and r.get("id", "").upper() != args.id.upper():

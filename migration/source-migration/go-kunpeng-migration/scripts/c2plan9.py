@@ -61,15 +61,18 @@ DEFAULT_OBJDUMP_CANDIDATES = (
 
 
 def _default_primitives_cflag() -> Optional[str]:
-    from pathlib import Path
-
     inc = Path(__file__).resolve().parent.parent / "assets" / "plan9-arm64" / "atoms" / "primitives"
     return f"-I{inc}" if inc.is_dir() else None
 
-FORBIDDEN_ALWAYS_RE = re.compile(r"\b(?:x28|w28|x18|w18)\b", re.I)
+# Go arm64 保留寄存器：x27=REGTMP（汇编器/linker 展开伪指令时使用），x28=g，x18=平台保留。
+FORBIDDEN_ALWAYS_RE = re.compile(r"\b(?:x27|w27|x28|w28|x18|w18)\b", re.I)
 LR_REG_RE = re.compile(r"\b(?:x30|w30|lr)\b", re.I)
 FP_REG_RE = re.compile(r"\b(?:x29|w29|fp)\b", re.I)
-FORBIDDEN_OPS = frozenset({"bl", "blr", "blraa", "blrab", "blraaz", "blrabz", "svc", "hvc", "smc", "brk"})
+FORBIDDEN_OPS = frozenset({
+    "bl", "blr", "blraa", "blrab", "blraaz", "blrabz", "svc", "hvc", "smc", "brk",
+    # PAC/BTI：paciasp/autiasp 会改写 Go 的 LR，braa/brab 是带签名的间接跳转。
+    "paciasp", "autiasp", "pacibsp", "autibsp", "braa", "brab", "braaz", "brabz",
+})
 
 MAX_STACK_ARG_SLOTS = 7  # R9..R15 scratch staging registers before SUB RSP
 GO_CALL_FRAME_OVERHEAD = 16  # Go cmd/asm reserves 16B LR/FP frame on functions containing CALL
@@ -141,8 +144,6 @@ class TranspileError(RuntimeError):
 def to_legacy_build_tags(build_tags: str) -> str:
     """Convert Go 1.17+ `//go:build` expression into Go 1.16 `// +build` line."""
     s = " ".join(build_tags.strip().split())
-    if "||" not in s and "(" not in s:
-        return s.replace(" && ", ",")
     return s.replace(" && ", ",").replace(" || ", " ")
 
 
@@ -240,11 +241,6 @@ def parse_param_list(text: str, prefix: str) -> List[Tuple[str, str]]:
             )
             if is_type and not pending_names:
                 out.append((next_unnamed(), tok))
-            elif is_type and pending_names:
-                for pn in pending_names:
-                    out.append((pn, tok))
-                pending_names.clear()
-                out.append((next_unnamed(), tok))
             else:
                 pending_names.append(tok)
 
@@ -302,9 +298,10 @@ def _clang_supports_fixed_x30(clang_path: str, target_args: Tuple[str, ...]) -> 
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            timeout=15,
         )
         supported = proc.returncode == 0
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         supported = False
     _FIXED_X30_CACHE[key] = supported
     return supported
@@ -520,7 +517,9 @@ def extract_c_prototypes(
         *(extra_cflags or []),
         str(c_path),
     ]
-    proc = _ORIG_SUBPROCESS_RUN(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc = _ORIG_SUBPROCESS_RUN(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600
+    )
     if proc.returncode != 0:
         raise TranspileError(f"Clang AST prototype parse failed:\n{proc.stderr or proc.stdout}")
     try:
@@ -1323,12 +1322,6 @@ def parse_clang_asm_unit(asm_text: str, target_func: Optional[str]) -> Dict[str,
     }
 
 
-def parse_rodata_and_func(asm_text: str, target_func: Optional[str]) -> Tuple[str, List[Tuple[str, str]], Dict[str, bytes]]:
-    """Parse Clang -S ARM64 assembly into (func_name, body_items, rodata_blobs)."""
-    parsed = parse_clang_asm_unit(asm_text, target_func)
-    return parsed["chosen"], parsed["body_items"], parsed["rodata_blobs"]
-
-
 def _has_paired_reg_spill_restore(body_items: List[Tuple[str, str]], reg_re: re.Pattern) -> bool:
     saves = 0
     restores = 0
@@ -1389,6 +1382,8 @@ def try_translate_branch(insn: str, local_labels: Dict[str, str], epilogue_label
     args = parts[1].strip() if len(parts) > 1 else ""
 
     if op == "ret":
+        if args:
+            raise TranspileError(f"Unsupported ret form: {insn!r}")
         return f"\tB {epilogue_label}" if epilogue_label else "\tRET"
 
     if op == "b":
@@ -1653,7 +1648,9 @@ def batch_encode_words(
         s_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
         cmd = [clang_path, *resolve_target_args(target), "-march=" + march, "-c", str(s_path), "-o", str(o_path)]
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        proc = subprocess.run(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600
+        )
         if proc.returncode != 0:
             raise TranspileError(f"Clang batch encoding failed:\n{proc.stdout}")
 
@@ -1662,7 +1659,10 @@ def batch_encode_words(
             raise TranspileError(f"Unexpected relocation in encoded instructions: {elf_info['relocations'][:3]}")
 
         encoded: List[Tuple[str, str]] = []
-        dp = subprocess.run([objdump_path, "-d", str(o_path)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        dp = subprocess.run(
+            [objdump_path, "-d", str(o_path)],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600,
+        )
         if dp.returncode == 0:
             for line in dp.stdout.splitlines():
                 m = re.match(r"^\s*[0-9a-f]+:\s+([0-9a-f]{8})\s+(.*)$", line, re.I)
@@ -1728,12 +1728,12 @@ def verify_go_asm(asm_output: str, go_bin: str) -> None:
         env["GOARCH"] = "arm64"
         rc_goroot = subprocess.run(
             [go_bin, "env", "GOROOT"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, timeout=600,
         )
         inc_dir = Path(rc_goroot.stdout.strip()) / "pkg" / "include"
         vp = subprocess.run(
             [go_bin, "tool", "asm", "-I", str(inc_dir), "-o", str(test_o), str(test_s)],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, timeout=600,
         )
         if vp.returncode != 0:
             raise TranspileError(f"Go assembler ({go_bin}) rejected generated .s:\n{vp.stdout}")
@@ -1860,15 +1860,15 @@ def _lower_single_function(
         if op in FORBIDDEN_OPS:
             raise TranspileError(
                 f"Forbidden instruction {op!r} in {func_name}: {insn!r} "
-                "(no BL/BLR/calls allowed in leaf Go Plan 9 / SVE kernels)"
+                "(no BL/BLR/PAC calls allowed in leaf Go Plan 9 / SVE kernels)"
             )
         if FORBIDDEN_ALWAYS_RE.search(insn):
             raise TranspileError(
-                f"Forbidden reserved Go register (x28/g, x18) touched: {insn!r}"
+                f"Forbidden reserved Go register (x27/REGTMP, x28/g, x18) touched: {insn!r}"
             )
         if LR_REG_RE.search(insn) and not lr_paired:
             raise TranspileError(
-                f"Forbidden reserved Go register (x28/g, x18, x30/lr) touched without paired stack spill/restore in {func_name}: {insn!r}"
+                f"Forbidden reserved Go register (x30/lr) touched without paired stack spill/restore in {func_name}: {insn!r}"
             )
         if FP_REG_RE.search(insn) and not fp_paired:
             raise TranspileError(
@@ -2526,8 +2526,12 @@ def _build_clang_base_cmd(
         "-ffreestanding",
         "-fno-builtin",
         "-fno-stack-protector",
+        # Go arm64 保留寄存器：x27=REGTMP（汇编器展开伪指令用）、x28=g、x18=平台保留。
+        "-ffixed-x27",
         "-ffixed-x28",
         "-ffixed-x18",
+        # PAC/BTI 会产出 paciasp/braa/hint，改写 Go 的 LR 或引入签名间接跳转。
+        "-mbranch-protection=none",
     ]
     use_fixed_x30 = (not allow_local_calls) if reserve_x30 is None else bool(reserve_x30)
     if use_fixed_x30 and _clang_supports_fixed_x30(clang_path, tuple(target_args)):
@@ -2597,7 +2601,9 @@ def compile_c_to_asm(
                 "-Rpass-analysis=loop-vectorize",
             ])
         clang_cmd.extend(["-S", str(c_path), "-o", str(s_out)])
-        proc = subprocess.run(clang_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        proc = subprocess.run(
+            clang_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600
+        )
         if proc.returncode != 0:
             raise TranspileError(f"Clang compilation failed:\n{proc.stdout}")
         if want_remarks and remarks_out is not None:
@@ -2636,7 +2642,9 @@ def compile_c_to_obj(
             mtune=mtune,
             align_loops=align_loops,
         ) + ["-c", str(c_path), "-o", str(o_out)]
-        proc = _ORIG_SUBPROCESS_RUN(clang_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        proc = _ORIG_SUBPROCESS_RUN(
+            clang_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600
+        )
         if proc.returncode != 0:
             raise TranspileError(f"Clang object compilation failed:\n{proc.stdout}")
         return o_out.read_bytes()
@@ -3307,6 +3315,7 @@ def transpile_batch(
     narrow_cache: Dict[Path, Dict[str, List[Dict[str, Any]]]] = {}
     emitted_helpers_by_fp: Dict[str, str] = {}
     deduped_helpers = 0
+    seen_go_names: Dict[str, int] = {}
 
     for idx, v in enumerate(variants):
         c_path = res_path(v["input"])
@@ -3364,6 +3373,14 @@ def transpile_batch(
             narrow_cache[c_path] = scan_narrow_casts(
                 c_path, clang_path, march, extra_cflags=vcflags, target=v_target
             )
+        # 同名 TEXT/GLOBL 只会在用户 `go build` 时才炸（--go 校验是可选的），这里提前硬失败。
+        go_name = unit["go_name"]
+        if go_name in seen_go_names:
+            raise TranspileError(
+                f"Batch manifest has duplicate Go symbol {go_name!r} (variants {seen_go_names[go_name]} and {idx}); "
+                "give each variant a distinct go_sig so the combined .s does not redeclare TEXT/GLOBL"
+            )
+        seen_go_names[go_name] = idx
         rodata_all.extend(unit["rodata_lines"])
 
         hblocks = unit.get("helper_blocks") or []
@@ -3545,11 +3562,11 @@ def main() -> int:
                 mtune=args.mtune,
                 align_loops=args.align_loops,
             )
+            if args.emit_go_decl and not args.package:
+                raise TranspileError("--package is required with --emit-go-decl")
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(res["asm"], encoding="utf-8")
             if args.emit_go_decl:
-                if not args.package:
-                    raise TranspileError("--package is required with --emit-go-decl")
                 go_src = _format_go_decls_file(
                     f"Code generated by c2plan9.py (export-all) from {args.input.name}; DO NOT EDIT.",
                     args.build_tags, args.package, res["go_sigs"],
@@ -3583,12 +3600,12 @@ def main() -> int:
             mtune=args.mtune,
             align_loops=args.align_loops,
         )
+        if args.emit_go_decl and not args.package:
+            raise TranspileError("--package is required with --emit-go-decl")
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(res["asm"], encoding="utf-8")
 
         if args.emit_go_decl:
-            if not args.package:
-                raise TranspileError("--package is required with --emit-go-decl")
             decl = _format_go_decls_file(
                 "Code generated by c2plan9.py; DO NOT EDIT.",
                 args.build_tags, args.package, [res["go_sig"]],
@@ -3600,7 +3617,7 @@ def main() -> int:
         summary["output"] = str(args.output)
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
-    except (TranspileError, OSError, ValueError) as exc:
+    except (TranspileError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         sys.stderr.write(f"c2plan9: ERROR: {exc}\n")
         return 1
 

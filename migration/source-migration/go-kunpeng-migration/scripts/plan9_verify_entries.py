@@ -59,7 +59,11 @@ def load_variant(root, entry, row, baseline=False):
     tree = (root / row["tree"]).resolve(strict=True)
     package = inside(tree, entry["package_dir"])
     options = row.get("tags", [])
-    check(all(re.fullmatch(r"[A-Za-z0-9_.]+", s) for s in options), "Invalid Go build tag")
+    check(
+        isinstance(options, list)
+        and all(isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_.]+", s) for s in options),
+        "Invalid Go build tag",
+    )
     trace_tags = row.get("dispatch_tags", [])
     check(
         isinstance(trace_tags, list)
@@ -203,9 +207,15 @@ def compile_test_binary(go, variant, flags, out_bin, log_path, extra_env=None, g
     return str(out_bin)
 
 
-def _run_test_bin(bin_path, package_dir, args, log_path, extra_env=None):
+def _run_test_bin(bin_path, package_dir, args, log_path, extra_env=None, timeout=None):
     env = _build_env(extra_env=extra_env)
-    result = subprocess.run([str(bin_path), *args], cwd=package_dir, env=env, capture_output=True, text=True)
+    try:
+        result = subprocess.run(
+            [str(bin_path), *args], cwd=package_dir, env=env, capture_output=True, text=True, timeout=timeout
+        )
+    except subprocess.TimeoutExpired:
+        log_path.write_text(f"{bin_path} {' '.join(args)} timed out after {timeout}s\n", encoding="utf-8")
+        check(False, f"test binary timed out after {timeout}s; see {log_path}")
     log_path.write_text(result.stdout + result.stderr, encoding="utf-8")
     check(result.returncode == 0, f"compiled test failed; see {log_path}")
     return result.stdout
@@ -217,7 +227,6 @@ def functional(
     names,
     directory,
     records,
-    entry_name="",
     test_cache=None,
     compiled_cache=None,
     bin_dir=None,
@@ -240,7 +249,7 @@ def functional(
         flags = list(ftuple)
         uncached = []
         for name in flag_names:
-            ck = f"{pkg_digest}|{','.join(flags)}|{name}"
+            ck = f"{variant['id']}|{pkg_digest}|{','.join(flags)}|{name}"
             if test_cache is not None and isinstance(test_cache.get(ck), dict) and test_cache[ck].get("status") == "passed":
                 records.append({
                     "test": name,
@@ -280,14 +289,17 @@ def functional(
                 "status": "failed",
             }
             records.append(item)
-            output = _run_test_bin(bin_path, variant["package"], ["-test.v", "-test.count=1", "-test.run", pattern], log, extra_env=extra_env)
+            output = _run_test_bin(
+                bin_path, variant["package"], ["-test.v", "-test.count=1", "-test.run", pattern],
+                log, extra_env=extra_env, timeout=600,
+            )
             check(
                 bool(re.search(rf"(?m)^\s*---\s+PASS:\s+{re.escape(tname)}\s+\(", output)),
                 f"Required test did not run to completion: {tname}; see {log}",
             )
             item["status"] = "passed"
             if test_cache is not None:
-                ck = f"{pkg_digest}|{','.join(flags)}|{tname}"
+                ck = f"{variant['id']}|{pkg_digest}|{','.join(flags)}|{tname}"
                 test_cache[ck] = {"variant": variant["id"], "status": "passed", "test": tname}
 
         if top_level:
@@ -300,7 +312,7 @@ def functional(
                     output = _run_test_bin(
                         bin_path, variant["package"],
                         ["-test.v", "-test.count=1", "-test.run", batch_pattern],
-                        log, extra_env=extra_env,
+                        log, extra_env=extra_env, timeout=600,
                     )
                     if all(re.search(rf"(?m)^\s*---\s+PASS:\s+{re.escape(n)}\s+\(", output) for n in top_level):
                         batch_ran = True
@@ -313,7 +325,7 @@ def functional(
                                 "status": "passed",
                             })
                             if test_cache is not None:
-                                ck = f"{pkg_digest}|{','.join(flags)}|{tname}"
+                                ck = f"{variant['id']}|{pkg_digest}|{','.join(flags)}|{tname}"
                                 test_cache[ck] = {"variant": variant["id"], "status": "passed", "test": tname}
                 except ValueError:
                     pass
@@ -701,7 +713,7 @@ def verify(
         try:
             functional(
                 go, v, entry["tests"], directory, row["tests"],
-                entry_name=entry["entry"], test_cache=test_cache,
+                test_cache=test_cache,
                 compiled_cache=compiled_cache, bin_dir=bin_dir,
                 gocache=gocache,
             )

@@ -244,7 +244,7 @@ def region(
         "gaps": gaps,
         "header": header,
         "back_edges": [{"from": s, "to": h} for s, h in sorted(back)],
-        "predicates": [i["id"] for i in code if i.get("flow") in {"taken", "conditional"}],
+        "predicates": [i["id"] for i in code if i.get("flow") == "taken"],
         "source": {
             "file": function["file"],
             "first_line": min(i["line"] for i in code),

@@ -18,12 +18,14 @@ Stdlib only, non-interactive, Python 3.9+. Exit codes: 0 pass, 2 gate failure,
 from __future__ import annotations
 
 import argparse
+import contextlib
 from datetime import datetime
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -104,6 +106,34 @@ def _normalize(text: str) -> str:
     return "\n".join(ln for ln in lines if ln.strip())
 
 
+_GOFLAGS_TOKEN_RE = re.compile(r"[^\s'\"]+(?:'[^']*'|\"[^\"]*\")*|'[^']*'|\"[^\"]*\"")
+
+
+def _build_goflags(existing: str, tags: str) -> str:
+    """Drop every -tags/--tags form from GOFLAGS and append this run's own -tags.
+
+    Tokens are kept verbatim (quotes included) so unrelated flags such as
+    `-ldflags='-s -w'` survive; the value token of `-tags old` is dropped with it.
+
+    ponytail: 未闭合引号退化为按空白切分；这种 GOFLAGS go 自身也解析不了，不为其加状态机。
+    """
+    kept: List[str] = []
+    drop_next = False
+    for tok in _GOFLAGS_TOKEN_RE.findall(existing or ""):
+        if drop_next:
+            drop_next = False
+            continue
+        if tok in ("-tags", "--tags"):
+            drop_next = True
+            continue
+        if tok.startswith(("-tags=", "--tags=")):
+            continue
+        kept.append(tok)
+    if tags:
+        kept.append(f"-tags={tags}")
+    return " ".join(kept)
+
+
 def _run_once(
     cmd: str,
     project_root: Path,
@@ -113,31 +143,32 @@ def _run_once(
     log_path: Optional[Path],
 ) -> Dict[str, Any]:
     env = dict(os.environ)
-    flags = [f for f in (env.get("GOFLAGS") or "").split() if f]
-    flags = [f for f in flags if not f.startswith("-tags")]
-    if tags:
-        flags.append(f"-tags={tags}")
-    env["GOFLAGS"] = " ".join(flags).strip()
+    env["GOFLAGS"] = _build_goflags(env.get("GOFLAGS") or "", tags)
     env["GO"] = go_bin
     started = time.time()
-    try:
-        proc = subprocess.run(
-            cmd,
-            shell=True,
-            cwd=str(project_root),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-        )
-        rc, out, err, timed_out = proc.returncode, proc.stdout or "", proc.stderr or "", False
-    except subprocess.TimeoutExpired as exc:
-        rc = 124
-        out = exc.stdout.decode("utf-8", "ignore") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        err = exc.stderr.decode("utf-8", "ignore") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        timed_out = True
+    timed_out = False
+    with subprocess.Popen(
+        cmd,
+        shell=True,
+        cwd=str(project_root),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+        text=True,
+    ) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout_s)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            # shell=True only wraps the command: kill the whole process group.
+            timed_out = True
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            out, err = proc.communicate()
+            rc = 124
     elapsed = round(time.time() - started, 3)
-    combined = out + ("\n" + err if err else "")
+    combined = (out or "") + ("\n" + err if err else "")
     if log_path is not None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(combined, encoding="utf-8")
@@ -177,6 +208,9 @@ def main() -> int:
     project_root = args.project_root.resolve()
     if not project_root.is_dir():
         print(f"go_dual_build_diff: ERROR: --project-root is not a directory: {project_root}", file=sys.stderr)
+        return 1
+    if not args.cmd.strip():
+        print("go_dual_build_diff: ERROR: --cmd must not be empty", file=sys.stderr)
         return 1
     try:
         go_bin = _resolve_go(args.go)
@@ -222,21 +256,29 @@ def main() -> int:
             entry["ok"] = False
             failures.append(f"metric {name}: no match in {' and '.join(missing)} run output")
         else:
-            base = values["baseline"] or 0.0
-            cand = values["candidate"] or 0.0
-            delta_pct = 0.0 if base == 0 else (cand - base) / abs(base) * 100.0
-            entry["delta_pct"] = round(delta_pct, 4)
-            if name in args.higher_is_better:
-                ok = delta_pct >= -args.max_regression_pct
+            base, cand = values["baseline"], values["candidate"]
+            higher = name in args.higher_is_better
+            if base == 0:
+                # 百分比容忍度在基线为 0 时无定义：退回绝对比较（零容差）。
+                delta_pct: Optional[float] = None
+                ok = cand >= base if higher else cand <= base
             else:
-                ok = delta_pct <= args.max_regression_pct
+                delta_pct = (cand - base) / abs(base) * 100.0
+                ok = delta_pct >= -args.max_regression_pct if higher else delta_pct <= args.max_regression_pct
+            entry["delta_pct"] = None if delta_pct is None else round(delta_pct, 4)
             entry["ok"] = ok
             if not ok:
-                direction = "higher" if name in args.higher_is_better else "lower"
-                failures.append(
-                    f"metric {name}: candidate {cand:g} vs baseline {base:g} is {delta_pct:+.4f}% "
-                    f"(tolerated {args.max_regression_pct:g}%, {direction} is better)"
-                )
+                direction = "higher" if higher else "lower"
+                if delta_pct is None:
+                    failures.append(
+                        f"metric {name}: candidate {cand:g} vs baseline {base:g}; "
+                        f"baseline is 0 so the percentage tolerance is undefined ({direction} is better)"
+                    )
+                else:
+                    failures.append(
+                        f"metric {name}: candidate {cand:g} vs baseline {base:g} is {delta_pct:+.4f}% "
+                        f"(tolerated {args.max_regression_pct:g}%, {direction} is better)"
+                    )
         comparisons.append(entry)
 
     identical: Optional[bool] = None
