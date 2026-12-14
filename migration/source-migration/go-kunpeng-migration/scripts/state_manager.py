@@ -1374,9 +1374,9 @@ def fmt_duration(start_s: str, end_s: str) -> str:
 
 
 def changed_files_from_baseline(work_dir: Path, project_root: Optional[Path]) -> List[str]:
-    """List files changed in WORK_DIR/source relative to source_baseline.json head.
+    """List files changed in the working copy relative to source_baseline.json head.
 
-    Works even after local git commits inside WORK_DIR/source (where `git status`
+    Works even after local git commits inside the working copy (where `git status`
     would otherwise report a clean working tree).
     """
     if not project_root or not project_root.is_dir():
@@ -1655,10 +1655,19 @@ def _verify_switch_item(proj: Path, entry: Dict[str, Any]) -> List[str]:
     return problems
 
 
+def default_project_root(work_dir: Path) -> Path:
+    """未传 --project-root 时的工作副本路径：读 source_baseline.json 的 project；旧记录回退 $WORK_DIR/source。"""
+    try:
+        project = json.loads((work_dir / "reports" / "source_baseline.json").read_text(encoding="utf-8")).get("project")
+    except (OSError, ValueError, AttributeError):
+        return work_dir / "source"
+    return Path(project) if project else work_dir / "source"
+
+
 def cmd_switch(args: argparse.Namespace) -> int:
     doc = load_state(args.work_dir)
     items: List[Dict[str, Any]] = doc.setdefault("switch_items", [])
-    proj = args.project_root or (args.work_dir / "source")
+    proj = args.project_root or default_project_root(args.work_dir)
     action = args.action
 
     if action == "plan":
@@ -1803,7 +1812,7 @@ def evaluate_gate(
     if pending_accels:
         failures.append(f"Unresolved missing_arm64_accel_files ({len(pending_accels)}): {', '.join(pending_accels)}")
 
-    proj = project_root or (work_dir / "source")
+    proj = project_root or default_project_root(work_dir)
     if proj.is_dir():
         for a in accels:
             if a.get("status") != "done" or not a.get("path"):
@@ -2674,7 +2683,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
 def cmd_render(args: argparse.Namespace) -> int:
     """阶段 6：生成交付报告（可重复执行，幂等）。"""
     doc = load_state(args.work_dir)
-    proj = args.project_root or (args.work_dir / "source")
+    proj = args.project_root or default_project_root(args.work_dir)
     if (doc.get("phases", {}).get(DELIVERY_PHASE) or {}).get("end") and not getattr(args, "allow_late_render", False):
         raise ValueError(
             f"阶段 {DELIVERY_PHASE} 已闭合；报告必须在闭合前生成。确需补渲染时传 --allow-late-render（会记入 delivery.late_render）"

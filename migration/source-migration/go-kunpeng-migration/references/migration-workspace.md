@@ -1,6 +1,6 @@
 # 原始源码隔离与补丁交付
 
-全部 6 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在工作副本 `PROJECT_ROOT="$WORK_DIR/source"` 内执行。将该约束传给任何委托工具（如独立 C/C++ 委托）。
+全部 6 个阶段始终把 `SOURCE_ROOT` 当作只读输入。依赖切换、扫描、适配、编译、测试和修复均在工作副本 `PROJECT_ROOT="$WORK_DIR/source/$(basename "$SOURCE_ROOT")"` 内执行（副本保留源码目录名，`PROJECT_ROOT` 的目录名即真实项目名）。将该约束传给任何委托工具（如独立 C/C++ 委托）。
 
 ## 初始化与续跑
 
@@ -9,7 +9,7 @@
 ```bash
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" init \
   --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
-export PROJECT_ROOT="$WORK_DIR/source"
+export PROJECT_ROOT="$WORK_DIR/source/$(basename "$SOURCE_ROOT")"
 mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}
 ```
 
@@ -37,7 +37,7 @@ mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}
 
 ## 包级检查点
 
-阶段 4 由单 Agent 直接在 `PROJECT_ROOT="$WORK_DIR/source"` 内按包串行推进，每完成一包在副本内做一次本地 git commit 作为回退检查点。ABBA 候选树由 `plan9_verify_entries.py scaffold` 建在 `$WORK_DIR/build/verify/abba/<pkg_slug>/trees/` 并保持只读。
+阶段 4 由单 Agent 直接在 `PROJECT_ROOT="$WORK_DIR/source/<源码目录名>"` 内按包串行推进，每完成一包在副本内做一次本地 git commit 作为回退检查点。ABBA 候选树由 `plan9_verify_entries.py scaffold` 建在 `$WORK_DIR/build/verify/abba/<pkg_slug>/trees/` 并保持只读。
 
 ## 校验与导出（阶段 6）
 

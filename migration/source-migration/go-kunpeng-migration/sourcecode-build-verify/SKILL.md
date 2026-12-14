@@ -9,7 +9,7 @@ metadata:
 
 # 阶段 5：全仓回归与验收
 
-所有构建均在工作副本 `PROJECT_ROOT="$WORK_DIR/source"` 内执行，工作缓存隔离于 `GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"`。
+所有构建均在工作副本 `PROJECT_ROOT="$WORK_DIR/source/<源码目录名>"` 内执行，工作缓存隔离于 `GOCACHE="$WORK_DIR/build/gocache" GOMODCACHE="$WORK_DIR/build/gomodcache"`。
 
 ## 1. 全仓双架构回归与门禁放行（阶段 5 仅执行 1 次）
 

@@ -12,7 +12,7 @@ metadata:
 ## 基本原则
 
 1. 双架构兼容与补丁隔离：通过 `//go:build` + `// +build`（兼容 Go 1.16+）或构建配置隔离修改，不破坏 `amd64`；严禁混入无关 Go 语法糖重构（如 `min()`/`for range N`）。
-2. 原始源码只读，补丁交付：全程不得修改 `SOURCE_ROOT`，在 `WORK_DIR/source` 工作副本内修改验证，收尾导出 `$WORK_DIR/reports/migration.patch`（见 [migration-workspace.md](references/migration-workspace.md)）。
+2. 原始源码只读，补丁交付：全程不得修改 `SOURCE_ROOT`，在 `WORK_DIR/source/<源码目录名>` 工作副本内修改验证，收尾导出 `$WORK_DIR/reports/migration.patch`（见 [migration-workspace.md](references/migration-workspace.md)）。
 3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` `.s` 必须产出并验证 `*_arm64.s`，严禁降级为 `lightweight`，或将可迁移 `.s` 标为 `pure-go-fallback`、`pure-go-verified`、`na`。Sonic Native 作用域文件不在此列，其 arm64 产物按 [native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) 由 `asm2arm_tool` 从 C 源码生成。
 4. 阶段 1 自动补齐工具、阶段 2 只读：阶段 1 探测后由 `tool_installer.py` 自动安装缺失或版本不符的工具并登记到机器级登记表；阶段 2 只做静态分析，严禁试编译、运行探针、下载依赖或改动工作副本；需用户决策的项汇总到阶段 3 一次问清，确认后再切换依赖。
 5. 单层快速验证：阶段 4 按算子库推荐直出单档位 `*_arm64.s`，每包完成修改后仅运行 1 次 `pkg --stage quick`（编译与 `.abi0` 符号校验）；阶段 5 运行 1 次全仓 `repo` 与轻量 `quick-verify` ABBA 验收。严禁对负向标签叠加 `-race`。
@@ -33,7 +33,7 @@ SOURCE_ROOT=<原始项目绝对路径>
 TASKS_ROOT=/opt/kunpeng-migration/source_migration/go-kunpeng-migration/tasks
 TASK_ID="$(basename $SOURCE_ROOT)-$(date +%Y%m%d-%H%M%S)"   # 同名目录已存在时追加 -2、-3
 WORK_DIR="$TASKS_ROOT/$TASK_ID"
-PROJECT_ROOT="$WORK_DIR/source"
+PROJECT_ROOT="$WORK_DIR/source/$(basename "$SOURCE_ROOT")"   # 副本保留源码目录名，PROJECT_ROOT 即真实项目名
 python3 -B "$SKILL_DIR/scripts/migration_workspace.py" init --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
 python3 -B "$SKILL_DIR/scripts/state_manager.py" init --work-dir "$WORK_DIR" --source-root "$SOURCE_ROOT" --task-id "$TASK_ID"
 mkdir -p "$WORK_DIR"/{downloads,build,logs,scan}   # init 只建 reports，其余目录需手工创建

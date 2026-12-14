@@ -236,6 +236,7 @@ def git(project, *args, index=None):
 def initialize(source, project, record):
     if project.exists() or record.exists():
         raise ValueError("An isolated source copy already exists. Resume it or use a new work directory.")
+    project.parent.mkdir(parents=True, exist_ok=True)
     tracked_paths = list_git_tracked_relpaths(source)
     snapshot_mode = "git-tracked" if tracked_paths is not None else "directory-walk"
     baseline = source_snapshot(source, snapshot_mode=snapshot_mode, tracked_paths=tracked_paths)
@@ -257,7 +258,7 @@ def initialize(source, project, record):
         git(copy, "-c", "user.name=Migration baseline", "-c", "user.email=migration@local",
             "commit", "--quiet", "--allow-empty", "-m", "Migration input snapshot")
         head = git(copy, "rev-parse", "HEAD").decode().strip()
-        data = dict(source=str(source), snapshot_mode=snapshot_mode, entries=baseline, head=head)
+        data = dict(source=str(source), project=str(project), snapshot_mode=snapshot_mode, entries=baseline, head=head)
         temporary_record = Path(temp) / record.name
         temporary_record.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
         copy.rename(project)
@@ -422,8 +423,14 @@ def main():
         source, work = args.source.resolve(strict=True), args.work_dir.resolve()
         if not source.is_dir() or source.is_relative_to(work) or work.is_relative_to(source):
             raise ValueError("The original source and work directory must be separate")
-        project, reports = work / "source", work / "reports"
+        reports = work / "reports"
         record = reports / "source_baseline.json"
+        # 副本放在 $WORK_DIR/source/<源码目录名>，PROJECT_ROOT 由此保留真实项目名（与 CPP Skill 一致）
+        project = work / "source" / source.name
+        data = {}
+        if args.action != "init":
+            data = json.loads(record.read_text(encoding="utf-8"))
+            project = Path(data.get("project") or (work / "source"))  # 旧工作目录的副本直接放在 $WORK_DIR/source
         if any(p.is_symlink() for p in (project, reports, record)):
             raise ValueError("The source copy and baseline report paths must not be symbolic links")
         if args.action == "init":
@@ -432,7 +439,6 @@ def main():
             print(project)
             return
 
-        data = json.loads(record.read_text(encoding="utf-8"))
         if source != Path(data["source"]):
             raise ValueError("This work directory belongs to a different original source")
         require_unchanged(source, data["entries"], snapshot_mode=data.get("snapshot_mode"))

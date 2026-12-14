@@ -9,7 +9,7 @@ metadata:
 
 # 阶段 4：源码适配与按包优化
 
-所有修改均在工作副本 `PROJECT_ROOT="$WORK_DIR/source"` 中执行，`SOURCE_ROOT` 全程只读，且必须保持 `amd64` / `arm64` 双架构兼容。
+所有修改均在工作副本 `PROJECT_ROOT="$WORK_DIR/source/<源码目录名>"` 中执行，`SOURCE_ROOT` 全程只读，且必须保持 `amd64` / `arm64` 双架构兼容。
 
 ## 1. 条件执行 AI Migration Tool 扫描（含 CGO / C / C++ 与 Sonic Native 生成链 C 源）
 

@@ -1777,7 +1777,7 @@ def _testdata_refs(txt: str) -> List[str]:
 def scan_tests(project_root: Path, testdata_dirs: Optional[List[Path]] = None) -> Dict[str, Any]:
     """Inventory `*_test.go` cases and check that the testdata they reference is present.
 
-    工作副本只复制受版本控制文件，被忽略或需运行时下载的 testdata 不会进 `$WORK_DIR/source`：
+    工作副本只复制受版本控制文件，被忽略或需运行时下载的 testdata 不会进 `$WORK_DIR/source/<源码目录名>`：
     引用它的用例会 SKIP（门禁仍算通过），尝试下载的用例在离线环境会阻塞到 `go test -timeout`，
     表现为所有变体在同一用例超时。`testdata_dirs` 是用户指定的额外查找位置。
     """
