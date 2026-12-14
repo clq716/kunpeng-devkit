@@ -17,6 +17,7 @@ type asmSymbol struct {
 	Offset  int64  `json:"offset,omitempty"`
 }
 
+// symbolFacts 将 gasm-sdk 的符号 AST 节点转换为可序列化的汇编符号元数据。
 func symbolFacts(s *ast.Symbol) asmSymbol {
 	return asmSymbol{Name: s.Name, Package: s.Pkg, ABI: s.ABI, Pseudo: s.Pseudo, Static: s.Static, Offset: s.Offset}
 }
@@ -38,8 +39,7 @@ type asmOperand struct {
 	Class    string     `json:"register_class,omitempty"`
 }
 
-// Go's x86 assembler names its low byte registers differently from the SDK
-// and accepts X16..X31 and Y16..Y31 in EVEX forms.
+// goRegister 识别目标架构寄存器及其类别，并补充 Go x86 汇编特有的低字节名与 EVEX X16..31/Y16..31 寄存器。
 func goRegister(raw, target string) (name, class string) {
 	if reg, ok := arch.ForArch(arch.Arch(target)).Register(raw); ok {
 		return strings.ToUpper(reg.Name), reg.Class.String()
@@ -60,6 +60,7 @@ func goRegister(raw, target string) (name, class string) {
 	return "", ""
 }
 
+// operandFacts 将 gasm-sdk 操作数节点分类为立即数、寄存器、内存、符号、寄存器区间或不透明项。
 func operandFacts(o *ast.Operand, target string) asmOperand {
 	a := o.Addr
 	v := asmOperand{Raw: o.Raw, Base: a.Base, Index: a.Index, Scale: a.Scale, Offset: a.Offset, Shift: a.Shift}

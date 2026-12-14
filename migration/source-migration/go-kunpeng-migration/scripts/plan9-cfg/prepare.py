@@ -1,8 +1,7 @@
-"""Build the pinned CFG analyzer independently of the migration project.
+"""独立构建锁版本的 Plan 9 CFG/CPG Go 提取器二进制，与目标迁移项目完全隔离。
 
-Offline mode: the bundled ``vendor/`` tree supplies gasm-sdk (no module proxy
-needed) and ``--build-go`` can point at a pre-downloaded Go >= 1.23 toolchain
-(see environment-prepare/references/offline-dependencies.md), making the build fully offline.
+离线模式下直接使用随 Skill 打包的 `vendor/` 目录（`gasm-sdk`）并由 `--build-go` 或登记表
+提供 Go >= 1.23 工具链，全程不访问外网、不污染项目目录。
 """
 
 import argparse
@@ -11,30 +10,34 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
-import subprocess
 import sys
 import tempfile
 import time
 
+_SCRIPTS_DIR = Path(__file__).resolve().parents[1]
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from script_common import run_process_group  # noqa: E402
 
 MIN_GO_VERSION = "go1.23.0"
 GO_VERSION = "go1.23"
-# Generous enough for first-time fallback builds; with bundled vendor/ and a host
-# Go >= 1.22, prepare completes fully offline in a few seconds.
+# 首次构建宽裕超时；带 vendor/ 与宿主机 Go >= 1.23 时通常数秒内离线完成。
 BUILD_TIMEOUT = 900
 MODULE_FILES = ("go.mod", "go.sum", "main.go", "syntax.go", "hosts.go")
 
 
 class PreparationError(ValueError):
-    pass
+    """准备或编译 `plan9-cfg` 辅助二进制失败时抛出。"""
 
 
 def overlaps(first, second):
+    """判断两个路径是否相等或存在父子包含关系，用于防止输出与项目目录重叠。"""
     return first == second or first in second.parents or second in first.parents
 
 
 def output_directory(parent, name):
+    """确保 `parent/name` 为普通目录而非符号链接，不存在时自动创建。"""
     directory = parent / name
     if directory.is_symlink():
         raise PreparationError(f"Output directory must not be a symlink: {directory}")
@@ -43,14 +46,14 @@ def output_directory(parent, name):
 
 
 def build_environment(project, build_dir, temporary, goproxy="off", gosumdb="off"):
-    # Go may write to both module and build caches even when using -mod=readonly.
+    """构造隔离的 Go 构建环境：清洗宿主 `GO*` 变量、排除项目内 PATH 并隔离缓存与临时目录。"""
     cache = output_directory(build_dir, "cache")
     gopath = output_directory(cache, "gopath")
     module_cache = output_directory(cache, "modules")
     build_cache = output_directory(cache, "build")
     if goproxy == "off" and gosumdb != "off":
         raise PreparationError("Set an authorized GOPROXY before enabling an online checksum database")
-    # Disallow launchers and version-specific Go binaries from the target source tree.
+    # 拒绝从待迁移源码树中解析 Go 启动器或版本封装脚本。
     path_entries = []
     for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
         directory = Path(entry)
@@ -82,48 +85,36 @@ def build_environment(project, build_dir, temporary, goproxy="off", gosumdb="off
 
 
 def run_go(executable, args, cwd, environment, deadline):
+    """在截止时间预算内以独立进程组运行 `go` 子命令；超时强杀整组并按宽限期回收管道。"""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise PreparationError(f"CFG helper preparation exceeded {BUILD_TIMEOUT} seconds")
-    with subprocess.Popen(
-        [str(executable), *args], cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-        text=True, encoding="utf-8", errors="replace",
-    ) as process:
-        try:
-            stdout, stderr = process.communicate(timeout=remaining)
-        except subprocess.TimeoutExpired as error:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.communicate()
-            raise PreparationError(
-                f"CFG helper preparation exceeded {BUILD_TIMEOUT} seconds during go {args[0]}"
-            ) from error
-    if process.returncode != 0:
+    rc, stdout, stderr, timed_out = run_process_group(
+        [str(executable), *args],
+        cwd=cwd,
+        env=environment,
+        timeout=remaining,
+        merge_stderr=False,
+    )
+    if timed_out:
+        raise PreparationError(
+            f"CFG helper preparation exceeded {BUILD_TIMEOUT} seconds during go {args[0]}"
+        )
+    if rc != 0:
         details = (stderr.strip() or stdout.strip())[-1400:]
-        reason = f"go {args[0]} failed (exit {process.returncode})"
+        reason = f"go {args[0]} failed (exit {rc})"
         raise PreparationError(f"{reason}: {details}" if details else reason)
     return stdout
 
 
 def version_key(version_string):
-    # "go1.26.10" -> (1, 26, 10); tolerate suffixes like "go1.27rc1" by best effort.
+    """提取版本串前 3 段数字用于比较（如 `go1.26.10` / `go1.27rc1`）；不足 3 段返回 `(0, 0, 0)`。"""
     digits = re.findall(r"\d+", version_string)
     return tuple(int(part) for part in digits[:3]) if len(digits) >= 3 else (0, 0, 0)
 
 
 def resolve_launcher(build_go, work_dir, sanitized_path):
-    """Pick the Go launcher: `--build-go`, then registry / preflight.json, then the sanitized PATH.
-
-    阶段 1 installs Go >= 1.23 under /opt/kunpeng-migration/tools and registers it as `go_cpg`. Taking
-    only the PATH `go` made 阶段 4 fail on hosts whose PATH Go is older than the pinned toolchain.
-    Returns `(launcher_path, source)`.
-    """
-    scripts_dir = Path(__file__).resolve().parent.parent
-    if str(scripts_dir) not in sys.path:
-        sys.path.insert(0, str(scripts_dir))
+    """按 `--build-go > 登记表 / preflight.json > 清洗后的 PATH` 解析 Go 启动器，返回 `(路径, 来源)`。"""
     try:
         from go_toolchain import GoToolchainError, resolve_go
     except ImportError:
@@ -149,6 +140,7 @@ def resolve_launcher(build_go, work_dir, sanitized_path):
 
 
 def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", force=False):
+    """校验目录隔离性，命中最新缓存时直接复用，否则在临时目录中离线编译并原子发布 `plan9-cfg`。"""
     if not project_root.is_absolute() or not work_dir.is_absolute():
         raise PreparationError("--project-root and --work-dir must be absolute paths")
     if work_dir.is_symlink():
@@ -183,16 +175,13 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
         if project == launcher or project in launcher.parents:
             raise PreparationError("The Go launcher must be outside the migration project")
 
-        # Fail fast with actionable guidance when the launcher is older than the
-        # pinned toolchain: Go refuses toolchain downloads under GOSUMDB=off
-        # ("verifying module: checksum database disabled") and under GOPROXY=off.
+        # 离线构建时先快速校验 Go 版本，避免在 GOPROXY/GOSUMDB 关闭时触发隐晦报错。
         launcher_environment = dict(environment)
         launcher_environment["GOTOOLCHAIN"] = "local"
         launcher_version_str = run_go(
             launcher, ["version"], temporary, launcher_environment, deadline,
         ).strip()
-        launcher_version = version_key(launcher_version_str)
-        if launcher_version < version_key(MIN_GO_VERSION):
+        if version_key(launcher_version_str) < version_key(MIN_GO_VERSION):
             raise PreparationError(
                 f"Go launcher {launcher} ({launcher_version_str}) is older than {MIN_GO_VERSION}; "
                 "pass --build-go pointing at any installed Go >= 1.23 binary"
@@ -237,6 +226,7 @@ def prepare(project_root, work_dir, build_go, goproxy="off", gosumdb="off", forc
 
 
 def main():
+    """命令行入口：构建或复用 `plan9-cfg` 二进制并输出 JSON 状态。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)

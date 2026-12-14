@@ -1,0 +1,353 @@
+"""Go 鲲鹏迁移脚本共享基础工具库（纯标准库，无命令行入口，Python 3.9+）。
+
+集中维护多个脚本复用的确定性基础能力：JSON 容错读写、原子落盘、时间戳与 slug、
+文件哈希、Go 版本与构建标签头注释解析、SVE VL 选择解析、可执行文件查找、
+进程组超时控制与 Clang 向量化诊断解析。
+"""
+
+from __future__ import annotations
+
+import contextlib
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+
+# ponytail: 逃出进程组的孙进程最多再等 KILL_GRACE_SEC，其输出被丢弃；需要完整输出时改为写临时文件再读回。
+KILL_GRACE_SEC = 5
+
+ROUTE_TOOLS_DEFAULT = (
+    Path(__file__).resolve().parent.parent / "environment-prepare" / "assets" / "route-tools.json"
+)
+
+_GO_SEMVER_RE = re.compile(r"(?:go)?(\d+)\.(\d+)(?:\.(\d+))?")
+_BUILD_TAG_RE = re.compile(r"^//(?:go:build|\s*\+build)\s+")
+_LEGACY_BUILD_TAG_RE = re.compile(r"^//\s*\+build\s+")
+_TEXT_SYM_RE = re.compile(r"(?m)^\s*TEXT\s+([^\s(]+)")
+_VEC_REMARK_RE = re.compile(
+    r"^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+):\s*remark:\s*(?P<msg>.+?)\s*"
+    r"\[-Rpass(?P<kind>|-missed|-analysis)=loop-vectorize\]\s*$"
+)
+
+
+def now_iso() -> str:
+    """返回本地时间字符串（YYYY-MM-DD HH:MM:SS），用于状态文件与报告记录。"""
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def slugify(text: str, fallback: str = "root", lower: bool = False) -> str:
+    """将任意路径或标识规整为仅含字母数字与下划线的安全短标识。"""
+    cleaned = re.sub(r"[^A-Za-z0-9]+", "_", text or "").strip("_")
+    if lower:
+        cleaned = cleaned.lower()
+    return cleaned or fallback
+
+
+def hash_file_sha256(path: Path) -> str:
+    """分块计算文件内容的 SHA-256 十六进制摘要，避免大文件一次性占满内存。"""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_json_dict(path: Optional[Path]) -> Dict[str, Any]:
+    """容错读取 JSON 对象文件；路径缺失、不可读、损坏或顶层非 dict 时返回空字典。"""
+    if path is None:
+        return {}
+    p = Path(path)
+    if not p.is_file():
+        return {}
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def load_route_tools(path: Optional[Path] = None) -> Dict[str, Any]:
+    """读取路线到工具映射清单 route-tools.json；缺失或损坏时返回空字典。"""
+    return load_json_dict(path or ROUTE_TOOLS_DEFAULT)
+
+
+def atomic_write_text(path: Path, text: str, tmp_name: Optional[str] = None) -> None:
+    """先写入同目录临时文件再原子替换目标文件，失败时清理临时文件避免截断原内容。"""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(tmp_name or f".{target.name}.tmp-{os.getpid()}")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(target)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def atomic_write_json(
+    path: Path,
+    doc: Any,
+    tmp_name: Optional[str] = None,
+    indent: int = 2,
+) -> None:
+    """将对象格式化为 UTF-8 JSON 后原子落盘。"""
+    payload = json.dumps(doc, ensure_ascii=False, indent=indent) + "\n"
+    atomic_write_text(path, payload, tmp_name=tmp_name)
+
+
+def parse_go_semver(text: str) -> Optional[Tuple[int, int, int]]:
+    """从 Go 版本字符串（如 go1.23.12、1.23 或 go version 输出）提取三段版本号。"""
+    m = _GO_SEMVER_RE.search(text or "")
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+
+def parse_go_ver_pair(text: str) -> Optional[Tuple[int, int]]:
+    """从 Go 版本字符串提取 (major, minor) 二元组。"""
+    sv = parse_go_semver(text)
+    return (sv[0], sv[1]) if sv else None
+
+
+def required_go_version(project_or_build: Dict[str, Any]) -> str:
+    """推导项目要求的最低 Go 版本：优先根 go.mod，否则取全部 go_mods 中的最高版本。"""
+    if not isinstance(project_or_build, dict):
+        return ""
+    build_sys = project_or_build.get("build_system") if "build_system" in project_or_build else project_or_build
+    build_sys = build_sys if isinstance(build_sys, dict) else {}
+    gomod = build_sys.get("go_mod") or {}
+    req = str(gomod.get("toolchain") or gomod.get("go_version") or "")
+    if req:
+        return req
+    best_pair: Optional[Tuple[int, int]] = None
+    for md in build_sys.get("go_mods") or []:
+        gv = str(md.get("go_version") or "")
+        pair = parse_go_ver_pair(gv)
+        if pair and (best_pair is None or pair > best_pair):
+            best_pair, req = pair, gv
+    return req
+
+
+def parse_sve_vl_choice(choice: str) -> Tuple[Optional[int], bool]:
+    """解析用户在阶段 3 选择的 SVE VL 决策项，返回 (字节长度或 None, 是否仅用 NEON)。"""
+    s = (choice or "").strip().lower()
+    if not s:
+        return None, False
+    if s == "neon_only":
+        return None, True
+    m = re.fullmatch(r"(?:vl_)?(\d+)(?:b)?", s)
+    if m:
+        val = int(m.group(1))
+        if 16 <= val <= 256 and (val % 16) == 0:
+            return val, False
+    return None, False
+
+
+def scan_header_comments(text: str) -> Tuple[List[str], List[str]]:
+    """扫描文件顶部在首个代码行之前的全部注释/空行及构建约束行。
+
+    返回 (全部头部注释与空行列表, 块注释外的 `//go:build` / `// +build` 约束行列表)。
+    """
+    head_lines: List[str] = []
+    tag_lines: List[str] = []
+    in_block = False
+    for raw in text.splitlines():
+        s = raw.strip()
+        if in_block:
+            in_block = "*/" not in s
+            head_lines.append(raw)
+            continue
+        if s.startswith("/*"):
+            in_block = "*/" not in s
+            head_lines.append(raw)
+            continue
+        if not s:
+            head_lines.append(raw)
+            continue
+        if s.startswith("//"):
+            head_lines.append(raw)
+            if _BUILD_TAG_RE.match(s):
+                tag_lines.append(s)
+            continue
+        break
+    # ponytail: 只按行识别块注释起止，约束与 `/*` 或 `*/` 同行时不收集（升级：按 token 解析注释）。
+    return head_lines, tag_lines
+
+
+def extract_build_tags(text: str) -> List[str]:
+    """提取文件顶部的 `//go:build` 与 `// +build` 约束行，跳过长许可头与块注释。"""
+    _, tag_lines = scan_header_comments(text)
+    return tag_lines
+
+
+def inspect_asm_header(text: str) -> Dict[str, Any]:
+    """解析 Plan 9 汇编文件的头部生成器标记、双构建标签合规性与导出 TEXT 符号列表。"""
+    head_lines, tag_lines = scan_header_comments(text)
+    head_l = "\n".join(head_lines).lower()
+    c2plan9_gen = ("code generated by c2plan9" in head_l) or ("c2plan9.py" in head_l)
+    asm2arm_gen = ("code generated by asm2arm" in head_l) or ("asm2arm_tool" in head_l)
+    avo_gen = (
+        ("code generated by command: go run" in head_l or "generated by avo" in head_l)
+        and not asm2arm_gen
+        and not c2plan9_gen
+    )
+    has_go_build = any(t.startswith("//go:build") for t in tag_lines)
+    has_legacy_build = any(_LEGACY_BUILD_TAG_RE.match(t) for t in tag_lines)
+    syms: List[str] = []
+    for raw in _TEXT_SYM_RE.findall(text):
+        clean = raw.split("·")[-1].strip()
+        if clean and clean not in syms:
+            syms.append(clean)
+    return {
+        "c2plan9_generated": c2plan9_gen,
+        "asm2arm_generated": asm2arm_gen,
+        "avo_generated": avo_gen,
+        "dual_tags_ok": has_go_build and has_legacy_build,
+        "has_text_symbol": bool(syms),
+        "text_symbols": syms,
+        "head_lines": head_lines,
+        "tag_lines": tag_lines,
+    }
+
+
+def to_legacy_build_tags(build_tags: str) -> str:
+    """将 Go 1.17+ 的 `//go:build` 布尔表达式转换为兼容 Go 1.16 的 `// +build` 写法。"""
+    s = " ".join((build_tags or "").strip().split())
+    return s.replace(" && ", ",").replace(" || ", " ")
+
+
+def pick_executable(
+    candidates: Iterable[Optional[str]],
+    which: Optional[Callable[[str], Optional[str]]] = None,
+    expanduser: bool = False,
+    resolve: bool = False,
+) -> Optional[str]:
+    """按候选顺序返回首个可执行路径；含 `/` 的按文件路径校验，裸名经 PATH 查找。"""
+    lookup = which if which is not None else shutil.which
+    for cand in candidates:
+        if not cand or not isinstance(cand, str):
+            continue
+        item = os.path.expanduser(cand) if expanduser else cand
+        if "/" in item:
+            if os.path.isfile(item) and os.access(item, os.X_OK):
+                return str(Path(item).resolve()) if resolve else item
+        else:
+            found = lookup(item)
+            if found:
+                return str(Path(found).resolve()) if resolve else found
+    return None
+
+
+def _decode_stream(data: Union[str, bytes, None]) -> str:
+    """将子进程输出统一转为字符串，兼容超时异常中可能携带的 bytes。"""
+    if data is None:
+        return ""
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return data
+
+
+def run_process_group(
+    cmd: Any,
+    *,
+    cwd: Optional[Path] = None,
+    env: Optional[Dict[str, str]] = None,
+    timeout: float = 120,
+    shell: bool = False,
+    merge_stderr: bool = True,
+    kill_grace: float = KILL_GRACE_SEC,
+) -> Tuple[int, str, str, bool]:
+    """在独立进程组中执行命令；超时时强杀整组并按宽限期回收管道，防止孙进程挂死。"""
+    timed_out = False
+    stderr_target = subprocess.STDOUT if merge_stderr else subprocess.PIPE
+    with subprocess.Popen(
+        cmd,
+        shell=shell,
+        cwd=str(cwd) if cwd is not None else None,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=stderr_target,
+        start_new_session=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    ) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            try:
+                out, err = proc.communicate(timeout=kill_grace)
+            except subprocess.TimeoutExpired as exc:
+                out, err = exc.output, exc.stderr
+            rc = -9
+    return rc, _decode_stream(out), _decode_stream(err), timed_out
+
+
+def classify_vec_reason(msg: str) -> Tuple[str, str]:
+    """将 Clang loop-vectorize 未向量化说明归类为原因标签与优化提示。"""
+    ml = (msg or "").lower()
+    if any(k in ml for k in ("array bounds", "dependent memory", "alias", "overlap", "pointer")):
+        return "pointer-alias", "add __restrict__ pointers or hoist bounds checks outside the loop"
+    if any(k in ml for k in ("dependent", "reorder", "carried", "reduction", "unsafe")):
+        return "loop-carried-dep", "decouple loop-carried dependency or use explicit NEON/SVE intrinsics"
+    if any(k in ml for k in ("control flow", "multiple exits", "switch", "not understood")):
+        return "control-flow", "split early-exit tail or flatten conditional into branchless compare"
+    if any(k in ml for k in ("cost", "beneficial", "width")):
+        return "cost-model", "unroll, widen element accumulators, or rewrite with explicit NEON/SVE"
+    return "other", "inspect loop structure or apply parameterized SIMD template/building-block"
+
+
+def parse_clang_vec_remarks(diag_text: str, with_reason: bool = False) -> List[Dict[str, Any]]:
+    """解析 Clang `-Rpass*=loop-vectorize` 诊断输出，按源码文件与行号去重汇总状态。"""
+    by_loc: Dict[Tuple[str, int], Dict[str, Any]] = {}
+    ordered_keys: List[Tuple[str, int]] = []
+    for raw in (diag_text or "").splitlines():
+        m = _VEC_REMARK_RE.match(raw.strip())
+        if not m:
+            continue
+        loc = (m.group("file"), int(m.group("line")))
+        kind = m.group("kind") or ""
+        msg = m.group("msg").strip()
+        if loc not in by_loc:
+            rec: Dict[str, Any] = {
+                "file": Path(loc[0]).name,
+                "line": loc[1],
+                "status": "vectorized" if kind == "" else "missed",
+                "message": msg,
+            }
+            if with_reason:
+                rec["reason_tag"] = "ok" if kind == "" else "other"
+                rec["hint"] = ""
+            by_loc[loc] = rec
+            ordered_keys.append(loc)
+        rec = by_loc[loc]
+        if kind == "":
+            rec["status"] = "vectorized"
+            rec["message"] = msg
+            if with_reason:
+                rec["reason_tag"] = "ok"
+                rec["hint"] = ""
+        elif kind == "-missed":
+            rec["status"] = "missed"
+            if rec["message"] == "loop not vectorized" or not rec.get("analysis"):
+                rec["message"] = msg
+        elif kind == "-analysis":
+            rec["status"] = "missed"
+            rec["analysis"] = msg
+            rec["message"] = msg
+        if with_reason and rec["status"] == "missed":
+            tag, hint = classify_vec_reason(rec.get("analysis") or rec["message"])
+            rec["reason_tag"] = tag
+            rec["hint"] = hint
+    return [by_loc[k] for k in ordered_keys]

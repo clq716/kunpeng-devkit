@@ -1,35 +1,33 @@
 #!/usr/bin/env python3
-"""Dual-build differential gate: asm-enabled build vs pure-Go fallback build.
+"""双构建语义与质量差分门禁：对比汇编启用构建与纯 Go 回退构建。
 
-Runs the same command twice in the project tree, once with the candidate build
-tags and once with the baseline (negative) tags, then compares:
+在目标工程内分别用候选构建标签和纯 Go 基线标签执行同一条命令，检查：
+- 双方退出码均为 0（功能与往返语义正确）；
+- 通过 `--metric NAME=REGEX` 提取的质量指标未退化超过 `--max-regression-pct`；
+- 可选通过 `--require-identical` 要求规范化输出逐字节一致（默认关闭，允许更快的内核产出不同但等价的码流）。
 
-* exit codes: both runs must succeed (round-trip / functional correctness);
-* quality metrics extracted from the output with `--metric NAME=REGEX`
-  (compressed size, ratio, throughput ...): the candidate must not regress
-  beyond `--max-regression-pct`;
-* optionally the whole normalized output must be identical
-  (`--require-identical`, off by default because a faster kernel is allowed to
-  produce a different but valid stream).
-
-Stdlib only, non-interactive, Python 3.9+. Exit codes: 0 pass, 2 gate failure,
-1 usage or environment error.
+纯标准库、非交互、Python 3.9+。退出码：0 通过，2 门禁不通过，1 参数或环境错误。
 """
+
 from __future__ import annotations
 
 import argparse
-import contextlib
-from datetime import datetime
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
+
+sys.dont_write_bytecode = True
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from script_common import now_iso, run_process_group  # noqa: E402
 
 SCHEMA_VERSION = 1
 DEFAULT_BASELINE_TAGS = "noasmtest"
@@ -37,12 +35,16 @@ DEFAULT_MAX_REGRESSION_PCT = 0.5
 DEFAULT_TIMEOUT_S = 1800
 AGGREGATORS = ("sum", "mean", "first", "last")
 
+_GOFLAGS_TOKEN_RE = re.compile(r"[^\s'\"]+(?:'[^']*'|\"[^\"]*\")*|'[^']*'|\"[^\"]*\"")
+
 
 def _now_iso() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    """返回本地时间戳字符串，复用公共实现。"""
+    return now_iso()
 
 
 def _resolve_go(explicit: Optional[str]) -> str:
+    """解析用于差分执行的 Go 可执行文件路径，找不到时抛出 ValueError。"""
     cand = explicit or "go"
     resolved = shutil.which(cand)
     if not resolved:
@@ -51,6 +53,7 @@ def _resolve_go(explicit: Optional[str]) -> str:
 
 
 def _go_version(go_bin: str) -> str:
+    """探测 `go version` 输出用于写入差分回执，失败时带上错误片段抛 ValueError。"""
     try:
         out = subprocess.run([go_bin, "version"], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -61,6 +64,7 @@ def _go_version(go_bin: str) -> str:
 
 
 def _parse_metric(raw: str) -> Tuple[str, "re.Pattern[str]"]:
+    """解析 `NAME=REGEX` 指标规格，要求正则合法且至少包含一个捕获组。"""
     if "=" not in raw:
         raise ValueError(f"--metric expects NAME=REGEX, got {raw!r}")
     name, pattern = raw.split("=", 1)
@@ -77,6 +81,7 @@ def _parse_metric(raw: str) -> Tuple[str, "re.Pattern[str]"]:
 
 
 def _aggregate(values: List[float], how: str) -> Optional[float]:
+    """按 sum / mean / first / last 方式聚合同一指标的多次命中数值。"""
     if not values:
         return None
     if how == "sum":
@@ -89,6 +94,7 @@ def _aggregate(values: List[float], how: str) -> Optional[float]:
 
 
 def _extract(text: str, pattern: "re.Pattern[str]") -> List[float]:
+    """从命令输出中提取正则命中的浮点指标序列（优先使用命名捕获组 `value`）。"""
     values: List[float] = []
     for m in pattern.finditer(text):
         raw = m.group("value") if "value" in (pattern.groupindex or {}) else m.group(1)
@@ -102,19 +108,15 @@ def _extract(text: str, pattern: "re.Pattern[str]") -> List[float]:
 
 
 def _normalize(text: str) -> str:
+    """剔除空白行和行尾空白，用于 `--require-identical` 的规范化输出比对。"""
     lines = [ln.rstrip() for ln in text.splitlines()]
     return "\n".join(ln for ln in lines if ln.strip())
 
 
-_GOFLAGS_TOKEN_RE = re.compile(r"[^\s'\"]+(?:'[^']*'|\"[^\"]*\")*|'[^']*'|\"[^\"]*\"")
-
-
 def _build_goflags(existing: str, tags: str) -> str:
-    """Drop every -tags/--tags form from GOFLAGS and append this run's own -tags.
+    """移除既有 GOFLAGS 中的全部 `-tags/--tags` 选项并按需追加本轮 `-tags=<tags>`。
 
-    Tokens are kept verbatim (quotes included) so unrelated flags such as
-    `-ldflags='-s -w'` survive; the value token of `-tags old` is dropped with it.
-
+    保留引号及其他无关参数（如 `-ldflags='-s -w'`）。
     ponytail: 未闭合引号退化为按空白切分；这种 GOFLAGS go 自身也解析不了，不为其加状态机。
     """
     kept: List[str] = []
@@ -142,31 +144,21 @@ def _run_once(
     timeout_s: int,
     log_path: Optional[Path],
 ) -> Dict[str, Any]:
+    """在指定构建标签下执行一次差分命令，超时时强杀整组并按宽限期回收管道。"""
     env = dict(os.environ)
     env["GOFLAGS"] = _build_goflags(env.get("GOFLAGS") or "", tags)
     env["GO"] = go_bin
     started = time.time()
-    timed_out = False
-    with subprocess.Popen(
+    rc, out, err, timed_out = run_process_group(
         cmd,
-        shell=True,
-        cwd=str(project_root),
+        cwd=project_root,
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-        text=True,
-    ) as proc:
-        try:
-            out, err = proc.communicate(timeout=timeout_s)
-            rc = proc.returncode
-        except subprocess.TimeoutExpired:
-            # shell=True only wraps the command: kill the whole process group.
-            timed_out = True
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            out, err = proc.communicate()
-            rc = 124
+        timeout=timeout_s,
+        shell=True,
+        merge_stderr=False,
+    )
+    if timed_out:
+        rc = 124
     elapsed = round(time.time() - started, 3)
     combined = (out or "") + ("\n" + err if err else "")
     if log_path is not None:
@@ -182,7 +174,85 @@ def _run_once(
     }
 
 
-def main() -> int:
+def _evaluate_metrics(
+    metrics: List[Tuple[str, "re.Pattern[str]"]],
+    runs: Dict[str, Dict[str, Any]],
+    metric_agg: str,
+    higher_is_better: List[str],
+    max_regression_pct: float,
+    failures: List[str],
+) -> List[Dict[str, Any]]:
+    """逐项比对候选与基线输出中的质量指标，超退化阈值或缺失匹配时登记失败项。"""
+    comparisons: List[Dict[str, Any]] = []
+    for name, pattern in metrics:
+        higher = name in higher_is_better
+        entry: Dict[str, Any] = {"name": name, "agg": metric_agg, "higher_is_better": higher}
+        values: Dict[str, Optional[float]] = {
+            label: _aggregate(_extract(runs[label]["output"], pattern), metric_agg)
+            for label in ("candidate", "baseline")
+        }
+        entry["candidate"] = values["candidate"]
+        entry["baseline"] = values["baseline"]
+        if values["candidate"] is None or values["baseline"] is None:
+            missing = [lbl for lbl in ("candidate", "baseline") if values[lbl] is None]
+            entry["delta_pct"] = None
+            entry["ok"] = False
+            failures.append(f"metric {name}: no match in {' and '.join(missing)} run output")
+        else:
+            base, cand = values["baseline"], values["candidate"]
+            if base == 0:
+                # 百分比容忍度在基线为 0 时无定义：退回绝对比较（零容差）。
+                delta_pct: Optional[float] = None
+                ok = cand >= base if higher else cand <= base
+            else:
+                delta_pct = (cand - base) / abs(base) * 100.0
+                ok = delta_pct >= -max_regression_pct if higher else delta_pct <= max_regression_pct
+            entry["delta_pct"] = None if delta_pct is None else round(delta_pct, 4)
+            entry["ok"] = ok
+            if not ok:
+                direction = "higher" if higher else "lower"
+                if delta_pct is None:
+                    failures.append(
+                        f"metric {name}: candidate {cand:g} vs baseline {base:g}; "
+                        f"baseline is 0 so the percentage tolerance is undefined ({direction} is better)"
+                    )
+                else:
+                    failures.append(
+                        f"metric {name}: candidate {cand:g} vs baseline {base:g} is {delta_pct:+.4f}% "
+                        f"(tolerated {max_regression_pct:g}%, {direction} is better)"
+                    )
+        comparisons.append(entry)
+    return comparisons
+
+
+def _print_summary(
+    args: argparse.Namespace,
+    runs: Dict[str, Dict[str, Any]],
+    comparisons: List[Dict[str, Any]],
+    identical: Optional[bool],
+    out_path: Optional[Path],
+    receipt: Dict[str, Any],
+) -> None:
+    """以可读文本格式向 stdout 打印双构建差分摘要与失败明细。"""
+    print("=== Dual-Build Differential ===")
+    print(f"cmd      : {args.cmd}")
+    print(f"candidate: tags={args.candidate_tags or 'none'} exit={runs['candidate']['exit_code']} {runs['candidate']['elapsed_s']}s")
+    print(f"baseline : tags={args.baseline_tags or 'none'} exit={runs['baseline']['exit_code']} {runs['baseline']['elapsed_s']}s")
+    for comp in comparisons:
+        verdict = "ok" if comp["ok"] else "FAIL"
+        delta = "n/a" if comp["delta_pct"] is None else f"{comp['delta_pct']:+.4f}%"
+        print(f"metric   : {comp['name']} candidate={comp['candidate']} baseline={comp['baseline']} delta={delta} [{verdict}]")
+    if identical is not None:
+        print(f"identical: {identical}")
+    if out_path is not None:
+        print(f"receipt  : {out_path}")
+    print("result   : PASS" if receipt["passed"] else "result   : FAIL")
+    for item in receipt["failures"]:
+        print(f"  - {item}")
+
+
+def _parse_args() -> argparse.Namespace:
+    """解析双构建差分门禁的命令行参数。"""
     ap = argparse.ArgumentParser(
         description=(
             "Run one command under the candidate build tags and under the baseline "
@@ -203,8 +273,12 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S, help=f"Per-run timeout in seconds (default: {DEFAULT_TIMEOUT_S})")
     ap.add_argument("--output", type=Path, help="Receipt path (default: <work-dir>/reports/dual_build_diff.json)")
     ap.add_argument("--json", action="store_true", help="Print the receipt JSON to stdout instead of the summary")
-    args = ap.parse_args()
+    return ap.parse_args()
 
+
+def main() -> int:
+    """命令行入口：依次执行候选与基线构建，比对退出码与指标并写出差分回执。"""
+    args = _parse_args()
     project_root = args.project_root.resolve()
     if not project_root.is_dir():
         print(f"go_dual_build_diff: ERROR: --project-root is not a directory: {project_root}", file=sys.stderr)
@@ -224,9 +298,7 @@ def main() -> int:
         print(f"go_dual_build_diff: ERROR: --higher-is-better names unknown metric(s): {', '.join(unknown)}", file=sys.stderr)
         return 1
 
-    out_path = args.output
-    if out_path is None and args.work_dir is not None:
-        out_path = args.work_dir / "reports" / "dual_build_diff.json"
+    out_path = args.output or ((args.work_dir / "reports" / "dual_build_diff.json") if args.work_dir is not None else None)
     log_dir = (args.work_dir / "logs") if args.work_dir is not None else None
 
     runs: Dict[str, Dict[str, Any]] = {}
@@ -242,45 +314,9 @@ def main() -> int:
         elif run["exit_code"] != 0:
             failures.append(f"{label} run failed with exit code {run['exit_code']} (tags={run['tags'] or 'none'})")
 
-    comparisons: List[Dict[str, Any]] = []
-    for name, pattern in metrics:
-        entry: Dict[str, Any] = {"name": name, "agg": args.metric_agg, "higher_is_better": name in args.higher_is_better}
-        values: Dict[str, Optional[float]] = {}
-        for label in ("candidate", "baseline"):
-            values[label] = _aggregate(_extract(runs[label]["output"], pattern), args.metric_agg)
-        entry["candidate"] = values["candidate"]
-        entry["baseline"] = values["baseline"]
-        if values["candidate"] is None or values["baseline"] is None:
-            missing = [lbl for lbl in ("candidate", "baseline") if values[lbl] is None]
-            entry["delta_pct"] = None
-            entry["ok"] = False
-            failures.append(f"metric {name}: no match in {' and '.join(missing)} run output")
-        else:
-            base, cand = values["baseline"], values["candidate"]
-            higher = name in args.higher_is_better
-            if base == 0:
-                # 百分比容忍度在基线为 0 时无定义：退回绝对比较（零容差）。
-                delta_pct: Optional[float] = None
-                ok = cand >= base if higher else cand <= base
-            else:
-                delta_pct = (cand - base) / abs(base) * 100.0
-                ok = delta_pct >= -args.max_regression_pct if higher else delta_pct <= args.max_regression_pct
-            entry["delta_pct"] = None if delta_pct is None else round(delta_pct, 4)
-            entry["ok"] = ok
-            if not ok:
-                direction = "higher" if higher else "lower"
-                if delta_pct is None:
-                    failures.append(
-                        f"metric {name}: candidate {cand:g} vs baseline {base:g}; "
-                        f"baseline is 0 so the percentage tolerance is undefined ({direction} is better)"
-                    )
-                else:
-                    failures.append(
-                        f"metric {name}: candidate {cand:g} vs baseline {base:g} is {delta_pct:+.4f}% "
-                        f"(tolerated {args.max_regression_pct:g}%, {direction} is better)"
-                    )
-        comparisons.append(entry)
-
+    comparisons = _evaluate_metrics(
+        metrics, runs, args.metric_agg, args.higher_is_better, args.max_regression_pct, failures
+    )
     identical: Optional[bool] = None
     if args.require_identical:
         identical = _normalize(runs["candidate"]["output"]) == _normalize(runs["baseline"]["output"])
@@ -298,13 +334,7 @@ def main() -> int:
         "max_regression_pct": args.max_regression_pct,
         "require_identical": bool(args.require_identical),
         "runs": {
-            label: {
-                "tags": run["tags"],
-                "exit_code": run["exit_code"],
-                "timed_out": run["timed_out"],
-                "elapsed_s": run["elapsed_s"],
-                "log": run["log"],
-            }
+            label: {k: run[k] for k in ("tags", "exit_code", "timed_out", "elapsed_s", "log")}
             for label, run in runs.items()
         },
         "comparisons": comparisons,
@@ -320,22 +350,7 @@ def main() -> int:
     if args.json:
         print(json.dumps(receipt, ensure_ascii=False, indent=2))
     else:
-        print("=== Dual-Build Differential ===")
-        print(f"cmd      : {args.cmd}")
-        print(f"candidate: tags={args.candidate_tags or 'none'} exit={runs['candidate']['exit_code']} {runs['candidate']['elapsed_s']}s")
-        print(f"baseline : tags={args.baseline_tags or 'none'} exit={runs['baseline']['exit_code']} {runs['baseline']['elapsed_s']}s")
-        for comp in comparisons:
-            verdict = "ok" if comp["ok"] else "FAIL"
-            delta = "n/a" if comp["delta_pct"] is None else f"{comp['delta_pct']:+.4f}%"
-            print(f"metric   : {comp['name']} candidate={comp['candidate']} baseline={comp['baseline']} delta={delta} [{verdict}]")
-        if identical is not None:
-            print(f"identical: {identical}")
-        if out_path is not None:
-            print(f"receipt  : {out_path}")
-        print("result   : PASS" if receipt["passed"] else "result   : FAIL")
-        for item in failures:
-            print(f"  - {item}")
-
+        _print_summary(args, runs, comparisons, identical, out_path, receipt)
     return 0 if receipt["passed"] else 2
 
 

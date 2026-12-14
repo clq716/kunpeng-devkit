@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
-"""Universal Go struct layout prober (generalized from plan9_host_contract.py).
+"""通用 Go 结构体内存布局探针工具。
 
-Uses Go's own `reflect.TypeOf` inside a transient package-local `_test.go` probe
-to extract exact field offsets, sizes, alignment, types, and pointer-bearing flags
-for ANY exported or unexported Go struct in a target project — eliminating
-hardcoded struct offset tables and version-drift bugs.
-
-Modes:
-  inspect  Probe any Go struct type(s) in a package -> JSON / C header / Plan 9 #define
-  cleanup  Remove leftover probe files left by a hard kill or by --keep-probe
-
-Python 3.9+ compatible, stdlib only.
+在目标包内生成临时 `_test.go` 探针，借助 Go 标准库 `reflect.TypeOf` 实测导出或非导出
+结构体的真实大小、对齐、字段偏移与 GC 指针标记，输出 JSON、C 头文件或 Plan 9 宏定义，
+避免手工换算结构体偏移产生版本漂移。支持 `inspect` 与 `cleanup` 两个子命令。
 """
 
 from __future__ import annotations
@@ -30,53 +23,14 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-try:
-    from migration_workspace import EXCLUDED_DIRS
-except ImportError:
-    EXCLUDED_DIRS = frozenset({".git", ".dsh", "__pycache__", "node_modules", ".venv", "venv"})
+from migration_workspace import EXCLUDED_DIRS  # noqa: E402
 
 _CLEANUP_SKIP_DIRS = EXCLUDED_DIRS | {"vendor"}
 
 PROBE_FUNC = "TestGoLayoutProbeZZ"
 PROBE_FILE = "zz_go_layout_probe_test.go"
 
-
-def detect_pkg_name(pkg_dir: Path) -> str:
-    for g in sorted(pkg_dir.glob("*.go")):
-        if g.name.endswith("_test.go"):
-            continue
-        m = re.search(r"(?m)^package\s+(\w+)", g.read_text(encoding="utf-8", errors="ignore"))
-        if m:
-            return m.group(1)
-    for g in sorted(pkg_dir.glob("*.go")):
-        m = re.search(r"(?m)^package\s+(\w+)", g.read_text(encoding="utf-8", errors="ignore"))
-        if m:
-            return m.group(1)
-    return pkg_dir.name
-
-
-def probe_types(
-    project_root: Path,
-    pkg_rel: str,
-    type_names: List[str],
-    go_bin: str = "go",
-    tags: Optional[str] = None,
-    keep_probe: bool = False,
-) -> Dict[str, Any]:
-    pkg_dir = (project_root / pkg_rel).resolve()
-    if not pkg_dir.is_dir():
-        raise ValueError(f"Package directory not found: {pkg_dir}")
-    if not type_names:
-        raise ValueError("No Go type names given (--types)")
-
-    pkg_name = detect_pkg_name(pkg_dir)
-    type_lines = []
-    for t in type_names:
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", t):
-            raise ValueError(f"Invalid Go type identifier: {t!r}")
-        type_lines.append(f'\tdumpLayout("{t}", reflect.TypeOf({t}{{}}))')
-
-    go_src = f"""package {pkg_name}
+_PROBE_GO_TMPL = """package {pkg_name}
 
 import (
 \t"encoding/json"
@@ -85,7 +39,7 @@ import (
 \t"testing"
 )
 
-func {PROBE_FUNC}(t *testing.T) {{
+func {probe_func}(t *testing.T) {{
 \ttype fieldInfo struct {{
 \t\tName        string  `json:"name"`
 \t\tOffset      uintptr `json:"offset"`
@@ -116,7 +70,7 @@ func {PROBE_FUNC}(t *testing.T) {{
 \t\t}}
 \t\treturn false
 \t}}
-\tresults := make([]structInfo, 0, {len(type_names)})
+\tresults := make([]structInfo, 0, {type_count})
 \tdumpLayout := func(name string, rt reflect.Type) {{
 \t\tsi := structInfo{{Name: name, Size: rt.Size(), Align: rt.Align()}}
 \t\tfor i := 0; i < rt.NumField(); i++ {{
@@ -131,7 +85,7 @@ func {PROBE_FUNC}(t *testing.T) {{
 \t\t}}
 \t\tresults = append(results, si)
 \t}}
-{chr(10).join(type_lines)}
+{type_lines}
 \tb, err := json.Marshal(results)
 \tif err != nil {{
 \t\tt.Fatal(err)
@@ -139,6 +93,51 @@ func {PROBE_FUNC}(t *testing.T) {{
 \tfmt.Printf("LAYOUT_JSON:%s\\n", string(b))
 }}
 """
+
+
+def detect_pkg_name(pkg_dir: Path) -> str:
+    """读取目标包目录中的 Go 声明识别包名，优先非测试文件，缺省时退回目录名。"""
+    for g in sorted(pkg_dir.glob("*.go")):
+        if g.name.endswith("_test.go"):
+            continue
+        m = re.search(r"(?m)^package\s+(\w+)", g.read_text(encoding="utf-8", errors="ignore"))
+        if m:
+            return m.group(1)
+    for g in sorted(pkg_dir.glob("*.go")):
+        m = re.search(r"(?m)^package\s+(\w+)", g.read_text(encoding="utf-8", errors="ignore"))
+        if m:
+            return m.group(1)
+    return pkg_dir.name
+
+
+def probe_types(
+    project_root: Path,
+    pkg_rel: str,
+    type_names: List[str],
+    go_bin: str = "go",
+    tags: Optional[str] = None,
+    keep_probe: bool = False,
+) -> Dict[str, Any]:
+    """在目标包中写入临时探针并运行 `go test` 实测结构体布局，结束后自动清理探针文件。"""
+    pkg_dir = (project_root / pkg_rel).resolve()
+    if not pkg_dir.is_dir():
+        raise ValueError(f"Package directory not found: {pkg_dir}")
+    if not type_names:
+        raise ValueError("No Go type names given (--types)")
+
+    pkg_name = detect_pkg_name(pkg_dir)
+    type_lines: List[str] = []
+    for t in type_names:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", t):
+            raise ValueError(f"Invalid Go type identifier: {t!r}")
+        type_lines.append(f'\tdumpLayout("{t}", reflect.TypeOf({t}{{}}))')
+
+    go_src = _PROBE_GO_TMPL.format(
+        pkg_name=pkg_name,
+        probe_func=PROBE_FUNC,
+        type_count=len(type_names),
+        type_lines="\n".join(type_lines),
+    )
 
     probe_path = pkg_dir / PROBE_FILE
     if probe_path.exists():
@@ -182,6 +181,7 @@ func {PROBE_FUNC}(t *testing.T) {{
 
 
 def format_defines(doc: Dict[str, Any], style: str) -> str:
+    """将探针输出的布局 JSON 格式化为 C 头文件或 Plan 9 汇编 `#define` 偏移宏。"""
     lines = [f"// Auto-generated by go_layout_probe.py for package {doc['package']}"]
     for sname, sinfo in doc["structs"].items():
         prefix = re.sub(r"[^A-Za-z0-9]+", "_", sname).upper()
@@ -197,7 +197,7 @@ def format_defines(doc: Dict[str, Any], style: str) -> str:
 
 
 def cleanup_probes(project_root: Path, pkgs: Optional[List[str]] = None) -> List[str]:
-    """Delete leftover probe files left by a hard kill or by --keep-probe."""
+    """清理异常中断或 `--keep-probe` 遗留在工作副本中的临时布局探针文件。"""
     roots = [project_root / p for p in pkgs] if pkgs else [project_root]
     removed: List[str] = []
     for root in roots:
@@ -212,6 +212,7 @@ def cleanup_probes(project_root: Path, pkgs: Optional[List[str]] = None) -> List
 
 
 def main() -> int:
+    """命令行入口：解析参数并执行 `inspect` 或 `cleanup` 子命令。"""
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -244,10 +245,7 @@ def main() -> int:
             tags=args.tags,
             keep_probe=args.keep_probe,
         )
-        if args.format == "json":
-            output = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
-        else:
-            output = format_defines(doc, args.format)
+        output = json.dumps(doc, ensure_ascii=False, indent=2) + "\n" if args.format == "json" else format_defines(doc, args.format)
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(output, encoding="utf-8")

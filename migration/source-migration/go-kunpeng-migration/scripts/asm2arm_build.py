@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Unified Custom LLVM19 (--go-frame) + asm2arm_tool driver for ARM64 Plan 9 (.s) & JIT.
+"""asm2arm 构建驱动：把 C/.s 经自定义 Clang 与 asm2arm_tool 生成 ARM64 Plan 9 汇编或 JIT 代码。
 
-Unifies C -> ARM64 Plan 9 assembly (`--mode SL`) and Sonic Native code generation
-(`--mode JIT` / `--mode SL`), enforces host SVE vector-length (VL) detection and
-propagation (`--vl=<bytes>`), checks `-mllvm=--go-frame` support, parses stack
-usage / LLVM vectorization remarks, ensures Go 1.16+ dual build tags on SL
-outputs, and verifies generated `.s` with `go tool asm`.
+统一承担：C 到 ARM64 Plan 9 汇编（`--mode SL`）与 Sonic Native 代码生成（`--mode JIT`）、
+宿主 SVE 向量长度（VL）探测与传递（`--vl=<字节>`）、`-mllvm=--go-frame` 支持校验、
+栈用量与 LLVM 向量化 remark 解析、SL 产物 Go 1.16+ 双构建标签保证，
+以及用 `go tool asm` 验证生成的 `.s`。
 
-Python 3.9+ compatible, stdlib only.
+用法（子命令）：
+  asm2arm_build.py check-env   探测宿主 SVE VL、自定义 Clang 与 asm2arm_tool
+  asm2arm_build.py setup       稀疏克隆 asm2arm 仓库并执行 scripts/build_tool.sh
+  asm2arm_build.py build       编译 C/.s 并产出 Plan 9 .s 或 JIT 代码
+  asm2arm_build.py c-selftest  生成前先跑 C 参考实现与候选实现的差分测试
+  asm2arm_build.py batch       按清单 JSON 批量构建 scalar/neon/sve 变体
+
+Python 3.9+，仅用标准库。
 """
 
 from __future__ import annotations
 
 import argparse
-import contextlib
 import ctypes
 import json
 import os
@@ -21,11 +26,11 @@ from pathlib import Path
 import platform
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
 import time
+from string import Template
 from typing import Any, Dict, List, Optional, Tuple
 
 sys.dont_write_bytecode = True
@@ -34,14 +39,19 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-try:
-    import tool_registry as _tool_registry
-except ImportError:
-    _tool_registry = None
+from script_common import (  # noqa: E402
+    load_json_dict,
+    parse_clang_vec_remarks,
+    parse_sve_vl_choice,
+    pick_executable,
+    run_process_group,
+    scan_header_comments,
+    to_legacy_build_tags,
+)
+from tool_registry import MANIFEST_DEFAULT, RegistryError, save_manifest  # noqa: E402
 
 PR_SVE_GET_VL = 51
 PR_SVE_VL_LEN_MASK = 0xFFFF
-MANIFEST_DEFAULT = Path("/opt/kunpeng-migration/manifest.json")
 TOOLS_ROOT_DEFAULT = Path("/opt/kunpeng-migration/tools")
 ASM2ARM_REPO_DEFAULT = "https://gitcode.com/clq716/sonic.git"
 ASM2ARM_BRANCH_DEFAULT = "main"
@@ -70,34 +80,13 @@ BASE_CLANG_FLAGS = [
     "-fno-exceptions",
 ]
 
-_VEC_REMARK_RE = re.compile(
-    r"^(?P<file>[^:\n]+):(?P<line>\d+):\d+:\s+remark:\s+(?P<msg>.+?)\s+\[-Rpass(?P<kind>-missed|-analysis)?=loop-vectorize\]$"
-)
-
 
 class Asm2ArmError(RuntimeError):
     pass
 
 
-def to_legacy_build_tags(build_tags: str) -> str:
-    """Convert Go 1.17+ `//go:build` expression into Go 1.16 `// +build` line."""
-    s = " ".join(build_tags.strip().split())
-    if "||" not in s and "(" not in s:
-        return s.replace(" && ", ",")
-    return s.replace(" && ", ",").replace(" || ", " ")
-
-
-def _load_json_dict(path: Optional[Path]) -> Dict[str, Any]:
-    if path and path.is_file():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            return {}
-    return {}
-
-
 def _validate_vl_bytes(raw_vl: Any, source: str) -> int:
+    """校验 SVE 向量长度字节数必须落在 [16, 256] 且为 16 的倍数，否则报可诊断错误。"""
     try:
         vl = int(raw_vl)
     except (TypeError, ValueError) as exc:
@@ -110,6 +99,7 @@ def _validate_vl_bytes(raw_vl: Any, source: str) -> int:
 
 
 def _probe_live_sve_prctl() -> Optional[int]:
+    """通过 prctl(PR_SVE_GET_VL) 探测当前进程可用的 SVE 向量长度；非 Linux/arm64 返回 None。"""
     if platform.system().lower() != "linux" or platform.machine().lower() not in ("aarch64", "arm64"):
         return None
     try:
@@ -128,6 +118,7 @@ def _probe_live_sve_prctl() -> Optional[int]:
 
 
 def _probe_procfs_sve_vl() -> Optional[int]:
+    """读取 procfs 暴露的 SVE 默认向量长度；文件缺失或取值非法时返回 None。"""
     vl_file = Path("/proc/sys/abi/sve_default_vector_length")
     if not vl_file.is_file():
         return None
@@ -141,6 +132,7 @@ def _probe_procfs_sve_vl() -> Optional[int]:
 
 
 def _cpuinfo_has_sve() -> bool:
+    """检查 /proc/cpuinfo 的 Features 里是否列出 sve，作为宿主 SVE 能力的旁证。"""
     cpuinfo = Path("/proc/cpuinfo")
     if not cpuinfo.is_file():
         return False
@@ -151,21 +143,8 @@ def _cpuinfo_has_sve() -> bool:
     return False
 
 
-def _parse_state_vl_choice(choice: str) -> Tuple[Optional[int], bool]:
-    s = (choice or "").strip().lower()
-    if not s:
-        return None, False
-    if s == "neon_only":
-        return None, True
-    m = re.fullmatch(r"(?:vl_)?(\d+)(?:b)?", s)
-    if m:
-        val = int(m.group(1))
-        if 16 <= val <= 256 and (val % 16) == 0:
-            return val, False
-    return None, False
-
-
 def _load_state_vl_decision(work_dir: Optional[Path], preflight_path: Optional[Path]) -> Optional[str]:
+    """从 WORK_DIR 的 migration_state.json 读出阶段 3 的 env_sve_vl 决策项；读不到返回 None。"""
     wd = work_dir
     if wd is None and preflight_path is not None:
         try:
@@ -176,7 +155,7 @@ def _load_state_vl_decision(work_dir: Optional[Path], preflight_path: Optional[P
             wd = pf_parent.parent
     if wd is None:
         return None
-    st = _load_json_dict(wd / "reports" / "migration_state.json")
+    st = load_json_dict(wd / "reports" / "migration_state.json")
     decs = st.get("decisions") or {}
     ev = decs.get("env_sve_vl") or {}
     if isinstance(ev, dict) and ev.get("choice"):
@@ -189,8 +168,8 @@ def detect_host_vl(
     preflight_path: Optional[Path] = None,
     work_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Resolve host SVE VL in bytes: --vl > preflight.json > migration_state > prctl > procfs."""
-    pf_doc = _load_json_dict(preflight_path)
+    """解析宿主 SVE 向量长度（字节）：--vl > preflight.json > migration_state > prctl > procfs。"""
+    pf_doc = load_json_dict(preflight_path)
     pf_host = pf_doc.get("host") or {}
     pf_caps = pf_host.get("capabilities") or pf_host.get("isa_caps") or {}
 
@@ -230,7 +209,7 @@ def detect_host_vl(
 
     st_choice = _load_state_vl_decision(work_dir, preflight_path)
     if st_choice:
-        st_vl, neon_only = _parse_state_vl_choice(st_choice)
+        st_vl, neon_only = parse_sve_vl_choice(st_choice)
         if neon_only:
             return {
                 "vl_bytes": None,
@@ -256,11 +235,12 @@ def detect_host_vl(
 
     proc_vl = _probe_procfs_sve_vl()
     if proc_vl is not None:
+        # procfs 能读到合法默认向量长度本身就说明宿主支持 SVE。
         return {
             "vl_bytes": proc_vl,
             "vl_bits": proc_vl * 8,
             "vl_source": "procfs",
-            "sve_supported": sve_supported or True,
+            "sve_supported": True,
         }
 
     return {
@@ -272,21 +252,12 @@ def detect_host_vl(
 
 
 def _pick_exe(candidates: List[str]) -> Optional[str]:
-    for cand in candidates:
-        if not cand:
-            continue
-        if "/" in cand:
-            if os.access(cand, os.X_OK) and Path(cand).is_file():
-                return str(Path(cand).resolve())
-        else:
-            found = shutil.which(cand)
-            if found:
-                return str(Path(found).resolve())
-    return None
+    """按候选顺序返回首个可执行文件的绝对路径；带 `/` 的按路径校验，裸名经 PATH 查找。"""
+    return pick_executable(candidates, which=shutil.which, resolve=True)
 
 
 def _git_head(repo: Path) -> str:
-    """`HEAD` commit of a cloned source tree, or "" when it is absent or unreadable."""
+    """返回克隆源码树的 HEAD 提交号；目录缺失或 git 不可用时返回空串。"""
     if not repo.is_dir():
         return ""
     try:
@@ -304,6 +275,7 @@ def _git_head(repo: Path) -> str:
 
 
 def _pick_file(candidates: List[str]) -> Optional[str]:
+    """按候选顺序返回首个存在的文件路径（绝对路径），都不存在时返回 None。"""
     for cand in candidates:
         if not cand:
             continue
@@ -314,7 +286,7 @@ def _pick_file(candidates: List[str]) -> Optional[str]:
 
 
 def probe_custom_clang(clang_path: Optional[str]) -> Tuple[bool, str, str]:
-    """Verify whether clang exists and supports `-mllvm=--go-frame` (rejects stock LLVM)."""
+    """验证 clang 存在且支持 `-mllvm=--go-frame`（拒绝未定制的原生 LLVM）。"""
     if not clang_path:
         return False, "", ""
     ver = ""
@@ -364,29 +336,23 @@ def _clang_candidates_under(root: Path, maxdepth: int = 6) -> List[str]:
     return out
 
 
-def resolve_toolchain(
-    work_dir: Optional[Path] = None,
-    manifest_path: Path = MANIFEST_DEFAULT,
-    explicit_clang: Optional[str] = None,
-    explicit_tool: Optional[str] = None,
-    explicit_link_ld: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Discover Custom LLVM19 (--go-frame), asm2arm_tool, link.ld, and cmake."""
-    tc_cache_path = (work_dir / "build" / "asm2arm_toolchain.json") if work_dir else None
-    tc_cache = _load_json_dict(tc_cache_path)
-    manifest = _load_json_dict(manifest_path)
-
+def _clang_candidate_paths(
+    explicit_clang: Optional[str],
+    tc_cache: Dict[str, Any],
+    manifest: Dict[str, Any],
+    work_dir: Optional[Path],
+) -> List[str]:
+    """按优先级组装 custom clang 候选：显式指定、工具链缓存、登记表、环境变量与约定安装位置。"""
     clang_cands: List[str] = []
     if explicit_clang:
         ep = Path(explicit_clang)
         clang_cands.append(str(ep / "bin" / "clang") if ep.is_dir() else explicit_clang)
     if tc_cache.get("custom_clang"):
         clang_cands.append(str(tc_cache["custom_clang"]))
-    for k in ("custom_llvm_clang",):
-        val = manifest.get(k)
-        if isinstance(val, str) and val:
-            vp = Path(val)
-            clang_cands.append(str(vp / "bin" / "clang") if vp.is_dir() else val)
+    val = manifest.get("custom_llvm_clang")
+    if isinstance(val, str) and val:
+        vp = Path(val)
+        clang_cands.append(str(vp / "bin" / "clang") if vp.is_dir() else val)
     if os.environ.get("CUSTOM_LLVM_DIR"):
         clang_cands.append(str(Path(os.environ["CUSTOM_LLVM_DIR"]) / "bin" / "clang"))
     if work_dir:
@@ -399,8 +365,76 @@ def resolve_toolchain(
         clang_cands.append(p)
     clang_cands.extend(_clang_candidates_under(TOOLS_ROOT_DEFAULT))
     clang_cands.append("clang")
+    return clang_cands
 
-    # Prefer a clang binary that actually supports `--go-frame` if multiple candidates exist.
+
+def _asm2arm_tool_candidates(
+    explicit_tool: Optional[str],
+    tc_cache: Dict[str, Any],
+    manifest: Dict[str, Any],
+    work_dir: Optional[Path],
+) -> List[str]:
+    """按优先级组装 asm2arm_tool 候选路径，末尾附带 PATH 上的裸名兜底。"""
+    tool_cands: List[str] = []
+    if explicit_tool:
+        tool_cands.append(explicit_tool)
+    if tc_cache.get("asm2arm_tool"):
+        tool_cands.append(str(tc_cache["asm2arm_tool"]))
+    val = manifest.get("asm2arm_tool")
+    if isinstance(val, str) and val:
+        vp = Path(val)
+        tool_cands.append(str(vp / "asm2arm_tool") if vp.is_dir() else val)
+    if os.environ.get("ASM2ARM_TOOL"):
+        tool_cands.append(os.environ["ASM2ARM_TOOL"])
+    if work_dir:
+        tool_cands.append(str(work_dir / "build" / "asm2arm_tool" / "asm2arm_tool"))
+    for p in (
+        "/opt/kunpeng-migration/tools/asm2arm_tool/asm2arm_tool",
+        "/opt/kunpeng-migration/asm2arm_tool/asm2arm_tool",
+        "/opt/kunpeng-migration/bin/asm2arm_tool",
+    ):
+        tool_cands.append(p)
+    tool_cands.append("asm2arm_tool")
+    return tool_cands
+
+
+def _link_ld_candidates(
+    explicit_link_ld: Optional[str],
+    tc_cache: Dict[str, Any],
+    manifest: Dict[str, Any],
+    work_dir: Optional[Path],
+    asm2arm_tool: Optional[str],
+) -> List[str]:
+    """按优先级组装 link.ld 候选：显式指定、缓存、登记表、环境变量与工具同目录约定位置。"""
+    link_cands: List[str] = []
+    if explicit_link_ld:
+        link_cands.append(explicit_link_ld)
+    if tc_cache.get("link_ld"):
+        link_cands.append(str(tc_cache["link_ld"]))
+    val = manifest.get("asm2arm_link_ld")
+    if isinstance(val, str) and val:
+        link_cands.append(val)
+    if os.environ.get("ASM2ARM_LINK_LD"):
+        link_cands.append(os.environ["ASM2ARM_LINK_LD"])
+    if work_dir:
+        link_cands.append(str(work_dir / "downloads" / "asm2arm-repo" / "tools" / "asm2arm_tool" / "scripts" / "link.ld"))
+    if asm2arm_tool:
+        tp = Path(asm2arm_tool).resolve().parent
+        link_cands.extend([
+            str(tp / "link.ld"),
+            str(tp / "scripts" / "link.ld"),
+            str(tp.parent / "scripts" / "link.ld"),
+        ])
+    link_cands.extend([
+        "/opt/kunpeng-migration/tools/asm2arm_tool/tools/asm2arm_tool/scripts/link.ld",
+        "/opt/kunpeng-migration/asm2arm_tool/scripts/link.ld",
+        "/opt/kunpeng-migration/scripts/link.ld",
+    ])
+    return link_cands
+
+
+def _probe_clang_candidates(clang_cands: List[str]) -> Dict[str, Any]:
+    """逐个探测 clang 候选，优先返回支持 `--go-frame` 的那一个；全部不支持时退回首个可用者。"""
     first_clang: Optional[str] = None
     first_ver = ""
     custom_clang: Optional[str] = None
@@ -426,56 +460,33 @@ def resolve_toolchain(
     if custom_clang is None and first_clang is not None:
         custom_clang = first_clang
         clang_ver = first_ver
+    return {
+        "custom_clang": custom_clang,
+        "custom_clang_version": clang_ver,
+        "supports_go_frame": supports_go_frame,
+        "go_frame_probe_detail": probe_detail,
+    }
 
-    tool_cands: List[str] = []
-    if explicit_tool:
-        tool_cands.append(explicit_tool)
-    if tc_cache.get("asm2arm_tool"):
-        tool_cands.append(str(tc_cache["asm2arm_tool"]))
-    for k in ("asm2arm_tool",):
-        val = manifest.get(k)
-        if isinstance(val, str) and val:
-            vp = Path(val)
-            tool_cands.append(str(vp / "asm2arm_tool") if vp.is_dir() else val)
-    if os.environ.get("ASM2ARM_TOOL"):
-        tool_cands.append(os.environ["ASM2ARM_TOOL"])
-    if work_dir:
-        tool_cands.append(str(work_dir / "build" / "asm2arm_tool" / "asm2arm_tool"))
-    for p in (
-        "/opt/kunpeng-migration/tools/asm2arm_tool/asm2arm_tool",
-        "/opt/kunpeng-migration/asm2arm_tool/asm2arm_tool",
-        "/opt/kunpeng-migration/bin/asm2arm_tool",
-    ):
-        tool_cands.append(p)
-    tool_cands.append("asm2arm_tool")
-    asm2arm_tool = _pick_exe(tool_cands)
 
-    link_cands: List[str] = []
-    if explicit_link_ld:
-        link_cands.append(explicit_link_ld)
-    if tc_cache.get("link_ld"):
-        link_cands.append(str(tc_cache["link_ld"]))
-    for k in ("asm2arm_link_ld",):
-        val = manifest.get(k)
-        if isinstance(val, str) and val:
-            link_cands.append(val)
-    if os.environ.get("ASM2ARM_LINK_LD"):
-        link_cands.append(os.environ["ASM2ARM_LINK_LD"])
-    if work_dir:
-        link_cands.append(str(work_dir / "downloads" / "asm2arm-repo" / "tools" / "asm2arm_tool" / "scripts" / "link.ld"))
-    if asm2arm_tool:
-        tp = Path(asm2arm_tool).resolve().parent
-        link_cands.extend([
-            str(tp / "link.ld"),
-            str(tp / "scripts" / "link.ld"),
-            str(tp.parent / "scripts" / "link.ld"),
-        ])
-    link_cands.extend([
-        "/opt/kunpeng-migration/tools/asm2arm_tool/tools/asm2arm_tool/scripts/link.ld",
-        "/opt/kunpeng-migration/asm2arm_tool/scripts/link.ld",
-        "/opt/kunpeng-migration/scripts/link.ld",
-    ])
-    link_ld = _pick_file(link_cands)
+def resolve_toolchain(
+    work_dir: Optional[Path] = None,
+    manifest_path: Path = MANIFEST_DEFAULT,
+    explicit_clang: Optional[str] = None,
+    explicit_tool: Optional[str] = None,
+    explicit_link_ld: Optional[str] = None,
+) -> Dict[str, Any]:
+    """发现自定义 Clang（--go-frame）、asm2arm_tool、link.ld 与 cmake，返回就绪状态与缺失项。"""
+    tc_cache_path = (work_dir / "build" / "asm2arm_toolchain.json") if work_dir else None
+    tc_cache = load_json_dict(tc_cache_path)
+    manifest = load_json_dict(manifest_path)
+
+    clang_cands = _clang_candidate_paths(explicit_clang, tc_cache, manifest, work_dir)
+    probe = _probe_clang_candidates(clang_cands)
+    custom_clang = probe["custom_clang"]
+    supports_go_frame = probe["supports_go_frame"]
+
+    asm2arm_tool = _pick_exe(_asm2arm_tool_candidates(explicit_tool, tc_cache, manifest, work_dir))
+    link_ld = _pick_file(_link_ld_candidates(explicit_link_ld, tc_cache, manifest, work_dir, asm2arm_tool))
 
     cmake_bin = _pick_exe(["cmake"])
     missing: List[str] = []
@@ -492,9 +503,9 @@ def resolve_toolchain(
         "ready": len(missing) == 0,
         "missing": missing,
         "custom_clang": custom_clang,
-        "custom_clang_version": clang_ver,
+        "custom_clang_version": probe["custom_clang_version"],
         "supports_go_frame": supports_go_frame,
-        "go_frame_probe_detail": probe_detail,
+        "go_frame_probe_detail": probe["go_frame_probe_detail"],
         "asm2arm_tool": asm2arm_tool,
         "link_ld": link_ld,
         "cmake": cmake_bin,
@@ -509,59 +520,23 @@ def resolve_toolchain(
 
 
 def _run_checked(cmd: List[str], cwd: Optional[Path] = None, timeout: int = 3600) -> str:
-    with subprocess.Popen(
-        cmd,
-        cwd=str(cwd) if cwd else None,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    ) as proc:
-        try:
-            out, _ = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired as exc:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
-            raise Asm2ArmError(f"Command timed out after {timeout}s: {' '.join(cmd)}") from exc
-    if proc.returncode != 0:
-        raise Asm2ArmError(f"Command failed ({proc.returncode}): {' '.join(cmd)}\n{(out or '').strip()[-1500:]}")
+    """在独立进程组里执行命令并合并 stderr；超时先杀整组再抛 Asm2ArmError，避免孙进程挂死管道。"""
+    rc, out, _err, timed_out = run_process_group(cmd, cwd=cwd, timeout=timeout)
+    if timed_out:
+        raise Asm2ArmError(f"Command timed out after {timeout}s: {' '.join(cmd)}")
+    if rc != 0:
+        raise Asm2ArmError(f"Command failed ({rc}): {' '.join(cmd)}\n{(out or '').strip()[-1500:]}")
     return out or ""
 
 
-def _atomic_write_manifest(manifest_path: Path, manifest: Dict[str, Any]) -> None:
-    """Backup the current registry, then replace it atomically.
-
-    `/opt/kunpeng-migration/manifest.json` is shared by every task on the machine, so a crash in
-    the middle of a plain `write_text` would leave every task with a truncated registry.
-    """
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    if manifest_path.is_file():
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        backup = manifest_path.with_name(f"{manifest_path.name}.bak-{stamp}")
-        nth = 2
-        while backup.exists():
-            backup = manifest_path.with_name(f"{manifest_path.name}.bak-{stamp}-{nth}")
-            nth += 1
-        shutil.copy2(manifest_path, backup)
-    tmp = manifest_path.with_name(f"{manifest_path.name}.tmp-{os.getpid()}")
-    tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, manifest_path)
-
-
-_REGISTRY_WRITE_ERRORS: Tuple[type, ...] = (OSError, ValueError)
-if _tool_registry is not None:
-    _REGISTRY_WRITE_ERRORS = (OSError, ValueError, _tool_registry.RegistryError)
+_REGISTRY_WRITE_ERRORS: Tuple[type, ...] = (OSError, ValueError, RegistryError)
 
 
 def _register_toolchain(manifest_path: Path, cache_doc: Dict[str, Any]) -> Dict[str, Any]:
-    """Merge the toolchain into the machine-level manifest; every other key is kept as is."""
-    manifest = _load_json_dict(manifest_path)
+    """把工具链合并进机器级登记表并原子落盘（先备份）；其余键保持不动。"""
+    manifest = load_json_dict(manifest_path)
     before = json.dumps(manifest, sort_keys=True, ensure_ascii=False)
-    # cmd_setup writes custom_clang / link_ld; the registry keys are custom_llvm_clang / asm2arm_link_ld.
+    # cmd_setup 写的是 custom_clang / link_ld；登记表键名为 custom_llvm_clang / asm2arm_link_ld。
     cache_keys = {"custom_llvm_clang": "custom_clang", "asm2arm_link_ld": "link_ld"}
     for key in (
         "custom_llvm_clang", "asm2arm_tool", "asm2arm_link_ld", "asm2arm_repo", "asm2arm_branch", "asm2arm_commit",
@@ -571,10 +546,7 @@ def _register_toolchain(manifest_path: Path, cache_doc: Dict[str, Any]) -> Dict[
             manifest[key] = value
     manifest.setdefault("schema_version", 1)
     try:
-        if _tool_registry is not None:
-            _tool_registry.save_manifest(manifest_path, manifest)
-        else:
-            _atomic_write_manifest(manifest_path, manifest)
+        save_manifest(manifest_path, manifest)
     except _REGISTRY_WRITE_ERRORS as exc:
         return {"registered": False, "manifest": str(manifest_path), "reason": str(exc)}
     return {
@@ -597,8 +569,9 @@ def _find_tool_binary(root: Path, name: str = "asm2arm_tool", maxdepth: int = 6)
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
+    """安装 asm2arm_tool 到统一工具目录并写入工具链缓存；可选登记到机器级 manifest。"""
     work_dir = args.work_dir.resolve()
-    manifest = _load_json_dict(args.manifest)
+    manifest = load_json_dict(args.manifest)
     # 统一工具目录：/opt/kunpeng-migration/tools；--prefix 是旧参数，保留兼容。
     tools_root = (args.tools_root or args.prefix or TOOLS_ROOT_DEFAULT).resolve()
     repo_url = args.asm2arm_repo or str(manifest.get("asm2arm_repo") or "") or ASM2ARM_REPO_DEFAULT
@@ -692,6 +665,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 
 def _extract_c_return_type(fn_qual_type: str) -> str:
+    """从 Clang AST 的函数 qualType 中剥出返回类型（截掉最外层参数括号之前的部分）。"""
     s = (fn_qual_type or "").strip()
     end = s.rfind(")")
     if end < 0:
@@ -709,7 +683,7 @@ def _extract_c_return_type(fn_qual_type: str) -> str:
 
 
 def _classify_c_type(qual_type: str, desugared: str = "") -> Dict[str, Any]:
-    """Classify a C parameter/return type by Go ABI0 trampoline slot & register class."""
+    """按 Go ABI0 跳板的槽位与寄存器类别给 C 参数/返回类型分类（ptr/int/float32/float64/struct/void）。"""
     raw = (desugared or qual_type or "").strip()
     low = " ".join(re.sub(r"\b(?:const|volatile|restrict|__restrict__|__restrict|_Atomic)\b", "", raw).split())
     if "*" in low or "[" in low:
@@ -731,6 +705,10 @@ def _inspect_c_entry_ast(
     extra_cflags: List[str],
     c_func: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
+    """用 clang -ast-dump 提取 C 入口函数的签名（参数与返回类型的原始/去糖形式）。
+
+    只认源文件里定义的非 static 函数；指定 c_func 时按名匹配，找不到或 clang 失败返回 None。
+    """
     cmd = [
         clang_path, "--target=aarch64-linux-gnu", "-ffreestanding", "-fsyntax-only",
         "-Xclang", "-ast-dump=json", *extra_cflags, str(c_path),
@@ -791,9 +769,9 @@ def _inspect_c_entry_ast(
 
 
 def _validate_c_entry_ast(c_ast: Optional[Dict[str, Any]], kernel: Dict[str, Any]) -> Optional[str]:
-    """Validate C entry signature against the Go ABI0 kernel declaration before compiling.
+    """编译前校验 C 入口签名与 Go ABI0 内核声明一致；签名不匹配直接抛错。
 
-    Returns why the gate could not run when there is no AST to check, and None when it passed.
+    没有 AST 可查时返回不能执行校验的原因字符串，通过时返回 None。
     """
     if not c_ast:
         return (
@@ -860,7 +838,7 @@ def _validate_clang_asm(
     stack_usage: List[Dict[str, Any]],
     allow_large_stack: bool = False,
 ) -> None:
-    """Catch external libc/runtime calls and oversized frames before invoking asm2arm_tool."""
+    """在调用 asm2arm_tool 前拦截外部 libc/运行时调用与超限栈帧。"""
     txt = asm_path.read_text(encoding="utf-8", errors="ignore")
     defined: set = set()
     for line in txt.splitlines():
@@ -892,40 +870,8 @@ def _validate_clang_asm(
         )
 
 
-def _parse_clang_vec_remarks(diag_text: str) -> List[Dict[str, Any]]:
-    by_loc: Dict[Tuple[str, int], Dict[str, Any]] = {}
-    ordered: List[Tuple[str, int]] = []
-    for raw in (diag_text or "").splitlines():
-        m = _VEC_REMARK_RE.match(raw.strip())
-        if not m:
-            continue
-        loc = (m.group("file"), int(m.group("line")))
-        kind = m.group("kind") or ""
-        msg = m.group("msg").strip()
-        if loc not in by_loc:
-            by_loc[loc] = {
-                "file": Path(loc[0]).name,
-                "line": loc[1],
-                "status": "vectorized" if kind == "" else "missed",
-                "message": msg,
-            }
-            ordered.append(loc)
-        rec = by_loc[loc]
-        if kind == "":
-            rec["status"] = "vectorized"
-            rec["message"] = msg
-        elif kind == "-missed":
-            rec["status"] = "missed"
-            if not rec.get("analysis"):
-                rec["message"] = msg
-        elif kind == "-analysis":
-            rec["status"] = "missed"
-            rec["analysis"] = msg
-            rec["message"] = msg
-    return [by_loc[k] for k in ordered]
-
-
 def _parse_stack_usage(su_path: Path) -> List[Dict[str, Any]]:
+    """解析 Clang -fstack-usage 生成的 .su 文件为函数栈用量列表；文件缺失返回空列表。"""
     if not su_path.is_file():
         return []
     rows: List[Dict[str, Any]] = []
@@ -942,14 +888,13 @@ def _parse_stack_usage(su_path: Path) -> List[Dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# Static-link Go glue
+# SL 模式的 Go 胶水
 # ---------------------------------------------------------------------------
-# `asm2arm_tool --mode SL` builds the Go-callable trampoline from the bodyless function named
-# `__<c_func>` in the goproto file. The trampoline moves each argument from the caller's frame
-# (an assembly-implemented function always uses the stack-based ABI0) into the C registers
-# x0..x7 / d0..d7 and stores the first result back. It treats every slot as 8 bytes, so the
-# kernel declaration derived below keeps one 8-byte slot per argument: slices and strings
-# become (unsafe.Pointer, int), narrow integers become int64, and the Go wrapper converts.
+# `asm2arm_tool --mode SL` 以 goproto 文件里名为 `__<c_func>` 的无函数体声明为蓝本生成
+# Go 可调用的跳板。跳板把每个实参从调用方栈帧（汇编实现的函数走基于栈的 ABI0）搬进
+# C 寄存器 x0..x7 / d0..d7，并把首个返回值写回。它把每个槽位都当 8 字节处理，所以下面
+# 推导的内核声明保持一个参数一个 8 字节槽：切片与字符串变成 (unsafe.Pointer, int)，
+# 窄整型升位为 int64，由 Go 包装器负责收窄。
 
 _SIG_SCALARS: Dict[str, Tuple[int, bool]] = {
     "int": (8, False), "uint": (8, False), "uintptr": (8, False),
@@ -969,7 +914,7 @@ _SIG_TYPE_HINT = (
 
 
 def _split_sig_list(text: str) -> List[str]:
-    """Split a parameter list on commas that are not nested in brackets or parentheses."""
+    """按不在方括号/圆括号嵌套内的逗号切分参数列表。"""
     items: List[str] = []
     depth = 0
     cur: List[str] = []
@@ -988,7 +933,7 @@ def _split_sig_list(text: str) -> List[str]:
 
 
 def _parse_sig_list(text: str, what: str, sig_src: str) -> List[Tuple[str, str]]:
-    """Parse `a, b int, c string`: names ahead of a typed item share its type."""
+    """解析 `a, b int, c string` 形式的列表：排在带类型项前面的名字共享其类型。"""
     pairs: List[Tuple[str, str]] = []
     pending: List[str] = []
     unnamed = (
@@ -1013,6 +958,7 @@ def _parse_sig_list(text: str, what: str, sig_src: str) -> List[Tuple[str, str]]
 
 
 def _parse_results(text: str, sig_src: str) -> List[Tuple[str, str]]:
+    """解析签名的结果段；单个匿名结果与带括号列表都支持，语法非法时报错。"""
     text = text.strip()
     if not text:
         return []
@@ -1026,6 +972,7 @@ def _parse_results(text: str, sig_src: str) -> List[Tuple[str, str]]:
 
 
 def _parse_go_sig(sig: str) -> Dict[str, Any]:
+    """解析公开 Go 签名 `func Name(args) results`；允许多结果以外的写法，跳板只能返回一个值。"""
     src = " ".join(sig.split())
     head = re.match(rf"^func\s+({_SIG_IDENT})\s*\(", src)
     if not head:
@@ -1052,7 +999,7 @@ def _parse_go_sig(sig: str) -> Dict[str, Any]:
 
 
 def _type_info(typ: str, where: str) -> Dict[str, Any]:
-    """Classify one Go type by how it crosses the trampoline."""
+    """按类型如何跨越跳板分类（指针/切片/字符串/标量），无法跨越时报 SIG_UNSUPPORTED_TYPE。"""
     if typ.startswith("*") or typ == "unsafe.Pointer":
         return {"kind": "ptr", "size": 8, "float": False, "unsafe": typ == "unsafe.Pointer"}
     if typ.startswith("[]"):
@@ -1065,10 +1012,16 @@ def _type_info(typ: str, where: str) -> Dict[str, Any]:
     raise Asm2ArmError(f"SIG_UNSUPPORTED_TYPE: {typ!r} at {where} cannot cross the trampoline; {_SIG_TYPE_HINT}")
 
 
-def _derive_kernel(sig: Dict[str, Any], entry_name: str) -> Dict[str, Any]:
-    """Turn the public Go signature into the `__<entry_name>` kernel declaration and its wrapper."""
-    symbol = f"__{entry_name}"
-    direct = sig["name"] == symbol
+def _expand_kernel_params(
+    sig: Dict[str, Any],
+    symbol: str,
+    direct: bool,
+) -> Tuple[List[Dict[str, Any]], List[str], List[str], List[str], bool]:
+    """把公开签名参数逐个展开为内核的 8 字节槽位参数。
+
+    切片/字符串拆成 (指针, 长度) 两个槽，bool/窄整型升位为 int64，float32 必须是最后一个参数；
+    返回 (参数表, 取值来源, 调用实参, 包装器前奏语句, 是否需要 unsafe)。
+    """
     params: List[Dict[str, Any]] = []
     sources: List[str] = []
     args: List[str] = []
@@ -1076,26 +1029,27 @@ def _derive_kernel(sig: Dict[str, Any], entry_name: str) -> Dict[str, Any]:
     needs_unsafe = False
     int_regs = float_regs = 0
 
+    def _add(name: str, ktype: str, arg: str, is_float: bool, source: str, where: str) -> None:
+        """登记一个内核参数槽位；整型或浮点寄存器超过 8 个时报错。"""
+        nonlocal int_regs, float_regs
+        if is_float:
+            float_regs += 1
+        else:
+            int_regs += 1
+        if int_regs > _MAX_REG_ARGS or float_regs > _MAX_REG_ARGS:
+            raise Asm2ArmError(
+                f"SIG_TOO_MANY_ARGS: more than {_MAX_REG_ARGS} integer or {_MAX_REG_ARGS} float arguments "
+                f"at {where}; merge them in the Go wrapper"
+            )
+        params.append({"name": name, "type": ktype, "float": is_float})
+        args.append(arg)
+        sources.append(source)
+
     for idx, (pname, ptype) in enumerate(sig["params"]):
         where = f"parameter #{idx + 1} ({pname})"
         info = _type_info(ptype, where)
         needs_unsafe = needs_unsafe or info["unsafe"]
         last = idx == len(sig["params"]) - 1
-
-        def _add(name: str, ktype: str, arg: str, is_float: bool, source: str) -> None:
-            nonlocal int_regs, float_regs
-            if is_float:
-                float_regs += 1
-            else:
-                int_regs += 1
-            if int_regs > _MAX_REG_ARGS or float_regs > _MAX_REG_ARGS:
-                raise Asm2ArmError(
-                    f"SIG_TOO_MANY_ARGS: more than {_MAX_REG_ARGS} integer or {_MAX_REG_ARGS} float arguments "
-                    f"at {where}; merge them in the Go wrapper"
-                )
-            params.append({"name": name, "type": ktype, "float": is_float})
-            args.append(arg)
-            sources.append(source)
 
         if info["kind"] in ("slice", "string"):
             if direct:
@@ -1110,8 +1064,8 @@ def _derive_kernel(sig: Dict[str, Any], entry_name: str) -> Dict[str, Any]:
             else:
                 prelude.append(f"\t\t{k_ptr} = *(*unsafe.Pointer)(unsafe.Pointer(&{pname}))")
             prelude.append("\t}")
-            _add(k_ptr, "unsafe.Pointer", k_ptr, False, pname)
-            _add(k_len, "int", f"len({pname})", False, pname)
+            _add(k_ptr, "unsafe.Pointer", k_ptr, False, pname, where)
+            _add(k_len, "int", f"len({pname})", False, pname, where)
             continue
         if info["kind"] == "scalar" and info["size"] < 8:
             if info["float"]:
@@ -1127,14 +1081,75 @@ def _derive_kernel(sig: Dict[str, Any], entry_name: str) -> Dict[str, Any]:
                 prelude.append(f"\tif {pname} {{")
                 prelude.append(f"\t\t{pname}_val = 1")
                 prelude.append("\t}")
-                _add(f"{pname}_val", "int64", f"{pname}_val", False, pname)
+                _add(f"{pname}_val", "int64", f"{pname}_val", False, pname, where)
                 continue
             else:
                 if direct:
                     raise Asm2ArmError(f"SIG_KERNEL_NARROW_INT: {where} must be declared int64 on {symbol}()")
-                _add(pname, "int64", f"int64({pname})", False, pname)
+                _add(pname, "int64", f"int64({pname})", False, pname, where)
                 continue
-        _add(pname, ptype, pname, info["float"], pname)
+        _add(pname, ptype, pname, info["float"], pname, where)
+
+    return params, sources, args, prelude, needs_unsafe
+
+
+def _kernel_result_slot(sig: Dict[str, Any], symbol: str, direct: bool) -> Tuple[Optional[Dict[str, Any]], Optional[str], bool]:
+    """推导内核返回槽：窄标量结果升位为 int64 并给出包装器收窄表达式。
+
+    返回 (结果槽描述或 None, 收窄格式串或 None, 是否需要 unsafe)；切片/字符串/float32 结果不支持。
+    """
+    if not sig["results"]:
+        return None, None, False
+    _, rtype = sig["results"][0]
+    info = _type_info(rtype, "result")
+    if info["kind"] in ("slice", "string"):
+        raise Asm2ArmError(f"SIG_UNSUPPORTED_TYPE: {rtype!r} result cannot cross the trampoline; {_SIG_TYPE_HINT}")
+    if info["kind"] == "scalar" and info["size"] < 8:
+        if info["float"]:
+            raise Asm2ArmError(
+                "SIG_FLOAT32_RESULT: a float32 result cannot cross the trampoline (it writes an 8-byte slot); "
+                "return double from C and keep float32 on the public wrapper"
+            )
+        if direct:
+            raise Asm2ArmError(f"SIG_KERNEL_NARROW_INT: result {rtype!r} must be declared int64 on {symbol}()")
+        conv = "{r}&0xff != 0" if rtype == "bool" else f"{rtype}({{r}})"
+        return {"type": "int64", "float": False}, conv, info["unsafe"]
+    return {"type": rtype, "float": info["float"]}, None, info["unsafe"]
+
+
+def _kernel_wrapper_lines(
+    sig: Dict[str, Any],
+    symbol: str,
+    entry_name: str,
+    call_args: List[str],
+    prelude: List[str],
+    result: Optional[Dict[str, Any]],
+    conv: Optional[str],
+) -> List[str]:
+    """生成公开 Go 包装器源码行：准备内核实参、调用内核并把 8 字节结果槽收窄为公开类型。"""
+    wrapper: List[str] = []
+    wrapper.append(f"// {sig['name']} is the Go entry of the arm64 kernel {entry_name}; generated by asm2arm_build.py.")
+    rlist = f" {sig['results'][0][1]}" if sig["results"] else ""
+    call = f"{symbol}({', '.join(call_args)})"
+    body = list(prelude)
+    if result:
+        # 内核结果保持一个 8 字节槽位，在这里收窄为公开类型。
+        ret = "kr" if "kr" not in dict(sig["params"]) else "_kr"
+        body.append(f"\t{ret} := {call}")
+        body.append(f"\treturn {(conv or '{r}').format(r=ret)}")
+    else:
+        body.append(f"\t{call}")
+    wrapper.append(f"func {sig['name']}({', '.join(f'{n} {t}' for n, t in sig['params'])}){rlist} {{")
+    wrapper.extend(body)
+    wrapper.append("}")
+    return wrapper
+
+
+def _derive_kernel(sig: Dict[str, Any], entry_name: str) -> Dict[str, Any]:
+    """把公开 Go 签名变成 `__<entry_name>` 内核声明及其公开包装器的描述字典。"""
+    symbol = f"__{entry_name}"
+    direct = sig["name"] == symbol
+    params, sources, args, prelude, needs_unsafe = _expand_kernel_params(sig, symbol, direct)
 
     names = [p["name"] for p in params]
     dup = sorted({name for name in names if names.count(name) > 1})
@@ -1143,48 +1158,15 @@ def _derive_kernel(sig: Dict[str, Any], entry_name: str) -> Dict[str, Any]:
     if _KERNEL_RESULT in names and sig["results"]:
         raise Asm2ArmError(f"SIG_NAME_COLLISION: parameter {_KERNEL_RESULT!r} clashes with the result name")
 
-    result: Optional[Dict[str, Any]] = None
-    conv: Optional[str] = None
-    if sig["results"]:
-        _, rtype = sig["results"][0]
-        info = _type_info(rtype, "result")
-        needs_unsafe = needs_unsafe or info["unsafe"]
-        if info["kind"] in ("slice", "string"):
-            raise Asm2ArmError(f"SIG_UNSUPPORTED_TYPE: {rtype!r} result cannot cross the trampoline; {_SIG_TYPE_HINT}")
-        if info["kind"] == "scalar" and info["size"] < 8:
-            if info["float"]:
-                raise Asm2ArmError(
-                    "SIG_FLOAT32_RESULT: a float32 result cannot cross the trampoline (it writes an 8-byte slot); "
-                    "return double from C and keep float32 on the public wrapper"
-                )
-            if direct:
-                raise Asm2ArmError(f"SIG_KERNEL_NARROW_INT: result {rtype!r} must be declared int64 on {symbol}()")
-            conv = "{r}&0xff != 0" if rtype == "bool" else f"{rtype}({{r}})"
-            result = {"type": "int64", "float": False}
-        else:
-            result = {"type": rtype, "float": info["float"]}
+    result, conv, res_unsafe = _kernel_result_slot(sig, symbol, direct)
+    needs_unsafe = needs_unsafe or res_unsafe
 
     plist = ", ".join(f"{p['name']} {p['type']}" for p in params)
     ksig = f"func {symbol}({plist})"
     if result:
         ksig += f" ({_KERNEL_RESULT} {result['type']})"
 
-    wrapper: List[str] = []
-    if not direct:
-        wrapper.append(f"// {sig['name']} is the Go entry of the arm64 kernel {entry_name}; generated by asm2arm_build.py.")
-        rlist = f" {sig['results'][0][1]}" if sig["results"] else ""
-        call = f"{symbol}({', '.join(args)})"
-        body = list(prelude)
-        if result:
-            # The kernel result keeps one 8-byte slot; narrow it to the public type here.
-            ret = "kr" if "kr" not in dict(sig["params"]) else "_kr"
-            body.append(f"\t{ret} := {call}")
-            body.append(f"\treturn {(conv or '{r}').format(r=ret)}")
-        else:
-            body.append(f"\t{call}")
-        wrapper.append(f"func {sig['name']}({', '.join(f'{n} {t}' for n, t in sig['params'])}){rlist} {{")
-        wrapper.extend(body)
-        wrapper.append("}")
+    wrapper = _kernel_wrapper_lines(sig, symbol, entry_name, args, prelude, result, conv) if not direct else []
 
     return {
         "symbol": symbol,
@@ -1203,7 +1185,7 @@ _FUNC_DECL_RE = re.compile(rf"(?m)^func\s+({_SIG_IDENT})\s*\(")
 
 
 def _sig_statement(text: str, start: int) -> Optional[str]:
-    """Return the signature text of a bodyless `func` starting at `start`, else None."""
+    """提取从 start 开始的无函数体 `func` 声明的签名文本；带函数体或括号不配对时返回 None。"""
     head = re.match(rf"func\s+({_SIG_IDENT})\s*\(", text[start:])
     if not head:
         return None
@@ -1229,7 +1211,10 @@ def _sig_statement(text: str, start: int) -> Optional[str]:
 
 
 def _load_public_sig(args: argparse.Namespace, entry_name: str) -> Dict[str, Any]:
-    """Take the Go signature from --go-sig, or from the bodyless funcs of the --goproto file."""
+    """从 --go-sig 或 --goproto 文件的无函数体声明取公开 Go 签名。
+
+    goproto 里没有 `__<entry_name>` 声明时回退用第一个声明，并在 stderr 留警告。
+    """
     if not args.goproto:
         if not args.go_sig:
             raise Asm2ArmError("`--mode SL` requires `--goproto <file>` or `--go-sig <sig>`")
@@ -1259,6 +1244,7 @@ def _load_public_sig(args: argparse.Namespace, entry_name: str) -> Dict[str, Any
 
 
 def _write_goproto(kernel: Dict[str, Any], pkg_name: str, out_path: Path) -> None:
+    """写一份只含内核声明的临时 goproto 文件，供 asm2arm_tool 生成跳板。"""
     lines = [f"package {pkg_name}", ""]
     if kernel["needs_unsafe"]:
         lines.extend(['import "unsafe"', ""])
@@ -1267,7 +1253,7 @@ def _write_goproto(kernel: Dict[str, Any], pkg_name: str, out_path: Path) -> Non
 
 
 def _expected_trampoline(kernel: Dict[str, Any]) -> List[str]:
-    """Exact instructions the tool must emit for the kernel declaration, normalized to single spaces."""
+    """内核声明对应的跳板必须出现的指令行（规范化为单空格），用于逐行核对工具产物。"""
     int_idx = float_idx = offset = 0
     lines: List[str] = []
     for param in kernel["params"]:
@@ -1286,10 +1272,10 @@ def _expected_trampoline(kernel: Dict[str, Any]) -> List[str]:
 
 
 def _verify_trampoline(asm_path: Path, kernel: Dict[str, Any]) -> None:
-    """Fail unless the `.s` carries exactly the argument moves implied by the kernel declaration.
+    """核对 `.s` 确实包含内核声明隐含的全部 Go 到 C 实参搬移指令，缺失即报错。
 
-    The tool exits 0 and still writes files when the goproto has no `__<c_func>` declaration
-    (it then emits an argument-less stub), so assemblability alone proves nothing.
+    goproto 没有 `__<c_func>` 声明时工具照样退出 0 并写文件（生成无参空跳板），
+    所以仅凭能否通过汇编验证说明不了问题。
     """
     norm = [" ".join(line.split()) for line in asm_path.read_text(encoding="utf-8", errors="ignore").splitlines()]
     missing = [line for line in _expected_trampoline(kernel) if line not in norm]
@@ -1301,7 +1287,7 @@ def _verify_trampoline(asm_path: Path, kernel: Dict[str, Any]) -> None:
 
 
 def _normalize_sl_asm(asm_path: Path) -> None:
-    """Write the entry's result store with an explicit offset, the form cmd/vet accepts."""
+    """把入口结果的回写改写成带显式偏移的 `ret+0(FP)` 形式，这是 cmd/vet 接受的写法。"""
     text = asm_path.read_text(encoding="utf-8", errors="ignore")
     fixed = re.sub(r"(?m)^(\s*MOVD\s+R0,\s*)ret\(FP\)[ \t]*$", r"\1ret+0(FP)", text)
     if fixed != text:
@@ -1312,14 +1298,14 @@ _ADR_LABEL_RE = re.compile(r"^ADR\s+([A-Za-z_.$][\w.$]*)\s*,\s*R(\d+)$")
 _ASM_LABEL_RE = re.compile(r"^([A-Za-z_.$][\w.$]*):$")
 _BRANCH_LABEL_RE = re.compile(r"^(?:B[A-Z]*|CBZ|CBNZ|TBZ|TBNZ)\s+[A-Za-z_.$][\w.$]*$")
 _ASM_OP_RE = re.compile(r"^([A-Z][A-Z0-9.]*)\s+(.+)$")
-# A register-only operand never makes cmd/asm expand one line into several instructions; an
-# immediate, a memory operand or a pseudo-register (FP, SB, g, PC) can, so those stay unknown.
+# 仅寄存器操作数不会让 cmd/asm 把一行展开成多条指令；立即数、内存操作数或伪寄存器
+# （FP、SB、g、PC）可能展开，因此按 unknown 大小处理。
 _REG_OPERAND_RE = re.compile(r"^(?:R\d+|F\d+|V\d+|ZR|RSP)(?:\.(?:\d+[BHDQ]|[BHDQ]\d+))?Z?(?:<<\d+)?$")
 _ADR_RANGE = 1 << 20
 
 
 def _asm_line_kind(code: str) -> str:
-    """Classify a code line as a zero-size `label`, a fixed 4-byte `ins4`, or size-`other`."""
+    """把一行代码分为零尺寸的 `label`、固定 4 字节的 `ins4` 或尺寸未知的 `other`。"""
     if _ASM_LABEL_RE.match(code):
         return "label"
     if code.startswith("WORD"):
@@ -1335,15 +1321,12 @@ def _asm_line_kind(code: str) -> str:
 
 
 def _reencode_adr_labels(text: str) -> Tuple[str, Dict[str, Any]]:
-    """Rewrite `ADR <label>, Rn` into the equivalent single `WORD`.
+    """把 `ADR <label>, Rn` 重写成等价的单条 `WORD` 指令。
 
-    cmd/asm of Go 1.16 rejects `ADR` with a label operand, so a NEON kernel that reaches its
-    constant pool through ADR assembles with the project toolchain but fails in the compat
-    build. The displacement is static: labels take no space and every instruction line between
-    the two points is 4 bytes, whatever prologue the assembler inserts elsewhere. Lines whose
-    size is not guaranteed (immediates, memory operands, pseudo-registers) leave the ADR
-    untouched and are reported, so the compat build fails at assemble time instead of loading
-    a wrong address.
+    Go 1.16 的 cmd/asm 拒绝带 label 操作数的 `ADR`，经 ADR 取常量池的 NEON 内核能在项目
+    工具链下汇编，却过不了 compat 构建。位移是静态可算的：label 不占空间，两点之间每条
+    指令行都是 4 字节，与汇编器在别处插入的序言无关。尺寸没有保证的行（立即数、内存操作
+    数、伪寄存器）保持 ADR 原样并上报，让 compat 构建在汇编期失败，而不是装载错误地址。
     """
     lines = text.split("\n")
     items: List[Tuple[int, str, str]] = []  # (line index, kind, text)
@@ -1391,10 +1374,9 @@ def _reencode_adr_labels(text: str) -> Tuple[str, Dict[str, Any]]:
 
 
 def _finalize_sl_go(go_path: Path, kernel: Dict[str, Any], with_wrapper: bool) -> None:
-    """Append the kernel declaration (and its public Go wrapper) to the companion Go file.
+    """把内核声明（及公开 Go 包装器）追加到配套 Go 文件末尾。
 
-    The tool indents with spaces and leaves a trailing blank line; both are normalized here
-    so the file stays gofmt-clean for repositories that check generated code.
+    工具用空格缩进并留下末尾空行，这里统一规范化，保证检查生成代码的仓库看到 gofmt 干净的文件。
     """
     text = go_path.read_text(encoding="utf-8", errors="ignore")
     lines = [f"\t{line[4:]}" if line.startswith("    ") else line for line in text.rstrip("\n").splitlines()]
@@ -1412,6 +1394,7 @@ def _finalize_sl_go(go_path: Path, kernel: Dict[str, Any], with_wrapper: bool) -
 
 
 def _tier_uses_sve(tier: str, march: Optional[str], features: Optional[str]) -> bool:
+    """判断当前档位是否走 SVE：tier 为 sve，或 march/features 里显式带了 sve。"""
     if tier == "sve":
         return True
     if march and "+sve" in march.lower():
@@ -1427,30 +1410,36 @@ def _ensure_sl_headers(
     build_tags: str,
     header_comment: str,
 ) -> None:
+    """给 SL 产物补齐生成器头注释与 Go 1.16+ 双构建标签（`//go:build` 与 `// +build`）。
+
+    用完整头部扫描识别已有标记，长许可头把生成器注释挤到 25 行之外时也不会误判缺失。
+    """
     legacy = to_legacy_build_tags(build_tags)
 
     def _patch_file(p: Path, is_go: bool) -> None:
+        """补齐单个产物的头部：缺生成器注释就加，缺任一形式的构建标签就重写标签区。"""
         txt = p.read_text(encoding="utf-8", errors="ignore")
         lines = txt.splitlines()
-        head = "\n".join(lines[:25])
+        head_lines, tag_lines = scan_header_comments(txt)
+        head = "\n".join(head_lines)
         has_provenance = "Code generated by asm2arm_tool" in head
-        has_go_build = bool(re.search(r"(?m)^//go:build\s+", head))
-        has_legacy = bool(re.search(r"(?m)^//\s*\+build\s+", head))
+        has_go_build = any(t.startswith("//go:build") for t in tag_lines)
+        has_legacy = any(re.match(r"^//\s*\+build\s+", t) for t in tag_lines)
 
         prefix: List[str] = []
         if not has_provenance:
             prefix.append(f"// {header_comment}")
         if not has_go_build or not has_legacy:
-            # Strip partial single tag line if only one form was emitted by tool
-            cleaned: List[str] = []
-            for idx, ln in enumerate(lines):
-                if idx < 15 and (re.match(r"^//go:build\s+", ln) or re.match(r"^//\s*\+build\s+", ln)):
-                    continue
-                cleaned.append(ln)
-            lines = cleaned
+            # 工具只产出了一种形式的标签行时，把头部里的旧标签行删干净再重写两种形式。
+            head_len = len(head_lines)
+            lines = [
+                ln
+                for idx, ln in enumerate(lines)
+                if not (idx < head_len and re.match(r"^(?://go:build\s+|//\s*\+build\s+)", ln.strip()))
+            ]
             prefix.extend([f"//go:build {build_tags}", f"// +build {legacy}", ""])
         if prefix:
-            # Keep blank separator cleanly before `#include` or `package`
+            # Go 文件里标签行前不留空行，注释块与 `package`/`#include` 之间保持一个空行。
             if is_go and lines and lines[0] == "":
                 lines = lines[1:]
             p.write_text("\n".join(prefix + lines) + "\n", encoding="utf-8")
@@ -1462,11 +1451,10 @@ def _ensure_sl_headers(
 
 
 def _assemble_with_go(asm_path: Path, go_bin: str) -> Tuple[bool, str, Optional[bytes]]:
-    """Assemble a .s the way `go build` does; returns (ok, output, object bytes).
+    """按 `go build` 的方式汇编 .s，返回 (是否成功, 输出, 目标文件字节)。
 
-    `go_asm.h` is not shipped in GOROOT: cmd/go generates it per package (an empty file for
-    asm-only packages) in the object dir, which it passes as the first `-I`. Mirror that, then
-    add src/runtime (older releases keep go_asm.h there) and pkg/include (funcdata.h, textflag.h).
+    GOROOT 里不带 go_asm.h：cmd/go 会在每个包的对象目录（纯汇编包为空文件）生成它并作为
+    第一个 -I 传入。这里照做，再补 src/runtime（旧版本放这里）与 pkg/include（funcdata.h、textflag.h）。
     """
     with tempfile.TemporaryDirectory(prefix="asm2arm-goasm-") as td:
         td_path = Path(td)
@@ -1512,6 +1500,7 @@ def _assemble_with_go(asm_path: Path, go_bin: str) -> Tuple[bool, str, Optional[
 
 
 def _verify_go_asm(asm_path: Path, go_bin: str) -> bool:
+    """用 `go tool asm` 汇编校验生成的 .s，被拒绝时抛出带输出的 Asm2ArmError。"""
     ok, output, _ = _assemble_with_go(asm_path, go_bin)
     if not ok:
         raise Asm2ArmError(f"Go assembler ({go_bin}) rejected generated .s:\n{output}")
@@ -1521,11 +1510,10 @@ def _verify_go_asm(asm_path: Path, go_bin: str) -> bool:
 def _check_adr_reencode(
     asm_path: Path, orig_text: str, final_text: str, go_bin: str, reencoded: int,
 ) -> str:
-    """Prove the WORD spelling assembles to the same object as the tool's `ADR <label>` lines.
+    """证明 `WORD` 写法与工具的 `ADR <label>` 行汇编出相同的目标文件。
 
-    A toolchain that accepts `ADR <label>` assembles both spellings from the same path and the
-    objects must be byte-identical. Older toolchains cannot spell the original form; there the
-    re-encoded file is the only assemblable one, so there is nothing to compare against.
+    接受 `ADR <label>` 的工具链会从同一路径汇编两种写法，目标文件必须逐字节一致。更老的
+    工具链拼不出原始形式，此时重编码后的文件是唯一可汇编的版本，没有可比对象。
     """
     if not reencoded:
         return "not_needed"
@@ -1545,22 +1533,317 @@ def _check_adr_reencode(
 
 
 def _compat_go_bin(args: argparse.Namespace) -> Optional[str]:
-    """The older Go used for compat builds: --compat-go, else host.tools.compat_go of --preflight."""
+    """取 compat 构建用的旧版 Go：优先 --compat-go，否则读 --preflight 的 host.tools.compat_go。"""
     explicit = getattr(args, "compat_go", None)
     if explicit:
         return explicit
     preflight = getattr(args, "preflight", None)
-    doc = _load_json_dict(Path(preflight)) if preflight else {}
+    doc = load_json_dict(Path(preflight)) if preflight else {}
     path = ((doc.get("host") or {}).get("tools") or {}).get("compat_go")
     return path if isinstance(path, str) and path else None
 
 
 def _require_persistent_output(args: argparse.Namespace, mode: str) -> None:
-    """Reject builds whose generated files would only live in the temporary work directory."""
+    """拒绝产物只会落在临时工作目录里的构建（临时目录随进程退出销毁）。"""
     if mode == "JIT" and not args.output_dir:
         raise Asm2ArmError("`--mode JIT` requires `--output-dir`")
     if mode == "SL" and not (args.output_dir or (args.out_s and args.out_go)):
         raise Asm2ArmError("`--mode SL` requires `--output-dir`, or both `--out-s` and `--out-go`")
+
+
+def _march_for(args: argparse.Namespace, tier: str, uses_sve: bool) -> str:
+    """决定传给 Clang 的 -march：显式 --march 优先，SVE 档自动补 +sve，否则按 tier 给默认值。"""
+    if args.march:
+        march = args.march
+        if uses_sve and "+sve" not in march.lower():
+            march = f"{march}+sve"
+        return march
+    if tier == "scalar":
+        return "armv8-a"
+    if tier == "sve":
+        return "armv8-a+sve"
+    return "armv8-a+simd"
+
+
+def _prepare_clang_asm(
+    args: argparse.Namespace,
+    tc: Dict[str, Any],
+    td: Path,
+    mode: str,
+    tier: str,
+    uses_sve: bool,
+    march: str,
+    extra_cflags: List[str],
+    warnings: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """准备中间汇编：C 输入经自定义 Clang 编译（含 remark 与栈用量门禁），.s 输入直接复制。
+
+    SL 模式在这里派生内核声明并做 C/Go ABI 校验；返回入口名、汇编文件、内核、
+    Clang 命令、向量化 remark 与栈用量。
+    """
+    clang_path = tc["custom_clang"]
+    kernel: Optional[Dict[str, Any]] = None
+    if args.input:
+        in_c = args.input.resolve()
+        if not in_c.is_file():
+            raise Asm2ArmError(f"Input C file not found: {in_c}")
+        c_ast = _inspect_c_entry_ast(in_c, clang_path, extra_cflags, c_func=args.c_func)
+        entry_stem = args.c_func or (c_ast["name"] if c_ast else None) or in_c.stem
+        if mode == "SL":
+            kernel = _derive_kernel(_load_public_sig(args, entry_stem), entry_stem)
+            skipped = _validate_c_entry_ast(c_ast, kernel)
+            if skipped:
+                warnings.append({"code": "C_SIG_CHECK_SKIPPED", "detail": skipped})
+        asm_file = td / f"{entry_stem}.s"
+
+        clang_cmd = [clang_path, *BASE_CLANG_FLAGS, f"-march={march}"]
+        if tier == "scalar":
+            clang_cmd.extend(["-fno-vectorize", "-fno-slp-vectorize", "-mllvm=--enable-shrink-wrap=0"])
+        elif uses_sve:
+            clang_cmd.extend(["-mllvm", "-disable-constant-hoisting", "-fno-addrsig", "-no-integrated-as"])
+        else:
+            clang_cmd.append("-mllvm=--enable-shrink-wrap=0")
+
+        if args.remarks and tier != "scalar":
+            clang_cmd.extend([
+                "-Rpass=loop-vectorize",
+                "-Rpass-missed=loop-vectorize",
+                "-Rpass-analysis=loop-vectorize",
+            ])
+        clang_cmd.extend(extra_cflags)
+        clang_cmd.extend(["-S", "-o", str(asm_file), str(in_c)])
+
+        c_proc = subprocess.run(
+            clang_cmd,
+            cwd=str(td),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        if c_proc.returncode != 0 or not asm_file.is_file():
+            raise Asm2ArmError(f"Custom Clang failed ({c_proc.returncode}):\n{(c_proc.stdout or '').strip()[-1500:]}")
+        vec_remarks = parse_clang_vec_remarks(c_proc.stdout or "")
+        stack_usage = _parse_stack_usage(td / f"{entry_stem}.su")
+        _validate_clang_asm(asm_file, stack_usage, allow_large_stack=bool(getattr(args, "allow_large_stack", False)))
+    else:
+        in_s = args.asm_input.resolve()
+        if not in_s.is_file():
+            raise Asm2ArmError(f"Input .s file not found: {in_s}")
+        entry_stem = args.c_func or in_s.stem
+        asm_file = td / f"{entry_stem}.s"
+        shutil.copy2(in_s, asm_file)
+        clang_cmd: List[str] = []
+        vec_remarks: List[Dict[str, Any]] = []
+        stack_usage: List[Dict[str, Any]] = []
+        if mode == "SL":
+            kernel = _derive_kernel(_load_public_sig(args, entry_stem), entry_stem)
+            _validate_clang_asm(asm_file, stack_usage, allow_large_stack=bool(getattr(args, "allow_large_stack", False)))
+
+    if tier in ("neon", "sve"):
+        missed = [r for r in vec_remarks if r.get("status") == "missed"]
+        vectorized = [r for r in vec_remarks if r.get("status") == "vectorized"]
+        if missed and not vectorized:
+            warnings.append({
+                "code": "VECTORIZATION_MISSED",
+                "detail": "; ".join(f"line {r['line']}: {r['message']}" for r in missed[:3]),
+            })
+
+    return {
+        "entry_stem": entry_stem,
+        "asm_file": asm_file,
+        "kernel": kernel,
+        "clang_cmd": clang_cmd,
+        "vec_remarks": vec_remarks,
+        "stack_usage": stack_usage,
+    }
+
+
+def _run_asm2arm_tool(
+    args: argparse.Namespace,
+    tc: Dict[str, Any],
+    td: Path,
+    mode: str,
+    tier: str,
+    uses_sve: bool,
+    vl_bytes: Optional[int],
+    kernel: Optional[Dict[str, Any]],
+    entry_stem: str,
+    asm_file: Path,
+    stage_out: Path,
+) -> Tuple[List[str], List[Path]]:
+    """组装并执行 asm2arm_tool 命令，返回 (命令, 产物列表)。
+
+    SL 模式先把内核声明写成临时 goproto；工具失败、内核未分配寄存器或零产物都直接抛错。
+    """
+    tool_cmd = [tc["asm2arm_tool"], "--mode", mode]
+    if mode == "SL":
+        # 工具以 goproto 里的无函数体 `__<c_func>` 声明为蓝本生成跳板。
+        goproto_path = td / "goproto.go"
+        _write_goproto(kernel, args.package, goproto_path)
+        tool_cmd.extend(["--goproto", str(goproto_path)])
+    else:
+        tmpl_path = args.tmpl.resolve()
+        if not tmpl_path.is_file():
+            raise Asm2ArmError(f"Template file not found: {tmpl_path}")
+        tool_cmd.extend(["--tmpl", str(tmpl_path)])
+
+    tool_cmd.extend([
+        "--source", str(asm_file),
+        "--output", str(stage_out),
+        "--link-ld", str(tc["link_ld"]),
+        "--package", args.package,
+    ])
+
+    feat_parts: List[str] = []
+    if args.features:
+        for item in args.features.split(","):
+            item = item.strip()
+            if item:
+                feat_parts.append(item if item.startswith("+") else f"+{item}")
+    if uses_sve and "+sve" not in [f.lower() for f in feat_parts]:
+        feat_parts.insert(0, "+sve")
+    if feat_parts:
+        tool_cmd.append(f"--features={','.join(feat_parts)}")
+    if uses_sve:
+        tool_cmd.append(f"--vl={vl_bytes}")
+
+    t_proc = subprocess.run(
+        tool_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    if t_proc.returncode != 0:
+        raise Asm2ArmError(f"asm2arm_tool failed ({t_proc.returncode}):\n{(t_proc.stdout or '').strip()[-1500:]}")
+    if kernel is not None and "IsAllocated(): false" in (t_proc.stdout or ""):
+        raise Asm2ArmError(
+            f"SIG_UNSUPPORTED_TYPE: asm2arm_tool allocated no C register for {kernel['sig']}; {_SIG_TYPE_HINT}"
+        )
+
+    generated_files = sorted(p for p in stage_out.rglob("*") if p.is_file())
+    if not generated_files:
+        raise Asm2ArmError(f"asm2arm_tool exited 0 but produced no files in {stage_out}")
+    return tool_cmd, generated_files
+
+
+def _finalize_sl_outputs(
+    args: argparse.Namespace,
+    generated_files: List[Path],
+    stage_out: Path,
+    kernel: Dict[str, Any],
+    tier: str,
+    march: str,
+    uses_sve: bool,
+    vl_bytes: Optional[int],
+    warnings: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """SL 产物的落盘与校验：补头注释与双标签、重编码 ADR、核对跳板、Go/compat 汇编验证。
+
+    返回 out_s/out_go 路径、ADR 重编码数与等价结论、compat Go 及其汇编结论、WORD 指令数。
+    """
+    s_cands = [p for p in generated_files if p.suffix == ".s"]
+    go_cands = [p for p in generated_files if p.suffix == ".go"]
+    if not s_cands:
+        raise Asm2ArmError(f"asm2arm_tool --mode SL produced no `.s` file in {stage_out}")
+    src_s = s_cands[0]
+    src_go = go_cands[0] if go_cands else None
+    vl_tag = f"vl={vl_bytes}B" if uses_sve else "vl=na"
+    prov = (
+        f"Code generated by asm2arm_tool via asm2arm_build.py "
+        f"(mode=SL, tier={tier}, march={march}, {vl_tag}); DO NOT EDIT."
+    )
+    _ensure_sl_headers(src_s, src_go, args.build_tags, prov)
+    _normalize_sl_asm(src_s)
+    orig_text = src_s.read_text(encoding="utf-8", errors="ignore")
+    final_text, adr_report = _reencode_adr_labels(orig_text)
+    for reason in adr_report["kept"]:
+        warnings.append({"code": "ADR_LABEL_KEPT", "detail": reason})
+    if adr_report["reencoded"]:
+        src_s.write_text(final_text, encoding="utf-8")
+    _verify_trampoline(src_s, kernel)
+    if src_go:
+        _finalize_sl_go(src_go, kernel, with_wrapper=not args.no_go_wrapper)
+
+    go_asm_verified = False
+    adr_equivalence: Optional[str] = None
+    if args.go_bin:
+        _verify_go_asm(src_s, args.go_bin)
+        go_asm_verified = True
+        adr_equivalence = _check_adr_reencode(src_s, orig_text, final_text, args.go_bin, adr_report["reencoded"])
+
+    # compat 工具链比项目工具链更老；它汇编不了的内核要在这里暴露，而不是拖到阶段 5 的 compat 构建。
+    compat_go: Optional[str] = None
+    compat_go_asm_verified: Optional[bool] = None
+    compat_bin = _compat_go_bin(args)
+    if compat_bin:
+        compat_go = compat_bin
+        if compat_bin == args.go_bin:
+            compat_go_asm_verified = go_asm_verified or _assemble_with_go(src_s, compat_bin)[0]
+        else:
+            compat_ok, compat_out, _ = _assemble_with_go(src_s, compat_bin)
+            compat_go_asm_verified = compat_ok
+            if not compat_ok:
+                reason = next((ln.strip() for ln in compat_out.splitlines() if ".s:" in ln), compat_out.strip()[-200:])
+                warnings.append({"code": "GOASM_COMPAT_REJECTED", "detail": f"{compat_bin}: {reason}"})
+
+    out_s: Optional[Path] = None
+    if args.out_s:
+        out_s = args.out_s.resolve()
+        out_s.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_s, out_s)
+    else:
+        out_s = src_s
+
+    out_go: Optional[Path] = None
+    if src_go:
+        if args.out_go:
+            out_go = args.out_go.resolve()
+            out_go.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_go, out_go)
+        else:
+            out_go = src_go
+
+    return {
+        "out_s": out_s,
+        "out_go": out_go,
+        "go_asm_verified": go_asm_verified,
+        "adr_reencoded": adr_report["reencoded"],
+        "adr_equivalence": adr_equivalence,
+        "compat_go": compat_go,
+        "compat_go_asm_verified": compat_go_asm_verified,
+        "word_count": len(re.findall(r"(?m)^\s*WORD\s+\$", final_text)),
+    }
+
+
+def _ensure_jit_headers(generated_files: List[Path], args: argparse.Namespace, tier: str) -> None:
+    """JIT 产物中的 *_arm64.go 同样补齐生成器头注释与双构建标签。"""
+    for gp in generated_files:
+        if gp.name.endswith("_arm64.go"):
+            _ensure_sl_headers(
+                Path("/nonexistent"),
+                gp,
+                args.build_tags,
+                f"Code generated by asm2arm_tool via asm2arm_build.py (mode=JIT, tier={tier}); DO NOT EDIT.",
+            )
+
+
+def _kernel_receipt_fields(kernel: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """生成回执中的入口签名四字段；无内核（JIT 模式）时全部为 None。"""
+    if kernel is None:
+        return {"go_name": None, "kernel_symbol": None, "kernel_sig": None, "kernel_params": None}
+    return {
+        "go_name": kernel["public_name"],
+        "kernel_symbol": kernel["symbol"],
+        "kernel_sig": kernel["sig"],
+        "kernel_params": [
+            {"name": p["name"], "type": p["type"], "source": src}
+            for p, src in zip(kernel["params"], kernel["sources"])
+        ],
+    }
 
 
 def _build_single(
@@ -1568,6 +1851,7 @@ def _build_single(
     tc: Dict[str, Any],
     vl_info: Dict[str, Any],
 ) -> Dict[str, Any]:
+    """构建单个变体并返回 JSON 回执；测试会整体替换本函数，拆出的辅助函数只应由它调用。"""
     tier = args.tier
     uses_sve = _tier_uses_sve(tier, args.march, args.features)
     vl_bytes = vl_info.get("vl_bytes")
@@ -1592,96 +1876,14 @@ def _build_single(
     if mode == "JIT" and not args.tmpl:
         raise Asm2ArmError("`--mode JIT` requires `--tmpl <file>`")
 
-    clang_path = tc["custom_clang"]
-    tool_path = tc["asm2arm_tool"]
-    link_ld = tc["link_ld"]
-
     extra_cflags: List[str] = list(args.cflag or [])
     for inc in args.include_dir or []:
         extra_cflags.append(f"-I{inc.resolve()}")
-
-    if args.march:
-        march = args.march
-        if uses_sve and "+sve" not in march.lower():
-            march = f"{march}+sve"
-    elif tier == "scalar":
-        march = "armv8-a"
-    elif tier == "sve":
-        march = "armv8-a+sve"
-    else:
-        march = "armv8-a+simd"
+    march = _march_for(args, tier, uses_sve)
 
     with tempfile.TemporaryDirectory(prefix="asm2arm-work-") as td_str:
         td = Path(td_str)
-        kernel: Optional[Dict[str, Any]] = None
-        if args.input:
-            in_c = args.input.resolve()
-            if not in_c.is_file():
-                raise Asm2ArmError(f"Input C file not found: {in_c}")
-            c_ast = _inspect_c_entry_ast(in_c, clang_path, extra_cflags, c_func=args.c_func)
-            entry_stem = args.c_func or (c_ast["name"] if c_ast else None) or in_c.stem
-            if mode == "SL":
-                kernel = _derive_kernel(_load_public_sig(args, entry_stem), entry_stem)
-                skipped = _validate_c_entry_ast(c_ast, kernel)
-                if skipped:
-                    warnings.append({"code": "C_SIG_CHECK_SKIPPED", "detail": skipped})
-            asm_file = td / f"{entry_stem}.s"
-
-            clang_cmd = [clang_path, *BASE_CLANG_FLAGS, f"-march={march}"]
-            if tier == "scalar":
-                clang_cmd.extend(["-fno-vectorize", "-fno-slp-vectorize", "-mllvm=--enable-shrink-wrap=0"])
-            elif uses_sve:
-                clang_cmd.extend(["-mllvm", "-disable-constant-hoisting", "-fno-addrsig", "-no-integrated-as"])
-            else:
-                clang_cmd.append("-mllvm=--enable-shrink-wrap=0")
-
-            want_remarks = bool(args.remarks and tier != "scalar")
-            if want_remarks:
-                clang_cmd.extend([
-                    "-Rpass=loop-vectorize",
-                    "-Rpass-missed=loop-vectorize",
-                    "-Rpass-analysis=loop-vectorize",
-                ])
-            clang_cmd.extend(extra_cflags)
-            clang_cmd.extend(["-S", "-o", str(asm_file), str(in_c)])
-
-            c_proc = subprocess.run(
-                clang_cmd,
-                cwd=str(td),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=300,
-                check=False,
-            )
-            if c_proc.returncode != 0 or not asm_file.is_file():
-                raise Asm2ArmError(f"Custom Clang failed ({c_proc.returncode}):\n{(c_proc.stdout or '').strip()[-1500:]}")
-            vec_remarks = _parse_clang_vec_remarks(c_proc.stdout or "")
-            su_path = td / f"{entry_stem}.su"
-            stack_usage = _parse_stack_usage(su_path)
-            _validate_clang_asm(asm_file, stack_usage, allow_large_stack=bool(getattr(args, "allow_large_stack", False)))
-        else:
-            in_s = args.asm_input.resolve()
-            if not in_s.is_file():
-                raise Asm2ArmError(f"Input .s file not found: {in_s}")
-            entry_stem = args.c_func or in_s.stem
-            asm_file = td / f"{entry_stem}.s"
-            shutil.copy2(in_s, asm_file)
-            clang_cmd = []
-            vec_remarks = []
-            stack_usage = []
-            if mode == "SL":
-                kernel = _derive_kernel(_load_public_sig(args, entry_stem), entry_stem)
-                _validate_clang_asm(asm_file, stack_usage, allow_large_stack=bool(getattr(args, "allow_large_stack", False)))
-
-        if tier in ("neon", "sve"):
-            missed = [r for r in vec_remarks if r.get("status") == "missed"]
-            vectorized = [r for r in vec_remarks if r.get("status") == "vectorized"]
-            if missed and not vectorized:
-                warnings.append({
-                    "code": "VECTORIZATION_MISSED",
-                    "detail": "; ".join(f"line {r['line']}: {r['message']}" for r in missed[:3]),
-                })
+        prep = _prepare_clang_asm(args, tc, td, mode, tier, uses_sve, march, extra_cflags, warnings)
 
         if args.output_dir:
             stage_out = args.output_dir.resolve()
@@ -1690,179 +1892,59 @@ def _build_single(
             stage_out = td / "out"
             stage_out.mkdir(parents=True, exist_ok=True)
 
-        tool_cmd = [tool_path, "--mode", mode]
-        if mode == "SL":
-            # The tool builds the trampoline from the bodyless `__<c_func>` declaration.
-            if kernel is None:
-                kernel = _derive_kernel(_load_public_sig(args, entry_stem), entry_stem)
-            goproto_path = td / "goproto.go"
-            _write_goproto(kernel, args.package, goproto_path)
-            tool_cmd.extend(["--goproto", str(goproto_path)])
-        else:
-            tmpl_path = args.tmpl.resolve()
-            if not tmpl_path.is_file():
-                raise Asm2ArmError(f"Template file not found: {tmpl_path}")
-            tool_cmd.extend(["--tmpl", str(tmpl_path)])
-
-        tool_cmd.extend([
-            "--source", str(asm_file),
-            "--output", str(stage_out),
-            "--link-ld", str(link_ld),
-            "--package", args.package,
-        ])
-
-        feat_parts: List[str] = []
-        if args.features:
-            for item in args.features.split(","):
-                item = item.strip()
-                if item:
-                    feat_parts.append(item if item.startswith("+") else f"+{item}")
-        if uses_sve and "+sve" not in [f.lower() for f in feat_parts]:
-            feat_parts.insert(0, "+sve")
-        if feat_parts:
-            tool_cmd.append(f"--features={','.join(feat_parts)}")
-        if uses_sve:
-            tool_cmd.append(f"--vl={vl_bytes}")
-
-        t_proc = subprocess.run(
-            tool_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=300,
-            check=False,
+        tool_cmd, generated_files = _run_asm2arm_tool(
+            args, tc, td, mode, tier, uses_sve, vl_bytes,
+            prep["kernel"], prep["entry_stem"], prep["asm_file"], stage_out,
         )
-        if t_proc.returncode != 0:
-            raise Asm2ArmError(f"asm2arm_tool failed ({t_proc.returncode}):\n{(t_proc.stdout or '').strip()[-1500:]}")
-        if kernel is not None and "IsAllocated(): false" in (t_proc.stdout or ""):
-            raise Asm2ArmError(
-                f"SIG_UNSUPPORTED_TYPE: asm2arm_tool allocated no C register for {kernel['sig']}; {_SIG_TYPE_HINT}"
-            )
 
-        generated_files = sorted(p for p in stage_out.rglob("*") if p.is_file())
-        if not generated_files:
-            raise Asm2ArmError(f"asm2arm_tool exited 0 but produced no files in {stage_out}")
-
-        out_s: Optional[Path] = None
-        out_go: Optional[Path] = None
-        go_asm_verified = False
-        word_count = 0
-        adr_report: Dict[str, Any] = {"reencoded": 0, "kept": []}
-        adr_equivalence: Optional[str] = None
-        compat_go: Optional[str] = None
-        compat_go_asm_verified: Optional[bool] = None
-
+        sl: Dict[str, Any] = {
+            "out_s": None, "out_go": None, "go_asm_verified": False, "word_count": 0,
+            "adr_reencoded": 0, "adr_equivalence": None, "compat_go": None, "compat_go_asm_verified": None,
+        }
         if mode == "SL":
-            s_cands = [p for p in generated_files if p.suffix == ".s"]
-            go_cands = [p for p in generated_files if p.suffix == ".go"]
-            if not s_cands:
-                raise Asm2ArmError(f"asm2arm_tool --mode SL produced no `.s` file in {stage_out}")
-            src_s = s_cands[0]
-            src_go = go_cands[0] if go_cands else None
-            vl_tag = f"vl={vl_bytes}B" if uses_sve else "vl=na"
-            prov = (
-                f"Code generated by asm2arm_tool via asm2arm_build.py "
-                f"(mode=SL, tier={tier}, march={march}, {vl_tag}); DO NOT EDIT."
+            sl = _finalize_sl_outputs(
+                args, generated_files, stage_out, prep["kernel"], tier, march, uses_sve, vl_bytes, warnings,
             )
-            _ensure_sl_headers(src_s, src_go, args.build_tags, prov)
-            if kernel is None:
-                raise Asm2ArmError("internal error: SL build derived no kernel declaration")
-            _normalize_sl_asm(src_s)
-            orig_text = src_s.read_text(encoding="utf-8", errors="ignore")
-            final_text, adr_report = _reencode_adr_labels(orig_text)
-            for reason in adr_report["kept"]:
-                warnings.append({"code": "ADR_LABEL_KEPT", "detail": reason})
-            if adr_report["reencoded"]:
-                src_s.write_text(final_text, encoding="utf-8")
-            _verify_trampoline(src_s, kernel)
-            if src_go:
-                _finalize_sl_go(src_go, kernel, with_wrapper=not args.no_go_wrapper)
-
-            if args.go_bin:
-                _verify_go_asm(src_s, args.go_bin)
-                go_asm_verified = True
-                adr_equivalence = _check_adr_reencode(src_s, orig_text, final_text, args.go_bin, adr_report["reencoded"])
-
-            # The compat toolchain is older than the project one; a kernel it cannot assemble
-            # must be known here rather than in the phase 5 compat build.
-            compat_bin = _compat_go_bin(args)
-            if compat_bin:
-                compat_go = compat_bin
-                if compat_bin == args.go_bin:
-                    compat_go_asm_verified = go_asm_verified or _assemble_with_go(src_s, compat_bin)[0]
-                else:
-                    compat_ok, compat_out, _ = _assemble_with_go(src_s, compat_bin)
-                    compat_go_asm_verified = compat_ok
-                    if not compat_ok:
-                        reason = next((ln.strip() for ln in compat_out.splitlines() if ".s:" in ln), compat_out.strip()[-200:])
-                        warnings.append({"code": "GOASM_COMPAT_REJECTED", "detail": f"{compat_bin}: {reason}"})
-
-            if args.out_s:
-                out_s = args.out_s.resolve()
-                out_s.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_s, out_s)
-            else:
-                out_s = src_s
-
-            if src_go:
-                if args.out_go:
-                    out_go = args.out_go.resolve()
-                    out_go.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src_go, out_go)
-                else:
-                    out_go = src_go
-
-            word_count = len(re.findall(r"(?m)^\s*WORD\s+\$", final_text))
         else:
-            # Also enforce dual build tags on generated JIT *_text_arm64.go if missing
-            for gp in generated_files:
-                if gp.name.endswith("_arm64.go"):
-                    _ensure_sl_headers(
-                        Path("/nonexistent"),
-                        gp,
-                        args.build_tags,
-                        f"Code generated by asm2arm_tool via asm2arm_build.py (mode=JIT, tier={tier}); DO NOT EDIT.",
-                    )
+            _ensure_jit_headers(generated_files, args, tier)
 
         return {
             "status": "ok",
             "mode": mode,
             "tier": tier,
-            "entry_stem": entry_stem,
-            "go_name": kernel["public_name"] if kernel else None,
-            "kernel_symbol": kernel["symbol"] if kernel else None,
-            "kernel_sig": kernel["sig"] if kernel else None,
-            "kernel_params": [
-                {"name": p["name"], "type": p["type"], "source": src}
-                for p, src in zip(kernel["params"], kernel["sources"])
-            ] if kernel else None,
-            "wrapper_generated": bool(kernel and kernel["wrapper"] and not args.no_go_wrapper),
+            "entry_stem": prep["entry_stem"],
+            **_kernel_receipt_fields(prep["kernel"]),
+            "wrapper_generated": bool(prep["kernel"] and prep["kernel"]["wrapper"] and not args.no_go_wrapper),
             "trampoline_verified": mode == "SL",
-            "adr_labels_reencoded": adr_report["reencoded"] if mode == "SL" else None,
-            "adr_equivalence": adr_equivalence,
-            "compat_go": compat_go,
-            "compat_go_asm_verified": compat_go_asm_verified,
+            "adr_labels_reencoded": sl["adr_reencoded"] if mode == "SL" else None,
+            "adr_equivalence": sl["adr_equivalence"],
+            "compat_go": sl["compat_go"],
+            "compat_go_asm_verified": sl["compat_go_asm_verified"],
             "march": march,
             "vl_bytes": vl_bytes if uses_sve else vl_info.get("vl_bytes"),
             "vl_bits": (vl_bytes * 8) if (uses_sve and vl_bytes) else vl_info.get("vl_bits"),
             "vl_source": vl_info.get("vl_source"),
-            "custom_clang": clang_path,
-            "clang_cmd": clang_cmd,
-            "asm2arm_tool": tool_path,
+            "custom_clang": tc["custom_clang"],
+            "clang_cmd": prep["clang_cmd"],
+            "asm2arm_tool": tc["asm2arm_tool"],
             "asm2arm_cmd": tool_cmd,
             "output_dir": str(stage_out) if args.output_dir else None,
-            "output_s": str(out_s) if out_s else None,
-            "output_go": str(out_go) if out_go else None,
-            "output_files": [str(p) for p in generated_files] if args.output_dir else [str(p) for p in (out_s, out_go) if p],
-            "word_count": word_count,
-            "go_asm_verified": go_asm_verified,
-            "stack_usage": stack_usage,
-            "vectorize_remarks": vec_remarks,
+            "output_s": str(sl["out_s"]) if sl["out_s"] else None,
+            "output_go": str(sl["out_go"]) if sl["out_go"] else None,
+            "output_files": (
+                [str(p) for p in generated_files] if args.output_dir
+                else [str(p) for p in (sl["out_s"], sl["out_go"]) if p]
+            ),
+            "word_count": sl["word_count"],
+            "go_asm_verified": sl["go_asm_verified"],
+            "stack_usage": prep["stack_usage"],
+            "vectorize_remarks": prep["vec_remarks"],
             "warnings": warnings,
         }
 
 
 def cmd_check_env(args: argparse.Namespace) -> int:
+    """探测宿主 SVE VL 与工具链就绪状态，输出 JSON；--strict 时未就绪以 2 退出。"""
     work_dir = args.work_dir.resolve() if getattr(args, "work_dir", None) else None
     vl_info = detect_host_vl(args.vl, args.preflight, work_dir=work_dir)
     tc = resolve_toolchain(
@@ -1882,6 +1964,7 @@ def cmd_check_env(args: argparse.Namespace) -> int:
 
 
 def cmd_build(args: argparse.Namespace) -> int:
+    """单次构建入口：先探测 VL 与工具链，再调用 _build_single 并输出 JSON 回执。"""
     if not args.input and not args.asm_input:
         raise Asm2ArmError("One of `--input` (.c) or `--asm-input` (.s) is required")
     _require_persistent_output(args, args.mode.upper())
@@ -1942,20 +2025,84 @@ _SELFTEST_ELEM_TYPES: Dict[str, Tuple[str, int, bool]] = {
 }
 _SELFTEST_DEFAULT_LENGTHS = (0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 257, 4095, 4096)
 
+# C 差分测试程序的固定骨架：占位符 ret_ctype/fn_proto/c_entry_name/lens_init 按签名填入。
+_C_SELFTEST_TMPL = Template("""\
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
-def _generate_c_selftest_source(
-    sig: Dict[str, Any],
-    c_entry_name: str,
-    lengths: List[int],
-) -> Tuple[Optional[str], str]:
-    """Build a self-contained guard-paged C differential harness for supported Go signatures."""
+typedef $ret_ctype (*kp_fn_t)($fn_proto);
+
+static uint64_t xorshift64(uint64_t *s) {
+    uint64_t x = *s;
+    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    *s = x ? x : 0x9e3779b97f4a7c15ULL;
+    return *s;
+}
+
+static int alloc_guarded(size_t n_bytes, size_t page_sz, void **map_base, size_t *map_len, uint8_t **tail_ptr) {
+    if (n_bytes == 0) { *map_base = NULL; *map_len = 0; *tail_ptr = NULL; return 0; }
+    size_t data_pages = (n_bytes + page_sz - 1) / page_sz;
+    size_t total = (data_pages + 1) * page_sz;
+    void *m = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) return -1;
+    if (mprotect((uint8_t *)m + data_pages * page_sz, page_sz, PROT_NONE) != 0) { munmap(m, total); return -1; }
+    *map_base = m; *map_len = total; *tail_ptr = (uint8_t *)m + data_pages * page_sz - n_bytes;
+    return 0;
+}
+
+static void fill_pattern(uint8_t *buf, size_t n_bytes, int pat, int is_float32, int is_float64, uint64_t seed) {
+    if (!buf || n_bytes == 0) return;
+    if (is_float32) {
+        size_t cnt = n_bytes / 4; float *p = (float *)buf; uint64_t rng = seed ? seed : 1;
+        for (size_t i = 0; i < cnt; i++) p[i] = pat == 0 ? 0.0f : (pat == 1 ? 1.5f : (float)((int32_t)(xorshift64(&rng) & 0xff) - 128) * 0.25f);
+        return;
+    }
+    if (is_float64) {
+        size_t cnt = n_bytes / 8; double *p = (double *)buf; uint64_t rng = seed ? seed : 1;
+        for (size_t i = 0; i < cnt; i++) p[i] = pat == 0 ? 0.0 : (pat == 1 ? 1.5 : (double)((int32_t)(xorshift64(&rng) & 0xff) - 128) * 0.25);
+        return;
+    }
+    if (pat == 0) { memset(buf, 0, n_bytes); return; }
+    if (pat == 1) { memset(buf, 0xff, n_bytes); return; }
+    uint64_t rng = seed ? seed : 1;
+    for (size_t i = 0; i < n_bytes; i++) buf[i] = (uint8_t)(xorshift64(&rng) & 0xff);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) return 2;
+    void *h_ref = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    void *h_cand = dlopen(argv[2], RTLD_NOW | RTLD_LOCAL);
+    if (!h_ref || !h_cand) { fprintf(stderr, "SELFTEST_DLOPEN: %s\\n", dlerror()); return 2; }
+    kp_fn_t fn_ref = (kp_fn_t)dlsym(h_ref, "$c_entry_name");
+    kp_fn_t fn_cand = (kp_fn_t)dlsym(h_cand, "$c_entry_name");
+    if (!fn_ref || !fn_cand) { fprintf(stderr, "SELFTEST_DLSYM: missing entry\\n"); return 2; }
+    const int64_t lens[] = { $lens_init };
+    size_t n_lens = sizeof(lens) / sizeof(lens[0]);
+    size_t page_sz = (size_t)sysconf(_SC_PAGESIZE);
+    long cases_run = 0;
+    for (size_t li = 0; li < n_lens; li++) {
+        int64_t cur_len = lens[li];
+        for (int pat = 0; pat < 3; pat++) {
+            uint64_t seed_base = (uint64_t)(li + 1) * 1315423911ULL + (uint64_t)(pat + 1) * 2654435761ULL;
+""")
+
+
+def _selftest_param_bindings(sig: Dict[str, Any]) -> Tuple[Optional[List[Tuple[str, str]]], Optional[List[Dict[str, Any]]], str]:
+    """把 Go 签名参数映射为差分程序的 C 形参与绑定描述；遇到不支持的类型返回原因。"""
     c_params: List[Tuple[str, str]] = []
     bindings: List[Dict[str, Any]] = []
     for idx, (pname, ptype) in enumerate(sig["params"]):
         if ptype.startswith("[]"):
             et = ptype[2:]
             if et not in _SELFTEST_ELEM_TYPES:
-                return None, f"unsupported slice element type {ptype!r}"
+                return None, None, f"unsupported slice element type {ptype!r}"
             ct, esz, is_flt = _SELFTEST_ELEM_TYPES[et]
             ptr_name, len_name = f"a_{idx}_ptr", f"a_{idx}_len"
             c_params.extend([(f"{ct} *", ptr_name), ("int64_t", len_name)])
@@ -1983,188 +2130,253 @@ def _generate_c_selftest_source(
             c_params.append((ct, sname))
             bindings.append({"kind": "scalar", "pname": pname, "gotype": ptype, "ctype": ct, "float": is_flt, "var": sname})
         else:
-            return None, f"unsupported parameter type {ptype!r} ({pname})"
+            return None, None, f"unsupported parameter type {ptype!r} ({pname})"
+    return c_params, bindings, ""
 
+
+def _selftest_return_kind(sig: Dict[str, Any]) -> Tuple[str, str, str]:
+    """把 Go 签名返回值映射为差分程序的 C 返回类别与类型；不支持时第三个元素给出原因。"""
+    if not sig["results"]:
+        return "void", "void", ""
+    _, rtype = sig["results"][0]
+    if rtype == "bool":
+        return "bool", "uint8_t", ""
+    if rtype == "float64":
+        return "float64", "double", ""
+    if rtype in ("uint64", "uint", "uintptr"):
+        return "u64", "uint64_t", ""
+    if rtype in _SIG_SCALARS and rtype != "float32":
+        return "i64", "int64_t", ""
+    return "", "", f"unsupported return type {rtype!r}"
+
+
+def _selftest_binding_case_lines(
+    idx: int,
+    b: Dict[str, Any],
+) -> Tuple[List[str], List[str], List[str], List[str], List[str]]:
+    """生成一个参数绑定在单次用例中的 C 语句。
+
+    返回 (准备语句, 参考调用实参, 候选调用实参, 缓冲比对语句, 释放语句)。
+    """
+    if b["kind"] == "slice":
+        lines = [
+            f"            size_t b_{idx}_bytes = (size_t)cur_len * (size_t){b['elem_size']};",
+            f"            void *mr_{idx} = NULL, *mc_{idx} = NULL; size_t lr_{idx} = 0, lc_{idx} = 0;",
+            f"            uint8_t *pr_{idx} = NULL, *pc_{idx} = NULL;",
+            f"            if (alloc_guarded(b_{idx}_bytes, page_sz, &mr_{idx}, &lr_{idx}, &pr_{idx}) != 0) return 2;",
+            f"            if (alloc_guarded(b_{idx}_bytes, page_sz, &mc_{idx}, &lc_{idx}, &pc_{idx}) != 0) return 2;",
+            f"            fill_pattern(pr_{idx}, b_{idx}_bytes, pat, {1 if b['ctype']=='float' else 0}, {1 if b['ctype']=='double' else 0}, seed_base + {idx * 17 + 1});",
+            f"            if (b_{idx}_bytes > 0) memcpy(pc_{idx}, pr_{idx}, b_{idx}_bytes);",
+        ]
+        compare: List[str] = []
+        if b["writable"]:
+            compare.append(
+                f"            if (b_{idx}_bytes > 0 && memcmp(pr_{idx}, pc_{idx}, b_{idx}_bytes) != 0) {{"
+                f" fprintf(stderr, \"{{\\\"status\\\":\\\"failed\\\",\\\"reason\\\":\\\"buffer_mismatch\\\",\\\"param\\\":\\\"{b['pname']}\\\",\\\"length\\\":%lld,\\\"pattern\\\":%d}}\\n\", (long long)cur_len, pat); return 1; }}"
+            )
+        cleanup = [f"            if (mr_{idx}) munmap(mr_{idx}, lr_{idx}); if (mc_{idx}) munmap(mc_{idx}, lc_{idx});"]
+        return lines, [f"({b['ctype']} *)pr_{idx}", "cur_len"], [f"({b['ctype']} *)pc_{idx}", "cur_len"], compare, cleanup
+    if b["kind"] == "ptr_elem":
+        lines = [
+            f"            void *mr_{idx} = NULL, *mc_{idx} = NULL; size_t lr_{idx} = 0, lc_{idx} = 0;",
+            f"            uint8_t *pr_{idx} = NULL, *pc_{idx} = NULL;",
+            f"            if (alloc_guarded({b['elem_size']}, page_sz, &mr_{idx}, &lr_{idx}, &pr_{idx}) != 0) return 2;",
+            f"            if (alloc_guarded({b['elem_size']}, page_sz, &mc_{idx}, &lc_{idx}, &pc_{idx}) != 0) return 2;",
+            f"            fill_pattern(pr_{idx}, {b['elem_size']}, pat, {1 if b['ctype']=='float' else 0}, {1 if b['ctype']=='double' else 0}, seed_base + {idx * 17 + 3});",
+            f"            memcpy(pc_{idx}, pr_{idx}, {b['elem_size']});",
+        ]
+        compare = [
+            f"            if (memcmp(pr_{idx}, pc_{idx}, {b['elem_size']}) != 0) {{"
+            f" fprintf(stderr, \"{{\\\"status\\\":\\\"failed\\\",\\\"reason\\\":\\\"ptr_mismatch\\\",\\\"param\\\":\\\"{b['pname']}\\\",\\\"length\\\":%lld,\\\"pattern\\\":%d}}\\n\", (long long)cur_len, pat); return 1; }}"
+        ]
+        cleanup = [f"            if (mr_{idx}) munmap(mr_{idx}, lr_{idx}); if (mc_{idx}) munmap(mc_{idx}, lc_{idx});"]
+        return lines, [f"({b['ctype']} *)pr_{idx}"], [f"({b['ctype']} *)pc_{idx}"], compare, cleanup
+    gt = b["gotype"]
+    if gt == "bool":
+        line = f"            int64_t s_{idx} = (pat & 1) ? 1 : 0;"
+    elif gt in ("float32", "float64"):
+        line = f"            {b['ctype']} s_{idx} = ({b['ctype']})(pat == 0 ? 0.0 : (pat == 1 ? 1.5 : (double)(cur_len & 0xff) * 0.125));"
+    elif gt in ("uint8", "byte"):
+        line = f"            {b['ctype']} s_{idx} = ({b['ctype']})(pat == 0 ? 0 : (pat == 1 ? 0xff : (uint8_t)(cur_len ^ seed_base)));"
+    else:
+        line = f"            {b['ctype']} s_{idx} = ({b['ctype']})(pat == 0 ? 0 : (cur_len + pat));"
+    return [line], [f"s_{idx}"], [f"s_{idx}"], [], []
+
+
+def _selftest_return_compare_lines(
+    ret_kind: str,
+    ret_ctype: str,
+    ref_args: List[str],
+    cand_args: List[str],
+) -> List[str]:
+    """生成双方调用与返回值比对语句；void 返回只调用不比对。"""
+    rc_args_ref = ", ".join(ref_args)
+    rc_args_cand = ", ".join(cand_args)
+    if ret_kind == "void":
+        return [
+            f"            fn_ref({rc_args_ref});",
+            f"            fn_cand({rc_args_cand});",
+        ]
+    lines = [
+        f"            {ret_ctype} r_ref = fn_ref({rc_args_ref});",
+        f"            {ret_ctype} r_cand = fn_cand({rc_args_cand});",
+    ]
+    if ret_kind == "bool":
+        lines.append(
+            '            if ((r_ref != 0) != (r_cand != 0)) { fprintf(stderr, "{\\"status\\":\\"failed\\",\\"reason\\":\\"return_mismatch\\",\\"length\\":%lld,\\"pattern\\":%d,\\"ref\\":%d,\\"cand\\":%d}\\n", (long long)cur_len, pat, (int)(r_ref != 0), (int)(r_cand != 0)); return 1; }'
+        )
+    elif ret_kind == "float64":
+        lines.append(
+            '            if (!((isnan(r_ref) && isnan(r_cand)) || r_ref == r_cand || fabs(r_ref - r_cand) <= 1e-9 * fmax(1.0, fabs(r_ref)))) { fprintf(stderr, "{\\"status\\":\\"failed\\",\\"reason\\":\\"return_mismatch\\",\\"length\\":%lld,\\"pattern\\":%d,\\"ref\\":%g,\\"cand\\":%g}\\n", (long long)cur_len, pat, r_ref, r_cand); return 1; }'
+        )
+    elif ret_kind == "u64":
+        lines.append(
+            '            if (r_ref != r_cand) { fprintf(stderr, "{\\"status\\":\\"failed\\",\\"reason\\":\\"return_mismatch\\",\\"length\\":%lld,\\"pattern\\":%d,\\"ref\\":%llu,\\"cand\\":%llu}\\n", (long long)cur_len, pat, (unsigned long long)r_ref, (unsigned long long)r_cand); return 1; }'
+        )
+    else:
+        lines.append(
+            '            if (r_ref != r_cand) { fprintf(stderr, "{\\"status\\":\\"failed\\",\\"reason\\":\\"return_mismatch\\",\\"length\\":%lld,\\"pattern\\":%d,\\"ref\\":%lld,\\"cand\\":%lld}\\n", (long long)cur_len, pat, (long long)r_ref, (long long)r_cand); return 1; }'
+        )
+    return lines
+
+
+def _selftest_case_body(bindings: List[Dict[str, Any]], ret_kind: str, ret_ctype: str) -> List[str]:
+    """拼接单次 (长度, 图案) 用例的完整 C 语句：分配填充、双方调用、比对、释放。"""
+    setup: List[str] = []
+    ref_args: List[str] = []
+    cand_args: List[str] = []
+    compare: List[str] = []
+    cleanup: List[str] = []
+    for idx, b in enumerate(bindings):
+        lines, ref_arg, cand_arg, cmp_lines, clup_lines = _selftest_binding_case_lines(idx, b)
+        setup.extend(lines)
+        ref_args.extend(ref_arg)
+        cand_args.extend(cand_arg)
+        compare.extend(cmp_lines)
+        cleanup.extend(clup_lines)
+    return setup + _selftest_return_compare_lines(ret_kind, ret_ctype, ref_args, cand_args) + compare + cleanup
+
+
+def _generate_c_selftest_source(
+    sig: Dict[str, Any],
+    c_entry_name: str,
+    lengths: List[int],
+) -> Tuple[Optional[str], str]:
+    """为支持的 Go 签名构建自包含的守护页 C 差分测试源码；不支持时返回 (None, 原因)。"""
+    c_params, bindings, reason = _selftest_param_bindings(sig)
+    if reason or c_params is None or bindings is None:
+        return None, reason
     has_slice_or_ptr = any(b["kind"] in ("slice", "ptr_elem") for b in bindings)
     if not has_slice_or_ptr and not sig["results"]:
         return None, "signature has neither buffer parameters nor return value"
 
-    ret_kind = "void"
-    ret_ctype = "void"
-    if sig["results"]:
-        _, rtype = sig["results"][0]
-        if rtype == "bool":
-            ret_kind, ret_ctype = "bool", "uint8_t"
-        elif rtype == "float64":
-            ret_kind, ret_ctype = "float64", "double"
-        elif rtype in ("uint64", "uint", "uintptr"):
-            ret_kind, ret_ctype = "u64", "uint64_t"
-        elif rtype in _SIG_SCALARS and rtype != "float32":
-            ret_kind, ret_ctype = "i64", "int64_t"
-        else:
-            return None, f"unsupported return type {rtype!r}"
+    ret_kind, ret_ctype, reason = _selftest_return_kind(sig)
+    if reason:
+        return None, reason
 
     fn_proto = ", ".join(f"{ct} {vn}" for ct, vn in c_params) or "void"
     lens_init = ", ".join(str(x) for x in lengths)
-
-    lines = [
-        "#define _GNU_SOURCE",
-        "#include <dlfcn.h>",
-        "#include <math.h>",
-        "#include <stdint.h>",
-        "#include <stdio.h>",
-        "#include <stdlib.h>",
-        "#include <string.h>",
-        "#include <sys/mman.h>",
-        "#include <unistd.h>",
-        "",
-        f"typedef {ret_ctype} (*kp_fn_t)({fn_proto});",
-        "",
-        "static uint64_t xorshift64(uint64_t *s) {",
-        "    uint64_t x = *s;",
-        "    x ^= x << 13; x ^= x >> 7; x ^= x << 17;",
-        "    *s = x ? x : 0x9e3779b97f4a7c15ULL;",
-        "    return *s;",
-        "}",
-        "",
-        "static int alloc_guarded(size_t n_bytes, size_t page_sz, void **map_base, size_t *map_len, uint8_t **tail_ptr) {",
-        "    if (n_bytes == 0) { *map_base = NULL; *map_len = 0; *tail_ptr = NULL; return 0; }",
-        "    size_t data_pages = (n_bytes + page_sz - 1) / page_sz;",
-        "    size_t total = (data_pages + 1) * page_sz;",
-        "    void *m = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);",
-        "    if (m == MAP_FAILED) return -1;",
-        "    if (mprotect((uint8_t *)m + data_pages * page_sz, page_sz, PROT_NONE) != 0) { munmap(m, total); return -1; }",
-        "    *map_base = m; *map_len = total; *tail_ptr = (uint8_t *)m + data_pages * page_sz - n_bytes;",
-        "    return 0;",
-        "}",
-        "",
-        "static void fill_pattern(uint8_t *buf, size_t n_bytes, int pat, int is_float32, int is_float64, uint64_t seed) {",
-        "    if (!buf || n_bytes == 0) return;",
-        "    if (is_float32) {",
-        "        size_t cnt = n_bytes / 4; float *p = (float *)buf; uint64_t rng = seed ? seed : 1;",
-        "        for (size_t i = 0; i < cnt; i++) p[i] = pat == 0 ? 0.0f : (pat == 1 ? 1.5f : (float)((int32_t)(xorshift64(&rng) & 0xff) - 128) * 0.25f);",
-        "        return;",
-        "    }",
-        "    if (is_float64) {",
-        "        size_t cnt = n_bytes / 8; double *p = (double *)buf; uint64_t rng = seed ? seed : 1;",
-        "        for (size_t i = 0; i < cnt; i++) p[i] = pat == 0 ? 0.0 : (pat == 1 ? 1.5 : (double)((int32_t)(xorshift64(&rng) & 0xff) - 128) * 0.25);",
-        "        return;",
-        "    }",
-        "    if (pat == 0) { memset(buf, 0, n_bytes); return; }",
-        "    if (pat == 1) { memset(buf, 0xff, n_bytes); return; }",
-        "    uint64_t rng = seed ? seed : 1;",
-        "    for (size_t i = 0; i < n_bytes; i++) buf[i] = (uint8_t)(xorshift64(&rng) & 0xff);",
-        "}",
-        "",
-        "int main(int argc, char **argv) {",
-        "    if (argc < 3) return 2;",
-        "    void *h_ref = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);",
-        "    void *h_cand = dlopen(argv[2], RTLD_NOW | RTLD_LOCAL);",
-        "    if (!h_ref || !h_cand) { fprintf(stderr, \"SELFTEST_DLOPEN: %s\\n\", dlerror()); return 2; }",
-        f"    kp_fn_t fn_ref = (kp_fn_t)dlsym(h_ref, \"{c_entry_name}\");",
-        f"    kp_fn_t fn_cand = (kp_fn_t)dlsym(h_cand, \"{c_entry_name}\");",
-        "    if (!fn_ref || !fn_cand) { fprintf(stderr, \"SELFTEST_DLSYM: missing entry\\n\"); return 2; }",
-        f"    const int64_t lens[] = {{ {lens_init} }};",
-        "    size_t n_lens = sizeof(lens) / sizeof(lens[0]);",
-        "    size_t page_sz = (size_t)sysconf(_SC_PAGESIZE);",
-        "    long cases_run = 0;",
-        "    for (size_t li = 0; li < n_lens; li++) {",
-        "        int64_t cur_len = lens[li];",
-        "        for (int pat = 0; pat < 3; pat++) {",
-        "            uint64_t seed_base = (uint64_t)(li + 1) * 1315423911ULL + (uint64_t)(pat + 1) * 2654435761ULL;",
-    ]
-
-    ref_call_args: List[str] = []
-    cand_call_args: List[str] = []
-    cleanup_stmts: List[str] = []
-    compare_stmts: List[str] = []
-
-    for idx, b in enumerate(bindings):
-        if b["kind"] == "slice":
-            lines.extend([
-                f"            size_t b_{idx}_bytes = (size_t)cur_len * (size_t){b['elem_size']};",
-                f"            void *mr_{idx} = NULL, *mc_{idx} = NULL; size_t lr_{idx} = 0, lc_{idx} = 0;",
-                f"            uint8_t *pr_{idx} = NULL, *pc_{idx} = NULL;",
-                f"            if (alloc_guarded(b_{idx}_bytes, page_sz, &mr_{idx}, &lr_{idx}, &pr_{idx}) != 0) return 2;",
-                f"            if (alloc_guarded(b_{idx}_bytes, page_sz, &mc_{idx}, &lc_{idx}, &pc_{idx}) != 0) return 2;",
-                f"            fill_pattern(pr_{idx}, b_{idx}_bytes, pat, {1 if b['ctype']=='float' else 0}, {1 if b['ctype']=='double' else 0}, seed_base + {idx * 17 + 1});",
-                f"            if (b_{idx}_bytes > 0) memcpy(pc_{idx}, pr_{idx}, b_{idx}_bytes);",
-            ])
-            ref_call_args.extend([f"({b['ctype']} *)pr_{idx}", "cur_len"])
-            cand_call_args.extend([f"({b['ctype']} *)pc_{idx}", "cur_len"])
-            if b["writable"]:
-                compare_stmts.append(
-                    f"            if (b_{idx}_bytes > 0 && memcmp(pr_{idx}, pc_{idx}, b_{idx}_bytes) != 0) {{"
-                    f" fprintf(stderr, \"{{\\\"status\\\":\\\"failed\\\",\\\"reason\\\":\\\"buffer_mismatch\\\",\\\"param\\\":\\\"{b['pname']}\\\",\\\"length\\\":%lld,\\\"pattern\\\":%d}}\\n\", (long long)cur_len, pat); return 1; }}"
-                )
-            cleanup_stmts.append(f"            if (mr_{idx}) munmap(mr_{idx}, lr_{idx}); if (mc_{idx}) munmap(mc_{idx}, lc_{idx});")
-        elif b["kind"] == "ptr_elem":
-            lines.extend([
-                f"            void *mr_{idx} = NULL, *mc_{idx} = NULL; size_t lr_{idx} = 0, lc_{idx} = 0;",
-                f"            uint8_t *pr_{idx} = NULL, *pc_{idx} = NULL;",
-                f"            if (alloc_guarded({b['elem_size']}, page_sz, &mr_{idx}, &lr_{idx}, &pr_{idx}) != 0) return 2;",
-                f"            if (alloc_guarded({b['elem_size']}, page_sz, &mc_{idx}, &lc_{idx}, &pc_{idx}) != 0) return 2;",
-                f"            fill_pattern(pr_{idx}, {b['elem_size']}, pat, {1 if b['ctype']=='float' else 0}, {1 if b['ctype']=='double' else 0}, seed_base + {idx * 17 + 3});",
-                f"            memcpy(pc_{idx}, pr_{idx}, {b['elem_size']});",
-            ])
-            ref_call_args.append(f"({b['ctype']} *)pr_{idx}")
-            cand_call_args.append(f"({b['ctype']} *)pc_{idx}")
-            compare_stmts.append(
-                f"            if (memcmp(pr_{idx}, pc_{idx}, {b['elem_size']}) != 0) {{"
-                f" fprintf(stderr, \"{{\\\"status\\\":\\\"failed\\\",\\\"reason\\\":\\\"ptr_mismatch\\\",\\\"param\\\":\\\"{b['pname']}\\\",\\\"length\\\":%lld,\\\"pattern\\\":%d}}\\n\", (long long)cur_len, pat); return 1; }}"
-            )
-            cleanup_stmts.append(f"            if (mr_{idx}) munmap(mr_{idx}, lr_{idx}); if (mc_{idx}) munmap(mc_{idx}, lc_{idx});")
-        else:
-            gt = b["gotype"]
-            if gt == "bool":
-                lines.append(f"            int64_t s_{idx} = (pat & 1) ? 1 : 0;")
-            elif gt in ("float32", "float64"):
-                lines.append(f"            {b['ctype']} s_{idx} = ({b['ctype']})(pat == 0 ? 0.0 : (pat == 1 ? 1.5 : (double)(cur_len & 0xff) * 0.125));")
-            elif gt in ("uint8", "byte"):
-                lines.append(f"            {b['ctype']} s_{idx} = ({b['ctype']})(pat == 0 ? 0 : (pat == 1 ? 0xff : (uint8_t)(cur_len ^ seed_base)));")
-            else:
-                lines.append(f"            {b['ctype']} s_{idx} = ({b['ctype']})(pat == 0 ? 0 : (cur_len + pat));")
-            ref_call_args.append(f"s_{idx}")
-            cand_call_args.append(f"s_{idx}")
-
-    rc_args_ref = ", ".join(ref_call_args)
-    rc_args_cand = ", ".join(cand_call_args)
-    if ret_kind == "void":
-        lines.append(f"            fn_ref({rc_args_ref});")
-        lines.append(f"            fn_cand({rc_args_cand});")
-    else:
-        lines.append(f"            {ret_ctype} r_ref = fn_ref({rc_args_ref});")
-        lines.append(f"            {ret_ctype} r_cand = fn_cand({rc_args_cand});")
-        if ret_kind == "bool":
-            lines.append(
-                '            if ((r_ref != 0) != (r_cand != 0)) { fprintf(stderr, "{\\"status\\":\\"failed\\",\\"reason\\":\\"return_mismatch\\",\\"length\\":%lld,\\"pattern\\":%d,\\"ref\\":%d,\\"cand\\":%d}\\n", (long long)cur_len, pat, (int)(r_ref != 0), (int)(r_cand != 0)); return 1; }'
-            )
-        elif ret_kind == "float64":
-            lines.append(
-                '            if (!((isnan(r_ref) && isnan(r_cand)) || r_ref == r_cand || fabs(r_ref - r_cand) <= 1e-9 * fmax(1.0, fabs(r_ref)))) { fprintf(stderr, "{\\"status\\":\\"failed\\",\\"reason\\":\\"return_mismatch\\",\\"length\\":%lld,\\"pattern\\":%d,\\"ref\\":%g,\\"cand\\":%g}\\n", (long long)cur_len, pat, r_ref, r_cand); return 1; }'
-            )
-        elif ret_kind == "u64":
-            lines.append(
-                '            if (r_ref != r_cand) { fprintf(stderr, "{\\"status\\":\\"failed\\",\\"reason\\":\\"return_mismatch\\",\\"length\\":%lld,\\"pattern\\":%d,\\"ref\\":%llu,\\"cand\\":%llu}\\n", (long long)cur_len, pat, (unsigned long long)r_ref, (unsigned long long)r_cand); return 1; }'
-            )
-        else:
-            lines.append(
-                '            if (r_ref != r_cand) { fprintf(stderr, "{\\"status\\":\\"failed\\",\\"reason\\":\\"return_mismatch\\",\\"length\\":%lld,\\"pattern\\":%d,\\"ref\\":%lld,\\"cand\\":%lld}\\n", (long long)cur_len, pat, (long long)r_ref, (long long)r_cand); return 1; }'
-            )
-    lines.extend(compare_stmts)
-    lines.extend(cleanup_stmts)
-    lines.extend([
+    src = _C_SELFTEST_TMPL.substitute(
+        ret_ctype=ret_ctype, fn_proto=fn_proto, c_entry_name=c_entry_name, lens_init=lens_init,
+    )
+    body = _selftest_case_body(bindings, ret_kind, ret_ctype)
+    tail = [
         "            cases_run++;",
         "        }",
         "    }",
         '    printf("{\\"cases_run\\":%ld}\\n", cases_run);',
         "    return 0;",
         "}",
-    ])
-    return "\n".join(lines) + "\n", ""
+    ]
+    return src + "\n".join(body + tail) + "\n", ""
+
+
+def _run_c_differential(
+    cc: str,
+    ref_c: Path,
+    cand_c: Path,
+    harness_src: str,
+    extra_cflags: List[str],
+    tier: str,
+    march: str,
+    vl_b: int,
+    sorted_lens: List[int],
+    warnings: List[Dict[str, Any]],
+) -> Tuple[int, Dict[str, Any]]:
+    """编译参考/候选共享库与差分测试程序并运行，返回 (退出码, 结果 JSON 字典)。"""
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="asm2arm-cselftest-") as td_str:
+        td = Path(td_str)
+        ref_so = td / "libref.so"
+        cand_so = td / "libcand.so"
+        main_c = td / "selftest_main.c"
+        bin_path = td / "selftest_bin"
+        main_c.write_text(harness_src, encoding="utf-8")
+
+        base_so_flags = ["-shared", "-fPIC", "-ffreestanding", "-fno-builtin", "-Wl,--no-undefined", *extra_cflags]
+        for label, src_p, out_so, opt_flags in (
+            ("ref", ref_c, ref_so, ["-O2", "-march=armv8-a"]),
+            ("cand", cand_c, cand_so, ["-O3", f"-march={march}"]),
+        ):
+            c_proc = subprocess.run(
+                [cc, *base_so_flags, *opt_flags, str(src_p), "-o", str(out_so)],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, check=False,
+            )
+            if c_proc.returncode != 0 or not out_so.is_file():
+                return 1, {
+                    "status": "compile_failed",
+                    "target": label,
+                    "error": (c_proc.stdout or "").strip()[-1500:],
+                }
+
+        link_proc = subprocess.run(
+            [cc, "-O2", str(main_c), "-ldl", "-lm", "-o", str(bin_path)],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, check=False,
+        )
+        if link_proc.returncode != 0 or not bin_path.is_file():
+            return 1, {"status": "harness_compile_failed", "error": (link_proc.stdout or "").strip()[-1500:]}
+
+        try:
+            run_proc = subprocess.run(
+                [str(bin_path), str(ref_so), str(cand_so)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return 1, {"status": "failed", "reason": "timeout"}
+
+        elapsed_s = round(time.monotonic() - t0, 3)
+        if run_proc.returncode != 0:
+            err_detail: Dict[str, Any] = {
+                "status": "failed", "returncode": run_proc.returncode,
+                "elapsed_s": elapsed_s, "warnings": warnings,
+            }
+            if run_proc.returncode < 0:
+                err_detail["reason"] = f"signal {-run_proc.returncode} (guard-page over-read/write or crash)"
+            else:
+                try:
+                    err_detail.update(json.loads(run_proc.stderr.strip().splitlines()[-1]))
+                except (ValueError, IndexError):
+                    err_detail["reason"] = (run_proc.stderr or run_proc.stdout or "").strip()[-800:]
+            return 1, err_detail
+
+        try:
+            info = json.loads((run_proc.stdout or "{}").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            info = {}
+        return 0, {
+            "status": "passed",
+            "tier": tier,
+            "march": march,
+            "vl_bytes": vl_b or None,
+            "cases_run": info.get("cases_run", len(sorted_lens) * 3),
+            "elapsed_s": elapsed_s,
+            "cc": cc,
+            "warnings": warnings,
+        }
 
 
 def cmd_c_selftest(args: argparse.Namespace) -> int:
+    """在生成 Plan 9 之前跑 C 参考与候选实现的守护页差分测试，输出 JSON 结果。"""
     arch = platform.machine().lower()
     if arch not in ("aarch64", "arm64"):
         out = {
@@ -2227,93 +2439,73 @@ def cmd_c_selftest(args: argparse.Namespace) -> int:
         sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
         return 0
 
-    march = args.march or ("armv8-a+sve" if uses_sve else ("armv8-a+simd" if args.tier == "neon" else "armv8-a"))
-    if uses_sve and "+sve" not in march.lower():
-        march = f"{march}+sve"
+    march = _march_for(args, args.tier, uses_sve)
+    rc, out = _run_c_differential(
+        cc, ref_c, cand_c, harness_src, extra_cflags, args.tier, march, vl_b, sorted_lens, warnings,
+    )
+    sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+    return rc
 
-    t0 = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="asm2arm-cselftest-") as td_str:
-        td = Path(td_str)
-        ref_so = td / "libref.so"
-        cand_so = td / "libcand.so"
-        main_c = td / "selftest_main.c"
-        bin_path = td / "selftest_bin"
-        main_c.write_text(harness_src, encoding="utf-8")
 
-        base_so_flags = ["-shared", "-fPIC", "-ffreestanding", "-fno-builtin", "-Wl,--no-undefined", *extra_cflags]
-        for label, src_p, out_so, opt_flags in (
-            ("ref", ref_c, ref_so, ["-O2", "-march=armv8-a"]),
-            ("cand", cand_c, cand_so, ["-O3", f"-march={march}"]),
-        ):
-            c_proc = subprocess.run(
-                [cc, *base_so_flags, *opt_flags, str(src_p), "-o", str(out_so)],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, check=False,
-            )
-            if c_proc.returncode != 0 or not out_so.is_file():
-                out = {
-                    "status": "compile_failed",
-                    "target": label,
-                    "error": (c_proc.stdout or "").strip()[-1500:],
-                }
-                sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
-                return 1
+def _batch_variant_args(
+    args: argparse.Namespace,
+    manifest: Dict[str, Any],
+    v: Dict[str, Any],
+    tier: str,
+    base_dir: Path,
+) -> argparse.Namespace:
+    """把清单里的单个变体条目展开成 _build_single 的参数；相对路径相对清单所在目录解析。"""
 
-        link_proc = subprocess.run(
-            [cc, "-O2", str(main_c), "-ldl", "-lm", "-o", str(bin_path)],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, check=False,
-        )
-        if link_proc.returncode != 0 or not bin_path.is_file():
-            out = {"status": "harness_compile_failed", "error": (link_proc.stdout or "").strip()[-1500:]}
-            sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
-            return 1
+    def _res(p: Optional[str]) -> Optional[Path]:
+        """把清单路径解析为绝对路径；空值保持 None。"""
+        if not p:
+            return None
+        pp = Path(p)
+        return pp if pp.is_absolute() else (base_dir / pp).resolve()
 
-        try:
-            run_proc = subprocess.run(
-                [str(bin_path), str(ref_so), str(cand_so)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30, check=False,
-            )
-        except subprocess.TimeoutExpired:
-            out = {"status": "failed", "reason": "timeout"}
-            sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
-            return 1
+    return argparse.Namespace(
+        mode=v.get("mode") or manifest.get("mode") or "SL",
+        tier=tier,
+        input=_res(v.get("input")),
+        asm_input=_res(v.get("asm_input")),
+        c_func=v.get("c_func"),
+        go_sig=v.get("go_sig"),
+        goproto=_res(v.get("goproto") or manifest.get("goproto")),
+        tmpl=_res(v.get("tmpl") or manifest.get("tmpl")),
+        package=v.get("package") or manifest.get("package") or args.package,
+        output_dir=_res(v.get("output_dir")),
+        out_s=_res(v.get("out_s")),
+        out_go=_res(v.get("out_go")),
+        march=v.get("march"),
+        features=v.get("features"),
+        include_dir=[Path(p) if Path(p).is_absolute() else (base_dir / p).resolve() for p in (manifest.get("include_dirs") or []) + (v.get("include_dirs") or [])],
+        cflag=list(manifest.get("cflags") or []) + list(v.get("cflags") or []),
+        build_tags=v.get("build_tags") or manifest.get("build_tags") or args.build_tags,
+        go_bin=args.go_bin,
+        no_go_wrapper=bool(v.get("no_go_wrapper") or manifest.get("no_go_wrapper")),
+        compat_go=v.get("compat_go") or getattr(args, "compat_go", None),
+        preflight=args.preflight,
+        remarks=not bool(v.get("no_remarks")),
+        allow_large_stack=bool(v.get("allow_large_stack")),
+    )
 
-        elapsed_s = round(time.monotonic() - t0, 3)
-        if run_proc.returncode != 0:
-            err_detail: Dict[str, Any] = {
-                "status": "failed", "returncode": run_proc.returncode,
-                "elapsed_s": elapsed_s, "warnings": warnings,
-            }
-            if run_proc.returncode < 0:
-                err_detail["reason"] = f"signal {-run_proc.returncode} (guard-page over-read/write or crash)"
-            else:
-                try:
-                    err_detail.update(json.loads(run_proc.stderr.strip().splitlines()[-1]))
-                except (ValueError, IndexError):
-                    err_detail["reason"] = (run_proc.stderr or run_proc.stdout or "").strip()[-800:]
-            sys.stdout.write(json.dumps(err_detail, ensure_ascii=False, indent=2) + "\n")
-            return 1
 
-        try:
-            info = json.loads((run_proc.stdout or "{}").strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            info = {}
-        out = {
-            "status": "passed",
-            "tier": args.tier,
-            "march": march,
-            "vl_bytes": vl_b or None,
-            "cases_run": info.get("cases_run", len(sorted_lens) * 3),
-            "elapsed_s": elapsed_s,
-            "cc": cc,
-            "warnings": warnings,
-        }
-        sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
-        return 0
+def _drop_unvectorized_output(res: Dict[str, Any]) -> None:
+    """未向量化过滤：删除该变体已写出的产物，删不掉时把错误记进回执的 unlink_errors。"""
+    for p_str in (res.get("output_s"), res.get("output_go")):
+        if p_str:
+            try:
+                Path(p_str).unlink(missing_ok=True)
+            except OSError as exc:
+                res.setdefault("unlink_errors", []).append(f"{p_str}: {exc}")
+    res["status"] = "filtered_unvectorized"
+    res["reason"] = "Vector tier missed loop vectorization; dropped to avoid duplicate scalar benchmark"
 
 
 def cmd_batch(args: argparse.Namespace) -> int:
+    """按清单批量构建各档位变体；best-effort 下单变体失败不中断，汇总输出 JSON。"""
     manifest_path = args.manifest.resolve()
-    manifest = _load_json_dict(manifest_path)
+    manifest = load_json_dict(manifest_path)
     if not manifest or not isinstance(manifest.get("variants"), list):
         raise Asm2ArmError(f"Batch manifest missing `variants` list: {manifest_path}")
 
@@ -2348,37 +2540,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
             sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
             return 2
 
-        def _res(p: Optional[str]) -> Optional[Path]:
-            if not p:
-                return None
-            pp = Path(p)
-            return pp if pp.is_absolute() else (base_dir / pp).resolve()
-
-        v_args = argparse.Namespace(
-            mode=v.get("mode") or manifest.get("mode") or "SL",
-            tier=tier,
-            input=_res(v.get("input")),
-            asm_input=_res(v.get("asm_input")),
-            c_func=v.get("c_func"),
-            go_sig=v.get("go_sig"),
-            goproto=_res(v.get("goproto") or manifest.get("goproto")),
-            tmpl=_res(v.get("tmpl") or manifest.get("tmpl")),
-            package=v.get("package") or manifest.get("package") or args.package,
-            output_dir=_res(v.get("output_dir")),
-            out_s=_res(v.get("out_s")),
-            out_go=_res(v.get("out_go")),
-            march=v.get("march"),
-            features=v.get("features"),
-            include_dir=[Path(p) if Path(p).is_absolute() else (base_dir / p).resolve() for p in (manifest.get("include_dirs") or []) + (v.get("include_dirs") or [])],
-            cflag=list(manifest.get("cflags") or []) + list(v.get("cflags") or []),
-            build_tags=v.get("build_tags") or manifest.get("build_tags") or args.build_tags,
-            go_bin=args.go_bin,
-            no_go_wrapper=bool(v.get("no_go_wrapper") or manifest.get("no_go_wrapper")),
-            compat_go=v.get("compat_go") or getattr(args, "compat_go", None),
-            preflight=args.preflight,
-            remarks=not bool(v.get("no_remarks")),
-            allow_large_stack=bool(v.get("allow_large_stack")),
-        )
+        v_args = _batch_variant_args(args, manifest, v, tier, base_dir)
         try:
             _require_persistent_output(v_args, str(v_args.mode).upper())
             res = _build_single(v_args, tc, vl_info)
@@ -2391,14 +2553,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
         if drop_unvec and tier in ("neon", "sve") and not v.get("keep_if_unvectorized"):
             has_missed = any(w.get("code") == "VECTORIZATION_MISSED" for w in (res.get("warnings") or []))
             if has_missed:
-                for p_str in (res.get("output_s"), res.get("output_go")):
-                    if p_str:
-                        try:
-                            Path(p_str).unlink(missing_ok=True)
-                        except OSError as exc:
-                            res.setdefault("unlink_errors", []).append(f"{p_str}: {exc}")
-                res["status"] = "filtered_unvectorized"
-                res["reason"] = "Vector tier missed loop vectorization; dropped to avoid duplicate scalar benchmark"
+                _drop_unvectorized_output(res)
         results.append(res)
 
     passed_count = sum(1 for r in results if r.get("status") == "ok")
@@ -2417,6 +2572,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
 
 
 def _add_common_tool_flags(p: argparse.ArgumentParser) -> None:
+    """给子命令挂载公共工具参数：工作目录、preflight、VL 与工具路径覆盖。"""
     p.add_argument("--work-dir", type=Path, help="Task WORK_DIR for toolchain cache lookup")
     p.add_argument("--preflight", type=Path, help="preflight.json to read host.capabilities.sve_vl_bytes")
     p.add_argument("--vl", type=int, help="Explicit SVE vector length in bytes (16, 32, 64, ...)")
@@ -2430,7 +2586,8 @@ def _add_common_tool_flags(p: argparse.ArgumentParser) -> None:
     )
 
 
-def main() -> int:
+def _build_parser() -> argparse.ArgumentParser:
+    """注册 check-env/setup/build/c-selftest/batch 子命令及其全部参数。"""
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -2522,20 +2679,24 @@ def main() -> int:
     p_bat.add_argument("--skip-unavailable-sve", action="store_true", help="Skip SVE variants if host lacks SVE")
     p_bat.add_argument("--best-effort", action="store_true", help="Continue building other variants when one fails static gates")
     p_bat.add_argument("--drop-unvectorized", action="store_true", help="Remove neon/sve outputs when Clang reports VECTORIZATION_MISSED")
+    return ap
 
-    args = ap.parse_args()
+
+def main() -> int:
+    """解析命令行并分发到子命令；把已知异常转换为 JSON 状态输出与对应退出码。"""
+    args = _build_parser().parse_args()
+    handlers = {
+        "check-env": cmd_check_env,
+        "setup": cmd_setup,
+        "build": cmd_build,
+        "c-selftest": cmd_c_selftest,
+        "batch": cmd_batch,
+    }
     try:
-        if args.cmd == "check-env":
-            return cmd_check_env(args)
-        if args.cmd == "setup":
-            return cmd_setup(args)
-        if args.cmd == "build":
-            return cmd_build(args)
-        if args.cmd == "c-selftest":
-            return cmd_c_selftest(args)
-        if args.cmd == "batch":
-            return cmd_batch(args)
-        raise Asm2ArmError(f"Unknown command: {args.cmd}")
+        handler = handlers.get(args.cmd)
+        if handler is None:
+            raise Asm2ArmError(f"Unknown command: {args.cmd}")
+        return handler(args)
     except (Asm2ArmError, OSError, ValueError, subprocess.SubprocessError) as exc:
         if "VL_MISSING" in str(exc) or "TOOL_MISSING" in str(exc):
             status = "vl_missing" if "VL_MISSING" in str(exc) else "tool_missing"

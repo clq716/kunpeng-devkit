@@ -1,13 +1,12 @@
-"""Decode the V153 register-only VEX encoding shared by graph and corpus matching."""
+"""解码 Go Plan 9 汇编中以 BYTE/LONG 硬编码的寄存器形态 AVX-VNNI VPDPBUSD 指令。"""
 
 import re
 
 
 def raw_vnni(instructions):
-    """Decode precisely one VEX.128/256.66.0F38.W0 50 /r register instruction.
+    """精确解码 5 字节 VEX.128/256.66.0F38.W0 50 /r 寄存器形式指令，返回 VPDPBUSD 结构或 None。
 
-    BYTE/LONG are little-endian data directives in the source assembler.
-    A site boundary/entry into the middle of this instruction still needs CFG evidence.
+    输入为连续的 BYTE/LONG 伪指令序列（小端字节序）；是否允许合并需由上层 CFG 确认中间无跳转入口。
     """
     data = bytearray()
     for ins in instructions:

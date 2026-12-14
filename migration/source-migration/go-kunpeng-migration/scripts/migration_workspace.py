@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Stage migration edits in a private source copy and export the selected patch."""
+"""隔离工作副本管理与补丁导出：保持原始源码只读，在私有副本中迁移并导出干净补丁。"""
 
 import argparse
-from datetime import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,23 +13,26 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
 
-# Non-project source directories: never copied into the migration snapshot and
-# never hashed by the source baseline (single source: references/migration-workspace.md).
+from script_common import hash_file_sha256, load_json_dict, now_iso  # noqa: E402
+
+# 非项目源码目录：不复制到迁移工作副本，也不纳入原始源码基线哈希（文档源：references/migration-workspace.md）。
 EXCLUDED_DIRS = frozenset({
-    # VCS metadata
+    # VCS 元数据
     ".git", ".svn", ".hg",
-    # AI assistants / agent workspaces
+    # AI 助手与 Agent 工作目录
     ".zcode", ".opencode", ".claude", ".cursor", ".codex", ".continue",
     ".codeium", ".tabnine", ".windsurf", ".trae", ".cline", ".copilot",
     ".roo", ".augment", ".agent", ".gemini", ".agents", ".aider", ".dsh",
-    # IDE / editor state
+    # IDE / 编辑器状态
     ".idea", ".vscode", ".vs",
-    # dependency & tool caches
+    # 依赖与工具缓存
     "node_modules", ".venv", "venv", "__pycache__", ".cache", ".gradle",
     ".tox", ".pytest_cache", ".mypy_cache", ".devcontainer",
 })
-
 
 BINARY_SUFFIXES = {
     ".so", ".a", ".o", ".dll", ".dylib", ".exe", ".bin",
@@ -40,6 +41,7 @@ BINARY_SUFFIXES = {
 
 
 def _clean_git_env(index=None):
+    """构造隔离宿主 Git 全局配置与环境变量的干净子进程环境。"""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_LITERAL_PATHSPECS="1")
     if index is not None:
@@ -48,6 +50,7 @@ def _clean_git_env(index=None):
 
 
 def _git_output(root, *args):
+    """在指定目录执行只读 git 命令，返回标准输出字节串；非 Git 目录或失败时返回 None。"""
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), "-c", "safe.directory=*", *args],
@@ -63,12 +66,13 @@ def _git_output(root, *args):
 
 
 def _is_excluded_relpath(rel):
+    """判断相对路径中是否包含排除目录或相对导航段（`.`/`..`）。"""
     parts = Path(rel).parts
     return not parts or any(part in EXCLUDED_DIRS or part in (".", "..") for part in parts)
 
 
 def list_git_tracked_relpaths(root):
-    """Return sorted Git-tracked relative paths (POSIX) under root, or None if not Git-managed."""
+    """返回目录下按字典序排列的 Git 受控相对路径（POSIX 格式），非 Git 工作树返回 None。"""
     root = Path(root)
     in_wt = _git_output(root, "rev-parse", "--is-inside-work-tree")
     if in_wt is None or in_wt.strip() != b"true":
@@ -124,14 +128,12 @@ def list_git_tracked_relpaths(root):
 
 
 def _hash_file(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    """计算文件 SHA-256 摘要，复用公共分块实现。"""
+    return hash_file_sha256(path)
 
 
 def _snapshot_tracked_paths(root, relpaths):
+    """对 Git 受控文件列表生成包含目录权限、软链目标与文件哈希的基线快照字典。"""
     entries = {}
     seen_dirs = set()
     for rel in relpaths:
@@ -155,6 +157,7 @@ def _snapshot_tracked_paths(root, relpaths):
 
 
 def _copy_tracked_paths(source, copy, relpaths):
+    """仅将 Git 受控文件按原始符号链接与权限复制到隔离工作副本目录。"""
     copy.mkdir(parents=True, exist_ok=True)
     copied_dirs = set()
     for rel in relpaths:
@@ -180,6 +183,7 @@ def _copy_tracked_paths(source, copy, relpaths):
 
 
 def source_snapshot(root, snapshot_mode=None, tracked_paths=None):
+    """按 `git-tracked` 或 `directory-walk` 模式采集源码目录基线快照。"""
     if snapshot_mode is None:
         if tracked_paths is None:
             tracked_paths = list_git_tracked_relpaths(root)
@@ -198,6 +202,7 @@ def source_snapshot(root, snapshot_mode=None, tracked_paths=None):
     entries = {}
 
     def visit(directory):
+        """递归遍历目录并记录非排除项的元数据与内容哈希。"""
         for path in directory.iterdir():
             if path.name in EXCLUDED_DIRS:
                 continue
@@ -218,6 +223,7 @@ def source_snapshot(root, snapshot_mode=None, tracked_paths=None):
 
 
 def require_unchanged(source, baseline, snapshot_mode=None):
+    """校验原始源码目录与迁移起始基线逐字节一致，发现差异则抛 ValueError 阻断。"""
     current = source_snapshot(source, snapshot_mode=snapshot_mode or "directory-walk")
     changed = sorted(name for name in baseline.keys() | current.keys()
                      if baseline.get(name) != current.get(name))
@@ -227,6 +233,7 @@ def require_unchanged(source, baseline, snapshot_mode=None):
 
 
 def git(project, *args, index=None):
+    """在隔离工作副本内执行 git 命令并返回标准输出字节串，关闭自动换行转换以保真。"""
     return subprocess.check_output(
         ["git", "-C", str(project), "-c", "core.autocrlf=false", "-c", "core.filemode=true", *args],
         env=_clean_git_env(index=index),
@@ -234,6 +241,7 @@ def git(project, *args, index=None):
 
 
 def initialize(source, project, record):
+    """创建原始源码的隔离副本、初始化独立 Git 基线提交并原子落盘基线记录文件。"""
     if project.exists() or record.exists():
         raise ValueError("An isolated source copy already exists. Resume it or use a new work directory.")
     project.parent.mkdir(parents=True, exist_ok=True)
@@ -250,7 +258,7 @@ def initialize(source, project, record):
         require_unchanged(source, baseline, snapshot_mode=snapshot_mode)
 
         git(copy, "init", "--quiet", "--template=")
-        # Keep the migration baseline byte-for-byte regardless of project attributes.
+        # 禁止项目自带的 .gitattributes 改写换行或过滤内容，保证基线字节一致。
         attributes = copy / ".git" / "info" / "attributes"
         attributes.parent.mkdir(exist_ok=True)
         attributes.write_text("* -text -filter -ident -working-tree-encoding !diff\n", encoding="utf-8")
@@ -266,7 +274,7 @@ def initialize(source, project, record):
 
 
 def collect_changed_paths(project, baseline_head):
-    """Collect all modified/added/deleted/untracked paths relative to baseline_head."""
+    """汇总工作副本相对基线提交的所有修改、新增、删除与未跟踪文件路径。"""
     raw = bytearray()
     raw.extend(git(project, "diff", "--name-only", "--no-renames", "-z", baseline_head))
     raw.extend(git(project, "ls-files", "--others", "--exclude-standard", "-z"))
@@ -286,23 +294,18 @@ def collect_changed_paths(project, baseline_head):
 
 
 def _clang_path(reports):
-    """clang path recorded by reports/preflight.json, or plain `clang` when it is unavailable."""
-    try:
-        doc = json.loads((reports / "preflight.json").read_text(encoding="utf-8"))
-        tools = (doc.get("host") or {}).get("tools") or {}
-        return str((tools.get("clang") or {}).get("path") or "clang")
-    except (OSError, ValueError, AttributeError):
-        return "clang"
+    """从 reports/preflight.json 读取本机 clang 路径，不可用时退回裸名 `clang`。"""
+    doc = load_json_dict(reports / "preflight.json")
+    host = doc.get("host")
+    tools = host.get("tools") if isinstance(host, dict) else None
+    clang = tools.get("clang") if isinstance(tools, dict) else None
+    return str(clang.get("path") or "clang") if isinstance(clang, dict) else "clang"
 
 
 def export_csrc(csrc_dir, reports):
-    """Copy the freestanding C that produced the *_arm64.s files next to the patch.
+    """归档 `$WORK_DIR/build/csrc` 下的 freestanding C 源码到 `reports/csrc/` 并写出溯源清单。
 
-    c2plan9 kernels are compiled from $WORK_DIR/build/csrc, which is outside the
-    source copy and therefore absent from migration.patch. Without these sources
-    the delivered patch cannot regenerate the arm64 assembly, so they travel as
-    reports/csrc/ plus reports/csrc_manifest.json (hashes and the batch manifests
-    with their regeneration commands).
+    c2plan9 内核 C 源码位于工作副本外，不会进入 migration.patch；随报告导出可保证 `*_arm64.s` 可复现。
     """
     dest = reports / "csrc"
     if dest.exists():
@@ -328,6 +331,8 @@ def export_csrc(csrc_dir, reports):
             doc = json.loads(mf.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
+        if not isinstance(doc, dict):
+            continue
         manifests.append({
             "manifest": mf.name,
             "output_s": doc.get("output_s"),
@@ -340,7 +345,7 @@ def export_csrc(csrc_dir, reports):
         json.dumps(
             {
                 "schema_version": 1,
-                "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "generated_at": now_iso(),
                 "source_dir": str(csrc_dir),
                 "files": files,
                 "batch_manifests": manifests,
@@ -355,6 +360,7 @@ def export_csrc(csrc_dir, reports):
 
 
 def export_patch(project, reports, baseline_head, paths, csrc_dir=None):
+    """基于临时 Git 索引导出文本改动补丁 `migration.patch`、二进制改动清单与可选 C 源码归档。"""
     if not paths:
         paths = collect_changed_paths(project, baseline_head)
     selected = []
@@ -399,12 +405,40 @@ def export_patch(project, reports, baseline_head, paths, csrc_dir=None):
         binary_list.replace(reports / binary_list.name)
         patch.replace(reports / patch.name)
 
-    # An empty build/csrc must never wipe an already exported manifest and its C sources.
+    # 空的 build/csrc 不得覆盖已经导出的 C 源码与清单。
     if csrc_dir is not None and any(p.is_file() for p in csrc_dir.rglob("*")):
         export_csrc(csrc_dir, reports)
 
 
+def _enforce_patch_gate(work, project, source, allow_partial):
+    """在导出补丁前联动阶段 5 发布门禁；显式开启 `--allow-partial` 时记录绕过状态。"""
+    state_file = work / "reports" / "migration_state.json"
+    if allow_partial:
+        from state_manager import (
+            load_state,
+            require_partial_bypass_opt_in,
+            save_state,
+            set_partial_bypass,
+        )
+        require_partial_bypass_opt_in("patch")
+        if state_file.is_file():
+            state_doc = load_state(work)
+            if set_partial_bypass(state_doc, "patch", True):
+                save_state(work, state_doc)
+        sys.stderr.write("WARNING: --allow-partial bypasses 阶段 5 验收门禁; 阶段 6 闭合会被拒绝。\n")
+    elif state_file.is_file():
+        from state_manager import evaluate_gate, load_state, save_state, set_partial_bypass
+        state_doc = load_state(work)
+        if state_doc.get("required_targets"):
+            gate = evaluate_gate(state_doc, work, project, source)
+            if not gate["passed"]:
+                raise ValueError("Release gate blocked patch export:\n- " + "\n- ".join(gate["failures"]))
+        if set_partial_bypass(state_doc, "patch", False):
+            save_state(work, state_doc)
+
+
 def main():
+    """命令行入口：处理 init / check / patch 动作并维护原码只读与门禁校验。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("init", "check", "patch"))
     parser.add_argument("--source", type=Path, required=True)
@@ -431,7 +465,7 @@ def main():
         if args.action != "init":
             data = json.loads(record.read_text(encoding="utf-8"))
             project = Path(data.get("project") or (work / "source"))  # 旧工作目录的副本直接放在 $WORK_DIR/source
-        if any(p.is_symlink() for p in (project, reports, record)):
+        if any(p.is_symlink() for p in (project, project.parent, reports, record)):
             raise ValueError("The source copy and baseline report paths must not be symbolic links")
         if args.action == "init":
             reports.mkdir(parents=True, exist_ok=True)
@@ -445,31 +479,7 @@ def main():
         if args.action == "patch":
             if not (project / ".git").is_dir() or (project / ".git").is_symlink():
                 raise ValueError("Expected the private migration repository")
-            state_file = reports / "migration_state.json"
-            if args.allow_partial:
-                sys.path.insert(0, str(Path(__file__).resolve().parent))
-                from state_manager import (
-                    load_state,
-                    require_partial_bypass_opt_in,
-                    save_state,
-                    set_partial_bypass,
-                )
-                require_partial_bypass_opt_in("patch")
-                if state_file.is_file():
-                    state_doc = load_state(work)
-                    if set_partial_bypass(state_doc, "patch", True):
-                        save_state(work, state_doc)
-                sys.stderr.write("WARNING: --allow-partial bypasses 阶段 5 验收门禁; 阶段 6 闭合会被拒绝。\n")
-            elif state_file.is_file():
-                sys.path.insert(0, str(Path(__file__).resolve().parent))
-                from state_manager import evaluate_gate, load_state, save_state, set_partial_bypass
-                state_doc = load_state(work)
-                if state_doc.get("required_targets"):
-                    gate = evaluate_gate(state_doc, work, project, source)
-                    if not gate["passed"]:
-                        raise ValueError("Release gate blocked patch export:\n- " + "\n- ".join(gate["failures"]))
-                if set_partial_bypass(state_doc, "patch", False):
-                    save_state(work, state_doc)
+            _enforce_patch_gate(work, project, source, args.allow_partial)
             export_patch(project, reports, data["head"], args.path, csrc_dir=work / "build" / "csrc")
         print("Original source matches the migration baseline.")
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:

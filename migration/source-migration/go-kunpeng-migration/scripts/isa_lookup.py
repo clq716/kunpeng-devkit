@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Lightweight CLI to query the Go Plan 9 amd64->arm64 ISA semantic mapping corpus.
+"""查询 Go Plan 9 amd64 到 ARM64 指令语义映射语料库（`atoms/isa-mapping.csv`）。
 
-Reads assets/plan9-arm64/atoms/isa-mapping.csv directly, so agents can look up exact
-Plan 9 mnemonics, sub-register pitfalls, flags/carry semantics, and NEON/SVE route
-notes on demand.
-
-Python 3.9+ compatible, stdlib only.
+支持按条目 ID、类别、amd64 助记符或全文正则检索精确的 ARM64 映射、子寄存器陷阱、
+标志位语义与 NEON/SVE 路线建议。纯标准库，Python 3.9+。
 """
 
 from __future__ import annotations
@@ -16,7 +13,7 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 sys.dont_write_bytecode = True
 
@@ -28,13 +25,47 @@ DEFAULT_CSV = (
     / "isa-mapping.csv"
 )
 
+_QUERY_FIELDS = (
+    "id",
+    "section",
+    "amd64_plan9",
+    "arm64_plan9_or_expansion",
+    "conditions",
+    "sve_route",
+    "neon_route",
+)
+
 
 def load_rows(csv_path: Path) -> List[Dict[str, str]]:
+    """读取 UTF-8（含 BOM）格式的指令映射 CSV，返回字典行列表。"""
     with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
         return list(csv.DictReader(f))
 
 
+def _filter_rows(
+    rows: List[Dict[str, str]],
+    entry_id: Optional[str],
+    category: Optional[str],
+    op_re: Optional["re.Pattern[str]"],
+    q_re: Optional["re.Pattern[str]"],
+) -> List[Dict[str, str]]:
+    """按 ID、映射类别、指令正则与全文正则筛选语料条目。"""
+    matched: List[Dict[str, str]] = []
+    for r in rows:
+        if entry_id and r.get("id", "").upper() != entry_id.upper():
+            continue
+        if category and r.get("category", "").upper() != category:
+            continue
+        if op_re and not op_re.search(r.get("amd64_plan9", "")):
+            continue
+        if q_re and not q_re.search(" ".join(r.get(k, "") for k in _QUERY_FIELDS)):
+            continue
+        matched.append(r)
+    return matched
+
+
 def main() -> int:
+    """命令行入口：解析过滤参数并以 JSON 或可读文本输出匹配到的指令映射。"""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--csv", type=Path, default=DEFAULT_CSV)
     ap.add_argument("positional_op", nargs="?", help="Optional positional amd64 Plan 9 opcode/mnemonic")
@@ -50,8 +81,6 @@ def main() -> int:
         sys.stderr.write(f"isa_lookup: corpus CSV not found: {args.csv}\n")
         return 2
 
-    rows = load_rows(args.csv)
-    matched: List[Dict[str, str]] = []
     op_pattern = args.op or args.positional_op
     try:
         op_re = re.compile(op_pattern, re.I) if op_pattern else None
@@ -60,23 +89,7 @@ def main() -> int:
         sys.stderr.write(f"isa_lookup: ERROR: invalid --op/--query regex: {exc}\n")
         return 2
 
-    for r in rows:
-        if args.id and r.get("id", "").upper() != args.id.upper():
-            continue
-        if args.category and r.get("category", "").upper() != args.category:
-            continue
-        if op_re and not op_re.search(r.get("amd64_plan9", "")):
-            continue
-        if q_re:
-            blob = " ".join(
-                r.get(k, "")
-                for k in ("id", "section", "amd64_plan9", "arm64_plan9_or_expansion", "conditions", "sve_route", "neon_route")
-            )
-            if not q_re.search(blob):
-                continue
-        matched.append(r)
-
-    matched = matched[: args.limit]
+    matched = _filter_rows(load_rows(args.csv), args.id, args.category, op_re, q_re)[: args.limit]
     if args.as_json:
         clean = [
             {
