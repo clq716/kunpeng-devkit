@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "kind": "zero-immediate",
+  "components": [
+    {"as": "load", "kind": "copy", "attributes": {"constant": 0}}
+  ],
+  "outputs": {
+    "result": "load.result",
+    "width": "load.width"
+  }
+}

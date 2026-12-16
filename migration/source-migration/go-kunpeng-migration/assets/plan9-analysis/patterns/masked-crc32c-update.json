@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "kind": "masked-crc32c-update",
+  "components": [
+    {"as": "hash", "kind": "masked-crc32c"},
+    {"as": "update", "kind": "indexed-read-before-write"}
+  ],
+  "relations": [
+    {"op": "same_value", "left": "hash.result", "right": "update.index"}
+  ],
+  "outputs": {
+    "v": "hash.v",
+    "mask": "hash.mask",
+    "base": "update.base",
+    "index": "update.index",
+    "offset": "update.offset",
+    "scale": "update.scale",
+    "width": "update.width",
+    "loaded": "update.loaded",
+    "store": "update.store"
+  }
+}

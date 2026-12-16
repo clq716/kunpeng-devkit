@@ -101,7 +101,7 @@ SCAN_REPORT_DIR="$WORK_DIR/reports/ai-migration-$(date +%Y%m%d-%H%M%S)"
 - `perf-kernel` 路径：
   - 执行 `state_manager.py prioritize --work-dir "$WORK_DIR"` 完成静态优先级排序（必要时再按需采 `profile` 排序，严禁剪枝回退纯 Go）。
   - 随后按 [plan9-operator-workflow.md](references/plan9/plan9-operator-workflow.md) 由单 Agent 在工作副本内按包串行推进：
-    先跑 1 次 `plan9-cfg/prepare.py`，再循环 `next-batch --max-parallel 1` 认领包，运行 `plan9-cfg/run.py` 与 `brief.py`，按 `*_briefs.md` 里候选的适用性选用 `$SKILL_DIR/assets/plan9-arm64/` 三库资产（`atoms/`、`operators/`、`optimizations/`）。
+    先跑 1 次 `plan9-cfg/prepare.py`，再循环 `next-batch --max-parallel 1` 认领包，运行 `plan9-cfg/run.py` 与 `brief.py --analysis-dir`。核对函数的 `matches.json`、`residuals.json` 和 `gaps.json`，按 `*_briefs.md` 里候选的适用性选用 `$SKILL_DIR/assets/plan9-arm64/` 三库资产（`atoms/`、`operators/`、`optimizations/`）。
     每个入口先写入 `plan.json` 并经 `plan9_plan.py validate`、`materialize`，再用带 `--build-record` 的 `c2plan9.py` 生成单档位 `*_arm64.s`；名称与指令特征只用于召回，只有适用性为 `full` 的内核可直接编译（串行约束见主 SKILL.md 基本原则 7）。
   - 包内各 `.s` 完成后跑 1 次 `go_verify_gate.py pkg --stage quick` 做编译与 `.abi0` 校验，随即用 `entry --source-symbol --build-record` 落盘；全仓 `repo` 与轻量 `quick-verify` ABBA 在阶段 5 统一运行。
 

@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "limits": {
+    "evidence_sites": 8,
+    "hash_multiplier_min": 65536,
+    "hash_index_hops": 6,
+    "address_hops": 24,
+    "comparison_hops": 4,
+    "result_search_depth": 8
+  },
+  "operations": {
+    "bit_scan": ["bsf", "bsr", "tzcnt", "lzcnt"],
+    "position_update": ["add", "adc", "address", "sub"],
+    "pointer_update": ["add", "sub", "inc", "dec"],
+    "left_shift": ["shl", "shift-left"],
+    "right_shift": ["shr", "shift-right"],
+    "variable_shift": ["shl", "shr", "rol", "ror", "shift-right"],
+    "pack_combine": ["or", "xor", "add", "packed-or", "packed-xor", "packed-add"],
+    "decision": ["compare", "test", "ktest", "kortest", "packed-compare"]
+  },
+  "combine": {
+    "add": "add", "adc": "add", "sub": "sub", "sbb": "sub", "xor": "xor", "or": "or", "and": "and", "mul": "mul",
+    "packed-add": "add", "packed-sub": "sub", "packed-xor": "xor", "packed-or": "or", "packed-and": "and"
+  },
+  "hash_index_ops": {"copy": "copy", "and": "mask", "shr": "shift"},
+  "byte_search_edges": {"JEQ": "taken", "JE": "taken", "JZ": "taken", "JNE": "fallthrough", "JNZ": "fallthrough"},
+  "scalar_types": ["uint8", "uint16", "uint32", "int8", "int16", "int32", "byte"]
+}

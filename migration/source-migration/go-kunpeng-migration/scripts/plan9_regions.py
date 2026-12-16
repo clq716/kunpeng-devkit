@@ -8,33 +8,47 @@
 追踪遇到未建模指令即停止并记为缺口，不做语义猜测。
 """
 
-import re
+import json
 from collections import defaultdict, deque
+from pathlib import Path
 
-SIZE_BITS = {"B": 8, "W": 16, "L": 32, "Q": 64}
-CRC_HASH = re.compile(r"^CRC32([BWLQ])$")
-CRC_STEP = re.compile(r"^CRC32[BWLQ]$")
-VECTOR_EQUAL = re.compile(r"^V?PCMPEQ([BWDQ])$")
-BIT_SCAN = re.compile(r"^(?:BSF|BSR|TZCNT|LZCNT)([BWLQ])$")
-VARIABLE_LEFT_SHIFT = re.compile(r"^(?:V?PSLLV[WDQ]|SHL[BWLQ]|SHLX[BWLQ]|SHLD[BWLQ])$")
-IMMEDIATE_RIGHT_SHIFT = re.compile(r"^(?:V?PSRL[WDQ]|SHR[BWLQ])$")
-ACCUMULATE = re.compile(r"^(?:V?(?:P?OR|PXOR|PADD|PADDD|PADDQ)[A-Z]*|XOR[BWLQ]|ADD[BWLQ])$")
-SCALAR_COMPARE = re.compile(r"^(?:CMP|TEST)[BWLQ]$")
-SCALAR_ARITHMETIC = re.compile(r"^(ADD|ADC|ADCX|ADOX|SUB|SBB|XOR|OR|AND|IMUL)([BWLQ])$")
-VECTOR_ARITHMETIC = re.compile(r"^V?P(ADD|SUB|XOR|OR|AND)([BWDQ])?$")
-BITWISE_NOT = re.compile(r"^NOT[BWLQ]$")
-# 通用寄存器名：排除标志位与栈指针，向量寄存器在 CPG 里统一成 Z 编号。
-_GPR = {
-    "amd64": re.compile(r"^(?:[ABCD]X|[SD]I|BP|R\d+)$"),
-    "arm64": re.compile(r"^R\d+$"),
-}
-_VECTOR = re.compile(r"^[VFZ]\d+$")
-MAX_SITES = 8
-# 条件分支在两操作数相等（ZF=1）时是否跳转（Go 汇编助记符），决定字节查找的"命中"走哪条边。
-_EQUAL_TAKEN = frozenset({"JEQ", "JZ", "JLE", "JLS", "JGE", "JCC", "JHS"})
-_EQUAL_FALLTHROUGH = frozenset({"JNE", "JNZ", "JG", "JGT", "JHI", "JL", "JLT", "JLO", "JCS"})
-_SCALAR_COMBINE = {"ADD": "add", "ADC": "add", "ADCX": "add", "ADOX": "add", "SUB": "sub", "SBB": "sub",
-                   "XOR": "xor", "OR": "or", "AND": "and", "IMUL": "mul"}
+from plan9_isa import GPRS, OPERATIONS, VECTOR_UNITS, ZEROING, lookup, operation_of, unit
+
+
+def _load_rules(path):
+    """读取区域识别规则。缺失或格式异常时保留文件路径，拒绝用默认值继续分析。"""
+    try:
+        rules = json.loads(path.read_text(encoding="utf-8"))
+        if rules["schema_version"] != 1:
+            raise ValueError("unsupported schema_version")
+        for key in ("evidence_sites", "hash_multiplier_min", "hash_index_hops", "address_hops", "comparison_hops", "result_search_depth"):
+            value = rules["limits"][key]
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"limits.{key} must be a positive integer")
+        for key in ("bit_scan", "position_update", "pointer_update", "left_shift", "right_shift",
+                    "variable_shift", "pack_combine", "decision"):
+            group = rules["operations"][key]
+            if not isinstance(group, list) or not group or set(group) - OPERATIONS - {"ktest", "kortest"}:
+                raise ValueError(f"invalid operations.{key}")
+        for key in ("combine", "hash_index_ops", "byte_search_edges"):
+            if not isinstance(rules[key], dict) or not rules[key]:
+                raise ValueError(f"invalid {key}")
+        if (set(rules["hash_index_ops"]) - OPERATIONS or set(rules["combine"]) - OPERATIONS
+                or set(rules["hash_index_ops"].values()) - {"copy", "shift", "mask"}
+                or set(rules["byte_search_edges"].values()) - {"taken", "fallthrough"}):
+            raise ValueError("invalid operation or branch mapping")
+        if not isinstance(rules["scalar_types"], list):
+            raise ValueError("invalid scalar_types")
+        return rules
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid region recognition rules {path}: {exc}") from exc
+
+
+_RULES = _load_rules(Path(__file__).resolve().parents[1] / "assets/plan9-analysis/recognition/regions.json")
+_LIMITS = _RULES["limits"]
+_OPS = _RULES["operations"]
+MAX_SITES = _LIMITS["evidence_sites"]
+SIZE_BITS = {"B": 8, "W": 16, "L": 32, "D": 32, "Q": 64}
 
 
 class FunctionFlow:
@@ -64,16 +78,15 @@ class FunctionFlow:
 
     def unit(self, name):
         """把操作数里的寄存器名归并到值流使用的逻辑单元（如 Y4 与 X4 同为 Z4）。"""
-        if name and re.fullmatch(r"[XYZVF]\d+", name):
-            return "Z" + name[1:]
-        return name
+        if self.arch == "amd64":
+            return unit(name)
+        return "Z" + name[1:] if name and name[0] in "VF" and name[1:].isdigit() else name
 
     def is_register(self, name):
-        """判断值名是否为数据或向量寄存器（不含标志位）。"""
-        return bool(_GPR[self.arch].fullmatch(name) or _VECTOR.fullmatch(name))
-
-    def is_gpr(self, name):
-        return bool(_GPR[self.arch].fullmatch(name))
+        """判断值名是否为数据或向量寄存器，不含标志位与栈指针。"""
+        if self.arch == "amd64":
+            return name in VECTOR_UNITS or name in GPRS and name != "SP"
+        return bool(name and name[0] in "RVFZ" and name[1:].isdigit())
 
     def short(self, ident):
         """把完整指令 ID 缩写成 `块/序号`，供摘要引用。"""
@@ -131,6 +144,20 @@ def forward(flow, start, register, max_hops):
                 queue.append((use, flow.single_register_write(use), path + [use]))
 
 
+def _operation(ins):
+    """旧图缺少规范操作名，按同一份指令表解析。"""
+    return ins.get("operation") or (ins.get("lane_effect") or {}).get("operation") or operation_of(ins["op"])
+
+
+def _reads_destination(ins):
+    """区分读目标数据与读同名寻址寄存器。旧图按指令表补全，未知形态停止追踪。"""
+    roles = ins.get("roles")
+    if roles is None:
+        rule = lookup(ins["op"], ins["operands"])
+        roles = rule.roles if rule else ()
+    return bool(roles) and roles[-1] == "read-write"
+
+
 def backward(flow, start, register, max_hops):
     """从一处使用出发，沿"只写一个寄存器"的指令反向追溯定义，产出 `(定义指令, 寄存器, 路径)`。
 
@@ -150,8 +177,8 @@ def backward(flow, start, register, max_hops):
             ins = flow.code[definition]
             if flow.single_register_write(definition) != value or len(path) >= max_hops:
                 continue
-            loads = any(access["access"] == "read" for access in ins["memory"]) and not ins["op"].startswith("LEA")
-            if loads and value not in ins["reads"]:
+            loads = any(access["access"] == "read" for access in ins["memory"])
+            if loads and not _reads_destination(ins):
                 continue
             sources = [value] if loads else [source for source in ins["reads"] if flow.is_register(source) and source != "SP"]
             for source in sources:
@@ -164,28 +191,36 @@ def _immediate(ins, index):
     value = operand.get("value")
     if isinstance(value, bool) or not isinstance(value, int):
         return None
-    width = SIZE_BITS.get(ins["op"][-1], 64) if ins["op"][-1] in SIZE_BITS else 64
+    width = ins.get("width_bits") or SIZE_BITS.get(ins["op"][-1], 64)
     limit = 1 << (width - 1)
     return value - (1 << width) if value >= limit and value < (1 << width) else value
 
 
 def _zeroing(ins):
-    """判断指令是否把目标寄存器清零（自异或或装入立即数 0）。"""
+    """全宽自异或、自减或装入 0。写 8 或 16 位不能清掉原寄存器高位。"""
     operands = ins["operands"]
-    if ins["op"].startswith("XOR") and len(operands) == 2 and operands[0].get("register") == operands[1].get("register"):
-        return True
-    return ins["op"].startswith("MOV") and _immediate(ins, 0) == 0 and len(operands) == 2
+    if ins["gaps"] or len(operands) != 2 or ins["width_bits"] not in (32, 64):
+        return False
+    if "constant_result" in ins:
+        return ins["constant_result"] == 0
+    if ins["op"] in ZEROING:
+        return operands[0].get("kind") == "register" and operands[0]["register"] == operands[1].get("register")
+    return _operation(ins) == "copy" and _immediate(ins, 0) == 0
 
 
 def _hash_multiplier(flow, ins):
-    """返回乘法哈希使用的常量：立即数或经 MOV 装入的不小于 2^16 的奇数。"""
-    operands = ins["operands"]
-    for index, operand in enumerate(operands):
+    """合流时所有到达定义须装入同一个大奇数，拒绝从任一条路径猜乘数。"""
+    for index, operand in enumerate(ins["operands"]):
+        if ins.get("roles") and "read" not in ins["roles"][index]:
+            continue
         value = _immediate(ins, index)
-        if value is None and operand.get("kind") == "register":
-            for definition in flow.defs(ins["id"], operand["register"])[:2]:
-                value = _immediate(flow.code[definition], 0)
-        if value is not None and value >= 1 << 16 and value % 2 == 1:
+        if operand.get("kind") == "register":
+            constants = {
+                _immediate(flow.code[d], 0) if d in flow.code and _operation(flow.code[d]) == "copy" else None
+                for d in flow.flow.defs(ins["id"], operand["register"])
+            }
+            value = constants.pop() if len(constants) == 1 else None
+        if value is not None and value >= _LIMITS["hash_multiplier_min"] and value % 2 == 1:
             return value
     return None
 
@@ -196,61 +231,108 @@ def _hash_sites(flow):
     for ident in flow.order:
         ins = flow.code[ident]
         operands = ins["operands"]
-        if match := CRC_HASH.fullmatch(ins["op"]):
+        if ins["gaps"]:
+            continue
+        if _operation(ins) == "crc32c":
             if len(operands) != 2 or operands[1].get("kind") != "register":
                 continue
             # 累加器清零起始的 CRC 是纯哈希；从参数或上一次 CRC 带入的累加器可能是校验和。
             accumulator = operands[1]["register"]
             zero = [d for d in flow.defs(ident, accumulator) if _zeroing(flow.code[d])]
-            sites.append({"kind": "crc32c", "instruction": ident, "zero": zero[0] if zero else None, "out": accumulator,
-                          "key_bits": SIZE_BITS[match[1]], "init": "zero" if zero else "carried"})
-        elif ins["op"] in {"IMULL", "IMULQ"} and operands and operands[-1].get("kind") == "register":
+            init = "carried"
+            if zero:
+                init = "zero" if len(zero) == len(flow.flow.defs(ident, accumulator)) else "mixed"
+            sites.append({"kind": "crc32c", "instruction": ident, "zero": zero[0] if init == "zero" else None,
+                          "out": accumulator, "key_bits": ins["width_bits"], "init": init})
+        elif (_operation(ins) == "mul" and ins["width_bits"] in (32, 64)
+              and len(operands) in (2, 3) and operands[-1].get("kind") == "register"):
             constant = _hash_multiplier(flow, ins)
             if constant is not None:
                 sites.append({"kind": "multiply", "instruction": ident, "zero": None, "out": operands[-1]["register"],
-                              "key_bits": SIZE_BITS[ins["op"][-1]], "constant": constant, "init": "unknown"})
+                              "key_bits": ins["width_bits"], "constant": constant, "init": "unknown"})
     return sites
 
 
-def _table_accesses(flow, site, max_hops=6):
-    """沿哈希结果向前找以它（或其掩码、移位结果）作变址的访存，返回访存与沿途的掩码立即数。"""
-    found, masks = [], []
-    for use, value, path in forward(flow, site["instruction"], site["out"], max_hops):
-        ins = flow.code[use]
-        if ins["op"].startswith(("AND", "SHR")) and _immediate(ins, 0) is not None:
-            masks.append(_immediate(ins, 0))
-        for access in ins["memory"]:
-            address = access["address"]
-            if access["access"] != "prefetch" and address.get("index") and value in (
-                _unit_name(address.get("index")), _unit_name(address.get("base"))
-            ):
-                found.append({"instruction": use, "path": path + [use], "access": access["access"],
-                              "width_bits": access["width_bits"], "base": address.get("base")})
-    return found, masks
+def _address_key(flow, ident, address, traced=None):
+    """保留寻址表达式与到达定义。沿已知哈希链查到的寄存器由该链标识，其他寄存器仍需核对定义。"""
+    base, index = flow.unit(address.get("base")), flow.unit(address.get("index"))
+    symbol = address.get("symbol") or {}
+    return (base, index, address.get("scale") or 1, address.get("offset", symbol.get("offset", 0)),
+            symbol.get("name"), symbol.get("pseudo"),
+            flow.flow.defs(ident, base) if base != traced else None,
+            flow.flow.defs(ident, index) if index != traced else None)
 
 
-def _position_hash_fact(flow, site, accesses, masks):
-    """把一处哈希及其表访问整理成位置哈希事实，记录键宽、初值、表项位宽、读写次序与基址寄存器。"""
-    order = sorted((access["instruction"], access) for access in accesses)
-    reads = [ident for ident, access in order if "read" in access["access"]]
-    writes = [ident for ident, access in order if "write" in access["access"]]
-    evidence = [item for item in ([site["zero"], site["instruction"]] if site["zero"] else [site["instruction"]])]
-    evidence += [ident for ident in order[0][1]["path"] if ident not in evidence]
-    evidence += [ident for ident in (reads[:1] + writes[:1]) if ident not in evidence]
+def _table_accesses(flow, site):
+    """按实际用于变址的运算链与地址分组。另一路未用于查表的掩码不算证据。"""
+    groups = defaultdict(list)
+    pending = deque([(site["instruction"], site["out"], ())])
+    while pending:
+        definition, value, path = pending.popleft()
+        for use in flow.uses(definition, value):
+            ins = flow.code[use]
+            if ins["gaps"] or use in path or use == site["instruction"]:
+                continue
+            for access in ins["memory"]:
+                address = access["address"]
+                if access["access"] == "prefetch" or not address.get("index"):
+                    continue
+                key = _address_key(flow, use, address, traced=value)
+                if value in key[:2]:
+                    groups[path, key, access["width_bits"]].append((use, access))
+            if len(path) + 1 >= _LIMITS["hash_index_hops"] or ins["memory"]:
+                continue
+            transform = _RULES["hash_index_ops"].get(_operation(ins))
+            out = flow.single_register_write(use)
+            if not transform or not out or ins["width_bits"] not in (32, 64):
+                continue
+            if transform != "copy" and (_immediate(ins, 0) is None or value != out):
+                continue
+            pending.append((use, out, path + (use,)))
+    return groups
+
+
+def _position_hash_fact(flow, site, path, accesses):
+    """相同寻址表达式在同一基本块内按实际指令顺序比较。跨块读写先后关系未知。"""
+    ordered = sorted(accesses, key=lambda item: flow.position[item[0]])
+    reads = [ident for ident, access in ordered if "read" in access["access"]]
+    writes = [ident for ident, access in ordered if "write" in access["access"]]
+    # 回边可能送入下一轮的读写对，另一路只写。仅汇总实际成对的块，逐块列出各自的次序。
+    by_block = defaultdict(list)
+    for ident, access in ordered:
+        by_block[flow.block_of[ident]].append(access["access"])
+    paired = {
+        block: "read" if "read" in kinds[0] else "write"
+        for block, kinds in by_block.items()
+        if any("read" in kind for kind in kinds) and any("write" in kind for kind in kinds)
+    }
+    if reads and writes:
+        orders = set(paired.values())
+        first = orders.pop() if len(orders) == 1 else "unknown"
+    else:
+        first = "read" if reads else "write"
+    ops = [(step, _RULES["hash_index_ops"][_operation(flow.code[step])]) for step in path]
+    evidence = [site["zero"], site["instruction"], *path, *reads[:1], *writes[:1]]
+    address = ordered[0][1]["address"]
     return {
         "operation": "hash-table-index",
         "anchor": site["instruction"],
         "hash": site["kind"],
         "key_bits": site["key_bits"],
         "accumulator_init": site["init"],
-        "table_elem_bits": sorted({access["width_bits"] for access in accesses}),
-        "table_base": sorted({access["base"] for access in accesses if access["base"]}),
+        "table_elem_bits": [ordered[0][1]["width_bits"]],
+        "table_base": [address["base"]] if address.get("base") else [],
         "reads": len(reads),
         "writes": len(writes),
-        # 先读后写：同一桶先读出旧值，再写回新位置。
-        "first_access": "read" if reads and (not writes or reads[0] < writes[0]) else "write",
-        "masks": sorted(set(masks)),
-        "evidence": [flow.short(ident) for ident in evidence[:MAX_SITES]],
+        "first_access": first,
+        "overall_first_access": "unknown" if reads and writes and len(by_block) > 1 else first,
+        "paired_blocks": paired,
+        "masks": [_immediate(flow.code[step], 0) for step, kind in ops if kind == "mask"],
+        "shifts": [_immediate(flow.code[step], 0) for step, kind in ops if kind == "shift"],
+        "index_steps": [{"instruction": flow.short(step), "kind": kind} for step, kind in ops],
+        "accesses": [{"instruction": flow.short(ident), "access": access["access"],
+                      "address": access["address"]} for ident, access in ordered],
+        "evidence": [flow.short(ident) for ident in dict.fromkeys(evidence) if ident][:MAX_SITES],
     }
 
 
@@ -284,11 +366,11 @@ def _seed_convention(flow, site):
     kinds = set()
     for definition in flow.defs(site["instruction"], site["out"]):
         ins = flow.code[definition]
-        if CRC_STEP.fullmatch(ins["op"]):
+        if _operation(ins) == "crc32c":
             continue  # 上一次迭代带进来的中间值
-        if BITWISE_NOT.fullmatch(ins["op"]) or _zeroing(ins):
+        if _operation(ins) == "not" or _zeroing(ins):
             kinds.add("inverted")
-        elif (ins["op"].startswith("MOV") and ins["memory"]) or _immediate(ins, 0) is not None:
+        elif (_operation(ins) == "copy" and ins["memory"]) or _immediate(ins, 0) is not None:
             kinds.add("raw")
         else:
             kinds.add("unknown")
@@ -304,7 +386,7 @@ def _reaches_site(flow, store, site):
         for definition in flow.defs(store, register):
             if definition == site["instruction"]:
                 return True, False
-            if BITWISE_NOT.fullmatch(flow.code[definition]["op"]) and site["instruction"] in flow.defs(definition, register):
+            if _operation(flow.code[definition]) == "not" and site["instruction"] in flow.defs(definition, register):
                 inverted = True
     return inverted, inverted
 
@@ -318,7 +400,7 @@ def _checksum_fact(flow, site, frame):
         "operation": "crc32c-update",
         "anchor": site["instruction"],
         "hash": "crc32c",
-        "bytes_per_step": [SIZE_BITS[CRC_HASH.fullmatch(flow.code[site["instruction"]]["op"])[1]] // 8],
+        "bytes_per_step": [site["key_bits"] // 8],
         "seed": _seed_convention(flow, site),
         "final": finals.pop() if len(finals) == 1 else ("unknown" if not finals else "mixed"),
         "returned": any(hit for hit, _ in reached),
@@ -332,11 +414,11 @@ def _hash_facts(flow, frame=None):
     """产出位置哈希事实（哈希结果被当作表索引消费）与校验累加事实（CRC 结果被带入并返回）。"""
     facts = []
     for site in _hash_sites(flow):
-        accesses, masks = _table_accesses(flow, site)
-        if accesses:
-            # 哈希结果被当作表索引消费：位置哈希，而不是校验和。
-            facts.append(_position_hash_fact(flow, site, accesses, masks))
-        elif site["kind"] == "crc32c" and site["zero"] is None:
+        groups = _table_accesses(flow, site)
+        if groups:
+            facts.extend(_position_hash_fact(flow, site, path, accesses)
+                         for (path, _, _), accesses in groups.items())
+        elif site["kind"] == "crc32c" and site["init"] == "carried":
             # 累加器从参数或上一次 CRC 带入且不作表索引：校验和累加。
             facts.append(_checksum_fact(flow, site, frame))
     return facts
@@ -352,8 +434,8 @@ def _two_streams(flow, ident):
         if operand.get("kind") == "memory":
             streams.add((flow.unit(operand.get("base")), flow.unit(operand.get("index"))))
         elif operand.get("kind") == "register":
-            # 向量寄存器在值流里归并成 Z 单元（Y0 与 X0 同为 Z0）。比较的一侧常经"搬移、对齐移位"才到装载处，回溯四跳。
-            for definition, _, _ in backward(flow, ident, flow.unit(operand["register"]), 4):
+            # 操作数可能通过搬移或移位来自更早的装载。
+            for definition, _, _ in backward(flow, ident, flow.unit(operand["register"]), _LIMITS["comparison_hops"]):
                 for access in flow.code[definition]["memory"]:
                     address = access["address"]
                     if access["access"] == "read" and (address.get("symbol") or {}).get("pseudo") != "FP":
@@ -362,29 +444,35 @@ def _two_streams(flow, ident):
 
 
 def _stream_loads(flow, ident):
-    """列出比较指令的寄存器操作数在两步内取自数据内存的定义指令，作为比较的证据。"""
+    """按比较回溯深度查找寄存器的内存读取证据。"""
     loads = []
     for operand in flow.code[ident]["operands"]:
         if operand.get("kind") == "register":
-            loads += [definition for definition, _, _ in backward(flow, ident, flow.unit(operand["register"]), 4)
+            loads += [definition for definition, _, _ in backward(flow, ident, flow.unit(operand["register"]), _LIMITS["comparison_hops"])
                       if any(access["access"] == "read" for access in flow.code[definition]["memory"])]
     return loads
+
+
+def _equal_lane_width(ins):
+    """packed-compare 还包括有序比较，仅相等指令能作为相等证据。"""
+    if _operation(ins) == "packed-compare" and ins["op"].removeprefix("V")[:-1] == "PCMPEQ":
+        return SIZE_BITS.get(ins["op"][-1])
+    return None
 
 
 def _equality_source(flow, ident, register):
     """反向查找位扫描源寄存器的相等判断来源：向量相等比较，或两条数据流的异或。"""
     for definition, _, path in backward(flow, ident, register, 5):
         ins = flow.code[definition]
-        if match := VECTOR_EQUAL.fullmatch(ins["op"]):
-            return {"kind": "vector", "bits": SIZE_BITS[match[1]], "instruction": definition, "path": path}
+        if bits := _equal_lane_width(ins):
+            return {"kind": "vector", "bits": bits, "instruction": definition, "path": path}
         # 与立即数异或是掩码取反，不是两条数据流的比较；只有两个操作数都是寄存器或内存的异或才算。
         if (
-            ins["op"].startswith("XOR") and len(ins["operands"]) == 2
+            _operation(ins) == "xor" and len(ins["operands"]) == 2
             and all(operand.get("kind") in ("register", "memory") for operand in ins["operands"])
             and _two_streams(flow, definition)
         ):
-            width = SIZE_BITS.get(ins["op"][-1], 64)
-            return {"kind": "xor", "bits": width, "instruction": definition, "path": path}
+            return {"kind": "xor", "bits": ins["width_bits"], "instruction": definition, "path": path}
     return None
 
 
@@ -398,7 +486,7 @@ def _scan_resolution(flow, ident, out, equality):
         return equality["bits"]
     for use, value, _ in forward(flow, ident, out, 2):
         consumer = flow.code[use]
-        if value == out and consumer["op"].startswith(("SHR", "SAR")) and _immediate(consumer, 0) == 3:
+        if value == out and _operation(consumer) in ("shr", "sar") and _immediate(consumer, 0) == 3:
             return 8
     return equality["bits"]
 
@@ -408,7 +496,7 @@ def _first_difference_facts(flow):
     facts = []
     for ident in flow.order:
         ins = flow.code[ident]
-        if not (match := BIT_SCAN.fullmatch(ins["op"])) or len(ins["operands"]) != 2:
+        if _operation(ins) not in _OPS["bit_scan"] or len(ins["operands"]) != 2:
             continue
         source = ins["operands"][0].get("register") or ins["operands"][1].get("register")
         if not source:
@@ -420,7 +508,7 @@ def _first_difference_facts(flow):
         accumulate, result_use = [], "other"
         for use, _, _ in forward(flow, ident, out, 3) if out else ():
             consumer = flow.code[use]
-            if consumer["op"].startswith(("ADD", "ADC", "LEA", "SUB")) and len(consumer["operands"]) == 2:
+            if _operation(consumer) in _OPS["position_update"] and len(consumer["operands"]) == 2:
                 accumulate.append(use)
                 result_use = "accumulate"
                 break
@@ -429,7 +517,7 @@ def _first_difference_facts(flow):
             "operation": "first-difference",
             "anchor": ident,
             "element_bits": _scan_resolution(flow, ident, out, equality),
-            "scan_bits": SIZE_BITS[match[1]],
+            "scan_bits": ins["width_bits"],
             "compare": equality["kind"],
             "result_use": result_use,
             "bound": "unknown",
@@ -443,14 +531,14 @@ def _compare_equal_facts(flow):
     facts = []
     for ident in flow.order:
         ins = flow.code[ident]
-        if match := VECTOR_EQUAL.fullmatch(ins["op"]):
-            kind, bits = "vector", SIZE_BITS[match[1]]
+        if bits := _equal_lane_width(ins):
+            kind = "vector"
         elif (
-            SCALAR_COMPARE.fullmatch(ins["op"]) and len(ins["operands"]) == 2
+            _operation(ins) in ("compare", "test") and len(ins["operands"]) == 2
             and all(operand.get("kind") in ("register", "memory") for operand in ins["operands"])
         ):
             # 与立即数比较（如掩码对全 1）不是两条数据流的比较。
-            kind, bits = "scalar", SIZE_BITS[ins["op"][-1]]
+            kind, bits = "scalar", ins["width_bits"]
         else:
             continue
         if not _two_streams(flow, ident):
@@ -464,13 +552,15 @@ def _compare_equal_facts(flow):
 
 def _combine(ins):
     """返回"寄存器与自身做运算"的合并方式（add、sub、xor、or、and、mul）与位宽；不是这类运算返回 None。"""
-    scalar = SCALAR_ARITHMETIC.fullmatch(ins["op"])
-    if scalar:
-        return _SCALAR_COMBINE[scalar[1]], SIZE_BITS[scalar[2]]
-    vector = VECTOR_ARITHMETIC.fullmatch(ins["op"])
-    if vector:
-        return vector[1].lower(), SIZE_BITS.get(vector[2] or "", None)
-    return None, None
+    op = _operation(ins)
+    combine = _RULES["combine"].get(op)
+    if not combine:
+        return None, None
+    if ins.get("lane_effect"):
+        return combine, ins["lane_effect"]["lane_bits"]
+    if op.startswith("packed-"):
+        return combine, SIZE_BITS.get(ins["op"][-1])
+    return combine, ins["width_bits"]
 
 
 def _accumulate_facts(flow, frame, loops):
@@ -507,19 +597,13 @@ def register_of(operand):
     return operand.get("register") if operand.get("kind") == "register" else None
 
 
-def _unit_name(name):
-    """把操作数寄存器名归并到值流使用的逻辑单元。"""
-    return "Z" + name[1:] if name and re.fullmatch(r"[XYZVF]\d+", name) else name
-
-
 def _is_shift_data(ins, register):
-    """判断寄存器是否为变 left 移位指令的数据操作数，而不是只提供移位位数。
+    """判断寄存器是否为可变左移的数据操作数。
 
     Go 汇编里移位位数在前：两操作数形式的数据是目标寄存器，三操作数形式的数据是中间操作数。
     """
     operands = ins["operands"]
-    data = [register_of(operand) for operand in operands[1:2] if len(operands) == 3] or [register_of(operands[-1])]
-    return bool(data) and register == data[0]
+    return len(operands) in (2, 3) and register == unit(register_of(operands[1]))
 
 
 def _code_pack_facts(flow):
@@ -545,10 +629,11 @@ def _code_pack_facts(flow):
                 reached[use] = (path, carried)
         shifts = [
             use for use, (_, carried) in reached.items()
-            if VARIABLE_LEFT_SHIFT.fullmatch(flow.code[use]["op"])
+            if _operation(flow.code[use]) in _OPS["left_shift"]
             and _shift_count_is_register(flow.code[use]) and _is_shift_data(flow.code[use], carried)
         ]
-        extracts = [use for use in reached if IMMEDIATE_RIGHT_SHIFT.fullmatch(flow.code[use]["op"])]
+        extracts = [use for use in reached if _operation(flow.code[use]) in _OPS["right_shift"]
+                    and _immediate(flow.code[use], 0) is not None and not flow.code[use]["op"].endswith("DQ")]
         if not shifts or not extracts:
             continue
         evidence, stored = [ident], None
@@ -557,7 +642,7 @@ def _code_pack_facts(flow):
             out = flow.single_register_write(shift)
             for use, _, _ in forward(flow, shift, out, 3) if out else ():
                 consumer = flow.code[use]
-                if ACCUMULATE.fullmatch(consumer["op"]) and len(consumer["operands"]) >= 2:
+                if _operation(consumer) in _OPS["pack_combine"] and len(consumer["operands"]) >= 2:
                     evidence.append(use)
                     accumulator = flow.single_register_write(use)
                     for target, _, _ in forward(flow, use, accumulator, 6) if accumulator else ():
@@ -597,70 +682,64 @@ def _param_kind(slot, address):
     return "integer"
 
 
-def _address_origin(flow, ident, register, frame, max_hops=24):
-    """沿地址血缘反向追踪地址寄存器的来源，返回 `({参数名: [成分种类]}, {经间接指针到达的参数})`。
-
-    只经过寄存器搬移、LEA 的基址（没有基址时取变址）、指针自更新，以及读入值将用作地址时那次读取的地址指针；
-    加数、长度和读入的数据不是地址来源，但它们若直接取自参数槽，会作为该参数的一种成分一并记录。
-    合流点多条路径都保留。
-    """
-    found, indirect = {}, set()
-    queue = deque([(ident, flow.unit(register), 0, False)])
-    seen = set()
-    while queue:
-        use, value, hops, via_pointer = queue.popleft()
-        if hops > max_hops:
-            continue
-        for definition in flow.defs(use, value):
-            if (definition, value) in seen:
-                continue
-            seen.add((definition, value))
-            ins = flow.code[definition]
-            for access in ins["memory"]:
-                slot = _frame_slot(frame, "params", access["address"]) if access["access"] == "read" else None
-                if slot:
-                    found.setdefault(slot["name"], set()).add(_param_kind(slot, access["address"]))
-                    if via_pointer:
-                        indirect.add(slot["name"])
-            if flow.single_register_write(definition) != value:
-                continue
-            operands = ins["operands"]
-            loads = bool(ins["memory"]) and not ins["op"].startswith("LEA")
-            if ins["op"].startswith("LEA") and operands and operands[0].get("kind") == "memory":
-                base = operands[0].get("base") or operands[0].get("index")
-                if base:
-                    queue.append((definition, flow.unit(base), hops + 1, via_pointer))
-            elif loads and value not in ins["reads"]:
-                # 纯读取得到的是新值：它将用作地址时，来源是这次读取地址里的指针（经指针参数的间接写入）。
-                for access in ins["memory"]:
-                    if access["access"] == "read" and access["address"].get("base"):
-                        queue.append((definition, flow.unit(access["address"]["base"]), hops + 1, True))
-            elif loads:
-                queue.append((definition, value, hops + 1, via_pointer))  # 读改写：指针自更新，内存里的是加数
-            elif ins["op"].startswith("MOV") and len(operands) == 2 and operands[0].get("kind") == "register":
-                queue.append((definition, flow.unit(operands[0]["register"]), hops + 1, via_pointer))
-            elif value in ins["reads"]:
-                queue.append((definition, value, hops + 1, via_pointer))  # 指针自更新：加数只是偏移
-    return {name: sorted(kinds) for name, kinds in found.items()}, indirect
-
-
 _POINTER_KINDS = {"pointer", "slice-data"}
 
 
-def _write_origin(flow, ident, address, frame):
-    """判断一次业务写入经由哪个参数：只有指针或切片 data 才算；多个候选时标未知并全部保留。"""
-    origin, indirect = _address_origin(flow, ident, address.get("base"), frame)
-    pointers = sorted(name for name, kinds in origin.items() if _POINTER_KINDS & set(kinds))
-    offsets = sorted(name for name, kinds in origin.items() if not _POINTER_KINDS & set(kinds))
-    if len(pointers) == 1:
-        kinds = origin[pointers[0]]
-        return pointers[0], {"kind": "slice-data" if "slice-data" in kinds else "pointer", "candidates": pointers,
-                             "offsets": offsets, "indirect": pointers[0] in indirect, "ambiguous": False}
-    if pointers:
-        return None, {"kind": "unknown", "candidates": pointers, "offsets": offsets, "indirect": bool(indirect), "ambiguous": True}
-    kinds = sorted({kind for values in origin.values() for kind in values})
-    return None, {"kind": kinds[0] if len(kinds) == 1 else "unknown", "candidates": sorted(origin),
-                  "offsets": offsets, "indirect": bool(indirect), "ambiguous": False}
+def _address_origin(flow, ident, address, frame):
+    """按操作数角色追踪基址。合流时区分另一条路径上的标量与同一路径上的加数。"""
+    origins, offsets, seen = set(), set(), set()
+    pending = deque([(ident, flow.unit(address.get("base")), 0, False)])
+    unresolved = False
+    while pending:
+        use, value, hops, indirect = pending.popleft()
+        definitions = flow.flow.defs(use, value)
+        if not definitions or hops > _LIMITS["address_hops"]:
+            unresolved = True
+            continue
+        for definition in sorted(definitions):
+            key = definition, value, indirect
+            if key in seen:
+                continue
+            seen.add(key)
+            if definition not in flow.code or flow.single_register_write(definition) != value:
+                unresolved = True
+                continue
+            ins = flow.code[definition]
+            op, source = _operation(ins), ins["operands"][0]
+            slot = _frame_slot(frame, "params", source)
+            if op == "address" and ins.get("write_width_bits", SIZE_BITS.get(ins["op"][-1])) == 64:
+                pending.append((definition, source.get("base") or source.get("index"), hops + 1, indirect))
+            elif op in ("copy", "select") and ins.get("width_bits") == 64:
+                # MOVQ 24(AX), AX 仅用旧 AX 寻址，CMOV 还可能保留原目标值。
+                if _reads_destination(ins):
+                    pending.append((definition, value, hops + 1, indirect))
+                if slot:
+                    origins.add((slot["name"], _param_kind(slot, source), indirect))
+                elif source.get("kind") == "register":
+                    pending.append((definition, flow.unit(source["register"]), hops + 1, indirect))
+                elif source.get("kind") == "memory" and source.get("base"):
+                    pending.append((definition, flow.unit(source["base"]), hops + 1, True))
+                else:
+                    unresolved = True
+            elif op in _OPS["pointer_update"] and ins.get("width_bits") == 64 and _reads_destination(ins):
+                pending.append((definition, value, hops + 1, indirect))
+                if slot:
+                    if _param_kind(slot, source) in _POINTER_KINDS:
+                        unresolved = True
+                    else:
+                        offsets.add(slot["name"])
+            else:
+                unresolved = True
+
+    pointers = sorted({name for name, kind, _ in origins if kind in _POINTER_KINDS})
+    candidates = pointers or sorted({name for name, _, _ in origins})
+    offsets.update(name for name, kind, _ in origins if kind not in _POINTER_KINDS)
+    ambiguous = len(origins) > 1 or bool(origins and unresolved)
+    kind = next(iter(origins))[1] if origins and not ambiguous else "unknown"
+    return (pointers[0] if pointers and not ambiguous else None), {
+        "kind": kind, "candidates": candidates, "offsets": sorted(offsets),
+        "indirect": any(via for _, _, via in origins), "ambiguous": ambiguous,
+    }
 
 
 def _flag_definition(flow, branch):
@@ -674,44 +753,52 @@ def _flag_definition(flow, branch):
     return max(candidates, key=flow.position.get) if candidates else None
 
 
-_SCALAR_TYPES = re.compile(r"^(?:u?int(?:8|16|32)|byte)$")
-
-
 def _scalar_param(flow, compare, register, frame):
-    """追踪比较操作数的来源，返回它装入自哪个不超过 32 位的标量参数。"""
-    for definition, _, _ in backward(flow, compare, register, 4):
-        loaded = flow.code[definition]
-        if len(loaded["memory"]) != 1 or loaded["memory"][0]["access"] != "read":
-            continue
-        address = loaded["memory"][0]["address"]
-        if (address.get("symbol") or {}).get("pseudo") != "FP" or not frame:
-            continue
-        offset = address.get("offset", 0)
-        for slot in frame.get("params") or []:
-            if slot["offset"] <= offset < slot["offset"] + slot["size"] and _SCALAR_TYPES.fullmatch(slot.get("type", "")):
-                return slot["name"]
+    """仅沿唯一的寄存器搬移链查找比较参数，避免在合流点任选一个目标。"""
+    for _ in range(_LIMITS["comparison_hops"]):
+        definitions = flow.flow.defs(compare, register)
+        if len(definitions) != 1:
+            break
+        compare = next(iter(definitions))
+        loaded = flow.code.get(compare)
+        if not loaded or loaded["gaps"] or _operation(loaded) != "copy":
+            break
+        source = loaded["operands"][0]
+        slot = _frame_slot(frame, "params", source)
+        if slot and slot.get("type") in _RULES["scalar_types"]:
+            return slot["name"]
+        if source.get("kind") != "register":
+            break
+        register = flow.unit(source["register"])
     return None
 
 
-_FORWARD_UPDATE = re.compile(r"^(?:INC[WLQ]|ADD[WLQ]|LEA[WLQ])$")
-_BACKWARD_UPDATE = re.compile(r"^(?:DEC[WLQ]|SUB[WLQ])$")
-
-
 def _scan_direction(flow, loop, index):
-    """根据循环内对流下标的更新方式判断扫描方向：只递增为正向，只递减为反向。"""
-    updates = [
-        flow.code[ident] for ident in loop["instructions"] if ident in flow.position and index in flow.code[ident]["writes"]
-    ]
-    if updates and all(_FORWARD_UPDATE.fullmatch(ins["op"]) and (ins["op"].startswith(("INC", "LEA")) or (_immediate(ins, 0) or 0) >= 0) for ins in updates):
-        return "forward"
-    if updates and all(_BACKWARD_UPDATE.fullmatch(ins["op"]) for ins in updates):
-        return "backward"
-    return "unknown"
+    """只接受指针连续增减一个字节的更新。变步长和无法确认的更新保留未知。"""
+    deltas = set()
+    for ident in loop["instructions"]:
+        ins = flow.code.get(ident)
+        if not ins or index not in ins["writes"]:
+            continue
+        op = _operation(ins)
+        if op in ("inc", "dec"):
+            delta = 1 if op == "inc" else -1
+        elif op in ("add", "sub") and (count := _immediate(ins, 0)) is not None:
+            delta = count if op == "add" else -count
+        elif op == "address":
+            arg = ins["operands"][0]
+            if arg.get("base") != index or arg.get("index"):
+                return "unknown"
+            delta = arg.get("offset", 0)
+        else:
+            return "unknown"
+        deltas.add(delta)
+    return "forward" if deltas == {1} else "backward" if deltas == {-1} else "unknown"
 
 
 def _first_result_store(flow, block, frame, depth=0):
     """从某块出发沿控制流找第一条写结果槽的指令，返回 `(指令, 槽位名)`。"""
-    if depth > 8 or block not in flow.blocks or block not in flow.reachable:
+    if depth > _LIMITS["result_search_depth"] or block not in flow.blocks or block not in flow.reachable:
         return None
     for ins in flow.blocks[block]["instructions"]:
         for access in ins.get("memory") or []:
@@ -740,7 +827,7 @@ def _constant_source(flow, store):
         if not definitions:
             return None
         for definition in definitions:
-            if not flow.code[definition]["op"].startswith("MOV") or _immediate(flow.code[definition], 0) is None:
+            if _operation(flow.code[definition]) != "copy" or _immediate(flow.code[definition], 0) is None:
                 return None
             values.add(_immediate(flow.code[definition], 0))
     return values.pop() if len(values) == 1 else None
@@ -777,7 +864,7 @@ def _search_facts(flow, frame, loops):
         if compare is None:
             continue
         source = flow.code[compare]
-        if not SCALAR_COMPARE.fullmatch(source["op"]) or len(source["operands"]) != 2:
+        if _operation(source) != "compare" or source.get("width_bits") != 8 or ins["op"] not in _RULES["byte_search_edges"]:
             continue
         stream = [operand for operand in source["operands"] if operand.get("kind") == "memory" and operand.get("index")]
         needles = [operand for operand in source["operands"] if operand.get("kind") == "register"]
@@ -788,16 +875,16 @@ def _search_facts(flow, frame, loops):
             continue
         index = flow.unit(stream[0].get("index"))
         body = set(loop["blocks"])
-        match_edge = "taken" if ins["op"] in _EQUAL_TAKEN else "fallthrough" if ins["op"] in _EQUAL_FALLTHROUGH else "unknown"
+        match_edge = _RULES["byte_search_edges"][ins["op"]]
         target = next((to for to, kind in flow.successors(flow.block_of[ident]) if kind == match_edge), "")
-        hit = "unknown" if match_edge == "unknown" or not target else "exit-loop" if target not in body else "stay-in-loop"
+        hit = "unknown" if not target else "exit-loop" if target not in body else "stay-in-loop"
         returned, selection = "none", "first" if hit == "exit-loop" else "unknown"
         if hit == "exit-loop":
             returned = "other"
             store = _first_result_store(flow, target, frame)
             if store and any(
                 flow.is_register(register) and (
-                    register == index or any(value == index for _, value, _ in backward(flow, store[0], register, 4))
+                    register == index or any(value == index for _, value, _ in backward(flow, store[0], register, _LIMITS["comparison_hops"]))
                 )
                 for register in flow.code[store[0]]["reads"]
             ):
@@ -806,16 +893,17 @@ def _search_facts(flow, frame, loops):
             # 命中后不退出循环：若命中路径把当前位置存进另一个寄存器并最终返回，就是"最后一次命中"。
             for candidate in flow.blocks[target]["instructions"] if target in flow.blocks else []:
                 saved = flow.single_register_write(candidate["id"]) if candidate["id"] in flow.position else None
-                if saved and candidate["op"].startswith("MOV") and index in candidate["reads"] and any(
+                if saved and _operation(candidate) == "copy" and index in candidate["reads"] and any(
                     use in [store for store, _, _, _ in _result_stores(flow, frame)]
                     for use, _, _ in forward(flow, candidate["id"], saved, 6)
                 ):
                     selection = "last"
+        base, origin = _address_origin(flow, compare, stream[0], frame)
         by_loop[loop["id"]].append({
             "compare": compare, "branch": ident, "names": names, "index": index, "match_edge": match_edge,
             "hit": hit, "selection": selection, "returned": returned,
-            "stream": next((name for name, kinds in _address_origin(flow, compare, stream[0].get("base"), frame)[0].items()
-                            if "slice-data" in kinds), None),
+            "stream": base if origin["kind"] == "slice-data" else None,
+            "address": _address_key(flow, compare, stream[0]),
         })
     facts = []
     for loop in loops:
@@ -823,12 +911,17 @@ def _search_facts(flow, frame, loops):
         if not records:
             continue
         first = records[0]
+        # 双目标查找要求比较同一位置。寄存器同名但在两次比较间已更新时，地址也不相同。
+        if len(records) > 1 and (not first["stream"] or first["address"][2:4] != (1, 0) or any(
+            item["address"] != first["address"] or item["stream"] != first["stream"] for item in records[1:]
+        )):
+            continue
         # 未命中返回值取自除各命中边以外的循环出口；各出口常量不一致或不是常量时记为未知。
         others = [
             exit_ for exit_ in _loop_exit_stores(flow, loop, frame)
             if (exit_["from"], exit_["kind"]) not in {(flow.block_of[r["branch"]], r["match_edge"]) for r in records}
         ]
-        miss_values = {exit_["constant"] for exit_ in others} - {None}
+        miss_values = {exit_["constant"] for exit_ in others}
         count = len({name for record in records for name in record["names"]})
         facts.append({
             "operation": "find-byte" if count == 1 else "find-any-two" if count == 2 else "find-any",
@@ -849,12 +942,6 @@ def _search_facts(flow, frame, loops):
     return facts
 
 
-# 变长移位：移位位数来自寄存器。解码器按已消费位数从位缓冲取下标时出现；
-# 立即数移位不算，取输入的某个子字做哈希、按固定字段取表都会用到。
-_VARIABLE_SHIFT = re.compile(r"^(?:V?PSR[LL]V[WDQ]|SH[RL][BWLQ]|SH[RL]X[BWLQ]|RO[LR][BWLQ])$")
-_DECISION = re.compile(r"^(?:CMP|TEST)[BWLQ]$|^KTEST[BDQ]$|^VP?(?:TEST|CMP)[A-Z0-9]*$")
-
-
 def _indexed_loads(flow):
     """列出按变址取数据的指令（普通读取或 gather）。"""
     return [
@@ -871,7 +958,7 @@ def _loaded_register(flow, ident):
 
 
 def _indexed_by_bits(flow, ident):
-    """判断取表的下标是否取自某个寄存器的若干位（移位或掩码得到的位域）。"""
+    """解码取表的下标须来自寄存器控制的移位，固定字段提取与常量移位不计。"""
     address = next((access["address"] for access in flow.code[ident]["memory"] if access["address"].get("index")), None)
     index = flow.unit((address or {}).get("index"))
     return bool(index) and any(
@@ -882,14 +969,14 @@ def _indexed_by_bits(flow, ident):
 def _variable_shift(ins):
     """判断指令是否为移位位数取自寄存器的移位。"""
     return bool(
-        _VARIABLE_SHIFT.fullmatch(ins["op"]) and ins["operands"] and ins["operands"][0].get("kind") == "register"
+        _operation(ins) in _OPS["variable_shift"] and ins["operands"] and ins["operands"][0].get("kind") == "register"
     )
 
 
 def _driving_branch(flow, ident, value):
     """返回由该寄存器的值经比较或测试直接决定的同块条件分支指令 ID，没有则返回 None。"""
     for use, _, _ in forward(flow, ident, value, 4):
-        if not _DECISION.fullmatch(flow.code[use]["op"]):
+        if _operation(flow.code[use]) not in _OPS["decision"]:
             continue
         block = flow.block_of[use]
         branch = next(
@@ -938,9 +1025,37 @@ def _empty_sinks():
     return {"abi_returns": [], "state_writes": [], "indexed_accesses": []}
 
 
+def _local_stack_bytes(function):
+    """仅接受 TEXT 已解析帧中的固定大小 $locals 或 $locals-args，表达式不推断。"""
+    text = (function.get("frame") or "").strip()
+    if not text.startswith("$"):
+        return 0
+    size, sep, args = text[1:].partition("-")
+    if sep and not args.strip().isdecimal():
+        return 0
+    try:
+        return max(0, int(size.strip(), 0))
+    except ValueError:
+        return 0
+
+
+def _stack_local(flow, ident, access, local_bytes):
+    """具名伪 SP 是局部槽。裸 SP 还需证明来自入口且整个访存落在当前局部帧内。"""
+    address = access["address"]
+    symbol = address.get("symbol")
+    if symbol:
+        return symbol.get("pseudo") == "SP"
+    if flow.arch != "amd64" or address.get("base") != "SP" or address.get("index"):
+        return False
+    offset, bits = address.get("offset", 0), access["width_bits"]
+    return (0 <= offset and bits > 0 and offset * 8 + bits <= local_bytes * 8
+            and flow.flow.defs(ident, "SP") == {flow.function["id"]})
+
+
 def _sinks(flow, frame):
     """分类全部可观察写入：ABI 返回槽写入、经指针参数的业务状态写入，以及带变址的表访问。"""
     result = {"abi_returns": [], "state_writes": [], "indexed_accesses": []}
+    local_bytes = _local_stack_bytes(flow.function)
     for ident in flow.order:
         ins = flow.code[ident]
         for access in ins["memory"]:
@@ -958,11 +1073,21 @@ def _sinks(flow, frame):
             if address.get("index"):
                 result["indexed_accesses"].append({"instruction": flow.short(ident), "access": access["access"],
                                                    "width_bits": access["width_bits"], "index": address.get("index")})
-            if "write" in access["access"] and (address.get("symbol") or {}).get("pseudo") == "SP":
+            stack = _stack_local(flow, ident, access, local_bytes)
+            if not stack:
+                through, origin = _address_origin(flow, ident, address, frame)
+                if "read" in access["access"]:
+                    result.setdefault("data_reads", []).append({
+                        "instruction": flow.short(ident), "width_bits": access["width_bits"],
+                        "through_param": through, "origin": origin,
+                    })
+            if "write" in access["access"] and stack:
                 # 栈上局部暂存既不是 ABI 结果，也不是外部状态。
-                result.setdefault("stack_writes", []).append({"instruction": flow.short(ident), "width_bits": access["width_bits"]})
+                result.setdefault("stack_writes", []).append({
+                    "instruction": flow.short(ident), "width_bits": access["width_bits"],
+                    "offset": address.get("offset", 0),
+                })
             elif "write" in access["access"]:
-                through, origin = _write_origin(flow, ident, address, frame)
                 result["state_writes"].append({
                     "instruction": flow.short(ident),
                     "width_bits": access["width_bits"],

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "kind": "zero-xor",
+  "components": [
+    {"as": "clear", "kind": "xor", "attributes": {"constant_result": 0}}
+  ],
+  "outputs": {
+    "result": "clear.result",
+    "width": "clear.width"
+  }
+}

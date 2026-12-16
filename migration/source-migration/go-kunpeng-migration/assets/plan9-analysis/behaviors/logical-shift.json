@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "kind": "logical-shift",
+  "components": [
+    {"as": "shift", "kind": "shr"}
+  ],
+  "outputs": {
+    "v": "shift.old",
+    "amount": "shift.constant",
+    "width": "shift.width",
+    "result": "shift.result"
+  }
+}

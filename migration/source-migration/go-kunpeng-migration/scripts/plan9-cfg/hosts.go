@@ -137,6 +137,7 @@ type goIndirect struct {
 	Reason string `json:"reason"`
 }
 type goValueUse struct {
+	File   string `json:"file,omitempty"`
 	Target string `json:"target"`
 	// Use 为 assign 表示汇编函数被赋给变量，Variable 给出包级变量名。
 	Use      string `json:"use"`
@@ -1102,7 +1103,8 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 						names = append(names, ident.Name)
 					}
 					w.valueUsesIn(ast.Node(value), strings.Join(names, ","), shorten(goText(set, value)))
-					for _, use := range w.uses {
+					for i, use := range w.uses {
+						w.uses[i].File = name
 						// 只有变量名唯一时才能把该变量当作分发变量。
 						if len(value.Names) == 1 {
 							source.initializers[tree.Name.Name] = append(source.initializers[tree.Name.Name], initializerRef{id: use.Target, variable: value.Names[0].Name})

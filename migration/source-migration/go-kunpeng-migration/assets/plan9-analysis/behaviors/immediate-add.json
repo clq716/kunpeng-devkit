@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "kind": "immediate-add",
+  "components": [
+    {"as": "add", "kind": "add"}
+  ],
+  "outputs": {
+    "v": "add.old",
+    "amount": "add.constant",
+    "width": "add.width",
+    "result": "add.result"
+  }
+}

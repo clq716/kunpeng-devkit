@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "kind": "masked-crc32c",
+  "components": [
+    {"as": "crc", "kind": "crc32c", "attributes": {"width": 32, "old_constant": 0}},
+    {"as": "mask", "kind": "and", "attributes": {"width": 32}}
+  ],
+  "relations": [
+    {"op": "same_value", "left": "crc.result", "right": "mask.old"},
+    {"op": "no_write_between", "left": "crc", "right": "mask"}
+  ],
+  "outputs": {
+    "v": "crc.src",
+    "mask": "mask.constant",
+    "result": "mask.result"
+  }
+}

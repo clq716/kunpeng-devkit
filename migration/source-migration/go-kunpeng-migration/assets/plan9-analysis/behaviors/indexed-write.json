@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "kind": "indexed-write",
+  "components": [
+    {"as": "save", "kind": "copy", "attributes": {"memory": "write"}}
+  ],
+  "outputs": {
+    "base": "save.base",
+    "index": "save.index",
+    "offset": "save.offset",
+    "scale": "save.scale",
+    "width": "save.width",
+    "store": "save.store"
+  }
+}

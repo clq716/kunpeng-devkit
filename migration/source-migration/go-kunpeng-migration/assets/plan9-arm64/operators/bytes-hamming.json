@@ -16,6 +16,9 @@
     "effects": "read-only"
   },
   "go_sig": "func HammingBytes(a, b []byte) uint64",
+  "applicability": {
+    "requires_patterns": ["xor-popcount"]
+  },
   "match_rules": {
     "name_tokens": [
       "hamming",

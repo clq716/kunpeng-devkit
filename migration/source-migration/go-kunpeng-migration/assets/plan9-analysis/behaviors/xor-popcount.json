@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "kind": "xor-popcount",
+  "components": [
+    {"as": "diff", "kind": "xor"},
+    {"as": "count", "kind": "popcnt"}
+  ],
+  "relations": [
+    {"op": "same_value", "left": "diff.result", "right": "count.src"},
+    {"op": "same_number", "left": "diff.width", "right": "count.width"}
+  ],
+  "outputs": {
+    "a": "diff.old",
+    "b": "diff.src",
+    "width": "count.width",
+    "result": "count.result"
+  }
+}

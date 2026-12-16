@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "kind": "indexed-read-before-write",
+  "components": [
+    {"as": "read", "kind": "indexed-read"},
+    {"as": "write", "kind": "indexed-write"}
+  ],
+  "relations": [
+    {"op": "same_value", "left": "read.base", "right": "write.base"},
+    {"op": "same_value", "left": "read.index", "right": "write.index"},
+    {"op": "same_number", "left": "read.scale", "right": "write.scale"},
+    {"op": "same_number", "left": "read.offset", "right": "write.offset"},
+    {"op": "same_number", "left": "read.width", "right": "write.width"},
+    {"op": "no_write_between", "left": "read", "right": "write"}
+  ],
+  "outputs": {
+    "base": "read.base",
+    "index": "read.index",
+    "offset": "read.offset",
+    "scale": "read.scale",
+    "width": "read.width",
+    "loaded": "read.loaded",
+    "store": "write.store"
+  }
+}

@@ -16,6 +16,11 @@
   "functions": [
     {
       "name": "kp_hash4_mul",
+      "analysis_binding": {
+        "pattern": "multiply-shift32",
+        "parameters": ["v", "prime", "shift"],
+        "result": "result"
+      },
       "signature": "uint32_t kp_hash4_mul(uint32_t v, uint32_t prime, uint32_t shift)",
       "tier": "generic",
       "guard_page_safe": true,
@@ -46,6 +51,11 @@
     },
     {
       "name": "kp_hash4_crc32c",
+      "analysis_binding": {
+        "pattern": "masked-crc32c",
+        "parameters": ["v", "mask"],
+        "result": "result"
+      },
       "signature": "uint32_t kp_hash4_crc32c(uint32_t v, uint32_t mask)",
       "tier": "generic",
       "guard_page_safe": true,
@@ -54,6 +64,7 @@
       ],
       "requires": {
         "hash": "crc32c",
+        "accumulator_init": "zero",
         "key_bits": 32
       }
     },

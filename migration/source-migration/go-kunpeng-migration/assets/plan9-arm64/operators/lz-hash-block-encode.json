@@ -57,7 +57,7 @@
       "min": 32
     },
     "requires_facts": {
-      "first_access": "read"
+      "overall_first_access": "read"
     }
   }
 }

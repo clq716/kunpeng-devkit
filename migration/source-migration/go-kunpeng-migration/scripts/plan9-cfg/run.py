@@ -192,7 +192,7 @@ def publish(work, data, tag=None):
                     pass
 
 
-def run(args):
+def run(args, *, graph_only=False):
     """执行一次完整的 CFG 提取、校验、Mermaid 渲染、CPG 构建与原子发布，返回摘要字典。"""
     project = absolute_directory(args.project_root, "--project-root", must_exist=True)
     work = absolute_directory(args.work_dir, "--work-dir", must_exist=False)
@@ -246,9 +246,10 @@ def run(args):
         raise ValueError(f"extractor exited with {process.returncode}" + (f": {detail}" if detail else ""))
     graph = json.loads(process.stdout)
     unresolved_count = validate_result(graph, selected, checksums)
-    markdown = render(graph)
-    cfg = {key: value for key, value in graph.items() if key != "go_host_facts"}
-    cfg_bytes = json.dumps(cfg, ensure_ascii=False, indent=2).encode("utf-8")
+    if not graph_only:
+        markdown = render(graph)
+        cfg = {key: value for key, value in graph.items() if key != "go_host_facts"}
+        cfg_bytes = json.dumps(cfg, ensure_ascii=False, indent=2).encode("utf-8")
     cpg = build_cpg(graph)
     cpg["source_root"] = str(project)
     host_paths = {("go", name): project / name for name in cpg["go_source_sha256"]}
@@ -256,6 +257,8 @@ def run(args):
         raise ValueError("a Go host source changed during extraction")
     if digest_inputs(selected) != checksums:
         raise ValueError("a selected source changed during extraction; graph artifacts were not published")
+    if graph_only:
+        return cpg
     publish(work, {
         "cfg.json": cfg_bytes,
         "cfg.md": markdown.encode("utf-8"),

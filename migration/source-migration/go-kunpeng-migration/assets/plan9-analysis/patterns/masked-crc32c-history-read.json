@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "kind": "masked-crc32c-history-read",
+  "components": [
+    {"as": "lookup", "kind": "masked-crc32c-lookup"},
+    {"as": "read", "kind": "indexed-read"}
+  ],
+  "relations": [
+    {"op": "same_value", "left": "lookup.result", "right": "read.index"}
+  ],
+  "outputs": {
+    "v": "lookup.v",
+    "mask": "lookup.mask",
+    "base": "lookup.base",
+    "index": "lookup.index",
+    "width": "lookup.width",
+    "position": "lookup.result",
+    "history_base": "read.base",
+    "history_width": "read.width",
+    "result": "read.result"
+  }
+}

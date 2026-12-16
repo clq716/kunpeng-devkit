@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "shift-indexed-read",
+  "components": [
+    {"as": "shift", "kind": "logical-shift"},
+    {"as": "read", "kind": "indexed-read"}
+  ],
+  "relations": [
+    {"op": "same_value", "left": "shift.result", "right": "read.index"}
+  ],
+  "outputs": {
+    "v": "shift.v",
+    "amount": "shift.amount",
+    "base": "read.base",
+    "index": "read.index",
+    "offset": "read.offset",
+    "scale": "read.scale",
+    "width": "read.width",
+    "result": "read.result"
+  }
+}

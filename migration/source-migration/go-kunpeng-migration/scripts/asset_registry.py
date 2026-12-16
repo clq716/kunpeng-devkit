@@ -13,12 +13,12 @@ BANNED_REPO_TOKENS = ("klauspost", "cespare", "bytedance", "minio")
 REQUIRED_SCHEMA_VERSION = 1
 # applicability 声明允许的键：资产用它写明适用条件，脚本逐项核对，缺证据时按证据不足处理。
 APPLICABILITY_KEYS = frozenset({
-    "requires_isa", "requires_operations", "conflict_operations", "operations",
+    "requires_isa", "requires_operations", "conflict_operations", "operations", "requires_patterns",
     "table_elem_bits", "requires_facts", "requires_any", "requires_observable", "coverage", "forbids",
 })
 # 其中能由脚本对照函数事实核对的键。
 CHECKABLE_KEYS = frozenset({
-    "requires_isa", "requires_operations", "table_elem_bits", "requires_facts", "requires_any", "requires_observable", "forbids",
+    "requires_isa", "requires_operations", "table_elem_bits", "requires_facts", "requires_any", "requires_observable", "forbids", "requires_patterns",
 })
 # 函数级可观察条件：由出口分析与结果写回核对，摘要没带这些事实时按证据不足处理。
 OBSERVABLE_CHECKS = {
@@ -687,6 +687,12 @@ def _evaluate_constraints(
             conflicts.append(f"operation:{operation} present")
     scope = {str(operation) for operation in spec.get("requires_operations") or []} | {str(operation) for operation in spec.get("operations") or []}
     scoped = _site_facts(facts, scope)
+    required = set(spec.get("requires_patterns") or [])
+    if required:
+        # 有站点约束时，组合行为必须落在同一处计算上，不能从其他循环借证据。
+        proved = (any(required <= set(site.get("patterns", [])) for site in scoped) if scope
+                  else required <= set(fn_info.get("pattern_kinds", [])))
+        (passed if proved else unchecked).append("patterns:" + ",".join(sorted(required)))
     width = spec.get("table_elem_bits") or {}
     if width:
         # 表项宽度按声明范围内的每个站点核对；没有声明范围时沿用历史写法，只看位置哈希。
@@ -707,8 +713,9 @@ def _evaluate_constraints(
     for key, expected in (spec.get("requires_facts") or {}).items():
         # 没有提取到的属性（None 或字面量 unknown）记为待补证据，不算冲突。
         carriers = [fact for fact in scoped if fact.get(key) is not None and fact.get(key) != "unknown"]
-        if not carriers:
+        if len(carriers) != len(scoped) or not carriers:
             unchecked.append(f"fact:{key}")
+        if not carriers:
             continue
         failing = [fact for fact in carriers if not _value_matches(fact[key], expected)]
         if failing:
@@ -843,6 +850,7 @@ def _recall_operators(
     has_simd: bool,
     loop_count: int,
     facts: List[Dict[str, Any]],
+    pattern_kinds: Optional[Set[str]] = None,
 ) -> Tuple[List[Candidate], List[Candidate], List[Candidate]]:
     """按声明式规则与操作事实召回算子，归入 kernel / skeleton / contract 三类并按分数排序。"""
     buckets: Dict[str, List[Candidate]] = {"kernel": [], "skeleton": [], "contract": []}
@@ -857,6 +865,7 @@ def _recall_operators(
         # 声明了冲突操作的资产也按该操作召回，让冲突以"不兼容"候选的形式出现在摘要里。
         covered.update(str(o) for o in (spec.get("conflict_operations") or []))
         reasons: List[str] = [f"operation:{operation}" for operation in sorted(covered & operations)]
+        reasons.extend(f"pattern:{kind}" for kind in sorted((pattern_kinds or set()) & set(spec.get("requires_patterns") or [])))
         evaluated = _eval_match_rules(
             op.get("match_rules") or {},
             name_words, name_l, fn_words, isa_tags, amd64_signals, magic_names, opcodes,
@@ -925,6 +934,8 @@ def _exit_findings(observable: Dict[str, Any]) -> Dict[str, List[str]]:
     unchecked = []
     if not observable.get("frame_complete", True):
         unchecked.append("exits: the stack frame is incomplete, so the result slots are unknown")
+    if observable.get("gap_count") or observable.get("analysis_gap_count"):
+        unchecked.append("unresolved instruction or control flow effects prevent full replacement")
     if observable.get("tail_exits"):
         unchecked.append("exits: tail transfers leave the function without a static return write")
     return {"checks": [f"exits:{len(observable.get('exits') or [])} return"], "conflicts": conflicts, "unchecked": unchecked}
@@ -1188,6 +1199,7 @@ def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "upstream_c_source": row.get("upstream_c_source"),
         "pure_go_fallback": row.get("pure_go_fallback"),
         "facts": row.get("operations") or [],
+        "pattern_kinds": row.get("pattern_kinds") or [],
         "observable": row.get("observable") or {},
         "regions": [
             {"region_id": region.get("region_id"), "operations": region.get("operations") or [],
@@ -1226,7 +1238,7 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
 
     kernel_hits, skeleton_hits, contract_hits = _recall_operators(
         operators, name_words, name_l, fn_words, isa_tags, amd64_signals, magic_names, opcodes,
-        has_simd, loop_count, facts,
+        has_simd, loop_count, facts, set(fn_info.get("pattern_kinds") or []),
     )
     pb_hits = _eval_playbooks(
         playbooks, name_words, name_l, fn_words, isa_tags, amd64_signals, magic_names, opcodes, has_simd, loop_count
@@ -1570,6 +1582,13 @@ def validate_registry(assets_dir: Optional[Path] = None, strict: bool = False) -
 
     # 容错汇总统计，避免前文已登记损坏 JSON 时此处再次抛 JSONDecodeError 中断返回。
     reg = load_registry(base, tolerate_errors=True)
+    if strict and base == default_assets_dir() and not errors:
+        try:
+            import plan9_patterns
+            program = plan9_patterns.load_patterns(base.parent / "plan9-analysis")
+            plan9_patterns.analysis_bindings(program, reg)
+        except (OSError, ValueError, AttributeError, KeyError, TypeError) as exc:
+            errors.append(f"Invalid analysis assets: {exc}")
     stats = {
         "primitives": len(reg["atoms"]["primitives"]),
         "abi_patterns": len(reg["atoms"]["abi_patterns"]),
@@ -1678,7 +1697,7 @@ def _validate_applicability(operator_id: str, spec: Any, errors: List[str]) -> N
     for key in spec:
         if key not in APPLICABILITY_KEYS:
             errors.append(f"Unknown applicability key `{key}` in operator `{operator_id}`")
-    for key in ("requires_isa", "requires_operations", "conflict_operations", "operations", "forbids", "requires_observable"):
+    for key in ("requires_isa", "requires_operations", "conflict_operations", "operations", "forbids", "requires_observable", "requires_patterns"):
         if key in spec and not _is_name_list(spec[key]):
             errors.append(f"Operator `{operator_id}` applicability.{key} must be a list of names")
     if "requires_facts" in spec and not isinstance(spec["requires_facts"], dict):

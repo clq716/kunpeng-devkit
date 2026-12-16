@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "isa": {
+    "CRC32": {"families": [[["CRC32"], ["B", "W", "L", "Q"]]]},
+    "AES_CRYPTO": {
+      "exact": ["PCLMULQDQ", "VPCLMULQDQ"],
+      "prefixes": ["AESENC", "AESDEC", "AESIMC", "AESKEYGEN", "SHA1", "SHA256"]
+    },
+    "BMI": {"families": [
+      [["TZCNT", "LZCNT", "POPCNT", "SHRX", "SHLX", "SARX", "BZHI", "PEXT", "PDEP", "RORX", "MULX", "ADCX", "ADOX"], ["", "L", "Q"]]
+    ]},
+    "ATOMIC_LOCK": {
+      "exact": ["LOCK", "MFENCE", "SFENCE", "LFENCE"],
+      "families": [[["XCHG"], ["B", "W", "L", "Q"]]],
+      "prefixes": ["CMPXCHG"]
+    },
+    "AVX2": {"prefixes": ["V"]},
+    "SSE": {
+      "exact": ["MOVOU", "MOVOA", "MOVDQU", "MOVDQA", "MOVUPS", "MOVUPD", "MOVAPS", "MOVAPD", "PXOR", "PAND", "PANDN", "POR", "PSHUFB", "PSHUFD", "PSHUFW", "PMOVMSKB"],
+      "families": [
+        [["PCMPEQ", "PCMPGT", "PADD", "PSUB"], ["B", "W", "D", "Q"]],
+        [["ADD", "SUB", "MUL", "DIV", "SQRT", "HADD", "DP", "MAX", "MIN"], ["SS", "SD", "PS", "PD"]]
+      ],
+      "prefixes": ["PMUL", "PMADD", "PMAX", "PMIN", "PSRL", "PSLL", "PSRA", "PUNPCK", "PACK"]
+    }
+  },
+  "idioms": {
+    "mask_extract": {"exact": ["PMOVMSKB", "VPMOVMSKB", "KMOV", "KMOVB", "KMOVW", "KMOVD", "KMOVQ"]},
+    "byte_shuffle_lut": {"exact": ["PSHUFB", "VPSHUFB", "VPERMB", "VPERMW"]},
+    "bit_compress_pext": {"families": [
+      [["PEXT", "PDEP"], ["", "L", "Q"]],
+      [["VPCOMPRESS"], ["B", "W", "D", "Q"]]
+    ]},
+    "byte_compare_scan": {"families": [
+      [["PCMPEQ", "VPCMPEQ", "PCMPGT", "VPCMPGT", "VPCMP", "VPCMPU"], ["B", "W", "D", "Q"]],
+      [["PCMPESTR", "VPCMPESTR", "PCMPISTR", "VPCMPISTR"], ["I", "M"]]
+    ]},
+    "carryless_mul": {"exact": ["PCLMULQDQ", "VPCLMULQDQ"]},
+    "wide_mul_acc": {
+      "families": [
+        [["PMADD", "VPMADD"], ["WD", "UBSW"]],
+        [["VPDP"], ["BUSD", "BUSDS", "WSSD", "WSSDS"]],
+        [["DP", "VDP"], ["PS", "PD", "SS", "SD"]]
+      ],
+      "prefixes": ["FMADD", "VFMADD", "FNMADD", "VFNMADD", "FMSUB", "VFMSUB", "FNMSUB", "VFNMSUB"]
+    },
+    "endian_bswap": {"exact": ["BSWAP", "BSWAPL", "BSWAPQ", "MOVBE", "MOVBEW", "MOVBEL", "MOVBEQ"]},
+    "gather_scatter": {"prefixes": ["GATHER", "VGATHER", "PGATHER", "VPGATHER", "SCATTER", "VSCATTER", "PSCATTER", "VPSCATTER"]},
+    "vec_var_shift": {"families": [
+      [["PSLLV", "VPSLLV", "PSRLV", "VPSRLV", "PSRAV", "VPSRAV"], ["W", "D", "Q"]]
+    ]},
+    "fp_vec_arith": {"families": [
+      [["ADD", "VADD", "SUB", "VSUB", "MUL", "VMUL", "DIV", "VDIV", "MIN", "VMIN", "MAX", "VMAX", "SQRT", "VSQRT", "HADD", "VHADD"], ["SS", "SD", "PS", "PD"]],
+      [["MOVUP", "VMOVUP", "MOVAP", "VMOVAP"], ["S", "D"]]
+    ]},
+    "bitwise_vec_logic": {"families": [
+      [["PAND", "VPAND", "PANDN", "VPANDN", "POR", "VPOR", "PXOR", "VPXOR", "PTERNLOG", "VPTERNLOG"], ["", "B", "W", "D", "Q"]],
+      [["PMAXS", "VPMAXS", "PMAXU", "VPMAXU", "PMINS", "VPMINS", "PMINU", "VPMINU"], ["B", "W", "D", "Q"]]
+    ]},
+    "aes_sha_crypto": {"prefixes": ["AESENC", "VAESENC", "AESDEC", "VAESDEC", "AESIMC", "VAESIMC", "AESKEYGEN", "VAESKEYGEN", "SHA1", "SHA256", "SHA512"]}
+  },
+  "bulk_move": {
+    "exact": ["MOVOU", "MOVOA", "MOVDQU", "MOVDQA"],
+    "families": [[["VMOVDQU", "VMOVDQA"], ["", "8", "16", "32", "64"]]],
+    "alpha_prefixes": ["VMOVNT"]
+  }
+}

@@ -168,7 +168,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    ```
 3. 按包串行迁移与单包快速校验（串行方式与验证次数见基本原则 5、7）：
    先运行 1 次 `plan9-cfg/prepare.py`（自动使用登记表 `go_cpg` 或 `preflight.json` 中满足 `>= 1.23` 的 Go），再循环 `state_manager.py next-batch --max-parallel 1` 认领 `package_batches[0]`（若包内缺少微基准，按需跑 `go_verify_gate.py render-bench` 补充）：
-   - 摘要与候选适用性：运行 `plan9-cfg/run.py` 与 `brief.py`，只读 `*_briefs.md`（不整份读取大 `.s` 或 `cpg.json`）。候选按适用性使用：`full` 内核可直接编译，`partial` 只绑定它覆盖的区域，`insufficient` 先用 `brief.py --function <函数名> --region <区域>` 核对指令与前驱定义，`incompatible` 不得使用。
+   - 按工作流运行 `plan9-cfg/run.py` 和 `brief.py --analysis-dir`。由静态工具分析 amd64 汇编，先读 `*_briefs.md`，按函数核对绑定、剩余区域和缺口。只有 `full` 内核可直接编译，`partial` 只绑定有证据的区域，`insufficient` 必须补证，`incompatible` 不得使用。
      纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；涉及宿主结构偏移先跑 `go_layout_probe.py inspect`。反汇编参考仅用于非 Sonic Native 文件，Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
    - 实现计划与受控生成：在 `$WORK_DIR/build/csrc/<包>/plan.json` 写明每个 ARM64 入口认领的源函数、各区域的实现来源与证据指令，先运行 `plan9_plan.py validate`，再 `plan9_plan.py materialize`，然后用 `c2plan9.py --batch <批次清单> --build-record reports/plan9/<包>/<输出名>.build.json` 生成单档位 `*_arm64.s` 与 Go 包装层；`<= 45` 行无循环短叶可直接参照 `atoms/abi-patterns/` 写出并同样留存生成记录。
      `validate` 不通过时按列出的入口与区域修正计划，不得跳过校验另写整核。

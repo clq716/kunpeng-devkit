@@ -15,17 +15,18 @@ python3 -B "$S/plan9-cfg/run.py" --extractor "$WORK_DIR/build/plan9-cfg/plan9-cf
   --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --amd64 "$ASM_FILE" --project-go "$PROJECT_GO" --tag "$TARGET_SLUG"
 python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
   --project-root "$PROJECT_ROOT" --output-json "$WORK_DIR/reports/${TARGET_SLUG}_briefs.json" \
+  --analysis-dir "$WORK_DIR/analysis/$TARGET_SLUG" \
   --output-md "$WORK_DIR/reports/${TARGET_SLUG}_briefs.md"
 ```
 
-只读 `*_briefs.md`，不整份读大 `.s` 或 `cpg.json`；`safe`/`unsafe`/`overrun` 变体不合并。
+先读 `*_briefs.md`，禁止让模型直接分析 amd64 汇编。`safe`、`unsafe`、`overrun` 变体不合并。
 
 - `Go References`、`Caller`、`Dispatch`：Go 续写、互补分支与基线构建里的纯 Go 实现、函数值分发变量，决定哪些状态必须留在 Go 层。
-- `Operation`：脚本从数据流提取的算法形态与证据指令；查看逐条指令的前驱定义与后继使用：`brief.py --cpg <cpg.json> --function <函数名> [--region <区域或切片 ID>]`。
+- 按 `analysis/<slug>/index.json` 的 `directory` 查 `matches.json`。无绑定须补证，保留 `residuals.json` 中的计算。
 - `Key regions`：循环的入口、出口条件、循环携带值与写入点，ABI 返回槽写入与状态写入分开统计。
 - `Candidates`：`full` 内核可直接编译；`partial` 只绑定它覆盖的区域；`insufficient` 先补数据流证据或在计划里写明依据；`incompatible` 不得使用。名称、ISA 与指令特征只用于召回。
 - `Call path: no caller in this build context`：先查更高 GOAMD64 档位和其他构建标签下的调用方，不得据此放弃迁移。
-- `Analysis gaps`：无法解析的指令，依赖它们的结论未经验证，其他区域不受影响。
+- 查 `gaps.json` 与 `facts.jsonl` 补证。缺口影响的结论不得靠猜测放行。
 
 ## 2. 实现计划与编译
 

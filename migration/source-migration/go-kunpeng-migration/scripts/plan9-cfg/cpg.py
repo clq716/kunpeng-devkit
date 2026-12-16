@@ -3,9 +3,9 @@
 from collections import defaultdict, deque
 from pathlib import PurePosixPath
 
-from effects import effects
 from plan9_gc_safety import annotate_gc_pointer_writes
 from plan9_vnni import raw_vnni
+from effects import effects
 
 
 def reverse_postorder(entry, successors):

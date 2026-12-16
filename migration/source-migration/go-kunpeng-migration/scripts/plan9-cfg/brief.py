@@ -27,31 +27,39 @@ from asset_registry import collect_magic_constants, fn_info_from_brief_row, load
 from plan9_flow import ValueFlow  # noqa: E402
 import plan9_regions  # noqa: E402
 
-ISA_OP_RULES: List[Tuple[str, re.Pattern]] = [
-    ("CRC32", re.compile(r"^CRC32[BWLQ]$")),
-    ("AES_CRYPTO", re.compile(r"^(?:AES(?:ENC|DEC|IMC|KEYGEN).*|PCLMULQDQ|VPCLMULQDQ|SHA1.*|SHA256.*)$")),
-    ("BMI", re.compile(r"^(?:TZCNT|LZCNT|POPCNT|SHRX|SHLX|SARX|BZHI|PEXT|PDEP|RORX|MULX|ADCX|ADOX)[LQ]?$")),
-    ("ATOMIC_LOCK", re.compile(r"^(?:LOCK|MFENCE|SFENCE|LFENCE|XCHG[BWLQ]|CMPXCHG.*)$")),
-    ("AVX2", re.compile(r"^V[A-Z0-9]+$")),
-    ("SSE", re.compile(r"^(?:MOVO[UA]|MOVDQ[UA]|MOV[UA]P[SD]|PXOR|PANDN?|POR|PSHUF[BDW]|PMOVMSKB|PCMPEQ[BWDQ]|PCMPGT[BWDQ]|PADD[BWDQ]|PSUB[BWDQ]|PMUL.*|PMADD.*|PMAX.*|PMIN.*|PSRL.*|PSLL.*|PSRA.*|PUNPCK.*|PACK.*|ADD[SP][SD]|SUB[SP][SD]|MUL[SP][SD]|DIV[SP][SD]|SQRT[SP][SD]|HADD[SP][SD]|DP[PS][SD]|MAX[SP][SD]|MIN[SP][SD])$")),
-]
 
-AMD64_IDIOM_RULES: List[Tuple[str, re.Pattern]] = [
-    ("mask_extract", re.compile(r"^(?:V?PMOVMSKB|KMOV[BWDQ]?)$")),
-    ("byte_shuffle_lut", re.compile(r"^(?:V?PSHUFB|VPERM[BW])$")),
-    ("bit_compress_pext", re.compile(r"^(?:(?:PEXT|PDEP)[LQ]?|VPCOMPRESS[BWDQ])$")),
-    ("byte_compare_scan", re.compile(r"^(?:V?PCMPEQ[BWDQ]|V?PCMPGT[BWDQ]|VPCMPU?[BWDQ]|V?PCMP[EI]STR[IM])$")),
-    ("carryless_mul", re.compile(r"^V?PCLMULQDQ$")),
-    ("wide_mul_acc", re.compile(r"^(?:V?PMADD(?:WD|UBSW)|VPDP(?:BUSD|WSSD)S?|V?FMADD.*|V?FNMADD.*|V?FN?MSUB.*|V?DP[PS][SD])$")),
-    ("endian_bswap", re.compile(r"^(?:BSWAP[LQ]?|MOVBE[WLQ]?)$")),
-    ("gather_scatter", re.compile(r"^V?P?(?:GATHER|SCATTER)[A-Z0-9]*$")),
-    ("vec_var_shift", re.compile(r"^(?:V?PS(?:LL|RL|RA)V[WDQ])$")),
-    ("fp_vec_arith", re.compile(r"^(?:V?(?:ADD|SUB|MUL|DIV|MIN|MAX|SQRT|HADD)[SP][SD]|V?MOV[UA]P[SD])$")),
-    ("bitwise_vec_logic", re.compile(r"^(?:V?P(?:ANDN?|OR|XOR|TERNLOG)[BWDQ]?|V?PMAX[SU][BWDQ]|V?PMIN[SU][BWDQ])$")),
-    ("aes_sha_crypto", re.compile(r"^(?:V?AES(?:ENC|DEC|IMC|KEYGEN).*|SHA(?:1|256|512).*)$")),
-]
+class _Signal:
+    """将固定指令族展开为集合。只对允许的字母数字后缀做前缀检查。"""
 
-BULK_MOVE_RE = re.compile(r"^(?:VMOVDQ[UA](?:8|16|32|64)?|MOVO[UA]|MOVDQ[UA]|VMOVNT[A-Z]*)$")
+    def __init__(self, row):
+        if set(row) - {"exact", "families", "prefixes", "alpha_prefixes"}:
+            raise ValueError(f"未知的指令信号字段 {row}")
+        self.exact = set(row.get("exact", ()))
+        for stems, suffixes in row.get("families", ()):
+            self.exact.update(stem + suffix for stem in stems for suffix in suffixes)
+        self.prefixes = tuple(row.get("prefixes", ()))
+        self.alpha_prefixes = tuple(row.get("alpha_prefixes", ()))
+        names = self.exact.union(self.prefixes, self.alpha_prefixes)
+        if not names or any(not s.isascii() or not s.isalnum() or s != s.upper() for s in names):
+            raise ValueError(f"无效的指令信号 {row}")
+
+    def match(self, op):
+        if op in self.exact:
+            return True
+        if len(op) < 2 or not op.isascii():
+            return False
+        return (op.startswith(self.prefixes) and op.isalnum()) or (
+            op.startswith(self.alpha_prefixes) and op.isalpha()
+        )
+
+
+_SIGNALS_PATH = Path(__file__).resolve().parents[2] / "assets/plan9-analysis/recognition/signals.json"
+_SIGNALS = json.loads(_SIGNALS_PATH.read_text(encoding="utf-8"))
+if _SIGNALS["schema_version"] != 1:
+    raise ValueError(f"不支持的指令信号表版本 {_SIGNALS_PATH}")
+ISA_OP_RULES = [(name, _Signal(row)) for name, row in _SIGNALS["isa"].items()]
+AMD64_IDIOM_RULES = [(name, _Signal(row)) for name, row in _SIGNALS["idioms"].items()]
+_BULK_MOVE = _Signal(_SIGNALS["bulk_move"])
 TIER_SUFFIX_RE = re.compile(r"(?:_?(?:avx512\w*|avx2|avx|bmi2|bmi|sse\d*|amd64|archv\d+|v\d+))+$", re.I)
 SEMANTIC_MODE_SUFFIX_RE = re.compile(r"(?:_?(?:safe|unsafe|exact|overrun|slack|lte56|56bits|56))$", re.I)
 
@@ -65,8 +73,8 @@ def classify_instruction_isa(op: str, args: List[str]) -> Set[str]:
         tags.add("AVX512")
     elif re.search(r"\bY\d+\b", arg_blob):
         tags.add("AVX2")
-    for tag, pat in ISA_OP_RULES:
-        if pat.match(op_u):
+    for tag, rule in ISA_OP_RULES:
+        if rule.match(op_u):
             tags.add(tag)
     return tags
 
@@ -92,11 +100,11 @@ def extract_amd64_signals(
             if ins_tags & {"SSE", "AVX2", "AVX512", "AES_CRYPTO"}:
                 vec_insns += 1
             matched_idiom = False
-            for name, pat in AMD64_IDIOM_RULES:
-                if pat.match(op_u):
+            for name, rule in AMD64_IDIOM_RULES:
+                if rule.match(op_u):
                     idioms.add(name)
                     matched_idiom = True
-            if BULK_MOVE_RE.match(op_u) and (in_loop or matched_idiom):
+            if _BULK_MOVE.match(op_u) and (in_loop or matched_idiom):
                 bulk_moves += 1
 
     if bulk_moves >= 2:
@@ -549,6 +557,7 @@ def _build_single_brief(
     hosts: List[Dict[str, Any]],
     references: Dict[str, Dict[str, Any]],
     package_value_uses: List[Dict[str, Any]],
+    report=None,
 ) -> Dict[str, Any]:
     """为单个 amd64 汇编函数汇总指纹、站点级操作事实、可观察写入、出口返回、关键区域与三库候选适用性。"""
     fp = _fingerprint_function(fn, magic_table, host.get("frame"))
@@ -561,7 +570,7 @@ def _build_single_brief(
     regions, region_count = _key_regions(analysis["regions"], fn["id"])
     uses = _host_uses(fn["id"], hosts)
     uses["value_uses"].extend(
-        {"file": use["file"], "function": "", "line": use["line"], "use": use["use"], "variable": use.get("variable", ""), "text": use["text"][:120]}
+        {"file": use.get("file", ""), "function": "", "line": use["line"], "use": use["use"], "variable": use.get("variable", ""), "text": use["text"][:120]}
         for use in package_value_uses if use.get("target") == fn["id"]
     )
     go_references, fallback = _go_references(host, references, project_root)
@@ -647,6 +656,8 @@ def _build_single_brief(
             "gap_count": len(gaps) + sum(len(region["gaps"]) for region in analysis["regions"]),
         },
     }
+    if report is not None:
+        detail = report.analyze(fn, host, row, flow, registry)
     match_res, tiers, strategy = _match_and_strategize(fn_info_from_brief_row(row), registry)
     row.update({
         "suggested_routes": match_res["suggested_routes"],
@@ -674,6 +685,8 @@ def _build_single_brief(
         "c_seed_route": match_res["c_seed_route"],
         "c_seed_reason": match_res["c_seed_reason"],
     })
+    if report is not None:
+        report.write(fn, host, row, registry, detail, sinks)
     return row
 
 
@@ -690,7 +703,7 @@ def _inactive_entry(fn: Dict[str, Any], cpg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str, Any]:
+def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=None) -> Dict[str, Any]:
     """遍历 CPG 中所有生效的 amd64 函数生成摘要，完成同族变体归组与主族列表统计；未生效的汇编单列。"""
     registry = load_registry()
     magic_table = collect_magic_constants(registry)
@@ -714,7 +727,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
             continue
         briefs.append(_build_single_brief(
             fn, host_by_fn.get(fn["id"], {}), magic_table, registry, project_root, sniff_cache,
-            flow, hosts, references, package_value_uses,
+            flow, hosts, references, package_value_uses, report,
         ))
 
     annotate_variant_families(briefs)
@@ -828,6 +841,10 @@ def render_markdown(doc: Dict[str, Any]) -> str:
         fp = b["fingerprints"]
         gh = b["go_host"]
         lines.append(f"## `{b['symbol']}` ({b['file']}:{b['line']})")
+        if b.get("static_analysis"):
+            info = b["static_analysis"]
+            lines.append(f"- Static analysis `{info['directory']}/summary.json` "
+                         f"({info['status']}, residual groups={info['residuals']}, gaps={info['gaps']})")
         # 完整函数 ID 可直接复制到 brief.py --function。
         lines.append(f"- **Function ID**: `{b['function_id']}`")
         lines.append(f"- **Go Signature**: `{gh['signature'] or 'undeclared'}` (`{gh['package']}` / `{gh['file']}`)")
@@ -1076,12 +1093,15 @@ def main() -> int:
     ap.add_argument("--project-root", type=Path, help="Project root (used to read Go reference snippets)")
     ap.add_argument("--output-json", type=Path, help="Write compact JSON briefs here")
     ap.add_argument("--output-md", type=Path, help="Write concise Markdown briefs here")
+    ap.add_argument("--analysis-dir", type=Path, help="输出逐函数计算语义、匹配证据、剩余区域和缺口")
     ap.add_argument("--function", help="Query one function by name or ID instead of building briefs")
     ap.add_argument("--region", help="Region or `slice-<site id>` to list with predecessor definitions (requires --function)")
     ap.add_argument("--json", action="store_true", help="Print the query result or diagnostic as JSON")
     args = ap.parse_args()
 
     cpg = json.loads(args.cpg.read_text(encoding="utf-8"))
+    if args.analysis_dir and args.function:
+        ap.error("--analysis-dir requires a package summary; use analyze.py for single-function export")
     if args.function:
         try:
             document = query_region_document(cpg, args.function, args.region)
@@ -1097,7 +1117,15 @@ def main() -> int:
         return 0
     if args.region:
         ap.error("--region requires --function")
-    doc = build_briefs(cpg, args.project_root.resolve() if args.project_root else None)
+    project = args.project_root.resolve() if args.project_root else None
+    if args.analysis_dir:
+        from analysis_report import export
+        try:
+            doc, _ = export(cpg, project, args.analysis_dir, build_briefs)
+        except (ValueError, KeyError, OSError, TypeError) as exc:
+            ap.exit(1, f"{ap.prog}: {exc}\n")
+    else:
+        doc = build_briefs(cpg, project)
 
     json_text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
     if args.output_json:

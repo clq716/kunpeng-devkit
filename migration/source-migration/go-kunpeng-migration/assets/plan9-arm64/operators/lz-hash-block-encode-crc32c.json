@@ -52,6 +52,7 @@
     "atoms/primitives/hash_ops.h"
   ],
   "applicability": {
+    "requires_patterns": ["masked-crc32c-history-read"],
     "requires_isa": [
       "CRC32"
     ],
@@ -63,7 +64,7 @@
     },
     "requires_facts": {
       "key_bits": 32,
-      "first_access": "read"
+      "overall_first_access": "read"
     }
   }
 }
