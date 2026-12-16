@@ -50,6 +50,16 @@
   "applicability": {
     "operations": [
       "table-code-encode"
-    ]
+    ],
+    "table_elem_bits": {
+      "min": 64,
+      "max": 64
+    },
+    "requires_facts": {
+      "length_shifts": 48,
+      "write_back": "store",
+      "bit_order": "lsb-first",
+      "residual_bits": 0
+    }
   }
 }

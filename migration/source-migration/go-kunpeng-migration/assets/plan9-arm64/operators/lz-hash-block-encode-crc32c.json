@@ -60,6 +60,10 @@
     ],
     "table_elem_bits": {
       "min": 32
+    },
+    "requires_facts": {
+      "key_bits": 32,
+      "first_access": "read"
     }
   }
 }

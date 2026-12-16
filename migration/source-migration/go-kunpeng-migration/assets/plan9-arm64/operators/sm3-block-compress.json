@@ -20,7 +20,7 @@
     "constant_time": true,
     "result": "h-equals-sm3-chaining-values-after-compressing-floor-n-over-64-blocks-return-bytes-processed"
   },
-  "go_sig": "func blockSM3NI(h []uint32, p []byte, t *uint32) (pure-Go: func block(dig *digest, p []byte), one call compresses floor(len(p)/64) blocks into dig.h)",
+  "go_sig": "func blockSM3NI(h []uint32, p []byte, t []uint32) uint64",
   "match_rules": {
     "name_tokens": [
       "blocksm3ni",

@@ -48,5 +48,17 @@
   },
   "uses_atoms": [
     "atoms/primitives/mem_ops.h"
-  ]
+  ],
+  "applicability": {
+    "operations": [
+      "compare-equal"
+    ],
+    "requires_facts": {
+      "element_bits": 8
+    },
+    "requires_observable": [
+      "all-exits-return",
+      "bool-result"
+    ]
+  }
 }

@@ -23,7 +23,7 @@ try:
 except ImportError:
     sniff_asm_upstream_c = None
 
-from asset_registry import collect_magic_constants, load_registry, match_function  # noqa: E402
+from asset_registry import collect_magic_constants, fn_info_from_brief_row, load_registry, match_function  # noqa: E402
 from plan9_flow import ValueFlow  # noqa: E402
 import plan9_regions  # noqa: E402
 
@@ -368,27 +368,31 @@ def _host_uses(fn_id: str, hosts: List[Dict[str, Any]]) -> Dict[str, List[Dict[s
     return out
 
 
-def _key_regions(regions: List[Dict[str, Any]], limit: int = KEY_REGION_LIMIT) -> Tuple[List[Dict[str, Any]], int]:
-    """挑出含写入点、操作事实或缺口的循环区域，并压缩成摘要所需字段。"""
-    key = [
-        region for region in regions
-        if region["operations"] or region["sinks"]["state_writes"] or region["sinks"]["abi_returns"] or region["gaps"]
-    ]
-    key.sort(key=lambda region: (-len(set(region["operations"])), -len(region["sinks"]["state_writes"]), len(region["blocks"])))
+def _key_regions(regions: List[Dict[str, Any]], function_id: str) -> Tuple[List[Dict[str, Any]], int]:
+    """整理循环区域供摘要展示与脚本核对：直接成员、嵌套循环、指令数、出口条件与区域内的事实站点。
+
+    JSON 保留全部区域，显示裁剪只作用于 Markdown。
+    """
     out = []
-    for region in key[:limit]:
+    for region in regions:
         out.append({
+            # id 是可直接用于查询的短 ID；function_id 与 region_id 标明它属于哪个函数。
             "id": region["id"].rsplit("/", 1)[-1],
+            "function_id": function_id,
+            "region_id": region["id"].rsplit("/", 1)[-1],
             "kind": region["kind"],
             "header": region["header"],
-            "blocks": len(region["blocks"]),
-            "instructions": region["instructions"],
+            "blocks": region["blocks"],
+            "block_count": region["block_count"],
+            "all_blocks": region["all_blocks"],
             "nested": [name.rsplit("/", 1)[-1] for name in region["nested"]],
+            "nested_blocks": region["nested_blocks"],
             "entries": region["entries"][:6],
             "exit_conditions": region["exit_conditions"][:8],
             "exits": [{"from": item["from"], "kind": item["kind"]} for item in region["exits"]][:8],
             "loop_carried": [value for value in region["loop_carried"] if value != "@memory"][:12],
             "memory_carried": "@memory" in region["loop_carried"],
+            "instruction_count": region["instruction_count"],
             "operations": sorted(set(region["operations"])),
             "abi_returns": len(region["sinks"]["abi_returns"]),
             "state_writes": len(region["sinks"]["state_writes"]),
@@ -396,54 +400,37 @@ def _key_regions(regions: List[Dict[str, Any]], limit: int = KEY_REGION_LIMIT) -
             "gaps": len(region["gaps"]),
             "source": region["source"],
         })
+    out.sort(key=lambda region: (-len(set(region["operations"])), -region["state_writes"], region["block_count"]))
     return out, len(regions)
 
 
-def _match_and_strategize(
-    fn: Dict[str, Any],
-    host: Dict[str, Any],
-    fp: Dict[str, Any],
-    go_name: str,
-    fallback: Optional[Dict[str, Any]],
-    upstream_c_source: Optional[Dict[str, Any]],
-    facts: List[Dict[str, Any]],
-    registry: Dict[str, Any],
-) -> Tuple[Dict[str, Any], List[str], str]:
-    """执行三库资产召回与适用性判断，并推导推荐重构策略与目标档位列表。"""
-    match_res = match_function(
-        {
-            "symbol": fn.get("name", ""),
-            "go_name": go_name,
-            "pkg_name": host.get("package", ""),
-            "go_sig": host.get("signature", ""),
-            "isa_tags": fp["isa_tags"],
-            "amd64_signals": fp["amd64_idioms"],
-            "magic_constants": fp["magic"],
-            "opcodes": fp["opcodes"],
-            "natural_loop_count": fp["loop_count"],
-            "instruction_count": len(fp["insns"]),
-            "has_indirect_jump": fp["has_indirect_jump"],
-            "has_calls": fp["has_calls"],
-            "has_early_exit": fp["has_early_exit"],
-            "mem_pattern": fp["mem_pattern"],
-            "memory_widths": fp["memory_widths"],
-            "indexed_memory": fp["indexed_memory"],
-            "gc_pointer_writes": fp["gc_writes"],
-            "upstream_c_source": upstream_c_source,
-            "pure_go_fallback": fallback,
-            "facts": facts,
-        },
-        registry,
+def _queryable(regions: List[Dict[str, Any]], facts: List[Dict[str, Any]], instruction_count: int = 0) -> List[Dict[str, Any]]:
+    """列出摘要给出的每个可查询项：全部循环与全部事实站点。"""
+    loops = sorted(
+        ({"id": region["id"], "kind": "loop", "instruction_count": region["instruction_count"]} for region in regions),
+        key=lambda item: item["id"],
     )
+    sites = sorted(
+        ({"id": f"slice-{fact['site_id']}", "kind": "slice", "operation": fact["operation"], "site_id": fact["site_id"]} for fact in facts),
+        key=lambda item: item["id"],
+    )
+    # 函数体本身总是可查：没有循环也没有站点的短函数同样要能看到指令、写入归属和出口。
+    body = [{"id": "body", "kind": "function", "instruction_count": instruction_count}]
+    return loops + sites + body
+
+
+def _match_and_strategize(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str], str]:
+    """用摘要行构造的匹配输入执行三库资产召回与适用性判断，并推导推荐重构策略与目标档位列表。"""
+    match_res = match_function(fn_info, registry)
     routes = match_res["suggested_routes"]
     tiers = match_res["recommended_tiers"]
     strategy = determine_refactor_strategy(
-        total_insns=fp["total_insns"],
-        idiom_list=fp["amd64_idioms"],
-        isa_tags=fp["isa_tags"],
+        total_insns=fn_info["instruction_count"],
+        idiom_list=fn_info["amd64_signals"],
+        isa_tags=fn_info["isa_tags"],
         routes=routes,
-        has_indirect_jump=fp["has_indirect_jump"],
-        natural_loop_count=fp["loop_count"],
+        has_indirect_jump=fn_info["has_indirect_jump"],
+        natural_loop_count=fn_info["natural_loop_count"],
     )
     if strategy == "direct-simd-port" and not match_res["matched_standard_kernel"]:
         if "scalar" not in tiers:
@@ -525,6 +512,32 @@ def finalize_variant_routes(briefs: List[Dict[str, Any]]) -> None:
             b["c_seed_reason"] = reason
 
 
+def _go_references(host: Dict[str, Any], references: Dict[str, Dict[str, Any]], project_root: Optional[Path]) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """整理该汇编入口可达的 Go 参考。纯 Go 回退优先取同名函数在基线构建下的实现，其次取续写或互补分支里的实现。"""
+    out: List[Dict[str, Any]] = []
+    fallback: Optional[Dict[str, Any]] = None
+    baseline: Optional[Dict[str, Any]] = None
+    for reference in host.get("go_references") or []:
+        key = f"{reference['file']}:{reference['line']}"
+        if key not in references:
+            references[key] = {
+                "file": reference["file"], "func": reference["function"], "receiver": reference.get("receiver", ""),
+                "lines": [reference["line"], reference["end_line"]], "signature": reference["signature"],
+                "snippet": _snippet(project_root, {"file": reference["file"], "lines": [reference["line"], reference["end_line"]]}),
+            }
+        relation = list(reference["relation"])
+        out.append({
+            "ref": key, "function": reference["function"], "receiver": reference.get("receiver", ""), "relation": relation,
+            "via": reference["via"], "sites": reference.get("sites") or [],
+        })
+        candidate = {"file": reference["file"], "func": reference["function"], "lines": [reference["line"], reference["end_line"]], "relation": relation}
+        if "baseline-implementation" in relation and baseline is None:
+            baseline = candidate
+        if fallback is None and "baseline-counterpart" not in relation:
+            fallback = candidate
+    return out, baseline or fallback
+
+
 def _build_single_brief(
     fn: Dict[str, Any],
     host: Dict[str, Any],
@@ -537,7 +550,7 @@ def _build_single_brief(
     references: Dict[str, Dict[str, Any]],
     package_value_uses: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """为单个 amd64 汇编函数汇总指纹、操作事实、关键区域、三库候选适用性与推荐重构策略。"""
+    """为单个 amd64 汇编函数汇总指纹、站点级操作事实、可观察写入、出口返回、关键区域与三库候选适用性。"""
     fp = _fingerprint_function(fn, magic_table, host.get("frame"))
     go_name = host.get("name") or fn.get("name", "").lstrip("·")
     sig = host.get("signature", "")
@@ -545,31 +558,13 @@ def _build_single_brief(
 
     analysis = plan9_regions.analyze(fn, flow, host.get("frame"))
     facts = analysis["facts"]
-    regions, region_count = _key_regions(analysis["regions"])
+    regions, region_count = _key_regions(analysis["regions"], fn["id"])
     uses = _host_uses(fn["id"], hosts)
     uses["value_uses"].extend(
         {"file": use["file"], "function": "", "line": use["line"], "use": use["use"], "variable": use.get("variable", ""), "text": use["text"][:120]}
         for use in package_value_uses if use.get("target") == fn["id"]
     )
-
-    go_references, fallback = [], None
-    for reference in host.get("go_references") or []:
-        key = f"{reference['file']}:{reference['line']}"
-        if key not in references:
-            references[key] = {
-                "file": reference["file"], "func": reference["function"], "receiver": reference.get("receiver", ""),
-                "lines": [reference["line"], reference["end_line"]], "signature": reference["signature"],
-                "snippet": _snippet(project_root, {"file": reference["file"], "lines": [reference["line"], reference["end_line"]]}),
-            }
-        go_references.append({
-            "ref": key, "function": reference["function"], "relation": reference["relation"], "via": reference["via"],
-        })
-        if fallback is None and "baseline-counterpart" not in reference["relation"]:
-            fallback = {"file": reference["file"], "func": reference["function"], "lines": [reference["line"], reference["end_line"]]}
-
-    match_res, tiers, strategy = _match_and_strategize(
-        fn, host, fp, go_name, fallback, upstream_c_source, facts, registry
-    )
+    go_references, fallback = _go_references(host, references, project_root)
     # 函数级缺口单列：循环之外的无法解析转移不属于任何关键区域，但仍要如实报告。
     body = next((region for region in fn.get("regions") or [] if region.get("kind") == "function"), {})
     gaps = body.get("gaps") or []
@@ -585,11 +580,12 @@ def _build_single_brief(
         # 当前构建配置下找不到调用方，不等于入口无用：可能受更高 GOAMD64 档位或其他构建标签保护。
         call_status = "no-caller-in-build-context"
 
-    return {
+    row: Dict[str, Any] = {
         "function_id": fn["id"],
         "symbol": fn.get("name", ""),
         "file": fn.get("file", ""),
         "line": fn.get("line", 0),
+        "build_active": True,
         "go_host": {
             "name": go_name,
             "package": host.get("package", ""),
@@ -613,17 +609,20 @@ def _build_single_brief(
             "magic_constants": fp["magic"],
             "memory_pattern": fp["mem_pattern"],
             "memory_widths": fp["memory_widths"],
+            "indexed_memory": fp["indexed_memory"],
             "block_count": len(fp["blocks"]),
             "instruction_count": len(fp["insns"]),
             "natural_loop_count": fp["loop_count"],
             "has_early_exit": fp["has_early_exit"],
             "has_indirect_jump": fp["has_indirect_jump"],
             "has_calls": fp["has_calls"],
+            "amd64_idioms": fp["amd64_idioms"],
             "cross_block_vec_regs": fp["cross_block_vecs"],
         },
         "operations": facts,
         "regions": regions,
         "region_count": region_count,
+        "queryable": _queryable(regions, facts, len(fp["insns"])),
         "gaps": {
             "count": len(gaps),
             "items": [
@@ -632,12 +631,24 @@ def _build_single_brief(
             ],
         },
         "sinks": {
-            "abi_returns": sinks["abi_returns"][:8],
+            # 完整列表留给计划校验逐个写点核对覆盖；Markdown 只显示数量。
+            "abi_returns": sinks["abi_returns"],
             "abi_return_count": len(sinks["abi_returns"]),
+            "state_writes": sinks["state_writes"],
             "state_write_count": len(sinks["state_writes"]),
             "state_write_params": state_params,
             "unattributed_state_writes": sum(1 for item in sinks["state_writes"] if item["through_param"] is None),
+            "stack_write_count": len(sinks.get("stack_writes") or []),
+            "indexed_access_count": len(sinks["indexed_accesses"]),
         },
+        "observable": {
+            **analysis["exits"],
+            "state_write_count": len(sinks["state_writes"]),
+            "gap_count": len(gaps) + sum(len(region["gaps"]) for region in analysis["regions"]),
+        },
+    }
+    match_res, tiers, strategy = _match_and_strategize(fn_info_from_brief_row(row), registry)
+    row.update({
         "suggested_routes": match_res["suggested_routes"],
         "recommended_tiers": tiers,
         "simd_profile": {
@@ -648,7 +659,10 @@ def _build_single_brief(
         },
         "matched_operator": match_res["matched_operator"],
         "matched_standard_kernel": match_res["matched_standard_kernel"],
-        "candidates": _display_candidates(match_res["candidates"]),
+        # JSON 保留完整候选；显示裁剪只作用于 Markdown。
+        "candidates": match_res["candidates"],
+        "selected_kernel": match_res["selected_kernel"],
+        "bindable": match_res["bindable"],
         "matched_skeletons": match_res["matched_skeletons"],
         "matched_playbooks": match_res["matched_playbooks"],
         "matched_backlog": match_res["matched_backlog"],
@@ -659,11 +673,25 @@ def _build_single_brief(
         "migration_reason": match_res["migration_reason"],
         "c_seed_route": match_res["c_seed_route"],
         "c_seed_reason": match_res["c_seed_reason"],
+    })
+    return row
+
+
+def _inactive_entry(fn: Dict[str, Any], cpg: Dict[str, Any]) -> Dict[str, Any]:
+    """构建条件下不生效的汇编：不进入生成集合，列出构建条件，换配置后重新分析。"""
+    return {
+        "function_id": fn["id"],
+        "symbol": fn.get("name", ""),
+        "file": fn.get("file", ""),
+        "line": fn.get("line", 0),
+        "build_active": False,
+        "reason": fn.get("inactive_reason") or "the assembly file is excluded by the build constraints of this analysis",
+        "build_conditions": cpg.get("build_context") or {},
     }
 
 
 def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str, Any]:
-    """遍历 CPG 中所有 amd64 函数生成摘要，完成同族变体归组与主族列表统计。"""
+    """遍历 CPG 中所有生效的 amd64 函数生成摘要，完成同族变体归组与主族列表统计；未生效的汇编单列。"""
     registry = load_registry()
     magic_table = collect_magic_constants(registry)
     hosts: List[Dict[str, Any]] = cpg.get("go_hosts", [])
@@ -676,14 +704,18 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
     flow = ValueFlow(cpg) if cpg.get("edges") is not None else ValueFlow({"edges": []})
     references: Dict[str, Dict[str, Any]] = {}
     sniff_cache: Dict[str, Dict[str, Any]] = {}
-    briefs = [
-        _build_single_brief(
+    briefs: List[Dict[str, Any]] = []
+    inactive: List[Dict[str, Any]] = []
+    for fn in cpg.get("functions", []):
+        if fn.get("goarch") != "amd64":
+            continue
+        if fn.get("build_active") is False:
+            inactive.append(_inactive_entry(fn, cpg))
+            continue
+        briefs.append(_build_single_brief(
             fn, host_by_fn.get(fn["id"], {}), magic_table, registry, project_root, sniff_cache,
             flow, hosts, references, package_value_uses,
-        )
-        for fn in cpg.get("functions", [])
-        if fn.get("goarch") == "amd64"
-    ]
+        ))
 
     annotate_variant_families(briefs)
     finalize_variant_routes(briefs)
@@ -698,10 +730,11 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path]) -> Dict[str,
                 distinct_primary.append(fam)
 
     return {
-        "schema_version": 5,
+        "schema_version": 6,
         "function_count": len(briefs),
         "distinct_primary_families": distinct_primary,
         "references": references,
+        "inactive": inactive,
         "analysis": {
             "cpg_status": cpg.get("cpg_status"),
             "host_diagnostics": cpg.get("host_diagnostics") or [],
@@ -735,27 +768,38 @@ def _describe_candidate(candidate: Dict[str, Any]) -> str:
     return f"  - `{candidate['id']}` {candidate['kind']} [{verdict}] recall: {recall or '-'}" + (f" | {detail}" if detail else "")
 
 
-def _describe_fact(fact: Dict[str, Any]) -> str:
-    """把一条操作事实渲染成一行，带上可供核对的属性与证据位置。"""
-    details = []
-    for key, label in (
-        ("hash", "hash"), ("key_bits", "key"), ("table_elem_bits", "table"), ("masks", "mask"), ("first_access", "first"),
-        ("element_bits", "element"), ("compare", "compare"), ("result_use", "result"), ("length_shifts", "length-shift"),
-        ("write_back", "write"), ("targets", "targets"), ("dispatch_sites", "dispatch"),
-    ):
-        if key in fact:
-            details.append(f"{label}={fact[key]}")
-    extra = []
-    if fact.get("bound") == "unknown":
-        extra.append("bound unknown")
-    for key in ("bit_order", "residual_bits"):
-        if fact.get(key) == "unknown":
-            extra.append(f"{key.replace('_', ' ')} unknown")
-    return "- **Operation** `{0}`: {1} (evidence {2}){3}".format(
-        fact["operation"],
-        ", ".join(details),
-        ",".join(fact.get("evidence", [])[:6]),
-        f" | unchecked: {', '.join(extra)}" if extra else "",
+_FACT_LABELS = (
+    ("hash", "hash"), ("key_bits", "key"), ("accumulator_init", "init"), ("table_elem_bits", "table"), ("masks", "mask"),
+    ("first_access", "first"), ("element_bits", "element"), ("compare", "compare"), ("result_use", "result"),
+    ("length_shifts", "length-shift"), ("write_back", "write"), ("targets", "targets"), ("scan", "scan"), ("hit", "hit"),
+    ("selection", "selection"), ("returned", "returned"), ("miss_return", "miss"), ("stream", "stream"), ("seed", "seed"),
+    ("final", "final"), ("combine", "combine"), ("dispatch", "dispatch"), ("branch", "branch"),
+)
+
+
+def _describe_operation(operation: str, sites: List[Dict[str, Any]]) -> str:
+    """把同一操作的全部站点渲染成一行：站点数、一致属性与差异属性，并给出可查询的站点 ID。"""
+    def show(value: Any) -> str:
+        if isinstance(value, list):
+            return "[" + ", ".join(show(item) for item in value) + "]"
+        if value is None:
+            return "unknown"
+        if value is True:
+            return "true"
+        if value is False:
+            return "false"
+        return str(value)
+
+    def value(key: str) -> str:
+        found = sorted({show(site[key]) for site in sites if key in site})
+        return found[0] if len(found) == 1 else "[" + ", ".join(found) + "]"
+
+    details = [f"{label}={value(key)}" for key, label in _FACT_LABELS if any(key in site for site in sites)]
+    extra = sorted({f"{key} unknown" for site in sites for key in ("bit_order", "residual_bits", "bound") if site.get(key) == "unknown"})
+    site_list = ", ".join(f"`{site['site_id']}`" for site in sites[:4])
+    more = f" (+{len(sites) - 4} more)" if len(sites) > 4 else ""
+    return "- **Operation** `{0}` sites={1}: {2}{3} | sites: {4}{5}".format(
+        operation, len(sites), ", ".join(details) or "-", f" | unchecked: {', '.join(extra)}" if extra else "", site_list, more,
     )
 
 
@@ -768,16 +812,24 @@ def render_markdown(doc: Dict[str, Any]) -> str:
         f"- Analysis status: `{(doc.get('analysis') or {}).get('cpg_status')}`",
         "",
     ]
+    inactive = doc.get("inactive") or []
+    if inactive:
+        lines.append(f"- **Inactive assembly** ({len(inactive)}): excluded from this build; re-analyze under other build conditions")
+        for item in inactive[:8]:
+            lines.append(f"  - `{item['function_id']}` ({item['file']}) {item['reason']}")
+        lines.append("")
     if doc.get("references"):
         lines.append("## Go References (read the file range only when a region needs it)")
         for key, reference in sorted(doc["references"].items()):
-            receiver = f"{reference['receiver']}." if reference.get("receiver") else ""
+            receiver = f"{reference['receiver']}. " if reference.get("receiver") else ""
             lines.append(f"- `{reference['file']}:{reference['lines'][0]}-{reference['lines'][1]}` `{receiver}{reference['func']}`")
         lines.append("")
     for b in doc["briefs"]:
         fp = b["fingerprints"]
         gh = b["go_host"]
         lines.append(f"## `{b['symbol']}` ({b['file']}:{b['line']})")
+        # 完整函数 ID 可直接复制到 brief.py --function。
+        lines.append(f"- **Function ID**: `{b['function_id']}`")
         lines.append(f"- **Go Signature**: `{gh['signature'] or 'undeclared'}` (`{gh['package']}` / `{gh['file']}`)")
         if b["go_references"]:
             refs = "; ".join(
@@ -819,20 +871,26 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             mc = ", ".join(f"{m['meaning']}({m['value']})" for m in fp["magic_constants"])
             lines.append(f"- **Magic Constants**: {mc}")
         sinks = b["sinks"]
+        observable = b["observable"]
         lines.append(
             f"- **Observable writes**: ABI returns={sinks['abi_return_count']} state writes={sinks['state_write_count']} "
-            f"through params {sinks['state_write_params']} unattributed={sinks['unattributed_state_writes']}"
+            f"through params {sinks['state_write_params']} unattributed={sinks['unattributed_state_writes']} | "
+            f"exits returning all results={observable['all_exits_return']}"
         )
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
         for fact in b["operations"]:
-            lines.append(_describe_fact(fact))
+            grouped.setdefault(fact["operation"], []).append(fact)
+        for operation in sorted(grouped):
+            lines.append(_describe_operation(operation, grouped[operation]))
         if b["gaps"]["count"]:
             where = ", ".join(f"{item['at']} {item['reason']}" for item in b["gaps"]["items"][:3])
             lines.append(f"- **Analysis gaps** ({b['gaps']['count']}): {where} — conclusions that depend on these instructions are unverified")
-        if b["regions"]:
-            lines.append(f"- **Key regions** ({len(b['regions'])} of {b['region_count']} loops):")
-            for region in b["regions"]:
+        shown = [region for region in b["regions"] if region["operations"] or region["state_writes"] or region["abi_returns"] or region["gaps"]]
+        if shown:
+            lines.append(f"- **Key regions** ({len(shown[:KEY_REGION_LIMIT])} of {b['region_count']} loops; {len(b['queryable'])} queryable items):")
+            for region in shown[:KEY_REGION_LIMIT]:
                 lines.append(
-                    f"  - `{region['id']}` blocks={region['blocks']} insns={region['instructions']} nested={region['nested']} "
+                    f"  - `{region['region_id']}` blocks={region['block_count']} insns={region['instruction_count']} nested={region['nested']} "
                     f"exits={[(e['from'], e['kind']) for e in region['exits']][:4]} carried={region['loop_carried'][:8]} "
                     f"ops={region['operations']} state-writes={region['state_writes']} abi-returns={region['abi_returns']} gaps={region['gaps']}"
                 )
@@ -846,10 +904,10 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             srcs = ", ".join(f"{t}={info['src']}" for t, info in (b.get("standard_kernel_sources") or {}).items())
             lines.append(
                 f"- **FAST PATH (Operator Kernel)**: `{b.get('matched_standard_kernel', '')}` | tiers=`{', '.join(b['recommended_tiers'])}` "
-                f"({srcs}) — signature and effects verified; compile via `c2plan9.py`, still run the differential"
+                f"({srcs}) — signature, effects, exits and declared semantic conditions verified; compile via `c2plan9.py`, still run the differential"
             )
         lines.append(f"- **Candidates** ({len(b['candidates'])}):")
-        lines.extend(_describe_candidate(candidate) for candidate in b["candidates"])
+        lines.extend(_describe_candidate(candidate) for candidate in _display_candidates(b["candidates"]))
         sp = b.get("simd_profile") or {}
         if sp.get("amd64_idioms"):
             lines.append(f"- **SIMD Profile**: strategy=`{sp.get('refactor_strategy', 'scalar-or-eval')}` idioms=`{','.join(sp['amd64_idioms'])}`")
@@ -862,52 +920,153 @@ def render_markdown(doc: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+class QueryError(ValueError):
+    """区域查询无法唯一解析或对象不存在；`kind` 是结构化的错误类型，其余字段给出可选项。"""
+
+    def __init__(self, kind: str, message: str, **detail: Any) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.detail = detail
+
+    def document(self) -> Dict[str, Any]:
+        return {"error": {"type": self.kind, "message": str(self), "next": "re-run with one of the listed ids", **self.detail}}
+
+
+def _resolve_function(cpg: Dict[str, Any], name: str) -> Dict[str, Any]:
+    """按完整 ID 或名称定位函数；名称重名时拒绝并列出全部完整 ID。"""
+    functions = cpg.get("functions", [])
+    exact = [item for item in functions if item.get("id") == name]
+    if len(exact) == 1:
+        return exact[0]
+    matches = [item for item in functions if name in (item.get("name"), str(item.get("name")).lstrip("·"))]
+    if not matches:
+        raise QueryError("function-not-found", f"function not found: {name}", functions=len(functions))
+    if len(matches) > 1:
+        raise QueryError(
+            "ambiguous-function", f"{len(matches)} functions are named `{name}`; use the full function id",
+            candidates=sorted(item["id"] for item in matches),
+        )
+    return matches[0]
+
+
+def query_region_document(cpg: Dict[str, Any], name: str, region: Optional[str]) -> Dict[str, Any]:
+    """按函数与区域查询指令、每条指令的前驱定义与后继使用，以及区域外的定义和区域出口。
+
+    不带区域时列出全部可查询项。未知或重名的对象抛出带可选项的 `QueryError`。
+    """
+    fn = _resolve_function(cpg, name)
+    host = next((item for item in cpg.get("go_hosts", []) if fn["id"] in (item.get("assembly") or [])), {})
+    flow = ValueFlow(cpg) if cpg.get("edges") is not None else ValueFlow({"edges": []})
+    analysis = plan9_regions.analyze(fn, flow, host.get("frame"))
+    if fn.get("build_active") is False:
+        raise QueryError(
+            "inactive-function", f"function is excluded by the build constraints of this analysis: {fn['id']}",
+            build_conditions=cpg.get("build_context") or {},
+        )
+    document: Dict[str, Any] = {
+        "function": fn["id"],
+        "host": {"file": host.get("file", ""), "line": host.get("line", 0), "signature": host.get("signature", "")},
+        "loops": [region["region_id"] for region in _key_regions(analysis["regions"], fn["id"])[0]],
+        "sites": [fact["site_id"] for fact in analysis["facts"]],
+    }
+    if region is None:
+        document["next"] = "pass --region with one loop id or `slice-<site id>`"
+        return document
+    if region.startswith("slice-"):
+        wanted = region[len("slice-"):]
+        sites = [fact for fact in analysis["facts"] if fact["site_id"] == wanted]
+        if not sites:
+            sites = [fact for fact in analysis["facts"] if fact["operation"] == wanted]
+        if not sites:
+            raise QueryError("region-not-found", f"region not found: {region}", region=region, available=document["sites"])
+    elif region == "body":
+        record = None
+    else:
+        record = next((item for item in analysis["regions"] if item["id"].rsplit("/", 1)[-1] == region), None)
+        if record is None:
+            raise QueryError("region-not-found", f"region not found: {region}", region=region, available=document["loops"] + ["body"])
+    ff = plan9_regions.FunctionFlow(fn, flow)
+    if not ff.code:
+        raise QueryError("empty-region", f"region has no reachable instructions: {region}", region=region)
+    document["region"] = region
+    sections = []
+    for site in sites if region.startswith("slice-") else [None]:
+        if site:
+            inside = {ff.long(ident) for ident in site["slice"]["instructions"] if ff.long(ident) in ff.position}
+            members = set(site["slice"]["blocks"])
+        elif record is not None:
+            inside = {ident for ident in record["instruction_ids"] if ident in ff.position}
+            members = set(record["blocks"])
+        else:
+            inside, members = set(ff.order), set(ff.reachable)
+        outside = {}
+        rows = []
+        for ident in sorted(inside, key=ff.position.get):
+            ins = ff.code[ident]
+            defined = ", ".join(
+                f"{value}<={'/'.join(ff.short(d) for d in ff.defs(ident, value)[:3]) or 'entry'}"
+                for value in ins["reads"] if ff.is_register(value)
+            )
+            used = ", ".join(f"{value}=>{'/'.join(ff.short(u) for u in ff.uses(ident, value)[:3])}" for value in ins["writes"] if ff.is_register(value))
+            for value in ins["reads"]:
+                if not ff.is_register(value):
+                    continue
+                for definition in ff.defs(ident, value):
+                    if definition not in inside:
+                        outside.setdefault(definition, set()).add(ff.short(ident))
+            gap = f"  ! {', '.join(ins['gaps'])}" if ins["gaps"] else ""
+            rows.append(f"{ff.short(ident):10s} L{ins['line']:<5d} {ins['text'][:44]:44s} {defined[:90]:90s} {used[:70]}{gap}")
+        evidence = site["evidence"] if site else sorted({
+            evidence for fact in analysis["facts"] for evidence in fact["evidence"]
+            if ff.block_of.get(ff.long(fact["anchor"])) in members
+        })
+        section = {"site": site["site_id"] if site else None, "members": sorted(members), "evidence": evidence, "rows": rows,
+                   "outside": {ff.short(d): sorted(uses) for d, uses in outside.items()}}
+        if site:
+            section["consumers"] = site["slice"]["consumers"]
+        elif record is not None:
+            section.update(exits=[f"{item['from']}:{item['kind']}" for item in record["exits"]],
+                           exit_conditions=record["exit_conditions"], loop_carried=record["loop_carried"], header=record["header"])
+        else:
+            section.update(exits=[exit_["instruction"] for exit_ in analysis["exits"]["exits"]], exit_conditions=[], loop_carried=[], header="body")
+        sections.append(section)
+    document["sections"] = sections
+    return document
+
+
+def render_query(document: Dict[str, Any]) -> str:
+    """把一次区域查询结果渲染成文本。"""
+    lines = [f"function {document['function']}",
+             f"host {document['host']['file']}:{document['host']['line']} signature {document['host']['signature']}"]
+    if "region" not in document:
+        lines.append("loops: " + ", ".join(document["loops"] + ["body"]))
+        lines.append("slices: " + ", ".join(f"slice-{site}" for site in document["sites"]))
+        lines.append(document["next"])
+        return "\n".join(lines)
+    for section in document["sections"]:
+        if section["site"]:
+            lines.append(f"region {document['region']} site={section['site']} blocks={section['members']}")
+        else:
+            lines.append(
+                f"region {document['region']} header={section['header']} direct-blocks={len(section['members'])} "
+                f"exits={section['exits']} exit-conditions={section['exit_conditions']}"
+            )
+            lines.append(f"loop-carried={section['loop_carried']}")
+        lines.append("evidence " + " ".join(section["evidence"]))
+        if "consumers" in section:
+            lines.append("consumers " + " ".join(section["consumers"]))
+        lines.append(f"{'instruction':10s} {'line':6s} {'text':44s} {'definitions of reads':44s} {'uses of writes'}")
+        lines.extend(section["rows"])
+        # 区域外的定义指令：可顺着前驱追到区外，标明它所在的块与被本区哪些指令读取。
+        for definition, uses in sorted(section["outside"].items(), key=lambda item: [int(part[1:]) for part in item[0].split("/")]):
+            block = definition.split("/")[0]
+            lines.append(f"outside {definition} in {block} read by {','.join(uses)}")
+    return "\n".join(lines)
+
+
 def query_region(cpg: Dict[str, Any], name: str, region: Optional[str]) -> str:
     """按函数名或 ID（加可选区域 ID）列出指令、每条指令的前驱定义与后继使用，以及区域出口和宿主位置。"""
-    functions = cpg.get("functions", [])
-    fn = next(
-        (item for item in functions if name in (item["id"], item.get("name"), str(item.get("name")).lstrip("·"))),
-        None,
-    )
-    if fn is None:
-        raise ValueError(f"function not found: {name}")
-    flow = ValueFlow(cpg) if cpg.get("edges") is not None else ValueFlow({"edges": []})
-    host = next((item for item in cpg.get("go_hosts", []) if fn["id"] in (item.get("assembly") or [])), {})
-    analysis = plan9_regions.analyze(fn, flow, host.get("frame"))
-    ff = plan9_regions.FunctionFlow(fn, flow)
-    lines = [f"function {fn['id']}", f"host {host.get('file', '')}:{host.get('line', 0)} signature {host.get('signature', '')}"]
-    available = [item["id"].rsplit("/", 1)[-1] for item in analysis["regions"]]
-    if region is None:
-        lines.append("loops: " + ", ".join(available))
-        lines.append("slices: " + ", ".join(f"slice-{fact['operation']}" for fact in analysis["facts"]))
-        return "\n".join(lines)
-    wanted = f"{fn['id']}/{region}"
-    if region.startswith("slice-"):
-        idents = []
-        for fact in analysis["facts"]:
-            if region == f"slice-{fact['operation']}":
-                for piece in fact.get("slices", []):
-                    idents.extend(f"{fn['id']}/{short}" for short in piece["instructions"])
-    else:
-        record = next((item for item in analysis["regions"] if item["id"] == wanted), None)
-        if record is None:
-            raise ValueError(f"region not found: {region}; available: {', '.join(available)}")
-        idents = [ident for ident in record.get("instructions", []) if ident in ff.position]
-        lines.append(f"region {region} header={record['header']} entries={record['entries']} exits={record['exits']}")
-        lines.append(f"loop-carried={record['loop_carried']} source={record.get('source')}")
-    if not idents:
-        raise ValueError(f"region has no reachable instructions: {region}")
-    lines.append(f"{'instruction':10s} {'line':6s} {'text':44s} definitions of reads -> uses of writes")
-    for ident in sorted(set(idents), key=ff.position.get):
-        ins = ff.code[ident]
-        defined = ", ".join(
-            f"{value}<={'/'.join(ff.short(d) for d in ff.defs(ident, value)[:3]) or 'entry'}"
-            for value in ins["reads"] if ff.is_register(value)
-        )
-        used = ", ".join(f"{value}=>{'/'.join(ff.short(u) for u in ff.uses(ident, value)[:3])}" for value in ins["writes"] if ff.is_register(value))
-        gaps = f"  ! {', '.join(ins['gaps'])}" if ins["gaps"] else ""
-        lines.append(f"{ff.short(ident):10s} L{ins['line']:<5d} {ins['text'][:44]:44s} {defined[:90]:90s} {used[:70]}{gaps}")
-    return "\n".join(lines)
+    return render_query(query_region_document(cpg, name, region))
 
 
 def main() -> int:
@@ -918,15 +1077,23 @@ def main() -> int:
     ap.add_argument("--output-json", type=Path, help="Write compact JSON briefs here")
     ap.add_argument("--output-md", type=Path, help="Write concise Markdown briefs here")
     ap.add_argument("--function", help="Query one function by name or ID instead of building briefs")
-    ap.add_argument("--region", help="Region or slice ID to list with predecessor definitions (requires --function)")
+    ap.add_argument("--region", help="Region or `slice-<site id>` to list with predecessor definitions (requires --function)")
+    ap.add_argument("--json", action="store_true", help="Print the query result or diagnostic as JSON")
     args = ap.parse_args()
 
     cpg = json.loads(args.cpg.read_text(encoding="utf-8"))
     if args.function:
         try:
-            sys.stdout.write(query_region(cpg, args.function, args.region) + "\n")
-        except ValueError as exc:
-            ap.exit(1, f"{ap.prog}: {exc}\n")
+            document = query_region_document(cpg, args.function, args.region)
+        except QueryError as exc:
+            if args.json:
+                sys.stdout.write(json.dumps(exc.document(), ensure_ascii=False, indent=2) + "\n")
+            else:
+                sys.stderr.write(f"{ap.prog}: {exc}\n" + "".join(
+                    f"  {key}: {value}\n" for key, value in exc.detail.items()
+                ))
+            return 1
+        sys.stdout.write((json.dumps(document, ensure_ascii=False, indent=2) if args.json else render_query(document)) + "\n")
         return 0
     if args.region:
         ap.error("--region requires --function")

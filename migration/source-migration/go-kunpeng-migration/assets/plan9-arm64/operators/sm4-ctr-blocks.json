@@ -19,7 +19,7 @@
     "constant_time": true,
     "result": "dst-i-equals-src-i-xor-sm4-ecb-of-counter-plus-i"
   },
-  "go_sig": "func ctrBlocks1Asm(xk *uint32, dst, src *[16]byte, ivlo, ivhi uint64) (and ctrBlocks2Asm with dst, src *[32]byte)",
+  "go_sig": "func ctrBlocks1Asm(xk []uint32, dst []byte, src []byte, ivlo uint64, ivhi uint64) int64",
   "match_rules": {
     "name_tokens": [
       "ctrblocks1",

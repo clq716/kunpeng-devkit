@@ -18,7 +18,7 @@
     "effects": "output-writes",
     "result": "only-first-16n-mid-elements-written-returns-n"
   },
-  "go_sig": "func verticalNEON(mid *int16, src *byte, stride int, w *int16, taps int, n16 int)",
+  "go_sig": "func verticalNEON(mid []int16, src []byte, stride int, w []int16, taps int, n16 int)",
   "match_rules": {
     "name_tokens": [
       "verticalneon",

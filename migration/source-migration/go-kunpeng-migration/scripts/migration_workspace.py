@@ -2,9 +2,11 @@
 """隔离工作副本管理与补丁导出：保持原始源码只读，在私有副本中迁移并导出干净补丁。"""
 
 import argparse
+import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 import shlex
 import shutil
 import stat
@@ -302,40 +304,269 @@ def _clang_path(reports):
     return str(clang.get("path") or "clang") if isinstance(clang, dict) else "clang"
 
 
+ARCHIVED_INPUTS = "_inputs"
+ARCHIVED_INCLUDES = "_includes"
+ARCHIVED_OUTPUTS = "_outputs"
 ARCHIVED_DEPENDENCIES = "_deps"
-# 生成记录里需要随 C 源一起归档的依赖：库原语头来自 Skill 自身，系统头来自工具链。
-ARCHIVED_KINDS = ("layout-header", "project-header", "other-header", "source")
+SYSTEM_KIND = "system-header"
+SKILL_DIR = Path(__file__).resolve().parent.parent
 
 
-def _archived_dependencies(reports):
-    """从生成记录里收集 C 源目录之外的头文件依赖，返回 `{原始路径: (归档相对路径, 摘要)}`。"""
-    found = {}
+class _ArchiveLayout:
+    """按实际依赖图给 C 源目录之外的文件安排归档位置。
+
+    包含根各占一个目录并保留相对子目录，放实际读到的头文件与其他包含根下同名的头。
+    同名目录用摘要前缀区分。
+    来自资产库的批次输入保留它在 Skill 目录下的相对路径。其余文件按文件名归档，同名不同内容时
+    加摘要前缀。
+    """
+
+    def __init__(self, csrc_dir):
+        self.csrc_dir = Path(csrc_dir).resolve()
+        self.copies = {}    # 原始绝对路径 -> 归档相对路径
+        self.digests = {}   # 原始绝对路径 -> sha256
+        self.roots = {}     # 目录外包含根的原始绝对路径 -> 归档相对路径
+        self.root_order = []
+        self.taken = {path.relative_to(self.csrc_dir).as_posix(): str(path) for path in self.csrc_dir.rglob("*") if path.is_file()}
+
+    def inside(self, path):
+        return Path(path).resolve().is_relative_to(self.csrc_dir)
+
+    def _claim(self, relative, original, digest):
+        """归档名已被别的文件占用时改用摘要前缀；同一文件重复请求时返回同一个名字。"""
+        if self.taken.get(relative) not in (None, original):
+            head, tail = PurePosixPath(relative).parent, PurePosixPath(relative).name
+            relative = (head / f"{digest[:12]}-{tail}").as_posix()
+        self.taken[relative] = original
+        return relative
+
+    def include_root(self, directory):
+        """登记一个 C 源目录之外的包含根，返回它的归档相对路径。"""
+        directory = Path(directory).resolve()
+        if self.inside(directory):
+            return directory.relative_to(self.csrc_dir).as_posix()
+        key = str(directory)
+        if key not in self.roots:
+            digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+            name = directory.name or f"root-{digest[:12]}"
+            self.roots[key] = self._claim(f"{ARCHIVED_INCLUDES}/{name}", key, digest)
+            self.root_order.append(key)
+        return self.roots[key]
+
+    def _place(self, path, relative):
+        key = str(path)
+        if key not in self.copies:
+            digest = _hash_file(path) if path.is_file() else ""
+            self.copies[key] = self._claim(relative, key, digest)
+            self.digests[key] = digest
+        return self.copies[key]
+
+    def input_location(self, path):
+        """批次输入：C 源目录内的按原位置，资产库里的保留相对路径，其余按文件名。"""
+        path = Path(path).resolve()
+        if self.inside(path):
+            return path.relative_to(self.csrc_dir).as_posix()
+        if path.is_relative_to(SKILL_DIR):
+            relative = (PurePosixPath(ARCHIVED_INPUTS) / path.relative_to(SKILL_DIR).as_posix()).as_posix()
+        else:
+            relative = f"{ARCHIVED_INPUTS}/{path.name}"
+        return self._place(path, relative)
+
+    def header_location(self, path):
+        """头文件或被包含的源文件：在包含根下的保留相对子目录，其余归入 `_deps`。"""
+        path = Path(path).resolve()
+        if self.inside(path):
+            return path.relative_to(self.csrc_dir).as_posix()
+        if str(path) in self.copies:
+            return self.copies[str(path)]
+        for key in self.root_order:
+            if path.is_relative_to(Path(key)):
+                relative = (PurePosixPath(self.roots[key]) / path.relative_to(Path(key)).as_posix()).as_posix()
+                return self._place(path, relative)
+        return self._place(path, f"{ARCHIVED_DEPENDENCIES}/{path.name}")
+
+
+def _build_records(reports):
+    """读取全部生成记录：返回 `[(记录路径, 文档或 None, 解析错误或 None)]`。"""
+    records = []
     for record in sorted((reports / "plan9").rglob("*.build.json")):
         try:
-            doc = json.loads(record.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        for compiled in doc.get("compiles") or []:
+            records.append((record, json.loads(record.read_text(encoding="utf-8")), None))
+        except (OSError, ValueError) as exc:
+            records.append((record, None, exc))
+    return records
+
+
+def _compile_include_order(doc):
+    """批次实际编译时 `-I` 目录的出现顺序（全路径）。"""
+    order = []
+    for compiled in (doc or {}).get("compiles") or []:
+        for directory in compiled.get("include_dirs") or []:
+            key = str(Path(directory).resolve())
+            if key not in order:
+                order.append(key)
+    return order
+
+
+def _batch_manifests(csrc_dir):
+    return sorted(path for path in Path(csrc_dir).rglob("*_batch.json") if path.is_file())
+
+
+def _read_json(path):
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def export_csrc(csrc_dir, reports):
+    """按实际依赖图归档 C 源、批次输入、头文件和汇编产物，并写出溯源清单。
+
+    `build/csrc` 整棵镜像到 `reports/csrc/`。物化记录不进归档：它引用任务目录里的摘要和 CPG，
+    而归档的用途是在任务目录不可用时重编。批次清单里来自资产库等 C 源目录之外的输入归档到
+    `_inputs/`。C 源目录之外的包含根各归档为一个目录并保留相对子目录，里面放实际读到的头和
+    其他包含根下同名的头。既不在 C 源目录也不在包含根下的依赖归档到 `_deps/`，汇编产物复制到
+    `_outputs/`。归档的批次清单改写为归档内的输入与包含目录，顺序与实际编译参数一致；重建时
+    不再需要任务目录和 Skill 的原语头目录。
+    """
+    csrc_dir = Path(csrc_dir).resolve()
+    dest = reports / "csrc"
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    layout = _ArchiveLayout(csrc_dir)
+    by_manifest = {}
+    for _, doc, _ in _build_records(reports):
+        batch = str(((doc or {}).get("inputs") or {}).get("batch_manifest", {}).get("path") or "")
+        if batch:
+            by_manifest.setdefault(str(Path(batch).resolve()), doc)
+    manifests = _batch_manifests(csrc_dir)
+    records = {str(manifest.resolve()): by_manifest.get(str(manifest.resolve())) for manifest in manifests}
+    # 先登记包含根，再安排批次输入与每个批次实际读到的头文件。
+    for doc in records.values():
+        for directory in _compile_include_order(doc):
+            layout.include_root(directory)
+    for manifest in manifests:
+        for variant in (_read_json(manifest) or {}).get("variants") or []:
+            if variant.get("input"):
+                layout.input_location(manifest.parent / variant["input"])
+    for doc in records.values():
+        for compiled in (doc or {}).get("compiles") or []:
             for dependency in compiled.get("dependencies") or []:
-                kind = dependency.get("kind")
-                if kind not in ARCHIVED_KINDS[:3] or not dependency.get("path"):
-                    continue
-                source = Path(dependency["path"])
-                if not source.is_file():
-                    continue
-                digest = _hash_file(source)
-                # 同名不同内容的头文件用摘要前缀区分，避免归档时互相覆盖。
-                name = source.name
-                for other, (rel, other_digest) in found.items():
-                    if Path(rel).name == name and other_digest != digest:
-                        name = f"{digest[:12]}-{source.name}"
-                        break
-                found[str(source)] = (f"{ARCHIVED_DEPENDENCIES}/{name}", digest)
-    return found
+                if dependency.get("kind") != SYSTEM_KIND and dependency.get("path"):
+                    layout.header_location(dependency["path"])
+    # 同名头：一个包含根下归档了某个头，其他包含根下同名的头也归档，重建时的搜索顺序才有完整含义。
+    for key in list(layout.root_order):
+        for other in layout.root_order:
+            if other != key:
+                for original in list(layout.copies):
+                    path = Path(original)
+                    if path.is_relative_to(Path(key)) and (Path(other) / path.relative_to(Path(key))).is_file():
+                        layout.header_location(Path(other) / path.relative_to(Path(key)))
+
+    files = []
+
+    def add_file(target, relative, digest):
+        files[:] = [entry for entry in files if entry["path"] != relative]
+        files.append({"path": relative, "bytes": target.stat().st_size, "sha256": digest})
+
+    for src in sorted(path for path in csrc_dir.rglob("*") if path.is_file() and path.name != "materialize.json"):
+        relative = src.relative_to(csrc_dir).as_posix()
+        target = dest / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, target)
+        add_file(target, relative, _hash_file(src))
+    for original, relative in sorted(layout.copies.items(), key=lambda item: item[1]):
+        target = dest / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(original, target)
+        add_file(target, relative, layout.digests[original])
+
+    # 每个包含根都建出来：没有读到任何头的包含根（原任务里可能本就不存在）也要能在重建时原样传给编译器。
+    for relative in sorted(set(layout.roots.values())):
+        (dest / relative).mkdir(parents=True, exist_ok=True)
+
+    batches, outputs = [], []
+    clang = _clang_path(reports)
+    for manifest in manifests:
+        rel = manifest.relative_to(csrc_dir).as_posix()
+        archived_path = dest / rel
+        data = _read_json(archived_path) or {}
+        doc = records.get(str(manifest.resolve()))
+        output = None
+        if data.get("variants"):
+            # 输入与包含目录改写成归档内的位置；包含目录的顺序取自实际编译参数，包含默认追加的原语头目录。
+            data["variants"] = [
+                {**variant, "input": os.path.relpath(dest / layout.input_location(manifest.parent / variant["input"]), archived_path.parent)}
+                for variant in data["variants"] if variant.get("input")
+            ]
+            order = _compile_include_order(doc)
+            if order:
+                data["include_dirs"] = [os.path.relpath(dest / layout.include_root(Path(directory)), archived_path.parent) for directory in order]
+            stem = archived_path.name[:-len("_batch.json")] if archived_path.name.endswith("_batch.json") else archived_path.stem
+            # 重编结果写到归档之外，不覆盖归档里的原件。
+            data["output_s"] = os.path.relpath(reports / "csrc_rebuilt" / f"{stem}.s", archived_path.parent)
+            archived_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            add_file(archived_path, rel, _hash_file(archived_path))
+            original_asm = str(((doc or {}).get("output") or {}).get("asm") or "")
+            if original_asm and Path(original_asm).is_file():
+                slug = re.sub(r"[^A-Za-z0-9]+", "_", str(data.get("package") or "pkg"))
+                output = f"{ARCHIVED_OUTPUTS}/{slug}/{Path(original_asm).name}"
+                target = dest / output
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(original_asm, target)
+                add_file(target, output, _hash_file(original_asm))
+                outputs.append({
+                    "asm": output, "original": original_asm, "package": str(data.get("package") or ""),
+                    "sha256": _hash_file(original_asm), "manifest": rel,
+                })
+        parent = "/" + Path(rel).parent.as_posix() if Path(rel).parent != Path(".") else ""
+        batches.append({
+            "manifest": rel,
+            "output_s": data.get("output_s"),
+            "plan_digest": data.get("plan_digest"),
+            "entries": [str(variant.get("go_sig") or "") for variant in data.get("variants") or []],
+            "include_dirs": [layout.roots[directory] for directory in _compile_include_order(doc) if directory in layout.roots],
+            "output": output,
+            "regenerate": (
+                f"cd reports/csrc{parent} && C2PLAN9_NO_DEFAULT_INCLUDES=1 python3 -B \"$SKILL_DIR/scripts/c2plan9.py\" "
+                f"--batch {archived_path.name} --clang {shlex.quote(clang)}"
+            ),
+        })
+    files.sort(key=lambda entry: entry["path"])
+    outputs.sort(key=lambda entry: entry["asm"])
+    (reports / "csrc_manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "generated_at": now_iso(),
+                "source_dir": str(csrc_dir),
+                "files": files,
+                "batch_manifests": batches,
+                "dependencies": [
+                    {"original": original, "archived": relative, "sha256": layout.digests[original]}
+                    for original, relative in sorted(layout.copies.items(), key=lambda item: item[1])
+                ],
+                "outputs": outputs,
+                "build_records": sorted(
+                    path.relative_to(reports).as_posix() for path in (reports / "plan9").rglob("*.build.json")
+                ),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return len(files)
 
 
 def verify_archive(reports):
-    """核对归档的可重建性：批次清单引用的输入与包含目录、生成记录里的依赖，都要在归档里且摘要一致。"""
+    """核对归档的可重建性：登记的生成记录所用的批次清单、输入、C 源与头文件都要在归档里且摘要一致。
+
+    以生成记录和批次清单登记的对象为准，不以归档目录里扫到的文件为准。
+    """
     manifest_path = reports / "csrc_manifest.json"
     if not manifest_path.is_file():
         return ["reports/csrc_manifest.json 缺失"]
@@ -345,7 +576,31 @@ def verify_archive(reports):
         return [f"reports/csrc_manifest.json 无法解析：{exc}"]
     root = reports / "csrc"
     digests = {entry["path"]: entry["sha256"] for entry in doc.get("files") or []}
+    source_dir = Path(str(doc.get("source_dir") or "")).resolve()
+    archived = {str(item.get("original")): str(item.get("archived")) for item in doc.get("dependencies") or []}
     problems = []
+    for relative, digest in sorted(digests.items()):
+        if not (root / relative).is_file():
+            problems.append(f"归档文件缺失：{relative}")
+        elif _hash_file(root / relative) != digest:
+            problems.append(f"归档文件与清单摘要不一致：{relative}")
+    for output in doc.get("outputs") or []:
+        if output.get("asm") not in digests:
+            problems.append(f"汇编产物未归档：{output.get('original') or output.get('asm')}")
+
+    def located(original):
+        """原始路径在归档里的位置；既不在 C 源目录也不在依赖表里时返回 None。"""
+        resolved = Path(str(original)).resolve()
+        if str(source_dir) and resolved.is_relative_to(source_dir):
+            return resolved.relative_to(source_dir).as_posix()
+        return archived.get(str(resolved))
+
+    def check(original, relative, digest, label):
+        if relative is None or relative not in digests or not (root / relative).is_file():
+            problems.append(f"{label}未归档：{original}")
+        elif digest and digests[relative] != digest:
+            problems.append(f"{label}归档后与生成时不同：{original}")
+
     for batch in doc.get("batch_manifests") or []:
         path = root / batch["manifest"]
         if not path.is_file():
@@ -376,102 +631,121 @@ def verify_archive(reports):
         except (OSError, ValueError) as exc:
             problems.append(f"生成记录无法解析：{record.name}：{exc}")
             continue
+        batch = str(((data.get("inputs") or {}).get("batch_manifest") or {}).get("path") or "")
+        if batch:
+            check(batch, located(batch), None, f"{record.name}：批次清单")
         for compiled in data.get("compiles") or []:
+            if compiled.get("c_source"):
+                check(compiled["c_source"], located(compiled["c_source"]), compiled.get("c_sha256"), f"{record.name}：C 源")
             for dependency in compiled.get("dependencies") or []:
-                kind = dependency.get("kind")
-                if kind in ("system-header", "library-header") or not dependency.get("path"):
+                if dependency.get("kind") == SYSTEM_KIND or not dependency.get("path"):
                     continue
-                source = Path(dependency["path"])
-                if kind == "source":
-                    # C 源按原目录结构归档，按文件名在归档里查找。
-                    archived = next((item for item in sorted(root.rglob(source.name)) if item.is_file()), None)
-                else:
-                    candidates = [root / source.name, root / ARCHIVED_DEPENDENCIES / source.name,
-                                  root / f"{str(dependency.get('sha256'))[:12]}-{source.name}"]
-                    archived = next((item for item in candidates if item.is_file()), None)
-                if archived is None:
-                    problems.append(f"{record.name}：依赖未归档：{source}")
-                elif dependency.get("sha256") and _hash_file(archived) != dependency["sha256"]:
-                    problems.append(f"{record.name}：归档的依赖与生成时不同：{source}")
+                check(dependency["path"], located(dependency["path"]), dependency.get("sha256"), f"{record.name}：依赖")
     return problems
 
 
-def export_csrc(csrc_dir, reports):
-    """归档 `$WORK_DIR/build/csrc` 下的 freestanding C 源码到 `reports/csrc/` 并写出溯源清单。
+_SYMBOL_LINE = re.compile(r"^(TEXT|GLOBL)\s+(\S+?)\(SB\)\s*,?\s*(.*)$")
+_DATA_LINE = re.compile(r"^DATA\s+(\S+?)\(SB\)/\d+\s*,\s*(.*)$")
 
-    c2plan9 内核 C 源码位于工作副本外，不会进入 migration.patch；随报告导出可保证 `*_arm64.s` 可复现。
-    嵌套目录下的批次清单逐个登记；生成记录里位于 C 源目录之外的头文件依赖一并归档到 `_deps/`。
+
+def _assembly_code(text):
+    """每个符号的 ABI 与机器码：TEXT 的标志、帧大小和指令序列，数据符号的大小与内容。
+
+    注释、空行与文件头的生成信息不计；辅助函数和只读常量各自作为独立符号。
     """
-    dest = reports / "csrc"
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True)
-    files = []
-    for src in sorted(path for path in csrc_dir.rglob("*") if path.is_file()):
-        rel = src.relative_to(csrc_dir).as_posix()
-        target = dest / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, target)
-        files.append({
-            "path": rel,
-            "bytes": src.stat().st_size,
-            "sha256": _hash_file(src),
-        })
-    dependencies = _archived_dependencies(reports)
-    for source, (relative, digest) in sorted(dependencies.items()):
-        target = dest / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
-        files.append({"path": relative, "bytes": target.stat().st_size, "sha256": digest})
-    manifests = []
-    clang = _clang_path(reports)
-    for mf in sorted(path for path in csrc_dir.rglob("*_batch.json") if path.is_file()):
-        try:
-            doc = json.loads(mf.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+    code, current = {}, None
+    for line in text.splitlines():
+        line = line.split("//", 1)[0].strip()
+        if not line:
             continue
-        if not isinstance(doc, dict):
+        match = _SYMBOL_LINE.match(line)
+        if match:
+            kind, name, rest = match.groups()
+            current = name
+            code[name] = {"decl": " ".join(match.group(3).split()), "body": []}
             continue
-        rel = mf.relative_to(csrc_dir).as_posix()
-        # 嵌套目录下的清单先进入所在目录再重建；顶层清单直接在 reports/csrc 下执行。
-        parent = "/" + Path(rel).parent.as_posix() if Path(rel).parent != Path(".") else ""
-        # 归档里的批次清单改用归档内的依赖目录，重建时不再依赖任务目录的其他位置。
-        if doc.get("include_dirs") and dependencies:
-            doc["include_dirs"] = [os.path.relpath(dest / ARCHIVED_DEPENDENCIES, (dest / rel).parent)]
-            (dest / rel).write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            files = [entry for entry in files if entry["path"] != rel]
-            files.append({"path": rel, "bytes": (dest / rel).stat().st_size, "sha256": _hash_file(dest / rel)})
-        manifests.append({
-            "manifest": rel,
-            "output_s": doc.get("output_s"),
-            "plan_digest": doc.get("plan_digest"),
-            "entries": [variant.get("go_sig") for variant in doc.get("variants") or []],
-            "regenerate": (
-                f"cd reports/csrc{parent} && python3 -B \"$SKILL_DIR/scripts/c2plan9.py\" "
-                f"--batch {Path(rel).name} --go \"$PROJECT_GO\" --clang {shlex.quote(clang)}"
-            ),
-        })
-    (reports / "csrc_manifest.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "generated_at": now_iso(),
-                "source_dir": str(csrc_dir),
-                "files": files,
-                "batch_manifests": manifests,
-                "dependencies": [
-                    {"original": source, "archived": relative, "sha256": digest}
-                    for source, (relative, digest) in sorted(dependencies.items())
-                ],
-                "build_records": sorted(path.relative_to(reports).as_posix() for path in (reports / "plan9").rglob("*.build.json")),
-            },
-            ensure_ascii=False,
-            indent=2,
+        match = _DATA_LINE.match(line)
+        if match:
+            code.setdefault(match.group(1), {"decl": "", "body": []})["body"].append(" ".join(line.split()))
+            current = None
+            continue
+        if current is not None:
+            code[current]["body"].append(" ".join(line.split()))
+    return code
+
+
+def _assembly_differences(original, rebuilt):
+    """逐符号比较两份汇编；返回 `(符号, 差异说明)` 列表。"""
+    before, after = _assembly_code(original), _assembly_code(rebuilt)
+    for name in sorted(set(before) - set(after)):
+        yield name, "重建结果缺少这个符号"
+    for name in sorted(set(after) - set(before)):
+        yield name, "重建结果多出这个符号"
+    for name in sorted(set(before) & set(after)):
+        if before[name]["decl"] != after[name]["decl"]:
+            yield name, f"声明不同：归档 {before[name]['decl']}，重建 {after[name]['decl']}"
+        elif before[name]["body"] != after[name]["body"]:
+            index = next(
+                (position for position, pair in enumerate(zip(before[name]["body"], after[name]["body"])) if pair[0] != pair[1]),
+                min(len(before[name]["body"]), len(after[name]["body"])),
+            )
+            old = before[name]["body"][index] if index < len(before[name]["body"]) else "<结束>"
+            new = after[name]["body"][index] if index < len(after[name]["body"]) else "<结束>"
+            yield name, f"第 {index + 1} 条指令或数据不同：归档 {old}，重建 {new}"
+
+
+def rebuild_check(reports, scratch):
+    """只凭归档在空目录里重编每个批次，逐符号比较 ABI、机器码、数据与辅助函数；返回问题列表。
+
+    重建副本放在 `scratch` 下，禁用 Skill 自身的原语头目录，所以原任务目录、工作副本和原资产目录
+    不可用时也必须得到相同的汇编。
+    """
+    manifest_path = reports / "csrc_manifest.json"
+    if not manifest_path.is_file():
+        return ["reports/csrc_manifest.json 缺失：先运行 migration_workspace.py patch 导出 C 源"]
+    try:
+        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"reports/csrc_manifest.json 无法解析：{exc}"]
+    scratch = Path(scratch)
+    if scratch.exists() and any(scratch.iterdir()):
+        return [f"重建目录不是空目录：{scratch}"]
+    scratch.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(reports / "csrc", scratch / "csrc")
+    env = {**os.environ, "C2PLAN9_NO_DEFAULT_INCLUDES": "1"}
+    problems = []
+    for batch in doc.get("batch_manifests") or []:
+        if not batch.get("output"):
+            continue
+        relative = Path(batch["manifest"])
+        stem = relative.name[:-len("_batch.json")] if relative.name.endswith("_batch.json") else relative.stem
+        output = scratch / f"{stem}.s"
+        names = [re.sub(r"^func\s+(\w+).*", r"\1", signature) for signature in batch.get("entries") or []]
+        label = f"{batch['manifest']}（入口：{', '.join(names) or relative.name}）"
+        proc = subprocess.run(
+            [sys.executable, "-B", str(Path(__file__).resolve().parent / "c2plan9.py"), "--batch", str(scratch / "csrc" / relative),
+             "--output", str(output), "--clang", _clang_path(reports), "--build-record", str(scratch / f"{stem}.build.json")],
+            capture_output=True, text=True, env=env, cwd=scratch,
         )
-        + "\n",
-        encoding="utf-8",
-    )
-    return len(files)
+        if proc.returncode != 0 or not output.is_file():
+            problems.append(f"{label}：重建失败：{(proc.stderr or proc.stdout).strip()[-400:]}")
+            continue
+        original = reports / "csrc" / batch["output"]
+        for symbol, detail in _assembly_differences(original.read_text(encoding="utf-8"), output.read_text(encoding="utf-8")):
+            problems.append(f"{label}：重建结果与归档的汇编不一致，符号 {symbol}：{detail}")
+    return problems
+
+
+def check_rebuildable(reports):
+    """阶段 6 闭合前的可重建性核对：先核对归档，再在临时空目录里实际重编比较。"""
+    problems = verify_archive(reports)
+    if problems:
+        return problems
+    reports = Path(reports)
+    holding = reports.parent / "build" / "verify"
+    holding.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="rebuild-", dir=holding) as temp:
+        return rebuild_check(reports, Path(temp))
 
 
 def export_patch(project, reports, baseline_head, paths, csrc_dir=None):

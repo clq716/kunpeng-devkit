@@ -20,7 +20,7 @@
   "constant_time": true,
   "result": "hash-equals-siphash-2-4-of-n-bytes-under-16-byte-key-64-bit-or-128-bit-output"
  },
- "go_sig": "func Hash(k0, k1 uint64, b []byte) uint64; func Hash128(k0, k1 uint64, b []byte) (uint64, uint64)",
+ "go_sig": "func Hash(k0 uint64, k1 uint64, b []byte) uint64",
  "match_rules": {
   "name_tokens": [
    "siphash",

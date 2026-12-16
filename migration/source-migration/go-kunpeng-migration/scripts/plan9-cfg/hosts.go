@@ -103,6 +103,17 @@ type goCall struct {
 	AlternateCalls    []string      `json:"alternate_calls,omitempty"`
 	Continuation      []goStatement `json:"continuation,omitempty"`
 	ContinuationCalls []string      `json:"continuation_calls,omitempty"`
+	// AlternateSites 与 ContinuationSites 记录互补分支和续写路径里每个被调函数的名字与行号。
+	AlternateSites    []goCallee `json:"alternate_sites,omitempty"`
+	ContinuationSites []goCallee `json:"continuation_sites,omitempty"`
+}
+
+// goCallee 是语句里出现的一个被调函数。
+type goCallee struct {
+	Name string `json:"name"`
+	Line int    `json:"line"`
+	// Plain 表示按名字直接调用的函数；方法或跨包调用解析不到接收者类型，不能当作函数参考。
+	Plain bool `json:"plain"`
 }
 
 // goDispatch 是经包级函数变量发起的调用，Targets 列出该变量可能持有的汇编入口。
@@ -151,6 +162,16 @@ type goReference struct {
 	Signature string   `json:"signature"`
 	Relation  []string `json:"relation"`
 	Via       []string `json:"via"`
+	// Sites 记录每条关系是在哪里发现的：调用点或赋值点所在的文件与行号。
+	Sites []goReferenceSite `json:"sites"`
+}
+
+// goReferenceSite 是一条参考关系的发现位置。
+type goReferenceSite struct {
+	Relation string `json:"relation"`
+	Via      string `json:"via"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
 }
 type goLocation struct {
 	File    string `json:"file"`
@@ -233,6 +254,8 @@ type packageSource struct {
 	declared        map[string]map[string][]string
 	baseline        map[string]map[string][]baselineFunc
 	baselineAssigns map[string]map[string][]goAssign
+	// activeInBaseline 记录主构建下生效的文件在基线构建下是否仍生效。
+	activeInBaseline map[string]bool
 	// initializers 记录包级变量初始化时直接指向的汇编入口。
 	initializers map[string][]initializerRef
 }
@@ -466,9 +489,9 @@ func (w *callWalker) block(stmts []ast.Stmt, guards []guardLevel, tail [][]ast.S
 }
 
 // continuation 概括被调函数返回后顺序执行的语句，遇到终止语句即停。
-func (w *callWalker) continuation(tail [][]ast.Stmt) ([]goStatement, []string) {
+func (w *callWalker) continuation(tail [][]ast.Stmt) ([]goStatement, []goCallee) {
 	var steps []goStatement
-	var callees []string
+	var callees []goCallee
 	for _, level := range tail {
 		for _, s := range level {
 			if len(steps) >= continuationLimit {
@@ -484,47 +507,65 @@ func (w *callWalker) continuation(tail [][]ast.Stmt) ([]goStatement, []string) {
 	return steps, callees
 }
 
-// functionsIn 列出节点内直接调用的函数名与赋给包级变量的函数名，用于概括另一分支与续写路径。
-func (w *callWalker) functionsIn(root ast.Node) []string {
-	var names []string
+// functionsIn 列出节点内直接调用的函数与赋给包级变量的函数，用于概括另一分支与续写路径。
+func (w *callWalker) functionsIn(root ast.Node) []goCallee {
+	var callees []goCallee
+	seen := map[goCallee]bool{}
+	add := func(callee goCallee) {
+		if callee.Name != "" && !seen[callee] {
+			seen[callee] = true
+			callees = append(callees, callee)
+		}
+	}
 	ast.Inspect(root, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.CallExpr:
-			if name := calleeName(node.Fun); name != "" {
-				names = append(names, name)
+			if ident, ok := node.Fun.(*ast.Ident); ok {
+				add(goCallee{Name: ident.Name, Line: w.set.Position(node.Pos()).Line, Plain: true})
+			} else {
+				add(goCallee{Name: calleeName(node.Fun), Line: w.set.Position(node.Pos()).Line})
 			}
 		case *ast.AssignStmt:
 			if len(node.Lhs) == 1 && len(node.Rhs) == 1 {
 				lhs, ok := node.Lhs[0].(*ast.Ident)
 				rhs, isIdent := node.Rhs[0].(*ast.Ident)
 				if ok && isIdent && isPackageVar(w.spans, lhs) {
-					names = append(names, rhs.Name)
+					add(goCallee{Name: rhs.Name, Line: w.set.Position(node.Pos()).Line, Plain: true})
 				}
 			}
 		}
 		return true
 	})
+	return callees
+}
+
+// calleeNames 取被调函数的名字列表。
+func calleeNames(callees []goCallee) []string {
+	var names []string
+	for _, callee := range callees {
+		names = append(names, callee.Name)
+	}
 	return names
 }
 
 // alternates 自内向外收集与调用条件互补的分支里出现的函数，最多看两层。
-func (w *callWalker) alternates(guards []guardLevel) []string {
-	var names []string
+func (w *callWalker) alternates(guards []guardLevel) []goCallee {
+	var callees []goCallee
 	levels := 0
-	for i := len(guards) - 1; i >= 0 && levels < 2 && len(names) < alternateLimit; i-- {
+	for i := len(guards) - 1; i >= 0 && levels < 2 && len(callees) < alternateLimit; i-- {
 		if len(guards[i].sibling) == 0 {
 			continue
 		}
 		levels++
 		for _, node := range guards[i].sibling {
-			for _, name := range w.functionsIn(node) {
-				if !slices.Contains(names, name) && len(names) < alternateLimit {
-					names = append(names, name)
+			for _, callee := range w.functionsIn(node) {
+				if !slices.ContainsFunc(callees, func(other goCallee) bool { return other == callee }) && len(callees) < alternateLimit {
+					callees = append(callees, callee)
 				}
 			}
 		}
 	}
-	return names
+	return callees
 }
 
 // call 解析单个调用表达式的目标：直接、经局部别名或解析不到的间接调用。
@@ -548,7 +589,8 @@ func (w *callWalker) call(expr *ast.CallExpr, guards []guardLevel, tail [][]ast.
 					candidate.Guards = append(candidate.Guards, level.guard)
 				}
 				if !returned {
-					candidate.Continuation, candidate.ContinuationCalls = w.continuation(tail)
+					continuation, continuationSites := w.continuation(tail)
+					candidate.Continuation, candidate.ContinuationCalls = continuation, calleeNames(continuationSites)
 				}
 				w.candidates = append(w.candidates, candidate)
 			}
@@ -569,8 +611,10 @@ func (w *callWalker) call(expr *ast.CallExpr, guards []guardLevel, tail [][]ast.
 		call.Guards = append(call.Guards, level.guard)
 	}
 	if !returned {
-		call.AlternateCalls = w.alternates(guards)
-		call.Continuation, call.ContinuationCalls = w.continuation(tail)
+		call.AlternateSites = w.alternates(guards)
+		call.AlternateCalls = calleeNames(call.AlternateSites)
+		call.Continuation, call.ContinuationSites = w.continuation(tail)
+		call.ContinuationCalls = calleeNames(call.ContinuationSites)
 	}
 	w.calls = append(w.calls, call)
 }
@@ -952,10 +996,11 @@ func baselineAssignments(set *token.FileSet, name string, f *ast.FuncDecl, spans
 // 基线构建下的 Go 实现及其对包级变量的函数值赋值。
 func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[string][]string, h *hostFacts, addGap func(string, error)) packageSource {
 	source := packageSource{
-		declared:        map[string]map[string][]string{},
-		baseline:        map[string]map[string][]baselineFunc{},
-		baselineAssigns: map[string]map[string][]goAssign{},
-		initializers:    map[string][]initializerRef{},
+		declared:         map[string]map[string][]string{},
+		baseline:         map[string]map[string][]baselineFunc{},
+		baselineAssigns:  map[string]map[string][]goAssign{},
+		initializers:     map[string][]initializerRef{},
+		activeInBaseline: map[string]bool{},
 	}
 	entry, err := os.ReadDir(k.dir)
 	if err != nil {
@@ -1032,6 +1077,9 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 			continue
 		}
 		h.Files[name] = sum
+		if stillBaseline, err := baseline.MatchFile(k.dir, e.Name()); err == nil {
+			source.activeInBaseline[name] = stillBaseline
+		}
 		source.files = append(source.files, parsedGoFile{name, tree})
 		if source.declared[pkg] == nil {
 			source.declared[pkg] = map[string][]string{}
@@ -1103,7 +1151,8 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 		}
 	}
 	var items []goHost
-	// implementations 索引主构建下有函数体的 Go 实现；同名冲突时不作为参考，避免把无关函数当作语义参考。
+	// implementations 索引主构建下有函数体的 Go 实现，按 `接收者|函数名` 区分同名的方法与函数；
+	// 同名冲突时不作为参考，避免把无关函数当作语义参考。
 	implementations := map[string][]goReference{}
 	// assignedValues 记录包级函数变量被赋过的函数值（函数名或闭包占位）。
 	assignedValues := map[string]map[string]bool{}
@@ -1136,8 +1185,13 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 			if f.Recv != nil {
 				item.Receiver = receiverText(set, f)
 			}
+			key := item.Receiver + "|" + item.Name
 			if f.Body == nil {
 				item.Role, item.Assembly = "declaration", source.declared[pkg][f.Name.Name]
+				// 同名函数在基线构建下的实现是这个汇编入口的纯 Go 参考。
+				if found := source.baseline[pkg][key]; f.Recv == nil && len(found) == 1 {
+					item.Baseline = &found[0].location
+				}
 				if fn, ok := info.Defs[f.Name].(*types.Func); ok && f.Recv == nil {
 					if sig, ok := fn.Type().(*types.Signature); ok {
 						item.Frame = frameLayout(sig, sizes)
@@ -1156,11 +1210,10 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 					}
 					assignedValues[assign.Variable][assign.Value] = true
 				}
-				key := item.Receiver + "|" + item.Name
 				if found := source.baseline[pkg][key]; len(found) == 1 && item.Name != "init" {
 					item.Baseline = &found[0].location
 				}
-				implementations[item.Name] = append(implementations[item.Name], goReference{
+				implementations[key] = append(implementations[key], goReference{
 					Function: item.Name, Receiver: item.Receiver, File: item.File, Line: item.Line,
 					EndLine: item.EndLine, Signature: item.Signature,
 				})
@@ -1216,7 +1269,7 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 			declarations[items[i].Assembly[0]] = &items[i]
 		}
 	}
-	addReference := func(target string, reference goReference, relation, via string) {
+	addReference := func(target string, reference goReference, relation, via string, site goReferenceSite) {
 		host, ok := declarations[target]
 		if !ok {
 			return
@@ -1232,9 +1285,12 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 			if !slices.Contains(host.References[i].Via, via) {
 				host.References[i].Via = append(host.References[i].Via, via)
 			}
+			if !slices.Contains(host.References[i].Sites, site) {
+				host.References[i].Sites = append(host.References[i].Sites, site)
+			}
 			return
 		}
-		reference.Relation, reference.Via = []string{relation}, []string{via}
+		reference.Relation, reference.Via, reference.Sites = []string{relation}, []string{via}, []goReferenceSite{site}
 		host.References = append(host.References, reference)
 	}
 	for _, item := range items {
@@ -1244,16 +1300,21 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 		for _, call := range item.Calls {
 			for _, path := range []struct {
 				relation string
-				names    []string
-			}{{"alternate-branch", call.AlternateCalls}, {"continuation", call.ContinuationCalls}} {
-				for _, name := range path.names {
-					if refs := implementations[name]; len(refs) == 1 {
-						addReference(call.Target, refs[0], path.relation, item.Name)
+				callees  []goCallee
+			}{{"alternate-branch", call.AlternateSites}, {"continuation", call.ContinuationSites}} {
+				for _, callee := range path.callees {
+					// 方法调用解析不到接收者类型，不能绑定到同名的普通函数。
+					if !callee.Plain {
+						continue
+					}
+					if refs := implementations["|"+callee.Name]; len(refs) == 1 {
+						addReference(call.Target, refs[0], path.relation, item.Name, goReferenceSite{Relation: path.relation, Via: item.Name, File: item.File, Line: callee.Line})
 					}
 				}
 			}
 			if item.Baseline != nil {
-				addReference(call.Target, baselineReference(item, source), "baseline-counterpart", item.Name)
+				addReference(call.Target, baselineReference(item, source), "baseline-counterpart", item.Name,
+					goReferenceSite{Relation: "baseline-counterpart", Via: item.Name, File: item.Baseline.File, Line: item.Baseline.Line})
 			}
 		}
 		if item.Baseline == nil {
@@ -1261,7 +1322,8 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 		}
 		for _, via := range item.Dispatches {
 			for _, target := range via.Targets {
-				addReference(target, baselineReference(item, source), "baseline-counterpart", via.Variable)
+				addReference(target, baselineReference(item, source), "baseline-counterpart", via.Variable,
+					goReferenceSite{Relation: "baseline-counterpart", Via: via.Variable, File: item.Baseline.File, Line: item.Baseline.Line})
 			}
 		}
 	}
@@ -1271,6 +1333,11 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 			continue
 		}
 		target := item.Assembly[0]
+		// 同名函数在基线构建下的实现：这个入口自己的纯 Go 参考。
+		if item.Baseline != nil {
+			addReference(target, baselineReference(*item, source), "baseline-implementation", item.Name,
+				goReferenceSite{Relation: "baseline-implementation", Via: item.Name, File: item.Baseline.File, Line: item.Baseline.Line})
+		}
 		for _, variable := range slices.Sorted(maps.Keys(dispatch)) {
 			if slices.Contains(dispatch[variable], target) {
 				item.DispatchVariables = append(item.DispatchVariables, variable)
@@ -1281,13 +1348,13 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 				if value == closureValue || len(targets[value]) > 0 {
 					continue // 闭包本身或另一个汇编入口都不是 Go 参考。
 				}
-				if reference, relation, ok := goImplementation(source, pkg, value, implementations, false); ok {
-					addReference(target, reference, relation, variable)
+				if reference, relation, ok := goImplementation(source, pkg, "|"+value, implementations, false); ok {
+					addReference(target, reference, relation, variable, goReferenceSite{Relation: relation, Via: variable, File: reference.File, Line: reference.Line})
 				}
 			}
 			for _, assign := range source.baselineAssigns[pkg][variable] {
-				if reference, relation, ok := goImplementation(source, pkg, assign.Value, implementations, true); ok {
-					addReference(target, reference, relation, variable)
+				if reference, relation, ok := goImplementation(source, pkg, "|"+assign.Value, implementations, true); ok {
+					addReference(target, reference, relation, variable, goReferenceSite{Relation: relation, Via: variable, File: reference.File, Line: reference.Line})
 				}
 			}
 		}
@@ -1305,7 +1372,7 @@ func sortedUnique(values []string) []string {
 	return slices.Compact(values)
 }
 
-// baselineReference 构造调用方函数在基线构建下同名实现的参考记录。
+// baselineReference 构造函数在基线构建下同名实现的参考记录。
 func baselineReference(item goHost, source packageSource) goReference {
 	signature := item.Signature
 	for _, found := range source.baseline[item.Package][item.Receiver+"|"+item.Name] {
@@ -1317,21 +1384,25 @@ func baselineReference(item goHost, source packageSource) goReference {
 	}
 }
 
-// goImplementation 查找函数名对应的 Go 实现：优先主构建下有函数体的实现，其次只在基线构建下生效的实现。
-// baseline 表示该函数值取自基线构建下的赋值，此时关系统一记为基线对应实现。
-func goImplementation(source packageSource, pkg, name string, implementations map[string][]goReference, baseline bool) (goReference, string, bool) {
-	if refs := implementations[name]; len(refs) == 1 {
+// goImplementation 查找 `接收者|函数名` 对应的 Go 实现，只在函数值赋值生效的那个构建里找。
+// baseline 表示函数值取自基线构建下的赋值：先找只在基线构建下生效的实现，再找两种构建下都生效的实现。
+// 主构建下的赋值不回退到基线构建下才生效的文件，基线赋值也不指向基线构建下不生效的文件。
+func goImplementation(source packageSource, pkg, key string, implementations map[string][]goReference, baseline bool) (goReference, string, bool) {
+	if baseline {
+		if found := source.baseline[pkg][key]; len(found) == 1 {
+			receiver, name, _ := strings.Cut(key, "|")
+			return goReference{
+				Function: name, Receiver: receiver, File: found[0].location.File, Line: found[0].location.Line,
+				EndLine: found[0].location.EndLine, Signature: found[0].signature,
+			}, "baseline-counterpart", true
+		}
+	}
+	if refs := implementations[key]; len(refs) == 1 && (!baseline || source.activeInBaseline[refs[0].File]) {
 		relation := "alternate-value"
 		if baseline {
 			relation = "baseline-counterpart"
 		}
 		return refs[0], relation, true
-	}
-	if found := source.baseline[pkg]["|"+name]; len(found) == 1 {
-		return goReference{
-			Function: name, File: found[0].location.File, Line: found[0].location.Line,
-			EndLine: found[0].location.EndLine, Signature: found[0].signature,
-		}, "baseline-counterpart", true
 	}
 	return goReference{}, "", false
 }

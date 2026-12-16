@@ -18,7 +18,7 @@
     "constant_time": true,
     "result": "delta-montgomery-rep-or-acc-plus-delta-fully-reduced"
   },
-  "go_sig": "func internalNTTMulBaseNEON(out, lhs, rhs *nttElement) (and internalNTTMulAccBaseNEON(acc, lhs, rhs *nttElement), internalNTTMulAccKeyGenBaseNEON(acc, lhs, rhs *nttElement))",
+  "go_sig": "func internalNTTMulAccBaseNEON(acc []int32, lhs []int32, rhs []int32)",
   "match_rules": {
     "name_tokens": [
       "internalnttmulaccbase",

@@ -56,7 +56,11 @@
       "find-any"
     ],
     "requires_facts": {
-      "scan": "forward"
+      "scan": "forward",
+      "hit": "exit-loop",
+      "selection": "first",
+      "returned": "index",
+      "miss_return": -1
     }
   }
 }

@@ -18,7 +18,7 @@
     "effects": "output-writes",
     "result": "only-n-output-bytes-written"
   },
-  "go_sig": "func horizontalNEON(out *byte, mid *int16, start *int32, w *int16, n8 int)",
+  "go_sig": "func horizontalNEON(out []byte, mid []int16, start []int32, w []int16, n8 int)",
   "match_rules": {
     "name_tokens": [
       "horizontalneon",

@@ -14,10 +14,23 @@ REQUIRED_SCHEMA_VERSION = 1
 # applicability 声明允许的键：资产用它写明适用条件，脚本逐项核对，缺证据时按证据不足处理。
 APPLICABILITY_KEYS = frozenset({
     "requires_isa", "requires_operations", "conflict_operations", "operations",
-    "table_elem_bits", "requires_facts", "coverage", "forbids",
+    "table_elem_bits", "requires_facts", "requires_any", "requires_observable", "coverage", "forbids",
 })
 # 其中能由脚本对照函数事实核对的键。
-CHECKABLE_KEYS = frozenset({"requires_isa", "requires_operations", "table_elem_bits", "requires_facts", "forbids"})
+CHECKABLE_KEYS = frozenset({
+    "requires_isa", "requires_operations", "table_elem_bits", "requires_facts", "requires_any", "requires_observable", "forbids",
+})
+# 函数级可观察条件：由出口分析与结果写回核对，摘要没带这些事实时按证据不足处理。
+OBSERVABLE_CHECKS = {
+    "all-exits-return": "every normal exit must write every ABI result",
+    "bool-result": "every result must be a boolean written only as 0 or 1",
+    "readable-margin": "the readable margin past the scan bound must be known",
+    "aliasing": "the input and output buffers must not alias",
+}
+# 名称、别名、ISA、常量与指令只用于召回；整核直用还必须有数据流事实证明算法类别。
+SEMANTIC_EVIDENCE = "semantic evidence: a name match needs operation facts from data flow; names, ISA and constants only recall"
+OPERATION_EVIDENCE = "operation evidence: no extracted operation proves the algorithm category; names, ISA and constants only recall"
+EXIT_EVIDENCE = "exits: per-exit return writes were not analyzed"
 
 
 def default_assets_dir() -> Path:
@@ -600,15 +613,55 @@ def _eval_match_rules(
     return True, score, reasons
 
 
-def _fact_values(facts: List[Dict[str, Any]], operation: str, key: str) -> List[Any]:
-    """取出指定操作事实上的某个属性值，列表属性展开后去重排序。"""
-    values: Set[Any] = set()
-    for fact in facts:
-        if fact.get("operation") != operation or key not in fact:
-            continue
-        found = fact[key]
-        values.update(found if isinstance(found, list) else [found])
-    return sorted(values, key=lambda value: (str(value)))
+def _show(value: Any) -> str:
+    """把站点属性值渲染成一行文本，供冲突说明引用。"""
+    if isinstance(value, list):
+        return "[" + ", ".join(_show(item) for item in value) + "]"
+    if value is None:
+        return "unknown"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    return str(value)
+
+
+def _value_matches(value: Any, expected: Any) -> bool:
+    """站点属性与声明值比较：列表属性任一元素命中即可，None 表示没有提取到。"""
+    if value is None:
+        return False
+    if isinstance(value, list):
+        return any(item == expected for item in value)
+    return value == expected
+
+
+def _site_facts(facts: List[Dict[str, Any]], scope: Set[str]) -> List[Dict[str, Any]]:
+    """取资产声明覆盖的操作对应的站点；没有声明覆盖范围时取全部事实。"""
+    return [fact for fact in facts if not scope or str(fact.get("operation")) in scope]
+
+
+def _at_site(fact: Dict[str, Any]) -> str:
+    name = str(fact.get("site_id") or f"{fact.get('operation')}@?")
+    return f"{name} ({fact['combine']})" if "combine" in fact else name
+
+
+def _observable_verdict(name: str, observable: Dict[str, Any]) -> Optional[bool]:
+    """核对一项函数级可观察条件：True 满足，False 冲突，None 证据不足。"""
+    if name == "all-exits-return":
+        return observable.get("all_exits_return")
+    if name == "bool-result":
+        if not observable.get("frame_complete"):
+            return None
+        results = observable.get("results") or []
+        if not results or any(item.get("type") != "bool" for item in results):
+            return False
+        stores = [store for items in (observable.get("result_values") or {}).values() for store in items]
+        if not stores:
+            return None
+        if any(store.get("constant") is None for store in stores):
+            return None
+        return all(store["constant"] in (0, 1) for store in stores)
+    return observable.get(name.replace("-", "_"))
 
 
 def _evaluate_constraints(
@@ -617,48 +670,73 @@ def _evaluate_constraints(
     facts: List[Dict[str, Any]],
     isa_tags: Set[str],
 ) -> Dict[str, List[str]]:
-    """对照资产声明的适用条件：返回已满足、冲突与证据缺失三类条目。"""
+    """对照资产声明的适用条件：返回已满足、冲突与证据缺失三类条目。
+
+    条件按站点核对：`requires_facts` 要求声明范围内每个携带该属性的站点都满足，
+    `requires_any` 要求至少有一个站点同时满足整组条件。汇总属性不参与判断，
+    甲处的键宽不能替乙处的表宽作证。
+    """
     operations = {str(fact.get("operation")) for fact in facts}
     passed, conflicts, unchecked = [], [], []
     for tag in spec.get("requires_isa") or []:
         (passed if tag in isa_tags else conflicts).append(f"isa:{tag}")
     for operation in spec.get("requires_operations") or []:
-        if operation in operations:
-            passed.append(f"operation:{operation}")
-        else:
-            conflicts.append(f"operation:{operation} absent")
+        (passed if operation in operations else conflicts).append(f"operation:{operation}" if operation in operations else f"operation:{operation} absent")
     for operation in spec.get("conflict_operations") or []:
         if operation in operations:
             conflicts.append(f"operation:{operation} present")
+    scope = {str(operation) for operation in spec.get("requires_operations") or []} | {str(operation) for operation in spec.get("operations") or []}
+    scoped = _site_facts(facts, scope)
     width = spec.get("table_elem_bits") or {}
     if width:
-        found = _fact_values(facts, "hash-table-index", "table_elem_bits")
-        if not found:
+        # 表项宽度按声明范围内的每个站点核对；没有声明范围时沿用历史写法，只看位置哈希。
+        sites = [fact for fact in (scoped or _site_facts(facts, {"hash-table-index"})) if fact.get("table_elem_bits")]
+        if not sites:
             unchecked.append("table_elem_bits")
-        elif ("min" in width and any(int(v) < int(width["min"]) for v in found)) or (
-            "max" in width and any(int(v) > int(width["max"]) for v in found)
-        ):
-            conflicts.append(
-                f"hash-indexed table width {found} bits vs asset requirement {width}"
-            )
         else:
-            passed.append(f"table_elem_bits:{found}")
+            low, high = int(width.get("min", 0)), int(width.get("max", 1 << 62))
+            narrow = sorted({value for fact in sites for value in fact["table_elem_bits"] if not isinstance(value, bool) and not low <= int(value) <= high})
+            if narrow:
+                where = [fact.get("site_id") for fact in sites if set(narrow) & set(fact["table_elem_bits"])][:3]
+                conflicts.append(
+                    f"hash-indexed table width {narrow} bits vs asset requirement {width}" if not scope
+                    else f"table width {narrow} bits at {where} vs asset requirement {width}"
+                )
+            else:
+                passed.append(f"table_elem_bits:{sorted({value for fact in sites for value in fact['table_elem_bits']})}")
     for key, expected in (spec.get("requires_facts") or {}).items():
-        found = sorted(
-            {
-                item
-                for fact in facts
-                for item in (fact[key] if isinstance(fact.get(key), list) else [fact.get(key)])
-                if key in fact
-            },
-            key=str,
-        )
-        if not found:
+        # 没有提取到的属性（None 或字面量 unknown）记为待补证据，不算冲突。
+        carriers = [fact for fact in scoped if fact.get(key) is not None and fact.get(key) != "unknown"]
+        if not carriers:
             unchecked.append(f"fact:{key}")
-        elif expected not in found:
-            conflicts.append(f"{key}: {found} vs asset requirement {expected}")
+            continue
+        failing = [fact for fact in carriers if not _value_matches(fact[key], expected)]
+        if failing:
+            conflicts.extend(f"{key}: {_show(fact[key])} at {_at_site(fact)} vs asset requirement {_show(expected)}" for fact in failing[:4])
         else:
-            passed.append(f"{key}:{expected}")
+            passed.append(f"{key}:{_show(expected)}")
+    for profile in spec.get("requires_any") or []:
+        if any(all(fact.get(key) is not None and _value_matches(fact[key], expected) for key, expected in profile.items()) for fact in scoped):
+            passed.append("any:" + ",".join(f"{key}={_show(expected)}" for key, expected in profile.items()))
+            continue
+        carriers = [fact for fact in scoped if any(fact.get(key) is not None and fact.get(key) != "unknown" for key in profile)]
+        if not carriers:
+            unchecked.append("any:" + ",".join(profile))
+            continue
+        # 有站点携带这些属性却没有一个全部满足：对只差一项的站点逐项报冲突。
+        for key, expected in profile.items():
+            for fact in carriers:
+                others = all(other == key or _value_matches(fact.get(other), value) for other, value in profile.items())
+                if others and fact.get(key) is not None and fact.get(key) != "unknown" and not _value_matches(fact.get(key), expected):
+                    conflicts.append(f"{key}: {_show(fact.get(key))} at {_at_site(fact)} vs asset requirement {_show(expected)}")
+    for name in spec.get("requires_observable") or []:
+        verdict = _observable_verdict(name, fn_info.get("observable") or {})
+        if verdict is True:
+            passed.append(f"observable:{name}")
+        elif verdict is False:
+            conflicts.append(f"observable: {OBSERVABLE_CHECKS.get(name, name)}")
+        else:
+            unchecked.append(f"observable:{name}")
     for feature in spec.get("forbids") or []:
         flags = {
             "gc-pointer-writes": bool(fn_info.get("gc_pointer_writes")),
@@ -832,40 +910,83 @@ def _eval_playbooks(
     return pb_hits
 
 
+def _exit_findings(observable: Dict[str, Any]) -> Dict[str, List[str]]:
+    """核对每个正常出口是否写全结果槽、写回宽度是否越界；没有出口分析时记为证据不足。"""
+    if "all_exits_return" not in observable:
+        return {"checks": [], "conflicts": [], "unchecked": [EXIT_EVIDENCE]}
+    conflicts = [
+        f"exit {exit_['instruction']} returns without writing result `{name}`"
+        for exit_ in observable.get("exits") or [] for name in exit_["missing"]
+    ]
+    conflicts.extend(
+        f"result `{item['result']}` slot is {item['slot_bits']} bits but a return write stores {item['width_bits']} bits at {item['instruction']}"
+        for item in observable.get("oversized") or []
+    )
+    unchecked = []
+    if not observable.get("frame_complete", True):
+        unchecked.append("exits: the stack frame is incomplete, so the result slots are unknown")
+    if observable.get("tail_exits"):
+        unchecked.append("exits: tail transfers leave the function without a static return write")
+    return {"checks": [f"exits:{len(observable.get('exits') or [])} return"], "conflicts": conflicts, "unchecked": unchecked}
+
+
+def _covered_operations(op: Dict[str, Any]) -> Set[str]:
+    """资产声明自己实现的算法类别：operations、requires_operations 与语义契约里的 operation。"""
+    spec = op.get("applicability") or {}
+    covered = {str(operation) for operation in spec.get("operations") or []}
+    covered.update(str(operation) for operation in spec.get("requires_operations") or [])
+    contract = op.get("semantic_contract") or {}
+    if contract.get("operation"):
+        covered.add(str(contract["operation"]))
+    return covered
+
+
 def _kernel_applicability(
     op: Dict[str, Any],
     fn_info: Dict[str, Any],
     reasons: List[str],
     facts: List[Dict[str, Any]],
     isa_tags: Set[str],
+    meta: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """判断完整内核能否替换整个函数：签名、记忆效果、声明条件逐项核对后再看语义证据强度。"""
+    """判断完整内核能否替换整个函数。
+
+    依次核对：实现拥有的签名、记忆效果、每个正常出口是否写全结果、写回宽度、是否有数据流事实证明
+    算法类别，最后核对资产声明的语义条件。名称、ISA、常量与指令只参与了召回，不能单独放行。
+    """
     checks: List[str] = []
     conflicts: List[str] = []
-    signature = compare_go_signatures(fn_info.get("go_sig"), op.get("go_sig"))
+    contract = op.get("semantic_contract") or {}
+    declared = (meta or {}).get("go_sig") or op.get("go_sig")
+    signature = compare_go_signatures(fn_info.get("go_sig"), declared)
     checks.append(f"signature:{signature['verdict']}")
     conflicts.extend(signature["differences"])
     checks.append("effects")
-    conflicts.extend(_effects_conflicts(op.get("semantic_contract") or {}, fn_info))
+    conflicts.extend(_effects_conflicts(contract, fn_info))
+    observable = fn_info.get("observable") or {}
+    exits = _exit_findings(observable)
+    checks.extend(exits["checks"])
+    conflicts.extend(exits["conflicts"])
+    if observable.get("results") == [] and str(contract.get("effects") or "") not in ("", "read-only", "no-memory-writes"):
+        if not observable.get("state_write_count"):
+            conflicts.append("the function returns no result and has no observable state write, but the kernel writes memory")
     outcome = _evaluate_constraints(op.get("applicability") or {}, fn_info, facts, isa_tags)
     checks.extend(outcome["passed"])
     conflicts.extend(outcome["conflicts"])
-    structure = _structure_notes(op.get("semantic_contract") or {}, fn_info)
+    structure = _structure_notes(contract, fn_info)
     checks.extend(structure)
-    level = _evidence_level(reasons + [f"structure:{note}" for note in structure])
     if conflicts:
-        return {"applicability": "incompatible", "checks": checks, "conflicts": conflicts, "unchecked": [], "evidence": level}
-    unchecked = list(outcome["unchecked"])
+        return {"applicability": "incompatible", "checks": checks, "conflicts": conflicts, "unchecked": [], "evidence": _evidence_level(reasons)}
+    unchecked = list(outcome["unchecked"]) + exits["unchecked"]
     if signature["verdict"] == "unknown":
         unchecked.append("signature: function or asset signature is missing or not a single Go signature")
+    if not _covered_operations(op) & {str(fact.get("operation")) for fact in facts}:
+        unchecked.append(OPERATION_EVIDENCE)
     if unchecked:
-        return {"applicability": "insufficient", "checks": checks, "conflicts": [], "unchecked": unchecked, "evidence": level}
-    if level == "weak":
-        return {
-            "applicability": "insufficient", "checks": checks, "conflicts": [], "evidence": level,
-            "unchecked": ["semantic evidence: a name match needs ISA/opcode corroboration, and ISA/opcode/signal alone cannot enable a kernel"],
-        }
-    return {"applicability": "full", "checks": checks, "conflicts": [], "unchecked": [], "evidence": level}
+        return {"applicability": "insufficient", "checks": checks, "conflicts": [], "unchecked": unchecked, "evidence": _evidence_level(reasons)}
+    if _evidence_level(reasons + [f"structure:{note}" for note in structure]) == "weak":
+        return {"applicability": "insufficient", "checks": checks, "conflicts": [], "unchecked": [SEMANTIC_EVIDENCE], "evidence": "weak"}
+    return {"applicability": "full", "checks": checks, "conflicts": [], "unchecked": [], "evidence": _evidence_level(reasons)}
 
 
 def _structure_applicability(
@@ -897,29 +1018,49 @@ def _structure_applicability(
 def primitive_applicability(
     header: str, function: str, facts: List[Dict[str, Any]], registry: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
-    """对照操作事实判断单个原语函数的局部适用性，返回适用性、冲突与待补证据。"""
+    """对照操作事实判断单个原语函数的局部适用性。
+
+    原语绑定到一个站点，所以逐站点核对：有站点兼容即为 partial，并给出每个站点的结论与原因。
+    """
     manifest = (((registry or load_registry()).get("atoms") or {}).get("primitives") or {}).get(header)
     entry = next((item for item in (manifest or {}).get("functions") or [] if item.get("name") == function), None)
     if entry is None:
-        return {"applicability": "incompatible", "conflicts": [f"unknown primitive {header}.{function}"], "unchecked": []}
+        return {"applicability": "incompatible", "conflicts": [f"unknown primitive {header}.{function}"], "unchecked": [], "sites": []}
     declared = {str(operation) for operation in (entry.get("operations") or [])}
-    hits = sorted(declared & {str(fact.get("operation")) for fact in facts})
-    result: Dict[str, Any] = {"applicability": "insufficient", "conflicts": [], "unchecked": [], "operations": hits}
-    if not hits:
+    sites = [fact for fact in facts if str(fact.get("operation")) in declared]
+    result: Dict[str, Any] = {
+        "applicability": "insufficient", "conflicts": [], "unchecked": [], "sites": [],
+        "operations": sorted(declared & {str(fact.get("operation")) for fact in sites}),
+    }
+    if not sites:
         result["unchecked"] = ["operation evidence: no extracted operation matches this primitive"]
         return result
     requires = entry.get("requires") or {}
-    for key, expected in (requires if isinstance(requires, dict) else {}).items():
-        found = sorted({value for operation in hits for value in _fact_values(facts, operation, key)}, key=str)
-        if not found:
-            result["unchecked"].append(f"{key}: not extracted")
-        elif expected not in found:
-            result["conflicts"].append(f"{key}: {found} vs primitive requirement {expected}")
-    result["unchecked"].extend(["readable-margin", "aliasing"])
-    if result["conflicts"]:
-        result["applicability"] = "incompatible"
-    elif not [item for item in result["unchecked"] if item not in ("readable-margin", "aliasing")]:
-        result["applicability"] = "partial"
+    order = {"partial": 0, "insufficient": 1, "incompatible": 2}
+    for fact in sites:
+        site = {"site_id": fact.get("site_id"), "operation": fact.get("operation"), "conflicts": [], "unchecked": []}
+        for key, expected in (requires if isinstance(requires, dict) else {}).items():
+            if fact.get(key) is None:
+                site["unchecked"].append(f"{key}: not extracted")
+            elif not _value_matches(fact[key], expected):
+                site["conflicts"].append(f"{key}: {_show(fact[key])} vs primitive requirement {_show(expected)}")
+        # 可读余量与别名关系需要布局探测或计划补证，原语自己无法从指令得出。
+        site["unchecked"].extend(["readable-margin", "aliasing"])
+        if site["conflicts"]:
+            site["applicability"] = "incompatible"
+        elif [item for item in site["unchecked"] if item not in ("readable-margin", "aliasing")]:
+            site["applicability"] = "insufficient"
+        else:
+            site["applicability"] = "partial"
+        result["sites"].append(site)
+    result["sites"].sort(key=lambda site: (order[site["applicability"]], str(site["site_id"])))
+    best = result["sites"][0]
+    result["applicability"] = best["applicability"]
+    if best["applicability"] == "partial":
+        result["unchecked"] = list(best["unchecked"])
+    else:
+        result["conflicts"] = list(dict.fromkeys(item for site in result["sites"] for item in site["conflicts"]))
+        result["unchecked"] = list(dict.fromkeys(item for site in result["sites"] for item in site["unchecked"]))
     return result
 
 
@@ -952,11 +1093,13 @@ def _recall_primitives(
                 "applicability": "insufficient",
                 "conflicts": [],
                 "unchecked": ["operation evidence: only the replaced x86 instruction matched"],
+                "sites": [],
             }
             if hits:
                 verdict = primitive_applicability(header, str(entry.get("name")), facts, registry)
                 item.update(
-                    applicability=verdict["applicability"], conflicts=verdict["conflicts"], unchecked=verdict["unchecked"]
+                    applicability=verdict["applicability"], conflicts=verdict["conflicts"], unchecked=verdict["unchecked"],
+                    sites=verdict["sites"],
                 )
             recalled.append(item)
     recalled.sort(key=lambda item: (item["applicability"] != "partial", item["id"]))
@@ -969,13 +1112,21 @@ def _select_migration_route(
     short_scalar: bool,
     insn_count: int,
     fn_info: Dict[str, Any],
+    primitives: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[str, str]:
-    """根据适用性判断与上下文证据确定主迁移路线及可读原因。"""
+    """根据适用性判断与上下文证据确定主迁移路线及可读原因。
+
+    没有可直用的整核时，先说明可以绑定哪些原语与区域、还缺什么；Go 参考只解释剩余行为，
+    不能用"翻译完整 Go 参考"盖过已选资产。
+    """
     ucs = fn_info.get("upstream_c_source") or {}
     fallback = fn_info.get("pure_go_fallback")
     full = [item for item in kernels if item["applicability"] == "full"]
     if full:
-        return "standard-kernel", f"Kernel {full[0]['id']} matches the signature and effects; compile via c2plan9.py"
+        return "standard-kernel", (
+            f"Kernel {full[0]['id']} matches the signature, effects, every exit and its declared semantic conditions; "
+            "compile via c2plan9.py"
+        )
     if ucs.get("file") and ucs.get("confidence") in ("high", "medium"):
         return "upstream-c", f"Found upstream C source `{ucs['file']}` ({ucs.get('kind', 'portable-c')}); adapt for c2plan9.py"
     if short_scalar:
@@ -985,15 +1136,72 @@ def _select_migration_route(
         return "c2plan9-skeleton", (
             f"Skeleton `{usable[0]['id']}` applies only to the regions it covers; bind those regions and list the remaining logic"
         )
+    bindable = [item["id"] for item in primitives or [] if item["applicability"] == "partial"]
+    if bindable:
+        covered = {
+            str(reason).split(":", 1)[1]
+            for item in primitives or [] if item["applicability"] == "partial"
+            for reason in item.get("recall") or [] if str(reason).startswith("operation:")
+        }
+        remaining = [
+            region["region_id"] for region in fn_info.get("regions") or []
+            if (region.get("state_writes") or region.get("abi_returns") or region.get("operations"))
+            and not covered & set(region.get("operations") or [])
+        ]
+        return "c2plan9-primitive", (
+            f"Bind primitives {bindable} to their sites; remaining regions {remaining[:6]} need a local implementation; "
+            + (f"the Go reference `{fallback.get('file', '')}` only explains the remaining behavior" if fallback else "no Go reference is available for the remaining behavior")
+        )
     if fallback:
         return "go-pure-fallback", f"Translate Go reference `{fallback.get('file', '')}` to freestanding C using atoms and compile via c2plan9.py"
     return "c2plan9-isa-synthesize", "Synthesize freestanding C from data-flow regions and atoms/primitives/, then compile via c2plan9.py"
 
 
+def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    """由一行函数摘要构造匹配输入。
+
+    brief.py 生成摘要与 `asset_registry.py match --brief-json` 复算共用这一映射，
+    所以从摘要复算得到的候选、适用性与结论和摘要本身一致。
+    """
+    fp = row.get("fingerprints") or {}
+    host = row.get("go_host") or {}
+    pattern = fp.get("memory_pattern") or ""
+    return {
+        "function_id": row.get("function_id"),
+        "symbol": row.get("symbol", ""),
+        "go_name": host.get("name") or row.get("symbol", ""),
+        "pkg_name": host.get("package", ""),
+        "go_sig": host.get("signature", ""),
+        "isa_tags": fp.get("isa_tags") or [],
+        "amd64_signals": fp.get("amd64_idioms") or [],
+        "magic_constants": fp.get("magic_constants") or [],
+        "opcodes": fp.get("opcodes") or [],
+        "natural_loop_count": fp.get("natural_loop_count") or 0,
+        "instruction_count": fp.get("instruction_count") or 0,
+        "has_indirect_jump": fp.get("has_indirect_jump") or False,
+        "has_calls": fp.get("has_calls") or False,
+        "has_early_exit": fp.get("has_early_exit") or False,
+        "mem_pattern": pattern,
+        "memory_widths": fp.get("memory_widths") or [],
+        "indexed_memory": "indexed" in pattern,
+        "gc_pointer_writes": row.get("gc_pointer_writes") or [],
+        "upstream_c_source": row.get("upstream_c_source"),
+        "pure_go_fallback": row.get("pure_go_fallback"),
+        "facts": row.get("operations") or [],
+        "observable": row.get("observable") or {},
+        "regions": [
+            {"region_id": region.get("region_id"), "operations": region.get("operations") or [],
+             "state_writes": region.get("state_writes") or 0, "abi_returns": region.get("abi_returns") or 0}
+            for region in row.get("regions") or []
+        ],
+    }
+
+
 def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[str, Any]:
     """将解析出的 amd64 Plan 9 函数特征字典与三库资产匹配：先召回，再逐项判断适用性。
 
-    名称、ISA、指令与信号只用于召回；完整内核只有在签名与记忆效果核对通过且语义证据充分时才允许直接编译。
+    名称、ISA、指令与常量只用于召回；完整内核只有在实现拥有的签名与记忆效果核对通过、
+    每个正常出口写全结果、并且数据流事实证明了算法类别之后，才允许直接编译。
     """
     go_name = str(fn_info.get("go_name") or fn_info.get("symbol") or "").lstrip("·")
     pkg_name = str(fn_info.get("pkg_name") or "")
@@ -1025,19 +1233,24 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     )
     primitives = _recall_primitives(registry, isa_tags, opcodes, facts)
 
-    matched_kernel_id: Optional[str] = None
+    matched_standard_kernel: Optional[str] = None
     std_sources: Optional[Dict[str, Any]] = None
+    selected_kernel: Optional[Dict[str, Any]] = None
     best_kernel_op: Optional[Dict[str, Any]] = None
     kernel_items: List[Dict[str, Any]] = []
     for score, oid, op, reasons in kernel_hits:
-        verdict = _kernel_applicability(op, fn_info, reasons, facts, isa_tags)
+        verdict = _kernel_applicability(op, fn_info, reasons, facts, isa_tags, kernels.get(oid) or {})
         kernel_items.append({"id": oid, "kind": "kernel", "score": score, "recall": reasons, **verdict})
     full = [item for item in kernel_items if item["applicability"] == "full"]
     if kernel_items:
         _, matched_kernel_id, best_kernel_op, _ = kernel_hits[0]
         kmeta = kernels.get(matched_kernel_id) or {}
         best_kernel_op = {**best_kernel_op, "_kernel_meta": kmeta}
-        kdir = kmeta.get("_dir") or f"optimizations/kernels/{matched_kernel_id}"
+    if full:
+        # ID、源码、档位与所需特性都从同一个被判可直用的内核派生，不用排在前面的另一个候选的路径。
+        chosen = full[0]
+        kmeta = kernels.get(chosen["id"]) or {}
+        kdir = kmeta.get("_dir") or f"optimizations/kernels/{chosen['id']}"
         std_sources = {
             tname: {
                 "src": f"{kdir}/{tinfo['src']}",
@@ -1047,6 +1260,12 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
             }
             for tname, tinfo in (kmeta.get("tiers") or {}).items()
         }
+        selected_kernel = {
+            "id": chosen["id"],
+            "go_sig": kmeta.get("go_sig") or (operators.get(chosen["id"]) or {}).get("go_sig"),
+            "tiers": std_sources,
+        }
+        matched_standard_kernel = chosen["id"]
     fast_path = bool(full)
 
     skeleton_items: List[Dict[str, Any]] = []
@@ -1080,6 +1299,11 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
             matched_atoms.append(item["header"])
 
     short_scalar = insn_count <= 45 and not has_simd and not has_indirect_jump and not fn_info.get("has_calls")
+    # 可绑定的局部实现：局部适用的原语与骨架，每个都对应摘要里可查询的站点。
+    bindable = sorted(
+        item["id"] for item in kernel_items + skeleton_items + primitives
+        if item["kind"] in ("primitive", "skeleton") and item["applicability"] == "partial"
+    )
     routes: List[str] = [f"standard-kernel:{item['id']}" for item in full]
     routes += [
         f"skeleton:{item['id']}" for item in skeleton_items if item["applicability"] in ("partial", "full", "insufficient")
@@ -1094,14 +1318,16 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
 
     tiers = _recommend_tiers(best_kernel_op if fast_path else None, pb_hits, isa_tags, loop_count, insn_count, has_indirect_jump)
     m_route, m_reason = _select_migration_route(
-        kernel_items, skeleton_items, short_scalar, insn_count, fn_info
+        kernel_items, skeleton_items, short_scalar, insn_count, fn_info, primitives
     )
 
     return {
         "matched_operator": usable[0]["id"] if usable else None,
-        "matched_standard_kernel": full[0]["id"] if full else None,
+        "matched_standard_kernel": matched_standard_kernel,
         "fast_path": fast_path,
         "standard_kernel_sources": std_sources if fast_path else None,
+        "selected_kernel": selected_kernel,
+        "bindable": bindable,
         "matched_skeletons": [item["id"] for item in skeleton_items],
         "matched_playbooks": pb_hits,
         "matched_backlog": [item["id"] for item in contract_items[:3]],
@@ -1114,6 +1340,8 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
         "c_seed_reason": m_reason,
         "candidates": kernel_items + skeleton_items + contract_items + primitives,
     }
+
+
 def _validate_atoms(base: Path, check_json: Callable[[Path], Optional[Any]], errors: List[str]) -> None:
     """校验原子库结构：指令映射表、原语清单/头文件与 ABI 模板文件完整性。"""
     if not (base / "atoms" / "isa-mapping.csv").is_file():
@@ -1261,6 +1489,7 @@ def _validate_operators(
                     errors.append(f"Implemented operator `{oid}` has missing optimization_ref `{ref}`")
                 elif ref.startswith("optimizations/kernels/"):
                     implemented_kernels.add(oid)
+                    _validate_kernel_signature(oid, doc, check_json(base / ref / "meta.json"), errors)
                 elif ref.startswith("optimizations/skeletons/"):
                     implemented_skeletons.add(oid)
             pb_ref = doc.get("playbook_ref")
@@ -1283,6 +1512,24 @@ def _validate_operators(
             errors.append(f"Orphan kernel directory without implemented operator: `{k}`")
         for s in sorted(skel_ops_seen - implemented_skeletons):
             errors.append(f"Orphan skeleton directory without implemented operator: `{s}`")
+
+
+def _validate_kernel_signature(operator_id: str, operator: Dict[str, Any], meta: Any, errors: List[str]) -> None:
+    """已实现内核的算子 go_sig 必须是单个可解析的 Go 签名，并与实现（meta.json）拥有的签名一致。
+
+    匹配器按实现的签名判断能否替换整个函数，算子里的说明文字不能代替它。
+    """
+    if parse_go_signature(operator.get("go_sig")) is None:
+        errors.append(f"Kernel operator `{operator_id}` go_sig is not a single Go signature: {operator.get('go_sig')!r}")
+        return
+    if isinstance(meta, dict):
+        if parse_go_signature(meta.get("go_sig")) is None:
+            errors.append(f"Kernel `{operator_id}` meta.json go_sig is not a single Go signature: {meta.get('go_sig')!r}")
+        elif compare_go_signatures(operator["go_sig"], meta["go_sig"])["verdict"] != "compatible":
+            errors.append(
+                f"Kernel operator `{operator_id}` go_sig differs from its implementation meta.json: "
+                f"{operator.get('go_sig')!r} vs {meta.get('go_sig')!r}"
+            )
 
 
 def _scan_banned_tokens(base: Path, errors: List[str]) -> None:
@@ -1390,29 +1637,10 @@ def _cmd_match(reg: Dict[str, Any], args: argparse.Namespace) -> int:
         doc = _load_json(args.brief_json)
         results = []
         for b in doc.get("briefs") or [doc]:
-            fp = b.get("fingerprints") or {}
-            sp = b.get("simd_profile") or {}
-            fn_info = {
-                "symbol": b.get("symbol", ""),
-                "go_name": (b.get("go_host") or {}).get("name") or b.get("symbol", ""),
-                "pkg_name": (b.get("go_host") or {}).get("package", ""),
-                "go_sig": (b.get("go_host") or {}).get("signature", ""),
-                "isa_tags": fp.get("isa_tags") or [],
-                "amd64_signals": sp.get("amd64_idioms") or [],
-                "magic_constants": fp.get("magic_constants") or [],
-                "opcodes": fp.get("opcodes") or [],
-                "natural_loop_count": fp.get("natural_loop_count") or 0,
-                "instruction_count": fp.get("instruction_count") or 0,
-                "has_indirect_jump": fp.get("has_indirect_jump") or False,
-                "has_calls": fp.get("has_calls") or False,
-                "has_early_exit": fp.get("has_early_exit") or False,
-                "gc_pointer_writes": b.get("gc_pointer_writes") or [],
-                "upstream_c_source": b.get("upstream_c_source"),
-                "pure_go_fallback": b.get("pure_go_fallback"),
-                "mem_pattern": fp.get("memory_pattern") or "",
-                "facts": b.get("operations") or b.get("facts") or [],
-            }
-            results.append({"symbol": b.get("symbol", ""), **match_function(fn_info, reg)})
+            match = match_function(fn_info_from_brief_row(b), reg)
+            # 与摘要行的 JSON 表示保持一致：没有可直用内核时源码表为空对象，而不是 None。
+            match["standard_kernel_sources"] = match["standard_kernel_sources"] or {}
+            results.append({"function_id": b.get("function_id"), "symbol": b.get("symbol", ""), **match})
         sys.stdout.write(json.dumps({"matches": results}, indent=2, ensure_ascii=False) + "\n")
         return 0
 
@@ -1429,6 +1657,7 @@ def _cmd_match(reg: Dict[str, Any], args: argparse.Namespace) -> int:
         "instruction_count": args.insns,
         "mem_pattern": args.mem_pattern,
         "facts": json.loads(args.facts) if args.facts else [],
+        "observable": json.loads(args.observable) if getattr(args, "observable", "") else {},
     }
     sys.stdout.write(json.dumps(match_function(fn_info, reg), indent=2, ensure_ascii=False) + "\n")
     return 0
@@ -1449,11 +1678,19 @@ def _validate_applicability(operator_id: str, spec: Any, errors: List[str]) -> N
     for key in spec:
         if key not in APPLICABILITY_KEYS:
             errors.append(f"Unknown applicability key `{key}` in operator `{operator_id}`")
-    for key in ("requires_isa", "requires_operations", "conflict_operations", "operations", "forbids"):
+    for key in ("requires_isa", "requires_operations", "conflict_operations", "operations", "forbids", "requires_observable"):
         if key in spec and not _is_name_list(spec[key]):
             errors.append(f"Operator `{operator_id}` applicability.{key} must be a list of names")
     if "requires_facts" in spec and not isinstance(spec["requires_facts"], dict):
         errors.append(f"Operator `{operator_id}` applicability.requires_facts must be an object")
+    if "requires_any" in spec and not (
+        isinstance(spec["requires_any"], list) and all(isinstance(profile, dict) and profile for profile in spec["requires_any"])
+    ):
+        errors.append(f"Operator `{operator_id}` applicability.requires_any must be a list of non-empty objects")
+    if "requires_observable" in spec and _is_name_list(spec["requires_observable"]):
+        for name in spec["requires_observable"]:
+            if name not in OBSERVABLE_CHECKS:
+                errors.append(f"Unknown observable check `{name}` in operator `{operator_id}`")
     if "table_elem_bits" in spec and not isinstance(spec["table_elem_bits"], dict):
         errors.append(f"Operator `{operator_id}` applicability.table_elem_bits must be an object")
     if "coverage" in spec and spec["coverage"] not in ("full", "partial"):
@@ -1489,6 +1726,7 @@ def main() -> int:
     p_mat.add_argument("--insns", type=int, default=30, help="Instruction count")
     p_mat.add_argument("--mem-pattern", default="", help="Memory pattern of the function (e.g. read-only-indexed)")
     p_mat.add_argument("--facts", default="", help='JSON list of operation facts, e.g. [{"operation":"hash-table-index","hash":"crc32c"}]')
+    p_mat.add_argument("--observable", default="", help="JSON object of per-exit return analysis from a brief row's `observable`")
     p_mat.add_argument("--json", action="store_true", help="Emit JSON output")
 
     args = ap.parse_args()

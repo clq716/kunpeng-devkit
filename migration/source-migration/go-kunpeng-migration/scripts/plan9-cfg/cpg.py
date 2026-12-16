@@ -425,6 +425,10 @@ def build_function(function, graph, inactive):
                 "to": base + "/" + e["to"],
                 "transfer": e["kind"],
             })
+    # 显式保留构建是否生效：被构建标签排除的汇编留在图里供核对，但没有可达块，也不参与分析。
+    function["build_active"] = not inactive
+    if inactive:
+        function["inactive_reason"] = "assembly file excluded by the build constraints of this analysis"
     order = [] if inactive else reverse_postorder(function["entry"], succ)
     reached = set(order)
     function["reachable_blocks"] = sorted(reached)
@@ -460,13 +464,13 @@ def connect_calls(graph):
     functions = graph["functions"]
     index = defaultdict(list)
     for f in functions:
-        if f["reachable_blocks"]:
+        if f.get("reachable_blocks"):
             key = (f["goarch"], str(PurePosixPath(f["file"]).parent), f["name"], f["symbol"].get("abi", ""))
             index[key].append(f)
     for f in functions:
         blocks = {b["id"]: b for b in f["blocks"]}
         for e in f["edges"]:
-            if e.get("target_kind") != "symbol" or e["from"] not in f["reachable_blocks"]:
+            if e.get("target_kind") != "symbol" or e["from"] not in f.get("reachable_blocks") or []:
                 continue
             ins = blocks[e["from"]]["instructions"][-1]
             target = ins["operands"][-1].get("symbol", {})

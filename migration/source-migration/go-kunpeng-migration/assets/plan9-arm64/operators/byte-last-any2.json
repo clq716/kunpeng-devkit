@@ -51,7 +51,11 @@
       "find-byte"
     ],
     "requires_facts": {
-      "scan": "backward"
+      "scan": "backward",
+      "hit": "exit-loop",
+      "selection": "first",
+      "returned": "index",
+      "miss_return": -1
     }
   }
 }

@@ -20,7 +20,7 @@
     "ordering": "acquire-release",
     "alignment": "natural-word-alignment-mandatory"
   },
-  "go_sig": "func OrUint32(addr *uint32, val uint32)",
+  "go_sig": "func OrU32(cell *[1]uint32, val uint32) uint32",
   "match_rules": {
     "name_tokens": [
       "oruint64",

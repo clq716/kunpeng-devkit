@@ -19,7 +19,7 @@
     "ordering": "acquire-release-on-both-paths",
     "alignment": "natural-word-alignment-mandatory"
   },
-  "go_sig": "func CompareAndSwapUint64(addr *uint64, old, new uint64) uint64",
+  "go_sig": "func CompareAndSwapU64(cell *[1]uint64, old, new uint64) uint64",
   "match_rules": {
     "name_tokens": [
       "compareandswapuint64",

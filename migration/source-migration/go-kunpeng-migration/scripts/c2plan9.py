@@ -75,7 +75,13 @@ DEFAULT_OBJDUMP_CANDIDATES = (
 
 
 def _default_primitives_cflag() -> Optional[str]:
-    """若内置 Plan 9 原语头文件目录存在，返回对应的 Clang `-I` 参数。"""
+    """若内置 Plan 9 原语头文件目录存在，返回对应的 Clang `-I` 参数。
+
+    归档的隔离重建设置 `C2PLAN9_NO_DEFAULT_INCLUDES=1`：重建只能用归档里的头文件，
+    不能悄悄回落到 Skill 自身的资产目录。
+    """
+    if os.environ.get("C2PLAN9_NO_DEFAULT_INCLUDES") == "1":
+        return None
     inc = Path(__file__).resolve().parent.parent / "assets" / "plan9-arm64" / "atoms" / "primitives"
     return f"-I{inc}" if inc.is_dir() else None
 
@@ -2874,6 +2880,7 @@ def compile_c_to_asm(
                 "opt_level": opt_level,
                 "defines": [flag for flag in clang_cmd if flag.startswith("-D")],
                 "include_dirs": [flag[2:] for flag in clang_cmd if flag.startswith("-I")],
+                "no_vectorize": "-fno-vectorize" in clang_cmd,
                 "argv": [flag for flag in clang_cmd if not flag.startswith("-Rpass")],
                 "dependencies": _collect_dependencies(clang_cmd, c_path, Path(td)),
             })
@@ -2885,8 +2892,30 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def _classify_header(path: Path, include_dirs: List[str]) -> str:
-    """按头文件所在位置分类：库原语头、布局头、项目头、系统头，其他来源记为 other。"""
+_SYSTEM_ROOTS: Dict[str, Tuple[Path, ...]] = {}
+
+
+def _system_header_roots(clang: str) -> Tuple[Path, ...]:
+    """系统头只能来自固定版本的工具链：clang 的资源目录与系统安装前缀。"""
+    if clang not in _SYSTEM_ROOTS:
+        roots = [Path("/usr"), Path("/lib"), Path("/lib64"), Path("/opt")]
+        try:
+            probe = _ORIG_SUBPROCESS_RUN(
+                [clang, "-print-resource-dir"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=30
+            )
+            if probe.returncode == 0 and probe.stdout.strip():
+                roots.append(Path(probe.stdout.strip()).resolve())
+        except (OSError, subprocess.SubprocessError):
+            pass
+        _SYSTEM_ROOTS[clang] = tuple(roots)
+    return _SYSTEM_ROOTS[clang]
+
+
+def _classify_header(path: Path, include_dirs: List[str], clang: str = "clang") -> str:
+    """按头文件所在位置分类：库原语头、布局头、项目头、系统头，其他来源记为 other。
+
+    系统头只认工具链自带的目录。路径里带 `include` 的项目头或布局头不是系统头，要进依赖清单。
+    """
     resolved = path.resolve()
     primitives = (Path(__file__).resolve().parent.parent / "assets" / "plan9-arm64" / "atoms" / "primitives").resolve()
     if resolved.is_relative_to(primitives):
@@ -2895,14 +2924,36 @@ def _classify_header(path: Path, include_dirs: List[str]) -> str:
         root = Path(directory).resolve()
         if resolved.is_relative_to(root):
             return "layout-header" if "layout" in (root.name + resolved.stem).lower() else "project-header"
-    parts = resolved.parts
-    if resolved.is_relative_to(Path("/usr")) or resolved.is_relative_to(Path("/lib")) or "include" in parts:
+    if any(resolved.is_relative_to(root) for root in _system_header_roots(clang)):
         return "system-header"
     return "other-header"
 
 
+def _dependency_names(body: str) -> List[str]:
+    """拆开 make 依赖列表，带空格的路径在依赖文件里写成 `\\ `，按转义还原。"""
+    names, current, escaped = [], [], False
+    for char in body:
+        if escaped:
+            current.append(char)
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char.isspace():
+            if current:
+                names.append("".join(current))
+                current = []
+        else:
+            current.append(char)
+    if current:
+        names.append("".join(current))
+    return names
+
+
 def _collect_dependencies(clang_cmd: List[str], c_path: Path, workdir: Path) -> List[Dict[str, Any]]:
-    """用 Clang 的依赖输出列出一次编译实际读取的源与头文件，按来源分类并计算非系统文件的摘要。"""
+    """用 Clang 的依赖输出列出一次编译实际读取的源与头文件，按来源分类并计算非系统文件的摘要。
+
+    真实工具链下提取失败或结果为空都中止：没有依赖清单的记录无法用来判断布局头、原语头是否变化。
+    """
     depfile = workdir / "dependencies.d"
     # 依赖输出只做预处理：去掉汇编输出相关的参数，再追加 -M。
     cmd, skip = [], False
@@ -2916,22 +2967,116 @@ def _collect_dependencies(clang_cmd: List[str], c_path: Path, workdir: Path) -> 
             cmd.append(flag)
     cmd += ["-M", "-MF", str(depfile), str(c_path)]
     proc = _ORIG_SUBPROCESS_RUN(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600)
+    real = _is_real_clang_pipeline()
     if proc.returncode != 0 or not depfile.is_file():
+        if real:
+            raise TranspileError(f"dependency extraction failed for {c_path}; the build record would not show which headers were read:\n{proc.stdout[-800:]}")
         return []
-    _, _, body = depfile.read_text(encoding="utf-8", errors="replace").replace("\\\n", " ").partition(":")
+    _, _, body = depfile.read_text(encoding="utf-8", errors="replace").replace("\\\n ", " ").partition(":")
+    names = _dependency_names(body)
+    if not names and real:
+        raise TranspileError(f"dependency extraction returned nothing for {c_path}; the build record cannot prove which inputs were read")
     dependencies = []
-    for raw in body.split():
+    for raw in names:
         path = Path(raw)
         if not path.is_file():
             continue
         kind = "source" if path.resolve() == Path(c_path).resolve() else _classify_header(
-            path, [flag[2:] for flag in clang_cmd if flag.startswith("-I")]
+            path, [flag[2:] for flag in clang_cmd if flag.startswith("-I")], str(clang_cmd[0]) if clang_cmd else "clang"
         )
         dependencies.append({
             "path": str(path), "kind": kind,
             "sha256": _sha256_file(path) if kind != "system-header" else None,
         })
     return dependencies
+
+
+def _verified_batch_linkage(manifest_path: Path) -> Optional[Dict[str, Any]]:
+    """批次入口核对物化记录：清单摘要、每个生成输入与计划输入都要与物化时一致。
+
+    返回记录链信息；清单旁边没有物化记录时返回 None，表示这是一次独立编译，只能证明生成事实。
+    任何不一致都指出变化的对象和应回到的步骤。
+    """
+    record_path = manifest_path.resolve().parent / "materialize.json"
+    if not record_path.is_file():
+        return None
+    try:
+        doc = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise TranspileError(f"materialize record is unreadable: {record_path}: {exc}; re-run plan9_plan.py materialize")
+    if doc.get("schema_version") != 2:
+        raise TranspileError(
+            f"materialize record {record_path} has schema_version {doc.get('schema_version')!r}; "
+            "this compiler verifies version 2 records; re-run plan9_plan.py materialize"
+        )
+    wanted = manifest_path.resolve()
+    outputs = [item for item in doc.get("outputs") or [] if Path(str(item.get("manifest") or "")).resolve() == wanted]
+    if len(outputs) != 1:
+        raise TranspileError(
+            f"materialize record {record_path} lists {len(outputs)} outputs for {manifest_path.name} (expected exactly 1); "
+            "re-run plan9_plan.py materialize"
+        )
+    output = outputs[0]
+    # 先核对清单里实际要编译的输入：被替换的输入要点名，再核对清单其余内容与物化的文件。
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise TranspileError(f"batch manifest is unreadable: {manifest_path}: {exc}; re-run plan9_plan.py materialize")
+    base = manifest_path.resolve().parent
+    known = {str(Path(str(item.get("path") or "")).resolve()) for item in doc.get("files") or []}
+    for variant in manifest.get("variants") or []:
+        source = Path(str(variant.get("input") or ""))
+        source = source if source.is_absolute() else (base / source).resolve()
+        if str(source) not in known:
+            raise TranspileError(
+                f"batch variant input is not one of the materialized files: {source}; "
+                "the batch manifest was edited after materialize; re-run plan9_plan.py materialize"
+            )
+    manifest_sha = _sha256_file(manifest_path)
+    if output.get("manifest_sha256") != manifest_sha:
+        raise TranspileError(
+            f"batch manifest {manifest_path.name} changed after it was materialized "
+            f"(recorded {str(output.get('manifest_sha256'))[:12]}, actual {manifest_sha[:12]}); re-run plan9_plan.py materialize"
+        )
+    for item in doc.get("files") or []:
+        path = Path(str(item.get("path") or ""))
+        if not path.is_file():
+            raise TranspileError(f"materialized input is missing: {path}; restore it or re-run plan9_plan.py materialize")
+        actual = _sha256_file(path)
+        if actual != item.get("sha256"):
+            raise TranspileError(
+                f"materialized input changed after materialize: {path} (recorded {str(item.get('sha256'))[:12]}, actual {actual[:12]}); "
+                "re-run plan9_plan.py validate and materialize"
+            )
+    for label, source in (doc.get("sources") or {}).items():
+        path = Path(str((source or {}).get("path") or ""))
+        actual = _sha256_file(path) if path.is_file() else None
+        if actual != (source or {}).get("sha256"):
+            raise TranspileError(
+                f"{label} changed after the plan was validated: {path}; re-run brief.py and plan9_plan.py validate"
+            )
+    recorded_registry = str((doc.get("inputs") or {}).get("registry_sha256") or "")
+    if recorded_registry:
+        import plan9_plan
+
+        current = plan9_plan.registry_digest()
+        if current != recorded_registry:
+            raise TranspileError(
+                f"asset library changed since materialize (recorded {recorded_registry[:12]}, actual {current[:12]}); "
+                "re-run plan9_plan.py validate and materialize"
+            )
+    if manifest.get("plan_digest") != doc.get("plan_digest"):
+        raise TranspileError(
+            f"batch manifest plan_digest does not match materialize record {record_path}; re-run plan9_plan.py materialize"
+        )
+    return {
+        "materialize_record": {"path": str(record_path), "sha256": _sha256_file(record_path)},
+        "plan_digest": doc.get("plan_digest"),
+        "briefs_digest": (doc.get("inputs") or {}).get("briefs_sha256"),
+        "registry_digest": recorded_registry,
+        "regions": output.get("regions") or [],
+        "entry_sources": output.get("entry_sources") or {},
+    }
 
 
 def _tool_versions(clang_path: str, go_bin: Optional[str]) -> Dict[str, Optional[str]]:
@@ -2963,11 +3108,14 @@ def _publish_build_record(
     output = Path(result.get("output") or "")
     inputs: Dict[str, Any] = {}
     if mode == "batch":
-        manifest = json.loads(Path(args.batch).read_text(encoding="utf-8"))
         inputs["batch_manifest"] = {"path": str(args.batch), "sha256": _sha256_file(Path(args.batch))}
+        # 计划摘要只从核对过的物化记录取得；清单里手写的计划摘要不能进入构建记录。
+        linkage = result.get("linkage") or {}
         for key in ("plan_digest", "briefs_digest", "registry_digest"):
-            if manifest.get(key):
-                inputs[key] = manifest[key]
+            if linkage.get(key):
+                inputs[key] = linkage[key]
+        if linkage.get("materialize_record"):
+            inputs["materialize_record"] = linkage["materialize_record"]
     else:
         inputs["source"] = {"path": str(args.input), "sha256": _sha256_file(Path(args.input))}
     versions = _tool_versions(clang_path, args.go_bin)
@@ -2990,6 +3138,14 @@ def _publish_build_record(
         "entries": entries,
         "compiles": _BUILD_TRACE or [],
     }
+    linkage = result.get("linkage") or {}
+    if mode == "batch" and linkage.get("materialize_record"):
+        # 区域状态只到编译引用；是否有效复用由验证回执关联计算，构建记录不自行升级。
+        record["regions"] = linkage.get("regions") or []
+        record["entry_sources"] = linkage.get("entry_sources") or {}
+    elif mode == "batch":
+        record["plan_link"] = "none"
+        record["regions"] = []
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
@@ -4009,6 +4165,8 @@ def transpile_batch(
     cli_align_loops: int = 64,
 ) -> Dict[str, Any]:
     """把 manifest 里的多个 C/宏变体编译并合并为一个 `*_arm64.s` 与可选的 `*_arm64.go` 声明。"""
+    # 编译之前先核对这份清单与它的物化记录：输入被替换、被改动或资产库变了，都不能继续编译。
+    linkage = _verified_batch_linkage(manifest_path)
     manifest, res_path, shared_cflags = _load_batch_manifest(manifest_path, cli_include_dirs, cli_cflags)
 
     build_tags = manifest.get("build_tags") or "arm64 && !noasmtest"
@@ -4084,6 +4242,7 @@ def transpile_batch(
         "mode": "batch",
         "output": str(output_s),
         "output_go": str(output_go) if output_go else None,
+        "linkage": linkage,
         "variant_count": len(variants),
         "deduped_helpers": deduped_helpers,
         "total_words": sum(s["word_count"] for s in summaries),

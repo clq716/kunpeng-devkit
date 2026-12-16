@@ -55,6 +55,9 @@
     ],
     "table_elem_bits": {
       "min": 32
+    },
+    "requires_facts": {
+      "first_access": "read"
     }
   }
 }

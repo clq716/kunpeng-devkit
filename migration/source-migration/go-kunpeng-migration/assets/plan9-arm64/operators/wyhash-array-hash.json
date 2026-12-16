@@ -19,7 +19,7 @@
   "constant_time": true,
   "result": "hashes-i-equals-keyed-wyhash-of-element-i"
  },
- "go_sig": "func MultiHashUint32Array(hashes []uintptr, values sparse.Uint32Array, seed uintptr) (also Uint64/Uint128 variants)",
+ "go_sig": "func MultiHashUint32Array(hashes []uint64, values []byte, stride int, seed uint64)",
  "match_rules": {
   "name_tokens": [
    "multihashuint32array",

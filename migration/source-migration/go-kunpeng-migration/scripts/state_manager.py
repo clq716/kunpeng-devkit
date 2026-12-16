@@ -242,87 +242,337 @@ def _file_sha256(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def _verified_generation_record(args: argparse.Namespace, asm_path: Path) -> Dict[str, Any]:
-    """核对生成记录：输出与当前汇编文件一致、包含该入口、带计划摘要；缺记录或记录过期时报错。"""
-    record_path = getattr(args, "build_record", None)
-    if not record_path:
-        raise ValueError(
-            f"entry {args.symbol}: --source-symbol registration needs --build-record "
-            "(regenerate the *_arm64.s with c2plan9.py --build-record)"
+_SHA_CACHE: Dict[Tuple[str, int, int], str] = {}
+
+
+def _sha256_cached(path: Path) -> str:
+    """同一进程内按（路径、修改时间、大小）记住文件摘要；逐入口核验时不必反复读摘要和 CPG 这类大文件。"""
+    path = Path(path)
+    stat = path.stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _SHA_CACHE:
+        _SHA_CACHE[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return _SHA_CACHE[key]
+
+
+def _unique(items: List[str]) -> List[str]:
+    """去掉重复的问题，保持首次出现的顺序。"""
+    return list(dict.fromkeys(items))
+
+
+def _materialized_output(
+    record_path: Path, inputs: Dict[str, Any], problems: List[str]
+) -> Optional[Dict[str, Any]]:
+    """按构建记录引用的批次清单，在物化记录里找到唯一输出；引用的文件缺失或被改写时记下问题。"""
+    link = inputs.get("materialize_record") or {}
+    materialize_path = Path(str(link.get("path") or ""))
+    if not materialize_path.is_file():
+        problems.append(
+            f"materialize record missing: {materialize_path or '<not referenced>'} from {record_path}; "
+            "rebuild through plan9_plan.py materialize and c2plan9.py --batch"
         )
-    path = Path(record_path)
-    if not path.is_file():
-        raise ValueError(f"generation record not found: {path}")
+        return None
+    if _sha256_cached(materialize_path) != link.get("sha256"):
+        problems.append(
+            f"materialize record {materialize_path} changed after the build; "
+            "re-run plan9_plan.py materialize and c2plan9.py --batch"
+        )
+        return None
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(materialize_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise ValueError(f"generation record unreadable: {path}: {exc}") from exc
-    if not asm_path.is_file():
-        raise ValueError(f"generated assembly not found: {asm_path}")
-    recorded = str((record.get("output") or {}).get("sha256") or "")
-    actual = _file_sha256(asm_path)
-    if recorded != actual:
-        raise ValueError(
-            f"stale generation record {path}: {asm_path.name} changed after the record was written "
-            f"(recorded {recorded[:12]}, actual {actual[:12]}); rebuild with --build-record"
+        problems.append(f"materialize record unreadable: {materialize_path}: {exc}")
+        return None
+    batch = inputs.get("batch_manifest") or {}
+    batch_path = Path(str(batch.get("path") or ""))
+    outputs = [
+        item for item in doc.get("outputs") or []
+        if Path(str(item.get("manifest") or "")).resolve() == batch_path.resolve()
+    ]
+    if len(outputs) != 1:
+        problems.append(
+            f"materialize record {materialize_path} lists {len(outputs)} outputs for batch manifest {batch_path} "
+            "(expected exactly 1)"
         )
-    names = [str(item.get("go_name")) for item in record.get("entries") or []]
-    if args.symbol not in names:
-        raise ValueError(f"generation record {path} has no entry {args.symbol} (has: {', '.join(names) or 'none'})")
-    digest = str((record.get("inputs") or {}).get("plan_digest") or "")
-    if not digest:
-        raise ValueError(
-            f"generation record {path} lacks plan_digest; compile through the batch manifest "
-            "written by plan9_plan.py materialize"
-        )
-    assets: List[Dict[str, Any]] = []
-    manifest = str((record.get("inputs") or {}).get("batch_manifest", {}).get("path") or "")
-    sibling = Path(manifest).parent / "materialize.json" if manifest else None
-    if sibling is not None and sibling.is_file():
-        for output in load_json_dict(sibling).get("outputs") or []:
-            assets.extend(used for used in output.get("assets_used") or [] if used.get("entry") == args.symbol)
-    return {"path": str(path), "plan_digest": digest, "assets_used": assets}
-
-
-def _record_symbol_mapping(t: Dict[str, Any], args: argparse.Namespace, asm_path: Optional[Path]) -> None:
-    """按源符号登记入口映射：允许多对多，重复登记合并并保留已有证据，安全边界不同的变体不得合并。"""
-    sources = sorted({str(symbol).lstrip("·") for symbol in (getattr(args, "source_symbol", None) or [])})
-    if not sources:
-        return
-    known = {str(symbol).lstrip("·") for symbol in t.get("symbols") or []}
-    unknown = sorted(set(sources) - known)
-    if known and unknown:
-        raise ValueError(f"--source-symbol not listed on target {t['id']}: {unknown}")
-    boundaries = {_safety_boundary(symbol) for symbol in sources}
-    if len(boundaries) > 1:
-        raise ValueError(f"source symbols with different safety boundaries must not share one entry: {sources}")
-    if asm_path is None:
-        raise ValueError("symbol mapping needs the generated *_arm64.s: pass --asm-file")
-    record = _verified_generation_record(args, asm_path)
-    mapping = t.setdefault("symbol_map", {})
-    previous = mapping.get(args.symbol) or {}
-    mapping[args.symbol] = {
-        **previous,
-        "target": args.symbol,
-        "sources": sorted(set(previous.get("sources") or []) | set(sources)),
-        "status": args.status,
-        "build_record": record["path"],
-        "plan_digest": record["plan_digest"],
-        "assets_used": record["assets_used"] or previous.get("assets_used") or [],
-        "updated_at": now_iso(),
+        return None
+    if not batch_path.is_file():
+        problems.append(f"batch manifest missing: {batch_path}")
+    elif _sha256_cached(batch_path) != batch.get("sha256") or outputs[0].get("manifest_sha256") != batch.get("sha256"):
+        problems.append(f"batch manifest {batch_path} changed after the build")
+    return {
+        **outputs[0],
+        "materialize_record": {"path": str(materialize_path), "sha256": link.get("sha256")},
+        "batch_manifest": {"path": str(batch_path), "sha256": batch.get("sha256")},
+        "files": doc.get("files") or [],
+        "sources": doc.get("sources") or {},
+        "plan_digest": str(doc.get("plan_digest") or ""),
+        "registry_sha256": str((doc.get("inputs") or {}).get("registry_sha256") or ""),
     }
 
 
-def _refresh_target_status(t: Dict[str, Any]) -> None:
-    """按符号映射刷新文件级状态：目标列出的每个源符号都有已完成的入口后，源文件才算迁移完成。"""
+def _generation_record_link(
+    record_path: Path, asm_path: Optional[Path], symbol: str
+) -> Tuple[Dict[str, Any], List[str]]:
+    """共用核验：构建记录、物化记录、批次清单与实际文件逐层比对。
+
+    返回该入口的关联信息和问题列表，问题列表为空表示一致。登记、门禁与阶段 6 闭合都从这里取结论，
+    不各自解析记录。比对内容：记录覆盖的入口、输出汇编摘要、物化记录与批次摘要、计划的输入
+    （摘要、CPG、资产库）、实际编译的 C 与非系统头文件。
+    """
+    info: Dict[str, Any] = {"path": str(record_path)}
+    if not record_path.is_file():
+        return info, [f"generation record missing: {record_path}"]
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return info, [f"generation record unreadable: {record_path}: {exc}"]
+    info["sha256"] = _sha256_cached(record_path)
+    info["plan_digest"] = str((record.get("inputs") or {}).get("plan_digest") or "")
+    names = [str(item.get("go_name")) for item in record.get("entries") or []]
+    if symbol not in names:
+        return info, [
+            f"generation record {record_path} no longer covers entry {symbol} (has: {', '.join(names) or 'none'})"
+        ]
+    problems: List[str] = []
+    recorded = str((record.get("output") or {}).get("sha256") or "")
+    actual = _sha256_cached(asm_path) if asm_path is not None and asm_path.is_file() else ""
+    if not actual:
+        problems.append(f"generated assembly not found: {asm_path}")
+    elif recorded != actual:
+        problems.append(
+            f"assembly {asm_path.name} changed after generation record {record_path} "
+            f"(recorded {recorded[:12]}, actual {actual[:12]})"
+        )
+    if not info["plan_digest"]:
+        problems.append(
+            f"generation record {record_path} lacks plan_digest; compile through the batch manifest "
+            "written by plan9_plan.py materialize"
+        )
+        return info, _unique(problems)
+    output = _materialized_output(record_path, record.get("inputs") or {}, problems)
+    if output is not None:
+        problems.extend(_plan_input_problems(output, info["plan_digest"]))
+        info["source_keys"] = [dict(item) for item in (output.get("entry_sources") or {}).get(symbol) or []]
+        info["assets_used"] = [dict(item) for item in output.get("assets_used") or [] if item.get("entry") == symbol]
+        info["materialize_record"] = output["materialize_record"]
+        info["batch_manifest"] = output["batch_manifest"]
+    for compiled in record.get("compiles") or []:
+        source = Path(str(compiled.get("c_source") or ""))
+        if not source.is_file():
+            problems.append(f"C source missing: {source}; restore it or re-run plan9_plan.py materialize and c2plan9.py --batch")
+        elif compiled.get("c_sha256") != _sha256_cached(source):
+            problems.append(f"C source changed after generation: {source}")
+        for dependency in compiled.get("dependencies") or []:
+            kind = str(dependency.get("kind") or "")
+            if kind == "system-header" or kind == "source" or not dependency.get("path"):
+                continue
+            header = Path(str(dependency["path"]))
+            label = "header" if "header" in kind else kind
+            if not header.is_file():
+                problems.append(f"{label} missing: {header}")
+            elif dependency.get("sha256") and _sha256_cached(header) != dependency["sha256"]:
+                problems.append(f"{label} changed after generation: {header}")
+    return info, _unique(problems)
+
+
+def _plan_input_problems(output: Dict[str, Any], plan_digest: str) -> List[str]:
+    """物化记录列出的生成输入与计划输入都要还在且未变：C、骨架、摘要、CPG 与资产库。"""
+    problems: List[str] = []
+    if output["plan_digest"] != plan_digest:
+        problems.append(
+            f"materialize record {output['materialize_record']['path']} has plan_digest {output['plan_digest'][:12]} "
+            f"but the build recorded {plan_digest[:12]}"
+        )
+    for item in list(output["files"]) + list(output["sources"].values()):
+        path = Path(str(item.get("path") or ""))
+        if not path.is_file():
+            problems.append(f"materialized input missing: {path}; restore it or re-run plan9_plan.py materialize and c2plan9.py --batch")
+        elif _sha256_cached(path) != item.get("sha256"):
+            problems.append(f"materialized input changed after materialize: {path}")
+    if output["registry_sha256"]:
+        import plan9_plan  # type: ignore
+
+        if plan9_plan.registry_digest() != output["registry_sha256"]:
+            problems.append(
+                "asset library changed after materialize; re-run plan9_plan.py validate, materialize and c2plan9.py --batch"
+            )
+    return problems
+
+
+def verify_generation_record(record_path: Path, asm_path: Optional[Path], symbol: str) -> Dict[str, Any]:
+    """登记与阶段 6 共用的入口核验：记录链不一致时抛 ValueError 并指出变化的对象。"""
+    info, problems = _generation_record_link(Path(record_path), asm_path, symbol)
+    if problems:
+        raise ValueError(f"entry {symbol}: " + "; ".join(problems))
+    return info
+
+
+def _receipt_asm_result(
+    receipt: Dict[str, Any], asm_file: str, project_root: Optional[Path]
+) -> Optional[Dict[str, Any]]:
+    """在单包回执的 asm_results 里找到这个汇编文件的结果；路径写法不同但只差目录前缀或只有同名的一项也算。"""
+    results = receipt.get("asm_results")
+    if not isinstance(results, dict) or not results:
+        return None
+    normalized = {
+        Path(str(key)).as_posix().lstrip("./"): value
+        for key, value in results.items()
+        if isinstance(value, dict)
+    }
+    keys = [asm_file, Path(asm_file).as_posix().lstrip("./")]
+    if project_root and Path(asm_file).is_absolute():
+        try:
+            keys.append(Path(asm_file).resolve().relative_to(Path(project_root).resolve()).as_posix())
+        except ValueError:
+            pass
+    for key in keys:
+        if key in normalized:
+            return normalized[key]
+    same_name = [value for key, value in normalized.items() if Path(key).name == Path(asm_file).name]
+    return same_name[0] if len(same_name) == 1 else None
+
+
+def _load_passed_receipt(receipt_path: Path) -> Dict[str, Any]:
+    """读取单包回执；不存在、无法解析、dry-run 计划或报告失败的回执都不是实测证据。"""
+    receipt_path = Path(receipt_path)
+    if not receipt_path.is_file():
+        raise ValueError(f"--gate-receipt 不存在：{receipt_path}")
+    try:
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"--gate-receipt 无法解析：{receipt_path}: {exc}") from exc
+    if receipt.get("dry_run"):
+        raise ValueError(f"pkg gate receipt 是 dry-run 计划，不是实测证据：{receipt_path}")
+    if not receipt.get("passed"):
+        raise ValueError(f"pkg gate receipt reported failure: {receipt_path}")
+    return receipt
+
+
+def _receipt_problem(
+    receipt_path: Path, symbol: str, package: str, asm_file: str, record: Dict[str, Any],
+    project_root: Optional[Path] = None,
+) -> Optional[str]:
+    """单包回执要能证明这个入口：可用、同包、有该汇编文件的结果、覆盖入口符号、引用这份构建记录。返回不满足的原因。"""
+    try:
+        receipt = _load_passed_receipt(receipt_path)
+    except ValueError as exc:
+        return str(exc)
+    owner = str(receipt.get("pkg") or "")
+    if _norm_pkg(owner) != _norm_pkg(package):
+        return f"gate receipt {receipt_path} belongs to package {owner!r}, not {package!r}"
+    result = _receipt_asm_result(receipt, asm_file, project_root)
+    checked = {str(item) for item in (result or {}).get("checked_symbols") or []}
+    if symbol not in checked:
+        return f"gate receipt {receipt_path} has no result for entry {symbol} in {asm_file or '<no asm file>'}"
+    wanted = str(record.get("sha256") or "")
+    if not any(str(item.get("sha256")) == wanted for item in receipt.get("build_records") or []):
+        return (
+            f"gate receipt {receipt_path} was produced for another build: it does not reference build record "
+            f"{record.get('path')} (recorded {wanted[:12]}); rerun go_verify_gate.py pkg with the current build records"
+        )
+    return None
+
+
+def _mapping_asm_path(item: Dict[str, Any], t: Dict[str, Any], project_root: Optional[Path]) -> Optional[Path]:
+    """入口映射对应的汇编文件：优先映射里记下的输出路径。"""
+    key = item.get("target_key") or {}
+    asm = str(key.get("asm_file") or item.get("asm_file") or t.get("arm64_file") or "")
+    if not asm:
+        return None
+    path = Path(asm)
+    return path if path.is_absolute() else (project_root / path if project_root else None)
+
+
+def _mapping_sources(item: Dict[str, Any]) -> set:
+    """一个映射覆盖的源符号：记录里的来源键加上登记时列出的来源。"""
+    return {str(key.get("symbol")) for key in item.get("source_keys") or []} | {
+        str(symbol).lstrip("·") for symbol in item.get("sources") or []
+    }
+
+
+def _is_c2plan9_route(route: str) -> bool:
+    return any(key in (route or "").lower() for key in C2PLAN9_ROUTE_KEYS)
+
+
+def _require_registration_evidence(args: argparse.Namespace) -> None:
+    """c2plan9 路线的完成项登记必须带齐来源、构建记录与同包回执；缺一项就拒绝，不改动状态。"""
+    generated = bool(getattr(args, "c2plan9_generated", False)) or _is_c2plan9_route(args.route)
+    if not (generated and args.status == "done"):
+        return
+    missing = [
+        message for present, message in (
+            (getattr(args, "source_symbol", None), "--source-symbol (the source symbols this entry implements; repeatable)"),
+            (getattr(args, "build_record", None), "--build-record (written by c2plan9.py --batch ... --build-record)"),
+            (getattr(args, "gate_receipt", None), "--gate-receipt (the go_verify_gate.py pkg receipt that verified this entry)"),
+        ) if not present
+    ]
+    if missing:
+        raise ValueError(f"entry {args.symbol}: a c2plan9-generated entry is registered with " + "; ".join(missing))
+
+
+def _record_symbol_mapping(
+    t: Dict[str, Any],
+    args: argparse.Namespace,
+    record_info: Optional[Dict[str, Any]],
+    sources: List[str],
+) -> None:
+    """把一个入口写进本文件的映射：来源只记本文件列出的子集，合并历史后安全边界必须一致。
+
+    c2plan9 路线带构建记录时保存记录、回执的摘要与记录里的来源键；其他路线可以只按来源登记。
+    """
+    if not sources:
+        return
+    mapping = t.setdefault("symbol_map", {})
+    previous = mapping.get(args.symbol) or {}
+    merged = sorted(set(previous.get("sources") or []) | set(sources))
+    boundaries = {_safety_boundary(symbol) for symbol in merged}
+    if len(boundaries) > 1:
+        raise ValueError(f"source symbols with different safety boundaries must not share one entry: {merged}")
+    item: Dict[str, Any] = {
+        **previous,
+        "target": args.symbol,
+        "route": args.route,
+        "sources": merged,
+        "status": args.status,
+        "target_key": {"package": args.pkg, "asm_file": str(args.asm_file), "symbol": args.symbol},
+        "updated_at": now_iso(),
+    }
+    if record_info is not None:
+        variant = str(next((key.get("variant") for key in record_info.get("source_keys") or [] if key.get("variant")), ""))
+        item.update({
+            "build_record": record_info["path"],
+            "build_record_sha256": record_info["sha256"],
+            "plan_digest": record_info["plan_digest"],
+            "materialize_record": record_info.get("materialize_record"),
+            "batch_manifest": record_info.get("batch_manifest"),
+            "gate_receipt": str(args.gate_receipt) if args.gate_receipt else previous.get("gate_receipt"),
+            "gate_receipt_sha256": _sha256_cached(args.gate_receipt) if args.gate_receipt else previous.get("gate_receipt_sha256"),
+            "source_keys": record_info.get("source_keys") or [],
+            "assets_used": record_info.get("assets_used") or [],
+        })
+        item["target_key"]["variant"] = variant
+    mapping[args.symbol] = item
+
+
+def _refresh_target_status(t: Dict[str, Any], project_root: Optional[Path] = None) -> None:
+    """按符号映射刷新文件级状态：只有仍有效的入口映射所覆盖的源符号才计入完成。
+
+    带构建记录的映射要通过记录链核验；同路径被覆盖、少入口或依赖变化的记录不计入。
+    """
     mapping = t.get("symbol_map") or {}
     if not mapping or t.get("status") in ("na", "pending"):
         return
-    covered = {
-        str(symbol).lstrip("·")
-        for item in mapping.values() if item.get("status") == "done"
-        for symbol in item.get("sources") or []
-    }
+    covered: set = set()
+    for symbol, item in mapping.items():
+        if item.get("status") != "done":
+            continue
+        if item.get("build_record"):
+            _, problems = _generation_record_link(
+                Path(str(item["build_record"])), _mapping_asm_path(item, t, project_root), symbol
+            )
+            if problems:
+                continue
+        covered |= _mapping_sources(item)
     remaining = [symbol for symbol in t.get("symbols") or [] if str(symbol).lstrip("·") not in covered]
     if remaining:
         t["status"] = "in_progress"
@@ -430,6 +680,21 @@ def _require_delivery_artifacts(work_dir: Path) -> None:
         )
 
 
+def _state_project_root(doc: Dict[str, Any]) -> Optional[Path]:
+    """状态文件对应的工作副本；映射核验用它解析相对的汇编路径。
+
+    工作副本按基线记录或 `$WORK_DIR/source` 定位。两处都没有时退回状态里记录的源码根：汇编不在那里，
+    核验会按“找不到生成汇编”报告，而不是悄悄通过。
+    """
+    work_dir = str(doc.get("work_dir") or "")
+    if work_dir and Path(work_dir).is_dir():
+        root = default_project_root(Path(work_dir))
+        if root.is_dir():
+            return root
+    source_root = str(doc.get("source_root") or "")
+    return Path(source_root) if source_root and Path(source_root).is_dir() else None
+
+
 def cmd_phase(args: argparse.Namespace) -> int:
     """记录指定阶段的 start/end/abort 时间戳；阶段 6 结束前强制校验交付物与门禁状态。"""
     doc = load_state(args.work_dir)
@@ -438,7 +703,7 @@ def cmd_phase(args: argparse.Namespace) -> int:
         raise ValueError(f"Unknown phase id {ph_id!r}; expected one of {', '.join(PHASE_IDS)}")
     if ph_id == DELIVERY_PHASE and args.event == "end":
         _require_delivery_artifacts(args.work_dir)
-        _require_csrc_manifest(args.work_dir, doc.get("required_targets") or [])
+        _require_csrc_manifest(args.work_dir, doc.get("required_targets") or [], _state_project_root(doc))
         bypass = doc.get("partial_bypass") or {}
         if bypass:
             used = ", ".join(f"{action}@{at}" for action, at in sorted(bypass.items()))
@@ -662,6 +927,14 @@ def _rebuild_required_targets(
             route = "na"
             selected_isa = "na"
             exempt_reason = "x86-only hardware probe (CPUID/XGETBV); ARM64 uses build tags / HWCAP" + evidence_suffix
+        # 续跑保留仍有效的关联和证据：来源已不在文件里的映射丢掉，其余按记录链重新判定完成状态。
+        kept = {
+            symbol: item for symbol, item in (prev.get("symbol_map") or {}).items()
+            if _mapping_sources(item) & {str(x).lstrip("·") for x in f.get("text_symbols") or []}
+        }
+        if prev.get("symbol_map") and not kept and status != "na":
+            # 文件里的符号全换了：旧映射一条都不剩，整个文件回到待处理。
+            status = "pending"
 
         targets.append({
             "id": rel,
@@ -695,6 +968,11 @@ def _rebuild_required_targets(
             "exempt_reason": exempt_reason,
             "note": prev.get("note", ""),
         })
+        for key in ("symbol_map", "pkg_receipt", "pkg_source_digest", "pkg_gate_elapsed_s", "abba", "fix_note"):
+            if prev.get(key):
+                targets[-1][key] = prev[key] if key != "symbol_map" else kept
+        if kept:
+            _refresh_target_status(targets[-1], _state_project_root(doc))
     return targets
 
 
@@ -1061,37 +1339,12 @@ def _read_abba_receipts(values: Optional[List[str]]) -> Dict[str, Dict[str, Any]
 
 def _apply_pkg_gate_receipt(t: Dict[str, Any], args: argparse.Namespace) -> None:
     """校验并合并单包门禁回执中的 ABI0、双标签、生成器标记与源码摘要。"""
-    if not args.gate_receipt.is_file():
-        raise ValueError(f"--gate-receipt 不存在：{args.gate_receipt}")
-    receipt = json.loads(args.gate_receipt.read_text(encoding="utf-8"))
-    if receipt.get("dry_run"):
-        raise ValueError(f"pkg gate receipt 是 dry-run 计划，不是实测证据：{args.gate_receipt}")
-    if not receipt.get("passed"):
-        raise ValueError(f"pkg gate receipt reported failure: {args.gate_receipt}")
+    receipt = _load_passed_receipt(args.gate_receipt)
     src_rec = receipt
-    asm_results = receipt.get("asm_results")
-    if isinstance(asm_results, dict) and asm_results:
-        cand_raw = str(args.asm_file or t.get("arm64_file") or "").strip()
-        norm_map = {
-            Path(str(k)).as_posix().lstrip("./"): v
-            for k, v in asm_results.items()
-            if isinstance(v, dict)
-        }
-        if cand_raw:
-            cand_keys = [cand_raw, Path(cand_raw).as_posix().lstrip("./")]
-            if args.project_root and Path(cand_raw).is_absolute():
-                try:
-                    cand_keys.append(Path(cand_raw).resolve().relative_to(args.project_root.resolve()).as_posix())
-                except ValueError:
-                    pass
-            matched_rec = next((norm_map[ck] for ck in cand_keys if ck in norm_map), None)
-            if matched_rec is None:
-                bname = Path(cand_raw).name
-                bname_matches = [v for k, v in norm_map.items() if Path(k).name == bname]
-                if len(bname_matches) == 1:
-                    matched_rec = bname_matches[0]
-            if matched_rec is not None:
-                src_rec = matched_rec
+    cand_raw = str(args.asm_file or t.get("arm64_file") or "").strip()
+    matched_rec = _receipt_asm_result(receipt, cand_raw, args.project_root) if cand_raw else None
+    if matched_rec is not None:
+        src_rec = matched_rec
     t["abi0_verified"] = bool(t.get("abi0_verified") or src_rec.get("abi0_verified"))
     t["dual_tags_ok"] = bool(t.get("dual_tags_ok") or src_rec.get("dual_tags_ok"))
     t["c2plan9_generated"] = bool(t.get("c2plan9_generated") or src_rec.get("c2plan9_generated"))
@@ -1124,21 +1377,35 @@ def _sync_entry_ledger(
             )
 
     targets: List[Dict[str, Any]] = doc.get("required_targets", [])
-    # 显式目标或包/符号提示命中一个目标时照旧；按源符号登记时，列出该源符号的每个目标文件都要更新。
+    want_pkg = _norm_pkg(args.pkg)
+    # 显式目标或包/符号提示命中一个目标时照旧；按源符号登记时，只更新本包里列出该源符号的目标文件。
     idx = _match_target_idx(targets, args.target_id or "", pkg_hint=args.pkg, sym_hint=args.symbol)
+    if idx is not None and str(targets[idx].get("package") or "") and _norm_pkg(targets[idx]["package"]) != want_pkg:
+        raise ValueError(
+            f"--target-id {args.target_id!r} is {targets[idx]['package']!r}, but the entry is registered in {args.pkg!r}"
+        )
     indexes = [idx] if idx is not None else []
     sources = {str(symbol).lstrip("·") for symbol in (getattr(args, "source_symbol", None) or [])}
+    record_info: Optional[Dict[str, Any]] = None
     if sources:
+        record_info = _verify_registration(args, sources, targets)
         by_source = [
             position for position, target in enumerate(targets)
-            if sources & {str(symbol).lstrip("·") for symbol in target.get("symbols") or []}
+            if _norm_pkg(target.get("package")) == want_pkg
+            and sources & {str(symbol).lstrip("·") for symbol in target.get("symbols") or []}
         ]
         indexes = sorted(set(indexes) | set(by_source))
+        if not indexes:
+            raise ValueError(
+                f"no target in package {args.pkg!r} lists source symbols {sorted(sources)}; check --pkg or pass --target-id"
+            )
     if not indexes:
         return
     for position in indexes:
         t = targets[position]
-        _apply_target_updates(t, args, skill_builtin, metrics, abba_for_target, new_note, replace_note)
+        # 跨文件一次登记按文件分组：每个目标只写本文件列出的源符号，入口汇总再取并集。
+        own = sorted(sources & {str(symbol).lstrip("·") for symbol in t.get("symbols") or []}) if sources else []
+        _apply_target_updates(t, args, skill_builtin, metrics, abba_for_target, new_note, replace_note, record_info, own)
         if args.status == "done":
             prov_failures: List[str] = []
             _check_target_provenance(t, doc, prov_failures, [])
@@ -1153,10 +1420,66 @@ def _sync_entry_ledger(
         ):
             if key in t:
                 rec[key] = t[key]
-        mapping = (t.get("symbol_map") or {}).get(args.symbol)
-        if mapping:
-            rec["source_symbols"] = mapping["sources"]
-            rec["build_record"] = mapping["build_record"]
+        merged: List[str] = []
+        records: List[str] = []
+        for target in targets:
+            if _norm_pkg(target.get("package")) != want_pkg:
+                continue
+            mapping = (target.get("symbol_map") or {}).get(args.symbol)
+            if mapping:
+                merged = sorted(set(merged) | set(mapping.get("sources") or []))
+                records = sorted(set(records) | {str(mapping.get("build_record") or "")} - {""})
+        if merged:
+            rec["source_symbols"] = merged
+            rec["build_records"] = records
+            rec["build_record"] = records[0] if len(records) == 1 else ""
+
+
+def _verify_registration(
+    args: argparse.Namespace, sources: set, targets: List[Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    """按来源登记前核对证据：来源须在记录允许的映射内，记录链与当前文件一致，回执能证明这个入口。
+
+    c2plan9 路线必须带构建记录；其他路线只按来源登记时返回 None。
+    """
+    if not getattr(args, "build_record", None):
+        if getattr(args, "c2plan9_generated", False) or _is_c2plan9_route(args.route):
+            raise ValueError(
+                f"entry {args.symbol}: --source-symbol registration needs --build-record "
+                "(regenerate the *_arm64.s with c2plan9.py --batch ... --build-record)"
+            )
+        return None
+    if not args.asm_file:
+        raise ValueError("symbol mapping needs the generated *_arm64.s: pass --asm-file")
+    asm_path = Path(args.asm_file)
+    if not asm_path.is_absolute() and args.project_root:
+        asm_path = Path(args.project_root) / asm_path
+    record_info, problems = _generation_record_link(Path(args.build_record), asm_path, args.symbol)
+    if problems:
+        raise ValueError(f"entry {args.symbol}: the generation record does not match the current files:\n- " + "\n- ".join(problems))
+    allowed = {str(key.get("symbol")) for key in record_info.get("source_keys") or []}
+    outside = sorted(sources - allowed)
+    if outside:
+        raise ValueError(
+            f"entry {args.symbol}: --source-symbol {outside} is not among the sources recorded for this entry "
+            f"({sorted(allowed)}); add them to the plan and regenerate, or drop them from the registration"
+        )
+    # 来源键带源文件：记录里的来源所在目录必须与要写入的目标文件一致，防止把别的包的记录登记过来。
+    folders = {Path(str(key.get("file") or "")).parent.as_posix() for key in record_info["source_keys"] if key.get("file")}
+    for target in targets:
+        if _norm_pkg(target.get("package")) != _norm_pkg(args.pkg) or not folders:
+            continue
+        if sources & {str(x).lstrip("·") for x in target.get("symbols") or []} \
+                and folders != {Path(str(target.get("id") or "")).parent.as_posix()}:
+            raise ValueError(
+                f"entry {args.symbol}: its recorded sources are in {sorted(folders)}, not the directory of target "
+                f"{target.get('id')}; register it with the package of the plan"
+            )
+    if args.gate_receipt:
+        reason = _receipt_problem(Path(args.gate_receipt), args.symbol, args.pkg, str(args.asm_file), record_info, args.project_root)
+        if reason:
+            raise ValueError(f"entry {args.symbol}: {reason}")
+    return record_info
 
 
 def _apply_target_updates(
@@ -1167,8 +1490,10 @@ def _apply_target_updates(
     abba_for_target: Dict[str, Dict[str, Any]],
     new_note: str,
     replace_note: bool,
+    record_info: Optional[Dict[str, Any]] = None,
+    sources: Optional[List[str]] = None,
 ) -> None:
-    """将入口更新写入单个 required_targets 条目：状态、汇编检验、回执与标记。"""
+    """将入口更新写入单个 required_targets 条目：状态、汇编检验、回执、标记与入口映射。"""
     t_status = args.target_status
     if t.get("kernel_kind") != "hw-probe":
         if (
@@ -1246,12 +1571,15 @@ def _apply_target_updates(
         asm_path = Path(t["arm64_file"])
         if not asm_path.is_absolute() and args.project_root:
             asm_path = args.project_root / asm_path
-    _record_symbol_mapping(t, args, asm_path)
-    _refresh_target_status(t)
+    _record_symbol_mapping(t, args, record_info, sources or [])
+    _refresh_target_status(t, args.project_root)
 
 
 def cmd_entry(args: argparse.Namespace) -> int:
     """登记单条 Plan 9 入口迁移与性能证据，并同步更新 required_targets 台账。"""
+    if args.gate_receipt:
+        _load_passed_receipt(args.gate_receipt)
+    _require_registration_evidence(args)
     doc = load_state(args.work_dir)
     metrics = json.loads(args.metrics_json) if args.metrics_json else {}
     new_note = args.note or ""
@@ -1393,47 +1721,53 @@ def _check_target_freshness(t: Dict[str, Any], proj: Path, failures: List[str], 
 def _check_generation_records(
     t: Dict[str, Any], proj: Path, failures: List[str], warnings: List[str]
 ) -> None:
-    """核对入口映射的生成记录：记录存在、输出与当前汇编一致、计划摘要齐全、C 源未在生成后改动。
+    """核对入口映射的记录链、回执与覆盖。
 
-    旧式登记（没有源符号映射）只给告警，提示按源符号重新登记，便于审计资产复用。
+    每个已登记入口的构建记录、物化记录、C、头文件和回执都要与登记时一致；记录被同路径覆盖后
+    不再覆盖的入口、没有任何有效记录的源符号都逐个报失败。旧式登记（c2plan9 完成但没有来源映射）
+    同样是失败：必须补齐后重新登记，不能只告警。
     """
     tid = t.get("id", "<unknown>")
     mapping = t.get("symbol_map") or {}
-    asm = t.get("arm64_file")
-    asm_path: Optional[Path] = None
-    if asm:
-        asm_path = Path(asm) if Path(asm).is_absolute() else proj / asm
+    covered: set = set()
     for symbol, item in sorted(mapping.items()):
         if item.get("status") != "done":
             continue
-        record_path = Path(item.get("build_record") or "")
-        if not record_path.is_file():
-            failures.append(f"Target {tid} entry {symbol}: generation record missing: {record_path}")
+        if not item.get("build_record"):
+            # 其他路线只按来源登记，沿用各自的凭据检查。
+            covered |= _mapping_sources(item)
             continue
-        try:
-            record = json.loads(record_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            failures.append(f"Target {tid} entry {symbol}: generation record unreadable: {exc}")
+        asm_path = _mapping_asm_path(item, t, proj)
+        info, problems = _generation_record_link(Path(str(item["build_record"])), asm_path, symbol)
+        recorded = str(item.get("build_record_sha256") or "")
+        if info.get("sha256") and recorded and info["sha256"] != recorded:
+            problems.insert(0, (
+                f"generation record {item['build_record']} changed after registration "
+                f"(recorded {recorded[:12]}, actual {info['sha256'][:12]}); re-register with --build-record and --gate-receipt"
+            ))
+        if not problems and item.get("gate_receipt"):
+            receipt = Path(str(item["gate_receipt"]))
+            if not receipt.is_file():
+                problems.append(f"gate receipt missing: {receipt}; rerun go_verify_gate.py pkg and re-register")
+            elif _sha256_cached(receipt) != item.get("gate_receipt_sha256"):
+                # 回执被重跑覆盖：当前回执仍须覆盖这个入口和这份构建记录。
+                key = item.get("target_key") or {}
+                reason = _receipt_problem(receipt, symbol, str(key.get("package") or t.get("package") or ""),
+                                          str(key.get("asm_file") or ""), info, proj)
+                if reason:
+                    problems.append(f"gate receipt {receipt} changed after registration and {reason}")
+        if problems:
+            failures.extend(f"Target {tid} entry {symbol}: {problem}" for problem in problems)
             continue
-        if asm_path is not None and asm_path.is_file():
-            recorded = str((record.get("output") or {}).get("sha256") or "")
-            if recorded != _file_sha256(asm_path):
-                failures.append(
-                    f"Target {tid} entry {symbol}: assembly changed after generation record {record_path}; "
-                    "rebuild with --build-record and re-register"
-                )
-        if not (record.get("inputs") or {}).get("plan_digest"):
-            failures.append(f"Target {tid} entry {symbol}: generation record {record_path} lacks plan_digest")
-        for compiled in record.get("compiles") or []:
-            source = Path(str(compiled.get("c_source") or ""))
-            if source.is_file() and compiled.get("c_sha256") != _file_sha256(source):
-                failures.append(
-                    f"Target {tid} entry {symbol}: C source {source} changed after generation; rebuild and re-verify"
-                )
+        covered |= _mapping_sources(item)
+    if mapping:
+        for symbol in t.get("symbols") or []:
+            if str(symbol).lstrip("·") not in covered:
+                failures.append(f"Target {tid}: no valid generation record covers source symbol {str(symbol).lstrip('·')}")
     if not mapping and t.get("c2plan9_generated") and t.get("status") == "migrated":
-        warnings.append(
-            f"Target {tid} was registered without source symbols and a generation record; "
-            "re-register with --source-symbol and --build-record so asset reuse can be audited"
+        failures.append(
+            f"Target {tid} was registered without source symbols and a generation record; re-register each entry with "
+            "--source-symbol, --build-record and --gate-receipt so asset reuse can be audited"
         )
 
 
@@ -1557,20 +1891,28 @@ def _check_csrc_manifest(work_dir: Path, targets: List[Dict[str, Any]], failures
     )
 
 
-def _require_csrc_manifest(work_dir: Path, targets: List[Dict[str, Any]]) -> None:
+def _require_csrc_manifest(work_dir: Path, targets: List[Dict[str, Any]], project_root: Optional[Path] = None) -> None:
     """阶段 6 结束前，c2plan9 目标必须已有非空清单，否则交付补丁无法复现 *_arm64.s。"""
+    for target in targets:
+        for symbol, item in sorted((target.get("symbol_map") or {}).items()):
+            if item.get("status") != "done" or not item.get("build_record"):
+                continue
+            _, problems = _generation_record_link(
+                Path(str(item["build_record"])), _mapping_asm_path(item, target, project_root), symbol
+            )
+            if problems:
+                raise ValueError(f"阶段 6 cannot be closed, entry {symbol} of {target.get('id')}: " + "; ".join(problems))
     if not any(t.get("c2plan9_generated") for t in targets):
         return
     problem = _csrc_manifest_problem(work_dir)
     if problem:
         raise ValueError(f"阶段 6 cannot be closed: {problem}")
-    # 闭合前核对可重建性：清单引用的输入、包含目录与生成记录里的依赖都要在归档里。
-    # 没有导出过 C 源归档的任务不在此列；存在 c2plan9 入口时上面的检查已保证清单存在。
-    manifest_file = work_dir / "reports" / "csrc_manifest.json"
-    if manifest_file.is_file():
-        from migration_workspace import verify_archive
+    # 闭合前核对可重建性：登记记录用到的输入与依赖都要在归档里，并在空目录里实际重编、逐符号比较。
+    # 存在 c2plan9 入口时上面的检查已保证清单存在。
+    if (work_dir / "reports" / "csrc_manifest.json").is_file():
+        from migration_workspace import check_rebuildable
 
-        for item in verify_archive(work_dir / "reports"):
+        for item in check_rebuildable(work_dir / "reports"):
             raise ValueError(f"阶段 6 cannot be closed, the C source archive cannot rebuild the kernels: {item}")
 
 
@@ -2060,6 +2402,8 @@ def _check_targets_abba_and_freshness(
                 f"Actionable amd64 Plan 9 target {tid} must be migrated to arm64 asm "
                 f"(got status={t.get('status')!r}; pure-Go fallback / na is forbidden)"
             )
+        # 记录链与覆盖对未完成的文件同样核对：剩余源符号要能定位到缺哪条有效记录。
+        _check_generation_records(t, proj, failures, warnings)
         if t.get("status") != "migrated":
             continue
         insp: Optional[Dict[str, bool]] = None
@@ -2079,7 +2423,6 @@ def _check_targets_abba_and_freshness(
         if not has_dual:
             failures.append(f"Target {tid} missing Go 1.16+ dual build tags (`//go:build` + `// +build`)")
         _check_target_provenance(t, doc, failures, warnings)
-        _check_generation_records(t, proj, failures, warnings)
         _check_target_freshness(t, proj, failures, warnings)
         if t.get("kernel_kind") != "hw-probe" and doc.get("track") in ("perf-kernel", "generator"):
             t_eval = t
@@ -3134,13 +3477,13 @@ def _add_execution_subparsers(sub: Any) -> None:
     p_ent.add_argument("--gate-receipt", type=Path, help="Receipt JSON from go_verify_gate.py pkg")
     p_ent.add_argument(
         "--source-symbol", action="append", default=[], metavar="SYMBOL",
-        help="Source assembly symbol implemented by this entry (repeatable); every symbol of the target file must be "
-             "claimed by a done entry before the file counts as migrated",
+        help="Source assembly symbol implemented by this entry (repeatable); must be among the sources recorded for the "
+             "entry, and every symbol of the target file needs a valid mapping before the file counts as migrated",
     )
     p_ent.add_argument(
         "--build-record", type=Path,
-        help="Generation record written by c2plan9.py --build-record; required with --source-symbol and checked "
-             "against the current *_arm64.s",
+        help="Generation record written by c2plan9.py --batch ... --build-record; required for c2plan9 entries and "
+             "checked against the materialize record, batch manifest and current files",
     )
     p_ent.add_argument("--replace-note", action="store_true", help="Overwrite existing note instead of merging")
     p_ent.add_argument("--exempt-reason")

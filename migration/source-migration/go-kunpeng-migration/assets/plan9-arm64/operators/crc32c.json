@@ -60,8 +60,16 @@
     "atoms/primitives/hash_ops.h"
   ],
   "applicability": {
+    "operations": [
+      "crc32c-update"
+    ],
     "conflict_operations": [
       "hash-table-index"
-    ]
+    ],
+    "requires_facts": {
+      "seed": "inverted",
+      "final": "inverted",
+      "returned": true
+    }
   }
 }

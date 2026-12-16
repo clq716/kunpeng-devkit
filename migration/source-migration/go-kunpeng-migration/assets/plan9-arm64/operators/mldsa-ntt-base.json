@@ -17,7 +17,7 @@
     "constant_time": true,
     "result": "forward-in-montgomery-domain-inverse-scaled-by-invdegree-montgomery"
   },
-  "go_sig": "func internalNTT(f *ringElement); func internalInverseNTT(f *nttElement)",
+  "go_sig": "func internalNTT(f []int32, zetas []int32)",
   "match_rules": {
     "name_tokens": [
       "internalnttbase",

@@ -3,14 +3,15 @@
 
 计划把每个 ARM64 入口对应到若干源汇编函数的区域，并写明每个区域的实现来源：库内核、骨架、
 原语、项目参考或局部自写。模型只负责选择与适配；脚本核对区域引用、证据指令、签名、ISA 条件、
-被绕过的已适用资产是否有依据、自写区域是否列明读写范围与独立检查，再把连接结果写成
-`c2plan9.py --batch` 的输入清单。
+每个可观察写点的归属、被绕过的已适用资产是否有依据，再把连接结果写成 `c2plan9.py --batch`
+的输入清单。原语调用由脚本按计划里的绑定注入，骨架与原语在 C 源里的实际引用按 Clang AST 核对。
 
 子命令：
-  validate     读取摘要、CPG、计划与资产契约，输出逐区域判断、冲突和待补信息
+  validate     读取摘要、CPG、计划与资产契约，输出逐区域判断、覆盖明细、冲突和待补信息
   materialize  从已校验的计划生成批次清单，并用 Clang AST 核对绑定资产在 C 源中的实际使用
-  usage        判断若干符号在一份 C 源里是未引用、只包含、调用后丢弃还是结果被消费
+  usage        诊断：列出若干符号在一份 C 源里的定义、调用与结果去向
 
+计划 schema_version 1 只供续跑读取，新的受控生成使用 2。
 失败时返回非零退出码，按入口与区域列出预期、实测或缺失项及证据位置。
 纯标准库 + 同目录共享模块，Python 3.9+。
 """
@@ -18,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import json
 import os
@@ -25,7 +27,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -40,7 +42,7 @@ from asset_registry import (  # noqa: E402
     primitive_applicability,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SOURCES = ("kernel", "skeleton", "primitive", "project-reference", "self-written")
 LIBRARY_SOURCES = ("kernel", "skeleton", "primitive")
 IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
@@ -49,7 +51,13 @@ FEATURE_TOKENS = {
     "crc": "crc", "pmull": "crypto", "simd": "simd", "sve": "sve", "dotprod": "dotprod", "aes": "aes",
     "sha2": "sha2", "sha3": "sha3", "sm4": "sm4", "bf16": "bf16", "i8mm": "i8mm", "fp16": "fp16",
 }
+# 原语档位名所依赖的 -march 关键字。
+TIER_FEATURES = {"neon": "simd", "sve": "sve", "hw_crc32": "crc", "crypto": "crypto", "dotprod": "dotprod"}
 ASSET_SUFFIXES = (".json", ".h", ".c")
+# 适配 C 里的受控调用标记：脚本按计划中同 ID 的原语区域生成带类型的调用。
+MARKER = re.compile(r"^([ \t]*)/\*[ \t]*@kp-call[ \t]+([A-Za-z0-9_.-]+)[ \t]*\*/[ \t]*\r?\n", re.M)
+# 整个函数的区域与其余直线代码的区域。
+FUNCTION_REGION, BODY_REGION = "function", "body"
 
 
 class PlanError(ValueError):
@@ -83,8 +91,29 @@ def registry_digest(base: Optional[Path] = None) -> str:
     return hasher.hexdigest()
 
 
-def _instruction_ids(function: Dict[str, Any]) -> Set[str]:
+def digest_of(value: Any) -> str:
+    """对规范化 JSON 取摘要，用于计划与生成记录之间的失效判断。"""
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _march_features(march: str) -> Set[str]:
+    return {feature for feature, token in FEATURE_TOKENS.items() if re.search(rf"(^|\+){token}($|\+)", march.lower())}
+
+
+def _target_features(provided: Set[str]) -> Set[str]:
+    """把资产写的特性名（crc32、pmull、__ARM_FEATURE_CRYPTO 等）归一到 `-march` 里的关键字。"""
+
+    def token(name: str) -> Optional[str]:
+        lowered = name.lower().removeprefix("__arm_feature_")
+        return next((item for key, item in FEATURE_TOKENS.items() if lowered.startswith(key)), None)
+
+    return {item for item in (token(name) for name in provided) if item}
+
+
+def _instruction_ids(function: Optional[Dict[str, Any]]) -> Set[str]:
     """返回函数内全部指令的短 ID（`块/序号`），用于核对计划引用的证据位置。"""
+    if not function:
+        return set()
     prefix = function["id"] + "/"
     return {
         ins["id"][len(prefix):]
@@ -93,383 +122,33 @@ def _instruction_ids(function: Dict[str, Any]) -> Set[str]:
     }
 
 
-def _slice_instructions(row: Dict[str, Any], operation: str) -> Set[str]:
-    return {
-        ident for fact in row["operations"] if fact["operation"] == operation
-        for piece in fact.get("slices", []) for ident in piece["instructions"]
-    }
+def _site(row: Dict[str, Any], site_id: str) -> Optional[Dict[str, Any]]:
+    return next((fact for fact in row["operations"] if fact.get("site_id") == site_id), None)
 
 
-def _march_features(march: str) -> Set[str]:
-    return {feature for feature, token in FEATURE_TOKENS.items() if re.search(rf"(^|\+){token}($|\+)", march.lower())}
+def _sites_of(row: Dict[str, Any], operation: str) -> List[Dict[str, Any]]:
+    return [fact for fact in row["operations"] if fact["operation"] == operation]
 
 
-def _fact_keys(facts: List[Dict[str, Any]]) -> Set[str]:
-    return {str(fact.get("operation")) for fact in facts}
+
+def _resolve_slice(row: Dict[str, Any], region_id: str, site_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """把 `slice-<站点 ID>` 或 `slice-<操作>` 解析到一个站点；一个操作有多个站点时必须给 site_id。"""
+    wanted = site_id or region_id[len("slice-"):]
+    found = _site(row, wanted)
+    if found:
+        return found
+    candidates = _sites_of(row, wanted)
+    return candidates[0] if len(candidates) == 1 else None
 
 
-class _Validator:
-    """逐入口、逐区域核对计划，收集失败项。"""
-
-    def __init__(self, work_dir: Path, plan: Dict[str, Any]):
-        self.work_dir = work_dir
-        self.plan = plan
-        self.failures: List[Dict[str, Any]] = []
-        self.reports: List[Dict[str, Any]] = []
-
-    def fail(self, entry: str, region: str, source: str, expected: str, actual: Any, evidence: Any = None) -> None:
-        self.failures.append({
-            "entry": entry, "region": region, "source": source, "expected": expected,
-            "actual": actual, "evidence": evidence,
-        })
-
-    def check_plan_shape(self) -> None:
-        plan = self.plan
-        if plan.get("schema_version") != SCHEMA_VERSION:
-            raise PlanError(f"plan schema_version must be {SCHEMA_VERSION}")
-        for key in ("package", "briefs", "cpg", "entries"):
-            if not plan.get(key):
-                raise PlanError(f"plan is missing `{key}`")
-        for key in ("briefs", "cpg"):
-            if not (self.work_dir / plan[key]).is_file():
-                raise PlanError(f"plan {key} not found under the work dir: {plan[key]}")
-        package = Path(plan["package"])
-        if package.is_absolute() or ".." in package.parts:
-            raise PlanError(f"package must be a project-relative directory: {plan['package']}")
-        if not isinstance(plan["entries"], list):
-            raise PlanError("plan entries must be a list")
-
-    def run(self) -> Dict[str, Any]:
-        self.check_plan_shape()
-        briefs_path = self.work_dir / self.plan["briefs"]
-        cpg_path = self.work_dir / self.plan["cpg"]
-        briefs = _read_json(briefs_path)
-        cpg = _read_json(cpg_path)
-        rows = {row["function_id"]: row for row in briefs.get("briefs") or []}
-        functions = {fn["id"]: fn for fn in cpg.get("functions") or []}
-        registry = load_registry()
-        self.registry = registry
-        for entry in self.plan["entries"]:
-            self.check_entry(entry, rows, functions)
-
-        # 每个需要迁移的源函数都要有入口认领；被归为冗余 x86 档位的变体除外。
-        claimed = {source for entry in self.plan["entries"] for source in entry.get("sources") or []}
-        for function_id, row in rows.items():
-            if row.get("variant_role") == "redundant-x86-tier":
-                continue
-            if function_id not in claimed:
-                self.fail("-", "-", row["symbol"], "an entry claims the source symbol", "no entry lists it as a source")
-        inputs = {
-            "briefs_sha256": _sha256(briefs_path), "cpg_sha256": _sha256(cpg_path), "registry_sha256": registry_digest(),
-        }
-        return {
-            "schema_version": SCHEMA_VERSION,
-            "passed": not self.failures,
-            "package": self.plan["package"],
-            "plan_digest": digest_of({"plan": self.plan, "inputs": inputs}),
-            "inputs": inputs,
-            "entries": self.reports,
-            "failures": self.failures,
-        }
-
-    def check_entry(self, entry: Dict[str, Any], rows: Dict[str, Dict[str, Any]], functions: Dict[str, Dict[str, Any]]) -> None:
-        target = entry.get("target") or {}
-        name = str(target.get("symbol") or entry.get("c_func") or "<entry>")
-        if not IDENTIFIER.fullmatch(str(target.get("symbol") or "")):
-            self.fail(name, "-", "target", "a valid Go symbol name", target.get("symbol"))
-            return
-        asm_file = str(target.get("asm_file") or "")
-        package = self.plan["package"]
-        # 目标文件必须落在计划声明的包里，避免把入口写进别的包。
-        if not asm_file or Path(asm_file).parent.as_posix() != package:
-            self.fail(name, "-", "target", f"asm_file directly under {package}", asm_file)
-        target_sig = str(target.get("go_sig") or "")
-        if parse_go_signature(target_sig) is None:
-            self.fail(name, "-", "target", "go_sig is a single Go signature", target_sig[:80])
-        sources = [str(source) for source in entry.get("sources") or []]
-        if not sources:
-            self.fail(name, "-", "sources", "at least one source function", "none")
-        # 入口直接替换源函数时签名必须一致；经由 Go 包装层适配时，包装层必须在计划里声明。
-        wrapper = entry.get("wrapper") or {}
-        adapted = bool(wrapper.get("file") and wrapper.get("function"))
-        for source in sources:
-            row = rows.get(source)
-            if row is None:
-                self.fail(name, "-", "sources", "a function_id from the briefs", source)
-                continue
-            signature = compare_go_signatures((row.get("go_host") or {}).get("signature"), target_sig)
-            if signature["verdict"] != "compatible" and not adapted:
-                self.fail(
-                    name, "-", source, "target go_sig compatible with the source signature, or a declared wrapper",
-                    signature["detail"], row["go_host"].get("signature"),
-                )
-        self.reports.append({"entry": name, "sources": sources, "wrapper": wrapper, "regions": []})
-        for region in entry.get("regions") or []:
-            self.check_region(name, entry, region, sources, rows, functions)
-
-    def check_region(
-        self, name: str, entry: Dict[str, Any], region: Dict[str, Any], sources: List[str],
-        rows: Dict[str, Dict[str, Any]], functions: Dict[str, Dict[str, Any]],
-    ) -> None:
-        region_id = str(region.get("region") or "")
-        source_kind = str(region.get("source") or "")
-        label = region_id or "<region>"
-        if source_kind not in SOURCES:
-            self.fail(name, label, "source", f"one of {', '.join(SOURCES)}", source_kind)
-            return
-        applied = [str(item) for item in (region.get("functions") or sources)]
-        march = str((entry.get("target") or {}).get("march") or "")
-        features = _march_features(march)
-        asset = str(region.get("asset") or "")
-        operation = str(region.get("operation") or "")
-        for source in applied:
-            row = rows.get(source)
-            if row is None:
-                continue
-            known = {item["id"] for item in row["regions"]} | {f"slice-{key}" for key in _fact_keys(row["operations"])}
-            if region_id not in known:
-                self.fail(name, label, source, "a region or slice id from the brief", region_id, sorted(known)[:12])
-                continue
-            instructions = _instruction_ids(functions[source])
-            evidence = [str(item) for item in (region.get("evidence") or [])]
-            missing = [item for item in evidence if item not in instructions]
-            if not evidence:
-                self.fail(name, label, source, "at least one evidence instruction", "none")
-            elif missing:
-                self.fail(name, label, source, "evidence instructions that exist in the function", missing)
-            summary = next(item for item in self.reports if item["entry"] == name)
-            verdict = {"region": region_id, "source": source, "kind": source_kind, "asset": asset, "applicability": "ok", "notes": []}
-            if source_kind in LIBRARY_SOURCES:
-                self.check_library_binding(name, label, source, row, region, operation, evidence, features, verdict)
-            else:
-                self.check_own_code(name, label, source, row, region, operation, verdict, functions.get(source))
-            summary["regions"].append(verdict)
-
-    def _region_record(self, row: Dict[str, Any], region_id: str) -> Optional[Dict[str, Any]]:
-        return next((item for item in row["regions"] if item["id"] == region_id), None)
-
-    def check_library_binding(
-        self, name: str, label: str, source: str, row: Dict[str, Any], region: Dict[str, Any], operation: str,
-        evidence: List[str], features: Set[str], verdict: Dict[str, Any],
-    ) -> None:
-        asset = str(region.get("asset") or "")
-        kind = region["source"]
-        if not asset:
-            self.fail(name, label, source, "an asset id", "none")
-            return
-        if kind == "primitive":
-            header, _, function = asset.partition(".")
-            facts = row["operations"]
-            outcome = primitive_applicability(header, function, facts, self.registry)
-            verdict["notes"] = outcome["conflicts"] + outcome["unchecked"]
-            if outcome["applicability"] == "incompatible":
-                self.fail(name, label, source, "a primitive compatible with the extracted operation", outcome["conflicts"], evidence[:4])
-            elif outcome["applicability"] != "partial":
-                self.fail(name, label, source, "operation evidence for the primitive", outcome["unchecked"], evidence[:4])
-            self.check_evidence_in_fact(name, label, source, row, operation or None, evidence)
-            self.check_result_usage(name, label, region)
-            return
-        candidate = next((item for item in row["candidates"] if item["id"] == asset), None)
-        wanted = "full" if kind == "kernel" else ("partial", "full")
-        if candidate is None:
-            self.fail(name, label, source, f"a {kind} recalled for the function", asset)
-            return
-        if candidate["applicability"] not in wanted:
-            self.fail(
-                name, label, source, f"a {kind} whose applicability is {wanted}", candidate["applicability"],
-                candidate.get("conflicts") or candidate.get("unchecked"),
-            )
-        if kind == "skeleton":
-            # 骨架头文件里被 #if !defined 守卫的 ARM 特性必须由目标的 -march 提供。
-            header = _skeleton_header(self.registry, asset)
-            guarded = re.findall(r"!\s*defined\s*\(\s*__ARM_FEATURE_([A-Z0-9_]+)\s*\)", header.read_text(encoding="utf-8", errors="ignore")) if header else []
-            lacking = sorted(_target_features(set(guarded)) - features)
-            if lacking:
-                self.fail(name, label, source, "march providing the skeleton header features", lacking, guarded)
-
-    def check_evidence_in_fact(self, name: str, label: str, source: str, row: Dict[str, Any], operation: Optional[str], evidence: List[str]) -> None:
-        """引用的证据必须落在所声称操作的数据流切片里。"""
-        if not operation:
-            return
-        facts = [fact for fact in row["operations"] if fact["operation"] == operation]
-        if not facts:
-            self.fail(name, label, source, f"an operation extracted from the function: {operation}", sorted(_fact_keys(row["operations"])))
-            return
-        cited = set(evidence)
-        covered = cited & (_slice_instructions(row, operation) | {item for fact in facts for item in fact.get("evidence", [])})
-        if not covered:
-            self.fail(
-                name, label, source, f"evidence inside the {operation} data-flow slice", sorted(cited),
-                sorted(_slice_instructions(row, operation))[:8],
-            )
-
-    def check_result_usage(self, name: str, label: str, region: Dict[str, Any]) -> None:
-        for key in ("result", "consumer"):
-            if not str(region.get(key) or "").strip():
-                self.fail(name, label, "bindings", f"`{key}` naming where the bound asset's result goes", "missing")
-
-    def check_own_code(
-        self, name: str, label: str, source: str, row: Dict[str, Any], region: Dict[str, Any], operation: str,
-        verdict: Dict[str, Any], function: Optional[Dict[str, Any]] = None,
-    ) -> None:
-        """项目参考或局部自写：读写范围、理由、独立检查与循环携带值必须列明，绕过已适用资产要有依据。"""
-        kind = region["source"]
-        for key in ("reason", "reads", "writes", "checks"):
-            value = region.get(key)
-            if not value or not isinstance(value, (list, str)):
-                self.fail(name, label, source, f"`{key}` listed for {kind} code", value)
-        record = self._region_record(row, str(region.get("region") or ""))
-        if record:
-            if record["loop_carried"] and not region.get("carried"):
-                self.fail(
-                    name, label, source, "`carried` values kept across iterations", "missing",
-                    record["loop_carried"][:8],
-                )
-            if record["state_writes"] and not region.get("writes"):
-                self.fail(name, label, source, "`writes` covering the region's state writes", "missing", record["state_writes"])
-        if record is None and label.startswith("slice-") and not region.get("writes"):
-            facts = [fact for fact in row["operations"] if f"slice-{fact['operation']}" == label]
-            if any(fact.get("write_back") == "store" for fact in facts) and not region.get("writes"):
-                self.fail(name, label, source, "`writes` covering the slice's store", "missing")
-        # 摘要里已有可用的库实现时，自写代码必须说明为什么不能绑定它。
-        applicable = [
-            item for item in row["candidates"]
-            if item["kind"] in ("kernel", "primitive", "skeleton") and item["applicability"] in ("partial", "full")
-            and (not operation or any(str(reason) == f"operation:{operation}" for reason in item.get("recall") or []))
-        ]
-        override = region.get("override") or {}
-        if applicable:
-            cited = [str(item) for item in (override.get("evidence") or [])]
-            unknown = [item for item in cited if item not in _instruction_ids(function)] if function else cited
-            if not (override.get("asset") and str(override.get("basis") or "").strip() and cited) or unknown:
-                self.fail(
-                    name, label, source,
-                    "`override` with asset, basis and existing evidence instructions when not binding an applicable asset",
-                    {"override": override, "unknown_evidence": unknown} if cited else "missing",
-                    [item["id"] for item in applicable],
-                )
-
-
-def digest_of(value: Any) -> str:
-    """对规范化 JSON 取摘要，用于计划与生成记录之间的失效判断。"""
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
-
-
-def validate(work_dir: Path, plan_path: Path) -> Dict[str, Any]:
-    """校验一份计划，返回包含逐区域结论与失败项的结果。"""
-    return _Validator(work_dir, _read_json(plan_path)).run()
-
-
-# ---------------------------------------------------------------------------
-# 资产使用情况：用 Clang AST 判断绑定符号是否真的被消费
-# ---------------------------------------------------------------------------
-
-def asset_usage(
-    c_file: Path, symbols: List[str], clang: str, march: str,
-    include_dirs: List[str] = (), defines: List[str] = (),
-) -> Dict[str, Any]:
-    """判断每个符号在 C 源里的使用方式：not-referenced、included-only、result-discarded 或 consumed。
-
-    调用结果被丢弃、或存入一个再未被读取的变量，都算 result-discarded；只有结果进入表达式、
-    下标、返回值或后续语句的才算 consumed。Clang 无法解析时给出 unknown 与诊断文本。
-    """
-    text = Path(c_file).read_text(encoding="utf-8", errors="replace")
-    usage: Dict[str, Any] = {symbol: {"usage": "not-referenced", "sites": 0, "notes": []} for symbol in symbols}
-    if not symbols:
-        return {"symbols": usage, "diagnostics": ""}
-    import c2plan9
-
-    # 与 c2plan9 一致：内置原语头目录总是可用。
-    primitives = c2plan9._default_primitives_cflag()
-    cflags = ([primitives] if primitives else []) + [f"-I{directory}" for directory in include_dirs] + list(defines)
-    command = c2plan9._build_clang_base_cmd(clang, march, "O3", cflags, allow_local_calls=True) + [
-        "-fsyntax-only", "-Xclang", "-ast-dump=json", str(c_file),
-    ]
-    try:
-        proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600)
-    except (OSError, subprocess.SubprocessError) as exc:
-        for symbol in symbols:
-            usage[symbol]["usage"] = "unknown"
-            usage[symbol]["notes"].append(str(exc))
-        return {"symbols": usage, "diagnostics": str(exc)}
-    if proc.returncode != 0 or not proc.stdout.strip():
-        for symbol in symbols:
-            if re.search(rf"\b{re.escape(symbol)}\b", text):
-                usage[symbol]["usage"] = "unknown"
-            usage[symbol]["notes"].append((proc.stderr or proc.stdout).strip()[-400:])
-        return {"symbols": usage, "diagnostics": (proc.stderr or proc.stdout).strip()[-800:]}
-    tree = json.loads(proc.stdout)
-    parents: Dict[int, Dict[str, Any]] = {}
-    nodes: Dict[int, Dict[str, Any]] = {}
-    references: Dict[str, int] = {}
-
-    def walk(node: Dict[str, Any]) -> None:
-        node_id = node.get("id")
-        if node_id is not None:
-            nodes[node_id] = node
-        for child in node.get("inner") or []:
-            if node_id is not None and child.get("id") is not None:
-                parents[child["id"]] = node
-            if child.get("kind") == "DeclRefExpr":
-                name = (child.get("referencedDecl") or {}).get("name")
-                references[name] = references.get(name, 0) + 1
-            walk(child)
-
-    walk(tree)
-    for node in nodes.values():
-        if node.get("kind") != "CallExpr":
-            continue
-        callee = node.get("inner") or []
-        target = callee[0] if callee else {}
-        while target.get("kind") in ("ImplicitCastExpr", "ParenExpr") and target.get("inner"):
-            target = target["inner"][0]
-        symbol = (target.get("referencedDecl") or {}).get("name")
-        if symbol not in usage:
-            continue
-        usage[symbol]["sites"] += 1
-        if _call_consumed(node, parents, references):
-            usage[symbol]["usage"] = "consumed"
-        elif usage[symbol]["usage"] != "consumed":
-            usage[symbol]["usage"] = "result-discarded"
-    for symbol, item in usage.items():
-        if item["usage"] == "not-referenced" and re.search(rf"\b{re.escape(symbol)}\b", text):
-            item["usage"] = "included-only"
-    return {"symbols": usage, "diagnostics": proc.stderr.strip()[-800:]}
-
-
-def _call_consumed(call: Dict[str, Any], parents: Dict[int, Dict[str, Any]], references: Dict[str, int]) -> bool:
-    """沿父节点判断一次调用的结果是否被使用。"""
-    node = call
-    seen = 0
-    while node["id"] in parents and seen < 8:
-        node = parents[node["id"]]
-        seen += 1
-        kind = node.get("kind")
-        if kind in ("CompoundStmt", "DefaultStmt", "CaseStmt"):
-            return False  # 表达式语句：结果直接丢弃
-        if kind == "VarDecl":
-            name = node.get("name")
-            return references.get(name, 0) > 0  # 存入变量后从未读取等同于丢弃
-        if kind in ("ReturnStmt", "BinaryOperator", "ArraySubscriptExpr", "InitListExpr", "ConditionalOperator",
-                    "CallExpr", "CompoundAssignOperator", "UnaryOperator", "ForStmt", "IfStmt", "WhileStmt", "DoStmt",
-                    "SwitchStmt", "DeclStmt"):
-            return kind != "DeclStmt"
-    return True
-
-
-# ---------------------------------------------------------------------------
-# 物化：生成受控的编译输入
-# ---------------------------------------------------------------------------
-
-def _functions_defined(header_text: str) -> Set[str]:
-    """粗略提取头文件里带函数体的函数名，用于核对骨架是否被调用。"""
-    return set(re.findall(r"(\b[A-Za-z_]\w*)\s*\([^;{}]*\)\s*\{", header_text))
-
-
-def _feature_token(name: str) -> Optional[str]:
-    """把资产写的特性名（crc32、pmull、__ARM_FEATURE_CRYPTO 等）归一到 `-march` 里的关键字。"""
-    lowered = name.lower().removeprefix("__arm_feature_")
-    return next((token for key, token in FEATURE_TOKENS.items() if lowered.startswith(key)), None)
+def _primitive(registry: Dict[str, Any], asset: str) -> Tuple[str, Optional[Dict[str, Any]], Path, Optional[Path]]:
+    """返回 `(函数名, 函数清单项, 原语头目录, 原语头文件)`；资产不存在时后两项为空。"""
+    header, _, function = asset.partition(".")
+    manifest = ((registry.get("atoms") or {}).get("primitives") or {}).get(header)
+    directory = Path(registry["base_dir"]) / "atoms" / "primitives"
+    entry = next((item for item in (manifest or {}).get("functions") or [] if item.get("name") == function), None)
+    path = directory / str((manifest or {}).get("header") or "")
+    return function, entry, directory, path if path.is_file() else None
 
 
 def _kernel_source(registry: Dict[str, Any], kernel: str, tier: Optional[str]) -> Tuple[Optional[Path], Dict[str, Any]]:
@@ -491,51 +170,961 @@ def _skeleton_header(registry: Dict[str, Any], skeleton: str) -> Optional[Path]:
     return Path(registry["base_dir"]) / (meta.get("_dir") or f"optimizations/skeletons/{skeleton}") / meta["header"]
 
 
-def _target_features(provided: Set[str]) -> Set[str]:
-    return {token for token in (_feature_token(name) for name in provided) if token}
+# ---------------------------------------------------------------------------
+# Go 包装层与 C 签名的轻量解析
+# ---------------------------------------------------------------------------
+
+def _matching(text: str, start: int, opening: str, closing: str) -> int:
+    """返回从 `start` 处的左括号到配对右括号的下标，跳过字符串、字符字面量与注释。"""
+    depth, index, size = 0, start, len(text)
+    while index < size:
+        char = text[index]
+        if text.startswith("//", index):
+            index = text.find("\n", index)
+            if index < 0:
+                break
+        elif text.startswith("/*", index):
+            index = text.find("*/", index + 2)
+            if index < 0:
+                break
+            index += 1
+        elif char in "\"'`":
+            quote = char
+            index += 1
+            while index < size and text[index] != quote:
+                index += 2 if quote != "`" and text[index] == "\\" else 1
+        elif char == opening:
+            depth += 1
+        elif char == closing:
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return -1
+
+
+def _go_function(text: str, name: str) -> Optional[Dict[str, Any]]:
+    """在 Go 源码里找到带函数体的 `func name`，返回其参数、结果类型和函数体；无体声明返回 None。"""
+    for match in re.finditer(rf"\bfunc\s+{re.escape(name)}\s*\(", text):
+        close = _matching(text, match.end() - 1, "(", ")")
+        if close < 0:
+            continue
+        body = text.find("{", close)
+        # 参数表之后到函数体之间只能是返回值；出现下一个 func 说明这是无体声明。
+        if body < 0 or re.search(r"\bfunc\b", text[close + 1:body]):
+            continue
+        end = _matching(text, body, "{", "}")
+        if end < 0:
+            continue
+        parsed = parse_go_signature(text[match.start():body].strip())
+        if not parsed:
+            return None
+        return {"params": parsed["params"], "results": parsed["results"], "body": text[body + 1:end],
+                "line": text.count("\n", 0, match.start()) + 1}
+    return None
+
+
+def _argument_counts(body: str, symbol: str) -> List[int]:
+    """返回函数体里每次 `symbol(` 调用的实参个数。"""
+    counts = []
+    for match in re.finditer(rf"(?<![\w.]){re.escape(symbol)}\s*\(", body):
+        close = _matching(body, match.end() - 1, "(", ")")
+        if close < 0:
+            continue
+        inner, depth, commas = body[match.end():close], 0, 0
+        for char in inner:
+            depth += char in "([{"
+            depth -= char in ")]}"
+            commas += char == "," and depth == 0
+        counts.append(commas + 1 if inner.strip() else 0)
+    return counts
+
+
+def _c_signature(signature: Any) -> Optional[Dict[str, Any]]:
+    """解析原语的 C 签名，返回返回类型与按顺序的 `(类型, 形参名)`。"""
+    match = re.fullmatch(r"\s*(?P<ret>.+?)\b(?P<name>[A-Za-z_]\w*)\s*\((?P<args>.*)\)\s*", str(signature or ""))
+    if not match:
+        return None
+    ret = re.sub(r"\b(?:static|inline)\b|__attribute__\s*\(\([^)]*\)\)", " ", match["ret"])
+    params, depth, current = [], 0, ""
+    for char in match["args"]:
+        depth += char in "(["
+        depth -= char in ")]"
+        if char == "," and depth == 0:
+            params.append(current)
+            current = ""
+        else:
+            current += char
+    if current.strip():
+        params.append(current)
+    parsed = []
+    for param in params:
+        pieces = re.findall(r"[A-Za-z_]\w*|\*|\[\s*\d*\s*\]", param)
+        if len(pieces) < 2:
+            return None
+        parsed.append((" ".join(pieces[:-1]), pieces[-1]))
+    return {"return": " ".join(ret.split()), "params": parsed}
+
+
+# ---------------------------------------------------------------------------
+# 按 Clang AST 核对 C 源里对资产的实际引用
+# ---------------------------------------------------------------------------
+
+# 以表达式语句形式出现的调用（结果直接丢弃）可能的直接父节点。
+_STATEMENT_PARENTS = frozenset({"CompoundStmt", "IfStmt", "ForStmt", "WhileStmt", "DoStmt", "SwitchStmt", "CaseStmt", "DefaultStmt", "LabelStmt"})
+# 不改变值流向的中间节点。
+_TRANSPARENT = frozenset({"ImplicitCastExpr", "CStyleCastExpr", "ParenExpr", "ExprWithCleanups", "MaterializeTemporaryExpr", "ConstantExpr"})
+# 调用处于这些节点之下时，是否执行取决于运行时的分支。
+_CONDITIONAL = frozenset({"IfStmt", "ConditionalOperator", "SwitchStmt"})
+_RESULT_LABEL = {
+    "result-discarded": "the call result is discarded as an expression statement",
+    "result-unread": "the result variable is never read",
+    "overwritten-before-read": "the result is overwritten before being read",
+    "unknown": "the use of the result cannot be decided",
+}
+
+
+def _preprocessor_conditions(lines: List[str]) -> Dict[int, List[str]]:
+    """按行列出把它包住的预处理条件，用来识别被宏禁用的调用点。"""
+    stack: List[str] = []
+    inside: Dict[int, List[str]] = {}
+    for number, line in enumerate(lines, start=1):
+        directive = re.match(r"\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)", line)
+        if directive:
+            kind, rest = directive.group(1), directive.group(2).strip()
+            if kind in ("if", "ifdef", "ifndef"):
+                stack.append(f"#{kind} {rest}")
+            elif kind == "elif" and stack:
+                stack[-1] = f"#elif {rest}"
+            elif kind == "else" and stack:
+                stack[-1] = "#else"
+            elif kind == "endif" and stack:
+                stack.pop()
+        inside[number] = list(stack)
+    return inside
+
+
+def _clang_ast_command(clang: str, march: str, include_dirs: List[Path], defines: List[str], c_file: Path) -> List[str]:
+    """与 c2plan9 相同的基准编译参数：内置原语头目录总是可用，再接有序包含目录与宏。"""
+    import c2plan9
+
+    cflags: List[str] = []
+    primitives = c2plan9._default_primitives_cflag()
+    if primitives:
+        cflags.append(primitives)
+    cflags += [f"-I{directory}" for directory in include_dirs] + list(defines)
+    return c2plan9._build_clang_base_cmd(clang, march, "O3", cflags, allow_local_calls=True) + [
+        "-fsyntax-only", "-Xclang", "-ast-dump=json", str(c_file),
+    ]
+
+
+def _walk(root: Dict[str, Any], where: Optional[Dict[Any, Dict[str, Any]]] = None):
+    """迭代遍历 AST，产出 `(节点, 祖先链)`；祖先链不含节点自身。给了节点位置表时一并带上。"""
+    stack = [(root, [])]
+    while stack:
+        node, chain = stack.pop()
+        yield node, chain, (where or {}).get(node.get("id"), {})
+        for child in reversed(node.get("inner") or []):
+            stack.append((child, chain + [node]))
+
+
+def _where_nodes(tree: Dict[str, Any], main_file: str, text: str):
+    """遍历 AST，产出 `(节点, 祖先链, 位置)`。
+
+    Clang 只在文件变化时输出 `file`，函数体内的节点只有 `range.begin` 里的 `offset` 而没有行号；
+    这里跟踪当前文件，并按主文件的偏移换算行号。
+    """
+    starts = [0] + [match.end() for match in re.finditer(r"\n", text)]
+    current_file, stack = "", [(tree, [])]
+    while stack:
+        node, chain = stack.pop()
+        begin = node.get("loc") or (node.get("range") or {}).get("begin") or {}
+        current_file = begin.get("file") or current_file
+        offset = begin.get("offset")
+        line = begin.get("line")
+        if line is None and isinstance(offset, int) and current_file == main_file and offset <= len(text):
+            line = bisect.bisect_right(starts, offset)
+        yield node, chain, {"file": current_file, "offset": offset if isinstance(offset, int) else -1, "line": line}
+        for child in reversed(node.get("inner") or []):
+            stack.append((child, chain + [node]))
+
+
+def asset_references(
+    c_file: Path, symbols: List[str], clang: str, march: str, include_dirs: List[Path] = (), defines: List[str] = (),
+    entries: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """按 Clang AST 列出 C 源对若干符号的引用：定义位置、每次调用所在的函数、是否从入口可达、结果去向。
+
+    结果去向分五种：`consumed`（返回值进入表达式、下标或返回）、`result-discarded`（表达式语句或强转 void）、
+    `result-unread`（存入变量后变量再未被读取）、`overwritten-before-read`（存入后先被覆盖）、`unknown`。
+    正文里出现却不在 AST 里的调用点记入 `disabled_sites`，并给出包住它的预处理条件。
+    """
+    path = Path(c_file)
+    text = path.read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines()
+    conditions = _preprocessor_conditions(lines)
+    def blank() -> Dict[str, Any]:
+        """每个符号一份独立的记录；列表不能在符号之间共享。"""
+        return {"definitions": [], "library_definitions": [], "calls": [], "text_sites": [], "disabled_sites": [], "macros": []}
+
+    report: Dict[str, Any] = {"symbols": {symbol: blank() for symbol in symbols}, "diagnostics": ""}
+    if not symbols:
+        return report
+    stripped = _strip_comments(text)
+    for symbol in symbols:
+        state = report["symbols"][symbol]
+        for number, line in enumerate(stripped.splitlines(), start=1):
+            if re.search(rf"(?<![\w.]){re.escape(symbol)}\s*\(", line):
+                state["text_sites"].append(number)
+        state["macros"] = [number for number, line in enumerate(lines, start=1) if re.match(rf"\s*#\s*define\s+{re.escape(symbol)}\b", line)]
+    proc = subprocess.run(_clang_ast_command(clang, march, list(include_dirs), list(defines), path),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600)
+    if proc.returncode != 0 or not proc.stdout.strip():
+        # 解析失败时无法判断引用情况，只报告诊断；文本调用点只有在确实处于预处理条件之内时才记为被禁用。
+        report["diagnostics"] = (proc.stderr or proc.stdout).strip()[-800:]
+        for state in report["symbols"].values():
+            state["disabled_sites"] = [{"line": site, "condition": conditions[site]} for site in state["text_sites"] if conditions.get(site)]
+        return report
+
+    tree = json.loads(proc.stdout)
+    main_file = str(path.resolve())
+    nodes: Dict[Any, Dict[str, Any]] = {}
+    parents: Dict[Any, Any] = {}
+    where: Dict[Any, Dict[str, Any]] = {}
+    definitions: Dict[str, Dict[str, Any]] = {}
+    for node, chain, place in _where_nodes(tree, main_file, text):
+        ident = node.get("id")
+        if ident is None:
+            continue
+        nodes[ident] = node
+        where[ident] = place
+        if chain:
+            parents[ident] = chain[-1].get("id")
+        if node.get("kind") == "FunctionDecl" and any(child.get("kind") == "CompoundStmt" for child in node.get("inner") or []):
+            definitions.setdefault(node.get("name"), {"node": node, "file": place["file"], "line": place["line"]})
+    calls: List[Dict[str, Any]] = []
+    variable_uses: Dict[Any, List[Tuple[int, str]]] = {}
+    for name, definition in definitions.items():
+        body = next(child for child in definition["node"]["inner"] if child.get("kind") == "CompoundStmt")
+        for node, chain, place in _walk(body, where):
+            if node.get("kind") == "DeclRefExpr":
+                referenced = (node.get("referencedDecl") or {}).get("id")
+                parent = nodes.get(parents.get(node.get("id")))
+                if referenced is None or parent is None:
+                    continue
+                first = (parent.get("inner") or [{}])[0].get("id")
+                writes = (
+                    parent.get("kind") == "CompoundAssignOperator"
+                    or (parent.get("kind") == "UnaryOperator" and parent.get("opcode") in ("++", "--"))
+                    or (parent.get("kind") == "BinaryOperator" and parent.get("opcode") == "=" and first == node.get("id"))
+                )
+                variable_uses.setdefault(referenced, []).append((place["offset"], "write" if writes else "read"))
+            elif node.get("kind") == "CallExpr":
+                # 调用目标裹在函数到指针的隐式转换里，一路下探到 DeclRefExpr。
+                target = node
+                while target.get("kind") != "DeclRefExpr" and target.get("inner"):
+                    target = target["inner"][0]
+                calls.append({
+                    "name": (target.get("referencedDecl") or {}).get("name") or "", "node": node, "chain": chain + [node],
+                    "function": name, "file": definition["file"], "line": place["line"],
+                })
+    # 从入口函数出发，沿适配 C 自己定义的函数做可达遍历；库里的函数视为叶子。
+    graph: Dict[str, Set[str]] = {}
+    for call in calls:
+        graph.setdefault(call["function"], set()).add(call["name"])
+    reachable: Set[str] = set()
+    # 没有给入口函数时，主文件里的每个函数都算入口；给了就只从这些入口出发。
+    pending = [entry for entry in entries] if entries else [name for name, item in definitions.items() if item["file"] == main_file]
+    pending = [entry for entry in pending if entry in definitions]
+    while pending:
+        current = pending.pop()
+        if current in reachable:
+            continue
+        reachable.add(current)
+        pending.extend(callee for callee in graph.get(current, ()) if callee in definitions and definitions[callee]["file"] == main_file)
+
+    def variable_result(declaration: Any) -> str:
+        uses = sorted(variable_uses.get(declaration, []))
+        if not uses:
+            return "result-unread"
+        return "overwritten-before-read" if uses[0][1] == "write" else "consumed"
+
+    for call in calls:
+        if call["file"] != main_file or call["name"] not in report["symbols"]:
+            continue
+        state = report["symbols"][call["name"]]
+        chain, index = call["chain"], len(call["chain"]) - 2
+        result = "unknown"
+        while index >= 0:
+            parent = chain[index]
+            kind = parent.get("kind")
+            if kind in ("ImplicitCastExpr", "CStyleCastExpr") and parent.get("castKind") == "ToVoid":
+                result = "result-discarded"
+            elif kind in _TRANSPARENT or (kind == "UnaryOperator" and parent.get("opcode") == ","):
+                index -= 1
+                continue
+            elif kind in _STATEMENT_PARENTS:
+                result = "result-discarded"
+            elif kind == "VarDecl":
+                result = variable_result(parent.get("id"))
+            elif kind == "BinaryOperator" and parent.get("opcode") == "=" and (parent.get("inner") or [{}])[0].get("id") == call["node"].get("id"):
+                lhs = next((node for node, _, _ in _walk(parent["inner"][0], where) if node.get("kind") == "DeclRefExpr"), {})
+                result = variable_result((lhs.get("referencedDecl") or {}).get("id"))
+            else:
+                result = "consumed"
+            break
+        state["calls"].append({
+            "line": call["line"], "function": call["function"], "reachable": call["function"] in reachable,
+            "result": result,
+            "conditional": next((node["kind"] for node in chain[1:] if node.get("kind") in _CONDITIONAL
+                                 or (node.get("kind") == "BinaryOperator" and node.get("opcode") in ("&&", "||"))), ""),
+        })
+    for symbol in symbols:
+        state = report["symbols"][symbol]
+        state["calls"].sort(key=lambda call: (call["line"] or 0, call["function"]))
+        definition = definitions.get(symbol)
+        if definition:
+            state["library_definitions" if definition["file"] != main_file else "definitions"].append(
+                {"file": definition["file"], "line": definition["line"]}
+            )
+        called_lines = {call["line"] for call in state["calls"]}
+        state["disabled_sites"] = [{"line": site, "condition": conditions.get(site, [])} for site in state["text_sites"] if site not in called_lines]
+    return report
+
+
+def _usage_summary(state: Dict[str, Any]) -> str:
+    """把一个符号的引用情况归纳成 usage 子命令的一行结论。"""
+    results = {call["result"] for call in state["calls"]}
+    if "consumed" in results:
+        return "consumed"
+    if "overwritten-before-read" in results:
+        return "overwritten-before-read"
+    if state["calls"]:
+        return "result-discarded"
+    return "included-only" if state["text_sites"] else "not-referenced"
+
+
+# ---------------------------------------------------------------------------
+# 计划校验
+# ---------------------------------------------------------------------------
+
+class _Validator:
+    """逐入口、逐区域核对计划，收集失败项与待补信息。"""
+
+    def __init__(self, work_dir: Path, plan: Dict[str, Any], project_root: Optional[Path] = None):
+        self.work_dir = work_dir
+        self.plan = plan
+        self.project_root = project_root
+        self.failures: List[Dict[str, Any]] = []
+        self.pending: List[Dict[str, Any]] = []
+        self.reports: List[Dict[str, Any]] = []
+
+    def fail(self, entry: str, region: str, source: str, expected: str, actual: Any, evidence: Any = None) -> None:
+        self.failures.append({
+            "entry": entry, "region": region, "source": source, "expected": expected,
+            "actual": actual, "evidence": evidence,
+        })
+
+    def defer(self, entry: str, region: str, item: str, expected: str, actual: Any) -> None:
+        """记录只有拿到更多输入才能核实的项目；物化前必须全部解决。"""
+        self.pending.append({"entry": entry, "region": region, "item": item, "expected": expected, "actual": actual})
+
+    def check_plan_shape(self) -> None:
+        plan = self.plan
+        if plan.get("schema_version") != SCHEMA_VERSION:
+            raise PlanError(
+                f"plan schema_version must be {SCHEMA_VERSION}; version 1 plans did not check write-point coverage, "
+                "wrappers or evidence ownership, so they cannot be materialized. Rewrite the plan with the current rules"
+            )
+        for key in ("package", "briefs", "cpg", "entries"):
+            if not plan.get(key):
+                raise PlanError(f"plan is missing `{key}`")
+        for key in ("briefs", "cpg"):
+            if not (self.work_dir / plan[key]).is_file():
+                raise PlanError(f"plan {key} not found under the work dir: {plan[key]}")
+        package = Path(plan["package"])
+        if package.is_absolute() or ".." in package.parts:
+            raise PlanError(f"package must be a project-relative directory: {plan['package']}")
+        if not isinstance(plan["entries"], list):
+            raise PlanError("plan entries must be a list")
+
+    def run(self) -> Dict[str, Any]:
+        self.check_plan_shape()
+        briefs_path = self.work_dir / self.plan["briefs"]
+        cpg_path = self.work_dir / self.plan["cpg"]
+        briefs = _read_json(briefs_path)
+        cpg = _read_json(cpg_path)
+        rows = {row["function_id"]: row for row in briefs.get("briefs") or []}
+        functions = {fn["id"]: fn for fn in cpg.get("functions") or []}
+        inactive = {item.get("function_id") for item in briefs.get("inactive") or [] if item.get("build_active") is False}
+        self.registry = load_registry()
+        for entry in self.plan["entries"]:
+            self.check_entry(entry, rows, functions, inactive)
+
+        # 每个需要迁移的源函数都要有入口认领；被归为冗余 x86 档位的变体与未生效的汇编除外。
+        claimed = {source for entry in self.plan["entries"] for source in entry.get("sources") or []}
+        for function_id, row in rows.items():
+            if row.get("variant_role") == "redundant-x86-tier" or function_id in inactive:
+                continue
+            if function_id not in claimed:
+                self.fail("-", "-", row["symbol"], "an entry claims the source symbol", "no entry lists it as a source")
+        inputs = {
+            "briefs_sha256": _sha256(briefs_path), "cpg_sha256": _sha256(cpg_path), "registry_sha256": registry_digest(),
+        }
+        return {
+            "schema_version": self.plan["schema_version"],
+            "passed": not self.failures,
+            "package": self.plan["package"],
+            "plan_digest": digest_of({"plan": self.plan, "inputs": inputs}),
+            "inputs": inputs,
+            "entries": self.reports,
+            "failures": self.failures,
+            "pending": self.pending,
+        }
+
+    def check_entry(self, entry: Dict[str, Any], rows: Dict[str, Dict[str, Any]], functions: Dict[str, Dict[str, Any]], inactive: Set[str]) -> None:
+        target = entry.get("target") or {}
+        name = str(target.get("symbol") or entry.get("c_func") or "<entry>")
+        if not IDENTIFIER.fullmatch(str(target.get("symbol") or "")):
+            self.fail(name, "-", "target", "a valid Go symbol name", target.get("symbol"))
+            return
+        asm_file = str(target.get("asm_file") or "")
+        package = self.plan["package"]
+        # 目标文件必须落在计划声明的包里，避免把入口写进别的包。
+        if not asm_file or Path(asm_file).parent.as_posix() != package:
+            self.fail(name, "-", "target", f"asm_file directly under {package}", asm_file)
+        target_sig = str(target.get("go_sig") or "")
+        self.check_named_signature(name, target)
+        sources = [str(source) for source in entry.get("sources") or []]
+        if not sources:
+            self.fail(name, "-", "sources", "at least one source function", "none")
+        wrapper = entry.get("wrapper") if isinstance(entry.get("wrapper"), dict) else {}
+        declared = bool(wrapper.get("file") or wrapper.get("function"))
+        needs_wrapper = False
+        for source in sources:
+            row = rows.get(source)
+            if source in inactive:
+                self.fail(name, "-", "sources", "a source active in this build", source)
+                continue
+            if row is None:
+                self.fail(name, "-", "sources", "a function_id from the briefs", source)
+                continue
+            if Path(row.get("file") or "").parent.as_posix() != package:
+                self.fail(name, "-", source, f"a source file under {package}", row.get("file"))
+            # 入口直接替换源函数时签名必须一致；不一致时经由 Go 包装层适配。
+            signature = compare_go_signatures((row.get("go_host") or {}).get("signature"), target_sig)
+            if signature["verdict"] != "compatible":
+                needs_wrapper = True
+                if not declared:
+                    self.fail(
+                        name, "-", source, "target go_sig compatible with the source signature, or a declared wrapper",
+                        signature["detail"], row["go_host"].get("signature"),
+                    )
+        wrapper_report: Dict[str, Any] = {"declared": declared, "verified": False}
+        if declared:
+            wrapper_report = self.check_wrapper(name, wrapper, target_sig, sources, rows)
+        report = {"entry": name, "sources": sources, "wrapper": wrapper_report, "regions": [], "coverage": None}
+        self.reports.append(report)
+        regions = entry.get("regions") or []
+        if not regions:
+            self.fail(name, "-", "regions", "at least one region bound to an implementation", "none")
+            return
+        self.check_regions(name, entry, regions, sources, rows, functions, report)
+
+    def check_named_signature(self, name: str, target: Dict[str, Any]) -> None:
+        """目标签名必须是 c2plan9 能解析的具名签名，函数名与入口符号一致。"""
+        try:
+            import c2plan9
+
+            parsed = c2plan9.parse_go_signature(str(target.get("go_sig") or ""))
+        except Exception as exc:  # c2plan9 用 TranspileError 报告不支持的签名
+            self.fail(name, "-", "target", "a named Go signature that c2plan9 accepts", f"{type(exc).__name__}: {exc}")
+            return
+        if parsed["go_name"] != target.get("symbol"):
+            self.fail(name, "-", "target", "a named Go signature whose name equals target.symbol", parsed["go_name"])
+
+    def check_wrapper(self, name: str, wrapper: Dict[str, Any], target_sig: str, sources: List[str],
+                      rows: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+        """核对包装层：当前构建下带标签的真实文件与函数、签名与来源一致、调用目标入口并完成参数转换。"""
+        symbol = str(next((entry["target"]["symbol"] for entry in self.plan["entries"] if str((entry.get("target") or {}).get("symbol")) == name), ""))
+        where = "wrapper"
+        report: Dict[str, Any] = {"declared": True, "file": wrapper.get("file"), "function": wrapper.get("function"), "verified": False}
+        if not (wrapper.get("file") and wrapper.get("function")):
+            self.fail(name, where, "-", "wrapper file and function", wrapper)
+            return report
+        if self.project_root is None:
+            self.defer(name, where, f"wrapper {wrapper['file']}:{wrapper['function']}", "verify the wrapper under the project root",
+                       "validate was run without --project-root")
+            return report
+        path = self.project_root / str(wrapper["file"])
+        if not path.is_file():
+            self.fail(name, where, "-", "a wrapper file that exists under the project root", str(path))
+            return report
+        text = path.read_text(encoding="utf-8", errors="replace")
+        builds = re.findall(r"^//go:build (.+)$", text, re.M)
+        if builds and not re.search(r"(^|\s)arm64(\s|$)", builds[0]):
+            self.fail(name, where, "-", "a wrapper file active under arm64", builds[0])
+        if builds and not re.search(r"!noasmtest", builds[0]):
+            self.fail(name, where, "-", "a wrapper file excluded from the noasmtest baseline build", builds[0])
+        function = _go_function(text, str(wrapper["function"]))
+        if function is None:
+            self.fail(name, where, "-", "a wrapper function with a body", wrapper["function"])
+            return report
+        before = len(self.failures)
+        target = parse_go_signature(target_sig) or {"params": []}
+        counts = _argument_counts(function["body"], symbol)
+        if not counts:
+            self.fail(name, where, wrapper["function"], "call the target symbol from the wrapper", f"no call to {symbol}")
+        elif any(count != len(target["params"]) for count in counts):
+            self.fail(name, where, wrapper["function"], f"pass the parameters of the target ({len(target['params'])})", counts)
+        for source in sources:
+            verdict = compare_go_signatures(f"func({','.join(function['params'])})({','.join(function['results'])})",
+                                            (rows.get(source) or {}).get("go_host", {}).get("signature"))
+            if verdict["verdict"] != "compatible":
+                self.fail(name, where, source, "a wrapper signature compatible with the source signature", verdict["detail"])
+        report.update(verified=len(self.failures) == before, calls=symbol if counts else "", arguments=counts)
+        return report
+
+    def check_regions(self, name: str, entry: Dict[str, Any], regions: List[Dict[str, Any]], sources: List[str],
+                      rows: Dict[str, Dict[str, Any]], functions: Dict[str, Dict[str, Any]], report: Dict[str, Any]) -> None:
+        kinds = [self.region_kind(region) for region in regions]
+        report["coverage"] = self.coverage(name, sources, rows, functions, regions, kinds)
+        if any(kind == "kernel" for kind in kinds) and (sum(kind == "kernel" for kind in kinds) != 1 or len(regions) != 1):
+            # 整核替换与局部自写不能混在同一个入口：一个入口只允许一个整核。
+            self.fail(name, "-", "regions", "every region bound to the same kernel, or none",
+                      sorted({str(region.get("source")) for region in regions}))
+            return
+        for region, kind in zip(regions, kinds):
+            self.check_region(name, entry, region, kind, sources, rows, functions, report, regions)
+
+    @staticmethod
+    def region_kind(region: Dict[str, Any]) -> str:
+        """区域类别：kernel（整函数）、slice、loop、function 或 body。"""
+        region_id = str(region.get("region") or "")
+        if region.get("source") == "kernel":
+            return "kernel"
+        if region_id.startswith("slice-"):
+            return "slice"
+        return region_id if region_id in (FUNCTION_REGION, BODY_REGION) else "loop"
+
+    def region_blocks(self, row: Dict[str, Any], function: Optional[Dict[str, Any]], region_id: str, declared: List[str]) -> Set[str]:
+        """区域覆盖的块：循环取全部块（含嵌套循环），function 取可达块，body 取未被声明循环覆盖的可达块。"""
+        loops = {item["id"]: item for item in row["regions"]}
+        if region_id in loops:
+            return set(loops[region_id]["all_blocks"])
+        reachable = set((function or {}).get("reachable_blocks") or [])
+        if region_id == FUNCTION_REGION:
+            return reachable
+        if region_id == BODY_REGION:
+            for loop_id in declared:
+                if loop_id in loops:
+                    reachable -= set(loops[loop_id]["all_blocks"])
+        return reachable
+
+    def coverage(self, name: str, sources: List[str], rows: Dict[str, Dict[str, Any]], functions: Dict[str, Dict[str, Any]],
+                 regions: List[Dict[str, Any]], kinds: List[str]) -> Dict[str, Any]:
+        """逐个来源核对：每个返回槽写入与状态写入恰好由一个区域负责。嵌套循环取最内层的声明区域。"""
+        summary = {"write_points": 0, "covered": 0, "uncovered": [], "double_claimed": []}
+        # 整核的 `function` 区域覆盖全部写点；切片不拥有写点，只说明一处计算的实现来源。
+        declared = [str(region.get("region") or "") for region, kind in zip(regions, kinds) if kind != "slice"]
+        for source in sources:
+            row = rows.get(source)
+            if row is None:
+                continue
+            function = functions.get(source)
+            blocks = {region_id: self.region_blocks(row, function, region_id, declared) for region_id in set(declared)}
+            loops = {item["id"] for item in row["regions"]}
+            writes = [item["instruction"] for item in row["sinks"]["state_writes"]] + [item["instruction"] for item in row["sinks"]["abi_returns"]]
+            for write in writes:
+                block = write.split("/")[0]
+                owners = sorted(region_id for region_id, owned in blocks.items() if block in owned)
+                if len(owners) > 1:
+                    innermost = min((region_id for region_id in owners if region_id in loops), key=lambda rid: len(blocks[rid]), default=None)
+                    owners = [innermost] if innermost else owners
+                summary["write_points"] += 1
+                if not owners:
+                    summary["uncovered"].append({"source": source, "instruction": write})
+                elif len(owners) > 1:
+                    summary["double_claimed"].append({"source": source, "instruction": write, "regions": owners})
+                else:
+                    summary["covered"] += 1
+        if summary["uncovered"]:
+            # 漏掉的写点全部列出：模型要据此补区域，不是只给一个数量。
+            self.fail(name, "-", ",".join(sorted({item["source"] for item in summary["uncovered"]})),
+                      "regions that cover every observable write point",
+                      f"{len(summary['uncovered'])} write point(s) belong to no region", summary["uncovered"])
+        if summary["double_claimed"]:
+            self.fail(name, "-", "-", "each observable write point owned by exactly one region", summary["double_claimed"][:6])
+        return summary
+
+    def check_region(self, name: str, entry: Dict[str, Any], region: Dict[str, Any], kind: str, sources: List[str],
+                     rows: Dict[str, Dict[str, Any]], functions: Dict[str, Dict[str, Any]], report: Dict[str, Any],
+                     regions: List[Dict[str, Any]]) -> None:
+        region_id = str(region.get("region") or "")
+        source_kind = str(region.get("source") or "")
+        label = region_id or "<region>"
+        if source_kind not in SOURCES:
+            self.fail(name, label, "source", f"one of {', '.join(SOURCES)}", source_kind)
+            return
+        applied = [str(item) for item in (region.get("functions") or sources)]
+        if region.get("functions") is not None and (not applied or not set(applied) <= set(sources)):
+            self.fail(name, label, "functions", "a non-empty subset of the entry sources", applied)
+            return
+        features = _march_features(str((entry.get("target") or {}).get("march") or ""))
+        asset = str(region.get("asset") or "")
+        operation = str(region.get("operation") or "")
+        declared = [str(item.get("region") or "") for item in regions]
+        checked, verdicts = 0, []
+        for source in applied:
+            row = rows.get(source)
+            function = functions.get(source)
+            if row is None:
+                continue
+            if kind == "kernel" and region_id != FUNCTION_REGION:
+                self.fail(name, label, source, "the `function` region for a whole-kernel replacement", region_id)
+            known = {item["id"] for item in row["regions"]} | {f"slice-{fact['site_id']}" for fact in row["operations"]} | {
+                f"slice-{key}" for key in {fact["operation"] for fact in row["operations"]}}
+            if region_id not in known and region_id not in (FUNCTION_REGION, BODY_REGION):
+                self.fail(name, label, source, "a region or slice id from the brief", region_id, sorted(known)[:12])
+                continue
+            evidence = [str(item) for item in (region.get("evidence") or [])]
+            missing = [item for item in evidence if item not in _instruction_ids(function)]
+            if not evidence:
+                self.fail(name, label, source, "at least one evidence instruction", "none")
+            elif missing:
+                self.fail(name, label, source, "evidence instructions that exist in the function", missing)
+            checked += 1
+            verdict = {"region": region_id, "source": source, "kind": source_kind, "asset": asset, "applicability": "ok", "notes": []}
+            if source_kind in LIBRARY_SOURCES:
+                self.check_library_binding(name, label, source, row, region, operation, evidence, features, verdict)
+            else:
+                self.check_own_code(name, label, source, row, region, operation, verdict, function, declared, features)
+            verdict["sources_checked"] = checked
+            verdicts.append(verdict)
+        report["regions"].extend(verdicts)
+
+    def check_library_binding(
+        self, name: str, label: str, source: str, row: Dict[str, Any], region: Dict[str, Any],
+        operation: str, evidence: List[str], features: Set[str], verdict: Dict[str, Any],
+    ) -> None:
+        asset = str(region.get("asset") or "")
+        source_kind = region["source"]
+        if not asset:
+            self.fail(name, label, source, "an asset id", "none")
+            return
+        if source_kind == "primitive":
+            header, _, function = asset.partition(".")
+            outcome = primitive_applicability(header, function, row["operations"], self.registry)
+            verdict["notes"] = outcome["conflicts"] + outcome["unchecked"]
+            if outcome["applicability"] == "incompatible":
+                self.fail(name, label, source, "a primitive compatible with the extracted operation", outcome["conflicts"], evidence[:4])
+            elif outcome["applicability"] != "partial":
+                self.fail(name, label, source, "operation evidence for the primitive", outcome["unchecked"], evidence[:4])
+            self.check_site_evidence(name, label, source, row, region, evidence, verdict)
+            self.check_bindings(name, label, source, region, verdict)
+            self.check_primitive_isa(name, label, source, asset, features)
+            return
+        candidate = next((item for item in row["candidates"] if item["id"] == asset), None)
+        wanted = "full" if source_kind == "kernel" else ("partial", "full")
+        if candidate is None:
+            self.fail(name, label, source, f"a {source_kind} recalled for the function", asset)
+            return
+        if candidate["applicability"] not in wanted:
+            self.fail(
+                name, label, source, f"a {source_kind} whose applicability is {wanted}", candidate["applicability"],
+                candidate.get("conflicts") or candidate.get("unchecked"),
+            )
+        if source_kind == "skeleton":
+            self.check_site_evidence(name, label, source, row, region, evidence, verdict)
+        if source_kind == "skeleton":
+            # 骨架头文件里被 #if !defined 守卫的 ARM 特性必须由目标的 -march 提供。
+            header = _skeleton_header(self.registry, asset)
+            guarded = re.findall(r"!\s*defined\s*\(\s*__ARM_FEATURE_([A-Z0-9_]+)\s*\)", header.read_text(encoding="utf-8", errors="ignore")) if header else []
+            lacking = sorted(_target_features(set(guarded)) - features)
+            if lacking:
+                self.fail(name, label, source, "march providing the skeleton header features", lacking, guarded)
+
+    def check_site_evidence(self, name: str, label: str, source: str, row: Dict[str, Any], region: Dict[str, Any],
+                            evidence: List[str], verdict: Dict[str, Any]) -> None:
+        """库绑定的证据必须包含它所绑定站点的锚点，并落在该站点的依赖切片内。"""
+        region_id = str(region.get("region") or "")
+        if region_id.startswith("slice-"):
+            site = _resolve_slice(row, region_id, region.get("site_id"))
+            if site is None:
+                count = len(_sites_of(row, region_id[len("slice-"):]))
+                self.fail(name, label, source, "a site id of this source; set `site_id` when the operation has several sites",
+                          f"{count} sites named {region_id[len('slice-'):]}")
+                return
+            allowed = {site["anchor"], *site["evidence"], *site["slice"]["instructions"]}
+            if site["anchor"] not in set(evidence):
+                self.fail(name, label, source, f"evidence that include the site anchor {site['anchor']}", sorted(evidence), site["evidence"][:6])
+            elif not set(evidence) <= allowed:
+                self.fail(name, label, source, f"evidence inside the {site['operation']} data-flow slice of {site['site_id']}",
+                          sorted(set(evidence) - allowed), sorted(site["slice"]["instructions"])[:8])
+            verdict["site_id"] = site["site_id"]
+            return
+        # 循环或函数区域：站点取区域内锚定的同操作站点。
+        blocks = self.region_blocks(row, None, region_id, []) if region_id != BODY_REGION else {fact["anchor"].split("/")[0] for fact in row["operations"]}
+        sites = [fact for fact in _sites_of(row, str(region.get("operation") or "")) if fact["anchor"].split("/")[0] in blocks]
+        if not sites:
+            self.fail(name, label, source, "an operation site anchored inside the region", region.get("operation"))
+            return
+        anchors = {fact["anchor"] for fact in sites}
+        if not anchors & set(evidence):
+            self.fail(name, label, source, "evidence that includes the anchor of a bound site", sorted(anchors)[:6], evidence)
+            return
+        verdict["site_id"] = sites[0]["site_id"]
+
+    def check_bindings(self, name: str, label: str, source: str, region: Dict[str, Any], verdict: Dict[str, Any]) -> None:
+        """绑定只允许已声明的值：形参名来自原语签名，取值是标识符而不是 C 表达式；结果与消费者必须可解析。"""
+        _, entry, _, _ = _primitive(self.registry, str(region.get("asset") or ""))
+        parsed = _c_signature(entry.get("signature")) if entry else None
+        bindings = region.get("bindings")
+        if parsed is None or not isinstance(bindings, dict):
+            self.fail(name, label, source, "a `bindings` object from primitive parameter names to declared values", bindings)
+            return
+        names = [param for _, param in parsed["params"]]
+        if set(bindings) != set(names):
+            self.fail(name, label, source, "bindings keyed by the parameter names of the primitive", {"expected": names, "actual": sorted(bindings)})
+        for parameter, value in bindings.items():
+            if not isinstance(value, str) or not IDENTIFIER.fullmatch(value):
+                self.fail(name, label, source, "a declared identifier as the value of each binding", {parameter: value})
+        for key in ("result", "consumer"):
+            value = str(region.get(key) or "")
+            if not IDENTIFIER.fullmatch(value):
+                self.fail(name, label, source, f"`{key}` naming a declared identifier where the bound asset's result goes", value or "missing")
+        verdict["bindings"] = bindings
+
+    def check_primitive_isa(self, name: str, label: str, source: str, asset: str, features: Set[str]) -> None:
+        """原语所在档位需要的 -march 关键字必须由入口的 march 提供。"""
+        _, entry, _, _ = _primitive(self.registry, asset)
+        needed = TIER_FEATURES.get(str((entry or {}).get("tier")))
+        if needed and needed not in features:
+            self.fail(name, label, source, f"march providing the primitive tier feature {needed}", (entry or {}).get("tier"))
+
+    def check_own_code(
+        self, name: str, label: str, source: str, row: Dict[str, Any], region: Dict[str, Any], operation: str,
+        verdict: Dict[str, Any], function: Optional[Dict[str, Any]], declared: List[str], features: Set[str],
+    ) -> None:
+        """项目参考或局部自写：读写范围、理由、独立检查与循环携带值必须列明，绕过已适用资产要有依据。"""
+        kind = region["source"]
+        for key in ("reason", "reads", "writes", "checks"):
+            value = region.get(key)
+            if not value or not isinstance(value, (list, str)):
+                self.fail(name, label, source, f"`{key}` listed for {kind} code", value)
+        loops = {item["id"]: item for item in row["regions"]}
+        record = loops.get(str(region.get("region") or ""))
+        if record:
+            if record["loop_carried"] and not region.get("carried"):
+                self.fail(name, label, source, "`carried` values kept across iterations", "missing", record["loop_carried"][:8])
+            if record["state_writes"] and not region.get("writes"):
+                self.fail(name, label, source, "`writes` covering the region's state writes", "missing", record["state_writes"])
+        if record is None and label.startswith("slice-") and not region.get("writes"):
+            facts = [fact for fact in row["operations"] if f"slice-{fact['site_id']}" == label]
+            if any(fact.get("write_back") == "store" for fact in facts):
+                self.fail(name, label, source, "`writes` covering the slice's store", "missing")
+        self.check_overrides(name, label, source, row, region, function, declared, features, verdict)
+
+    def check_overrides(self, name: str, label: str, source: str, row: Dict[str, Any], region: Dict[str, Any],
+                        function: Optional[Dict[str, Any]], declared: List[str], features: Set[str], verdict: Dict[str, Any]) -> None:
+        """列出与本区域重叠、在目标 march 下局部适用的资产；每个要么已被本入口绑定，要么有写明依据与证据的 override。"""
+        region_id = str(region.get("region") or "")
+        blocks = self.region_blocks(row, function, region_id, declared)
+        overlapping = []
+        for item in row["candidates"]:
+            if item["kind"] not in ("primitive", "skeleton") or item["applicability"] not in ("partial", "full"):
+                continue
+            needed = TIER_FEATURES.get(str(item.get("tier")))
+            if item["kind"] == "primitive" and needed and needed not in features:
+                continue  # 目标 march 不提供该档位所需的 ISA，只保留语义候选。
+            operations = {str(reason).split(":", 1)[1] for reason in item.get("recall") or [] if str(reason).startswith("operation:")}
+            if any(fact["operation"] in operations and fact["anchor"].split("/")[0] in blocks for fact in row["operations"]):
+                overlapping.append(item)
+        if not overlapping:
+            return
+        entry = next((item for item in self.plan["entries"] if str((item.get("target") or {}).get("symbol")) == name), {})
+        bound = {str(item.get("asset")) for item in entry.get("regions") or [] if item.get("source") in LIBRARY_SOURCES}
+        # 单个 `override` 与列表 `overrides` 都要核对，两种写法并存时不能只看其中一种。
+        entries = [region["override"]] if region.get("override") is not None else []
+        listed = region.get("overrides") or []
+        entries += listed if isinstance(listed, list) else [listed]
+        applicable_ids = {item["id"] for item in overlapping}
+        named = set()
+        for item in entries:
+            if not isinstance(item, dict):
+                self.fail(name, label, source, "`override` with asset, basis and evidence", item)
+                continue
+            asset = str(item.get("asset") or "")
+            named.add(asset)
+            if asset not in applicable_ids:
+                self.fail(name, label, source, "`override` with asset naming an applicable asset of this region",
+                          f"{asset} is not applicable to {region_id}", sorted(applicable_ids))
+            cited = [str(value) for value in (item.get("evidence") or [])]
+            if not (str(item.get("basis") or "").strip() and cited) or not set(cited) <= _instruction_ids(function):
+                self.fail(name, label, source, "`override` with asset, basis and existing evidence instructions", item)
+        for candidate in sorted(applicable_ids - named - bound):
+            self.fail(name, label, source, "`override` with asset, basis and evidence when not binding an applicable asset", "missing", [candidate])
+        verdict["overrides"] = sorted(named)
+
+
+# ---------------------------------------------------------------------------
+# 物化：生成受控的编译输入
+# ---------------------------------------------------------------------------
+
+def _region_id(region: Dict[str, Any]) -> str:
+    return str(region.get("id") or region.get("region") or "")
+
+
+def _resolve_include_dirs(plan: Dict[str, Any], work_dir: Path) -> List[Path]:
+    """包含目录按任务根解析成绝对路径，只解析一次，供 AST 核对、编译与记录共用。"""
+    return [Path(directory) if Path(directory).is_absolute() else (work_dir / directory).resolve() for directory in plan.get("include_dirs") or []]
+
+
+def _define_flags(defines: Dict[str, Any]) -> List[str]:
+    return [f"-D{key}" if value is True else f"-D{key}={value}" for key, value in defines.items()]
+
+
+def _strip_comments(text: str) -> str:
+    """去掉行注释与可跨行的块注释。"""
+    return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+
+
+def _inject_primitive_calls(text: str, entry: Dict[str, Any], registry: Dict[str, Any], problems: List[Dict[str, Any]]) -> Tuple[str, Set[str]]:
+    """把适配 C 里的 `@kp-call <区域 ID>` 标记替换成按计划绑定生成的带类型的调用，返回用到的原语头名。"""
+    name = str(entry["target"]["symbol"])
+    regions = {region_key: region for region_key, region in ((region.get("id"), region) for region in entry.get("regions") or []) if region.get("source") == "primitive"}
+    used: Set[str] = set()
+
+    def statement(match: "re.Match[str]") -> str:
+        key = match.group(2)
+        region = regions.get(key)
+        if region is None:
+            problems.append({"entry": name, "region": key, "expected": "a marker naming a primitive region of this entry", "actual": f"@kp-call {key}"})
+            return match.group(0)
+        function, item, _, _ = _primitive(registry, str(region.get("asset") or ""))
+        parsed = _c_signature(item.get("signature")) if item else None
+        if parsed is None:
+            problems.append({"entry": name, "region": key, "expected": "a C signature for the primitive", "actual": region.get("asset")})
+            return match.group(0)
+        bindings = region.get("bindings") or {}
+        arguments = ", ".join(str(bindings.get(param, param)) for _, param in parsed["params"])
+        used.add(key)
+        if parsed["return"] == "void":
+            return f"{match.group(1)}{function}({arguments});\n"
+        return f"{match.group(1)}{parsed['return']} {region['result']} = {function}({arguments});\n"
+
+    injected = MARKER.sub(statement, text)
+    for key in sorted(set(regions) - used):
+        function, _, _, _ = _primitive(registry, str(regions[key].get("asset") or ""))
+        problems.append({"entry": name, "region": key, "expected": f"primitive {regions[key].get('asset')} with a controlled call: add `/* @kp-call {key} */` where it is called",
+                         "actual": f"not called: no marker for region {key} and no call to {function}"})
+    return injected, {str(regions[key].get("asset")).partition(".")[0] for key in used}
+
+
+def _reference_problems(name: str, region: Dict[str, Any], asset: str, function: str, report: Dict[str, Any], kind: str) -> Tuple[List[Dict[str, Any]], str]:
+    """根据 AST 引用情况判断一次资产绑定能否记为编译引用，返回 (问题, 状态)。"""
+    state = report["symbols"][function]
+    label = _region_id(region)
+    problems: List[Dict[str, Any]] = []
+
+    def fail(expected: str, actual: Any) -> None:
+        problems.append({"entry": name, "region": label, "asset": asset, "expected": expected, "actual": actual})
+
+    for line in state["macros"]:
+        fail(f"no macro in the adapter that redefines {function}", f"macro redefines the asset at line {line}")
+    for definition in state["definitions"]:
+        fail(f"no local definition of {function}: the adapter must use the library implementation", definition)
+    if not state["calls"]:
+        if state["disabled_sites"]:
+            sites = state["disabled_sites"]
+            fail(f"a call to {function} enabled by the build macros",
+                 f"call site(s) at line {[site['line'] for site in sites]} are under a preprocessor conditional {[site['condition'] for site in sites]}")
+        else:
+            fail(f"{kind} {asset} is called from the adapter", f"not called: no reachable call to {function}" + (f" ({report['diagnostics'][-200:]})" if report["diagnostics"] else ""))
+    live = [call for call in state["calls"] if call["reachable"]]
+    if state["calls"] and not live:
+        fail(f"a call to {function} reachable from the entry function",
+             "reachable from the entry: the call is only in a function the entry never calls")
+    for call in live:
+        if call["result"] != "consumed":
+            fail(f"the result of {function} read before being overwritten or discarded",
+                 f"{call['result']}: {_RESULT_LABEL.get(call['result'], call['result'])} (line {call['line']})")
+    status = "pending_verification" if any(call["conditional"] for call in live) and not problems else "compiled_reference"
+    return problems, status
+
+
+def _skeleton_entries(skeletons: Dict[str, Path]) -> List[str]:
+    """骨架头文件里带函数体的函数名。
+
+    先去掉注释再找定义：头文件说明文字里的 `name (…) {` 不是函数，控制关键字也不是入口。
+    """
+    names: List[str] = []
+    for header in skeletons.values():
+        text = re.sub(r"__attribute__\s*\(\([^)]*\)\)", "", _strip_comments(header.read_text(encoding="utf-8", errors="ignore")))
+        names.extend(re.findall(r"\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*\{", text))
+    return sorted(set(names) - {"while", "for", "if", "switch", "return", "sizeof", "defined"})
 
 
 def _materialize_entry(
-    entry: Dict[str, Any], plan: Dict[str, Any], registry: Dict[str, Any], work_dir: Path, out_dir: Path,
-    project_root: Path, clang: str, rows: Dict[str, Dict[str, Any]],
+    entry: Dict[str, Any], registry: Dict[str, Any], work_dir: Path, out_dir: Path, clang: str,
+    rows: Dict[str, Dict[str, Any]], include_dirs: List[Path],
 ) -> Dict[str, Any]:
-    """把一个入口整理成批次变体：核对绑定资产在 C 源里的实际使用，返回变体、资产使用记录或问题列表。"""
+    """把一个入口整理成批次变体：注入受控调用，按 Clang AST 核对绑定资产的实际引用，返回变体、区域记录或问题列表。"""
     target = entry["target"]
     name = target["symbol"]
     regions = entry.get("regions") or []
     problems: List[Dict[str, Any]] = []
-    assets_used: List[Dict[str, Any]] = []
+    record: List[Dict[str, Any]] = []
+    used: List[Dict[str, Any]] = []
     defines = entry.get("defines") or {}
-    define_flags = [f"-D{key}" if value is True else f"-D{key}={value}" for key, value in defines.items()]
-    include_dirs = [
-        str(Path(directory).resolve()) if not Path(directory).is_absolute() else str(Path(directory))
-        for directory in plan.get("include_dirs") or []
-    ]
+    define_flags = _define_flags(defines)
+    march = target["march"]
+
+    def asset_path(kind: str, asset: str) -> Optional[Path]:
+        if kind == "skeleton":
+            return _skeleton_header(registry, asset)
+        if kind == "primitive":
+            return _primitive(registry, asset)[3]
+        if kind == "kernel":
+            return _kernel_source(registry, asset, target.get("tier"))[0]
+        return None
+
+    def region_record(region: Dict[str, Any], status: str, **extra: Any) -> None:
+        path = asset_path(region["source"], str(region.get("asset") or ""))
+        record.append({
+            "id": _region_id(region), "entry": name, "region": region.get("region"), "kind": region["source"], "asset_id": region.get("asset"),
+            "site_id": region.get("site_id"), "consumer": region.get("consumer"), "status": status,
+            "binding_digest": digest_of({"bindings": region.get("bindings"), "result": region.get("result"), "consumer": region.get("consumer"), "evidence": region.get("evidence")}),
+            "definition_sha256": _sha256(path) if path and path.is_file() else None,
+            **extra,
+        })
+
+    kernel_regions = [region for region in regions if region.get("source") == "kernel"]
     kernel_regions = [region for region in regions if region.get("source") == "kernel"]
     if kernel_regions:
         # 整核替换与局部自写不能混在同一个入口：一个入口只由一个 C 函数生成。
         if len(kernel_regions) != len(regions) or len({region["asset"] for region in kernel_regions}) != 1:
-            problems.append({
-                "entry": name, "expected": "every region bound to the same kernel, or none",
-                "actual": sorted({str(region.get("source")) for region in regions}),
-            })
+            problems.append({"entry": name, "expected": "every region bound to the same kernel, or none", "actual": sorted({str(region.get("source")) for region in regions})})
             return {"problems": problems}
-        source, tier = _kernel_source(registry, kernel_regions[0]["asset"], target.get("tier"))
+        asset = kernel_regions[0]["asset"]
+        source, tier = _kernel_source(registry, asset, target.get("tier"))
         if source is None:
-            problems.append({"entry": name, "expected": "kernel tier source", "actual": kernel_regions[0]["asset"]})
+            problems.append({"entry": name, "expected": "kernel tier source", "actual": asset})
             return {"problems": problems}
-        text = source.read_text(encoding="utf-8", errors="replace")
-        if not re.search(rf"\b{re.escape(str(entry['c_func']))}\s*\(", text):
+        if not re.search(rf"\b{re.escape(str(entry['c_func']))}\s*\(", source.read_text(encoding="utf-8", errors="replace")):
             problems.append({"entry": name, "expected": "c_func defined by the kernel source", "actual": entry["c_func"]})
             return {"problems": problems}
-        lacking = sorted(_target_features(set(tier.get("requires") or [])) - _march_features(target["march"]))
+        lacking = sorted(_target_features(set(tier.get("requires") or [])) - _march_features(march))
         if lacking:
             problems.append({"entry": name, "expected": "march providing the kernel tier features", "actual": lacking})
             return {"problems": problems}
-        assets_used.append({"entry": name, "asset": kernel_regions[0]["asset"], "usage": "compiled-whole", "tier": tier["name"]})
+        used.append({"entry": name, "asset": asset, "usage": "compiled-whole", "tier": tier["name"], "status": "compiled_reference"})
+        region_record(kernel_regions[0], "compiled_reference", tier=tier["name"])
+        # 档位的全部有效编译参数随变体传给编译器，标量档的禁向量化选项不能在这里丢失。
         return {
-            "variant": {"input": source, "c_func": entry["c_func"], "go_sig": target["go_sig"], "march": target["march"], "defines": defines},
-            "assets_used": assets_used, "files": [source],
+            "variant": {"input": source, "c_func": entry["c_func"], "go_sig": target["go_sig"], "march": march, "defines": defines,
+                        "tier": tier["name"], "requires": list(tier.get("requires") or []), "no_vectorize": bool(tier.get("no_vectorize", False))},
+            "assets_used": used, "files": [source], "regions": record, "extra_includes": [], "generated": None,
         }
 
     c_file = Path(entry["c_file"])
@@ -544,100 +1133,163 @@ def _materialize_entry(
         problems.append({"entry": name, "expected": "an existing C source", "actual": str(c_file)})
         return {"problems": problems}
     text = c_file.read_text(encoding="utf-8", errors="replace")
-    primitives: Dict[str, str] = {}
+    primitives = {str(region.get("asset")).partition(".")[2]: str(region.get("asset")) for region in regions if region.get("source") == "primitive"}
     skeletons: Dict[str, Path] = {}
     for region in regions:
-        asset = str(region.get("asset") or "")
-        if region.get("source") == "primitive":
-            primitives[asset.partition(".")[2]] = asset
-        elif region.get("source") == "skeleton":
-            header = _skeleton_header(registry, asset)
+        if region.get("source") == "skeleton":
+            header = _skeleton_header(registry, str(region.get("asset") or ""))
             if header is None:
-                problems.append({"entry": name, "region": region.get("region"), "expected": "skeleton header", "actual": asset})
+                problems.append({"entry": name, "region": region.get("region"), "expected": "skeleton header", "actual": region.get("asset")})
             else:
-                skeletons[asset] = header
+                skeletons[str(region.get("asset"))] = header
+    source_path, generated, headers = c_file, None, set()
     if primitives:
-        usage = asset_usage(c_file, sorted(primitives), clang, target["march"], include_dirs, define_flags)
-        for symbol, item in usage["symbols"].items():
-            if item["usage"] != "consumed":
-                problems.append({
-                    "entry": name, "expected": f"primitive {primitives[symbol]} with its result consumed",
-                    "actual": item["usage"], "evidence": item["notes"][:2],
-                })
-            else:
-                assets_used.append({"entry": name, "asset": primitives[symbol], "usage": "consumed", "sites": item["sites"]})
+        stripped = _strip_comments(text)
+        for function, asset in sorted(primitives.items()):
+            region_id = next((_region_id(region) for region in regions if region.get("asset") == asset), "")
+            # v2 的原语调用只能来自受控注入：适配源里不得用宏改写、同名实现或手写调用。
+            if re.search(rf"^\s*#\s*define\s+{re.escape(function)}\b", text, re.M):
+                problems.append({"entry": name, "region": region_id, "asset": asset, "expected": f"no macro in the adapter that redefines the primitive {function}", "actual": "macro redefines the asset"})
+            if re.search(rf"^[^\n;]*\b{re.escape(function)}\s*\([^;{{]*\)\s*\{{", stripped, re.M):
+                problems.append({"entry": name, "region": region_id, "asset": asset, "expected": f"no local definition of {function}: the adapter must use the library primitive", "actual": "local definition shadows the library primitive"})
+            if re.search(rf"(?<![\w.]){re.escape(function)}\s*\(", stripped):
+                problems.append({"entry": name, "region": region_id, "asset": asset, "expected": f"controlled call markers instead of a hand-written call to {function}", "actual": "hand-written call bypasses controlled generation; use `/* @kp-call <region id> */`"})
+        if problems:
+            return {"problems": problems}
+        injected, headers = _inject_primitive_calls(text, entry, registry, problems)
+        if problems:
+            return {"problems": problems}
+        if injected != text:
+            lines = injected.splitlines(keepends=True)
+            lead = next((index for index, line in enumerate(lines) if line.strip() and not line.lstrip().startswith(("#", "/*", "*", "//"))), len(lines))
+            last = max([index for index, line in enumerate(lines[:lead]) if line.lstrip().startswith("#include")] or [-1])
+            lines[last + 1:last + 1] = [f'#include "{header}.h"\n' for header in sorted(headers)]
+            generated = out_dir / "generated" / f"{c_file.stem}__{entry['c_func']}.c"
+            generated.parent.mkdir(parents=True, exist_ok=True)
+            generated.write_text("".join(lines), encoding="utf-8")
+            source_path = generated
+    entry_includes = [c_file.parent] + list(include_dirs) + [header.parent for header in skeletons.values() if header.parent not in include_dirs]
+    report = asset_references(source_path, sorted(set(primitives) | set(_skeleton_entries(skeletons))), clang, march, entry_includes, define_flags, [entry["c_func"]])
+    if report["diagnostics"]:
+        problems.append({"entry": name, "expected": "an adapter that Clang can parse with the plan's include directories and defines",
+                         "actual": report["diagnostics"][-400:]})
+    for function, asset in sorted(primitives.items()):
+        region = next(region for region in regions if region.get("asset") == asset)
+        found, status = _reference_problems(name, region, asset, function, report, "primitive")
+        problems.extend(found)
+        if not found:
+            used.append({"entry": name, "asset": asset, "usage": "consumed", "sites": len(report["symbols"][function]["calls"]), "status": status})
+            region_record(region, status)
     for asset, header in sorted(skeletons.items()):
-        called = sorted(function for function in _functions_defined(header.read_text(encoding="utf-8", errors="ignore")) if re.search(rf"\b{re.escape(function)}\s*\(", text))
-        if header.name not in text or not called:
-            problems.append({
-                "entry": name, "expected": f"skeleton {asset} included and called",
-                "actual": {"included": header.name in text, "called": called},
-            })
-        else:
-            assets_used.append({"entry": name, "asset": asset, "usage": "consumed", "functions": called[:6]})
+        region = next(region for region in regions if region.get("asset") == asset)
+        called = [function for function in _skeleton_entries({asset: header}) if any(call["reachable"] for call in report["symbols"].get(function, {}).get("calls", []))]
+        if not called:
+            problems.append({"entry": name, "region": _region_id(region), "expected": f"skeleton {asset} included and called from the entry",
+                             "actual": {"included": header.name in text, "called": called}})
+            continue
+        used.append({"entry": name, "asset": asset, "usage": "consumed", "functions": called[:6], "status": "compiled_reference"})
+        region_record(region, "compiled_reference", functions=called[:6])
     if problems:
         return {"problems": problems}
     return {
-        "variant": {"input": c_file, "c_func": entry["c_func"], "go_sig": target["go_sig"], "march": target["march"], "defines": defines},
-        "assets_used": assets_used, "files": [c_file],
+        "variant": {"input": source_path, "c_func": entry["c_func"], "go_sig": target["go_sig"], "march": march, "defines": defines},
+        "assets_used": used, "files": [c_file] + ([generated] if generated else []) + list(skeletons.values()),
+        "regions": record, "extra_includes": entry_includes[:1] + [header.parent for header in skeletons.values()], "generated": generated,
     }
 
 
 def materialize(work_dir: Path, plan_path: Path, project_root: Path, clang: str) -> Dict[str, Any]:
-    """校验计划后按输出文件生成批次清单；绑定资产未被实际消费或来源不一致时中止，不写出整核。"""
-    result = validate(work_dir, plan_path)
+    """校验计划后按输出文件生成批次清单；绑定资产未被实际消费或来源不一致时中止，不写出清单。"""
+    result = validate(work_dir, plan_path, project_root)
     if not result["passed"]:
         return {"status": "rejected", "validation": result}
+    if result["pending"]:
+        return {"status": "rejected", "validation": result, "problems": [
+            {"entry": item["entry"], "region": item["region"], "expected": "every pending item verified before materialize (run validate with --project-root)",
+             "actual": item["actual"]} for item in result["pending"]
+        ]}
     plan = _read_json(plan_path)
     registry = load_registry()
     package = plan["package"]
+    # 每个入口的来源按源文件、源符号与语义变体记录，登记时据此计算覆盖，不靠拆名字。
+    rows = {row["function_id"]: row for row in _read_json(work_dir / plan["briefs"]).get("briefs") or []}
+    entry_sources = {}
+    for entry in plan["entries"]:
+        target = entry.get("target") or {}
+        entry_sources.setdefault(str(target.get("asm_file")), {})[str(target.get("symbol"))] = [
+            {"function_id": source, "file": rows[source].get("file", ""), "symbol": rows[source].get("symbol", "").lstrip("·"),
+             "variant": str(target.get("variant") or "")}
+            for source in entry.get("sources") or [] if source in rows
+        ]
     out_dir = Path(plan.get("csrc_dir") or Path("build/csrc") / package)
     out_dir = out_dir if out_dir.is_absolute() else work_dir / out_dir
-    rows = {row["function_id"]: row for row in _read_json(work_dir / plan["briefs"])["briefs"]}
     problems: List[Dict[str, Any]] = []
     outputs: Dict[str, Dict[str, Any]] = {}
-    include_dirs = [
-        directory if Path(directory).is_absolute() else str(work_dir / directory)
-        for directory in plan.get("include_dirs") or []
-    ]
+    include_dirs = _resolve_include_dirs(plan, work_dir)
     for entry in plan["entries"]:
-        outcome = _materialize_entry(entry, plan, registry, work_dir, out_dir, project_root, clang, rows)
-        problems.extend(outcome.get("problems") or [])
+        outcome = _materialize_entry(entry, registry, work_dir, out_dir, clang, {}, include_dirs)
+        # 问题里同时给出 Go 入口符号与 C 入口函数，便于直接定位到适配 C。
+        problems.extend(
+            {"entry": entry["target"]["symbol"], "c_func": entry.get("c_func"), "region": "-", **problem}
+            for problem in outcome.get("problems") or []
+        )
         if "variant" not in outcome:
             continue
-        group = outputs.setdefault(entry["target"]["asm_file"], {"variants": [], "assets_used": [], "files": []})
+        group = outputs.setdefault(entry["target"]["asm_file"], {"variants": [], "assets_used": [], "files": [], "regions": [], "extra_includes": [], "generated": []})
         group["variants"].append(outcome["variant"])
         group["assets_used"].extend(outcome["assets_used"])
+        group["regions"].extend(outcome.get("regions") or [])
         group["files"].extend(path for path in outcome["files"] if path not in group["files"])
+        group["extra_includes"].extend(path for path in outcome.get("extra_includes") or [] if path not in group["extra_includes"])
+        if outcome.get("generated"):
+            group["generated"].append(outcome["generated"])
     if problems:
         return {"status": "rejected", "validation": result, "problems": problems}
     out_dir.mkdir(parents=True, exist_ok=True)
     slug = re.sub(r"[^A-Za-z0-9]+", "_", Path(package).name or "root")
     manifests = []
     for asm_file, group in sorted(outputs.items()):
+        # 有序包含目录只解析一次：AST 核对、编译与记录共用同一组。
+        directories = group["extra_includes"] + list(include_dirs)
         manifest_path = out_dir / f"{slug}__{Path(asm_file).stem}_batch.json"
         manifest = {
-            "schema_version": 1, "output_s": os.path.relpath(project_root / asm_file, out_dir),
+            "schema_version": 2, "output_s": os.path.relpath(project_root / asm_file, out_dir),
             "package": Path(package).name, "build_tags": plan.get("build_tags") or "arm64 && !noasmtest",
-            "include_dirs": [os.path.relpath(directory, out_dir) for directory in include_dirs],
+            "include_dirs": [os.path.relpath(directory, out_dir) for directory in directories],
             "plan_digest": result["plan_digest"], "briefs_digest": result["inputs"]["briefs_sha256"],
             "registry_digest": result["inputs"]["registry_sha256"],
-            "variants": [
-                {**variant, "input": os.path.relpath(variant["input"], out_dir)} for variant in group["variants"]
-            ],
+            "variants": [{**item, "input": os.path.relpath(item["input"], out_dir)} for item in group["variants"]],
         }
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         manifests.append({
             "asm_file": asm_file, "manifest": str(manifest_path), "manifest_sha256": _sha256(manifest_path),
-            "entries": [variant["go_sig"] for variant in group["variants"]], "assets_used": group["assets_used"],
+            "entries": [item["go_sig"] for item in group["variants"]], "assets_used": group["assets_used"],
+            "regions": group["regions"], "generated": [str(path) for path in group["generated"]],
+            "entry_sources": entry_sources.get(str(asm_file), {}),
+            "compile_options": {
+                "include_dirs": [str(path) for path in directories],
+                "defines": [item.get("defines") or {} for item in group["variants"]],
+                "march": sorted({item["march"] for item in group["variants"]}),
+                "no_vectorize": [bool(item.get("no_vectorize")) for item in group["variants"]],
+            },
         })
     record = {
         "schema_version": SCHEMA_VERSION, "plan_digest": result["plan_digest"], "outputs": manifests,
         "files": [{"path": str(path), "sha256": _sha256(path)} for group in outputs.values() for path in group["files"]],
+        # 计划的输入：摘要与 CPG 的路径和摘要，编译前据此确认它们没有变化。
+        "sources": {
+            label: {"path": str((work_dir / plan[label]).resolve()), "sha256": result["inputs"][f"{label}_sha256"]}
+            for label in ("briefs", "cpg")
+        },
         "inputs": result["inputs"],
     }
     (out_dir / "materialize.json").write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return {"status": "materialized", "validation": result, "outputs": manifests}
+
+
+def validate(work_dir: Path, plan_path: Path, project_root: Optional[Path] = None) -> Dict[str, Any]:
+    """校验一份计划，返回包含逐区域结论、覆盖明细、失败项与待补信息的结果。"""
+    return _Validator(work_dir, _read_json(plan_path), project_root).run()
 
 
 def _main() -> int:
@@ -646,17 +1298,20 @@ def _main() -> int:
     p_val = sub.add_parser("validate", help="Validate a plan against briefs, CPG evidence and asset contracts")
     p_val.add_argument("--work-dir", required=True, type=Path)
     p_val.add_argument("--plan", required=True, type=Path)
+    p_val.add_argument("--project-root", type=Path, help="Project copy used to verify Go wrapper layers; omit to report them as pending")
     p_mat = sub.add_parser("materialize", help="Generate the c2plan9 batch manifest from a validated plan")
     p_mat.add_argument("--work-dir", required=True, type=Path)
     p_mat.add_argument("--plan", required=True, type=Path)
     p_mat.add_argument("--project-root", required=True, type=Path)
     p_mat.add_argument("--clang", default="clang")
-    p_use = sub.add_parser("usage", help="Classify how symbols are used in one C file")
+    p_mat.add_argument("--go", default="", help="Project Go executable; accepted for command compatibility")
+    p_use = sub.add_parser("usage", help="List how symbols are defined and called in one C file (diagnostic)")
     p_use.add_argument("--c-file", required=True, type=Path)
     p_use.add_argument("--symbol", action="append", required=True)
     p_use.add_argument("--march", default="armv8-a+crc+simd")
     p_use.add_argument("-I", "--include-dir", action="append", default=[])
     p_use.add_argument("-D", "--define", action="append", default=[])
+    p_use.add_argument("--entry", action="append", default=[], help="C entry function; calls unreachable from it are reported")
     p_use.add_argument("--clang", default="clang")
     args = parser.parse_args()
     # 相对路径的计划与 C 源都按任务目录解析，与 Skill 约定的 `$WORK_DIR` 相对写法一致。
@@ -664,14 +1319,19 @@ def _main() -> int:
         args.plan = args.work_dir.resolve() / args.plan
     try:
         if args.cmd == "validate":
-            result = validate(args.work_dir.resolve(), args.plan)
+            result = validate(args.work_dir.resolve(), args.plan, args.project_root.resolve() if args.project_root else None)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0 if result["passed"] else 1
         if args.cmd == "materialize":
             result = materialize(args.work_dir.resolve(), args.plan, args.project_root.resolve(), args.clang)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0 if result["status"] == "materialized" else 1
-        print(json.dumps(asset_usage(args.c_file, args.symbol, args.clang, args.march, args.include_dir, args.define), ensure_ascii=False, indent=2))
+        report = asset_references(args.c_file, args.symbol, args.clang, args.march, [Path(item) for item in args.include_dir], args.define, args.entry)
+        for state in report["symbols"].values():
+            state["usage"] = _usage_summary(state)
+            state["sites"] = len(state["calls"])
+            state["notes"] = [report["diagnostics"]] * bool(report["diagnostics"])
+        print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
     except (PlanError, OSError, ValueError, KeyError) as exc:
         sys.stderr.write(f"plan9_plan: ERROR: {exc}\n")

@@ -46,5 +46,20 @@
     "guard_page_sensitive": true,
     "float_ulp_tolerance": null
   },
-  "uses_atoms": []
+  "uses_atoms": [],
+  "applicability": {
+    "operations": [
+      "accumulate"
+    ],
+    "requires_any": [
+      {
+        "combine": "add",
+        "returned": true,
+        "element_bits": 64
+      }
+    ],
+    "requires_observable": [
+      "all-exits-return"
+    ]
+  }
 }

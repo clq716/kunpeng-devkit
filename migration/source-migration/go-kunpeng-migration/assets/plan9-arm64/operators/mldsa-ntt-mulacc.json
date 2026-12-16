@@ -18,7 +18,7 @@
     "constant_time": true,
     "result": "replace-or-accumulate-per-lane-dotproduct-assigned-fully-reduced"
   },
-  "go_sig": "func nttMulBaseNEON(lhs, rhs, out *nttElement) (and nttMulAccBaseNEON(lhs, rhs, out *nttElement), nttMatRowVecMulBaseNEON(dst, vec, matRow *nttElement, len int))",
+  "go_sig": "func nttMulBaseNEON(lhs []int32, rhs []int32, out []int32)",
   "match_rules": {
     "name_tokens": [
       "nttmulaccbase",

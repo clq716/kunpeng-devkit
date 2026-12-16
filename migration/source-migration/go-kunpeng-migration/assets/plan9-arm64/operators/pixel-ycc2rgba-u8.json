@@ -18,7 +18,7 @@
     "effects": "output-writes",
     "result": "only-first-4n-dst-bytes-written-alpha-lane-constant-255"
   },
-  "go_sig": "func toRGBANEON(row *byte, y, cb, cr *byte, n8 int)",
+  "go_sig": "func toRGBANEON(row []byte, y []byte, cb []byte, cr []byte)",
   "match_rules": {
     "name_tokens": [
       "torgbaneon",

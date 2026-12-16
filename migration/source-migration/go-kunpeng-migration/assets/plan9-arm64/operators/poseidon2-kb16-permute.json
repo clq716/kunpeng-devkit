@@ -24,7 +24,7 @@
     "constant_time": true,
     "result": "canonical-residues-in-0-p"
   },
-  "go_sig": "func permutation16x16x512(matrix, roundKeys, result)",
+  "go_sig": "func permutation16x16x512(state []uint32, roundKeys []uint32, result []uint32)",
   "match_rules": {
     "name_tokens": [
       "poseidon2",
