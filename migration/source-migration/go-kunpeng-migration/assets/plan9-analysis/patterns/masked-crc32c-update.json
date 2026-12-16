@@ -1,22 +1,21 @@
 {
-  "schema_version": 1,
-  "kind": "masked-crc32c-update",
-  "components": [
-    {"as": "hash", "kind": "masked-crc32c"},
-    {"as": "update", "kind": "indexed-read-before-write"}
+  "schema_version": 2,
+  "id": "masked-crc32c-update",
+  "emits": "masked-crc32c-update",
+  "match": {"hash": "masked-crc32c", "update": "indexed-read-before-write"},
+  "where": [
+    ["eq", "$hash.result", "$update.index"],
+    ["precedes", "$hash.event", "$update.event", "iteration"]
   ],
-  "relations": [
-    {"op": "same_value", "left": "hash.result", "right": "update.index"}
-  ],
-  "outputs": {
-    "v": "hash.v",
-    "mask": "hash.mask",
-    "base": "update.base",
-    "index": "update.index",
-    "offset": "update.offset",
-    "scale": "update.scale",
-    "width": "update.width",
-    "loaded": "update.loaded",
-    "store": "update.store"
+  "emit": {
+    "v": "$hash.v",
+    "mask": "$hash.mask",
+    "base": "$update.base",
+    "index": "$update.index",
+    "offset": "$update.offset",
+    "scale": "$update.scale",
+    "width": "$update.width",
+    "loaded": "$update.loaded",
+    "store": "$update.store"
   }
 }

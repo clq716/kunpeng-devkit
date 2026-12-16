@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "id": "multiply-shift32-register",
+  "emits": "multiply-shift32",
+  "match": {"product": "mul", "shift": "shr"},
+  "where": [
+    ["eq", "$product.width", 32],
+    ["eq", "$shift.width", 32],
+    ["ge", "$shift.constant", 1],
+    ["le", "$shift.constant", 31],
+    ["eq", "$product.result", "$shift.old"],
+    ["precedes", "$product.event", "$shift.event", "iteration"]
+  ],
+  "emit": {
+    "v": "$product.old",
+    "prime": "$product.src_constant",
+    "shift": "$shift.constant",
+    "result": "$shift.result",
+    "event": "$shift.event"
+  }
+}

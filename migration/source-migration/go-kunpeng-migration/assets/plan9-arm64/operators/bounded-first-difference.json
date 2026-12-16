@@ -15,7 +15,8 @@
     "operation": "first-difference",
     "element_bits": 8,
     "access": "contiguous",
-    "bounds": "bounded",
+    "bounds": "shorter-of-both",
+    "bound_bits": 64,
     "result": "first-difference-or-length",
     "effects": "read-only",
     "dependency": "early-exit"

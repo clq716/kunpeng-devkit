@@ -17,6 +17,7 @@
   },
   "go_sig": "func HammingBytes(a, b []byte) uint64",
   "applicability": {
+    "requires_operations": ["xor-popcount"],
     "requires_patterns": ["xor-popcount"]
   },
   "match_rules": {

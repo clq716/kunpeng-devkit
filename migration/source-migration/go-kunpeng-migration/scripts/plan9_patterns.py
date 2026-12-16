@@ -1,201 +1,24 @@
-"""将声明式局部行为和组合模式编译为按值连接的查询。
+"""执行按类型编译的有限关系查询。每个函数拥有独立索引、证据和工作预算。"""
 
-每个组件取自同一基本块，按声明顺序出现，不能重叠。组件间至少要有一条
-值依赖，地址相同还需依据基址、变址、比例、偏移和宽度逐项判断。匹配只
-产生带原始操作 ID 的局部事实，不据此认定整个函数的算法或资产适用性。
-"""
+from __future__ import annotations
 
-import json
-from collections import defaultdict
+from bisect import bisect_right
+from collections import Counter, defaultdict
 from dataclasses import dataclass
-from graphlib import CycleError, TopologicalSorter
-from pathlib import Path
+import operator
 
-from plan9_isa import OPERATIONS as _OPERATIONS
+from plan9_isa import OPERATIONS
+from plan9_provenance import Provenance
+from plan9_query import COMPARISONS, FIELDS, load_patterns  # re-export for asset_registry
+from plan9_relations import Relations, memory_events
 
-_FIELDS = {
-    **dict.fromkeys("src old result base index loaded store".split(), "value"),
-    **dict.fromkeys("constant old_constant constant_result width write_width scale offset".split(), "number"),
-    "memory": "memory",
-}
-
-
-@dataclass(frozen=True)
-class _Step:
-    alias: str
-    kind: str
-    attributes: tuple
-    required: tuple
-    equalities: tuple
-    joins: tuple
-    no_writes: tuple
-
-
-@dataclass(frozen=True)
-class _Rule:
-    kind: str
-    level: str
-    steps: tuple
-    outputs: tuple
-
-
-def _unique(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate key {key!r}")
-        result[key] = value
-    return result
-
-
-def _name(value):
-    if not (isinstance(value, str) and value and value.isascii() and value[0].islower()
-            and all(ch.islower() or ch.isdigit() or ch in "-_" for ch in value)):
-        raise ValueError(f"invalid identifier {value!r}")
-    return value
-
-
-def _fields(obj, required, optional=()):
-    if not isinstance(obj, dict):
-        raise ValueError("expected a JSON object")
-    missing = set(required) - obj.keys()
-    extra = obj.keys() - set(required) - set(optional)
-    if missing or extra:
-        raise ValueError(f"missing fields {sorted(missing)}, unknown fields {sorted(extra)}")
-
-
-def _read(path):
-    doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
-    _fields(doc, ("kind", "components", "outputs"), ("relations", "schema_version"))
-    version = doc.get("schema_version", 1)
-    if type(version) is not int or version != 1:
-        raise ValueError("expected schema_version 1")
-    _name(doc["kind"])
-    if not isinstance(doc["components"], list) or not 1 <= len(doc["components"]) <= 16:
-        raise ValueError("expected 1 to 16 ordered components")
-    for part in doc["components"]:
-        _fields(part, ("as", "kind"), ("attributes",))
-        _name(part["as"])
-        _name(part["kind"])
-        if not isinstance(part.get("attributes", {}), dict):
-            raise ValueError("attributes must be a JSON object")
-    if not isinstance(doc.get("relations", []), list):
-        raise ValueError("relations must be a list")
-    if not isinstance(doc["outputs"], dict) or not doc["outputs"]:
-        raise ValueError("outputs must be a non-empty JSON object")
-    return doc
-
-
-def _compile(doc, level, schemas):
-    parts = doc["components"]
-    kinds = {p["as"]: p["kind"] for p in parts}
-    if len(kinds) != len(parts):
-        raise ValueError("duplicate component alias")
-    order = {alias: i for i, alias in enumerate(kinds)}
-    required, same, joins, no_writes = (defaultdict(set) for _ in range(4))
-
-    def field(ref, expected=None):
-        if not isinstance(ref, str) or ref.count(".") != 1:
-            raise ValueError(f"expected component.field, got {ref!r}")
-        alias, key = ref.split(".")
-        if alias not in kinds or key not in schemas[kinds[alias]]:
-            raise ValueError(f"unknown field {ref!r}")
-        typ = schemas[kinds[alias]][key]
-        if expected and typ != expected:
-            raise ValueError(f"{ref} must be a {expected}, got {typ}")
-        required[alias].add(key)
-        return alias, key
-
-    for link in doc.get("relations", []):
-        _fields(link, ("op", "left", "right"))
-        op, left, right = link["op"], link["left"], link["right"]
-        if op == "no_write_between":
-            if _name(left) not in kinds or _name(right) not in kinds or order[left] >= order[right]:
-                raise ValueError("no_write_between requires two components in program order")
-            no_writes[right].add(left)
-        elif op in ("same_value", "same_number"):
-            typ = "value" if op == "same_value" else "number"
-            (a, x), (b, y) = field(left, typ), field(right, typ)
-            if a == b:
-                same[a].add((x, y))
-            else:
-                if order[a] > order[b]:
-                    a, x, b, y = b, y, a, x
-                joins[b].add((y, a, x))
-        else:
-            raise ValueError(f"unknown relation {op!r}")
-
-    outputs, schema = [], {}
-    for name, ref in sorted(doc["outputs"].items()):
-        alias, key = field(ref)
-        outputs.append((_name(name), alias, key))
-        schema[name] = schemas[kinds[alias]][key]
-    steps = []
-    for part in parts:
-        alias, kind = part["as"], part["kind"]
-        if steps and not any(schemas[kind][key] == "value" for key, _, _ in joins[alias]):
-            raise ValueError(f"{alias} needs a same_value link to an earlier component")
-        attrs = []
-        for key, literal in sorted(part.get("attributes", {}).items()):
-            typ = schemas[kind].get(key)
-            if (typ == "number" and isinstance(literal, dict) and set(literal) == {"min", "max"}
-                    and all(type(x) is int for x in literal.values()) and literal["min"] <= literal["max"]):
-                attrs.append((key, literal["min"], literal["max"]))
-            elif ((typ == "number" and type(literal) is int)
-                    or (typ == "memory" and literal in ("read", "write"))):
-                attrs.append((key, literal, literal))
-            else:
-                raise ValueError(f"invalid attribute {alias}.{key}={literal!r}")
-        steps.append(_Step(alias, kind, tuple(attrs), tuple(sorted(required[alias])), tuple(sorted(same[alias])),
-                           tuple(sorted(joins[alias])), tuple(sorted(no_writes[alias]))))
-    schemas[doc["kind"]] = schema
-    return _Rule(doc["kind"], level, tuple(steps), tuple(outputs))
-
-
-def load_patterns(root: Path):
-    """从 behaviors 和 patterns 读取 JSON，校验名称、依赖与字段类型，按依赖顺序返回规则。"""
-    defs, graph = {}, {}
-    for folder, level in (("behaviors", "L2"), ("patterns", "L3")):
-        paths = sorted((Path(root) / folder).glob("*.json"))
-        if not paths:
-            raise ValueError(f"no {folder} JSON assets in {root}")
-        for path in paths:
-            try:
-                doc = _read(path)
-                name = doc["kind"]
-                if name in defs or name in _OPERATIONS:
-                    raise ValueError(f"duplicate kind {name!r}")
-                deps = {p["kind"] for p in doc["components"]} - _OPERATIONS
-                if level == "L2" and deps:
-                    raise ValueError(f"unknown operation in L2: {sorted(deps)}")
-                if level == "L3" and not deps:
-                    raise ValueError("L3 requires a behavior or pattern component")
-                defs[name] = (path, doc, level)
-                graph[name] = sorted(deps)
-            except ValueError as exc:
-                raise ValueError(f"{path}: {exc}") from exc
-    for name, deps in graph.items():
-        unknown = set(deps) - defs.keys()
-        if unknown:
-            raise ValueError(f"{defs[name][0]}: unknown component kinds {sorted(unknown)}")
-    try:
-        order = list(TopologicalSorter(graph).static_order())
-    except CycleError as exc:
-        raise ValueError(f"cyclic pattern dependencies: {exc.args[1]}") from exc
-    schemas = dict.fromkeys(_OPERATIONS, _FIELDS)
-    rules = []
-    for name in order:
-        path, doc, level = defs[name]
-        try:
-            rules.append(_compile(doc, level, schemas))
-        except ValueError as exc:
-            raise ValueError(f"{path}: {exc}") from exc
-    return tuple(rules)
+_COMPARE = {name: getattr(operator, name) for name in COMPARISONS if name != "in"}
+_COMPARE["in"] = lambda value, options: value in options
 
 
 def analysis_bindings(program, registry):
     """校验算子引用和原语参数与模式输出的对应关系。"""
-    fields = {rule.kind: {key for key, _, _ in rule.outputs} for rule in program}
+    fields = {rule.kind: dict(rule.types) for rule in program}
     bindings = {}
     for name, op in registry["operators"].items():
         missing = set((op.get("applicability") or {}).get("requires_patterns", [])) - fields.keys()
@@ -212,7 +35,8 @@ def analysis_bindings(program, registry):
                     or not all(isinstance(x, str) for x in [*spec["parameters"], spec["result"], spec["pattern"]])
                     or len(set(spec["parameters"])) != len(spec["parameters"])
                     or spec["result"] in spec["parameters"]
-                    or not set(spec["parameters"] + [spec["result"]]) <= fields.get(spec["pattern"], set())):
+                    or fields.get(spec["pattern"], {}).get(spec["result"]) != "value"
+                    or any(fields[spec["pattern"]].get(p) not in ("value", "number") for p in spec["parameters"])):
                 raise ValueError(f"invalid analysis_binding or unknown pattern output: {key}")
             bindings[key] = spec
     return bindings
@@ -220,9 +44,9 @@ def analysis_bindings(program, registry):
 
 @dataclass(frozen=True)
 class _Row:
-    block: str
     positions: tuple
     values: dict
+    fact: dict | None = None
 
 
 class _Limit(Exception):
@@ -230,8 +54,7 @@ class _Limit(Exception):
 
 
 def _invalid_fields(op):
-    """字段缺失表示当前操作没有这个角色。已有但类型错误的字段不得参与索引。"""
-    for field, typ in _FIELDS.items():
+    for field, typ in FIELDS.items():
         if field not in op:
             continue
         value = op[field]
@@ -242,115 +65,249 @@ def _invalid_fields(op):
 
 
 class _Matcher:
-    """索引键包含基本块、值依赖和可选的写入次数。不同规则共用相同的查询索引。"""
-
-    def __init__(self, budget):
+    def __init__(self, budget, function):
         self.remaining = budget
+        self.function = function
         self.rows = defaultdict(list)
         self.indexes = {}
-        self.writes = [0]
-        self.ids = []
-        self.facts = []
-        self.gaps = []
+        self.results = {}
+        self.positions = {}
+        self.facts, self.gaps = [], []
+        self.emitted = set()
+        self.results_by_site = Counter()
+        self.relations = None
+        self.verdicts = defaultdict(Counter)
+        self.unknown = []
 
     def charge(self):
         if not self.remaining:
             raise _Limit
         self.remaining -= 1
 
+    def charge_evidence(self, size):
+        if size > self.remaining:
+            self.remaining = 0
+            raise _Limit
+        self.remaining -= size
+
     def add_operations(self, operations):
-        seen = set()
+        self.ops = []
         for pos, op in enumerate(operations):
             self.charge()
-            if not isinstance(op, dict) or not all(isinstance(op.get(key), str) and op[key] for key in ("id", "kind", "block")):
+            if not isinstance(op, dict) or not all(isinstance(op.get(k), str) and op[k] for k in ("id", "kind", "block")):
                 raise ValueError(f"operation {pos}: expected id, kind and block")
             ident, kind = op["id"], op["kind"]
-            if ident in seen:
+            if ident in self.positions:
                 raise ValueError(f"duplicate operation id {ident!r}")
-            seen.add(ident)
-            self.ids.append(ident)
+            self.positions[ident] = pos
             invalid = list(_invalid_fields(op))
-            if kind not in _OPERATIONS and not op.get("lane_effect") and not op.get("gaps"):
+            if kind not in OPERATIONS and not op.get("lane_effect") and not op.get("gaps"):
                 invalid.append("kind")
-            barrier = bool(op.get("gaps") or invalid) or kind in ("opaque", "call")
-            may_write = op.get("memory") in ("write", "read-write") or any(
-                item.get("access") in ("write", "read-write") for item in op.get("accesses", ())
-            )
-            self.writes.append(self.writes[-1] + int(barrier or may_write))
             if invalid:
                 self.gaps.append({"reason": "invalid-operation", "operations": [ident], "invalid_fields": invalid})
-            elif barrier:
+                op = dict(op, gaps=["invalid-operation"])
+            elif op.get("gaps") or kind in ("opaque", "call"):
                 self.gaps.append({"reason": "operation-gap", "operations": [ident]})
-            elif kind in _OPERATIONS:
-                self.rows[kind].append(_Row(op["block"], (pos,), op))
+            else:
+                if kind in OPERATIONS:
+                    self.rows[kind].append(_Row((pos,), dict(op, event=ident)))
+                for event in op["events"] if "events" in op else memory_events(op):
+                    self.rows["memory-access"].append(_Row((pos,), dict(event, event=ident)))
+            self.ops.append(op)
+        self.provenance = Provenance(self.ops, self.charge)
+
+    def graph(self):
+        if self.relations is None:
+            self.relations = Relations(self.ops, self.function, self.charge)
+        return self.relations
+
+    def key(self, value, typ):
+        if typ == "interval":
+            return self.graph().ranges[self.positions[value]]
+        return value
 
     def index(self, step):
-        keys = tuple(field for field, _, _ in step.joins)
-        cache_key = (step.kind, keys, step.attributes, step.required, step.equalities, bool(step.no_writes))
-        if cache_key in self.indexes:
-            return self.indexes[cache_key]
-        groups = defaultdict(list)
-        for row in self.rows[step.kind]:
+        if not step.joins:
+            # 首项顺序扫描，检查与候选枚举共用一次扣费。
+            return {(): self.rows[step.kind]}
+        fields = tuple((k, typ) for k, _, _, typ in step.joins)
+        cache_key = step.kind, fields, step.required
+        if cache_key not in self.indexes:
+            groups = defaultdict(list)
+            for row in self.rows[step.kind]:
+                self.charge()
+                if any(row.values.get(k) in (None, "", "unknown") for k in step.required):
+                    continue
+                if isinstance(fields[-1][1], tuple):
+                    field, (op, *args) = fields[-1]
+                    key = tuple(row.values[k] for k, _ in fields[:-1])
+                    value = row.values[field]
+                    candidates = (self.provenance.candidates(value, *args) if op == "value_flow"
+                                  else self.graph().guard_candidates(self.positions[value], *args))
+                    for source in candidates:
+                        self.charge()
+                        groups[(*key, source)].append(row)
+                    continue
+                key = tuple(self.key(row.values[k], typ) for k, typ in fields)
+                if None not in key:
+                    groups[key].append(row)
+            self.indexes[cache_key] = groups
+        return self.indexes[cache_key]
+
+    def uniform(self, value, kind, output, same, sources):
+        """投影前检查所有到达定义，不能通过先过滤掉不符的来源获得一致性。"""
+        status, leaves = self.provenance.leaves(value)
+        if status != "proven" or not leaves:
+            return "unknown"
+        key = kind, output
+        if key not in self.results:
+            results = defaultdict(list)
+            for row in self.rows[kind]:
+                self.charge()
+                results[row.values[output]].append(row)
+            self.results[key] = results
+        agreed, evidence = set(), {}
+        for leaf in leaves:
             self.charge()
-            vals = row.values
-            if any(key not in vals or not lo <= vals[key] <= hi for key, lo, hi in step.attributes):
-                continue
-            if any(vals.get(key) in (None, "", "unknown") for key in step.required):
-                continue
-            if any(vals[x] != vals[y] for x, y in step.equalities):
-                continue
-            key = tuple(vals[k] for k in keys)
-            if step.no_writes:
-                key += (self.writes[row.positions[0]],)
-            groups[(row.block if keys else None, key)].append(row)
-        self.indexes[cache_key] = groups
-        return groups
+            rows = self.results[key].get(leaf)
+            if not rows:
+                return "unknown"
+            for row in rows:
+                self.charge()
+                agreed.add(tuple(row.values[k] for k in same))
+                evidence[row.fact["id"]] = row.fact
+        if len(agreed) != 1:
+            return "disproven"
+        sources.update(evidence)
+        return "proven"
+
+    def check(self, rule, check, chosen, sources):
+        op, (alias, field), other, *args = check
+        left = chosen[alias].values[field]
+        right = chosen[other[0]].values[other[1]] if isinstance(other, tuple) else other
+        if op in _COMPARE:
+            return _COMPARE[op](left, right)
+        if op == "uniform_source":
+            self.charge()
+            status = self.uniform(left, right, *args, sources)
+        elif op == "value_flow":
+            self.charge()
+            status = self.provenance.value_flow(left, right, *args)
+        else:
+            # 关系名及其参数在编译期按封闭枚举校验。
+            status = getattr(self.graph(), op)(self.positions[left], self.positions[right], *args)
+        self.verdicts[op][status] += 1
+        if status == "unknown" and len(self.unknown) < 32:
+            self.unknown.append({"rule": rule.id, "relation": op, "left": left, "right": right})
+        return status == "proven"
+
+    def emit(self, rule, chosen, sources):
+        self.charge()
+        bindings = {key: chosen[alias].values[field] for key, alias, field in rule.outputs}
+        positions = {}
+        inherited = set()
+        anchors = set()
+        for row in chosen.values():
+            for index, pos in enumerate(row.positions):
+                if index:
+                    self.charge()
+                positions[pos] = None
+            if row.fact:
+                self.charge_evidence(len(row.fact.get("sources", ())))
+                inherited.update(row.fact.get("sources", ()))
+                anchors.update(row.fact.get("source_operations", ()))
+        self.charge_evidence(len(sources))
+        for fact in sources.values():
+            anchors.add(fact["operations"][0])
+        ids = [self.ops[i]["id"] for i in positions]
+        evidence = sorted(inherited.union(sources))
+        key = rule.kind, tuple(positions), tuple(bindings.values()), tuple(evidence)
+        if key in self.emitted:
+            return
+        ident = f"{rule.kind}@{','.join(ids)}"
+        ordinal = self.results_by_site[ident]
+        self.results_by_site[ident] += 1
+        fact = {
+            "id": ident if not ordinal else f"{ident}#{ordinal}", "rule": rule.id,
+            "level": rule.level, "kind": rule.kind, "operations": ids,
+            "block": self.ops[next(iter(positions))]["block"], "bindings": bindings, "certainty": "observed",
+        }
+        if evidence:
+            fact.update(sources=evidence, source_operations=sorted(anchors))
+        self.emitted.add(key)
+        self.facts.append(fact)
+        self.rows[rule.kind].append(_Row(tuple(positions), bindings, fact))
+
+    def candidates(self, step, group, chosen):
+        # 同址稳定性要求下，同块的第二个写入一定被首个写入阻断。
+        # 只对已按该地址连接、且右端确为写事件的有序组使用此优化。
+        if len(group) > 1:
+            for op, left, right, *_ in step.checks:
+                if (op == "memory_stable" and right[0] == step.alias and left[0] != step.alias
+                        and (right[1], *left, "interval") in step.joins):
+                    start = self.positions[chosen[left[0]].values[left[1]]]
+                    cache = ("writes", id(group), right[1])
+                    if cache not in self.indexes:
+                        ends = []
+                        for row in group:
+                            self.charge()
+                            pos = self.positions[row.values[right[1]]]
+                            if (self.ops[pos].get("memory") != "write" or ends and (
+                                    pos <= ends[-1] or self.ops[pos]["block"] != self.ops[ends[0]]["block"])):
+                                ends = []
+                                break
+                            ends.append(pos)
+                        self.indexes[cache] = ends
+                    ends = self.indexes[cache]
+                    if ends and self.ops[start]["block"] == self.ops[ends[0]]["block"]:
+                        i = bisect_right(ends, start)
+                        return group[i:i + 1]
+        return group
 
     def run(self, rule):
-        if not all(self.rows[step.kind] for step in rule.steps):
+        if (not all(self.rows[step.kind] for step in rule.steps)
+                or any(not self.rows[clause[2]] for step in rule.steps for clause in step.checks
+                       if clause[0] == "uniform_source")):
             return
         tables = [self.index(step) for step in rule.steps]
         chosen = {}
 
-        def visit(depth, block, positions):
+        def visit(depth, sources):
             if depth == len(rule.steps):
-                bindings = {key: chosen[alias].values[field] for key, alias, field in rule.outputs}
-                ids = [self.ids[i] for i in positions]
-                self.rows[rule.kind].append(_Row(block, positions, bindings))
-                self.facts.append({
-                    "id": f"{rule.kind}@{','.join(ids)}", "level": rule.level, "kind": rule.kind,
-                    "block": block, "bindings": bindings, "operations": ids, "certainty": "observed",
-                })
+                self.emit(rule, chosen, sources)
                 return
             step = rule.steps[depth]
-            key = tuple(chosen[a].values[k] for _, a, k in step.joins)
-            if step.no_writes:
-                epochs = {self.writes[chosen[a].positions[-1] + 1] for a in step.no_writes}
-                if len(epochs) != 1:
-                    return
-                key += (epochs.pop(),)
-            for row in tables[depth].get((block, key), ()):
+            key = tuple(self.key(chosen[a].values[k], typ) for _, a, k, typ in step.joins)
+            group = tables[depth].get(key, ())
+            for row in self.candidates(step, group, chosen):
                 self.charge()
-                if positions and positions[-1] >= row.positions[0]:
+                if not depth and any(row.values.get(k) in (None, "", "unknown") for k in step.required):
                     continue
                 chosen[step.alias] = row
-                visit(depth + 1, row.block, positions + row.positions)
+                self.charge_evidence(len(sources))
+                fresh = sources.copy()
+                if all(self.check(rule, clause, chosen, fresh) for clause in step.checks):
+                    visit(depth + 1, fresh)
+                del chosen[step.alias]
 
         if all(tables):
-            visit(0, None, ())
+            visit(0, {})
 
 
-def match(program, operations, *, budget=250000):
-    """按单函数运行。已证实的事实、确定不匹配和存在缺口的未决结果分别以命中、无命中、gaps 表示。"""
+def match(program, operations, *, budget=250000, function=None, trace=None):
+    """仅输出已证事实。可选 trace 收集谓词求证统计及有限的未知样例。"""
     if type(budget) is not int or budget < 0:
         raise ValueError("budget must be a non-negative integer")
-    matcher = _Matcher(budget)
+    matcher = _Matcher(budget, function)
     current = "operations"
     try:
         matcher.add_operations(operations)
         for rule in program:
-            current = rule.kind
+            current = rule.id
             matcher.run(rule)
     except _Limit:
         matcher.gaps.append({"reason": "budget-exhausted", "kind": current, "budget": budget})
+    if trace is not None:
+        trace.update(budget=budget, spent=budget - matcher.remaining, unknown=matcher.unknown,
+                     verdicts={k: dict(v) for k, v in matcher.verdicts.items()})
     return matcher.facts, matcher.gaps

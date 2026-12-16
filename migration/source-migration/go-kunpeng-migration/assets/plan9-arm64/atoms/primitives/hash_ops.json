@@ -16,6 +16,7 @@
   "functions": [
     {
       "name": "kp_hash4_mul",
+      "recognition_fields": ["hash"],
       "analysis_binding": {
         "pattern": "multiply-shift32",
         "parameters": ["v", "prime", "shift"],
@@ -28,7 +29,9 @@
         "hash-table-index"
       ],
       "requires": {
-        "hash": "multiply"
+        "hash": "multiply",
+        "key_bits": 32,
+        "shifts": {"min": 1, "max": 31}
       }
     },
     {
@@ -51,6 +54,7 @@
     },
     {
       "name": "kp_hash4_crc32c",
+      "recognition_fields": ["hash"],
       "analysis_binding": {
         "pattern": "masked-crc32c",
         "parameters": ["v", "mask"],
@@ -65,7 +69,8 @@
       "requires": {
         "hash": "crc32c",
         "accumulator_init": "zero",
-        "key_bits": 32
+        "key_bits": 32,
+        "masks": {"min": -2147483648, "max": 4294967295}
       }
     },
     {
@@ -75,7 +80,8 @@
       "guard_page_safe": true,
       "operations": [
         "crc32-ieee-update"
-      ]
+      ],
+      "requires": {"seed": "inverted", "final": "inverted"}
     },
     {
       "name": "kp_crc32c_update_hw",
@@ -84,7 +90,8 @@
       "guard_page_safe": true,
       "operations": [
         "crc32c-update"
-      ]
+      ],
+      "requires": {"seed": "inverted", "final": "inverted"}
     },
     {
       "name": "kp_crc32c_3way_hw",
@@ -93,7 +100,8 @@
       "guard_page_safe": true,
       "operations": [
         "crc32c-update"
-      ]
+      ],
+      "requires": {"seed": "inverted", "final": "inverted"}
     }
   ]
 }

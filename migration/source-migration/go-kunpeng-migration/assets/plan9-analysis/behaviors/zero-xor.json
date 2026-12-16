@@ -1,11 +1,13 @@
 {
-  "schema_version": 1,
-  "kind": "zero-xor",
-  "components": [
-    {"as": "clear", "kind": "xor", "attributes": {"constant_result": 0}}
+  "schema_version": 2,
+  "id": "zero-xor",
+  "emits": "zero-xor",
+  "match": {"clear": "xor"},
+  "where": [
+    ["eq", "$clear.constant_result", 0]
   ],
-  "outputs": {
-    "result": "clear.result",
-    "width": "clear.width"
+  "emit": {
+    "result": "$clear.result",
+    "width": "$clear.width"
   }
 }

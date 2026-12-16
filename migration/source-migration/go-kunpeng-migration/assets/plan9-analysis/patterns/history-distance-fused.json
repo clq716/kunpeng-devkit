@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "id": "history-distance-fused",
+  "emits": "history-distance",
+  "match": {"pair": "hash-table-update", "delta": "sub"},
+  "where": [
+    ["eq", "$pair.loaded", "$delta.src"],
+    ["eq", "$pair.width", "$delta.width"],
+    ["eq", "$pair.event", "$delta.event"]
+  ],
+  "emit": {
+    "base": "$pair.base",
+    "index": "$pair.index",
+    "position": "$pair.loaded",
+    "current": "$delta.old",
+    "distance": "$delta.result",
+    "width": "$delta.width",
+    "event": "$delta.event"
+  }
+}

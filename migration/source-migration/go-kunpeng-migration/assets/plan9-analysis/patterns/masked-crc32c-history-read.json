@@ -1,22 +1,21 @@
 {
-  "schema_version": 1,
-  "kind": "masked-crc32c-history-read",
-  "components": [
-    {"as": "lookup", "kind": "masked-crc32c-lookup"},
-    {"as": "read", "kind": "indexed-read"}
+  "schema_version": 2,
+  "id": "masked-crc32c-history-read",
+  "emits": "masked-crc32c-history-read",
+  "match": {"lookup": "masked-crc32c-lookup", "read": "indexed-read"},
+  "where": [
+    ["value_flow", "$lookup.result", "$read.index", "identity"],
+    ["precedes", "$lookup.event", "$read.event", "iteration"]
   ],
-  "relations": [
-    {"op": "same_value", "left": "lookup.result", "right": "read.index"}
-  ],
-  "outputs": {
-    "v": "lookup.v",
-    "mask": "lookup.mask",
-    "base": "lookup.base",
-    "index": "lookup.index",
-    "width": "lookup.width",
-    "position": "lookup.result",
-    "history_base": "read.base",
-    "history_width": "read.width",
-    "result": "read.result"
+  "emit": {
+    "v": "$lookup.v",
+    "mask": "$lookup.mask",
+    "base": "$lookup.base",
+    "index": "$lookup.index",
+    "width": "$lookup.width",
+    "position": "$lookup.result",
+    "history_base": "$read.base",
+    "history_width": "$read.width",
+    "result": "$read.result"
   }
 }

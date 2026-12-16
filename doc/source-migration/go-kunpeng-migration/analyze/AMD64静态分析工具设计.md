@@ -2,7 +2,7 @@
 
 ## 入口
 
-阶段 4 由工具解析生效的 amd64 汇编，输出计算语义、算子候选、参数绑定、剩余计算和缺口。无需模型读汇编，不运行项目或生成 ARM64 代码。用法见[测试文档](AMD64静态分析工具测试.md)。
+阶段 4 由工具解析生效的 amd64 汇编，输出计算语义、算子候选、参数绑定、剩余计算和缺口。无需模型读汇编，不运行项目或生成 ARM64 代码。参见[优化方案](AMD64静态分析优化方案.md)和[测试文档](AMD64静态分析工具测试.md)。
 
 路径相对 `migration/source-migration/go-kunpeng-migration/`。两个入口共用分析引擎。
 
@@ -28,29 +28,19 @@
 
 1. `prepare.py` 用随附 vendor 离线构建 Go 前端。`run.py` 校验选中文件和构建条件。前端提取操作数、基本块、Go 声明和 ABI0 槽位。
 2. `cpg.py` 计算可达性、活跃集、到达定义、控制依赖和自然循环。`plan9_flow.py` 索引图边。`may_alias` 不能证明同址。
-3. `static_ir.py` 从 CPG 提取逐条语义。操作 ID 如 `b003/i2`，定义值如 `b003/i2:AX`。合流保留所有到达定义，区分目标旧值、读入值与地址。
-4. `plan9_patterns.py` 按依赖顺序编译模式，按块、值和访问顺序匹配。`brief.py` 将模式与区域事实交给三库。索引和候选仅在当前分析中使用。
-5. `analysis_report.py` 关联参数和证据，保留冲突及未绑定计算。文件先暂存，索引最后发布。重跑以最新索引为准。
+3. `static_ir.py` 从 CPG 提取逐条语义。操作 ID 如 `b003/i2`，定义值如 `b003/i2:AX`。合流保留全部到达定义。读改写拆成同源事件，加载的值与运算结果分开。
+4. `plan9_query.py` 编译带类型的查询。`plan9_patterns.py` 按索引连接。`plan9_provenance.py` 验证值流与合流来源。`plan9_relations.py` 检查控制路径和访存范围。各函数独立计费和缓存。
+5. `analysis_report.py` 把模式证据关联到站点。`brief.py` 将这些事实交给三库。明细先暂存，索引最后发布，重跑以最新索引为准。
 
 例如指针加上内存中的偏移时，目标旧值仍是指针来源。经结构体字段取指针后写入则标记 `origin.indirect`。裸 SP 只有在可追到入口且访问完全落在已知局部帧内时才计入栈内读写。
 
 ## 扩展行为和算子
 
-以下 L2 示例取自 `behaviors/immediate-add.json`。
+行为和组合规则采用 [v2 查询格式](AMD64语义关系与资产.md)。旧的 `components/relations/outputs` 已退役。指令、算子和报告保持各自的版本。
 
-```json
-{
-  "schema_version": 1,
-  "kind": "immediate-add",
-  "components": [{"as": "add", "kind": "add"}],
-  "outputs": {"v": "add.old", "amount": "add.constant", "width": "add.width", "result": "add.result"}
-}
-```
-
-- `components` 按程序顺序声明，别名唯一。L2 引用 L1 操作，L3 至少引用一个行为或模式。`attributes` 比较访存类型、整数或 `{"min":1,"max":31}` 闭区间。
-- `relations` 用 `same_value` 连接同一值，`same_number` 比较数值，`no_write_between` 排除中间写内存或未知副作用。每个后续组件必须与前面的组件有值连接。
-- `outputs` 通过 `别名.字段` 导出绑定。未知字段、重复键和依赖环会报错。缺少必要值时不命中。寄存器被重新赋值后不能按同名认定等值。
-- 算子用 `applicability.requires_patterns` 引用模式。有站点约束时证据须关联至同一站点。原语用 `analysis_binding` 声明模式、参数和结果，仍需满足 `requires`。示例见 `hash_ops.json`。
+- 在 L2 提取操作及访存事件的角色，在 L3 声明值依赖、控制条件、合流约束和输出。位宽或寄存器变体可共享同一个输出类型。
+- 已有区域站点由 `applicability.requires_patterns` 限定模式。多条必要模式须在同一站点命中。对新行为，在 `requires_operations` 和 `requires_patterns` 同时声明输出类型，即可从 `pattern_sites` 直接核对绑定字段。示例见 `hash-index-update.json`。
+- 原语用 `analysis_binding` 声明模式、参数和结果，仍须满足 `requires`。当 `operations` 包含同名模式时，可以直接消费其站点。参见 `hash_ops.json` 中使用区域站点的绑定。
 
 ## 交付文件
 
@@ -61,10 +51,11 @@
 | `summary.json` | 函数 ID、状态、事实数量、已绑定资产、覆盖与缺口 |
 | `function.json` | 签名、帧、控制流、读写来源、出口与整体契约 |
 | `regions.json` | 函数体、循环、基本块、出入口、活跃值和操作集合 |
-| `semantics.jsonl` | 每条可达操作的位置、操作数、输入输出和副作用 |
+| `semantics.jsonl` | 可达操作、输入输出、访存事件及副作用 |
 | `dataflow.jsonl` | 定义使用、控制依赖、循环携带和可能别名边 |
-| `facts.jsonl` | 行为或区域事实、值绑定、站点和操作证据 |
-| `matches.json` | 候选、适用性、实现引用、绑定、冲突及待核条件 |
+| `facts.jsonl` | 行为、区域事实、值绑定、操作 ID 和来源事实 ID |
+| `relations.json` | 预算、已消耗工作量、关系求证计数和最多 32 条未决样例 |
+| `matches.json` | 识别结果、实现适用性、引用、绑定、冲突及待核条件 |
 | `residuals.json` | 块内未绑定区间、操作 ID、跨界值和访存 |
 | `coverage.json`、`gaps.json` | 按最高层级去重的覆盖、重叠和未确定项 |
 
@@ -74,4 +65,6 @@
 
 16 位表与要求至少 32 位表项的骨架不兼容。可单独绑定已证明的哈希计算，保留表读写。若中间值或标志位另有用途，记录 `pending_bindings` 并保留原计算。
 
-JSON 组合模式限同一基本块。跨块依靠区域分析和有限追踪。未知指令、调用效果不明或匹配预算耗尽均报告缺口。新增基础关系可能需要扩展引擎。
+首差和汉明距离仍缺完整的边界与返回语义证明，当前只报告线索或局部行为。64 位乘移也不能直接绑定 32 位乘法原语，`kp_hash6_mul` 还要求乘法前左移 16 位。
+
+`recognition` 区分线索 `hint` 和行为命中 `matched`。即使行为已确认，签名、访问范围或最终结果没有证据时，实现仍可能为 `insufficient`。未知指令、调用效果不明和预算耗尽会进入缺口。某条可选查询无法求证只记入关系诊断。

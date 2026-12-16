@@ -1,22 +1,22 @@
 {
-  "schema_version": 1,
-  "kind": "masked-crc32c-lookup",
-  "components": [
-    {"as": "hash", "kind": "masked-crc32c"},
-    {"as": "read", "kind": "indexed-read"}
+  "schema_version": 2,
+  "id": "masked-crc32c-lookup",
+  "emits": "masked-crc32c-lookup",
+  "match": {"hash": "masked-crc32c", "read": "indexed-read"},
+  "where": [
+    ["eq", "$hash.result", "$read.index"],
+    ["precedes", "$hash.event", "$read.event", "iteration"]
   ],
-  "relations": [
-    {"op": "same_value", "left": "hash.result", "right": "read.index"}
-  ],
-  "outputs": {
-    "v": "hash.v",
-    "mask": "hash.mask",
-    "base": "read.base",
-    "index": "read.index",
-    "offset": "read.offset",
-    "scale": "read.scale",
-    "width": "read.width",
-    "loaded": "read.loaded",
-    "result": "read.result"
+  "emit": {
+    "v": "$hash.v",
+    "mask": "$hash.mask",
+    "base": "$read.base",
+    "index": "$read.index",
+    "offset": "$read.offset",
+    "scale": "$read.scale",
+    "width": "$read.width",
+    "loaded": "$read.loaded",
+    "result": "$read.result",
+    "event": "$read.event"
   }
 }

@@ -19,6 +19,10 @@
     "rehash_equivalence": "hash-is-filter-only"
   },
   "go_sig": null,
+  "applicability": {
+    "requires_operations": ["hash-table-update"],
+    "requires_patterns": ["hash-table-update"]
+  },
   "match_rules": {
     "name_tokens": [
       "hashindexupdate"

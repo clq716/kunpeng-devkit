@@ -1,16 +1,19 @@
 {
-  "schema_version": 1,
-  "kind": "indexed-read",
-  "components": [
-    {"as": "load", "kind": "copy", "attributes": {"memory": "read"}}
+  "schema_version": 2,
+  "id": "indexed-read",
+  "emits": "indexed-read",
+  "match": {"load": "memory-access"},
+  "where": [
+    ["eq", "$load.memory", "read"]
   ],
-  "outputs": {
-    "base": "load.base",
-    "index": "load.index",
-    "offset": "load.offset",
-    "scale": "load.scale",
-    "width": "load.width",
-    "loaded": "load.loaded",
-    "result": "load.result"
+  "emit": {
+    "base": "$load.base",
+    "index": "$load.index",
+    "offset": "$load.offset",
+    "scale": "$load.scale",
+    "width": "$load.width",
+    "loaded": "$load.loaded",
+    "result": "$load.result",
+    "event": "$load.event"
   }
 }

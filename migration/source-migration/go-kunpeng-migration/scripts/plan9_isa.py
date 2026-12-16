@@ -68,6 +68,7 @@ class Rule(NamedTuple):
     writes: tuple
     undefined: tuple
     count_register: str
+    imm8_min: int
     requires_encoding: bool
 
 
@@ -93,8 +94,13 @@ def _compile(data):
         roles = tuple(form["roles"])
         if set(roles) - _ROLES or any(len(row) != len(roles) for row in form["shapes"]):
             raise ValueError(f"操作数与角色不匹配 {family['form']}")
+        if "imm8_min" in form and (
+            form["imm8_min"] not in (0, -128) or any(not row or row[0] != "imm" for row in form["shapes"])
+        ):
+            raise ValueError(f"非法字节立即数形态 {family['form']}")
         reads = tuple(_expand(family.get("reads", ())))
         writes = tuple(_expand(family.get("writes", ())))
+        writes_data = bool({"write", "read-write"}.intersection(roles) or GPRS.intersection(writes))
         undefined = tuple(family.get("undefined", ()))
         if set(undefined) - set(writes).intersection(FLAGS):
             raise ValueError(f"未定义标志必须包含在写入标志中 {family['operations']}")
@@ -114,7 +120,7 @@ def _compile(data):
                         if len(widths) != 1:
                             continue
                         width = widths.pop()
-                    out = family.get("write_width_bits", width) if {"write", "read-write"} & set(roles) else 0
+                    out = family.get("write_width_bits", width) if writes_data else 0
                     extension = family.get("extension", "")
                     if extension and (extension not in {"sign", "zero"} or not 0 < width < out):
                         raise ValueError(f"非法扩展宽度或类型 {op}")
@@ -122,7 +128,7 @@ def _compile(data):
                         raise ValueError(f"重复的操作数形态 {op} {shape}")
                     rules[op, shape] = Rule(
                         operation, roles, width, out, extension, reads + flags, writes, undefined,
-                        form.get("count_register"), form.get("requires_encoding", False),
+                        form.get("count_register"), form.get("imm8_min"), form.get("requires_encoding", False),
                     )
     return rules, operations
 
@@ -154,12 +160,35 @@ def _operand_class(arg):
         return "gpr"
 
 
+def _shift_effect(rule, operand):
+    """只有移位计数确定为非零时，才能去掉旧标志依赖。变量和有效零计数保留表中保守结果。"""
+    if operand["kind"] == "register":
+        return rule if operand["register"] in {rule.count_register, "CL"} else None
+    value = operand.get("value")
+    if type(value) is not int:
+        return rule
+    bits = rule.width_bits
+    count = value & (63 if bits == 64 else 31)
+    rotate = rule.operation in {"rol", "ror"}
+    if not count or rotate and count % bits == 0:
+        return rule
+    undefined = [] if rotate else ["AF"]
+    if count != 1:
+        undefined.append("OF")
+    if count >= bits and rule.operation in {"shr", "shl"}:
+        undefined.append("CF")
+    return rule._replace(reads=(), undefined=tuple(undefined))
+
+
 def lookup(op, operands, encoding_evidence=False):
     """只接受已登记的形态和编码条件，未建模的指令由调用方记录缺口。"""
     rule = _RULES.get((op, tuple(map(_operand_class, operands))))
     if not rule or rule.requires_encoding and not encoding_evidence:
         return None
-    if rule.count_register and operands[0]["kind"] == "register":
-        if unit(operands[0]["register"]) != rule.count_register:
+    if rule.imm8_min is not None:
+        immediate = operands[0].get("value")
+        if type(immediate) is not int or not rule.imm8_min <= immediate <= 255:
             return None
+    if rule.count_register:
+        return _shift_effect(rule, operands[0])
     return rule

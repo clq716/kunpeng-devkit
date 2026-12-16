@@ -1,17 +1,19 @@
 {
-  "schema_version": 1,
-  "kind": "masked-crc32c",
-  "components": [
-    {"as": "crc", "kind": "crc32c", "attributes": {"width": 32, "old_constant": 0}},
-    {"as": "mask", "kind": "and", "attributes": {"width": 32}}
+  "schema_version": 2,
+  "id": "masked-crc32c",
+  "emits": "masked-crc32c",
+  "match": {"crc": "crc32c", "mask": "and"},
+  "where": [
+    ["eq", "$crc.width", 32],
+    ["eq", "$crc.old_constant", 0],
+    ["eq", "$mask.width", 32],
+    ["eq", "$crc.result", "$mask.old"],
+    ["precedes", "$crc.event", "$mask.event", "iteration"]
   ],
-  "relations": [
-    {"op": "same_value", "left": "crc.result", "right": "mask.old"},
-    {"op": "no_write_between", "left": "crc", "right": "mask"}
-  ],
-  "outputs": {
-    "v": "crc.src",
-    "mask": "mask.constant",
-    "result": "mask.result"
+  "emit": {
+    "v": "$crc.src",
+    "mask": "$mask.constant",
+    "result": "$mask.result",
+    "event": "$mask.event"
   }
 }

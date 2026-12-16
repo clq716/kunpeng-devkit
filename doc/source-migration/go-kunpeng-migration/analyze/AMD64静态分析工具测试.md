@@ -1,17 +1,13 @@
 # Go Plan 9 amd64 静态分析测试
 
-在本仓库根目录用 Bash 执行。准备 Linux、Python 3.9+、Go 1.23+，工作目录放在项目外。首次离线编译随附的 Go 提取器，不编译或执行待测项目。字段定义见[设计文档](AMD64静态分析工具设计.md)。
+在仓库根目录使用 Bash、Linux、Python 3.9+、Go 1.23+。工作目录放在项目外。首次离线编译提取器，不执行待测项目。字段见[设计文档](AMD64静态分析工具设计.md)。
 
 ## 1. 准备输入
-
-有真实项目时只需执行 `PROJECT_ROOT="$(realpath /path/to/go/project)"`，替换其中的路径。建议保留同包 Go 源码及其构建约束。没有项目时用下面的合成样本。
+有项目时设置 `PROJECT_ROOT="$(realpath /path/to/go/project)"`，保留同包 Go 代码和构建约束。也可使用合成样本。
 
 ```bash
 PROJECT_ROOT="$(mktemp -d)"
-cat > "$PROJECT_ROOT/probe.go" <<'GO'
-package sample
-func Probe(src *uint32, table *uint16) uint64
-GO
+printf '%s\n' 'package sample' 'func Probe(src *uint32, table *uint16) uint64' > "$PROJECT_ROOT/probe.go"
 cat > "$PROJECT_ROOT/probe_amd64.s" <<'ASM'
 #include "textflag.h"
 TEXT ·Probe(SB), NOSPLIT, $0-24
@@ -28,7 +24,6 @@ ASM
 ```
 
 ## 2. 分析项目
-
 ```bash
 S="$PWD/migration/source-migration/go-kunpeng-migration/scripts"
 A="$S/plan9-cfg/analyze.py"
@@ -43,23 +38,20 @@ python3 -B "$A" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --build-go
 - 退出码非零时查看错误信息，勿沿用旧结果。退出码 0 时仍须检查 `partial`，先读 `briefs.md`，再按下列检查定位函数。
 
 ## 3. 检查覆盖和证据
-
 ```bash
 python3 -B - "$OUT" <<'PY'
 import json, sys
 from pathlib import Path
 out = Path(sys.argv[1])
-def load(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+def load(path): return json.loads(path.read_text(encoding="utf-8"))
 def rows(path):
-    with path.open(encoding="utf-8") as f:
-        yield from map(json.loads, f)
+    with path.open(encoding="utf-8") as f: yield from map(json.loads, f)
 index = load(out / "index.json")
 assert len(index["functions"]) == index["function_count"] > 0
 for fn in index["functions"]:
     d = out / fn["directory"]
     print(fn["function_id"], d, fn["status"], fn["gaps"], fn["bound_assets"])
-    assert load(d / "summary.json") == fn
+    assert load(d / "summary.json") == fn and load(d / "relations.json")["spent"] == fn["relation_work"]
     c = load(d / "coverage.json")
     ids = [op["id"] for op in rows(d / "semantics.jsonl")]
     ops = set(ids)
@@ -83,14 +75,11 @@ PY
 | 仅识别到 L1、L2 或 L3 | `residuals.json` 仍包含这些操作。检查 `matches.json` 的不适用条件、证据站点和参数，避免用候选数量代替覆盖率 |
 
 ## 4. 复测与定位
-
 已有阶段 4 的 CPG 时，运行 `python3 -B "$A" --cpg "$CPG" --work-dir "$WORK_DIR" --tag replay`。可加 `--project-root "$PROJECT_ROOT"` 核对已有文件摘要。更改源码、构建条件或新增文件后重新提取。
 
-固定源码、选中文件、构建条件和工具版本。对比同一函数的事实、缺口、绑定和剩余操作。新增规则至少用一组正反例，另选一个不同项目检查误报。记录运行时间和峰值内存，单独统计首次前端构建时间。
+先核对角色、位宽和合流值，再看 `relations.json` 的 `verdicts` 与 `unknown`。对照 `facts.jsonl` 的 `operations`、`sources` 找证据。用 `matches.json` 区分行为命中、兼容性、待核条件和实际绑定。
 
-先看失败发生在哪一层。角色或位宽错查 L1，组合遗漏查 `facts.jsonl` 的输入值 ID、基本块和关系，事实正确但算子没命中查 `matches.json` 的 `checks`、`unchecked` 和 `conflicts`。覆盖恒等式只能检出遗漏和重复，语义仍须对照独立预期。
-
-首条命令校验三库及其分析模式引用。其余命令依赖本地外置自测目录和 pytest，修改脚本或资产后执行全量回归。无外置用例时仍可执行第 1 至 3 节。
+脚本或资产变更后校验三库、运行外置定向与全量回归。无外置环境时可独立执行第 1 至 3 节。
 
 ```bash
 python3 -B "$S/asset_registry.py" validate --strict
@@ -98,3 +87,14 @@ T=migration/source-migration-test/go-kunpeng-migration-selftest
 python3 -B -m pytest -q --no-header -p no:cacheprovider "$T"/testcases/test_scripts/test_analysis_*.py
 python3 -B "$T/run_all.py" --stage all --report-dir "$WORK_DIR/regression"
 ```
+
+## 5. 固定语料复测
+在已有 `analysis_corpus/v1` 和两份基线的环境执行。先用开发集排查，再用验证集评估。工具链和构建参数须与基线一致。每次生成独立目录，勿使用 `--record-baseline`。
+
+```bash
+T=migration/source-migration-test/go-kunpeng-migration-selftest
+python3 -B "$T/run_analysis_corpus.py" --split dev --work-dir "$HOME/Workspace/plan9-analysis-results"
+python3 -B "$T/run_analysis_corpus.py" --split validation --work-dir "$HOME/Workspace/plan9-analysis-results"
+```
+
+查看各自的 `summary.json`。先确认 `comparison` 中 `lost`、`changed_origin`、`newly_unsupported` 为零，再比较 `paired_delta` 的 `unknown_rate`、`bound_rate` 和 `full_kernels`。覆盖变化须结合具体站点审查，尤其检查新增整函数替换和 `budget-exhausted`。

@@ -50,6 +50,7 @@
     "atoms/primitives/hash_ops.h"
   ],
   "applicability": {
+    "requires_patterns": ["multiply-shift32", "history-distance"],
     "requires_operations": [
       "hash-table-index"
     ],
@@ -57,6 +58,9 @@
       "min": 32
     },
     "requires_facts": {
+      "hash": "multiply",
+      "key_bits": 32,
+      "writes": {"min": 1},
       "overall_first_access": "read"
     }
   }

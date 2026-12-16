@@ -63,6 +63,9 @@
       "min": 32
     },
     "requires_facts": {
+      "hash": "crc32c",
+      "accumulator_init": "zero",
+      "writes": {"min": 1},
       "key_bits": 32,
       "overall_first_access": "read"
     }

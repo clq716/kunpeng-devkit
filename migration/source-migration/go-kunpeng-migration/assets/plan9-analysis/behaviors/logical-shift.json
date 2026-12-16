@@ -1,13 +1,14 @@
 {
-  "schema_version": 1,
-  "kind": "logical-shift",
-  "components": [
-    {"as": "shift", "kind": "shr"}
-  ],
-  "outputs": {
-    "v": "shift.old",
-    "amount": "shift.constant",
-    "width": "shift.width",
-    "result": "shift.result"
+  "schema_version": 2,
+  "id": "logical-shift",
+  "emits": "logical-shift",
+  "match": {"shift": "shr"},
+  "where": [],
+  "emit": {
+    "v": "$shift.old",
+    "amount": "$shift.constant",
+    "width": "$shift.width",
+    "result": "$shift.result",
+    "event": "$shift.event"
   }
 }

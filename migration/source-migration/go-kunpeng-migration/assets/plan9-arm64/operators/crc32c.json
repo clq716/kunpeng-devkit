@@ -12,7 +12,8 @@
   "optimization_ref": "optimizations/kernels/crc32c",
   "playbook_ref": null,
   "semantic_contract": {
-    "operation": "crc32c-update"
+    "operation": "crc32c-update",
+    "effects": "read-only"
   },
   "go_sig": "func UpdateCRC32C(crc uint32, p []byte) uint32",
   "match_rules": {

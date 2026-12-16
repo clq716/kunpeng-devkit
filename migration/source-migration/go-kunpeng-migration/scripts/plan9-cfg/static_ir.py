@@ -2,7 +2,8 @@
 
 from collections import defaultdict, deque
 
-from plan9_isa import unit
+from plan9_isa import GPRS, unit
+from plan9_relations import memory_events
 
 
 def short(node):
@@ -69,10 +70,12 @@ def _operation(ins, block, entry, flow):
             _address(op, accesses[0]["address"])
             if "read" in access_kind:
                 op["loaded"] = oid + ":memory"
+    # 多目的操作保留完整 writes。只有唯一的显式寄存器目的才可作为单值参与连接。
+    single = sum(role in ("write", "read-write") for role in ins["roles"]) == 1
     for pos, (operand, role) in enumerate(zip(ins["operands"], ins["roles"])):
         if role == "address":
             _address(op, operand)
-        if role in ("write", "read-write") and operand.get("register"):
+        if single and role in ("write", "read-write") and operand.get("register"):
             name = unit(operand["register"])
             op["result"] = writes.get(name)
             if role == "read-write":
@@ -88,25 +91,41 @@ def _operation(ins, block, entry, flow):
     # 内存读改写产生新值，不能把它的源操作数当成最终写回值。
     if op.get("memory") == "write" and op["kind"] == "copy":
         op["store"] = op.get("src")
-    return {k: v for k, v in op.items() if v is not None}
+    op = {k: v for k, v in op.items() if v is not None}
+    if accesses:
+        op["events"] = memory_events(op)
+    return op
 
 
 def _constants(ops):
-    """只转发已证明的整寄存器常量，合流或部分写入不能充当清零证据。"""
-    known = {}
+    """按值 ID 沿复制关系转发整寄存器常量，避免依赖基本块的存放顺序。"""
+    known, copies = {}, defaultdict(list)
+    for op in ops:
+        result = op.get("result")
+        width = op["write_width"]
+        if (op["gaps"] or not result or width not in (32, 64) or op.get("lane_effect")
+                or result.rsplit(":", 1)[-1] not in GPRS):
+            continue
+        if type(op.get("constant_result")) is int:
+            known[result] = op["constant_result"] % (1 << width)
+        elif op["kind"] == "copy" and not op.get("extension"):
+            if type(op.get("constant")) is int:
+                known[result] = op["constant"] % (1 << width)
+            elif "src" in op:
+                copies[op["src"]].append((result, width))
+    queue = deque(known)
+    while queue:
+        source = queue.popleft()
+        for result, width in copies[source]:
+            if result not in known:
+                known[result] = known[source] % (1 << width)
+                queue.append(result)
     for op in ops:
         if op["gaps"]:
             continue
-        if op.get("old") in known:
-            op["old_constant"] = known[op["old"]]
-        if "result" not in op or op["write_width"] not in (32, 64) or op.get("lane_effect"):
-            continue
-        if "constant_result" in op:
-            known[op["result"]] = op["constant_result"]
-        if op["kind"] == "copy" and not op.get("extension"):
-            val = op.get("constant", known.get(op.get("src")))
-            if val is not None:
-                known[op["result"]] = val % (1 << op["write_width"])
+        for role in ("old", "src"):
+            if op.get(role) in known:
+                op[role + "_constant"] = known[op[role]]
 
 
 def lower(function, flow, edges):

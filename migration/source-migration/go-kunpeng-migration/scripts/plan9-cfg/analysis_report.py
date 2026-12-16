@@ -40,9 +40,32 @@ def assets_digest():
     return digest.hexdigest()
 
 
+def _declared_sites(registry):
+    """显式将模式声明为操作类别的资产可直接消费 JSON 事实，无需区域识别器。"""
+    kinds = set()
+    for op in registry["operators"].values():
+        spec = op.get("applicability") or {}
+        kinds.update(set(spec.get("requires_operations") or []) & set(spec.get("requires_patterns") or []))
+    for header in registry["atoms"]["primitives"].values():
+        for entry in header["functions"]:
+            kind = (entry.get("analysis_binding") or {}).get("pattern")
+            if kind and kind in (entry.get("operations") or []):
+                kinds.add(kind)
+    return kinds
+
+
+def _pattern_site(fact):
+    """显式元数据优先，禁止同名输出伪造站点标识、证据或确定性。"""
+    return {
+        **fact["bindings"], "site_id": fact["id"], "operation": fact["kind"],
+        "anchor": fact["operations"][0], "evidence": fact["operations"], "certainty": fact["certainty"],
+        "patterns": [fact["kind"]], "pattern_ids": [fact["id"]],
+    }
+
+
 def _matches(row, facts, registry, specs, by_id, gaps, uses):
     """匹配证据不等于替换范围。只有同一站点上有值绑定的原语才给出具体操作集合。"""
-    sites = {site["site_id"]: site for site in row["operations"]}
+    sites = {site["site_id"]: site for site in [*row["operations"], *row["pattern_sites"]]}
     patterns = defaultdict(list)
     for fact in facts:
         patterns[fact["kind"], fact["operations"][0]].append(fact)
@@ -59,7 +82,9 @@ def _matches(row, facts, registry, specs, by_id, gaps, uses):
         match["evidence_sites"] = sorted(matching)
         required = (operator.get("applicability") or {}).get("requires_patterns")
         if required:
-            match["pattern_sites"] = [fact["id"] for fact in facts if fact["kind"] in required]
+            ids = {fid for sid in matching if set(required) <= set(sites[sid]["patterns"])
+                   for fid in sites[sid]["pattern_ids"]}
+            match["pattern_sites"] = [fact["id"] for fact in facts if fact["id"] in ids and fact["kind"] in required]
         match["bindings"] = []
         if item["kind"] == "kernel" and item["applicability"] == "full" and not gaps:
             match["scope"] = "function"
@@ -168,24 +193,35 @@ class Report:
     def analyze(self, fn, host, row, flow, registry):
         if self.specs is None:
             self.specs = plan9_patterns.analysis_bindings(self.program, registry)
+            self.declared_sites = _declared_sites(registry)
         ops, edges = static_ir.lower(fn, flow, self.edges[fn["id"]])
-        facts, diagnostics = plan9_patterns.match(self.program, ops)
+        trace = {}
+        facts, diagnostics = plan9_patterns.match(self.program, ops, function=fn, trace=trace)
         gaps = _gaps(fn, host, row, ops)
         gaps.extend(g for g in diagnostics if g["reason"] != "operation-gap" or g.get("invalid_fields"))
         row["pattern_kinds"] = sorted({f["kind"] for f in facts})
+        row["pattern_sites"] = [_pattern_site(f) for f in facts if f["kind"] in self.declared_sites]
+        uncertain = {op["id"] for op in ops if op["gaps"]}
         by_anchor = defaultdict(list)
         for fact in facts:
-            by_anchor[fact["operations"][0]].append(fact)
+            for anchor in (fact["operations"][0], *fact.get("source_operations", ())):
+                by_anchor[anchor].append(fact)
         for site in row["operations"]:
             # 同一计算可通向不同查表分支。必须能关联到本组访存，才可用作骨架的证据。
             accesses = {a["instruction"] for a in site.get("accesses", [])}
-            site["patterns"] = sorted({f["kind"] for f in by_anchor[site["anchor"]]
-                                       if not accesses or accesses.intersection(f["operations"])})
+            evidence = set(site["evidence"])
+            linked = [f for f in by_anchor[site["anchor"]]
+                      if (set(f["operations"]) <= evidence if f["level"] == "L2"
+                          else not accesses or accesses.intersection(f["operations"]))]
+            site["patterns"] = sorted({f["kind"] for f in linked})
+            site["pattern_ids"] = sorted({f["id"] for f in linked})
+            if any(op_id in uncertain for op_id in evidence):
+                site["certainty"] = "unknown"
         row["observable"]["analysis_gap_count"] = len(gaps)
-        return ops, edges, facts, gaps
+        return ops, edges, facts, gaps, trace
 
     def write(self, fn, host, row, registry, detail, sinks):
-        ops, edges, facts, gaps = detail
+        ops, edges, facts, gaps, trace = detail
         by_id = {op["id"]: op for op in ops}
         for site in row["operations"]:
             ids = list(dict.fromkeys([site["anchor"], *site["evidence"]]))
@@ -213,6 +249,9 @@ class Report:
             "facts": dict(Counter(item["kind"] for item in facts)),
             "bound_assets": sorted({asset for oid in bound for asset in assignments[oid]}),
             "applicability": dict(Counter(m["applicability"] for m in matches)),
+            "recognition": dict(Counter(m["recognition"] for m in matches if "recognition" in m)),
+            "relation_work": trace["spent"],
+            "relation_unknown": sum(r.get("unknown", 0) for r in trace["verdicts"].values()),
             "residuals": len(remaining), "gaps": len(gaps),
             "selected_kernel": row["matched_standard_kernel"] if not gaps else None,
         }
@@ -232,6 +271,7 @@ class Report:
         _lines(output / "facts.jsonl", facts)
         for name, value in (
             ("function", function), ("regions", list(static_ir.regions(fn))), ("matches", matches),
+            ("relations", trace),
             ("residuals", remaining), ("coverage", coverage), ("gaps", gaps), ("summary", summary),
         ):
             write_json(output / (name + ".json"), value)

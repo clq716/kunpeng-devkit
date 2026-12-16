@@ -4,7 +4,7 @@
     "CRC32": {"families": [[["CRC32"], ["B", "W", "L", "Q"]]]},
     "AES_CRYPTO": {
       "exact": ["PCLMULQDQ", "VPCLMULQDQ"],
-      "prefixes": ["AESENC", "AESDEC", "AESIMC", "AESKEYGEN", "SHA1", "SHA256"]
+      "prefixes": ["AESENC", "AESDEC", "AESIMC", "AESKEYGEN", "VAESENC", "VAESDEC", "VAESIMC", "VAESKEYGEN", "SHA1", "SHA256"]
     },
     "BMI": {"families": [
       [["TZCNT", "LZCNT", "POPCNT", "SHRX", "SHLX", "SARX", "BZHI", "PEXT", "PDEP", "RORX", "MULX", "ADCX", "ADOX"], ["", "L", "Q"]]
@@ -16,7 +16,7 @@
     },
     "AVX2": {"prefixes": ["V"]},
     "SSE": {
-      "exact": ["MOVOU", "MOVOA", "MOVDQU", "MOVDQA", "MOVUPS", "MOVUPD", "MOVAPS", "MOVAPD", "PXOR", "PAND", "PANDN", "POR", "PSHUFB", "PSHUFD", "PSHUFW", "PMOVMSKB"],
+      "exact": ["MOVOU", "MOVOA", "MOVDQU", "MOVDQA", "MOVUPS", "MOVUPD", "MOVAPS", "MOVAPD", "PXOR", "PAND", "PANDN", "POR", "PSHUFB", "PSHUFD", "PSHUFL", "PSHUFW", "PMOVMSKB"],
       "families": [
         [["PCMPEQ", "PCMPGT", "PADD", "PSUB"], ["B", "W", "D", "Q"]],
         [["ADD", "SUB", "MUL", "DIV", "SQRT", "HADD", "DP", "MAX", "MIN"], ["SS", "SD", "PS", "PD"]]

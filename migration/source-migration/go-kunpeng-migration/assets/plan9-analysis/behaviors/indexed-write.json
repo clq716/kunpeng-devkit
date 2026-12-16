@@ -1,15 +1,18 @@
 {
-  "schema_version": 1,
-  "kind": "indexed-write",
-  "components": [
-    {"as": "save", "kind": "copy", "attributes": {"memory": "write"}}
+  "schema_version": 2,
+  "id": "indexed-write",
+  "emits": "indexed-write",
+  "match": {"save": "memory-access"},
+  "where": [
+    ["eq", "$save.memory", "write"]
   ],
-  "outputs": {
-    "base": "save.base",
-    "index": "save.index",
-    "offset": "save.offset",
-    "scale": "save.scale",
-    "width": "save.width",
-    "store": "save.store"
+  "emit": {
+    "base": "$save.base",
+    "index": "$save.index",
+    "offset": "$save.offset",
+    "scale": "$save.scale",
+    "width": "$save.width",
+    "store": "$save.store",
+    "event": "$save.event"
   }
 }

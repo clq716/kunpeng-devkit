@@ -16,10 +16,8 @@ APPLICABILITY_KEYS = frozenset({
     "requires_isa", "requires_operations", "conflict_operations", "operations", "requires_patterns",
     "table_elem_bits", "requires_facts", "requires_any", "requires_observable", "coverage", "forbids",
 })
-# 其中能由脚本对照函数事实核对的键。
-CHECKABLE_KEYS = frozenset({
-    "requires_isa", "requires_operations", "table_elem_bits", "requires_facts", "requires_any", "requires_observable", "forbids", "requires_patterns",
-})
+# 骨架至少须声明一个站点条件。只有名称、ISA、操作类别或排除条件不能证明适用。
+CHECKABLE_KEYS = frozenset({"table_elem_bits", "requires_facts", "requires_any", "requires_patterns"})
 # 函数级可观察条件：由出口分析与结果写回核对，摘要没带这些事实时按证据不足处理。
 OBSERVABLE_CHECKS = {
     "all-exits-return": "every normal exit must write every ABI result",
@@ -627,12 +625,31 @@ def _show(value: Any) -> str:
 
 
 def _value_matches(value: Any, expected: Any) -> bool:
-    """站点属性与声明值比较：列表属性任一元素命中即可，None 表示没有提取到。"""
-    if value is None:
-        return False
+    """同一站点的观测须一致；不能用混合方向、混合位宽或布尔值冒充整数。"""
     if isinstance(value, list):
-        return any(item == expected for item in value)
-    return value == expected
+        return bool(value) and all(_value_matches(item, expected) for item in value)
+    if isinstance(expected, dict):
+        return (type(value) is int and _valid_range(expected)
+                and expected["min"] <= value <= expected.get("max", value))
+    return type(value) is type(expected) and value == expected
+
+
+def _valid_range(value: Dict[str, Any]) -> bool:
+    return (set(value) in ({"min"}, {"min", "max"}) and all(type(n) is int for n in value.values())
+            and value["min"] <= value.get("max", value["min"]))
+
+
+def _known(value: Any) -> bool:
+    if isinstance(value, list):
+        return bool(value) and all(_known(item) for item in value)
+    return value not in (None, "", "unknown")
+
+
+def _observed(site: Dict[str, Any]) -> bool:
+    """操作类别本身不能证明站点存在，须能回查指令。"""
+    evidence = site.get("evidence")
+    return (site.get("certainty", "observed") in ("observed", "proven") and isinstance(evidence, list) and bool(evidence)
+            and all(isinstance(item, str) and _known(item) for item in evidence))
 
 
 def _site_facts(facts: List[Dict[str, Any]], scope: Set[str]) -> List[Dict[str, Any]]:
@@ -687,21 +704,24 @@ def _evaluate_constraints(
             conflicts.append(f"operation:{operation} present")
     scope = {str(operation) for operation in spec.get("requires_operations") or []} | {str(operation) for operation in spec.get("operations") or []}
     scoped = _site_facts(facts, scope)
+    if not scoped or any(not _observed(site) for site in scoped):
+        unchecked.append("operation evidence: missing or uncertain instruction references")
     required = set(spec.get("requires_patterns") or [])
     if required:
-        # 有站点约束时，组合行为必须落在同一处计算上，不能从其他循环借证据。
-        proved = (any(required <= set(site.get("patterns", [])) for site in scoped) if scope
-                  else required <= set(fn_info.get("pattern_kinds", [])))
+        # 必须落在同一处计算上，不能从其他循环借证据。
+        proved = any(_observed(site) and required <= set(site.get("patterns") or []) for site in scoped)
         (passed if proved else unchecked).append("patterns:" + ",".join(sorted(required)))
     width = spec.get("table_elem_bits") or {}
     if width:
-        # 表项宽度按声明范围内的每个站点核对；没有声明范围时沿用历史写法，只看位置哈希。
-        sites = [fact for fact in (scoped or _site_facts(facts, {"hash-table-index"})) if fact.get("table_elem_bits")]
-        if not sites:
+        # 缺失的位宽不能借用其他站点的证据。
+        sites = [fact for fact in scoped if _known(fact.get("table_elem_bits"))
+                 and isinstance(fact["table_elem_bits"], list)
+                 and all(type(value) is int for value in fact["table_elem_bits"])]
+        if not sites or len(sites) != len(scoped):
             unchecked.append("table_elem_bits")
-        else:
+        if sites:
             low, high = int(width.get("min", 0)), int(width.get("max", 1 << 62))
-            narrow = sorted({value for fact in sites for value in fact["table_elem_bits"] if not isinstance(value, bool) and not low <= int(value) <= high})
+            narrow = sorted({value for fact in sites for value in fact["table_elem_bits"] if not low <= value <= high})
             if narrow:
                 where = [fact.get("site_id") for fact in sites if set(narrow) & set(fact["table_elem_bits"])][:3]
                 conflicts.append(
@@ -712,7 +732,7 @@ def _evaluate_constraints(
                 passed.append(f"table_elem_bits:{sorted({value for fact in sites for value in fact['table_elem_bits']})}")
     for key, expected in (spec.get("requires_facts") or {}).items():
         # 没有提取到的属性（None 或字面量 unknown）记为待补证据，不算冲突。
-        carriers = [fact for fact in scoped if fact.get(key) is not None and fact.get(key) != "unknown"]
+        carriers = [fact for fact in scoped if _known(fact.get(key))]
         if len(carriers) != len(scoped) or not carriers:
             unchecked.append(f"fact:{key}")
         if not carriers:
@@ -723,19 +743,27 @@ def _evaluate_constraints(
         else:
             passed.append(f"{key}:{_show(expected)}")
     for profile in spec.get("requires_any") or []:
-        if any(all(fact.get(key) is not None and _value_matches(fact[key], expected) for key, expected in profile.items()) for fact in scoped):
-            passed.append("any:" + ",".join(f"{key}={_show(expected)}" for key, expected in profile.items()))
-            continue
-        carriers = [fact for fact in scoped if any(fact.get(key) is not None and fact.get(key) != "unknown" for key in profile)]
-        if not carriers:
-            unchecked.append("any:" + ",".join(profile))
-            continue
-        # 有站点携带这些属性却没有一个全部满足：对只差一项的站点逐项报冲突。
-        for key, expected in profile.items():
-            for fact in carriers:
-                others = all(other == key or _value_matches(fact.get(other), value) for other, value in profile.items())
-                if others and fact.get(key) is not None and fact.get(key) != "unknown" and not _value_matches(fact.get(key), expected):
-                    conflicts.append(f"{key}: {_show(fact.get(key))} at {_at_site(fact)} vs asset requirement {_show(expected)}")
+        # 每组都要有一个完整匹配的站点。没有匹配时区分全部冲突和信息缺失。
+        mismatches, possible = [], False
+        for fact in scoped:
+            if required and not required <= set(fact.get("patterns") or []):
+                possible = True
+                continue
+            failures = [f"{key}: {_show(fact[key])} at {_at_site(fact)} vs asset requirement {_show(expected)}"
+                        for key, expected in profile.items()
+                        if _known(fact.get(key)) and not _value_matches(fact[key], expected)]
+            if failures:
+                mismatches.extend(failures)
+            elif not all(_known(fact.get(key)) for key in profile):
+                possible = True
+            else:
+                passed.append("any:" + ",".join(f"{key}={_show(expected)}" for key, expected in profile.items()))
+                break
+        else:
+            if possible or not scoped:
+                unchecked.append("any:" + ",".join(profile))
+            else:
+                conflicts.extend(mismatches[:4])
     for name in spec.get("requires_observable") or []:
         verdict = _observable_verdict(name, fn_info.get("observable") or {})
         if verdict is True:
@@ -785,20 +813,6 @@ def _effects_conflicts(contract: Dict[str, Any], fn_info: Dict[str, Any]) -> Lis
         conflicts.append("calls: the function calls other assembly entries the kernel does not cover")
     conflicts.extend(_dependency_conflicts(contract, fn_info))
     return conflicts
-
-
-def _structure_notes(contract: Dict[str, Any], fn_info: Dict[str, Any]) -> List[str]:
-    """对照契约声明的元素位宽与访问方式，返回函数访存指纹能提供的结构佐证。"""
-    notes: List[str] = []
-    widths = {int(width) for width in (fn_info.get("memory_widths") or [])}
-    bits = contract.get("element_bits")
-    # 标量循环按元素宽度访存，SIMD 循环按向量的整倍数宽度访存，两种情况都说明元素宽度与契约一致。
-    if bits and any(width % int(bits) == 0 for width in widths):
-        notes.append(f"element_bits:{bits}")
-    access = str(contract.get("access") or "")
-    if "contiguous" in access and fn_info.get("indexed_memory"):
-        notes.append(f"access:{access}")
-    return notes
 
 
 def _evidence_level(reasons: List[str]) -> str:
@@ -932,7 +946,11 @@ def _exit_findings(observable: Dict[str, Any]) -> Dict[str, List[str]]:
         for item in observable.get("oversized") or []
     )
     unchecked = []
-    if not observable.get("frame_complete", True):
+    if observable.get("all_exits_return") is False and not conflicts:
+        conflicts.append("exits: not all normal exits return every ABI result")
+    if type(observable.get("all_exits_return")) is not bool or not observable.get("exits"):
+        unchecked.append(EXIT_EVIDENCE)
+    if observable.get("frame_complete") is not True:
         unchecked.append("exits: the stack frame is incomplete, so the result slots are unknown")
     if observable.get("gap_count") or observable.get("analysis_gap_count"):
         unchecked.append("unresolved instruction or control flow effects prevent full replacement")
@@ -950,6 +968,16 @@ def _covered_operations(op: Dict[str, Any]) -> Set[str]:
     if contract.get("operation"):
         covered.add(str(contract["operation"]))
     return covered
+
+
+def _recognition(op: Dict[str, Any], observed: Set[str], sites: List[Dict[str, Any]]) -> str:
+    """识别行为时多个必要模式也须由同一站点证明。实现兼容性单独判定。"""
+    required = set((op.get("applicability") or {}).get("requires_patterns") or [])
+    if required:
+        kinds = _covered_operations(op)
+        proved = any(site["operation"] in kinds and required <= set(site.get("patterns") or []) for site in sites)
+        return "matched" if proved else "hint"
+    return "matched" if _covered_operations(op) & observed else "hint"
 
 
 def _kernel_applicability(
@@ -981,21 +1009,34 @@ def _kernel_applicability(
     if observable.get("results") == [] and str(contract.get("effects") or "") not in ("", "read-only", "no-memory-writes"):
         if not observable.get("state_write_count"):
             conflicts.append("the function returns no result and has no observable state write, but the kernel writes memory")
-    outcome = _evaluate_constraints(op.get("applicability") or {}, fn_info, facts, isa_tags)
+    spec = op.get("applicability") or {}
+    outcome = _evaluate_constraints(spec, fn_info, facts, isa_tags)
     checks.extend(outcome["passed"])
     conflicts.extend(outcome["conflicts"])
-    structure = _structure_notes(contract, fn_info)
-    checks.extend(structure)
     if conflicts:
         return {"applicability": "incompatible", "checks": checks, "conflicts": conflicts, "unchecked": [], "evidence": _evidence_level(reasons)}
     unchecked = list(outcome["unchecked"]) + exits["unchecked"]
+    # 指令位宽的整倍数不能证明元素位宽，变址也不能证明连续扫描。
+    if not spec.get("requires_facts") and not spec.get("requires_any"):
+        unchecked.append("applicability: missing site conditions for whole-function replacement")
+        # 实现契约可以指出尚缺的证据。未提供已验证的站点条件时，契约本身不能授权替换。
+        scoped = _site_facts(facts, _covered_operations(op))
+        if scoped:
+            for key in ("element_bits", "access", "bounds", "bound_bits", "result"):
+                field = "bound" if key == "bounds" else key
+                if key in contract and not all(_value_matches(site.get(field), contract[key]) for site in scoped):
+                    unchecked.append(f"fact:{field}")
+    if not fn_info.get("mem_pattern") or fn_info["mem_pattern"] == "unknown":
+        unchecked.append("effects: memory accesses are unknown")
+    if not (meta or {}).get("tiers"):
+        unchecked.append("implementation: no kernel tiers available")
     if signature["verdict"] == "unknown":
         unchecked.append("signature: function or asset signature is missing or not a single Go signature")
     if not _covered_operations(op) & {str(fact.get("operation")) for fact in facts}:
         unchecked.append(OPERATION_EVIDENCE)
     if unchecked:
         return {"applicability": "insufficient", "checks": checks, "conflicts": [], "unchecked": unchecked, "evidence": _evidence_level(reasons)}
-    if _evidence_level(reasons + [f"structure:{note}" for note in structure]) == "weak":
+    if _evidence_level(reasons) == "weak":
         return {"applicability": "insufficient", "checks": checks, "conflicts": [], "unchecked": [SEMANTIC_EVIDENCE], "evidence": "weak"}
     return {"applicability": "full", "checks": checks, "conflicts": [], "unchecked": [], "evidence": _evidence_level(reasons)}
 
@@ -1011,7 +1052,7 @@ def _structure_applicability(
     spec = {**(meta.get("applicability") or {}), **(op.get("applicability") or {})}
     remaining = _effects_conflicts(op.get("semantic_contract") or {}, fn_info)
     # operations 只用于召回；没有任何可核对的适用条件就无法证明局部兼容。
-    if not spec or not spec.keys() & CHECKABLE_KEYS:
+    if not any(spec.get(key) for key in CHECKABLE_KEYS):
         return {
             "applicability": "insufficient", "checks": [], "conflicts": [], "evidence": "weak",
             "unchecked": ["applicability: the skeleton declares no checkable constraints, so compatibility is not assumed"],
@@ -1022,8 +1063,7 @@ def _structure_applicability(
         return {"applicability": "incompatible", "checks": outcome["passed"], "conflicts": outcome["conflicts"], "unchecked": [], "remaining": remaining}
     if outcome["unchecked"]:
         return {"applicability": "insufficient", "checks": outcome["passed"], "conflicts": [], "unchecked": outcome["unchecked"], "remaining": remaining}
-    level = "full" if spec.get("coverage") == "full" else "partial"
-    return {"applicability": level, "checks": outcome["passed"], "conflicts": [], "unchecked": [], "remaining": remaining}
+    return {"applicability": "partial", "checks": outcome["passed"], "conflicts": [], "unchecked": [], "remaining": remaining}
 
 
 def primitive_applicability(
@@ -1036,10 +1076,11 @@ def primitive_applicability(
     manifest = (((registry or load_registry()).get("atoms") or {}).get("primitives") or {}).get(header)
     entry = next((item for item in (manifest or {}).get("functions") or [] if item.get("name") == function), None)
     if entry is None:
-        return {"applicability": "incompatible", "conflicts": [f"unknown primitive {header}.{function}"], "unchecked": [], "sites": []}
+        return {"recognition": "hint", "applicability": "incompatible", "conflicts": [f"unknown primitive {header}.{function}"], "unchecked": [], "sites": []}
     declared = {str(operation) for operation in (entry.get("operations") or [])}
     sites = [fact for fact in facts if str(fact.get("operation")) in declared]
     result: Dict[str, Any] = {
+        "recognition": "hint",
         "applicability": "insufficient", "conflicts": [], "unchecked": [], "sites": [],
         "operations": sorted(declared & {str(fact.get("operation")) for fact in sites}),
     }
@@ -1047,11 +1088,20 @@ def primitive_applicability(
         result["unchecked"] = ["operation evidence: no extracted operation matches this primitive"]
         return result
     requires = entry.get("requires") or {}
+    pattern = (entry.get("analysis_binding") or {}).get("pattern")
     order = {"partial": 0, "insufficient": 1, "incompatible": 2}
     for fact in sites:
         site = {"site_id": fact.get("site_id"), "operation": fact.get("operation"), "conflicts": [], "unchecked": []}
+        if not _observed(fact):
+            site["unchecked"].append("operation evidence: missing or uncertain instruction references")
+        elif all(k in requires and _value_matches(fact.get(k), requires[k]) for k in entry.get("recognition_fields") or []):
+            result["recognition"] = "matched"
+        if not requires and not pattern:
+            site["unchecked"].append("applicability: missing primitive site conditions")
+        if pattern and "patterns" in fact and pattern not in (fact.get("patterns") or []):
+            site["unchecked"].append(f"pattern:{pattern}")
         for key, expected in (requires if isinstance(requires, dict) else {}).items():
-            if fact.get(key) is None:
+            if not _known(fact.get(key)):
                 site["unchecked"].append(f"{key}: not extracted")
             elif not _value_matches(fact[key], expected):
                 site["conflicts"].append(f"{key}: {_show(fact[key])} vs primitive requirement {_show(expected)}")
@@ -1101,6 +1151,7 @@ def _recall_primitives(
                 "signature": entry.get("signature"),
                 "tier": entry.get("tier"),
                 "recall": [f"operation:{hit}" for hit in hits] + [f"atom:{hint.lower()}" for hint in hints],
+                "recognition": "hint",
                 "applicability": "insufficient",
                 "conflicts": [],
                 "unchecked": ["operation evidence: only the replaced x86 instruction matched"],
@@ -1109,6 +1160,7 @@ def _recall_primitives(
             if hits:
                 verdict = primitive_applicability(header, str(entry.get("name")), facts, registry)
                 item.update(
+                    recognition=verdict["recognition"],
                     applicability=verdict["applicability"], conflicts=verdict["conflicts"], unchecked=verdict["unchecked"],
                     sites=verdict["sites"],
                 )
@@ -1198,7 +1250,7 @@ def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "gc_pointer_writes": row.get("gc_pointer_writes") or [],
         "upstream_c_source": row.get("upstream_c_source"),
         "pure_go_fallback": row.get("pure_go_fallback"),
-        "facts": row.get("operations") or [],
+        "facts": [*(row.get("operations") or []), *(row.get("pattern_sites") or [])],
         "pattern_kinds": row.get("pattern_kinds") or [],
         "observable": row.get("observable") or {},
         "regions": [
@@ -1289,6 +1341,10 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
          "checks": [], "conflicts": [], "unchecked": ["implementation: the operator has no asset yet"]}
         for score, oid, op, reasons in contract_hits
     ]
+    sites = [fact for fact in facts if _observed(fact)]
+    observed = {fact["operation"] for fact in sites}
+    for item in kernel_items + skeleton_items + contract_items:
+        item["recognition"] = _recognition(operators[item["id"]], observed, sites)
     order = {"full": 0, "partial": 1, "insufficient": 2, "incompatible": 3, "contract-only": 4}
     skeleton_items.sort(key=lambda item: (order[item["applicability"]], -item["score"], item["id"]))
     # 被判不兼容的候选不作为匹配结果：先看内核，再看骨架，同类里按适用性排序。
@@ -1383,6 +1439,11 @@ def _validate_atoms(base: Path, check_json: Callable[[Path], Optional[Any]], err
                         errors.append(f"Primitive `{entry.get('name')}` operations must be a list of operation names")
                     if not isinstance(entry.get("requires", {}), dict):
                         errors.append(f"Primitive `{entry.get('name')}` requires must be an object")
+                    elif any(isinstance(v, dict) and not _valid_range(v) for v in entry.get("requires", {}).values()):
+                        errors.append(f"Primitive `{entry.get('name')}` requires an inclusive integer min/max range")
+                    elif (not _is_name_list(entry.get("recognition_fields"))
+                          or not set(entry.get("recognition_fields") or []) <= entry.get("requires", {}).keys()):
+                        errors.append(f"Primitive `{entry.get('name')}` recognition_fields must refer to required facts")
 
     abi_dir = base / "atoms" / "abi-patterns"
     if not abi_dir.is_dir():
@@ -1702,6 +1763,8 @@ def _validate_applicability(operator_id: str, spec: Any, errors: List[str]) -> N
             errors.append(f"Operator `{operator_id}` applicability.{key} must be a list of names")
     if "requires_facts" in spec and not isinstance(spec["requires_facts"], dict):
         errors.append(f"Operator `{operator_id}` applicability.requires_facts must be an object")
+    elif any(isinstance(v, dict) and not _valid_range(v) for v in spec.get("requires_facts", {}).values()):
+        errors.append(f"Operator `{operator_id}` requires an inclusive integer min/max range")
     if "requires_any" in spec and not (
         isinstance(spec["requires_any"], list) and all(isinstance(profile, dict) and profile for profile in spec["requires_any"])
     ):

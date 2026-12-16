@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "id": "multiply-shift64-table-update",
+  "emits": "hash-table-update",
+  "match": {"pair": "indexed-read-before-write"},
+  "where": [
+    ["uniform_source", "$pair.index", "multiply-shift64", "result", ["prime", "shift"]]
+  ],
+  "emit": {
+    "event": "$pair.event",
+    "update": "$pair.update",
+    "index": "$pair.index",
+    "base": "$pair.base",
+    "width": "$pair.width",
+    "loaded": "$pair.loaded",
+    "store": "$pair.store",
+    "result": "$pair.result"
+  }
+}
