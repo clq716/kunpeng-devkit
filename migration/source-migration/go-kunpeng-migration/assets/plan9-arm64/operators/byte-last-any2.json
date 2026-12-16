@@ -42,5 +42,16 @@
   },
   "uses_atoms": [
     "atoms/primitives/simd_scan_ops.h"
-  ]
+  ],
+  "applicability": {
+    "operations": [
+      "find-any-two"
+    ],
+    "conflict_operations": [
+      "find-byte"
+    ],
+    "requires_facts": {
+      "scan": "backward"
+    }
+  }
 }

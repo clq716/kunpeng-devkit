@@ -98,10 +98,15 @@ _X86_128_OPS = frozenset({
     "MOVOU", "MOVOA", "MOVUPS", "MOVAPS", "MOVUPD", "MOVAPD", "MOVDQU", "MOVDQA",
     "ADDPD", "ADDPS", "MULPD", "MULPS", "PXOR", "PSUBB", "PCMPGTB", "PANDN",
     "PCMPEQB", "PCMPEQW", "PCMPEQL", "PCMPEQQ",
+    "PSHUFB", "PSHUFD", "PSHUFLW", "PSHUFHW", "SHUFPS", "SHUFPD", "PALIGNR",
+    "PUNPCKLBW", "PUNPCKLWD", "PUNPCKLDQ", "PUNPCKLQDQ", "PUNPCKHBW", "PUNPCKHWD",
+    "PUNPCKHDQ", "PUNPCKHQDQ",
 })
 _SIZE_SUFFIX_BITS = {"B": 8, "W": 16, "L": 32, "Q": 64}
 # 标量规则已命中但操作数形态不符时返回的占位值：效果按未建模处理，且不再尝试向量分类。
 _SHAPE_MISMATCH = object()
+# 只读地址、不传数据的预取指令：访存条目记为 prefetch，不得参与到达定义与读写指纹。
+PREFETCH_OPS = frozenset({"PREFETCHT0", "PREFETCHT1", "PREFETCHT2", "PREFETCHNTA", "PRFM", "PRFUM"})
 
 
 def unit(name, arch):
@@ -124,6 +129,8 @@ def memory_width(op, operands):
     if op in {"INSERTPS", "VINSERTPS"}:
         return 32
     if m := re.fullmatch(r"CRC32([BWLQ])", op):
+        return _SIZE_SUFFIX_BITS[m[1]]
+    if m := re.fullmatch(r"CMOV([BWLQ])[A-Z]+", op):
         return _SIZE_SUFFIX_BITS[m[1]]
     if m := re.fullmatch(r"MOV([BWLQ])(?:[WLQ][ZS]X)?", op):
         return _SIZE_SUFFIX_BITS[m[1]]
@@ -180,6 +187,15 @@ def _classify_amd64_scalar(op, operands, read, write, undefined):
         return ["target"], None
     if op in {"LEAL", "LEAQ"} and count == 2:
         return ["address", "write"], None
+    if count == 2 and (m := re.fullmatch(r"CMOV([BWLQ])(EQ|NE|LT|LE|GT|GE|CS|CC|MI|PL|VS|VC|HI|LS)", op)):
+        # 条件传送：目标寄存器在条件不成立时保留旧值，因此同时读、写目标并读条件标志，不写标志。
+        read.update(CONDITIONS[m[2]])
+        return ["read", "read-write"], None
+    if op in PREFETCH_OPS and count == 1:
+        return ["prefetch"], None
+    if op in {"PSRLDQ", "PSLLDQ"} and count == 2 and operands[0].get("kind") == "immediate":
+        # 整个 xmm 寄存器按字节左/右移，立即数给出行数；不读标志也不访存。
+        return ["read", "read-write"], None
     if re.fullmatch(
         r"MOV(?:[BWLQ](?:[WLQ][ZS]X)?|OU|OA|UPS|APS|UPD|APD|DQU|DQA|SD|SS|LHPS|HLPS)", op
     ) or re.fullmatch(r"VMOV(?:DQU|DQA|UPS|UPD|APS|APD)(?:8|16|32|64)?", op):
@@ -274,6 +290,12 @@ def _classify_amd64_vector(op, operands, ins, write):
         return ["read", "write"]
     if op in {"PSUBB", "PCMPGTB", "PANDN"} and count == 2:
         return ["read", "read-write"]
+    if op == "PSHUFB" and count == 2 and operands[1].get("register_class") == "vector":
+        return ["read", "read-write"]
+    if op in {"PSHUFD", "PSHUFLW", "PSHUFHW"} and count == 3 and operands[0].get("kind") == "immediate":
+        return ["read", "read-write", "read"]
+    if op in {"SHUFPS", "SHUFPD", "PALIGNR"} and count == 3 and operands[-1].get("kind") == "immediate":
+        return ["read", "read-write", "read"]
     if (
         op in {"VPSRLD", "VPANDD", "VPSLLVD", "VPORD"}
         and count == 3
@@ -316,6 +338,8 @@ def _classify_arm64_roles(op, operands, read, write):
         return []
     if op in {"JMP", "B", "CALL", "BL", "BR", "BLR"} and count == 1:
         return ["target"]
+    if op in PREFETCH_OPS and count == 1:
+        return ["prefetch"]
     if re.fullmatch(r"F?MOV(?:BU?|HU?|WU?|D|S)", op) and count == 2:
         return ["read", "write"]
     if (
@@ -334,8 +358,12 @@ def _classify_arm64_roles(op, operands, read, write):
     return None
 
 
-def _apply_operand_effects(operands, roles, arch, op, width, lane, read, write, memory, gaps):
-    """按角色展开各操作数的寄存器读写、访存条目与未解析操作数缺口。"""
+def _apply_operand_effects(operands, roles, arch, op, width, write_width, lane, read, write, memory, gaps):
+    """按角色展开各操作数的寄存器读写、访存条目与未解析操作数缺口。
+
+    `width` 是访存位宽，`write_width` 是目标寄存器整写的位宽，两者对带目标宽度后缀的
+    零/符号扩展传送不同（如 MOVBQZX 读 8 位内存却整写 64 位寄存器）。
+    """
     for i, (arg, role) in enumerate(zip(operands, roles)):
         kind = arg["kind"]
         for reg in ("base", "index"):
@@ -350,7 +378,7 @@ def _apply_operand_effects(operands, roles, arch, op, width, lane, read, write, 
                     write.add(key)
                 # 8/16 位写与非 VEX 向量写保留旧高位，因此同时记为读入原寄存器。
                 if arch == "amd64" and lane is None and (
-                    width in {8, 16} or key.startswith("Z") and not op.startswith("V")
+                    write_width in {8, 16} or key.startswith("Z") and not op.startswith("V")
                 ):
                     read.add(key)
         elif kind == "memory" and role not in {"address", "ignore"}:
@@ -389,6 +417,8 @@ def effects(ins, arch, flow):
     count = len(operands)
     read, write, memory, gaps, undefined = set(), set(), [], [], []
     width = memory_width(op, operands) if arch == "amd64" else _ARM64_MEM_WIDTH.get(op, 0)
+    # 零/符号扩展传送按后缀给出的目标宽度整写寄存器（如 MOVBQZX 写满 64 位），旧值不再被读。
+    write_width = _SIZE_SUFFIX_BITS[op[4]] if re.fullmatch(r"MOV[BWL][BWLQ][ZS]X", op) else width
     roles = None
     lane = None
 
@@ -413,7 +443,7 @@ def effects(ins, arch, flow):
         gaps.append("unmodelled-instruction-effects:" + op)
     if flow == "call":
         gaps.append("call-effects-require-summary")
-    _apply_operand_effects(operands, roles, arch, op, width, lane, read, write, memory, gaps)
+    _apply_operand_effects(operands, roles, arch, op, width, write_width, lane, read, write, memory, gaps)
     if lane is not None:
         ins["lane_effect"] = lane
     ins.update(

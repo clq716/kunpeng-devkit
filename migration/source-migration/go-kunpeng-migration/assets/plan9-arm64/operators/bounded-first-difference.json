@@ -45,5 +45,10 @@
   },
   "uses_atoms": [
     "atoms/primitives/match_ops.h"
-  ]
+  ],
+  "applicability": {
+    "operations": [
+      "first-difference"
+    ]
+  }
 }

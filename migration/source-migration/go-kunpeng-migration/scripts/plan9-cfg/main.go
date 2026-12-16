@@ -663,6 +663,7 @@ func run() error {
 	flag.StringVar(&opts.GoVersion, "go-version", "", "target project Go version for go1.x build constraints")
 	flag.BoolVar(&opts.Cgo, "cgo", false, "project enables cgo")
 	flag.IntVar(&opts.AMD64Level, "amd64-level", 1, "project GOAMD64 feature level (1..4)")
+	flag.StringVar(&opts.BaselineTag, "baseline-tag", "", "negative build tag selecting the pure-Go baseline build (locates baseline Go implementations; empty disables)")
 	flag.Parse()
 	if err := opts.validate(); err != nil {
 		return err

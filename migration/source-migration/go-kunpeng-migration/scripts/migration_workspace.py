@@ -302,19 +302,112 @@ def _clang_path(reports):
     return str(clang.get("path") or "clang") if isinstance(clang, dict) else "clang"
 
 
+ARCHIVED_DEPENDENCIES = "_deps"
+# 生成记录里需要随 C 源一起归档的依赖：库原语头来自 Skill 自身，系统头来自工具链。
+ARCHIVED_KINDS = ("layout-header", "project-header", "other-header", "source")
+
+
+def _archived_dependencies(reports):
+    """从生成记录里收集 C 源目录之外的头文件依赖，返回 `{原始路径: (归档相对路径, 摘要)}`。"""
+    found = {}
+    for record in sorted((reports / "plan9").rglob("*.build.json")):
+        try:
+            doc = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for compiled in doc.get("compiles") or []:
+            for dependency in compiled.get("dependencies") or []:
+                kind = dependency.get("kind")
+                if kind not in ARCHIVED_KINDS[:3] or not dependency.get("path"):
+                    continue
+                source = Path(dependency["path"])
+                if not source.is_file():
+                    continue
+                digest = _hash_file(source)
+                # 同名不同内容的头文件用摘要前缀区分，避免归档时互相覆盖。
+                name = source.name
+                for other, (rel, other_digest) in found.items():
+                    if Path(rel).name == name and other_digest != digest:
+                        name = f"{digest[:12]}-{source.name}"
+                        break
+                found[str(source)] = (f"{ARCHIVED_DEPENDENCIES}/{name}", digest)
+    return found
+
+
+def verify_archive(reports):
+    """核对归档的可重建性：批次清单引用的输入与包含目录、生成记录里的依赖，都要在归档里且摘要一致。"""
+    manifest_path = reports / "csrc_manifest.json"
+    if not manifest_path.is_file():
+        return ["reports/csrc_manifest.json 缺失"]
+    try:
+        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"reports/csrc_manifest.json 无法解析：{exc}"]
+    root = reports / "csrc"
+    digests = {entry["path"]: entry["sha256"] for entry in doc.get("files") or []}
+    problems = []
+    for batch in doc.get("batch_manifests") or []:
+        path = root / batch["manifest"]
+        if not path.is_file():
+            problems.append(f"归档的批次清单缺失：{batch['manifest']}")
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"归档的批次清单无法解析：{batch['manifest']}：{exc}")
+            continue
+        base = path.parent
+        for include in data.get("include_dirs") or []:
+            if not (base / include).resolve().is_dir():
+                problems.append(f"{batch['manifest']}：包含目录未归档：{include}")
+        for variant in data.get("variants") or []:
+            source = (base / variant["input"]).resolve()
+            try:
+                relative = source.relative_to(root.resolve()).as_posix()
+            except ValueError:
+                relative = None
+            if relative is None or relative not in digests or not source.is_file():
+                problems.append(f"{batch['manifest']}：输入未归档：{variant['input']}")
+            elif _hash_file(source) != digests[relative]:
+                problems.append(f"{batch['manifest']}：归档的输入摘要与清单不一致：{variant['input']}")
+    for record in sorted((reports / "plan9").rglob("*.build.json")):
+        try:
+            data = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"生成记录无法解析：{record.name}：{exc}")
+            continue
+        for compiled in data.get("compiles") or []:
+            for dependency in compiled.get("dependencies") or []:
+                kind = dependency.get("kind")
+                if kind in ("system-header", "library-header") or not dependency.get("path"):
+                    continue
+                source = Path(dependency["path"])
+                if kind == "source":
+                    # C 源按原目录结构归档，按文件名在归档里查找。
+                    archived = next((item for item in sorted(root.rglob(source.name)) if item.is_file()), None)
+                else:
+                    candidates = [root / source.name, root / ARCHIVED_DEPENDENCIES / source.name,
+                                  root / f"{str(dependency.get('sha256'))[:12]}-{source.name}"]
+                    archived = next((item for item in candidates if item.is_file()), None)
+                if archived is None:
+                    problems.append(f"{record.name}：依赖未归档：{source}")
+                elif dependency.get("sha256") and _hash_file(archived) != dependency["sha256"]:
+                    problems.append(f"{record.name}：归档的依赖与生成时不同：{source}")
+    return problems
+
+
 def export_csrc(csrc_dir, reports):
     """归档 `$WORK_DIR/build/csrc` 下的 freestanding C 源码到 `reports/csrc/` 并写出溯源清单。
 
     c2plan9 内核 C 源码位于工作副本外，不会进入 migration.patch；随报告导出可保证 `*_arm64.s` 可复现。
+    嵌套目录下的批次清单逐个登记；生成记录里位于 C 源目录之外的头文件依赖一并归档到 `_deps/`。
     """
     dest = reports / "csrc"
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     files = []
-    for src in sorted(csrc_dir.rglob("*")):
-        if not src.is_file():
-            continue
+    for src in sorted(path for path in csrc_dir.rglob("*") if path.is_file()):
         rel = src.relative_to(csrc_dir).as_posix()
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -324,21 +417,38 @@ def export_csrc(csrc_dir, reports):
             "bytes": src.stat().st_size,
             "sha256": _hash_file(src),
         })
+    dependencies = _archived_dependencies(reports)
+    for source, (relative, digest) in sorted(dependencies.items()):
+        target = dest / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        files.append({"path": relative, "bytes": target.stat().st_size, "sha256": digest})
     manifests = []
     clang = _clang_path(reports)
-    for mf in sorted(csrc_dir.glob("*_batch.json")):
+    for mf in sorted(path for path in csrc_dir.rglob("*_batch.json") if path.is_file()):
         try:
             doc = json.loads(mf.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if not isinstance(doc, dict):
             continue
+        rel = mf.relative_to(csrc_dir).as_posix()
+        # 嵌套目录下的清单先进入所在目录再重建；顶层清单直接在 reports/csrc 下执行。
+        parent = "/" + Path(rel).parent.as_posix() if Path(rel).parent != Path(".") else ""
+        # 归档里的批次清单改用归档内的依赖目录，重建时不再依赖任务目录的其他位置。
+        if doc.get("include_dirs") and dependencies:
+            doc["include_dirs"] = [os.path.relpath(dest / ARCHIVED_DEPENDENCIES, (dest / rel).parent)]
+            (dest / rel).write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            files = [entry for entry in files if entry["path"] != rel]
+            files.append({"path": rel, "bytes": (dest / rel).stat().st_size, "sha256": _hash_file(dest / rel)})
         manifests.append({
-            "manifest": mf.name,
+            "manifest": rel,
             "output_s": doc.get("output_s"),
+            "plan_digest": doc.get("plan_digest"),
+            "entries": [variant.get("go_sig") for variant in doc.get("variants") or []],
             "regenerate": (
-                f"python3 -B \"$SKILL_DIR/scripts/c2plan9.py\" --batch {mf.name} "
-                f"--go \"$PROJECT_GO\" --clang {shlex.quote(clang)}"
+                f"cd reports/csrc{parent} && python3 -B \"$SKILL_DIR/scripts/c2plan9.py\" "
+                f"--batch {Path(rel).name} --go \"$PROJECT_GO\" --clang {shlex.quote(clang)}"
             ),
         })
     (reports / "csrc_manifest.json").write_text(
@@ -349,6 +459,11 @@ def export_csrc(csrc_dir, reports):
                 "source_dir": str(csrc_dir),
                 "files": files,
                 "batch_manifests": manifests,
+                "dependencies": [
+                    {"original": source, "archived": relative, "sha256": digest}
+                    for source, (relative, digest) in sorted(dependencies.items())
+                ],
+                "build_records": sorted(path.relative_to(reports).as_posix() for path in (reports / "plan9").rglob("*.build.json")),
             },
             ensure_ascii=False,
             indent=2,

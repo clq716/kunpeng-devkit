@@ -50,5 +50,16 @@
   "uses_atoms": [
     "atoms/primitives/match_ops.h",
     "atoms/primitives/hash_ops.h"
-  ]
+  ],
+  "applicability": {
+    "requires_isa": [
+      "CRC32"
+    ],
+    "requires_operations": [
+      "hash-table-index"
+    ],
+    "table_elem_bits": {
+      "min": 32
+    }
+  }
 }

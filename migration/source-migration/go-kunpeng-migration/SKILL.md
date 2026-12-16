@@ -16,8 +16,8 @@ metadata:
 3. 强制 ARM64 汇编改造，禁止 Go 源码回退：除 `hw-probe` 外，存在可迁移 `amd64` `.s` 必须产出并验证 `*_arm64.s`，严禁降级为 `lightweight`，或将可迁移 `.s` 标为 `pure-go-fallback`、`pure-go-verified`、`na`。Sonic Native 作用域文件不在此列，其 arm64 产物按 [native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) 由 `asm2arm_tool` 从 C 源码生成。
 4. 阶段 1 自动补齐工具、阶段 2 只读：阶段 1 探测后由 `tool_installer.py` 自动安装缺失或版本不符的工具并登记到机器级登记表；阶段 2 只做静态分析，严禁试编译、运行探针、下载依赖或改动工作副本；需用户决策的项汇总到阶段 3 一次问清，确认后再切换依赖。
 5. 单层快速验证：阶段 4 按算子库推荐直出单档位 `*_arm64.s`，每包完成修改后仅运行 1 次 `pkg --stage quick`（编译与 `.abi0` 符号校验）；阶段 5 运行 1 次全仓 `repo` 与轻量 `quick-verify` ABBA 验收。严禁对负向标签叠加 `-race`。
-6. 三库资产驱动与标准 Clang 编译：阶段 4 用 `scripts/asset_registry.py` 匹配 `assets/plan9-arm64/`（`atoms/`、`operators/`、`optimizations/`），由标准 Clang 配合 `scripts/c2plan9.py` 把 freestanding C 编译为 Go 1.16+ Plan 9 `WORD $0x...`。
-   `c2plan9.py` 自动挂载 `atoms/primitives/`；SVE 直接用 `-march armv8-a+sve` 的 VLA 写法。仅 Sonic Native 专有链使用 `asm2arm_tool`。严禁手改机器码或栈元数据。
+6. 三库资产驱动与标准 Clang 编译：阶段 4 用 `scripts/asset_registry.py` 匹配 `assets/plan9-arm64/`（`atoms/`、`operators/`、`optimizations/`）。名称、ISA 与指令特征只用于召回，只有适用性为 `full` 的内核可直接编译；其余入口由标准 Clang 配合 `scripts/c2plan9.py` 把经 `scripts/plan9_plan.py validate` 校验的 C 编译为 Go 1.16+ Plan 9 `WORD $0x...`。
+   `c2plan9.py` 自动挂载 `atoms/primitives/`；SVE 直接用 `-march armv8-a+sve` 的 VLA 写法。仅 Sonic Native 专有链使用 `asm2arm_tool`。严禁手改机器码或栈元数据，严禁跳过计划校验另写未登记的整核。
 7. 按包串行与交付检查：阶段 4 由单 Agent 在 `$PROJECT_ROOT` 内按包串行推进（`next-batch --max-parallel 1`），严禁派发子 Agent 并行修改；严禁生成 `CONTINUATION_NOTES.md` 或使用 `--allow-partial`。`--allow-partial` 只在设置 `KUNPENG_MIGRATION_ALLOW_PARTIAL=1` 时生效，用过之后阶段 6 闭合会被拒绝。
 8. 按需加载、保持通用、不在 Skill 内嵌自测：参考文档按触发条件读取，禁止启动时批量预读。
 
@@ -168,13 +168,14 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    ```
 3. 按包串行迁移与单包快速校验（串行方式与验证次数见基本原则 5、7）：
    先运行 1 次 `plan9-cfg/prepare.py`（自动使用登记表 `go_cpg` 或 `preflight.json` 中满足 `>= 1.23` 的 Go），再循环 `state_manager.py next-batch --max-parallel 1` 认领 `package_batches[0]`（若包内缺少微基准，按需跑 `go_verify_gate.py render-bench` 补充）：
-   - 摘要与三库资产匹配：运行 `plan9-cfg/run.py` 与 `brief.py`，只读 `*_briefs.md`（不整份读取大 `.s` 或 `cpg.json`）。
-     按 `matched_operator`、`matched_skeletons`、`matched_playbooks`、`matched_atoms` 选 `$SKILL_DIR/assets/plan9-arm64/` 中现成 kernel 或骨架；涉及宿主结构偏移先跑 `go_layout_probe.py inspect`。
-     无现成内核匹配时结合 `atoms/isa-mapping.csv`、`atoms/primitives/`、项目纯 Go 实现（作语义参考）与反汇编结构合成 freestanding C；反汇编参考仅用于非 Sonic Native 文件，Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
-   - 单档位直出与编译：依据算子先验选定单一最优档位（如 `hw_crc32_3way`/`dotprod`/`neon`/`sve` 或标量），通过 `c2plan9.py`（自动挂载 `-I $SKILL_DIR/assets/plan9-arm64/atoms/primitives` 并调用标准 Clang）直接编译为 `*_arm64.s` 与 Go 包装层；`<= 45` 行无循环短叶可直接参照 `atoms/abi-patterns/` 写出紧凑 ARM64 Plan 9 `.s`。
+   - 摘要与候选适用性：运行 `plan9-cfg/run.py` 与 `brief.py`，只读 `*_briefs.md`（不整份读取大 `.s` 或 `cpg.json`）。候选按适用性使用：`full` 内核可直接编译，`partial` 只绑定它覆盖的区域，`insufficient` 先用 `brief.py --function <函数名> --region <区域>` 核对指令与前驱定义，`incompatible` 不得使用。
+     纯 Go 参考以摘要的 `Go References` 与 `Caller` 为准；涉及宿主结构偏移先跑 `go_layout_probe.py inspect`。反汇编参考仅用于非 Sonic Native 文件，Sonic Native 目标的 C 源码严禁参考 amd64 汇编。
+   - 实现计划与受控生成：在 `$WORK_DIR/build/csrc/<包>/plan.json` 写明每个 ARM64 入口认领的源函数、各区域的实现来源与证据指令，先运行 `plan9_plan.py validate`，再 `plan9_plan.py materialize`，然后用 `c2plan9.py --batch <批次清单> --build-record reports/plan9/<包>/<输出名>.build.json` 生成单档位 `*_arm64.s` 与 Go 包装层；`<= 45` 行无循环短叶可直接参照 `atoms/abi-patterns/` 写出并同样留存生成记录。
+     `validate` 不通过时按列出的入口与区域修正计划，不得跳过校验另写整核。
    - 单包快速校验与登记：对本包运行 1 次 `go_verify_gate.py pkg --stage quick --asm-file ... --expect-symbol ...`，校验 `arm64`/`amd64` 编译、`-short` 单测、双构建标签与 `.abi0` 符号。
+     差分驱动用 `go_verify_gate.py render-diff --entry <符号>` 生成并在调用入口前执行 `hitCount`，`pkg` 传入 `--diff-manifest` 后每个 `--expect-symbol` 至少命中一次才通过。
      语义与质量差分用 `go_dual_build_diff.py`：候选构建与 `-tags noasmtest` 基线构建的退出码都必须为 0，质量指标不得超出 `--max-regression-pct`，只有仍要求逐字节一致的入口才加 `--require-identical`；细则见 [plan9-operator-workflow.md](source-migration-scan/references/plan9/plan9-operator-workflow.md) 第 3 节。
-     随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <id 或 none> --abi0-verified --dual-tags-ok --fix-note <无修复记录时必填> --status done ...` 登记（缺溯源字段时 `entry` 直接报错），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
+     随即运行 `state_manager.py entry --route c2plan9 --c2plan9-generated --operator-id <候选 id 或 none> --source-symbol <源符号> --build-record <生成记录> --abi0-verified --dual-tags-ok --fix-note <无修复记录时必填> --status done ...` 登记（缺溯源字段时 `entry` 直接报错；源文件的每个符号都有已完成入口后才算迁移完成），并在 `$PROJECT_ROOT` 提交包级 git 检查点。
 4. 阶段 4 的工作全部完成后闭合该阶段：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 4 --event end
@@ -202,7 +203,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
      --output "$WORK_DIR/build/verify/abba/final"
    ```
    多包/多批可分目录产出后用 `plan9_verify_entries.py merge` 汇总到 `$WORK_DIR/build/verify/abba/final/results.json`。
-3. 执行 `state_manager.py gate` 放行：校验所有目标（含生成器溯源、`operator_id`、修复记录或 `--fix-note`）、CGO 残留、待确认项与依赖切换、repo 回执、`build/verify/abba/final/results.json`、`.abi0` 与双标签、c2plan9 入口的 C 源（`build/csrc` 有 C 源或 `reports/csrc_manifest.json` 非空）、`reports/eval_report.json`（存在时）、`SOURCE_ROOT` 未改。gate 放行后复评必须显式传 `--rerun`，复评记录写入 `gate.reruns`。
+3. 执行 `state_manager.py gate` 放行：校验所有目标（含生成器溯源、`operator_id`、修复记录或 `--fix-note`，按源符号登记的入口还要有与当前 `*_arm64.s` 和 C 源一致的生成记录）、CGO 残留、待确认项与依赖切换、repo 回执、`build/verify/abba/final/results.json`、`.abi0` 与双标签、c2plan9 入口的 C 源（`build/csrc` 有 C 源或 `reports/csrc_manifest.json` 非空）、`reports/eval_report.json`（存在时）、`SOURCE_ROOT` 未改。gate 放行后复评必须显式传 `--rerun`，复评记录写入 `gate.reruns`。
    通过时把验收结果写入 `migration_state.json` 的 `gate`，并把阶段 5 结束、阶段 6 开始写入 `phases`；`gate` 不生成交付报告。
 
 ### 阶段 6：报告、补丁与交付（详见 [migration-summary/SKILL.md](migration-summary/SKILL.md)）
@@ -218,7 +219,7 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
    ```bash
    python3 -B "$SKILL_DIR/scripts/migration_workspace.py" patch --source "$SOURCE_ROOT" --work-dir "$WORK_DIR"
    ```
-3. 闭合阶段 6 并刷新报告（缺报告或补丁时该命令报错）：
+3. 闭合阶段 6 并刷新报告（缺报告或补丁时该命令报错；导出过 C 源归档的任务还会核对清单引用的输入、包含目录与依赖是否齐全且摘要一致）：
    ```bash
    python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --phase 6 --event end
    python3 -B "$SKILL_DIR/scripts/state_manager.py" render --work-dir "$WORK_DIR" --project-root "$PROJECT_ROOT"
@@ -236,7 +237,9 @@ python3 -B "$SKILL_DIR/scripts/state_manager.py" phase --work-dir "$WORK_DIR" --
 | 阶段 1 自动安装失败、`tool_install_report.json` 有失败项，或要确认工具的安装位置 | [tool-registry.md](environment-prepare/references/tool-registry.md) |
 | 阶段 1 自动安装失败或预检仍报 `ai_migration` 缺失，需手动补装 | [ai-migration-download.md](environment-prepare/references/ai-migration-download.md) |
 | 手动下载安装工具前确认版本、真实资产名、架构与校验和，或要增改下载源 | [download-verification.md](environment-prepare/references/download-verification.md)、[tool-sources.json](environment-prepare/assets/tool-sources.json) |
-| 了解三库资产结构（`atoms/`、`operators/`、`optimizations/`）与匹配方式 | [operator-libraries.md](source-migration-scan/references/plan9/operator-libraries.md) |
+| 了解三库资产结构（`atoms/`、`operators/`、`optimizations/`）、候选适用性与资产的适用条件字段 | [operator-libraries.md](source-migration-scan/references/plan9/operator-libraries.md) |
+| 入口不能由内核整核替换、多个源符号要归并成一个入口，或要写 `plan.json`、读生成记录、按源符号登记 | [plan9-plan-records.md](source-migration-scan/references/plan9/plan9-plan-records.md) |
+| 阶段 4 的计划校验、受控生成、按源符号登记或差分清单报错，或需要确认某个入口是否仍需迁移 | [plan9-failure-handling.md](source-migration-scan/references/plan9/plan9-failure-handling.md) |
 | 项目含独立 `.c`/`.cpp` 源码（非 Go 内嵌 CGO）需委托适配 | [cpp-delegation.md](source-migration-scan/references/cpp-delegation.md) |
 | `preflight.json` 含 `generators.avo` 非空、`sonic_native == true` 或路径为 `generator` | [avo-generation.md](source-migration-scan/references/avo-generation.md)、[native-loader-migration.md](source-migration-scan/references/native-loader-migration.md) |
 | 多档位 Go 宿主的 `.s` 归组、HWCAP 探测与 ARM64 阶梯设计 | [isa-tier-dispatch.md](source-migration-scan/references/plan9/isa-tier-dispatch.md)、[go-runtime-abi.md](source-migration-scan/references/plan9/go-runtime-abi.md) |

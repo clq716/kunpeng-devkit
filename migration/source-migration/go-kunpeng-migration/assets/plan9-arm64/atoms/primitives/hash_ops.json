@@ -18,7 +18,13 @@
       "name": "kp_hash4_mul",
       "signature": "uint32_t kp_hash4_mul(uint32_t v, uint32_t prime, uint32_t shift)",
       "tier": "generic",
-      "guard_page_safe": true
+      "guard_page_safe": true,
+      "operations": [
+        "hash-table-index"
+      ],
+      "requires": {
+        "hash": "multiply"
+      }
     },
     {
       "name": "kp_hash6_mul",
@@ -42,25 +48,41 @@
       "name": "kp_hash4_crc32c",
       "signature": "uint32_t kp_hash4_crc32c(uint32_t v, uint32_t mask)",
       "tier": "generic",
-      "guard_page_safe": true
+      "guard_page_safe": true,
+      "operations": [
+        "hash-table-index"
+      ],
+      "requires": {
+        "hash": "crc32c",
+        "key_bits": 32
+      }
     },
     {
       "name": "kp_crc32_ieee_update_hw",
       "signature": "uint32_t kp_crc32_ieee_update_hw(uint32_t crc, const uint8_t *p, int64_t n)",
       "tier": "hw_crc32",
-      "guard_page_safe": true
+      "guard_page_safe": true,
+      "operations": [
+        "crc32-ieee-update"
+      ]
     },
     {
       "name": "kp_crc32c_update_hw",
       "signature": "uint32_t kp_crc32c_update_hw(uint32_t crc, const uint8_t *p, int64_t n)",
       "tier": "hw_crc32",
-      "guard_page_safe": true
+      "guard_page_safe": true,
+      "operations": [
+        "crc32c-update"
+      ]
     },
     {
       "name": "kp_crc32c_3way_hw",
       "signature": "uint32_t kp_crc32c_3way_hw(uint32_t crc, const uint8_t *p, int64_t n)",
       "tier": "hw_crc32",
-      "guard_page_safe": true
+      "guard_page_safe": true,
+      "operations": [
+        "crc32c-update"
+      ]
     }
   ]
 }

@@ -60,6 +60,9 @@ from tool_registry import MANIFEST_DEFAULT  # noqa: E402
 
 _ORIG_SUBPROCESS_RUN = subprocess.run
 
+# 生成记录：传入 --build-record 时收集每次 Clang 调用及其读取的头文件，全部输出成功后才落盘。
+_BUILD_TRACE: Optional[List[Dict[str, Any]]] = None
+
 DEFAULT_CLANG_CANDIDATES = (
     "clang",
     "/opt/kunpeng-migration/llvm-19/bin/clang",
@@ -2863,7 +2866,132 @@ def compile_c_to_asm(
             raise TranspileError(f"Clang compilation failed:\n{proc.stdout}")
         if want_remarks and remarks_out is not None:
             remarks_out.extend(parse_clang_vec_remarks(proc.stdout, with_reason=True))
+        if _BUILD_TRACE is not None:
+            _BUILD_TRACE.append({
+                "c_source": str(c_path),
+                "c_sha256": _sha256_file(c_path),
+                "march": march,
+                "opt_level": opt_level,
+                "defines": [flag for flag in clang_cmd if flag.startswith("-D")],
+                "include_dirs": [flag[2:] for flag in clang_cmd if flag.startswith("-I")],
+                "argv": [flag for flag in clang_cmd if not flag.startswith("-Rpass")],
+                "dependencies": _collect_dependencies(clang_cmd, c_path, Path(td)),
+            })
         return s_out.read_text(encoding="utf-8")
+
+
+def _sha256_file(path: Path) -> str:
+    """返回文件内容的 SHA-256 十六进制摘要。"""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _classify_header(path: Path, include_dirs: List[str]) -> str:
+    """按头文件所在位置分类：库原语头、布局头、项目头、系统头，其他来源记为 other。"""
+    resolved = path.resolve()
+    primitives = (Path(__file__).resolve().parent.parent / "assets" / "plan9-arm64" / "atoms" / "primitives").resolve()
+    if resolved.is_relative_to(primitives):
+        return "library-header"
+    for directory in include_dirs:
+        root = Path(directory).resolve()
+        if resolved.is_relative_to(root):
+            return "layout-header" if "layout" in (root.name + resolved.stem).lower() else "project-header"
+    parts = resolved.parts
+    if resolved.is_relative_to(Path("/usr")) or resolved.is_relative_to(Path("/lib")) or "include" in parts:
+        return "system-header"
+    return "other-header"
+
+
+def _collect_dependencies(clang_cmd: List[str], c_path: Path, workdir: Path) -> List[Dict[str, Any]]:
+    """用 Clang 的依赖输出列出一次编译实际读取的源与头文件，按来源分类并计算非系统文件的摘要。"""
+    depfile = workdir / "dependencies.d"
+    # 依赖输出只做预处理：去掉汇编输出相关的参数，再追加 -M。
+    cmd, skip = [], False
+    for flag in clang_cmd:
+        if skip:
+            skip = False
+            continue
+        if flag == "-o":
+            skip = True
+        elif flag not in ("-S", str(c_path)) and not flag.startswith("-Rpass"):
+            cmd.append(flag)
+    cmd += ["-M", "-MF", str(depfile), str(c_path)]
+    proc = _ORIG_SUBPROCESS_RUN(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600)
+    if proc.returncode != 0 or not depfile.is_file():
+        return []
+    _, _, body = depfile.read_text(encoding="utf-8", errors="replace").replace("\\\n", " ").partition(":")
+    dependencies = []
+    for raw in body.split():
+        path = Path(raw)
+        if not path.is_file():
+            continue
+        kind = "source" if path.resolve() == Path(c_path).resolve() else _classify_header(
+            path, [flag[2:] for flag in clang_cmd if flag.startswith("-I")]
+        )
+        dependencies.append({
+            "path": str(path), "kind": kind,
+            "sha256": _sha256_file(path) if kind != "system-header" else None,
+        })
+    return dependencies
+
+
+def _tool_versions(clang_path: str, go_bin: Optional[str]) -> Dict[str, Optional[str]]:
+    """采集工具链版本行：Clang 与 Go，取不到时记为 None。"""
+    versions: Dict[str, Optional[str]] = {"clang": None, "go": None}
+    for key, command in (("clang", [clang_path, "--version"]), ("go", [go_bin, "version"] if go_bin else None)):
+        if not command:
+            continue
+        try:
+            proc = _ORIG_SUBPROCESS_RUN(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        lines = (proc.stdout or "").splitlines()
+        if proc.returncode == 0 and lines:
+            versions[key] = lines[0]
+    return versions
+
+
+def _publish_build_record(
+    path: Path,
+    args: argparse.Namespace,
+    result: Dict[str, Any],
+    mode: str,
+    entries: List[Dict[str, Any]],
+    clang_path: str,
+    objdump_path: str,
+) -> None:
+    """把一次成功生成的来源、依赖与产物摘要写成生成记录；任一输出失败时不会走到这里。"""
+    output = Path(result.get("output") or "")
+    inputs: Dict[str, Any] = {}
+    if mode == "batch":
+        manifest = json.loads(Path(args.batch).read_text(encoding="utf-8"))
+        inputs["batch_manifest"] = {"path": str(args.batch), "sha256": _sha256_file(Path(args.batch))}
+        for key in ("plan_digest", "briefs_digest", "registry_digest"):
+            if manifest.get(key):
+                inputs[key] = manifest[key]
+    else:
+        inputs["source"] = {"path": str(args.input), "sha256": _sha256_file(Path(args.input))}
+    versions = _tool_versions(clang_path, args.go_bin)
+    record = {
+        "schema_version": 1,
+        "generator": {
+            "script": "c2plan9.py", "script_sha256": _sha256_file(Path(__file__)),
+            "clang": versions["clang"], "clang_path": clang_path, "go": versions["go"], "objdump": objdump_path,
+        },
+        "mode": mode,
+        "target": {
+            "march": result.get("march") or args.march, "opt_level": args.opt_level,
+            "target_triple": args.target or "auto", "build_tags": args.build_tags,
+        },
+        "output": {
+            "asm": str(output), "sha256": _sha256_file(output),
+            "go_decl": str(args.emit_go_decl) if args.emit_go_decl else None,
+        },
+        "inputs": inputs,
+        "entries": entries,
+        "compiles": _BUILD_TRACE or [],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 _ORIG_COMPILE_C_TO_ASM = compile_c_to_asm
@@ -3933,9 +4061,10 @@ def transpile_batch(
         text_all.extend(text_lines)
         deduped_helpers += deduped
         go_decls.append(unit["signature"])
-        summaries.append(
-            _build_batch_variant_summary(unit, health, chosen_opt, march, narrow_cache[c_path], opt_cmp)
-        )
+        summaries.append({
+            **_build_batch_variant_summary(unit, health, chosen_opt, march, narrow_cache[c_path], opt_cmp),
+            "go_sig": unit["signature"], "c_source": str(c_path),
+        })
 
     go_asm_verified = _emit_batch_output(
         manifest_path=manifest_path,
@@ -3990,6 +4119,11 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--align-loops", type=int, default=64, choices=[0, 16, 32, 64], help="Inner-loop alignment bytes (default: 64)")
     ap.add_argument("--emit-go-decl", type=Path, help="Optional: also emit matching *_arm64.go declaration file")
     ap.add_argument("--package", help="Go package name (required with --emit-go-decl)")
+    ap.add_argument(
+        "--build-record", type=Path,
+        help="After a successful run, write a JSON build record here: entries, compile configuration, "
+             "toolchain versions and every source/header actually read",
+    )
     return ap
 
 
@@ -4041,6 +4175,18 @@ def main() -> int:
         allow_local_calls = not args.forbid_local_calls
         allow_jump_tables = bool(args.allow_jump_tables)
         check_c_proto = not args.no_check_c_proto
+        if args.build_record:
+            global _BUILD_TRACE
+            _BUILD_TRACE = []
+        publish = lambda result, mode, entries: _publish_build_record(  # noqa: E731
+            args.build_record, args, result, mode, entries, clang_path, objdump_path
+        ) if args.build_record else None
+        batch_entries = lambda result: [  # noqa: E731
+            {key: item.get(key) for key in (
+                "go_name", "go_sig", "c_func", "c_source", "march", "opt_level", "local_helpers", "word_count",
+            )}
+            for item in result.get("variants") or []
+        ]
 
         if args.batch:
             res = transpile_batch(
@@ -4061,6 +4207,7 @@ def main() -> int:
                 cli_mtune=args.mtune,
                 cli_align_loops=args.align_loops,
             )
+            publish(res, "batch", batch_entries(res))
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0
 
@@ -4089,6 +4236,15 @@ def main() -> int:
             )
             summary = {k: v for k, v in res.items() if k != "asm"}
             summary["output"] = str(args.output)
+            publish({**res, "output": str(args.output)}, "export-all", [
+                {
+                    "go_name": item.get("go_name"), "go_sig": item.get("go_sig") or item.get("signature"),
+                    "c_func": item.get("c_func"), "c_source": str(args.input), "march": args.march,
+                    "opt_level": res.get("opt_level") or args.opt_level, "local_helpers": item.get("local_helpers"),
+                    "word_count": item.get("word_count"),
+                }
+                for item in res.get("functions") or []
+            ])
             print(json.dumps(summary, ensure_ascii=False, indent=2))
             return 0
 
@@ -4121,6 +4277,11 @@ def main() -> int:
         )
         summary = {k: v for k, v in res.items() if k != "asm"}
         summary["output"] = str(args.output)
+        publish({**res, "output": str(args.output)}, "single", [{
+            "go_name": res["go_name"], "go_sig": res["go_sig"], "c_func": res["c_func"], "c_source": str(args.input),
+            "march": res["march"], "opt_level": res["opt_level"], "local_helpers": res.get("local_helpers"),
+            "word_count": res["word_count"],
+        }])
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
     except (TranspileError, OSError, ValueError, struct.error, subprocess.TimeoutExpired) as exc:

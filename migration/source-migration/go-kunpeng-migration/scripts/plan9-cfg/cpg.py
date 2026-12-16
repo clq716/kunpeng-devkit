@@ -102,6 +102,11 @@ def liveness(blocks, order, succ):
     return live_in, live_out
 
 
+def touches_memory(ins):
+    """判断指令是否读写数据内存；预取只取地址不传数据，不计入内存到达定义。"""
+    return bool(ins["gaps"]) or any(m["access"] != "prefetch" for m in ins["memory"])
+
+
 def reaching(function, order, blocks, pred, succ, edges, loops):
     """前向工作表迭代计算到达定义与稀疏内存别名边，并返回各循环头的循环携带值集合。"""
     names = sorted({v for b in order for i in blocks[b]["instructions"] for v in i["reads"] + i["writes"]})
@@ -128,7 +133,7 @@ def reaching(function, order, blocks, pred, succ, edges, loops):
         """应用单条指令的寄存器与内存写入到当前到达定义状态。"""
         for v in ins["writes"]:
             state[v] = frozenset([ins["id"]])
-        if ins["memory"] or ins["gaps"]:
+        if touches_memory(ins):
             state["@memory"] = frozenset([ins["id"]])
 
     queued = set(order)
@@ -159,7 +164,7 @@ def reaching(function, order, blocks, pred, succ, edges, loops):
         state = merged(b)
         for ins in blocks[b]["instructions"]:
             keys = ins["reads"]
-            if ins["memory"] or ins["gaps"]:
+            if touches_memory(ins):
                 keys = [*keys, "@memory"]
             for k in keys:
                 for d in sorted(state.get(k, ())):
@@ -534,6 +539,7 @@ def build_cpg(cfg):
         "go_hosts": hosts["functions"],
         "go_source_sha256": hosts["source_sha256"],
         "host_diagnostics": hosts["diagnostics"],
+        "package_function_value_uses": hosts.get("package_function_value_uses") or [],
     }
     inactive = set(hosts.get("inactive_assembly", []))
     for f in graph["functions"]:
@@ -556,6 +562,24 @@ def build_cpg(cfg):
                 gid = f"{cid}/condition/{guard['line']}/{index}"
                 graph["nodes"].append({"kind": "go_condition", "id": gid, **guard})
                 graph["edges"].append({"kind": "control_dependency", "from": gid, "to": cid})
+        # 经包级函数变量的调用可能到达多个汇编入口，按 may_dispatch 边保留全部候选。
+        for call in host.get("function_value_dispatches", []):
+            did = f"{host['id']}/dispatch/{call['line']}/{call['column']}"
+            graph["nodes"].append({"kind": "go_dispatch", "id": did, **call})
+            graph["edges"].append({"kind": "contains", "from": host["id"], "to": did})
+            for target in call.get("targets", []):
+                graph["edges"].append({"kind": "may_dispatch", "from": did, "to": target})
+        for use in host.get("function_value_uses", []):
+            uid = f"{host['id']}/value/{use['line']}/{use['column']}"
+            graph["nodes"].append({"kind": "go_value_use", "id": uid, **use})
+            graph["edges"].extend((
+                {"kind": "contains", "from": host["id"], "to": uid},
+                {"kind": "value_use", "from": uid, "to": use["target"]},
+            ))
+    for index, use in enumerate(hosts.get("package_function_value_uses") or []):
+        uid = f"package:{use['target']}/value/{index}"
+        graph["nodes"].append({"kind": "go_value_use", "id": uid, **use})
+        graph["edges"].append({"kind": "value_use", "from": uid, "to": use["target"]})
     annotate_gc_pointer_writes(graph)
     graph["cpg_status"] = (
         "partial"

@@ -58,5 +58,10 @@
   },
   "uses_atoms": [
     "atoms/primitives/hash_ops.h"
-  ]
+  ],
+  "applicability": {
+    "conflict_operations": [
+      "hash-table-index"
+    ]
+  }
 }

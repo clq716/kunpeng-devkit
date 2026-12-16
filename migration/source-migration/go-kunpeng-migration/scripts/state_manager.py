@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -225,6 +226,110 @@ def _tool_ready(blocker: str, preflight: Dict[str, Any]) -> bool:
     if blocker == "missing_cpp_skill":
         return bool(tools.get("cpp_migration_skill"))
     return True
+
+
+# 源符号名里的安全边界后缀：边界不同的变体是不同的算法变体，不得合并成一个入口。
+SEMANTIC_MODE_RE = re.compile(r"(?:_?(?:safe|unsafe|exact|overrun|slack|lte56|56bits|56))$", re.I)
+
+
+def _safety_boundary(symbol: str) -> str:
+    """提取符号名里的安全边界后缀（safe/unsafe/exact/overrun 等）。"""
+    match = SEMANTIC_MODE_RE.search(str(symbol).lstrip("·"))
+    return match.group(0).lstrip("_").lower() if match else ""
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _verified_generation_record(args: argparse.Namespace, asm_path: Path) -> Dict[str, Any]:
+    """核对生成记录：输出与当前汇编文件一致、包含该入口、带计划摘要；缺记录或记录过期时报错。"""
+    record_path = getattr(args, "build_record", None)
+    if not record_path:
+        raise ValueError(
+            f"entry {args.symbol}: --source-symbol registration needs --build-record "
+            "(regenerate the *_arm64.s with c2plan9.py --build-record)"
+        )
+    path = Path(record_path)
+    if not path.is_file():
+        raise ValueError(f"generation record not found: {path}")
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"generation record unreadable: {path}: {exc}") from exc
+    if not asm_path.is_file():
+        raise ValueError(f"generated assembly not found: {asm_path}")
+    recorded = str((record.get("output") or {}).get("sha256") or "")
+    actual = _file_sha256(asm_path)
+    if recorded != actual:
+        raise ValueError(
+            f"stale generation record {path}: {asm_path.name} changed after the record was written "
+            f"(recorded {recorded[:12]}, actual {actual[:12]}); rebuild with --build-record"
+        )
+    names = [str(item.get("go_name")) for item in record.get("entries") or []]
+    if args.symbol not in names:
+        raise ValueError(f"generation record {path} has no entry {args.symbol} (has: {', '.join(names) or 'none'})")
+    digest = str((record.get("inputs") or {}).get("plan_digest") or "")
+    if not digest:
+        raise ValueError(
+            f"generation record {path} lacks plan_digest; compile through the batch manifest "
+            "written by plan9_plan.py materialize"
+        )
+    assets: List[Dict[str, Any]] = []
+    manifest = str((record.get("inputs") or {}).get("batch_manifest", {}).get("path") or "")
+    sibling = Path(manifest).parent / "materialize.json" if manifest else None
+    if sibling is not None and sibling.is_file():
+        for output in load_json_dict(sibling).get("outputs") or []:
+            assets.extend(used for used in output.get("assets_used") or [] if used.get("entry") == args.symbol)
+    return {"path": str(path), "plan_digest": digest, "assets_used": assets}
+
+
+def _record_symbol_mapping(t: Dict[str, Any], args: argparse.Namespace, asm_path: Optional[Path]) -> None:
+    """按源符号登记入口映射：允许多对多，重复登记合并并保留已有证据，安全边界不同的变体不得合并。"""
+    sources = sorted({str(symbol).lstrip("·") for symbol in (getattr(args, "source_symbol", None) or [])})
+    if not sources:
+        return
+    known = {str(symbol).lstrip("·") for symbol in t.get("symbols") or []}
+    unknown = sorted(set(sources) - known)
+    if known and unknown:
+        raise ValueError(f"--source-symbol not listed on target {t['id']}: {unknown}")
+    boundaries = {_safety_boundary(symbol) for symbol in sources}
+    if len(boundaries) > 1:
+        raise ValueError(f"source symbols with different safety boundaries must not share one entry: {sources}")
+    if asm_path is None:
+        raise ValueError("symbol mapping needs the generated *_arm64.s: pass --asm-file")
+    record = _verified_generation_record(args, asm_path)
+    mapping = t.setdefault("symbol_map", {})
+    previous = mapping.get(args.symbol) or {}
+    mapping[args.symbol] = {
+        **previous,
+        "target": args.symbol,
+        "sources": sorted(set(previous.get("sources") or []) | set(sources)),
+        "status": args.status,
+        "build_record": record["path"],
+        "plan_digest": record["plan_digest"],
+        "assets_used": record["assets_used"] or previous.get("assets_used") or [],
+        "updated_at": now_iso(),
+    }
+
+
+def _refresh_target_status(t: Dict[str, Any]) -> None:
+    """按符号映射刷新文件级状态：目标列出的每个源符号都有已完成的入口后，源文件才算迁移完成。"""
+    mapping = t.get("symbol_map") or {}
+    if not mapping or t.get("status") in ("na", "pending"):
+        return
+    covered = {
+        str(symbol).lstrip("·")
+        for item in mapping.values() if item.get("status") == "done"
+        for symbol in item.get("sources") or []
+    }
+    remaining = [symbol for symbol in t.get("symbols") or [] if str(symbol).lstrip("·") not in covered]
+    if remaining:
+        t["status"] = "in_progress"
+        t["remaining_symbols"] = remaining
+    else:
+        t["status"] = "migrated"
+        t.pop("remaining_symbols", None)
 
 
 def _is_avo_route(route: str) -> bool:
@@ -1019,11 +1124,27 @@ def _sync_entry_ledger(
             )
 
     targets: List[Dict[str, Any]] = doc.get("required_targets", [])
+    # 显式目标或包/符号提示命中一个目标时照旧；按源符号登记时，列出该源符号的每个目标文件都要更新。
     idx = _match_target_idx(targets, args.target_id or "", pkg_hint=args.pkg, sym_hint=args.symbol)
-    if idx is None:
+    indexes = [idx] if idx is not None else []
+    sources = {str(symbol).lstrip("·") for symbol in (getattr(args, "source_symbol", None) or [])}
+    if sources:
+        by_source = [
+            position for position, target in enumerate(targets)
+            if sources & {str(symbol).lstrip("·") for symbol in target.get("symbols") or []}
+        ]
+        indexes = sorted(set(indexes) | set(by_source))
+    if not indexes:
         return
-    t = targets[idx]
-    _apply_target_updates(t, args, skill_builtin, metrics, abba_for_target, new_note, replace_note)
+    for position in indexes:
+        t = targets[position]
+        _apply_target_updates(t, args, skill_builtin, metrics, abba_for_target, new_note, replace_note)
+        if args.status == "done":
+            prov_failures: List[str] = []
+            _check_target_provenance(t, doc, prov_failures, [])
+            if prov_failures:
+                raise ValueError("entry 登记缺少溯源信息：\n- " + "\n- ".join(prov_failures))
+    t = targets[indexes[0]]
     rec = next((e for e in doc["entries"] if e["package"] == args.pkg and e["symbol"] == args.symbol), None)
     if rec is not None:
         for key in (
@@ -1032,11 +1153,10 @@ def _sync_entry_ledger(
         ):
             if key in t:
                 rec[key] = t[key]
-    if args.status == "done":
-        prov_failures: List[str] = []
-        _check_target_provenance(t, doc, prov_failures, [])
-        if prov_failures:
-            raise ValueError("entry 登记缺少溯源信息：\n- " + "\n- ".join(prov_failures))
+        mapping = (t.get("symbol_map") or {}).get(args.symbol)
+        if mapping:
+            rec["source_symbols"] = mapping["sources"]
+            rec["build_record"] = mapping["build_record"]
 
 
 def _apply_target_updates(
@@ -1117,6 +1237,17 @@ def _apply_target_updates(
     t["regressed_unfixed"] = bool(has_regression and not t.get("cutoff_applied") and not t.get("exempt_reason"))
     if abba_for_target:
         t.setdefault("abba", {}).update(abba_for_target)
+    asm_path: Optional[Path] = None
+    if args.asm_file:
+        asm_path = Path(args.asm_file)
+        if not asm_path.is_absolute() and args.project_root:
+            asm_path = args.project_root / asm_path
+    elif t.get("arm64_file"):
+        asm_path = Path(t["arm64_file"])
+        if not asm_path.is_absolute() and args.project_root:
+            asm_path = args.project_root / asm_path
+    _record_symbol_mapping(t, args, asm_path)
+    _refresh_target_status(t)
 
 
 def cmd_entry(args: argparse.Namespace) -> int:
@@ -1259,6 +1390,53 @@ def _check_target_freshness(t: Dict[str, Any], proj: Path, failures: List[str], 
         )
 
 
+def _check_generation_records(
+    t: Dict[str, Any], proj: Path, failures: List[str], warnings: List[str]
+) -> None:
+    """核对入口映射的生成记录：记录存在、输出与当前汇编一致、计划摘要齐全、C 源未在生成后改动。
+
+    旧式登记（没有源符号映射）只给告警，提示按源符号重新登记，便于审计资产复用。
+    """
+    tid = t.get("id", "<unknown>")
+    mapping = t.get("symbol_map") or {}
+    asm = t.get("arm64_file")
+    asm_path: Optional[Path] = None
+    if asm:
+        asm_path = Path(asm) if Path(asm).is_absolute() else proj / asm
+    for symbol, item in sorted(mapping.items()):
+        if item.get("status") != "done":
+            continue
+        record_path = Path(item.get("build_record") or "")
+        if not record_path.is_file():
+            failures.append(f"Target {tid} entry {symbol}: generation record missing: {record_path}")
+            continue
+        try:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            failures.append(f"Target {tid} entry {symbol}: generation record unreadable: {exc}")
+            continue
+        if asm_path is not None and asm_path.is_file():
+            recorded = str((record.get("output") or {}).get("sha256") or "")
+            if recorded != _file_sha256(asm_path):
+                failures.append(
+                    f"Target {tid} entry {symbol}: assembly changed after generation record {record_path}; "
+                    "rebuild with --build-record and re-register"
+                )
+        if not (record.get("inputs") or {}).get("plan_digest"):
+            failures.append(f"Target {tid} entry {symbol}: generation record {record_path} lacks plan_digest")
+        for compiled in record.get("compiles") or []:
+            source = Path(str(compiled.get("c_source") or ""))
+            if source.is_file() and compiled.get("c_sha256") != _file_sha256(source):
+                failures.append(
+                    f"Target {tid} entry {symbol}: C source {source} changed after generation; rebuild and re-verify"
+                )
+    if not mapping and t.get("c2plan9_generated") and t.get("status") == "migrated":
+        warnings.append(
+            f"Target {tid} was registered without source symbols and a generation record; "
+            "re-register with --source-symbol and --build-record so asset reuse can be audited"
+        )
+
+
 def _check_target_provenance(
     t: Dict[str, Any], doc: Dict[str, Any], failures: List[str], warnings: List[str]
 ) -> None:
@@ -1386,6 +1564,14 @@ def _require_csrc_manifest(work_dir: Path, targets: List[Dict[str, Any]]) -> Non
     problem = _csrc_manifest_problem(work_dir)
     if problem:
         raise ValueError(f"阶段 6 cannot be closed: {problem}")
+    # 闭合前核对可重建性：清单引用的输入、包含目录与生成记录里的依赖都要在归档里。
+    # 没有导出过 C 源归档的任务不在此列；存在 c2plan9 入口时上面的检查已保证清单存在。
+    manifest_file = work_dir / "reports" / "csrc_manifest.json"
+    if manifest_file.is_file():
+        from migration_workspace import verify_archive
+
+        for item in verify_archive(work_dir / "reports"):
+            raise ValueError(f"阶段 6 cannot be closed, the C source archive cannot rebuild the kernels: {item}")
 
 
 def cmd_fix(args: argparse.Namespace) -> int:
@@ -1893,6 +2079,7 @@ def _check_targets_abba_and_freshness(
         if not has_dual:
             failures.append(f"Target {tid} missing Go 1.16+ dual build tags (`//go:build` + `// +build`)")
         _check_target_provenance(t, doc, failures, warnings)
+        _check_generation_records(t, proj, failures, warnings)
         _check_target_freshness(t, proj, failures, warnings)
         if t.get("kernel_kind") != "hw-probe" and doc.get("track") in ("perf-kernel", "generator"):
             t_eval = t
@@ -2945,6 +3132,16 @@ def _add_execution_subparsers(sub: Any) -> None:
     p_ent.add_argument("--dual-tags-ok", action="store_true")
     p_ent.add_argument("--fix-note", help="Why no fix record was needed for this entry (required when fixes is empty)")
     p_ent.add_argument("--gate-receipt", type=Path, help="Receipt JSON from go_verify_gate.py pkg")
+    p_ent.add_argument(
+        "--source-symbol", action="append", default=[], metavar="SYMBOL",
+        help="Source assembly symbol implemented by this entry (repeatable); every symbol of the target file must be "
+             "claimed by a done entry before the file counts as migrated",
+    )
+    p_ent.add_argument(
+        "--build-record", type=Path,
+        help="Generation record written by c2plan9.py --build-record; required with --source-symbol and checked "
+             "against the current *_arm64.s",
+    )
     p_ent.add_argument("--replace-note", action="store_true", help="Overwrite existing note instead of merging")
     p_ent.add_argument("--exempt-reason")
 

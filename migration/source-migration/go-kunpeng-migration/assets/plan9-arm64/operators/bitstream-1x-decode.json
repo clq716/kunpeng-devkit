@@ -44,5 +44,10 @@
   },
   "uses_atoms": [
     "atoms/primitives/bitbuf_ops.h"
-  ]
+  ],
+  "applicability": {
+    "operations": [
+      "table-entry-dispatch"
+    ]
+  }
 }

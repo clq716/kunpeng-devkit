@@ -21,19 +21,37 @@
       "name": "kp_match_len_scalar",
       "signature": "int64_t kp_match_len_scalar(const uint8_t *a, const uint8_t *b, int64_t n)",
       "tier": "scalar",
-      "guard_page_safe": true
+      "guard_page_safe": true,
+      "operations": [
+        "first-difference"
+      ],
+      "requires": {
+        "element_bits": 8
+      }
     },
     {
       "name": "kp_match_len_neon",
       "signature": "int64_t kp_match_len_neon(const uint8_t *a, const uint8_t *b, int64_t n)",
       "tier": "neon",
-      "guard_page_safe": true
+      "guard_page_safe": true,
+      "operations": [
+        "first-difference"
+      ],
+      "requires": {
+        "element_bits": 8
+      }
     },
     {
       "name": "kp_match_len_sve",
       "signature": "int64_t kp_match_len_sve(const uint8_t *a, const uint8_t *b, int64_t n)",
       "tier": "sve",
-      "guard_page_safe": true
+      "guard_page_safe": true,
+      "operations": [
+        "first-difference"
+      ],
+      "requires": {
+        "element_bits": 8
+      }
     },
     {
       "name": "kp_copy16_fast",

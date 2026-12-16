@@ -29,6 +29,8 @@ CFG_DIRECTORY = "asm_graph"
 ARTIFACTS = {"cfg.json": CFG_DIRECTORY, "cfg.md": CFG_DIRECTORY, "cpg.json": "cpg"}
 ARCHITECTURES = ("amd64", "arm64")
 OPEN_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# 与 go_dual_build_diff.py 的基线标签保持一致；项目的其他负向标签由调用方显式传入。
+DEFAULT_BASELINE_TAG = "noasmtest"
 
 
 def reject_symlinks(path):
@@ -221,6 +223,8 @@ def run(args):
     checksums = digest_inputs(selected)
     command = [str(extractor), "-root", str(project), "-tags", args.tags,
                "-amd64-level", str(args.amd64_level)]
+    if getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG):
+        command.extend(("-baseline-tag", getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG)))
     if args.go_version:
         command.extend(("-go-version", args.go_version))
     else:
@@ -287,6 +291,9 @@ def main():
     parser.add_argument("--tags", default="", help="effective project build tags, comma separated")
     parser.add_argument("--amd64-level", type=int, default=1, choices=range(1, 5), help="effective GOAMD64 level")
     parser.add_argument("--cgo", action="store_true", help="enable the project cgo build tag")
+    parser.add_argument("--baseline-tag", default=DEFAULT_BASELINE_TAG,
+                        help="negative build tag selecting the pure-Go baseline build; used to locate the baseline Go "
+                             "implementation of each assembly caller (pass '' to disable)")
     parser.add_argument("--tag", help="Optional target slug to publish under cpg/<tag>/ and asm_graph/<tag>/ without contending on cpg.lock")
     args = parser.parse_args()
     try:

@@ -11,6 +11,13 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 BANNED_REPO_TOKENS = ("klauspost", "cespare", "bytedance", "minio")
 REQUIRED_SCHEMA_VERSION = 1
+# applicability 声明允许的键：资产用它写明适用条件，脚本逐项核对，缺证据时按证据不足处理。
+APPLICABILITY_KEYS = frozenset({
+    "requires_isa", "requires_operations", "conflict_operations", "operations",
+    "table_elem_bits", "requires_facts", "coverage", "forbids",
+})
+# 其中能由脚本对照函数事实核对的键。
+CHECKABLE_KEYS = frozenset({"requires_isa", "requires_operations", "table_elem_bits", "requires_facts", "forbids"})
 
 
 def default_assets_dir() -> Path:
@@ -151,10 +158,309 @@ def collect_magic_constants(registry: Dict[str, Any]) -> Dict[int, str]:
     return table
 
 
+def split_identifier(name: str) -> List[str]:
+    """把标识符拆成小写词：驼峰、字母与数字切换、非字母数字处均为词边界，连续大写视为缩写词。"""
+    words: List[str] = []
+    current: List[str] = []
+    for index, char in enumerate(name):
+        if not char.isalnum():
+            if current:
+                words.append("".join(current))
+                current = []
+            continue
+        if current:
+            previous = name[index - 1]
+            acronym_end = (
+                previous.isupper() and char.isupper() and index + 1 < len(name) and name[index + 1].islower()
+            )
+            boundary = (
+                (previous.islower() or previous.isdigit()) and char.isupper()
+                or previous.isalpha() and char.isdigit()
+                or previous.isdigit() and char.isalpha()
+                or acronym_end
+            )
+            if boundary:
+                words.append("".join(current))
+                current = []
+        current.append(char.lower())
+    if current:
+        words.append("".join(current))
+    return words
+
+
+def token_in_words(token: str, words: List[str]) -> bool:
+    """判断规则词是否命中标识符的连续词段：整段相等、复数形式，或不少于 4 字符的词段前缀。
+
+    词内子串不算命中，因此 `ans` 不会命中 `Huffmans`，`crc32c` 仍能命中 `UpdateCRC32C`。
+    """
+    wanted = str(token).strip().lower()
+    if not wanted:
+        return False
+    for start in range(len(words)):
+        joined = ""
+        for word in words[start:]:
+            joined += word
+            if not (wanted.startswith(joined) or joined.startswith(wanted)):
+                break
+            if joined == wanted or joined == wanted + "s":
+                return True
+            if len(wanted) >= 4 and len(joined) > len(wanted):
+                return True
+    return False
+
+
+def _token_hits(tokens: Any, words: List[str]) -> List[str]:
+    return [str(token) for token in (tokens or []) if token_in_words(str(token), words)]
+
+
+def alias_in_words(alias: str, words: List[str]) -> bool:
+    """判断算子别名是否命中标识符：别名的每个词段都要作为完整词出现。"""
+    parts = [part for part in re.split(r"[^A-Za-z0-9]+", alias.lower()) if part]
+    return bool(parts) and all(token_in_words(part, words) for part in parts)
+
+
+# ---------------------------------------------------------------------------
+# Go 签名：按类型语法解析并比较参数、返回值，供整核适用性检查使用。
+# ---------------------------------------------------------------------------
+
+class _SignatureError(ValueError):
+    """Go 签名文本不符合类型语法。"""
+
+
+_TYPE_TOKEN = re.compile(r"\s*(<-|\.\.\.|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*|\d+|[()\[\]{},*])")
+_TYPE_KEYWORDS = frozenset({"func", "map", "chan", "interface", "struct"})
+_TYPE_ALIASES = {"byte": "uint8", "rune": "int32"}
+_DELIMITERS = frozenset({")", "]", "}", "{", ",", ";"})
+
+
+class _TypeReader:
+    """按 Go 类型语法读取记号，产出与书写方式无关的规范化类型文本。"""
+
+    def __init__(self, text: str = "", tokens: Optional[List[str]] = None):
+        self.tokens = list(tokens or [])
+        position = 0
+        while tokens is None and text[position:].strip():
+            match = _TYPE_TOKEN.match(text, position)
+            if not match or not match.group(1):
+                raise _SignatureError(f"unexpected {text[position:position + 12]!r}")
+            self.tokens.append(match.group(1))
+            position = match.end()
+        self.index = 0
+
+    def peek(self) -> Optional[str]:
+        return self.tokens[self.index] if self.index < len(self.tokens) else None
+
+    def peek_at(self, offset: int) -> Optional[str]:
+        index = self.index + offset
+        return self.tokens[index] if 0 <= index < len(self.tokens) else None
+
+    def take(self, expected: Optional[str] = None) -> str:
+        token = self.peek()
+        if token is None or (expected is not None and token != expected):
+            raise _SignatureError(f"expected {expected!r}, found {token!r}")
+        self.index += 1
+        return token
+
+    def type(self, variadic: bool = True) -> str:
+        token = self.peek()
+        if token is None:
+            raise _SignatureError("missing type")
+        if token == "...":
+            if not variadic:
+                raise _SignatureError("... outside a parameter list")
+            self.take()
+            return "..." + self.type(variadic=False)
+        if token == "*":
+            self.take()
+            return "*" + self.type(variadic=False)
+        if token == "[":
+            self.take()
+            if self.peek() == "]":
+                self.take()
+                return "[]" + self.type(variadic=False)
+            length = self.take()
+            self.take("]")
+            return f"[{length}]" + self.type(variadic=False)
+        if token == "map":
+            self.take()
+            self.take("[")
+            key = self.type(variadic=False)
+            self.take("]")
+            return f"map[{key}]{self.type(variadic=False)}"
+        if token == "<-":
+            self.take()
+            self.take("chan")
+            return "<-chan " + self.type(variadic=False)
+        if token == "chan":
+            self.take()
+            if self.peek() == "<-":
+                self.take()
+                return "chan<- " + self.type(variadic=False)
+            return "chan " + self.type(variadic=False)
+        if token == "func":
+            self.take()
+            self.take("(")
+            params = self.list(")")
+            results = ""
+            if self.peek() == "(":
+                self.take()
+                results = "(" + self.list(")") + ")"
+            elif self.peek() is not None and self.peek() not in _DELIMITERS:
+                results = self.type(variadic=False)
+            return f"func({params}){results}"
+        if token in ("interface", "struct"):
+            self.take()
+            self.take("{")
+            depth, body = 1, []
+            while depth:
+                inner = self.take()
+                if inner == "{":
+                    depth += 1
+                elif inner == "}":
+                    depth -= 1
+                    if not depth:
+                        break
+                body.append(inner)
+            return token + "{" + ",".join(body) + "}"
+        if token in _TYPE_KEYWORDS or not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", token):
+            raise _SignatureError(f"unexpected {token!r}")
+        self.take()
+        return _TYPE_ALIASES.get(token, token)
+
+    def list(self, closer: str) -> str:
+        """读取逗号分隔的参数或结果列表，返回只含类型的规范化文本。
+
+        Go 规定同一列表要么全部带名字要么全部不带：先判断是否带名字，再让单独出现的名字沿用其后第一个类型。
+        """
+        items: List[List[str]] = [[]]
+        depth = 0
+        while True:
+            token = self.peek()
+            if token is None:
+                raise _SignatureError("unterminated list")
+            if depth == 0 and token == closer:
+                break
+            self.take()
+            if token in ("(", "[", "{"):
+                depth += 1
+            elif token in (")", "]", "}"):
+                depth -= 1
+            if depth == 0 and token == ",":
+                items.append([])
+            else:
+                items[-1].append(token)
+        self.take(closer)
+        items = [item for item in items if item]
+        # 整体能解析成一个类型的条目是不带名字的参数；其余条目以名字开头，其类型取后续记号。
+        named = any(not _is_whole_type(item) for item in items)
+        types: List[str] = []
+        pending = 0
+        for item in items:
+            if named and len(item) == 1:
+                pending += 1
+                continue
+            typ = _whole_type(item[1:] if named else item)
+            types.extend([typ] * (pending + 1))
+            pending = 0
+        if pending:
+            raise _SignatureError("parameter without type")
+        return ",".join(types)
+
+
+def _whole_type(tokens: List[str]) -> str:
+    """把一段记号整体解析为类型，剩余记号或语法不符时抛 `_SignatureError`。"""
+    reader = _TypeReader(tokens=tokens)
+    typ = reader.type(variadic=True)
+    if reader.index != len(reader.tokens):
+        raise _SignatureError("trailing tokens after type")
+    return typ
+
+
+def _is_whole_type(tokens: List[str]) -> bool:
+    try:
+        _whole_type(tokens)
+    except _SignatureError:
+        return False
+    return True
+
+
+_NAME_KEYWORDS = _TYPE_KEYWORDS | {"select", "interface"}
+
+
+def _is_identifier(token: Optional[str]) -> bool:
+    """判断记号是否为可作函数名的标识符；类型关键字不算。"""
+    return token is not None and token not in _NAME_KEYWORDS and bool(re.fullmatch(r"[A-Za-z_]\w*", token))
+
+
+def parse_go_signature(text: Any) -> Optional[Dict[str, Any]]:
+    """解析 `func Name(params) results` 文本，返回函数名与规范化参数、返回类型列表；无法唯一解析时返回 None。"""
+    if not isinstance(text, str) or not text.strip().startswith("func"):
+        return None
+    try:
+        reader = _TypeReader(text)
+        reader.take("func")
+        name, params, group = "", [], ""
+        if reader.peek() == "(":
+            reader.take()
+            group = reader.list(")")
+            # 第一个括号组之后紧跟"标识符 + 左括号"时它是接收者；否则它就是省略函数名签名的参数表。
+            if _is_identifier(reader.peek()) and reader.peek_at(1) == "(":
+                name = reader.take()
+                reader.take("(")
+                params = reader.list(")")
+            else:
+                params = group
+        elif _is_identifier(reader.peek()):
+            name = reader.take()
+            if reader.peek() != "(":
+                return None
+            reader.take("(")
+            params = reader.list(")")
+        results = ""
+        if reader.peek() == "(":
+            reader.take()
+            results = reader.list(")")
+        elif reader.peek() is not None:
+            results = reader.type(variadic=False)
+        if reader.peek() not in (None, ";"):
+            return None
+        split = lambda types: types.split(",") if types else []
+        return {"name": name, "params": split(params), "results": split(results)}
+    except _SignatureError:
+        return None
+
+
+def compare_go_signatures(actual: Any, declared: Any) -> Dict[str, Any]:
+    """比较两个 Go 签名的参数与返回值类型序列，给出 compatible / incompatible / unknown 及差异说明。"""
+    mine, theirs = parse_go_signature(actual), parse_go_signature(declared)
+    if not mine or not theirs:
+        return {"verdict": "unknown", "differences": [], "detail": "signature missing or not a single Go signature"}
+    differences = []
+    for label, want, got in (
+        ("parameter", theirs["params"], mine["params"]),
+        ("result", theirs["results"], mine["results"]),
+    ):
+        if len(want) != len(got):
+            differences.append(f"{label} count {len(got)} vs asset {len(want)}")
+        for index, (expected, actual_type) in enumerate(zip(want, got)):
+            if expected != actual_type:
+                differences.append(f"{label} {index + 1} type {actual_type} vs asset {expected}")
+    return {
+        "verdict": "incompatible" if differences else "compatible",
+        "differences": differences,
+        "detail": "; ".join(differences) or "parameters and results match",
+    }
+
+
+# ---------------------------------------------------------------------------
+# 声明式规则召回
+# ---------------------------------------------------------------------------
+
 def _collect_rule_reasons(
     rules: Dict[str, Any],
+    name_words: List[str],
     name_l: str,
-    fn_l: str,
+    fn_words: List[str],
     isa_tags: Set[str],
     amd64_signals: Set[str],
     magic_names: Set[str],
@@ -162,9 +468,13 @@ def _collect_rule_reasons(
     has_simd: bool,
     loop_count: int,
     allow_signal_only: bool,
+    aliases: Any = (),
 ) -> Optional[Tuple[List[str], List[str], bool]]:
     """按声明式规则收集正向命中原因，返回 `(原因列表, 魔数命中列表, 是否强特征命中)` 或 None。"""
     reasons: List[str] = []
+    for alias in aliases or []:
+        if alias_in_words(str(alias), name_words):
+            reasons.append(f"alias:{alias}")
     magic_hits = [
         sub for sub in (rules.get("magic_constant_substrings") or [])
         if any(sub in m for m in magic_names)
@@ -190,28 +500,29 @@ def _collect_rule_reasons(
         except re.error:
             pass
 
-    tok_hits = [t for t in (rules.get("name_tokens") or []) if t.lower() in name_l]
+    tok_hits = _token_hits(rules.get("name_tokens"), name_words)
     if tok_hits:
         reasons.append(f"name:{','.join(tok_hits)}")
 
     soft_hits: List[str] = []
     if has_simd or loop_count > 0:
-        soft_hits = [t for t in (rules.get("soft_name_tokens_with_simd_or_loop") or []) if t.lower() in name_l]
+        soft_hits = _token_hits(rules.get("soft_name_tokens_with_simd_or_loop"), name_words)
         if soft_hits:
             reasons.append(f"soft:{','.join(soft_hits)}")
 
     for pair in rules.get("require_all_tokens") or rules.get("also_if_all_in_name") or []:
-        if pair and all(p.lower() in name_l for p in pair):
+        if pair and all(token_in_words(str(p), name_words) for p in pair):
             reasons.append(f"pair:{'+'.join(pair)}")
 
     req_magic_or_name = rules.get("require_magic_or_name_tokens") or []
     if req_magic_or_name:
-        if not (magic_hits or any(t.lower() in name_l for t in req_magic_or_name)):
+        if not (magic_hits or _token_hits(req_magic_or_name, name_words)):
             return None
         fn_gate = rules.get("fn_name_tokens_or_suffix") or {}
         if fn_gate:
-            fn_tok_ok = any(t.lower() in fn_l for t in (fn_gate.get("tokens") or []))
-            fn_sfx_ok = any(fn_l.endswith(s.lower()) for s in (fn_gate.get("suffixes") or []))
+            fn_tok_ok = bool(_token_hits(fn_gate.get("tokens"), fn_words))
+            joined = "".join(fn_words)
+            fn_sfx_ok = any(joined.endswith(str(s).lower().lstrip("_")) for s in (fn_gate.get("suffixes") or []))
             if not (fn_tok_ok or fn_sfx_ok):
                 return None
             reasons.append("fn-gate")
@@ -225,15 +536,15 @@ def _collect_rule_reasons(
         return None
     strong = bool(
         magic_hits or tok_hits or soft_hits or isa_hits or op_hits or regex_hit
-        or req_magic_or_name or any(r.startswith("pair:") for r in reasons)
+        or req_magic_or_name or any(r.startswith(("pair:", "alias:")) for r in reasons)
     )
     return reasons, magic_hits, strong
 
 
 def _is_rule_excluded(
     rules: Dict[str, Any],
-    name_l: str,
-    fn_l: str,
+    name_words: List[str],
+    fn_words: List[str],
     isa_tags: Set[str],
     magic_names: Set[str],
     magic_hits: List[str],
@@ -242,12 +553,12 @@ def _is_rule_excluded(
     """检查函数特征是否命中规则中的负向排除条件（含 LZ77 仅 CRC32 标签特例）。"""
     excl_magic = any(sub in m for sub in (rules.get("exclude_magic_substrings") or []) for m in magic_names)
     excl_isa = any(t in isa_tags for t in (rules.get("exclude_isa_tags") or []))
-    excl_fn = any(t.lower() in fn_l for t in (rules.get("exclude_fn_tokens") or []))
-    excl_name = any(t.lower() in name_l for t in (rules.get("exclude_name_tokens") or []))
+    excl_fn = bool(_token_hits(rules.get("exclude_fn_tokens"), fn_words))
+    excl_name = bool(_token_hits(rules.get("exclude_name_tokens"), name_words))
 
     # LZ77 类函数里仅出现 CRC32 指令标签时不误判为独立 CRC32 校验算子。
     excl_only_crc = rules.get("exclude_name_if_only_crc32_tag") or []
-    if excl_only_crc and any(t.lower() in name_l for t in excl_only_crc):
+    if excl_only_crc and _token_hits(excl_only_crc, name_words):
         if not [r for r in reasons if r != "isa:CRC32"]:
             return True
 
@@ -260,8 +571,9 @@ def _is_rule_excluded(
 
 def _eval_match_rules(
     rules: Dict[str, Any],
+    name_words: List[str],
     name_l: str,
-    fn_l: str,
+    fn_words: List[str],
     isa_tags: Set[str],
     amd64_signals: Set[str],
     magic_names: Set[str],
@@ -269,21 +581,149 @@ def _eval_match_rules(
     has_simd: bool,
     loop_count: int,
     allow_signal_only: bool = True,
+    aliases: Any = (),
 ) -> Tuple[bool, int, List[str]]:
     """根据声明式 `match_rules` 评估单个算子或手册是否命中，返回 `(命中, 分数, 原因)`。"""
-    if not rules:
+    if not rules and not aliases:
         return False, 0, []
     collected = _collect_rule_reasons(
-        rules, name_l, fn_l, isa_tags, amd64_signals, magic_names, opcodes, has_simd, loop_count, allow_signal_only
+        rules, name_words, name_l, fn_words, isa_tags, amd64_signals, magic_names, opcodes,
+        has_simd, loop_count, allow_signal_only, aliases,
     )
     if collected is None:
         return False, 0, []
     reasons, magic_hits, strong = collected
-    if _is_rule_excluded(rules, name_l, fn_l, isa_tags, magic_names, magic_hits, reasons):
+    if _is_rule_excluded(rules, name_words, fn_words, isa_tags, magic_names, magic_hits, reasons):
         return False, 0, []
     base_prio = int(rules.get("priority", 50))
     score = base_prio + (50 if magic_hits else 0) + (20 if strong else -30)
     return True, score, reasons
+
+
+def _fact_values(facts: List[Dict[str, Any]], operation: str, key: str) -> List[Any]:
+    """取出指定操作事实上的某个属性值，列表属性展开后去重排序。"""
+    values: Set[Any] = set()
+    for fact in facts:
+        if fact.get("operation") != operation or key not in fact:
+            continue
+        found = fact[key]
+        values.update(found if isinstance(found, list) else [found])
+    return sorted(values, key=lambda value: (str(value)))
+
+
+def _evaluate_constraints(
+    spec: Dict[str, Any],
+    fn_info: Dict[str, Any],
+    facts: List[Dict[str, Any]],
+    isa_tags: Set[str],
+) -> Dict[str, List[str]]:
+    """对照资产声明的适用条件：返回已满足、冲突与证据缺失三类条目。"""
+    operations = {str(fact.get("operation")) for fact in facts}
+    passed, conflicts, unchecked = [], [], []
+    for tag in spec.get("requires_isa") or []:
+        (passed if tag in isa_tags else conflicts).append(f"isa:{tag}")
+    for operation in spec.get("requires_operations") or []:
+        if operation in operations:
+            passed.append(f"operation:{operation}")
+        else:
+            conflicts.append(f"operation:{operation} absent")
+    for operation in spec.get("conflict_operations") or []:
+        if operation in operations:
+            conflicts.append(f"operation:{operation} present")
+    width = spec.get("table_elem_bits") or {}
+    if width:
+        found = _fact_values(facts, "hash-table-index", "table_elem_bits")
+        if not found:
+            unchecked.append("table_elem_bits")
+        elif ("min" in width and any(int(v) < int(width["min"]) for v in found)) or (
+            "max" in width and any(int(v) > int(width["max"]) for v in found)
+        ):
+            conflicts.append(
+                f"hash-indexed table width {found} bits vs asset requirement {width}"
+            )
+        else:
+            passed.append(f"table_elem_bits:{found}")
+    for key, expected in (spec.get("requires_facts") or {}).items():
+        found = sorted(
+            {
+                item
+                for fact in facts
+                for item in (fact[key] if isinstance(fact.get(key), list) else [fact.get(key)])
+                if key in fact
+            },
+            key=str,
+        )
+        if not found:
+            unchecked.append(f"fact:{key}")
+        elif expected not in found:
+            conflicts.append(f"{key}: {found} vs asset requirement {expected}")
+        else:
+            passed.append(f"{key}:{expected}")
+    for feature in spec.get("forbids") or []:
+        flags = {
+            "gc-pointer-writes": bool(fn_info.get("gc_pointer_writes")),
+            "calls": bool(fn_info.get("has_calls")),
+            "indirect-jump": bool(fn_info.get("has_indirect_jump")),
+        }
+        if feature not in flags:
+            conflicts.append(f"unknown applicability check {feature!r}")
+        elif flags[feature]:
+            conflicts.append(feature)
+    return {"passed": passed, "conflicts": conflicts, "unchecked": unchecked}
+
+
+def _dependency_conflicts(contract: Dict[str, Any], fn_info: Dict[str, Any]) -> List[str]:
+    """对照契约声明的依赖形态与函数的控制流特征，列出结构上不可能吻合的情况。"""
+    conflicts: List[str] = []
+    loops = int(fn_info.get("natural_loop_count") or 0)
+    dependency = str(contract.get("dependency") or "")
+    if dependency == "early-exit" and not fn_info.get("has_early_exit"):
+        conflicts.append("dependency: the kernel exits a loop early but the function has no loop with an early exit")
+    elif dependency in {"independent-elements", "independent-lanes", "associative-reduction", "independent-entries"} and loops < 1:
+        conflicts.append("dependency: the kernel loops over elements but the function has no loop")
+    return conflicts
+
+
+def _effects_conflicts(contract: Dict[str, Any], fn_info: Dict[str, Any]) -> List[str]:
+    """对照算子契约的记忆效果与函数指纹，列出整核替换无法覆盖的可观察结果。"""
+    conflicts: List[str] = []
+    effects = str(contract.get("effects") or "")
+    pattern = str(fn_info.get("mem_pattern") or "")
+    writes = pattern in {"write-only", "read-write", "read-write-indexed", "pointer-writeback"}
+    if effects in {"read-only", "no-memory-writes"} and writes:
+        conflicts.append("function writes memory but the kernel is read-only")
+    elif effects and effects not in {"read-only", "no-memory-writes"} and pattern and not writes:
+        conflicts.append(f"function does not write memory but the kernel effect is {effects}")
+    if fn_info.get("gc_pointer_writes"):
+        conflicts.append("gc-pointer-writes: Go pointer fields must be written by the Go host")
+    if fn_info.get("has_calls"):
+        conflicts.append("calls: the function calls other assembly entries the kernel does not cover")
+    conflicts.extend(_dependency_conflicts(contract, fn_info))
+    return conflicts
+
+
+def _structure_notes(contract: Dict[str, Any], fn_info: Dict[str, Any]) -> List[str]:
+    """对照契约声明的元素位宽与访问方式，返回函数访存指纹能提供的结构佐证。"""
+    notes: List[str] = []
+    widths = {int(width) for width in (fn_info.get("memory_widths") or [])}
+    bits = contract.get("element_bits")
+    # 标量循环按元素宽度访存，SIMD 循环按向量的整倍数宽度访存，两种情况都说明元素宽度与契约一致。
+    if bits and any(width % int(bits) == 0 for width in widths):
+        notes.append(f"element_bits:{bits}")
+    access = str(contract.get("access") or "")
+    if "contiguous" in access and fn_info.get("indexed_memory"):
+        notes.append(f"access:{access}")
+    return notes
+
+
+def _evidence_level(reasons: List[str]) -> str:
+    """按命中原因给语义证据分级：strong（魔数或数据流）、corroborated（名称且有指令特征佐证）、weak。"""
+    kinds = {reason.split(":", 1)[0] for reason in reasons}
+    if kinds & {"magic", "operation"}:
+        return "strong"
+    if kinds & {"name", "alias", "pair", "regex", "soft"} and kinds & {"isa", "opcode", "signal", "structure"}:
+        return "corroborated"
+    return "weak"
 
 
 def _recommend_tiers(
@@ -310,49 +750,61 @@ def _recommend_tiers(
     return ["scalar"]
 
 
-def _collect_operator_hits(
+Candidate = Tuple[int, str, Dict[str, Any], List[str]]
+
+
+def _recall_operators(
     operators: Dict[str, Dict[str, Any]],
+    name_words: List[str],
     name_l: str,
-    fn_l: str,
+    fn_words: List[str],
     isa_tags: Set[str],
     amd64_signals: Set[str],
     magic_names: Set[str],
     opcodes: Set[str],
     has_simd: bool,
     loop_count: int,
-) -> Tuple[List[Tuple[int, str, Dict[str, Any], List[str]]], List[Tuple[int, str, Dict[str, Any], List[str]]], List[Tuple[int, str, List[str]]]]:
-    """遍历算子库并按 kernel / skeleton / backlog 三类归集并排序命中条目。"""
-    kernel_hits: List[Tuple[int, str, Dict[str, Any], List[str]]] = []
-    skeleton_hits: List[Tuple[int, str, Dict[str, Any], List[str]]] = []
-    backlog_hits: List[Tuple[int, str, List[str]]] = []
-
+    facts: List[Dict[str, Any]],
+) -> Tuple[List[Candidate], List[Candidate], List[Candidate]]:
+    """按声明式规则与操作事实召回算子，归入 kernel / skeleton / contract 三类并按分数排序。"""
+    buckets: Dict[str, List[Candidate]] = {"kernel": [], "skeleton": [], "contract": []}
+    operations = {str(fact.get("operation")) for fact in facts}
     for oid, op in operators.items():
-        fam = op.get("family")
+        family = str(op.get("family"))
         status = op.get("optimization_status")
-        ok, score, reasons = _eval_match_rules(
+        spec = op.get("applicability") or {}
+        covered = {str((op.get("semantic_contract") or {}).get("operation"))}
+        covered.update(str(o) for o in (spec.get("requires_operations") or []))
+        covered.update(str(o) for o in (spec.get("operations") or []))
+        # 声明了冲突操作的资产也按该操作召回，让冲突以"不兼容"候选的形式出现在摘要里。
+        covered.update(str(o) for o in (spec.get("conflict_operations") or []))
+        reasons: List[str] = [f"operation:{operation}" for operation in sorted(covered & operations)]
+        evaluated = _eval_match_rules(
             op.get("match_rules") or {},
-            name_l, fn_l, isa_tags, amd64_signals, magic_names, opcodes, has_simd, loop_count,
-            allow_signal_only=(fam == "skeleton"),
+            name_words, name_l, fn_words, isa_tags, amd64_signals, magic_names, opcodes,
+            has_simd, loop_count, allow_signal_only=(family == "skeleton"), aliases=op.get("aliases"),
         )
-        if not ok:
+        if evaluated[0]:
+            reasons[0:0] = evaluated[2]
+        if not reasons:
             continue
-        if fam == "kernel" and status == "implemented":
-            kernel_hits.append((score, oid, op, reasons))
-        elif fam == "skeleton" and status == "implemented":
-            skeleton_hits.append((score, oid, op, reasons))
+        score = (evaluated[1] if evaluated[0] else int((op.get("match_rules") or {}).get("priority", 50))) + (
+            40 if any(r.startswith("operation:") for r in reasons) else 0
+        )
+        if family in ("kernel", "skeleton") and status == "implemented":
+            buckets[family].append((score, oid, op, reasons))
         elif status == "backlog":
-            backlog_hits.append((score, oid, reasons))
-
-    kernel_hits.sort(key=lambda x: (-x[0], x[1]))
-    skeleton_hits.sort(key=lambda x: (-x[0], x[1]))
-    backlog_hits.sort(key=lambda x: (-x[0], x[1]))
-    return kernel_hits, skeleton_hits, backlog_hits
+            buckets["contract"].append((score, oid, op, reasons))
+    for bucket in buckets.values():
+        bucket.sort(key=lambda x: (-x[0], x[1]))
+    return buckets["kernel"], buckets["skeleton"], buckets["contract"]
 
 
 def _eval_playbooks(
     playbooks: Dict[str, Dict[str, Any]],
+    name_words: List[str],
     name_l: str,
-    fn_l: str,
+    fn_words: List[str],
     isa_tags: Set[str],
     amd64_signals: Set[str],
     magic_names: Set[str],
@@ -365,8 +817,8 @@ def _eval_playbooks(
     for pid, pb in playbooks.items():
         ok, _, _ = _eval_match_rules(
             pb.get("match_rules") or {},
-            name_l, fn_l, isa_tags, amd64_signals, magic_names, opcodes, has_simd, loop_count,
-            allow_signal_only=False,
+            name_words, name_l, fn_words, isa_tags, amd64_signals, magic_names, opcodes,
+            has_simd, loop_count, allow_signal_only=False,
         )
         if ok:
             pb_hits.append(pid)
@@ -380,36 +832,174 @@ def _eval_playbooks(
     return pb_hits
 
 
+def _kernel_applicability(
+    op: Dict[str, Any],
+    fn_info: Dict[str, Any],
+    reasons: List[str],
+    facts: List[Dict[str, Any]],
+    isa_tags: Set[str],
+) -> Dict[str, Any]:
+    """判断完整内核能否替换整个函数：签名、记忆效果、声明条件逐项核对后再看语义证据强度。"""
+    checks: List[str] = []
+    conflicts: List[str] = []
+    signature = compare_go_signatures(fn_info.get("go_sig"), op.get("go_sig"))
+    checks.append(f"signature:{signature['verdict']}")
+    conflicts.extend(signature["differences"])
+    checks.append("effects")
+    conflicts.extend(_effects_conflicts(op.get("semantic_contract") or {}, fn_info))
+    outcome = _evaluate_constraints(op.get("applicability") or {}, fn_info, facts, isa_tags)
+    checks.extend(outcome["passed"])
+    conflicts.extend(outcome["conflicts"])
+    structure = _structure_notes(op.get("semantic_contract") or {}, fn_info)
+    checks.extend(structure)
+    level = _evidence_level(reasons + [f"structure:{note}" for note in structure])
+    if conflicts:
+        return {"applicability": "incompatible", "checks": checks, "conflicts": conflicts, "unchecked": [], "evidence": level}
+    unchecked = list(outcome["unchecked"])
+    if signature["verdict"] == "unknown":
+        unchecked.append("signature: function or asset signature is missing or not a single Go signature")
+    if unchecked:
+        return {"applicability": "insufficient", "checks": checks, "conflicts": [], "unchecked": unchecked, "evidence": level}
+    if level == "weak":
+        return {
+            "applicability": "insufficient", "checks": checks, "conflicts": [], "evidence": level,
+            "unchecked": ["semantic evidence: a name match needs ISA/opcode corroboration, and ISA/opcode/signal alone cannot enable a kernel"],
+        }
+    return {"applicability": "full", "checks": checks, "conflicts": [], "unchecked": [], "evidence": level}
+
+
+def _structure_applicability(
+    op: Dict[str, Any],
+    meta: Dict[str, Any],
+    fn_info: Dict[str, Any],
+    facts: List[Dict[str, Any]],
+    isa_tags: Set[str],
+) -> Dict[str, Any]:
+    """判断骨架能覆盖到什么程度：骨架只提供部分结构，必须对照声明的适用条件，缺失证据时按证据不足处理。"""
+    spec = {**(meta.get("applicability") or {}), **(op.get("applicability") or {})}
+    remaining = _effects_conflicts(op.get("semantic_contract") or {}, fn_info)
+    # operations 只用于召回；没有任何可核对的适用条件就无法证明局部兼容。
+    if not spec or not spec.keys() & CHECKABLE_KEYS:
+        return {
+            "applicability": "insufficient", "checks": [], "conflicts": [], "evidence": "weak",
+            "unchecked": ["applicability: the skeleton declares no checkable constraints, so compatibility is not assumed"],
+            "remaining": remaining,
+        }
+    outcome = _evaluate_constraints(spec, fn_info, facts, isa_tags)
+    if outcome["conflicts"]:
+        return {"applicability": "incompatible", "checks": outcome["passed"], "conflicts": outcome["conflicts"], "unchecked": [], "remaining": remaining}
+    if outcome["unchecked"]:
+        return {"applicability": "insufficient", "checks": outcome["passed"], "conflicts": [], "unchecked": outcome["unchecked"], "remaining": remaining}
+    level = "full" if spec.get("coverage") == "full" else "partial"
+    return {"applicability": level, "checks": outcome["passed"], "conflicts": [], "unchecked": [], "remaining": remaining}
+
+
+def primitive_applicability(
+    header: str, function: str, facts: List[Dict[str, Any]], registry: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """对照操作事实判断单个原语函数的局部适用性，返回适用性、冲突与待补证据。"""
+    manifest = (((registry or load_registry()).get("atoms") or {}).get("primitives") or {}).get(header)
+    entry = next((item for item in (manifest or {}).get("functions") or [] if item.get("name") == function), None)
+    if entry is None:
+        return {"applicability": "incompatible", "conflicts": [f"unknown primitive {header}.{function}"], "unchecked": []}
+    declared = {str(operation) for operation in (entry.get("operations") or [])}
+    hits = sorted(declared & {str(fact.get("operation")) for fact in facts})
+    result: Dict[str, Any] = {"applicability": "insufficient", "conflicts": [], "unchecked": [], "operations": hits}
+    if not hits:
+        result["unchecked"] = ["operation evidence: no extracted operation matches this primitive"]
+        return result
+    requires = entry.get("requires") or {}
+    for key, expected in (requires if isinstance(requires, dict) else {}).items():
+        found = sorted({value for operation in hits for value in _fact_values(facts, operation, key)}, key=str)
+        if not found:
+            result["unchecked"].append(f"{key}: not extracted")
+        elif expected not in found:
+            result["conflicts"].append(f"{key}: {found} vs primitive requirement {expected}")
+    result["unchecked"].extend(["readable-margin", "aliasing"])
+    if result["conflicts"]:
+        result["applicability"] = "incompatible"
+    elif not [item for item in result["unchecked"] if item not in ("readable-margin", "aliasing")]:
+        result["applicability"] = "partial"
+    return result
+
+
+def _recall_primitives(
+    registry: Dict[str, Any],
+    isa_tags: Set[str],
+    opcodes: Set[str],
+    facts: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """按操作事实与可替代的 x86 指令召回原语函数；只有操作事实能证明局部适用，指令提示只作线索。"""
+    recalled: List[Dict[str, Any]] = []
+    operations = {str(fact.get("operation")) for fact in facts}
+    for header, manifest in sorted(((registry.get("atoms") or {}).get("primitives") or {}).items()):
+        replaced = {str(x).upper() for x in (manifest.get("replaces_x86") or [])}
+        for entry in manifest.get("functions") or []:
+            declared = {str(o) for o in (entry.get("operations") or [])}
+            hits = sorted(declared & operations)
+            hints = sorted(
+                (replaced & {str(tag).upper() for tag in isa_tags}) | (replaced & {str(op).upper() for op in opcodes})
+            )
+            if not hits and not hints:
+                continue
+            item: Dict[str, Any] = {
+                "id": f"{header}.{entry.get('name')}",
+                "kind": "primitive",
+                "header": f"atoms/primitives/{manifest.get('header')}",
+                "signature": entry.get("signature"),
+                "tier": entry.get("tier"),
+                "recall": [f"operation:{hit}" for hit in hits] + [f"atom:{hint.lower()}" for hint in hints],
+                "applicability": "insufficient",
+                "conflicts": [],
+                "unchecked": ["operation evidence: only the replaced x86 instruction matched"],
+            }
+            if hits:
+                verdict = primitive_applicability(header, str(entry.get("name")), facts, registry)
+                item.update(
+                    applicability=verdict["applicability"], conflicts=verdict["conflicts"], unchecked=verdict["unchecked"]
+                )
+            recalled.append(item)
+    recalled.sort(key=lambda item: (item["applicability"] != "partial", item["id"]))
+    return recalled
+
+
 def _select_migration_route(
-    matched_kernel_id: Optional[str],
-    skeleton_hits: List[Tuple[int, str, Dict[str, Any], List[str]]],
+    kernels: List[Dict[str, Any]],
+    skeletons: List[Dict[str, Any]],
     short_scalar: bool,
     insn_count: int,
     fn_info: Dict[str, Any],
 ) -> Tuple[str, str]:
-    """根据命中结果与上下文证据确定主迁移路线及可读原因。"""
+    """根据适用性判断与上下文证据确定主迁移路线及可读原因。"""
     ucs = fn_info.get("upstream_c_source") or {}
     fallback = fn_info.get("pure_go_fallback")
-    if matched_kernel_id:
-        return "standard-kernel", f"Matched asset kernel {matched_kernel_id}; compile via c2plan9.py"
+    full = [item for item in kernels if item["applicability"] == "full"]
+    if full:
+        return "standard-kernel", f"Kernel {full[0]['id']} matches the signature and effects; compile via c2plan9.py"
     if ucs.get("file") and ucs.get("confidence") in ("high", "medium"):
         return "upstream-c", f"Found upstream C source `{ucs['file']}` ({ucs.get('kind', 'portable-c')}); adapt for c2plan9.py"
     if short_scalar:
         return "short-scalar-plan9", f"Short scalar leaf ({insn_count} insns); direct Plan 9 ARM64 or c2plan9 scalar C"
-    if skeleton_hits:
-        top_skel = skeleton_hits[0][1]
-        return "c2plan9-skeleton", f"Matched skeleton `{top_skel}` with atoms; parameterize C and compile via c2plan9.py"
+    usable = [item for item in skeletons if item["applicability"] in ("partial", "full")]
+    if usable:
+        return "c2plan9-skeleton", (
+            f"Skeleton `{usable[0]['id']}` applies only to the regions it covers; bind those regions and list the remaining logic"
+        )
     if fallback:
-        return "go-pure-fallback", f"Translate pure-Go oracle `{fallback.get('file', '')}` to freestanding C using atoms and compile via c2plan9.py"
-    return "c2plan9-isa-synthesize", "Synthesize freestanding C from amd64 CFG, atoms/isa-mapping.csv, and atoms/primitives/, then compile via c2plan9.py"
+        return "go-pure-fallback", f"Translate Go reference `{fallback.get('file', '')}` to freestanding C using atoms and compile via c2plan9.py"
+    return "c2plan9-isa-synthesize", "Synthesize freestanding C from data-flow regions and atoms/primitives/, then compile via c2plan9.py"
 
 
 def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[str, Any]:
-    """将解析出的 amd64 Plan 9 函数特征字典与三库资产匹配，输出路线、档位与关联资产。"""
+    """将解析出的 amd64 Plan 9 函数特征字典与三库资产匹配：先召回，再逐项判断适用性。
+
+    名称、ISA、指令与信号只用于召回；完整内核只有在签名与记忆效果核对通过且语义证据充分时才允许直接编译。
+    """
     go_name = str(fn_info.get("go_name") or fn_info.get("symbol") or "").lstrip("·")
     pkg_name = str(fn_info.get("pkg_name") or "")
     name_l = f"{pkg_name}.{go_name}".lower()
-    fn_l = go_name.lower()
+    name_words = split_identifier(re.sub(r"[^A-Za-z0-9]+", " ", pkg_name)) + split_identifier(go_name)
+    fn_words = split_identifier(go_name)
     isa_tags: Set[str] = set(fn_info.get("isa_tags") or [])
     amd64_signals: Set[str] = set(fn_info.get("amd64_signals") or [])
     magic_list = fn_info.get("magic_constants") or []
@@ -418,23 +1008,32 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     loop_count = int(fn_info.get("natural_loop_count") or 0)
     insn_count = int(fn_info.get("instruction_count") or 0)
     has_indirect_jump = bool(fn_info.get("has_indirect_jump"))
-    has_calls = bool(fn_info.get("has_calls"))
     has_simd = any(t in ("SSE", "AVX2", "AVX512") for t in isa_tags)
-    gc_writes = fn_info.get("gc_pointer_writes") or []
+    facts = [fact for fact in (fn_info.get("facts") or []) if isinstance(fact, dict) and fact.get("operation")]
 
     opts = registry.get("optimizations") or {}
     kernels = opts.get("kernels") or {}
     playbooks = opts.get("playbooks") or {}
     operators = registry.get("operators") or {}
 
-    kernel_hits, skeleton_hits, backlog_hits = _collect_operator_hits(
-        operators, name_l, fn_l, isa_tags, amd64_signals, magic_names, opcodes, has_simd, loop_count
+    kernel_hits, skeleton_hits, contract_hits = _recall_operators(
+        operators, name_words, name_l, fn_words, isa_tags, amd64_signals, magic_names, opcodes,
+        has_simd, loop_count, facts,
     )
+    pb_hits = _eval_playbooks(
+        playbooks, name_words, name_l, fn_words, isa_tags, amd64_signals, magic_names, opcodes, has_simd, loop_count
+    )
+    primitives = _recall_primitives(registry, isa_tags, opcodes, facts)
 
     matched_kernel_id: Optional[str] = None
     std_sources: Optional[Dict[str, Any]] = None
     best_kernel_op: Optional[Dict[str, Any]] = None
-    if kernel_hits:
+    kernel_items: List[Dict[str, Any]] = []
+    for score, oid, op, reasons in kernel_hits:
+        verdict = _kernel_applicability(op, fn_info, reasons, facts, isa_tags)
+        kernel_items.append({"id": oid, "kind": "kernel", "score": score, "recall": reasons, **verdict})
+    full = [item for item in kernel_items if item["applicability"] == "full"]
+    if kernel_items:
         _, matched_kernel_id, best_kernel_op, _ = kernel_hits[0]
         kmeta = kernels.get(matched_kernel_id) or {}
         best_kernel_op = {**best_kernel_op, "_kernel_meta": kmeta}
@@ -448,9 +1047,23 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
             }
             for tname, tinfo in (kmeta.get("tiers") or {}).items()
         }
+    fast_path = bool(full)
 
-    pb_hits = _eval_playbooks(
-        playbooks, name_l, fn_l, isa_tags, amd64_signals, magic_names, opcodes, has_simd, loop_count
+    skeleton_items: List[Dict[str, Any]] = []
+    for score, oid, op, reasons in skeleton_hits:
+        verdict = _structure_applicability(op, opts.get("skeletons", {}).get(oid) or {}, fn_info, facts, isa_tags)
+        skeleton_items.append({"id": oid, "kind": "skeleton", "score": score, "recall": reasons, **verdict})
+    contract_items = [
+        {"id": oid, "kind": "contract", "score": score, "recall": reasons, "applicability": "contract-only",
+         "checks": [], "conflicts": [], "unchecked": ["implementation: the operator has no asset yet"]}
+        for score, oid, op, reasons in contract_hits
+    ]
+    order = {"full": 0, "partial": 1, "insufficient": 2, "incompatible": 3, "contract-only": 4}
+    skeleton_items.sort(key=lambda item: (order[item["applicability"]], -item["score"], item["id"]))
+    # 被判不兼容的候选不作为匹配结果：先看内核，再看骨架，同类里按适用性排序。
+    usable = sorted(
+        (item for item in kernel_items + skeleton_items if item["applicability"] != "incompatible"),
+        key=lambda item: (0 if item["kind"] == "kernel" else 1, order[item["applicability"]], -item["score"], item["id"]),
     )
 
     matched_atoms: List[str] = []
@@ -462,29 +1075,36 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
         for a in (playbooks.get(pid) or {}).get("uses_atoms") or []:
             if a not in matched_atoms:
                 matched_atoms.append(a)
+    for item in primitives:
+        if item["applicability"] == "partial" and item["header"] not in matched_atoms:
+            matched_atoms.append(item["header"])
 
-    short_scalar = insn_count <= 45 and not has_simd and not has_indirect_jump and not has_calls
-    routes: List[str] = (
-        [f"standard-kernel:{oid}" for _, oid, _, _ in kernel_hits]
-        + [f"skeleton:{oid}" for _, oid, _, _ in skeleton_hits]
-        + [f"playbook:{pid}" for pid in pb_hits]
-    )
+    short_scalar = insn_count <= 45 and not has_simd and not has_indirect_jump and not fn_info.get("has_calls")
+    routes: List[str] = [f"standard-kernel:{item['id']}" for item in full]
+    routes += [
+        f"skeleton:{item['id']}" for item in skeleton_items if item["applicability"] in ("partial", "full", "insufficient")
+    ]
+    routes += [f"primitive:{item['id']}" for item in primitives if item["applicability"] == "partial"]
+    routes += [f"playbook:{pid}" for pid in pb_hits]
+    routes += [f"contract:{item['id']}" for item in contract_items[:3]]
     if not routes:
         routes.append("short-scalar-plan9" if short_scalar else "c2plan9-isa-synthesize")
-    if gc_writes:
+    if fn_info.get("gc_pointer_writes"):
         routes.insert(0, "WARN:move-gc-pointer-writes-to-go")
 
-    tiers = _recommend_tiers(best_kernel_op, pb_hits, isa_tags, loop_count, insn_count, has_indirect_jump)
-    m_route, m_reason = _select_migration_route(matched_kernel_id, skeleton_hits, short_scalar, insn_count, fn_info)
+    tiers = _recommend_tiers(best_kernel_op if fast_path else None, pb_hits, isa_tags, loop_count, insn_count, has_indirect_jump)
+    m_route, m_reason = _select_migration_route(
+        kernel_items, skeleton_items, short_scalar, insn_count, fn_info
+    )
 
     return {
-        "matched_operator": matched_kernel_id or (skeleton_hits[0][1] if skeleton_hits else None),
-        "matched_standard_kernel": matched_kernel_id,
-        "fast_path": bool(matched_kernel_id),
-        "standard_kernel_sources": std_sources,
-        "matched_skeletons": [oid for _, oid, _, _ in skeleton_hits],
+        "matched_operator": usable[0]["id"] if usable else None,
+        "matched_standard_kernel": full[0]["id"] if full else None,
+        "fast_path": fast_path,
+        "standard_kernel_sources": std_sources if fast_path else None,
+        "matched_skeletons": [item["id"] for item in skeleton_items],
         "matched_playbooks": pb_hits,
-        "matched_backlog": [oid for _, oid, _ in backlog_hits[:3]],
+        "matched_backlog": [item["id"] for item in contract_items[:3]],
         "matched_atoms": matched_atoms,
         "suggested_routes": routes,
         "recommended_tiers": tiers,
@@ -492,9 +1112,8 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
         "migration_reason": m_reason,
         "c_seed_route": m_route,
         "c_seed_reason": m_reason,
+        "candidates": kernel_items + skeleton_items + contract_items + primitives,
     }
-
-
 def _validate_atoms(base: Path, check_json: Callable[[Path], Optional[Any]], errors: List[str]) -> None:
     """校验原子库结构：指令映射表、原语清单/头文件与 ABI 模板文件完整性。"""
     if not (base / "atoms" / "isa-mapping.csv").is_file():
@@ -515,6 +1134,15 @@ def _validate_atoms(base: Path, check_json: Callable[[Path], Optional[Any]], err
                 hdr = doc.get("header")
                 if not hdr or not (prim_dir / hdr).is_file():
                     errors.append(f"Primitive header `{hdr}` missing for {jf.name}")
+                for entry in doc.get("functions") or []:
+                    # 可选的 operations / requires 把原语接到操作事实上，写错会让召回静默失效。
+                    if not isinstance(entry, dict) or not entry.get("name"):
+                        errors.append(f"Primitive function without a name in {jf.name}")
+                        continue
+                    if not _is_name_list(entry.get("operations", [])):
+                        errors.append(f"Primitive `{entry.get('name')}` operations must be a list of operation names")
+                    if not isinstance(entry.get("requires", {}), dict):
+                        errors.append(f"Primitive `{entry.get('name')}` requires must be an object")
 
     abi_dir = base / "atoms" / "abi-patterns"
     if not abi_dir.is_dir():
@@ -644,6 +1272,7 @@ def _validate_operators(
             tc = doc.get("test_contract")
             if not isinstance(tc, dict) or not tc.get("differential_oracle"):
                 errors.append(f"Operator `{oid}` missing test_contract.differential_oracle")
+            _validate_applicability(oid, doc.get("applicability"), errors)
             for pat in (doc.get("match_rules") or {}).get("regex_any") or []:
                 try:
                     re.compile(pat)
@@ -776,9 +1405,12 @@ def _cmd_match(reg: Dict[str, Any], args: argparse.Namespace) -> int:
                 "instruction_count": fp.get("instruction_count") or 0,
                 "has_indirect_jump": fp.get("has_indirect_jump") or False,
                 "has_calls": fp.get("has_calls") or False,
+                "has_early_exit": fp.get("has_early_exit") or False,
                 "gc_pointer_writes": b.get("gc_pointer_writes") or [],
                 "upstream_c_source": b.get("upstream_c_source"),
                 "pure_go_fallback": b.get("pure_go_fallback"),
+                "mem_pattern": fp.get("memory_pattern") or "",
+                "facts": b.get("operations") or b.get("facts") or [],
             }
             results.append({"symbol": b.get("symbol", ""), **match_function(fn_info, reg)})
         sys.stdout.write(json.dumps({"matches": results}, indent=2, ensure_ascii=False) + "\n")
@@ -795,9 +1427,37 @@ def _cmd_match(reg: Dict[str, Any], args: argparse.Namespace) -> int:
         "opcodes": [s.strip() for s in args.opcodes.split(",") if s.strip()],
         "natural_loop_count": args.loops,
         "instruction_count": args.insns,
+        "mem_pattern": args.mem_pattern,
+        "facts": json.loads(args.facts) if args.facts else [],
     }
     sys.stdout.write(json.dumps(match_function(fn_info, reg), indent=2, ensure_ascii=False) + "\n")
     return 0
+
+
+def _is_name_list(value: Any) -> bool:
+    """判断值是否为纯字符串列表（缺省或 null 视为空列表）。"""
+    return value is None or (isinstance(value, list) and all(isinstance(item, str) for item in value))
+
+
+def _validate_applicability(operator_id: str, spec: Any, errors: List[str]) -> None:
+    """校验算子可选的 applicability 声明：键名与取值类型必须符合约定，避免拼写错误让检查静默跳过。"""
+    if spec is None:
+        return
+    if not isinstance(spec, dict):
+        errors.append(f"Operator `{operator_id}` applicability must be an object")
+        return
+    for key in spec:
+        if key not in APPLICABILITY_KEYS:
+            errors.append(f"Unknown applicability key `{key}` in operator `{operator_id}`")
+    for key in ("requires_isa", "requires_operations", "conflict_operations", "operations", "forbids"):
+        if key in spec and not _is_name_list(spec[key]):
+            errors.append(f"Operator `{operator_id}` applicability.{key} must be a list of names")
+    if "requires_facts" in spec and not isinstance(spec["requires_facts"], dict):
+        errors.append(f"Operator `{operator_id}` applicability.requires_facts must be an object")
+    if "table_elem_bits" in spec and not isinstance(spec["table_elem_bits"], dict):
+        errors.append(f"Operator `{operator_id}` applicability.table_elem_bits must be an object")
+    if "coverage" in spec and spec["coverage"] not in ("full", "partial"):
+        errors.append(f"Operator `{operator_id}` applicability.coverage must be full or partial")
 
 
 def main() -> int:
@@ -827,6 +1487,8 @@ def main() -> int:
     p_mat.add_argument("--opcodes", default="", help="Comma-separated opcodes")
     p_mat.add_argument("--loops", type=int, default=0, help="Natural loop count")
     p_mat.add_argument("--insns", type=int, default=30, help="Instruction count")
+    p_mat.add_argument("--mem-pattern", default="", help="Memory pattern of the function (e.g. read-only-indexed)")
+    p_mat.add_argument("--facts", default="", help='JSON list of operation facts, e.g. [{"operation":"hash-table-index","hash":"crc32c"}]')
     p_mat.add_argument("--json", action="store_true", help="Emit JSON output")
 
     args = ap.parse_args()

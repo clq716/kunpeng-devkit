@@ -118,7 +118,7 @@ def package_source_digest(project_root: Path, pkg_spec: str) -> Dict[str, Any]:
             rows.append((path.relative_to(root).as_posix(), hash_file_sha256(path)))
     digest = hashlib.sha256()
     for rel_path, file_hash in sorted(rows):
-        digest.update(rel_path.encode("utf-8") + b"\0" + file_hash.encode("ascii") + b"\n")
+        digest.update(rel_path.encode("utf-8") + b"\0" + file_hash.encode("ascii") + b"\r\n")
     return {"digest": digest.hexdigest(), "files": len(rows)}
 
 
@@ -746,50 +746,89 @@ def resolve_vl(vl: Optional[int], preflight: Optional[Path]) -> Optional[int]:
     return None
 
 
-def validate_diff_manifest(path: Path, diff_mode: str = "stream") -> Dict[str, Any]:
-    """读取并校验由差分测试写出的尺寸阶梯清单（支持 stream / fixed-size / float-ulp）。"""
+def validate_diff_manifest(
+    path: Path, diff_mode: str = "stream", expected_symbols: Optional[List[str]] = None
+) -> Dict[str, Any]:
+    """读取并校验由差分测试写出的清单（支持 stream / fixed-size / float-ulp），按需核对每个入口的命中次数。"""
     try:
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return {"name": "diff_ladder", "mode": diff_mode, "passed": False, "elapsed_s": 0.0, "detail": f"unreadable diff manifest: {exc}"}
-    ok, detail = check_diff_manifest_doc(doc, diff_mode)
+    ok, detail = check_diff_manifest_doc(doc, diff_mode, expected_symbols)
     return {"name": "diff_ladder", "mode": diff_mode, "passed": ok, "elapsed_s": 0.0, "detail": detail}
 
 
-def check_diff_manifest_doc(doc: Dict[str, Any], diff_mode: str = "stream") -> Tuple[bool, str]:
-    """按指定差分模式对已加载的清单对象执行阶梯与 ULP 门禁规则校验。"""
-    sizes = doc.get("sizes") or []
+def check_diff_manifest_doc(
+    doc: Dict[str, Any], diff_mode: str = "stream", expected_symbols: Optional[List[str]] = None
+) -> Tuple[bool, str]:
+    """按指定差分模式对已加载的清单对象执行校验。
+
+    有效用例、未执行用例、空输出误判与入口命中对所有模式生效；尺寸阶梯只看去重后的正尺寸，
+    零长度保留为边界样本，不计入阶梯也不导致拒绝。
+    """
+    sizes = doc.get("sizes")
+    if not isinstance(sizes, list) or not all(
+        isinstance(s, int) and not isinstance(s, bool) and s >= 0 for s in sizes
+    ):
+        return False, "sizes must be a list of non-negative integers"
+    unique = sorted(set(sizes))
+    boundary = [s for s in unique if s == 0]
+    positive = [s for s in unique if s > 0]
     cases_passed = int(doc.get("cases_passed") or 0)
-    has_sizes = isinstance(sizes, list) and bool(sizes) and all(isinstance(s, int) and s > 0 for s in sizes)
+    cases_failed = int(doc.get("cases_failed") or 0)
+    not_executed = int(doc.get("cases_not_executed") or 0)
+    empty_mismatches = int(doc.get("empty_output_mismatches") or 0)
+    nonempty_outputs = int(doc.get("nonempty_outputs") or 0)
+    problems: List[str] = []
+    if not doc.get("passed"):
+        problems.append("passed is not true")
+    if cases_failed:
+        problems.append(f"{cases_failed} failed case(s)")
+    if cases_passed <= 0:
+        problems.append("no valid case passed")
+    if not_executed:
+        problems.append(f"{not_executed} case(s) were skipped or aborted before producing a verdict")
+    if empty_mismatches:
+        problems.append(f"{empty_mismatches} case(s) returned empty output where the reference produced output")
+    if diff_mode != "float-ulp" and nonempty_outputs <= 0:
+        problems.append("no case compared a non-empty reference output")
+    has_sizes = bool(positive)
     ladder = (
         has_sizes
-        and len(sizes) >= 5
-        and min(sizes) <= 64
-        and any(65536 <= s < 1048576 for s in sizes)
-        and max(sizes) >= 1048576
+        and len(positive) >= 5
+        and min(positive) <= 64
+        and any(65536 <= s < 1048576 for s in positive)
+        and max(positive) >= 1048576
     )
-    base_ok = bool(doc.get("passed")) and int(doc.get("cases_failed") or 0) == 0
-    shown = sorted(sizes)[:12] if isinstance(sizes, list) else []
+    shown = positive[:12]
+    counted = f"cases passed/failed/not run: {cases_passed}/{cases_failed}/{not_executed}, boundary sizes: {boundary}, sizes: {shown}"
     if diff_mode == "fixed-size":
-        ok = base_ok and cases_passed >= 8 and has_sizes
-        detail = f"fixed-size mode cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, sizes: {shown}"
-        if not ok:
-            detail += " | fixed-size mode requires passed=true, cases_failed=0, and cases_passed>=8"
-        return ok, detail
+        if cases_passed < 8 or not has_sizes:
+            problems.append("fixed-size mode requires passed=true, cases_failed=0, cases_passed>=8 and at least one size")
+        return not problems, f"fixed-size mode {counted}" + (" | " + "; ".join(problems) if problems else "")
     if diff_mode == "float-ulp":
         ulp_tol = doc.get("ulp_tolerance")
         max_ulp = doc.get("max_observed_ulp")
         has_ulp = isinstance(ulp_tol, int) and ulp_tol >= 0 and isinstance(max_ulp, int) and max_ulp >= 0
-        ok = base_ok and has_ulp and max_ulp <= ulp_tol and ladder
-        detail = f"float-ulp cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, ulp={max_ulp}/{ulp_tol}, sizes: {shown}"
-        if not ok:
-            detail += " | float-ulp requires passed=true, max_observed_ulp<=ulp_tolerance, and full size ladder"
-        return ok, detail
-    ok = base_ok and ladder
-    detail = f"cases passed/failed: {cases_passed}/{doc.get('cases_failed')}, sizes: {shown}"
-    if not ok:
-        detail += " | stream ladder must cover >=5 sizes with min<=64B, mid [64KB,1MiB), max>=1MiB, and passed=true"
-    return ok, detail
+        if not (has_ulp and max_ulp <= ulp_tol and ladder):
+            problems.append("float-ulp requires max_observed_ulp<=ulp_tolerance and a full size ladder")
+        return not problems, f"float-ulp cases {counted}, ulp={max_ulp}/{ulp_tol}" + (" | " + "; ".join(problems) if problems else "")
+    if not ladder:
+        problems.append("stream ladder must cover >=5 distinct positive sizes with min<=64B, mid [64KB,1MiB), max>=1MiB")
+    entries = doc.get("entries")
+    for symbol in expected_symbols or []:
+        if not isinstance(entries, list):
+            problems.append(f"entry {symbol}: manifest has no per-entry hit record; declare it with render-diff --entry")
+            break
+        hits = {
+            str(item.get("symbol")): int(item.get("hits") or 0)
+            for item in entries if isinstance(item, dict)
+        }
+        if symbol not in hits:
+            problems.append(f"entry {symbol} is missing from the manifest")
+        elif hits[symbol] <= 0:
+            problems.append(f"entry {symbol} was never executed")
+    return not problems, f"{counted}" + (" | " + "; ".join(problems) if problems else "")
 
 
 def _try_reuse_receipt(
@@ -813,10 +852,10 @@ def _try_reuse_receipt(
             old = loaded
             reuse_mtime = reuse_p.stat().st_mtime
     except (OSError, ValueError) as exc:
-        sys.stderr.write(f"go_verify_gate: cannot read --reuse-receipt ({exc}); running the plan\n")
+        sys.stderr.write(f"go_verify_gate: cannot read --reuse-receipt ({exc}); running the plan\r\n")
         return None
     if old and old.get("dry_run"):
-        sys.stderr.write("go_verify_gate: dry_run receipt cannot be reused; running the plan\n")
+        sys.stderr.write("go_verify_gate: dry_run receipt cannot be reused; running the plan\r\n")
         return None
     if not (old and old.get("passed") and old.get("stage") == stage):
         return None
@@ -848,7 +887,7 @@ def _try_reuse_receipt(
     elif not (current_keys and current_keys <= old_keys):
         reason = "missing --asm-file coverage"
     if reason:
-        sys.stderr.write(f"go_verify_gate: reuse receipt skipped ({reason}); running the plan\n")
+        sys.stderr.write(f"go_verify_gate: reuse receipt skipped ({reason}); running the plan\r\n")
         return None
 
     receipt = dict(old)
@@ -900,7 +939,7 @@ def cmd_pkg(args: argparse.Namespace) -> int:
     diff_step: Optional[Dict[str, Any]] = None
     diff_mode = getattr(args, "diff_mode", "stream") or "stream"
     if getattr(args, "diff_manifest", None) is not None:
-        diff_step = validate_diff_manifest(args.diff_manifest, diff_mode=diff_mode)
+        diff_step = validate_diff_manifest(args.diff_manifest, diff_mode=diff_mode, expected_symbols=args.expect_symbol or [])
         if not diff_step["passed"]:
             receipt = {
                 "schema_version": 1, "mode": "pkg", "stage": stage, "pkg": pkg_spec,
@@ -910,7 +949,7 @@ def cmd_pkg(args: argparse.Namespace) -> int:
                 "source_digest": source["digest"], "source_files": source["files"],
                 "diff_ladder": diff_step, "receipt_path": str(out_path), "steps": [diff_step],
             }
-            out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
             print(json.dumps(receipt, ensure_ascii=False, indent=2))
             return 1
 
@@ -918,7 +957,7 @@ def cmd_pkg(args: argparse.Namespace) -> int:
     if reuse_from:
         reused = _try_reuse_receipt(reuse_from, args, project_root, pkg_spec, stage, neg_tags, source, diff_step, out_path)
         if reused is not None:
-            out_path.write_text(json.dumps(reused, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            out_path.write_text(json.dumps(reused, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
             print(json.dumps(reused, ensure_ascii=False, indent=2))
             return 0
 
@@ -956,7 +995,7 @@ def cmd_pkg(args: argparse.Namespace) -> int:
         "source_digest": source["digest"], "source_files": source["files"],
         "diff_ladder": diff_step, "receipt_path": str(out_path), "steps": steps,
     }
-    out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
     return 0 if all_ok else 1
 
@@ -1020,7 +1059,7 @@ def cmd_repo(args: argparse.Namespace) -> int:
         "passed": all_ok, "total_elapsed_s": round(time.monotonic() - started, 3),
         "receipt_path": str(out_path), "steps": steps,
     }
-    out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    out_path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
     return 0 if all_ok else 1
 
@@ -1068,7 +1107,7 @@ def cmd_render_guard(args: argparse.Namespace) -> int:
     lengths = list(GUARD_DEFAULT_LENGTHS)
     if vl:
         lengths = sorted(set(lengths) | set(vl_lengths(vl)) | set(PAGE_BOUNDARY_LENGTHS))
-    sys.stderr.write(f"go_verify_gate: guard lengths ({len(lengths)}): {lengths}\n")
+    sys.stderr.write(f"go_verify_gate: guard lengths ({len(lengths)}): {lengths}\r\n")
     return _emit_rendered(render_guard_source(args.package, args.test_name, args.call, lengths), args.out)
 
 
@@ -1084,7 +1123,7 @@ def render_bench_source(package: str, bench_name: str, prepare_expr: str, sizes:
             "PACKAGE": package.strip(),
             "BENCH_NAME": bench_name.strip(),
             "PREPARE": prepare_expr.strip(),
-            "WORKLOADS": "\n".join(workload_lines),
+            "WORKLOADS": "\r\n".join(workload_lines),
         },
         "Benchmark template",
     )
@@ -1098,7 +1137,7 @@ def cmd_render_bench(args: argparse.Namespace) -> int:
     vl = resolve_vl(args.vl, args.preflight)
     if vl:
         sizes = list(dict.fromkeys(sizes + vl_lengths(vl)))
-    sys.stderr.write(f"go_verify_gate: benchmark sizes ({len(sizes)}): {sizes}\n")
+    sys.stderr.write(f"go_verify_gate: benchmark sizes ({len(sizes)}): {sizes}\r\n")
     return _emit_rendered(render_bench_source(args.package, args.bench_name, args.prepare, sizes), args.out)
 
 
@@ -1132,7 +1171,7 @@ def render_float_diff_source(
 def _trailing_newline(text: Optional[str]) -> str:
     """确保嵌入第 0 列的代码片段非空时以换行符结尾，防止粘连模板后续行。"""
     value = text or ""
-    return value if (not value or value.endswith("\n")) else value + "\n"
+    return value if (not value or value.endswith("\r\n")) else value + "\r\n"
 
 
 def cmd_render_float_diff(args: argparse.Namespace) -> int:
@@ -1189,7 +1228,7 @@ def writable_fragment(mode: str, reference: str, actual: str, nan_class: bool = 
         {"REFERENCE": reference.strip(), "ACTUAL": actual.strip(), "NAN_CLASS": "true" if nan_class else "false"},
         "Writable fragment",
     )
-    return rendered.rstrip("\n") + "\n"
+    return rendered.rstrip("\r\n") + "\r\n"
 
 
 def render_diff_source(
@@ -1200,6 +1239,7 @@ def render_diff_source(
     storage_imports: str = "",
     pass_marker: str = "",
     seeds: int = 1,
+    entries: Sequence[str] = (),
 ) -> str:
     """根据展开后的差分行列表渲染整数/字节流差分 Go 测试源码。"""
     case_lines = [
@@ -1212,9 +1252,10 @@ def render_diff_source(
             "PACKAGE": package.strip(),
             "STORAGE_IMPORTS": storage_imports,
             "TEST_NAME": test_name.strip(),
-            "CASES": "\n".join(case_lines),
+            "CASES": "\r\n".join(case_lines),
             "CALLS": calls_code,
             "PASS_MARKER": pass_marker,
+            "ENTRIES": ", ".join(json.dumps(str(symbol)) for symbol in entries),
         },
         "Differential template",
     )
@@ -1231,9 +1272,10 @@ def cmd_render_diff(args: argparse.Namespace) -> int:
         raise ValueError("At least one differential size is required")
     vl = resolve_vl(args.vl, args.preflight)
     rows = diff_case_rows(suites[args.family], sizes, vl, args.seeds)
-    recorded = sorted({length for _, _, length, _ in rows if length > 0})
+    # 零长度保留在清单里作为边界样本；阶梯要求只看去重后的正尺寸。
+    recorded = sorted({length for _, _, length, _ in rows})
     ok, detail = check_diff_manifest_doc(
-        {"passed": True, "cases_failed": 0, "cases_passed": len(rows), "sizes": recorded},
+        {"passed": True, "cases_failed": 0, "cases_passed": len(rows), "nonempty_outputs": len(rows), "sizes": recorded},
         args.diff_mode,
     )
     if not ok:
@@ -1245,20 +1287,22 @@ def cmd_render_diff(args: argparse.Namespace) -> int:
         if not (args.reference and args.actual and args.storage_mode):
             raise ValueError("--reference and --actual need --storage-mode states|calls")
         calls_code = writable_fragment(args.storage_mode, args.reference, args.actual, args.nan_class)
-        storage_imports = '\t"math"\n' if args.storage_imports is None else _trailing_newline(args.storage_imports)
+        storage_imports = '\t"math"\r\n' if args.storage_imports is None else _trailing_newline(args.storage_imports)
     elif args.calls:
         calls_code = args.calls
         storage_imports = _trailing_newline(args.storage_imports) if args.storage_imports else ""
     else:
         raise ValueError("Pass --reference and --actual with --storage-mode, or pass --calls")
     rendered = render_diff_source(
-        args.package, args.test_name, rows, calls_code, storage_imports, _trailing_newline(args.pass_marker), args.seeds
+        args.package, args.test_name, rows, calls_code, storage_imports, _trailing_newline(args.pass_marker), args.seeds,
+        tuple(dict.fromkeys(args.entry)),
     )
     manifest = f"$WORK_DIR/build/verify/{args.test_name}_diff_manifest.json"
-    sys.stderr.write(f"go_verify_gate: diff rows {len(rows)}, sizes {recorded}\n")
+    sys.stderr.write(f"go_verify_gate: diff rows {len(rows)}, sizes {recorded}\r\n")
     sys.stderr.write(
-        f"go_verify_gate: run KP_DIFF_MANIFEST={manifest} go test -run '^{args.test_name}$' -count=1, then pass "
-        f"--diff-manifest {manifest} --diff-mode {args.diff_mode} to pkg --stage full\n"
+        f"go_verify_gate: call hitCount(t, hits, \"<Symbol>\") before each candidate entry call, then run "
+        f"KP_DIFF_MANIFEST={manifest} go test -run '^{args.test_name}$' -count=1 and pass "
+        f"--diff-manifest {manifest} --diff-mode {args.diff_mode} to pkg --stage full\r\n"
     )
     return _emit_rendered(rendered, args.out)
 
@@ -1407,7 +1451,7 @@ def cmd_profile(args: argparse.Namespace) -> int:
     max_benches = max(0, int(getattr(args, "max_benches", 6)))
     if (not getattr(args, "force", False)) and (not args.dry_run) and (total_actionable < min_targets or len(by_pkg) <= 1):
         report = _build_static_skip_profile(by_pkg, total_actionable, min_targets, max_benches)
-        out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
 
@@ -1473,7 +1517,7 @@ def cmd_profile(args: argparse.Namespace) -> int:
         target_reports.update(_score_profile_targets(pkg_spec, pkg_targets, selected_benches, per_t, prof_step["passed"], cov_stats, pprof_rows))
 
     report = {"schema_version": 1, "dry_run": bool(args.dry_run), "packages": pkg_reports, "targets": target_reports}
-    out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\r\n", encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
@@ -1503,7 +1547,7 @@ def _add_render_subparsers(sub: Any) -> None:
     p_fdiff.add_argument("--ulp-tolerance", type=int, default=8)
     p_fdiff.add_argument("--cases", default='\t\t{name: "default", scenario: "values", length: 64, seed: 1},')
     p_fdiff.add_argument("--calls", default="\t\t\tcaseULP, ok = kpWithinULP32(0, 0, ulpTol)")
-    p_fdiff.add_argument("--storage-imports", help='Extra import lines before the fixed block, e.g. \'\\t"reflect"\\n\'')
+    p_fdiff.add_argument("--storage-imports", help='Extra import lines before the fixed block, e.g. \'\\t"reflect"\\r\n\'')
     p_fdiff.add_argument("--pass-marker", help="Go statements appended after a passing case (must end with a newline)")
     p_fdiff.add_argument("--out", type=Path)
 
@@ -1524,6 +1568,8 @@ def _add_render_subparsers(sub: Any) -> None:
     p_diff.add_argument("--storage-imports", help='Import lines before the fixed block (default: math for writable fragments)')
     p_diff.add_argument("--pass-marker", help="Go statements appended after a passing case")
     p_diff.add_argument("--diff-mode", choices=["stream", "fixed-size"], default="stream", help="Ladder the rows must satisfy")
+    p_diff.add_argument("--entry", action="append", default=[], metavar="SYMBOL",
+                        help="Candidate assembly entry the driver must execute (repeatable); the manifest records hit counts per entry")
     p_diff.add_argument("--out", type=Path)
 
 
@@ -1544,7 +1590,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pkg.add_argument("--expect-symbol", action="append", default=[], help="Expected symbol in go tool nm (repeatable)")
     p_pkg.add_argument("--go", default="go")
     p_pkg.add_argument("--timeout-sec", type=int, default=180)
-    p_pkg.add_argument("--diff-manifest", type=Path, help="Optional differential size-ladder manifest (written via KP_DIFF_MANIFEST)")
+    p_pkg.add_argument("--diff-manifest", type=Path,
+                       help="Differential manifest (written via KP_DIFF_MANIFEST); zero lengths count as boundary samples and every "
+                            "--expect-symbol must be hit at least once")
     p_pkg.add_argument("--diff-mode", choices=["stream", "fixed-size", "float-ulp"], default="stream", help="stream requires <=64B, [64KB,1MiB), >=1MiB; fixed-size allows non-streaming kernels with >=8 passed cases; float-ulp verifies ULP tolerance")
     p_pkg.add_argument("--reuse-receipt", type=Path, help="Reuse a passed same-package gate receipt when it matches pkg, freshness, and covers all --asm-file entries")
     p_pkg.add_argument("--out", type=Path, help="Receipt JSON output path")
@@ -1597,7 +1645,7 @@ def main() -> int:
         }
         return int(handlers[args.cmd](args) or 0)
     except (ValueError, OSError, KeyError) as exc:
-        sys.stderr.write(f"go_verify_gate: ERROR: {exc}\n")
+        sys.stderr.write(f"go_verify_gate: ERROR: {exc}\r\n")
         return 2
 
 

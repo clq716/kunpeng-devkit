@@ -150,7 +150,9 @@ def _synthesize_probe_for_operator(op_doc: Dict[str, Any]) -> Dict[str, Any]:
         else:
             go_name = op_doc["id"].replace("-", "")
 
-    probe: Dict[str, Any] = {"go_name": go_name, "symbol": go_name}
+    # The registry only marks a kernel as directly usable when its Go signature is compatible,
+    # so every synthesized probe carries the operator's declared signature.
+    probe: Dict[str, Any] = {"go_name": go_name, "symbol": go_name, "go_sig": go_sig}
     if rules.get("isa_tags_any"):
         probe["isa_tags"] = [rules["isa_tags_any"][0]]
     if rules.get("amd64_signals_any"):
@@ -164,6 +166,19 @@ def _synthesize_probe_for_operator(op_doc: Dict[str, Any]) -> Dict[str, Any]:
     if op_doc.get("family") == "skeleton":
         probe["natural_loop_count"] = 2
         probe["instruction_count"] = 80
+    # Applicability also reads the control-flow and memory profile of a plausible function.
+    contract = op_doc.get("semantic_contract") or {}
+    read_only = contract.get("effects") in ("read-only", "no-memory-writes")
+    probe.update(
+        {
+            "natural_loop_count": 2,
+            "instruction_count": 80,
+            "mem_pattern": "read-only-indexed" if read_only else "read-write-indexed",
+            "memory_widths": [8, 16, 32, 64, 128, 256],
+            "indexed_memory": True,
+            "has_early_exit": True,
+        }
+    )
     return probe
 
 
