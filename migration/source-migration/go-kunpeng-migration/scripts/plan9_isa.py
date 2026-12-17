@@ -99,6 +99,7 @@ class Rule(NamedTuple):
     stack_delta: int
     legacy_vectors: bool
     constant_symbol: str = ""
+    family_index: int = -1
 
 
 def _expand(names):
@@ -158,7 +159,7 @@ def _compile(data):
                    "gpr", "gpr-alias", "x87", "K", *_ARCH["vector_widths"]}
     if any(not group or set(group) - valid_kinds for group in classes.values()):
         raise ValueError("操作数类别包含空集或未知类型")
-    for family in data["families"]:
+    for family_index, family in enumerate(data["families"]):
         form = data["forms"][family["form"]]
         roles = tuple(form["roles"])
         if set(roles) - _ROLES or any(len(row) != len(roles) for row in form["shapes"]):
@@ -243,7 +244,7 @@ def _compile(data):
                         operation, roles, width, out, extension, reads + flags, writes, undefined,
                         form.get("count_register"), minimum, maximum,
                         form.get("first_register"), lane, family.get("predicate"),
-                        "evex" if operation == "dot-product" else "", delta, legacy,
+                        "evex" if operation == "dot-product" else "", delta, legacy, family_index=family_index,
                     )
     if overloads - operations.keys():
         raise ValueError(f"缺少同名基础指令 {sorted(overloads - operations.keys())}")
@@ -392,6 +393,13 @@ ZEROING = frozenset(_TABLE["zeroing"])
 REGISTER_WRITEMASKS = frozenset(_TABLE["register_writemasks"])
 if REGISTER_WRITEMASKS - _OPERATIONS.keys():
     raise ValueError("掩码形态引用了未声明的指令")
+
+
+def instruction_shapes():
+    """只读枚举已编译的固定形态。动态向量和前缀见 VECTOR_LAYOUTS 与 REPEATED。"""
+    for (opcode, shape), rule in _RULES.items():
+        family = _TABLE["families"][rule.family_index]
+        yield opcode, shape, rule, family["form"], tuple(family.get("sizes", ())), bool(family.get("conditional"))
 
 
 def operation_of(op):

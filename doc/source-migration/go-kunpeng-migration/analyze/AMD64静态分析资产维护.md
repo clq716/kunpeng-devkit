@@ -1,6 +1,6 @@
 # Go Plan 9 AMD64 静态分析资产维护
 
-范围限于阶段 4 的静态分析。路径相对 `migration/source-migration/go-kunpeng-migration/`。分析规则用 JSON 描述。原语的 C 实现和识别条件分开维护，用标识和参数契约关联。
+阶段 4 的路径相对 `migration/source-migration/go-kunpeng-migration/`。JSON 识别条件与 C 实现按标识和契约关联。改动前先看[缺口与分层验收](AMD64资产缺口与分层验收.md)。
 
 ## 从缺口定位维护位置
 

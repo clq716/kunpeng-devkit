@@ -223,8 +223,8 @@ def _propagate(seeds, dependents):
     return seeds
 
 
-def _unknown_inputs(by_id, edges):
-    """将指令缺口、条件码、内存状态与条件返回值分开求解。每个状态至多入队一次。"""
+def uncertainty_graph(by_id, edges):
+    """构造不确定性传播图。分析与缺口归因共享同一套条件码、调用和可能别名规则。"""
     calls = {oid: op["call_effect"] for oid, op in by_id.items() if op.get("call_effect")}
     dependents = defaultdict(set)
     missing = {oid for oid, op in by_id.items() if op["gaps"]}
@@ -266,13 +266,18 @@ def _unknown_inputs(by_id, edges):
     if conditional:
         reach = _propagate(conditional, dependents)
         missing.update((oid, "returns") for oid in calls if (oid, "returns") in reach)
+    return missing, dependents
+
+
+def _unknown_inputs(by_id, edges):
+    missing, dependents = uncertainty_graph(by_id, edges)
     _propagate(missing, dependents)
     for oid, op in by_id.items():
         if oid in missing and not op["gaps"]:
             op["gaps"].append("depends-on-unknown-value")
-        if oid in calls and (oid, "returns") in missing:
+        if op.get("call_effect") and (oid, "returns") in missing:
             # 同一个叶在不同调用点的证明独立。不能改写原 CPG 可重放的条件摘要。
-            op["call_effect"] = dict(calls[oid], unknown_inputs=True)
+            op["call_effect"] = dict(op["call_effect"], unknown_inputs=True)
             op["call_effect"].pop("return_definitions", None)
         for flag in op.get("preserved_flags", ()):
             if (oid, flag) in missing:

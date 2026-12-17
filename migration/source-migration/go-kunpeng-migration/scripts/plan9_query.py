@@ -44,6 +44,7 @@ class Rule:
     steps: tuple
     outputs: tuple
     types: tuple
+    source: str = ""
 
 
 def _unique(pairs):
@@ -97,7 +98,7 @@ def _literal(value, typ):
     raise ValueError(f"invalid literal type for {typ}: {value!r}")
 
 
-def _compile(doc, level, schemas):
+def _compile(doc, level, schemas, *, source=""):
     kinds = doc["match"]
     rank = {alias: i for i, alias in enumerate(kinds)}
     needed, joins, checks = defaultdict(set), defaultdict(list), defaultdict(list)
@@ -190,7 +191,7 @@ def _compile(doc, level, schemas):
     kind = doc["emits"]
     if schemas.setdefault(kind, schema) != schema:
         raise ValueError(f"inconsistent output schema or type for {kind}")
-    return Rule(doc["id"], kind, level, tuple(steps), tuple(outputs), tuple(schema.items()))
+    return Rule(doc["id"], kind, level, tuple(steps), tuple(outputs), tuple(schema.items()), source)
 
 
 def load_patterns(root: Path):
@@ -227,7 +228,7 @@ def load_patterns(root: Path):
     for kind in order:
         for path, doc in producers[kind]:
             try:
-                program.append(_compile(doc, levels[kind], schemas))
+                program.append(_compile(doc, levels[kind], schemas, source=path.relative_to(root).as_posix()))
             except ValueError as exc:
                 raise ValueError(f"{path}: {exc}") from exc
     return tuple(program)

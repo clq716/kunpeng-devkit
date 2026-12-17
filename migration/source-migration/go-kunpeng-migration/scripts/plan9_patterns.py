@@ -73,8 +73,8 @@ class _Limit(Exception):
     pass
 
 
-def _invalid_fields(op):
-    for field, typ in FIELDS.items():
+def _invalid_fields(op, schema=FIELDS):
+    for field, typ in schema.items():
         if field not in op:
             continue
         value = op[field]
@@ -135,6 +135,41 @@ class _Matcher:
                     self.rows["memory-access"].append(_Row((pos,), dict(event, event=ident)))
             self.ops.append(op)
         self.provenance = Provenance(self.ops, self.charge)
+
+    def add_inputs(self, schemas, facts):
+        """独立验收仅接收已声明的前置事实，无法绕过类型、证据和预算检查。"""
+        seen = set()
+        for index, fact in enumerate(facts):
+            self.charge()
+            if not isinstance(fact, dict):
+                raise ValueError(f"expected fact object at {index}")
+            ident = fact.get("id", f"input:{index}")
+            kind, ids = fact.get("kind"), fact.get("operations")
+            if (not isinstance(ident, str) or not ident or ident in seen
+                    or not isinstance(kind, str) or kind not in schemas):
+                raise ValueError(f"unknown input kind or duplicate fact: {kind} {ident}")
+            seen.add(ident)
+            if not isinstance(ids, list) or not ids:
+                raise ValueError(f"{ident}: missing operation evidence")
+            self.charge_evidence(len(ids))
+            if (not all(isinstance(oid, str) and oid in self.positions for oid in ids)
+                    or len(set(ids)) != len(ids)):
+                raise ValueError(f"{ident}: invalid operation evidence")
+            positions = tuple(self.positions[oid] for oid in ids)
+            certainty = fact.get("certainty", "observed")
+            if certainty not in ("observed", "unknown"):
+                raise ValueError(f"{ident}: invalid certainty")
+            if certainty == "unknown" or any(self.ops[pos].get("gaps") or
+                                             self.ops[pos]["kind"] in ("opaque", "call") for pos in positions):
+                self.gaps.append({"reason": "unproven-input", "fact": ident, "operations": ids})
+                continue
+            fields, values = schemas[kind], fact.get("bindings")
+            if (not isinstance(values, dict) or values.keys() != fields.keys()
+                    or any(_invalid_fields(values, fields))
+                    or any(values[k] not in ids for k, typ in fields.items() if typ == "event")):
+                raise ValueError(f"{ident}: invalid input bindings for {kind}")
+            # 输入仅贡献本站证据，不能注入其他站点的来源关系。
+            self.rows[kind].append(_Row(positions, values, {"id": ident, "operations": ids}))
 
     def graph(self):
         if self.relations is None:
@@ -319,12 +354,30 @@ class _Matcher:
 
 def match(program, operations, *, budget=250000, function=None, trace=None):
     """仅输出已证事实。可选 trace 收集谓词求证统计及有限的未知样例。"""
+    return _execute(program, operations, budget, function, trace)
+
+
+def match_rule(program, rule_id, operations, *, facts=(), budget=250000, function=None, trace=None):
+    """用固定输入独立执行一条已编译规则。生产匹配入口不接受预置事实。"""
+    rule = next((r for r in program if r.id == rule_id), None)
+    if rule is None:
+        raise ValueError(f"unknown rule: {rule_id}")
+    inputs = {s.kind for s in rule.steps}
+    inputs.update(c[2] for s in rule.steps for c in s.checks if c[0] == "uniform_source")
+    schemas = {r.kind: dict(r.types) for r in program if r.kind in inputs}
+    return _execute((rule,), operations, budget, function, trace, schemas, facts)
+
+
+def _execute(program, operations, budget, function, trace, schemas=None, facts=()):
     if type(budget) is not int or budget < 0:
         raise ValueError("budget must be a non-negative integer")
     matcher = _Matcher(budget, function)
     current = "operations"
     try:
         matcher.add_operations(operations)
+        if schemas is not None:
+            current = "inputs"
+            matcher.add_inputs(schemas, facts)
         for rule in program:
             current = rule.id
             matcher.run(rule)

@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "categories": {
+    "G1": "缺少资产，先验证已有事实和谓词是否够用",
+    "G2": "已有资产缺少合法形态，核实操作数、编码及输入条件",
+    "G3": "缺少上游事实，先定位产生缺口的定义",
+    "G4": "通用求证能力不足，须用独立反例确认再扩展引擎",
+    "G5": "实现契约或绑定条件不满足，保留原计算",
+    "G6": "证据不足，保留未决条件",
+    "G7": "已明确无需覆盖，保留原计算及范围说明"
+  },
+  "rules": [
+    {"source": "gap", "reasons": ["unmodelled-instruction-effects"], "layer": "L1", "category": "G1", "if_declared": "G2", "priority": "P1"},
+    {"source": "gap", "reasons": ["unresolved-operand", "invalid-operation"], "layer": "L1", "category": "G3", "priority": "P0"},
+    {"source": "gap", "reasons": ["depends-on-unknown-value"], "layer": "L1", "category": "G3", "priority": "P0"},
+    {"source": "gap", "reasons": ["missing-or-incomplete-go-frame"], "layer": "L0", "category": "G3", "priority": "P0"},
+    {"source": "gap", "reasons": ["call-effects-require-summary", "unknown-write-origin", "opaque-control-flow", "indirect-target", "pc-relative-target", "no-in-function-successor"], "layer": "L1", "category": "G6", "priority": "P0"},
+    {"source": "gap", "reasons": ["result-requires-nonzero-source", "possible-arithmetic-trap", "dynamic-string-access-range", "non-temporal-store-requires-ordering", "memory-ordering-barrier"], "layer": "L1", "category": "G6", "priority": "P1"},
+    {"source": "gap", "reasons": ["global-write-requires-contract"], "layer": "L4", "category": "G5", "priority": "P1"},
+    {"source": "gap", "reasons": ["budget-exhausted"], "layer": "query", "category": "G6", "priority": "P0"},
+    {"source": "pending", "reasons": ["shared-output", "overlap", "unavailable-input"], "layer": "L4", "category": "G5", "priority": "P1"},
+    {"source": "project", "reasons": ["unsupported", "error"], "layer": "frontend", "category": "G3", "priority": "P0"}
+  ],
+  "fallback": {
+    "gap": {"layer": "review", "category": "G6", "priority": "P1"},
+    "pending": {"layer": "L4", "category": "G6", "priority": "P1"},
+    "diagnostic": {"layer": "frontend", "category": "G3", "priority": "P0"},
+    "project": {"layer": "frontend", "category": "G6", "priority": "P1"},
+    "relation": {"layer": "query", "category": "G6", "priority": "P1"}
+  }
+}
