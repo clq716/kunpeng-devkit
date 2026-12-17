@@ -1,7 +1,13 @@
 """为直接调用确定正常返回时的帧基址和可保留寄存器。调用本身始终保留缺口。"""
 
+from collections import defaultdict, deque
+
 from plan9_gc_safety import simple_address
-from plan9_isa import GPRS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, VECTOR_UNITS
+from plan9_isa import FLAGS, GPRS, LEAF_ALLOWED, LEAF_CLOBBERS, LEAF_REQUIRED, VECTOR_UNITS, unit
+
+# 单个函数反查依赖时允许的节点访问次数。超过即撤回全部返回定义，并显式报告。
+DEPENDENCY_BUDGET = 400_000
+_MEMORY, _UNDEFINED, _CONDITIONAL = 1, 2, 4
 
 
 def frame_bytes(function):
@@ -40,10 +46,34 @@ def matches_target(function, target):
             and bool(declared.get("static")) == bool(target.get("static")))
 
 
+# 只影响值的缺口：公式未知的指令和传播到的使用者保留已证读写范围。
+_VALUE_GAPS = frozenset({"unmodelled-instruction-formula", "depends-on-unknown-value"})
+# 只影响访存顺序的缺口：寄存器和已声明的访存不变，但阻断内存稳定性证明。
+_ORDERING_GAPS = frozenset({"memory-ordering-barrier", "non-temporal-store-requires-ordering"})
+
+
+def _reasons(ins):
+    return {gap.partition(":")[0] for gap in ins.get("gaps", ())}
+
+
+def _structure_unknown(ins):
+    """未登记的原因一律按结构未知处理，新增缺口名不会自动放宽读写范围。"""
+    return bool(_reasons(ins) - _VALUE_GAPS - _ORDERING_GAPS)
+
+
 def unknown_clobber(ins):
-    """仅排序未决的指令仍有内存屏障，不因此覆盖寄存器。"""
-    return bool(ins["gaps"]) and ins["gaps"] not in (
-        ["non-temporal-store-requires-ordering"], ["memory-ordering-barrier"])
+    """寄存器改写范围未知。结构未知才覆盖全部寄存器，公式未知和排序缺口不改写范围外的寄存器。"""
+    return _structure_unknown(ins)
+
+
+def unknown_memory(ins):
+    """内存访问范围未知。结构未知可能访问任意内存，公式未知与排序缺口不产生访存。"""
+    return _structure_unknown(ins)
+
+
+def memory_barrier(ins):
+    """指令自身构成内存屏障：访问未知或排序未决。已声明的访存由调用方另行判断。"""
+    return bool(_reasons(ins) - _VALUE_GAPS)
 
 
 def mark_normal_returns(function, blocks, by_source, reached):
@@ -154,3 +184,163 @@ def return_definitions(function, outgoing):
                 if function["id"] not in origins[r] and r not in LEAF_CLOBBERS
                 and (r in GPRS or r in VECTOR_UNITS)}
     return {"possible": possible, "definite": definite}
+
+
+def _touches_memory(ins):
+    """与 cpg.touches_memory 同一口径：访问范围未知、排序未决或有非预取访存。"""
+    return memory_barrier(ins) or any(access["access"] != "prefetch" for access in ins["memory"])
+
+
+def _result_register(ins):
+    """指令结果所在的值单元。条件结果的标志位另有定义，只有结果寄存器以源非零为前提。"""
+    if ins["roles"] and ins["roles"][-1] in ("write", "read-write") and ins["operands"]:
+        return unit(ins["operands"][-1].get("register") or "")
+    return None
+
+
+def _closure(code, block_of, reaching, control, entry, roots, budget=DEPENDENCY_BUDGET):
+    """从根节点反向汇总依赖，节点是 (指令, 值)。
+
+    节点 (指令, 值) 表示该指令供给或读取这个值：供给时展开到它读到的其他值，读取时追到达定义。
+    部分写与 SSE 窄写的旧值在读集合里，随同上溯；None 表示只看控制条件。
+    访存指令另经 @memory 链追到可能到达它的写入，写入再展开到地址和数据，栈槽中转的依赖因此不丢。
+    每个节点返回 (入口寄存器位集, 入口标志位集, 控制条件位集, 特征位)，特征位含数据读、
+    未定义标志输入和条件结果。预算耗尽返回 None。
+    """
+    bits = {}
+
+    def bit(name):
+        return 1 << bits.setdefault(name, len(bits))
+
+    def local(node):
+        ident, value = node
+        ins = code[ident]
+        conditions = 0
+        for branch in control.get(block_of[ident], ()):
+            conditions |= bit(branch)
+        if value is None:
+            return 0, 0, conditions, 0
+        if value == "@memory":
+            # 内存链上的节点都算读取内存；到达定义里有入口时即依赖调用方的内存。
+            return 0, 0, conditions, _MEMORY
+        inherited = bit(value) if entry in reaching.get(node, ()) else 0
+        registers, flags = (0, inherited) if value in FLAGS else (inherited, 0)
+        marks = _MEMORY if any("read" in access["access"] for access in ins["memory"]) else 0
+        if value in ins.get("undefined_flag_inputs", ()):
+            marks |= _UNDEFINED
+        if ins.get("result_requires_nonzero") and value == _result_register(ins):
+            marks |= _CONDITIONAL
+        return registers, flags, conditions, marks
+
+    def precedents(node):
+        ident, value = node
+        ins = code[ident]
+        for branch in control.get(block_of[ident], ()):
+            for flag in code.get(branch, {}).get("reads", ()):
+                yield branch, flag
+        if value is None:
+            return
+        if value in ins["writes"]:
+            for read in ins["reads"]:
+                if read != value:
+                    yield ident, read
+        if value in ins["reads"]:
+            for definition in reaching.get(node, ()):
+                if definition != entry:
+                    yield definition, value
+        if value == "@memory":
+            # 写入改变内存：它的地址和数据都是后续读取的来源。读取和排序不改变内存，只沿链上溯。
+            if any("write" in access["access"] for access in ins["memory"]):
+                for read in ins["reads"]:
+                    yield ident, read
+        if _touches_memory(ins):
+            for definition in reaching.get((ident, "@memory"), ()):
+                if definition != entry:
+                    yield definition, "@memory"
+
+    # 每个节点向前驱拉取汇总；前驱先入队算出自己的汇总，变化后再通知后继。回边与自引用靠不动点收敛。
+    summary, successors, own = {}, defaultdict(set), {}
+    queue, queued = deque(roots), set(roots)
+    visits = 0
+    while queue:
+        node = queue.popleft()
+        queued.discard(node)
+        visits += 1
+        if visits > budget:
+            return None
+        base = own.get(node)
+        if base is None:
+            base = own[node] = local(node)
+        total = list(base)
+        for parent in precedents(node):
+            successors[parent].add(node)
+            for index, value in enumerate(summary.get(parent, ())):
+                total[index] |= value
+            if parent not in summary and parent not in queued:
+                queued.add(parent)
+                queue.append(parent)
+        if tuple(total) == summary.get(node):
+            continue
+        summary[node] = tuple(total)
+        for follower in successors[node]:
+            if follower not in queued:
+                queued.add(follower)
+                queue.append(follower)
+    return summary, bits
+
+
+def _decode(bits, mask):
+    return sorted(name for name, index in bits.items() if mask >> index & 1)
+
+
+def return_dependencies(function, blocks, order, reaching, control, returns):
+    """按返回寄存器从每个出口反查依赖，并把依赖未定义标志输入或条件结果的返回定义撤回。
+
+    reaching 是本函数的到达定义索引 {(指令, 值): (定义, ...)}，control 是 {块: (分支, ...)}。
+    其余寄存器的依赖写入 returns["dependencies"]；内存写入的地址、数据和控制依赖合并为
+    returns["write_dependencies"]。不展开调用链。
+    """
+    code = {i["id"]: i for b in order for i in blocks[b]["instructions"]}
+    block_of = {i["id"]: b for b in order for i in blocks[b]["instructions"]}
+    definite = returns.get("definite", {})
+    # 返回定义以 (站点, 寄存器) 为根；写点以它读到的地址、数据为根，没有读寄存器时只带控制条件。
+    roots = {(site, register) for register, group in definite.items() for site in group}
+    writers = [ident for ident, ins in code.items() if any("write" in access["access"] for access in ins["memory"])]
+    roots.update((ident, value) for ident in writers for value in code[ident]["reads"])
+    roots.update((ident, None) for ident in writers if not code[ident]["reads"])
+    result = _closure(code, block_of, reaching, control, function["id"], sorted(roots), DEPENDENCY_BUDGET)
+    returns["definite"] = {}
+    if result is None:
+        returns["exhausted"] = True
+        return
+    summary, bits = result
+    dependencies, unproven = {}, []
+    for register, group in sorted(definite.items()):
+        total = [0, 0, 0, 0]
+        for node in group:
+            for index, value in enumerate(summary[node, register]):
+                total[index] |= value
+        registers, flags, conditions, marks = total
+        if marks & (_UNDEFINED | _CONDITIONAL):
+            unproven.append(register)
+            continue
+        dependencies[register] = {
+            "registers": _decode(bits, registers), "flags": _decode(bits, flags),
+            "memory": bool(marks & _MEMORY), "conditions": _decode(bits, conditions),
+        }
+    returns["definite"] = {r: group for r, group in definite.items() if r in dependencies}
+    returns["dependencies"] = dependencies
+    if unproven:
+        returns["unproven"] = unproven
+    if writers:
+        total = [0, 0, 0, 0]
+        for ident in writers:
+            for node in [(ident, value) for value in code[ident]["reads"]] + [(ident, None)]:
+                for index, value in enumerate(summary.get(node, ())):
+                    total[index] |= value
+        registers, flags, conditions, marks = total
+        returns["write_dependencies"] = {
+            "registers": _decode(bits, registers), "flags": _decode(bits, flags),
+            "memory": bool(marks & _MEMORY), "conditions": _decode(bits, conditions),
+            "unresolved": bool(marks & (_UNDEFINED | _CONDITIONAL)),
+        }

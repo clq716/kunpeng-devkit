@@ -34,6 +34,16 @@
 
 例如指针加上内存中的偏移时，目标旧值仍是指针来源。经结构体字段取指针后写入则标记 `origin.indirect`。裸 SP 只有在可追到入口且访问完全落在已知局部帧内时才计入栈内读写。
 
+汇编使用宏时，函数带宏定义和调用索引，展开出的指令引用所属调用。字段和读取规则见[宏来源字段](AMD64宏来源字段.md)。
+
+## Go 参考与入口基线
+
+摘要的 `go_references` 按关系标注阅读角色：`entry-baseline`、`caller-baseline`、`wrapper-baseline`、`alternative-implementation`、`alternate-branch-logic`、`post-call-logic`。续写与互补分支里的函数是调用点前后的逻辑，不是入口的纯 Go 对照。
+
+`pure_go_fallback` 只取入口基线，并要求同包同名实现唯一、基线构建排除汇编文件及其无体声明、实现不转发到其他汇编入口、签名与入口声明兼容。任一条件不满足就留空，原因写在 `fallback_status.reasons`。
+
+只在其他架构或未配置标签下生效的同名实现列在 `other_build_implementations`，并给出所需条件。沿调用链无法唯一回查的位置列在 `reference_gaps`。定位到基线只说明可以构造差分对照，独立性与输出等价仍须实测；Go 代码用于阅读和做测试对照，不是 ARM64 交付物。
+
 ## 扩展行为和算子
 
 扩展规则见 [v2 查询格式](AMD64语义关系与资产.md)和[资产维护](AMD64静态分析资产维护.md)。
@@ -44,18 +54,19 @@
 
 ## 交付文件
 
-`index.json` 记录构建条件、源码和资产摘要、诊断、未生效函数和 `functions[]`。按每项的 `directory` 定位明细。独立命令还写出 `briefs.json` 和 `briefs.md`。
+`index.json` 记录构建条件、源码和资产摘要、诊断、未生效函数和 `functions[]`，`go_source_sha256` 含主构建与基线构建读取过的 Go 文件。按每项的 `directory` 定位明细。独立命令还写出 `briefs.json` 和 `briefs.md`。
 
 | 函数文件 | 内容 |
 |---|---|
-| `summary.json` | 函数 ID、状态、事实数量、已绑定资产、覆盖与缺口 |
-| `function.json` | 签名、帧、控制流、读写来源、出口与整体契约 |
+| `summary.json` | 函数 ID、状态、事实数量、已绑定资产、覆盖与缺口；`lifted` 指向行为视图 |
+| `function.json` | 签名、帧、控制流、读写来源、出口与整体契约；汇编使用宏时带 `macro_templates`、`macro_calls`、`macro_incomplete` |
+| `lifted.txt` | 由下列事实排成的逐语句行为视图，每条语句以操作 ID 开头；读法与省略规则见[函数行为视图](AMD64函数行为视图.md) |
 | `regions.json` | 函数体、循环、基本块、出入口、活跃值和操作集合 |
-| `semantics.jsonl` | 可达操作、输入输出、访存事件及副作用 |
+| `semantics.jsonl` | 可达操作、输入输出、访存事件及副作用；宏展开出的操作带 `macro_id` |
 | `dataflow.jsonl` | 定义使用、控制依赖、循环携带和可能别名边 |
 | `facts.jsonl` | 行为、区域事实、值绑定、操作 ID 和来源事实 ID |
 | `relations.json` | 预算、已消耗工作量、关系求证计数和最多 32 条未决样例 |
-| `matches.json` | 识别结果、实现适用性、引用、绑定、冲突及待核条件 |
+| `matches.json` | 识别结果、实现适用性、引用、绑定、冲突及待核条件；可选原语已核对的站点在 `advisory_sites` |
 | `residuals.json` | 块内未绑定区间、操作 ID、跨界值和访存 |
 | `coverage.json`、`gaps.json` | 按最高层级去重的覆盖、重叠和未确定项 |
 
@@ -63,7 +74,13 @@
 
 `complete` 表示没有记录到分析缺口。只有选中的 `full` 内核才覆盖整函数。局部绑定仍须检查边界、别名和副作用，计划校验与差分要求不变。
 
-`partial` 只表示局部兼容。仅有实际 `bindings` 的原语进入 `bindable`。无绑定的局部候选列入 `manual_candidates`。中间值或标志位另有用途、多个替换争用同一指令时，记录 `pending_bindings`，保留整组计算。
+`partial` 只表示局部兼容。仅有实际 `bindings` 的原语进入 `bindable`。无绑定的局部候选列入 `manual_candidates`，声明 `binding_role: advisory-inline` 的可选原语除外：它只把核对通过的站点列入同一候选的 `advisory_sites`，不占用操作。中间值或标志位另有用途、多个替换争用同一指令时，记录 `pending_bindings`，保留整组计算。
+
+`migration_route` 只说明实施路线：整核、上游 C、短叶、局部原语、骨架或自写，取值里不再有 `go-pure-fallback`。`c_seed_route` 独立选择编写 C 的参考：已选的 `full` 内核、`confidence` 不低于 `medium` 的上游 C、`fallback_status.verdict` 为 `located` 的入口基线（`go-pure-fallback`）。都没有时为 `c2plan9-isa-synthesize`，`c_seed_reason` 写明须据行为证据实现。旧摘要只有 `pure_go_fallback` 而没有 `fallback_status` 时，只保留线索并要求重新提取。续写、互补分支、调用方基线与其他构建下的实现只列为阅读线索。
+
+摘要另有函数级的 `pending_bindings` 与 `advisory_sites`，按资产汇总站点数、操作数与原因，与 `bindable`、`manual_candidates` 分开，逐站点记录仍在 `candidates`。只凭被替换的 x86 指令或通用信号召回、又未证明局部条件的候选是弱提示：不进入 Markdown 默认列表，也不进入 `suggested_routes` 和 `matched_operator`。判为 `incompatible` 的非弱提示单列为 `Key conflicts`，有候选时 `Candidate display` 行给出显示数、召回总数与隐藏原因。完整候选与反证保留在 `briefs.json` 和 `matches.json`，展示不改变选中内核、档位与覆盖。
+
+`brief.py` 生成摘要与 `asset_registry.py match --brief-json` 共用变体规则：完整文档按分组重算角色，冗余档位的两个路线字段都是 `skip-redundant-x86-tier`；单行或缺成员时不新增跳过结论，也不沿用输入里的角色。
 
 16 位表与要求至少 32 位表项的骨架不兼容。可单独绑定已证明的哈希计算，保留表读写。
 

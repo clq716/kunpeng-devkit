@@ -35,6 +35,8 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 from asset_registry import (  # noqa: E402
+    ADVISORY_INLINE,
+    binding_role,
     compare_go_signatures,
     default_assets_dir,
     fn_info_from_brief_row,
@@ -147,6 +149,12 @@ def _sites(row):
 def _bound_sites(item):
     return {site_id for binding in item.get("bindings", [])
             for site_id in binding.get("site_ids", [binding["site_id"]])}
+
+
+def _advisory_sites(item):
+    """可选角色原语在当前资产下核对通过的站点；挂起和未列出的站点都不在其中。"""
+    return {site_id for site in item.get("advisory_sites", [])
+            for site_id in site.get("site_ids", [site["site_id"]])}
 
 
 def _sites_of(row: Dict[str, Any], operation: str) -> List[Dict[str, Any]]:
@@ -723,6 +731,18 @@ class _Validator:
             return
         for region, kind in zip(regions, kinds):
             self.check_region(name, entry, region, kind, sources, rows, functions, report, regions)
+        self.check_site_owners(name, report)
+
+    def check_site_owners(self, name: str, report: Dict[str, Any]) -> None:
+        """一个来源的同一站点只能由一个库区域绑定，两个区域同时占用时不得计为两次复用。"""
+        owners: Dict[Tuple[str, str], List[str]] = {}
+        for verdict in report["regions"]:
+            if verdict["kind"] in LIBRARY_SOURCES and verdict.get("site_id"):
+                owners.setdefault((verdict["source"], verdict["site_id"]), []).append(str(verdict["region"]))
+        for (source, site_id), regions in sorted(owners.items()):
+            if len(regions) > 1:
+                self.fail(name, ",".join(sorted(set(regions))), source, "each source site bound by one library region", site_id,
+                          sorted(set(regions)))
 
     @staticmethod
     def region_kind(region: Dict[str, Any]) -> str:
@@ -856,8 +876,11 @@ class _Validator:
             elif outcome["applicability"] != "partial":
                 self.fail(name, label, source, "operation evidence for the primitive", outcome["unchecked"], evidence[:4])
             _, entry, _, _ = _primitive(self.registry, asset)
-            if (entry or {}).get("analysis_binding") and site["site_id"] not in _bound_sites(candidate or {}):
-                self.fail(name, label, source, "a verified primitive binding at this site", site["site_id"], asset)
+            if (entry or {}).get("analysis_binding"):
+                if binding_role(entry) == ADVISORY_INLINE:
+                    self.check_advisory_site(name, label, source, row, candidate or {}, site, asset)
+                elif site["site_id"] not in _bound_sites(candidate or {}):
+                    self.fail(name, label, source, "a verified primitive binding at this site", site["site_id"], asset)
             self.check_bindings(name, label, source, region, verdict)
             self.check_primitive_isa(name, label, source, asset, features)
             return
@@ -877,6 +900,25 @@ class _Validator:
             lacking = sorted(_target_features(set(guarded)) - features)
             if lacking:
                 self.fail(name, label, source, "march providing the skeleton header features", lacking, guarded)
+
+    def check_advisory_site(
+        self, name: str, label: str, source: str, row: Dict[str, Any], candidate: Dict[str, Any], site: Dict[str, Any], asset: str,
+    ) -> None:
+        """显式选用的可选原语须命中当前资产复算出的提示站点，且不与同一来源的受管绑定重复占用操作。"""
+        if site["site_id"] not in _advisory_sites(candidate):
+            pending = sorted({item["reason"] for item in candidate.get("pending_bindings", []) if item["site_id"] == site["site_id"]})
+            self.fail(name, label, source, "a site listed in this primitive's `advisory_sites`", site["site_id"],
+                      {"asset": asset, "pending": pending})
+            return
+        selected = {oid for hint in candidate["advisory_sites"] if site["site_id"] in hint.get("site_ids", [hint["site_id"]])
+                    for oid in hint["operations"]}
+        for other in row["candidates"]:
+            if other["id"] == asset:
+                continue
+            for binding in other.get("bindings", []):
+                if selected & set(binding["operations"]):
+                    self.fail(name, label, source, "operations of this site not already bound by a managed asset",
+                              sorted(selected & set(binding["operations"])), other["id"])
 
     def check_site_evidence(self, name: str, label: str, source: str, row: Dict[str, Any], region: Dict[str, Any],
                             evidence: List[str], verdict: Dict[str, Any], blocks: Set[str]) -> Optional[Dict[str, Any]]:
@@ -980,6 +1022,9 @@ class _Validator:
             if item["kind"] == "primitive":
                 _, entry, _, _ = _primitive(self.registry, item["id"])
                 if not entry or TIER_FEATURES.get(entry.get("tier"), set()) - features:
+                    continue
+                # 可选角色只提示站点，自写区域不必为它写绕过依据；受管项仍按区域、目标 ISA 和资产 ID 逐个核对。
+                if binding_role(entry) == ADVISORY_INLINE:
                     continue
                 applicable = (_bound_sites(item) if entry.get("analysis_binding") else
                               {s["site_id"] for s in item["sites"] if s["applicability"] == "partial"})

@@ -50,11 +50,8 @@ def _read_cpg(args):
     graph = json.loads(args.cpg.read_text(encoding="utf-8"))
     project = args.project_root
     if project:
-        run.verify_headers(project, graph)
-        for field in ("source_sha256", "go_source_sha256"):
-            paths = {("source", name): project / name for name in graph[field]}
-            if any(".." in path.parts for path in paths.values()) or run.digest_inputs(paths) != graph[field]:
-                raise ValueError(f"{field} changed; extract the CPG again")
+        # 带源码重放先核对构建配置；源码摘要与候选文件集在读取片段前由 brief.build_briefs 统一核对。
+        run.verify_replay_build(graph, run.requested_build(args))
     current = cpg.graph_for_analysis(graph, consume=True)
     if current is None:
         raise ValueError("expected a plan9-cfg cpg.json with typed instructions and graph edges")
@@ -109,6 +106,9 @@ def main():
     parser.add_argument("--tags", default="", help="逗号分隔的项目构建标签")
     parser.add_argument("--amd64-level", type=int, default=1, choices=range(1, 5))
     parser.add_argument("--cgo", action="store_true")
+    parser.add_argument("--baseline-tag", default=run.DEFAULT_BASELINE_TAG,
+                        help="negative build tag selecting the pure-Go baseline build; used to locate the Go "
+                             "implementation of each assembly entry and of its callers (pass '' to disable)")
     parser.set_defaults(arm64=[], module=None, revision=None)
     args = parser.parse_args()
     try:

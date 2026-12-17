@@ -21,12 +21,11 @@ python3 -B "$S/plan9-cfg/brief.py" --cpg "$WORK_DIR/cpg/$TARGET_SLUG/cpg.json" \
 
 先读 `*_briefs.md`，禁止让模型直接分析 amd64 汇编。`safe`、`unsafe`、`overrun` 变体不合并。
 
-- `Go References`、`Caller`、`Dispatch`：Go 续写、互补分支与基线构建里的纯 Go 实现、函数值分发变量，决定哪些状态必须留在 Go 层。
-- 按 `analysis/<slug>/index.json` 的 `directory` 查 `matches.json`。按站点核对 `bindings`，保留 `residuals.json` 的计算。
+- `Go References`、`Caller`、`Dispatch`：续写、互补分支、调用方基线与分发变量按角色列出。`Entry baseline` 为空时括号内是原因；它只是差分对照，不是 ARM64 交付物。
+- 按 `analysis/<slug>/index.json` 的 `directory` 查 `matches.json`，核对 `bindings`，保留 `residuals.json` 的计算。
 - `Key regions`：循环的入口、出口条件、循环携带值与写入点，ABI 返回槽写入与状态写入分开统计。
-- `full` 内核可直接编译。`partial` 只说明局部兼容，`manual_candidates` 和 `insufficient` 须补证。`incompatible` 不得使用。名称、ISA 与指令特征只用于召回。
-- `Call path: no caller in this build context`：先查更高 GOAMD64 档位和其他构建标签下的调用方，不得据此放弃迁移。
-- 查 `gaps.json` 与 `facts.jsonl` 补证。缺口影响的结论不得靠猜测放行。
+- `full` 内核可直接编译，`partial` 只说明局部兼容，`manual_candidates` 和 `insufficient` 须补证，`incompatible` 不得使用。名称、ISA 与指令特征只用于召回。
+- `Migration Route` 与 `C seed` 分别是实施路线和编写 C 的参考；路线、参考、绑定、候选展示、无调用方入口和补证的读法见 [plan9-brief-routes.md](plan9-brief-routes.md)。
 
 ## 2. 实现计划与编译
 

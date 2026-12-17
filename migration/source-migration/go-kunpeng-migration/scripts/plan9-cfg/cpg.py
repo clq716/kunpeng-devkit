@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 from plan9_gc_safety import annotate_gc_pointer_writes
 from plan9_calls import (
     direct_symbol, forwards_call, frame_bytes, leaf_registers, local_transfer, mark_normal_returns,
-    matches_target, return_definitions, unknown_clobber,
+    matches_target, memory_barrier, return_definitions, return_dependencies, unknown_clobber,
 )
 from plan9_isa import FLAGS, VECTOR_UNITS, track_mxcsr
 from plan9_vnni import raw_vnni
@@ -115,8 +115,8 @@ def live_sets(order, succ, uses, defs):
 
 
 def touches_memory(ins):
-    """判断指令是否读写数据内存；预取只取地址不传数据，不计入内存到达定义。"""
-    return bool(ins["gaps"]) or any(m["access"] != "prefetch" for m in ins["memory"])
+    """判断指令是否读写数据内存或构成排序屏障；预取只取地址不传数据，不计入内存到达定义。"""
+    return memory_barrier(ins) or any(m["access"] != "prefetch" for m in ins["memory"])
 
 
 def _flag_inputs(function, code, uses):
@@ -147,8 +147,8 @@ def _flag_inputs(function, code, uses):
 def reaching(function, order, blocks, pred, succ, edges, loops, returns=None):
     """前向工作表迭代计算到达定义与稀疏内存别名边，并返回各循环头的循环携带值集合。"""
     names = sorted({v for b in order for i in blocks[b]["instructions"] for v in i["reads"] + i["writes"]})
-    if any(i["gaps"] for b in order for i in blocks[b]["instructions"]):
-        # 未建模算术、不透明控制流与调用可能读写任意活跃单元，保守展开覆盖全集。
+    if any(unknown_clobber(i) for b in order for i in blocks[b]["instructions"]):
+        # 结构未知的指令和调用可能读写任意活跃单元，保守展开覆盖全集。仅公式未知的指令按已证读写参与。
         for b in order:
             for ins in blocks[b]["instructions"]:
                 if unknown_clobber(ins):
@@ -189,6 +189,8 @@ def reaching(function, order, blocks, pred, succ, edges, loops, returns=None):
                     queued.add(child)
                     pending.append(child)
     flag_uses = defaultdict(list) if function.get("goarch") == "amd64" else None
+    # 函数内的到达定义索引，供逐返回寄存器反查依赖；入口定义用函数 ID 表示。
+    reaching_defs = {}
     # 沿回边传入且定义位于循环体内的值记为循环携带变量；其余继承自入口的为循环不变量。
     owners = {i["id"]: b for b in order for i in blocks[b]["instructions"]}
     carried = {}
@@ -206,7 +208,9 @@ def reaching(function, order, blocks, pred, succ, edges, loops, returns=None):
             if touches_memory(ins):
                 keys = [*keys, "@memory"]
             for k in keys:
-                for d in sorted(state.get(k, ())):
+                defs = sorted(state.get(k, ()))
+                reaching_defs[ins["id"], k] = tuple(defs)
+                for d in defs:
                     if flag_uses is not None and k in FLAGS:
                         flag_uses[d, k].append(ins)
                     edges.append(
@@ -224,10 +228,7 @@ def reaching(function, order, blocks, pred, succ, edges, loops, returns=None):
             _flag_inputs(function, code, flag_uses)
         if returns is not None:
             returns.update(return_definitions(function, outgoing))
-            # 结果或控制流依赖未定义值时，无法保证所有正常出口的返回定义有效。
-            if any(i.get("undefined_flag_inputs") or i.get("result_requires_nonzero") for i in code):
-                returns["definite"].clear()
-    return carried
+    return carried, reaching_defs
 
 
 def control_edges(function, blocks, succ, pred, order, graph):
@@ -401,13 +402,14 @@ def _emit_block_nodes(function, blocks, by_source, reached, nodes, edges):
                 raw_id = part["id"] + "/encoding"
                 nodes.append({
                     "id": raw_id, "kind": "encoding", **_location(function, part),
-                    "column": part["column"],
+                    "column": part.get("column", 0),
                     "op": part["op"], "args": part["args"],
                 })
                 edges.append({"kind": "encoded_by", "from": ins["id"], "to": raw_id})
             nodes.append({
                 "kind": "instruction", "id": ins["id"], **_location(function, ins),
-                "column": ins["column"], "op": ins["op"],
+                "column": ins.get("column", 0), "op": ins["op"],
+                **({"macro_id": ins["macro_id"]} if ins.get("macro_id") else {}),
             })
             edges.append({"kind": "contains", "from": bid, "to": ins["id"]})
             if pos:
@@ -521,9 +523,17 @@ def _prepare_function(function, graph, inactive):
 def _dataflow(function, blocks, order, succ, pred, incoming, by_source, edges, returns):
     reached = set(order)
     loops = natural_loops(succ, pred, function["entry"])
-    carried = reaching(function, order, blocks, pred, succ, edges, loops, returns.get(function["id"]))
+    carried, reaching_defs = reaching(function, order, blocks, pred, succ, edges, loops, returns.get(function["id"]))
     live_in, live_out = liveness(blocks, order, succ)
-    control_edges(function, blocks, succ, pred, reached, edges)
+    control = []
+    control_edges(function, blocks, succ, pred, reached, control)
+    edges.extend(control)
+    if returns.get(function["id"]) is not None:
+        # 结果或控制流依赖未定义值时，只撤回受影响的返回定义；其余寄存器带上各自的输入依赖。
+        dependencies = defaultdict(list)
+        for edge in control:
+            dependencies[edge["to"].rsplit("/", 1)[-1]].append(edge["from"])
+        return_dependencies(function, blocks, order, reaching_defs, dependencies, returns[function["id"]])
     function["regions"].append(
         region(function, blocks, "function", reached, "body", live_in, live_out, incoming, by_source)
     )
@@ -715,11 +725,20 @@ def _call_summaries(linked, returns, edges, functions):
             }
         ins["callee_summary"] = summaries[callee["id"]]
         effect = ins.get("call_effect", {})
-        definite = returns.get(callee["id"], {}).get("definite")
+        record = returns.get(callee["id"], {})
+        definite = record.get("definite")
         if effect.get("callee"):
             effect["memory_accesses"] = ins["callee_summary"]["memory_accesses"]
             if definite:
-                effect.update(return_definitions=definite, inputs=ins["callee_summary"]["inputs"])
+                effect.update(return_definitions=definite, inputs=ins["callee_summary"]["inputs"],
+                              return_dependencies=record["dependencies"])
+            # 被调方内部的未定义标志或条件结果、内存写入的地址/数据/控制依赖，对所有调用点相同。
+            if "unproven" in record:
+                effect["unproven_returns"] = record["unproven"]
+            if "write_dependencies" in record:
+                effect["write_dependencies"] = record["write_dependencies"]
+            if record.get("exhausted"):
+                effect["dependency_budget_exhausted"] = True
 
 
 def graph_for_analysis(graph, *, consume=False):

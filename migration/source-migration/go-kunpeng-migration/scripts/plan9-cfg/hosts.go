@@ -131,6 +131,169 @@ func (o buildOptions) matchAssembly(path, arch string, data []byte) (bool, error
 	return active, err
 }
 
+// matchAssemblyIn 在给定的构建配置下判定汇编文件是否生效，数据与解析器使用同一份源码。
+func (o buildOptions) matchAssemblyIn(ctx build.Context, path string, data []byte) (bool, error) {
+	ctx.OpenFile = func(string) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data)), nil
+	}
+	dir, name := filepath.Split(path)
+	return o.matchFile(ctx, dir, name)
+}
+
+// suffixKind 用文件名后缀规则判断名字是否为构建工具链认识的 GOOS 或 GOARCH 值。
+//
+// matchTag 对 GOOS 与 GOARCH 一视同仁，只把名字换进 GOARCH 再看文件是否生效，会把已知系统名误判成架构。
+// 两段后缀 `x_<name>_<arch>.go` 只在 name 是已知系统名时要求 GOOS 等于 name，据此识别系统名；
+// 单段后缀 `x_<name>.go` 在不匹配的架构下被排除、换成该架构后恢复生效，据此识别架构名。未知名字不受后缀规则影响。
+func (o buildOptions) suffixKind(arch, name string) (isArch, isOS bool) {
+	ctx := o.context(arch)
+	goos := ctx.GOOS
+	ctx.OpenFile = func(string) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("package p\n")), nil
+	}
+	active := func(file, goarch, system string) bool {
+		probe := ctx
+		probe.GOARCH, probe.GOOS = goarch, system
+		matched, err := probe.MatchFile("", file)
+		return err == nil && matched
+	}
+	if system := "x_" + name + "_" + arch + ".go"; !active(system, arch, goos) && active(system, arch, name) {
+		return false, true
+	}
+	single := "x_" + name + ".go"
+	return !active(single, arch, goos) && active(single, name, goos), false
+}
+
+// headerConstraints 汇总文件头构建约束里的正标签和 go1.x 版本标签，并返回约束原文。
+// 同时存在时 `//go:build` 优先，与 go/build 的判定一致；多行 `// +build` 逐行解析后按与关系合并。
+func headerConstraints(tree *ast.File) (map[string]bool, map[string]bool, string) {
+	tags, releases := map[string]bool{}, map[string]bool{}
+	var plus []string
+	for _, group := range tree.Comments {
+		if group.Pos() > tree.Package {
+			break
+		}
+		for _, comment := range group.List {
+			line := strings.TrimSpace(comment.Text)
+			switch {
+			case constraint.IsGoBuild(line):
+				if expr, err := constraint.Parse(line); err == nil {
+					collectTags(expr, false, tags, releases)
+					return tags, releases, strings.TrimSpace(strings.TrimPrefix(line, "//go:build:"))
+				}
+			case constraint.IsPlusBuild(line):
+				if expr, err := constraint.Parse(line); err == nil {
+					collectTags(expr, false, tags, releases)
+					plus = append(plus, line)
+				}
+			}
+		}
+	}
+	return tags, releases, strings.Join(plus, " ")
+}
+
+// collectTags 收集约束表达式里的正标签；negated 为真时跳过被否定的名字，它们不是生效所需的条件。
+func collectTags(expr constraint.Expr, negated bool, tags, releases map[string]bool) {
+	switch e := expr.(type) {
+	case *constraint.TagExpr:
+		if !negated {
+			if strings.HasPrefix(e.Tag, "go1.") {
+				releases[e.Tag] = true
+			} else {
+				tags[e.Tag] = true
+			}
+		}
+	case *constraint.NotExpr:
+		collectTags(e.X, true, tags, releases)
+	case *constraint.AndExpr:
+		collectTags(e.X, negated, tags, releases)
+		collectTags(e.Y, negated, tags, releases)
+	case *constraint.OrExpr:
+		collectTags(e.X, negated, tags, releases)
+		collectTags(e.Y, negated, tags, releases)
+	}
+}
+
+// buildConditions 列出让一个当前不生效的文件变为生效的单项构建条件：切换 GOARCH、增加一个构建标签、
+// 启用 cgo 或提高 Go 版本。只描述条件供回查，不替调用方打开任何标签。
+func (o buildOptions) buildConditions(arch, dir, name string, tree *ast.File) []string {
+	tags, releases, text := headerConstraints(tree)
+	ctx := o.context(arch)
+	matches := func(change func(*build.Context)) bool {
+		probe := ctx
+		change(&probe)
+		active, err := o.matchFile(probe, dir, name)
+		return err == nil && active
+	}
+	var conditions []string
+	// 架构候选：迁移目标 arm64 排最前，其后是文件名后缀和约束里按字母序出现的架构名。
+	archs := []string{"arm64"}
+	if stem := strings.TrimSuffix(name, ".go"); strings.Contains(stem, "_") {
+		archs = append(archs, stem[strings.LastIndex(stem, "_")+1:])
+	}
+	seenArch := map[string]bool{}
+	for _, candidate := range append(archs, slices.Sorted(maps.Keys(tags))...) {
+		if seenArch[candidate] {
+			continue
+		}
+		seenArch[candidate] = true
+		// arm64 是迁移目标，总是试探；其余名字只在它是已知架构时才按 GOARCH 试探。
+		if isArch, _ := o.suffixKind(arch, candidate); candidate != "arm64" && !isArch {
+			continue
+		}
+		if matches(func(c *build.Context) { c.GOARCH = candidate }) {
+			conditions = append(conditions, "GOARCH="+candidate)
+		}
+	}
+	for _, tag := range slices.Sorted(maps.Keys(tags)) {
+		// 编译器标签与工具链实验标签不由 -tags 设置；系统名换 GOOS 才生效。各按自己的开关试探并标注。
+		isArch, isOS := o.suffixKind(arch, tag)
+		switch {
+		case isArch:
+		case isOS:
+			if matches(func(c *build.Context) { c.GOOS = tag }) {
+				conditions = append(conditions, "GOOS="+tag)
+			}
+		case tag == "cgo":
+			if matches(func(c *build.Context) { c.CgoEnabled = true }) {
+				conditions = append(conditions, "cgo enabled")
+			}
+		case tag == "gc" || tag == "gccgo":
+			if matches(func(c *build.Context) { c.Compiler = tag }) {
+				conditions = append(conditions, "compiler "+tag)
+			}
+		case strings.HasPrefix(tag, "goexperiment."):
+			if matches(func(c *build.Context) { c.ToolTags = append(slices.Clone(c.ToolTags), tag) }) {
+				conditions = append(conditions, "experiment "+tag)
+			}
+		default:
+			if matches(func(c *build.Context) { c.BuildTags = append(slices.Clone(c.BuildTags), tag) }) {
+				conditions = append(conditions, "tags "+tag)
+			}
+		}
+	}
+	for _, release := range slices.Sorted(maps.Keys(releases)) {
+		var all []string
+		for minor := 1; ; minor++ {
+			all = append(all, fmt.Sprintf("go1.%d", minor))
+			if all[len(all)-1] == release {
+				break
+			}
+		}
+		if matches(func(c *build.Context) { c.ReleaseTags = append(slices.Clone(c.ReleaseTags), all...) }) {
+			conditions = append(conditions, release+" or later")
+		}
+	}
+	if len(conditions) == 0 {
+		if text != "" {
+			conditions = append(conditions, "requires "+text)
+		} else {
+			conditions = append(conditions, "excluded by file name")
+		}
+	}
+	return conditions
+}
+
 // baselineContext 在主构建配置上追加基线标签，用来找出同一宿主函数在纯 Go 基线构建下的实现。
 func (o buildOptions) baselineContext(arch string) build.Context {
 	ctx := o.context(arch)
@@ -179,6 +342,17 @@ type goCallee struct {
 	Line int    `json:"line"`
 	// Plain 表示按名字直接调用的函数；方法或跨包调用解析不到接收者类型，不能当作函数参考。
 	Plain bool `json:"plain"`
+}
+
+// goPlainCall 是对包级名字的直接调用。该名字是同包函数、汇编入口还是函数值分发变量，
+// 要等全部声明收齐后才能判定。
+type goPlainCall struct {
+	Target string `json:"target"`
+	Line   int    `json:"line"`
+	Column int    `json:"column"`
+	// Variable 是包含该调用的闭包被赋给的包级变量名，空串表示不在闭包里。
+	Variable string    `json:"variable,omitempty"`
+	Guards   []goGuard `json:"lexical_guards,omitempty"`
 }
 
 // goDispatch 是经包级函数变量发起的调用，Targets 列出该变量可能持有的汇编入口。
@@ -230,6 +404,10 @@ type goReference struct {
 	Via       []string `json:"via"`
 	// Sites 记录每条关系是在哪里发现的：调用点或赋值点所在的文件与行号。
 	Sites []goReferenceSite `json:"sites"`
+	// Conditions 列出参考生效所需的构建条件，只出现在两种构建下都不生效的互补实现上。
+	Conditions []string `json:"conditions,omitempty"`
+	// Chain 是从汇编入口到参考所在函数的唯一调用链，由外向内排列；参考不在调用链上时为空。
+	Chain []goChainHop `json:"chain,omitempty"`
 }
 
 // goReferenceSite 是一条参考关系的发现位置。
@@ -239,6 +417,55 @@ type goReferenceSite struct {
 	File     string `json:"file"`
 	Line     int    `json:"line"`
 }
+
+// goChainHop 是调用链上的一跳：From 在 File:Line 调用 To，Guards 是调用点的词法守卫。
+type goChainHop struct {
+	From   string    `json:"from"`
+	To     string    `json:"to"`
+	Kind   string    `json:"kind"`
+	File   string    `json:"file"`
+	Line   int       `json:"line"`
+	Guards []goGuard `json:"lexical_guards,omitempty"`
+}
+
+// goReferenceGap 说明沿调用链回查时无法继续唯一解析的位置。
+type goReferenceGap struct {
+	Reason   string `json:"reason"`
+	Function string `json:"function"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+}
+
+// goPackageSource 是包目录内一个非测试 Go 文件在主构建与基线构建下的归属。
+type goPackageSource struct {
+	// Role 为 main、baseline 或 excluded：主构建生效、仅基线构建生效、两种构建都不生效。
+	Role   string `json:"role"`
+	SHA256 string `json:"sha256,omitempty"`
+}
+
+// goPackage 记录一个含生效汇编的包目录内的 Go 文件集，供带源码重放核对构建配置与候选文件集。
+type goPackage struct {
+	Directory string                     `json:"directory"`
+	Arch      string                     `json:"goarch"`
+	Sources   map[string]goPackageSource `json:"sources"`
+}
+
+// 汇编声明的 baseline_state 取值。
+const (
+	baselineLocated     = "located"
+	baselineAbsent      = "absent"
+	baselineAmbiguous   = "ambiguous"
+	baselineEntryActive = "entry-active-in-baseline"
+	baselineForwardsAsm = "forwards-to-assembly"
+	baselineDisabled    = "disabled"
+	roleMain            = "main"
+	roleBaseline        = "baseline"
+	roleExcluded        = "excluded"
+	relationWrapperBase = "wrapper-baseline-counterpart"
+	relationOtherBuild  = "other-build-implementation"
+	hopFunctionValue    = "function-value"
+)
+
 type goLocation struct {
 	File    string `json:"file"`
 	Line    int    `json:"line"`
@@ -291,6 +518,17 @@ type goHost struct {
 	DispatchVariables []string `json:"dispatch_variables,omitempty"`
 	// Baseline 指向调用汇编的宿主函数在纯 Go 基线构建下的同名实现。
 	Baseline *goLocation `json:"baseline_counterpart,omitempty"`
+	// BaselineState 只出现在汇编声明上，说明同名基线实现能否充当入口基线：located（唯一实现且基线构建
+	// 排除该入口）、absent、ambiguous、entry-active-in-baseline、forwards-to-assembly 或 disabled。
+	BaselineState string `json:"baseline_state,omitempty"`
+	// OtherBuildImplementations 列出同包内只在其他架构或未配置标签下生效的同名 Go 实现，仅供回查。
+	OtherBuildImplementations []goReference `json:"other_build_implementations,omitempty"`
+	// ReferenceGaps 列出沿调用链回查时无法继续唯一解析的位置。
+	ReferenceGaps []goReferenceGap `json:"reference_gaps,omitempty"`
+	// PlainCalls 记录对包级名字的调用，供调用链回查；名字指向谁要等全部声明收齐后才能判定。
+	PlainCalls []goPlainCall `json:"-"`
+	// node 是该宿主对应的函数声明，供调用链回查函数体内的值使用。
+	node *ast.FuncDecl
 }
 type hostFacts struct {
 	Functions   []goHost          `json:"functions"`
@@ -299,6 +537,8 @@ type hostFacts struct {
 	Inactive    []string          `json:"inactive_assembly,omitempty"`
 	// PackageValueUses 记录包级变量初始化时把汇编函数当值使用的位置，这类入口的调用路径无法静态确定。
 	PackageValueUses []goValueUse `json:"package_function_value_uses,omitempty"`
+	// Packages 记录每个含生效汇编的包目录在主构建与基线构建下的 Go 文件集，供重放核对候选文件集。
+	Packages []goPackage `json:"packages,omitempty"`
 }
 
 type hostScope struct{ dir, arch string }
@@ -312,6 +552,15 @@ type parsedGoFile struct {
 type baselineFunc struct {
 	location  goLocation
 	signature string
+	// assembly 列出函数体直接调用或当值使用的汇编入口名；非空说明该实现转发到汇编。
+	assembly []string
+}
+
+// otherBuildFunc 是两种构建下都不生效的文件里的 Go 实现，仅供回查。
+type otherBuildFunc struct {
+	location   goLocation
+	signature  string
+	conditions []string
 }
 
 type packageSource struct {
@@ -324,6 +573,14 @@ type packageSource struct {
 	activeInBaseline map[string]bool
 	// initializers 记录包级变量初始化时直接指向的汇编入口。
 	initializers map[string][]initializerRef
+	// otherBuild 按包与 `接收者|函数名` 索引两种构建下都不生效的同名实现。
+	otherBuild map[string]map[string][]otherBuildFunc
+	// pkg 记录目录内全部非测试 Go 文件的归属与摘要。
+	pkg goPackage
+	// baselineCtx 是追加基线标签后的构建配置；asmExcluded 记录各汇编入口文件在基线构建下是否不生效。
+	baselineCtx build.Context
+	options     buildOptions
+	asmExcluded map[string]bool
 }
 
 // initializerRef 是以汇编函数作为初值的包级变量。
@@ -521,14 +778,20 @@ type callWalker struct {
 	indirect     []goIndirect
 	candidates   []goDispatch
 	assigns      []goAssign
+	plain        []goPlainCall
 }
 
 func newCallWalker(set *token.FileSet, file string, targets map[string][]string, spans [][2]token.Pos) *callWalker {
 	return &callWalker{set: set, file: file, targets: targets, spans: spans, aliases: map[string]string{}}
 }
 
+// packageLevel 判断标识符是否指向包级名字：局部变量、参数等在文件内已解析到声明对象的不算。
+func packageLevel(ident *ast.Ident) bool {
+	return ident.Obj == nil || ident.Obj.Kind == ast.Fun
+}
+
 func (w *callWalker) isAsmFunction(ident *ast.Ident) bool {
-	return len(w.targets[ident.Name]) == 1 && (ident.Obj == nil || ident.Obj.Kind == ast.Fun)
+	return len(w.targets[ident.Name]) == 1 && packageLevel(ident)
 }
 
 // use 记录汇编函数被当作值（而非直接调用）使用的位置。
@@ -587,7 +850,8 @@ func (w *callWalker) functionsIn(root ast.Node) []goCallee {
 		switch node := n.(type) {
 		case *ast.CallExpr:
 			if ident, ok := node.Fun.(*ast.Ident); ok {
-				add(goCallee{Name: ident.Name, Line: w.set.Position(node.Pos()).Line, Plain: true})
+				// 局部变量或参数遮蔽了同名包级函数时，调用不指向那个函数。
+				add(goCallee{Name: ident.Name, Line: w.set.Position(node.Pos()).Line, Plain: packageLevel(ident)})
 			} else {
 				add(goCallee{Name: calleeName(node.Fun), Line: w.set.Position(node.Pos()).Line})
 			}
@@ -645,6 +909,13 @@ func (w *callWalker) call(expr *ast.CallExpr, guards []guardLevel, tail [][]ast.
 		} else if alias, ok := w.aliases[fun.Name]; ok {
 			target, kind = alias, "aliased"
 		} else {
+			if packageLevel(fun) {
+				plain := goPlainCall{Target: fun.Name, Line: p.Line, Column: p.Column, Variable: w.closureVar}
+				for _, level := range guards {
+					plain.Guards = append(plain.Guards, level.guard)
+				}
+				w.plain = append(w.plain, plain)
+			}
 			// 经包级名字发起的调用可能是函数值分发：先记下完整上下文，能否到达汇编入口要等全部赋值收齐后才能判定。
 			if isPackageVar(w.spans, fun) {
 				candidate := goDispatch{Variable: fun.Name, Callee: fun.Name, Line: p.Line, Column: p.Column}
@@ -861,15 +1132,37 @@ func (w *callWalker) simple(s ast.Stmt, guards []guardLevel, tail [][]ast.Stmt) 
 	}
 }
 
-// hostCalls 遍历 Go 函数体，返回汇编调用、函数值使用、包级变量函数值赋值、可能的函数值分发调用，
-// 以及仅在汇编函数被当值使用时才保留的间接调用。
-func hostCalls(w *callWalker, body *ast.BlockStmt) ([]goCall, []goValueUse, []goAssign, []goDispatch, []goIndirect) {
+// hostCalls 遍历 Go 函数体，返回汇编调用、函数值使用、包级变量函数值赋值、可能的函数值分发调用、
+// 对包级名字的调用，以及仅在汇编函数被当值使用时才保留的间接调用。
+func hostCalls(w *callWalker, body *ast.BlockStmt) ([]goCall, []goValueUse, []goAssign, []goDispatch, []goPlainCall, []goIndirect) {
 	w.block(body.List, nil, nil)
 	slices.SortStableFunc(w.calls, func(a, b goCall) int { return a.Line - b.Line })
+	slices.SortStableFunc(w.plain, func(a, b goPlainCall) int { return a.Line - b.Line })
 	if len(w.uses) == 0 {
-		return w.calls, w.uses, w.assigns, w.candidates, nil
+		return w.calls, w.uses, w.assigns, w.candidates, w.plain, nil
 	}
-	return w.calls, w.uses, w.assigns, w.candidates, w.indirect
+	return w.calls, w.uses, w.assigns, w.candidates, w.plain, w.indirect
+}
+
+// assemblyNames 返回函数体直接调用、建立别名或当值使用的汇编入口名，用于判断一个 Go 实现是否转发到汇编。
+func assemblyNames(w *callWalker) []string {
+	byID := map[string]string{}
+	for name, ids := range w.targets {
+		for _, id := range ids {
+			byID[id] = name
+		}
+	}
+	var names []string
+	for _, call := range w.calls {
+		names = append(names, byID[call.Target])
+	}
+	for _, use := range w.uses {
+		names = append(names, byID[use.Target])
+	}
+	for _, assign := range w.assigns {
+		names = append(names, byID[assign.Value])
+	}
+	return sortedUnique(slices.DeleteFunc(names, func(name string) bool { return name == "" }))
 }
 
 // localLayoutImporter 仅解析 `unsafe` 的轻量导入器，在不加载外部依赖导出数据的前提下推导本地结构体布局。
@@ -1083,15 +1376,44 @@ func receiverText(set *token.FileSet, f *ast.FuncDecl) string {
 	return goText(set, f.Recv.List[0].Type)
 }
 
-// baselineAssignments 收集基线构建文件里各函数对包级变量的函数值赋值。
-func baselineAssignments(set *token.FileSet, name string, f *ast.FuncDecl, spans [][2]token.Pos) []goAssign {
-	w := newCallWalker(set, name, nil, spans)
+// baselineFunc 描述基线构建文件里的一个有体函数：位置、签名、对包级变量的函数值赋值，
+// 以及函数体直接调用或当值使用的汇编入口名。
+func baselineFuncs(set *token.FileSet, name string, f *ast.FuncDecl, asmTargets map[string][]string, spans [][2]token.Pos) (baselineFunc, []goAssign) {
+	w := newCallWalker(set, name, asmTargets, spans)
 	w.block(f.Body.List, nil, nil)
-	return w.assigns
+	return baselineFunc{
+		location:  goLocation{File: name, Line: set.Position(f.Pos()).Line, EndLine: set.Position(f.End()).Line},
+		signature: goText(set, f.Type),
+		assembly:  assemblyNames(w),
+	}, w.assigns
+}
+
+// baselineExcludedFiles 判断各生效汇编入口文件在基线构建下是否不生效；读取或判定失败时不认为已排除。
+func baselineExcludedFiles(root string, k hostScope, out *result, ids []string) map[string]bool {
+	wanted := map[string]bool{}
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	excluded, decided := map[string]bool{}, map[string]bool{}
+	baseline := out.Build.baselineContext(k.arch)
+	for _, f := range out.Functions {
+		if f.inactive || !wanted[f.ID] {
+			continue
+		}
+		// 构建约束属于文件：每个汇编文件只判定一次，结果赋给该文件里的全部入口。
+		if _, done := decided[f.File]; !done {
+			path := filepath.Join(root, filepath.FromSlash(f.File))
+			data, err := readSelected(path)
+			active, matchErr := out.Build.matchAssemblyIn(baseline, path, data)
+			decided[f.File] = err == nil && matchErr == nil && !active
+		}
+		excluded[f.ID] = decided[f.File]
+	}
+	return excluded
 }
 
 // parsePackageFiles 扫描并解析单个生效包目录内的非测试 Go 源码，返回文件 AST、无体汇编声明表、
-// 基线构建下的 Go 实现及其对包级变量的函数值赋值。
+// 基线构建下的 Go 实现及其对包级变量的函数值赋值、两种构建下都不生效的同名实现，以及目录内文件集。
 func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[string][]string, h *hostFacts, addGap func(string, error)) packageSource {
 	source := packageSource{
 		declared:         map[string]map[string][]string{},
@@ -1099,16 +1421,19 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 		baselineAssigns:  map[string]map[string][]goAssign{},
 		initializers:     map[string][]initializerRef{},
 		activeInBaseline: map[string]bool{},
+		otherBuild:       map[string]map[string][]otherBuildFunc{},
+		pkg:              goPackage{Directory: displayPath(root, k.dir), Arch: k.arch, Sources: map[string]goPackageSource{}},
+		options:          out.Build,
 	}
+	source.baselineCtx = out.Build.baselineContext(k.arch)
 	entry, err := os.ReadDir(k.dir)
 	if err != nil {
 		addGap(displayPath(root, k.dir), err)
 		return source
 	}
 	ctx := out.Build.context(k.arch)
-	baseline := out.Build.baselineContext(k.arch)
 	set := token.NewFileSet()
-	var generatedInputBytes int64
+	var generatedInputBytes, excludedInputBytes int64
 	// 仅把 Go 调用绑定到当前构建配置下真实存在的无体汇编声明。
 	for _, e := range entry {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
@@ -1116,6 +1441,8 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 		}
 		path := filepath.Join(k.dir, e.Name())
 		name := displayPath(root, path)
+		// 目录内每个非测试 Go 文件都先登记，重放时据此核对候选文件集；读取成功的再补内容摘要。
+		source.pkg.Sources[e.Name()] = goPackageSource{Role: roleExcluded}
 		if !e.Type().IsRegular() {
 			addGap(name, fmt.Errorf("symlink or nonregular file in package Go sources"))
 			continue
@@ -1125,38 +1452,62 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 			addGap(name, err)
 			continue
 		}
-		isBaseline := false
+		role, isBaseline := roleMain, false
 		if !active {
-			// 主构建不生效的文件只在基线标签下生效时才解析，用于定位纯 Go 基线实现。
-			if asmTargets == nil || out.Build.BaselineTag == "" {
+			if asmTargets == nil {
 				continue
 			}
-			if isBaseline, err = out.Build.matchFile(baseline, k.dir, e.Name()); err != nil || !isBaseline {
-				continue
+			role = roleExcluded
+			if out.Build.BaselineTag != "" {
+				// 主构建不生效的文件只在基线标签下生效时才参与定位纯 Go 基线实现。
+				if isBaseline, err = out.Build.matchFile(source.baselineCtx, k.dir, e.Name()); err != nil || !isBaseline {
+					isBaseline = false
+				} else {
+					role = roleBaseline
+				}
 			}
 		}
-		// 推导生成头仅需当前包的声明，限制增量解析工作，不加载外部包或基线源码。
-		if asmTargets == nil {
-			meta, err := e.Info()
-			if err != nil {
-				addGap(name, err)
+		source.pkg.Sources[e.Name()] = goPackageSource{Role: role}
+		meta, err := e.Info()
+		if err != nil {
+			addGap(name, err)
+			if asmTargets == nil {
 				return source
 			}
+			continue
+		}
+		switch {
+		case asmTargets == nil:
+			// 推导生成头仅需当前包的声明，限制增量解析工作，不加载外部包或基线源码。
 			if len(source.files) >= 2048 || meta.Size() > (32<<20)-generatedInputBytes {
 				addGap(name, fmt.Errorf("go_asm.h package source budget exceeded"))
 				return source
 			}
 			generatedInputBytes += meta.Size()
+		case role == roleExcluded:
+			// 两种构建都不生效的文件只用于列出互补实现，超出预算时跳过而不产生诊断。
+			if meta.Size() > (32<<20)-excludedInputBytes {
+				continue
+			}
+			excludedInputBytes += meta.Size()
 		}
 		data, err := readSelected(path)
 		if err != nil {
-			addGap(name, err)
+			if role != roleExcluded {
+				addGap(name, err)
+			}
 			continue
 		}
 		sum := fmt.Sprintf("%x", sha256.Sum256(data))
-		tree, err := parser.ParseFile(set, name, data, 0)
+		var mode parser.Mode
+		if role == roleExcluded {
+			mode |= parser.ParseComments
+		}
+		tree, err := parser.ParseFile(set, name, data, mode)
 		if err != nil {
-			addGap(name, err)
+			if role != roleExcluded {
+				addGap(name, err)
+			}
 			continue
 		}
 		if !ctx.CgoEnabled && slices.ContainsFunc(tree.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == "\"C\"" }) {
@@ -1167,6 +1518,35 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 			spans = statementSpans(tree)
 		}
 		pkg := tree.Name.Name
+		if role == roleExcluded {
+			source.pkg.Sources[e.Name()] = goPackageSource{Role: role, SHA256: sum}
+			if source.otherBuild[pkg] == nil {
+				source.otherBuild[pkg] = map[string][]otherBuildFunc{}
+			}
+			var conditions []string
+			for _, decl := range tree.Decls {
+				f, ok := decl.(*ast.FuncDecl)
+				if !ok || f.Body == nil || f.Recv != nil {
+					continue
+				}
+				if conditions == nil {
+					conditions = out.Build.buildConditions(k.arch, k.dir, e.Name(), tree)
+				}
+				source.otherBuild[pkg]["|"+f.Name.Name] = append(source.otherBuild[pkg]["|"+f.Name.Name], otherBuildFunc{
+					location:   goLocation{File: name, Line: set.Position(f.Pos()).Line, EndLine: set.Position(f.End()).Line},
+					signature:  goText(set, f.Type),
+					conditions: conditions,
+				})
+			}
+			continue
+		}
+		if old, exists := h.Files[name]; exists && old != sum {
+			addGap(name, fmt.Errorf("Go source changed between architecture selections"))
+			continue
+		}
+		// 主构建与基线构建实际读取的文件都进入摘要，重放时才能发现基线源码的变化。
+		h.Files[name] = sum
+		source.pkg.Sources[e.Name()] = goPackageSource{Role: role, SHA256: sum}
 		if isBaseline {
 			if source.baseline[pkg] == nil {
 				source.baseline[pkg], source.baselineAssigns[pkg] = map[string][]baselineFunc{}, map[string][]goAssign{}
@@ -1177,26 +1557,19 @@ func parsePackageFiles(root string, k hostScope, out *result, asmTargets map[str
 					continue
 				}
 				key := receiverText(set, f) + "|" + f.Name.Name
-				source.baseline[pkg][key] = append(source.baseline[pkg][key], baselineFunc{
-					location:  goLocation{File: name, Line: set.Position(f.Pos()).Line, EndLine: set.Position(f.End()).Line},
-					signature: goText(set, f.Type),
-				})
-				for _, assign := range baselineAssignments(set, name, f, spans) {
+				found, assigns := baselineFuncs(set, name, f, asmTargets, spans)
+				source.baseline[pkg][key] = append(source.baseline[pkg][key], found)
+				for _, assign := range assigns {
 					source.baselineAssigns[pkg][assign.Variable] = append(source.baselineAssigns[pkg][assign.Variable], assign)
 				}
 			}
 			continue
 		}
-		if old, exists := h.Files[name]; exists && old != sum {
-			addGap(name, fmt.Errorf("Go source changed between architecture selections"))
-			continue
-		}
-		h.Files[name] = sum
 		source.files = append(source.files, parsedGoFile{name, tree})
 		if asmTargets == nil {
 			continue
 		}
-		if stillBaseline, err := out.Build.matchFile(baseline, k.dir, e.Name()); err == nil {
+		if stillBaseline, err := out.Build.matchFile(source.baselineCtx, k.dir, e.Name()); err == nil {
 			source.activeInBaseline[name] = stillBaseline
 		}
 		if source.declared[pkg] == nil {
@@ -1257,12 +1630,12 @@ func extractFileHosts(k hostScope, source packageSource, h *hostFacts) {
 			asts = append(asts, p.ast)
 		}
 		_, _ = config.Check(pkg, set, asts, info)
-		analyzePackage(pkg, k.arch, set, sizes, pkgFiles[pkg], info, source, h)
+		analyzePackage(pkg, k.arch, k.dir, set, sizes, pkgFiles[pkg], info, source, h)
 	}
 }
 
 // analyzePackage 处理单个 Go 包：建立宿主记录，解析函数值分发，并为汇编声明汇总可达的 Go 参考。
-func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, files []parsedGoFile, info *types.Info, source packageSource, h *hostFacts) {
+func analyzePackage(pkg, arch, dir string, set *token.FileSet, sizes types.Sizes, files []parsedGoFile, info *types.Info, source packageSource, h *hostFacts) {
 	targets := map[string][]string{}
 	for name, ids := range source.declared[pkg] {
 		if len(ids) == 1 {
@@ -1273,6 +1646,8 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 	// implementations 索引主构建下有函数体的 Go 实现，按 `接收者|函数名` 区分同名的方法与函数；
 	// 同名冲突时不作为参考，避免把无关函数当作语义参考。
 	implementations := map[string][]goReference{}
+	// implItems 记录各键的宿主位置，键唯一时才能沿调用边继续回查。
+	implItems := map[string][]int{}
 	// assignedValues 记录包级函数变量被赋过的函数值（函数名或闭包占位）。
 	assignedValues := map[string]map[string]bool{}
 	candidates := map[string][]goDispatch{}
@@ -1299,7 +1674,8 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 				Name: f.Name.Name, Package: pkg, File: p.file, Arch: arch, Line: line,
 				EndLine:   set.Position(f.End()).Line,
 				Signature: goText(set, f.Type), Imports: imports,
-				ID: fmt.Sprintf("go:%s:%s:%d:%d", arch, p.file, line, set.Position(f.Pos()).Column),
+				ID:   fmt.Sprintf("go:%s:%s:%d:%d", arch, p.file, line, set.Position(f.Pos()).Column),
+				node: f,
 			}
 			if f.Recv != nil {
 				item.Receiver = receiverText(set, f)
@@ -1310,6 +1686,10 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 				// 同名函数在基线构建下的实现是这个汇编入口的纯 Go 参考。
 				if found := source.baseline[pkg][key]; f.Recv == nil && len(found) == 1 {
 					item.Baseline = &found[0].location
+				}
+				if f.Recv == nil && len(item.Assembly) == 1 {
+					item.BaselineState = baselineState(source, pkg, key, item.Assembly[0], filepath.Base(item.File), dir)
+					item.OtherBuildImplementations = otherBuildReferences(source, pkg, key)
 				}
 				if fn, ok := info.Defs[f.Name].(*types.Func); ok && f.Recv == nil {
 					if sig, ok := fn.Type().(*types.Signature); ok {
@@ -1322,7 +1702,7 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 			} else {
 				item.Role = "implementation"
 				var ownAssigns []goAssign
-				item.Calls, item.ValueUses, ownAssigns, candidates[item.ID], item.Unresolved = hostCalls(newCallWalker(set, p.file, targets, spans), f.Body)
+				item.Calls, item.ValueUses, ownAssigns, candidates[item.ID], item.PlainCalls, item.Unresolved = hostCalls(newCallWalker(set, p.file, targets, spans), f.Body)
 				for _, assign := range ownAssigns {
 					if assignedValues[assign.Variable] == nil {
 						assignedValues[assign.Variable] = map[string]bool{}
@@ -1336,6 +1716,7 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 					Function: item.Name, Receiver: item.Receiver, File: item.File, Line: item.Line,
 					EndLine: item.EndLine, Signature: item.Signature,
 				})
+				implItems[key] = append(implItems[key], len(items))
 			}
 			items = append(items, item)
 		}
@@ -1381,37 +1762,47 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 			}
 		}
 	}
-	// 为每个汇编声明汇总可达的 Go 参考：互补分支与续写路径里的 Go 实现、同一分发变量的其他取值，以及调用方在基线构建下的实现。
-	declarations := map[string]*goHost{}
+	// 为每个汇编声明汇总可达的 Go 参考：互补分支与续写路径里的 Go 实现、沿调用链回查到的调用方基线、
+	// 同一分发变量的其他取值，以及入口自己在基线构建下的实现。
+	declarations := map[string]int{}
 	for i := range items {
 		if items[i].Role == "declaration" && len(items[i].Assembly) == 1 {
-			declarations[items[i].Assembly[0]] = &items[i]
+			declarations[items[i].Assembly[0]] = i
 		}
 	}
-	addReference := func(target string, reference goReference, relation, via string, site goReferenceSite) {
+	addReference := func(target string, reference goReference, relation, via string, site goReferenceSite, chain []goChainHop) {
 		host, ok := declarations[target]
 		if !ok {
 			return
 		}
-		for i := range host.References {
-			same := host.References[i].File == reference.File && host.References[i].Line == reference.Line && host.References[i].Function == reference.Function
+		references := items[host].References
+		for i := range references {
+			same := references[i].File == reference.File && references[i].Line == reference.Line &&
+				references[i].Function == reference.Function && references[i].Receiver == reference.Receiver
 			if !same {
 				continue
 			}
-			if !slices.Contains(host.References[i].Relation, relation) {
-				host.References[i].Relation = append(host.References[i].Relation, relation)
+			if !slices.Contains(references[i].Relation, relation) {
+				references[i].Relation = append(references[i].Relation, relation)
 			}
-			if !slices.Contains(host.References[i].Via, via) {
-				host.References[i].Via = append(host.References[i].Via, via)
+			if !slices.Contains(references[i].Via, via) {
+				references[i].Via = append(references[i].Via, via)
 			}
-			if !slices.Contains(host.References[i].Sites, site) {
-				host.References[i].Sites = append(host.References[i].Sites, site)
+			if !slices.Contains(references[i].Sites, site) {
+				references[i].Sites = append(references[i].Sites, site)
+			}
+			for _, hop := range chain {
+				if !slices.ContainsFunc(references[i].Chain, func(other goChainHop) bool { return chainKey(other) == chainKey(hop) }) {
+					references[i].Chain = append(references[i].Chain, hop)
+				}
 			}
 			return
 		}
 		reference.Relation, reference.Via, reference.Sites = []string{relation}, []string{via}, []goReferenceSite{site}
-		host.References = append(host.References, reference)
+		reference.Chain = slices.Clone(chain)
+		items[host].References = append(items[host].References, reference)
 	}
+	// 为每个汇编声明汇总调用点之后的 Go 实现：互补分支与续写路径里的同名函数。
 	for _, item := range items {
 		if item.Role != "implementation" {
 			continue
@@ -1427,24 +1818,177 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 						continue
 					}
 					if refs := implementations["|"+callee.Name]; len(refs) == 1 {
-						addReference(call.Target, refs[0], path.relation, item.Name, goReferenceSite{Relation: path.relation, Via: item.Name, File: item.File, Line: callee.Line})
+						addReference(call.Target, refs[0], path.relation, item.Name, goReferenceSite{Relation: path.relation, Via: item.Name, File: item.File, Line: callee.Line}, nil)
 					}
 				}
 			}
-			if item.Baseline != nil {
-				addReference(call.Target, baselineReference(item, source), "baseline-counterpart", item.Name,
-					goReferenceSite{Relation: "baseline-counterpart", Via: item.Name, File: item.Baseline.File, Line: item.Baseline.Line})
+		}
+	}
+	// edges 索引对包级函数的全部调用边：直接调用、经局部别名的调用和经函数值分发的调用，键为被调函数名。
+	type edge struct {
+		caller, column, line int
+		kind, variable       string
+		guards               []goGuard
+	}
+	nameOf := map[string]string{}
+	for name, ids := range targets {
+		for _, id := range ids {
+			nameOf[id] = name
+		}
+	}
+	// resolve 把包级名字解析成被调函数名：唯一汇编入口或唯一 Go 实现；函数值变量只有一个已知函数取值时跟随该值。
+	resolve := func(name string) (string, string, bool) {
+		if len(targets[name]) == 1 || len(implItems["|"+name]) == 1 {
+			return name, "direct", true
+		}
+		if values := assignedValues[name]; len(values) == 1 && len(dispatch[name]) == 0 {
+			for value := range values {
+				if value != closureValue && (len(targets[value]) == 1 || len(implItems["|"+value]) == 1) {
+					return value, hopFunctionValue, true
+				}
 			}
 		}
-		if item.Baseline == nil {
+		return "", "", false
+	}
+	edges := map[string][]edge{}
+	for i, item := range items {
+		if item.Role != "implementation" {
 			continue
+		}
+		for _, call := range item.Calls {
+			edges[nameOf[call.Target]] = append(edges[nameOf[call.Target]], edge{caller: i, column: call.Column, line: call.Line, kind: call.CallKind, variable: call.Variable, guards: call.Guards})
 		}
 		for _, via := range item.Dispatches {
 			for _, target := range via.Targets {
-				addReference(target, baselineReference(item, source), "baseline-counterpart", via.Variable,
-					goReferenceSite{Relation: "baseline-counterpart", Via: via.Variable, File: item.Baseline.File, Line: item.Baseline.Line})
+				edges[nameOf[target]] = append(edges[nameOf[target]], edge{caller: i, column: via.Column, line: via.Line, kind: hopFunctionValue, variable: via.Variable, guards: via.Guards})
 			}
 		}
+		for _, call := range item.PlainCalls {
+			if callee, kind, ok := resolve(call.Target); ok && callee != item.Name {
+				edges[callee] = append(edges[callee], edge{caller: i, column: call.Column, line: call.Line, kind: kind, variable: call.Variable, guards: call.Guards})
+			}
+		}
+	}
+	hostName := func(item goHost) string {
+		if item.Receiver != "" {
+			return item.Receiver + "." + item.Name
+		}
+		return item.Name
+	}
+	sortEdges := func(list []edge) []edge {
+		ordered := slices.Clone(list)
+		slices.SortStableFunc(ordered, func(a, b edge) int {
+			left, right := items[a.caller], items[b.caller]
+			if v := strings.Compare(left.File, right.File); v != 0 {
+				return v
+			}
+			if a.line != b.line {
+				return a.line - b.line
+			}
+			if a.column != b.column {
+				return a.column - b.column
+			}
+			return strings.Compare(hostName(left), hostName(right))
+		})
+		return ordered
+	}
+	// valueUses 索引把同包函数当值使用的位置；这些函数的调用方不能只凭调用点确定。
+	valueUses := map[string][]goReferenceGap{}
+	for _, item := range items {
+		if item.node == nil || item.node.Body == nil {
+			continue
+		}
+		called, selected := map[*ast.Ident]bool{}, map[*ast.Ident]bool{}
+		ast.Inspect(item.node.Body, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.CallExpr:
+				if ident, ok := node.Fun.(*ast.Ident); ok {
+					called[ident] = true
+				}
+			case *ast.SelectorExpr:
+				selected[node.Sel] = true
+			case *ast.KeyValueExpr:
+				if ident, ok := node.Key.(*ast.Ident); ok {
+					selected[ident] = true
+				}
+			}
+			return true
+		})
+		ast.Inspect(item.node.Body, func(n ast.Node) bool {
+			ident, ok := n.(*ast.Ident)
+			if !ok || called[ident] || selected[ident] || !packageLevel(ident) {
+				return true
+			}
+			if callee, _, ok := resolve(ident.Name); ok && callee != item.Name {
+				valueUses[callee] = append(valueUses[callee], goReferenceGap{Reason: "function-value-use", Function: callee, File: item.File, Line: set.Position(ident.Pos()).Line})
+			}
+			return true
+		})
+	}
+	// 自汇编入口逐层向外回查：每层只在调用边唯一可解析时继续，用已访问集合终止递归环。
+	for entry := range items {
+		if items[entry].Role != "declaration" || len(items[entry].Assembly) != 1 {
+			continue
+		}
+		target := items[entry].Assembly[0]
+		name := nameOf[target]
+		seen := map[string]bool{"|" + name: true}
+		type step struct {
+			edge   edge
+			callee string
+			chain  []goChainHop
+		}
+		queue := []step{}
+		for _, e := range sortEdges(edges[name]) {
+			queue = append(queue, step{edge: e, callee: name})
+		}
+		var gaps []goReferenceGap
+		for head := 0; head < len(queue); head++ {
+			cur := queue[head]
+			caller := items[cur.edge.caller]
+			// 调用链由外向内排列：最外层的调用方在最前，汇编入口的直接调用方在最后。
+			chain := append([]goChainHop{{
+				From: hostName(caller), To: cur.callee, Kind: cur.edge.kind, File: caller.File, Line: cur.edge.line, Guards: cur.edge.guards,
+			}}, cur.chain...)
+			if caller.Baseline != nil {
+				relation, via := "baseline-counterpart", caller.Name
+				if len(chain) > 1 {
+					// 途径从直接调用方写到基线所在函数，由内向外。
+					var path []string
+					for i := len(chain) - 1; i >= 0; i-- {
+						path = append(path, chain[i].From)
+					}
+					relation, via = relationWrapperBase, strings.Join(path, ">")
+				} else if cur.edge.kind == hopFunctionValue {
+					via = cur.edge.variable
+				}
+				addReference(target, baselineReference(caller, source), relation, via,
+					goReferenceSite{Relation: relation, Via: via, File: caller.Baseline.File, Line: caller.Baseline.Line}, chain)
+			}
+			key := caller.Receiver + "|" + caller.Name
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			switch {
+			case cur.edge.variable != "" && cur.edge.kind != hopFunctionValue:
+				// 调用发生在赋给包级变量的闭包里，闭包由谁调用无法静态确定。
+				gaps = append(gaps, goReferenceGap{Reason: "closure-call", Function: caller.Name, File: caller.File, Line: cur.edge.line})
+				continue
+			case caller.Receiver != "":
+				// 方法的调用方经选择器表达式发起，解析不到接收者类型。
+				gaps = append(gaps, goReferenceGap{Reason: "method-caller", Function: hostName(caller), File: caller.File, Line: cur.edge.line})
+				continue
+			}
+			if cur.edge.kind == hopFunctionValue && len(assignedValues[cur.edge.variable]) > 1 {
+				gaps = append(gaps, goReferenceGap{Reason: "multiple-targets", Function: cur.edge.variable, File: caller.File, Line: cur.edge.line})
+			}
+			gaps = append(gaps, valueUses[caller.Name]...)
+			for _, next := range sortEdges(edges[caller.Name]) {
+				queue = append(queue, step{edge: next, callee: caller.Name, chain: chain})
+			}
+		}
+		items[entry].ReferenceGaps = sortedGaps(gaps)
 	}
 	for i := range items {
 		item := &items[i]
@@ -1455,7 +1999,7 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 		// 同名函数在基线构建下的实现：这个入口自己的纯 Go 参考。
 		if item.Baseline != nil {
 			addReference(target, baselineReference(*item, source), "baseline-implementation", item.Name,
-				goReferenceSite{Relation: "baseline-implementation", Via: item.Name, File: item.Baseline.File, Line: item.Baseline.Line})
+				goReferenceSite{Relation: "baseline-implementation", Via: item.Name, File: item.Baseline.File, Line: item.Baseline.Line}, nil)
 		}
 		for _, variable := range slices.Sorted(maps.Keys(dispatch)) {
 			if slices.Contains(dispatch[variable], target) {
@@ -1468,21 +2012,122 @@ func analyzePackage(pkg, arch string, set *token.FileSet, sizes types.Sizes, fil
 					continue // 闭包本身或另一个汇编入口都不是 Go 参考。
 				}
 				if reference, relation, ok := goImplementation(source, pkg, "|"+value, implementations, false); ok {
-					addReference(target, reference, relation, variable, goReferenceSite{Relation: relation, Via: variable, File: reference.File, Line: reference.Line})
+					addReference(target, reference, relation, variable, goReferenceSite{Relation: relation, Via: variable, File: reference.File, Line: reference.Line}, nil)
 				}
 			}
 			for _, assign := range source.baselineAssigns[pkg][variable] {
 				if reference, relation, ok := goImplementation(source, pkg, "|"+assign.Value, implementations, true); ok {
-					addReference(target, reference, relation, variable, goReferenceSite{Relation: relation, Via: variable, File: reference.File, Line: reference.Line})
+					addReference(target, reference, relation, variable, goReferenceSite{Relation: relation, Via: variable, File: reference.File, Line: reference.Line}, nil)
 				}
 			}
 		}
 	}
-	for _, item := range items {
+	for i := range items {
+		item := items[i]
+		sortReferences(&item)
+		item.node, item.PlainCalls = nil, nil
 		if len(item.Assembly) == 1 || len(item.Calls) > 0 || len(item.ValueUses) > 0 || len(item.Dispatches) > 0 || len(item.Unresolved) > 0 {
 			h.Functions = append(h.Functions, item)
 		}
 	}
+}
+
+// chainKey 把调用链的一跳压成可比较的键。
+func chainKey(hop goChainHop) string {
+	return fmt.Sprintf("%s>%s@%s:%d:%s", hop.From, hop.To, hop.File, hop.Line, hop.Kind)
+}
+
+// baselineState 判断汇编声明的同名基线实现能否充当入口基线：实现唯一、基线构建排除汇编文件及其无体声明、
+// 且实现不转发到其他汇编入口。
+func baselineState(source packageSource, pkg, key, asmID, stub, dir string) string {
+	if source.options.BaselineTag == "" {
+		return baselineDisabled
+	}
+	found := source.baseline[pkg][key]
+	switch {
+	case len(found) == 0:
+		return baselineAbsent
+	case len(found) > 1:
+		return baselineAmbiguous
+	case len(found[0].assembly) > 0:
+		return baselineForwardsAsm
+	case !source.asmExcluded[asmID]:
+		return baselineEntryActive
+	}
+	if stubActive, err := source.options.matchFile(source.baselineCtx, dir, stub); err != nil || stubActive {
+		return baselineEntryActive
+	}
+	return baselineLocated
+}
+
+// otherBuildReferences 列出两种构建下都不生效的同名实现及其生效条件，按文件与行号排序，仅供回查。
+func otherBuildReferences(source packageSource, pkg, key string) []goReference {
+	_, name, _ := strings.Cut(key, "|")
+	var out []goReference
+	for _, found := range source.otherBuild[pkg][key] {
+		out = append(out, goReference{
+			Function: name, File: found.location.File, Line: found.location.Line, EndLine: found.location.EndLine,
+			Signature: found.signature, Relation: []string{relationOtherBuild}, Conditions: found.conditions,
+		})
+	}
+	slices.SortStableFunc(out, func(a, b goReference) int {
+		if v := strings.Compare(a.File, b.File); v != 0 {
+			return v
+		}
+		return a.Line - b.Line
+	})
+	return out
+}
+
+// sortReferences 让参考列表与声明顺序无关：按来源排序，关系、途径和站点各自排序去重。
+func sortReferences(item *goHost) {
+	slices.SortStableFunc(item.References, func(a, b goReference) int {
+		if v := strings.Compare(a.Function, b.Function); v != 0 {
+			return v
+		}
+		if v := strings.Compare(a.Receiver, b.Receiver); v != 0 {
+			return v
+		}
+		if v := strings.Compare(a.File, b.File); v != 0 {
+			return v
+		}
+		return a.Line - b.Line
+	})
+	for i := range item.References {
+		reference := &item.References[i]
+		reference.Relation, reference.Via = sortedUnique(reference.Relation), sortedUnique(reference.Via)
+		slices.SortStableFunc(reference.Sites, func(a, b goReferenceSite) int {
+			if v := strings.Compare(a.Relation, b.Relation); v != 0 {
+				return v
+			}
+			if v := strings.Compare(a.Via, b.Via); v != 0 {
+				return v
+			}
+			if v := strings.Compare(a.File, b.File); v != 0 {
+				return v
+			}
+			return a.Line - b.Line
+		})
+		reference.Sites = slices.Compact(reference.Sites)
+	}
+	item.ReferenceGaps = sortedGaps(item.ReferenceGaps)
+}
+
+// sortedGaps 去重并排序回查缺口。
+func sortedGaps(gaps []goReferenceGap) []goReferenceGap {
+	slices.SortStableFunc(gaps, func(a, b goReferenceGap) int {
+		if v := strings.Compare(a.Reason, b.Reason); v != 0 {
+			return v
+		}
+		if v := strings.Compare(a.Function, b.Function); v != 0 {
+			return v
+		}
+		if v := strings.Compare(a.File, b.File); v != 0 {
+			return v
+		}
+		return a.Line - b.Line
+	})
+	return slices.Compact(gaps)
 }
 
 // sortedUnique 去重并排序字符串列表。
@@ -1535,6 +2180,14 @@ func collectHosts(root string, out *result) hostFacts {
 	packages, keys := collectActivePackages(root, out, &h)
 	for _, k := range keys {
 		source := parsePackageFiles(root, k, out, packages[k], &h, addGap)
+		var ids []string
+		for _, list := range packages[k] {
+			ids = append(ids, list...)
+		}
+		source.asmExcluded = baselineExcludedFiles(root, k, out, ids)
+		if len(source.pkg.Sources) > 0 {
+			h.Packages = append(h.Packages, source.pkg)
+		}
 		extractFileHosts(k, source, &h)
 	}
 	slices.Sort(h.Inactive)

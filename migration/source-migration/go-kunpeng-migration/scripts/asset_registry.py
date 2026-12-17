@@ -30,6 +30,9 @@ OBSERVABLE_CHECKS = {
 SEMANTIC_EVIDENCE = "semantic evidence: a name match needs operation facts from data flow; names, ISA and constants only recall"
 OPERATION_EVIDENCE = "operation evidence: no extracted operation proves the algorithm category; names, ISA and constants only recall"
 EXIT_EVIDENCE = "exits: per-exit return writes were not analyzed"
+# 原语在匹配中的角色只来自声明：managed-region 参与自动绑定和冲突裁决，advisory-inline 只提示已核对的站点。
+MANAGED_REGION, ADVISORY_INLINE = "managed-region", "advisory-inline"
+BINDING_ROLES = (MANAGED_REGION, ADVISORY_INLINE)
 
 
 def default_assets_dir() -> Path:
@@ -646,6 +649,21 @@ def _known(value: Any) -> bool:
     return value not in (None, "", "unknown")
 
 
+def primitive_entry(registry: Dict[str, Any], asset: str) -> Optional[Dict[str, Any]]:
+    """按 `头文件.函数名` 返回原语函数的声明。"""
+    header, _, name = str(asset).partition(".")
+    manifest = ((registry.get("atoms") or {}).get("primitives") or {}).get(header) or {}
+    return next((f for f in manifest.get("functions") or [] if f.get("name") == name), None)
+
+
+def binding_role(entry: Optional[Dict[str, Any]]) -> str:
+    """返回原语函数声明的角色，缺省为 managed-region；写错的角色不得静默当作受管绑定。"""
+    role = (entry or {}).get("binding_role", MANAGED_REGION)
+    if role not in BINDING_ROLES:
+        raise ValueError(f"invalid binding_role {role!r}: expected one of {', '.join(BINDING_ROLES)}")
+    return role
+
+
 def _observed(site: Dict[str, Any]) -> bool:
     """操作类别本身不能证明站点存在，须能回查指令。"""
     evidence = site.get("evidence")
@@ -1229,20 +1247,24 @@ def _binding_for_site(site, fid, fact, spec):
 
 
 def resolve_bindings(primitives, facts, evidence, registry):
-    """同一计算供多处查表使用时只计一次。不同替换共享指令时整组保留，避免切断数据流。"""
+    """同一计算供多处查表使用时只计一次。不同替换共享指令时整组保留，避免切断数据流。
+
+    可选角色的站点同样经 `_binding_for_site` 核对，核对通过的只列入 `advisory_sites`，
+    不占用操作，也不参与冲突裁决；条件不成立的仍留在 `pending_bindings` 并写明原因。
+    """
     sites = {}
     for fact in facts:
         sid = fact.get("site_id")
         if sid:
             sites[sid] = fact if sid not in sites else None
-    claims, owners = {}, defaultdict(list)
+    claims, advised, owners = {}, {}, defaultdict(list)
     for item in primitives:
-        item["bindings"] = []
-        header, _, name = item["id"].partition(".")
-        functions = registry["atoms"]["primitives"][header]["functions"]
-        spec = next((f.get("analysis_binding") for f in functions if f["name"] == name), None)
+        item["bindings"], item["advisory_sites"] = [], []
+        entry = primitive_entry(registry, item["id"])
+        spec = (entry or {}).get("analysis_binding")
         if not spec or item["applicability"] != "partial":
             continue
+        advisory = binding_role(entry) == ADVISORY_INLINE
         for verdict in item["sites"]:
             site = sites.get(verdict["site_id"])
             if not site or verdict["applicability"] != "partial":
@@ -1255,6 +1277,13 @@ def resolve_bindings(primitives, facts, evidence, registry):
                     item.setdefault("pending_bindings", []).append(binding)
                     continue
                 key = item["id"], fid
+                if advisory:
+                    if key in advised:
+                        advised[key].setdefault("site_ids", [advised[key]["site_id"]]).append(site["site_id"])
+                    else:
+                        advised[key] = binding
+                        item["advisory_sites"].append(binding)
+                    continue
                 if key in claims:
                     previous = claims[key][1]
                     previous.setdefault("site_ids", [previous["site_id"]]).append(site["site_id"])
@@ -1279,10 +1308,11 @@ def _select_migration_route(
     fn_info: Dict[str, Any],
     primitives: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[str, str]:
-    """根据适用性判断与上下文证据确定主迁移路线及可读原因。
+    """根据适用性判断与上下文证据确定实施路线及可读原因。
 
     没有可直用的整核时，先说明可以绑定哪些原语与区域、还缺什么；Go 参考只解释剩余行为，
-    不能用"翻译完整 Go 参考"盖过已选资产。
+    不能用“翻译完整 Go 参考”盖过已选资产。编写 C 时用哪个参考由 `_select_c_seed_route` 独立给出，
+    这里不再返回 `go-pure-fallback`。
     """
     ucs = fn_info.get("upstream_c_source") or {}
     fallback = fn_info.get("pure_go_fallback")
@@ -1307,9 +1337,201 @@ def _select_migration_route(
         return "c2plan9-skeleton", (
             f"Check the region and parameters for skeleton `{usable[0]['id']}` before binding it in the plan."
         )
-    if fallback:
-        return "go-pure-fallback", f"Translate Go reference `{fallback.get('file', '')}` to freestanding C using atoms and compile via c2plan9.py"
     return "c2plan9-isa-synthesize", "Synthesize freestanding C from data-flow regions and atoms/primitives/, then compile via c2plan9.py"
+
+
+def _select_c_seed_route(
+    fn_info: Dict[str, Any],
+    kernels: List[Dict[str, Any]],
+) -> Tuple[str, str]:
+    """独立选择编写 C 时可用的算法参考，与实施路线分开。
+
+    优先用已选的完整实现或有来源证据的上游 C，其次是与入口声明核对过的同入口 Go 基线。
+    `go-pure-fallback` 保持原义：把 Go 参考译成 freestanding C 再编译，Go 代码只是阅读材料和差分对照，
+    交付物仍是 ARM64 汇编。续写、互补分支、调用方基线与其他构建下的实现只供阅读，不能凭它们选出整函数基线。
+    """
+    full = [item["id"] for item in kernels if item["applicability"] == "full"]
+    if full:
+        return "standard-kernel", (
+            f"The selected kernel `{full[0]}` is the whole-function implementation; start from its C source and tiers in "
+            "standard_kernel_sources"
+        )
+    ucs = fn_info.get("upstream_c_source") or {}
+    if ucs.get("file") and ucs.get("confidence") in ("high", "medium"):
+        return "upstream-c", f"Upstream C `{ucs['file']}` ({ucs.get('kind', 'portable-c')}) has source evidence; adapt it for c2plan9.py"
+    fallback = fn_info.get("pure_go_fallback") or {}
+    status = fn_info.get("fallback_status") or {}
+    lines = fallback.get("lines") or ["", ""]
+    if fallback and status.get("verdict") == "located":
+        return "go-pure-fallback", (
+            f"Translate Go reference `{fallback.get('file', '')}:{lines[0]}-{lines[1]}` to freestanding C using atoms "
+            "and compile via c2plan9.py ("
+            + ("source checked" if status.get("source_checked") else "graph evidence only, source not rechecked")
+            + "); reading material and test oracle, not the ARM64 deliverable"
+        )
+    notes = [C_SEED_NONE]
+    if fallback:
+        # 旧摘要只存了 pure_go_fallback 而没有基线资格记录，它可能来自续写或互补分支：只留作线索，要求重新提取。
+        notes.append(
+            f"the stored pure_go_fallback `{fallback.get('file', '')}:{fallback.get('func', '')}` has no baseline "
+            "qualification, keep it as a reading clue and re-extract"
+        )
+    roles = sorted({role for reference in fn_info.get("go_references") or [] for role in reference.get("roles") or []})
+    if roles:
+        notes.append(f"reading aids only: {', '.join(roles)}")
+    return "c2plan9-isa-synthesize", "; ".join(notes)
+
+
+# 召回原因里只说明出现了某种 x86 指令、ISA 标签或 SIMD 信号的四类；只有这些原因的候选是弱提示。
+GENERIC_RECALL = frozenset({"isa", "opcode", "signal", "atom"})
+C_SEED_NONE = (
+    "No algorithm reference (no full kernel, no sourced upstream C, no located entry baseline): implement from the "
+    "behavior evidence"
+)
+
+
+def _recall_kinds(candidate: Dict[str, Any]) -> Set[str]:
+    return {str(reason).split(":", 1)[0] for reason in candidate.get("recall") or []}
+
+
+def _generic_recall(candidate: Dict[str, Any]) -> bool:
+    """候选是否只凭通用信号召回：召回原因只有 ISA 标签、指令、SIMD 信号或被替换的 x86 指令。"""
+    return not _recall_kinds(candidate) - GENERIC_RECALL
+
+
+def weak_hint(candidate: Dict[str, Any]) -> bool:
+    """弱提示：只凭通用信号召回，且既不可执行也没有证明局部条件。摘要默认列表不展示，JSON 照常保留。"""
+    return _generic_recall(candidate) and candidate.get("applicability") not in ("full", "partial")
+
+
+def weak_hint_kind(candidate: Dict[str, Any]) -> Optional[str]:
+    """弱提示的召回依据：`replaced-x86-instruction` 只凭被替换的 x86 指令，`generic-signal` 只凭 ISA 标签、指令或 SIMD 信号。"""
+    if not weak_hint(candidate):
+        return None
+    return "replaced-x86-instruction" if not _recall_kinds(candidate) - {"atom"} else "generic-signal"
+
+
+def _site_summary(item: Dict[str, Any], key: str) -> Optional[Dict[str, Any]]:
+    """把一个原语候选在 `key`（`pending_bindings` 或 `advisory_sites`）里的站点记录汇总成一条摘要。"""
+    records = item.get(key) or []
+    if not records:
+        return None
+    summary: Dict[str, Any] = {"id": item["id"], "sites": 0, "operations": 0, "site_ids": []}
+    for record in records:
+        ids = record.get("site_ids") or [record["site_id"]]
+        summary["sites"] += len(ids)
+        summary["operations"] += len(record["operations"])
+        summary["site_ids"].extend(sid for sid in ids if sid not in summary["site_ids"])
+    summary["site_ids"] = summary["site_ids"][:4]
+    if key == "pending_bindings":
+        summary["reasons"] = sorted({str(record.get("reason")) for record in records})
+        summary["values"] = sorted({str(value) for record in records for value in record.get("values") or []})[:4]
+    return summary
+
+
+def _local_sites(primitives: List[Dict[str, Any]], key: str) -> List[Dict[str, Any]]:
+    """函数级的挂起绑定或可选站点摘要，按资产 ID 排序；逐站点的完整记录仍在各候选的同一字段里。"""
+    summaries = (_site_summary(item, key) for item in primitives)
+    return sorted((summary for summary in summaries if summary), key=lambda summary: summary["id"])
+
+
+# 同族变体归组：剥离纯 x86 档位后缀得到族名；安全与位宽语义后缀不同的变体不合并。
+TIER_SUFFIX_RE = re.compile(r"(?:_?(?:avx512\w*|avx2|avx|bmi2|bmi|sse\d*|amd64|archv\d+|v\d+))+$", re.I)
+SEMANTIC_MODE_SUFFIX_RE = re.compile(r"(?:_?(?:safe|unsafe|exact|overrun|slack|lte56|56bits|56))$", re.I)
+
+
+def annotate_variant_families(briefs: List[Dict[str, Any]], isa_tags: Optional[List[List[str]]] = None) -> None:
+    """将同文件内多档位 x86 变体归组并标注主变体/冗余变体，同时保护独立安全边界语义变体。
+
+    `isa_tags` 按下标给出每个变体的 ISA 标签，供没有 `fingerprints` 的重放结果使用；缺省读行内的指纹。
+    """
+    tags_of = {
+        id(item): set(isa_tags[index] if isa_tags is not None else (item.get("fingerprints") or {}).get("isa_tags") or [])
+        for index, item in enumerate(briefs)
+    }
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for b in briefs:
+        raw_sym = b.get("symbol", "").lstrip("·")
+        fam = TIER_SUFFIX_RE.sub("", raw_sym) or raw_sym
+        key = f"{b.get('file', '')}::{fam}"
+        b["variant_family"] = fam
+        groups.setdefault(key, []).append(b)
+
+    def _semantic_tag(sym_name: str) -> str:
+        """提取符号名中的安全边界/位宽语义后缀（如 safe/unsafe/exact/overrun）。"""
+        base = TIER_SUFFIX_RE.sub("", sym_name.lstrip("·"))
+        m = SEMANTIC_MODE_SUFFIX_RE.search(base)
+        return m.group(0).lstrip("_").lower() if m else ""
+
+    def tier_rank(item: Dict[str, Any]) -> Tuple[int, int, int, int, str]:
+        """计算同族变体排序键：优先选择无语义特化且基础档位的符号作为 primary。"""
+        sym = item.get("symbol", "").lower()
+        tags = tags_of[id(item)]
+        is_sem = 1 if _semantic_tag(sym) else 0
+        is_bmi2 = 1 if ("bmi2" in sym or "bmi" in sym) else 0
+        is_avx512 = 1 if ("avx512" in sym or "AVX512" in tags) else 0
+        is_amd64 = 0 if "amd64" in sym else 1
+        return (is_sem, is_bmi2, is_avx512, is_amd64, sym)
+
+    for _, members in groups.items():
+        if len(members) <= 1:
+            sym = members[0].get("symbol", "")
+            if _semantic_tag(sym):
+                members[0]["variant_role"] = "distinct-semantic-mode"
+                members[0]["keep_separate_reason"] = (
+                    "Distinct memory-slack or bit-budget semantics; MUST keep separate arm64 kernel and dispatch (do NOT merge safe/unsafe)"
+                )
+            else:
+                members[0]["variant_role"] = "primary"
+            members[0]["skip_reason"] = ""
+            continue
+        ranked = sorted(members, key=tier_rank)
+        primary = ranked[0]
+        primary_sym = primary.get("symbol", "").lstrip("·")
+        primary["variant_role"] = "primary"
+        primary["skip_reason"] = ""
+        for dup in ranked[1:]:
+            sym_l = dup.get("symbol", "").lower()
+            if _semantic_tag(sym_l) != _semantic_tag(primary_sym):
+                dup["variant_role"] = "distinct-semantic-mode"
+                dup["skip_reason"] = ""
+                dup["keep_separate_reason"] = (
+                    f"Distinct memory-slack/bit-budget semantic mode from `{primary_sym}`; "
+                    "MUST preserve separate overrun-fast vs bounds-exact arm64 kernel and Go dispatch"
+                )
+            elif "bmi2" in sym_l or "bmi" in sym_l or "avx512" in sym_l:
+                dup["variant_role"] = "redundant-x86-tier"
+                dup["skip_reason"] = f"Redundant x86 ISA tier of `{primary_sym}`; ARM64 merges into primary dispatch"
+            else:
+                dup["variant_role"] = "sibling-variant"
+                dup["skip_reason"] = ""
+
+
+def finalize_variant_routes(briefs: List[Dict[str, Any]]) -> None:
+    """将归组后判定的 `redundant-x86-tier` 变体路线覆写为跳过，避免重复实现。"""
+    for b in briefs:
+        if b.get("variant_role") == "redundant-x86-tier":
+            reason = b.get("skip_reason") or "Redundant x86 ISA tier; merged into primary ARM64 dispatch"
+            b["migration_route"] = "skip-redundant-x86-tier"
+            b["migration_reason"] = reason
+            b["c_seed_route"] = "skip-redundant-x86-tier"
+            b["c_seed_reason"] = reason
+
+
+def replay_variant_routes(document: Any, results: List[Dict[str, Any]], isa_tags: List[List[str]]) -> None:
+    """`match --brief-json` 的变体收尾，与摘要生成共用同一规则。
+
+    完整文档（`briefs` 的行数等于 `function_count`，每行带符号和文件）按现有分组依据重算角色再收尾路线。
+    单行或缺成员时不重算；输入里已有的角色和路线一律不带出，所以不会新增跳过结论。
+    """
+    rows = document.get("briefs") if isinstance(document, dict) else None
+    complete = (
+        isinstance(rows, list) and document.get("function_count") == len(rows) == len(results)
+        and all(row.get("symbol") is not None and row.get("file") for row in results)
+    )
+    if complete:
+        annotate_variant_families(results, isa_tags)
+    finalize_variant_routes(results)
 
 
 def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -1342,6 +1564,10 @@ def fn_info_from_brief_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "gc_pointer_writes": row.get("gc_pointer_writes") or [],
         "upstream_c_source": row.get("upstream_c_source"),
         "pure_go_fallback": row.get("pure_go_fallback"),
+        # 参考来源的选择依据：入口基线的资格记录、按角色分层的参考与其他构建下的同名实现。旧摘要没有这些键时按空处理。
+        "fallback_status": row.get("fallback_status") or {},
+        "go_references": row.get("go_references") or [],
+        "other_build_implementations": row.get("other_build_implementations") or [],
         "facts": [*(row.get("operations") or []), *(row.get("pattern_sites") or [])],
         "pattern_kinds": row.get("pattern_kinds") or [],
         "binding_facts": row.get("binding_facts") or {},
@@ -1441,8 +1667,9 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     order = {"full": 0, "partial": 1, "insufficient": 2, "incompatible": 3, "contract-only": 4}
     skeleton_items.sort(key=lambda item: (order[item["applicability"]], -item["score"], item["id"]))
     # 被判不兼容的候选不作为匹配结果：先看内核，再看骨架，同类里按适用性排序。
+    # 只凭通用信号召回的骨架和内核不作为匹配结果：它们还没有证明与函数的算法类别有关。
     usable = sorted(
-        (item for item in kernel_items + skeleton_items if item["applicability"] != "incompatible"),
+        (item for item in kernel_items + skeleton_items if item["applicability"] != "incompatible" and not weak_hint(item)),
         key=lambda item: (0 if item["kind"] == "kernel" else 1, order[item["applicability"]], -item["score"], item["id"]),
     )
 
@@ -1461,12 +1688,17 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
 
     short_scalar = insn_count <= 45 and not has_simd and not has_indirect_jump and not fn_info.get("has_calls")
     conflicts = {} if fast_path else resolve_bindings(primitives, facts, fn_info.get("binding_facts") or {}, registry)
+    # 可选角色只提示站点，不进入 bindable、manual_candidates 或 primitive 路线。
+    advisory = {item["id"] for item in primitives if binding_role(primitive_entry(registry, item["id"])) == ADVISORY_INLINE}
     bindable = sorted(item["id"] for item in primitives if item.get("bindings"))
     manual = sorted(item["id"] for item in skeleton_items + primitives
-                    if not fast_path and item["applicability"] == "partial" and not item.get("bindings"))
+                    if not fast_path and item["applicability"] == "partial" and not item.get("bindings")
+                    and item["id"] not in advisory)
     routes: List[str] = [f"standard-kernel:{item['id']}" for item in full]
+    # 建议路线只列名称、操作事实或魔数召回的骨架；仅有 ISA 或 SIMD 信号的骨架留在候选明细里。
     routes += [
-        f"skeleton:{item['id']}" for item in skeleton_items if item["applicability"] in ("partial", "full", "insufficient")
+        f"skeleton:{item['id']}" for item in skeleton_items
+        if item["applicability"] in ("partial", "full", "insufficient") and not weak_hint(item)
     ]
     routes += [f"primitive:{name}" for name in bindable]
     routes += [f"playbook:{pid}" for pid in pb_hits]
@@ -1480,6 +1712,8 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
     m_route, m_reason = _select_migration_route(
         kernel_items, skeleton_items, short_scalar, insn_count, fn_info, primitives
     )
+    # 实施路线与参考来源分开选择：局部绑定、短叶或骨架路线都不改变编写 C 时可以参照的来源。
+    c_route, c_reason = _select_c_seed_route(fn_info, kernel_items)
 
     return {
         "matched_operator": usable[0]["id"] if usable else None,
@@ -1489,6 +1723,9 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
         "selected_kernel": selected_kernel,
         "bindable": bindable,
         "manual_candidates": manual,
+        # 函数级的挂起绑定与可选站点摘要，与 bindable、manual_candidates 分开；逐站点记录在 candidates 里。
+        "pending_bindings": _local_sites(primitives, "pending_bindings"),
+        "advisory_sites": _local_sites(primitives, "advisory_sites"),
         "binding_conflicts": conflicts,
         "matched_skeletons": [item["id"] for item in skeleton_items],
         "matched_playbooks": pb_hits,
@@ -1498,8 +1735,8 @@ def match_function(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> Dict[st
         "recommended_tiers": tiers,
         "migration_route": m_route,
         "migration_reason": m_reason,
-        "c_seed_route": m_route,
-        "c_seed_reason": m_reason,
+        "c_seed_route": c_route,
+        "c_seed_reason": c_reason,
         "candidates": kernel_items + skeleton_items + contract_items + primitives,
     }
 
@@ -1538,6 +1775,12 @@ def _validate_atoms(base: Path, check_json: Callable[[Path], Optional[Any]], err
                     elif (not _is_name_list(entry.get("recognition_fields"))
                           or not set(entry.get("recognition_fields") or []) <= entry.get("requires", {}).keys()):
                         errors.append(f"Primitive `{entry.get('name')}` recognition_fields must refer to required facts")
+                    # 角色只认声明的两个取值；可选角色没有分析契约就无从核对站点。
+                    role = entry.get("binding_role", MANAGED_REGION)
+                    if role not in BINDING_ROLES:
+                        errors.append(f"Primitive `{entry.get('name')}` binding_role must be one of {', '.join(BINDING_ROLES)}: {role!r}")
+                    elif role == ADVISORY_INLINE and not isinstance(entry.get("analysis_binding"), dict):
+                        errors.append(f"Primitive `{entry.get('name')}` declares binding_role {ADVISORY_INLINE} without analysis_binding")
 
     abi_dir = base / "atoms" / "abi-patterns"
     if not abi_dir.is_dir():
@@ -1809,12 +2052,19 @@ def _cmd_match(reg: Dict[str, Any], args: argparse.Namespace) -> int:
     """执行 match 子命令：从 briefs JSON 或命令行特征参数匹配算子与手册。"""
     if args.brief_json:
         doc = _load_json(args.brief_json)
-        results = []
-        for b in doc.get("briefs") or [doc]:
-            match = match_function(fn_info_from_brief_row(b), reg)
+        rows = doc.get("briefs") or [doc] if isinstance(doc, dict) else [doc]
+        results, isa_tags = [], []
+        for b in rows:
+            info = fn_info_from_brief_row(b)
+            match = match_function(info, reg)
             # 与摘要行的 JSON 表示保持一致：没有可直用内核时源码表为空对象，而不是 None。
             match["standard_kernel_sources"] = match["standard_kernel_sources"] or {}
-            results.append({"function_id": b.get("function_id"), "symbol": b.get("symbol", ""), **match})
+            isa_tags.append(list(info.get("isa_tags") or []))
+            results.append({"function_id": b.get("function_id"), "symbol": b.get("symbol", ""), "file": b.get("file", ""), **match})
+        # 已选资产、既有路线和变体角色都不沿用输入：每行按事实复算，变体只由完整分组的归组规则得出。
+        replay_variant_routes(doc, results, isa_tags)
+        for result in results:
+            result.setdefault("variant_role", None)
         sys.stdout.write(json.dumps({"matches": results}, indent=2, ensure_ascii=False) + "\n")
         return 0
 

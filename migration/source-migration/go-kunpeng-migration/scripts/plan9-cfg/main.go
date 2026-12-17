@@ -63,6 +63,10 @@ type function struct {
 	Symbol     asmSymbol `json:"symbol"`
 	Flags      []string  `json:"text_flags,omitempty"`
 	Frame      string    `json:"frame,omitempty"`
+
+	MacroTemplates  []macroTemplate `json:"macro_templates,omitempty"`
+	MacroCalls      []macroCallInfo `json:"macro_calls,omitempty"`
+	MacroIncomplete bool            `json:"macro_incomplete,omitempty"`
 }
 
 type block struct {
@@ -82,6 +86,8 @@ type instruction struct {
 	ID         string       `json:"id"`
 	Column     int          `json:"column"`
 	Operands   []asmOperand `json:"operands"`
+
+	MacroID string `json:"macro_id,omitempty"`
 }
 
 type edge struct {
@@ -397,6 +403,7 @@ func (out *result) extract(root, file, goarch string, data []byte, active bool) 
 	for _, key := range defines {
 		pp.defined[key] = true
 		pp.emit("#define "+key+" 1", sourceLine{file, 1})
+		pp.macro.predefine(key, file)
 	}
 	if err := pp.file(file, string(data), false); err != nil {
 		kind := "unsupported-directive"

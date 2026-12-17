@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import tempfile
 
+import lift
 import run
 import static_ir
 import plan9_patterns
@@ -174,6 +175,8 @@ def _matches(row, facts, registry, by_id, gaps):
                 for operation in by_id:
                     assignments[operation].append(key)
         elif item["kind"] == "primitive":
+            # 可选站点随候选写入 matches.json 供查阅，不占用操作；覆盖只来自受管绑定。
+            match.setdefault("advisory_sites", [])
             for binding in match["bindings"]:
                 for oid in binding["operations"]:
                     assignments[oid].append(key)
@@ -332,22 +335,37 @@ class Report:
                         data_reads=sinks.get("data_reads", []), stack_writes=sinks.get("stack_writes", []),
                         text_flags=fn.get("text_flags", []),
                         entry=fn["entry"], cfg=fn["edges"], reachable_blocks=fn["reachable_blocks"])
+        for key in ("macro_templates", "macro_calls", "macro_incomplete"):
+            if key in fn:
+                function[key] = fn[key]
         chosen = registry["operators"].get(summary["selected_kernel"], {})
         function["semantics"] = {
             "contract": chosen.get("semantic_contract"), "domain": chosen.get("domain"),
             "operations": sorted({f["kind"] for f in facts if f["certainty"] != "unknown"}),
         }
+        # 行为视图只读取上面已算出的事实。选择、覆盖、缺口和绑定都在它之前定下，它不回写任何一项。
+        regions = list(static_ir.regions(fn))
+        view = lift.project(function, ops, edges, regions, gaps, facts, assignments)
+        summary["lifted"] = {
+            "file": "lifted.txt", "lines": len(view.lines), "bytes": len(view.text.encode("utf-8")),
+            "flags_omitted": view.stats["dead_flags_omitted"],
+            "defects": view.stats["errors"] + view.stats["unprojected"],
+        }
         _lines(output / "semantics.jsonl", ops)
         _lines(output / "dataflow.jsonl", edges)
         _lines(output / "facts.jsonl", facts)
         for name, value in (
-            ("function", function), ("regions", list(static_ir.regions(fn))), ("matches", matches),
+            ("function", function), ("regions", regions), ("matches", matches),
             ("relations", trace),
             ("residuals", remaining), ("coverage", coverage), ("gaps", gaps), ("summary", summary),
         ):
             write_json(output / (name + ".json"), value)
+        with (output / "lifted.txt").open("w", encoding="utf-8", newline="\n") as out:
+            out.write(view.text)
         self.entries.append(summary)
-        row["static_analysis"] = {k: summary[k] for k in ("directory", "status", "residuals", "gaps")}
+        # 摘要的 static_analysis 带上行为视图的文件名，briefs.md 据此给出入口；旧导出的摘要没有这一项。
+        row["static_analysis"] = {**{k: summary[k] for k in ("directory", "status", "residuals", "gaps")},
+                                  "lifted": summary["lifted"]["file"]}
 
     def index(self, doc):
         partial = (any(i["status"] != "complete" for i in self.entries)

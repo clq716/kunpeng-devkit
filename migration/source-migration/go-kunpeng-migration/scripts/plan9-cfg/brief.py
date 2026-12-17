@@ -23,8 +23,12 @@ try:
 except ImportError:
     sniff_asm_upstream_c = None
 
-from asset_registry import collect_magic_constants, fn_info_from_brief_row, load_registry, match_function  # noqa: E402
+from asset_registry import (  # noqa: E402
+    annotate_variant_families, collect_magic_constants, compare_go_signatures, finalize_variant_routes,
+    fn_info_from_brief_row, load_registry, match_function, weak_hint, weak_hint_kind,
+)
 from cpg import graph_for_analysis  # noqa: E402
+import run  # noqa: E402
 from plan9_flow import ValueFlow  # noqa: E402
 import plan9_regions  # noqa: E402
 from plan9_isa import integer_immediate, literal_immediate  # noqa: E402
@@ -62,8 +66,6 @@ if _SIGNALS["schema_version"] != 1:
 ISA_OP_RULES = [(name, _Signal(row)) for name, row in _SIGNALS["isa"].items()]
 AMD64_IDIOM_RULES = [(name, _Signal(row)) for name, row in _SIGNALS["idioms"].items()]
 _BULK_MOVE = _Signal(_SIGNALS["bulk_move"])
-TIER_SUFFIX_RE = re.compile(r"(?:_?(?:avx512\w*|avx2|avx|bmi2|bmi|sse\d*|amd64|archv\d+|v\d+))+$", re.I)
-SEMANTIC_MODE_SUFFIX_RE = re.compile(r"(?:_?(?:safe|unsafe|exact|overrun|slack|lte56|56bits|56))$", re.I)
 
 
 def classify_instruction_isa(op: str, args: List[str], encoding: Optional[str] = None) -> Set[str]:
@@ -453,101 +455,110 @@ def _match_and_strategize(fn_info: Dict[str, Any], registry: Dict[str, Any]) -> 
     return match_res, tiers, strategy
 
 
-def annotate_variant_families(briefs: List[Dict[str, Any]]) -> None:
-    """将同文件内多档位 x86 变体归组并标注主变体/冗余变体，同时保护独立安全边界语义变体。"""
-    groups: Dict[str, List[Dict[str, Any]]] = {}
-    for b in briefs:
-        raw_sym = b.get("symbol", "").lstrip("·")
-        fam = TIER_SUFFIX_RE.sub("", raw_sym) or raw_sym
-        key = f"{b.get('file', '')}::{fam}"
-        b["variant_family"] = fam
-        groups.setdefault(key, []).append(b)
-
-    def _semantic_tag(sym_name: str) -> str:
-        """提取符号名中的安全边界/位宽语义后缀（如 safe/unsafe/exact/overrun）。"""
-        base = TIER_SUFFIX_RE.sub("", sym_name.lstrip("·"))
-        m = SEMANTIC_MODE_SUFFIX_RE.search(base)
-        return m.group(0).lstrip("_").lower() if m else ""
-
-    def tier_rank(item: Dict[str, Any]) -> Tuple[int, int, int, int, str]:
-        """计算同族变体排序键：优先选择无语义特化且基础档位的符号作为 primary。"""
-        sym = item.get("symbol", "").lower()
-        tags = set(item.get("fingerprints", {}).get("isa_tags", []))
-        is_sem = 1 if _semantic_tag(sym) else 0
-        is_bmi2 = 1 if ("bmi2" in sym or "bmi" in sym) else 0
-        is_avx512 = 1 if ("avx512" in sym or "AVX512" in tags) else 0
-        is_amd64 = 0 if "amd64" in sym else 1
-        return (is_sem, is_bmi2, is_avx512, is_amd64, sym)
-
-    for _, members in groups.items():
-        if len(members) <= 1:
-            sym = members[0].get("symbol", "")
-            if _semantic_tag(sym):
-                members[0]["variant_role"] = "distinct-semantic-mode"
-                members[0]["keep_separate_reason"] = (
-                    "Distinct memory-slack or bit-budget semantics; MUST keep separate arm64 kernel and dispatch (do NOT merge safe/unsafe)"
-                )
-            else:
-                members[0]["variant_role"] = "primary"
-            members[0]["skip_reason"] = ""
-            continue
-        ranked = sorted(members, key=tier_rank)
-        primary = ranked[0]
-        primary_sym = primary.get("symbol", "").lstrip("·")
-        primary["variant_role"] = "primary"
-        primary["skip_reason"] = ""
-        for dup in ranked[1:]:
-            sym_l = dup.get("symbol", "").lower()
-            if _semantic_tag(sym_l) != _semantic_tag(primary_sym):
-                dup["variant_role"] = "distinct-semantic-mode"
-                dup["skip_reason"] = ""
-                dup["keep_separate_reason"] = (
-                    f"Distinct memory-slack/bit-budget semantic mode from `{primary_sym}`; "
-                    "MUST preserve separate overrun-fast vs bounds-exact arm64 kernel and Go dispatch"
-                )
-            elif "bmi2" in sym_l or "bmi" in sym_l or "avx512" in sym_l:
-                dup["variant_role"] = "redundant-x86-tier"
-                dup["skip_reason"] = f"Redundant x86 ISA tier of `{primary_sym}`; ARM64 merges into primary dispatch"
-            else:
-                dup["variant_role"] = "sibling-variant"
-                dup["skip_reason"] = ""
+# 参考关系对应的阅读角色，顺序即摘要里的阅读顺序。只有入口基线能充当 pure_go_fallback；
+# 其余是调用点前后、分发变量其他取值或其他构建下的 Go 代码，只供阅读。
+_REFERENCE_ROLES = {
+    "baseline-implementation": "entry-baseline",
+    "baseline-counterpart": "caller-baseline",
+    "wrapper-baseline-counterpart": "wrapper-baseline",
+    "alternate-value": "alternative-implementation",
+    "other-build-implementation": "other-build-implementation",
+    "alternate-branch": "alternate-branch-logic",
+    "continuation": "post-call-logic",
+}
+_ROLE_ORDER = [
+    "entry-baseline", "caller-baseline", "wrapper-baseline", "alternative-implementation",
+    "other-build-implementation", "alternate-branch-logic", "post-call-logic", "unclassified",
+]
+# 提取器给出的 baseline_state 到留空原因的映射；located 以外的状态都不能充当入口基线。
+_BASELINE_REASONS = {
+    "absent": "no-baseline-implementation",
+    "ambiguous": "ambiguous-baseline",
+    "entry-active-in-baseline": "entry-active-in-baseline",
+    "forwards-to-assembly": "forwards-to-assembly",
+    "disabled": "baseline-disabled",
+}
+BASELINE_NOTE = (
+    "A located baseline only shows that a Go counterpart can be built for a differential. Independence from the "
+    "assembly and output equivalence still need tests. Go code is reading material and a test oracle, never the "
+    "ARM64 deliverable."
+)
 
 
-def finalize_variant_routes(briefs: List[Dict[str, Any]]) -> None:
-    """将归组后判定的 `redundant-x86-tier` 变体路线覆写为跳过，避免重复实现。"""
-    for b in briefs:
-        if b.get("variant_role") == "redundant-x86-tier":
-            reason = b.get("skip_reason") or "Redundant x86 ISA tier; merged into primary ARM64 dispatch"
-            b["migration_route"] = "skip-redundant-x86-tier"
-            b["migration_reason"] = reason
-            b["c_seed_route"] = "skip-redundant-x86-tier"
-            b["c_seed_reason"] = reason
+def _reference_roles(relations: List[str]) -> List[str]:
+    """把一组参考关系映射成去重并按阅读顺序排列的角色。"""
+    roles = {_REFERENCE_ROLES.get(relation, "unclassified") for relation in relations}
+    return sorted(roles, key=_ROLE_ORDER.index)
 
 
-def _go_references(host: Dict[str, Any], references: Dict[str, Dict[str, Any]], project_root: Optional[Path]) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
-    """整理该汇编入口可达的 Go 参考。纯 Go 回退优先取同名函数在基线构建下的实现，其次取续写或互补分支里的实现。"""
-    out: List[Dict[str, Any]] = []
-    fallback: Optional[Dict[str, Any]] = None
-    baseline: Optional[Dict[str, Any]] = None
-    for reference in host.get("go_references") or []:
-        key = f"{reference['file']}:{reference['line']}"
+def _go_references(
+    host: Dict[str, Any], references: Dict[str, Dict[str, Any]], project_root: Optional[Path], source_checked: bool = False,
+) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], Dict[str, Any], List[Dict[str, Any]]]:
+    """整理该汇编入口可达的 Go 参考，按来源去重并保留每个站点，再判定入口基线。
+
+    参考列表按角色、函数名和位置排序，与声明顺序无关。`pure_go_fallback` 只取入口基线，并要求实现唯一、
+    基线构建排除原入口、实现不转发到汇编、签名与入口声明兼容；任一条件不满足就留空并列出原因。
+    续写和互补分支里的函数是调用点前后的逻辑，不是入口的纯 Go 对照。
+    """
+    def record(reference: Dict[str, Any]) -> str:
+        file, line = reference["file"], reference["line"]
+        key = f"{file}:{line}"
         if key not in references:
             references[key] = {
-                "file": reference["file"], "func": reference["function"], "receiver": reference.get("receiver", ""),
-                "lines": [reference["line"], reference["end_line"]], "signature": reference["signature"],
-                "snippet": _snippet(project_root, {"file": reference["file"], "lines": [reference["line"], reference["end_line"]]}),
+                "file": file, "func": reference["function"], "receiver": reference.get("receiver", ""),
+                "lines": [line, reference["end_line"]], "signature": reference["signature"],
+                "snippet": _snippet(project_root, {"file": file, "lines": [line, reference["end_line"]]}),
             }
-        relation = list(reference["relation"])
+        return key
+
+    out: List[Dict[str, Any]] = []
+    for reference in host.get("go_references") or []:
         out.append({
-            "ref": key, "function": reference["function"], "receiver": reference.get("receiver", ""), "relation": relation,
-            "via": reference["via"], "sites": reference.get("sites") or [],
+            "ref": record(reference), "function": reference["function"], "receiver": reference.get("receiver", ""),
+            "signature": reference["signature"], "relation": sorted(set(reference["relation"])),
+            "roles": _reference_roles(reference["relation"]), "via": sorted(set(reference["via"])),
+            "sites": reference.get("sites") or [], "chain": reference.get("chain") or [],
         })
-        candidate = {"file": reference["file"], "func": reference["function"], "lines": [reference["line"], reference["end_line"]], "relation": relation}
-        if "baseline-implementation" in relation and baseline is None:
-            baseline = candidate
-        if fallback is None and "baseline-counterpart" not in relation:
-            fallback = candidate
-    return out, baseline or fallback
+    out.sort(key=lambda item: (_ROLE_ORDER.index(item["roles"][0]), item["function"], item["receiver"], item["ref"]))
+
+    other_build: List[Dict[str, Any]] = []
+    for reference in host.get("other_build_implementations") or []:
+        other_build.append({
+            "ref": record(reference), "function": reference["function"], "receiver": reference.get("receiver", ""),
+            "file": reference["file"], "lines": [reference["line"], reference["end_line"]],
+            "signature": reference["signature"], "conditions": reference.get("conditions") or [],
+            "signature_verdict": compare_go_signatures(reference["signature"], host.get("signature"))["verdict"],
+        })
+    other_build.sort(key=lambda item: (item["signature_verdict"] != "compatible", item["ref"]))
+
+    reasons: List[str] = []
+    if not host:
+        # 没有宿主记录：入口没有包级 Go 声明，或一条声明对应不止一个汇编入口。
+        reasons.append("no-unique-go-declaration")
+    elif host.get("baseline_state") is None:
+        # 新图里带唯一汇编入口的声明一定有基线状态；没有状态说明是旧图，无法证明基线构建排除了原入口。
+        reasons.append("legacy-graph")
+    elif host["baseline_state"] != "located":
+        reasons.append(_BASELINE_REASONS.get(host["baseline_state"], f"baseline-{host['baseline_state']}"))
+    candidates = [item for item in out if "entry-baseline" in item["roles"]]
+    if not reasons and not candidates:
+        reasons.append("no-baseline-implementation")
+    fallback: Optional[Dict[str, Any]] = None
+    if not reasons:
+        verdict = compare_go_signatures(candidates[0]["signature"], host.get("signature"))["verdict"]
+        if verdict == "compatible":
+            entry = references[candidates[0]["ref"]]
+            fallback = {
+                "file": entry["file"], "func": entry["func"], "lines": list(entry["lines"]),
+                "relation": candidates[0]["relation"], "signature_verdict": verdict,
+            }
+        else:
+            reasons.append("signature-incompatible" if verdict == "incompatible" else "signature-unknown")
+    status = {
+        "verdict": "located" if fallback else "none", "reasons": reasons,
+        "source_checked": bool(source_checked), "note": BASELINE_NOTE,
+    }
+    return out, fallback, status, other_build
 
 
 def _build_single_brief(
@@ -562,6 +573,7 @@ def _build_single_brief(
     references: Dict[str, Dict[str, Any]],
     package_value_uses: List[Dict[str, Any]],
     report=None,
+    source_checked: bool = False,
 ) -> Dict[str, Any]:
     """为单个 amd64 汇编函数汇总指纹、站点级操作事实、可观察写入、出口返回、关键区域与三库候选适用性。"""
     fp = _fingerprint_function(fn, magic_table, host.get("frame"))
@@ -577,7 +589,7 @@ def _build_single_brief(
         {"file": use.get("file", ""), "function": "", "line": use["line"], "use": use["use"], "variable": use.get("variable", ""), "text": use["text"][:120]}
         for use in package_value_uses if use.get("target") == fn["id"]
     )
-    go_references, fallback = _go_references(host, references, project_root)
+    go_references, fallback, fallback_status, other_build = _go_references(host, references, project_root, source_checked)
     # 函数级缺口单列：循环之外的无法解析转移不属于任何关键区域，但仍要如实报告。
     body = next((region for region in fn.get("regions") or [] if region.get("kind") == "function"), {})
     gaps = body.get("gaps") or []
@@ -607,7 +619,11 @@ def _build_single_brief(
             "gc_pointer_slots": host.get("gc_pointer_slots", []),
         },
         "go_references": go_references,
+        # 入口基线只在同包同名实现唯一、基线构建排除原入口且签名兼容时填充；留空原因见 fallback_status。
         "pure_go_fallback": fallback,
+        "fallback_status": fallback_status,
+        "other_build_implementations": other_build,
+        "reference_gaps": host.get("reference_gaps") or [],
         "upstream_c_source": upstream_c_source,
         "callers": uses["callers"],
         "dispatch": uses["dispatch"],
@@ -686,6 +702,9 @@ def _build_single_brief(
         "selected_kernel": match_res["selected_kernel"],
         "bindable": match_res["bindable"],
         "manual_candidates": match_res["manual_candidates"],
+        # 函数级的挂起绑定与可选站点摘要，与可绑定、待补证的候选分开说明；逐站点记录仍在 candidates 里。
+        "pending_bindings": match_res["pending_bindings"],
+        "advisory_sites": match_res["advisory_sites"],
         "binding_conflicts": match_res["binding_conflicts"],
         "matched_skeletons": match_res["matched_skeletons"],
         "matched_playbooks": match_res["matched_playbooks"],
@@ -718,6 +737,8 @@ def _inactive_entry(fn: Dict[str, Any], cpg: Dict[str, Any]) -> Dict[str, Any]:
 
 def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=None, consume=False) -> Dict[str, Any]:
     """遍历 CPG 中所有生效的 amd64 函数生成摘要，完成同族变体归组与主族列表统计；未生效的汇编单列。"""
+    # 读取任何 Go 参考片段之前先核对源码：内容、候选文件集或构建输入已变时直接拒绝，旧图缺记录时要求重新提取。
+    source_checked = run.verify_replay_sources(project_root, cpg) if project_root is not None else False
     if report is None:
         current = graph_for_analysis(cpg, consume=consume)
         if current is not None:
@@ -746,7 +767,7 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=No
             continue
         briefs.append(_build_single_brief(
             fn, host_by_fn.get(fn["id"], {}), magic_table, registry, project_root, sniff_cache,
-            flow, hosts, references, package_value_uses, report,
+            flow, hosts, references, package_value_uses, report, source_checked,
         ))
 
     annotate_variant_families(briefs)
@@ -776,19 +797,52 @@ def build_briefs(cpg: Dict[str, Any], project_root: Optional[Path], *, report=No
     }
 
 
+_APPLICABILITY_ORDER = {"full": 0, "partial": 1, "insufficient": 2, "incompatible": 3, "contract-only": 4}
+
+
+def _stable(candidate: Dict[str, Any]) -> Tuple[int, int, str]:
+    """同级的稳定键：适用性、分数降序、ID，与输入顺序无关。"""
+    return (_APPLICABILITY_ORDER[candidate["applicability"]], -candidate.get("score", 0), candidate["id"])
+
+
+def _conflict_candidates(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """默认展示的反证：不是弱提示且判为 `incompatible` 的候选，按稳定键排序。只凭通用信号召回的冲突留在明细里。"""
+    conflicts = [c for c in candidates if c["applicability"] == "incompatible" and not weak_hint(c)]
+    return sorted(conflicts, key=_stable)[:CANDIDATE_LIMIT]
+
+
 def _display_candidates(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """挑选默认展示的候选：有操作事实、名称或魔数依据的优先，仅凭指令信号召回的排在后面。"""
-    semantic = {"operation", "name", "alias", "magic", "pair", "regex", "soft"}
+    """默认展示的候选：可执行绑定在前，其次是可用站点与可明确补证的候选，同级按稳定键排序。
 
-    def rank(candidate: Dict[str, Any]) -> Tuple[int, int, int, str]:
-        kinds = {str(reason).split(":", 1)[0] for reason in candidate.get("recall") or []}
-        order = {"full": 0, "partial": 1, "insufficient": 2, "incompatible": 3, "contract-only": 4}
-        return (
-            0 if kinds & {"operation", "magic"} else 1 if kinds & semantic else 2,
-            order[candidate["applicability"]], -candidate.get("score", 0), candidate["id"],
-        )
+    判为 `incompatible` 的候选由 `_conflict_candidates` 单列；只凭 `replaces_x86` 或通用信号召回的弱提示
+    不进入默认列表，所以列表可以少于 `CANDIDATE_LIMIT`。完整候选与反证仍保存在 JSON 里。
+    """
 
-    return sorted(candidates, key=rank)[:CANDIDATE_LIMIT]
+    def executable(candidate: Dict[str, Any]) -> bool:
+        return candidate["applicability"] == "full" or bool(candidate.get("bindings"))
+
+    shown = [c for c in candidates if c["applicability"] != "incompatible" and not weak_hint(c)]
+    return sorted(shown, key=lambda c: (not executable(c), _stable(c)))[:CANDIDATE_LIMIT]
+
+
+def _hidden_candidates(
+    candidates: List[Dict[str, Any]], shown: List[Dict[str, Any]], conflicts: List[Dict[str, Any]]
+) -> Dict[str, int]:
+    """统计默认列表没有展示的候选：按召回依据或超出显示上限计数，并单列其中带反证的条目。"""
+    listed = {c["id"] for c in (*shown, *conflicts)}
+    hidden = {"replaced-x86-instruction": 0, "generic-signal": 0, "display-limit": 0, "with-counter-evidence": 0}
+    for candidate in candidates:
+        if candidate["id"] in listed:
+            continue
+        hidden[weak_hint_kind(candidate) or "display-limit"] += 1
+        hidden["with-counter-evidence"] += bool(candidate.get("conflicts"))
+    return hidden
+
+
+def _site_count(item: Dict[str, Any], with_sites: bool = True) -> str:
+    """一条站点摘要的站点数与操作数；`with_sites` 时附前两个站点 ID。"""
+    return (f": {item['sites']} site(s), {item['operations']} operation(s)"
+            + (f" from {', '.join(f'`{site}`' for site in item['site_ids'][:2])}" if with_sites and item["site_ids"] else ""))
 
 
 def _describe_candidate(candidate: Dict[str, Any]) -> str:
@@ -864,14 +918,50 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             info = b["static_analysis"]
             lines.append(f"- Static analysis `{info['directory']}/summary.json` "
                          f"({info['status']}, residual groups={info['residuals']}, gaps={info['gaps']})")
+            if info.get("lifted"):
+                # 行为视图与摘要在同一目录发布，每条语句以操作 ID 开头；旧导出的摘要没有这一项。
+                lines.append(f"- Behavior view `{info['directory']}/{info['lifted']}` "
+                             "(one line per operation; read it after this summary)")
         # 完整函数 ID 可直接复制到 brief.py --function。
         lines.append(f"- **Function ID**: `{b['function_id']}`")
         lines.append(f"- **Go Signature**: `{gh['signature'] or 'undeclared'}` (`{gh['package']}` / `{gh['file']}`)")
         if b["go_references"]:
+            grouped: Dict[str, List[str]] = {}
+            for r in b["go_references"]:
+                label = "+".join(r.get("roles") or _reference_roles(r["relation"]))
+                grouped.setdefault(label, []).append(f"`{r['function']}` [{','.join(r['relation'])} via {','.join(r['via'])}]")
             refs = "; ".join(
-                f"`{r['function']}` [{','.join(r['relation'])} via {','.join(r['via'])}]" for r in b["go_references"][:6]
+                f"{label}: " + ", ".join(items[:4]) + (f" (+{len(items) - 4} more)" if len(items) > 4 else "")
+                for label, items in grouped.items()
             )
-            lines.append(f"- **Go References**: {refs}")
+            lines.append(f"- **Go References** by role (reading material and test oracle, not the deliverable): {refs}")
+        fallback = b["pure_go_fallback"]
+        status = b.get("fallback_status") or {}
+        if fallback:
+            origin = "source checked" if status.get("source_checked") else "graph evidence only, source not rechecked"
+            lines.append(
+                f"- **Entry baseline** (`pure_go_fallback`): `{fallback['func']}` "
+                f"`{fallback['file']}:{fallback['lines'][0]}-{fallback['lines'][1]}` "
+                f"signature={fallback.get('signature_verdict', 'unverified')}, {origin}. Locating it only shows that a Go "
+                "counterpart can be built for a differential; independence and output equivalence still need tests"
+            )
+        else:
+            lines.append(f"- **Entry baseline** (`pure_go_fallback`): none ({', '.join(status.get('reasons') or ['unknown'])})")
+        if b.get("other_build_implementations"):
+            others = "; ".join(
+                f"`{r['function']}` `{r['file']}:{r['lines'][0]}` "
+                f"({r['signature_verdict']}, needs {', '.join(r['conditions']) or 'unknown conditions'})"
+                for r in b["other_build_implementations"][:4]
+            )
+            lines.append(f"- **Other-build implementations** (not active in this build, reference only): {others}")
+        gaps = b.get("reference_gaps") or []
+        # 方法调用方在 Go 代码里很常见，逐条列出会淹没其他缺口；完整列表在 JSON 里，这里只汇总条数。
+        methods = [g for g in gaps if g["reason"] == "method-caller"]
+        parts = [f"{g['reason']} `{g['function']}` `{g['file']}:{g['line']}`" for g in gaps if g["reason"] != "method-caller"][:6]
+        if methods:
+            parts.append(f"{len(methods)} method caller(s) not traced further")
+        if parts:
+            lines.append(f"- **Reference gaps** ({len(gaps)}): " + "; ".join(parts))
         for caller in b["callers"][:4]:
             guards = " && ".join(
                 ("" if guard["branch"] else "!") + f"({guard['condition']})" for guard in caller["guards"]
@@ -942,14 +1032,62 @@ def render_markdown(doc: Dict[str, Any]) -> str:
                 f"- **FAST PATH (Operator Kernel)**: `{b.get('matched_standard_kernel', '')}` | tiers=`{', '.join(b['recommended_tiers'])}` "
                 f"({srcs}) — signature, effects, exits and declared semantic conditions verified; compile via `c2plan9.py`, still run the differential"
             )
+        sites_of = {c["id"]: [item["site_id"] for item in c["bindings"]] for c in b["candidates"] if c.get("bindings")}
         if b.get("bindable"):
-            lines.append("- **Proven bindings** " + ", ".join(f"`{key}`" for key in b["bindable"]))
+            lines.append("- **Proven bindings** " + "; ".join(
+                f"`{key}` {len(sites_of.get(key, []))} site(s) at {', '.join(f'`{site}`' for site in sites_of.get(key, [])[:3])}"
+                for key in b["bindable"]
+            ))
         if b.get("manual_candidates"):
             lines.append("- **Partial matches needing evidence** " + ", ".join(
                 f"`{key}`" for key in b["manual_candidates"]
             ))
-        lines.append(f"- **Candidates** ({len(b['candidates'])}):")
-        lines.extend(_describe_candidate(candidate) for candidate in _display_candidates(b["candidates"]))
+        if b.get("pending_bindings"):
+            lines.append("- **Pending bindings** (a condition is unmet; keep these computations) " + "; ".join(
+                f"`{item['id']}` {', '.join(item['reasons'])}"
+                + (f" of {', '.join(item['values'])}" if item["values"] else "") + _site_count(item)
+                for item in b["pending_bindings"]
+            ))
+        if b.get("advisory_sites"):
+            lines.append("- **Advisory sites** (optional primitives; hints only, not bound) " + "; ".join(
+                f"`{item['id']}`" + _site_count(item, False) for item in b["advisory_sites"]
+            ))
+        bound = sum(len(x["operations"]) for c in b["candidates"] if c["kind"] == "primitive" for x in c.get("bindings") or [])
+        waiting = sum(item["operations"] for item in b.get("pending_bindings") or [])
+        hinted = sum(item["operations"] for item in b.get("advisory_sites") or [])
+        info = b.get("static_analysis") or {}
+        # 只有存在局部机会、挂起或提示时才说明覆盖；没有这些行就表示全部操作都由入口自己实现。
+        if bound or waiting or hinted:
+            lines.append(
+                f"- **Local coverage**: {bound} operation(s) bound"
+                + (f", {waiting} pending" if waiting else "") + (f", {hinted} only hinted" if hinted else "")
+                + "; every other operation stays with the entry"
+            )
+        total = len(b["candidates"])
+        # 反证单列，弱提示移出默认列表：展示顺序不改变候选、选中内核、档位与覆盖。
+        conflicts, shown = _conflict_candidates(b["candidates"]), _display_candidates(b["candidates"])
+        if conflicts:
+            lines.append(f"- **Key conflicts** ({len(conflicts)}; do not use):")
+            lines.extend(_describe_candidate(candidate) for candidate in conflicts)
+        hidden = _hidden_candidates(b["candidates"], shown, conflicts)
+        reasons = [
+            f"{hidden[key]} {wording}" for key, wording in (
+                ("replaced-x86-instruction", "by replaced x86 instruction only"),
+                ("generic-signal", "by generic signal only"),
+                ("display-limit", f"beyond the display limit of {CANDIDATE_LIMIT}"),
+                ("with-counter-evidence", "of them with counter-evidence"),
+            ) if hidden[key]
+        ]
+        location = f"`{info['directory']}/matches.json`" if info else "`briefs.json`"
+        if total:
+            lines.append(
+                f"- **Candidate display**: {len(shown) + len(conflicts)} of {total} shown"
+                + (f", {len(conflicts)} under Key conflicts" if conflicts else "")
+                + ("; hidden: " + "; ".join(reasons) if reasons else "; none hidden")
+                + f"; all in {location}"
+            )
+        lines.append(f"- **Candidates** ({total}):")
+        lines.extend(_describe_candidate(candidate) for candidate in shown)
         sp = b.get("simd_profile") or {}
         if sp.get("amd64_idioms"):
             lines.append(f"- **SIMD Profile**: strategy=`{sp.get('refactor_strategy', 'scalar-or-eval')}` idioms=`{','.join(sp['amd64_idioms'])}`")
@@ -957,7 +1095,11 @@ def render_markdown(doc: Dict[str, Any]) -> str:
             ucs = b["upstream_c_source"]
             loc = f"{ucs.get('file')}:{ucs.get('line')}" if ucs.get("line") else str(ucs.get("file"))
             lines.append(f"- **Upstream C Source**: `{loc}` (`{ucs.get('func') or '-'}` | kind=`{ucs.get('kind')}`, confidence=`{ucs.get('confidence')}`)")
+        # 实施路线说明怎样产出 ARM64 汇编；算法参考说明编写 C 时可以参照什么，两者独立选择。
         lines.append(f"- **Migration Route**: `{b.get('migration_route', 'c2plan9-isa-synthesize')}` | {b.get('migration_reason', '')}")
+        lines.append(
+            f"- **C seed** (`c_seed_route`): `{b.get('c_seed_route', 'c2plan9-isa-synthesize')}` | {b.get('c_seed_reason', '')}"
+        )
         lines.append("")
     return "\n".join(lines)
 

@@ -107,8 +107,127 @@ def verify_headers(project, graph):
         raise ValueError("include_sha256 changed; extract the CPG again")
 
 
-def validate_result(graph, selected, checksums):
-    """核对 Go 提取器输出与选中文件集合、哈希摘要、诊断项及完整度状态的一致性。"""
+def _tags(value):
+    """按提取器的规则拆分构建标签：逗号或空格分隔，排序后比较，与书写顺序无关。"""
+    return sorted(part for part in re.split(r"[, ]+", value or "") if part)
+
+
+def _go_version(value):
+    """与提取器一致地补全 `go` 前缀；空串表示沿用项目工具链版本。"""
+    return value if not value or value.startswith("go") else "go" + value
+
+
+def build_context(graph):
+    """读取提取器回显的构建配置并规范化，供核对请求参数与重放时的构建条件。"""
+    context = graph.get("build_context")
+    if not isinstance(context, dict) or not isinstance(context.get("amd64_level"), int):
+        raise ValueError("extractor output is missing a valid build_context")
+    return {"tags": _tags(context.get("tags")), "go_version": _go_version(context.get("go_version")),
+            "cgo": bool(context.get("cgo")), "amd64_level": context["amd64_level"],
+            "baseline_tag": context.get("baseline_tag") or ""}
+
+
+def requested_build(args):
+    """规范化调用方请求的构建配置；未指定 Go 版本时留空，表示不比较版本。"""
+    return {"tags": _tags(getattr(args, "tags", "")), "go_version": _go_version(getattr(args, "go_version", "")),
+            "cgo": bool(getattr(args, "cgo", False)), "amd64_level": int(getattr(args, "amd64_level", 1)),
+            "baseline_tag": getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG) or ""}
+
+
+def build_differences(actual, requested):
+    """列出两份规范化构建配置的差异，空列表表示一致。"""
+    return [f"{key}: graph {actual[key]!r}, requested {requested[key]!r}"
+            for key in ("tags", "go_version", "cgo", "amd64_level", "baseline_tag")
+            if (key != "go_version" or requested[key]) and actual[key] != requested[key]]
+
+
+def _recorded_digests(package):
+    """取出一个包记录里带内容摘要的 Go 文件，键为相对项目根的路径。"""
+    name = package.get("directory")
+    return {f"{name}/{source}": entry["sha256"] for source, entry in package["sources"].items()
+            if isinstance(entry, dict) and entry.get("sha256")}
+
+
+def _package_directory(project, package):
+    """校验一条包记录并返回 (相对目录名, 目录路径, 已记录的文件表)。"""
+    name = package.get("directory")
+    recorded = package.get("sources")
+    if (not isinstance(name, str) or not name or Path(name).is_absolute() or ".." in Path(name).parts
+            or not isinstance(recorded, dict) or any(not isinstance(k, str) or "/" in k or k in ("", ".", "..") for k in recorded)):
+        raise ValueError("invalid Go package source record; extract the CPG again")
+    directory = project / name
+    reject_symlinks(directory)
+    if not directory.is_dir():
+        raise ValueError(f"Go package directory disappeared: {name}; extract the CPG again")
+    return name, directory, recorded
+
+
+def _verify_package_files(project, package):
+    """核对一个含生效汇编的包目录当前的非测试 Go 文件集与提取时一致，只比较文件名。"""
+    name, directory, recorded = _package_directory(project, package)
+    with os.scandir(directory) as entries:
+        current = sorted(e.name for e in entries if e.name.endswith(".go") and not e.name.endswith("_test.go")
+                         and not e.is_dir(follow_symlinks=False))
+    added = sorted(set(current) - set(recorded))
+    removed = sorted(set(recorded) - set(current))
+    if added or removed:
+        raise ValueError(f"Go file set of package {name} changed (added {added}, removed {removed}); extract the CPG again")
+
+
+def _verify_package_digests(project, package):
+    """核对包记录里带摘要的 Go 文件内容未变，覆盖主构建、基线构建与两种构建都不生效的文件。"""
+    name, _, _ = _package_directory(project, package)
+    digests = _recorded_digests(package)
+    if digest_inputs({("go", key): project / key for key in digests}) != digests:
+        raise ValueError(f"Go source of package {name} changed; extract the CPG again")
+
+
+def verify_replay_build(cpg, requested):
+    """带源码重放前核对构建配置：图提取时的标签、Go 版本、架构等级、cgo 与基线标签须与本次请求一致。"""
+    differences = build_differences(build_context(cpg), requested)
+    if differences:
+        raise ValueError("CPG build context differs from the requested options ("
+                         + "; ".join(differences) + "); extract the CPG again")
+
+
+def verify_replay_sources(project, cpg):
+    """带源码重放前核对源码输入，全部通过才允许读取源码片段；返回是否核对了包文件集。
+
+    依次核对含生效汇编的包目录当前的 Go 文件名集合、项目头文件、入口汇编、主构建与基线构建读取过的 Go 源码摘要，
+    最后核对包内其余带摘要的文件。新增同名实现会改变哪些文件生效，只比对已记录的摘要发现不了，所以文件集本身也要一致。
+    旧图没有包文件集记录时无法完成这项核对，配置了基线标签就必须重新提取。
+    """
+    # 先核对候选文件集的名字：新增或删除的文件在这里报出；内容摘要随后再比，报错文案与旧版一致。
+    packages = cpg.get("go_host_packages")
+    if packages is None:
+        if build_context(cpg)["baseline_tag"]:
+            raise ValueError("this CPG has no Go package file set (older extractor); extract the CPG again, "
+                             "or replay without --project-root to display only its recorded evidence")
+    else:
+        for package in packages:
+            _verify_package_files(project, package)
+    verify_headers(project, cpg)
+    for field in ("source_sha256", "go_source_sha256"):
+        names = cpg[field]
+        if any(Path(name).is_absolute() or ".." in Path(name).parts for name in names):
+            raise ValueError(f"invalid path in {field}; extract the CPG again")
+        try:
+            changed = digest_inputs({("source", name): project / name for name in names}) != names
+        except OSError as error:
+            raise ValueError(f"{field} changed; a recorded source cannot be read ({error}); extract the CPG again") from error
+        if changed:
+            raise ValueError(f"{field} changed; extract the CPG again")
+    for package in packages or []:
+        _verify_package_digests(project, package)
+    return packages is not None
+
+
+def validate_result(graph, selected, checksums, expected=None):
+    """核对 Go 提取器输出与选中文件集合、哈希摘要、诊断项及完整度状态的一致性；传入 `expected` 时另核对构建配置回显。"""
+    if expected is not None:
+        differences = build_differences(build_context(graph), expected)
+        if differences:
+            raise ValueError("extractor output build context differs from the request: " + "; ".join(differences))
     status = graph.get("status")
     if status not in {"complete", "partial"}:
         raise ValueError("extractor output is missing a valid complete/partial status")
@@ -254,11 +373,11 @@ def run(args, *, graph_only=False):
     if getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG):
         command.extend(("-baseline-tag", getattr(args, "baseline_tag", DEFAULT_BASELINE_TAG)))
     if args.go_version:
-        command.extend(("-go-version", args.go_version))
+        goversion = args.go_version
     else:
         goversion = subprocess.run([args.project_go, "env", "GOVERSION"], cwd=project,
                                    check=True, capture_output=True, text=True, timeout=60).stdout.strip()
-        command.extend(("-go-version", goversion))
+    command.extend(("-go-version", goversion))
     if args.cgo:
         command.append("-cgo")
     for option in ("module", "revision"):
@@ -276,17 +395,26 @@ def run(args, *, graph_only=False):
         detail = process.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(f"extractor exited with {process.returncode}" + (f": {detail}" if detail else ""))
     graph = json.loads(process.stdout)
-    unresolved_count = validate_result(graph, selected, checksums)
+    expected = requested_build(args)
+    expected["go_version"] = _go_version(goversion)
+    unresolved_count = validate_result(graph, selected, checksums, expected)
     if not graph_only:
         markdown = render(graph)
         cfg = {key: value for key, value in graph.items() if key != "go_host_facts"}
         cfg_bytes = json.dumps(cfg, ensure_ascii=False, indent=2).encode("utf-8")
+    # cpg.py 只转发生效汇编的宿主记录并在建图时取走 go_host_facts；包内 Go 文件集另行带出，供带源码重放核对。
+    packages = (graph.get("go_host_facts") or {}).get("packages") or []
     cpg = build_cpg(graph)
     cpg["source_root"] = str(project)
+    cpg["go_host_packages"] = packages
     verify_headers(project, cpg)
     host_paths = {("go", name): project / name for name in cpg["go_source_sha256"]}
     if digest_inputs(host_paths) != cpg["go_source_sha256"]:
         raise ValueError("a Go host source changed during extraction")
+    for package in cpg["go_host_packages"]:
+        digests = _recorded_digests(package)
+        if digest_inputs({("go", key): project / key for key in digests}) != digests:
+            raise ValueError("a Go host source changed during extraction")
     if digest_inputs(selected) != checksums:
         raise ValueError("a selected source changed during extraction; graph artifacts were not published")
     if graph_only:
@@ -327,8 +455,8 @@ def main():
     parser.add_argument("--amd64-level", type=int, default=1, choices=range(1, 5), help="effective GOAMD64 level")
     parser.add_argument("--cgo", action="store_true", help="enable the project cgo build tag")
     parser.add_argument("--baseline-tag", default=DEFAULT_BASELINE_TAG,
-                        help="negative build tag selecting the pure-Go baseline build; used to locate the baseline Go "
-                             "implementation of each assembly caller (pass '' to disable)")
+                        help="negative build tag selecting the pure-Go baseline build; used to locate the Go "
+                             "implementation of each assembly entry and of its callers (pass '' to disable)")
     parser.add_argument("--tag", help="Optional target slug to publish under cpg/<tag>/ and asm_graph/<tag>/ without contending on cpg.lock")
     args = parser.parse_args()
     try:

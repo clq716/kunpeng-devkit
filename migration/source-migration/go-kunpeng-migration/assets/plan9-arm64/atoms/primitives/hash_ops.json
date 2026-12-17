@@ -51,6 +51,7 @@
       "operations": ["word-rotate-left"],
       "recognition_fields": ["width"],
       "requires": {"width": 32, "r": {"min": 1, "max": 31}},
+      "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "word-rotate-left",
         "parameters": ["v", "r"],
@@ -65,6 +66,7 @@
       "operations": ["word-rotate-right"],
       "recognition_fields": ["width"],
       "requires": {"width": 32, "r": {"min": 1, "max": 31}},
+      "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "word-rotate-right",
         "parameters": ["v", "r"],
@@ -79,6 +81,7 @@
       "operations": ["word-rotate-left"],
       "recognition_fields": ["width"],
       "requires": {"width": 64, "r": {"min": 1, "max": 63}},
+      "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "word-rotate-left",
         "parameters": ["v", "r"],
@@ -93,6 +96,7 @@
       "operations": ["word-rotate-right"],
       "recognition_fields": ["width"],
       "requires": {"width": 64, "r": {"min": 1, "max": 63}},
+      "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "word-rotate-right",
         "parameters": ["v", "r"],

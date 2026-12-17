@@ -376,7 +376,7 @@ def _position_hash_fact(flow, site, path, accesses):
 
 
 def _frame_slot(frame, group, address):
-    """按偏移判断某次 FP 相对访存落在哪个参数或返回值槽位。"""
+    """按偏移判断某次 FP 相对访存落在哪个参数或返回值槽位。只看宿主给出的偏移，不看汇编里的名字。"""
     symbol = address.get("symbol") or {}
     if not frame or symbol.get("pseudo") != "FP":
         return None
@@ -385,6 +385,16 @@ def _frame_slot(frame, group, address):
         if slot["offset"] <= offset < slot["offset"] + slot["size"]:
             return slot
     return None
+
+
+def _slot_range(slot, address, width_bits):
+    """一次访存落在槽内的字节区间：返回 (槽内起始字节, 槽内字节数, 越过槽末端的字节数)。
+
+    起点在槽内时宽度可能越过末端，越过的字节不计入本槽；宽度未知时槽内字节数为 0。
+    """
+    start = address_offset(address) - slot["offset"]
+    width = width_bits // 8
+    return start, max(0, min(width, slot["size"] - start)), max(0, start + width - slot["size"])
 
 
 def _result_stores(flow, frame):
@@ -1333,10 +1343,24 @@ def _sinks(flow, frame):
             slot = _frame_slot(frame, "results", address)
             if slot:
                 if "write" in access["access"]:
+                    start, inside, beyond = _slot_range(slot, address, access["width_bits"])
                     result["abi_returns"].append({"instruction": flow.short(ident), "result": slot["name"],
-                                                  "width_bits": access["width_bits"], "slot_bits": slot["size"] * 8})
+                                                  "offset": start, "width_bits": access["width_bits"],
+                                                  "slot_bits": slot["size"] * 8})
+                    if beyond:
+                        result.setdefault("slot_overflows", []).append(
+                            {"instruction": flow.short(ident), "slot": slot["name"], "group": "results",
+                             "width_bits": access["width_bits"], "slot_bits": slot["size"] * 8})
                 continue
-            if _frame_slot(frame, "params", address):
+            slot = _frame_slot(frame, "params", address)
+            if slot:
+                if "write" in access["access"]:
+                    start, inside, beyond = _slot_range(slot, address, access["width_bits"])
+                    if beyond or not inside:
+                        # 写越过参数槽末端或宽度未知：保留证据，不当作普通的参数槽访问。
+                        result.setdefault("slot_overflows", []).append(
+                            {"instruction": flow.short(ident), "slot": slot["name"], "group": "params",
+                             "width_bits": access["width_bits"], "slot_bits": slot["size"] * 8})
                 continue
             if address.get("index"):
                 result["indexed_accesses"].append({"instruction": flow.short(ident), "access": access["access"],
@@ -1369,14 +1393,16 @@ def _sinks(flow, frame):
 def _exit_returns(flow, frame):
     """对每个正常出口核对是否写全了 ABI 结果槽。
 
-    反向必经分析：块结束时"一定已写"的结果槽是各函数内后继入口的交集，以 RET 结束的块为空集。
+    正向必经分析：块入口"一定已写"的字节是各前驱出口的交集，函数入口为空集；块内写入并入出口。
+    每个结果槽用位图记录，只覆盖了槽内一部分的写回不算写全。
     跳出函数的尾调用由被调方写结果，无法静态确认，单列为 tail_exits。栈帧不完整时不做判断。
     """
-    results = [slot["name"] for slot in (frame or {}).get("results") or []]
+    slots = (frame or {}).get("results") or []
+    results = [slot["name"] for slot in slots]
     summary = {
         "results": [
             {"name": slot["name"], "type": slot.get("type", ""), "size": slot["size"]}
-            for slot in (frame or {}).get("results") or []
+            for slot in slots
         ],
         "frame_complete": bool(frame) and bool(frame.get("complete", True)),
         "exits": [],
@@ -1387,58 +1413,72 @@ def _exit_returns(flow, frame):
         return summary
     reachable = [block for block in flow.blocks if block in flow.reachable]
     instructions = {block: flow.blocks[block]["instructions"] for block in reachable}
+    whole = {slot["name"]: (1 << slot["size"]) - 1 for slot in slots}
     written = {
-        block: [
-            {
-                _frame_slot(frame, "results", access["address"])["name"]
-                for access in ins["memory"]
-                if "write" in access["access"] and _frame_slot(frame, "results", access["address"])
-            }
-            for ins in instructions[block]
-        ]
+        block: [(name, ((1 << inside) - 1) << start)
+                for ins in instructions[block] for access in ins["memory"] if "write" in access["access"]
+                for slot in [_frame_slot(frame, "results", access["address"])] if slot
+                for name in [slot["name"]]
+                for start, inside, _ in [_slot_range(slot, access["address"], access["width_bits"])] if inside]
         for block in reachable
     }
-    # 乐观初值：先假设每块入口都已写全，迭代中收缩到真实的"一定已写"集合。
-    covered = {block: set(results) for block in reachable}
-
-    def after_block(block):
-        """返回 (块结束时一定已写的结果槽, 是否有跳出函数的边)。"""
-        certain, tail = None, False
-        for target, kind in flow.successors(block):
-            if target in covered:
-                certain = set(covered[target]) if certain is None else certain & covered[target]
-            elif kind == "return":
-                certain = set()
-            elif kind not in ("trap", "unresolved"):
-                tail = True
-        return (set(results) if certain is None else certain), tail
+    # 只统计可达前驱：不可达块即使有边指向可达块，也不在任何从入口出发的路径上。
+    previous = defaultdict(list)
+    for edge in flow.function.get("edges") or []:
+        if edge.get("to") in instructions and edge.get("from") in instructions:
+            previous[edge["to"]].append(edge["from"])
+    # 乐观初值：先假设每块出口都已写全，迭代中收缩到真实的一定已写字节。
+    covered = {block: dict(whole) for block in reachable}
 
     def before_block(block):
-        certain, tail = after_block(block)
-        for names in reversed(written[block]):
-            certain |= names
+        """返回块入口一定已写的字节。函数入口尚无写入，即使有回边指向它也一样。"""
+        if block == flow.function["entry"] or not previous[block]:
+            return {}
+        certain = dict(whole)
+        for parent in previous[block]:
+            certain = {name: mask & covered[parent].get(name, 0) for name, mask in certain.items()}
+        return certain
+
+    def after_block(block):
+        """返回 (块出口一定已写的字节, 是否有跳出函数的边)。"""
+        certain, tail = before_block(block), False
+        for name, mask in written[block]:
+            certain[name] = certain.get(name, 0) | mask
+        for target, kind in flow.successors(block):
+            # 跳出函数的转移由被调方写结果：正常返回以外的目标不算本函数的出口条件。
+            if target not in covered and kind not in ("return", "trap", "unresolved"):
+                tail = True
         return certain, tail
 
     changed = True
     while changed:
         changed = False
         for block in reachable:
-            certain, _ = before_block(block)
+            certain, _ = after_block(block)
             if certain != covered[block]:
                 covered[block] = certain
                 changed = True
     for block in reachable:
-        certain, tail = before_block(block)
+        certain, tail = after_block(block)
         if tail:
             summary["tail_exits"].append(flow.short(instructions[block][-1]["id"]))
         # RET 总是基本块的最后一条指令，块内其余写入都在它之前。
         if instructions[block] and instructions[block][-1].get("flow") == "return":
             summary["exits"].append({
                 "instruction": flow.short(instructions[block][-1]["id"]),
-                "missing": sorted(set(results) - certain),
+                "missing": sorted(name for name, mask in whole.items() if certain.get(name, 0) != mask),
             })
     summary["exits"].sort(key=lambda exit_: (int(exit_["instruction"].split("/")[0][1:]), int(exit_["instruction"].rsplit("/i", 1)[1])))
     summary["all_exits_return"] = all(not exit_["missing"] for exit_ in summary["exits"])
+    # 没有写全的槽保留它的写回指令与槽内区间，供逐槽核对。
+    incomplete = {name for exit_ in summary["exits"] for name in exit_["missing"]}
+    summary["partial_writes"] = [
+        {"instruction": flow.short(ident), "result": slot["name"], "offset": start, "width_bits": inside * 8,
+         "slot_bits": slot["size"] * 8}
+        for ident in flow.order for access in flow.code[ident]["memory"] if "write" in access["access"]
+        for slot in [_frame_slot(frame, "results", access["address"])] if slot and slot["name"] in incomplete
+        for start, inside, _ in [_slot_range(slot, access["address"], access["width_bits"])]
+    ]
     return summary
 
 
@@ -1539,6 +1579,9 @@ def _source_range(flow, idents):
 
 def analyze(function, flow, frame=None):
     """对一个汇编函数求操作事实、关键区域、可观察写入与出口返回；非 amd64、没有可达指令或构建下不生效时只返回空结果。"""
+    if function.get("symbol", {}).get("abi", "") not in ("", "ABI0"):
+        # 宿主帧按 ABI0 的 FP 布局给出，只对 ABI0 入口成立；寄存器 ABI 的入口不借用参数名和结果槽。
+        frame = None
     empty = {"results": [], "frame_complete": bool(frame) and bool(frame.get("complete", True)), "exits": [], "tail_exits": [],
              "all_exits_return": None, "oversized": [], "result_values": {}}
     if function.get("goarch") != "amd64" or not function.get("reachable_blocks") or function.get("build_active") is False:
@@ -1568,9 +1611,10 @@ def analyze(function, flow, frame=None):
             fact["operation"] for fact in facts if ff.block_of.get(ff.long(fact["anchor"])) in set(region["blocks"])
         })
     exits = _exit_returns(ff, frame)
+    # 写回越过结果槽末端：按槽内起点算，宽度等于槽宽但从槽中间开始的写同样越界。
     exits["oversized"] = [
         {"instruction": item["instruction"], "result": item["result"], "width_bits": item["width_bits"], "slot_bits": item["slot_bits"]}
-        for item in sinks["abi_returns"] if item["width_bits"] > item["slot_bits"]
+        for item in sinks["abi_returns"] if item["offset"] * 8 + item["width_bits"] > item["slot_bits"]
     ]
     exits["result_values"] = _result_values(ff, frame)
     return {"facts": facts, "regions": regions, "sinks": sinks, "exits": exits}

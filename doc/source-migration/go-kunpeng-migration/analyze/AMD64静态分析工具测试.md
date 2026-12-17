@@ -34,6 +34,7 @@ python3 -B "$A" --project-root "$PROJECT_ROOT" --work-dir "$WORK_DIR" --build-go
 
 - 默认递归选择文件名按下划线分隔后含 `amd64` 的 `.s`。跳过隐藏项、下划线开头的项和 `vendor`、`testdata` 目录。加 `--amd64 pkg/code.s` 改为显式选择，可重复。
 - 构建条件用 `--go-version go1.23 --tags tag1,tag2 --amd64-level 3 --cgo` 按需调整。检查 `index.json` 的 `build_context`、`inactive`、`diagnostics`、`host_diagnostics`，避免把未生效代码算进漏识别。
+- `--baseline-tag` 指定纯 Go 基线构建的负向标签，默认 `noasmtest`，传空串关闭，与 `run.py` 共用同一默认值。基线构建下生效的 Go 文件进入 `index.json` 的 `go_source_sha256`，`build_context.baseline_tag` 记录实际取值。
 - 加 `--function Probe --tag single` 仅导出一个函数，改用 `OUT="$WORK_DIR/analysis/single"`。重名时从错误返回的 `candidates` 选完整 ID。切换项目、标签或资产版本时使用新目录或新 tag。
 - 退出码非零时查看错误信息，勿沿用旧结果。退出码 0 时仍须检查 `partial`，先读 `briefs.md`，再按下列检查定位函数。
 
@@ -69,15 +70,43 @@ PY
 | 合成样本 | 9 条可达操作。命中 `masked-crc32c-update`，哈希及掩码绑定 `hash_ops.kp_hash4_crc32c`，`required_loads` 保留 32 位读。16 位表读写留在剩余 7 条中 |
 | 将合成样本的清零替换为 `MOVL $1, DX` 并重跑 | 零初值条件不满足，不能绑定上述原语 |
 | 掩码后插入 `SETEQ R9` | 标志位仍被使用，`pending_bindings` 给出 `shared-output`。`bindable` 为空，原语在 `manual_candidates`，10 条操作全部保留 |
+| 旋转、字节交换或宽乘的站点参数、读位置与结果都已证实 | 对应原语的 `bindings` 为空，`advisory_sites` 列出站点、参数与结果，不进 `bindable` 与 `manual_candidates`，剩余段保持连续。标志仍被使用时 `advisory_sites` 为空，原因在 `pending_bindings` |
 | 在样本同包 Go 文件增加 `var Selected = Probe` | `briefs.json` 的 `function_value_uses` 指向初始化文件和行号 |
+| 汇编及其无体声明带 `!noasmtest`，同包另有 `//go:build !amd64 \|\| noasmtest` 的同名 Go 实现 | `pure_go_fallback` 指向该实现，`fallback_status.verdict` 为 `located`。这只说明可以构造差分对照，独立性与输出等价仍须实测 |
+| 入口只有调用后的 Go 续写 | 续写函数以 `post-call-logic` 角色列在 `go_references`，`pure_go_fallback` 为空，`fallback_status.reasons` 写明原因 |
+| 同名实现只在 `arm64` 或其他标签下生效 | 列在 `other_build_implementations` 并写明所需条件，不进入 `go_references` 与回退 |
+| 基线构建里有多个同名实现，或一条无体声明对应两个同名汇编入口 | `pure_go_fallback` 为空，原因分别为 `ambiguous-baseline` 与 `no-unique-go-declaration` |
+| 经两层包装才找到有基线实现的调用方 | 该基线以 `wrapper-baseline-counterpart` 列出，带 `chain` 逐跳的调用点与守卫，不充当入口基线 |
+| 同入口基线与受管绑定并存 | `migration_route` 按原有条件选择，`c_seed_route` 为 `go-pure-fallback` 并带文件与行号；`Proven bindings`、`Advisory sites`、`Local coverage` 各占一行 |
+| 去掉受管站点，只剩已证实的标量旋转 | `bindable` 为空，没有 `primitive:` 路线；`c_seed_reason` 与去掉之前逐字相同 |
+| 只有调用后的 Go 续写和通用向量指令信号 | `c_seed_route` 为 `c2plan9-isa-synthesize`，原因以 `No algorithm reference` 开头并把续写列为阅读线索；`suggested_routes` 没有 `skeleton:`，`matched_operator` 为空，`Candidate display` 写明隐藏的弱提示数 |
+| 同名骨架要求至少 32 位表项，源函数是 16 位表 | `Key conflicts` 列出该骨架与 `table width [16] bits`，`matches.json` 保留反证 |
+| 掩码前把中间 CRC 另存一份 | 函数级 `pending_bindings` 列出原语、`shared-output` 与被共享的值，原语在 `manual_candidates` |
+| 同文件有基础档与 `AVX512` 档两个变体，另有 `safe`、`unsafe` 两个语义变体 | `AVX512` 档的两个路线字段都是 `skip-redundant-x86-tier`；`safe`、`unsafe` 各自独立；`match --brief-json` 对完整文档给出相同结论 |
+| 旧摘要只有 `pure_go_fallback` 而没有 `fallback_status` | `match --brief-json` 不选 `go-pure-fallback`，原因保留文件与函数名并写明 `re-extract`；绑定结论不变 |
+| 篡改摘要里的路线、已选内核、绑定或变体角色后复算 | 每行结论与未篡改时相同；打乱 `briefs` 顺序或重复运行，输出逐字节相同 |
 | 缺少 Go 声明或调用效果未知 | 查看 `gaps.json`，分别查找 `missing-or-incomplete-go-frame` 和 `call-effects-require-summary`，不应选中整函数内核 |
 | 真实项目的间接写入 | 从 `function.json` 的 `sinks.state_writes` 追溯操作 ID。核对参数来源、读改写旧值和字段间接读取。来源不明须保留缺口 |
+| 同一调用点的两个返回值依赖不同输入 | `semantics.jsonl` 的调用操作带 `return_dependencies`。逐个污染输入后，`return_definitions` 只撤回依赖该输入的寄存器，`unknown_returns` 列出被撤回的寄存器，其余返回值的使用者没有缺口 |
+| 结果槽只写了一部分，或写入从槽中间越过末端 | `function.json` 的 `observable.exits[].missing` 列出未写全的槽，`partial_writes` 给出对应的写回指令与槽内区间，`oversized` 列出越界的写回 |
 | 仅识别到 L1、L2 或 L3 | `residuals.json` 仍包含这些操作。检查 `matches.json` 的不适用条件、证据站点和参数，避免用候选数量代替覆盖率 |
+| 汇编使用参数宏或重复宏 | `cpg.json` 的函数带 `macro_templates`、`macro_calls`，展开出的指令带 `macro_id`。按[宏来源字段](AMD64宏来源字段.md)核对归属，无宏的函数没有这些字段 |
 
 ## 4. 复测与定位
-已有阶段 4 的 CPG 时，运行 `python3 -B "$A" --cpg "$CPG" --work-dir "$WORK_DIR" --tag replay`。可加 `--project-root "$PROJECT_ROOT"` 核对已有文件摘要。更改源码、构建条件或新增文件后重新提取。
+已有阶段 4 的 CPG 时，运行 `python3 -B "$A" --cpg "$CPG" --work-dir "$WORK_DIR" --tag replay`。加 `--project-root "$PROJECT_ROOT"` 后先核对构建配置与本次 `--go-version`、`--tags`、`--amd64-level`、`--cgo`、`--baseline-tag` 一致，再核对项目头文件、入口汇编、主构建与基线构建读取过的 Go 源码摘要，以及含生效汇编的包目录当前的 Go 文件集。任一不符即报错并要求重新提取。
+
+| 重放前的改动 | 报错 |
+|---|---|
+| 修改基线构建下的 Go 源码 | `go_source_sha256 changed` |
+| 新增或删除 Go 文件 | `Go file set of package ... changed` |
+| 换基线标签、项目标签或架构等级 | `CPG build context differs from the requested options` |
+| 修改只在其他架构或标签下生效的 Go 文件 | `Go source of package ... changed` |
+
+旧 CPG 没有包文件集记录时，配置了基线标签就只能重新提取。去掉 `--project-root` 仅按原图证据展示，入口基线留空并标注 `legacy-graph`。
 
 先核对角色、位宽和合流值，再看 `relations.json` 的 `verdicts` 与 `unknown`。对照 `facts.jsonl` 的 `operations`、`sources` 找证据。用 `matches.json` 区分行为命中、兼容性、待核条件和实际绑定。
+
+`asset_registry.py match --brief-json "$OUT/briefs.json"` 按事实复算每行的路线、参考、绑定、候选与变体角色，结论须与 `briefs.json` 一致。传入完整文档才有变体结论；单行或缺成员时不给出跳过。
 
 脚本或资产变更后校验三库、运行外置定向与全量回归。无外置环境时可独立执行第 1 至 3 节。
 

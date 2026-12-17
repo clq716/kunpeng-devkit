@@ -46,6 +46,7 @@ type preprocessor struct {
 	repeated                    map[string][]string
 	headerBytes, headers, steps int
 	userMacros, includeError    bool
+	macro                       macroIndex // 宏定义与调用实例的来源索引
 	line                        int
 }
 
@@ -206,14 +207,16 @@ func (p *preprocessor) charge(name string, depth int) error {
 	return nil
 }
 
-func (p *preprocessor) expand(name string, at sourceLine, depth int) error {
+func (p *preprocessor) expand(name string, site token.Token, at sourceLine, depth int) error {
 	p.steps++
 	if p.steps > maxRepeatSteps || depth > 32 {
 		return fmt.Errorf("repeated macro expansion budget exceeded")
 	}
 	if children := p.repeated[name]; children != nil {
-		for _, child := range children {
-			if err := p.expand(child, at, depth+1); err != nil {
+		previous, pushed := p.macro.enter(name, site, at, len(p.lines)+1)
+		defer func() { p.macro.leave(previous, pushed) }()
+		for i, child := range children {
+			if err := p.expand(child, p.childSite(name, i), at, depth+1); err != nil {
 				return err
 			}
 		}
@@ -222,6 +225,7 @@ func (p *preprocessor) expand(name string, at sourceLine, depth int) error {
 			return err
 		}
 		p.emit(name+";", at)
+		p.macro.leaf(name, site, len(p.lines))
 	}
 	return nil
 }
@@ -260,6 +264,11 @@ func (p *preprocessor) file(file, src string, builtin bool) error {
 			continue
 		}
 		raw, at := src[offset:t.Pos.Offset], sourceLine{file, ln}
+		var directive []token.Token
+		if tokens[start].Kind == token.Hash {
+			// 宏定义正文按 SDK 规则处理注释，须在 DeleteFunc 原地改写切片之前保留原始记号。
+			directive = slices.Clone(tokens[start:i])
+		}
 		line := slices.DeleteFunc(tokens[start:i], func(x token.Token) bool { return x.Kind == token.Comment })
 		start, offset, ln = i+1, t.End.Offset, t.End.Line
 		if len(line) == 0 {
@@ -285,11 +294,13 @@ func (p *preprocessor) file(file, src string, builtin bool) error {
 			}
 			name := line[0].Text
 			if (len(line) == 1 || len(line) == 2 && line[1].Kind == token.Semicolon) && p.repeated[name] != nil {
-				if err := p.expand(name, at, 0); err != nil {
+				if err := p.expand(name, line[0], at, 0); err != nil {
 					return err
 				}
 			} else {
+				first := len(p.lines) + 1
 				p.emit(raw, at)
+				p.macro.scan(file, src, line, at, first)
 			}
 			continue
 		}
@@ -334,6 +345,7 @@ func (p *preprocessor) file(file, src string, builtin bool) error {
 			p.parameterized[name] = len(args) > 1 && args[1].Kind == token.LParen && args[0].End.Offset == args[1].Pos.Offset
 			p.userMacros = p.userMacros || !builtin
 			p.emit(raw, at)
+			p.macro.directive(op == "define", name, file, args[0], directive, src)
 		case "include":
 			if !active {
 				continue
@@ -369,6 +381,8 @@ func (p *preprocessor) location(line int) sourceLine {
 
 // CFG 的文件仍为显式选中的 .s。指令若来自头文件，另记该头文件与真实行号。
 func (p *preprocessor) restore(fn *function) {
+	// 指令此时仍带预处理源的行列，先关联宏来源，再改回原始行号。
+	p.macro.attach(fn)
 	at := p.location(fn.Line)
 	fn.Line = at.line
 	if at.file != p.entry {

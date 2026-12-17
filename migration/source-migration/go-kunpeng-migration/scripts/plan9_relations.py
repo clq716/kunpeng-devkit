@@ -7,13 +7,16 @@
 from bisect import bisect_right
 from collections import defaultdict
 
+from plan9_calls import memory_barrier
+
 
 def _verdict(condition):
     return "proven" if condition else "disproven"
 
 
 def _possible_write(op):
-    if op.get("gaps") or op["kind"] in ("opaque", "call"):
+    """与建图共用同一组已证效果：仅公式未知或输入未知的纯读操作不阻断内存稳定性。"""
+    if op["kind"] in ("opaque", "call") or memory_barrier(op):
         return True
     if op.get("memory") not in (None, "read", "prefetch"):
         return True

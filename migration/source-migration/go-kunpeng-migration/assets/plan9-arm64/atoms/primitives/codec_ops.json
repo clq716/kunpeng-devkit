@@ -25,6 +25,7 @@
       "operations": ["word-byte-reversal"],
       "recognition_fields": ["width"],
       "requires": {"width": 32},
+      "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "word-byte-reversal",
         "parameters": ["v"],
@@ -39,6 +40,7 @@
       "operations": ["word-byte-reversal"],
       "recognition_fields": ["width"],
       "requires": {"width": 64},
+      "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "word-byte-reversal",
         "parameters": ["v"],

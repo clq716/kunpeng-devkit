@@ -35,6 +35,8 @@ _ARM64_MEM_WIDTH = {
     "FMOVS": 32,
 }
 PREFETCH_OPS = frozenset({"PRFM", "PRFUM"})
+# 只约束访存顺序的指令：没有寄存器和数据访存效果，但阻断跨指令的内存稳定性证明。
+ORDERING_BARRIERS = frozenset({"store-fence", "load-fence", "memory-fence"})
 
 
 def unit(name, arch):
@@ -221,7 +223,10 @@ def effects(ins, arch, flow, pair=None):
                     "address": {"kind": "memory", "symbol": {"pseudo": "SB", "name": rule.constant_symbol}},
                 })
             stack_delta = rule.stack_delta
-            if stack_delta < 0 and operands[0]["kind"] == "immediate":
+            if operation == isa.FORMULA_UNKNOWN:
+                # 读写结构和编码已证，计算公式留给缺口；不生成通道、常量或可绑定结果。
+                gaps.append("unmodelled-instruction-formula:" + op)
+            if stack_delta < 0 and operands and operands[0]["kind"] == "immediate":
                 # PUSHQ 的 imm32 按符号扩展，源字面量仍留在操作数上供重放。
                 value = operands[0]["value"]
                 ins["stack_immediate"] = value if value < 1 << 31 else value - (1 << 32)
@@ -249,8 +254,8 @@ def effects(ins, arch, flow, pair=None):
             "address": {"kind": "memory", "base": "SP", "offset": min(stack_delta, 0)},
             "width_bits": width, "stack_delta": stack_delta,
         })
-    if operation == "store-fence":
-        # SFENCE 约束写入顺序，没有数据访存。保留缺口，禁止按可重排的空操作处理。
+    if operation in ORDERING_BARRIERS:
+        # LFENCE、SFENCE、MFENCE 只约束访存顺序，没有数据访存。保留缺口，禁止按可重排的空操作处理。
         gaps.append("memory-ordering-barrier")
     if operation == "store-non-temporal":
         # 写入目标可定位，但当前内存关系不能证明非暂存写与后续访存的排序。

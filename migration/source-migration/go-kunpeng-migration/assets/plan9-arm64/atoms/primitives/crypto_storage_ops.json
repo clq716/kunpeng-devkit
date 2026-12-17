@@ -192,6 +192,7 @@
       "operations": ["limb-product"],
       "recognition_fields": ["width"],
       "requires": {"width": 64},
+      "binding_role": "advisory-inline",
       "analysis_binding": {
         "pattern": "limb-product",
         "parameters": ["a", "b"],

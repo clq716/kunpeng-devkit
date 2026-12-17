@@ -50,7 +50,7 @@
 | 自写区域 | 必填 `reason`、`reads`、`writes`、`checks`；循环区域有循环携带值时还要写 `carried` |
 | `override` | 放弃本区域和目标 ISA 适用的资产时必填资产、依据和指令 |
 
-整核须为 `full` 且独占入口。骨架须为 `partial` 或 `full`。有 `analysis_binding` 的原语须命中本站点的 `bindings`。
+整核须为 `full` 且独占入口。骨架须为 `partial` 或 `full`。受管原语须命中本站点的 `bindings`，可选原语须命中 `validate` 用当前资产复算出的 `advisory_sites`，挂起或未列出的站点不能绑定；同一站点只能由一个库区域绑定，自写区域不必为它写 `override`。
 
 ## 3. 校验与生成
 
@@ -65,7 +65,7 @@ python3 -B "$S/c2plan9.py" --batch "$WORK_DIR/build/csrc/<包>/<包名>__<输出
 
 | 步骤 | 核对内容 | 不通过时 |
 | :--- | :--- | :--- |
-| `validate` | 每个待迁移源函数都有入口认领；签名、包路径、区域与证据指令存在；资产适用性与 `-march` 特性；自写区域的读写、检查与绕过依据 | 退出码 1 并按入口与区域列出预期与实测；退出码 2 表示计划读不出来 |
+| `validate` | 每个待迁移源函数都有入口认领；签名、包路径、区域与证据指令存在；资产适用性与 `-march` 特性；可选原语的提示站点；自写区域的读写、检查与绕过依据 | 退出码 1 并按入口与区域列出预期与实测；退出码 2 表示计划读不出来 |
 | `materialize` | 用 Clang AST 核对绑定的原语结果是否被消费、骨架是否被包含并调用；内核区域改用库里的 C 源 | 退出码 1，不写出清单 |
 | `--build-record` | 记录入口的 Go 签名与变体、宏、包含目录、工具链版本、实际读取的源与头文件及其摘要、计划摘要 | 编译失败时不落盘 |
 
@@ -85,6 +85,6 @@ python3 -B "$S/state_manager.py" entry --work-dir "$WORK_DIR" --project-root "$P
 - 阶段 6 导出时递归登记批次清单，把布局头等依赖归档到 `reports/csrc/_deps/`；闭合前核对这些输入与依赖都在归档里且摘要一致。
 
 - 正例（Good）：入口签名与三个源函数一致；区域引用摘要里存在的指令；自写循环列出写入点、循环携带值与独立检查。
-- 反例（Bad）：只 `#include "hash_ops.h"` 或调用后丢弃结果就声称复用了原语；生成后又改了 C 源却沿用旧的 `.build.json` 登记。
+- 反例（Bad）：只 `#include "hash_ops.h"` 或调用后丢弃结果就声称复用了原语；生成后又改了 C 源却沿用旧的 `.build.json` 登记；同一站点由两个区域绑定。
 
 失败处理见 [plan9-failure-handling.md](plan9-failure-handling.md)。

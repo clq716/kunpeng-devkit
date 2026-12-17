@@ -10,6 +10,10 @@ from typing import NamedTuple
 
 _ROOT = Path(__file__).resolve().parents[1] / "assets" / "plan9-analysis"
 _ROLES = {"read", "write", "read-write", "address", "target", "prefetch", "ignore"}
+# 只声明读写结构和编码约束、不声明计算公式的指令族。命中后保留公式缺口，不生成通道或常量。
+FORMULA_UNKNOWN = "formula-unknown"
+_FORMULA_ATTRIBUTES = {"lane_bits", "vector_width", "vector_result", "predicate", "count_register",
+                       "extension", "conditional"}
 
 
 def _unique(pairs):
@@ -179,6 +183,10 @@ def _compile(data):
         legacy = form.get("legacy_vectors", family.get("legacy_vectors", False))
         if type(legacy) is not bool or ("legacy_vectors" in form and "legacy_vectors" in family):
             raise ValueError(f"非法寄存器范围 {family['operations']}")
+        if FORMULA_UNKNOWN in family["operations"].values() and (
+                set(family["operations"].values()) != {FORMULA_UNKNOWN}
+                or _FORMULA_ATTRIBUTES.intersection(family.keys() | form.keys())):
+            raise ValueError(f"仅知结构的形态不得混用操作或声明公式属性 {family['operations']}")
         reads = tuple(_expand(family.get("reads", ())))
         writes = tuple(_expand(family.get("writes", ())))
         writes_data = bool({"write", "read-write"}.intersection(roles) or set(writes).difference(FLAGS))
@@ -213,10 +221,18 @@ def _compile(data):
                         raise ValueError(f"非法忽略操作数形态 {op}")
                     if "stack_delta" in family or operation in ("push", "pop"):
                         shapes = (("gpr",), ("immediate",), ("memory",)) if operation == "push" else (("gpr",),)
-                        if (operation not in ("push", "pop") or shape not in shapes
-                                or reads != ("SP",) or writes != ("SP",) or width != 64 or out != width
-                                or type(delta) is not int or delta != (-8 if operation == "push" else 8)
-                                or roles != (("read",) if delta < 0 else ("write",))):
+                        if operation in ("push", "pop"):
+                            invalid = (shape not in shapes or reads != ("SP",) or writes != ("SP",)
+                                       or width != 64 or out != width or type(delta) is not int
+                                       or delta != (-8 if operation == "push" else 8)
+                                       or roles != (("read",) if delta < 0 else ("write",)))
+                        else:
+                            # 无显式操作数的压栈或出栈只改写 SP 和标志，栈变化与 PUSHQ、POPQ 相同。
+                            invalid = not (operation == FORMULA_UNKNOWN and not shape and form["shapes"] == [[]]
+                                           and "SP" in writes and not set(writes) - {"SP", *FLAGS}
+                                           and "SP" in reads and not set(reads) - {"SP", *FLAGS} and width == 64
+                                           and type(delta) is int and delta in (-8, 8))
+                        if invalid:
                             raise ValueError(f"非法栈操作形态 {op}")
                     lane = family.get("lane_bits", 0)
                     # 比较和符号掩码每个输入元素只写一位，K 目的的其余位清零。
@@ -546,7 +562,7 @@ def lookup(op, operands, encoding_evidence=None):
         if raw_vnni(encoding_evidence) != {"op": op, "args": [arg.get("register") for arg in operands]}:
             return None
         rule = rule._replace(encoding="vex")
-    if rule.operation in TRAPS or rule.stack_delta or rule.operation == "nop" and operands:
+    if operands and (rule.operation in TRAPS or rule.stack_delta or rule.operation == "nop"):
         arg = operands[0]
         if rule.stack_delta and arg.get("register") == "SP":
             return None

@@ -2,7 +2,7 @@
 
 from collections import defaultdict, deque
 
-from plan9_calls import unknown_clobber
+from plan9_calls import unknown_memory
 from plan9_isa import GPRS, VECTOR_OPERATIONS, VECTOR_WIDTHS, WIDE_PRODUCTS, integer_immediate, unit
 from plan9_relations import memory_events
 
@@ -97,6 +97,8 @@ def _operation(ins, block, entry, flow):
         op["constant_result"] = ins["constant_result"]
     if ins.get("source_file"):
         op["source_file"] = ins["source_file"]
+    if ins.get("macro_id"):
+        op["macro_id"] = ins["macro_id"]
     if ins.get("call_effect"):
         op["call_effect"] = ins["call_effect"]
     if ins.get("repeat"):
@@ -190,27 +192,52 @@ def _constants(ops):
                 op[role + "_constant"] = known[op[role]]
 
 
+def _memory_outputs(effect):
+    """调用点上读取内存的返回寄存器。旧导出没有依赖明细时按全部已证返回值处理。"""
+    dependencies = effect.get("return_dependencies")
+    if dependencies is None:
+        return set(effect.get("return_definitions", {}))
+    return {register for register, dependency in dependencies.items() if dependency["memory"]}
+
+
+def _input_outputs(effect, value):
+    """调用点上依赖入口寄存器或标志 value 的输出状态：返回寄存器，或 "writes"（被调方的内存写入）。"""
+    dependencies = effect.get("return_dependencies")
+    outputs = [register for register in effect.get("return_definitions", {})
+               if dependencies is None or value in dependencies[register]["registers"]
+               or value in dependencies[register]["flags"]]
+    write = effect.get("write_dependencies")
+    if write is not None and (value in write["registers"] or value in write["flags"]):
+        outputs.append("writes")
+    return outputs
+
+
 def _memory_inputs(by_id, calls, edges, dependents):
     """可能的别名只用于撤销依赖内存的证明，绝不用于认定两次访问同址。"""
-    readers = {oid for oid, effect in calls.items() if effect.get("return_definitions")
+    readers = {oid: outputs for oid, effect in calls.items() if (outputs := _memory_outputs(effect))
                and any("read" in mode for mode in effect.get("memory_accesses", ()))}
-    if not readers:
+    # 读改写、先读后写的被调方，其写回内容同样依赖调用时的内存。
+    rewriting = {oid for oid, effect in calls.items() if effect.get("write_dependencies", {}).get("memory")}
+    if not readers and not rewriting:
         return
     for oid, op in by_id.items():
         modes = calls.get(oid, {}).get("memory_accesses")
         if modes is not None:
             if any("write" in mode for mode in modes):
-                source = (oid, "returns") if calls[oid].get("return_definitions") else oid
+                # 写入内容由被调方自己的地址、数据和控制输入决定；此前的未知内存也经调用传给后续读取。
+                source = (oid, "writes") if "write_dependencies" in calls[oid] else oid
                 dependents[source].add((oid, "memory"))
-        elif unknown_clobber(op) or any("write" in m["access"] for m in op.get("accesses", ())):
+        elif unknown_memory(op) or any("write" in m["access"] for m in op.get("accesses", ())):
             dependents[oid].add((oid, "memory"))
     for edge in edges:
         if edge["kind"] != "may_alias" or edge["from"] == "entry":
             continue
         state, use = (edge["from"], "memory"), edge["to"]
         dependents[state].add((use, "memory"))
-        if use in readers:
-            dependents[state].add((use, "returns"))
+        for register in readers.get(use, ()):
+            dependents[state].add((use, register))
+        if use in rewriting:
+            dependents[state].add((use, "writes"))
 
 
 def _propagate(seeds, dependents):
@@ -223,11 +250,34 @@ def _propagate(seeds, dependents):
     return seeds
 
 
+def _unproven_outputs(op):
+    """仅公式未知的操作返回公式未证的输出单元。结构未知、输入未知或无缺口的操作返回 None。"""
+    if not op["gaps"] or any(not gap.startswith("unmodelled-instruction-formula:") for gap in op["gaps"]):
+        return None
+    # 压栈、出栈后的 SP 由栈变化决定，是已证输出。
+    proven = {"SP"} if any("stack_delta" in access for access in op.get("accesses", ())) else set()
+    return set(op["writes"]) - proven
+
+
 def uncertainty_graph(by_id, edges):
-    """构造不确定性传播图。分析与缺口归因共享同一套条件码、调用和可能别名规则。"""
+    """构造不确定性传播图。分析与缺口归因共享同一套条件码、调用和可能别名规则。
+
+    调用的每个返回寄存器和它的内存写入各是一个状态 (调用点, 寄存器|"writes")，只有依赖未决输入的
+    输出及其使用者才继承未知。
+    """
     calls = {oid: op["call_effect"] for oid, op in by_id.items() if op.get("call_effect")}
     dependents = defaultdict(set)
-    missing = {oid for oid, op in by_id.items() if op["gaps"]}
+    missing, unproven = set(), {}
+    for oid, op in by_id.items():
+        outputs = _unproven_outputs(op)
+        if outputs is None:
+            if op["gaps"]:
+                missing.add(oid)
+        elif outputs:
+            unproven[oid] = outputs
+            missing.update((oid, register) for register in outputs)
+        if calls.get(oid, {}).get("write_dependencies", {}).get("unresolved"):
+            missing.add((oid, "writes"))
     conditional = set()
     for oid, op in by_id.items():
         for flag in op.get("preserved_flags", ()):
@@ -235,8 +285,9 @@ def uncertainty_graph(by_id, edges):
         if not (flags := op.get("undefined_flag_inputs")):
             continue
         if oid in calls:
-            if set(flags).intersection(calls[oid].get("inputs", ())):
-                missing.add((oid, "returns"))
+            # 调用点读到未定义标志：只撤回依赖该标志的返回值或内存写入。
+            for flag in set(flags).intersection(calls[oid].get("inputs", ())):
+                missing.update((oid, output) for output in _input_outputs(calls[oid], flag))
         else:
             missing.add(oid)
     for edge in edges:
@@ -245,6 +296,7 @@ def uncertainty_graph(by_id, edges):
             continue
         register = edge["value"]
         source = by_id[src]
+        origin = src
         guarded = (calls and source.get("result_requires_nonzero")
                    and source["writes"].get(register) == source.get("result"))
         if register in by_id[src].get("preserved_flags", ()):
@@ -253,19 +305,29 @@ def uncertainty_graph(by_id, edges):
             if register == "SP" and calls[src].get("restores_frame_base"):
                 continue
             if register in calls[src].get("return_definitions", {}):
-                src = (src, "returns")
+                src = (src, register)
         if register in by_id[dest].get("preserved_flags", ()):
             dest = (dest, register)
         elif dest in calls and register in calls[dest].get("inputs", ()):
-            dest = (dest, "returns")
+            fed = [(dest, output) for output in _input_outputs(calls[dest], register)]
+            if guarded:
+                conditional.update(fed)
+            for target in fed:
+                dependents[src].add(target)
+            if register in unproven.get(origin, ()):
+                dependents[origin, register].update(fed)
+            continue
         if guarded:
             conditional.add(dest)
         dependents[src].add(dest)
+        # 仅公式未知时，未证输出的使用者先继承未知；同一操作的其他已证输出不从这里获得未知。
+        if register in unproven.get(origin, ()):
+            dependents[origin, register].add(dest)
     _memory_inputs(by_id, calls, edges, dependents)
     # 条件结果可用于描述局部行为，但不能作无条件返回值的依据。ZF 不依赖扫描结果。
     if conditional:
         reach = _propagate(conditional, dependents)
-        missing.update((oid, "returns") for oid in calls if (oid, "returns") in reach)
+        missing.update(node for node in reach if len(node) == 2 and node[0] in calls)
     return missing, dependents
 
 
@@ -275,14 +337,31 @@ def _unknown_inputs(by_id, edges):
     for oid, op in by_id.items():
         if oid in missing and not op["gaps"]:
             op["gaps"].append("depends-on-unknown-value")
-        if op.get("call_effect") and (oid, "returns") in missing:
-            # 同一个叶在不同调用点的证明独立。不能改写原 CPG 可重放的条件摘要。
-            op["call_effect"] = dict(op["call_effect"], unknown_inputs=True)
-            op["call_effect"].pop("return_definitions", None)
         for flag in op.get("preserved_flags", ()):
             if (oid, flag) in missing:
                 op.pop(flag.lower() + "_out", None)
                 op.setdefault("unknown_flags", []).append(flag)
+        effect = op.get("call_effect")
+        if not effect:
+            continue
+        lost = [r for r in effect.get("return_definitions", {}) if (oid, r) in missing]
+        unknown_writes = "write_dependencies" in effect and (oid, "writes") in missing
+        if not (lost or unknown_writes):
+            continue
+        # 同一个叶在不同调用点的证明独立。不能改写原 CPG 可重放的摘要，只改本调用点的副本。
+        effect = op["call_effect"] = dict(effect, unknown_inputs=True)
+        if lost:
+            effect["unknown_returns"] = lost
+            kept = [r for r in effect["return_definitions"] if r not in lost]
+            if kept:
+                effect["return_definitions"] = {r: effect["return_definitions"][r] for r in kept}
+                if "return_dependencies" in effect:
+                    effect["return_dependencies"] = {r: effect["return_dependencies"][r] for r in kept}
+            else:
+                effect.pop("return_definitions", None)
+                effect.pop("return_dependencies", None)
+        if unknown_writes:
+            effect["unknown_memory_writes"] = True
 
 
 def lower(function, flow, edges):
