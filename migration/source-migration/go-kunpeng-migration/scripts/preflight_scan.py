@@ -101,7 +101,7 @@ def _go_entry(val: Any) -> Optional[str]:
 
 
 def _check_manifest_missing_keys(manifest: Dict[str, Any]) -> List[str]:
-    """返回登记表中配置路径已不存在于磁盘的键名列表（键只报一次）。"""
+    """列出路径不存在或当前账号无法访问的登记项，每个键只报一次。"""
     path_keys = (
         "go", "go_cpg", "go_extra", "clang", "custom_llvm_clang", "asm2arm_tool", "asm2arm_link_ld",
         "ai_migration", "benchstat", "objdump", "readelf",
@@ -114,7 +114,7 @@ def _check_manifest_missing_keys(manifest: Dict[str, Any]) -> List[str]:
         vals = val if isinstance(val, list) else [val]
         for item in vals:
             if isinstance(item, str) and item.strip():
-                if not Path(os.path.expanduser(item.strip())).exists():
+                if not os.path.exists(os.path.expanduser(item.strip())):
                     if k not in missing:
                         missing.append(k)
                     break
@@ -2449,7 +2449,7 @@ def render_env_report(doc: Dict[str, Any], install_report: Optional[Dict[str, An
     ]
     missing_reg = host.get("manifest_missing_keys") or []
     if missing_reg:
-        env_rows.append(["登记表失效键", ", ".join(missing_reg)])
+        env_rows.append(["登记表路径缺失或不可访问", ", ".join(missing_reg)])
     lines += _md_table(["项", "值"], env_rows)
     lines += ["", "## 表二 Go 工具链", ""]
     go_rows = [[g.get("path", ""), g.get("version", "")] for g in (tools.get("go_installations") or [])]

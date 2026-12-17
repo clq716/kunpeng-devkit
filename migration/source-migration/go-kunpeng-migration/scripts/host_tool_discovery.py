@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -55,7 +56,7 @@ def discover_ai_migration(manifest: Optional[Dict[str, Any]] = None) -> Optional
     val = manifest.get("ai_migration")
     cands: List[str] = []
     if isinstance(val, str) and val:
-        cands.append(str(Path(val) / "ai-migration") if Path(val).is_dir() else val)
+        cands.append(str(Path(val) / "ai-migration") if os.path.isdir(val) else val)
     cands.extend(AI_MIGRATION_FIXED_PATHS)
     cands.append("ai-migration")
     return _pick_exe(cands)
@@ -67,7 +68,7 @@ def discover_clang(manifest: Optional[Dict[str, Any]] = None) -> Optional[str]:
     cands: List[str] = []
     val = manifest.get("clang")
     if isinstance(val, str) and val:
-        cands.append(str(Path(val) / "bin" / "clang") if Path(val).is_dir() else val)
+        cands.append(str(Path(val) / "bin" / "clang") if os.path.isdir(val) else val)
     cands.append("clang")
     cands.extend(CLANG_FIXED_PATHS)
     return _pick_exe(cands)
